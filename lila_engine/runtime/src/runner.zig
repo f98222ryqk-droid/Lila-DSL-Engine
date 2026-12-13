@@ -1245,6 +1245,9 @@ pub fn main(init: std.process.Init) !void {
     // WAV out
     try dir.writeFile(io, .{ .sub_path = "game.wav", .data = wav.items });
     std.debug.print("wrote game.wav ({d} samples)\n", .{n_sim * SAMPLES_PER_FRAME});
+    // v92 6.2f stack instrumentation: peak and last-frame depth. The
+    // push-only spawn handle must not grow the VM stack frame on frame.
+    std.debug.print("stack: peak {d} last {d}\n", .{ @import("vm.zig").peak_sp, @import("vm.zig").statePtr().sp });
 
     // v7: persist SRAM if the game saved anything (and a path was given)
     if (sram_path) |sp| {

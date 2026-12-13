@@ -474,6 +474,36 @@ grid already serves enter/exit collide, where the field is sparse.
   metadata, and check whether any captured `extra_off`/`iExtra` or fusion
   pair shifts when an instruction is inserted at the spawn site.
 
+### Milestone 6.2f — push-only spawn handle — GREEN
+- `vm.zig` `OP_SPAWN` now leaves ONE result cell: the handle, or -1
+  (0xFFFFFFFF) when the spawn is denied. The statement form emits NO DROP;
+  the stale cell is cleaned at the next frame boundary.
+- **Stack evidence** (instrumented `peak_sp` + runner `stack:` line):
+
+  | cart | 300 frames | 600 frames |
+  |---|---|---|
+  | diff_core | peak 7, last 2 | peak 7, last 2 |
+  | micro | peak 2, last 0 | peak 2, last 0 |
+  | test_states_fixture | peak 3, last 1 | peak 3, last 1 |
+
+  Identical at double the frames on every cart: the depth does not grow
+  frame on frame, so no guard is needed. diff_core's peak of 7 includes the
+  two init spawn cells + init's own frames; `last` stays 2 across frames.
+- Goldens: **90/90 + 9/9 PASS** with the push in place.
+- `Expr::Spawn` (step 2 of this turn) did NOT land — no budget left after
+  the rebuild + stack proof. Next turn: add the AST variant, parser
+  expression form, checker `VT::Ent(ei)`, codegen (no DROP), and the
+  positive + denied-sentinel tests.
+
+### Open issue — DROP after spawn diverges at frame 20
+Inserting `OP_DROP` immediately after `Stmt::Spawn` (with push in place)
+moved `diff_core` at **frame 20** (`d25fe5fe08f0cc82` vs golden); frames 0
+and 10 matched. `diff_core` spawns only twice, both in `init()`, so the
+trigger is instruction-index dependent (suspected fusion pair or a captured
+`extra_off`/`iExtra`), not a per-spawn imbalance. Not fixed tonight; the
+tree carries push-only, no DROP. Investigation starts with a disasm diff of
+the two builds and the fusion/extra tables.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated

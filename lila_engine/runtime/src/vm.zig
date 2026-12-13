@@ -188,10 +188,15 @@ pub fn restore(s: State) void {
     st().* = s;
 }
 
+/// Peak stack depth of the current process (instrumentation for the
+/// spawn-handle change; never hashed, never snapshotted).
+pub var peak_sp: u32 = 0;
+
 inline fn push(v: i32) void {
     if (st().sp < STACK_SIZE) {
         st().stack[st().sp] = v;
         st().sp += 1;
+        if (st().sp > peak_sp) peak_sp = st().sp;
     }
 }
 inline fn pop() i32 {
@@ -873,6 +878,12 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             } else {
                 st().sp -|= n;
             }
+            // v92 6.2f: OP_SPAWN leaves its handle on the stack (or -1 when
+            // the spawn was denied). The statement form does NOT drop it yet
+            // (the DROP insertion is a separate, open engine issue — see
+            // WORKLOG 6.2e); a frame boundary resets sp, so the stale cell
+            // cannot accumulate across frames.
+            push(if (handle != NO_IDX) @bitCast(handle) else -1);
         },
         c.OP_KILL => {
             const fr = &st().frames[st().fp - 1];
