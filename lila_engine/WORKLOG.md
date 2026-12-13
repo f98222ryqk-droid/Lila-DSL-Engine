@@ -328,6 +328,28 @@ the missing proof:
   (runs 17,927 / 17,842 / 17,051). That is 500,000 pair tests per frame.
 - No equivalence claim: the grid path does not exist yet.
 
+### Milestone 5.2d — why stay-collide cannot ride OP_SPATSCAN
+- **OP_SPATSCAN's payload and contract are edge-only**: (a, b, radius, touch,
+  enter_fn, exit_fn). `spatial.zig` (`runScan`) builds a uniform grid over B,
+  walks A, tests candidates with the exact `c.distF`, then fires `enter(a,b)`
+  ONLY when `touch==0 && n>0` and `exit(a)` when a pair set empties. There is
+  no slot for a stay callback, and stay-collide semantics are "run the
+  handler once for EVERY touching pair, EVERY frame".
+- **A stay callback is also the wrong shape**: the fixture has ~500,000
+  touching pairs per frame. Firing a VM handler 500k times per frame through
+  `vm.runValueCells` (the enter/exit path's mechanism) is far slower than the
+  inline double loop it would replace, so extending the payload would make
+  the headline number WORSE, not better.
+- **Decision: keep the legacy double loop for stay-collide and log it.** The
+  grid already does its job for enter/exit collide (the common gameplay
+  case). A real stay speed-up must come from codegen: emit the candidate
+  enumeration inline (buckets in Lila arrays) with the existing exact body,
+  which is a codegen change with no new opcode and no per-pair VM calls —
+  next turn.
+- Fixture numbers stay: `demo/collide_pair2000.lila`, 737 bytes, legacy
+  300-frame median **17,842 ms** (3 runs). No new timing exists because no
+  new path exists.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated
