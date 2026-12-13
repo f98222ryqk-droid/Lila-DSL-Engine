@@ -1,0 +1,14 @@
+// v92 6.6 regression: THREE LEVELS — root, child, grandchild. Each level has
+// a distinct local offset; the grandchild's world must sum BOTH ancestors.
+game { title: "SCENE-CHAIN"  width: 512  height: 512  wrap: false  capacity { entities: 64 } }
+
+entity Node { x: fixed  y: fixed  vx: fixed  vy: fixed }
+
+fn init() {
+  let root = spawn Node { x: 64.0, y: 32.0, vx: 0.5, vy: 0.0 };
+  let mid = spawn Node { x: 8.0, y: 4.0, vx: 0.0, vy: 0.0, parent: root };
+  let leaf = spawn Node { x: -3.0, y: -2.0, vx: 0.0, vy: 0.0, parent: mid };
+}
+
+fn update() { }
+fn draw() { }

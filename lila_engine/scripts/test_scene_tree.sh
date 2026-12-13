@@ -35,3 +35,28 @@ if [ "$N" -ne 3 ]; then
   exit 1
 fi
 echo "PASS: 3 parented spawns in a row give 3 child links"
+# ---- regression: three-level chain (grandchild sums BOTH ancestors) ----
+./compiler/target/release/lilac build demo/scene_chain.lila -o "$OUT/chain.libyte" >/dev/null 2>&1 || { echo "FAIL: chain build"; exit 1; }
+(cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/chain.libyte" --frames 60) >"$OUT/chain.txt" 2>&1 || { echo "FAIL: chain run"; exit 1; }
+grep '^scene: ' "$OUT/chain.txt" >"$OUT/chain_scene.txt" || { echo "FAIL: no chain lines"; exit 1; }
+python3 - "$OUT/chain_scene.txt" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+if len(lines) != 2:
+    print(f"FAIL: chain needs 2 links (mid, leaf), got {len(lines)}"); sys.exit(1)
+world = {}
+for ln in lines:
+    m = re.search(r"parent type=(\d+) slot=(\d+) world=\((-?\d+),(-?\d+)\) \| child type=(\d+) slot=(\d+) local=\((-?\d+),(-?\d+)\) world=\((-?\d+),(-?\d+)\)", ln)
+    if not m:
+        print(f"FAIL: bad chain line: {ln}"); sys.exit(1)
+    pt, ps, px, py, ct, cs, lx, ly, cx, cy = map(int, m.groups())
+    world[cs] = (cx, cy)
+    ex, ey = px + lx, py + ly
+    if (cx, cy) != (ex, ey):
+        print(f"FAIL: chain child {cs} world ({cx},{cy}) != parent+local ({ex},{ey})"); sys.exit(1)
+# leaf = slot 2; its world must be root world + mid local + leaf local
+if 2 not in world or 1 not in world:
+    print("FAIL: chain slots missing"); sys.exit(1)
+print(f"chain: mid world={world[1]} leaf world={world[2]}")
+print("PASS: three-level chain sums both ancestors")
+PY

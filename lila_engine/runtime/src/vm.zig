@@ -2149,8 +2149,14 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const rgba = pop();
             const scale = pop();
             const rot = pop();
-            const y = pop();
-            const x = pop();
+            var y = pop();
+            var x = pop();
+            // v92 6.6: a parented entity draws at its WORLD position. The
+            // offset is the sum of every live ancestor's local position;
+            // a root entity adds nothing and its stream bytes are unchanged.
+            const off = drawParentOffset();
+            x +%= off[0];
+            y +%= off[1];
             render.drawSprite(@as(u32, @bitCast(a)) & 0xFFFF, x, y, rot, scale, @bitCast(rgba));
         },
         c.OP_DRAW_TEXT => {
@@ -2416,4 +2422,32 @@ pub fn evalAnim(curve: u32, t: i32) i32 {
     // t == dur edge: clamp to last segment end
     const off = base + 4 + (nseg - 1) * 20;
     return @bitCast(c.rd32(off + 10));
+}
+
+/// v92 6.6: sum of the current draw entity's live ancestors' LOCAL positions
+/// (0,0 for a root or when the current fn is not a per-entity draw fn).
+fn drawParentOffset() [2]i32 {
+    if (st().fp == 0) return .{ 0, 0 };
+    const fr = &st().frames[st().fp - 1];
+    const fi = fr.fn_idx;
+    if (c.fnKind(fi) != c.FN_DRAWENT) return .{ 0, 0 };
+    const t: u32 = c.fnEntity(fi);
+    if (c.integCount(t) < 2) return .{ 0, 0 };
+    const h: u32 = @bitCast(fr.locals[0]);
+    var pv: u16 = c.rd16(layout.current.parent_ids.base + (t * 512 + (h & 511)) * 2);
+    var dx: i32 = 0;
+    var dy: i32 = 0;
+    var depth: u32 = 0;
+    while (pv != 0 and depth < 16) : (depth += 1) {
+        const pt = layout.ParentIdx.typeOf(pv);
+        const ps = layout.ParentIdx.slotOf(pv);
+        if (pt >= c.n_entities or ps >= c.MAX_ENT) break;
+        if (!ent.isAlive(pt, ps)) break;
+        if (c.integCount(pt) < 2) break;
+        const ph = (@as(u32, ent.genOf(pt, ps)) << 20) | ps;
+        dx +%= ent.fastLoad(ent.resolveTf(c.integPos(pt, 0)), ph);
+        dy +%= ent.fastLoad(ent.resolveTf(c.integPos(pt, 1)), ph);
+        pv = c.rd16(layout.current.parent_ids.base + (pt * 512 + ps) * 2);
+    }
+    return .{ dx, dy };
 }

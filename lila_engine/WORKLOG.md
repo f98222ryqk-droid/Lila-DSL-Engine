@@ -597,3 +597,18 @@ the two builds and the fusion/extra tables.
   (86,32) and (102,32), plus a new regression cart `demo/scene_multi.lila`
   with THREE parented spawns in a row — must print 3 links.
 - Goldens 90/90 + 9/9; layout 8/8.
+
+### Milestone 6.6 — draw at world position + three-level chain — GREEN
+- VM `OP_DRAW`: a per-entity draw fn's sprite coordinates get the sum of the
+  live ancestors' LOCAL positions added (P16 wrap), from `parent_ids`.
+  A root entity adds 0 and its stream bytes are unchanged. Gate carts
+  diff_core/micro/test_states_fixture contain NO `parent:` clause (grep 0),
+  so the draw path cannot change their output — goldens stayed green.
+  LIMIT: only OP_DRAW (sprites) is offset; text/number/3D draws are not,
+  and a helper fn called from draw does not inherit the offset.
+- `scripts/test_scene_tree.sh` gains `demo/scene_chain.lila`: root at (64,32)
+  moving, mid local (8,4), leaf local (-3,-2). Frame 60:
+  mid world (26112,9216), leaf world (25344,8704) = root + both locals,
+  exactly. Gate: PASS 3 cases.
+- Goldens 90/90 + 9/9.
+- Animation second-property track: NOT started.
