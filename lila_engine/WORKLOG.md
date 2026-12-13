@@ -1987,3 +1987,85 @@ It exits non-zero today for the octahedral bound alone.
 - `render_gate.sh`: PASS (exit 0, 3 skips printed); `--strict` exit 1
 - `test_mosaic_rotors_meshlets.sh`: **PASS** (corruption first; octa
   0.6287/0.6324 deg vs 0.8141 deg bound; AOT C+LLVM bit-identical)
+
+## Mosaic slice 3: cheap and honest culling
+
+### rsqrt (`runtime/src/ffast.zig`)
+- `rsqrt(x)`: one bit-hack estimate + **2** fma Newton steps, fixed op
+  count, no branch on the input; x <= 0 returns +inf.
+- `rsqrtRefined(x)`: the same estimate + **3** fma steps (a named variant;
+  the cheap one is not replaced).
+- Worst relative error, 300,000 inputs log-spread over 1e-6..1e6 against the
+  f64 `1/sqrt` reference: **cheap 4.716514e-6** (worst at x=660.962384486),
+  **refined 1.536196e-7** (worst at x=3983.294322789). A wrong magic
+  constant alone is NOT a useful corruption — two Newton steps recover it;
+  the corruption that matters is a missing step (3.44e-2), which the probe
+  uses.
+
+### Tangent width bound (`runtime/src/culling.zig`)
+- `widthBound(radius, focal, z, min_w, max_w)` = focal*radius/z with z
+  floored at 1/1024 (so a surface that turns away cannot divide by zero)
+  and the result clamped to [min_w, max_w]; the product is formed in f64
+  and rounded once.
+- Worst error against the unclamped f64 reference: **0.499667 ULP** over
+  300,000 cases (bound 0.5, the shading-oracle rule). Grazing limit
+  `4096.0` (the max clamp, finite), frustum corner `2.560051`.
+
+### Row/column clamp (`culling.clampRange` / `clampTiles` vs `walkTiles`)
+- 10,000 random ranges over and far beyond a 64x64 grid (negative origins,
+  ranges bigger than the grid, single tile, empty): **diffs=0**.
+- Tiles visited: walk **37,039,396** vs clamp **2,641,997** (the two methods
+  return the same 2,641,997 tiles; the walk touches 14x more cells).
+
+### Clipless homogeneous edges (`runtime/src/line_edge.zig`)
+- This tree has **no CPU line rasteriser** (it retired at v66; the GPU host
+  draws), so the leg compares the new clipless edge path against its own
+  clip-first reference — not a GPU, and not an existing rasteriser.
+- A line with one end in front (w=1) and one behind (w=-1): the clipless
+  path draws **0** pixels (rejected by the sign of w); the clip-first
+  reference draws 56 pixels of the visible stub. The clipless rule is
+  deliberately conservative: a crossing line draws nothing.
+- 1,000 seeded random in-front lines: **diffs=0** pixels (15,624 covered).
+
+### Dirty tiles (`culling.Dirty`)
+- A static frame: `static_match=1` (same picture with the dirty path on and
+  off), and the dirty path visits **2,488 of 4,096** tiles.
+
+### Gate (`scripts/test_mosaic_culling.sh`), corruption first
+One deliberate corruption per leg, each must exit non-zero before the clean
+run: wrong rsqrt estimate (missing Newton step, 3.44e-2), unclamped tangent
+at grazing (inf), one-off column on the clamp (608 vs 640 tiles), sign
+flipped on the behind-camera test (64 smeared pixels), dirty flag forced
+clean (picture mismatch). All five exit 3.
+
+### The three skipped suites closed (and aot_all.zig)
+- `git log --all --oneline -- runtime/src/test_present.zig
+  runtime/src/test_render_v2.zig runtime/src/test_mosaic_analytic.zig
+  runtime/src/aot_all.zig` returns **nothing**: none of the four ever
+  existed in this repository. So nothing was restored or claimed.
+- Three suites were **newly written** for this slice:
+  - `test_present.zig` — the display tail's real helpers: bounded
+    non-decreasing tonemap, period-4 zero-mean bayer, exact pow2k
+    squarings, signed edge distance (20 tests with the present.zig import).
+  - `test_render_v2.zig` — pins the generated render plan: analyzer v2,
+    layer index bits, the pass list's epilogue, grid/plane/tile/bake
+    constants, ascending cel bands (11 tests).
+  - `test_mosaic_analytic.zig` — the Mosaic public API: computed rb per
+    kind, a loud BadSpec, a sphere hit at t=4.00203, a clean miss, binPrim
+    covering the tile the renderer hits, byte-identical re-render (8 tests).
+- `aot_all.zig` still does not exist and `render_gate.sh` does not need it
+  (that bridge is only for `run_diff.sh`; the AOT bit-identity proof for
+  the new opcodes lives in `test_mosaic_rotors_meshlets.sh`).
+- `render_gate.sh` now exits 0 in BOTH modes: default and `--strict`
+  (`OPT_RENDER GATE: ALL GREEN`, no skips).
+
+### Gates at this commit
+- `cargo test --release`: 377 lib + 195 bin = **572 passed, 0 failed**
+- `test_state_gate.sh`: **90/90** state, **9/9** snapshot (no re-record)
+- `test_fp_rules.sh`: PASS
+- `test_auto_render.sh`: 19/19 PASS
+- `test_ts_drawq_arena.sh`: PASS
+- `test_front_ts.sh`: PASS
+- `test_mosaic_rotors_meshlets.sh`: PASS
+- `render_gate.sh`: PASS; `--strict`: PASS (exit 0)
+- `test_mosaic_culling.sh`: PASS (5 corruptions caught first)

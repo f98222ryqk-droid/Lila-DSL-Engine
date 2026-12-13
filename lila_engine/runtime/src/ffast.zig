@@ -175,6 +175,47 @@ pub fn fma(x: F32, y: F32, z: F32) F32 {
     return fromF(@mulAdd(f32, toF(x), toF(y), toF(z)));
 }
 
+/// Mosaic slice 3: RECIPROCAL SQUARE ROOT, cheap fixed step count.
+///
+/// One bit-hack estimate (0x5F3759DF - bits/2, the classic exponent
+/// halving) plus TWO Newton-Raphson steps, each `y = y * fma(-x/2, y*y,
+/// 1.5)`. No branch on the value, no loop whose trip count depends on x —
+/// the op count is the same for every input. x <= 0 answers +inf (the
+/// limit of 1/sqrt(x) as x -> 0+, and the honest answer for a negative).
+/// The result goes through canon32 like every other wrapper here.
+pub fn rsqrt(x: F32) F32 {
+    const xf = toF(x);
+    if (!(xf > 0.0)) return INF_POS;
+    const bits: u32 = x;
+    var y: f32 = @bitCast(@as(u32, 0x5F3759DF) -% (bits >> 1));
+    const hx = 0.5 * xf;
+    // step 1
+    var r = @mulAdd(f32, -hx, y * y, 1.5);
+    y = y * r;
+    // step 2
+    r = @mulAdd(f32, -hx, y * y, 1.5);
+    y = y * r;
+    return canon32(y);
+}
+
+/// The NAMED REFINED variant: the same estimate and the same fma step, run
+/// THREE times instead of two. It is deliberately a separate function — the
+/// cheap one above is never silently replaced by it.
+pub fn rsqrtRefined(x: F32) F32 {
+    const xf = toF(x);
+    if (!(xf > 0.0)) return INF_POS;
+    const bits: u32 = x;
+    var y: f32 = @bitCast(@as(u32, 0x5F3759DF) -% (bits >> 1));
+    const hx = 0.5 * xf;
+    var r = @mulAdd(f32, -hx, y * y, 1.5);
+    y = y * r;
+    r = @mulAdd(f32, -hx, y * y, 1.5);
+    y = y * r;
+    r = @mulAdd(f32, -hx, y * y, 1.5);
+    y = y * r;
+    return canon32(y);
+}
+
 pub fn sqrt(x: F32) F32 {
     // hardware sqrtss/fsqrt/f32.sqrt is correctly rounded; sqrt of a
     // negative is a NaN -> canonicalized by the wrapper.

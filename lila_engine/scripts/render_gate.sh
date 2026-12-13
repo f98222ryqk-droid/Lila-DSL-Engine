@@ -206,7 +206,7 @@ echo "== 4c/5 v83 OPT_RENDER v2: the game-specialized synthesis gate =="
 cp "$OUT/world/gen_render_plan.zig" "$RUNTIME/src/render_plan_fixture.zig"
 if [ -f "$RUNTIME/src/test_render_v2.zig" ]; then
   ( cd "$RUNTIME" && "$ZIG" test src/test_render_v2.zig ) >/dev/null
-  echo "  v2 plan synthesized + pinned (6 invariants, D1-D4, 14 tests green)"
+  echo "  v2 plan synthesized + pinned (6 invariants, D1-D4, plan pins green)"
 else
   skip "4c/5 OPT_RENDER v2 (test_render_v2.zig)" "runtime/src/test_render_v2.zig"
 fi

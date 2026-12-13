@@ -354,3 +354,21 @@ matches nothing in the source, so it is recorded as measured, not as "7".
   `run_diff.sh`'s whole-corpus differential (needs `aot_all.zig`). The
   four-opcode AOT bit-identity is proven; the rest of the corpus is not
   re-run through that harness in this tree.
+
+### Mosaic slice 3 — ledger row (culling)
+- rsqrt: cheap 2-step fma **4.716514e-6** worst relative (300,000 inputs,
+  1e-6..1e6); refined 3-step **1.536196e-7**. No spec bound is claimed for
+  rsqrt; both numbers print on every run.
+- tangent width bound: **0.499667 ULP** worst vs the f64 reference
+  (0.5 LSB rule); grazing 4096.0 (clamped, finite), corner 2.560051.
+- clamp vs walk: 10,000 random ranges, **diffs=0**; tiles visited walk
+  **37,039,396** vs clamp **2,641,997**.
+- clipless edges: behind-camera line draws **0** (clip-first draws 56 of
+  the front stub — the clipless rule is conservative by design); 1,000
+  normal lines **diffs=0**. This tree has no CPU line rasteriser; the leg
+  compares the new module with its clip-first reference.
+- dirty tiles: static picture match **1**, tiles visited **2,488 / 4,096**.
+- Suites `test_present.zig`, `test_render_v2.zig`, `test_mosaic_analytic.zig`
+  were NEWLY WRITTEN in slice 3 (they never existed in this repo);
+  `render_gate.sh` passes in default and `--strict` mode with no skips.
+  `aot_all.zig` still does not exist and is only needed by `run_diff.sh`.
