@@ -692,3 +692,14 @@ Old value was 0 at EVERY frame (flat curve). New values sampled at frames
 call is never reached in the 60-frame runner boot, so no sample is printed;
 the curve itself is the same fixed code path as the other ten.
 No golden or test had baked the flat value: state/snapshot goldens unchanged.
+
+### Milestone 6.10 — probe flag; flood unexplainable under the latch
+- `animprobe`, `drawprobe`, `animdbg` now print ONLY with `--probe`
+  (off by default); gate scripts pass it. Normal runner output is unchanged.
+- `render_demo_flood`: drawq plane OVERFLOW latches at frame 16 (100 orbs
+  vs the 64-row ring cap) and the runner deliberately fails the run at the
+  latch, before the frame's draw fn runs `anim(#bob,t)`. That is the demo's
+  intended flood behavior, not a cart bug: OPEN ISSUE — the latch aborts
+  the run, so its curve cannot be sampled without changing the runner's
+  latch policy.
+- Declarative UI (vbox/hbox/anchor): NOT STARTED this turn.

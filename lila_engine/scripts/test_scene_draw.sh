@@ -6,7 +6,7 @@ set -u
 cd "$(dirname "$0")/.."
 OUT=/tmp/lila_scene_draw; mkdir -p "$OUT"
 ./compiler/target/release/lilac build demo/scene_draw.lila -o "$OUT/d.libyte" >/dev/null 2>&1 || { echo "FAIL: build"; exit 1; }
-(cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/d.libyte" --frames 33) >"$OUT/run.txt" 2>&1 || { echo "FAIL: run"; exit 1; }
+(cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/d.libyte" --frames 33 --probe) >"$OUT/run.txt" 2>&1 || { echo "FAIL: run"; exit 1; }
 LINE=$(grep '^drawprobe: ' "$OUT/run.txt") || { echo "FAIL: no probe"; exit 1; }
 echo "$LINE"
 python3 - "$LINE" <<'PY'

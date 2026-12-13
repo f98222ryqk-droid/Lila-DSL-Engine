@@ -250,6 +250,7 @@ pub fn main(init: std.process.Init) !void {
     // outside c.mem, so the state-hash chain cannot pin it; this dump is
     // the byte-exact handle the --render tier differential compares.
     var dump_drawq_path: ?[]const u8 = null;
+    var probe_flag = false; // v92: --probe prints animprobe/drawprobe/animdbg
     // v85: --ppm FILE — the LAST frame through the PRESENT tail (the
     // analytic coverage AA, the penumbra shadows, the glow-as-light
     // fill, the filmic ACES + Bayer dither): the game's own drawq plane
@@ -266,6 +267,8 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--net2") and i + 1 < args.len) {
             i += 1;
             net2_frames = std.fmt.parseInt(u32, args[i], 10) catch 300;
+        } else if (std.mem.eql(u8, args[i], "--probe")) {
+            probe_flag = true;
         } else if (std.mem.eql(u8, args[i], "--watch")) {
             watch = true;
         } else if (std.mem.eql(u8, args[i], "--sram") and i + 1 < args.len) {
@@ -1283,15 +1286,15 @@ pub fn main(init: std.process.Init) !void {
     _ = engine.dumpScene();
     var ci: u32 = 0;
     while (ci < 32) : (ci += 1) {
-        if (c.anim_probe_seen[ci]) {
+        if (probe_flag and c.anim_probe_seen[ci]) {
             std.debug.print("animprobe: curve={d} t={d} v={d}\n", .{ ci, c.anim_probe_t[ci], c.anim_probe_v[ci] });
         }
     }
-    if (c.n_anims > 0) {
+    if (probe_flag and c.n_anims > 0) {
         const ab = c.ADDR_ANIM;
         std.debug.print("animdbg: n={d} dur={d} nseg={d} t0={d} p0={d}\n", .{ c.n_anims, c.rd16(ab), c.mem[ab + 2], c.rd16(ab + 4), @as(i32, @bitCast(c.rd32(ab + 6))) });
     }
-    if (c.draw_probe[0] != 0 or c.draw_probe[1] != 0 or c.draw_probe[2] != 0 or c.draw_probe[3] != 0) {
+    if (probe_flag and (c.draw_probe[0] != 0 or c.draw_probe[1] != 0 or c.draw_probe[2] != 0 or c.draw_probe[3] != 0)) {
         std.debug.print("drawprobe: sprite=({d},{d}) text=({d},{d}) num=({d},{d}) scale={d}\n",
             .{ c.draw_probe[0], c.draw_probe[1], c.draw_probe[2], c.draw_probe[3], c.draw_probe[4], c.draw_probe[5], c.draw_probe[8] });
     }

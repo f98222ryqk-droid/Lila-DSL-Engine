@@ -5,7 +5,7 @@ set -u
 cd "$(dirname "$0")/.."
 OUT=/tmp/lila_anim; mkdir -p "$OUT"
 ./compiler/target/release/lilac build demo/scene_anim.lila -o "$OUT/a.libyte" >/dev/null 2>&1 || { echo "FAIL: build"; exit 1; }
-(cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/a.libyte" --frames 1) >"$OUT/run.txt" 2>&1 || { echo "FAIL: run"; exit 1; }
+(cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/a.libyte" --frames 1 --probe) >"$OUT/run.txt" 2>&1 || { echo "FAIL: run"; exit 1; }
 grep -E "animdbg|drawprobe" "$OUT/run.txt"
 python3 - "$OUT/run.txt" <<'PY'
 import re, sys
@@ -29,7 +29,7 @@ PY
 # ---- two independent tracks on ONE entity (position rate 1, scale rate 2) --
 ./compiler/target/release/lilac build demo/scene_tracks.lila -o "$OUT/t.libyte" >/dev/null 2>&1 || { echo "FAIL: tracks build"; exit 1; }
 for F in 1 33 65; do
-  (cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/t.libyte" --frames $F) >"$OUT/t$F.txt" 2>&1 || { echo "FAIL: tracks run $F"; exit 1; }
+  (cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/t.libyte" --frames $F --probe) >"$OUT/t$F.txt" 2>&1 || { echo "FAIL: tracks run $F"; exit 1; }
   grep '^drawprobe: ' "$OUT/t$F.txt" >"$OUT/t$F.probe" || { echo "FAIL: no probe $F"; exit 1; }
 done
 python3 - "$OUT" <<'PY'
