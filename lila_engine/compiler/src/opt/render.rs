@@ -840,7 +840,7 @@ fn fold_drawq_consts(
     ) {
         for s in stmts {
             match s {
-                Stmt::DrawQ { arch, x: _, y: _, z: _, r, tok, rgba } => {
+                Stmt::DrawQ { kind: _, arch, x: _, y: _, z: _, r, tok, rgba } => {
                     let name = atom_names.get(*arch as usize).cloned().unwrap_or_default();
                     if let Some(&si) = slot_of.get(&name) {
                         seen[si] = true;
@@ -1147,12 +1147,12 @@ pub fn collect(prog: &Program, cart: &str, atom_names: &[String]) -> Result<Rend
             v
         }
         None => {
-            if sum > ABI_MAX_PRIMS as u64 {
-                return Err(format!(
-                    "render #{}: the slot capacities sum to {} (the ABI ceiling is {}) — declare max_prims",
-                    rd.name, sum, ABI_MAX_PRIMS
-                ));
-            }
+            // The SLOT caps are the drawq plane's wire caps (their real
+            // ceiling is the OutArena's row capacity at load, not a fixed
+            // count). The analytic TABLE — the generated module's static
+            // arrays — is still the ABI ceiling, so max_prims clamps to
+            // it: a frame with more rows than the table renders nothing
+            // while every row stays streamed in the plane.
             (sum.max(1) as u32).min(ABI_MAX_PRIMS)
         }
     };

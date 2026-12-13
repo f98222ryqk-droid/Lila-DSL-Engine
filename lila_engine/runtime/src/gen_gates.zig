@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xa48d885b1fba5095 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x7d20eda5cecafe1f — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 // SYNTHESIZED GATE HARNESS (R3). Imported by test_render_gen.zig's
 // unnamed test block — the render gate runs these beside RG1-RG7.
@@ -39,6 +39,10 @@ test "SPEC-1: every primitive wire byte matches the HANDWRITTEN mosaic.Kind (the
     try testing.expectEqual(@as(u8, 8), @intFromEnum(mosaic.Kind.capsule));
     // [spec/render_spec.toml:1491] primitive box (wire 5)
     try testing.expectEqual(@as(u8, 5), @intFromEnum(mosaic.Kind.box));
+    // [spec/render_spec.toml:1501] primitive cylinder (wire 1)
+    try testing.expectEqual(@as(u8, 1), @intFromEnum(mosaic.Kind.cylinder));
+    // [spec/render_spec.toml:1511] primitive mesh (wire 9)
+    try testing.expectEqual(@as(u8, 9), @intFromEnum(mosaic.Kind.mesh));
 }
 
 test "SPEC-2: the primitive vocabulary round-trips name <-> wire" {
@@ -66,6 +70,18 @@ test "SPEC-2: the primitive vocabulary round-trips name <-> wire" {
         try testing.expectEqual(@as(u8, 5), by_name.wire);
         try testing.expectEqual(reg.byWire(5).?, by_name);
     }
+    // [spec/render_spec.toml:1501] cylinder
+    {
+        const by_name = reg.byName("cylinder").?;
+        try testing.expectEqual(@as(u8, 1), by_name.wire);
+        try testing.expectEqual(reg.byWire(1).?, by_name);
+    }
+    // [spec/render_spec.toml:1511] mesh
+    {
+        const by_name = reg.byName("mesh").?;
+        try testing.expectEqual(@as(u8, 9), by_name.wire);
+        try testing.expectEqual(reg.byWire(9).?, by_name);
+    }
     try testing.expect(reg.byWire(0xFF) == null);
 }
 
@@ -82,17 +98,21 @@ test "SPEC-3: the drawq row ABI is the spec's 24 B packed row" {
 
 test "SPEC-4: the drawq plane carries every spec kind (configure/append/read)" {
     // one slot per spec primitive, capacity 2 each
-    const kinds = [4]u8{
+    const kinds = [6]u8{
         0, // [spec/render_spec.toml:1461] sphere
         7, // [spec/render_spec.toml:1471] glow
         8, // [spec/render_spec.toml:1481] capsule
         5, // [spec/render_spec.toml:1491] box
+        1, // [spec/render_spec.toml:1501] cylinder
+        9, // [spec/render_spec.toml:1511] mesh
     };
-    const caps = [4]u16{
+    const caps = [6]u16{
         2, // [spec/render_spec.toml:1461] sphere
         2, // [spec/render_spec.toml:1471] glow
         2, // [spec/render_spec.toml:1481] capsule
         2, // [spec/render_spec.toml:1491] box
+        2, // [spec/render_spec.toml:1501] cylinder
+        2, // [spec/render_spec.toml:1511] mesh
     };
     drawq.configure(&kinds, &caps);
     drawq.beginFrame();
@@ -104,7 +124,7 @@ test "SPEC-4: the drawq plane carries every spec kind (configure/append/read)" {
         try testing.expectEqual(@as(usize, 1), rows.len);
         try testing.expectEqual(@as(u16, 5), rows[0].token);
     }
-    try testing.expectEqual(@as(u32, 4), drawq.totalRows());
+    try testing.expectEqual(@as(u32, 6), drawq.totalRows());
     try testing.expect(!drawq.overflowed());
     // overflow is LOUD (the manifest's capacities are HARD ring limits)
     drawq.append(0, .{ .cx = 0, .cy = 0, .cz = 0, .r = 0, .rgba = 0 });
@@ -118,21 +138,21 @@ test "SPEC-5: SPEC_HASH is the Rust registry's hash (the shared pin)" {
     // the literal below is generated FROM the same hash that stamped
     // compiler/src/gen_spec_registry.rs; gen_spec_gates.rs re-reads the
     // Zig file off disk — both directions covered, one source of truth
-    try testing.expectEqual(@as(u64, 0xa48d885b1fba5095), reg.SPEC_HASH);
+    try testing.expectEqual(@as(u64, 0x7d20eda5cecafe1f), reg.SPEC_HASH);
 }
 
 test "SPEC-6: the style-node and opcode routing tables are the spec's" {
     try testing.expectEqual(@as(usize, 5), reg.style_nodes.len);
     try testing.expectEqual(@as(usize, 225), reg.opcodes.len);
-    // [spec/render_spec.toml:1514] style_node light
+    // [spec/render_spec.toml:1590] style_node light
     try testing.expect(std.mem.eql(u8, reg.style_nodes[0].dsl_field, "light"));
-    // [spec/render_spec.toml:1527] style_node sun
+    // [spec/render_spec.toml:1603] style_node sun
     try testing.expect(std.mem.eql(u8, reg.style_nodes[1].dsl_field, "sun"));
-    // [spec/render_spec.toml:1536] style_node ramp
+    // [spec/render_spec.toml:1612] style_node ramp
     try testing.expect(std.mem.eql(u8, reg.style_nodes[2].dsl_field, "ramp"));
-    // [spec/render_spec.toml:1542] style_node fog
+    // [spec/render_spec.toml:1618] style_node fog
     try testing.expect(std.mem.eql(u8, reg.style_nodes[3].dsl_field, "fog"));
-    // [spec/render_spec.toml:1552] style_node quantize
+    // [spec/render_spec.toml:1628] style_node quantize
     try testing.expect(std.mem.eql(u8, reg.style_nodes[4].dsl_field, "quantize"));
     // every opcode row: name -> code -> back (v81: the full table)
     for (&reg.opcodes) |*oc| {

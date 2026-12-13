@@ -116,6 +116,11 @@ pub const LayoutTable = struct {
     /// NO existing base or length moves and MEM_SIZE stays 8 MB.
     parent_ids: Region,
 
+    /// The analytic drawq plane's arena (v93 render slice: OUTSIDE c.mem).
+    /// base stays 0 — the memory is an OutArena reservation, not an image
+    /// offset. `len` is published when the section is reserved.
+    drawq: Region,
+
     /// The current profile's map, base-for-base. Pinned below at comptime.
     pub fn legacyDefault() LayoutTable {
         return .{
@@ -144,6 +149,7 @@ pub const LayoutTable = struct {
                 .base = c.ADDR_COLDGEN + c.MAX_TYPES * c.MAX_ENT * 2,
                 .len = c.MAX_TYPES * c.MAX_ENT * 2,
             },
+            .drawq = .{ .base = 0, .len = 0 },
         };
     }
 
@@ -368,7 +374,7 @@ pub const SimArena = struct {
 /// Base and length live in `LayoutTable`; every access asks the table
 /// (`addr()` / `len()`), never a constant. Used bytes are reported by the
 /// section owner (see `usedOf`), because only it knows the live cursor.
-pub const Section = enum { code, extra, stream, spatial_grid, transients };
+pub const Section = enum { code, extra, stream, spatial_grid, transients, drawq };
 
 pub const OutArena = struct {
     code: Region,
@@ -376,6 +382,7 @@ pub const OutArena = struct {
     stream: Region,
     spatial_grid: Region,
     transients: Region,
+    drawq: Region,
 
     pub fn from(table: *const LayoutTable) OutArena {
         return .{
@@ -384,6 +391,7 @@ pub const OutArena = struct {
             .stream = table.stream,
             .spatial_grid = table.spatial_grid,
             .transients = table.transients,
+            .drawq = table.drawq,
         };
     }
 
@@ -394,12 +402,13 @@ pub const OutArena = struct {
             .stream => self.stream,
             .spatial_grid => self.spatial_grid,
             .transients => self.transients,
+            .drawq => self.drawq,
         };
     }
 
     pub fn budget(self: OutArena) u32 {
         return self.code.len +| self.extra.len +| self.stream.len +|
-            self.spatial_grid.len +| self.transients.len;
+            self.spatial_grid.len +| self.transients.len +| self.drawq.len;
     }
 };
 

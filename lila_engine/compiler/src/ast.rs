@@ -562,6 +562,10 @@ pub enum Stmt {
     /// #arch atom is resolved by the checker against the render block's
     /// slot table.
     DrawQ {
+        /// the spec's six-kind code (0..5), or None for the 6-arg form
+        /// (the slot's declared kind). Carried on the wire as the high
+        /// bits of the opcode's slot byte (slot is 4 bits).
+        kind: Option<u8>,
         arch: u16,
         x: Expr,
         y: Expr,

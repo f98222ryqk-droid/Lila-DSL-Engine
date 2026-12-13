@@ -674,8 +674,14 @@ export fn lila_swept(hw: i32, hh: i32, ax: i32, ay: i32, avx: i32, avy: i32, bx:
 // [0, 65535] (the v79 token arity; per-kind meaning by the manifest's
 // contract: capsule Q8.8 half-length, sphere/glow/box ignored).
 
-pub export fn lila_drawq(slot: i32, x: i32, y: i32, z: i32, r: i32, tok: i32, rgba: i32) void {
-    const s: u32 = @as(u32, @bitCast(slot)) & 0xFF;
+pub export fn lila_drawq(pslot: i32, x: i32, y: i32, z: i32, r: i32, tok: i32, rgba: i32) void {
+    // a = slot (4 bits) | kind code (high bits): 0 = the 6-arg form (inherit
+    // the slot's declared kind), k+1 = the spec row kind k. v18 carts carry
+    // a plain slot, so the mask keeps them byte-identical.
+    const pk: u32 = @bitCast(pslot);
+    const s: u32 = pk & 0xF;
+    const kc: u8 = @truncate((pk >> 4) & 0x7);
+    const kind: u8 = if (kc == 0) drawq_plane.KIND_INHERIT else kc - 1;
     // v88 T4: a SoA-BOUND slot reads its rows straight from the DENSE
     // entity plane at render time (lila_mosaic.buildFromSoa) — the ring
     // row would be redundant: skip it (the leaf's cost is one slice scan
@@ -687,7 +693,7 @@ pub export fn lila_drawq(slot: i32, x: i32, y: i32, z: i32, r: i32, tok: i32, rg
     const fz: f32 = @as(f32, @floatFromInt(z)) / 256.0;
     const fr: f32 = @as(f32, @floatFromInt(r)) / 256.0;
     const t: i32 = @min(@max(tok, 0), 65535);
-    drawq_plane.append(s, .{
+    drawq_plane.append(s, kind, .{
         .cx = fx,
         .cy = fy,
         .cz = fz,

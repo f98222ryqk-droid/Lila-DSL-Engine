@@ -249,14 +249,31 @@ pub fn buildFromDrawq() i32 {
     const plane = @import("drawq_plane.zig");
     var n: u32 = 0;
     const total = plane.totalRows();
-    if (total > mosaic.MOSAIC_MAX_PRIMS) return ERR_BAD_COUNT; // the checker/loader ceilings make this unreachable — loud anyway
+    // The ROW plane has no ceiling (capacity = the OutArena's rows). The
+    // analytic TABLE is a separate, fixed 2K renderer budget; more rows
+    // than that render nothing this frame (rows stay streaming in the
+    // plane for the host feed) instead of failing the frame.
+    if (total > mosaic.MOSAIC_MAX_PRIMS) return build(&drawq_specs, 0);
     var s: u32 = 0;
     const n_slots = plane.slotCount_all();
     while (s < n_slots) : (s += 1) {
-        const kind_byte = plane.slotKind(s);
         var ri: u32 = 0;
         const nr = plane.slotCount(s);
         while (ri < nr) : (ri += 1) {
+            // v93: a 64 B row carries its own kind; the legacy 24 B row
+            // uses the slot's declared kind (unchanged). The row kind is
+            // mapped to the manifest's wire byte the switch speaks.
+            const kind_byte = if (plane.rowBytes() == 64)
+                switch (plane.kindAt(s, ri)) {
+                    0 => @as(u8, 0), // sphere
+                    1 => 7, // glow
+                    2 => 5, // box
+                    3 => 1, // cylinder
+                    4 => 8, // capsule
+                    else => plane.slotKind(s), // inherit / mesh
+                }
+            else
+                plane.slotKind(s);
             // v89: the row view (per-slot stride — a folded slot's baked
             // constants re-inject here, a varying field rides the 24 B
             // row; the exact bytes the uniform path would stage)
@@ -299,6 +316,16 @@ pub fn buildFromDrawq() i32 {
                     sp.a = row.r;
                     sp.b = row.r;
                     sp.c = row.r;
+                },
+                9 => continue, // mesh is not analytic (spec: analytic=false) — the row stays in the plane for the host path
+                1 => { // cylinder: radius r, z-slab from the Q8.8 token
+                    const hl: f32 = @as(f32, @floatFromInt(row.token)) / 256.0;
+                    sp.kind = .cylinder;
+                    sp.a = row.r;
+                    sp.b = row.r;
+                    sp.c = row.r;
+                    sp.z0 = -hl;
+                    sp.z1 = hl;
                 },
                 else => return ERR_BAD_SPEC, // the loader refuses foreign bytes; a host-side configure is loud here too
             }

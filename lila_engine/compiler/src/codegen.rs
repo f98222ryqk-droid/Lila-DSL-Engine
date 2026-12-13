@@ -895,7 +895,7 @@ impl<'a> Gen<'a> {
                 self.instrs.push(Instr::a(OP_DRAW3D, id as i32));
                 Ok(())
             }
-            Stmt::DrawQ { arch, x, y, z, r, tok, rgba } => {
+            Stmt::DrawQ { kind, arch, x, y, z, r, tok, rgba } => {
                 // v78 STAGED-B / v79 WAVE 3: a = the archetype SLOT
                 // (declaration order); stack args pushed in source order —
                 // the VM pops rgba, tok, r, z, y, x and appends the packed
@@ -914,7 +914,14 @@ impl<'a> Gen<'a> {
                 self.gen_num_fixed(r, env, f, refs)?;
                 self.gen_num_fixed(tok, env, f, refs)?;
                 self.gen_expr(rgba, env, f, refs)?;
-                self.instrs.push(Instr::a(OP_DRAWQ, slot as i32));
+                // the slot is 4 bits; the kind rides the high bits (0 = the
+                // 6-arg form, k+1 = the spec kind k). v18 carts encode a
+                // plain slot (high bits zero) and take the legacy row path.
+                let kc: i32 = match kind {
+                    Some(k) => (*k as i32) + 1,
+                    None => 0,
+                };
+                self.instrs.push(Instr::a(OP_DRAWQ, (slot as i32) | (kc << 4)));
                 Ok(())
             }
             Stmt::Draw3DI { verts, nv, idx, ni, x, y, z, yaw, rgba } => {

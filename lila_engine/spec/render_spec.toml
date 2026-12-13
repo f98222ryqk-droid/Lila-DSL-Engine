@@ -1498,6 +1498,82 @@ bin_strategy = "box_hull"               # G12: oriented slab hull binning
 token        = "ignored"
 doc          = "the oriented architectural primitive — walls/floors (wave 2)"
 
+[[primitive]]
+name         = "cylinder"
+id           = 1
+zig_kind     = "cylinder"
+zig_solver   = "mosaic.tracePrim"       # the capped elliptical cylinder
+wgsl_solver  = "cylinder_quad"
+bin_strategy = "exact_conic"
+token        = "ignored"
+doc          = "the analytic cylinder under the r == a == b archetype contract"
+
+[[primitive]]
+name         = "mesh"
+id           = 9
+zig_kind     = "mesh"
+zig_solver   = "render3d.draw3d"        # the meshlet path, not an analytic solve
+wgsl_solver  = "mesh_surface"
+bin_strategy = "box_hull"
+token        = "ignored"
+analytic     = false
+doc          = "a mesh archetype drawn through the meshlet path (no analytic solve)"
+
+# ---------------------------------------------------------------------------
+# [[drawq_row]] — THE DRAWQ ROW ABI. One row per block. `bytes`/`align` are
+# the packed row size and alignment; the runtime struct (drawq_plane.Row64)
+# is cross-pinned to them at Zig comptime. `wire_ver` is the .libyte version
+# that carries this row shape; older versions keep the legacy 24 B row.
+# ---------------------------------------------------------------------------
+[[drawq_row]]
+name     = "row64"
+bytes    = 64
+align    = 64
+wire_ver = 19
+doc      = "the analytic drawq row: 64 B, 64-byte aligned, carries a kind byte"
+
+# ---------------------------------------------------------------------------
+# [[drawq_kind]] — THE ROW KIND VOCABULARY. Six analytic kinds, one wire
+# byte each. `prim` names the [[primitive]] row the kind routes to. The
+# draw statement's optional kind argument, the checker's inference and the
+# loader's trailer all read this table (generated, never hand-written).
+# ---------------------------------------------------------------------------
+[[drawq_kind]]
+name = "sphere"
+id   = 0
+prim = "sphere"
+doc  = "a sphere (the ellipsoid under a == b == c)"
+
+[[drawq_kind]]
+name = "glow"
+id   = 1
+prim = "glow"
+doc  = "an unoccluded emission field"
+
+[[drawq_kind]]
+name = "box"
+id   = 2
+prim = "box"
+doc  = "an oriented box"
+
+[[drawq_kind]]
+name = "cylinder"
+id   = 3
+prim = "cylinder"
+doc  = "a capped cylinder"
+
+[[drawq_kind]]
+name = "capsule"
+id   = 4
+prim = "capsule"
+doc  = "a spherocylinder"
+
+[[drawq_kind]]
+name = "mesh"
+id   = 5
+prim = "mesh"
+doc  = "a mesh archetype (the meshlet path)"
+
 # -----------------------------------------------------------------------------
 # [[style_node]] — the style block vocabulary (`style #n { <field>: ...; }`).
 # `kernel` marks nodes that participate in the fused style kernel (flat

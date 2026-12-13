@@ -2140,8 +2140,9 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const off = drawParentOffset();
             x +%= off[0]; y +%= off[1];
             c.draw_probe[0] = x; c.draw_probe[1] = y;
-            const slot: i32 = @intCast(@as(u32, @bitCast(a)) & 0xFF);
-            aot_bridge.lila_drawq(slot, x, y, z, r, tok, rgba);
+            // a = slot (4 bits) | kind code (high bits, 0 = the 6-arg form).
+            // The ONE leaf decodes it; v18 carts carry a plain slot.
+            aot_bridge.lila_drawq(a, x, y, z, r, tok, rgba);
         },
         // ---------------- v12: articulated 3D (mat4/quat over arrays) ----
         c.OP_QUAT_AA => {

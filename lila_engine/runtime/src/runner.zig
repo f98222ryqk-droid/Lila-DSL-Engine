@@ -1193,7 +1193,22 @@ pub fn main(init: std.process.Init) !void {
     // interp dump vs an --aot dump comparing byte-identical is the PLANE
     // leg of the tier differential (the movie chain covers only c.mem).
     if (dump_drawq_path) |dp| {
-        var dbuf: [4 + 4 + 4 + 4 + 4 + 16 * (1 + 4) + 2048 * 24]u8 = undefined;
+        // format 2: header [DQPL][ver u32][row_abi u32][n_slots u32]
+        // [total u32][overflow i32], then per slot [kind u8][count u32]
+        // and per row [24 B full view][kind u8]. HEAP-ALLOCATED and sized
+        // by the plane — a >10,000-row frame has no dump ceiling either.
+        const n_slots = drawq_plane.slotCount_all();
+        var total: u32 = 0;
+        var s: u32 = 0;
+        while (s < n_slots) : (s += 1) total += drawq_plane.slotCount(s);
+        // v1 is the legacy shape (24 B rows, no kind byte) so the existing
+        // DQPL readers keep working; only the 64 B row writes v2.
+        const v2 = drawq_plane.rowBytes() == 64;
+        const row_extra: usize = if (v2) 1 else 0;
+        const head_bytes: usize = if (v2) 28 else 20;
+        const need = head_bytes + @as(usize, n_slots) * 5 + @as(usize, total) * (24 + row_extra);
+        const dbuf = std.heap.page_allocator.alloc(u8, need) catch return error.OutOfMemory;
+        defer std.heap.page_allocator.free(dbuf);
         var dn: usize = 0;
         const put32 = struct {
             fn f(b: []u8, at: *usize, v: u32) void {
@@ -1203,33 +1218,35 @@ pub fn main(init: std.process.Init) !void {
         }.f;
         @memcpy(dbuf[0..4], "DQPL");
         dn = 4;
-        put32(&dbuf, &dn, 1); // format version
-        const n_slots = drawq_plane.slotCount_all();
-        var total: u32 = 0;
-        var s: u32 = 0;
-        while (s < n_slots) : (s += 1) total += drawq_plane.slotCount(s);
-        put32(&dbuf, &dn, n_slots);
-        put32(&dbuf, &dn, total);
-        put32(&dbuf, &dn, @bitCast(drawq_plane.overflowSlot()));
+        put32(dbuf, &dn, if (v2) 2 else 1); // format version
+        if (v2) put32(dbuf, &dn, drawq_plane.rowBytes());
+        put32(dbuf, &dn, n_slots);
+        put32(dbuf, &dn, total);
+        put32(dbuf, &dn, @bitCast(drawq_plane.overflowSlot()));
         s = 0;
         while (s < n_slots) : (s += 1) {
             dbuf[dn] = drawq_plane.slotKind(s);
             dn += 1;
-            put32(&dbuf, &dn, drawq_plane.slotCount(s));
+            put32(dbuf, &dn, drawq_plane.slotCount(s));
             var ri: u32 = 0;
             const nr = drawq_plane.slotCount(s);
             while (ri < nr) : (ri += 1) {
                 // v87 R3 (v89 per-slot stride): the dump serializes the
                 // FULL 24 B view (the folded slot's baked constants
                 // re-injected, a varying field read from its 24 B row —
-                // the bytes are the 24 B path's, the format is unchanged)
+                // the bytes are the 24 B path's), plus the row's resolved
+                // kind byte (v93: the six-kind round trip's proof).
                 const full = drawq_plane.rowFullAt(s, ri);
                 @memcpy(dbuf[dn..][0..24], std.mem.asBytes(&full));
                 dn += 24;
+                if (v2) {
+                    dbuf[dn] = drawq_plane.kindAt(s, ri);
+                    dn += 1;
+                }
             }
         }
         try dir.writeFile(io, .{ .sub_path = dp, .data = dbuf[0..dn] });
-        std.debug.print("drawq plane: {d} slots, {d} rows, overflow slot {d} -> {s} ({d}B)\n", .{ n_slots, total, drawq_plane.overflowSlot(), dp, dn });
+        std.debug.print("drawq plane: {d} slots, {d} rows, {d} B rows, {d} B arena, {d} row capacity, overflow slot {d} -> {s} ({d}B)\n", .{ n_slots, total, drawq_plane.rowBytes(), drawq_plane.arenaBytes(), drawq_plane.arenaCapacityRows(), drawq_plane.overflowSlot(), dp, dn });
     }
 
     // v85: --ppm FILE — the LAST frame presented (THE SCREENSHOT). The

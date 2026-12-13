@@ -1695,3 +1695,68 @@ stubbed would be vacuous, so it is NOT written. The trig legs live in
 - `render_gate.sh`: steps 0-3 PASS, step 4 stops on
   `runtime/src/test_render_gen.zig` FileNotFound (the file is absent at
   4c5d4a5; not caused by this change).
+
+## Part 3 — OP_DRAWQ through OutArena, 64 B rows, six kinds (completes the slice)
+
+The earlier "BLOCKED: part 3" note is superseded: the spec is the owner's
+declared route for a new ABI, so the row and the kind vocabulary now come
+from `spec/render_spec.toml` + `cargo build`.
+
+### The ABI (spec-driven)
+- `[[primitive]] cylinder` (id 1) and `mesh` (id 9, `analytic = false`).
+- `[[drawq_row]] row64`: 64 bytes, 64-byte align, `wire_ver = 19`.
+- `[[drawq_kind]]` x6: sphere=0, glow=1, box=2, cylinder=3, capsule=4,
+  mesh=5; each names its `prim`. The generator emits the Rust
+  `DRAWQ_KINDS`/`drawq_kind_id`/`drawq_kind_prim` and the Zig
+  `drawq_kinds`/`drawqKindId`/`drawqKindPrim`, and pins `drawq.Row64`'s
+  size/kind offset at comptime.
+- Generated: `compiler/src/gen_spec_registry.rs`, `gen_opcodes.rs`,
+  `gen_spec_gates.rs`, `runtime/src/gen_spec_registry.zig`,
+  `gen_gates.zig`, `gen_host_abi.zig` (plus the re-emitted
+  `render_gen_*_fixture.zig` files). No generated file was hand-edited.
+
+### Rows and capacity
+- `drawq_plane.Row64` (64 B, kind at offset 22); the legacy 24 B `Row`
+  and `RowFull` are untouched and still the v18 shape.
+- `OutArena` gained a sixth section, `.drawq`; the plane reserves what the
+  cart declares (sum of cap*stride, capped by the 8 MiB `CAP_BYTES`), and
+  a full arena latches `ERR_LIMIT_OUT_ARENA` (-34). The 2048-ring law is
+  gone from the loader, the checker and the inferred caps.
+- The kind rides the high bits of OP_DRAWQ's slot byte (slot is 4 bits;
+  0 = the 6-arg form, k+1 = kind k), so no wire operand was added and the
+  three AOT emitters pass `a` unchanged. A kinded cart is wire v19 and its
+  trailer gains the `row_abi` byte; kind-less carts stay v18 byte-identically.
+
+### Six kinds
+- `Stmt::DrawQ` carries `kind: Option<u8>`; the parser accepts the
+  optional `drawq(#a, sphere, ...)` argument, the codegen packs it, the
+  loader passes `row_abi`, the VM/C/LLVM tiers hand the packed byte to the
+  one `lila_drawq` leaf, and `checker::infer_render_decl` maps each kind to
+  its `PrimKind` (glow only remains the no-kind fallback). `lila_mosaic`
+  reads the per-row kind for 64 B rows, maps cylinder, and skips mesh
+  (spec `analytic = false`). A frame with more rows than the 2K analytic
+  TABLE renders an empty table (rows stay in the plane) instead of failing.
+
+### Gate
+New `scripts/test_ts_drawq_arena.sh`, corruption first: a foreign row kind
+(0xFF) must exit non-zero (it does: rc=-6), then the clean cart passes.
+- trig: sin/cos 2.4699e-7 / 2.3264e-7 at 5,000 rad and 2.5033e-7 /
+  2.4478e-7 at 10,000 rad (f64 reference, both < 1e-6)
+- one frame: 10,002 primitives, 64 B rows, 4,194,304 B arena, 65,536-row
+  capacity, no overflow
+- `stateHash(0)` bit-identical before and after the 10,002 appends
+  (`runtime/src/test_drawq_arena.zig`, 643,072 B arena, 10,048 rows)
+- six-kind round trip through a real .libyte: row kinds [0,1,2,3,4,5]
+- legacy control: a v18 cart still dumps the v1/24 B shape
+
+### Gates at this commit
+- `cargo test --release`: 377 lib + 195 bin = **572 passed, 0 failed**
+  (3 ignored)
+- `test_state_gate.sh`: **90/90** state, **9/9** snapshot (no re-record)
+- `test_fp_rules.sh`: PASS
+- `test_auto_render.sh`: 19/19 PASS (the inferred slot cap is now the u16
+  wire cap 65535; the analytic table still clamps to the 2048 ABI ceiling)
+- `test_out_arena.sh`: PASS (4 reserve tests, 38,760 verts, goldens, wasm)
+- `render_gate.sh`: steps 0-3 PASS; step 4 still stops on the missing
+  `runtime/src/test_render_gen.zig` (absent at 4c5d4a5 — known repo gap)
+- `test_ts_drawq_arena.sh`: PASS

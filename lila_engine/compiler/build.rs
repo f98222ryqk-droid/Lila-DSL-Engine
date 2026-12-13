@@ -155,6 +155,20 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
             ("wgsl_solver", "string", true),
             ("bin_strategy", "string", true),
             ("token", "string", true),
+            ("analytic", "bool", false),
+            ("doc", "string", false),
+        ],
+        "drawq_row" => &[
+            ("name", "string", true),
+            ("bytes", "integer", true),
+            ("align", "integer", true),
+            ("wire_ver", "integer", true),
+            ("doc", "string", false),
+        ],
+        "drawq_kind" => &[
+            ("name", "string", true),
+            ("id", "integer", true),
+            ("prim", "string", true),
             ("doc", "string", false),
         ],
         "style_node" => &[
@@ -189,7 +203,7 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
     }
 }
 
-const SECTIONS: &[&str] = &["opcode", "primitive", "style_node", "host_intrinsic"];
+const SECTIONS: &[&str] = &["opcode", "primitive", "drawq_row", "drawq_kind", "style_node", "host_intrinsic"];
 
 // ---------------------------------------------------------------------------
 // the strict, line-aware TOML-subset parser
@@ -463,6 +477,33 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
                     return Err(format!("spec/render_spec.toml:{}: primitive '{}' token '{}' not in the set (ignored | half_length_q8)", e.line, e.name(), token));
                 }
             }
+            "drawq_row" => {
+                let bytes = e.int_field("bytes").unwrap();
+                let align = e.int_field("align").unwrap();
+                let wire_ver = e.int_field("wire_ver").unwrap();
+                if !(1..=1024).contains(&bytes) {
+                    return Err(format!("spec/render_spec.toml:{}: drawq_row '{}' bytes {} outside 1..=1024", e.line, e.name(), bytes));
+                }
+                if align <= 0 || (align & (align - 1)) != 0 {
+                    return Err(format!("spec/render_spec.toml:{}: drawq_row '{}' align {} must be a power of two", e.line, e.name(), align));
+                }
+                if bytes % align != 0 {
+                    return Err(format!("spec/render_spec.toml:{}: drawq_row '{}' bytes {} is not a multiple of align {}", e.line, e.name(), bytes, align));
+                }
+                if !(1..=255).contains(&wire_ver) {
+                    return Err(format!("spec/render_spec.toml:{}: drawq_row '{}' wire_ver {} outside 1..=255", e.line, e.name(), wire_ver));
+                }
+            }
+            "drawq_kind" => {
+                let id = e.int_field("id").unwrap();
+                if !(0..=254).contains(&id) {
+                    return Err(format!("spec/render_spec.toml:{}: drawq_kind '{}' id {} outside 0..=254", e.line, e.name(), id));
+                }
+                let prim = e.str_field("prim").unwrap();
+                if !entries.iter().any(|p| p.section == "primitive" && p.name() == prim) {
+                    return Err(format!("spec/render_spec.toml:{}: drawq_kind '{}' prim '{}' is not a [[primitive]]", e.line, e.name(), prim));
+                }
+            }
             "style_node" => {
                 if let (Some(lo), Some(hi)) = (e.int_field("min_levels"), e.int_field("max_levels")) {
                     if lo >= hi {
@@ -559,6 +600,19 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
             ));
         }
     }
+    // unique drawq_kind ids (the row's kind byte) — the ABI demands it
+    let mut seen_dk: Vec<(i64, &str, u32)> = Vec::new();
+    for e in entries.iter().filter(|e| e.section == "drawq_kind") {
+        let id = e.int_field("id").unwrap();
+        if let Some((_, prev, line)) = seen_dk.iter().find(|(i, _, _)| *i == id) {
+            return Err(format!(
+                "spec/render_spec.toml:{}: drawq_kind '{}' id {} already claimed by '{}' (line {}) — wire bytes must be unique",
+                e.line, e.name(), id, prev, line
+            ));
+        }
+        seen_dk.push((id, e.name(), e.line));
+    }
+
     // unique primitive ids (wire bytes) — the ABI demands it
     let ids: Vec<(i64, u32, &str)> = entries
         .iter()
@@ -984,6 +1038,16 @@ fn emit_rust_registry(entries: &[Entry], hash: u64) -> String {
         let _ = writeln!(o, "    }}\n");
     }
 
+    o.push_str("    /// true when the primitive has an analytic solver (a mesh does not)\n");
+    o.push_str("    pub const fn analytic(self) -> bool {\n");
+    o.push_str("        match self {\n");
+    for p in &prims {
+        let _ = writeln!(o, "            // [spec/render_spec.toml:{}]", p.line);
+        let _ = writeln!(o, "            PrimKind::{} => {},", camel(p.name()), p.bool_field("analytic").unwrap_or(true));
+    }
+    o.push_str("        }\n");
+    o.push_str("    }\n\n");
+
     o.push_str("    /// the drawq row's u16 token payload semantics (the 24 B ABI's\n");
     o.push_str("    /// per-kind contract — lila_mosaic.zig's buildFromDrawq decodes it)\n");
     o.push_str("    pub const fn token_semantics(self) -> TokenSemantics {\n");
@@ -1030,6 +1094,32 @@ fn emit_rust_registry(entries: &[Entry], hash: u64) -> String {
         }
     }
     o.push_str("}\n\n");
+
+    // ---- the drawq row ABI + the six-kind vocabulary ----
+    let rows: Vec<&Entry> = entries.iter().filter(|e| e.section == "drawq_row").collect();
+    let dks: Vec<&Entry> = entries.iter().filter(|e| e.section == "drawq_kind").collect();
+    let row = *rows.first().expect("the spec declares a [[drawq_row]]");
+    o.push_str("// ---------------------------------------------------------------------------\n");
+    o.push_str("// [[drawq_row]] — the analytic draw row ABI (the 64 B aligned row)\n");
+    o.push_str("// ---------------------------------------------------------------------------\n");
+    let _ = writeln!(o, "/// the drawq row's packed size in bytes (spec line {})", row.line);
+    let _ = writeln!(o, "pub const DRAWQ_ROW_BYTES: usize = {};", row.int_field("bytes").unwrap());
+    let _ = writeln!(o, "/// the row's alignment (every row starts on this boundary)");
+    let _ = writeln!(o, "pub const DRAWQ_ROW_ALIGN: usize = {};", row.int_field("align").unwrap());
+    let _ = writeln!(o, "/// the .libyte version that carries this row shape (older versions keep 24 B)");
+    let _ = writeln!(o, "pub const DRAWQ_ROW_WIRE_VER: u8 = {};", row.int_field("wire_ver").unwrap());
+    o.push('\n');
+    o.push_str("/// One row kind: the row's kind byte and the primitive it routes to.\n");
+    o.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct DrawqKindSpec {\n    pub name: &'static str,\n    pub id: u8,\n    pub prim: &'static str,\n    pub spec_line: u32,\n}\n\n");
+    let _ = writeln!(o, "/// every declared row kind, in spec order ({} kinds)", dks.len());
+    let _ = writeln!(o, "pub const DRAWQ_KINDS: [DrawqKindSpec; {}] = [", dks.len());
+    for d in &dks {
+        let _ = writeln!(o, "    // [spec/render_spec.toml:{}] drawq_kind {}", d.line, d.name());
+        let _ = writeln!(o, "    DrawqKindSpec {{ name: \"{}\", id: {}, prim: \"{}\", spec_line: {} }},", d.name(), d.int_field("id").unwrap(), d.str_field("prim").unwrap(), d.line);
+    }
+    o.push_str("];\n\n");
+    o.push_str("/// the row kind byte for a DSL name (the parser's kind argument)\npub fn drawq_kind_id(name: &str) -> Option<u8> {\n    DRAWQ_KINDS.iter().find(|k| k.name == name).map(|k| k.id)\n}\n\n");
+    o.push_str("/// the primitive name a row kind routes to (the checker's inference)\npub fn drawq_kind_prim(id: u8) -> Option<&'static str> {\n    DRAWQ_KINDS.iter().find(|k| k.id == id).map(|k| k.prim)\n}\n\n");
 
     // ---- style nodes ----
     o.push_str("// ---------------------------------------------------------------------------\n");
@@ -1200,6 +1290,8 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
     o.push_str("    wgsl_solver: []const u8,\n");
     o.push_str("    bin: BinStrategy,\n");
     o.push_str("    token: TokenSemantics,\n");
+    o.push_str("    /// false for a mesh archetype (the meshlet path, no analytic solve)\n");
+    o.push_str("    analytic: bool,\n");
     o.push_str("    spec_line: u32,\n");
     o.push_str("};\n\n");
     let _ = writeln!(o, "/// the primitive vocabulary, in spec order ({} primitives)", prims.len());
@@ -1211,7 +1303,7 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
         }
         let _ = writeln!(
             o,
-            "    .{{ .name = \"{}\", .wire = {}, .zig_kind = \"{}\", .zig_solver = \"{}\", .wgsl_solver = \"{}\", .bin = .{}, .token = .{}, .spec_line = {} }},",
+            "    .{{ .name = \"{}\", .wire = {}, .zig_kind = \"{}\", .zig_solver = \"{}\", .wgsl_solver = \"{}\", .bin = .{}, .token = .{}, .analytic = {}, .spec_line = {} }},",
             p.name(),
             p.int_field("id").unwrap(),
             p.str_field("zig_kind").unwrap(),
@@ -1219,10 +1311,46 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
             p.str_field("wgsl_solver").unwrap(),
             p.str_field("bin_strategy").unwrap(),
             p.str_field("token").unwrap(),
+            p.bool_field("analytic").unwrap_or(true),
             p.line
         );
     }
     o.push_str("};\n\n");
+
+    // ---- the drawq row ABI + the six-kind vocabulary ----
+    let rows: Vec<&Entry> = entries.iter().filter(|e| e.section == "drawq_row").collect();
+    let dks: Vec<&Entry> = entries.iter().filter(|e| e.section == "drawq_kind").collect();
+    let row = *rows.first().expect("the spec declares a [[drawq_row]]");
+    let _ = writeln!(o, "/// the drawq row's packed size (spec/render_spec.toml:{})", row.line);
+    let _ = writeln!(o, "pub const DRAWQ_ROW_BYTES: u32 = {};", row.int_field("bytes").unwrap());
+    let _ = writeln!(o, "/// the row alignment: every row starts on this boundary");
+    let _ = writeln!(o, "pub const DRAWQ_ROW_ALIGN: u32 = {};", row.int_field("align").unwrap());
+    let _ = writeln!(o, "/// the .libyte version that carries the 64 B row (older carts keep 24 B)");
+    let _ = writeln!(o, "pub const DRAWQ_ROW_WIRE_VER: u8 = {};", row.int_field("wire_ver").unwrap());
+    o.push_str("pub const DrawqKindSpec = struct { name: []const u8, id: u8, prim: []const u8, spec_line: u32 };\n\n");
+    let _ = writeln!(o, "/// the six row kinds, in spec order ({} kinds)", dks.len());
+    let _ = writeln!(o, "pub const drawq_kinds = [{}]DrawqKindSpec{{", dks.len());
+    for d in &dks {
+        let _ = writeln!(o, "    // [spec/render_spec.toml:{}] drawq_kind {}", d.line, d.name());
+        let _ = writeln!(o, "    .{{ .name = \"{}\", .id = {}, .prim = \"{}\", .spec_line = {} }},", d.name(), d.int_field("id").unwrap(), d.str_field("prim").unwrap(), d.line);
+    }
+    o.push_str("};\n\n");
+    o.push_str("/// look up a row kind's wire id by name\npub fn drawqKindId(n: []const u8) ?u8 {\n    for (drawq_kinds) |k| { if (std.mem.eql(u8, k.name, n)) return k.id; }\n    return null;\n}\n\n");
+    o.push_str("/// the mosaic Kind a row kind routes to (null for mesh)\npub fn drawqKindPrim(id: u8) ?[]const u8 {\n    for (drawq_kinds) |k| { if (k.id == id) return k.prim; }\n    return null;\n}\n\n");
+    o.push_str("comptime {\n");
+    o.push_str("    // the 64 B row IS the runtime struct: size, alignment and kind offset\n");
+    o.push_str("    if (@sizeOf(drawq.Row64) != DRAWQ_ROW_BYTES)\n");
+    o.push_str("        @compileError(\"drawq.Row64 drifted from the spec's drawq_row bytes\");\n");
+    o.push_str("    if (@sizeOf(drawq.Row64) % DRAWQ_ROW_ALIGN != 0)\n");
+    o.push_str("        @compileError(\"drawq.Row64's size is not a multiple of the spec's drawq_row align\");\n");
+    o.push_str("    if (@offsetOf(drawq.Row64, \"kind\") != 22)\n");
+    o.push_str("        @compileError(\"drawq.Row64.kind drifted from offset 22\");\n");
+    o.push_str("    for (drawq_kinds, 0..) |a, i| {\n");
+    o.push_str("        if (a.id >= 64) @compileError(\"drawq kind id must leave 63..255 free\");\n");
+    o.push_str("        for (drawq_kinds[i + 1 ..]) |b| if (a.id == b.id)\n");
+    o.push_str("            @compileError(\"spec/render_spec.toml: duplicate drawq kind id\");\n");
+    o.push_str("    }\n");
+    o.push_str("}\n\n");
 
     o.push_str("/// look up by wire byte (the drawq plane's slotKind consumer)\n");
     o.push_str("pub fn byWire(w: u8) ?*const PrimSpec {\n");
@@ -1303,6 +1431,7 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
     o.push_str("    // every spec wire byte IS the mosaic.Kind discriminant named by\n");
     o.push_str("    // zig_kind — the drift alarm between spec and solver\n");
     o.push_str("    for (prims) |p| {\n");
+    o.push_str("        if (!p.analytic) continue; // mesh: the meshlet path, no analytic Kind\n");
     o.push_str("        if (@intFromEnum(@field(mosaic.Kind, p.zig_kind)) != p.wire)\n");
     o.push_str("            @compileError(\"spec/render_spec.toml: primitive '\" ++ p.name ++ \"' wire byte != mosaic.Kind.\" ++ p.zig_kind ++ \"'s discriminant (spec line \" ++ std.fmt.comptimePrint(\"{d}\", .{p.spec_line}) ++ \")\");\n");
     o.push_str("    }\n");

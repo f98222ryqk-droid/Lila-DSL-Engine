@@ -132,10 +132,10 @@ else
     head -20 "$M" 2>/dev/null | sed 's/^/    /'
 fi
 
-if grep -q '"capacity": 256' "$M" 2>/dev/null; then
-    ok "the slot capacity is 256 (2048 / 1 slot, clamped to 256)"
+if grep -q '"capacity": 65535' "$M" 2>/dev/null; then
+    ok "the slot capacity is 65535 (the u16 wire cap; the OutArena is the real row ceiling)"
 else
-    bad "the slot capacity is not 256"
+    bad "the slot capacity is not 65535"
 fi
 
 n="$(echo "$out" | grep -c "auto render: no render block declared")"

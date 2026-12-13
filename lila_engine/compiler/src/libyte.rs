@@ -88,6 +88,14 @@ pub fn emitted_version(ctx: &Ctx, fsm_tables: &[Vec<u8>], has_parallel: bool, co
     // ZERO-BYTES law survives: declarations without a call stay on the
     // pre-v78 format (the version is the CODE's property).
     if let Some(code) = code {
+        // v93 render slice: a drawq with an EXPLICIT row kind rides the
+        // high bits of the slot byte (k+1, 0 = the 6-arg form). Any such
+        // site makes the cart v19: the trailer gains a row-abi byte and
+        // the runtime uses the 64 B spec row. Kind-less carts stay v18
+        // (the legacy 24 B row, byte-identical).
+        if code.instrs.iter().any(|i| i.op == crate::codegen::OP_DRAWQ && ((i.a >> 4) & 7) != 0) {
+            return 19;
+        }
         if code.instrs.iter().any(|i| i.op == crate::codegen::OP_DRAWQ) {
             return 18;
         }
@@ -970,6 +978,11 @@ pub fn emit(ctx: &Ctx, code: &Code, fsm_tables: &[Vec<u8>], par_groups: &[Vec<u1
     // exact pre-v78 bytes (zero-bytes law, the sdf posture).
     if has_drawq {
         w.u8(ctx.drawq_wire.len() as u8);
+        // v19: the row-abi byte (1 = the spec's 64 B row). v18 carts have
+        // no such byte (their trailer shape is unchanged).
+        if ver >= 19 {
+            w.u8(1);
+        }
         for (kind, cap) in &ctx.drawq_wire {
             w.u8(*kind);
             w.u16(*cap);

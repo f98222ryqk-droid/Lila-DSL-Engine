@@ -491,16 +491,24 @@ pub fn infer_render_decl(
     if !prog.renders.is_empty() {
         return None;
     }
-    let mut slots: Vec<String> = Vec::new();
+    // one slot per archetype, carrying the FIRST explicit row kind its
+    // draws name (the spec's six-kind vocabulary). A draw with no kind
+    // argument keeps the historical Glow fallback.
+    let mut slots: Vec<(String, Option<u8>)> = Vec::new();
     for f in &prog.fns {
         walk_draws(&f.body, &mut |s| {
-            if let crate::ast::Stmt::DrawQ { arch, .. } = s {
+            if let crate::ast::Stmt::DrawQ { kind, arch, .. } = s {
                 let name = atom_names
                     .get(*arch as usize)
                     .cloned()
                     .unwrap_or_else(|| format!("#{}", arch));
-                if !slots.iter().any(|n| *n == name) {
-                    slots.push(name);
+                match slots.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, existing)) => {
+                        if existing.is_none() {
+                            *existing = *kind;
+                        }
+                    }
+                    None => slots.push((name, *kind)),
                 }
             }
         });
@@ -509,17 +517,26 @@ pub fn infer_render_decl(
         return None;
     }
     let n = slots.len() as u32;
-    let cap = (2048 / n).clamp(16, 256);
+    // The plane's capacity is the OutArena's size at load; the inferred
+    // wire cap is only the author's ceiling. There is no 2048 pool law any
+    // more, so the cap leaves room for a >10,000-row frame.
+    let cap = (65535 / n).max(16);
     let prims = slots
         .into_iter()
-        .map(|name| PrimSlot {
-            kind: PrimKind::Glow,
-            name,
-            capacity: cap,
-            is_static: false,
-            is_packed: false,
-            drawq_const: None,
-            soa_bind: None,
+        .map(|(name, kind)| {
+            let pk = kind
+                .and_then(crate::gen_spec_registry::drawq_kind_prim)
+                .and_then(PrimKind::from_name)
+                .unwrap_or(PrimKind::Glow);
+            PrimSlot {
+                kind: pk,
+                name,
+                capacity: cap,
+                is_static: false,
+                is_packed: false,
+                drawq_const: None,
+                soa_bind: None,
+            }
         })
         .collect::<Vec<_>>();
     Some(RenderDecl {
@@ -607,8 +624,9 @@ mod auto_render_tests {
         assert_eq!(rd.prims.len(), 2, "one slot per distinct archetype atom");
         assert_eq!(rd.prims[0].name, "orbs");
         assert_eq!(rd.prims[1].name, "sparks");
-        let sum: u32 = rd.prims.iter().map(|p| p.capacity).sum();
-        assert!(sum <= 2048, "the ring pool budget must hold: {}", sum);
+        // no 2048 pool law any more: the arena's rows are the ceiling, so
+        // the inferred wire caps leave room for a >10,000-row frame
+        assert!(rd.prims.iter().all(|p| p.capacity == 65535 / 2), "inferred caps: {:?}", rd.prims.iter().map(|p| p.capacity).collect::<Vec<_>>());
         assert!(rd.prims.iter().all(|p| !p.is_static), "nothing specializes on an unproven split");
         // the glow fallback is loud, and the warning names the fix
         let w = inferred_glow_warning(&rd).expect("an inferred glow slot must warn");
@@ -634,6 +652,34 @@ mod auto_render_tests {
         // the single announcement site must stay silent for an authored block:
         // it returns None, so neither the notice nor the glow warning prints
         assert!(announce_auto_render(&prog, &atoms).is_none(), "authored block announces nothing");
+    }
+
+    #[test]
+    fn explicit_row_kinds_infer_all_six_prims() {
+        // the SIX spec kinds, each on its own archetype atom, with no
+        // render block: inference must map kind -> prim, not fall back to
+        // glow for everything (the root cause: Stmt::DrawQ carried no kind)
+        let src = "game { title: \"A\"  width: 96  height: 64  wrap: false }\n\
+                   fn draw() {\n\
+                     drawq(#s, sphere,   1, 1, 0, 1, 0, 0xFFFFFFFF);\n\
+                     drawq(#g, glow,     2, 1, 0, 1, 0, 0xFFFFFFFF);\n\
+                     drawq(#b, box,      3, 1, 0, 1, 0, 0xFFFFFFFF);\n\
+                     drawq(#c, cylinder, 4, 1, 0, 1, 2, 0xFFFFFFFF);\n\
+                     drawq(#p, capsule,  5, 1, 0, 1, 2, 0xFFFFFFFF);\n\
+                     drawq(#m, mesh,     6, 1, 0, 1, 0, 0xFFFFFFFF);\n\
+                   }\n";
+        let (prog, atoms) = parse(src);
+        let rd = infer_render_decl(&prog, &atoms).expect("inferred declaration");
+        use crate::opt::render::PrimKind;
+        let kinds: Vec<PrimKind> = rd.prims.iter().map(|p| p.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![PrimKind::Sphere, PrimKind::Glow, PrimKind::Box, PrimKind::Cylinder, PrimKind::Capsule, PrimKind::Mesh],
+            "all six spec kinds must infer their own prim"
+        );
+        // only the glow slot is unlit, so only it warns
+        let w = inferred_glow_warning(&rd).expect("the glow slot still warns");
+        assert!(w.contains("slot(s) g"), "{}", w);
     }
 
     #[test]
@@ -744,21 +790,16 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
                     "line {}: render #{} declares {} prim slots (max 16 — the drawq plane's slot ceiling)",
                     rd.line, rd.name, rd.prims.len()));
             }
-            let mut ring_sum: u64 = 0;
             let mut wire: Vec<(u8, u16)> = Vec::with_capacity(rd.prims.len());
             for p in &rd.prims {
-                if p.capacity > 2048 {
+                // the wire cap is u16; the LOADER clamps the sum to the
+                // OutArena's real row capacity (the 2048 pool law is gone)
+                if p.capacity > 65535 {
                     return Err(format!(
-                        "line {}: render #{} slot #{} capacity ({}) exceeds the ring ceiling 2048 (LILA_MOSAIC_MAX_PRIMS)",
+                        "line {}: render #{} slot #{} capacity ({}) exceeds the u16 wire cap 65535",
                         rd.line, rd.name, p.name, p.capacity));
                 }
-                ring_sum += p.capacity as u64;
                 wire.push((p.kind.wire_byte(), p.capacity as u16));
-            }
-            if ring_sum > 2048 {
-                return Err(format!(
-                    "line {}: render #{} slot capacities sum to {} (max 2048 — the plane's ring pool)",
-                    rd.line, rd.name, ring_sum));
             }
             wire
         }

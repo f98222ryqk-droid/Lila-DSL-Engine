@@ -209,7 +209,7 @@ fn loadInner(blob: []const u8) i32 {
     // rejects the header loudly instead of parsing the cart with the
     // variants silently missing (every locale-1+ draw would strand on the
     // default string — the same silent-data-loss class, one domain down).
-    if (ver != 1 and ver != 2 and ver != 3 and ver != 4 and ver != 5 and ver != 6 and ver != 7 and ver != 8 and ver != 9 and ver != 10 and ver != 11 and ver != 12 and ver != 13 and ver != 14 and ver != 15 and ver != 16 and ver != 18) return c.ERR_VERSION;
+    if (ver != 1 and ver != 2 and ver != 3 and ver != 4 and ver != 5 and ver != 6 and ver != 7 and ver != 8 and ver != 9 and ver != 10 and ver != 11 and ver != 12 and ver != 13 and ver != 14 and ver != 15 and ver != 16 and ver != 18 and ver != 19) return c.ERR_VERSION;
     // v79: ver 17 is REFUSED ON SIGHT — the retired v78 5-pop drawq arity.
     // A v17 cart would MISEXECUTE on this runtime (five pops against the
     // leaf's six: the stack desyncs and every row after the first lands
@@ -245,7 +245,7 @@ fn loadInner(blob: []const u8) i32 {
     // tampered-up bit misparses entity-schema bytes as the slot table —
     // one law, three fires (the v55/v56 pattern).
     if ((flags & 512 != 0) and ver < 17) return c.ERR_BAD_HEADER;
-    if ((flags & 512 == 0) and ver == 18) return c.ERR_BAD_HEADER;
+    if ((flags & 512 == 0) and ver >= 18) return c.ERR_BAD_HEADER;
     c.game_w = r.u16r();
     c.game_h = r.u16r();
     c.game_wrap = (flags & 1) != 0;
@@ -1595,38 +1595,44 @@ fn loadInner(blob: []const u8) i32 {
         if (rc != 0) return rc;
     }
 
-    // v78 STAGED-B: the DRAWQ slot-table trailer (flags bit 9, wire v18) —
+    // v78 STAGED-B: the DRAWQ slot-table trailer (flags bit 9; v18) —
     // the LAST trailer: [n_slots u8][per slot: kind u8 | cap u16],
-    // declaration order. The loader is the RING AUTHORITY: max 16 slots,
-    // ring sum <= 2048 (the plane's pool == mosaic's 2K content cap) —
-    // ERR_LIMIT_DRAWQ on either breach (the checker mirrors the same two
-    // numbers at compile time; a manifest the runtime would refuse dies
-    // at build, loudly). Kind bytes are foreign data on the wire: a byte
-    // the plane has no kind for is ERR_BAD_HEADER (never a silent
-    // misrender). The engine reads rows back per slot in DECLARATION
-    // order — the same order the checker's slot table was written in.
+    // declaration order. v19 inserts a row-abi byte after n_slots
+    // (0 = the legacy 24 B row, 1 = the spec's 64 B row). The loader is
+    // the SLOT authority (max 16 — ERR_LIMIT_DRAWQ); the ROW capacity is
+    // the OutArena's size at load, so there is no ring-sum law any more.
+    // Kind bytes are foreign data on the wire: a byte the plane has no
+    // kind for is ERR_BAD_HEADER (never a silent misrender). The engine
+    // reads rows back per slot in DECLARATION order — the same order the
+    // checker's slot table was written in.
     if (flags & 512 != 0) {
         const n_slots = r.u8r();
         if (r.truncated) return c.ERR_TRUNCATED;
         if (n_slots > drawq_plane.MAX_SLOTS) return c.ERR_LIMIT_DRAWQ;
+        var row_abi: u8 = 0;
+        if (ver >= 19) {
+            row_abi = r.u8r();
+            if (r.truncated) return c.ERR_TRUNCATED;
+            if (row_abi > 1) return c.ERR_BAD_HEADER;
+        }
         var kinds: [16]u8 = undefined;
         var caps: [16]u16 = undefined;
-        var ring_sum: u32 = 0;
         var s: usize = 0;
         while (s < n_slots) : (s += 1) {
             const k = r.u8r();
             const cap = r.u16r();
             if (r.truncated) return c.ERR_TRUNCATED;
-            // the manifest's wire bytes: 0 sphere, 5 box, 7 glow, 8 capsule
-            if (k != 0 and k != 5 and k != 7 and k != 8) return c.ERR_BAD_HEADER;
-            const ring_cap: u32 = cap;
-            if (ring_cap == 0) return c.ERR_BAD_HEADER; // an empty ring is a lie
-            ring_sum += ring_cap;
-            if (ring_sum > drawq_plane.MAX_RING_ROWS) return c.ERR_LIMIT_DRAWQ;
+            // the six spec kinds' manifest wire bytes:
+            // 0 sphere, 1 cylinder, 5 box, 7 glow, 8 capsule, 9 mesh
+            switch (k) {
+                0, 1, 5, 7, 8, 9 => {},
+                else => return c.ERR_BAD_HEADER,
+            }
+            if (cap == 0) return c.ERR_BAD_HEADER; // an empty slot is a lie
             kinds[s] = k;
             caps[s] = cap;
         }
-        drawq_plane.configure(kinds[0..n_slots], caps[0..n_slots]);
+        drawq_plane.configure(kinds[0..n_slots], caps[0..n_slots], row_abi);
     }
 
     if (r.truncated) return c.ERR_TRUNCATED;

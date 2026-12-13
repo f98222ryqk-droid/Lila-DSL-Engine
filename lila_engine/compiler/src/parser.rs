@@ -3114,6 +3114,20 @@ impl Parser {
             self.expect(Tok::LParen)?;
             let arch = self.expect_atom()?;
             self.expect(Tok::Comma)?;
+            // the OPTIONAL kind argument: a spec kind name followed by a
+            // comma (drawq(#a, sphere, x, ...)). The legacy form starts
+            // with an expression, so the two never collide.
+            let kind: Option<u8> = match self.peek() {
+                Tok::Ident(n) => match crate::gen_spec_registry::drawq_kind_id(n) {
+                    Some(id) if matches!(self.peek_at(1), Tok::Comma) => {
+                        self.pos += 1;
+                        self.expect(Tok::Comma)?;
+                        Some(id)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
             let x = self.parse_expr()?;
             self.expect(Tok::Comma)?;
             let y = self.parse_expr()?;
@@ -3127,7 +3141,7 @@ impl Parser {
             let rgba = self.parse_expr()?;
             self.expect(Tok::RParen)?;
             self.expect(Tok::Semi)?;
-            return Ok(Stmt::DrawQ { arch, x, y, z, r, tok, rgba });
+            return Ok(Stmt::DrawQ { kind, arch, x, y, z, r, tok, rgba });
         }
         if self.is_kw("draw3di") && matches!(self.peek_at(1), Tok::LParen) {
             // v12: draw3di(verts, nv, idx, ni, x, y, z, yaw, rgba) — the

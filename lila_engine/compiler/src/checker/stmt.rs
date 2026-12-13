@@ -669,7 +669,7 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             }
             Ok(())
         }
-        Stmt::DrawQ { arch, x, y, z, r: rad, tok, rgba } => {
+        Stmt::DrawQ { kind: _, arch, x, y, z, r: rad, tok, rgba } => {
             // v78 OPT_RENDER STAGED-B: the analytic-plane feed. Draw-pass
             // only (rows die with the frame), and the #arch atom must name
             // a slot the cart's ::render block declared — codegen only
