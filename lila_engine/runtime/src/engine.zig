@@ -103,7 +103,17 @@ pub fn frame() void {
     // drifting starfield reads as noise instead of depth).
     if (c.starfield) render.emitStarfield();
 
+    // v93 slice 7: SUB-STEPS. The default is 1, and with N = 1 the update
+    // phase below runs exactly once — the same instruction sequence, the same
+    // bytes and the same state hashes as before this slice. Only a host that
+    // calls substep(N) with N > 1 (runner --substeps N) changes the count, so
+    // no existing cartridge can see a difference.
+    const sub_n = @import("substep.zig").active();
+    var sub_step: u32 = 0;
     var i: u32 = 0;
+    var t: u32 = 0;
+    while (sub_step < sub_n) : (sub_step += 1) {
+    i = 0;
     while (i < c.n_fns) : (i += 1) {
         if (c.fnKind(i) == c.FN_UPDATE0) {
             const t0 = profEnter();
@@ -121,7 +131,7 @@ pub fn frame() void {
     // the merged result is bit-identical to any sequential order.
     const use_par = threads_enabled and c.n_par_groups > 0 and !@import("builtin").cpu.arch.isWasm();
     var done: [c.MAX_FNS]bool = [_]bool{false} ** c.MAX_FNS;
-    var t: u32 = 0;
+    t = 0;
     while (t < c.n_entities) : (t += 1) {
         i = 0;
         while (i < c.n_fns) : (i += 1) {
@@ -187,6 +197,7 @@ pub fn frame() void {
         prof_integ_ns +%= nowNs() -| t_integ;
         prof_integ_calls +%= 1;
     }
+    } // sub-step loop
 
     areaPass();
 

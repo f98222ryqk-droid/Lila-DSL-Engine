@@ -261,6 +261,11 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, args[i], "--frames") and i + 1 < args.len) {
             i += 1;
             frames = std.fmt.parseInt(u32, args[i], 10) catch 600;
+        } else if (std.mem.eql(u8, args[i], "--substeps") and i + 1 < args.len) {
+            // v93 slice 7: N fixed update steps per frame (default 1).
+            i += 1;
+            const n = std.fmt.parseInt(u32, args[i], 10) catch 1;
+            @import("substep.zig").substep(n);
         } else if (std.mem.eql(u8, args[i], "--threads") and i + 1 < args.len) {
             i += 1;
             threads_flag = std.fmt.parseInt(u32, args[i], 10) catch 0;

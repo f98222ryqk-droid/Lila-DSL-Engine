@@ -213,3 +213,19 @@ Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; f
 - New gate `test_fma_diff.sh`; `test_fp_rules.sh` allows `@mulAdd` only in
   `ffast.fma`; `map_print` prints the opcode and the pass flag.
 - Goldens untouched: 90/90 + 9/9. 2d stays parked.
+
+## v93 slice 7 (2026-12-13)
+- `sector.zig`: SectorF32 (4096 sectors per turn, integer wrap). 1,000,000
+  turns land on the exact start; sin/cos error 3.667e-6 (limit 1e-5).
+- `q32.zig`: Q32.32, MAX 2147483647 / MIN -2147483648, saturating
+  add/sub/mul/neg, `div` returns `error.DivideByZero` and `divOr` code -38.
+  Wide intermediate is i128 (stated, not hidden).
+- `ksum.zig`: Kahan; 1e6-term error 4.693e-12 vs plain 9.699e-8.
+- `rotor.zig`: Rotor2 / Rotor3 with one `normalise`; 100k+100k rotation
+  round trip 2D 2.481e-4, 3D 3.177e-3 (limit 1e-2), norm 1.0000000.
+- `substep.zig` + `engine.frame`: `substep(N)` runs the update phase N
+  times, default 1, max 16. No opcode/ABI change; host knob
+  (`--substeps N`). substep(1) chain byte-identical; substep(4) stable and
+  different from 1 step.
+- New gate `test_sector_math.sh`; `map_print` prints sector/substep/kahan.
+- Goldens untouched: 90/90 + 9/9. 2d stays parked.

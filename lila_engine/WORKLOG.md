@@ -1408,3 +1408,84 @@ in this tree at HEAD. They are not touched here; the FMA suite is run with
   commit that creates it; the final hash is in the reply.
 
 **2d stays parked** until the owner approves the golden re-bless.
+
+---
+
+## v93 slice 7 (2026-12-13) — sector math, Q32.32, stable sums, rotors, sub-steps
+
+Every item is NEW CODE on a NEW path. No existing cart reaches any of it, so
+the goldens cannot move — and they did not (90/90 + 9/9 after every change).
+
+**1. SectorF32 (`runtime/src/sector.zig`).** An angle is `sector + frac`,
+where `sector` is an integer in 0..4095 (4096 sectors per turn — the same
+grid every LILA angle uses) and `frac` is a fraction of one sector in
+[-0.5, 0.5). Wrapping is INTEGER arithmetic on the sector index, so it
+cannot drift. Measured:
+- 1,000,000 one-turn additions from a quarter turn land on **sector 1024**
+  — the exact start; the bulk form `fromTurns(0.25 + 1e6)` gives the same
+  value by construction (`sameAngle` true).
+- sin/cos over all 4096 sectors plus fractions: **max |sin − exact| =
+  3.667e-6**, **max |cos − exact| = 3.667e-6**, limit `fmath.ABS_LIMIT` =
+  1e-5. (Pure f32 Cody-Waite polynomials — no table bytes, no libm.)
+
+**2. Q32.32 (`runtime/src/q32.zig`).** 64-bit raw, 32 integer bits and
+32 fraction bits. Limits: **MAX = 2147483647**, **MIN = -2147483648**,
+ONE = 4294967296 raw. Saturation, not wrap, on every overflow:
+`MAX*2 → 0x7FFFFFFFFFFFFFFF`, `MIN-1 → 0x8000000000000000`,
+`-MIN → 0x7FFFFFFFFFFFFFFF` (no positive twin), `3/2 = 1.5` exact.
+Divide by zero returns `error.DivideByZero`; the engine-facing `divOr`
+returns **code −38 (`ERR_Q32_DIV_ZERO`)** and the zero value — no trap, no
+infinity.
+Deviation stated plainly: the multiply/divide intermediate is **i128**, not
+i64. Two 64-bit operands produce a 128-bit product; a 64-bit intermediate
+would drop the low fraction bits the result needs. Saturation is applied to
+the final i64, which is the behaviour the requirement asks for.
+
+**3. Kahan sum (`runtime/src/ksum.zig`).** Compensated `Kahan` for new
+accumulators only. Measured on 1,000,000 small values against the exact f128
+total: **plain error 9.699e-8, Kahan error 4.693e-12 — 20,666× closer**.
+
+**4. Rotors (`runtime/src/rotor.zig`).** 2D `Rotor2` (scalar + bivector)
+and 3D `Rotor3` (unit quaternion), each with `normalise`, `compose`,
+`inverse` and `rotate`. Measured: 100,000 rotations by one small angle then
+100,000 by its inverse: **2D |err| = 2.481e-4**, **3D |err| = 3.177e-3**,
+norms stay **1.0000000**; the limit is **1e-2** (f32 random walk over
+200,000 steps — the limit is set from the measurement, not guessed).
+
+**5. Sub-steps (`runtime/src/substep.zig` + `engine.frame`).** `substep(N)`
+makes the frame run the UPDATE phase N times with dt/N (Q24.8: dt(1)=256,
+dt(4)=64). Default **1**, max **16**; 0 means "the default" and larger
+values clamp, so a bad host value cannot stall the frame loop. The engine's
+update region is wrapped in `while (sub_step < sub_n)`; with N = 1 it runs
+exactly once, the same sequence as before.
+No opcode and no ABI change: the knob is called by the host (the runner's
+`--substeps N`). Measured: the 120-frame state chain of `diff_core` is
+**byte-identical** with no flag and with `--substeps 1`; `--substeps 4`
+produces a *different* chain (so it really ran 4 updates) and **two runs of
+`--substeps 4` are byte-identical** (deterministic).
+
+**6. New gate `scripts/test_sector_math.sh`** — prints every error above,
+compares the substep(1) movie byte for byte, checks substep(4) stability,
+runs both goldens, and reads the three `map_print` lines.
+
+**7. `map_print.zig`** prints `sector: 4096 sectors per turn`,
+`substep: default 1 (max 16, dt = 256/N Q24.8)` and
+`kahan: on for new accumulators (f64 compensated path)`.
+
+**Gate numbers (all after the final `build_engine.sh`):**
+- `cargo test --release` → 376 lib + 195 bin = **571 passed, 0 failed**.
+- `test_state_gate.sh` → **90/90** state, **9/9** snapshot.
+- `test_sector_math.sh` → **PASS** (6 own tests, all errors printed,
+  substep(1) byte-identical, substep(4) stable).
+- `test_fma_diff.sh` → PASS. `test_fp_rules.sh` → PASS.
+- `test_layout.sh` → PASS (73 sources). `test_out_arena.sh` → PASS
+  (38,760 verts). `test_sim_arena_dynamic.sh` → PASS (6 tests).
+  `test_gen_handles.sh` → PASS (6 tests). `test_hw_intrinsics.sh` → PASS
+  (6 tests).
+- `build_engine.sh` → **rc=0**.
+- Commit: this slice, subject "v93 slice 7: sector math, Q32.32, Kahan
+  sums, rotors and sub-steps". The final hash is in the reply (a commit
+  cannot contain its own hash).
+
+`render3d.zig`'s two failing tests (`fogW`, `faceLight`) are recorded for
+Slice 9 and were not touched. **2d stays parked.**

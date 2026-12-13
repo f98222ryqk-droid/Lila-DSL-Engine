@@ -108,6 +108,20 @@ pub fn main(init: std.process.Init) void {
     std.debug.print("  fma: opcode 0x{X}, auto-fma pass: {s}\n", .{
         c.OP_FMA_F32, if (fma_on) "on (per-build flag)" else "off (default)",
     });
+    // v93 slice 7: the sector grid, the sub-step default and the compensated
+    // sum. None of these is reachable from an existing cart.
+    const sector = @import("sector.zig");
+    const substep = @import("substep.zig");
+    const ksum = @import("ksum.zig");
+    var kacc = ksum.Kahan{};
+    kacc.add(1.0);
+    std.debug.print("  sector: {d} sectors per turn (angle = sector + fraction)\n", .{sector.SECTORS});
+    std.debug.print("  substep: default {d} (max {d}, dt = {d}/N Q24.8)\n", .{
+        substep.DEFAULT_N, substep.MAX_N, substep.DT_ONE,
+    });
+    std.debug.print("  kahan: on for new accumulators ({s} path)\n", .{
+        if (kacc.value() == 1.0) "f64 compensated" else "broken",
+    });
 
     std.debug.print("\nHandles:\n", .{});
     std.debug.print("  live={d} free_list={d} max_live_gen={d} (slots/type cap {d})\n", .{
