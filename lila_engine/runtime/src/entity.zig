@@ -56,11 +56,118 @@ pub inline fn aliveAtBase(bm_base: u32, idx: u32) bool {
     return (word >> @intCast(bit & 31)) & 1 != 0;
 }
 
-/// Spawn: find a free slot via complement-bitmap ctz scan; returns handle or
-/// 0xFFFFFFFF when the type is full. A denied spawn is COUNTED
-/// (spawn_denied_total) — the host surfaces it, games no longer fail invisibly.
+// ---------------- v93 slice 4: generational handles + ONE free list ----------------
+//
+// HANDLE SPLIT (chosen, and why): 20-bit INDEX + 12-bit GENERATION, in the
+// existing layout `(gen << 20) | idx`. It is not a new split: every shipped
+// .libyte, every recorded movie and both goldens already use it, so changing
+// it would move the goldens for no gain. 20 bits covers 1,048,576 slots (the
+// profile caps MAX_ENT at 512 today, and the huge profile at 4096); 12 bits
+// gives 4096 generations before a wrap. A wrap needs 4096 kill/spawn cycles
+// on the SAME slot, and only then can an ABA alias appear.
+
+pub const HandleError = error{ StaleHandle, DeadEntity, BadHandle };
+
+pub inline fn packHandle(gen: u32, idx: u32) u32 {
+    return ((gen & 0xFFF) << 20) | (idx & 0xFFFFF);
+}
+pub inline fn handleIndex(h: u32) u32 {
+    return h & 0xFFFFF;
+}
+pub inline fn handleGen(h: u32) u32 {
+    return (h >> 20) & 0xFFF;
+}
+
+/// The ONE validity check: a handle is good only when its index is in range,
+/// its generation matches the slot's CURRENT generation, and the slot is
+/// alive. A reused slot has a newer generation, so an old handle fails with
+/// `StaleHandle` — the ABA case returns a clean error instead of reading the
+/// new occupant's data.
+pub fn validate(t: u32, h: u32) HandleError!u32 {
+    if (t >= c.n_entities) return HandleError.BadHandle;
+    const idx = handleIndex(h);
+    if (idx >= c.maxLive(t)) return HandleError.BadHandle;
+    if (handleGen(h) != genOf(t, idx)) return HandleError.StaleHandle;
+    if (!isAlive(t, idx)) return HandleError.DeadEntity;
+    return idx;
+}
+
+pub fn isValid(t: u32, h: u32) bool {
+    _ = validate(t, h) catch return false;
+    return true;
+}
+
+/// ONE free list, shared by every type: a LIFO of `(t << 9) | idx` entries.
+/// Module state (outside c.mem), so it is never hashed; reset by the loader.
+pub const FREE_CAP: u32 = c.MAX_TYPES * c.MAX_ENT;
+pub var free_stack: [FREE_CAP]u32 = undefined;
+pub var free_n: u32 = 0;
+
+pub fn freeReset() void {
+    free_n = 0;
+}
+
+pub fn freePush(t: u32, idx: u32) void {
+    if (free_n >= FREE_CAP) return; // full list: the bitmap scan still finds the slot
+    free_stack[free_n] = (t << 9) | (idx & 511);
+    free_n += 1;
+}
+
+/// Newest free slot of type `t`, or null. Removal is a swap with the top, so
+/// the list stays compact and the order stays deterministic.
+fn freePop(t: u32) ?u32 {
+    var i = free_n;
+    while (i > 0) {
+        i -= 1;
+        const e = free_stack[i];
+        if (e >> 9 == t) {
+            free_n -= 1;
+            free_stack[i] = free_stack[free_n];
+            return e & 511;
+        }
+    }
+    return null;
+}
+
+/// Turn a free slot into a live one: set the bit, zero every row, mirror the
+/// cold generation, and return the handle. Shared by both allocation paths.
+fn activate(t: u32, idx: u32) u32 {
+    const bm = bitmapBase(t);
+    const w = idx >> 6;
+    const bit = idx & 63;
+    const g = genOf(t, idx);
+    if (bit < 32) {
+        const v = c.rd32(bm + w * 8);
+        c.wr32(bm + w * 8, v | (@as(u32, 1) << @intCast(bit)));
+    } else {
+        const v = c.rd32(bm + w * 8 + 4);
+        c.wr32(bm + w * 8 + 4, v | (@as(u32, 1) << @intCast(bit - 32)));
+    }
+    const rb = c.rowBytes(t);
+    if (rb > 0) @memset(c.mem[denseBase(t) + idx * rb .. denseBase(t) + idx * rb + rb], 0);
+    const cb = c.coldBytes(t);
+    if (cb > 0) @memset(c.mem[coldBase(t) + idx * cb .. coldBase(t) + idx * cb + cb], 0);
+    var ka: u32 = 0;
+    while (ka < c.n_arrs) : (ka += 1) {
+        if (c.arr_ent[ka] == t) {
+            const row = c.earrRow(ka, idx);
+            const row_bytes = c.earrRowBytes(ka);
+            @memset(c.mem[row .. row + row_bytes], 0);
+        }
+    }
+    c.wr16(coldGenBase(t) + idx * 2, g);
+    return packHandle(g, idx);
+}
+
+/// Spawn: pop the ONE free list first (a freed slot is reused before a new
+/// one is touched), then fall back to the complement-bitmap ctz scan. Returns
+/// 0xFFFFFFFF when the type is full; a denied spawn is COUNTED.
 pub fn spawn(t: u32) u32 {
     if (t >= c.n_entities) return 0xFFFFFFFF;
+    if (freePop(t)) |idx| {
+        if (idx < c.maxLive(t) and !isAlive(t, idx)) return activate(t, idx);
+        // a stale entry (slot already live or out of cap) is dropped silently
+    }
     const bm = bitmapBase(t);
     var w: u32 = 0;
     while (w < c.BM_WORDS) : (w += 1) {
@@ -70,35 +177,9 @@ pub fn spawn(t: u32) u32 {
             const bit: u32 = @ctz(free);
             const idx = w * 64 + bit;
             if (idx >= c.maxLive(t)) continue; // respect per-type cap
-            const g = genOf(t, idx);
-            // set bit
-            if (bit < 32) {
-                const v = c.rd32(bm + w * 8);
-                c.wr32(bm + w * 8, v | (@as(u32, 1) << @intCast(bit)));
-            } else {
-                const v = c.rd32(bm + w * 8 + 4);
-                c.wr32(bm + w * 8 + 4, v | (@as(u32, 1) << @intCast(bit - 32)));
-            }
-            // zero the dense row
-            const rb = c.rowBytes(t);
-            if (rb > 0) @memset(c.mem[denseBase(t) + idx * rb .. denseBase(t) + idx * rb + rb], 0);
-            // zero cold row
-            const cb = c.coldBytes(t);
-            if (cb > 0) @memset(c.mem[coldBase(t) + idx * cb .. coldBase(t) + idx * cb + cb], 0);
-            // v11: zero this type's ARRAY rows for the reused slot — a
-            // respawned entity must never observe a previous occupant's
-            // trail/inventory (same contract as the dense-row zeroing above).
-            var ka: u32 = 0;
-            while (ka < c.n_arrs) : (ka += 1) {
-                if (c.arr_ent[ka] == t) {
-                    const row = c.earrRow(ka, idx);
-                    const row_bytes = c.earrRowBytes(ka); // v23.5: width-aware
-                    @memset(c.mem[row .. row + row_bytes], 0);
-                }
-            }
-            // cold side-table gen mirrors the slot gen
-            c.wr16(coldGenBase(t) + idx * 2, g);
-            return (@as(u32, g) << 20) | idx;
+            // v93 slice 4: ONE activation path for both allocation routes
+            // (the free list and this scan) — same bytes, same order.
+            return activate(t, idx);
         }
     }
     c.spawn_denied_total +%= 1;
@@ -120,6 +201,9 @@ pub fn kill(t: u32, idx: u32) void {
     const g = (genOf(t, idx) +% 1) & 0xFFF;
     c.wr16(genBase(t) + idx * 2, g);
     c.wr16(coldGenBase(t) + idx * 2, g);
+    // v93 slice 4: the slot joins the ONE free list, so the next spawn of
+    // this type reuses it rather than scanning past it.
+    freePush(t, idx);
 }
 
 pub fn count(t: u32) u32 {
@@ -139,7 +223,29 @@ pub fn count(t: u32) u32 {
 }
 
 /// Iterator: find next live index >= `from`; returns 0xFFFFFFFF at end.
+/// v93 slice 4: ONE 64-bit word load + ONE mask + ONE ctz per word (one
+/// branch per word, not per element). Order is still ASCENDING SLOT INDEX —
+/// the same order the two-dword version produced, which is what every gate
+/// cart and the goldens depend on. `nextLiveLegacy` keeps the old code so
+/// the suite can prove the two iterators agree everywhere.
 pub fn nextLive(t: u32, from: u32) u32 {
+    if (t >= c.MAX_TYPES) return 0xFFFFFFFF; // v14: soft-land out-of-range types
+    const bm = bitmapBase(t);
+    var w: u32 = from >> 6;
+    if (w >= c.BM_WORDS) return 0xFFFFFFFF;
+    while (w < c.BM_WORDS) : (w += 1) {
+        var word = std.mem.readInt(u64, c.mem[bm + w * 8 ..][0..8], .little);
+        if (w == from >> 6) {
+            const bit: u6 = @intCast(from & 63);
+            word &= ~((@as(u64, 1) << bit) - 1);
+        }
+        if (word != 0) return w * 64 + @ctz(word);
+    }
+    return 0xFFFFFFFF;
+}
+
+/// The pre-slice-4 iterator, kept verbatim as the differential reference.
+pub fn nextLiveLegacy(t: u32, from: u32) u32 {
     if (t >= c.MAX_TYPES) return 0xFFFFFFFF; // v14: soft-land out-of-range types
     const bm = bitmapBase(t);
     var w: u32 = from >> 6;

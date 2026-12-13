@@ -1163,3 +1163,64 @@ free/carves), the 4 KiB window count, and the history ring size.
 
 **2d still waits for the owner** (move the sections out of `c.mem` + narrow
 the hash input, which must re-record 90 + 9).
+
+### v93 SLICE 4 — generational handles + u64 bitset iteration — GREEN
+**Goldens NOT re-recorded: 90/90 + 9/9.**
+
+**1. Handle split (chosen, with the reason).** `(gen << 20) | idx` — a
+**20-bit index + 12-bit generation**, kept EXACTLY as it already was. It is
+not a new split: every shipped `.libyte`, every recorded movie and both
+goldens already store handles in this shape, so changing it would move the
+goldens for zero gain. 20 bits covers 1,048,576 slots (profiles cap
+`MAX_ENT` at 512 now, 4096 at `huge`); 12 bits gives 4,096 generations
+before a wrap, and a wrap needs 4,096 kill/spawn cycles on the SAME slot.
+New in `entity.zig`: `packHandle`, `handleIndex`, `handleGen`, and the ONE
+validity check `validate(t, h)` returning `error.StaleHandle`,
+`error.DeadEntity` or `error.BadHandle` (plus `isValid`). An old handle on a
+reused slot fails on the generation compare, so an ABA read is a clean
+error, never the new occupant's data.
+- **ONE free list**: a LIFO `(t << 9) | idx` of up to `MAX_TYPES*MAX_ENT`
+  entries in module state (never hashed). `kill` pushes; `spawn` pops the
+  newest slot of that type FIRST and falls back to the ctz bitmap scan only
+  when the list has no entry for it. Both routes share ONE `activate()`
+  (set bit, zero dense/cold/array rows, mirror the cold generation), so the
+  bytes written by either route are identical. The loader resets the list
+  on every load (`ent.freeReset()`).
+
+**2. Stale-handle proof.** Suite test 3: spawn → kill → spawn. Measured:
+slot 0 comes back (`idx=0`), generation 0 → 1, `validate(old)` =
+`error.StaleHandle`, `validate(new)` ok.
+
+**3. u64 bitset iteration.** `nextLive` now loads ONE 64-bit word, masks the
+low bits once for the first word, and takes ONE `@ctz` — one branch per
+word instead of the old two-dword scheme. `nextLiveLegacy` keeps the exact
+pre-slice-4 code as the differential reference.
+
+**4. Same results / order kept.** Iteration order is still **ascending slot
+index** — the order every cart, gate and golden depends on. Proof: 200
+slots with every third killed → live 133, visited 133, strictly ascending,
+and `nextLive == nextLiveLegacy` for ALL 513 start points (0..512).
+
+**5. New gate `scripts/test_gen_handles.sh`** — 6 own tests, the two
+goldens, the map_print handle line and the raw-constant guard.
+
+**6. `map_print.zig`** prints the live count (sum of the existence bitmap),
+the free-list length and the highest generation on a live slot.
+
+**Measured numbers:** fresh handle `0x0` (idx 0, gen 0); reuse gen 0 → 1;
+live 133 of 200 with 67 killed across 4 words; word boundary 63 | 129
+crossed exactly; free list holds 128 entries after the boundary test;
+`cargo` 371 + 195.
+
+**Gate numbers (all re-run after the final `build_engine.sh`):**
+- `cargo test --release` → 371 lib + 195 bin = **566 passed, 0 failed**.
+- `test_state_gate.sh` → **90/90** state, **9/9** snapshot.
+- `test_gen_handles.sh` → **PASS** (6 own tests).
+- `test_layout.sh` → 12 tests + guard (59 sources scanned).
+- `test_out_arena.sh` → PASS (38,760 verts).
+- `test_sim_arena_dynamic.sh` → PASS (6 own tests).
+- `test_fp_rules.sh` → PASS. `build_engine.sh` → **rc=0**.
+- The other 8 gate scripts → all rc=0 (anim, auto_render, front_ts,
+  move_slide, scene_draw, scene_tree, spatial_grid, ui_layout).
+
+**2d stays parked** until the owner approves the golden re-bless.

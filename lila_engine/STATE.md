@@ -171,3 +171,12 @@ Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; f
 - Item 2's "root == stateHashLegacy" is impossible (streaming vs tree):
   measured `tree=93A72339531F866B legacy=3D7E9F3EACF3E1A7`. Not faked.
 - Goldens untouched: 90/90 + 9/9. 2d waits for the owner.
+
+## v93 slice 4 (2026-12-13)
+- Handles: 20-bit index + 12-bit generation (unchanged on the wire), ONE
+  `validate()` with StaleHandle/DeadEntity/BadHandle, ONE LIFO free list
+  reused by spawn before the bitmap scan, reset per load.
+- `nextLive` is a single u64 load + one ctz per word; order stays ascending
+  and matches the legacy iterator on all 513 start points.
+- Goldens untouched: 90/90 + 9/9. New gate `test_gen_handles.sh` (6 tests).
+  2d stays parked.

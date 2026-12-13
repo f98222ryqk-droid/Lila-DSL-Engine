@@ -66,6 +66,25 @@ pub fn main() void {
     std.debug.print("  4 KiB windows={d} (dirty now {d})\n", .{ sr.windowCount(), sr.dirtyCount() });
     std.debug.print("  history ring={d} records\n", .{sa.RING});
 
+    // v93 slice 4: handle health. `live` sums the existence bitmap, `free`
+    // is the ONE free list, `max_gen` is the highest generation on a LIVE
+    // slot. With no cartridge loaded (this tool), all three are 0.
+    const ent = @import("entity.zig");
+    var live: u32 = 0;
+    var max_gen: u32 = 0;
+    var ty: u32 = 0;
+    while (ty < c.n_entities) : (ty += 1) {
+        live += ent.count(ty);
+        var i: u32 = 0;
+        while (i < c.maxLive(ty)) : (i += 1) {
+            if (ent.isAlive(ty, i)) max_gen = @max(max_gen, ent.genOf(ty, i));
+        }
+    }
+    std.debug.print("\nHandles:\n", .{});
+    std.debug.print("  live={d} free_list={d} max_live_gen={d} (slots/type cap {d})\n", .{
+        live, ent.free_n, max_gen, c.MAX_ENT,
+    });
+
     // the two sections outside the image: their base is a real pointer, not
     // an in-image offset (0 = not reserved yet)
     for ([_]layout.Section{ .spatial_grid, .transients }) |s| {

@@ -1547,6 +1547,9 @@ fn loadInner(blob: []const u8) i32 {
 
     // zero entity storage + defaults
     ent.resetAll();
+    // v93 slice 4: the ONE free list is per-cart state — a previous cart's
+    // freed slots must never be handed to the new one (module state).
+    ent.freeReset();
     ent.globalsReset();
 
     // final truncation sweep: any section read that walked off the end set
