@@ -1,6 +1,6 @@
 # STATE — overnight job
 
-Last updated: 2026-12-13 ~05:10 CST (snapshot gate green; carve deferred; Phase 2 float rules green)
+Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; ffast branchless ops green)
 
 ## Where the tree stands
 - Baseline commit: `checkpoint: baseline (step 0)`.
@@ -40,6 +40,10 @@ Last updated: 2026-12-13 ~05:10 CST (snapshot gate green; carve deferred; Phase 
 - Snapshot gate: 9/9 hashes (3 carts × frames 0/100/200).
 - `zig test src/test_state.zig`: 3 tests (canonF32 added).
 - `scripts/test_fp_rules.sh`: 5 checks + canonF32 presence, PASS.
+- `zig test src/test_ffast_ops.zig`: PASS, 7 tests (branchless f32 surface).
+- First runtime-base region: **audio_triggers** (base+len from
+  `layout.current` at boot); both goldens green; timing 29.5 -> 27.6 ms
+  median (0% cost, within noise).
 
 ## Next
 1. Restore or reconstruct the engine suites (`test_map` first) — without them

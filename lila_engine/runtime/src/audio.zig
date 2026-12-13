@@ -82,8 +82,13 @@ inline fn rdT(a: u32) u32 { return c.rd32(a); }
 inline fn wrT(a: u32, v: u32) void { c.wr32(a, v); }
 
 pub fn reset() void {
-    @memset(c.mem[c.ADDR_AUDIO .. c.ADDR_AUDIO + c.AUDIO_BYTES], 0);
-    c.invalidateHashRange(c.ADDR_AUDIO, c.AUDIO_BYTES); // v25: raw memset bypasses write tracking
+    // v90 PHASE 1: the FIRST region read through the runtime LayoutTable.
+    // The table's `current` var holds the legacy base by default, so this is
+    // byte-identical to `c.ADDR_AUDIO` today and movable tomorrow.
+    const ab = @import("layout.zig").addr(.audio_triggers);
+    const alen = @import("layout.zig").len(.audio_triggers);
+    @memset(c.mem[ab .. ab + alen], 0);
+    c.invalidateHashRange(ab, alen); // v25: raw memset bypasses write tracking
     wrT(A_RING_FLAGS, 0);
     wrT(A_DEC_LEN, 0);
     wrT(A_DEC_POS, 0);

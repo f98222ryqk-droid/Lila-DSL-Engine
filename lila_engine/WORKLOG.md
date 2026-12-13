@@ -163,6 +163,32 @@ the missing proof:
   multi-day slice, not this turn. The fp-rules gate forbids `@mulAdd` until
   it lands, so no accidental FMA can slip in meanwhile.
 
+### Milestone 1f — FIRST REGION FLIPPED TO A RUNTIME BASE — GREEN
+- `layout.addr(.region)` / `layout.len(.region)` added: every one is a load
+  from `layout.current`, not a constant.
+- **`audio_triggers` is the first flipped region.** Both of its read sites in
+  `runtime/src/audio.zig` (the boot `@memset` and `invalidateHashRange`) now
+  read base and length from the live table. `current` holds the legacy base,
+  so the bytes are identical — proven: **90/90 state hashes + 9/9 snapshot
+  hashes** after rebuilding the runner.
+- Other regions still use their constants at their call sites; the accessors
+  exist for all eight.
+- Timing (3 runs each, 300 frames of `diff_core`, median): old runner
+  **29.5 ms**, new runner **27.6 ms** — the indirection costs **0% (within
+  noise; it runs once per boot, not per frame)**.
+
+### Milestone 2c — BRANCHLESS F32 SURFACE — GREEN
+- `runtime/src/ffast.zig`: `fmin`, `fmax`, `fclamp`, `fabs32`, `fcopysign`,
+  `fselect`, `ffloor`, `ftrunc`.
+  - Zig 0.16 has no scalar `@select`, so the pick is a **mask blend**
+    (`setcc` -> all-ones -> and/or): branchless, no fast-math, no `@mulAdd`.
+  - NaN: min/max/floor/trunc canonicalize the result to `0x7FC00000`;
+    `select` stays a pure bit pick (documented and tested).
+- New suite `runtime/src/test_ffast_ops.zig`: **7 tests PASS** — signed
+  zeros, NaN payloads, infinities, inverted clamp range, 4000-pattern sweeps
+  against branch-written references, bit-exact throughout.
+- `canonF32` stays a tested function; stores not wired (unchanged).
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated

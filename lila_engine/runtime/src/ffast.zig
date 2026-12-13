@@ -458,3 +458,70 @@ pub fn f642fix(bits: F64) i32 {
     const iv: i32 = @intCast(r);
     return if (pa.sign != 0) -iv else iv;
 }
+
+// ===========================================================================
+// v90 PHASE 2 — the branchless f32 surface (min/max/clamp/abs/copysign/
+// select/floor/trunc). @select lowers to a compare + conditional move on
+// x86-64/aarch64 and to a select on wasm; no data-dependent branches, no
+// fast-math, no contraction. NaN results canonicalize to 0x7FC00000.
+// ===========================================================================
+
+pub const QNAN32: u32 = 0x7FC0_0000;
+
+inline fn sfBits(x: f32) u32 {
+    return @bitCast(x);
+}
+inline fn sfFrom(bits: u32) f32 {
+    return @bitCast(bits);
+}
+inline fn sfNan(x: f32) u32 {
+    return @intFromBool(x != x);
+}
+
+/// Branchless pick: setcc -> an all-ones mask -> and/or blend. No branch,
+/// and no vector select (scalar @select is not available on this Zig).
+inline fn picku(cond: bool, a: u32, b: u32) u32 {
+    const m: u32 = 0 -% @as(u32, @intFromBool(cond));
+    return (a & m) | (b & ~m);
+}
+inline fn pickf(cond: bool, a: f32, b: f32) f32 {
+    return sfFrom(picku(cond, sfBits(a), sfBits(b)));
+}
+
+pub fn fmin(a: f32, b: f32) f32 {
+    const m = pickf(sfNan(b) != 0, a, pickf(a < b, a, b));
+    const m2 = pickf(sfNan(a) != 0, b, m);
+    return sfFrom(picku(sfNan(m2) != 0, QNAN32, sfBits(m2)));
+}
+
+pub fn fmax(a: f32, b: f32) f32 {
+    const m = pickf(sfNan(b) != 0, a, pickf(a > b, a, b));
+    const m2 = pickf(sfNan(a) != 0, b, m);
+    return sfFrom(picku(sfNan(m2) != 0, QNAN32, sfBits(m2)));
+}
+
+pub fn fclamp(x: f32, lo: f32, hi: f32) f32 {
+    return fmin(fmax(x, lo), hi);
+}
+
+pub fn fabs32(x: f32) f32 {
+    return sfFrom(sfBits(x) & 0x7FFF_FFFF);
+}
+
+pub fn fcopysign(x: f32, sign: f32) f32 {
+    return sfFrom((sfBits(x) & 0x7FFF_FFFF) | (sfBits(sign) & 0x8000_0000));
+}
+
+pub fn fselect(cond: bool, a: f32, b: f32) f32 {
+    return pickf(cond, a, b);
+}
+
+pub fn ffloor(x: f32) f32 {
+    const r = @floor(x);
+    return sfFrom(picku(sfNan(r) != 0, QNAN32, sfBits(r)));
+}
+
+pub fn ftrunc(x: f32) f32 {
+    const r = @trunc(x);
+    return sfFrom(picku(sfNan(r) != 0, QNAN32, sfBits(r)));
+}

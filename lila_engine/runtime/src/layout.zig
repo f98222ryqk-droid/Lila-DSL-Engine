@@ -156,6 +156,38 @@ const Params_fmt_bytes = @sizeOf(Params) * 4;
 /// the snapshot bytes cannot move).
 pub var current: LayoutTable = LayoutTable.legacyDefault();
 
+pub const RegionId = enum { globals, entities, arrays, pools, audio_triggers, code, extra, stream };
+
+/// The base address of a region, read from the LIVE table at RUN TIME.
+/// `current` is a `var`, so this is a load, not a constant — the first
+/// region to use it (`audio_triggers`) can move without touching a constant.
+pub fn addr(id: RegionId) u32 {
+    return switch (id) {
+        .globals => current.globals.base,
+        .entities => current.entities.base,
+        .arrays => current.arrays.base,
+        .pools => current.pools.base,
+        .audio_triggers => current.audio_triggers.base,
+        .code => current.code.base,
+        .extra => current.extra.base,
+        .stream => current.stream.base,
+    };
+}
+
+/// The length of a region, same rule.
+pub fn len(id: RegionId) u32 {
+    return switch (id) {
+        .globals => current.globals.len,
+        .entities => current.entities.len,
+        .arrays => current.arrays.len,
+        .pools => current.pools.len,
+        .audio_triggers => current.audio_triggers.len,
+        .code => current.code.len,
+        .extra => current.extra.len,
+        .stream => current.stream.len,
+    };
+}
+
 /// Publish the legacy table. The loader calls this on every successful load;
 /// a future from-cart derivation replaces the body, not the call site.
 pub fn installLegacy() void {
