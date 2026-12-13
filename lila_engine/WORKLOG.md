@@ -1489,3 +1489,82 @@ runs both goldens, and reads the three `map_print` lines.
 
 `render3d.zig`'s two failing tests (`fogW`, `faceLight`) are recorded for
 Slice 9 and were not touched. **2d stays parked.**
+
+---
+
+## v93 slice 8 (2026-12-13) — tail calls, dual handler tables, alpha blend, audio v2
+
+Two new modules (`tailcall.zig`, `audio_queue.zig`), one new presentation
+module (`alpha.zig`), a new test suite and a new gate. The goldens did not
+move: 90/90 + 9/9 at every step, and the default paths write nothing new.
+
+**1. Tail calls in the VM (`tailcall.zig` + `vm.callTail`).** A call in last
+position — the instruction right after OP_CALL_FN is OP_RET — has nothing
+left to do, so the callee's frame REPLACES the current one (`fn_idx` and
+`locals` rewritten, `ret_pc` kept). Measured: start `fp=0`, one push →
+`fp=1`, then **1,000,000 tail calls → fp=1, peak depth 1**, reused
+1,000,000, pushed 1. The value is equal to the plain call: plain ret 7,
+tail ret 7, and the frame depth is 1 at the call and 0 after the return.
+(The test drives a hand-built 2-instruction code image: `push 7`,
+`ret_v`.)
+
+**2. Dual handler tables.** `tailcall.table` is `.base` (push always, today)
+or `.tail` (last-position call reuses the frame), chosen ONCE at load with
+`--handler-table base|tail`. Only the last-position branch differs; every
+other opcode is the same code, so the tables cannot drift apart elsewhere.
+Measured on the three golden carts (120 frames each): base chain == tail
+chain, byte for byte, **1452 B** each — diff_core, micro and
+test_states_fixture.
+
+**3. Alpha blend at 120 / 240 Hz (`alpha.zig`).** Fixed-step blend of the
+DRAW POSITIONS between the last two frames' vertex streams:
+`out = prev + (cur - prev) * alpha`, alpha Q8 = 128 at 120 Hz, 64 at 240 Hz.
+Host flag `--alpha N`; **default 0 = off**, and when off the function
+returns before writing a byte.
+- Unit numbers: off leaves (100,40) untouched; 120 Hz gives (50,20);
+  240 Hz gives (25,10) — the arithmetic is exact in i16.
+- Picture digests (`--stream-hash`, 360 verts, two runs each, identical):
+  diff_core off `0xF98A5337754B3D85`, 120 `0xA0A7DC55AD16B2E9`,
+  240 `0xC6EA7507AB6C9725`; micro off `0xDD5AEE49CB87058A`,
+  120 `0xA020698DC4AF3FB6`, 240 `0xF6D628F3FC85ED6C`.
+- `--alpha 0` and no flag give the same 120-frame state chain on all three
+  carts (byte-identical to today).
+- The snapshot lives in static memory outside c.mem, so no hash sees it.
+
+**4. Audio v2 (`audio_queue.zig`).** One-way ring of **64** events: the game
+pushes (`OP_SFX` → push, no wait, no allocation, static storage), the mixer
+pulls at most 2 per frame. A full queue **drops the OLDEST** and counts it.
+Measured: 80 pushes into 64 slots → depth 64, **dropped 16**, oldest prog 16,
+newest prog 79, peak 64, then 64 events drained oldest-first, depth 0.
+OFF by default (`--audio-v2` turns it on), so the old immediate
+`audio.triggerSfx` path is what every existing cart uses; the gate runs it
+and records a state chain, and two v2 runs are identical (732 B).
+
+**5. New gate `scripts/test_vm_interp_audio.sh`** — prints all the numbers
+above, compares both tables on three carts, checks the default alpha path
+byte for byte, matches the 120/240 picture digests over two runs, and reads
+the three map_print lines.
+
+**6. `map_print.zig`** prints the handler table, the alpha rate (and the Q8
+blend), and the audio queue depth / mode / dropped count.
+
+**Gate numbers (after the final `build_engine.sh`):**
+- `cargo test --release` → 376 lib + 195 bin = **571 passed, 0 failed**.
+- `test_state_gate.sh` → **90/90** state, **9/9** snapshot.
+- `test_vm_interp_audio.sh` → **PASS**. `test_sector_math.sh` → PASS.
+- `test_fp_rules.sh` → PASS. `test_fma_diff.sh` → PASS.
+- `test_layout.sh` → PASS (77 sources). `test_out_arena.sh` → PASS
+  (38,760 verts). `test_sim_arena_dynamic.sh` → PASS (6 tests).
+  `test_gen_handles.sh` → PASS. `test_hw_intrinsics.sh` → PASS.
+- `build_engine.sh` → **rc=0**.
+- Commit: this slice, subject "v93 slice 8: tail calls, dual handler
+  tables, alpha blend, audio v2". The hash is in the reply (a commit
+  cannot contain its own hash).
+
+Honest limits: tail calls need the `.tail` table (a host choice, not cart
+data) and only fire for a call followed directly by RET; the alpha blend
+moves the 14-byte vertices of the last two frames only, so a draw that
+appears or disappears between frames is not faded; audio v2 is a host
+choice and its queue depth is a per-frame backlog, not a voice allocator.
+`render3d.zig`'s `fogW` and `faceLight` failures stay for Slice 9.
+**2d stays parked.**

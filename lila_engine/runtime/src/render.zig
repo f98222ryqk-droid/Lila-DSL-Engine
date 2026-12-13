@@ -60,6 +60,22 @@ pub fn vertBytes(i: u32) ?*const [14]u8 {
     return @ptrCast(p);
 }
 
+/// v93 slice 8 (alpha blend): the SAME 14 bytes as `vertBytes`, but writable.
+/// Null when `i` is not a live vertex. Writes through c.mem's tracker so the
+/// hash bookkeeping stays correct.
+pub fn vertRaw(i: u32) ?[*]u8 {
+    const n = c.rd32(streamBase());
+    if (i >= n) return null;
+    if (i < streamCap()) {
+        const base = streamBase() + 4 + i * 14;
+        c.markRange(base, 14);
+        return c.mem[base..].ptr;
+    }
+    const off: usize = @as(usize, i - streamCap()) * 14;
+    const p = out_arena.ptr(.stream, off) catch return null;
+    return p;
+}
+
 pub fn streamReset() void {
     c.wr32(streamBase(), 0);
     drawlist.reset(); // v27: the instance capture is a per-frame sibling of the stream

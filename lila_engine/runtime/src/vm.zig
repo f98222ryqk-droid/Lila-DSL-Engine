@@ -12,6 +12,8 @@ const render = @import("render.zig");
 const render3d = @import("render3d.zig");
 const audio = @import("audio.zig");
 const tables = @import("tables.zig");
+const tailcall = @import("tailcall.zig"); // v93 slice 8: tail calls + table choice
+const audio_queue = @import("audio_queue.zig"); // v93 slice 8: audio v2 one-way queue
 const vm21 = @import("vm21.zig");
 const vm22 = @import("vm22.zig");
 const cover = @import("cover.zig");
@@ -227,6 +229,7 @@ fn callFn(fi: u32, args: []const i32) bool {
     }
     st().fp += 1;
     st().pc = c.fnStart(fi);
+    tailcall.onPush(st().fp);
     return true;
 }
 
@@ -245,6 +248,36 @@ pub fn pop_frame() void {
 /// (lila_call_fn's C-side entry for AOT -> any-fn calls).
 pub fn call_fn(fi: u32, args: []const i32) bool {
     return callFn(fi, args);
+}
+
+/// v93 slice 8: one dispatch step, for tests that drive the VM by hand.
+pub fn stepOnce() void {
+    step();
+}
+
+/// v93 slice 8: decode a hand-built code image (tests write instructions
+/// into c.mem directly). The dispatcher runs from the DECODED cache, so a
+/// raw write is invisible until this call.
+pub fn decodeForTest() void {
+    c.decodeCode(false);
+}
+
+/// v93 slice 8 TAIL CALL: replace the CURRENT frame with `fi` instead of
+/// pushing a new one. The caller's `ret_pc` is kept, so when the callee
+/// returns it goes straight back to the caller's caller — exactly what a
+/// call in last position means. Depth does not grow.
+/// Returns false when there is no current frame to reuse.
+pub fn callTail(fi: u32, args: []const i32) bool {
+    if (st().fp == 0) return false;
+    const f = &st().frames[st().fp - 1];
+    f.fn_idx = fi;
+    f.locals = [_]i32{0} ** MAX_LOCALS;
+    for (args, 0..) |a, i| {
+        if (i < MAX_LOCALS) f.locals[i] = a;
+    }
+    st().pc = c.fnStart(fi);
+    tailcall.onReuse(st().fp);
+    return true;
 }
 
 /// Run a function to completion (used by engine for scheduled fns).
@@ -1700,7 +1733,17 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                 }
             }
         },
-        c.OP_SFX => audio.triggerSfx(@as(u32, @bitCast(a)) & 0xFFFF),
+        // v93 slice 8 AUDIO v2: when the host turned the one-way queue on,
+        // the game only PUSHES (~20 cycles, never blocks, never allocates)
+        // and the mixer pulls later. OFF = today's immediate path, untouched.
+        c.OP_SFX => {
+            const prog: u32 = @as(u32, @bitCast(a)) & 0xFFFF;
+            if (audio_queue.enabled) {
+                audio_queue.push(prog, 255);
+            } else {
+                audio.triggerSfx(prog);
+            }
+        },
         c.OP_MUSIC => audio.startMusic(@as(u32, @bitCast(a)) & 0xFFFF),
         c.OP_STOP_MUSIC => audio.stopMusic(),
         c.OP_SHAKE => {
@@ -2318,6 +2361,18 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                     st().ret_val = v;
                     return;
                 }
+            }
+            // v93 slice 8 TAIL CALL. A call in LAST POSITION — the very next
+            // instruction is OP_RET — has nothing left to do after the
+            // callee returns, so the callee's frame can REPLACE the current
+            // one (callTail keeps ret_pc). Depth stays flat. This branch is
+            // dead unless the `.tail` handler table was selected at load.
+            if (tailcall.table == .tail and st().fp > 0 and next < c.code_dec_n and
+                c.code_dec[next].op == c.OP_RET)
+            {
+                cover.edge(st().pc, fi + 1);
+                _ = callTail(fi, args[0..@min(n, 16)]);
+                return;
             }
             cover.edge(st().pc, fi + 1);
             _ = callFn(fi, args[0..@min(n, 16)]);

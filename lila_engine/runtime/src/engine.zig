@@ -285,6 +285,15 @@ pub fn frame() void {
         const na = (amp * 3) / 4;
         c.wr32(c.ADDR_SHAKE, if (na < 2) 0 else na);
     }
+    // v93 slice 8 ALPHA BLEND: interpolate the draw positions between the
+    // last two frames. With the rate at 0 (the default) this writes NOTHING —
+    // the stream is exactly today's, byte for byte.
+    @import("alpha.zig").frameEnd();
+    // v93 slice 8 AUDIO v2: the mixer drains the one-way queue AFTER the draw
+    // phase, so the game never waits on it. OFF by default (the queue stays
+    // empty and the old immediate path is untouched).
+    drainAudioV2();
+
     c.wr32(c.ADDR_FRAME, c.rd32(c.ADDR_FRAME) + 1);
 }
 
@@ -298,6 +307,22 @@ fn runPerEntity(fi: u32, t: u32) void {
 }
 
 // ---------------- v10: compile-proven parallel group execution ----------------
+
+/// v93 slice 8 audio v2: the mixer side. Takes at most `V2_PULL_PER_FRAME`
+/// events per frame, so a burst backs up in the queue (and the queue itself
+/// drops the oldest when it is full) instead of turning into a
+/// 64-voices-at-once spike. Nothing here runs unless the host enabled v2.
+const V2_PULL_PER_FRAME: u32 = 2;
+
+fn drainAudioV2() void {
+    const q = @import("audio_queue.zig");
+    if (!q.enabled) return;
+    var k: u32 = 0;
+    while (k < V2_PULL_PER_FRAME) : (k += 1) {
+        const e = q.pull() orelse break;
+        @import("audio.zig").triggerSfx(e.prog);
+    }
+}
 
 pub var threads_enabled: bool = true;
 

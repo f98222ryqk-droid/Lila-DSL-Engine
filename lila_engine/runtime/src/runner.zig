@@ -256,6 +256,11 @@ pub fn main(init: std.process.Init) !void {
     // fill, the filmic ACES + Bayer dither): the game's own drawq plane
     // -> the bridge's tiles -> present.frame -> P6. THE SCREENSHOT.
     var ppm_path: ?[]const u8 = null;
+    // v93 slice 8: --stream-hash prints a digest of the LAST frame's draw
+    // stream (count + FNV-1a over the 14-byte verts). It is the PICTURE
+    // summary the alpha gate compares: two runs with the same flag must give
+    // the same digest, and a blend rate must change it.
+    var stream_hash_flag = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--frames") and i + 1 < args.len) {
@@ -266,6 +271,19 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
             const n = std.fmt.parseInt(u32, args[i], 10) catch 1;
             @import("substep.zig").substep(n);
+        } else if (std.mem.eql(u8, args[i], "--handler-table") and i + 1 < args.len) {
+            // v93 slice 8: choose the dispatch table ONCE, at load.
+            i += 1;
+            const t = @import("tailcall.zig");
+            if (std.mem.eql(u8, args[i], "tail")) t.select(.tail) else t.select(.base);
+        } else if (std.mem.eql(u8, args[i], "--alpha") and i + 1 < args.len) {
+            // v93 slice 8: display rate for the fixed-step alpha blend.
+            i += 1;
+            const n = std.fmt.parseInt(u16, args[i], 10) catch 0;
+            @import("alpha.zig").setRate(n);
+        } else if (std.mem.eql(u8, args[i], "--audio-v2")) {
+            // v93 slice 8: one-way sfx queue (the game never waits).
+            @import("audio_queue.zig").enabled = true;
         } else if (std.mem.eql(u8, args[i], "--threads") and i + 1 < args.len) {
             i += 1;
             threads_flag = std.fmt.parseInt(u32, args[i], 10) catch 0;
@@ -310,6 +328,8 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--dump-drawq") and i + 1 < args.len) {
             i += 1;
             dump_drawq_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--stream-hash")) {
+            stream_hash_flag = true;
         } else if (std.mem.eql(u8, args[i], "--ppm") and i + 1 < args.len) {
             i += 1;
             ppm_path = args[i];
@@ -1217,6 +1237,21 @@ pub fn main(init: std.process.Init) !void {
     // end of the run (engine.zig's update tail); here we render every
     // tile through the same ABI the hosts use, then present. Nothing
     // new is computed — the oracle bytes in, the filmic tail out.
+    if (stream_hash_flag) {
+        const render = @import("render.zig");
+        const n = render.streamCount();
+        var h: u64 = 0xcbf29ce484222325;
+        var vi: u32 = 0;
+        while (vi < n) : (vi += 1) {
+            if (render.vertBytes(vi)) |v| {
+                for (v) |byte| {
+                    h ^= byte;
+                    h *%= 0x100000001b3;
+                }
+            }
+        }
+        std.debug.print("stream: verts={d} hash=0x{X}\n", .{ n, h });
+    }
     if (ppm_path) |pp| {
         const mb = @import("lila_mosaic.zig");
         const present = @import("present.zig");

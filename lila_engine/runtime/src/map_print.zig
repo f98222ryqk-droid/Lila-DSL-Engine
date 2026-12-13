@@ -123,6 +123,17 @@ pub fn main(init: std.process.Init) void {
         if (kacc.value() == 1.0) "f64 compensated" else "broken",
     });
 
+    // v93 slice 8: which handler table is loaded, the alpha rate, and the
+    // audio v2 queue depth. All three are host choices, none is cart data.
+    const tailcall = @import("tailcall.zig");
+    const alpha = @import("alpha.zig");
+    const aq = @import("audio_queue.zig");
+    std.debug.print("  handler table: {s} (tail = a last-position call reuses the frame)\n", .{@tagName(tailcall.table)});
+    std.debug.print("  alpha rate: {d} Hz (blend q8 {d}; 0 = off, today's stream)\n", .{ alpha.rate, alpha.alpha_q8 });
+    std.debug.print("  audio queue: depth {d}/{d} {s} (full drops the oldest, dropped={d})\n", .{
+        aq.depth(), aq.CAP, if (aq.enabled) "v2 on" else "v1 (old path)", aq.dropped,
+    });
+
     std.debug.print("\nHandles:\n", .{});
     std.debug.print("  live={d} free_list={d} max_live_gen={d} (slots/type cap {d})\n", .{
         live, ent.free_n, max_gen, c.MAX_ENT,

@@ -1081,6 +1081,16 @@ pub inline fn fnParams(i: u32) u8 {
 pub inline fn fnLocals(i: u32) u8 {
     return rd8(ADDR_FNS + i * FN_SIZE + 3);
 }
+/// v93 slice 8: address arithmetic for hand-built code images. The region
+/// constants stay inside this module (the layout/OutArena/SimArena guards
+/// forbid raw region constants anywhere else, tests included).
+pub inline fn instrAddr(idx: u32) u32 {
+    return ADDR_CODE + idx * INSTR_SIZE;
+}
+pub inline fn fnDescAddr(fi: u32) u32 {
+    return ADDR_FNS + fi * FN_SIZE;
+}
+
 pub inline fn fnStart(i: u32) u32 {
     return rd32(ADDR_FNS + i * FN_SIZE + 4);
 }

@@ -229,3 +229,16 @@ Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; f
   different from 1 step.
 - New gate `test_sector_math.sh`; `map_print` prints sector/substep/kahan.
 - Goldens untouched: 90/90 + 9/9. 2d stays parked.
+
+## v93 slice 8 (2026-12-13)
+- `tailcall.zig` + `vm.callTail`: a last-position call reuses the frame.
+  Depth flat at 1 over 1,000,000 tail calls; value equals the plain call.
+- Two handler tables (`.base` / `.tail`), chosen at load via
+  `--handler-table`; byte-identical state chains on the three golden carts.
+- `alpha.zig`: fixed-step draw-position blend; default off (byte-identical
+  to today), 120 Hz = 0.5, 240 Hz = 0.25; picture digests stable over two
+  runs and different from off.
+- `audio_queue.zig`: one-way 64-slot ring; full queue drops the oldest
+  (80 pushes -> dropped 16); old immediate path untouched by default.
+- New gate `test_vm_interp_audio.sh`; map_print prints the table, alpha
+  rate and queue depth. Goldens 90/90 + 9/9. 2d stays parked.
