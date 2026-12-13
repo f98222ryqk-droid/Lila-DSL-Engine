@@ -1,2 +1,0 @@
-cargo:rerun-if-changed=/workspace/chats/c51dbaaff495dc78ba8eba91/lila_engine/spec/render_spec.toml
-cargo:rerun-if-changed=/workspace/chats/c51dbaaff495dc78ba8eba91/lila_engine/compiler/build.rs

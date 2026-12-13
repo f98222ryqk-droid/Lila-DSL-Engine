@@ -1,0 +1,19 @@
+# build output
+lila_engine/compiler/target/
+lila_engine/runtime/.zig-cache/
+lila_engine/runtime/zig-cache/
+lila_engine/runtime/zig-out/
+node_modules/
+__pycache__/
+*.pyc
+
+# generated demo output
+lila_engine/demo/out/
+lila_engine/demo/front/*.libyte
+
+# archives
+*.zip
+
+# local environment
+.env
+.env.*
