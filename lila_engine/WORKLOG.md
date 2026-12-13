@@ -821,3 +821,20 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
   (22,132) grounded 1, (150,22) grounded 1; rejection `solid needs true
   or false`.
 - Goldens 90/90 + 9/9; all gate scripts green.
+
+### Milestone 6.20 — slopes, ceiling, raycast — GREEN
+- Slope: `slope: rise` on a solid. Surface y(x) = y - rise*(x-sx)/w.
+  Walkers climb when rise*100 <= slope_limit*w (limit in percent,
+  `slope_limit: 100` default = 45 deg); steeper solids stop at the face.
+  Slope frame-by-frame (frames 1..5): y = 54,52,50,48,46 at x = 12..20,
+  grounded 1 each frame.
+- Ceiling: upward move stops flush (mover y = solid bottom - h) and the
+  vertical velocity field is set to 0. Proved: (260,24), vy 0.
+- Raycast: `ray: ox, oy, dx, dy, dist` on any entity; engine marches
+  against the solids list, prints `ray: slot hit dist` under --probe.
+  Hit: wall slot 0 at dist 30; miss at y=230: -1/-1; far-end hit at
+  dist 30 (dist == max) also 512/30.
+- Steep 200% slope walker stops at x=196 (face 200 - width 4), grounded 0.
+- Gate test_move_slide.sh now covers walls, corner, tunnel, slope frames,
+  steep stop, ceiling, three rays, and the solid-bool rejection.
+- Goldens 90/90 + 9/9; all gates green.

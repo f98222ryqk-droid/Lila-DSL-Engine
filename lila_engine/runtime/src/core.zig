@@ -1209,6 +1209,15 @@ pub var ui_solid: [MAX_TYPES * MAX_ENT]u8 = .{0} ** (MAX_TYPES * MAX_ENT);
 pub var ui_slide: [MAX_TYPES * MAX_ENT]u8 = .{0} ** (MAX_TYPES * MAX_ENT);
 /// grounded result, recomputed every frame by the collision pass.
 pub var ui_grounded: [MAX_TYPES * MAX_ENT]u8 = .{0} ** (MAX_TYPES * MAX_ENT);
+/// v92 6.20: slope rise in pixels (0 = flat) and the mover's climb limit
+/// in percent of rise/width (default 100 = 45 degrees).
+pub var ui_slope: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
+pub var ui_slope_limit: [MAX_TYPES * MAX_ENT]i32 = .{100} ** (MAX_TYPES * MAX_ENT);
+/// v92 6.20: raycast request (origin, direction, max distance) and the
+/// last result (hit packed type*512+slot or -1, distance in px).
+pub var ui_ray: [MAX_TYPES * MAX_ENT][5]i32 = .{.{0} ** 5} ** (MAX_TYPES * MAX_ENT);
+pub var ui_ray_hit: [MAX_TYPES * MAX_ENT]i32 = .{-1} ** (MAX_TYPES * MAX_ENT);
+pub var ui_ray_dist: [MAX_TYPES * MAX_ENT]i32 = .{-1} ** (MAX_TYPES * MAX_ENT);
 
 // v7: set by OP_SAVE, read-and-cleared by the host via lila_sram_dirty()
 // (hosts persist the SRAM block only when it actually changed).

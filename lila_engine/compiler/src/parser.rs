@@ -2724,6 +2724,15 @@ impl Parser {
                         let e2 = self.parse_expr()?;
                         inits.push(("size_w".to_string(), e));
                         inits.push(("size_h".to_string(), e2));
+                    } else if f == "ray" {
+                        inits.push(("ray0".to_string(), e));
+                        let mut ri = 1;
+                        while ri < 5 {
+                            self.expect(Tok::Comma)?;
+                            let e2 = self.parse_expr()?;
+                            inits.push((format!("ray{}", ri), e2));
+                            ri += 1;
+                        }
                     } else {
                         inits.push((f, e));
                     }
@@ -2756,6 +2765,15 @@ impl Parser {
                         let e2 = self.parse_expr()?;
                         inits.push(("size_w".to_string(), e));
                         inits.push(("size_h".to_string(), e2));
+                    } else if f == "ray" {
+                        inits.push(("ray0".to_string(), e));
+                        let mut ri = 1;
+                        while ri < 5 {
+                            self.expect(Tok::Comma)?;
+                            let e2 = self.parse_expr()?;
+                            inits.push((format!("ray{}", ri), e2));
+                            ri += 1;
+                        }
                     } else {
                         inits.push((f, e));
                     }
@@ -3538,6 +3556,15 @@ impl Parser {
                         let e2 = self.parse_expr()?;
                         inits.push(("size_w".to_string(), e));
                         inits.push(("size_h".to_string(), e2));
+                    } else if f == "ray" {
+                        inits.push(("ray0".to_string(), e));
+                        let mut ri = 1;
+                        while ri < 5 {
+                            self.expect(Tok::Comma)?;
+                            let e2 = self.parse_expr()?;
+                            inits.push((format!("ray{}", ri), e2));
+                            ri += 1;
+                        }
                     } else {
                         inits.push((f, e));
                     }

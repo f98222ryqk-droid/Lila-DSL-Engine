@@ -150,6 +150,7 @@ pub fn frame() void {
     // path is bit-identical by construction.
     const t_integ: u64 = if (prof_on) nowNs() else 0;
     buildSolids();
+    raycastPass();
     t = 0;
     while (t < c.n_entities) : (t += 1) {
         const n_integ = c.integCount(t);
@@ -740,8 +741,10 @@ pub fn sceneWorldPos(t: u32, idx: u32) [2]i32 {
 // (no spatial grid yet). Narrow phase: 1-px substeps along x, then y, so a
 // mover never passes through a solid thinner than its per-frame speed.
 const MaxSolids = 256;
-var solids: [MaxSolids][4]i32 = undefined; // x, y, w, h in pixels
+var solids: [MaxSolids][5]i32 = undefined; // x, y, w, h, rise in pixels
 var n_solids: u32 = 0;
+var solids_type: [MaxSolids]u32 = undefined;
+var solids_slot: [MaxSolids]u32 = undefined;
 
 fn buildSolids() void {
     n_solids = 0;
@@ -755,11 +758,14 @@ fn buildSolids() void {
             const at = t * c.MAX_ENT + idx;
             if (c.ui_solid[at] != 0 and n_solids < MaxSolids) {
                 const h = (@as(u32, ent.genOf(t, idx)) << 20) | idx;
+                solids_type[n_solids] = t;
+                solids_slot[n_solids] = idx;
                 solids[n_solids] = .{
                     @divTrunc(ent.fastLoad(x_d, h), 256),
                     @divTrunc(ent.fastLoad(y_d, h), 256),
                     c.ui_w[at],
                     c.ui_h[at],
+                    c.ui_slope[at],
                 };
                 n_solids += 1;
             }
@@ -768,11 +774,25 @@ fn buildSolids() void {
     }
 }
 
+/// Top surface of a (possibly sloped) solid at world x. A positive rise
+/// lifts the RIGHT edge: surface(x) = y - rise*dx/w (left edge = y).
+fn surfaceY(s: usize, x: i32) i32 {
+    const b = solids[s];
+    var dx = x - b[0];
+    if (dx < 0) dx = 0;
+    if (dx > b[2]) dx = b[2];
+    return b[1] - @divTrunc(b[4] * dx, b[2]);
+}
+
 fn boxHits(px: i32, py: i32, w: i32, h: i32) ?usize {
     var s: u32 = 0;
     while (s < n_solids) : (s += 1) {
         const b = solids[s];
-        if (px < b[0] + b[2] and px + w > b[0] and py < b[1] + b[3] and py + h > b[1]) return s;
+        if (px < b[0] + b[2] and px + w > b[0]) {
+            if (b[4] > 0) {
+                if (py < b[1] + b[3] and py + h >= surfaceY(s, px)) return s;
+            } else if (py < b[1] + b[3] and py + h > b[1]) return s;
+        }
     }
     return null;
 }
@@ -790,7 +810,9 @@ fn moveAndSlide(t: u32, idx: u32) void {
     const vy: i32 = @divTrunc(ent.fastLoad(vy_d, h), 256);
     const w = c.ui_w[at];
     const hh = c.ui_h[at];
-    // x axis: 1-px substeps, flush stop against the face.
+    const limit_pct = c.ui_slope_limit[at];
+    // x axis: 1-px substeps, flush stop against the face. A climbable slope
+    // lifts the mover to the surface instead of stopping it.
     if (vx != 0) {
         const dir: i32 = if (vx > 0) 1 else -1;
         var n: i32 = 0;
@@ -799,6 +821,10 @@ fn moveAndSlide(t: u32, idx: u32) void {
             px += dir;
             if (boxHits(px, py, w, hh)) |si| {
                 const b = solids[si];
+                if (b[4] > 0 and b[4] * 100 <= limit_pct * b[2]) {
+                    py = surfaceY(si, px) - hh;
+                    continue;
+                }
                 px = if (dir > 0) b[0] - w else b[0] + b[2];
                 break;
             }
@@ -814,7 +840,21 @@ fn moveAndSlide(t: u32, idx: u32) void {
             if (boxHits(px, py, w, hh)) |si| {
                 const b = solids[si];
                 py = if (dir > 0) b[1] - hh else b[1] + b[3];
+                if (dir < 0) ent.fastStore(vy_d, h, 0); // ceiling kills vy
                 break;
+            }
+        }
+    }
+    // slope snap: stay glued to a climbable surface while walking it.
+    {
+        var si: u32 = 0;
+        while (si < n_solids) : (si += 1) {
+            const b = solids[si];
+            if (b[4] > 0 and b[4] * 100 <= limit_pct * b[2] and
+                px < b[0] + b[2] and px + w > b[0])
+            {
+                const top = surfaceY(si, px);
+                if (py + hh >= top - 2 and py + hh <= top + 2) py = top - hh;
             }
         }
     }
@@ -827,9 +867,69 @@ fn groundCheck(px: i32, py: i32, w: i32, h: i32) bool {
     var s: u32 = 0;
     while (s < n_solids) : (s += 1) {
         const b = solids[s];
-        if (b[1] == py + h and px < b[0] + b[2] and px + w > b[0]) return true;
+        if (px < b[0] + b[2] and px + w > b[0]) {
+            if (b[4] > 0) {
+                if (surfaceY(s, px) == py + h) return true;
+            } else if (b[1] == py + h) return true;
+        }
     }
     return false;
+}
+
+/// v92 6.20: raycast against the solids list. Direction is in whole px
+/// (an axis or a unit vector); the first solid whose AABB contains a sample
+/// point is the hit. Writes packed (type*512+slot) and distance in px.
+fn raycastPass() void {
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        var idx = ent.nextLive(t, 0);
+        while (idx != 0xFFFFFFFF) {
+            const at = t * c.MAX_ENT + idx;
+            const r = c.ui_ray[at];
+            const dist = r[4];
+            if (dist > 0) {
+                const ox = r[0]; const oy = r[1];
+                const dx = r[2]; const dy = r[3];
+                var hit: i32 = -1;
+                var hd: i32 = -1;
+                var step: i32 = 0;
+                while (step <= dist) : (step += 1) {
+                    const px = ox + dx * step;
+                    const py = oy + dy * step;
+                    var si: u32 = 0;
+                    var found = false;
+                    while (si < n_solids) : (si += 1) {
+                        const b = solids[si];
+                        if (px >= b[0] and px < b[0] + b[2] and py >= b[1] and py < b[1] + b[3]) {
+                            hit = @intCast(solids_type[si] * 512 + solids_slot[si]);
+                            hd = step;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+                c.ui_ray_hit[at] = hit;
+                c.ui_ray_dist[at] = hd;
+            }
+            idx = ent.nextLive(t, idx + 1);
+        }
+    }
+}
+
+/// v92 6.20: one line per ray request (gate parses these, --probe only).
+pub fn dumpRay() void {
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        var idx = ent.nextLive(t, 0);
+        while (idx != 0xFFFFFFFF) {
+            const at = t * c.MAX_ENT + idx;
+            if (c.ui_ray[at][4] > 0) {
+                std.debug.print("ray: slot={d} hit={d} dist={d} o=({d},{d}) d=({d},{d}) max={d}\n", .{ idx, c.ui_ray_hit[at], c.ui_ray_dist[at], c.ui_ray[at][0], c.ui_ray[at][1], c.ui_ray[at][2], c.ui_ray[at][3], c.ui_ray[at][4] });
+            }
+            idx = ent.nextLive(t, idx + 1);
+        }
+    }
 }
 
 fn sceneWorldPass() void {
@@ -1083,7 +1183,12 @@ pub fn dumpSlide() void {
             const at = t * c.MAX_ENT + idx;
             if (c.ui_slide[at] != 0) {
                 const w = scene_world[at];
-                std.debug.print("slide: slot={d} pos=({d},{d}) grounded={d}\n", .{ idx, w[0], w[1], c.ui_grounded[at] });
+                var vy: i32 = 0;
+                if (c.integCount(t) >= 2) {
+                    const h2 = (@as(u32, ent.genOf(t, idx)) << 20) | idx;
+                    vy = @divTrunc(ent.fastLoad(ent.resolveTf(c.integVel(t, 1)), h2), 256);
+                }
+                std.debug.print("slide: slot={d} pos=({d},{d}) grounded={d} vy={d}\n", .{ idx, w[0], w[1], c.ui_grounded[at], vy });
             }
             idx = ent.nextLive(t, idx + 1);
         }

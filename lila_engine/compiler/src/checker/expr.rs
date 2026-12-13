@@ -91,7 +91,7 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                 format!("line {}: spawn of unknown entity '{}'", crate::diag::cur_pos(), ent)
             })?;
             for (fname, e) in inits {
-                if fname == "vbox" || fname == "hbox" || fname == "margin" || fname == "size_w" || fname == "size_h" {
+                if fname == "vbox" || fname == "hbox" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" {
                     let vt2 = expr_type(e, env, f, r)?;
                     if !matches!(vt2, VT::Int | VT::Fixed) {
                         return Err(format!("line {}: spawn {}: `{}` needs a number of pixels", crate::diag::cur_pos(), ent, fname));

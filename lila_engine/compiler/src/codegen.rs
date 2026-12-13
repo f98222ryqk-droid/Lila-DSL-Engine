@@ -19,6 +19,9 @@ pub const UI_BAR_TF: u16 = 0x3FF8;
 pub const UI_LABEL_TF: u16 = 0x3FF7;
 pub const SOLID_TF: u16 = 0x3FF6;
 pub const SLIDE_TF: u16 = 0x3FF5;
+pub const SLOPE_TF: u16 = 0x3FF4;
+pub const SLOPE_LIMIT_TF: u16 = 0x3FF3;
+pub const RAY_TFS: [u16; 5] = [0x3FF2, 0x3FF1, 0x3FF0, 0x3FEF, 0x3FEE];
 
 /// v92 6.12: same nine names as checker::stmt::anchor_index.
 fn anchor_idx(n: &str) -> Option<i32> {
@@ -635,7 +638,7 @@ impl<'a> Gen<'a> {
                     }
                 }
                 // v92 6.11 UI: pseudo cells for container/anchor directives.
-                for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF)] {
+                for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF), ("slope", SLOPE_TF), ("slope_limit", SLOPE_LIMIT_TF), ("ray0", RAY_TFS[0]), ("ray1", RAY_TFS[1]), ("ray2", RAY_TFS[2]), ("ray3", RAY_TFS[3]), ("ray4", RAY_TFS[4])] {
                     for (fname, e) in inits {
                         if fname == pname {
                             if pname == "label" {
@@ -662,7 +665,7 @@ impl<'a> Gen<'a> {
                 }
                 // evaluate in source order; convert to field types
                 for (fname, e) in inits {
-                    if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "solid" || fname == "move_and_slide" { continue; }
+                    if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "solid" || fname == "move_and_slide" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" { continue; }
                     let fi = ent_info.fields.iter().position(|x| &x.name == fname)
                         .ok_or_else(|| format!("entity {} has no field {}", ent, fname))?;
                     let fvt = ent_info.fields[fi].vt;
@@ -1995,7 +1998,7 @@ impl<'a> Gen<'a> {
                     has_parent = true;
                 }
             }
-            for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF)] {
+            for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF), ("slope", SLOPE_TF), ("slope_limit", SLOPE_LIMIT_TF), ("ray0", RAY_TFS[0]), ("ray1", RAY_TFS[1]), ("ray2", RAY_TFS[2]), ("ray3", RAY_TFS[3]), ("ray4", RAY_TFS[4])] {
                 for (fname, ex) in inits {
                     if fname == pname {
                         if pname == "label" {
@@ -2021,7 +2024,7 @@ impl<'a> Gen<'a> {
                 }
             }
             for (fname, ex) in inits {
-                if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "solid" || fname == "move_and_slide" { continue; }
+                if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "solid" || fname == "move_and_slide" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" { continue; }
                 let fi = ent_info.fields.iter().position(|x| &x.name == fname)
                     .ok_or_else(|| format!("entity {} has no field {}", ent, fname))?;
                 let fvt = ent_info.fields[fi].vt;
