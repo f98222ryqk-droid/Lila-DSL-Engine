@@ -26,6 +26,95 @@ fn flag_value(args: &[String], flag: &str) -> Result<Option<String>, String> {
     }
 }
 
+// ---- --error-format json ----------------------------------------
+// One JSON object per diagnostic on its own line, for `front` and
+// `build`. Plain text stays the default. Every error path in those two
+// verbs goes through `print_error`, so even a malformed file that dies
+// in the lexer still yields valid JSON — never a panic.
+fn wants_json(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--error-format=json")
+        || args.windows(2).any(|w| w[0] == "--error-format" && w[1] == "json")
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Pull `line` and `column` out of the shapes the frontend emits:
+/// `at 6:9`, `--> file:6:9`, `line 6:`.
+fn error_pos(raw: &str) -> (u32, u32) {
+    let b = raw.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            let mut j = i;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b':' {
+                let mut k = j + 1;
+                while k < b.len() && b[k].is_ascii_digit() {
+                    k += 1;
+                }
+                if k > j + 1 {
+                    let line = raw[i..j].parse().unwrap_or(0);
+                    let col = raw[j + 1..k].parse().unwrap_or(0);
+                    return (line, col);
+                }
+                let line = raw[i..j].parse().unwrap_or(0);
+                return (line, 0);
+            }
+        }
+        i += 1;
+    }
+    (0, 0)
+}
+
+fn print_error(json: bool, file: &str, raw: &str) {
+    if !json {
+        eprintln!("error: {}", raw);
+        return;
+    }
+    let (line, column) = error_pos(raw);
+    let first = raw.lines().find(|l| !l.trim().is_empty()).unwrap_or("error");
+    // code = the `[...]` label, law = same label (the law IS the code here)
+    let code = first
+        .find('[')
+        .and_then(|a| first[a + 1..].find(']').map(|b| &first[a + 1..a + 1 + b]))
+        .unwrap_or("error");
+    let mut msg = first.trim().trim_start_matches("error:").trim();
+    if let Some(p) = msg.find("]: ") {
+        msg = &msg[p + 3..];
+    }
+    let note = raw
+        .lines()
+        .find(|l| l.trim_start().starts_with("note:"))
+        .map(|l| l.trim_start().trim_start_matches("note:").trim())
+        .unwrap_or("");
+    eprintln!(
+        "{{\"file\":\"{}\",\"line\":{},\"column\":{},\"code\":\"{}\",\"law\":\"{}\",\"message\":\"{}\",\"note\":\"{}\"}}",
+        json_escape(file),
+        line,
+        column,
+        json_escape(code),
+        json_escape(code),
+        json_escape(msg),
+        json_escape(note),
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
@@ -105,7 +194,7 @@ fn main() {
                     println!("  lowered: the emitted LILA compiles (parser + checker + codegen)");
                 }
                 Err(e) => {
-                    eprintln!("error: {}", e);
+                    print_error(wants_json(&args), in_path, &e);
                     std::process::exit(1);
                 }
             }
@@ -199,7 +288,8 @@ fn main() {
                     print_build_report(&report);
                 }
                 Err(e) => {
-                    eprintln!("error: {}", diag::render_with_files(&source, &e));
+                    let raw = diag::render_with_files(&source, &e);
+                    print_error(wants_json(&args), in_path, &raw);
                     std::process::exit(1);
                 }
             }

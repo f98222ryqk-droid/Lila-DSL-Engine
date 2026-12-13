@@ -98,6 +98,25 @@ else
     echo "ok   Math.atan2 -> atan2 (builds, emits the intrinsic, warns about units)"
 fi
 
+# ---- --error-format json: one valid object per line, no panic ------------
+json=0
+printf 'function update( {\n' >"$TMP/broken.ts"
+out="$("$LILAC" front "$TMP/broken.ts" --error-format json 2>&1)"
+if [ $? -eq 0 ]; then
+    echo "FAIL json: a malformed file must fail"
+    fail=$((fail + 1))
+elif echo "$out" | grep -qi "panicked"; then
+    echo "FAIL json: the frontend crashed on a malformed file"
+    fail=$((fail + 1))
+elif ! echo "$out" | grep -q '^{"file":".*","line":[0-9]*,"column":[0-9]*,"code":".*","law":".*","message":".*","note":".*"}$'; then
+    echo "FAIL json: the diagnostic is not one JSON object with the seven keys"
+    echo "$out" | sed 's/^/    /'
+    fail=$((fail + 1))
+else
+    json=$((json + 1))
+    echo "ok   --error-format json (malformed file -> one valid object)"
+fi
+
 # ---- the rejects that must stay loud, each with a plain fix ----------------
 rejects=0
 expect_reject() { # name, marker in the message, source
@@ -138,6 +157,10 @@ expect_reject string_value "textSource" \
     'const label = "SCORE";'
 expect_reject template_value "template literal" \
     'function update() { let s = `hi ${1}`; }'
+expect_reject switch_fallthrough "falls through" \
+    'function update() { let d = 1; switch (d) { case 1: d += 1; case 2: d += 2; break; } }'
+expect_reject destructure_rest "rest element" \
+    'function update() { const p = { x: 1.0, y: 2.0 }; const { x, ...rest } = p; }'
 
 # ---- a WARNING is not an error: recursion over a local array ----------------
 # The local-array lowering never allocates (the cells are cart state), so a fn
@@ -177,4 +200,4 @@ if [ "$fail" -ne 0 ]; then
     echo "FAIL: $fail of $n examples / $rejects rejections did not behave"
     exit 1
 fi
-echo "PASS: all $n TypeScript examples build to .libyte; $wired atan2 wiring; $rejects rejections stay loud; $warns warning checked"
+echo "PASS: all $n TypeScript examples build to .libyte; $wired atan2 wiring; $json json format; $rejects rejections stay loud; $warns warning checked"

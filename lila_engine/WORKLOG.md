@@ -220,6 +220,32 @@ the missing proof:
   The new-example file therefore carries only `hypot` (and the earlier
   `atan2`); `ts_math.ts` is the gated example.
 
+### Milestone 2e — TS switch, destructuring, JSON diagnostics — GREEN
+- **switch/case/break/default**: lowered in `front/host_parse.rs` `parse_switch`
+  to an if / else-if chain on the discriminant. Literal-number labels only.
+  A case that runs into the next case or `}` gives
+  "switch case falls through to the next case — add a break at the end of
+  the case, or use if/else". Nested switch inside a function body parses
+  through the normal statement path. `break` ends its own case.
+- **Flat-record destructuring**: `const { x, y } = p;` and
+  `const { x: px, y: py } = p;` (also `let`) lower to one local per field.
+  Rest element, nested pattern, default value and empty pattern are named
+  rejections. Destructured **parameters are not supported** (see below).
+- **`--error-format json`** on `front` and `build`: one object per line with
+  `file, line, column, code, law, message, note`. A malformed file yields a
+  valid object (checked in the gate), never a panic. Plain text unchanged.
+- `demo/front/ts_switch.ts` (switch + destructuring + Math.hypot) builds to
+  **247 bytes (.libyte)**.
+- Front gate: **9 examples, 1 atan2 wiring, 1 json check, 8 rejects,
+  1 warning — PASS**. Goldens: **90/90 + 9/9**.
+- **Default parameter values: NOT LANDED.** Blocker: the front has no
+  call-site arity pass. `parse_params_ts` would store the literal, but the
+  caller side is emitted by `front/emit_lila.rs` with no callee table, so the
+  fill needs a new post-parse walk over every fn body (and the ordering rule
+  when a helper is called before it is declared). The example therefore has
+  no default parameter, and the non-literal-default rejection does not exist;
+  the gate's second negative is the destructuring rest rejection instead.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated

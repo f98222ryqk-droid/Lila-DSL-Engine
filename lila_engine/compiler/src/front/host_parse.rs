@@ -1375,6 +1375,7 @@ impl P {
                 "if" => return self.parse_if(sp),
                 "else" => return Err(self.hard("`else` without a preceding `if`")),
                 "while" => return self.parse_while(sp),
+                "switch" if self.lang == HostLang::TypeScript => return self.parse_switch(sp),
                 "for" if self.lang == HostLang::TypeScript => return self.parse_for_ts(sp),
                 "foreach" if self.lang == HostLang::CSharp => return self.parse_foreach_cs(sp),
                 "for" if self.lang == HostLang::CSharp => return self.parse_for_cs(sp),
@@ -1401,6 +1402,11 @@ impl P {
     /// `let i = 0;` (TS) / `var i = 0;` (both)
     fn parse_let(&mut self, sp: Span) -> Result<FStmt, String> {
         self.bump(); // let/const/var
+        // v91: flat-record destructuring `const { x, y } = p;` lowers to
+        // one plain local per field (the record's fields are globals).
+        if self.at_punct("{") {
+            return self.parse_destructure(sp);
+        }
         let name = self.expect_ident()?;
         let mut ty: Option<FieldTy> = None;
         if self.eat_punct(":") {
@@ -1527,6 +1533,142 @@ impl P {
                 }
                 TypeSpec::EntityRef(other.to_string())
             }
+        }
+    }
+
+    /// `const { x, y } = p;` / `const { x: px, y: py } = p;` — one local
+    /// per field. Flat records only: rest, nesting and defaults are named
+    /// rejections with a plain fix.
+    fn parse_destructure(&mut self, sp: Span) -> Result<FStmt, String> {
+        self.expect_punct("{")?;
+        let mut fields: Vec<(String, String)> = Vec::new();
+        while !self.at_punct("}") {
+            // the lexer splits `...` into three `.` tokens
+            if self.at_punct(".") {
+                return Err(self.hard(
+                    "a rest element is not supported — destructure the record's scalars by name (const { x, y } = p)",
+                ));
+            }
+            if self.at_punct("{") || self.at_punct("[") {
+                return Err(self.hard(
+                    "a nested pattern is not supported — records are flat; destructure one level (const { x, y } = p)",
+                ));
+            }
+            let fname = self.expect_ident()?;
+            let local = if self.eat_punct(":") { self.expect_ident()? } else { fname.clone() };
+            if self.at_punct("=") {
+                return Err(self.hard(
+                    "a default value in a pattern is not supported — assign the value after the destructuring",
+                ));
+            }
+            fields.push((local, fname));
+            if !self.eat_punct(",") {
+                break;
+            }
+        }
+        self.expect_punct("}")?;
+        self.expect_punct("=")?;
+        let base = self.parse_expr()?;
+        self.expect_punct(";")?;
+        if fields.is_empty() {
+            return Err(self.hard("an empty destructuring pattern binds nothing"));
+        }
+        let mut stmts: Vec<FStmt> = Vec::new();
+        for (local, fname) in fields {
+            stmts.push(FStmt {
+                span: sp,
+                kind: FStmtKind::Let {
+                    name: local,
+                    ty: None,
+                    expr: FExpr {
+                        span: sp,
+                        kind: FExprKind::Field { base: Box::new(base.clone()), name: fname },
+                    },
+                },
+            });
+        }
+        let last = stmts.pop().unwrap();
+        self.pending.extend(stmts);
+        Ok(last)
+    }
+
+    /// `switch (x) { case 1: ... break; default: ... }` -> an if/else-if
+    /// chain on the discriminant. No fallthrough: a case without a break is
+    /// a named rejection.
+    fn parse_switch(&mut self, sp: Span) -> Result<FStmt, String> {
+        self.bump(); // switch
+        self.expect_punct("(")?;
+        let disc = self.parse_expr()?;
+        self.expect_punct(")")?;
+        self.expect_punct("{")?;
+        let mut cases: Vec<(FExpr, Vec<FStmt>)> = Vec::new();
+        let mut default_body: Vec<FStmt> = Vec::new();
+        let mut have_default = false;
+        while !self.at_punct("}") {
+            if self.at_kw("case") {
+                self.bump();
+                let lit = self.parse_expr()?;
+                if !matches!(lit.kind, FExprKind::Lit(_)) {
+                    return Err(self.hard(
+                        "a case label must be a literal number — LILA lowers switch to an if-chain, so the label cannot be an expression",
+                    ));
+                }
+                self.expect_punct(":")?;
+                let body = self.parse_case_body(sp)?;
+                cases.push((lit, body));
+            } else if self.at_kw("default") {
+                if have_default {
+                    return Err(self.hard("a switch has one default — move the later case above it"));
+                }
+                have_default = true;
+                self.bump();
+                self.expect_punct(":")?;
+                default_body = self.parse_case_body(sp)?;
+            } else {
+                return Err(self.hard("expected `case`, `default` or `}` in the switch body"));
+            }
+        }
+        self.expect_punct("}")?;
+        if cases.is_empty() {
+            return Err(self.hard("a switch with no case does nothing — write the cases, or delete it"));
+        }
+        let mut els = default_body;
+        for (lit, body) in cases.into_iter().rev() {
+            els = vec![FStmt {
+                span: sp,
+                kind: FStmtKind::If {
+                    cond: FExpr {
+                        span: sp,
+                        kind: FExprKind::Binary {
+                            op: crate::front::ir::BOp::Eq,
+                            lhs: Box::new(disc.clone()),
+                            rhs: Box::new(lit),
+                        },
+                    },
+                    then: body,
+                    els,
+                },
+            }];
+        }
+        Ok(els.pop().unwrap())
+    }
+
+    /// Statements of one case, up to its `break`. A case that runs into the
+    /// next case (or `}`) without a break is a named rejection.
+    fn parse_case_body(&mut self, sp: Span) -> Result<Vec<FStmt>, String> {
+        let mut out: Vec<FStmt> = Vec::new();
+        loop {
+            if self.at_punct("}") || self.at_kw("case") || self.at_kw("default") {
+                return Err(self.hard(
+                    "switch case falls through to the next case — add a break at the end of the case, or use if/else",
+                ));
+            }
+            let st = self.parse_stmt()?;
+            if matches!(st.kind, FStmtKind::Break) {
+                return Ok(out);
+            }
+            out.push(st);
+            out.append(&mut self.pending);
         }
     }
 
