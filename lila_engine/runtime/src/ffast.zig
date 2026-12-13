@@ -165,6 +165,16 @@ pub fn div(x: F32, y: F32) F32 {
     return canon32(toF(x) / toF(y));
 }
 
+/// v93 slice 6: the ONE fused multiply-add leaf — fl(x*y + z) with one
+/// rounding step. @mulAdd lowers to a single vfmadd on x86 FMA3, fmla on
+/// aarch64 and f32.fma on wasm (or a correctly-rounded software fma when the
+/// target has none), so every backend that calls this gets the same bits.
+/// `scripts/test_fp_rules.sh` allows @mulAdd ONLY here (it was forbidden
+/// while OP_FMA_F32 did not exist).
+pub fn fma(x: F32, y: F32, z: F32) F32 {
+    return fromF(@mulAdd(f32, toF(x), toF(y), toF(z)));
+}
+
 pub fn sqrt(x: F32) F32 {
     // hardware sqrtss/fsqrt/f32.sqrt is correctly rounded; sqrt of a
     // negative is a NaN -> canonicalized by the wrapper.

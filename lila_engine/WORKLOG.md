@@ -1318,3 +1318,93 @@ false. It scans code lines only (a comment that names `ldmxcsr` is not a hit).
 - Commit: this slice, subject "v93 slice 5: float environment lock, canonical f32 stores,"
 
 **2d stays parked** until the owner approves the golden re-bless.
+
+---
+
+## v93 slice 6 (2026-12-13) — OP_FMA_F32 and the Auto-FMA pass
+
+**1. The opcode.** `OP_FMA_F32 = 0xE6`, declared in `spec/render_spec.toml`
+(tier `all`, form none — it is a pure stack op). `cargo build` regenerated
+the six artifacts (SPEC_HASH moved); the byte is free (DRAWQ 0xE5 was the
+last used slot) so no existing opcode moved. Zig side: `core.zig` has the
+constant, the docs and the disasm name; the generated Zig registry
+cross-pins it at comptime. Stack law: pops `z, y, x`, pushes
+`fl(x*y + z)` with ONE rounding step.
+
+**2. Four backends, one leaf.** `ffast.fma` is the only place a fused result
+is produced (`@mulAdd`, one instruction on every target or a
+correctly-rounded software fma). Every path reaches it:
+
+| path | what was measured |
+|---|---|
+| interpreter | `vm.dispatch(OP_FMA_F32)` on live vm state — 8/8 vectors |
+| AOT bridge | `lila_f32_fma` — one line over that leaf (gate greps the body) |
+| AOT C / LLVM | both arms call `lila_f32_fma` (`{ ... lila_f32_fma(a, b, c); }` / `call i32 @lila_f32_fma`), arity 3→1 in the C depth table |
+| wasm | the same probe built `wasm32-freestanding` and RUN in node — identical hex to native |
+
+**No backend falls back to two-step.** The gate prints the wasm and native
+tables side by side; they match on all 8 vectors:
+`40A00000 FFFFFFFF 34000000 34C00000 3D8A895F 69AA5F81 658CE4AA FFC00000`.
+
+**3. Auto-FMA pass (`compiler/src/opt/fma.rs`).** OFF by default; the
+`lilac build --auto-fma` flag (or `LILA_AUTO_FMA=1`) turns it on for one
+build. It scans the instruction stream for `... MUL, PUSH c, ADD|SUB`.
+For each candidate whose three inputs are COMPILE-TIME CONSTANTS it
+computes both answers and fuses only when the bit patterns are equal.
+
+Why only constant sites: a compiler cannot prove
+`fl(fl(a*b)+c) == fl(a*b+c)` for values it does not know, and the hard rule
+is that no existing cart may change. A dynamic candidate is therefore
+counted as SKIPPED and left two-step. That is a stated limitation, not a
+silent one.
+
+**4. Proof of no change.** Counts measured:
+- unit fixture (`fma_pass_report_counts`): **fused=1 skipped=1**, witness
+  `a=0x40400000 b=0x3F800001 c=0xC0400000` → two-step `0x35000000`,
+  fused `0x34C00000` (the pass declines this one).
+- `demo/fma_probe.lila` built with `--auto-fma`: **fused 1, skipped 1**.
+- the three golden carts with the flag ON: **fused 0, skipped 0**, and
+  their `.libyte` bytes are **sha256-identical** to the flag-off build —
+  which is exactly why 90/90 + 9/9 still passes.
+- `bench_f32.lila`: fused 0 (its mul-adds are dynamic), skipped 0 — no
+  `PUSH,PUSH,MUL,PUSH,ADD` window exists in that cart.
+- flag OFF: the pass is never called, `auto-fma: off` prints, and the
+  bench cart rebuilds to the same sha256 (`e143c5d6…`).
+
+The other three differing vectors printed by the gate:
+`x=0x0655B60A y=0x76A5C52E z=0x3899BE40` → two-step `0x3D8A8960` vs fused
+`0x3D8A895F`; `x=0x44497706 y=0x64B695F4 z=0x68557704` → `0x69AA5F82` vs
+`0x69AA5F81`; plus the 3.0/1+2^-23/-3.0 witness above. 3 of 8 vectors differ.
+
+**5. New gate `scripts/test_fma_diff.sh`** — opcode byte (generated table,
+core.zig, registry), the four backends, the pass counts, the AOT arms, the
+flag-off and flag-on golden runs, and `map_print`.
+
+**6. `map_print.zig`** prints `fma: opcode 0xE6, auto-fma pass: off (default)`
+and `… on (per-build flag)` when the printer is told the build carried the
+flag (`map_print.zig -- auto-fma-on`). The per-build truth also prints in
+every build report (`auto-fma: ON … fused N site(s), skipped M site(s)`).
+`scripts/test_fp_rules.sh` now allows `@mulAdd` in exactly one place
+(`ffast.fma`) and pins that the leaf exists.
+
+Two pre-existing failures, unchanged by this slice:
+`zig test src/render3d.zig` fails 2 of 6 (`fogW` calibration, `faceLight`)
+in this tree at HEAD. They are not touched here; the FMA suite is run with
+`--test-filter "fma: "` so it reports only its own 3 tests.
+
+**Gate numbers (all after the final `build_engine.sh`):**
+- `cargo test --release` → 376 lib + 195 bin = **571 passed, 0 failed**
+  (566 before this slice; +5 are the new FMA pass tests).
+- `test_state_gate.sh` → **90/90** state, **9/9** snapshot.
+- `test_fma_diff.sh` → **PASS** (4 backends equal, fused=1 skipped=1,
+  goldens 90/90 + 9/9 with the flag off AND on).
+- `test_fp_rules.sh` → **PASS**. `test_layout.sh` → **PASS** (67 sources).
+- `test_out_arena.sh` → PASS (38,760 verts). `test_sim_arena_dynamic.sh` →
+  PASS (6 tests). `test_gen_handles.sh` → PASS (6 tests).
+- `test_hw_intrinsics.sh` → PASS (6 tests).
+- `build_engine.sh` → **rc=0**.
+- Commit: this slice, subject "v93 slice 6: OP_FMA_F32, the Auto-FMA pass
+  and the four-backend differential". The hash cannot be written inside the
+  commit that creates it; the final hash is in the reply.
+
+**2d stays parked** until the owner approves the golden re-bless.

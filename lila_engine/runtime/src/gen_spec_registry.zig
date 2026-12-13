@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xf7a8fcb9aff4d68f — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xa48d885b1fba5095 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 const std = @import("std");
@@ -28,24 +28,24 @@ const core = @import("core.zig"); // the interpreter-side OP_* constants (the cr
 /// FNV-1a over the spec's canonical form — the SAME constant as
 /// compiler/src/gen_spec_registry.rs (gen_spec_gates.rs reads this file
 /// off disk and compares; render_gate.sh step 0 greps both).
-pub const SPEC_HASH: u64 = 0xf7a8fcb9aff4d68f;
-pub const SPEC_HASH_HEX: []const u8 = "f7a8fcb9aff4d68f";
+pub const SPEC_HASH: u64 = 0xa48d885b1fba5095;
+pub const SPEC_HASH_HEX: []const u8 = "a48d885b1fba5095";
 
 pub const TokenSemantics = enum {
-    // `ignored` — first used by [spec/render_spec.toml:1447] sphere
+    // `ignored` — first used by [spec/render_spec.toml:1461] sphere
     ignored,
-    // `half_length_q8` — first used by [spec/render_spec.toml:1467] capsule
+    // `half_length_q8` — first used by [spec/render_spec.toml:1481] capsule
     half_length_q8,
 };
 
 pub const BinStrategy = enum {
-    // `exact_conic` — [spec/render_spec.toml:1447] sphere
+    // `exact_conic` — [spec/render_spec.toml:1461] sphere
     exact_conic,
-    // `sphere_exact` — [spec/render_spec.toml:1457] glow
+    // `sphere_exact` — [spec/render_spec.toml:1471] glow
     sphere_exact,
-    // `capsule_union` — [spec/render_spec.toml:1467] capsule
+    // `capsule_union` — [spec/render_spec.toml:1481] capsule
     capsule_union,
-    // `box_hull` — [spec/render_spec.toml:1477] box
+    // `box_hull` — [spec/render_spec.toml:1491] box
     box_hull,
 };
 
@@ -66,18 +66,18 @@ pub const PrimSpec = struct {
 
 /// the primitive vocabulary, in spec order (4 primitives)
 pub const prims = [4]PrimSpec{
-    // [spec/render_spec.toml:1447] primitive sphere (wire 0)
+    // [spec/render_spec.toml:1461] primitive sphere (wire 0)
     // the ellipsoid kind under the a == b == c archetype contract
-    .{ .name = "sphere", .wire = 0, .zig_kind = "ellipsoid", .zig_solver = "mosaic.solveQuad", .wgsl_solver = "solve_quad", .bin = .exact_conic, .token = .ignored, .spec_line = 1447 },
-    // [spec/render_spec.toml:1457] primitive glow (wire 7)
+    .{ .name = "sphere", .wire = 0, .zig_kind = "ellipsoid", .zig_solver = "mosaic.solveQuad", .wgsl_solver = "solve_quad", .bin = .exact_conic, .token = .ignored, .spec_line = 1461 },
+    // [spec/render_spec.toml:1471] primitive glow (wire 7)
     // the emission field — deliberately unoccluded (starfield doctrine)
-    .{ .name = "glow", .wire = 7, .zig_kind = "glow", .zig_solver = "mosaic.renderTileCore", .wgsl_solver = "glow_sums", .bin = .sphere_exact, .token = .ignored, .spec_line = 1457 },
-    // [spec/render_spec.toml:1467] primitive capsule (wire 8)
+    .{ .name = "glow", .wire = 7, .zig_kind = "glow", .zig_solver = "mosaic.renderTileCore", .wgsl_solver = "glow_sums", .bin = .sphere_exact, .token = .ignored, .spec_line = 1471 },
+    // [spec/render_spec.toml:1481] primitive capsule (wire 8)
     // the spherocylinder — characters/lasers (wave 2)
-    .{ .name = "capsule", .wire = 8, .zig_kind = "capsule", .zig_solver = "mosaic.capsuleTraceVec", .wgsl_solver = "capsule_union", .bin = .capsule_union, .token = .half_length_q8, .spec_line = 1467 },
-    // [spec/render_spec.toml:1477] primitive box (wire 5)
+    .{ .name = "capsule", .wire = 8, .zig_kind = "capsule", .zig_solver = "mosaic.capsuleTraceVec", .wgsl_solver = "capsule_union", .bin = .capsule_union, .token = .half_length_q8, .spec_line = 1481 },
+    // [spec/render_spec.toml:1491] primitive box (wire 5)
     // the oriented architectural primitive — walls/floors (wave 2)
-    .{ .name = "box", .wire = 5, .zig_kind = "box", .zig_solver = "mosaic.boxTraceVec", .wgsl_solver = "box_slabs", .bin = .box_hull, .token = .ignored, .spec_line = 1477 },
+    .{ .name = "box", .wire = 5, .zig_kind = "box", .zig_solver = "mosaic.boxTraceVec", .wgsl_solver = "box_slabs", .bin = .box_hull, .token = .ignored, .spec_line = 1491 },
 };
 
 /// look up by wire byte (the drawq plane's slotKind consumer)
@@ -106,21 +106,21 @@ pub const StyleNodeSpec = struct {
 
 /// the style node set, in spec order (5 nodes)
 pub const style_nodes = [5]StyleNodeSpec{
-    // [spec/render_spec.toml:1500] style_node light
+    // [spec/render_spec.toml:1514] style_node light
     // flat = no shaping; cel = the multi-band toon step (thresholds squared-form, sign-guarded)
-    .{ .name = "light", .dsl_field = "light", .kernel = true, .spec_line = 1500 },
-    // [spec/render_spec.toml:1513] style_node sun
+    .{ .name = "light", .dsl_field = "light", .kernel = true, .spec_line = 1514 },
+    // [spec/render_spec.toml:1527] style_node sun
     // the integer direction, f64-normalized, rounded once at emission (S7)
-    .{ .name = "sun", .dsl_field = "sun", .kernel = true, .spec_line = 1513 },
-    // [spec/render_spec.toml:1522] style_node ramp
+    .{ .name = "sun", .dsl_field = "sun", .kernel = true, .spec_line = 1527 },
+    // [spec/render_spec.toml:1536] style_node ramp
     // the piecewise-linear curve baked to three per-channel LUTs (S8)
-    .{ .name = "ramp", .dsl_field = "ramp", .kernel = true, .spec_line = 1522 },
-    // [spec/render_spec.toml:1528] style_node fog
+    .{ .name = "ramp", .dsl_field = "ramp", .kernel = true, .spec_line = 1536 },
+    // [spec/render_spec.toml:1542] style_node fog
     // the depth blend — surface law, the no-winner branch stays unfogged
-    .{ .name = "fog", .dsl_field = "fog", .kernel = true, .spec_line = 1528 },
-    // [spec/render_spec.toml:1538] style_node quantize
+    .{ .name = "fog", .dsl_field = "fog", .kernel = true, .spec_line = 1542 },
+    // [spec/render_spec.toml:1552] style_node quantize
     // the output posterize — gr..gb only, alpha is coverage (never quantized)
-    .{ .name = "quantize", .dsl_field = "quantize", .kernel = true, .spec_line = 1538 },
+    .{ .name = "quantize", .dsl_field = "quantize", .kernel = true, .spec_line = 1552 },
 };
 
 pub const OpcodeSpec = struct {
@@ -134,8 +134,8 @@ pub const OpcodeSpec = struct {
     spec_line: u32,
 };
 
-/// the opcode set, in spec order (224 opcodes — v81: the full table)
-pub const opcodes = [224]OpcodeSpec{
+/// the opcode set, in spec order (225 opcodes — v81: the full table)
+pub const opcodes = [225]OpcodeSpec{
     // [spec/render_spec.toml:75] opcode NOP (0x00)
     .{ .name = "NOP", .code = 0, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 75 },
     // [spec/render_spec.toml:81] opcode PUSH_S8 (0x01)
@@ -370,220 +370,222 @@ pub const opcodes = [224]OpcodeSpec{
     .{ .name = "FIX2F32", .code = 115, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 771 },
     // [spec/render_spec.toml:777] opcode F322FIX (0x74)
     .{ .name = "F322FIX", .code = 116, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 777 },
-    // [spec/render_spec.toml:783] opcode PL_PUSH (0x76)
-    .{ .name = "PL_PUSH", .code = 118, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 783 },
-    // [spec/render_spec.toml:789] opcode PL_REM (0x77)
-    .{ .name = "PL_REM", .code = 119, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 789 },
-    // [spec/render_spec.toml:795] opcode PL_LEN (0x78)
-    .{ .name = "PL_LEN", .code = 120, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 795 },
-    // [spec/render_spec.toml:801] opcode PL_LD (0x79)
-    .{ .name = "PL_LD", .code = 121, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 801 },
-    // [spec/render_spec.toml:807] opcode PL_ST (0x7A)
-    .{ .name = "PL_ST", .code = 122, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 807 },
-    // [spec/render_spec.toml:813] opcode PL_FOR_BGN (0x7B)
-    .{ .name = "PL_FOR_BGN", .code = 123, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 813 },
-    // [spec/render_spec.toml:819] opcode PL_FOR_ADV (0x7C)
-    .{ .name = "PL_FOR_ADV", .code = 124, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 819 },
-    // [spec/render_spec.toml:825] opcode AGG (0x7D)
-    .{ .name = "AGG", .code = 125, .tier = "c", .reserved = false, .wire_min_ver = 0, .spec_line = 825 },
-    // [spec/render_spec.toml:831] opcode SIGNAL (0x7E)
-    .{ .name = "SIGNAL", .code = 126, .tier = "bridge", .reserved = true, .wire_min_ver = 0, .spec_line = 831 },
-    // [spec/render_spec.toml:840] opcode PSORT (0x7F)
-    .{ .name = "PSORT", .code = 127, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 840 },
-    // [spec/render_spec.toml:846] opcode M_PUT (0x80)
-    .{ .name = "M_PUT", .code = 128, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 846 },
-    // [spec/render_spec.toml:852] opcode M_GET (0x81)
-    .{ .name = "M_GET", .code = 129, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 852 },
-    // [spec/render_spec.toml:858] opcode M_DEL (0x82)
-    .{ .name = "M_DEL", .code = 130, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 858 },
-    // [spec/render_spec.toml:864] opcode M_LEN (0x83)
-    .{ .name = "M_LEN", .code = 131, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 864 },
-    // [spec/render_spec.toml:870] opcode RAY (0x84)
-    .{ .name = "RAY", .code = 132, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 870 },
-    // [spec/render_spec.toml:876] opcode RAY_X (0x85)
-    .{ .name = "RAY_X", .code = 133, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 876 },
-    // [spec/render_spec.toml:882] opcode RAY_Y (0x86)
-    .{ .name = "RAY_Y", .code = 134, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 882 },
-    // [spec/render_spec.toml:888] opcode ASTAR (0x87)
-    .{ .name = "ASTAR", .code = 135, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 888 },
-    // [spec/render_spec.toml:894] opcode FRAME (0x88)
-    .{ .name = "FRAME", .code = 136, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 894 },
-    // [spec/render_spec.toml:900] opcode DRAW_NUMZ (0x89)
-    .{ .name = "DRAW_NUMZ", .code = 137, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 900 },
-    // [spec/render_spec.toml:906] opcode NOISE1 (0x8A)
-    .{ .name = "NOISE1", .code = 138, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 906 },
-    // [spec/render_spec.toml:912] opcode NOISE2 (0x8B)
-    .{ .name = "NOISE2", .code = 139, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 912 },
-    // [spec/render_spec.toml:918] opcode M_NEXT (0x8C)
-    .{ .name = "M_NEXT", .code = 140, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 918 },
-    // [spec/render_spec.toml:924] opcode M_NEXT_V (0x8D)
-    .{ .name = "M_NEXT_V", .code = 141, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 924 },
-    // [spec/render_spec.toml:930] opcode M_NEXT_C (0x8E)
-    .{ .name = "M_NEXT_C", .code = 142, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 930 },
-    // [spec/render_spec.toml:936] opcode QPUSH (0x8F)
-    .{ .name = "QPUSH", .code = 143, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 936 },
-    // [spec/render_spec.toml:942] opcode QPOP (0x90)
-    .{ .name = "QPOP", .code = 144, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 942 },
-    // [spec/render_spec.toml:948] opcode QLEN (0x91)
-    .{ .name = "QLEN", .code = 145, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 948 },
-    // [spec/render_spec.toml:954] opcode SPUSH (0x92)
-    .{ .name = "SPUSH", .code = 146, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 954 },
-    // [spec/render_spec.toml:960] opcode SPOP (0x93)
-    .{ .name = "SPOP", .code = 147, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 960 },
-    // [spec/render_spec.toml:966] opcode SLEN (0x94)
-    .{ .name = "SLEN", .code = 148, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 966 },
-    // [spec/render_spec.toml:972] opcode SPEEK (0x95)
-    .{ .name = "SPEEK", .code = 149, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 972 },
-    // [spec/render_spec.toml:978] opcode AFILL (0x96)
-    .{ .name = "AFILL", .code = 150, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 978 },
-    // [spec/render_spec.toml:984] opcode ACOPY (0x97)
-    .{ .name = "ACOPY", .code = 151, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 984 },
-    // [spec/render_spec.toml:990] opcode ASHUF (0x98)
-    .{ .name = "ASHUF", .code = 152, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 990 },
-    // [spec/render_spec.toml:996] opcode AFIND (0x99)
-    .{ .name = "AFIND", .code = 153, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 996 },
-    // [spec/render_spec.toml:1002] opcode ACOUNT (0x9A)
-    .{ .name = "ACOUNT", .code = 154, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1002 },
-    // [spec/render_spec.toml:1008] opcode F64_ADD (0xA0)
-    .{ .name = "F64_ADD", .code = 160, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1008 },
-    // [spec/render_spec.toml:1014] opcode F64_SUB (0xA1)
-    .{ .name = "F64_SUB", .code = 161, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1014 },
-    // [spec/render_spec.toml:1020] opcode F64_MUL (0xA2)
-    .{ .name = "F64_MUL", .code = 162, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1020 },
-    // [spec/render_spec.toml:1026] opcode F64_DIV (0xA3)
-    .{ .name = "F64_DIV", .code = 163, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1026 },
-    // [spec/render_spec.toml:1032] opcode F64_SQRT (0xA4)
-    .{ .name = "F64_SQRT", .code = 164, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1032 },
-    // [spec/render_spec.toml:1038] opcode F64_EQ (0xA5)
-    .{ .name = "F64_EQ", .code = 165, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1038 },
-    // [spec/render_spec.toml:1044] opcode F64_NE (0xA6)
-    .{ .name = "F64_NE", .code = 166, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1044 },
-    // [spec/render_spec.toml:1050] opcode F64_LT (0xA7)
-    .{ .name = "F64_LT", .code = 167, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1050 },
-    // [spec/render_spec.toml:1056] opcode F64_GT (0xA8)
-    .{ .name = "F64_GT", .code = 168, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1056 },
-    // [spec/render_spec.toml:1062] opcode F64_LE (0xA9)
-    .{ .name = "F64_LE", .code = 169, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1062 },
-    // [spec/render_spec.toml:1068] opcode F64_GE (0xAA)
-    .{ .name = "F64_GE", .code = 170, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1068 },
-    // [spec/render_spec.toml:1074] opcode I2F64 (0xAB)
-    .{ .name = "I2F64", .code = 171, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1074 },
-    // [spec/render_spec.toml:1080] opcode F642I (0xAC)
-    .{ .name = "F642I", .code = 172, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1080 },
-    // [spec/render_spec.toml:1086] opcode FIX2F64 (0xAD)
-    .{ .name = "FIX2F64", .code = 173, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1086 },
-    // [spec/render_spec.toml:1092] opcode F642FIX (0xAE)
-    .{ .name = "F642FIX", .code = 174, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1092 },
-    // [spec/render_spec.toml:1098] opcode F322F64 (0xAF)
-    .{ .name = "F322F64", .code = 175, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1098 },
-    // [spec/render_spec.toml:1104] opcode F642F32 (0xB0)
-    .{ .name = "F642F32", .code = 176, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1104 },
-    // [spec/render_spec.toml:1110] opcode VEC4F_ADD (0xB1)
-    .{ .name = "VEC4F_ADD", .code = 177, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1110 },
-    // [spec/render_spec.toml:1116] opcode VEC4F_SUB (0xB2)
-    .{ .name = "VEC4F_SUB", .code = 178, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1116 },
-    // [spec/render_spec.toml:1122] opcode VEC4F_MUL (0xB3)
-    .{ .name = "VEC4F_MUL", .code = 179, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1122 },
-    // [spec/render_spec.toml:1128] opcode VEC4F_DOT (0xB4)
-    .{ .name = "VEC4F_DOT", .code = 180, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1128 },
-    // [spec/render_spec.toml:1134] opcode VEC4U_ADD (0xB5)
-    .{ .name = "VEC4U_ADD", .code = 181, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1134 },
-    // [spec/render_spec.toml:1140] opcode VEC4U_PACK (0xB6)
-    .{ .name = "VEC4U_PACK", .code = 182, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1140 },
-    // [spec/render_spec.toml:1146] opcode VEC4U_UNPACK (0xB7)
-    .{ .name = "VEC4U_UNPACK", .code = 183, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1146 },
-    // [spec/render_spec.toml:1152] opcode TRY (0xB8)
-    .{ .name = "TRY", .code = 184, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 1152 },
-    // [spec/render_spec.toml:1158] opcode TRY_END (0xB9)
-    .{ .name = "TRY_END", .code = 185, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 1158 },
-    // [spec/render_spec.toml:1164] opcode THROW (0xBA)
-    .{ .name = "THROW", .code = 186, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 1164 },
-    // [spec/render_spec.toml:1170] opcode DROP (0xBB)
-    .{ .name = "DROP", .code = 187, .tier = "llvm", .reserved = false, .wire_min_ver = 0, .spec_line = 1170 },
-    // [spec/render_spec.toml:1176] opcode PL_LD64 (0xBC)
-    .{ .name = "PL_LD64", .code = 188, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1176 },
-    // [spec/render_spec.toml:1182] opcode PL_ST64 (0xBD)
-    .{ .name = "PL_ST64", .code = 189, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1182 },
-    // [spec/render_spec.toml:1188] opcode SEL_W (0xBE)
-    .{ .name = "SEL_W", .code = 190, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1188 },
-    // [spec/render_spec.toml:1194] opcode VEC4F_DIV (0xBF)
-    .{ .name = "VEC4F_DIV", .code = 191, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1194 },
-    // [spec/render_spec.toml:1200] opcode PL_LD4 (0xC0)
-    .{ .name = "PL_LD4", .code = 192, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1200 },
-    // [spec/render_spec.toml:1206] opcode PL_ST4 (0xC1)
-    .{ .name = "PL_ST4", .code = 193, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1206 },
-    // [spec/render_spec.toml:1212] opcode SPATSCAN (0xC2)
-    .{ .name = "SPATSCAN", .code = 194, .tier = "c", .reserved = false, .wire_min_ver = 0, .spec_line = 1212 },
-    // [spec/render_spec.toml:1218] opcode AREAD (0xC3)
-    .{ .name = "AREAD", .code = 195, .tier = "c", .reserved = false, .wire_min_ver = 0, .spec_line = 1218 },
-    // [spec/render_spec.toml:1224] opcode SPATSCAN_MERGED (0xC4)
-    .{ .name = "SPATSCAN_MERGED", .code = 196, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 1224 },
-    // [spec/render_spec.toml:1230] opcode DRAW3DIT (0xC5)
-    .{ .name = "DRAW3DIT", .code = 197, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 1230 },
-    // [spec/render_spec.toml:1236] opcode I64_ADD (0xC6)
-    .{ .name = "I64_ADD", .code = 198, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1236 },
-    // [spec/render_spec.toml:1242] opcode I64_SUB (0xC7)
-    .{ .name = "I64_SUB", .code = 199, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1242 },
-    // [spec/render_spec.toml:1248] opcode I64_MUL (0xC8)
-    .{ .name = "I64_MUL", .code = 200, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1248 },
-    // [spec/render_spec.toml:1254] opcode I64_DIV_S (0xC9)
-    .{ .name = "I64_DIV_S", .code = 201, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1254 },
-    // [spec/render_spec.toml:1260] opcode I64_DIV_U (0xCA)
-    .{ .name = "I64_DIV_U", .code = 202, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1260 },
-    // [spec/render_spec.toml:1266] opcode I64_MOD_S (0xCB)
-    .{ .name = "I64_MOD_S", .code = 203, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1266 },
-    // [spec/render_spec.toml:1272] opcode I64_MOD_U (0xCC)
-    .{ .name = "I64_MOD_U", .code = 204, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1272 },
-    // [spec/render_spec.toml:1278] opcode I64_NEG (0xCD)
-    .{ .name = "I64_NEG", .code = 205, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1278 },
-    // [spec/render_spec.toml:1284] opcode I64_SHL (0xCE)
-    .{ .name = "I64_SHL", .code = 206, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1284 },
-    // [spec/render_spec.toml:1290] opcode I64_SHR_S (0xCF)
-    .{ .name = "I64_SHR_S", .code = 207, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1290 },
-    // [spec/render_spec.toml:1296] opcode I64_SHR_U (0xD0)
-    .{ .name = "I64_SHR_U", .code = 208, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1296 },
-    // [spec/render_spec.toml:1302] opcode I64_AND (0xD1)
-    .{ .name = "I64_AND", .code = 209, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1302 },
-    // [spec/render_spec.toml:1308] opcode I64_OR (0xD2)
-    .{ .name = "I64_OR", .code = 210, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1308 },
-    // [spec/render_spec.toml:1314] opcode I64_XOR (0xD3)
-    .{ .name = "I64_XOR", .code = 211, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1314 },
-    // [spec/render_spec.toml:1320] opcode I64_EQ (0xD4)
-    .{ .name = "I64_EQ", .code = 212, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1320 },
-    // [spec/render_spec.toml:1326] opcode I64_NE (0xD5)
-    .{ .name = "I64_NE", .code = 213, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1326 },
-    // [spec/render_spec.toml:1332] opcode I64_LT_S (0xD6)
-    .{ .name = "I64_LT_S", .code = 214, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1332 },
-    // [spec/render_spec.toml:1338] opcode I64_LT_U (0xD7)
-    .{ .name = "I64_LT_U", .code = 215, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1338 },
-    // [spec/render_spec.toml:1344] opcode I64_GT_S (0xD8)
-    .{ .name = "I64_GT_S", .code = 216, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1344 },
-    // [spec/render_spec.toml:1350] opcode I64_GT_U (0xD9)
-    .{ .name = "I64_GT_U", .code = 217, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1350 },
-    // [spec/render_spec.toml:1356] opcode I64_LE_S (0xDA)
-    .{ .name = "I64_LE_S", .code = 218, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1356 },
-    // [spec/render_spec.toml:1362] opcode I64_LE_U (0xDB)
-    .{ .name = "I64_LE_U", .code = 219, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1362 },
-    // [spec/render_spec.toml:1368] opcode I64_GE_S (0xDC)
-    .{ .name = "I64_GE_S", .code = 220, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1368 },
-    // [spec/render_spec.toml:1374] opcode I64_GE_U (0xDD)
-    .{ .name = "I64_GE_U", .code = 221, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1374 },
-    // [spec/render_spec.toml:1380] opcode I2I64 (0xDE)
-    .{ .name = "I2I64", .code = 222, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1380 },
-    // [spec/render_spec.toml:1386] opcode I642I (0xDF)
-    .{ .name = "I642I", .code = 223, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1386 },
-    // [spec/render_spec.toml:1392] opcode U2I64 (0xE0)
-    .{ .name = "U2I64", .code = 224, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1392 },
-    // [spec/render_spec.toml:1398] opcode F642I64 (0xE1)
-    .{ .name = "F642I64", .code = 225, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1398 },
-    // [spec/render_spec.toml:1404] opcode I642F64 (0xE2)
-    .{ .name = "I642F64", .code = 226, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1404 },
-    // [spec/render_spec.toml:1410] opcode U642F64 (0xE3)
-    .{ .name = "U642F64", .code = 227, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1410 },
-    // [spec/render_spec.toml:1416] opcode F642U64 (0xE4)
-    .{ .name = "F642U64", .code = 228, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1416 },
-    // [spec/render_spec.toml:1422] opcode DRAWQ (0xE5)
-    .{ .name = "DRAWQ", .code = 229, .tier = "all", .reserved = false, .wire_min_ver = 18, .spec_line = 1422 },
+    // [spec/render_spec.toml:791] opcode FMA_F32 (0xE6)
+    .{ .name = "FMA_F32", .code = 230, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 791 },
+    // [spec/render_spec.toml:797] opcode PL_PUSH (0x76)
+    .{ .name = "PL_PUSH", .code = 118, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 797 },
+    // [spec/render_spec.toml:803] opcode PL_REM (0x77)
+    .{ .name = "PL_REM", .code = 119, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 803 },
+    // [spec/render_spec.toml:809] opcode PL_LEN (0x78)
+    .{ .name = "PL_LEN", .code = 120, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 809 },
+    // [spec/render_spec.toml:815] opcode PL_LD (0x79)
+    .{ .name = "PL_LD", .code = 121, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 815 },
+    // [spec/render_spec.toml:821] opcode PL_ST (0x7A)
+    .{ .name = "PL_ST", .code = 122, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 821 },
+    // [spec/render_spec.toml:827] opcode PL_FOR_BGN (0x7B)
+    .{ .name = "PL_FOR_BGN", .code = 123, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 827 },
+    // [spec/render_spec.toml:833] opcode PL_FOR_ADV (0x7C)
+    .{ .name = "PL_FOR_ADV", .code = 124, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 833 },
+    // [spec/render_spec.toml:839] opcode AGG (0x7D)
+    .{ .name = "AGG", .code = 125, .tier = "c", .reserved = false, .wire_min_ver = 0, .spec_line = 839 },
+    // [spec/render_spec.toml:845] opcode SIGNAL (0x7E)
+    .{ .name = "SIGNAL", .code = 126, .tier = "bridge", .reserved = true, .wire_min_ver = 0, .spec_line = 845 },
+    // [spec/render_spec.toml:854] opcode PSORT (0x7F)
+    .{ .name = "PSORT", .code = 127, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 854 },
+    // [spec/render_spec.toml:860] opcode M_PUT (0x80)
+    .{ .name = "M_PUT", .code = 128, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 860 },
+    // [spec/render_spec.toml:866] opcode M_GET (0x81)
+    .{ .name = "M_GET", .code = 129, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 866 },
+    // [spec/render_spec.toml:872] opcode M_DEL (0x82)
+    .{ .name = "M_DEL", .code = 130, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 872 },
+    // [spec/render_spec.toml:878] opcode M_LEN (0x83)
+    .{ .name = "M_LEN", .code = 131, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 878 },
+    // [spec/render_spec.toml:884] opcode RAY (0x84)
+    .{ .name = "RAY", .code = 132, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 884 },
+    // [spec/render_spec.toml:890] opcode RAY_X (0x85)
+    .{ .name = "RAY_X", .code = 133, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 890 },
+    // [spec/render_spec.toml:896] opcode RAY_Y (0x86)
+    .{ .name = "RAY_Y", .code = 134, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 896 },
+    // [spec/render_spec.toml:902] opcode ASTAR (0x87)
+    .{ .name = "ASTAR", .code = 135, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 902 },
+    // [spec/render_spec.toml:908] opcode FRAME (0x88)
+    .{ .name = "FRAME", .code = 136, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 908 },
+    // [spec/render_spec.toml:914] opcode DRAW_NUMZ (0x89)
+    .{ .name = "DRAW_NUMZ", .code = 137, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 914 },
+    // [spec/render_spec.toml:920] opcode NOISE1 (0x8A)
+    .{ .name = "NOISE1", .code = 138, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 920 },
+    // [spec/render_spec.toml:926] opcode NOISE2 (0x8B)
+    .{ .name = "NOISE2", .code = 139, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 926 },
+    // [spec/render_spec.toml:932] opcode M_NEXT (0x8C)
+    .{ .name = "M_NEXT", .code = 140, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 932 },
+    // [spec/render_spec.toml:938] opcode M_NEXT_V (0x8D)
+    .{ .name = "M_NEXT_V", .code = 141, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 938 },
+    // [spec/render_spec.toml:944] opcode M_NEXT_C (0x8E)
+    .{ .name = "M_NEXT_C", .code = 142, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 944 },
+    // [spec/render_spec.toml:950] opcode QPUSH (0x8F)
+    .{ .name = "QPUSH", .code = 143, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 950 },
+    // [spec/render_spec.toml:956] opcode QPOP (0x90)
+    .{ .name = "QPOP", .code = 144, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 956 },
+    // [spec/render_spec.toml:962] opcode QLEN (0x91)
+    .{ .name = "QLEN", .code = 145, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 962 },
+    // [spec/render_spec.toml:968] opcode SPUSH (0x92)
+    .{ .name = "SPUSH", .code = 146, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 968 },
+    // [spec/render_spec.toml:974] opcode SPOP (0x93)
+    .{ .name = "SPOP", .code = 147, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 974 },
+    // [spec/render_spec.toml:980] opcode SLEN (0x94)
+    .{ .name = "SLEN", .code = 148, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 980 },
+    // [spec/render_spec.toml:986] opcode SPEEK (0x95)
+    .{ .name = "SPEEK", .code = 149, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 986 },
+    // [spec/render_spec.toml:992] opcode AFILL (0x96)
+    .{ .name = "AFILL", .code = 150, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 992 },
+    // [spec/render_spec.toml:998] opcode ACOPY (0x97)
+    .{ .name = "ACOPY", .code = 151, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 998 },
+    // [spec/render_spec.toml:1004] opcode ASHUF (0x98)
+    .{ .name = "ASHUF", .code = 152, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1004 },
+    // [spec/render_spec.toml:1010] opcode AFIND (0x99)
+    .{ .name = "AFIND", .code = 153, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1010 },
+    // [spec/render_spec.toml:1016] opcode ACOUNT (0x9A)
+    .{ .name = "ACOUNT", .code = 154, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1016 },
+    // [spec/render_spec.toml:1022] opcode F64_ADD (0xA0)
+    .{ .name = "F64_ADD", .code = 160, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1022 },
+    // [spec/render_spec.toml:1028] opcode F64_SUB (0xA1)
+    .{ .name = "F64_SUB", .code = 161, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1028 },
+    // [spec/render_spec.toml:1034] opcode F64_MUL (0xA2)
+    .{ .name = "F64_MUL", .code = 162, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1034 },
+    // [spec/render_spec.toml:1040] opcode F64_DIV (0xA3)
+    .{ .name = "F64_DIV", .code = 163, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1040 },
+    // [spec/render_spec.toml:1046] opcode F64_SQRT (0xA4)
+    .{ .name = "F64_SQRT", .code = 164, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1046 },
+    // [spec/render_spec.toml:1052] opcode F64_EQ (0xA5)
+    .{ .name = "F64_EQ", .code = 165, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1052 },
+    // [spec/render_spec.toml:1058] opcode F64_NE (0xA6)
+    .{ .name = "F64_NE", .code = 166, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1058 },
+    // [spec/render_spec.toml:1064] opcode F64_LT (0xA7)
+    .{ .name = "F64_LT", .code = 167, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1064 },
+    // [spec/render_spec.toml:1070] opcode F64_GT (0xA8)
+    .{ .name = "F64_GT", .code = 168, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1070 },
+    // [spec/render_spec.toml:1076] opcode F64_LE (0xA9)
+    .{ .name = "F64_LE", .code = 169, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1076 },
+    // [spec/render_spec.toml:1082] opcode F64_GE (0xAA)
+    .{ .name = "F64_GE", .code = 170, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1082 },
+    // [spec/render_spec.toml:1088] opcode I2F64 (0xAB)
+    .{ .name = "I2F64", .code = 171, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1088 },
+    // [spec/render_spec.toml:1094] opcode F642I (0xAC)
+    .{ .name = "F642I", .code = 172, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1094 },
+    // [spec/render_spec.toml:1100] opcode FIX2F64 (0xAD)
+    .{ .name = "FIX2F64", .code = 173, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1100 },
+    // [spec/render_spec.toml:1106] opcode F642FIX (0xAE)
+    .{ .name = "F642FIX", .code = 174, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1106 },
+    // [spec/render_spec.toml:1112] opcode F322F64 (0xAF)
+    .{ .name = "F322F64", .code = 175, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1112 },
+    // [spec/render_spec.toml:1118] opcode F642F32 (0xB0)
+    .{ .name = "F642F32", .code = 176, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1118 },
+    // [spec/render_spec.toml:1124] opcode VEC4F_ADD (0xB1)
+    .{ .name = "VEC4F_ADD", .code = 177, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1124 },
+    // [spec/render_spec.toml:1130] opcode VEC4F_SUB (0xB2)
+    .{ .name = "VEC4F_SUB", .code = 178, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1130 },
+    // [spec/render_spec.toml:1136] opcode VEC4F_MUL (0xB3)
+    .{ .name = "VEC4F_MUL", .code = 179, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1136 },
+    // [spec/render_spec.toml:1142] opcode VEC4F_DOT (0xB4)
+    .{ .name = "VEC4F_DOT", .code = 180, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1142 },
+    // [spec/render_spec.toml:1148] opcode VEC4U_ADD (0xB5)
+    .{ .name = "VEC4U_ADD", .code = 181, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1148 },
+    // [spec/render_spec.toml:1154] opcode VEC4U_PACK (0xB6)
+    .{ .name = "VEC4U_PACK", .code = 182, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1154 },
+    // [spec/render_spec.toml:1160] opcode VEC4U_UNPACK (0xB7)
+    .{ .name = "VEC4U_UNPACK", .code = 183, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1160 },
+    // [spec/render_spec.toml:1166] opcode TRY (0xB8)
+    .{ .name = "TRY", .code = 184, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 1166 },
+    // [spec/render_spec.toml:1172] opcode TRY_END (0xB9)
+    .{ .name = "TRY_END", .code = 185, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 1172 },
+    // [spec/render_spec.toml:1178] opcode THROW (0xBA)
+    .{ .name = "THROW", .code = 186, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 1178 },
+    // [spec/render_spec.toml:1184] opcode DROP (0xBB)
+    .{ .name = "DROP", .code = 187, .tier = "llvm", .reserved = false, .wire_min_ver = 0, .spec_line = 1184 },
+    // [spec/render_spec.toml:1190] opcode PL_LD64 (0xBC)
+    .{ .name = "PL_LD64", .code = 188, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1190 },
+    // [spec/render_spec.toml:1196] opcode PL_ST64 (0xBD)
+    .{ .name = "PL_ST64", .code = 189, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1196 },
+    // [spec/render_spec.toml:1202] opcode SEL_W (0xBE)
+    .{ .name = "SEL_W", .code = 190, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1202 },
+    // [spec/render_spec.toml:1208] opcode VEC4F_DIV (0xBF)
+    .{ .name = "VEC4F_DIV", .code = 191, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1208 },
+    // [spec/render_spec.toml:1214] opcode PL_LD4 (0xC0)
+    .{ .name = "PL_LD4", .code = 192, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1214 },
+    // [spec/render_spec.toml:1220] opcode PL_ST4 (0xC1)
+    .{ .name = "PL_ST4", .code = 193, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1220 },
+    // [spec/render_spec.toml:1226] opcode SPATSCAN (0xC2)
+    .{ .name = "SPATSCAN", .code = 194, .tier = "c", .reserved = false, .wire_min_ver = 0, .spec_line = 1226 },
+    // [spec/render_spec.toml:1232] opcode AREAD (0xC3)
+    .{ .name = "AREAD", .code = 195, .tier = "c", .reserved = false, .wire_min_ver = 0, .spec_line = 1232 },
+    // [spec/render_spec.toml:1238] opcode SPATSCAN_MERGED (0xC4)
+    .{ .name = "SPATSCAN_MERGED", .code = 196, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 1238 },
+    // [spec/render_spec.toml:1244] opcode DRAW3DIT (0xC5)
+    .{ .name = "DRAW3DIT", .code = 197, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 1244 },
+    // [spec/render_spec.toml:1250] opcode I64_ADD (0xC6)
+    .{ .name = "I64_ADD", .code = 198, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1250 },
+    // [spec/render_spec.toml:1256] opcode I64_SUB (0xC7)
+    .{ .name = "I64_SUB", .code = 199, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1256 },
+    // [spec/render_spec.toml:1262] opcode I64_MUL (0xC8)
+    .{ .name = "I64_MUL", .code = 200, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1262 },
+    // [spec/render_spec.toml:1268] opcode I64_DIV_S (0xC9)
+    .{ .name = "I64_DIV_S", .code = 201, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1268 },
+    // [spec/render_spec.toml:1274] opcode I64_DIV_U (0xCA)
+    .{ .name = "I64_DIV_U", .code = 202, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1274 },
+    // [spec/render_spec.toml:1280] opcode I64_MOD_S (0xCB)
+    .{ .name = "I64_MOD_S", .code = 203, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1280 },
+    // [spec/render_spec.toml:1286] opcode I64_MOD_U (0xCC)
+    .{ .name = "I64_MOD_U", .code = 204, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1286 },
+    // [spec/render_spec.toml:1292] opcode I64_NEG (0xCD)
+    .{ .name = "I64_NEG", .code = 205, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1292 },
+    // [spec/render_spec.toml:1298] opcode I64_SHL (0xCE)
+    .{ .name = "I64_SHL", .code = 206, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1298 },
+    // [spec/render_spec.toml:1304] opcode I64_SHR_S (0xCF)
+    .{ .name = "I64_SHR_S", .code = 207, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1304 },
+    // [spec/render_spec.toml:1310] opcode I64_SHR_U (0xD0)
+    .{ .name = "I64_SHR_U", .code = 208, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1310 },
+    // [spec/render_spec.toml:1316] opcode I64_AND (0xD1)
+    .{ .name = "I64_AND", .code = 209, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1316 },
+    // [spec/render_spec.toml:1322] opcode I64_OR (0xD2)
+    .{ .name = "I64_OR", .code = 210, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1322 },
+    // [spec/render_spec.toml:1328] opcode I64_XOR (0xD3)
+    .{ .name = "I64_XOR", .code = 211, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1328 },
+    // [spec/render_spec.toml:1334] opcode I64_EQ (0xD4)
+    .{ .name = "I64_EQ", .code = 212, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1334 },
+    // [spec/render_spec.toml:1340] opcode I64_NE (0xD5)
+    .{ .name = "I64_NE", .code = 213, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1340 },
+    // [spec/render_spec.toml:1346] opcode I64_LT_S (0xD6)
+    .{ .name = "I64_LT_S", .code = 214, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1346 },
+    // [spec/render_spec.toml:1352] opcode I64_LT_U (0xD7)
+    .{ .name = "I64_LT_U", .code = 215, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1352 },
+    // [spec/render_spec.toml:1358] opcode I64_GT_S (0xD8)
+    .{ .name = "I64_GT_S", .code = 216, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1358 },
+    // [spec/render_spec.toml:1364] opcode I64_GT_U (0xD9)
+    .{ .name = "I64_GT_U", .code = 217, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1364 },
+    // [spec/render_spec.toml:1370] opcode I64_LE_S (0xDA)
+    .{ .name = "I64_LE_S", .code = 218, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1370 },
+    // [spec/render_spec.toml:1376] opcode I64_LE_U (0xDB)
+    .{ .name = "I64_LE_U", .code = 219, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1376 },
+    // [spec/render_spec.toml:1382] opcode I64_GE_S (0xDC)
+    .{ .name = "I64_GE_S", .code = 220, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1382 },
+    // [spec/render_spec.toml:1388] opcode I64_GE_U (0xDD)
+    .{ .name = "I64_GE_U", .code = 221, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1388 },
+    // [spec/render_spec.toml:1394] opcode I2I64 (0xDE)
+    .{ .name = "I2I64", .code = 222, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1394 },
+    // [spec/render_spec.toml:1400] opcode I642I (0xDF)
+    .{ .name = "I642I", .code = 223, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1400 },
+    // [spec/render_spec.toml:1406] opcode U2I64 (0xE0)
+    .{ .name = "U2I64", .code = 224, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1406 },
+    // [spec/render_spec.toml:1412] opcode F642I64 (0xE1)
+    .{ .name = "F642I64", .code = 225, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1412 },
+    // [spec/render_spec.toml:1418] opcode I642F64 (0xE2)
+    .{ .name = "I642F64", .code = 226, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1418 },
+    // [spec/render_spec.toml:1424] opcode U642F64 (0xE3)
+    .{ .name = "U642F64", .code = 227, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1424 },
+    // [spec/render_spec.toml:1430] opcode F642U64 (0xE4)
+    .{ .name = "F642U64", .code = 228, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1430 },
+    // [spec/render_spec.toml:1436] opcode DRAWQ (0xE5)
+    .{ .name = "DRAWQ", .code = 229, .tier = "all", .reserved = false, .wire_min_ver = 18, .spec_line = 1436 },
 };
 
 /// look up an opcode by wire byte (the gates' consumer)

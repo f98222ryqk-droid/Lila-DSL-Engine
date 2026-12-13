@@ -9,7 +9,7 @@ const layout = @import("layout.zig");
 const cfg = @import("engine_config.zig");
 const c = @import("core.zig");
 
-pub fn main() void {
+pub fn main(init: std.process.Init) void {
     const t = layout.LayoutTable.legacyDefault();
     std.debug.print("LILA memory map — profile {s}, {d} bytes\n", .{ cfg.PROFILE_NAME, t.mem_size });
     std.debug.print("  {s:<14} {s:>9} {s:>9} {s:>10}\n", .{ "region", "base", "end", "bytes" });
@@ -91,6 +91,23 @@ pub fn main() void {
         if ((fpenv.bits() & fpenv.DAZ_BIT) == 0) "off" else "ON",
     });
     std.debug.print("  simd path: {s}\n", .{bits.pathName()});
+    // v93 slice 6: the FMA opcode and the Auto-FMA build flag. The pass is a
+    // COMPILE-time switch (LILA_AUTO_FMA), so this prints the value this
+    // process sees; off is the default and the shipped posture.
+    // The pass is a COMPILE-time switch, so this printer takes it from its
+    // own command line: `map_print.zig -- auto-fma-on` reports the flag-on
+    // build, no argument reports the shipped default (off).
+    const fma_on = blk: {
+        const arena = init.arena.allocator();
+        const args = init.minimal.args.toSlice(arena) catch break :blk false;
+        for (args) |a| {
+            if (std.mem.eql(u8, a, "auto-fma-on")) break :blk true;
+        }
+        break :blk false;
+    };
+    std.debug.print("  fma: opcode 0x{X}, auto-fma pass: {s}\n", .{
+        c.OP_FMA_F32, if (fma_on) "on (per-build flag)" else "off (default)",
+    });
 
     std.debug.print("\nHandles:\n", .{});
     std.debug.print("  live={d} free_list={d} max_live_gen={d} (slots/type cap {d})\n", .{

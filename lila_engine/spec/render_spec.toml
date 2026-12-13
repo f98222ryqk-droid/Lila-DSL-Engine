@@ -780,6 +780,20 @@ code  = 0x74
 form  = ["none", "none", "none"]
 tier  = "all"
 
+# ---------------------------------------------------------------------------
+# v93 slice 6: the fused multiply-add. Pops z, y, x and pushes fl(x*y + z)
+# with ONE rounding step (IEEE-754 fusedMultiplyAdd). Deliberately placed on
+# a free wire byte at the END of the f32 block's numbering run so no existing
+# byte moves. Emitted ONLY by the Auto-FMA pass (off by default) or by hand
+# assembly; every backend reaches the ONE leaf ffast.fma through the bridge
+# export lila_f32_fma, so the four paths cannot drift.
+# ---------------------------------------------------------------------------
+[[opcode]]
+name  = "FMA_F32"
+code  = 0xE6
+form  = ["none", "none", "none"]
+tier  = "all"
+
 [[opcode]]
 name  = "PL_PUSH"
 code  = 0x76

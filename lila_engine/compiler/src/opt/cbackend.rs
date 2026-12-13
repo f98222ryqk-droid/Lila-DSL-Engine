@@ -591,6 +591,7 @@ fn vreg_effect(ctx: &Ctx, op: u8, a: i32, b: i32) -> Option<(u32, u32)> {
         // table — not the snippet text — is the depth authority for ops
         // with vreg arms). ----
         op if (OP_F32_ADD..=OP_F32_DIV).contains(&op) => (2, 1),
+        OP_FMA_F32 => (3, 1), // v93 slice 6: z, y, x -> r (one rounding step)
         OP_F32_SQRT => (1, 1),
         op if (OP_F32_EQ..=OP_F32_GE).contains(&op) => (2, 1),
         // v23.11 STALE-READ FIX: these four are IN-PLACE snippets
@@ -1111,6 +1112,17 @@ fn emit_fn_vreg(
                     OP_F32_MUL => "lila_f32_mul", _ => "lila_f32_div",
                 };
                 m.push_temp(format!("(int32_t){}((uint32_t)({}), (uint32_t)({}))", fname, av, bv));
+            }
+            // v93 slice 6: FMA lowers to the ONE bridge leaf — the interpreter
+            // and both AOT backends call the same function, so the bits are
+            // identical by construction (tier "all", but through the leaf).
+            OP_FMA_F32 => {
+                let c = m.vstack.pop().expect("scan guarantees depth");
+                let b = m.vstack.pop().expect("scan guarantees depth");
+                let a = m.vstack.pop().expect("scan guarantees depth");
+                m.push_temp(format!(
+                    "(int32_t)lila_f32_fma((uint32_t)({}), (uint32_t)({}), (uint32_t)({}))",
+                    a, b, c));
             }
             OP_F32_SQRT => {
                 let e = m.vstack.pop().expect("scan guarantees depth");
@@ -1898,6 +1910,7 @@ fn lower_op(op: u8, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         OP_F32_SUB => Some("{ uint32_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t)lila_f32_sub(a, b); }"),
         OP_F32_MUL => Some("{ uint32_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t)lila_f32_mul(a, b); }"),
         OP_F32_DIV => Some("{ uint32_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t)lila_f32_div(a, b); }"),
+        OP_FMA_F32 => Some("{ uint32_t c=st->stack[--st->sp], b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t)lila_f32_fma(a, b, c); }"),
         OP_F32_SQRT => Some("{ uint32_t a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t)lila_f32_sqrt(a); }"),
         OP_F32_EQ => Some("{ uint32_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++] = lila_f32_eq(a, b); }"),
         OP_F32_NE => Some("{ uint32_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++] = lila_f32_ne(a, b); }"),

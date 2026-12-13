@@ -198,3 +198,18 @@ Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; f
 - New gate `test_hw_intrinsics.sh` (6 own tests + goldens + map_print +
   guard). `test_fp_rules.sh` re-scoped to "MXCSR only in fpenv.zig".
 - Goldens untouched: 90/90 + 9/9. 2d stays parked.
+
+## v93 slice 6 (2026-12-13)
+- `OP_FMA_F32 = 0xE6` in the spec (regenerated table) and `core.zig`;
+  pops z,y,x -> `fl(x*y+z)` with one rounding step.
+- One leaf `ffast.fma`; interpreter arm, bridge export `lila_f32_fma`,
+  C and LLVM AOT arms and the wasm build all reach it. wasm (run in node)
+  and native give identical bits on all 8 gate vectors.
+- Auto-FMA pass `compiler/src/opt/fma.rs`, OFF by default
+  (`--auto-fma` / `LILA_AUTO_FMA=1`). Fuses only sites whose three inputs
+  are compile-time constants and whose fused/two-step bits are equal.
+  Measured fused=1 skipped=1 (unit + `demo/fma_probe.lila`); the three
+  golden carts stay byte-identical and pass 90/90 + 9/9 with the flag on.
+- New gate `test_fma_diff.sh`; `test_fp_rules.sh` allows `@mulAdd` only in
+  `ffast.fma`; `map_print` prints the opcode and the pass flag.
+- Goldens untouched: 90/90 + 9/9. 2d stays parked.

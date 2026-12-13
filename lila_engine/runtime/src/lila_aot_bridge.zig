@@ -926,6 +926,12 @@ export fn lila_f32_div(a: u32, b: u32) u32 {
     return ff.div(a, b);
 }
 
+// v93 slice 6: the fused multiply-add leaf. Every backend (interpreter,
+// the AOT C inline arm, the AOT LLVM arm, wasm) reaches these SAME bits.
+pub export fn lila_f32_fma(a: u32, b: u32, z: u32) u32 {
+    return ff.fma(a, b, z);
+}
+
 export fn lila_f32_sqrt(a: u32) u32 {
     return ff.sqrt(a);
 }

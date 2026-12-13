@@ -39,6 +39,9 @@ pub mod fsm;
 pub mod audio;
 pub mod wgsl;
 pub mod select;
+/// v93 slice 6: Auto-FMA (mul + add/sub -> OP_FMA_F32). OFF by default:
+/// `LILA_AUTO_FMA=1` / `lilac build --auto-fma` turns it on for one build.
+pub mod fma;
 pub mod arena;
 pub mod tier;
 pub mod cbackend;
@@ -71,6 +74,9 @@ pub struct OptReport {
     pub physics: Vec<(String, String)>,
     /// subsystem 6: branchless SEL rewrites (conditional diamonds + cond-moves)
     pub sel_moves: usize,
+    /// v93 slice 6: Auto-FMA (fused sites, skipped sites) — None when the
+    /// pass did not run (the default: the flag was off)
+    pub auto_fma: Option<(usize, usize)>,
     /// subsystem 7: static spawn budget (entity, proven, capacity, has-dynamic)
     pub arena: Vec<(String, u32, u32, bool)>,
     /// subsystem 7: exact entity-region bytes (Σ live·(row+cold))

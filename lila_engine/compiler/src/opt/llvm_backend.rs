@@ -1828,6 +1828,20 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
+        // v93 slice 6: the fused multiply-add, through the same bridge leaf
+        // the interpreter and the C backend call (identical bits).
+        OP_FMA_F32 => {
+            let cv = e.pop();
+            let bv = e.pop();
+            let av = e.pop();
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_f32_fma(i32 {}, i32 {}, i32 {})", v, av, bv, cv));
+                v
+            };
+            e.push(&r);
+            next
+        }
         OP_F32_SQRT => {
             let av = e.pop();
             let r = {

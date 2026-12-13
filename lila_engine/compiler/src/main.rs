@@ -200,6 +200,12 @@ fn main() {
             }
         }
         "build" => {
+            // v93 slice 6: --auto-fma turns the fused-multiply-add pass on for
+            // THIS build only. The pass still fuses a site only when it proves
+            // the fused and two-step results are bit-equal.
+            if args.iter().any(|a| a == "--auto-fma") {
+                std::env::set_var("LILA_AUTO_FMA", "1");
+            }
             if args.len() < 3 {
                 eprintln!("usage: lilac build <input.lila> [-o output.libyte] [--emit-zig-opt path.zig] [--emit-bridges [dir]] [--embed-asset file.bin]");
                 std::process::exit(2);

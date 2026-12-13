@@ -1,0 +1,21 @@
+// fma_probe.lila — v93 slice 6 fixture for the Auto-FMA pass.
+//
+// Two constant f32 sites, one of each kind:
+//   a = 3.0 * 1.00000012 - 3.0   two-step and fused DIFFER -> stays two-step
+//   b = 1.5 * 2.0 + 0.5          two-step and fused are EQUAL -> fuses
+// The gate builds this cart with --auto-fma and reads the report counts.
+
+game { title: "FMAPROBE"  width: 128  height: 128  wrap: false }
+
+global {
+  a: f32 = 0.0f
+  b: f32 = 0.0f
+}
+
+fn init() {
+  a = 3.0f * 1.00000012f - 3.0f;
+  b = 1.5f * 2.0f + 0.5f;
+}
+
+fn update() { }
+fn draw() { }

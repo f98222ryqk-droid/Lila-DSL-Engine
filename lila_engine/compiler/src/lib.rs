@@ -554,7 +554,15 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     report.audio = audio_rows;
     report.synth = synth_rows;
 
-    let code = codegen::gen(&ctx)?;
+    let mut code = codegen::gen(&ctx)?;
+
+    // ---- v93 slice 6: AUTO-FMA (opt-in per build) ----
+    // Off by default: with LILA_AUTO_FMA unset this block does not run and
+    // the bytes are exactly the bytes this tree emitted before the slice.
+    if opt::fma::enabled() {
+        let r = opt::fma::rewrite(&mut code);
+        report.auto_fma = Some((r.fused, r.skipped));
+    }
 
     // v23.10: pack FIRST — the AOT artifacts stamp the packed cart's FNV-1a
     // hash so a runner can refuse to execute a linked-in AOT table against
@@ -643,6 +651,13 @@ pub fn print_build_report(report: &BuildReport) {
     } else { 0.0 };
     println!("  code: {} B raw -> {} B huffman ({:.1}% smaller)",
         report.code_uncompressed, report.code_huffman, ratio);
+    // v93 slice 6: the Auto-FMA pass report — the fused/skipped counts are a
+    // build fact, so they print with every build (off by default).
+    match report.opt.auto_fma {
+        Some((fused, skipped)) => println!(
+            "  auto-fma: ON (opcode 0xE6) fused {} site(s), skipped {} site(s)", fused, skipped),
+        None => println!("  auto-fma: off (opcode 0xE6 available, pass did not run)"),
+    }
     report.opt.print();
     if let Some(b) = &report.interop {
         println!("  bridges: LilaInterop.h + LilaInterop.cs ({} types, {} lanes, layout 0x{:08X})",

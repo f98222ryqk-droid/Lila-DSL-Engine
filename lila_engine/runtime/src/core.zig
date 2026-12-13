@@ -1555,6 +1555,13 @@ pub const OP_F322I: u8 = 0x72;   // f32 -> int (truncate toward zero; NaN->0; sa
 pub const OP_FIX2F32: u8 = 0x73; // Q24.8 -> f32 (value / 256)
 pub const OP_F322FIX: u8 = 0x74; // f32 -> Q24.8 (round(x*256) ties-to-even; saturate)
 
+// ---- v93 slice 6: the fused multiply-add ----
+// Pops z, y, x and pushes fl(x*y + z) with ONE rounding step. This is the
+// only place a fused result is produced; the exact path (two-step) is what
+// OP_F32_MUL followed by OP_F32_ADD still does. Emitted only by the
+// Auto-FMA pass (off by default) — see WORKLOG.md, slice 6.
+pub const OP_FMA_F32: u8 = 0xE6;
+
 // ---- v20 opcodes: pools (dynamic side tables) ----
 // Appended after v17's 0x65; a file using any of them (or declaring pools,
 // or a memory tier) carries a v5 header. Pre-v20 runtimes reject v5 loudly.
@@ -2047,6 +2054,7 @@ pub fn opName(op: u8) ?[]const u8 {
         OP_F322I => "F322I",
         OP_FIX2F32 => "FIX2F32",
         OP_F322FIX => "F322FIX",
+        OP_FMA_F32 => "FMA_F32",
         OP_PL_PUSH => "PL_PUSH",
         OP_PL_REM => "PL_REM",
         OP_PL_LEN => "PL_LEN",

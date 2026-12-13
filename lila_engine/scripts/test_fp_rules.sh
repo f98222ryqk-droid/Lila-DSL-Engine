@@ -37,7 +37,24 @@ check_zero() { # name, perl-regex, paths...
 }
 
 check_zero "no fast-math scope" '@setFloatMode\(\s*\.optimized' runtime/src
-check_zero "no implicit FMA (@mulAdd) before OP_FMA_F32" '@mulAdd' runtime/src
+# v93 slice 6: @mulAdd is allowed in EXACTLY one place — ffast.fma, the leaf
+# behind OP_FMA_F32. Everywhere else is still an implicit contraction.
+muladd_outside="$(grep -rn '@mulAdd' runtime/src --include='*.zig' \
+    | grep -vE ':[0-9]+: *//' \
+    | grep -v '^runtime/src/ffast\.zig:' || true)"
+if [ -n "$muladd_outside" ]; then
+    echo "FAIL: @mulAdd outside ffast.zig (implicit FMA)"
+    echo "$muladd_outside" | head -5 | sed 's/^/  /'
+    bad=1
+else
+    echo "ok   @mulAdd only in ffast.fma ($(grep -c '@mulAdd' runtime/src/ffast.zig) site)"
+fi
+if grep -q 'pub fn fma(' runtime/src/ffast.zig; then
+    echo "ok   the one fused leaf exists (ffast.fma)"
+else
+    echo "FAIL: ffast.fma missing — OP_FMA_F32 has no leaf"
+    bad=1
+fi
 check_zero "no fast-math build define" 'FAST_MATH|FLUSH_ZERO|DENORMALS_ZERO' runtime/src compiler/src
 
 # MXCSR: allowed in fpenv.zig only, and only in the read/write helpers.

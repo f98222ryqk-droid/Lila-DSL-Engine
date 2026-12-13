@@ -979,6 +979,8 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
         c.OP_F32_SUB => hF32Sub(),
         c.OP_F32_MUL => hF32Mul(),
         c.OP_F32_DIV => { const yv = pop(); const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.div(@bitCast(xv), @bitCast(yv)))))); },
+        // v93 slice 6: pops z, y, x -> fl(x*y + z), ONE rounding step.
+        c.OP_FMA_F32 => { const zv = pop(); const yv = pop(); const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.fma(@bitCast(xv), @bitCast(yv), @bitCast(zv)))))); },
         c.OP_F32_SQRT => { const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.sqrt(@bitCast(xv)))))); },
         c.OP_F32_EQ => { const yv = pop(); const xv = pop(); push(if (ff.eq(@bitCast(xv), @bitCast(yv))) 1 else 0); },
         c.OP_F32_NE => { const yv = pop(); const xv = pop(); push(if (ff.eq(@bitCast(xv), @bitCast(yv))) 0 else 1); },
