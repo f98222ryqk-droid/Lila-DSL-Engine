@@ -98,6 +98,12 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                     }
                     continue;
                 }
+                if fname == "solid" || fname == "move_and_slide" {
+                    if !matches!(e, Expr::BoolLit(_)) {
+                        return Err(format!("line {}: spawn {}: {} needs true or false", crate::diag::cur_pos(), ent, fname));
+                    }
+                    continue;
+                }
                 if fname == "label" {
                     if !matches!(e, Expr::Atom(_)) {
                         return Err(format!("line {}: spawn {}: label needs a text atom (#name)", crate::diag::cur_pos(), ent));

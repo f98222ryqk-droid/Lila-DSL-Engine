@@ -305,6 +305,12 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
                     }
                     continue;
                 }
+                if fname == "solid" || fname == "move_and_slide" {
+                    if !matches!(e, Expr::BoolLit(_)) {
+                        return Err(format!("line {}: spawn {}: {} needs true or false", crate::diag::cur_pos(), ent, fname));
+                    }
+                    continue;
+                }
                 if fname == "label" {
                     if !matches!(e, Expr::Atom(_)) {
                         return Err(format!("line {}: spawn {}: label needs a text atom (#name)", crate::diag::cur_pos(), ent));

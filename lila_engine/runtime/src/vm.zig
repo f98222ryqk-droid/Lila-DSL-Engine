@@ -879,7 +879,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                         continue;
                     }
                     // v92 6.11 UI directives: one cell each, no field store.
-                    if (tf >= 0x3FF7 and tf <= 0x3FFE) {
+                    if (tf >= 0x3FF5 and tf <= 0x3FFE) {
                         const slot: u32 = handle & 511;
                         const at = t * c.MAX_ENT + slot;
                         const v = st().stack[base + cells];
@@ -892,6 +892,8 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                         if (tf == 0x3FF9) { c.ui_h[at] = v; }
                         if (tf == 0x3FF8) { c.ui_bar[at] = v; }
                         if (tf == 0x3FF7) { c.ui_label[at] = v + 1; } // +1: 0 means no label
+                        if (tf == 0x3FF6) { c.ui_solid[at] = if (v != 0) 1 else 0; }
+                        if (tf == 0x3FF5) { c.ui_slide[at] = if (v != 0) 1 else 0; }
                         cells += 1;
                         continue;
                     }

@@ -1,0 +1,18 @@
+// v92 6.19 move_and_slide gate: 3 movers, 4 solids.
+game { title: "MOVE-SLIDE"  width: 320  height: 240  wrap: false  capacity { entities: 20 } }
+entity Player { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Wall   { x: fixed  y: fixed  vx: fixed  vy: fixed }
+fn init() {
+  // A/B: runs into a wall on x, keeps y (wall x=30, 4 wide)
+  spawn Player { x: 10.0, y: 10.0, vx: 2.0, vy: 0.0, size: 8, 8, move_and_slide: true };
+  spawn Wall { x: 30.0, y: 0.0, vx: 0.0, vy: 0.0, size: 4, 100, solid: true };
+  // C: diagonal into a corner (right wall x=30, floor y=140)
+  spawn Player { x: 10.0, y: 120.0, vx: 2.0, vy: 2.0, size: 8, 8, move_and_slide: true };
+  spawn Wall { x: 30.0, y: 110.0, vx: 0.0, vy: 0.0, size: 4, 30, solid: true };
+  spawn Wall { x: 0.0, y: 140.0, vx: 0.0, vy: 0.0, size: 100, 4, solid: true };
+  // D: 8 px/frame down onto a 4 px thick floor (no tunnelling)
+  spawn Player { x: 150.0, y: 10.0, vx: 0.0, vy: 8.0, size: 8, 8, move_and_slide: true };
+  spawn Wall { x: 140.0, y: 30.0, vx: 0.0, vy: 0.0, size: 60, 4, solid: true };
+}
+fn update() { }
+fn draw() { }

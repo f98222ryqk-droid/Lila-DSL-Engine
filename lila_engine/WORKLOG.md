@@ -808,3 +808,16 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
   empty string and 3 spaces give 0 px each. Font covers A-Z, 0-9,
   space, '.', '-', ':', '%'. Missing: lowercase and all other symbols.
 - night_scene5.ppm/PNG rendered; gates green; goldens 90/90 + 9/9.
+
+### Milestone 6.19 — move_and_slide first slice — GREEN
+- Directives: `solid: true` on any positioned entity, `move_and_slide: true`
+  on a mover; size from `size: w, h`; velocity from the entity's vx/vy
+  (already an integration descriptor). Broad phase: flat solids list
+  (max 256) rebuilt each frame — 3x3 cell scan / spatial grid NOT used.
+- Narrow phase: axis-separated 1-px substeps, flush stop (x = wall.x - w),
+  so 8 px/frame cannot tunnel a 4 px solid. `grounded` is true when the
+  mover's bottom equals a solid's top and x ranges overlap.
+- Gate `scripts/test_move_slide.sh` (10 frames): (22,10) grounded 0,
+  (22,132) grounded 1, (150,22) grounded 1; rejection `solid needs true
+  or false`.
+- Goldens 90/90 + 9/9; all gate scripts green.

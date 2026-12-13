@@ -149,6 +149,7 @@ pub fn frame() void {
     // fieldLoad's internal gen/alive re-checks are tautologies — the fast
     // path is bit-identical by construction.
     const t_integ: u64 = if (prof_on) nowNs() else 0;
+    buildSolids();
     t = 0;
     while (t < c.n_entities) : (t += 1) {
         const n_integ = c.integCount(t);
@@ -163,6 +164,14 @@ pub fn frame() void {
             var idx = ent.nextLive(t, 0);
             while (idx != 0xFFFFFFFF) {
                 const handle = (@as(u32, ent.genOf(t, idx)) << 20) | idx;
+                const cat = t * c.MAX_ENT + idx;
+                if (c.ui_slide[cat] != 0) {
+                    // v92 6.19: move_and_slide owns BOTH axes here (the
+                    // generic integrator is skipped for this entity).
+                    if (k == 0) moveAndSlide(t, idx);
+                    idx = ent.nextLive(t, idx + 1);
+                    continue;
+                }
                 var p = ent.fastLoad(pos_d, handle);
                 const v = ent.fastLoad(vel_d, handle);
                 p +%= v;
@@ -726,6 +735,103 @@ pub fn sceneWorldPos(t: u32, idx: u32) [2]i32 {
 
 /// Sum the local positions of every live ancestor (16-level limit) and add
 /// the entity's own local position. A dead or malformed link stops the walk.
+// ---------------- v92 6.19: move_and_slide (Phase 6.2 first slice) ----------------
+// Broad phase: a flat solids list rebuilt from the solid flags each frame
+// (no spatial grid yet). Narrow phase: 1-px substeps along x, then y, so a
+// mover never passes through a solid thinner than its per-frame speed.
+const MaxSolids = 256;
+var solids: [MaxSolids][4]i32 = undefined; // x, y, w, h in pixels
+var n_solids: u32 = 0;
+
+fn buildSolids() void {
+    n_solids = 0;
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        if (c.integCount(t) < 2) continue;
+        const x_d = ent.resolveTf(c.integPos(t, 0));
+        const y_d = ent.resolveTf(c.integPos(t, 1));
+        var idx = ent.nextLive(t, 0);
+        while (idx != 0xFFFFFFFF) {
+            const at = t * c.MAX_ENT + idx;
+            if (c.ui_solid[at] != 0 and n_solids < MaxSolids) {
+                const h = (@as(u32, ent.genOf(t, idx)) << 20) | idx;
+                solids[n_solids] = .{
+                    @divTrunc(ent.fastLoad(x_d, h), 256),
+                    @divTrunc(ent.fastLoad(y_d, h), 256),
+                    c.ui_w[at],
+                    c.ui_h[at],
+                };
+                n_solids += 1;
+            }
+            idx = ent.nextLive(t, idx + 1);
+        }
+    }
+}
+
+fn boxHits(px: i32, py: i32, w: i32, h: i32) ?usize {
+    var s: u32 = 0;
+    while (s < n_solids) : (s += 1) {
+        const b = solids[s];
+        if (px < b[0] + b[2] and px + w > b[0] and py < b[1] + b[3] and py + h > b[1]) return s;
+    }
+    return null;
+}
+
+fn moveAndSlide(t: u32, idx: u32) void {
+    const at = t * c.MAX_ENT + idx;
+    const h = (@as(u32, ent.genOf(t, idx)) << 20) | idx;
+    const x_d = ent.resolveTf(c.integPos(t, 0));
+    const y_d = ent.resolveTf(c.integPos(t, 1));
+    var px: i32 = @divTrunc(ent.fastLoad(x_d, h), 256);
+    var py: i32 = @divTrunc(ent.fastLoad(y_d, h), 256);
+    const vx_d = ent.resolveTf(c.integVel(t, 0));
+    const vy_d = ent.resolveTf(c.integVel(t, 1));
+    const vx: i32 = @divTrunc(ent.fastLoad(vx_d, h), 256);
+    const vy: i32 = @divTrunc(ent.fastLoad(vy_d, h), 256);
+    const w = c.ui_w[at];
+    const hh = c.ui_h[at];
+    // x axis: 1-px substeps, flush stop against the face.
+    if (vx != 0) {
+        const dir: i32 = if (vx > 0) 1 else -1;
+        var n: i32 = 0;
+        const total: i32 = if (vx > 0) vx else -vx;
+        while (n < total) : (n += 1) {
+            px += dir;
+            if (boxHits(px, py, w, hh)) |si| {
+                const b = solids[si];
+                px = if (dir > 0) b[0] - w else b[0] + b[2];
+                break;
+            }
+        }
+    }
+    // y axis: same rule, using the x-resolved column.
+    if (vy != 0) {
+        const dir: i32 = if (vy > 0) 1 else -1;
+        var n: i32 = 0;
+        const total: i32 = if (vy > 0) vy else -vy;
+        while (n < total) : (n += 1) {
+            py += dir;
+            if (boxHits(px, py, w, hh)) |si| {
+                const b = solids[si];
+                py = if (dir > 0) b[1] - hh else b[1] + b[3];
+                break;
+            }
+        }
+    }
+    ent.fastStore(x_d, h, px * 256);
+    ent.fastStore(y_d, h, py * 256);
+    c.ui_grounded[at] = if (groundCheck(px, py, w, hh)) 1 else 0;
+}
+
+fn groundCheck(px: i32, py: i32, w: i32, h: i32) bool {
+    var s: u32 = 0;
+    while (s < n_solids) : (s += 1) {
+        const b = solids[s];
+        if (b[1] == py + h and px < b[0] + b[2] and px + w > b[0]) return true;
+    }
+    return false;
+}
+
 fn sceneWorldPass() void {
     var t: u32 = 0;
     while (t < c.n_entities) : (t += 1) {
@@ -962,6 +1068,22 @@ fn uiLayoutPass() void {
                 const x = if (col == 0) m else if (col == 1) @divTrunc(w, 2) else w - m;
                 const y = if (row == 0) m else if (row == 1) @divTrunc(h, 2) else h - m;
                 scene_world[at] = .{ x, y };
+            }
+            idx = ent.nextLive(t, idx + 1);
+        }
+    }
+}
+
+/// v92 6.19: one line per sliding entity (gate parses these, --probe only).
+pub fn dumpSlide() void {
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        var idx = ent.nextLive(t, 0);
+        while (idx != 0xFFFFFFFF) {
+            const at = t * c.MAX_ENT + idx;
+            if (c.ui_slide[at] != 0) {
+                const w = scene_world[at];
+                std.debug.print("slide: slot={d} pos=({d},{d}) grounded={d}\n", .{ idx, w[0], w[1], c.ui_grounded[at] });
             }
             idx = ent.nextLive(t, idx + 1);
         }
