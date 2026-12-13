@@ -285,6 +285,30 @@ the missing proof:
 - **`scripts/test_spatial_grid.sh`** builds and runs the suite; PASS with
   the timing printed. Not wired into `vm21.zig` (next step).
 
+### Milestone 5.2b — the tick map and the baseline frame time
+- **Per-tick update**: `runtime/src/engine.zig`, `pub fn frame()` — update0 fns,
+  then per-entity update fns, then the position pass, then draw0/draw-entity
+  and the render tail.
+- **Position pass**: the "auto-integration pass" block inside `frame()`
+  (~line 188 of engine.zig). It adds `vel` to `pos` per entity, per axis,
+  with the optional wrap mask. This is the only engine-side movement pass.
+- **Pairwise interaction stage: there is none in the engine tick.**
+  `vm21.zig` is an opcode helper library (psort/path/grid opcodes), not the
+  frame loop. Pairwise work is emitted as Lila-level double loops
+  (`compiler/src/gameplay.rs` collide) and runs inside `vm.run`. The three
+  gate carts (`diff_core`, `micro`, `test_states_fixture`) contain no such
+  loop, so replacing "the stage" there is impossible: there is nothing to
+  replace in those carts.
+- **Runner command** (from the argument parser, runner.zig:260 and :361):
+  `runtime/runner <cart.libyte> --frames 300`. The cart is POSITIONAL; there
+  is no `--cart` flag. My earlier attempt used `--cart` and exited in ~1 ms
+  without running frames.
+- **Baseline, 300 frames, 3 runs, median (includes process start)**:
+  diff_core **31 ms**, micro **33 ms**, test_states_fixture **30 ms**.
+- Goal A wire-up is **not done**: the tick has no O(n²) stage to swap, and
+  gate-cart timing cannot show a grid difference. The grid belongs where
+  gameplay's Lila pairwise loops run — a codegen change, not an engine one.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated
