@@ -1194,6 +1194,12 @@ pub var draw_probe: [10]i32 = .{0} ** 10; // [8]=sprite scale, [9] spare
 pub var anim_probe_v: [32]i32 = .{0} ** 32;
 pub var anim_probe_t: [32]i32 = .{0} ** 32;
 pub var anim_probe_seen: [32]bool = .{false} ** 32;
+/// v92 6.11 UI layout directives, per (type, slot). kind: 0 none,
+/// 1 vbox, 2 hbox, 3 anchor. gap/margin in pixels, anchor 0..8.
+pub var ui_kind: [MAX_TYPES * MAX_ENT]u8 = .{0} ** (MAX_TYPES * MAX_ENT);
+pub var ui_gap: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
+pub var ui_anchor: [MAX_TYPES * MAX_ENT]u8 = .{0} ** (MAX_TYPES * MAX_ENT);
+pub var ui_margin: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
 
 // v7: set by OP_SAVE, read-and-cleared by the host via lila_sram_dirty()
 // (hosts persist the SRAM block only when it actually changed).

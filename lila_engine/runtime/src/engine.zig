@@ -182,6 +182,7 @@ pub fn frame() void {
     // position + its own) lands in `scene_world`, a static plane OUTSIDE
     // c.mem — never hashed, never snapshotted.
     sceneWorldPass();
+    uiLayoutPass();
 
     i = 0;
     while (i < c.n_fns) : (i += 1) {
@@ -779,4 +780,62 @@ pub fn dumpScene() bool {
         }
     }
     return any;
+}
+
+/// v92 6.11 UI layout, AFTER the world pass. Rule: vbox/hbox use a fixed
+// gap and IGNORE the child's local x/y (the engine has no cell size); the
+// i-th child in slot order sits at container world + i*gap along one axis.
+fn uiLayoutPass() void {
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        var idx = ent.nextLive(t, 0);
+        while (idx != 0xFFFFFFFF) {
+            const at = t * c.MAX_ENT + idx;
+            const kind = c.ui_kind[at];
+            if (kind == 1 or kind == 2) {
+                const base_world = scene_world[at];
+                const step: i32 = c.ui_gap[at] * 256;
+                var n: i32 = 0;
+                var cidx = ent.nextLive(t, 0);
+                while (cidx != 0xFFFFFFFF) {
+                    if (sceneParentOf(t, cidx) == layout.ParentIdx.pack(t, idx)) {
+                        const cat = t * c.MAX_ENT + cidx;
+                        scene_world[cat] = if (kind == 1)
+                            .{ base_world[0], base_world[1] + n * step }
+                        else
+                            .{ base_world[0] + n * step, base_world[1] };
+                        n += 1;
+                    }
+                    cidx = ent.nextLive(t, cidx + 1);
+                }
+            } else if (kind == 3) {
+                const a: u32 = c.ui_anchor[at] % 9;
+                const m: i32 = c.ui_margin[at] * 256;
+                const w: i32 = @as(i32, @intCast(c.game_w)) * 256;
+                const h: i32 = @as(i32, @intCast(c.game_h)) * 256;
+                const col = a % 3;
+                const row = a / 3;
+                const x = if (col == 0) m else if (col == 1) @divTrunc(w, 2) else w - m;
+                const y = if (row == 0) m else if (row == 1) @divTrunc(h, 2) else h - m;
+                scene_world[at] = .{ x, y };
+            }
+            idx = ent.nextLive(t, idx + 1);
+        }
+    }
+}
+
+/// Print one line per UI entity (gate parses these, --probe only).
+pub fn dumpUi() void {
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        var idx = ent.nextLive(t, 0);
+        while (idx != 0xFFFFFFFF) {
+            const at = t * c.MAX_ENT + idx;
+            if (c.ui_kind[at] != 0) {
+                const w = scene_world[at];
+                std.debug.print("ui: slot={d} kind={d} world=({d},{d})\n", .{ idx, c.ui_kind[at], w[0], w[1] });
+            }
+            idx = ent.nextLive(t, idx + 1);
+        }
+    }
 }

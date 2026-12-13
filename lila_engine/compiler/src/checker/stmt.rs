@@ -288,6 +288,22 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             let ei = *r.ent_index.get(ent)
                 .ok_or_else(|| format!("line {}: spawn of unknown entity '{}'", crate::diag::cur_pos(), ent))?;
             for (fname, e) in inits {
+                if fname == "vbox" || fname == "hbox" || fname == "margin" {
+                    let vt2 = expr_type(e, &env.locals, f, r)?;
+                    if !matches!(vt2, VT::Int | VT::Fixed) {
+                        return Err(format!("line {}: spawn {}: `{}` needs a number of pixels", crate::diag::cur_pos(), ent, fname));
+                    }
+                    continue;
+                }
+                if fname == "anchor" {
+                    let vt2 = expr_type(e, &env.locals, f, r)?;
+                    match e {
+                        Expr::IntLit(a) if *a <= 8 => {}
+                        _ => return Err(format!("line {}: spawn {}: anchor must be a number 0..8 (0 top-left, 4 center, 8 bottom-right)", crate::diag::cur_pos(), ent)),
+                    }
+                    let _ = vt2;
+                    continue;
+                }
                 if fname == "parent" {
                     let pvt = expr_type(e, &env.locals, f, r)?;
                     let pei = match pvt {

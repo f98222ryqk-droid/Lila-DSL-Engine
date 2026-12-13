@@ -8,6 +8,11 @@ use crate::ast::*;
 /// list. Never a real field: both the loader walk and the VM treat it as
 /// ONE cell, so b stays the true cell count.
 pub const PARENT_TF: u16 = 0x3FFF;
+/// v92 6.11 UI pseudo-tfs (never real fields; one cell each).
+pub const UI_VBOX_TF: u16 = 0x3FFE;
+pub const UI_HBOX_TF: u16 = 0x3FFD;
+pub const UI_ANCHOR_TF: u16 = 0x3FFC;
+pub const UI_MARGIN_TF: u16 = 0x3FFB;
 use crate::checker::{Ctx, CtxRefs, FnInfo, FnKind, VT, GLOBAL_ENT};
 use std::collections::HashMap;
 
@@ -613,9 +618,19 @@ impl<'a> Gen<'a> {
                         has_parent = true;
                     }
                 }
+                // v92 6.11 UI: pseudo cells for container/anchor directives.
+                for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF)] {
+                    for (fname, e) in inits {
+                        if fname == pname {
+                            self.gen_expr(e, env, f, refs)?;
+                            tfs.push(ptf);
+                            cells += 1;
+                        }
+                    }
+                }
                 // evaluate in source order; convert to field types
                 for (fname, e) in inits {
-                    if fname == "parent" { continue; }
+                    if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" { continue; }
                     let fi = ent_info.fields.iter().position(|x| &x.name == fname)
                         .ok_or_else(|| format!("entity {} has no field {}", ent, fname))?;
                     let fvt = ent_info.fields[fi].vt;
@@ -1948,8 +1963,17 @@ impl<'a> Gen<'a> {
                     has_parent = true;
                 }
             }
+            for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF)] {
+                for (fname, ex) in inits {
+                    if fname == pname {
+                        self.gen_expr(ex, env, f, refs)?;
+                        tfs.push(ptf);
+                        cells += 1;
+                    }
+                }
+            }
             for (fname, ex) in inits {
-                if fname == "parent" { continue; }
+                if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" { continue; }
                 let fi = ent_info.fields.iter().position(|x| &x.name == fname)
                     .ok_or_else(|| format!("entity {} has no field {}", ent, fname))?;
                 let fvt = ent_info.fields[fi].vt;

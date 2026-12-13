@@ -1,0 +1,18 @@
+// v92 6.11 UI gate: a vbox at (10,10) gap 20 with three children, and one
+// entity anchored bottom-right (8) on an 800x600 screen with margin 8.
+game { title: "UI-LAYOUT"  width: 800  height: 600  wrap: false  capacity { entities: 16 } }
+
+entity Cell { x: fixed  y: fixed  vx: fixed  vy: fixed }
+
+sprite #dot (2) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0xFFFFFF }
+
+fn init() {
+  let panel = spawn Cell { x: 10.0, y: 10.0, vbox: 20 };
+  spawn Cell { x: 0.0, y: 0.0, parent: panel };
+  spawn Cell { x: 0.0, y: 0.0, parent: panel };
+  spawn Cell { x: 0.0, y: 0.0, parent: panel };
+  spawn Cell { x: 0.0, y: 0.0, anchor: 8, margin: 8 };
+}
+fn update() { }
+fn draw(e: Cell) { draw(#dot, e.x, e.y, 0, 1.0, 0xFFFFFFFF); }
+fn draw() { }

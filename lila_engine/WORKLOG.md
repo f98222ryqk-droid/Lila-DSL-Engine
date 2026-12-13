@@ -703,3 +703,18 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
   the run, so its curve cannot be sampled without changing the runner's
   latch policy.
 - Declarative UI (vbox/hbox/anchor): NOT STARTED this turn.
+
+### Milestone 6.11 — declarative UI first slice — GREEN
+- vbox/hbox/anchor are spawn directives (pseudo cells, like `parent:`):
+  `vbox: 20`, `hbox: 20`, `anchor: 0..8`, `margin: 8`. No wire change;
+  loader counts each as one cell; type/nseg untouched.
+- RULE: the engine has no cell size, so a container IGNORES its children's
+  local x/y and steps by the fixed gap per child in slot order.
+- Anchor points: 0 TL, 1 TC, 2 TR, 3 ML, 4 center, 5 MR, 6 BL, 7 BC, 8 BR;
+  margin in pixels from the screen edge; centre uses game_w/2, game_h/2.
+  Layout runs AFTER `sceneWorldPass` and writes `scene_world`, so draw uses it.
+- Gate `scripts/test_ui_layout.sh`: vbox at (10,10) gap 20 -> children
+  (10,10) (10,30) (10,50); anchor 8 margin 8 on 800x600 -> (792,592) raw
+  (202752,151552). Rejection: `anchor must be a number 0..8 ...`.
+- hbox implemented but not exercised by the gate yet.
+- Goldens 90/90 + 9/9, all gates green.

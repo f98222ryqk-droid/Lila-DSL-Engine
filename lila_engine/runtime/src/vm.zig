@@ -878,6 +878,18 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                         cells += 1;
                         continue;
                     }
+                    // v92 6.11 UI directives: one cell each, no field store.
+                    if (tf >= 0x3FFB and tf <= 0x3FFE) {
+                        const slot: u32 = handle & 511;
+                        const at = t * c.MAX_ENT + slot;
+                        const v = st().stack[base + cells];
+                        if (tf == 0x3FFE) { c.ui_kind[at] = 1; c.ui_gap[at] = v; }
+                        if (tf == 0x3FFD) { c.ui_kind[at] = 2; c.ui_gap[at] = v; }
+                        if (tf == 0x3FFC) { c.ui_kind[at] = 3; c.ui_anchor[at] = @intCast(@as(u32, @bitCast(v)) & 0xFF); }
+                        if (tf == 0x3FFB) { c.ui_margin[at] = v; }
+                        cells += 1;
+                        continue;
+                    }
                     // v23.7 (wire v9): a vec4fixed field consumes FOUR cells
                     // (x, y, z, w) — dispatched by schema vt before the
                     // 64-bit width test (tag-7 records carry width 32).

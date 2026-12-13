@@ -1284,6 +1284,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("budgets clean: 0 verts dropped, 0 spawns denied\n", .{});
     }
     _ = engine.dumpScene();
+    if (probe_flag) engine.dumpUi();
     var ci: u32 = 0;
     while (ci < 32) : (ci += 1) {
         if (probe_flag and c.anim_probe_seen[ci]) {
