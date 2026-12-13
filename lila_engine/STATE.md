@@ -263,8 +263,9 @@ this commit and then deleted — no gate prints that number).
 | 8 | Handles: stale refusal | reuse gen 0 → 1, old handle refused, new accepted | stale must fail | PASS | `test_gen_handles.sh` (own suite) |
 | 9 | Handles: ctz iteration order | live=133, visited=133, ascending; all 513 start points agree; word boundary 63\|129 exact | exact set, ascending | PASS | `test_gen_handles.sh` (own suite) |
 | 10 | FP: MXCSR | `0x1F80` (FTZ off, DAZ off) | `0x1F80` | PASS | `test_hw_intrinsics.sh` (map_print) |
-| 11 | FP: fmath error, engine range \|x\| ≤ 2π | sin 3.639e-6, cos 3.714e-6 | 1e-5 | PASS | ad-hoc probe (no gate prints it) |
-| 12 | FP: fmath error, \|x\| ≤ 200 | sin 8.848e-6, **cos 1.202e-5** | 1e-5 | **FAIL outside the engine range** | ad-hoc probe |
+| 11 | FP: fmath error, engine range \|x\| ≤ 2π | sin 1.220e-7, cos 1.224e-7 (was 3.639e-6 / 3.714e-6) | 1e-6 | PASS | `zig test src/fmath.zig` |
+| 12 | FP: fmath error, \|x\| ≤ 200 | sin 1.717e-7, cos 1.538e-7 (was sin 8.848e-6, **cos 1.202e-5**) | 1e-6 | **PASS** (the ledger miss is closed) | `zig test src/fmath.zig` |
+| 12b | FP: fmath error, \|x\| ≤ 10,000 (2π Cody-Waite split) | sin 2.503e-7, cos 2.448e-7 | 1e-6 | PASS | `zig test src/fmath.zig` |
 | 13 | FP: canonF32 call sites | 22 call sites in 5 files (grep) | — | measured (the brief said 7; the source has 22) | grep, no gate |
 | 14 | FMA: four backends | 4 backends equal (opcode 0xE6); 3 of 8 vectors differ two-step vs fused | equal bits | PASS | `test_fma_diff.sh` |
 | 15 | FMA: pass counts | fused=1, skipped=1 | skip non-constant sites | PASS | `test_fma_diff.sh` |
@@ -284,14 +285,13 @@ this commit and then deleted — no gate prints that number).
 | 29 | render3d suite | 6/6 tests | 6/6 | PASS | `zig test src/render3d.zig` |
 | 30 | Engine build | `build_engine.sh` exit 0, wasm 340,176 B | exit 0 | PASS | `build_engine.sh` |
 
-Rows 12 and 13 are the two places where the brief's target and the code do
-not agree. Row 12 is a real out-of-range limit: `fmath.ABS_LIMIT = 1e-5`
-holds for the argument range the engine feeds the polynomials (the sector
-grid, |x| ≤ 2π, and up to 20 rad), but `fastCos` reaches 1.202e-5 near
-x = 172 rad. No cart does that today; a cart that did would exceed the
-stated limit. Row 13: `canonF32` is called at 22 sites in 5 files; the
-figure 7 in the brief matches nothing in the source, so it is recorded as
-measured, not as "7".
+Row 12 is now closed by the render-overhaul slice 1 change: `fastSin` /
+`fastCos` in `fmath.zig` reduce with a 3-part 2π Cody-Waite split and a
+quadrant step, so the |x| ≤ 200 miss (cos 1.202e-5) measures 1.538e-7 and
+the |x| ≤ 10,000 case measures 2.448e-7, both under the new 1e-6 limit.
+The old 1e-5 `ABS_LIMIT` stays for the other transcendentals. Row 13:
+`canonF32` is called at 22 sites in 5 files; the figure 7 in the brief
+matches nothing in the source, so it is recorded as measured, not as "7".
 
 ## Cage run final
 

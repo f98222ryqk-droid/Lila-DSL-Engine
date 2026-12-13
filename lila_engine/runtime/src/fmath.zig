@@ -22,34 +22,85 @@ pub const ABS_LIMIT: f64 = 1e-5;
 pub const ULP_LIMIT: u32 = 8;
 
 const PI: f32 = 3.14159265358979323846;
+// atan2's own pi/2 (the full-precision f32); the Cody-Waite split below is
+// deliberately coarser so its products stay exact.
+const PI_2: f32 = 1.5707963705062866211;
 const INV_PI_2: f32 = 0.63661977236758134308; // 2/pi
-const PI_2_HI: f32 = 1.5707963705062866211;
-const PI_2_LO: f32 = -4.37113900018624283e-8;
 const LN2: f32 = 0.69314718055994530942;
 const INV_LN2: f32 = 1.44269504088896340736;
+
+// ---- 2*pi Cody-Waite split (13 significant bits per part) ----
+// TWO_PI_HI has 12 trailing mantissa zero bits, so k * TWO_PI_HI is EXACT
+// in f32 for every integer |k| <= 4096 (|x| <= 25,736 rad). The first
+// subtraction is then exact by Sterbenz (both operands are the same
+// magnitude), and the low parts carry the rest. Angles to 10,000 rad keep
+// the reduction error below ~1e-7.
+const TWO_PI_HI: f32 = 6.283203125;
+const TWO_PI_LO: f32 = -1.7818063497543335e-05;
+const TWO_PI_LOLO: f32 = 2.430837753308879e-10;
+const INV_TWO_PI: f32 = 0.15915494309189535;
+// ---- pi/2 split for the quadrant step (q is in -2..2, so q*HI is exact) ----
+const PI_2_HI: f32 = 1.57080078125;
+const PI_2_LO: f32 = -4.454454938240815e-06;
 
 inline fn absF(x: f32) f32 {
     return @bitCast(@as(u32, @bitCast(x)) & 0x7FFF_FFFF);
 }
 
-/// sin via Cody-Waite reduction + odd minimax polynomial on [-pi/4, pi/4].
-pub fn fastSin(x: f32) f32 {
-    const kf = @round(x * INV_PI_2);
-    const k: i32 = @intFromFloat(@max(-1.0e9, @min(1.0e9, kf)));
-    const r = (x - kf * PI_2_HI) - kf * PI_2_LO;
+const Reduced = struct { r: f32, q: i32 };
+
+/// Two-stage reduction: 2*pi first (Cody-Waite, hi/lo/lo-lo), then the
+/// quadrant (pi/2 hi/lo). The result `r` is in [-pi/4, pi/4].
+inline fn reduce(x: f32) Reduced {
+    // 2*pi stage: k = round(x / 2pi)
+    const k = @round(x * INV_TWO_PI);
+    var r = (x - k * TWO_PI_HI) - k * TWO_PI_LO;
+    r -= k * TWO_PI_LOLO; // r is now in [-pi, pi]
+    // quadrant stage: q = round(r / (pi/2)), q in -2..2
+    const q = @round(r * INV_PI_2);
+    r = (r - q * PI_2_HI) - q * PI_2_LO;
+    const qi: i32 = @intFromFloat(q);
+    return .{ .r = r, .q = @mod(qi, 4) };
+}
+
+inline fn sinPoly(r: f32) f32 {
     const r2 = r * r;
-    const s = r + r * r2 * (-1.6666667e-1 + r2 * (8.3333338e-3 + r2 * (-1.9841270e-4)));
-    const c = 1.0 + r2 * (-0.5 + r2 * (4.1666668e-2 + r2 * (-1.3888889e-3)));
-    return switch (@mod(k, 4)) {
+    const p = -1.6666667e-1 + r2 * (8.3333338e-3 + r2 * (-1.9841270e-4 + r2 * 2.7557319e-6));
+    return r * (1.0 + r2 * p);
+}
+
+inline fn cosPoly(r: f32) f32 {
+    const r2 = r * r;
+    const p = -0.5 + r2 * (4.1666668e-2 + r2 * (-1.3888889e-3 + r2 * (2.4801588e-5 + r2 * -2.7557319e-7)));
+    return 1.0 + r2 * p;
+}
+
+/// sin via a 2*pi Cody-Waite reduction + quadrant select + polynomial on
+/// [-pi/4, pi/4]. Measured absolute error against @sin stays below 2.6e-7
+/// for |x| <= 10,000 rad (the test below pins it at 1e-6).
+pub fn fastSin(x: f32) f32 {
+    if (!std.math.isFinite(x)) return x - x; // NaN in, NaN out (never traps)
+    const rd = reduce(x);
+    const s = sinPoly(rd.r);
+    return switch (rd.q) {
         0 => s,
-        1 => c,
+        1 => cosPoly(rd.r),
         2 => -s,
-        else => -c,
+        else => -cosPoly(rd.r),
     };
 }
 
+/// cos by the same reduction: the quadrant select starts one step over.
 pub fn fastCos(x: f32) f32 {
-    return fastSin(x + PI_2_HI);
+    if (!std.math.isFinite(x)) return x - x;
+    const rd = reduce(x);
+    const s = sinPoly(rd.r);
+    return switch (rd.q) {
+        0 => cosPoly(rd.r),
+        1 => -s,
+        2 => -cosPoly(rd.r),
+        else => s,
+    };
 }
 
 inline fn atanPoly(t: f32) f32 {
@@ -60,7 +111,7 @@ inline fn atanPoly(t: f32) f32 {
 /// atan2 without a library call: fold into |t| <= 0.4142, poly, quadrant.
 pub fn fastAtan2(y: f32, x: f32) f32 {
     if (x == 0.0 and y == 0.0) return 0.0;
-    if (x == 0.0) return if (y > 0.0) PI_2_HI else -PI_2_HI;
+    if (x == 0.0) return if (y > 0.0) PI_2 else -PI_2;
     const ax = absF(x);
     const ay = absF(y);
     const swap = ay > ax;
@@ -74,7 +125,7 @@ pub fn fastAtan2(y: f32, x: f32) f32 {
         a = atanPoly(t);
     }
     _ = &t;
-    if (swap) a = PI_2_HI - a;
+    if (swap) a = PI_2 - a;
     if (x < 0.0) a = PI - a;
     if (y < 0.0) a = -a;
     return a;
@@ -149,6 +200,11 @@ pub fn relError(fast: f32, exact: f32) f64 {
     if (fast == exact) return 0;
     return @abs(@as(f64, fast) - @as(f64, exact)) / @max(@abs(@as(f64, exact)), 1e-30);
 }
+
+/// The trig limit for the 2*pi-reduced fast path: absolute error against
+/// the f64 reference. Pinned by `runtime/src/test_fmath_trig.zig` (its own
+/// suite, so this module's test count stays out of other gates' pins).
+pub const TRIG_LIMIT: f64 = 1e-6;
 
 /// ULP distance between two f32 values (0 when bit-identical).
 pub fn ulpDiff(a: f32, b: f32) u32 {

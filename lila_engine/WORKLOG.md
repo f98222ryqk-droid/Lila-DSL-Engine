@@ -1627,3 +1627,71 @@ state 90/90 + 9/9; fp_rules, layout (12/12, 77 sources), out_arena,
 sim_arena_dynamic, gen_handles, hw_intrinsics, fma_diff, sector_math,
 vm_interp_audio all PASS; `build_engine.sh` rc=0; render3d 6/6.
 **2d stays parked.** Nothing was pushed.
+
+## Render overhaul slice 1 (2026-12-13) — PARTIAL, split after proof
+
+### Landed: exact trig reduction (part 1)
+- `runtime/src/fmath.zig` `fastSin` / `fastCos`: a 3-part 2*pi Cody-Waite
+  split (`TWO_PI_HI` = 6.283203125 has 12 trailing mantissa zeros, so
+  `k*HI` is EXACT in f32 for every integer |k| <= 4096, |x| <= 25,736 rad),
+  then the quadrant step (`pi/2` hi/lo), then a degree-9/10 polynomial on
+  [-pi/4, pi/4]. The brief named `ffast.zig`, but that file holds no trig;
+  `fmath.zig` owns `fastSin`/`fastCos` (and `sector.zig` calls them).
+- Measured against the f64 reference, 200,000 samples per range:
+  |x| <= 2pi: sin 1.2195e-7, cos 1.2244e-7
+  |x| <= 200: sin 1.7175e-7, cos **1.5383e-7** (was sin 8.848e-6, cos
+  **1.202e-5** — the STATE.md ledger miss)
+  |x| <= 5,000: sin 2.4699e-7, cos 2.3264e-7
+  |x| <= 10,000: sin 2.5033e-7, cos 2.4478e-7
+  All under the new `fmath.TRIG_LIMIT` = 1e-6.
+- `STATE.md`: ledger rows 11 and 12 updated to the measured values; row
+  12b added for the 10,000 rad case. Row 12 is now PASS.
+- New standalone suite `runtime/src/test_fmath_trig.zig` (2 tests: the
+  four-range error scan and the quadrant seams). It is a separate file on
+  purpose: a test inside `fmath.zig` is imported by `sector.zig`'s suite
+  and changed `test_sector_math.sh`'s "All 6 tests passed" pin to 7.
+
+### BLOCKED: part 2 (TS number -> native f32 / OP_FMA_F32 / SectorF32)
+Root cause: the TypeScript front has no distinct type to route.
+`compiler/src/front/host_parse.rs:983` maps `number`/`float` to
+`FieldTy::Fixed` (Q24.8) and the emitter prints fixed literals. `.lila`
+does have `Ty::F32`, but every engine ABI boundary (`draw`, `drawq`,
+`spawn`, sprites, `cam3`) takes Q24.8, and the checker rejects f32/fixed
+mixing (`compiler/src/checker/expr.rs:247`). Retyping `number` to f32
+therefore needs an f32 form at every ABI boundary plus a conversion rule;
+that moves every TS cart's bytes. It is a language/ABI change, not a
+slice. `SectorF32` is a runtime struct (`runtime/src/sector.zig`) with no
+IR spelling, so "use SectorF32 for positions" has no lowering target.
+
+### BLOCKED: part 3 (OP_DRAWQ -> OutArena, 64-byte rows, six kinds)
+Root causes:
+1. The drawq row is a 24-byte SPEC-3 ABI (`drawq_plane.Row`, comptime
+   pinned; consumed by `lila_aot_bridge.lila_drawq`, `mosaic.buildFromDrawq`
+   and `gen_gates` SPEC-4). 64-byte rows are a new ABI, not a storage swap.
+2. OutArena has 5 sections (code/extra/stream/spatial_grid/transients). A
+   `drawq` section is additive, but "unlimited" still meets the 8 MiB
+   `CAP_BYTES` (131k rows at 64 B), and the wire cap is u16 with the
+   2048-row `ERR_LIMIT_DRAWQ` law (`checker/mod.rs`, `loader.zig`).
+   Removing the ceiling changes the cart wire contract.
+3. `checker::infer_render_decl` has NO kind signal: `Stmt::DrawQ` carries
+   (arch, x, y, z, r, token, rgba) only. Every inferred slot is Glow
+   because that is all the call states. "Infer all six kinds" needs a new
+   drawq argument or a per-archetype declaration.
+
+### Gate not added
+`scripts/test_ts_drawq_arena.sh` must stream >10,000 primitives with
+`stateHash()` unchanged; that leg needs part 3. A gate whose drawq leg is
+stubbed would be vacuous, so it is NOT written. The trig legs live in
+`runtime/src/test_fmath_trig.zig`.
+
+### Gates at this commit
+- `cargo test --release`: 376 lib + 195 bin = **571 passed, 0 failed**
+  (3 ignored). The 3 lib tests that use `/tmp` fail under the sandbox
+  default; they pass with `TMPDIR` inside the workspace.
+- `test_state_gate.sh`: **90/90** state, **9/9** snapshot.
+- `test_fp_rules.sh`: PASS.
+- `test_auto_render.sh`: 19/19 PASS.
+- `test_sector_math.sh`: PASS (sector sin/cos now 1.198e-7 / 1.092e-7).
+- `render_gate.sh`: steps 0-3 PASS, step 4 stops on
+  `runtime/src/test_render_gen.zig` FileNotFound (the file is absent at
+  4c5d4a5; not caused by this change).
