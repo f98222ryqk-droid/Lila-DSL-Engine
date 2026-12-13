@@ -14,7 +14,7 @@
 | 3. cheap and honest culling | `4f45855` | `runtime/src/culling.zig`, `line_edge.zig`, `ffast.zig` | `scripts/test_mosaic_culling.sh` | yes (exact walk match) |
 | 4. summed-area tables, eight-lane shading | `737c63c` | `runtime/src/sat.zig`, `shade_v8.zig` | `scripts/test_mosaic_sat_runs.sh` | yes (brute-force + scalar reference) |
 | 5. single-pass display epilogue | `6939fda` | `runtime/src/display_epilogue.zig`, `display_epilogue.wgsl` | `scripts/test_mosaic_hdrp.sh` | yes (Zig vs WGSL bytes, software renderer only) |
-| 6. turbo_rush boots through Mosaic | the slice-6 commit | `runtime/src/turbo_boot.zig`, `runtime/src/runner.zig` | `scripts/test_turbo_rush_mosaic.sh` | partly (deterministic boot; the picture is a stand-in) |
+| 6. turbo_rush boots through Mosaic | `e3b3440` | `runtime/src/turbo_boot.zig`, `runtime/src/runner.zig` | `scripts/test_turbo_rush_mosaic.sh` | partly (deterministic boot; the picture is a stand-in) |
 
 ## Opcodes
 

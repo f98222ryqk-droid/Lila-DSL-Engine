@@ -418,7 +418,7 @@ One row per slice: the commit, the number that proves it, the gate that checks i
 | 3. cheap and honest culling | `4f45855` | tile visits 37,039,396 -> 2,641,997 with diffs=0; tangent width 0.499667 ULP; dirty tiles 2,488 / 4,096; rsqrt 4.716514e-6 / 1.536196e-7 | `test_mosaic_culling.sh` |
 | 4. SAT textures, eight-lane shading | `737c63c` | SAT worst abs 1.303554e-4, rel 1.126506e-4; 512x512 build 0.667 ms, 262,144 queries 0.191 ms vs brute 653.021 ms; V8 diffs=0 over 307,200 px | `test_mosaic_sat_runs.sh` |
 | 5. single-pass display epilogue | `6939fda` | ten real frames diffs=0 over 112,896 px; WGSL diff=0 over 900,000 channel bytes; multi 39.892 ms vs single 45.714 ms at 1920x1080 | `test_mosaic_hdrp.sh` |
-| 6. turbo_rush boots through Mosaic | `HEAD` at the time of writing (the slice-6 commit; fix this row to the final hash) | two runs, same cart and seed, print the same state hash; the old path exits non-zero with `E_LEGACY_PATH_REMOVED`; three 512x384 PPM frames written | `test_turbo_rush_mosaic.sh` |
+| 6. turbo_rush boots through Mosaic | `e3b3440` | two runs, same cart and seed, print the same state hash; the old path exits non-zero with `E_LEGACY_PATH_REMOVED`; three 512x384 PPM frames written | `test_turbo_rush_mosaic.sh` |
 
 ### What is proven
 
