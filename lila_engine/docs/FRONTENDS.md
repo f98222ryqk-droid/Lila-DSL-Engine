@@ -165,6 +165,8 @@ with a named reason and a rewrite. The mapping:
 | `Math.exp` / `log` / `tan` / `asin` … | rejected: outside the deterministic LUT vocabulary, with a plain-words fix |
 | `switch (x) { case 1: … break; default: … }` | if / else-if chain on the discriminant. Case labels are literal numbers; a case must end in `break` (a fallthrough is a named rejection) |
 | `const { x, y } = p;` / `const { x: px, y: py } = p;` | one local per field of a flat record. Rest, nested patterns and defaults are named rejections |
+| `function f(a: number, b: number = 2)` | trailing literal defaults only. A call with a missing trailing argument gets the literal. A non-literal default, or a required parameter after a defaulted one, is a named rejection |
+| `function f({ x, y }: Point)` | one parameter per field of a known record; a call `f(p)` expands to `f(p.x, p.y)` |
 | `--error-format json` (`front`, `build`) | one JSON object per diagnostic on its own line, keys `file`, `line`, `column`, `code`, `law`, `message`, `note`; plain text is the default |
 | `Math.hypot(a, b[, c])` | `fixed(fsqrt(f32(a*a + b*b [+ c*c])))` — the engine's exact software root over a fixed sum of squares. Two or three arguments |
 | `Math.atan2(y, x)` | `atan2(y, x)` — the deterministic CORDIC opcode (OP_ATAN2). Argument order is unchanged (y first). The result is an **angle**, not a radian number: 4096 units per turn, 0 = up, clockwise, with `sin(angle)`/`cos(angle)` matching the direction (x, y) under `vx = sin(rot), vy = -cos(rot)`. Plain-number math on the angle is a compile error (mismatched types `Ang`/`Fixed`), so it cannot silently change meaning. Convert with `Lila.rad(angle)` (`rad(ang)` in LILA, Q24.8 radians) before ordinary math |

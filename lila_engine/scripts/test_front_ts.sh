@@ -161,6 +161,10 @@ expect_reject switch_fallthrough "falls through" \
     'function update() { let d = 1; switch (d) { case 1: d += 1; case 2: d += 2; break; } }'
 expect_reject destructure_rest "rest element" \
     'function update() { const p = { x: 1.0, y: 2.0 }; const { x, ...rest } = p; }'
+expect_reject default_nonliteral "must be a literal" \
+    'function f(a: number = foo()) { return a; } function update() { let x = f(); }'
+expect_reject default_not_trailing "required parameter follows" \
+    'function f(a: number = 2, b: number) { return a + b; } function update() { let x = f(1, 2); }'
 
 # ---- a WARNING is not an error: recursion over a local array ----------------
 # The local-array lowering never allocates (the cells are cart state), so a fn

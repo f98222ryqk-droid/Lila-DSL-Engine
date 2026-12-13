@@ -498,6 +498,9 @@ pub fn parse_host(lang: HostLang, path: &str, text: &str) -> Result<LilaFrontIr,
     p.finalize_pools();
     p.finalize_arrays();
     p.finalize_classes()?;
+    // calls first: the field reads of a destructured call must exist before
+    // finalize_records mangles `p.x` into the flat global `p_x`
+    p.finalize_calls();
     p.finalize_records();
     p.warn_local_array_recursion();
 
@@ -1124,44 +1127,114 @@ impl P {
         self.bump(); // `function`
         let name = self.expect_ident()?;
         self.expect_punct("(")?;
-        let params = self.parse_params_ts()?;
+        let (params, defaults, destructured) = self.parse_params_ts()?;
         self.expect_punct(")")?;
         // optional return annotation — accepted, ignored (inferred .lila-side)
         if self.eat_punct(":") {
             let _ = self.ident().ok_or_else(|| self.hard("expected return type"))?;
         }
         let body = self.parse_block()?;
-        self.push_fn(name, params, body, sp);
+        self.push_fn(name, params, defaults, destructured, body, sp);
         Ok(())
     }
 
-    fn parse_params_ts(&mut self) -> Result<Vec<ParamIr>, String> {
+    fn parse_params_ts(
+        &mut self,
+    ) -> Result<(Vec<ParamIr>, Vec<Option<FExpr>>, Vec<Vec<String>>), String> {
         let mut params = Vec::new();
+        let mut defaults: Vec<Option<FExpr>> = Vec::new();
+        let mut destructured: Vec<Vec<String>> = Vec::new();
         while !self.at_punct(")") {
             let psp = self.sp();
-            let pname = self.expect_ident()?;
-            self.expect_punct(":")?;
-            let tname = self.expect_ident()?;
-            let spec = self.resolve_type_name(&tname, psp);
-            let ty = match &spec {
-                TypeSpec::Ty(t) => ParamTy::Scalar(*t),
-                TypeSpec::EntityRef(n) => ParamTy::Entity(n.clone()),
-                _ => {
+            // `{ x, y }: Point` — one parameter per record field
+            if self.at_punct("{") {
+                self.bump();
+                let mut field_names: Vec<String> = Vec::new();
+                while !self.at_punct("}") {
+                    let f = self.expect_ident()?;
+                    let local = if self.eat_punct(":") { self.expect_ident()? } else { f.clone() };
+                    field_names.push(f.clone());
+                    params.push(ParamIr {
+                        name: local,
+                        ty: ParamTy::Scalar(FieldTy::Fixed),
+                        span: psp,
+                    });
+                    defaults.push(None);
+                    if !self.eat_punct(",") {
+                        break;
+                    }
+                }
+                self.expect_punct("}")?;
+                self.expect_punct(":")?;
+                let tname = self.expect_ident()?;
+                // types are erased in this front: a record type is "known"
+                // when a class/entity has that name OR a module record has
+                // every field the pattern names
+                let known = self.classes.iter().any(|c| c.name == tname)
+                    || self.entities.iter().any(|e| e.name == tname)
+                    || self.records.values().any(|fs| field_names.iter().all(|f| fs.contains(f)));
+                if !known {
                     self.vi(
                         psp,
                         DiagCode::FrontSyntax,
-                        &format!("parameter type `{}` is not scalar nor an entity", tname),
-                        "params are entity references or LILA scalar types",
+                        &format!("destructured parameter type `{}` is not a known record", tname),
+                        "declare the record first (const p = { x: 1.0, y: 2.0 }) — or take plain scalar parameters",
                     );
-                    ParamTy::Scalar(FieldTy::Fixed)
                 }
-            };
-            params.push(ParamIr { name: pname, ty, span: psp });
+                if field_names.len() > 1 {
+                    destructured.push(field_names);
+                }
+            } else {
+                let pname = self.expect_ident()?;
+                self.expect_punct(":")?;
+                let tname = self.expect_ident()?;
+                let spec = self.resolve_type_name(&tname, psp);
+                let ty = match &spec {
+                    TypeSpec::Ty(t) => ParamTy::Scalar(*t),
+                    TypeSpec::EntityRef(n) => ParamTy::Entity(n.clone()),
+                    _ => {
+                        self.vi(
+                            psp,
+                            DiagCode::FrontSyntax,
+                            &format!("parameter type `{}` is not scalar nor an entity", tname),
+                            "params are entity references or LILA scalar types",
+                        );
+                        ParamTy::Scalar(FieldTy::Fixed)
+                    }
+                };
+                let mut def: Option<FExpr> = None;
+                if self.eat_punct("=") {
+                    let dsp = self.sp();
+                    let e = self.parse_expr()?;
+                    if !matches!(e.kind, FExprKind::Lit(_)) {
+                        self.vi(
+                            dsp,
+                            DiagCode::FrontSyntax,
+                            "a default parameter value must be a literal",
+                            "write a number or bool literal (b: number = 2) — the default is copied into every call",
+                        );
+                    }
+                    def = Some(e);
+                }
+                params.push(ParamIr { name: pname, ty, span: psp });
+                defaults.push(def);
+            }
             if !self.eat_punct(",") {
                 break;
             }
         }
-        Ok(params)
+        // trailing-only rule: no required parameter after a defaulted one
+        let mut seen_default = false;
+        for d in &defaults {
+            if d.is_some() {
+                seen_default = true;
+            } else if seen_default {
+                return Err(self.hard(
+                    "a required parameter follows a parameter with a default — put every defaulted parameter last",
+                ));
+            }
+        }
+        Ok((params, defaults, destructured))
     }
 
     /// C# `static void Update(ref Enemy e)` / `static u8 helper(fixed a)`.
@@ -1211,11 +1284,19 @@ impl P {
         }
         self.expect_punct(")")?;
         let body = self.parse_block()?;
-        self.push_fn(name, params, body, sp);
+        self.push_fn(name, params, Vec::new(), Vec::new(), body, sp);
         Ok(())
     }
 
-    fn push_fn(&mut self, host_name: String, params: Vec<ParamIr>, body: Vec<FStmt>, sp: Span) {
+    fn push_fn(
+        &mut self,
+        host_name: String,
+        params: Vec<ParamIr>,
+        defaults: Vec<Option<FExpr>>,
+        destructured: Vec<Vec<String>>,
+        body: Vec<FStmt>,
+        sp: Span,
+    ) {
         let lower = host_name.to_ascii_lowercase();
         let entity_param = params.iter().find_map(|p| match &p.ty {
             ParamTy::Entity(n) => Some(n.clone()),
@@ -1234,7 +1315,7 @@ impl P {
             ),
             _ => (FnKind::Helper, host_name.clone()),
         };
-        self.fns.push(FnIr { kind, host_name, lila_name, params, body, span: sp });
+        self.fns.push(FnIr { kind, host_name, lila_name, params, defaults, destructured, body, span: sp });
     }
 
     /// C# `public static class Sys { ... }` — static fields become globals,
@@ -3785,6 +3866,32 @@ impl P {
         Some(fill)
     }
 
+    /// Fill missing trailing defaults at every call, and expand a single
+    /// record argument into its fields for a destructured parameter group.
+    /// Runs before the checker, so it sees the flat .lila shape.
+    fn finalize_calls(&mut self) {
+        type Defs = std::collections::HashMap<String, (usize, Vec<Option<FExpr>>)>;
+        type Dests = std::collections::HashMap<String, Vec<String>>;
+        let mut defs: Defs = std::collections::HashMap::new();
+        let mut dests: Dests = std::collections::HashMap::new();
+        for f in &self.fns {
+            if f.defaults.iter().any(|d| d.is_some()) {
+                defs.insert(f.lila_name.clone(), (f.params.len(), f.defaults.clone()));
+            }
+            for d in &f.destructured {
+                dests.insert(f.lila_name.clone(), d.clone());
+            }
+        }
+        if defs.is_empty() && dests.is_empty() {
+            return;
+        }
+        for f in self.fns.iter_mut() {
+            for s in f.body.iter_mut() {
+                walk_stmt_calls(s, &defs, &dests);
+            }
+        }
+    }
+
     /// Fill the array literals in a synthesized (or the user's) init().
     fn finalize_arrays(&mut self) {
         if self.array_inits.is_empty() {
@@ -3804,6 +3911,8 @@ impl P {
                     host_name: "init".into(),
                     lila_name: "init".into(),
                     params: Vec::new(),
+                    defaults: Vec::new(),
+                    destructured: Vec::new(),
                     body: stmts,
                     span: Span::default(),
                 },
@@ -3880,6 +3989,9 @@ impl P {
                             let _ = self.ident();
                         }
                         let body = self.parse_block()?;
+                        // class methods do not carry defaults or destructured
+                        // params yet; the parse still validates them
+                        let (params, _defaults, _destructured) = params;
                         methods.push(ClassMethod { name: mname, params, body, span: msp });
                     } else {
                         // a field, with an optional type and default
@@ -4117,6 +4229,8 @@ impl P {
                     host_name: format!("{}.{}", cd.name, m.name),
                     lila_name: format!("{}_{}", s.var, m.name),
                     params: m.params.clone(),
+                    defaults: Vec::new(),
+                    destructured: Vec::new(),
                     body,
                     span: m.span,
                 });
@@ -4174,6 +4288,8 @@ impl P {
                     host_name: format!("{}.{}", c.name, m.name),
                     lila_name: format!("{}_{}", c.name, m.name),
                     params,
+                    defaults: Vec::new(),
+                    destructured: Vec::new(),
                     body,
                     span: m.span,
                 });
@@ -4533,6 +4649,8 @@ impl P {
             host_name: name.to_string(),
             lila_name: name.to_string(),
             params,
+            defaults: Vec::new(),
+            destructured: Vec::new(),
             body,
             span: asp,
         });
@@ -5127,5 +5245,96 @@ mod tests {
         );
         assert!(err.contains("captures"), "{}", err);
         assert!(err.contains("parameter"), "{}", err);
+    }
+}
+
+// ---- the defaults / destructured-call pass -------------------------------
+// Module scope so it can run over every fn body after parsing.
+fn walk_expr_calls(
+    e: &mut FExpr,
+    defs: &std::collections::HashMap<String, (usize, Vec<Option<FExpr>>)>,
+    dests: &std::collections::HashMap<String, Vec<String>>,
+) {
+    match &mut e.kind {
+        FExprKind::Call { name, args } => {
+            for a in args.iter_mut() {
+                walk_expr_calls(a, defs, dests);
+            }
+            if let Some(fields) = dests.get(name) {
+                if args.len() == 1 && fields.len() > 1 {
+                    let base = args[0].clone();
+                    let sp = args[0].span;
+                    *args = fields
+                        .iter()
+                        .map(|f| FExpr {
+                            span: sp,
+                            kind: FExprKind::Field { base: Box::new(base.clone()), name: f.clone() },
+                        })
+                        .collect();
+                }
+            }
+            if let Some((n, ds)) = defs.get(name) {
+                if args.len() < *n {
+                    let from = args.len();
+                    for d in &ds[from..*n] {
+                        if let Some(d) = d {
+                            args.push(d.clone());
+                        }
+                    }
+                }
+            }
+        }
+        FExprKind::Unary { expr, .. } => walk_expr_calls(expr, defs, dests),
+        FExprKind::Binary { lhs, rhs, .. } => {
+            walk_expr_calls(lhs, defs, dests);
+            walk_expr_calls(rhs, defs, dests);
+        }
+        FExprKind::Ternary { cond, then, els } => {
+            walk_expr_calls(cond, defs, dests);
+            walk_expr_calls(then, defs, dests);
+            walk_expr_calls(els, defs, dests);
+        }
+        FExprKind::Field { base, .. } => walk_expr_calls(base, defs, dests),
+        FExprKind::Index { base, idx } => {
+            walk_expr_calls(base, defs, dests);
+            walk_expr_calls(idx, defs, dests);
+        }
+        _ => {}
+    }
+}
+
+fn walk_stmt_calls(
+    s: &mut FStmt,
+    defs: &std::collections::HashMap<String, (usize, Vec<Option<FExpr>>)>,
+    dests: &std::collections::HashMap<String, Vec<String>>,
+) {
+    match &mut s.kind {
+        FStmtKind::Let { expr, .. } => walk_expr_calls(expr, defs, dests),
+        FStmtKind::Assign { target, expr, .. } => {
+            walk_expr_calls(target, defs, dests);
+            walk_expr_calls(expr, defs, dests);
+        }
+        FStmtKind::If { cond, then, els } => {
+            walk_expr_calls(cond, defs, dests);
+            for s in then.iter_mut() {
+                walk_stmt_calls(s, defs, dests);
+            }
+            for s in els.iter_mut() {
+                walk_stmt_calls(s, defs, dests);
+            }
+        }
+        FStmtKind::While { cond, body } => {
+            walk_expr_calls(cond, defs, dests);
+            for s in body.iter_mut() {
+                walk_stmt_calls(s, defs, dests);
+            }
+        }
+        FStmtKind::Return(Some(e)) => walk_expr_calls(e, defs, dests),
+        FStmtKind::CallStmt { args, .. } => {
+            for a in args.iter_mut() {
+                walk_expr_calls(a, defs, dests);
+            }
+        }
+        _ => {}
     }
 }

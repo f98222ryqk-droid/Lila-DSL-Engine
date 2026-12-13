@@ -246,6 +246,25 @@ the missing proof:
   no default parameter, and the non-literal-default rejection does not exist;
   the gate's second negative is the destructuring rest rejection instead.
 
+### Milestone 2f — TS defaults and destructured params — GREEN
+- **Default parameter values**: `FnIr.defaults: Vec<Option<FExpr>>`. Only
+  literal defaults parse; a non-literal gives "a default parameter value
+  must be a literal" with the fix. A required parameter after a defaulted
+  one gives "a required parameter follows a parameter with a default — put
+  every defaulted parameter last". `finalize_calls` walks every fn body
+  before the checker and appends each call's missing trailing defaults
+  (verified: `bump(1)` -> `bump(1, 2)`).
+- **Destructured parameters**: `function pair({ x, y }: Aim)` squeezes one
+  param per field; a single record argument expands to `pair(aim_x, aim_y)`.
+  Type names are erased here, so "known record" means a class/entity with
+  that name, or a module record that has every field the pattern names.
+- `demo/front/ts_switch.ts` now uses switch, declaration destructuring,
+  defaults, a destructured parameter and Math.hypot: **316 bytes (.libyte)**.
+- Front gate: **9 examples, 1 atan2 wiring, 1 json check, 10 rejects,
+  1 warning — PASS**. Goldens: **90/90 + 9/9**. Compiler: **366 / 195**.
+- `globals` region: **did not move this turn.** The two TS gaps used the
+  turn; the flip is the next engine step (17 read sites, five modules).
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated

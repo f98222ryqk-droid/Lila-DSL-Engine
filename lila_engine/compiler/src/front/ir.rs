@@ -320,6 +320,13 @@ pub struct FnIr {
     /// the .lila-side name (`update`, `draw`, `init`, or the helper name)
     pub lila_name: String,
     pub params: Vec<ParamIr>,
+    /// one entry per param: the literal default, or None (required). Only
+    /// trailing parameters carry defaults (checked at parse time).
+    pub defaults: Vec<Option<FExpr>>,
+    /// a destructured parameter group: the record field names in order.
+    /// `function f({x, y}: Point)` becomes two params; a call `f(p)` is
+    /// expanded to `f(p.x, p.y)` by the defaults pass.
+    pub destructured: Vec<Vec<String>>,
     pub body: Vec<FStmt>,
     pub span: Span,
 }
