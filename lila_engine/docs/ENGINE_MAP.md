@@ -1,0 +1,864 @@
+# LILA engine map
+
+The top-level map of the engine in this tree. Use it to find where a part
+lives and how the parts call each other. Every path, function name, line
+number and command below was read from the code and run at least once
+(the commands are in §11; what does not work is in §14).
+
+Where to look next:
+
+- One entry per file: [REFERENCES.md](REFERENCES.md).
+- Gameplay directives (`spawn` keys) in detail: [ENGINE_NOTES.md](ENGINE_NOTES.md).
+  That file is not repeated here.
+- Language reference: [LANGUAGE.md](LANGUAGE.md). Wire spec: [SPEC.md](SPEC.md).
+
+Paths are relative to the repository root, `lila_engine/`.
+
+---
+
+## 1. Folder layout
+
+| Folder | What it holds |
+|---|---|
+| `compiler/` | The Rust compiler `lilac`. Lexer, parser, checker, optimizer, codegen, `.libyte` writer, host frontends (TypeScript / C#), FORGE asset pipeline, AOT backends, the CLI. Vendored crates are in `compiler/vendor/`. |
+| `runtime/` | The Zig engine. `runtime/src/` holds the VM, the memory map, the cart loader, the renderers, audio and the host ABIs. `runtime/runner` is the native host binary (tracked in git). |
+| `spec/` | `render_spec.toml`, the feature manifest. The single source for opcode numbers and forms, render prims, limits and host ABI pins. |
+| `scripts/` | Build scripts, the gate scripts, probes and fixtures. |
+| `demo/` | Sample carts (`.lila`), host-language examples in `demo/front/`, FORGE fixtures in `demo/forge_*`. |
+| `docs/` | Language, spec, render and notes documents, plus this map and the references. |
+| `web/` | Browser editor (`editor.html`), `index.html`, the engine wasm `lila.wasm`, the compiler wasm `lilac.wasm`. |
+| `hosting/` | The C header `include/lila.h`, a C host example, Unity and Unreal bridges, lockstep netcode reference. |
+| `build/` | Output of the render gate: `build/render_gate/<variant>/generated_renderer.zig`, `.wgsl`, `render_manifest.json`, plus a cache. |
+| `turbo_rush/` | A TypeScript sample game and its transpiler bundle. Not part of the engine build. |
+
+Top-level files: `README.md` (long change log), `CHANGES.md`, `STATE.md`,
+`WORKLOG.md`, `ZIP_CONTENTS.md`.
+
+Sizes, for scale: `compiler/src` ~75k lines of Rust, `runtime/src` ~57k
+lines of Zig.
+
+---
+
+## 2. From a source file to a compiled cart
+
+Two doors, one pipeline.
+
+```
+game.lila ----------> lexer -> parser -> synthesis -> checker -> opt -> codegen -> huffman -> .libyte
+game.ts / game.cs --> front/*.rs  -> the SAME pipeline from the parser down
+```
+
+The shared entry point is `compiler/src/lib.rs:452` `compile_source`. It
+takes an `include::Source` (root text, included files, line map) and returns
+the cart bytes plus a `BuildReport`.
+
+### The LILA door
+
+| # | Stage | File | Entry |
+|---|---|---|---|
+| 1 | Tokens | `compiler/src/lexer.rs` | `Lexer::new` `:49`, `tokenize` `:101` |
+| 2 | Includes | `compiler/src/include.rs` | `load` `:152` (comment- and string-aware, cycle checked) |
+| 3 | Syntax | `compiler/src/parser.rs` | `parse_program` `:198`; bodies in `parse_stmt_inner` `:2588` |
+| 4 | Every parse error | `compiler/src/lib.rs` | `drain_parse_errors` `:321` |
+| 5 | Namespaces and visibility | `compiler/src/scope.rs` | `expand` `:697` |
+| 6 | Prefabs, particles, mixins, structs | `compiler/src/synth.rs` | `expand` `:36` |
+| 7 | `state` coroutines | `compiler/src/states.rs` | `expand` `:33` |
+| 8 | `every`, `collide`, `body`, `level` | `compiler/src/gameplay.rs` | `expand` `:39` |
+| 9 | WAV fitting for `sfx ... from:` | `compiler/src/opt/audio.rs` | `parse_wav` `:87`, `fit` `:263` |
+| 10 | Auto render block | `compiler/src/checker/mod.rs` | `announce_auto_render` `:568` |
+| 11 | Types, bounds, budgets, layout | `compiler/src/checker/mod.rs` | `check` `:713` |
+| 12 | Optimizer | `compiler/src/lib.rs` | `run_opt_passes` `:366` |
+| 13 | Bytecode | `compiler/src/codegen.rs` | `gen` `:138` |
+| 14 | Cartridge writer | `compiler/src/libyte.rs` | `emit` `:300`, wire version `emitted_version` `:78` |
+| 15 | Build report | `compiler/src/lib.rs` | `print_build_report` `:640` |
+
+The order in the table is the order in `compile_source`
+(`compiler/src/lib.rs:452`..`:530`). Two points are worth knowing:
+
+- Stages 5 through 8 are *sugar*. They rewrite the AST before the checker.
+  After stage 8, nothing downstream knows a prefab, a coroutine or a
+  `collide` block ever existed.
+- Stage 12 runs only after the checker produced a `Ctx`. The optimizer is a
+  speed change only; it does not change the frames a game computes
+  (`README.md` makes the same claim, and `scripts/test_state_gate.sh` checks
+  it for the three golden carts).
+
+### The host-language door (TypeScript, C#)
+
+| Step | File | Entry |
+|---|---|---|
+| Front door | `compiler/src/front/mod.rs` | `load_source` `:79` |
+| Text in, IR out | `compiler/src/front/mod.rs` | `compile_host_text` `:58`, `compile_host_file` `:65` |
+| Host tokens | `compiler/src/front/host_lex.rs` | host tokenizer |
+| Host AST to IR | `compiler/src/front/host_parse.rs` | `parse_host` `:465` |
+| The four mapping laws | `compiler/src/front/laws.rs` | `apply` `:22` |
+| Name mangling | `compiler/src/front/mangle.rs` | `assign` `:25` |
+| IR to LILA source | `compiler/src/front/lower.rs` | `to_source` `:28`, `parse_lowered` `:43` |
+| IR to readable LILA | `compiler/src/front/emit_lila.rs` | `emit` `:19` |
+| `Math.*` mapping | `compiler/src/front/math_map.rs` | mapping table |
+
+The four laws (`compiler/src/front/laws.rs:1`) are: state (no reference
+types), numbers (no silent narrowing of fixed-point into an integer),
+collections (no heap shapes), systems (no state writes inside `Draw*`
+functions). The first and third fire at parse time. `laws::apply` adds the
+whole-program checks and then runs the mangle pass.
+
+A lowered host program re-enters the same pipeline at the parser, so the
+checker, optimizer and codegen are shared. `HostLang::from_path` accepts
+`.ts` and `.cs` (`compiler/src/front/mod.rs:67`, test at `:98`).
+
+There are 9 TypeScript examples in `demo/front/`. All 9 build
+(`scripts/test_front_ts.sh`: "all 9 TypeScript examples build").
+
+### Statements
+
+`ast::Stmt` is the statement set (`compiler/src/ast.rs:509`). Each variant is
+checked in `compiler/src/checker/stmt.rs` and emitted in
+`compiler/src/codegen.rs`.
+
+| Group | Variants |
+|---|---|
+| Bindings | `Let`, `Assign` |
+| Control | `If`, `While`, `For` (entity loop), `ForNum` (counting loop), `Break`, `Continue`, `Switch` |
+| Entities | `Spawn`, `Kill`, `CallTable`, `CallStmt`, `Return` |
+| Audio | `Sfx`, `Music`, `StopMusic`, `MusicVol` |
+| Screen | `Shake`, `Camera`, `Goto`, `Save` |
+| Draw | `Draw`, `DrawText`, `DrawNum`, `Draw3d`, `Draw3DI`, `Draw3DIT`, `DrawQ` |
+| 3D math | `Cam3`, `QuatAA`, `QMul`, `M4QT`, `M4Mul`, `SkinV`, `M4Look` |
+| Loops over data | `ForMask`, `SpatScan`, `SpatScanMerged`, `FsmStep` |
+
+`spawn` init lists are parsed at `compiler/src/parser.rs:2713`. Three source
+keys expand into two cells each at parse time:
+`size` -> `size_w`+`size_h` (`:2722`), `area` -> `area_w`+`area_h`
+(`:2727`), `ray` -> `ray0`..`ray4` (`:2732`).
+
+### The opcode table and where it is generated from
+
+The opcode table is generated. The source of truth is
+`spec/render_spec.toml`, one `[[opcode]]` block per opcode with `name`,
+`code`, `form`, `tier` and optional flags.
+
+The generator is `compiler/build.rs`, a Cargo build script. It reads the
+spec and writes six tracked files (see the header of `compiler/build.rs:1`;
+rule R1 is "generated files land at tracked source paths"):
+
+- `compiler/src/gen_opcodes.rs` — 224 `OP_*` constants, `sig()` `:296`,
+  `opname()` `:532`.
+- `compiler/src/gen_spec_registry.rs` — render prim kinds, wire bytes,
+  solver routing, limits.
+- `compiler/src/gen_spec_gates.rs` — Rust differential gates.
+- `runtime/src/gen_spec_registry.zig` — Zig registry with cross-pins.
+- `runtime/src/gen_gates.zig` — Zig gate harness.
+- `runtime/src/gen_host_abi.zig` — host ABI registry and export pins.
+
+To change or add an opcode: edit the spec, run `cargo build` in
+`compiler/`, then write the hand-written arms — the codegen emit, the
+`runtime/src/vm.zig` dispatch arm and, when the tier needs it, the AOT arm
+in `compiler/src/opt/cbackend.rs`. The generated gates name a missing arm.
+
+The wire space runs `0x00`..`0xE5`. Codes `0x75`, `0x9B`..`0x9F` and
+`0xE6`..`0xEF` are unused. `0x7E` is the single reserved slot (`SIGNAL`,
+never emitted). `0xF0`..`0xFF` belong to the interpreter's private fused
+pair ops and never appear in a cart.
+
+---
+
+## 3. The cartridge and the loader
+
+The cart is `LIBY` plus little-endian sections. The writer is
+`compiler/src/libyte.rs:300` `emit`. The reader is `runtime/src/loader.zig:69`
+`load`, which wraps `loadInner` `:114`.
+
+### Header
+
+`magic "LIBY"`, `u16` wire version, `u16` flags, `u16` width, `u16` height,
+`u8` entity type count, `u16` fn count, `u8` table count, `u8` scene count,
+then version-dependent words: capacity and world size (v2+), memory tier
+(v5+).
+
+The loader accepts versions 1..16 and 18 (`loader.zig:209`). Version 17 is
+refused on sight (`loader.zig:215`): it was a retired drawq arity and would
+desync the stack. Flags have tamper floors: bit 7 (wide dispatch trailer)
+needs v15+, bit 8 (locale trailer) is v16 only, bit 9 (drawq slot table)
+needs v17+ and v18 requires it (`loader.zig:227`..`:246`). A cart that lies
+about its flags fails with `ERR_BAD_HEADER`.
+
+### Sections, in file order
+
+| Section | Writer | Loader target |
+|---|---|---|
+| Atom names (skipped by the runtime) | `libyte.rs:388` | discarded |
+| Domain lists (sound, key, text, scene, sprite, music, anim) | `:395` | discarded; operands carry positions |
+| Texts, optionally entropy coded | `:406` | `ADDR_TEXTS + i*TEXT_STRIDE` |
+| Locale trailer (flags bit 8) | `:449` | `c.loc_texts` (outside `c.mem`) |
+| Entity schema + integration pairs | `:482` | `ENT_SCHEMA_BASE`, `INTEG_BASE` |
+| Typed-field registry | `:518` | `TF_BASE + i*16` |
+| Sprites | `:570` | `ADDR_SPRITES + i*SPRITE_STRIDE` |
+| Music | `:584` | `ADDR_MUSIC + i*MUSIC_STRIDE` |
+| SFX programs | `:597` | `ADDR_SFX + i*8`, fitted data at `ADDR_SFX_FIT` |
+| Anims | `:646` | `ADDR_ANIM + i*ANIM_STRIDE` |
+| Fn table | `:660` | `ADDR_FNS + i*16` |
+| Dispatch tables | `:680` | `ADDR_TABLES + i*512` |
+| Wide dispatch trailer (flags bit 7) | `:695` | `c.tbl_wide_*` (outside `c.mem`) |
+| Constant pool | `:730` | `ADDR_POOL + i*4` |
+| Huffman table | `:734` | a 256-entry local LUT |
+| Code bitstream | `:748` | `ADDR_CODE + i*20`, extras at `ADDR_EXTRA` |
+| FSM tables (v3+) | `:805` | `ADDR_FSM + i*FSM_STRIDE` |
+| Parallel groups | `:821` | `c.par_groups` |
+| Array schema (flags bit 3) | `:836` | `c.arr_*` |
+| Pool schema (flags bit 4) | `:858` | `c.pool_*` |
+| Dict schema (flags bit 6) | `:924` | `c.dict_*` |
+| Names trailer (flags bit 5) | `:900` | `c.names_buf` (outside `c.mem`) |
+| Baked cold data (v6+) | `:936` | straight into the cold rows |
+| Asset trailer (v11+) | `:952` | `asset` plane (outside `c.mem`) |
+| Drawq slot table (flags bit 9, v18) | `:964` | `drawq_plane.configure` |
+
+### Loader behaviour
+
+- Every read is bounds checked. `Br` (`loader.zig:20`) has a sticky
+  `truncated` flag; a short file returns `ERR_TRUNCATED` on the next check.
+- The load is transactional. On failure every section count is zeroed and
+  the pre-decoded cache is disarmed (`loader.zig:69`..`:112`), so a host
+  that ignores the error runs an empty game, never a half-parsed one.
+- On success it publishes the layout table (`layout.installLegacy`,
+  `loader.zig:1634`), arms the decoded instruction cache with
+  `core.decodeCode` (`loader.zig:108`) and rejects trailing bytes
+  (`ERR_BAD_HEADER`, `loader.zig:1628`).
+- Error codes are `ERR_*` in `runtime/src/core.zig:1134`..`:1172`. They run
+  from `ERR_MAGIC -1` to `ERR_LIMIT_DRAWQ -28`, then the snapshot codes
+  `ERR_SNAP_*` at `-30`..`-33`.
+
+### Hot swap
+
+`engine.hotSwap` (`runtime/src/engine.zig:636`) reloads a cart into a running
+engine. It backs up page 0 (`[0, ADDR_META)`), the entity region
+(`[ADDR_META, ADDR_CODE)`) and the data tail (`[ADDR_GARR, MEM_SIZE)`: arrays
+plus pools), snapshots the loader's schema counters, then loads. A failed
+load restores everything and returns false. On success it compares
+`computeSchemaSig` (`engine.zig:537`): same schema restores the live bytes,
+a new schema runs every `FN_INIT`.
+
+---
+
+## 4. The VM
+
+`runtime/src/vm.zig`. One interpreter. No threads inside it; parallel groups
+each get their own threadlocal state.
+
+### State and limits
+
+`State` is an `extern struct`, threadlocal on native builds and a plain
+static on wasm. Its first fields are the C ABI prefix shared with compiled
+code: `stack[512]`, `sp`, `frames[32]`, `fp`, `pc`, `ret_val`.
+
+- `STACK_SIZE` 512 (`vm.zig:24`), `MAX_FRAMES` 32, `MAX_LOCALS` 32,
+  `MAX_ITERS` 8.
+- `push` drops a value when the stack is full; `pop` returns 0 on underflow
+  (`vm.zig:200`). Neither traps.
+
+Public entry points: `resetVm` `:174`, `call_fn` `:246`, `run` `:251`,
+`runValue` `:279`, `runEntity` `:316`, `stepFast` `:363`, `step` `:450`,
+`dispatch` `:714`, `dispatchAt` `:2421`, `evalAnim` `:2449`.
+
+### Fetch, decode, dispatch
+
+1. `step` (`vm.zig:450`) checks `pc` against `instr_count`. Past the end is
+   an implicit `RET`.
+2. The debug hook runs when a breakpoint is armed (`lila_debug`).
+3. If the loader armed the cache (`c.code_dec_n == c.instr_count`), `stepFast`
+   runs. Otherwise the legacy byte fetch reads `c.iOp/iA/iB/iC`.
+4. `stepFast` (`vm.zig:363`) loads one `DecodedInstr` (20 bytes,
+   `core.zig:917`) and runs the hot ops inline. Everything else falls through
+   to `dispatch`.
+5. `dispatch` (`vm.zig:714`) is the handler table: one large `switch` with
+   one arm per opcode. There is no table of function pointers. The hot bodies
+   are shared `inline fn` handlers called by both paths, so the fast and the
+   legacy path cannot drift.
+
+### The decode cache and fused pairs
+
+`decodeCode` (`core.zig:1030`) copies every slot verbatim, then runs a
+peephole over 16 measured opcode pairs (`FUSE_PAIRS`, `core.zig:986`,
+`FUSE0 = 0xF0` at `core.zig:976`, lookup `fuseIndex` `:1016`). The first op
+of a pair becomes `FUSE0 + k`; the second slot keeps its verbatim decode, so
+a jump into the middle of a pair still lands on valid code. Fused ops exist
+only in the cache. The wire bytes, the disassembler and the AOT backends
+never see them.
+
+### Opcode families
+
+All arms are in `dispatch` unless noted.
+
+| Family | Examples (with the arm line) |
+|---|---|
+| Stack, arithmetic, logic | `PUSH`, `LD_LOCAL`, `ADD_F`, `MUL_I`, `SIN`, `RAND_MAX` (`:721`..`:804`) |
+| Control | `JMP` `:802`, `JZ` `:803`, `JNZ` `:804`, `CALL_FN` `:2283`, `RET` `:2278`, `RET_V` `:2326`, `RET_GET` `:2336` |
+| Entities | `SPAWN` `:845`, `KILL` `:963`, `FOR_MASK_BGN` `:1863`, `DIST_NEAR` `:2357`, `AGG` `:1173` |
+| Arrays | `LD_GARR`/`ST_GARR` `:1967`, `LD_EARR`/`ST_EARR` `:1969`/`:1998`, `AFILL`..`ACOUNT` `:1322` |
+| Pools | `PL_PUSH` `:1350`, `PL_REM` `:1450`, `PL_LD` `:1504`, `PL_FOR_BGN` `:1663`, `PSORT` `:1206` |
+| Dicts | `M_PUT` `:1212`, `M_GET` `:1219`, `M_NEXT` `:1286` |
+| Numbers | f32 `:975`, f64 `:1004`, i64/u64 `:1025`, vec4 `:1061`..`:1127` |
+| Draw | `DRAW` `:2200`, `DRAW_TEXT` `:2215`, `DRAW3D` `:2063`, `DRAWQ` `:2079` |
+| Audio | `SFX` `:1698`, `MUSIC` `:1699`, `STOP_MUSIC` `:1700` |
+| Query and physics | `SPATSCAN` `:1724`, `SWEPT` `:1804`, `RAY` `:1233`, `ASTAR` `:1252`, `DIST` `:1787` |
+| 3D math | `CAM3` `:2037`, `PROJ3` `:2050`, `Q_MUL` `:2109`, `M4_MUL` `:2130`, `SKIN3` `:2140` |
+| Misc | `FSM_NEXT` `:1903`, `SEL` `:1929`, `SAVE` `:1716`, `KEY_EDGE` `:2347`, `NOISE1` `:1276` |
+
+Two more files hold opcode bodies: `vm21.zig` (pool sort, dicts, grid ray, A\*)
+and `vm22.zig` (noise, dict iteration, queues and stacks, array ops). Both are
+imported and called from `vm.zig` (`:15`, `:16`).
+
+---
+
+## 5. One frame, in order
+
+`engine.frame()` — `runtime/src/engine.zig:86`. The order is fixed:
+
+1. **Input edges.** Only when the cart uses `key_pressed`/`key_released`
+   (`c.uses_edges`): write press, release and previous-input words.
+2. **`render.streamReset()`** — clear the vertex stream and the sprite list.
+3. **`drawq_plane.beginFrame()`** — reset the analytic ring counters.
+4. **Starfield** — `render.emitStarfield()` when the cart enables it. This is
+   the engine background layer, behind all game draws.
+5. **`update()` functions** — every `FN_UPDATE0`, in fn order.
+6. **Per-entity updates** — for each type, for each live slot, run that
+   type's `FN_UPDATEENT`. Compile-proven disjoint groups may run on workers
+   (`runGroupParallel`); the result is bit-identical either way.
+7. **`buildSolids()`** `:752` — rebuild the flat solids list.
+8. **`raycastPass()`** `:895` — march each pending ray against the solids.
+9. **Position pass** — for each type with an integration pair,
+   `pos = pos + vel` (masked when the world wraps). An entity with
+   `move_and_slide` runs `moveAndSlide` `:803` instead, which owns both axes.
+10. **`areaPass()`** `:951` — area enter and leave callbacks.
+11. **`sceneWorldPass()`** `:1015` — world position from the parent chain,
+    into `scene_world`.
+12. **`uiLayoutPass()`** `:1182` — vbox/hbox placement, anchors, bar pixels,
+    label glyphs.
+13. **Draw functions** — every `FN_DRAW0`, then every `FN_DRAWENT`.
+14. **Mosaic build** — `lila_mosaic.soaBound()` picks `buildFromSoa` +
+    `frameFromSoa`; otherwise the drawq rows go through `buildFromDrawq` +
+    `frameFromDrawq`. Overflow latches `c.drawq_overflow_slot` and a bridge
+    code.
+15. **Shake decay**, then **frame counter increment**.
+
+`engine.init` (`:52`) zeroes memory except SRAM, loads the cart, stamps the
+cart hash, resets VM, stream, present tile cache and audio, runs every
+`FN_INIT`, then starts the worker pool.
+
+---
+
+## 6. Memory
+
+### One flat image
+
+`runtime/src/core.zig` derives the whole map from
+`runtime/src/engine_config.zig` at comptime. `mem` is one array of
+`MEM_SIZE` bytes (`core.zig:19`). A comptime block (`core.zig:108`) fails the
+build if the dense or cold planes lose 64-byte alignment.
+
+Bases, in address order (default profile):
+
+| Base | Purpose |
+|---|---|
+| `ADDR_INPUT` `0x0000` | u32 key bitmask, written by the host |
+| `ADDR_FRAME` `0x0004` | u32 frame counter |
+| `ADDR_RAND` `0x0008` | u32 LCG state |
+| `ADDR_SCENE` `0x000C` | current scene id + 1 |
+| `ADDR_INPUT_PREV` `0x0010`, `_PRESS` `0x0014`, `_REL` `0x0018` | input edge registers |
+| `ADDR_MN_VAL` `0x001C`, `ADDR_MN_CUR` `0x0020` | dict iterator stash |
+| `ADDR_SHAKE` `0x0050` | screen-shake amplitude |
+| `ADDR_CAM_X/Y` `0x0054` / `0x0058` | 2D camera centre |
+| `ADDR_CAM3_*` `0x005C`..`0x006C`, `ADDR_PROJ_*` `0x0070`..`0x0078`, `ADDR_RAY_CELL` `0x007C` | 3D camera, projection stash, ray cell |
+| `ADDR_GLOBALS` `0x0080` | 128-byte bit-packed globals block |
+| `ADDR_META` `0x0100` | per type: u16 generations + existence bitmap |
+| `ADDR_DENSE` | hot field rows, 64 bytes per (type, slot) |
+| `ADDR_COLD` | cold field rows, 16 bytes per (type, slot) |
+| `ADDR_COLDGEN` | generation per cold row |
+| parent plane | u16 parent cell per (type, slot), in the pad before code |
+| `ADDR_CODE` | instructions, 20 bytes each |
+| `ADDR_EXTRA` | u16 operand words (`MAX_INSTR * 2` bytes) |
+| `TF_BASE` | typed-field registry, 512 × 16 bytes |
+| `ENT_SCHEMA_BASE`, `INTEG_BASE` | entity schema rows, integration pairs |
+| `ADDR_FNS` | fn records, 16 bytes each |
+| `ADDR_TABLES` | 8 dispatch tables × 256 keys × 2 bytes |
+| `ADDR_SCENES` | 32 scene words |
+| `ADDR_POOL` | constant pool, 4 bytes per entry |
+| `ADDR_SPRITES` | sprite vertex records (128 verts × 14 bytes each) |
+| `ADDR_MUSIC`, `ADDR_SFX`, `ADDR_ANIM` | tracker, sfx and animation tables |
+| `ADDR_TEXTS` | text strings, 64 bytes each |
+| `ADDR_STREAM` | vertex stream: u32 count + 14-byte vertices |
+| `ADDR_AUDIO` | audio state, `AUDIO_BYTES` `0x8000` |
+| `ADDR_SRAM` | 256 bytes of battery-backed save RAM |
+| `ADDR_FSM`, `ADDR_SFX_FIT` | FSM bit planes, fitted sfx programs |
+| `ADDR_GARR`, `ADDR_EARR` | global arrays (128 KB), entity arrays (256 KB) |
+| `ADDR_POOLPLANE` | dynamic pool plane, to `MEM_SIZE` |
+
+### The layout table
+
+`runtime/src/layout.zig` gives that map a runtime shape. It is metadata; it
+moves no bytes.
+
+- `Region` `:24` — base and length with `end()` and `overlaps()`.
+- `LayoutTable` `:76` — the named regions plus `fits()` and `schemaSig()`.
+- `legacyDefault()` `:101` — the current profile's map, base for base. A
+  comptime pin at `:284` fails the build if `core.zig`'s map moves.
+- `current` `:167` — the live table, published by the loader.
+- `addr(id)` `:194`, `len(id)` `:208`, `installLegacy` `:223`.
+
+The regions, with the values `scripts/dump_regions.sh` prints for the
+committed `runtime/src/engine_config.zig` (8 MB, 16 types, 512 slots per
+type, `MAX_INSTR` 24576 — the code region is 24576 × 20 bytes):
+
+| Region | Base | Bytes |
+|---|---|---|
+| globals | 128 | 128 |
+| entities | 256 | 704256 |
+| parent_ids | 704512 | 16384 |
+| code | 720896 | 491520 |
+| extra | 1212416 | 49152 |
+| stream | 1507328 | 84004 |
+| audio_triggers | 1638400 | 32768 |
+| arrays | 1679360 | 393216 |
+| pools | 2072576 | 6316032 |
+
+Run it yourself:
+
+```sh
+ZIG=$HOME/.local/zig/zig scripts/dump_regions.sh
+```
+
+### SimArena and OutArena
+
+Both are *views*, not carves. No byte moves.
+
+- `SimArena` (`layout.zig:231`) — the hashed simulation spans: globals,
+  entities, arrays, pools, audio triggers. `from(table)` and `used()` are
+  bookkeeping. The byte-moving carve is not done.
+- `OutArena` (`layout.zig:269`) — transient output spans: code, extra,
+  stream. `budget()` sums them.
+
+`STATE.md` records why the carve is deferred: the hashed spans are split by
+code, the stream is a hash input, and no snapshot-byte gate exists yet.
+
+### What lives outside the sim memory
+
+These never enter `c.mem`, so they are never hashed, snapshotted or rolled
+back:
+
+- `engine.scene_world` (`engine.zig:728`) — world x/y per (type, slot).
+- `engine.ui_px` (`:1158`) and `engine.ui_text_px` (`:1079`) — UI pixels.
+- The analytic draw plane (`runtime/src/drawq_plane.zig`).
+- The sprite and mesh draw lists (`runtime/src/drawlist.zig`).
+- The present tail's style bins and temporal tile cache (`runtime/src/present.zig`).
+- The standalone spatial grid (`runtime/src/spatial_grid.zig`).
+- Wide dispatch tables, locale texts and reflection names (`core.zig`).
+- The asset plane, the texture map, the pak plane
+  (`asset.zig`, `texmap.zig`, `pak.zig`).
+- Host overlays (`overlay.zig`), host accelerators (`hostopt.zig`), baked
+  tables (`tables.zig`).
+
+---
+
+## 7. The renderer (Mosaic)
+
+The engine does not rasterize the screen. It produces draw data, and hosts
+render it. The one CPU path left is the PPM writer, for pictures and gates.
+
+### The vertex stream
+
+`runtime/src/render.zig`.
+
+- `streamReset` `:17` clears the count word and calls `drawlist.reset`.
+- `appendVert` `:26` appends one 14-byte vertex: `i16 x`, `i16 y`, `u16 u`,
+  `u16 v`, `u32 rgba`, `u16 token`. Past `MAX_VERTS` (6000) it drops and
+  counts.
+- `drawSprite` `:110` applies rotation and scale in Q24.8, subtracts the
+  camera, adds shake, appends vertices and records one draw-list instance.
+- `drawText` `:349`, `drawNum` `:373`, `drawNumZ` `:400` use a comptime
+  vector font.
+- `emitStarfield` `:195` draws the background layer.
+
+### The sprite draw list
+
+`runtime/src/drawlist.zig`.
+
+- `Instance` `:74` is the 20-byte GPU record: `bx, by` (Q24.8 screen, camera
+  and shake baked), `scale`, `rgba`, `sprite`, `rot`. A comptime pin checks
+  the size.
+- `append` `:158`, `count` `:233`, `batchPtr` `:246`, `expandInstance` `:300`
+  (expands one record back to 14-byte vertices for hosts).
+- `appendMesh` `:434` and `expandMeshInstance` `:721` do the same for meshes.
+- `ensureBatches` `:186` is a counting sort by sprite, first appearance
+  order.
+
+### The drawq plane
+
+`runtime/src/drawq_plane.zig`. One ring buffer per render slot.
+
+- `Row` `:75` is 24 bytes (`cx, cy, cz, r, rgba, token`); `RowFull` `:120`
+  adds the folded constants.
+- `MAX_SLOTS` 16, `MAX_RING_ROWS` 2048.
+- `configure` `:233` runs at load from the cart's slot table.
+  `beginFrame` `:266` resets the counters. `append` `:287` writes one row
+  from `OP_DRAWQ`. `totalRows` `:350`, `overflowed` `:359`,
+  `overflowSlot` `:365` report the frame.
+- All state is Zig statics. Nothing here is in `c.mem`.
+
+### The analytic pass
+
+`runtime/src/mosaic.zig` holds the closed-form math: `Kind` `:237`,
+`HotRow` `:257`, `ColdRow` `:272`, `PrimSpec` `:328`, `Camera` `:509`,
+`Prep` `:521`, `Hit` `:1255`.
+
+`runtime/src/lila_mosaic.zig` is the host-facing bridge: `build` `:181`,
+`buildFromDrawq` `:248`, `buildFromSoa` `:371`, `frameFromSoa` `:453`,
+`frameFromDrawq` `:478`, `frame` `:512`, `tiles` `:540`, `renderTile` `:619`,
+`trace` `:670`, `normal` `:690`.
+
+### The present tail
+
+`runtime/src/present.zig` turns hits into final pixels: tone map, Bayer
+dither, style bins, ambient occlusion, shadows, glow, sky, and the temporal
+tile cache. Entry points: `defaults` `:244` (the style), `frame` `:1103`,
+`buildStyleBinsAlloc` `:1802`, `frameBinned` `:1906`, `frameFused` `:3969`,
+`clearTileHashes` `:3708`.
+
+`present.frame*` has two call sites, both in `runner.zig`: the PPM path.
+`engine.zig` imports `present` only to call `clearTileHashes` on load and
+hot swap.
+
+### The PPM writer
+
+`runtime/src/runner.zig:1177`, flag parsed at `:308`, enabled by
+`--ppm FILE`. For the last frame it renders every tile through
+`lila_mosaic.renderTile`, fills the frame with `present.frameBinned`, overlays
+the sprite draw list and the label glyph plane, converts RGBA to RGB and
+writes `P6\n<w> <h>\n255\n` plus the bytes.
+
+### UI pixels and text
+
+`engine.uiLayoutPass` (`engine.zig:1182`) clears `ui_px` and `ui_text_px`,
+then for each UI entity:
+
+- vbox/hbox: stack children at gap offsets. The child's own x/y is ignored.
+- anchor: one of nine screen anchors, plus a margin.
+- bar: fill `w * bar` pixels and append sprite quads to the draw list.
+- label: draw 5×7 glyphs from the built-in font into `ui_text_px`. A
+  character the font lacks draws a swatch. The font covers A-Z, 0-9, space,
+  `.`, `-`, `:`, `%` (`glyph5x7`, `engine.zig:1082`).
+
+---
+
+## 8. The gameplay layer
+
+All of it lives in `runtime/src/engine.zig` and runs inside `frame()`.
+
+- **Solids** — `buildSolids` `:752`. Scans every live entity with a solid
+  cell and stores `{x, y, w, h, rise}` in pixels. The list is flat, holds at
+  most 256 entries (`MaxSolids` `:746`) and is rebuilt every frame. There is
+  no spatial grid for it.
+- **move_and_slide** — `moveAndSlide` `:803`. Runs instead of the generic
+  integrator when the entity sets `move_and_slide`. It adds gravity to `vy`,
+  then moves one pixel per substep on x and then on y, and stops flush
+  against a face. A climbable slope lifts the mover to the surface. It then
+  snaps to a slope within 2 px and writes `grounded`.
+- **Slopes** — `surfaceY` `:782`. A solid with `rise > 0` slopes up to the
+  right: `surface(x) = y - rise*dx/w`, left edge at `y`. A mover climbs it
+  when `rise*100 <= slope_limit*w`; otherwise the slope acts as a wall.
+- **Gravity** — the per-entity `ui_gravity` cell, applied inside
+  `moveAndSlide` before the move. Landing zeroes `vy`.
+- **Raycasts** — `raycastPass` `:895`. For each entity with a pending ray,
+  sample one pixel per step along `(dx, dy)` up to `dist` and report the
+  first solid whose box contains the sample. Writes packed `type*512+slot`
+  and the distance.
+- **Areas** — `areaPass` `:951`. For each area entity, test every other
+  positioned entity's AABB. On a crossing it sets the inside latch, counts
+  enter/leave and calls `on_enter`/`on_leave` with the handle. The latch is
+  per candidate entity, so all areas share it.
+- **Scene tree** — `sceneWorldPass` `:1015`. Sums the local positions of up
+  to 16 live ancestors, adds the entity's own position, writes
+  `scene_world`. The parent cell format is `layout.ParentIdx` (`:173`):
+  `0` is root, else `((type << 9) | slot) + 1`.
+
+Separate from the flat solids list: the host-side spatial scan used by
+`OP_SPATSCAN` (`runtime/src/spatial.zig:209` `runScan`, `:561`
+`runScanMerged`) and the standalone grid (`runtime/src/spatial_grid.zig:28`).
+
+---
+
+## 9. Hosts and the ABI
+
+| Host | File | What it is |
+|---|---|---|
+| Native runner | `runtime/src/runner.zig` | The gate host. Flags, movie record/replay, snapshots, SRAM, `--ppm`, `--probe`, `--dream`, `--aot`. |
+| wasm | `runtime/src/wasm.zig` | The same engine as a `wasm32-freestanding` module. Exports `lila_init` `:59`, `lila_frame` `:80`, `lila_version` `:84`, pointer and address getters. |
+| C ABI | `runtime/src/lila_c.zig` | `liblila_c`: `lila_init` `:220`, `lila_frame` `:252`, `lila_state_hash` `:282`, snapshots, overlays, stream and draw-list access. |
+| Unity / Unreal / plain C | `hosting/` | `include/lila.h` is the contract. `hosting/examples/c_host/` is the reference host with `verify.sh`. |
+
+The runner includes `lila_c.zig` in a comptime block (`runner.zig:52`) so an
+AOT object's leaf symbols resolve inside the game binary.
+
+---
+
+## 10. Gates
+
+Run them from the repository root. Prerequisites:
+
+- `L` = `compiler/target/release/lilac` — build once with
+  `cd compiler && cargo build --release`.
+- `R` = `runtime/runner` — committed, or build with
+  `ZIG=$HOME/.local/zig/zig scripts/build_engine.sh`.
+- `Z` = Zig 0.16 (`ZIG=/path/to/zig` if it is not on `PATH`).
+- `P` = `python3`.
+
+| Gate | Command | What it proves | Needs |
+|---|---|---|---|
+| Anim | `scripts/test_anim.sh` | One curve returns its keyed values (0, 52, 80) and two tracks on one entity stay independent. | L R P |
+| Auto render | `scripts/test_auto_render.sh` | A cart with `drawq` and no `render` block builds as wire v18, the notice and the glow warning print once each, and `lilac render` writes the three artifacts. | L |
+| Float rules | `scripts/test_fp_rules.sh` | Source audit: no `@setFloatMode`, no `@mulAdd`, no MXCSR write, no fast-math define, `canonF32` present. | grep |
+| TS frontend | `scripts/test_front_ts.sh` | All 9 `demo/front/*.ts` build, the `atan2` wiring holds, 10 rejections stay loud, 1 warning is checked. | L P |
+| Layout | `scripts/test_layout.sh` | `zig test runtime/src/test_layout.zig` — the layout table suite. | Z |
+| Platformer | `scripts/test_move_slide.sh` | Walls, corner, no tunnelling, 45° slope walk, steep stop, ceiling, three rays, gravity frames, thin floor, area enter/leave, and no directive cell aliasing. | L R P |
+| Scene draw | `scripts/test_scene_draw.sh` | Sprite, text and number draws all use the child's world position (frame 33, x = 22656). | L R P |
+| Scene tree | `scripts/test_scene_tree.sh` | child world = parent world + local, for 2 children, 3 parented spawns in a row, and a 3-level chain. | L R P |
+| Spatial grid | `scripts/test_spatial_grid.sh` | Grid determinism, border cases, 1000 brute-force cases, a 50k rebuild. | Z |
+| State | `scripts/test_state_gate.sh` | 90 sampled state hashes (3 carts × 300 frames) and 9 snapshot hashes match the goldens. `--bless` rewrites them. | L R P |
+| UI layout | `scripts/test_ui_layout.sh` | vbox/hbox stacking, named anchors, bar fill pixels, the PPM shows sprites, bars and children, a bad anchor is rejected. | L R P |
+
+Build-level gates, and where they stop in this tree:
+
+- `scripts/render_gate.sh` — spec to generated renderer. Stops at step 4:
+  `runtime/src/test_render_gen.zig` is absent.
+- `scripts/run_diff.sh` — AOT vs interpreter bit-identity. Stops because
+  `aot_all.zig` is absent.
+- `scripts/verify.sh` — the full matrix. Expects 38 engine suites
+  (`scripts/verify.sh:66`); this tree carries 4. It cannot pass here.
+- `scripts/build_game.sh <cart>` — whole-game AOT. Needs `L`, `Z`, `cc`.
+- `scripts/render_demo_e2e.sh`, `scripts/run_showcase.sh` — demo-level.
+
+---
+
+## 11. Build and the CLI
+
+### Toolchains
+
+Rust (stable) and Zig 0.16. `cc` for the AOT game build. `python3` for the
+gates.
+
+```sh
+cd compiler && cargo build --release                  # -> compiler/target/release/lilac
+ZIG=$HOME/.local/zig/zig scripts/build_engine.sh      # -> web/lila.wasm + runtime/runner
+```
+
+`scripts/build_engine.sh` writes `runtime/src/engine_config.zig` from a
+profile, builds, then restores the committed file. Profiles: `default`
+(2 MB), `big` (8 MB), `huge` (24 MB), `cinematic`; `key=value` overrides any
+knob in `scripts/engine_profiles.sh:15`. The script ends non-zero at its map
+step (see rough edges).
+
+### Compiler doors
+
+Every line below was run.
+
+| Command | What it does |
+|---|---|
+| `lilac build game.lila` | Compile to `game.libyte`. Also accepts `.ts` and `.cs`. |
+| `lilac build game.lila -o out.libyte` | Choose the output path. |
+| `lilac build game.lila --emit-bridges dir` | Also write `LilaInterop.h` and `LilaInterop.cs`. |
+| `lilac build game.lila --embed-asset blob.bin` | Embed bytes in the asset trailer. |
+| `lilac build game.lila --emit-zig-opt m.zig` | Write the SoA manifest. |
+| `lilac front game.ts --emit-lila out.lila` | Validate the host subset and write the lowered LILA. |
+| `lilac render game.lila -o outdir` | Synthesize `generated_renderer.zig`, `.wgsl`, `render_manifest.json`. |
+| `lilac disasm game.libyte` | Print the cartridge. |
+| `lilac debug-json game.lila` | Print the editor debug-info JSON. Fails on carts with `include` (see rough edges). |
+| `lilac watch game.lila` | Rebuild on change. |
+| `lilac aot game.lila -o outdir` | Emit `lila_aot.h`, `lila_aot.c`, `game.libyte`. |
+| `lilac aot-llvm game.lila -o outdir` | Emit `lila_aot.ll` and `game.libyte`. |
+| `lilac shader game.lila -o outdir` | Emit and naga-validate the WGSL tracer. `demo/demo19.lila` has the one `sdf` block. |
+| `lilac wavfit sound.wav` | Fit one WAV and print the program. Needs a non-silent WAV. |
+| `lilac forge game.lila --assets a.lilaforge --corpus dir --card desktop -o out` | Whole-game asset optimizer. |
+| `lilac dreamtrace game.libyte map.dreammap` | Report branch evidence from self-play. |
+
+`lilac` with no verb prints the usage line (`compiler/src/main.rs:118`
+`main`, dispatch from `:124`).
+
+### Runner doors
+
+`runtime/runner <cart> [flags]`. Flags, from `runtime/src/runner.zig:259`:
+
+```sh
+runtime/runner game.libyte --frames 3                  # run 3 frames
+runtime/runner game.libyte --frames 3 --ppm shot.ppm   # write the last frame as P6
+runtime/runner game.libyte --frames 1 --probe          # print the gate probe lines
+runtime/runner game.libyte --record movie.lir          # record inputs and the hash chain
+runtime/runner game.libyte --replay movie.lir          # replay and verify
+runtime/runner game.libyte --snapshot s.bin@100 --load s.bin
+runtime/runner game.libyte --sram save.bin
+```
+
+Other flags: `--rewind N`, `--patch file@N`, `--dump-drawq file`,
+`--replay-z file`, `--tables file`, `--mine file`, `--mine-out file`,
+`--dream spec`, `--profile`, `--threads N`, `--zbuffer/--no-zbuffer`,
+`--light3d/--no-light3d`, `--fog3d/--no-fog3d`,
+`--preset cinematic|retro`, `--aot`, `--decode-unfused`, `--noauto`.
+
+### Render a picture
+
+The picture comes from the analytic plane, so the cart must use `drawq`.
+`demo/auto_render.lila` does.
+
+```sh
+cd lila_engine
+./compiler/target/release/lilac build demo/auto_render.lila -o /tmp/ar.libyte
+cd /tmp && /path/to/lila_engine/runtime/runner ar.libyte --frames 3 --ppm shot.ppm
+# prints: presented 96x64 frame -> shot.ppm (18445B, the v85 tail)
+```
+
+The runner also writes `game.wav` in the working directory on every run.
+
+### Run a gate
+
+```sh
+cd lila_engine
+ZIG=$HOME/.local/zig/zig scripts/test_move_slide.sh
+```
+
+---
+
+## 12. Start here if you want to change X
+
+| Task | Files to touch |
+|---|---|
+| Add or change an opcode | `spec/render_spec.toml`, then `cargo build` in `compiler/` (regenerates `compiler/src/gen_opcodes.rs`), then the emit arm in `compiler/src/codegen.rs` and the dispatch arm in `runtime/src/vm.zig`. Add the AOT arm in `compiler/src/opt/cbackend.rs` when the tier needs it. |
+| Change a language statement | `compiler/src/lexer.rs`, `compiler/src/parser.rs`, `compiler/src/ast.rs` (`Stmt` `:509`), `compiler/src/checker/stmt.rs`, `compiler/src/codegen.rs`. |
+| Add a `spawn` directive | `compiler/src/parser.rs:2713` (the init list), `compiler/src/codegen.rs:646` (the directive-to-cell table), the cell in `runtime/src/core.zig`, and the pass that reads it in `runtime/src/engine.zig`. |
+| Change the frame order or a gameplay pass | `runtime/src/engine.zig:86` `frame()`, plus `moveAndSlide` `:803`, `areaPass` `:951`, `sceneWorldPass` `:1015`, `uiLayoutPass` `:1182`. |
+| Change the renderer | `runtime/src/render.zig` (stream), `runtime/src/drawlist.zig` (instances), `runtime/src/drawq_plane.zig` (rows), `runtime/src/mosaic.zig` (prim math), `runtime/src/lila_mosaic.zig` (bridge), `runtime/src/present.zig` (pixels). |
+| Change memory layout | `runtime/src/engine_config.zig` (knobs), `runtime/src/core.zig` (bases), then `runtime/src/layout.zig` `legacyDefault` — its comptime pin catches drift. Run `scripts/test_state_gate.sh`; a moved hashed byte fails it. |
+| Change the cartridge format | `compiler/src/libyte.rs` and `runtime/src/loader.zig` together, then `lilac disasm` a demo and run `scripts/test_state_gate.sh`. |
+
+---
+
+## 13. Dependency diagram
+
+Calls flow downward. A file calls the files below it.
+
+```mermaid
+graph TD
+    LILA[game.lila] --> LEX[compiler/src/lexer.rs]
+    TS[game.ts / game.cs] --> FRONT[compiler/src/front/mod.rs]
+    FRONT --> HOSTPARSE[front/host_parse.rs]
+    HOSTPARSE --> LAWS[front/laws.rs]
+    LAWS --> MANGLE[front/mangle.rs]
+    LAWS --> LOWER[front/lower.rs]
+    LOWER --> INC[compiler/src/include.rs]
+    LEX --> PARSE[compiler/src/parser.rs]
+    INC --> PARSE
+    PARSE --> SYNTH[synth.rs / states.rs / gameplay.rs / scope.rs]
+    SYNTH --> CHECK[compiler/src/checker/mod.rs]
+    CHECK --> OPT[compiler/src/opt/*]
+    OPT --> CG[compiler/src/codegen.rs]
+    CG --> LIBYTE[compiler/src/libyte.rs]
+    LIBYTE --> HUFF[compiler/src/huffman.rs]
+    LIBYTE --> CART[(game.libyte)]
+    CART --> LOADER[runtime/src/loader.zig]
+    LOADER --> CORE[runtime/src/core.zig]
+    LOADER --> LAYOUT[runtime/src/layout.zig]
+    ENGINE[runtime/src/engine.zig] --> VM[runtime/src/vm.zig]
+    VM --> ENTITY[runtime/src/entity.zig]
+    VM --> CORE
+    VM --> VM21[vm21.zig / vm22.zig]
+    ENGINE --> RENDER[runtime/src/render.zig]
+    ENGINE --> DRAWQ[runtime/src/drawq_plane.zig]
+    DRAWQ --> LMOSAIC[runtime/src/lila_mosaic.zig]
+    RENDER --> DRAWQ
+    LMOSAIC --> MOSAIC[runtime/src/mosaic.zig]
+    RUNNER[runtime/src/runner.zig] --> ENGINE
+    RUNNER --> LMOSAIC
+    RUNNER --> PRESENT[runtime/src/present.zig]
+    LMOSAIC --> PRESENT
+    PRESENT --> PPM[runner.zig --ppm P6 writer]
+    WASM[runtime/src/wasm.zig] --> ENGINE
+    ABI[runtime/src/lila_c.zig] --> ENGINE
+    ABI --> LMOSAIC
+```
+
+The same path as text, source file to pixels:
+
+```
+game.lila
+  -> lexer.rs -> parser.rs -> ast.rs
+  -> scope.rs, synth.rs, states.rs, gameplay.rs      (sugar, pre-check)
+  -> checker/mod.rs
+  -> opt/*.rs
+  -> codegen.rs
+  -> libyte.rs + huffman.rs
+  -> game.libyte
+  -> loader.zig
+  -> core.zig            (the flat memory image)
+  -> engine.zig frame()
+       -> vm.zig dispatch -> entity.zig field load/store
+       -> render.zig -> drawlist.zig         (14 B stream, 20 B instances)
+       -> drawq_plane.zig                    (24 B analytic rows)
+       -> lila_mosaic.zig -> mosaic.zig      (closed-form hits)
+       -> present.zig                        (tone map, shadows, glow)
+  -> runner.zig --ppm                        (P6 file)
+     or a GPU host reading the stream / mosaic ABI
+```
+
+---
+
+## 14. Rough edges
+
+Recorded, not fixed. Each line names the file and the reason.
+
+1. `scripts/build_engine.sh:66` ends with `zig run src/map_print.zig`, and
+   `runtime/src/map_print.zig` does not exist. The script builds
+   `web/lila.wasm` and `runtime/runner` and then exits 1 (seen: rc=1,
+   "failed to check cache: 'src/map_print.zig' FileNotFound"). It also
+   rewrites the tracked `runtime/runner` binary, so a build dirties git.
+2. `runtime/src/engine_config.zig:11` says `MEM_MB = 8`, but
+   `scripts/engine_profiles.sh:20` sets the `default` profile to 2 MB. Every
+   runner built by the script prints "2MB flat mem", and the state goldens
+   are 2 MB. A plain `zig build-exe` without the script gives an 8 MB engine
+   whose hashes will not match the goldens.
+3. `runtime/src/layout.zig:10` says "Nothing in the engine consumes this
+   table yet". `runtime/src/loader.zig:1634` publishes it and
+   `engine.sceneParentOf` reads `current.parent_ids`. The comment is stale.
+4. Only four runtime suites exist (`test_state.zig`, `test_layout.zig`,
+   `test_spatial_grid.zig`, `test_ffast_ops.zig`). `scripts/verify.sh:66`
+   expects 38, `scripts/render_gate.sh` needs `src/test_render_gen.zig` and
+   `scripts/run_diff.sh` needs `aot_all.zig`; both files are absent, so those
+   gates stop.
+5. `runtime/src/core.zig:1162` and `:1170` define two different errors with
+   the same value: `ERR_LIMIT_LOCALES` and `ERR_LIMIT_POOLS` are both `-25`.
+   A host cannot tell them apart.
+6. `compiler/src/gen_opcodes.rs:164` defines `OP_SIGNAL = 0x7E`, but
+   `spec/render_spec.toml:836` marks it reserved and never emitted, there is
+   no `OP_SIGNAL` in `runtime/src/core.zig`, and no `vm.zig` arm handles it.
+   The constant exists with no handler.
+7. `runtime/src/engine.zig` writes three meanings into one field:
+   `drawq_overflow_slot` is `-1` for a clean frame, `>= 0` for a real
+   overflow slot and `-3` for a bridge error.
+8. `runtime/src/runner.zig` writes `game.wav` into the working directory on
+   every run, gates included, and has no flag to turn it off (seen: a
+   `--frames 2 --ppm` run wrote `game.wav`).
+9. `runtime/runner --ppm` on a cart with no analytic plane prints one line
+   and writes no file, but exits 0 (seen with `demo/move_slide.lila`). A
+   script that checks only the exit code believes it produced a picture.
+10. `lilac debug-json` fails on any cart with `include`: `lilac debug-json
+    demo/demo17.lila` reports a parse error at the `include` line, while
+    `lilac build demo/demo17.lila` builds the same cart. Single-file carts
+    (`demo/demo20.lila`) work.
+11. The only WAV in the tree is `game.wav`, and it is silent, so
+    `lilac wavfit game.wav` fails with "wav is (near) silent". No non-silent
+    sample ships for that verb.
+12. `runtime/src/vm.zig:200` drops a value when the stack is full, and the
+    `else => {}` arm of `dispatch` (`:2412`) makes an unknown opcode a silent
+    no-op. Both hide bugs instead of reporting them.
+13. `README.md` gives line counts that no longer match the tree (for example
+    `render.zig 290` vs 419, `mosaic.zig 2630` vs 2859).
+14. `docs/ENGINE_NOTES.md` documents the source spelling of `size`, `area`
+    and `ray` but not that the parser splits each into two or five cells
+    (`compiler/src/parser.rs:2722`, `:2727`, `:2732`), nor that an area
+    callback cannot tell entity types apart (one shared latch).
