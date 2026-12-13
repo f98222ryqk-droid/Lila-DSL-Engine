@@ -1,0 +1,2894 @@
+# =============================================================================
+# spec/render_spec.toml — THE LILA FEATURE MANIFEST (the single source of
+# truth for cross-layer features)
+# =============================================================================
+#
+# THE PIPELINE (docs/OPT_RENDER.md section 13, the Table-Driven Synthesis):
+# this file is parsed by compiler/build.rs on every `cargo build`. The
+# generator stamps out every cross-layer glue file from it:
+#
+#   compiler/src/gen_spec_registry.rs   the Rust registry (PrimKind enum,
+#                                       wire bytes, solver routing, limits,
+#                                       the opcode contracts)
+#   compiler/src/gen_opcodes.rs         the VM opcode vocabulary (v81: the
+#                                       OP_* constants, sig() forms, disasm
+#                                       mnemonics — glob-re-exported as
+#                                       codegen::OP_*)
+#   compiler/src/gen_spec_gates.rs      the Rust differential gates (auto-
+#                                       appended per feature)
+#   runtime/src/gen_spec_registry.zig   the Zig registry + comptime cross-
+#                                       pins against mosaic.zig's Kind and
+#                                       core.zig's OP_* constants
+#   runtime/src/gen_gates.zig           the Zig gate harness (auto-appended
+#                                       per feature)
+#
+# THE FOUR RULES the generator obeys (so debugging stays effortless):
+#   R1  generated files are COMMITTED at tracked source paths with a
+#       banner — no OUT_DIR magic; a spec change shows in `git diff` as
+#       the exact synthesized lines
+#   R2  every generated arm carries its spec line number:
+#       `// [spec/render_spec.toml:42]` — a type error points at the
+#       spec entry in seconds
+#   R3  a gate harness is synthesized BESIDE every feature (wire-byte
+#       cross-pins, layout pins, parser-boundary probes)
+#   R4  complex math STAYS HANDWRITTEN (mosaic.zig, render_emit.rs own
+#       the intersection/binning/style kernels); the generator emits
+#       routing, wire bytes, limits and gates ONLY
+#
+# HOW TO ADD A FEATURE: write ONE block below + fill in the core math body
+# in the handwritten module the block points at, then `cargo build`. The
+# generator wires the rest and appends the gates; `bash
+# scripts/render_gate.sh` must stay ALL GREEN.
+#
+# THE FORMAT is strict on purpose: unknown sections, unknown keys, wrong
+# types, duplicate names/ids and missing required keys are LOUD build
+# errors from build.rs — any new feature block is self-documenting.
+
+# ---------------------------------------------------------------------------
+# [[opcode]] — THE VM OPCODE TABLE (the full wire vocabulary, migrated
+# v81: one block per wire byte). `code` is the ABI byte: it MUST equal
+# codegen.rs's OP_* constant (the generator OWNS the constants now —
+# compiler/src/gen_opcodes.rs, glob-re-exported as codegen::OP_*; the
+# gates re-pin every entry) and the Zig side's core.zig OP_* constant
+# (comptime cross-pins in runtime/src/gen_spec_registry.zig).
+#
+#   form          sig()'s operand kinds (a, b, c) — the wire's immediate
+#                 shape; unlisted ops are ["none", "none", "none"]
+#   tier          the AOT posture: "all" (both backends inline it),
+#                 "c" / "llvm" (one backend inlines it), "bridge" (both
+#                 fall back to the bridge snippet — the interpreter owns
+#                 the semantics through the one leaf)
+#   disasm        the mnemonic when it differs from the const name (the
+#                 six legacy short forms)
+#   wire_min_ver  declare ONLY where a cart containing the op forces a
+#                 wire bump (libyte.rs's per-op version gate — the DRAWQ
+#                 law; the gates pin the exact needle)
+#
+# Adding an opcode: ONE block here + the arms (the math body) — the
+# codegen emit arm, the interpreter arm (vm.zig), and, when tier says
+# so, the backend arms. The generator stamps the constant, the sig row,
+# the mnemonic, the registries and the gates; the coverage gates name
+# any arm you forgot. 0x7E (SIGNAL) is the one RESERVED slot — kept so
+# the numbering stays fixed; never emitted, no Zig const.
+# ---------------------------------------------------------------------------
+
+[[opcode]]
+name  = "NOP"
+code  = 0x00
+form  = ["none", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "PUSH_S8"
+code  = 0x01
+form  = ["s8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PUSH_POOL"
+code  = 0x02
+form  = ["pool_u16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "LD_LOCAL"
+code  = 0x03
+form  = ["u8", "none", "none"]
+tier  = "all"
+  disasm = "LD_L"
+
+[[opcode]]
+name  = "ST_LOCAL"
+code  = 0x04
+form  = ["u8", "none", "none"]
+tier  = "all"
+  disasm = "ST_L"
+
+[[opcode]]
+name  = "LD_GLBL"
+code  = 0x05
+form  = ["u16", "none", "none"]
+tier  = "all"
+  disasm = "LD_G"
+
+[[opcode]]
+name  = "ST_GLBL"
+code  = 0x06
+form  = ["u16", "none", "none"]
+tier  = "all"
+  disasm = "ST_G"
+
+[[opcode]]
+name  = "LD_ENT"
+code  = 0x07
+form  = ["u8", "u16", "none"]
+tier  = "all"
+  disasm = "LD_E"
+
+[[opcode]]
+name  = "ST_ENT"
+code  = 0x08
+form  = ["u8", "u16", "none"]
+tier  = "all"
+  disasm = "ST_E"
+
+[[opcode]]
+name  = "ADD_F"
+code  = 0x09
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SUB_F"
+code  = 0x0A
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "MUL_F"
+code  = 0x0B
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "DIV_F"
+code  = 0x0C
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ADD_I"
+code  = 0x0D
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SUB_I"
+code  = 0x0E
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "MUL_I"
+code  = 0x0F
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "DIV_I"
+code  = 0x10
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "MOD_I"
+code  = 0x11
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "AND_I"
+code  = 0x12
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "OR_I"
+code  = 0x13
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "XOR_I"
+code  = 0x14
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SHL"
+code  = 0x15
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SHR"
+code  = 0x16
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "AND_B"
+code  = 0x17
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "OR_B"
+code  = 0x18
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "NOT_B"
+code  = 0x19
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "NEG"
+code  = 0x1A
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "EQ_F"
+code  = 0x1B
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "NE_F"
+code  = 0x1C
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "LT_F"
+code  = 0x1D
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "GT_F"
+code  = 0x1E
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "LE_F"
+code  = 0x1F
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "GE_F"
+code  = 0x20
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "EQ_I"
+code  = 0x21
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "NE_I"
+code  = 0x22
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "LT_I"
+code  = 0x23
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "GT_I"
+code  = 0x24
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "LE_I"
+code  = 0x25
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "GE_I"
+code  = 0x26
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SIN"
+code  = 0x27
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "COS"
+code  = 0x28
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "RAND_MAX"
+code  = 0x29
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ANIM"
+code  = 0x2A
+form  = ["u16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "KEY"
+code  = 0x2B
+form  = ["u16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "JMP"
+code  = 0x2C
+form  = ["s16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "JZ"
+code  = 0x2D
+form  = ["s16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "JNZ"
+code  = 0x2E
+form  = ["s16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "FOR_BGN"
+code  = 0x2F
+form  = ["u8", "u8", "s16"]
+tier  = "all"
+
+[[opcode]]
+name  = "FOR_ADV"
+code  = 0x30
+form  = ["s16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SPAWN"
+code  = 0x31
+form  = ["u8", "u8", "none"]
+tier  = "c"
+
+[[opcode]]
+name  = "KILL"
+code  = 0x32
+form  = ["u8", "u8", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SFX"
+code  = 0x33
+form  = ["u16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "MUSIC"
+code  = 0x34
+form  = ["u16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "STOP_MUSIC"
+code  = 0x35
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "GOTO"
+code  = 0x36
+form  = ["u16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "DRAW"
+code  = 0x37
+form  = ["u16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "DRAW_TEXT"
+code  = 0x38
+form  = ["u16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "DRAW_NUM"
+code  = 0x39
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "CALL_TBL"
+code  = 0x3A
+form  = ["u8", "u8", "none"]
+tier  = "c"
+
+[[opcode]]
+name  = "COUNT"
+code  = 0x3B
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "RET"
+code  = 0x3C
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "CALL_FN"
+code  = 0x3D
+form  = ["u16", "u8", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I2F"
+code  = 0x3E
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F2I"
+code  = 0x3F
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SHAKE"
+code  = 0x40
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "CAMERA"
+code  = 0x41
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "MUSIC_VOL"
+code  = 0x42
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SAVE"
+code  = 0x43
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SAVED"
+code  = 0x44
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "DIST"
+code  = 0x45
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ATAN2"
+code  = 0x46
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "CAM_X"
+code  = 0x47
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "CAM_Y"
+code  = 0x48
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SWEPT"
+code  = 0x49
+form  = ["none", "none", "none"]
+tier  = "c"
+
+[[opcode]]
+name  = "COLLIDE_MASK"
+code  = 0x4A
+form  = ["u8", "pool_u16", "pool_u16"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "FOR_MASK_BGN"
+code  = 0x4B
+form  = ["u8", "u8", "s16"]
+tier  = "all"
+
+[[opcode]]
+name  = "FOR_MASK_ADV"
+code  = 0x4C
+form  = ["s16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "FSM_NEXT"
+code  = 0x4D
+form  = ["u16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SEL"
+code  = 0x4E
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "LD_GARR"
+code  = 0x4F
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ST_GARR"
+code  = 0x50
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "LD_EARR"
+code  = 0x51
+form  = ["u8", "u8", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ST_EARR"
+code  = 0x52
+form  = ["u8", "u8", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "DUP"
+code  = 0x53
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "CAM3"
+code  = 0x54
+form  = ["none", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "PROJ3"
+code  = 0x55
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PROJ_X"
+code  = 0x56
+form  = ["none", "none", "none"]
+tier  = "llvm"
+
+[[opcode]]
+name  = "PROJ_Y"
+code  = 0x57
+form  = ["none", "none", "none"]
+tier  = "llvm"
+
+[[opcode]]
+name  = "PROJ_OK"
+code  = 0x58
+form  = ["none", "none", "none"]
+tier  = "llvm"
+
+[[opcode]]
+name  = "DRAW3D"
+code  = 0x59
+form  = ["u8", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "QUAT_AA"
+code  = 0x5A
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "Q_MUL"
+code  = 0x5B
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "M4_QT"
+code  = 0x5C
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "M4_MUL"
+code  = 0x5D
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SKIN3"
+code  = 0x5E
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "DRAW3DI"
+code  = 0x5F
+form  = ["u8", "u8", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "RET_V"
+code  = 0x60
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "RET_GET"
+code  = 0x61
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ITER_POP"
+code  = 0x62
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "KEY_EDGE"
+code  = 0x63
+form  = ["u8", "u8", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "DIST_NEAR"
+code  = 0x64
+form  = ["u8", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "M4_LOOK"
+code  = 0x65
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F32_ADD"
+code  = 0x66
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F32_SUB"
+code  = 0x67
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F32_MUL"
+code  = 0x68
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F32_DIV"
+code  = 0x69
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F32_SQRT"
+code  = 0x6A
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F32_EQ"
+code  = 0x6B
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F32_NE"
+code  = 0x6C
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F32_LT"
+code  = 0x6D
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F32_GT"
+code  = 0x6E
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F32_LE"
+code  = 0x6F
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F32_GE"
+code  = 0x70
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I2F32"
+code  = 0x71
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F322I"
+code  = 0x72
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "FIX2F32"
+code  = 0x73
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F322FIX"
+code  = 0x74
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PL_PUSH"
+code  = 0x76
+form  = ["u8", "u8", "u8"]
+tier  = "all"
+
+[[opcode]]
+name  = "PL_REM"
+code  = 0x77
+form  = ["u8", "u8", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PL_LEN"
+code  = 0x78
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PL_LD"
+code  = 0x79
+form  = ["u8", "u16", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PL_ST"
+code  = 0x7A
+form  = ["u8", "u16", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PL_FOR_BGN"
+code  = 0x7B
+form  = ["u8", "u8", "s16"]
+tier  = "all"
+
+[[opcode]]
+name  = "PL_FOR_ADV"
+code  = 0x7C
+form  = ["s16", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "AGG"
+code  = 0x7D
+form  = ["u8", "u8", "none"]
+tier  = "c"
+
+[[opcode]]
+name  = "SIGNAL"
+code  = 0x7E
+form  = ["none", "none", "none"]
+tier  = "bridge"
+reserved = true    # RESERVED — signals compile to CALL_FN chains; the slot
+                   # is kept so the numbering stays fixed (never emitted,
+                   # no Zig const — the cross-pins skip it)
+
+[[opcode]]
+name  = "PSORT"
+code  = 0x7F
+form  = ["u8", "u16", "u8"]
+tier  = "all"
+
+[[opcode]]
+name  = "M_PUT"
+code  = 0x80
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "M_GET"
+code  = 0x81
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "M_DEL"
+code  = 0x82
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "M_LEN"
+code  = 0x83
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "RAY"
+code  = 0x84
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "RAY_X"
+code  = 0x85
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "RAY_Y"
+code  = 0x86
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ASTAR"
+code  = 0x87
+form  = ["u8", "u8", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "FRAME"
+code  = 0x88
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "DRAW_NUMZ"
+code  = 0x89
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "NOISE1"
+code  = 0x8A
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "NOISE2"
+code  = 0x8B
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "M_NEXT"
+code  = 0x8C
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "M_NEXT_V"
+code  = 0x8D
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "M_NEXT_C"
+code  = 0x8E
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "QPUSH"
+code  = 0x8F
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "QPOP"
+code  = 0x90
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "QLEN"
+code  = 0x91
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SPUSH"
+code  = 0x92
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SPOP"
+code  = 0x93
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SLEN"
+code  = 0x94
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SPEEK"
+code  = 0x95
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "AFILL"
+code  = 0x96
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ACOPY"
+code  = 0x97
+form  = ["u8", "u8", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ASHUF"
+code  = 0x98
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "AFIND"
+code  = 0x99
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ACOUNT"
+code  = 0x9A
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_ADD"
+code  = 0xA0
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_SUB"
+code  = 0xA1
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_MUL"
+code  = 0xA2
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_DIV"
+code  = 0xA3
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_SQRT"
+code  = 0xA4
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_EQ"
+code  = 0xA5
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_NE"
+code  = 0xA6
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_LT"
+code  = 0xA7
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_GT"
+code  = 0xA8
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_LE"
+code  = 0xA9
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_GE"
+code  = 0xAA
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I2F64"
+code  = 0xAB
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F642I"
+code  = 0xAC
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "FIX2F64"
+code  = 0xAD
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F642FIX"
+code  = 0xAE
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F322F64"
+code  = 0xAF
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F642F32"
+code  = 0xB0
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "VEC4F_ADD"
+code  = 0xB1
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "VEC4F_SUB"
+code  = 0xB2
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "VEC4F_MUL"
+code  = 0xB3
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "VEC4F_DOT"
+code  = 0xB4
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "VEC4U_ADD"
+code  = 0xB5
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "VEC4U_PACK"
+code  = 0xB6
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "VEC4U_UNPACK"
+code  = 0xB7
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "TRY"
+code  = 0xB8
+form  = ["s16", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "TRY_END"
+code  = 0xB9
+form  = ["none", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "THROW"
+code  = 0xBA
+form  = ["none", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "DROP"
+code  = 0xBB
+form  = ["none", "none", "none"]
+tier  = "llvm"
+
+[[opcode]]
+name  = "PL_LD64"
+code  = 0xBC
+form  = ["u8", "u16", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PL_ST64"
+code  = 0xBD
+form  = ["u8", "u16", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SEL_W"
+code  = 0xBE
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "VEC4F_DIV"
+code  = 0xBF
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PL_LD4"
+code  = 0xC0
+form  = ["u8", "u16", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PL_ST4"
+code  = 0xC1
+form  = ["u8", "u16", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SPATSCAN"
+code  = 0xC2
+form  = ["u8", "u8", "u16"]
+tier  = "c"
+
+[[opcode]]
+name  = "AREAD"
+code  = 0xC3
+form  = ["none", "none", "none"]
+tier  = "c"
+
+[[opcode]]
+name  = "SPATSCAN_MERGED"
+code  = 0xC4
+form  = ["u8", "u8", "u16"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "DRAW3DIT"
+code  = 0xC5
+form  = ["u8", "u8", "u8"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "I64_ADD"
+code  = 0xC6
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_SUB"
+code  = 0xC7
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_MUL"
+code  = 0xC8
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_DIV_S"
+code  = 0xC9
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_DIV_U"
+code  = 0xCA
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_MOD_S"
+code  = 0xCB
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_MOD_U"
+code  = 0xCC
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_NEG"
+code  = 0xCD
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_SHL"
+code  = 0xCE
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_SHR_S"
+code  = 0xCF
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_SHR_U"
+code  = 0xD0
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_AND"
+code  = 0xD1
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_OR"
+code  = 0xD2
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_XOR"
+code  = 0xD3
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_EQ"
+code  = 0xD4
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_NE"
+code  = 0xD5
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_LT_S"
+code  = 0xD6
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_LT_U"
+code  = 0xD7
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_GT_S"
+code  = 0xD8
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_GT_U"
+code  = 0xD9
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_LE_S"
+code  = 0xDA
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_LE_U"
+code  = 0xDB
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_GE_S"
+code  = 0xDC
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I64_GE_U"
+code  = 0xDD
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I2I64"
+code  = 0xDE
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I642I"
+code  = 0xDF
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "U2I64"
+code  = 0xE0
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F642I64"
+code  = 0xE1
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "I642F64"
+code  = 0xE2
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "U642F64"
+code  = 0xE3
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F642U64"
+code  = 0xE4
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "DRAWQ"
+code  = 0xE5
+form  = ["u8", "none", "none"]
+tier  = "all"
+wire_min_ver = 18            # libyte.rs: v18 = the token-arity drawq wire
+stack_pop = ["x: fixed", "y: fixed", "z: fixed", "r: fixed", "tok: fixed", "rgba: int"]
+stack_push = []
+aot_strategy = "bridge_leaf" # both AOT backends call the one bridge leaf
+zig_handler = "drawq_plane.append" # runtime/src/drawq_plane.zig
+
+# -----------------------------------------------------------------------------
+# [[primitive]] — the render primitive vocabulary (`render #n { prim <kind>
+# <slot> (<cap>); }`). `id` is the ABI-8 wire byte: it MUST equal the
+# discriminant of mosaic.zig's `Kind` member named by `zig_kind` — the Zig
+# registry cross-pins this at comptime and the gates re-pin at runtime.
+#
+#   bin_strategy   the emitter's binning law (render_emit.rs) — doc-grade
+#                  routing for the manifest + gates
+#   token          the drawq row's u16 token payload semantics:
+#                  "ignored"          sphere / glow / box (a cube's r is the
+#                                     uniform half extent)
+#                  "half_length_q8"   capsule: the spherocylinder's
+#                                     half-length in Q8.8 (the /256 scale)
+# -----------------------------------------------------------------------------
+[[primitive]]
+name         = "sphere"
+id           = 0
+zig_kind     = "ellipsoid"
+zig_solver   = "mosaic.solveQuad"       # the stable quadratic, tracePrim arm
+wgsl_solver  = "solve_quad"
+bin_strategy = "exact_conic"            # S4: exact projected-ellipse AABB
+token        = "ignored"
+doc          = "the ellipsoid kind under the a == b == c archetype contract"
+
+[[primitive]]
+name         = "glow"
+id           = 7
+zig_kind     = "glow"
+zig_solver   = "mosaic.renderTileCore"  # the id-order glow accumulation
+wgsl_solver  = "glow_sums"
+bin_strategy = "sphere_exact"           # the support sphere, unoccluded
+token        = "ignored"
+doc          = "the emission field — deliberately unoccluded (starfield doctrine)"
+
+[[primitive]]
+name         = "capsule"
+id           = 8
+zig_kind     = "capsule"
+zig_solver   = "mosaic.capsuleTraceVec" # the stadium trace, circular (a == b)
+wgsl_solver  = "capsule_union"
+bin_strategy = "capsule_union"          # G13: hull of the two cap cones
+token        = "half_length_q8"
+doc          = "the spherocylinder — characters/lasers (wave 2)"
+
+[[primitive]]
+name         = "box"
+id           = 5
+zig_kind     = "box"
+zig_solver   = "mosaic.boxTraceVec"     # the oriented 3-slab trace
+wgsl_solver  = "box_slabs"
+bin_strategy = "box_hull"               # G12: oriented slab hull binning
+token        = "ignored"
+doc          = "the oriented architectural primitive — walls/floors (wave 2)"
+
+# -----------------------------------------------------------------------------
+# [[style_node]] — the style block vocabulary (`style #n { <field>: ...; }`).
+# `kernel` marks nodes that participate in the fused style kernel (flat
+# alone stays kernelless — the RG4 legacy posture). Numeric limits below
+# are THE limits: parser.rs and the gates read them from the generated
+# registry (moving a limit is a spec edit, not a 5-file hunt).
+#
+#   probe_ok / probe_refused  explicit DSL fragments the generator turns
+#                             into REAL parser probes (driven through
+#                             lexer+parser, not string compares)
+#   max_bands                 light.cel: ascending thresholds in (0,1)
+#   min_levels / max_levels   quantize: the posterize level range
+# -----------------------------------------------------------------------------
+[[style_node]]
+name      = "light"
+dsl_field = "light"
+kinds     = ["flat", "cel"]
+max_bands = 8
+kernel    = true
+probe_marker = "cel"           # the refusal messages name the KIND, not the field
+probe_refused = [
+  "light: cel 0.5 0.5;",           # non-ascending bands
+  "light: bogus 0.5;",             # unknown light kind
+]
+doc = "flat = no shaping; cel = the multi-band toon step (thresholds squared-form, sign-guarded)"
+
+[[style_node]]
+name      = "sun"
+dsl_field = "sun"
+kernel    = true
+probe_refused = [
+  "sun: 0 0 0;",                   # the zero vector — no lit band to ramp
+]
+doc = "the integer direction, f64-normalized, rounded once at emission (S7)"
+
+[[style_node]]
+name      = "ramp"
+dsl_field = "ramp"
+kernel    = true
+doc = "the piecewise-linear curve baked to three per-channel LUTs (S8)"
+
+[[style_node]]
+name      = "fog"
+dsl_field = "fog"
+kernel    = true
+probe_refused = [
+  "fog: 0x8090A8 6.0 5.0;",        # inverted: end must be > start
+  "fog: 0x8090A8 -1.0 5.0;",       # negative start
+]
+doc = "the depth blend — surface law, the no-winner branch stays unfogged"
+
+[[style_node]]
+name       = "quantize"
+dsl_field  = "quantize"
+min_levels = 2
+max_levels = 256
+kernel     = true
+doc = "the output posterize — gr..gb only, alpha is coverage (never quantized)"
+
+# ===========================================================================
+# [[host_intrinsic]] — THE HOST ABI (lila_c.zig's `lila_*` C exports).
+#
+# `zig` is the EXACT @typeName pin string of the export (param names are
+# dropped by the language; the C calling convention is part of the type).
+# The generator comptime-pins every one against lila_c.zig, so an export
+# can never drift from the manifest silently.
+#
+#   public = true -> declared in hosting/include/lila.h (the documented
+#                   surface; SPEC-10 pins the header against this table)
+#   cs     = true -> P/Invoked in hosting/unity/LilaBridge.cs (SPEC-11)
+#
+# Adding a host intrinsic: ONE block here + the `pub export fn` body in
+# lila_c.zig (the math). The registry, the signature pins and the mirror
+# coverage gates stamp out automatically on `cargo build`.
+# ===========================================================================
+
+[[host_intrinsic]]
+name   = "lila_abi_version"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "identity"
+
+[[host_intrinsic]]
+name   = "lila_engine_version"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "identity"
+
+[[host_intrinsic]]
+name   = "lila_name"
+zig    = "fn (u8, u32, u32, [*]u8, u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "v20_abi_4_reflection_pool_introspection"
+doc    = "Copy a reflection name into `out` (NUL-terminated); returns the length or -1 when unknown. kind: 0=entity(a=type) 1=field(a=tf) 2=fn(a=fi) 3=pool(a=pi) 4=pool field(a=pi,b=field). Requires the cartridge to ship `game { reflection: true }` (the names trailer)."
+
+[[host_intrinsic]]
+name   = "lila_pool_count"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "v20_abi_4_reflection_pool_introspection"
+doc    = "Number of dynamic pools the cartridge declared."
+
+[[host_intrinsic]]
+name   = "lila_pool_cap"
+zig    = "fn (i32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "v20_abi_4_reflection_pool_introspection"
+doc    = "Declared capacity of pool pi (0-based), or -1."
+
+[[host_intrinsic]]
+name   = "lila_pool_len"
+zig    = "fn (i32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "v20_abi_4_reflection_pool_introspection"
+doc    = "LIVE row count of pool pi (read straight from the flat image — the same bytes the hash chain covers), or -1."
+
+[[host_intrinsic]]
+name   = "lila_pool_fields"
+zig    = "fn (i32) callconv(.c) i32"
+public = true
+group  = "abi_6_v23_7_part_3_pool_cell_addressing"
+doc    = "Declared fields in pool pi's schema, -1 when pi is outside the schema."
+
+[[host_intrinsic]]
+name   = "lila_pool_fwidth"
+zig    = "fn (i32, i32) callconv(.c) i32"
+public = true
+group  = "abi_6_v23_7_part_3_pool_cell_addressing"
+doc    = "Cells per row for field f of pool pi (1 scalar / 2 f64/i64/u64 / 4 vec4fixed), -1 when (pi, f) is outside the schema."
+
+[[host_intrinsic]]
+name   = "lila_pool_fvt"
+zig    = "fn (i32, i32) callconv(.c) i32"
+public = true
+group  = "abi_6_v23_7_part_3_pool_cell_addressing"
+doc    = "Schema vt tag for field f (0=fixed 1=int 2=bool 3=ang 4=f32 5=f64 7=vec4fixed 8=i64 9=u64), -1 when (pi, f) is outside the schema. Hosts LABEL lanes with the tag — the v23.1 hazard class was an f64 plane mislabeled as a 16-bit angle — so the tag rides verbatim instead of being derived."
+
+[[host_intrinsic]]
+name   = "lila_pool_fcol"
+zig    = "fn (i32, i32) callconv(.c) i32"
+public = true
+group  = "abi_6_v23_7_part_3_pool_cell_addressing"
+doc    = "Column of field f within the pool's field plane (the width-aware prefix sum the loader laid out), -1 when (pi, f) is outside the schema."
+
+[[host_intrinsic]]
+name   = "lila_pool_cell_addr"
+zig    = "fn (i32, i32, i32, i32) callconv(.c) ?[*]u8"
+public = true
+group  = "abi_6_v23_7_part_3_pool_cell_addressing"
+doc    = "Pointer to one live cell (row, lane of field f in pool pi), NULL when the tuple does not address a live cell (schema OOB, row past the live count, lane past the field width). The address is engine-flat — the same space lila_mem_ptr/lila_read32 speak."
+
+[[host_intrinsic]]
+name   = "lila_pool_cell_read"
+zig    = "fn (i32, i32, i32, i32) callconv(.c) i32"
+public = true
+group  = "abi_6_v23_7_part_3_pool_cell_addressing"
+doc    = "Checked cell read: the i32 cell value, 0 when the tuple does not address a live cell (the stale-reads-zero contract)."
+
+[[host_intrinsic]]
+name   = "lila_pool_cell_write"
+zig    = "fn (i32, i32, i32, i32, i32) callconv(.c) i32"
+public = true
+group  = "abi_6_v23_7_part_3_pool_cell_addressing"
+doc    = "Checked cell write: 0 when the value landed (the game's next PL_LD of this cell reads it), -1 when the tuple does not address a live cell. Legal between ticks, like every other host poke."
+
+[[host_intrinsic]]
+name   = "lila_mem_mb"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "abi_6_v23_7_part_3_pool_cell_addressing"
+doc    = "The flat-image size of this engine build, in MB (the v20 memory tier)."
+
+[[host_intrinsic]]
+name   = "lila_set_light3d"
+zig    = "fn (u32) callconv(.c) void"
+public = true
+group  = "abi_6_v23_7_part_3_pool_cell_addressing"
+doc    = "v35: the v16 light3d knob from the host chair — the runner's --light3d for embedders. Render-only STREAM-content policy: the knob picks the 3D emit path's shading (flat Lambert vs the default depth cue) for every Mosaic GPU host AND every drawlist expansion (the oracle rows a GPU host falls back to; the CPU raster that once consumed this retired in v66). It is NOT hashed state — the sim, snapshots, rollback and replays are bit-identical with the knob either way (the runner has flipped it per-CLI since v16). The knob persists across lila_init/ hot_swap (a load-time global, never reset); hosts that want the boot default re-assert after every cart load, the install_atlas doctrine."
+
+[[host_intrinsic]]
+name   = "lila_render_knobs"
+zig    = "fn () callconv(.c) u32"
+public = false
+group  = "v36_framebuffer_knob_surface_the_wasm_tier_s_twin"
+
+[[host_intrinsic]]
+name   = "lila_set_render_knob"
+zig    = "fn (u32, u32) callconv(.c) void"
+public = false
+group  = "v36_framebuffer_knob_surface_the_wasm_tier_s_twin"
+
+[[host_intrinsic]]
+name   = "lila_light3d"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v36_framebuffer_knob_surface_the_wasm_tier_s_twin"
+doc    = "Read the knob back (1/0) — the ABI round-trip proof."
+
+[[host_intrinsic]]
+name   = "lila_init"
+zig    = "fn ([*]const u8, usize) callconv(.c) i32"
+public = true
+cs     = true
+group  = "lifecycle"
+doc    = "Load a .libyte (v1..v4) and run its init() fns. Returns 0 on success, a loader error code otherwise (lila_last_error mirrors it)."
+
+[[host_intrinsic]]
+name   = "lila_hot_swap"
+zig    = "fn ([*]const u8, usize) callconv(.c) i32"
+public = true
+cs     = true
+group  = "lifecycle"
+doc    = "Live reload of a new .libyte, preserving entity+globals state when the schema signature matches (the live-coding primitive). Returns 1 if state was preserved, 0 if it was a full re-init."
+
+[[host_intrinsic]]
+name   = "lila_frame"
+zig    = "fn () callconv(.c) void"
+public = true
+cs     = true
+group  = "the_frame"
+doc    = "One 60Hz simulation tick. Runs updates, auto-integration, draws (into the render stream), decays screen-shake, advances the frame counter. When the opt-in history ring is armed (lila_history_start), the PREVIOUS frame's settled (post-audio-pull) state is delta-captured first — exactly the state the canonical hash contract hashes, so seeks restore hash-identical states. Read-only pass: the simulation and its hash chain are untouched."
+
+[[host_intrinsic]]
+name   = "lila_tick"
+zig    = "fn () callconv(.c) u32"
+public = true
+cs     = true
+group  = "the_frame"
+doc    = "Current frame counter (the u32 at address 0x04)."
+
+[[host_intrinsic]]
+name   = "lila_input_set"
+zig    = "fn (u32) callconv(.c) void"
+public = true
+cs     = true
+group  = "input"
+doc    = "Write the input bitmask BEFORE calling lila_frame(). Bit i = key i as the game's key() queries define it (v16 demo: 0=left 1=right 2=up 3=fire). Edge registers (key_pressed/key_released) are maintained automatically by the engine for games that use them."
+
+[[host_intrinsic]]
+name   = "lila_input_get"
+zig    = "fn () callconv(.c) u32"
+public = true
+cs     = true
+group  = "input"
+
+[[host_intrinsic]]
+name   = "lila_state_hash"
+zig    = "fn (u32) callconv(.c) u64"
+public = true
+cs     = true
+group  = "determinism_primitives"
+doc    = "The CURRENT chain hash (v25: the incremental two-level Merkle chain — write-tracked dirty pages, per-page cached Wyhash, in-order L1 roots). Pure integer math, identical on every platform. Call AFTER stepping the f-th frame, passing the same 0-based f the runner's movies use. Movies the CURRENT engine records (LIR v3) store these values."
+
+[[host_intrinsic]]
+name   = "lila_state_hash_legacy"
+zig    = "fn (u32) callconv(.c) u64"
+public = true
+group  = "determinism_primitives"
+doc    = "The v1-v24 chain hash: Wyhash over (frame, full flat memory, host scalars) in one streaming pass. Movies recorded before v25 (LIR v1/v2) store THESE values — hosts verifying old movies against this ABI pick the definition by the movie's version word, exactly like the runner. Slow by design; never call it per-frame for new recordings."
+
+[[host_intrinsic]]
+name   = "lila_cart_hash"
+zig    = "fn () callconv(.c) u64"
+public = true
+group  = "determinism_primitives"
+doc    = "v26.5: FNV-1a 64 over the loaded cart blob — the pairing stamp for guarded AOT installs. Hosts pass the compiler's stamp (from the cart's AOT .so, lila_aot_cart_hash()) to lila_aot_install_for_cart; a value differing from THIS hash means the table was built for another image and the install refuses. 0 before the first successful load."
+
+[[host_intrinsic]]
+name   = "lila_snapshot_size"
+zig    = "fn () callconv(.c) usize"
+public = true
+cs     = true
+group  = "determinism_primitives"
+doc    = "Byte size of an LSA1 save-state image (44 + MEM_SIZE)."
+
+[[host_intrinsic]]
+name   = "lila_snapshot_save"
+zig    = "fn ([*]u8, usize) callconv(.c) i32"
+public = true
+cs     = true
+group  = "determinism_primitives"
+doc    = "Serialize the ENTIRE engine state (a 2MB memcpy) into dst as an LSA1 image — the \"save anywhere, instantly\" primitive. Returns 0 on success, -1 if the buffer is too small."
+
+[[host_intrinsic]]
+name   = "lila_snapshot_load"
+zig    = "fn ([*]const u8, usize) callconv(.c) i32"
+public = true
+cs     = true
+group  = "determinism_primitives"
+doc    = "Restore an LSA1 image (another memcpy back + interpreter reset). Returns the stored frame number (>= 0), or -1 if rejected. Rejection causes are distinguishable via lila_last_error (G0.3): ERR_SNAP_MAGIC (not an LSA image), ERR_SNAP_VERSION (future format or missing migration step), ERR_SNAP_SIZE (wrong memory tier / truncated), or ERR_SNAP_SCHEMA (the image was saved by a DIFFERENT cartridge — loading it was silent corruption before this gate existed)."
+
+[[host_intrinsic]]
+name   = "lila_mem_ptr"
+zig    = "fn () callconv(.c) [*]u8"
+public = true
+cs     = true
+group  = "memory_bridge"
+doc    = "Direct pointer to the flat engine memory. READ by convention; the sanctioned host-writable words are input (0x00) and camera (0x54..0x6C)."
+
+[[host_intrinsic]]
+name   = "lila_mem_size"
+zig    = "fn () callconv(.c) usize"
+public = true
+cs     = true
+group  = "memory_bridge"
+
+[[host_intrinsic]]
+name   = "lila_asset_ptr"
+zig    = "fn () callconv(.c) [*]u8"
+public = true
+group  = "v24_the_asset_plane_p24_plane_split"
+doc    = "Plane base for host streaming (write at boot; read any time)."
+
+[[host_intrinsic]]
+name   = "lila_asset_size"
+zig    = "fn () callconv(.c) usize"
+public = true
+group  = "v24_the_asset_plane_p24_plane_split"
+doc    = "Plane capacity in bytes (profile knob ASSET_MB)."
+
+[[host_intrinsic]]
+name   = "lila_asset_len"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v24_the_asset_plane_p24_plane_split"
+doc    = "Bytes installed by the cartridge's embedded trailer (host extends past this at its own risk — reads past it land on whatever the host left)."
+
+[[host_intrinsic]]
+name   = "lila_read32"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "v24_the_asset_plane_p24_plane_split"
+doc    = "Read a 32-bit word at an engine address (see the address map in lila.h)."
+
+[[host_intrinsic]]
+name   = "lila_write32"
+zig    = "fn (u32, i32) callconv(.c) void"
+public = true
+cs     = true
+group  = "v24_the_asset_plane_p24_plane_split"
+doc    = "Write a 32-bit word at an engine address. For host-fed state ONLY (input, camera, scene). Writing simulation words diverges recorded timelines — deterministic, but no longer the same movie."
+
+[[host_intrinsic]]
+name   = "lila_stream_ptr"
+zig    = "fn () callconv(.c) [*]const u8"
+public = true
+cs     = true
+group  = "render_stream_path_a_render_the_game_s_draws"
+doc    = "Pointer to the vertex stream filled by this frame's draw fns: count x 14-byte verts (i16 x, i16 y, u16 uv, u32 rgba, u16 token), screen-space pixels. Rasterized by the runner/wasm host; a Unity or Unreal host can turn the same records into quads/meshes instead."
+
+[[host_intrinsic]]
+name   = "lila_stream_count"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "render_stream_path_a_render_the_game_s_draws"
+
+[[host_intrinsic]]
+name   = "lila_stream_batches"
+zig    = "fn (*i32) callconv(.c) [*]const hostopt.CBatch"
+public = true
+cs     = true
+group  = "v17_2_host_services_hostopt_zig"
+doc    = "Batched feed for instanced rendering: the same verts, grouped by token, stable within groups, batches in first-appearance (painter) order. *out_count == 0 -> fall back to the raw stream above."
+
+[[host_intrinsic]]
+name   = "lila_stream_sorted_ptr"
+zig    = "fn () callconv(.c) [*]const u8"
+public = true
+cs     = true
+group  = "v17_2_host_services_hostopt_zig"
+
+[[host_intrinsic]]
+name   = "lila_drawlist_count"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v27_draw_list_drawlist_zig_the_p25_gpu_feed"
+
+[[host_intrinsic]]
+name   = "lila_drawlist_instances"
+zig    = "fn () callconv(.c) [*]const drawlist.Instance"
+public = true
+group  = "v27_draw_list_drawlist_zig_the_p25_gpu_feed"
+doc    = "The raw capture in DRAW ORDER (matches the stream's sprite-draw order). Each record: LILA_INSTANCE_STRIDE bytes (bx i32, by i32, scale i32, rgba u32, sprite u16, rot i16, pad u16 — see lila.h)."
+
+[[host_intrinsic]]
+name   = "lila_drawlist_batch_count"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v27_draw_list_drawlist_zig_the_p25_gpu_feed"
+doc    = "Instances grouped by sprite for instanced draws: batches in first-appearance (painter's) order; within a batch, draw order is kept."
+
+[[host_intrinsic]]
+name   = "lila_drawlist_batches"
+zig    = "fn () callconv(.c) [*]const drawlist.IBatch"
+public = true
+group  = "v27_draw_list_drawlist_zig_the_p25_gpu_feed"
+
+[[host_intrinsic]]
+name   = "lila_drawlist_sorted_ptr"
+zig    = "fn () callconv(.c) [*]const drawlist.Instance"
+public = true
+group  = "v27_draw_list_drawlist_zig_the_p25_gpu_feed"
+
+[[host_intrinsic]]
+name   = "lila_drawlist_dropped_frame"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v27_draw_list_drawlist_zig_the_p25_gpu_feed"
+doc    = "Drops THIS frame (vert-budget or instance-budget overflows). Nonzero means the list is not a complete representation of the frame's sprite draws — the raw stream is authoritative for that frame."
+
+[[host_intrinsic]]
+name   = "lila_drawlist_dropped_total"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v27_draw_list_drawlist_zig_the_p25_gpu_feed"
+doc    = "Lifetime diagnostic (wraps at 2^32; not snapshot state)."
+
+[[host_intrinsic]]
+name   = "lila_drawlist_expand"
+zig    = "fn (u32, [*]u8, usize) callconv(.c) usize"
+public = true
+group  = "v27_draw_list_drawlist_zig_the_p25_gpu_feed"
+doc    = "The oracle expansion: instance `idx` -> nv packed 14-byte verts, byte- identical to the stream slice that draw emitted. Returns bytes written (nv*14), or 0 (bad index / cap too small). Hosts use this to verify their GPU quad expansion against the engine's own math."
+
+[[host_intrinsic]]
+name   = "lila_drawlist_mesh_count"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v32_textured_mesh_instance_feed_drawlist_zig"
+
+[[host_intrinsic]]
+name   = "lila_drawlist_mesh_instances"
+zig    = "fn () callconv(.c) [*]const drawlist.MeshInstance"
+public = true
+group  = "v32_textured_mesh_instance_feed_drawlist_zig"
+doc    = "The raw capture in DRAW ORDER. Each record: LILA_MESH_INSTANCE_STRIDE bytes (see lila.h — v_arr/uv_arr/i_arr/tex u16, mx/my/mz i32, yaw i16, pad u16, rgba u32, camx/camy/camz/camyaw/campitch i32)."
+
+[[host_intrinsic]]
+name   = "lila_drawlist_mesh_batch_count"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v32_textured_mesh_instance_feed_drawlist_zig"
+doc    = "Instances grouped by (mesh, texture): first-appearance batch order, draw order within. batchCount 0 with count > 0 = more distinct meshes than the sorted feed carries — use raw draw order."
+
+[[host_intrinsic]]
+name   = "lila_drawlist_mesh_batches"
+zig    = "fn () callconv(.c) [*]const drawlist.MBatch"
+public = true
+group  = "v32_textured_mesh_instance_feed_drawlist_zig"
+
+[[host_intrinsic]]
+name   = "lila_drawlist_mesh_sorted_ptr"
+zig    = "fn () callconv(.c) [*]const drawlist.MeshInstance"
+public = true
+group  = "v32_textured_mesh_instance_feed_drawlist_zig"
+
+[[host_intrinsic]]
+name   = "lila_drawlist_mesh_dropped_frame"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v32_textured_mesh_instance_feed_drawlist_zig"
+doc    = "Drops THIS frame (instance budget / mid-draw stream truncation): nonzero -> the mesh list is incomplete, the raw stream is authoritative."
+
+[[host_intrinsic]]
+name   = "lila_drawlist_mesh_expand"
+zig    = "fn (u32, [*]u8, usize) callconv(.c) usize"
+public = true
+group  = "v32_textured_mesh_instance_feed_drawlist_zig"
+doc    = "The oracle expansion: mesh instance `idx` -> the draw's packed 14-byte stream verts (wire/lit/flat + clip, all with the record's UVs), byte- identical to what the draw emitted. Returns bytes written or 0 (bad index / cap too small / stale arrays). Worst case cap: 256 tris x 18 wire verts x 14 = 64512. Same-frame exact — the arrays are read LIVE, so expand right after the frame (the way the content test does)."
+
+[[host_intrinsic]]
+name   = "lila_array_count"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload"
+doc    = "Number of declared arrays (the v11 arrays plane)."
+
+[[host_intrinsic]]
+name   = "lila_array_cells"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload"
+doc    = "The array's capacity in CELLS (a fixed/int cell = 4 bytes; an f64 array stores each element in 2 cells). -1 = bad id."
+
+[[host_intrinsic]]
+name   = "lila_array_ptr"
+zig    = "fn (u32) callconv(.c) ?[*]const u8"
+public = true
+group  = "v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload"
+doc    = "Pointer to the array's cell plane inside the engine image (read-only for the host: c.mem, little-endian i32 cells). NULL = bad id. The mesh vocabulary on top: verts = 3 cells per unique vertex, uvs = 2 cells (each 0..65535 sprite-local normalized), idx = 1 cell per corner."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_reset"
+zig    = "fn () callconv(.c) void"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "Clear the analytic plane (also happens on every lila_init/hot_swap — a new cartridge means new content, the texmap rule)."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_build"
+zig    = "fn ([*]const mosaic.PrimSpec, u32) callconv(.c) i32"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "Validate + pack a host spec table (n rows of LilaPrimSpec — the extern layout lila.h documents, 60 B/row) into the resident SoA rows. The bounding radius is COMPUTED here per kind — callers cannot lie about it. Returns 0, or a named code (lila_mosaic_error_name); a BadSpec names its row through lila_mosaic_bad_row."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_count"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "Resident prim count (0 until a successful build)."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_hot_ptr"
+zig    = "fn () callconv(.c) ?[*]const mosaic.HotRow"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "The resident hot rows (16 B/prim: cx, cy, cz, rb f32) — upload once per scene. NULL before a build."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_cold_ptr"
+zig    = "fn () callconv(.c) ?[*]const mosaic.ColdRow"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "The resident cold rows (48 B/prim: quat, k-coeffs, slab, kind, token, rgba — the layout lila.h documents) — upload once per scene."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_frame"
+zig    = "fn (u32, u32, f32, f32, f32, f32, f32) callconv(.c) i32"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "One frame's constants: camera + position, prep + plan into the bridge statics. Returns the frame's MARK COUNT (>= 0 — size the bins' flat array to exactly this many u16), or a named error. Must follow a successful build; invalidates the previous frame."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_tiles"
+zig    = "fn (*u32, *u32) callconv(.c) void"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "The current camera's tile grid — counts is ntx*nty u16, offsets is ntx*nty+1 u32 (call after lila_mosaic_frame)."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_prep_ptr"
+zig    = "fn () callconv(.c) ?[*]const mosaic.Prep"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "The per-frame prep rows (76 B/prim: the reject/skip constants + the world->local rotation) — upload once per frame, or read CPU-side. NULL before frame()."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_order_ptr"
+zig    = "fn () callconv(.c) ?[*]const u16"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "The frame's draw order (n u16 prim ids, near-first, id-stable within a bucket — the record the bins admit, in order). NULL before frame()."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_marks"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "The mark count of the planned frame (the value frame() returned)."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_bins"
+zig    = "fn ([*]u16, u32, [*]u32, u32, [*]u16, u32) callconv(.c) i32"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "Fill the host's CSR walk lists from the plan (the module's buildBinsPlanned, verbatim, over host memory): every tile list is near-to-far. Returns 0 or a named code (cap = flat too small)."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_render_tile"
+zig    = "fn (u32, u32, [*]mosaic.Hit, u32, ?*mosaic.Stats) callconv(.c) i32"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "The CPU ORACLE render: tile (tx, ty) -> packed LilaHit rows (npx*npy, row-major within the tile). The tile's list is assembled from the same plan the bins were filled from — oracle and feed cannot disagree. Returns rows written, or a named code. out_stats is optional profiling counters (may be NULL)."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_trace"
+zig    = "fn (u32, f32, f32, f32, *f32, *u8) callconv(.c) i32"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "EXACT closed-form raycast vs prim `id` (origin = frame()'s camera; dir need not be normalized — t is in the dir's units). Writes out_t + out_detail (lila.h's table). Returns 1 hit / 0 miss / < 0 error."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_normal"
+zig    = "fn (u32, f32, f32, f32, f32, u8, *[3]f32) callconv(.c) i32"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "The hit's world normal (outward, unit) — pass back the (t, detail) lila_mosaic_trace returned. Analytic gradient; one code path with the pixel loop. Returns 0 / < 0."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_bad_row"
+zig    = "fn () callconv(.c) i32"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "The 0-based spec row that failed the last lila_mosaic_build (-1 = the last build passed)."
+
+[[host_intrinsic]]
+name   = "lila_mosaic_error_name"
+zig    = "fn (i32, [*]u8, u32) callconv(.c) i32"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "NUL-terminated name of a lila_mosaic_* error code (the pak's loud contract): writes at most cap-1 bytes, returns the full length, -1 unknown."
+
+[[host_intrinsic]]
+name   = "lila_delta_max"
+zig    = "fn () callconv(.c) usize"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "Delta snapshots vs a full LSA1 base: lila_delta_save encodes only the changed words (+ host scalars); lila_delta_load reconstructs through the same verified LSA1 path. Returns bytes written / frame or -1."
+
+[[host_intrinsic]]
+name   = "lila_delta_save"
+zig    = "fn ([*]const u8, usize, [*]u8, usize) callconv(.c) usize"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+
+[[host_intrinsic]]
+name   = "lila_delta_load"
+zig    = "fn ([*]const u8, usize, [*]const u8, usize) callconv(.c) i32"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+
+[[host_intrinsic]]
+name   = "lila_delta_tracking_enable"
+zig    = "fn (bool) callconv(.c) void"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "v26.2: OPT IN to page-tracked delta encoding. While enabled, every engine store also marks a page bitmap that drains ONLY when a full snapshot is captured — so a lila_delta_save against the image saved at the LAST capture compares only the pages that actually changed (O(changed pages) instead of O(image)). Deltas against any other base (older checkpoints, interleaved ring saves, post-restore states) automatically take the exact full-scan path — never stale, never wrong; the emitted region format is byte-identical either way. Costs one byte store per store-span while ON; zero when OFF (default). Call before the capture that becomes your delta base."
+
+[[host_intrinsic]]
+name   = "lila_delta_tracked_hits"
+zig    = "fn () callconv(.c) u64"
+public = true
+group  = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig"
+doc    = "Diagnostics: how many lila_delta_save calls took the page-tracked fast path so far. Lets a host VERIFY its save-base-then-delta flow actually arms tracking (the frame gate silently falls back to the exact full scan on any other pairing — correct, but hosts paying for O(changed) want to know it engaged)."
+
+[[host_intrinsic]]
+name   = "lila_tables_install"
+zig    = "fn ([*]const u8, usize) callconv(.c) i32"
+public = true
+cs     = true
+group  = "v19_execution_as_data_tables"
+
+[[host_intrinsic]]
+name   = "lila_tables_stats"
+zig    = "fn (*u64, *u64, *u64, *u64, *u32) callconv(.c) void"
+public = true
+cs     = true
+group  = "v19_execution_as_data_tables"
+doc    = "Aggregate table telemetry (hits/misses/spot-checks/mismatches) for dashboards and tests. OUTSIDE the hashed memory — diagnostics only."
+
+[[host_intrinsic]]
+name   = "lila_pak_load"
+zig    = "fn ([*]const u8, usize) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_clear"
+zig    = "fn () callconv(.c) void"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_region_count"
+zig    = "fn () callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_region"
+zig    = "fn (u32, [*]u8, *u32, *u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "One region manifest row: the 4-byte tag, the per-tag index (the manifest's meshes[i] binds MESH region i to its entity name — the host reads the LMAN region's JSON for names), and the payload length."
+
+[[host_intrinsic]]
+name   = "lila_pak_region_ptr"
+zig    = "fn (u32) callconv(.c) ?[*]const u8"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "The verified region bytes (zero-copy, inside the borrowed buffer). Region 0 is always LMAN — the JSON manifest, host-interpreted."
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_count"
+zig    = "fn () callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_region"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "The region ordinal this mesh's FGM1 lives at (region tag MESH)."
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_vert_count"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "FGM1 packed verts: n rows x 12 bytes (i16x3 pos + i8x2 octa normal + u16x2 uv). Dequantize with the mesh's bbox: pos = bb_min + q/32767 * bb_extent (lila_pak_mesh_bbox) — the host-side recipe the probes pin."
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_verts"
+zig    = "fn (u32) callconv(.c) ?[*]const u8"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_tri_count"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_indices"
+zig    = "fn (u32) callconv(.c) ?[*]const u32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_meshlet_count"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "The meshlet table — 32-byte extern rows, zero-copy into the pack: (tri_first, tri_count, vert_first, vert_count, center f32[3], radius f32). Tri ranges tile [0, tri_count) and vert ranges tile [0, vert_count) exactly (validated at load — the writer partitions the streams); center/radius are world-space culling bounds."
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_meshlets"
+zig    = "fn (u32) callconv(.c) ?[*]const pak.MeshletView"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_lod_count"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "The LOD ladder (may be 0 levels — full detail is \"draw all meshlets\"). 28-byte extern rows: (first_id, n_ids, max_error, center f32[3], radius) — first_id indexes THIS mesh's flat id list (lila_pak_mesh_lod_ids), the ids are meshlet ordinals in the forge's merge order, max_error is the measured bound growth in world units."
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_lods"
+zig    = "fn (u32) callconv(.c) ?[*]const pak.LodView"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_lod_ids"
+zig    = "fn (u32) callconv(.c) ?[*]const u32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_bbox"
+zig    = "fn (u32, *[3]f32, *[3]f32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_rig_count"
+zig    = "fn () callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_rig_region"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "The region ordinal this rig's RIG1 lives at."
+
+[[host_intrinsic]]
+name   = "lila_pak_rig_mesh"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "The paired mesh's ordinal in the mesh table (the join)."
+
+[[host_intrinsic]]
+name   = "lila_pak_mesh_rig"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "The rig completing mesh m, or -1 when the mesh is STATIC (no RIG1 region carries m's tag index — the mixed-file law's runtime face; the same \"no answer\" -1 the mesh queries serve for not-loaded/OOB)."
+
+[[host_intrinsic]]
+name   = "lila_pak_rig_joint_count"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_pak_rig_vert_count"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "== the paired MESH's own vert count (the cross-section law, re-served)."
+
+[[host_intrinsic]]
+name   = "lila_pak_rig_parents"
+zig    = "fn (u32) callconv(.c) ?[*]const i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "joint_count rows, i32; -1 = no parent in this skin; PARENTS-FIRST."
+
+[[host_intrinsic]]
+name   = "lila_pak_rig_ibms"
+zig    = "fn (u32) callconv(.c) ?[*]const f32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "joint_count x 16 f32, column-major (the LILA m4 order AND Unity's Matrix4x4 — cells 12/13/14 are the translation)."
+
+[[host_intrinsic]]
+name   = "lila_pak_rig_rest_tr"
+zig    = "fn (u32) callconv(.c) ?[*]const f32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "joint_count x 3 f32 (the rest translation)."
+
+[[host_intrinsic]]
+name   = "lila_pak_rig_rest_rq"
+zig    = "fn (u32) callconv(.c) ?[*]const f32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "joint_count x 4 f32, xyzw (the glTF order IS Unity's)."
+
+[[host_intrinsic]]
+name   = "lila_pak_rig_influences"
+zig    = "fn (u32) callconv(.c) ?[*]const pak.RigInfluence"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "vert_count rows of 12 B (row i pairs with MESH vert i)."
+
+[[host_intrinsic]]
+name   = "lila_pak_error_name"
+zig    = "fn (i32, [*]u8, u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "The named text for a lila_pak_* error code (NUL-terminated into out, at most cap-1 bytes; returns the full length, -1 unknown). The loud contract, consumable: the probes and negtests grep these strings."
+
+[[host_intrinsic]]
+name   = "lila_history_start"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_history_stop"
+zig    = "fn () callconv(.c) void"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_history_begin"
+zig    = "fn () callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_history_frames"
+zig    = "fn () callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_history_seek"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_sprite_count"
+zig    = "fn () callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+doc    = "Sprite manifest (Path B asset discovery): the loader's sprite table, same 14B vert layout as the render stream. Build placeholder meshes/textures from these at boot — per game, no game-specific code."
+
+[[host_intrinsic]]
+name   = "lila_sprite_vert_count"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_sprite_verts"
+zig    = "fn (u32) callconv(.c) ?[*]const u8"
+public = true
+group  = "v49_abi_7_the_pack_p26_1"
+
+[[host_intrinsic]]
+name   = "lila_texture_install"
+zig    = "fn (u16, u16, u16, u16, u16) callconv(.c) i32"
+public = true
+group  = "v29_texture_mapping_plane_render_interpretation"
+
+[[host_intrinsic]]
+name   = "lila_texture_rect"
+zig    = "fn (u16, [*]u32) callconv(.c) i32"
+public = true
+group  = "v29_texture_mapping_plane_render_interpretation"
+doc    = "out[0..4] = x, y, w, h (u32s). Returns 0 when installed, -1 when the sprite has no atlas rect (PGX geometry, unpacked format, or plain flat-poly sprite — host renders those through its other paths)."
+
+[[host_intrinsic]]
+name   = "lila_texture_count"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v29_texture_mapping_plane_render_interpretation"
+
+[[host_intrinsic]]
+name   = "lila_texture_clear"
+zig    = "fn () callconv(.c) void"
+public = true
+group  = "v29_texture_mapping_plane_render_interpretation"
+doc    = "Emergency host-side wipe (keep the plane empty without reloading)."
+
+[[host_intrinsic]]
+name   = "lila_table_count"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v55_the_dispatch_table_host_surface_runtime_resizable"
+doc    = "Number of dispatch tables this cart declared (0..8)."
+
+[[host_intrinsic]]
+name   = "lila_table_get"
+zig    = "fn (u16, u16, [*]u16) callconv(.c) i32"
+public = true
+group  = "v55_the_dispatch_table_host_surface_runtime_resizable"
+doc    = "Read one mapping. Returns 0 (out_fn written; 0xFFFF when the key is unmapped), ERR_BAD_HEADER (-6) when table >= lila_table_count()."
+
+[[host_intrinsic]]
+name   = "lila_table_set"
+zig    = "fn (u16, u16, u16) callconv(.c) i32"
+public = true
+group  = "v55_the_dispatch_table_host_surface_runtime_resizable"
+doc    = "Rebind or add one mapping (the runtime-resizable surface). Returns 0 on success; ERR_BAD_HEADER (-6) when table >= the cart's table count; ERR_LIMIT_FNS (-8) when fn >= the cart's fn count (a mapping may only target THIS cart's fns — a stale fn index would call garbage); ERR_LIMIT_TABLES (-9) when a NEW wide key would exceed the build profile's MAX_WIDE_TBL (rebinding an existing key never fails)."
+
+[[host_intrinsic]]
+name   = "lila_table_misses"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v55_the_dispatch_table_host_surface_runtime_resizable"
+doc    = "Dispatch calls on unmapped WIDE keys since the last load (skipped, not fired — see the v55 miss law). Diagnostic only, never hashed: the pool_denied_total pattern. Reset by every load."
+
+[[host_intrinsic]]
+name   = "lila_loc_count"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v56_the_locale_selection_host_surface"
+doc    = "Locales this cart declared (1 = locale 0 only, no variants shipped). Ids 0..count-1 are selectable."
+
+[[host_intrinsic]]
+name   = "lila_loc_get"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "v56_the_locale_selection_host_surface"
+doc    = "The active locale (0 after every load)."
+
+[[host_intrinsic]]
+name   = "lila_loc_set"
+zig    = "fn (u8) callconv(.c) i32"
+public = true
+group  = "v56_the_locale_selection_host_surface"
+doc    = "Select the active locale. Returns 0 on success; ERR_BAD_HEADER (-6) when loc >= the cart's declared locale count (the cart knows its locales — picking one it does not ship is a host bug, loud by design; WITHIN the shipped set the fallback law guarantees every handle resolves). Switching never writes c.mem: the state hash moves only through the different string a subsequent draw emits (the texmap doctrine — presentation, not simulation)."
+
+[[host_intrinsic]]
+name   = "lila_audio_fill"
+zig    = "fn ([*]i16, usize) callconv(.c) usize"
+public = true
+cs     = true
+group  = "audio"
+doc    = "Pull up to `len` i16 PCM samples (call with 735 = 44100/60 per frame, AFTER lila_frame, to keep audio phase on the hash chain). Returns the number of samples written."
+
+[[host_intrinsic]]
+name   = "lila_entity_types"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+
+[[host_intrinsic]]
+name   = "lila_entity_count"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+
+[[host_intrinsic]]
+name   = "lila_live_ents"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+
+[[host_intrinsic]]
+name   = "lila_tf_count"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+doc    = "Typed-field registry (see SPEC.md): the schema of every entity field plus globals. ent == 0xFF marks a global."
+
+[[host_intrinsic]]
+name   = "lila_tf_ent"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+
+[[host_intrinsic]]
+name   = "lila_tf_off"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+doc    = "Byte offset of the field inside its entity's 32-byte dense row."
+
+[[host_intrinsic]]
+name   = "lila_tf_bits"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+doc    = "Field width in bits."
+
+[[host_intrinsic]]
+name   = "lila_tf_vt"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+doc    = "Value type code (0 = fixed Q24.8, per SPEC.md typed-field registry)."
+
+[[host_intrinsic]]
+name   = "lila_tf_cold"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+doc    = "1 if the field lives in the cold row (8B stride) instead of dense."
+
+[[host_intrinsic]]
+name   = "lila_next_live"
+zig    = "fn (u32, u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+doc    = "Walk live slots of a type: returns the next live index >= from, or -1. Pair with lila_gen to build stable handles."
+
+[[host_intrinsic]]
+name   = "lila_gen"
+zig    = "fn (u32, u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+
+[[host_intrinsic]]
+name   = "lila_make_handle"
+zig    = "fn (u32, u32) callconv(.c) u32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+doc    = "handle = (gen << 20) | idx — the entity's identity across respawns."
+
+[[host_intrinsic]]
+name   = "lila_field_read"
+zig    = "fn (u32, u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+doc    = "Read/write a typed field of entity `handle` (the engine's own accessors — no duplicated address math). Writes are game-visible next frame."
+
+[[host_intrinsic]]
+name   = "lila_field_write"
+zig    = "fn (u32, u32, i32) callconv(.c) void"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+
+[[host_intrinsic]]
+name   = "lila_global_read"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+doc    = "Read/write a global (tf with ent == 0xFF) — score, lives, wave, ..."
+
+[[host_intrinsic]]
+name   = "lila_global_write"
+zig    = "fn (u32, i32) callconv(.c) void"
+public = true
+cs     = true
+group  = "entity_bridge_path_b_read_tables_drive_transforms"
+
+[[host_intrinsic]]
+name   = "lila_ent_pull"
+zig    = "fn (u32, [*]const u16, u32, [*]u8, u32) callconv(.c) i32"
+public = true
+group  = "v25_batched_entity_pull_path_b_one_call_per_type"
+doc    = "One-call batched entity read. Walks live slots of `t` in slot order (lila_next_live order — deterministic), extracts the requested fields, writes packed rows into `dst`: row r = { u32 slot; u32 handle; i32 lanes[n_tfs]; } row_bytes = 8 + 4 * n_tfs   (little-endian, no padding) `slot` = entity slot index; `handle` = (gen<<20)|slot — stable identity across respawns; lanes in tf-list order, each == lila_field_read(tf, handle) exactly (soft-land semantics included: an out-of-registry tf lane reads 0, a stale-gen/dead slot never appears in the walk). Returns rows written. If the return == cap_rows, MORE live entities exist — compare against lila_entity_count(t) and re-buffer. Errors: -1 bad type, -2 n_tfs out of range (1..32), -3 a requested tf is wider than 32 bits (f64/vec4 lanes stay on the overlay / per-field APIs — rejecting loudly beats truncating silently)."
+
+[[host_intrinsic]]
+name   = "lila_overlay_layout_hash"
+zig    = "fn () callconv(.c) u32"
+public = true
+cs     = true
+group  = "v23_abi_5_pointer_overlays_zero_copy"
+doc    = "The loaded cartridge's interop layout hash — compare against LILA_INTEROP_LAYOUT_HASH in the generated LilaInterop.h / .cs."
+
+[[host_intrinsic]]
+name   = "lila_overlay_row_bytes"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "v23_abi_5_pointer_overlays_zero_copy"
+doc    = "Interop row size in bytes for entity type t (lila_meta included)."
+
+[[host_intrinsic]]
+name   = "lila_overlay_install"
+zig    = "fn (u32, [*]u8, u32, u32, u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "v23_abi_5_pointer_overlays_zero_copy"
+doc    = "Register a host buffer as type t's mirror surface. stride may exceed the row size (embed the row in a bigger host struct); cap = rows allocated. 0 ok; -1 bad type; -2 layout hash mismatch (REGENERATE the interop files); -3 stride < row size; -4 cap > MAX_ENT."
+
+[[host_intrinsic]]
+name   = "lila_overlay_flush"
+zig    = "fn () callconv(.c) void"
+public = true
+cs     = true
+group  = "v23_abi_5_pointer_overlays_zero_copy"
+doc    = "Flush every installed overlay NOW. Read-only on engine memory — the hash chain, snapshots and rollback are untouched by construction."
+
+[[host_intrinsic]]
+name   = "lila_overlay_tick"
+zig    = "fn () callconv(.c) void"
+public = true
+cs     = true
+group  = "v23_abi_5_pointer_overlays_zero_copy"
+doc    = "One tick + flush (lila_input_set BEFORE this, as with lila_frame)."
+
+[[host_intrinsic]]
+name   = "lila_tick_pipeline"
+zig    = "fn (?[*]u8, u32) callconv(.c) void"
+public = true
+cs     = true
+group  = "v23_abi_5_pointer_overlays_zero_copy"
+doc    = "The one-call pointer-overlay pipeline (single-type games): point type 0 at host_ptr (entity_count rows, canonical stride) and run one full frame with the flush built in. Multi-type games: install per type, then lila_overlay_tick / lila_overlay_flush."
+
+[[host_intrinsic]]
+name   = "lila_overlay_written"
+zig    = "fn (u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "v23_abi_5_pointer_overlays_zero_copy"
+doc    = "Rows written by the last flush (diagnostics). -1 = bad type."
+
+[[host_intrinsic]]
+name   = "lila_overlay_spawn_from"
+zig    = "fn (u32, [*]const u8, u32) callconv(.c) i32"
+public = true
+cs     = true
+group  = "v23_abi_5_pointer_overlays_zero_copy"
+doc    = "Spawn entities of type t from host interop rows (the import path — boot/level loads): floats quantize through the lila_f_to_q truncation here, so the result is bit-identical to host-fed lila_field_write spawns. Returns the number spawned; -1 = bad type."
+
+[[host_intrinsic]]
+name   = "lila_sram_ptr"
+zig    = "fn () callconv(.c) [*]u8"
+public = true
+cs     = true
+group  = "sram_persistence"
+doc    = "256-byte battery-backed block. Copy saved bytes here BEFORE lila_init (init's zeroing pass skips this range). Poll lila_sram_dirty each frame."
+
+[[host_intrinsic]]
+name   = "lila_sram_size"
+zig    = "fn () callconv(.c) usize"
+public = true
+cs     = true
+group  = "sram_persistence"
+
+[[host_intrinsic]]
+name   = "lila_sram_dirty"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "sram_persistence"
+
+[[host_intrinsic]]
+name   = "lila_cap_types"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "build_profile_diagnostics"
+
+[[host_intrinsic]]
+name   = "lila_cap_ent"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "build_profile_diagnostics"
+
+[[host_intrinsic]]
+name   = "lila_cap_verts"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "build_profile_diagnostics"
+
+[[host_intrinsic]]
+name   = "lila_cap_instr"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "build_profile_diagnostics"
+
+[[host_intrinsic]]
+name   = "lila_screen_w"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "build_profile_diagnostics"
+doc    = "Screen (viewport) size this game declared."
+
+[[host_intrinsic]]
+name   = "lila_screen_h"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "build_profile_diagnostics"
+
+[[host_intrinsic]]
+name   = "lila_world_w"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "build_profile_diagnostics"
+doc    = "Simulation bounds (== screen when the game declared no larger world)."
+
+[[host_intrinsic]]
+name   = "lila_world_h"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "build_profile_diagnostics"
+
+[[host_intrinsic]]
+name   = "lila_last_error"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "build_profile_diagnostics"
+
+[[host_intrinsic]]
+name   = "lila_stream_dropped"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "build_profile_diagnostics"
+
+[[host_intrinsic]]
+name   = "lila_spawn_denied"
+zig    = "fn () callconv(.c) i32"
+public = true
+cs     = true
+group  = "build_profile_diagnostics"
+
+[[host_intrinsic]]
+name   = "lila_set_breakpoint"
+zig    = "fn (i32, i32) callconv(.c) i32"
+public = false
+group  = "breakpoints"
+doc    = "Set a breakpoint at (fn_idx, pc_offset). Returns bp_id (>0) or -1."
+
+[[host_intrinsic]]
+name   = "lila_clear_breakpoint"
+zig    = "fn (i32) callconv(.c) i32"
+public = false
+group  = "breakpoints"
+doc    = "Clear a breakpoint by id. Returns 0 on success, -1 if not found."
+
+[[host_intrinsic]]
+name   = "lila_clear_all_breakpoints"
+zig    = "fn () callconv(.c) void"
+public = false
+group  = "breakpoints"
+doc    = "Clear all breakpoints (e.g., on hot-swap)."
+
+[[host_intrinsic]]
+name   = "lila_check_breakpoint_hit"
+zig    = "fn (i32, i32) callconv(.c) i32"
+public = false
+group  = "breakpoints"
+doc    = "Check if the current (fn_idx, pc) hits a breakpoint. The VM calls this from its step loop. Returns 1 if the host should pause, 0 otherwise."
+
+[[host_intrinsic]]
+name   = "lila_inspect_local"
+zig    = "fn (i32) callconv(.c) i32"
+public = false
+group  = "inspection_read_engine_memory"
+doc    = "Read a local variable from the current frame. slot is the u8 operand of OP_LD_LOCAL. Returns 0 if out of range."
+
+[[host_intrinsic]]
+name   = "lila_write_local"
+zig    = "fn (i32, i32) callconv(.c) void"
+public = false
+group  = "inspection_read_engine_memory"
+doc    = "Write a local variable in the current frame. Affects the hash chain."
+
+[[host_intrinsic]]
+name   = "lila_inspect_global"
+zig    = "fn (i32) callconv(.c) i32"
+public = false
+group  = "inspection_read_engine_memory"
+doc    = "Read a global variable. offset is the u16 operand of OP_LD_GLBL."
+
+[[host_intrinsic]]
+name   = "lila_write_global"
+zig    = "fn (i32, i32) callconv(.c) void"
+public = false
+group  = "inspection_read_engine_memory"
+doc    = "Write a global variable. Affects the hash chain."
+
+[[host_intrinsic]]
+name   = "lila_trace_set_callback"
+zig    = "fn (?*const fn (i32, [*]const u8, usize, u64) void) callconv(.c) void"
+public = false
+group  = "chrome_tracing_event_emission_for_host_profiler"
+doc    = "Set the trace callback (null to disable)."
+
+[[host_intrinsic]]
+name   = "lila_trace_begin"
+zig    = "fn ([*]const u8, usize) callconv(.c) void"
+public = false
+group  = "chrome_tracing_event_emission_for_host_profiler"
+doc    = "Emit a trace begin event. The VM calls this at fn entry."
+
+[[host_intrinsic]]
+name   = "lila_trace_end"
+zig    = "fn ([*]const u8, usize) callconv(.c) void"
+public = false
+group  = "chrome_tracing_event_emission_for_host_profiler"
+doc    = "Emit a trace end event. The VM calls this at fn exit."
+
+[[host_intrinsic]]
+name   = "lila_trace_instant"
+zig    = "fn ([*]const u8, usize) callconv(.c) void"
+public = false
+group  = "chrome_tracing_event_emission_for_host_profiler"
+doc    = "Emit an instant event (point-in-time marker, e.g. a scene change)."
+
+[[host_intrinsic]]
+name   = "lila_trace_drain"
+zig    = "fn ([*]u8, usize) callconv(.c) usize"
+public = false
+group  = "chrome_tracing_event_emission_for_host_profiler"
+doc    = "Drain the trace buffer (host polls this if no callback was set). Returns the number of events written to out (up to out_cap)."
+
+[[host_intrinsic]]
+name   = "lila_step"
+zig    = "fn () callconv(.c) i32"
+public = false
+group  = "step_single_instruction_advance"
+doc    = "Advance the VM by ONE instruction. Returns the new pc, or -1 if a breakpoint fires this step (host should pause). The host calls this in a loop for step-by-step debugging."
+
+
+[[host_intrinsic]]
+name   = "lila_aot_install"
+zig    = "fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32) callconv(.c) void"
+module = "lila_aot_bridge"
+public = true
+group  = "aot_install_guarded"
+doc    = "install the AOT fn table (guarded: cart hash must match unless table matches the interpreter)"
+
+
+[[host_intrinsic]]
+name   = "lila_aot_install_for_cart"
+zig    = "fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32, u64) callconv(.c) i32"
+module = "lila_aot_bridge"
+public = true
+group  = "aot_install_guarded"
+doc    = "guarded install for a specific cart hash (0 = ok, else a named error)"
+
+
+[[host_intrinsic]]
+name   = "lila_aot_installed"
+zig    = "fn () callconv(.c) u32"
+module = "lila_aot_bridge"
+public = true
+group  = "aot_install_guarded"
+doc    = "the installed table length (0 = none)"
+
+
+[[host_intrinsic]]
+name   = "lila_aot_uninstall"
+zig    = "fn () callconv(.c) void"
+module = "lila_aot_bridge"
+public = true
+group  = "aot_install_guarded"
+doc    = "drop the AOT table (the interpreter owns everything again)"

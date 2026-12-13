@@ -1,0 +1,29 @@
+game { title: "QUILTDEMO"  width: 96  height: 96  wrap: false }
+
+// ============================================================================
+// quilt_demo — the v51 .lilapak fixture (the pak's textured + LOD
+// consumer legs).
+//
+// The pack this cart forges carries the atlas family (#tex0, the same
+// 8x8 four-quadrant art the v49/v50 pak legs use) plus ONE mesh bound
+// to it: the quilt (a 16x16-cell dyadic height field with UVs mapping
+// cell centers onto texel centers — the textured-render pin) sized so
+// the LOD ladder FORGES with multiple levels (the selection pin).
+// scripts/gen_v51_fixture_pak.py --check pins the regen byte-exact
+// against the committed game.lilapak.
+// ============================================================================
+
+sprite #tex0 (4) { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0x777777 }
+
+global { ang: ang = 0 }
+
+fn init() {
+}
+
+fn update() {
+  ang += 13;
+}
+
+fn draw() {
+  draw(#tex0, 48.0, 48.0, 0, 1.0, 0xFFFFFFFF);
+}

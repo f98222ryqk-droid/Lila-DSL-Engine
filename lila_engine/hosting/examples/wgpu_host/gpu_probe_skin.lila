@@ -1,0 +1,132 @@
+game { title: "GPUSKIN"  width: 96  height: 96  wrap: false }
+
+// ============================================================================
+// gpu_probe_skin — the v34 animated-geometry fixture (the skeletal rung).
+//
+// THE BUG THIS CART KILLS: the v33 host uploaded mesh geometry ONCE per cart
+// — honest only for static arrays. The v32 record contract is SAME-FRAME-
+// LIVE (the arrays are game-writable; a skinv rig re-poses `verts` every
+// frame), so a cached first-pose upload renders the rig FROZEN AT FRAME 0
+// forever while the CPU raster (the renderer of record) animates. v34
+// content-tracks the geometry: the host re-reads the live arrays at feed
+// time and re-uploads when the bytes differ.
+//
+// Camera at (0,-100,0), yaw 0, pitch 0 — LOCKED every frame (the rig moves,
+// the camera doesn't): all trig exact (mcy=vcy=cpit=256, msy=vsy=spit=0),
+// every projection hand-derivable at EVERY frame (scripts/probe_skin_calc.py
+// is the derivation instrument).
+//
+// THE RIG — the full v12 vocabulary, posed per frame in update():
+//   quat_aa(lq0, 0, 0,0,0, 0)     zero axis -> EXACT identity quat
+//   m4qt(wm0, 0, lq0, 0, DX, 0,0) root = pure translate (identity rotation)
+//   quat_aa(lq1, ...)             child: identity while tick < 4 (the
+//                                 probe's derived frames), rotating after
+//                                 (the determinism run's under-motion pass)
+//   m4qt(lm, 0, lq1, 0, 0,0,0)    child local
+//   m4mul(wm1, 0, wm0, 0, lm, 0)  the PARENT CHAIN — wm1 == wm0 while the
+//                                 child is identity
+//   skinv(...)                    root verts through wm0, child verts
+//                                 through wm1 — identity rotation makes
+//                                 skinv pure integer addition (Q24.8):
+//                                 vert = bind + (DX, 0, 0). EXACT.
+//
+// Draws (both draw3dit, tex 0 = the tex8.ppm quadrant carrier):
+//   1. the RIG quad   ±32 at y=0, model (0,0,0)     -> fwd 100
+//                     frame 1 (DX=0):  screen [32,63]²
+//                     frame 4 (DX=48): screen [55,86]²  — the rig WALKED
+//                     +16 world units/frame (tick steps after the pose)
+//   2. the STATIC quad ±32 at model (-90,60,0)      -> fwd 160, screen
+//                     ~[11,30]x[38,57] — NEVER moves: the control that
+//                     proves the content tracker does NOT re-upload
+//                     static geometry (reuploads must count the rig ONLY)
+//
+// The probe asserts frame-1 texels, then frame-4 texels in the region ONLY
+// the moved rig covers (a stale cache renders frame 0's pose there -> the
+// moved-quad probes fail) AND background where frame 1's quad used to be
+// (a stale cache renders the old pose there -> the vacated-region probe
+// fails). Both directions catch the freeze; mesh_reuploads==1 (not 0, not
+// 2) pins that the tracker fired for the rig and spared the static quad.
+// ============================================================================
+
+sprite #tex0  (4) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0x777777 }
+
+global {
+  arr fixed[12] rig_v      // the rig's skinned verts (4 x 3, Q24.8)
+  arr u32[8]   rig_uv      // 4 verts x 2 RAW cells (0..65535)
+  arr u32[6]   rig_i       // 2 tris x 3 RAW cells
+  arr fixed[12] stat_v     // the static control quad (never mutated after init)
+  arr u32[8]   stat_uv
+  arr u32[6]   stat_i
+  arr fixed[16] wm0        // root world matrix (column-major, v12)
+  arr fixed[16] wm1        // child world matrix = wm0 * lm
+  arr fixed[16] lm         // child local matrix
+  arr fixed[4]  lq0        // root quat (identity — zero axis)
+  arr fixed[4]  lq1        // child quat (identity while tick < 4)
+  arr fixed[12] bind       // the rig's bind pose (4 verts x 3)
+  tick: u = 0
+  dx: fixed = 0.0          // the root's walk: +16 world units per frame
+}
+
+fn init() {
+  // bind pose: v0=BL(-32,-32) v1=BR(32,-32) v2=TR(32,32) v3=TL(-32,32)
+  // (x, 0, z) — X-Z plane facing the camera at -Y, the gpu_probe_mesh
+  // near-quad shape scaled to ±32
+  bind[0]  = fixed(-32); bind[1]  = 0; bind[2]  = fixed(-32);
+  bind[3]  = fixed(32);  bind[4]  = 0; bind[5]  = fixed(-32);
+  bind[6]  = fixed(32);  bind[7]  = 0; bind[8]  = fixed(32);
+  bind[9]  = fixed(-32); bind[10] = 0; bind[11] = fixed(32);
+  // UVs: BL=(0,65535) BR=(65535,65535) TR=(65535,0) TL=(0,0) — the
+  // texture's TOP row is v=0 (the v29/v32 convention)
+  rig_uv[0] = 0;     rig_uv[1] = 65535;
+  rig_uv[2] = 65535; rig_uv[3] = 65535;
+  rig_uv[4] = 65535; rig_uv[5] = 0;
+  rig_uv[6] = 0;     rig_uv[7] = 0;
+  // front-facing from the camera at -Y (area < 0 in screen space)
+  rig_i[0] = 0; rig_i[1] = 1; rig_i[2] = 2;
+  rig_i[3] = 0; rig_i[4] = 2; rig_i[5] = 3;
+
+  // the static control: same quad shape, different arrays, drawn at
+  // model (-90,60,0) -> fwd 160 — never touched again after init
+  stat_v[0]  = fixed(-32); stat_v[1]  = 0; stat_v[2]  = fixed(-32);
+  stat_v[3]  = fixed(32);  stat_v[4]  = 0; stat_v[5]  = fixed(-32);
+  stat_v[6]  = fixed(32);  stat_v[7]  = 0; stat_v[8]  = fixed(32);
+  stat_v[9]  = fixed(-32); stat_v[10] = 0; stat_v[11] = fixed(32);
+  stat_uv[0] = 0;     stat_uv[1] = 65535;
+  stat_uv[2] = 65535; stat_uv[3] = 65535;
+  stat_uv[4] = 65535; stat_uv[5] = 0;
+  stat_uv[6] = 0;     stat_uv[7] = 0;
+  stat_i[0] = 0; stat_i[1] = 1; stat_i[2] = 2;
+  stat_i[3] = 0; stat_i[4] = 2; stat_i[5] = 3;
+}
+
+fn update() {
+  // pose FIRST (frame 1 draws the bind pose: dx=0), tick AFTER
+  quat_aa(lq0, 0, 0.0, 0.0, 0.0, 0);          // zero axis -> exact identity
+  m4qt(wm0, 0, lq0, 0, dx, 0.0, 0.0);         // root = pure translate
+  if (tick < 4) {
+    quat_aa(lq1, 0, 0.0, 0.0, 0.0, 0);        // identity for the probe frames
+  } else {
+    // the determinism run's motion: the child swings around Z from frame 5
+    // on (non-identity quats — the rig deforms, content-tracked re-upload
+    // fires EVERY frame; hash-identity only, no derivation claimed)
+    quat_aa(lq1, 0, 0.0, 0.0, 1.0, ang(tick * 13));
+  }
+  m4qt(lm, 0, lq1, 0, 0.0, 0.0, 0.0);
+  m4mul(wm1, 0, wm0, 0, lm, 0);               // the parent chain
+  // skin: root verts (v0,v1 = the quad's bottom) through wm0;
+  //       child verts (v2,v3 = the top) through wm1
+  skinv(rig_v, 0,  wm0, 0, bind[0],  bind[1],  bind[2]);
+  skinv(rig_v, 3,  wm0, 0, bind[3],  bind[4],  bind[5]);
+  skinv(rig_v, 6,  wm1, 0, bind[6],  bind[7],  bind[8]);
+  skinv(rig_v, 9,  wm1, 0, bind[9],  bind[10], bind[11]);
+  tick += 1;
+  dx += 16.0;                                 // the walk: +16 world/frame
+}
+
+fn draw() {
+  cam3(0.0, -100.0, 0.0, 0, 0);               // LOCKED — the rig moves, not the camera
+  // 1. the rig — the posed quad at model origin (the pose is baked in verts)
+  draw3dit(rig_v, rig_uv, 4, rig_i, 6, 0.0, 0.0, 0.0, 0, 0, 0xFFFFFFFF);
+  // 2. the static control — never re-poses; must never re-upload
+  draw3dit(stat_v, stat_uv, 4, stat_i, 6, -90.0, 60.0, 0.0, 0, 0, 0xFFFFFFFF);
+}

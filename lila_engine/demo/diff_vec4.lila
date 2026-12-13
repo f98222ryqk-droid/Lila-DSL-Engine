@@ -1,0 +1,133 @@
+// diff_vec4.lila — v23.7 Task-13 FULL-SURFACE differential/proof cart.
+//
+// Exercises every surface M1–M5 landed (wire v9):
+//   * M1 lane-wise V4F_DIV: /= whole-vector compound, v4fdiv() builtin,
+//     and the 0-lane soft-land (a 0 divisor lane reads 0, never traps)
+//   * M2 WHOLE-VECTOR entity/global field stores (tag-7, wire v9):
+//     spawn init walks four cells, `=` / `+=` / ternary stores, whole-vector
+//     reads feed v4fdot/v4fadd chains
+//   * M3 native inline pool addressing: plen / field load / field store
+//     ride direct helper calls in both AOT backends (no interpreter fallback)
+//   * M4 the FUSED push+init fast path: an ALL-LISTED pool push (every
+//     field in the init list) skips the defaults pass bit-identically
+//   * M5 true-SIMD V4F_ADD/SUB (paddd) + the i64-exact MUL/DOT forms:
+//     large Q24.8 products keep the VM's exact truncated semantics
+// All integer-deterministic Q24.8 math — the same hash chain every replay.
+
+game { title: "V4 DIFF"  width: 256  height: 256  optimize: true }
+
+entity Mote {
+  x: fixed = 20.0  y: fixed = 90.0  hits: u8 = 0
+  pos: vec4fixed
+  vel: vec4fixed
+}
+
+pool Grain (8) { t: fixed = 0  k: u8 = 3  m: fixed = 1.0  hue: vec4fixed }
+
+global {
+  acc: fixed = 0.0
+  gv: vec4fixed
+  ticks: u16 = 0
+  gdot: fixed = 0.0
+  qlen: u8 = 0
+  plen0: u8 = 0
+  plen1: u8 = 0
+  sumk: fixed = 0.0
+  divprobe: fixed = 0.0
+  veldot: fixed = 0.0
+  hsum: fixed = 0.0
+}
+
+// vec4fixed RETURN (the __ret128 channel): lanes mixed by a parameter so
+// every call re-runs the real body on probe misses and re-plays the cached
+// four cells on hits — bit-identical either way.
+fn basis(i: u8) {
+  return i == 0 ? v4f(1.0, 0.0, 0.0, 0.0)
+       : i == 1 ? v4f(0.0, 1.0, 0.0, 0.0)
+       : i == 2 ? v4f(0.0, 0.0, 1.0, 0.0)
+       : v4f(0.0, 0.0, 0.0, 1.0);
+}
+
+fn init() {
+  spawn Mote;
+  // M2: whole-vector global store (the tag-7 ST_GLBL — four lane cells)
+  gv = v4f(2.0, 4.0, 6.0, 8.0);
+  // M4: ALL-LISTED pushes (every field named) — the fast path skips the
+  // defaults pass; the block drains exactly (t, k, m, hue[4]) in source
+  // order — the vec4 pool field consumes FOUR cells (Gate 1, wire v10).
+  push Grain { t: 1, k: 2, m: 3.0, hue: v4f(1.0, 0.5, 0.25, 0.12) };
+  push Grain { t: 2, k: 5, m: 7.0, hue: v4f(0.12, 0.25, 0.5, 1.0) };
+  push Grain { t: 3, k: 11, m: 13.0, hue: v4f(0.5, 0.5, 0.5, 0.5) };
+  plen0 = plen(Grain);
+}
+
+fn update(p: Mote) {
+  ticks += 1;
+
+  // M2: whole-vector entity-field stores. The ternary arms are vec4fixed —
+  // the LAZY ternary keeps its branchy form; the select SUBSYSTEM's diamond
+  // rewrite (class 4, live since the whole-vector stores landed) turns the
+  // if-diamond below into the branchless 4-cell SEL_W.
+  if (p.hits > 6) { p.pos = v4f(1.5, 2.5, 3.5, 4.5); } else { p.pos = v4f(0.5, 1.5, 2.5, 3.5); }
+  p.pos = p.hits > 3 ? v4f(1.5, 2.5, 3.5, 4.5) : v4f(0.5, 1.5, 2.5, 3.5);
+  // M5/M2: whole-vector compound add — LD_ENT pushes four, V4F_ADD folds
+  // (true SIMD in both backends), ST_ENT consumes four.
+  p.pos += v4f(0.25, 0.0, -0.12, 0.06);
+  // M2: whole-vector global store + compound add.
+  gv = v4f(2.0, 4.0, 6.0, 8.0);
+  gv += v4f(0.5, 0.25, 0.12, 0.06);
+
+  // M1: lane-wise divide — includes a ZERO LANE: the divisor's z lane is
+  // 0.0, so the result's z lane soft-lands to 0 (never traps, divF contract).
+  p.pos /= v4f(2.0, 4.0, 0.0, 8.0);
+  // M1: the v4fdiv() builtin form over stored vectors.
+  divprobe = v4fdot(v4fdiv(p.pos, v4f(1.0, 2.0, 4.0, 8.0)), basis(3));
+
+  // M5 EXACTNESS: large Q24.8 products — each lane product exceeds 32 bits
+  // ((90.0 * 90.0) in Q24.8 needs 42 bits); the i64-accumulate forms keep
+  // the VM's exact truncated semantics in both backends.
+  p.vel = v4f(-90.0, 90.0, 60.5, -60.5);
+  p.vel = v4fmul(p.vel, p.vel);
+  p.vel = v4fsub(p.vel, v4f(100.0, 100.0, 100.0, 100.0));
+  // M5: the squared-velocity lane readback (dot with basis(1) = y lane)
+  veldot = v4fdot(p.vel, basis(1));
+
+  // whole-vector dot readback of entity + global vectors
+  gdot = v4fdot(p.pos, gv);
+
+  // M3: pool field addressing — plen, field store, field load; and one
+  // swap-remove (PL_REM) mid-iteration order proves the gen bumps.
+  qlen = plen(Grain);
+  for (g: Grain) {
+    g.m = g.m + fixed(g.k) * 0.12;
+    // GATE 1 (wire v10): whole-vector pool field ops — compound add and
+    // lane-wise divide through the four-cell planes; the readback sums
+    // the lane products through the deterministic dot channel.
+    g.hue += v4f(0.06, 0.0, -0.03, 0.01);
+    g.hue /= v4f(2.0, 4.0, 0.0, 8.0);
+  }
+  plen1 = plen(Grain);
+
+  p.hits += 1;
+  p.x += 1.0;
+}
+
+fn draw() {
+  draw_num(ticks, 8, 8, 0xFFFFFFFF);
+  // entity vector readback through the dot channel (deterministic fixed)
+  draw_num(int(gdot * 16.0), 8, 24, 0xFF66CCFF);
+  // global vector magnitude-ish readback: dot(gv, basis(0)) = gv.x
+  draw_num(int(v4fdot(gv, basis(0)) * 4.0), 8, 40, 0xFFFFCC66);
+  // M1: the divide probe (z lane soft-land visible in the dot)
+  draw_num(int(divprobe * 4.0), 8, 56, 0xFF88FF88);
+  // M4/M3: pool lengths pre/post + accumulated field reads
+  draw_num(plen0, 8, 72, 0xFFCC88FF);
+  draw_num(plen1, 8, 88, 0xFFCC88FF);
+  draw_num(qlen, 8, 104, 0xFF88CCFF);
+  let s = 0.0;
+  let hs = 0.0;
+  for (g: Grain) { s += g.m; hs += v4fdot(g.hue, basis(0)) * 8.0; }
+  draw_num(int(s * 8.0), 8, 120, 0xFFFF8888);
+  draw_num(int(hs * 4.0), 8, 136, 0xFF88FFFF);
+  draw_num(int(veldot * 0.25), 8, 152, 0xFF88FFFF);
+}

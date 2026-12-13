@@ -1,0 +1,158 @@
+// demo19.lila — the v19 feature-demo game: "ORBIT CELLS".
+//
+// Everything the v19 EXECUTION-AS-DATA pass optimizes, in one runnable game:
+//   hp_color (u8 -> rgba)    pure, 1 arg, default domain [0..255]:
+//                            promotes to a table with NO mining needed
+//   shade (u8, u8 -> u8)     pure, 2 args, u8 x u8 is too wide to assume:
+//                            promotes only after corpus MINING (the demo
+//                            only ever calls it with phases 0..15)
+//   wave_row (u16 -> u8)     pure, u16 param: NeedsMine without evidence,
+//                            [0..299] after mining (the frame counter)
+//   toward etc.              impure helpers rejected honestly (reads globals)
+//   sdf #scene               shader PGO: the march trip count gets measured
+//                            over this game's camera path, not guessed
+//
+// The engine invariants hold: integers only, one flat buffer, snapshot/
+// rewind safe — and `--replay movie --tables pack` proves the tables change
+// nothing observable: the hash chain still matches bit-for-bit.
+
+game { title: "ORBIT CELLS"  width: 320  height: 240  wrap: false
+       capacity { entities: 256 } }
+
+key     { #left, #right, #up, #down, #fire }
+sound   { #shoot, #hum }
+text    { #title: "EXECUTION BECOMES DATA", #hits: "TABLE HITS" }
+
+scene   { #play: start_play }
+
+sprite  #ship (12)  { poly [ 0,-12, 8,10, 0,5, -8,10 ] fill: 0x66CCFF grad: 0x3366AA }
+sprite  #orb (10)   { poly [ -9,-9, 9,-9, 9,9, -9,9 ] fill: 0xFFAA33 grad: 0xAA5511 }
+sprite  #panel (4)  { poly [ -40,-6, 40,-6, 40,6, -40,6 ] fill: 0x223344 }
+
+music   #track { bpm: 132
+                 square: [ A3 . C4 . E4 . C4 . ]
+                 tri:    [ A1 . . . E1 . . . ] }
+
+sfx     #shoot { wave: square  freq: 880  sweep: -1200  decay: 8  vol: 9 }
+sfx     #hum   { wave: tri     freq: 220  sweep: 0     decay: 255 vol: 6 }
+
+sdf #scene {
+  sphere { r: 1.1  at: (-1.2, 0.2, 0) }
+  box    { r: (0.9, 0.7, 0.9)  at: (1.4, 0.1, 0.2)  round: 0.18 }
+  torus  { r: 1.6  t: 0.16  at: (0, -1.1, 0) }
+  smooth: 0.6
+  color: 0x66CCFF
+  glow: 0.5
+  eye: (-4.5, 2.2, -4.8)
+  look: (0, 0, 0)
+}
+
+global  { t: u16 = 0
+          px: fixed = 160.0   py: fixed = 120.0
+          row: u8 = 0
+          cell_lvl: u8 = 0
+          arr u8[16] shades }
+
+entity  Orb   { x: fixed  y: fixed  hp: u8 = 8  phase: u8 = 0 }
+entity  Spark { x: fixed  y: fixed  vx: fixed  vy: fixed  ttl: u8 = 24 }
+
+// ---- the pure fns (the optimizer's targets) ----
+
+// 1-arg u8 -> color. Pure: params + locals + constants only. The default
+// u8 domain [0..255] fits the entry budget, so this promotes WITHOUT
+// mining — every hp the game can hold is covered.
+fn hp_color(hp: u8) {
+  return hp > 6 ? 0x44FF44FF : (hp > 2 ? 0xFFAA22FF : 0xFF4444FF);
+}
+
+// 2-arg u8 x u8: 65,536 combinations is past the budget — promotion needs
+// the mined corpus to prove the game only ever calls [0..15] x [0..15].
+fn shade(x: u8, y: u8) {
+  let s = (x + y) % 8;
+  if (s == 0) { return 1; }
+  if (s == 1) { return 2; }
+  if (s == 2) { return 3; }
+  if (s == 3) { return 5; }
+  return 8;
+}
+
+// u16 param: the declared width alone is 65,536 — too wide. Mined over the
+// corpus it collapses to the frame counter's actual range [0..299].
+fn wave_row(tick: u16) {
+  let u = (tick * 7) % 24;
+  return (u + 2) % 24;
+}
+
+// impure on purpose: reads globals (the player position). The purity
+// fixpoint must REJECT this one — a table baked at boot would go stale.
+fn player_near(x: fixed, y: fixed) {
+  return dist(x, y, px, py) < 40.0;
+}
+
+// ---- the game ----
+
+fn start_play() {
+  for (i: 0..16) {
+    shades[i] = shade(i % 16, (i * 3) % 16);
+  }
+}
+
+fn init() {
+  spawn Orb { x: 160.0, y: 60.0, hp: 8, phase: 0 };
+  spawn Orb { x: 220.0, y: 150.0, hp: 6, phase: 5 };
+}
+
+fn update() {
+  t = t + 1;
+  if (key(#right)) { px = px + 2.0; }
+  if (key(#left))  { px = px - 2.0; }
+  if (key(#down))  { py = py + 2.0; }
+  if (key(#up))    { py = py - 2.0; }
+  row = wave_row(t);
+  cell_lvl = shade(row % 16, t % 16);
+  if (t % 30 == 0 && t < 1800) {
+    let ang = t * 37;
+    spawn Orb {
+      x: px + cos(ang(t * 37)) * 70.0,
+      y: py + sin(ang(t * 37)) * 40.0,
+      hp: 8,
+      phase: (t / 30) % 16
+    };
+  }
+  if (key_pressed(#fire) && t % 4 == 0) {
+    spawn Spark { x: px, y: py, vx: 2.5, vy: -2.5, ttl: 24 };
+    sfx(#shoot);
+  }
+}
+
+fn update(e: Orb) {
+  e.phase = (e.phase + 1) % 16;
+  // orbit the player (or the screen center early on)
+  e.x = px + cos(ang(t * 11 + e.phase * 64)) * (60.0 + e.phase * 2.0);
+  e.y = py + sin(ang(t * 11 + e.phase * 64)) * (34.0 + e.phase * 1.0);
+  if (t % 90 == 0 && e.hp > 1) { e.hp = e.hp - 1; }
+}
+
+fn update(e: Spark) {
+  e.x = e.x + e.vx;
+  e.y = e.y + e.vy;
+  e.ttl = e.ttl - 1;
+  if (e.ttl == 0) { kill(e); }
+}
+
+fn draw() {
+  draw_text(#title, 8, 6, 0xFFFFFFFF);
+  // the panel color rides the pure fns every frame: wave_row -> shade
+  let lvl = cell_lvl;
+  draw(#panel, 160, 20, 0, 1.0, hp_color(lvl * 8));
+  draw_text(#hits, 8, 224, 0x88AACCFF);
+}
+
+fn draw(e: Orb) {
+  // HP-pure calls: one per orb per frame — the hot table path
+  draw(#orb, e.x, e.y, ang(e.phase * 8), 0.75 + shade(e.phase, e.hp) * 0.06, hp_color(e.hp));
+}
+
+fn draw(e: Spark) {
+  draw(#panel, e.x, e.y, 0, 0.25, 0xFFEE88FF);
+}

@@ -1,0 +1,69 @@
+// demo/asset_showcase.lila — v24 PLANE SPLIT showcase (P24).
+//
+// THE CLAIM BEING SHOWN: bulk content costs ZERO STATE IMAGE. This cart
+// embeds a 1MB pseudorandom asset blob (gen_asset_blob.py -> --embed-asset)
+// in the v11 ASSET trailer. The loader copies it to the asset plane OUTSIDE
+// c.mem — never hashed, never snapshotted, never rolled back — and the game
+// reads it with asset(i) to lay out a deep starfield + an animated probe.
+//
+// Precision about the invariants (see test_v24plane.zig for the engine-level
+// proofs): the PLANE itself cannot move a hash — stateHash never touches
+// it. Two carts with DIFFERENT blobs still hash DIFFERENTLY, because the
+// star positions (drawn from the blob) reach the hashed vertex stream —
+// content legitimately influences observable state. What the split buys:
+// the 2MB state image did not grow by one byte for 1MB (or 64MB) of
+// content, snapshots stay 2MB, rollback copies stay 2MB, and stateHash
+// cost stays O(2MB) no matter how much content rides the plane.
+//
+// Build:
+//   python3 scripts/gen_asset_blob.py /tmp/asset_blob.bin 1048576
+//   lilac build demo/asset_showcase.lila -o demo/asset_showcase.libyte \
+//         --embed-asset /tmp/asset_blob.bin
+
+game { title: "ASSET PLANE v24"  width: 512  height: 512
+       capacity { entities: 16 } }
+
+key  { #fire }
+text { #hud: "ASSET PLANE", #cap: "1MB EMBEDDED, 0B HASHED" }
+
+sprite #star (3) { poly [ 0,-3, 3,0, 0,3, -3,0 ] fill: 0xFFFFFF grad: 0x4466AA }
+sprite #probe (5) { poly [ 0,-6, 6,0, 0,6, -6,0 ] fill: 0x66FFCC grad: 0x116644 }
+
+global {
+  scan: u16 = 0
+  words_fed: u16 = 0
+}
+
+entity Probe { x: fixed  y: fixed }
+
+fn init() {
+  spawn Probe { x: 256.0, y: 256.0 };
+}
+
+fn update(p: Probe) {
+  // the probe rides a Lissajous orbit, sampling 512 words/frame from the
+  // plane: content in, drawing out — nothing touches the hashed state
+  // beyond these two u16 globals.
+  scan += 1;
+  words_fed += 512;
+  p.x = 256.0 + sin(ang(int(scan) * 16)) * 180.0;
+  p.y = 256.0 + cos(ang(int(scan) * 12)) * 180.0;
+}
+
+fn draw(p: Probe) {
+  draw_text(#hud, 8, 8, 0x88CCFFFF);
+  draw_text(#cap, 8, 22, 0x6688AAFF);
+  draw_num(words_fed, 200, 8, 0xFFE08AFF);
+
+  // deep starfield: 96 stars, positions sampled from the plane. Changing
+  // the EMBEDDED BLOB moves the stars; the state hash chain does not move.
+  for (i: 0..96) {
+    let w = asset(i);
+    let x = fixed(w & 4095) * 0.12;
+    let y = fixed((w >> 12) & 4095) * 0.12;
+    let tw = fixed((w >> 24) & 255) / 256.0;
+    draw(#star, x, y, 0, 0.3 + tw * 0.7, 0xFFFFFFFF);
+  }
+
+  draw(#probe, p.x, p.y, 0, 1.0, 0xFFAAFFEE);
+}

@@ -1,0 +1,48 @@
+// table_f64.lila — v23.6 BAKED-TABLE f64 RETURNS proof cart + v23.7 Gate C
+// (f64 params in table promotion) proof.
+//
+// `ease` is a PURE fn returning f64 (params/locals/constants only) — the
+// forge's table promotion bakes its domain: the VM runs the REAL fn once
+// per entry at install (the fn's return writes its __ret64 slot; the bake
+// captures the pair), and every in-domain call becomes a probe hit that
+// rewrites the same cells. The u8 param gives a default [0,255] domain, so
+// no mining pass is needed.
+//
+// `pulse` (v23.7 Gate C) takes an F64 PARAM — no dense integer domain, so
+// its table keys the MINED OBSERVED value list bit-exactly (the runner's
+// --mine pass records the distinct arg windows; the forge emits a
+// list-domain payload; the probe binary-searches it). Replay with --tables
+// must reproduce the hash chain bit-for-bit (image-identical to the
+// no-tables run) — the end-to-end Gate C proof.
+game { title: "T64"  width: 128  height: 128 }
+
+entity Orb { x: fixed = 8.0  y: fixed = 64.0  t: u8 = 0 }
+
+global { acc: f64 = 0.0d  frames: u16 = 0  psum: f64 = 0.0d  mode: u8 = 0 }
+
+// PURE f64-return fn: tableable (256 entries, u8 default domain)
+fn ease(k: u8) { return f64(k) * 0.00390625d * (1.0d - f64(k) * 0.00390625d); }
+
+// PURE f64-PARAM fn (Gate C): the corpus calls it with four distinct
+// constants — the mined value list has exactly four entries.
+fn pulse(k: f64) { return k * k * 0.25d + k * 0.5d; }
+
+fn init() { spawn Orb; }
+
+fn update(o: Orb) {
+  frames += 1;
+  o.t += 1;
+  // hot f64-return call: the probe serves this from the baked table
+  acc = acc * 0.999d + ease(o.t) * 4.0d;
+  o.x = 8.0 + fixed(ease(o.t) * 2000.0d);
+  // Gate C hot call: four observed f64 argument values, chosen by mode
+  mode = (o.t >> 6) & 3;
+  psum = psum * 0.997d + pulse(mode == 0 ? 0.5d : mode == 1 ? 1.25d : mode == 2 ? 2.0d : 3.5d) * 0.1d;
+  if (o.t == 255) { o.t = 0; }
+}
+
+fn draw() {
+  draw_num(int(acc * 1000.0d), 4, 4, 0xFFFFFFFF);
+  draw_num(frames, 4, 20, 0xFF88FF88);
+  draw_num(int(psum * 100.0d), 4, 36, 0xFFCCCCFF);
+}

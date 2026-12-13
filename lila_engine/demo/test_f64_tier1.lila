@@ -1,0 +1,12 @@
+game { title: "F64 TIER-1 TEST"  width: 256  height: 256  wrap: false }
+key { #right }
+global { score: u16 = 0  pi: f64 }  // v54: the one-cell default record cannot carry non-+0.0 f64 bits (the loud gate); assign in init() if needed
+
+fn update() {
+  if (key(#right)) {
+    score = score + 1;
+    let x = 3.14d;
+  }
+}
+
+fn draw() {}

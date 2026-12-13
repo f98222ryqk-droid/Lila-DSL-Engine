@@ -1,0 +1,3 @@
+# gate staging (verify_web.sh): the fixture cart, the derived expectations,
+# and the native reference frames — all regeneratable artifacts
+gate/

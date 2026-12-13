@@ -1,0 +1,79 @@
+// web_probe_tex.lila — the v37 web-gate fixture: TEXTURED SPRITES in the
+// browser editor (the wasm ABI atlas surface + the instance feed).
+//
+//   screen == world == fb (512x512, camera pinned 0 by the world==screen
+//   clamp); every textured sprite at integer positions, rot 0 / scale 1.0:
+//   the sprite's local pixel grid maps 1:1 onto the atlas rect's texels,
+//   so every probe point's expected texel is hand-derivable from the PPM
+//   sources (scripts/gen_v37_fixture_ppms.py) through the rect + uv math.
+//
+// The editor (the browser HOST) boots these through the wgpu host's flow:
+// parse the forgepack's ATL1 page + ATLS rows, install the rects through
+// the ENGINE's plane (lila_texture_install), render textured draws from
+// the instance feed (lila_drawlist_expand — the oracle's own bytes), the
+// texture REPLACING the flat fill (the instance modulate multiplies the
+// texel per channel). The flat fill still flows through the stream first —
+// the documented composition (textured instances paint after the stream
+// pass), so every textured quad's under-fill is its own 0x777777 poly.
+//
+// Screen map (scripts/probe_web_tex_calc.py — the derivation instrument):
+//   [ 76.. 84]x[ 56.. 64]   #flat poly control (the flat path, unmapped)
+//   [ 96..104]x[116..124]   #quad tex8 at (100,120), white tint — 4 quadrant
+//                           probes + the shared quadrant edges
+//   [292..308]x[132..148]   #badge at (300,140), tint 0xFF8040FF (the
+//                           non-white modulate class) — block + diagonal probes
+//   x = 116+2f, [296..304]  #quad MOVING (x = 116+2f: f1 118, f4 124),
+//                           y 300 — the per-frame expand/repaint proof
+//   [372..388]x[392..408]   #badge second instance at (380,400), white tint
+//                           — one texture, two live instances
+//
+// v45 (the ATLAS-TEXEL-ALPHA class): #alphatex — 16x16 alphatex.qoi (the
+// FIRST alpha-carrying atlas texture; scripts/gen_v45_fixture_qoi.py).
+// Every atlas texel in every earlier gated cart shipped from a PPM (the
+// decoder pins a=255), so the textured pass's coverage was ALWAYS
+// tint-derived (chan_mul(255, tint_a)); this rung puts the TEXEL's own
+// alpha byte through ATL1 -> NEAREST -> chan_mul(texel_a, tint_a) on the
+// convex arm, under every knob state:
+//   [392..411]x[ 88..107]  #alphatex at (400,96) white tint — the
+//                           standalone: pure OPQ/GHOST (cols 0..3) + pure
+//                           HULL top rows (the stack partner)
+//   (overlap)               #alphatex at (404,100) tint 0x80808080 — the
+//                           mid-over-mid STACK (hull a=70 over hull a=139
+//                           over the double-modulated under-fills)
+//   [196..211]x[ 56.. 71]  #alphatex at (204,64) white tint — the PURE
+//                           instance: every texel class unstacked (hull
+//                           139 / stripe 95 / ghost / void / opq 254 / the
+//                           block edges / a noise texel) — the 15/16 uv
+//                           stretch puts the standalone's stripe/void rows
+//                           inside the stack span, so the third instance
+//                           carries their single-blend legs
+//
+// The starfield service stays underneath everything (the h32 replica in
+// the instrument picks probe frames/texels that no star covers at the
+// probed frames, so the exact probes stay exact).
+
+game { title: "WEBTEX"  width: 512  height: 512  wrap: false }
+
+sprite #flat  (1) { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0x22AA44 }
+sprite #quad  (1) { poly [ -3,-3, 4,-3, 4,4, -3,4 ] fill: 0x777777 }
+sprite #badge (1) { poly [ -7,-7, 8,-7, 8,8, -7,8 ] fill: 0x777777 }
+sprite #alphatex (1) { poly [ -7,-7, 8,-7, 8,8, -7,8 ] fill: 0x777777 }
+
+global {
+  mx: fixed = 112.0
+}
+
+fn init() {}
+
+fn update() { mx = mx + 4.0; }
+
+fn draw() {
+  draw(#flat, 80.0, 60.0, 0, 1.0, 0xFFFFFFFF);     // the flat control
+  draw(#quad, 100.0, 120.0, 0, 1.0, 0xFFFFFFFF);   // tex8, white tint
+  draw(#badge, 302.0, 142.0, 0, 1.0, 0xFF8040FF);  // badge, non-white modulate
+  draw(#quad, mx, 300.0, 0, 1.0, 0xFFFFFFFF);      // the moving textured sprite
+  draw(#badge, 383.0, 403.0, 0, 1.0, 0xFFFFFFFF);  // badge again (two instances)
+  draw(#alphatex, 400.0, 96.0, 0, 1.0, 0xFFFFFFFF);  // v45: texel-alpha standalone
+  draw(#alphatex, 404.0, 100.0, 0, 1.0, 0x80808080);  // v45: the mid-over-mid STACK
+  draw(#alphatex, 204.0, 64.0, 0, 1.0, 0xFFFFFFFF);  // v45: the PURE class instance
+}

@@ -1,0 +1,86 @@
+// render_sphere_soa.lila — v88 THE TEMPORAL & FUSION TURN fixture cart:
+// THE ZERO-COPY SoA ALIAS (T4), proven by the gate (RG-T4 in
+// runtime/src/test_render_demo.zig via scripts/render_gate.sh).
+//
+// THE SCENE'S SHAPE:
+//   * `prim sphere bullets (128) from Bullet;` — the slot binds DIRECTLY
+//     to the entity type: the renderer reads the DENSE SoA plane (the
+//     Q24.8 x/y/z/r folded to f32 inside the walk) and walks the META
+//     existence bitmap as the active list. The drawq submission loop for
+//     the slot is GONE — the game NEVER calls drawq(#bullets, ...) (the
+//     per-entity draw fn below does nothing analytic; the leaf would
+//     skip it anyway). ZERO ring rows, ZERO VM-side copies, the 2 MB
+//     state hash untouched (strictly read-only).
+//   * the TWIN (render_sphere_soa_twin.lila) is the same scene through
+//     the CLASSIC drawq path (per-entity draws, index order) — RG-T4
+//     pins the built planes byte-identical.
+//
+// The `style` and `render` blocks contribute ZERO bytes to the .libyte
+// (the sdf-block posture, same as every fixture cart).
+
+game { title: "SPHERE SOA TWIN"  width: 320  height: 180  wrap: false }
+
+key { #left, #right, #fire }
+
+text { #hud: "SOA ALIAS" }
+
+sprite #orb (8) { poly [ -4,0, 0,-4, 4,0, 0,4 ] fill: 0x66CCFF add: true }
+
+global { hits: u16 = 0  t: u16 = 0  cx: fixed = 160.0 }
+
+entity Bullet {
+  x: fixed = 160.0
+  y: fixed = 20.0
+  z: fixed = 9.0
+  r: fixed = 0.75
+  vx: fixed = 0.75
+  life: u8 = 90
+}
+
+fn update() {
+  t = t + 1;
+  // deterministic content: a bullet every 16 ticks (the headless gate
+  // never presses #fire — the timer is the fixture's own driver)
+  if (t % 16 == 0) {
+    spawn Bullet { x: cx, y: 20.0, z: 9.0, r: 0.75, vx: 0.5 };
+    hits = hits + 1;
+  }
+  if (key(#left))  { cx = cx - 1.0; }
+  if (key(#right)) { cx = cx + 1.0; }
+}
+
+fn update(e: Bullet) {
+  e.x = e.x + e.vx;
+  e.y = e.y + 0.35;
+  if (e.life > 0) { e.life = e.life - 1; }
+  if (e.life == 0) { kill e; }
+  if (e.y > 40.0) { kill e; }
+}
+
+style #toon {
+  light: cel 0.35;
+  sun: 1 2 1;
+  ramp: curve { 0: 0x606060  0.55: 0xB0B0D0  1: 0xFFFFFF };
+}
+
+render #scene {
+  prim sphere bullets (128);  // the TWIN: the classic ring feed
+  prim glow   sparks (64);                // the emission class
+  style: #toon;
+  max_prims: 192;
+  tile: 32;
+}
+
+fn draw() {
+  draw(#orb, cx, 20.0, 0, 1.0, 0xFFFFFFFF);
+  draw_text(#hud, 4, 4, 0x88AAFF);
+  draw_num(hits, 4, 14, 0xFFFFFF);
+  drawq(#sparks, cx - 2.0, 18.0, 8.0, 2.5, 0, 0xFFE0B040);
+}
+
+fn draw(e: Bullet) {
+  // the TWIN's submission loop: every live bullet, one row each, INDEX
+  // ORDER (the alias law) — the same r the entity's field carries (the
+  // alias reads it from the plane; this path copies it through the ring)
+  drawq(#bullets, e.x, e.y, e.z, 0.75, 0, 0xFFFFFFFF);
+}

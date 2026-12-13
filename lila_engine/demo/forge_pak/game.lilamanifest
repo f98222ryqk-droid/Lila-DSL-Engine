@@ -1,0 +1,84 @@
+{
+"forge": 1,
+"card": "desktop",
+"libyte_sha256": "daf45ea26cb5379de3e0a7b3806c374fba6cc913a028378624e2a769b09082a8",
+"textures": [
+  {
+    "name": "tex0",
+    "sprite_atom": 0,
+    "sprite_index": 0,
+    "format": "palette2",
+    "w": 8,
+    "h": 8,
+    "bytes": 288,
+    "source_bytes": 256,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "usage_w": 137,
+    "usage_h": 137,
+    "sdf": true,
+    "normal": true,
+    "render": {"kind":"quad"}
+  }
+],
+"atlas": {
+  "w": 1024,
+  "h": 10,
+  "rects": 1,
+  "pgx_sprites": 0,
+  "occupancy": 0.00009536743,
+  "placements": [
+    {
+      "sprite_index": 0,
+      "tex": 0,
+      "x": 1,
+      "y": 1,
+      "rw": 8,
+      "rh": 8
+    }
+  ]
+},
+"meshes": [
+  {
+    "entity": "Lattice",
+    "verts": 353,
+    "tris": 512,
+    "src_verts": 289,
+    "meshlets": 8,
+    "lods": 0,
+    "acmr_before": 1.0039063,
+    "acmr_after": 0.5683594,
+    "max_pos_err": 0.00390625,
+    "max_normal_err_deg": 0.70831174,
+    "quantized": false,
+    "render": {"kind":"mesh"}
+  },
+  {
+    "entity": "Beads",
+    "verts": 88,
+    "tris": 128,
+    "src_verts": 81,
+    "meshlets": 2,
+    "lods": 1,
+    "acmr_before": 0.6328125,
+    "acmr_after": 0.6328125,
+    "max_pos_err": 0.0000009536743,
+    "max_normal_err_deg": 0.7016503,
+    "quantized": true,
+    "render": {"kind":"mesh"}
+  }
+],
+"audio": [
+],
+"fx": [
+],
+"tables": [
+],
+"shaders": [
+],
+"table_candidates": [
+],
+"usage": {
+  "0": [137, 137]
+},
+"forgepack_sha256": "d9085ad1d8a474b06528fa99d6b75c197bdba62ebe36d80331ebd9a56ca65d25"}

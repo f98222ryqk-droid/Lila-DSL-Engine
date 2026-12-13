@@ -1,0 +1,151 @@
+// demo.lila — LILA engine showcase: scrolling world, entities, gradient
+// sprites, anim curves, a 3D pyramid, audio, camera, shake, SRAM.
+// Exercise vehicle for the visual-fidelity and robustness passes.
+
+game { title: "LILA PATROL"  width: 512  height: 512  wrap: true
+       world_w: 2048  world_h: 512
+       capacity { entities: 512 } }
+
+key     { #left, #right, #up, #fire, #down }
+sound   { #shoot, #boom }
+text    { #title: "LILA PATROL", #hint: "ARROWS + FIRE" }
+
+scene   { #play: start_play }
+
+sprite  #ship (12)  { poly [ 0,-12, 8,10, 0,5, -8,10 ] fill: 0x66CCFF grad: 0x3366AA }
+sprite  #rock (10)  { poly [ -9,-6, 0,-10, 9,-5, 7,8, -7,8 ] fill: 0x8B7355 grad: 0x5C4A32 pat: noise }
+sprite  #bullet (4) { poly [ -1,-5, 1,-5, 1,5, -1,5 ] fill: 0xFFEE88 add: true }
+sprite  #spark (6)  { poly [ -6,0, 0,-6, 6,0, 0,6 ] fill: 0xFF8844 add: true }
+
+music   #track { bpm: 132
+                 square: [ C4 . E4 . G4 . E4 . ]
+                 tri:    [ C2 . . . G1 . . . ] }
+
+sfx     #shoot { wave: square  freq: 880  sweep: -1200  decay: 8  vol: 9 }
+sfx     #boom  { wave: noise   freq: 220  sweep: -400  decay: 22  vol: 12 }
+
+anim    #bob   { keys: [ (0,0), (32,40), (64,0) ] }
+
+global  { score: u16 = 0   best: u16 = 0
+          px: fixed = 230.0   py: fixed = 430.0
+          t: u16 = 0          spawn_t: u8 = 0
+          spin: ang = 0
+          arr fixed[54] cube }
+
+entity  Bullet { x: fixed  y: fixed  vx: fixed  vy: fixed  ttl: u8 = 90 }
+entity  Rock   { x: fixed  y: fixed  vx: fixed  vy: fixed  hp: u = 2  rot: ang = 0 }
+entity  Spark  { x: fixed  y: fixed  vx: fixed  vy: fixed  life: u8 = 20 }
+
+fn start_play() {
+  score = 0;
+}
+
+fn init() {
+  best = saved(0);
+  music(#track);
+  music_vol(12);
+  // pyramid soup, 6 tris x 3 verts x 3 cells = 54 cells.
+  // A = apex (0,0,80); base B(+x+z) C(+x-z) D(-x-z) E(-x+z).
+  // T1 A,C,B (+x side)
+  cube[0] = 0.0;    cube[1] = 0.0;    cube[2] = 80.0;
+  cube[3] = 48.0;   cube[4] = -48.0;  cube[5] = 0.0;
+  cube[6] = 48.0;   cube[7] = 48.0;   cube[8] = 0.0;
+  // T2 A,D,C (-y side, front)
+  cube[9] = 0.0;    cube[10] = 0.0;   cube[11] = 80.0;
+  cube[12] = -48.0; cube[13] = -48.0; cube[14] = 0.0;
+  cube[15] = 48.0;  cube[16] = -48.0; cube[17] = 0.0;
+  // T3 A,E,D (-x side)
+  cube[18] = 0.0;   cube[19] = 0.0;   cube[20] = 80.0;
+  cube[21] = -48.0; cube[22] = 48.0;  cube[23] = 0.0;
+  cube[24] = -48.0; cube[25] = -48.0; cube[26] = 0.0;
+  // T4 A,B,E (+y side, back)
+  cube[27] = 0.0;   cube[28] = 0.0;   cube[29] = 80.0;
+  cube[30] = 48.0;  cube[31] = 48.0;  cube[32] = 0.0;
+  cube[33] = -48.0; cube[34] = 48.0;  cube[35] = 0.0;
+  // T5 B,D,C (base)
+  cube[36] = 48.0;  cube[37] = 48.0;  cube[38] = 0.0;
+  cube[39] = -48.0; cube[40] = -48.0; cube[41] = 0.0;
+  cube[42] = 48.0;  cube[43] = -48.0; cube[44] = 0.0;
+  // T6 B,E,D (base)
+  cube[45] = 48.0;  cube[46] = 48.0;  cube[47] = 0.0;
+  cube[48] = -48.0; cube[49] = 48.0;  cube[50] = 0.0;
+  cube[51] = -48.0; cube[52] = -48.0; cube[53] = 0.0;
+  goto(#play);
+}
+
+fn update() {
+  t += 1;
+  spin += 9;
+  camera(px, 240.0);
+  cam3(px, -320.0, 150.0, 0, -160);
+
+  if (key(#left))  { px -= 4.0; }
+  if (key(#right)) { px += 4.0; }
+  if (key(#up))    { py -= 3.0; }
+  if (key(#down))  { py += 3.0; }
+  if (px < 24.0)   { px = 24.0; }
+  if (px > 2008.0) { px = 2008.0; }
+  if (py < 60.0)   { py = 60.0; }
+  if (py > 490.0)  { py = 490.0; }
+
+  if (key(#fire) && (t % 12) == 0) {
+    spawn Bullet { x: px, y: py - 14.0, vx: 0.0, vy: -7.0 };
+    sfx(#shoot);
+  }
+
+  spawn_t += 1;
+  if (spawn_t >= 46) {
+    spawn_t = 0;
+    spawn Rock { x: cam_x + rand(500) + 6.0, y: -20.0, vx: 0.0, vy: 1.2 };
+  }
+
+  // bullet <-> rock collisions
+  for (b: Bullet) {
+    for (r: Rock) {
+      if (dist(b.x, b.y, r.x, r.y) < 20.0) {
+        r.hp -= 1;
+        kill b;
+        if (r.hp == 0) {
+          kill r;
+          score += 10;
+          shake(4);
+          sfx(#boom);
+          spawn Spark { x: r.x, y: r.y, vx: 0.0, vy: -1.0 };
+        }
+      }
+    }
+  }
+
+  if (score > best) {
+    best = score;
+    save(0, best);
+  }
+}
+
+fn update(e: Bullet) {
+  e.ttl -= 1;
+  if (e.ttl == 0) { kill e; }
+}
+
+fn update(e: Rock) {
+  e.rot += 32;
+  if (e.y > 560.0) { kill e; }
+}
+
+fn update(e: Spark) {
+  e.life -= 1;
+  if (e.life == 0) { kill e; }
+}
+
+fn draw() {
+  draw3d(cube, 18, cam_x + 256.0, 0.0, 220.0, spin, 0x55BBCCFF);
+  draw(#ship, px, py + anim(#bob, t), 0, 1.0, 0xFFFFFFFF);
+  draw_text(#title, 8.0, 8.0, 0x88CCFFFF);
+  draw_text(#hint, 404.0, 8.0, 0x667788CC);
+  draw_num(score, 8.0, 26.0, 0xFFFFFFFF);
+  draw_num(best, 472.0, 26.0, 0x88FF88FF);
+}
+
+fn draw(e: Rock)   { draw(#rock, e.x, e.y, e.rot, 1.0, 0xFFFFFFFF); }
+fn draw(e: Spark)  { draw(#spark, e.x, e.y, 0, 1.0, 0xFFFFFFFF); }
+fn draw(e: Bullet) { draw(#bullet, e.x, e.y, 0, 1.0, 0xFFFFFFFF); }

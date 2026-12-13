@@ -1,0 +1,20 @@
+// rigskin.lila — the v61 skinned-FGM1 sidecar cart. The forge run over
+// this cart + assets.lilaforge seals game.lilapak: MESH#0 (the bind-pose
+// strip, the standing FGM1 contract) + RIG1#0 (the rig: 3 parents-first
+// joints, column-major IBMs, rest TRS, 8 influence rows in packed order).
+// The cart itself stays deliberately idle (the standing law: the cartridge
+// is byte-identical with or without the forge run) — the pak is a sidecar
+// consumed by scripts/rig_probe.c through the SDK's raw region API.
+game { title: "v61 SKINRIG"  width: 96  height: 96  wrap: false }
+
+global { ang: ang = 0 }
+
+fn init() {
+}
+
+fn update() {
+  ang += 13;
+}
+
+fn draw() {
+}

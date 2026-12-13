@@ -1,0 +1,20 @@
+// v46_mesh.lila — the glTF-door demo cart (P26.2: the second mesh door).
+// The lattice rides the baked v6 cold-data trailer exactly as the OBJ door
+// bakes it (integer coords: byte-identical cells, proven by the suite).
+mesh lat from "lattice.gltf" scale 1.0;
+
+game { title: "v46 MESH DOORS"  width: 512  height: 512 }
+
+global { ang: ang = 0 }
+
+fn init() {
+}
+
+fn update() {
+  ang += 13;
+}
+
+fn draw() {
+  // the whole height field through the baked plane — 512 tris
+  draw3d(lat, 512, 256.0, 256.0, 0.0, ang, 0x66CCFFD0);
+}

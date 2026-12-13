@@ -1,0 +1,59 @@
+// diff_core.lila — ABI v2 differential corpus: nested Tier-0 helper calls
+// (lila_call_fn), div/mod soft-lands (branchy IR in the LLVM backend),
+// trig/SEL/loop machinery, and extreme-value division the diff harness
+// drives through the input mask.
+game { title: "DIFFCORE"  width: 256  height: 256  wrap: false }
+
+key { #right, #left, #fire }
+
+entity Dot { x: fixed = 0.0  y: fixed = 0.0  v: fixed = 1.0  hp: u8 = 7 }
+
+global { g: u16 = 0  fx: fixed = 1.0  im: s16 = 0  ta: ang = 0  td: fixed = 0.0 }
+
+fn twice(x: fixed) {
+  return x * 2;
+}
+
+// nested helper call: exercises OP_CALL_FN -> lila_call_fn in AOT code
+fn scaled(x: fixed) {
+  return twice(x) + 1.0;
+}
+
+// division soft-lands at runtime extremes (b - b == 0 is runtime, not
+// folded): INT_MIN / 0 -> 0, INT_MIN % 0 -> 0, INT_MIN / -1 -> wrap,
+// INT_MIN % -1 -> 0, plus ordinary signed division via the params.
+fn softdiv(a: s16, b: s16) {
+  let big = 0 - 2147483647 - 1 + (key(#left) ? 0 : 0);
+  let z = big / (b - b);
+  let w = big / (b == 0 ? 1 : 0 - 1);
+  let m = big % (b - b);
+  let n = a / (b == 0 ? 1 : b);
+  return z + w + m + n;
+}
+
+fn trig_mix(t: u16) {
+  let a = ang(t * 11);
+  td = sin(a) + cos(a) + dist(t, t + 7, 100, 200) / 256;
+  ta = atan2(t + 1, t + 3);
+}
+
+fn sel_mix(c: u8, x: u16, y: u16) {
+  return c != 0 ? x : y;
+}
+
+fn init() {
+  spawn Dot { x: 4.0, y: 9.0, v: 0.5 };
+  spawn Dot { x: 40.0, y: 90.0, v: 1.5 };
+}
+
+fn update(d: Dot) {
+  d.x += scaled(d.v);
+  d.y += twice(d.v);
+  im = softdiv(300, key(#fire) ? 0 - 1 : 7);
+  im = softdiv(im, key(#right) ? 0 : 3);
+  call trig_mix(g);
+  fx = sel_mix(d.hp, g, g * 3);
+  g += 1;
+}
+
+fn draw() {}

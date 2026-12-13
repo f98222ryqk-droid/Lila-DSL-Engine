@@ -1,0 +1,9 @@
+# v29 FORGE asset mapping for gpu_probe_tex (the wgpu_host atlas/PGX proof)
+# The PPMs are deterministic fixtures with hand-derivable probe colors:
+#   quad.ppm 8x8   — four flat quadrants (atlas path: palette8 decide)
+#   art.ppm  16x16 — 3-color flat badge (PGX decide: texture -> rect quads)
+# bg is a standalone texture (no sprite binding -> stays per-section, no row)
+
+sprite #quad = forge/quad.ppm
+sprite #art  = forge/art.ppm
+texture bg   = forge/quad.ppm

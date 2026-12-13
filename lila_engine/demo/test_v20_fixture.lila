@@ -1,0 +1,30 @@
+game { title: "V20FIX"  width: 64  height: 64 }
+global { sum: u16 = 0  cnt: u16 = 0  plen_g: u16 = 0  full_g: u16 = 0  solo_g: u16 = 0 }
+sprite #dot (2) { poly [ 0,-2, 2,2, -2,2 ] fill: 0xFFFFFF }
+pool Trail (8) { x: fixed  y: fixed  life: u8 = 5  kind: u2 = 1 }
+pool Solo (1) { v: u8 = 0 }
+
+fn init() {
+  for (i: 0..6) { push Trail { x: fixed(i) * 2.0, y: 1.0, life: 20 + i }; }
+  push Solo { v: 7 };
+  push Solo { v: 9 };
+}
+
+fn update() {
+  sum = 0;
+  cnt = 0;
+  for (t: Trail) {
+    t.life -= 1;
+    sum += int(t.x);
+    cnt += 1;
+    if (t.life == 0) { remove(t); }
+  }
+  plen_g = plen(Trail);
+  full_g = 0;
+  if (pfull(Trail)) { full_g = 1; }
+  solo_g = plen(Solo);
+}
+
+fn draw() {
+  for (t: Trail) { draw(#dot, t.x, t.y, 0, 1.0, 0xFFFFFFFF); }
+}

@@ -1,0 +1,58 @@
+// web_probe_add.lila — the v40 ADDITIVE textured gate leg (Add_f1): the
+// T fixture never exercises an additive textured instance (its token bit
+// is 0 on every draw), so this cart discriminates the shader's additive
+// branch AND the OVERLAPPING instance pair (the tex walk's
+// flush-between-overlapping-runs rule, also never exercised by the
+// pairwise-disjoint T fixture).
+//
+// Classes (scripts/probe_web_add_calc.py — the derivation instrument):
+//   #quadd @ (100,120) tint 0x80808080 — mid-alpha additive over the
+//     checker (a = chan_mul(255,128) = 127: the trunc form discriminates
+//     from round; nothing saturates)
+//   #quadd @ (104,124) — OVERLAPS instance 1: instance 2's texel blend
+//     must read instance 1's OUTPUT (the batch boundary), and the
+//     composition is after-the-stream (fills first, then textures in
+//     draw order)
+//   #badged @ (302,142) tint 0xFF8040FF — the modulate + a=254 class
+//     (db + (sc*254)>>8 saturates min 255 — the clamp branch; the red
+//     blocks' G/B channels flip round-vs-trunc)
+//   #flat @ (150,380) then #quadd @ (152,382) — additive texel blend
+//     over a BRIGHT flat dst (the fill's own additive under-fill under
+//     it: the stacked additive class)
+//
+// v45 (the ADDITIVE atlas-texel-alpha class): #addalpha — 16x16
+// alphatex.qoi (demo/forge_tex/, scripts/gen_v45_fixture_qoi.py) through
+// the ATLAS decide; the additive arm of every texel class the PGX side
+// proved in v44, now at PAYLOAD coverage (hull a=139 / stripe a=95 —
+// v40's additive coverage was always tint-derived 127/254) and under
+// the GHOST/VOID LUT-dither class on AddGD (the additive gamma+dither
+// DST round-trip, L2S[lutIdx(S2L[d] + dth)]):
+//   [392..411]x[ 88..107] #addalpha at (400,96) white tint — the additive
+//                          standalone (payload coverage, trunc form)
+//   (overlap)              #addalpha at (404,100) tint 0x80C0FF80 — the
+//                          additive STACK (tinted mid-alpha rgb over the
+//                          accumulated dst; the GHOST texels ride it)
+//   [196..211]x[ 56.. 71] #addalpha at (204,64) white tint — the PURE
+//                          instance: every class's single additive blend
+
+game { title: "WEBADD"  width: 512  height: 512  wrap: false }
+
+sprite #flat  (1) { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0x22AA44 }
+sprite #quadd (1) { poly [ -3,-3, 4,-3, 4,4, -3,4 ] fill: 0x777777 add: true }
+sprite #badged(1) { poly [ -7,-7, 8,-7, 8,8, -7,8 ] fill: 0x777777 add: true }
+sprite #addalpha (1) { poly [ -7,-7, 8,-7, 8,8, -7,8 ] fill: 0x777777 add: true }
+
+fn init() {}
+
+fn update() {}
+
+fn draw() {
+  draw(#flat, 150.0, 380.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#quadd, 100.0, 120.0, 0, 1.0, 0x80808080);
+  draw(#quadd, 104.0, 124.0, 0, 1.0, 0x80808080);
+  draw(#badged, 302.0, 142.0, 0, 1.0, 0xFF8040FF);
+  draw(#quadd, 152.0, 382.0, 0, 1.0, 0x80808080);
+  draw(#addalpha, 400.0, 96.0, 0, 1.0, 0xFFFFFFFF);  // v45: payload-coverage additive
+  draw(#addalpha, 404.0, 100.0, 0, 1.0, 0x80C0FF80); // v45: the additive STACK
+  draw(#addalpha, 204.0, 64.0, 0, 1.0, 0xFFFFFFFF); // v45: the PURE additive instance
+}

@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LILA ENGINE — Mosaic (Wrap Shooter)</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    margin: 0; height: 100%; background: #000; color: #9ad;
+    font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    user-select: none; touch-action: manipulation;
+  }
+  canvas#screen {
+    width: min(92vmin, 512px); height: min(92vmin, 512px);
+    image-rendering: pixelated; background: #000;
+    outline: 1px solid #234;
+  }
+  #hud {
+    margin-top: 8px; display: flex; gap: 18px; flex-wrap: wrap; justify-content: center;
+    color: #567; letter-spacing: .04em; white-space: nowrap;
+  }
+  #hud b { color: #9cf; font-weight: 600; }
+  #banner {
+    position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+    max-width: 90%; padding: 8px 14px; display: none;
+    background: #300; color: #f88; border: 1px solid #a55;
+  }
+  #audiohint { color: #667; }
+</style>
+</head>
+<body>
+<canvas id="screen" width="512" height="512"></canvas>
+<div id="hud"></div>
+<div id="banner"></div>
+<div id="audiohint"></div>
+
+<!--
+  ============================================================================
+  LILA web host — the browser TV set for the wasm cartridge console.
+  MOSAIC (v66 name): this page is one of the Mosaic GPU hosts — the
+  graphics layer's browser renderer. GPU-only doctrine: the engine
+  produces the stream, a GPU consumes it; the minimum target is
+  integrated graphics.
+  ============================================================================
+  Pairs with scripts/mkhtml.py, which injects an embed script (window
+  .__LILA_MODE__ = "shooter"|"generic" and window.__LILA_EMBED__ =
+  { wasm: <b64>, game: <b64> }) immediately before this page's FIRST
+  script tag — that tag must stay the first one in the file, and this
+  comment deliberately avoids writing the literal marker so the injector
+  cannot hit it.
+
+  When __LILA_EMBED__ is absent (dev mode) the page fetches lila.wasm +
+  game.libyte from its own directory (?game=<name>.libyte overrides).
+
+  ABI (runtime/src/wasm.zig — verified against the shipped runtime/wasm.wasm
+  export table; no imports, no framebuffer):
+    memory, lila_init(ptr,len), lila_frame(), lila_input_set(mask),
+    lila_stream_ptr()/lila_stream_count()  (LINEAR wasm addresses),
+    lila_audio_fill(dst,len)  (dst is ENGINE-SPACE, clamped to the 2MB image),
+    lila_mem_ptr()/lila_mem_size()/lila_blob_ptr(), lila_sram_ptr/
+    lila_sram_dirty, lila_cap_*/lila_world_*/lila_last_error/lila_live_ents/
+    lila_stream_dropped/lila_spawn_denied/lila_hot_swap/lila_version.
+
+  RENDERING — there is NO framebuffer export: the retired native CPU
+  raster lived only in the headless dev runner (v66: GPU-only — SPEC's
+  "web path renders the vertex stream via WebGL instead" is now the ONLY
+  path). So this host draws path A: the 14-byte vert stream
+  (i16 x @+0, i16 y @+2, u16 uv @+4, u16 pad, u32 rgba @+8, u16 token @+12;
+  tris are consecutive triples, vertex 0's token carries the tri flags,
+  render.zig appendVert is the ground truth) straight onto a 512x512 canvas.
+  Canvas2D triangles here; WebGL instancing is the production upgrade and
+  needs no ABI change.
+
+  AUDIO — ScriptProcessorNode (deprecated but the simplest self-contained
+  pull; no worklet blob URL, so the standalone file stays single-file)
+  draining a ring fed by exactly 735 samples per lila_frame() at 44100Hz
+  mono — the frame contract from lila.h, byte for byte. The PCM scratch is
+  the dead padding right after the vert-stream body (lila_audio_fill takes
+  an ENGINE-SPACE dst; see the scratch computation in boot()).
+
+  INPUT — 32-bit mask at engine address 0x0000 via lila_input_set. Bit i =
+  the game's key() bit i; demo layout (lila.h + c_host/main.c + LilaClient.cs):
+  0=left 1=right 2=up 3=fire. Arrows + WASD + Space/X are bound to those.
+
+  SNAPSHOT (F5/F9) — OMITTED, honestly: the wasm ABI exports NO
+  lila_snapshot_save/load (checked wasm.zig AND the shipped .wasm's export
+  section). What IS supported is SRAM: the 256B battery block persists to
+  localStorage when the game save()s (lila_sram_dirty poll). Full-state
+  save/load needs those exports added to wasm.zig first.
+
+  HUD / __LILA_MODE__ — the "v6 host" mode knob picks the help line
+  (shooter: the wrap-shooter control strip; generic: neutral wording). There
+  is deliberately NO host-side GAME OVER banner: the game draws its own via
+  draw_text, and the engine exposes no scene-name introspection to hang a
+  fake one on (the scene word at 0x000C is shown as raw telemetry instead).
+  ============================================================================
+-->
+<script>
+(() => {
+"use strict";
+
+// ---------------------------------------------------------------- constants
+const SPF        = 735;        // 44100/60 — keep EXACT (hash chain)
+const TICK       = 1 / 60;
+const CANVAS     = 512;
+const RING_LEN   = 1 << 14;    // power-of-two audio ring, wrap by mask
+const RING_MASK  = RING_LEN - 1;
+const AUDIO_MIN  = 0x180000;   // core.zig: ADDR_AUDIO = max(0x180000, ...)
+
+const ERR_NAMES = {           // SPEC.md loader return codes
+  0:"ok", [-1]:"bad magic", [-2]:"bad version", [-3]:"blob too big",
+  [-4]:"truncated", [-5]:"bad huffman", [-6]:"bad header",
+  [-7]:"LIMIT entities", [-8]:"LIMIT fns", [-9]:"LIMIT tables",
+  [-10]:"LIMIT scenes", [-11]:"LIMIT texts", [-12]:"LIMIT sprites",
+  [-13]:"LIMIT sprite verts", [-14]:"LIMIT music", [-15]:"LIMIT sfx",
+  [-16]:"LIMIT anims", [-17]:"LIMIT typed fields", [-18]:"LIMIT pool",
+  [-19]:"LIMIT instrs", [-20]:"LIMIT spawn tf-list", [-21]:"LIMIT entity types",
+};
+
+// demo key layout: bit 0=left 1=right 2=up 3=fire (see lila.h / LilaClient.cs)
+const KEYMAP = {
+  ArrowLeft: 1 << 0, KeyA: 1 << 0,
+  ArrowRight: 1 << 1, KeyD: 1 << 1,
+  ArrowUp: 1 << 2, KeyW: 1 << 2,
+  Space: 1 << 3, KeyX: 1 << 3,
+};
+
+// ---------------------------------------------------------------- dom
+const cv      = document.getElementById("screen");
+const ctx     = cv.getContext("2d");
+const hud     = document.getElementById("hud");
+const banner  = document.getElementById("banner");
+const audioH  = document.getElementById("audiohint");
+
+function fail(msg) { banner.style.display = "block"; banner.textContent = msg; throw new Error(msg); }
+function hint(mode) {
+  return mode === "shooter"
+    ? "arrows/WASD move · space fire · the game draws its own GAME OVER (restart on fire)"
+    : "arrows/WASD + space/X are bits 0..3 — the game's key() layout";
+}
+
+// ---------------------------------------------------------------- input
+let inputMask = 0;
+addEventListener("keydown", (e) => {
+  const bit = KEYMAP[e.code];
+  if (bit) { inputMask |= bit; e.preventDefault(); unlockAudio(); }
+});
+addEventListener("keyup", (e) => {
+  const bit = KEYMAP[e.code];
+  if (bit) { inputMask &= ~bit; e.preventDefault(); }
+});
+addEventListener("blur", () => { inputMask = 0; });   // no stuck keys on focus loss
+
+// ---------------------------------------------------------------- audio
+let actx = null, node = null;
+const ring = new Float32Array(RING_LEN);
+let ringW = 0, ringR = 0, underruns = 0;
+
+function unlockAudio() {
+  if (actx) { if (actx.state === "suspended") actx.resume(); return; }
+  try { actx = new AudioContext({ sampleRate: 44100 }); }   // engine rate
+  catch (e) { actx = new AudioContext(); }                  // old browser: plays off-pitch
+  node = actx.createScriptProcessor(2048, 0, 1);            // mono pull, no inputs
+  node.onaudioprocess = (e) => {
+    const out = e.outputBuffer.getChannelData(0);
+    for (let i = 0; i < out.length; i++) {
+      if (ringR < ringW) out[i] = ring[ringR++ & RING_MASK];
+      else { out[i] = 0; underruns++; }
+    }
+  };
+  node.connect(actx.destination);
+  audioH.textContent = "";
+}
+
+// ---------------------------------------------------------------- boot
+const mode = window.__LILA_MODE__ || "shooter";
+audioH.textContent = "click / press a key to enable audio — " + hint(mode);
+
+function b64bytes(b64) {
+  const s = atob(b64), a = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+  return a;
+}
+
+async function fetchBytes(name) {
+  const r = await fetch(name);
+  if (!r.ok) fail(`cannot fetch ${name}: HTTP ${r.status}`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+let ex = null, mem = null, memBase = 0, blobPtr = 0, sramPtr = 0;
+let scratchOff = 0, pcmView = null, capVerts = 6000;
+let screenW = 0, screenH = 0;   // ?screen=WxH override — see the note in renderStream
+
+function remakeViews() {
+  // wasm memory can (in principle) grow and detach the old ArrayBuffer —
+  // rebuild every view we cached. Cheap; guards a future engine build.
+  pcmView = new Int16Array(mem.buffer, memBase + scratchOff, SPF);
+}
+
+async function boot() {
+  const embed = window.__LILA_EMBED__;
+  const q = new URLSearchParams(location.search);
+  const cart = embed ? b64bytes(embed.game)
+    : await fetchBytes(q.get("game") || "game.libyte");
+  const wasmBytes = embed ? b64bytes(embed.wasm) : await fetchBytes("lila.wasm");
+  const sm = (q.get("screen") || "").match(/^(\d+)x(\d+)$/);   // ?screen=320x240
+  if (sm) { screenW = +sm[1]; screenH = +sm[2]; }
+
+  const mod = await WebAssembly.instantiate(wasmBytes, {});   // freestanding: no imports (verified)
+  ex = mod.instance.exports;
+  for (const need of ["memory", "lila_init", "lila_frame", "lila_input_set",
+                      "lila_stream_ptr", "lila_stream_count", "lila_audio_fill",
+                      "lila_mem_ptr", "lila_blob_ptr", "lila_sram_ptr", "lila_sram_dirty"])
+    if (!(need in ex)) fail(`wasm is missing export "${need}" — stale lila.wasm?`);
+
+  mem = ex.memory;
+  memBase = ex.lila_mem_ptr();     // engine image base is NOT 0 in wasm (wasm.zig)
+  blobPtr = ex.lila_blob_ptr();
+  sramPtr = ex.lila_sram_ptr();    // LINEAR address of the 256B battery block
+
+  // SRAM restore BEFORE init: init's zeroing pass skips the SRAM range, so
+  // hi-scores etc. survive (same contract the native runner documents).
+  try {
+    const saved = localStorage.getItem("lila_sram_v1");
+    if (saved) new Uint8Array(mem.buffer, sramPtr, 256).set(b64bytes(saved));
+  } catch (e) { /* private mode etc. — battery simply starts blank */ }
+
+  // stage the cartridge + init
+  new Uint8Array(mem.buffer, blobPtr, cart.length).set(cart);
+  const rc = ex.lila_init(blobPtr, cart.length);
+  if (rc !== 0) fail(`lila_init failed: rc=${rc} (${ERR_NAMES[rc] || "unknown"} — see SPEC.md)`);
+
+  // PCM scratch INSIDE engine space (lila_audio_fill takes an engine-space
+  // dst): the dead padding right after the vert-stream body. At every
+  // shipped profile this sits below ADDR_AUDIO = max(0x180000, stream end
+  // aligned) — core.zig keeps the stream under the audio region.
+  capVerts = ex.lila_cap_verts ? ex.lila_cap_verts() : 6000;
+  scratchOff = (ex.lila_stream_ptr() - memBase + capVerts * 14 + 4095) & ~4095;
+  if (scratchOff + SPF * 2 >= AUDIO_MIN)
+    console.warn(`LILA: audio scratch @0x${scratchOff.toString(16)} may overlap the audio region on this profile`);
+  remakeViews();
+
+  console.log(`LILA booted: wasm abi ${ex.lila_version()}, mem ${ex.lila_mem_size() >> 20}MB, ` +
+              `world ${ex.lila_world_w()}x${ex.lila_world_h()}, cap ${capVerts} verts`);
+  requestAnimationFrame(loop);
+}
+
+// ---------------------------------------------------------------- frame loop
+let last = 0, acc = 0, frames = 0;
+let fillCache = new Map();
+
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (last === 0) last = t;
+  acc += Math.min((t - last) / 1000, 5 * TICK);   // stall -> slow-mo, never fast-forward
+  last = t;
+
+  let steps = 0;
+  while (acc >= TICK && steps < 5) {
+    ex.lila_input_set(inputMask >>> 0);                // BEFORE the frame
+    ex.lila_frame();                                   // one 60Hz tick
+    const got = ex.lila_audio_fill(scratchOff, SPF);   // exactly one frame of audio
+    if (got > 0) {
+      if (ringW - ringR >= RING_LEN) ringR++;          // full: drop oldest (presentation only)
+      for (let i = 0; i < got; i++) ring[ringW++ & RING_MASK] = pcmView[i] / 32768;
+    }
+    acc -= TICK; steps++;
+  }
+  if (steps === 5) acc = 0;
+
+  renderStream();
+
+  // SRAM persist: the ABI's poll flag fires once per change (battery style)
+  if (ex.lila_sram_dirty()) {
+    try {
+      const bytes = new Uint8Array(mem.buffer, sramPtr, 256);
+      let s = ""; for (let i = 0; i < 256; i++) s += String.fromCharCode(bytes[i]);
+      localStorage.setItem("lila_sram_v1", btoa(s));
+    } catch (e) { /* storage unavailable — play without battery */ }
+  }
+
+  if (++frames % 10 === 0) updateHud();
+}
+
+// path A: the 14B vert stream -> canvas triangles (render.zig appendVert layout)
+// Screen-size note (honest ABI gap): the wasm ABI has NO lila_screen_w/h
+// (those exist only in the native C ABI), and stream coords are SCREEN-space
+// pixels — so this host draws 1:1 on the 512x512 canvas (the engine's
+// default screen). A cartridge declaring a different screen renders smaller
+// unless you pass ?screen=WxH, which scales the stream to fill the canvas
+// (uniform scale by width).
+function renderStream() {
+  const n = ex.lila_stream_count();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, CANVAS, CANVAS);
+  if (n <= 0) return;
+  if (screenW > 0 && screenH > 0) ctx.setTransform(CANVAS / screenW, 0, 0, CANVAS / screenH, 0, 0);
+
+  let count = Math.min(n, capVerts);
+  count -= count % 3;                        // whole tris only, like render.zig
+  const dv = new DataView(mem.buffer, ex.lila_stream_ptr(), count * 14);
+  let op = "source-over";
+  for (let i = 0; i < count; i += 3) {
+    const o0 = i * 14;
+    const rgba = dv.getUint32(o0 + 8, true);
+    const tok  = dv.getUint16(o0 + 12, true);
+    const want = (tok & 1) ? "lighter" : "source-over";   // token bit0 = additive
+    if (want !== op) ctx.globalCompositeOperation = op = want;
+    let style = fillCache.get(rgba);
+    if (style === undefined) {
+      const a = rgba & 255, r = (rgba >>> 24) & 255, g = (rgba >>> 16) & 255, b = (rgba >>> 8) & 255;
+      style = `rgba(${r},${g},${b},${a / 255})`;
+      if (fillCache.size < 4096) fillCache.set(rgba, style);
+    }
+    ctx.fillStyle = style;
+    ctx.beginPath();
+    ctx.moveTo(dv.getInt16(o0, true),      dv.getInt16(o0 + 2, true));
+    ctx.lineTo(dv.getInt16(o0 + 14, true), dv.getInt16(o0 + 16, true));
+    ctx.lineTo(dv.getInt16(o0 + 28, true), dv.getInt16(o0 + 30, true));
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function updateHud() {
+  const dv = new DataView(mem.buffer);
+  const frame = dv.getUint32(memBase + 0x0004, true);   // engine word 0x04: frame counter
+  const scene = dv.getUint32(memBase + 0x000C, true);   // scene domain pos + 1 (0 = none)
+  hud.innerHTML =
+    `<span>frame <b>${frame}</b></span>` +
+    `<span>scene <b>${scene === 0 ? "–" : scene - 1}</b></span>` +
+    `<span>ents <b>${ex.lila_live_ents ? ex.lila_live_ents() : "?"}</b></span>` +
+    `<span>verts <b>${ex.lila_stream_count()}</b></span>` +
+    `<span>dropped <b>${ex.lila_stream_dropped ? ex.lila_stream_dropped() : 0}</b></span>` +
+    `<span>denied <b>${ex.lila_spawn_denied ? ex.lila_spawn_denied() : 0}</b></span>` +
+    `<span>underrun <b>${underruns}</b></span>` +
+    (ex.lila_last_error ? `<span>last_err <b>${ex.lila_last_error()}</b></span>` : "");
+}
+
+boot().catch((e) => { if (banner.style.display !== "block") fail(String(e)); });
+})();
+</script>
+</body>
+</html>

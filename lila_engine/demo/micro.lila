@@ -1,0 +1,13 @@
+// micro.lila — dream unit-test cart: +1 score per frame while RIGHT held.
+// Known optimum: hold right for the whole episode => reward == horizon.
+game { title: "MICRO"  width: 320  height: 240  wrap: false }
+
+key { #right, #fire }
+
+global { score: u16 = 0 }
+
+fn update() {
+  if (key(#right)) { score = score + 1; }
+}
+
+fn draw() {}

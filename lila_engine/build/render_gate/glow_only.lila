@@ -1,0 +1,4 @@
+game { title: "G"  width: 64  height: 64  wrap: false }
+render #s { prim glow a (64); }
+fn update() {}
+fn draw() {}

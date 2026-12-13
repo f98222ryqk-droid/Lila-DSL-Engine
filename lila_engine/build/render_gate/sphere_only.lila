@@ -1,0 +1,4 @@
+game { title: "S"  width: 64  height: 64  wrap: false }
+render #s { prim sphere a (64); }
+fn update() {}
+fn draw() {}

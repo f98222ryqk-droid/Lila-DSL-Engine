@@ -1,0 +1,700 @@
+//! LILA engine orchestration: init + 60Hz frame scheduling
+//! (update0 -> per-entity updates -> draw0 -> per-entity draws).
+
+const std = @import("std");
+const c = @import("core.zig");
+const drawq_plane = @import("drawq_plane.zig"); // v78: the analytic draw plane (Staged-B)
+const loader = @import("loader.zig");
+const vm = @import("vm.zig");
+const ent = @import("entity.zig");
+const render = @import("render.zig");
+const audio = @import("audio.zig");
+const overlay = @import("overlay.zig");
+// v26.5: the AOT bridge owns the installed-fn-table state; init/hotSwap
+// stamp the image hash and retire a guarded table whose image changed.
+// (The bridge imports core/vm/entity/render/audio — never engine — so
+// this edge cannot cycle.)
+const bridge = @import("lila_aot_bridge.zig");
+
+// ---------------- optional per-system profiler ----------------
+// Unreal Insights-lite: when prof_on, every scheduled fn and the auto-
+// integration pass are wall-clock timed. Overhead when off: one branch
+// per call site; when on: ~20 nanoTimestamp calls per frame (game logic
+// itself is unmodified, so profiled frames stay bit-identical).
+pub var prof_on: bool = false;
+pub var prof_fn_ns: [c.MAX_FNS]u64 = [_]u64{0} ** c.MAX_FNS;
+pub var prof_fn_calls: [c.MAX_FNS]u64 = [_]u64{0} ** c.MAX_FNS;
+pub var prof_integ_ns: u64 = 0;
+pub var prof_integ_calls: u64 = 0;
+
+pub inline fn nowNs() u64 {
+    // wasm32-freestanding has no clock: the profiler degrades to call
+    // counts there (ns columns read 0). Native keeps wall-clock precision.
+    if (@import("builtin").cpu.arch.isWasm()) return 0;
+    var ts: std.os.linux.timespec = undefined;
+    _ = std.os.linux.clock_gettime(.MONOTONIC, &ts);
+    return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
+}
+
+inline fn profEnter() u64 {
+    return if (prof_on) nowNs() else 0;
+}
+inline fn profLeave(fi: u32, t0: u64) void {
+    if (prof_on) {
+        prof_fn_ns[fi] +%= nowNs() -| t0;
+        prof_fn_calls[fi] +%= 1;
+    }
+}
+
+pub fn init(blob: []const u8) i32 {
+    // v7: SRAM survives re-init (hi-scores persist across in-game restarts
+    // — the "battery-backed" region). Everything else resets to zero.
+    @memset(c.mem[0..c.ADDR_SRAM], 0);
+    @memset(c.mem[c.ADDR_SRAM + c.SRAM_BYTES ..], 0);
+    // v23: a new cartridge means new interop layouts — drop installs (the
+    // host pointers are host business, but no buffer may keep mirroring a
+    // schema that no longer exists).
+    overlay.reset();
+    const rc = loader.load(blob);
+    if (rc != c.ERR_OK) return rc;
+    // v26.5: stamp the pairing hash + retire a stale AOT table. Same-image
+    // re-init keeps a guarded table (indices are identical); a different
+    // image auto-uninstalls it (see bridge.imageChanged).
+    c.cart_hash = c.fnv1a64(blob);
+    bridge.imageChanged(c.cart_hash);
+    vm.resetVm();
+    render.streamReset();
+    // (v78: the analytic plane's wipe rides INSIDE loader.load — the ring
+    // config must SURVIVE the load, so the reset happens at load start)
+    // v88 T1: a new cartridge invalidates the present tail's temporal tile
+    // cache (module state OUTSIDE c.mem — the drawq_plane doctrine; a
+    // stale cache would skip tiles against a different game's signature)
+    @import("present.zig").clearTileHashes();
+    audio.reset();
+    var i: u32 = 0;
+    while (i < c.n_fns) : (i += 1) {
+        if (c.fnKind(i) == c.FN_INIT) vm.run(i);
+    }
+    // v10: persistent parallel-system workers (no-op without groups / wasm)
+    Pool.start();
+    return c.ERR_OK;
+}
+
+pub fn frame() void {
+    // v17 INPUT EDGES: maintain the press/release registers for games that
+    // use key_pressed()/key_released() (loader-detected). Legacy games skip
+    // this entirely — their page-0 bytes 0x10..0x1C stay zero, hash chains
+    // and recorded movies replay bit-identically. Two ANDs and three word
+    // writes: nanoseconds, and ONLY when the feature is present in the game.
+    if (c.uses_edges) {
+        const inp = c.rd32(c.ADDR_INPUT);
+        const prev = c.rd32(c.ADDR_INPUT_PREV);
+        c.wr32(c.ADDR_INPUT_PRESS, inp & ~prev);
+        c.wr32(c.ADDR_INPUT_REL, ~inp & prev);
+        c.wr32(c.ADDR_INPUT_PREV, inp);
+    }
+    render.streamReset();
+    drawq_plane.beginFrame(); // v78: the analytic plane is a per-frame sibling of the stream
+    // engine background layer — behind all game draws. The v17 STARFIELD
+    // knob compiles it out entirely for day scenes (a sunlit sky where a
+    // drifting starfield reads as noise instead of depth).
+    if (c.starfield) render.emitStarfield();
+
+    var i: u32 = 0;
+    while (i < c.n_fns) : (i += 1) {
+        if (c.fnKind(i) == c.FN_UPDATE0) {
+            const t0 = profEnter();
+            vm.run(i);
+            profLeave(i, t0);
+        }
+    }
+
+    // ---------------- v10: per-entity updates ----------------
+    // Without groups (or with threading disabled) this is the classic
+    // sequential sweep. With compile-proven parallel groups (subsystem 10)
+    // each disjoint group runs its members on concurrent workers: every
+    // worker snapshots the interpreter state, runs its system's per-entity
+    // loop, restores. The members touch disjoint field planes by PROOF, so
+    // the merged result is bit-identical to any sequential order.
+    const use_par = threads_enabled and c.n_par_groups > 0 and !@import("builtin").cpu.arch.isWasm();
+    var done: [c.MAX_FNS]bool = [_]bool{false} ** c.MAX_FNS;
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        i = 0;
+        while (i < c.n_fns) : (i += 1) {
+            if (c.fnKind(i) == c.FN_UPDATEENT and c.fnEntity(i) == t) {
+                if (done[i]) continue;
+                if (use_par and runGroupParallel(i, &done)) {
+                    // group executed (possibly concurrently)
+                } else {
+                    const t0 = profEnter();
+                    runPerEntity(i, t);
+                    profLeave(i, t0);
+                    done[i] = true;
+                }
+                break; // next type
+            }
+        }
+    }
+
+    // auto-integration pass: pos = (pos + vel) & wrap_mask — 2 ops/axis,
+    // emitted per-entity by the compiler (context-driven physics).
+    // v26: the axis descriptors (integPos/Vel/Mask + TF registry geometry)
+    // are per-type constants — hoisted out of the per-entity loop, where
+    // they cost ~3 schema reads + ~10 registry reads per fieldLoad call
+    // (measured 63-74ns/read; the pass was 288ns/entity at 32K). idx comes
+    // from nextLive and the handle's gen is read right here, so
+    // fieldLoad's internal gen/alive re-checks are tautologies — the fast
+    // path is bit-identical by construction.
+    const t_integ: u64 = if (prof_on) nowNs() else 0;
+    t = 0;
+    while (t < c.n_entities) : (t += 1) {
+        const n_integ = c.integCount(t);
+        if (n_integ == 0) continue;
+        var k: u32 = 0;
+        while (k < n_integ) : (k += 1) {
+            const pos_tf = c.integPos(t, k);
+            const vel_tf = c.integVel(t, k);
+            const mask = c.integMask(t, k);
+            const pos_d = ent.resolveTf(pos_tf);
+            const vel_d = ent.resolveTf(vel_tf);
+            var idx = ent.nextLive(t, 0);
+            while (idx != 0xFFFFFFFF) {
+                const handle = (@as(u32, ent.genOf(t, idx)) << 20) | idx;
+                var p = ent.fastLoad(pos_d, handle);
+                const v = ent.fastLoad(vel_d, handle);
+                p +%= v;
+                if (mask != 0) p &= mask;
+                ent.fastStore(pos_d, handle, p);
+                idx = ent.nextLive(t, idx + 1);
+            }
+        }
+    }
+    if (prof_on) {
+        prof_integ_ns +%= nowNs() -| t_integ;
+        prof_integ_calls +%= 1;
+    }
+
+    i = 0;
+    while (i < c.n_fns) : (i += 1) {
+        if (c.fnKind(i) == c.FN_DRAW0) {
+            const t0 = profEnter();
+            vm.run(i);
+            profLeave(i, t0);
+        }
+    }
+
+    t = 0;
+    while (t < c.n_entities) : (t += 1) {
+        i = 0;
+        while (i < c.n_fns) : (i += 1) {
+            if (c.fnKind(i) == c.FN_DRAWENT and c.fnEntity(i) == t) {
+                const t0 = profEnter();
+                runPerEntity(i, t);
+                profLeave(i, t0);
+            }
+        }
+    }
+
+    // ---------------- v78 OPT_RENDER: the analytic leg (Staged-B) ----------------
+    // The draw fns streamed `drawq(#arch, ...)` rows into the analytic plane;
+    // the plane's rows ARE this frame's prim table. One build + one frame +
+    // one bins fill, all from the plane — the synthesized module is
+    // host-visible through the EXISTING ABI (hot/cold/prep/bins exports)
+    // with zero host changes. Overflow is LOUD: the named diagnostic latches
+    // and a host that reads it fails the run (dropped draws are corruption,
+    // not degradation — the manifest's capacities are hard ring limits).
+    const mb = @import("lila_mosaic.zig");
+    if (mb.soaBound()) {
+        // v88 T4: the zero-copy path — the bound slots' rows read
+        // straight from the DENSE entity plane (buildFromSoa), the
+        // cam3 pinhole frames them. The unbound slots' drawq rows stage
+        // through the same build (inside buildFromSoa). STRICTLY
+        // read-only on c.mem (RG-T4: the state hash is untouched).
+        const rf = mb.frameFromSoa();
+        if (rf != mb.ERR_OK) {
+            c.drawq_overflow_slot = -3;
+            c.drawq_bridge_rc = rf;
+        } else {
+            c.drawq_bridge_rc = mb.ERR_OK;
+            c.drawq_overflow_slot = -1;
+        }
+    } else if (drawq_plane.totalRows() > 0 or drawq_plane.overflowed()) {
+        if (drawq_plane.overflowed()) {
+            // latch the named diagnostic (module state, per-game; never
+            // hashed) — lila_c surfaces it, the runner fails the run
+            c.drawq_overflow_slot = drawq_plane.overflowSlot();
+        } else {
+            const rc = mb.buildFromDrawq();
+            if (rc != mb.ERR_OK) {
+                c.drawq_overflow_slot = -3; // the bridge's named code path
+                c.drawq_bridge_rc = rc;
+            } else {
+                const rf = mb.frameFromDrawq();
+                if (rf != mb.ERR_OK) {
+                    c.drawq_overflow_slot = -3;
+                    c.drawq_bridge_rc = rf;
+                } else {
+                    c.drawq_bridge_rc = mb.ERR_OK;
+                    c.drawq_overflow_slot = -1; // clean frame: the latch clears
+                }
+            }
+        }
+    } else {
+        c.drawq_overflow_slot = -1;
+        c.drawq_bridge_rc = 0;
+    }
+
+    // decay screen-shake (bumped by the SHAKE opcode during updates)
+    const amp = c.rd32(c.ADDR_SHAKE);
+    if (amp > 0) {
+        const na = (amp * 3) / 4;
+        c.wr32(c.ADDR_SHAKE, if (na < 2) 0 else na);
+    }
+    c.wr32(c.ADDR_FRAME, c.rd32(c.ADDR_FRAME) + 1);
+}
+
+fn runPerEntity(fi: u32, t: u32) void {
+    var idx = ent.nextLive(t, 0);
+    while (idx != 0xFFFFFFFF) {
+        const handle = (@as(u32, ent.genOf(t, idx)) << 20) | idx;
+        vm.runEntity(fi, @bitCast(handle));
+        idx = ent.nextLive(t, idx + 1);
+    }
+}
+
+// ---------------- v10: compile-proven parallel group execution ----------------
+
+pub var threads_enabled: bool = true;
+
+const builtin = @import("builtin");
+// v17.1: the worker pool parks/wakes on Linux futex. Other native targets
+// (a Windows/macOS host embedding liblila_c) build with the pool OFF and
+// run the classic sequential sweep — bit-identical results by construction
+// (the pool only picks lanes, it never changes them). Linux is unchanged.
+const HAS_THREADS = !builtin.cpu.arch.isWasm() and builtin.os.tag == .linux;
+
+/// Worker entry: each thread owns its interpreter state (threadlocal VM),
+/// so a worker just resets and runs its system's per-entity loop. The
+/// system was PROVEN (at build time) to touch only its own type's field
+/// planes — no spawns, no engine registers — so concurrent execution
+/// merges bit-identically with any sequential order.
+const Job = struct {
+    fi: u32,
+    t: u32,
+};
+
+// ---- persistent worker pool (spawn ONCE, park on a condvar) ----
+// Spawning a thread per frame costs ~100-400us/frame on some hosts — far
+// more than the systems themselves. The pool pays the spawn cost once per
+// PROCESS; per frame the main thread posts the group's jobs and workers
+// steal them off an atomic cursor. Determinism is untouched: workers only
+// execute proven-disjoint systems, so the merged memory is bit-identical
+// whatever order the lanes land in.
+const Pool = struct {
+    // Linux futex sync primitives (Zig 0.16 dropped std.Thread.Mutex):
+    //   epoch futex  — workers park until the main thread posts a batch
+    //   done futex   — the last worker to finish wakes the main thread
+    // All ordering is .release/.acquire through the atomics themselves.
+    const linux = @import("std").os.linux;
+
+    inline fn futexWait(addr: *std.atomic.Value(u32), expected: u32) void {
+        const op = linux.FUTEX_OP{ .cmd = .WAIT, .private = true };
+        _ = linux.futex_4arg(addr, op, expected, null);
+        // EAGAIN (value changed) just means: re-check the loop condition
+    }
+
+    inline fn futexWakeAll(addr: *std.atomic.Value(u32)) void {
+        const op = linux.FUTEX_OP{ .cmd = .WAKE, .private = true };
+        _ = linux.futex_3arg(addr, op, c.PAR_MAX_MEMBERS);
+    }
+
+    inline fn futexWakeOne(addr: *std.atomic.Value(u32)) void {
+        const op = linux.FUTEX_OP{ .cmd = .WAKE, .private = true };
+        _ = linux.futex_3arg(addr, op, 1);
+    }
+
+    var jobs: [c.PAR_MAX_MEMBERS]Job = undefined;
+    var n_jobs: u32 = 0;
+    var cursor: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+    var remaining: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+    var epoch: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+    var done_flag: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+    var shutdown_flag: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+    var started: bool = false;
+    var n_workers: u32 = 0;
+
+    fn workerLoop() void {
+        var my_epoch: u32 = epoch.load(.acquire);
+        while (shutdown_flag.load(.acquire) == 0) {
+            const cur = epoch.load(.acquire);
+            if (cur == my_epoch) {
+                futexWait(&epoch, cur); // parked — no work this frame
+                continue;
+            }
+            my_epoch = cur;
+            // steal jobs (fresh threadlocal VM per system) — ONE decrement
+            // per stolen job, exactly mirroring the main thread's loop, so
+            // `remaining` counts UNFINISHED jobs and the drain is exact
+            while (true) {
+                const j = cursor.fetchAdd(1, .monotonic);
+                if (j >= n_jobs) break;
+                vm.resetVm();
+                runPerEntity(jobs[j].fi, jobs[j].t);
+                if (remaining.fetchSub(1, .acq_rel) == 1) {
+                    done_flag.store(1, .release);
+                    futexWakeOne(&done_flag);
+                }
+            }
+        }
+    }
+
+    fn start() void {
+        // v23.5: honor threads_enabled (the --threads 1 off switch — and the
+        // C-host .so path). Zig 0.16's std.Thread.spawn segfaults when called
+        // from a non-Zig host process (a bare dlopen'd .so has no Zig start
+        // code), so C hosts get single-threaded mode by default: LILA_NO_THREADS
+        // is also honored for hosts that link the engine .so into their own
+        // binaries. The Zig runner (a real exe) is unaffected.
+        if (started or !HAS_THREADS) return;
+        if (!threads_enabled) return;
+        // std.c.getenv — libc is always linked on native Linux builds here
+        if (std.c.getenv("LILA_NO_THREADS") != null) return;
+        const cpus = @import("std").Thread.getCpuCount() catch 1;
+        // always at least ONE worker: containers often misreport cpu count
+        // (getCpuCount failing -> 1), and --threads 1 is the explicit off switch
+        const want = @max(1, @min(@as(u32, @intCast(cpus)) -| 1, c.PAR_MAX_MEMBERS - 1));
+        var i: u32 = 0;
+        while (i < want) : (i += 1) {
+            const t = @import("std").Thread.spawn(.{}, workerLoop, .{});
+            if (t) |h| {
+                h.detach();
+                n_workers += 1;
+            } else |_| break;
+        }
+        started = n_workers > 0;
+    }
+
+    /// Post ALL members to the shared cursor, then the main thread STEALS
+    /// from the same cursor — every lane (main + workers) takes the next
+    /// unclaimed system whenever it is free, so the split self-balances
+    /// whatever the per-system cost. Falls back to fully sequential when
+    /// the pool could not start. Returns after ALL members complete.
+    fn runGroup(members: []const Job) void {
+        if (!started or members.len < 2) {
+            for (members) |j| {
+                const t0 = profEnter();
+                runPerEntity(j.fi, j.t);
+                profLeave(j.fi, t0);
+            }
+            return;
+        }
+        // post members — ordering: jobs, then remaining/done reset, then
+        // the epoch bump that releases the parked workers
+        n_jobs = @intCast(members.len);
+        for (members, 0..) |j, i| jobs[i] = j;
+        done_flag.store(0, .monotonic);
+        remaining.store(n_jobs, .release);
+        cursor.store(0, .monotonic);
+        _ = epoch.fetchAdd(1, .release);
+        futexWakeAll(&epoch);
+        // main thread steals from the same cursor as the workers
+        while (true) {
+            const j = cursor.fetchAdd(1, .monotonic);
+            if (j >= n_jobs) break;
+            const t0 = profEnter();
+            runPerEntity(jobs[j].fi, jobs[j].t);
+            profLeave(jobs[j].fi, t0);
+            _ = remaining.fetchSub(1, .acq_rel);
+        }
+        // drain: wait for the workers' share. NOTE: main's own final
+        // decrement must NOT block here — we wait on remaining hitting 0,
+        // and the last WORKER out raises done_flag + wakes us. If main
+        // itself took the last job, remaining is already 0 and the drain
+        // falls straight through.
+        while (remaining.load(.acquire) > 0) {
+            futexWait(&done_flag, 0);
+        }
+    }
+};
+
+fn groupOf(fi: u32) ?u32 {
+    var g: u32 = 0;
+    while (g < c.n_par_groups) : (g += 1) {
+        var m: u32 = 0;
+        while (m < c.par_group_len[g]) : (m += 1) {
+            if (c.parMember(g, m) == fi) return g;
+        }
+    }
+    return null;
+}
+
+/// Execute `fi`'s group (persistent workers + main thread). Returns true if
+/// the group ran; false if `fi` is not in any group (caller runs it alone).
+fn runGroupParallel(fi: u32, done: *[c.MAX_FNS]bool) bool {
+    if (!HAS_THREADS) return false;
+    const g = groupOf(fi) orelse return false;
+    const n = c.par_group_len[g];
+    // WORTH HEURISTIC: waking a parked worker costs ~20-50us (futex + CFS
+    // wakeup) — pointless when the group's own work is smaller. The work is
+    // estimable at runtime from the bytecode itself: sum(fnLen x maxLive)
+    // over the members. Calibrated on this host: ~1.1ns per instr-entity of
+    // parallel savings vs a ~31us wake round trip -> break-even ~40k units.
+    // Determinism is untouched either way — the decision only picks lanes,
+    // never changes results.
+    var work: u64 = 0;
+    var m0: u32 = 0;
+    while (m0 < n) : (m0 += 1) {
+        const mfi: u32 = c.parMember(g, m0);
+        work += @as(u64, c.fnLen(mfi)) * @as(u64, c.maxLive(c.fnEntity(mfi)));
+    }
+    if (work < 40_000) {
+        m0 = 0;
+        while (m0 < n) : (m0 += 1) {
+            const mfi: u32 = c.parMember(g, m0);
+            const t0 = profEnter();
+            runPerEntity(mfi, c.fnEntity(mfi));
+            profLeave(mfi, t0);
+            done[mfi] = true;
+        }
+        return true;
+    }
+    var members: [c.PAR_MAX_MEMBERS]Job = undefined;
+    var m: u32 = 0;
+    while (m < n) : (m += 1) {
+        const mfi: u32 = c.parMember(g, m);
+        members[m] = .{ .fi = mfi, .t = c.fnEntity(mfi) };
+    }
+    Pool.runGroup(members[0..n]);
+    m = 0;
+    while (m < n) : (m += 1) {
+        done[c.parMember(g, m)] = true;
+    }
+    return true;
+}
+
+pub fn startWorkers() void {
+    if (threads_enabled and c.n_par_groups > 0) Pool.start();
+}
+
+/// Called after a hot-swap: the new binary may carry groups the old one
+/// did not (or vice versa — the pool is harmless when idle).
+pub fn ensureWorkers() void {
+    Pool.start();
+}
+
+/// Hot-swap support: reload a new .libyte, preserving live entity state if
+/// the entity/globals schema hash matches (manual Strategy 4).
+var schema_sig: u64 = 0;
+
+/// Entity-state backup region (meta + dense + cold + coldgen) — sized from
+/// the build profile (was a hardcoded 0x60000 = the v1 default). Static, not
+/// stack: sized for the profile, costs no wasm file bytes (bss).
+const ENT_REGION: u32 = c.ADDR_CODE - c.ADDR_META;
+var hot_backup: [ENT_REGION]u8 = undefined;
+
+/// v23.11: the mutable DATA TAIL — global arrays + entity arrays + every
+/// pool plane, one contiguous span [ADDR_GARR, MEM_SIZE). The loader
+/// rewrites it on EVERY load (the pool plane is outright memset), so a
+/// same-schema swap must back it up and restore it, exactly like the
+/// entity region. Before this, live-editing a pool cart in the browser
+/// editor emptied the pool on every rebuild (stars vanished) while the
+/// swap still reported "state preserved" — pools/arrays are gameplay
+/// state, not schema. Static bss: costs no wasm file bytes.
+const DATA_TAIL: u32 = c.MEM_SIZE - c.ADDR_GARR;
+var hot_backup_tail: [DATA_TAIL]u8 = undefined;
+
+/// v9: page-0 scalars (input/frame/rand/scene/globals/shake/cam) ride
+/// along — live-coding keeps your score, RNG phase and camera instead of
+/// silently resetting them. The TF registry that types the globals block
+/// is hashed into schema_sig, so a mismatched layout re-inits anyway.
+const PAGE0_BYTES: u32 = c.ADDR_META;
+var hot_backup_page0: [PAGE0_BYTES]u8 = undefined;
+
+pub fn computeSchemaSig() u64 {
+    // hash of entity schema + typed field registry + globals
+    var h: u64 = 1469598103934665603;
+    var i: u32 = 0;
+    while (i < c.n_entities) : (i += 1) {
+        h = hashBytes(h, c.mem[c.ENT_SCHEMA_BASE + i * 6 .. c.ENT_SCHEMA_BASE + i * 6 + 6]);
+    }
+    h = hashBytes(h, c.mem[c.TF_BASE .. c.TF_BASE + c.n_tfs * c.TF_SIZE]);
+    // v23.11: pools + arrays are part of the LAYOUT — a swap that adds,
+    // removes, or resizes either must cold-reset. The old entity-only sig
+    // let hello_pulse -> starfield (different globals + a 300-row pool)
+    // report "state preserved" and draw stale planes.
+    h = hashBytes(h, std.mem.asBytes(&c.n_pools));
+    i = 0;
+    while (i < c.n_pools) : (i += 1) {
+        h = hashBytes(h, std.mem.asBytes(&c.pool_cap[i]));
+        h = hashBytes(h, std.mem.asBytes(&c.pool_nfields[i]));
+        var f: u32 = 0;
+        while (f < c.pool_nfields[i]) : (f += 1) {
+            h = hashBytes(h, std.mem.asBytes(&c.pool_fw[i][f]));
+        }
+    }
+    h = hashBytes(h, std.mem.asBytes(&c.n_arrs));
+    i = 0;
+    while (i < c.n_arrs) : (i += 1) {
+        h = hashBytes(h, std.mem.asBytes(&c.arr_cap[i]));
+        h = hashBytes(h, std.mem.asBytes(&c.arr_wide[i]));
+        h = hashBytes(h, std.mem.asBytes(&c.arr_ent[i]));
+    }
+    return h;
+}
+
+fn hashBytes(seed: u64, bytes: []const u8) u64 {
+    var h = seed;
+    for (bytes) |b| {
+        h ^= b;
+        h *%= 1099511628211;
+    }
+    return h;
+}
+
+/// Snapshot of every schema global the loader mutates — the hotSwap
+/// rollback needs all of them to truly restore the previous game.
+const LoadCounts = struct {
+    n_tfs: u32,
+    n_entities: u32,
+    n_fns: u32,
+    n_tables: u32,
+    n_scenes: u32,
+    n_sprites: u32,
+    n_tracks: u32,
+    n_sfx: u32,
+    n_anims: u32,
+    n_texts: u32,
+    n_keys: u32,
+    n_fsms: u32,
+    n_arrs: u32,
+    n_par_groups: u32,
+    n_pools: u32,
+    pool_len: u32,
+    instr_count: u32,
+    game_w: u32,
+    game_h: u32,
+    game_wrap: bool,
+    game_world_w: u32,
+    game_world_h: u32,
+
+    fn save() LoadCounts {
+        return .{
+            .n_tfs = c.n_tfs, .n_entities = c.n_entities, .n_fns = c.n_fns,
+            .n_tables = c.n_tables, .n_scenes = c.n_scenes, .n_sprites = c.n_sprites,
+            .n_tracks = c.n_tracks, .n_sfx = c.n_sfx, .n_anims = c.n_anims,
+            .n_texts = c.n_texts, .n_keys = c.n_keys, .n_fsms = c.n_fsms,
+            .n_arrs = c.n_arrs, .n_par_groups = c.n_par_groups,
+            .n_pools = c.n_pools,
+            .pool_len = c.pool_len, .instr_count = c.instr_count,
+            .game_w = c.game_w, .game_h = c.game_h, .game_wrap = c.game_wrap,
+            .game_world_w = c.game_world_w, .game_world_h = c.game_world_h,
+        };
+    }
+
+    fn restore(s: LoadCounts) void {
+        c.n_tfs = s.n_tfs; c.n_entities = s.n_entities; c.n_fns = s.n_fns;
+        c.n_tables = s.n_tables; c.n_scenes = s.n_scenes; c.n_sprites = s.n_sprites;
+        c.n_tracks = s.n_tracks; c.n_sfx = s.n_sfx; c.n_anims = s.n_anims;
+        c.n_texts = s.n_texts; c.n_keys = s.n_keys; c.n_fsms = s.n_fsms;
+        c.n_arrs = s.n_arrs; c.n_par_groups = s.n_par_groups;
+        c.n_pools = s.n_pools;
+        c.pool_len = s.pool_len; c.instr_count = s.instr_count;
+        c.game_w = s.game_w; c.game_h = s.game_h; c.game_wrap = s.game_wrap;
+        c.game_world_w = s.game_world_w; c.game_world_h = s.game_world_h;
+    }
+};
+
+pub fn rememberSchema() void {
+    schema_sig = computeSchemaSig();
+}
+
+/// Returns true if entity/globals state was preserved.
+pub fn hotSwap(blob: []const u8) bool {
+    // v88 T1: a swap changes the cartridge (and possibly the game's whole
+    // scene feed) — the temporal tile cache must not survive it
+    @import("present.zig").clearTileHashes();
+    const old_sig = schema_sig;
+    const saved: usize = ENT_REGION;
+    @memcpy(hot_backup[0..saved], c.mem[c.ADDR_META .. c.ADDR_META + saved]);
+    @memcpy(hot_backup_page0[0..PAGE0_BYTES], c.mem[0..PAGE0_BYTES]);
+    // v23.11: the data tail (arrays + pools) rides along — see the
+    // hot_backup_tail doc above.
+    @memcpy(hot_backup_tail[0..], c.mem[c.ADDR_GARR..]);
+    // the loader owns the schema globals; snapshot them so a FAILED swap
+    // rolls the whole engine view back (counts zeroed by the transactional
+    // load would otherwise freeze the previous game)
+    const snap_counts = LoadCounts.save();
+    // v20: pool + array schema (module state the loader rewrites) must roll
+    // back with the counts — a failed swap that got past the pool/arrays
+    // trailer would otherwise leave the OLD game addressing the NEW game's
+    // bases. (The arrays half closes a latent v11 bug; pools ship correct.)
+    const snap_pool_schema = .{
+        .n_pools = c.n_pools,
+        .pool_cap = c.pool_cap,
+        .pool_nfields = c.pool_nfields,
+        .pool_base = c.pool_base,
+        .pool_defaults = c.pool_defaults,
+    };
+    const snap_arr_schema = .{
+        .n_arrs = c.n_arrs,
+        .arr_ent = c.arr_ent,
+        .arr_cap = c.arr_cap,
+        .arr_base = c.arr_base,
+    };
+
+    const rc = loader.load(blob);
+    if (rc != c.ERR_OK) {
+        // v14 hardening: the failed parse may have clobbered c.mem before
+        // bailing (section writes precede validation failures). A watch-mode
+        // host would keep calling frame() on the half-parsed state. Roll the
+        // entity region + page-0 + schema back so the PREVIOUS game keeps
+        // running deterministically; the host reads lila_last_error for the cause.
+        LoadCounts.restore(snap_counts);
+        c.n_pools = snap_pool_schema.n_pools;
+        c.pool_cap = snap_pool_schema.pool_cap;
+        c.pool_nfields = snap_pool_schema.pool_nfields;
+        c.pool_base = snap_pool_schema.pool_base;
+        c.pool_defaults = snap_pool_schema.pool_defaults;
+        c.n_arrs = snap_arr_schema.n_arrs;
+        c.arr_ent = snap_arr_schema.arr_ent;
+        c.arr_cap = snap_arr_schema.arr_cap;
+        c.arr_base = snap_arr_schema.arr_base;
+        @memcpy(c.mem[c.ADDR_META .. c.ADDR_META + saved], hot_backup[0..saved]);
+        @memcpy(c.mem[0..PAGE0_BYTES], hot_backup_page0[0..PAGE0_BYTES]);
+        return false;
+    }
+    vm.resetVm();
+    render.streamReset();
+    // (v78: the analytic plane's wipe rides INSIDE loader.load — the ring
+    // config must SURVIVE the load, so the reset happens at load start)
+    // v88 T1: a new cartridge invalidates the present tail's temporal tile
+    // cache (module state OUTSIDE c.mem — the drawq_plane doctrine; a
+    // stale cache would skip tiles against a different game's signature)
+    @import("present.zig").clearTileHashes();
+    audio.reset();
+    // v26.5: same stamp/retire contract as init — a hot-swap onto a
+    // different image must never run the old image's compiled fns.
+    c.cart_hash = c.fnv1a64(blob);
+    bridge.imageChanged(c.cart_hash);
+    const new_sig = computeSchemaSig();
+    if (new_sig == old_sig and saved == ENT_REGION) {
+        // schema unchanged: restore entity + globals state
+        @memcpy(c.mem[c.ADDR_META .. c.ADDR_META + saved], hot_backup[0..saved]);
+        // v9: page-0 (frame counter, RNG phase, globals block, camera,
+        // shake) restores too — the swap is transparent to gameplay.
+        @memcpy(c.mem[0..PAGE0_BYTES], hot_backup_page0[0..PAGE0_BYTES]);
+        // v23.11: pools + arrays restore too (pool counts live in the
+        // planes' first word, so they come back with the bytes).
+        @memcpy(c.mem[c.ADDR_GARR..], hot_backup_tail[0..]);
+        rememberSchema();
+        return true;
+    }
+    // schema changed: full re-init
+    rememberSchema();
+    var i: u32 = 0;
+    while (i < c.n_fns) : (i += 1) {
+        if (c.fnKind(i) == c.FN_INIT) vm.run(i);
+    }
+    return false;
+}

@@ -1,0 +1,7 @@
+# v46 three-door forge mapping — the SAME geometry through every
+# container the mesh door claims. The forgepack's three MESH sections must
+# be byte-identical (the two-door gate, run at forge scale by
+# scripts/v46_negtest.sh).
+mesh LatticeObj = lattice.obj
+mesh LatticeGltf = lattice.gltf
+mesh LatticeGlb = lattice.glb

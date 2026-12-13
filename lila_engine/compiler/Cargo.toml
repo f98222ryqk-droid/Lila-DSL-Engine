@@ -1,0 +1,25 @@
+[package]
+name = "lilac"
+version = "0.1.0"
+edition = "2021"
+description = "LILA compiler: #Atom resource symbols, Q24.8 fixed-point, Huffman-compacted .libyte bytecode"
+
+[[bin]]
+name = "lilac"
+path = "src/main.rs"
+
+[dependencies]
+# v8 OPTIMIZER subsystem 2: build-time WGSL validation for the synthesized
+# shaders (`lilac shader`). Dev-time only — the player never runs this.
+naga = { version = "0.14", default-features = false, features = ["wgsl-in"] }
+
+[profile.release]
+opt-level = 3
+
+# v23.11: the lib target (browser editor pipeline). Doctests are OFF — the
+# module docs carry illustrative pipeline sketches in code fences, not
+# runnable Rust; the real tests are the inline suites (452) + the wasm/node
+# equivalence check in scripts/wasm_compiler_test.mjs.
+[lib]
+crate-type = ["lib", "cdylib"]
+doctest = false

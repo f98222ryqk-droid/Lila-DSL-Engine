@@ -1,0 +1,84 @@
+{
+"forge": 1,
+"card": "desktop",
+"libyte_sha256": "daf45ea26cb5379de3e0a7b3806c374fba6cc913a028378624e2a769b09082a8",
+"textures": [
+  {
+    "name": "tex0",
+    "sprite_atom": 0,
+    "sprite_index": 0,
+    "format": "palette2",
+    "w": 8,
+    "h": 8,
+    "bytes": 288,
+    "source_bytes": 256,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "usage_w": 137,
+    "usage_h": 137,
+    "sdf": true,
+    "normal": true,
+    "render": {"kind":"quad"}
+  }
+],
+"atlas": {
+  "w": 1024,
+  "h": 10,
+  "rects": 1,
+  "pgx_sprites": 0,
+  "occupancy": 0.00009536743,
+  "placements": [
+    {
+      "sprite_index": 0,
+      "tex": 0,
+      "x": 1,
+      "y": 1,
+      "rw": 8,
+      "rh": 8
+    }
+  ]
+},
+"meshes": [
+  {
+    "entity": "Lid",
+    "verts": 88,
+    "tris": 128,
+    "src_verts": 81,
+    "meshlets": 2,
+    "lods": 0,
+    "acmr_before": 0.6328125,
+    "acmr_after": 0.6328125,
+    "max_pos_err": 0.00024414063,
+    "max_normal_err_deg": 0,
+    "quantized": true,
+    "render": {"kind":"mesh","tex":0}
+  },
+  {
+    "entity": "Box",
+    "verts": 25,
+    "tris": 32,
+    "src_verts": 25,
+    "meshlets": 1,
+    "lods": 0,
+    "acmr_before": 0.78125,
+    "acmr_after": 0.78125,
+    "max_pos_err": 0.00024414063,
+    "max_normal_err_deg": 0,
+    "quantized": true,
+    "render": {"kind":"mesh","tex":0}
+  }
+],
+"audio": [
+],
+"fx": [
+],
+"tables": [
+],
+"shaders": [
+],
+"table_candidates": [
+],
+"usage": {
+  "0": [137, 137]
+},
+"forgepack_sha256": "2017163934f82edaf17aa0b5252e013d6c047fa5ebd69a34b85b2f1f67bfd99f"}

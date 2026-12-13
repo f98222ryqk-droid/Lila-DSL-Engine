@@ -1,0 +1,6 @@
+# v33 FORGE asset mapping for gpu_probe_mesh (the wgpu_host textured-3D proof)
+# tex8.ppm 8x8 — four flat quadrants (TL red, TR green, BL blue, BR white),
+# the same palette8-decides-atlas shape as gpu_probe_tex's quad.ppm.
+# #plain is deliberately UNBOUND: no ATLS rect -> every draw3dit with
+# tex=1 takes the oracle-fallback path (the probe's flat+wire leg).
+sprite #tex0 = forge/tex8.ppm

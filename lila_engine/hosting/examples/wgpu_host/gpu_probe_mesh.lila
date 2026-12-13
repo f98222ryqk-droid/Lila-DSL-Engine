@@ -1,0 +1,102 @@
+game { title: "GPUMESH"  width: 96  height: 96  wrap: false }
+
+// ============================================================================
+// gpu_probe_mesh — the v33 textured-3D pipeline fixture (FORGE atlas feed).
+//
+// Camera at (0,-100,0), yaw 0, pitch 0: looks along +Y, up = +Z, right = +X
+// — all trig EXACT (mcy=vcy=cpit=256, msy=vsy=spit=0), so every projection
+// below is hand-derivable integer math (sx = 48 + floor(trunc(right*48)/fwd)).
+//
+//   #tex0  : sprite 0, bound to tex8.ppm (8x8, four flat quadrants — the
+//            ATLS rect carrier; its own geometry is never drawn)
+//   #plain : sprite 1, NO rect installed — the oracle-fallback carrier
+//
+// Draws (all draw3dit):
+//   1. near quad   ±48 world, model (0,0,0)      -> fwd 100 -> screen
+//                  [25,71]² (46px over 8 texels), tex 0, white modulate —
+//                  THE TEXTURED PATH: quadrant probes + the depth proof
+//   2. far quad    ±96 world, model (0,60,0)     -> fwd 160 -> screen
+//                  [20,76]² — the ring around the near quad proves the
+//                  per-pixel DEPTH TEST (near wins the overlap); the ring
+//                  probes also prove MODULATE (rgba 0x80808080)
+//   3. oracle flat — near-quad geometry at model (-134,100,134) -> fwd 200
+//                  -> screen [4,26]², tex 1 (no rect): the ORACLE FALLBACK
+//                  path (flat depthShade — expected derived in the probe)
+//   4. oracle wire — same arrays/tex as 3 (SAME BATCH: the wire flags the
+//                  whole batch to the oracle — the mixed-batch contract),
+//                  model (134,100,134) -> screen [70,92]², alpha 0: the
+//                  band probes (opaque stroke color)
+//
+// The v32.1 lesson pinned: uv/idx are arr u32 (raw cells) and tex ids are
+// sprite-domain — the probe asserts mesh_count=4 every frame (NON-VACUOUS).
+// ============================================================================
+
+sprite #tex0  (4) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0x777777 }
+sprite #plain (4) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0x777777 }
+
+global {
+  arr fixed[15] quad_v     // near/fallback quad: 5 verts x 3 cells
+  arr u32[10]   quad_uv    // 5 verts x 2 raw cells
+  arr u32[9]    quad_i     // 3 tris x 3 raw cells
+  arr fixed[12] big_v      // far quad: 4 verts x 3 cells
+  arr u32[8]    big_uv
+  arr u32[6]    big_i      // 2 tris
+  ang: ang = 0
+  spin: u8 = 0              // frame-0 lock: the probe's hand-derived pixels
+                            // need the static camera; determinism frames 1+
+                            // rotate it (the textured path under motion)
+}
+
+fn init() {
+  // the shared quad: 4 corners + an unused 5th (indices stay in 0..3; the
+  // 5-vert shape keeps the arrays == the mesh_tex demo's wall vocabulary)
+  quad_v[0]  = fixed(-48); quad_v[1]  = 0; quad_v[2]  = fixed(-48);
+  quad_v[3]  = fixed(48);  quad_v[4]  = 0; quad_v[5]  = fixed(-48);
+  quad_v[6]  = fixed(48);  quad_v[7]  = 0; quad_v[8]  = fixed(48);
+  quad_v[9]  = fixed(-48); quad_v[10] = 0; quad_v[11] = fixed(48);
+  quad_v[12] = 0;          quad_v[13] = 0; quad_v[14] = 0;
+  // screen: v0=BL(12? no — [25,71]: v0=(25,71)), v1=BR(71,71),
+  // v2=TR(71,25), v3=TL(25,25). UV: TL=(0,0), TR=(65535,0),
+  // BR=(65535,65535), BL=(0,65535) — the texture's TOP row is v=0
+  quad_uv[0] = 0;     quad_uv[1] = 65535;
+  quad_uv[2] = 65535; quad_uv[3] = 65535;
+  quad_uv[4] = 65535; quad_uv[5] = 0;
+  quad_uv[6] = 0;     quad_uv[7] = 0;
+  quad_uv[8] = 32768; quad_uv[9] = 32768;
+  // front-facing from the camera at -Y: [0,1,2] and [0,2,3]
+  // (area < 0 in screen space — the draw3di culling rule)
+  quad_i[0] = 0; quad_i[1] = 1; quad_i[2] = 2;
+  quad_i[3] = 0; quad_i[4] = 2; quad_i[5] = 3;
+  quad_i[6] = 0; quad_i[7] = 0; quad_i[8] = 0;
+
+  // the far quad (2 tris, 4 verts)
+  big_v[0]  = fixed(-96); big_v[1]  = 0; big_v[2]  = fixed(-96);
+  big_v[3]  = fixed(96);  big_v[4]  = 0; big_v[5]  = fixed(-96);
+  big_v[6]  = fixed(96);  big_v[7]  = 0; big_v[8]  = fixed(96);
+  big_v[9]  = fixed(-96); big_v[10] = 0; big_v[11] = fixed(96);
+  big_uv[0] = 0;     big_uv[1] = 65535;
+  big_uv[2] = 65535; big_uv[3] = 65535;
+  big_uv[4] = 65535; big_uv[5] = 0;
+  big_uv[6] = 0;     big_uv[7] = 0;
+  big_i[0] = 0; big_i[1] = 1; big_i[2] = 2;
+  big_i[3] = 0; big_i[4] = 2; big_i[5] = 3;
+}
+
+fn update() {
+  // frame 0 stays at yaw 0 (the probe gate's static derivation); every
+  // frame after rotates the camera — the determinism run sees the
+  // textured pass project/cull/clip under motion, hash-identity only
+  if (spin == 1) { ang += 11; } else { spin = 1; }
+}
+
+fn draw() {
+  cam3(0.0, -100.0, 0.0, ang, 0);
+  // 1. the textured near quad (tex 0 = #tex0's rect)
+  draw3dit(quad_v, quad_uv, 5, quad_i, 9, 0.0, 0.0, 0.0, 0, 0, 0xFFFFFFFF);
+  // 2. the textured far quad, half modulate — the depth + modulate probes
+  draw3dit(big_v, big_uv, 4, big_i, 6, 0.0, 60.0, 0.0, 0, 0, 0x80808080);
+  // 3+4. the oracle batch: flat (no rect) + wire (alpha 0) share the key
+  //      (same arrays, same tex 1) — the WIRE flags the whole batch oracle
+  draw3dit(quad_v, quad_uv, 5, quad_i, 9, -134.0, 100.0, 134.0, 0, 1, 0xC04080FF);
+  draw3dit(quad_v, quad_uv, 5, quad_i, 9, 134.0, 100.0, 134.0, 0, 1, 0xFFEE0000);
+}

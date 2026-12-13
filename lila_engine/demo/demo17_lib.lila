@@ -1,0 +1,47 @@
+// demo17_lib.lila — the LIBRARY half of the v17 feature-demo game.
+// Included by demo17.lila. Exercises: fn RETURN VALUES (typed by inference),
+// calls in expressions, nested ternaries, 3-param helpers, 2-D array reads
+// from a helper, and the new scalar builtins.
+
+// 3 params (v17 raised the helper limit from 2): frame-rate independent
+// smoothing in one call.
+fn toward(a: fixed, b: fixed, k: fixed) {
+  return lerp(a, b, k);
+}
+
+// RETURN VALUE + call-in-expression: distance to the player.
+fn dist_to_player(x: fixed, y: fixed) {
+  return dist(x, y, px, py);
+}
+
+// nested ternary: 0 = calm, 1 = wary, 2 = DANGER
+fn threat(d: fixed) {
+  return d < 80.0 ? 2 : (d < 160.0 ? 1 : 0);
+}
+
+// HP bar color: chained ternary over an int
+fn hp_color(hp: u8) {
+  return hp > 6 ? 0x44FF44FF : (hp > 2 ? 0xFFAA22FF : 0xFF4444FF);
+}
+
+// 2-D array read from a helper: is this wall cell free?
+fn cell_free(gx: u8, gy: u8) {
+  return walls[gx][gy] == 0;
+}
+
+// void helper (statement-call form still works alongside values): scan the
+// live enemies for the nearest one, publish its position in tx/ty globals.
+// Uses break on an early exact match, min() and abs() builtins.
+fn pick_target() {
+  let best = 8388607.0;                      // ~0x7FFFFFFF in Q24.8
+  for (e: Enemy) {
+    let d = dist_to_player(e.x, e.y);
+    if (d < best) {
+      best = d;
+      tx = e.x;
+      ty = e.y;
+    }
+    if (d < 12.0) { break; }                 // point-blank: stop scanning
+  }
+  target_d = min(best, 999.0);
+}

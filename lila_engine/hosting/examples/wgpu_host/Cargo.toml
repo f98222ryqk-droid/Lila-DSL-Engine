@@ -1,0 +1,23 @@
+[package]
+name = "lila_wgpu_host"
+version = "0.1.0"
+edition = "2021"
+description = "LILA v28: the P25 wgpu headless bootstrap host — consumes the v27 draw-list instance feed through a real GPU API (lavapipe/Vulkan in the sandbox) and proves the feed renders, deterministically."
+
+[[bin]]
+name = "lila_wgpu_host"
+path = "src/main.rs"
+
+[dependencies]
+# Vulkan-only build: the sandbox has lavapipe (software Vulkan 1.4.305),
+# no GL/EGL surfaceless story, no windowing. wgpu 30 is the current stable.
+wgpu = { version = "30", default-features = false, features = ["vulkan", "wgsl"] }
+# dlopen liblila_all.so exactly the way aot_so_test.c does — the host chair.
+libloading = "0.8"
+# wgpu's request_* are async; pollster blocks on them. No tokio in a proof tool.
+pollster = "0.4"
+# Pod/Zeroable derives for the #[repr(C)] GPU rows (no unsafe casts).
+bytemuck = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = 2

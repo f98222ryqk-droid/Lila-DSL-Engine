@@ -1,0 +1,32 @@
+// demo/auto_render.lila — ZERO render/style boilerplate.
+//
+// There is no `render #scene { ... }` and no `style #main { ... }` block in
+// this file. The compiler reads the draw calls and infers the declaration
+// (checker::infer_render_decl, v90 AUTO RENDER):
+//
+//   lilac build  demo/auto_render.lila    -> .libyte + the drawq wire trailer
+//   lilac render demo/auto_render.lila -o out/
+//        -> generated_renderer.zig (one glow archetype, nothing generic left)
+//        -> generated_renderer.wgsl (naga-validated)
+//        -> render_manifest.json
+//
+// One slot is inferred per distinct archetype atom, in first-use order, kind
+// glow, capacity 2048/slots clamped to [16, 256]. An authored block still
+// wins: write one and the inference never runs.
+
+game {
+  title: "AUTO RENDER"
+  width: 96
+  height: 64
+  wrap: false
+}
+
+fn init() { }
+
+fn update() { }
+
+fn draw() {
+  // the orbs: a pair of additive emission rows, all fields constant
+  drawq(#orbs, 48, 32, 0, 12, 0, 0x66CCFF00);
+  drawq(#orbs, 20, 40, 0, 8, 0, 0xFFCC4400);
+}

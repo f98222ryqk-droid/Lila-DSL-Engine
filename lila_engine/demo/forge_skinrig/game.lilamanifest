@@ -1,0 +1,35 @@
+{
+"forge": 1,
+"card": "desktop",
+"libyte_sha256": "bd46283b1aa2d25e0b0fa0dc05b6c204d9da80c709c9f94fbc79eca0d88711da",
+"textures": [
+],
+"meshes": [
+  {
+    "entity": "Rig",
+    "verts": 8,
+    "tris": 6,
+    "src_verts": 8,
+    "meshlets": 1,
+    "lods": 0,
+    "acmr_before": 1.3333334,
+    "acmr_after": 1.3333334,
+    "max_pos_err": 0.00012207031,
+    "max_normal_err_deg": 0,
+    "quantized": true,
+    "render": {"kind":"mesh"}
+  }
+],
+"audio": [
+],
+"fx": [
+],
+"tables": [
+],
+"shaders": [
+],
+"table_candidates": [
+],
+"usage": {
+},
+"forgepack_sha256": "fde88a8a5e2529a930779b607fc49e55e22e693b4f4a2c6ea963e673b951c696"}

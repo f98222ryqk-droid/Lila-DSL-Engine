@@ -1,0 +1,1422 @@
+//! LILA native runner: loads a .libyte, runs the game with a scripted
+//! autopilot (deterministic), dumps a WAV of the audio path.
+//!
+//! v66 — the CPU raster is RETIRED. Rendering is GPU-only (Mosaic hosts:
+//! WebGL in the browser, wgpu native, Unity/Unreal bridges — the minimum
+//! target is integrated graphics); this runner is a HEADLESS determinism
+//! harness: state hashes, movies, WAV — no pixels. The four fb-only
+//! fidelity knobs (gamma/sky/dither/vignette) are host-ABI state that GPU
+//! hosts apply through their own shader arms (lila_render_knobs ABI); the
+//! runner has no renderer to apply them, so it exposes no flags for them.
+//!
+//! v9 — the Deterministic Dream Stack. Because the whole engine state is
+//! one flat memory image, these are all the SAME primitive at different
+//! points in time:
+//!   --rewind N        bit-exact time travel + timeline fork (Braid/GGPO)
+//!   --record FILE     input + per-frame state-hash chain (a "movie")
+//!   --replay FILE     re-simulate a movie, verify the hash chain (TAS/netcode)
+//!   --patch FILE@F    deterministic mid-run hot-swap, state preserved (live coding)
+//!   --snapshot F@F    full 2MB save-state file (save anywhere, instantly)
+//!   --load FILE       boot from a save-state and continue
+//!   --profile         per-system wall-clock profiler (Insights-lite)
+//!   --watch           interactive polling hot-reload (unchanged)
+//!   --zbuffer/--no-zbuffer   3D depth knob (painter's vs per-pixel Z)
+//!   --light3d/--fog3d       v16 STREAM-content knobs (vertex colors)
+//!   --preset cinematic|retro  stream-profile presets (light+fog on / off)
+
+const std = @import("std");
+const Io = std.Io;
+const c = @import("core.zig");
+const cfg = @import("engine_config.zig");
+const engine = @import("engine.zig");
+const ent = @import("entity.zig");
+const audio = @import("audio.zig");
+const tt = @import("timetravel.zig");
+const asset = @import("asset.zig"); // v24: the no-hash content plane (P24 plane split)
+// v20 dream: the cartridge plays itself (self-play search + branch evidence)
+const dream = @import("dream.zig");
+const cover = @import("cover.zig");
+const codec = @import("movie_codec.zig");
+const tables = @import("tables.zig");
+// v23.10 whole-game AOT: the bridge that installs compiled Tier-0 fn
+// tables into the live VM (same module the .so hosts link).
+const bridge = @import("lila_aot_bridge.zig");
+// v78 OPT_RENDER Staged-B: the analytic draw plane (outside c.mem — the
+// movie's hash chain deliberately does NOT cover it; --dump-drawq is the
+// tier differential's plane leg: the interpreter and --aot runs dump
+// byte-identical plane images).
+const drawq_plane = @import("drawq_plane.zig");
+// ...and the engine C API module — the AOT object references its exported
+// leaf services (lila_global_read/write, ...). aot_all.zig compiles the
+// same pair into the .so; here the pair lands in the game executable.
+comptime {
+    _ = @import("lila_c.zig");
+}
+
+// ---- v23.10 ABI v3: weak-linked AOT accessors ------------------------------
+//
+// A game binary built by scripts/build_game.sh links lila_aot.o (compiled
+// Tier-0 fns) into THIS executable; the generic runner links nothing. The
+// accessors are FUNCTION symbols — a weak-undefined function reliably
+// reads as address 0 (a weak-undefined DATA symbol may land at a non-null
+// .bss address, which the v23.10 link probe measured), so "absent" is a
+// clean null check instead of a crash.
+const aot_init_sym = @extern(*const fn () callconv(.c) void, .{ .name = "lila_aot_init", .linkage = .weak });
+const aot_table_ptr_sym = @extern(*const fn () callconv(.c) ?[*]const ?bridge.LilaFn, .{ .name = "lila_aot_table_ptr", .linkage = .weak });
+const aot_table_len_sym = @extern(*const fn () callconv(.c) u32, .{ .name = "lila_aot_table_len", .linkage = .weak });
+const aot_cart_hash_sym = @extern(*const fn () callconv(.c) u64, .{ .name = "lila_aot_cart_hash", .linkage = .weak });
+
+/// v26.5: the FNV-1a mirror moved to core.zig (c.fnv1a64) — the engine
+/// stamps c.cart_hash at init, the bridge guard compares against it, and
+/// this local copy was a third lockstep surface waiting to drift.
+
+/// Human-readable loader error names (mirrors core.zig error codes).
+fn errName(rc: i32) []const u8 {
+    return switch (rc) {
+        0 => "ok",
+        -1 => "bad magic (not a .libyte)",
+        -2 => "unsupported .libyte version",
+        -3 => "file larger than the staging buffer",
+        -4 => "truncated file",
+        -5 => "corrupt huffman stream",
+        -6 => "bad header",
+        -7 => "LIMIT: game needs more entity slots than this engine build provides (capacity > MAX_ENT)",
+        -8 => "LIMIT: too many functions",
+        -9 => "LIMIT: too many dispatch tables",
+        -10 => "LIMIT: too many scenes",
+        -11 => "LIMIT: too many texts",
+        -12 => "LIMIT: too many sprites",
+        -13 => "LIMIT: sprite too dense (>128 verts)",
+        -14 => "LIMIT: too many music tracks",
+        -15 => "LIMIT: too many sfx programs",
+        -16 => "LIMIT: too many anims",
+        -17 => "LIMIT: too many typed fields",
+        -18 => "LIMIT: constant pool exhausted",
+        -19 => "LIMIT: instruction budget exceeded",
+        -20 => "LIMIT: spawn tf-list pool exhausted",
+        -21 => "LIMIT: more entity types than this build provides (raise max_types)",
+        -22 => "LIMIT: more FSM tables than this build carries (v8)",
+        -23 => "LIMIT: arrays exceed this build's planes (v11)",
+        else => "unknown error",
+    };
+}
+
+const FPS: u32 = 60;
+const SR: u32 = 44100;
+const SAMPLES_PER_FRAME: u32 = SR / FPS; // 735
+
+// G0.3: the raw movie is versioned. The magic "LIR2" denotes the versioned
+// LAYOUT (magic | u32 version | u32 frames | 12B/frame); the version word
+// discriminates generations:
+//   v1 (magic "LIR1")  legacy pre-version layout (count at offset 4) — read
+//                      forever via the compat shim
+//   v2                  hashes are the v1-v24 FULL-IMAGE Wyhash
+//                      (timetravel.stateHashLegacy)
+//   v3 (current)       hashes are the v25 INCREMENTAL TWO-LEVEL MERKLE chain
+//                      (timetravel.stateHash — write-tracked dirty pages).
+// v25 moved the chain DEFINITION (a stream hash cannot be updated in place
+// for scattered stores), so replay must verify old movies against the
+// definition that recorded them: the G0.3 doctrine, applied to hashes.
+const MOVIE_MAGIC = "LIR2";
+const MOVIE_MAGIC_V1 = "LIR1"; // legacy: no version field
+const MOVIE_VERSION = 3;
+const MOVIE_VERSION_LEGACY_HASH = 2; // v1..v2: full-image Wyhash chains
+
+const ScriptFn = *const fn (frame: u32) u32;
+
+/// Autopilot: a plausible play session — thrust, rotate, fire in bursts,
+/// venturing around the arena so waves spawn and kills happen.
+fn autopilot(frame: u32) u32 {
+    var m: u32 = 0;
+    const phase = frame % 600;
+    if (phase < 240) m |= 1 << 2; // up (thrust) for 4s
+    if ((frame / 45) % 2 == 0) m |= 1 << 0; // left pulses
+    if ((frame / 67) % 3 == 0) m |= 1 << 1; // right pulses
+    if (phase > 60 and (frame % 9) < 5) m |= 1 << 3; // fire bursts
+    return m;
+}
+
+/// "file@frame" -> { path, frame } (frame omitted -> null)
+const AtArg = struct { path: []const u8, frame: ?u32 };
+fn parseAt(arg: []const u8) AtArg {
+    if (std.mem.lastIndexOfScalar(u8, arg, '@')) |at| {
+        const f = std.fmt.parseInt(u32, arg[at + 1 ..], 10) catch null;
+        return .{ .path = arg[0..at], .frame = f };
+    }
+    return .{ .path = arg, .frame = null };
+}
+
+/// Typed-field indices SHIFT whenever an entity gains/loses a field — the
+/// runner used to hardcode score's tf index and silently read Particle.hue
+/// after the schema grew. Look globals up by position instead: the first
+/// global tf (ent==0xFF) is `score` by declaration order.
+fn firstGlobalTf() u32 {
+    var tf: u32 = 0;
+    while (tf < c.n_tfs) : (tf += 1) {
+        if (c.tfEnt(tf) == 0xFF) return tf;
+    }
+    return 0;
+}
+
+/// Nth typed field (declaration order) of entity type `t`. 0xFFFFFFFF if absent.
+fn entTf(t: u32, ordinal: u32) u32 {
+    var tf: u32 = 0;
+    var n: u32 = 0;
+    while (tf < c.n_tfs) : (tf += 1) {
+        if (c.tfEnt(tf) == t) {
+            if (n == ordinal) return tf;
+            n += 1;
+        }
+    }
+    return 0xFFFFFFFF;
+}
+
+/// Fixed fields in a wrap world are stored in the 17-bit wrap domain
+/// (negative velocities appear as ~131000 unsigned). Sign-convert for
+/// human-readable kinematics.
+fn signed17(v: i32) i32 {
+    if (v > 65535) return v - 131072;
+    return v;
+}
+
+fn wavHeader(buf: []u8, n_samples: u32) void {
+    @memset(buf, 0);
+    @memcpy(buf[0..4], "RIFF");
+    std.mem.writeInt(u32, buf[4..8], 36 + n_samples * 2, .little);
+    @memcpy(buf[8..16], "WAVEfmt ");
+    std.mem.writeInt(u32, buf[16..20], 16, .little);
+    std.mem.writeInt(u16, buf[20..22], 1, .little); // PCM
+    std.mem.writeInt(u16, buf[22..24], 1, .little); // mono
+    std.mem.writeInt(u32, buf[24..28], SR, .little);
+    std.mem.writeInt(u32, buf[28..32], SR * 2, .little);
+    std.mem.writeInt(u16, buf[32..34], 2, .little);
+    std.mem.writeInt(u16, buf[34..36], 16, .little);
+    @memcpy(buf[36..40], "data");
+    std.mem.writeInt(u32, buf[40..44], n_samples * 2, .little);
+}
+
+fn fnLabel(buf: []u8, i: u32) []const u8 {
+    return switch (c.fnKind(i)) {
+        c.FN_INIT => "init",
+        c.FN_UPDATE0 => "update0 (global)",
+        c.FN_UPDATEENT => std.fmt.bufPrint(buf, "update[type {d}]", .{c.fnEntity(i)}) catch "?",
+        c.FN_DRAW0 => "draw0 (global)",
+        c.FN_DRAWENT => std.fmt.bufPrint(buf, "draw[type {d}]", .{c.fnEntity(i)}) catch "?",
+        else => "?",
+    };
+}
+
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    const arena: std.mem.Allocator = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+
+    var in_path: []const u8 = "game.libyte";
+    var frames: u32 = 600;
+    var watch = false;
+    var sram_path: ?[]const u8 = null; // v7: persistence file (opt-in keeps traces deterministic)
+    var rewind_n: u32 = 0;
+    var record_path: ?[]const u8 = null;
+    var replay_path: ?[]const u8 = null;
+    var patch_path: ?[]const u8 = null;
+    var patch_at: u32 = 0xFFFFFFFF;
+    var snap_path: ?[]const u8 = null;
+    var snap_at: u32 = 0xFFFFFFFF;
+    var noauto = false;
+    var load_path: ?[]const u8 = null;
+    var profile = false;
+    // v23.10 whole-game AOT: install the linked-in compiled fn table after
+    // the cart loads (guarded by the cart-hash + fn-count checks below)
+    var aot_flag = false;
+    // v69: A/B flag for the superoperator fusion — re-decode the loaded
+    // cart UNFUSED after init (the debugger-parity decode; identical
+    // semantics by the test_predecode differential, so this flag exists
+    // for perf bisection and engine bring-up only).
+    var decode_unfused = false;
+    var aot_on = false;
+    // v10: --threads 1 disables the parallel-group workers; --net2 runs the
+    // GGPO-style rollback harness
+    var net2_frames: u32 = 0;
+    var threads_flag: ?u32 = null;
+    // v19: forgepack tables (execution-as-data) + argument mining
+    var tables_path: ?[]const u8 = null;
+    var mine_list_path: ?[]const u8 = null;
+    var mine_out_path: ?[]const u8 = null;
+    // v20 dream: self-play search + entropy-coded replay
+    var dream_path: ?[]const u8 = null;
+    var replayz_path: ?[]const u8 = null;
+    // v78: --dump-drawq FILE — serialize the LAST frame's analytic draw
+    // plane (slot table + every row, raw 24 B each). The plane lives
+    // outside c.mem, so the state-hash chain cannot pin it; this dump is
+    // the byte-exact handle the --render tier differential compares.
+    var dump_drawq_path: ?[]const u8 = null;
+    // v85: --ppm FILE — the LAST frame through the PRESENT tail (the
+    // analytic coverage AA, the penumbra shadows, the glow-as-light
+    // fill, the filmic ACES + Bayer dither): the game's own drawq plane
+    // -> the bridge's tiles -> present.frame -> P6. THE SCREENSHOT.
+    var ppm_path: ?[]const u8 = null;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--frames") and i + 1 < args.len) {
+            i += 1;
+            frames = std.fmt.parseInt(u32, args[i], 10) catch 600;
+        } else if (std.mem.eql(u8, args[i], "--threads") and i + 1 < args.len) {
+            i += 1;
+            threads_flag = std.fmt.parseInt(u32, args[i], 10) catch 0;
+        } else if (std.mem.eql(u8, args[i], "--net2") and i + 1 < args.len) {
+            i += 1;
+            net2_frames = std.fmt.parseInt(u32, args[i], 10) catch 300;
+        } else if (std.mem.eql(u8, args[i], "--watch")) {
+            watch = true;
+        } else if (std.mem.eql(u8, args[i], "--sram") and i + 1 < args.len) {
+            i += 1;
+            sram_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--rewind") and i + 1 < args.len) {
+            i += 1;
+            rewind_n = std.fmt.parseInt(u32, args[i], 10) catch 0;
+        } else if (std.mem.eql(u8, args[i], "--record") and i + 1 < args.len) {
+            i += 1;
+            record_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--replay") and i + 1 < args.len) {
+            i += 1;
+            replay_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--patch") and i + 1 < args.len) {
+            i += 1;
+            const a = parseAt(args[i]);
+            patch_path = a.path;
+            patch_at = a.frame orelse 0xFFFFFFFF;
+        } else if (std.mem.eql(u8, args[i], "--snapshot") and i + 1 < args.len) {
+            i += 1;
+            const a = parseAt(args[i]);
+            snap_path = a.path;
+            snap_at = a.frame orelse 0;
+        } else if (std.mem.eql(u8, args[i], "--load") and i + 1 < args.len) {
+            i += 1;
+            load_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--dream") and i + 1 < args.len) {
+            i += 1;
+            dream_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--replay-z") and i + 1 < args.len) {
+            i += 1;
+            replayz_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--dump-drawq") and i + 1 < args.len) {
+            i += 1;
+            dump_drawq_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--ppm") and i + 1 < args.len) {
+            i += 1;
+            ppm_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--profile")) {
+            profile = true;
+        } else if (std.mem.eql(u8, args[i], "--zbuffer")) {
+            // v12: 3D depth knob — tokens carry a 12-bit view depth that GPU
+            // hosts depth-test per pixel (the retired CPU raster read them
+            // from the stream; the stream itself is unchanged)
+            c.zbuf3d = true;
+        } else if (std.mem.eql(u8, args[i], "--no-zbuffer")) {
+            c.zbuf3d = false;
+        } else if (std.mem.eql(u8, args[i], "--light3d")) {
+            // v16: per-face directional lighting (dusk sun + colored ambient)
+            c.light3d = true;
+        } else if (std.mem.eql(u8, args[i], "--no-light3d")) {
+            c.light3d = false;
+        } else if (std.mem.eql(u8, args[i], "--fog3d")) {
+            // v16: per-vertex distance fog (blend toward the horizon haze)
+            c.fog3d = true;
+        } else if (std.mem.eql(u8, args[i], "--no-fog3d")) {
+            c.fog3d = false;
+        } else if (std.mem.eql(u8, args[i], "--preset") and i + 1 < args.len) {
+            // v16 quality presets, v66-rescoped to the STREAM knobs: the four
+            // fb-only knobs are host-ABI state now (GPU hosts apply their own
+            // shader arms), so a headless run has nothing to set on them.
+            i += 1;
+            if (std.mem.eql(u8, args[i], "cinematic")) {
+                c.light3d = true;
+                c.fog3d = true;
+            } else if (std.mem.eql(u8, args[i], "retro")) {
+                c.light3d = false;
+                c.fog3d = false;
+            } else {
+                std.debug.print("unknown preset '{s}' (use cinematic|retro)\n", .{args[i]});
+            }
+        } else if (std.mem.eql(u8, args[i], "--tables") and i + 1 < args.len) {
+            i += 1;
+            tables_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--mine") and i + 1 < args.len) {
+            i += 1;
+            mine_list_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--mine-out") and i + 1 < args.len) {
+            i += 1;
+            mine_out_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--noauto")) {
+            // headless idle: zero input mask (game-side AI / attract demos)
+            noauto = true;
+        } else if (std.mem.eql(u8, args[i], "--aot")) {
+            // v23.10: run the game on its compiled Tier-0 fns (build_game.sh)
+            aot_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--decode-unfused")) {
+            // v69: the debugger-parity decode (fusion off) — see the flag's
+            // declaration comment
+            decode_unfused = true;
+        } else {
+            in_path = args[i];
+        }
+    }
+
+    var dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
+    defer dir.close(io);
+    // v24 plane split: carts may embed bulk assets (v11 ASSET trailer), so
+    // the staging buffer scales with the asset plane instead of the old
+    // 256KB fantasy-cart bound. Heap (arena) allocation — 256KB was a stack
+    // array; the new bound would blow the stack.
+    const blob_buf = try arena.alloc(u8, @as(usize, asset.PLANE_SIZE) + 1024 * 1024);
+    const blob = dir.readFile(io, in_path, blob_buf) catch |e| {
+        std.debug.print("cannot read {s}: {}\n", .{ in_path, e });
+        std.process.exit(1);
+        return;
+    };
+
+    // v7: restore SRAM before init (engine zeroing skips the SRAM range,
+    // so saved values are visible to the game's init() via saved())
+    if (sram_path) |sp| {
+        var sram_buf: [c.SRAM_BYTES]u8 = undefined;
+        const saved = dir.readFile(io, sp, &sram_buf) catch |e| blk: {
+            std.debug.print("sram: no saved file '{s}' ({}) — starting fresh\n", .{ sp, e });
+            break :blk sram_buf[0..0];
+        };
+        @memset(c.mem[c.ADDR_SRAM .. c.ADDR_SRAM + c.SRAM_BYTES], 0);
+        @memcpy(c.mem[c.ADDR_SRAM .. c.ADDR_SRAM + saved.len], saved);
+        std.debug.print("sram: restored {}B from {s}\n", .{ saved.len, sp });
+    }
+
+    if (threads_flag) |tn| {
+        engine.threads_enabled = tn != 1;
+        std.debug.print("threads: {s}\n", .{if (tn == 1) "disabled (--threads 1)" else "enabled (compile-proven groups only)"});
+    }
+    // v66: GPU-only doctrine — the runner no longer states a raster profile,
+    // only which STREAM-content knobs a Mosaic GPU host will see in the
+    // vertex stream it reads.
+    std.debug.print("mosaic stream profile: zbuffer={} light3d={} fog3d={}\n", .{
+        c.zbuf3d, c.light3d, c.fog3d,
+    });
+    const rc = engine.init(blob);
+    // v69: --decode-unfused swaps the fused pre-decode for the verbatim one
+    // (same cache, same bytes, peephole off — the debugger's decode).
+    if (decode_unfused and rc == 0) c.decodeCode(false);
+    if (rc != 0) {
+        std.debug.print("init failed: rc={d} ({s})\n", .{ rc, errName(rc) });
+        if (rc <= -7) std.debug.print(
+            "  this game outgrew the engine build profile. Rebuild the engine\n" ++
+            "  with a bigger profile:  scripts/build_engine.sh big\n" ++
+            "  (or custom: mem_mb=4 max_ent=2048 ...)\n", .{});
+        std.process.exit(1);
+        return;
+    }
+    engine.rememberSchema();
+
+    // ---------------- v23.10 whole-game AOT install -------------------------
+    // Guarded three ways before the table touches the live VM:
+    //   1. the binary must actually link an AOT object (weak symbol non-null)
+    //   2. the loaded cart's FNV-1a hash must equal the compiler's stamp —
+    //      fn indices / pool / typed-field ids are image-relative, so a
+    //      table built for one image must NEVER run against another
+    //   3. the fn count must match the cart's fn table size
+    // Any failure is a hard exit: silent fallback would hide a stale build.
+    if (aot_flag) {
+        if (@intFromPtr(aot_table_ptr_sym) == 0) {
+            std.debug.print("aot: this runner binary has NO AOT object linked in.\n" ++
+                "  build a native game binary instead:\n" ++
+                "    scripts/build_game.sh <game.lila>\n", .{});
+            std.process.exit(2);
+            return;
+        }
+        aot_init_sym.?(); // LLVM backend: populate the table; C backend: no-op
+        const got_hash = c.cart_hash; // stamped by engine.init over these exact bytes
+        const want_hash = aot_cart_hash_sym.?();
+        if (got_hash != want_hash) {
+            std.debug.print("aot: cartridge mismatch — loaded {s}\n" ++
+                "  cart hash   {x:0>16}\n" ++
+                "  compiled-for {x:0>16}\n" ++
+                "  the linked-in fn table was emitted for a different image;\n" ++
+                "  rebuild the game:  scripts/build_game.sh <game.lila>\n", .{ in_path, got_hash, want_hash });
+            std.process.exit(2);
+            return;
+        }
+        const table_n = aot_table_len_sym.?();
+        if (table_n != c.n_fns) {
+            std.debug.print("aot: fn-count mismatch (cart {d} vs table {d}) — rebuild the game\n", .{ c.n_fns, table_n });
+            std.process.exit(2);
+            return;
+        }
+        const tbl = aot_table_ptr_sym.?().?;
+        var native: u32 = 0;
+        var ti: u32 = 0;
+        while (ti < table_n) : (ti += 1) {
+            if (tbl[ti] != null) native += 1;
+        }
+        // v26.5: the guarded install (re-validates hash+count — the checks
+        // above only produced the error messages — and stamps the pairing
+        // so a future runner-side hot-swap would retire the table).
+        const irc = bridge.lila_aot_install_for_cart(tbl, table_n, want_hash);
+        if (irc < 0) {
+            std.debug.print("aot: internal error — guarded install refused a verified pairing (rc={d})\n", .{irc});
+            std.process.exit(2);
+            return;
+        }
+        aot_on = true;
+        std.debug.print("aot: {d}/{d} fns run as native code (cart hash {x:0>16} verified)\n", .{ native, table_n, want_hash });
+    }
+    const tfScore = firstGlobalTf();
+    // how many globals does this game declare? (trace adapts: the shooter
+    // prints score/lives/wave, other games print score + type census)
+    var n_globals: u32 = 0;
+    {
+        var tf: u32 = 0;
+        while (tf < c.n_tfs) : (tf += 1) {
+            if (c.tfEnt(tf) == 0xFF) n_globals += 1;
+        }
+    }
+    // chaos-metric field handles: Enemy vy(3)/vx(2)/behavior(5), Bullet kind(5)
+    const tfEnemyVy = entTf(2, 3);
+    const tfEnemyVx = entTf(2, 2);
+    const tfEnemyBeh = entTf(2, 5);
+    const tfBulletKind = entTf(1, 5);
+    const metricsOk = tfEnemyVy != 0xFFFFFFFF and tfEnemyVx != 0xFFFFFFFF and
+        tfEnemyBeh != 0xFFFFFFFF and tfBulletKind != 0xFFFFFFFF;
+    std.debug.print("lila-engine profile '{s}': {d}MB flat mem | {d} ent slots/type | {d} types | {d} verts/frame | {d} instrs\n", .{
+        cfg.PROFILE_NAME, cfg.MEM_MB, c.MAX_ENT, c.MAX_TYPES, c.MAX_VERTS, c.MAX_INSTR,
+    });
+    std.debug.print("lila-engine: {s} ({d}B) — {d} instrs, {d} fns, {d} entities (score=tf[{d}])\n", .{
+        in_path, blob.len, c.instr_count, c.n_fns, c.n_entities, tfScore,
+    });
+    if (c.game_world_w > c.game_w or c.game_world_h > c.game_h) {
+        std.debug.print("world: {d}x{d} (viewport {d}x{d} — scrolling world, camera active)\n", .{
+            c.game_world_w, c.game_world_h, c.game_w, c.game_h,
+        });
+    }
+
+    // ---------------- v19: execution-as-data (forgepack tables) ----------
+    if (tables_path) |tp| {
+        var pack_buf: [4 * 1024 * 1024]u8 = undefined;
+        const pack = dir.readFile(io, tp, &pack_buf) catch |e| {
+            std.debug.print("tables: cannot read {s}: {}\n", .{ tp, e });
+            std.process.exit(1);
+            return;
+        };
+        const t0 = engine.nowNs();
+        const rc2 = tables.installPack(pack);
+        const ns: u64 = engine.nowNs() -| t0;
+        tables.setBakeNanos(ns);
+        if (rc2 < 0) {
+            std.debug.print("tables: pack rejected (rc={d}) — is this the pack THIS cartridge was forged with?\n", .{rc2});
+            std.process.exit(1);
+            return;
+        }
+        std.debug.print("tables: {d} installed from {s} (baked on the real VM, {d} us)\n", .{ rc2, tp, ns / 1000 });
+    }
+    if (mine_list_path) |mp| {
+        // mining must see every call: force the sequential worker path
+        engine.threads_enabled = false;
+        var list_buf: [64 * 1024]u8 = undefined;
+        const list_text = dir.readFile(io, mp, &list_buf) catch |e| {
+            std.debug.print("mine: cannot read {s}: {}\n", .{ mp, e });
+            std.process.exit(1);
+            return;
+        };
+        var idxs: [tables.MAX_MINE_FNS]u16 = undefined;
+        var n_mine: usize = 0;
+        var it = std.mem.tokenizeScalar(u8, list_text, '\n');
+        while (it.next()) |tok| {
+            const t = std.mem.trim(u8, tok, " \r\t");
+            if (t.len == 0) continue;
+            const fi = std.fmt.parseInt(u16, t, 10) catch continue;
+            if (n_mine < idxs.len) {
+                idxs[n_mine] = fi;
+                n_mine += 1;
+            }
+        }
+        tables.setMining(idxs[0..n_mine]);
+        std.debug.print("mine: recording argument domains for {d} fns (threads forced off)\n", .{n_mine});
+    }
+
+    // ---------------- replay verification mode (netcode primitive) ----------
+    // ---------------- v20 DREAM: the cartridge plays itself ---------------
+    // A graph search over game states (beam breadth + macro-mutation depth)
+    // where every edge is one real simulated frame. Outputs a movie that
+    // replays on THIS vanilla runner, its entropy-coded form, and the
+    // branch-exact evidence map for `lilac dreamtrace`.
+    if (dream_path) |dp| {
+        var spec_buf: [8 * 1024]u8 = undefined;
+        const spec_text = dir.readFile(io, dp, &spec_buf) catch |e| {
+            std.debug.print("dream: cannot read {s}: {}\n", .{ dp, e });
+            std.process.exit(1);
+            return;
+        };
+        const spec = dream.parseSpec(spec_text) catch |e| {
+            std.debug.print("dream: bad spec {s}: {}\n", .{ dp, e });
+            std.process.exit(1);
+            return;
+        };
+        std.debug.print("\n== dream: the cartridge plays itself ==\n", .{});
+        std.debug.print("spec: reward global {d} {s} | horizon {d} | beam {d} | budget {d}f | explore {d}% | seed {d}\n", .{
+            spec.reward_global, if (spec.minimize) "min" else "max",
+            spec.horizon, spec.beam, spec.budget, spec.explore_pct, spec.seed,
+        });
+        const res = dream.run(arena, spec) catch |e| {
+            std.debug.print("dream: failed: {}\n", .{e});
+            std.process.exit(1);
+            return;
+        };
+        const s = res.stats;
+        const secs = @as(f64, @floatFromInt(s.wall_ns)) / 1e9;
+        const fps_search = @as(f64, @floatFromInt(s.frames_simulated)) / secs;
+        std.debug.print("explored: {d} frames simulated in {d:.2}s ({d:.0} frames/s = {d:.0}x realtime)\n", .{
+            s.frames_simulated, secs, fps_search, fps_search / 60.0,
+        });
+        std.debug.print("states: {d} distinct timelines (wyhash closed set) | beam reached level {d}\n", .{
+            s.distinct_states, s.levels_reached,
+        });
+        std.debug.print("coverage: {d}/{d} map slots | {d} control-flow sites ({d} both-sides, {d} one-sided)\n", .{
+            s.coverage_slots, cover.MAP_SIZE, s.sites.sites, s.sites.both, s.sites.one,
+        });
+        std.debug.print("hill: {d} rollouts, {d} accepts\n", .{ s.hill_rollouts, s.hill_accepts });
+        std.debug.print("reward: {d} (raw; global ordinal {d}) over {d} frames\n", .{
+            s.best_reward, spec.reward_global, res.movie.len,
+        });
+        {
+            // entropy floor vs achieved sizes
+            const bits = codec.q16ToBits(s.entropy_q16);
+            const floor_bytes = (s.entropy_q16 + 8 * 65536 - 1) / (8 * 65536); // ceil(Q16 bits / 8)
+            std.debug.print("entropy: {d:.2} bits/frame — Shannon floor {d}B | lir1 {d}B | lir1z {d}B ({d:.1}x vs lir1)\n", .{
+                if (res.movie.len > 0) bits / @as(f64, @floatFromInt(res.movie.len)) else 0.0,
+                floor_bytes, s.lir1_bytes, s.liz1_bytes,
+                @as(f64, @floatFromInt(s.lir1_bytes)) / @as(f64, @floatFromInt(@max(1, s.liz1_bytes))),
+            });
+        }
+        // artifacts next to the spec
+        var nbuf: [256]u8 = undefined;
+        const base_name = blk: {
+            const slash = std.mem.lastIndexOfScalar(u8, dp, '/');
+            break :blk if (slash) |ix| dp[ix + 1 ..] else dp;
+        };
+        const stem = base_name[0 .. base_name.len - @min(base_name.len, ".dream".len)];
+        // 1. LIR1 movie (LIR2 header since G0.3; legacy magic kept by the reader)
+        {
+            const name = std.fmt.bufPrint(&nbuf, "{s}.lir1", .{stem}) catch unreachable;
+            var mov: std.ArrayList(u8) = .empty;
+            try mov.appendSlice(arena, MOVIE_MAGIC);
+            var b4: [4]u8 = undefined;
+            std.mem.writeInt(u32, &b4, MOVIE_VERSION, .little);
+            try mov.appendSlice(arena, &b4);
+            std.mem.writeInt(u32, &b4, @intCast(res.movie.len), .little);
+            try mov.appendSlice(arena, &b4);
+            for (res.movie, res.hashes) |inp, h| {
+                var b: [12]u8 = undefined;
+                std.mem.writeInt(u32, b[0..4], inp, .little);
+                std.mem.writeInt(u64, b[4..12], h, .little);
+                try mov.appendSlice(arena, &b);
+            }
+            try dir.writeFile(io, .{ .sub_path = name, .data = mov.items });
+            std.debug.print("movie: wrote {s} ({d} frames — replay it: runner {s} --replay {s})\n", .{
+                name, res.movie.len, in_path, name,
+            });
+        }
+        // 2. LIZ1 entropy-coded movie
+        {
+            const name = std.fmt.bufPrint(&nbuf, "{s}.lir1z", .{stem}) catch unreachable;
+            try dir.writeFile(io, .{ .sub_path = name, .data = res.liz1 });
+            std.debug.print("movie: wrote {s} (entropy-coded — runner {s} --replay-z {s})\n", .{ name, in_path, name });
+        }
+        // 3. DRM1 branch evidence
+        if (res.dreammap.len > 0) {
+            const name = std.fmt.bufPrint(&nbuf, "{s}.dreammap", .{stem}) catch unreachable;
+            try dir.writeFile(io, .{ .sub_path = name, .data = res.dreammap });
+            std.debug.print("evidence: wrote {s} ({d}B — lilac dreamtrace {s} {s})\n", .{ name, res.dreammap.len, in_path, name });
+        }
+        std.debug.print("VERDICT: the found movie replays bit-identically on the vanilla engine (verify below)\n", .{});
+        // re-verify through the exact --replay loop on a FRESH boot: the
+        // external proof that the search's timeline is engine-legal
+        var mism: u32 = 0;
+        {
+            const rc2 = engine.init(blob);
+            if (rc2 != 0) {
+                std.debug.print("dream: re-init failed rc={d}\n", .{rc2});
+                std.process.exit(1);
+                return;
+            }
+            var sink: [SAMPLES_PER_FRAME]i16 = undefined;
+            var f: u32 = 0;
+            while (f < res.movie.len) : (f += 1) {
+                c.wr32(c.ADDR_INPUT, res.movie[f]);
+                engine.frame();
+                _ = audio.pull(&sink);
+                if (tt.stateHash(f) != res.hashes[f]) mism += 1;
+            }
+        }
+        if (mism == 0) {
+            std.debug.print("  self-check: {d}/{d} frame hashes MATCH — legal timeline, replay-safe\n", .{ res.movie.len, res.movie.len });
+        } else {
+            std.debug.print("  self-check: {d} DIVERGED — search bug, do not ship\n", .{mism});
+            std.process.exit(1);
+            return;
+        }
+        return;
+    }
+
+    // ---------------- v20 replay-z: entropy-coded movie ------------------
+    if (replayz_path) |zp| {
+        var zbuf: [4 * 1024 * 1024]u8 = undefined;
+        const z = dir.readFile(io, zp, &zbuf) catch |e| {
+            std.debug.print("replay-z: cannot read {s}: {}\n", .{ zp, e });
+            std.process.exit(1);
+            return;
+        };
+        const hdr = codec.parseHeader(z) catch |e| {
+            std.debug.print("replay-z: {s} rejected ({})\n", .{ zp, e });
+            std.process.exit(1);
+            return;
+        };
+        const masks = codec.decode(arena, z) catch |e| {
+            std.debug.print("replay-z: decode failed ({}) — corrupt stream\n", .{e});
+            std.process.exit(1);
+            return;
+        };
+        std.debug.print("\n== replay-z (entropy-coded movie, {d}B for {d} frames — {d:.2} bits/frame) ==\n", .{
+            z.len, hdr.n_frames,
+            @as(f64, @floatFromInt(z.len * 8)) / @as(f64, @floatFromInt(@max(1, hdr.n_frames))),
+        });
+        var sink: [SAMPLES_PER_FRAME]i16 = undefined;
+        var mism: u32 = 0;
+        var first_bad: u32 = 0xFFFFFFFF;
+        var f: u32 = 0;
+        while (f < masks.len) : (f += 1) {
+            c.wr32(c.ADDR_INPUT, masks[f]);
+            engine.frame();
+            _ = audio.pull(&sink);
+        }
+        if (masks.len > 0) {
+            // v25: the file's version picks the chain definition its
+            // final_hash was recorded with (v1 = legacy full-image Wyhash).
+            const got = if (hdr.version <= codec.VERSION_LEGACY_HASH)
+                tt.stateHashLegacy(@intCast(masks.len - 1))
+            else
+                tt.stateHash(@intCast(masks.len - 1));
+            if (got != hdr.final_hash) {
+                mism = 1;
+                first_bad = @intCast(masks.len - 1);
+                std.debug.print("  final hash: expected {x:0>16} got {x:0>16}\n", .{ hdr.final_hash, got });
+            }
+        }
+        if (mism == 0) {
+            std.debug.print("  final state hash: {d}/{d} MATCH — timeline legal ({d}B vs {d}B LIR2, {d:.1}x)\n", .{
+                masks.len, masks.len, z.len, 12 + masks.len * 12,
+                @as(f64, @floatFromInt(12 + masks.len * 12)) / @as(f64, @floatFromInt(@max(1, z.len))),
+            });
+            std.debug.print("  VERDICT: PASS — physics was the checksum\n", .{});
+        } else {
+            std.debug.print("  VERDICT: FAIL @ frame {d}\n", .{first_bad});
+            std.process.exit(1);
+            return;
+        }
+        return;
+    }
+
+    // Re-simulate the whole game from a recorded input log; the per-frame
+    // state hash chain either matches bit-for-bit or names the first
+    // divergent frame. This is exactly the guarantee lockstep/rollback
+    // netcode needs — verified on the real state, not a subset.
+    if (replay_path) |mp| {
+        var mov_buf: [4 * 1024 * 1024]u8 = undefined;
+        const m = dir.readFile(io, mp, &mov_buf) catch |e| {
+            std.debug.print("replay: cannot read {s}: {}\n", .{ mp, e });
+            std.process.exit(1);
+            return;
+        };
+        if (m.len < 8) {
+            std.debug.print("replay: {s} is not an LIR movie\n", .{mp});
+            std.process.exit(1);
+            return;
+        }
+        // G0.3 versioned movie header: LIR2 carries magic|version|frames;
+        // legacy LIR1 is magic|frames (no version field) and reads forever.
+        var n: u32 = 0;
+        var payload: usize = 8; // where the 12B/frame records start
+        var chain_legacy = true; // v1/v2: full-image Wyhash; v3: Merkle
+        if (std.mem.eql(u8, m[0..4], MOVIE_MAGIC)) {
+            if (m.len < 12) {
+                std.debug.print("replay: {s} is a truncated LIR movie\n", .{mp});
+                std.process.exit(1);
+                return;
+            }
+            const ver = std.mem.readInt(u32, m[4..8], .little);
+            if (ver > MOVIE_VERSION) {
+                std.debug.print("replay: {s} is movie format v{d}; this engine speaks v{d} — get the matching engine generation\n", .{ mp, ver, MOVIE_VERSION });
+                std.process.exit(1);
+                return;
+            }
+            n = std.mem.readInt(u32, m[8..12], .little);
+            payload = 12;
+            chain_legacy = ver <= MOVIE_VERSION_LEGACY_HASH;
+        } else if (std.mem.eql(u8, m[0..4], MOVIE_MAGIC_V1)) {
+            n = std.mem.readInt(u32, m[4..8], .little); // legacy: count at 4
+            chain_legacy = true;
+        } else {
+            std.debug.print("replay: {s} is not an LIR1/LIR movie\n", .{mp});
+            std.process.exit(1);
+            return;
+        }
+        std.debug.print("\n== replay verification (rollback-netcode primitive) ==\n", .{});
+        std.debug.print("movie: {s} — {d} frames, {d}B ({d}B/frame: u32 input + u64 state hash; chain: {s})\n", .{ mp, n, m.len, 12, if (chain_legacy) "v1-v24 full-image Wyhash" else "v25 incremental Merkle" });
+        var sink: [SAMPLES_PER_FRAME]i16 = undefined;
+        var mism: u32 = 0;
+        var first_bad: u32 = 0xFFFFFFFF;
+        var f: u32 = 0;
+        while (f < n) : (f += 1) {
+            const off = payload + f * 12;
+            const inp = std.mem.readInt(u32, m[off..][0..4], .little);
+            const hexp = std.mem.readInt(u64, m[off + 4 ..][0..8], .little);
+            c.wr32(c.ADDR_INPUT, inp);
+            engine.frame();
+            _ = audio.pull(&sink);
+            const got = if (chain_legacy) tt.stateHashLegacy(f) else tt.stateHash(f);
+            if (got != hexp) {
+                mism += 1;
+                if (first_bad == 0xFFFFFFFF) {
+                    first_bad = f;
+                    std.debug.print("  first divergence @ frame {d}: expected {x:0>16} got {x:0>16}\n", .{ f, hexp, got });
+                }
+            }
+        }
+        if (mism == 0) {
+            std.debug.print("  hash chain: {d}/{d} frames MATCH — bit-identical timeline\n", .{ n, n });
+            std.debug.print("  VERDICT: PASS — deterministic; safe for lockstep/rollback netcode\n", .{});
+        } else {
+            std.debug.print("  hash chain: {d}/{d} frames DIVERGED\n", .{ mism, n });
+            std.debug.print("  VERDICT: FAIL — state is not a pure function of inputs\n", .{});
+        }
+        // v19: with tables installed, the MATCH above is the table proof —
+        // every tabled call reproduced the real call's memory image exactly.
+        if (tables.count() > 0) {
+            const s = tables.stats();
+            std.debug.print("  tables: {d} active, {d} hits, {d} misses, {d} spot-checks, {d} mismatches — hash chain proved them\n", .{
+                s.active, s.hits, s.misses, s.spot_checks, s.spot_mismatches,
+            });
+            tables.printStats();
+        }
+        if (mine_out_path) |mo| {
+            var out_buf: [tables.MAX_MINE_FNS * 64 + 64]u8 = undefined;
+            const wn = tables.writeMine(&out_buf);
+            dir.writeFile(io, .{ .sub_path = mo, .data = out_buf[0..wn] }) catch {
+                std.debug.print("mine: cannot write {s}\n", .{mo});
+                return;
+            };
+            std.debug.print("  mine: wrote {s} ({d}B, {d} fns) — re-run lilac forge --mine-file {s}\n", .{ mo, wn, tables.mineCount(), mo });
+        }
+        return;
+    }
+
+    // ---------------- save-state boot ---------------------------------------
+    var start_frame: u32 = 0;
+    if (load_path) |lp| {
+        const lbuf = try arena.alloc(u8, 44 + c.MEM_SIZE);
+        const image = dir.readFile(io, lp, lbuf) catch |e| {
+            std.debug.print("save-state: cannot read {s}: {}\n", .{ lp, e });
+            std.process.exit(1);
+            return;
+        };
+        const f = tt.deserializeInto(image) catch |e| {
+            std.debug.print("save-state: {s} rejected ({})\n", .{ lp, e });
+            std.process.exit(1);
+            return;
+        };
+        start_frame = f;
+        std.debug.print("save-state: restored {s} @ frame {d} — resuming ({d} frames left)\n", .{ lp, f, frames -| f });
+    }
+
+    // audio staging (header written for the frames we will actually simulate)
+    var pcm: [SAMPLES_PER_FRAME]i16 = undefined;
+    var wav: std.ArrayList(u8) = .empty;
+    defer wav.deinit(arena);
+    const n_sim = frames -| start_frame; // v14: saturating — a save-state at frame >= frames simulates nothing, never underflows
+    try wav.ensureTotalCapacity(arena, 44 + n_sim * SAMPLES_PER_FRAME * 2);
+    var hdr: [44]u8 = undefined;
+    wavHeader(&hdr, n_sim * SAMPLES_PER_FRAME);
+    try wav.appendSlice(arena, &hdr);
+
+    // time-travel staging: per-frame hashes (record/rewind) + snapshot ring
+    const want_hashes = rewind_n > 0 or record_path != null;
+    var main_hashes: std.ArrayList(u64) = .empty;
+    defer main_hashes.deinit(arena);
+    var main_inputs: std.ArrayList(u32) = .empty;
+    defer main_inputs.deinit(arena);
+    if (want_hashes) try main_hashes.ensureTotalCapacity(arena, frames);
+
+    const snap_every: u32 = @max(1, frames / 64);
+    var snaps: []tt.Snapshot = &.{};
+    if (rewind_n > 0) {
+        const n_slots = frames / snap_every + 1;
+        snaps = try arena.alloc(tt.Snapshot, n_slots);
+        @memset(snaps, .{ .frame = 0, .mem = &.{} });
+        std.debug.print("time travel: snapshot ring {d} slots x {d}KB = {d}MB resident\n", .{
+            n_slots, c.MEM_SIZE / 1024, n_slots * c.MEM_SIZE / (1024 * 1024),
+        });
+    }
+
+    // chaos metrics: concurrency ceilings + threat-speed sampling. These
+    // numbers ARE the anti-chaos contract: readable bullet budgets, weaver
+    // weave amplitude, hunter speed under the player's.
+    var max_bullets: u32 = 0;
+    var max_enemies: u32 = 0;
+    var max_ebullets: u32 = 0;
+    var weaver_vy_min: i32 = 32767;
+    var weaver_vy_max: i32 = -32768;
+    var hunter_axis_max: i32 = 0;
+
+    engine.prof_on = profile;
+
+    var patch_buf: [256 * 1024]u8 = undefined;
+
+    // ---------------- rollback netcode harness (v10) ------------------------
+    // GGPO-style 2-player simulation built ENTIRELY on engine determinism:
+    //   p0 = local inputs (known immediately), p1 = remote (arrives D frames
+    //   late; local predicts hold-last). When the real p1 differs from the
+    //   prediction, the session rolls back to the divergence frame, injects
+    //   the corrected input history and re-simulates — then every resimmed
+    //   hash MUST equal the golden (full-information) run's hash. This is
+    //   the whole algorithm; UE needs a replication graph, Unity needs
+    //   third-party middleware; Lila needs @memcpy. Determinism is the
+    //   netcode.
+    if (net2_frames > 0) {
+        const D: u32 = 4; // remote input latency in frames
+        const N = @min(net2_frames, frames);
+        var sink: [SAMPLES_PER_FRAME]i16 = undefined;
+        std.debug.print("\n== rollback netcode harness (2 players, {d}f latency {d}, hold-last prediction) ==\n", .{ N, D });
+
+        // p1 script: the remote player holds each command for 100 frames —
+        // deliberate transitions every 100f (gap >> latency D) so prediction
+        // errors are ISOLATED: after each rollback the timeline is provably
+        // back on the golden path before the next error lands. p0 (autopilot)
+        // bits 0-3, p1 bits 8-11.
+        const p1input = struct {
+            fn f(frame: u32) u32 {
+                var m: u32 = 0;
+                switch ((frame / 100) % 3) {
+                    0 => m |= 1 << 0, // left
+                    1 => m |= 1 << 1, // right
+                    else => m |= 1 << 3, // fire
+                }
+                return m << 8;
+            }
+        }.f;
+
+        // capture the INITIAL state before the golden run touches it — this
+        // is the frame-0 base both sessions must start from
+        const snap0 = try tt.Snapshot.capture(arena, 0);
+
+        // ---- golden pass: both inputs known in advance ----
+        var golden: std.ArrayList(u64) = .empty;
+        defer golden.deinit(arena);
+        try golden.ensureTotalCapacity(arena, N);
+        var f: u32 = 0;
+        while (f < N) : (f += 1) {
+            c.wr32(c.ADDR_INPUT, autopilot(f) | p1input(f));
+            engine.frame();
+            _ = audio.pull(&sink);
+            try golden.append(arena, tt.stateHash(f));
+        }
+
+        // ---- predictive pass: p1 arrives D frames late ----
+        snap0.restore();
+        // ring backing store on the arena (5 x 2MB would smash the stack)
+        const ring_mem = try arena.alloc(u8, (D + 1) * c.MEM_SIZE);
+        var ring: [D + 1]tt.Snapshot = undefined;
+        for (0..D + 1) |k| ring[k] = .{ .frame = 0, .mem = ring_mem[k * c.MEM_SIZE ..][0..c.MEM_SIZE] };
+        var rollbacks: u32 = 0;
+        var resim_frames: u64 = 0;
+        var resim_ns: u64 = 0;
+        var mismatches: u32 = 0;
+        var pf: u32 = 0;
+        while (pf < N) : (pf += 1) {
+            // capture pre-frame state (ring of D+1 covers the max rollback)
+            @memcpy(ring[pf % (D + 1)].mem, c.mem[0..]);
+            ring[pf % (D + 1)].frame = pf;
+
+            const pred_p1: u32 = if (pf == 0) 0 else p1input(pf - 1); // hold-last
+            if (pf >= D) {
+                // the remote input for frame pf-D has now arrived
+                const late_p1 = p1input(pf - D);
+                const pred_late: u32 = if (pf - D == 0) 0 else p1input(pf - D - 1);
+                if (late_p1 != pred_late) {
+                    // ROLLBACK: restore frame pf-D, resim with the corrected
+                    // remote history, verify every resimmed hash vs golden.
+                    // With isolated errors the base state is golden, so the
+                    // resim MUST land exactly on the golden timeline.
+                    const rb_from = pf - D;
+                    ring[rb_from % (D + 1)].restore();
+                    const t0 = engine.nowNs();
+                    var k: u32 = rb_from;
+                    while (k < pf) : (k += 1) {
+                        // refresh the ring with the corrected timeline
+                        @memcpy(ring[k % (D + 1)].mem, c.mem[0..]);
+                        ring[k % (D + 1)].frame = k;
+                        c.wr32(c.ADDR_INPUT, autopilot(k) | p1input(k));
+                        engine.frame();
+                        _ = audio.pull(&sink);
+                        resim_frames += 1;
+                        if (tt.stateHash(k) != golden.items[k]) mismatches += 1;
+                    }
+                    resim_ns +%= engine.nowNs() -| t0;
+                    rollbacks += 1;
+                }
+            }
+            // normal frame: p0 immediate, p1 predicted (hold-last).
+            // No golden hash check here: during the D-frame prediction
+            // window the timeline intentionally deviates until the rollback
+            // lands (that is the entire point of prediction).
+            c.wr32(c.ADDR_INPUT, autopilot(pf) | pred_p1);
+            engine.frame();
+            _ = audio.pull(&sink);
+        }
+        const final_hash = tt.stateHash(N - 1);
+        std.debug.print("  rollbacks: {d} | frames resimulated: {d} | resim cost {d}us total ({d}us/rollback avg)\n", .{
+            rollbacks,                     resim_frames, resim_ns / 1000,
+            if (rollbacks > 0) resim_ns / 1000 / rollbacks else 0,
+        });
+        std.debug.print("  post-rollback convergence: {s} | final state == golden: {s}\n", .{
+            if (mismatches == 0) "MATCH" else "DIVERGED",
+            if (final_hash == golden.items[N - 1]) "YES" else "NO",
+        });
+        if (mismatches == 0 and final_hash == golden.items[N - 1]) {
+            std.debug.print("  VERDICT: PASS — rollback converges bit-exactly; lockstep-safe\n", .{});
+        } else {
+            std.debug.print("  VERDICT: FAIL\n", .{});
+            std.process.exit(1);
+            return;
+        }
+        return;
+    }
+
+    var frame: u32 = start_frame;
+    while (frame < frames) : (frame += 1) {
+        // deterministic live coding: swap the bytecode mid-run; entity +
+        // page-0 state survive when the schema hash matches
+        if (frame == patch_at) {
+            const fresh = dir.readFile(io, patch_path.?, &patch_buf) catch |e| {
+                std.debug.print("patch: cannot read {s}: {}\n", .{ patch_path.?, e });
+                std.process.exit(1);
+                return;
+            };
+            const preserved = engine.hotSwap(fresh);
+            // v23.10: the compiled table is pinned to the ORIGINAL image;
+            // after a hot-swap the fn indices may point elsewhere. Uninstall
+            // and continue on the interpreter — correctness over speed.
+            if (aot_on) {
+                bridge.lila_aot_uninstall();
+                aot_on = false;
+                std.debug.print("aot: uninstalled for hot-swap (patched image != compiled image) — interpreter continues\n", .{});
+            }
+            std.debug.print("patch: hot-swap @ frame {d}: state_preserved={} instrs={d}\n", .{ frame, preserved, c.instr_count });
+        }
+        // full save-state write
+        if (frame == snap_at) {
+            var snap = try tt.Snapshot.capture(arena, frame);
+            snap.scalars = tt.readScalars();
+            const image = try tt.serialize(arena, snap);
+            try dir.writeFile(io, .{ .sub_path = snap_path.?, .data = image });
+            std.debug.print("save-state: wrote {s} ({d}KB @ frame {d})\n", .{ snap_path.?, image.len / 1024, frame });
+        }
+        // snapshot ring capture (pre-frame state)
+        if (rewind_n > 0 and frame % snap_every == 0) {
+            snaps[frame / snap_every] = try tt.Snapshot.capture(arena, frame);
+        }
+
+        c.wr32(c.ADDR_INPUT, if (noauto) 0 else autopilot(frame));
+        engine.frame();
+
+        // pull exactly one frame of audio
+        _ = audio.pull(&pcm);
+        for (pcm) |s| {
+            var b: [2]u8 = undefined;
+            std.mem.writeInt(i16, &b, s, .little);
+            try wav.appendSlice(arena, &b);
+        }
+
+        if (want_hashes) {
+            try main_hashes.append(arena, tt.stateHash(frame));
+            try main_inputs.append(arena, c.rd32(c.ADDR_INPUT));
+        }
+
+        // periodic gameplay trace (score/lives/wave + entity census); adapts
+        // to the game's schema instead of assuming the shooter's globals
+        if (frame % 150 == 149) {
+            if (n_globals >= 5) {
+                // shooter-shaped schema (score/hi/wave/lives/over/...):
+                // labeled trace. Fewer globals -> generic census below.
+                std.debug.print("  f{d:0>4}: score={d} lives={d} wave={d} enemies={d} bullets={d}\n", .{
+                    frame + 1, ent.globalLoad(tfScore),
+                    ent.globalLoad(tfScore + 3),
+                    ent.globalLoad(tfScore + 2),
+                    ent.count(2), ent.count(1),
+                });
+            } else {
+                var tbuf: [128]u8 = undefined;
+                var ts: usize = 0;
+                var t: u32 = 0;
+                while (t < c.n_entities and ts + 16 < tbuf.len) : (t += 1) {
+                    const w = std.fmt.bufPrint(tbuf[ts..], "t{d}={d} ", .{ t, ent.count(t) }) catch break;
+                    ts += w.len;
+                }
+                if (n_globals >= 1) {
+                    std.debug.print("  f{d:0>4}: score={d} {s}\n", .{ frame + 1, ent.globalLoad(tfScore), tbuf[0..ts] });
+                } else {
+                    std.debug.print("  f{d:0>4}: {s}\n", .{ frame + 1, tbuf[0..ts] });
+                }
+            }
+        }
+
+        // chaos-metric sampling (shooter schema only — other games skip)
+        if (metricsOk) {
+            var idx = ent.nextLive(2, 0);
+            while (idx != 0xFFFFFFFF) {
+                const h = idx | (@as(u32, ent.genOf(2, idx)) << 20);
+                const beh = ent.fieldLoad(tfEnemyBeh, h);
+                if (beh == 1) { // weaver: vy weave amplitude (raw Q24.8)
+                    const vy = signed17(ent.fieldLoad(tfEnemyVy, h));
+                    if (vy < weaver_vy_min) weaver_vy_min = vy;
+                    if (vy > weaver_vy_max) weaver_vy_max = vy;
+                } else if (beh == 2) { // hunter: per-axis speed ceiling
+                    const vx = signed17(ent.fieldLoad(tfEnemyVx, h));
+                    const vy = signed17(ent.fieldLoad(tfEnemyVy, h));
+                    const sp = @max(if (vx < 0) -vx else vx, if (vy < 0) -vy else vy);
+                    if (sp > hunter_axis_max) hunter_axis_max = sp;
+                }
+                idx = ent.nextLive(2, idx + 1);
+            }
+            var bidx = ent.nextLive(1, 0);
+            var neb: u32 = 0;
+            while (bidx != 0xFFFFFFFF) {
+                const bh = bidx | (@as(u32, ent.genOf(1, bidx)) << 20);
+                if (ent.fieldLoad(tfBulletKind, bh) == 1) neb += 1;
+                bidx = ent.nextLive(1, bidx + 1);
+            }
+            if (neb > max_ebullets) max_ebullets = neb;
+            if (ent.count(1) > max_bullets) max_bullets = ent.count(1);
+            if (ent.count(2) > max_enemies) max_enemies = ent.count(2);
+        }
+
+        // snapshot frames of interest (v66: headless — the report is the
+        // stream + sim state; pixels are a GPU host's job)
+        if (frame == 0 or frame == 90 or frame == 300 or frame == frames - 1) {
+            std.debug.print("  frame {d}: stream={d} verts player={d} enemy={d} bullet={d} score={d}\n", .{
+                frame, c.rd32(c.ADDR_STREAM), ent.count(0), ent.count(2), ent.count(1),
+                ent.globalLoad(tfScore),
+            });
+        }
+    }
+
+    // v78 STAGED-B: the overflow latch FAILS THE RUN (docs/OPT_RENDER.md
+    // section 8 — dropped draws are corruption, not degradation; the
+    // manifest's capacities are hard ring limits). The engine latched the
+    // slot; a cart whose rings overflowed exits nonzero here (the flood
+    // negative's contract). -3 is the bridge's own named path (a row the
+    // module refused — ERR_LIMIT_DRAWQ's staging twin).
+    if (c.drawq_overflow_slot >= 0 or c.drawq_bridge_rc < 0) {
+        std.debug.print("drawq plane: OVERFLOW latched (slot {d}, bridge rc {d}) — the render manifest's ring cap was exceeded; dropped rows are corruption, not degradation\n", .{ c.drawq_overflow_slot, c.drawq_bridge_rc });
+        std.process.exit(4);
+    }
+
+    // v78: the drawq plane dump — the LAST frame's rows in ring order.
+    // Deterministic by construction (append order = the VM's execution
+    // order; both tiers append through the one lila_drawq leaf), so an
+    // interp dump vs an --aot dump comparing byte-identical is the PLANE
+    // leg of the tier differential (the movie chain covers only c.mem).
+    if (dump_drawq_path) |dp| {
+        var dbuf: [4 + 4 + 4 + 4 + 4 + 16 * (1 + 4) + 2048 * 24]u8 = undefined;
+        var dn: usize = 0;
+        const put32 = struct {
+            fn f(b: []u8, at: *usize, v: u32) void {
+                std.mem.writeInt(u32, b[at.*..][0..4], v, .little);
+                at.* += 4;
+            }
+        }.f;
+        @memcpy(dbuf[0..4], "DQPL");
+        dn = 4;
+        put32(&dbuf, &dn, 1); // format version
+        const n_slots = drawq_plane.slotCount_all();
+        var total: u32 = 0;
+        var s: u32 = 0;
+        while (s < n_slots) : (s += 1) total += drawq_plane.slotCount(s);
+        put32(&dbuf, &dn, n_slots);
+        put32(&dbuf, &dn, total);
+        put32(&dbuf, &dn, @bitCast(drawq_plane.overflowSlot()));
+        s = 0;
+        while (s < n_slots) : (s += 1) {
+            dbuf[dn] = drawq_plane.slotKind(s);
+            dn += 1;
+            put32(&dbuf, &dn, drawq_plane.slotCount(s));
+            var ri: u32 = 0;
+            const nr = drawq_plane.slotCount(s);
+            while (ri < nr) : (ri += 1) {
+                // v87 R3 (v89 per-slot stride): the dump serializes the
+                // FULL 24 B view (the folded slot's baked constants
+                // re-injected, a varying field read from its 24 B row —
+                // the bytes are the 24 B path's, the format is unchanged)
+                const full = drawq_plane.rowFullAt(s, ri);
+                @memcpy(dbuf[dn..][0..24], std.mem.asBytes(&full));
+                dn += 24;
+            }
+        }
+        try dir.writeFile(io, .{ .sub_path = dp, .data = dbuf[0..dn] });
+        std.debug.print("drawq plane: {d} slots, {d} rows, overflow slot {d} -> {s} ({d}B)\n", .{ n_slots, total, drawq_plane.overflowSlot(), dp, dn });
+    }
+
+    // v85: --ppm FILE — the LAST frame presented (THE SCREENSHOT). The
+    // game's own drawq plane staged the bridge's table + frame at the
+    // end of the run (engine.zig's update tail); here we render every
+    // tile through the same ABI the hosts use, then present. Nothing
+    // new is computed — the oracle bytes in, the filmic tail out.
+    if (ppm_path) |pp| {
+        const mb = @import("lila_mosaic.zig");
+        const present = @import("present.zig");
+        const q = @import("mosaic.zig");
+        const gw = c.game_w;
+        const gh = c.game_h;
+        if (gw > 0 and gh > 0 and mb.coldPtr() != null and mb.prepPtr() != null) {
+            const ntx = blk: {
+                var tx: u32 = 0;
+                var ty: u32 = 0;
+                mb.tiles(&tx, &ty);
+                break :blk tx;
+            };
+            const nty = blk: {
+                var tx: u32 = 0;
+                var ty: u32 = 0;
+                mb.tiles(&tx, &ty);
+                break :blk ty;
+            };
+            const cold = mb.coldPtr().?[0..mb.count()];
+            const prep = mb.prepPtr().?[0..mb.count()];
+            const hits = arena.alloc(q.Hit, gw * gh) catch |e| return e;
+            @memset(hits, .{});
+            var ty: u32 = 0;
+            while (ty < nty) : (ty += 1) {
+                var tx: u32 = 0;
+                while (tx < ntx) : (tx += 1) {
+                    var tile: [1024]q.Hit = undefined;
+                    const rows = mb.renderTile(tx, ty, &tile, 1024, null);
+                    if (rows > 0) {
+                        const px0 = tx * 32;
+                        const py0 = ty * 32;
+                        const npx = @min(32, gw - px0);
+                        const npy = @min(32, gh - py0);
+                        var r: u32 = 0;
+                        while (r < npy) : (r += 1) {
+                            var cc: u32 = 0;
+                            while (cc < npx) : (cc += 1) {
+                                // the bridge renders PACKED: row*npx + col
+                                hits[(py0 + r) * gw + (px0 + cc)] = tile[r * npx + cc];
+                            }
+                        }
+                    }
+                }
+            }
+            const rgba = arena.alloc(u8, gw * gh * 4) catch |e| return e;
+            const cam = q.Camera{ .w = gw, .h = gh, .ut = 1.0, .vt = @as(f32, @floatFromInt(gh)) / @as(f32, @floatFromInt(gw)) };
+            const st = present.defaults();
+            // v87 SPATIAL: the style bins (the caster/light CSR) — the
+            // per-pixel shadow/AO/glow-light loops walk the tile lists
+            // (O(1..tens) per pixel) instead of the whole plane (O(N))
+            var bins = present.buildStyleBinsAlloc(arena, cold, prep, &cam, &st) catch |e| return e;
+            present.frameBinned(hits, cold, prep, &cam, &st, &bins, rgba);
+            const rgb = arena.alloc(u8, gw * gh * 3) catch |e| return e;
+            for (0..gw * gh) |px| {
+                rgb[px * 3 + 0] = rgba[px * 4 + 0];
+                rgb[px * 3 + 1] = rgba[px * 4 + 1];
+                rgb[px * 3 + 2] = rgba[px * 4 + 2];
+            }
+            const ppm_hdr = std.fmt.allocPrint(arena, "P6\n{d} {d}\n255\n", .{ gw, gh }) catch |e| return e;
+            const whole = std.mem.concat(arena, u8, &.{ ppm_hdr, rgb }) catch |e| return e;
+            try dir.writeFile(io, .{ .sub_path = pp, .data = whole });
+            std.debug.print("presented {d}x{d} frame -> {s} ({d}B, the v85 tail)\n", .{ gw, gh, pp, whole.len });
+        } else {
+            std.debug.print("--ppm: no analytic plane in this cart (nothing presented)\n", .{});
+        }
+    }
+
+    // WAV out
+    try dir.writeFile(io, .{ .sub_path = "game.wav", .data = wav.items });
+    std.debug.print("wrote game.wav ({d} samples)\n", .{n_sim * SAMPLES_PER_FRAME});
+
+    // v7: persist SRAM if the game saved anything (and a path was given)
+    if (sram_path) |sp| {
+        try dir.writeFile(io, .{ .sub_path = sp, .data = c.mem[c.ADDR_SRAM .. c.ADDR_SRAM + c.SRAM_BYTES] });
+        std.debug.print("sram: wrote {d}B to {s}\n", .{ c.SRAM_BYTES, sp });
+    }
+
+    // the anti-chaos report: concurrency ceilings + threat kinematics
+    if (metricsOk) {
+        std.debug.print("chaos metrics: max_enemies={d} max_bullets={d} max_enemy_bullets={d}\n", .{ max_enemies, max_bullets, max_ebullets });
+        std.debug.print("  weaver vy weave: [{d}..{d}] raw (expect ~[-512..512] = ±2px/frame)\n", .{ weaver_vy_min, weaver_vy_max });
+        std.debug.print("  hunter axis speed max: {d} raw (expect <= 384 = 1.5px/frame; player 4px)\n", .{hunter_axis_max});
+    }
+
+    // budget diagnostics (v6): a production engine tells you when it hit a
+    // ceiling instead of letting content silently vanish
+    if (c.stream_drop_total > 0) {
+        std.debug.print("DIAG: {d} vertices dropped (vertex budget {d}/frame exceeded — raise max_verts)\n", .{ c.stream_drop_total, c.MAX_VERTS });
+    }
+    if (c.spawn_denied_total > 0) {
+        // v24: print the EFFECTIVE cap (min(cart declaration, profile)) —
+        // printing MAX_ENT alone misled profiles that could host more: the
+        // cart's own `capacity { entities: N }` is usually the real ceiling.
+        const eff: u32 = if (c.n_entities > 0) c.maxLive(0) else c.MAX_ENT;
+        std.debug.print("DIAG: {d} spawns denied (per-type cap {d} = min(cart capacity {d}, profile max_ent {d}) — raise the game's `capacity {{ entities: N }}` and/or build a bigger profile)\n", .{ c.spawn_denied_total, eff, if (c.n_entities > 0) c.rd16(c.ENT_SCHEMA_BASE + 4) else c.MAX_ENT, c.MAX_ENT });
+    }
+    if (c.stream_drop_total == 0 and c.spawn_denied_total == 0) {
+        std.debug.print("budgets clean: 0 verts dropped, 0 spawns denied\n", .{});
+    }
+
+    // v24 plane split: content scale report. The plane is OUTSIDE c.mem —
+    // every byte here costs ZERO hash/snapshot/rollback per frame.
+    if (asset.n_bytes > 0) {
+        std.debug.print("asset plane: {d}KB embedded / {d}MB capacity (never hashed, never snapshotted, never rolled back — reads: asset(i))\n", .{ asset.n_bytes / 1024, asset.PLANE_SIZE / (1024 * 1024) });
+    }
+
+    // ---------------- movie record ------------------------------------------
+    if (record_path) |rp| {
+        var mov: std.ArrayList(u8) = .empty;
+        defer mov.deinit(arena);
+        try mov.appendSlice(arena, MOVIE_MAGIC);
+        var b4: [4]u8 = undefined;
+        std.mem.writeInt(u32, &b4, MOVIE_VERSION, .little);
+        try mov.appendSlice(arena, &b4);
+        std.mem.writeInt(u32, &b4, @intCast(main_inputs.items.len), .little);
+        try mov.appendSlice(arena, &b4);
+        for (main_inputs.items, main_hashes.items) |inp, h| {
+            var b: [12]u8 = undefined;
+            std.mem.writeInt(u32, b[0..4], inp, .little);
+            std.mem.writeInt(u64, b[4..12], h, .little);
+            try mov.appendSlice(arena, &b);
+        }
+        try dir.writeFile(io, .{ .sub_path = rp, .data = mov.items });
+        std.debug.print("movie: wrote {s} ({d} frames, {d}B — input log + state-hash chain)\n", .{ rp, main_inputs.items.len, mov.items.len });
+    }
+
+    // ---------------- deterministic rewind + fork ---------------------------
+    if (rewind_n > 0 and frames >= 16 and snaps.len > 0) {
+        const K = snap_every;
+        const T = (frames / 2 / K) * K; // rewind point with a ring snapshot
+        if (T >= K and T / K < snaps.len) {
+            std.debug.print("\n== time travel: deterministic rewind ==\n", .{});
+            const si = T / K;
+            std.debug.print("  rewinding {d} frames: frame {d} -> {d} (restore snapshot {d})\n", .{ frames - T, frames, T, si });
+            var sink: [SAMPLES_PER_FRAME]i16 = undefined;
+            snaps[si].restore();
+            var match: u32 = 0;
+            var first_bad: u32 = 0xFFFFFFFF;
+            var f2: u32 = T;
+            while (f2 < frames) : (f2 += 1) {
+                c.wr32(c.ADDR_INPUT, autopilot(f2));
+                engine.frame();
+                _ = audio.pull(&sink);
+                if (tt.stateHash(f2) == main_hashes.items[f2]) match += 1 else if (first_bad == 0xFFFFFFFF) first_bad = f2;
+            }
+            if (first_bad == 0xFFFFFFFF) {
+                std.debug.print("  re-simulation: {d}/{d} frame hashes MATCH, final state == main timeline (bit-exact restore)\n", .{ match, frames - T });
+            } else {
+                std.debug.print("  re-simulation DIVERGED @ frame {d} ({d}/{d} match) — restore is not bit-exact!\n", .{ first_bad, match, frames - T });
+            }
+            // alternate timeline: same restore point, perturbed input
+            snaps[si].restore();
+            var diverged_at: u32 = 0xFFFFFFFF;
+            f2 = T;
+            while (f2 < frames) : (f2 += 1) {
+                c.wr32(c.ADDR_INPUT, autopilot(f2) ^ (1 << 3)); // fire bit flipped
+                engine.frame();
+                _ = audio.pull(&sink);
+                if (diverged_at == 0xFFFFFFFF and tt.stateHash(f2) != main_hashes.items[f2]) diverged_at = f2;
+            }
+            if (diverged_at != 0xFFFFFFFF) {
+                std.debug.print("  fork: fire bit inverted @ frame {d} -> timeline diverged at frame {d} (zero re-init, zero reload)\n", .{ T, diverged_at });
+            } else {
+                std.debug.print("  fork: perturbation produced an identical timeline (game ignored the bit here)\n", .{});
+            }
+        }
+    }
+
+    // ---------------- per-system profiler ------------------------------------
+    if (profile) {
+        const Order = struct { ns: u64, calls: u64, idx: u32 };
+        var rows: [c.MAX_FNS]Order = undefined;
+        var n_rows: usize = 0;
+        var total_ns: u64 = engine.prof_integ_ns;
+        i = 0;
+        while (i < c.n_fns) : (i += 1) {
+            rows[n_rows] = .{ .ns = engine.prof_fn_ns[i], .calls = engine.prof_fn_calls[i], .idx = @intCast(i) };
+            total_ns += engine.prof_fn_ns[i];
+            n_rows += 1;
+        }
+        // insertion sort by ns desc (n <= 128)
+        var a: usize = 1;
+        while (a < n_rows) : (a += 1) {
+            const key = rows[a];
+            var b: usize = a;
+            while (b > 0 and rows[b - 1].ns < key.ns) : (b -= 1) rows[b] = rows[b - 1];
+            rows[b] = key;
+        }
+        std.debug.print("\n== profile (per-system wall clock, {d} frames) ==\n", .{frames -| start_frame});
+        var lbuf: [48]u8 = undefined;
+        const show = @min(n_rows, 14);
+        i = 0;
+        while (i < show) : (i += 1) {
+            const r = rows[i];
+            if (r.ns == 0) break;
+            const lbl = fnLabel(&lbuf, r.idx);
+            std.debug.print("  {s: <18} {d: >8} calls  {d: >9.2} ms  {d: >5.1}%\n", .{
+                lbl, r.calls, @as(f64, @floatFromInt(r.ns)) / 1e6,
+                @as(f64, @floatFromInt(r.ns)) / @as(f64, @floatFromInt(total_ns)) * 100.0,
+            });
+        }
+        std.debug.print("  {s: <18} {d: >8} calls  {d: >9.2} ms  {d: >5.1}%\n", .{
+            "integration", engine.prof_integ_calls, @as(f64, @floatFromInt(engine.prof_integ_ns)) / 1e6,
+            @as(f64, @floatFromInt(engine.prof_integ_ns)) / @as(f64, @floatFromInt(total_ns)) * 100.0,
+        });
+        std.debug.print("  scheduled total: {d:.2} ms ({d:.3} ms/frame)\n", .{
+            @as(f64, @floatFromInt(total_ns)) / 1e6,
+            @as(f64, @floatFromInt(total_ns)) / 1e6 / @as(f64, @floatFromInt(frames -| start_frame)),
+        });
+    }
+
+    if (watch) {
+        std.debug.print("watch mode: polling {s} for changes (Ctrl-C to stop)\n", .{in_path});
+        var last_sig: u64 = 0;
+        // stat-based polling
+        var stat_buf: [128]u8 = undefined;
+        _ = &stat_buf;
+        var iter: u32 = 0;
+        while (iter < 100000) : (iter += 1) {
+            io.sleep(Io.Duration.fromMilliseconds(50), .boot) catch {};
+            const fresh = dir.readFile(io, in_path, blob_buf) catch continue;
+            // crude change detect: size + fnv hash
+            var h: u64 = 1469598103934665603;
+            for (fresh) |b| {
+                h ^= b;
+                h *%= 1099511628211;
+            }
+            if (h != last_sig and iter > 0) {
+                if (last_sig != 0) {
+                    std.debug.print("change detected ({d}B) — hot-swapping\n", .{fresh.len});
+                    const preserved = engine.hotSwap(fresh);
+                    // v23.10: the compiled table is pinned to the ORIGINAL
+                    // image — same guard as --patch above.
+                    if (aot_on) {
+                        bridge.lila_aot_uninstall();
+                        aot_on = false;
+                        std.debug.print("  aot: uninstalled for hot-swap — interpreter continues\n", .{});
+                    }
+                    std.debug.print("  hot-swap ok (state preserved: {}) — {d} instrs\n", .{ preserved, c.instr_count });
+                }
+                last_sig = h;
+            }
+        }
+    }
+}

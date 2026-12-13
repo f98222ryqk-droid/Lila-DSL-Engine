@@ -1,0 +1,74 @@
+// morph_blend.lila — the v57 morph-door demo cart (the long-named
+// consumer-surface follow-up since v46/v47/v48: morph targets landed, and
+// the runtime consumer is the CARTRIDGE — the standing fixed-blend
+// idiom, zero engine bytes).
+//
+// The mesh lands as the INDEXED form (mq / mq_idx / mq_m0 / mq_m1 /
+// mq_mw): base verts + per-target POSITION delta arrays + the ONE
+// initial-weight row (Q0.8-of-256, [64, 128] here). The recipe is the
+// v47 blend minus the rig:
+//   pos = bind + w0 * m0 + w1 * m1     (fixed mul256 renorms each term)
+// init() freezes the bind copy; update() derives THIS frame's weights
+// from tick (frame 1 = the LANDED mw row — the landing proof), blends
+// every vertex from the bind copy, then advances tick (the v47
+// consume-then-advance discipline). The weights animate on a 9-phase
+// cycle (the game owns the weight cells; the landed row is the INITIAL
+// state; the per-phase step derives from the mw row itself — a fixed
+// div, exact). The deltas land as 2048 cells (8 units at scale 256.0 =
+// Q24.8, 2^11), so every integer weight cell blends EXACT:
+//   phase p: w0 = 64+16p, w1 = 128-16p
+//     v0/v1.x = -512 + 128p    v2/v3.x = 1536 (INVARIANT — the pinned
+//                              middle rides both targets at a constant
+//                              sum)    v4/v5.x = 2048 - 128p
+mesh mq from "banner.glb" scale 256.0;
+
+game { title: "v57 MORPH BLEND"  width: 512  height: 512 }
+
+global {
+  arr fixed[18] bind   // the base-pose COPY (the v34/v47 doctrine: blend
+                       // from the copy, never from the live array — a
+                       // blend read from the mutated verts would
+                       // accumulate every frame)
+  arr fixed[2] w       // the LIVE weight cells (frame 1 = the landed mw row)
+  arr fixed[2] wstep   // the per-phase weight step, derived ONCE from the
+                       // landed row (mw/4 and mw/8 both = 16 cells here —
+                       // exact fixed divs; 0.0625 is NOT writable as a
+                       // literal, Q24.8 fixed literals cap at 2 decimals)
+  tick: u = 0
+}
+
+fn init() {
+  let i = 0;
+  while (i < 18) {
+    bind[i] = mq[i];
+    i += 1;
+  }
+  w[0] = mq_mw[0];
+  w[1] = mq_mw[1];
+  wstep[0] = mq_mw[0] / 4.0;   // 64/4 = 16 cells — exact
+  wstep[1] = mq_mw[1] / 8.0;   // 128/8 = 16 cells — exact
+}
+
+fn update() {
+  cam3(0.0, -20.0, 4.0, 0, 0);
+  // THE WEIGHTS FOR THIS FRAME — phase p = tick % 9, so frame 1 (tick 0)
+  // blends with the LANDED mw row exactly (the landing proof), and frame
+  // F blends with p = (F-1) % 9. Consume-then-advance: the v47 doctrine
+  // (pose with the current tick, tick AFTER).
+  let p = tick % 9;
+  w[0] = mq_mw[0] + p * wstep[0];
+  w[1] = mq_mw[1] - p * wstep[1];
+  // THE MORPH BLEND — the v57 recipe over every vertex
+  let v = 0;
+  while (v < 6) {
+    mq[v * 3]     = bind[v * 3]     + w[0] * mq_m0[v * 3]     + w[1] * mq_m1[v * 3];
+    mq[v * 3 + 1] = bind[v * 3 + 1] + w[0] * mq_m0[v * 3 + 1] + w[1] * mq_m1[v * 3 + 1];
+    mq[v * 3 + 2] = bind[v * 3 + 2] + w[0] * mq_m0[v * 3 + 2] + w[1] * mq_m1[v * 3 + 2];
+    v += 1;
+  }
+  tick += 1;
+}
+
+fn draw() {
+  draw3di(mq, 6, mq_idx, 12, 0.0, 0.0, 0.0, 0, 0xCC66FFD0);
+}

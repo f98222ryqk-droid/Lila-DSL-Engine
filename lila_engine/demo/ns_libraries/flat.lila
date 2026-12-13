@@ -1,0 +1,126 @@
+// flat.lila — LIBPATROL spelled WITHOUT namespaces: every declaration from
+// the two libraries lives at the root under collision-free names, in the
+// SAME declaration order the include splice produces. This file and
+// host.lila compile to BYTE-IDENTICAL .libyte blobs — the compile-away
+// proof, committed: the wire carries indices, never names.
+//
+// (Generated alongside host/lib_weapons/lib_fx by
+// scripts/gen_v53_fixture_ns.py --check — edit the sources there.)
+game { title: "LIBPATROL"  width: 128  height: 128  wrap: true }
+
+key { #fire }
+
+sprite #bullet (4) { poly [ -1,-5, 1,-5, 1,5, -1,5 ] fill: 0xFFEE88 add: true }
+
+entity Spark {
+  x: fixed  y: fixed
+  t: u8 = 0
+}
+
+struct Panel { w: u8  h: u8 }
+
+global {
+  hud: Panel
+  frame: u16 = 0
+}
+
+entity Bullet {
+  x: fixed  y: fixed  vx: fixed  vy: fixed
+  hp: u8 = 1
+  ttl: u8 = 90
+}
+
+global {
+  shots: u16 = 0
+  ammo: u8 = 64
+}
+
+fn regen() every 240 {
+  ammo = 64;
+}
+
+fn fire(x: fixed, y: fixed, aim: u8) {
+  if (ammo == 0) { return; }
+  ammo = ammo - 1;
+  shots = shots + 1;
+  let vx = aim == 0 ? 2.0 : 0.0;
+  let vy = aim == 0 ? 0.0 : 2.0;
+  spawn Bullet { x: x, y: y, vx: vx, vy: vy, ttl: 90 };
+}
+
+fn damage(b: Bullet) {
+  b.hp = b.hp - 1;
+  if (b.hp == 0) { kill(b); }
+}
+
+pool Trail (64) {
+  x: fixed  y: fixed
+  life: u8 = 30
+}
+
+dict Hits (64)
+
+queue Events (64);
+
+global { total: u8 = 0 }
+
+fn spit(x: fixed, y: fixed) {
+  push Trail { x: x, y: y };
+  mput(Hits, 1, 2);
+  qpush(Events, 7);
+}
+
+fn decay() {
+  for (t: Trail) {
+    t.life = t.life - 1;
+    if (t.life == 0) { remove(t); }
+  }
+}
+
+global { ui_count: u8 = 0 }
+
+fn bump() {
+  ui_count = ui_count + 1;
+}
+
+fn report() {
+  total = ui_count + mlen(Hits);
+}
+
+signal #shot { bump }
+
+collide Bullet vs Spark (8) { on_bullet_spark };
+
+fn on_bullet_spark(b: Bullet, s: Spark) {
+  call damage(b);
+  call spit(s.x, s.y);
+  emit #shot;
+}
+
+fn init() {
+  spawn Spark { x: 64.0, y: 100.0 };
+  call fire(10.0, 20.0, 0);
+  call spit(32.0, 32.0);
+  hud.w = 12;
+  hud.h = 4;
+}
+
+fn update() {
+  frame = frame + 1;
+  if (frame == 30) { call fire(8.0, 8.0, 1); }
+  call decay();
+}
+
+fn update(b: Bullet) {
+  b.ttl = b.ttl - 1;
+  if (b.ttl == 0) { kill(b); }
+}
+
+fn update(s: Spark) {
+  s.t = s.t + 1;
+}
+
+fn draw() {
+  for (b: Bullet) { draw(#bullet, b.x, b.y, 0, 1.0, 0xFFEE88FF); }
+  for (s: Spark) { draw(#bullet, s.x, s.y, 0, 1.0, 0x66CCFFFF); }
+}

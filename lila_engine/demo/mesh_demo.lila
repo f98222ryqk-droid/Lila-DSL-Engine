@@ -1,0 +1,30 @@
+// mesh_demo.lila — v23.5 v6 BAKED COLD-DATA proof cart.
+//
+// Two meshes: the v23.2 pyramid (6 tris — worked before) and a 720-triangle
+// UV sphere (12,960 cells — IMPOSSIBLE under the old data-as-code lowering,
+// which would have needed ~130k instructions against an 8192 budget). The
+// cells ride the v6 baked trailer; the loader copies them into the GARR
+// plane; draw3d renders both. update() wobbles nothing — the point is the
+// data path, determinism, and the cart's size (cells cost 4B each, not
+// ~60B of opcode stream).
+
+game { title: "MESH V6"  width: 512  height: 512 }
+
+mesh pyramid from "pyramid.obj" scale 1.0;
+mesh ball    from "sphere.obj"  scale 1.0;
+
+global { ang: ang = 0 }
+
+fn init() {
+}
+
+fn update() {
+  ang += 13;                       // spin both meshes; deterministic
+}
+
+fn draw() {
+  // pyramid near the left, flat-shaded gold
+  draw3d(pyramid, 6, 120.0, 260.0, 0.0, ang, 0xFFCC8822);
+  // sphere right — 642 tris through the baked plane
+  draw3d(ball, 720, 380.0, 260.0, 0.0, (4096 - ang), 0xFF4488FF);
+}

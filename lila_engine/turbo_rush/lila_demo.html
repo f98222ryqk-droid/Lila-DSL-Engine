@@ -1,0 +1,989 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TURBO RUSH — LILA Transpiler Live Demo</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #050709; --panel: #0b0e12; --panel2: #131820;
+    --border: #234; --border2: #345;
+    --fg: #cde; --fg2: #9cf; --muted: #678; --dim: #456;
+    --ok: #8f8; --warn: #fc6; --err: #f88; --accent: #9cf;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; min-height: 100vh;
+    background: var(--bg); color: var(--fg);
+    font: 13px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, "Courier New", monospace;
+  }
+  body { display: flex; flex-direction: column; }
+
+  /* ---------- top bar ---------- */
+  header.topbar {
+    background: linear-gradient(180deg, #0e1622 0%, #07090f 100%);
+    border-bottom: 1px solid var(--border2);
+    padding: 8px 18px;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  }
+  header.topbar h1 {
+    margin: 0; font-size: 16px; font-weight: 600; letter-spacing: .04em;
+    color: var(--fg2);
+  }
+  header.topbar h1 b { color: var(--warn); }
+  header.topbar .meta {
+    color: var(--muted); font-size: 11px; letter-spacing: .03em;
+  }
+  nav.tabs {
+    margin-left: auto; display: flex; gap: 2px;
+  }
+  nav.tabs button {
+    background: transparent; color: var(--muted);
+    border: 1px solid transparent; border-bottom: none;
+    padding: 8px 18px; font: inherit; cursor: pointer;
+    border-radius: 4px 4px 0 0;
+    letter-spacing: .04em;
+  }
+  nav.tabs button:hover { color: var(--fg); background: var(--panel2); }
+  nav.tabs button.active {
+    color: var(--fg2); background: var(--panel);
+    border-color: var(--border2);
+  }
+
+  /* ---------- main ---------- */
+  main {
+    flex: 1; padding: 18px; max-width: 1400px; margin: 0 auto; width: 100%;
+  }
+  section.tab-panel { display: none; }
+  section.tab-panel.active { display: block; }
+
+  /* ---------- shared ---------- */
+  h2 {
+    margin: 0 0 12px; font-size: 14px; font-weight: 600;
+    color: var(--fg2); letter-spacing: .04em;
+  }
+  h2 .sub { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 8px; }
+  pre, code { font: inherit; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; }
+  .col { flex: 1; min-width: 320px; }
+
+  /* ---------- play tab ---------- */
+  #play-frame {
+    width: 100%; height: 78vh; min-height: 480px;
+    border: 1px solid var(--border2); background: #000;
+    border-radius: 4px;
+  }
+  .play-info {
+    margin-top: 12px; padding: 12px 14px;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 4px; color: var(--muted); font-size: 12px;
+  }
+  .play-info b { color: var(--fg2); }
+
+  /* ---------- lila tab ---------- */
+  /* the original game's checkered start/finish frame around the canvas */
+  .lila-frame {
+    position: relative; width: min(96vmin, 768px); margin: 0 auto;
+    padding: 8px 0;
+    background: repeating-conic-gradient(#1F3864 0% 25%, #fff 0% 50%) 0 0 / 16px 16px;
+    border-radius: 4px;
+  }
+  #lila-canvas {
+    width: 100%; aspect-ratio: 4 / 3;
+    image-rendering: auto; background: #9FDDF7;
+    display: block;
+  }
+  .lila-hints {
+    display: flex; justify-content: space-between; max-width: min(96vmin, 768px);
+    margin: 6px auto 0; color: var(--muted); font-size: 10px; letter-spacing: .05em;
+  }
+  #lila-hud {
+    margin-top: 10px; display: flex; gap: 18px; flex-wrap: wrap; justify-content: center;
+    color: var(--muted); font-size: 11px; letter-spacing: .04em;
+  }
+  #lila-hud b { color: var(--fg2); font-weight: 600; }
+  #lila-hud .err { color: var(--err); }
+  #lila-hud .ok  { color: var(--ok); }
+  #lila-banner {
+    margin: 8px auto; max-width: 640px; padding: 8px 14px; display: none;
+    background: #300; color: var(--err); border: 1px solid #a55;
+    border-radius: 4px; text-align: center;
+  }
+  .lila-info {
+    margin-top: 12px; padding: 12px 14px;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 4px; color: var(--muted); font-size: 12px;
+    max-width: 640px; margin-left: auto; margin-right: auto;
+  }
+
+  /* ---------- transpiler tab ---------- */
+  .tx-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .tx-layout { grid-template-columns: 1fr; } }
+  .tx-panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 4px; padding: 12px 14px;
+    display: flex; flex-direction: column;
+  }
+  .tx-panel h3 {
+    margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--fg2);
+    letter-spacing: .04em;
+  }
+  .tx-toolbar {
+    display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap;
+  }
+  .tx-toolbar button, .tx-toolbar select, .tx-toolbar label {
+    background: var(--panel2); color: var(--fg); border: 1px solid var(--border2);
+    padding: 5px 11px; font: inherit; font-size: 11px; cursor: pointer;
+    border-radius: 3px; letter-spacing: .03em;
+  }
+  .tx-toolbar button:hover { background: #1a2434; border-color: var(--fg2); }
+  .tx-toolbar button.primary {
+    background: #1a3a5e; border-color: var(--fg2); color: var(--fg2);
+  }
+  .tx-toolbar button.primary:hover { background: #244e7a; }
+  .tx-toolbar label {
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  }
+  textarea#tx-src, textarea#tx-out {
+    flex: 1; min-height: 320px; resize: vertical;
+    background: #07090f; color: #cde;
+    border: 1px solid var(--border); border-radius: 3px;
+    padding: 8px; font: 11px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    white-space: pre; overflow: auto;
+  }
+  textarea#tx-out { color: #9ad; }
+
+  .tx-summary {
+    margin-top: 12px; padding: 12px 14px;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 4px;
+  }
+  .tx-score-row {
+    display: flex; align-items: center; gap: 16px; margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .tx-score {
+    font-size: 32px; font-weight: 700; color: var(--ok);
+    line-height: 1; min-width: 90px;
+  }
+  .tx-score.warn { color: var(--warn); }
+  .tx-score.err  { color: var(--err); }
+  .tx-score small { font-size: 11px; color: var(--muted); font-weight: 400; }
+  .tx-stats {
+    display: flex; gap: 14px; flex-wrap: wrap;
+    color: var(--muted); font-size: 11px;
+  }
+  .tx-stats span b { color: var(--fg2); font-weight: 600; }
+  .tx-stats .ok b  { color: var(--ok); }
+  .tx-stats .err b { color: var(--err); }
+  .tx-stats .warn b { color: var(--warn); }
+
+  .tx-cat-list {
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .tx-cat {
+    border: 1px solid var(--border); border-radius: 3px;
+    padding: 8px 12px;
+    background: #07090f;
+  }
+  .tx-cat.hard     { border-left: 3px solid var(--err); }
+  .tx-cat.excluded { border-left: 3px solid var(--warn); }
+  .tx-cat.syntax   { border-left: 3px solid var(--accent); }
+  .tx-cat-head {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 6px;
+  }
+  .tx-cat-name {
+    color: var(--fg2); font-weight: 600; letter-spacing: .03em;
+    font-size: 12px;
+  }
+  .tx-cat-count {
+    color: var(--muted); font-size: 11px;
+  }
+  .tx-cat-count b { color: var(--fg); font-weight: 600; }
+  .tx-cat-remed {
+    color: var(--muted); font-size: 11px; line-height: 1.5;
+    margin-bottom: 4px;
+  }
+  .tx-cat-ex {
+    color: var(--dim); font-size: 10px; line-height: 1.4;
+  }
+  .tx-cat-ex div { margin-top: 2px; }
+  .tx-cat-ex .ln { color: var(--fg2); }
+
+  .tx-empty {
+    text-align: center; color: var(--dim); padding: 24px;
+    font-style: italic;
+  }
+
+  /* ---------- footer ---------- */
+  footer {
+    padding: 10px 18px; border-top: 1px solid var(--border);
+    color: var(--muted); font-size: 11px; letter-spacing: .03em;
+    text-align: center;
+  }
+  footer code { color: var(--fg2); }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <h1>TURBO<b>RUSH</b> — LILA Transpiler Live Demo</h1>
+  <span class="meta">TS/C# → .lila → .libyte → lila.wasm · all client-side</span>
+  <nav class="tabs">
+    <button data-tab="play" class="active">▶ Play Turbo Rush</button>
+    <button data-tab="lila">▦ Lila Version</button>
+    <button data-tab="tx">⚙ Transpiler</button>
+  </nav>
+</header>
+
+<main>
+
+<!-- ============================================================ -->
+<!-- TAB 1: PLAY — the real WebGL turbo-rush.html in an iframe    -->
+<!-- ============================================================ -->
+<section class="tab-panel active" data-panel="play">
+  <h2>Play Turbo Rush <span class="sub">the original WebGL/TS game — exactly as uploaded</span></h2>
+  <iframe id="play-frame" src="turbo-rush.html"></iframe>
+  <div class="play-info">
+    This is <code>turbo-rush.html</code> running natively in your browser via WebGL.
+    Hold <b>←/→</b> or <b>A/D</b> to steer · hold <b>SPACE</b> or <b>W</b> or the ⚡ button for turbo ·
+    <b>ESC</b> pauses · <b>P</b> pauses · <b>M</b> mutes · pick a car color, type a name, hit START.
+    Three crashes = wrecked. Coins refill the boost meter. Ramps give BIG AIR.
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<!-- TAB 2: LILA — the transpiler's turbo_rush.lila on the engine -->
+<!-- ============================================================ -->
+<section class="tab-panel" data-panel="lila">
+  <h2>Lila Version <span class="sub">turbo_rush_sim.ts → transpiler → .lila → lilac → .libyte → lila.wasm → Canvas2D</span></h2>
+  <div class="lila-frame">
+    <canvas id="lila-canvas" width="512" height="384"></canvas>
+  </div>
+  <div class="lila-hints"><span>◀ HOLD steer</span><span>A/D or ←/→ · SPACE/W turbo · X/Enter start · P pause</span><span>HOLD steer ▶</span></div>
+  <div id="lila-banner"></div>
+  <div id="lila-hud"><span id="lila-status">booting…</span></div>
+  <div class="lila-info">
+    The transpiler's own output, on the real engine: <code>turbo_rush_sim.ts</code> is lowered by the same
+    <code>transpiler.bundle.js</code> that runs in the Transpiler tab (Law 5 folds <code>M.lookAt</code> → <code>cam3</code>,
+    <code>draw(G.box, M.mul(M.trans, M.scale), col)</code> → baked mesh slots + <code>draw3d</code>, and
+    <code>M.rotZ/M.rotX</code> literal angles → baked posed meshes), the result
+    (<code>turbo_rush.lila</code> + 43 <code>.obj</code> mesh files) is compiled to <code>turbo_rush.libyte</code>, and the cart
+    boots in <code>lila.wasm</code> — the engine's v11 mesh pass projects every triangle through the cam3 pinhole
+    into the shared vertex stream this canvas paints. <b>v3.1 — the feature-parity pass</b>, VLM-reviewed frame by
+    frame against the original WebGL game: horizon mountains with snow caps, drifting world-anchored clouds
+    (proj3 billboards), camera shake on crash, boost camera pull-back, menu orbit + turntable, steering yaw
+    with offset-rotated parts, landing squash + dust + BIG AIR bonus, floating score popups, coin zigzags +
+    ramp arcs + bob, wobble + ramp-riding traffic, full-depth dashes/bands, and the game-over stat card.
+    Plus the quiet-bug hunt: TS <code>22 / 60</code> is float division but .lila types two Int literals as INTEGER
+    division — gravity, the boost drain and the particle fall were silently ZERO in v3 (the car flew off to
+    infinity after the first ramp); the transpiler now coerces Int-literal divisions to fixed, and the
+    player paints ABOVE traffic (v3 declared it first, so passing cars overpainted it). 100/100 · 0 hard
+    violations · 0 dropped verts. Keys: <b>←/→/A/D</b> steer · <b>SPACE/W</b> turbo · <b>X/Enter</b> start/restart ·
+    <b>P</b> pause. Best score persists via SRAM/localStorage.
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<!-- TAB 3: TRANSPILER — live in-browser TS/C# → .lila            -->
+<!-- ============================================================ -->
+<section class="tab-panel" data-panel="tx">
+  <h2>Transpiler <span class="sub">live TS/C# → .lila lowering, in your browser, no server</span></h2>
+
+  <div class="tx-layout">
+    <div class="tx-panel">
+      <h3>Source · TS or C#</h3>
+      <div class="tx-toolbar">
+        <button id="tx-load-turbo"  title="load upload/turbo-rush.ts (raw WebGL game — stress test)">load turbo-rush.ts</button>
+        <button id="tx-load-sim"    title="load turbo_rush_sim.ts — the sim core (arrow-fns + packed u32 colors + Law 5 3D) → 100/100">load turbo_rush_sim.ts ★</button>
+        <button id="tx-load-lilats" title="load turbo_rush_lila.ts (the v1-sprite port)">load Lila-shape TS</button>
+        <button id="tx-load-cs"     title="load a small C# sample">load C# sample</button>
+        <button id="tx-load-plain"  title="load plain_racer.ts">load plain_racer.ts</button>
+        <button id="tx-clear">clear</button>
+        <label>lang: <select id="tx-lang">
+          <option value="auto">auto-detect</option>
+          <option value="ts">TypeScript</option>
+          <option value="cs">C#</option>
+        </select></label>
+      </div>
+      <textarea id="tx-src" spellcheck="false" placeholder="// paste TS or C# here, or click a loader above
+// then click Transpile (Survey) to see the lowering + summary"></textarea>
+    </div>
+
+    <div class="tx-panel">
+      <h3>Output · .lila + summary</h3>
+      <div class="tx-toolbar">
+        <button id="tx-run-strict"  class="primary">Transpile (strict)</button>
+        <button id="tx-run-survey"  class="primary">Transpile (Survey)</button>
+        <button id="tx-copy"        title="copy .lila output to clipboard">copy .lila</button>
+        <button id="tx-download"    title="download .lila">download</button>
+      </div>
+      <textarea id="tx-out" spellcheck="false" placeholder="// transpiler output appears here."></textarea>
+    </div>
+  </div>
+
+  <div class="tx-summary" id="tx-summary">
+    <div class="tx-empty">Click <b>Transpile</b> to see the summary: score, auto-lowerings, hard violations, host-surface exclusions — aggregated into actionable categories with remediation hints.</div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  pipeline: <code>turbo-rush.ts</code> → <code>transpiler.bundle.js</code> (in-browser) → <code>turbo_rush.lila</code> → <code>lilac.wasm</code> → <code>turbo_rush.libyte</code> → <code>lila.wasm</code> → Canvas2D
+</footer>
+
+<!-- ============================================================ -->
+<!-- TRANSPILER BUNDLE                                            -->
+<!-- ============================================================ -->
+<script src="transpiler.bundle.js"></script>
+
+<!-- ============================================================ -->
+<!-- TAB SWITCHING                                                -->
+<!-- ============================================================ -->
+<script>
+(() => {
+"use strict";
+const tabs = document.querySelectorAll('nav.tabs button');
+const panels = document.querySelectorAll('section.tab-panel');
+tabs.forEach(btn => btn.addEventListener('click', () => {
+  const name = btn.dataset.tab;
+  tabs.forEach(b => b.classList.toggle('active', b === btn));
+  panels.forEach(p => p.classList.toggle('active', p.dataset.panel === name));
+  if (name === 'lila') window.dispatchEvent(new Event('lila-tab-active'));
+}));
+})();
+</script>
+
+<!-- ============================================================ -->
+<!-- LILA ENGINE HOST (turbo_rush.lila -> wasm -> canvas)         -->
+<!-- ============================================================ -->
+<script>
+(() => {
+"use strict";
+
+const SPF       = 735;        // 44100/60
+const TICK      = 1 / 60;
+const CANVAS_W  = 512;
+const CANVAS_H  = 384;
+const RING_LEN  = 1 << 14;
+const RING_MASK = RING_LEN - 1;
+
+const ERR_NAMES = {
+  0:"ok", [-1]:"bad magic", [-2]:"bad version", [-3]:"blob too big",
+  [-4]:"truncated", [-5]:"bad huffman", [-6]:"bad header",
+  [-7]:"LIMIT entities", [-8]:"LIMIT fns", [-9]:"LIMIT tables",
+  [-10]:"LIMIT scenes", [-11]:"LIMIT texts", [-12]:"LIMIT sprites",
+  [-13]:"LIMIT sprite verts", [-14]:"LIMIT music", [-15]:"LIMIT sfx",
+  [-16]:"LIMIT anims", [-17]:"LIMIT typed fields", [-18]:"LIMIT pool",
+  [-19]:"LIMIT instrs", [-20]:"LIMIT spawn tf-list", [-21]:"LIMIT entity types",
+};
+
+const KEYMAP = {
+  ArrowLeft: 1 << 0, KeyA: 1 << 0,
+  ArrowRight: 1 << 1, KeyD: 1 << 1,
+  ArrowUp: 1 << 2, KeyW: 1 << 2, Space: 1 << 2,
+  KeyX: 1 << 3, Enter: 1 << 3, ArrowDown: 1 << 3, KeyS: 1 << 3,
+  KeyP: 1 << 4,
+};
+
+const cv       = document.getElementById("lila-canvas");
+const ctx      = cv.getContext("2d");
+const statusEl = document.getElementById("lila-status");
+const banner   = document.getElementById("lila-banner");
+cv.width = CANVAS_W; cv.height = CANVAS_H;
+
+function setStatus(s) { statusEl.innerHTML = s; }
+function fail(msg) {
+  banner.style.display = "block"; banner.textContent = msg;
+  setStatus(`<span class="err">${msg}</span>`);
+  throw new Error(msg);
+}
+
+let inputMask = 0;
+addEventListener("keydown", (e) => {
+  // Only steal keys when the Lila tab is active
+  const lilaActive = document.querySelector('section.tab-panel.active')?.dataset.panel === 'lila';
+  if (!lilaActive) return;
+  if (e.code === "KeyP" || e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
+  const bit = KEYMAP[e.code];
+  if (bit) { inputMask |= bit; unlockAudio(); }
+});
+addEventListener("keyup", (e) => {
+  const bit = KEYMAP[e.code];
+  if (bit) { inputMask &= ~bit; }
+});
+addEventListener("blur", () => { inputMask = 0; });
+
+let actx = null, node = null;
+const ring = new Float32Array(RING_LEN);
+let ringW = 0, ringR = 0, underruns = 0;
+function unlockAudio() {
+  if (actx) { if (actx.state === "suspended") actx.resume(); return; }
+  try { actx = new AudioContext({ sampleRate: 44100 }); }
+  catch (e) { actx = new AudioContext(); }
+  node = actx.createScriptProcessor(2048, 0, 1);
+  node.onaudioprocess = (e) => {
+    const out = e.outputBuffer.getChannelData(0);
+    for (let i = 0; i < out.length; i++) {
+      if (ringR < ringW) out[i] = ring[ringR++ & RING_MASK];
+      else { out[i] = 0; underruns++; }
+    }
+  };
+  node.connect(actx.destination);
+}
+
+async function fetchBytes(name) {
+  const r = await fetch(name);
+  if (!r.ok) fail(`cannot fetch ${name}: HTTP ${r.status}`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+async function fetchText(name) {
+  const r = await fetch(name);
+  if (!r.ok) fail(`cannot fetch ${name}: HTTP ${r.status}`);
+  return await r.text();
+}
+
+let cex = null, cmem = null;
+async function compileInBrowser(text) {
+  if (!cex) {
+    const bytes = await fetchBytes("lilac.wasm");
+    const mod = await WebAssembly.instantiate(bytes, {});
+    cex = mod.instance.exports; cmem = cex.memory;
+  }
+  const srcPtr = cex.lilac_web_src_ptr();
+  const srcCap = cex.lilac_web_src_cap();
+  const src = new TextEncoder().encode(text);
+  if (src.length > srcCap) fail(`source is ${src.length} B — exceeds the ${srcCap} B staging buffer`);
+  new Uint8Array(cmem.buffer, srcPtr, src.length).set(src);
+  const rc = cex.lilac_web_compile(srcPtr, src.length);
+  if (rc === 0) {
+    const len = cex.lilac_web_cart_len();
+    const cart = new Uint8Array(cmem.buffer, cex.lilac_web_cart_ptr(), len).slice();
+    const p0 = cex.lilac_web_report();
+    const z = new Uint8Array(cmem.buffer, p0).indexOf(0);
+    const json = JSON.parse(new TextDecoder().decode(new Uint8Array(cmem.buffer, p0, z)));
+    return { ok: true, cart, json };
+  }
+  const elen = cex.lilac_web_err_len();
+  const err = new TextDecoder().decode(new Uint8Array(cmem.buffer, cex.lilac_web_err_ptr(), elen));
+  return { ok: false, err };
+}
+
+let ex = null, mem = null, memBase = 0, blobPtr = 0, sramPtr = 0;
+let scratchOff = 0, pcmView = null, capVerts = 6000;
+function remakeViews() {
+  pcmView = new Int16Array(mem.buffer, memBase + scratchOff, SPF);
+}
+
+async function bootEngine(cart) {
+  const wasmBytes = await fetchBytes("lila.wasm");
+  const mod = await WebAssembly.instantiate(wasmBytes, {});
+  ex = mod.instance.exports;
+  for (const need of ["memory", "lila_init", "lila_frame", "lila_input_set",
+                      "lila_stream_ptr", "lila_stream_count", "lila_audio_fill",
+                      "lila_mem_ptr", "lila_blob_ptr", "lila_sram_ptr", "lila_sram_dirty"])
+    if (!(need in ex)) fail(`lila.wasm is missing export "${need}"`);
+  mem = ex.memory;
+  memBase = ex.lila_mem_ptr();
+  blobPtr = ex.lila_blob_ptr();
+  sramPtr = ex.lila_sram_ptr();
+  try {
+    const saved = localStorage.getItem("turbo_rush_sram_v1");
+    if (saved) {
+      const s = atob(saved), a = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+      new Uint8Array(mem.buffer, sramPtr, 256).set(a);
+    }
+  } catch (e) { /* storage unavailable */ }
+  new Uint8Array(mem.buffer, blobPtr, cart.length).set(cart);
+  const rc = ex.lila_init(blobPtr, cart.length);
+  if (rc !== 0) fail(`lila_init failed: rc=${rc} (${ERR_NAMES[rc] || "unknown"})`);
+  // v3.2: arm the 3D fidelity knobs — zbuf3d (bit 0) makes every 3D tri
+  // token carry its 12-bit view depth (render3d.zig tok3d, the v12 z-buffer
+  // stream variant), so the host can depth-order instead of trusting the
+  // draw3d painter's sort across meshes (wheels vs chassis vs road).
+  // Hash-neutral by doctrine (engine_config.zig: the knob lives outside
+  // c.mem; determinism guarantees are unchanged) — but the STREAM content
+  // differs, which is exactly the visual fix. Sky-dusk/vignette off.
+  if (ex.lila_set_render_knob) {
+    ex.lila_set_render_knob(0, 1);   // zbuf3d: 3D tris ship view depth
+    if (ex.lila_set_light3d) ex.lila_set_light3d(1); // per-face sun shading
+    if (ex.lila_set_fog3d)   ex.lila_set_fog3d(1);   // per-vertex distance fog
+    console.log("render knobs: zbuf3d=1 light3d=" + (ex.lila_set_light3d ? 1 : 0) +
+                " fog3d=" + (ex.lila_set_fog3d ? 1 : 0) +
+                " (mask " + (ex.lila_render_knobs ? ex.lila_render_knobs() : "?") + ")");
+  }
+  capVerts = ex.lila_cap_verts ? ex.lila_cap_verts() : 6000;
+  scratchOff = (ex.lila_stream_ptr() - memBase + capVerts * 14 + 4095) & ~4095;
+  remakeViews();
+  // Debug/automation hook: lets tests drive input + read engine state.
+  window.__lila_debug = {
+    setMask: (m) => { inputMask = m >>> 0; },
+    getMask: () => inputMask >>> 0,
+    pressFor: (ms, m) => { inputMask = (m || 8) >>> 0; setTimeout(() => { inputMask = 0; }, ms); },
+    ex: () => ex, mem: () => mem, memBase: () => memBase,
+    frame: () => { const dv = new DataView(mem.buffer); return dv.getUint32(memBase + 0x0004, true); },
+  };
+  setStatus(`<span class="ok">running</span> — ${cart.length} B cart, ${ex.lila_version()} abi`);
+  requestAnimationFrame(loop);
+}
+
+let last = 0, acc = 0, frames = 0;
+const fillCache = new Map();
+
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (last === 0) last = t;
+  acc += Math.min((t - last) / 1000, 5 * TICK);
+  last = t;
+  let steps = 0;
+  while (acc >= TICK && steps < 5) {
+    ex.lila_input_set(inputMask >>> 0);
+    ex.lila_frame();
+    const got = ex.lila_audio_fill(scratchOff, SPF);
+    if (got > 0) {
+      if (ringW - ringR >= RING_LEN) ringR++;
+      for (let i = 0; i < got; i++) ring[ringW++ & RING_MASK] = pcmView[i] / 32768;
+    }
+    acc -= TICK; steps++;
+  }
+  if (steps === 5) acc = 0;
+  renderStream();
+  if (ex.lila_sram_dirty()) {
+    try {
+      const bytes = new Uint8Array(mem.buffer, sramPtr, 256);
+      let s = ""; for (let i = 0; i < 256; i++) s += String.fromCharCode(bytes[i]);
+      localStorage.setItem("turbo_rush_sram_v1", btoa(s));
+    } catch (e) { /* storage unavailable */ }
+  }
+  if (++frames % 15 === 0) updateHud();
+}
+
+function renderStream() {
+  const n = ex.lila_stream_count();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  // Sky: the engine's day fog color at the horizon, a touch deeper blue up
+  // top — the same subtle ramp the original's CSS sky paints.
+  const sky = ctx.createLinearGradient(0, 0, 0, CANVAS_H * 0.45);
+  sky.addColorStop(0, "#98CFEA");
+  sky.addColorStop(1, "#9FDDF7");
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+  if (n <= 0) return;
+  let count = Math.min(n, capVerts);
+  count -= count % 3;
+  const dv = new DataView(mem.buffer, ex.lila_stream_ptr(), count * 14);
+
+  // Canvas2D has no per-pixel Gouraud: a tri filled flat with one vertex's
+  // color posterizes the engine's per-vertex distance fog on big tris (the
+  // ground aprons run 0→full fog inside ONE tri). This host paints fogged
+  // tris as LINEAR GRADIENTS whose stops are sampled perspective-correct
+  // (the view depth rides the token, tok3d bits 4..15) — GPU-smooth fog
+  // ramps, zero banding, and seams agree between adjacent tris because
+  // the same depth always samples the same color. Depth-fogged 3D tris
+  // ramp along screen Y (fog is a function of view depth, which maps to
+  // y); flat-depth sprite tris (two-tone fill/grad discs) ramp along their
+  // max-color-delta edge — for fan discs that is center→rim: a true radial
+  // falloff. Tris too small to show a ramp flat-fill cheaply.
+  function chan(c, s) { return (c >>> s) & 255; }
+  function edge(ax, ay, bx, by, px, py) { return (bx - ax) * (py - ay) - (by - ay) * (px - ax); }
+  function colDist(a, b) {
+    return Math.abs(chan(a, 24) - chan(b, 24)) + Math.abs(chan(a, 16) - chan(b, 16)) +
+           Math.abs(chan(a, 8) - chan(b, 8)) + Math.abs((a & 255) - (b & 255));
+  }
+  function gradFill(x0, y0, c0, t0, x1, y1, c1, t1, x2, y2, c2, t2) {
+    const dr = colDist(c0, c1) + colDist(c1, c2) + colDist(c0, c2);
+    const area2 = Math.abs(edge(x0, y0, x1, y1, x2, y2));
+    if (dr < 24 || area2 < 200) return false; // flat fill is enough
+    const dep = (t) => Math.max((t >>> 4) & 0xFFF, 1);
+    const d0 = dep(t0), d1 = dep(t1), d2 = dep(t2);
+    const w0 = 1 / d0, w1 = 1 / d1, w2 = 1 / d2;
+    // SIGNED area (matching the edges' winding): dividing by the absolute
+    // value flips every barycentric negative on one winding — they clamp to
+    // zero and the fill collapses to rgba(0,0,0,0), i.e. paints NOTHING
+    // (the v2/v3 "pale ground" bug: the ground tris silently vanished).
+    const area = edge(x0, y0, x1, y1, x2, y2) || 1;
+    // perspective-correct color at a screen point (barycentrics clamped in)
+    function colArr(px, py) {
+      let b0 = edge(x1, y1, x2, y2, px, py) / area;
+      let b1 = edge(x2, y2, x0, y0, px, py) / area;
+      let b2 = edge(x0, y0, x1, y1, px, py) / area;
+      b0 = Math.max(b0, 0); b1 = Math.max(b1, 0); b2 = Math.max(b2, 0);
+      const s = b0 + b1 + b2 || 1;
+      b0 /= s; b1 /= s; b2 /= s;
+      const k0 = b0 * w0, k1 = b1 * w1, k2 = b2 * w2, k = k0 + k1 + k2 || 1;
+      return [
+        (k0 * chan(c0, 24) + k1 * chan(c1, 24) + k2 * chan(c2, 24)) / k,
+        (k0 * chan(c0, 16) + k1 * chan(c1, 16) + k2 * chan(c2, 16)) / k,
+        (k0 * chan(c0, 8) + k1 * chan(c1, 8) + k2 * chan(c2, 8)) / k,
+        (k0 * (c0 & 255) + k1 * (c1 & 255) + k2 * (c2 & 255)) / k,
+      ];
+    }
+    // midpoint x of the tri's intersection with the row y (null: no crossing)
+    function rowMid(y) {
+      const xs = [];
+      const vx = [x0, x1, x2], vy = [y0, y1, y2];
+      for (let e = 0; e < 3; e++) {
+        const ax = vx[e], ay = vy[e], bx = vx[(e + 1) % 3], by = vy[(e + 1) % 3];
+        if ((ay <= y && by >= y) || (by <= y && ay >= y)) {
+          if (ay !== by) xs.push(ax + (bx - ax) * (y - ay) / (by - ay));
+          else { xs.push(ax); xs.push(bx); }
+        }
+      }
+      if (xs.length < 2) return null;
+      xs.sort((a, b) => a - b);
+      return (xs[0] + xs[xs.length - 1]) / 2;
+    }
+    let ax, ay, bx, by;
+    let flatDepth = d0 === d1 && d1 === d2;
+    if (flatDepth) {
+      // flat-depth sprite tri: ramp along the max-color-delta edge
+      const e01 = colDist(c0, c1), e12 = colDist(c1, c2), e20 = colDist(c2, c0);
+      if (e01 >= e12 && e01 >= e20) { ax = x0; ay = y0; bx = x1; by = y1; }
+      else if (e12 >= e20)          { ax = x1; ay = y1; bx = x2; by = y2; }
+      else                          { ax = x2; ay = y2; bx = x0; by = y0; }
+    } else {
+      // depth-fogged 3D tri: fog rides view depth — ramp along screen y,
+      // CLAMPED to the visible canvas rows. The giant near-clipped ground
+      // aprons span thousands of rows below the screen; an unclamped ramp
+      // would crush every visible row into the first stop interval and
+      // wash the whole near field with the horizon fog.
+      ay = Math.min(y0, y1, y2); by = Math.max(y0, y1, y2);
+      if (by < -16 || ay > CANVAS_H + 16) return false; // off-canvas band
+      ay = Math.max(ay, -16); by = Math.min(by, CANVAS_H + 16);
+      if (by - ay < 2) return false;
+      ax = 0; bx = 0;
+    }
+    // sample point on the axis (fog tris: the row's midpoint inside the tri)
+    function sampleAt(t) {
+      if (flatDepth) return [ax + (bx - ax) * t, ay + (by - ay) * t];
+      const py = ay + (by - ay) * t;
+      const mx = rowMid(py);
+      return [mx === null ? ax + (bx - ax) * t : mx, py];
+    }
+    // ADAPTIVE stops: bisect the interval whose midpoint color deviates most
+    // from the linear in-between color, until 12 stops or the deviation is
+    // sub-perceptual. Perspective compresses the far ground into a few rows
+    // near the horizon, so the color turns fast exactly there — the stops
+    // self-cluster over the transition and the near field stays clean.
+    const stops = [[0, colArr(...sampleAt(0))], [1, colArr(...sampleAt(1))]];
+    for (let iter = 0; iter < 10 && stops.length < 12; iter++) {
+      let worst = 6, wi = -1, wT = 0, wC = null;
+      for (let i = 0; i < stops.length - 1; i++) {
+        const tm = (stops[i][0] + stops[i + 1][0]) / 2;
+        if (tm - stops[i][0] < 0.004 || stops[i + 1][0] - tm < 0.004) continue;
+        const cm = colArr(...sampleAt(tm));
+        const A = stops[i][1], B = stops[i + 1][1];
+        const err = Math.abs(cm[0] - (A[0] + B[0]) / 2) + Math.abs(cm[1] - (A[1] + B[1]) / 2) +
+                    Math.abs(cm[2] - (A[2] + B[2]) / 2) + Math.abs(cm[3] - (A[3] + B[3]) / 2);
+        if (err > worst) { worst = err; wi = i; wT = tm; wC = cm; }
+      }
+      if (wi < 0) break;
+      stops.splice(wi + 1, 0, [wT, wC]);
+    }
+    const g = ctx.createLinearGradient(ax, ay, bx, by);
+    for (const s of stops) {
+      g.addColorStop(s[0], "rgba(" + Math.round(s[1][0]) + "," + Math.round(s[1][1]) +
+        "," + Math.round(s[1][2]) + "," + (s[1][3] / 255).toFixed(3) + ")");
+    }
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.closePath();
+    ctx.fill();
+    return true;
+  }
+
+  // v3.2: DEPTH-AWARE TRI ORDER. The engine's draw3d painter-sorts WITHIN
+  // one mesh call, but the stream interleaves calls (ground strips, ramps,
+  // cars, wheels, HUD sprites) in draw order — a wheel drawn after the
+  // chassis could still underpaint a nearer ramp. With zbuf3d armed, every
+  // 3D tri's token (bit 3 set) carries a 12-bit view depth (bits 4..15);
+  // 2D sprite tris carry token 0/1. Paint: opaque 3D farthest-first, then
+  // 2D sprites in order, then additive (tok bit 0) tris last — the sun
+  // bloom and boost glow composite over everything.
+  const tris = [];
+  for (let i = 0; i < count; i += 3) {
+    const o0 = i * 14;
+    tris.push({
+      x0: dv.getInt16(o0, true),      y0: dv.getInt16(o0 + 2, true),
+      x1: dv.getInt16(o0 + 14, true), y1: dv.getInt16(o0 + 16, true),
+      x2: dv.getInt16(o0 + 28, true), y2: dv.getInt16(o0 + 30, true),
+      rgba: dv.getUint32(o0 + 8, true),
+      tok:  dv.getUint16(o0 + 12, true),
+      c1:   dv.getUint32(o0 + 14 + 8, true), c2: dv.getUint32(o0 + 28 + 8, true),
+      t1:   dv.getUint16(o0 + 14 + 12, true), t2: dv.getUint16(o0 + 28 + 12, true),
+      idx: i / 3,
+    });
+  }
+  const depth = (t) => (t.tok & 0x8) ? Math.max((t.tok >>> 4) & 0xFFF, (t.t1 >>> 4) & 0xFFF, (t.t2 >>> 4) & 0xFFF) : -1;
+  const is3d = (t) => (t.tok & 0x8) !== 0 || (t.t1 & 0x8) !== 0 || (t.t2 & 0x8) !== 0;
+  const isAdd = (t) => (t.tok & 1) !== 0;
+  tris.sort((a, b) => {
+    const A3 = is3d(a) ? 0 : 1, B3 = is3d(b) ? 0 : 1;
+    if (A3 !== B3) return A3 - B3;              // 3D first, 2D after
+    if (A3 === 1) return a.idx - b.idx;         // 2D: stream order
+    const Aa = isAdd(a) ? 1 : 0, Ba = isAdd(b) ? 1 : 0;
+    if (Aa !== Ba) return Aa - Ba;              // opaque 3D before additive 3D
+    if (Aa === 1) return a.idx - b.idx;         // additive: stream order
+    return depth(b) - depth(a);                 // opaque 3D: farthest first
+  });
+
+  let op = "source-over";
+  for (const tr of tris) {
+    const rgba = tr.rgba, tok = tr.tok;
+    const want = (tok & 1) ? "lighter" : "source-over";
+    if (want !== op) ctx.globalCompositeOperation = op = want;
+    const { x0, y0, x1, y1, x2, y2, c1, c2, t1, t2 } = tr;
+    if (gradFill(x0, y0, rgba, tok, x1, y1, c1, t1, x2, y2, c2, t2)) continue;
+    let style = fillCache.get(rgba);
+    if (style === undefined) {
+      const a = rgba & 255, r = (rgba >>> 24) & 255, g = (rgba >>> 16) & 255, b = (rgba >>> 8) & 255;
+      style = `rgba(${r},${g},${b},${a / 255})`;
+      if (fillCache.size < 4096) fillCache.set(rgba, style);
+    }
+    ctx.fillStyle = style;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function updateHud() {
+  if (!ex) return;
+  const dv = new DataView(mem.buffer);
+  const frame = dv.getUint32(memBase + 0x0004, true);
+  setStatus(
+    `<span class="ok">running</span> ` +
+    `frame <b>${frame}</b> · ` +
+    `ents <b>${ex.lila_live_ents ? ex.lila_live_ents() : "?"}</b> · ` +
+    `verts <b>${ex.lila_stream_count()}</b> · ` +
+    `dropped <b>${ex.lila_stream_dropped ? ex.lila_stream_dropped() : 0}</b> · ` +
+    `denied <b>${ex.lila_spawn_denied ? ex.lila_spawn_denied() : 0}</b> · ` +
+    `underrun <b>${underruns}</b>`
+  );
+}
+
+// Boot the Lila tab lazily — only when the user clicks it (saves bandwidth
+// and avoids stealing keyboard focus from the Play iframe on load).
+//
+// v3.2: the cart ships PRE-COMPILED (turbo_rush_sim.libyte — the v3.2 visual
+// pass: CCW-wound mesh soups, octagonal cyl wheels, 64-unit ground strips,
+// zbuf3d/light3d/fog3d knobs armed in bootEngine, depth-aware tri order in
+// renderStream). The transpiler's Law-5 output uses the `world`/`style`
+// blocks, the `mesh … from "<name>.obj"` bake door and `draw3d` — the
+// shipped lilac.wasm build predates those surfaces, so the compile step
+// runs in the native `lilac build` (same Rust pipeline, byte-identical
+// cart format) and the tab boots the cart directly. The Transpiler tab
+// still shows the live TS → .lila lowering in-browser.
+let booted = false;
+window.addEventListener('lila-tab-active', () => {
+  if (booted) return;
+  booted = true;
+  (async () => {
+    try {
+      setStatus("fetching turbo_rush_sim.libyte (precompiled by `lilac build`)…");
+      const cart = await fetchBytes("turbo_rush_sim.libyte");
+      if (cart.length < 16) fail(`turbo_rush_sim.libyte looks truncated (${cart.length} B)`);
+      setStatus(`<span class="ok">cart loaded</span> — ${cart.length} B libyte. booting engine…`);
+      await bootEngine(cart);
+    } catch (e) {
+      if (banner.style.display !== "block") fail(String(e));
+    }
+  })();
+});
+})();
+</script>
+
+<!-- ============================================================ -->
+<!-- TRANSPILER UI                                                -->
+<!-- ============================================================ -->
+<script>
+(() => {
+"use strict";
+
+const T = window.LilaTranspiler;
+if (!T) {
+  console.error("transpiler.bundle.js failed to load — LilaTranspiler global not found");
+  return;
+}
+
+const $src   = document.getElementById('tx-src');
+const $out   = document.getElementById('tx-out');
+const $sum   = document.getElementById('tx-summary');
+const $lang  = document.getElementById('tx-lang');
+
+const SAMPLES = {
+  cs: `// cs_racer.cs — a tiny C# game sample for the transpiler
+using System;
+
+class Car {
+    public fixed x;
+    public fixed y;
+    public fixed vx;
+    public u16 health;
+}
+
+class Game {
+    static void Main() {}
+    static void Init() {
+        Lila.game(new { width = 160, height = 120, fps = 60 });
+        Lila.key("left");
+        Lila.key("right");
+    }
+    static void Update(ref Car c) {
+        if (Lila.btn("left"))  c.x -= 2.0;
+        if (Lila.btn("right")) c.x += 2.0;
+    }
+}
+`,
+};
+
+async function loadFile(path, fallbackMsg) {
+  try {
+    const r = await fetch(path);
+    if (!r.ok) { $src.value = fallbackMsg || `// could not fetch ${path} (HTTP ${r.status})`; return; }
+    $src.value = await r.text();
+  } catch (e) {
+    $src.value = fallbackMsg || `// could not fetch ${path}: ${e.message}`;
+  }
+}
+
+document.getElementById('tx-load-turbo').addEventListener('click',  () => loadFile('turbo-rush.ts'));
+document.getElementById('tx-load-sim').addEventListener('click',    () => loadFile('turbo_rush_sim.ts'));
+document.getElementById('tx-load-lilats').addEventListener('click', () => loadFile('turbo_rush_lila.ts'));
+document.getElementById('tx-load-plain').addEventListener('click',  () => loadFile('plain_racer.ts'));
+document.getElementById('tx-load-cs').addEventListener('click',     () => { $src.value = SAMPLES.cs; });
+document.getElementById('tx-clear').addEventListener('click',       () => { $src.value = ''; $out.value = ''; $sum.innerHTML = '<div class="tx-empty">Click <b>Transpile</b> to see the summary.</div>'; });
+
+function pickLang() {
+  const sel = $lang.value;
+  if (sel !== 'auto') return sel;
+  const src = $src.value.trim();
+  if (/^\s*using\s/m.test(src) || /\bclass\s+\w+\s*\{[\s\S]*public\s+(static\s+)?(void|fixed|u16|u32|u64|i32|i64)\b/m.test(src)) return 'cs';
+  return 'ts';
+}
+
+function renderSummary(result, summary) {
+  if (!summary) {
+    $sum.innerHTML = '<div class="tx-empty">No summary available.</div>';
+    return;
+  }
+  const scoreClass = summary.score >= 70 ? '' : summary.score >= 30 ? 'warn' : 'err';
+  const sevLabel = s => s === 'hard' ? 'hard violation' : s === 'excluded' ? 'host-surface (dropped)' : s === 'lowered' ? 'Law 5 lowered' : 'syntax';
+  const sevClass = s => s;
+  const cats = summary.categories.length === 0
+    ? '<div class="tx-empty">No violations — the entire source lowered cleanly.</div>'
+    : summary.categories.map(c => `
+      <div class="tx-cat ${sevClass(c.severity)}">
+        <div class="tx-cat-head">
+          <span class="tx-cat-name">${c.key.replace(/_/g, ' ')}</span>
+          <span class="tx-cat-count"><b>${c.count}</b> × ${sevLabel(c.severity)} · ${c.code}</span>
+        </div>
+        <div class="tx-cat-remed">${escapeHtml(c.remediation)}</div>
+        <div class="tx-cat-ex">
+          ${c.examples.map(e => `<div><span class="ln">L${e.line}:</span> ${escapeHtml(truncate(e.msg, 110))}</div>`).join('')}
+        </div>
+      </div>
+    `).join('');
+  const law5Banner = summary.has3D ? `
+    <div style="background:#0a1a2e; border:1px solid #2a5a8e; border-radius:4px; padding:10px 14px; margin-bottom:12px;">
+      <div style="color:#5cf; font-weight:600; margin-bottom:4px;">Law 5: 3D Scene & Camera Lowering — ACTIVE</div>
+      <div style="color:#9cf; font-size:11px; line-height:1.5;">
+        render mode: <b>3D</b> · camera: <b>${summary.cam3Detected ? 'cam3() folded from M.lookAt' : 'not detected'}</b> ·
+        draw3d calls: <b>${summary.draw3dCount}</b> · meshes: <b>${summary.meshesDetected.join(', ') || 'none'}</b> ·
+        Law 5 lowerings: <b>${summary.law5Count}</b>
+      </div>
+    </div>
+  ` : '';
+  $sum.innerHTML = `
+    <div class="tx-score-row">
+      <div class="tx-score ${scoreClass}">${summary.score}<small>/100</small></div>
+      <div class="tx-stats">
+        <span>auto-lowered: <b>${summary.lowered}</b></span>
+        <span class="err">hard violations: <b>${summary.hardCount}</b></span>
+        <span class="warn">host-excluded: <b>${summary.excludedCount}</b></span>
+        <span class="warn">syntax notes: <b>${summary.syntaxCount}</b></span>
+        <span>Law 5: <b>${summary.law5Count}</b></span>
+        <span>total signals: <b>${summary.total}</b></span>
+        <span>categories: <b>${summary.categories.length}</b></span>
+      </div>
+    </div>
+    ${law5Banner}
+    <div class="tx-cat-list">${cats}</div>
+  `;
+}
+
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c])); }
+function truncate(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+
+function runTranspile(strict) {
+  const src = $src.value;
+  if (!src.trim()) { $out.value = '// source is empty'; return; }
+  const path = pickLang() === 'cs' ? 'sample.cs' : 'sample.ts';
+  let r;
+  try {
+    r = strict ? T.transpile(path, src) : T.transpileSurvey(path, src);
+  } catch (e) {
+    $out.value = `// transpile threw: ${e.message}`;
+    $sum.innerHTML = `<div class="tx-empty">Transpile threw: ${escapeHtml(e.message)}</div>`;
+    return;
+  }
+  const summary = T.summarizeViolations(r);
+  if (r.ok) {
+    $out.value = r.lila || '// (no .lila output)';
+  } else {
+    const lines = [`// transpile: ${r.violations.length} violation(s), ${r.hostExcluded.length} host-surface exclusion(s) — see summary below`];
+    if (r.notes && r.notes.length) {
+      lines.push('//');
+      lines.push('// auto-lowerings that DID apply:');
+      for (const n of r.notes.slice(0, 12)) lines.push(`//   L${n.span.line}: ${n.from}  ->  ${n.to}`);
+      if (r.notes.length > 12) lines.push(`//   ... ${r.notes.length - 12} more`);
+    }
+    if (r.hostExcluded && r.hostExcluded.length) {
+      lines.push('//');
+      lines.push('// host-surface exclusions (first 12):');
+      for (const h of r.hostExcluded.slice(0, 12)) lines.push(`//   L${h.span.line}: ${h.api}  ->  ${h.replacement}`);
+    }
+    $out.value = lines.join('\n') + '\n\n// (run the Lila-shape TS through the same transpiler to see a clean .lila output)';
+  }
+  renderSummary(r, summary);
+}
+
+document.getElementById('tx-run-strict').addEventListener('click',  () => runTranspile(true));
+document.getElementById('tx-run-survey').addEventListener('click',  () => runTranspile(false));
+document.getElementById('tx-copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($out.value); }
+  catch (e) { $out.select(); document.execCommand('copy'); }
+});
+document.getElementById('tx-download').addEventListener('click', () => {
+  const blob = new Blob([$out.value], { type: 'text/plain' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'transpiled.lila';
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+});
+
+// Auto-load turbo-rush.ts on first visit to the transpiler tab
+let loadedDefault = false;
+document.querySelector('nav.tabs button[data-tab="tx"]').addEventListener('click', () => {
+  if (!loadedDefault && !$src.value.trim()) {
+    loadedDefault = true;
+    loadFile('turbo-rush.ts');
+  }
+});
+})();
+</script>
+
+</body>
+</html>

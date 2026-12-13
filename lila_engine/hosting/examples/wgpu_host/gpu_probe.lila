@@ -1,0 +1,44 @@
+game { title: "GPUFIX"  width: 64  height: 64 }
+
+// ============================================================================
+// gpu_probe — the v28 analytic fixture for the wgpu headless bootstrap.
+// Five sprites, five PROVEN cases, every probe point hand-derivable:
+//
+//   #sqred  x2 : the multi-instance BATCH (one sprite, two draws -> one
+//                instanced draw of 2) + opaque flat, exact bytes
+//   #sqgrn     : additive blend over background
+//   #trblue    : triangle edge precision (inside/outside probes)
+//   #sqcyan    : non-white color modulate + alpha blend
+//   #mix       : MIXED-TOKEN sprite (flat body + additive core, the #boss
+//                shape) -> exercises the lila_drawlist_expand fallback
+//                path; its verts must NOT take the batched instanced draw
+//
+// All draws at rot 0 / scale 1.0 so the GPU's f32 Q24.8 algebra is
+// EXACT-integer (floor semantics preserved): the bootstrap gate can assert
+// opaque probes byte-exactly; additive/alpha probes get the documented
+// floor-vs-blend-round tolerance. No shapes overlap (probe isolation).
+// ============================================================================
+
+global { done: u8 = 0 }
+
+sprite #sqred  (2) { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0xFF0000 }
+sprite #sqgrn  (2) { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0x00FF00 add: true }
+sprite #trblue (2) { poly [ 0,-4, 4,4, -4,4 ] fill: 0x0000FF }
+sprite #sqcyan (2) { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0x00FFFF }
+sprite #mix    (2) {
+  poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0x606060
+  poly [ 0,-2, 2,2, -2,2 ] fill: 0xFF3311 add: true
+}
+
+fn init() { done = 0; }
+
+fn update() { done = 1; }
+
+fn draw() {
+  draw(#sqred, 12.0, 12.0, 0, 1.0, 0xFFFFFFFF);   // instance A of batch #sqred
+  draw(#sqred, 12.0, 30.0, 0, 1.0, 0xFFFFFFFF);   // instance B (same batch)
+  draw(#sqgrn, 44.0, 12.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#trblue, 44.0, 44.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#sqcyan, 12.0, 44.0, 0, 1.0, 0x80808080);
+  draw(#mix, 28.0, 28.0, 0, 1.0, 0xFFFFFFFF);
+}

@@ -1,0 +1,6 @@
+target/
+# regenerable forge outputs (the gate re-forges with the committed sidecar+PPMs)
+game.forgepack
+game.lilamanifest
+game.minelist
+game.lilapak

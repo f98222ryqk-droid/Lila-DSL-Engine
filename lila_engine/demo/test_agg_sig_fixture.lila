@@ -1,0 +1,23 @@
+game { title: "AGGSIG"  width: 64  height: 64 }
+global { gold_sum: u16 = 0  hp_min: u8 = 0  hp_max: u8 = 0  fired: u8 = 0  order: u8 = 0  done: bool = false }
+entity Coin { x: fixed  y: fixed  gold: u8 = 1 }
+signal #pickup { ping_a, ping_b }
+
+fn ping_a() { fired += 1;  order = order * 10 + 1; }
+fn ping_b() { fired += 1;  order = order * 10 + 2; }
+
+fn init() {
+  spawn Coin { gold: 3 };
+  spawn Coin { gold: 4 };
+  spawn Coin { gold: 5 };
+}
+
+fn update() {
+  gold_sum = sum(Coin, gold);
+  hp_min = fmin(Coin, gold);
+  hp_max = fmax(Coin, gold);
+}
+
+fn update(c: Coin) {
+  if (c.gold == 4) { kill c;  emit #pickup; }
+}

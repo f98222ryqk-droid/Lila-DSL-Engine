@@ -1,0 +1,68 @@
+// math_fn.lila — v86 CUSTOM MATH: the user-defined pure math layer.
+//
+//   `math fn` = a curve you WRITE ONCE and call anywhere an expression
+//   goes. The compiler INLINES it at every call site (no call frame, no
+//   RET round-trip): a cart using math fns compiles to EXACTLY the
+//   bytes of the same cart with the math written out by hand — pinned
+//   by the compiler test `math_fn_byte_identity_the_inlining_is_free`.
+//
+// THE LAWS (compiler/src/mathfn.rs):
+//   L1 the body is exactly one `return <expr>;`
+//   L2 only params + math builtins + other math fns (no state)
+//   L3 no recursion (inlining must terminate)
+//   L4 no builtin-name shadowing
+//   L5 math fns are values — call them in expressions
+
+global { t: fixed = 0.0  px: fixed = 0.0  glow: fixed = 0.0 }
+
+// the easing curves (compose by calling each other)
+math fn smooth01(s: fixed) { return s * s * (3.0 - 2.0 * s); }
+math fn ease_out(t: fixed) { return smooth01(clamp(t, 0.0, 1.0)); }
+math fn bounce_amp(t: fixed) { return (1.0 - ease_out(t)) * 0.5; }
+
+// the physics flavor
+math fn falloff(d: fixed) { return 1.0 / (1.0 + d * d); }
+math fn pulse(phase: fixed) { return sign(sin(ang(phase))); }
+
+// the f64 tier composes too (raw arithmetic + casts)
+math fn d_ease(t: f64) { return t * t * (3.0d - 2.0d * t); }
+
+entity Orb {
+    x: fixed
+    y: fixed
+    t: fixed = 0.0
+}
+
+fn init() {
+    spawn Orb { x: 60.0, y: 120.0, t: 0.0 };
+    spawn Orb { x: 300.0, y: 120.0, t: 0.0 };
+}
+
+fn update(e: Orb) {
+    e.t += 0.02;
+    // THE POINT: curves read as math, not as call statements
+    let k = ease_out(e.t);
+    e.y = 120.0 - k * 80.0 + bounce_amp(e.t) * 6.0;
+    glow = falloff(e.x / 120.0) * pulse(e.t * 6.28);
+}
+
+fn update() {
+    t += 0.01;
+    px = fixed(d_ease(f64(t)) * 200.0d);
+}
+
+sprite #dot (4) {
+    poly [ 0,-3, 3,0, 0,3, -3,0 ]
+        fill: 0xE8B860
+        grad: 0xB06030
+        add: true;
+}
+
+fn draw() {
+    // the v86 curve vocabulary also works directly in any expression
+    let a = sat(t) * 15.0;
+    let b = smoothstep(0.0, 1.0, t) * 30.0;
+    let c = powi(t, 3) * 40.0;
+    let d = remap(t, 0.0, 1.0) * 10.0;
+    draw(#dot, px + a + b + c + d, 240.0, 0, 1.0, 0xFFFFFFFF);
+}

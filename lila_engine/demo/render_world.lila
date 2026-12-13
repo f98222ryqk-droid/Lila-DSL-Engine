@@ -1,0 +1,115 @@
+// render_world.lila — v83 OPT_RENDER v2 fixture cart: the game-specialized
+// renderer synthesis's proof scene (docs/OPT_RENDER.md section 14).
+//
+// THE WORLD & VISUAL SEMANTICS (the new declarative surface): the game
+// says WHAT EXISTS — the iso topology, the fixed camera class, the
+// mutability partition with EXACT bounds, the light algebra — and `lilac
+// render` derives HOW to draw it:
+//
+//   world     -> Stage 1 (render_analyze.rs): the SIX structural
+//                invariants + the structural hash (the cache key)
+//   entities  -> D2's static/dynamic split + the index-width pins
+//   lighting  -> D4's unrolled light algebra (sun + 4 lamps, no loops)
+//
+// The derived plan (rules D1-D4) emits gen_render_plan.zig +
+// gen_pass_*.wgsl (naga-validated) + lila_gpu_abi.h + render_plan.json;
+// the drawq feed below rides the v78 analytic solver the plan reuses.
+// Gameplay edits (fn bodies, titles) keep the STRUCTURAL hash — the
+// cached artifacts copy in the <50 ms loop (the gate pins this).
+//
+// The `world`/`entities`/`lighting`/`style`/`render` blocks contribute
+// ZERO bytes to the .libyte (the sdf-block posture, unchanged).
+
+game { title: "WORLD FIELD"  width: 96  height: 64  wrap: false }
+
+key { #left, #right, #fire }
+
+text { #hud: "WORLD" }
+
+sprite #tick (4)  { poly [ -1,-2, 1,-2, 1,2, -1,2 ] fill: 0xFFEE88 }
+
+global { t: u16 = 0  hits: u16 = 0  aim: fixed = 48.0 }
+
+entity Orb  { x: fixed  y: fixed  z: fixed  r: fixed  life: u8 = 90 }
+entity Beam { x: fixed  y: fixed  z: fixed  phase: fixed = 0.0 }
+entity Wall { x: fixed  y: fixed  z: fixed }
+
+// ---------------------------------------------------------------------------
+// v83 OPT_RENDER v2 — the World & Visual Semantics.
+// ---------------------------------------------------------------------------
+world {
+  space: iso_2_5d;          // plane_2d | iso_2_5d | heightmap | voxel_grid | free_3D
+  camera: fixed_angle(35);  // locked | translate_only | fixed_angle(deg) | free_6dof
+  bounds: 128 96 24;        // the tight world envelope (w h d, cells)
+}
+
+entities {
+  terrain: static_grid(2048);      // immutable rows — the D2 bake candidate
+  actors:  dynamic_sprites(64);    // bounded count — register-unrolled
+  vfx:     analytic_fields(32);    // the drawq plane's rings
+}
+
+lighting {
+  sun: directional(-4, -8, -3, soft_penumbra);
+  lamps: dynamic_point(4);         // exact bound — unrolled, zero light loops
+}
+
+// The style DAG D4 fuses into ONE epilogue (the v79 wave-3 vocabulary).
+style #w3 {
+  light: cel 0.30 0.62 0.85;
+  sun: 1 2 1;
+  ramp: curve { 0: 0x606060  0.55: 0xB0B0D0  1: 0xFFFFFF };
+  fog: 0x8090A8 4.0 16.0;
+  quantize: 24;
+}
+
+// The v1 manifest (unchanged): the analytic solver's own contract — the
+// v2 plan REUSES this module as its AnalyticTiles pass (D1).
+render #scene {
+  prim sphere   orbs   (64);
+  prim capsule  beams  (16);
+  prim box      walls  (16);
+  prim glow     sparks (32);
+  style: #w3;
+  max_prims: 224;
+  tile: 32;
+}
+
+fn init() {
+  cam3(48.0, 32.0, -6.0, 0, 0);
+
+  spawn Wall { x: 42.0  y: 26.0  z: 2.0 };
+  spawn Wall { x: 54.0  y: 26.0  z: 2.0 };
+  spawn Wall { x: 42.0  y: 38.0  z: 2.0 };
+  spawn Wall { x: 54.0  y: 38.0  z: 2.0 };
+
+  let i = 0;
+  while (i < 4) {
+    spawn Beam { x: 43.5 + i * 3.0  y: 32.0  z: 4.0  phase: i * 0.8 };
+    i = i + 1;
+  }
+}
+
+fn update() {
+  t = t + 1;
+  if (key(#fire)) {
+    if (t % 12 == 0) {
+      spawn Orb { x: aim  y: 4.0  z: 10.0  r: 1.25 };
+      hits = hits + 1;
+    }
+  }
+  if (key(#left))  { aim = aim - 1.0; }
+  if (key(#right)) { aim = aim + 1.0; }
+}
+
+fn draw(e: Orb)  { drawq(#orbs,  e.x, e.y, e.z, e.r,  0,   0x8844CCFF); }
+fn draw(e: Beam) { drawq(#beams, e.x, e.y + e.phase, e.z, 0.75, 2.5, 0x66CCFFFF); }
+fn draw(e: Wall) { drawq(#walls, e.x, e.y, e.z, 0.5,  0,   0xB0B0B0FF); }
+
+fn draw() {
+  drawq(#sparks, 48.0, 32.0 + anim(#bob, t) / 4, 6.0, 1.5, 0, 0x80FFAA44);
+  draw_text(#hud, 2, 2, 0x88AAFF);
+  draw_num(hits, 2, 10, 0xFFFFFF);
+}
+
+anim #bob { keys: [ (0,0), (32,20), (64,0) ] }

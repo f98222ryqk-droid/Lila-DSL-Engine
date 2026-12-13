@@ -1,0 +1,128 @@
+{
+"forge": 1,
+"card": "desktop",
+"libyte_sha256": "72b8a82abb577c953f82a2099ba68fae41267ec1453d4158987c234d65c6dbe9",
+"textures": [
+  {
+    "name": "ship",
+    "sprite_atom": 10,
+    "sprite_index": 0,
+    "format": "pgx",
+    "w": 48,
+    "h": 48,
+    "bytes": 9753,
+    "source_bytes": 9216,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "usage_w": 2909,
+    "usage_h": 728,
+    "sdf": true,
+    "normal": true,
+    "pgx_rects": 57,
+    "pgx_colors": 4,
+    "render": {"kind":"pgx"}
+  },
+  {
+    "name": "rock",
+    "sprite_atom": 11,
+    "sprite_index": 1,
+    "format": "host:bc7",
+    "w": 128,
+    "h": 128,
+    "bytes": 131072,
+    "source_bytes": 65536,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "usage_w": 2909,
+    "usage_h": 728,
+    "sdf": true,
+    "normal": true,
+    "render": {"kind":"quad"}
+  },
+  {
+    "name": "bullet",
+    "sprite_atom": 12,
+    "sprite_index": 2,
+    "format": "palette8",
+    "w": 16,
+    "h": 16,
+    "bytes": 1356,
+    "source_bytes": 1024,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "usage_w": 16,
+    "usage_h": 16,
+    "sdf": true,
+    "normal": true,
+    "render": {"kind":"quad"}
+  },
+  {
+    "name": "bg",
+    "format": "gradient",
+    "w": 256,
+    "h": 128,
+    "bytes": 131088,
+    "source_bytes": 131072,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "sdf": true,
+    "normal": true,
+    "render": {"kind":"texture"}
+  }
+],
+"meshes": [
+  {
+    "entity": "Rock",
+    "verts": 26,
+    "tris": 48,
+    "src_verts": 34,
+    "meshlets": 1,
+    "lods": 0,
+    "acmr_before": 0.5416667,
+    "acmr_after": 0.5416667,
+    "max_pos_err": 0.000047922134,
+    "max_normal_err_deg": 0.4020255,
+    "quantized": true,
+    "render": {"kind":"mesh"}
+  }
+],
+"audio": [
+  {
+    "name": "shoot",
+    "decision": "synth",
+    "note": "residual 4.3%",
+    "seconds": 0.22
+  },
+  {
+    "name": "boom",
+    "decision": "harmonic",
+    "note": "f0 220.0 Hz, 24 partials, SNR 45.8 dB",
+    "seconds": 1.5,
+    "loop": true
+  }
+],
+"fx": [
+  {
+    "name": "boom",
+    "sprite_atom": 6,
+    "burst": 420,
+    "life_min": 10,
+    "life_max": 34,
+    "grav_q8": 520,
+    "spread_q8": 1408,
+    "render": {"kind":"fx"}
+  }
+],
+"tables": [
+],
+"shaders": [
+],
+"table_candidates": [
+],
+"usage": {
+  "10": [2909, 728],
+  "11": [2909, 728],
+  "12": [2909, 728],
+  "13": [2909, 728]
+},
+"forgepack_sha256": "c04ee96fe32cdd18c9ea26c8706e78badf9e6e0067d4a0faa746cc7f156473c3"}

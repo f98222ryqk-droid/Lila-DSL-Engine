@@ -1,0 +1,6 @@
+# v35 FORGE asset mapping for gpu_probe_shadow (the one-cascade proof).
+# tex8.ppm 8x8 — four flat quadrants (TL red, TR green, BL blue, BR white),
+# the same carrier as gpu_probe_mesh. #plain is deliberately UNBOUND: no
+# ATLS rect -> every draw3dit with tex=1 takes the oracle-fallback path
+# (the engine's own light3d flat-Lambert rows — the knob's live proof).
+sprite #tex0 = forge/tex8.ppm

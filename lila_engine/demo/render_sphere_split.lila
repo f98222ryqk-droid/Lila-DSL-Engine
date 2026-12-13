@@ -1,0 +1,57 @@
+// render_sphere_split.lila — v87 THE SPATIAL TURN fixture cart #1: the
+// STATIC/DYNAMIC ARCHETYPE SPLIT, proven by the gate (RG1-S in
+// runtime/src/test_render_gen.zig via scripts/render_gate.sh).
+//
+// THE SCENE'S SHAPE:
+//   * `prim static sphere walls` — LEVEL GEOMETRY: the compact
+//     pipeline's split surface (buildCompactSplit / bakeSplit /
+//     prepFrameCS / planFrameIntoCS) bakes the slot's prep rows, conic
+//     ranges and t-buckets once per camera; every later frame computes
+//     ONLY the dynamics' transform/plan and merges the two (bucket, id)
+//     lists — the merged order IS the all-dynamic counting sort's
+//     sequence, so the frames are byte-identical (RG1-S's proof).
+//   * `prim glow sparks` — the dynamics (re-planned every frame).
+//
+// The `style` and `render` blocks contribute ZERO bytes to the .libyte
+// (the sdf-block posture, same as every fixture cart).
+
+game { title: "SPHERE SPLIT"  width: 320  height: 180  wrap: false }
+
+key { #left, #right, #fire }
+
+text { #hud: "SPLIT" }
+
+sprite #orb (8)   { poly [ -4,0, 0,-4, 4,0, 0,4 ] fill: 0x66CCFF add: true }
+
+global { hits: u16 = 0  t: u16 = 0  cx: fixed = 160.0 }
+
+// the style: the same cel law as the wave-1 fixture (the split path is
+// style-agnostic — RG1-S compares geometry planes)
+style #toon {
+  light: cel 0.35;
+  sun: 1 2 1;
+  ramp: curve { 0: 0x606060  0.55: 0xB0B0D0  1: 0xFFFFFF };
+}
+
+render #scene {
+  prim static sphere walls (128);   // v87 R2: the baked split surface
+  prim glow  sparks (64);           // the dynamics (re-planned per frame)
+  style: #toon;
+  max_prims: 192;
+  tile: 32;
+}
+
+fn update() {
+  t = t + 1;
+  if (key(#fire)) {
+    if (t % 16 == 0) { hits = hits + 1; }
+  }
+  if (key(#left))  { cx = cx - 1.0; }
+  if (key(#right)) { cx = cx + 1.0; }
+}
+
+fn draw() {
+  draw(#orb, cx, 20.0, 0, 1.0, 0xFFFFFFFF);
+  draw_text(#hud, 4, 4, 0x88AAFF);
+  draw_num(hits, 4, 14, 0xFFFFFF);
+}

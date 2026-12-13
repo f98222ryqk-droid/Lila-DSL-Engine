@@ -1,0 +1,133 @@
+game { title: "ORBIT POOLS v20"  width: 512  height: 512
+       capacity { entities: 256 }
+       reflection: true }
+
+key     { #left, #right, #up, #fire }
+sound   { #shoot, #boom }
+text    { #hud: "V20", #label: "POOLS+F32+STATES+SIGNALS" }
+
+sprite #ship (10) { poly [ 0,-12, 8,10, 0,5, -8,10 ] fill: 0x66CCFF grad: 0x3366AA }
+sprite #rock (12) { poly [ 0,-14, 13,-2, 8,12, -8,12, -13,-2 ] fill: 0xB08858 grad: 0x704828 }
+sprite #dot (2)   { poly [ 0,-3, 3,3, -3,3 ] fill: 0xFFE08A }
+sprite #spark (3) { poly [ 0,-4, 4,0, 0,4, -4,0 ] fill: 0x88FFCC }
+sprite #ring (6)  { poly [ 0,-6, 6,0, 0,6, -6,0 ] fill: 0xFF8844 add: true }
+
+anim    #pulse { keys: [ (0,0), (30,64), (60,0) ] }
+
+global {
+  tick: u16 = 0
+  score: u16 = 0
+  best_hp: u8 = 0
+  total_gold: u16 = 0
+  events: u8 = 0
+  trail_budget: u16 = 0
+  spring_disp: f32 = 0.0f
+  spring_vel: f32 = 0.0f
+}
+
+mixin movable { x: fixed  y: fixed  vx: fixed  vy: fixed }
+
+// v20 POOL: dynamic append-only trail (C# List<T> with generational
+// handles). 512 rows live inside the flat image — snapshot/rollback free.
+pool Trail (512) { x: fixed  y: fixed  life: u8 = 26  kind: u2 = 0 }
+
+// v20 SIGNALS: C# events — handlers fire in declaration order.
+signal #rock_died { bump_score, flash_ring }
+
+pool Echo (64) { x: fixed  y: fixed  r: f32 = 1.0f }
+
+entity Rock {
+  use movable
+  hp: u8 = 3
+  gold: u8 = 2
+  seed: u8 = 0
+  cold kind: u2 = 0
+}
+
+entity Spark { use movable  ttl: u8 = 30 }
+
+fn bump_score() { score += 1;  events += 1; }
+fn flash_ring() { events += 1; }
+
+fn spawn_rock(e: fixed) {
+  let s = rand(64);
+  spawn Rock { x: 240.0 + e, y: -20.0, vx: 0.0, vy: 1.5,
+               hp: 2 + rand(3), gold: 1 + rand(4), seed: s };
+}
+
+fn init() {
+  call spawn_rock(0.0);
+  call spawn_rock(120.0);
+  call spawn_rock(-120.0);
+}
+
+// v20 STATES: coroutines — the whole AI as readable segments.
+fn update(r: Rock) {
+  state drift {
+    // gentle sine drift; entities that fall off the world die
+    r.x += int(sin(ang(int(r.seed) * 512)) * 1.5);
+    if (r.y > 520.0) { kill r; }
+    wait(90);
+    call state_seek();
+  }
+}
+
+fn state_seek() {
+  // after the drift rest, this rock hunts gold (demo: re-drift forever)
+  score += 0;
+}
+
+fn update(s: Spark) {
+  s.ttl -= 1;
+  s.x += s.vx;
+  s.y += s.vy;
+  if (s.ttl == 0) { kill s; }
+}
+
+fn update() {
+  tick += 1;
+  // v20 F32: damped-spring screen sway at true float precision — the
+  // Math Problem fix. Q24.8 could not carry this recurrence's damping.
+  let acc = (0.0f - spring_disp) * 0.04f - spring_vel * 0.10f;
+  spring_vel += acc;
+  spring_disp += spring_vel;
+
+  trail_budget = plen(Trail);
+  total_gold = sum(Rock, gold);
+  best_hp = fmax(Rock, hp);
+
+  // v20 WHERE: LINQ filter over the entity stream.
+  for (s: Spark) where (s.ttl > 20) {
+    score += 1;
+  }
+  for (t: Trail) {
+    t.life -= 1;
+    if (t.life == 0) { remove(t); }
+  }
+  if (tick % 30 == 0 && !pfull(Trail)) {
+    push Trail { x: 256.0, y: 384.0, life: 26, kind: 1 };
+  }
+  if (tick % 45 == 0) { call spawn_rock(fixed(rand(200)) - 100.0); }
+}
+
+fn draw() {
+  draw_text(#hud, 8, 8, 0x88CCFFFF);
+  draw_text(#label, 8, 22, 0x6688AAFF);
+  draw_num(score, 60, 8, 0xFFFFFFFF);
+  draw_num(trail_budget, 60, 22, 0xFFE08AFF);
+
+  for (r: Rock) {
+    draw(#rock, r.x, r.y, 0, 1.0, 0xFFFFFFFF);
+  }
+  for (s: Spark) {
+    draw(#spark, s.x, s.y, 0, fixed(s.ttl) / 30.0, 0xAAFFEEFF);
+  }
+  // the pool renders like any stream — trails are just rows
+  for (t: Trail) {
+    draw(#dot, t.x, t.y + fixed(26 - t.life) * 2.0, 0,
+         fixed(t.life) / 26.0, 0xFFE08AFF);
+  }
+  // v20 F32 -> fixed at the presentation boundary (the boundary rule)
+  let sway = fixed(spring_disp) * 40.0;
+  draw(#ring, 256.0 + sway, 384.0, 0, 1.0, 0x44FFFFFF);
+}

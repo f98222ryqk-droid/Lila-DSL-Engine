@@ -1,0 +1,9 @@
+# demo20.dream — the CELL HARVEST self-play spec.
+# The dream searches input space for a high-score timeline; the .lir1 it
+# writes replays on the vanilla runner bit-for-bit.
+reward global 0 max            # score (first declared global)
+horizon 420
+beam 8
+budget 120000                  # simulated frames (the real cost unit)
+explore 55                     # % of budget for the beam phase
+seed 20

@@ -1,0 +1,28 @@
+# v42 web-gate asset mapping for web_probe_pgx (the browser PGX proof).
+# The PPMs are deterministic fixtures (scripts/gen_v42_fixture_ppms.py):
+#   tex8.ppm  8x8  — the quadrant pattern, ATLAS decide (the interleave
+#                    control: one frame carrying BOTH instance kinds)
+#   ship.ppm  16x16 — 3-color flat hull+stripe, PGX decide, 1:1 bbox
+#   half.ppm  16x16 — 2 stripes + bg, PGX decide, HALF-SCALE bbox (the
+#                    rust_round discrimination lives here)
+#   addcross.ppm 16x16 — 3-color cross + dots, PGX decide, the additive
+#                    batch-token leg
+#
+# v44 (scripts/gen_v44_fixture_qoi.py) — the PALETTE-ALPHA class, the door
+# the v42 generator named: PPM carries no alpha, so every v42 PGX palette
+# entry was opaque and the payload's alpha byte was unproven end-to-end:
+#   alpha.qoi 16x16 QOI (RGBA) — 5 exact colors: mid-alpha hull (a=140) +
+#          stripe (a=96) + one opaque block + GHOST [R,G,B,0] (rects ship,
+#          putPx no-ops) + VOID [0,0,0,0] (the no-quad: zero rects). PGX
+#          decides at 10 rect quads (138B) beating the 4bpp palette (152B).
+# Mapped TWICE, deliberately: #alpha (convex quads) and #addalpha (add:true
+# — the additive arm, where the GHOST class meets the gamma+dither
+# LUT-dither: under putPx's additive gamma arm a==0 is NOT a no-op, the
+# DST dithers through the LUT round-trip — the strongest class in v44).
+
+sprite #quad  = forge_tex/tex8.ppm
+sprite #ship  = forge_pgx/ship.ppm
+sprite #half  = forge_pgx/half.ppm
+sprite #addcross = forge_pgx/addcross.ppm
+sprite #alpha  = forge_pgx/alpha.qoi
+sprite #addalpha = forge_pgx/alpha.qoi

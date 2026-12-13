@@ -1,0 +1,49 @@
+{
+"forge": 1,
+"card": "desktop",
+"libyte_sha256": "bd46283b1aa2d25e0b0fa0dc05b6c204d9da80c709c9f94fbc79eca0d88711da",
+"textures": [
+],
+"meshes": [
+  {
+    "entity": "Arm",
+    "verts": 8,
+    "tris": 6,
+    "src_verts": 8,
+    "meshlets": 1,
+    "lods": 0,
+    "acmr_before": 1.3333334,
+    "acmr_after": 1.3333334,
+    "max_pos_err": 0.00012207031,
+    "max_normal_err_deg": 0,
+    "quantized": true,
+    "render": {"kind":"mesh"}
+  },
+  {
+    "entity": "Leg",
+    "verts": 6,
+    "tris": 4,
+    "src_verts": 6,
+    "meshlets": 1,
+    "lods": 0,
+    "acmr_before": 1.5,
+    "acmr_after": 1.5,
+    "max_pos_err": 0.00012207031,
+    "max_normal_err_deg": 0,
+    "quantized": true,
+    "render": {"kind":"mesh"}
+  }
+],
+"audio": [
+],
+"fx": [
+],
+"tables": [
+],
+"shaders": [
+],
+"table_candidates": [
+],
+"usage": {
+},
+"forgepack_sha256": "2b0f319d56897516729436e80ce5ac5f7786a1bc78d8d0ab03448e94b6017fac"}

@@ -1,0 +1,6 @@
+# v61 skinned-FGM1 fixture mapping — the one-line door: a VALID skinned
+# glTF through the FGM1 forge door. v47 fired here ("the FGM1 forge door
+# imports STATIC meshes"); v61 lands BOTH halves: MESH#0 + RIG1#0, one
+# ordinal, one sealed .lilapak. scripts/gen_v61_fixture_skinrig.py --check
+# pins the regen byte-exact against the committed game.lilapak.
+mesh Rig = rigstrip.glb

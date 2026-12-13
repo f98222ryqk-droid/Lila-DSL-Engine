@@ -1,0 +1,27 @@
+// multipak.lila — the v59 multi-mesh pak demo cart (the
+// consumer-surface backlog's next named item after v58: ONE multi-mesh
+// file through the PAK door's gate legs).
+//
+// The forge run over this cart + assets.lilaforge seals game.lilapak:
+// TWO MESH sections (#mesh-name-selected out of the ONE crate.glb —
+// 'lid' and 'box'), both bound to #tex0, plus the atlas family. The
+// cart itself stays minimal (the standing law: the cartridge is
+// byte-identical with or without the forge run) — the pak is a sidecar
+// consumed by the wgpu host's --probe-pak3 leg and the editor's pak
+// viewport legs, not by this draw loop.
+game { title: "MULTIPAKDEMO"  width: 96  height: 96  wrap: false }
+
+sprite #tex0 (4) { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0x777777 }
+
+global { ang: ang = 0 }
+
+fn init() {
+}
+
+fn update() {
+  ang += 13;
+}
+
+fn draw() {
+  draw(#tex0, 48.0, 48.0, 0, 1.0, 0xFFFFFFFF);
+}

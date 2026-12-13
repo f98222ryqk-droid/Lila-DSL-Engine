@@ -1,0 +1,199 @@
+game { title: "GPUCLIP"  width: 96  height: 96  wrap: false }
+
+// ============================================================================
+// gpu_probe_clip — the v64 clip-driving GPU-leg fixture (the queue's named
+// head after v63's typed rig views).
+//
+// THE GAP THIS CART KILLS: every standing GPU mesh fixture feeds
+// HAND-AUTHORED arrays — the compiler-landed clip arrays (the v47 rig +
+// the v48/v60 clip tracks) had NO GPU consumer. draw3di emits stream bytes
+// only (NO mesh record — the v32 feed carries draw3dit calls exclusively),
+// so the committed clip consumers (clip_walk, morphclip) render on the CPU
+// raster and never on the GPU host. This cart plays the clip per the
+// DOCUMENTED recipe (LANGUAGE.md's clips form) and draws through draw3dit
+// — the GPU feed surface — so the v34 content-tracked re-upload class
+// carries the clip-driven pose end to end.
+//
+// Camera LOCKED at (0,-100,0), yaw 0, pitch 0 (the gpu_probe_skin shape):
+// all trig exact, every projection hand-derivable at every frame
+// (scripts/probe_clip_calc.py is the derivation instrument).
+//
+// THE MESH (gpu_probe_clip.glb, gen_v64_fixture_gpuclip.py): 2-joint chain
+// (j0 root, j1 j0's child — B proves the parent chain), 8 verts / 4 tris,
+// rigid binds, all coordinates even integers.
+//   quad A (verts 0-3, rigid j0): x [16,48], z [-32,32]  -> screen
+//     [55,71]x[32,63] at fwd 100 — the RIGHT side, quadrant UVs.
+//   quad B (verts 4-7, rigid j1): x [-48,-16], z [-32,-8] -> screen
+//     [24,40]x[51,63] — the BOTTOM-left, SOLID-BLUE UVs (all corners
+//     inside the blue quadrant — unambiguous, discriminative vs A).
+//
+// THE CLIP "swing" (rig_c0_*, nk = 3, t = tick * 0.25 — 4 frames per key):
+//   j0 T: (0,0,0) -> (32,0,0) -> (0,0,0);  j0 R: I -> I -> 180deg-Y.
+//   j1: the CONSTANT track (no channels — rest repeated, the v48 law).
+//   f1 (t=0):   the bind pose (key 0 == rest — the disciplined export)
+//   f3 (t=0.5): T = 16 (alpha 0.5 — the exact dyadic fixed lerp)
+//   f5 (t=1.0): T = 32 (key 1 — the walk's apex)
+//   f9 (t=2.0): T = 0 + the 180-degree spin (key 2 — exact unit cells
+//               (0,256,0,0); in-plane about the view axis, facing held)
+//   f10+       : the HOLD past the last key (alpha stays 1 — the posed
+//               bytes stop changing, the re-upload tracker goes quiet)
+//
+// Draws (both draw3dit, tex 0 = the tex8.ppm quadrant carrier):
+//   1. the CLIP mesh (rig, 8 verts) at model (0,0,0) — the pose baked in
+//      the live `rig` array by update()'s recipe
+//   2. the STATIC control quad (hand arrays) at model (-100,60,-20) ->
+//      fwd 160, screen [13,22]x[49,58] — NEVER moves: the control that
+//      proves the content tracker does NOT re-upload static geometry
+//      (mesh_reuploads must count the clip mesh ONLY)
+// ============================================================================
+mesh rig from "gpu_probe_clip.glb";
+
+sprite #tex0  (4) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0x777777 }
+
+global {
+  // the hand arrays (the imported rig/clip arrays land beside these)
+  arr fixed[24] bind     // the bind-pose COPY (8 verts x 3 — pose from the
+                         // copy, never the live array: the v34/v47 doctrine)
+  arr u32[16]   rig_uv   // hand UVs for the imported mesh (8 verts x 2 RAW
+                         // cells 0..65535 — the skinned landing carries NO
+                         // uv array, so the cart authors its own plane)
+  arr fixed[12] stat_v   // the static control quad (never touched post-init)
+  arr u32[8]    stat_uv
+  arr u32[6]    stat_i
+  arr fixed[32] wm       // the world pose matrices (2 joints x 16)
+  arr fixed[16] lm       // the joint-local matrix L_j = T*R
+  arr fixed[16] sk       // scratch: S_j = M_j * IBM_j
+  arr fixed[3]  s0       // scratch: one skinned influence (skinv target)
+  arr fixed[4]  wq       // the nlerped unit quat (m4qt assumes unit input)
+  tick: u = 0
+}
+
+fn init() {
+  // freeze the landed bind pose ONCE (the v47 law)
+  let i = 0;
+  while (i < 24) {
+    bind[i] = rig[i];
+    i += 1;
+  }
+  // quad A's UVs — the quadrant mapping (BL bottom-left of the texture,
+  // the v29/v32 convention: the texture's TOP row is v=0):
+  //   screen BL=blue BR=white TR=green TL=red
+  rig_uv[0] = 0;     rig_uv[1] = 65535;   // v0 BL
+  rig_uv[2] = 65535; rig_uv[3] = 65535;   // v1 BR
+  rig_uv[4] = 65535; rig_uv[5] = 0;       // v2 TR
+  rig_uv[6] = 0;     rig_uv[7] = 0;       // v3 TL
+  // quad B's UVs — SOLID BLUE: all four corners inside the blue quadrant
+  // (u in [0, 16383], v in [49151, 65535]) — B's every texel is blue
+  rig_uv[8] = 0;     rig_uv[9] = 65535;   // v4 BL
+  rig_uv[10] = 16383; rig_uv[11] = 65535; // v5 BR
+  rig_uv[12] = 16383; rig_uv[13] = 49151; // v6 TR
+  rig_uv[14] = 0;    rig_uv[15] = 49151;  // v7 TL
+  // the static control quad: +/-16 at y=0, quadrant UVs
+  stat_v[0] = fixed(-16); stat_v[1] = 0; stat_v[2] = fixed(-16);
+  stat_v[3] = fixed(16);  stat_v[4] = 0; stat_v[5] = fixed(-16);
+  stat_v[6] = fixed(16);  stat_v[7] = 0; stat_v[8] = fixed(16);
+  stat_v[9] = fixed(-16); stat_v[10] = 0; stat_v[11] = fixed(16);
+  stat_uv[0] = 0;     stat_uv[1] = 65535;
+  stat_uv[2] = 65535; stat_uv[3] = 65535;
+  stat_uv[4] = 65535; stat_uv[5] = 0;
+  stat_uv[6] = 0;     stat_uv[7] = 0;
+  stat_i[0] = 0; stat_i[1] = 1; stat_i[2] = 2;
+  stat_i[3] = 0; stat_i[4] = 2; stat_i[5] = 3;
+}
+
+fn update() {
+  // THE CLIP CLOCK: t = tick * 0.25 s (4 frames per key, nk = 3)
+  let t = tick * 0.25;
+  // THE SPAN SEARCH — k stops at nk-2 so rows k and k+1 always exist;
+  // PAST THE LAST KEY THE POSE HOLDS (alpha stays 1)
+  let k = 0;
+  while (k < 1 && t >= rig_c0_t[k + 1]) { k += 1; }
+  let al = 1.0;
+  if (t < rig_c0_t[2]) {
+    al = (t - rig_c0_t[k]) / (rig_c0_t[k + 1] - rig_c0_t[k]);
+  }
+  // THE POSE LOOP — the parents-first chain walk (par[j] < j always, so
+  // M_par is already posed when M_j composes)
+  let j = 0;
+  while (j < 2) {
+    let tb = (k * 2 + j) * 3;        // the translation row (keyframe-major)
+    let tb2 = tb + 6;                // the k+1 row
+    let tx = rig_c0_tr[tb] + (rig_c0_tr[tb2] - rig_c0_tr[tb]) * al;
+    let ty = rig_c0_tr[tb + 1] + (rig_c0_tr[tb2 + 1] - rig_c0_tr[tb + 1]) * al;
+    let tz = rig_c0_tr[tb + 2] + (rig_c0_tr[tb2 + 2] - rig_c0_tr[tb + 2]) * al;
+    // THE QUAT NLERP (law 3) — in its own fn: the engine frame holds 32
+    // local slots, and the nlerp chain alone costs 14
+    let qb = (k * 2 + j) * 4;
+    call clip_nlerp(qb, qb + 8, al); // wq <- the normalized lerped quat
+    // L_j = T(lerped) * R(nlerped) — ONE op
+    m4qt(lm, 0, wq, 0, tx, ty, tz);
+    let p = int(rig_par[j]);
+    if (p >= 0) {
+      m4mul(wm, j * 16, wm, p * 16, lm, 0);
+    } else {
+      let i = 0;
+      while (i < 16) { wm[j * 16 + i] = lm[i]; i += 1; }
+    }
+    j += 1;
+  }
+  // THE BLEND LOOP — the v47 recipe unchanged, over the bind copy (rigid
+  // binds: one active slot per vert, weight 256 — the blend is EXACT)
+  let v = 0;
+  while (v < 8) {
+    let accx = 0.0;
+    let accy = 0.0;
+    let accz = 0.0;
+    let i = 0;
+    while (i < 4) {
+      let wt = rig_jw[v * 8 + 4 + i];
+      if (wt > 0) {
+        let jj = int(rig_jw[v * 8 + i]);
+        m4mul(sk, 0, wm, jj * 16, rig_ibm, jj * 16);
+        skinv(s0, 0, sk, 0, bind[v * 3], bind[v * 3 + 1], bind[v * 3 + 2]);
+        accx += wt * s0[0];
+        accy += wt * s0[1];
+        accz += wt * s0[2];
+      }
+      i += 1;
+    }
+    rig[v * 3] = accx;
+    rig[v * 3 + 1] = accy;
+    rig[v * 3 + 2] = accz;
+    v += 1;
+  }
+  tick += 1;
+}
+
+// clip_nlerp — law 3: rotation keyframes interp as NLERP through the f32
+// software ops (LILA has no slerp opcode). The lerped quat is NORMALIZED
+// before m4qt consumes it. wq <- the unit Q24.8 quat cells. (params are
+// `fixed` — the only value param width the language carries; the row
+// offsets are whole cells, so int() recovers them exactly)
+fn clip_nlerp(qb: fixed, qb2: fixed, al: fixed) {
+  let q0 = int(qb);
+  let q1 = int(qb2);
+  let a = f32(al);
+  let x0 = f32(rig_c0_rq[q0]);      let x1 = f32(rig_c0_rq[q1]);
+  let y0 = f32(rig_c0_rq[q0 + 1]);  let y1 = f32(rig_c0_rq[q1 + 1]);
+  let z0 = f32(rig_c0_rq[q0 + 2]);  let z1 = f32(rig_c0_rq[q1 + 2]);
+  let w0 = f32(rig_c0_rq[q0 + 3]);  let w1 = f32(rig_c0_rq[q1 + 3]);
+  let nx = x0 * (1.0f - a) + x1 * a;
+  let ny = y0 * (1.0f - a) + y1 * a;
+  let nz = z0 * (1.0f - a) + z1 * a;
+  let nw = w0 * (1.0f - a) + w1 * a;
+  let d = nx * nx + ny * ny + nz * nz + nw * nw;
+  let inv = 1.0f / fsqrt(d);
+  wq[0] = fixed(nx * inv);
+  wq[1] = fixed(ny * inv);
+  wq[2] = fixed(nz * inv);
+  wq[3] = fixed(nw * inv);
+}
+
+fn draw() {
+  cam3(0.0, -100.0, 0.0, 0, 0);  // LOCKED — the clip moves, never the camera
+  // 1. the CLIP mesh — the posed arrays at model origin (the pose is in
+  //    the live `rig` cells; the feed reads them same-frame)
+  draw3dit(rig, rig_uv, 8, rig_idx, 12, 0.0, 0.0, 0.0, 0, 0, 0xFFFFFFFF);
+  // 2. the static control — never re-poses; must never re-upload
+  draw3dit(stat_v, stat_uv, 4, stat_i, 6, -100.0, 60.0, -20.0, 0, 0, 0xFFFFFFFF);
+}

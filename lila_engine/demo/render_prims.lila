@@ -1,0 +1,24 @@
+// render_prims.lila — v78 OPT_RENDER wave 2: the CAPSULE + BOX fixture —
+// the game-geometry vocabulary (characters/lasers = capsules; walls/floors =
+// boxes) proven byte-identical against the generic oracle through the SAME
+// differential gate (docs/OPT_RENDER.md sections 5 + 10).
+//
+// The manifest declares ALL FOUR kinds: the generated module carries the
+// sphere k-collapse, the capsule's CONVEX-UNION law, the box's 3-slab solve
+// (no quadratic root-finding at all), the glow kernel, and the exact-conic /
+// dual-tangent / projected-hull binning — with the camera-relative frame
+// fix in every bound.
+
+game { title: "PRIMS FIELD"  width: 96  height: 64  wrap: false }
+
+render #scene {
+  prim sphere   orbs    (64);
+  prim capsule  beams   (64);
+  prim box      walls   (64);
+  prim glow     motes   (32);
+  max_prims: 224;
+  tile: 32;
+}
+
+fn update() {}
+fn draw() {}

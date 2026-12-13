@@ -1,0 +1,39 @@
+// lib_fx.lila — the FX library: a pool with a private field (lifetime is
+// the pool's own business — spitters set position and speed, the pool
+// decays itself), a dict, a queue, and a NESTED namespace (fx::ui) so the
+// path form `fx::ui::count` is exercised on the real thing.
+namespace fx {
+  pool Trail (64) {
+    x: fixed  y: fixed
+    private life: u8 = 30
+  }
+
+  dict Hits (64)
+
+  queue Events (64);
+  global { total: u8 = 0 }
+
+  fn spit(x: fixed, y: fixed) {
+    push Trail { x: x, y: y };
+    mput(Hits, 1, 2);
+    qpush(Events, 7);
+  }
+
+  fn decay() {
+    for (t: Trail) {
+      t.life = t.life - 1;
+      if (t.life == 0) { remove(t); }
+    }
+  }
+
+  namespace ui {
+    global { count: u8 = 0 }
+    fn bump() {
+      count = count + 1;
+    }
+  }
+
+  fn report() {
+    total = ui::count + mlen(Hits);
+  }
+}

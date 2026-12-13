@@ -1,0 +1,28 @@
+// multi_sel.lila — the v58 #mesh-name-selector demo cart (the
+// consumer-surface backlog's next named item: ONE multi-mesh file, TWO
+// entities — the payoff the 1-path-1-entity law previously forced into
+// one-mesh-per-file exports).
+//
+// ship.glb carries THREE meshes — 'wing', 'hull', and one unnamed fin —
+// and the #mesh-name selector picks each named one into its own entity.
+// The selection is a VIEW: `ship.glb#wing` bakes the IDENTICAL cart
+// bytes to the same mesh exported alone (wing_alone.gltf — the negtest's
+// equivalence gate), and both landings ride the unchanged v46 static-soup
+// door: Q24.8 baked cells on the v6 cold-data trailer, zero engine bytes,
+// zero wire changes. The unnamed fin is UNSELECTABLE by name (it lists as
+// #2 in the selector's no-match fire — names are the only address).
+mesh wing from "ship.glb#wing" scale 256.0;
+mesh hull from "ship.glb#hull" scale 256.0;
+
+game { title: "v58 MESH-NAME SELECTOR"  width: 256  height: 256 }
+
+fn init() { }
+
+fn update() {
+  cam3(0.0, -20.0, 8.0, 0, 0);
+}
+
+fn draw() {
+  draw3d(wing, 2, -1.0, 2.0, 0.0, 0, 0x66CCFFD0);
+  draw3d(hull, 2, 1.0, 2.0, 0.0, 0, 0xFF9955D0);
+}

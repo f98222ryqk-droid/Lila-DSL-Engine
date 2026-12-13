@@ -1,0 +1,130 @@
+game { title: "GPUSHADOW"  width: 96  height: 96  wrap: false }
+
+// ============================================================================
+// gpu_probe_shadow — the v35 one-cascade sun+shadow fixture (FORGE atlas feed).
+//
+// Camera at (-300,-100,40), yaw 0, pitch 0: looks along +Y, up = +Z, right
+// = +X — all trig EXACT (mcy=vcy=cpit=256, msy=vsy=spit=0), so every
+// projection below is hand-derivable integer math (sx = 48 + floor(trunc
+// (right*48)/fwd); scripts/probe_shadow_calc.py is the derivation instrument
+// — it replicates the light rig, the shadow projection AND xFaceLight).
+//
+// The engine's FIXED v16 sun (render3d.zig SUN = (-207,124,84), surface ->
+// sun) sits toward -X/+Y/+Z: rays travel (+207,-124,-84)/255.5. The scene:
+//
+//   #tex0  : sprite 0, bound to tex8.ppm (8x8 quadrants — the ATLS rect
+//            carrier; its own geometry is never drawn)
+//   #plain : sprite 1, NO rect installed — the oracle-fallback carrier
+//
+// Draws (all draw3dit, all YZ-plane quads at yaw 0 — normals ±X, exactly
+// the derivative-normal case):
+//   1. RECEIVER wall — local (0, y±100, z±80) at model (-100, 200, 80):
+//            world y∈[100,300], z∈[0,160]. Its camera face (normal -X)
+//            faces BOTH the camera AND the sun: LIT (ndl ≈ 207 Q8), and it
+//            RECEIVES the caster's shadow.
+//   2. CASTER — local (0, y±40, z±40) at model (-200, cy, 80): floats
+//            between the sun and the wall, 100 units toward -X. Rays cross
+//            Δx=100 -> the shadow lands on the wall displaced
+//            (Δx*124/207, Δx*84/207) ≈ (-59.9, -40.6) in (y,z). Its camera
+//            face (normal +X) is BACKLIT: ambient only, the clamp proof.
+//            cy slides +36/frame from frame 5, ping-pong [220, 292] — the
+//            moved-shadow + vacated-region probes ride on f5.
+//   3. ORACLE control — local (0, y±30, z±20) at model (-140, 260, 120),
+//            tex 1 (no rect): the ENGINE's own light3d path (xFaceLight
+//            flat Lambert, no shadow — the documented oracle boundary) AND
+//            the knob's non-vacuity proof: if lila_set_light3d never took,
+//            this quad renders depthShade'd instead and the probe fails.
+//
+// Frames 0-6 keep the camera at yaw 0 (the probe's hand-derived pixels —
+// f1 static, f6 = the ONE slide); frame 7+ rotates the camera (yaw += 11 —
+// the shadow signature EXCLUDES the camera, so shadow_updates stays 0 with
+// the camera spinning: the content-track discriminator proven live at f8).
+//
+// The v32.1 lesson pinned: uv/idx are arr u32 (raw cells) and tex ids are
+// sprite-domain — mesh_count=3 every frame (NON-VACUITY), shadow_draws=2
+// (both texturable batches cast; the oracle control does not — the boundary).
+// ============================================================================
+
+sprite #tex0  (4) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0x777777 }
+sprite #plain (4) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0x777777 }
+
+global {
+  arr fixed[12] wall_v    // receiver wall: 4 verts x 3 cells
+  arr u32[8]   wall_uv    // 4 verts x 2 raw cells
+  arr u32[6]   wall_i     // 2 tris x 3 raw cells
+  arr fixed[12] cast_v    // caster quad
+  arr u32[8]   cast_uv
+  arr u32[6]   cast_i
+  arr fixed[12] orac_v    // oracle control quad
+  arr u32[8]   orac_uv
+  arr u32[6]   orac_i
+  ang: ang = 0            // camera yaw (static through frame 6, then spin)
+  s: u = 0                // the caster's slide (ONE step x36 at frame 5)
+  fr: u8 = 0              // frame counter
+}
+
+fn init() {
+  // the receiver wall (4 verts, YZ plane at local x=0): v0=(-100,-80)
+  // BL, v1=(100,-80) BR, v2=(100,80) TR, v3=(-100,80) TL in (y,z)
+  wall_v[0]  = 0;          wall_v[1]  = fixed(-100); wall_v[2]  = fixed(-80);
+  wall_v[3]  = 0;          wall_v[4]  = fixed(100);  wall_v[5]  = fixed(-80);
+  wall_v[6]  = 0;          wall_v[7]  = fixed(100);  wall_v[8]  = fixed(80);
+  wall_v[9]  = 0;          wall_v[10] = fixed(-100); wall_v[11] = fixed(80);
+  // u grows with world y (v0 BL u=0 -> v1/v2 u=65535), v with world z
+  wall_uv[0] = 0;     wall_uv[1] = 65535;
+  wall_uv[2] = 65535; wall_uv[3] = 65535;
+  wall_uv[4] = 65535; wall_uv[5] = 0;
+  wall_uv[6] = 0;     wall_uv[7] = 0;
+  // camera-front winding (screen area < 0 — the draw3di cull rule; the
+  // probe instrument asserts it for every quad)
+  wall_i[0] = 0; wall_i[1] = 2; wall_i[2] = 1;
+  wall_i[3] = 0; wall_i[4] = 3; wall_i[5] = 2;
+
+  // the caster (80x80, YZ plane)
+  cast_v[0]  = 0;         cast_v[1]  = fixed(-40); cast_v[2]  = fixed(-40);
+  cast_v[3]  = 0;         cast_v[4]  = fixed(40);  cast_v[5]  = fixed(-40);
+  cast_v[6]  = 0;         cast_v[7]  = fixed(40);  cast_v[8]  = fixed(40);
+  cast_v[9]  = 0;         cast_v[10] = fixed(-40); cast_v[11] = fixed(40);
+  cast_uv[0] = 0;     cast_uv[1] = 65535;
+  cast_uv[2] = 65535; cast_uv[3] = 65535;
+  cast_uv[4] = 65535; cast_uv[5] = 0;
+  cast_uv[6] = 0;     cast_uv[7] = 0;
+  cast_i[0] = 0; cast_i[1] = 2; cast_i[2] = 1;
+  cast_i[3] = 0; cast_i[4] = 3; cast_i[5] = 2;
+
+  // the oracle control (60x40, YZ plane)
+  orac_v[0]  = 0;         orac_v[1]  = fixed(-30); orac_v[2]  = fixed(-20);
+  orac_v[3]  = 0;         orac_v[4]  = fixed(30);  orac_v[5]  = fixed(-20);
+  orac_v[6]  = 0;         orac_v[7]  = fixed(30);  orac_v[8]  = fixed(20);
+  orac_v[9]  = 0;         orac_v[10] = fixed(-30); orac_v[11] = fixed(20);
+  orac_uv[0] = 0;     orac_uv[1] = 65535;
+  orac_uv[2] = 65535; orac_uv[3] = 65535;
+  orac_uv[4] = 65535; orac_uv[5] = 0;
+  orac_uv[6] = 0;     orac_uv[7] = 0;
+  orac_i[0] = 0; orac_i[1] = 2; orac_i[2] = 1;
+  orac_i[3] = 0; orac_i[4] = 3; orac_i[5] = 2;
+}
+
+fn update() {
+  // THE ONE SLIDE at frame 5: the caster jumps +36 toward +y — the shadow
+  // walks 36 world units down the wall (moved-shadow AND vacated-region
+  // probes on f6, both directions of the staleness catch). One step only:
+  // the frames after it are model-static so the camera-exclusion assert
+  // (f8) is pure.
+  if (fr == 5) { s = 1; }
+  // frame 7+: the camera spins (the determinism run's motion — and the
+  // proof that a camera-only frame does NOT re-render the world-fixed map)
+  if (fr >= 7) { ang += 11; }
+  fr += 1;
+}
+
+fn draw() {
+  cam3(-300.0, -100.0, 40.0, ang, 0);
+  // 1. the receiver wall (tex 0 = #tex0's rect) — LIT + receives shadows
+  draw3dit(wall_v, wall_uv, 4, wall_i, 6, -100.0, 200.0, 80.0, 0, 0, 0xFFFFFFFF);
+  // 2. the caster (tex 0 — SAME key, SAME batch: two records, one draw) —
+  //    its camera face is backlit; it casts the shadow on the wall
+  draw3dit(cast_v, cast_uv, 4, cast_i, 6, -200.0, 220.0 + fixed(36 * s), 80.0, 0, 0, 0xFFFFFFFF);
+  // 3. the oracle control (tex 1, no rect): the ENGINE's flat-Lambert rows
+  draw3dit(orac_v, orac_uv, 4, orac_i, 6, -140.0, 260.0, 120.0, 0, 1, 0xC04080FF);
+}

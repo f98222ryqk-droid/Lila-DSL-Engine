@@ -1,0 +1,84 @@
+// morphclip.lila — the v60 weights-channel demo cart (the named
+// follow-up since v57: the morph weights ANIMATION channel landed, and
+// the runtime consumer is the CARTRIDGE — the clips recipe's translation
+// law applied to the weight cells, zero engine bytes).
+//
+// The mesh lands as the INDEXED morph form (mq / mq_idx / mq_m0 /
+// mq_m1 / mq_mw) PLUS the clip arrays (mq_c0_t / mq_c0_mw): the shared
+// keyframe grid at Q24.8 seconds and the morph weight track at
+// Q0.8-of-256, keyframe-major ([k][t] = cell k*2+t — 2 targets here).
+// The landed mw row stays the INITIAL state (the v57 law); the clip's
+// first key IS the rest weights (the disciplined export), so frame 1
+// blends identically either way.
+//
+// THE RECIPE (the v57 blend, weights driven by the clip):
+//   1. freeze the bind copy (the v34/v47 doctrine)
+//   2. the clip clock t = tick * 0.25 s — 4 frames per key, every span
+//      alpha an exact dyadic (0 / 0.25 / 0.5 / 0.75 / 1)
+//   3. THE SPAN SEARCH (nk = 3): k stops at nk-2 so rows k and k+1
+//      always exist; PAST THE LAST KEY THE WEIGHTS HOLD (al = 1)
+//   4. w[t] = mwt[k*2+t] + (mwt[(k+1)*2+t] - mwt[k*2+t]) * al
+//      — PURE FIXED ALGEBRA (the clips recipe's translation law; the
+//      fixed div for al is exact: 64m/256 = m/4)
+//   5. pos = bind + w0 * m0 + w1 * m1 (the v57 Q0.8 idiom verbatim)
+//
+// Hand-derived cells (frame F, tick = F-1):
+//   F=1 al=0    k=0 -> w=[64,128]   (== the landed mw row — the proof)
+//   F=2 al=0.25     -> w=[80,112]   F=3 al=0.50 -> w=[96,96]
+//   F=4 al=0.75     -> w=[112,80]   F=5 k=1 al=0 -> w=[128,64]
+//   F=6..8          -> w=[144,48] / [160,32] / [176,16]
+//   F>=9 (t >= 2 s) -> HOLD w=[192,0]
+//     v0/v1.x = -1024 + 8*w0    v2/v3.x = 1536 (INVARIANT — every key's
+//     weight sum is 192, so the pinned middle never moves through ANY
+//     linear interp of the pair)    v4/v5.x = 1024 + 8*w1
+mesh mq from "wobble.glb" scale 256.0;
+
+game { title: "v60 MORPH CLIP"  width: 512  height: 512 }
+
+global {
+  arr fixed[18] bind   // the base-pose COPY (the v34/v47 doctrine: blend
+                       // from the copy, never from the live array)
+  arr fixed[2] w       // the LIVE weight cells (frame 1 = the clip's
+                       // first key == the landed mw row)
+  tick: u = 0
+}
+
+fn init() {
+  let i = 0;
+  while (i < 18) {
+    bind[i] = mq[i];
+    i += 1;
+  }
+}
+
+fn update() {
+  cam3(0.0, -20.0, 4.0, 0, 0);
+  // THE CLIP CLOCK — t in Q24.8 seconds (64 cells/frame = 4 frames/key)
+  let t = tick * 0.25;
+  // THE SPAN SEARCH (nk = 3, read off the build report): k stops at
+  // nk-2 so rows k and k+1 always exist; PAST THE LAST KEY THE
+  // WEIGHTS HOLD
+  let k = 0;
+  while (k < 1 && t >= mq_c0_t[k + 1]) { k += 1; }
+  let al = 1.0;
+  if (t < mq_c0_t[2]) {
+    al = (t - mq_c0_t[k]) / (mq_c0_t[k + 1] - mq_c0_t[k]);
+  }
+  // THE WEIGHTS FOR THIS FRAME — the clips recipe's TRANSLATION law
+  // (pure fixed lerp) on the weight-track cells, keyframe-major
+  w[0] = mq_c0_mw[k * 2]     + (mq_c0_mw[k * 2 + 2]     - mq_c0_mw[k * 2]) * al;
+  w[1] = mq_c0_mw[k * 2 + 1] + (mq_c0_mw[k * 2 + 3]     - mq_c0_mw[k * 2 + 1]) * al;
+  // THE MORPH BLEND — the v57 recipe over every vertex, from the copy
+  let v = 0;
+  while (v < 6) {
+    mq[v * 3]     = bind[v * 3]     + w[0] * mq_m0[v * 3]     + w[1] * mq_m1[v * 3];
+    mq[v * 3 + 1] = bind[v * 3 + 1] + w[0] * mq_m0[v * 3 + 1] + w[1] * mq_m1[v * 3 + 1];
+    mq[v * 3 + 2] = bind[v * 3 + 2] + w[0] * mq_m0[v * 3 + 2] + w[1] * mq_m1[v * 3 + 2];
+    v += 1;
+  }
+  tick += 1;
+}
+
+fn draw() {
+  draw3di(mq, 6, mq_idx, 12, 0.0, 0.0, 0.0, 0, 0x66FFCCD0);
+}

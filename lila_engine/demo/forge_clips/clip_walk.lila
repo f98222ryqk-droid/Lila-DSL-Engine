@@ -1,0 +1,139 @@
+// clip_walk.lila — the v48 clips-door demo cart (the named follow-up
+// after v47: the rig landed, and now its clips land too — keyframe grids
+// + TRS tracks as baked cartridge arrays, posed by the STANDING v12
+// vocabulary plus the f32 software ops, zero engine bytes, zero host
+// bytes).
+//
+// THE CHASSIS: rig_par / rig_rtr / rig_rqt (parents-first slots — the
+// chain walk is one plain forward loop). THE CLIPS: rig_c0_t/_tr/_rq
+// ("swing": 3 keys 0..2 s — j0 rotates 0->90->180 about Y and walks
+// -2->-6; j1 carries the CONSTANT track) and rig_c1_t/_tr/_rq ("shift":
+// j1's own 2-key grid — this cart plays c0; c1's baked cells are the
+// runtime probe's proof).
+//
+// THE AUTHORING LAWS (the recipe LANGUAGE.md documents):
+//   1. POSE FROM THE BIND COPY (the v34/v47 doctrine — never the live array)
+//   2. TRANSLATIONS INTERP IN PURE FIXED ALGEBRA (alpha = a fixed div of
+//      the grid cells; the lerp is a fixed mul + add)
+//   3. ROTATIONS INTERP AS NLERP THROUGH THE f32 OPS — LILA has no slerp
+//      opcode; the lerped quat MUST be normalized before m4qt (which
+//      assumes a unit quat — an un-normalized lerp of two unit quats
+//      shrinks the pose by up to 1-cos(theta/4))
+//   4. HOLD PAST THE LAST KEY (the span search stops at nk-2; alpha = 1)
+mesh rig from "clip_walk.glb";
+
+game { title: "v48 CLIP WALK"  width: 512  height: 512 }
+
+global {
+  arr fixed[4] wq     // the nlerped quat (unit — m4qt assumes unit input)
+  arr fixed[16] lm    // the joint-local matrix L_j = T*R
+  arr fixed[34] wm    // the world pose matrices (2 joints x 16; the last
+                      // two cells pad the probe's capacity lookup)
+  arr fixed[20] sk    // scratch: S_j = M_j * IBM_j
+  arr fixed[5] s0     // scratch: one skinned influence (skinv target)
+  arr fixed[30] bind  // the bind-pose COPY (18 used; the padded cap keeps
+                      // the probe's capacity lookup unambiguous)
+  tick: u = 0
+}
+
+fn init() {
+  let i = 0;
+  while (i < 18) {
+    bind[i] = rig[i];
+    i += 1;
+  }
+}
+
+fn update() {
+  cam3(0.0, -20.0, 4.0, 0, 0);
+  // the clip clock: t = tick * 0.25 s (64 cells/frame = 4 frames per key)
+  let t = tick * 0.25;
+  // the SPAN SEARCH (nk = 3, read off the build report): k stops at
+  // nk-2 so rows k and k+1 always exist; past the last key the pose HOLDS
+  let k = 0;
+  while (k < 1 && t >= rig_c0_t[k + 1]) { k += 1; }
+  let al = 1.0;
+  if (t < rig_c0_t[2]) {
+    al = (t - rig_c0_t[k]) / (rig_c0_t[k + 1] - rig_c0_t[k]);
+  }
+  // THE POSE LOOP — the parents-first chain walk: par[j] < j always
+  let j = 0;
+  while (j < 2) {
+    let tb = (k * 2 + j) * 3;        // the translation row (keyframe-major)
+    let tb2 = tb + 6;                // the k+1 row
+    let tx = rig_c0_tr[tb] + (rig_c0_tr[tb2] - rig_c0_tr[tb]) * al;
+    let ty = rig_c0_tr[tb + 1] + (rig_c0_tr[tb2 + 1] - rig_c0_tr[tb + 1]) * al;
+    let tz = rig_c0_tr[tb + 2] + (rig_c0_tr[tb2 + 2] - rig_c0_tr[tb + 2]) * al;
+    // THE QUAT NLERP (law 3) — in its own fn: the engine frame holds 32
+    // local slots, and the nlerp chain alone costs 14; "split the fn"
+    // is the compiler's own advice
+    let qb = (k * 2 + j) * 4;
+    call clip_nlerp(qb, qb + 8, al); // wq <- the normalized lerped quat
+    // L_j = T(lerped) * R(nlerped) — ONE op; then the chain (the slots
+    // are parents-first, so M_par is already posed)
+    m4qt(lm, 0, wq, 0, tx, ty, tz);
+    let p = int(rig_par[j]);
+    if (p >= 0) {
+      m4mul(wm, j * 16, wm, p * 16, lm, 0);
+    } else {
+      let i = 0;
+      while (i < 16) { wm[j * 16 + i] = lm[i]; i += 1; }
+    }
+    j += 1;
+  }
+  // THE BLEND LOOP — the v47 recipe unchanged, over the bind copy
+  let v = 0;
+  while (v < 6) {
+    let accx = 0.0;
+    let accy = 0.0;
+    let accz = 0.0;
+    let i = 0;
+    while (i < 4) {
+      let wt = rig_jw[v * 8 + 4 + i];
+      if (wt > 0) {
+        let jj = int(rig_jw[v * 8 + i]);
+        m4mul(sk, 0, wm, jj * 16, rig_ibm, jj * 16);
+        skinv(s0, 0, sk, 0, bind[v * 3], bind[v * 3 + 1], bind[v * 3 + 2]);
+        accx += wt * s0[0];
+        accy += wt * s0[1];
+        accz += wt * s0[2];
+      }
+      i += 1;
+    }
+    rig[v * 3] = accx;
+    rig[v * 3 + 1] = accy;
+    rig[v * 3 + 2] = accz;
+    v += 1;
+  }
+  tick += 1;
+}
+
+// clip_nlerp — law 3: rotation keyframes interp as NLERP through the f32
+// software ops (LILA has no slerp opcode). The lerped quat is NORMALIZED
+// before m4qt consumes it: an un-normalized lerp of two unit quats shrinks
+// the pose by up to 1-cos(theta/4). wq <- the unit Q24.8 quat cells.
+// (params are `fixed` — the only value param width the language carries;
+// the row offsets are whole cells, so int() recovers them exactly)
+fn clip_nlerp(qb: fixed, qb2: fixed, al: fixed) {
+  let q0 = int(qb);
+  let q1 = int(qb2);
+  let a = f32(al);
+  let x0 = f32(rig_c0_rq[q0]);      let x1 = f32(rig_c0_rq[q1]);
+  let y0 = f32(rig_c0_rq[q0 + 1]);  let y1 = f32(rig_c0_rq[q1 + 1]);
+  let z0 = f32(rig_c0_rq[q0 + 2]);  let z1 = f32(rig_c0_rq[q1 + 2]);
+  let w0 = f32(rig_c0_rq[q0 + 3]);  let w1 = f32(rig_c0_rq[q1 + 3]);
+  let nx = x0 * (1.0f - a) + x1 * a;
+  let ny = y0 * (1.0f - a) + y1 * a;
+  let nz = z0 * (1.0f - a) + z1 * a;
+  let nw = w0 * (1.0f - a) + w1 * a;
+  let d = nx * nx + ny * ny + nz * nz + nw * nw;
+  let inv = 1.0f / fsqrt(d);
+  wq[0] = fixed(nx * inv);
+  wq[1] = fixed(ny * inv);
+  wq[2] = fixed(nz * inv);
+  wq[3] = fixed(nw * inv);
+}
+
+fn draw() {
+  draw3di(rig, 6, rig_idx, 12, 0.0, 0.0, 0.0, 0, 0x66CCFFD0);
+}

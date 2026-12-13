@@ -1,0 +1,835 @@
+game { title: "TURBO RUSH"  width: 512  height: 384  wrap: false }
+world { space: free_3D; camera: free_6dof; bounds: 400 200 900; }
+style #toon { light: cel 0.38 0.62 0.95; sun: 0.41 -0.5 0.74; fog: 0x9FDDF7 130 470; hemi: 0x4FB84E 0x9FDDF7; }
+mesh box_40500_14900_100 from "box_40500_14900_100.obj" scale 1.0;
+mesh box_40500_45500_100 from "box_40500_45500_100.obj" scale 1.0;
+mesh box_880_90000_100 from "box_880_90000_100.obj" scale 1.0;
+mesh box_11_90000_10 from "box_11_90000_10.obj" scale 1.0;
+mesh pyr_5400_5400_3600 from "pyr_5400_5400_3600.obj" scale 1.0;
+mesh pyr_2200_2200_1400 from "pyr_2200_2200_1400.obj" scale 1.0;
+mesh pyr_7400_7400_4800 from "pyr_7400_7400_4800.obj" scale 1.0;
+mesh pyr_3000_3000_1800 from "pyr_3000_3000_1800.obj" scale 1.0;
+mesh pyr_9600_9600_6200 from "pyr_9600_9600_6200.obj" scale 1.0;
+mesh pyr_6400_6400_4000 from "pyr_6400_6400_4000.obj" scale 1.0;
+mesh box_19560_3000_2 from "box_19560_3000_2.obj" scale 1.0;
+mesh box_32_85_6 from "box_32_85_6.obj" scale 1.0;
+mesh box_90_90_230 from "box_90_90_230.obj" scale 1.0;
+mesh box_400_400_360 from "box_400_400_360.obj" scale 1.0;
+mesh box_220_220_200 from "box_220_220_200.obj" scale 1.0;
+mesh box_320_320_300 from "box_320_320_300.obj" scale 1.0;
+mesh box_190_190_180 from "box_190_190_180.obj" scale 1.0;
+mesh box_250_210_150 from "box_250_210_150.obj" scale 1.0;
+mesh box_180_150_110 from "box_180_150_110.obj" scale 1.0;
+mesh box_100_100_220 from "box_100_100_220.obj" scale 1.0;
+mesh box_340_10_160 from "box_340_10_160.obj" scale 1.0;
+mesh box_220_12_90 from "box_220_12_90.obj" scale 1.0;
+mesh wedge_360_420_115 from "wedge_360_420_115.obj" scale 1.0;
+mesh box_260_80_6 from "box_260_80_6.obj" scale 1.0;
+mesh box_110_28_110 from "box_110_28_110.obj" scale 1.0;
+mesh box_190_480_60 from "box_190_480_60.obj" scale 1.0;
+mesh box_185_150_100 from "box_185_150_100.obj" scale 1.0;
+mesh box_205_300_190 from "box_205_300_190.obj" scale 1.0;
+mesh box_36_90_96 from "box_36_90_96.obj" scale 1.0;
+mesh box_180_330_55 from "box_180_330_55.obj" scale 1.0;
+mesh box_145_160_50 from "box_145_160_50.obj" scale 1.0;
+mesh box_186_40_28 from "box_186_40_28.obj" scale 1.0;
+mesh box_36_12_16 from "box_36_12_16.obj" scale 1.0;
+mesh box_34_84_84 from "box_34_84_84.obj" scale 1.0;
+mesh box_206_40_34 from "box_206_40_34.obj" scale 1.0;
+mesh box_214_340_40 from "box_214_340_40.obj" scale 1.0;
+mesh box_140_140_40 from "box_140_140_40.obj" scale 1.0;
+mesh box_200_340_55 from "box_200_340_55.obj" scale 1.0;
+mesh box_140_140_48 from "box_140_140_48.obj" scale 1.0;
+mesh box_180_50_10 from "box_180_50_10.obj" scale 1.0;
+mesh box_12_14_28 from "box_12_14_28.obj" scale 1.0;
+mesh pyr_32_32_32 from "pyr_32_32_32.obj" scale 1.0;
+mesh pyr_24_24_24 from "pyr_24_24_24.obj" scale 1.0;
+global {
+state: u8 = 0
+score: fixed = 0
+coinsGot: u8 = 0
+dist: fixed = 0
+topSpeed: fixed = 0
+best: fixed = 0
+t: u16 = 0
+roadScroll: fixed = 0
+spdU: fixed = 0
+spdK: fixed = 0
+pxm: fixed = 0
+hp: u8 = 0
+bgm: fixed = 0
+shake: u8 = 0
+shX: fixed = 0
+shZ: fixed = 0
+camB: fixed = 7.5
+camH: fixed = 3.6
+boostWas: u8 = 0
+popCd: u8 = 0
+}
+entity Cloud {
+  x: fixed
+  y: fixed
+  z: fixed
+  s: fixed
+  v: fixed
+}
+entity Mtn {
+  x: fixed
+  y: fixed
+  kind: u8
+}
+entity Tree {
+  x: fixed
+  z: fixed
+  kind: u8
+}
+entity Band {
+  x: fixed
+  y: fixed
+  k: u8
+}
+entity Dash {
+  x: fixed
+  y: fixed
+}
+entity Ramp {
+  x: fixed
+  y: fixed
+}
+entity Coin {
+  x: fixed
+  y: fixed
+  h: fixed
+  ph: u8
+}
+entity Traffic {
+  x: fixed
+  y: fixed
+  alt: fixed
+  va: fixed
+  speed: fixed
+  lane: u8
+  truck: bool
+  halfW: fixed
+  halfLen: fixed
+  scored: bool
+  col: u8
+  wob: fixed
+}
+entity Player {
+  x: fixed
+  y: fixed
+  vy: fixed
+  speed: fixed
+  boost: fixed
+  hearts: u8
+  invuln: u8
+  steer: fixed
+  airT: u8
+  sq: u8
+}
+entity Particle {
+  x: fixed
+  y: fixed
+  z: fixed
+  vx: fixed
+  vy: fixed
+  vz: fixed
+  life: u8
+  max: u8
+  kind: u8
+}
+entity Hud {
+  ok: u8
+}
+entity Popup {
+  x: fixed
+  y: fixed
+  vy: fixed
+  life: u8
+  kind: u8
+}
+sprite #sun (12) { poly [ 0, -8, 6, -6, 8, 0, 6, 6, 0, 8, -6, 6, -8, 0, -6, -6 ] fill: 0xFFF6D8 add: true }
+sprite #heart (6) { poly [ 0, 4, -4, 0, -4, -2, -2, -3, 0, -2, 2, -3, 4, -2, 4, 0 ] fill: 0xFF4040 }
+sprite #plate (8) { poly [ -23, -5, 23, -5, 26, -2, 26, 2, 23, 5, -23, 5, -26, 2, -26, -2 ] fill: 0xF2F6FF }
+sprite #pillS (8) { poly [ -29, -6, 29, -6, 29, 6, -29, 6 ] fill: 0x1F3864 }
+sprite #pillL (8) { poly [ -36, -6, 36, -6, 39, -3, 39, 3, 36, 6, -36, 6, -39, 3, -39, -3 ] fill: 0x1F3864 }
+sprite #pillC (8) { poly [ -10, -6, 10, -6, 13, -3, 13, 3, 10, 6, -10, 6, -13, 3, -13, -3 ] fill: 0xF2F6FF }
+sprite #bring (10) { poly [ 0, -16, 5, -15, 10, -13, 13, -10, 15, -5, 16, 0, 15, 5, 13, 10, 10, 13, 5, 15, 0, 16, -5, 15, -10, 13, -13, 10, -15, 5, -16, 0, -15, -5, -13, -10, -10, -13, -5, -15 ] fill: 0xFFD23F }
+sprite #bcore (10) { poly [ 0, -13, 4, -12, 8, -11, 11, -8, 12, -4, 13, 0, 12, 4, 11, 8, 8, 11, 4, 12, 0, 13, -4, 12, -8, 11, -11, 8, -12, 4, -13, 0, -12, -4, -11, -8, -8, -11, -4, -12 ] fill: 0xF2F6FF }
+sprite #pbtn (6) { poly [ 0, -4, 2, -3, 4, -1, 4, 1, 2, 3, 0, 4, -2, 3, -4, 1, -4, -1, -2, -3 ] fill: 0x1F3864 }
+sprite #pbar (2) { poly [ -1, -3, 1, -3, 1, 3, -1, 3 ] fill: 0xF2F6FF }
+sprite #pmut (4) { poly [ -4, -2, -1, -2, 2, -4, 2, 4, -1, 2, -4, 2 ] fill: 0xF2F6FF }
+sprite #coinic (5) { poly [ 0, -4, 3, -3, 4, 0, 3, 3, 0, 4, -3, 3, -4, 0, -3, -3 ] fill: 0xFFC93C }
+sprite #cloud (6) { poly [ -8, -1, -4, -3, 2, -3, 8, -1, 5, 1, -5, 1 ] fill: 0xFFFFFF }
+sprite #chevL (3) { poly [ -4, -3, 2, 0, -4, 3 ] fill: 0xFFFFFF }
+sprite #chevR (3) { poly [ 4, -3, -2, 0, 4, 3 ] fill: 0xFFFFFF }
+key { #left, #right, #boost, #fire, #pause }
+text { #title: "TURBO RUSH"  #sub: "FIRE TO RACE"  #hint: "A/D  SPACE  P"  #score: "SCORE"  #kmh: "KM/H"  #name: "SANAD"  #boost: "BOOST"  #paused: "PAUSED"  #wreck: "WRECKED!"  #best: "BEST"  #hold: "HOLD"  #dist: "DIST"  #top: "TOP"  #ptb: "TURBO!"  #pcl: "CLOSE 30"  #pba: "BIG AIR 20"  #php: "-1 HP" }
+fn clamp(v: fixed, a: fixed, b: fixed) {
+  return v < a ? a : v > b ? b : v;
+}
+fn ri(a: fixed, b: fixed) {
+  return a + floor(rand(256) / 256.0 * (b - a + 1));
+}
+fn init() {
+  best = saved(0);
+  spawn Player { x: 0  y: 0  vy: 0  speed: 18  boost: 40  hearts: 3  invuln: 30  steer: 0  airT: 0  sq: 0 };
+  for (i: 0..4) {
+    spawn Traffic { x: -2.8 + i % 3 * 2.8  y: 140 + i * 70  alt: 0  va: 0  speed: 11 + i * 2  lane: i % 3  truck: i == 3  halfW: 1  halfLen: i == 3 ? 2.5 : 1.7  scored: false  col: i  wob: i * 17 };
+  }
+  for (i: 0..17) {
+    let side = i % 2 == 0 ? -1 : 1;
+    spawn Tree { x: side * (6.5 + i * 29 % 18)  z: 10 + i * 13  kind: i % 5 };
+  }
+  spawn Mtn { x: -170  y: 300  kind: 1 };
+  spawn Mtn { x: -95  y: 320  kind: 0 };
+  spawn Mtn { x: -48  y: 285  kind: 2 };
+  spawn Mtn { x: 60  y: 310  kind: 0 };
+  spawn Mtn { x: 118  y: 335  kind: 2 };
+  spawn Mtn { x: 175  y: 300  kind: 1 };
+  spawn Mtn { x: -215  y: 330  kind: 3 };
+  spawn Cloud { x: -60  y: 210  z: 32  s: 20  v: 0.9 };
+  spawn Cloud { x: 55  y: 300  z: 40  s: 24  v: 0.7 };
+  spawn Cloud { x: 120  y: 150  z: 27  s: 16  v: 1.2 };
+  spawn Cloud { x: -125  y: 90  z: 36  s: 18  v: 1.0 };
+  spawn Cloud { x: 20  y: 360  z: 44  s: 26  v: 0.6 };
+  for (i: 0..12) {
+    spawn Band { x: i % 2 == 0 ? -104 : 104  y: 6 + i * 30  k: i % 2 };
+  }
+  for (i: 0..20) {
+    spawn Dash { x: i % 2 == 0 ? -1.4 : 1.4  y: 2.4 + (i >> 1) * 28 };
+  }
+  spawn Hud { ok: 0 };
+  state = 0;
+}
+fn popup(kind: u8, x: fixed, y: fixed) {
+  if (popCd != 0) {
+    return;
+  }
+  popCd = 12;
+  spawn Popup { x: x  y: y  vy: -1.3  life: 42  kind: kind };
+}
+fn update() {
+  t = t + 1;
+  for (c: Cloud) {
+    c.y = c.y - ((state == 1 ? spdU * 5 / 100 : 1.5) + c.v);
+    if (c.y < -20) {
+      c.y = 330 + ri(0, 50);
+      c.x = (ri(0, 1) == 0 ? -1 : 1) * (30 + ri(0, 120));
+      c.z = 26 + ri(0, 20);
+      c.s = 14 + ri(0, 12);
+    }
+  }
+  for (pt: Particle) {
+    pt.life = pt.life - 1;
+    if (pt.life == 0) {
+      kill(pt);
+      continue;
+    }
+    pt.vz = pt.vz - 16.0 / 60.0;
+    pt.x = pt.x + pt.vx / 60;
+    pt.y = pt.y + pt.vy / 60;
+    pt.z = pt.z + pt.vz / 60;
+    if (pt.z < 0.25 && pt.vz < 0) {
+      pt.z = 0.25;
+      pt.vz = -pt.vz * 45 / 100;
+      pt.vx = pt.vx * 7 / 10;
+    }
+  }
+  for (p: Popup) {
+    p.y = p.y + p.vy;
+    p.life = p.life - 1;
+    if (p.life == 0) {
+      kill(p);
+    }
+  }
+  if (popCd != 0) {
+    popCd = popCd - 1;
+  }
+  if (shake != 0) {
+    shake = shake - 1;
+    shX = (rand(256) / 256.0 - 0.5) * shake * 0.03;
+    shZ = (rand(256) / 256.0 - 0.5) * shake * 0.06;
+  } else {
+    shX = 0;
+    shZ = 0;
+  }
+  if (state == 0 || state == 3) {
+    if (key(#fire)) {
+      for (p: Player) {
+        kill(p);
+      }
+      for (c: Traffic) {
+        kill(c);
+      }
+      for (c: Coin) {
+        kill(c);
+      }
+      for (r: Ramp) {
+        kill(r);
+      }
+      for (pt: Particle) {
+        kill(pt);
+      }
+      for (p: Popup) {
+        kill(p);
+      }
+      spawn Player { x: 0  y: 0  vy: 0  speed: 18  boost: 40  hearts: 3  invuln: 30  steer: 0  airT: 0  sq: 0 };
+      for (i: 0..4) {
+        spawn Traffic { x: -2.8 + i % 3 * 2.8  y: 140 + i * 70  alt: 0  va: 0  speed: 11 + i * 2  lane: i % 3  truck: i == 3  halfW: 1  halfLen: i == 3 ? 2.5 : 1.7  scored: false  col: i  wob: i * 17 };
+      }
+      dist = 0;
+      score = 0;
+      coinsGot = 0;
+      topSpeed = 0;
+      roadScroll = 0;
+      shake = 0;
+      shX = 0;
+      shZ = 0;
+      camB = 7.5;
+      camH = 3.6;
+      boostWas = 0;
+      popCd = 0;
+      state = 1;
+    }
+    return;
+  }
+  if (state == 2) {
+    if (key(#pause)) {
+      state = 1;
+    }
+    return;
+  }
+  if (key(#pause)) {
+    state = 2;
+    return;
+  }
+  for (q: Player) {
+    let boosting = key(#boost) && q.boost > 1;
+    q.boost = q.boost + (boosting ? -34.0 : 5.0) / 60.0;
+    if (q.boost > 100) {
+      q.boost = 100;
+    }
+    if (q.boost < 0) {
+      q.boost = 0;
+    }
+    bgm = q.boost;
+    let camBT = boosting ? 8.0 : 7.5;
+    let camHT = boosting ? 3.85 : 3.6;
+    camB = camB + (camBT - camB) * 5 / 60;
+    camH = camH + (camHT - camH) * 5 / 60;
+    let target = 24 + dist * 12 / 1000;
+    if (target > 46) {
+      target = 46;
+    }
+    if (boosting) {
+      target = target + 16;
+    }
+    q.speed = q.speed + (target - q.speed) * 16 / 600;
+    dist = dist + q.speed / 60;
+    score = score + q.speed * 6 / 600;
+    roadScroll = roadScroll + q.speed;
+    if (roadScroll > 768) {
+      roadScroll = roadScroll - 768;
+    }
+    spdU = q.speed;
+    spdK = q.speed * 36 / 10;
+    pxm = q.x;
+    hp = q.hearts;
+    let ts = q.speed * 36 / 10;
+    if (ts > topSpeed) {
+      topSpeed = ts;
+    }
+    let st = 0;
+    if (key(#left)) {
+      st = st - 1;
+    }
+    if (key(#right)) {
+      st = st + 1;
+    }
+    q.steer = q.steer + (st - q.steer) * 7 / 60;
+    q.x = q.x + q.steer * 105 / 100 * q.speed / 26 / 60;
+    if (q.x < -3.25) {
+      q.x = -3.25;
+    }
+    if (q.x > 3.25) {
+      q.x = 3.25;
+    }
+    let ground = 0.0;
+    for (r: Ramp) {
+      let d = r.y;
+      if (d < 0) {
+        d = -d;
+      }
+      if (d < 2) {
+        let h = 115 * (2 - d) / 400;
+        if (h > ground) {
+          ground = h;
+        }
+      }
+    }
+    if (q.y <= ground && q.vy <= 0) {
+      if (q.vy < -3.6) {
+        q.sq = 9;
+        for (i: 0..6) {
+          spawn Particle { x: q.x - 1 + i * 0.25  y: 0.6  z: 0.25  vx: -3 + i  vy: 2  vz: 4  life: 26  max: 26  kind: 1 };
+        }
+        if (q.airT > 27) {
+          score = score + 20;
+          call popup(4, 256 + pxm * 18 - 50, 285);
+        }
+      }
+      q.y = ground;
+      q.vy = 0;
+      q.airT = 0;
+      if (ground > 0.01) {
+        q.vy = q.speed * 26 / 100;
+      }
+    } else {
+      q.vy = q.vy - 22.0 / 60.0;
+      q.y = q.y + q.vy / 60;
+      if (q.y < ground) {
+        q.y = ground;
+        q.vy = 0;
+      }
+    }
+    if (q.y > 0.15) {
+      q.airT = q.airT + 1;
+    }
+    if (q.sq != 0) {
+      q.sq = q.sq - 1;
+    }
+    if (q.invuln != 0) {
+      q.invuln = q.invuln - 1;
+    }
+    if (boosting && boostWas == 0) {
+      call popup(0, 256 + pxm * 18 - 30, 300);
+    }
+    boostWas = boosting ? 1 : 0;
+    for (c: Traffic) {
+      let rel = q.speed - c.speed;
+      c.y = c.y - rel / 60;
+      let tg = 0.0;
+      for (r: Ramp) {
+        let rd = r.y - c.y;
+        if (rd < 0) {
+          rd = -rd;
+        }
+        if (rd < 2) {
+          let h = 115 * (2 - rd) / 400;
+          if (h > tg) {
+            tg = h;
+          }
+        }
+      }
+      if (c.alt <= tg && c.va <= 0) {
+        c.alt = tg;
+        c.va = 0;
+      } else {
+        c.va = c.va - 22.0 / 60.0;
+        c.alt = c.alt + c.va / 60;
+        if (c.alt < tg) {
+          c.alt = tg;
+          c.va = 0;
+        }
+      }
+      if (c.y < -14) {
+        kill(c);
+        continue;
+      }
+      let dz = c.y;
+      if (dz < 0) {
+        dz = -dz;
+      }
+      let dx = c.x - q.x;
+      if (dx < 0) {
+        dx = -dx;
+      }
+      let dv = q.y - c.alt;
+      if (dv < 0) {
+        dv = -dv;
+      }
+      if (q.invuln == 0 && dz < c.halfLen + 1.4 && dx < c.halfW + 0.75 && dv < 1.1) {
+        q.hearts = q.hearts - 1;
+        q.invuln = 132;
+        q.speed = q.speed * 35 / 100;
+        if (q.speed < 10) {
+          q.speed = 10;
+        }
+        hp = q.hearts;
+        shake = 16;
+        for (i: 0..5) {
+          spawn Particle { x: (q.x + c.x) / 2  y: c.y / 2  z: c.alt + 0.6  vx: -5.5 + i  vy: 2  vz: 5  life: 38  max: 38  kind: 3 + i % 4 };
+        }
+        call popup(3, 256 + pxm * 18 - 25, 295);
+        if (q.hearts == 0) {
+          state = 3;
+          let sc = score;
+          if (sc > best) {
+            best = sc;
+            save(0, sc);
+          }
+        }
+      }
+      if (!c.scored && c.y < 2.8) {
+        c.scored = true;
+        if (dx < c.halfW + 1.7 && dv < 1.1) {
+          score = score + 30;
+          call popup(2, 256 + (c.x - pxm) * 20 - 40, 290);
+        }
+      }
+    }
+    for (c: Coin) {
+      c.y = c.y - q.speed / 60;
+      if (c.y < -10) {
+        kill(c);
+        continue;
+      }
+      let dz = c.y;
+      if (dz < 0) {
+        dz = -dz;
+      }
+      let dx = c.x - q.x;
+      if (dx < 0) {
+        dx = -dx;
+      }
+      let eh = 0.9 + c.h;
+      if (dz < 1.5 && dx < 1.7 && q.y < eh + 1.2 && q.y > eh - 1.4) {
+        kill(c);
+        coinsGot = coinsGot + 1;
+        score = score + 15;
+        q.boost = q.boost + 16;
+        if (q.boost > 100) {
+          q.boost = 100;
+        }
+        for (i: 0..3) {
+          spawn Particle { x: c.x  y: c.y  z: eh  vx: -2 + i  vy: 0  vz: 6  life: 28  max: 28  kind: 2 };
+        }
+        call popup(1, 256 + (c.x - pxm) * 30 - 10, 300);
+      }
+    }
+    if (boosting && (t & 1) == 0) {
+      spawn Particle { x: q.x + ((t & 2) == 0 ? -0.5 : 0.5)  y: -1.9  z: 0.4  vx: 0  vy: -9  vz: 1.5  life: 14  max: 14  kind: 0 };
+    }
+  }
+  for (r: Ramp) {
+    r.y = r.y - spdU / 60;
+    if (r.y < -14) {
+      kill(r);
+    }
+  }
+  for (tr: Tree) {
+    tr.z = tr.z - spdU / 60;
+    if (tr.z < -6) {
+      let side = (t & 1) == 0 ? -1 : 1;
+      tr.x = side * (6.5 + ri(0, 18));
+      tr.z = 170 + ri(0, 30);
+      tr.kind = t % 5;
+    }
+  }
+  for (b: Band) {
+    b.y = b.y - spdU / 60;
+    if (b.y < -30) {
+      b.y = b.y + 360;
+      b.k = b.k + 12;
+    }
+  }
+  for (d: Dash) {
+    d.y = d.y - spdU / 60;
+    if (d.y < -2) {
+      d.y = d.y + 364;
+    }
+  }
+  let want = 4 + dist / 500;
+  if (want > 10) {
+    want = 10;
+  }
+  let n = 0;
+  for (c: Traffic) {
+    n = n + 1;
+  }
+  if (n < want) {
+    let lane = t % 3;
+    let y = 400 + ri(0, 80);
+    for (c: Traffic) {
+      let dy = c.y - y;
+      if (dy < 0) {
+        dy = -dy;
+      }
+      if (c.lane == lane && dy < 45) {
+        y = y + 90;
+      }
+    }
+    let truck = rand(256) / 256.0 < 0.25;
+    spawn Traffic { x: -2.8 + lane * 2.8  y: y  alt: 0  va: 0  speed: 11 + ri(0, 11)  lane: lane  truck: truck  halfW: truck ? 1.05 : 0.95  halfLen: truck ? 2.5 : 1.7  scored: false  col: t / 7 % 7  wob: ri(0, 60) };
+  }
+  if (t % 90 == 0) {
+    let lane = t / 30 % 3;
+    let x = -2.8 + lane * 2.8;
+    if (t / 90 % 2 == 0) {
+      for (i: 0..7) {
+        spawn Coin { x: x  y: 400 + i * 6  h: 0  ph: i * 40 };
+      }
+    } else {
+      let l = lane;
+      for (i: 0..8) {
+        spawn Coin { x: -2.8 + l * 2.8  y: 400 + i * 7  h: 0  ph: i * 40 };
+        if (i % 2 == 1) {
+          l = (l + 1 + t / 45 % 2) % 3;
+        }
+      }
+    }
+  }
+  if (t % 300 == 0 && dist > 250) {
+    let lane = t / 5 % 3;
+    let x = -2.8 + lane * 2.8;
+    spawn Ramp { x: x  y: 430 };
+    for (i: 0..7) {
+      let h = sin(ang(i / 6 * 3.14 * 651.9)) * 2.2;
+      spawn Coin { x: x  y: 442 - i * 5  h: h  ph: i * 40 };
+    }
+  }
+}
+fn draw() {
+  cam3(0, -7.5, 3.6, 0, -91);
+  let view = 0;
+  if (state == 0) {
+    let a = t / 85;
+    let cx = sin(ang(a * 651.9)) * 5.5;
+    let cy = cos(ang(a * 651.9)) * 5.5 - 3;
+    cam3(cx, cy, 3.4, atan2(cy, 0 - cx), -285);
+  } else {
+    cam3(pxm * 55 / 100 + shX, 0 - camB, camH + shZ, 0, -91);
+  }
+  draw3d(box_40500_14900_100, 36, -201.5, 70.5, -0.62, 0, 0x4FB84EFF);
+  draw3d(box_40500_45500_100, 36, -201.5, 372.5, -0.62, 0, 0x4FB84EFF);
+  draw3d(box_40500_14900_100, 36, 201.5, 70.5, -0.62, 0, 0x4FB84EFF);
+  draw3d(box_40500_45500_100, 36, 201.5, 372.5, -0.62, 0, 0x4FB84EFF);
+  draw3d(box_880_90000_100, 36, 0, 150, -0.52, 0, 0x4A4F5CFF);
+  draw3d(box_11_90000_10, 36, -4.3, 150, -0.02, 0, 0xF8F8F0FF);
+  draw3d(box_11_90000_10, 36, 4.3, 150, -0.02, 0, 0xF8F8F0FF);
+}
+fn draw(c: Cloud) {
+  let sc = proj3(c.x, c.y, c.z);
+  if (projok()) {
+    let al = 176;
+    if (c.y < -80) {
+      al = 208;
+    }
+    draw(#cloud, projx(), projy(), 0, sc * c.s / 16, 0xFFFFFF00 + al);
+  }
+}
+fn draw(m: Mtn) {
+  if (m.kind == 0) {
+    draw3d(pyr_5400_5400_3600, 18, m.x, m.y, 0, 0, 0x7FA8C9FF);
+    draw3d(pyr_2200_2200_1400, 18, m.x, m.y, 11, 0, 0xF2F7FBFF);
+  } else if (m.kind == 1) {
+    draw3d(pyr_7400_7400_4800, 18, m.x, m.y, 0, 0, 0x7FA8C9FF);
+    draw3d(pyr_3000_3000_1800, 18, m.x, m.y, 15, 0, 0xF2F7FBFF);
+  } else if (m.kind == 2) {
+    draw3d(pyr_9600_9600_6200, 18, m.x, m.y, 0, 0, 0x8FB4D4FF);
+  } else {
+    draw3d(pyr_6400_6400_4000, 18, m.x, m.y, 0, 0, 0x76A0C4FF);
+  }
+}
+fn draw(b: Band) {
+  if (b.y > 200) {
+    return;
+  }
+  draw3d(box_19560_3000_2, 36, b.x, b.y, 0.01, 0, (b.k & 1) == 0 ? 0x5BC95AFF : 0x4FB84EFF);
+}
+fn draw(d: Dash) {
+  if (d.y > 200) {
+    return;
+  }
+  draw3d(box_32_85_6, 36, d.x, d.y, 0.01, 0, 0xF6F6EFFF);
+}
+fn draw(tr: Tree) {
+  if (tr.z > 150) {
+    return;
+  }
+  if (tr.kind < 2) {
+    draw3d(box_90_90_230, 36, tr.x, tr.z, 1.1, 0, 0x8A5A33FF);
+    if (tr.kind == 0) {
+      draw3d(box_400_400_360, 36, tr.x, tr.z, 3.2, 0, 0x2E9E4FFF);
+      draw3d(box_220_220_200, 36, tr.x, tr.z, 5.1, 0, 0x37B45CFF);
+    } else {
+      draw3d(box_320_320_300, 36, tr.x, tr.z, 3.1, 0, 0x37B45CFF);
+      draw3d(box_190_190_180, 36, tr.x, tr.z, 4.7, 0, 0x2E9E4FFF);
+    }
+  } else if (tr.kind == 2) {
+    draw3d(box_250_210_150, 36, tr.x, tr.z, 0.7, 0, 0x2E9E4FFF);
+  } else if (tr.kind == 3) {
+    draw3d(box_180_150_110, 36, tr.x, tr.z, 0.6, 0, 0x9AA3ADFF);
+  } else {
+    draw3d(box_100_100_220, 36, tr.x, tr.z, 1.1, 0, 0x8A5A33FF);
+    let par = tr.z - floor(tr.z / 2) * 2;
+    let pc = par < 0.5 ? 0xA18FD8FF : 0x5B9BE0FF;
+    draw3d(box_340_10_160, 36, tr.x, tr.z, 2.6, 0, pc);
+    draw3d(box_220_12_90, 36, tr.x, tr.z + (tr.x < 0 ? 0.12 : -0.12), 2.6, 0, 0xF6F6EFFF);
+  }
+}
+fn draw(r: Ramp) {
+  draw3d(wedge_360_420_115, 24, r.x, r.y, 0, 0, 0xFF9F1CFF);
+  draw3d(box_260_80_6, 36, r.x, r.y - 4.6, 0.03, 0, 0xF6F6EFFF);
+  draw3d(box_260_80_6, 36, r.x, r.y - 6.4, 0.03, 0, 0xF6F6EFFF);
+}
+fn draw(c: Coin) {
+  if (c.y > 180) {
+    return;
+  }
+  let bob = sin(ang(t / 20 + c.ph * 651.9)) * 0.15;
+  draw3d(box_110_28_110, 36, c.x, c.y, 0.9 + c.h + bob, ang((t + c.ph) * 41), 0xFFC93CFF);
+}
+fn draw(c: Traffic) {
+  if (c.y > 260 || c.y < -12) {
+    return;
+  }
+  let col = c.col == 0 ? 0xFF8A3DFF : c.col == 1 ? 0x4DA8FFFF : c.col == 2 ? 0xB78BFFFF : c.col == 3 ? 0x57D9A3FF : c.col == 4 ? 0xF96BA8FF : c.col == 5 ? 0xE8ECF2FF : 0xFFD23FFF;
+  let near = c.y < 80;
+  let wob = sin(ang(t / 18 + c.wob * 651.9)) * 16;
+  let az = 0.55 + c.alt;
+  if (c.truck) {
+    draw3d(box_190_480_60, 36, c.x, c.y, az, ang(wob), 0x2A2E38FF);
+    draw3d(box_185_150_100, 36, c.x, c.y + 1.75, az + 0.8, ang(wob), col);
+    if (near) {
+      draw3d(box_205_300_190, 36, c.x, c.y - 0.9, az + 1.05, ang(wob), 0xE8ECF2FF);
+      draw3d(box_36_90_96, 36, c.x - 0.98, c.y - 1.7, az - 0.07, ang(wob), 0x20242EFF);
+      draw3d(box_36_90_96, 36, c.x + 0.98, c.y - 1.7, az - 0.07, ang(wob), 0x20242EFF);
+    }
+  } else {
+    draw3d(box_180_330_55, 36, c.x, c.y, az, ang(wob), col);
+    draw3d(box_145_160_50, 36, c.x, c.y - 0.3, az + 0.49, ang(wob), 0x29364EFF);
+    if (near) {
+      draw3d(box_186_40_28, 36, c.x, c.y - 1.68, az - 0.2, ang(wob), 0x2A2E38FF);
+      draw3d(box_36_12_16, 36, c.x - 0.55, c.y - 1.84, az + 0.07, ang(wob), 0xFF4040FF);
+      draw3d(box_36_12_16, 36, c.x + 0.55, c.y - 1.84, az + 0.07, ang(wob), 0xFF4040FF);
+      draw3d(box_34_84_84, 36, c.x - 0.95, c.y - 1.2, az - 0.13, ang(wob), 0x20242EFF);
+      draw3d(box_34_84_84, 36, c.x + 0.95, c.y - 1.2, az - 0.13, ang(wob), 0x20242EFF);
+    }
+  }
+}
+fn draw(p: Player) {
+  if (p.invuln != 0 && (p.invuln & 4) == 0) {
+    return;
+  }
+  let rad = state == 0 ? sin(ang(t / 45 * 651.9)) * 0.23 : p.steer * 0.24;
+  let cy = rad * 651.90;
+  let ca = cos(ang(rad * 651.9));
+  let sa = sin(ang(rad * 651.9));
+  let bob = state == 0 ? sin(ang(t / 18 * 651.9)) * 0.04 : 0;
+  draw3d(box_206_40_34, 36, p.x - 1.68 * sa, 1.68 * ca, p.y + 0.35 + bob, ang(cy), 0xE06050FF);
+  if (p.sq != 0) {
+    draw3d(box_214_340_40, 36, p.x, bob, p.y + 0.42, ang(cy), 0xFF4B3EFF);
+    draw3d(box_140_140_40, 36, p.x + 0.3 * sa, 0 - 0.3 * ca, p.y + 0.82 + bob, ang(cy), 0x29364EFF);
+  } else {
+    draw3d(box_200_340_55, 36, p.x, bob, p.y + 0.55, ang(cy), 0xFF4B3EFF);
+    draw3d(box_140_140_48, 36, p.x + 0.3 * sa, 0 - 0.3 * ca, p.y + 1.0 + bob, ang(cy), 0x29364EFF);
+    draw3d(box_180_50_10, 36, p.x + 1.62 * sa, 0 - 1.62 * ca, p.y + 1.04 + bob, ang(cy), 0xE06050FF);
+  }
+  draw3d(box_12_14_28, 36, p.x + 0.6 * ca + 1.6 * sa, 0.6 * sa - 1.6 * ca, p.y + 0.87 + bob, ang(cy), 0xE06050FF);
+  draw3d(box_12_14_28, 36, p.x - 0.6 * ca + 1.6 * sa, 0 - 0.6 * sa - 1.6 * ca, p.y + 0.87 + bob, ang(cy), 0xE06050FF);
+  draw3d(box_206_40_34, 36, p.x + 1.68 * sa, 0 - 1.68 * ca, p.y + 0.35 + bob, ang(cy), 0xE06050FF);
+  draw3d(box_36_12_16, 36, p.x + 0.6 * ca + 1.84 * sa, 0.6 * sa - 1.84 * ca, p.y + 0.62 + bob, ang(cy), 0xFF4040FF);
+  draw3d(box_36_12_16, 36, p.x - 0.6 * ca + 1.84 * sa, 0 - 0.6 * sa - 1.84 * ca, p.y + 0.62 + bob, ang(cy), 0xFF4040FF);
+  draw3d(box_34_84_84, 36, p.x + 1.05 * ca - 1.15 * sa, 1.05 * sa + 1.15 * ca, p.y + 0.42 + bob, ang(cy), 0x20242EFF);
+  draw3d(box_34_84_84, 36, p.x - 1.05 * ca - 1.15 * sa, 0 - 1.05 * sa + 1.15 * ca, p.y + 0.42 + bob, ang(cy), 0x20242EFF);
+  draw3d(box_34_84_84, 36, p.x + 1.05 * ca + 1.2 * sa, 1.05 * sa - 1.2 * ca, p.y + 0.42 + bob, ang(cy), 0x20242EFF);
+  draw3d(box_34_84_84, 36, p.x - 1.05 * ca + 1.2 * sa, 0 - 1.05 * sa - 1.2 * ca, p.y + 0.42 + bob, ang(cy), 0x20242EFF);
+}
+fn draw(pt: Particle) {
+  let col = 0xFF9F1CFF;
+  if (pt.kind == 0) {
+    col = (t & 1) == 0 ? 0xFFB020FF : 0xFFE066FF;
+  } else if (pt.kind == 1) {
+    col = (t & 1) == 0 ? 0xCBBFA8FF : 0xB8AC94FF;
+  } else if (pt.kind == 2) {
+    col = (t & 1) == 0 ? 0xFFC93CFF : 0xFFFFFFFF;
+  } else if (pt.kind == 4) {
+    col = 0xFF5C4DFF;
+  } else if (pt.kind == 5) {
+    col = 0x9AA3ADFF;
+  } else if (pt.kind == 6) {
+    col = 0x2C4E9FFF;
+  }
+  if (pt.life > 20) {
+    draw3d(pyr_32_32_32, 18, pt.x, pt.y, pt.z, 0, col);
+  } else {
+    draw3d(pyr_24_24_24, 18, pt.x, pt.y, pt.z, 0, col);
+  }
+}
+fn draw(h: Hud) {
+  draw(#sun, 438, 90, 0, 8.75, 0xFFF2C804);
+  draw(#sun, 438, 90, 0, 7.75, 0xFFF2C806);
+  draw(#sun, 438, 90, 0, 6.75, 0xFFF2C808);
+  draw(#sun, 438, 90, 0, 5.75, 0xFFF2C809);
+  draw(#sun, 438, 90, 0, 4.75, 0xFFF2C80B);
+  draw(#sun, 438, 90, 0, 3.75, 0xFFF2C80D);
+  draw(#sun, 438, 90, 0, 2.75, 0xFFF2C80F);
+  draw(#sun, 438, 90, 0, 1.9, 0xFFF2C813);
+  draw(#sun, 438, 90, 0, 1.3, 0xFFF2C818);
+  draw(#pbtn, 451, 26, 0, 4, 0xFFFFFFE8);
+  draw(#pbar, 448, 26, 0, 2.6, 0xFFFFFFFF);
+  draw(#pbar, 455, 26, 0, 2.6, 0xFFFFFFFF);
+  draw(#pbtn, 495, 26, 0, 4, 0xFFFFFFE8);
+  draw(#pmut, 492, 26, 0, 3, 0xFFFFFFFF);
+  if (state == 0) {
+    draw_text(#title, 208, 48, 0xFFD23FFF);
+    draw_text(#sub, 199, 80, 0xFFFFFFFF);
+    draw_text(#hint, 194, 316, 0x88AAFFFF);
+    draw_text(#best, 218, 344, 0xFFFFFF90);
+    draw_num(best, 264, 344, 0xFFD23F90);
+    return;
+  }
+  draw(#heart, 211, 29, 0, 3, hp > 0 ? 0xFFFFFFE8 : 0xFFFFFF50);
+  draw(#heart, 256, 29, 0, 3, hp > 1 ? 0xFFFFFFE8 : 0xFFFFFF50);
+  draw(#heart, 301, 29, 0, 3, hp > 2 ? 0xFFFFFFE8 : 0xFFFFFF50);
+  draw(#plate, 256, 74, 0, 2.6, 0xFFFFFFFF);
+  draw_text(#name, 232, 69, 0x1F3864FF);
+  if (state == 3) {
+    draw_text(#wreck, 222, 120, 0xFF4040FF);
+    draw_text(#score, 232, 160, 0xFFFFFFE8);
+    draw_num(score, 238, 184, 0xFFD23FFF);
+    draw_text(#dist, 190, 216, 0xFFFFFFB0);
+    draw_num(dist, 246, 216, 0xFFFFFFE8);
+    draw_text(#top, 196, 240, 0xFFFFFFB0);
+    draw_num(topSpeed, 246, 240, 0xFFFFFFE8);
+    draw_text(#best, 196, 264, 0xFFFFFFB0);
+    draw_num(best, 246, 264, 0xFFD23FB0);
+    draw_text(#hint, 194, 300, 0x88AAFFFF);
+    return;
+  }
+  draw_text(#score, 13, 8, 0xFFFFFFFF);
+  draw_num(score, 13, 23, 0xFFD23FFF);
+  draw(#pillC, 46, 58, 0, 2.6, 0xFFFFFFFF);
+  draw(#coinic, 24, 58, 0, 2.6, 0xFFFFFFFF);
+  draw_num(coinsGot, 40, 53, 0xFFC93CFF);
+  draw(#pillL, 128, 352, 0, 2.2, 0xFFFFFFFF);
+  draw_num(spdK, 63, 343, 0xFFD23FFF);
+  draw_text(#kmh, 100, 343, 0xFFFFFFFF);
+  draw(#chevL, 16, 229, 0, 2, 0xFFFFFFD0);
+  draw(#chevR, 440, 229, 0, 2, 0xFFFFFFD0);
+  draw(#bring, 410, 340, 0, 2.6, bgm > 1 ? 0xFFD23FFF : 0x8898A860);
+  draw(#bcore, 410, 340, 0, 2.6, 0xFFFFFFFF);
+  if (state == 2) {
+    draw_text(#paused, 219, 166, 0xFFFFFFFF);
+  }
+}
+fn draw(p: Popup) {
+  let fade = p.life * 5;
+  if (fade > 230) {
+    fade = 230;
+  }
+  if (p.kind == 0) {
+    draw_text(#ptb, p.x, p.y, 0xFFD23F00 + fade);
+  } else if (p.kind == 1) {
+    draw_num(15, p.x, p.y, 0xFFC93C00 + fade);
+  } else if (p.kind == 2) {
+    draw_num(30, p.x, p.y, 0x9FE8FF00 + fade);
+  } else if (p.kind == 3) {
+    draw_text(#php, p.x, p.y, 0xFF505000 + fade);
+  } else {
+    draw_num(20, p.x, p.y, 0x9CFF6E00 + fade);
+  }
+}

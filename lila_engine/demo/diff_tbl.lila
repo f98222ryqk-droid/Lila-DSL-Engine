@@ -1,0 +1,130 @@
+// diff_tbl.lila — v55 DISPATCH TABLES ABOVE THE 255-ENTRY CAP differential
+// cart (run_diff's 26th leg: interp == C AOT == LLVM AOT, 600 frames).
+//
+// The game: a drone swarm whose behavior is picked per-entity per-frame
+// by a table dispatch. The table carries the FULL narrow key space plus
+// wide keys — the rung's whole surface in one running sim:
+//
+//   * keys 0..254 ride the legacy u8-key section (byte-identical layout)
+//   * key 255 rides the wide trailer's narrow-overflow path (the 256th
+//     entry the legacy u8 count byte cannot spell — pre-v55 it wrapped
+//     to 0 and the loader would have read an EMPTY table)
+//   * wide keys 1000, 2000, 3000, 65535 ride the module-side sparse
+//     plane (binary-search dispatch in the VM, interpreter-fallback in
+//     both AOT backends — single source)
+//   * the swarm probes an UNMAPPED wide key (4000) every 8th frame per
+//     entity: the v55 wide miss law (skip + the miss counter) must be
+//     bit-identical across all three tiers
+//
+// The movement math is deliberately simple and frame-counted so any
+// dispatch divergence (a missed call, a wrong fn, a stale slot) shifts
+// positions and the state hash diverges within a few frames.
+
+game { title: "DTBL"  width: 128  height: 128  wrap: true }
+
+entity Drone {
+  k: u16 = 0          // the behavior key, cycled per entity per frame
+  x: fixed = 8.0
+  y: fixed = 8.0
+  vx: fixed = 0.0
+  vy: fixed = 0.0
+  age: u16 = 0
+}
+
+global {
+  fired: u16 = 0      // narrow-path calls
+  overflowed: u16 = 0 // key 255's calls (the wide trailer's narrow entry)
+  wided: u16 = 0      // wide-plane calls
+  skips: u16 = 0      // observed wide misses (counted in-language too)
+  frames: u16 = 0
+}
+
+// ---- the behavior fns (one entity param each — the table law) ----
+
+fn drift(e: Drone) {
+  // slow diagonal drift, wrap-bounded by the engine
+  e.vx = 0.25;
+  e.vy = -0.12;
+}
+
+fn orbit(e: Drone) {
+  // a deterministic wobble keyed on the entity's age
+  e.vx = fixed(sin(ang(e.age))) * 0.5;
+  e.vy = fixed(cos(ang(e.age * 3))) * 0.5;
+}
+
+fn charge(e: Drone) {
+  // head toward the world origin, decaying
+  e.vx = -e.x / 16.0;
+  e.vy = -e.y / 16.0;
+}
+
+fn wide_hop(e: Drone) {
+  // the shared wide-key behavior: a bigger jump
+  e.vx = fixed(e.age % 7) * 0.75 - 2.0;
+  e.vy = 2.0 - fixed(e.age % 5) * 0.75;
+}
+
+fn count_narrow(e: Drone) { fired += 1; e.x += e.vx; e.y += e.vy; }
+fn count_overflow(e: Drone) { overflowed += 1; e.x += e.vx; e.y += e.vy; }
+fn count_wide(e: Drone) { wided += 1; e.x += e.vx; e.y += e.vy; }
+
+// ---- the dispatch tables ----
+// `acts`: 7 entries — three narrow-legacy keys (0/5/10), the narrow-
+// OVERFLOW key 255 (the 256th-slot class the u8 count could not spell
+// in a full table), and three wide keys (1000/2000/65535). Key 4000 is
+// deliberately ABSENT — the miss-law probe.
+// `moves`: a 4-entry narrow-only table — the legacy path byte-identical.
+table acts {
+  0: drift,
+  5: charge,
+  10: orbit,
+  255: orbit,
+  1000: wide_hop,
+  2000: wide_hop,
+  65535: wide_hop,
+}
+table moves {
+  0: count_narrow,
+  1: count_overflow,
+  2: count_wide,
+  3: count_wide,
+}
+
+fn init() {
+  spawn Drone;
+  spawn Drone;
+  spawn Drone;
+  spawn Drone;
+}
+
+fn update(e: Drone) {
+  // pick the behavior key: cycle through the four behavior classes and
+  // probe the unmapped wide key 4000 every 8th frame. The key arithmetic
+  // is pure u16 math — deterministic and tier-independent.
+  let step = e.age % 8;
+  e.k = step == 0 ? 0            // legacy narrow: drift
+      : step == 1 ? 255          // narrow OVERFLOW (the wide trailer): orbit
+      : step == 2 ? 1000         // wide plane: wide_hop
+      : step == 3 ? 4000         // WIDE MISS (skipped, never dispatched)
+      : step == 4 ? 65535        // wide plane: wide_hop
+      : step == 5 ? 5            // legacy narrow: charge
+      : step == 6 ? 2000         // wide plane: wide_hop
+      : 10;                      // legacy narrow: orbit
+  // the dispatch itself: behavior fns set velocity; the count fns move.
+  // Two dispatches per frame — the behavior pick and the move pick — so
+  // a divergence in EITHER plane's lookup shifts the trajectory.
+  call acts[e.k](e);
+  call moves[(e.age + e.k) % 4](e);
+  e.age += 1;
+  e.x += e.vx;
+  e.y += e.vy;
+  // the in-language miss ledger: the 4000 probe fires nothing — count it
+  // here so the miss rides the HASH CHAIN (the tier-identity that
+  // matters; the engine's module-side counter is never hashed)
+  if (step == 3) { skips += 1; }
+}
+
+fn update() {
+  frames += 1;
+}

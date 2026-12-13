@@ -1,0 +1,36 @@
+// diff_loc.lila — v56's run_diff leg: the loc-ready text table under the
+// tier differential (interp == C AOT == LLVM AOT, 600 frames).
+//
+// The cart declares locale variants (wire v16, flags bit 8 — the loader
+// fills the module-side plane at load), then draws text every frame from
+// a sim-driven position: the label rides the walker, the walker rides the
+// hash chain, so the drawn stream is a real function of simulation state.
+// Run at the default locale 0 through run_diff; the locale-1/2 legs run
+// through the harness's LILA_LOC knob (applied identically to both
+// passes — the variant resolution is single-sourced in render.drawText,
+// the differential proves the tiers agree through it).
+game { title: "LOC DIFF"  width: 128  height: 128 }
+text {
+  #label: "WALKER",
+  #label@1: "LAUFER",
+  #label@2: "MARCHEUR",
+  #hint: "600 FRAMES",
+}
+entity W {
+  x: fixed = 16.0
+  y: fixed = 64.0
+  vx: fixed = 1.25
+  n: u16 = 0
+}
+global { frames: u16 = 0 }
+fn init() { spawn W; }
+fn update(w: W) {
+  w.x += w.vx;
+  w.n += 1;
+  frames += 1;
+  if (w.x > 112.0 || w.x < 8.0) { w.vx = -w.vx; }
+}
+fn draw(w: W) {
+  draw_text(#label, w.x, 56.0, 0xFFFFFFFF);
+  draw_text(#hint, 8.0, 8.0, 0x66AA88FF);
+}

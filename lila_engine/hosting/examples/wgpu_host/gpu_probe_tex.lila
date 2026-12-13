@@ -1,0 +1,32 @@
+game { title: "GPUTEX"  width: 64  height: 64 }
+
+// ============================================================================
+// gpu_probe_tex — the v29 runtime-textures fixture (FORGE atlas + PGX).
+//
+//   #quad : poly bbox EXACTLY 8x8 local px, bound to quad.ppm (8x8, four
+//           flat quadrant colors) — the ATLAS path. Drawn at integer
+//           positions with rot 0 / scale 1.0: the sprite's local pixel
+//           grid maps 1:1 onto the atlas rect's texels, so every probe
+//           point's expected texel is hand-derivable from quad.ppm.
+//   #art  : poly bbox EXACTLY 16x16 local px, bound to art.ppm (16x16,
+//           3 flat colors) — designed to PGX-decide: the texture becomes
+//           rect-quads (palette colors), no texels at all.
+//   #flat : no texture mapping at all — the flat-poly path stays.
+// ============================================================================
+
+global { done: u8 = 0 }
+
+sprite #quad (4) { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0x777777 }
+sprite #art  (4) { poly [ -8,-8, 8,-8, 8,8, -8,8 ] fill: 0x777777 }
+sprite #flat (4) { poly [ -3,-3, 3,-3, 3,3, -3,3 ] fill: 0xFF8800 }
+
+fn init() { done = 0; }
+
+fn update() { done = 1; }
+
+fn draw() {
+  draw(#quad, 16.0, 16.0, 0, 1.0, 0xFFFFFFFF);  // atlas path, TL probe region
+  draw(#quad, 44.0, 16.0, 0, 1.0, 0xFFFFFFFF);  // atlas path again (BR probe)
+  draw(#art,  28.0, 44.0, 0, 1.0, 0xFFFFFFFF);  // PGX geometry path
+  draw(#flat, 8.0,  44.0, 0, 1.0, 0xFFFFFFFF);  // untouched flat path
+}

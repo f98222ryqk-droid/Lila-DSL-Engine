@@ -1,0 +1,64 @@
+// bench19.lila — the v19 tables stress cart: a frame whose work is
+// dominated by pure-fn calls. 768 calls/frame through the same three fns
+// demo19 promotes; with tables installed every one of them is a load.
+//
+// Run both ways and subtract:
+//   runner bench19.libyte --frames 300 --noauto            (real calls)
+//   runner bench19.libyte --frames 300 --noauto --tables pack (loads)
+
+game { title: "BENCH19"  width: 320  height: 240  wrap: false }
+
+key     { #fire }
+sound   { #shoot }
+scene   { #play: start }
+
+sprite  #dot (4) { poly [ -2,-2, 2,-2, 2,2, -2,2 ] fill: 0x66CCFF }
+
+global  { t: u16 = 0   row: u8 = 0   lvl: u8 = 0   a0: u8 = 0   a1: u8 = 0 }
+
+entity  Filler { x: fixed  y: fixed  hp: u8 = 8  phase: u8 = 0 }
+
+fn hp_color(hp: u8) {
+  return hp > 6 ? 0x44FF44FF : (hp > 2 ? 0xFFAA22FF : 0xFF4444FF);
+}
+
+fn shade(x: u8, y: u8) {
+  let s = (x + y) % 8;
+  if (s == 0) { return 1; }
+  if (s == 1) { return 2; }
+  if (s == 2) { return 3; }
+  if (s == 3) { return 5; }
+  return 8;
+}
+
+fn wave_row(tick: u16) {
+  let u = (tick * 7) % 24;
+  return (u + 2) % 24;
+}
+
+fn start() {
+  spawn Filler { x: 160.0, y: 120.0, hp: 8, phase: 0 };
+}
+
+fn update() {
+  t += 1;
+  // 256 iterations x 3 pure calls = 768 tableable calls per frame
+  let a = 0;
+  for (i: 0..256) {
+    a += hp_color(i % 9);
+    a += shade(i % 16, t % 16);
+    a += wave_row(t % 250);
+  }
+  a0 = a; a1 = a >> 8;
+}
+
+fn update(e: Filler) {
+  e.phase = (e.phase + 1) % 16;
+  if (t % 90 == 0 && e.hp > 1) { e.hp = e.hp - 1; }
+}
+
+fn draw() {
+  draw(#dot, 10, 10, 0, 1.0, hp_color(row + lvl));
+  row = wave_row(t);
+  lvl = shade(row % 16, t % 16);
+}

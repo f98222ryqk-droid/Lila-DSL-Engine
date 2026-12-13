@@ -1,0 +1,186 @@
+// diff_i64.lila — v54 i64/u64 FULL-SURFACE differential/proof cart (P26.4
+// rung 2, wire v14).
+//
+// Exercises every lifted surface of the 64-bit integer scalars:
+//   * i64/u64 GLOBALS: 64-bit field windows (schema tags 8/9 — the
+//     width-aware LD/ST_GLBL two-cell law rides the f64 machinery)
+//   * i64/u64 ARRAY elements (global + entity arrays: the v6 arrays
+//     schema's elem-width byte = 2; LD/ST_GARR / LD/ST_EARR move (lo, hi))
+//   * i64/u64 fn PARAMS (exact + int widened through I2I64/U2I64) and
+//     i64/u64 RETURNS via the hidden __ret64 table (the raw two-cell slot
+//     plane f64 returns already ride — chained calls, compares on
+//     returned pairs)
+//   * i64/u64 POOL FIELDS (wire v14 pool schema tags 8/9): width-aware
+//     push (b = cells), PL_LD64/PL_ST64, compound +=, psort by an i64 AND
+//     a u64 key (the v54 tag-aware key bias: signed order for i64, raw
+//     bit order for u64)
+//   * i64/u64 ENTITY FIELDS (64-bit SoA lanes)
+//   * the full arithmetic family: wrapping + - * (including the 2^63
+//     wrap), trunc div + rem with the y==0 -> 0 soft-land, the
+//     i64::MIN / -1 -> MIN wrap, i64::MIN % -1 -> 0, shifts with & 63
+//     masking (arithmetic >> for i64, logical >> for u64), bitwise
+//     & | ^ on pairs
+//   * signed vs UNSIGNED order-compare families driving visible state
+//   * the conversion lattice: i2i64/u2i64 (sign/zero widen), i642i (the
+//     low-cell wrap), f642i64/f642u64 (trunc toward zero, saturate),
+//     i642f64/u642f64 (RNE — the 2^53+1 edge pinned), i64<->u64 retag
+//   * i64 TERNARY (the strict wide-pair gate lifted) + the 2-cell
+//     OP_SEL_W diamond rewrite (class 3 — the same branchless select the
+//     f64 arms ride)
+//   * an FSM whose guards compare an i64 field (1-cell bool results)
+// All integer-deterministic: wrap-defined exact arithmetic — the same
+// cells on every host, the same hash chain every replay, bit-identical
+// across the interpreter and both AOT backends (the semantics live in
+// core.zig — every tier calls the same functions).
+
+game { title: "I64 DIFF"  width: 256  height: 256  optimize: true }
+
+entity Probe {
+  x: fixed = 40.0  y: fixed = 120.0  hits: u8 = 0
+  counter: i64
+  mask: u64
+  arr i64[8] hist
+  fsm: #phase
+}
+
+// v54 wire v14: i64/u64 pool fields — two cell planes (schema tags 8/9)
+pool Shard (8) { t: fixed = 0  k: i64  n: u64  c: u8 = 3 }
+
+global {
+  acc: i64
+  accu: u64
+  arr i64[16] xs
+  arr u64[8] ys
+  ticks: u16 = 0
+  fsum: i64
+  mode: u8 = 0
+  kmin: i64
+  kmax: i64
+  seen: u8 = 0
+  fv: f64
+}
+
+// v54: an FSM whose guards compare an i64 field — the bit-plane table
+// bakes state x event masks; each guard evaluates to a 1-cell bool via
+// the OP_I64_LT_S family (signed order).
+fsm #phase {
+  low {
+    counter < 100i64 -> high,
+  }
+  high {
+    counter > 900i64 -> low,
+  }
+}
+
+// v54 BAKED-TABLE i64/u64 RETURNS: the (lo, hi) result rides the hidden
+// __ret64 table's raw two-cell slot (the f64 channel — the bits are
+// opaque). Pure fns, chained calls, compares on returned pairs.
+fn fibish(n: u8) { return i64(n) * i64(n) * 9223372036854775807i64 / 1000000007i64; }
+fn clamp64(v: i64) {
+  if (v < -1000000i64) { return -1000000i64; }
+  if (v > 1000000i64) { return 1000000i64; }
+  return v;
+}
+fn wideid(lo: u64) { return lo * 6364136223846793005u64 + 1442695040888963407u64; }
+
+// i64/u64 params: exact + int widened (the arg-window cells count double)
+fn accumulate(base: i64, k: u16, m: u64) {
+  acc = acc + base * i64(k) + i64(m & 0xFFFFu64);
+  accu = accu ^ m;
+}
+
+fn init() {
+  acc = 1234567890123i64;
+  accu = 16000000000000000000u64;
+  fv = 0.0d;
+  for (i: 0..16) { xs[i] = i64(i) * 1000000001i64; }
+  for (i: 0..8) { ys[i] = wideid(u64(i)); }
+  spawn Probe;
+  // v54: pool rows with i64/u64 fields — the push is width-aware (b
+  // counts CELLS); the second row lists fields out of declaration order
+  // to walk the (k: 2, n: 2, t: 1, c: 1) layout explicitly.
+  push Shard { t: 1, k: -5i64, n: 18446744073709551000u64 };
+  push Shard { n: 1u64, k: 7i64, t: 2, c: 5 };
+  push Shard { k: -100i64, n: 42u64 };
+}
+
+fn update(p: Probe) {
+  ticks += 1;
+  // deterministic fill: xs[i] = polynomial of (i, ticks) with wrapping
+  for (i: 0..16) {
+    xs[i] = xs[i] * 1000003i64 + i64(i) * 65599i64 + i64(ticks);
+  }
+  // the CONTRACT PINS (deterministic every frame — the soft-land laws):
+  // div-by-zero -> 0; i64::MIN / -1 -> MIN (the wrap); MIN % -1 -> 0;
+  // shift counts mask & 63 (70 >> is the same as 6 >>).
+  fv = f64(acc);
+  fsum = 9223372036854775807i64 / 0i64;              // -> 0
+  fsum += -9223372036854775807i64 - 1i64;            // i64::MIN
+  fsum = fsum / -1i64;                                // MIN / -1 -> MIN (wrap)
+  fsum = fsum % -1i64;                                // MIN % -1 -> 0
+  fsum += 1i64 << 70i64;                              // & 63 -> 1 << 6 = 64
+  fsum -= 256i64 >> 70i64;                            // & 63 -> >> 6 = 4
+  // 2^63 wrap: MIN - 1 wraps to MAX; MAX + 1 wraps to MIN
+  fsum += (-9223372036854775807i64 - 1i64) - 1i64;   // -> MAX as i64
+  fsum += 9223372036854775807i64 + 1i64;             // -> MIN
+  fsum = fsum ^ -1i64;                                // ~MIN = MAX
+  fsum = fsum & 0xFFFFFFFFFFFFFFF0i64;
+  fsum = fsum | 1i64;
+  // params: exact i64 + widened int + exact u64
+  call accumulate(xs[3], 2, ys[2]);
+  // v54 i64 RETURNS: chained calls, a compare on a returned pair
+  acc = fibish(3) + clamp64(xs[5] % 1000000007i64);
+  if (clamp64(fibish(2)) > 0i64) { mode += 1; }
+  // the unsigned side: raw-bit order + logical shift
+  accu = wideid(accu) >> 13u64;
+  accu = accu * 6364136223846793005u64;
+  accu = accu % 1000000007u64;
+  // SIGNED vs UNSIGNED compare on the SAME bit pattern (0x8000...):
+  // -2^63 is < 0 signed but > everything unsigned — both pinned.
+  if (fsum < 0i64) { mode += 1; }
+  if (18446744073709551615u64 > 0u64) { mode += 1; }
+  // the 2^53+1 RNE edge: u642f64 rounds to 2^53 (even); i64 back = 2^53
+  fv = f64(9007199254740993u64);
+  acc += i64(fv);
+  // v54 select-subsystem check: the pure-armed i64 diamond rewrites to
+  // the 2-cell OP_SEL_W (class 3 — the same branchless select as f64)
+  if (xs[2] > 1000i64) { fsum = fsum + 1i64; } else { fsum = fsum - 2i64; }
+  // v54 i64 TERNARY (the strict wide-pair gate lifted): lazy branchy
+  fsum = fsum + (xs[1] > 2000i64 ? 10i64 : -20i64);
+  // v54: entity i64/u64 FIELDS (64-bit SoA lanes) + entity i64 ARRAY
+  p.counter = p.counter * 3i64 + i64(ticks);
+  p.mask = p.mask >> 1u64;
+  p.hist[ticks % 8] = p.counter ^ xs[4];
+  p.counter += i64(p.hist[1]);
+  // the FSM steps on the i64 guard
+  fsm_step(#phase);
+  // v54 pool iteration: i64/u64 field ops + compound assign (LD64/ST64)
+  for (s: Shard) {
+    s.k = s.k * 11i64 + 3i64;
+    s.k += i64(int(s.t));
+    s.n = s.n >> 1u64;
+    if (s.n < 4u64) { s.n = s.n + 1024u64; }
+  }
+  // v54: stable psort by the i64 key (SIGNED order — the tag-aware bias),
+  // then read the sorted order back through iteration
+  psort(Shard, k, 0);
+  kmin = 0i64; kmax = 0i64; seen = 0;
+  for (s: Shard) {
+    if (seen == 0) { kmin = s.k; }
+    if (seen >= 1) { kmax = s.k; }
+    seen += 1;
+  }
+}
+
+fn draw() {
+  // i64 -> int (the low-cell wrap) through the deterministic cast
+  draw_num(int(acc), 8, 8, 0xFFFFFFFF);
+  draw_num(int(xs[3]), 8, 24, 0xFF66CCFF);
+  draw_num(int(fsum), 8, 40, 0xFFFFCC66);
+  draw_num(ticks, 8, 56, 0xFF88FF88);
+  // pool i64 field readback (psort order: ASCENDING signed k)
+  draw_num(int(kmin), 8, 72, 0xFFCC88FF);
+  draw_num(int(kmax), 8, 88, 0xFFCC88FF);
+  // the u64 accumulator + the 2^53 RNE edge (i64(f64(2^53+1)) == 2^53)
+  draw_num(int(accu), 8, 104, 0xFFFF88CC);
+}

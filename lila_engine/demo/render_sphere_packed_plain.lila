@@ -1,0 +1,67 @@
+// render_sphere_packed.lila — v87 THE SPATIAL TURN fixture cart #2: the
+// PACKED u16/f16/RGB565 STORAGE SURFACE (R4) + the DRAWQ DEAD-FIELD FOLD
+// (R3), proven by the gate (RG3-Q + RG-DQ in runtime/src/
+// test_render_gen.zig via scripts/render_gate.sh).
+//
+// THE SCENE'S SHAPE:
+//   * `prim packed sphere splats` — the quantized rows: the module gains
+//     SphereRowQ (12 B: u16 centers x3, f16 radius, RGB565 + A8) and the
+//     pack/unpack pair (the domain bakes from the first build's AABB;
+//     the unpack is one fma per channel). RG3-Q pins the round trip
+//     against the f32 compact path (position error < 0.5 px, the 565
+//     color law).
+//   * the drawq(#splats, ...) call sites ALL pass the same literal
+//     r = 0.75, tok = 1, rgba = 0xFFC0A060 — the collect-time fold bakes
+//     DQ_CONSTS into the module; the engine's ring row drops the folded
+//     fields (24 B -> 12 B) and the staged bridge re-injects the values
+//     (RG-DQ cross-pins the table against the manifest).
+//
+// The `style` and `render` blocks contribute ZERO bytes to the .libyte
+// (the sdf-block posture, same as every fixture cart).
+
+game { title: "SPHERE PACKED"  width: 320  height: 180  wrap: false }
+
+key { #left, #right, #fire }
+
+text { #hud: "PACKED" }
+
+sprite #orb (8)   { poly [ -4,0, 0,-4, 4,0, 0,4 ] fill: 0x66CCFF add: true }
+
+global { hits: u16 = 0  t: u16 = 0  cx: fixed = 160.0 }
+
+// the plain twin: the same game, the style block kept (the atom table
+// must match — the ZERO-BYTES law compares the FULL cartridge); the
+// render block drops the style REF and the `packed` modifier — the v87
+// declaration surface is what must cost ZERO bytes
+style #toon {
+  light: cel 0.35;
+  sun: 1 2 1;
+  ramp: curve { 0: 0x606060  0.55: 0xB0B0D0  1: 0xFFFFFF };
+}
+
+render #scene {
+  prim sphere splats (192);
+  prim glow  sparks (64);
+  max_prims: 256;
+  tile: 32;
+}
+
+fn update() {
+  t = t + 1;
+  if (key(#fire)) {
+    if (t % 16 == 0) { hits = hits + 1; }
+  }
+  if (key(#left))  { cx = cx - 1.0; }
+  if (key(#right)) { cx = cx + 1.0; }
+}
+
+fn draw() {
+  draw(#orb, cx, 20.0, 0, 1.0, 0xFFFFFFFF);
+  draw_text(#hud, 4, 4, 0x88AAFF);
+  draw_num(hits, 4, 14, 0xFFFFFF);
+  // the splat stream: THREE call sites, ALL with the same literal
+  // r = 0.75, tok = 1, rgba = 0xFFC0A060 — the fold's proof case
+  drawq(#splats, cx - 2.0, 12.0, 8.0, 0.75, 1, 0xFFC0A060);
+  drawq(#splats, cx,       14.0, 9.0, 0.75, 1, 0xFFC0A060);
+  drawq(#splats, cx + 2.0, 12.0, 10.0, 0.75, 1, 0xFFC0A060);
+}

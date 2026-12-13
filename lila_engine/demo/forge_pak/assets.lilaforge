@@ -1,0 +1,8 @@
+# v49 pak fixture mapping — one sprite texture (the atlas family) +
+# the committed lattice (the P26.2 glTF door) + beads.obj (the dyadic
+# micro height field small enough to forge WITH LOD levels — the LOD
+# half of the FGM1 consumer's proof). scripts/gen_v49_fixture_pak.py
+# --check pins the regen byte-exact against the committed game.lilapak.
+sprite #tex0 = tex8.ppm
+mesh Lattice = ../forge_mesh/lattice.gltf
+mesh Beads = beads.obj

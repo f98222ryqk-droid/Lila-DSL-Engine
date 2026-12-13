@@ -1,0 +1,74 @@
+// web_probe.lila — the v36 web-gate fixture: every render class the GL
+// path claims, at hand-derivable coordinates.
+//
+//   screen == world == fb (512x512, camera pinned 0 by the world==screen
+//   clamp); every 2D quad at integer screen positions; the two 3D quads
+// at power-of-two view depth (fwd 8192 / 16384 Q24.8) so every projection
+// is an exact integer division; model/camera yaw 0 pitch 0 (all trig
+// exact). The two draw3d CALLS go near-then-far in stream order: the
+// painter mode shows the far quad over the near (stream order wins), the
+// z mode rejects the far quad per-pixel (depth) — THE knob discriminator.
+//
+// Screen map (see scripts/probe_web_calc.py — the derivation instrument):
+//   [ 96..160]x[ 96..160]  flat opaque quad (exact interior probes)
+//   [ 96..128]x[ 96..128]  additive glow over the flat quad's TL quadrant
+//   [384..448]x[ 96..160]  fill->grad gradient (the f32 tolerance class)
+//   [384..448]x[288..352]  alpha-128 flat over the checker (blend tolerance)
+//   [288..352]x[ 96..160]  pat: noise quad (the (x*7+y*13)&7 lattice)
+//   [206..305]x[206..305]  3D near quad (fwd 8192, blue)
+//   [231..280]x[231..280]  3D far quad (fwd 16384, orange; inside near's
+//                          extent — painter: orange over blue; z: hidden)
+//   [235..250]x[235..250]  HUD dot at (243,243) over the 3D overlap
+//   y = 448, x = 40+16f    the moving dot (frame-dependence probes)
+
+game { title: "WEBPROBE"  width: 512  height: 512  wrap: false }
+
+sprite #flat (1) { poly [ -32,-32, 32,-32, 32,32, -32,32 ] fill: 0x22AA44 }
+sprite #grad  (1) { poly [ -32,-32, 32,-32, 32,32, -32,32 ] fill: 0x3366CC grad: 0xCC6633 }
+sprite #glow  (1) { poly [ -16,-16, 16,-16, 16,16, -16,16 ] fill: 0x4060C0 add: true }
+sprite #noisy (1) { poly [ -32,-32, 32,-32, 32,32, -32,32 ] fill: 0xEEDD66 pat: noise }
+sprite #dot   (1) { poly [ -8,-8, 8,-8, 8,8, -8,8 ] fill: 0xFFFFFF }
+
+global {
+  dx: fixed = 40.0
+  arr fixed[18] qnear
+  arr fixed[18] qfar
+}
+
+fn init() {
+  // local verts (x, 0, z), Q24.8: +/-6.25 = +/-1600 raw = +/-50px (near,
+  // /32) and +/-25px (far, /64) from screen center. Winding bl,br,tr +
+  // bl,tr,tl survives the area<0 cull in y-down pixel space.
+  qnear[0] = -6.25;  qnear[1] = 0.0;  qnear[2] = -6.25;   // bl
+  qnear[3] = 6.25;   qnear[4] = 0.0;  qnear[5] = -6.25;   // br
+  qnear[6] = 6.25;   qnear[7] = 0.0;  qnear[8] = 6.25;    // tr
+  qnear[9] = -6.25;  qnear[10] = 0.0; qnear[11] = -6.25;  // bl
+  qnear[12] = 6.25;  qnear[13] = 0.0; qnear[14] = 6.25;   // tr
+  qnear[15] = -6.25; qnear[16] = 0.0; qnear[17] = 6.25;   // tl
+  qfar[0] = -6.25;   qfar[1] = 0.0;   qfar[2] = -6.25;
+  qfar[3] = 6.25;    qfar[4] = 0.0;   qfar[5] = -6.25;
+  qfar[6] = 6.25;    qfar[7] = 0.0;   qfar[8] = 6.25;
+  qfar[9] = -6.25;   qfar[10] = 0.0;  qfar[11] = -6.25;
+  qfar[12] = 6.25;   qfar[13] = 0.0;  qfar[14] = 6.25;
+  qfar[15] = -6.25;  qfar[16] = 0.0;  qfar[17] = 6.25;
+}
+
+fn update() { dx = dx + 16.0; }
+
+fn draw() {
+  // 2D static: flat, additive-over-flat, gradient, alpha blend, noise
+  draw(#flat, 128.0, 128.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#glow, 112.0, 112.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#grad, 416.0, 128.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#flat, 416.0, 320.0, 0, 1.0, 0xFFFFFF80);
+  draw(#noisy, 320.0, 128.0, 0, 1.0, 0xFFFFFFFF);
+  // 3D: cam (0, -64, 0) yaw 0 pitch 0; NEAR call first (fwd 8192, z 257),
+  // FAR second (fwd 16384, z 513) — the painter-vs-z discriminator
+  cam3(0.0, -64.0, 0.0, 0, 0);
+  draw3d(qnear, 6, 0.0, -32.0, 0.0, 0, 0x66AAFFFF);
+  draw3d(qfar, 6, 0.0, 0.0, 0.0, 0, 0xFFAA44FF);
+  // the moving dot: x = 40 + 16*f (f1: 56, f4: 104), y 448
+  draw(#dot, dx, 448.0, 0, 1.0, 0xFFFFFFFF);
+  // HUD over 3D: inside the overlap, painted after the 3D — both modes
+  draw(#dot, 243.0, 243.0, 0, 1.0, 0xFF00FFFF);
+}

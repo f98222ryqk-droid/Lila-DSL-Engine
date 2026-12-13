@@ -1,0 +1,45 @@
+// bench_f64.lila — v23.8 native-IEEE fast-path benchmark (f64).
+//
+// Same shape as bench_f32 but every cell is a binary64: the f64 softfloat
+// (u128 products, restoring sqrt) against native SSE2 doubles is the
+// widest gap in the engine.
+
+game { title: "F64BENCH"  width: 128  height: 128  wrap: false }
+
+global {
+  arr f64[128] px
+  arr f64[128] pv
+  checksum: f64 = 0.0d
+}
+
+fn init() {
+  for (i: 0..128) {
+    px[i] = f64(i) * 0.125d + 0.03125d;
+    pv[i] = f64(i) * -0.0625d + 0.015625d;
+  }
+}
+
+fn update() {
+  let step = 0;
+  while (step < 60) {
+    for (i: 0..128) {
+      let x = px[i];
+      let v = pv[i];
+      let a = (0.0d - x) * 0.05d - v * 0.02d;
+      v = v + a;
+      x = x + v;
+      px[i] = x;
+      pv[i] = v;
+    }
+    step += 1;
+  }
+  let s = 0.0d;
+  for (i: 0..128) {
+    let x = px[i];
+    s = s + fsqrt(x * x + 0.25d);
+    if (s > 1000000.0d) { s = s - 1000000.0d; }
+  }
+  checksum = s;   // keep the whole chain live — no dead code
+}
+
+fn draw() { }

@@ -1,0 +1,5 @@
+# v34 FORGE asset mapping for gpu_probe_skin (the animated-geometry proof)
+# tex8.ppm 8x8 — four flat quadrants (TL red, TR green, BL blue, BR white),
+# the same carrier texture as gpu_probe_mesh (the content-tracked re-upload
+# rung reuses the v33 atlas shape).
+sprite #tex0 = forge/tex8.ppm

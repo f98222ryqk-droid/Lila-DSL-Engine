@@ -1,0 +1,41 @@
+// lib_weapons.lila — the WEAPONS library, self-contained in its namespace.
+// Everything it declares is scoped: `weapons::Bullet`, `weapons::shots`,
+// `weapons::fire`. A second library may declare the same bare names
+// (fx::Trail's own `shots` below does exactly that) with zero collisions —
+// the 100k-line friction the scope layer exists to remove.
+//
+// The PRIVATE members are the library's own machinery: `regen` runs on an
+// every-timer (the engine calls it; nobody else may), and Bullet's `hp` is
+// internal state — outside code goes through the public surface only.
+namespace weapons {
+  entity Bullet {
+    x: fixed  y: fixed  vx: fixed  vy: fixed
+    private hp: u8 = 1
+    ttl: u8 = 90
+  }
+
+  global {
+    shots: u16 = 0
+    private ammo: u8 = 64
+  }
+
+  // private + every: the engine invokes this on the timer; no other
+  // namespace (and no root code) can call it by name
+  private fn regen() every 240 {
+    ammo = 64;
+  }
+
+  fn fire(x: fixed, y: fixed, aim: u8) {
+    if (ammo == 0) { return; }
+    ammo = ammo - 1;
+    shots = shots + 1;
+    let vx = aim == 0 ? 2.0 : 0.0;
+    let vy = aim == 0 ? 0.0 : 2.0;
+    spawn Bullet { x: x, y: y, vx: vx, vy: vy, ttl: 90 };
+  }
+
+  fn damage(b: Bullet) {
+    b.hp = b.hp - 1;
+    if (b.hp == 0) { kill(b); }
+  }
+}

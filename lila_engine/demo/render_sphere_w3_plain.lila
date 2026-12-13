@@ -1,0 +1,78 @@
+// render_sphere_w3.lila — v79 OPT_RENDER WAVE-3 fixture cart: the style-node
+// vocabulary's proof scene (docs/OPT_RENDER.md sections 3 + 8).
+//
+// Everything matches demo/render_sphere.lila (the wave-1 twin) EXCEPT the
+// style block: #w3 carries the wave-3 nodes — MULTI-BAND CEL (three
+// thresholds, the 2-band law generalized), FOG (the winner's depth blend,
+// 0xRRGGBB + start/end in Q24.8) and QUANTIZE (the output posterize,
+// gr..gb to the levels grid — alpha never). The gate's w3 leg
+// (runtime/src/test_render_gen.zig via scripts/render_gate.sh) proves the
+// fused style ALU chain against an independent f64 reference (RG3).
+//
+// The `style` and `render` blocks contribute ZERO bytes to the .libyte
+// (the sdf-block posture): render_gate.sh compiles this cart with and
+// without them (render_sphere_w3_plain.lila) and cmp's the cartridges.
+
+game { title: "W3 FIELD"  width: 320  height: 180  wrap: false }
+
+key { #left, #right, #fire }
+
+text { #hud: "ORBITS W3" }
+
+sprite #orb (8)   { poly [ -4,0, 0,-4, 4,0, 0,4 ] fill: 0x66CCFF add: true }
+sprite #tick (4)  { poly [ -1,-2, 1,-2, 1,2, -1,2 ] fill: 0xFFEE88 }
+
+global { hits: u16 = 0  t: u16 = 0  cx: fixed = 160.0  cy: fixed = 20.0 }
+
+entity Marker { x: fixed  y: fixed  life: u8 = 30 }
+
+// ---------------------------------------------------------------------------
+// v79 OPT_RENDER WAVE 3 — the style-node vocabulary (docs/OPT_RENDER.md
+// section 3). Multi-band cel (1..=8 ascending thresholds; the first is the
+// legacy 2-band tau), fog (depth blend on the winner's color), quantize
+// (output posterize). All three fuse into ONE style kernel — zero
+// intermediate VRAM, zero post passes.
+// ---------------------------------------------------------------------------
+style #w3 {
+  light: cel 0.30 0.62 0.85;         // 4 bands from 3 thresholds (Q24.8 grid)
+  sun: 1 2 1;                        // integer dir, f64-normalized at synthesis
+  ramp: curve { 0: 0x606060  0.55: 0xB0B0D0  1: 0xFFFFFF };
+  fog: 0x8090A8 4.0 16.0;            // color + start/end (Q24.8)
+  quantize: 24;                      // gr..gb levels (alpha never)
+}
+
+// ---------------------------------------------------------------------------
+// v77 OPT_RENDER — the render manifest (docs/OPT_RENDER.md section 4).
+// `lilac render demo/render_sphere_w3.lila -o build/render/` consumes this:
+//   generated_renderer.zig   the ABI-8 drop-in (specialized: sphere+glow)
+//   generated_renderer.wgsl  the GPU consumer mirror (naga-validated)
+//   render_manifest.json     the host contract
+// ---------------------------------------------------------------------------
+render #scene {
+  prim sphere bullets (256);   // the solid class (a == b == c contract)
+  prim glow   sparks (64);     // the emission class
+  max_prims: 320;             // the module's plane (bridge statics shrink)
+  tile: 32;                   // ABI-pinned
+}
+
+fn update() {
+  t = t + 1;
+  if (key(#fire)) {
+    if (t % 16 == 0) {
+      spawn Marker { x: cx, y: cy };
+      hits = hits + 1;
+    }
+  }
+  if (key(#left))  { cx = cx - 1.0; }
+  if (key(#right)) { cx = cx + 1.0; }
+}
+
+fn draw(e: Marker) { draw(#tick, e.x, e.y, 0, 1.0, 0xFFFFFFFF); }
+
+fn draw() {
+  draw(#orb, cx, cy + anim(#bob, t), 0, 1.0, 0xFFFFFFFF);
+  draw_text(#hud, 4, 4, 0x88AAFF);
+  draw_num(hits, 4, 14, 0xFFFFFF);
+}
+
+anim #bob { keys: [ (0,0), (32,20), (64,0) ] }

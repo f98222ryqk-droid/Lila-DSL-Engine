@@ -1,0 +1,1492 @@
+//! ============================================================================
+//! generated_renderer.zig — opt::render v88 synthesis
+//! ============================================================================
+//! cart      : /workspace/chats/c51dbaaff495dc78ba8eba91/lila_engine/build/render_gate/glow_only.lila
+//! manifest  : #s  hash 450d65861c080174
+//! kinds     : glow (a kind byte outside the declared set is a BadSpec at
+//!             build — the manifest IS the contract, RG5)
+//! style    : none — gr..ga are the legacy glow accumulation (bit-identical)
+//! plane     : 64 prims (the bridge statics size by MOSAIC_MAX_PRIMS;
+//!             lila.h's 2048 stays the ABI ceiling)
+//!
+//! ABI       : drop-in replacement for runtime/src/mosaic.zig. lila_mosaic.zig
+//!             imports THIS file as `mosaic`; lila_c.zig / wasm.zig and every
+//!             host stay untouched. Every extern row is comptime-pinned; the
+//!             gate cross-pins the sizes against mosaic.zig (RG6).
+//!
+//! THE LAWS THIS MODULE IS SPECIALIZED UNDER (docs/OPT_RENDER.md section 0):
+//!   L1 same-tree substitution — the sphere's k0 = k1 = k2 (buildTable
+//!      computes 1/(a*a) three times, identical bits); ONE value feeds the
+//!      verbatim generic tree. No reassociation, no factoring.
+//!   L2 dead-branch elimination — the kind arms outside the manifest never
+//!      exist; the A < 0 two-nappe law never exists in the vectorized
+//!      sphere solve (A = k*(dx^2+dy^2+dz^2) >= 0; NaN A keeps the generic
+//!      behavior because a NaN compare is false, which IS the not-taken
+//!      arm the specialization hardcodes).
+//!   L3 identity-op elimination — the sphere archetype's prep rows are
+//!      EXACTLY identity, so the loop's ident fast path always fires.
+//!   L4 equivalence-class normalization — a sphere's quaternion cannot
+//!      change its geometry (a == b == c); prep stores identity rows and
+//!      l = -oc. The gate pins equality against generic-mosaic-fed-the-
+//!      same-spec-with-identity-quat.
+//!   The binning exemption — the synthesized exact-conic bound (v78: ONE
+//!      sqrt + ONE division per axis, camera-relative; the generic tangent
+//!      cone costs asin+atan2+tan per axis) is conservative — an added
+//!      visit is rejected by the exact bounding-sphere reject or
+//!      contributes exactly 0 to the glow sums, so outputs stay
+//!      byte-identical (RG1) while bins are pinned by the coverage
+//!      battery (RG2) against brute-force ray truth.
+//!
+//! THE STYLE PLANE: gr..ga are the legacy glow accumulation — bit-identical to generic (RG4).
+//!
+//! GENERATED FILE — do not edit. Regenerate: lilac render /workspace/chats/c51dbaaff495dc78ba8eba91/lila_engine/build/render_gate/glow_only.lila -o <dir>
+//! Gate: runtime/src/test_render_gen.zig via scripts/render_gate.sh
+const std = @import("std");
+
+// ---------------- constants (the ABI plane) ----------------
+
+/// the manifest's plane cap. The bridge's statics size by this symbol
+/// (lila_mosaic.zig: hot/cold/prep/order/ranges/list_scratch) — a 320-prim
+/// game carries 320-prim statics, not 2048. lila.h's LILA_MOSAIC_MAX_PRIMS
+/// (2048) stays the ABI CEILING: a host over-feeding the declared plane is
+/// answered ERR_BAD_COUNT, loudly (the manifest is the contract).
+pub const MOSAIC_MAX_PRIMS: u32 = 64;
+pub const MOSAIC_MAX_LIST: u32 = MOSAIC_MAX_PRIMS;
+/// ABI-pinned (lila.h LILA_MOSAIC_TILE; per-game tiling is roadmap wave 3)
+pub const MOSAIC_TILE: u32 = 32;
+pub const MOSAIC_S_NEAR: f32 = 0.5;
+pub const MOSAIC_S_FAR: f32 = 50.0;
+pub const MOSAIC_EPS: f32 = 2.5e-4; // 0.25 mm — the z quantization step
+pub const MOSAIC_BIN_SLACK: f32 = 1.001;
+pub const MOSAIC_SKIP_R: f32 = 1.001;
+pub const MOSAIC_SKIP_A: f32 = 1.0e-4;
+
+pub fn tilesX(w: u32) u32 {
+    return (w + MOSAIC_TILE - 1) / MOSAIC_TILE;
+}
+pub fn tilesY(h: u32) u32 {
+    return (h + MOSAIC_TILE - 1) / MOSAIC_TILE;
+}
+
+// ---------------- the primitive table (load-time, immutable, SoA) ----------------
+
+pub const Kind = enum(u8) {
+    ellipsoid = 0,
+    cylinder = 1,
+    cone = 2,
+    paraboloid = 3,
+    hyperboloid = 4,
+    box = 5,
+    disc = 6,
+    glow = 7,
+    capsule = 8,
+};
+
+/// Everything the per-pixel reject and the binning read (16 B).
+pub const HotRow = extern struct {
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    rb: f32, // bounding-sphere radius (computed at pack — callers cannot lie)
+};
+
+comptime {
+    if (@sizeOf(HotRow) != 16) @compileError("HotRow must be 16 bytes (ABI-stable: lila.h promises LILA_MOSAIC_HOT_STRIDE=16)");
+}
+
+/// The formula's own coefficients (48 B). Local frame: +z is the kind's
+/// axis; q rotates local->world (unit quaternion, normalized at pack).
+/// THE MANIFEST'S CLASSES: only the declared kinds can ever be resident
+/// (buildTable enforces it); the other kind codes stay ABI-documented.
+pub const ColdRow = extern struct {
+    qx: f32,
+    qy: f32,
+    qz: f32,
+    qw: f32,
+    k0: f32,
+    k1: f32,
+    k2: f32,
+    k3: f32,
+    z0: f32,
+    z1: f32,
+    kind: Kind,
+    flags: u8 = 0, // reserved (bit0: emissive hint — glow implies it)
+    token: u16 = 0, // shading payload (host contract)
+    rgba: u32 = 0xFFFFFFFF,
+};
+
+comptime {
+    if (@sizeOf(ColdRow) != 48) @compileError("ColdRow must be 48 bytes (ABI-stable: lila.h promises LILA_MOSAIC_COLD_STRIDE=48)");
+}
+
+pub const PrimTable = struct {
+    hot: []const HotRow,
+    cold: []const ColdRow,
+
+    pub fn count(self: *const PrimTable) u32 {
+        return @intCast(self.hot.len);
+    }
+};
+
+/// The author-side input; buildTable validates, normalizes, computes rb.
+pub const PrimSpec = extern struct {
+    cx: f32 = 0,
+    cy: f32 = 0,
+    cz: f32 = 0,
+    qx: f32 = 0,
+    qy: f32 = 0,
+    qz: f32 = 0,
+    qw: f32 = 1,
+    a: f32 = 1,
+    b: f32 = 1,
+    c: f32 = 1,
+    r1: f32 = 0,
+    z0: f32 = -1,
+    z1: f32 = 1,
+    kind: Kind = .ellipsoid,
+    token: u16 = 0,
+    rgba: u32 = 0xFFFFFFFF,
+};
+
+comptime {
+    if (@sizeOf(PrimSpec) != 60) @compileError("PrimSpec must be 60 bytes (ABI-stable: lila.h promises LILA_MOSAIC_SPEC_STRIDE=60)");
+}
+
+pub const PackError = error{ CountMismatch, BadSpec };
+
+/// Validate + pack a spec table into the SoA rows — the generic contract
+/// (same accept/reject on the same rows) PLUS the manifest's loud classes:
+/// a kind byte outside the declared set, or an a != b != c row under the
+/// sphere archetype (or a != b under capsule), is a BadSpec that names its
+/// row through the bridge's badRow(). The bounding radius is COMPUTED here
+/// (callers cannot lie). Wave 2: the capsule/box arms are the generic
+/// buildTable's math VERBATIM (same expressions, same bits).
+pub fn buildTable(
+    spec: []const PrimSpec,
+    hot: []HotRow,
+    cold: []ColdRow,
+) PackError!void {
+    if (spec.len != hot.len or spec.len != cold.len) return error.CountMismatch;
+    for (spec, hot, cold) |p, *h, *cl| {
+        if (!(p.a > 0 and p.b > 0 and p.c > 0)) return error.BadSpec;
+        // the wire's kind byte is FOREIGN DATA (the v75 lesson): read the
+        // RAW byte first, answer loudly, never trap. THE MANIFEST IS THE
+        // CONTRACT — only this game's declared classes build here.
+        const row_bytes: [*]const u8 = @ptrCast(&p);
+        const kind_byte = row_bytes[@offsetOf(PrimSpec, "kind")];
+        if (kind_byte != 7) return error.BadSpec;
+        const is_glow = kind_byte == 7;
+        // normalize the orientation (a zero quat is a BadSpec, loudly)
+        const ql = @sqrt(p.qx * p.qx + p.qy * p.qy + p.qz * p.qz + p.qw * p.qw);
+        if (!(ql > 0)) return error.BadSpec;
+        const qx = p.qx / ql;
+        const qy = p.qy / ql;
+        const qz = p.qz / ql;
+        const qw = p.qw / ql;
+
+                var k0: f32 = 0;
+        var k1: f32 = 0;
+        const k2: f32 = 0;
+        const k3: f32 = 0;
+        const z0 = p.z0;
+        const z1 = p.z1;
+        var rb: f32 = 0;
+
+        switch (kind_byte) {
+            7 => { // glow: a = sigma (falloff), support radius R rides c
+                // (the generic validation verbatim)
+                if (!(p.c > 0)) return error.BadSpec;
+                k0 = 1.0 / (p.a * p.a); // 1/sigma^2
+                k1 = 1.0 / (p.c * p.c); // 1/R^2
+                rb = p.c; // support radius IS the bound (compact kernel)
+            },
+
+            else => unreachable, // the guard above rejected every foreign byte
+        }
+
+        h.* = .{ .cx = p.cx, .cy = p.cy, .cz = p.cz, .rb = rb };
+        cl.* = .{
+            .qx = qx,
+            .qy = qy,
+            .qz = qz,
+            .qw = qw,
+            .k0 = k0,
+            .k1 = k1,
+            .k2 = k2,
+            .k3 = k3,
+            .z0 = z0,
+            .z1 = z1,
+            .kind = @enumFromInt(kind_byte),
+            .flags = if (is_glow) 1 else 0,
+            .token = p.token,
+            .rgba = p.rgba,
+        };
+    }
+}
+
+// ---------------- camera + per-frame prep ----------------
+
+/// Pinhole camera, the AWF convention kept: rays d = (u, v, 1), so the ray
+/// parameter IS view depth. ut/vt = tan(fov/2) horizontally/vertically.
+pub const Camera = struct {
+    w: u32,
+    h: u32,
+    ut: f32,
+    vt: f32,
+};
+
+/// Per-prim per-frame constants (76 B, ABI-pinned). ONE buffer for the whole
+/// frame; nothing in the module owns memory.
+pub const Prep = extern struct {
+    ocx: f32,
+    ocy: f32,
+    ocz: f32,
+    oc2: f32,
+    rb2: f32,
+    t_base: f32,
+    ident: u8,
+    _pad: [3]u8 = .{ 0, 0, 0 },
+    lx: f32,
+    ly: f32,
+    lz: f32,
+    r0x: f32,
+    r0y: f32,
+    r0z: f32,
+    r1x: f32,
+    r1y: f32,
+    r1z: f32,
+    r2x: f32,
+    r2y: f32,
+    r2z: f32,
+};
+
+comptime {
+    if (@sizeOf(Prep) != 76) @compileError("Prep must be 76 bytes (ABI-stable: lila.h promises LILA_MOSAIC_PREP_STRIDE=76)");
+}
+
+/// Fill the prep buffer for one frame (one call, P rows). cam_pos is the
+/// pinhole origin in world space. v78: the row shapes dispatch on the
+/// manifest's declared kinds (sphere = the L4 identity; capsule/box = the
+/// generic rotation rows verbatim; glow = the never-skip sentinel).
+pub fn prepFrame(tab: *const PrimTable, cam_pos: [3]f32, out: []Prep) void {
+    const n = tab.count();
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const h = &tab.hot[i];
+        const cl = &tab.cold[i];
+        const ocx = h.cx - cam_pos[0];
+        const ocy = h.cy - cam_pos[1];
+        const ocz = h.cz - cam_pos[2];
+        const oc2 = ocx * ocx + ocy * ocy + ocz * ocz;
+// glow rows: the generic math VERBATIM (the never-skip sentinel).
+                const xx = cl.qx * cl.qx;
+        const yy = cl.qy * cl.qy;
+        const zz = cl.qz * cl.qz;
+        const xy = cl.qx * cl.qy;
+        const xz = cl.qx * cl.qz;
+        const yz = cl.qy * cl.qz;
+        const wx = cl.qw * cl.qx;
+        const wy = cl.qw * cl.qy;
+        const wz = cl.qw * cl.qz;
+        const r0x = 1.0 - 2.0 * (yy + zz);
+        const r0y = 2.0 * (xy + wz);
+        const r0z = 2.0 * (xz - wy);
+        const r1x = 2.0 * (xy - wz);
+        const r1y = 1.0 - 2.0 * (xx + zz);
+        const r1z = 2.0 * (yz + wx);
+        const r2x = 2.0 * (xz + wy);
+        const r2y = 2.0 * (yz - wx);
+        const r2z = 1.0 - 2.0 * (xx + yy);
+        const nx = -ocx;
+        const ny = -ocy;
+        const nz = -ocz;
+        out[i] = .{
+            .ocx = ocx,
+            .ocy = ocy,
+            .ocz = ocz,
+            .oc2 = oc2,
+            .rb2 = h.rb * h.rb,
+            .t_base = -1.0e30, // emission is additive — never skippable
+            .ident = 0,
+            .lx = r0x * nx + r0y * ny + r0z * nz,
+            .ly = r1x * nx + r1y * ny + r1z * nz,
+            .lz = r2x * nx + r2y * ny + r2z * nz,
+            .r0x = r0x,
+            .r0y = r0y,
+            .r0z = r0z,
+            .r1x = r1x,
+            .r1y = r1y,
+            .r1z = r1z,
+            .r2x = r2x,
+            .r2y = r2y,
+            .r2z = r2z,
+        };
+    }
+}
+
+// ---------------- the stable quadratic ----------------
+
+/// Solve A t^2 + 2h t + C = 0. Returns false when there is no real root.
+/// The stable pairing (Kahan): q = -(h + copysign(sqrt(disc), h)) avoids
+/// the catastrophic cancellation of the naive (-h +- s)/A form when the
+/// roots have very different magnitudes (near-tangent rays).
+/// Roots are returned SORTED (min, max).
+inline fn solveQuad(A: f32, h: f32, C: f32, out: *[2]f32) bool {
+    if (A == 0.0) {
+        if (h == 0.0) return false;
+        const t = -C / (2.0 * h);
+        out[0] = t;
+        out[1] = t;
+        return true;
+    }
+    const disc = h * h - A * C;
+    if (disc < 0.0) return false;
+    const s = @sqrt(disc);
+    const q = -(h + std.math.copysign(s, h));
+    if (q == 0.0) {
+        out[0] = 0.0;
+        out[1] = 0.0;
+        return true;
+    }
+    const t1 = q / A;
+    const t2 = C / q;
+    out[0] = @min(t1, t2);
+    out[1] = @max(t1, t2);
+    return true;
+}
+
+inline fn zSlab(
+    oz: f32,
+    dz: f32,
+    z0: f32,
+    z1: f32,
+) ?Slab {
+    if (dz == 0.0) {
+        if (oz < z0 or oz > z1) return null;
+        return .{ .lo = -std.math.inf(f32), .hi = std.math.inf(f32), .dlo = .slab_z0, .dhi = .slab_z1 };
+    }
+    // ONE reciprocal for both planes (v70 phase-1: divisions were the
+    // measured hotspot; x*(1/d) is a different-but-fixed rounding than
+    // x/d, deterministic everywhere, and the oracle tolerance covers it)
+    const rcp = 1.0 / dz;
+    const ta = (z0 - oz) * rcp; // t of the z0 plane
+    const tb = (z1 - oz) * rcp; // t of the z1 plane
+    if (ta <= tb) {
+        return .{ .lo = ta, .hi = tb, .dlo = .slab_z0, .dhi = .slab_z1 };
+    }
+    return .{ .lo = tb, .hi = ta, .dlo = .slab_z1, .dhi = .slab_z0 };
+}
+
+const Detail = enum(u8) {
+    quadric = 0,
+    slab_z0 = 1,
+    slab_z1 = 2,
+    box_neg_x = 3,
+    box_pos_x = 4,
+    box_neg_y = 5,
+    box_pos_y = 6,
+    box_neg_z = 7,
+    box_pos_z = 8,
+    cap_z0 = 9,
+    cap_z1 = 10,
+};
+
+pub const DetailPub = Detail;
+pub const TracePub = Trace;
+
+const Trace = struct { t: f32, detail: Detail };
+
+const Slab = struct { lo: f32, hi: f32, dlo: Detail, dhi: Detail };
+
+const INF: f32 = std.math.inf(f32);
+
+const QuadIv = struct { n: u2 = 0, seg: [2]QSeg = .{ .{ .lo = 0, .hi = 0 }, .{ .lo = 0, .hi = 0 } } };
+const QSeg = struct { lo: f32, hi: f32 };
+
+inline fn quadInside(
+    A: f32,
+    h: f32,
+    C: f32,
+    has_roots: bool,
+    r0: f32,
+    r1: f32,
+) QuadIv {
+    var out = QuadIv{};
+    if (A == 0.0) {
+        if (h == 0.0) {
+            if (C < 0.0) {
+                out.n = 1;
+                out.seg[0] = .{ .lo = -INF, .hi = INF };
+            }
+            return out;
+        }
+        const tr = -C / (2.0 * h);
+        out.n = 1;
+        if (h > 0.0) {
+            out.seg[0] = .{ .lo = -INF, .hi = tr };
+        } else {
+            out.seg[0] = .{ .lo = tr, .hi = INF };
+        }
+        return out;
+    }
+    if (!has_roots) {
+        if (A < 0.0) {
+            out.n = 1;
+            out.seg[0] = .{ .lo = -INF, .hi = INF };
+        }
+        return out;
+    }
+    if (A > 0.0) {
+        out.n = 1;
+        out.seg[0] = .{ .lo = r0, .hi = r1 };
+    } else {
+        out.n = 2;
+        out.seg[0] = .{ .lo = -INF, .hi = r0 };
+        out.seg[1] = .{ .lo = r1, .hi = INF };
+    }
+    return out;
+}
+
+inline fn solidPick(quad: QuadIv, slab: Slab) ?Trace {
+    var i: u2 = 0;
+    while (i < quad.n) : (i += 1) {
+        const qs = quad.seg[i];
+        const lo = @max(qs.lo, slab.lo);
+        const hi = @min(qs.hi, slab.hi);
+        if (lo > hi) continue;
+        if (hi <= MOSAIC_S_NEAR) continue;
+        if (lo > MOSAIC_S_NEAR) {
+            if (lo > MOSAIC_S_FAR) return null;
+            const det = if (slab.lo > qs.lo) slab.dlo else .quadric;
+            return .{ .t = lo, .detail = det };
+        }
+        if (hi > MOSAIC_S_FAR) return null;
+        const det = if (slab.hi < qs.hi) slab.dhi else .quadric;
+        return .{ .t = hi, .detail = det };
+    }
+    return null;
+}
+
+// ---------------- per-kind trace (the ONE code path) ----------------
+
+fn tracePrim(
+    cl: *const ColdRow,
+    lx: f32,
+    ly: f32,
+    lz: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+) ?Trace {
+    @setFloatMode(.strict);
+    _ = cl;
+    _ = lx;
+    _ = ly;
+    _ = lz;
+    _ = dx;
+    _ = dy;
+    _ = dz;
+    // no solid classes in this manifest — unreachable by contract
+    return null;
+}
+
+// ---------------- public world-frame single-ray probes ----------------
+
+/// Visible-surface t of prim `id` along the world ray (dx, dy, dz)|1,
+/// camera at the prep's cam_pos. null = miss.
+pub fn traceWorld(
+    tab: *const PrimTable,
+    prep: []const Prep,
+    id: u32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+) ?Trace {
+    @setFloatMode(.strict);
+    const p = &prep[id];
+    const ldx = p.r0x * dx + p.r0y * dy + p.r0z * dz;
+    const ldy = p.r1x * dx + p.r1y * dy + p.r1z * dz;
+    const ldz = p.r2x * dx + p.r2y * dy + p.r2z * dz;
+    return tracePrim(&tab.cold[id], p.lx, p.ly, p.lz, ldx, ldy, ldz);
+}
+
+/// World normal of that hit (outward convention) — same recompute-then-
+/// gradient contract as the pixel loop's winner shading.
+pub fn normalWorld(
+    tab: *const PrimTable,
+    prep: []const Prep,
+    id: u32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    tr: Trace,
+) [3]f32 {
+    return shadeNormal(&tab.cold[id], &prep[id], dx, dy, dz, tr);
+}
+
+// ---------------- shading (the winner's normal) ----------------
+
+fn shadeNormal(
+    cl: *const ColdRow,
+    p: *const Prep,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    tr: Trace,
+) [3]f32 {
+    _ = cl;
+    _ = p;
+    _ = dx;
+    _ = dy;
+    _ = dz;
+    _ = tr;
+    // no solid classes in this manifest — unreachable by contract
+    return .{ 0, 0, 0 };
+}
+
+// ---------------- the pixel / tile renderer ----------------
+
+pub const NO_HIT: u32 = 0xFFFFFFFF;
+
+/// One output pixel: the solid winner (min entry t) + the additive glow
+/// accumulation (unoccluded, sort-free, id order). gr..ga semantics per the
+/// manifest: the legacy glow accumulation (no style — bit-identical, RG4) or
+/// the FUSED final color (style(winner) + additive glow — the style plane,
+/// RG3). 40 B, ABI-pinned.
+pub const Hit = extern struct {
+    t: f32 = -1.0, // solid hit t; < 0 = no solid (glow may still be > 0)
+    id: u32 = NO_HIT,
+    zq: u32 = 0, // floor(t / 0.25mm), the deterministic surface
+    nx: f32 = 0,
+    ny: f32 = 0,
+    nz: f32 = 0,
+    gr: f32 = 0,
+    gg: f32 = 0,
+    gb: f32 = 0,
+    ga: f32 = 0,
+};
+
+comptime {
+    if (@sizeOf(Hit) != 40) @compileError("Hit must be 40 bytes (ABI-stable: lila.h promises LILA_MOSAIC_HIT_STRIDE=40)");
+}
+
+/// v74: extern — crosses the ABI as the oracle render's opt-in counters
+/// (48 B: six u64 lanes; lila.h pins the layout).
+pub const Stats = extern struct {
+    visited: u64 = 0,
+    rejected: u64 = 0,
+    skipped: u64 = 0,
+    glow_adds: u64 = 0,
+    solid_traces: u64 = 0,
+    solid_hits: u64 = 0,
+};
+
+comptime {
+    if (@sizeOf(Stats) != 48) @compileError("Stats must be 48 bytes (ABI-stable: lila.h promises LILA_MOSAIC_STATS_STRIDE=48)");
+}
+
+// ---------------- pass 0: binning (per-kind conservative bounds) ----------------
+
+pub const TileRange = struct {
+    tx0: u32,
+    ty0: u32,
+    tx1: u32, // inclusive
+    ty1: u32,
+};
+
+/// A (u, v) slope box -> the tile box, shared by every bound. Unbounded
+/// sides arrive as the +-1e30 sentinels and are clamped in FLOAT space
+/// before the int conversion.
+fn slopeBoxToTiles(
+    u_lo: f32,
+    u_hi: f32,
+    v_lo: f32,
+    v_hi: f32,
+    cam: *const Camera,
+    ntx: u32,
+    nty: u32,
+) ?TileRange {
+    const du = 2.0 * cam.ut / @as(f32, @floatFromInt(cam.w));
+    const dv = 2.0 * cam.vt / @as(f32, @floatFromInt(cam.h));
+    const inv_du = 1.0 / du;
+    const inv_dv = 1.0 / dv;
+    const tl = @as(f32, @floatFromInt(MOSAIC_TILE));
+    const x_lo_f = @max(@min(((u_lo + cam.ut) * inv_du - 0.5) / tl, 1e8), -1e8);
+    const x_hi_f = @max(@min(((u_hi + cam.ut) * inv_du - 0.5) / tl, 1e8), -1e8);
+    const y_lo_f = @max(@min(((cam.vt - v_hi) * inv_dv - 0.5) / tl, 1e8), -1e8);
+    const y_hi_f = @max(@min(((cam.vt - v_lo) * inv_dv - 0.5) / tl, 1e8), -1e8);
+    var tx0: i32 = @intFromFloat(@floor(x_lo_f));
+    var tx1: i32 = @intFromFloat(@floor(x_hi_f));
+    var ty0: i32 = @intFromFloat(@floor(y_lo_f));
+    var ty1: i32 = @intFromFloat(@floor(y_hi_f));
+    if (tx0 < 0) tx0 = 0;
+    if (ty0 < 0) ty0 = 0;
+    const txm: i32 = @intCast(ntx - 1);
+    const tym: i32 = @intCast(nty - 1);
+    if (tx1 > txm) tx1 = txm;
+    if (ty1 > tym) ty1 = tym;
+    if (tx1 < tx0 or ty1 < ty0) return null;
+    return .{
+        .tx0 = @intCast(tx0),
+        .ty0 = @intCast(ty0),
+        .tx1 = @intCast(tx1),
+        .ty1 = @intCast(ty1),
+    };
+}
+
+/// v72/v78: the SPHERE/GLOW arm — the EXACT projected-conic bound in
+/// the CAMERA frame (prepFrame's oc = c − cam_pos; the §11 finding #2
+/// fix). Per axis, the image's slope extremes are the two tangent lines
+/// from the origin to the circle (c_axis, cz, r) — the x-z cross-section
+/// argument: the tangent PLANE through the origin containing the y-axis
+/// is tangent to the sphere <=> the LINE nx*x + nz*z = 0 is tangent to
+/// the cross-section circle (the same distance equation), so the u-range
+/// of the image is EXACTLY the u-range of the 2D tangent pair, which
+/// axisConicRange solves in closed form (the quadratic's roots — one
+/// sqrt + one division, zero asin/atan2/tan). null = that axis's shadow
+/// wraps (the origin inside the axis disk) — unbounded, e.g. a sphere
+/// above the camera genuinely spans the horizon. The finite sides carry
+/// the sign-independent 0.1% outward slack (lo − |lo|*eps − abs,
+/// hi + |hi|*eps + abs — v71.1: the slack must point OUTWARD regardless
+/// of each bound's SIGN; v70 multiplied, which shrank positive
+/// intervals, and the first repair divided, which shrank negative ones —
+/// two razors, one per sign, both found by the vs-bench's splat arm as
+/// single lost glow terms in 230k/2M pixels) so the ~1-2 ulp drift
+/// between the closed-form roots and the oracle's atan2/asin/tan values
+/// can never flip a tile index (RG2's ray-truth battery pins coverage;
+/// +,-,*,/,sqrt are correctly rounded — the bound is platform-bit-stable
+/// where the transcendentals were not).
+fn binPrimSphereExact(
+    tab: *const PrimTable,
+    i: usize,
+    cam: *const Camera,
+    cam_pos: [3]f32,
+    ntx: u32,
+    nty: u32,
+) ?TileRange {
+    const h = &tab.hot[i];
+    // the prep frame (prepFrame's oc expressions verbatim)
+    const ox = h.cx - cam_pos[0];
+    const oy = h.cy - cam_pos[1];
+    const oz = h.cz - cam_pos[2];
+    const rb = h.rb;
+    // behind-cull (the generic law, camera-relative): the whole body at
+    // z < S_NEAR is unreachable by the pinhole rays (their t IS their z)
+    if (oz + rb < MOSAIC_S_NEAR) return null;
+    // camera inside the support ball: the image really wraps the horizon
+    const oc2 = ox * ox + oy * oy + oz * oz;
+    if (oc2 <= rb * rb) return .{ .tx0 = 0, .ty0 = 0, .tx1 = ntx - 1, .ty1 = nty - 1 };
+    var u_lo: f32 = -1e30;
+    var u_hi: f32 = 1e30;
+    var v_lo: f32 = -1e30;
+    var v_hi: f32 = 1e30;
+    if (axisConicRange(ox, oz, rb)) |r| {
+        u_lo = r[0];
+        u_hi = r[1];
+    }
+    if (axisConicRange(oy, oz, rb)) |r| {
+        v_lo = r[0];
+        v_hi = r[1];
+    }
+    return slopeBoxToTiles(u_lo, u_hi, v_lo, v_hi, cam, ntx, nty);
+}
+
+/// One axis's EXACT hit-slope interval of the support ball, closed form
+/// (null = unbounded/wrapped — the ±1e30 sentinels stay). TWO regimes,
+/// separated exactly by |z| vs r: fully forward = the finite tangent-slope
+/// interval (the quadratic's two roots); camera-plane straddler = the
+/// ONE-SIDED forward arc. NaN inputs fall into the sentinel arms.
+inline fn axisConicRange(c_ax: f32, z: f32, r: f32) ?[2]f32 {
+    const sx = c_ax * c_ax + z * z - r * r;
+    if (!(sx > 0.0)) return null; // the axis disk contains the origin: wrapped
+    const q = @sqrt(sx);
+    const denom = z * z - r * r;
+    if (denom > 0.0) {
+        // fully forward: the exact finite tangent-slope interval
+        const inv = 1.0 / denom;
+        const lo = (c_ax * z - r * q) * inv;
+        const hi = (c_ax * z + r * q) * inv;
+        return .{
+            lo - @abs(lo) * (MOSAIC_BIN_SLACK - 1.0) - 1e-6,
+            hi + @abs(hi) * (MOSAIC_BIN_SLACK - 1.0) + 1e-6,
+        };
+    }
+    // camera-plane straddler: the one-sided forward arc
+    const zq = z * q;
+    const cr = c_ax * r;
+    if (c_ax > 0.0) {
+        const lo = (c_ax * q - z * r) / (zq + cr);
+        return .{ lo - @abs(lo) * (MOSAIC_BIN_SLACK - 1.0) - 1e-6, 1e30 };
+    }
+    const hi = (c_ax * q + z * r) / (zq - cr);
+    return .{ -1e30, hi + @abs(hi) * (MOSAIC_BIN_SLACK - 1.0) + 1e-6 };
+}
+
+
+/// The shipped bound for THIS manifest, per declared kind: sphere/glow ->
+/// the exact conic (S4 — the quadratic-root closed form), capsule -> the
+/// per-axis union of the two end balls' exact conic intervals (closed
+/// form, camera-relative), box -> the projected-corner hull. ZERO
+/// transcendentals anywhere in the module's binning. The visit ORDER is
+/// untouched — binning is the exemption's domain, pinned conservative by
+/// RG2's ray-truth battery.
+pub fn binPrim(
+    tab: *const PrimTable,
+    i: usize,
+    cam: *const Camera,
+    cam_pos: [3]f32,
+    ntx: u32,
+    nty: u32,
+) ?TileRange {{
+    return binPrimSphereExact(tab, i, cam, cam_pos, ntx, nty);
+}}
+
+/// v72: the front-to-back draw-order bucket (0.25 m buckets over
+/// [-8 m, +56 m)). floor() of a strict-float value is bit-identical on
+/// every platform, and the sort itself is integer — the draw order is
+/// deterministic by construction.
+pub fn tBucket(t: f32) u8 {
+    const b = @floor((t + 8.0) * 4.0);
+    if (b <= 0.0) return 0;
+    if (b >= 255.0) return 255;
+    return @intFromFloat(b);
+}
+
+pub const DrawPlan = struct {
+    order: []u16,
+    ranges: []?TileRange,
+};
+
+/// Sort the frame near-first + bound every prim once (into CALLER-OWNED
+/// slices; the bridge passes its statics). v78: cam_pos feeds the bounds —
+/// the binning runs in the PREP frame (the camera-relative oc), exactly
+/// like the oracle's (the §11 finding #2 fix, both modules).
+pub fn planFrameInto(
+    tab: *const PrimTable,
+    prep: []const Prep,
+    cam: *const Camera,
+    cam_pos: [3]f32,
+    order: []u16,
+    ranges: []?TileRange,
+) void {
+    const n: usize = tab.count();
+    const ntx = tilesX(cam.w);
+    const nty = tilesY(cam.h);
+    var bcnt = std.mem.zeroes([256]u16);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        ranges[i] = binPrim(tab, i, cam, cam_pos, ntx, nty);
+        bcnt[tBucket(prep[i].t_base)] += 1;
+    }
+    var bstart = std.mem.zeroes([257]u16);
+    var acc: u16 = 0;
+    var b: u32 = 0;
+    while (b < 256) : (b += 1) {
+        bstart[b] = acc;
+        acc += bcnt[b];
+    }
+    bstart[256] = acc;
+    i = 0;
+    while (i < n) : (i += 1) {
+        const bk = tBucket(prep[i].t_base);
+        order[bstart[bk]] = @intCast(i);
+        bstart[bk] += 1;
+    }
+}
+
+pub const Bins = struct {
+    counts: []u16, // ntx*nty; doubles as the fill cursor
+    offsets: []u32, // ntx*nty + 1
+    flat: []u16,
+
+    pub const OutOfMarks = error{OutOfMarks};
+
+    pub fn beginFrame(self: *Bins) void {
+        @memset(self.counts, 0);
+    }
+
+    pub fn countMark(self: *Bins, r: *const TileRange, ntx: u32) void {
+        var ty = r.ty0;
+        while (ty <= r.ty1) : (ty += 1) {
+            var tx = r.tx0;
+            while (tx <= r.tx1) : (tx += 1) {
+                const t = ty * ntx + tx;
+                if (self.counts[t] < MOSAIC_MAX_LIST) self.counts[t] += 1;
+            }
+        }
+    }
+
+    pub fn build(self: *Bins) OutOfMarks!void {
+        self.offsets[0] = 0;
+        for (self.counts, 0..) |cnt, t| self.offsets[t + 1] = self.offsets[t] + cnt;
+        if (self.offsets[self.counts.len] > self.flat.len) return error.OutOfMarks;
+        @memset(self.counts, 0);
+    }
+
+    pub fn fillMark(self: *Bins, id: u16, r: *const TileRange, ntx: u32) void {
+        var ty = r.ty0;
+        while (ty <= r.ty1) : (ty += 1) {
+            var tx = r.tx0;
+            while (tx <= r.tx1) : (tx += 1) {
+                const t = ty * ntx + tx;
+                if (self.counts[t] < MOSAIC_MAX_LIST) {
+                    self.flat[self.offsets[t] + self.counts[t]] = id;
+                    self.counts[t] += 1;
+                }
+            }
+        }
+    }
+
+    pub fn list(self: *const Bins, t: u32) []const u16 {
+        return self.flat[self.offsets[t]..self.offsets[t] + self.counts[t]];
+    }
+};
+
+/// The whole binning pass from a plan: count from the cached ranges,
+/// prefix, fill in draw order. bins.counts/offsets/flat are the host's.
+pub fn buildBinsPlanned(
+    plan: *const DrawPlan,
+    cam: *const Camera,
+    bins: *Bins,
+) Bins.OutOfMarks!void {
+    const ntx = tilesX(cam.w);
+    bins.beginFrame();
+    for (plan.ranges) |r| {
+        if (r) |*rg| bins.countMark(rg, ntx);
+    }
+    try bins.build();
+    for (plan.order) |id| {
+        if (plan.ranges[id]) |*rg| bins.fillMark(id, rg, ntx);
+    }
+}
+
+// ---------------- the 8-lane pixel-batched renderer ----------------
+
+const VL = 8; // lane count (AVX2 ymm / two wasm v128s)
+const VF = @Vector(VL, f32);
+const VB = @Vector(VL, bool);
+
+inline fn vsplat(x: f32) VF {
+    return @splat(x);
+}
+
+inline fn vsignbit(h: VF) VB {
+    const bits = @as(@Vector(VL, u32), @bitCast(h));
+    return (bits & @as(@Vector(VL, u32), @splat(0x80000000))) != @as(@Vector(VL, u32), @splat(0));
+}
+
+inline fn vtrue() VB {
+    return @splat(true);
+}
+
+/// The vectorized stable quadratic — the scalar tree, lane for lane.
+inline fn solveQuadVec(A: VF, h: VF, C: VF) struct { has: VB, t0: VF, t1: VF } {
+    const zero = vsplat(0.0);
+    const lin = -C / (vsplat(2.0) * h); // h==0 lanes: inf/NaN, masked next
+    const lin_g = @select(f32, h == zero, zero, lin);
+    const disc = h * h - A * C;
+    const has_disc = disc >= zero;
+    const s = @sqrt(@select(f32, has_disc, disc, zero));
+    const q = -(h + @select(f32, vsignbit(h), -s, s)); // exact copysign
+    const qz = q == zero;
+    const r_a = @select(f32, A == zero, lin_g, q / A);
+    const t1v = @select(f32, qz, zero, r_a);
+    const t2v = @select(f32, qz, zero, C / q);
+    const has = @select(bool, A == zero, h != zero, has_disc);
+    return .{ .has = has, .t0 = @min(t1v, t2v), .t1 = @max(t1v, t2v) };
+}
+
+/// v76 form: the PACKED-TILE store of the 8-lane loop — the ABI oracle
+/// render's entry (row-major npx*npy Hit rows within the tile).
+pub fn renderTilePackedVec(
+    tab: *const PrimTable,
+    prep: []const Prep,
+    cam: *const Camera,
+    tx: u32,
+    ty: u32,
+    list: []const u16,
+    out: []Hit, // len >= min(TILE, w-px0) * min(TILE, h-py0)
+    st: ?*Stats,
+) void {
+    const px0 = tx * MOSAIC_TILE;
+    const py0 = ty * MOSAIC_TILE;
+    if (px0 >= cam.w or py0 >= cam.h) return;
+    const npx = @min(MOSAIC_TILE, cam.w - px0);
+    renderTileVecCore(tab, prep, cam, tx, ty, list, out, px0, py0, npx, st);
+}
+
+/// The one 8-lane tile renderer core, SPECIALIZED for this manifest
+/// (S5: only the declared arms exist; the 9-way kind switch never does).
+/// v78: the KIND-PLANE PASS SPLIT — the glow plane and the solid race are
+/// provably state-disjoint inside one list walk (glow rows never skip:
+/// t_base = -1e30; never touch best_t; add in list order), so walking the
+/// SAME list once per plane reproduces the unified loop byte-for-byte
+/// (RG1 pins it on every scene x camera) with a HALF-SIZE loop body — the
+/// fused two-arm body cost ~11% per visit in pure codegen (the v78 bench
+/// finding: single-arm parity 0.997x, two-arm 1.11x, identical inputs).
+/// Stats semantics preserved: visited counts every entry once (the glow
+/// pass walks the whole list), skipped/rejected/solid_* count in the pass
+/// whose arm owns them.
+fn renderTileVecCore(
+    tab: *const PrimTable,
+    prep: []const Prep,
+    cam: *const Camera,
+    tx: u32,
+    ty: u32,
+    list: []const u16,
+    out: []Hit,
+    ox: u32,
+    oy: u32,
+    stride: u32,
+    st: ?*Stats,
+) void {
+    @setFloatMode(.strict);
+    const px0 = tx * MOSAIC_TILE;
+    const py0 = ty * MOSAIC_TILE;
+    if (px0 >= cam.w or py0 >= cam.h) return;
+    const du = 2.0 * cam.ut / @as(f32, @floatFromInt(cam.w));
+    const dv = 2.0 * cam.vt / @as(f32, @floatFromInt(cam.h));
+    const npx = @min(MOSAIC_TILE, cam.w - px0);
+    const npy = @min(MOSAIC_TILE, cam.h - py0);
+    const NEAR = vsplat(MOSAIC_S_NEAR);
+    const FAR = vsplat(MOSAIC_S_FAR);
+    const one = vsplat(1.0);
+
+    var py: u32 = 0;
+    while (py < npy) : (py += 1) {
+        const y = py0 + py;
+        const v = cam.vt - dv * (@as(f32, @floatFromInt(y)) + 0.5);
+        var gx: u32 = 0;
+        while (gx * VL < npx) : (gx += 1) {
+            const px_base = gx * VL;
+            // per-lane ray dirs (out-of-frame lanes repeat the last
+            // in-frame pixel: deterministic, their results are dropped)
+            var dxs: [VL]f32 = undefined;
+            var dys: [VL]f32 = undefined;
+            var valid: [VL]bool = undefined;
+            var lane: u32 = 0;
+            while (lane < VL) : (lane += 1) {
+                const x = px0 + px_base + lane;
+                const xc = @min(x, cam.w - 1);
+                dxs[lane] = -cam.ut + du * (@as(f32, @floatFromInt(xc)) + 0.5);
+                dys[lane] = v;
+                valid[lane] = x < cam.w;
+            }
+            const dxv: VF = dxs;
+            const dyv: VF = dys;
+            const dzv = one;
+            const inv_d2v = one / (dxv * dxv + dyv * dyv + one);
+            var glow_gr = vsplat(0.0);
+            var glow_gg = vsplat(0.0);
+            var glow_gb = vsplat(0.0);
+            var glow_ga = vsplat(0.0);
+
+            // ---- pass 1: the emission plane (glow adds in list order) ----
+            for (list) |id| {
+                const p = &prep[id];
+                if (st) |s| s.visited += VL;
+                if (tab.cold[id].kind != .glow) continue;
+                // world-frame reject (the kernel reads tca/dmin2; a miss
+                // contributes exactly 0 — skipping the arm is the same 0)
+                const ocx = vsplat(p.ocx);
+                const ocy = vsplat(p.ocy);
+                const ocz = vsplat(p.ocz);
+                const tcav = ocx * dxv + ocy * dyv + ocz * dzv;
+                const dmin2v = vsplat(p.oc2) - tcav * tcav * inv_d2v;
+                const alive = dmin2v <= vsplat(p.rb2);
+                if (st) |s| {
+                    const z32: @Vector(VL, u32) = @splat(0);
+                    const o32: @Vector(VL, u32) = @splat(1);
+                    s.rejected += @reduce(.Add, @select(u32, alive, z32, o32));
+                }
+                if (!@reduce(.Or, alive)) continue;
+                const cl = &tab.cold[id];
+                // the kernel, the scalar tree lane-wise (VERBATIM)
+                const tt = tcav * inv_d2v;
+                const clamp_lo = tt < NEAR;
+                const clamp_hi = tt > FAR;
+                const tt_c = @select(f32, clamp_lo, NEAR, @select(f32, clamp_hi, FAR, tt));
+                const rx = ocx - tt_c * dxv;
+                const ry = ocy - tt_c * dyv;
+                const rz = ocz - tt_c * dzv;
+                const dd_c = rx * rx + ry * ry + rz * rz;
+                const dd = @select(f32, clamp_lo | clamp_hi, dd_c, dmin2v);
+                var a = one - dd * vsplat(cl.k1);
+                a = @select(f32, a < vsplat(0.0), vsplat(0.0), a);
+                a = a * a;
+                const r = vsplat(@as(f32, @floatFromInt((cl.rgba >> 24) & 0xFF)) * (1.0 / 255.0));
+                const g = vsplat(@as(f32, @floatFromInt((cl.rgba >> 16) & 0xFF)) * (1.0 / 255.0));
+                const b = vsplat(@as(f32, @floatFromInt((cl.rgba >> 8) & 0xFF)) * (1.0 / 255.0));
+                const al = vsplat(@as(f32, @floatFromInt(cl.rgba & 0xFF)) * (1.0 / 255.0));
+                glow_gr += a * r;
+                glow_gg += a * g;
+                glow_gb += a * b;
+                glow_ga += a * al;
+                if (st) |s| {
+                    const z32: @Vector(VL, u32) = @splat(0);
+                    const o32: @Vector(VL, u32) = @splat(1);
+                    s.glow_adds += @reduce(.Add, @select(u32, a > vsplat(0.0), o32, z32));
+                }
+            }
+            const gr_arr: [VL]f32 = glow_gr;
+            const gg_arr: [VL]f32 = glow_gg;
+            const gb_arr: [VL]f32 = glow_gb;
+            const ga_arr: [VL]f32 = glow_ga;
+            // v88 T2 — the compaction under a glow-only manifest: no
+            // winner can exist; every valid lane is a glow lane.
+            var vmask: u32 = 0;
+            lane = 0;
+            while (lane < VL) : (lane += 1) {
+                if (!valid[lane]) continue;
+                vmask |= @as(u32, 1) << @intCast(lane);
+                const x = px0 + px_base + lane;
+                const slot = &out[@as(usize, y - oy) * stride + (x - ox)];
+                slot.* = .{ .t = -1.0, .id = NO_HIT, .zq = 0 };
+            }
+            var am = vmask;
+            while (am != 0) {
+                lane = @ctz(am);
+                am &= am - 1;
+                const slot = &out[@as(usize, y - oy) * stride + (px0 + px_base + lane - ox)];
+                slot.gr = gr_arr[lane];
+                slot.gg = gg_arr[lane];
+                slot.gb = gb_arr[lane];
+                slot.ga = ga_arr[lane];
+            }
+        }
+    }
+}
+// ---------------- v86 R1: the compact plane (per-archetype rows) ----------------
+
+/// The sphere archetype's static row — 24 B (the ABI's HotRow+ColdRow are
+/// 64 B: a 62.5% cut; 320 spheres = 7,680 B vs 20,480 B). The quat is NOT
+/// stored (L4: a sphere's rotation cannot change its geometry — the ABI
+/// buildTable already solves it identically); k is the S1 collapse
+/// (k0 = k1 = k2 at pack, ONE load); rgba is the shading payload.
+pub const SphereRow = extern struct {
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    rb: f32, // the computed bounding radius (callers cannot lie)
+    k: f32, // 1/(a*a) — the S1 collapse
+    rgba: u32,
+};
+
+comptime {
+    if (@sizeOf(SphereRow) != 24) @compileError("SphereRow must be 24 bytes (v86 R1: the compact static plane)");
+}
+
+/// The glow archetype's static row — 20 B: the center, the support radius
+/// (the bound) and the shading payload. k1 = 1/R^2 is folded into the
+/// PER-FRAME prep (same expression as buildTable's own pack).
+pub const GlowRow = extern struct {
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    r: f32, // the support radius (the bound AND the falloff's scale)
+    rgba: u32,
+};
+
+comptime {
+    if (@sizeOf(GlowRow) != 20) @compileError("GlowRow must be 20 bytes (v86 R1: the compact static plane)");
+}
+
+/// The sphere archetype's PER-FRAME row — 24 B (the generic Prep is 76 B:
+/// the 19-f32 row shrinks to the 6 the sphere arm actually reads; l = -oc
+/// and the ident rotation are INLINED at the solve — a negation and the
+/// identity matrix cost zero bytes and zero flops).
+pub const SpherePrep = extern struct {
+    ocx: f32,
+    ocy: f32,
+    ocz: f32,
+    oc2: f32,
+    rb2: f32,
+    t_base: f32, // the front-to-back skip bound (|oc| - rb)
+};
+
+comptime {
+    if (@sizeOf(SpherePrep) != 24) @compileError("SpherePrep must be 24 bytes (v86 R1)");
+}
+
+/// The glow archetype's per-frame row — 24 B (k1 = 1/(r*r) folded here:
+/// buildTable's own expression, computed once per frame per prim).
+pub const GlowPrep = extern struct {
+    ocx: f32,
+    ocy: f32,
+    ocz: f32,
+    oc2: f32,
+    rb2: f32,
+    k1: f32,
+};
+
+comptime {
+    if (@sizeOf(GlowPrep) != 24) @compileError("GlowPrep must be 24 bytes (v86 R1)");
+}
+
+/// The compact table: per-kind planes in a SEGREGATED compact id space
+/// (spheres 0..n_spheres, glows after). The segregation is order-preserving
+/// within each kind (the scatter walks the specs in order), which preserves
+/// the tie law (solid-solid ties keep their relative order) and the glow
+/// accumulation order (the glow subsequence of the plan order is
+/// unchanged) — the full frames stay byte-identical (RG-C1's proof).
+/// unified_of (mixed manifests only) maps compact slot -> the unified
+/// prim id (Hit.id's space); an EMPTY slice means identity (single-kind).
+pub const CTable = struct {
+    spheres: []const SphereRow,
+    glows: []const GlowRow,
+    n: u32,
+    n_spheres: u32,
+    unified_of: []const u32,
+
+    pub fn unified(self: *const CTable, cid: u32) u32 {
+        if (self.unified_of.len == 0) return cid;
+        return self.unified_of[cid];
+    }
+};
+
+/// Validate + scatter the ABI-60 spec rows into the compact planes — the
+/// SAME accept/reject as buildTable (the oracle rules: foreign kind bytes,
+/// squashed spheres, zero quats, non-positive extents are named BadSpecs —
+/// RG5's compact twin), with the quat validated then DROPPED (L4: a
+/// sphere's rotation cannot change its geometry; the identity rows are
+/// implicit). The scatter preserves spec order within each kind.
+pub fn buildCompact(
+    spec: []const PrimSpec,
+    sph: []SphereRow,
+    glo: []GlowRow,
+    unified_of: []u32, // len >= spec.len; written only when BOTH kinds appear
+) PackError!CTable {
+    var n_s: u32 = 0;
+    var n_g: u32 = 0;
+    _ = &n_s; // single-kind manifests leave one counter unwritten
+    _ = &n_g;
+    for (spec) |p| {
+        if (!(p.a > 0 and p.b > 0 and p.c > 0)) return error.BadSpec;
+        const row_bytes: [*]const u8 = @ptrCast(&p);
+        const kind_byte = row_bytes[@offsetOf(PrimSpec, "kind")];
+        if (kind_byte != 7) return error.BadSpec;
+        // the orientation contract: a zero quat is a BadSpec, loudly (the
+        // same oracle rule — the quat cannot change a sphere's geometry
+        // under L4, but a zero quat is corrupt data, not a rotation)
+        const ql = @sqrt(p.qx * p.qx + p.qy * p.qy + p.qz * p.qz + p.qw * p.qw);
+        if (!(ql > 0)) return error.BadSpec;
+        switch (kind_byte) {
+            7 => {
+                if (!(p.c > 0)) return error.BadSpec; // the support radius law
+                if (n_g >= glo.len) return error.CountMismatch;
+                glo[n_g] = .{
+                    .cx = p.cx,
+                    .cy = p.cy,
+                    .cz = p.cz,
+                    .r = p.c, // the support radius IS the bound
+                    .rgba = p.rgba,
+                };
+                n_g += 1;
+            },
+            else => unreachable, // the guard above rejected every foreign byte
+        }
+    }
+    const mixed = n_s > 0 and n_g > 0;
+    if (mixed) {
+        if (unified_of.len < spec.len) return error.CountMismatch;
+        var i: u32 = 0;
+        var si: u32 = 0;
+        var gi: u32 = 0;
+        for (spec) |p| {
+            const row_bytes: [*]const u8 = @ptrCast(&p);
+            const kind_byte = row_bytes[@offsetOf(PrimSpec, "kind")];
+            if (kind_byte == 0) {
+                unified_of[si] = i;
+                si += 1;
+            } else {
+                unified_of[n_s + gi] = i;
+                gi += 1;
+            }
+            i += 1;
+        }
+    }
+    return .{
+        .spheres = sph[0..n_s],
+        .glows = glo[0..n_g],
+        .n = n_s + n_g,
+        .n_spheres = n_s,
+        .unified_of = if (mixed) unified_of[0..spec.len] else unified_of[0..0],
+    };
+}
+
+/// The compact per-frame constants (prepFrame's sphere/glow laws, the
+/// same expressions, the same bits): oc = c - cam, oc2, rb2, t_base
+/// (solids; the glow pass never skips — the sentinel is implicit), and
+/// the glow k1 fold (buildTable's own 1/(r*r)).
+pub fn prepFrameC(
+    tab: *const CTable,
+    cam_pos: [3]f32,
+    sph_out: []SpherePrep,
+    glo_out: []GlowPrep,
+) void {
+    var i: u32 = 0;
+    while (i < tab.n_spheres) : (i += 1) {
+        const r = &tab.spheres[i];
+        const ocx = r.cx - cam_pos[0];
+        const ocy = r.cy - cam_pos[1];
+        const ocz = r.cz - cam_pos[2];
+        const oc2 = ocx * ocx + ocy * ocy + ocz * ocz;
+        sph_out[i] = .{
+            .ocx = ocx,
+            .ocy = ocy,
+            .ocz = ocz,
+            .oc2 = oc2,
+            .rb2 = r.rb * r.rb,
+            .t_base = @sqrt(oc2) - r.rb,
+        };
+    }
+    var g: u32 = 0;
+    while (g < tab.n - tab.n_spheres) : (g += 1) {
+        const r = &tab.glows[g];
+        const ocx = r.cx - cam_pos[0];
+        const ocy = r.cy - cam_pos[1];
+        const ocz = r.cz - cam_pos[2];
+        const oc2 = ocx * ocx + ocy * ocy + ocz * ocz;
+        glo_out[g] = .{
+            .ocx = ocx,
+            .ocy = ocy,
+            .ocz = ocz,
+            .oc2 = oc2,
+            .rb2 = r.r * r.r,
+            .k1 = 1.0 / (r.r * r.r),
+        };
+    }
+}
+
+/// The compact arm of the exact-conic bound (binPrimSphereExact's law
+/// verbatim, fed the compact row fields — the SAME math for both kinds:
+/// a glow's bound is its support ball).
+fn binPrimConicC(
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    rb: f32,
+    cam: *const Camera,
+    cam_pos: [3]f32,
+    ntx: u32,
+    nty: u32,
+) ?TileRange {
+    const ox = cx - cam_pos[0];
+    const oy = cy - cam_pos[1];
+    const oz = cz - cam_pos[2];
+    if (oz + rb < MOSAIC_S_NEAR) return null;
+    const oc2 = ox * ox + oy * oy + oz * oz;
+    if (oc2 <= rb * rb) return .{ .tx0 = 0, .ty0 = 0, .tx1 = ntx - 1, .ty1 = nty - 1 };
+    var u_lo: f32 = -1e30;
+    var u_hi: f32 = 1e30;
+    var v_lo: f32 = -1e30;
+    var v_hi: f32 = 1e30;
+    if (axisConicRange(ox, oz, rb)) |r| {
+        u_lo = r[0];
+        u_hi = r[1];
+    }
+    if (axisConicRange(oy, oz, rb)) |r| {
+        v_lo = r[0];
+        v_hi = r[1];
+    }
+    return slopeBoxToTiles(u_lo, u_hi, v_lo, v_hi, cam, ntx, nty);
+}
+
+/// The compact plan: the SAME counting sort + the SAME bounds, over the
+/// compact slots (the order is a permutation of 0..n; the tie law and the
+/// glow accumulation order are preserved by the order-preserving scatter
+/// — RG-C1's full-frame byte-identity is the standing proof).
+pub fn planFrameIntoC(
+    tab: *const CTable,
+    sph_prep: []const SpherePrep,
+    cam: *const Camera,
+    cam_pos: [3]f32,
+    order: []u16,
+    ranges: []?TileRange,
+) void {
+    const n: usize = tab.n;
+    const ntx = tilesX(cam.w);
+    const nty = tilesY(cam.h);
+    var bcnt = std.mem.zeroes([256]u16);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        ranges[i] = if (i < tab.n_spheres) blk: {
+            const r = &tab.spheres[i];
+            break :blk binPrimConicC(r.cx, r.cy, r.cz, r.rb, cam, cam_pos, ntx, nty);
+        } else blk: {
+            const r = &tab.glows[i - tab.n_spheres];
+            break :blk binPrimConicC(r.cx, r.cy, r.cz, r.r, cam, cam_pos, ntx, nty);
+        };
+        const tb: f32 = if (i < tab.n_spheres) sph_prep[i].t_base else -1.0e30;
+        bcnt[tBucket(tb)] += 1;
+    }
+    var bstart = std.mem.zeroes([257]u16);
+    var acc: u16 = 0;
+    var b: u32 = 0;
+    while (b < 256) : (b += 1) {
+        bstart[b] = acc;
+        acc += bcnt[b];
+    }
+    bstart[256] = acc;
+    i = 0;
+    while (i < n) : (i += 1) {
+        const tb: f32 = if (i < tab.n_spheres) sph_prep[i].t_base else -1.0e30;
+        const bk = tBucket(tb);
+        order[bstart[bk]] = @intCast(i);
+        bstart[bk] += 1;
+    }
+}
+/// v86 R1: the compact tile renderer — the ABI core's law, lane for lane,
+/// reading the compact rows (the per-visit traffic: 24 B prep + 24/20 B
+/// static vs the ABI's 76 B prep + 48 B cold). The list carries COMPACT
+/// slots (from the compact plan); Hit.id maps back to the unified space at
+/// the store (one 4 B read per winner pixel).
+pub fn renderTilePackedVecC(
+    tab: *const CTable,
+    sph_prep: []const SpherePrep,
+    glo_prep: []const GlowPrep,
+    cam: *const Camera,
+    tx: u32,
+    ty: u32,
+    list: []const u16,
+    out: []Hit,
+    st: ?*Stats,
+) void {
+    const px0 = tx * MOSAIC_TILE;
+    const py0 = ty * MOSAIC_TILE;
+    if (px0 >= cam.w or py0 >= cam.h) return;
+    const npx = @min(MOSAIC_TILE, cam.w - px0);
+    renderTileVecCoreC(tab, sph_prep, glo_prep, cam, tx, ty, list, out, px0, py0, npx, st);
+}
+
+fn renderTileVecCoreC(
+    tab: *const CTable,
+    sph_prep: []const SpherePrep,
+    glo_prep: []const GlowPrep,
+    cam: *const Camera,
+    tx: u32,
+    ty: u32,
+    list: []const u16,
+    out: []Hit,
+    ox: u32,
+    oy: u32,
+    stride: u32,
+    st: ?*Stats,
+) void {
+    @setFloatMode(.strict);
+    const px0 = tx * MOSAIC_TILE;
+    const py0 = ty * MOSAIC_TILE;
+    if (px0 >= cam.w or py0 >= cam.h) return;
+    const du = 2.0 * cam.ut / @as(f32, @floatFromInt(cam.w));
+    const dv = 2.0 * cam.vt / @as(f32, @floatFromInt(cam.h));
+    const npx = @min(MOSAIC_TILE, cam.w - px0);
+    const npy = @min(MOSAIC_TILE, cam.h - py0);
+    _ = sph_prep; // no sphere plane in this manifest
+    const NEAR = vsplat(MOSAIC_S_NEAR);
+    const FAR = vsplat(MOSAIC_S_FAR);
+    const one = vsplat(1.0);
+
+    var py: u32 = 0;
+    while (py < npy) : (py += 1) {
+        const y = py0 + py;
+        const v = cam.vt - dv * (@as(f32, @floatFromInt(y)) + 0.5);
+        var gx: u32 = 0;
+        while (gx * VL < npx) : (gx += 1) {
+            const px_base = gx * VL;
+            var dxs: [VL]f32 = undefined;
+            var dys: [VL]f32 = undefined;
+            var valid: [VL]bool = undefined;
+            var lane: u32 = 0;
+            while (lane < VL) : (lane += 1) {
+                const x = px0 + px_base + lane;
+                const xc = @min(x, cam.w - 1);
+                dxs[lane] = -cam.ut + du * (@as(f32, @floatFromInt(xc)) + 0.5);
+                dys[lane] = v;
+                valid[lane] = x < cam.w;
+            }
+            const dxv: VF = dxs;
+            const dyv: VF = dys;
+            const dzv = one;
+            const inv_d2v = one / (dxv * dxv + dyv * dyv + one);
+            var glow_gr = vsplat(0.0);
+            var glow_gg = vsplat(0.0);
+            var glow_gb = vsplat(0.0);
+            var glow_ga = vsplat(0.0);
+
+            // ---- pass 1: the emission plane (glow adds in list order) ----
+            for (list) |cid| {
+                if (st) |s| s.visited += VL;
+                if (cid < tab.n_spheres) continue; // a sphere slot: counted, not this plane
+                const gi = cid - tab.n_spheres;
+                const gp = &glo_prep[gi];
+                // world-frame reject (the kernel reads tca/dmin2; a miss
+                // contributes exactly 0 — skipping the arm is the same 0)
+                const ocx = vsplat(gp.ocx);
+                const ocy = vsplat(gp.ocy);
+                const ocz = vsplat(gp.ocz);
+                const tcav = ocx * dxv + ocy * dyv + ocz * dzv;
+                const dmin2v = vsplat(gp.oc2) - tcav * tcav * inv_d2v;
+                const alive = dmin2v <= vsplat(gp.rb2);
+                if (st) |s| {
+                    const z32: @Vector(VL, u32) = @splat(0);
+                    const o32: @Vector(VL, u32) = @splat(1);
+                    s.rejected += @reduce(.Add, @select(u32, alive, z32, o32));
+                }
+                if (!@reduce(.Or, alive)) continue;
+                const k1v = vsplat(gp.k1);
+                const rgba = tab.glows[gi].rgba;
+                // the kernel, the scalar tree lane-wise (VERBATIM)
+                const tt = tcav * inv_d2v;
+                const clamp_lo = tt < NEAR;
+                const clamp_hi = tt > FAR;
+                const tt_c = @select(f32, clamp_lo, NEAR, @select(f32, clamp_hi, FAR, tt));
+                const rx = ocx - tt_c * dxv;
+                const ry = ocy - tt_c * dyv;
+                const rz = ocz - tt_c * dzv;
+                const dd_c = rx * rx + ry * ry + rz * rz;
+                const dd = @select(f32, clamp_lo | clamp_hi, dd_c, dmin2v);
+                var a = one - dd * k1v;
+                a = @select(f32, a < vsplat(0.0), vsplat(0.0), a);
+                a = a * a;
+                const r = vsplat(@as(f32, @floatFromInt((rgba >> 24) & 0xFF)) * (1.0 / 255.0));
+                const g = vsplat(@as(f32, @floatFromInt((rgba >> 16) & 0xFF)) * (1.0 / 255.0));
+                const b = vsplat(@as(f32, @floatFromInt((rgba >> 8) & 0xFF)) * (1.0 / 255.0));
+                const al = vsplat(@as(f32, @floatFromInt(rgba & 0xFF)) * (1.0 / 255.0));
+                glow_gr += a * r;
+                glow_gg += a * g;
+                glow_gb += a * b;
+                glow_ga += a * al;
+                if (st) |s| {
+                    const z32: @Vector(VL, u32) = @splat(0);
+                    const o32: @Vector(VL, u32) = @splat(1);
+                    s.glow_adds += @reduce(.Add, @select(u32, a > vsplat(0.0), o32, z32));
+                }
+            }
+            const gr_arr: [VL]f32 = glow_gr;
+            const gg_arr: [VL]f32 = glow_gg;
+            const gb_arr: [VL]f32 = glow_gb;
+            const ga_arr: [VL]f32 = glow_ga;
+            lane = 0;
+            while (lane < VL) : (lane += 1) {
+                if (!valid[lane]) continue;
+                const x = px0 + px_base + lane;
+                const slot = &out[@as(usize, y - oy) * stride + (x - ox)];
+                slot.* = .{ .t = -1.0, .id = NO_HIT, .zq = 0 };
+                slot.gr = gr_arr[lane];
+                slot.gg = gg_arr[lane];
+                slot.gb = gb_arr[lane];
+                slot.ga = ga_arr[lane];
+            }
+        }
+    }
+}
+// ---------------------------------------------------------------------------
+// v88 T5 — THE RENDER SCRATCH PEAK (the overlay's size contract)
+// ---------------------------------------------------------------------------
+// The fixed transient scratch the present tail needs for THIS manifest's
+// plane at the scratch ceiling (4096 tiles): the style-bin counters +
+// offsets, the wavefront queue, the decimation caches, the INV_GRAD rows
+// and the temporal signature array. The HOST's overlay must cover it
+// (the engine's phase law: the sim's phases 4/5 never overlap the render
+// scratch in time — docs/OPT_RENDER.md section 19).
+pub const RENDER_SCRATCH_FIXED: u32 = 80136;

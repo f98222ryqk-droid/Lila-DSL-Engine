@@ -1,0 +1,132 @@
+// test_fassoc_fixture.lila — v69 float-ORDERING adversarial cart.
+//
+// THE QUESTION THIS CART ANSWERS (the softfloat-retirement review):
+//   "Does ffast preserve float op ordering — or is it fast-math?"
+//
+// Every probe here is constructed so that a DIFFERENT evaluation order, an
+// FMA contraction, a subnormal flush, or an algebraic identity fold
+// (x+0 -> x, x-x -> 0, x/x -> 1, 0*x -> 0) produces DIFFERENT BITS than
+// source-order IEEE evaluation. The engine's answer must be the IEEE one:
+//
+//   * (A+B)+C vs A+(B+C) with A=2^24, B=C=1.0f:
+//       left  = 16777216.0  (0x4B800000 — the 2^24+1 add rounds away)
+//       right = 16777218.0  (0x4B800001 — 1+1=2 exact, 2^24+2 representable)
+//     A reassociating layer makes these EQUAL. They must differ by 2.0.
+//   * X*Y + Z with the contraction-sensitive triple: two-step rounding
+//     0x467862CC, fused single-rounding 0x467862CB. A contracting layer
+//     (real -ffast-math / -ffp-contract=fast codegen) yields the FUSED
+//     bits. The engine must yield the TWO-STEP bits.
+//   * 2^-126 / 2^23 = the smallest subnormal; every downstream op stays
+//     subnormal-exact. An FTZ/DAZ host computes 0s here.
+//   * x - x on +inf, x / x on +inf, 0 * NaN, -0 + +0: the classic
+//     fast-math algebraic identities — every one is a NaN/signed-zero
+//     violation under IEEE. The engine must produce the IEEE values.
+//
+// The oracle (runtime/src/test_fassoc.zig) replays every expression
+// op-by-op through softfloat.zig — the retired reference implementation,
+// now test-only — IN SOURCE ORDER, and requires the engine's stored
+// globals to be bit-identical. The cart also runs in run_diff.sh, so the
+// interpreter, the AOT C backend and the AOT LLVM backend must agree on
+// every bit for 600 frames (the shipping-path proof).
+//
+// Regenerate the fixture with:
+//   ../compiler/target/release/lilac build ../demo/test_fassoc_fixture.lila \
+//       -o src/test_fassoc_fixture.libyte
+
+game { title: "FASSOC"  width: 128  height: 128  optimize: true }
+
+global {
+  // f32 association pair (the headline probe)
+  l_assoc: f32
+  r_assoc: f32
+  plain: f32      // unparenthesized: pins the parser's default association
+  chain4: f32     // 4-term left chain
+  // FMA contraction traps
+  fma_t: f32      // X*Y + Z — one triple, unparenthesized (the contraction magnet)
+  dot4: f32       // 4-term dot: four rounding products + rounding adds
+  // subnormal tripwires
+  smin: f32       // 2^-126 / 2^23 -> 0x00000001
+  sn2: f32        // smin * 2      -> 0x00000002
+  sn3h: f32       // (smin * 3)/2  -> RNE tie-to-even 0x00000002
+  lsub: f32       // 2^-126 - smin -> 0x007FFFFF (max subnormal)
+  sminz: f32      // smin / 2      -> RNE tie-to-even 0x00000000
+  // NaN / inf / signed-zero family (canonical NaN everywhere)
+  nan_sqrt: f32   // fsqrt(-1)     -> 0x7FC00000
+  nan_00: f32     // 0/0           -> 0x7FC00000
+  inf_p: f32      // 1/0           -> 0x7F800000
+  inf_m: f32      // -1/0          -> 0xFF800000
+  nan_ii: f32     // inf - inf     -> NaN   (x-x identity trap)
+  nan_i0: f32     // inf * 0       -> NaN   (0*x identity trap)
+  inf_ds: f32     // inf / inf     -> NaN   (x/x identity trap)
+  nan_m0: f32     // NaN * 0       -> NaN   (0*x identity trap)
+  negz: f32       // -1 * 0        -> 0x80000000
+  negz_pz: f32    // -0 + 0        -> 0x00000000 (x+0 identity trap)
+  sel_t: f32      // NaN-condition ternary selecting r_assoc
+  // f64 family
+  l64: f64
+  r64: f64
+  fma64: f64
+  inf64_ms: f64   // inf - inf (f64 x-x identity trap)
+  // comparison probes, folded into one int (bit per probe)
+  cmp: u16 = 0
+}
+
+fn run() {
+  // -- association: source order or nothing --
+  l_assoc = (16777216.0f + 1.0f) + 1.0f;
+  r_assoc = 16777216.0f + (1.0f + 1.0f);
+  plain = 16777216.0f + 1.0f + 1.0f;
+  chain4 = ((16777216.0f + 1.0f) + 1.0f) + 3.0f;
+
+  // -- contraction: the classic shapes a -ffp-contract=fast compiler fuses --
+  fma_t = -344.0668029785156f * 82.02691650390625f + 44119.4375f;
+  dot4 = 1.0000001f * 8388609.0f + 0.5000001f * 4194305.0f + 0.2500001f * 2097153.0f + 0.1250001f * 1048577.0f;
+
+  // -- subnormals: exact or the host is flushing --
+  // (2^-126 built from powers of two: 1/2^63 squared — every step exact;
+  //  the lexer's fraction-digit limit bars the 1.17549435e-38f spelling)
+  let m63 = 1.0f / 9223372036854775808.0f;   // 2^-63 exact
+  let mnn = m63 * m63;                       // 2^-126 exact (min normal)
+  smin = mnn / 8388608.0f;                   // 2^-149 = smallest subnormal
+  sn2 = smin * 2.0f;
+  sn3h = (smin * 3.0f) / 2.0f;
+  lsub = mnn - smin;
+  sminz = smin / 2.0f;
+
+  // -- NaN / inf / signed zero: the IEEE values, not the algebraic ones --
+  nan_sqrt = fsqrt(0.0f - 1.0f);
+  nan_00 = 0.0f / 0.0f;
+  inf_p = 1.0f / 0.0f;
+  inf_m = (0.0f - 1.0f) / 0.0f;
+  nan_ii = inf_p - inf_p;
+  nan_i0 = inf_p * 0.0f;
+  inf_ds = inf_p / inf_p;
+  nan_m0 = nan_00 * 0.0f;
+  negz = (0.0f - 1.0f) * 0.0f;
+  negz_pz = negz + 0.0f;
+  sel_t = (nan_00 != nan_00 ? r_assoc : l_assoc);
+
+  // -- f64: the same classes one width up (negatives via 0-x: exact, and
+  //    the oracle mirrors the op sequence 1:1) --
+  l64 = (9007199254740992.0d + 1.0d) + 1.0d;
+  r64 = 9007199254740992.0d + (1.0d + 1.0d);
+  fma64 = (0.0d - 0.0000000032385716537002027d) * 78659566837.49373d + (0.0d - 0.00000000012975926942053036d);
+  inf64_ms = (1.0d / 0.0d) - (1.0d / 0.0d);
+
+  // -- comparisons: one bit each; 2041 is the IEEE answer --
+  cmp = (nan_sqrt != nan_sqrt ? 1 : 0)
+      + (nan_sqrt == nan_sqrt ? 2 : 0)
+      + (nan_sqrt < 1.0f ? 4 : 0)
+      + (negz == 0.0f ? 8 : 0)
+      + (inf_p > 3.0e38f ? 16 : 0)
+      + (1.0f / negz < 0.0f ? 32 : 0)
+      + (l_assoc != r_assoc ? 64 : 0)
+      + (fsqrt(2.0f) == 1.4142135623730951f ? 128 : 0)
+      + (l64 != r64 ? 256 : 0)
+      + (sn2 != 0.0f ? 512 : 0)
+      + (lsub > mnn - smin * 2.0f ? 1024 : 0);
+}
+
+fn init() { call run(); }
+fn update() { call run(); }
+fn draw() { }

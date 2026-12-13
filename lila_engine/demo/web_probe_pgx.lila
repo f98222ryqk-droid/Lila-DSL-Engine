@@ -1,0 +1,88 @@
+// web_probe_pgx.lila — the v42 PGX gate leg (PGX_f1): the texture-as-
+// geometry path in the BROWSER editor. PGX sprites never install an
+// atlas rect (lila_texture_rect -> -1); their texture IS geometry — the
+// host builds rect quads from the PGX1 payload and maps them onto the
+// declared poly's local bbox (the wgpu host's build_gpu form, main.rs:
+// "the cart's poly rows are REPLACED by rect quads"). Until v42 the
+// browser had NO such path: PGX sprites rendered as their declared flat
+// polys only (the under-fill, forever).
+//
+// Classes (scripts/probe_web_pgx_calc.py — the derivation instrument):
+//   #quad @ (104,124) — the ATLAS instance (tex8.ppm), overlapped by the
+//     PGX ships — the cross-KIND composition order of the unified walk
+//   #ship @ (100,120) tint 0xFFFFFFFF — PGX 1:1 mapping (bbox 16x16 ==
+//     image 16x16: mapx is exact, no rounding), opaque quads blend at
+//     modulated a = chan_mul(255,255) = 254 over their own under-fill
+//   #ship @ (106,126) tint 0x80808080 — PGX OVERLAPPING #quad + #ship
+//     (instance 3 must read both outputs through the batch boundary);
+//     mid-alpha tint a=127 (the convex blend class)
+//   #ship @ (300,300) rot 512 scale 2.0 — the Q24.8 transform classes:
+//     the comptime SIN_LUT, mul256 truncation, the scale bake, the i16
+//     quantization — replicated bit-exactly host-side (the expansion
+//     oracle's own algebra, drawlist.expandInstance)
+//   #ship @ (150,380) tint 0x00000000 — modulated a=0: the putPx
+//     passthrough (the quads draw NOTHING; the under-fill stays)
+//   #half @ (60,80) — the HALF-SCALE mapping (bbox 8x8, image 16x16):
+//     mapx(x) = bx0 + round(x/2) — the rust_round half-away-from-zero
+//     site. The negative-side odd columns (x=3, x=5) map to 1-px bands
+//     under rust and COLLAPSE under JS Math.round — the discriminating
+//     rounding class
+//   #addcross @ (302,142) + @ (306,146) tint 0x80C0FF80 — the ADDITIVE
+//     PGX arm: the batch token (the sprite's first declared vert tok)
+//     selects the additive pipeline — the quads' own tok is 0, so this
+//     is the batch-token doctrine's real leg; trunc additive under
+//     knobs=0, the second overlapping the first (the batch boundary)
+//
+// v44 — the PALETTE-ALPHA class (alpha.qoi via QOI, gen_v44_fixture_qoi):
+//   #alpha @ (400,96) tint 0xFFFFFFFF — the alpha payload's own classes
+//     at 1:1 mapping: mid-alpha hull (pal a=140 -> cov 139), the 96
+//     stripe, an opaque block inside an alpha sprite, the GHOST corner
+//     [R,G,B,0] (rects SHIP but putPx no-ops them — the quads are drawn
+//     and leave the under-fill untouched), and the VOID corner
+//     [0,0,0,0] (try_cover ships ZERO rects — nothing ever covers it)
+//   #alpha @ (404,100) tint 0x80808080 — the mid-over-mid STACK: the
+//     second alpha instance overlaps the first (hull a=70 over hull
+//     a=139 over the double-modulated under-fills — the deep dst-read
+//     blend chain through the batch boundary)
+//   #addalpha @ (400,380) — the ADDITIVE alpha arm: additive quads at
+//     payload coverage (hull 139, stripe 95 — never before seen in the
+//     additive trunc arm; v42's additive coverage was tint-derived
+//     only) + the additive GHOST (a==0: legacy = exact no-op; gamma
+//     +dither = the LUT-dither class — putPx dithers the DST through
+//     L2S[lutIdx(S2L[d]+dth)], NOT a no-op)
+//   #addalpha @ (404,384) tint 0x80C0FF80 — the additive stack: tinted
+//     mid-alpha rgb (a=70) additive over the first additive instance
+//
+// The under-fills: every declared poly paints flat through the stream
+// first (the documented composition — under-fill, then instances in
+// drawlist order, which for this cart equals draw order by design: the
+// batch first-appearance order is quad, ship, half, addcross, alpha,
+// addalpha).
+
+game { title: "WEBPGX"  width: 512  height: 512  wrap: false }
+
+sprite #quad  (1) { poly [ -3,-3, 4,-3, 4,4, -3,4 ] fill: 0x777777 }
+sprite #ship  (1) { poly [ -8,-8, 8,-8, 8,8, -8,8 ] fill: 0x777777 }
+sprite #half  (1) { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0x445566 }
+sprite #addcross (1) { poly [ -8,-8, 8,-8, 8,8, -8,8 ] fill: 0x335577 add: true }
+sprite #alpha (1) { poly [ -8,-8, 8,-8, 8,8, -8,8 ] fill: 0x777777 }
+sprite #addalpha (1) { poly [ -8,-8, 8,-8, 8,8, -8,8 ] fill: 0x335577 add: true }
+
+fn init() {}
+
+fn update() {}
+
+fn draw() {
+  draw(#quad, 104.0, 124.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#ship, 100.0, 120.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#ship, 106.0, 126.0, 0, 1.0, 0x80808080);
+  draw(#ship, 300.0, 300.0, 512, 2.0, 0xFFFFFFFF);
+  draw(#ship, 150.0, 380.0, 0, 1.0, 0x00000000);
+  draw(#half, 60.0, 80.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#addcross, 302.0, 142.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#addcross, 306.0, 146.0, 0, 1.0, 0x80C0FF80);
+  draw(#alpha, 400.0, 96.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#alpha, 404.0, 100.0, 0, 1.0, 0x80808080);
+  draw(#addalpha, 400.0, 380.0, 0, 1.0, 0xFFFFFFFF);
+  draw(#addalpha, 404.0, 384.0, 0, 1.0, 0x80C0FF80);
+}

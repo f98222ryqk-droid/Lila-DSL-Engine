@@ -1,0 +1,28 @@
+game { title: "F32FIX"  width: 64  height: 64 }
+global {
+  xf: f32 = 1.0f
+  vf: f32 = 0.0f
+  g_out: f32 = 0.0f
+  gsqrt_out: f32 = 0.0f
+  cast_out: u16 = 0
+  cmp_out: u16 = 0
+}
+
+fn init() {
+  // the Math Problem poster child: a damped spring, 100 Hz equivalent
+  // stiffness/damping in true float — unwritable in Q24.8 at this precision
+  let t = 0;
+  while (t < 60) {
+    let acc = (0.0f - xf) * 0.05f - vf * 0.02f;
+    vf += acc;
+    xf += vf;
+    t += 1;
+  }
+  g_out = xf;
+  gsqrt_out = fsqrt(2.0f);
+  cast_out = int(f32(7) / 2.0f) * 100 + int(fixed(1.5f));
+  if (0.5f < 1.0f && fsqrt(9.0f) == 3.0f && !(2.0f == 3.0f)) { cmp_out = 1; }
+}
+
+fn update() { }
+fn draw() { }

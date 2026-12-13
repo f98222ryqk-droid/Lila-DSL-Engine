@@ -1,0 +1,62 @@
+// host.lila — LIBPATROL: the game shell at the ROOT namespace. The two
+// libraries are included and addressed through their qualified names; the
+// host's own entry points (init/update/draw) stay at the root, where the
+// engine contract says they live.
+game { title: "LIBPATROL"  width: 128  height: 128  wrap: true }
+
+key { #fire }
+
+sprite #bullet (4) { poly [ -1,-5, 1,-5, 1,5, -1,5 ] fill: 0xFFEE88 add: true }
+
+entity Spark {
+  x: fixed  y: fixed
+  t: u8 = 0
+}
+
+struct Panel { w: u8  h: u8 }
+
+global {
+  hud: Panel
+  frame: u16 = 0
+}
+
+include "lib_weapons.lila"
+include "lib_fx.lila"
+
+signal #shot { fx::ui::bump }
+
+collide weapons::Bullet vs Spark (8) { on_bullet_spark };
+
+fn on_bullet_spark(b: weapons::Bullet, s: Spark) {
+  call weapons::damage(b);
+  call fx::spit(s.x, s.y);
+  emit #shot;
+}
+
+fn init() {
+  spawn Spark { x: 64.0, y: 100.0 };
+  call weapons::fire(10.0, 20.0, 0);
+  call fx::spit(32.0, 32.0);
+  hud.w = 12;
+  hud.h = 4;
+}
+
+fn update() {
+  frame = frame + 1;
+  if (frame == 30) { call weapons::fire(8.0, 8.0, 1); }
+  call fx::decay();
+}
+
+fn update(b: weapons::Bullet) {
+  b.ttl = b.ttl - 1;
+  if (b.ttl == 0) { kill(b); }
+}
+
+fn update(s: Spark) {
+  s.t = s.t + 1;
+}
+
+fn draw() {
+  for (b: weapons::Bullet) { draw(#bullet, b.x, b.y, 0, 1.0, 0xFFEE88FF); }
+  for (s: Spark) { draw(#bullet, s.x, s.y, 0, 1.0, 0x66CCFFFF); }
+}

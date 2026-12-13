@@ -1,0 +1,165 @@
+// diff_f64.lila — v23.6 f64 FULL-SURFACE differential/proof cart.
+//
+// Exercises every lifted surface:
+//   * f64 global array: store/load (lo,hi) pairs, f64 arithmetic on elements
+//   * f64 fn params: exact (F64), widened (int, fixed args)
+//   * v23.6 f64 RETURNS via the baked __ret64 table (pure fns, chained calls,
+//     compares on the returned pair, fixed() cast of a returned f64)
+//   * v23.6 f64 POOL fields (wire v7): width-aware push (b = cells), PL_LD64/
+//     PL_ST64, compound +=, psort by an f64 key (IEEE total-order radix)
+//   * v23.6 f64 entity FIELD (8-byte SoA lane)
+//   * the six optimizer subsystems over Tier-0 f64 code: ranges narrows the
+//     u8 field only, SoA packs the 8-byte lane, physics Chebyshev-rewrites a
+//     dist() guard in an fn that also does f64 math, fsm bakes a table with
+//     an f64 guard (1-cell bool), arena accounts the wider rows
+//   * v23.7 f64 TERNARY (the lifted gate) + the 2-cell OP_SEL_W diamond
+//     rewrite — branchless select over (lo,hi) pairs, bit-exact
+//   * v23.7 vec4fixed RETURNS via the hidden __ret128 table (4-cell slots)
+//     and a vec4fixed ternary feeding v4fdot
+// All integer-deterministic: softfloat binary64 with RNE rounding — the
+// same cells on every host, the same hash chain every replay.
+
+// v23.6: optimize: true turns on ALL six subsystems over this f64 cart —
+// ranges narrows the u8 fields (never the f64 lanes), SoA packs Probe's
+// 8-byte f64 field + the fsm_state bits, physics Chebyshev-rewrites the
+// dist() guard, select rewrites pure-armed f64 diamonds to the 2-cell
+// OP_SEL_W (v23.7), arena accounts the wider rows. The differential
+// harness proves the optimized bytecode is bit-identical across the
+// interpreter and both AOT backends.
+game { title: "F64 DIFF"  width: 256  height: 256  optimize: true }
+
+entity Probe {
+  x: fixed = 40.0  y: fixed = 120.0  hits: u8 = 0
+  e: f64 = 0.0d
+  tx: fixed = 200.0  ty: fixed = 40.0
+  fsm: #mood
+}
+
+// v23.6 wire v7: an f64 pool field (two cell planes) beside scalar fields
+pool Dust (8) { t: fixed = 0  w: f64  k: u8 = 3 }
+
+global {
+  acc: f64
+  arr f64[16] xs
+  ticks: u16 = 0
+  fsum: f64 = 0.0d
+  mode: u8 = 0
+  wmin: f64 = 0.0d
+  wmax: f64 = 0.0d
+  seen: u8 = 0
+  gdot: fixed = 0.0
+}
+
+// v23.6: an FSM whose guards compare an f64 field — the bit-plane table
+// bakes state x event masks; each guard evaluates to a 1-cell bool via the
+// OP_F64_* compares (softfloat, IEEE semantics).
+fsm #mood {
+  cool {
+    e > 2.0d -> hot,
+  }
+  hot {
+    e < 1.0d -> cool,
+  }
+}
+
+// v23.6 BAKED-TABLE f64 RETURNS: pure f64-returning fns (params, locals and
+// constants only) — tableable by forge/tables since v23.6; the (lo, hi)
+// result rides __ret64[slot] on the real-call path AND on every probe hit.
+fn scale(k: u8) { return f64(k) * 0.375d + 0.125d; }
+fn clamp01(v: f64) {
+  if (v < 0.0d) { return 0.0d; }
+  if (v > 1.0d) { return 1.0d; }
+  return v;
+}
+fn wob(i: u16) { return 0.001d + f64(i % 7) * 0.0005d; }
+
+// v23.7 VEC4FIXED RETURNS: the four Q24.8 lanes ride the hidden __ret128
+// table (one 4-cell slot per vec4 fn): the return stores x,y,z,w with four
+// plain ST_GARRs and every call site loads them with four LD_GARRs. The
+// arms are a vec4fixed TERNARY (the lifted gate — lazy, branchy).
+fn tint(pick: bool) { return pick ? v4f(0.25, 0.5, 0.75, 1.0) : v4f(0.75, 0.5, 0.25, 0.13); }
+
+// f64 params: exact f64, widened int, widened fixed — all three accepted
+fn accumulate(base: f64, k: u16, w: fixed) {
+  acc = acc + base * f64(k) + f64(w) * 0.001953125d;
+}
+
+fn init() {
+  acc = 0.5d;
+  for (i: 0..16) { xs[i] = 0.0d; }
+  spawn Probe;
+  // v23.6: pool rows with f64 fields — the push is width-aware (b counts
+  // cells); the second row lists fields out of declaration order to walk
+  // the (w: 2 cells, t: 1, k: 1) layout explicitly.
+  push Dust { t: 1, w: 0.5d };
+  push Dust { w: 2.5d, t: 2, k: 5 };
+}
+
+fn update(p: Probe) {
+  ticks += 1;
+  // deterministic fill: xs[i] = decay + polynomial of (i, ticks)
+  for (i: 0..16) {
+    xs[i] = xs[i] * 0.999d + f64(i) * 0.125d + wob(i);
+  }
+  // params: exact f64 + widened int + widened fixed
+  call accumulate(xs[3], 2, 0.25);
+  // v23.6 f64 RETURNS: chained calls, a compare on a returned pair, and a
+  // deterministic f64->fixed cast of a returned value (RNE + saturate)
+  fsum = scale(3) + clamp01(xs[5] * 0.1d);
+  if (clamp01(scale(2)) > 0.5d) { mode += 1; }
+  // v23.7 select-subsystem check: the same pure-armed f64 diamond now
+  // REWRITES to the 2-cell OP_SEL_W (branchless, a=2) — the differential
+  // harness proves the wide select is bit-identical to the structural form
+  // across the interpreter and both AOT backends.
+  if (xs[2] > 1.0d) { fsum = fsum + 1.0d; } else { fsum = fsum - 0.5d; }
+  // v23.7 entity-field f64 diamond — also rides SEL_W (class 3 via params)
+  if (p.hits > 200) { p.e = p.e + 1.0d; } else { p.e = p.e - 0.25d; }
+  // v23.7 f64 TERNARY (the lifted gate): lazy branchy select over f64 arms
+  fsum = fsum + (xs[1] > 2.0d ? 0.125d : -0.0625d);
+  // v23.7 vec4fixed returns + ternary: two call sites, dot reduction
+  gdot = v4fdot(tint(seen > 1), tint(mode > 10));
+
+  // v23.6 physics-subsystem check: a dist() guard on FIXED fields inside an
+  // fn that also does f64 math — Tier-0 now, so the Chebyshev L-inf guard
+  // fires; the exact dist test is retained inside the box guard.
+  if (dist(p.x, p.y, p.tx, p.ty) < 32.0) {
+    p.hits += 2;
+    p.tx = p.tx - 8.0;
+  } else {
+    p.x += 1.0;
+  }
+  p.hits += 1;
+  // v23.6: entity f64 FIELD arithmetic (8-byte SoA lane)
+  p.e = p.e * 0.9d + f64(p.hits % 5) * 0.2d;
+  // v23.6: the FSM steps on the f64 guard
+  fsm_step(#mood);
+
+  // v23.6 pool iteration: f64 field ops + compound assign (LD64/ADD/ST64)
+  for (d: Dust) {
+    d.w = d.w * 0.99d + 0.01d;
+    d.w += 0.001d;
+    if (d.w > 3.0d) { d.w = 0.5d; }
+  }
+  // v23.6: stable psort by an f64 field (IEEE-754 total-order radix), then
+  // read the sorted order back through iteration (pools have no subscript)
+  psort(Dust, w, 0);
+  wmin = 0.0d; wmax = 0.0d; seen = 0;
+  for (d: Dust) {
+    if (seen == 0) { wmin = d.w; }
+    if (seen >= 1) { wmax = d.w; }
+    seen += 1;
+  }
+}
+
+fn draw() {
+  // f64 -> fixed -> int through the deterministic casts (RNE + saturate)
+  draw_num(int(acc * 100.0d), 8, 8, 0xFFFFFFFF);
+  draw_num(int(xs[3] * 1000.0d), 8, 24, 0xFF66CCFF);
+  draw_num(int(fsum * 100.0d), 8, 40, 0xFFFFCC66);
+  draw_num(ticks, 8, 56, 0xFF88FF88);
+  // pool f64 field readback (psort order: ascending w)
+  draw_num(int(wmin * 1000.0d), 8, 72, 0xFFCC88FF);
+  draw_num(int(wmax * 1000.0d), 8, 88, 0xFFCC88FF);
+  // v23.7: the __ret128 vec4 return channel readback (dot of two tints)
+  draw_num(int(gdot * 64.0), 8, 104, 0xFFFF88CC);
+}

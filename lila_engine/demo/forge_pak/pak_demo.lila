@@ -1,0 +1,36 @@
+game { title: "PAKDEMO"  width: 96  height: 96  wrap: false }
+
+// ============================================================================
+// pak_demo — the v49 .lilapak fixture (P26.1: region manifests + FGM1's
+// runtime consumer).
+//
+// The pack this cart forges carries every region class the container
+// claims, on payloads that are already proven byte-stable:
+//   * LMAN  — the JSON manifest (the decisions lockfile, a region now)
+//   * MESH  — the committed lattice (demo/forge_mesh/lattice.gltf, the
+//             P26.2 door; 289 verts / 512 tris / 8 meshlets, the exact
+//             FGM1 the v46 two-door proof pinned)
+//   * the atlas family — #tex0 bound to tex8.ppm (8x8 four-quadrant,
+//             the same art the wgpu host's v29/v33 legs use)
+//
+// The cart itself stays minimal: one sprite drawn once. The pak is a
+// sidecar — the cartridge is byte-identical with or without the forge
+// run (the standing law). scripts/pakprobe.c consumes the committed
+// game.lilapak through the ENGINE ABI; scripts/v49_negtest.sh pins the
+// regen byte-exact and fires the tamper battery.
+// ============================================================================
+
+sprite #tex0 (4) { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0x777777 }
+
+global { ang: ang = 0 }
+
+fn init() {
+}
+
+fn update() {
+  ang += 13;
+}
+
+fn draw() {
+  draw(#tex0, 48.0, 48.0, 0, 1.0, 0xFFFFFFFF);
+}

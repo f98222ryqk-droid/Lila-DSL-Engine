@@ -1,0 +1,10 @@
+# v59 multi-mesh pak fixture mapping — ONE multi-mesh file, TWO
+# #mesh-name-selected entities, both bound to the standing 8x8
+# four-quadrant art. The file crate.glb carries THREE meshes ('lid',
+# 'box', one unnamed fin); the selectors land the two named ones as TWO
+# MESH sections in one forgepack -> one sealed .lilapak.
+# scripts/gen_v59_fixture_multipak.py --check pins the regen byte-exact
+# against the committed game.lilapak.
+sprite #tex0 = tex8.ppm
+mesh Lid = crate.glb#lid tex #tex0
+mesh Box = crate.glb#box tex #tex0

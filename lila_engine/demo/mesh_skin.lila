@@ -1,0 +1,116 @@
+// mesh_skin.lila — v34 animated-geometry differential cart (the skeletal rung).
+//
+// A real 2-bone articulated rig end-to-end: the FULL v12 rig vocabulary
+// (quat_aa / m4qt / m4mul / skinv — the game orchestrates the rig, the
+// engine crunches the math) re-poses `arm_v` EVERY frame in update(), and
+// draw3dit submits the posed mesh twice at different model transforms —
+// the CROWD doctrine: two records, ONE (v,uv,i,tex) batch, one instanced
+// draw on the GPU; the animated geometry is content-tracked and re-uploaded
+// per frame (v34). The third draw is a wireframe pass (alpha 0, tex 1 — a
+// separate batch wholly on the oracle path).
+//
+// The rig: root bone swings slowly around Z; child bone swings around X at
+// 3x rate — the lower plate (verts 0..3) follows wm0, the upper plate
+// (verts 4..7) follows wm1 = wm0 * lm (the parent chain). Two hinged
+// plates, the articulated shape.
+//
+// The differential (run_diff) proves interpreter == C AOT == LLVM AOT at
+// 600 frames: draw3dit rides the machinery fallback (same engine handler
+// on every tier); the v12 rig opcodes are native everywhere. Bit-identity
+// by construction, proven by hash chain — with the vertex cells moving
+// EVERY frame, the same-frame-live feed under motion is exactly what the
+// chain pins.
+//
+// The v32.1 doctrine: uv/idx are arr u32 (raw cells) and tex ids are
+// sprite-domain — 2 placeholder sprites keep tex 0/1 in-domain; the
+// gate's mesh_count assert (3 every frame) pins NON-VACUITY.
+
+game { title: "MESH SKIN V34"  width: 512  height: 512 }
+
+sprite #t0 (4) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0x777777 }
+sprite #t1 (4) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0x777777 }
+
+global {
+  arr fixed[24] arm_v     // 8 unique verts x 3 cells (Q24.8) — RE-POSED EVERY FRAME
+  arr u32[16]  arm_uv     // 8 unique verts x 2 RAW cells (0..65535)
+  arr u32[12]  arm_i      // 4 tris x 3 RAW cells (vertex indices)
+  arr fixed[24] bind      // the bind pose (8 verts x 3) — never touched after init
+  arr fixed[16] wm0       // root world matrix
+  arr fixed[16] wm1       // child world matrix = wm0 * lm
+  arr fixed[16] lm        // child local matrix
+  arr fixed[4]  lq0       // root quat
+  arr fixed[4]  lq1       // child quat
+  ang: ang = 0
+  tick: u = 0
+  scroll: fixed = 0.0
+}
+
+fn init() {
+  // the lower plate (root verts, y = -64) and the upper plate (child
+  // verts, y = +64) — two hinged X-Z quads, the joint at the origin
+  bind[0]  = fixed(-48); bind[1]  = fixed(-64); bind[2]  = fixed(-48);
+  bind[3]  = fixed(48);  bind[4]  = fixed(-64); bind[5]  = fixed(-48);
+  bind[6]  = fixed(48);  bind[7]  = fixed(-64); bind[8]  = fixed(48);
+  bind[9]  = fixed(-48); bind[10] = fixed(-64); bind[11] = fixed(48);
+  bind[12] = fixed(-48); bind[13] = fixed(64);  bind[14] = fixed(-48);
+  bind[15] = fixed(48);  bind[16] = fixed(64);  bind[17] = fixed(-48);
+  bind[18] = fixed(48);  bind[19] = fixed(64);  bind[20] = fixed(48);
+  bind[21] = fixed(-48); bind[22] = fixed(64);  bind[23] = fixed(48);
+
+  // per-plate UVs (the v-flip convention: texture top = v 0)
+  arm_uv[0] = 0;     arm_uv[1] = 65535;
+  arm_uv[2] = 65535; arm_uv[3] = 65535;
+  arm_uv[4] = 65535; arm_uv[5] = 0;
+  arm_uv[6] = 0;     arm_uv[7] = 0;
+  arm_uv[8] = 0;     arm_uv[9] = 65535;
+  arm_uv[10] = 65535; arm_uv[11] = 65535;
+  arm_uv[12] = 65535; arm_uv[13] = 0;
+  arm_uv[14] = 0;    arm_uv[15] = 0;
+
+  // lower plate 2 tris + upper plate 2 tris
+  arm_i[0] = 0; arm_i[1] = 1; arm_i[2] = 2;
+  arm_i[3] = 0; arm_i[4] = 2; arm_i[5] = 3;
+  arm_i[6] = 4; arm_i[7] = 5; arm_i[8] = 6;
+  arm_i[9] = 4; arm_i[10] = 6; arm_i[11] = 7;
+}
+
+fn update() {
+  ang += 7;
+  tick += 1;
+  scroll += 0.01;                          // hash-visible UV drift
+  arm_uv[0] = int(scroll * 300.0);
+  arm_uv[2] = int(scroll * 300.0);
+  arm_uv[8] = int(scroll * 300.0);
+  arm_uv[10] = int(scroll * 300.0);
+  if (scroll > 200.0) { scroll = 0.0; }    // wrap before the i32 cast overflows
+
+  // the rig: root swings around Z, child around X at 3x — both through
+  // the full quat -> matrix -> parent-chain vocabulary
+  quat_aa(lq0, 0, 0.0, 0.0, 1.0, ang);
+  m4qt(wm0, 0, lq0, 0, 0.0, 0.0, 0.0);
+  quat_aa(lq1, 0, 1.0, 0.0, 0.0, ang(tick * 3));
+  m4qt(lm, 0, lq1, 0, 0.0, 0.0, 0.0);
+  m4mul(wm1, 0, wm0, 0, lm, 0);
+
+  // skin: lower plate through wm0, upper plate through wm1 — arm_v is
+  // re-posed from the untouched bind pose every frame (idempotent: no drift)
+  let v = 0;
+  while (v < 4) {
+    skinv(arm_v, v * 3, wm0, 0, bind[v * 3], bind[v * 3 + 1], bind[v * 3 + 2]);
+    v += 1;
+  }
+  while (v < 8) {
+    skinv(arm_v, v * 3, wm1, 0, bind[v * 3], bind[v * 3 + 1], bind[v * 3 + 2]);
+    v += 1;
+  }
+}
+
+fn draw() {
+  cam3(256.0, -200.0, 300.0, ang, -300);
+  // the crowd: SAME posed arrays, SAME tex -> ONE batch, TWO instance
+  // records (the v33 instanced doctrine + the v34 per-frame re-upload)
+  draw3dit(arm_v, arm_uv, 8, arm_i, 12, 256.0, 160.0, 0.0, 0, 0, 0xCC6644FF);
+  draw3dit(arm_v, arm_uv, 8, arm_i, 12, 380.0, 320.0, 0.0, ang, 0, 0x44CC66FF);
+  // the wireframe pass (alpha 0, tex 1): a separate batch — wholly oracle
+  draw3dit(arm_v, arm_uv, 8, arm_i, 12, 120.0, 420.0, 0.0, (0 - ang), 1, 0x8899AA00);
+}

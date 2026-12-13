@@ -1,0 +1,8 @@
+# v62 multi-mesh SKINNED selection fixture mapping — TWO lines, ONE file:
+# 'arm' rigs skin 1 (si != 0), 'leg' rigs skin 0 — the per-mesh skin law.
+# v61 fired here ("2 skins in one file"); v62 lands BOTH rigs, one
+# ordinal pair each. scripts/gen_v62_fixture_multirig.py --check pins the
+# regen byte-exact against the committed game.lilapak (and the
+# selection-is-a-view + two-container + mixed-file proofs).
+mesh Arm = multirig.glb#arm
+mesh Leg = multirig.glb#leg

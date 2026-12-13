@@ -1,0 +1,70 @@
+{
+"forge": 1,
+"card": "desktop",
+"libyte_sha256": "daf45ea26cb5379de3e0a7b3806c374fba6cc913a028378624e2a769b09082a8",
+"textures": [
+  {
+    "name": "tex0",
+    "sprite_atom": 0,
+    "sprite_index": 0,
+    "format": "palette2",
+    "w": 8,
+    "h": 8,
+    "bytes": 288,
+    "source_bytes": 256,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "usage_w": 137,
+    "usage_h": 137,
+    "sdf": true,
+    "normal": true,
+    "render": {"kind":"quad"}
+  }
+],
+"atlas": {
+  "w": 1024,
+  "h": 10,
+  "rects": 1,
+  "pgx_sprites": 0,
+  "occupancy": 0.00009536743,
+  "placements": [
+    {
+      "sprite_index": 0,
+      "tex": 0,
+      "x": 1,
+      "y": 1,
+      "rw": 8,
+      "rh": 8
+    }
+  ]
+},
+"meshes": [
+  {
+    "entity": "Quilt",
+    "verts": 343,
+    "tris": 512,
+    "src_verts": 289,
+    "meshlets": 6,
+    "lods": 5,
+    "acmr_before": 1.0625,
+    "acmr_after": 0.5703125,
+    "max_pos_err": 0.0000009536743,
+    "max_normal_err_deg": 0.708588,
+    "quantized": true,
+    "render": {"kind":"mesh","tex":0}
+  }
+],
+"audio": [
+],
+"fx": [
+],
+"tables": [
+],
+"shaders": [
+],
+"table_candidates": [
+],
+"usage": {
+  "0": [137, 137]
+},
+"forgepack_sha256": "a52e7349160abfc18570be6355e5d8b6bf233460fd7b2b04b4d2b834586473d1"}

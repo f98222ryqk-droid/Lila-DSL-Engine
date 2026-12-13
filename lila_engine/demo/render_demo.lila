@@ -1,0 +1,92 @@
+// render_demo.lila — v78 OPT_RENDER STAGED-B: the END-TO-END demo cart.
+//
+// A real game drives the analytic draw plane from its own draw fns
+// (docs/OPT_RENDER.md section 8): one `drawq(#arch, x, y, z, r, tok, rgba)`
+// statement per archetype streams 24 B rows into per-archetype rings on
+// the VM side, and the engine's analytic leg stages them into the game's
+// OWN synthesized renderer (buildFromDrawq + frameFromDrawq — zero host
+// code). The camera rides the cam3 registers; the capsule's tok is its
+// Q8.8 half-length (2.5 -> 640), the box's r is the uniform half-extent
+// (0.5 — the bridge-truth subtest pins both laws bit-exactly).
+//
+// The rings are HARD limits: beams cap 16, walls cap 16, orbs cap 64. The
+// flood twin (demo/render_demo_flood.lila) exceeds them and MUST latch.
+//
+// Both tiers append through the ONE lila_drawq leaf, so the plane is
+// tier-identical by construction — scripts/render_demo_e2e.sh proves it
+// as the --dump-drawq byte differential on the build_game.sh --render
+// build (which runs this cart on its own synthesized mosaic module).
+
+game { title: "DRAWQ FIELD"  width: 96  height: 64  wrap: false }
+
+key { #left, #right, #fire }
+
+text { #hud: "DRAWQ" }
+
+sprite #tick (4)  { poly [ -1,-2, 1,-2, 1,2, -1,2 ] fill: 0xFFEE88 }
+
+global { t: u16 = 0  hits: u16 = 0  aim: fixed = 48.0 }
+
+entity Orb  { x: fixed  y: fixed  z: fixed  r: fixed  life: u8 = 90 }
+entity Beam { x: fixed  y: fixed  z: fixed  phase: fixed = 0.0 }
+entity Wall { x: fixed  y: fixed  z: fixed }
+
+// The manifest: ALL FOUR kinds ride the drawq wire. Capacities are the
+// ring ceilings the checker AND the loader both enforce.
+render #scene {
+  prim sphere   orbs   (64);
+  prim capsule  beams  (16);
+  prim box      walls  (16);
+  prim glow     sparks (32);
+  max_prims: 224;
+  tile: 32;
+}
+
+fn init() {
+  // the analytic pinhole's camera: page-0 registers, snapshot-safe. The
+  // 90-degree fov at THIS distance frames the tight arena below (the
+  // scene is sized for the camera, not the other way — the manifest's
+  // geometry is the game's, the pinhole is the engine's)
+  cam3(48.0, 32.0, -6.0, 0, 0);
+
+  // the arena: four box pillars (r = 0.5 — the uniform cube) at the
+  // view's quarter points, all inside the pinhole's cone
+  spawn Wall { x: 42.0  y: 26.0  z: 2.0 };
+  spawn Wall { x: 54.0  y: 26.0  z: 2.0 };
+  spawn Wall { x: 42.0  y: 38.0  z: 2.0 };
+  spawn Wall { x: 54.0  y: 38.0  z: 2.0 };
+
+  // the beams: capsules (r = 0.75, tok = 2.5 — the Q8.8 half-length,
+  // z0/z1 = -/+2.5 world-z-aligned, the bridge-truth law) marching across
+  // the view center; the phases desynchronize their bob
+  let i = 0;
+  while (i < 4) {
+    spawn Beam { x: 43.5 + i * 3.0  y: 32.0  z: 4.0  phase: i * 0.8 };
+    i = i + 1;
+  }
+}
+
+fn update() {
+  t = t + 1;
+  if (key(#fire)) {
+    if (t % 12 == 0) {
+      spawn Orb { x: aim  y: 4.0  z: 10.0  r: 1.25 };
+      hits = hits + 1;
+    }
+  }
+  if (key(#left))  { aim = aim - 1.0; }
+  if (key(#right)) { aim = aim + 1.0; }
+}
+
+fn draw(e: Orb)  { drawq(#orbs,  e.x, e.y, e.z, e.r,  0,   0x8844CCFF); }
+fn draw(e: Beam) { drawq(#beams, e.x, e.y + e.phase, e.z, 0.75, 2.5, 0x66CCFFFF); }
+fn draw(e: Wall) { drawq(#walls, e.x, e.y, e.z, 0.5,  0,   0xB0B0B0FF); }
+
+fn draw() {
+  // the emission class: one glow spark orbiting the field center
+  drawq(#sparks, 48.0, 32.0 + anim(#bob, t) / 4, 6.0, 1.5, 0, 0x80FFAA44);
+  draw_text(#hud, 2, 2, 0x88AAFF);
+  draw_num(hits, 2, 10, 0xFFFFFF);
+}
+
+anim #bob { keys: [ (0,0), (32,20), (64,0) ] }

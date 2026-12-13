@@ -1,0 +1,28 @@
+game { title: "STFIX"  width: 64  height: 64 }
+global { phase_g: u8 = 0  wt_g: u16 = 0  st_g: u8 = 0  loop_g: u16 = 0 }
+entity Bot { x: fixed = 0  hp: u8 = 5 }
+
+fn init() { spawn Bot; }
+
+fn update(e: Bot) {
+  state idle {
+    phase_g = 1;
+    wait(10);
+    -> run;
+  }
+  state run {
+    phase_g = 4;
+    e.hp -= 1;
+    if (e.hp == 0) { -> done; }
+  }
+  state done {
+    phase_g = 7;
+    loop_g += 1;
+  }
+}
+
+fn update() {
+  wt_g = 0;
+  st_g = 0;
+  for (e: Bot) { wt_g = e.wt;  st_g = e.st; }
+}

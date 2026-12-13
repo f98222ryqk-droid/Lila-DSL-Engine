@@ -1,0 +1,174 @@
+{
+"forge": 1,
+"card": "desktop",
+"libyte_sha256": "56b81ab96471e1ed5c4e49f893f2ced11edc7786d3086810dbe6c83059fd9e53",
+"corpus": {
+  "movies": 1,
+  "frames": 600,
+  "seconds": 10,
+  "input_bits_used": 4,
+  "input_coverage": 0.125,
+  "distinct_masks": 16,
+  "digest": "ef3c0ec4ea1e095b"
+},
+"textures": [
+  {
+    "name": "ship",
+    "sprite_atom": 10,
+    "sprite_index": 0,
+    "format": "pgx",
+    "w": 48,
+    "h": 48,
+    "bytes": 9753,
+    "source_bytes": 9216,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "sdf": true,
+    "normal": true,
+    "pgx_rects": 57,
+    "pgx_colors": 4,
+    "render": {"kind":"pgx"}
+  },
+  {
+    "name": "orb",
+    "sprite_atom": 11,
+    "sprite_index": 1,
+    "format": "host:bc7",
+    "w": 128,
+    "h": 128,
+    "bytes": 131072,
+    "source_bytes": 65536,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "usage_w": 455,
+    "usage_h": 341,
+    "sdf": true,
+    "normal": true,
+    "render": {"kind":"quad"}
+  },
+  {
+    "name": "panel",
+    "sprite_atom": 12,
+    "sprite_index": 2,
+    "format": "palette8",
+    "w": 12,
+    "h": 12,
+    "bytes": 792,
+    "source_bytes": 576,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "usage_w": 80,
+    "usage_h": 12,
+    "sdf": true,
+    "normal": true,
+    "render": {"kind":"quad"}
+  },
+  {
+    "name": "bg",
+    "format": "gradient",
+    "w": 256,
+    "h": 128,
+    "bytes": 131088,
+    "source_bytes": 131072,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "sdf": true,
+    "normal": true,
+    "render": {"kind":"texture"}
+  },
+  {
+    "name": "badge",
+    "format": "pgx",
+    "w": 64,
+    "h": 40,
+    "bytes": 10452,
+    "source_bytes": 10240,
+    "residual_max": 0,
+    "residual_mean": 0,
+    "sdf": true,
+    "normal": true,
+    "pgx_rects": 20,
+    "pgx_colors": 6,
+    "render": {"kind":"pgx"}
+  }
+],
+"meshes": [
+],
+"audio": [
+  {
+    "name": "shoot",
+    "decision": "synth",
+    "note": "residual 4.3%",
+    "seconds": 0.22
+  },
+  {
+    "name": "hum",
+    "decision": "harmonic",
+    "note": "f0 220.0 Hz, 24 partials, SNR 45.8 dB",
+    "seconds": 1.5,
+    "loop": true
+  }
+],
+"fx": [
+  {
+    "name": "shoot",
+    "sprite_atom": 5,
+    "burst": 180,
+    "life_min": 8,
+    "life_max": 24,
+    "grav_q8": 380,
+    "spread_q8": 1152,
+    "render": {"kind":"fx"}
+  }
+],
+"tables": [
+  {
+    "fn": "hp_color",
+    "fn_idx": 0,
+    "args": 1,
+    "decision": "table",
+    "entries": 256,
+    "lo0": 0,
+    "hi0": 255,
+    "spot_verify": true,
+    "note": "domains shipped; the VM bakes values at install (bake = execution of the real fn)"
+  },
+  {
+    "fn": "shade",
+    "fn_idx": 1,
+    "args": 2,
+    "decision": "needs-mine"
+  },
+  {
+    "fn": "wave_row",
+    "fn_idx": 2,
+    "args": 1,
+    "decision": "needs-mine"
+  }
+],
+"shaders": [
+  {
+    "name": "scene",
+    "steps": 76,
+    "max_required": 59,
+    "rays": 13000,
+    "diffs": 0,
+    "verified": true,
+    "note": "march trip count measured over the corpus camera path (CPU-marched, reference-verified)"
+  }
+],
+"table_candidates": [
+  {
+    "fn": "hp_color",
+    "entries": 256
+  },
+  {
+    "fn": "shade",
+    "entries": 65536
+  }
+],
+"usage": {
+  "11": [455, 341],
+  "12": [455, 341]
+},
+"forgepack_sha256": "5992d4e8d63367629d7e528a0097363a9c04f9db2a335eb02865ef7adde4d45a"}

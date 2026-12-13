@@ -1,0 +1,207 @@
+// diff_pool.lila — v23.7 part 3 STRESS cart: every pool surface + the wide
+// value paths in one deterministic cart, sized so the pre-fix bugs leave
+// fingerprints in the drawn pixels.
+//
+// Why it exists: the cross-tier diff gate proves interp == C == LLVM, but
+// the v23.7 Gate-1 pool bugs were INVISIBLE to it — all three tiers agreed
+// on the same scrambled bytes. This cart mixes every new surface AND draws
+// semantic invariants (cell-exact captures, neighbor canaries, sums) so a
+// wrong byte ANYWHERE in the pool planes shows up as a different number:
+//
+//   * Gate 1 vec4fixed POOL fields: all-listed pushes (M4 fused fast path),
+//     partial pushes (the defaults walk incl. zero lanes), whole-vector
+//     += / ternary / if-diamond (class-4 SEL_W rewrite) / lane-wise /= with
+//     a 0-lane soft-land
+//   * the ROW-7 OVERFLOW probe: cap == row count, so the last row's lane 3
+//     write is the exact cell the pre-fix within-column formula pushed past
+//     its column — row 2 lane 1 is the canary it used to trash
+//   * v23.6 f64 pool fields (the hi cell rides its OWN column now)
+//   * psort by a scalar key on a pool WITH vec4 fields (rows must move
+//     whole — the pre-fix sort left vec4 planes behind)
+//   * swap-remove mid-iteration (gen bumps; the moved row's vec4 comes along)
+//   * SEL_W 2-cell (f64 ternary + f64 diamond) and 4-cell (vec4 ternary)
+//   * M2 whole-vector entity/global stores, M5 large-product MUL/DOT,
+//     the __ret128 vec4 return channel, and an f64-param fn shaped for
+//     Gate C table promotion (pure, four observed constants)
+
+game { title: "POOL STRESS"  width: 256  height: 256  optimize: true }
+
+entity Probe {
+  x: fixed = 10.0  y: fixed = 20.0  hits: u8 = 0
+  pos: vec4fixed
+}
+
+// cap == 8 and EXACTLY 8 rows: the last row's lane writes sit flush against
+// the column end — the pre-fix lane formula wrote row 7 lane 3 onto lane 1's
+// column row 2 (a LIVE row). Row 2 lane 1 is the canary.
+pool Cell (8) {
+  t: fixed = 0
+  k: u8 = 3
+  w: f64
+  hue: vec4fixed
+}
+
+global {
+  ticks: u16 = 0
+  counter: u8 = 0
+  canary: fixed = 0.0     // row 2 hue.y — must stay 4.0 until the arithmetic moves it
+  row7x: fixed = 0.0      // row 7 hue.x after the diamond store
+  sorted0: fixed = 0.0    // first row hue.x after the psort
+  sortedN: fixed = 0.0    // last row t after the psort
+  lenA: u8 = 0
+  lenB: u8 = 0
+  sx: fixed = 0.0         // sum of hue.x over live rows (every frame)
+  st: fixed = 0.0         // sum of t over live rows
+  gpos: vec4fixed
+  retsum: fixed = 0.0
+  pdot: fixed = 0.0
+  fsum: f64 = 0.0d        // sum of w (f64 pool field, hi-column fix)
+  wmid: f64 = 0.0d        // a mid-order w after the psort
+}
+
+// the __ret128 return channel: four observed constants — the same shape the
+// Gate C miner looks for (pure fn, vec4fixed return)
+fn basis(i: u8) {
+  return i == 0 ? v4f(1.0, 0.0, 0.0, 0.0)
+       : i == 1 ? v4f(0.0, 1.0, 0.0, 0.0)
+       : i == 2 ? v4f(0.0, 0.0, 1.0, 0.0)
+       : v4f(0.0, 0.0, 0.0, 1.0);
+}
+
+// Gate C shape: f64 param, pure arithmetic body, called with four fixed
+// constants every frame — the forge may promote it; every tier must agree
+// either way.
+fn pulse(k: f64) {
+  return k * 1.5d + 0.25d;
+}
+
+fn init() {
+  spawn Probe;
+  gpos = v4f(2.0, 4.0, 6.0, 8.0);
+  // five ALL-LISTED pushes (the M4 fused fast path — every field named, the
+  // block drains exactly t, k, w(lo,hi), hue(x,y,z,w) = 7 cells)
+  push Cell { t: 1, k: 0, w: 0.0d,  hue: v4f(1.0, 2.0, 3.0, 4.0) };
+  push Cell { t: 2, k: 2, w: 1.5d,  hue: v4f(2.0, 3.0, 4.0, 5.0) };
+  push Cell { t: 3, k: 4, w: 3.0d,  hue: v4f(3.0, 4.0, 5.0, 6.0) };
+  push Cell { t: 4, k: 6, w: 4.5d,  hue: v4f(4.0, 5.0, 6.0, 7.0) };
+  push Cell { t: 5, k: 8, w: 6.0d,  hue: v4f(5.0, 6.0, 7.0, 8.0) };
+  // three PARTIAL pushes (the defaults walk: k=3, w=+0.0 with a zero hi
+  // column, hue all-zero lanes)
+  push Cell { t: 6 };
+  push Cell { t: 7 };
+  push Cell { t: 8 };
+  lenA = plen(Cell);
+}
+
+fn update(p: Probe) {
+  ticks += 1;
+
+  // ---- capture-then-mutate: the invariants are read BEFORE the frame's
+  // arithmetic moves the cells (deterministic either way, but fixed order
+  // keeps the drawn numbers frame-stable).
+  counter = 0;
+  for (g: Cell) {
+    counter += 1;
+    if (counter == 3) { canary = v4fdot(g.hue, basis(1)); }   // row 2 lane 1
+    if (counter == 8) { row7x = v4fdot(g.hue, basis(0)); }    // row 7 lane 0
+  }
+  sx = 0.0; st = 0.0; fsum = 0.0d;
+  for (g: Cell) {
+    sx += v4fdot(g.hue, basis(0));
+    st += g.t;
+    fsum += g.w;
+  }
+
+  // ---- ticks 1: the row-7 OVERFLOW probe. The if-diamond on a vec4 pool
+  // field is the class-4 SEL_W rewrite; the store hits the exact cell the
+  // pre-fix lane formula pushed past its column.
+  if (ticks == 1) {
+    counter = 0;
+    for (g: Cell) {
+      counter += 1;
+      if (counter == 8) {
+        if (g.t > 100.0) { g.hue = v4f(-1.0, -1.0, -1.0, -1.0); }
+        else { g.hue = v4f(9.0, 9.0, 9.0, 9.0); }
+      }
+    }
+  }
+
+  // ---- ticks 2: psort by the u8 SCALAR key on a pool with vec4 + f64
+  // fields — every row must move WHOLE (the pre-fix sort moved scalars and
+  // left the vec4 planes behind, so hue.x no longer matched t).
+  if (ticks == 2) {
+    psort(Cell, k, 0);
+    counter = 0;
+    for (g: Cell) {
+      counter += 1;
+      if (counter == 1) { sorted0 = v4fdot(g.hue, basis(0)); }
+      if (counter == 8) { sortedN = g.t; }
+      if (counter == 4) { wmid = g.w; }
+    }
+  }
+
+  // ---- ticks 3: swap-remove mid-corpus (gen bumps; the LAST row moves
+  // into the hole with its whole vec4). k is the stable predicate — t
+  // drifts +1 every frame, so a t test would never fire.
+  if (ticks == 3) {
+    for (g: Cell) {
+      if (g.k == 6) { remove(g); }
+    }
+    lenB = plen(Cell);
+  }
+
+  // ---- every frame: the wide arithmetic across all live rows
+  for (g: Cell) {
+    // whole-vector compound + lane-wise divide with a ZERO LANE (soft-land)
+    g.hue += v4f(0.06, 0.0, -0.03, 0.01);
+    g.hue /= v4f(2.0, 4.0, 0.0, 8.0);
+    // f64 pool field: compound assign rides LD64/ADD/ST64 (hi column fix)
+    g.w = g.w * 0.99d + 0.01d;
+    // the 2-cell SEL_W path: pure-armed f64 diamond, rewritten branchless
+    if (g.w > 3.0d) { g.w = g.w * 0.5d; } else { g.w = g.w + 0.01d; }
+    // scalar pool field
+    g.t += 1;
+  }
+
+  // ---- M2 entity whole-vector stores + M1 lane-wise divide + M5 large
+  // products (the exact i64-accumulate semantics under every tier)
+  if (p.hits > 6) { p.pos = v4f(1.5, 2.5, 3.5, 4.5); } else { p.pos = v4f(0.5, 1.5, 2.5, 3.5); }
+  p.pos += v4f(0.25, 0.0, -0.12, 0.06);
+  p.pos /= v4f(2.0, 4.0, 0.0, 8.0);
+  p.pos = p.hits > 3 ? v4f(1.5, 2.5, 3.5, 4.5) : v4f(0.5, 1.5, 2.5, 3.5);
+  gpos = v4f(2.0, 4.0, 6.0, 8.0);
+  gpos += v4f(0.5, 0.25, 0.12, 0.06);
+
+  // ---- the __ret128 return channel + the Gate C f64-param fn
+  retsum = v4fdot(basis(p.hits % 4), gpos) + fixed(int(pulse(f64(p.hits % 4)) * 1024.0d));
+  // entity vector readback (draw() has no entity param — capture it here)
+  pdot = v4fdot(p.pos, gpos);
+
+  p.hits += 1;
+  p.x += 1.0;
+}
+
+fn draw() {
+  draw_num(ticks, 8, 8, 0xFFFFFFFF);
+  // the canary: row 2 lane 1 = 4.0 (push value) moved only by the frame
+  // arithmetic — a pre-fix row-7 store would have trashed it at ticks 1
+  draw_num(int(canary * 16.0), 8, 24, 0xFF66CCFF);
+  // row 7 lane 0: 9.0 after ticks 1 (the diamond store landed)
+  draw_num(int(row7x * 16.0), 8, 40, 0xFF88FF88);
+  // psort order probes: first row hue.x and last row t — the pair proves
+  // the vec4 planes moved WITH their rows
+  draw_num(int(sorted0 * 16.0), 8, 56, 0xFFCC88FF);
+  draw_num(int(sortedN * 4.0), 8, 72, 0xFFCC88FF);
+  draw_num(int(wmid * 1000.0d), 8, 88, 0xFFFFCC66);
+  // the swap-remove: exactly one row gone
+  draw_num(lenA, 8, 104, 0xFFCCFFFF);
+  draw_num(lenB, 8, 120, 0xFFCCFFFF);
+  // live-row sums — any scrambled cell anywhere shifts these
+  draw_num(int(sx * 16.0), 8, 136, 0xFF88CCFF);
+  draw_num(int(st * 4.0), 8, 152, 0xFF88CCFF);
+  draw_num(int(fsum * 1000.0d), 8, 168, 0xFFFF8888);
+  // entity/global whole-vector readback through the dot channel
+  draw_num(int(pdot * 16.0), 8, 184, 0xFF66FF99);
+  // the __ret128 + Gate C mix
+  draw_num(int(retsum * 4.0), 8, 200, 0xFFFF88CC);
+}

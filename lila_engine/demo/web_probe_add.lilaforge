@@ -1,0 +1,6 @@
+# v40: the additive-textured discrimination pack (a standing gate leg)
+sprite #quadd  = forge_tex/tex8.ppm
+sprite #badged = forge_tex/badge.ppm
+# v45: the additive arm of the atlas-texel-alpha class — the same
+# alphatex.qoi through the ATLAS decide (141 uniques -> palette8)
+sprite #addalpha = forge_tex/alphatex.qoi

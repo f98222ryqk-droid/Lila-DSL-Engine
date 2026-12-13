@@ -1,0 +1,5 @@
+# v64 FORGE asset mapping for gpu_probe_clip (the clip-driving GPU leg)
+# tex8.ppm 8x8 — four flat quadrants (TL red, TR green, BL blue, BR white),
+# the same carrier texture as gpu_probe_skin (the clip leg reuses the v34
+# atlas shape; the fixture's own geometry comes through the glb import).
+sprite #tex0 = forge/tex8.ppm

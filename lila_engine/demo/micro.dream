@@ -1,0 +1,7 @@
+# micro.dream — unit-test spec: optimum is reward == horizon (hold RIGHT).
+reward global 0 max target 120
+horizon 120
+beam 4
+budget 1500
+explore 70
+seed 3

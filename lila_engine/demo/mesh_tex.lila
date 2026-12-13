@@ -1,0 +1,81 @@
+// mesh_tex.lila — v32 draw3dit differential cart.
+//
+// The textured indexed-mesh pass end-to-end: a 5-vert wall + camera-facing
+// flap with per-vertex UVs (the v29 sprite-local normalized convention,
+// 0..65535 across the texture) drawn through draw3dit, alternating with a
+// wireframe pass (alpha 0) and a moving camera so every round exercises
+// the clip path. The differential (run_diff) proves interpreter == C AOT ==
+// LLVM AOT at 600 frames: the opcode rides the machinery fallback, so all
+// tiers execute the SAME engine handler — bit-identity by construction,
+// proven by hash chain.
+//
+// The UV cells animate (a slow horizontal scroll: the classic texture
+// scroll) so the hash chain sees UV state move every frame — the stream's
+// u,v slots are hash-visible content exactly like sprite u,v.
+//
+// v32.1 LESSON (the vacuous-cart bug this cart carried at v32): the uv and
+// index buffers must be RAW 32-bit cells (`arr u32`). Declared `fixed`, a
+// write of 2 stores 512 — every index lands past nv and every tri drops
+// silently; combined with the missing sprites the whole 600-frame v32
+// differential ran vacuous. The checker now rejects the class at compile
+// time; this cart is the non-vacuous pin.
+
+game { title: "MESH TEX V32"  width: 512  height: 512 }
+
+// The texture ids 0/1/2 are SPRITE-domain ids (the v29 texmap plane is
+// indexed by sprite id — draw3dit's strict bound is tex < n_sprites).
+// Declaring three placeholder sprites keeps the ids in-domain: the draws
+// emit their flat depthShade tris to the stream AND capture mesh records
+// for the GPU feed. Without them every call drops silently and the whole
+// cart goes vacuous — the exact lesson test_v32's suite banked, caught
+// here when the v33 GPU gate's mesh_count assert came back 0.
+sprite #t0 (4) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0x777777 }
+sprite #t1 (4) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0x777777 }
+sprite #t2 (4) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0x777777 }
+
+global {
+  arr fixed[15] wall_v     // 5 unique verts x 3 cells (Q24.8)
+  arr u32[10] wall_uv      // 5 unique verts x 2 RAW cells (0..65535)
+  arr u32[9]  wall_i       // 3 tris x 3 RAW cells (vertex indices)
+  ang: ang = 0
+  scroll: fixed = 0.0
+}
+
+fn init() {
+  // the wall (X-Z plane, camera-facing winding) + a flap toward the camera
+  wall_v[0]  = fixed(-256); wall_v[1]  = 0; wall_v[2]  = 256;
+  wall_v[3]  = fixed(256);  wall_v[4]  = 0; wall_v[5]  = 256;
+  wall_v[6]  = fixed(256);  wall_v[7]  = 0; wall_v[8]  = -256;
+  wall_v[9]  = fixed(-256); wall_v[10] = 0; wall_v[11] = -256;
+  wall_v[12] = 0;          wall_v[13] = fixed(-128); wall_v[14] = 0;
+
+  // UVs: unit-square corners + the flap's center sample
+  wall_uv[0] = 0;      wall_uv[1] = 0;
+  wall_uv[2] = 65535;  wall_uv[3] = 0;
+  wall_uv[4] = 65535;  wall_uv[5] = 65535;
+  wall_uv[6] = 0;      wall_uv[7] = 65535;
+  wall_uv[8] = 32768;  wall_uv[9] = 16384;
+
+  // tri windings that survive the backface test from yaw 0
+  wall_i[0] = 0; wall_i[1] = 2; wall_i[2] = 1;
+  wall_i[3] = 0; wall_i[4] = 3; wall_i[5] = 2;
+  wall_i[6] = 1; wall_i[7] = 4; wall_i[8] = 2;
+}
+
+fn update() {
+  ang += 7;
+  scroll += 0.01;                          // slow UV drift: hash-visible
+  wall_uv[0] = int(scroll * 300.0);        // the left edge's U walks 0..65535
+  wall_uv[2] = int(scroll * 300.0);
+  if (scroll > 200.0) { scroll = 0.0; }    // wrap before the i32 cast overflows
+}
+
+fn draw() {
+  cam3(256.0, -200.0, 300.0, ang, -300);
+  // textured wall, two texture ids alternating (both uninstalled here —
+  // the CPU raster paints flat; the ids ride the capture for the GPU feed)
+  draw3dit(wall_v, wall_uv, 5, wall_i, 9, 256.0, 160.0, 0.0, 0, 0, 0xCC6644FF);
+  draw3dit(wall_v, wall_uv, 5, wall_i, 9, 380.0, 320.0, 0.0, ang, 1, 0x44CC66FF);
+  // the wireframe pass (alpha 0): bands carry u=v=0, by contract
+  draw3dit(wall_v, wall_uv, 5, wall_i, 9, 120.0, 420.0, 0.0, (0 - ang), 2, 0x8899AA00);
+}

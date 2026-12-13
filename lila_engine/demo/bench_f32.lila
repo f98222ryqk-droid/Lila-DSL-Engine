@@ -1,0 +1,50 @@
+// bench_f32.lila — v23.8 native-IEEE fast-path benchmark (f32).
+//
+// One frame = a fixed, counted block of pure f32 work: SUBSTEPS x 128
+// cells of spring + damping integration, then a sqrt/compare sweep.
+// No engine-side services dominate; this isolates the f32 arithmetic
+// path (softfloat vs ffast native) the way bench_cpu isolates the
+// interpreter loop.
+//
+// Op mix per substep cell: 2 mul, 2 add, 1 sub (the spring kernel),
+// plus loads/stores; the sweep adds sqrt + mul + add + compare per cell.
+
+game { title: "F32BENCH"  width: 128  height: 128  wrap: false }
+
+global {
+  arr f32[128] px
+  arr f32[128] pv
+  checksum: f32 = 0.0f
+}
+
+fn init() {
+  for (i: 0..128) {
+    px[i] = f32(i) * 0.125f + 0.03125f;
+    pv[i] = f32(i) * -0.0625f + 0.015625f;
+  }
+}
+
+fn update() {
+  let step = 0;
+  while (step < 60) {
+    for (i: 0..128) {
+      let x = px[i];
+      let v = pv[i];
+      let a = (0.0f - x) * 0.05f - v * 0.02f;
+      v = v + a;
+      x = x + v;
+      px[i] = x;
+      pv[i] = v;
+    }
+    step += 1;
+  }
+  let s = 0.0f;
+  for (i: 0..128) {
+    let x = px[i];
+    s = s + fsqrt(x * x + 0.25f);
+    if (s > 1000000.0f) { s = s - 1000000.0f; }
+  }
+  checksum = s;   // keep the whole chain live — no dead code
+}
+
+fn draw() { }

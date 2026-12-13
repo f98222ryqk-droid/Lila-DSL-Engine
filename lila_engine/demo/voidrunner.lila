@@ -1,0 +1,1015 @@
+// ============================================================================
+// VOIDRUNNER — a complete arcade shooter, one LILA cart.
+// Stage 3 of the roadmap: a real game that exercises the whole engine —
+// entities + pools + collide synthesis + particles + the music tracker +
+// the sfx synth + scenes + SRAM high scores + screen shake + vec4 pools.
+//
+//   arrows / WASD : fly (full 2D)      space / X : fire
+//
+// Waves 1-4 cycle patterns (march / swoop / divers / tanks), every 5th
+// wave is a boss. Chain kills for a combo multiplier. Powerups: S(pread)
+// R(apid) +(life). High-score table with 3-letter initials in SRAM.
+// ============================================================================
+
+game { title: "VOIDRUNNER"  width: 320  height: 240  wrap: false  reflection: true }
+
+key { #left, #right, #up, #down, #fire }
+sound { #shoot, #eshoot, #boom, #bigboom, #hit, #pow, #extra, #wave, #over, #blip }
+
+// ---------------------------------------------------------------- text
+text {
+  #LA: "A"  #LB: "B"  #LC: "C"  #LD: "D"  #LE: "E"  #LF: "F"  #LG: "G"
+  #LH: "H"  #LI: "I"  #LJ: "J"  #LK: "K"  #LL: "L"  #LM: "M"  #LN: "N"
+  #LO: "O"  #LP: "P"  #LQ: "Q"  #LR: "R"  #LS: "S"  #LT: "T"  #LU: "U"
+  #LV: "V"  #LW: "W"  #LX: "X"  #LY: "Y"  #LZ: "Z"
+  #t_score: "SCORE"  #t_hi: "HI"  #t_wave: "WAVE"
+  #t_over: "GAME OVER"  #t_new: "NEW HIGH SCORE"
+  #t_name: "YOUR INITIALS"  #t_press: "PRESS FIRE"
+  #t_top: "HALL OF FAME"  #t_cont: "FIRE TO CONTINUE"
+  #t_s: "S"  #t_r: "R"  #t_p1up: "1UP"  #t_x: "x"  #t_combo: "COMBO"
+  #t_warning: "! WARNING !"
+}
+
+// ---------------------------------------------------------------- sprites
+sprite  #ship (8)  { poly [ 0,-10, 4,-4, 8,8, 3,6, 0,9, -3,6, -8,8, -4,-4 ]
+                     fill: 0x8FD8FF grad: 0x2E6EA8 }
+sprite  #flame (4) { poly [ 0,4, 4,13, 0,16, -4,13 ] fill: 0xFFC266 add: true }
+sprite  #drone (4) { poly [ -8,0, 0,-8, 8,0, 0,8 ] fill: 0xFF7A6B grad: 0x8C2F24 }
+sprite  #wing (4)  { poly [ 0,-9, 9,7, 0,3, -9,7 ] fill: 0xC9A0FF grad: 0x5A2E8C }
+sprite  #tank (6)  { poly [ -10,-5, -5,-10, 5,-10, 10,-5, 10,5, 5,10, -5,10, -10,5 ]
+                     fill: 0xFFD97A grad: 0x8C5A14 }
+sprite  #boss (6)  {
+  poly [ 0,-24, 20,-8, 20,10, 0,22, -20,10, -20,-8 ] fill: 0xB8E0FF grad: 0x35507A
+  poly [ 20,-2, 32,-2, 32,10, 20,10 ] fill: 0xFF9E6B grad: 0x7A3A1F
+  poly [ -20,-2, -32,-2, -32,10, -20,10 ] fill: 0xFF9E6B grad: 0x7A3A1F
+  poly [ 0,-14, 6,-6, 0,2, -6,-6 ] fill: 0xFF5A4E add: true
+}
+sprite  #bolt (3)  { poly [ 0,-6, 3,4, -3,4 ] fill: 0xB8F4FF add: true }
+sprite  #orb (3)   { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0xFFB066 add: true }
+sprite  #powbox (5){ poly [ -7,-7, 7,-7, 7,7, -7,7 ] fill: 0x2E4A66 grad: 0x14202E
+                     poly [ -7,-7, 7,-7, 0,0 ] fill: 0x9FE8FF add: true }
+sprite  #p_dot (2) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0xFFFFFF }
+sprite  #seg (2)   { poly [ 0,-2, 5,-2, 5,2, 0,2 ] fill: 0x66FF99 }
+sprite  #segred (2){ poly [ 0,-2, 5,-2, 5,2, 0,2 ] fill: 0xFF6666 }
+sprite  #flash (2) { poly [ -160,-120, 160,-120, 160,120, -160,120 ] fill: 0xFFFFFF add: true }
+sprite  #lifeico (3){ poly [ -5,0, 0,-6, 5,0, 0,4 ] fill: 0x8FD8FF }
+
+// ---------------------------------------------------------------- audio
+music #t_title { bpm: 84
+  tri:    [ A1 . . . . . . . E1 . . . . . . . ]
+  square: [ . . A3 . . . C4 . . . E4 . . . D4 . ]
+  noise:  [ . . . . x . . . . . . . x . . . ]
+}
+music #t_a { bpm: 138
+  square: [ A3 C4 E4 A4 E4 C4 A3 C4 A3 C4 E4 A4 G4 E4 D4 B3 ]
+  tri:    [ A1 . A1 . A1 . A1 . F1 . F1 . G1 . G1 . ]
+  noise:  [ x . . x x . . x x . . x x . x x ]
+  saw:    [ . . . . E5 . . . . . . . D5 . C5 . ]
+}
+music #t_b { bpm: 138
+  square: [ C4 E4 G4 C5 G4 E4 C4 E4 C4 E4 G4 C5 B4 G4 E4 D4 ]
+  tri:    [ C2 . C2 . C2 . C2 . F1 . F1 . G1 . G1 . ]
+  noise:  [ x . . x x . . x x . . x x . x x ]
+  saw:    [ . . G5 . . . E5 . . . . . G5 . A5 . ]
+}
+music #t_boss { bpm: 148
+  square: [ D3 D3 . D3 F3 . D3 . D3 D3 . D3 G3 . F3 . ]
+  tri:    [ D1 . D1 D1 . D1 . D1 D1 . D1 D1 . D1 . D1 ]
+  noise:  [ x x . x x . x . x x . x x . x x ]
+  saw:    [ . . A4 . . . A4 . . . G4 . . . A4 . ]
+}
+
+sfx #shoot   { wave: square  freq: 1500  sweep: -2600  decay: 5   vol: 5 }
+sfx #eshoot  { wave: square  freq: 260   sweep: 120    decay: 9   vol: 4 }
+sfx #boom    { wave: noise   freq: 420   sweep: -260   decay: 20  vol: 11 }
+sfx #bigboom { wave: noise   freq: 240   sweep: -90    decay: 42  vol: 14 }
+sfx #hit     { wave: noise   freq: 1000  sweep: -800   decay: 12  vol: 12 }
+sfx #pow     { wave: tri     freq: 420   sweep: 980    decay: 16  vol: 9 }
+sfx #extra   { wave: tri     freq: 660   sweep: 1500   decay: 34  vol: 10 }
+sfx #wave    { wave: tri     freq: 320   sweep: 640    decay: 22  vol: 8 }
+sfx #over    { wave: saw     freq: 520   sweep: -420   decay: 70  vol: 11 }
+sfx #blip    { wave: square  freq: 900   sweep: 0      decay: 3   vol: 5 }
+
+// ---------------------------------------------------------------- particles
+// (synthesized: emit_/update/draw triples — emit(#name, x, y) bursts)
+particles #boomfx (128) {
+  sprite: #p_dot  life: 26  speed: 2.2  jitter: 0.78  drag: 0.86
+  grav: 0.01  burst: 12  color: 0xFFAA55  fade: true
+}
+particles #sparkfx (96) {
+  sprite: #p_dot  life: 10  speed: 1.6  jitter: 0.47  drag: 0.78
+  grav: 0.0  burst: 4  color: 0x9FE8FF  fade: true
+}
+particles #debris (64) {
+  sprite: #p_dot  life: 34  speed: 1.4  jitter: 0.93  drag: 0.92
+  grav: 0.04  burst: 8  color: 0x8FA8C8  fade: true
+}
+
+// ---------------------------------------------------------------- entities
+entity Player {
+  x: fixed  y: fixed  vx: fixed  vy: fixed
+  fire_cd: u8 = 0   inv: u8 = 0
+  t_spread: u8 = 0  t_rapid: u8 = 0
+  t: u16 = 0
+}
+
+entity Drone {
+  x: fixed  y: fixed  vx: fixed  vy: fixed
+  hp: u8 = 1   kind: u8 = 0   base_x: fixed = 0.0
+  fire_t: u8 = 0   flash: u8 = 0   t: u16 = 0
+}
+
+entity Wing {
+  x: fixed  y: fixed  vx: fixed  vy: fixed
+  hp: u8 = 2   flash: u8 = 0   t: u16 = 0
+}
+
+entity Tank {
+  x: fixed  y: fixed  vy: fixed
+  hp: u8 = 6   fire_t: u8 = 0   flash: u8 = 0   t: u16 = 0
+}
+
+entity Boss {
+  x: fixed  y: fixed  vx: fixed
+  hp: u16 = 60   max_hp: u16 = 60
+  ph: u8 = 0   sub: u8 = 0   fire_t: u8 = 0
+  flash: u8 = 0   t: u16 = 0
+}
+
+entity Pow {
+  x: fixed  y: fixed   kind: u8 = 0   ph: u8 = 0
+}
+
+// ---------------------------------------------------------------- pools
+pool PB (48)  { x: fixed  y: fixed  vx: fixed  vy: fixed }   // player bolts
+pool EB (80)  { x: fixed  y: fixed  vx: fixed  vy: fixed }   // enemy orbs
+pool Star (120) { x: fixed  y: fixed  s: fixed  layer: u8 = 0 }  // parallax sky
+pool Pop (8)  { x: fixed  y: fixed  v: u16  t: u8 }          // score popups
+
+// ---------------------------------------------------------------- globals
+global {
+  mode: u8 = 0            // 0 title  1 play  2 over
+  wave: u8 = 0
+  dphase: u8 = 0          // director: 0 banner 1 fighting 2 clear
+  dtimer: u16 = 0
+  spawn_left: u8 = 0
+  score: fixed = 0.0
+  hiscore: fixed = 0.0
+  next_life: fixed = 20000.0
+  lives: u8 = 3
+  combo: u8 = 0
+  combo_t: u8 = 0
+  flash_t: u8 = 0
+  px: fixed = 160.0       // mirrored player position (fast reads)
+  py: fixed = 200.0
+  over_t: u16 = 0
+  entry_ix: u8 = 0
+  entry_c: u8 = 0
+  title_t: u16 = 0
+  blink: u8 = 0
+  quit_t: u16 = 0
+  // hall of fame: scores v1..v5 + packed initials c1..c5 (3 x 5 bits)
+  v1: fixed = 0.0  v2: fixed = 0.0  v3: fixed = 0.0  v4: fixed = 0.0  v5: fixed = 0.0
+  c1: u16 = 0  c2: u16 = 0  c3: u16 = 0  c4: u16 = 0  c5: u16 = 0
+  run_v: fixed = 0.0      // this run's score, stashed at game over
+  run_c: u16 = 0          // this run's initials, built during entry
+}
+
+// ---------------------------------------------------------------- scenes
+scene { #title: title_enter  #play: start_play  #over: over_enter }
+
+// ========================================================================
+// helpers
+// ========================================================================
+
+fn add_score(v: fixed) {
+  score = score + v;
+  if (score > hiscore) { hiscore = score; }
+  if (score >= next_life) {
+    lives = lives + 1;
+    next_life = next_life + 30000;
+    sfx(#extra);
+  }
+}
+
+fn chain_mult() {
+  let m = 1 + combo / 3;
+  return m > 8 ? 8 : m;
+}
+
+// ---- palettes + the 26-letter font (static text atoms, picked by index) ----
+// params cap at 16 bits, so 32-bit colors travel via an inferred-return fn
+fn theme_color(k: u8) {
+  if (k == 0) { return 0xFF8FD8FF; }   // cyan
+  if (k == 1) { return 0xFFC9A0FF; }   // violet
+  if (k == 2) { return 0xFFFFD97A; }   // amber
+  if (k == 3) { return 0xFFFFFFFF; }   // white
+  return 0xFF8FFF9F;                   // green
+}
+fn draw_char(code: u8, x: fixed, y: fixed) {
+  // code packs letter (low 5 bits) + palette (bits 5+): helpers cap at
+  // 3 params, so the theme rides along instead of taking a 4th slot
+  let col = theme_color(code / 32);
+  let ci = code % 32;
+  if (ci == 0)  { draw_text(#LA, x, y, col); }
+  if (ci == 1)  { draw_text(#LB, x, y, col); }
+  if (ci == 2)  { draw_text(#LC, x, y, col); }
+  if (ci == 3)  { draw_text(#LD, x, y, col); }
+  if (ci == 4)  { draw_text(#LE, x, y, col); }
+  if (ci == 5)  { draw_text(#LF, x, y, col); }
+  if (ci == 6)  { draw_text(#LG, x, y, col); }
+  if (ci == 7)  { draw_text(#LH, x, y, col); }
+  if (ci == 8)  { draw_text(#LI, x, y, col); }
+  if (ci == 9)  { draw_text(#LJ, x, y, col); }
+  if (ci == 10) { draw_text(#LK, x, y, col); }
+  if (ci == 11) { draw_text(#LL, x, y, col); }
+  if (ci == 12) { draw_text(#LM, x, y, col); }
+  if (ci == 13) { draw_text(#LN, x, y, col); }
+  if (ci == 14) { draw_text(#LO, x, y, col); }
+  if (ci == 15) { draw_text(#LP, x, y, col); }
+  if (ci == 16) { draw_text(#LQ, x, y, col); }
+  if (ci == 17) { draw_text(#LR, x, y, col); }
+  if (ci == 18) { draw_text(#LS, x, y, col); }
+  if (ci == 19) { draw_text(#LT, x, y, col); }
+  if (ci == 20) { draw_text(#LU, x, y, col); }
+  if (ci == 21) { draw_text(#LV, x, y, col); }
+  if (ci == 22) { draw_text(#LW, x, y, col); }
+  if (ci == 23) { draw_text(#LX, x, y, col); }
+  if (ci == 24) { draw_text(#LY, x, y, col); }
+  if (ci == 25) { draw_text(#LZ, x, y, col); }
+}
+
+// spawn an aimed enemy orb at (x, y) toward the player, speed sp
+fn fire_eorb(x: fixed, y: fixed, sp: fixed) {
+  let a = atan2(py - y, px - x);
+  push EB { x: x, y: y, vx: sin(a) * sp, vy: -cos(a) * sp };
+}
+
+// ========================================================================
+// waves
+// ========================================================================
+
+fn wave_is_boss(w: u8) { return w > 0 && w % 5 == 0; }
+
+fn spawn_wave(w: u8) {
+  if (wave_is_boss(w)) {
+    spawn Boss { x: 160.0, y: -30.0, vx: 0.9, hp: 60 + w * 6, max_hp: 60 + w * 6 };
+    music(#t_boss);
+    return;
+  }
+  let p = (w - 1) % 5;
+  if (p == 0) {
+    // march: two rows of drones that sweep and descend
+    let i = 0;
+    while (i < 8) {
+      spawn Drone { x: 64.0 + fixed(i) * 27.0, y: 34.0, vx: 0.5, vy: 0.05,
+                    hp: 1, kind: 0, base_x: 64.0 + fixed(i) * 27.0 };
+      i = i + 1;
+    }
+    let j = 0;
+    while (j < 6) {
+      spawn Drone { x: 92.0 + fixed(j) * 27.0, y: 58.0, vx: 0.5, vy: 0.05,
+                    hp: 1, kind: 0, base_x: 92.0 + fixed(j) * 27.0 };
+      j = j + 1;
+    }
+  } else if (p == 1) {
+    spawn_left = 10;                    // swoopers, trickled
+  } else if (p == 2) {
+    spawn_left = 6 + w / 2;             // divers
+  } else {
+    spawn Tank { x: 50.0,  y: -12.0, vy: 0.22, hp: 6 + w / 3 };
+    spawn Tank { x: 160.0, y: -12.0, vy: 0.22, hp: 6 + w / 3 };
+    spawn Tank { x: 270.0, y: -12.0, vy: 0.22, hp: 6 + w / 3 };
+    spawn_left = 6;                     // column drones
+  }
+  if (w % 8 < 4) { music(#t_a); } else { music(#t_b); }
+}
+
+// trickle spawner for swoop/diver/field patterns
+fn trickle(w: u8) {
+  if (spawn_left == 0) { return; }
+  let p = (w - 1) % 5;
+  if (p == 1) {
+    if (dtimer % 42 == 0) {
+      spawn_left = spawn_left - 1;
+      spawn Drone { x: 40.0 + fixed(rand(240)), y: -12.0,
+                    vx: 0.0, vy: 0.7 + fixed(rand(30)) * 0.01, hp: 1, kind: 1 };
+    }
+  } else if (p == 2) {
+    if (dtimer % 55 == 0) {
+      spawn_left = spawn_left - 1;
+      let side = rand(2);
+      spawn Wing { x: side == 0 ? 20.0 : 300.0, y: 10.0,
+                   vx: side == 0 ? 1.1 : -1.1, vy: 0.3 };
+    }
+  } else if (p == 3) {
+    if (dtimer % 70 == 0) {
+      spawn_left = spawn_left - 1;
+      spawn Drone { x: 30.0 + fixed(rand(8)) * 38.0, y: -12.0,
+                    vx: 0.0, vy: 0.45, hp: 1, kind: 2 };
+    }
+  }
+}
+
+fn enemies_left() {
+  return count(Drone) + count(Wing) + count(Tank) + count(Boss);
+}
+
+// ========================================================================
+// scenes + lifecycle
+// ========================================================================
+
+fn init() {
+  hiscore = saved(0);
+  // parallax sky: 120 stars on 3 layers
+  let i = 0;
+  while (i < 120) {
+    push Star { x: fixed(i * 37 % 320), y: fixed(i * 53 % 240),
+                s: 0.35 + fixed(i % 3) * 0.5, layer: i % 3 };
+    i = i + 1;
+  }
+  goto(#title);
+}
+
+fn title_enter() {
+  mode = 0;
+  title_t = 0;
+  music(#t_title);
+}
+
+fn start_play() {
+  mode = 1;
+  score = 0;
+  lives = 3;
+  next_life = 20000;
+  combo = 0;
+  combo_t = 0;
+  wave = 0;
+  dphase = 0;
+  dtimer = 0;
+  spawn_left = 0;
+  over_t = 0;
+  quit_t = 0;
+  spawn Player { x: 160.0, y: 200.0, vx: 0.0, vy: 0.0, inv: 90 };
+}
+
+fn over_enter() {
+  mode = 2;
+  over_t = 0;
+  quit_t = 0;
+  entry_ix = 0;
+  entry_c = 0;
+  run_v = score;
+  run_c = 0;
+  stop_music();
+  sfx(#over);
+  // load the hall of fame from SRAM (slots: 0 hiscore, 1..5 scores,
+  // 11..15 packed initials)
+  v1 = saved(1);  v2 = saved(2);  v3 = saved(3);  v4 = saved(4);  v5 = saved(5);
+  c1 = saved(11); c2 = saved(12); c3 = saved(13); c4 = saved(14); c5 = saved(15);
+  save(0, int(hiscore));
+  call commit_table();
+}
+
+// the run's rank in the table, 0..4 (0 = top) or 5 = did not place
+fn table_rank(v: fixed) {
+  let r = 5;
+  if (v >= v5 && v > 0) { r = 4; }
+  if (v >= v4 && v > 0) { r = 3; }
+  if (v >= v3 && v > 0) { r = 2; }
+  if (v >= v2 && v > 0) { r = 1; }
+  if (v >= v1 && v > 0) { r = 0; }
+  return r;
+}
+
+// slide the table and persist (called once at game over)
+fn commit_table() {
+  let v = run_v;
+  let r = table_rank(v);
+  if (r >= 5) { return; }
+  if (r <= 3) { v5 = v4; c5 = c4; }
+  if (r <= 2) { v4 = v3; c4 = c3; }
+  if (r <= 1) { v3 = v2; c3 = c2; }
+  if (r == 0) { v2 = v1; c2 = c1; v1 = v; c1 = 0; }
+  if (r == 1) { v2 = v; c2 = 0; }
+  if (r == 2) { v3 = v; c3 = 0; }
+  if (r == 3) { v4 = v; c4 = 0; }
+  if (r == 4) { v5 = v; c5 = 0; }
+  save(1, int(v1));  save(2, int(v2));  save(3, int(v3));  save(4, int(v4));  save(5, int(v5));
+  save(11, c1); save(12, c2); save(13, c3); save(14, c4); save(15, c5);
+}
+
+// after the 3-letter entry: write the run's initials into its slot
+fn store_initials() {
+  let r = table_rank(run_v);
+  if (r == 0) { c1 = run_c; save(11, run_c); }
+  if (r == 1) { c2 = run_c; save(12, run_c); }
+  if (r == 2) { c3 = run_c; save(13, run_c); }
+  if (r == 3) { c4 = run_c; save(14, run_c); }
+  if (r == 4) { c5 = run_c; save(15, run_c); }
+}
+
+// ========================================================================
+// update
+// ========================================================================
+
+fn update() {
+  blink = (blink + 1) % 120;
+
+  // the sky always drifts (title, play, over)
+  for (st: Star) {
+    let ny = st.y + st.s;
+    if (ny > 242.0) { ny = ny - 242.0; }
+    st.y = ny;
+  }
+
+  if (mode == 0) {
+    title_t = title_t + 1;
+    if (title_t > 40 && key_pressed(#fire)) { goto(#play); }
+    return;
+  }
+  if (mode == 2) {
+    over_t = over_t + 1;
+    call update_over();
+    return;
+  }
+
+  // ---- mode 1: the game ----
+  dtimer = dtimer + 1;
+  if (combo_t > 0) {
+    combo_t = combo_t - 1;
+    if (combo_t == 0) { combo = 0; }
+  }
+  if (flash_t > 0) { flash_t = flash_t - 1; }
+
+  // wave director
+  if (dphase == 0) {
+    if (dtimer > 50) {
+      wave = wave + 1;
+      dphase = 1;
+      dtimer = 0;
+      call spawn_wave(wave);
+      if (!wave_is_boss(wave)) { sfx(#wave); }
+    }
+  } else if (dphase == 1) {
+    call trickle(wave);
+    if (enemies_left() == 0 && spawn_left == 0) {
+      dphase = 2;
+      dtimer = 0;
+      call add_score(500 + wave * 100);
+    }
+  } else {
+    if (dtimer > 70) {
+      dphase = 0;
+      dtimer = 0;
+    }
+  }
+
+  // player bolts
+  for (b: PB) {
+    b.x = b.x + b.vx;
+    b.y = b.y + b.vy;
+    if (b.y < -8.0 || b.y > 248.0 || b.x < -8.0 || b.x > 328.0) { remove(b); }
+  }
+  // enemy orbs
+  for (b: EB) {
+    b.x = b.x + b.vx;
+    b.y = b.y + b.vy;
+    if (b.y < -10.0 || b.y > 250.0 || b.x < -10.0 || b.x > 330.0) { remove(b); }
+  }
+  // score popups
+  for (p: Pop) {
+    p.t = p.t - 1;
+    p.y = p.y - 0.4;
+    if (p.t == 0) { remove(p); }
+  }
+
+  // orbs vs the ship (pool vs entity: hand scan)
+  for (p: Player) {
+    if (p.inv > 0) { continue; }
+    for (b: EB) {
+      if (dist(p.x, p.y, b.x, b.y) < 7.0) {
+        remove(b);
+        call take_hit(p);
+      }
+    }
+  }
+
+  // bolts vs Drone / Wing / Tank / Boss (pool vs entities: hand scans)
+  for (b: PB) {
+    let hit = 0;
+    for (d: Drone) {
+      if (hit == 0 && dist(b.x, b.y, d.x, d.y) < 9.0) {
+        hit = 1;
+        d.hp = d.hp - 1;
+        d.flash = 4;
+        if (d.hp == 0) {
+          kill(d);
+          call boom_award(50, d.x, d.y);
+        }
+      }
+    }
+    for (w2: Wing) {
+      if (hit == 0 && dist(b.x, b.y, w2.x, w2.y) < 10.0) {
+        hit = 1;
+        w2.hp = w2.hp - 1;
+        w2.flash = 4;
+        if (w2.hp == 0) {
+          kill(w2);
+          call boom_award(120, w2.x, w2.y);
+        }
+      }
+    }
+    for (tk: Tank) {
+      if (hit == 0 && dist(b.x, b.y, tk.x, tk.y) < 13.0) {
+        hit = 1;
+        tk.hp = tk.hp - 1;
+        tk.flash = 4;
+        if (tk.hp == 0) {
+          kill(tk);
+          call boom_award(300, tk.x, tk.y);
+          if (rand(10) < 4) { call drop_pow(tk.x, tk.y); }
+        }
+      }
+    }
+    for (bs: Boss) {
+      if (hit == 0 && dist(b.x, b.y, bs.x, bs.y) < 26.0) {
+        hit = 1;
+        bs.hp = bs.hp - 1;
+        bs.flash = 3;
+        emit(#sparkfx, b.x, b.y);
+        if (bs.hp == 0) {
+          kill(bs);
+          emit(#boomfx, bs.x, bs.y);
+          emit(#debris, bs.x, bs.y);
+          emit(#boomfx, bs.x - 20.0, bs.y + 8.0);
+          emit(#boomfx, bs.x + 20.0, bs.y - 6.0);
+          shake(14);
+          flash_t = 6;
+          sfx(#bigboom);
+          call add_score(2000 + wave * 400);
+          call drop_pow(bs.x - 18.0, bs.y);
+          call drop_pow(bs.x + 18.0, bs.y);
+        }
+      }
+    }
+    if (hit == 1) { remove(b); }
+  }
+}
+
+// ---- scoring / drops ----
+fn boom_award(base: fixed, x: fixed, y: fixed) {
+  emit(#boomfx, x, y);
+  shake(3);
+  sfx(#boom);
+  combo = combo + 1;
+  combo_t = 60;
+  call add_score(base * chain_mult());
+  push Pop { x: x, y: y, v: int(base * chain_mult()), t: 34 };
+}
+fn drop_pow(x: fixed, y: fixed) {
+  let k = rand(10);
+  spawn Pow { x: x, y: y, kind: k < 5 ? 0 : (k < 9 ? 1 : 2) };
+}
+
+// ---- the player ----
+fn update(e: Player) {
+  e.t = e.t + 1;
+  if (e.inv > 0) { e.inv = e.inv - 1; }
+  if (e.t_spread > 0) { e.t_spread = e.t_spread - 1; }
+  if (e.t_rapid > 0) { e.t_rapid = e.t_rapid - 1; }
+
+  // mirror the position for aim math / draw
+  px = e.x;
+  py = e.y;
+
+  // full 2D flight with damping
+  let ax = 0.0;
+  let ay = 0.0;
+  if (key(#left))  { ax = -0.55; }
+  if (key(#right)) { ax = 0.55; }
+  if (key(#up))    { ay = -0.55; }
+  if (key(#down))  { ay = 0.55; }
+  e.vx = damp(e.vx, ax * 3.4, 12.0);
+  e.vy = damp(e.vy, ay * 3.4, 12.0);
+  e.x = clamp(e.x + e.vx, 12.0, 308.0);
+  e.y = clamp(e.y + e.vy, 40.0, 228.0);
+
+  // fire
+  if (e.fire_cd > 0) { e.fire_cd = e.fire_cd - 1; }
+  if (key(#fire) && e.fire_cd == 0) {
+    e.fire_cd = e.t_rapid > 0 ? 6 : 12;
+    call shoot_bolts(e);
+    sfx(#shoot);
+    emit(#sparkfx, e.x, e.y - 8.0);
+  }
+}
+
+fn shoot_bolts(e: Player) {
+  push PB { x: e.x, y: e.y - 10.0, vx: 0.0, vy: -5.2 };
+  if (e.t_spread > 0) {
+    push PB { x: e.x - 6.0, y: e.y - 6.0, vx: -1.1, vy: -5.0 };
+    push PB { x: e.x + 6.0, y: e.y - 6.0, vx: 1.1, vy: -5.0 };
+  }
+}
+
+// one hit on the ship (called from scans AND collide handlers)
+fn take_hit(p: Player) {
+  if (p.inv > 0) { return; }
+  kill(p);
+  emit(#boomfx, p.x, p.y);
+  emit(#debris, p.x, p.y);
+  shake(12);
+  flash_t = 8;
+  sfx(#hit);
+  combo = 0;
+  combo_t = 0;
+  lives = lives - 1;
+  if (lives == 0) {
+    goto(#over);
+  } else {
+    spawn Player { x: 160.0, y: 205.0, vx: 0.0, vy: 0.0, inv: 120 };
+  }
+}
+
+// ---- collide (synthesized pair scans; enter = fires once per contact) ----
+collide Player vs Pow (11) enter { pick_pow }
+collide Player vs Drone (10) enter { touch_drone }
+collide Player vs Wing (11) enter { touch_wing }
+collide Player vs Tank (13) enter { touch_tank }
+collide Player vs Boss (24) enter { touch_boss }
+
+fn pick_pow(a: Player, b: Pow) {
+  kill(b);
+  sfx(#pow);
+  emit(#sparkfx, b.x, b.y);
+  if (b.kind == 0) { a.t_spread = 200; }
+  if (b.kind == 1) { a.t_rapid = 200; }
+  if (b.kind == 2) {
+    lives = lives + 1;
+    sfx(#extra);
+  }
+  call add_score(250);
+}
+fn touch_drone(a: Player, b: Drone) {
+  kill(b);
+  emit(#boomfx, b.x, b.y);
+  call take_hit(a);
+}
+fn touch_wing(a: Player, b: Wing) {
+  kill(b);
+  emit(#boomfx, b.x, b.y);
+  call take_hit(a);
+}
+fn touch_tank(a: Player, b: Tank) {
+  b.hp = b.hp - 2;
+  if (b.hp == 0) {
+    kill(b);
+    emit(#boomfx, b.x, b.y);
+  }
+  call take_hit(a);
+}
+fn touch_boss(a: Player, b: Boss) {
+  call take_hit(a);
+}
+
+// ---- enemy behaviors ----
+fn update(e: Drone) {
+  e.t = e.t + 1;
+  if (e.flash > 0) { e.flash = e.flash - 1; }
+  if (e.kind == 0) {
+    // march: sweep around base_x, creep down
+    e.x = e.base_x + sin(ang(e.t * 5)) * 26.0;
+    e.y = e.y + 0.06 + fixed(wave) / 200.0;
+    e.fire_t = e.fire_t + 1;
+    if (e.fire_t > 130 - wave * 4 && rand(60) == 0) {
+      e.fire_t = 0;
+      call fire_eorb(e.x, e.y, 1.7 + fixed(wave) * 0.03);
+      sfx(#eshoot);
+    }
+  } else if (e.kind == 1) {
+    // swoop: sine weave downward
+    e.x = e.x + sin(ang(e.t * 9)) * 1.6;
+    e.y = e.y + e.vy;
+    if (e.t % 90 == 45 && e.y < 120.0) {
+      call fire_eorb(e.x, e.y, 1.9);
+    }
+  } else {
+    // column drift
+    e.x = e.x + sin(ang(e.t * 3)) * 0.4;
+    e.y = e.y + e.vy;
+  }
+  if (e.y > 260.0) { kill(e); }
+}
+
+fn update(e: Wing) {
+  e.t = e.t + 1;
+  if (e.flash > 0) { e.flash = e.flash - 1; }
+  // homing dive with capped speed
+  let a = atan2(py - e.y, px - e.x);
+  e.vx = damp(e.vx, sin(a) * 2.1, 6.0);
+  e.vy = damp(e.vy, -cos(a) * 2.1, 6.0);
+  e.x = e.x + e.vx;
+  e.y = e.y + e.vy;
+  if (e.y > 260.0 || e.y < -30.0 || e.x < -30.0 || e.x > 350.0) { kill(e); }
+}
+
+fn update(e: Tank) {
+  e.t = e.t + 1;
+  if (e.flash > 0) { e.flash = e.flash - 1; }
+  e.y = e.y + e.vy;
+  e.x = e.x + sin(ang(e.t * 2)) * 0.5;
+  e.fire_t = e.fire_t + 1;
+  if (e.y > 20.0 && e.fire_t > 110 - wave * 3) {
+    e.fire_t = 0;
+    // 3-way spread aimed at the ship
+    let a = atan2(py - e.y, px - e.x);
+    push EB { x: e.x, y: e.y + 8.0, vx: sin(a) * 1.8, vy: -cos(a) * 1.8 };
+    push EB { x: e.x, y: e.y + 8.0, vx: sin(a - 350) * 1.8, vy: -cos(a - 350) * 1.8 };
+    push EB { x: e.x, y: e.y + 8.0, vx: sin(a + 350) * 1.8, vy: -cos(a + 350) * 1.8 };
+    sfx(#eshoot);
+  }
+  if (e.y > 262.0) { kill(e); }
+}
+
+fn update(e: Boss) {
+  e.t = e.t + 1;
+  if (e.flash > 0) { e.flash = e.flash - 1; }
+  if (e.y < 44.0) {
+    e.y = e.y + 0.5;            // entrance
+    return;
+  }
+  // sweep
+  e.x = e.x + e.vx;
+  if (e.x < 48.0)  { e.vx = -e.vx; e.x = 48.0; }
+  if (e.x > 272.0) { e.vx = -e.vx; e.x = 272.0; }
+
+  // phase by remaining hp
+  let frac = fixed(e.hp) / fixed(e.max_hp);
+  e.ph = frac > 0.6 ? 0 : (frac > 0.3 ? 1 : 2);
+
+  e.fire_t = e.fire_t + 1;
+  if (e.ph == 0) {
+    // fan
+    if (e.fire_t > 46) {
+      e.fire_t = 0;
+      let i = 0;
+      while (i < 5) {
+        let a = ang(2048 + (i - 2) * 260);
+        push EB { x: e.x, y: e.y + 16.0, vx: sin(a) * 1.6, vy: -cos(a) * 1.6 };
+        i = i + 1;
+      }
+      sfx(#eshoot);
+    }
+  } else if (e.ph == 1) {
+    // aimed bursts + escorts
+    if (e.fire_t > 34) {
+      e.fire_t = 0;
+      call fire_eorb(e.x - 14.0, e.y + 10.0, 2.3);
+      call fire_eorb(e.x + 14.0, e.y + 10.0, 2.3);
+    }
+    if (e.t % 240 == 0) {
+      spawn Drone { x: e.x, y: e.y + 20.0, vx: 0.0, vy: 0.8, kind: 1 };
+    }
+  } else {
+    // spiral
+    if (e.fire_t > 10) {
+      e.fire_t = 0;
+      e.sub = e.sub + 1;
+      let a = ang(2048 + e.sub * 170);
+      push EB { x: e.x, y: e.y + 12.0, vx: sin(a) * 1.9, vy: -cos(a) * 1.9 };
+      push EB { x: e.x, y: e.y + 12.0, vx: sin(a + 2048) * 1.9, vy: -cos(a + 2048) * 1.9 };
+    }
+    if (e.t % 300 == 0) { shake(6); }
+  }
+}
+
+fn update(e: Pow) {
+  e.ph = e.ph + 1;
+  e.y = e.y + 0.55;
+  e.x = e.x + sin(ang(e.ph * 7)) * 0.5;
+  if (e.y > 258.0) { kill(e); }
+}
+
+// ---- game-over screen input ----
+fn update_over() {
+  if (over_t < 60) { return; }
+  let r = table_rank(run_v);
+  if (quit_t > 0) {
+    // entry done: show the table, then any fire returns to the title
+    if (over_t > 120 && key_pressed(#fire)) { goto(#title); }
+    return;
+  }
+  if (r < 5) {
+    // initials entry: up/down cycles, fire confirms each letter
+    if (key_pressed(#up))   { entry_c = (entry_c + 25) % 26; sfx(#blip); }
+    if (key_pressed(#down)) { entry_c = (entry_c + 1) % 26; sfx(#blip); }
+    if (key_pressed(#fire) && over_t > 90) {
+      // pack letter entry_ix
+      if (entry_ix == 0) { run_c = entry_c; }
+      if (entry_ix == 1) { run_c = run_c + entry_c * 32; }
+      if (entry_ix == 2) { run_c = run_c + entry_c * 1024; }
+      sfx(#pow);
+      entry_ix = entry_ix + 1;
+      entry_c = 0;
+      if (entry_ix >= 3) {
+        call store_initials();
+        quit_t = 1;
+      }
+    }
+  } else {
+    if (key_pressed(#fire) && over_t > 90) { goto(#title); }
+  }
+}
+
+// ========================================================================
+// draw
+// ========================================================================
+
+fn draw() {
+  // parallax sky
+  for (st: Star) {
+    let br = st.layer == 0 ? 0x606060 : (st.layer == 1 ? 0xA0A0A0 : 0xE0E0E0);
+    draw(#p_dot, st.x, st.y, 0, 0.6 + fixed(st.layer) * 0.4, 0xFF000000 + br);
+  }
+
+  if (mode == 0) {
+    call draw_title();
+    return;
+  }
+  if (mode == 2) {
+    call draw_over();
+    return;
+  }
+  call draw_play();
+}
+
+fn draw_play() {
+  // wave banner / boss warning
+  if (dphase == 0 && dtimer > 12) {
+    if (wave_is_boss(wave + 1)) {
+      if (blink % 30 < 20) {
+        draw_text(#t_warning, 118.0, 110.0, 0xFFFF5555);
+      }
+    } else {
+      draw_text(#t_wave, 136.0, 108.0, 0xCCFFFFFF);
+      draw_numz(wave + 1, 3, 172.0, 108.0, 0xCCFFFFFF);
+    }
+  }
+
+  // powerups
+  for (p: Pow) {
+    draw(#powbox, p.x, p.y, ang(p.ph * 11), 1.0, 0xFFFFFFFF);
+    if (p.kind == 0) { draw_text(#t_s, p.x - 2.0, p.y - 4.0, 0xFF9FE8FF); }
+    if (p.kind == 1) { draw_text(#t_r, p.x - 2.0, p.y - 4.0, 0xFFFFD97A); }
+    if (p.kind == 2) { draw_text(#t_p1up, p.x - 6.0, p.y - 4.0, 0xFF8FFF9F); }
+  }
+
+  // enemies
+  for (d: Drone) {
+    draw(#drone, d.x, d.y, ang(d.t * 5), 1.0, 0xFFFFFFFF);
+  }
+  for (w2: Wing) {
+    let a = atan2(py - w2.y, px - w2.x);
+    draw(#wing, w2.x, w2.y, a, 1.0, 0xFFFFFFFF);
+  }
+  for (tk: Tank) {
+    draw(#tank, tk.x, tk.y, 0, 1.0, 0xFFFFFFFF);
+  }
+  for (bs: Boss) {
+    draw(#boss, bs.x, bs.y, 0, 1.0, 0xFFFFFFFF);
+    // hp bar segments
+    let segs = int(fixed(bs.hp) / fixed(bs.max_hp) * 20.0);
+    let i = 0;
+    while (i < segs) {
+      draw(#seg, 110.0 + fixed(i) * 5.5, 16.0, 0, 1.0, 0xFFFFFFFF);
+      i = i + 1;
+    }
+    let j = segs;
+    while (j < 20) {
+      draw(#segred, 110.0 + fixed(j) * 5.5, 16.0, 0, 1.0, 0xFFFFFFFF);
+      j = j + 1;
+    }
+  }
+
+  // bullets
+  for (b: PB) { draw(#bolt, b.x, b.y, 0, 1.0, 0xFFFFFFFF); }
+  for (b: EB) { draw(#orb, b.x, b.y, 0, 1.0, 0xFFFFFFFF); }
+
+  // player + thruster (blink while invulnerable)
+  for (p: Player) {
+    draw(#flame, p.x, p.y + 4.0, 0, 0.8 + sin(ang(p.t * 37)) * 0.25, 0xFFFFFFFF);
+    if (p.inv == 0 || blink % 8 < 5) {
+      draw(#ship, p.x, p.y, 0, 1.0, 0xFFFFFFFF);
+    }
+  }
+
+  // score popups
+  for (p: Pop) {
+    draw_numz(p.v, 4, p.x - 14.0, p.y, 0xFFFFE8A0);
+  }
+
+  // hit flash
+  if (flash_t > 0) {
+    draw(#flash, 160.0, 120.0, 0, 1.0, 0x22FFFFFF);
+  }
+
+  // HUD
+  draw_text(#t_score, 6.0, 4.0, 0xAA9FC8E8);
+  draw_numz(int(score), 7, 60.0, 4.0, 0xFFFFFFFF);
+  draw_text(#t_hi, 130.0, 4.0, 0xAA9FC8E8);
+  draw_numz(int(hiscore), 7, 152.0, 4.0, 0xAAFFFFFF);
+  draw_text(#t_wave, 246.0, 4.0, 0xAA9FC8E8);
+  draw_numz(wave, 2, 288.0, 4.0, 0xFFFFFFFF);
+  let i = 0;
+  while (i < lives) {
+    draw(#lifeico, 10.0 + fixed(i) * 13.0, 232.0, 0, 1.0, 0xFFFFFFFF);
+    i = i + 1;
+  }
+  if (combo_t > 0 && combo >= 3) {
+    draw_text(#t_combo, 6.0, 24.0, 0xFF8FFF9F);
+    draw_text(#t_x, 52.0, 24.0, 0xFF8FFF9F);
+    draw_num(chain_mult(), 62.0, 24.0, 0xFF8FFF9F);
+  }
+}
+
+fn draw_title() {
+  // logo: VOIDRUNNER letters riding a sine
+  let bt = ang(title_t * 6);
+  call draw_char(21, 96.0  + sin(ang(title_t * 6)) * 2.0,       74.0 + sin(bt) * 3.0);
+  call draw_char(14, 116.0 + sin(ang(title_t * 6 + 200)) * 2.0, 74.0 + sin(bt + 200) * 3.0);
+  call draw_char(8,  136.0 + sin(ang(title_t * 6 + 400)) * 2.0, 74.0 + sin(bt + 400) * 3.0);
+  call draw_char(3,  156.0 + sin(ang(title_t * 6 + 600)) * 2.0, 74.0 + sin(bt + 600) * 3.0);
+  call draw_char(49, 96.0  + sin(ang(title_t * 6 + 800)) * 2.0, 92.0 + sin(bt + 800) * 3.0);
+  call draw_char(52, 116.0 + sin(ang(title_t * 6 + 1000)) * 2.0, 92.0 + sin(bt + 1000) * 3.0);
+  call draw_char(45, 136.0 + sin(ang(title_t * 6 + 1200)) * 2.0, 92.0 + sin(bt + 1200) * 3.0);
+  call draw_char(45, 152.0 + sin(ang(title_t * 6 + 1400)) * 2.0, 92.0 + sin(bt + 1400) * 3.0);
+  call draw_char(4,  172.0 + sin(ang(title_t * 6 + 1600)) * 2.0, 92.0 + sin(bt + 1600) * 3.0);
+  call draw_char(49, 192.0 + sin(ang(title_t * 6 + 1800)) * 2.0, 92.0 + sin(bt + 1800) * 3.0);
+
+  if (blink % 60 < 40) {
+    draw_text(#t_press, 122.0, 150.0, 0xFFFFFFFF);
+  }
+  draw_text(#t_hi, 132.0, 176.0, 0xAA9FC8E8);
+  draw_numz(int(hiscore), 7, 154.0, 176.0, 0xAAFFFFFF);
+
+  // a drone parade for flavor
+  let i = 0;
+  while (i < 3) {
+    let x = fixed((int(title_t) / 2 + i * 110) % 360) - 20.0;
+    draw(#drone, x, 30.0 + fixed(i) * 16.0 + sin(ang(title_t * 4 + i * 300)) * 6.0,
+         ang(title_t * 3), 1.0, 0xCCFFFFFF);
+    i = i + 1;
+  }
+}
+
+fn draw_over() {
+  draw_text(#t_over, 118.0, 52.0, 0xFFFF6A5E);
+  draw_text(#t_score, 96.0, 78.0, 0xAA9FC8E8);
+  draw_numz(int(score), 7, 150.0, 78.0, 0xFFFFFFFF);
+
+  let r = table_rank(run_v);
+  if (r < 5 && quit_t == 0) {
+    if (r == 0) {
+      if (blink % 40 < 28) { draw_text(#t_new, 108.0, 94.0, 0xFF8FFF9F); }
+    }
+    draw_text(#t_name, 112.0, 116.0, 0xFFFFFFFF);
+    // the three letter slots (the current one flashes amber)
+    let i = 0;
+    while (i < 3) {
+      let c = 0;
+      if (i == 0) { c = int(run_c % 32); }
+      if (i == 1) { c = int((run_c / 32) % 32); }
+      if (i == 2) { c = int((run_c / 1024) % 32); }
+      let show = i < entry_ix ? c : (i == entry_ix ? entry_c : 0);
+      if (i == entry_ix && blink % 20 < 14) {
+        call draw_char(show + 64, 144.0 + fixed(i) * 16.0, 132.0);
+      } else {
+        call draw_char(show, 144.0 + fixed(i) * 16.0, 132.0);
+      }
+      i = i + 1;
+    }
+  } else {
+    draw_text(#t_top, 118.0, 106.0, 0xFFC9A0FF);
+    call draw_hof_row(1, v1, c1);
+    call draw_hof_row(2, v2, c2);
+    call draw_hof_row(3, v3, c3);
+    call draw_hof_row(4, v4, c4);
+    call draw_hof_row(5, v5, c5);
+    if (blink % 60 < 40) {
+      draw_text(#t_cont, 104.0, 210.0, 0xFFFFFFFF);
+    }
+  }
+}
+
+fn draw_hof_row(rank: u8, v: fixed, code: u16) {
+  let y = 122.0 + fixed(rank) * 15.0;
+  draw_num(rank, 116.0, y, 0xAA9FC8E8);
+  call draw_char(int(code % 32), 144.0, y);
+  call draw_char(int((code / 32) % 32), 160.0, y);
+  call draw_char(int((code / 1024) % 32), 176.0, y);
+  draw_numz(int(v), 7, 200.0, y, 0xFFFFFFFF);
+}
+
+// (the particles' synthesized draw(e: Boomfx/Sparkfx/Debris) overloads
+//  ride after this — explosions draw on top of everything)

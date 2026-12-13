@@ -1,0 +1,15 @@
+# v19 FORGE asset mapping for demo19 (ORBIT CELLS)
+# sprite <#atom> = path   — texture for that sprite (path B host rendering)
+# texture <name> = path [w h] — standalone texture (+ usage clamp)
+# mesh <Entity> = path     — OBJ bound to an entity via the bridge
+# sfx <#atom> = path      — synth / HRM / ADPCM decided by the card
+# fx <#atom> = k=v,...     — cosmetic emitter rule (token reinterpretation)
+
+sprite #ship   = forge/ship.ppm
+sprite #orb    = forge/stars.ppm
+sprite #panel  = forge/ship.ppm 80 12
+texture bg     = forge/bg.ppm
+texture badge  = forge/badge.ppm
+sfx #shoot     = forge/ping.wav
+sfx #hum       = forge/hum.wav
+fx #shoot      = burst=180,life=8-24,grav=380,spread=4.5

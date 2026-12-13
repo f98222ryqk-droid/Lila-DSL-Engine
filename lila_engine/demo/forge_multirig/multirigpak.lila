@@ -1,0 +1,21 @@
+// multirigpak.lila — the v62 multi-mesh SKINNED selection sidecar cart.
+// The forge run over this cart + assets.lilaforge seals game.lilapak:
+// MESH#0 + RIG1#0 (the arm's rig) + MESH#1 + RIG1#1 (the leg's rig) —
+// TWO rigs from ONE glTF, each #mesh-name selection resolving its OWN
+// skin (the per-mesh skin law). The cart itself stays deliberately idle
+// (the standing law: the cartridge is byte-identical with or without the
+// forge run) — the pak is a sidecar consumed through the SDK's raw
+// region API.
+game { title: "v62 MULTIRIG"  width: 96  height: 96  wrap: false }
+
+global { ang: ang = 0 }
+
+fn init() {
+}
+
+fn update() {
+  ang += 13;
+}
+
+fn draw() {
+}

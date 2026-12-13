@@ -1,0 +1,81 @@
+// skin_blend.lila — the v47 skinned-door demo cart (P26.2's named
+// follow-up: joints/weights landed, and the runtime consumer is the
+// CARTRIDGE — the standing v12 rig vocabulary, zero engine bytes).
+//
+// The rig lands as four baked global arrays (strip / strip_idx /
+// strip_jw / strip_ibm). update() walks joint 0 by 64 cells/frame with a
+// zero-axis identity quat (the v34 probe idiom: m4qt is a pure
+// translation, m4mul with the identity IBM changes nothing), applies
+// every active influence through S_j = M_j * IBM_j (m4mul + skinv into
+// scratch), and accumulates the Q0.8-of-256 weighted blend with plain
+// fixed muls — the documented v47 authoring recipe:
+//   verts 0,1 (w=256 on j0): move +tick*64 cells   (exact addition)
+//   verts 2,3 (w=128+128):   move +tick*32 cells   (the BLEND class)
+//   verts 4,5 (w=256 on j1): stay                  (the control)
+mesh strip from "skin_strip.glb";
+
+game { title: "v47 SKIN BLEND"  width: 512  height: 512 }
+
+global {
+  arr fixed[4] lq     // the identity quat (zero axis — the v34 idiom)
+  arr fixed[32] wm    // per-joint pose matrices (2 joints x 16, column-major)
+  arr fixed[16] sk    // scratch: S_j = M_j * IBM_j
+  arr fixed[3] s0     // scratch: one skinned influence (skinv target)
+  arr fixed[18] bind  // the bind-pose COPY (the v34 doctrine: pose from
+                      // the copy, never from the live array — a pose read
+                      // from the mutated verts would accumulate every
+                      // frame: the runtime cell probe caught exactly that
+                      // on this cart's first build)
+  tick: u = 0
+}
+
+fn init() {
+  // freeze the landed bind pose once: skinv reads `bind`, the blend
+  // writes `strip` — the rig re-poses from scratch every frame
+  let i = 0;
+  while (i < 18) {
+    bind[i] = strip[i];
+    i += 1;
+  }
+}
+
+fn update() {
+  cam3(0.0, -20.0, 4.0, 0, 0);
+  // joint 0 walks +64 cells/frame (tx = tick * 0.25, all cells exact);
+  // joint 1 stays. Pose FIRST (frame 1 = the bind pose, tick=0), tick AFTER.
+  quat_aa(lq, 0, 0.0, 0.0, 0.0, 0);            // zero axis -> exact identity
+  m4qt(wm, 0, lq, 0, tick * 0.25, 0.0, 0.0);   // joint 0: pure translation
+  quat_aa(lq, 0, 0.0, 0.0, 0.0, 0);            // identity again
+  m4qt(wm, 16, lq, 0, 0.0, 0.0, 0.0);          // joint 1: identity (static)
+  // THE BLEND LOOP — the v47 recipe over every unique vertex
+  let v = 0;
+  while (v < 6) {
+    let accx = 0.0;   // fixed accumulators — the blend terms are fixed muls
+    let accy = 0.0;
+    let accz = 0.0;
+    let i = 0;
+    while (i < 4) {
+      let wt = strip_jw[v * 8 + 4 + i];
+      if (wt > 0) {
+        // int() truncates the fixed cell to the joint's row offset (ints
+        // are the m4 offset convention; weights stay fixed for the blend)
+        let j = int(strip_jw[v * 8 + i]);
+        m4mul(sk, 0, wm, j * 16, strip_ibm, j * 16);
+        skinv(s0, 0, sk, 0, bind[v * 3], bind[v * 3 + 1], bind[v * 3 + 2]);
+        accx += wt * s0[0];
+        accy += wt * s0[1];
+        accz += wt * s0[2];
+      }
+      i += 1;
+    }
+    strip[v * 3] = accx;
+    strip[v * 3 + 1] = accy;
+    strip[v * 3 + 2] = accz;
+    v += 1;
+  }
+  tick += 1;
+}
+
+fn draw() {
+  draw3di(strip, 6, strip_idx, 12, 0.0, 0.0, 0.0, 0, 0x66CCFFD0);
+}

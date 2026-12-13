@@ -1,0 +1,19 @@
+// delay.lila — dream unit-test cart: delayed-commit reward.
+// +100 ONLY when #fire is pressed while a >=45-frame #right streak is
+// live. Single-frame greedy search cannot find this; span-preserving
+// macro-mutations (hill phase) must. A wrong-press resets the streak.
+game { title: "DELAY"  width: 320  height: 240  wrap: false }
+
+key { #right, #fire }
+
+global { score: u16 = 0  streak: u16 = 0 }
+
+fn update() {
+  if (key(#right)) { streak = streak + 1; } else { streak = 0; }
+  if (streak >= 45 && key_pressed(#fire)) {
+    score = score + 100;
+    streak = 0;
+  }
+}
+
+fn draw() {}

@@ -1,0 +1,7 @@
+# v51 quilt fixture mapping — one sprite texture (the atlas family,
+# the same art the v49/v50 pak fixtures use) + the quilt mesh bound to
+# it. The binding rides the manifest's mesh render block ({"kind":
+# "mesh","tex":0}); scripts/gen_v51_fixture_pak.py --check pins the
+# regen byte-exact against the committed game.lilapak.
+sprite #tex0 = tex8.ppm
+mesh Quilt = quilt.obj tex #tex0

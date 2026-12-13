@@ -1,0 +1,12 @@
+# v37 web-gate asset mapping for web_probe_tex (the browser atlas proof)
+# The PPMs are deterministic fixtures with hand-derivable probe texels
+# (scripts/gen_v37_fixture_ppms.py — tex8 = the quad.ppm quadrant pattern,
+# badge = block checker + a 1px diagonal that forces the ATLAS decide).
+
+sprite #quad  = forge_tex/tex8.ppm
+sprite #badge = forge_tex/badge.ppm
+# v45: the atlas-texel-alpha class — the FIRST alpha-carrying atlas texture
+# (16x16 QOI RGBA, 141 uniques: the >MAX_COLORS noise field forces the
+# ATLAS decide — pgx::try_cover bails, A8 demotes on the white round-trip,
+# Palette(8) ships lossless with the alpha byte riding the RGBA32 bank)
+sprite #alphatex = forge_tex/alphatex.qoi

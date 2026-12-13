@@ -1,0 +1,460 @@
+//! ============================================================================
+//! LILA FFAST — the engine's ONE float surface (v69: the softfloat
+//! insurance retired from the shipped engine; v23.8 native paths, verbatim).
+//! ============================================================================
+//!
+//! One observation, then one module:
+//!
+//!   IEEE 754 DEFINES add/sub/mul/div/sqrt as correctly-rounded operations.
+//!   Every hard-float target LILA ships on computes them bit-identically in
+//!   ONE instruction: x86-64 SSE2, aarch64 VFP/NEON, and wasm32 (which
+//!   MANDATES full IEEE semantics including subnormals).
+//!
+//! v69 closes the arc v23.8 opened: the softfloat emulation was insurance
+//! against platforms that do not exist in the deployment set — the same
+//! class of weight the CPU rasterizer was (v66: "the minimum is integrated
+//! graphics"). It leaves the shipped engine ENTIRELY:
+//!
+//!   - softfloat.zig is now a TEST-ONLY oracle (imported by test_ffast.zig
+//!     and test_f32.zig alone — the mosaic.zig pattern: outside every shipped
+//!     import graph, so runner/wasm cannot carry a byte of it). The
+//!     differential proof SURVIVES unchanged: ffast vs softfloat over
+//!     millions of patterns + the corner lattice, re-run every build.
+//!   - the `float_native=0` profile knob is GONE. A target outside the
+//!     hard-IEEE set now fails the BUILD loudly (the comptime wall below)
+//!     instead of silently degrading to 10-50x-per-op emulation. Porting
+//!     to such a target means writing a real port, not flipping a knob.
+//!   - the two boundary conversions with no hardware instruction (f32 ->
+//!     Q24.8 RNE, f64 -> Q24.8 RNE) moved HERE verbatim — exact integer
+//!     math, no libm, unchanged bit for bit (the oracle pins them).
+//!
+//! ## Why this is bit-exact (the contract, unchanged)
+//!
+//!   1. add/sub/mul/div/sqrt: correctly rounded on every supported target
+//!      (single instructions: addss/subss/mulss/divss/sqrtss, fadd/fmul/
+//!      fsqrt, wasm f32.add/...). Correctly rounded == the uniquely correct
+//!      result == what softfloat computes. Bit-identical by definition.
+//!   2. NaN: the engine's contract is the CANONICAL quiet NaN on every NaN
+//!      result (0x7FC00000 / 0x7FF8000000000000). Hardware may propagate
+//!      operand payloads and quiet signaling NaNs differently per vendor,
+//!      so every arithmetic wrapper canonicalizes: `if (r != r) CANON`.
+//!      One predictable, never-taken-in-practice branch.
+//!   3. Comparisons: IEEE ordering with NaN unordered (false) and -0 == +0
+//!      is exactly what the hardware compare instructions do.
+//!   4. Conversions: i32->float and float->i32 semantics (RNE in, trunc +
+//!      NaN->0 + saturate out) are guarded wrappers around exact hardware
+//!      conversions; f32<->f64 widen/narrow are the exact/correctly-rounded
+//!      hardware converts with NaN canonicalized.
+//!
+//! ## The honest caveats (unchanged, minus the knob)
+//!
+//!   - FTZ/DAZ: a host process that sets MXCSR FTZ/DAZ (x86) or FPCR.FZ
+//!     (aarch64) flushes subnormals to zero and breaks subnormal-exactness.
+//!     Every mainstream OS/ABI boots in IEEE mode (flags clear) and the
+//!     wasm spec forbids flushing — but an embedded host inside an audio
+//!     DSP graph might not. Such a host is no longer a build knob away:
+//!     it is a PORT (restore the softfloat oracle as the live path).
+//!   - x87 (32-bit x86) is excluded from the native set: excess precision.
+//!     It now fails the build instead of falling back.
+//!   - FMA contraction: Zig never contracts a*b+c into fma (that requires
+//!     explicit @mulAdd), so no surprise double-rounding.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const cfg = @import("engine_config.zig");
+
+// ---------------------------------------------------------------------------
+// Target gate — the v69 comptime wall
+// ---------------------------------------------------------------------------
+
+/// Hard-float targets where add/sub/mul/div/sqrt are single correctly-
+/// rounded IEEE instructions. x87 (i386) deliberately absent.
+const HARD_IEEE: bool = switch (builtin.cpu.arch) {
+    .x86_64, .aarch64, .wasm32, .wasm64 => true,
+    else => false,
+};
+
+comptime {
+    // v69: the deployment set IS the deployment set (the v66 law, applied
+    // to the FPU). A non-IEEE target is a PORT, not a build knob.
+    if (!HARD_IEEE) @compileError(
+        "LILA float surface: target " ++ @tagName(builtin.cpu.arch) ++
+            " is outside the hard-IEEE set (x86-64 SSE2 / aarch64 / wasm)." ++
+            " v69 retired the shipped softfloat fallback — see ffast.zig;" ++
+            " restore softfloat.zig as the live path to port.",
+    );
+}
+
+comptime {
+    if (builtin.cpu.arch == .x86_64) {
+        // SSE2 is baseline on x86-64; nothing to probe. Asserted for
+        // documentation: the float path never touches x87.
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Types + constants (owned here since v69 — softfloat left the graph)
+// ---------------------------------------------------------------------------
+
+pub const F32 = u32; // raw bit pattern
+pub const F64 = u64; // raw bit pattern
+
+pub const NAN_CANON: F32 = 0x7FC00000; // canonical quiet NaN, sign clear
+pub const NAN_CANON_F64: F64 = 0x7FF8000000000000;
+pub const INF_POS: F32 = 0x7F800000;
+pub const INF_NEG: F32 = 0xFF800000;
+pub const INF_POS_F64: F64 = 0x7FF0000000000000;
+pub const INF_NEG_F64: F64 = 0xFFF0000000000000;
+
+pub inline fn toF(bits: F32) f32 {
+    return @bitCast(bits);
+}
+pub inline fn fromF(v: f32) F32 {
+    return @bitCast(v);
+}
+pub inline fn toF64(bits: F64) f64 {
+    return @bitCast(bits);
+}
+pub inline fn fromF64(v: f64) F64 {
+    return @bitCast(v);
+}
+
+// ---------------------------------------------------------------------------
+// NaN canonicalization — THE compatibility shim between hardware and the
+// softfloat-era contract. `r != r` is the unordered check; the branch is
+// predicted not-taken and costs ~1 cycle on the miss path games never hit.
+// ---------------------------------------------------------------------------
+
+inline fn canon32(r: f32) F32 {
+    if (r != r) return NAN_CANON;
+    return @bitCast(r);
+}
+
+inline fn canon64(r: f64) F64 {
+    if (r != r) return NAN_CANON_F64;
+    return @bitCast(r);
+}
+
+/// True when the bit pattern is any NaN (used by the conversion wrappers —
+/// input NaN means canonical out, matching the softfloat-era conversions).
+inline fn isNan32(x: F32) bool {
+    return (x & 0x7F800000) == 0x7F800000 and (x & 0x7FFFFF) != 0;
+}
+
+inline fn isNan64(x: F64) bool {
+    return (x & 0x7FFFFFFFFFFFFFFF) > INF_POS_F64;
+}
+
+// ===========================================================================
+// binary32 surface (the exact names vm.zig / lila_aot_bridge.zig call)
+// ===========================================================================
+
+pub fn add(x: F32, y: F32) F32 {
+    return canon32(toF(x) + toF(y));
+}
+
+pub fn sub(x: F32, y: F32) F32 {
+    return canon32(toF(x) - toF(y));
+}
+
+pub fn mul(x: F32, y: F32) F32 {
+    return canon32(toF(x) * toF(y));
+}
+
+pub fn div(x: F32, y: F32) F32 {
+    return canon32(toF(x) / toF(y));
+}
+
+pub fn sqrt(x: F32) F32 {
+    // hardware sqrtss/fsqrt/f32.sqrt is correctly rounded; sqrt of a
+    // negative is a NaN -> canonicalized by the wrapper.
+    return canon32(@sqrt(toF(x)));
+}
+
+// ---- comparisons: IEEE ordered/unordered, -0 == +0, NaN always false ----
+
+pub fn eq(x: F32, y: F32) bool {
+    return toF(x) == toF(y);
+}
+
+pub fn lt(x: F32, y: F32) bool {
+    return toF(x) < toF(y);
+}
+
+pub fn le(x: F32, y: F32) bool {
+    return toF(x) <= toF(y);
+}
+
+// ---- conversions ----
+
+pub fn fromI32(v: i32) F32 {
+    // cvtsi2ss rounds to nearest-even; identical to the oracle's
+    // hand-rolled RNE (proven by the existing 200k-random oracle test).
+    return @bitCast(@as(f32, @floatFromInt(v)));
+}
+
+pub fn toI32(x: F32) i32 {
+    // The interpreter's convention (NOT cvttss2si's INT_MIN sentinel):
+    // truncate toward zero, NaN -> 0, out-of-range saturates.
+    const v = toF(x);
+    if (v != v) return 0;
+    if (v >= 2147483648.0) return std.math.maxInt(i32);
+    // f32 below -2^31 steps by 256 (ulp(2^31)); every such value
+    // truncates out of range, so the single compare is exact.
+    if (v < -2147483648.0) return std.math.minInt(i32);
+    return @intFromFloat(v);
+}
+
+pub fn fromFix(raw: i32) F32 {
+    // i32 -> f32 (exact-or-RNE) then / 256: a pure exponent adjust,
+    // never rounds. The existing fixed-bridge oracle test pins this
+    // bit-for-bit.
+    return @bitCast(@as(f32, @floatFromInt(raw)) / 256.0);
+}
+
+// ===========================================================================
+// binary64 surface
+// ===========================================================================
+
+pub fn f64_add(a: F64, b: F64) F64 {
+    return canon64(toF64(a) + toF64(b));
+}
+
+pub fn f64_sub(a: F64, b: F64) F64 {
+    return canon64(toF64(a) - toF64(b));
+}
+
+pub fn f64_mul(a: F64, b: F64) F64 {
+    return canon64(toF64(a) * toF64(b));
+}
+
+pub fn f64_div(a: F64, b: F64) F64 {
+    return canon64(toF64(a) / toF64(b));
+}
+
+pub fn f64_sqrt(a: F64) F64 {
+    return canon64(@sqrt(toF64(a)));
+}
+
+// ---- comparisons ----
+
+pub fn f64_eq(a: F64, b: F64) bool {
+    return toF64(a) == toF64(b);
+}
+
+pub fn f64_ne(a: F64, b: F64) bool {
+    return toF64(a) != toF64(b);
+}
+
+pub fn f64_lt(a: F64, b: F64) bool {
+    return toF64(a) < toF64(b);
+}
+
+pub fn f64_gt(a: F64, b: F64) bool {
+    return toF64(a) > toF64(b);
+}
+
+pub fn f64_le(a: F64, b: F64) bool {
+    return toF64(a) <= toF64(b);
+}
+
+pub fn f64_ge(a: F64, b: F64) bool {
+    return toF64(a) >= toF64(b);
+}
+
+// ---- conversions ----
+
+pub fn i2f64(v: i32) F64 {
+    // every i32 is exactly a binary64 value: pure widening, no rounding
+    return @bitCast(@as(f64, @floatFromInt(v)));
+}
+
+pub fn f642i(bits: F64) i32 {
+    // truncate toward zero, NaN -> 0, saturate — the interpreter's
+    // convention (NOT cvttsd2si's INT_MIN sentinel). f64 CAN represent
+    // values in (-2^31-1, -2^31) whose truncation still fits, so the
+    // negative bound is the exact -2147483649.0, not -2^31.
+    const v = toF64(bits);
+    if (v != v) return 0;
+    if (v >= 2147483648.0) return std.math.maxInt(i32);
+    if (v <= -2147483649.0) return std.math.minInt(i32);
+    return @intFromFloat(v);
+}
+
+pub fn fix2f64(q: i32) F64 {
+    // exact: i32 -> f64 never rounds, /256 is an exponent adjust
+    return @bitCast(@as(f64, @floatFromInt(q)) / 256.0);
+}
+
+pub fn f322f64(x: F32) F64 {
+    if (isNan32(x)) return (@as(u64, x >> 31) << 63) | NAN_CANON_F64;
+    // cvtss2sd: exact widening, subnormals become normal f64
+    return @bitCast(@as(f64, @floatCast(toF(x))));
+}
+
+pub fn f642f32(bits: F64) F32 {
+    if (isNan64(bits)) return (@as(u32, @truncate(bits >> 63)) << 31) | 0x7FC00000;
+    // cvtsd2ss / f64.demote: correctly rounded narrowing, overflow ->
+    // inf, subnormal results exact — then canonicalize (a narrowing can
+    // produce NaN only from NaN input, handled above).
+    return @bitCast(@as(f32, @floatCast(toF64(bits))));
+}
+
+// ---- v54 (P26.4 rung 2): the i64/u64 <-> f64 conversions ----
+// Same law as every fn here: the hardware conversion (IEEE int<->float
+// conversions are correctly-rounded — bit-identical to the oracle frame).
+// Contracts identical to the i32 versions: truncate toward zero, NaN -> 0,
+// saturate at the range edges; widening is RNE (exact for |v| <= 2^53).
+
+pub fn u642f64(v: u64) F64 {
+    return @bitCast(@as(f64, @floatFromInt(v)));
+}
+
+pub fn i642f64(v: i64) F64 {
+    return @bitCast(@as(f64, @floatFromInt(v)));
+}
+
+pub fn f642i64(bits: F64) i64 {
+    // truncate toward zero, NaN -> 0, saturate. No f64 exists strictly
+    // between -2^63-1 and -2^63 (spacing 1024 there), so `v < -2^63`
+    // is the exact negative saturation test; -(2^63) itself converts
+    // exactly to i64::MIN. (NOT cvttsd2si's INT_MIN sentinel — the
+    // interpreter's convention, the f642i law scaled.)
+    const v = toF64(bits);
+    if (v != v) return 0;
+    if (v >= 9223372036854775808.0) return std.math.maxInt(i64);
+    if (v < -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(v);
+}
+
+pub fn f642u64(bits: F64) u64 {
+    // truncate toward zero, NaN -> 0, negatives saturate to 0 (any
+    // value <= -1 truncates out of range; (-1, 1) truncates to 0).
+    const v = toF64(bits);
+    if (v != v or v < 1.0) return 0;
+    if (v >= 18446744073709551616.0) return std.math.maxInt(u64);
+    return @intFromFloat(v);
+}
+
+// ===========================================================================
+// The RNE boundary conversions (moved verbatim from softfloat.zig, v69 —
+// no hardware instruction computes these; pure integer math, no libm).
+// The oracle differential (test_ffast) pins them bit-for-bit forever.
+// ===========================================================================
+
+const Parts = struct {
+    sign: u32, // 0 / 1
+    exp: i32, // unbiased (-149 ..= 128; 255 = inf/nan marker)
+    mant: u64, // 24-bit normalized (bit 23 set) for finite nonzero
+    kind: enum { finite, inf, nan },
+};
+
+const Parts64 = struct {
+    sign: u32,
+    exp: i32, // unbiased (-1074 ..= 1024; 2047 = inf/nan marker)
+    mant: u64, // 53-bit normalized (bit 52 set) for finite nonzero
+    kind: enum { finite, inf, nan },
+};
+
+fn decomp(v: F32) Parts {
+    const a = v & 0x7FFFFFFF;
+    const e: i32 = @intCast(a >> 23);
+    const m: u64 = a & 0x7FFFFF;
+    if (e == 255) {
+        return .{ .sign = v >> 31, .exp = 255, .mant = m, .kind = if (m == 0) .inf else .nan };
+    }
+    if (e == 0) {
+        if (m == 0) return .{ .sign = v >> 31, .exp = -150, .mant = 0, .kind = .finite };
+        // subnormal: normalize (leading 1 at some bit < 23)
+        var mm = m;
+        var ee: i32 = -126;
+        while (mm & 0x800000 == 0) {
+            mm <<= 1;
+            ee -= 1;
+        }
+        return .{ .sign = v >> 31, .exp = ee, .mant = mm, .kind = .finite };
+    }
+    return .{ .sign = v >> 31, .exp = e - 127, .mant = m | 0x800000, .kind = .finite };
+}
+
+fn decomp64(v: F64) Parts64 {
+    const a = v & 0x7FFFFFFFFFFFFFFF;
+    const e: i32 = @intCast(a >> 52);
+    const m: u64 = a & 0xFFFFFFFFFFFFF;
+    if (e == 2047) {
+        return .{ .sign = @intCast(v >> 63), .exp = 2047, .mant = m, .kind = if (m == 0) .inf else .nan };
+    }
+    if (e == 0) {
+        if (m == 0) return .{ .sign = @intCast(v >> 63), .exp = -1075, .mant = 0, .kind = .finite };
+        // subnormal: normalize
+        var mm = m;
+        var ee: i32 = -1022;
+        while (mm & 0x10000000000000 == 0) {
+            mm <<= 1;
+            ee -= 1;
+        }
+        return .{ .sign = @intCast(v >> 63), .exp = ee, .mant = mm, .kind = .finite };
+    }
+    return .{ .sign = @intCast(v >> 63), .exp = e - 1023, .mant = m | 0x10000000000000, .kind = .finite };
+}
+
+/// float -> Q24.8, round-to-nearest-EVEN to the integer cell, saturating.
+pub fn toFix(x: F32) i32 {
+    const px = decomp(x);
+    if (px.kind == .nan) return 0;
+    if (px.kind == .inf) return if (px.sign != 0) std.math.minInt(i32) else std.math.maxInt(i32);
+    if (px.mant == 0) return 0;
+    // value * 256 = mant * 2^(exp-23+8); integer iff exp >= -8+23-ish
+    const sh: i32 = px.exp + 8 - 23; // mant * 2^sh
+    var mag: i64 = undefined;
+    if (sh >= 0) {
+        if (px.exp + 8 >= 31) { // magnitude >= 2^31 in Q24.8 terms
+            return if (px.sign != 0) std.math.minInt(i32) else std.math.maxInt(i32);
+        }
+        mag = @as(i64, @intCast(px.mant)) << @intCast(sh);
+    } else if (-sh >= 25) {
+        // |x * 256| < 0.5 — RNE lands on 0 (at exactly half the
+        // mantissa is a power of two and even wins too). NOTE: 25, not
+        // 24 — the 24-bit mantissa at a shift of 24 still spans [0.5, 1)
+        // and can round UP.
+        mag = 0;
+    } else {
+        const nsh: u6 = @intCast(-sh);
+        mag = @as(i64, @intCast(px.mant)) >> nsh;
+        // round-to-nearest-even from the dropped bits
+        const half = @as(u64, 1) << (nsh - 1);
+        const rest_mask = half - 1;
+        const dropped = px.mant & (half | rest_mask);
+        if (dropped > half or (dropped == half and (mag & 1) != 0)) mag += 1;
+    }
+    if (px.sign != 0) return -@as(i32, @intCast(@min(mag, 0x7FFFFFFF)));
+    return @intCast(@min(mag, 0x7FFFFFFF));
+}
+
+/// f64 -> Q24.8 (RNE-to-integer, saturating).
+pub fn f642fix(bits: F64) i32 {
+    const pa = decomp64(bits);
+    if (pa.kind == .nan) return 0;
+    if (pa.kind == .inf) return if (pa.sign != 0) std.math.minInt(i32) else std.math.maxInt(i32);
+    if (pa.mant == 0) return 0;
+    // target = mant * 2^(exp + 8 - 52): integer when the shift >= 0
+    const sh: i32 = pa.exp + 8 - 52;
+    if (sh >= 0) {
+        // |target| >= 2^52 > i32 range
+        return if (pa.sign != 0) std.math.minInt(i32) else std.math.maxInt(i32);
+    }
+    // target < 0.5 (RNE to 0, ties included) once -sh >= 54 — the
+    // 53-bit mantissa at a shift of 53 still spans [0.5, 1) and can round
+    // UP.
+    if (-sh >= 54) return 0;
+    const nsh: u32 = @intCast(-sh);
+    const dropped: u64 = pa.mant & ((@as(u64, 1) << @intCast(nsh)) - 1);
+    const half: u64 = @as(u64, 1) << @intCast(nsh - 1);
+    var r: u64 = pa.mant >> @intCast(nsh);
+    const guard = (dropped & half) != 0;
+    const sticky = (dropped & (half - 1)) != 0;
+    if (guard and (sticky or (r & 1) == 1)) r += 1;
+    if (r > 2147483647) return if (pa.sign != 0) std.math.minInt(i32) else std.math.maxInt(i32);
+    const iv: i32 = @intCast(r);
+    return if (pa.sign != 0) -iv else iv;
+}

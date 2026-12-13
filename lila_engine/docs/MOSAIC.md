@@ -1,0 +1,469 @@
+# MOSAIC (the analytic pass, v72) — born QUILL (v70–71)
+
+The analytic rendering pass of the Mosaic graphics layer, rebuilt from
+zero after the AWF retirement and renamed MOSAIC in v72 by the author's
+word — it joins render.zig (Mosaic 2D), render3d.zig (Mosaic 3D) and
+drawlist.zig (the Mosaic GPU feed). Where AWF *marched* a distance field
+(trace + snap walk + 12-iteration bisection per hit, plus a per-tile
+frontier/chunk arena to schedule it all), MOSAIC **solves** — every
+primitive is a closed form, and the whole per-primitive cost is one
+fixed expression tree.
+
+The brief was explicit: *very low memory AND very low compute*,
+matching SOTA graphics methods on both axes. The method is a deliberate
+hybrid — one idea from each family that earns its bytes:
+
+| family | what MOSAIC takes from it |
+|---|---|
+| algebraic surfaces / quadrics | the solid half: ray-vs-kind is a QUADRATIC in t — closed-form roots (the numerically stable Kahan pairing), analytic-gradient normals. Kinds: ELLIPSOID, CYLINDER (elliptical, capped), CONE (elliptical frustum), PARABOLOID (capped), HYPERBOLOID-1 (capped), BOX (oriented — the degenerate quadric, 3 slabs), CAPSULE (v72: the spherocylinder — the convex-union law below) |
+| vector graphics / conics | the DISC: a flat ellipse — plane solve + 2D conic inside test (~10 flops, the resolution-independent coverage primitive; a sphere's perspective image is literally a conic) |
+| gaussian splatting | the GLOW: a compact C1 polynomial kernel at the ray's closest approach — additive, commutative, SORT-FREE (the starfield doctrine), and transcendental-free so it stays bit-exact |
+| occupancy / indicator fields | the composition rule in miniature: a solid IS a t-interval of the ray (quadric inside-set ∩ slab interval — up to TWO branches when the line crosses both nappes); the pixel keeps the min entry, z-buffer style |
+| rasterizer structure | 32x32-tile binning, counting-sort CSR lists in the frame's FRONT-TO-BACK DRAW ORDER (v72: the early-Z idea, software-side), per-kind conservative bounds (v72: the projected-corner hull for boxes), zero module statics — the one AWF structure worth keeping, sharpened |
+| SDF/UDF concepts | analytic normals (no 4-tap), bounding-sphere distance rejects — with no march anywhere |
+
+## The math that makes it cheap
+
+- **One solve per (pixel, prim).** Reject ~8 flops (world-frame
+  bounding sphere, exact vs the pack-computed radius); solid solve ~45
+  flops (rotate dir to local 9, form the kind's quadratic ~12, stable
+  roots + interval + select ~24; the v72 capsule ~75 — three piece
+  quadratics + the union min/max, still ONE fixed tree); glow ~12;
+  disc ~10. No iteration, no field evaluation, no brackets — the op
+  tree is FIXED.
+- **Determinism is a by-construction property, not a protocol.** AWF
+  needed the canonical-field close to make two *different* algorithms
+  agree bit-for-bit. MOSAIC has ONE algorithm; under
+  `@setFloatMode(.strict)` the ops are +,-,*,/,sqrt,abs,min,max,select
+  only (correctly-rounded IEEE on the whole deployment set — the ffast
+  v69 argument), so cross-platform bit-exactness is automatic. The
+  glow's fixed id-order summation is the only ordering dependency, and
+  the bins contract pins it.
+- **The stable quadratic.** `q = -(h + copysign(sqrt(disc), h))`;
+  roots `q/A` and `C/q`. The large root adds same-sign terms (no
+  cancellation), the small root arrives via the product relation —
+  near-tangent rays keep full precision (pinned by the unit test's
+  1e-4 : 1e4 cancellation case).
+
+## The inside-set law (found the hard way)
+
+The differential caught it: a near-axial ray into a *tapering* cone has
+**A < 0** — the quadratic's two roots are where the line crosses the
+DOUBLE surface's two nappes, and the inside-set is the *complement*,
+not [t0, t1]. The general law (`quadInside` + `solidPick`):
+
+```
+A > 0, roots : inside BETWEEN the roots          (the sphere case)
+A < 0, roots : inside OUTSIDE them — TWO disjoint branches
+A < 0, d < 0 : inside EVERYWHERE (vertex value -disc/A < 0) —
+               e.g. looking down a cylinder: the CAP is the surface
+A > 0, d < 0 : never inside
+A == 0       : one half-line (h != 0) / everywhere iff C < 0 (h == 0)
+```
+Each branch clips to the slab; the visible boundary is the first ENTRY
+past S_NEAR across the (sorted) branches, or the first EXIT when the
+ray starts inside. Cap/side identity rides the interval bound that won
+(exact float equality — never recomputed), which is what makes cap
+normals honest (the hyperboloid cap-normal bug the G2 pin caught is
+the cautionary tale).
+
+## Binning: the exact tangent-cone bound
+
+v70's first cut used a symmetric polar-cone bound (|u|,|v| ≤
+tan(ψmax)) — airtight but loose: the hero scene measured 57 prims/tile
+and uniform-2K measured 1792 (91% of the frame in sphere-rejects).
+The shipped bound is **exact and asymmetric** — the cross-section
+tangent trick:
+
+> the sphere's image u-extreme is the image point whose tangent line is
+> parallel to v; that line spans a tangent PLANE through the origin
+> containing the y-axis, and such a plane is tangent to the sphere
+> **iff** its x-z trace is tangent to the sphere's x-z CROSS-SECTION
+> CIRCLE (the distance conditions are the same equation). So the
+> u-range is exactly `atan2(cx,cz) ± asin(rb/dist_xz)` — the 2D
+> tangents. Same for v. `dist_xz ≤ rb` (or a tangent past vertical)
+> means that axis is unbounded — e.g. a sphere above the camera
+> genuinely spans the horizon.
+
+Hero lists dropped 57 → 12.4/px; dense 1792 → 707. The 0.1% slack on
+finite sides makes the INTEGER tile output immune to platform
+asin/atan2 ulp noise (the module's only transcendentals, once per prim
+per frame).
+
+## The 8-lane pixel batcher
+
+`renderTileVec` processes ONE prim against EIGHT rays (a tile
+row-slice), `@Vector(8, f32)`. The kind stays uniform inside the loop
+body — no masked-kind garbage, no cross-lane float ops — so every lane
+runs the scalar expression tree verbatim: **byte-identical to the
+scalar path by construction** (G7 pins it over the mixed scene and four
+dense random scenes; it works as a live assertion too — the winner
+re-trace `orelse unreachable`). The vector copysign mirrors the scalar
+one bit-for-bit including h = -0.0 (sign-bit extraction, not `<`).
+Writing G7 caught a real bug on the way: a later prim's MISS marker
+(-inf) was winning the min-hit compare and wiping earlier hits — the
+scalar path's `if (tracePrim()) |tr|` guard, as a mask, is the fix.
+
+## Measured (bench_mosaic_analytic, ReleaseFast, this sandbox, single thread)
+
+v70 first cut → v71.1 (front-to-back skip + identity fast path +
+content-sized bins + the tight ellipsoid bound) → **v72 shipped**
+(+ capsule + front-to-back draw order + per-kind bounds + behind-cull;
+the hero scene now includes capsules in the colonnade):
+
+| scene | res | v70 | v71.1 | **v72** | visited/px | ns/prim-pixel |
+|---|---|---|---|---|---|---|
+| hero48 (mixed corridor, now with capsules) | 640x360 | 3.2 | 3.2 | **3.1 ms** | 14.9 | 0.9 |
+| hero48 | 1920x1080 | 27.7 | 26.7 | **26.2 ms** | 10.4 | 1.2 |
+| corridor24 (16 oblong boxes + pipes) | 1920x1080 | — | — | **38.5 ms** | 12.4 | 1.5 |
+| dense2048 (the 2K cap, uniform random — pathological) | 640x360 | 41.0 | 25.0 | **18.5 ms** | 736 | 0.1 |
+| dense2048 | 1920x1080 | 345.0 | 196.1 | **143.3 ms** | 530 | 0.1 |
+
+The v72 A/B arms (same scene, one variable at a time, best-of-N):
+
+- **Draw order** (planned near-first vs v71's id-order fill): dense-1080p
+  **187 → 143 ms (1.30x)**, skips 66% → 81% of visits. Hero is shallow
+  (10.4 visited/px) so its win is 1.02x — the deeper the stack, the bigger
+  the win, exactly like early-Z.
+- **Per-kind bounds** (hull for boxes + dual-tangent for capsules vs the
+  v71 sphere cone): corridor-1080p **82 → 38 ms (2.12x)**, visited/px
+  69.3 → 12.4 (5.6x fewer walks). The end-on corridor pin measures the
+  hull **36x tighter** than the sphere (4 vs 144 tiles). Hero/dense move
+  1.06-1.07x (their boxes are compact).
+- SIMD: **1.5x** (hero1080) to **3.3x** (dense1080) over the scalar path
+  (same outputs, byte-identical — G7).
+- v76 ABI oracle (bench_mosaic_abi, this sandbox — the bridge's
+  render_tile loop, packed tile buffers, best-of-N): dense-1080p oracle
+  **364.0 -> 135.2 ms (2.7x)**, corridor-1080p **50.8 -> 33.0 ms (1.5x)**,
+  hero-1080p **26.5 -> 21.2 ms (1.25x)**; the full bridge frame
+  (frame+bins+all tiles) dense-1080p **468 -> 148 ms**. The oracle now
+  sits within 0.97-1.10x of the pure vec kernel (K3) and BEATS the
+  scalar module arm on every scene — the packed tile store writes a
+  cache-hot 40 KB buffer where the full-frame store scatters 83 MB.
+- Binning: **8.7x** (hero1080) / **58.7x** (dense1080) vs the unbinned
+  walk.
+- For the record vs the retired AWF: its "4.0 ms refine + ~2 ms trace"
+  1080p figure was an **8-core** estimate (its own G8 math: ~200+
+  cycles per hit pixel, single thread ≈ 40+ ms). MOSAIC's 26.2 ms is
+  single-thread over ALL 2.07 M pixels, and the tile loop is
+  embarrassingly parallel (each tile is independent — the engine's
+  compile-proven parallel-group pattern applies directly).
+
+## Memory ledger (the whole layer, at the 2K cap)
+
+```
+resident  hot rows   2048 x 16 B =  32 KB   (binning + reject reads)
+          cold rows  2048 x 48 B =  96 KB   (one 64B cache line / prim)
+transient prep       2048 x 76 B = 152 KB   ONE buffer per frame
+          plan       2048 x 22 B =  45 KB   ONE pass per frame (the draw
+                                             order + cached tile ranges,
+                                             freed after the bins fill)
+          bins       host slices sized to content (~16-32K u16 entries)
+```
+No frontier, no chunk arena, no per-worker scratch, no derived state
+that outlives the frame. At hero scale (P=48): **3 KB resident + 3 KB
+prep + 1 KB plan.** Quantization stays a SERIALIZED-form idea (the AWF
+v68 bench measured the dequant tax at +30% of its skip loop; the same
+op-bound verdict applies — the loader may pack 8 B rows and expand at
+load).
+
+## Gates (test_mosaic_analytic.zig — 25 tests, all green)
+
+- **G1** differential vs an independent oracle (its own sandwich-product
+  rotation, its own per-kind implicits — the capsule's is a
+  distance-to-segment test, deliberately NOT the product's piecewise
+  union — sampling + boolean bisection): 768-ray lattice over a mixed
+  9-prim scene (all kinds incl. a tilted capsule); t, id and glow
+  channels agree; hit/miss disagreements are arbitrated by a fine local
+  oracle (the coarse scan is blind to sub-50ms features — mosaic was
+  RIGHT both times it fired).
+- **G2** hand-derived pins: sphere entry t+normal, inside-sphere EXIT,
+  cylinder cap t=9.000 + cap normal, box face, disc rim at EXACT dyadic
+  coordinates (31/32 in, 33/32 out), glow kernel values, nearest-wins,
+  the hyperboloid asymptote ray — the A==0 linear path at the exact
+  rational t, entering through the z0 cap at t=5.0.
+- **G3** determinism: the whole frame twice, byte-identical.
+- **G4** bins: draw-ordered (bucket-nondecreasing, id-stable within a
+  bucket — the v72 contract), complete, capped, OutOfMarks loud — plus
+  the **conservativeness battery** (24 seeded-random spheres incl.
+  edge-on and straddling; every tile whose 1024 rays can hit must be in
+  the range). This is the test that would have caught AWF's 14-point
+  AABB hole.
+- **G5** normals: analytic gradient vs central finite differences on
+  side hits of all six curved kinds (the capsule's piecewise implicit is
+  C0 at the seam circles — the probes stay off them).
+- **G6** numerics: near-tangent lattice, no NaN, no drift; full-frame
+  stats sanity.
+- **G7** the vector path is the scalar path, byte-for-byte (mixed + 4
+  dense random scenes).
+- **G8** (v71) the front-to-back skip is byte-invisible AND actually
+  fires: the module render vs an independent no-skip reference assembled
+  from the public API (its own pixel walk, traceWorld/normalWorld), over
+  the mixed scene + six dense random seeds.
+- **G9** (v71) the packed hot rows (q7.8, 8 B/prim transport form):
+  round-trip, rb rounds UP (still containing), centers within half a grid
+  step, render parity > 95% id agreement with mean |dt| at the
+  quantization scale (the grazing-amplification cap documented in the
+  test), out-of-range fails loudly.
+- **G10** (v71.1) binPrim covers the EXACT image extremes at tile
+  boundaries — the slack-direction razor gate. Constructed analytically
+  (f64 conic-extreme oracle via the tangent-slope quadratic, on BOTH
+  signs and both axes, edges swept across the boundary by +-0.02 px),
+  because a sampling battery (G4) cannot be relied upon: the hole only
+  opens when an image edge lands within 0.1% of a TILE boundary. Pins
+  both razors the vs-bench caught, forever.
+- **G11** (v72) the front-to-back draw order is BYTE-INVISIBLE: the
+  module render (planned order) vs an independent id-order reference
+  assembled from the public binPrim + countMark/fillMark, byte-equal
+  over the mixed scene + six dense random seeds — these scenes carry
+  ZERO exact-f32-t ties (the only thing the reorder could move); plus
+  the order's structure (a real permutation, bucket-nondecreasing,
+  id-stable).
+- **G12** (v72) the box's projected-corner hull: 40 seeded-random
+  oblong boxes x 150 surface samples each, every in-front sample's tile
+  inside the range; the hull is >= 20% tighter than the sphere bound on
+  that population and **36x tighter on the end-on corridor pin** (4 vs
+  144 tiles); straddling boxes fall back to the sphere bound exactly;
+  fully-behind boxes bin to null (v71 binned fully-behind spheres across
+  the WHOLE screen).
+- **G13** (v72) the capsule's dual-tangent bin: 40 seeded-random
+  capsules x 168 surface samples each (side rings + both cap spheres,
+  world-rotated), every in-front sample's tile inside the range.
+- In-module: solveQuad edges (incl. the 1e-4/1e4 cancellation case),
+  the zSlab cap identities under dz < 0, and the capsule's convex-union
+  law on hand-derived rays (cap pole t=6.5, cap offset t=6.6 with the
+  (0.6, 0, -0.8) normal, side t=1.5 radial, inside-exit t=1.5 outward,
+  clear miss, the a!=b BadSpec, the z0==z1 sphere degenerate).
+
+## v71 — the comparison-driven improvement round
+
+The brief: *"Improve it further (but first compare it to other graphics
+methods. Compute and memory wise)."* The comparison (below) said the
+remaining compute waste is LIST WALKS that cannot win, and the memory
+story was already the best in the field. So v71 attacks the walk:
+
+- **Front-to-back skip** (the occlusion-culling idea every mapper/raster
+  pipeline owns, in miniature): prep computes `t_base = |oc| - rb`, a
+  LOWER bound on the prim's visible t; the pixel loop skips a prim when
+  `t_base/|d| > best_t·1.001 + 1e-4` — provably unable to win (the bound
+  chain accrues <5 ulp, the slack covers it ~3000x; pinned byte-invisible
+  by G8). Glow rows carry the never-skip sentinel (emission is additive).
+  Dense-1080p drops 345 → ~196 ms.
+- **Identity fast path**: prims whose packed rotation rows are EXACTLY
+  identity (checked by float equality at prep — a data property, not a
+  judgment call) skip the 9-flop dir rotation in the loop (15 vector ops
+  in the 8-lane path). The hero corridor (all unrotated cylinders) rides
+  it everywhere.
+- **Content-sized bins** (`buildBinsAlloc`): v70's 256-per-tile admission
+  cap silently DROPPED glows on the dense bench (the vs-field comparison
+  caught it); the cap is now the whole table and hosts size to content.
+- **Packed hot rows** (G9): the transport/streaming form — q7.8 centers
+  (3.9 mm grid, +-128 m), rb ceiled (still containing). 8 B/prim on the
+  wire, exact decode, full determinism; the doc's "loader may pack 8 B
+  rows" promise, implemented and gated.
+- **The tight ellipsoid bound** (v71.1): v70's `rb = sqrt(a²+b²+c²)` was
+  73% too fat for spheres (r·√3); the support of an ellipsoid is its
+  longest semi-axis, `rb = max(a,b,c)` — provably containing, attained at
+  the vertex. Every ellipsoid's tile range and reject sphere shrank
+  (~2.5 → 2.3 visited/px hero, 82.9 → 80.1 dense-1080p).
+
+### The binning slack law (two razors, one lesson)
+
+v70 multiplied BOTH cone bounds by the 0.1% platform-noise slack — which
+GROWS the upper bound but SHRINKS the interval whenever a LOWER bound is
+positive. The first repair divided — which shrinks it whenever a lower
+bound is negative. Each sign had its own razor, and each razor was ONE
+firing pixel in 230,400 (640p) / 2,073,600 (1080p) losing a ~1e-6 glow
+term — found by the vs-bench's splat arm (exact-cone footprint vs the
+bins) as a single-ulp glow diff, autopsied to the missing contributor,
+and reduced to the geometry: an image edge 1.2e-6 inside the true
+tangent but 2.6e-5 outside the slacked bound. The shipped form is
+sign-independent — `lo - |lo|·ε - abs`, `hi + |hi|·ε + abs` — and G10
+constructs tile-boundary razors analytically on both signs so neither
+can return. (v72 keeps the same law for the hull bound — the one slack
+policy, module-wide.)
+
+## v72 — "make it better; bold choices allowed": three moves, each measured
+
+The brief: make the concept better, any family's playbook fair game.
+Three moves shipped, each isolated by its own A/B arm:
+
+### 1. The CAPSULE — the character-limb primitive, one 64 B row
+
+A segment + radius (the spherocylinder: limbs, pills, pillars, pipes).
+The trick that keeps it quadratic: **the convex-union law**. The
+capsule = cylinder(z-slab) ∪ sphere@(0,0,z₀,r) ∪ sphere@(0,0,z₁,r) — a
+CONVEX body, so the ray's inside-set is ONE interval:
+
+```
+T_in  = min over the three pieces of the piece's interval entry
+T_out = max over the three pieces of the piece's interval exit
+```
+
+(pointwise-OR membership + convexity ⟹ one interval; no CSG tree, no
+merge passes). Then the usual near/far pick. ~75 flops fixed — three
+stable quadratics (one per piece) + min/max + select. The detail names
+which piece produced the visible bound (side vs cap sphere — never a
+flat cap, a capsule has none), and the piece priority on exact-t ties
+is side > z₀-cap > z₁-cap, deterministic. The seam is
+normal-continuous by construction (the sphere gradient at the seam
+circle IS the cylinder's radial gradient) — no crease to shade.
+
+**The ledger** (why it earns its row): the same shape as a 3-prim
+cylinder+spheres composite costs 192 B + three list entries + three
+rejects; a meshlet capsule is ~1.4 KB of vertex stream. The capsule is
+ONE row (16 B hot + 48 B cold, same as every kind), one list entry,
+one reject. CIRCULAR only (a == b enforced loudly at pack): the caps
+are spheres — and quadratic — exactly because the cross-section is a
+circle; the elliptical capsule is a quartic stadium (the torus verdict:
+the wrong side of the ledger).
+
+### 2. The front-to-back DRAW ORDER — early-Z, software-side
+
+v71's skip (a provably-conservative "this prim cannot win" reject)
+only paid off AFTER the walk happened to meet a near winner — in
+id-order lists that's a random prefix of full solves. v72 sorts the
+frame's prims by a t_base BUCKET (0.25 m near-first, id-stable within a
+bucket — a 256-entry counting sort, ~integer cost) and fills the bins
+in that order, so EVERY tile list is near-to-far: the first solves set
+best_t, everything provably-far behind the winner becomes a 3-flop
+skip. This is exactly the early-Z/overdraw-rejection idea every GPU and
+software rasterizer owns (the z-prepass rationale), applied to the
+walk order instead of the pixels.
+
+**Determinism**: the bucket is floor() of a strict-float value
+(bit-identical everywhere), the sort is integer — the order is
+deterministic by construction. Glow rows carry t_base = -1e30 → bucket
+0 → the emission still sums in PURE id order (bucket 0 is id-sorted,
+only glows ever add) — the v71 glow sums are byte-identical, pinned by
+the vs-bench's splat arm (maxdiff 0e0). The min-hit itself is
+order-independent EXCEPT on exact-f32-t ties between solids (the
+tie-break moves from id to (bucket, id)) — G11 pins these scenes carry
+zero such ties, so the reorder is byte-invisible where it matters.
+**Measured**: dense-1080p 187 → 143 ms (1.30x), skips 66% → 81%; hero
+(shallow, 10.4 visited/px) 1.02x — the win scales with stack depth,
+like every early-Z scheme.
+
+### 3. Per-kind conservative bounds — the rasterizer's hull, per kind
+
+v71 binned every prim by its bounding sphere's exact tangent cone. For
+the BOX — the architectural primitive — that sphere is up to ~1.73x
+too fat in angle on EVERY axis (rb = √(a²+b²+c²) vs the actual
+sliver). v72 bins a box by the exact screen AABB of its **8 projected
+corners**:
+
+> the perspective image of a convex polytope whose vertices are all in
+> front of the camera IS the convex hull of the projected vertices —
+> proof: the gnomonic map takes q = Σλᵢvᵢ to Σμᵢπ(vᵢ) with
+> μᵢ = λᵢzᵢ/Σλⱼzⱼ ≥ 0 (a convex combination, renormalized by depth).
+
+ZERO transcendentals on that path (+,-,*,/ only — correctly rounded,
+bit-identical on every platform; the 0.1% slack only covers the ½-ulp
+rounding of the 8 divisions). A straddling box (any corner behind the
+camera plane) falls back to the sphere bound — its image genuinely
+wraps the horizon. The CAPSULE bins by the per-axis UNION of its two
+end spheres' exact tangent ranges (sound: the capsule IS the convex
+hull of its two cap balls, and hull(images) ⊆ AABB of the union). And
+the **behind-cull**: a prim whose whole body sits at z < S_NEAR is
+unreachable (the pinhole ray's t IS its z) and bins to null — v71
+binned fully-behind spheres across the WHOLE screen (the tangent math
+has no sign check) and then rejected them per pixel, for nothing.
+
+**Measured**: corridor-1080p (16 oblong boxes) 82 → 38 ms (**2.12x**),
+visited/px 69.3 → 12.4; the end-on pin is **36x tighter** (4 vs 144
+tiles). Compact-box scenes move 1.06-1.07x — the hull pays where
+oblongs live, which is where boxes live.
+
+## MOSAIC vs the field (bench_mosaic_vs, v72 — same scenes, same sandbox)
+
+Every family IMPLEMENTED in the bench, timed on the same content, scored
+against MOSAIC's exact outputs (see bench_mosaic_vs.zig for the arms'
+honest caveats — e.g. the march family simply cannot represent
+paraboloid/hyperboloid/disc, and those prims drop out of its scene):
+
+| arm (hero48 @1080p) | frame | vs MOSAIC | resident memory |
+|---|---|---|---|
+| **MOSAIC** | **26.6 ms** (v71.1: 27.5) | 1x | **3.1 KB** (64 B/prim) + 3.6 KB prep |
+| SDF sphere trace (naive whole-field) | 9,961 ms | 374x | 3.1 KB + authored SDF per shape |
+| SDF sphere trace (tile-binned march) | 749 ms | 28x | 3.1 KB |
+| DDA voxel field 64³ (u16 id/voxel) | 539 ms | 20x | 516 KB (grid) + 1 MB build scratch |
+| DDA voxel field 128³ | 896 ms | 34x | 4.1 MB + 8 MB build scratch |
+| MESH raster (24-seg, creases) | 104 ms | 3.9x | 327 KB static + 161 KB frame |
+| SPLAT (splat-major footprints) | n/a (glow arm) | — | 24 B/splat + 8 B/splat sort scratch |
+
+| arm (dense2048 @1080p) | frame | vs MOSAIC | resident memory |
+|---|---|---|---|
+| **MOSAIC** | **152 ms** (v71.1: 188) | 1x | **128 KB** + 152 KB prep + content bins |
+| SDF naive (quarter-res 320x180!) | 12,822 ms | 84x (at 1/36 the pixels) | 128 KB |
+| SDF binned march | 17,693 ms | 116x | 128 KB |
+| DDA 64³ | 3,084 ms | 20x | 627 KB |
+| DDA 128³ | 3,837 ms | 25x | 4.2 MB |
+| MESH raster | 4,354 ms | 29x | 13.0 MB static + 6.2 MB frame |
+
+**Quality vs MOSAIC's exact outputs** (same-id pixels): the SDF march's
+t carries its epsilon (mean 0.4 mm, max 38 mm — the family's own
+accuracy limit); DDA refines exactly but picks the WRONG PRIM on 35% of
+dense hit pixels (one id per voxel loses the min-hit under overlap);
+MESH lands at 7 mm mean |dt| (chords) and 0.93°/3.6° mean normal error
+(smooth shading across facets; box edge bands at exactly 90°). MOSAIC is
+exact by construction — t, id, normals and glow all come from the same
+fixed expression tree the differential pins.
+
+**The sort-free doctrine, proven bit-exactly**: after the footprint fix,
+the SPLAT arm (splat-major, id-order adds) is BYTE-IDENTICAL to MOSAIC's
+ray-major glow walk, and every other arm's glow channels are
+byte-identical too — additive emission composes without the sort the
+blended-splat pipeline pays 28 ns/splat for (LSD radix, measured in the
+bench: 8.1 µs @ 256, 1.85 ms @ 65,536, per frame).
+
+## What it does not claim (honest, as always)
+
+- tori, knots, gyroids stay MESHLET (the lilac rule admits per object;
+  a quartic torus solve is the wrong side of the flop ledger), and the
+  elliptical capsule joins them (quartic stadium — which is why the v72
+  capsule is circular-only).
+- the edge-on DISC is the known remaining binning fat (its bounding
+  sphere over-covers a thin sliver); the exact conic-dual tangent bound
+  is future work, documented at binPrim.
+- no CSG unions (separate prims compose via min-hit); the only
+  intersection is the slab clip that caps things.
+- glow is deliberately UNOCCLUDED additive (the starfield doctrine);
+  occluded emission is the host shader's job — it has the z.
+- no LOD (it would break bit-exactness — the AWF verdict, kept).
+- single-threaded numbers; tile-parallelism is trivial but not wired.
+
+## Status
+
+The AWF slot (now the Mosaic analytic slot): an engine module + the
+differential gate + the bench, re-run every build
+(`scripts/build_engine.sh --test`, suite `test_mosaic_analytic`;
+`bench_mosaic_analytic` for the ledger, `bench_mosaic_vs` for the family
+comparison) — and, since **v74, WIRED TO HOSTS**: the C ABI bridge
+(`runtime/src/lila_mosaic.zig` + `lila.h`'s ABI 8 surface — build / frame /
+bins / row pointers / the oracle render_tile / exact trace+normal probes,
+with the wasm tier's thin twins) turns the module's outputs into the
+analytic GPU feed: the engine produces the table, the per-frame constants
+and the near-to-far walk lists; the host's shader evaluates the same
+closed-form expression tree. The bridge gate is `test_mosaic_abi` (every
+byte it serves == direct module use) + the c_host `mosaic_host` leg. Since
+**v75 the feed has a REAL GPU CONSUMER in the gate**: the wgpu host's
+`--probe-mosaic` leg (verify_gpu.sh leg 12) renders the whole frame with
+the engine's own scalar pixel law ported op-for-op to WGSL and compares
+against `lila_mosaic_render_tile` over every pixel — the winner id pinned
+EXACT, zq within one 0.25mm quantum, t/normals/glow within tolerances
+MEASURED on llvmpipe (it contracts FMA; an IEEE-faithful GPU should reach
+byte parity). The leg's foreign-kind-byte refusal found the pre-v75
+bridge TRAPPING on out-of-range kind bytes where lila.h promised -3
+`bad-spec` — fixed at the bridge, pinned three ways (the ABI gate A6b,
+mosaic_host.c, the GPU leg). Since **v76 the ABI oracle runs the module's
+8-LANE production kernel**: `renderTilePackedVec` (the vec loop with the
+packed tile store — the full-frame store the v74 oracle fell back to
+scalar for) serves `lila_mosaic_render_tile`, bit-identical (G7b + A4,
+which now cross-checks the vec bridge against the module's scalar path
+through the ABI), 1.25x-2.7x faster per oracle frame (bench_mosaic_abi,
+this sandbox; the GPU leg's parity numbers did not move by one ULP).
+The VM-opcode half (game code authoring
+prims directly) remains future work — the host-authored plane is the
+doctrine-compatible wire (the texmap precedent: host-installed render
+content). The WGSL shader path (compiler/src/opt/wgsl.rs + forge/wgslpgo.rs)
+is untouched and independent.

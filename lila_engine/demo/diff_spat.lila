@@ -1,0 +1,94 @@
+// diff_spat -- v24 differential proof cart: collide enter/exit edges under
+// MOVEMENT (contacts form, dissolve, re-form), kills INSIDE enter handlers
+// (the inline-fire + liveness-skip path), chained groups, and liveness churn
+// from outside the scans. Every event class the spatial service and the
+// legacy nested loop must reproduce bit-identically.
+//
+// A/B protocol: this file compiles with the SPATIAL service; `spatial: false`
+// in the game block compiles the legacy nested loops. 600-frame snapshots of
+// BOTH builds must be byte-identical (scripts prove it in the worklog).
+
+game { title: "DIFF-SPAT"  width: 256  height: 256  wrap: false }
+
+global {
+  f: u16 = 0        // frame
+  ent_scout: u16 = 0
+  ent_drone: u16 = 0
+  ent_turret: u16 = 0
+  enters_sd: u16 = 0   // Scout/Drone enter events
+  exits_sd: u16 = 0    // Scout/Drone exit events
+  enters_st: u16 = 0   // Scout/Turret enter events
+  exits_dt: u16 = 0    // Drone/Turret exit events
+  kills_in_handler: u16 = 0
+  churn_kills: u16 = 0
+  checksum: u16 = 0    // rolling state digest: every event folds in
+}
+
+entity Scout   { x: fixed  y: fixed  vx: fixed  vy: fixed  t: u16 = 0 }
+entity Drone   { x: fixed  y: fixed  vx: fixed  vy: fixed  t: u16 = 0 }
+entity Turret  { x: fixed  y: fixed  t: u16 = 0 }
+
+fn digest(v: u16) { checksum = checksum * 3 + v + 1; }
+
+fn enter_sd(a: Scout, b: Drone) {
+  enters_sd += 1;
+  call digest(1);
+  // the hard path: kill the partner INSIDE the enter handler. The legacy
+  // loop's FOR_ADV must skip this slot for the rest of the scan; the
+  // spatial service's liveness re-check must skip it identically.
+  if (b.t % 4 == 0) { kills_in_handler += 1; kill b; }
+}
+
+fn exit_sd(a: Scout) { exits_sd += 1; call digest(2); }
+fn enter_st(a: Scout, b: Turret) { enters_st += 1; call digest(3); }
+fn exit_dt(a: Drone) { exits_dt += 1; call digest(4); }
+
+// chained groups (the topology the old FORGE bug forbade): S-D, S-T, D-T
+collide Scout vs Drone (9) enter { enter_sd }
+collide Scout vs Drone (9) exit { exit_sd }
+collide Scout vs Turret (7) enter { enter_st }
+collide Drone vs Turret (11) exit { exit_dt }
+
+fn spawn_at(t: u16) {
+  if (t == 0 && ent_scout < 120) {
+    spawn Scout { x: fixed(rand(240)) + 8.0, y: fixed(rand(240)) + 8.0,
+                  vx: fixed(rand(64)) * 0.06 - 2.0, vy: fixed(rand(64)) * 0.06 - 2.0 };
+    ent_scout += 1;
+  }
+  if (t == 1 && ent_drone < 120) {
+    spawn Drone { x: fixed(rand(240)) + 8.0, y: fixed(rand(240)) + 8.0,
+                  vx: fixed(rand(64)) * 0.06 - 2.0, vy: fixed(rand(64)) * 0.06 - 2.0 };
+    ent_drone += 1;
+  }
+  if (t == 2 && ent_turret < 60) {
+    spawn Turret { x: fixed(rand(240)) + 8.0, y: fixed(rand(240)) + 8.0 };
+    ent_turret += 1;
+  }
+}
+
+fn update() {
+  f += 1;
+  // fill the field in the first 100 frames (each frame one of each kind)
+  if (f < 100) { call spawn_at(0); call spawn_at(1); call spawn_at(2); }
+
+  // movement with bounce (contacts form + dissolve + re-form)
+  for (s: Scout) {
+    s.x += s.vx;  s.y += s.vy;  s.t += 1;
+    if (s.x > 248.0) { s.vx = 0.0 - s.vx; }
+    if (s.x < 8.0)   { s.vx = 0.0 - s.vx; }
+    if (s.y > 248.0) { s.vy = 0.0 - s.vy; }
+    if (s.y < 8.0)   { s.vy = 0.0 - s.vy; }
+  }
+  for (d: Drone) {
+    d.x += d.vx;  d.y += d.vy;  d.t += 1;
+    if (d.x > 248.0) { d.vx = 0.0 - d.vx; }
+    if (d.x < 8.0)   { d.vx = 0.0 - d.vx; }
+    if (d.y > 248.0) { d.vy = 0.0 - d.vy; }
+    if (d.y < 8.0)   { d.vy = 0.0 - d.vy; }
+    // churn: kills OUTSIDE handlers, deterministic by frame+index
+    if (d.t > 200 && (d.t % 97) == 0 && f > 150) { churn_kills += 1; kill d; }
+  }
+  for (tr: Turret) { tr.t += 1; }
+}
+
+fn draw() {}

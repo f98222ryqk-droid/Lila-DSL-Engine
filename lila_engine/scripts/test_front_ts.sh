@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# scripts/test_front_ts.sh — the TypeScript frontend's acceptance gate.
+#
+# 1. Builds EVERY example in demo/front/*.ts with the real compiler, and runs
+#    `lilac front --emit-lila` on each (which also proves the emitted LILA
+#    compiles: the verb runs it through the parser, checker and codegen).
+# 2. Checks that a handful of things that CANNOT fit LILA stay loud — a named
+#    rejection with a fix, never a crash and never a false pass.
+#
+# Any failure prints the file and the compiler's message, and exits non-zero.
+#
+#   scripts/test_front_ts.sh
+#   LILAC=/path/to/lilac scripts/test_front_ts.sh
+#
+# Needs the compiler built once:  cd compiler && cargo build --release
+
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LILAC="${LILAC:-$ROOT/compiler/target/release/lilac}"
+
+if [ ! -x "$LILAC" ]; then
+    echo "error: no lilac at '$LILAC'" >&2
+    echo "       build it first: cd compiler && cargo build --release" >&2
+    exit 2
+fi
+
+cd "$ROOT" || exit 2
+
+n=0
+fail=0
+for f in demo/front/*.ts; do
+    [ -e "$f" ] || continue
+    n=$((n + 1))
+
+    out="$("$LILAC" front "$f" --emit-lila 2>&1)"
+    if [ $? -ne 0 ]; then
+        echo "FAIL front $f"
+        echo "$out" | sed 's/^/    /'
+        fail=$((fail + 1))
+        continue
+    fi
+
+    out="$("$LILAC" build "$f" 2>&1)"
+    if [ $? -ne 0 ]; then
+        echo "FAIL build $f"
+        echo "$out" | sed 's/^/    /'
+        fail=$((fail + 1))
+        continue
+    fi
+
+    echo "ok   $f  ($(echo "$out" | head -1 | sed 's/.*(\(.*\)).*/\1/'))"
+done
+
+# ---- Math.atan2 must WORK: it lands on the CORDIC opcode -------------------
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+cat >"$TMP/atan2.ts" <<'EOF'
+let dx = 0.0;
+let dy = 0.0;
+function update() {
+    dx = 1.0;
+    dy = 2.0;
+    const aim = Math.atan2(dy - 32.0, dx - 48.0);
+    const sx = Math.sin(aim);
+    const rad = Lila.rad(aim);
+    dy = dy + sx + rad;
+}
+EOF
+wired=0
+out="$("$LILAC" front "$TMP/atan2.ts" --emit-lila 2>&1)"
+if [ $? -ne 0 ]; then
+    echo "FAIL atan2: Math.atan2 must be accepted"
+    echo "$out" | sed 's/^/    /'
+    fail=$((fail + 1))
+elif ! echo "$out" | grep -q "atan2("; then
+    echo "FAIL atan2: the emitted LILA does not call atan2(...)"
+    echo "$out" | sed 's/^/    /'
+    fail=$((fail + 1))
+elif ! echo "$out" | grep -q "rad("; then
+    echo "FAIL atan2: Lila.rad did not emit the rad(...) conversion"
+    echo "$out" | sed 's/^/    /'
+    fail=$((fail + 1))
+elif ! echo "$out" | grep -q "not JS radians"; then
+    echo "FAIL atan2: no warning that the result is an angle, not radians"
+    echo "$out" | sed 's/^/    /'
+    fail=$((fail + 1))
+elif ! "$LILAC" build "$TMP/atan2.ts" >/dev/null 2>&1; then
+    echo "FAIL atan2: the emitted LILA does not compile"
+    fail=$((fail + 1))
+else
+    wired=$((wired + 1))
+    echo "ok   Math.atan2 -> atan2 (builds, emits the intrinsic, warns about units)"
+fi
+
+# ---- the rejects that must stay loud, each with a plain fix ----------------
+rejects=0
+expect_reject() { # name, marker in the message, source
+    local name="$1" marker="$2" src="$3"
+    local f="$TMP/$name.ts" out
+    printf '%s\n' "$src" >"$f"
+    out="$("$LILAC" front "$f" 2>&1)"
+    if [ $? -eq 0 ]; then
+        echo "FAIL reject $name — the frontend accepted it"
+        fail=$((fail + 1))
+        return
+    fi
+    if echo "$out" | grep -qi "panicked"; then
+        echo "FAIL reject $name — the frontend crashed"
+        echo "$out" | sed 's/^/    /'
+        fail=$((fail + 1))
+        return
+    fi
+    if ! echo "$out" | grep -q "$marker"; then
+        echo "FAIL reject $name — the message does not say '$marker'"
+        echo "$out" | sed 's/^/    /'
+        fail=$((fail + 1))
+        return
+    fi
+    rejects=$((rejects + 1))
+    echo "ok   reject $name"
+}
+
+expect_reject closure "captures" \
+    'function update() { let k = 2; const f = (x: number) => x * k; }'
+expect_reject atan2_plain_number "not a radian number" \
+    'let dy = 0.0; function update() { const aim = Math.atan2(1.0, 2.0); dy = aim + 1.0; }'
+expect_reject host_object "no method" \
+    'function update() { let o = 1.0; o.step(); }'
+expect_reject new_in_function "Lila.spawn" \
+    'class B { x: number = 0; } function update() { let b = new B(); }'
+expect_reject string_value "textSource" \
+    'const label = "SCORE";'
+expect_reject template_value "template literal" \
+    'function update() { let s = `hi ${1}`; }'
+
+# ---- a WARNING is not an error: recursion over a local array ----------------
+# The local-array lowering never allocates (the cells are cart state), so a fn
+# that calls itself shares them. That builds, and says so.
+cat >"$TMP/recur.ts" <<'EOF'
+function burst(n: number) {
+    const tmp = [1.0, 2.0];
+    if (n > 0) { burst(n - 1); }
+}
+function update() { burst(3); }
+EOF
+warns=0
+out="$("$LILAC" build "$TMP/recur.ts" 2>&1)"
+if [ $? -ne 0 ]; then
+    echo "FAIL warn: a recursive fn with a local array must still build"
+    echo "$out" | sed 's/^/    /'
+    fail=$((fail + 1))
+elif ! echo "$out" | grep -q "warning\[law-3/collections\]"; then
+    echo "FAIL warn: no warning for a recursive fn with a local array"
+    echo "$out" | sed 's/^/    /'
+    fail=$((fail + 1))
+elif ! echo "$out" | grep -q "declares a local array and calls itself"; then
+    echo "FAIL warn: the warning does not say what is wrong"
+    echo "$out" | sed 's/^/    /'
+    fail=$((fail + 1))
+else
+    warns=$((warns + 1))
+    echo "ok   warn recursion with a local array"
+fi
+
+echo
+if [ "$n" -lt 5 ]; then
+    echo "FAIL: expected at least 5 TypeScript examples in demo/front/, found $n"
+    exit 1
+fi
+if [ "$fail" -ne 0 ]; then
+    echo "FAIL: $fail of $n examples / $rejects rejections did not behave"
+    exit 1
+fi
+echo "PASS: all $n TypeScript examples build to .libyte; $wired atan2 wiring; $rejects rejections stay loud; $warns warning checked"
