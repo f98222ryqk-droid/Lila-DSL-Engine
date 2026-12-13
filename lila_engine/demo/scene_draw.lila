@@ -1,0 +1,28 @@
+// v92 6.7: per-entity draw fn (the documented form: `fn draw(e: Type)`).
+// A parented child draws at its WORLD position; the sprite y adds the #bob
+// track and the sprite scale comes from the #scale track (own rate x2).
+game { title: "SCENE-DRAW"  width: 256  height: 256  wrap: false  capacity { entities: 16 } }
+
+entity Node { x: fixed  y: fixed  vx: fixed  vy: fixed  scale: fixed }
+
+sprite #dot (2) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0xFFFFFF }
+text { #HUD: "X" }
+
+anim #bob   { keys: [ (0,0), (32,80), (64,0) ] }
+
+global { t: u16 = 0 }
+
+fn update() { t += 1; }
+fn update(e: Node) { e.scale = 1.0; }
+
+fn draw(e: Node) {
+  draw(#dot, e.x, e.y, 0, e.scale, 0xFFFFFFFF);
+  draw_text(#HUD, e.x, e.y - 2.0, 0xFFFFFFFF);
+  draw_num(7, e.x, e.y + 1.0, 0xFFFFFFFF);
+}
+
+fn init() {
+  let root = spawn Node { x: 64.0, y: 32.0, vx: 0.5, vy: 0.0, scale: 1.0 };
+  let kid = spawn Node { x: 8.0, y: 0.0, vx: 0.0, vy: 0.0, scale: 1.0, parent: root };
+}
+fn draw() { }

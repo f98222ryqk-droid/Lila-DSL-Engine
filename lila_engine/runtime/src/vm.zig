@@ -2174,7 +2174,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const off = drawParentOffset();
             x +%= off[0];
             y +%= off[1];
-            c.draw_probe[0] = x; c.draw_probe[1] = y;
+            c.draw_probe[0] = x; c.draw_probe[1] = y; c.draw_probe[8] = scale;
             render.drawSprite(@as(u32, @bitCast(a)) & 0xFFFF, x, y, rot, scale, @bitCast(rgba));
         },
         c.OP_DRAW_TEXT => {

@@ -627,3 +627,19 @@ the two builds and the fusion/extra tables.
   not compile before the turn ended.
 - Animation second property: NOT STARTED.
 - Goldens stay GREEN; scene gate unchanged (3 cases).
+
+### Milestone 6.7b — draw offset PROVEN; anim still open
+- Correct per-entity draw form is `fn draw(e: Type)` (docs LANGUAGE.md and
+  every demo). `fn draw_node(n: Node)` is NOT a draw fn — that caused the
+  earlier checker rejection.
+- `scripts/test_scene_draw.sh` PASS: child (local 8,0) of a root moving at
+  0.5, frame 33 sprite raw (22656,8192), text (22656,7680), number
+  (22656,8448) = child world (88.5,32) + each local offset. All exact.
+- Rendering sprite/text/number all take the world offset.
+- ANIM OPEN BUG: `anim(#bob, 32)` evaluated to 0 in a minimal cart AND in
+  repo demo render_sphere_plain (probe y had no bob). Disasm shows
+  `ANIM 0` and `domain anim: [#bob]`. Next: check ctx.anims length at
+  compile and c.n_anims after load.
+- Engine has NO anim modes (docs: Hermite keys, wraps at duration) — a
+  pingpong mode does not exist; linear-only would be the only option.
+- Goldens 90/90 + 9/9.
