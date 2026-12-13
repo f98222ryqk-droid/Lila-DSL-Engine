@@ -401,6 +401,11 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("mosaic stream profile: zbuffer={} light3d={} fog3d={}\n", .{
         c.zbuf3d, c.light3d, c.fog3d,
     });
+    // v93 slice 5: lock the float environment on this native entry (FTZ and
+    // DAZ off) and restore the caller's value on exit. Wasm has no such
+    // register, so the lock reports "not applicable" there.
+    const fp_saved = @import("fpenv.zig").lock();
+    defer @import("fpenv.zig").restore(fp_saved);
     // v93 slice 2c: reserve the OutArena STREAM overflow (address space only;
     // a cart that never passes MAX_VERTS touches no byte of it).
     @import("render.zig").reserveOverflow();

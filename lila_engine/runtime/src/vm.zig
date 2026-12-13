@@ -661,9 +661,12 @@ inline fn hRandMax() void {
 }
 inline fn hI2F() void { const x = pop(); push(x *% 256); }
 inline fn hF2I() void { const x = pop(); push(x >> 8); }
-inline fn hF32Add() void { const yv = pop(); const xv = pop(); push(@bitCast(ff.add(@bitCast(xv), @bitCast(yv)))); }
-inline fn hF32Sub() void { const yv = pop(); const xv = pop(); push(@bitCast(ff.sub(@bitCast(xv), @bitCast(yv)))); }
-inline fn hF32Mul() void { const yv = pop(); const xv = pop(); push(@bitCast(ff.mul(@bitCast(xv), @bitCast(yv)))); }
+// v93 slice 5: every f32 RESULT is canonical before it can reach memory, so
+// -0.0 never lands as 0x80000000 and a NaN payload never depends on the
+// host. Carts that produce neither value see identical bits (goldens hold).
+inline fn hF32Add() void { const yv = pop(); const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.add(@bitCast(xv), @bitCast(yv)))))); }
+inline fn hF32Sub() void { const yv = pop(); const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.sub(@bitCast(xv), @bitCast(yv)))))); }
+inline fn hF32Mul() void { const yv = pop(); const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.mul(@bitCast(xv), @bitCast(yv)))))); }
 inline fn hF64Add() void {
     const h2: u32 = @bitCast(pop()); const l2: u32 = @bitCast(pop());
     const h1: u32 = @bitCast(pop()); const l1: u32 = @bitCast(pop());
@@ -975,17 +978,17 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
         c.OP_F32_ADD => hF32Add(),
         c.OP_F32_SUB => hF32Sub(),
         c.OP_F32_MUL => hF32Mul(),
-        c.OP_F32_DIV => { const yv = pop(); const xv = pop(); push(@bitCast(ff.div(@bitCast(xv), @bitCast(yv)))); },
-        c.OP_F32_SQRT => { const xv = pop(); push(@bitCast(ff.sqrt(@bitCast(xv)))); },
+        c.OP_F32_DIV => { const yv = pop(); const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.div(@bitCast(xv), @bitCast(yv)))))); },
+        c.OP_F32_SQRT => { const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.sqrt(@bitCast(xv)))))); },
         c.OP_F32_EQ => { const yv = pop(); const xv = pop(); push(if (ff.eq(@bitCast(xv), @bitCast(yv))) 1 else 0); },
         c.OP_F32_NE => { const yv = pop(); const xv = pop(); push(if (ff.eq(@bitCast(xv), @bitCast(yv))) 0 else 1); },
         c.OP_F32_LT => { const yv = pop(); const xv = pop(); push(if (ff.lt(@bitCast(xv), @bitCast(yv))) 1 else 0); },
         c.OP_F32_GT => { const yv = pop(); const xv = pop(); push(if (ff.lt(@bitCast(yv), @bitCast(xv))) 1 else 0); },
         c.OP_F32_LE => { const yv = pop(); const xv = pop(); push(if (ff.le(@bitCast(xv), @bitCast(yv))) 1 else 0); },
         c.OP_F32_GE => { const yv = pop(); const xv = pop(); push(if (ff.le(@bitCast(yv), @bitCast(xv))) 1 else 0); },
-        c.OP_I2F32 => { const xv = pop(); push(@bitCast(ff.fromI32(xv))); },
+        c.OP_I2F32 => { const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.fromI32(xv))))); },
         c.OP_F322I => { const xv = pop(); push(ff.toI32(@bitCast(xv))); },
-        c.OP_FIX2F32 => { const xv = pop(); push(@bitCast(ff.fromFix(xv))); },
+        c.OP_FIX2F32 => { const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.fromFix(xv))))); },
         c.OP_F322FIX => { const xv = pop(); push(ff.toFix(@bitCast(xv))); },
 
         // ---------------- v23.1: f64 (two-cell convention, low first) --------

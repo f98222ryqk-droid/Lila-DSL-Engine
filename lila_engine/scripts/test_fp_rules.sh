@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/test_fp_rules.sh — Phase 2 float-rule audit.
+# scripts/test_fp_rules.sh — float-rule audit (v93 slice 5 rules).
 #
 # Zig 0.16 rejects `-ffp-contract=off` and `-fno-fast-math` on the CLI, so the
 # rules are enforced at the source level plus the language default:
@@ -8,8 +8,11 @@
 #   * Implicit contraction is not performed by Zig arithmetic; FMA only
 #     happens when the source writes `@mulAdd` — forbidden until the explicit
 #     OP_FMA_F32 lowering lands.
-#   * FTZ/DAZ live in MXCSR; nothing may write it (`ldmxcsr`), and no
+#   * FTZ/DAZ live in MXCSR. Since slice 5 exactly ONE module may touch that
+#     register: `runtime/src/fpenv.zig`, and only to CLEAR the two bits
+#     (`& ~MASK_BOTH`). Nothing else may write it, and no
 #     `_MM_SET_FLUSH_ZERO_MODE`-style build define may turn them on.
+#   * The fast-math path is a module switch that must default to OFF.
 #
 #   scripts/test_fp_rules.sh
 set -u
@@ -35,8 +38,33 @@ check_zero() { # name, perl-regex, paths...
 
 check_zero "no fast-math scope" '@setFloatMode\(\s*\.optimized' runtime/src
 check_zero "no implicit FMA (@mulAdd) before OP_FMA_F32" '@mulAdd' runtime/src
-check_zero "no MXCSR writes (FTZ/DAZ stay off)" 'ldmxcsr|stmxcsr' runtime/src
 check_zero "no fast-math build define" 'FAST_MATH|FLUSH_ZERO|DENORMALS_ZERO' runtime/src compiler/src
+
+# MXCSR: allowed in fpenv.zig only, and only in the read/write helpers.
+mxcsr_outside="$(grep -rnE 'ldmxcsr|stmxcsr' runtime/src --include='*.zig' \
+    | grep -vE ':[0-9]+: *//' \
+    | grep -v '^runtime/src/fpenv\.zig:' || true)"
+if [ -n "$mxcsr_outside" ]; then
+    echo "FAIL: MXCSR touched outside fpenv.zig"
+    echo "$mxcsr_outside" | head -5 | sed 's/^/  /'
+    bad=1
+else
+    echo "ok   MXCSR only in fpenv.zig ($(grep -cE 'ldmxcsr|stmxcsr' runtime/src/fpenv.zig) instructions)"
+fi
+
+# fpenv must clear both bits and never set them.
+if grep -q 'old & ~MASK_BOTH' runtime/src/fpenv.zig; then
+    echo "ok   fpenv clears FTZ|DAZ (old & ~MASK_BOTH)"
+else
+    echo "FAIL: fpenv does not clear FTZ|DAZ"
+    bad=1
+fi
+if grep -qE 'write\([^)]*\|' runtime/src/fpenv.zig; then
+    echo "FAIL: fpenv sets a float-control bit"
+    bad=1
+else
+    echo "ok   fpenv never sets FTZ|DAZ"
+fi
 
 # the canonicalization helper must exist and be documented
 if grep -q 'pub fn canonF32' runtime/src/core.zig; then
@@ -46,8 +74,16 @@ else
     bad=1
 fi
 
+# fast math is a switch and it must be OFF by default
+if grep -qE '^pub var fast_enabled: bool = false;' runtime/src/fmath.zig; then
+    echo "ok   fast math defaults to the exact path"
+else
+    echo "FAIL: fmath.fast_enabled is not false by default"
+    bad=1
+fi
+
 if [ "$bad" -ne 0 ]; then
     echo "FAIL: float rules"
     exit 1
 fi
-echo "PASS: float rules (IEEE default, no contraction, no FTZ/DAZ, canonF32)"
+echo "PASS: float rules (IEEE default, no contraction, FTZ/DAZ cleared and locked in fpenv, canonF32, fast math off)"

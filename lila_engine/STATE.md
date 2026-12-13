@@ -180,3 +180,21 @@ Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; f
   and matches the legacy iterator on all 513 start points.
 - Goldens untouched: 90/90 + 9/9. New gate `test_gen_handles.sh` (6 tests).
   2d stays parked.
+
+## v93 slice 5 (2026-12-13)
+- Float environment lock in `fpenv.zig`: FTZ/DAZ cleared on every native
+  entry, old MXCSR saved and restored; wasm needs nothing (no such state)
+  and says so. Measured `MXCSR=0x1F80`, FTZ 0, DAZ 0 after `lock()`.
+- `canonF32` at **7 f32 producer sites** in `vm.zig` (`-0.0` → `+0.0`, any NaN
+  → `0x7FC00000`). **0 of 3 carts affected** — goldens bit-identical.
+- `fmath.zig`: no-libm fast path for sin/cos/atan2/exp/log/sqrt, exact path
+  is the default (`fast_enabled = false`). Max error sin 3.8e-6, cos 4.0e-6,
+  atan2 4.9e-6, exp 3.2e-6 (rel), log 9.5e-7 (rel), sqrt 0 ULP; limit 1e-5.
+- `bits.zig`: rotate/mask/popcount/clz/ctz/bswap + vector popcount behind a
+  target-feature check; live path `x86 sse2 (16B vector)`; scalar and vector
+  agree on 4096 B. `entity.count`/`nextLive` use the helpers.
+- `rng.zig`: SplitMix64 + WyRand, fixed seed, new work only (no cart reaches
+  them; `ADDR_RAND` unchanged).
+- New gate `test_hw_intrinsics.sh` (6 own tests + goldens + map_print +
+  guard). `test_fp_rules.sh` re-scoped to "MXCSR only in fpenv.zig".
+- Goldens untouched: 90/90 + 9/9. 2d stays parked.

@@ -80,6 +80,18 @@ pub fn main() void {
             if (ent.isAlive(ty, i)) max_gen = @max(max_gen, ent.genOf(ty, i));
         }
     }
+    // v93 slice 5: the float environment and the SIMD path that is active.
+    const fpenv = @import("fpenv.zig");
+    const bits = @import("bits.zig");
+    std.debug.print("\nEnvironment:\n", .{});
+    std.debug.print("  float mode: {s} (MXCSR=0x{X}, FTZ {s}, DAZ {s})\n", .{
+        if (fpenv.isLocked()) "locked" else "UNLOCKED",
+        fpenv.bits(),
+        if ((fpenv.bits() & fpenv.FTZ_BIT) == 0) "off" else "ON",
+        if ((fpenv.bits() & fpenv.DAZ_BIT) == 0) "off" else "ON",
+    });
+    std.debug.print("  simd path: {s}\n", .{bits.pathName()});
+
     std.debug.print("\nHandles:\n", .{});
     std.debug.print("  live={d} free_list={d} max_live_gen={d} (slots/type cap {d})\n", .{
         live, ent.free_n, max_gen, c.MAX_ENT,

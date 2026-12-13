@@ -1224,3 +1224,97 @@ crossed exactly; free list holds 128 entries after the boundary test;
   move_slide, scene_draw, scene_tree, spatial_grid, ui_layout).
 
 **2d stays parked** until the owner approves the golden re-bless.
+
+---
+
+## v93 slice 5 (2026-12-13) — hardware float rules and fast math
+
+**1. Float environment lock (`runtime/src/fpenv.zig`).** `lock()` reads
+MXCSR, clears FTZ (bit 15) and DAZ (bit 6), returns the old value; `restore()`
+writes it back. `runner.main` calls `lock()` as it enters and `restore()` on
+every exit path (`defer`). **Wasm is exempt by design and needs nothing:**
+wasm32 has no FTZ/DAZ state — its float operations are IEEE-754 with
+subnormals preserved — so `applicable()` is false, `bits()` returns 0 and
+`isLocked()` returns true. Measured on this host: `MXCSR=0x1F80`, FTZ 0,
+DAZ 0, `locked=true` after a call, and setting the bits by hand
+(`0x9FC0`) then locking returns to `0x1F80`.
+
+Root cause found while wiring it (logged because it cost two failed builds):
+Zig 0.16's internal x86 assembler accepts `stmxcsr`/`ldmxcsr` **only** with a
+memory constraint. `stmxcsr` works as an `"=m"` output. `ldmxcsr` with
+`"m"` as an *input* emits a register encoding and raises a general protection
+fault in ReleaseSafe (reproduced in a scratch file, then reproduced inside
+`runner`). `[%[p]]`, `(%[p])`, `dword ptr [%[p]]` are all rejected outright;
+`"=*m"`/`"*m"` are not valid constraints. Working form: write the value
+through a **volatile store** into a static slot and name that slot with an
+`"=m"` operand. The module documents this; the engine entry is single-threaded.
+
+**2. Canonical float stores.** `core.canonF32` (already present and tested)
+is now called at **every f32 producer**, so no float that can reach memory is
+stored with a second bit pattern: `hF32Add`, `hF32Sub`, `hF32Mul`,
+`OP_F32_DIV`, `OP_F32_SQRT`, `OP_I2F32`, `OP_FIX2F32` = **7 sites** in
+`vm.zig`. `-0.0` becomes `+0.0`; any NaN payload becomes the quiet
+`0x7FC00000`; every other value keeps its bits.
+**Carts affected: 0 of 3** (diff_core, micro, test_states_fixture) — the
+goldens are bit-identical, so none of them produces `-0.0` or a NaN. Measured,
+not assumed: the state gate ran before and after the wiring.
+
+**3. No-libm fast math (`runtime/src/fmath.zig`).** Exact path is the
+default (`fast_enabled = false`); every public function forwards to the
+intrinsic. The fast path is pure f32 arithmetic — Cody-Waite reduction plus
+odd/even polynomials for `sin`/`cos`, a folded 5-term poly for `atan2`, range
+reduction to `2^k` for `exp`, mantissa split plus a `2*atanh` series for
+`log`, and `@sqrt` (a single hardware instruction) — no library call.
+Measured against the exact path (sin/cos 4001 points on [-12,12], atan2 16,641
+pairs, exp 1601 points on [-8,8], log 20,000 points on (0,10000]):
+`sin 3.755e-6, cos 3.994e-6, atan2 4.888e-6` (absolute),
+`exp 3.202e-6, log 9.537e-7` (relative — exp spans 1e-38..1e38 so an absolute
+bound says nothing), `sqrt 0 ULP`. Limit: 1e-5 absolute (1e-5 relative for
+exp). **All inside the limit, but the fast path stays OFF** — it must be
+enabled per host, and nothing in the engine enables it, so no cart sees these
+numbers.
+
+**4. Bit and SIMD intrinsics (`runtime/src/bits.zig`).** `rotl32`, `rotr32`,
+`maskLow`, `popcount32/64`, `clz32`, `ctz32/64`, `bswap32/64`, plus
+`popcountBytes` with a 16-byte vector path and a scalar path. Hot loops
+rewired where the result is identical: `entity.count` uses
+`bitops.popcount32`, `entity.nextLive` uses `bitops.ctz64` (same
+instructions, goldens unchanged). **Path that ran: `x86 sse2 (16B vector)`**
+— `simdAvailable()` is a compile-time target-feature check (this build has no
+CPUID probe), and the gate proves both paths return 16384 on the same 4096-byte
+buffer and prints which one is live.
+
+**5. Generators (`runtime/src/rng.zig`).** SplitMix64 and WyRand with
+`TEST_SEED = 0x0123456789ABCDEF`. Same seed → same sequence (measured
+`SplitMix64[0]=0x157A3807A48FAA9D`, `WyRand[0]=0x58B962217AAFC627`, 8 draws
+each, two instances per generator), and a different seed gives a different
+first draw. **New work only:** the VM's random opcode still uses
+`ADDR_RAND`, so no old cart can reach them and no hash moves.
+
+**6. New gate `scripts/test_hw_intrinsics.sh`.** Six own tests (float
+register read-back, `canonF32` cases, fast-math error per function, bit
+helpers vs plain arithmetic, SIMD vs scalar, generator repeat), then the two
+goldens, the `map_print` environment block and the raw-constant guard. Every
+measured number is printed.
+
+**7. `map_print.zig`** prints `float mode: locked (MXCSR=0x1F80, FTZ off,
+DAZ off)` and `simd path: x86 sse2 (16B vector)` before the handle block.
+
+`scripts/test_fp_rules.sh` was updated to the slice-5 rule: MXCSR may be
+touched in `fpenv.zig` only, `fpenv` must clear `old & ~MASK_BOTH`, must never
+OR a control bit, `canonF32` must exist and `fast_enabled` must default to
+false. It scans code lines only (a comment that names `ldmxcsr` is not a hit).
+
+**Gate numbers (all re-run after the final `build_engine.sh`):**
+- `cargo test --release` → 371 lib + 195 bin = **566 passed, 0 failed**.
+- `test_state_gate.sh` → **90/90** state, **9/9** snapshot.
+- `test_hw_intrinsics.sh` → **PASS** (6 own tests, goldens 90/90 + 9/9).
+- `test_fp_rules.sh` → **PASS** (MXCSR only in fpenv.zig, 3 instructions).
+- `test_layout.sh` → **PASS** (12 tests, 64 runtime sources scanned).
+- `test_out_arena.sh` → PASS (4 reserve tests, 38,760 verts, goldens).
+- `test_sim_arena_dynamic.sh` → PASS (6 own tests, 298 windows).
+- `test_gen_handles.sh` → PASS (6 own tests, goldens).
+- `build_engine.sh` → **rc=0** (`web/lila.wasm` + `runtime/runner`).
+- Commit: this slice, subject "v93 slice 5: float environment lock, canonical f32 stores,"
+
+**2d stays parked** until the owner approves the golden re-bless.

@@ -389,10 +389,11 @@ pub fn canonF32(bits: u32) u32 {
 }
 
 // FTZ/DAZ: Zig compiles IEEE arithmetic by default (fast math is opt-in per
-// scope via @setFloatMode, which the fp-rules gate forbids); x86 MXCSR's FTZ
-// (bit 15) and DAZ (bit 6) are 0 at process start, and nothing in this tree
-// writes ldmxcsr. wasm32 has no such state. `scripts/test_fp_rules.sh`
-// enforces both facts by source audit.
+// scope via @setFloatMode, which the fp-rules gate forbids). Since v93 slice 5
+// the one module allowed to touch the x86 control register is `fpenv.zig`,
+// which clears FTZ (bit 15) and DAZ (bit 6) and restores the old value on
+// exit; wasm32 has no such state and needs no lock. `scripts/test_fp_rules.sh`
+// enforces all of that by source audit.
 pub const FP_RULES_NOTE = "IEEE default; no fast-math, no FTZ/DAZ, no implicit contraction";
 
 // ---------------- v11: ARRAYS ----------------

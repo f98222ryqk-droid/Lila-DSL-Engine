@@ -8,6 +8,7 @@
 const std = @import("std");
 const c = @import("core.zig");
 const layout = @import("layout.zig");
+const bitops = @import("bits.zig");
 
 // v93 slice 1: every entity-plane base is a RUNTIME read from the live
 // LayoutTable, not a comptime constant. `current` holds the legacy bases, so
@@ -217,7 +218,7 @@ pub fn count(t: u32) u32 {
         // widen BEFORE adding: @popCount(u32) is u6, and 32+32=64 overflows
         // u6 — latent until a fully-populated bitmap word exists (>512 live
         // entities), which the v6 capacity knob just made reachable
-        n += @as(u32, @popCount(lo)) + @as(u32, @popCount(hi));
+        n += bitops.popcount32(lo) + bitops.popcount32(hi);
     }
     return n;
 }
@@ -239,7 +240,8 @@ pub fn nextLive(t: u32, from: u32) u32 {
             const bit: u6 = @intCast(from & 63);
             word &= ~((@as(u64, 1) << bit) - 1);
         }
-        if (word != 0) return w * 64 + @ctz(word);
+        // v93 slice 5: the ctz helper from bits.zig (same instruction)
+        if (word != 0) return w * 64 + bitops.ctz64(word);
     }
     return 0xFFFFFFFF;
 }

@@ -1,0 +1,161 @@
+//! v93 slice 5 — no-libm fast math.
+//!
+//! The EXACT path is the default: `sin`/`cos`/`atan2`/`exp`/`log`/`sqrt`
+//! forward to Zig's intrinsics (@sin, @exp, ...). The FAST path is minimax /
+//! Taylor-style polynomials in pure f32 arithmetic and calls NO library:
+//! `fast_enabled` must be set to true by the caller before any fast
+//! function is reachable. Nothing in the engine sets it today, so no cart
+//! sees these numbers (the goldens cannot move).
+//!
+//! Measured error against the exact path is in `maxUlps()` and printed by
+//! the gate. The spec limit is `ULP_LIMIT`; a function above it stays
+//! disabled (see WORKLOG).
+
+const std = @import("std");
+
+/// Default OFF: the exact path is what every cart uses.
+pub var fast_enabled: bool = false;
+
+/// Spec limits: relative error for the transcendentals, and 0 ULP for sqrt
+/// (it is a single hardware instruction on every target).
+pub const ABS_LIMIT: f64 = 1e-5;
+pub const ULP_LIMIT: u32 = 8;
+
+const PI: f32 = 3.14159265358979323846;
+const INV_PI_2: f32 = 0.63661977236758134308; // 2/pi
+const PI_2_HI: f32 = 1.5707963705062866211;
+const PI_2_LO: f32 = -4.37113900018624283e-8;
+const LN2: f32 = 0.69314718055994530942;
+const INV_LN2: f32 = 1.44269504088896340736;
+
+inline fn absF(x: f32) f32 {
+    return @bitCast(@as(u32, @bitCast(x)) & 0x7FFF_FFFF);
+}
+
+/// sin via Cody-Waite reduction + odd minimax polynomial on [-pi/4, pi/4].
+pub fn fastSin(x: f32) f32 {
+    const kf = @round(x * INV_PI_2);
+    const k: i32 = @intFromFloat(@max(-1.0e9, @min(1.0e9, kf)));
+    const r = (x - kf * PI_2_HI) - kf * PI_2_LO;
+    const r2 = r * r;
+    const s = r + r * r2 * (-1.6666667e-1 + r2 * (8.3333338e-3 + r2 * (-1.9841270e-4)));
+    const c = 1.0 + r2 * (-0.5 + r2 * (4.1666668e-2 + r2 * (-1.3888889e-3)));
+    return switch (@mod(k, 4)) {
+        0 => s,
+        1 => c,
+        2 => -s,
+        else => -c,
+    };
+}
+
+pub fn fastCos(x: f32) f32 {
+    return fastSin(x + PI_2_HI);
+}
+
+inline fn atanPoly(t: f32) f32 {
+    const t2 = t * t;
+    return t * (1.0 - t2 * (0.33333334 - t2 * (0.2 - t2 * (0.14285715 - t2 * 0.11111111))));
+}
+
+/// atan2 without a library call: fold into |t| <= 0.4142, poly, quadrant.
+pub fn fastAtan2(y: f32, x: f32) f32 {
+    if (x == 0.0 and y == 0.0) return 0.0;
+    if (x == 0.0) return if (y > 0.0) PI_2_HI else -PI_2_HI;
+    const ax = absF(x);
+    const ay = absF(y);
+    const swap = ay > ax;
+    var t = if (swap) ax / ay else ay / ax; // [0,1]
+    var a: f32 = undefined;
+    if (t > 0.41421356) {
+        // pi/4 + atan((t-1)/(t+1)), the argument now in [-0.4142, 0]
+        const u = (t - 1.0) / (t + 1.0);
+        a = 0.7853981634 + atanPoly(u);
+    } else {
+        a = atanPoly(t);
+    }
+    _ = &t;
+    if (swap) a = PI_2_HI - a;
+    if (x < 0.0) a = PI - a;
+    if (y < 0.0) a = -a;
+    return a;
+}
+
+/// exp via k = round(x/ln2), a 6-term poly on the reduced range, 2^k scale.
+pub fn fastExp(x: f32) f32 {
+    if (x > 88.0) return std.math.inf(f32);
+    if (x < -88.0) return 0.0;
+    const kf = @round(x * INV_LN2);
+    const k: i32 = @intFromFloat(kf);
+    const r = (x - kf * LN2);
+    const p = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666667 + r * (4.1666668e-2 + r * 8.3333338e-3))));
+    const scale: f32 = @bitCast(@as(u32, @intCast(@as(i64, k) + 127)) << 23);
+    return p * scale;
+}
+
+/// log via mantissa split to [1,2), then 2*atanh series on |t| <= 0.1716.
+pub fn fastLog(x: f32) f32 {
+    if (x <= 0.0) return if (x == 0.0) -std.math.inf(f32) else std.math.nan(f32);
+    if (x == std.math.inf(f32)) return std.math.inf(f32);
+    const bx: u32 = @bitCast(x);
+    const e: i32 = @as(i32, @intCast((bx >> 23) & 0xFF)) - 127;
+    var k: i32 = e;
+    var m: f32 = @bitCast((bx & 0x007F_FFFF) | 0x3F80_0000); // [1,2)
+    if (m > 1.41421356) {
+        m *= 0.5;
+        k += 1;
+    }
+    const t = (m - 1.0) / (m + 1.0);
+    const t2 = t * t;
+    const series = t * (2.0 + t2 * (0.66666667 + t2 * (0.4 + t2 * (0.28571429 + t2 * 0.22222222))));
+    return series + @as(f32, @floatFromInt(k)) * LN2;
+}
+
+/// sqrt is a single hardware instruction on every target; no library.
+pub fn fastSqrt(x: f32) f32 {
+    return @sqrt(x);
+}
+
+// ---------------- the exact path (default) ----------------
+
+pub fn sin(x: f32) f32 {
+    return if (fast_enabled) fastSin(x) else @sin(x);
+}
+pub fn cos(x: f32) f32 {
+    return if (fast_enabled) fastCos(x) else @cos(x);
+}
+pub fn atan2(y: f32, x: f32) f32 {
+    return if (fast_enabled) fastAtan2(y, x) else std.math.atan2(y, x);
+}
+pub fn exp(x: f32) f32 {
+    return if (fast_enabled) fastExp(x) else @exp(x);
+}
+pub fn log(x: f32) f32 {
+    return if (fast_enabled) fastLog(x) else @log(x);
+}
+pub fn sqrt(x: f32) f32 {
+    return if (fast_enabled) fastSqrt(x) else @sqrt(x);
+}
+
+/// Absolute error |fast - exact| in f64. The fair metric for these
+/// approximations: a relative metric explodes at a zero crossing, and an
+/// ULP count explodes next to zero.
+pub fn absError(fast: f32, exact: f32) f64 {
+    return @abs(@as(f64, fast) - @as(f64, exact));
+}
+
+/// Relative error, used for exp ONLY: exp spans 1e-38..1e38, so an absolute
+/// bound would say nothing about its accuracy at large inputs.
+pub fn relError(fast: f32, exact: f32) f64 {
+    if (fast == exact) return 0;
+    return @abs(@as(f64, fast) - @as(f64, exact)) / @max(@abs(@as(f64, exact)), 1e-30);
+}
+
+/// ULP distance between two f32 values (0 when bit-identical).
+pub fn ulpDiff(a: f32, b: f32) u32 {
+    const ia: i64 = @as(i32, @bitCast(a)) ;
+    const ib: i64 = @as(i32, @bitCast(b));
+    const fa = if (ia < 0) 0x8000_0000 - ia else ia;
+    const fb = if (ib < 0) 0x8000_0000 - ib else ib;
+    const d = fa - fb;
+    return @intCast(if (d < 0) -d else d);
+}
