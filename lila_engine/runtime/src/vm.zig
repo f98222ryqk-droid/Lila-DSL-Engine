@@ -828,16 +828,17 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             }
         },
         c.OP_SPAWN => {
-            // v92 6.4: the wire's OP_SPAWN shape is (type:u8, cells:u8) —
-            // the `c` operand is NOT serialized, so the parent flag rides
-            // bit 8 of `a` (type is 8 bits; old carts keep it clear).
             const t: u32 = @as(u32, @bitCast(a)) & 0xFF;
-            // b = cells | 0x80 when a parent handle cell sits below the
-            // init cells (the wire carries only a and b for OP_SPAWN).
-            const bv: u32 = @as(u32, @bitCast(b)) & 0xFF;
-            const n: u32 = bv & 0x7F;
-            const has_parent = (bv & 0x80) != 0;
+            // v92 6.5: b is the TRUE cell count again. A `parent:` init is
+            // a synthetic first cell described by the pseudo-tf 0x3FFF in
+            // the tf list — the loader walks that list by b, so no flag bit
+            // may ever hide cells from it (6.4's bug: b|0x80 desynced every
+            // instruction after the first parented spawn).
+            const n: u32 = @as(u32, @bitCast(b)) & 0xFF;
+            const PARENT_TF: u16 = 0x3FFF;
             const handle = ent.spawn(t);
+            var parent_handle: u32 = 0xFFFFFFFF;
+            var saw_parent = false;
             if (handle != NO_IDX) {
                 ent.applyDefaults(t, handle);
                 // extra tf list at ADDR_EXTRA + extra_off*2
@@ -856,6 +857,12 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                 const base: u32 = st().sp -| n;
                 while (cells < n) : (k += 1) {
                     const tf = c.rd16(ex + k * 2);
+                    if (tf == PARENT_TF) {
+                        parent_handle = @bitCast(st().stack[base + cells]);
+                        saw_parent = true;
+                        cells += 1;
+                        continue;
+                    }
                     // v23.7 (wire v9): a vec4fixed field consumes FOUR cells
                     // (x, y, z, w) — dispatched by schema vt before the
                     // 64-bit width test (tag-7 records carry width 32).
@@ -886,15 +893,14 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             } else {
                 st().sp -|= n;
             }
-            // v92 6.3: write the child's ParentIdx (0 = root). A dead or
+            // v92 6.5: write the child's ParentIdx (0 = root). A dead or
             // denied parent handle leaves the child a root.
             if (handle != NO_IDX) {
                 var pv: u16 = layout.ParentIdx.ROOT;
-                if (has_parent) {
-                    const ph: u32 = @bitCast(st().stack[st().sp -| 1]);
-                    const pslot: u32 = ph & 0xFFFFF;
-                    const live = ph != 0xFFFFFFFF and pslot < 512 and
-                        ent.genOf(t, pslot) == @as(u16, @truncate(ph >> 20));
+                if (saw_parent) {
+                    const pslot: u32 = parent_handle & 0xFFFFF;
+                    const live = parent_handle != 0xFFFFFFFF and pslot < 512 and
+                        ent.genOf(t, pslot) == @as(u16, @truncate(parent_handle >> 20));
                     if (live) {
                         pv = layout.ParentIdx.pack(t, pslot);
                     } else {
@@ -905,7 +911,6 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                 c.mem[off] = @intCast(pv & 0xFF);
                 c.mem[off + 1] = @intCast(pv >> 8);
             }
-            if (has_parent) st().sp -|= 1;
             // v92 6.2f: OP_SPAWN leaves its handle on the stack (or -1 when
             // the spawn was denied). The statement form does NOT drop it yet
             // (the DROP insertion is a separate, open engine issue — see

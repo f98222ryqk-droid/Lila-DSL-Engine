@@ -26,3 +26,12 @@ for ln in lines:
         print(f"FAIL: child {cs} world ({cx},{cy}) != expected ({ex},{ey})"); sys.exit(1)
 print("PASS: 2 children match parent world + local offset")
 PY
+# ---- regression: three parented spawns in a row (the 6.4 desync case) ----
+./compiler/target/release/lilac build demo/scene_multi.lila -o "$OUT/multi.libyte" >/dev/null 2>&1 || { echo "FAIL: multi build"; exit 1; }
+(cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/multi.libyte" --frames 5) >"$OUT/multi.txt" 2>&1 || { echo "FAIL: multi run"; exit 1; }
+N=$(grep -c '^scene: ' "$OUT/multi.txt")
+if [ "$N" -ne 3 ]; then
+  echo "FAIL: 3 parented spawns in a row must give 3 child links, got $N"
+  exit 1
+fi
+echo "PASS: 3 parented spawns in a row give 3 child links"

@@ -583,3 +583,17 @@ the two builds and the fusion/extra tables.
 - Dead-parent case now counts (`core.dead_parent_total`) and prints
   `DIAG: N spawns had a dead parent ...` in the runner.
 - Goldens stay GREEN: 90/90 + 9/9. Layout 8/8 not re-run after the VM edit.
+
+### Milestone 6.5 — lost parent link FIXED — GREEN
+- CAUSE: the loader walks a spawn's tf list by `b` (cells). 6.4 hid a parent
+  marker in bit 7 of `b`, so the loader read 128 cells of tf data and
+  desynced every instruction AFTER the first parented spawn. The second
+  spawn never ran; only one child linked.
+- FIX: parent is now a synthetic FIRST cell described by the pseudo-tf
+  `PARENT_TF = 0x3FFF` in the tf list. `b` is the true cell count again.
+  VM treats that tf as ONE cell, captures the handle, and stores no field.
+  Loader and disasm walks already count it as one cell (tf >= n_tfs).
+- `scripts/test_scene_tree.sh`: both children exact
+  (86,32) and (102,32), plus a new regression cart `demo/scene_multi.lila`
+  with THREE parented spawns in a row — must print 3 links.
+- Goldens 90/90 + 9/9; layout 8/8.

@@ -3,6 +3,11 @@
 //! and the checker can never disagree.
 
 use crate::ast::*;
+
+/// v92 6.5: pseudo-tf that marks the synthetic parent cell in a spawn tf
+/// list. Never a real field: both the loader walk and the VM treat it as
+/// ONE cell, so b stays the true cell count.
+pub const PARENT_TF: u16 = 0x3FFF;
 use crate::checker::{Ctx, CtxRefs, FnInfo, FnKind, VT, GLOBAL_ENT};
 use std::collections::HashMap;
 
@@ -596,12 +601,17 @@ impl<'a> Gen<'a> {
                 let ent_info = &self.ctx.entities[ei];
                 let mut tfs = Vec::new();
                 let mut cells: i32 = 0;
-                // v92 6.3: `parent:` is not a field — the parent handle is
-                // evaluated FIRST and rides one cell below the init cells,
-                // flagged by the c operand's bit 0.
+                // v92 6.5: `parent:` is a SYNTHETIC FIRST CELL, described
+                // by the pseudo-tf PARENT_TF in the tf list. b stays the
+                // true cell count (the loader walks the list by b).
                 let mut has_parent = false;
                 for (fname, e) in inits {
-                    if fname == "parent" { self.gen_expr(e, env, f, refs)?; has_parent = true; }
+                    if fname == "parent" {
+                        self.gen_expr(e, env, f, refs)?;
+                        tfs.push(PARENT_TF);
+                        cells += 1;
+                        has_parent = true;
+                    }
                 }
                 // evaluate in source order; convert to field types
                 for (fname, e) in inits {
@@ -624,7 +634,7 @@ impl<'a> Gen<'a> {
                 // per field by schema width — legacy carts (all 1-cell
                 // fields) encode exactly the same bytes as before.
                 let _ = cells;
-                self.instrs.push(Instr { op: OP_SPAWN, a: ei as i32, b: cells | (if has_parent { 0x80 } else { 0 }), c: 0, extra: tfs });
+                self.instrs.push(Instr { op: OP_SPAWN, a: ei as i32, b: cells, c: 0, extra: tfs });
                 Ok(())
             }
             Stmt::Kill(e) => {
@@ -1931,7 +1941,12 @@ impl<'a> Gen<'a> {
             let mut cells: i32 = 0;
             let mut has_parent = false;
             for (fname, ex) in inits {
-                if fname == "parent" { self.gen_expr(ex, env, f, refs)?; has_parent = true; }
+                if fname == "parent" {
+                    self.gen_expr(ex, env, f, refs)?;
+                    tfs.push(PARENT_TF);
+                    cells += 1;
+                    has_parent = true;
+                }
             }
             for (fname, ex) in inits {
                 if fname == "parent" { continue; }
@@ -1943,7 +1958,7 @@ impl<'a> Gen<'a> {
                 cells += if matches!(fvt, VT::F64 | VT::I64 | VT::U64) { 2 } else if fvt == VT::Vec4Fixed { 4 } else { 1 };
                 tfs.push(self.tf_of(ei as u8, fname)? as u16);
             }
-            self.instrs.push(Instr { op: OP_SPAWN, a: ei as i32, b: cells | (if has_parent { 0x80 } else { 0 }), c: 0, extra: tfs });
+            self.instrs.push(Instr { op: OP_SPAWN, a: ei as i32, b: cells, c: 0, extra: tfs });
             return Ok(VT::Ent(ei));
         }
         // optimizer intrinsics carry proven types: no checker re-derivation

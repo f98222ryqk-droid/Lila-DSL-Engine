@@ -1,0 +1,16 @@
+// v92 6.5 regression: THREE parented spawns in a row. Before the fix, the
+// loader read b|0x80 as a cell count and desynced after the FIRST one, so
+// only one child link was written.
+game { title: "SCENE-MULTI"  width: 256  height: 256  wrap: false  capacity { entities: 64 } }
+
+entity Node { x: fixed  y: fixed  vx: fixed  vy: fixed }
+
+fn init() {
+  let dad = spawn Node { x: 64.0, y: 32.0, vx: 0.5, vy: 0.0 };
+  spawn Node { x: -8.0, y: 0.0, vx: 0.0, vy: 0.0, parent: dad };
+  spawn Node { x: 8.0, y: 0.0, vx: 0.0, vy: 0.0, parent: dad };
+  spawn Node { x: 16.0, y: 0.0, vx: 0.0, vy: 0.0, parent: dad };
+}
+
+fn update() { }
+fn draw() { }
