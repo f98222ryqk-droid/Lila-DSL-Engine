@@ -242,3 +242,84 @@ Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; f
   (80 pushes -> dropped 16); old immediate path untouched by default.
 - New gate `test_vm_interp_audio.sh`; map_print prints the table, alpha
   rate and queue depth. Goldens 90/90 + 9/9. 2d stays parked.
+
+---
+
+## v93 slice 9 — benchmark ledger (2026-12-13)
+
+Every number below was produced by a run of the named gate at this commit
+(or, where the gate column says "ad-hoc probe", by a one-off program run at
+this commit and then deleted — no gate prints that number).
+
+| # | Item | Measured number | Limit / target | Result | Printed by |
+|---|---|---|---|---|---|
+| 1 | Layout: 64-byte alignment | every region base and every per-type column 64-byte aligned (12/12 tests) | 64 B, no overlap | PASS | `test_layout.sh` |
+| 2 | Layout: region flips (live table) | `addr`/`len` follow the LIVE table, not a constant (test 10/12) | table switch must move the base | PASS | `test_layout.sh` |
+| 3 | OutArena: verts in one frame | 38,760 verts (window 6,000, overflow 458,640 B) | no drop | PASS | `test_out_arena.sh` |
+| 4 | OutArena: cap | cap 8,388,608 B (8 MiB); wasm module 340,176 B | 8 MiB reserved cap | PASS | `test_out_arena.sh` |
+| 5 | SimArena: free bytes | free=90,112 B (limit 2,097,152 B), carves=0 | must not exhaust | PASS | `test_sim_arena_dynamic.sh` |
+| 6 | SimArena: dirty-page windows | 298 windows (4 KiB each), dirty now 512 | tree == full | PASS | `test_sim_arena_dynamic.sh` |
+| 7 | SimArena: history ring | 64 records | 64 | PASS | `test_sim_arena_dynamic.sh` |
+| 8 | Handles: stale refusal | reuse gen 0 → 1, old handle refused, new accepted | stale must fail | PASS | `test_gen_handles.sh` (own suite) |
+| 9 | Handles: ctz iteration order | live=133, visited=133, ascending; all 513 start points agree; word boundary 63\|129 exact | exact set, ascending | PASS | `test_gen_handles.sh` (own suite) |
+| 10 | FP: MXCSR | `0x1F80` (FTZ off, DAZ off) | `0x1F80` | PASS | `test_hw_intrinsics.sh` (map_print) |
+| 11 | FP: fmath error, engine range \|x\| ≤ 2π | sin 3.639e-6, cos 3.714e-6 | 1e-5 | PASS | ad-hoc probe (no gate prints it) |
+| 12 | FP: fmath error, \|x\| ≤ 200 | sin 8.848e-6, **cos 1.202e-5** | 1e-5 | **FAIL outside the engine range** | ad-hoc probe |
+| 13 | FP: canonF32 call sites | 22 call sites in 5 files (grep) | — | measured (the brief said 7; the source has 22) | grep, no gate |
+| 14 | FMA: four backends | 4 backends equal (opcode 0xE6); 3 of 8 vectors differ two-step vs fused | equal bits | PASS | `test_fma_diff.sh` |
+| 15 | FMA: pass counts | fused=1, skipped=1 | skip non-constant sites | PASS | `test_fma_diff.sh` |
+| 16 | Sector: wrap | 1,000,000 turns → sector 1024 (exact start) | no drift | PASS | `test_sector_math.sh` |
+| 17 | Sector: sin/cos error | 3.667e-6 | 1e-5 | PASS | `test_sector_math.sh` |
+| 18 | Q32.32: saturation | MAX=2147483647, MIN=-2147483648; MAX*2 saturates, -MIN saturates | saturate | PASS | `test_sector_math.sh` |
+| 19 | Q32.32: divide by zero | code −38, no trap | error code | PASS | `test_sector_math.sh` |
+| 20 | Kahan | plain 9.699e-8, Kahan 4.693e-12 (20,666× better, n=1e6) | closer than plain | PASS | `test_sector_math.sh` |
+| 21 | Rotors | 2D 2.481e-4, 3D 3.177e-3, norm 1.0000000 | 1e-2 | PASS | `test_sector_math.sh` |
+| 22 | Sub-steps | substep(1) chain byte-identical to no flag (1,452 B) | byte-identical | PASS | `test_sector_math.sh` |
+| 23 | Tail calls | 1,000,000 calls, fp stays 1, peak depth 1 | flat | PASS | `test_vm_interp_audio.sh` |
+| 24 | Dual handler tables | same 1,452 B state chain on 3 carts | identical | PASS | `test_vm_interp_audio.sh` |
+| 25 | Alpha | 120 Hz Q8 128, 240 Hz Q8 64, off writes no bytes | deterministic | PASS | `test_vm_interp_audio.sh` |
+| 26 | Audio v2 | 80 pushes → depth 64, dropped 16 | drop oldest | PASS | `test_vm_interp_audio.sh` |
+| 27 | Rust tests | 571 passed, 0 failed | 0 failed | PASS | `cargo test --release` |
+| 28 | Goldens | 90/90 state, 9/9 snapshot | exact | PASS | `test_state_gate.sh` |
+| 29 | render3d suite | 6/6 tests | 6/6 | PASS | `zig test src/render3d.zig` |
+| 30 | Engine build | `build_engine.sh` exit 0, wasm 340,176 B | exit 0 | PASS | `build_engine.sh` |
+
+Rows 12 and 13 are the two places where the brief's target and the code do
+not agree. Row 12 is a real out-of-range limit: `fmath.ABS_LIMIT = 1e-5`
+holds for the argument range the engine feeds the polynomials (the sector
+grid, |x| ≤ 2π, and up to 20 rad), but `fastCos` reaches 1.202e-5 near
+x = 172 rad. No cart does that today; a cart that did would exceed the
+stated limit. Row 13: `canonF32` is called at 22 sites in 5 files; the
+figure 7 in the brief matches nothing in the source, so it is recorded as
+measured, not as "7".
+
+## Cage run final
+
+- Slice 9 commit (`v93 slice 9`): printed in the reply for this turn.
+- Final tree hash (`git rev-parse HEAD^{tree}`): printed in the reply for
+  this turn. Both hashes are deliberately not written here: a commit and a
+  tree cannot contain their own hash — writing either would change it.
+- Every gate at this commit: `cargo test --release` 571 passed / 0 failed;
+  state gate 90/90 + 9/9; `test_fp_rules` PASS; `test_layout` PASS (12/12,
+  77 sources); `test_out_arena` PASS; `test_sim_arena_dynamic` PASS;
+  `test_gen_handles` PASS; `test_hw_intrinsics` PASS; `test_fma_diff` PASS;
+  `test_sector_math` PASS; `test_vm_interp_audio` PASS;
+  `build_engine.sh` rc=0; `render3d.zig` 6/6.
+
+### Limits accepted on purpose (this cage does not do these)
+1. **`2d` stays parked.** The hash-narrowing move of CODE/EXTRA/STREAM out
+   of `c.mem` is not done. The OutArena overflow already lives outside
+   `c.mem`; CODE and EXTRA are still in the hashed image.
+2. **Tail calls only fire when the next opcode is exactly `RET`.** A call
+   in last position that is followed by any other instruction takes the
+   normal push path, and the `.tail` table is a host choice, not cart data.
+3. **The alpha blend only moves the last two frames' vertices.** A draw
+   that appears or disappears between frames is not faded; only the 14-byte
+   vertex positions of vertices present in both frames are blended.
+4. **Audio v2 is a host switch, not cart data.** A cart cannot ask for it;
+   `--audio-v2` turns it on and the default is the old immediate path.
+5. **Sub-steps are a host knob, not cart-header data.** `--substeps N`
+   (default 1, max 16); no cart byte changes.
+6. **The Auto-FMA pass only touches constant sites.** A mul-add with a
+   non-constant operand is skipped (1 fused, 1 skipped in the gate), so the
+   fusion is not a general rewrite rule.

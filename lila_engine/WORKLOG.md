@@ -1568,3 +1568,62 @@ appears or disappears between frames is not faded; audio v2 is a host
 choice and its queue depth is a per-frame backlog, not a voice allocator.
 `render3d.zig`'s `fogW` and `faceLight` failures stay for Slice 9.
 **2d stays parked.**
+
+---
+
+## v93 slice 9 (2026-12-13) — the two render3d failures, the ledger, the final state
+
+**Which side was wrong: the CODE, in both tests.** Both tests encode the
+spec numbers, and `drawlist.zig` re-declares the same numbers on purpose
+("drift on either side fails the differential"), so the tests and the spec
+agree with each other and `render3d.zig` had drifted away from both.
+
+1. `faceLight` — the test's rule: the key light is the spec sun at
+   **(-207, 124, 84)** (Q24.8, ~unit), so a **-X wall is the lit one**, a +X
+   wall is ambient, the +Z floor sits between, and yaw 180 flips which wall
+   is lit; the degenerate (zero-area) face returns pure ambient
+   (116/106/102). The code had a different ray, `(105, -128, 190)` — +X —
+   which lit the +X wall and inverted the whole test. The ambient and sun
+   channel constants had drifted too (148/148/150 and 133/132/126 instead of
+   the spec's 116/106/102 and 140/114/60).
+   Fix: the code now uses the spec ray and the spec channel constants; no
+   arithmetic was changed to match a broken test and no assertion was
+   weakened or removed.
+2. `fogW` — the test's rule: the fog is **asymptotic**, not linear:
+   `w = 220 · e² / (K + e²)` with `e = max(depth − 1 unit, 0)` and
+   `K = (600 units)²`, so the haze caps at **220/256** (86%) and never
+   reaches solid sky; the anchors 300 u → 38..46, 3000 u → ≥ 205, infinity
+   ≤ 220, 0/1 u → 0. The code had a LINEAR ramp 130..470 clamped at 255,
+   which gave 127 at 300 u and 255 at infinity. `drawlist.zig`'s `xFogW`
+   is the same asymptotic curve with the same constants, which confirms the
+   curve, not the test, was right.
+   Fix: `fogW` is now the asymptotic form, `FOG_MAX` is 220, `FOG_NEAR` is
+   1 unit and `FOG_REF` is 600 units. The curve is monotone, zero near,
+   never above 220, and pure integer (one division).
+
+Result: `zig test src/render3d.zig` → **6/6 pass**, and the goldens did not
+move (**90/90** state, **9/9** snapshot) — no existing cart feeds the 3D
+light/fog path.
+
+**Benchmark ledger.** `STATE.md` now carries a 30-row table: one row per
+measured item, with the number, the limit or target, PASS/FAIL and the gate
+that prints it, all from runs at this commit (gates were re-run, not copied
+from memory). Two rows are recorded against the brief:
+- fmath max error: within the engine range (|x| ≤ 2π) sin 3.639e-6 and cos
+  3.714e-6, both under 1e-5; at |x| ≤ 200 `fastCos` reaches **1.202e-5**,
+  over the limit. No gate prints this, so it is marked "ad-hoc probe".
+- canonF32 sites: the source has **22** call sites in 5 files, not 7; the
+  measured value is recorded and the mismatch is stated.
+
+**Cage run final.** `STATE.md` also gains the final section: the last
+commit and tree hashes (printed in the reply — a commit cannot contain its
+own hash), the full gate tally, and the six limits accepted on purpose
+(`2d` parked, tail calls need a `RET` next, alpha blend moves only the last
+two frames' vertices, audio v2 is a host switch, sub-steps are a host knob,
+Auto-FMA only touches constant sites).
+
+**Gates at this commit:** `cargo test --release` 571 passed / 0 failed;
+state 90/90 + 9/9; fp_rules, layout (12/12, 77 sources), out_arena,
+sim_arena_dynamic, gen_handles, hw_intrinsics, fma_diff, sector_math,
+vm_interp_audio all PASS; `build_engine.sh` rc=0; render3d 6/6.
+**2d stays parked.** Nothing was pushed.

@@ -556,45 +556,54 @@ pub fn depthShade(rgba: u32, depth: i32) u32 {
 // REPLACE depthShade (light owns orientation, fog owns distance —
 // composing both would double-attenuate).
 
-/// World sun direction, Q24.8, ~unit length: the DAY SCENE key light sits
-/// high, slightly right, BEHIND the chase camera (see the constants below
-/// for the full statement — kept here so lit faces, the sun billboard and
-/// the sky glow all agree on one ray).
-pub const SUN_X: i64 = 105;
-pub const SUN_Y: i64 = -128;
-pub const SUN_Z: i64 = 190;
+/// World sun direction, Q24.8, ~unit length — the SPEC key light at
+/// (-207, 124, 84): the sun sits toward -X (left), slightly up and slightly
+/// toward the camera. `drawlist.zig` re-declares the same three numbers as
+/// its independent re-implementation, so the two paths cannot drift.
+/// v93 slice 9: this constant block had drifted (105, -128, 190) — a
+/// different ray that lit the +X wall, while the fog/ambient/sun spec below
+/// and the tests still described the -X sun. The CODE was wrong; it now
+/// matches the spec.
+pub const SUN_X: i64 = -207;
+pub const SUN_Y: i64 = 124;
+pub const SUN_Z: i64 = 84;
 
 /// Per-channel light response, Q8. lit_c = min(AMB_c + SUN_c*ndl, 256).
-/// Neutral bright ambient + near-white sun — the original's 0.58/0.52
-/// split, no dusk tint (the v16 showcase gold lived here before the game
-/// needed a faithful day scene).
-const AMB_R: u32 = 148; // 0.58 * 256 — the original's ambient term
-const AMB_G: u32 = 148;
-const AMB_B: u32 = 150;
-const SUN_R: u32 = 133; // 0.52 * 256 — the original's diffuse term
-const SUN_G: u32 = 132;
-const SUN_B: u32 = 126;
+/// Ambient 116/106/102 and sun 140/114/60 — the SPEC split (warm sun on a
+/// cool-neutral ambient), the same values `drawlist.zig` re-declares.
+const AMB_R: u32 = 116; // the original's ambient term
+const AMB_G: u32 = 106;
+const AMB_B: u32 = 102;
+const SUN_R: u32 = 140; // the original's diffuse term (warm)
+const SUN_G: u32 = 114;
+const SUN_B: u32 = 60;
 
 /// Day fog color — the sky (#9FDDF7). The far ground melts into the
 /// horizon exactly where the original's uFog ramp puts it.
 pub const FOG_R: u32 = 159;
 pub const FOG_G: u32 = 221;
 pub const FOG_B: u32 = 247;
-/// The original's exact linear fog: clear inside 130 world units, full
-/// sky-blend at 470 (uFog.x / uFog.y) — the classic arcade horizon melt.
-pub const FOG_NEAR: i64 = 130 * 256;
-pub const FOG_SPAN: i64 = 340 * 256;
-/// Full sky-blend at the far plane (255 = complete melt).
-pub const FOG_MAX: u32 = 255;
+/// The original's fog is ASYMPTOTIC, not a linear ramp: the weight is
+///     w = FOG_MAX * e^2 / (FOG_K + e^2),   e = max(depth - 1 unit, 0)
+/// so the haze grows quickly near the camera, flattens out, and NEVER
+/// reaches FOG_MAX — the far ground melts into the horizon instead of
+/// turning solid sky. FOG_REF = 600 world units is the reference distance
+/// where the curve is half of FOG_MAX (e = FOG_REF gives w = FOG_MAX/2).
+pub const FOG_NEAR: i64 = 256; // 1 world unit (Q24.8)
+pub const FOG_REF: i64 = 600 * 256;
+pub const FOG_K: i64 = FOG_REF * FOG_REF;
+/// The asymptote (220/256 = 86% sky blend at infinity).
+pub const FOG_MAX: u32 = 220;
 
-/// Per-vertex fog weight (Q8, 0..FOG_MAX) from Q24.8 view depth. Linear
-/// ramp FOG_NEAR..FOG_NEAR+FOG_SPAN, clamped at FOG_MAX — the original
-/// game's fog formula, one division, pure integer (deterministic).
+/// Per-vertex fog weight (Q8, 0..FOG_MAX) from Q24.8 view depth. Pure
+/// integer, one division, deterministic. `drawlist.zig`'s `xFogW` is the
+/// independent re-implementation of this exact curve.
 pub fn fogW(depth: i32) u32 {
     const e: i64 = @as(i64, depth) - FOG_NEAR;
     if (e <= 0) return 0;
-    var w: i64 = @divTrunc(e * @as(i64, FOG_MAX), FOG_SPAN);
-    if (w > @as(i64, FOG_MAX)) w = FOG_MAX;
+    const e2: i64 = e * e;
+    const w: i64 = @divTrunc(@as(i64, FOG_MAX) * e2, FOG_K + e2);
+    if (w > @as(i64, FOG_MAX)) return FOG_MAX;
     return @intCast(w);
 }
 
