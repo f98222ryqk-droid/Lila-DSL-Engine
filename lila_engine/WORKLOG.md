@@ -745,3 +745,17 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
 - Gate adds a second hbox with mixed sizes: (10,300) (26,300) (60,300).
 - Goldens 90/90 + 9/9; all gates green.
 - Label-in-container not started (no time left this turn).
+
+### Milestone 6.14 — night scene picture (partial) — 6.15 OPEN
+- demo/night_scene.lila: parent with two moving children, a 0.5 bar,
+  an anchored label, a pulsing sprite, plus three ambient drawq glows.
+- Rendered frame 60: `runtime/runner demo/out/night_scene.libyte
+  --frames 61 --ppm demo/out/night_scene.ppm` -> 230415 B,
+  sha256 d4a2fbd1c10321f138e34582d5954b280844a062d66d2d42ecaffb604e39bb1b.
+- Image verified: only the drawq glow rows are visible (a night sky).
+  Sprite, text and bar pixels do NOT reach the PPM present tail; their
+  draw paths (drawlist quads, UI pixel plane) are not in the stream that
+  --ppm rasterizes. Bars are NOT yet in the sprite stream.
+- So: bars still probe/pixel-plane only; label-in-container not started.
+- Next: route render.drawSprite quads into the drawq/present stream (or
+  a PPM path over the drawlist), then labels, then bars as quads.
