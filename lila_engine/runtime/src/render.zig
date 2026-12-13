@@ -13,26 +13,85 @@
 const std = @import("std");
 const c = @import("core.zig");
 const drawlist = @import("drawlist.zig");
+const layout = @import("layout.zig");
+
+/// v93 slice 2: the stream base and capacity come from the OutArena table.
+/// `current.stream.base` holds the legacy base, so the bytes are identical.
+pub inline fn streamBase() u32 {
+    return layout.addr(.stream);
+}
+pub inline fn streamCap() u32 {
+    return c.MAX_VERTS;
+}
+
+// ---- v93 slice 2c: the vertex OVERFLOW goes to the OutArena STREAM ----
+// The legacy window (`MAX_VERTS` verts inside c.mem) is written byte for
+// byte as before, so every cart that fits it is unchanged. Vertex n past
+// the window lives in `out_arena`'s STREAM section, and ONE accessor
+// (`vertBytes`) reads either. The count word in c.mem still carries the
+// TRUE total, so `streams: verts=` reports the real number.
+const out_arena = @import("out_arena.zig");
+
+/// Vertices the overflow section can hold at the current reservation.
+/// 0 until something reserves the section (the runner reserves it at boot).
+pub fn overflowCap() u32 {
+    return @intCast(out_arena.reservedBytes(.stream) / 14);
+}
+
+/// Reserve the overflow section. Called once at boot by the runner: 8 MiB
+/// of address space costs nothing until a frame writes past the window.
+pub fn reserveOverflow() void {
+    out_arena.reserve(.stream, out_arena.CAP_BYTES) catch {
+        c.stream_drop_total +%= 0; // a failed reserve leaves the cap at 0
+    };
+}
+
+/// The 14 bytes of vertex `i`: the legacy window first, the OutArena
+/// overflow second. Null when `i` is not a live vertex.
+pub fn vertBytes(i: u32) ?*const [14]u8 {
+    const n = c.rd32(streamBase());
+    if (i >= n) return null;
+    if (i < streamCap()) {
+        const p: *const [14]u8 = @ptrCast(c.mem[streamBase() + 4 + i * 14 ..][0..14]);
+        return p;
+    }
+    const off: usize = @as(usize, i - streamCap()) * 14;
+    const p = out_arena.ptr(.stream, off) catch return null;
+    return @ptrCast(p);
+}
 
 pub fn streamReset() void {
-    c.wr32(c.ADDR_STREAM, 0);
+    c.wr32(streamBase(), 0);
     drawlist.reset(); // v27: the instance capture is a per-frame sibling of the stream
 }
 
 pub fn streamCount() u32 {
-    return c.rd32(c.ADDR_STREAM);
+    return c.rd32(streamBase());
 }
 
 pub inline fn appendVert(x: i32, y: i32, u: u32, v: u32, rgba: u32, tok: u32) void {
-    const n = c.rd32(c.ADDR_STREAM);
-    if (n >= c.MAX_VERTS) {
-        // vertex budget exceeded: drop, but COUNT it — the host surfaces
-        // stream_drop_total so budgets get raised instead of pixels vanishing
-        c.stream_drop_total +%= 1;
+    const n = c.rd32(streamBase());
+    if (n < streamCap()) {
+        writeVertAt(streamBase() + 4 + n * 14, x, y, u, v, rgba, tok);
+        c.wr32(streamBase(), n + 1);
         return;
     }
-    writeVertAt(c.ADDR_STREAM + 4 + n * 14, x, y, u, v, rgba, tok);
-    c.wr32(c.ADDR_STREAM, n + 1);
+    // past the window: the OutArena STREAM section (never c.mem, never hashed)
+    if (!overflowVert(n, x, y, u, v, rgba, tok)) return;
+    c.wr32(streamBase(), n + 1);
+}
+
+/// Write vertex `n` (>= the window) into the overflow section. False when
+/// the section is full or unreserved — the caller counts ONE drop.
+inline fn overflowVert(n: u32, x: i32, y: i32, u: u32, v: u32, rgba: u32, tok: u32) bool {
+    var buf: [14]u8 = undefined;
+    packVert(&buf, x, y, u, v, rgba, tok);
+    const off: usize = @as(usize, n - streamCap()) * 14;
+    out_arena.put(.stream, off, &buf) catch {
+        c.stream_drop_total +%= 1;
+        return false;
+    };
+    return true;
 }
 
 // v67 STREAM WRITE PATH — same bytes, fewer stores. A 14-byte vert was six
@@ -42,14 +101,20 @@ pub inline fn appendVert(x: i32, y: i32, u: u32, v: u32, rgba: u32, tok: u32) vo
 // page set the six per-field calls marked — the union is the span). The
 // little-endian field order is unchanged bit for bit, so the hashed stream
 // is byte-identical (pinned by bench_mosaic's oracle hashes + the movies).
-inline fn writeVertAt(base: u32, x: i32, y: i32, u: u32, v: u32, rgba: u32, tok: u32) void {
+inline fn packVert(dst: *[14]u8, x: i32, y: i32, u: u32, v: u32, rgba: u32, tok: u32) void {
     const xyuv: u64 = @as(u64, @as(u16, @truncate(@as(u32, @bitCast(x))))) |
         (@as(u64, @as(u16, @truncate(@as(u32, @bitCast(y))))) << 16) |
         (@as(u64, @as(u16, @truncate(u))) << 32) |
         (@as(u64, @as(u16, @truncate(v))) << 48);
-    std.mem.writeInt(u64, c.mem[base..][0..8], xyuv, .little);
-    std.mem.writeInt(u32, c.mem[base + 8 ..][0..4], rgba, .little);
-    std.mem.writeInt(u16, c.mem[base + 12 ..][0..2], @as(u16, @truncate(tok)), .little);
+    std.mem.writeInt(u64, dst[0..8], xyuv, .little);
+    std.mem.writeInt(u32, dst[8..12], rgba, .little);
+    std.mem.writeInt(u16, dst[12..14], @as(u16, @truncate(tok)), .little);
+}
+
+inline fn writeVertAt(base: u32, x: i32, y: i32, u: u32, v: u32, rgba: u32, tok: u32) void {
+    var buf: [14]u8 = undefined;
+    packVert(&buf, x, y, u, v, rgba, tok);
+    @memcpy(c.mem[base..][0..14], &buf);
     c.markRange(base, 14);
 }
 
@@ -68,20 +133,22 @@ pub const StreamBatch = struct {
     n: u32,
 
     pub inline fn begin() StreamBatch {
-        return .{ .n = c.rd32(c.ADDR_STREAM) };
+        return .{ .n = c.rd32(streamBase()) };
     }
 
     pub inline fn vert(b: *StreamBatch, x: i32, y: i32, u: u32, v: u32, rgba: u32, tok: u32) void {
-        if (b.n >= c.MAX_VERTS) {
-            c.stream_drop_total +%= 1;
+        if (b.n < streamCap()) {
+            writeVertAt(streamBase() + 4 + b.n * 14, x, y, u, v, rgba, tok);
+            b.n += 1;
             return;
         }
-        writeVertAt(c.ADDR_STREAM + 4 + b.n * 14, x, y, u, v, rgba, tok);
+        // v93 slice 2c: past the window the vertex rides the OutArena
+        if (!overflowVert(b.n, x, y, u, v, rgba, tok)) return;
         b.n += 1;
     }
 
     pub inline fn close(b: *StreamBatch) void {
-        if (b.n != c.rd32(c.ADDR_STREAM)) c.wr32(c.ADDR_STREAM, b.n);
+        if (b.n != c.rd32(streamBase())) c.wr32(streamBase(), b.n);
     }
 };
 
@@ -124,7 +191,7 @@ pub fn drawSprite(spr: u32, x: i32, y: i32, rot: i32, scale: i32, rgba: u32) voi
     // handles it. The i64 bake + i32 truncate keeps the wrap semantics
     // bit-safe (the stream keeps only the low 16 bits of sx; the mod-2^24
     // wrap residue cannot reach them — proven in drawlist.zig's header).
-    const cap_ok = nv > 0 and (streamCount() + nv <= c.MAX_VERTS);
+    const cap_ok = nv > 0 and (streamCount() + nv <= streamCap() + overflowCap());
     var sbatch = StreamBatch.begin();
     var i: u32 = 0;
     while (i < nv) : (i += 1) {

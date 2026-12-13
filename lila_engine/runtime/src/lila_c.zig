@@ -401,10 +401,10 @@ pub export fn lila_write32(addr: u32, v: i32) void {
 /// screen-space pixels. Rasterized by the runner/wasm host; a Unity or
 /// Unreal host can turn the same records into quads/meshes instead.
 pub export fn lila_stream_ptr() [*]const u8 {
-    return c.mem[c.ADDR_STREAM + 4 ..].ptr;
+    return c.mem[@import("layout.zig").addr(.stream) + 4 ..].ptr;
 }
 pub export fn lila_stream_count() i32 {
-    return @intCast(c.rd32(c.ADDR_STREAM));
+    return @intCast(c.rd32(@import("layout.zig").addr(.stream)));
 }
 
 // ---------------- v17.2 host services (hostopt.zig) ----------------

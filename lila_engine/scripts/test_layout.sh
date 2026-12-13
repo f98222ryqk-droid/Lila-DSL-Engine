@@ -36,7 +36,7 @@ echo "PASS: layout suite, $n tests"
 # layout suite pins them: those three are the only legal mentions.
 # lila_mosaic.zig is exempt: its two mentions are a COMPTIME parity pin
 # (the generated mosaic manifest's SOA bases vs the map), not an access.
-hits="$(grep -rnE '\bADDR_(GARR|EARR|META|DENSE|COLD|COLDGEN)\b' src --include='*.zig' \
+hits="$(grep -rnE '\bADDR_(GARR|EARR|META|DENSE|COLD|COLDGEN|CODE|EXTRA|STREAM)\b' src --include='*.zig' \
     | grep -vE '^src/(layout|core|test_layout|lila_mosaic)\.zig:' || true)"
 if [ -n "$hits" ]; then
     echo "FAIL: a raw region constant is used outside layout.zig:"

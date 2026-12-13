@@ -100,10 +100,15 @@ pub const LayoutTable = struct {
     pools: Region,
     audio_triggers: Region,
 
-    // ---- transient output regions (candidates for the OutArena) ----
+    // ---- transient output regions: the OutArena (v93 slice 2) ----
     code: Region,
     extra: Region,
     stream: Region,
+    /// v93 slice 2: the two sections that have no home in `c.mem`. They are
+    /// ZERO-LENGTH in the legacy map (no byte moves); `out_arena.zig`
+    /// publishes their real base/length here when it reserves them.
+    spatial_grid: Region = .{ .base = 0, .len = 0 },
+    transients: Region = .{ .base = 0, .len = 0 },
 
     /// v92 PHASE 6.2: the scene-tree parent index plane, one u16 per
     /// (type, slot), 0 = root. It sits in the 16 KB alignment pad between
@@ -239,7 +244,7 @@ pub const ParentIdx = struct {
 
 pub const RegionId = enum {
     globals, entities, arrays, pools, audio_triggers, code, extra, stream,
-    meta, dense, cold, coldgen, garr, earr,
+    meta, dense, cold, coldgen, garr, earr, spatial_grid, transients,
 };
 
 /// The base address of a region, read from the LIVE table at RUN TIME.
@@ -261,6 +266,8 @@ pub fn addr(id: RegionId) u32 {
         .coldgen => current.coldgen.base,
         .garr => current.garr.base,
         .earr => current.earr.base,
+        .spatial_grid => current.spatial_grid.base,
+        .transients => current.transients.base,
     };
 }
 
@@ -281,6 +288,8 @@ pub fn len(id: RegionId) u32 {
         .coldgen => current.coldgen.len,
         .garr => current.garr.len,
         .earr => current.earr.len,
+        .spatial_grid => current.spatial_grid.len,
+        .transients => current.transients.len,
     };
 }
 
@@ -329,20 +338,42 @@ pub const SimArena = struct {
     }
 };
 
-/// Transient output spans (never hashed, never snapshotted). Sizes only —
-/// moving STREAM would change the hash input today (`wasm.zig` hashes the
-/// 3D stream bytes), so nothing moves until the golden proves it.
+/// v93 slice 2 — the OutArena: five sections that are NOT simulation state.
+/// Base and length live in `LayoutTable`; every access asks the table
+/// (`addr()` / `len()`), never a constant. Used bytes are reported by the
+/// section owner (see `usedOf`), because only it knows the live cursor.
+pub const Section = enum { code, extra, stream, spatial_grid, transients };
+
 pub const OutArena = struct {
     code: Region,
     extra: Region,
     stream: Region,
+    spatial_grid: Region,
+    transients: Region,
 
     pub fn from(table: *const LayoutTable) OutArena {
-        return .{ .code = table.code, .extra = table.extra, .stream = table.stream };
+        return .{
+            .code = table.code,
+            .extra = table.extra,
+            .stream = table.stream,
+            .spatial_grid = table.spatial_grid,
+            .transients = table.transients,
+        };
+    }
+
+    pub fn region(self: OutArena, s: Section) Region {
+        return switch (s) {
+            .code => self.code,
+            .extra => self.extra,
+            .stream => self.stream,
+            .spatial_grid => self.spatial_grid,
+            .transients => self.transients,
+        };
     }
 
     pub fn budget(self: OutArena) u32 {
-        return self.code.len +| self.extra.len +| self.stream.len;
+        return self.code.len +| self.extra.len +| self.stream.len +|
+            self.spatial_grid.len +| self.transients.len;
     }
 };
 
@@ -373,4 +404,11 @@ comptime {
     if (t.garr.end() != t.earr.base) @compileError("layout: array halves are not adjacent");
     if (t.garr.len + t.earr.len != t.arrays.len) @compileError("layout: array span drifted");
     if (!t.aligned()) @compileError("layout: legacy map is not 64-byte aligned");
+    // v93 slice 2: the OutArena sections are the same spans, five names.
+    const oa = OutArena.from(&t);
+    if (oa.code.base != c.ADDR_CODE) @compileError("layout: OutArena CODE drifted");
+    if (oa.extra.base != c.ADDR_EXTRA) @compileError("layout: OutArena EXTRA drifted");
+    if (oa.stream.base != c.ADDR_STREAM) @compileError("layout: OutArena STREAM drifted");
+    if (oa.spatial_grid.len != 0 or oa.transients.len != 0)
+        @compileError("layout: the reserved OutArena sections must start empty");
 }

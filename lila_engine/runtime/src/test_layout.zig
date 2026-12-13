@@ -122,6 +122,21 @@ test "addr and len read the LIVE table, not a constant" {
     try std.testing.expectEqual(before, layout.addr(.meta));
 }
 
+test "the OutArena has five named sections, all reachable through the table" {
+    // v93 slice 2: CODE/EXTRA/STREAM point at their legacy spans; the two
+    // reserved sections start empty (out_arena.zig fills their length).
+    const t = layout.LayoutTable.legacyDefault();
+    const oa = layout.OutArena.from(&t);
+    try std.testing.expectEqual(c.ADDR_CODE, oa.region(.code).base);
+    try std.testing.expectEqual(c.ADDR_EXTRA, oa.region(.extra).base);
+    try std.testing.expectEqual(c.ADDR_STREAM, oa.region(.stream).base);
+    try std.testing.expectEqual(@as(u32, 0), oa.region(.spatial_grid).len);
+    try std.testing.expectEqual(@as(u32, 0), oa.region(.transients).len);
+    try std.testing.expect(oa.budget() > 0);
+    try std.testing.expectEqual(oa.stream.base, layout.addr(.stream));
+    try std.testing.expectEqual(oa.code.len, layout.len(.code));
+}
+
 test "parent index packing keeps 0 for root and round-trips type+slot" {
     const P = layout.ParentIdx;
     try std.testing.expectEqual(@as(u16, 0), P.ROOT);

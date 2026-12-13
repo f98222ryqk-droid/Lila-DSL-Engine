@@ -7,6 +7,7 @@
 const std = @import("std");
 const layout = @import("layout.zig");
 const cfg = @import("engine_config.zig");
+const c = @import("core.zig");
 
 pub fn main() void {
     const t = layout.LayoutTable.legacyDefault();
@@ -33,4 +34,31 @@ pub fn main() void {
         });
     }
     std.debug.print("fits={} aligned64={}\n", .{ t.fits(), t.aligned() });
+
+    // v93 slice 2: the OutArena, section by section, with used bytes.
+    const oa = layout.OutArena.from(&t);
+    const oa_mod = @import("out_arena.zig");
+    const sv = c.rd32(layout.addr(.stream));
+    std.debug.print("\nOutArena (not simulation state):\n", .{});
+    std.debug.print("  {s:<14} {s:>9} {s:>9} {s:>10} {s:>10}\n", .{ "section", "base", "end", "bytes", "used" });
+    const oa_rows = [_]struct { name: []const u8, r: layout.Region, used: u32 }{
+        .{ .name = "CODE", .r = oa.code, .used = c.instr_count * c.INSTR_SIZE },
+        .{ .name = "EXTRA", .r = oa.extra, .used = c.extra_used },
+        .{ .name = "STREAM", .r = oa.stream, .used = if (sv == 0) 0 else 4 + sv * 14 },
+        .{ .name = "spatial_grid", .r = oa.spatial_grid, .used = @intCast(oa_mod.usedBytes(.spatial_grid)) },
+        .{ .name = "transients", .r = oa.transients, .used = @intCast(oa_mod.usedBytes(.transients)) },
+    };
+    for (oa_rows) |row| {
+        std.debug.print("  {s:<14} {d:>9} {d:>9} {d:>10} {d:>10}\n", .{
+            row.name, row.r.base, row.r.end(), row.r.len, row.used,
+        });
+    }
+    // the two sections outside the image: their base is a real pointer, not
+    // an in-image offset (0 = not reserved yet)
+    for ([_]layout.Section{ .spatial_grid, .transients }) |s| {
+        const a = &oa_mod.arenas[@intFromEnum(s)];
+        std.debug.print("  {s:<14} base=0x{X} bytes={d} used={d} (outside c.mem)\n", .{
+            @tagName(s), a.base, oa_mod.reservedBytes(s), oa_mod.usedBytes(s),
+        });
+    }
 }

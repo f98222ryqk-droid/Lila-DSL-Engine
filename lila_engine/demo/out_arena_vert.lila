@@ -1,0 +1,18 @@
+// v93 slice 2c — 6,400 flat quads in ONE frame = 25,600 vertices.
+// The first MAX_VERTS go to the legacy window in c.mem (byte-identical to
+// the old path); only the overflow goes to the OutArena STREAM section.
+game { title: "OA VERT"  width: 320  height: 240  wrap: false }
+
+sprite #dot (2) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0xFFFFFF }
+
+fn init() { }
+
+fn update() { }
+
+fn draw() {
+  let i = 0;
+  while (i < 6400) {
+    draw(#dot, 4.0, 4.0, 0, 1.0, 0xFFFFFFFF);
+    i = i + 1;
+  }
+}

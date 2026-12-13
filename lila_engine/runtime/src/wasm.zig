@@ -205,7 +205,7 @@ export fn lila_mem_ptr() i32 {
 /// offset, forcing JS hosts to add the base by hand; no JS host shipped,
 /// so this is the correct time to make it consistent).
 export fn lila_stream_ptr() i32 {
-    return @intCast(c.ADDR_STREAM + 4 + @intFromPtr(&c.mem));
+    return @intCast(@import("layout.zig").addr(.stream) + 4 + @intFromPtr(&c.mem));
 }
 
 // v24: the ASSET plane (P24 plane split). LINEAR addresses, like the rest
@@ -223,7 +223,7 @@ export fn lila_asset_len() i32 {
 }
 
 export fn lila_stream_count() i32 {
-    return @intCast(c.rd32(c.ADDR_STREAM));
+    return @intCast(c.rd32(@import("layout.zig").addr(.stream)));
 }
 
 /// Fill `len` i16 PCM samples at `dst` (a wasm-memory address).
@@ -444,7 +444,7 @@ export fn lila_state_hash() u64 {
 // never c.mem (the core.zig:1336 doctrine, pinned by the test block at
 // the bottom of this file). zbuf3d is hash-invariant ONLY for 2D carts —
 // it also arms tok3d (render3d), so 3D-emitted tokens carry the depth
-// and a 3D-drawing cart's stream bytes (inside c.mem at ADDR_STREAM) hash
+// and a 3D-drawing cart's stream bytes (inside c.mem, stream section) hash
 // differently under it — the test_v12 pin; the same policy class as
 // light3d. engine.init never resets any of them: set once at boot, they
 // persist across cart loads and hot-swaps exactly like the native
@@ -999,7 +999,7 @@ test "v37 wasm sprite manifest + draw-list surface: expand parity with the strea
         // what the C twin returns for the same frame)
         const stream = lila_stream_count();
         try std.testing.expect(stream > 0);
-        const sv = @as([*]const u8, @ptrFromInt(c.ADDR_STREAM + 4 + @intFromPtr(&c.mem)));
+        const sv = @as([*]const u8, @ptrFromInt(@import("layout.zig").addr(.stream) + 4 + @intFromPtr(&c.mem)));
         var buf: [c.MAX_SPR_VERTS * 14]u8 = undefined;
         var i: u32 = 0;
         while (i < dc) : (i += 1) {

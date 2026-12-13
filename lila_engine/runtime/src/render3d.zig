@@ -1471,7 +1471,7 @@ test "draw3d near-clip: straddling tri emits a fragment instead of vanishing" {
     draw3d(0, 3, 0, 0, 0, 0, 0xFF8040FF);
     // at least one winding's clipped fragment (3 or 6 verts) is in the
     // stream — the v11 whole-tri drop is gone
-    try std.testing.expect(c.rd32(c.ADDR_STREAM) >= 3);
+    try std.testing.expect(c.rd32(@import("layout.zig").addr(.stream)) >= 3);
     // restore the registry the test borrowed
     c.n_arrs = 0;
     c.arr_ent[0] = 0;

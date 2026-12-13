@@ -1163,7 +1163,7 @@ fn loadInner(blob: []const u8) i32 {
         }
 
         // write decoded instruction
-        const base = c.ADDR_CODE + ii * c.INSTR_SIZE;
+        const base = @import("layout.zig").addr(.code) + ii * c.INSTR_SIZE;
         c.mem[base] = op;
         c.wr32(base + 4, @bitCast(a));
         c.wr32(base + 8, @bitCast(bb));
@@ -1196,7 +1196,7 @@ fn loadInner(blob: []const u8) i32 {
                     2
                 else
                     1;
-                c.wr16(c.ADDR_EXTRA + (extra_off + wrote) * 2, @intCast(tf));
+                c.wr16(@import("layout.zig").addr(.extra) + (extra_off + wrote) * 2, @intCast(tf));
                 wrote += 1;
                 cells_left -|= w;
             }
@@ -1204,7 +1204,7 @@ fn loadInner(blob: []const u8) i32 {
             extra_off += wrote;
         } else if (op == OP_COLLIDE_MASK) {
             if (extra_off + 2 > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = c.ADDR_EXTRA + extra_off * 2;
+            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
             c.wr16(ex, @intCast(rdU(code_bytes, &bitpos, 16)));     // x_tf
             c.wr16(ex + 2, @intCast(rdU(code_bytes, &bitpos, 16))); // y_tf
             c.wr32(base + 16, extra_off);
@@ -1212,7 +1212,7 @@ fn loadInner(blob: []const u8) i32 {
         } else if (op == OP_DIST_NEAR) {
             // v17: nearest-entity query carries its position typed fields
             if (extra_off + 2 > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = c.ADDR_EXTRA + extra_off * 2;
+            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
             c.wr16(ex, @intCast(rdU(code_bytes, &bitpos, 16)));     // x_tf
             c.wr16(ex + 2, @intCast(rdU(code_bytes, &bitpos, 16))); // y_tf
             c.wr32(base + 16, extra_off);
@@ -1223,7 +1223,7 @@ fn loadInner(blob: []const u8) i32 {
             // fields carry two). Legacy files encoded the count in b.
             const n: u32 = if (ver >= 7) @intCast(cc) else @intCast(bb);
             if (extra_off + n > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = c.ADDR_EXTRA + extra_off * 2;
+            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
             var j: u32 = 0;
             while (j < n) : (j += 1) {
                 c.wr16(ex + j * 2, @intCast(rdU(code_bytes, &bitpos, 16)));
@@ -1232,14 +1232,14 @@ fn loadInner(blob: []const u8) i32 {
             extra_off += n;
         } else if (op == OP_AGG) {
             if (extra_off + 1 > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = c.ADDR_EXTRA + extra_off * 2;
+            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
             c.wr16(ex, @intCast(rdU(code_bytes, &bitpos, 16)));
             c.wr32(base + 16, extra_off);
             extra_off += 1;
         } else if (op == OP_SPATSCAN) {
             // v24: [rad_lo, rad_hi, enter_fn, exit_fn, ax_tf, ay_tf, bx_tf, by_tf]
             if (extra_off + 8 > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = c.ADDR_EXTRA + extra_off * 2;
+            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
             var j: u32 = 0;
             while (j < 8) : (j += 1) {
                 c.wr16(ex + j * 2, @intCast(rdU(code_bytes, &bitpos, 16)));
@@ -1252,7 +1252,7 @@ fn loadInner(blob: []const u8) i32 {
             // count rides operand b (1..=15 — the compiler caps runs)
             const n: u32 = @as(u32, @intCast(bb)) * 6 + 4;
             if (n < 4 or n > 15 * 6 + 4 or extra_off + n > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = c.ADDR_EXTRA + extra_off * 2;
+            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
             var j: u32 = 0;
             while (j < n) : (j += 1) {
                 c.wr16(ex + j * 2, @intCast(rdU(code_bytes, &bitpos, 16)));
@@ -1264,6 +1264,9 @@ fn loadInner(blob: []const u8) i32 {
         }
     }
     c.instr_count = n_instr;
+    // v93 slice 2: the EXTRA section's live cursor, for `map_print`'s
+    // per-section used-bytes line (never hashed; pure reporting).
+    c.extra_used = extra_off * 2;
 
     // v3 trailer: FSM bit-plane transition tables (v8 subsystem 5)
     if (ver >= 3) {

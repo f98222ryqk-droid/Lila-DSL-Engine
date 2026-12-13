@@ -153,3 +153,12 @@ Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; f
 - Tree unchanged (gates 566 / 90 / 9 / 11 / rc=0). Split proposed in
   WORKLOG (2a table + routing, 2b mmap/slabs, 2c >25k verts overflow,
   2d the move + re-bless, which needs the owner's decision).
+
+## v93 slice 2a/2b/2c (2026-12-13)
+- OutArena = five sections in `layout.zig`; every CODE/EXTRA/STREAM access
+  goes through `addr()`/`len()` (34 sites, guarded by grep). Reserve:
+  native `mmap`, wasm 64 KiB slab chain, 8 MiB cap, `ERR_LIMIT_OUT_ARENA`.
+  Vertices past the 6000 window ride the OutArena STREAM section; measured
+  **38,760 verts in one frame**, 0 drops. New gate `test_out_arena.sh`.
+- Goldens untouched: 90/90 + 9/9. 2d (real move + hash narrowing) NOT done —
+  needs the owner's re-bless approval.

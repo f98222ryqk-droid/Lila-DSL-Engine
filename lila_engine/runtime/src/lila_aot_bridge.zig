@@ -140,7 +140,7 @@ export fn lila_bridge_frame_sync() void {
 }
 
 export fn lila_code_ptr() [*]const LilaInstr {
-    return @ptrCast(@alignCast(&c.mem[c.ADDR_CODE]));
+    return @ptrCast(@alignCast(&c.mem[@import("layout.zig").addr(.code)]));
 }
 
 export fn lila_pool_ptr() [*]const i32 {

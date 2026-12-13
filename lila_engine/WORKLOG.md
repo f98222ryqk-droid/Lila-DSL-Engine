@@ -1023,3 +1023,70 @@ and all 9 snapshot hashes. Only the owner can authorise a re-bless.
   way to get "the hash input no longer covers them", and it MUST re-record
   both goldens. Say the word and I will do it with explicit before/after
   hashes in the log.
+
+### v93 SLICE 2a/2b/2c — OutArena table, reserve, 25k-vertex frames — GREEN
+**2d (the move + narrower hash input) is NOT done and waits for approval.**
+
+**2a — OutArena table, no byte moved.**
+- `layout.zig`: `OutArena` now has FIVE sections (`Section` enum +
+  `region(s)`), and `LayoutTable` gained `spatial_grid` / `transients`
+  regions (zero-length in the legacy map, so no base or length moved).
+  `RegionId` gained both, so `addr()`/`len()` cover all five.
+- Every raw `ADDR_CODE` / `ADDR_EXTRA` / `ADDR_STREAM` site was routed
+  through the table: **34 sites** — `render.zig` 8, `hostopt.zig` 6,
+  `loader.zig` 7, `vm.zig` 7, `wasm.zig` 3, `lila_c.zig` 2,
+  `lila_aot_bridge.zig` 1, `runner.zig` 1, `render3d.zig` 1 (test). Two
+  comments that named a constant were reworded so the grep is exact.
+- `test_layout.sh` now greps for `ADDR_(CODE|EXTRA|STREAM|GARR|EARR|META|
+  DENSE|COLD|COLDGEN)` and fails outside `layout.zig` / `core.zig` /
+  `test_layout.zig`. 55 runtime sources scanned.
+- `map_print.zig` prints the OutArena: section, base, end, bytes, used.
+  Used bytes come from live cursors: CODE `instr_count*20`, EXTRA
+  `extra_used` (new counter set by the loader), STREAM `4+n*14`, and the
+  reserve module for the two external sections.
+- Goldens after 2a: **90/90 + 9/9, no byte moved.**
+
+**2b — the reserve (standalone).**
+- New `runtime/src/out_arena.zig`: native `mmap` (`PROT_READ|WRITE`,
+  `MAP_PRIVATE|ANONYMOUS`), wasm a **64 KiB slab chain** (allocator-backed,
+  newest-first list, no fixed array), hard cap `8 MiB` per section, and
+  `core.ERR_LIMIT_OUT_ARENA = -34` on the cap. `put`/`ptr`/`usedBytes`.
+- Note on one honest limit: a `Region` holds an in-image u32 OFFSET, so an
+  mmap address cannot be published as `base`. The reserve publishes its
+  LENGTH into the table; the pointer lives in `out_arena.arenas[..].base`.
+  `layout.addr(.spatial_grid)` therefore means "not in the image" (0).
+- New suite `runtime/src/test_out_arena.zig`: **4/4 PASS** — mmap store/read
+  across 3 slabs, slab-chain markers either side of a 64 KiB boundary, the
+  cap returning the clean error (never a clamp/panic), and the 8 MiB default.
+
+**2c — vertex throughput.**
+- `render.zig`: `packVert` factored out; `appendVert` and `StreamBatch.vert`
+  write vertices `0..MAX_VERTS` into the SAME c.mem window as before and
+  vertices past it into the OutArena STREAM section. ONE accessor
+  `render.vertBytes(i)` reads either. The count word carries the true
+  total; a full section drops and counts as before.
+- Old carts cannot differ: they never pass `MAX_VERTS` (6000), so their
+  bytes, hashes and snapshots are untouched — proven by 90/90 + 9/9.
+- New cart `demo/out_arena_vert.lila` (6,400 sprite draws in one frame).
+  **Measured: 38,760 vertices in one frame**, overflow 458,640 B
+  (32,760 verts × 14 B), zero drops, last vertex read back through the
+  accessor as (3,4) — the sprite corner.
+
+**New gate `scripts/test_out_arena.sh`** (7 checks): reserve suite 4 tests,
+runner build, >25,000 vertices in one frame with no drops, the last-vertex
+read-back, both goldens, the wasm target build (339,619 B), and the raw
+constant guard. `LILA_GATE_TMP` honoured.
+
+**Gate numbers (all run this turn):**
+- `cargo test --release` → 371 lib + 195 bin = **566 passed, 0 failed**.
+- `test_state_gate.sh` → **90/90** state, **9/9** snapshot.
+- `test_layout.sh` → **12 tests** (was 11; +OutArena sections) + guard.
+- `test_fp_rules.sh` → PASS.
+- `test_out_arena.sh` → **PASS** (4 reserve tests, 38,760 verts).
+- `build_engine.sh` → **rc=0**.
+- The other 10 gate scripts → all rc=0 (anim, auto_render, front_ts,
+  move_slide, scene_draw, scene_tree, spatial_grid, ui_layout, state, layout).
+
+**2d — WAITS FOR THE OWNER.** Moving the sections out of `c.mem` and
+narrowing the hash input must re-record all 90 state hashes and all 9
+snapshot hashes. Not started, not authorised, not touched.

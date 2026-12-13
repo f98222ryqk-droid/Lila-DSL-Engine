@@ -106,7 +106,7 @@ inline fn tmFindOrInsert(tok: u32, counts_budget: *bool) u16 {
 /// counting sort over the stream; the stream itself is never touched
 /// (read-only).
 fn rebuildBatches() void {
-    const n = c.rd32(c.ADDR_STREAM);
+    const n = c.rd32(@import("layout.zig").addr(.stream));
     n_batches = 0;
     if (n == 0 or n > c.MAX_VERTS) return;
     if (!tm_seeded) {
@@ -114,7 +114,7 @@ fn rebuildBatches() void {
         tm_seeded = true;
     }
 
-    const src_base = c.ADDR_STREAM + 4;
+    const src_base = @import("layout.zig").addr(.stream) + 4;
 
     // pass 1: count tokens in first-appearance order
     var i: u32 = 0;
@@ -781,7 +781,7 @@ fn legacyRebuildBatches(
     out_n_batches.* = 0;
     if (n == 0 or n > c.MAX_VERTS) return;
     @memset(tok_counts, 0);
-    const src_base = c.ADDR_STREAM + 4;
+    const src_base = @import("layout.zig").addr(.stream) + 4;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         const tok = c.rd16(src_base + i * 14 + 12);
@@ -816,11 +816,11 @@ fn legacyRebuildBatches(
 }
 
 fn expectLegacyEquivalence(n_verts: u32, token_of: *const fn (u32) u32) !void {
-    c.wr32(c.ADDR_STREAM, n_verts);
-    defer c.wr32(c.ADDR_STREAM, 0);
+    c.wr32(@import("layout.zig").addr(.stream), n_verts);
+    defer c.wr32(@import("layout.zig").addr(.stream), 0);
     var i: u32 = 0;
     while (i < n_verts) : (i += 1) {
-        const base = c.ADDR_STREAM + 4 + i * 14;
+        const base = @import("layout.zig").addr(.stream) + 4 + i * 14;
         c.wr16(base, @truncate(i));
         c.wr16(base + 2, @truncate(i >> 3));
         c.wr16(base + 4, @truncate(i *% 7));

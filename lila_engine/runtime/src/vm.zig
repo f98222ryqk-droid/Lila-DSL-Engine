@@ -856,8 +856,8 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             var saw_parent = false;
             if (handle != NO_IDX) {
                 ent.applyDefaults(t, handle);
-                // extra tf list at ADDR_EXTRA + extra_off*2
-                const ex = c.ADDR_EXTRA + c.iExtra(st().pc) * 2;
+                // extra tf list at extra.base + extra_off*2
+                const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
                 // v23.1: the stack payload is per-CELL (b = total cells —
                 // a 64-bit field consumes TWO, lo then hi) while the tf
                 // list is per-FIELD. The walk consumes 1 or 2 cells per
@@ -1176,7 +1176,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             // sum 0, min 0x7FFFFFFF, max -2147483648 (sentinel convention).
             const t: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const mode: u32 = @as(u32, @bitCast(b)) & 0xFF;
-            const ex = c.ADDR_EXTRA + c.iExtra(st().pc) * 2;
+            const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
             const tf = c.rd16(ex);
             var acc: i64 = switch (mode) {
                 1 => 0x7FFFFFFF, // min sentinel
@@ -1371,7 +1371,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                     c.pool_denied_total += 1;
                     st().sp -|= n;
                 } else {
-                    const ex = c.ADDR_EXTRA + c.iExtra(st().pc) * 2;
+                    const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
                     const nf = @as(u32, c.pool_nfields[t]);
                     // v23.7 M4 (fused push+init): the ALL-LISTED fast path —
                     // when the init list names every field, the defaults
@@ -1725,7 +1725,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             // v24: the whole merged enter/exit edge scan as one deterministic
             // host service (see spatial.zig). No stack effect; all operands
             // and the 8 extra words ride in the instruction stream.
-            const ex = c.ADDR_EXTRA + c.iExtra(st().pc) * 2;
+            const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
             const rad_lo: i32 = @as(i32, c.rd16(ex));
             const rad_hi: i32 = @as(i32, c.rd16(ex + 2));
             const radius_raw: i32 = rad_lo | (rad_hi << 16);
@@ -1752,7 +1752,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             // bx_tf, by_tf)]; the row count rides operand b (1..=15).
             const n_rows: u32 = @as(u32, @bitCast(b)) & 0xFF;
             if (n_rows >= 1 and n_rows <= spatial.MAX_MERGED_ROWS) {
-                const ex = c.ADDR_EXTRA + c.iExtra(st().pc) * 2;
+                const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
                 const rad_lo: i32 = @as(i32, c.rd16(ex));
                 const rad_hi: i32 = @as(i32, c.rd16(ex + 2));
                 const radius_raw: i32 = rad_lo | (rad_hi << 16);
@@ -1839,7 +1839,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const base: u32 = ((au >> 8) & 0xFF) * 32;
             const hw: i32 = @bitCast(c.rd32(c.ADDR_POOL + (@as(u32, @bitCast(b)) & 0xFFFF) * 4));
             const hh: i32 = @bitCast(c.rd32(c.ADDR_POOL + (@as(u32, @bitCast(cc)) & 0xFFFF) * 4));
-            const ex = c.ADDR_EXTRA + c.iExtra(st().pc) * 2;
+            const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
             const x_tf: u32 = c.rd16(ex);
             const y_tf: u32 = c.rd16(ex + 2);
             var mask: u32 = 0;
@@ -2363,7 +2363,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const y = pop();
             const x = pop();
             const t: u32 = @as(u32, @bitCast(a)) & 0xFF;
-            const ex = c.ADDR_EXTRA + c.iExtra(st().pc) * 2;
+            const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
             const x_tf: u32 = c.rd16(ex);
             const y_tf: u32 = c.rd16(ex + 2);
             var best_d2: i64 = -1; // no live entity seen yet

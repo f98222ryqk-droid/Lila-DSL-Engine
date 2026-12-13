@@ -834,6 +834,9 @@ pub var game_world_w: u32 = 512;
 pub var game_world_h: u32 = 512;
 pub var pool_len: u32 = 0;
 pub var instr_count: u32 = 0;
+/// v93 slice 2: bytes the loader wrote into the OutArena EXTRA section.
+/// Reporting only (map_print); never read by the engine.
+pub var extra_used: u32 = 0;
 pub var n_fsms: u32 = 0; // v8: bit-plane transition tables loaded from a v3 file
 
 pub inline fn tfEnt(i: u32) u8 {
@@ -1174,6 +1177,8 @@ pub const ERR_LIMIT_POOLS: i32 = -29; // pools exceed the image tail / count lim
 pub const ERR_LIMIT_DICTS: i32 = -26; // dicts exceed the image tail / count limits (v21)
 pub const ERR_LIMIT_ASSET: i32 = -27; // v24: embedded asset blob exceeds the profile's asset plane
 pub const ERR_LIMIT_DRAWQ: i32 = -28; // v78: drawq ring table exceeds the plane / slot limits (Staged-B)
+/// v93 slice 2: an OutArena section hit its hard cap (out_arena.zig).
+pub const ERR_LIMIT_OUT_ARENA: i32 = -34;
 
 // ---------------- engine diagnostics (v6) ----------------
 // Runtime counters surfaced to hosts via wasm exports — the same class of

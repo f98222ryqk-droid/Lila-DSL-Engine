@@ -401,6 +401,9 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("mosaic stream profile: zbuffer={} light3d={} fog3d={}\n", .{
         c.zbuf3d, c.light3d, c.fog3d,
     });
+    // v93 slice 2c: reserve the OutArena STREAM overflow (address space only;
+    // a cart that never passes MAX_VERTS touches no byte of it).
+    @import("render.zig").reserveOverflow();
     const rc = engine.init(blob);
     // v69: --decode-unfused swaps the fused pre-decode for the verbatim one
     // (same cache, same bytes, peephole off — the debugger's decode).
@@ -1110,9 +1113,24 @@ pub fn main(init: std.process.Init) !void {
         // stream + sim state; pixels are a GPU host's job)
         if (frame == 0 or frame == 90 or frame == 300 or frame == frames - 1) {
             std.debug.print("  frame {d}: stream={d} verts player={d} enemy={d} bullet={d} score={d}\n", .{
-                frame, c.rd32(c.ADDR_STREAM), ent.count(0), ent.count(2), ent.count(1),
+                frame, c.rd32(@import("layout.zig").addr(.stream)), ent.count(0), ent.count(2), ent.count(1),
                 ent.globalLoad(tfScore),
             });
+        }
+        // v93 slice 2c: read the LAST vertex back through the one accessor —
+        // this is the proof the overflow bytes landed where they should.
+        if (probe_flag and frame == frames - 1) {
+            const render = @import("render.zig");
+            const n = render.streamCount();
+            if (n > 0) {
+                if (render.vertBytes(n - 1)) |lb| {
+                    const lx = std.mem.readInt(i16, lb[0..2], .little);
+                    const ly = std.mem.readInt(i16, lb[2..4], .little);
+                    std.debug.print("outarena: verts={d} window={d} overflow_bytes={d} last=({d},{d})\n", .{
+                        n, render.streamCap(), @import("out_arena.zig").usedBytes(.stream), lx, ly,
+                    });
+                }
+            }
         }
     }
 
