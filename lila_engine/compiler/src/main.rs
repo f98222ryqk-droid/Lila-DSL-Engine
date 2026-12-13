@@ -206,6 +206,12 @@ fn main() {
             if args.iter().any(|a| a == "--auto-fma") {
                 std::env::set_var("LILA_AUTO_FMA", "1");
             }
+            // THE F32 FRONT: a TypeScript `number` is native binary32, so its
+            // `a * b + c` sites must fuse (OP_FMA_F32). .lila stays on the
+            // exact two-step path (the goldens are .lila and are unchanged).
+            if args.get(2).map(|p| p.ends_with(".ts")).unwrap_or(false) {
+                std::env::set_var("LILA_AUTO_FMA", "1");
+            }
             if args.len() < 3 {
                 eprintln!("usage: lilac build <input.lila> [-o output.libyte] [--emit-zig-opt path.zig] [--emit-bridges [dir]] [--embed-asset file.bin]");
                 std::process::exit(2);

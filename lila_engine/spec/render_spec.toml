@@ -1574,6 +1574,20 @@ id   = 5
 prim = "mesh"
 doc  = "a mesh archetype (the meshlet path)"
 
+# ---------------------------------------------------------------------------
+# [[ir_type]] — THE FRONT-END IR TYPE SPELLINGS. A host value that is not the
+# engine's Q24.8 `fixed` needs a name the .lila parser accepts and a storage
+# width the VM carries. `sector_f32` is runtime/src/sector.zig's SectorF32: a
+# position/angle carried as native binary32. `lila` is the exact .lila
+# spelling the front emits; `storage` is the scalar width behind it. The
+# legacy `.lila fixed` path stays Q24.8 (the goldens prove it).
+# ---------------------------------------------------------------------------
+[[ir_type]]
+name    = "sector_f32"
+lila    = "sector_f32"
+storage = "f32"
+doc     = "a position/angle value carried as native binary32 (the row spelling; .lila fixed stays Q24.8)"
+
 # -----------------------------------------------------------------------------
 # [[style_node]] — the style block vocabulary (`style #n { <field>: ...; }`).
 # `kernel` marks nodes that participate in the fused style kernel (flat

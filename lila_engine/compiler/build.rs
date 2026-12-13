@@ -171,6 +171,12 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
             ("prim", "string", true),
             ("doc", "string", false),
         ],
+        "ir_type" => &[
+            ("name", "string", true),
+            ("lila", "string", true),
+            ("storage", "string", true),
+            ("doc", "string", false),
+        ],
         "style_node" => &[
             ("name", "string", true),
             ("dsl_field", "string", true),
@@ -203,7 +209,7 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
     }
 }
 
-const SECTIONS: &[&str] = &["opcode", "primitive", "drawq_row", "drawq_kind", "style_node", "host_intrinsic"];
+const SECTIONS: &[&str] = &["opcode", "primitive", "drawq_row", "drawq_kind", "ir_type", "style_node", "host_intrinsic"];
 
 // ---------------------------------------------------------------------------
 // the strict, line-aware TOML-subset parser
@@ -494,6 +500,23 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
                     return Err(format!("spec/render_spec.toml:{}: drawq_row '{}' wire_ver {} outside 1..=255", e.line, e.name(), wire_ver));
                 }
             }
+            "ir_type" => {
+                let ident_ok = |s: &str| {
+                    !s.is_empty()
+                        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                };
+                if !ident_ok(e.name()) {
+                    return Err(format!("spec/render_spec.toml:{}: ir_type '{}' name must be [a-z0-9_]+", e.line, e.name()));
+                }
+                let lila = e.str_field("lila").unwrap();
+                if !ident_ok(lila) {
+                    return Err(format!("spec/render_spec.toml:{}: ir_type '{}' lila '{}' must be [a-z0-9_]+", e.line, e.name(), lila));
+                }
+                let st = e.str_field("storage").unwrap();
+                if !["f32", "fixed", "u16"].contains(&st) {
+                    return Err(format!("spec/render_spec.toml:{}: ir_type '{}' storage '{}' not in the set (f32 | fixed | u16)", e.line, e.name(), st));
+                }
+            }
             "drawq_kind" => {
                 let id = e.int_field("id").unwrap();
                 if !(0..=254).contains(&id) {
@@ -611,6 +634,18 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
             ));
         }
         seen_dk.push((id, e.name(), e.line));
+    }
+
+    // unique ir_type names — one spelling per front-end type
+    let mut seen_ir: Vec<(&str, u32)> = Vec::new();
+    for e in entries.iter().filter(|e| e.section == "ir_type") {
+        if let Some((_, line)) = seen_ir.iter().find(|(n, _)| *n == e.name()) {
+            return Err(format!(
+                "spec/render_spec.toml:{}: ir_type '{}' already declared (line {}) — IR spellings must be unique",
+                e.line, e.name(), line
+            ));
+        }
+        seen_ir.push((e.name(), e.line));
     }
 
     // unique primitive ids (wire bytes) — the ABI demands it
@@ -1121,6 +1156,37 @@ fn emit_rust_registry(entries: &[Entry], hash: u64) -> String {
     o.push_str("/// the row kind byte for a DSL name (the parser's kind argument)\npub fn drawq_kind_id(name: &str) -> Option<u8> {\n    DRAWQ_KINDS.iter().find(|k| k.name == name).map(|k| k.id)\n}\n\n");
     o.push_str("/// the primitive name a row kind routes to (the checker's inference)\npub fn drawq_kind_prim(id: u8) -> Option<&'static str> {\n    DRAWQ_KINDS.iter().find(|k| k.id == id).map(|k| k.prim)\n}\n\n");
 
+    // ---- the front-end IR type spellings (SectorF32 and friends) ----
+    let irts: Vec<&Entry> = entries.iter().filter(|e| e.section == "ir_type").collect();
+    o.push_str("// ---------------------------------------------------------------------------\n");
+    o.push_str("// [[ir_type]] — the front-end IR type spellings (the host number\n");
+    o.push_str("// vocabulary's names; .lila fixed stays Q24.8)\n");
+    o.push_str("// ---------------------------------------------------------------------------\n");
+    o.push_str("/// One IR type spelling: the generated name, the exact .lila spelling and\n");
+    o.push_str("/// the scalar storage width behind it.\n");
+    o.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct IrTypeSpec {\n    pub name: &'static str,\n    pub lila: &'static str,\n    pub storage: &'static str,\n    pub spec_line: u32,\n}\n\n");
+    let _ = writeln!(o, "/// every declared IR type spelling, in spec order ({} types)", irts.len());
+    let _ = writeln!(o, "pub const IR_TYPES: [IrTypeSpec; {}] = [", irts.len());
+    for t in &irts {
+        let _ = writeln!(o, "    // [spec/render_spec.toml:{}] ir_type {}", t.line, t.name());
+        let _ = writeln!(
+            o,
+            "    IrTypeSpec {{ name: \"{}\", lila: \"{}\", storage: \"{}\", spec_line: {} }},",
+            t.name(),
+            t.str_field("lila").unwrap(),
+            t.str_field("storage").unwrap(),
+            t.line
+        );
+    }
+    o.push_str("];\n\n");
+    if let Some(t) = irts.iter().find(|t| t.name() == "sector_f32") {
+        let _ = writeln!(o, "/// the front-end's f32 position spelling ([spec/render_spec.toml:{}])", t.line);
+        let _ = writeln!(o, "pub const SECTOR_F32_SPELLING: &str = \"{}\";", t.str_field("lila").unwrap());
+        let _ = writeln!(o, "/// the scalar width behind that spelling");
+        let _ = writeln!(o, "pub const SECTOR_F32_STORAGE: &str = \"{}\";", t.str_field("storage").unwrap());
+        o.push('\n');
+    }
+
     // ---- style nodes ----
     o.push_str("// ---------------------------------------------------------------------------\n");
     o.push_str("// [[style_node]] — the style block vocabulary + THE limits\n");
@@ -1337,6 +1403,31 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
     o.push_str("};\n\n");
     o.push_str("/// look up a row kind's wire id by name\npub fn drawqKindId(n: []const u8) ?u8 {\n    for (drawq_kinds) |k| { if (std.mem.eql(u8, k.name, n)) return k.id; }\n    return null;\n}\n\n");
     o.push_str("/// the mosaic Kind a row kind routes to (null for mesh)\npub fn drawqKindPrim(id: u8) ?[]const u8 {\n    for (drawq_kinds) |k| { if (k.id == id) return k.prim; }\n    return null;\n}\n\n");
+
+    // ---- the front-end IR type spellings (SectorF32 and friends) ----
+    let irts: Vec<&Entry> = entries.iter().filter(|e| e.section == "ir_type").collect();
+    o.push_str("/// one IR type spelling: generated name, the .lila spelling, the storage width\npub const IrTypeSpec = struct { name: []const u8, lila: []const u8, storage: []const u8, spec_line: u32 };\n\n");
+    let _ = writeln!(o, "/// every declared IR type spelling, in spec order ({} types)", irts.len());
+    let _ = writeln!(o, "pub const ir_types = [{}]IrTypeSpec{{", irts.len());
+    for t in &irts {
+        let _ = writeln!(o, "    // [spec/render_spec.toml:{}] ir_type {}", t.line, t.name());
+        let _ = writeln!(
+            o,
+            "    .{{ .name = \"{}\", .lila = \"{}\", .storage = \"{}\", .spec_line = {} }},",
+            t.name(),
+            t.str_field("lila").unwrap(),
+            t.str_field("storage").unwrap(),
+            t.line
+        );
+    }
+    o.push_str("};\n\n");
+    if let Some(t) = irts.iter().find(|t| t.name() == "sector_f32") {
+        let _ = writeln!(o, "/// the front-end's f32 position spelling (spec/render_spec.toml:{})", t.line);
+        let _ = writeln!(o, "pub const sector_f32_spelling = \"{}\";", t.str_field("lila").unwrap());
+        let _ = writeln!(o, "/// the scalar width behind that spelling");
+        let _ = writeln!(o, "pub const sector_f32_storage = \"{}\";", t.str_field("storage").unwrap());
+        o.push('\n');
+    }
     o.push_str("comptime {\n");
     o.push_str("    // the 64 B row IS the runtime struct: size, alignment and kind offset\n");
     o.push_str("    if (@sizeOf(drawq.Row64) != DRAWQ_ROW_BYTES)\n");

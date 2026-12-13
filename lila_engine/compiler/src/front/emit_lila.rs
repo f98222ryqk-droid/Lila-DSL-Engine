@@ -212,6 +212,15 @@ pub fn emit(ir: &LilaFrontIr) -> (String, Vec<(u16, u32)>) {
         em.line(f.span, "}".into());
     }
 
+    // THE NUMBER RULE's f32 helpers: one line per helper the retype pass
+    // used (declared after the user fns; .lila resolves calls regardless of
+    // order). Nothing is emitted for a fixed-only / C# / .lila program.
+    for h in &ir.f32_helpers {
+        if let Some(body) = crate::front::retype::helper_body(h) {
+            em.line(Span::default(), body.to_string());
+        }
+    }
+
     (em.text(), em.map)
 }
 
@@ -538,10 +547,12 @@ mod tests {
         assert!(text.contains("pool Trail (256) {"), "{}", text);
         assert!(text.contains("px: fixed"), "{}", text);
         assert!(text.contains("fn init() {"), "{}", text);
-        assert!(text.contains("spawn Orb { x: 1.0  y: 2.0  z: 3.0  r: 1.25 };"), "{}", text);
+        // positions go through SectorF32 (spec [[ir_type]] sector_f32) and
+        // come back to the entity's Q24.8 cell; r is not a position
+        assert!(text.contains("spawn Orb { x: fixed(sector_f32(1.0))  y: fixed(sector_f32(2.0))  z: fixed(sector_f32(3.0))  r: 1.25 };"), "{}", text);
         assert!(text.contains("fn update() {"), "{}", text);
         assert!(text.contains("key(#fire)"), "{}", text);
-        assert!(text.contains("drawq(#orbs, e.x, e.y, e.z, e.r, 0, 0x8844CCFF);"), "{}", text);
+        assert!(text.contains("drawq(#orbs, fixed(sector_f32(e.x)), fixed(sector_f32(e.y)), fixed(sector_f32(e.z)), e.r, 0, 0x8844CCFF);"), "{}", text);
         assert!(text.contains("fn draw(e: Orb) {"), "{}", text);
         // the line map: every emitted line carries a host line
         assert_eq!(map.len(), text.lines().count());

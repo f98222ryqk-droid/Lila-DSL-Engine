@@ -16,6 +16,17 @@
 #      cylinder, capsule, mesh) survives the .libyte round trip with its
 #      kind intact (the DQPL v2 dump's per-row kind byte)
 #
+# Slice 1 part 2 adds the TypeScript legs:
+#   6. all nine demo/front/*.ts examples compile; each prints its size and
+#      its state hash (60 frames, last hash) next to the hash the same cart
+#      had when built by the compiler at 4c5d4a5 (baked below — that tree
+#      lowered `number` to Q24.8, so every TS hash that moves is the point)
+#   7. a TS `number` lowers to native f32: the probe's arithmetic dumps
+#      F32_ADD (not FIX_ADD) and its global is f32
+#   8. `a * b + c` in a .ts file dumps OP_FMA_F32 (0xE6) — no MUL then ADD
+#   9. a .lila cart with a `fixed` value still produces BYTE-IDENTICAL
+#      output to the compiler at 4c5d4a5 (sha256 baked below)
+#
 #   LILA_GATE_TMP=/path/you/own scripts/test_ts_drawq_arena.sh
 set -u
 
@@ -168,10 +179,122 @@ assert total > 0 and rows == total * 24, (total, rows)
 print(f"   v{ver} DQPL: {nslots} slots, {total} rows x 24 B (legacy path intact)")
 PY
 
+# ---- 6. the nine TypeScript examples: size + old/new state hash --------
+say "== 6. TypeScript examples: size and state hash (old = compiler at 4c5d4a5)"
+# baked from the compiler built at 4c5d4a5 (see WORKLOG: slice 1 part 2)
+OLD_TS_HASH="game c807b02a5b8ec771
+ts_class 7f397bcf86b68a0c
+ts_data cceed3e4518e589c
+ts_switch 080da1af6276f9fc
+ts_arrays 9c11310ccea74d3f
+ts_spawn 0af67625d04a6726
+ts_game 515ae14d7473fc4c
+ts_math f3a473d994acf0d2
+ts_entity a295b5533d238b2d"
+
+state_hash() { # cart.libyte tag -> the last recorded frame hash
+    local cart="$1" tag="$2"
+    ( cd "$OUT" && "$RUNNER" "$cart" --frames 60 --record "$tag.lir" ) \
+        > "$OUT/$tag.run.log" 2>&1 || return 1
+    python3 - "$OUT/$tag.lir" <<'PY'
+import struct, sys
+b = open(sys.argv[1], 'rb').read()
+if b[:4] != b'LIR2':
+    sys.exit("bad movie")
+ver, n = struct.unpack('<II', b[4:12])
+if n == 0:
+    sys.exit("no frames")
+_, h = struct.unpack('<IQ', b[12 + (n - 1) * 12:12 + n * 12])
+print('%016x' % h)
+PY
+}
+
+ts_n=0
+moved=0
+for name in game ts_class ts_data ts_switch ts_arrays ts_spawn ts_game ts_math ts_entity; do
+    src="demo/front/$name.ts"
+    [ -f "$src" ] || { bad "missing $src"; continue; }
+    "$LILAC" build "$src" -o "$OUT/$name.ts.libyte" > "$OUT/$name.ts.build.log" 2>&1 \
+        || { bad "$name.ts does not compile"; tail -3 "$OUT/$name.ts.build.log"; continue; }
+    size="$(stat -c%s "$OUT/$name.ts.libyte")"
+    new="$(state_hash "$name.ts.libyte" "$name.ts")"
+    [ -n "$new" ] || { bad "$name.ts did not run"; continue; }
+    old="$(echo "$OLD_TS_HASH" | awk -v n="$name" '$1 == n {print $2}')"
+    [ -n "$old" ] || { bad "no 4c5d4a5 hash baked for $name"; continue; }
+    ts_n=$((ts_n + 1))
+    if [ "$old" = "$new" ]; then
+        say "   $name.ts: $size B  state $old -> $new (unchanged)"
+    else
+        moved=$((moved + 1))
+        say "   $name.ts: $size B  state $old -> $new (moved)"
+    fi
+done
+[ "$ts_n" -eq 9 ] || bad "only $ts_n of the nine .ts examples built and ran"
+say "   $moved of 9 TS carts changed state (expected: native f32 rounds differently from Q24.8)"
+
+# ---- 7. a TS number is native f32, not Q24.8 ---------------------------
+say "== 7. a TS number lowers to a real f32 op"
+cat > "$OUT/num.ts" <<'EOF'
+let v = 1.5;
+function update() { v = v + 1.5; }
+EOF
+"$LILAC" build "$OUT/num.ts" -o "$OUT/num.libyte" > "$OUT/num.build.log" 2>&1 \
+    || bad "num.ts build"
+"$LILAC" disasm "$OUT/num.libyte" > "$OUT/num.dis" 2>&1 || bad "num disasm"
+grep -q "F32_ADD" "$OUT/num.dis" \
+    || bad "num.ts did not emit F32_ADD (f32 arithmetic)"
+if grep -qE "FIX_ADD|FIX_MUL|FIX_SUB" "$OUT/num.dis"; then
+    bad "num.ts still does Q24.8 arithmetic (a FIX_* op appears)"
+fi
+grep -nE "F32_ADD|FIX2F32" "$OUT/num.dis" | head -6 | sed 's/^/   /'
+
+# ---- 8. a*b+c emits OP_FMA_F32 ----------------------------------------
+say "== 8. a*b+c in a .ts file emits OP_FMA_F32 (0xE6)"
+cat > "$OUT/fma.ts" <<'EOF'
+let x = 1.0;
+function update() { x = x * 2.0 + 3.0; }
+EOF
+"$LILAC" build "$OUT/fma.ts" -o "$OUT/fma.libyte" > "$OUT/fma.build.log" 2>&1 \
+    || bad "fma.ts build"
+grep -q "opcode 0xE6" "$OUT/fma.build.log" || bad "the build did not report the FMA opcode"
+"$LILAC" disasm "$OUT/fma.libyte" > "$OUT/fma.dis" 2>&1 || bad "fma disasm"
+grep -q "FMA_F32" "$OUT/fma.dis" \
+    || bad "a*b+c did not fuse to FMA_F32"
+grep "FMA_F32" "$OUT/fma.dis" | head -1 | sed 's/^/   /'
+say "   (the window: two multiplicand pushes, then one fused op)"
+grep -B4 "FMA_F32" "$OUT/fma.dis" | sed 's/^/   /'
+if grep -B2 "FMA_F32" "$OUT/fma.dis" | grep -q "F32_MUL"; then
+    bad "a F32_MUL is still emitted in front of the FMA (not a fused site)"
+fi
+
+# ---- 9. the fixed path is byte-identical to 4c5d4a5 -------------------
+say "== 9. a .lila fixed cart's bytes equal 4c5d4a5's bytes"
+cat > "$OUT/fixed_probe.lila" <<'EOF'
+game { title: "FIX" width: 96 height: 64 wrap: false }
+global { hp: fixed = 100.0  hp_n: u16 = 0 }
+fn update() { hp = hp - 1.0; hp_n = hp_n + 1; }
+fn draw() { }
+EOF
+FIXED_SHA_4c5d4a5="6ee3f3bed5000107"  # first 16 hex of sha256, built at 4c5d4a5
+"$LILAC" build "$OUT/fixed_probe.lila" -o "$OUT/fixed_probe.libyte" > "$OUT/fixed_probe.build.log" 2>&1 \
+    || bad "fixed_probe build"
+now_sha="$(sha256sum "$OUT/fixed_probe.libyte" | cut -c1-16)"
+[ "$now_sha" = "$FIXED_SHA_4c5d4a5" ] \
+    || bad "the fixed cart's bytes moved: 4c5d4a5 $FIXED_SHA_4c5d4a5 vs now $now_sha"
+say "   fixed bytes: 4c5d4a5 $FIXED_SHA_4c5d4a5 = now $now_sha (sha256/16, $(stat -c%s "$OUT/fixed_probe.libyte") B)"
+# the golden .lila carts still build here; test_state_gate.sh compares their
+# 90 state hashes / 9 snapshots against the golden with no re-record
+say "   the golden .lila carts (diff_core, micro, test_states_fixture) rebuild:"
+for c in diff_core micro test_states_fixture; do
+    "$LILAC" build "demo/$c.lila" -o "$OUT/$c.libyte" > "$OUT/$c.build.log" 2>&1 \
+        || bad "$c build"
+done
+
 echo
 if [ "$fail" -eq 0 ]; then
-    echo "PASS: drawq arena gate (corruption, trig, $N rows, stateHash, six kinds, legacy 24 B)"
+    echo "PASS: drawq arena + TS f32 gate (corruption, trig, $N rows, stateHash, six kinds,"
+    echo "      legacy 24 B, 9 .ts carts ($moved moved), f32 op, FMA 0xE6, fixed bytes)"
 else
-    echo "FAIL: drawq arena gate"
+    echo "FAIL: drawq gate"
 fi
 exit "$fail"

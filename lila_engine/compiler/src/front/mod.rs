@@ -50,6 +50,7 @@ pub mod laws;
 pub mod lower;
 pub mod mangle;
 pub mod math_map;
+pub mod retype;
 
 pub use ir::{HostLang, LilaFrontIr};
 

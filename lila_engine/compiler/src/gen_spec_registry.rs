@@ -17,15 +17,15 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x7d20eda5cecafe1f — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x87220a7cb387dbd8 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 /// FNV-1a over the spec's canonical form (comments/layout excluded).
 /// Cross-pinned: gen_spec_gates.rs reads the Zig registry's copy off disk
 /// and compares; render_gate.sh step 0 greps both files. Drift anywhere
 /// fails a gate, never a rendered pixel.
-pub const SPEC_HASH: u64 = 0x7d20eda5cecafe1f;
-pub const SPEC_HASH_HEX: &str = "7d20eda5cecafe1f";
+pub const SPEC_HASH: u64 = 0x87220a7cb387dbd8;
+pub const SPEC_HASH_HEX: &str = "87220a7cb387dbd8";
 pub const SPEC_FILE: &str = "spec/render_spec.toml";
 pub const PRIM_COUNT: usize = 6;
 pub const STYLE_NODE_COUNT: usize = 5;
@@ -37,381 +37,381 @@ pub const HOST_ABI_HASH_HEX: &str = "c4a00617b9b6fdb8";
 /// Every [[host_intrinsic]] name, spec order. gen_spec_gates.rs pins the
 /// COMMITTED Zig registry against this list — one side can never rot.
 pub const HOST_INTRINSIC_NAMES: &[&str] = &[
-    // [spec/render_spec.toml:1653] lila_abi_version
+    // [spec/render_spec.toml:1667] lila_abi_version
     "lila_abi_version",
-    // [spec/render_spec.toml:1660] lila_engine_version
+    // [spec/render_spec.toml:1674] lila_engine_version
     "lila_engine_version",
-    // [spec/render_spec.toml:1667] lila_name
+    // [spec/render_spec.toml:1681] lila_name
     "lila_name",
-    // [spec/render_spec.toml:1675] lila_pool_count
+    // [spec/render_spec.toml:1689] lila_pool_count
     "lila_pool_count",
-    // [spec/render_spec.toml:1683] lila_pool_cap
+    // [spec/render_spec.toml:1697] lila_pool_cap
     "lila_pool_cap",
-    // [spec/render_spec.toml:1691] lila_pool_len
+    // [spec/render_spec.toml:1705] lila_pool_len
     "lila_pool_len",
-    // [spec/render_spec.toml:1699] lila_pool_fields
+    // [spec/render_spec.toml:1713] lila_pool_fields
     "lila_pool_fields",
-    // [spec/render_spec.toml:1706] lila_pool_fwidth
+    // [spec/render_spec.toml:1720] lila_pool_fwidth
     "lila_pool_fwidth",
-    // [spec/render_spec.toml:1713] lila_pool_fvt
+    // [spec/render_spec.toml:1727] lila_pool_fvt
     "lila_pool_fvt",
-    // [spec/render_spec.toml:1720] lila_pool_fcol
+    // [spec/render_spec.toml:1734] lila_pool_fcol
     "lila_pool_fcol",
-    // [spec/render_spec.toml:1727] lila_pool_cell_addr
+    // [spec/render_spec.toml:1741] lila_pool_cell_addr
     "lila_pool_cell_addr",
-    // [spec/render_spec.toml:1734] lila_pool_cell_read
+    // [spec/render_spec.toml:1748] lila_pool_cell_read
     "lila_pool_cell_read",
-    // [spec/render_spec.toml:1741] lila_pool_cell_write
+    // [spec/render_spec.toml:1755] lila_pool_cell_write
     "lila_pool_cell_write",
-    // [spec/render_spec.toml:1748] lila_mem_mb
+    // [spec/render_spec.toml:1762] lila_mem_mb
     "lila_mem_mb",
-    // [spec/render_spec.toml:1756] lila_set_light3d
+    // [spec/render_spec.toml:1770] lila_set_light3d
     "lila_set_light3d",
-    // [spec/render_spec.toml:1763] lila_render_knobs
+    // [spec/render_spec.toml:1777] lila_render_knobs
     "lila_render_knobs",
-    // [spec/render_spec.toml:1769] lila_set_render_knob
+    // [spec/render_spec.toml:1783] lila_set_render_knob
     "lila_set_render_knob",
-    // [spec/render_spec.toml:1775] lila_light3d
+    // [spec/render_spec.toml:1789] lila_light3d
     "lila_light3d",
-    // [spec/render_spec.toml:1782] lila_init
+    // [spec/render_spec.toml:1796] lila_init
     "lila_init",
-    // [spec/render_spec.toml:1790] lila_hot_swap
+    // [spec/render_spec.toml:1804] lila_hot_swap
     "lila_hot_swap",
-    // [spec/render_spec.toml:1798] lila_frame
+    // [spec/render_spec.toml:1812] lila_frame
     "lila_frame",
-    // [spec/render_spec.toml:1806] lila_tick
+    // [spec/render_spec.toml:1820] lila_tick
     "lila_tick",
-    // [spec/render_spec.toml:1814] lila_input_set
+    // [spec/render_spec.toml:1828] lila_input_set
     "lila_input_set",
-    // [spec/render_spec.toml:1822] lila_input_get
+    // [spec/render_spec.toml:1836] lila_input_get
     "lila_input_get",
-    // [spec/render_spec.toml:1829] lila_state_hash
+    // [spec/render_spec.toml:1843] lila_state_hash
     "lila_state_hash",
-    // [spec/render_spec.toml:1837] lila_state_hash_legacy
+    // [spec/render_spec.toml:1851] lila_state_hash_legacy
     "lila_state_hash_legacy",
-    // [spec/render_spec.toml:1844] lila_cart_hash
+    // [spec/render_spec.toml:1858] lila_cart_hash
     "lila_cart_hash",
-    // [spec/render_spec.toml:1851] lila_snapshot_size
+    // [spec/render_spec.toml:1865] lila_snapshot_size
     "lila_snapshot_size",
-    // [spec/render_spec.toml:1859] lila_snapshot_save
+    // [spec/render_spec.toml:1873] lila_snapshot_save
     "lila_snapshot_save",
-    // [spec/render_spec.toml:1867] lila_snapshot_load
+    // [spec/render_spec.toml:1881] lila_snapshot_load
     "lila_snapshot_load",
-    // [spec/render_spec.toml:1875] lila_mem_ptr
+    // [spec/render_spec.toml:1889] lila_mem_ptr
     "lila_mem_ptr",
-    // [spec/render_spec.toml:1883] lila_mem_size
+    // [spec/render_spec.toml:1897] lila_mem_size
     "lila_mem_size",
-    // [spec/render_spec.toml:1890] lila_asset_ptr
+    // [spec/render_spec.toml:1904] lila_asset_ptr
     "lila_asset_ptr",
-    // [spec/render_spec.toml:1897] lila_asset_size
+    // [spec/render_spec.toml:1911] lila_asset_size
     "lila_asset_size",
-    // [spec/render_spec.toml:1904] lila_asset_len
+    // [spec/render_spec.toml:1918] lila_asset_len
     "lila_asset_len",
-    // [spec/render_spec.toml:1911] lila_read32
+    // [spec/render_spec.toml:1925] lila_read32
     "lila_read32",
-    // [spec/render_spec.toml:1919] lila_write32
+    // [spec/render_spec.toml:1933] lila_write32
     "lila_write32",
-    // [spec/render_spec.toml:1927] lila_stream_ptr
+    // [spec/render_spec.toml:1941] lila_stream_ptr
     "lila_stream_ptr",
-    // [spec/render_spec.toml:1935] lila_stream_count
+    // [spec/render_spec.toml:1949] lila_stream_count
     "lila_stream_count",
-    // [spec/render_spec.toml:1942] lila_stream_batches
+    // [spec/render_spec.toml:1956] lila_stream_batches
     "lila_stream_batches",
-    // [spec/render_spec.toml:1950] lila_stream_sorted_ptr
+    // [spec/render_spec.toml:1964] lila_stream_sorted_ptr
     "lila_stream_sorted_ptr",
-    // [spec/render_spec.toml:1957] lila_drawlist_count
+    // [spec/render_spec.toml:1971] lila_drawlist_count
     "lila_drawlist_count",
-    // [spec/render_spec.toml:1963] lila_drawlist_instances
+    // [spec/render_spec.toml:1977] lila_drawlist_instances
     "lila_drawlist_instances",
-    // [spec/render_spec.toml:1970] lila_drawlist_batch_count
+    // [spec/render_spec.toml:1984] lila_drawlist_batch_count
     "lila_drawlist_batch_count",
-    // [spec/render_spec.toml:1977] lila_drawlist_batches
+    // [spec/render_spec.toml:1991] lila_drawlist_batches
     "lila_drawlist_batches",
-    // [spec/render_spec.toml:1983] lila_drawlist_sorted_ptr
+    // [spec/render_spec.toml:1997] lila_drawlist_sorted_ptr
     "lila_drawlist_sorted_ptr",
-    // [spec/render_spec.toml:1989] lila_drawlist_dropped_frame
+    // [spec/render_spec.toml:2003] lila_drawlist_dropped_frame
     "lila_drawlist_dropped_frame",
-    // [spec/render_spec.toml:1996] lila_drawlist_dropped_total
+    // [spec/render_spec.toml:2010] lila_drawlist_dropped_total
     "lila_drawlist_dropped_total",
-    // [spec/render_spec.toml:2003] lila_drawlist_expand
+    // [spec/render_spec.toml:2017] lila_drawlist_expand
     "lila_drawlist_expand",
-    // [spec/render_spec.toml:2010] lila_drawlist_mesh_count
+    // [spec/render_spec.toml:2024] lila_drawlist_mesh_count
     "lila_drawlist_mesh_count",
-    // [spec/render_spec.toml:2016] lila_drawlist_mesh_instances
+    // [spec/render_spec.toml:2030] lila_drawlist_mesh_instances
     "lila_drawlist_mesh_instances",
-    // [spec/render_spec.toml:2023] lila_drawlist_mesh_batch_count
+    // [spec/render_spec.toml:2037] lila_drawlist_mesh_batch_count
     "lila_drawlist_mesh_batch_count",
-    // [spec/render_spec.toml:2030] lila_drawlist_mesh_batches
+    // [spec/render_spec.toml:2044] lila_drawlist_mesh_batches
     "lila_drawlist_mesh_batches",
-    // [spec/render_spec.toml:2036] lila_drawlist_mesh_sorted_ptr
+    // [spec/render_spec.toml:2050] lila_drawlist_mesh_sorted_ptr
     "lila_drawlist_mesh_sorted_ptr",
-    // [spec/render_spec.toml:2042] lila_drawlist_mesh_dropped_frame
+    // [spec/render_spec.toml:2056] lila_drawlist_mesh_dropped_frame
     "lila_drawlist_mesh_dropped_frame",
-    // [spec/render_spec.toml:2049] lila_drawlist_mesh_expand
+    // [spec/render_spec.toml:2063] lila_drawlist_mesh_expand
     "lila_drawlist_mesh_expand",
-    // [spec/render_spec.toml:2056] lila_array_count
+    // [spec/render_spec.toml:2070] lila_array_count
     "lila_array_count",
-    // [spec/render_spec.toml:2063] lila_array_cells
+    // [spec/render_spec.toml:2077] lila_array_cells
     "lila_array_cells",
-    // [spec/render_spec.toml:2070] lila_array_ptr
+    // [spec/render_spec.toml:2084] lila_array_ptr
     "lila_array_ptr",
-    // [spec/render_spec.toml:2077] lila_mosaic_reset
+    // [spec/render_spec.toml:2091] lila_mosaic_reset
     "lila_mosaic_reset",
-    // [spec/render_spec.toml:2084] lila_mosaic_build
+    // [spec/render_spec.toml:2098] lila_mosaic_build
     "lila_mosaic_build",
-    // [spec/render_spec.toml:2091] lila_mosaic_count
+    // [spec/render_spec.toml:2105] lila_mosaic_count
     "lila_mosaic_count",
-    // [spec/render_spec.toml:2098] lila_mosaic_hot_ptr
+    // [spec/render_spec.toml:2112] lila_mosaic_hot_ptr
     "lila_mosaic_hot_ptr",
-    // [spec/render_spec.toml:2105] lila_mosaic_cold_ptr
+    // [spec/render_spec.toml:2119] lila_mosaic_cold_ptr
     "lila_mosaic_cold_ptr",
-    // [spec/render_spec.toml:2112] lila_mosaic_frame
+    // [spec/render_spec.toml:2126] lila_mosaic_frame
     "lila_mosaic_frame",
-    // [spec/render_spec.toml:2119] lila_mosaic_tiles
+    // [spec/render_spec.toml:2133] lila_mosaic_tiles
     "lila_mosaic_tiles",
-    // [spec/render_spec.toml:2126] lila_mosaic_prep_ptr
+    // [spec/render_spec.toml:2140] lila_mosaic_prep_ptr
     "lila_mosaic_prep_ptr",
-    // [spec/render_spec.toml:2133] lila_mosaic_order_ptr
+    // [spec/render_spec.toml:2147] lila_mosaic_order_ptr
     "lila_mosaic_order_ptr",
-    // [spec/render_spec.toml:2140] lila_mosaic_marks
+    // [spec/render_spec.toml:2154] lila_mosaic_marks
     "lila_mosaic_marks",
-    // [spec/render_spec.toml:2147] lila_mosaic_bins
+    // [spec/render_spec.toml:2161] lila_mosaic_bins
     "lila_mosaic_bins",
-    // [spec/render_spec.toml:2154] lila_mosaic_render_tile
+    // [spec/render_spec.toml:2168] lila_mosaic_render_tile
     "lila_mosaic_render_tile",
-    // [spec/render_spec.toml:2161] lila_mosaic_trace
+    // [spec/render_spec.toml:2175] lila_mosaic_trace
     "lila_mosaic_trace",
-    // [spec/render_spec.toml:2168] lila_mosaic_normal
+    // [spec/render_spec.toml:2182] lila_mosaic_normal
     "lila_mosaic_normal",
-    // [spec/render_spec.toml:2175] lila_mosaic_bad_row
+    // [spec/render_spec.toml:2189] lila_mosaic_bad_row
     "lila_mosaic_bad_row",
-    // [spec/render_spec.toml:2182] lila_mosaic_error_name
+    // [spec/render_spec.toml:2196] lila_mosaic_error_name
     "lila_mosaic_error_name",
-    // [spec/render_spec.toml:2189] lila_delta_max
+    // [spec/render_spec.toml:2203] lila_delta_max
     "lila_delta_max",
-    // [spec/render_spec.toml:2196] lila_delta_save
+    // [spec/render_spec.toml:2210] lila_delta_save
     "lila_delta_save",
-    // [spec/render_spec.toml:2202] lila_delta_load
+    // [spec/render_spec.toml:2216] lila_delta_load
     "lila_delta_load",
-    // [spec/render_spec.toml:2208] lila_delta_tracking_enable
+    // [spec/render_spec.toml:2222] lila_delta_tracking_enable
     "lila_delta_tracking_enable",
-    // [spec/render_spec.toml:2215] lila_delta_tracked_hits
+    // [spec/render_spec.toml:2229] lila_delta_tracked_hits
     "lila_delta_tracked_hits",
-    // [spec/render_spec.toml:2222] lila_tables_install
+    // [spec/render_spec.toml:2236] lila_tables_install
     "lila_tables_install",
-    // [spec/render_spec.toml:2229] lila_tables_stats
+    // [spec/render_spec.toml:2243] lila_tables_stats
     "lila_tables_stats",
-    // [spec/render_spec.toml:2237] lila_pak_load
+    // [spec/render_spec.toml:2251] lila_pak_load
     "lila_pak_load",
-    // [spec/render_spec.toml:2243] lila_pak_clear
+    // [spec/render_spec.toml:2257] lila_pak_clear
     "lila_pak_clear",
-    // [spec/render_spec.toml:2249] lila_pak_region_count
+    // [spec/render_spec.toml:2263] lila_pak_region_count
     "lila_pak_region_count",
-    // [spec/render_spec.toml:2255] lila_pak_region
+    // [spec/render_spec.toml:2269] lila_pak_region
     "lila_pak_region",
-    // [spec/render_spec.toml:2262] lila_pak_region_ptr
+    // [spec/render_spec.toml:2276] lila_pak_region_ptr
     "lila_pak_region_ptr",
-    // [spec/render_spec.toml:2269] lila_pak_mesh_count
+    // [spec/render_spec.toml:2283] lila_pak_mesh_count
     "lila_pak_mesh_count",
-    // [spec/render_spec.toml:2275] lila_pak_mesh_region
+    // [spec/render_spec.toml:2289] lila_pak_mesh_region
     "lila_pak_mesh_region",
-    // [spec/render_spec.toml:2282] lila_pak_mesh_vert_count
+    // [spec/render_spec.toml:2296] lila_pak_mesh_vert_count
     "lila_pak_mesh_vert_count",
-    // [spec/render_spec.toml:2289] lila_pak_mesh_verts
+    // [spec/render_spec.toml:2303] lila_pak_mesh_verts
     "lila_pak_mesh_verts",
-    // [spec/render_spec.toml:2295] lila_pak_mesh_tri_count
+    // [spec/render_spec.toml:2309] lila_pak_mesh_tri_count
     "lila_pak_mesh_tri_count",
-    // [spec/render_spec.toml:2301] lila_pak_mesh_indices
+    // [spec/render_spec.toml:2315] lila_pak_mesh_indices
     "lila_pak_mesh_indices",
-    // [spec/render_spec.toml:2307] lila_pak_mesh_meshlet_count
+    // [spec/render_spec.toml:2321] lila_pak_mesh_meshlet_count
     "lila_pak_mesh_meshlet_count",
-    // [spec/render_spec.toml:2314] lila_pak_mesh_meshlets
+    // [spec/render_spec.toml:2328] lila_pak_mesh_meshlets
     "lila_pak_mesh_meshlets",
-    // [spec/render_spec.toml:2320] lila_pak_mesh_lod_count
+    // [spec/render_spec.toml:2334] lila_pak_mesh_lod_count
     "lila_pak_mesh_lod_count",
-    // [spec/render_spec.toml:2327] lila_pak_mesh_lods
+    // [spec/render_spec.toml:2341] lila_pak_mesh_lods
     "lila_pak_mesh_lods",
-    // [spec/render_spec.toml:2333] lila_pak_mesh_lod_ids
+    // [spec/render_spec.toml:2347] lila_pak_mesh_lod_ids
     "lila_pak_mesh_lod_ids",
-    // [spec/render_spec.toml:2339] lila_pak_mesh_bbox
+    // [spec/render_spec.toml:2353] lila_pak_mesh_bbox
     "lila_pak_mesh_bbox",
-    // [spec/render_spec.toml:2345] lila_pak_rig_count
+    // [spec/render_spec.toml:2359] lila_pak_rig_count
     "lila_pak_rig_count",
-    // [spec/render_spec.toml:2351] lila_pak_rig_region
+    // [spec/render_spec.toml:2365] lila_pak_rig_region
     "lila_pak_rig_region",
-    // [spec/render_spec.toml:2358] lila_pak_rig_mesh
+    // [spec/render_spec.toml:2372] lila_pak_rig_mesh
     "lila_pak_rig_mesh",
-    // [spec/render_spec.toml:2365] lila_pak_mesh_rig
+    // [spec/render_spec.toml:2379] lila_pak_mesh_rig
     "lila_pak_mesh_rig",
-    // [spec/render_spec.toml:2372] lila_pak_rig_joint_count
+    // [spec/render_spec.toml:2386] lila_pak_rig_joint_count
     "lila_pak_rig_joint_count",
-    // [spec/render_spec.toml:2378] lila_pak_rig_vert_count
+    // [spec/render_spec.toml:2392] lila_pak_rig_vert_count
     "lila_pak_rig_vert_count",
-    // [spec/render_spec.toml:2385] lila_pak_rig_parents
+    // [spec/render_spec.toml:2399] lila_pak_rig_parents
     "lila_pak_rig_parents",
-    // [spec/render_spec.toml:2392] lila_pak_rig_ibms
+    // [spec/render_spec.toml:2406] lila_pak_rig_ibms
     "lila_pak_rig_ibms",
-    // [spec/render_spec.toml:2399] lila_pak_rig_rest_tr
+    // [spec/render_spec.toml:2413] lila_pak_rig_rest_tr
     "lila_pak_rig_rest_tr",
-    // [spec/render_spec.toml:2406] lila_pak_rig_rest_rq
+    // [spec/render_spec.toml:2420] lila_pak_rig_rest_rq
     "lila_pak_rig_rest_rq",
-    // [spec/render_spec.toml:2413] lila_pak_rig_influences
+    // [spec/render_spec.toml:2427] lila_pak_rig_influences
     "lila_pak_rig_influences",
-    // [spec/render_spec.toml:2420] lila_pak_error_name
+    // [spec/render_spec.toml:2434] lila_pak_error_name
     "lila_pak_error_name",
-    // [spec/render_spec.toml:2427] lila_history_start
+    // [spec/render_spec.toml:2441] lila_history_start
     "lila_history_start",
-    // [spec/render_spec.toml:2433] lila_history_stop
+    // [spec/render_spec.toml:2447] lila_history_stop
     "lila_history_stop",
-    // [spec/render_spec.toml:2439] lila_history_begin
+    // [spec/render_spec.toml:2453] lila_history_begin
     "lila_history_begin",
-    // [spec/render_spec.toml:2445] lila_history_frames
+    // [spec/render_spec.toml:2459] lila_history_frames
     "lila_history_frames",
-    // [spec/render_spec.toml:2451] lila_history_seek
+    // [spec/render_spec.toml:2465] lila_history_seek
     "lila_history_seek",
-    // [spec/render_spec.toml:2457] lila_sprite_count
+    // [spec/render_spec.toml:2471] lila_sprite_count
     "lila_sprite_count",
-    // [spec/render_spec.toml:2464] lila_sprite_vert_count
+    // [spec/render_spec.toml:2478] lila_sprite_vert_count
     "lila_sprite_vert_count",
-    // [spec/render_spec.toml:2470] lila_sprite_verts
+    // [spec/render_spec.toml:2484] lila_sprite_verts
     "lila_sprite_verts",
-    // [spec/render_spec.toml:2476] lila_texture_install
+    // [spec/render_spec.toml:2490] lila_texture_install
     "lila_texture_install",
-    // [spec/render_spec.toml:2482] lila_texture_rect
+    // [spec/render_spec.toml:2496] lila_texture_rect
     "lila_texture_rect",
-    // [spec/render_spec.toml:2489] lila_texture_count
+    // [spec/render_spec.toml:2503] lila_texture_count
     "lila_texture_count",
-    // [spec/render_spec.toml:2495] lila_texture_clear
+    // [spec/render_spec.toml:2509] lila_texture_clear
     "lila_texture_clear",
-    // [spec/render_spec.toml:2502] lila_table_count
+    // [spec/render_spec.toml:2516] lila_table_count
     "lila_table_count",
-    // [spec/render_spec.toml:2509] lila_table_get
+    // [spec/render_spec.toml:2523] lila_table_get
     "lila_table_get",
-    // [spec/render_spec.toml:2516] lila_table_set
+    // [spec/render_spec.toml:2530] lila_table_set
     "lila_table_set",
-    // [spec/render_spec.toml:2523] lila_table_misses
+    // [spec/render_spec.toml:2537] lila_table_misses
     "lila_table_misses",
-    // [spec/render_spec.toml:2530] lila_loc_count
+    // [spec/render_spec.toml:2544] lila_loc_count
     "lila_loc_count",
-    // [spec/render_spec.toml:2537] lila_loc_get
+    // [spec/render_spec.toml:2551] lila_loc_get
     "lila_loc_get",
-    // [spec/render_spec.toml:2544] lila_loc_set
+    // [spec/render_spec.toml:2558] lila_loc_set
     "lila_loc_set",
-    // [spec/render_spec.toml:2551] lila_audio_fill
+    // [spec/render_spec.toml:2565] lila_audio_fill
     "lila_audio_fill",
-    // [spec/render_spec.toml:2559] lila_entity_types
+    // [spec/render_spec.toml:2573] lila_entity_types
     "lila_entity_types",
-    // [spec/render_spec.toml:2566] lila_entity_count
+    // [spec/render_spec.toml:2580] lila_entity_count
     "lila_entity_count",
-    // [spec/render_spec.toml:2573] lila_live_ents
+    // [spec/render_spec.toml:2587] lila_live_ents
     "lila_live_ents",
-    // [spec/render_spec.toml:2580] lila_tf_count
+    // [spec/render_spec.toml:2594] lila_tf_count
     "lila_tf_count",
-    // [spec/render_spec.toml:2588] lila_tf_ent
+    // [spec/render_spec.toml:2602] lila_tf_ent
     "lila_tf_ent",
-    // [spec/render_spec.toml:2595] lila_tf_off
+    // [spec/render_spec.toml:2609] lila_tf_off
     "lila_tf_off",
-    // [spec/render_spec.toml:2603] lila_tf_bits
+    // [spec/render_spec.toml:2617] lila_tf_bits
     "lila_tf_bits",
-    // [spec/render_spec.toml:2611] lila_tf_vt
+    // [spec/render_spec.toml:2625] lila_tf_vt
     "lila_tf_vt",
-    // [spec/render_spec.toml:2619] lila_tf_cold
+    // [spec/render_spec.toml:2633] lila_tf_cold
     "lila_tf_cold",
-    // [spec/render_spec.toml:2627] lila_next_live
+    // [spec/render_spec.toml:2641] lila_next_live
     "lila_next_live",
-    // [spec/render_spec.toml:2635] lila_gen
+    // [spec/render_spec.toml:2649] lila_gen
     "lila_gen",
-    // [spec/render_spec.toml:2642] lila_make_handle
+    // [spec/render_spec.toml:2656] lila_make_handle
     "lila_make_handle",
-    // [spec/render_spec.toml:2650] lila_field_read
+    // [spec/render_spec.toml:2664] lila_field_read
     "lila_field_read",
-    // [spec/render_spec.toml:2658] lila_field_write
+    // [spec/render_spec.toml:2672] lila_field_write
     "lila_field_write",
-    // [spec/render_spec.toml:2665] lila_global_read
+    // [spec/render_spec.toml:2679] lila_global_read
     "lila_global_read",
-    // [spec/render_spec.toml:2673] lila_global_write
+    // [spec/render_spec.toml:2687] lila_global_write
     "lila_global_write",
-    // [spec/render_spec.toml:2680] lila_ent_pull
+    // [spec/render_spec.toml:2694] lila_ent_pull
     "lila_ent_pull",
-    // [spec/render_spec.toml:2687] lila_overlay_layout_hash
+    // [spec/render_spec.toml:2701] lila_overlay_layout_hash
     "lila_overlay_layout_hash",
-    // [spec/render_spec.toml:2695] lila_overlay_row_bytes
+    // [spec/render_spec.toml:2709] lila_overlay_row_bytes
     "lila_overlay_row_bytes",
-    // [spec/render_spec.toml:2703] lila_overlay_install
+    // [spec/render_spec.toml:2717] lila_overlay_install
     "lila_overlay_install",
-    // [spec/render_spec.toml:2711] lila_overlay_flush
+    // [spec/render_spec.toml:2725] lila_overlay_flush
     "lila_overlay_flush",
-    // [spec/render_spec.toml:2719] lila_overlay_tick
+    // [spec/render_spec.toml:2733] lila_overlay_tick
     "lila_overlay_tick",
-    // [spec/render_spec.toml:2727] lila_tick_pipeline
+    // [spec/render_spec.toml:2741] lila_tick_pipeline
     "lila_tick_pipeline",
-    // [spec/render_spec.toml:2735] lila_overlay_written
+    // [spec/render_spec.toml:2749] lila_overlay_written
     "lila_overlay_written",
-    // [spec/render_spec.toml:2743] lila_overlay_spawn_from
+    // [spec/render_spec.toml:2757] lila_overlay_spawn_from
     "lila_overlay_spawn_from",
-    // [spec/render_spec.toml:2751] lila_sram_ptr
+    // [spec/render_spec.toml:2765] lila_sram_ptr
     "lila_sram_ptr",
-    // [spec/render_spec.toml:2759] lila_sram_size
+    // [spec/render_spec.toml:2773] lila_sram_size
     "lila_sram_size",
-    // [spec/render_spec.toml:2766] lila_sram_dirty
+    // [spec/render_spec.toml:2780] lila_sram_dirty
     "lila_sram_dirty",
-    // [spec/render_spec.toml:2773] lila_cap_types
+    // [spec/render_spec.toml:2787] lila_cap_types
     "lila_cap_types",
-    // [spec/render_spec.toml:2780] lila_cap_ent
+    // [spec/render_spec.toml:2794] lila_cap_ent
     "lila_cap_ent",
-    // [spec/render_spec.toml:2787] lila_cap_verts
+    // [spec/render_spec.toml:2801] lila_cap_verts
     "lila_cap_verts",
-    // [spec/render_spec.toml:2794] lila_cap_instr
+    // [spec/render_spec.toml:2808] lila_cap_instr
     "lila_cap_instr",
-    // [spec/render_spec.toml:2801] lila_screen_w
+    // [spec/render_spec.toml:2815] lila_screen_w
     "lila_screen_w",
-    // [spec/render_spec.toml:2809] lila_screen_h
+    // [spec/render_spec.toml:2823] lila_screen_h
     "lila_screen_h",
-    // [spec/render_spec.toml:2816] lila_world_w
+    // [spec/render_spec.toml:2830] lila_world_w
     "lila_world_w",
-    // [spec/render_spec.toml:2824] lila_world_h
+    // [spec/render_spec.toml:2838] lila_world_h
     "lila_world_h",
-    // [spec/render_spec.toml:2831] lila_last_error
+    // [spec/render_spec.toml:2845] lila_last_error
     "lila_last_error",
-    // [spec/render_spec.toml:2838] lila_stream_dropped
+    // [spec/render_spec.toml:2852] lila_stream_dropped
     "lila_stream_dropped",
-    // [spec/render_spec.toml:2845] lila_spawn_denied
+    // [spec/render_spec.toml:2859] lila_spawn_denied
     "lila_spawn_denied",
-    // [spec/render_spec.toml:2852] lila_set_breakpoint
+    // [spec/render_spec.toml:2866] lila_set_breakpoint
     "lila_set_breakpoint",
-    // [spec/render_spec.toml:2859] lila_clear_breakpoint
+    // [spec/render_spec.toml:2873] lila_clear_breakpoint
     "lila_clear_breakpoint",
-    // [spec/render_spec.toml:2866] lila_clear_all_breakpoints
+    // [spec/render_spec.toml:2880] lila_clear_all_breakpoints
     "lila_clear_all_breakpoints",
-    // [spec/render_spec.toml:2873] lila_check_breakpoint_hit
+    // [spec/render_spec.toml:2887] lila_check_breakpoint_hit
     "lila_check_breakpoint_hit",
-    // [spec/render_spec.toml:2880] lila_inspect_local
+    // [spec/render_spec.toml:2894] lila_inspect_local
     "lila_inspect_local",
-    // [spec/render_spec.toml:2887] lila_write_local
+    // [spec/render_spec.toml:2901] lila_write_local
     "lila_write_local",
-    // [spec/render_spec.toml:2894] lila_inspect_global
+    // [spec/render_spec.toml:2908] lila_inspect_global
     "lila_inspect_global",
-    // [spec/render_spec.toml:2901] lila_write_global
+    // [spec/render_spec.toml:2915] lila_write_global
     "lila_write_global",
-    // [spec/render_spec.toml:2908] lila_trace_set_callback
+    // [spec/render_spec.toml:2922] lila_trace_set_callback
     "lila_trace_set_callback",
-    // [spec/render_spec.toml:2915] lila_trace_begin
+    // [spec/render_spec.toml:2929] lila_trace_begin
     "lila_trace_begin",
-    // [spec/render_spec.toml:2922] lila_trace_end
+    // [spec/render_spec.toml:2936] lila_trace_end
     "lila_trace_end",
-    // [spec/render_spec.toml:2929] lila_trace_instant
+    // [spec/render_spec.toml:2943] lila_trace_instant
     "lila_trace_instant",
-    // [spec/render_spec.toml:2936] lila_trace_drain
+    // [spec/render_spec.toml:2950] lila_trace_drain
     "lila_trace_drain",
-    // [spec/render_spec.toml:2943] lila_step
+    // [spec/render_spec.toml:2957] lila_step
     "lila_step",
-    // [spec/render_spec.toml:2951] lila_aot_install
+    // [spec/render_spec.toml:2965] lila_aot_install
     "lila_aot_install",
-    // [spec/render_spec.toml:2960] lila_aot_install_for_cart
+    // [spec/render_spec.toml:2974] lila_aot_install_for_cart
     "lila_aot_install_for_cart",
-    // [spec/render_spec.toml:2969] lila_aot_installed
+    // [spec/render_spec.toml:2983] lila_aot_installed
     "lila_aot_installed",
-    // [spec/render_spec.toml:2978] lila_aot_uninstall
+    // [spec/render_spec.toml:2992] lila_aot_uninstall
     "lila_aot_uninstall",
 ];
 // ---------------------------------------------------------------------------
@@ -695,16 +695,41 @@ pub fn drawq_kind_prim(id: u8) -> Option<&'static str> {
 }
 
 // ---------------------------------------------------------------------------
+// [[ir_type]] — the front-end IR type spellings (the host number
+// vocabulary's names; .lila fixed stays Q24.8)
+// ---------------------------------------------------------------------------
+/// One IR type spelling: the generated name, the exact .lila spelling and
+/// the scalar storage width behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IrTypeSpec {
+    pub name: &'static str,
+    pub lila: &'static str,
+    pub storage: &'static str,
+    pub spec_line: u32,
+}
+
+/// every declared IR type spelling, in spec order (1 types)
+pub const IR_TYPES: [IrTypeSpec; 1] = [
+    // [spec/render_spec.toml:1585] ir_type sector_f32
+    IrTypeSpec { name: "sector_f32", lila: "sector_f32", storage: "f32", spec_line: 1585 },
+];
+
+/// the front-end's f32 position spelling ([spec/render_spec.toml:1585])
+pub const SECTOR_F32_SPELLING: &str = "sector_f32";
+/// the scalar width behind that spelling
+pub const SECTOR_F32_STORAGE: &str = "f32";
+
+// ---------------------------------------------------------------------------
 // [[style_node]] — the style block vocabulary + THE limits
 // (parser.rs reads these consts; the gates probe the real parser at the
 // declared boundaries — moving a limit is a one-line spec edit)
 // ---------------------------------------------------------------------------
 
-/// [spec/render_spec.toml:1594] style_node light — the cel band ceiling
+/// [spec/render_spec.toml:1608] style_node light — the cel band ceiling
 pub const MAX_CEL_BANDS: usize = 8;
-/// [spec/render_spec.toml:1631] style_node quantize — the posterize floor
+/// [spec/render_spec.toml:1645] style_node quantize — the posterize floor
 pub const QUANT_MIN_LEVELS: u32 = 2;
-/// [spec/render_spec.toml:1632] style_node quantize — the posterize ceiling
+/// [spec/render_spec.toml:1646] style_node quantize — the posterize ceiling
 pub const QUANT_MAX_LEVELS: u32 = 256;
 
 /// One style node's contract (routing-grade; the kernel math is R4 and
@@ -720,21 +745,21 @@ pub struct StyleNodeSpec {
 
 /// the style node set, in spec order (5 nodes)
 pub const STYLE_NODES: &[StyleNodeSpec] = &[
-    // [spec/render_spec.toml:1590] style_node light
+    // [spec/render_spec.toml:1604] style_node light
     // flat = no shaping; cel = the multi-band toon step (thresholds squared-form, sign-guarded)
-    StyleNodeSpec { name: "light", dsl_field: "light", kernel: true, spec_line: 1590 },
-    // [spec/render_spec.toml:1603] style_node sun
+    StyleNodeSpec { name: "light", dsl_field: "light", kernel: true, spec_line: 1604 },
+    // [spec/render_spec.toml:1617] style_node sun
     // the integer direction, f64-normalized, rounded once at emission (S7)
-    StyleNodeSpec { name: "sun", dsl_field: "sun", kernel: true, spec_line: 1603 },
-    // [spec/render_spec.toml:1612] style_node ramp
+    StyleNodeSpec { name: "sun", dsl_field: "sun", kernel: true, spec_line: 1617 },
+    // [spec/render_spec.toml:1626] style_node ramp
     // the piecewise-linear curve baked to three per-channel LUTs (S8)
-    StyleNodeSpec { name: "ramp", dsl_field: "ramp", kernel: true, spec_line: 1612 },
-    // [spec/render_spec.toml:1618] style_node fog
+    StyleNodeSpec { name: "ramp", dsl_field: "ramp", kernel: true, spec_line: 1626 },
+    // [spec/render_spec.toml:1632] style_node fog
     // the depth blend — surface law, the no-winner branch stays unfogged
-    StyleNodeSpec { name: "fog", dsl_field: "fog", kernel: true, spec_line: 1618 },
-    // [spec/render_spec.toml:1628] style_node quantize
+    StyleNodeSpec { name: "fog", dsl_field: "fog", kernel: true, spec_line: 1632 },
+    // [spec/render_spec.toml:1642] style_node quantize
     // the output posterize — gr..gb only, alpha is coverage (never quantized)
-    StyleNodeSpec { name: "quantize", dsl_field: "quantize", kernel: true, spec_line: 1628 },
+    StyleNodeSpec { name: "quantize", dsl_field: "quantize", kernel: true, spec_line: 1642 },
 ];
 
 /// look up a style node by its DSL field name (the parser's arm)

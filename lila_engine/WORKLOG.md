@@ -1760,3 +1760,87 @@ New `scripts/test_ts_drawq_arena.sh`, corruption first: a foreign row kind
 - `render_gate.sh`: steps 0-3 PASS; step 4 still stops on the missing
   `runtime/src/test_render_gen.zig` (absent at 4c5d4a5 — known repo gap)
 - `test_ts_drawq_arena.sh`: PASS
+
+## Render overhaul slice 1 (part 2): TypeScript lowers to native f32
+
+### The number rule (one function)
+`front/laws.rs::number_type(lang, NumberRole)` is the only place that
+decides what a TypeScript `number` (`float`, `Single`) becomes:
+- `NumberRole::Value` -> **f32** (native binary32): stored state, entity
+  fields, globals, typed locals, parameters, function results.
+- `NumberRole::WholeCount` -> **u16** (loop bounds, indices, counters,
+  capacities); `SignedCount` -> **s16** when a negative literal proves it.
+- `.lila` sources and an explicit `fixed` annotation -> **Q24.8**
+  (`NumberRole::ExplicitFixed`), exactly as before.
+
+A second half inserts the casts the f32 lane needs: `front/retype.rs`
+(TypeScript only, after `mangle`). It casts f32<->fixed/int at
+assignments, calls, `spawn` fields, `draw_num`, array reads, and wraps
+every position in `sector_f32(...)` then `fixed(...)` at a drawq/entity
+boundary. `.lila` never reaches the pass, so its bytes do not move.
+
+### Math.* -> real f32 ops
+`Math.abs` -> `fabs`, `sqrt` -> `fsqrt`, and helper functions built from
+the existing f32 opcodes: `__f32min`, `__f32max`, `__f32floor`,
+`__f32ceil`, `__f32round`, `__f32trunc`, `__f32sign`, `__f32clamp`,
+`__f32lerp`, `__f32fma`, `__f32hypot`, `__f32sin`, `__f32cos`,
+`__f32atan2` (sin/cos/atan2 round-trip the fixed LUT and return f32
+radians). `Math.fma` and `Math.lerp` emit `fma(...)`, a new `.lila`
+builtin that is exactly `OP_FMA_F32` (0xE6). Any f32 `a * b + c` /
+`a * b - c` in a `.ts` file lowers to `fma(a, b, c)`, so the dump shows
+one `FMA_F32`, not `F32_MUL` + `F32_ADD`. `.lila` bytes are untouched:
+`LILA_AUTO_FMA` is enabled for `.ts` builds only.
+
+Two `.lila` restrictions had to widen for this to compile: a function
+may return `f32` (one 32-bit cell, same ret register) and an `f32`
+argument matches an `f32` parameter. Both were compile errors before, so
+no existing cart changes.
+
+### SectorF32
+`spec/render_spec.toml` gains `[[ir_type]] sector_f32` (row: name
+`SectorF32`, lila `sector_f32`, storage `f32`); `build.rs` validates it
+and emits `SECTOR_F32_SPELLING` / `SECTOR_F32_STORAGE` into both the
+compiler and the Zig runtime. The `.lila` parser/checker/codegen accept
+`sector_f32` as the same binary32 lane. TS positions lower to it; a
+`.lila` position stays Q24.8.
+
+### Nine TypeScript examples: state hash before (4c5d4a5) -> after
+| cart | bytes | old | new |
+|---|---|---|---|
+| game.ts | 995 | c807b02a5b8ec771 | 8a8e3af9c589f1f6 |
+| ts_class.ts | 243 | 7f397bcf86b68a0c | 352d657bc1057306 |
+| ts_data.ts | 223 | cceed3e4518e589c | cceed3e4518e589c |
+| ts_switch.ts | 341 | 080da1af6276f9fc | cd00adbc0582ac6d |
+| ts_arrays.ts | 277 | 9c11310ccea74d3f | 3e21fd8878860652 |
+| ts_spawn.ts | 443 | 0af67625d04a6726 | fe1bd1214aea752e |
+| ts_game.ts | 1082 | 515ae14d7473fc4c | c2d39d29ef7a647e |
+| ts_math.ts | 697 | f3a473d994acf0d2 | 0a8231076763d5b7 |
+| ts_entity.ts | 297 | a295b5533d238b2d | 77917b9efce6e5fc |
+
+`ts_data.ts` has no fractional arithmetic, so it is byte- and
+state-identical; the other eight moved because f32 rounds differently
+from Q24.8 (expected and allowed for `.ts`).
+
+### Fixed path is byte-identical
+A `.lila` cart with `fixed` state (`hp: fixed = 100.0`, `hp = hp - 1.0`)
+builds to sha256 `6ee3f3bed5000107...`, 142 B, byte-for-byte the same as
+the compiler at 4c5d4a5. diff_core, micro and test_states_fixture are
+also identical. No golden was re-recorded: **90/90 state, 9/9 snapshot**.
+
+### Gate
+`scripts/test_ts_drawq_arena.sh` keeps corruption first (rc=-6) and adds:
+nine `.ts` builds with size + old/new state hash; a `.ts` number probe
+that dumps `F32_ADD` and no `FIX_*`; a `a*b+c` probe that dumps one
+`FMA_F32`; and the fixed-byte sha256 comparison above.
+
+### Gates at this commit
+- `cargo test --release`: 377 lib + 195 bin = **572 passed, 0 failed**
+- `test_state_gate.sh`: **90/90** state, **9/9** snapshot (no re-record)
+- `test_fp_rules.sh`: PASS
+- `test_auto_render.sh`: 19/19 PASS
+- `test_front_ts.sh`: PASS (9 examples, 9 rejections, 1 warning)
+- `render_gate.sh`: steps 0-3 PASS; step 4 still stops on the missing
+  `runtime/src/test_render_gen.zig` (absent at 4c5d4a5 — known repo gap)
+- `test_ts_drawq_arena.sh`: PASS (corruption, trig, 10,002 rows,
+  stateHash, six kinds, legacy 24 B, 9 `.ts` carts, f32 op, FMA 0xE6,
+  fixed bytes)

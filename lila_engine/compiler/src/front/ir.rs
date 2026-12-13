@@ -210,6 +210,8 @@ pub enum LitKind {
     Int,
     Fix,
     Bool,
+    /// native binary32 (TS `number` — THE NUMBER RULE)
+    F32,
 }
 
 /// A literal kept as its ORIGINAL host text (`0x8844CCFF` stays hex,
@@ -430,6 +432,9 @@ pub struct LilaFrontIr {
     pub chans: Vec<ChanIr>,
     pub fns: Vec<FnIr>,
     pub render_spec: Option<RenderWorldSpec>,
+    /// f32 helper fns the emitter must append (`__f32min`, ...) — filled by
+    /// front/retype.rs when a TS `number` takes the native f32 path.
+    pub f32_helpers: Vec<String>,
     /// Non-fatal notes: the mapping is right, but a risk exists (for example a
     /// recursive fn that declares a local array). It never stops a build.
     pub warns: Vec<FrontDiag>,

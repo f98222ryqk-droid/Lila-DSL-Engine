@@ -77,9 +77,27 @@ impl Val {
 /// The LILA width a module-level literal implies. Whole numbers become
 /// 16-bit integers (the engine's narrow-int cap, sign picks u16/s16);
 /// anything with a decimal point becomes Q24.8 fixed.
+/// THE NUMBER RULE at literals: a TS decimal `number` is f32; a whole
+/// number is the int width; C# keeps the fixed mapping.
+fn number_literal_ty(lang: HostLang, l: &Lit) -> FieldTy {
+    match (lang, l.kind) {
+        (HostLang::TypeScript, LitKind::Fix) => crate::front::laws::number_type(lang, crate::front::laws::NumberRole::Value),
+        (HostLang::TypeScript, LitKind::Int) => {
+            let role = if l.text.trim_start().starts_with('-') {
+                crate::front::laws::NumberRole::SignedCount
+            } else {
+                crate::front::laws::NumberRole::WholeCount
+            };
+            crate::front::laws::number_type(lang, role)
+        }
+        _ => lit_field_ty(l),
+    }
+}
+
 fn lit_field_ty(l: &Lit) -> FieldTy {
     match l.kind {
         LitKind::Fix => FieldTy::Fixed,
+        LitKind::F32 => FieldTy::F32,
         LitKind::Bool => FieldTy::Bool,
         LitKind::Int => {
             if l.text.trim_start().starts_with('-') {
@@ -520,6 +538,7 @@ pub fn parse_host(lang: HostLang, path: &str, text: &str) -> Result<LilaFrontIr,
         None
     };
     Ok(LilaFrontIr {
+        f32_helpers: Vec::new(),
         lang: Some(lang),
         files,
         game: p.game,
@@ -980,7 +999,13 @@ impl P {
     /// Resolve a type identifier (with optional generics) into a TypeSpec.
     fn resolve_type_name(&mut self, tname: &str, sp: Span) -> TypeSpec {
         match tname {
-            "fixed" | "fp" | "number" | "float" | "Single" => return TypeSpec::Ty(FieldTy::Fixed),
+            "fixed" | "fp" => return TypeSpec::Ty(FieldTy::Fixed),
+            "number" | "float" | "Single" => {
+                return TypeSpec::Ty(crate::front::laws::number_type(
+                    self.lang,
+                    crate::front::laws::NumberRole::Value,
+                ))
+            }
             "f32" => return TypeSpec::Ty(FieldTy::F32),
             "f64" | "double" | "Double" => return TypeSpec::Ty(FieldTy::F64),
             "bool" | "Boolean" | "boolean" => return TypeSpec::Ty(FieldTy::Bool),
@@ -1089,7 +1114,11 @@ impl P {
         let _ = self.expect_punct("<");
         let tname = self.ident().unwrap_or_default();
         let t = match tname.as_str() {
-            "fixed" | "fp" | "number" | "float" => FieldTy::Fixed,
+            "fixed" | "fp" => FieldTy::Fixed,
+            "number" | "float" => crate::front::laws::number_type(
+                self.lang,
+                crate::front::laws::NumberRole::Value,
+            ),
             "f32" => FieldTy::F32,
             "f64" | "double" => FieldTy::F64,
             "bool" => FieldTy::Bool,
@@ -1590,7 +1619,11 @@ impl P {
 
     fn resolve_type_name_quiet(&self, tname: &str) -> TypeSpec {
         match tname {
-            "fixed" | "fp" | "number" | "float" => TypeSpec::Ty(FieldTy::Fixed),
+            "fixed" | "fp" => TypeSpec::Ty(FieldTy::Fixed),
+            "number" | "float" => TypeSpec::Ty(crate::front::laws::number_type(
+                self.lang,
+                crate::front::laws::NumberRole::Value,
+            )),
             "f32" => TypeSpec::Ty(FieldTy::F32),
             "f64" | "double" => TypeSpec::Ty(FieldTy::F64),
             "bool" | "Boolean" => TypeSpec::Ty(FieldTy::Bool),
@@ -2715,22 +2748,9 @@ impl P {
             "Lila" | "lila" => self.convert_lila_expr_call(name, args, sp),
             "Math" | "math" => {
                 let lower = name.to_ascii_lowercase();
-                // sqrt -> the engine's exact software root: fixed(fsqrt(f32(x)))
-                if lower == "sqrt" || lower == "sqr" {
-                    if args.len() == 1 {
-                        let x = args.into_iter().next().unwrap_or_else(|| self.dummy_expr(sp));
-                        let as_f32 = call(sp, "f32", vec![x]);
-                        let root = call(sp, "fsqrt", vec![as_f32]);
-                        return Ok(call(sp, "fixed", vec![root]));
-                    }
-                    self.vi(
-                        sp,
-                        DiagCode::Law2Numbers,
-                        "Math.sqrt takes exactly one argument",
-                        "Math.sqrt(x) lowers to fixed(fsqrt(f32(x))) — the engine's bit-exact root",
-                    );
-                    return Ok(self.dummy_expr(sp));
-                }
+                // sqrt/sin/cos/atan2/hypot keep their names here: the
+                // retype pass picks the f32 or the legacy fixed spelling
+                // from the operand types (THE NUMBER RULE).
                 // pow with a small whole-number exponent -> repeated multiply
                 if lower == "pow" {
                     let mut it = args.into_iter();
@@ -2791,56 +2811,6 @@ impl P {
                         "write both values: `Math.min(a, b)` — three or more are folded into pairs",
                     );
                     return Ok(self.dummy_expr(sp));
-                }
-                // sin/cos take an ANGLE (4096 units = 360°), not a bare number
-                if (lower == "sin" || lower == "cos") && args.len() == 1 {
-                    let a = args.into_iter().next().unwrap_or_else(|| self.dummy_expr(sp));
-                    let a = if matches!(&a.kind, FExprKind::Call { name, .. } if name == "ang") {
-                        a
-                    } else {
-                        call(sp, "ang", vec![a])
-                    };
-                    return Ok(call(sp, if lower == "sin" { "sin" } else { "cos" }, vec![a]));
-                }
-                // v90: Math.atan2 lands on the CORDIC opcode and hands back
-                // an engine ANGLE, not a JS radian number — say so, and name
-                // the conversion, so plain-number math can never be a silent
-                // unit change.
-                if lower == "atan2" {
-                    self.warn(
-                        sp,
-                        DiagCode::Law2Numbers,
-                        "Math.atan2 returns an engine angle (4096 units per turn, 0 = up, clockwise), not JS radians",
-                        "use the angle where the engine expects one, or convert it with Lila.rad(angle) before plain-number math",
-                    );
-                }
-                // v91: Math.hypot(a, b[, c]) -> fixed(fsqrt(f32(a*a + b*b [+ c*c]))).
-                // The engine's exact software root; the sum of squares is
-                // plain fixed arithmetic (no sqrt on the operands).
-                if lower == "hypot" {
-                    if args.len() < 2 || args.len() > 3 {
-                        self.vi(
-                            sp,
-                            DiagCode::Law2Numbers,
-                            "Math.hypot takes two or three numbers",
-                            "write Math.hypot(a, b) or Math.hypot(a, b, c)",
-                        );
-                        return Ok(self.dummy_expr(sp));
-                    }
-                    use crate::front::ir::{BOp, FExprKind as K};
-                    let bin = |op: BOp, l: FExpr, r: FExpr| FExpr {
-                        span: sp,
-                        kind: K::Binary { op, lhs: Box::new(l), rhs: Box::new(r) },
-                    };
-                    let sq = |v: FExpr| bin(BOp::Mul, v.clone(), v);
-                    let mut it = args.into_iter();
-                    let mut acc = sq(it.next().unwrap());
-                    while let Some(v) = it.next() {
-                        acc = bin(BOp::Add, acc, sq(v));
-                    }
-                    let as_f32 = FExpr { span: sp, kind: K::Call { name: "f32".into(), args: vec![acc] } };
-                    let root = FExpr { span: sp, kind: K::Call { name: "fsqrt".into(), args: vec![as_f32] } };
-                    return Ok(FExpr { span: sp, kind: K::Call { name: "fixed".into(), args: vec![root] } });
                 }
                 match math_map::map_math_member(name) {
                     Some(math_map::MathOutcome::Map(intr)) => Ok(FExpr {
@@ -3509,7 +3479,11 @@ impl P {
 
     fn scalar_from_str(&mut self, t: &str, sp: Span) -> FieldTy {
         match t {
-            "fixed" | "fp" | "number" | "float" => FieldTy::Fixed,
+            "fixed" | "fp" => FieldTy::Fixed,
+            "number" | "float" => crate::front::laws::number_type(
+                self.lang,
+                crate::front::laws::NumberRole::Value,
+            ),
             "f32" => FieldTy::F32,
             "f64" | "double" => FieldTy::F64,
             "bool" => FieldTy::Bool,
@@ -3700,13 +3674,13 @@ impl P {
                 });
             }
             FExprKind::Lit(l) => {
-                let t = ty.unwrap_or_else(|| lit_field_ty(&l));
+                let t = ty.unwrap_or_else(|| number_literal_ty(self.lang, &l));
                 self.add_global(&name, t, Some(l), sp);
             }
             FExprKind::Unary { op: UOp::Neg, expr: inner } => {
                 if let FExprKind::Lit(l) = &inner.kind {
                     let l = Lit { text: format!("-{}", l.text), kind: l.kind };
-                    let t = ty.unwrap_or_else(|| lit_field_ty(&l));
+                    let t = ty.unwrap_or_else(|| number_literal_ty(self.lang, &l));
                     self.add_global(&name, t, Some(l), sp);
                 } else {
                     self.vi(
@@ -3827,13 +3801,21 @@ impl P {
             }
         }
         let cap = lits.len() as u32;
-        let ety = ty.unwrap_or(if any_fix {
-            FieldTy::Fixed
-        } else if any_neg {
-            FieldTy::S(16)
-        } else {
-            FieldTy::U(16)
-        });
+        let mut ety = ty
+            .unwrap_or(if any_fix {
+                // arrays are STORED state: their cells stay Q24.8 (the
+                // retype pass casts a read into an f32 context)
+                FieldTy::Fixed
+            } else if any_neg {
+                FieldTy::S(16)
+            } else {
+                FieldTy::U(16)
+            });
+        // a `number[]` is stored state too: its cells are Q24.8, and the
+        // retype pass turns a read into f32 where the value is a number.
+        if ety == FieldTy::F32 {
+            ety = FieldTy::Fixed;
+        }
         let mut f = FieldIr::new(name, ety, sp);
         f.arr = Some(cap);
         self.globals.push(f);
@@ -4034,7 +4016,7 @@ impl P {
                         let _ = is_arr;
                         self.eat_punct(";");
                         let fty = ty
-                            .or_else(|| default.as_ref().map(lit_field_ty))
+                            .or_else(|| default.as_ref().map(|l| number_literal_ty(self.lang, l)))
                             .unwrap_or(FieldTy::Fixed);
                         fields.push(FieldIr {
                             mangled: mname.clone(),
@@ -4487,7 +4469,7 @@ impl P {
                 }
             };
             let gname = format!("{}_{}", name, key);
-            self.add_global(&gname, lit_field_ty(&lit), Some(lit.clone()), sp);
+            self.add_global(&gname, number_literal_ty(self.lang, &lit), Some(lit.clone()), sp);
             resets.push(FStmt {
                 span: sp,
                 kind: FStmtKind::Assign {
@@ -4886,7 +4868,8 @@ mod tests {
         assert_eq!(ir.globals.len(), 3);
         assert_eq!(ir.globals[0].display, "SIZE");
         assert_eq!(ir.globals[0].ty, FieldTy::U(16));
-        assert_eq!(ir.globals[1].ty, FieldTy::Fixed);
+        // the number rule: a TS `number` value is native f32 (slice 1 part 2)
+        assert_eq!(ir.globals[1].ty, FieldTy::F32);
         assert_eq!(ir.globals[2].ty, FieldTy::S(16));
         assert_eq!(ir.globals[2].default.as_ref().unwrap().text, "-3");
         // a string cannot be stored: named rejection with the text-atom fix
@@ -4935,7 +4918,7 @@ mod tests {
         let ir = parse_ok(HostLang::TypeScript, src);
         let e = ir.entity("Bullet").expect("entity");
         assert_eq!(e.fields.len(), 3);
-        assert_eq!(e.fields[0].ty, FieldTy::Fixed);
+        assert_eq!(e.fields[0].ty, FieldTy::F32);
         // a method on a spawned-only class becomes an entity-param helper
         let ir = parse_ok(
             HostLang::TypeScript,
@@ -4979,14 +4962,16 @@ mod tests {
 
     #[test]
     fn math_lowers_to_deterministic_forms() {
-        let ir = parse_ok(
+        let mut ir = parse_ok(
             HostLang::TypeScript,
             "function update() { let a = Math.sqrt(4.0); let b = Math.pow(2, 3); }",
         );
+        crate::front::laws::apply(&mut ir).expect("laws");
         let body = &ir.fns[0].body;
         match &body[0].kind {
             FStmtKind::Let { expr, .. } => {
-                assert_eq!(crate::front::emit_lila::emit_expr(expr), "fixed(fsqrt(f32(4.0)))");
+                // Math.sqrt on a TS number is the hardware f32 root
+                assert_eq!(crate::front::emit_lila::emit_expr(expr), "fsqrt(f32(4.0))");
             }
             other => panic!("expected let, got {:?}", other),
         }

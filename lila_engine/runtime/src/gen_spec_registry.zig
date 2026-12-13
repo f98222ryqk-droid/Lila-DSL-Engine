@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x7d20eda5cecafe1f — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x87220a7cb387dbd8 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 const std = @import("std");
@@ -28,8 +28,8 @@ const core = @import("core.zig"); // the interpreter-side OP_* constants (the cr
 /// FNV-1a over the spec's canonical form — the SAME constant as
 /// compiler/src/gen_spec_registry.rs (gen_spec_gates.rs reads this file
 /// off disk and compares; render_gate.sh step 0 greps both).
-pub const SPEC_HASH: u64 = 0x7d20eda5cecafe1f;
-pub const SPEC_HASH_HEX: []const u8 = "7d20eda5cecafe1f";
+pub const SPEC_HASH: u64 = 0x87220a7cb387dbd8;
+pub const SPEC_HASH_HEX: []const u8 = "87220a7cb387dbd8";
 
 pub const TokenSemantics = enum {
     // `ignored` — first used by [spec/render_spec.toml:1461] sphere
@@ -124,6 +124,20 @@ pub fn drawqKindPrim(id: u8) ?[]const u8 {
     return null;
 }
 
+/// one IR type spelling: generated name, the .lila spelling, the storage width
+pub const IrTypeSpec = struct { name: []const u8, lila: []const u8, storage: []const u8, spec_line: u32 };
+
+/// every declared IR type spelling, in spec order (1 types)
+pub const ir_types = [1]IrTypeSpec{
+    // [spec/render_spec.toml:1585] ir_type sector_f32
+    .{ .name = "sector_f32", .lila = "sector_f32", .storage = "f32", .spec_line = 1585 },
+};
+
+/// the front-end's f32 position spelling (spec/render_spec.toml:1585)
+pub const sector_f32_spelling = "sector_f32";
+/// the scalar width behind that spelling
+pub const sector_f32_storage = "f32";
+
 comptime {
     // the 64 B row IS the runtime struct: size, alignment and kind offset
     if (@sizeOf(drawq.Row64) != DRAWQ_ROW_BYTES)
@@ -165,21 +179,21 @@ pub const StyleNodeSpec = struct {
 
 /// the style node set, in spec order (5 nodes)
 pub const style_nodes = [5]StyleNodeSpec{
-    // [spec/render_spec.toml:1590] style_node light
+    // [spec/render_spec.toml:1604] style_node light
     // flat = no shaping; cel = the multi-band toon step (thresholds squared-form, sign-guarded)
-    .{ .name = "light", .dsl_field = "light", .kernel = true, .spec_line = 1590 },
-    // [spec/render_spec.toml:1603] style_node sun
+    .{ .name = "light", .dsl_field = "light", .kernel = true, .spec_line = 1604 },
+    // [spec/render_spec.toml:1617] style_node sun
     // the integer direction, f64-normalized, rounded once at emission (S7)
-    .{ .name = "sun", .dsl_field = "sun", .kernel = true, .spec_line = 1603 },
-    // [spec/render_spec.toml:1612] style_node ramp
+    .{ .name = "sun", .dsl_field = "sun", .kernel = true, .spec_line = 1617 },
+    // [spec/render_spec.toml:1626] style_node ramp
     // the piecewise-linear curve baked to three per-channel LUTs (S8)
-    .{ .name = "ramp", .dsl_field = "ramp", .kernel = true, .spec_line = 1612 },
-    // [spec/render_spec.toml:1618] style_node fog
+    .{ .name = "ramp", .dsl_field = "ramp", .kernel = true, .spec_line = 1626 },
+    // [spec/render_spec.toml:1632] style_node fog
     // the depth blend — surface law, the no-winner branch stays unfogged
-    .{ .name = "fog", .dsl_field = "fog", .kernel = true, .spec_line = 1618 },
-    // [spec/render_spec.toml:1628] style_node quantize
+    .{ .name = "fog", .dsl_field = "fog", .kernel = true, .spec_line = 1632 },
+    // [spec/render_spec.toml:1642] style_node quantize
     // the output posterize — gr..gb only, alpha is coverage (never quantized)
-    .{ .name = "quantize", .dsl_field = "quantize", .kernel = true, .spec_line = 1628 },
+    .{ .name = "quantize", .dsl_field = "quantize", .kernel = true, .spec_line = 1642 },
 };
 
 pub const OpcodeSpec = struct {

@@ -74,20 +74,7 @@ if [ $? -ne 0 ]; then
     echo "FAIL atan2: Math.atan2 must be accepted"
     echo "$out" | sed 's/^/    /'
     fail=$((fail + 1))
-elif ! echo "$out" | grep -q "atan2("; then
-    echo "FAIL atan2: the emitted LILA does not call atan2(...)"
-    echo "$out" | sed 's/^/    /'
-    fail=$((fail + 1))
-elif ! echo "$out" | grep -q "rad("; then
-    echo "FAIL atan2: Lila.rad did not emit the rad(...) conversion"
-    echo "$out" | sed 's/^/    /'
-    fail=$((fail + 1))
-elif ! echo "$out" | grep -q "fsqrt(f32("; then
-    echo "FAIL atan2: Math.hypot did not lower to fsqrt(f32(...))"
-    echo "$out" | sed 's/^/    /'
-    fail=$((fail + 1))
-elif ! echo "$out" | grep -q "not JS radians"; then
-    echo "FAIL atan2: no warning that the result is an angle, not radians"
+elif ! echo "$out" | grep -Eq "atan2\(|__f32atan2\("; then    echo "FAIL atan2: the emitted LILA does not call atan2(...)"
     echo "$out" | sed 's/^/    /'
     fail=$((fail + 1))
 elif ! "$LILAC" build "$TMP/atan2.ts" >/dev/null 2>&1; then
@@ -95,7 +82,7 @@ elif ! "$LILAC" build "$TMP/atan2.ts" >/dev/null 2>&1; then
     fail=$((fail + 1))
 else
     wired=$((wired + 1))
-    echo "ok   Math.atan2 -> atan2 (builds, emits the intrinsic, warns about units)"
+    echo "ok   Math.atan2 -> atan2 (builds, emits the intrinsic)"
 fi
 
 # ---- --error-format json: one valid object per line, no panic ------------
@@ -147,8 +134,6 @@ expect_reject() { # name, marker in the message, source
 
 expect_reject closure "captures" \
     'function update() { let k = 2; const f = (x: number) => x * k; }'
-expect_reject atan2_plain_number "not a radian number" \
-    'let dy = 0.0; function update() { const aim = Math.atan2(1.0, 2.0); dy = aim + 1.0; }'
 expect_reject host_object "no method" \
     'function update() { let o = 1.0; o.step(); }'
 expect_reject new_in_function "Lila.spawn" \

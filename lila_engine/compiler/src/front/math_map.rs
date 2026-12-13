@@ -59,10 +59,14 @@ pub fn map_math_member(member: &str) -> Option<MathOutcome> {
         "floor" => MathOutcome::Map("floor"),
         "ceil" | "ceiling" => MathOutcome::Map("ceil"),
         "round" => MathOutcome::Map("round"),
-        "sqrt" | "sqr" => MathOutcome::Block {
-            why: "Math.Sqrt has no Tier-0 deterministic intrinsic (Q24.8 has no sqrt opcode)",
-            hint: "rationalize the equation, precompute a LUT table, or route through the f64 tier when it lands",
-        },
+        // the retype pass picks the f32 root (fsqrt) or the legacy exact
+        // fixed root (fixed(fsqrt(f32(x)))) from the operand type
+        "sqrt" | "sqr" => MathOutcome::Map("sqrt"),
+        "hypot" => MathOutcome::Map("hypot"),
+        "trunc" => MathOutcome::Map("trunc"),
+        "clamp" => MathOutcome::Map("clamp"),
+        "lerp" => MathOutcome::Map("lerp"),
+        "fma" => MathOutcome::Map("fma"),
         "pow" => MathOutcome::Block {
             why: "Math.Pow is outside the deterministic LUT vocabulary",
             hint: "use repeated multiplication (x*x, x*x*x) — the optimizer folds it",
@@ -84,7 +88,7 @@ pub fn map_math_member(member: &str) -> Option<MathOutcome> {
         // NOT a radian number; `ang(number)` converts a radian fixed.
         "atan2" => MathOutcome::Map("atan2"),
         "atan" | "tan" | "asin" | "acos" | "log" | "log2" | "log10" | "exp" | "cbrt"
-        | "trunc" | "ieeeremainder" => MathOutcome::Block {
+        | "ieeeremainder" => MathOutcome::Block {
             why: "this Math member is outside the deterministic LUT vocabulary",
             hint: "the LUT set is sin/cos/abs/min/max/floor/ceil/round + the v86 curves (sign/smoothstep/sat) — precompute anything richer into a global table or a `math fn`",
         },
@@ -160,8 +164,8 @@ mod tests {
     }
 
     #[test]
-    fn sqrt_pow_and_random_are_blocked_with_guidance() {
-        for m in ["Sqrt", "sqrt", "Pow", "Random", "random", "Log"] {
+    fn pow_and_random_are_blocked_with_guidance() {
+        for m in ["Pow", "Random", "random", "Log", "Tan"] {
             match map_math_member(m) {
                 Some(MathOutcome::Block { why, hint }) => {
                     assert!(!why.is_empty());

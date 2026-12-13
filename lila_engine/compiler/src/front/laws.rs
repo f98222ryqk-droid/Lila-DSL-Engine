@@ -19,6 +19,40 @@ use crate::front::ir::*;
 use crate::front::mangle;
 use std::collections::HashSet;
 
+/// THE NUMBER RULE (one function, every call site).
+///
+/// A TypeScript `number` is a native binary32 value (`f32`) — the JIT's
+/// number, no Q24.8 round trip — EXCEPT when the value is a whole count or
+/// an index: loop counters/bounds, capacities, array lengths and counts.
+/// Those are `u16` (the engine's int cell). An explicit `fixed` annotation
+/// stays Q24.8 everywhere, and C# keeps the legacy fixed mapping (its
+/// `float`/`double` are already explicit). `.lila` never reaches this
+/// function: `fixed` is untouched for the goldens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberRole {
+    /// stored state: entity/global field, a typed local, a parameter
+    Value,
+    /// a whole count or an index (loop bound, capacity, length, counter)
+    WholeCount,
+    /// a whole count that a negative literal proves signed (`let d = -3`)
+    SignedCount,
+    /// the source wrote `fixed` (or the source language is C#)
+    ExplicitFixed,
+}
+
+/// THE NUMBER RULE — the one place that decides what a TypeScript
+/// `number`/`float` becomes. `Value` is native binary32 (f32); a whole
+/// count or index stays an integer (u16, or s16 when a negative literal
+/// proves it signed); `.lila` and an explicit `fixed` stay Q24.8.
+pub fn number_type(lang: HostLang, role: NumberRole) -> FieldTy {
+    match (lang, role) {
+        (HostLang::TypeScript, NumberRole::Value) => FieldTy::F32,
+        (HostLang::TypeScript, NumberRole::WholeCount) => FieldTy::U(16),
+        (HostLang::TypeScript, NumberRole::SignedCount) => FieldTy::S(16),
+        _ => FieldTy::Fixed,
+    }
+}
+
 pub fn apply(ir: &mut LilaFrontIr) -> Result<(), String> {
     let mut diags: Vec<FrontDiag> = Vec::new();
     law2_field_defaults(ir, &mut diags);
@@ -28,6 +62,9 @@ pub fn apply(ir: &mut LilaFrontIr) -> Result<(), String> {
         return Err(render_diags(&ir.files, &diags));
     }
     mangle::assign(ir);
+    // THE NUMBER RULE's second half: insert the casts the f32 lowering
+    // needs (TypeScript only; no-op for C#, and .lila never gets here)
+    crate::front::retype::apply(ir);
     Ok(())
 }
 

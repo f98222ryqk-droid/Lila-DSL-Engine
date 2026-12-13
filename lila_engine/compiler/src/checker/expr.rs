@@ -407,7 +407,23 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
                 _ => Err(format!("line {}: ang() needs int/fixed/ang, got {:?}", crate::diag::cur_pos(), vt)),
             }
         }
-        "f32" => {
+        // v93: fma(a, b, c) — ONE native fused multiply-add on binary32
+        // (OP_FMA_F32). The operands are already f32: the front's number
+        // rule produces them, and no implicit widening is allowed.
+        "fma" => {
+            if args.len() != 3 {
+                return Err(format!("line {}: fma(a, b, c) takes three f32 args", crate::diag::cur_pos()));
+            }
+            for a in args {
+                if expr_type(a, env, f, r)? != VT::F32 {
+                    return Err(format!("line {}: fma() operands must be f32", crate::diag::cur_pos()));
+                }
+            }
+            Ok(VT::F32)
+        }
+        // spec [[ir_type]] sector_f32 (SECTOR_F32_SPELLING): the front's
+        // position cast — the same binary32 lane as f32(), nothing else.
+        "f32" | "sector_f32" => {
             if args.len() != 1 {
                 return Err(format!("line {}: f32() takes one argument", crate::diag::cur_pos()));
             }

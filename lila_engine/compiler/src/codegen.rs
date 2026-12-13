@@ -2452,8 +2452,18 @@ impl<'a> Gen<'a> {
                         else if matches!(t, VT::I64 | VT::U64) { self.instrs.push(Instr::new(OP_I642I)); }
                         Ok(VT::Int)
                     }
-                    // v20: the f32 casts + exact sqrt + |x|
-                    "f32" => {
+                    // v93: the front's fused multiply-add — ONE opcode,
+                    // same stack order (a, b, c) as the VM's contract
+                    "fma" => {
+                        for a in args {
+                            self.gen_expr(a, env, f, refs)?;
+                        }
+                        self.instrs.push(Instr::new(OP_FMA_F32));
+                        Ok(VT::F32)
+                    }
+                    // v20: the f32 casts + exact sqrt + |x|. spec
+                    // [[ir_type]] sector_f32 is the same binary32 lane.
+                    "f32" | "sector_f32" => {
                         let t = self.gen_expr(&args[0], env, f, refs)?;
                         match t {
                             VT::Int => self.instrs.push(Instr::new(OP_I2F32)),

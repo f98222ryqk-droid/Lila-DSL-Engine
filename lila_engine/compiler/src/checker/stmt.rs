@@ -1095,6 +1095,13 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
                 // inferred type is the contract and f64 unifies only with
                 // f64 (it mixes with nothing) — so the expression must
                 // already be f64 here; cast with f64() if needed.
+                // v93 F32 RETURNS: binary32 rides the same one-cell ret
+                // register as fixed/int (the front's `number` functions are
+                // f32). It mixes with nothing, so the expression must
+                // already be f32.
+                Some(VT::F32) if evt == VT::F32 => Ok(()),
+                Some(VT::F32) => Err(format!("line {}: fn '{}' returns f32 — every return expression in an f32 fn must be f32 (f32 mixes with nothing); got {:?}",
+                    crate::diag::cur_pos(), f.name, evt)),
                 Some(VT::F64) if evt == VT::F64 => Ok(()),
                 Some(VT::F64) => Err(format!("line {}: fn '{}' returns f64 — every return expression in an f64 fn must be f64 (f64 mixes with nothing); got {:?}",
                     crate::diag::cur_pos(), f.name, evt)),
@@ -1288,6 +1295,10 @@ pub(crate) fn check_call_arg(pvt: VT, avt: VT, what: &str, pos: String) -> Resul
         (VT::Fixed, VT::Fixed) | (VT::Fixed, VT::Int) => Ok(()), // int widens
         (VT::Int, VT::Int) => Ok(()),
         (VT::Bool, VT::Bool) => Ok(()),
+        // v93 F32 PARAMS: binary32 matches itself (no implicit widening —
+        // the caller casts with f32()). Before the front's number rule an
+        // f32-to-f32 call arg was refused, so no existing cart changes.
+        (VT::F32, VT::F32) => Ok(()),
         (VT::Ang, VT::Ang) => Ok(()),
         (VT::Ang, VT::Int) => Ok(()), // int literal-ish widening for ang
         (VT::Ent(a), VT::Ent(b)) if a == b => Ok(()),
