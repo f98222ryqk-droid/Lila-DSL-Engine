@@ -358,6 +358,7 @@ fn scan_stmts(prog: &Program, touch: &TouchNames, stmts: &[Stmt], env: &Env, o: 
             // class as every other draw statement
             | Stmt::DrawQ { .. }
             | Stmt::QuatAA { .. } | Stmt::QMul { .. } | Stmt::M4QT { .. }
+            | Stmt::RotorMul { .. } | Stmt::RotorPt { .. } | Stmt::RotorNrm { .. }
             | Stmt::M4Mul { .. } | Stmt::SkinV { .. } | Stmt::M4Look { .. }
             | Stmt::Emit(_) | Stmt::MapPut(..) | Stmt::MapDel(..) | Stmt::PSort(..)
             | Stmt::QPush(..) | Stmt::SPush(..) | Stmt::AFill(..) | Stmt::ACopy(..)

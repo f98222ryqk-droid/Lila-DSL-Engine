@@ -619,6 +619,18 @@ export fn lila_q_mul(d: i32, doff: i32, a: i32, aoff: i32, b: i32, boff: i32) vo
     render3d.qMul(@as(u32, @bitCast(d)), doff, @as(u32, @bitCast(a)), aoff, @as(u32, @bitCast(b)), boff);
 }
 
+pub export fn lila_rotor_mul(d: i32, doff: i32, a: i32, aoff: i32, b: i32, boff: i32) void {
+    render3d.rotorMul(@as(u32, @bitCast(d)), doff, @as(u32, @bitCast(a)), aoff, @as(u32, @bitCast(b)), boff);
+}
+
+pub export fn lila_rotor_pt(d: i32, doff: i32, q: i32, qoff: i32, x: i32, y: i32, z: i32) void {
+    render3d.rotorPt(@as(u32, @bitCast(d)), doff, @as(u32, @bitCast(q)), qoff, x, y, z);
+}
+
+pub export fn lila_rotor_nrm(d: i32, doff: i32, q: i32, qoff: i32, x: i32, y: i32, z: i32) void {
+    render3d.rotorNrm(@as(u32, @bitCast(d)), doff, @as(u32, @bitCast(q)), qoff, x, y, z);
+}
+
 export fn lila_m4_qt(m: i32, moff: i32, q: i32, qoff: i32, tx: i32, ty: i32, tz: i32) void {
     render3d.m4QT(@as(u32, @bitCast(m)), moff, @as(u32, @bitCast(q)), qoff, tx, ty, tz);
 }

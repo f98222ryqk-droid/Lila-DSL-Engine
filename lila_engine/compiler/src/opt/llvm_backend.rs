@@ -1352,6 +1352,21 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.w(&format!("call void @lila_q_mul(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[5], p[4], p[3], p[2], p[1], p[0]));
             next
         }
+        OP_ROTOR_MUL => {
+            let p = e.popn(6); // boff, b, aoff, a, doff, d
+            e.w(&format!("call void @lila_rotor_mul(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[5], p[4], p[3], p[2], p[1], p[0]));
+            next
+        }
+        OP_ROTOR_PT => {
+            let p = e.popn(7); // z, y, x, qoff, q, doff, d
+            e.w(&format!("call void @lila_rotor_pt(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+            next
+        }
+        OP_ROTOR_NRM => {
+            let p = e.popn(7); // z, y, x, qoff, q, doff, d
+            e.w(&format!("call void @lila_rotor_nrm(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+            next
+        }
         OP_M4_QT => {
             let p = e.popn(7); // tz, ty, tx, qoff, q, moff, m
             e.w(&format!("call void @lila_m4_qt(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
@@ -2389,6 +2404,9 @@ const RUNTIME_DECLS: &[&str] = &[
     "",
     "declare void @lila_quat_aa(i32, i32, i32, i32, i32, i32)",
     "declare void @lila_q_mul(i32, i32, i32, i32, i32, i32)",
+    "declare void @lila_rotor_mul(i32, i32, i32, i32, i32, i32)",
+    "declare void @lila_rotor_pt(i32, i32, i32, i32, i32, i32, i32)",
+    "declare void @lila_rotor_nrm(i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_m4_qt(i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_m4_mul(i32, i32, i32, i32, i32, i32)",
     "declare void @lila_skin3(i32, i32, i32, i32, i32, i32, i32)",

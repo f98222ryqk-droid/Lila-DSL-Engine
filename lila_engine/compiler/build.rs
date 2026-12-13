@@ -171,6 +171,19 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
             ("prim", "string", true),
             ("doc", "string", false),
         ],
+        "meshlet_row" => &[
+            ("name", "string", true),
+            ("bytes", "integer", true),
+            ("align", "integer", true),
+            ("fields", "string list", true),
+            ("doc", "string", false),
+        ],
+        "octahedral" => &[
+            ("name", "string", true),
+            ("bytes", "integer", true),
+            ("max_deg_x1000", "integer", true),
+            ("doc", "string", false),
+        ],
         "ir_type" => &[
             ("name", "string", true),
             ("lila", "string", true),
@@ -209,7 +222,7 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
     }
 }
 
-const SECTIONS: &[&str] = &["opcode", "primitive", "drawq_row", "drawq_kind", "ir_type", "style_node", "host_intrinsic"];
+const SECTIONS: &[&str] = &["opcode", "primitive", "drawq_row", "drawq_kind", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
 
 // ---------------------------------------------------------------------------
 // the strict, line-aware TOML-subset parser
@@ -500,6 +513,25 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
                     return Err(format!("spec/render_spec.toml:{}: drawq_row '{}' wire_ver {} outside 1..=255", e.line, e.name(), wire_ver));
                 }
             }
+            "meshlet_row" => {
+                let bytes = e.int_field("bytes").unwrap();
+                if bytes != 10 {
+                    return Err(format!("spec/render_spec.toml:{}: meshlet_row '{}' bytes {} — a meshlet is EXACTLY 10 bytes", e.line, e.name(), bytes));
+                }
+                if e.list_field("fields").map(|f| f.len()).unwrap_or(0) < 4 {
+                    return Err(format!("spec/render_spec.toml:{}: meshlet_row '{}' needs its field list (the 10-byte layout)", e.line, e.name()));
+                }
+            }
+            "octahedral" => {
+                let bytes = e.int_field("bytes").unwrap();
+                if bytes != 2 {
+                    return Err(format!("spec/render_spec.toml:{}: octahedral '{}' bytes {} — an octahedral normal is 2 bytes", e.line, e.name(), bytes));
+                }
+                let d = e.int_field("max_deg_x1000").unwrap();
+                if !(1..=1000).contains(&d) {
+                    return Err(format!("spec/render_spec.toml:{}: octahedral '{}' max_deg_x1000 {} outside 1..=1000", e.line, e.name(), d));
+                }
+            }
             "ir_type" => {
                 let ident_ok = |s: &str| {
                     !s.is_empty()
@@ -513,8 +545,8 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
                     return Err(format!("spec/render_spec.toml:{}: ir_type '{}' lila '{}' must be [a-z0-9_]+", e.line, e.name(), lila));
                 }
                 let st = e.str_field("storage").unwrap();
-                if !["f32", "fixed", "u16"].contains(&st) {
-                    return Err(format!("spec/render_spec.toml:{}: ir_type '{}' storage '{}' not in the set (f32 | fixed | u16)", e.line, e.name(), st));
+                if !["f32", "fixed", "u16", "f32x4"].contains(&st) {
+                    return Err(format!("spec/render_spec.toml:{}: ir_type '{}' storage '{}' not in the set (f32 | fixed | u16 | f32x4)", e.line, e.name(), st));
                 }
             }
             "drawq_kind" => {
@@ -1187,6 +1219,28 @@ fn emit_rust_registry(entries: &[Entry], hash: u64) -> String {
         o.push('\n');
     }
 
+
+    // ---- the structural rows: the 10 B meshlet + the 2 B octahedral normal ----
+    if let Some(m) = entries.iter().find(|e| e.section == "meshlet_row") {
+        let fs = m.list_field("fields").unwrap_or_default();
+        let mut list = String::new();
+        for (i, f) in fs.iter().enumerate() {
+            if i > 0 { list.push_str(", "); }
+            list.push('"'); list.push_str(f); list.push('"');
+        }
+        let _ = writeln!(o, "/// [spec/render_spec.toml:{}] meshlet_row {} — EXACTLY {} bytes", m.line, m.name(), m.int_field("bytes").unwrap());
+        let _ = writeln!(o, "pub const MESHLET_ROW_BYTES: usize = {};", m.int_field("bytes").unwrap());
+        let _ = writeln!(o, "pub const MESHLET_ROW_ALIGN: usize = {};", m.int_field("align").unwrap());
+        let _ = writeln!(o, "pub const MESHLET_ROW_FIELDS: [&str; {}] = [{}];", fs.len(), list);
+        o.push('\n');
+    }
+    if let Some(x) = entries.iter().find(|e| e.section == "octahedral") {
+        let _ = writeln!(o, "/// [spec/render_spec.toml:{}] octahedral {} — the 2 B normal codec", x.line, x.name());
+        let _ = writeln!(o, "pub const OCTAHEDRAL_NORMAL_BYTES: usize = {};", x.int_field("bytes").unwrap());
+        let _ = writeln!(o, "pub const OCTAHEDRAL_MAX_MICRODEG: u64 = {};", x.int_field("max_deg_x1000").unwrap() as u64 * 1000);
+        o.push('\n');
+    }
+
     // ---- style nodes ----
     o.push_str("// ---------------------------------------------------------------------------\n");
     o.push_str("// [[style_node]] — the style block vocabulary + THE limits\n");
@@ -1426,6 +1480,26 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
         let _ = writeln!(o, "pub const sector_f32_spelling = \"{}\";", t.str_field("lila").unwrap());
         let _ = writeln!(o, "/// the scalar width behind that spelling");
         let _ = writeln!(o, "pub const sector_f32_storage = \"{}\";", t.str_field("storage").unwrap());
+        o.push('\n');
+    }
+    // ---- the structural rows: the 10 B meshlet + the 2 B octahedral normal ----
+    if let Some(m) = entries.iter().find(|e| e.section == "meshlet_row") {
+        let fs = m.list_field("fields").unwrap_or_default();
+        let mut list = String::new();
+        for (i, f) in fs.iter().enumerate() {
+            if i > 0 { list.push_str(", "); }
+            list.push('"'); list.push_str(f); list.push('"');
+        }
+        let _ = writeln!(o, "/// [spec/render_spec.toml:{}] meshlet_row {} — EXACTLY {} bytes", m.line, m.name(), m.int_field("bytes").unwrap());
+        let _ = writeln!(o, "pub const meshlet_row_bytes: usize = {};", m.int_field("bytes").unwrap());
+        let _ = writeln!(o, "pub const meshlet_row_align: usize = {};", m.int_field("align").unwrap());
+        let _ = writeln!(o, "pub const meshlet_row_fields = [_][]const u8{{ {} }};", list);
+        o.push('\n');
+    }
+    if let Some(x) = entries.iter().find(|e| e.section == "octahedral") {
+        let _ = writeln!(o, "/// [spec/render_spec.toml:{}] octahedral {} — the 2 B normal codec", x.line, x.name());
+        let _ = writeln!(o, "pub const octahedral_normal_bytes: usize = {};", x.int_field("bytes").unwrap());
+        let _ = writeln!(o, "pub const octahedral_max_microdeg: u64 = {};", x.int_field("max_deg_x1000").unwrap() as u64 * 1000);
         o.push('\n');
     }
     o.push_str("comptime {\n");

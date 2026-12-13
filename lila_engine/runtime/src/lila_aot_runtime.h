@@ -175,6 +175,13 @@ void    lila_m4_qt(int32_t m, int32_t moff, int32_t q, int32_t qoff, int32_t tx,
 void    lila_m4_mul(int32_t d, int32_t doff, int32_t a, int32_t aoff, int32_t b, int32_t boff);
 void    lila_skin3(int32_t v, int32_t voff, int32_t m, int32_t moff, int32_t x, int32_t y, int32_t z);
 void    lila_m4_look(int32_t m, int32_t moff, int32_t ex, int32_t ey, int32_t ez, int32_t tx, int32_t ty, int32_t tz);
+/* Mosaic slice 2 rotors: a rotor is a unit quaternion in four Q24.8 cells
+ * (x,y,z,w — the quat_aa cell layout). ROTOR_MUL composes and renormalises in
+ * one op; ROTOR_PT / ROTOR_NRM apply it to a point/normal (three Q24.8 cells
+ * in, three out). All four tiers reach the same render3d leaves. */
+void    lila_rotor_mul(int32_t d, int32_t doff, int32_t a, int32_t aoff, int32_t b, int32_t boff);
+void    lila_rotor_pt(int32_t d, int32_t doff, int32_t q, int32_t qoff, int32_t x, int32_t y, int32_t z);
+void    lila_rotor_nrm(int32_t d, int32_t doff, int32_t q, int32_t qoff, int32_t x, int32_t y, int32_t z);
 
 /* FSM bit-plane transitions (image-only table read, soft-landed) */
 int32_t lila_fsm_next(int32_t fsm_id, int32_t state, int32_t event_mask);

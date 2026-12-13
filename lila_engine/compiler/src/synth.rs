@@ -1360,6 +1360,14 @@ fn lower_stmt_exprs(s: &mut Stmt, t: &StructTable, locals: &HashSet<String>) -> 
             for x in [doff, aoff, boff] { lower_expr(x, t, locals)?; }
             Ok(())
         }
+        Stmt::RotorMul { doff, aoff, boff, .. } => {
+            for x in [doff, aoff, boff] { lower_expr(x, t, locals)?; }
+            Ok(())
+        }
+        Stmt::RotorPt { doff, qoff, x, y, z, .. } | Stmt::RotorNrm { doff, qoff, x, y, z, .. } => {
+            for e in [doff, qoff, x, y, z] { lower_expr(e, t, locals)?; }
+            Ok(())
+        }
         Stmt::M4QT { moff, qoff, tx, ty, tz, .. } => {
             for x in [moff, qoff, tx, ty, tz] { lower_expr(x, t, locals)?; }
             Ok(())

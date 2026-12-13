@@ -572,6 +572,23 @@ impl<'a> Walker<'a> {
                     self.walk_expr(x, line)?;
                 }
             }
+            Stmt::RotorMul { d, doff, a, aoff, b, boff } => {
+                for n in [d as &mut String, a as &mut String, b as &mut String] {
+                    *n = resolve_name(self.sc, &self.cur, n, Some(Reg::Garr), line)?;
+                }
+                for x in [doff, aoff, boff].iter_mut() {
+                    self.walk_expr(x, line)?;
+                }
+            }
+            Stmt::RotorPt { d, doff, q, qoff, x, y, z }
+            | Stmt::RotorNrm { d, doff, q, qoff, x, y, z } => {
+                for n in [d as &mut String, q as &mut String] {
+                    *n = resolve_name(self.sc, &self.cur, n, Some(Reg::Garr), line)?;
+                }
+                for e in [doff, qoff, x, y, z].iter_mut() {
+                    self.walk_expr(e, line)?;
+                }
+            }
             Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
                 for n in [m as &mut String, q as &mut String] {
                     *n = resolve_name(self.sc, &self.cur, n, Some(Reg::Garr), line)?;

@@ -1844,3 +1844,92 @@ that dumps `F32_ADD` and no `FIX_*`; a `a*b+c` probe that dumps one
 - `test_ts_drawq_arena.sh`: PASS (corruption, trig, 10,002 rows,
   stateHash, six kinds, legacy 24 B, 9 `.ts` carts, f32 op, FMA 0xE6,
   fixed bytes)
+
+## Mosaic slice 2: rotors, octahedral normals, 10-byte meshlets
+
+### Rotors (spec: `[[ir_type]] rotor32`, `[[opcode]]` 0xE7-0xE9)
+- `rotor32` (`.lila` spelling `rotor`, storage `f32x4`) is the module's unit
+  rotor: `s, xy, yz, zx`, a unit quaternion of the 3D even subalgebra.
+  `runtime/src/rotor.zig` builds one from axis+angle, composes (Hamilton
+  product + ONE renormalise), applies it to a point and to a normal, and
+  expands it to a 3x3 — so one rotor replaces a 3x3 rotation for a draw
+  (it also feeds the existing `m4_qt` matrix path).
+- Three new opcodes, on the free bytes straight after FMA_F32:
+  `ROTOR_MUL 0xE7` (`d = normalize(a*b)`), `ROTOR_PT 0xE8`,
+  `ROTOR_NRM 0xE9`. Handlers in the interpreter, the C backend, the LLVM
+  backend and the bridge (`lila_rotor_mul/_pt/_nrm`). Rotor accumulation
+  is `rotor_mul` on the chain, never a matrix product.
+- Measured (`runtime/src/test_rotor.zig`, 3/3 pass): oracle vs an
+  independent f64 Rodrigues matrix over 2,000 random rotations,
+  `max_abs = 4.311e-7` (`2.1e-5 deg`); the 3x3 expansion `1.278e-7`;
+  norm drift over 10,000 compositions `max_norm_err = 1.192e-7`
+  (bound 1e-6); the applied point tracks the ideal f64 chain to
+  `1.463e-5` (accumulated f32-vs-f64 chain difference, not drift).
+
+### Octahedral normals (spec: `[[octahedral]] normal16`)
+- 2 bytes, two i8 cell indices (`s`, `t`); decode renormalises. The gate
+  measures the WORST angular error over 100,000 random unit normals:
+  **0.935545 deg** (`max_unit_err 1.192e-7`). The spec bound is 0.4 deg.
+- **This leg FAILS, and the bound was not loosened.** 2 bytes are 65,536
+  directions; the best covering radius any such code can reach is
+  `rho = 2*sqrt(Theta/N)` with the hexagonal covering density
+  `Theta = 2*pi/(3*sqrt(3)) ~ 1.2092`, i.e. **~0.49 deg**. A 0.4 deg
+  worst case is not reachable in 2 bytes; 3 bytes (~0.03 deg) or a raised
+  limit is the decision the owner must make. The measured number stays in
+  the gate output and the gate exits non-zero on it.
+
+### The 10-byte meshlet (spec: `[[meshlet_row]] m10`)
+  offset 0  `id`          u16   the meshlet id (round-trips exactly)
+  offset 2  `vert_first`  u16   its slice of the vertex stream
+  offset 4  `vert_count`  u8
+  offset 5  `tri_count`   u8
+  offset 6  `center`      i8[3] Q2 (0.25 unit) centre, derived from the
+                                vertex box
+  offset 9  `radius`      u8    Q2 radius rounded UP, so the decoded bound
+                                always contains every vertex
+- Why these ten: the id and the vertex slice are the only fields a
+  renderer cannot derive; the two counts fit in one byte each at meshlet
+  scale (<=255 verts / <=255 tris); the Q2 centre+radius is the smallest
+  bound that still culls, and rounding the radius up keeps it sound.
+  `runtime/src/meshlet.zig` comptime-asserts `@sizeOf(Row10) == 10`
+  (the spec's `meshlet_row_bytes`) and every field offset.
+- Measured: a 1,000-meshlet stream, `10000` bytes total, `id_ok=1`,
+  `bounds_ok=1`, `overlaps=0` (each decoded sphere checked against its
+  grid neighbours), `contained=1`.
+
+### AOT vs interpreter (render_gate step 4, `test_render_gen.zig`)
+- The new suite runs the same 13-prim scene through the interpreter
+  (`mosaic.zig`) and through each of the 8 generated AOT fixtures: `Hit`
+  buffers are bit-identical on `t`, `id`, `zq` and the normals over 4,096
+  px per fixture, and every interpreter hit pixel is in the AOT tile list
+  (RG2). Styled manifests differ on colour only, by design (the AOT plane
+  carries the fused style); the suite prints the count and asserts
+  geometry only. `All 10 tests passed.`
+
+### Gate
+`scripts/test_mosaic_rotors_meshlets.sh`, corruption first: one flipped
+normal byte (`0.918771 deg`, exit 3) and one flipped rotor sign
+(`delta 2.881029`, exit 3) must each be detected, then the clean legs run.
+It exits non-zero today for the octahedral bound alone.
+
+### Gates at this commit
+- `cargo test --release`: 377 lib + 195 bin = **572 passed, 0 failed**
+- `test_state_gate.sh`: **90/90** state, **9/9** snapshot (no re-record)
+- `test_fp_rules.sh`: PASS
+- `test_auto_render.sh`: 19/19 PASS
+- `test_ts_drawq_arena.sh`: PASS
+- `test_front_ts.sh`: PASS
+- `render_gate.sh`: steps 0-4 PASS (step 4 now runs); still stops at
+  **4a/5** on the missing `runtime/src/test_present.zig` (and later
+  `test_render_v2.zig`, `test_mosaic_analytic.zig` — all absent at
+  4c5d4a5, a pre-existing gap bigger than the step-4 one)
+- `test_mosaic_rotors_meshlets.sh`: **FAIL on the octahedral bound only**
+  (0.9355 deg vs 0.4 deg); corruption, rotor oracle, drift, meshlet and
+  the end-to-end draw all pass
+
+### Honest notes
+- `.lila` rotor arrays are Q24.8 cells (the `quat_aa`/`qmul` precedent):
+  the ops convert to f32, do the math and store back. The `rotor32`
+  storage `f32x4` names the module type; it is not a new .lila scalar.
+- `run_diff.sh` (interpreter vs C-AOT vs LLVM bit-identity) cannot run in
+  this tree: `runtime/src/aot_all.zig` is absent.

@@ -350,6 +350,12 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
             Stmt::QMul { doff, aoff, boff, .. } => {
                 for x in [doff, aoff, boff] { walk_expr_for_tier1(x, found); }
             }
+            Stmt::RotorMul { doff, aoff, boff, .. } => {
+                for x in [doff, aoff, boff] { walk_expr_for_tier1(x, found); }
+            }
+            Stmt::RotorPt { doff, qoff, x, y, z, .. } | Stmt::RotorNrm { doff, qoff, x, y, z, .. } => {
+                for e in [doff, qoff, x, y, z] { walk_expr_for_tier1(e, found); }
+            }
             Stmt::M4QT { moff, qoff, tx, ty, tz, .. } => {
                 for x in [moff, qoff, tx, ty, tz] { walk_expr_for_tier1(x, found); }
             }

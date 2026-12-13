@@ -891,6 +891,19 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             check_quat_operands(d, doff, a, aoff, b, boff, "qmul", env, f, r)?;
             Ok(())
         }
+        Stmt::RotorMul { d, doff, a, aoff, b, boff } => {
+            if is_draw_fn(f) {
+                return Err(format!("line {}: rotor_mul is not allowed in draw fns (it writes rig state)", crate::diag::cur_pos()));
+            }
+            check_quat_operands(d, doff, a, aoff, b, boff, "rotor_mul", env, f, r)?;
+            Ok(())
+        }
+        Stmt::RotorPt { d, doff, q, qoff, x, y, z } => {
+            check_rotor_apply(d, doff, q, qoff, x, y, z, "rotor_pt", env, f, r)
+        }
+        Stmt::RotorNrm { d, doff, q, qoff, x, y, z } => {
+            check_rotor_apply(d, doff, q, qoff, x, y, z, "rotor_nrm", env, f, r)
+        }
         Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
             if is_draw_fn(f) {
                 return Err(format!("line {}: m4qt is not allowed in draw fns (it writes rig state)", crate::diag::cur_pos()));
@@ -1274,6 +1287,24 @@ pub(crate) fn check_quat_operands(d: &str, doff: &Expr, a: &str, aoff: &Expr, b:
     check_arr_off(doff, did, 4, &format!("{} dest", what), d, env, f, r)?;
     check_arr_off(aoff, aid, 4, &format!("{} a", what), a, env, f, r)?;
     check_arr_off(boff, bid, 4, &format!("{} b", what), b, env, f, r)?;
+    Ok(())
+}
+
+/// rotor_pt / rotor_nrm: a 4-cell rotor read, a 3-cell destination written,
+/// and three Q24.8 coordinate arguments.
+pub(crate) fn check_rotor_apply(d: &str, doff: &Expr, q: &str, qoff: &Expr, x: &Expr, y: &Expr, z: &Expr, what: &str, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> Result<(), String> {
+    if is_draw_fn(f) {
+        return Err(format!("line {}: {} is not allowed in draw fns (it writes rig state)", crate::diag::cur_pos(), what));
+    }
+    let did = r.arr_index.get(&(GLOBAL_ENT, d.to_string())).copied()
+        .ok_or_else(|| format!("line {}: {} destination '{}' is not a global array", crate::diag::cur_pos(), what, d))?;
+    let qid = r.arr_index.get(&(GLOBAL_ENT, q.to_string())).copied()
+        .ok_or_else(|| format!("line {}: {} rotor '{}' is not a global array", crate::diag::cur_pos(), what, q))?;
+    check_arr_off(doff, did, 3, &format!("{} dest", what), d, env, f, r)?;
+    check_arr_off(qoff, qid, 4, &format!("{} rotor", what), q, env, f, r)?;
+    for (e, which) in [(x, "x"), (y, "y"), (z, "z")] {
+        check_num_arg(e, env, f, r, &format!("{} {}", what, which))?;
+    }
     Ok(())
 }
 

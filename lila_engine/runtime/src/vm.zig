@@ -2165,6 +2165,38 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const did: u32 = @bitCast(pop());
             render3d.qMul(did, doff, aid, aoff, bid, boff);
         },
+        c.OP_ROTOR_MUL => {
+            // stack: d_aid, doff, a_aid, aoff, b_aid, boff
+            const boff = pop();
+            const bid: u32 = @bitCast(pop());
+            const aoff = pop();
+            const aid: u32 = @bitCast(pop());
+            const doff = pop();
+            const did: u32 = @bitCast(pop());
+            aot_bridge.lila_rotor_mul(@bitCast(did), doff, @bitCast(aid), aoff, @bitCast(bid), boff);
+        },
+        c.OP_ROTOR_PT => {
+            // stack: d_aid, doff, q_aid, qoff, x, y, z
+            const z = pop();
+            const y = pop();
+            const x = pop();
+            const qoff = pop();
+            const qid: u32 = @bitCast(pop());
+            const doff = pop();
+            const did: u32 = @bitCast(pop());
+            aot_bridge.lila_rotor_pt(@bitCast(did), doff, @bitCast(qid), qoff, x, y, z);
+        },
+        c.OP_ROTOR_NRM => {
+            // stack: d_aid, doff, q_aid, qoff, x, y, z
+            const z = pop();
+            const y = pop();
+            const x = pop();
+            const qoff = pop();
+            const qid: u32 = @bitCast(pop());
+            const doff = pop();
+            const did: u32 = @bitCast(pop());
+            aot_bridge.lila_rotor_nrm(@bitCast(did), doff, @bitCast(qid), qoff, x, y, z);
+        },
         c.OP_M4_QT => {
             // stack: m_aid, moff, q_aid, qoff, tx, ty, tz
             const tz = pop();

@@ -768,6 +768,12 @@ fn walk_exprs_mut(stmts: &mut [Stmt], f: &mut impl FnMut(&mut Expr)) {
             Stmt::QMul { doff, aoff, boff, .. } | Stmt::M4Mul { doff, aoff, boff, .. } => {
                 for x in [doff, aoff, boff] { walk_e(x, f); }
             }
+            Stmt::RotorMul { doff, aoff, boff, .. } => {
+                for x in [doff, aoff, boff] { walk_e(x, f); }
+            }
+            Stmt::RotorPt { doff, qoff, x, y, z, .. } | Stmt::RotorNrm { doff, qoff, x, y, z, .. } => {
+                for q in [doff, qoff, x, y, z] { walk_e(q, f); }
+            }
             Stmt::M4QT { moff, qoff, tx, ty, tz, .. } => {
                 for x in [moff, qoff, tx, ty, tz] { walk_e(x, f); }
             }

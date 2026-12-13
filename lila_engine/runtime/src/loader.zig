@@ -930,6 +930,10 @@ fn loadInner(blob: []const u8) i32 {
         const OP_M4_MUL: u8 = 0x5D;        // (None, None, None)
         const OP_SKIN3: u8 = 0x5E;         // (None, None, None)
         const OP_DRAW3DI: u8 = 0x5F;       // (U8, U8, None) — vert + idx arr ids
+        // Mosaic slice 2 rotors (mirror compiler codegen.sig)
+        const OP_ROTOR_MUL: u8 = 0xE7;     // (None, None, None) — stack args only
+        const OP_ROTOR_PT: u8 = 0xE8;      // (None, None, None)
+        const OP_ROTOR_NRM: u8 = 0xE9;     // (None, None, None)
         // v17 expression language (mirror compiler codegen.sig)
         const OP_RET_V: u8 = 0x60;         // (None, None, None)
         const OP_RET_GET: u8 = 0x61;       // (None, None, None)
@@ -1086,6 +1090,7 @@ fn loadInner(blob: []const u8) i32 {
             },
             OP_DUP, OP_CAM3, OP_PROJ3, OP_PROJ_X, OP_PROJ_Y, OP_PROJ_OK => {},
             OP_QUAT_AA, OP_Q_MUL, OP_M4_QT, OP_M4_MUL, OP_SKIN3 => {},
+            OP_ROTOR_MUL, OP_ROTOR_PT, OP_ROTOR_NRM => {},
             // v17
             OP_RET_V, OP_RET_GET, OP_ITER_POP, OP_M4_LOOK => {},
             OP_KEY_EDGE => {

@@ -3246,6 +3246,53 @@ impl Parser {
             self.expect(Tok::Semi)?;
             return Ok(Stmt::QMul { d, doff, a, aoff, b, boff });
         }
+        if self.is_kw("rotor_mul") && matches!(self.peek_at(1), Tok::LParen) {
+            // rotor_mul(d, doff, a, aoff, b, boff) — d = normalize(a*b)
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let d = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let doff = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let a = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let aoff = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let b = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let boff = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::RotorMul { d, doff, a, aoff, b, boff });
+        }
+        if (self.is_kw("rotor_pt") || self.is_kw("rotor_nrm"))
+            && matches!(self.peek_at(1), Tok::LParen)
+        {
+            // rotor_pt / rotor_nrm (d, doff, q, qoff, x, y, z)
+            let is_pt = self.is_kw("rotor_pt");
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let d = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let doff = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let q = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let qoff = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let x = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let y = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let z = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(if is_pt {
+                Stmt::RotorPt { d, doff, q, qoff, x, y, z }
+            } else {
+                Stmt::RotorNrm { d, doff, q, qoff, x, y, z }
+            });
+        }
         if self.is_kw("m4qt") && matches!(self.peek_at(1), Tok::LParen) {
             self.pos += 1;
             self.expect(Tok::LParen)?;

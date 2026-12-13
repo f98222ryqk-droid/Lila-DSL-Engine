@@ -417,6 +417,18 @@ fn walk_stmts(
                 reads.insert(format!("arr:{}", b));
                 for x in [doff, aoff, boff] { walk_expr(x, ctx, params, reads); }
             }
+            Stmt::RotorMul { d, doff, a, aoff, b, boff } => {
+                writes.insert(format!("arr:{}", d));
+                reads.insert(format!("arr:{}", a));
+                reads.insert(format!("arr:{}", b));
+                for x in [doff, aoff, boff] { walk_expr(x, ctx, params, reads); }
+            }
+            Stmt::RotorPt { d, doff, q, qoff, x, y, z }
+            | Stmt::RotorNrm { d, doff, q, qoff, x, y, z } => {
+                writes.insert(format!("arr:{}", d));
+                reads.insert(format!("arr:{}", q));
+                for e in [doff, qoff, x, y, z] { walk_expr(e, ctx, params, reads); }
+            }
             Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
                 writes.insert(format!("arr:{}", m));
                 reads.insert(format!("arr:{}", q));
@@ -758,6 +770,7 @@ impl<'a> RwAnalyzer<'a> {
             // v12: articulation writes shared array state; the indexed mesh
             // pass feeds the render stream — both disqualify parallel purity
             | Stmt::QuatAA { .. } | Stmt::QMul { .. } | Stmt::M4QT { .. }
+            | Stmt::RotorMul { .. } | Stmt::RotorPt { .. } | Stmt::RotorNrm { .. }
             | Stmt::M4Mul { .. } | Stmt::SkinV { .. } | Stmt::Draw3DI { .. }
             | Stmt::Draw3DIT { .. }
             // v20 coroutines: lowered away pre-check — if one ever reaches

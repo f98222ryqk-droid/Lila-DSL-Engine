@@ -601,6 +601,36 @@ pub enum Stmt {
         b: String,
         boff: Expr,
     },
+    ///   rotor_mul(d, doff, a, aoff, b, boff) — d = normalize(a*b) (ONE op:
+    ///   the renormalisation is inside, so a long chain stays a rotation)
+    RotorMul {
+        d: String,
+        doff: Expr,
+        a: String,
+        aoff: Expr,
+        b: String,
+        boff: Expr,
+    },
+    ///   rotor_pt(d, doff, q, qoff, x, y, z) — d[doff..+2] = R v R~ (a point)
+    RotorPt {
+        d: String,
+        doff: Expr,
+        q: String,
+        qoff: Expr,
+        x: Expr,
+        y: Expr,
+        z: Expr,
+    },
+    ///   rotor_nrm(d, doff, q, qoff, x, y, z) — the same for a normal
+    RotorNrm {
+        d: String,
+        doff: Expr,
+        q: String,
+        qoff: Expr,
+        x: Expr,
+        y: Expr,
+        z: Expr,
+    },
     M4QT {
         m: String,
         moff: Expr,
@@ -1177,9 +1207,16 @@ fn walk_call_names_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a str)) {
             }
         }
         Stmt::QMul { doff, aoff, boff, .. }
+        | Stmt::RotorMul { doff, aoff, boff, .. }
         | Stmt::M4Mul { doff, aoff, boff, .. } => {
             for x in [doff, aoff, boff] {
                 walk_call_names_expr(x, f);
+            }
+        }
+        Stmt::RotorPt { doff, qoff, x, y, z, .. }
+        | Stmt::RotorNrm { doff, qoff, x, y, z, .. } => {
+            for e in [doff, qoff, x, y, z] {
+                walk_call_names_expr(e, f);
             }
         }
         Stmt::M4QT { moff, qoff, tx, ty, tz, .. } => {

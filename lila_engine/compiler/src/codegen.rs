@@ -243,6 +243,27 @@ impl<'a> Gen<'a> {
         i
     }
 
+    /// rotor_pt / rotor_nrm: pushes d,doff,q,qoff,x,y,z (the same stack
+    /// shape both ops declare) and emits the one op.
+    fn gen_rotor_apply(&mut self, d: &str, doff: &crate::ast::Expr, q: &str, qoff: &crate::ast::Expr,
+                       x: &crate::ast::Expr, y: &crate::ast::Expr, z: &crate::ast::Expr,
+                       op: u8, what: &str, env: &mut crate::codegen::Env, f: &FnInfo,
+                       refs: &crate::checker::CtxRefs) -> Result<(), String> {
+        let did = *self.arrs.get(&(GLOBAL_ENT, d.to_string()))
+            .ok_or_else(|| crate::diag::internal(&format!("{} array {} missing", what, d)))?;
+        let qid = *self.arrs.get(&(GLOBAL_ENT, q.to_string()))
+            .ok_or_else(|| crate::diag::internal(&format!("{} array {} missing", what, q)))?;
+        self.push_const(did as i32);
+        self.gen_expr(doff, env, f, refs)?;
+        self.push_const(qid as i32);
+        self.gen_expr(qoff, env, f, refs)?;
+        self.gen_num_fixed(x, env, f, refs)?;
+        self.gen_num_fixed(y, env, f, refs)?;
+        self.gen_num_fixed(z, env, f, refs)?;
+        self.instrs.push(Instr::new(op));
+        Ok(())
+    }
+
     fn push_const(&mut self, v: i32) {
         if (-128..=127).contains(&v) {
             self.instrs.push(Instr::a(OP_PUSH_S8, v));
@@ -994,6 +1015,30 @@ impl<'a> Gen<'a> {
                 self.gen_expr(boff, env, f, refs)?;
                 self.instrs.push(Instr::new(OP_Q_MUL));
                 Ok(())
+            }
+            Stmt::RotorMul { d, doff, a, aoff, b, boff } => {
+                // rotor_mul(d, doff, a, aoff, b, boff) — ONE op that also
+                // renormalizes, so a long composition chain stays unit
+                let did = *self.arrs.get(&(GLOBAL_ENT, d.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("rotor_mul array {} missing", d)))?;
+                let aid = *self.arrs.get(&(GLOBAL_ENT, a.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("rotor_mul array {} missing", a)))?;
+                let bid = *self.arrs.get(&(GLOBAL_ENT, b.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("rotor_mul array {} missing", b)))?;
+                self.push_const(did as i32);
+                self.gen_expr(doff, env, f, refs)?;
+                self.push_const(aid as i32);
+                self.gen_expr(aoff, env, f, refs)?;
+                self.push_const(bid as i32);
+                self.gen_expr(boff, env, f, refs)?;
+                self.instrs.push(Instr::new(OP_ROTOR_MUL));
+                Ok(())
+            }
+            Stmt::RotorPt { d, doff, q, qoff, x, y, z } => {
+                self.gen_rotor_apply(d, doff, q, qoff, x, y, z, OP_ROTOR_PT, "rotor_pt", env, f, refs)
+            }
+            Stmt::RotorNrm { d, doff, q, qoff, x, y, z } => {
+                self.gen_rotor_apply(d, doff, q, qoff, x, y, z, OP_ROTOR_NRM, "rotor_nrm", env, f, refs)
             }
             Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
                 let mid = *self.arrs.get(&(GLOBAL_ENT, m.clone()))

@@ -1572,6 +1572,16 @@ pub const OP_F322FIX: u8 = 0x74; // f32 -> Q24.8 (round(x*256) ties-to-even; sat
 // Auto-FMA pass (off by default) — see WORKLOG.md, slice 6.
 pub const OP_FMA_F32: u8 = 0xE6;
 
+// ---- Mosaic slice 2: rotors -------------------------------------------------
+// A rotor is a UNIT QUATERNION in four Q24.8 cells (x,y,z,w) — the same cell
+// layout quat_aa writes, so a rotor expands to a draw matrix with m4_qt.
+// ROTOR_MUL composes two rotors and RENORMALISES the product in the one op,
+// so a long composition chain stays a rotation without a drift step;
+// ROTOR_PT/ROTOR_NRM apply the rotor to a point/normal and write three cells.
+pub const OP_ROTOR_MUL: u8 = 0xE7;
+pub const OP_ROTOR_PT: u8 = 0xE8;
+pub const OP_ROTOR_NRM: u8 = 0xE9;
+
 // ---- v20 opcodes: pools (dynamic side tables) ----
 // Appended after v17's 0x65; a file using any of them (or declaring pools,
 // or a memory tier) carries a v5 header. Pre-v20 runtimes reject v5 loudly.
@@ -2065,6 +2075,9 @@ pub fn opName(op: u8) ?[]const u8 {
         OP_FIX2F32 => "FIX2F32",
         OP_F322FIX => "F322FIX",
         OP_FMA_F32 => "FMA_F32",
+        OP_ROTOR_MUL => "ROTOR_MUL",
+        OP_ROTOR_PT => "ROTOR_PT",
+        OP_ROTOR_NRM => "ROTOR_NRM",
         OP_PL_PUSH => "PL_PUSH",
         OP_PL_REM => "PL_REM",
         OP_PL_LEN => "PL_LEN",

@@ -45,6 +45,7 @@ const std = @import("std");
 const c = @import("core.zig");
 const render = @import("render.zig");
 const drawlist = @import("drawlist.zig"); // v32: the textured-mesh instance capture
+const rotor = @import("rotor.zig");       // Mosaic slice 2: the rotor algebra
 
 const MAX3D_VERTS: u32 = 768;
 const MAX3D_TRIS: u32 = MAX3D_VERTS / 3;
@@ -115,6 +116,69 @@ pub fn qMul(d_aid: u32, doff: i32, a_aid: u32, aoff: i32, b_aid: u32, boff: i32)
     wrCell(d_aid, doff + 1, c.mulF(aw, by) -% c.mulF(ax, bz) +% c.mulF(ay, bw) +% c.mulF(az, bx));
     wrCell(d_aid, doff + 2, c.mulF(aw, bz) +% c.mulF(ax, by) -% c.mulF(ay, bx) +% c.mulF(az, bw));
     wrCell(d_aid, doff + 3, c.mulF(aw, bw) -% c.mulF(ax, bx) -% c.mulF(ay, by) -% c.mulF(az, bz));
+}
+
+// ---- Mosaic slice 2: the rotor ops (Q24.8 cells, the quat_aa cell layout) ----
+// cell <-> real: the cells are Q24.8 (256 = 1.0). The rotor algebra is the
+// unit-quaternion one in rotor.zig; these wrappers are the ONE place the cell
+// form meets it, so the VM, the C tier, the LLVM tier and the AOT bridge all
+// run the same code.
+
+inline fn cellF(v: i32) f32 {
+    return @as(f32, @floatFromInt(v)) / 256.0;
+}
+
+inline fn fCell(v: f32) i32 {
+    // saturate, then round to the nearest 1/256 — the cell form's own quantum
+    const q = std.math.clamp(v * 256.0, -2147483520.0, 2147483520.0);
+    return @intFromFloat(@round(q));
+}
+
+fn cellRotor(aid: u32, off: i32) rotor.Rotor3 {
+    return .{
+        .x = cellF(rdCell(aid, off)),
+        .y = cellF(rdCell(aid, off + 1)),
+        .z = cellF(rdCell(aid, off + 2)),
+        .w = cellF(rdCell(aid, off + 3)),
+    };
+}
+
+fn writeRotor(did: u32, off: i32, r: rotor.Rotor3) void {
+    wrCell(did, off, fCell(r.x));
+    wrCell(did, off + 1, fCell(r.y));
+    wrCell(did, off + 2, fCell(r.z));
+    wrCell(did, off + 3, fCell(r.w));
+}
+
+/// d = normalize(a * b) — ONE op. The renormalisation is inside the op, so a
+/// chain of thousands of compositions stays a rotation (the gate measures it).
+pub fn rotorMul(d_aid: u32, doff: i32, a_aid: u32, aoff: i32, b_aid: u32, boff: i32) void {
+    if (d_aid >= c.n_arrs or a_aid >= c.n_arrs or b_aid >= c.n_arrs) return;
+    if (c.arr_ent[d_aid] != 0xFF or c.arr_ent[a_aid] != 0xFF or c.arr_ent[b_aid] != 0xFF) return;
+    const a = cellRotor(a_aid, aoff);
+    const b = cellRotor(b_aid, boff);
+    writeRotor(d_aid, doff, rotor.Rotor3.compose(a, b).normalise());
+}
+
+fn rotorApply(d_aid: u32, doff: i32, q_aid: u32, qoff: i32, x: i32, y: i32, z: i32) void {
+    if (d_aid >= c.n_arrs or q_aid >= c.n_arrs) return;
+    if (c.arr_ent[d_aid] != 0xFF or c.arr_ent[q_aid] != 0xFF) return;
+    const q = cellRotor(q_aid, qoff);
+    const v = rotor.Rotor3.rotate(q, rotor.vec3(cellF(x), cellF(y), cellF(z)));
+    wrCell(d_aid, doff, fCell(v.x));
+    wrCell(d_aid, doff + 1, fCell(v.y));
+    wrCell(d_aid, doff + 2, fCell(v.z));
+}
+
+/// d = R v R~ for a POINT (Q24.8 in, Q24.8 out).
+pub fn rotorPt(d_aid: u32, doff: i32, q_aid: u32, qoff: i32, x: i32, y: i32, z: i32) void {
+    rotorApply(d_aid, doff, q_aid, qoff, x, y, z);
+}
+
+/// d = R n R~ for a NORMAL — the same algebra (a rotor has no translation),
+/// a separate op so the intent is on the wire, not in a comment.
+pub fn rotorNrm(d_aid: u32, doff: i32, q_aid: u32, qoff: i32, x: i32, y: i32, z: i32) void {
+    rotorApply(d_aid, doff, q_aid, qoff, x, y, z);
 }
 
 /// M = T(t) * R(q) — the per-bone LOCAL transform in ONE opcode (a full

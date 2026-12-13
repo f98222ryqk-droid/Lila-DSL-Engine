@@ -794,6 +794,31 @@ code  = 0xE6
 form  = ["none", "none", "none"]
 tier  = "all"
 
+# ---------------------------------------------------------------------------
+# Mosaic slice 2: the rotor ops. A rotor is a unit quaternion in four f32
+# cells (ir_type rotor32): s, xy, yz, zx. Composing two rotors is ONE op that
+# renormalizes the product, so the drift of a long composition chain stays at
+# the rounding floor; applying one to a point or a normal is ONE op each. The
+# numbers sit on the free bytes right after FMA_F32 so no wire byte moves.
+# ---------------------------------------------------------------------------
+[[opcode]]
+name  = "ROTOR_MUL"
+code  = 0xE7
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ROTOR_PT"
+code  = 0xE8
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "ROTOR_NRM"
+code  = 0xE9
+form  = ["none", "none", "none"]
+tier  = "all"
+
 [[opcode]]
 name  = "PL_PUSH"
 code  = 0x76
@@ -1587,6 +1612,35 @@ name    = "sector_f32"
 lila    = "sector_f32"
 storage = "f32"
 doc     = "a position/angle value carried as native binary32 (the row spelling; .lila fixed stays Q24.8)"
+
+[[ir_type]]
+name    = "rotor32"
+lila    = "rotor"
+storage = "f32x4"
+doc = "a unit rotor (the 3D even subalgebra: a unit quaternion in four binary32 cells — s, xy, yz, zx). One rotor replaces a 3x3 rotation for a draw; compose with ROTOR_MUL, apply with ROTOR_PT / ROTOR_NRM, expand to a matrix with m4_qt."
+
+# ---------------------------------------------------------------------------
+# [[meshlet_row]] — the 10-byte meshlet stream row. The field list IS the
+# layout: the offsets are implied by the widths in order and must sum to
+# `bytes` (= 10, enforced). meshlet.zig comptime-asserts @sizeOf(Row10) == 10.
+# ---------------------------------------------------------------------------
+[[meshlet_row]]
+name   = "m10"
+bytes  = 10
+align  = 1
+fields = ["id u16", "vert_first u16", "vert_count u8", "tri_count u8", "center q2 i8[3]", "radius q2 u8"]
+doc = "one meshlet: a 16-bit id, the vertex and triangle slice it owns, and a Q2 (0.25 unit) centre + radius rounded UP so the decoded bound contains every vertex"
+
+# ---------------------------------------------------------------------------
+# [[octahedral]] — the 2-byte normal codec. `max_deg_x1000` is the required
+# angular bound in thousandths of a degree (400 = 0.4 deg); the gate measures
+# the real worst case over 100,000 normals and fails above it.
+# ---------------------------------------------------------------------------
+[[octahedral]]
+name          = "normal16"
+bytes         = 2
+max_deg_x1000 = 400
+doc = "an octahedral unit normal in two bytes (s and t, each 8-bit signed) — decode renormalizes, so the decoded vector is unit inside 1e-6"
 
 # -----------------------------------------------------------------------------
 # [[style_node]] — the style block vocabulary (`style #n { <field>: ...; }`).
