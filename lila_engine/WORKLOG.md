@@ -612,3 +612,18 @@ the two builds and the fusion/extra tables.
   exactly. Gate: PASS 3 cases.
 - Goldens 90/90 + 9/9.
 - Animation second-property track: NOT started.
+
+### Milestone 6.7 — draw offset coverage (PARTIAL)
+- VM draw context (`draw_t`, `draw_h`) is THREADLOCAL state set by
+  `runEntity` and cleared by `run`, so a helper called from a draw fn
+  inherits the entity's offset by construction.
+- World offset applied to: OP_DRAW (sprite), OP_DRAW_TEXT, OP_DRAW_NUM,
+  OP_DRAW3D, OP_DRAWQ, OP_DRAW3DI, OP_DRAW3DIT.
+- NOT PROVEN: the checker rejects draw calls inside a helper that is called
+  from an entity draw fn (`draw is a draw-pass statement ...`), so the
+  helper-inheritance path could not be exercised in a cart tonight. Sprite/
+  text/number positions also lack a printed proof: `draw_probe` is recorded
+  in `core.draw_probe` and printed by the runner, but the probe cart did
+  not compile before the turn ended.
+- Animation second property: NOT STARTED.
+- Goldens stay GREEN; scene gate unchanged (3 cases).

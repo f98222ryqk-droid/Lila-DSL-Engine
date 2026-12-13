@@ -1187,6 +1187,9 @@ pub var spawn_denied_total: u32 = 0; // spawns dropped: entity pool / cap full
 /// v92 6.4: spawns whose `parent:` handle was dead at spawn time (the child
 /// was kept and made a ROOT; the host surfaces the count as a DIAG line).
 pub var dead_parent_total: u32 = 0;
+/// v92 6.7: last draw coordinates after the world offset (x,y per kind:
+/// 0 sprite, 1 text, 2 number, 3 3D). Probe only; never hashed.
+pub var draw_probe: [8]i32 = .{0} ** 8;
 
 // v7: set by OP_SAVE, read-and-cleared by the host via lila_sram_dirty()
 // (hosts persist the SRAM block only when it actually changed).

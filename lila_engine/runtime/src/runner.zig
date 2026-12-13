@@ -1281,6 +1281,10 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("budgets clean: 0 verts dropped, 0 spawns denied\n", .{});
     }
     _ = engine.dumpScene();
+    if (c.draw_probe[0] != 0 or c.draw_probe[1] != 0 or c.draw_probe[2] != 0 or c.draw_probe[3] != 0) {
+        std.debug.print("drawprobe: sprite=({d},{d}) text=({d},{d}) num=({d},{d})\n",
+            .{ c.draw_probe[0], c.draw_probe[1], c.draw_probe[2], c.draw_probe[3], c.draw_probe[4], c.draw_probe[5] });
+    }
 
     // v24 plane split: content scale report. The plane is OUTSIDE c.mem —
     // every byte here costs ZERO hash/snapshot/rollback per frame.

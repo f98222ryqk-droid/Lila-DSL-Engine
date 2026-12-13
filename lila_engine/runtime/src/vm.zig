@@ -82,6 +82,10 @@ pub const State = extern struct {
     /// v23.1: high cell of a two-cell (f64) return. THREADLOCAL like
     /// ret_val — never touches the snapshot hash chain.
     ret_hi: i32 = 0,
+    /// v92 6.7: the entity context inherited by nested calls from a
+    /// per-entity draw fn (type + handle). THREADLOCAL state, never hashed.
+    draw_t: u32 = 0,
+    draw_h: u32 = 0xFFFFFFFF,
     /// v23.1 TRY/CATCH: handler stack (catch pc, saved sp, saved fp, catch
     /// local slot). THREADLOCAL interpreter state — control-flow metadata
     /// re-derivable from the pc; never part of the flat image, so the
@@ -246,6 +250,8 @@ pub fn call_fn(fi: u32, args: []const i32) bool {
 /// Run a function to completion (used by engine for scheduled fns).
 pub fn run(fi: u32) void {
     if (st().halted) return;
+    st().draw_t = 0;
+    st().draw_h = 0xFFFFFFFF;
     const saved_pc = st().pc;
     if (!callFn(fi, &.{})) { st().pc = saved_pc; return; }
     // sentinel: mark this base frame by ret_pc = 0xFFFFFFFE
@@ -309,6 +315,8 @@ pub fn runValueCells(fi: u32, cells: []const i32) i32 {
 /// Run an entity fn for one entity handle.
 pub fn runEntity(fi: u32, handle: i32) void {
     if (st().halted) return;
+    st().draw_t = c.fnEntity(fi);
+    st().draw_h = @bitCast(handle);
     const saved_pc = st().pc;
     if (!callFn(fi, &[1]i32{handle})) { st().pc = saved_pc; return; }
     st().frames[st().fp - 1].ret_pc = 0xFFFFFFFE;
@@ -2025,9 +2033,12 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const rgba = pop();
             const yaw = pop();
             const z = pop();
-            const y = pop();
-            const x = pop();
+            var y = pop();
+            var x = pop();
             const n = pop();
+            const off = drawParentOffset();
+            x +%= off[0]; y +%= off[1];
+            c.draw_probe[6] = x; c.draw_probe[7] = y;
             const id: u32 = @as(u32, @bitCast(a)) & 0xFF;
             render3d.draw3d(id, n, x, y, z, yaw, @bitCast(rgba));
         },
@@ -2042,8 +2053,10 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const tok = pop();
             const r = pop();
             const z = pop();
-            const y = pop();
-            const x = pop();
+            var y = pop();
+            var x = pop();
+            const off = drawParentOffset();
+            x +%= off[0]; y +%= off[1];
             const slot: i32 = @intCast(@as(u32, @bitCast(a)) & 0xFF);
             aot_bridge.lila_drawq(slot, x, y, z, r, tok, rgba);
         },
@@ -2106,10 +2119,12 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const rgba = pop();
             const yaw = pop();
             const z = pop();
-            const y = pop();
-            const x = pop();
+            var y = pop();
+            var x = pop();
             const ni = pop();
             const nv = pop();
+            const off = drawParentOffset();
+            x +%= off[0]; y +%= off[1];
             const vid: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const iid: u32 = @as(u32, @bitCast(b)) & 0xFF;
             render3d.draw3di(vid, iid, nv, ni, x, y, z, yaw, @bitCast(rgba));
@@ -2123,10 +2138,12 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const tex = pop();
             const yaw = pop();
             const z = pop();
-            const y = pop();
-            const x = pop();
+            var y = pop();
+            var x = pop();
             const ni = pop();
             const nv = pop();
+            const off = drawParentOffset();
+            x +%= off[0]; y +%= off[1];
             const vid: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const iid: u32 = @as(u32, @bitCast(b)) & 0xFF;
             const uid: u32 = @as(u32, @bitCast(cc)) & 0xFF;
@@ -2157,19 +2174,26 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const off = drawParentOffset();
             x +%= off[0];
             y +%= off[1];
+            c.draw_probe[0] = x; c.draw_probe[1] = y;
             render.drawSprite(@as(u32, @bitCast(a)) & 0xFFFF, x, y, rot, scale, @bitCast(rgba));
         },
         c.OP_DRAW_TEXT => {
             const rgba = pop();
-            const y = pop();
-            const x = pop();
+            var y = pop();
+            var x = pop();
+            const off = drawParentOffset();
+            x +%= off[0]; y +%= off[1];
+            c.draw_probe[2] = x; c.draw_probe[3] = y;
             render.drawText(@as(u32, @bitCast(a)) & 0xFFFF, x, y, @bitCast(rgba));
         },
         c.OP_DRAW_NUM => {
             const rgba = pop();
-            const y = pop();
-            const x = pop();
+            var y = pop();
+            var x = pop();
             const val = pop();
+            const off = drawParentOffset();
+            x +%= off[0]; y +%= off[1];
+            c.draw_probe[4] = x; c.draw_probe[5] = y;
             render.drawNum(val, x, y, @bitCast(rgba));
         },
         c.OP_CALL_TBL => {
@@ -2427,13 +2451,10 @@ pub fn evalAnim(curve: u32, t: i32) i32 {
 /// v92 6.6: sum of the current draw entity's live ancestors' LOCAL positions
 /// (0,0 for a root or when the current fn is not a per-entity draw fn).
 fn drawParentOffset() [2]i32 {
-    if (st().fp == 0) return .{ 0, 0 };
-    const fr = &st().frames[st().fp - 1];
-    const fi = fr.fn_idx;
-    if (c.fnKind(fi) != c.FN_DRAWENT) return .{ 0, 0 };
-    const t: u32 = c.fnEntity(fi);
-    if (c.integCount(t) < 2) return .{ 0, 0 };
-    const h: u32 = @bitCast(fr.locals[0]);
+    if (st().draw_h == 0xFFFFFFFF) return .{ 0, 0 };
+    const t: u32 = st().draw_t;
+    if (t >= c.MAX_TYPES or c.integCount(t) < 2) return .{ 0, 0 };
+    const h: u32 = st().draw_h;
     var pv: u16 = c.rd16(layout.current.parent_ids.base + (t * 512 + (h & 511)) * 2);
     var dx: i32 = 0;
     var dy: i32 = 0;
