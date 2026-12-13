@@ -171,6 +171,18 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
             ("prim", "string", true),
             ("doc", "string", false),
         ],
+        "sat_table" => &[
+            ("name", "string", true),
+            ("elem", "string", true),
+            ("bytes", "integer", true),
+            ("doc", "string", false),
+        ],
+        "fast_math" => &[
+            ("name", "string", true),
+            ("steps", "integer", true),
+            ("max_rel_err_ppb", "integer", true),
+            ("doc", "string", false),
+        ],
         "meshlet_row" => &[
             ("name", "string", true),
             ("bytes", "integer", true),
@@ -222,7 +234,7 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
     }
 }
 
-const SECTIONS: &[&str] = &["opcode", "primitive", "drawq_row", "drawq_kind", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
+const SECTIONS: &[&str] = &["opcode", "primitive", "drawq_row", "drawq_kind", "sat_table", "fast_math", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
 
 // ---------------------------------------------------------------------------
 // the strict, line-aware TOML-subset parser
@@ -511,6 +523,25 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
                 }
                 if !(1..=255).contains(&wire_ver) {
                     return Err(format!("spec/render_spec.toml:{}: drawq_row '{}' wire_ver {} outside 1..=255", e.line, e.name(), wire_ver));
+                }
+            }
+            "sat_table" => {
+                let bytes = e.int_field("bytes").unwrap();
+                if bytes != 4 {
+                    return Err(format!("spec/render_spec.toml:{}: sat_table '{}' bytes {} — a SAT cell is one 32-bit float", e.line, e.name(), bytes));
+                }
+                if e.str_field("elem").unwrap() != "f32" {
+                    return Err(format!("spec/render_spec.toml:{}: sat_table '{}' elem must be \"f32\"", e.line, e.name()));
+                }
+            }
+            "fast_math" => {
+                let steps = e.int_field("steps").unwrap();
+                if !(1..=16).contains(&steps) {
+                    return Err(format!("spec/render_spec.toml:{}: fast_math '{}' steps {} outside 1..=16", e.line, e.name(), steps));
+                }
+                let b = e.int_field("max_rel_err_ppb").unwrap();
+                if b <= 0 {
+                    return Err(format!("spec/render_spec.toml:{}: fast_math '{}' max_rel_err_ppb must be > 0 (a bound the gate can fail on)", e.line, e.name()));
                 }
             }
             "meshlet_row" => {
@@ -1241,6 +1272,25 @@ fn emit_rust_registry(entries: &[Entry], hash: u64) -> String {
         o.push('\n');
     }
 
+
+    // ---- the SAT table + the fast-math bounds (slice 4) ----
+    if let Some(t) = entries.iter().find(|e| e.section == "sat_table") {
+        let _ = writeln!(o, "/// [spec/render_spec.toml:{}] sat_table {} — one summed-area cell", t.line, t.name());
+        let _ = writeln!(o, "pub const SAT_CELL_BYTES: usize = {};", t.int_field("bytes").unwrap());
+        let _ = writeln!(o, "pub const SAT_CELL_ELEM: &str = \"{}\";", t.str_field("elem").unwrap());
+        o.push('\n');
+    }
+    let fms: Vec<&Entry> = entries.iter().filter(|e| e.section == "fast_math").collect();
+    o.push_str("/// one [[fast_math]] row: the variant, its fixed step count and the\n/// measured-error bound the gate fails above (parts per billion)\n");
+    o.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct FastMathSpec {\n    pub name: &'static str,\n    pub steps: u32,\n    pub max_rel_err_ppb: u64,\n    pub spec_line: u32,\n}\n\n");
+    let _ = writeln!(o, "pub const FAST_MATH: [FastMathSpec; {}] = [", fms.len());
+    for f in &fms {
+        let _ = writeln!(o, "    // [spec/render_spec.toml:{}] fast_math {}", f.line, f.name());
+        let _ = writeln!(o, "    FastMathSpec {{ name: \"{}\", steps: {}, max_rel_err_ppb: {}, spec_line: {} }},",
+            f.name(), f.int_field("steps").unwrap(), f.int_field("max_rel_err_ppb").unwrap(), f.line);
+    }
+    o.push_str("];\n\n");
+    o.push_str("/// the bound for a named fast-math variant (None: not declared)\npub fn fast_math_bound_ppb(name: &str) -> Option<u64> {\n    FAST_MATH.iter().find(|f| f.name == name).map(|f| f.max_rel_err_ppb)\n}\n\n");
     // ---- style nodes ----
     o.push_str("// ---------------------------------------------------------------------------\n");
     o.push_str("// [[style_node]] — the style block vocabulary + THE limits\n");
@@ -1502,6 +1552,23 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
         let _ = writeln!(o, "pub const octahedral_max_microdeg: u64 = {};", x.int_field("max_deg_x1000").unwrap() as u64 * 1000);
         o.push('\n');
     }
+
+    // ---- the SAT table + the fast-math bounds (slice 4) ----
+    if let Some(t) = entries.iter().find(|e| e.section == "sat_table") {
+        let _ = writeln!(o, "/// [spec/render_spec.toml:{}] sat_table {} — one summed-area cell", t.line, t.name());
+        let _ = writeln!(o, "pub const sat_cell_bytes: usize = {};", t.int_field("bytes").unwrap());
+        o.push('\n');
+    }
+    let fms: Vec<&Entry> = entries.iter().filter(|e| e.section == "fast_math").collect();
+    o.push_str("/// one [[fast_math]] row: variant, fixed step count, error bound (ppb)\npub const FastMathSpec = struct { name: []const u8, steps: u32, max_rel_err_ppb: u64, spec_line: u32 };\n\n");
+    let _ = writeln!(o, "pub const fast_math = [{}]FastMathSpec{{", fms.len());
+    for f in &fms {
+        let _ = writeln!(o, "    // [spec/render_spec.toml:{}] fast_math {}", f.line, f.name());
+        let _ = writeln!(o, "    .{{ .name = \"{}\", .steps = {}, .max_rel_err_ppb = {}, .spec_line = {} }},",
+            f.name(), f.int_field("steps").unwrap(), f.int_field("max_rel_err_ppb").unwrap(), f.line);
+    }
+    o.push_str("};\n\n");
+    o.push_str("/// the bound for a named variant (null: not declared)\npub fn fastMathBoundPpb(n: []const u8) ?u64 {\n    for (fast_math) |f| { if (std.mem.eql(u8, f.name, n)) return f.max_rel_err_ppb; }\n    return null;\n}\n\n");
     o.push_str("comptime {\n");
     o.push_str("    // the 64 B row IS the runtime struct: size, alignment and kind offset\n");
     o.push_str("    if (@sizeOf(drawq.Row64) != DRAWQ_ROW_BYTES)\n");

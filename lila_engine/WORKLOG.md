@@ -2069,3 +2069,69 @@ clean (picture mismatch). All five exit 3.
 - `test_mosaic_rotors_meshlets.sh`: PASS
 - `render_gate.sh`: PASS; `--strict`: PASS (exit 0)
 - `test_mosaic_culling.sh`: PASS (5 corruptions caught first)
+
+## Mosaic slice 4: summed-area tables and eight-lane shading
+
+### Summed-area table (`runtime/src/sat.zig`, spec `[[sat_table]] sat32`)
+- One f32 cell per integral texel, `(w+1)*(h+1)` cells with a zero border,
+  so a rectangle sum is FOUR corner reads. The type is declared through the
+  spec (`sat32`, elem `f32`, 4 bytes) and `cargo build` emits
+  `SAT_CELL_BYTES` / `sat_cell_bytes`.
+- Sizes and memory: 64x64 (power of two) = 16,900 B; 63x41 (not a power of
+  two) = 10,752 B. Both build from seeded f32 sources.
+- 100,000 random rectangles over BOTH textures vs the f64 brute force:
+  worst absolute difference 1.303554e-4, worst relative 1.126506e-4
+  (relative measured where |reference| >= 1; below that the sum is
+  cancellation and a relative bound is meaningless).
+- Edges: a zero-area rectangle is exactly 0.0, the full texture equals the
+  total (absolute difference 1.102686e-4), a border-clamped rectangle equals
+  the clamped brute force.
+- Cost at 512x512 (one monotonic libc clock, same machine, ReleaseFast:
+  these are a cost claim, so they are not debug-build numbers): build
+  **0.667 ms**; 262,144 four-read queries **0.191 ms** vs the same number
+  of brute-force sums **653.021 ms**.
+
+### Eight-lane shading (`runtime/src/shade_v8.zig`, `shadeRunV8`)
+- One call shades up to eight pixels: the eight ray directions run through
+  `@Vector(8, f32)` (strict IEEE, the slice-1 f32 lane), then every lane runs
+  the SAME per-pixel law — sphere intersect, slice-2 unit rotor applied to
+  the normal, slice-2 2-byte octahedral encode/decode, Lambert — with no
+  per-pixel branch that changes a result.
+- V8 vs the scalar run over 640x480 plus seeded runs: **diffs=0** on
+  307,200 pixels (hit, t, the two normal bytes, r, g, b compared bit for
+  bit). Geometry is the same scalar trace in both arms (geom_diffs=0).
+- Against the f64 shading reference, in output LSBs (1/255, the render
+  gate's own shading rule): **V8 0.000035, scalar 0.000035** — eight lanes
+  cost no accuracy. A partial run covering the LAST 1..7 pixels of a row (the lanes past the
+  edge left unused) matches the scalar path on every used pixel (px=28
+  checked, ok=1). The bound's unit is the output LSB (1/255) because that is
+  the render gate's shading rule; at the terminator a relative f32 ULP number
+  has no meaning (the reference itself cancels).
+
+### rsqrt bounds are now spec rows
+- `[[fast_math]] rsqrt_cheap` (2 steps, 5000 ppb) and `rsqrt_refined`
+  (3 steps, 200 ppb) are in `spec/render_spec.toml`; `cargo build` emits
+  `FAST_MATH` / `fast_math` and both registries carry the bounds.
+- The gate reads each row's `max_rel_err_ppb` and fails above it:
+  measured cheap 4.716514e-6 vs 5e-6, refined 1.536196e-7 vs 2e-7. Both
+  numbers still print every run.
+- `test_fp_rules.sh` no longer trips on the registry's `FAST_MATH` constant
+  name (it is a bounds table, not a compiler flag); the generated registry
+  files are excluded from that one check, with a comment saying why.
+
+### Gate (`scripts/test_mosaic_sat_runs.sh`), corruption first
+Four deliberate corruptions, each must exit non-zero before the clean run:
+a corner read with the wrong sign (worst_abs 32.34), a table built with a
+skipped column (2.73), a V8 lane reading its neighbour (8 lanes differ), and
+an rsqrt step removed (3.44e-2). All exit 3.
+
+### Gates at this commit
+- `cargo test --release`: 377 lib + 195 bin = **572 passed, 0 failed**
+- `test_state_gate.sh`: **90/90** state, **9/9** snapshot (no re-record)
+- `test_fp_rules.sh`: PASS
+- `render_gate.sh --strict`: **exit 0**, no skips
+- `test_auto_render.sh`: 19/19 PASS
+- `test_ts_drawq_arena.sh`: PASS
+- `test_mosaic_rotors_meshlets.sh`: PASS
+- `test_mosaic_culling.sh`: PASS
+- `test_mosaic_sat_runs.sh`: PASS (4 corruptions caught first)

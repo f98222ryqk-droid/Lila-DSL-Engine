@@ -372,3 +372,15 @@ matches nothing in the source, so it is recorded as measured, not as "7".
   were NEWLY WRITTEN in slice 3 (they never existed in this repo);
   `render_gate.sh` passes in default and `--strict` mode with no skips.
   `aot_all.zig` still does not exist and is only needed by `run_diff.sh`.
+
+### Mosaic slice 4 — ledger row (SAT + V8 shading)
+- SAT: 64x64 (16,900 B) and 63x41 (10,752 B) tables; 100,000 rectangles vs
+  f64: worst abs **1.303554e-4**, worst rel **1.126506e-4** (|ref| >= 1).
+  Edges exact where stated. 512x512 (ReleaseFast): build **0.667 ms**, 262,144 queries
+  **0.191 ms** vs brute **653.021 ms**.
+- V8 shading: **diffs=0** over 307,200 px vs the scalar law; error vs the
+  f64 reference **0.000035 LSB** for BOTH paths (bound 0.5); partial runs
+  match the scalar path.
+- rsqrt bounds are spec rows: `rsqrt_cheap` 5000 ppb (measured 4.716514e-6),
+  `rsqrt_refined` 200 ppb (measured 1.536196e-7); the gate fails above a
+  row's own bound.

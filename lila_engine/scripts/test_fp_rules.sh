@@ -20,6 +20,18 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2
 
 bad=0
+check_zero_except() { # what, pattern, dirs..., exclude-regex
+    local what="$1" pat="$2" excl="$3"
+    shift 3
+    local hits
+    hits="$(grep -rnE "$pat" "$@" 2>/dev/null | grep -vE "$excl" || true)"
+    if [ -n "$hits" ]; then
+        echo "FAIL: $what"
+        echo "$hits" | head -3 | sed 's/^/  /'
+        bad=1
+    fi
+}
+
 check_zero() { # name, perl-regex, paths...
     local name="$1" pat="$2"; shift 2
     local hits
@@ -55,7 +67,11 @@ else
     echo "FAIL: ffast.fma missing — OP_FMA_F32 has no leaf"
     bad=1
 fi
-check_zero "no fast-math build define" 'FAST_MATH|FLUSH_ZERO|DENORMALS_ZERO' runtime/src compiler/src
+# the [[fast_math]] spec registry adds a constant named FAST_MATH; it is a
+# table of error BOUNDS, not a compiler flag, so the generated registries are
+# excluded from this check (they contain no -ffast-math build define)
+check_zero_except "no fast-math build define" 'FAST_MATH|FLUSH_ZERO|DENORMALS_ZERO' \
+    'gen_spec_registry\.rs|gen_spec_registry\.zig' runtime/src compiler/src
 
 # MXCSR: allowed in fpenv.zig only, and only in the read/write helpers.
 mxcsr_outside="$(grep -rnE 'ldmxcsr|stmxcsr' runtime/src --include='*.zig' \

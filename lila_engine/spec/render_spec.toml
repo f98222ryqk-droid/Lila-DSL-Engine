@@ -1636,6 +1636,24 @@ doc = "one meshlet: a 16-bit id, the vertex and triangle slice it owns, and a Q2
 # angular bound in thousandths of a degree (400 = 0.4 deg); the gate measures
 # the real worst case over 100,000 normals and fails above it.
 # ---------------------------------------------------------------------------
+[[sat_table]]
+name  = "sat32"
+elem  = "f32"
+bytes = 4
+doc = "a summed-area table: one f32 integral cell per texel, four corner reads per rectangle sum"
+
+[[fast_math]]
+name             = "rsqrt_cheap"
+steps            = 2
+max_rel_err_ppb  = 5000
+doc = "one bit-hack estimate + two fma Newton steps; the bound is 5e-6 relative (measured 4.72e-6)"
+
+[[fast_math]]
+name             = "rsqrt_refined"
+steps            = 3
+max_rel_err_ppb  = 200
+doc = "the same estimate + three fma steps; the bound is 2e-7 relative (measured 1.54e-7)"
+
 [[octahedral]]
 name          = "normal16"
 bytes         = 2
