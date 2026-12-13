@@ -955,3 +955,71 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
   scene_draw, scene_tree, spatial_grid 4, ui_layout — all PASS.
   `cargo test --release`: **371 lib + 195 bin = 566 passed, 0 failed**.
   `build_engine.sh`: **rc=0**.
+
+### v93 SLICE 2 (OutArena) — STOPPED before coding: the slice's premise is false
+**Status: no code changed, nothing moved, no golden touched, no gate faked.**
+
+The slice asks to move CODE / EXTRA / STREAM / spatial_grid / transients out
+of the hashed SimArena AND to keep 90/90 state hashes + 9/9 snapshot hashes.
+In THIS tree those two requirements contradict each other. The brief says
+"the moved data was not part of the hashed region" — that is not true here.
+
+**Root cause (two independent proofs, both run this turn):**
+
+1. The state hash is a Merkle chain over the WHOLE image, not over named
+   spans: `core.zig:694` `HASH_PAGES = MEM_SIZE >> 8` (8192 pages of 256 B
+   = all 2 MB), and `timetravel.zig settlePages()` hashes
+   `c.mem[p << HASH_PAGE_SHIFT ..][0..HASH_PAGE]` for every page. A temporary
+   suite (`tmp_proof_h1.zig`, run then deleted) flipped ONE byte at
+   `ADDR_CODE`, at `ADDR_EXTRA` and at `ADDR_STREAM` and called
+   `stateHashLegacy(1)`: the hash changed each time and returned exactly to
+   the old value after the flip-back. `1/1 tests passed`.
+2. The snapshot is `c.mem[0..]` (`timetravel.zig capture()` /
+   `serialize()`), i.e. the full 2 MB. A real snapshot of `demo/micro.lila`
+   at frame 100 (`--snapshot s@100`) is 2,097,196 B (44 B header + 2 MB) and
+   carries **non-zero bytes inside the moved spans**: CODE 10 bytes, STREAM
+   2,576 bytes, EXTRA 0 bytes. Moving CODE/STREAM out of `c.mem` therefore
+   zeroes those bytes and changes the sha256 of every snapshot for every
+   cart that draws.
+
+So step 2 cannot pass the gate as written. Per the standing rule (a moved
+golden means stop, log, do not re-record) I stopped before writing the
+OutArena, and left **zero partial code**: the tree is byte-identical to
+`ec173e3` apart from this log.
+
+**Gates re-run to prove the tree is still clean (same numbers as slice 1):**
+- `cargo test --release` → 371 lib + 195 bin = **566 passed, 0 failed**.
+- `test_state_gate.sh` → **90/90** state hashes, **9/9** snapshot hashes.
+- `test_layout.sh` → **11 tests** + flip guard PASS.
+- `test_fp_rules.sh` → PASS.
+- `build_engine.sh` → **rc=0**.
+- `test_out_arena.sh` → **does not exist** (it was part of the blocked work;
+  I did not create a gate that cannot test anything).
+
+**Why a smaller slice does not rescue it:** the hash input cannot be narrowed
+to the SimArena spans without changing the chain definition, and the chain
+definition is what the goldens record. Narrowing it MUST move all 90 hashes
+and all 9 snapshot hashes. Only the owner can authorise a re-bless.
+
+**Proposed split (each piece golden-safe on its own):**
+- **2a — OutArena table, no bytes moved.** Five sections (CODE, EXTRA,
+  STREAM, spatial_grid, transients) in `LayoutTable`, reachable only through
+  `addr()`/`len()`; route the remaining raw `ADDR_CODE`/`ADDR_EXTRA`/
+  `ADDR_STREAM` sites (`render.zig`, `hostopt.zig`, `wasm.zig`, `lila_c.zig`,
+  `runner.zig`) through the table; keep the existing base addresses. Goldens
+  hold because nothing moves. Gate: raw-constant grep + both goldens.
+- **2b — the reserve, tested standalone.** Native `mmap` (RW, private) and
+  wasm 64 KiB chained slabs, one list per section, hard cap + `ERR_LIMIT_*`
+  on overflow. Proven by its own `zig test` + host unit test, with no engine
+  pointer repointed yet.
+- **2c — vertex throughput > 25,000/frame, golden-safe.** Legacy carts never
+  exceed `MAX_VERTS` (6000): they write the identical bytes in the same
+  window. Put ONLY the overflow (verts 6001..n) in the STREAM/transients
+  section, read back through one accessor, and gate a cart that pushes
+  ≥ 25,000 verts in one frame with no drops and a correct frame output.
+  This is the piece that actually delivers the slice's goal 4.
+- **2d — the move + narrower hash input (NEEDS YOUR DECISION).** Repoint the
+  sections out of `c.mem` and hash only the SimArena spans. This is the only
+  way to get "the hash input no longer covers them", and it MUST re-record
+  both goldens. Say the word and I will do it with explicit before/after
+  hashes in the log.

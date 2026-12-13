@@ -144,3 +144,12 @@ Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; f
   matches the goldens. `map_print.zig` restored (build script rc=0).
   `ERR_LIMIT_POOLS` = -29.
 - Gates: 90/90 state, 9/9 snapshot, 11/11 gate scripts, 566 cargo tests.
+
+## v93 slice 2 (2026-12-13) — STOPPED, no code change
+- The OutArena move conflicts with the golden rule in this tree: the state
+  hash is a Merkle chain over all 8192 pages of the 2 MB image and the
+  snapshot is `c.mem[0..]`, so CODE/EXTRA/STREAM are inside both. Proven by
+  a byte-flip hash test and by inspecting a real frame-100 snapshot.
+- Tree unchanged (gates 566 / 90 / 9 / 11 / rc=0). Split proposed in
+  WORKLOG (2a table + routing, 2b mmap/slabs, 2c >25k verts overflow,
+  2d the move + re-bless, which needs the owner's decision).
