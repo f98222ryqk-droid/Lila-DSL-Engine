@@ -795,16 +795,17 @@ fn uiLayoutPass() void {
             if (kind == 1 or kind == 2) {
                 const base_world = scene_world[at];
                 const step: i32 = c.ui_gap[at] * 256;
-                var n: i32 = 0;
+                var cursor: i32 = 0;
                 var cidx = ent.nextLive(t, 0);
                 while (cidx != 0xFFFFFFFF) {
                     if (sceneParentOf(t, cidx) == layout.ParentIdx.pack(t, idx)) {
                         const cat = t * c.MAX_ENT + cidx;
                         scene_world[cat] = if (kind == 1)
-                            .{ base_world[0], base_world[1] + n * step }
+                            .{ base_world[0], base_world[1] + cursor }
                         else
-                            .{ base_world[0] + n * step, base_world[1] };
-                        n += 1;
+                            .{ base_world[0] + cursor, base_world[1] };
+                        const size = if (kind == 1) c.ui_h[cat] else c.ui_w[cat];
+                        cursor += size * 256 + step;
                     }
                     cidx = ent.nextLive(t, cidx + 1);
                 }
@@ -833,7 +834,13 @@ pub fn dumpUi() void {
             const at = t * c.MAX_ENT + idx;
             if (c.ui_kind[at] != 0) {
                 const w = scene_world[at];
-                std.debug.print("ui: slot={d} kind={d} world=({d},{d})\n", .{ idx, c.ui_kind[at], w[0], w[1] });
+                if (c.ui_kind[at] == 4) {
+                    const bw = c.ui_w[at] * 256;
+                    const filled = @divTrunc(bw * c.ui_bar[at], 256);
+                    std.debug.print("ui: slot={d} kind=4 bar size=({d},{d}) value={d} filled={d}\n", .{ idx, c.ui_w[at], c.ui_h[at], c.ui_bar[at], filled });
+                } else {
+                    std.debug.print("ui: slot={d} kind={d} world=({d},{d})\n", .{ idx, c.ui_kind[at], w[0], w[1] });
+                }
             }
             idx = ent.nextLive(t, idx + 1);
         }

@@ -2719,7 +2719,14 @@ impl Parser {
                     let f = self.expect_ident()?;
                     self.expect(Tok::Colon)?;
                     let e = self.parse_expr()?;
-                    inits.push((f, e));
+                    if f == "size" {
+                        self.expect(Tok::Comma)?;
+                        let e2 = self.parse_expr()?;
+                        inits.push(("size_w".to_string(), e));
+                        inits.push(("size_h".to_string(), e2));
+                    } else {
+                        inits.push((f, e));
+                    }
                     if matches!(self.peek(), Tok::Comma) { self.pos += 1; }
                 }
                 self.expect(Tok::RBrace)?;
@@ -2744,7 +2751,14 @@ impl Parser {
                     let f = self.expect_ident()?;
                     self.expect(Tok::Colon)?;
                     let e = self.parse_expr()?;
-                    inits.push((f, e));
+                    if f == "size" {
+                        self.expect(Tok::Comma)?;
+                        let e2 = self.parse_expr()?;
+                        inits.push(("size_w".to_string(), e));
+                        inits.push(("size_h".to_string(), e2));
+                    } else {
+                        inits.push((f, e));
+                    }
                     if matches!(self.peek(), Tok::Comma) { self.pos += 1; }
                 }
                 self.expect(Tok::RBrace)?;
@@ -3519,7 +3533,14 @@ impl Parser {
                     let f = self.expect_ident()?;
                     self.expect(Tok::Colon)?;
                     let e = self.parse_expr()?;
-                    inits.push((f, e));
+                    if f == "size" {
+                        self.expect(Tok::Comma)?;
+                        let e2 = self.parse_expr()?;
+                        inits.push(("size_w".to_string(), e));
+                        inits.push(("size_h".to_string(), e2));
+                    } else {
+                        inits.push((f, e));
+                    }
                     if matches!(self.peek(), Tok::Comma) { self.pos += 1; }
                 }
                 self.expect(Tok::RBrace)?;

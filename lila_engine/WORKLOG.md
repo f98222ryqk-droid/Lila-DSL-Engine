@@ -718,3 +718,17 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
   (202752,151552). Rejection: `anchor must be a number 0..8 ...`.
 - hbox implemented but not exercised by the gate yet.
 - Goldens 90/90 + 9/9, all gates green.
+
+### Milestone 6.12 — sized boxes, named anchors, bar fill — GREEN
+- `size: w, h` on a container child; a container steps by the child's
+  size on its axis plus the gap (no size = gap only, old behaviour).
+- Named anchors: `anchor: bottom_right` etc., the same nine indices.
+  Checker maps names; codegen emits the number, so runtime is unchanged.
+- `bar: 0..1` (with `size: w,h`) marks a progress bar. `--probe` prints
+  `ui: slot=.. kind=4 bar size=(w,h) value=V filled=F` where F is the
+  filled width in fixed cells: value 0 -> 0, 0.5 -> w/2, 1 -> w.
+- Gate proves: sized vbox 10,23,40; sized hbox 100,114,125; anchor 8 ==
+  bottom_right == (792,592); bar width 80 -> 0 / 10240 / 20480 (40 px, 80 px).
+- OPEN: `bar` computes and probes the fill; it does not rasterize pixels yet.
+- Goldens 90/90 + 9/9; all gates green (test_ui_layout, test_anim,
+  test_scene_tree, test_scene_draw, test_layout).

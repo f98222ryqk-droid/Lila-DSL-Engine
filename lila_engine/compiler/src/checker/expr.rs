@@ -91,20 +91,26 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                 format!("line {}: spawn of unknown entity '{}'", crate::diag::cur_pos(), ent)
             })?;
             for (fname, e) in inits {
-                if fname == "vbox" || fname == "hbox" || fname == "margin" {
+                if fname == "vbox" || fname == "hbox" || fname == "margin" || fname == "size_w" || fname == "size_h" {
                     let vt2 = expr_type(e, env, f, r)?;
                     if !matches!(vt2, VT::Int | VT::Fixed) {
                         return Err(format!("line {}: spawn {}: `{}` needs a number of pixels", crate::diag::cur_pos(), ent, fname));
                     }
                     continue;
                 }
+                if fname == "bar" {
+                    let bvt = expr_type(e, env, f, r)?;
+                    if !matches!(bvt, VT::Fixed | VT::Int | VT::F32) {
+                        return Err(format!("line {}: spawn {}: bar needs a fill value 0..1", crate::diag::cur_pos(), ent));
+                    }
+                    continue;
+                }
                 if fname == "anchor" {
-                    let vt2 = expr_type(e, env, f, r)?;
                     match e {
                         Expr::IntLit(a) if *a <= 8 => {}
-                        _ => return Err(format!("line {}: spawn {}: anchor must be a number 0..8 (0 top-left, 4 center, 8 bottom-right)", crate::diag::cur_pos(), ent)),
+                        Expr::Ident(n) if super::stmt::anchor_index(n).is_some() => {}
+                        _ => return Err(format!("line {}: spawn {}: anchor must be 0..8 or a name (top_left, top_center, top_right, mid_left, center, mid_right, bottom_left, bottom_center, bottom_right)", crate::diag::cur_pos(), ent)),
                     }
-                    let _ = vt2;
                     continue;
                 }
                 if fname == "parent" {

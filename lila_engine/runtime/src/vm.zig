@@ -879,14 +879,18 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                         continue;
                     }
                     // v92 6.11 UI directives: one cell each, no field store.
-                    if (tf >= 0x3FFB and tf <= 0x3FFE) {
+                    if (tf >= 0x3FF8 and tf <= 0x3FFE) {
                         const slot: u32 = handle & 511;
                         const at = t * c.MAX_ENT + slot;
                         const v = st().stack[base + cells];
+                        if (tf == 0x3FF8) { c.ui_kind[at] = 4; }
                         if (tf == 0x3FFE) { c.ui_kind[at] = 1; c.ui_gap[at] = v; }
                         if (tf == 0x3FFD) { c.ui_kind[at] = 2; c.ui_gap[at] = v; }
                         if (tf == 0x3FFC) { c.ui_kind[at] = 3; c.ui_anchor[at] = @intCast(@as(u32, @bitCast(v)) & 0xFF); }
                         if (tf == 0x3FFB) { c.ui_margin[at] = v; }
+                        if (tf == 0x3FFA) { c.ui_w[at] = v; }
+                        if (tf == 0x3FF9) { c.ui_h[at] = v; }
+                        if (tf == 0x3FF8) { c.ui_bar[at] = v; }
                         cells += 1;
                         continue;
                     }

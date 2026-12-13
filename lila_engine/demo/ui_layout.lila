@@ -1,17 +1,22 @@
-// v92 6.11 UI gate: a vbox at (10,10) gap 20 with three children, and one
-// entity anchored bottom-right (8) on an 800x600 screen with margin 8.
+// v92 6.12 gate: sized vbox, sized hbox, numeric vs named anchor.
 game { title: "UI-LAYOUT"  width: 800  height: 600  wrap: false  capacity { entities: 16 } }
-
 entity Cell { x: fixed  y: fixed  vx: fixed  vy: fixed }
-
 sprite #dot (2) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0xFFFFFF }
-
 fn init() {
-  let panel = spawn Cell { x: 10.0, y: 10.0, vbox: 20 };
-  spawn Cell { x: 0.0, y: 0.0, parent: panel };
-  spawn Cell { x: 0.0, y: 0.0, parent: panel };
-  spawn Cell { x: 0.0, y: 0.0, parent: panel };
+  let vp = spawn Cell { x: 10.0, y: 10.0, vbox: 5 };
+  spawn Cell { x: 0.0, y: 0.0, parent: vp, size: 10, 8 };
+  spawn Cell { x: 0.0, y: 0.0, parent: vp, size: 20, 12 };
+  spawn Cell { x: 0.0, y: 0.0, parent: vp, size: 6, 4 };
+  let hp = spawn Cell { x: 100.0, y: 10.0, hbox: 4 };
+  spawn Cell { x: 0.0, y: 0.0, parent: hp, size: 10, 6 };
+  spawn Cell { x: 0.0, y: 0.0, parent: hp, size: 7, 6 };
+  spawn Cell { x: 0.0, y: 0.0, parent: hp };
   spawn Cell { x: 0.0, y: 0.0, anchor: 8, margin: 8 };
+  spawn Cell { x: 0.0, y: 0.0, anchor: bottom_right, margin: 8 };
+  // progress bars: width 80, values 0 / 0.5 / 1
+  spawn Cell { x: 0.0, y: 0.0, size: 80, 10, bar: 0.0 };
+  spawn Cell { x: 0.0, y: 0.0, size: 80, 10, bar: 0.5 };
+  spawn Cell { x: 0.0, y: 0.0, size: 80, 10, bar: 1.0 };
 }
 fn update() { }
 fn draw(e: Cell) { draw(#dot, e.x, e.y, 0, 1.0, 0xFFFFFFFF); }
