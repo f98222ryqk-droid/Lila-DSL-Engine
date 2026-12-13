@@ -2591,6 +2591,34 @@ impl P {
                         "use the angle where the engine expects one, or convert it with Lila.rad(angle) before plain-number math",
                     );
                 }
+                // v91: Math.hypot(a, b[, c]) -> fixed(fsqrt(f32(a*a + b*b [+ c*c]))).
+                // The engine's exact software root; the sum of squares is
+                // plain fixed arithmetic (no sqrt on the operands).
+                if lower == "hypot" {
+                    if args.len() < 2 || args.len() > 3 {
+                        self.vi(
+                            sp,
+                            DiagCode::Law2Numbers,
+                            "Math.hypot takes two or three numbers",
+                            "write Math.hypot(a, b) or Math.hypot(a, b, c)",
+                        );
+                        return Ok(self.dummy_expr(sp));
+                    }
+                    use crate::front::ir::{BOp, FExprKind as K};
+                    let bin = |op: BOp, l: FExpr, r: FExpr| FExpr {
+                        span: sp,
+                        kind: K::Binary { op, lhs: Box::new(l), rhs: Box::new(r) },
+                    };
+                    let sq = |v: FExpr| bin(BOp::Mul, v.clone(), v);
+                    let mut it = args.into_iter();
+                    let mut acc = sq(it.next().unwrap());
+                    while let Some(v) = it.next() {
+                        acc = bin(BOp::Add, acc, sq(v));
+                    }
+                    let as_f32 = FExpr { span: sp, kind: K::Call { name: "f32".into(), args: vec![acc] } };
+                    let root = FExpr { span: sp, kind: K::Call { name: "fsqrt".into(), args: vec![as_f32] } };
+                    return Ok(FExpr { span: sp, kind: K::Call { name: "fixed".into(), args: vec![root] } });
+                }
                 match math_map::map_math_member(name) {
                     Some(math_map::MathOutcome::Map(intr)) => Ok(FExpr {
                         span: sp,

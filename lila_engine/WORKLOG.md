@@ -189,6 +189,37 @@ the missing proof:
   against branch-written references, bit-exact throughout.
 - `canonF32` stays a tested function; stores not wired (unchanged).
 
+### Milestone 1g — pools flipped; hypot landed; the rest logged
+- **`pools` now reads the runtime LayoutTable**: `loader.zig`'s boot memset
+  (base+length) and both pool-plane cursors (`var cur = addr(.pools)`).
+  Goldens after rebuild: **90/90 + 9/9**.
+- Regions with a runtime read: **`audio_triggers`, `pools`** (2 of 5).
+- `globals`, `arrays`, `entities`: **deferred**, not attempted this turn.
+  Each has 17 / 18 / 25 read sites spread across `entity`, `vm`,
+  `lila_aot_bridge`, `lila_debug`, `wasm`, `loader`; every site must move in
+  one commit or the map half-flips, and each needs its own golden cycle.
+- **Dynamic arrays/pools from cart capacities: deferred.** The pool plane's
+  row layout is computed inside `loader.load` from the cart's declarations;
+  making base/length capacity-derived needs a bump allocator plus the
+  snapshot-boundary proof, and no small cart with different capacities was
+  built this turn. The accessors are in place for that step.
+- **Dirty pages: dropped.** No carve → full hashing is unchanged, so no
+  timing gain exists to measure against the 10% bar.
+
+### Milestone 2d — TS `Math.hypot` — GREEN
+- `Math.hypot(a, b[, c])` lowers to
+  `fixed(fsqrt(f32(a*a + b*b [+ c*c])))` in `front/host_parse.rs`, with a
+  named rejection for any other arity.
+- `demo/front/ts_math.ts` uses it; `scripts/test_front_ts.sh` also requires
+  the emitted `fsqrt(f32(` in the atan2 cart. Front gate: **PASS** (8
+  examples, 1 atan2 wiring, 6 rejects, 1 warning).
+- Compiler suites after the change: **366 lib / 195 bin**, 0 failed.
+- **Deferred this turn** (all need parser/statement work that did not fit the
+  remaining time box; each is logged, not attempted): `switch/case` lowering,
+  default parameter values, flat-record destructuring, `--error-format json`.
+  The new-example file therefore carries only `hypot` (and the earlier
+  `atan2`); `ts_math.ts` is the gated example.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated

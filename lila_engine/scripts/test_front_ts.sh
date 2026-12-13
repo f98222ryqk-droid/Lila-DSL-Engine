@@ -65,7 +65,7 @@ function update() {
     const aim = Math.atan2(dy - 32.0, dx - 48.0);
     const sx = Math.sin(aim);
     const rad = Lila.rad(aim);
-    dy = dy + sx + rad;
+    dy = dy + sx + rad + Math.hypot(dx, dy, 4.0);
 }
 EOF
 wired=0
@@ -80,6 +80,10 @@ elif ! echo "$out" | grep -q "atan2("; then
     fail=$((fail + 1))
 elif ! echo "$out" | grep -q "rad("; then
     echo "FAIL atan2: Lila.rad did not emit the rad(...) conversion"
+    echo "$out" | sed 's/^/    /'
+    fail=$((fail + 1))
+elif ! echo "$out" | grep -q "fsqrt(f32("; then
+    echo "FAIL atan2: Math.hypot did not lower to fsqrt(f32(...))"
     echo "$out" | sed 's/^/    /'
     fail=$((fail + 1))
 elif ! echo "$out" | grep -q "not JS radians"; then

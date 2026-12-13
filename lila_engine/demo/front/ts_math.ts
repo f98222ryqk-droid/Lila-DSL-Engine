@@ -6,6 +6,7 @@
 //   Math.abs/min/max/floor/ceil/round -> the LILA intrinsics
 //   Math.min(a, b, c) / Math.max(a, b, c) -> min(min(a, b), c)  (LILA's are binary)
 //   mixed widths compare and mix freely: `fixed` against `u16`, ints in a sum
+//   Math.hypot(a, b[, c]) -> fixed(fsqrt(f32(a*a + b*b [+ c*c])))
 //   Math.atan2(y, x) -> atan2(y, x)          the engine's CORDIC opcode
 //                  The result is an ANGLE (4096 units per turn, 0 = up,
 //                  clockwise), not a radian number. A plain number needs
@@ -43,7 +44,7 @@ function update() {
     // into a plain radians number, so ordinary math below is safe
     const aim = Math.atan2(y - 32.0, x - 48.0);
     const aimRad = Lila.rad(aim);
-    if (aimRad > 0.5) {
+    if (aimRad > 0.5 && Math.hypot(x - 48.0, y - 32.0) > 4.0) {
         y += aimRad * 0.25;
     }
     if (d > N && y < 64) {

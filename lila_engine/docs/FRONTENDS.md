@@ -163,6 +163,7 @@ with a named reason and a rewrite. The mapping:
 | `Math.pow(x, 3)` | `x * x * x` (a whole-number exponent 0..8 known at compile time); anything else is rejected with the product form as the fix |
 | `Math.sin(x)` / `Math.cos(x)` | `sin(ang(x))` / `cos(ang(x))` — the LUT takes an angle |
 | `Math.exp` / `log` / `tan` / `asin` … | rejected: outside the deterministic LUT vocabulary, with a plain-words fix |
+| `Math.hypot(a, b[, c])` | `fixed(fsqrt(f32(a*a + b*b [+ c*c])))` — the engine's exact software root over a fixed sum of squares. Two or three arguments |
 | `Math.atan2(y, x)` | `atan2(y, x)` — the deterministic CORDIC opcode (OP_ATAN2). Argument order is unchanged (y first). The result is an **angle**, not a radian number: 4096 units per turn, 0 = up, clockwise, with `sin(angle)`/`cos(angle)` matching the direction (x, y) under `vx = sin(rot), vy = -cos(rot)`. Plain-number math on the angle is a compile error (mismatched types `Ang`/`Fixed`), so it cannot silently change meaning. Convert with `Lila.rad(angle)` (`rad(ang)` in LILA, Q24.8 radians) before ordinary math |
 | `console.log(a, b)` | dropped (a `//` comment in the emitted text); its arguments are never evaluated, so strings and template literals inside are fine |
 | `===` / `!==` | `==` / `!=` (no reference types to distinguish) |

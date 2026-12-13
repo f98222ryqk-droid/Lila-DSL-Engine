@@ -163,7 +163,10 @@ fn loadInner(blob: []const u8) i32 {
     // v20: pool plane zero every load (counts/gens/cells). Legacy games
     // never address the tail (it is beyond every v1..v17 region) so this
     // memset is byte-neutral for them — the hash chain stays identical.
-    @memset(c.mem[c.ADDR_POOLPLANE..c.MEM_SIZE], 0);
+    // v90: the pool plane base+end read from the runtime LayoutTable
+    const pool_base = @import("layout.zig").addr(.pools);
+    const pool_len = @import("layout.zig").len(.pools);
+    @memset(c.mem[pool_base .. pool_base + pool_len], 0);
     c.n_pools = 0;
     c.pool_denied_total = 0; // per-game diagnostic (module state, never hashed)
 
@@ -1359,7 +1362,7 @@ fn loadInner(blob: []const u8) i32 {
         if (ver < 5) return c.ERR_BAD_HEADER; // pools only ride v5+ files
         const n = r.u8r();
         if (n > c.MAX_POOLS) return c.ERR_LIMIT_POOLS;
-        var cur: u32 = c.ADDR_POOLPLANE;
+        var cur: u32 = @import("layout.zig").addr(.pools);
         var k: u32 = 0;
         while (k < n) : (k += 1) {
             const cap = r.u16r();
@@ -1417,7 +1420,7 @@ fn loadInner(blob: []const u8) i32 {
         if (ver < 5) return c.ERR_BAD_HEADER; // dicts only ride v5+ files
         const n = r.u8r();
         if (n > c.MAX_DICTS) return c.ERR_LIMIT_DICTS;
-        var cur: u32 = c.ADDR_POOLPLANE;
+        var cur: u32 = @import("layout.zig").addr(.pools);
         var k: u32 = 0;
         while (k < c.n_pools) : (k += 1) {
             cur +%= c.poolPlaneBytes(k);
