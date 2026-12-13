@@ -451,6 +451,29 @@ grid already serves enter/exit collide, where the field is sparse.
   (no DROP) and with DROP on each spawn kind, frame 20 is the anchor.
 - No tests added; step 2 not attempted.
 
+### Milestone 6.2e — spawn-handle instrumentation (cause NOT proven)
+- **Variant A — push only, no DROP anywhere**: state gate **90/90** and
+  snapshot **9/9 PASS**. So the pushed cell alone does not move any hashed
+  byte on the gate carts (both spawns live in init; the leak is invisible to
+  the hash).
+- **Variant B — push + DROP after every Stmt::Spawn** (the earlier attempt):
+  first divergence `diff_core` **frame 20** (`d25fe5fe08f0cc82` vs golden);
+  frames 0 and 10 match.
+- `diff_core` has exactly two spawns, both in `init()` with init lists:
+  `spawn Dot { x: 4.0, y: 9.0, v: 0.5 };` and
+  `spawn Dot { x: 40.0, y: 90.0, v: 1.5 };`. No spawn runs after init, so a
+  DROP inserted in init changes only instruction addresses seen later in
+  the frame loop — the frame-20 trigger is therefore layout-dependent, not
+  a per-spawn stack imbalance at spawn time. Cause NOT proven: no consumer
+  that reads stack top across a spawn was identified, and no jump target
+  that skips a DROP was found in the init body.
+- Tree left green with **no change**: vm.zig reverted, runner rebuilt,
+  gates 90/90 + 9/9. Push is NOT in the tree.
+- Next: dump `diff_core`'s decoded instruction stream around the two spawns
+  with and without the DROP (`lilac disasm`), compare the init jump/coverage
+  metadata, and check whether any captured `extra_off`/`iExtra` or fusion
+  pair shifts when an instruction is inserted at the spawn site.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated
