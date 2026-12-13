@@ -891,7 +891,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                         if (tf == 0x3FFA) { c.ui_w[at] = v; }
                         if (tf == 0x3FF9) { c.ui_h[at] = v; }
                         if (tf == 0x3FF8) { c.ui_bar[at] = v; }
-                        if (tf == 0x3FF7) { c.ui_label[at] = v; }
+                        if (tf == 0x3FF7) { c.ui_label[at] = v + 1; } // +1: 0 means no label
                         cells += 1;
                         continue;
                     }

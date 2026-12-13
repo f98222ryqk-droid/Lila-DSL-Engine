@@ -789,6 +789,86 @@ pub fn dumpScene() bool {
 /// v92 6.13: the UI bar pixel plane (module state, never hashed). Bars
 /// rasterize real pixels here each frame; the gate counts them.
 pub const UI_PX_MAX = 1024 * 768;
+/// v92 6.18: label glyph pixels (5x7 bitmap font, module state).
+pub var ui_text_px: [UI_PX_MAX]u32 = .{0} ** UI_PX_MAX;
+
+/// 5x7 font: each row is 5 low bits, bit 4 = leftmost column.
+fn glyph5x7(ch: u8) ?[7]u8 {
+    return switch (ch) {
+        'A' => .{ 0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001 },
+        'B' => .{ 0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110 },
+        'C' => .{ 0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110 },
+        'D' => .{ 0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110 },
+        'E' => .{ 0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111 },
+        'F' => .{ 0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000 },
+        'G' => .{ 0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110 },
+        'H' => .{ 0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001 },
+        'I' => .{ 0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11111 },
+        'J' => .{ 0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100 },
+        'K' => .{ 0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001 },
+        'L' => .{ 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111 },
+        'M' => .{ 0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001 },
+        'N' => .{ 0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001 },
+        'O' => .{ 0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110 },
+        'P' => .{ 0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000 },
+        'Q' => .{ 0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101 },
+        'R' => .{ 0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001 },
+        'S' => .{ 0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110 },
+        'T' => .{ 0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100 },
+        'U' => .{ 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110 },
+        'V' => .{ 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100 },
+        'W' => .{ 0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001 },
+        'X' => .{ 0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001 },
+        'Y' => .{ 0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100 },
+        'Z' => .{ 0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111 },
+        '0' => .{ 0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110 },
+        '1' => .{ 0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110 },
+        '2' => .{ 0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111 },
+        '3' => .{ 0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110 },
+        '4' => .{ 0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010 },
+        '5' => .{ 0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110 },
+        '6' => .{ 0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110 },
+        '7' => .{ 0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000 },
+        '8' => .{ 0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110 },
+        '9' => .{ 0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100 },
+        '.' => .{ 0, 0, 0, 0, 0, 0b01100, 0b01100 },
+        '-' => .{ 0, 0, 0, 0b11111, 0, 0, 0 },
+        ':' => .{ 0, 0b01100, 0b01100, 0, 0b01100, 0b01100, 0 },
+        '%' => .{ 0b11001, 0b11010, 0b00100, 0b01000, 0b10110, 0b00110, 0 },
+        ' ' => .{ 0, 0, 0, 0, 0, 0, 0 },
+        else => null,
+    };
+}
+
+/// Draw a label's glyphs into ui_text_px. Returns false when the text has a
+/// character the font does not cover (caller falls back to the swatch).
+fn drawLabelGlyphs(at: usize) bool {
+    const idx: u32 = @intCast(c.ui_label[at] - 1);
+    const row = c.ADDR_TEXTS + idx * c.TEXT_STRIDE;
+    const len: usize = c.mem[row];
+    var gx: i32 = @divTrunc(scene_world[at][0], 256);
+    const gy: i32 = @divTrunc(scene_world[at][1], 256);
+    var k: usize = 0;
+    while (k < len) : (k += 1) {
+        const ch = c.mem[row + 1 + k];
+        const g = glyph5x7(ch) orelse return false;
+        var r: usize = 0;
+        while (r < 7) : (r += 1) {
+            var col: usize = 0;
+            while (col < 5) : (col += 1) {
+                if (g[r] & (@as(u8, 1) << @intCast(4 - col)) != 0) {
+                    const x = gx + @as(i32, @intCast(col));
+                    const y = gy + @as(i32, @intCast(r));
+                    if (x >= 0 and x < @as(i32, @intCast(ui_px_w)) and y >= 0 and y < @as(i32, @intCast(ui_px_h))) {
+                        ui_text_px[@as(usize, @intCast(y)) * ui_px_w + @as(usize, @intCast(x))] = 0xFFFFFFFF;
+                    }
+                }
+            }
+        }
+        gx += 6;
+    }
+    return true;
+}
 pub var ui_px: [UI_PX_MAX]u8 = .{0} ** UI_PX_MAX;
 pub var ui_px_w: u32 = 0;
 pub var ui_px_h: u32 = 0;
@@ -815,6 +895,7 @@ fn fillRectPx(x0: i32, y0: i32, w: i32, h: i32) void {
 
 fn uiLayoutPass() void {
     clearUiPx();
+    @memset(ui_text_px[0 .. ui_px_w * ui_px_h], 0);
     var t: u32 = 0;
     while (t < c.n_entities) : (t += 1) {
         var idx = ent.nextLive(t, 0);
@@ -857,9 +938,10 @@ fn uiLayoutPass() void {
                         bx += hpx;
                     }
                 }
+            } else if (c.ui_label[at] != 0 and drawLabelGlyphs(at)) {
+                // glyphs drawn into ui_text_px (the PPM writer overlays it)
             } else if (c.ui_label[at] != 0) {
-                // label: no text rasterizer in the PPM path, so draw a
-                // swatch rectangle at the entity's world (container slot).
+                // fallback: a character the 5x7 font does not cover.
                 const lw = if (c.ui_w[at] > 0) c.ui_w[at] else 10;
                 const lh = if (c.ui_h[at] > 0) c.ui_h[at] else 4;
                 const lx = @divTrunc(scene_world[at][0], 256);

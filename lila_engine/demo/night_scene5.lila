@@ -1,0 +1,54 @@
+// v92 6.14 night scene: parent with two moving children, a half bar,
+// an anchored label, and one animated sprite. Render frame 60 to PPM.
+game { title: "NIGHT-SCENE-5"  width: 320  height: 240  wrap: false  capacity { entities: 20 } }
+
+entity Mov { x: fixed  y: fixed  vx: fixed  vy: fixed  scale: fixed }
+entity Hud { x: fixed  y: fixed  vx: fixed  vy: fixed  scale: fixed }
+entity Pulsar { x: fixed  y: fixed  vx: fixed  vy: fixed  scale: fixed }
+entity Tag { x: fixed  y: fixed  vx: fixed  vy: fixed  scale: fixed }
+
+sprite #dot (2)   { poly [ -2,-2, 2,-2, 2,2, -2,2 ] fill: 0x66CCFF }
+sprite #star (2)  { poly [ -3,-3, 3,-3, 3,3, -3,3 ] fill: 0xFFDD88 }
+sprite #bgbar (2) { poly [ 0,0, 80,0, 80,10, 0,10 ] fill: 0x223344 }
+sprite #fill (2)  { poly [ 0,0, 80,0, 80,10, 0,10 ] fill: 0x55DD88 }
+text { #HUD: "LEVEL 50%" }
+anim #pulse { keys: [ (0,256), (32,512), (64,256) ] }
+
+global { t: u16 = 0 }
+fn update() { t += 1; }
+fn update(e: Mov) { e.x = e.x + e.vx; if e.x > 300.0 { e.x = 10.0; } }
+fn update(s: Pulsar) { s.scale = anim(#pulse, t); }
+fn draw(s: Pulsar) { drawq(#orb, s.x, s.y, 0, 4 * s.scale, 0, 0xFFDD88C0); }
+fn draw(t: Tag) { draw(#dot, t.x, t.y, 0, t.scale, 0xFFFFFFFF); }
+fn update(h: Hud) { }
+fn draw(e: Mov) {
+  draw(#dot, e.x, e.y, 0, e.scale, 0xFFFFFFFF);
+  // glow marker so the entity also lands in the drawq stream (--ppm)
+  drawq(#orb, e.x, e.y, 0, 4 * e.scale, 0, 0x66CCFF80);
+}
+fn draw(h: Hud) {
+  draw(#bgbar, h.x, h.y, 0, 1.0, 0xFFFFFFFF);
+  draw(#fill, h.x, h.y, 0, 0.5, 0xFFFFFFFF);
+  draw_text(#HUD, h.x + 4.0, h.y + 2.0, 0xFFFFFFFF);
+}
+fn draw() {
+  // ambient glow rows (also the drawq plane the PPM present tail needs)
+  drawq(#orb, 80, 90, 0, 18, 0, 0x2233AA40);
+  drawq(#orb, 240, 180, 0, 24, 0, 0x11336640);
+  drawq(#orb, 160, 40, 0, 10, 0, 0x8866FF30);
+}
+
+fn init() {
+  let root = spawn Mov { x: 40.0, y: 60.0, vx: 0.0, vy: 0.0, scale: 1.0 };
+  spawn Mov { x: 0.0, y: 0.0, vx: 1.0, vy: 0.0, scale: 1.0, parent: root };
+  spawn Mov { x: 0.0, y: 30.0, vx: 2.0, vy: 0.0, scale: 1.0, parent: root };
+  // half progress bar + label (bar width 80, value 0.5)
+  spawn Hud { x: 24.0, y: 200.0, vx: 0.0, vy: 0.0, scale: 1.0, size: 80, 10, bar: 0.5 };
+  // anchored marker bottom-right (draws at the anchor world now)
+  spawn Tag { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, scale: 2.0, anchor: bottom_right, margin: 8 };
+  // label child inside a vbox at (40,160): swatch, not letters
+  let lb = spawn Tag { x: 40.0, y: 80.0, vx: 0.0, vy: 0.0, scale: 1.0, vbox: 6 };
+  spawn Tag { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, scale: 1.0, parent: lb, size: 16, 6, label: #HUD };
+  // animated sprite: pulse scale
+  spawn Pulsar { x: 220.0, y: 60.0, vx: 0.0, vy: 0.0, scale: 1.0 };
+}

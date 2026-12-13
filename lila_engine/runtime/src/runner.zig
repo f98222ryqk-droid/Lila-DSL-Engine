@@ -1280,6 +1280,25 @@ pub fn main(init: std.process.Init) !void {
                     }
                 }
             }
+            // v92 6.18: overlay label glyph pixels from the engine's text plane.
+            {
+                const ep = @import("engine.zig");
+                const tw = @min(ep.ui_px_w, gw);
+                const th = @min(ep.ui_px_h, gh);
+                var yy: u32 = 0;
+                while (yy < th) : (yy += 1) {
+                    var xx: u32 = 0;
+                    while (xx < tw) : (xx += 1) {
+                        const v = ep.ui_text_px[@as(usize, yy) * ep.ui_px_w + xx];
+                        if (v == 0) continue;
+                        const o = (@as(usize, yy) * gw + xx) * 4;
+                        rgba[o] = @truncate(v >> 16);
+                        rgba[o + 1] = @truncate(v >> 8);
+                        rgba[o + 2] = @truncate(v);
+                        rgba[o + 3] = 255;
+                    }
+                }
+            }
             const rgb = arena.alloc(u8, gw * gh * 3) catch |e| return e;
             for (0..gw * gh) |px| {
                 rgb[px * 3 + 0] = rgba[px * 4 + 0];

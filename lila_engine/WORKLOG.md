@@ -797,3 +797,14 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
   its #bgbar/#fill sprites at its own x/y (0,0); anchor only moved the
   layout, not the draw. Fixed; the block is gone (top-left white count 0).
 - night_scene4.ppm 230415 B; gates all green; goldens 90/90 + 9/9.
+
+### Milestone 6.18 — 5x7 bitmap font for labels — GREEN
+- Font: 5x7 bits in engine.zig, glyphs A-Z 0-9 space . - : %.
+  label draws glyph pixels into engine.ui_text_px (1 px per bit, 1x scale,
+  6 px advance); the --ppm writer overlays that plane. No external file.
+  label_scale not added.
+- Unsupported character -> the old swatch rectangle (fallback only).
+- PPM gate: "LEVEL 50%" label gives 134 white px in the label box;
+  empty string and 3 spaces give 0 px each. Font covers A-Z, 0-9,
+  space, '.', '-', ':', '%'. Missing: lowercase and all other symbols.
+- night_scene5.ppm/PNG rendered; gates green; goldens 90/90 + 9/9.

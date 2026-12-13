@@ -637,7 +637,11 @@ impl<'a> Gen<'a> {
                     for (fname, e) in inits {
                         if fname == pname {
                             if pname == "label" {
-                                if let Expr::Atom(a) = e { self.push_const(*a as i32); }
+                                if let Expr::Atom(a) = e {
+                                    let ta: Vec<u16> = self.ctx.texts.iter().map(|(t, _)| *t).collect();
+                                    let p = self.dom_pos(&ta, *a, "text")?;
+                                    self.push_const(p as i32);
+                                }
                                 else { self.gen_expr(e, env, f, refs)?; }
                             } else if pname == "anchor" {
                                 if let Expr::Ident(n) = e {
@@ -1993,7 +1997,11 @@ impl<'a> Gen<'a> {
                 for (fname, ex) in inits {
                     if fname == pname {
                         if pname == "label" {
-                            if let Expr::Atom(a) = ex { self.push_const(*a as i32); }
+                            if let Expr::Atom(a) = ex {
+                                let ta: Vec<u16> = self.ctx.texts.iter().map(|(t, _)| *t).collect();
+                                let p = self.dom_pos(&ta, *a, "text")?;
+                                self.push_const(p as i32);
+                            }
                             else { self.gen_expr(ex, env, f, refs)?; }
                         } else if pname == "anchor" {
                             if let Expr::Ident(n) = ex {
