@@ -5,11 +5,12 @@
 # anchor 8 and anchor bottom_right -> both (792,592). Bars width 80 -> 0,40,80.
 set -u
 cd "$(dirname "$0")/.."
-OUT=/tmp/lila_ui; mkdir -p "$OUT"
+OUT="${LILA_GATE_TMP:-/tmp/lila_ui}"; mkdir -p "$OUT"; export OUT
 ./compiler/target/release/lilac build demo/ui_layout.lila -o "$OUT/u.libyte" >/dev/null 2>&1 || { echo "FAIL: build"; exit 1; }
 (cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/u.libyte" --frames 1 --probe) >"$OUT/run.txt" 2>&1 || { echo "FAIL: run"; exit 1; }
 grep -E '^scene: |^ui: ' "$OUT/run.txt"
 python3 - "$OUT/run.txt" <<'PY'
+UI_ = __import__('os').environ['OUT']
 import re, sys, subprocess
 txt = open(sys.argv[1]).read()
 kids = {s: (int(x), int(y)) for s, x, y in re.findall(r"child type=0 slot=(\d+) local=\([^)]*\) world=\((-?\d+),(-?\d+)\)", txt)}
@@ -31,15 +32,15 @@ counts = [int(n) for n in re.findall(r"kind=4 bar .* filled_px=(-?\d+)", txt)]
 print(f"bar filled pixel widths = {widths}, expected [0, 40, 80]")
 print(f"bar lit pixel counts = {counts}, expected [0, 400, 800]")
 ok = ok and widths == [0, 40, 80] and counts == [0, 400, 800]
-open("/tmp/lila_ui/bad.lila", "w").write('game { title: "BAD" width: 64 height: 64 wrap: false }\nentity C { x: fixed y: fixed }\nfn init() { spawn C { x: 0.0, y: 0.0, anchor: 99 }; }\nfn update() { }\nfn draw() { }\n')
-r = subprocess.run(["./compiler/target/release/lilac", "build", "/tmp/lila_ui/bad.lila", "-o", "/tmp/lila_ui/bad.libyte"], capture_output=True, text=True)
+open(UI_ + "/bad.lila", "w").write('game { title: "BAD" width: 64 height: 64 wrap: false }\nentity C { x: fixed y: fixed }\nfn init() { spawn C { x: 0.0, y: 0.0, anchor: 99 }; }\nfn update() { }\nfn draw() { }\n')
+r = subprocess.run(["./compiler/target/release/lilac", "build", UI_ + "/bad.lila", "-o", UI_ + "/bad.libyte"], capture_output=True, text=True)
 msg = (r.stdout + r.stderr).strip().splitlines()[0] if (r.stdout + r.stderr).strip() else ""
 print(f"rejection: {msg}")
 ok = ok and r.returncode != 0 and "anchor must be 0..8 or a name" in msg
 # v92 6.16: the PPM writer rasterizes the sprite draw list; bars + children must show.
-night = "/tmp/lila_ui/night.ppm"
-subprocess.run(["./compiler/target/release/lilac", "build", "demo/night_scene5.lila", "-o", "/tmp/lila_ui/night.libyte"], check=True, capture_output=True)
-subprocess.run(["runtime/runner", "/tmp/lila_ui/night.libyte", "--frames", "61", "--ppm", night], check=True, capture_output=True)
+night = UI_ + "/night.ppm"
+subprocess.run(["./compiler/target/release/lilac", "build", "demo/night_scene5.lila", "-o", UI_ + "/night.libyte"], check=True, capture_output=True)
+subprocess.run(["runtime/runner", UI_ + "/night.libyte", "--frames", "61", "--ppm", night], check=True, capture_output=True)
 raw = open(night, "rb").read()
 toks = []; i = 0
 while len(toks) < 4:
@@ -75,15 +76,15 @@ print(f"PPM anchor marker px = {anchor_px}, glyph px for LEVEL 50% = {label_px}"
 ok = ok and bar_px == 400 and c1 > 0 and c2 > 0 and anchor_px > 0 and label_px > 100
 # empty and space labels must draw nothing in their label box
 for t in ("", "   "):
-    open("/tmp/lila_ui/lb.lila", "w").write(
+    open(UI_ + "/lb.lila", "w").write(
         'game { title: "LB" width: 64 height: 32 wrap: false }\n'
         'entity C { x: fixed y: fixed vx: fixed vy: fixed }\n'
         f'text {{ #T: "{t}" }}\n'
         'fn init() { spawn C { x: 4.0, y: 4.0, vx: 0.0, vy: 0.0, size: 30, 8, label: #T }; }\n'
         'fn update() { }\nfn draw() { drawq(#orb, 2, 2, 0, 2, 0, 0x11223320); }\n')
-    subprocess.run(["./compiler/target/release/lilac", "build", "/tmp/lila_ui/lb.lila", "-o", "/tmp/lila_ui/lb.libyte"], check=True, capture_output=True)
-    subprocess.run(["runtime/runner", "/tmp/lila_ui/lb.libyte", "--frames", "2", "--ppm", "/tmp/lila_ui/lb.ppm"], check=True, capture_output=True)
-    r2 = open("/tmp/lila_ui/lb.ppm", "rb").read()
+    subprocess.run(["./compiler/target/release/lilac", "build", UI_ + "/lb.lila", "-o", UI_ + "/lb.libyte"], check=True, capture_output=True)
+    subprocess.run(["runtime/runner", UI_ + "/lb.libyte", "--frames", "2", "--ppm", UI_ + "/lb.ppm"], check=True, capture_output=True)
+    r2 = open(UI_ + "/lb.ppm", "rb").read()
     tk = []; j = 0
     while len(tk) < 4:
         while r2[j:j+1].isspace(): j += 1

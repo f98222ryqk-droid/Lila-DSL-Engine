@@ -3,7 +3,7 @@
 # t=16 -> 52 (Hermite; tangent m0=2.5 rounds to 3 in Q24.8), t=32 -> 80 (keyed value).
 set -u
 cd "$(dirname "$0")/.."
-OUT=/tmp/lila_anim; mkdir -p "$OUT"
+OUT="${LILA_GATE_TMP:-/tmp/lila_anim}"; mkdir -p "$OUT"
 ./compiler/target/release/lilac build demo/scene_anim.lila -o "$OUT/a.libyte" >/dev/null 2>&1 || { echo "FAIL: build"; exit 1; }
 (cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/a.libyte" --frames 1 --probe) >"$OUT/run.txt" 2>&1 || { echo "FAIL: run"; exit 1; }
 grep -E "animdbg|drawprobe" "$OUT/run.txt"

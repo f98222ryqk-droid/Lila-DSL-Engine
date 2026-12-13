@@ -8,7 +8,7 @@ pub const PROFILE_NAME: []const u8 = "default";
 /// entity types the build supports (v7; default 16 = v1 layout)
 pub const MAX_TYPES: u32 = 16;
 /// total flat engine memory in MB
-pub const MEM_MB: u32 = 8;
+pub const MEM_MB: u32 = 2;
 /// entity slots per type
 pub const MAX_ENT: u32 = 512;
 /// render vertex budget per frame
@@ -21,7 +21,7 @@ pub const MAX_VERTS: u32 = 6000;
 /// sizes the capture buffers. default 4096; big 8192; huge 16384.
 pub const MAX_INSTANCES: u32 = 4096;
 /// decoded instruction capacity
-pub const MAX_INSTR: u32 = 24576;
+pub const MAX_INSTR: u32 = 8192;
 /// sprite slots
 pub const MAX_SPRITES: u32 = 64;
 /// text atoms
@@ -80,5 +80,7 @@ pub const DITHER: bool = false;
 /// v16 vignette post pass — v66: fb-only HOST-ABI state (GPU hosts'
 /// post arm; no runner flag anymore)
 pub const VIGNETTE: bool = false;
-
+/// v17 engine starfield layer (the drifting parallax star background).
+/// false = the layer is compiled out entirely — day scenes (a sunlit
+/// racing game) want a clean sky, and the starfield reads as noise there.
 pub const STARFIELD: bool = true;

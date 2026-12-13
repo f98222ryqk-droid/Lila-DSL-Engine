@@ -136,3 +136,11 @@ Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; f
    no Phase 1 layout change can be accepted.
 2. Wire `LayoutTable` into `loader.load` + `engine.init` as read-only metadata.
 3. Only then: SimArena carve + dirty pages, OutArena, wasm grow.
+
+## v93 slice 1 (2026-12-13)
+- LayoutTable is no longer metadata: **all** entities/arrays accesses go
+  through `addr()`/`len()` (23 sites); the layout gate fails on a raw
+  region constant. 2 MB `default` config regenerated; plain `zig build-exe`
+  matches the goldens. `map_print.zig` restored (build script rc=0).
+  `ERR_LIMIT_POOLS` = -29.
+- Gates: 90/90 state, 9/9 snapshot, 11/11 gate scripts, 566 cargo tests.

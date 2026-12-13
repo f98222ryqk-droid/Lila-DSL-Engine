@@ -3,7 +3,7 @@
 # slope, ceiling, three raycasts, gravity (frame by frame) and area signals.
 set -u
 cd "$(dirname "$0")/.."
-OUT=/tmp/lila_ms; mkdir -p "$OUT"
+OUT="${LILA_GATE_TMP:-/tmp/lila_ms}"; mkdir -p "$OUT"
 ./compiler/target/release/lilac build demo/move_slide.lila -o "$OUT/ms.libyte" >/dev/null 2>&1 || { echo "FAIL: build"; exit 1; }
 (cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/ms.libyte" --frames 10 --probe) >"$OUT/run.txt" 2>&1 || { echo "FAIL: run"; exit 1; }
 grep -E '^slide: |^ray: |^area: ' "$OUT/run.txt"

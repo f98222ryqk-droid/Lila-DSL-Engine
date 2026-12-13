@@ -911,3 +911,47 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
 10. `scripts/build_engine.sh` ends with the missing `src/map_print.zig` step;
     runner and wasm still build.
 11. `render_demo_flood` curve issue accepted and still open.
+
+### v93 SLICE 1 — region flips finished, three rough edges fixed — GREEN
+- **Every entities/arrays read and write goes through the layout table.**
+  `layout.zig` gained six sub-regions (`meta`, `dense`, `cold`, `coldgen`,
+  `garr`, `earr`) and six `RegionId` arms, so `addr()`/`len()` cover the
+  whole plane set. **23 raw-constant sites replaced**: `entity.zig` 5,
+  `loader.zig` 6, `wasm.zig` 3, `engine.zig` 9 (its hot-swap backup bases
+  and buffer sizes now come from `addr()` plus three `layout` span
+  constants). `vm.zig`, `vm21.zig`, `vm22.zig`, `lila_aot_bridge.zig` and
+  `lila_debug.zig` held **no** direct mention of the six constants (they
+  reach the planes through `entity.zig`), so those five files needed no
+  edit — checked by grep, not assumed.
+- **The flip cannot regress:** `scripts/test_layout.sh` now greps all 53
+  runtime sources for a raw `ADDR_GARR|EARR|META|DENSE|COLD|COLDGEN` and
+  fails outside `layout.zig` / `core.zig` / `test_layout.zig`
+  (`lila_mosaic.zig` is exempt: its two mentions are a comptime parity pin).
+- **64-byte alignment, dynamic mode only.** `LayoutTable.aligned()` checks
+  every region base and every per-type column start, and a comptime block
+  fails the build if the legacy map breaks it. No legacy offset moved:
+  `legacyDefault()` is byte-identical (both goldens prove it). The layout
+  suite went 8 -> 11 tests (sub-plane tiling, alignment, live-table read).
+- **Rough edge 1 — FIXED.** `runtime/src/map_print.zig` restored (~40 lines,
+  reads `layout.zig`); `scripts/build_engine.sh` now **exits 0** and prints
+  the map. Its `--map` path works too.
+- **Rough edge 2 — FIXED.** `runtime/src/engine_config.zig` was regenerated
+  from the real `default` profile with `scripts/engine_profiles.sh`
+  (`MEM_MB` 8 -> 2, `MAX_INSTR` 24576 -> 8192 — the committed file was a
+  hand-made hybrid that matched no golden). A plain `zig build-exe
+  src/runner.zig -O ReleaseSafe -lc` now passes **90/90 + 9/9 with no
+  override**; the gate's mem_mb=2 fallback is untouched. `schemaSig` moved
+  because `max_instr` is in it: re-pinned to `0xAB609D111AFE5A62`.
+- **Rough edge 3c — FIXED.** `ERR_LIMIT_POOLS` is `-29` (was `-25`, shared
+  with `ERR_LIMIT_LOCALES`).
+- **Gate-script change (needed, not cosmetic):** four gates wrote fixed
+  `/tmp/lila_*` paths owned by ANOTHER chat on this shared VM, so they
+  failed with `Permission denied` before running a single cart. Those paths
+  were left alone; the five affected scripts now accept
+  `LILA_GATE_TMP` (default unchanged) and `test_ui_layout.sh` passes its
+  output dir into its python block instead of hardcoding it.
+- **Gates (all 11):** state **90/90**, snapshot **9/9**, layout **11 tests**
+  + flip guard, fp rules, anim, auto_render 19, front_ts, move_slide,
+  scene_draw, scene_tree, spatial_grid 4, ui_layout — all PASS.
+  `cargo test --release`: **371 lib + 195 bin = 566 passed, 0 failed**.
+  `build_engine.sh`: **rc=0**.

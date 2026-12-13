@@ -7,27 +7,31 @@
 
 const std = @import("std");
 const c = @import("core.zig");
+const layout = @import("layout.zig");
 
+// v93 slice 1: every entity-plane base is a RUNTIME read from the live
+// LayoutTable, not a comptime constant. `current` holds the legacy bases, so
+// the bytes are identical (both goldens prove it); a later from-cart table
+// can move a plane without touching these functions.
 pub inline fn genBase(t: u32) u32 {
-    return c.ADDR_META + t * c.META_STRIDE;
+    return layout.addr(.meta) + t * c.META_STRIDE;
 }
 pub inline fn bitmapBase(t: u32) u32 {
     return genBase(t) + c.MAX_ENT * 2;
 }
 pub inline fn denseBase(t: u32) u32 {
-    return c.ADDR_DENSE + t * c.DENSE_TYPE_STRIDE;
+    return layout.addr(.dense) + t * c.DENSE_TYPE_STRIDE;
 }
 pub inline fn coldBase(t: u32) u32 {
-    return c.ADDR_COLD + t * c.COLD_TYPE_STRIDE;
+    return layout.addr(.cold) + t * c.COLD_TYPE_STRIDE;
 }
 pub inline fn coldGenBase(t: u32) u32 {
-    return c.ADDR_COLDGEN + t * c.MAX_ENT * 2;
+    return layout.addr(.coldgen) + t * c.MAX_ENT * 2;
 }
 
 pub fn resetAll() void {
-    const total = c.MAX_TYPES * c.META_STRIDE + @as(u32, c.MAX_TYPES) * c.DENSE_TYPE_STRIDE +
-        c.MAX_TYPES * c.COLD_TYPE_STRIDE + c.MAX_TYPES * c.MAX_ENT * 2;
-    @memset(c.mem[c.ADDR_META .. c.ADDR_META + total], 0);
+    const base = layout.addr(.entities);
+    @memset(c.mem[base .. base + layout.len(.entities)], 0);
 }
 
 pub fn genOf(t: u32, idx: u32) u16 {

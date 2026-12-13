@@ -406,20 +406,26 @@ moves no bytes.
 - `addr(id)` `:194`, `len(id)` `:208`, `installLegacy` `:223`.
 
 The regions, with the values `scripts/dump_regions.sh` prints for the
-committed `runtime/src/engine_config.zig` (8 MB, 16 types, 512 slots per
-type, `MAX_INSTR` 24576 — the code region is 24576 × 20 bytes):
+committed `runtime/src/engine_config.zig` (2 MB, 16 types, 512 slots per
+type, `MAX_INSTR` 8192 — the code region is 8192 × 20 bytes):
 
 | Region | Base | Bytes |
 |---|---|---|
 | globals | 128 | 128 |
 | entities | 256 | 704256 |
 | parent_ids | 704512 | 16384 |
-| code | 720896 | 491520 |
-| extra | 1212416 | 49152 |
-| stream | 1507328 | 84004 |
-| audio_triggers | 1638400 | 32768 |
-| arrays | 1679360 | 393216 |
-| pools | 2072576 | 6316032 |
+| code | 720896 | 163840 |
+| extra | 884736 | 16384 |
+| stream | 1114112 | 84004 |
+| audio_triggers | 1572864 | 32768 |
+| arrays | 1613824 | 393216 |
+| pools | 2007040 | 90112 |
+
+Every base is 64-byte aligned, and so is every per-type SoA column start:
+`LayoutTable.aligned()` proves it, and a comptime block fails the build if
+the legacy map ever loses it. A dynamic (from-cart) table must pass the same
+check before it is installed; nothing in `legacyDefault()` is realigned to
+get there.
 
 Run it yourself:
 
@@ -812,27 +818,24 @@ game.lila
 
 Recorded, not fixed. Each line names the file and the reason.
 
-1. `scripts/build_engine.sh:66` ends with `zig run src/map_print.zig`, and
-   `runtime/src/map_print.zig` does not exist. The script builds
-   `web/lila.wasm` and `runtime/runner` and then exits 1 (seen: rc=1,
-   "failed to check cache: 'src/map_print.zig' FileNotFound"). It also
-   rewrites the tracked `runtime/runner` binary, so a build dirties git.
-2. `runtime/src/engine_config.zig:11` says `MEM_MB = 8`, but
-   `scripts/engine_profiles.sh:20` sets the `default` profile to 2 MB. Every
-   runner built by the script prints "2MB flat mem", and the state goldens
-   are 2 MB. A plain `zig build-exe` without the script gives an 8 MB engine
-   whose hashes will not match the goldens.
-3. `runtime/src/layout.zig:10` says "Nothing in the engine consumes this
-   table yet". `runtime/src/loader.zig:1634` publishes it and
-   `engine.sceneParentOf` reads `current.parent_ids`. The comment is stale.
+1. FIXED (v93 slice 1). `runtime/src/map_print.zig` exists again and prints
+   the map from `layout.zig`; `scripts/build_engine.sh` exits 0. The build
+   still rewrites the tracked `runtime/runner` and `web/lila.wasm`, so a
+   build dirties git — unchanged, and intended.
+2. FIXED (v93 slice 1). `runtime/src/engine_config.zig` is regenerated from
+   the real `default` profile (2 MB, `MAX_INSTR` 8192). A plain
+   `zig build-exe src/runner.zig` now matches both goldens with no override,
+   and `scripts/test_state_gate.sh` keeps its mem_mb=2 fallback.
+3. FIXED (v93 slice 1). The stale "nothing consumes this table" comment in
+   `runtime/src/layout.zig` now says what is true: every entity/arrays/
+   globals/audio/pools access goes through `addr()`/`len()`.
 4. Only four runtime suites exist (`test_state.zig`, `test_layout.zig`,
    `test_spatial_grid.zig`, `test_ffast_ops.zig`). `scripts/verify.sh:66`
    expects 38, `scripts/render_gate.sh` needs `src/test_render_gen.zig` and
    `scripts/run_diff.sh` needs `aot_all.zig`; both files are absent, so those
    gates stop.
-5. `runtime/src/core.zig:1162` and `:1170` define two different errors with
-   the same value: `ERR_LIMIT_LOCALES` and `ERR_LIMIT_POOLS` are both `-25`.
-   A host cannot tell them apart.
+5. FIXED (v93 slice 1). `ERR_LIMIT_POOLS` is now `-29`; `ERR_LIMIT_LOCALES`
+   keeps `-25`. A host can tell the two apart.
 6. `compiler/src/gen_opcodes.rs:164` defines `OP_SIGNAL = 0x7E`, but
    `spec/render_spec.toml:836` marks it reserved and never emitted, there is
    no `OP_SIGNAL` in `runtime/src/core.zig`, and no `vm.zig` arm handles it.

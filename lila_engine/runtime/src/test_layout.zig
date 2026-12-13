@@ -82,7 +82,44 @@ test "the signature is pinned to a literal" {
     // A silent change of the map or its hash must fail here, not surface as
     // a hotSwap accepting an incompatible image.
     const t = layout.LayoutTable.legacyDefault();
-    try std.testing.expectEqual(@as(u64, 0x334E_ABCE_E1CD_99C2), t.schemaSig());
+    // v93 slice 1: re-pinned after `engine_config.zig` was regenerated to
+    // the REAL default profile (MEM_MB 8 -> 2, MAX_INSTR 24576 -> 8192).
+    // The old literal described a map no golden was ever recorded on.
+    try std.testing.expectEqual(@as(u64, 0xAB60_9D11_1AFE_5A62), t.schemaSig());
+}
+
+test "the entity sub-planes tile the entity span exactly" {
+    const t = layout.LayoutTable.legacyDefault();
+    try std.testing.expectEqual(t.entities.base, t.meta.base);
+    // meta -> dense carries the 32 KB alignment pad (core.zig aligns DENSE)
+    try std.testing.expect(t.meta.end() <= t.dense.base);
+    try std.testing.expectEqual(t.dense.end(), t.cold.base);
+    try std.testing.expectEqual(t.cold.end(), t.coldgen.base);
+    try std.testing.expectEqual(t.entities.end(), t.coldgen.end());
+    try std.testing.expectEqual(t.garr.end(), t.earr.base);
+    try std.testing.expectEqual(t.arrays.end(), t.earr.end());
+}
+
+test "every region base and per-type column is 64-byte aligned" {
+    // v93 slice 1: the cache-line contract for a DYNAMIC table. The legacy
+    // map already holds it — and no offset above moved to get there.
+    const t = layout.LayoutTable.legacyDefault();
+    try std.testing.expect(t.aligned());
+    try std.testing.expectEqual(@as(u32, 0), t.dense.base % 64);
+    try std.testing.expectEqual(@as(u32, 0), t.cold.base % 64);
+    try std.testing.expectEqual(@as(u32, 0), t.garr.base % 64);
+    try std.testing.expectEqual(@as(u32, 0), t.earr.base % 64);
+}
+
+test "addr and len read the LIVE table, not a constant" {
+    layout.installLegacy();
+    const before = layout.addr(.meta);
+    layout.current.meta.base = before + 64;
+    try std.testing.expectEqual(before + 64, layout.addr(.meta));
+    layout.current.earr.len = 4096;
+    try std.testing.expectEqual(@as(u32, 4096), layout.len(.earr));
+    layout.installLegacy();
+    try std.testing.expectEqual(before, layout.addr(.meta));
 }
 
 test "parent index packing keeps 0 for root and round-trips type+slot" {

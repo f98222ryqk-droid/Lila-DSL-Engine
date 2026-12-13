@@ -1167,7 +1167,10 @@ pub const ERR_SNAP_MAGIC: i32 = -30; // not an LSA image
 pub const ERR_SNAP_VERSION: i32 = -31; // future format (or missing migration step)
 pub const ERR_SNAP_SIZE: i32 = -32; // wrong memory tier / truncated image
 pub const ERR_SNAP_SCHEMA: i32 = -33; // saved by a DIFFERENT cartridge
-pub const ERR_LIMIT_POOLS: i32 = -25; // pools exceed the image tail / count limits (v20)
+// v93 slice 1: this used to be -25, the same value as ERR_LIMIT_LOCALES, so
+// a host could not tell the two apart. Pools now own -29 (the first free
+// code after ERR_LIMIT_DRAWQ). -25 stays ERR_LIMIT_LOCALES, unchanged.
+pub const ERR_LIMIT_POOLS: i32 = -29; // pools exceed the image tail / count limits (v20)
 pub const ERR_LIMIT_DICTS: i32 = -26; // dicts exceed the image tail / count limits (v21)
 pub const ERR_LIMIT_ASSET: i32 = -27; // v24: embedded asset blob exceeds the profile's asset plane
 pub const ERR_LIMIT_DRAWQ: i32 = -28; // v78: drawq ring table exceeds the plane / slot limits (Staged-B)

@@ -7,11 +7,12 @@
 //! the profile constants, and the SimArena/OutArena split has one table to
 //! carve.
 //!
-//! STATUS: additive. Nothing in the engine consumes this table yet — the
-//! loader wiring lands only with the engine suites restored (they are absent
-//! from this zip; see WORKLOG.md). `legacyDefault()` is therefore pinned to
-//! the current constants by a comptime block: if `core.zig`'s map moves, this
-//! module fails to compile rather than silently drifting.
+//! STATUS: live. The loader publishes `current` on every boot, every
+//! entity/arrays/globals/audio/pools read site goes through `addr()` /
+//! `len()`, and `engine.sceneParentOf` reads `current.parent_ids`.
+//! `legacyDefault()` is pinned to the current constants by a comptime block:
+//! if `core.zig`'s map moves, this module fails to compile rather than
+//! silently drifting.
 //!
 //! THE HARD RULE (Phase 1): for existing carts the state hash and the
 //! snapshot bytes must not change. This file only READS the map, so the rule
@@ -82,7 +83,20 @@ pub const LayoutTable = struct {
     // ---- simulation regions (candidates for the hashed SimArena) ----
     globals: Region,
     entities: Region,
+
+    // ---- v93 slice 1: the entity sub-planes ----
+    // Each of the four is its own region, so a per-plane base can move
+    // without the composite `entities` span changing. They overlap
+    // `entities`, so they stay out of `regions()` (the overlap proof).
+    meta: Region,
+    dense: Region,
+    cold: Region,
+    coldgen: Region,
+
     arrays: Region,
+    /// the two halves of `arrays` (global plane, then entity plane)
+    garr: Region,
+    earr: Region,
     pools: Region,
     audio_triggers: Region,
 
@@ -109,7 +123,13 @@ pub const LayoutTable = struct {
                 .base = c.ADDR_META,
                 .len = (c.ADDR_COLDGEN + c.MAX_TYPES * c.MAX_ENT * 2) - c.ADDR_META,
             },
+            .meta = .{ .base = c.ADDR_META, .len = c.MAX_TYPES * c.META_STRIDE },
+            .dense = .{ .base = c.ADDR_DENSE, .len = c.MAX_TYPES * c.DENSE_TYPE_STRIDE },
+            .cold = .{ .base = c.ADDR_COLD, .len = c.MAX_TYPES * c.COLD_TYPE_STRIDE },
+            .coldgen = .{ .base = c.ADDR_COLDGEN, .len = c.MAX_TYPES * c.MAX_ENT * 2 },
             .arrays = .{ .base = c.ADDR_GARR, .len = c.GARR_BYTES + c.EARR_BYTES },
+            .garr = .{ .base = c.ADDR_GARR, .len = c.GARR_BYTES },
+            .earr = .{ .base = c.ADDR_EARR, .len = c.EARR_BYTES },
             .pools = .{ .base = c.ADDR_POOLPLANE, .len = c.MEM_SIZE - c.ADDR_POOLPLANE },
             .audio_triggers = .{ .base = c.ADDR_AUDIO, .len = c.AUDIO_BYTES },
             .code = .{ .base = c.ADDR_CODE, .len = c.MAX_INSTR * c.INSTR_SIZE },
@@ -128,6 +148,29 @@ pub const LayoutTable = struct {
             self.globals, self.entities, self.parent_ids, self.code, self.extra,
             self.stream, self.audio_triggers, self.arrays, self.pools,
         };
+    }
+
+    /// The 64-byte cache-line contract for a DYNAMIC table: every region
+    /// base and every per-type SoA column start lands on a line, so a scan
+    /// over one type never shares a line with a foreign type. The legacy map
+    /// already satisfies it (`core.zig`'s comptime block); a from-cart table
+    /// must pass this before it is installed. `legacyDefault()` is NOT
+    /// realigned by any of this — its offsets stay byte-identical.
+    pub fn aligned(self: *const LayoutTable) bool {
+        const rows = [_]Region{
+            self.globals, self.meta, self.dense, self.cold, self.coldgen,
+            self.code, self.extra, self.stream, self.audio_triggers,
+            self.garr, self.earr, self.pools,
+        };
+        for (rows) |r| {
+            if (r.base % 64 != 0) return false;
+        }
+        // per-type column strides: a column is one type's plane start
+        if (c.META_STRIDE % 64 != 0) return false;
+        if (c.DENSE_TYPE_STRIDE % 64 != 0) return false;
+        if (c.COLD_TYPE_STRIDE % 64 != 0) return false;
+        if ((c.MAX_ENT * 2) % 64 != 0) return false;
+        return true;
     }
 
     /// True when every region lies inside the flat image.
@@ -166,6 +209,14 @@ const Params_fmt_bytes = @sizeOf(Params) * 4;
 /// the snapshot bytes cannot move).
 pub var current: LayoutTable = LayoutTable.legacyDefault();
 
+// ---- comptime SPANS the engine keeps as static backup buffers ----
+// The three `engine.zig` hot-swap buffers are sized at comptime (bss). These
+// are SIZES, not read sites: the bases they start from come from `addr()` at
+// run time, so a moved region still backs up the same span.
+pub const PAGE0_BYTES: u32 = c.ADDR_META;
+pub const ENTITY_BACKUP_LEN: u32 = c.ADDR_CODE - c.ADDR_META;
+pub const DATA_TAIL_LEN: u32 = c.MEM_SIZE - c.ADDR_GARR;
+
 /// v92 PHASE 6.2 — the parent_ids cell format.
 /// One u16 per (type, slot): 0 = root, otherwise ((type << 9) | slot) + 1.
 /// 16 types x 512 slots = 8192 values, so the +1 bias fits u16 and keeps
@@ -186,7 +237,10 @@ pub const ParentIdx = struct {
     }
 };
 
-pub const RegionId = enum { globals, entities, arrays, pools, audio_triggers, code, extra, stream };
+pub const RegionId = enum {
+    globals, entities, arrays, pools, audio_triggers, code, extra, stream,
+    meta, dense, cold, coldgen, garr, earr,
+};
 
 /// The base address of a region, read from the LIVE table at RUN TIME.
 /// `current` is a `var`, so this is a load, not a constant — the first
@@ -201,6 +255,12 @@ pub fn addr(id: RegionId) u32 {
         .code => current.code.base,
         .extra => current.extra.base,
         .stream => current.stream.base,
+        .meta => current.meta.base,
+        .dense => current.dense.base,
+        .cold => current.cold.base,
+        .coldgen => current.coldgen.base,
+        .garr => current.garr.base,
+        .earr => current.earr.base,
     };
 }
 
@@ -215,6 +275,12 @@ pub fn len(id: RegionId) u32 {
         .code => current.code.len,
         .extra => current.extra.len,
         .stream => current.stream.len,
+        .meta => current.meta.len,
+        .dense => current.dense.len,
+        .cold => current.cold.len,
+        .coldgen => current.coldgen.len,
+        .garr => current.garr.len,
+        .earr => current.earr.len,
     };
 }
 
@@ -295,4 +361,16 @@ comptime {
     if (t.pools.base != c.ADDR_POOLPLANE) @compileError("layout: pool plane base drifted");
     if (t.audio_triggers.base != c.ADDR_AUDIO) @compileError("layout: audio base drifted");
     if (t.mem_size != c.MEM_SIZE) @compileError("layout: mem size drifted");
+    // v93 slice 1: the entity sub-planes, base for base
+    if (t.meta.base != c.ADDR_META) @compileError("layout: meta base drifted");
+    if (t.dense.base != c.ADDR_DENSE) @compileError("layout: dense base drifted");
+    if (t.cold.base != c.ADDR_COLD) @compileError("layout: cold base drifted");
+    if (t.coldgen.base != c.ADDR_COLDGEN) @compileError("layout: coldgen base drifted");
+    if (t.dense.len != c.MAX_TYPES * c.DENSE_TYPE_STRIDE) @compileError("layout: dense len drifted");
+    if (t.cold.len != c.MAX_TYPES * c.COLD_TYPE_STRIDE) @compileError("layout: cold len drifted");
+    if (t.garr.base != c.ADDR_GARR) @compileError("layout: garr base drifted");
+    if (t.earr.base != c.ADDR_EARR) @compileError("layout: earr base drifted");
+    if (t.garr.end() != t.earr.base) @compileError("layout: array halves are not adjacent");
+    if (t.garr.len + t.earr.len != t.arrays.len) @compileError("layout: array span drifted");
+    if (!t.aligned()) @compileError("layout: legacy map is not 64-byte aligned");
 }

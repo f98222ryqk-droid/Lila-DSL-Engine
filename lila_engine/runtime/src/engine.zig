@@ -513,25 +513,25 @@ var schema_sig: u64 = 0;
 /// Entity-state backup region (meta + dense + cold + coldgen) — sized from
 /// the build profile (was a hardcoded 0x60000 = the v1 default). Static, not
 /// stack: sized for the profile, costs no wasm file bytes (bss).
-const ENT_REGION: u32 = c.ADDR_CODE - c.ADDR_META;
+const ENT_REGION: u32 = layout.ENTITY_BACKUP_LEN;
 var hot_backup: [ENT_REGION]u8 = undefined;
 
 /// v23.11: the mutable DATA TAIL — global arrays + entity arrays + every
-/// pool plane, one contiguous span [ADDR_GARR, MEM_SIZE). The loader
+/// pool plane, one contiguous span [arrays.base, MEM_SIZE). The loader
 /// rewrites it on EVERY load (the pool plane is outright memset), so a
 /// same-schema swap must back it up and restore it, exactly like the
 /// entity region. Before this, live-editing a pool cart in the browser
 /// editor emptied the pool on every rebuild (stars vanished) while the
 /// swap still reported "state preserved" — pools/arrays are gameplay
 /// state, not schema. Static bss: costs no wasm file bytes.
-const DATA_TAIL: u32 = c.MEM_SIZE - c.ADDR_GARR;
+const DATA_TAIL: u32 = layout.DATA_TAIL_LEN;
 var hot_backup_tail: [DATA_TAIL]u8 = undefined;
 
 /// v9: page-0 scalars (input/frame/rand/scene/globals/shake/cam) ride
 /// along — live-coding keeps your score, RNG phase and camera instead of
 /// silently resetting them. The TF registry that types the globals block
 /// is hashed into schema_sig, so a mismatched layout re-inits anyway.
-const PAGE0_BYTES: u32 = c.ADDR_META;
+const PAGE0_BYTES: u32 = layout.PAGE0_BYTES;
 var hot_backup_page0: [PAGE0_BYTES]u8 = undefined;
 
 pub fn computeSchemaSig() u64 {
@@ -639,11 +639,15 @@ pub fn hotSwap(blob: []const u8) bool {
     @import("present.zig").clearTileHashes();
     const old_sig = schema_sig;
     const saved: usize = ENT_REGION;
-    @memcpy(hot_backup[0..saved], c.mem[c.ADDR_META .. c.ADDR_META + saved]);
+    // v93 slice 1: the backup and restore bases come from the live table.
+    // The SIZES stay comptime (the buffers are bss); only the bases move.
+    const meta_base = layout.addr(.meta);
+    const garr_base = layout.addr(.garr);
+    @memcpy(hot_backup[0..saved], c.mem[meta_base .. meta_base + saved]);
     @memcpy(hot_backup_page0[0..PAGE0_BYTES], c.mem[0..PAGE0_BYTES]);
     // v23.11: the data tail (arrays + pools) rides along — see the
     // hot_backup_tail doc above.
-    @memcpy(hot_backup_tail[0..], c.mem[c.ADDR_GARR..]);
+    @memcpy(hot_backup_tail[0..], c.mem[garr_base .. garr_base + layout.DATA_TAIL_LEN]);
     // the loader owns the schema globals; snapshot them so a FAILED swap
     // rolls the whole engine view back (counts zeroed by the transactional
     // load would otherwise freeze the previous game)
@@ -683,7 +687,7 @@ pub fn hotSwap(blob: []const u8) bool {
         c.arr_ent = snap_arr_schema.arr_ent;
         c.arr_cap = snap_arr_schema.arr_cap;
         c.arr_base = snap_arr_schema.arr_base;
-        @memcpy(c.mem[c.ADDR_META .. c.ADDR_META + saved], hot_backup[0..saved]);
+        @memcpy(c.mem[meta_base .. meta_base + saved], hot_backup[0..saved]);
         @memcpy(c.mem[0..PAGE0_BYTES], hot_backup_page0[0..PAGE0_BYTES]);
         return false;
     }
@@ -703,13 +707,13 @@ pub fn hotSwap(blob: []const u8) bool {
     const new_sig = computeSchemaSig();
     if (new_sig == old_sig and saved == ENT_REGION) {
         // schema unchanged: restore entity + globals state
-        @memcpy(c.mem[c.ADDR_META .. c.ADDR_META + saved], hot_backup[0..saved]);
+        @memcpy(c.mem[meta_base .. meta_base + saved], hot_backup[0..saved]);
         // v9: page-0 (frame counter, RNG phase, globals block, camera,
         // shake) restores too — the swap is transparent to gameplay.
         @memcpy(c.mem[0..PAGE0_BYTES], hot_backup_page0[0..PAGE0_BYTES]);
         // v23.11: pools + arrays restore too (pool counts live in the
         // planes' first word, so they come back with the bytes).
-        @memcpy(c.mem[c.ADDR_GARR..], hot_backup_tail[0..]);
+        @memcpy(c.mem[garr_base .. garr_base + layout.DATA_TAIL_LEN], hot_backup_tail[0..]);
         rememberSchema();
         return true;
     }

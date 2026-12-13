@@ -159,7 +159,10 @@ fn loadInner(blob: []const u8) i32 {
     // v11: array planes zero every load (fresh-game semantics; entity slots
     // additionally zero their array rows at spawn). NOT inside the FSM range:
     // arrays live after MAP_END and must not perturb legacy memory hashes.
-    @memset(c.mem[c.ADDR_GARR..(c.ADDR_EARR + c.EARR_BYTES)], 0);
+    // v93 slice 1: base+length from the runtime LayoutTable.
+    const arr_base = @import("layout.zig").addr(.arrays);
+    const arr_len = @import("layout.zig").len(.arrays);
+    @memset(c.mem[arr_base .. arr_base + arr_len], 0);
     // v20: pool plane zero every load (counts/gens/cells). Legacy games
     // never address the tail (it is beyond every v1..v17 region) so this
     // memset is byte-neutral for them — the hash chain stays identical.
@@ -1320,8 +1323,12 @@ fn loadInner(blob: []const u8) i32 {
     if (flags & 8 != 0) {
         const n = r.u8r();
         if (n > c.MAX_ARRS) return c.ERR_LIMIT_ARRAYS;
-        var gcur: u32 = c.ADDR_GARR;
-        var ecur: u32 = c.ADDR_EARR;
+        // v93 slice 1: both array plane cursors and their ceilings come
+        // from the runtime LayoutTable, never from the constants.
+        var gcur: u32 = @import("layout.zig").addr(.garr);
+        var ecur: u32 = @import("layout.zig").addr(.earr);
+        const gend = @import("layout.zig").addr(.garr) + @import("layout.zig").len(.garr);
+        const eend = @import("layout.zig").addr(.earr) + @import("layout.zig").len(.earr);
         var k: u32 = 0;
         while (k < n) : (k += 1) {
             const kind = r.u8r();
@@ -1342,12 +1349,12 @@ fn loadInner(blob: []const u8) i32 {
             if (kind == 0) {
                 c.arr_base[k] = gcur;
                 gcur +%= @as(u32, cap) * 4 * wide;
-                if (gcur > c.ADDR_GARR + c.GARR_BYTES) return c.ERR_LIMIT_ARRAYS;
+                if (gcur > gend) return c.ERR_LIMIT_ARRAYS;
             } else {
                 if (et >= c.n_entities) return c.ERR_BAD_HEADER;
                 c.arr_base[k] = ecur;
                 ecur +%= c.maxLive(et) * @as(u32, cap) * 4 * wide;
-                if (ecur > c.ADDR_EARR + c.EARR_BYTES) return c.ERR_LIMIT_ARRAYS;
+                if (ecur > eend) return c.ERR_LIMIT_ARRAYS;
             }
         }
         c.n_arrs = n;

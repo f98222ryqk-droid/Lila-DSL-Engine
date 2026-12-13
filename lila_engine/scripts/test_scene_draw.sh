@@ -4,7 +4,7 @@
 # Sprite at (88.5,32), text at (88.5,30), number at (88.5,33), all raw cells.
 set -u
 cd "$(dirname "$0")/.."
-OUT=/tmp/lila_scene_draw; mkdir -p "$OUT"
+OUT="${LILA_GATE_TMP:-/tmp/lila_scene_draw}"; mkdir -p "$OUT"
 ./compiler/target/release/lilac build demo/scene_draw.lila -o "$OUT/d.libyte" >/dev/null 2>&1 || { echo "FAIL: build"; exit 1; }
 (cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/d.libyte" --frames 33 --probe) >"$OUT/run.txt" 2>&1 || { echo "FAIL: run"; exit 1; }
 LINE=$(grep '^drawprobe: ' "$OUT/run.txt") || { echo "FAIL: no probe"; exit 1; }

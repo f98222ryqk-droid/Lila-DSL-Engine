@@ -5,7 +5,7 @@
 set -u
 cd "$(dirname "$0")/.."
 CART=demo/scene_move.lila
-OUT=/tmp/lila_scene_tree
+OUT="${LILA_GATE_TMP:-/tmp/lila_scene_tree}"; mkdir -p "$OUT"
 mkdir -p "$OUT"
 ./compiler/target/release/lilac build "$CART" -o "$OUT/scene.libyte" >/dev/null 2>&1 || { echo "FAIL: build"; exit 1; }
 (cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/scene.libyte" --frames 60) >"$OUT/run.txt" 2>&1 || { echo "FAIL: run"; exit 1; }

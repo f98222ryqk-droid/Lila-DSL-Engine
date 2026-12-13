@@ -27,3 +27,21 @@ if [ $rc -ne 0 ]; then
 fi
 n="$(echo "$out" | grep -c '\.\.\.OK$')"
 echo "PASS: layout suite, $n tests"
+
+# ---- the flip guard (v93 slice 1) --------------------------------------
+# The entities and arrays regions are addressed THROUGH the runtime table.
+# A raw `ADDR_*` region constant anywhere else in the runtime would let one
+# call site keep reading a comptime base after the table moves, so it is a
+# hard failure here. layout.zig derives them, core.zig DEFINES them, and the
+# layout suite pins them: those three are the only legal mentions.
+# lila_mosaic.zig is exempt: its two mentions are a COMPTIME parity pin
+# (the generated mosaic manifest's SOA bases vs the map), not an access.
+hits="$(grep -rnE '\bADDR_(GARR|EARR|META|DENSE|COLD|COLDGEN)\b' src --include='*.zig' \
+    | grep -vE '^src/(layout|core|test_layout|lila_mosaic)\.zig:' || true)"
+if [ -n "$hits" ]; then
+    echo "FAIL: a raw region constant is used outside layout.zig:"
+    echo "$hits" | sed 's/^/  /'
+    exit 1
+fi
+files="$(grep -rl '' src --include='*.zig' | wc -l)"
+echo "PASS: every region access goes through layout.zig ($files runtime sources scanned)"

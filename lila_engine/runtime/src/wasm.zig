@@ -156,19 +156,19 @@ export fn lila_addr_globals() i32 {
     return @intCast(@import("layout.zig").addr(.globals));
 }
 export fn lila_addr_meta() i32 {
-    return @intCast(c.ADDR_META);
+    return @intCast(@import("layout.zig").addr(.meta));
 }
 export fn lila_meta_stride() i32 {
     return @intCast(c.META_STRIDE);
 }
 export fn lila_addr_dense() i32 {
-    return @intCast(c.ADDR_DENSE);
+    return @intCast(@import("layout.zig").addr(.dense));
 }
 export fn lila_dense_stride() i32 {
     return @intCast(c.DENSE_TYPE_STRIDE);
 }
 export fn lila_addr_cold() i32 {
-    return @intCast(c.ADDR_COLD);
+    return @intCast(@import("layout.zig").addr(.cold));
 }
 export fn lila_cold_stride() i32 {
     return @intCast(c.COLD_TYPE_STRIDE);
