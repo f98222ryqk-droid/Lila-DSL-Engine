@@ -398,6 +398,26 @@ grid already serves enter/exit collide, where the field is sparse.
   spawn-site form (`spawn Kid { parent: h }`) or named instances first.
   World positions therefore do not exist yet; no scene-tree gate.
 
+### Milestone 6.2b — the parent cell format, and the two missing language pieces
+- `layout.ParentIdx`: u16 cell, 0 = root, otherwise `((type << 9) | slot) + 1`.
+  **8/8 layout tests pass** (new round-trip test at 15/511). The 16 KB row
+  still fits the alignment pad; no base moved.
+- **The spawn write and the walk did NOT land.** Two holes in today's
+  language, both outside the runtime:
+  1. `spawn X { ... }` returns no handle and its field list is
+     literal/constant data checked by the checker, so an entity handle
+     cannot appear inside a spawn block. `parent: h` has no syntax that
+     evaluates `h`.
+  2. A u32 entity handle is `(gen << 20) | index` with NO type field, and
+     `parent_ids` is indexed by (type, slot). At runtime a bare handle
+     cannot say which type's slot space its index belongs to.
+- Fix order for the next turn: (a) a handle-returning spawn form and a
+  spawn-block operand that accepts an entity expression; (b) pass the
+  statically-known parent type alongside it (the checker knows it from the
+  handle's declared type), so the runtime writes `ParentIdx.pack(type, slot)`
+  and the walk can decode. Then the OutArena world plane and the gate.
+- Goldens after the format change: see the run recorded below the milestone.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated

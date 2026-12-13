@@ -84,3 +84,16 @@ test "the signature is pinned to a literal" {
     const t = layout.LayoutTable.legacyDefault();
     try std.testing.expectEqual(@as(u64, 0x334E_ABCE_E1CD_99C2), t.schemaSig());
 }
+
+test "parent index packing keeps 0 for root and round-trips type+slot" {
+    const P = layout.ParentIdx;
+    try std.testing.expectEqual(@as(u16, 0), P.ROOT);
+    try std.testing.expect(P.isRoot(0));
+    try std.testing.expectEqual(@as(u16, 1), P.pack(0, 0));
+    try std.testing.expectEqual(@as(u32, 0), P.typeOf(1));
+    try std.testing.expectEqual(@as(u32, 0), P.slotOf(1));
+    const v = P.pack(15, 511);
+    try std.testing.expectEqual(@as(u32, 15), P.typeOf(v));
+    try std.testing.expectEqual(@as(u32, 511), P.slotOf(v));
+    try std.testing.expect(!P.isRoot(v));
+}

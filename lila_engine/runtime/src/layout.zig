@@ -166,6 +166,26 @@ const Params_fmt_bytes = @sizeOf(Params) * 4;
 /// the snapshot bytes cannot move).
 pub var current: LayoutTable = LayoutTable.legacyDefault();
 
+/// v92 PHASE 6.2 — the parent_ids cell format.
+/// One u16 per (type, slot): 0 = root, otherwise ((type << 9) | slot) + 1.
+/// 16 types x 512 slots = 8192 values, so the +1 bias fits u16 and keeps
+/// 0 free for "root" exactly as the row contract says.
+pub const ParentIdx = struct {
+    pub const ROOT: u16 = 0;
+    pub fn pack(t: u32, slot: u32) u16 {
+        return @intCast(((t << 9) | (slot & 511)) + 1);
+    }
+    pub fn typeOf(v: u16) u32 {
+        return (@as(u32, v) - 1) >> 9;
+    }
+    pub fn slotOf(v: u16) u32 {
+        return (@as(u32, v) - 1) & 511;
+    }
+    pub fn isRoot(v: u16) bool {
+        return v == ROOT;
+    }
+};
+
 pub const RegionId = enum { globals, entities, arrays, pools, audio_triggers, code, extra, stream };
 
 /// The base address of a region, read from the LIVE table at RUN TIME.
