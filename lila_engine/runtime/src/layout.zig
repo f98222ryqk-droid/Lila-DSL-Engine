@@ -156,6 +156,73 @@ pub const LayoutTable = struct {
 
 const Params_fmt_bytes = @sizeOf(Params) * 4;
 
+/// The LIVE table, published by `loader.load` on every boot (read-only
+/// metadata: nothing indexes memory through it yet, so the state hash and
+/// the snapshot bytes cannot move).
+pub var current: LayoutTable = LayoutTable.legacyDefault();
+
+/// Publish the legacy table. The loader calls this on every successful load;
+/// a future from-cart derivation replaces the body, not the call site.
+pub fn installLegacy() void {
+    current = LayoutTable.legacyDefault();
+}
+
+/// Bookkeeping view of the hashed simulation spans, in the order they are
+/// HASHED (not the order they are laid out — CODE sits between the cold
+/// planes and GARR). Sizes only; the byte-moving carve is deliberately not
+/// here yet (see WORKLOG.md: it needs the suite matrix to prove the hash).
+pub const SimArena = struct {
+    globals: Region,
+    entities: Region,
+    arrays: Region,
+    pools: Region,
+    audio_triggers: Region,
+
+    pub fn from(table: *const LayoutTable) SimArena {
+        return .{
+            .globals = table.globals,
+            .entities = table.entities,
+            .arrays = table.arrays,
+            .pools = table.pools,
+            .audio_triggers = table.audio_triggers,
+        };
+    }
+
+    /// Bytes in the simulation spans (sum, not span — the map is not one run).
+    pub fn used(self: SimArena) u32 {
+        return self.globals.len +| self.entities.len +| self.arrays.len +|
+            self.pools.len +| self.audio_triggers.len;
+    }
+
+    /// One past the highest simulation byte.
+    pub fn top(self: SimArena) u32 {
+        return @max(@max(self.globals.end(), self.entities.end()), @max(self.arrays.end(), @max(self.pools.end(), self.audio_triggers.end())));
+    }
+
+    /// True when every region is inside `mem_size` (the admission check a
+    /// future bump allocator will run before it carves).
+    pub fn fits(self: SimArena, mem_size: u32) bool {
+        return self.top() <= mem_size;
+    }
+};
+
+/// Transient output spans (never hashed, never snapshotted). Sizes only —
+/// moving STREAM would change the hash input today (`wasm.zig` hashes the
+/// 3D stream bytes), so nothing moves until the golden proves it.
+pub const OutArena = struct {
+    code: Region,
+    extra: Region,
+    stream: Region,
+
+    pub fn from(table: *const LayoutTable) OutArena {
+        return .{ .code = table.code, .extra = table.extra, .stream = table.stream };
+    }
+
+    pub fn budget(self: OutArena) u32 {
+        return self.code.len +| self.extra.len +| self.stream.len;
+    }
+};
+
 // ---- comptime pin: legacyDefault() IS the current map, base for base ----
 comptime {
     const t = LayoutTable.legacyDefault();

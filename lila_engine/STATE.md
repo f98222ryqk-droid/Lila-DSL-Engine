@@ -1,6 +1,6 @@
 # STATE — overnight job
 
-Last updated: 2026-12-13 ~04:20 CST (Phase 1 milestone 1a green)
+Last updated: 2026-12-13 ~04:50 CST (Phase 1 milestones 1a–1c green)
 
 ## Where the tree stands
 - Baseline commit: `checkpoint: baseline (step 0)`.
@@ -16,9 +16,10 @@ Last updated: 2026-12-13 ~04:20 CST (Phase 1 milestone 1a green)
 ## Phase 1 status
 | item | state |
 |---|---|
-| 1. Runtime LayoutTable | **partial, green**: `runtime/src/layout.zig` exists with `legacyDefault()` pinned by comptime to the current map, `schemaSig()`, `fits()`. Not yet used by `lila_init`/loader. Gate: `scripts/test_layout.sh` → PASS, 5 tests. |
-| 2. SimArena + dirty pages | **deferred** — cannot prove hash/snapshot byte-identity without the engine suites. |
-| 3. OutArena | **deferred** — same reason; STREAM is a hash input. |
+| 0. State gate (my own) | **green**: `scripts/test_state_gate.sh` + `runtime/src/test_state.zig`; 3 carts × 300 frames, 90 sampled hashes in `runtime/state_golden.txt`. Tamper test failed as expected at frame 0; revert → green. |
+| 1. Runtime LayoutTable | **green (read-only)**: `layout.zig` (`legacyDefault`, `schemaSig`, `current`, `installLegacy`), wired in `loader.load`. Comptime pin proves base parity. `scripts/test_layout.sh` → 7 tests. |
+| 2. SimArena | **views only (green)**: spans/sizes exposed; no byte moves, so hashes/snapshots unchanged by construction. Dirty pages: **deferred**. |
+| 3. OutArena | **views only (green)**: `code`/`extra`/`stream` spans; STREAM not moved (hash input). **Deferred**. |
 
 ## Exact gate numbers (latest)
 - `cargo test --release --lib`: 366 passed, 0 failed, 1 ignored.
@@ -31,8 +32,11 @@ Last updated: 2026-12-13 ~04:20 CST (Phase 1 milestone 1a green)
   `src/test_render_gen.zig`.
 - `scripts/test_front_ts.sh`: PASS (8 / 1 atan2 / 6 rejects / 1 warning).
 - `scripts/test_auto_render.sh`: PASS (19 checks).
-- `scripts/test_layout.sh`: PASS, 5 tests (new; standalone because the
-  engine suites are absent).
+- `scripts/test_layout.sh`: PASS, 7 tests.
+- `scripts/test_state_gate.sh`: PASS, 90/90 hashes (~0.2 s).
+- `zig test runtime/src/test_state.zig`: PASS, 2 tests.
+- Wasm + runner compile: OK (`build_engine.sh`, then missing `map_print.zig`
+  remains the only failure).
 
 ## Next
 1. Restore or reconstruct the engine suites (`test_map` first) — without them

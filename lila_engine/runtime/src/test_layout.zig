@@ -60,6 +60,24 @@ test "schemaSig changes when a capacity changes" {
     try std.testing.expect(a.schemaSig() != d.schemaSig());
 }
 
+test "installLegacy publishes the legacy table" {
+    layout.current.params.max_verts = 1; // dirty it, then reinstall
+    layout.installLegacy();
+    const t = layout.LayoutTable.legacyDefault();
+    try std.testing.expectEqual(t.schemaSig(), layout.current.schemaSig());
+}
+
+test "the SimArena/OutArena views cover only in-image spans" {
+    const t = layout.LayoutTable.legacyDefault();
+    const sim = layout.SimArena.from(&t);
+    try std.testing.expect(sim.fits(t.mem_size));
+    try std.testing.expect(sim.used() > 0);
+    const out = layout.OutArena.from(&t);
+    try std.testing.expect(out.budget() > 0);
+    // the views must not overlap each other: STREAM is NOT sim state
+    try std.testing.expect(!t.stream.overlaps(sim.globals));
+}
+
 test "the signature is pinned to a literal" {
     // A silent change of the map or its hash must fail here, not surface as
     // a hotSwap accepting an incompatible image.

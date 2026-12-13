@@ -77,17 +77,59 @@ SimArena/OutArena split is deferred until a verification harness exists.
     fails (unchanged from baseline).
   - Compiler counts unchanged (no compiler edit): 366 / 195.
 
+### Milestone 1b — THE STATE GATE (my own proof, not the original one)
+The zip ships no engine suites and no fuller tree exists (the Lila repo holds
+only this zip; the older repo holds only `lila-engine-v23.6.zip`). So I built
+the missing proof:
+
+- `scripts/test_state_gate.sh` + `runtime/src/test_state.zig`.
+  - Boots **3 real demo carts** (`demo/diff_core.lila`, `demo/micro.lila`,
+    `demo/test_states_fixture.lila`) through the **native runner** built by
+    `build_engine.sh`, runs **300 frames** each, and records the per-frame
+    `stateHash` chain via `--record` (LIR2 movie: magic | u32 version |
+    u32 frames | 12 B/frame = input + u64 hash).
+  - Samples every 10 frames → **90 hashes** in `runtime/state_golden.txt`,
+    blessed from the CURRENT tree before any arena change.
+  - Compare mode prints the first differing frame; `--bless` rewrites the
+    golden (only for an intended, reviewed state change).
+  - Runtime: **~0.2 s** (well under the 2-minute budget).
+- **It is my gate, not the original `test_map` / engine suite set.** It
+  covers the hard rule (state hash unchanged) but not the rest of the suites'
+  coverage (loader limits, snapshot bytes, AOT differential).
+- **Proof it is real:** changed one hashed field — `demo/micro.lila`'s
+  `score + 1` became `+ 2` — the gate failed at the first sample
+  (`-micro 0 0e5907d3c23eb780`, rc=1); reverting the source made it PASS again
+  (90/90).
+- Companion suite `runtime/src/test_state.zig` (2 tests: LIR2 parse + reject
+  a wrong magic) runs standalone with `zig test`.
+
+### Milestone 1c — LayoutTable wired, read-only — GREEN
+- `layout.zig` now owns `pub var current` + `installLegacy()` and the
+  `SimArena` / `OutArena` **views** (sizes and spans only).
+- `loader.load` calls `@import("layout.zig").installLegacy()` on the success
+  path only — a failed load keeps the previous table.
+- No memory address moves, no new indexing: the golden holds.
+- Gate results:
+  - `scripts/test_state_gate.sh` → **PASS, 90/90** (after the runner rebuild).
+  - `scripts/test_layout.sh` → **PASS, 7 tests** (2 new: install view, arena
+    views).
+  - `zig test src/test_state.zig` → **PASS, 2 tests**.
+  - `build_engine.sh` → wasm + runner compile; then the known missing
+    `map_print.zig` step.
+
 ### Deferred (with reasons)
-1. **Runtime LayoutTable in `lila_init` / loader** — needs the loader's
-   capacity fields and a byte-identity proof that only the engine suites can
-   give. Next step after the suites are restored.
-2. **Bump-carve SimArena + 4 KB dirty pages** — the hashed region order is
-   NOT the declaration order (CODE sits between cold planes and GARR), so
-   carving it needs the test matrix to prove `stateHash` and snapshot bytes
-   are unchanged. Cannot be proven here.
-3. **OutArena (CODE/EXTRA/STREAM/overlays/trace rings/TBL1)** — same reason;
-   moving STREAM alone changes hash inputs (`wasm.zig:447` says the 3D stream
-   is hashed).
-4. **wasm `@wasmMemoryGrow` sizing** — untestable without a runner harness.
-5. **hotSwap schema_sig guard** — `engine.hotSwap` already saves/restores
-   `schema_sig`; an ABI-5 check needs the loader's sig definition and a test.
+1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
+   (CODE sits between the cold planes and GARR), and only the hash is gated
+   by my new gate; snapshot BYTES are not. Moving the spans is deferred until
+   a snapshot-bytes gate exists, because the hard rule covers both.
+2. **4 KB dirty-page bitmaps for stateHash** — must reproduce the golden
+   exactly; attempt only after the full carve is green and with a fallback to
+   full hashing. No carve → no attempt this turn.
+3. **OutArena (CODE/EXTRA/STREAM/overlays/trace rings/TBL1)** — STREAM is a
+   hash input today (`wasm.zig` hashes the 3D stream bytes), so it only moves
+   behind a golden-proven path. Deferred.
+4. **wasm `@wasmMemoryGrow` sizing** — the wasm build compiles, but no
+   browser/wasm harness exists in this zip to prove the grew image behaves.
+5. **hotSwap `schema_sig` guard** — `engine.hotSwap` already saves/restores
+   `schema_sig`; the ABI-5 compare needs a hot-swap probe gate (the state gate
+   runs one cart per boot, not a mid-run swap). Deferred.

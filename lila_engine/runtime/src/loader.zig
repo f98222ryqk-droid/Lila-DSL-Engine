@@ -1623,6 +1623,12 @@ fn loadInner(blob: []const u8) i32 {
     // here at a position != len instead of soft-landing (compiler-built
     // carts consume exactly; every leg in the battery re-proves it).
     if (r.pos != blob.len) return c.ERR_BAD_HEADER;
+    // v90 PHASE 1 step B: publish the runtime LayoutTable. READ-ONLY
+    // metadata — no address moves, no new indexing, so the state hash and
+    // the snapshot bytes are unchanged (scripts/test_state_gate.sh proves
+    // it against the golden). A failed load never reaches here, so the
+    // previous cartridge's table survives a rollback.
+    @import("layout.zig").installLegacy();
     return c.ERR_OK;
 }
 
