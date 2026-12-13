@@ -148,7 +148,7 @@ export fn lila_pool_ptr() [*]const i32 {
 }
 
 export fn lila_globals_ptr() [*]i32 {
-    return @ptrCast(@alignCast(&c.mem[c.ADDR_GLOBALS]));
+    return @ptrCast(@alignCast(&c.mem[@import("layout.zig").addr(.globals)]));
 }
 
 // ---- typed global access ---------------------------------------------------
@@ -1069,7 +1069,7 @@ pub export fn lila_global_row_ptr(tf: i32) [*]u8 {
     const t: u32 = @as(u32, @bitCast(tf)) & 0xFFFF;
     if (t >= c.n_tfs) return vecScratch();
     const off: u32 = c.tfOff(t);
-    return c.mem[c.ADDR_GLOBALS + (off >> 3) ..].ptr;
+    return c.mem[@import("layout.zig").addr(.globals) + (off >> 3) ..].ptr;
 }
 
 /// STORE form of lila_global_row_ptr (v25): marks the globals plane's page
@@ -1078,7 +1078,7 @@ pub export fn lila_global_row_ptr_wr(tf: i32) [*]u8 {
     const t: u32 = @as(u32, @bitCast(tf)) & 0xFFFF;
     if (t >= c.n_tfs) return vecScratch();
     const off: u32 = c.tfOff(t);
-    const addr: u32 = c.ADDR_GLOBALS + (off >> 3);
+    const addr: u32 = @import("layout.zig").addr(.globals) + (off >> 3);
     c.markRange(addr, 16);
     return c.mem[addr..].ptr;
 }

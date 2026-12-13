@@ -153,7 +153,7 @@ export fn lila_spawn_denied() i32 {
 // it actually uses. All are compile-time constants of this profile; the
 // values are pinned by wasm_abi_test.mjs.
 export fn lila_addr_globals() i32 {
-    return @intCast(c.ADDR_GLOBALS);
+    return @intCast(@import("layout.zig").addr(.globals));
 }
 export fn lila_addr_meta() i32 {
     return @intCast(c.ADDR_META);

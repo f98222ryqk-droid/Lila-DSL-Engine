@@ -378,12 +378,12 @@ pub fn fieldStore(tf: u32, handle: u32, val: i32) void {
 
 pub fn globalLoad64(tf: u32) u64 {
     if (tf >= c.n_tfs) return 0;
-    return extractBits(c.ADDR_GLOBALS, c.tfOff(tf), 64);
+    return extractBits(@import("layout.zig").addr(.globals), c.tfOff(tf), 64);
 }
 
 pub fn globalStore64(tf: u32, val: u64) void {
     if (tf >= c.n_tfs) return;
-    depositBits(c.ADDR_GLOBALS, c.tfOff(tf), 64, val);
+    depositBits(@import("layout.zig").addr(.globals), c.tfOff(tf), 64, val);
 }
 
 pub fn fieldLoad64(tf: u32, handle: u32) u64 {
@@ -472,7 +472,7 @@ pub fn globalLoad128(tf: u32, lanes: *[4]i32) void {
     const off: u32 = c.tfOff(tf);
     var k: u32 = 0;
     while (k < 4) : (k += 1) {
-        lanes[k] = @bitCast(@as(u32, @truncate(extractBits(c.ADDR_GLOBALS, off + k * 32, 32))));
+        lanes[k] = @bitCast(@as(u32, @truncate(extractBits(@import("layout.zig").addr(.globals), off + k * 32, 32))));
     }
 }
 
@@ -481,7 +481,7 @@ pub fn globalStore128(tf: u32, lanes: *const [4]i32) void {
     const off: u32 = c.tfOff(tf);
     var k: u32 = 0;
     while (k < 4) : (k += 1) {
-        depositBits(c.ADDR_GLOBALS, off + k * 32, 32, @as(u64, @as(u32, @bitCast(lanes[k]))));
+        depositBits(@import("layout.zig").addr(.globals), off + k * 32, 32, @as(u64, @as(u32, @bitCast(lanes[k]))));
     }
 }
 
@@ -504,7 +504,7 @@ pub fn globalLoad(tf: u32) i32 {
     if (tf >= c.n_tfs) return 0; // v14: soft-land out-of-registry reads
     const bits = c.tfBits(tf) & 0x7F;
     const signed = (c.tfBits(tf) & 0x80) != 0;
-    const raw = extractBits(c.ADDR_GLOBALS, c.tfOff(tf), bits);
+    const raw = extractBits(@import("layout.zig").addr(.globals), c.tfOff(tf), bits);
     if (signed) {
         const sh: u6 = @intCast(64 - bits);
         return @as(i32, @truncate((@as(i64, @bitCast(raw)) << sh) >> sh));
@@ -515,11 +515,12 @@ pub fn globalLoad(tf: u32) i32 {
 pub fn globalStore(tf: u32, val: i32) void {
     if (tf >= c.n_tfs) return; // v14: soft-land out-of-registry writes
     const bits = c.tfBits(tf) & 0x7F;
-    depositBits(c.ADDR_GLOBALS, c.tfOff(tf), bits, @as(u64, @bitCast(@as(i64, val))) & 0xFFFFFFFF);
+    depositBits(@import("layout.zig").addr(.globals), c.tfOff(tf), bits, @as(u64, @bitCast(@as(i64, val))) & 0xFFFFFFFF);
 }
 
 pub fn globalsReset() void {
-    @memset(c.mem[c.ADDR_GLOBALS .. c.ADDR_GLOBALS + c.GLOBALS_BYTES], 0);
+    const g0 = @import("layout.zig").addr(.globals);
+    @memset(c.mem[g0 .. g0 + @import("layout.zig").len(.globals)], 0);
     var tf: u32 = 0;
     while (tf < c.n_tfs) : (tf += 1) {
         if (c.tfEnt(tf) == 0xFF) {

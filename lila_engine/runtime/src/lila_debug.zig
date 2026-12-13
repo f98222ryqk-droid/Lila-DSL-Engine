@@ -183,12 +183,12 @@ pub fn inspect_global(offset: u16) i32 {
     // v23.2 FIX: the raw u32 cell was returned as-is — type error under
     // 0.16 (and a silent sign bug conceptually). BitCast preserves the
     // stored bits, matching every other cell read in the runtime.
-    return @bitCast(c.rd32(c.ADDR_GLOBALS + @as(u32, offset) * 4));
+    return @bitCast(c.rd32(@import("layout.zig").addr(.globals) + @as(u32, offset) * 4));
 }
 
 /// Write a global variable. Affects the hash chain.
 pub fn write_global(offset: u16, value: i32) void {
-    c.wr32(c.ADDR_GLOBALS + @as(u32, offset) * 4, @bitCast(value));
+    c.wr32(@import("layout.zig").addr(.globals) + @as(u32, offset) * 4, @bitCast(value));
 }
 
 // ============================================================================

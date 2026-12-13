@@ -265,6 +265,26 @@ the missing proof:
 - `globals` region: **did not move this turn.** The two TS gaps used the
   turn; the flip is the next engine step (17 read sites, five modules).
 
+### Milestone 1h — `globals` flipped; Phase 5.2 spatial grid — GREEN
+- **`globals` reads the runtime LayoutTable**: 13 sites — `entity.zig` (7),
+  `lila_aot_bridge.zig` (3), `wasm.zig` (1), `lila_debug.zig` (2). The reset
+  memset uses `addr(.globals)` + `len(.globals)`. Runner rebuilt; goldens
+  **90/90 + 9/9**. Regions with a runtime read now: **`audio_triggers`,
+  `pools`, `globals`** (3 of 5).
+- **`runtime/src/spatial_grid.zig`**: fixed 64-unit cells, 256 hashed
+  buckets, counting-sort rebuild, ctz walk over occupied mask bits,
+  ascending entity order on every query, pair candidates packed
+  `(a << 32) | b`. All state in the caller's OutArena slice.
+  - Query detail: bucket hashing means two cells can collide, so queries
+    test every entity in the occupied buckets with the exact predicate
+    once (no per-cell re-scan, no duplicates). `dedupe` was removed.
+- **`runtime/src/test_spatial_grid.zig`**: 4 tests — determinism (two
+  rebuilds byte-identical), border points, 500 circle + 500 box cases
+  against brute force, and the 50k timing. Result: **all 4 pass**, 50k
+  rebuild best **~0.89 ms** (5 runs, min), 400000 pair candidates.
+- **`scripts/test_spatial_grid.sh`** builds and runs the suite; PASS with
+  the timing printed. Not wired into `vm21.zig` (next step).
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated
