@@ -1,0 +1,21 @@
+// v92 6.8 anim gate: one curve #bob with keys (0,0) (32,80) (64,0).
+// The sprite x carries anim at t=0, the text y anim at t=16, the number y
+// anim at t=32 — three exact samples of the same track in one frame.
+game { title: "SCENE-ANIM"  width: 256  height: 256  wrap: false  capacity { entities: 16 } }
+
+entity E { x: fixed  y: fixed }
+
+sprite #dot (2) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0xFFFFFF }
+text { #HUD: "X" }
+
+anim #bob { keys: [ (0,0), (32,80), (64,0) ] }
+
+fn draw(e: E) {
+  draw(#dot, e.x + anim(#bob, 0), e.y, 0, 1.0, 0xFFFFFFFF);
+  draw_text(#HUD, e.x, anim(#bob, 16), 0xFFFFFFFF);
+  draw_num(7, e.x, anim(#bob, 32), 0xFFFFFFFF);
+}
+
+fn init() { spawn E { x: 10.0, y: 10.0 }; }
+fn update() { }
+fn draw() { }

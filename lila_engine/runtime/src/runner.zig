@@ -485,8 +485,8 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("lila-engine profile '{s}': {d}MB flat mem | {d} ent slots/type | {d} types | {d} verts/frame | {d} instrs\n", .{
         cfg.PROFILE_NAME, cfg.MEM_MB, c.MAX_ENT, c.MAX_TYPES, c.MAX_VERTS, c.MAX_INSTR,
     });
-    std.debug.print("lila-engine: {s} ({d}B) — {d} instrs, {d} fns, {d} entities (score=tf[{d}])\n", .{
-        in_path, blob.len, c.instr_count, c.n_fns, c.n_entities, tfScore,
+    std.debug.print("lila-engine: {s} ({d}B) anims={d} — {d} instrs, {d} fns, {d} entities (score=tf[{d}])\n", .{
+        in_path, blob.len, c.n_anims, c.instr_count, c.n_fns, c.n_entities, tfScore,
     });
     if (c.game_world_w > c.game_w or c.game_world_h > c.game_h) {
         std.debug.print("world: {d}x{d} (viewport {d}x{d} — scrolling world, camera active)\n", .{
@@ -1281,6 +1281,10 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("budgets clean: 0 verts dropped, 0 spawns denied\n", .{});
     }
     _ = engine.dumpScene();
+    if (c.n_anims > 0) {
+        const ab = c.ADDR_ANIM;
+        std.debug.print("animdbg: n={d} dur={d} nseg={d} t0={d} p0={d}\n", .{ c.n_anims, c.rd16(ab), c.mem[ab + 2], c.rd16(ab + 4), @as(i32, @bitCast(c.rd32(ab + 6))) });
+    }
     if (c.draw_probe[0] != 0 or c.draw_probe[1] != 0 or c.draw_probe[2] != 0 or c.draw_probe[3] != 0) {
         std.debug.print("drawprobe: sprite=({d},{d}) text=({d},{d}) num=({d},{d}) scale={d}\n",
             .{ c.draw_probe[0], c.draw_probe[1], c.draw_probe[2], c.draw_probe[3], c.draw_probe[4], c.draw_probe[5], c.draw_probe[8] });

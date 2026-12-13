@@ -643,3 +643,18 @@ the two builds and the fusion/extra tables.
 - Engine has NO anim modes (docs: Hermite keys, wraps at duration) — a
   pingpong mode does not exist; linear-only would be the only option.
 - Goldens 90/90 + 9/9.
+
+### Milestone 6.8 — anim() FIXED — GREEN
+- CAUSE: `checker/assets.rs::compress_anim` converts key values to VALUE units
+  (raw/256) but passed the RDP epsilon as `2.0/256.0*256.0` = 2.0 VALUE
+  units. That is 256x too big, so nearly every curve lost its interior keys
+  and collapsed to ONE segment. A flat span then evaluated to the endpoint
+  values (usually 0), which is why `anim` returned 0 in every cart.
+- FIX: epsilon is now `2.0 / 256.0` — 2 raw Q24.8 units in value space.
+- `scripts/test_anim.sh` + `demo/scene_anim.lila`: one curve keys
+  (0,0)(32,80)(64,0); nseg=2 now (was 1). Samples: anim(0)=0,
+  anim(16)=52 (Hermite; m0=2.5 rounds to 3 in Q24.8), anim(32)=80.
+- Goldens unchanged: 90/90 + 9/9 (gate carts do not sample this curve
+  shape, no hash moved — no re-bless).
+- Engine has still NO anim modes (Hermite only); pingpong does not exist.
+- Second property track (scale at its own rate): TODO next.

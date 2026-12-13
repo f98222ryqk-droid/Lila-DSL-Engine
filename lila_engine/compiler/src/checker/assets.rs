@@ -58,7 +58,11 @@ pub(crate) fn lerp_rgba(a: u32, b: u32, t: f32) -> u32 {
 pub(crate) fn compress_anim(ad: &AnimDecl) -> Result<AnimInfo, String> {
     let pts: Vec<(f32, f32)> = ad.keys.iter()
         .map(|(t, v)| (*t as f32, *v as f32 / 256.0)).collect();
-    let simplified = rdp(&pts, 2.0 / 256.0 * 256.0); // epsilon in Q24.8 units: 2
+    // BUG FIX v92 6.8: pts are in VALUE units (raw/256), so the RDP epsilon
+    // must be raw_eps/256 too. The old `2.0/256.0*256.0` = 2.0 compared 2
+    // RAW units against VALUE units — 256x too big — and flattened every
+    // curve whose keys span < 2.0 (i.e. almost all of them) to one segment.
+    let simplified = rdp(&pts, 2.0 / 256.0); // epsilon = 2 raw Q24.8 units
     let duration = ad.keys.last().unwrap().0 as u16;
     let n = simplified.len();
     let mut segs = Vec::new();
