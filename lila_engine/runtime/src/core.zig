@@ -1190,6 +1190,10 @@ pub var dead_parent_total: u32 = 0;
 /// v92 6.7: last draw coordinates after the world offset (x,y per kind:
 /// 0 sprite, 1 text, 2 number, 3 3D). Probe only; never hashed.
 pub var draw_probe: [10]i32 = .{0} ** 10; // [8]=sprite scale, [9] spare
+/// v92 6.9: last ANIM sample per curve (value + t). Probe only, never hashed.
+pub var anim_probe_v: [32]i32 = .{0} ** 32;
+pub var anim_probe_t: [32]i32 = .{0} ** 32;
+pub var anim_probe_seen: [32]bool = .{false} ** 32;
 
 // v7: set by OP_SAVE, read-and-cleared by the host via lila_sram_dirty()
 // (hosts persist the SRAM block only when it actually changed).

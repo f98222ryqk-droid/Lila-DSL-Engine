@@ -1281,6 +1281,12 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("budgets clean: 0 verts dropped, 0 spawns denied\n", .{});
     }
     _ = engine.dumpScene();
+    var ci: u32 = 0;
+    while (ci < 32) : (ci += 1) {
+        if (c.anim_probe_seen[ci]) {
+            std.debug.print("animprobe: curve={d} t={d} v={d}\n", .{ ci, c.anim_probe_t[ci], c.anim_probe_v[ci] });
+        }
+    }
     if (c.n_anims > 0) {
         const ab = c.ADDR_ANIM;
         std.debug.print("animdbg: n={d} dur={d} nseg={d} t0={d} p0={d}\n", .{ c.n_anims, c.rd16(ab), c.mem[ab + 2], c.rd16(ab + 4), @as(i32, @bitCast(c.rd32(ab + 6))) });

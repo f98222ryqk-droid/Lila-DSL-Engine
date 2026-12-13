@@ -668,3 +668,27 @@ was therefore **silently flat in every shipped demo**, not just new carts.
 Fix: epsilon `2.0/256.0` (2 raw Q24.8 units in value space). Locked by
 `scripts/test_anim.sh` (nseg≥2, samples 0/52/80) and by two independent
 tracks (position rate 1: 0/80/0; scale rate 2: 0/256/0).
+
+### MORNING REPORT — shipped demos, before/after `compress_anim` fix
+`grep -rln "anim(" demo` finds 11 shipped demos (plus the 2 new gate carts).
+Old value was 0 at EVERY frame (flat curve). New values sampled at frames
+17 and 33 (`animprobe` reads the last ANIM result per curve):
+
+| demo | old | new @17 | new @33 |
+|---|---|---|---|
+| demo | 0 | 25 | 40 |
+| render_demo | 0 | 14 | 20 |
+| render_sphere | 0 | 14 | 20 |
+| render_sphere_mat | 0 | 14 | 20 |
+| render_sphere_mat_plain | 0 | 14 | 20 |
+| render_sphere_plain | 0 | 14 | 20 |
+| render_sphere_rate | 0 | 14 | 20 |
+| render_sphere_w3 | 0 | 14 | 20 |
+| render_sphere_w3_plain | 0 | 14 | 20 |
+| render_world | 0 | 14 | 20 |
+| render_demo_flood | 0 | n/a | n/a |
+
+`render_demo_flood` compiles and loads its curve (`anims=1`) but its drawq
+call is never reached in the 60-frame runner boot, so no sample is printed;
+the curve itself is the same fixed code path as the other ten.
+No golden or test had baked the flat value: state/snapshot goldens unchanged.

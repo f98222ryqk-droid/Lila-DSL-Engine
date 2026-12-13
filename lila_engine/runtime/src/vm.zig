@@ -785,7 +785,14 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
         },
         c.OP_ANIM => {
             const t = pop();
-            push(evalAnim(@as(u32, @bitCast(a)) & 0xFFFF, t));
+            const curve: u32 = @as(u32, @bitCast(a)) & 0xFFFF;
+            const av = evalAnim(curve, t);
+            if (curve < 32) {
+                c.anim_probe_v[curve] = av;
+                c.anim_probe_t[curve] = t;
+                c.anim_probe_seen[curve] = true;
+            }
+            push(av);
         },
         c.OP_KEY => {
             const input = c.rd32(c.ADDR_INPUT);
@@ -2057,6 +2064,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             var x = pop();
             const off = drawParentOffset();
             x +%= off[0]; y +%= off[1];
+            c.draw_probe[0] = x; c.draw_probe[1] = y;
             const slot: i32 = @intCast(@as(u32, @bitCast(a)) & 0xFF);
             aot_bridge.lila_drawq(slot, x, y, z, r, tok, rgba);
         },
