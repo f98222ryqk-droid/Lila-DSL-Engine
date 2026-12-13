@@ -404,3 +404,77 @@ matches nothing in the source, so it is recorded as measured, not as "7".
   0 and 1, ties go UP.
 - Fast-math exclusion narrowed to the `FAST_MATH` constant lines; a fake
   define in a generated registry now fails the audit (gate-proven).
+
+---
+
+## The Mosaic run, CLOSED — ledger for slices 1..6
+
+One row per slice: the commit, the number that proves it, the gate that checks it.
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| 1. rotors, octahedral normals, meshlets | `29c2644` | octa error 0.628702 deg random / 0.632357 deg grid (limit 0.775306); rotor oracle 4.311e-7, drift 1.192e-7; AOT C and LLVM bit-identical for 60 frames | `test_mosaic_rotors_meshlets.sh` |
+| 2. octa encoder fix, loud skips, AOT proof | `de76e89` | `render_gate.sh --strict` exits 0 with no skipped suite; the three previously skipped suites exist and pass | `render_gate.sh --strict` |
+| 3. cheap and honest culling | `4f45855` | tile visits 37,039,396 -> 2,641,997 with diffs=0; tangent width 0.499667 ULP; dirty tiles 2,488 / 4,096; rsqrt 4.716514e-6 / 1.536196e-7 | `test_mosaic_culling.sh` |
+| 4. SAT textures, eight-lane shading | `737c63c` | SAT worst abs 1.303554e-4, rel 1.126506e-4; 512x512 build 0.667 ms, 262,144 queries 0.191 ms vs brute 653.021 ms; V8 diffs=0 over 307,200 px | `test_mosaic_sat_runs.sh` |
+| 5. single-pass display epilogue | `6939fda` | ten real frames diffs=0 over 112,896 px; WGSL diff=0 over 900,000 channel bytes; multi 39.892 ms vs single 45.714 ms at 1920x1080 | `test_mosaic_hdrp.sh` |
+| 6. turbo_rush boots through Mosaic | `HEAD` at the time of writing (the slice-6 commit; fix this row to the final hash) | two runs, same cart and seed, print the same state hash; the old path exits non-zero with `E_LEGACY_PATH_REMOVED`; three 512x384 PPM frames written | `test_turbo_rush_mosaic.sh` |
+
+### What is proven
+
+- The Mosaic analytic pass solves every primitive in closed form and is
+  deterministic: the same input gives the same bytes, and the gates compare
+  whole frames, not samples.
+- Rotors, octahedral normals and meshlets agree with an independent oracle,
+  and the AOT and interpreter tiers agree bit for bit on the new opcodes.
+- Culling is cheap and exact: the clamped tile walk returns the same tile
+  list as the full walk on 10,000 ranges while visiting 14x fewer cells.
+- The summed-area table answers a rectangle in four reads, and 262,144 such
+  reads cost 0.191 ms where the brute force needs 653 ms.
+- Eight-lane shading is bit-identical to the scalar path, and the single-pass
+  display epilogue is byte-identical to the five-pass version.
+- The WGSL twin of the epilogue produces the same 900,000 channel bytes as
+  Zig on the software renderer named in the gate.
+- turbo_rush runs 300 frames through the Mosaic boot with a deterministic
+  state hash, and the old render path is refused by name.
+
+### What is NOT proven (and why)
+
+- The whole-repository AOT check cannot run: `runtime/src/aot_all.zig` is not
+  in this tree (only `run_diff.sh` needs it). The AOT proof we have covers
+  the opcodes in `test_mosaic_rotors_meshlets.sh`, not the whole repo.
+- WGSL agreement is measured on SOFTWARE rendering only (Dawn + SwiftShader).
+  A different GPU may round differently, so byte identity on real hardware is
+  not claimed.
+- The single pass is SLOWER than the five passes: 45.714 ms vs 39.892 ms at
+  1920x1080. No speedup is claimed; the fused path stays opt-in.
+- The display order differs from the old tail (grade after the tonemap, not
+  before), so the two do NOT give the same picture: 1,119 pixels differ on a
+  real frame, worst channel 16 codes.
+- The turbo_rush Mosaic picture is an ANALYTIC STAND-IN: each sprite becomes
+  a flat disc or glow with its own colour. Textures and mesh triangles are
+  not represented, so it is not the original art.
+- `tonemap(1)` is 0.8037974, not 1. The tree's curve reaches exactly 1 at its
+  white point (x ~ 7.2427); pinning `tonemap(1)==1` would replace the curve.
+
+### Repeat every gate, in order
+
+```bash
+# from the repository root (the folder that holds lila_engine/)
+export PATH="$HOME/.cargo/bin:$PATH"
+cd lila_engine
+mkdir -p build/tmp
+(cd compiler && TMPDIR=$(cd ../build/tmp && pwd) cargo test --release)
+./scripts/test_state_gate.sh
+./scripts/test_fp_rules.sh
+./scripts/render_gate.sh
+./scripts/render_gate.sh --strict
+./scripts/test_auto_render.sh
+./scripts/test_ts_drawq_arena.sh
+./scripts/test_front_ts.sh
+./scripts/test_mosaic_rotors_meshlets.sh
+./scripts/test_mosaic_culling.sh
+./scripts/test_mosaic_sat_runs.sh
+./scripts/test_mosaic_hdrp.sh
+./scripts/test_turbo_rush_mosaic.sh
+```

@@ -261,6 +261,13 @@ pub fn main(init: std.process.Init) !void {
     // summary the alpha gate compares: two runs with the same flag must give
     // the same digest, and a blend rate must change it.
     var stream_hash_flag = false;
+    // v94 slice 6: turbo_rush boots through MOSAIC only. `--boot` selects the
+    // path; the old pass-through is a named refusal, never a fallback.
+    var boot_opt: ?[]const u8 = null;
+    var seed: u64 = 0;
+    var state_hash_flag = false;
+    var timings_flag = false;
+    var ppm_dir: ?[]const u8 = null;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--frames") and i + 1 < args.len) {
@@ -330,6 +337,19 @@ pub fn main(init: std.process.Init) !void {
             dump_drawq_path = args[i];
         } else if (std.mem.eql(u8, args[i], "--stream-hash")) {
             stream_hash_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--boot") and i + 1 < args.len) {
+            i += 1;
+            boot_opt = args[i];
+        } else if (std.mem.eql(u8, args[i], "--seed") and i + 1 < args.len) {
+            i += 1;
+            seed = std.fmt.parseInt(u64, args[i], 10) catch 0;
+        } else if (std.mem.eql(u8, args[i], "--state-hash")) {
+            state_hash_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--timings")) {
+            timings_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
+            i += 1;
+            ppm_dir = args[i];
         } else if (std.mem.eql(u8, args[i], "--ppm") and i + 1 < args.len) {
             i += 1;
             ppm_path = args[i];
@@ -390,6 +410,23 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    // ---- the boot path (v94 slice 6) -------------------------------------
+    const turbo_boot = @import("turbo_boot.zig");
+    const turbo_cart = turbo_boot.isTurboCart(in_path);
+    var mosaic_boot = turbo_cart; // no flag = Mosaic for this cart
+    if (boot_opt) |bo| {
+        if (std.mem.eql(u8, bo, "mosaic")) {
+            mosaic_boot = true;
+        } else if (std.mem.eql(u8, bo, "legacy") or std.mem.eql(u8, bo, "pass") or
+            std.mem.eql(u8, bo, "through") or std.mem.eql(u8, bo, "pass-through"))
+        {
+            turbo_boot.legacyRemoved();
+        } else {
+            std.debug.print("E_BAD_BOOT: unknown --boot '{s}' (only 'mosaic' exists; the old path was removed)\n", .{bo});
+            std.process.exit(2);
+        }
+    }
+
     var dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
     defer dir.close(io);
     // v24 plane split: carts may embed bulk assets (v11 ASSET trailer), so
@@ -426,6 +463,13 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("mosaic stream profile: zbuffer={} light3d={} fog3d={}\n", .{
         c.zbuf3d, c.light3d, c.fog3d,
     });
+    if (mosaic_boot) {
+        std.debug.print("{s}\n", .{turbo_boot.BOOT_LINE});
+        if (seed != 0) std.debug.print(
+            "turbo seed: {d} (mixed into the first 8 input words — the engine has no RNG seed hook)\n",
+            .{seed},
+        );
+    }
     // v93 slice 5: lock the float environment on this native entry (FTZ and
     // DAZ off) and restore the caller's value on exit. Wasm has no such
     // register, so the lock reports "not applicable" there.
@@ -1031,6 +1075,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
+    var sim_ns_total: u64 = 0;
     var frame: u32 = start_frame;
     while (frame < frames) : (frame += 1) {
         // deterministic live coding: swap the bytecode mid-run; entity +
@@ -1065,8 +1110,22 @@ pub fn main(init: std.process.Init) !void {
             snaps[frame / snap_every] = try tt.Snapshot.capture(arena, frame);
         }
 
-        c.wr32(c.ADDR_INPUT, if (noauto) 0 else autopilot(frame));
+        var input_word: u32 = if (noauto) 0 else autopilot(frame);
+        // v94: the seed enters the deterministic input stream (the engine has
+        // no RNG hook); same seed -> same timeline, other seed -> other game
+        if (mosaic_boot and seed != 0 and frame < 8) {
+            const mix: u32 = @truncate(seed *% 0x9E3779B97F4A7C15);
+            input_word ^= mix;
+        }
+        c.wr32(c.ADDR_INPUT, input_word);
+        const frame_t0: u64 = if (timings_flag) engine.nowNs() else 0;
         engine.frame();
+        const frame_dt: u64 = if (timings_flag) engine.nowNs() -| frame_t0 else 0;
+        if (timings_flag) sim_ns_total +|= frame_dt;
+        if (timings_flag and (frame == 0 or frame == frames / 2 or frame == frames - 1)) {
+            const ms: f64 = @as(f64, @floatFromInt(frame_dt)) / 1e6;
+            std.debug.print("turbo timing f={d} ms={d:.3}\n", .{ frame, ms });
+        }
 
         // pull exactly one frame of audio
         _ = audio.pull(&pcm);
@@ -1079,6 +1138,35 @@ pub fn main(init: std.process.Init) !void {
         if (want_hashes) {
             try main_hashes.append(arena, tt.stateHash(frame));
             try main_inputs.append(arena, c.rd32(c.ADDR_INPUT));
+        }
+        // v94: the three pictures (frame 0, the middle, the last) through the
+        // Mosaic plane — never through the old sprite pass-through
+        if (mosaic_boot and ppm_dir != null and (frame == 0 or frame == frames / 2 or frame == frames - 1)) {
+            const pd = ppm_dir.?;
+            // the caller names the directory; create it (the gate's tmp dirs
+            // do not exist yet, and a screenshot flag should not need mkdir)
+            dir.createDirPath(io, pd) catch {};
+            if (c.game_w > 0 and c.game_h > 0) {
+                const gw = c.game_w;
+                const gh = c.game_h;
+                const rgba = arena.alloc(u8, @as(usize, gw) * gh * 4) catch return error.OutOfMemory;
+                const np = turbo_boot.renderFrame(arena, gw, gh, rgba) catch 0;
+                if (np > 0) {
+                    const rgb = arena.alloc(u8, @as(usize, gw) * gh * 3) catch return error.OutOfMemory;
+                    for (0..@as(usize, gw) * gh) |px| {
+                        rgb[px * 3 + 0] = rgba[px * 4 + 0];
+                        rgb[px * 3 + 1] = rgba[px * 4 + 1];
+                        rgb[px * 3 + 2] = rgba[px * 4 + 2];
+                    }
+                    const phdr = std.fmt.allocPrint(arena, "P6\n{d} {d}\n255\n", .{ gw, gh }) catch return error.OutOfMemory;
+                    const whole = std.mem.concat(arena, u8, &.{ phdr, rgb }) catch return error.OutOfMemory;
+                    const path = std.fmt.allocPrint(arena, "{s}/turbo_f{d:0>4}.ppm", .{ pd, frame }) catch return error.OutOfMemory;
+                    try dir.writeFile(io, .{ .sub_path = path, .data = whole });
+                    std.debug.print("turbo frame {d}: {d} Mosaic prims -> {s} ({d}B)\n", .{ frame, np, path, whole.len });
+                } else {
+                    std.debug.print("turbo frame {d}: the Mosaic plane is empty (0 sprites drawn)\n", .{frame});
+                }
+            }
         }
 
         // periodic gameplay trace (score/lives/wave + entity census); adapts
@@ -1323,6 +1411,8 @@ pub fn main(init: std.process.Init) !void {
             var bins = present.buildStyleBinsAlloc(arena, cold, prep, &cam, &st) catch |e| return e;
             present.frameBinned(hits, cold, prep, &cam, &st, &bins, rgba);
             // v92 6.16: overlay the SPRITE draw list on the presented frame.
+            // v94: NOT for the Mosaic boot — that is the old pass-through route.
+            if (!mosaic_boot) {
             // Each instance is an axis-aligned quad: origin bx/by (Q24.8
             // screen), extent = sprite bbox (px) * scale (Q24.8). Texture
             // colour is the instance rgba (flat); rotation is ignored.
@@ -1372,6 +1462,7 @@ pub fn main(init: std.process.Init) !void {
                     }
                 }
             }
+            }
             // v92 6.18: overlay label glyph pixels from the engine's text plane.
             {
                 const ep = @import("engine.zig");
@@ -1404,6 +1495,18 @@ pub fn main(init: std.process.Init) !void {
         } else {
             std.debug.print("--ppm: no analytic plane in this cart (nothing presented)\n", .{});
         }
+    }
+
+    // v94: the final state hash (the determinism proof)
+    if (state_hash_flag) {
+        const last: u32 = if (frames > 0) frames - 1 else 0;
+        std.debug.print("state hash: 0x{X:0>16}\n", .{tt.stateHash(last)});
+    }
+    if (timings_flag) {
+        const total_ms: f64 = @as(f64, @floatFromInt(sim_ns_total)) / 1e6;
+        std.debug.print("turbo total frames={d} ms={d:.3} ms_per_frame={d:.3}\n", .{
+            n_sim, total_ms, total_ms / @as(f64, @floatFromInt(@max(n_sim, 1))),
+        });
     }
 
     // WAV out

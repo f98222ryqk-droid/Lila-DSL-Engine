@@ -2237,3 +2237,59 @@ Then the clean legs above.
 - `test_mosaic_culling.sh`: PASS
 - `test_mosaic_sat_runs.sh`: PASS
 - `test_mosaic_hdrp.sh`: PASS (5 corruptions caught first)
+
+## Mosaic slice 6: turbo_rush boots through Mosaic
+
+### The boot (`runtime/src/turbo_boot.zig`, `runtime/src/runner.zig`)
+- New flags: `--boot mosaic|legacy`, `--seed N`, `--state-hash`,
+  `--timings`, `--ppm-dir DIR`. The Mosaic boot is the DEFAULT for this
+  cart; `--boot legacy` (and `pass` / `pass-through` / `through`) prints
+  `E_LEGACY_PATH_REMOVED` and exits 2, and an unknown value prints
+  `E_BAD_BOOT` and exits 2. No request for the old path quietly works.
+- The picture is built from the cart's own sprite draw list: each instance
+  becomes ONE flat analytic DISC prim on the camera plane (albedo from the
+  instance rgba, radius from the sprite bbox x Q24.8 scale), then the
+  bridge builds the plane and `present.frame` renders it. The old sprite
+  overlay in the `--ppm` tail is skipped for this boot. This is an
+  ANALYTIC STAND-IN: flat discs/glows only; sprite textures, per-vertex
+  colour and mesh triangles are NOT represented.
+- Boot log, printed once: `boot: Mosaic analytic path — turbo_rush (sprite
+  discs + glows, no pass-through)`. The words "pass-through" appear only
+  in that line and in error lines; "sprite overlay" and "canvas" never
+  appear on a successful run.
+- The engine has no RNG seed hook, so `--seed N` mixes into the first 8
+  input words. That is a REAL seed here: seed 7 and seed 8 produce
+  different draw streams (3,576 vs 3,543 verts, different stream hash)
+  and different pictures, not just a different hash label.
+
+### 300 frames, twice, same seed
+- seed 7, 300 frames, two separate processes: state hash
+  **0x10C40DB5022A35A5** in both runs.
+- seed 8, 300 frames: **0x369672B37658EBA8** (different).
+- Three pictures at 512x384 P6: frame 0, 150 and 299 (589,839 B each);
+  frame 0 and frame 299 differ, and the last frame has 3,269 distinct
+  colours. I opened the last frame: it draws the sky and horizon with flat
+  analytic discs and bars (the HUD and coin shapes read; the racing world
+  does not, because meshes are not analytic prims here).
+
+### Timings, one clock, ReleaseFast, sum of `engine.frame()` only
+- frame 0 **0.710 ms**, frame 150 **0.398 ms**, frame 299 **0.390 ms**;
+- total **110.774 ms** over 300 frames, **0.369 ms/frame**.
+- The three picture renders are excluded from the per-frame timings (they
+  are a screenshot cost, not a frame cost), and the number is the engine
+  step only.
+
+### The gate (`scripts/test_turbo_rush_mosaic.sh`), corruption first
+- `--boot legacy` -> rc 2 with `E_LEGACY_PATH_REMOVED`.
+- seed 7 vs seed 8 -> different state hashes (the gate prints both).
+- Then: two 300-frame runs with equal hashes, the exact boot line, the
+  three timing lines and the total, three P6 512x384 pictures with at
+  least two different, and no "canvas"/"sprite overlay" mention. A missing
+  runner or cart is a loud failure, never a skip.
+
+### State of the repo
+- `run_diff.sh` still cannot run: `runtime/src/aot_all.zig` is not in this
+  tree. The whole-repository AOT check is UNPROVEN; only the slice-1
+  opcode AOT proof (C and LLVM, 60 frames, bit-identical) exists.
+- The turbo_rush picture is a stand-in (above); the cart itself is
+  unchanged and its textures are not sampled by the analytic pass.

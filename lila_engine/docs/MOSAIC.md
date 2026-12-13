@@ -1,5 +1,64 @@
 # MOSAIC (the analytic pass, v72) — born QUILL (v70–71)
 
+> **Status, as shipped (slices 1..6).** This document began as the v72 design
+> record; the sections below still describe the analytic pass itself. The
+> table here is the shipped state of the Mosaic run and the only part of this
+> file that speaks for the current tree.
+
+## Six slices, as shipped
+
+| slice | commit | files | gate | proven? |
+|---|---|---|---|---|
+| 1. rotors, octahedral normals, meshlets | `29c2644` | `runtime/src/rotor.zig`, `octa_normal.zig`, `meshlet.zig`, `draw_rotor_octa.zig` | `scripts/test_mosaic_rotors_meshlets.sh` | yes (oracle + AOT tiers) |
+| 2. octa encoder fix, loud skips, AOT proof | `de76e89` | `octa_normal.zig`, `scripts/render_gate.sh` | `scripts/render_gate.sh --strict` | yes (exit 0, no skips) |
+| 3. cheap and honest culling | `4f45855` | `runtime/src/culling.zig`, `line_edge.zig`, `ffast.zig` | `scripts/test_mosaic_culling.sh` | yes (exact walk match) |
+| 4. summed-area tables, eight-lane shading | `737c63c` | `runtime/src/sat.zig`, `shade_v8.zig` | `scripts/test_mosaic_sat_runs.sh` | yes (brute-force + scalar reference) |
+| 5. single-pass display epilogue | `6939fda` | `runtime/src/display_epilogue.zig`, `display_epilogue.wgsl` | `scripts/test_mosaic_hdrp.sh` | yes (Zig vs WGSL bytes, software renderer only) |
+| 6. turbo_rush boots through Mosaic | the slice-6 commit | `runtime/src/turbo_boot.zig`, `runtime/src/runner.zig` | `scripts/test_turbo_rush_mosaic.sh` | partly (deterministic boot; the picture is a stand-in) |
+
+## Opcodes
+
+| opcode | name | code | lives in | proven by |
+|---|---|---|---|---|
+| f32 fused multiply-add | `FMA_F32` | `0xE6` | `runtime/src/ffast.zig` (`fma`), the compiler's lowering | `test_mosaic_rotors_meshlets.sh` (AOT C + LLVM bit-identical), `test_fp_rules.sh` (only `ffast.fma` may call `@mulAdd`) |
+| rotor multiply | `ROTOR_MUL` | `0xE7` | `runtime/src/rotor.zig`, `draw_rotor_octa.zig` | `test_mosaic_rotors_meshlets.sh` |
+| rotor apply to a point | `ROTOR_PT` | `0xE8` | `runtime/src/rotor.zig`, `draw_rotor_octa.zig` | `test_mosaic_rotors_meshlets.sh` |
+| rotor apply to a normal | `ROTOR_NRM` | `0xE9` | `runtime/src/rotor.zig`, `draw_rotor_octa.zig` | `test_mosaic_rotors_meshlets.sh` |
+
+## Spec tables
+
+All rows are declared in `spec/render_spec.toml`; `cargo build` emits them
+into `compiler/src/gen_spec_registry.rs` and `runtime/src/gen_spec_registry.zig`.
+
+| table | what it declares | consumed in | proven by |
+|---|---|---|---|
+| `[[drawq_row]]` | the 24-byte draw-plane row (per archetype) | `runtime/src/lila_mosaic.zig` (`buildFromDrawq`, `frameFromDrawq`), `drawq_plane` | `render_gate.sh` (row->spec law, plane byte-identity) |
+| `[[drawq_kind]]` | the kind byte and its combos | `runtime/src/lila_mosaic.zig` | `render_gate.sh` (kind-combo smoke, loud refusal) |
+| `[[meshlet_row]]` | the 10-byte meshlet row | `runtime/src/meshlet.zig`, `octa_normal.zig` | `test_mosaic_rotors_meshlets.sh` |
+| `[[octahedral]]` | the 2-byte normal encoding | `runtime/src/octa_normal.zig` | `test_mosaic_rotors_meshlets.sh` (random 0.628702 deg, grid 0.632357 deg, limit 0.775306) |
+| `[[sat_table]]` | the f32 summed-area cell | `runtime/src/sat.zig` | `test_mosaic_sat_runs.sh` (100,000 rectangles vs f64) |
+| `[[fast_math]]` | the rsqrt variants and their error bounds | `runtime/src/ffast.zig`, `test_rsqrt.zig` | `test_mosaic_sat_runs.sh` (fails above a row's own bound) |
+| `[[epilogue]]` | the opt-in single-pass display order | `runtime/src/display_epilogue.zig`, `display_epilogue.wgsl` | `test_mosaic_hdrp.sh` |
+
+## Proven / not proven
+
+Proven by a gate: the octahedral and rotor laws against an independent
+oracle; the AOT and interpreter tiers agreeing for the new opcodes; the
+clamped tile walk matching the full walk; the table query matching an f64
+brute force; the eight-lane shade matching the scalar shade; the single-pass
+epilogue matching the five-pass epilogue; the WGSL twin matching Zig on
+Dawn + SwiftShader; turbo_rush booting 300 frames through Mosaic with a
+repeated state hash and the old path refused by name.
+
+Not proven: the whole-repository AOT check (`runtime/src/aot_all.zig` is not
+in this tree; only `run_diff.sh` needs it); WGSL byte identity on a real GPU
+(the measurement is software rendering only, so hardware may round
+differently); any speedup from the single-pass epilogue (it is 45.714 ms vs
+39.892 ms at 1920x1080); that the new display order reproduces the old
+picture (it does not: 1,119 pixels differ on a real frame); and the
+turbo_rush art (the Mosaic boot draws flat sprite discs and glows, not the
+game's textures or mesh triangles).
+
 The analytic rendering pass of the Mosaic graphics layer, rebuilt from
 zero after the AWF retirement and renamed MOSAIC in v72 by the author's
 word — it joins render.zig (Mosaic 2D), render3d.zig (Mosaic 3D) and
