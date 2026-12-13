@@ -418,6 +418,25 @@ grid already serves enter/exit collide, where the field is sparse.
   and the walk can decode. Then the OutArena world plane and the gate.
 - Goldens after the format change: see the run recorded below the milestone.
 
+### Milestone 6.2c — spawn-as-expression is a RUNTIME change (blocked)
+- The VM's `OP_SPAWN` arm (`runtime/src/vm.zig`, "result: none (statement)")
+  pops the init cells and DISCARDS the handle: `const handle = ent.spawn(t);`
+  is a local, never pushed on the VM stack. The bridge doc repeats the same
+  contract (`OP_SPAWN ... result: none (statement)`).
+- So `let kid = spawn Kid { ... };` cannot be made to work from the compiler:
+  any codegen form would read a stack cell that no instruction writes. This
+  turn was compiler-only, so (1) and (2) did not land and no tests were
+  added. Nothing in the compiler or runtime changed; goldens untouched.
+- Next turn, in order:
+  1. `vm.zig` OP_SPAWN: after `ent.spawn(t)`, push the handle (or 0xFFFFFFFF
+     on a denied spawn) onto the VM stack as ONE cell. The statement form
+     must then discard it: emit a POP after the statement (codegen change).
+  2. Expr::Spawn in the parser/checker/codegen (VT::Ent(ei)); codegen emits
+     the same OP_SPAWN and leaves the handle.
+  3. Spawn block `parent: <entity expr>`: checker types it against the
+     child's schema, codegen consumes the handle cell and Writes
+     `ParentIdx.pack(type, slot)` in the spawn path. Then the walk.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated
