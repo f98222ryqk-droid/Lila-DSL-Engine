@@ -1090,3 +1090,76 @@ constant guard. `LILA_GATE_TMP` honoured.
 **2d — WAITS FOR THE OWNER.** Moving the sections out of `c.mem` and
 narrowing the hash input must re-record all 90 state hashes and all 9
 snapshot hashes. Not started, not authorised, not touched.
+
+### v93 SLICE 3 — dynamic SimArena, 4 KiB root, history ring, schema swap
+**Item 2 STOPPED at its equality clause; items 1, 3, 4 delivered. Goldens
+NOT re-recorded (90/90 + 9/9 green).**
+
+**1. Dynamic SimArena carve — DONE.** `runtime/src/sim_arena.zig`: a
+monotonic bump allocator over the unused tail of the pool span
+(`pools.base + c.pool_len` to the image end). `carve(bytes, align)` returns
+`{base, len}`, rounded to 64 B; the cursor only grows, so spans cannot
+overlap. Full arena → `core.ERR_SIM_ARENA_FULL` (-35), no crash, no overrun
+(proven: the cursor never passes the limit). `beginFrame` /
+`resetTransients` ZERO the swept bytes and rewind — needed because the pool
+span is hashed state, so a stale scratch byte would move the state hash.
+Measured on the default map: base 2,007,040, limit 2,097,152, free 90,112 B.
+
+**2. 4 KiB dirty-page root — BUILT, EQUALITY CLAUSE IMPOSSIBLE.**
+`runtime/src/sim_root.zig`: the SimArena spans are folded as absolute 4 KiB
+windows (298 of them), each digest cached, dirty windows rehashed. Writes
+ride `core.markRange`, so a store the 256 B chain sees can never be missed.
+- The root equals its own full recompute on a real cart: **tree == full**
+  (`tree=93A72339531F866B full=93A72339531F866B`, `demo/diff_core` frame 30).
+- It does **NOT** equal `stateHashLegacy()`: `legacy=3D7E9F3EACF3E1A7`,
+  `tree=93A72339531F866B`, `legacy_eq=false`. This is not a bug: the legacy
+  hash is a STREAMING Wyhash over `frame || every byte || scalars`, and no
+  fold of per-window digests can reproduce a streaming value (the sponge
+  state depends on the whole prefix). The only way to make the equality
+  true is to hash every byte on every call — i.e. drop the dirty pages.
+  Per the slice rule I stopped here instead of faking or weakening it.
+  Decision needed from the owner (see the ask at the end).
+- The golden chain is untouched: the 4 KiB root is a SEPARATE function.
+
+**3. SimHistory ring — DONE.** Same file: 64 records `{frame, root, bytes}`,
+push, `recordGet(frame)` returning `error.OutsideWindow` outside the window,
+`windowFirst` / `windowLast`. Measured: pushing frames 0..99 leaves 64
+records, window = 36..99, lookup 99 → root 297, lookups 10 and 1000 →
+`error.OutsideWindow`. No list grows at runtime.
+
+**4. Schema swap — DONE.** `layout.fingerprint()` hashes the ACTUAL bases
+and lengths (a swap that only moves a region is otherwise invisible to the
+capacity-only `schemaSig`), `layout.isLegacy()` and `layout.swapTo()` (which
+rejects a table that does not fit or is not 64 B aligned: `ERR_LAYOUT_SWAP`
+-37). `engine.computeSchemaSig()` mixes the fingerprint in **only when the
+live table is not the legacy one**, so every legacy cart keeps the exact
+signature and therefore the exact snapshot bytes. Proven: swap moves
+`pools.base` by 64 → sig changes → an LSA1 image carrying the old sig is
+refused with `BadSchema`; installing the legacy table again makes the same
+image load (frame 42).
+
+**5. New gate `scripts/test_sim_arena_dynamic.sh`** — 6 own tests + the
+measured root on a real cart + goldens + map_print + the constant guard.
+
+**6. `map_print.zig`** now prints the carve cursor (base/cursor/limit/used/
+free/carves), the 4 KiB window count, and the history ring size.
+
+**Measured numbers (this turn):**
+- windows folded by the 4 KiB root: **298**
+- tree vs full recompute: **equal**; tree vs streaming legacy: **different**
+- carve arena: **90,112 B free** after the pools cursor
+- ring: **64** records, window 36..99 after 100 pushes
+- snapshot refusal: `BadSchema` under a swapped table, loads again after
+
+**Gate numbers (all re-run after the final `build_engine.sh`):**
+- `cargo test --release` → 371 lib + 195 bin = **566 passed, 0 failed**.
+- `test_state_gate.sh` → **90/90** state, **9/9** snapshot (NOT re-recorded).
+- `test_sim_arena_dynamic.sh` → **PASS** (6 own tests).
+- `test_layout.sh` → 12 tests + guard, 58 sources scanned.
+- `test_fp_rules.sh` → PASS.
+- `test_out_arena.sh` → PASS (38,760 verts).
+- `build_engine.sh` → **rc=0**.
+- The other 10 gate scripts → all rc=0.
+
+**2d still waits for the owner** (move the sections out of `c.mem` + narrow
+the hash input, which must re-record 90 + 9).

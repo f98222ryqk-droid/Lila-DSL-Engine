@@ -743,6 +743,9 @@ pub inline fn markRange(addr: u32, len: u32) void {
         page_dirty[p] = 1;
         if (delta_tracking) snap_page_dirty[p] = 1;
     }
+    // v93 slice 3: the 4 KiB SimArena root rides the same write surface, so
+    // a store the 256 B chain sees can never be missed by the 4 KiB root.
+    @import("sim_root.zig").mark(addr, len);
 }
 
 /// Rehash everything on the next stateHash: restore/load paths call this
@@ -1179,6 +1182,12 @@ pub const ERR_LIMIT_ASSET: i32 = -27; // v24: embedded asset blob exceeds the pr
 pub const ERR_LIMIT_DRAWQ: i32 = -28; // v78: drawq ring table exceeds the plane / slot limits (Staged-B)
 /// v93 slice 2: an OutArena section hit its hard cap (out_arena.zig).
 pub const ERR_LIMIT_OUT_ARENA: i32 = -34;
+/// v93 slice 3: the SimArena bump carve has no room left (sim_arena.zig).
+pub const ERR_SIM_ARENA_FULL: i32 = -35;
+/// v93 slice 3: a history lookup fell outside the ring window.
+pub const ERR_HISTORY_WINDOW: i32 = -36;
+/// v93 slice 3: a layout swap produced a table that does not fit the image.
+pub const ERR_LAYOUT_SWAP: i32 = -37;
 
 // ---------------- engine diagnostics (v6) ----------------
 // Runtime counters surfaced to hosts via wasm exports — the same class of

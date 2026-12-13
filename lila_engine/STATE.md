@@ -162,3 +162,12 @@ Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; f
   **38,760 verts in one frame**, 0 drops. New gate `test_out_arena.sh`.
 - Goldens untouched: 90/90 + 9/9. 2d (real move + hash narrowing) NOT done —
   needs the owner's re-bless approval.
+
+## v93 slice 3 (2026-12-13)
+- SimArena bump carve (`sim_arena.zig`, 90,112 B free, clear full error),
+  4 KiB dirty-page root (`sim_root.zig`, 298 windows, tree==full), 64-entry
+  SimHistory ring (outside → error), runtime layout swap with a fingerprint
+  that only changes the sig off the legacy map.
+- Item 2's "root == stateHashLegacy" is impossible (streaming vs tree):
+  measured `tree=93A72339531F866B legacy=3D7E9F3EACF3E1A7`. Not faked.
+- Goldens untouched: 90/90 + 9/9. 2d waits for the owner.

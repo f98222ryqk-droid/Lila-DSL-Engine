@@ -563,6 +563,14 @@ pub fn computeSchemaSig() u64 {
         h = hashBytes(h, std.mem.asBytes(&c.arr_wide[i]));
         h = hashBytes(h, std.mem.asBytes(&c.arr_ent[i]));
     }
+    // v93 slice 3: a RUNTIME layout swap must invalidate snapshots taken
+    // under the old map. The layout fingerprint is mixed in ONLY when the
+    // live table is not the legacy one, so every legacy cart keeps the exact
+    // signature (and therefore the exact snapshot bytes) it had before.
+    if (!layout.isLegacy()) {
+        const fp = layout.fingerprint(&layout.current);
+        h = hashBytes(h, std.mem.asBytes(&fp));
+    }
     return h;
 }
 

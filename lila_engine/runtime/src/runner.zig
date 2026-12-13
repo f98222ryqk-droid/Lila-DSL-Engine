@@ -1119,6 +1119,18 @@ pub fn main(init: std.process.Init) !void {
         }
         // v93 slice 2c: read the LAST vertex back through the one accessor —
         // this is the proof the overflow bytes landed where they should.
+        // v93 slice 3: the 4 KiB dirty root vs its full recompute vs the
+        // legacy streaming hash — measured on a REAL cart, printed once.
+        if (probe_flag and frame == frames - 1) {
+            const sr = @import("sim_root.zig");
+            const fno = c.rd32(c.ADDR_FRAME);
+            const tree = sr.root(fno);
+            const full = sr.fullRoot(fno);
+            const legacy = tt.stateHashLegacy(fno);
+            std.debug.print("simroot: frame={d} windows={d} tree={X} full={X} legacy={X} tree_eq_full={} legacy_eq={}\n", .{
+                fno, sr.windowCount(), tree, full, legacy, tree == full, tree == legacy,
+            });
+        }
         if (probe_flag and frame == frames - 1) {
             const render = @import("render.zig");
             const n = render.streamCount();

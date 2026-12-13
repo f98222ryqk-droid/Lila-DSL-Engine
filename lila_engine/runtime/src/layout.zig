@@ -299,6 +299,32 @@ pub fn installLegacy() void {
     current = LayoutTable.legacyDefault();
 }
 
+/// v93 slice 3 — a fingerprint of the ACTUAL bases and lengths, so a swap
+/// that only moves a region is still detectable (schemaSig covers the
+/// capacities, not where they land).
+pub fn fingerprint(t: *const LayoutTable) u64 {
+    var h = std.hash.Wyhash.init(0x6C61796F); // "layo"
+    for (t.regions()) |r| {
+        h.update(std.mem.asBytes(&r.base));
+        h.update(std.mem.asBytes(&r.len));
+    }
+    return h.final();
+}
+
+/// True when the LIVE table is bit-for-bit the legacy map. Every path that
+/// must stay byte-identical for old carts asks this first.
+pub fn isLegacy() bool {
+    return fingerprint(&current) == fingerprint(&LayoutTable.legacyDefault());
+}
+
+/// Swap the live table at runtime (v93 slice 3). Rejects a table that does
+/// not fit the image, so a bad swap can never address outside c.mem.
+pub fn swapTo(t: LayoutTable) i32 {
+    if (!t.fits() or !t.aligned()) return c.ERR_LAYOUT_SWAP;
+    current = t;
+    return c.ERR_OK;
+}
+
 /// Bookkeeping view of the hashed simulation spans, in the order they are
 /// HASHED (not the order they are laid out — CODE sits between the cold
 /// planes and GARR). Sizes only; the byte-moving carve is deliberately not

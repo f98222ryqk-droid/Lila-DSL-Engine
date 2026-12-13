@@ -53,6 +53,19 @@ pub fn main() void {
             row.name, row.r.base, row.r.end(), row.r.len, row.used,
         });
     }
+    // v93 slice 3: the SimArena bump carve, the 4 KiB page count and the
+    // history ring — all three are reporting only.
+    const sa = @import("sim_arena.zig");
+    const sr = @import("sim_root.zig");
+    sa.init();
+    sr.invalidateAll();
+    std.debug.print("\nSimArena carve:\n", .{});
+    std.debug.print("  base={d} cursor={d} limit={d} used={d} free={d} carves={d}\n", .{
+        sa.frame_start, sa.cursor, sa.limit, sa.used(), sa.free(), sa.carves,
+    });
+    std.debug.print("  4 KiB windows={d} (dirty now {d})\n", .{ sr.windowCount(), sr.dirtyCount() });
+    std.debug.print("  history ring={d} records\n", .{sa.RING});
+
     // the two sections outside the image: their base is a real pointer, not
     // an in-image offset (0 = not reserved yet)
     for ([_]layout.Section{ .spatial_grid, .transients }) |s| {
