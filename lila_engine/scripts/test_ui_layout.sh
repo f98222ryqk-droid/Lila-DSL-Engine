@@ -36,6 +36,38 @@ r = subprocess.run(["./compiler/target/release/lilac", "build", "/tmp/lila_ui/ba
 msg = (r.stdout + r.stderr).strip().splitlines()[0] if (r.stdout + r.stderr).strip() else ""
 print(f"rejection: {msg}")
 ok = ok and r.returncode != 0 and "anchor must be 0..8 or a name" in msg
-print("PASS: vbox/hbox sizes, named anchor, bars, rejection" if ok else "FAIL: UI layout")
+# v92 6.16: the PPM writer rasterizes the sprite draw list; bars + children must show.
+night = "/tmp/lila_ui/night.ppm"
+subprocess.run(["./compiler/target/release/lilac", "build", "demo/night_scene.lila", "-o", "/tmp/lila_ui/night.libyte"], check=True, capture_output=True)
+subprocess.run(["runtime/runner", "/tmp/lila_ui/night.libyte", "--frames", "61", "--ppm", night], check=True, capture_output=True)
+raw = open(night, "rb").read()
+toks = []; i = 0
+while len(toks) < 4:
+    while raw[i:i+1].isspace(): i += 1
+    j = i
+    while not raw[j:j+1].isspace(): j += 1
+    toks.append(raw[i:j]); i = j
+i += 1
+pw, ph = int(toks[1]), int(toks[2]); pix = raw[i:]
+def nonbg(x0, y0, x1, y1, thr=8):
+    n = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            o = (y * pw + x) * 3
+            if pix[o] > thr or pix[o+1] > thr or pix[o+2] > thr: n += 1
+    return n
+def diffbox(cx, cy, rad=8):
+    n = 0
+    for y in range(cy-rad, cy+rad):
+        for x in range(cx-rad, cx+rad):
+            o = (y*pw+x)*3; u = ((y-rad-2)*pw+x)*3
+            if abs(pix[o]-pix[u]) > 10 or abs(pix[o+1]-pix[u+1]) > 10 or abs(pix[o+2]-pix[u+2]) > 10: n += 1
+    return n
+bar_px = nonbg(24, 200, 64, 210)
+c1 = diffbox(162, 60); c2 = diffbox(284, 90)
+print(f"PPM bar rect lit px = {bar_px} (expect 400)")
+print(f"PPM child1 marker px = {c1}, child2 marker px = {c2} (expect > 0 each)")
+ok = ok and bar_px == 400 and c1 > 0 and c2 > 0
+print("PASS: vbox/hbox sizes, named anchor, bars, rejection, PPM bar+children" if ok else "FAIL: UI layout")
 sys.exit(0 if ok else 1)
 PY

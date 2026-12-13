@@ -1230,6 +1230,56 @@ pub fn main(init: std.process.Init) !void {
             // (O(1..tens) per pixel) instead of the whole plane (O(N))
             var bins = present.buildStyleBinsAlloc(arena, cold, prep, &cam, &st) catch |e| return e;
             present.frameBinned(hits, cold, prep, &cam, &st, &bins, rgba);
+            // v92 6.16: overlay the SPRITE draw list on the presented frame.
+            // Each instance is an axis-aligned quad: origin bx/by (Q24.8
+            // screen), extent = sprite bbox (px) * scale (Q24.8). Texture
+            // colour is the instance rgba (flat); rotation is ignored.
+            {
+                const dl = @import("drawlist.zig");
+                const ho = @import("hostopt.zig");
+                const n = dl.count();
+                var ii: u32 = 0;
+                while (ii < n) : (ii += 1) {
+                    const inst = dl.rawPtr()[ii];
+                    const nv = ho.spriteVertCount(inst.sprite);
+                    const vp = ho.spriteVerts(inst.sprite);
+                    if (nv <= 0 or vp == null) continue;
+                    const verts = vp.?;
+                    var minx: i32 = 0x7FFFFFFF; var maxx: i32 = -0x7FFFFFFF;
+                    var miny: i32 = 0x7FFFFFFF; var maxy: i32 = -0x7FFFFFFF;
+                    var k: i32 = 0;
+                    while (k < nv) : (k += 1) {
+                        const o: usize = @as(usize, @intCast(k)) * 14;
+                        const px: i32 = @as(i16, @bitCast(@as(u16, verts[o]) | (@as(u16, verts[o + 1]) << 8)));
+                        const py: i32 = @as(i16, @bitCast(@as(u16, verts[o + 2]) | (@as(u16, verts[o + 3]) << 8)));
+                        minx = @min(minx, px); maxx = @max(maxx, px);
+                        miny = @min(miny, py); maxy = @max(maxy, py);
+                    }
+                    const sc: f32 = @as(f32, @floatFromInt(inst.scale)) / 256.0;
+                    const ox: f32 = @as(f32, @floatFromInt(inst.bx >> 8));
+                    const oy: f32 = @as(f32, @floatFromInt(inst.by >> 8));
+                    const x_start: i32 = @intFromFloat(ox + @as(f32, @floatFromInt(minx)) * sc);
+                    const y_start: i32 = @intFromFloat(oy + @as(f32, @floatFromInt(miny)) * sc);
+                    const w_px: i32 = @intFromFloat(@as(f32, @floatFromInt(maxx - minx)) * sc);
+                    const h_px: i32 = @intFromFloat(@as(f32, @floatFromInt(maxy - miny)) * sc);
+                    const colr: u32 = inst.rgba;
+                    var yy: i32 = 0;
+                    while (yy < h_px) : (yy += 1) {
+                        const y = y_start + yy;
+                        if (y < 0 or y >= @as(i32, @intCast(gh))) continue;
+                        var xx: i32 = 0;
+                        while (xx < w_px) : (xx += 1) {
+                            const x = x_start + xx;
+                            if (x < 0 or x >= @as(i32, @intCast(gw))) continue;
+                            const o = (@as(usize, @intCast(y)) * gw + @as(usize, @intCast(x))) * 4;
+                            rgba[o] = @truncate(colr >> 24);
+                            rgba[o + 1] = @truncate(colr >> 16);
+                            rgba[o + 2] = @truncate(colr >> 8);
+                            rgba[o + 3] = 255;
+                        }
+                    }
+                }
+            }
             const rgb = arena.alloc(u8, gw * gh * 3) catch |e| return e;
             for (0..gw * gh) |px| {
                 rgb[px * 3 + 0] = rgba[px * 4 + 0];

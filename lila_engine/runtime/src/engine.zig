@@ -3,7 +3,8 @@
 
 const std = @import("std");
 const c = @import("core.zig");
-const drawq_plane = @import("drawq_plane.zig"); // v78: the analytic draw plane (Staged-B)
+const drawq_plane = @import("drawq_plane.zig");
+const drawlist = @import("drawlist.zig"); // v92 6.16: bars as sprite quads // v78: the analytic draw plane (Staged-B)
 const loader = @import("loader.zig");
 const vm = @import("vm.zig");
 const ent = @import("entity.zig");
@@ -841,19 +842,19 @@ fn uiLayoutPass() void {
                 const wpx = @divTrunc(c.ui_w[at] * c.ui_bar[at], 256);
                 const hpx = c.ui_h[at];
                 fillRectPx(@divTrunc(scene_world[at][0], 256), @divTrunc(scene_world[at][1], 256), wpx, hpx);
-                // v92 6.15: also emit the bar into the drawq plane (slot 0)
-                // as a row of boxes/glows, so --ppm shows it. Guarded: a cart
-                // with no drawq slot keeps the pixel-plane-only behaviour.
-                if (drawq_plane.slotCount_all() > 0 and hpx > 0 and wpx > 0) {
-                    const x0: f32 = @floatFromInt(@divTrunc(scene_world[at][0], 256));
-                    const y0: f32 = @floatFromInt(@divTrunc(scene_world[at][1], 256));
-                    const r: f32 = @as(f32, @floatFromInt(hpx)) / 2.0;
-                    const cy = y0 + r;
-                    var cx = x0 + r;
-                    const x_end = x0 + @as(f32, @floatFromInt(wpx));
-                    while (cx - r < x_end) {
-                        drawq_plane.append(0, .{ .cx = cx, .cy = cy, .cz = 0, .r = r, .rgba = 0xFF55DD88, .token = 0 });
-                        cx += r * 2.0;
+                // v92 6.16: emit the bar into the SPRITE draw list (not
+                // drawq): one quad per height-sized block, sprite 0, scale
+                // chosen for a 2-unit quad so each block is h x h pixels.
+                // The PPM writer rasterizes these instances directly.
+                if (drawlist.count() < 200000 and hpx > 0 and wpx > 0) {
+                    const x0: i32 = @divTrunc(scene_world[at][0], 256);
+                    const y0: i32 = @divTrunc(scene_world[at][1], 256);
+                    const sc: i32 = hpx * 128; // 2-unit quad -> h px
+                    var bx: i32 = x0;
+                    const x_end = x0 + wpx;
+                    while (bx < x_end) {
+                        _ = drawlist.append(bx * 256, y0 * 256, sc, 0xFF55DD88, 0, 0);
+                        bx += hpx;
                     }
                 }
             } else if (kind == 3) {

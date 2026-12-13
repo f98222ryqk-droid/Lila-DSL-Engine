@@ -771,3 +771,16 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
   No sprite rasterizer added.
 - label: not implemented.
 - Honest status: picture still only the sky glow rows.
+
+### Milestone 6.16 — PPM rasterizes the sprite draw list — GREEN
+- Route: the `--ppm` writer now overlays drawlist instances (render.drawSprite
+  capture) as axis-aligned rects, clipped. Extent = sprite vert bbox * scale;
+  colour = instance rgba (flat, no texture sampling); rotation ignored.
+- Bars are emitted into the sprite draw list from uiLayoutPass as sprite-0
+  quads (one per bar-height block); the drawq row attempt is removed.
+- PPM proof: bar rect (24,200)-(64,210) has exactly 400 non-background px;
+  child1/child2 markers at (162,60)/(284,90) diff 21/16 px. Gate checks all
+  three in scripts/test_ui_layout.sh.
+- Text label in a container is still NOT implemented; the anchored Hud
+  entity still draws at its own x/y (anchor world is layout/probe only).
+- night_scene3.ppm 230415 B; goldens 90/90 + 9/9; all gates green.
