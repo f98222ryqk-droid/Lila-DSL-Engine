@@ -1,0 +1,23 @@
+// v92 6.9: two tracks on ONE entity, independent.
+//   #bob  (position, rate 1): keys (0,0)(32,80)(64,0)
+//   #grow (scale,    rate 2): keys (0,0)(64,256)(128,0) -> 0,1.0,0 at 0/32/64
+game { title: "SCENE-TRACKS"  width: 256  height: 256  wrap: false  capacity { entities: 16 } }
+
+entity E { x: fixed  y: fixed  vx: fixed  vy: fixed  scale: fixed }
+
+sprite #dot (2) { poly [ -1,-1, 1,-1, 1,1, -1,1 ] fill: 0xFFFFFF }
+
+anim #bob  { keys: [ (0,0), (32,80), (64,0) ] }
+anim #grow { keys: [ (0,0), (64,256), (128,0) ] }
+
+global { t: u16 = 0 }
+
+fn update() { t += 1; }
+
+fn draw(e: E) {
+  let k = int(t) - 1;
+  draw(#dot, e.x, e.y + anim(#bob, k), 0, anim(#grow, k * 2), 0xFFFFFFFF);
+}
+
+fn init() { spawn E { x: 4.0, y: 10.0, scale: 1.0 }; }
+fn draw() { }

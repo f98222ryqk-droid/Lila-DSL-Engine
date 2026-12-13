@@ -658,3 +658,13 @@ the two builds and the fusion/extra tables.
   shape, no hash moved — no re-bless).
 - Engine has still NO anim modes (Hermite only); pingpong does not exist.
 - Second property track (scale at its own rate): TODO next.
+
+### MORNING REPORT — `compress_anim` epsilon bug
+`compress_anim` converts anim key values to VALUE units (raw/256), but the
+RDP simplification epsilon was `2.0/256.0*256.0` = **2.0 VALUE units**. That
+is 256x too large: any key span below 2.0 looked like noise, so curves were
+flattened to ONE segment and evaluated to their endpoints (often 0). `anim`
+was therefore **silently flat in every shipped demo**, not just new carts.
+Fix: epsilon `2.0/256.0` (2 raw Q24.8 units in value space). Locked by
+`scripts/test_anim.sh` (nseg≥2, samples 0/52/80) and by two independent
+tracks (position rate 1: 0/80/0; scale rate 2: 0/256/0).
