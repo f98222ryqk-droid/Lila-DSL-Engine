@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x922ecb8ec72dd657 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xc191ac77698aa0f3 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 // SYNTHESIZED GATE HARNESS (R3): one test family per feature block —
 // boundary probes derived from the spec's own numeric limits, driven
@@ -475,7 +475,7 @@ fn host_intrinsics_pin_the_zig_registry() {
 // [[style_node]] gates — boundary probes through the REAL parser
 // (auto-derived from the spec's numeric limits + the explicit probe lists)
 // ---------------------------------------------------------------------------
-/// [spec/render_spec.toml:1658] style_node light — the declared limits ARE the parser's
+/// [spec/render_spec.toml:1661] style_node light — the declared limits ARE the parser's
 #[test]
 fn style_node_light_probes() {
     // max_bands = 8: 8 ascending bands parse, 9 refuse
@@ -485,25 +485,25 @@ fn style_node_light_probes() {
     assert_refused("light: bogus 0.5;", "spec probe_refused", "cel");
 }
 
-/// [spec/render_spec.toml:1671] style_node sun — the declared limits ARE the parser's
+/// [spec/render_spec.toml:1674] style_node sun — the declared limits ARE the parser's
 #[test]
 fn style_node_sun_probes() {
     assert_refused("sun: 0 0 0;", "spec probe_refused", "sun");
 }
 
-/// [spec/render_spec.toml:1680] style_node ramp — the declared limits ARE the parser's
+/// [spec/render_spec.toml:1683] style_node ramp — the declared limits ARE the parser's
 #[test]
 fn style_node_ramp_probes() {
 }
 
-/// [spec/render_spec.toml:1686] style_node fog — the declared limits ARE the parser's
+/// [spec/render_spec.toml:1689] style_node fog — the declared limits ARE the parser's
 #[test]
 fn style_node_fog_probes() {
     assert_refused("fog: 0x8090A8 6.0 5.0;", "spec probe_refused", "fog");
     assert_refused("fog: 0x8090A8 -1.0 5.0;", "spec probe_refused", "fog");
 }
 
-/// [spec/render_spec.toml:1696] style_node quantize — the declared limits ARE the parser's
+/// [spec/render_spec.toml:1699] style_node quantize — the declared limits ARE the parser's
 #[test]
 fn style_node_quantize_probes() {
     // levels 2..=256: both edges parse, both neighbors refuse

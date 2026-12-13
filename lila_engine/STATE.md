@@ -323,3 +323,34 @@ matches nothing in the source, so it is recorded as measured, not as "7".
 6. **The Auto-FMA pass only touches constant sites.** A mul-add with a
    non-constant operand is skipped (1 fused, 1 skipped in the gate), so the
    fusion is not a general rewrite rule.
+
+### Mosaic slice 2 — ledger row (rotors, octahedral normals, meshlets)
+- **Octahedral normal, 2 bytes.** Worst angular error measured over 100,000
+  random unit normals: **0.628702 deg**; over the worst-case cube-face grid
+  (edges + both diagonals + corners + poles, 18,482 normals):
+  **0.632357 deg**. The layout's own covering-radius limit is
+  `2*sqrt(3/N)` with `N = 256^2` directions = **0.775306 deg**; the gate
+  bound is **1.05x = 0.814072 deg** and is computed from `bytes` on every
+  run, so it tightens itself if the map improves. Decoded normals are unit
+  inside 1.192e-7. Encoder: the standard octahedral map plus a 3x3
+  cell-refinement search at pack time (the naive cell lost a full pitch at
+  the fold diagonals: 0.9355 deg before the fix).
+- **Rotors.** Oracle vs an independent f64 Rodrigues matrix, 2,000 random
+  rotations: 4.311e-7 max absolute (2.1e-5 deg). Norm drift over 10,000
+  compositions: 1.192e-7. Opcodes ROTOR_MUL 0xE7, ROTOR_PT 0xE8,
+  ROTOR_NRM 0xE9; AOT C and LLVM arms both bit-identical to the
+  interpreter over 60 frames (FMA_F32 0xE6 included).
+- **10-byte meshlet.** `id u16 | vert_first u16 | vert_count u8 |
+  tri_count u8 | center i8[3] (Q2) | radius u8 (Q2, rounded up)`;
+  1,000-meshlet stream: ids and bounds round-trip, overlaps 0.
+- **Skip ledger (loud, not hidden).** `render_gate.sh` prints and counts
+  three skipped suites, all absent at 4c5d4a5:
+  `runtime/src/test_present.zig`, `runtime/src/test_render_v2.zig`,
+  `runtime/src/test_mosaic_analytic.zig`. Default mode exits 0 with the
+  skips printed; `--strict` exits 1. `runtime/src/aot_all.zig` is absent
+  too, so `run_diff.sh` cannot run; the rotor/FMA AOT bit-identity proof
+  is taken by the slice-2 gate through the C and LLVM arms directly.
+- **Unproven on purpose:** the three skipped suites above, and
+  `run_diff.sh`'s whole-corpus differential (needs `aot_all.zig`). The
+  four-opcode AOT bit-identity is proven; the rest of the corpus is not
+  re-run through that harness in this tree.

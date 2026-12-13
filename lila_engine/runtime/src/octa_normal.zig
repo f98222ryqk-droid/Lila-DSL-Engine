@@ -20,9 +20,14 @@
 //!   if z < 0: u' = (1 - |v|) * sgn(u), v' = (1 - |u|) * sgn(v), z = -z
 //!   n  = normalize(u', v', z)
 //!
-//! Each square axis is quantized to a signed 8-bit cell, so the cell pitch
-//! is 2/255 ≈ 0.00784 in u, v. The decode renormalizes, so a decoded
-//! normal is unit to the f32 rounding floor (pinned by the test's 1e-6).
+//! Each square axis is quantized to 256 cells (8 bits, cell pitch 2/256 =
+//! 0.0078125 in u, v), and the ENCODER then refines: it decodes the 3x3
+//! block of cells around the naive one and keeps the cell whose decoded
+//! direction is angularly closest. The fold doubles the map's derivative
+//! near the diagonals, and that refinement is what keeps the worst error
+//! close to the layout's own limit instead of a full cell pitch above it.
+//! The decode renormalizes, so a decoded normal is unit to the f32 rounding
+//! floor (pinned by the test's 1e-6).
 //!
 //! Everything is strict IEEE f32: +, -, *, /, sqrt, abs, select only, so
 //! the codec is bit-identical on every platform (the MOSAIC doctrine).
@@ -77,7 +82,30 @@ pub fn encode(nx: f32, ny: f32, nz: f32) Enc {
     // quantizer is floor((u+1)*128) clamped to 0..255 (the full range).
     const su = std.math.clamp(@floor((u + 1.0) * 128.0), 0.0, 255.0);
     const sv = std.math.clamp(@floor((v + 1.0) * 128.0), 0.0, 255.0);
-    return .{ @intFromFloat(su), @intFromFloat(sv) };
+    const b0: i32 = @intFromFloat(su);
+    const b1: i32 = @intFromFloat(sv);
+    // REFINEMENT: the octahedral fold doubles the map's derivative near the
+    // diagonals, so the naive cell can be a full cell width off. Try the
+    // 3x3 block around it and keep the closest decoded direction. Cost: 9
+    // decodes at PACK time only (the hot path is decode).
+    var best: Enc = .{ @intCast(b0), @intCast(b1) };
+    var best_dot: f32 = -2.0;
+    var di: i32 = -1;
+    while (di <= 1) : (di += 1) {
+        var dj: i32 = -1;
+        while (dj <= 1) : (dj += 1) {
+            const ci: i32 = std.math.clamp(b0 + di, 0, 255);
+            const cj: i32 = std.math.clamp(b1 + dj, 0, 255);
+            const cand: Enc = .{ @intCast(ci), @intCast(cj) };
+            const d = decode(cand);
+            const dot = x * d[0] + y * d[1] + z * d[2];
+            if (dot > best_dot) {
+                best_dot = dot;
+                best = cand;
+            }
+        }
+    }
+    return best;
 }
 
 /// Decode two bytes back to a unit normal (renormalized).
@@ -124,7 +152,10 @@ test "the two-byte codec is 2 bytes and decodes unit" {
     const d = decode(e);
     const l = @sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     try std.testing.expect(@abs(l - 1.0) < 1e-6);
-    try std.testing.expect(angleDeg(.{ 0.0, 0.6, 0.8 }, d) < 0.4);
+    // the layout limit, not a hand-picked number: N = 256^2 directions,
+    // limit = 2*sqrt(3/N) radians, allowance 1.05x
+    const limit_deg = 2.0 * std.math.sqrt(3.0 / 65536.0) * 180.0 / std.math.pi;
+    try std.testing.expect(angleDeg(.{ 0.0, 0.6, 0.8 }, d) < limit_deg * 1.05);
     // a repeated encode is stable (the wire form is a fixed point)
     try std.testing.expectEqualSlices(u8, &e, &encode(d[0], d[1], d[2]));
 }

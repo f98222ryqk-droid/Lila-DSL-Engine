@@ -2476,6 +2476,9 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_f32_mul(i32, i32)",
     "declare i32 @lila_f32_div(i32, i32)",
     "declare i32 @lila_f32_sqrt(i32)",
+    // v93 slice 6: the fused multiply-add leaf (ROTOR ops reuse it never;
+    // the FMA opcode calls it). Missing here once broke the LLVM arm.
+    "declare i32 @lila_f32_fma(i32, i32, i32)",
     "declare i32 @lila_f32_eq(i32, i32)",
     "declare i32 @lila_f32_ne(i32, i32)",
     "declare i32 @lila_f32_lt(i32, i32)",

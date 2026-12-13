@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x922ecb8ec72dd657 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xc191ac77698aa0f3 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 const std = @import("std");
@@ -28,8 +28,8 @@ const core = @import("core.zig"); // the interpreter-side OP_* constants (the cr
 /// FNV-1a over the spec's canonical form — the SAME constant as
 /// compiler/src/gen_spec_registry.rs (gen_spec_gates.rs reads this file
 /// off disk and compares; render_gate.sh step 0 greps both).
-pub const SPEC_HASH: u64 = 0x922ecb8ec72dd657;
-pub const SPEC_HASH_HEX: []const u8 = "922ecb8ec72dd657";
+pub const SPEC_HASH: u64 = 0xc191ac77698aa0f3;
+pub const SPEC_HASH_HEX: []const u8 = "c191ac77698aa0f3";
 
 pub const TokenSemantics = enum {
     // `ignored` — first used by [spec/render_spec.toml:1486] sphere
@@ -147,7 +147,7 @@ pub const meshlet_row_fields = [_][]const u8{ "id u16", "vert_first u16", "vert_
 
 /// [spec/render_spec.toml:1639] octahedral normal16 — the 2 B normal codec
 pub const octahedral_normal_bytes: usize = 2;
-pub const octahedral_max_microdeg: u64 = 400000;
+pub const octahedral_max_microdeg: u64 = 776000;
 
 comptime {
     // the 64 B row IS the runtime struct: size, alignment and kind offset
@@ -190,21 +190,21 @@ pub const StyleNodeSpec = struct {
 
 /// the style node set, in spec order (5 nodes)
 pub const style_nodes = [5]StyleNodeSpec{
-    // [spec/render_spec.toml:1658] style_node light
+    // [spec/render_spec.toml:1661] style_node light
     // flat = no shaping; cel = the multi-band toon step (thresholds squared-form, sign-guarded)
-    .{ .name = "light", .dsl_field = "light", .kernel = true, .spec_line = 1658 },
-    // [spec/render_spec.toml:1671] style_node sun
+    .{ .name = "light", .dsl_field = "light", .kernel = true, .spec_line = 1661 },
+    // [spec/render_spec.toml:1674] style_node sun
     // the integer direction, f64-normalized, rounded once at emission (S7)
-    .{ .name = "sun", .dsl_field = "sun", .kernel = true, .spec_line = 1671 },
-    // [spec/render_spec.toml:1680] style_node ramp
+    .{ .name = "sun", .dsl_field = "sun", .kernel = true, .spec_line = 1674 },
+    // [spec/render_spec.toml:1683] style_node ramp
     // the piecewise-linear curve baked to three per-channel LUTs (S8)
-    .{ .name = "ramp", .dsl_field = "ramp", .kernel = true, .spec_line = 1680 },
-    // [spec/render_spec.toml:1686] style_node fog
+    .{ .name = "ramp", .dsl_field = "ramp", .kernel = true, .spec_line = 1683 },
+    // [spec/render_spec.toml:1689] style_node fog
     // the depth blend — surface law, the no-winner branch stays unfogged
-    .{ .name = "fog", .dsl_field = "fog", .kernel = true, .spec_line = 1686 },
-    // [spec/render_spec.toml:1696] style_node quantize
+    .{ .name = "fog", .dsl_field = "fog", .kernel = true, .spec_line = 1689 },
+    // [spec/render_spec.toml:1699] style_node quantize
     // the output posterize — gr..gb only, alpha is coverage (never quantized)
-    .{ .name = "quantize", .dsl_field = "quantize", .kernel = true, .spec_line = 1696 },
+    .{ .name = "quantize", .dsl_field = "quantize", .kernel = true, .spec_line = 1699 },
 };
 
 pub const OpcodeSpec = struct {

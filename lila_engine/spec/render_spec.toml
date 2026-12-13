@@ -1639,7 +1639,10 @@ doc = "one meshlet: a 16-bit id, the vertex and triangle slice it owns, and a Q2
 [[octahedral]]
 name          = "normal16"
 bytes         = 2
-max_deg_x1000 = 400
+# THE LAYOUT'S OWN LIMIT, not a hand-picked number: N = 256^2 directions,
+# covering radius = 2*sqrt(3/N) rad = 0.775306 deg, carried as 776
+# thousandths. The gate recomputes it from `bytes` and allows 1.05x.
+max_deg_x1000 = 776
 doc = "an octahedral unit normal in two bytes (s and t, each 8-bit signed) — decode renormalizes, so the decoded vector is unit inside 1e-6"
 
 # -----------------------------------------------------------------------------

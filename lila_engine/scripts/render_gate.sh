@@ -30,6 +30,19 @@ if [ ! -x "$LILAC" ]; then echo "lilac not built: (cd compiler && cargo build --
 OUT="$ROOT/build/render_gate"
 rm -rf "$OUT"; mkdir -p "$OUT"
 
+# ---- the SKIP contract ----------------------------------------------------
+# Some suites this gate calls are not in this tree. A skip is LOUD and
+# COUNTED: it prints the step, the missing file and the path we looked at.
+# Default mode exits 0 when every PRESENT step passes. --strict exits
+# non-zero when any step skipped, so a release run cannot hide a gap.
+STRICT=0
+[ "${1:-}" = "--strict" ] && STRICT=1
+SKIPPED=()
+skip() { # step, missing file
+  echo "  SKIP: $1 -- not in this tree: $2 (looked for $RUNTIME/src/$(basename "$2"))"
+  SKIPPED+=("$1 ($2)")
+}
+
 # ---------------------------------------------------------------------------
 # 0/5 THE TABLE-DRIVEN SYNTHESIS (v80 OPT_RENDER §13): the Feature Manifest
 # is the source of truth; the committed gen_* artifacts must be EXACTLY what
@@ -160,7 +173,11 @@ echo "== 4a/5 v85 PRESENT: the display tail's own gate (test_present.zig) =="
 # penumbra law, the glow-as-light fill, the ACES+ Bayer filmic tail —
 # G-P1..G-P9 (see docs/OPT_RENDER.md section 15). (zig test reports on
 # stderr; route it into the pipe or pipefail starves the grep.)
-( cd "$RUNTIME" && "$ZIG" test src/test_present.zig 2>&1 ) | grep -E "G-P|All .* tests passed" | sed 's/^/  /'
+if [ -f "$RUNTIME/src/test_present.zig" ]; then
+  ( cd "$RUNTIME" && "$ZIG" test src/test_present.zig 2>&1 ) | grep -E "G-P|All .* tests passed" | sed 's/^/  /'
+else
+  skip "4a/5 PRESENT (test_present.zig)" "runtime/src/test_present.zig"
+fi
 
 
 echo "== 4b/5 wave-3 style-node loudness (the parser's named refusals) =="
@@ -187,8 +204,12 @@ echo "== 4c/5 v83 OPT_RENDER v2: the game-specialized synthesis gate =="
 # RG-C determinism, RG-D layout cross-pins)
 "$LILAC" render "$ROOT/demo/render_world.lila" -o "$OUT/world" >/dev/null
 cp "$OUT/world/gen_render_plan.zig" "$RUNTIME/src/render_plan_fixture.zig"
-( cd "$RUNTIME" && "$ZIG" test src/test_render_v2.zig ) >/dev/null
-echo "  v2 plan synthesized + pinned (6 invariants, D1-D4, 14 tests green)"
+if [ -f "$RUNTIME/src/test_render_v2.zig" ]; then
+  ( cd "$RUNTIME" && "$ZIG" test src/test_render_v2.zig ) >/dev/null
+  echo "  v2 plan synthesized + pinned (6 invariants, D1-D4, 14 tests green)"
+else
+  skip "4c/5 OPT_RENDER v2 (test_render_v2.zig)" "runtime/src/test_render_v2.zig"
+fi
 # THE STRUCTURAL CACHE GATE: only the six invariants feed the key — a
 # GAMEPLAY edit must HIT (the <50 ms loop); a STRUCTURAL edit must MISS
 sed 's/hits = hits + 1;/hits = hits + 2;/' "$ROOT/demo/render_world.lila" > "$OUT/world_edit.lila"
@@ -227,8 +248,22 @@ echo "  material edit: cache MISS (the style nodes are in the key)"
 cp "$OUT/world/gen_render_plan.zig" "$RUNTIME/src/render_plan_fixture.zig"
 
 echo "== 5/5 the oracle's own gates (the drift alarm) =="
-( cd "$RUNTIME" && "$ZIG" test src/test_mosaic_analytic.zig ) >/dev/null
-echo "  mosaic analytic gate still green (26/26)"
+if [ -f "$RUNTIME/src/test_mosaic_analytic.zig" ]; then
+  ( cd "$RUNTIME" && "$ZIG" test src/test_mosaic_analytic.zig ) >/dev/null
+  echo "  mosaic analytic gate still green (26/26)"
+else
+  skip "5/5 mosaic analytic (test_mosaic_analytic.zig)" "runtime/src/test_mosaic_analytic.zig"
+fi
 
 echo ""
-echo "OPT_RENDER GATE: ALL GREEN"
+if [ "${#SKIPPED[@]}" -gt 0 ]; then
+  echo "SKIPPED STEPS (${#SKIPPED[@]}):"
+  for sk in "${SKIPPED[@]}"; do echo "  - $sk"; done
+  if [ "$STRICT" -eq 1 ]; then
+    echo "OPT_RENDER GATE: STRICT FAIL -- ${#SKIPPED[@]} step(s) skipped"
+    exit 1
+  fi
+  echo "OPT_RENDER GATE: ALL PRESENT STEPS GREEN (${#SKIPPED[@]} skipped -- run --strict to fail)"
+else
+  echo "OPT_RENDER GATE: ALL GREEN"
+fi

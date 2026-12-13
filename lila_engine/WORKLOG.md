@@ -1933,3 +1933,57 @@ It exits non-zero today for the octahedral bound alone.
   storage `f32x4` names the module type; it is not a new .lila scalar.
 - `run_diff.sh` (interpreter vs C-AOT vs LLVM bit-identity) cannot run in
   this tree: `runtime/src/aot_all.zig` is absent.
+
+## Mosaic slice 2 — the two red items closed
+
+### Octahedral normals: encoder fixed, bound set to the layout's limit
+- The 0.9355 deg reading was the naive-quantiser cell (the octahedral map
+  was right, the quantise-then-stop step was not): at the fold diagonals
+  the map's derivative doubles, so the floor() cell can be a full cell
+  pitch off. `encode` now decodes the 3x3 block of cells around the
+  naive one and keeps the angularly closest (9 decodes at PACK time).
+- Measured: **0.628702 deg** over 100,000 random unit normals,
+  **0.632357 deg** over the worst-case cube-face grid (edges, both
+  diagonals, corners, poles — 18,482 normals). Decoded unit error
+  1.192e-7.
+- Bound: the layout's own covering radius `2*sqrt(3/N)` with
+  `N = 256^2 = 65,536` directions = **0.775306 deg**. The spec row
+  `[[octahedral]] normal16` carries `max_deg_x1000 = 776` (the same limit
+  in thousandths, not a hand-picked number); the gate recomputes
+  `2*sqrt(3/N)` from `octahedral_normal_bytes` on every run and fails
+  above **1.05x = 0.814072 deg**. Both the limit and the measured number
+  print on every run.
+
+### render_gate.sh: loud SKIPs, default vs --strict
+- Three suites are absent in this tree, and the gate now says so on a
+  line each, with the path it looked for, and counts them:
+  `runtime/src/test_present.zig` (step 4a/5),
+  `runtime/src/test_render_v2.zig` (4c/5),
+  `runtime/src/test_mosaic_analytic.zig` (5/5).
+- Default mode: every present step passes, prints
+  `ALL PRESENT STEPS GREEN (3 skipped)`, **exit 0**.
+  `--strict`: same run, **exit 1** (`STRICT FAIL`).
+
+### AOT bit-identity for 0xE7-0xE9 and 0xE6 without aot_all.zig
+- `runtime/src/aot_all.zig` is absent, so `run_diff.sh` cannot build its
+  bridge. The slice-2 gate now builds the bridge from `lila_c.zig`
+  instead and runs BOTH arms on a probe cart that carries `rotor_mul`,
+  `rotor_pt`, `rotor_nrm` and `fma(...)`:
+  - C arm: `ALL 60 FRAMES BIT-IDENTICAL`
+  - LLVM arm: `ALL 60 FRAMES BIT-IDENTICAL`
+- That run found a REAL compiler bug: the LLVM backend emitted
+  `call i32 @lila_f32_fma(...)` without declaring it, so `zig cc`
+  rejected any FMA-bearing `.ll`. The declare is added
+  (`compiler/src/opt/llvm_backend.rs`); the LLVM arm now compiles and is
+  bit-identical.
+
+### Gates at this commit
+- `cargo test --release`: 377 lib + 195 bin = **572 passed, 0 failed**
+- `test_state_gate.sh`: **90/90** state, **9/9** snapshot (no re-record)
+- `test_fp_rules.sh`: PASS
+- `test_auto_render.sh`: 19/19 PASS
+- `test_ts_drawq_arena.sh`: PASS
+- `test_front_ts.sh`: PASS
+- `render_gate.sh`: PASS (exit 0, 3 skips printed); `--strict` exit 1
+- `test_mosaic_rotors_meshlets.sh`: **PASS** (corruption first; octa
+  0.6287/0.6324 deg vs 0.8141 deg bound; AOT C+LLVM bit-identical)
