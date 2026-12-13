@@ -857,6 +857,19 @@ fn uiLayoutPass() void {
                         bx += hpx;
                     }
                 }
+            } else if (c.ui_label[at] != 0) {
+                // label: no text rasterizer in the PPM path, so draw a
+                // swatch rectangle at the entity's world (container slot).
+                const lw = if (c.ui_w[at] > 0) c.ui_w[at] else 10;
+                const lh = if (c.ui_h[at] > 0) c.ui_h[at] else 4;
+                const lx = @divTrunc(scene_world[at][0], 256);
+                const ly = @divTrunc(scene_world[at][1], 256);
+                var bx: i32 = lx;
+                const xe = lx + lw;
+                while (bx < xe) {
+                    _ = drawlist.append(bx * 256, ly * 256, lh * 128, 0xFFDD8800, 0, 0);
+                    bx += lh;
+                }
             } else if (kind == 3) {
                 const a: u32 = c.ui_anchor[at] % 9;
                 const m: i32 = c.ui_margin[at] * 256;

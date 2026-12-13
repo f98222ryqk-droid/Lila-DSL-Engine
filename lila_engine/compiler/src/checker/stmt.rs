@@ -305,6 +305,12 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
                     }
                     continue;
                 }
+                if fname == "label" {
+                    if !matches!(e, Expr::Atom(_)) {
+                        return Err(format!("line {}: spawn {}: label needs a text atom (#name)", crate::diag::cur_pos(), ent));
+                    }
+                    continue;
+                }
                 if fname == "bar" {
                     let bvt = expr_type(e, &env.locals, f, r)?;
                     if !matches!(bvt, VT::Fixed | VT::Int | VT::F32) {

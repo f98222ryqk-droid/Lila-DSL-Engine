@@ -879,7 +879,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                         continue;
                     }
                     // v92 6.11 UI directives: one cell each, no field store.
-                    if (tf >= 0x3FF8 and tf <= 0x3FFE) {
+                    if (tf >= 0x3FF7 and tf <= 0x3FFE) {
                         const slot: u32 = handle & 511;
                         const at = t * c.MAX_ENT + slot;
                         const v = st().stack[base + cells];
@@ -891,6 +891,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                         if (tf == 0x3FFA) { c.ui_w[at] = v; }
                         if (tf == 0x3FF9) { c.ui_h[at] = v; }
                         if (tf == 0x3FF8) { c.ui_bar[at] = v; }
+                        if (tf == 0x3FF7) { c.ui_label[at] = v; }
                         cells += 1;
                         continue;
                     }
@@ -2479,6 +2480,20 @@ fn drawParentOffset() [2]i32 {
     const t: u32 = st().draw_t;
     if (t >= c.MAX_TYPES or c.integCount(t) < 2) return .{ 0, 0 };
     const h: u32 = st().draw_h;
+    // v92 6.17: an anchored entity draws AT its anchor world point; the
+    // offset is (anchor - local x/y), so the draw lands on the anchor.
+    if (c.ui_kind[t * c.MAX_ENT + (h & 511)] == 3) {
+        const a: u32 = c.ui_anchor[t * c.MAX_ENT + (h & 511)] % 9;
+        const m: i32 = c.ui_margin[t * c.MAX_ENT + (h & 511)] * 256;
+        const w: i32 = @as(i32, @intCast(c.game_w)) * 256;
+        const hh: i32 = @as(i32, @intCast(c.game_h)) * 256;
+        const col = a % 3; const row = a / 3;
+        const ax = if (col == 0) m else if (col == 1) @divTrunc(w, 2) else w - m;
+        const ay = if (row == 0) m else if (row == 1) @divTrunc(hh, 2) else hh - m;
+        const lx = ent.fastLoad(ent.resolveTf(c.integPos(t, 0)), h);
+        const ly = ent.fastLoad(ent.resolveTf(c.integPos(t, 1)), h);
+        return .{ ax -% lx, ay -% ly };
+    }
     var pv: u16 = c.rd16(layout.current.parent_ids.base + (t * 512 + (h & 511)) * 2);
     var dx: i32 = 0;
     var dy: i32 = 0;

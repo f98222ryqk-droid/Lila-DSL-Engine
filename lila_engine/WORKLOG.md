@@ -784,3 +784,16 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
 - Text label in a container is still NOT implemented; the anchored Hud
   entity still draws at its own x/y (anchor world is layout/probe only).
 - night_scene3.ppm 230415 B; goldens 90/90 + 9/9; all gates green.
+
+### Milestone 6.17 — anchored draws + label swatch — GREEN
+- Anchored entities now DRAW at the anchor point: drawParentOffset returns
+  (anchor world - local x/y) for ui_kind 3, so sprite/text/num calls land on
+  the anchor. PPM proof: 8x8 white marker at (308,228)-(315,235) bottom-right.
+- `label: #text` accepted on a spawn (checker + pseudo cell + runtime
+  ui_label). No text rasterizer exists in the PPM path, so the label child
+  draws a SWATCH rectangle at its container world: (34,154)-(57,165),
+  272 yellow pixels. It is not letters.
+- The old white block at the top-left was the anchored Hud entity drawing
+  its #bgbar/#fill sprites at its own x/y (0,0); anchor only moved the
+  layout, not the draw. Fixed; the block is gone (top-left white count 0).
+- night_scene4.ppm 230415 B; gates all green; goldens 90/90 + 9/9.

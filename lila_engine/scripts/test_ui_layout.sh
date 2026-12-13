@@ -38,7 +38,7 @@ print(f"rejection: {msg}")
 ok = ok and r.returncode != 0 and "anchor must be 0..8 or a name" in msg
 # v92 6.16: the PPM writer rasterizes the sprite draw list; bars + children must show.
 night = "/tmp/lila_ui/night.ppm"
-subprocess.run(["./compiler/target/release/lilac", "build", "demo/night_scene.lila", "-o", "/tmp/lila_ui/night.libyte"], check=True, capture_output=True)
+subprocess.run(["./compiler/target/release/lilac", "build", "demo/night_scene4.lila", "-o", "/tmp/lila_ui/night.libyte"], check=True, capture_output=True)
 subprocess.run(["runtime/runner", "/tmp/lila_ui/night.libyte", "--frames", "61", "--ppm", night], check=True, capture_output=True)
 raw = open(night, "rb").read()
 toks = []; i = 0
@@ -67,7 +67,13 @@ bar_px = nonbg(24, 200, 64, 210)
 c1 = diffbox(162, 60); c2 = diffbox(284, 90)
 print(f"PPM bar rect lit px = {bar_px} (expect 400)")
 print(f"PPM child1 marker px = {c1}, child2 marker px = {c2} (expect > 0 each)")
-ok = ok and bar_px == 400 and c1 > 0 and c2 > 0
+# anchored marker near bottom-right + label swatch (yellow) at (40,160)
+anchor_px = sum(1 for y in range(224, 240) for x in range(304, 320)
+                if pix[(y*pw+x)*3] > 200 and pix[(y*pw+x)*3+1] > 220 and pix[(y*pw+x)*3+2] > 230)
+label_px = sum(1 for y in range(150, 170) for x in range(30, 70)
+               if pix[(y*pw+x)*3] > 150 and 60 < pix[(y*pw+x)*3+1] < 160 and pix[(y*pw+x)*3+2] < 60)
+print(f"PPM anchor marker px = {anchor_px}, label swatch px = {label_px} (expect > 0 each)")
+ok = ok and bar_px == 400 and c1 > 0 and c2 > 0 and anchor_px > 0 and label_px > 0
 print("PASS: vbox/hbox sizes, named anchor, bars, rejection, PPM bar+children" if ok else "FAIL: UI layout")
 sys.exit(0 if ok else 1)
 PY

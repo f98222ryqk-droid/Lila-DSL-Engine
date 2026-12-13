@@ -98,6 +98,12 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                     }
                     continue;
                 }
+                if fname == "label" {
+                    if !matches!(e, Expr::Atom(_)) {
+                        return Err(format!("line {}: spawn {}: label needs a text atom (#name)", crate::diag::cur_pos(), ent));
+                    }
+                    continue;
+                }
                 if fname == "bar" {
                     let bvt = expr_type(e, env, f, r)?;
                     if !matches!(bvt, VT::Fixed | VT::Int | VT::F32) {
