@@ -811,8 +811,8 @@ fn moveAndSlide(t: u32, idx: u32) void {
     const vy_d = ent.resolveTf(c.integVel(t, 1));
     const vx: i32 = @divTrunc(ent.fastLoad(vx_d, h), 256);
     var vy_cells: i32 = ent.fastLoad(vy_d, h);
-    if (c.ui_slope_limit[at] >= 256) {
-        vy_cells +%= c.ui_slope_limit[at];
+    if (c.ui_gravity[at] >= 256) {
+        vy_cells +%= c.ui_gravity[at];
         ent.fastStore(vy_d, h, vy_cells);
     }
     const vy: i32 = @divTrunc(vy_cells, 256);
@@ -847,8 +847,13 @@ fn moveAndSlide(t: u32, idx: u32) void {
             py += dir;
             if (boxHits(px, py, w, hh)) |si| {
                 const b = solids[si];
-                py = if (dir > 0) b[1] - hh else b[1] + b[3];
-                if (dir < 0 or c.ui_slope_limit[at] >= 256) ent.fastStore(vy_d, h, 0); // ceiling kills vy; gravity landing zeroes it
+                // v92 6.22: a falling mover lands ON the slope surface, not on
+                // the solid's flat top (gravity + slope together).
+                py = if (dir > 0)
+                    (if (b[4] > 0) surfaceY(si, px) - hh else b[1] - hh)
+                else
+                    b[1] + b[3];
+                if (dir < 0 or c.ui_gravity[at] >= 256) ent.fastStore(vy_d, h, 0); // ceiling kills vy; gravity landing zeroes it
                 break;
             }
         }
@@ -950,8 +955,8 @@ fn areaPass() void {
         var aidx = ent.nextLive(at_t, 0);
         while (aidx != 0xFFFFFFFF) {
             const aat = at_t * c.MAX_ENT + aidx;
-            const aw = c.ui_bar[aat] * 256;
-            const ah = c.ui_slope_limit[aat] * 256;
+            const aw = c.ui_area_w[aat] * 256;
+            const ah = c.ui_area_h[aat] * 256;
             if (aw > 0 and ah > 0) {
                 const ahd = (@as(u32, ent.genOf(at_t, aidx)) << 20) | aidx;
                 const ax = ent.fastLoad(ent.resolveTf(c.integPos(at_t, 0)), ahd);
@@ -972,12 +977,12 @@ fn areaPass() void {
                             sg.in_area[bat] = 1;
                             sg.enter_count[aat] += 1;
                             sg.area_last[aat] = @bitCast(bhd);
-                            if (c.ui_margin[aat] != 0) _ = callUser(c.ui_margin[aat] - 1, @bitCast(bhd));
+                            if (c.ui_on_enter[aat] != 0) _ = callUser(c.ui_on_enter[aat] - 1, @bitCast(bhd));
                         } else if (!inside and sg.in_area[bat] == 1) {
                             sg.in_area[bat] = 0;
                             sg.leave_count[aat] += 1;
                             sg.area_last[aat] = @bitCast(bhd);
-                            if (c.ui_anchor[aat] != 0) _ = callUser(c.ui_anchor[aat] - 1, @bitCast(bhd));
+                            if (c.ui_on_leave[aat] != 0) _ = callUser(c.ui_on_leave[aat] - 1, @bitCast(bhd));
                         }
                         bidx = ent.nextLive(bt, bidx + 1);
                     }
@@ -999,7 +1004,7 @@ pub fn dumpArea() void {
         var idx = ent.nextLive(t, 0);
         while (idx != 0xFFFFFFFF) {
             const at = t * c.MAX_ENT + idx;
-            if (c.ui_bar[at] > 0 and c.ui_slope_limit[at] > 0) {
+            if (c.ui_area_w[at] > 0 and c.ui_area_h[at] > 0) {
                 std.debug.print("area: slot={d} enter={d} leave={d} last={d}\n", .{ idx, sg.enter_count[at], sg.leave_count[at], sg.area_last[at] });
             }
             idx = ent.nextLive(t, idx + 1);

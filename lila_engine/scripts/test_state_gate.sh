@@ -38,9 +38,10 @@ if [ ! -x "$LILAC" ]; then
     exit 2
 fi
 if [ ! -x "$RUNNER" ]; then
-    echo "no runner — building it from source"
-    ( cd "$ROOT/runtime" && "$ZIG" build-exe src/runner.zig -O ReleaseSafe -lc -lc ) \
-        || { echo "error: cannot build the runner" >&2; exit 2; }
+    # v92 6.22: goldens were recorded with MEM_MB=2; build that profile.
+    echo "no runner — building it with mem_mb=2 (golden profile)"
+    ( cd "$ROOT" && bash scripts/build_engine.sh mem_mb=2 >/dev/null 2>&1 || true )
+    [ -x "$RUNNER" ] || { echo "error: cannot build the runner" >&2; exit 2; }
 fi
 
 TMP="$(mktemp -d)"

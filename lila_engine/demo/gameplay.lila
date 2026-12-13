@@ -1,0 +1,62 @@
+// demo/gameplay.lila — v92 6.22 gameplay demo: a gravity mover walks right,
+// climbs a 45-degree slope, passes through an area, crosses a gap and lands
+// on the far floor. A HUD bar shows progress and a label shows the frame.
+//
+//   lilac build demo/gameplay.lila -o demo/out/gameplay.libyte
+//   runtime/runner demo/out/gameplay.libyte --frames 35 --ppm demo/out/gameplay.ppm
+//
+// Frame 35: Hero stands on the slope at x=90, y=102 (surface y=110, height 8).
+game { title: "GAMEPLAY" width: 320 height: 200 wrap: false }
+text { #FRAME: "FRAME 35" }
+sprite #px (2) { poly [ -2,-2, 2,-2, 2,2, -2,2 ] fill: 0xFFFFFF }
+entity Hero  { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Hud   { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Wall  { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Zone  { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Lab   { x: fixed  y: fixed  vx: fixed  vy: fixed }
+global { t: u16 = 0  enters: u16 = 0  leaves: u16 = 0 }
+fn on_enter(h: Hero) { enters += 1; }
+fn on_leave(h: Hero) { leaves += 1; }
+fn update() { t += 1; }
+fn draw(e: Hero) {
+  draw(#px, e.x + 4.0, e.y + 4.0, 0, 4.0, 0xFFFFCC44);
+}
+fn draw(z: Zone) {
+  // thin outline blocks so the area is visible in the still
+  draw(#px, z.x + 2.0,  z.y + 2.0,  0, 1.0, 0x44FF8840);
+  draw(#px, z.x + 18.0, z.y + 2.0,  0, 1.0, 0x44FF8840);
+  draw(#px, z.x + 2.0,  z.y + 38.0, 0, 1.0, 0x44FF8840);
+  draw(#px, z.x + 18.0, z.y + 38.0, 0, 1.0, 0x44FF8840);
+}
+fn draw() {
+  // ground blocks: left floor, a 12 px gap, then the far floor
+  let i = 0;
+  while i < 40 {
+    if fixed(i) * 8.0 < 60.0 {
+      draw(#px, fixed(i) * 8.0 + 4.0, 142.0, 0, 2.0, 0xFF667788);
+    }
+    if fixed(i) * 8.0 >= 132.0 {
+      draw(#px, fixed(i) * 8.0 + 4.0, 142.0, 0, 2.0, 0xFF667788);
+    }
+    i += 1;
+  }
+  // 45-degree slope stair (surface y = 140 - rise)
+  let j = 0;
+  while j < 15 {
+    draw(#px, 62.0 + fixed(j) * 4.0, 138.0 - fixed(j) * 4.0, 0, 2.0, 0xFF99AABB);
+    j += 1;
+  }
+  drawq(#orb, 160, 100, 0, 40, 0, 0x11335530);
+}
+fn init() {
+  spawn Hero { x: 20.0, y: 0.0, vx: 2.0, vy: 0.0, size: 8, 8, gravity: 2.0,
+               bar: 0.7, label: #FRAME, move_and_slide: true };
+  spawn Hud { x: 20.0, y: 20.0, vx: 0.0, vy: 0.0, size: 80, 10, bar: 0.7 };
+  spawn Lab { x: 20.0, y: 36.0, vx: 0.0, vy: 0.0, size: 70, 7, label: #FRAME };
+  spawn Wall { x: 0.0, y: 140.0, vx: 0.0, vy: 0.0, size: 60, 4, solid: true };
+  spawn Wall { x: 60.0, y: 140.0, vx: 0.0, vy: 0.0, size: 60, 60, solid: true,
+               slope: 60, slope_limit: 100 };
+  spawn Wall { x: 132.0, y: 140.0, vx: 0.0, vy: 0.0, size: 148, 4, solid: true };
+  spawn Zone { x: 80.0, y: 80.0, vx: 0.0, vy: 0.0, area: 20, 40,
+               on_enter: on_enter, on_leave: on_leave };
+}

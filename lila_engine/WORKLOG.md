@@ -860,3 +860,30 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
   be a bar+area or slope+area at once (noted for the cleanup pass).
 - Gate test_move_slide.sh: gravity frame list, thin-floor list, area
   counts at k=1/6/40; goldens 90/90 + 9/9; all gates green.
+
+### Milestone 6.22 — dedicated cells, gameplay demo, docs, full close-out — GREEN
+- Aliasing fix: gravity, area w/h and on_enter/on_leave now have their own
+  core cells (pseudo-tfs 0x3FE9..0x3FED -> ui_gravity / ui_area_w /
+  ui_area_h / ui_on_enter / ui_on_leave). They no longer share bar,
+  slope_limit, margin or anchor cells.
+- Reprove: demo/directives_all.lila uses gravity + area + slope + bar +
+  label in one cart. Mover lands at y=72 on the y=80 floor; bar reads 128
+  (0.5, not the old area width 20); area enter=1 leave=1; the slope walker
+  is at (120,76) on frame 10. test_move_slide.sh gates that cart.
+- Gravity + slope: a falling mover now lands on the slope SURFACE, not the
+  solid's flat top (y-axis collision uses surfaceY for slopes).
+- Gameplay demo demo/gameplay.lila: hero walks right, climbs a 45-degree
+  slope, passes an area, crosses a 12 px gap, lands on the far floor. HUD
+  bar 0.7 and label "FRAME 35". Frame 35 hero = (90,102) on the slope.
+  Rendered demo/out/gameplay.ppm (192015 B) and .png (25644 B).
+- docs/ENGINE_NOTES.md (111 lines): every new directive, one example each,
+  known limits.
+- Gates: all 10 scripts/test_*.sh PASS (anim, auto_render, fp_rules,
+  front_ts, layout, move_slide, scene_draw, scene_tree, spatial_grid,
+  ui_layout). Goldens 90/90 + 9/9.
+- Deferred/known: one area per cart (shared inside latch); area handle has
+  no type field; label text is a static atom (the "FRAME 35" text is baked
+  into the cart, not updated at runtime); default engine_config has
+  MEM_MB=8 while the goldens were recorded with a mem_mb=2 runner — always
+  build the runner with `scripts/build_engine.sh mem_mb=2` before
+  test_state_gate.sh. render_demo_flood curve issue remains accepted.

@@ -1218,6 +1218,13 @@ pub var ui_slope_limit: [MAX_TYPES * MAX_ENT]i32 = .{100} ** (MAX_TYPES * MAX_EN
 pub var ui_ray: [MAX_TYPES * MAX_ENT][5]i32 = .{.{0} ** 5} ** (MAX_TYPES * MAX_ENT);
 pub var ui_ray_hit: [MAX_TYPES * MAX_ENT]i32 = .{-1} ** (MAX_TYPES * MAX_ENT);
 pub var ui_ray_dist: [MAX_TYPES * MAX_ENT]i32 = .{-1} ** (MAX_TYPES * MAX_ENT);
+/// v92 6.21 layout cells: one dedicated cell group per directive. Never
+/// shared with bar/label/slope, so directives cannot overwrite each other.
+pub var ui_gravity: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
+pub var ui_area_w: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
+pub var ui_area_h: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
+pub var ui_on_enter: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
+pub var ui_on_leave: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
 
 // v7: set by OP_SAVE, read-and-cleared by the host via lila_sram_dirty()
 // (hosts persist the SRAM block only when it actually changed).

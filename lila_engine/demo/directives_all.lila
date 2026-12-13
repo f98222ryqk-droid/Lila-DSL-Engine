@@ -1,0 +1,34 @@
+// demo/directives_all.lila — v92 6.22 aliasing proof: one cart uses gravity,
+// area, slope, bar and label together. Every directive has its own layout
+// cell, so none can overwrite another.
+//
+//   Mover: gravity 2 + area 20x8 + bar 0.5 + label #HUD + move_and_slide
+//   Floor: solid at y=80            -> Mover lands flush at y=72
+//   Slope: solid, rise 40, 100%     -> Walker climbs y 96 -> 76 by frame 10
+//   Crosser: vx 2, starts inside the Mover's area -> enter 1, leave 1
+//
+//   lilac build demo/directives_all.lila
+game { title: "DIRECTIVES" width: 320 height: 160 wrap: false }
+text { #HUD: "72" }
+entity Mover  { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Walker { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Crosser{ x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Wall   { x: fixed  y: fixed  vx: fixed  vy: fixed }
+global { e: u16 = 0  l: u16 = 0 }
+fn on_enter(m: Mover) { e += 1; }
+fn on_leave(m: Mover) { l += 1; }
+fn init() {
+  spawn Mover { x: 10.0, y: 0.0, vx: 0.0, vy: 0.0, size: 8, 8,
+                gravity: 2.0, area: 20, 8, bar: 0.5, label: #HUD,
+                move_and_slide: true };
+  spawn Wall { x: 0.0, y: 80.0, vx: 0.0, vy: 0.0, size: 80, 4, solid: true };
+  spawn Wall { x: 100.0, y: 100.0, vx: 0.0, vy: 0.0, size: 40, 4,
+               solid: true, slope: 40, slope_limit: 100 };
+  spawn Walker { x: 100.0, y: 96.0, vx: 2.0, vy: 0.0, size: 4, 4,
+                 move_and_slide: true };
+  spawn Crosser { x: 12.0, y: 74.0, vx: 2.0, vy: 0.0, size: 4, 4 };
+}
+fn update() { }
+fn draw(e: Mover) { drawq(#px, e.x, e.y, 0, 4, 0, 0xFFCC8840); }
+fn draw(e: Walker) { drawq(#px, e.x, e.y, 0, 2, 0, 0x66CCFF40); }
+fn draw() { }

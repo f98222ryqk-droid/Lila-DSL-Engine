@@ -22,11 +22,11 @@ pub const SLIDE_TF: u16 = 0x3FF5;
 pub const SLOPE_TF: u16 = 0x3FF4;
 pub const SLOPE_LIMIT_TF: u16 = 0x3FF3;
 pub const RAY_TFS: [u16; 5] = [0x3FF2, 0x3FF1, 0x3FF0, 0x3FEF, 0x3FEE];
-pub const AREA_W_TF: u16 = 0x3FF8; // ui_bar cell doubles as the area-width marker
-pub const AREA_H_TF: u16 = 0x3FF3; // ui_slope_limit cell (height)
-pub const ON_ENTER_TF: u16 = 0x3FFB; // ui_margin cell
-pub const ON_LEAVE_TF: u16 = 0x3FFC; // ui_anchor cell
-pub const GRAVITY_TF: u16 = 0x3FF3; // slope_limit cell; fixed value >= 256 = gravity
+pub const AREA_W_TF: u16 = 0x3FED; // dedicated cell (v92 6.22)
+pub const AREA_H_TF: u16 = 0x3FEC; // dedicated cell
+pub const ON_ENTER_TF: u16 = 0x3FEB; // dedicated cell
+pub const ON_LEAVE_TF: u16 = 0x3FEA; // dedicated cell
+pub const GRAVITY_TF: u16 = 0x3FE9; // dedicated cell (fixed px/frame^2)
 
 /// v92 6.12: same nine names as checker::stmt::anchor_index.
 fn anchor_idx(n: &str) -> Option<i32> {

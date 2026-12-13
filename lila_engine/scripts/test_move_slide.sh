@@ -78,3 +78,33 @@ ok = ok and a40 and a40.group(2) == "1" and a40.group(3) == "1" and a40.group(4)
 print("PASS: walls, corner, tunnel, slope frames, steep stop, ceiling, rays, gravity frames, thin floor, area enter/leave" if ok else "FAIL: move_and_slide")
 sys.exit(0 if ok else 1)
 PY
+
+# v92 6.22 aliasing gate: gravity + area + slope + bar + label in one cart.
+./compiler/target/release/lilac build demo/directives_all.lila -o "$OUT/da.libyte" >/dev/null 2>&1 || { echo "FAIL: directives build"; exit 1; }
+(cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/da.libyte" --frames 30 --probe) >"$OUT/da30.txt" 2>&1 || { echo "FAIL: directives run"; exit 1; }
+(cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/da.libyte" --frames 10 --probe) >"$OUT/da10.txt" 2>&1 || { echo "FAIL: directives run k10"; exit 1; }
+grep -E '^slide: |^area: |^ui: ' "$OUT/da30.txt"
+python3 - "$OUT/da30.txt" "$OUT/da10.txt" <<'PY'
+import re, sys
+txt = open(sys.argv[1]).read()
+ok = True
+# Mover: gravity lands it at y=72 on the y=80 floor
+rows = re.findall(r"slide: slot=0 pos=\((\d+),(\d+)\) grounded=(\d) vy=(-?\d+)", txt)
+print("directives slides:", rows)
+ok = ok and rows[0] == ("2560", "18432", "1", "0")
+# bar cell still holds 0.5 (128/256): area did not overwrite bar
+m = re.search(r"ui: slot=0 kind=4 bar size=\(8,8\) value=(\d+) width_px=(\d+) filled_px=(\d+)", txt)
+print("bar:", m.groups() if m else None)
+ok = ok and m and m.group(1) == "128" and m.group(2) == "4" and m.group(3) == "32"
+# area still fires once each way: area cells did not get overwritten by gravity
+m = re.search(r"area: slot=0 enter=(\d+) leave=(\d+) last=(\d+)", txt)
+print("area:", m.groups() if m else None)
+ok = ok and m and m.groups() == ("1", "1", "0")
+# slope still climbs with gravity + area + bar + label in the same cart
+k10 = open(sys.argv[2]).read()
+r10 = re.findall(r"slide: slot=0 pos=\((\d+),(\d+)\) grounded=(\d)", k10)
+print("walker k10:", r10)
+ok = ok and r10[1] == ("30720", "19456", "1")
+print("PASS: gravity + area + slope + bar + label share one cart, no cell aliasing" if ok else "FAIL: directive aliasing")
+sys.exit(0 if ok else 1)
+PY
