@@ -11,6 +11,7 @@
 //! Run:  ~/.local/zig/zig test src/test_state.zig
 
 const std = @import("std");
+const c = @import("core.zig");
 
 pub const MovieError = error{ BadMagic, BadVersion, BadLength };
 
@@ -71,6 +72,19 @@ test "parseMovie reads the LIR2 header and every frame hash" {
 test "a non-LIR2 image is rejected, not misread" {
     const bad = "LIR1" ++ [_]u8{0} ** 8;
     try std.testing.expectError(MovieError.BadMagic, parseMovie(std.testing.allocator, bad[0..]));
+}
+
+test "canonF32 folds -0.0 and every NaN payload" {
+    // -0.0 and +0.0 compare equal but hash differently
+    try std.testing.expectEqual(@as(u32, 0x0000_0000), c.canonF32(0x8000_0000));
+    try std.testing.expectEqual(@as(u32, 0x0000_0000), c.canonF32(0x0000_0000));
+    // any NaN -> the one quiet pattern
+    try std.testing.expectEqual(@as(u32, 0x7FC0_0000), c.canonF32(0x7F80_0001));
+    try std.testing.expectEqual(@as(u32, 0x7FC0_0000), c.canonF32(0xFFC0_0001));
+    // ordinary values pass through bit-exact
+    try std.testing.expectEqual(@as(u32, 0x3F80_0000), c.canonF32(0x3F80_0000));
+    try std.testing.expectEqual(@as(u32, 0x0080_0000), c.canonF32(0x0080_0000)); // smallest normal
+    try std.testing.expectEqual(@as(u32, 0x0000_0001), c.canonF32(0x0000_0001)); // subnormal stays
 }
 
 // (The golden file itself is checked by the shell gate: python parses every

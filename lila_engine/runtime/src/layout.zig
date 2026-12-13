@@ -69,14 +69,9 @@ pub const Params = struct {
     }
 };
 
-pub fn fnv1a64(bytes: []const u8) u64 {
-    var h: u64 = 0xcbf2_9ce4_8422_2325;
-    for (bytes) |b| {
-        h ^= b;
-        h *%= 0x0000_0100_0000_01b3;
-    }
-    return h;
-}
+/// One copy of the hash: core.zig's. A second implementation is a lockstep
+/// surface waiting to drift.
+pub const fnv1a64 = c.fnv1a64;
 
 pub const LayoutTable = struct {
     /// the whole flat image (`c.mem`)

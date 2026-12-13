@@ -23,8 +23,10 @@ LILAC="${LILAC:-$ROOT/compiler/target/release/lilac}"
 RUNNER="${RUNNER:-$ROOT/runtime/runner}"
 ZIG="${ZIG:-$HOME/.local/zig/zig}"
 GOLDEN="$ROOT/runtime/state_golden.txt"
+SNAP_GOLDEN="$ROOT/runtime/snapshot_golden.txt"
 FRAMES=300
 STEP=10
+SNAP_FRAMES="0 100 200"
 
 CARTS="diff_core micro test_states_fixture"
 
@@ -44,7 +46,9 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 OUT="$TMP/hashes.txt"
+SOUT="$TMP/snaps.txt"
 : >"$OUT"
+: >"$SOUT"
 
 for name in $CARTS; do
     cart="$TMP/$name.libyte"
@@ -53,6 +57,16 @@ for name in $CARTS; do
     ( cd "$TMP" && "$RUNNER" "$cart" --frames "$FRAMES" --record "$TMP/$name.lir" \
         >"$TMP/$name.log" 2>&1 ) \
         || { echo "FAIL: runner failed on demo/$name.lila"; tail -5 "$TMP/$name.log"; exit 1; }
+    # one boot PER snapshot: the runner keeps a single --snapshot file
+    for f in $SNAP_FRAMES; do
+        sf="$TMP/$name.$f.snap"
+        ( cd "$TMP" && "$RUNNER" "$cart" --frames "$FRAMES" --snapshot "$sf@$f" \
+            >"$TMP/$name.$f.log" 2>&1 ) \
+            || { echo "FAIL: snapshot run failed at frame $f for $name"; tail -5 "$TMP/$name.$f.log"; exit 1; }
+        [ -s "$sf" ] || { echo "FAIL: no snapshot at frame $f for $name"; tail -5 "$TMP/$name.$f.log"; exit 1; }
+        h="$(sha256sum "$sf" | cut -d' ' -f1)"
+        echo "$name $f $h" >>"$SOUT"
+    done
     python3 - "$TMP/$name.lir" "$name" "$STEP" >>"$OUT" <<'PY' || { echo "FAIL: cannot parse $name.lir"; exit 1; }
 import struct, sys
 path, name, step = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -71,24 +85,42 @@ PY
 done
 
 n="$(wc -l <"$OUT")"
-if [ "$n" -lt 3 ]; then
-    echo "FAIL: produced only $n hash samples"
+sn="$(wc -l <"$SOUT")"
+if [ "$n" -lt 3 ] || [ "$sn" -lt 3 ]; then
+    echo "FAIL: produced $n hash samples and $sn snapshot hashes"
     exit 1
 fi
 
 if [ "$bless" -eq 1 ]; then
     cp "$OUT" "$GOLDEN"
-    echo "PASS: blessed $n samples into runtime/state_golden.txt"
+    cp "$SOUT" "$SNAP_GOLDEN"
+    echo "PASS: blessed $n hash samples + $sn snapshot hashes"
     exit 0
 fi
 
-if [ ! -s "$GOLDEN" ]; then
-    echo "FAIL: no golden at runtime/state_golden.txt (run --bless once, and commit it)" >&2
+if [ ! -s "$GOLDEN" ] || [ ! -s "$SNAP_GOLDEN" ]; then
+    echo "FAIL: missing golden (runtime/state_golden.txt + runtime/snapshot_golden.txt); run --bless once and commit both" >&2
     exit 1
 fi
 
+bad=0
 if diff -u "$GOLDEN" "$OUT" >"$TMP/diff.txt"; then
+    :
+else
+    echo "FAIL: the state-hash chain moved"
+    grep -E '^[-+][^-+]' "$TMP/diff.txt" | head -4 | sed 's/^/  /'
+    bad=1
+fi
+if diff -u "$SNAP_GOLDEN" "$SOUT" >"$TMP/sdiff.txt"; then
+    :
+else
+    echo "FAIL: the snapshot bytes moved"
+    grep -E '^[-+][^-+]' "$TMP/sdiff.txt" | head -4 | sed 's/^/  /'
+    bad=1
+fi
+if [ "$bad" -eq 0 ]; then
     echo "PASS: $n hashes match the golden ($FRAMES frames x 3 carts, every $STEP)"
+    echo "PASS: $sn snapshot hashes match the golden (frames $SNAP_FRAMES)"
     exit 0
 fi
 

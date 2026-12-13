@@ -1,6 +1,6 @@
 # STATE — overnight job
 
-Last updated: 2026-12-13 ~04:50 CST (Phase 1 milestones 1a–1c green)
+Last updated: 2026-12-13 ~05:10 CST (snapshot gate green; carve deferred; Phase 2 float rules green)
 
 ## Where the tree stands
 - Baseline commit: `checkpoint: baseline (step 0)`.
@@ -18,7 +18,7 @@ Last updated: 2026-12-13 ~04:50 CST (Phase 1 milestones 1a–1c green)
 |---|---|
 | 0. State gate (my own) | **green**: `scripts/test_state_gate.sh` + `runtime/src/test_state.zig`; 3 carts × 300 frames, 90 sampled hashes in `runtime/state_golden.txt`. Tamper test failed as expected at frame 0; revert → green. |
 | 1. Runtime LayoutTable | **green (read-only)**: `layout.zig` (`legacyDefault`, `schemaSig`, `current`, `installLegacy`), wired in `loader.load`. Comptime pin proves base parity. `scripts/test_layout.sh` → 7 tests. |
-| 2. SimArena | **views only (green)**: spans/sizes exposed; no byte moves, so hashes/snapshots unchanged by construction. Dirty pages: **deferred**. |
+| 2. SimArena | **views only; carve DEFERRED** (comptime `ADDR_*` constants are read directly by 7+ modules — multi-day refactor). Both goldens green. Dirty pages: deferred with the carve. |
 | 3. OutArena | **views only (green)**: `code`/`extra`/`stream` spans; STREAM not moved (hash input). **Deferred**. |
 
 ## Exact gate numbers (latest)
@@ -37,6 +37,9 @@ Last updated: 2026-12-13 ~04:50 CST (Phase 1 milestones 1a–1c green)
 - `zig test runtime/src/test_state.zig`: PASS, 2 tests.
 - Wasm + runner compile: OK (`build_engine.sh`, then missing `map_print.zig`
   remains the only failure).
+- Snapshot gate: 9/9 hashes (3 carts × frames 0/100/200).
+- `zig test src/test_state.zig`: 3 tests (canonF32 added).
+- `scripts/test_fp_rules.sh`: 5 checks + canonF32 presence, PASS.
 
 ## Next
 1. Restore or reconstruct the engine suites (`test_map` first) — without them

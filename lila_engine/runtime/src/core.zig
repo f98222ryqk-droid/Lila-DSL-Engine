@@ -373,6 +373,28 @@ pub fn fnv1a64(bytes: []const u8) u64 {
 /// Hash of the image the loader last accepted (0 before the first load).
 pub var cart_hash: u64 = 0;
 
+// ---------------- v90 PHASE 2: the float store rules ----------------
+// Two IEEE edge cases must never reach the hashed simulation arena with
+// more than one bit pattern:
+//   * -0.0 and +0.0 compare equal but hash differently -> +
+//   * a NaN payload is host-dependent -> the quiet 0x7FC00000
+// The helper is pure and tested (test_state.zig). SimArena stores do NOT
+// route through it yet — that wiring changes bytes for carts that produce
+// these values and waits for the store-site audit (see WORKLOG.md).
+pub fn canonF32(bits: u32) u32 {
+    if (bits == 0x8000_0000) return 0; // -0.0 -> +0.0
+    const f: f32 = @bitCast(bits);
+    if (f != f) return 0x7FC0_0000; // NaN (any payload) -> the quiet one
+    return bits;
+}
+
+// FTZ/DAZ: Zig compiles IEEE arithmetic by default (fast math is opt-in per
+// scope via @setFloatMode, which the fp-rules gate forbids); x86 MXCSR's FTZ
+// (bit 15) and DAZ (bit 6) are 0 at process start, and nothing in this tree
+// writes ldmxcsr. wasm32 has no such state. `scripts/test_fp_rules.sh`
+// enforces both facts by source audit.
+pub const FP_RULES_NOTE = "IEEE default; no fast-math, no FTZ/DAZ, no implicit contraction";
+
 // ---------------- v11: ARRAYS ----------------
 // Fixed-capacity arrays live in their own planes AFTER the v8 map tail, so
 // every v1..v10 anchor is untouched and legacy memory hashes are stable.

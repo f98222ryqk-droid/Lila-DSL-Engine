@@ -117,6 +117,52 @@ the missing proof:
   - `build_engine.sh` → wasm + runner compile; then the known missing
     `map_print.zig` step.
 
+### Milestone 1d — SNAPSHOT-BYTES GATE — GREEN
+- `test_state_gate.sh` now also runs `--snapshot F@F` for the same 3 carts
+  at frames **0, 100, 200**, sha256s each 2 MB save-state, and stores
+  **9 hashes** in `runtime/snapshot_golden.txt`.
+- Runner keeps only ONE `--snapshot` per boot, so the gate does one boot per
+  snapshot (9 boots total). Still far under the time box.
+- Blessed from the present tree; compare mode checks BOTH goldens:
+  `PASS: 90 hashes` + `PASS: 9 snapshot hashes`.
+- The hard rule is now fully gated: state hashes AND snapshot bytes.
+
+### Milestone 1e — SimArena carve — DEFERRED (all five slices)
+- Reason (the same for every slice): the map is **comptime constants**
+  (`core.zig` `ADDR_*`) read DIRECTLY by `loader`, `vm`, `render`, `wasm`,
+  `audio`, `drawlist`, `timetravel` … — a runtime bump-carve means replacing
+  every one of those reads with a table lookup, then re-proving both goldens.
+  That is a multi-day refactor, not a one-turn slice; moving only one span's
+  base changes every address after it anyway.
+- No allocation lock was added: the `frame()` path allocates nothing today
+  (no allocator is passed in), so a lock has no call site to guard. The lock
+  becomes meaningful together with the carve.
+- `SimArena`/`OutArena` **views** (spans + sizes) stay as the anchor for that
+  work. Goldens green after this turn's additive changes.
+
+### Milestone 2a — FLOAT RULES — GREEN
+- Probe: Zig 0.16 **rejects** `-ffp-contract=off` and `-fno-fast-math` on the
+  CLI, so the rules cannot ride build flags. Logged; enforced at the source
+  level instead (Zig arithmetic is IEEE by default; fast math is opt-in and
+  never used; contraction only through `@mulAdd`, which is forbidden).
+- `scripts/test_fp_rules.sh`: 5 code-level checks + canonF32 presence —
+  **PASS** (0 hits each).
+- `core.canonF32`: `-0.0 -> +0.0`, any NaN -> `0x7FC00000`, everything else
+  bit-exact. New tests (3 in `test_state.zig`). NOT wired into stores yet:
+  every f32 store would need an audit, and carts that write -0.0/NaN would
+  change bytes — next to the carve.
+- FTZ/DAZ: nothing writes MXCSR in this tree (audited); wasm32 has no such
+  state. The gate fails if `ldmxcsr`/`stmxcsr` ever appears.
+
+### Milestone 2b — OP_FMA_F32 + Auto-FMA — DEFERRED
+- The opcode table is GENERATED from `spec/render_spec.toml`
+  (`gen_opcodes.rs` / `gen_spec_registry.zig`, line-stamped, never
+  hand-edited). Adding OP_FMA_F32 needs the spec pipeline plus four lowering
+  arms (`@mulAdd`, `fmaf`, `@llvm.fma.f32`, f64-widened wasm), the VM case,
+  the AOT snippets, and an Auto-FMA pass with its own differential — a
+  multi-day slice, not this turn. The fp-rules gate forbids `@mulAdd` until
+  it lands, so no accidental FMA can slip in meanwhile.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated
