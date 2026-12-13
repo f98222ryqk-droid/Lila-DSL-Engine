@@ -1274,9 +1274,13 @@ pub fn main(init: std.process.Init) !void {
         const eff: u32 = if (c.n_entities > 0) c.maxLive(0) else c.MAX_ENT;
         std.debug.print("DIAG: {d} spawns denied (per-type cap {d} = min(cart capacity {d}, profile max_ent {d}) — raise the game's `capacity {{ entities: N }}` and/or build a bigger profile)\n", .{ c.spawn_denied_total, eff, if (c.n_entities > 0) c.rd16(c.ENT_SCHEMA_BASE + 4) else c.MAX_ENT, c.MAX_ENT });
     }
+    if (c.dead_parent_total > 0) {
+        std.debug.print("DIAG: {d} spawns had a dead parent (the child was kept as a root — parent handle is not live at spawn time)\n", .{c.dead_parent_total});
+    }
     if (c.stream_drop_total == 0 and c.spawn_denied_total == 0) {
         std.debug.print("budgets clean: 0 verts dropped, 0 spawns denied\n", .{});
     }
+    _ = engine.dumpScene();
 
     // v24 plane split: content scale report. The plane is OUTSIDE c.mem —
     // every byte here costs ZERO hash/snapshot/rollback per frame.

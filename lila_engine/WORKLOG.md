@@ -564,3 +564,22 @@ the two builds and the fusion/extra tables.
   OutArena plane; `scripts/test_scene_tree.sh`; a NAMED rejection for a
   parent that is not live (runtime currently writes ROOT silently);
   same-schema-different-type parents.
+
+### Milestone 6.4 — world pass + gate (PARTIAL, gate RED)
+- `engine.zig`: `sceneWorldPass()` runs AFTER the auto-integration position
+  pass and writes each entity's world x/y into `scene_world`, a static
+  OutArena-class plane OUTSIDE `c.mem` (never hashed). The walk decodes
+  `layout.ParentIdx` (type + slot), follows up to 16 ancestors, sums their
+  LOCAL positions, and leaves SimArena untouched. Root (0) skips the walk.
+- `scripts/test_scene_tree.sh` + `demo/scene_move.lila`: parent starts at
+  (64,32), vx=0.5; children at local (8,0) and (-8,0); 60 frames.
+- Observed: parent frame 60 = raw (24064, 8192) = (94,32) at 8.8 fixed;
+  one child world = (86,32) = expected. **Only ONE child line appears**:
+  the second parented spawn's `parent_ids` cell stays 0.
+- OPEN BUG: the second parented spawn in one function loses its parent flag
+  (or its write lands elsewhere). First parented spawn is correct.
+  Next: disasm both spawns and trace `b` bit 7 + the write offset.
+- `parent_ids` byte stride was fixed to `(t*512 + slot)*2` (u16 cells).
+- Dead-parent case now counts (`core.dead_parent_total`) and prints
+  `DIAG: N spawns had a dead parent ...` in the runner.
+- Goldens stay GREEN: 90/90 + 9/9. Layout 8/8 not re-run after the VM edit.

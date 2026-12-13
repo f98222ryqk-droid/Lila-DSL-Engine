@@ -1184,6 +1184,9 @@ pub var drawq_overflow_slot: i32 = -1;
 pub var drawq_bridge_rc: i32 = 0;
 pub var stream_drop_total: u32 = 0; // vertices dropped: vertex budget exceeded
 pub var spawn_denied_total: u32 = 0; // spawns dropped: entity pool / cap full
+/// v92 6.4: spawns whose `parent:` handle was dead at spawn time (the child
+/// was kept and made a ROOT; the host surfaces the count as a DIAG line).
+pub var dead_parent_total: u32 = 0;
 
 // v7: set by OP_SAVE, read-and-cleared by the host via lila_sram_dirty()
 // (hosts persist the SRAM block only when it actually changed).

@@ -624,7 +624,7 @@ impl<'a> Gen<'a> {
                 // per field by schema width — legacy carts (all 1-cell
                 // fields) encode exactly the same bytes as before.
                 let _ = cells;
-                self.instrs.push(Instr { op: OP_SPAWN, a: ei as i32, b: cells, c: if has_parent { 1 } else { 0 }, extra: tfs });
+                self.instrs.push(Instr { op: OP_SPAWN, a: ei as i32, b: cells | (if has_parent { 0x80 } else { 0 }), c: 0, extra: tfs });
                 Ok(())
             }
             Stmt::Kill(e) => {
@@ -1943,7 +1943,7 @@ impl<'a> Gen<'a> {
                 cells += if matches!(fvt, VT::F64 | VT::I64 | VT::U64) { 2 } else if fvt == VT::Vec4Fixed { 4 } else { 1 };
                 tfs.push(self.tf_of(ei as u8, fname)? as u16);
             }
-            self.instrs.push(Instr { op: OP_SPAWN, a: ei as i32, b: cells, c: if has_parent { 1 } else { 0 }, extra: tfs });
+            self.instrs.push(Instr { op: OP_SPAWN, a: ei as i32, b: cells | (if has_parent { 0x80 } else { 0 }), c: 0, extra: tfs });
             return Ok(VT::Ent(ei));
         }
         // optimizer intrinsics carry proven types: no checker re-derivation

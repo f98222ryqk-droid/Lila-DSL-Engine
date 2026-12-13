@@ -828,11 +828,15 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             }
         },
         c.OP_SPAWN => {
+            // v92 6.4: the wire's OP_SPAWN shape is (type:u8, cells:u8) —
+            // the `c` operand is NOT serialized, so the parent flag rides
+            // bit 8 of `a` (type is 8 bits; old carts keep it clear).
             const t: u32 = @as(u32, @bitCast(a)) & 0xFF;
-            const n: u32 = @as(u32, @bitCast(b)) & 0xFF;
-            // v92 6.3: bit 0 of c says a parent handle sits ONE cell below
-            // the init cells (codegen evaluates `parent:` first).
-            const has_parent = (@as(u32, @bitCast(cc)) & 1) != 0;
+            // b = cells | 0x80 when a parent handle cell sits below the
+            // init cells (the wire carries only a and b for OP_SPAWN).
+            const bv: u32 = @as(u32, @bitCast(b)) & 0xFF;
+            const n: u32 = bv & 0x7F;
+            const has_parent = (bv & 0x80) != 0;
             const handle = ent.spawn(t);
             if (handle != NO_IDX) {
                 ent.applyDefaults(t, handle);
@@ -889,13 +893,15 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                 if (has_parent) {
                     const ph: u32 = @bitCast(st().stack[st().sp -| 1]);
                     const pslot: u32 = ph & 0xFFFFF;
-                    if (ph != 0xFFFFFFFF and pslot < 512 and
-                        ent.genOf(t, pslot) == @as(u16, @truncate(ph >> 20)))
-                    {
+                    const live = ph != 0xFFFFFFFF and pslot < 512 and
+                        ent.genOf(t, pslot) == @as(u16, @truncate(ph >> 20));
+                    if (live) {
                         pv = layout.ParentIdx.pack(t, pslot);
+                    } else {
+                        c.dead_parent_total +%= 1;
                     }
                 }
-                const off = layout.current.parent_ids.base + t * 512 + (handle & 511);
+                const off = layout.current.parent_ids.base + (t * 512 + (handle & 511)) * 2;
                 c.mem[off] = @intCast(pv & 0xFF);
                 c.mem[off + 1] = @intCast(pv >> 8);
             }

@@ -2248,3 +2248,21 @@ composite now has a green leg in every cell.
   untouched, the native runner's output IS the contract this tier
   replicates.
 
+
+## Scene tree: the `parent:` clause (v92 6.3/6.4)
+
+A spawn block can name a parent:
+
+```lila
+let dad = spawn Node { x: 64.0, y: 32.0 };
+let kid = spawn Node { x: 8.0, y: 0.0, parent: dad };
+```
+
+CURRENT RULE: the parent must be a handle of the **same declared entity
+type** as the child. The reason: a handle is `(gen << 20) | slot` and carries
+NO type. The runtime writes `ParentIdx.pack(type, slot)` into `parent_ids`,
+and it can only get `type` from the child. A same-schema type with a different
+name is rejected for now.
+
+A spawn with no `parent:` writes `ParentIdx.ROOT` (0). A parent handle that
+is not live at spawn time keeps the child as a root and prints a `DIAG:` line.

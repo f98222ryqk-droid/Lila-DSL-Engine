@@ -7,6 +7,7 @@ const drawq_plane = @import("drawq_plane.zig"); // v78: the analytic draw plane 
 const loader = @import("loader.zig");
 const vm = @import("vm.zig");
 const ent = @import("entity.zig");
+const layout = @import("layout.zig"); // v92 6.4: parent_ids row (scene tree)
 const render = @import("render.zig");
 const audio = @import("audio.zig");
 const overlay = @import("overlay.zig");
@@ -174,6 +175,13 @@ pub fn frame() void {
         prof_integ_ns +%= nowNs() -| t_integ;
         prof_integ_calls +%= 1;
     }
+
+    // ---------------- v92 6.4: world transform (OutArena plane) ----------------
+    // Runs AFTER the position pass. Local positions in SimArena are never
+    // touched: each entity's world x/y (sum of every live ancestor's local
+    // position + its own) lands in `scene_world`, a static plane OUTSIDE
+    // c.mem — never hashed, never snapshotted.
+    sceneWorldPass();
 
     i = 0;
     while (i < c.n_fns) : (i += 1) {
@@ -697,4 +705,78 @@ pub fn hotSwap(blob: []const u8) bool {
         if (c.fnKind(i) == c.FN_INIT) vm.run(i);
     }
     return false;
+}
+
+// ---------------- v92 6.4: scene-tree world plane ----------------
+/// ONE OutArena plane: two i32 cells (x, y, raw fixed) per (type, slot).
+/// It lives OUTSIDE c.mem, so no SimArena byte moves and no hash can see it.
+pub var scene_world: [c.MAX_TYPES * c.MAX_ENT][2]i32 =
+    [_][2]i32{ .{ 0, 0 } } ** (c.MAX_TYPES * c.MAX_ENT);
+
+/// The u16 parent cell for (type, slot): 0 = root, else ParentIdx packing.
+pub inline fn sceneParentOf(t: u32, idx: u32) u16 {
+    return c.rd16(layout.current.parent_ids.base + (t * 512 + idx) * 2);
+}
+
+pub fn sceneWorldPos(t: u32, idx: u32) [2]i32 {
+    return scene_world[t * c.MAX_ENT + idx];
+}
+
+/// Sum the local positions of every live ancestor (16-level limit) and add
+/// the entity's own local position. A dead or malformed link stops the walk.
+fn sceneWorldPass() void {
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        if (c.integCount(t) < 2) continue; // no x/y pair: not a positioned type
+        const x_d = ent.resolveTf(c.integPos(t, 0));
+        const y_d = ent.resolveTf(c.integPos(t, 1));
+        var idx = ent.nextLive(t, 0);
+        while (idx != 0xFFFFFFFF) {
+            const h = (@as(u32, ent.genOf(t, idx)) << 20) | idx;
+            var x = ent.fastLoad(x_d, h);
+            var y = ent.fastLoad(y_d, h);
+            var pid = sceneParentOf(t, idx);
+            var depth: u32 = 0;
+            while (pid != layout.ParentIdx.ROOT and depth < 16) : (depth += 1) {
+                const pt = layout.ParentIdx.typeOf(pid);
+                const ps = layout.ParentIdx.slotOf(pid);
+                if (pt >= c.n_entities or ps >= c.MAX_ENT) break;
+                if (!ent.isAlive(pt, ps)) break;
+                if (c.integCount(pt) < 2) break;
+                const ph = (@as(u32, ent.genOf(pt, ps)) << 20) | ps;
+                x +%= ent.fastLoad(ent.resolveTf(c.integPos(pt, 0)), ph);
+                y +%= ent.fastLoad(ent.resolveTf(c.integPos(pt, 1)), ph);
+                pid = sceneParentOf(pt, ps);
+            }
+            scene_world[t * c.MAX_ENT + idx] = .{ x, y };
+            idx = ent.nextLive(t, idx + 1);
+        }
+    }
+}
+
+/// Print one line per parented entity (the gate script parses these).
+/// Returns true when at least one entity has a parent.
+pub fn dumpScene() bool {
+    var any = false;
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        var idx = ent.nextLive(t, 0);
+        while (idx != 0xFFFFFFFF) {
+            const pid = sceneParentOf(t, idx);
+            if (pid != layout.ParentIdx.ROOT) {
+                any = true;
+                const pt = layout.ParentIdx.typeOf(pid);
+                const ps = layout.ParentIdx.slotOf(pid);
+                const pw = scene_world[pt * c.MAX_ENT + ps];
+                const cw = scene_world[t * c.MAX_ENT + idx];
+                const ch = (@as(u32, ent.genOf(t, idx)) << 20) | idx;
+                const lx = ent.fastLoad(ent.resolveTf(c.integPos(t, 0)), ch);
+                const ly = ent.fastLoad(ent.resolveTf(c.integPos(t, 1)), ch);
+                std.debug.print("scene: parent type={d} slot={d} world=({d},{d}) | child type={d} slot={d} local=({d},{d}) world=({d},{d})\n",
+                    .{ pt, ps, pw[0], pw[1], t, idx, lx, ly, cw[0], cw[1] });
+            }
+            idx = ent.nextLive(t, idx + 1);
+        }
+    }
+    return any;
 }

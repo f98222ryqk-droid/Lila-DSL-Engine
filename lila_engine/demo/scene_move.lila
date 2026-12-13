@@ -1,0 +1,13 @@
+// v92 6.4 gate cart: moving parent, two children at local offsets.
+game { title: "SCENE-MOVE"  width: 256  height: 256  wrap: false  capacity { entities: 64 } }
+
+entity Node { x: fixed  y: fixed  vx: fixed  vy: fixed }
+
+fn init() {
+  let dad = spawn Node { x: 64.0, y: 32.0, vx: 0.5, vy: 0.0 };
+  let left = spawn Node { x: -8.0, y: 0.0, vx: 0.0, vy: 0.0, parent: dad };
+  let right = spawn Node { x: 8.0, y: 0.0, vx: 0.0, vy: 0.0, parent: dad };
+}
+
+fn update() { }
+fn draw() { }
