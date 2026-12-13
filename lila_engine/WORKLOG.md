@@ -732,3 +732,16 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
 - OPEN: `bar` computes and probes the fill; it does not rasterize pixels yet.
 - Goldens 90/90 + 9/9; all gates green (test_ui_layout, test_anim,
   test_scene_tree, test_scene_draw, test_layout).
+
+### Milestone 6.13 — bar pixels + mixed hbox — GREEN
+- UI bars now rasterize into a real pixel plane (`engine.ui_px`, module
+  state, never hashed): a filled rectangle at the bar origin, width =
+  filled px, height = bar height. 0 draws nothing, 1.0 fills the width.
+- Probe prints `width_px` and counts the lit pixels: 0 / 40 / 80 px,
+  counts 0 / 400 / 800 at height 10.
+- OPEN: bar pixels go to the UI pixel plane, NOT the drawq/sprite stream
+  yet; a --ppm screenshot will not show them. Next step: emit the bars as
+  drawq rows or a sprite quad in the normal draw list.
+- Gate adds a second hbox with mixed sizes: (10,300) (26,300) (60,300).
+- Goldens 90/90 + 9/9; all gates green.
+- Label-in-container not started (no time left this turn).

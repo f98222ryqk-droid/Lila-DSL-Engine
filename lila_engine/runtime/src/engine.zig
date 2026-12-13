@@ -785,7 +785,35 @@ pub fn dumpScene() bool {
 /// v92 6.11 UI layout, AFTER the world pass. Rule: vbox/hbox use a fixed
 // gap and IGNORE the child's local x/y (the engine has no cell size); the
 // i-th child in slot order sits at container world + i*gap along one axis.
+/// v92 6.13: the UI bar pixel plane (module state, never hashed). Bars
+/// rasterize real pixels here each frame; the gate counts them.
+pub const UI_PX_MAX = 1024 * 768;
+pub var ui_px: [UI_PX_MAX]u8 = .{0} ** UI_PX_MAX;
+pub var ui_px_w: u32 = 0;
+pub var ui_px_h: u32 = 0;
+
+fn clearUiPx() void {
+    ui_px_w = @min(c.game_w, 1024);
+    ui_px_h = @min(c.game_h, 768);
+    @memset(ui_px[0 .. ui_px_w * ui_px_h], 0);
+}
+
+fn fillRectPx(x0: i32, y0: i32, w: i32, h: i32) void {
+    var yy: i32 = 0;
+    while (yy < h) : (yy += 1) {
+        const y = y0 + yy;
+        if (y < 0 or y >= @as(i32, @intCast(ui_px_h))) continue;
+        var xx: i32 = 0;
+        while (xx < w) : (xx += 1) {
+            const x = x0 + xx;
+            if (x < 0 or x >= @as(i32, @intCast(ui_px_w))) continue;
+            ui_px[@as(u32, @intCast(y)) * ui_px_w + @as(u32, @intCast(x))] = 1;
+        }
+    }
+}
+
 fn uiLayoutPass() void {
+    clearUiPx();
     var t: u32 = 0;
     while (t < c.n_entities) : (t += 1) {
         var idx = ent.nextLive(t, 0);
@@ -809,6 +837,10 @@ fn uiLayoutPass() void {
                     }
                     cidx = ent.nextLive(t, cidx + 1);
                 }
+            } else if (kind == 4) {
+                const wpx = @divTrunc(c.ui_w[at] * c.ui_bar[at], 256);
+                const hpx = c.ui_h[at];
+                fillRectPx(@divTrunc(scene_world[at][0], 256), @divTrunc(scene_world[at][1], 256), wpx, hpx);
             } else if (kind == 3) {
                 const a: u32 = c.ui_anchor[at] % 9;
                 const m: i32 = c.ui_margin[at] * 256;
@@ -835,9 +867,19 @@ pub fn dumpUi() void {
             if (c.ui_kind[at] != 0) {
                 const w = scene_world[at];
                 if (c.ui_kind[at] == 4) {
-                    const bw = c.ui_w[at] * 256;
-                    const filled = @divTrunc(bw * c.ui_bar[at], 256);
-                    std.debug.print("ui: slot={d} kind=4 bar size=({d},{d}) value={d} filled={d}\n", .{ idx, c.ui_w[at], c.ui_h[at], c.ui_bar[at], filled });
+                    var count: u32 = 0;
+                    var yy: i32 = 0;
+                    while (yy < c.ui_h[at]) : (yy += 1) {
+                        const y = @divTrunc(scene_world[at][1], 256) + yy;
+                        if (y < 0 or y >= @as(i32, @intCast(ui_px_h))) continue;
+                        var xx: i32 = 0;
+                        while (xx < @divTrunc(c.ui_w[at] * c.ui_bar[at], 256)) : (xx += 1) {
+                            const x = @divTrunc(scene_world[at][0], 256) + xx;
+                            if (x < 0 or x >= @as(i32, @intCast(ui_px_w))) continue;
+                            count += ui_px[@as(u32, @intCast(y)) * ui_px_w + @as(u32, @intCast(x))];
+                        }
+                    }
+                    std.debug.print("ui: slot={d} kind=4 bar size=({d},{d}) value={d} width_px={d} filled_px={d}\n", .{ idx, c.ui_w[at], c.ui_h[at], c.ui_bar[at], @divTrunc(c.ui_w[at] * c.ui_bar[at], 256), count });
                 } else {
                     std.debug.print("ui: slot={d} kind={d} world=({d},{d})\n", .{ idx, c.ui_kind[at], w[0], w[1] });
                 }
