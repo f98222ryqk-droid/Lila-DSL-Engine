@@ -1912,6 +1912,27 @@ impl<'a> Gen<'a> {
     }
 
     fn gen_expr(&mut self, e: &Expr, env: &mut Env, f: &FnInfo, refs: &CtxRefs) -> Result<VT, String> {
+        // v92 6.2: `spawn Kid { ... }` in expression position. Same OP_SPAWN
+        // as the statement form, but the handle cell is KEPT on the stack
+        // (the statement form leaves it too — push-only contract).
+        if let Expr::Spawn(ent, inits) = e {
+            let ei = *self.eidx.get(ent)
+                .ok_or_else(|| format!("unknown entity {}", ent))?;
+            let ent_info = &self.ctx.entities[ei];
+            let mut tfs = Vec::new();
+            let mut cells: i32 = 0;
+            for (fname, ex) in inits {
+                let fi = ent_info.fields.iter().position(|x| &x.name == fname)
+                    .ok_or_else(|| format!("entity {} has no field {}", ent, fname))?;
+                let fvt = ent_info.fields[fi].vt;
+                let vt = self.gen_expr(ex, env, f, refs)?;
+                self.convert(vt, fvt);
+                cells += if matches!(fvt, VT::F64 | VT::I64 | VT::U64) { 2 } else if fvt == VT::Vec4Fixed { 4 } else { 1 };
+                tfs.push(self.tf_of(ei as u8, fname)? as u16);
+            }
+            self.instrs.push(Instr { op: OP_SPAWN, a: ei as i32, b: cells, c: 0, extra: tfs });
+            return Ok(VT::Ent(ei));
+        }
         // optimizer intrinsics carry proven types: no checker re-derivation
         if let Expr::Intrin(kind, aux, args, consts) = e {
             return match *kind {
@@ -1979,6 +2000,7 @@ impl<'a> Gen<'a> {
             // optimizer intrinsics were handled (and returned) above; this arm
             // exists only for exhaustiveness — reaching it is a compiler bug.
             Expr::Intrin(..) => Err("internal: intrinsic reached late codegen".into()),
+            Expr::Spawn(..) => Err("internal: spawn reached late codegen".into()),
             Expr::IntLit(v) => { self.push_const(*v as i32); Ok(VT::Int) }
             Expr::FixLit(v) => { self.push_const(*v); Ok(VT::Fixed) }
             Expr::F32Lit(bits) => { self.push_const(*bits as i32); Ok(VT::F32) } // (early path above)

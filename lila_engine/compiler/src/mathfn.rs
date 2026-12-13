@@ -245,6 +245,7 @@ fn purity_walk(e: &Expr, params: &[(String, VT)], declared: &[String], fd: &FnDe
     let line = fd.line;
     let name = &fd.name;
     match e {
+        Expr::Spawn(..) => Err(format!("line {}: math fn '{}': spawn is not deterministic math", line, name)),
         Expr::FixLit(_) | Expr::IntLit(_) | Expr::BoolLit(_) | Expr::I64Lit(_) | Expr::U64Lit(_)
         | Expr::F32Lit(_) | Expr::F64Lit(_) => Ok(()),
         Expr::Ident(id) => {
@@ -301,6 +302,7 @@ fn type_pure_expr(e: &Expr, params: &[(String, VT)], math: &[MathFn], fd: &FnDec
     let name = &fd.name;
     let err = |msg: String| Err::<VT, String>(msg);
     match e {
+        Expr::Spawn(..) => err(format!("line {}: spawn has no value inside a math fn", line)),
         Expr::FixLit(_) => Ok(VT::Fixed),
         Expr::IntLit(_) => Ok(VT::Int),
         Expr::BoolLit(_) => Ok(VT::Bool),

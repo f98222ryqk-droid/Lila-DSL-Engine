@@ -474,6 +474,30 @@ grid already serves enter/exit collide, where the field is sparse.
   metadata, and check whether any captured `extra_off`/`iExtra` or fusion
   pair shifts when an instruction is inserted at the spawn site.
 
+### Milestone 6.2g — `Expr::Spawn` (spawn in expression position)
+- `Expr::Spawn(String, Vec<(String, Expr)>)` in `ast.rs`; `parse_primary`
+  parses `spawn Kid { f: e, ... }` and yields the handle. Statement form
+  (`parse_stmt`) is untouched.
+- Checker: `expr_type` validates the init list (unknown entity, unknown
+  field, assign-compat) and returns `VT::Ent(ei)`. Comparisons now accept
+  `Ent == Int` (and the reverse), which is how `kid == 0xFFFFFFFF`
+  (the denied-spawn sentinel) type-checks. `unify_value_types` has the same
+  pair.
+- Codegen: early arm in `gen_expr` emits the SAME `OP_SPAWN` as the
+  statement form and keeps the handle cell (no DROP). TF list and cell
+  count computed exactly like the statement path.
+- Optimizer/pass arms added: pure=false (`physics`, `forge/tables`),
+  recurse into inits (`ast` walker, `tier`, `synth`, `scope`), opaque
+  (`mathfn` rejects, `collide_class` mutifies), late-codegen unreachable.
+- New fixture `demo/expr_spawn.lila` (468 B) covers: `let kid = spawn ...`,
+  handle passed to a user fn (`call touch(kid)`), `kid == other`,
+  denied `third == 0xFFFFFFFF` (runtime: `DIAG: 1 spawns denied`),
+  and a bare `spawn ... != 0xFFFFFFFF` inside an `if` (no binding).
+- Goldens: **90/90 + 9/9 PASS**; layout 8/8; compiler 371 lib + 195 bin.
+- Tests are thin (one fixture, no new unit tests): widen next turn with
+  checker rejections (unknown entity/field, type mismatch, draw-fn spawn)
+  and a sentinel unit assertion.
+
 ### Milestone 6.2f — push-only spawn handle — GREEN
 - `vm.zig` `OP_SPAWN` now leaves ONE result cell: the handle, or -1
   (0xFFFFFFFF) when the spawn is denied. The statement form emits NO DROP;

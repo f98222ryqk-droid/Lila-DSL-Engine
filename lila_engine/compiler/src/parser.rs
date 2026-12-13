@@ -3507,6 +3507,26 @@ impl Parser {
     }
 
     fn parse_primary(&mut self) -> Result<Expr, String> {
+        // v92 6.2: `spawn Kid { ... }` in expression position yields the
+        // handle. The statement form keeps its own path in parse_stmt.
+        if self.is_kw("spawn") {
+            self.pos += 1;
+            let ent = self.parse_qual_ident()?;
+            let mut inits = Vec::new();
+            if matches!(self.peek(), Tok::LBrace) {
+                self.pos += 1;
+                while !matches!(self.peek(), Tok::RBrace) {
+                    let f = self.expect_ident()?;
+                    self.expect(Tok::Colon)?;
+                    let e = self.parse_expr()?;
+                    inits.push((f, e));
+                    if matches!(self.peek(), Tok::Comma) { self.pos += 1; }
+                }
+                self.expect(Tok::RBrace)?;
+            }
+            return Ok(Expr::Spawn(ent, inits));
+        }
+
         // v23.2: capture the token's OWN position before consuming — the old
         // code consumed via next() then errored with the FOLLOWING token's
         // position, so "unexpected token" errors pointed one token late.

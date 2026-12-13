@@ -394,6 +394,11 @@ impl<'a> Walker<'a> {
 
     fn walk_expr(&mut self, e: &mut Expr, line: u32) -> Result<(), String> {
         match e {
+            Expr::Spawn(_, inits) => {
+                for (_, a) in inits {
+                    self.walk_expr(a, line)?;
+                }
+            }
             Expr::Ident(name) => self.value_name(name, line)?,
             Expr::Field(base, _) => self.walk_expr(base, line)?,
             Expr::Index(base, ix) => {

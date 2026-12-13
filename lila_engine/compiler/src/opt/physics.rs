@@ -70,6 +70,7 @@ use std::collections::HashMap;
 /// builtin — re-evaluating it would change the deterministic stream.)
 fn is_pure(e: &Expr) -> bool {
     match e {
+        Expr::Spawn(..) => false, // spawns an entity: not pure
         Expr::F32Lit(_) => true, // v20: literal (pure)
         Expr::F64Lit(_) => true, // v23 TIER-1: literal (pure; but the owning fn is Tier-1, so this pass skips it anyway)
         Expr::I64Lit(_) | Expr::U64Lit(_) => true, // v54: wide-int literals (pure — deterministic integer math)

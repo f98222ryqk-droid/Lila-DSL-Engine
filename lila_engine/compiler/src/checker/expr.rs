@@ -84,6 +84,29 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
         Expr::I64Lit(_) => Ok(VT::I64),
         Expr::U64Lit(_) => Ok(VT::U64),
         Expr::BoolLit(_) => Ok(VT::Bool),
+        // v92 6.2: expression spawn yields the handle (VT::Ent). The init
+        // list validates exactly like the statement form's.
+        Expr::Spawn(ent, inits) => {
+            let ei = *r.ent_index.get(ent).ok_or_else(|| {
+                format!("line {}: spawn of unknown entity '{}'", crate::diag::cur_pos(), ent)
+            })?;
+            for (fname, e) in inits {
+                let fi = r.entities[ei]
+                    .fields
+                    .iter()
+                    .position(|x| &x.name == fname)
+                    .ok_or_else(|| {
+                        format!("line {}: entity {} has no field '{}'", crate::diag::cur_pos(), ent, fname)
+                    })?;
+                let fvt = r.entities[ei].fields[fi].vt;
+                let vvt = expr_type(e, env, f, r)?;
+                super::stmt::check_assign_compat(
+                    fvt, vvt, crate::ast::AssignOp::Set,
+                    &format!("spawn {}.{}", ent, fname), crate::diag::cur_pos(),
+                )?;
+            }
+            Ok(VT::Ent(ei))
+        }
         Expr::Atom(a) => Err(format!("line {}: atom #{} can only be used as an argument to key/sfx/music/goto/draw/draw_text/anim",
             crate::diag::cur_pos(), r.aname(*a))),
         Expr::Ident(name) => {
@@ -219,6 +242,9 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                         (VT::Fixed, VT::Fixed) | (VT::Fixed, VT::Int) | (VT::Int, VT::Fixed) => Ok(VT::Bool),
                         (VT::Int, VT::Int) | (VT::Bool, VT::Bool) | (VT::Ang, VT::Ang) | (VT::Ang, VT::Int) | (VT::Int, VT::Ang) => Ok(VT::Bool),
                         (VT::Ent(_), VT::Ent(_)) => Ok(VT::Bool),
+                        // v92 6.2: handle vs integer sentinel (0xFFFFFFFF
+                        // = denied spawn). Handles ARE u32 at the VM level.
+                        (VT::Ent(_), VT::Int) | (VT::Int, VT::Ent(_)) => Ok(VT::Bool),
                         // v20: pool handles compare like entity handles
                         (VT::Pool(_), VT::Pool(_)) => Ok(VT::Bool),
                         // v20: f32 compares (NaN != NaN per IEEE, encoded in
@@ -289,6 +315,9 @@ pub(crate) fn unify_value_types(a: VT, b: VT) -> Result<VT, String> {
         // strictness as their arithmetic — the two signednesses never mix).
         (VT::I64, VT::I64) => Ok(VT::I64),
         (VT::U64, VT::U64) => Ok(VT::U64),
+        // v92 6.2: a handle is a u32 at the VM level, so it compares with an
+        // integer — this is how `kid == 0xFFFFFFFF` (denied spawn) types.
+        (VT::Ent(x), VT::Int) | (VT::Int, VT::Ent(x)) => Ok(VT::Ent(x)),
         // an angle is not a plain number: name the conversion, both ways
         (t, u) if matches!(t, VT::Ang) || matches!(u, VT::Ang) => Err(format!(
             "mismatched types {:?} and {:?} — an ang is an angle (4096 units per turn), not a radian number: convert with rad(ang) for radians, or ang(number) for raw angle units", t, u)),

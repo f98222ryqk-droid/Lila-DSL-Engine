@@ -178,6 +178,10 @@ impl<'a> Scope<'a> {
 /// Pure expression check. `pure_fns` is the CURRENT fixpoint approximation.
 fn expr_pure(e: &Expr, scope: &Scope, pure_fns: &dyn Fn(&str) -> bool, why: &mut Option<String>) -> bool {
     match e {
+        Expr::Spawn(..) => {
+            *why = Some("spawns an entity".into());
+            false
+        }
         Expr::IntLit(_) | Expr::FixLit(_) | Expr::F32Lit(_) | Expr::F64Lit(_) | Expr::BoolLit(_) | Expr::Atom(_) => true,
         Expr::I64Lit(_) | Expr::U64Lit(_) => true, // v54: wide-int literals (deterministic exact math — table-bakeable)
         Expr::Ident(n) => {

@@ -438,6 +438,11 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
 
 fn walk_expr_for_tier1(e: &Expr, _found: &mut impl FnMut()) {
     match e {
+        Expr::Spawn(_, inits) => {
+            for (_, a) in inits {
+                walk_expr_for_tier1(a, _found);
+            }
+        }
         Expr::Unary(_, inner) | Expr::Field(inner, _) => walk_expr_for_tier1(inner, _found),
         Expr::Index(a, b) => {
             walk_expr_for_tier1(a, _found);

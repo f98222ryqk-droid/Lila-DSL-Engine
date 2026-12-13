@@ -1033,6 +1033,12 @@ pub fn lower_structs(prog: &mut Program) -> Result<Vec<(String, String)>, String
 /// uses of whole structs (they don't produce values — fields do).
 fn lower_expr(e: &mut Expr, t: &StructTable, locals: &HashSet<String>) -> Result<(), String> {
     match e {
+        Expr::Spawn(_, inits) => {
+            for (_, a) in inits {
+                lower_expr(a, t, locals)?;
+            }
+            Ok(())
+        }
         Expr::Field(base, fname) => {
             // PATTERN 1: `v.f` — struct global instance (not shadowed).
             if let Expr::Ident(v) = &**base {

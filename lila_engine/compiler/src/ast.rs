@@ -495,6 +495,10 @@ pub enum Expr {
     /// optimizer-only intrinsic (see INTR_* consts). aux = opcode context
     /// (fsm table index / entity type), consts carry folded immediates.
     Intrin(u16, u16, Vec<Expr>, Vec<i32>),
+    /// v92 PHASE 6.2: `spawn Kid { x: 1.0 }` as an EXPRESSION. Yields the
+    /// spawned entity's handle (VT::Ent), or 0xFFFFFFFF when the spawn is
+    /// denied. The statement form is unchanged.
+    Spawn(String, Vec<(String, Expr)>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1059,6 +1063,11 @@ fn walk_call_names_expr<'a>(e: &'a Expr, f: &mut impl FnMut(&'a str)) {
         Expr::Call(name, args) => {
             f(name);
             for a in args {
+                walk_call_names_expr(a, f);
+            }
+        }
+        Expr::Spawn(_, inits) => {
+            for (_, a) in inits {
                 walk_call_names_expr(a, f);
             }
         }

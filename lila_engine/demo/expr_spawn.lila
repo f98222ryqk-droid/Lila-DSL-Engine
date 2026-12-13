@@ -1,0 +1,53 @@
+// demo/expr_spawn.lila — v92 6.2: spawn as an expression yields the handle.
+//
+//   let kid = spawn Dot { ... };   handle in a local
+//   touch(kid);                    handle passed as an argument
+//   kid == 0xFFFFFFFF              denied-spawn sentinel
+//
+// The statement form (`spawn Dot { ... };`) keeps its old path. The stale
+// result cell is cleaned by the next frame boundary (push-only contract).
+
+game { title: "EXPR-SPAWN"  width: 64  height: 64  wrap: false  capacity { entities: 16 } }
+
+global { den: u16 = 0 }
+
+entity Dot { x: fixed  y: fixed }
+
+fn touch(d: Dot) {
+  d.x = d.x + 1.0;
+}
+
+fn init() {
+  let kid = spawn Dot { x: 1.0, y: 2.0 };
+  call touch(kid);
+  let other = spawn Dot { x: 3.0, y: 4.0 };
+  // fill the 16-entity budget so the next spawn is DENIED
+  let f0 = spawn Dot { x: 3.0, y: 4.0 };
+  let f1 = spawn Dot { x: 3.0, y: 4.0 };
+  let f2 = spawn Dot { x: 3.0, y: 4.0 };
+  let f3 = spawn Dot { x: 3.0, y: 4.0 };
+  let f4 = spawn Dot { x: 3.0, y: 4.0 };
+  let f5 = spawn Dot { x: 3.0, y: 4.0 };
+  let f6 = spawn Dot { x: 3.0, y: 4.0 };
+  let f7 = spawn Dot { x: 3.0, y: 4.0 };
+  let f8 = spawn Dot { x: 3.0, y: 4.0 };
+  let f9 = spawn Dot { x: 3.0, y: 4.0 };
+  let f10 = spawn Dot { x: 3.0, y: 4.0 };
+  let f11 = spawn Dot { x: 3.0, y: 4.0 };
+  let f12 = spawn Dot { x: 3.0, y: 4.0 };
+  let f13 = spawn Dot { x: 3.0, y: 4.0 };
+  let same = kid == other;
+  // capacity 2: this third Dot is DENIED, so the expression yields the
+  // sentinel and the comparison must see it
+  let third = spawn Dot { x: 5.0, y: 6.0 };
+  let denied = third == 0xFFFFFFFF;
+  if (denied) {
+    den = 1;
+  }
+  if (same) {
+    den = den + 1;
+  }
+}
+
+fn update() { }
+fn draw() { }

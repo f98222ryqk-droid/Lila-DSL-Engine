@@ -382,6 +382,7 @@ fn scan_stmts(prog: &Program, touch: &TouchNames, stmts: &[Stmt], env: &Env, o: 
 
 fn scan_expr(prog: &Program, touch: &TouchNames, e: &Expr, env: &Env, o: &mut Own) {
     match e {
+        Expr::Spawn(..) => o.mutify(),
         Expr::Call(name, args) => {
             if is_user_fn(prog, name) {
                 o.calls.push((name.clone(), call_arg_derivs(prog, name, args, env)));
