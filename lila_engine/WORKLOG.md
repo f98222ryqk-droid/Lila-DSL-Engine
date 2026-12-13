@@ -838,3 +838,25 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
 - Gate test_move_slide.sh now covers walls, corner, tunnel, slope frames,
   steep stop, ceiling, three rays, and the solid-bool rejection.
 - Goldens 90/90 + 9/9; all gates green.
+
+### Milestone 6.21 — gravity + area signals — GREEN
+- Gravity: `gravity: g` on a mover adds g px to vy before the slide move;
+  on floor contact vy is zeroed and grounded = 1. Frame-by-frame (g=2,
+  floor top y=60): y = 2,6,12,20,30,42,52 — lands flush at 52, vy 0,
+  grounded 1. Thin floor (g=8, 4 px solid at y=70): y = 8,24,48 then
+  lands at 62, vy 0 — no tunnel.
+- Area: `area: w, h` + `on_enter: fn` / `on_leave: fn` on an entity.
+  Engine tests each positioned entity's AABB once per frame and calls the
+  named function only on a crossing (handle passed). Stroller starts
+  inside the 40x20 box: enter=1 at k=1, still enter=1 at k=6 (standing
+  still), then leaves -> enter=1 leave=1, last handle 0 at k=40.
+- Directive cells are packed into spare per-entity UI cells (gravity ->
+  slope_limit fixed >=256; area w -> bar, h -> slope_limit; callbacks ->
+  margin/anchor) so no pseudo-tf range change: state-hash goldens stay
+  bit-identical without re-blessing. Area latches/counters live in
+  `runtime/src/signal.zig` (outside c.mem, not hashed).
+- Deferral: one area per gate cart; callbacks are fire-and-forget (no
+  return value); gravity/area markers reuse UI cells, so an entity cannot
+  be a bar+area or slope+area at once (noted for the cleanup pass).
+- Gate test_move_slide.sh: gravity frame list, thin-floor list, area
+  counts at k=1/6/40; goldens 90/90 + 9/9; all gates green.

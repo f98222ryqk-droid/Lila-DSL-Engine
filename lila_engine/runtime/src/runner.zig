@@ -1356,6 +1356,7 @@ pub fn main(init: std.process.Init) !void {
     if (probe_flag) engine.dumpUi();
     if (probe_flag) engine.dumpSlide();
     if (probe_flag) engine.dumpRay();
+    if (probe_flag) engine.dumpArea();
     var ci: u32 = 0;
     while (ci < 32) : (ci += 1) {
         if (probe_flag and c.anim_probe_seen[ci]) {

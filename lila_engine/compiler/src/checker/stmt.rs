@@ -298,7 +298,7 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             let ei = *r.ent_index.get(ent)
                 .ok_or_else(|| format!("line {}: spawn of unknown entity '{}'", crate::diag::cur_pos(), ent))?;
             for (fname, e) in inits {
-                if fname == "vbox" || fname == "hbox" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" {
+                if fname == "vbox" || fname == "hbox" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" || fname == "area_w" || fname == "area_h" || fname == "gravity" {
                     let vt2 = expr_type(e, &env.locals, f, r)?;
                     if !matches!(vt2, VT::Int | VT::Fixed) {
                         return Err(format!("line {}: spawn {}: `{}` needs a number of pixels", crate::diag::cur_pos(), ent, fname));
@@ -308,6 +308,12 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
                 if fname == "solid" || fname == "move_and_slide" {
                     if !matches!(e, Expr::BoolLit(_)) {
                         return Err(format!("line {}: spawn {}: {} needs true or false", crate::diag::cur_pos(), ent, fname));
+                    }
+                    continue;
+                }
+                if fname == "on_enter" || fname == "on_leave" {
+                    if !matches!(e, Expr::Ident(_)) {
+                        return Err(format!("line {}: spawn {}: {} needs a function name", crate::diag::cur_pos(), ent, fname));
                     }
                     continue;
                 }

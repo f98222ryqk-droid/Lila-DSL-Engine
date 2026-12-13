@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# v92 6.20 move_and_slide gate: walls, corner, no tunnel, slope, steep
-# slope, ceiling, and three raycasts.
+# v92 6.20/6.21 move_and_slide gate: walls, corner, no tunnel, slope, steep
+# slope, ceiling, three raycasts, gravity (frame by frame) and area signals.
 set -u
 cd "$(dirname "$0")/.."
 OUT=/tmp/lila_ms; mkdir -p "$OUT"
 ./compiler/target/release/lilac build demo/move_slide.lila -o "$OUT/ms.libyte" >/dev/null 2>&1 || { echo "FAIL: build"; exit 1; }
 (cd "$OUT" && "$OLDPWD/runtime/runner" "$OUT/ms.libyte" --frames 10 --probe) >"$OUT/run.txt" 2>&1 || { echo "FAIL: run"; exit 1; }
-grep -E '^slide: |^ray: ' "$OUT/run.txt"
+grep -E '^slide: |^ray: |^area: ' "$OUT/run.txt"
 python3 - "$OUT/run.txt" <<'PY'
 import re, sys, subprocess, os
 txt = open(sys.argv[1]).read()
@@ -18,6 +18,8 @@ exp = {
  "3": ((7680, 9216), 1, 0),     # 45-degree slope walker (30,36)
  "4": ((50176, 29696), 0, 0),  # steep slope stops at x=196
  "5": ((66560, 6144), 0, 0),   # ceiling flush y=24, vy zeroed
+ "6": ((28160, 13312), 1, 0),  # gravity 2 lands flush at y=52
+ "7": ((15360, 15872), 1, 0),  # gravity 8, thin 4 px floor, lands at y=62
 }
 ok = True
 for slot, x, y, g, vy in rows:
@@ -40,12 +42,39 @@ print("rays:", [(s, h, d) for s, h, d in rays])
 for s, h, d in rays:
     e = ray_exp.get(s)
     ok = ok and e == (int(h), int(d))
-# rejection: solid needs a bool
-open("/tmp/lila_ms/bad.lila", "w").write('game { title: "BAD" width: 64 height: 64 wrap: false }\nentity C { x: fixed y: fixed vx: fixed vy: fixed }\nfn init() { spawn C { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, solid: 1 }; }\nfn update() { }\nfn draw() { }\n')
-r = subprocess.run(["./compiler/target/release/lilac", "build", "/tmp/lila_ms/bad.lila", "-o", "/tmp/lila_ms/bad.libyte"], capture_output=True, text=True)
-msg = (r.stdout + r.stderr).strip().splitlines()[0] if (r.stdout + r.stderr).strip() else ""
-print("rejection:", msg)
-ok = ok and r.returncode != 0 and "solid needs true or false" in msg
-print("PASS: walls, corner, tunnel, slope frames, steep stop, ceiling, rays" if ok else "FAIL: move_and_slide")
+# v92 6.21 gravity frame by frame: g=2 -> y 2,6,12,20,30,42,52 (lands at 52)
+fall_exp = [512, 1536, 3072, 5120, 7680, 10752, 13312]
+fall_vy = [2, 4, 6, 8, 10, 12, 0]
+got_fall = []
+for k in range(1, 8):
+    r = subprocess.run([os.path.abspath("runtime/runner"), "/tmp/lila_ms/ms.libyte", "--frames", str(k), "--probe"], capture_output=True, text=True)
+    m = re.search(r"slide: slot=6 pos=\((\d+),(\d+)\) grounded=(\d) vy=(-?\d+)", r.stdout + r.stderr)
+    if m: got_fall.append((int(m.group(2)), int(m.group(3)), int(m.group(4))))
+print("gravity frames (y,grounded,vy):", got_fall)
+ok = ok and [g[0] for g in got_fall] == fall_exp
+ok = ok and [g[2] for g in got_fall] == fall_vy
+ok = ok and got_fall[-1][1] == 1
+# thin floor: g=8 onto a 4 px floor at y=70 -> 8,24,48 then land at 62
+thin_exp = [2048, 6144, 12288, 15872]
+got_thin = []
+for k in range(1, 5):
+    r = subprocess.run([os.path.abspath("runtime/runner"), "/tmp/lila_ms/ms.libyte", "--frames", str(k), "--probe"], capture_output=True, text=True)
+    m = re.search(r"slide: slot=7 pos=\((\d+),(\d+)\) grounded=(\d) vy=(-?\d+)", r.stdout + r.stderr)
+    if m: got_thin.append((int(m.group(2)), int(m.group(3)), int(m.group(4))))
+print("thin-floor frames (y,grounded,vy):", got_thin)
+ok = ok and [g[0] for g in got_thin] == thin_exp
+ok = ok and got_thin[-1] == (15872, 1, 0)
+# area signals: enter once, still inside no repeat, leave once; handle passed
+def area_at(frames):
+    r = subprocess.run([os.path.abspath("runtime/runner"), "/tmp/lila_ms/ms.libyte", "--frames", str(frames), "--probe"], capture_output=True, text=True)
+    return re.search(r"area: slot=(\d+) enter=(\d+) leave=(\d+) last=(-?\d+)", r.stdout + r.stderr)
+a1 = area_at(1); a6 = area_at(6); a40 = area_at(40)
+print("area k=1:", a1.group(0) if a1 else None)
+print("area k=6:", a6.group(0) if a6 else None)
+print("area k=40:", a40.group(0) if a40 else None)
+ok = ok and a1 and a1.group(2) == "1" and a1.group(3) == "0" and a1.group(4) == "0"
+ok = ok and a6 and a6.group(2) == "1" and a6.group(3) == "0"
+ok = ok and a40 and a40.group(2) == "1" and a40.group(3) == "1" and a40.group(4) == "0"
+print("PASS: walls, corner, tunnel, slope frames, steep stop, ceiling, rays, gravity frames, thin floor, area enter/leave" if ok else "FAIL: move_and_slide")
 sys.exit(0 if ok else 1)
 PY

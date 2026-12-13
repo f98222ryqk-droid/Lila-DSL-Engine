@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const c = @import("core.zig");
+const sg = @import("signal.zig");
 const drawq_plane = @import("drawq_plane.zig");
 const drawlist = @import("drawlist.zig"); // v92 6.16: bars as sprite quads // v78: the analytic draw plane (Staged-B)
 const loader = @import("loader.zig");
@@ -186,6 +187,8 @@ pub fn frame() void {
         prof_integ_ns +%= nowNs() -| t_integ;
         prof_integ_calls +%= 1;
     }
+
+    areaPass();
 
     // ---------------- v92 6.4: world transform (OutArena plane) ----------------
     // Runs AFTER the position pass. Local positions in SimArena are never
@@ -807,7 +810,12 @@ fn moveAndSlide(t: u32, idx: u32) void {
     const vx_d = ent.resolveTf(c.integVel(t, 0));
     const vy_d = ent.resolveTf(c.integVel(t, 1));
     const vx: i32 = @divTrunc(ent.fastLoad(vx_d, h), 256);
-    const vy: i32 = @divTrunc(ent.fastLoad(vy_d, h), 256);
+    var vy_cells: i32 = ent.fastLoad(vy_d, h);
+    if (c.ui_slope_limit[at] >= 256) {
+        vy_cells +%= c.ui_slope_limit[at];
+        ent.fastStore(vy_d, h, vy_cells);
+    }
+    const vy: i32 = @divTrunc(vy_cells, 256);
     const w = c.ui_w[at];
     const hh = c.ui_h[at];
     const limit_pct = c.ui_slope_limit[at];
@@ -840,7 +848,7 @@ fn moveAndSlide(t: u32, idx: u32) void {
             if (boxHits(px, py, w, hh)) |si| {
                 const b = solids[si];
                 py = if (dir > 0) b[1] - hh else b[1] + b[3];
-                if (dir < 0) ent.fastStore(vy_d, h, 0); // ceiling kills vy
+                if (dir < 0 or c.ui_slope_limit[at] >= 256) ent.fastStore(vy_d, h, 0); // ceiling kills vy; gravity landing zeroes it
                 break;
             }
         }
@@ -926,6 +934,73 @@ pub fn dumpRay() void {
             const at = t * c.MAX_ENT + idx;
             if (c.ui_ray[at][4] > 0) {
                 std.debug.print("ray: slot={d} hit={d} dist={d} o=({d},{d}) d=({d},{d}) max={d}\n", .{ idx, c.ui_ray_hit[at], c.ui_ray_dist[at], c.ui_ray[at][0], c.ui_ray[at][1], c.ui_ray[at][2], c.ui_ray[at][3], c.ui_ray[at][4] });
+            }
+            idx = ent.nextLive(t, idx + 1);
+        }
+    }
+}
+
+/// v92 6.21: area signals. Per area entity, test every positioned entity's
+/// AABB once per frame; call on_enter/on_leave only on a crossing. The
+/// inside bit is per candidate entity (one area in the gate).
+fn areaPass() void {
+    var at_t: u32 = 0;
+    while (at_t < c.n_entities) : (at_t += 1) {
+        if (c.integCount(at_t) < 2) continue;
+        var aidx = ent.nextLive(at_t, 0);
+        while (aidx != 0xFFFFFFFF) {
+            const aat = at_t * c.MAX_ENT + aidx;
+            const aw = c.ui_bar[aat] * 256;
+            const ah = c.ui_slope_limit[aat] * 256;
+            if (aw > 0 and ah > 0) {
+                const ahd = (@as(u32, ent.genOf(at_t, aidx)) << 20) | aidx;
+                const ax = ent.fastLoad(ent.resolveTf(c.integPos(at_t, 0)), ahd);
+                const ay = ent.fastLoad(ent.resolveTf(c.integPos(at_t, 1)), ahd);
+                var bt: u32 = 0;
+                while (bt < c.n_entities) : (bt += 1) {
+                    if (c.integCount(bt) < 2 or bt == at_t) continue;
+                    var bidx = ent.nextLive(bt, 0);
+                    while (bidx != 0xFFFFFFFF) {
+                        const bat = bt * c.MAX_ENT + bidx;
+                        const bhd = (@as(u32, ent.genOf(bt, bidx)) << 20) | bidx;
+                        const bx = ent.fastLoad(ent.resolveTf(c.integPos(bt, 0)), bhd);
+                        const by = ent.fastLoad(ent.resolveTf(c.integPos(bt, 1)), bhd);
+                        const bw = c.ui_w[bat] * 256;
+                        const bh = c.ui_h[bat] * 256;
+                        const inside = bx < ax + aw and bx + bw > ax and by < ay + ah and by + bh > ay;
+                        if (inside and sg.in_area[bat] == 0) {
+                            sg.in_area[bat] = 1;
+                            sg.enter_count[aat] += 1;
+                            sg.area_last[aat] = @bitCast(bhd);
+                            if (c.ui_margin[aat] != 0) _ = callUser(c.ui_margin[aat] - 1, @bitCast(bhd));
+                        } else if (!inside and sg.in_area[bat] == 1) {
+                            sg.in_area[bat] = 0;
+                            sg.leave_count[aat] += 1;
+                            sg.area_last[aat] = @bitCast(bhd);
+                            if (c.ui_anchor[aat] != 0) _ = callUser(c.ui_anchor[aat] - 1, @bitCast(bhd));
+                        }
+                        bidx = ent.nextLive(bt, bidx + 1);
+                    }
+                }
+            }
+            aidx = ent.nextLive(at_t, aidx + 1);
+        }
+    }
+}
+
+fn callUser(fi: i32, h: i32) bool {
+    return vm.call_fn(@intCast(fi), &[_]i32{h});
+}
+
+/// v92 6.21: one line per area entity (gate parses these, --probe only).
+pub fn dumpArea() void {
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        var idx = ent.nextLive(t, 0);
+        while (idx != 0xFFFFFFFF) {
+            const at = t * c.MAX_ENT + idx;
+            if (c.ui_bar[at] > 0 and c.ui_slope_limit[at] > 0) {
+                std.debug.print("area: slot={d} enter={d} leave={d} last={d}\n", .{ idx, sg.enter_count[at], sg.leave_count[at], sg.area_last[at] });
             }
             idx = ent.nextLive(t, idx + 1);
         }

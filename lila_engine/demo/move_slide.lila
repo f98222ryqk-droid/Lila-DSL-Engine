@@ -3,6 +3,11 @@ game { title: "MOVE-SLIDE"  width: 320  height: 240  wrap: false  capacity { ent
 entity Player { x: fixed  y: fixed  vx: fixed  vy: fixed }
 entity Wall   { x: fixed  y: fixed  vx: fixed  vy: fixed }
 entity Ray    { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Zone   { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Stroller { x: fixed  y: fixed  vx: fixed  vy: fixed }
+global { enter_seen: u16 = 0  leave_seen: u16 = 0  tick: u16 = 0 }
+fn on_enter(p: Player) { enter_seen += 1; }
+fn on_leave(p: Player) { leave_seen += 1; }
 fn init() {
   // A/B: runs into a wall on x, keeps y (wall x=30, 4 wide)
   spawn Player { x: 10.0, y: 10.0, vx: 2.0, vy: 0.0, size: 8, 8, move_and_slide: true };
@@ -25,10 +30,20 @@ fn init() {
   spawn Wall { x: 200.0, y: 120.0, vx: 0.0, vy: 0.0, size: 40, 40, slope: 80, solid: true };
   // G: ceiling above (solid y=20, 4 thick); mover moves up at 4 px/frame
   spawn Wall { x: 260.0, y: 20.0, vx: 0.0, vy: 0.0, size: 40, 4, solid: true };
-  // rays: hit wall at x=30 (y=10), miss (y=120, dist 50), hit at far end (dist 30)
+  // gravity faller (g=2) onto a floor at y=60; landing y = 52
+  spawn Player { x: 110.0, y: 0.0, vx: 0.0, vy: 0.0, size: 8, 8, gravity: 2.0, move_and_slide: true };
+  spawn Wall { x: 100.0, y: 60.0, vx: 0.0, vy: 0.0, size: 60, 4, solid: true };
+  // thin-floor faller (g=8) onto a 4 px floor at y=70; landing y = 62
+  spawn Player { x: 60.0, y: 0.0, vx: 0.0, vy: 0.0, size: 8, 8, gravity: 8.0, move_and_slide: true };
+  spawn Wall { x: 55.0, y: 70.0, vx: 0.0, vy: 0.0, size: 30, 4, solid: true };
+  // area walker (vx=2) and the area box at (120,100) size 40x20
+  spawn Stroller { x: 125.0, y: 105.0, vx: 0.0, vy: 0.0, size: 8, 8 };
+  spawn Zone { x: 120.0, y: 100.0, vx: 0.0, vy: 0.0, area: 40, 20, on_enter: on_enter, on_leave: on_leave };
+  // rays: hit wall at x=30 (y=10), miss (y=230, dist 50), hit at far end (dist 30)
   spawn Ray { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, ray: 0, 10, 1, 0, 100 };
   spawn Ray { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, ray: 0, 230, 1, 0, 50 };
   spawn Ray { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, ray: 0, 10, 1, 0, 30 };
 }
-fn update() { }
+fn update() { tick += 1; }
+fn update(e: Stroller) { if tick > 10 { e.vx = 2.0; } }
 fn draw() { }

@@ -2724,6 +2724,11 @@ impl Parser {
                         let e2 = self.parse_expr()?;
                         inits.push(("size_w".to_string(), e));
                         inits.push(("size_h".to_string(), e2));
+                    } else if f == "area" {
+                        self.expect(Tok::Comma)?;
+                        let e2 = self.parse_expr()?;
+                        inits.push(("area_w".to_string(), e));
+                        inits.push(("area_h".to_string(), e2));
                     } else if f == "ray" {
                         inits.push(("ray0".to_string(), e));
                         let mut ri = 1;
@@ -2765,6 +2770,11 @@ impl Parser {
                         let e2 = self.parse_expr()?;
                         inits.push(("size_w".to_string(), e));
                         inits.push(("size_h".to_string(), e2));
+                    } else if f == "area" {
+                        self.expect(Tok::Comma)?;
+                        let e2 = self.parse_expr()?;
+                        inits.push(("area_w".to_string(), e));
+                        inits.push(("area_h".to_string(), e2));
                     } else if f == "ray" {
                         inits.push(("ray0".to_string(), e));
                         let mut ri = 1;
@@ -3556,6 +3566,11 @@ impl Parser {
                         let e2 = self.parse_expr()?;
                         inits.push(("size_w".to_string(), e));
                         inits.push(("size_h".to_string(), e2));
+                    } else if f == "area" {
+                        self.expect(Tok::Comma)?;
+                        let e2 = self.parse_expr()?;
+                        inits.push(("area_w".to_string(), e));
+                        inits.push(("area_h".to_string(), e2));
                     } else if f == "ray" {
                         inits.push(("ray0".to_string(), e));
                         let mut ri = 1;
