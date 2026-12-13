@@ -350,6 +350,34 @@ the missing proof:
   300-frame median **17,842 ms** (3 runs). No new timing exists because no
   new path exists.
 
+### Milestone 5.2 — FINAL ANSWER (stay-collide)
+A dense stay-collide is bounded by its exact pair tests, not by candidate
+enumeration: the fixture has ~500,000 touching pairs per frame, so a
+broadphase cannot help. Measured on the legacy double loop, 300 frames,
+3 runs: median **17,842 ms** (17,927 / 17,842 / 17,051). OP_SPATSCAN is
+edge-only (enter/exit), and a per-pair stay callback through the VM would be
+slower than the inline loop. Stay-collide work is CLOSED for this cycle; the
+grid already serves enter/exit collide, where the field is sparse.
+
+### Milestone 6.1 — scene tree, parse + check only — GREEN
+- `.lila` grammar: `parent: Name` inside an entity block (`parser.rs`,
+  entity clause before the field parse). The value stays on `EntityDecl.parent`
+  in the IR; codegen ignores it (no layout change, no transform walk).
+- `checker::scene_tree_check` runs first in `checker::check`. Parent type
+  means a sibling DECLARATION with the same field schema (name + type list).
+  Rejections print exactly:
+  - `error: entity B: parent `Zzz` is not an entity in this cart`
+  - `error: entity A: parent `B` is a different type — a child must have the same type as its parent`
+  - `error: entity A: parent chain loops through `A` — a scene tree cannot have a loop`
+  - `error: entity N17: parent chain is deeper than 16 — flatten the hierarchy`
+- Tests: **5 new** in `checker::scene_tree_tests` (unknown, cycle, mismatch,
+  depth 17, accepted 3-node chain) — all pass; lib suite 372 total.
+- `demo/scene_tree.lila` (Node + KidA + KidB, parent set) builds to **245
+  bytes (.libyte)**.
+- Goldens: **90/90 + 9/9**.
+- Next (6.2): the runtime row + transform walk, which needs a re-bless and
+  an equivalence proof for the new parent_id array.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated

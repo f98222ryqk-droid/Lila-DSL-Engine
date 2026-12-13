@@ -896,9 +896,18 @@ impl Parser {
         let mut fields = Vec::new();
         let mut arrs = Vec::new();
         let mut fsm: Option<String> = None;
+        let mut parent: Option<String> = None;
         let mut uses: Vec<String> = Vec::new();
         let mut body_decl: Option<BodyDecl> = None;
         while !matches!(self.peek(), Tok::RBrace) {
+            // v92 PHASE 6.1: `parent: Node` — the scene parent (a sibling
+            // declaration of the same field schema). Local offsets stay local.
+            if self.is_kw("parent") && matches!(self.peek_at(1), Tok::Colon) {
+                self.pos += 2;
+                parent = Some(self.parse_qual_ident()?);
+                self.accept_semi_or_comma();
+                continue;
+            }
             // v8 OPTIMIZER: `fsm: #name` binds a state machine to this entity.
             // Disambiguated from a field literally named `fsm` by the #atom.
             if self.is_kw("fsm") && matches!(self.peek_at(1), Tok::Colon) && matches!(self.peek_at(2), Tok::Atom(_)) {
@@ -966,7 +975,7 @@ impl Parser {
         self.expect(Tok::RBrace)?;
         let q = self.qualified(&name);
         self.seen_type_decls.push((q, "entity"));
-        p.entities.push(EntityDecl { name, fields, fsm, from, max_live_override: None, arrs, uses, body: body_decl });
+        p.entities.push(EntityDecl { name, parent, fields, fsm, from, max_live_override: None, arrs, uses, body: body_decl });
         Ok(())
     }
 

@@ -1655,6 +1655,7 @@ fn lower_particles(prog: &mut Program, atom_names: &[String]) -> Result<Vec<(Str
 
         // ---- entity: x/y/vx/vy fixed + ttl countdown ----
         prog.entities.push(EntityDecl {
+            parent: None,
             name: name.clone(),
             fields: vec![
                 FieldDecl { name: fx.clone(), ty: Ty::Fixed, default_int: None, default_fix: Some(0), default_bool: None, cold: false, private: false },
@@ -1870,11 +1871,13 @@ mod tests {
     fn prefab_inherits_overrides_and_appends() {
         let mut p = prog_with(vec![
             EntityDecl {
+                parent: None,
                 name: "Drone".into(),
                 fields: vec![field("x", Ty::Fixed, 0), field("hp", Ty::UInt(4), 3)],
                 fsm: None, from: None, max_live_override: None, arrs: Vec::new(), uses: Vec::new(), body: None,
             },
             EntityDecl {
+                parent: None,
                 name: "FastDrone".into(),
                 fields: vec![field("hp", Ty::UInt(4), 1), field("boost", Ty::Fixed, 128)],
                 fsm: None,
@@ -1904,6 +1907,7 @@ mod tests {
     fn prefab_forward_reference_and_unknown_parent() {
         let mut p = prog_with(vec![
             EntityDecl {
+                parent: None,
                 name: "B".into(),
                 fields: vec![field("v", Ty::Fixed, 5)],
                 fsm: None,
@@ -1913,6 +1917,7 @@ mod tests {
                 body: None,
             },
             EntityDecl {
+                parent: None,
                 name: "A".into(),
                 fields: vec![field("x", Ty::Fixed, 0)],
                 fsm: None, from: None, max_live_override: None, arrs: Vec::new(), uses: Vec::new(), body: None,
@@ -1923,6 +1928,7 @@ mod tests {
         assert_eq!(p.entities[0].fields[0].name, "x");
 
         let mut bad = prog_with(vec![EntityDecl {
+            parent: None,
             name: "C".into(), fields: vec![], fsm: None,
             from: Some("Ghost".into()), max_live_override: None, arrs: Vec::new(), uses: Vec::new(), body: None,
         }]);
@@ -1934,10 +1940,12 @@ mod tests {
     fn prefab_cycle_rejected() {
         let mut p = prog_with(vec![
             EntityDecl {
+                parent: None,
                 name: "A".into(), fields: vec![], fsm: None,
                 from: Some("B".into()), max_live_override: None, arrs: Vec::new(), uses: Vec::new(), body: None,
             },
             EntityDecl {
+                parent: None,
                 name: "B".into(), fields: vec![], fsm: None,
                 from: Some("A".into()), max_live_override: None, arrs: Vec::new(), uses: Vec::new(), body: None,
             },
@@ -1987,6 +1995,7 @@ mod tests {
     #[test]
     fn particles_name_collision_is_loud() {
         let mut p = prog_with(vec![EntityDecl {
+            parent: None,
             name: "boomfx".into(), fields: vec![], fsm: None, from: None, max_live_override: None, arrs: Vec::new(), uses: Vec::new(),
             body: None,
         }]);

@@ -213,6 +213,10 @@ pub struct PoolDecl {
 #[derive(Debug, Clone)]
 pub struct EntityDecl {
     pub name: String,
+    /// v92 PHASE 6.1: optional scene parent (a sibling entity DECLARATION
+    /// with the same field schema). Local offsets stay local; there is no
+    /// transform walk yet. Validated by checker::scene_tree_check.
+    pub parent: Option<String>,
     pub fields: Vec<FieldDecl>,
     /// v8 OPTIMIZER: fsm this entity drives. The checker synthesizes a
     /// minimum-width `fsm_state` bitfield into the schema (e.g. 5 states ->

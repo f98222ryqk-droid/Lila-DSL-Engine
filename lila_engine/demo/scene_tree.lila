@@ -1,0 +1,31 @@
+// demo/scene_tree.lila — Phase 6.1 scene-tree parsing fixture.
+//
+// `parent: Node` names a sibling entity declaration with the same field
+// schema. No transform walk yet: KidA's and KidB's x/y are LOCAL offsets.
+// The checker rejects an unknown parent, a loop, a schema mismatch and a
+// chain deeper than 16.
+
+game { title: "SCENE-TREE"  width: 128  height: 128  wrap: false }
+
+entity Node { x: fixed  y: fixed }
+
+entity KidA {
+  x: fixed
+  y: fixed
+  parent: Node
+}
+
+entity KidB {
+  x: fixed
+  y: fixed
+  parent: Node
+}
+
+fn init() {
+  spawn Node { x: 64.0, y: 32.0 };
+  spawn KidA { x: 8.0, y: 0.0 };
+  spawn KidB { x: -8.0, y: 0.0 };
+}
+
+fn update() { }
+fn draw() { }

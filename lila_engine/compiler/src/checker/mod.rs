@@ -648,7 +648,70 @@ mod auto_render_tests {
     }
 }
 
+/// v92 PHASE 6.1 — scene-tree parent validation (parse + check only).
+/// `parent: Name` names a sibling entity DECLARATION with the same field
+/// schema; local offsets stay local (no transform walk yet).
+pub fn scene_tree_check(prog: &Program) -> Result<(), String> {
+    use std::collections::HashMap;
+    let by_name: HashMap<&str, &crate::ast::EntityDecl> =
+        prog.entities.iter().map(|e| (e.name.as_str(), e)).collect();
+    let shape = |e: &crate::ast::EntityDecl| -> Vec<String> {
+        e.fields.iter().map(|f| format!("{}:{:?}", f.name, f.ty)).collect()
+    };
+    for e in &prog.entities {
+        let Some(pname) = &e.parent else { continue };
+        let Some(pe) = by_name.get(pname.as_str()) else {
+            return Err(format!(
+                "entity {}: parent `{}` is not an entity in this cart",
+                e.name, pname
+            ));
+        };
+        if shape(pe) != shape(e) {
+            return Err(format!(
+                "entity {}: parent `{}` is a different type — a child must have the same type as its parent",
+                e.name, pname
+            ));
+        }
+        // walk the chain: cycle first, then depth
+        let mut depth: u32 = 1;
+        let mut seen: Vec<&str> = vec![e.name.as_str()];
+        let mut cur = *pe;
+        loop {
+            if seen.contains(&cur.name.as_str()) {
+                return Err(format!(
+                    "entity {}: parent chain loops through `{}` — a scene tree cannot have a loop",
+                    e.name, cur.name
+                ));
+            }
+            seen.push(cur.name.as_str());
+            match &cur.parent {
+                None => break,
+                Some(n) => {
+                    depth += 1;
+                    if depth > 16 {
+                        return Err(format!(
+                            "entity {}: parent chain is deeper than 16 — flatten the hierarchy",
+                            e.name
+                        ));
+                    }
+                    cur = match by_name.get(n.as_str()) {
+                        Some(x) => *x,
+                        None => {
+                            return Err(format!(
+                                "entity {}: parent `{}` is not an entity in this cart",
+                                e.name, n
+                            ))
+                        }
+                    };
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collections::HashMap<u16, crate::opt::audio::FittedSfx>) -> Result<Ctx, String> {
+    scene_tree_check(prog)?;
     // v90 AUTO RENDER: no authored block? derive it from the draw calls, so
     // the slot table, the wire trailer and the reports all read ONE
     // declaration. This is the fallback for EVERY compile path (the binary's
@@ -2275,5 +2338,56 @@ fn walk_infer_returns(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod scene_tree_tests {
+    use super::scene_tree_check;
+
+    fn prog(src: &str) -> crate::ast::Program {
+        let (toks, atoms) = crate::lexer::Lexer::new(src).tokenize().unwrap();
+        let mut p = crate::parser::Parser::new(toks, atoms);
+        p.parse_program().unwrap()
+    }
+    fn err(src: &str) -> String {
+        scene_tree_check(&prog(src)).unwrap_err()
+    }
+
+    #[test]
+    fn rejects_unknown_parent() {
+        let e = err("entity A { x: fixed } entity B { x: fixed  parent: Zzz }");
+        assert!(e.contains("parent `Zzz` is not an entity in this cart"), "{}", e);
+    }
+
+    #[test]
+    fn rejects_cycle() {
+        let e = err("entity A { x: fixed  parent: B } entity B { x: fixed  parent: A }");
+        assert!(e.contains("parent chain loops through"), "{}", e);
+    }
+
+    #[test]
+    fn rejects_different_type() {
+        let e = err("entity A { x: fixed  parent: B } entity B { x: fixed  y: fixed }");
+        assert!(e.contains("parent `B` is a different type — a child must have the same type as its parent"), "{}", e);
+    }
+
+    #[test]
+    fn rejects_depth_over_16() {
+        let mut src = String::new();
+        src.push_str("entity N0 { x: fixed }\n");
+        let mut i = 1;
+        while i <= 17 {
+            src.push_str(&format!("entity N{} {{ x: fixed  parent: N{} }}\n", i, i - 1));
+            i += 1;
+        }
+        let e = err(&src);
+        assert!(e.contains("parent chain is deeper than 16"), "{}", e);
+    }
+
+    #[test]
+    fn accepts_a_three_node_chain() {
+        let src = "entity N { x: fixed } entity K1 { x: fixed  parent: N } entity K2 { x: fixed  parent: K1 }";
+        assert!(scene_tree_check(&prog(src)).is_ok());
     }
 }
