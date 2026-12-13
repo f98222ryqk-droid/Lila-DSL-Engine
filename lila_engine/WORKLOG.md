@@ -759,3 +759,15 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
 - So: bars still probe/pixel-plane only; label-in-container not started.
 - Next: route render.drawSprite quads into the drawq/present stream (or
   a PPM path over the drawlist), then labels, then bars as quads.
+
+### Milestone 6.15 — drawq bar route FAILED — 6.16 OPEN
+- Added: bar rows appended to drawq slot 0 from `uiLayoutPass` when the
+  cart has a slot. Also added a cart-level glow marker per Mov/Pulsar.
+- Result: NOT visible in the PPM. PPM unchanged (hash c4f045cb...), bar
+  region (24,200)-(64,210) has 0 lit pixels. Cause not found yet (rows
+  append after beginFrame but the staged bridge still shows only the
+  cart's own rows; slot binding / stage order not proven).
+- Sprite route: sprite draws use drawlist.quads, PPM uses drawq plane.
+  No sprite rasterizer added.
+- label: not implemented.
+- Honest status: picture still only the sky glow rows.

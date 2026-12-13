@@ -841,6 +841,21 @@ fn uiLayoutPass() void {
                 const wpx = @divTrunc(c.ui_w[at] * c.ui_bar[at], 256);
                 const hpx = c.ui_h[at];
                 fillRectPx(@divTrunc(scene_world[at][0], 256), @divTrunc(scene_world[at][1], 256), wpx, hpx);
+                // v92 6.15: also emit the bar into the drawq plane (slot 0)
+                // as a row of boxes/glows, so --ppm shows it. Guarded: a cart
+                // with no drawq slot keeps the pixel-plane-only behaviour.
+                if (drawq_plane.slotCount_all() > 0 and hpx > 0 and wpx > 0) {
+                    const x0: f32 = @floatFromInt(@divTrunc(scene_world[at][0], 256));
+                    const y0: f32 = @floatFromInt(@divTrunc(scene_world[at][1], 256));
+                    const r: f32 = @as(f32, @floatFromInt(hpx)) / 2.0;
+                    const cy = y0 + r;
+                    var cx = x0 + r;
+                    const x_end = x0 + @as(f32, @floatFromInt(wpx));
+                    while (cx - r < x_end) {
+                        drawq_plane.append(0, .{ .cx = cx, .cy = cy, .cz = 0, .r = r, .rgba = 0xFF55DD88, .token = 0 });
+                        cx += r * 2.0;
+                    }
+                }
             } else if (kind == 3) {
                 const a: u32 = c.ui_anchor[at] % 9;
                 const m: i32 = c.ui_margin[at] * 256;
