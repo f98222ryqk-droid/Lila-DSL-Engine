@@ -378,6 +378,26 @@ grid already serves enter/exit collide, where the field is sparse.
 - Next (6.2): the runtime row + transform walk, which needs a re-bless and
   an equivalence proof for the new parent_id array.
 
+### Milestone 6.2a — the `parent_ids` row (table only) — GREEN
+- `layout.zig`: new `parent_ids` region at the END of the table,
+  base **704512**, len **16384** (MAX_TYPES*MAX_ENT*2). It fills the existing
+  64 KB-alignment pad between `entities.end()` (704512) and `code.base`
+  (720896) exactly, so NO base, NO length and MEM_SIZE move. `regions()`
+  now returns 9 and the overlap proof covers the new row.
+- Region dump before/after (`scripts/dump_regions.sh`, `runtime/dump_regions.zig`):
+  before=globals 128/128, entities 256/704256, code 720896/491520, extra
+  1212416/49152, stream 1507328/84004, audio 1638400/32768, arrays
+  1679360/393216, pools 2072576/6316032; after adds parent_ids 704512/16384
+  and every other line is byte-identical.
+- **No hash moved**: state gate 90/90, snapshot 9/9 — so no re-bless was
+  needed or done.
+- **Steps 3-5 did NOT land.** Blocker: `parent: Name` names an entity
+  DECLARATION, but a cart can spawn many instances of that declaration.
+  Nothing in the model says WHICH parent instance a child belongs to, so a
+  `parent_id` write at init has no correct value to write. This needs the
+  spawn-site form (`spawn Kid { parent: h }`) or named instances first.
+  World positions therefore do not exist yet; no scene-tree gate.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated

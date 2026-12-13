@@ -91,6 +91,12 @@ pub const LayoutTable = struct {
     extra: Region,
     stream: Region,
 
+    /// v92 PHASE 6.2: the scene-tree parent index plane, one u16 per
+    /// (type, slot), 0 = root. It sits in the 16 KB alignment pad between
+    /// `entities.end()` and `code.base` (exactly MAX_TYPES*MAX_ENT*2), so
+    /// NO existing base or length moves and MEM_SIZE stays 8 MB.
+    parent_ids: Region,
+
     /// The current profile's map, base-for-base. Pinned below at comptime.
     pub fn legacyDefault() LayoutTable {
         return .{
@@ -109,14 +115,18 @@ pub const LayoutTable = struct {
             .code = .{ .base = c.ADDR_CODE, .len = c.MAX_INSTR * c.INSTR_SIZE },
             .extra = .{ .base = c.ADDR_EXTRA, .len = c.EXTRA_BYTES },
             .stream = .{ .base = c.ADDR_STREAM, .len = 4 + c.MAX_VERTS * 14 },
+            .parent_ids = .{
+                .base = c.ADDR_COLDGEN + c.MAX_TYPES * c.MAX_ENT * 2,
+                .len = c.MAX_TYPES * c.MAX_ENT * 2,
+            },
         };
     }
 
     /// The named regions, in address order (for overlap proofs).
-    pub fn regions(self: *const LayoutTable) [8]Region {
+    pub fn regions(self: *const LayoutTable) [9]Region {
         return .{
-            self.globals, self.entities, self.code, self.extra, self.stream,
-            self.audio_triggers, self.arrays, self.pools,
+            self.globals, self.entities, self.parent_ids, self.code, self.extra,
+            self.stream, self.audio_triggers, self.arrays, self.pools,
         };
     }
 
