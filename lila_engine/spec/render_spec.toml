@@ -1636,6 +1636,12 @@ doc = "one meshlet: a 16-bit id, the vertex and triangle slice it owns, and a Q2
 # angular bound in thousandths of a degree (400 = 0.4 deg); the gate measures
 # the real worst case over 100,000 normals and fails above it.
 # ---------------------------------------------------------------------------
+[[epilogue]]
+name        = "hdrp_single_pass"
+default_on  = false
+order       = "exposure,tonemap,grade,dither,transfer"
+doc         = "one walk over the pixels: exposure -> the tree's ACES fit -> grade (saturation/contrast/vignette, after the tonemap) -> 4x4 Bayer dither -> gamma-2.0 display transfer + nearest quantize. Opt-in: the old multi-pass tail is the default, so no golden moves."
+
 [[sat_table]]
 name  = "sat32"
 elem  = "f32"

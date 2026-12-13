@@ -68,10 +68,14 @@ else
     bad=1
 fi
 # the [[fast_math]] spec registry adds a constant named FAST_MATH; it is a
-# table of error BOUNDS, not a compiler flag, so the generated registries are
-# excluded from this check (they contain no -ffast-math build define)
+# table of error BOUNDS, not a compiler flag. The exclusion is NARROW: only
+# the constant's own declaration/use lines are skipped. Any real define
+# (a -ffast-math style flag, FLUSH_ZERO, DENORMALS_ZERO) in those same files
+# still fails, and scripts/test_mosaic_hdrp.sh proves that with a probe that
+# writes a fake define into a generated registry and expects this to fail.
 check_zero_except "no fast-math build define" 'FAST_MATH|FLUSH_ZERO|DENORMALS_ZERO' \
-    'gen_spec_registry\.rs|gen_spec_registry\.zig' runtime/src compiler/src
+    'FAST_MATH(:|\.iter)' \
+    runtime/src compiler/src
 
 # MXCSR: allowed in fpenv.zig only, and only in the read/write helpers.
 mxcsr_outside="$(grep -rnE 'ldmxcsr|stmxcsr' runtime/src --include='*.zig' \

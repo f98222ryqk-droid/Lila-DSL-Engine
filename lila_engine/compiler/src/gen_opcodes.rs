@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xba00e62d03d41e9b — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x46979be5ec42923f — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 // THE WIRE VOCABULARY: the OP_* constants, the operand forms (sig)

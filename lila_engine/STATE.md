@@ -384,3 +384,23 @@ matches nothing in the source, so it is recorded as measured, not as "7".
 - rsqrt bounds are spec rows: `rsqrt_cheap` 5000 ppb (measured 4.716514e-6),
   `rsqrt_refined` 200 ppb (measured 1.536196e-7); the gate fails above a
   row's own bound.
+
+### Mosaic slice 5 — ledger row (single-pass epilogue)
+- Order: exposure -> the tree's ACES tonemap -> grade -> Bayer dither ->
+  gamma-2.0 transfer + `floor(v*255+0.5)` quantize. Opt-in via
+  `[[epilogue]] hdrp_single_pass` (default_on = false); goldens unmoved.
+- Ten real frames (P6 PPM fixtures, tree-rendered, distinct): single vs
+  multi **diffs=0** over 112,896 px. Old grade-before-tonemap order:
+  **1,119 px**, worst **16** codes.
+- Timings 1920x1080 ReleaseFast: multi **39.892 ms**, single **45.714 ms**
+  (the fused walk is slower; no speedup is claimed).
+- WGSL twin on Dawn+SwiftShader: **diff=0, worst=0** over 900,000 channel
+  bytes from 300,000 inputs (negatives, 0, 1, >1..100). Non-vacuous:
+  2.51->2.53 gave diff=240.
+- Bounds: tonemap(0)=0 exactly; reaches exactly 1 at its white point
+  (x~7.2427), tonemap(1)=**0.8037974** — the brief's literal "tonemap(1)==1"
+  cannot hold without replacing the tree's curve; mono/range/finite hold
+  over 1e6 samples; dither mean 0, amplitude 0.46875 LSB; transfer exact at
+  0 and 1, ties go UP.
+- Fast-math exclusion narrowed to the `FAST_MATH` constant lines; a fake
+  define in a generated registry now fails the audit (gate-proven).

@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xba00e62d03d41e9b — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x46979be5ec42923f — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 // SYNTHESIZED GATE HARNESS (R3). Imported by test_render_gen.zig's
 // unnamed test block — the render gate runs these beside RG1-RG7.
@@ -138,21 +138,21 @@ test "SPEC-5: SPEC_HASH is the Rust registry's hash (the shared pin)" {
     // the literal below is generated FROM the same hash that stamped
     // compiler/src/gen_spec_registry.rs; gen_spec_gates.rs re-reads the
     // Zig file off disk — both directions covered, one source of truth
-    try testing.expectEqual(@as(u64, 0xba00e62d03d41e9b), reg.SPEC_HASH);
+    try testing.expectEqual(@as(u64, 0x46979be5ec42923f), reg.SPEC_HASH);
 }
 
 test "SPEC-6: the style-node and opcode routing tables are the spec's" {
     try testing.expectEqual(@as(usize, 5), reg.style_nodes.len);
     try testing.expectEqual(@as(usize, 228), reg.opcodes.len);
-    // [spec/render_spec.toml:1679] style_node light
+    // [spec/render_spec.toml:1685] style_node light
     try testing.expect(std.mem.eql(u8, reg.style_nodes[0].dsl_field, "light"));
-    // [spec/render_spec.toml:1692] style_node sun
+    // [spec/render_spec.toml:1698] style_node sun
     try testing.expect(std.mem.eql(u8, reg.style_nodes[1].dsl_field, "sun"));
-    // [spec/render_spec.toml:1701] style_node ramp
+    // [spec/render_spec.toml:1707] style_node ramp
     try testing.expect(std.mem.eql(u8, reg.style_nodes[2].dsl_field, "ramp"));
-    // [spec/render_spec.toml:1707] style_node fog
+    // [spec/render_spec.toml:1713] style_node fog
     try testing.expect(std.mem.eql(u8, reg.style_nodes[3].dsl_field, "fog"));
-    // [spec/render_spec.toml:1717] style_node quantize
+    // [spec/render_spec.toml:1723] style_node quantize
     try testing.expect(std.mem.eql(u8, reg.style_nodes[4].dsl_field, "quantize"));
     // every opcode row: name -> code -> back (v81: the full table)
     for (&reg.opcodes) |*oc| {

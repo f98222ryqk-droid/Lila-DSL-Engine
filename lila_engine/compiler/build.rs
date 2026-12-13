@@ -177,6 +177,12 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
             ("bytes", "integer", true),
             ("doc", "string", false),
         ],
+        "epilogue" => &[
+            ("name", "string", true),
+            ("default_on", "bool", true),
+            ("order", "string", true),
+            ("doc", "string", false),
+        ],
         "fast_math" => &[
             ("name", "string", true),
             ("steps", "integer", true),
@@ -234,7 +240,7 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
     }
 }
 
-const SECTIONS: &[&str] = &["opcode", "primitive", "drawq_row", "drawq_kind", "sat_table", "fast_math", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
+const SECTIONS: &[&str] = &["opcode", "primitive", "drawq_row", "drawq_kind", "sat_table", "epilogue", "fast_math", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
 
 // ---------------------------------------------------------------------------
 // the strict, line-aware TOML-subset parser
@@ -532,6 +538,11 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
                 }
                 if e.str_field("elem").unwrap() != "f32" {
                     return Err(format!("spec/render_spec.toml:{}: sat_table '{}' elem must be \"f32\"", e.line, e.name()));
+                }
+            }
+            "epilogue" => {
+                if e.str_field("order").unwrap() != "exposure,tonemap,grade,dither,transfer" {
+                    return Err(format!("spec/render_spec.toml:{}: epilogue '{}' order must be exposure,tonemap,grade,dither,transfer (the HDRP order)", e.line, e.name()));
                 }
             }
             "fast_math" => {
@@ -1291,6 +1302,12 @@ fn emit_rust_registry(entries: &[Entry], hash: u64) -> String {
     }
     o.push_str("];\n\n");
     o.push_str("/// the bound for a named fast-math variant (None: not declared)\npub fn fast_math_bound_ppb(name: &str) -> Option<u64> {\n    FAST_MATH.iter().find(|f| f.name == name).map(|f| f.max_rel_err_ppb)\n}\n\n");
+    if let Some(ep) = entries.iter().find(|e| e.section == "epilogue") {
+        let _ = writeln!(o, "/// [spec/render_spec.toml:{}] epilogue {} — {}", ep.line, ep.name(), ep.str_field("order").unwrap());
+        let _ = writeln!(o, "pub const EPILOGUE_ORDER: &str = \"{}\";", ep.str_field("order").unwrap());
+        let _ = writeln!(o, "pub const EPILOGUE_DEFAULT_ON: bool = {};", if ep.bool_field("default_on").unwrap() { "true" } else { "false" });
+        o.push('\n');
+    }
     // ---- style nodes ----
     o.push_str("// ---------------------------------------------------------------------------\n");
     o.push_str("// [[style_node]] — the style block vocabulary + THE limits\n");
@@ -1569,6 +1586,12 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
     }
     o.push_str("};\n\n");
     o.push_str("/// the bound for a named variant (null: not declared)\npub fn fastMathBoundPpb(n: []const u8) ?u64 {\n    for (fast_math) |f| { if (std.mem.eql(u8, f.name, n)) return f.max_rel_err_ppb; }\n    return null;\n}\n\n");
+    if let Some(ep) = entries.iter().find(|e| e.section == "epilogue") {
+        let _ = writeln!(o, "/// [spec/render_spec.toml:{}] epilogue {} — {}", ep.line, ep.name(), ep.str_field("order").unwrap());
+        let _ = writeln!(o, "pub const epilogue_order: []const u8 = \"{}\";", ep.str_field("order").unwrap());
+        let _ = writeln!(o, "pub const epilogue_default_on: bool = {};", if ep.bool_field("default_on").unwrap() { "true" } else { "false" });
+        o.push('\n');
+    }
     o.push_str("comptime {\n");
     o.push_str("    // the 64 B row IS the runtime struct: size, alignment and kind offset\n");
     o.push_str("    if (@sizeOf(drawq.Row64) != DRAWQ_ROW_BYTES)\n");

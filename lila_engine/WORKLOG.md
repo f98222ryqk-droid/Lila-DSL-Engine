@@ -2135,3 +2135,105 @@ an rsqrt step removed (3.44e-2). All exit 3.
 - `test_mosaic_rotors_meshlets.sh`: PASS
 - `test_mosaic_culling.sh`: PASS
 - `test_mosaic_sat_runs.sh`: PASS (4 corruptions caught first)
+
+## Mosaic slice 5: the single-pass display epilogue
+
+### One walk over the pixels (`runtime/src/display_epilogue.zig`)
+- The five steps, in this order, per pixel: **exposure** (c * E), **tonemap**
+  (`present.tonemap`, the tree's own ACES fit — imported, not copied, not
+  replaced), **grade** (luminance, saturation, contrast around 0.5, radial
+  vignette; now AFTER the tonemap), **dither** (the 4x4 Bayer value in code
+  space), **transfer** (gamma-2.0 sqrt + nearest quantize).
+- `runSingle` does all five inline in one walk. `runMulti` does them as five
+  walks with f32 intermediate planes (two ping-pong buffers). The gate
+  proves their bytes are equal.
+- Why gamma 2.0: the WGSL twin must agree BYTE FOR BYTE, and `sqrt` is the
+  one root both Zig and WGSL define exactly. The transfer is exact at 0 and
+  at 1 by construction. Quantize tie rule, stated once: `floor(v*255 + 0.5)`
+  — an exact .5 goes UP.
+- The per-frame reciprocals (1/w, 1/h) are computed once, not per pixel
+  (same bits; the vignette read them per pixel in the first draft).
+
+### Ten real frames, and the order difference
+- Ten REAL frames from this tree, committed as P6 PPM fixtures in
+  `runtime/test_data/epilogue_frames/` (ten distinct pictures, md5-checked):
+  five from `demo/render_demo.lila` and four from `demo/render_world.lila`
+  at 96x64, one from the render gate's pk fixture cart at 320x180, all
+  rendered by the tree's own synthesized analytic renderer.
+- **diffs=0** over 112,896 pixels: the single pass and the five passes
+  produce identical bytes on every one of the ten frames.
+- The tree's OLD order (grade BEFORE the tonemap, as `present.frame` does)
+  against the HDRP order: **1,119 pixels differ, worst channel difference 16
+  codes** on frame 1. That is the ordering difference the brief asked about;
+  it is a different picture, which is why the new epilogue is opt-in.
+
+### Timings, 1920x1080, ReleaseFast, one clock, same machine
+- multi-pass **39.892 ms**, single pass **45.714 ms**, 2,073,600 pixels
+  (best of 3 rounds). THE FUSED WALK IS SLOWER HERE, and the numbers say so:
+  the five flat passes vectorize well, while the fused per-pixel walk keeps
+  the Bayer lookup and the per-channel rational in one dependent chain. No
+  speedup is claimed; the slice's gain is one pass, not a faster one.
+- The snapshot earlier in the run (before the reciprocal hoist) was 48.2 ms
+  vs 41.3 ms; the hoist helped both, the order did not change.
+
+### The same pass in WGSL
+- `runtime/src/display_epilogue.wgsl` (the same five steps, f32, same tie
+  rule) executed on a REAL implementation: Dawn + SwiftShader (CPU Vulkan),
+  driven by `tools/epilogue_wgsl.mjs`.
+- Input: 300,000 linear RGB values from `probe_epi_vectors.zig` — 90,000
+  small negatives, 60,000 exact zeros, 60,000 exact ones, 60,000 in (0,1),
+  119,709 above 1 (up to 100). Pixel i gets coordinate (i%1920, i/1920).
+- Output: **diff=0 over 900,000 channel bytes, worst difference 0**. The
+  comparison is not vacuous: a temporary 2.51 -> 2.53 in the WGSL curve gave
+  diff=240, worst=6, and restoring it gave diff=0 again.
+- Caveat: the agreement is proven for the SwiftShader device it names; a
+  different GPU backend could in principle contract differently.
+
+### The bounds (each checked by the gate)
+- tonemap(0) is exactly **0**. The curve reaches exactly **1** at its white
+  point (x ~ 7.2427) and stays there: `tm1_clamp=1`.
+- **The literal bound "tonemap(1) is exactly 1" does NOT hold for the tree's
+  curve**: Narkowicz ACES at x=1 is **0.8037974**, not 1. Making it 1 means
+  replacing the curve, which the brief forbids. The gate pins the tree's
+  value and prints it (`tm1_at1=0.8037974`), checks 0 exactly, 1 at the
+  white point, monotonicity, range and finiteness over 1,000,000 samples
+  (`mono=1 range=1 finite=1`), and no NaN/inf over the same input range.
+- dither: **mean 0.000000000** over the 16-cell period, **amplitude
+  0.468750000 LSB** (<= 1).
+- transfer: exact at 0 and 1 (`t0=0 t1=1`); the tie rule is proven with
+  `tie=1` (an exact .5 rounds up; one step below rounds down).
+
+### Opt-in only
+- `[[epilogue]] hdrp_single_pass`, `default_on = false`, order
+  `exposure,tonemap,grade,dither,transfer`, in `spec/render_spec.toml`;
+  `cargo build` emits `EPILOGUE_ORDER` / `epilogue_default_on` in both
+  registries and `display_epilogue.Style.single_pass` defaults to the spec
+  value (false). The old `present.frame` tail stays the default, so no
+  golden moves.
+
+### The narrowed fast-math exclusion (from slice 4)
+- `test_fp_rules.sh` used to skip BOTH generated registry files. Now it skips
+  only the `FAST_MATH` constant's own declaration/use lines
+  (`FAST_MATH(:|\.iter)`), so a real define in those same files still fails.
+  Proven by the new gate: appending `pub const FAST_MATH_FLAG: u32 = 1;` to
+  `runtime/src/gen_spec_registry.zig` makes the audit exit 1; removing it
+  makes it exit 0 again.
+
+### Gate (`scripts/test_mosaic_hdrp.sh`), corruption first
+Five corruption legs, each must exit non-zero before the clean run: tonemap
+coefficient flipped (worst 16 codes), dither amplitude zeroed (65,756
+pixels), exposure sign flipped (230,397 pixels), grade moved before the
+tonemap (28,784 pixels), and the fake fast-math define (rc 1, restored 0).
+Then the clean legs above.
+
+### Gates at this commit
+- `cargo test --release`: 377 lib + 195 bin = **572 passed, 0 failed**
+- `test_state_gate.sh`: **90/90** state, **9/9** snapshot (no re-record)
+- `test_fp_rules.sh`: PASS (narrow exclusion)
+- `render_gate.sh`: PASS; `--strict`: exit 0
+- `test_auto_render.sh`: 19/19; `test_ts_drawq_arena.sh`: PASS
+- `test_front_ts.sh`: PASS
+- `test_mosaic_rotors_meshlets.sh`: PASS
+- `test_mosaic_culling.sh`: PASS
+- `test_mosaic_sat_runs.sh`: PASS
+- `test_mosaic_hdrp.sh`: PASS (5 corruptions caught first)
