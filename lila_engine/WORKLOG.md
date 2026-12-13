@@ -309,6 +309,25 @@ the missing proof:
   gate-cart timing cannot show a grid difference. The grid belongs where
   gameplay's Lila pairwise loops run — a codegen change, not an engine one.
 
+### Milestone 5.2c — collide fixture + the blocker (no grid opcode)
+- **The stay-collide path is a real double loop**: `compiler/src/gameplay.rs`
+  `build_stay_scan` (v21 verbatim). Enter/exit collide does NOT use a double
+  loop: since v24 it lowers to `Stmt::SpatScan` (OP_SPATSCAN), a uniform-grid
+  broadphase in `runtime/src/spatial.zig`; `game { spatial: false }` keeps
+  the legacy merged loop as the A/B pair.
+- **A grid path in codegen is blocked**: the runtime has no grid opcode.
+  `spatial_grid.zig` is standalone and unwired; emitting `grid_rebuild` /
+  grid queries with the current opcode set would fail the checker, and
+  adding an opcode is out of scope ("no new opcodes"). Nothing was changed
+  in gameplay.rs, so generated output and both goldens are untouched.
+- **Fixture added**: `demo/collide_pair2000.lila` — 2,000 entities in a 64x64
+  field (500 each of A/B/C/D; the profile caps 512 per type), two STAY
+  collides, a `hits: fixed` counter. Builds to **737 bytes (.libyte)**; the
+  runner accepts it. Frame 299 ends with `score=68798208`.
+- **Legacy double-loop timing, 300 frames, 3 runs, median**: **17,842 ms**
+  (runs 17,927 / 17,842 / 17,051). That is 500,000 pair tests per frame.
+- No equivalence claim: the grid path does not exist yet.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated

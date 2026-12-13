@@ -1,0 +1,62 @@
+// demo/collide_pair2000.lila — the pairwise collide fixture.
+//
+// 2,000 entities (500 each of A, B, C, D) in a 64x64 unit field, all moving.
+// Two STAY collides (A vs B, C vs D): the compiler emits the legacy double
+// loop (build_stay_scan, v21 verbatim). Every pair test adds once to `hits`.
+// The counter makes the per-frame result observable, so an old path and a
+// broadphase path can be compared frame by frame.
+//
+// 500 per type because the profile's per-type cap is 512. Harness only: the
+// grid path is not wired yet (runtime has no grid opcode — see WORKLOG).
+
+game { title: "COLLIDE-PAIR-2000"  width: 64  height: 64  wrap: false }
+
+global {
+  hits: fixed = 0
+}
+
+entity A { x: fixed  y: fixed  vx: fixed }
+entity B { x: fixed  y: fixed  vx: fixed }
+entity C { x: fixed  y: fixed  vx: fixed }
+entity D { x: fixed  y: fixed  vx: fixed }
+
+fn on_hit(a: A, b: B) {
+  hits = hits + 1.0;
+}
+
+fn on_hit2(a: C, b: D) {
+  hits = hits + 1.0;
+}
+
+fn init() {
+  let i = 0;
+  while (i < 500) {
+    spawn A { x: fixed((i * 7) % 64), y: fixed((i * 13) % 64), vx: 1.0 };
+    spawn B { x: fixed((i * 11) % 64), y: fixed((i * 17) % 64), vx: 2.0 };
+    spawn C { x: fixed((i * 19) % 64), y: fixed((i * 23) % 64), vx: 0.5 };
+    spawn D { x: fixed((i * 29) % 64), y: fixed((i * 31) % 64), vx: 1.5 };
+    i = i + 1;
+  }
+}
+
+collide A vs B (2) { on_hit }
+collide C vs D (2) { on_hit2 }
+
+fn update() {
+  for (a: A) {
+    a.x = a.x + a.vx;
+    if (a.x > 64.0) { a.x = 0.0; }
+  }
+  for (b: B) {
+    b.x = b.x + b.vx;
+    if (b.x > 64.0) { b.x = 0.0; }
+  }
+  for (c: C) {
+    c.x = c.x + c.vx;
+    if (c.x > 64.0) { c.x = 0.0; }
+  }
+  for (d: D) {
+    d.x = d.x + d.vx;
+    if (d.x > 64.0) { d.x = 0.0; }
+  }
+}
