@@ -1,6 +1,6 @@
 # STATE — overnight job
 
-Last updated: 2026-12-13 ~04:05 CST (Phase 1 milestone 1a)
+Last updated: 2026-12-13 ~04:20 CST (Phase 1 milestone 1a green)
 
 ## Where the tree stands
 - Baseline commit: `checkpoint: baseline (step 0)`.
@@ -16,7 +16,7 @@ Last updated: 2026-12-13 ~04:05 CST (Phase 1 milestone 1a)
 ## Phase 1 status
 | item | state |
 |---|---|
-| 1. Runtime LayoutTable | **partial**: `runtime/src/layout.zig` exists with `legacyDefault()` pinned by comptime to the current map, `schemaSig()`, `fits()`. Not yet used by `lila_init`/loader. |
+| 1. Runtime LayoutTable | **partial, green**: `runtime/src/layout.zig` exists with `legacyDefault()` pinned by comptime to the current map, `schemaSig()`, `fits()`. Not yet used by `lila_init`/loader. Gate: `scripts/test_layout.sh` → PASS, 5 tests. |
 | 2. SimArena + dirty pages | **deferred** — cannot prove hash/snapshot byte-identity without the engine suites. |
 | 3. OutArena | **deferred** — same reason; STREAM is a hash input. |
 
@@ -31,7 +31,8 @@ Last updated: 2026-12-13 ~04:05 CST (Phase 1 milestone 1a)
   `src/test_render_gen.zig`.
 - `scripts/test_front_ts.sh`: PASS (8 / 1 atan2 / 6 rejects / 1 warning).
 - `scripts/test_auto_render.sh`: PASS (19 checks).
-- `zig test src/test_layout.zig`: see WORKLOG milestone 1a.
+- `scripts/test_layout.sh`: PASS, 5 tests (new; standalone because the
+  engine suites are absent).
 
 ## Next
 1. Restore or reconstruct the engine suites (`test_map` first) — without them

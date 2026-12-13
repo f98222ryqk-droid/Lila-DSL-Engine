@@ -57,7 +57,7 @@ SimArena/OutArena split is deferred until a verification harness exists.
 
 ## Phase 1 — Typed linear arenas (in progress)
 
-### Milestone 1a — `runtime/src/layout.zig` (LayoutTable, additive)
+### Milestone 1a — `runtime/src/layout.zig` (LayoutTable, additive) — GREEN
 - New module: `LayoutTable` with the exact regions of the current map,
   `legacyDefault()` built from `core.zig`'s comptime constants, `schemaSig()`
   (FNV-1a 64 over the capacities, the ABI-5 check the hotSwap guard will use)
@@ -66,11 +66,16 @@ SimArena/OutArena split is deferred until a verification harness exists.
   moves, the build fails. **No engine code consumes it yet** — the loader and
   `lila_init` wiring is the next step, and it must land with the missing
   suites restored.
-- New standalone suite `runtime/src/test_layout.zig` (runs with
-  `~/.local/zig/zig test src/test_layout.zig`) — independent of the absent
-  engine suites.
-- Gate: wasm + runner compile (`build_engine.sh` up to the map step), plus
-  the new `zig test`.
+- New standalone suite `runtime/src/test_layout.zig` and its gate
+  `scripts/test_layout.sh`.
+- Gate results:
+  - `bash scripts/test_layout.sh` → **PASS, 5 tests** (map parity, no
+    overlap/fit, sig determinism, sig capacity-sensitivity, sig pinned to
+    `0x334E_ABCE_E1CD_99C2`).
+  - `bash scripts/build_engine.sh` → wasm (ReleaseSmall) + native runner
+    (ReleaseSafe) **compile**; then the known missing-`map_print.zig` step
+    fails (unchanged from baseline).
+  - Compiler counts unchanged (no compiler edit): 366 / 195.
 
 ### Deferred (with reasons)
 1. **Runtime LayoutTable in `lila_init` / loader** — needs the loader's
