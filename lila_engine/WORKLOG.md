@@ -887,3 +887,27 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
   MEM_MB=8 while the goldens were recorded with a mem_mb=2 runner — always
   build the runner with `scripts/build_engine.sh mem_mb=2` before
   test_state_gate.sh. render_demo_flood curve issue remains accepted.
+
+### Deferred / still broken — morning 2026-12-13 (carry to next session)
+1. **DROP after spawn** — log line: *"Open issue — DROP after spawn diverges
+   at frame 20: inserting `OP_DROP` after `Stmt::Spawn` (with push in place)
+   moved `diff_core` at frame 20 (`d25fe5fe08f0cc82` vs golden); frames 0 and
+   10 matched. Both spawns live in `init()`, so the trigger is
+   instruction-index dependent (suspected fusion pair or captured
+   `extra_off`/`iExtra`), not a per-spawn imbalance. Not fixed; tree keeps
+   push-only, no DROP."*
+2. Runtime engine test suites absent from the zip; no Zig unit tests can run.
+3. SimArena / OutArena moves deferred: hashed spans split by code, STREAM is a
+   hash input, no snapshot-byte gate yet.
+4. One area per cart; overlapping areas share the inside latch; the handle has
+   no type field.
+5. Label text is a static text atom (no runtime text change); `label_scale`
+   not implemented.
+6. Font covers A-Z, 0-9, space and `. - : %`; other glyphs draw a swatch.
+7. PPM sprites are flat colour, axis-aligned, and ignore rotation.
+8. Solids list is flat, max 256, rebuilt each frame; no spatial grid.
+9. Default `engine_config.zig` is MEM_MB=8 while goldens use 2 MB; state gate
+   builds `mem_mb=2` when no runner exists; a plain default build fails them.
+10. `scripts/build_engine.sh` ends with the missing `src/map_print.zig` step;
+    runner and wasm still build.
+11. `render_demo_flood` curve issue accepted and still open.

@@ -1,3 +1,89 @@
+# Morning Summary — 2026-12-13
+
+## Where the engine is now
+
+At 21:50 the tree was a VM with a fixed memory layout and a state-hash gate.
+Since then it gained, in order: a JavaScript/TypeScript frontend (classes,
+arrays, switch, Math, interfaces lower to LILA carts); a parented scene tree
+with world transforms; declarative UI (vbox/hbox, nine anchors, margins, bars,
+5x7 text); a real picture output through the PPM tail (sprites, bars, glyphs,
+correct RGB); and platformer collision (move_and_slide, solid walls, 45-degree
+and steep slopes, ceilings, raycasts, per-frame gravity, area enter/leave
+callbacks). Every piece is covered by a gate script and the two hash goldens.
+
+## Phases done (oldest first)
+
+| Phase | Commit |
+|---|---|
+| JS/TS frontend: switch, records, defaults, Math | `30b54a4` |
+| Scene tree: parent links, world transform, loader fix | `8eebc19` |
+| Declarative UI: vbox/hbox, anchors, margins, bars | `deff94e` |
+| Picture output: sprite quads, bars, 5x7 labels | `bdb3d1c` |
+| Platformer: move_and_slide, flush stops, grounded | `486a54f` |
+| Slopes, ceiling stop, solid raycast | `42594a6` |
+| Gravity fall, area enter/leave signals | `28dd59c` |
+| Dedicated cells, gameplay demo, notes, full sweep | `d6dbe22` |
+
+## Exact test counts
+
+- Gate scripts: **11** (`test_anim`, `test_auto_render`, `test_fp_rules`,
+  `test_front_ts`, `test_layout`, `test_move_slide`, `test_scene_draw`,
+  `test_scene_tree`, `test_spatial_grid`, `test_state_gate`,
+  `test_ui_layout`). All 11 pass.
+- State golden: **90/90** hashes (3 carts x 300 frames, sampled every 10).
+- Snapshot golden: **9/9** sha256 (3 carts x frames 0/100/200).
+- TypeScript frontend: **9** examples build, **1** atan2 wiring, **10**
+  rejections stay loud, **1** warning checked. All pass.
+- Rust: **371** lib tests + **195** bin tests = **566 passed, 0 failed,
+  3 ignored**. The ignored tests need Forge fixtures (`pyr.gltf`/`pyr.bin`,
+  `multirig.bin`) that the zip does not carry; without those files they
+  would fail, so they are marked ignore with that reason.
+
+## Bugs found and fixed
+
+- PPM wrote red and blue swapped. Fixed the RGB channel order (`095e8f1`).
+- PPM ignored the sprite list, so bars did not appear. Rasterized sprite
+  quads; bars became quads (`fc35670`).
+- Anim RDP epsilon unit bug flattened every curve. Fixed and gated (`ce673cf`).
+- Loader lost sync after the first parented spawn. Parent marker pseudo-tf
+  fixed it (`8eebc19`).
+- Parented sprites drew at local coordinates. World transform added
+  (`579933c`).
+- Gravity movers landed on the flat top of a slope, not its surface. Y-axis
+  landing now uses `surfaceY` (`d6dbe22`).
+- Gravity and area reused bar/slope/anchor/margin cells. Dedicated cells
+  `0x3FE9..0x3FED` added; aliasing cart gates it (`d6dbe22`).
+
+## Deferred / still broken (plain words)
+
+- **DROP after spawn:** adding `OP_DROP` after `Stmt::Spawn` moved
+  `diff_core` at frame 20; frames 0 and 10 matched. Cause not proven
+  (instruction-index/fusion suspicion). Tree keeps push-only, no DROP.
+- **Runtime engine test suites** (`test_map` and friends) are absent from the
+  zip, so Zig unit tests cannot run.
+- **SimArena and OutArena moves** are deferred: the hashed spans are split by
+  code, STREAM is a hash input, and no snapshot-byte gate exists yet.
+- **One area per cart.** Overlapping areas share one inside latch; the handle
+  has no type field, so a callback cannot tell entity types apart.
+- **Label text is static.** It is a text atom baked into the cart; the frame
+  number cannot change at runtime. `label_scale` is not implemented.
+- **Font covers A-Z, 0-9, space and `. - : %`.** Other glyphs draw a swatch.
+- **PPM sprites are flat colour**, axis-aligned, and ignore rotation.
+- **Solids list is flat, max 256**, rebuilt every frame; no spatial grid.
+- **Default `engine_config.zig` is MEM_MB=8**, but the goldens were recorded
+  with a 2 MB runner. The state gate now builds `mem_mb=2` when no runner
+  exists; a plain default build will fail the goldens.
+- **`scripts/build_engine.sh` ends with a missing `src/map_print.zig` step.**
+  The runner and wasm still build; only the map print fails.
+- **`render_demo_flood` curve issue** is accepted and still open.
+
+## Pictures to look at
+
+- `demo/out/gameplay.png` — hero on the 45-degree slope, with area markers,
+  progress bar and the "FRAME 35" label; 320x200.
+- `demo/out/night_scene5.png` — night scene with sprites, a half-filled bar
+  and the "LEVEL 50%" label; 320x240.
+
 # STATE — overnight job
 
 Last updated: 2026-12-13 ~05:35 CST (audio_triggers flipped to a runtime base; ffast branchless ops green)
