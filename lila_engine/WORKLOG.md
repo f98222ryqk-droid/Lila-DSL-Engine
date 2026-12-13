@@ -544,3 +544,23 @@ the two builds and the fusion/extra tables.
 5. **hotSwap `schema_sig` guard** — `engine.hotSwap` already saves/restores
    `schema_sig`; the ABI-5 compare needs a hot-swap probe gate (the state gate
    runs one cart per boot, not a mid-run swap). Deferred.
+
+### Milestone 6.3 — `parent:` spawn clause (PARTIAL)
+- Parser needed no change: `parent:` parses as an init entry; the checker
+  and codegen now treat it specially.
+- Checker (stmt + expr spawn): parent must be `VT::Ent` of the SAME TYPE;
+  rejections are named in plain words (see demo r1/r2 messages).
+  LIMIT: "same schema, different type" is rejected too, because the
+  handle carries no type and the runtime cannot pack ParentIdx without it.
+- Codegen: parent expression evaluated FIRST, one cell below the init
+  cells; OP_SPAWN's `c` bit 0 marks it. Old carts keep c=0 and identical
+  bytes.
+- VM: reads the parent cell, checks the generation is live, writes
+  `ParentIdx.pack(t, slot)` into `parent_ids` (ROOT 0 otherwise),
+  then pops the parent cell. Goldens: 90/90 + 9/9 PASS (no hash moved).
+- New fixture `demo/scene_parent.lila` (203 B): dad + two children at
+  (8,0) and (-8,0), runs 5 frames, stack peak 4 / last 2.
+- NOT DONE this turn (open): the world-transform pass and the new
+  OutArena plane; `scripts/test_scene_tree.sh`; a NAMED rejection for a
+  parent that is not live (runtime currently writes ROOT silently);
+  same-schema-different-type parents.

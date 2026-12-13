@@ -91,6 +91,17 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                 format!("line {}: spawn of unknown entity '{}'", crate::diag::cur_pos(), ent)
             })?;
             for (fname, e) in inits {
+                if fname == "parent" {
+                    let pvt = expr_type(e, env, f, r)?;
+                    let pei = match pvt {
+                        VT::Ent(pei) => pei,
+                        _ => return Err(format!("line {}: spawn {}: parent must be an entity handle, got {:?}", crate::diag::cur_pos(), ent, pvt)),
+                    };
+                    if pei != ei {
+                        return Err(format!("line {}: spawn {}: parent is a `{}` handle — a child needs the same type as its parent", crate::diag::cur_pos(), ent, r.entities[pei].name));
+                    }
+                    continue;
+                }
                 let fi = r.entities[ei]
                     .fields
                     .iter()

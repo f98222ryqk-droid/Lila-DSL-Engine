@@ -1,0 +1,16 @@
+// demo/scene_parent.lila — v92 6.3: `parent:` on a spawn makes a child.
+// The parent writes ParentIdx.pack(type, slot) into parent_ids; a spawn with
+// no parent writes 0 (ROOT). Same-type rule: a child needs the same type.
+
+game { title: "SCENE-PARENT"  width: 128  height: 128  wrap: false  capacity { entities: 64 } }
+
+entity Node { x: fixed  y: fixed }
+
+fn init() {
+  let dad = spawn Node { x: 64.0, y: 32.0 };
+  let kid = spawn Node { x: 8.0, y: 0.0, parent: dad };
+  let kid2 = spawn Node { x: -8.0, y: 0.0, parent: dad };
+}
+
+fn update() { }
+fn draw() { }

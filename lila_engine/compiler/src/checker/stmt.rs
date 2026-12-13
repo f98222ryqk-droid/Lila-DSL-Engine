@@ -288,6 +288,17 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             let ei = *r.ent_index.get(ent)
                 .ok_or_else(|| format!("line {}: spawn of unknown entity '{}'", crate::diag::cur_pos(), ent))?;
             for (fname, e) in inits {
+                if fname == "parent" {
+                    let pvt = expr_type(e, &env.locals, f, r)?;
+                    let pei = match pvt {
+                        VT::Ent(pei) => pei,
+                        _ => return Err(format!("line {}: spawn {}: parent must be an entity handle, got {:?}", crate::diag::cur_pos(), ent, pvt)),
+                    };
+                    if pei != ei {
+                        return Err(format!("line {}: spawn {}: parent is a `{}` handle — a child needs the same type as its parent", crate::diag::cur_pos(), ent, r.entities[pei].name));
+                    }
+                    continue;
+                }
                 let fi = r.entities[ei].fields.iter().position(|x| &x.name == fname)
                     .ok_or_else(|| format!("line {}: entity {} has no field '{}'", crate::diag::cur_pos(), ent, fname))?;
                 // v53: a private field is not spawnable from outside its namespace

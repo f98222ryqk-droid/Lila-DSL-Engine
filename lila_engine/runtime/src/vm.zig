@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const c = @import("core.zig");
+const layout = @import("layout.zig");
 const ff = @import("ffast.zig"); // v23.8: native IEEE fast path (softfloat fallback; bit-identical, see ffast.zig)
 const ent = @import("entity.zig");
 const asset = @import("asset.zig"); // v24: the no-hash content plane (P24 plane split)
@@ -829,6 +830,9 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
         c.OP_SPAWN => {
             const t: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const n: u32 = @as(u32, @bitCast(b)) & 0xFF;
+            // v92 6.3: bit 0 of c says a parent handle sits ONE cell below
+            // the init cells (codegen evaluates `parent:` first).
+            const has_parent = (@as(u32, @bitCast(cc)) & 1) != 0;
             const handle = ent.spawn(t);
             if (handle != NO_IDX) {
                 ent.applyDefaults(t, handle);
@@ -878,6 +882,24 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             } else {
                 st().sp -|= n;
             }
+            // v92 6.3: write the child's ParentIdx (0 = root). A dead or
+            // denied parent handle leaves the child a root.
+            if (handle != NO_IDX) {
+                var pv: u16 = layout.ParentIdx.ROOT;
+                if (has_parent) {
+                    const ph: u32 = @bitCast(st().stack[st().sp -| 1]);
+                    const pslot: u32 = ph & 0xFFFFF;
+                    if (ph != 0xFFFFFFFF and pslot < 512 and
+                        ent.genOf(t, pslot) == @as(u16, @truncate(ph >> 20)))
+                    {
+                        pv = layout.ParentIdx.pack(t, pslot);
+                    }
+                }
+                const off = layout.current.parent_ids.base + t * 512 + (handle & 511);
+                c.mem[off] = @intCast(pv & 0xFF);
+                c.mem[off + 1] = @intCast(pv >> 8);
+            }
+            if (has_parent) st().sp -|= 1;
             // v92 6.2f: OP_SPAWN leaves its handle on the stack (or -1 when
             // the spawn was denied). The statement form does NOT drop it yet
             // (the DROP insertion is a separate, open engine issue — see
