@@ -437,6 +437,20 @@ grid already serves enter/exit collide, where the field is sparse.
      child's schema, codegen consumes the handle cell and Writes
      `ParentIdx.pack(type, slot)` in the spawn path. Then the walk.
 
+### Milestone 6.2d — attempted, REVERTED (goldens moved)
+- Implemented: OP_SPAWN pushes the handle (or 0xFFFFFFFF when denied) as one
+  cell; `Stmt::Spawn` emits OP_DROP right after; the AOT bridge doc updated.
+- Result: **goldens moved** — first difference `diff_core` frame 20
+  (`d25fe5fe08f0cc82` vs the golden), so the POP emission is not equivalent.
+  Reverted `vm.zig`, `codegen.rs`, `lila_aot_bridge.zig`; gates green again
+  (90/90 + 9/9).
+- Likely cause to check next: a spawn path whose return cell is not dropped
+  at the right point (single-statement `if`/loop bodies, or a spawn emitted
+  by synth outside Stmt::Spawn), or a codegen consumer that reads the stack
+  top across a spawn. Instrument by recording `diff_core` with only the push
+  (no DROP) and with DROP on each spawn kind, frame 20 is the anchor.
+- No tests added; step 2 not attempted.
+
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
    (CODE sits between the cold planes and GARR), and only the hash is gated
