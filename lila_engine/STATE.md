@@ -1894,3 +1894,13 @@ micro, demo19, demo17, delay, voidrunner); the trap is that `ADDR_INPUT` lives i
 the hashed image, so a naive "movie vs no input" test flags all 31. Teeth flips
 one mask bit for the guest only: `E_WASM_DIFF_MOVIE`. Still out: the autopilot
 path, the audio plane, pixels.
+
+Q18: the sun casts a shadow now — one directional sun, a 256x256 depth map over
+a per-frame ortho frustum fitted to the casters, 4-tap PCF, in `shadeHit`'s
+direct term (0.34 + 0.66*ndl*vis). Default OFF (`--shadows`): with it on every
+lit law moves. Measured on turbo_rush seed 7/300f: the road at (509,219) goes
+154,159,169 -> 90,94,104 (64 codes darker), the lit points (100,200) and
+(53,190) do not move, the state hash is 0x10C40DB5022A35A5 with the flag on and
+off, and the cost is 0.377 -> 0.446 ms/frame. NOT in the generated modern kernel
+or its WGSL twin: the twin's host surface is 3 bindings and a depth map needs a
+4th — an ABI change, out of scope here.

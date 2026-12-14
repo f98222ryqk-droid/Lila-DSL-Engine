@@ -222,6 +222,175 @@ const MAX_BODIES: usize = 256;
 const MAX_BLOOM: usize = 8;
 
 const SUN = [3]f32{ 0.41, -0.5, 0.74 };
+
+// ---------------- Q18: ONE SUN, ONE SHADOW MAP (default OFF) --------------
+// The pass is a RENDER-TIME buffer: sh_depth lives outside c.mem, so turning
+// shadows on moves no hashed byte (measured: seed 7/300 frames is
+// 0x10C40DB5022A35A5 both ways). With the flag ON every LIT pixel's direct
+// term changes, so the accepted pixel laws (road 154,159,169; grass
+// 159,210,158; coin 225,217,149; ramp 226,208,96; car bodies; dash) hold only
+// with the flag OFF. That is why the default is off.
+pub var shadows: bool = false;
+/// The gate's lever: the visibility term is forced to 1 (the map behaves as if
+/// it were clear), so a shadowed pixel must come back lit and the leg fails.
+pub var corrupt_shadow: bool = false;
+/// Diagnostics the runner prints: casters found and texels the pass wrote.
+pub var shadow_casters: u32 = 0;
+pub var shadow_texels: u32 = 0;
+
+const SHADOW_N: u32 = 256; // texels per side
+const SHADOW_FAR: f32 = 1e30;
+const SHADOW_BIAS: f32 = 0.08; // world units along the sun
+var sh_depth: [SHADOW_N * SHADOW_N]f32 = undefined;
+var sh_axis = [3]f32{ 0.0, 1.0, 0.0 }; // from the sun toward the scene
+var sh_u = [3]f32{ 1.0, 0.0, 0.0 };
+var sh_v = [3]f32{ 0.0, 0.0, 1.0 };
+var sh_min_u: f32 = 0.0;
+var sh_min_v: f32 = 0.0;
+var sh_scale: f32 = 1.0; // texels per world unit
+var sh_ready = false;
+
+fn shNorm(a: [3]f32) [3]f32 {
+    const l = @sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    if (l <= 1e-9) return .{ 0, 1, 0 };
+    return .{ a[0] / l, a[1] / l, a[2] / l };
+}
+fn shCross(a: [3]f32, b: [3]f32) [3]f32 {
+    return .{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+}
+fn shDot(a: [3]f32, b: [3]f32) f32 {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/// A row's world radius: the ellipsoid bound's largest half extent. Mesh rows
+/// (kind 5) pack a meshlet id in p0, so their radius comes from the AABB the
+/// arm was built from instead — clamped, since a car body is 1..3 units.
+fn rowRadius(r: gen.MqRow) f32 {
+    if (r.kind == 0 or r.kind == 2 or r.kind == 3) {
+        var m: f32 = 0;
+        const arr = [3]f32{ r.p0, r.p1, r.p2 };
+        for (arr) |v| {
+            if (v > 1e-6 and v < 1e6) {
+                const hx = 1.0 / @sqrt(v);
+                if (hx > m and hx < 40.0) m = hx;
+            }
+        }
+        return @max(m, 0.12);
+    }
+    return 1.1; // a mesh/tri row: its own AABB, clamped to a car body's size
+}
+
+/// Fit a light-space ortho frustum to the frame's casters and rasterize each
+/// one as the disc it projects to (a sphere is a disc under an ortho sun).
+fn buildShadowMap(nr: u32) void {
+    shadow_casters = 0;
+    shadow_texels = 0;
+    sh_ready = false;
+    if (nr == 0) return;
+    const l = shNorm([3]f32{ SUN[0], SUN[1], SUN[2] });
+    sh_axis = .{ -l[0], -l[1], -l[2] }; // the sun's view direction
+    const helper: [3]f32 = if (@abs(sh_axis[1]) < 0.9) .{ 0, 1, 0 } else .{ 1, 0, 0 };
+    sh_u = shNorm(shCross(helper, sh_axis));
+    sh_v = shCross(sh_axis, sh_u);
+
+    // 1. the casters' extent in light space
+    var min_u: f32 = 1e30;
+    var max_u: f32 = -1e30;
+    var min_v: f32 = 1e30;
+    var max_v: f32 = -1e30;
+    var ri: u32 = 0;
+    while (ri < nr) : (ri += 1) {
+        const r = rows[ri];
+        if (r.kind == 4 or r.kind == 6) continue; // ramp, HUD glyph: no cast
+        const cc = [3]f32{ r.cx, r.cy, r.cz };
+        const rad = rowRadius(r);
+        // a road/grass plane is a RECEIVER, never a caster (it would shadow the
+        // whole scene under itself): flat (thin y) and wide is the signature
+        if (rad > 4.0) continue;
+        const du = shDot(cc, sh_u);
+        const dv = shDot(cc, sh_v);
+        if (du - rad < min_u) min_u = du - rad;
+        if (du + rad > max_u) max_u = du + rad;
+        if (dv - rad < min_v) min_v = dv - rad;
+        if (dv + rad > max_v) max_v = dv + rad;
+        shadow_casters += 1;
+    }
+    if (shadow_casters == 0) return;
+    const span = @max(max_u - min_u, max_v - min_v);
+    if (!(span > 0.01)) return;
+    sh_min_u = min_u;
+    sh_min_v = min_v;
+    sh_scale = @as(f32, @floatFromInt(SHADOW_N - 1)) / span;
+
+    // 2. clear, then write the front of every caster's disc
+    @memset(&sh_depth, SHADOW_FAR);
+    ri = 0;
+    while (ri < nr) : (ri += 1) {
+        const r = rows[ri];
+        if (r.kind == 4 or r.kind == 6) continue;
+        const cc = [3]f32{ r.cx, r.cy, r.cz };
+        const rad = rowRadius(r);
+        if (rad > 4.0) continue;
+        const cd = shDot(cc, sh_axis);
+        const cu = (shDot(cc, sh_u) - sh_min_u) * sh_scale;
+        const cv = (shDot(cc, sh_v) - sh_min_v) * sh_scale;
+        const ru = rad * sh_scale;
+        const x0: i32 = @intFromFloat(@floor(cu - ru));
+        const x1: i32 = @intFromFloat(@ceil(cu + ru));
+        const y0: i32 = @intFromFloat(@floor(cv - ru));
+        const y1: i32 = @intFromFloat(@ceil(cv + ru));
+        var y = y0;
+        while (y <= y1) : (y += 1) {
+            if (y < 0 or y >= @as(i32, @intCast(SHADOW_N))) continue;
+            var x = x0;
+            while (x <= x1) : (x += 1) {
+                if (x < 0 or x >= @as(i32, @intCast(SHADOW_N))) continue;
+                const fx = @as(f32, @floatFromInt(x)) + 0.5 - cu;
+                const fy = @as(f32, @floatFromInt(y)) + 0.5 - cv;
+                const d2 = fx * fx + fy * fy;
+                const rr = ru * ru;
+                if (d2 > rr) continue;
+                const inner = @sqrt(@max(rr - d2, 0.0)) / sh_scale;
+                const d = cd - inner; // the surface nearest the sun
+                const idx: usize = @as(usize, @intCast(y)) * SHADOW_N + @as(usize, @intCast(x));
+                if (d < sh_depth[idx]) {
+                    sh_depth[idx] = d;
+                    shadow_texels += 1;
+                }
+            }
+        }
+    }
+    sh_ready = true;
+}
+
+/// 4-tap PCF against the map. p is the hit position in the plane's own
+/// (camera-relative) world space. 1 = fully lit, 0 = in shadow.
+fn shadowVis(p: [3]f32) f32 {
+    if (corrupt_shadow) return 1.0; // the teeth
+    if (!sh_ready) return 1.0;
+    const u = (shDot(p, sh_u) - sh_min_u) * sh_scale;
+    const v = (shDot(p, sh_v) - sh_min_v) * sh_scale;
+    if (u < 0.0 or v < 0.0) return 1.0;
+    const x0: i32 = @intFromFloat(@floor(u - 0.5));
+    const y0: i32 = @intFromFloat(@floor(v - 0.5));
+    const pd = shDot(p, sh_axis) - SHADOW_BIAS;
+    var lit: u32 = 0;
+    var dy: i32 = 0;
+    while (dy < 2) : (dy += 1) {
+        var dx: i32 = 0;
+        while (dx < 2) : (dx += 1) {
+            const x = x0 + dx;
+            const y = y0 + dy;
+            if (x < 0 or y < 0 or x >= @as(i32, @intCast(SHADOW_N)) or y >= @as(i32, @intCast(SHADOW_N))) {
+                lit += 1;
+                continue;
+            }
+            const idx: usize = @as(usize, @intCast(y)) * SHADOW_N + @as(usize, @intCast(x));
+            if (pd <= sh_depth[idx]) lit += 1;
+        }
+    }
+    return @as(f32, @floatFromInt(lit)) / 4.0;
+}
 const SKY = [3]f32{ 0.62, 0.86, 0.97 };
 
 var rows: [MAX_ROWS]gen.MqRow = undefined;
@@ -1023,9 +1192,14 @@ fn shadeHit(
     const sl = @sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
     const l = [3]f32{ sun[0] / sl, sun[1] / sl, sun[2] / sl };
     const ndl = @max(0.0, n[0] * l[0] + n[1] * l[1] + n[2] * l[2]);
-    var r = alb[0] * (0.34 + 0.66 * ndl);
-    var g = alb[1] * (0.34 + 0.66 * ndl);
-    var b = alb[2] * (0.34 + 0.66 * ndl);
+    // Q18: the sun's direct term wears the visibility (default 1 = off). The
+    // hit is p = view * dist in the plane's camera-relative world space, the
+    // same point the ground blob uses.
+    const vis: f32 = if (shadows) shadowVis(.{ view[0] * dist, view[1] * dist, view[2] * dist }) else 1.0;
+    const litk = 0.34 + 0.66 * ndl * vis;
+    var r = alb[0] * litk;
+    var g = alb[1] * litk;
+    var b = alb[2] * litk;
 
     // the ground blob: a soft ellipse under each body, darker at the contact
     if (ground and !corrupt_shading) {
@@ -1082,6 +1256,68 @@ fn expectByte(alb: f64, ndl: f64) u8 {
     const den = x * (2.43 * x + 0.59) + 0.14;
     const tm = @min(@max(num / den, 0.0), 1.0);
     return @intFromFloat(@floor(@sqrt(tm) * 255.0 + 0.5));
+}
+
+/// Q18 proof tool: name the row that paints one pixel, its world hit and its
+/// ndl — the same basis and the same kernel call the picture uses, for ONE
+/// pixel. Prints PIXEL ... so the gate can name the row and the position.
+pub fn probePixelAt(px: u32, py: u32, w: u32, h: u32) void {
+    const nr = buildRows();
+    if (nr == 0) {
+        std.debug.print("PIXEL scr=({d},{d}) no rows\n", .{ px, py });
+        return;
+    }
+    const mi = dl.meshRawPtr()[0];
+    const cam = [3]f32{ q88(mi.camx), q88(mi.camy), q88(mi.camz) };
+    const vyaw = q88(c.sinA(mi.camyaw));
+    const cyaw = q88(c.cosA(mi.camyaw));
+    const vpitch = q88(c.sinA(mi.campitch));
+    const cpitch = q88(c.cosA(mi.campitch));
+    const fwd = [3]f32{ vyaw * cpitch, cyaw * cpitch, vpitch };
+    const right = [3]f32{ cyaw, -vyaw, 0.0 };
+    const up = [3]f32{ -vyaw * vpitch, -cyaw * vpitch, cpitch };
+    const tan_hw: f32 = 1.0;
+    const tan_hh: f32 = tan_hw * (@as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(w)));
+    const u = (2.0 * (@as(f32, @floatFromInt(px)) + 0.5) / @as(f32, @floatFromInt(w)) - 1.0) * tan_hw;
+    const v = (1.0 - 2.0 * (@as(f32, @floatFromInt(py)) + 0.5) / @as(f32, @floatFromInt(h))) * tan_hh;
+    var d = [3]f32{ fwd[0] + right[0] * u + up[0] * v, fwd[1] + right[1] * u + up[1] * v, fwd[2] + right[2] * u + up[2] * v };
+    const len = @sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    d = .{ d[0] / len, d[1] / len, d[2] / len };
+    var dirs: [gen.MQ_LANES][3]f32 = undefined;
+    var pixs: [gen.MQ_LANES][2]f32 = undefined;
+    for (&dirs) |*dd| dd.* = d;
+    for (&pixs) |*pp| pp.* = .{ @as(f32, @floatFromInt(px)) + 0.5, @as(f32, @floatFromInt(py)) + 0.5 };
+    var words: [gen.MQ_OUT_WORDS]u32 = undefined;
+    var best_t: f32 = 1e30;
+    var best_row: u32 = 0xFFFFFFFF;
+    var best_n = [3]f32{ 0, 0, 1 };
+    var best_c: u32 = 0;
+    var ri: u32 = 0;
+    while (ri < nr) : (ri += 1) {
+        gen.mqKernel8(&rows[ri], cam, dirs, pixs, &words);
+        const t: f32 = @bitCast(words[0]);
+        const id = words[1];
+        if (id == 0xFFFFFFFF or !(t > 0.0)) continue;
+        if (t < best_t) {
+            best_t = t;
+            best_row = ri;
+            best_n = .{ @bitCast(words[2]), @bitCast(words[3]), @bitCast(words[4]) };
+            best_c = words[5];
+        }
+    }
+    const sun = [3]f32{ SUN[0], SUN[1], SUN[2] };
+    const sl = @sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+    const l = [3]f32{ sun[0] / sl, sun[1] / sl, sun[2] / sl };
+    const ndl = @max(0.0, best_n[0] * l[0] + best_n[1] * l[1] + best_n[2] * l[2]);
+    const p = [3]f32{ d[0] * best_t, d[1] * best_t, d[2] * best_t };
+    const vis = shadowVis(p);
+    if (best_row == 0xFFFFFFFF) {
+        std.debug.print("PIXEL f={d} scr=({d},{d}) miss (sky)\n", .{ cur_frame, px, py });
+        return;
+    }
+    std.debug.print("PIXEL f={d} scr=({d},{d}) row={d} kind={d} rgba=0x{X:0>8} t={d:.2} w=({d:.2},{d:.2},{d:.2}) ndl={d:.3} vis={d:.2}\n", .{
+        cur_frame, px, py, best_row, rows[best_row].kind, rows[best_row].rgba, best_t, p[0], p[1], p[2], ndl, vis,
+    });
 }
 
 /// The shading-law probe. Two cases, each checked against a SECOND, f64
@@ -1481,6 +1717,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     last_rows = nr;
     last_hits = 0;
     if (nr == 0) return 0;
+    if (shadows) buildShadowMap(nr);
 
     const inst = dl.meshRawPtr();
     const mi = inst[0];

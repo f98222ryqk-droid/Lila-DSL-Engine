@@ -638,6 +638,89 @@ All of it lives in `runtime/src/engine.zig` and runs inside `frame()`.
   `scene_world`. The parent cell format is `layout.ParentIdx` (`:173`):
   `0` is root, else `((type << 9) | slot) + 1`.
 
+### One sun, one shadow map — in the plane that paints turbo_rush (Q18)
+
+Measured first, before any code:
+
+- **The sun.** `SUN = (0.41, -0.5, 0.74)` at `runtime/src/turbo_boot.zig:224`, one
+  directional light for the whole plane; the shading law is
+  `0.34 + 0.66*ndl`, then ACES and the transfer (`shadeHit`). The generated
+  modern kernel has its own baked sun (`SUN_X/Y/Z = 0.408/0.816/0.408`).
+- **What could cast: nothing.** No depth pass, no light-space frustum, no
+  occlusion term; every pixel was the sun's term times the albedo. What could
+  receive: every LIT arm — sphere (kind 0), box (2), capsule (3), mesh/tri (5).
+  Glyphs (kind 6) are HUD, drawn as their own colour with no shading, so they can
+  neither cast nor receive.
+- **What a shadow pass needs.** A light-space projection, a depth map, a
+  comparison with a bias, and a sampling kernel. The engine has none of these,
+  but it does have the rows: each world row carries a camera-relative centre and
+  an ellipsoid bound, which is enough for a cheap, real pass.
+
+**What shipped.** One directional sun, one **256x256** depth map over an
+orthographic frustum **fitted per frame** to the light-space extent of that
+frame's casters (square aspect, `texels = 255 / span`), each caster written as
+the disc a sphere projects to under an ortho sun, then **4-tap PCF** against
+`bias 0.08` in `shadeHit`'s direct term:
+`lit = 0.34 + 0.66 * ndl * vis`. The map is a module static **outside `c.mem`**.
+
+- Casters (measured, seed 7): **625 / 601 / 660** on frames 0 / 150 / 299,
+  writing **727 / 457 / 700** texels. A row casts when its bound radius is
+  **≤ 4.0** — the road, grass and other wide planes are receivers only (they
+  would otherwise shadow the whole scene under themselves: the first attempt
+  with them as casters moved 107,895 of 196,608 pixels; without them, 17,619).
+  The ramp (kind 4) and HUD glyphs (kind 6) never cast.
+- Receivers: every lit arm (0/2/3/5), including the road and grass. Mesh rows
+  (kind 5) cast with a **clamped radius of 1.1** — a mesh row's `p0` is a
+  meshlet id, not a half extent, so its real AABB is not available in the row.
+- **Default OFF** (`--shadows` turns it on). With it on, EVERY lit pixel's law
+  moves: the accepted laws of road `154,159,169`, grass `159,210,158`, coin
+  `225,217,149`, ramp `226,208,96`, the car bodies and the dash hold only with
+  the flag off. That is the whole reason for the flag.
+
+**Proof** (turbo_rush, seed 7, 300 frames, frame 299, `--probe-pixel x@y` names
+the row and the world hit):
+
+```
+shadowed (509,219) row=2 kind=2 rgba=0x4A4F5CFF t=20.29 w=(14.24,14.00,-3.56) ndl=0.753 vis=0.00
+lit      (100,200) row=2 kind=2 rgba=0x4A4F5CFF t=23.93 w=(-12.43,20.13,-3.56) ndl=0.753 vis=1.00
+lit      (53,190) row=446 kind=2 rgba=0x5BC95AFF t=34.18 w=(-21.23,26.54,-3.63) ndl=0.753 vis=1.00
+```
+
+`(509,219)` is the road in a caster's shadow: `90,94,104` with the flag against
+`154,159,169` without it (**64 codes darker**). `(100,200)` on the road and
+`(53,190)` on a grass tile are lit and do not move — identical bytes in the
+shadow-on, shadow-off and corrupt arms.
+
+**Cost** (300 frames, `--timings`): **0.377 ms/frame without, 0.446 ms/frame
+with** — +0.069 ms/frame (+18%; 113.163 ms vs 133.711 ms for the 300 frames).
+
+**Teeth.** `--corrupt-shadow` forces `vis = 1.0` (the map behaves as if it were
+clear) and prints `SHADOW ... corrupt=true` first; the shadowed point then reads
+`154,159,169` in all three arms and the gate fails by name (`E_SHADOW`).
+`--corrupt-shadow` also keeps `SHADOW` printable when the picture is not
+requested.
+
+**No hashed byte moved.** Seed 7 / 300 frames is
+`0x10C40DB5022A35A5` with the flag **off and on** — the map is a render-time
+buffer, never `c.mem`.
+
+**What is still NOT covered**
+- **The generated modern kernel and its WGSL twin have no shadow term.** The
+  kernel's host surface is exactly three bindings
+  (`compiler/src/opt/render_modern.rs:731-733`: `cases` storage read, `outs`
+  storage read_write, `params` uniform). A depth map needs a fourth binding plus
+  a uniform slot and a host-harness change in
+  `tools/opt_render_modern_wgsl.mjs` — that is an ABI change to that plane, and
+  this slice must not change the ABI. So `RG10` stays **0 of 4608** differing
+  pixels because the kernel is untouched, and the shadow lives only in the plane
+  that paints turbo_rush today.
+- Soft shadows (the 4 taps give 5 discrete levels, not a penumbra), GI, and
+  shadows from glyphs.
+- Casters spanning more than 4 units (a long wall, a big ramp) and mesh AABBs
+  (the 1.1 clamp above).
+- The shadow map is not a pass over the real geometry: it is the union of each
+  caster's spherical disc, so a long box casts a round shadow.
+
 ### A recorded input movie, replayed on both tiers (Q17)
 
 Q16 left input out of the wasm differential (both tiers ran with no input). A

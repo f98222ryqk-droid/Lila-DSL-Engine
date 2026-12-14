@@ -23,6 +23,8 @@
 //!   --zbuffer/--no-zbuffer   3D depth knob (painter's vs per-pixel Z)
 //!   --light3d/--fog3d       v16 STREAM-content knobs (vertex colors)
 //!   --preset cinematic|retro  stream-profile presets (light+fog on / off)
+//!   --shadows         the sun casts a shadow (Q18 — OFF by default: it moves
+//!                     every lit pixel law; --corrupt-shadow is the gate's teeth)
 //!   --movie FILE      replay one hex input mask per frame (text; no autopilot)
 //!   --state-hash-abi  the ABI's lila_state_hash() value (tt.stateHash(ADDR_FRAME))
 //!   --no-audio        the host does not pull sound (the audio plane stays zero —
@@ -230,6 +232,10 @@ pub fn main(init: std.process.Init) !void {
     // ADDR_INPUT verbatim — no autopilot, and NO seed mixing, so a guest that
     // reads the same file writes the same word. Unused past the last line.
     var movie_path: ?[]const u8 = null;
+    // --probe-pixel X@Y: name the row, the world hit and the visibility of ONE
+    // pixel (Q18's proof tool; composes the same rows the picture uses).
+    var probe_pixel_on = false;
+    var probe_pixel_at: u32 = 0;
     var patch_at: u32 = 0xFFFFFFFF;
     var snap_path: ?[]const u8 = null;
     var snap_at: u32 = 0xFFFFFFFF;
@@ -394,6 +400,21 @@ pub fn main(init: std.process.Init) !void {
             @import("turbo_boot.zig").dump_near = true;
         } else if (std.mem.eql(u8, args[i], "--dbg-rows")) {
             @import("turbo_boot.zig").dbg = true;
+        } else if (std.mem.eql(u8, args[i], "--probe-pixel") and i + 1 < args.len) {
+            i += 1;
+            // "x@y"
+            const arg = args[i];
+            if (std.mem.indexOfScalar(u8, arg, '@')) |at| {
+                const px = std.fmt.parseInt(u32, arg[0..at], 10) catch 0;
+                const py = std.fmt.parseInt(u32, arg[at + 1 ..], 10) catch 0;
+                probe_pixel_at = (py << 16) | (px & 0xFFFF);
+                probe_pixel_on = true;
+            }
+        } else if (std.mem.eql(u8, args[i], "--shadows")) {
+            @import("turbo_boot.zig").shadows = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-shadow")) {
+            @import("turbo_boot.zig").shadows = true;
+            @import("turbo_boot.zig").corrupt_shadow = true;
         } else if (std.mem.eql(u8, args[i], "--ramp-probe")) {
             @import("turbo_boot.zig").ramp_probe = true;
         } else if (std.mem.eql(u8, args[i], "--coin-box")) {
@@ -1330,7 +1351,7 @@ pub fn main(init: std.process.Init) !void {
         // Q12: the ramp probe needs the LAST frame composed even when no PPM
         // directory is named (the ramp leg writes no picture it cannot use).
         const ramp_frame = @import("turbo_boot.zig").ramp_probe and frame + 1 == frames;
-        if (mosaic_boot and (ppm_dir != null or ramp_frame) and (frame == 0 or frame == frames / 2 or frame == frames - 1)) {
+        if (mosaic_boot and (ppm_dir != null or ramp_frame or probe_pixel_on or turbo_boot.shadows) and (frame == 0 or frame == frames / 2 or frame == frames - 1)) {
             const pd = ppm_dir;
             // the caller names the directory; create it (the gate's tmp dirs
             // do not exist yet, and a screenshot flag should not need mkdir)
@@ -1342,6 +1363,15 @@ pub fn main(init: std.process.Init) !void {
                 @import("turbo_boot.zig").cur_frame = frame;
                 @import("turbo_boot.zig").cur_frame = frame;
                 const np = turbo_boot.renderFrame(arena, gw, gh, rgba) catch 0;
+                if (probe_pixel_on and c.game_w > 0 and c.game_h > 0) {
+                    turbo_boot.cur_frame = frame;
+                    turbo_boot.probePixelAt(probe_pixel_at & 0xFFFF, probe_pixel_at >> 16, gw, gh);
+                }
+                if (turbo_boot.shadows) {
+                    std.debug.print("SHADOW f={d} casters={d} texels={d} corrupt={}\n", .{
+                        frame, turbo_boot.shadow_casters, turbo_boot.shadow_texels, turbo_boot.corrupt_shadow,
+                    });
+                }
                 if (np == 0) {
                     std.debug.print("turbo frame {d}: the Mosaic plane is empty (0 sprites drawn)\n", .{frame});
                 } else if (pd) |pdd| {

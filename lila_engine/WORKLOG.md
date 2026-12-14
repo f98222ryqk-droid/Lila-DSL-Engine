@@ -3672,3 +3672,39 @@ Measured, not assumed:
    E_WASM_DIFF_MOVIE. Nothing loosened.
 6. Gate: scripts/test_wasm_diff.sh now has a movie arm (7 carts, 12 samples
    each, the 2MB byte diff, and the teeth), 14 s total.
+
+## Q18 — one sun, one shadow map (2026-12-14)
+
+Measured first: the sun is SUN=(0.41,-0.5,0.74) (turbo_boot.zig:224), the law is
+0.34+0.66*ndl; NO arm could cast (no depth pass, no light frustum, no occlusion);
+every lit arm (kind 0 sphere, 2 box, 3 capsule, 5 mesh) could receive, glyphs are
+HUD and neither cast nor receive.
+
+Shipped: one directional sun, one 256x256 depth map over an ortho frustum fitted
+per frame to the casters' light-space extent, each caster written as its
+projected disc, 4-tap PCF at bias 0.08, applied in shadeHit as
+0.34+0.66*ndl*vis. The map is a module static outside c.mem. Casters: rows with
+bound radius <= 4.0 (road/grass planes are receivers only — with them casting,
+107,895 of 196,608 pixels moved; without, 17,619). Ramp and glyph rows never cast.
+Casters/texels measured: 625/727 at f=0, 601/457 at f=150, 660/700 at f=299.
+
+Default OFF (--shadows): with it on every lit pixel law moves (road 154,159,169,
+grass 159,210,158, coin 225,217,149, ramp 226,208,96, car bodies, dash).
+
+Proof (turbo_rush, seed 7, 300 frames, frame 299):
+  shadowed (509,219) row=2 kind=2 rgba=0x4A4F5CFF t=20.29 w=(14.24,14.00,-3.56)
+           ndl=0.753 vis=0.00 -> 90,94,104 vs 154,159,169 (64 codes darker)
+  lit      (100,200) row=2 rgba=0x4A4F5CFF t=23.93 w=(-12.43,20.13,-3.56) vis=1.00
+  lit      (53,190)  row=446 rgba=0x5BC95AFF t=34.18 w=(-21.23,26.54,-3.63) vis=1.00
+Both lit points are byte-identical in the shadow-on, shadow-off and corrupt arms.
+
+Hash: 0x10C40DB5022A35A5 with the flag OFF and ON (the map is render-time only).
+Cost: 0.377 -> 0.446 ms/frame (+0.069, +18%; 113.163 -> 133.711 ms per 300f).
+
+Teeth: --corrupt-shadow forces vis=1, prints `SHADOW ... corrupt=true` first, and
+the shadowed point reads 154,159,169 in all three arms -> E_SHADOW by name.
+
+NOT covered: the generated modern kernel and its WGSL twin (3 bindings at
+render_modern.rs:731-733; a depth map needs a 4th — an ABI change, out of scope),
+RG10 stays 0/4608, soft shadows, GI, glyph shadows, big casters, and mesh rows
+cast with a clamped 1.1 radius (a mesh row's p0 is a meshlet id, not an extent).

@@ -234,6 +234,75 @@ else
     echo "   CORRUPT car rc=$krc ($(grep -oE 'E_CAR_ABSENT[^[:cntrl:]]*' "$OUT/car_corrupt.log" | head -1))"
 fi
 
+# ---- 2i. THE SUN'S SHADOW (Q18 — off by default) ------------------------
+# One sun (SUN = 0.41,-0.5,0.74), one 256x256 depth map over an ortho frustum
+# fitted to the frame's own casters, 4-tap PCF, applied to the sun's direct term
+# (0.34 + 0.66*ndl*vis). The map is a render-time buffer OUTSIDE c.mem, so the
+# state hash must not move. Default OFF: with it on, every lit pixel's law moves
+# (the accepted road/grass/coin/ramp/car/dash laws hold only with it off).
+echo "== 2i. the sun's shadow: one point darker, one point still, the hash still"
+SO="$OUT/sh"
+rm -rf "$SO"; mkdir -p "$SO"
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --shadows --state-hash --ppm-dir "$SO/on" ) > "$SO/on.log" 2>&1
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --state-hash --ppm-dir "$SO/off" ) > "$SO/off.log" 2>&1
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --corrupt-shadow --state-hash --ppm-dir "$SO/bad" ) > "$SO/bad.log" 2>&1
+hon="$(hash_of "$SO/on.log")"; hoff="$(hash_of "$SO/off.log")"
+grep -E '^SHADOW f=299' "$SO/on.log" | sed 's/^/   /'
+if [ "$hon" != "$hoff" ]; then
+    bad "E_SHADOW_HASH --shadows moved the state hash ($hoff off, $hon on) — the map must live outside c.mem"
+elif [ "$hon" != "0x10C40DB5022A35A5" ]; then
+    bad "E_SHADOW_HASH the hash is $hon, not the accepted 0x10C40DB5022A35A5"
+else
+    echo "   hash unchanged with the shadow on: $hon"
+fi
+# the two points, named by the row that paints them
+"$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --shadows --probe-pixel 509@219 > "$SO/p_sh.log" 2>&1
+"$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --shadows --probe-pixel 100@200 > "$SO/p_lit.log" 2>&1
+"$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --shadows --probe-pixel 53@190 > "$SO/p_lit2.log" 2>&1
+p_sh="$(grep 'PIXEL f=299' "$SO/p_sh.log")"
+p_lit="$(grep 'PIXEL f=299' "$SO/p_lit.log")"
+p_lit2="$(grep 'PIXEL f=299' "$SO/p_lit2.log")"
+echo "   $p_sh"
+echo "   $p_lit"
+echo "   $p_lit2"
+case "$p_sh" in *"vis=0.00"*) : ;; *) bad "E_SHADOW pit the probe found no shadow at (509,219): $p_sh";; esac
+case "$p_lit" in *"vis=1.00"*) : ;; *) bad "E_SHADOW the control point (100,200) is not lit: $p_lit";; esac
+case "$p_lit2" in *"vis=1.00"*) : ;; *) bad "E_SHADOW the control point (53,190) is not lit: $p_lit2";; esac
+# the sabotage must have landed before the pixels are judged
+if ! grep -q 'corrupt=true' "$SO/bad.log"; then
+    bad "E_SHADOW the corrupt-shadow run did not report corrupt=true (the sabotage did not land)"
+fi
+PX=$(python3 - "$SO/on/turbo_f0299.ppm" "$SO/off/turbo_f0299.ppm" "$SO/bad/turbo_f0299.ppm" <<'PYEOF'
+import sys
+def load(p):
+    d = open(p, 'rb').read()
+    parts = d.split(b'\n', 3)
+    w, h = map(int, parts[1].split())
+    return w, h, parts[3]
+w, h, on = load(sys.argv[1]); _, _, off = load(sys.argv[2]); _, _, bad = load(sys.argv[3])
+def px(buf, x, y):
+    o = (y * w + x) * 3
+    return (buf[o], buf[o + 1], buf[o + 2])
+sh = (509, 219); lit = [(100, 200), (53, 190)]
+a = px(on, *sh); b = px(off, *sh); c = px(bad, *sh)
+drop = min(b[i] - a[i] for i in range(3))
+msgs = []
+if drop < 40:
+    msgs.append(f"E_SHADOW the shadowed point {sh} is only {drop} codes darker (on {a}, off {b})")
+if c != b:
+    msgs.append(f"E_SHADOW the corrupt arm moved the shadowed point (corrupt {c}, off {b}) — the teeth failed")
+for pt in lit:
+    la = px(on, *pt); lb = px(off, *pt); lc = px(bad, *pt)
+    if la != lb or la != lc:
+        msgs.append(f"E_SHADOW the lit point {pt} moved: on {la}, off {lb}, corrupt {lc}")
+print("|".join(msgs) if msgs else f"OK {a} vs {b} = {drop} codes")
+PYEOF
+)
+case "$PX" in
+    OK*) echo "   pixels: shadowed 509,219 darker by ${PX#OK }";;
+    *) IFS='|' read -ra MSGS <<< "$PX"; for m in "${MSGS[@]}"; do [ -n "$m" ] && bad "$m"; done;;
+esac
+
 # ---- 2b. the shading law ----------------------------------------------
 echo "== 2b. the shading law"
 "$RUNNER" "$CART" --boot mosaic --shade-probe > "$OUT/probe.log" 2>&1
