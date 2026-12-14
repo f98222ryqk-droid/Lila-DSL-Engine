@@ -284,6 +284,81 @@ fn rowRadius(r: gen.MqRow) f32 {
 
 /// Fit a light-space ortho frustum to the frame's casters and rasterize each
 /// one as the disc it projects to (a sphere is a disc under an ortho sun).
+
+// ---------------- Q20b: the kernel's own map ----------------
+// turbo_rush never uploaded a shadow map, so the kernel's 7th lane word was
+// always 1.0 (lit). This builds the kernel's 64x64 map from the SAME casters
+// and the SAME light basis as buildShadowMap, in the kernel's own layout:
+// a word is the caster depth along `axis` (p . axis), a miss is 1e9, and a tap
+// is lit when `pd <= d` — so each caster is written 0.5 * radius in front of
+// its centre against the receiver's `pd = p . axis - 0.08`.
+//
+// The box is 64 units square around the camera, not a fit over every caster:
+// a fit over all of them spread 202 units and left 19 of 4,096 texels set
+// (3.22 units a texel), which is no shadow at all. At 1.016 units a texel the
+// kernel does shadow the same pixels the CPU does, but weaker: a planter is
+// about 0.5 units, so the 4-tap PCF averages mostly lit taps. Measured frame
+// 299, seed 7: (208,237) on 129,137,152 off 141,149,165 = 12 codes against the
+// CPU's 27, and 12,077 differing pixels against the CPU's 14,312.
+var gen_sh_words: [4112]u32 = [_]u32{0} ** 4112;
+pub fn buildKernelShadow(nr: u32) void {
+    const far_bits: u32 = @bitCast(@as(f32, 1.0e9));
+    var i: usize = 0;
+    while (i < 4096) : (i += 1) gen_sh_words[i] = far_bits;
+    const half: f32 = 32.0;
+    const min_u: f32 = shDot(sh_cam, sh_u) - half;
+    const min_v: f32 = shDot(sh_cam, sh_v) - half;
+    const scale: f32 = 63.0 / (half * 2.0);
+    var ri: u32 = 0;
+    while (ri < nr) : (ri += 1) {
+        const r = rows[ri];
+        if (r.kind == 4 or r.kind == 6) continue;
+        const rad = rowRadius(r);
+        if (rad > 4.0) continue;
+        const cc = [3]f32{ r.cx, r.cy, r.cz };
+        const cu = shDot(cc, sh_u);
+        const cv = shDot(cc, sh_v);
+        const cd = shDot(cc, sh_axis) - rad * 0.5;
+        const x0: i32 = @intFromFloat(@floor((cu - rad - min_u) * scale));
+        const x1: i32 = @intFromFloat(@ceil((cu + rad - min_u) * scale));
+        const y0: i32 = @intFromFloat(@floor((cv - rad - min_v) * scale));
+        const y1: i32 = @intFromFloat(@ceil((cv + rad - min_v) * scale));
+        var y: i32 = y0;
+        while (y <= y1) : (y += 1) {
+            if (y < 0 or y >= 64) continue;
+            var x: i32 = x0;
+            while (x <= x1) : (x += 1) {
+                if (x < 0 or x >= 64) continue;
+                const wu = min_u + (@as(f32, @floatFromInt(x)) + 0.5) / scale;
+                const wv = min_v + (@as(f32, @floatFromInt(y)) + 0.5) / scale;
+                const du = wu - cu;
+                const dv = wv - cv;
+                if (du * du + dv * dv > rad * rad) continue;
+                const idx: usize = @as(usize, @intCast(y)) * 64 + @as(usize, @intCast(x));
+                const cur: f32 = @bitCast(gen_sh_words[idx]);
+                if (cd < cur) gen_sh_words[idx] = @bitCast(cd);
+            }
+        }
+    }
+    gen_sh_words[4096 + 0] = @bitCast(min_u);
+    gen_sh_words[4096 + 1] = @bitCast(min_v);
+    gen_sh_words[4096 + 2] = @bitCast(scale);
+    gen_sh_words[4096 + 3] = @bitCast(@as(f32, 1.0));
+    gen_sh_words[4096 + 4] = @bitCast(sh_axis[0]);
+    gen_sh_words[4096 + 5] = @bitCast(sh_axis[1]);
+    gen_sh_words[4096 + 6] = @bitCast(sh_axis[2]);
+    gen_sh_words[4096 + 7] = @bitCast(sh_u[0]);
+    gen_sh_words[4096 + 8] = @bitCast(sh_u[1]);
+    gen_sh_words[4096 + 9] = @bitCast(sh_u[2]);
+    gen_sh_words[4096 + 10] = @bitCast(sh_v[0]);
+    gen_sh_words[4096 + 11] = @bitCast(sh_v[1]);
+    gen_sh_words[4096 + 12] = @bitCast(sh_v[2]);
+    gen_sh_words[4096 + 13] = @bitCast(@as(f32, 0.08));
+    gen_sh_words[4096 + 14] = @bitCast(1.0 / scale);
+    gen_sh_words[4096 + 15] = 0;
+    gen.setShadow(&gen_sh_words);
+}
+
 fn buildShadowMap(nr: u32) void {
     shadow_casters = 0;
     shadow_texels = 0;
@@ -1188,6 +1263,10 @@ fn shadeHit(
     dist: f32,
     ground: bool,
     rough: f32,
+    /// Q20b: the kernel's own `vis` for this lane (its 7th word). The kernel
+    /// casts the ray, so its answer paints; the CPU PCF stays only for callers
+    /// with no kernel word (1.0 = lit).
+    vis_in: f32,
 ) [3]f32 {
     @setFloatMode(.strict);
     const sun = [3]f32{ SUN[0], SUN[1], SUN[2] };
@@ -1197,7 +1276,7 @@ fn shadeHit(
     // Q18: the sun's direct term wears the visibility (default 1 = off). The
     // hit is p = view * dist in the plane's camera-relative world space, the
     // same point the ground blob uses.
-    const vis: f32 = if (shadows) shadowVis(.{ sh_cam[0] + view[0] * dist, sh_cam[1] + view[1] * dist, sh_cam[2] + view[2] * dist }) else 1.0;
+    const vis: f32 = if (shadows) vis_in else 1.0;
     const litk = 0.34 + 0.66 * ndl * vis;
     var r = alb[0] * litk;
     var g = alb[1] * litk;
@@ -1345,7 +1424,7 @@ pub fn shadeProbe() u32 {
     const ndl: f64 = @max(0.0, lz);
 
     // 1. the flat floor
-    const got = shadeHit(alb, n, view, 40.0, false, 0.0); // n is +z (up)
+    const got = shadeHit(alb, n, view, 40.0, false, 0.0, 1.0); // n is +z (up)
     var worst: u32 = 0;
     var exp_flat: [3]u8 = undefined;
     var act_flat: [3]u8 = undefined;
@@ -1361,7 +1440,7 @@ pub fn shadeProbe() u32 {
     });
 
     // 2. the shiny panel: the GGX term and the Schlick rim, in f64
-    const got2 = shadeHit(alb, n, view, 12.0, false, 0.42);
+    const got2 = shadeHit(alb, n, view, 12.0, false, 0.42, 1.0);
     const ndv: f64 = 1.0; // n . -view, clamped
     const a2 = (0.42 * 0.42) * (0.42 * 0.42);
     var hh = [3]f64{ 0.41 / @as(f64, sl), 0.5 / @as(f64, sl), 0.74 / @as(f64, sl) - 1.0 }; // L + view
@@ -1401,9 +1480,9 @@ pub fn shadeProbe() u32 {
     bodies[0] = .{ .cx = 0.0, .cz = -40.0, .rx = 0.6, .rz = 1.4, .y = 0.0 };
     nb = 1;
     const down = [3]f32{ 0.0, 0.0, -1.0 }; // straight down in a Z-up world
-    const near = shadeHit(alb, n, down, 40.0, true, 0.0);
+    const near = shadeHit(alb, n, down, 40.0, true, 0.0, 1.0);
     bodies[0].cz = 400.0;
-    const far = shadeHit(alb, n, down, 40.0, true, 0.0);
+    const far = shadeHit(alb, n, down, 40.0, true, 0.0, 1.0);
     nb = saved_nb;
     bodies[0] = saved0;
     const cn = transferByte(aces(near[0]));
@@ -1456,7 +1535,7 @@ fn probeRow(tag: []const u8, rgba: u32, rough: f32) u32 {
     };
     const n = [3]f32{ 0.0, 0.0, 1.0 };
     const view = [3]f32{ 0.0, 0.0, -1.0 };
-    const got = shadeHit(alb, n, view, 40.0, false, rough);
+    const got = shadeHit(alb, n, view, 40.0, false, rough, 1.0);
     const sl: f64 = @sqrt(0.41 * 0.41 + 0.5 * 0.5 + 0.74 * 0.74);
     const ndl: f64 = @max(0.0, 0.74 / sl);
     var worst: u32 = 0;
@@ -1605,7 +1684,7 @@ fn rampProbe(
             @as(f32, @floatFromInt((r0.rgba >> 8) & 0xFF)) / 255.0,
         };
         const ground = n[2] > 0.7 and t > 3.0;
-        const sh = shadeHit(alb, n, d, t, ground, 0.42);
+        const sh = shadeHit(alb, n, d, t, ground, 0.42, 1.0);
         var f = (t - 130.0) / (470.0 - 130.0);
         f = @min(@max(f, 0.0), 1.0);
         var br = sh[0] + (SKY[0] - sh[0]) * f;
@@ -1728,6 +1807,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     last_hits = 0;
     if (nr == 0) return 0;
     if (shadows) buildShadowMap(nr);
+    if (shadows) buildKernelShadow(nr);
 
     const inst = dl.meshRawPtr();
     const mi = inst[0];
@@ -1798,6 +1878,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         dirs[lane] = d;
                     }
                     var bt: [gen.MQ_LANES]f32 = undefined;
+                    var bv: [gen.MQ_LANES]f32 = undefined;
                     var bid: [gen.MQ_LANES]u32 = undefined;
                     var bn: [gen.MQ_LANES][3]f32 = undefined;
                     var bc: [gen.MQ_LANES]u32 = undefined;
@@ -1806,6 +1887,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                     var l2: usize = 0;
                     while (l2 < gen.MQ_LANES) : (l2 += 1) {
                         bt[l2] = 1e30;
+                        bv[l2] = 1.0;
                         bid[l2] = 0xFFFFFFFF;
                         bn[l2] = .{ 0, 0, 1 };
                         bc[l2] = 0xFF000000;
@@ -1851,6 +1933,9 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                                 bc[l2] = words[o + 5];
                                 bk[l2] = kk;
                                 bri[l2] = ri;
+                                // The gate's lever now breaks the KERNEL's vis: with
+                                // the flag on, the map behaves as if it were clear.
+                                bv[l2] = if (corrupt_shadow) 1.0 else @as(f32, @bitCast(words[o + 6]));
                             }
                         }
                     }
@@ -1919,7 +2004,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                                 0 => 0.30, // sphere (coin / light)
                                 else => 0.0,
                             };
-                            const sh = shadeHit(alb, bn[l2], dirs[l2], bt[l2], is_ground, shiny);
+                            const sh = shadeHit(alb, bn[l2], dirs[l2], bt[l2], is_ground, shiny, bv[l2]);
                             // fog, then bloom, then the tone map and transfer
                             var f = (bt[l2] - 130.0) / (470.0 - 130.0);
                             f = @min(@max(f, 0.0), 1.0);

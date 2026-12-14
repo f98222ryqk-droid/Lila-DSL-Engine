@@ -1492,3 +1492,25 @@ not a shadow on that road. `shadeHit` now samples `cam + view*dist`, the same
 point the kernel's `cam + dir*t` gives, and the probe prints that world point.
 The pinned pixel is `(208,237)` at frame 299: 114,122,137 with the flag on
 against 141,149,165 with it off, 27 codes.
+
+### Q20b: which path paints turbo_rush, and why there are two maps
+
+The shadow that paints turbo_rush now comes from the kernel. turbo_rush uploads
+its own 64x64 map each frame (`buildKernelShadow`) and reads the kernel's 7th
+lane word for the row that wins the depth test; `shadeHit` uses that word. The
+CPU's 256x256 map is still there for `--probe-pixel` and the scan, because those
+must answer without the kernel.
+
+There are two maps because the kernel's is 64x64 in its own layout and the CPU's
+is 256x256 fitted over every caster. They do not agree exactly, and that is
+measured, not assumed: at 1.016 units a texel a 0.5-unit planter is thinner than
+a texel, so the kernel's 4-tap PCF averages it with lit taps. Frame 299, seed 7:
+`(208,237)` is 12 codes darker through the kernel and 27 through the CPU, and
+12,077 pixels differ from the flag-off frame against the CPU's 14,312.
+
+A 64x64 map fitted over every caster was tried and rejected: the casters span
+202 units, so a texel was 3.22 units, only 19 of 4,096 texels held a caster, and
+`(208,237)` came back lit. The committed fit is a 64-unit box around the camera.
+A 256x256 kernel map at the same box (0.25 units a texel) is the next step; it
+needs the kernel's hard-coded 64 removed from both emitters and the fixtures
+regrown.

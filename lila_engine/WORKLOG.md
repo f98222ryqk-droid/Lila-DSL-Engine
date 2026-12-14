@@ -3872,3 +3872,35 @@ and the probe prints/samples the world point too. Measured after the fix, frame
 both ways (it is lit); (100,200) and (53,190) unmoved; 14,312 of 196,608 pixels
 differ off vs on; seed 7 hash 0x10C40DB5022A35A5 with the flag off and on.
 Leg 2i is re-pinned from (509,219)/40 codes to (208,237)/25 codes (measured 27).
+
+## Q20b — the kernel paints turbo_rush's shadow now
+
+turbo_rush never uploaded a shadow map, so the kernel's 7th lane word was always
+1.0 and reading it painted a world with no shadow (0 of 196,608 pixels moved).
+`buildKernelShadow` now builds the kernel's own 64x64 map each frame from the
+SAME casters and light basis as `buildShadowMap`, in the kernel's layout: a word
+is the caster depth along `axis`, a miss is 1e9, a tap is lit when `pd <= d`, so
+each caster is written 0.5 * radius in front of its centre against the
+receiver's `pd = p . axis - 0.08`. `gen.setShadow` runs once per frame and the
+paint loop reads `words[o + 6]` for the row that wins the depth test; that word
+is what `shadeHit` uses. The CPU PCF is off the paint path, kept only for a
+caller with no kernel word.
+
+**Two maps, on purpose.** The CPU keeps its 256x256 map for `--probe-pixel` and
+the scan, because those must work without the kernel. The kernel has its own
+64x64 map in its own layout, and the two are not the same picture: the kernel's
+texel is 1.016 units against a 0.5-unit planter, so its 4-tap PCF averages the
+planter with lit taps and the shadow is thinner.
+
+Fit numbers, in order of what was tried:
+
+| box | texel | texels set | frame 299 `(208,237)` | differing pixels |
+| --- | --- | --- | --- | --- |
+| fit over every caster (202 u) | 3.22 u | 19 of 4,096 | lit, 0 codes | 1,585 |
+| 64 u around the camera | 1.016 u | 62 of 4,096 | 12 codes | 12,077 |
+| CPU 256x256 (for reference) | — | — | 27 codes | 14,312 |
+
+The 64x64 map fitted over every caster is rejected and stays in the log: 19
+texels is no shadow. The 64-unit box is committed. Leg 2i is re-pinned to 10
+codes (measured 12) and the gate's corrupt arm now breaks the kernel's `vis`,
+which is the lever the shadow actually goes through.

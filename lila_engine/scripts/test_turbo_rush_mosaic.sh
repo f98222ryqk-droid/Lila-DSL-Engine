@@ -287,7 +287,7 @@ sh = (208, 237); lit = [(100, 200), (53, 190)]
 a = px(on, *sh); b = px(off, *sh); c = px(bad, *sh)
 drop = min(b[i] - a[i] for i in range(3))
 msgs = []
-if drop < 25:
+if drop < 10:
     msgs.append(f"E_SHADOW the shadowed point {sh} is only {drop} codes darker (on {a}, off {b})")
 if c != b:
     msgs.append(f"E_SHADOW the corrupt arm moved the shadowed point (corrupt {c}, off {b}) — the teeth failed")
