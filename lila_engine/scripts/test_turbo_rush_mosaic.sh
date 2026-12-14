@@ -95,11 +95,43 @@ elif [ -n "$ha" ]; then
 fi
 
 # NO DISCS: every row this boot writes is a box (the stand-in is gone)
-discs="$(grep -oE '[0-9]+ boxes, [0-9]+ discs' "$OUT/a.log" | head -1)"
+discs="$(grep -oE 'box=[0-9]+ capsule=[0-9]+ sphere=[0-9]+ mesh=[0-9]+, 0 discs' "$OUT/a.log" | head -1)"
 [ -n "$discs" ] && echo "   rows: $discs" || bad "no row/disc count in the boot log"
-grep -qE '\([0-9]+ boxes, 0 discs\)' "$OUT/a.log" || bad "a disc prim is still on the draw path"
-nbox="$(grep -oE '[0-9]+ boxes' "$OUT/a.log" | head -1 | cut -d' ' -f1)"
-[ -n "$nbox" ] && [ "$nbox" -ge 20 ] || bad "too few 3D rows (found '${nbox:-none}')"
+nrows="$(grep -oE '[0-9]+ Mosaic rows' "$OUT/a.log" | head -1 | cut -d' ' -f1)"
+[ -n "$nrows" ] && [ "$nrows" -ge 20 ] || bad "too few 3D rows (found '${nrows:-none}')"
+arms="$(grep -oE 'box=[0-9]+ capsule=[0-9]+ sphere=[0-9]+ mesh=[0-9]+' "$OUT/a.log" | head -1)"
+[ -n "$arms" ] && echo "   arms: $arms" || bad "no arm counts in the boot log"
+for a in box capsule sphere mesh; do
+    n="$(echo "$arms" | grep -oE "$a=[0-9]+" | cut -d= -f2)"
+    [ -n "$n" ] && [ "$n" -ge 1 ] || bad "the $a arm has no row — no arm may stay unused"
+done
+# ---- 2b. the shading law ----------------------------------------------
+echo "== 2b. the shading law"
+"$RUNNER" "$CART" --boot mosaic --shade-probe > "$OUT/probe.log" 2>&1
+prc=$?
+[ "$prc" -eq 0 ] || bad "the shade probe did not run (exit $prc)"
+grep -E '^SHADE ' "$OUT/probe.log" | sed 's/^/   /'
+law="$(grep -oE 'SHADE law .*worst=[0-9]+' "$OUT/probe.log" | grep -oE 'worst=[0-9]+' | cut -d= -f2)"
+spec="$(grep -oE 'SHADE spec .*worst=[0-9]+' "$OUT/probe.log" | grep -oE 'worst=[0-9]+' | cut -d= -f2)"
+dark="$(grep -oE 'SHADE shadow .*darker=[0-9]+' "$OUT/probe.log" | grep -oE 'darker=[0-9]+' | cut -d= -f2)"
+[ -n "$law" ] && [ "$law" -le 1 ] || bad "the flat-surface law is off by more than 1 code (worst=${law:-none})"
+[ -n "$spec" ] && [ "$spec" -le 1 ] || bad "the GGX law is off by more than 1 code (worst=${spec:-none})"
+[ -n "$dark" ] && [ "$dark" -ge 20 ] || bad "the ground blob does not darken the contact point (darker=${dark:-none})"
+echo "   law=${law:-?} spec=${spec:-?} shadow_darker=${dark:-?}"
+
+# the corruption leg: break the GGX denominator and the shadow term
+"$RUNNER" "$CART" --boot mosaic --shade-probe --corrupt-shading > "$OUT/probe_corrupt.log" 2>&1
+cdark="$(grep -oE 'SHADE shadow .*darker=[0-9]+' "$OUT/probe_corrupt.log" | grep -oE 'darker=[0-9]+' | cut -d= -f2)"
+cworst="$(grep -oE 'SHADE probe worst=[0-9]+' "$OUT/probe_corrupt.log" | cut -d= -f2)"
+if [ -z "$cworst" ]; then
+    bad "the corrupt shading probe printed no worst"
+elif [ "$cworst" -le 1 ]; then
+    bad "breaking the GGX denominator and the shadow term changed NOTHING (worst=$cworst)"
+elif [ "${cdark:-1}" -ne 0 ]; then
+    bad "the shadow term was broken but the contact point still darkened (darker=$cdark)"
+else
+    echo "   CORRUPT shading: shadow darker=$cdark, probe worst=$cworst (caught by name)"
+fi
 
 timings="$(grep -oE 'turbo timing f=[0-9]+ ms=[0-9.]+' "$OUT/a.log")"
 [ -n "$timings" ] || bad "no per-frame timing lines"
@@ -195,6 +227,12 @@ python3 "$OUT/ppm2png.py" png "$OUT/a/turbo_f0000.ppm" "$ROOT/build/turbo/previe
 png_rc=$?
 grep -oE 'PNG [0-9]+x[0-9]+' "$OUT/png.log" | sed 's/^/   /'
 [ "$png_rc" -eq 0 ] || bad "build/turbo/preview.png was not written"
+for ff in 0000 0150 0299; do
+    [ -s "$OUT/a/turbo_f$ff.ppm" ] || bad "frame $ff was not written"
+    python3 "$OUT/ppm2png.py" png "$OUT/a/turbo_f$ff.ppm" "$ROOT/build/turbo/f$ff.png" > /dev/null 2>&1
+    [ -s "$ROOT/build/turbo/f$ff.png" ] || bad "build/turbo/f$ff.png was not written"
+done
+echo "   FRAMES build/turbo/f0000.png f0150.png f0299.png"
 [ -s "$ROOT/build/turbo/preview.png" ] || bad "build/turbo/preview.png is empty"
 reads="$(python3 "$OUT/ppm2png.py" reads "$OUT/a/turbo_f0000.ppm" 2>/dev/null)"
 [ -n "$reads" ] && echo "   real frame: $reads" || bad "no frame read line"

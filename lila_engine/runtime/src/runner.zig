@@ -264,6 +264,7 @@ pub fn main(init: std.process.Init) !void {
     // v94 slice 6: turbo_rush boots through MOSAIC only. `--boot` selects the
     // path; the old pass-through is a named refusal, never a fallback.
     var boot_opt: ?[]const u8 = null;
+    var shade_probe_flag: bool = false;
     var seed: u64 = 0;
     var state_hash_flag = false;
     var timings_flag = false;
@@ -335,6 +336,8 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--dump-drawq") and i + 1 < args.len) {
             i += 1;
             dump_drawq_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--shade-probe")) {
+            shade_probe_flag = true;
         } else if (std.mem.eql(u8, args[i], "--stream-hash")) {
             stream_hash_flag = true;
         } else if (std.mem.eql(u8, args[i], "--boot") and i + 1 < args.len) {
@@ -351,6 +354,12 @@ pub fn main(init: std.process.Init) !void {
             // the gate's corruption lever: the modern caller reports no hit,
             // so the frame must come out blank and the gate must catch it
             @import("turbo_boot.zig").corrupt_no_hits = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-shading")) {
+            // the gate's lever: breaks the GGX denominator
+            @import("turbo_boot.zig").corrupt_shading = true;
+        } else if (std.mem.eql(u8, args[i], "--shade-probe")) {
+            // run AFTER every flag is parsed, so --corrupt-shading counts
+            shade_probe_flag = true;
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;
             ppm_dir = args[i];
@@ -418,6 +427,11 @@ pub fn main(init: std.process.Init) !void {
     const turbo_boot = @import("turbo_boot.zig");
     const turbo_cart = turbo_boot.isTurboCart(in_path);
     var mosaic_boot = turbo_cart; // no flag = Mosaic for this cart
+    if (shade_probe_flag) {
+        const worst = @import("turbo_boot.zig").shadeProbe();
+        std.debug.print("SHADE probe worst={d}\n", .{worst});
+        std.process.exit(0);
+    }
     if (boot_opt) |bo| {
         if (std.mem.eql(u8, bo, "mosaic")) {
             mosaic_boot = true;
@@ -1166,7 +1180,7 @@ pub fn main(init: std.process.Init) !void {
                     const whole = std.mem.concat(arena, u8, &.{ phdr, rgb }) catch return error.OutOfMemory;
                     const path = std.fmt.allocPrint(arena, "{s}/turbo_f{d:0>4}.ppm", .{ pd, frame }) catch return error.OutOfMemory;
                     try dir.writeFile(io, .{ .sub_path = path, .data = whole });
-                    std.debug.print("turbo frame {d}: {d} Mosaic rows ({d} boxes, 0 discs), {d} hits -> {s} ({d}B)\n", .{ frame, np, turbo_boot.last_boxes, turbo_boot.last_hits, path, whole.len });
+                    std.debug.print("turbo frame {d}: {d} Mosaic rows (box={d} capsule={d} sphere={d} mesh={d}, 0 discs), {d} hits -> {s} ({d}B)\n", .{ frame, np, turbo_boot.last_box, turbo_boot.last_capsule, turbo_boot.last_sphere, turbo_boot.last_mesh, turbo_boot.last_hits, path, whole.len });
                 } else {
                     std.debug.print("turbo frame {d}: the Mosaic plane is empty (0 sprites drawn)\n", .{frame});
                 }

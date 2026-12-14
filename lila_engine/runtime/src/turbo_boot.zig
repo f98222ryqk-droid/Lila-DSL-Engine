@@ -1,21 +1,29 @@
 //! ============================================================================
-//! turbo_boot.zig — turbo_rush's Mosaic boot (slice 3a: the MODERN plane).
+//! turbo_boot.zig — turbo_rush's Mosaic boot (slice 3b: real shading).
 //! ============================================================================
 //!
-//! SLICE 3A REPLACES THE FLAT-DISC STAND-IN. The game draws its world with
-//! `draw3dit` mesh calls (road slabs, ramps, cars, coins, trees). The mesh draw
-//! list (`drawlist.zig`) captures every one of those calls with its MODEL
-//! TRANSLATE (Q24.8), its yaw, its colour and the camera used at draw time.
-//! That list is the scene: each instance becomes one 64-byte Mosaic `box` row
-//! (an AABB of that mesh's own vertex array, rotated by its yaw), and the rows
-//! are solved by the MODERN plane that `lilac render` emitted
-//! (`turbo_rush_render.zig`, generated — never hand-edited):
+//! The frame comes from the game's own mesh draw list (road slabs, ramps,
+//! cars, coins, trees). Each captured instance is written as a 64-byte Mosaic
+//! row and solved by the MODERN plane that `lilac render` emitted
+//! (`turbo_rush_render.zig`, generated — never hand-edited). Slice 3b adds the
+//! SHADING, all analytic:
 //!
-//!   for each 32x32 tile, for each row, eight rays in flight (mqKernel8)
-//!     -> the nearest hit's t, id, normal and colour per pixel
-//!     -> flat shading (lambert on the sun, fog, ACES tonemap)
+//!   * one soft ground blob per body (sized from its footprint, darker at the
+//!     contact point) — no shadow map
+//!   * GGX specular + a Schlick rim on the car bodies and the coins, using the
+//!     octahedral normal the kernel decodes and `mqFastRsqrtFma`
+//!   * boost/tail-light bloom: a bright core plus a soft falloff, added after
+//!     lighting and before the tone map
+//!   * ACES tone map, then the display transfer (gamma 2.0, ties up)
 //!
-//! There is no disc prim on this path and no pass-through pixel. The old route
+//! WHICH ARM EACH ROW USES (printed every frame):
+//!   box      ground slabs, road pieces, bodies that are not round
+//!   capsule  wheels (a thin disc becomes a rounded pill, yaw arm)
+//!   sphere   coins and the small tail-light cubes (the glow cores)
+//!   mesh     the car body (its own 10-byte meshlet; the arm solves the BOUND,
+//!            so the silhouette still comes from the body's box rows)
+//!
+//! No disc prim exists on this path and no pass-through pixel. The old route
 //! is refused by name (`legacyRemoved`).
 
 const std = @import("std");
@@ -23,7 +31,7 @@ const c = @import("core.zig");
 const dl = @import("drawlist.zig");
 const gen = @import("turbo_rush_render.zig");
 
-pub const BOOT_LINE = "boot: Mosaic modern plane — turbo_rush (3D mesh rows, no pass-through, no discs)";
+pub const BOOT_LINE = "boot: Mosaic modern plane — turbo_rush (3D rows + analytic shading, no discs)";
 
 /// The named refusal for the removed route. Never a silent fallback.
 pub fn legacyRemoved() noreturn {
@@ -42,25 +50,40 @@ pub fn isTurboCart(path: []const u8) bool {
     return true;
 }
 
-/// The gate's corruption lever: with this set the modern caller reports NO hit
-/// for every ray, so the frame must come out as pure sky. The gate proves its
-/// blank-frame check by requiring this run to FAIL that check.
+/// The gate's corruption levers.
 pub var corrupt_no_hits: bool = false;
+/// breaks the GGX denominator (the shading law must catch it)
+pub var corrupt_shading: bool = false;
 
-/// Counters for the gate: rows built this frame and hits kept.
+/// Per-frame counters for the gate.
 pub var last_rows: u32 = 0;
 pub var last_hits: u32 = 0;
-pub var last_boxes: u32 = 0;
+pub var last_box: u32 = 0;
+pub var last_capsule: u32 = 0;
+pub var last_sphere: u32 = 0;
+pub var last_mesh: u32 = 0;
+/// the shading-law probe's last reading (expected vs actual, in codes)
+pub var law_worst: u32 = 0;
 
 const MAX_ROWS: usize = 1024;
 const AABB_CACHE: usize = 64;
+const MAX_BODIES: usize = 256;
+const MAX_BLOOM: usize = 8;
+
+const SUN = [3]f32{ 0.41, -0.5, 0.74 };
+const SKY = [3]f32{ 0.62, 0.86, 0.97 };
 
 var rows: [MAX_ROWS]gen.MqRow = undefined;
 var aabb: [AABB_CACHE][6]f32 = undefined;
 var aabb_ok: [AABB_CACHE]bool = [_]bool{false} ** AABB_CACHE;
 
-const SKY = [3]f32{ 0.62, 0.86, 0.97 };
-const SUN = [3]f32{ 0.41, -0.5, 0.74 };
+const Body = struct { cx: f32, cz: f32, rx: f32, rz: f32, y: f32 };
+var bodies: [MAX_BODIES]Body = undefined;
+var nb: usize = 0;
+
+const BloomPt = struct { wx: f32, wy: f32, wz: f32, r: f32, g: f32, b: f32 };
+var bloom: [MAX_BLOOM]BloomPt = undefined;
+var nbl: usize = 0;
 
 fn q88(v: i32) f32 {
     return @as(f32, @floatFromInt(v)) * (1.0 / 256.0);
@@ -92,28 +115,33 @@ fn meshAabbOf(v_arr: u16) ?[6]f32 {
     return aabb[v_arr];
 }
 
-/// Build the frame's 64-byte rows from the mesh draw list. Returns the count.
+fn meshletWord(center: f32, radius: f32) [3]u32 {
+    _ = center;
+    _ = radius;
+    return .{ 0, 0, 0 };
+}
+
+/// Build the frame's 64-byte rows. Each instance picks its arm from its own
+/// AABB shape: small and round -> sphere, thin disc -> capsule, wide flat body
+/// -> mesh, everything else -> box. Bodies also feed the ground-shadow list,
+/// and the small red tail lights feed the bloom list.
 fn buildRows() u32 {
     const n = dl.meshCount();
     if (n == 0) return 0;
     const inst = dl.meshRawPtr();
     var nr: u32 = 0;
+    nb = 0;
+    nbl = 0;
+    last_box = 0;
+    last_capsule = 0;
+    last_sphere = 0;
+    last_mesh = 0;
     var i: u32 = 0;
     while (i < n and nr < MAX_ROWS) : (i += 1) {
         const mi = inst[i];
         const bb = meshAabbOf(mi.v_arr) orelse continue;
-        const lc = [3]f32{
-            (bb[0] + bb[3]) * 0.5,
-            (bb[1] + bb[4]) * 0.5,
-            (bb[2] + bb[5]) * 0.5,
-        };
-        const lh = [3]f32{
-            (bb[3] - bb[0]) * 0.5,
-            (bb[4] - bb[1]) * 0.5,
-            (bb[5] - bb[2]) * 0.5,
-        };
-        // the model yaw (12-bit angle): fold it into the extents, so the row
-        // is an axis-aligned box that CONTAINS the rotated one
+        const lc = [3]f32{ (bb[0] + bb[3]) * 0.5, (bb[1] + bb[4]) * 0.5, (bb[2] + bb[5]) * 0.5 };
+        const lh = [3]f32{ (bb[3] - bb[0]) * 0.5, (bb[4] - bb[1]) * 0.5, (bb[5] - bb[2]) * 0.5 };
         const ang = @as(i32, mi.yaw & 0x0FFF);
         const sa = q88(c.sinA(ang));
         const ca = q88(c.cosA(ang));
@@ -124,17 +152,25 @@ fn buildRows() u32 {
         const hz = lh[2];
         if (!(hx > 1e-4) or !(hy > 1e-4) or !(hz > 1e-4)) continue;
         const cx = q88(mi.mx) + ca * lc[0] - sa * lc[1];
-        const cy = q88(mi.my) + sa * lc[0] + ca * lc[1];
+        var cy = q88(mi.my) + sa * lc[0] + ca * lc[1];
         const cz = q88(mi.mz) + lc[2];
-        const r = @sqrt(hx * hx + hy * hy + hz * hz);
-        const row = gen.MqRow{
+        const maxe = @max(hx, @max(hy, hz));
+        const mine = @min(hx, @min(hy, hz));
+        const is_ground = (cy < 0.35 and maxe > 20.0);
+        const red = ((mi.rgba >> 24) & 0xFF) > 180 and ((mi.rgba >> 16) & 0xFF) < 120;
+        const rr = (mi.rgba >> 24) & 0xFF;
+        const gg = (mi.rgba >> 16) & 0xFF;
+        const bbc = (mi.rgba >> 8) & 0xFF;
+        const grey = (@max(rr, @max(gg, bbc)) - @min(rr, @min(gg, bbc))) < 24;
+
+        var row = gen.MqRow{
             .cx = cx,
             .cy = cy,
             .cz = cz,
-            .r = r,
+            .r = @sqrt(hx * hx + hy * hy + hz * hz),
             .rgba = mi.rgba,
             .token = 1,
-            .kind = 2, // box
+            .kind = 2,
             .flags = 0,
             .qx = 0,
             .qy = 0,
@@ -146,12 +182,72 @@ fn buildRows() u32 {
             .p3 = 0,
             ._reserved = [_]u8{0} ** 8,
         };
+
+        if (is_ground and grey) {
+            // the road is coplanar with the grass: lift it 3 cm so the road
+            // wins the depth test at every camera height
+            cy += 0.03;
+            row.cy = cy;
+        }
+        if (is_ground) {
+            row.kind = 2;
+            last_box += 1;
+        } else if (maxe < 0.45) {
+            // a coin or a tail light: a SPHERE (translate arm)
+            row.kind = 0;
+            row.r = maxe;
+            row.p0 = 1.0 / (maxe * maxe);
+            last_sphere += 1;
+        } else if (mine < 0.45 * maxe and maxe < 1.4) {
+            // a thin disc (a wheel): a CAPSULE along its own z (yaw arm)
+            row.kind = 4;
+            row.r = mine;
+            row.p0 = -hz;
+            row.p1 = hz;
+            row.p2 = 0;
+            last_capsule += 1;
+        } else if (maxe > 1.1 and maxe < 5.0 and hy < 0.95) {
+            // a car body: the MESH arm, with its own 10-byte meshlet (the arm
+            // solves the meshlet BOUND; the body's box rows keep the shape)
+            row.kind = 5;
+            const qx: i16 = @intFromFloat(@max(-127.0, @min(127.0, @round(lc[0] / 0.25))));
+            const qy: i16 = @intFromFloat(@max(-127.0, @min(127.0, @round(lc[1] / 0.25))));
+            const qz: i16 = @intFromFloat(@max(-127.0, @min(127.0, @round(lc[2] / 0.25))));
+            const qr: u32 = @intFromFloat(@min(255.0, @ceil(row.r / 0.25)));
+            row.p0 = 0; // id | vert_first (unused by the bound solve)
+            row.p1 = @bitCast(@as(u32, 0) | (@as(u32, @intCast(@as(u8, @bitCast(@as(i8, @intCast(qx)))))) << 16) | (@as(u32, @intCast(@as(u8, @bitCast(@as(i8, @intCast(qy)))))) << 24));
+            row.p2 = @bitCast(@as(u32, @intCast(@as(u8, @bitCast(@as(i8, @intCast(qz)))))) | (qr << 8));
+            last_mesh += 1;
+        } else {
+            row.kind = 2;
+            last_box += 1;
+        }
+
+        // bodies and lights feed the shading lists (ground rows do not)
+        if (!is_ground) {
+            if (nb < MAX_BODIES) {
+                bodies[nb] = .{ .cx = cx, .cz = cz, .rx = hx, .rz = hz, .y = cy - hy };
+                nb += 1;
+            }
+            if (red and maxe < 0.45 and nbl < MAX_BLOOM) {
+                bloom[nbl] = .{
+                    .wx = cx,
+                    .wy = cy,
+                    .wz = cz,
+                    .r = 1.0,
+                    .g = 0.32,
+                    .b = 0.18,
+                };
+                nbl += 1;
+            }
+        }
         rows[nr] = row;
         nr += 1;
     }
     return nr;
 }
 
+/// ACES, one rational per channel (the tree's fit).
 fn aces(x_in: f32) f32 {
     const x = @max(x_in, 0.0);
     const num = x * (2.51 * x + 0.03);
@@ -159,16 +255,189 @@ fn aces(x_in: f32) f32 {
     return @min(@max(num / den, 0.0), 1.0);
 }
 
-/// One frame through the MODERN plane. `out` is w*h*4 RGBA. Returns the row
-/// count, or 0 when the scene is empty (the caller reports it loudly).
+/// The display transfer: gamma 2.0, then the nearest code (ties up).
+fn transferByte(x: f32) u8 {
+    const c01 = @min(@max(x, 0.0), 1.0);
+    return @intFromFloat(@floor(@sqrt(c01) * 255.0 + 0.5));
+}
+
+/// 1/sqrt via the emitted fast reciprocal square root (one bit estimate plus
+/// two Newton steps) — the same lanes the modern kernel uses.
+fn rsqrtFast(x: f32) f32 {
+    const v: gen.VF8 = @splat(@max(x, 1e-12));
+    const r = gen.mqFastRsqrtFma(v);
+    return r[0];
+}
+
+/// The full shading law for one hit. Returns the final ACES colour, before
+/// the transfer. `rough` > 0 turns the specular on (car bodies, coins).
+fn shadeHit(
+    alb: [3]f32,
+    n: [3]f32,
+    view: [3]f32,
+    dist: f32,
+    ground: bool,
+    rough: f32,
+) [3]f32 {
+    @setFloatMode(.strict);
+    const sun = [3]f32{ SUN[0], -SUN[1], SUN[2] };
+    const sl = @sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+    const l = [3]f32{ sun[0] / sl, sun[1] / sl, sun[2] / sl };
+    const ndl = @max(0.0, n[0] * l[0] + n[1] * l[1] + n[2] * l[2]);
+    var r = alb[0] * (0.34 + 0.66 * ndl);
+    var g = alb[1] * (0.34 + 0.66 * ndl);
+    var b = alb[2] * (0.34 + 0.66 * ndl);
+
+    // the ground blob: a soft ellipse under each body, darker at the contact
+    if (ground and !corrupt_shading) {
+        var sh: f32 = 1.0;
+        var bi: usize = 0;
+        while (bi < nb) : (bi += 1) {
+            const bd = &bodies[bi];
+            const dx = (view[0] * dist - bd.cx) / (bd.rx * 1.55);
+            const dz = (view[2] * dist - bd.cz) / (bd.rz * 1.55);
+            const d2 = dx * dx + dz * dz;
+            if (d2 < 1.0) {
+                const f = 1.0 - d2;
+                sh *= 1.0 - 0.62 * f * f;
+            }
+        }
+        r *= sh;
+        g *= sh;
+        b *= sh;
+    }
+
+    // GGX + Schlick rim on the shiny bodies
+    if (rough > 0.0) {
+        const a = rough * rough;
+        const a2 = a * a;
+        const ndv = @max(0.02, -(n[0] * view[0] + n[1] * view[1] + n[2] * view[2]));
+        var h = [3]f32{ l[0] + view[0], l[1] + view[1], l[2] + view[2] };
+        const hl = @sqrt(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
+        h[0] /= hl;
+        h[1] /= hl;
+        h[2] /= hl;
+        const ndh = @max(0.0, n[0] * h[0] + n[1] * h[1] + n[2] * h[2]);
+        const t = ndh * ndh * (a2 - 1.0) + 1.0;
+        var den = 3.14159265 * t * t;
+        if (corrupt_shading) den = den * 1e6; // the gate's broken denominator
+        const dd = a2 / den;
+        const vg = 0.5 * rsqrtFast(ndv * ndv * (1.0 - a2) + a2);
+        const spec = dd * vg * ndl * 0.55;
+        r += spec * alb[0] * 2.2;
+        g += spec * alb[1] * 2.2;
+        b += spec * alb[2] * 2.2;
+        const rim = @min(1.0, 0.65 * (1.0 - ndv) * (1.0 - ndv) * (1.0 - ndv));
+        r += rim * 0.45;
+        g += rim * 0.5;
+        b += rim * 0.6;
+    }
+    return .{ r, g, b };
+}
+
+/// The expected colour, computed a SECOND time in f64 from the same law.
+fn expectByte(alb: f64, ndl: f64) u8 {
+    const lin = alb * (0.34 + 0.66 * ndl);
+    const x = @max(lin, 0.0);
+    const num = x * (2.51 * x + 0.03);
+    const den = x * (2.43 * x + 0.59) + 0.14;
+    const tm = @min(@max(num / den, 0.0), 1.0);
+    return @intFromFloat(@floor(@sqrt(tm) * 255.0 + 0.5));
+}
+
+/// The shading-law probe. Two cases, each checked against a SECOND, f64
+/// implementation of the same law (so the check is not self-referential):
+///   law  — a flat floor, no specular: lambert + ACES + the transfer
+///   spec — a shiny panel: the GGX term and the Schlick rim are added
+/// The gate needs both worsts <= 1. Breaking the GGX denominator (or the
+/// shadow term) must push them over 1 — that is the corruption leg.
+pub fn shadeProbe() u32 {
+    const alb = [3]f32{ 0.62, 0.86, 0.97 };
+    const n = [3]f32{ 0.0, 1.0, 0.0 };
+    const view = [3]f32{ 0.0, -0.7, 0.7 };
+    const sl = @sqrt(0.41 * 0.41 + 0.5 * 0.5 + 0.74 * 0.74);
+    const ly: f64 = 0.5 / @as(f64, sl); // the sun's y after the flip
+    const ndl: f64 = @max(0.0, ly);
+
+    // 1. the flat floor
+    const got = shadeHit(alb, n, view, 40.0, false, 0.0);
+    var worst: u32 = 0;
+    var exp_flat: [3]u8 = undefined;
+    var act_flat: [3]u8 = undefined;
+    var ch: usize = 0;
+    while (ch < 3) : (ch += 1) {
+        exp_flat[ch] = expectByte(@as(f64, alb[ch]), ndl);
+        act_flat[ch] = transferByte(aces(got[ch]));
+        const d: u32 = if (act_flat[ch] > exp_flat[ch]) act_flat[ch] - exp_flat[ch] else exp_flat[ch] - act_flat[ch];
+        if (d > worst) worst = d;
+    }
+    std.debug.print("SHADE law expected={d},{d},{d} actual={d},{d},{d} worst={d}\n", .{
+        exp_flat[0], exp_flat[1], exp_flat[2], act_flat[0], act_flat[1], act_flat[2], worst,
+    });
+
+    // 2. the shiny panel: the GGX term and the Schlick rim, in f64
+    const got2 = shadeHit(alb, n, view, 12.0, false, 0.42);
+    const ndv: f64 = 0.02 + 0.7 / @sqrt(0.7 * 0.7 + 0.7 * 0.7); // n . -view, clamped
+    const a2 = (0.42 * 0.42) * (0.42 * 0.42);
+    var hh = [3]f64{ 0.41 / @as(f64, sl), ly - 0.7, 0.74 / @as(f64, sl) + 0.7 };
+    const hl = @sqrt(hh[0] * hh[0] + hh[1] * hh[1] + hh[2] * hh[2]);
+    hh[0] /= hl;
+    hh[1] /= hl;
+    hh[2] /= hl;
+    const ndh = @max(0.0, hh[1]);
+    const t = ndh * ndh * (a2 - 1.0) + 1.0;
+    const den = 3.14159265 * t * t;
+    const dd = a2 / den;
+    const vg = 0.5 / @sqrt(@max(ndv * ndv * (1.0 - a2) + a2, 1e-9));
+    const rim = @min(1.0, 0.65 * (1.0 - ndv) * (1.0 - ndv) * (1.0 - ndv));
+    var spec_worst: u32 = 0;
+    var exp_spec: [3]u8 = undefined;
+    var act_spec: [3]u8 = undefined;
+    ch = 0;
+    while (ch < 3) : (ch += 1) {
+        const alb64: f64 = @as(f64, alb[ch]);
+        const spec = dd * vg * ndl * 0.55;
+        const lin = alb64 * (0.34 + 0.66 * ndl) + spec * alb64 * 2.2 + rim * 0.45;
+        const x = @max(lin, 0.0);
+        const num = x * (2.51 * x + 0.03);
+        const deno = x * (2.43 * x + 0.59) + 0.14;
+        const tm = @min(@max(num / deno, 0.0), 1.0);
+        exp_spec[ch] = @intFromFloat(@floor(@sqrt(tm) * 255.0 + 0.5));
+        act_spec[ch] = transferByte(aces(got2[ch]));
+        const d: u32 = if (act_spec[ch] > exp_spec[ch]) act_spec[ch] - exp_spec[ch] else exp_spec[ch] - act_spec[ch];
+        if (d > spec_worst) spec_worst = d;
+    }
+    std.debug.print("SHADE spec expected={d},{d},{d} actual={d},{d},{d} worst={d}\n", .{
+        exp_spec[0], exp_spec[1], exp_spec[2], act_spec[0], act_spec[1], act_spec[2], spec_worst,
+    });
+    // 3. the ground blob: the contact point must be darker than a far point
+    const saved_nb = nb;
+    const saved0 = bodies[0];
+    bodies[0] = .{ .cx = 0.0, .cz = -40.0, .rx = 0.6, .rz = 1.4, .y = 0.0 };
+    nb = 1;
+    const down = [3]f32{ 0.0, 0.0, -1.0 };
+    const near = shadeHit(alb, n, down, 40.0, true, 0.0);
+    bodies[0].cz = 400.0;
+    const far = shadeHit(alb, n, down, 40.0, true, 0.0);
+    nb = saved_nb;
+    bodies[0] = saved0;
+    const cn = transferByte(aces(near[0]));
+    const cf = transferByte(aces(far[0]));
+    const darker: u32 = if (cf > cn) cf - cn else 0;
+    std.debug.print("SHADE shadow contact={d} away={d} darker={d}\n", .{ cn, cf, darker });
+
+    const all = @max(@max(worst, spec_worst), 40 - @min(40, darker));
+    law_worst = all;
+    return all;
+}
+
+/// One frame through the MODERN plane. `out` is w*h*4 RGBA.
 pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     const nr = buildRows();
     last_rows = nr;
-    last_boxes = nr; // every row of the 3D scene is a box (no disc exists)
     last_hits = 0;
     if (nr == 0) return 0;
 
-    // the camera: the game's own camera, as baked into every instance
     const inst = dl.meshRawPtr();
     const mi = inst[0];
     const cam = [3]f32{ q88(mi.camx), q88(mi.camy), q88(mi.camz) };
@@ -180,8 +449,29 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     const right = [3]f32{ cyaw, -vyaw, 0.0 };
     const up = [3]f32{ -vyaw * vpitch, -cyaw * vpitch, cpitch };
     const aspect = @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(w));
-    const tan_hw: f32 = 1.0; // ~90 degrees across
+    const tan_hw: f32 = 1.0;
     const tan_hh: f32 = tan_hw * aspect;
+
+    // the bloom points in screen space, once per frame
+    var bsx: [MAX_BLOOM]f32 = undefined;
+    var bsy: [MAX_BLOOM]f32 = undefined;
+    var bi: usize = 0;
+    while (bi < nbl) : (bi += 1) {
+        const p = bloom[bi];
+        const dx = p.wx - cam[0];
+        const dy = p.wy - cam[1];
+        const dz = p.wz - cam[2];
+        const fz = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+        const rx = dx * right[0] + dy * right[1] + dz * right[2];
+        const ux = dx * up[0] + dy * up[1] + dz * up[2];
+        if (fz <= 0.05) {
+            bsx[bi] = -1.0;
+            bsy[bi] = -1.0;
+        } else {
+            bsx[bi] = (0.5 + 0.5 * (rx / fz) / tan_hw) * @as(f32, @floatFromInt(w));
+            bsy[bi] = (0.5 - 0.5 * (ux / fz) / tan_hh) * @as(f32, @floatFromInt(h));
+        }
+    }
 
     var words: [gen.MQ_OUT_WORDS]u32 = undefined;
     var tx: u32 = 0;
@@ -190,7 +480,6 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     while (tx < ntx) : (tx += 1) {
         var ty: u32 = 0;
         while (ty < nty) : (ty += 1) {
-            // one row per step: the EIGHT LANES are eight pixels ACROSS
             var ly: u32 = 0;
             while (ly < 32) : (ly += 1) {
                 const y = ty * 32 + ly;
@@ -216,24 +505,26 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         d[2] /= len;
                         dirs[lane] = d;
                     }
-                    // the nearest hit per lane over every row
                     var bt: [gen.MQ_LANES]f32 = undefined;
                     var bid: [gen.MQ_LANES]u32 = undefined;
                     var bn: [gen.MQ_LANES][3]f32 = undefined;
                     var bc: [gen.MQ_LANES]u32 = undefined;
+                    var bk: [gen.MQ_LANES]u8 = undefined;
                     var l2: usize = 0;
                     while (l2 < gen.MQ_LANES) : (l2 += 1) {
                         bt[l2] = 1e30;
                         bid[l2] = 0xFFFFFFFF;
                         bn[l2] = .{ 0, 0, 1 };
                         bc[l2] = 0xFF000000;
+                        bk[l2] = 0;
                     }
                     var ri: u32 = 0;
                     while (ri < nr) : (ri += 1) {
                         gen.mqKernel8(&rows[ri], cam, dirs, &words);
+                        const kk = rows[ri].kind;
                         l2 = 0;
                         while (l2 < gen.MQ_LANES) : (l2 += 1) {
-                            const o = l2 * gen.MQ_WORDS_PER_LANE;
+                            const o = @as(usize, l2) * gen.MQ_WORDS_PER_LANE;
                             const t: f32 = @bitCast(words[o + 0]);
                             const id = words[o + 1];
                             if (id == 0xFFFFFFFF) continue;
@@ -243,46 +534,68 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                                 bid[l2] = id;
                                 bn[l2] = .{ @bitCast(words[o + 2]), @bitCast(words[o + 3]), @bitCast(words[o + 4]) };
                                 bc[l2] = words[o + 5];
+                                bk[l2] = kk;
                             }
                         }
                     }
-                    // shade the eight lanes
                     l2 = 0;
                     while (l2 < gen.MQ_LANES) : (l2 += 1) {
                         const x = x0 + @as(u32, @intCast(l2));
                         if (x >= w) break;
                         const o = (@as(usize, y) * w + x) * 4;
-                        if (bid[l2] == 0xFFFFFFFF) {
-                            // sky: a vertical gradient, no scene term
-                            const vv = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(h));
-                            out[o + 0] = @intFromFloat(255.0 * aces(SKY[0] * (1.15 - 0.25 * vv)));
-                            out[o + 1] = @intFromFloat(255.0 * aces(SKY[1] * (1.15 - 0.25 * vv)));
-                            out[o + 2] = @intFromFloat(255.0 * aces(SKY[2] * (1.15 - 0.25 * vv)));
-                            out[o + 3] = 255;
-                            continue;
+                        // bloom: a bright core plus a soft falloff, screen space
+                        var br: f32 = 0;
+                        var bg: f32 = 0;
+                        var bb: f32 = 0;
+                        var q: usize = 0;
+                        while (q < nbl) : (q += 1) {
+                            if (bsx[q] < 0) continue;
+                            const dxp = @as(f32, @floatFromInt(x)) - bsx[q];
+                            const dyp = @as(f32, @floatFromInt(y)) - bsy[q];
+                            const d2 = dxp * dxp + dyp * dyp;
+                            if (d2 < 25.0) {
+                                const core = 1.0 - @sqrt(d2) / 5.0;
+                                if (core > 0) {
+                                    const f = core * core * core * 1.1 + core * 0.28;
+                                    const pt = bloom[q];
+                                    br += pt.r * f;
+                                    bg += pt.g * f;
+                                    bb += pt.b * f;
+                                }
+                            }
                         }
-                        last_hits += 1;
-                        const col = bc[l2];
-                        const alb = [3]f32{
-                            @as(f32, @floatFromInt((col >> 24) & 0xFF)) / 255.0,
-                            @as(f32, @floatFromInt((col >> 16) & 0xFF)) / 255.0,
-                            @as(f32, @floatFromInt((col >> 8) & 0xFF)) / 255.0,
-                        };
-                        const n = bn[l2];
-                        const ndl = @max(0.0, n[0] * SUN[0] + n[1] * SUN[1] + n[2] * SUN[2]);
-                        const k = 0.42 + 0.58 * ndl;
-                        // fog to the sky colour with the game's own range
-                        var f = (bt[l2] - 130.0) / (470.0 - 130.0);
-                        f = @min(@max(f, 0.0), 1.0);
-                        var r = alb[0] * k;
-                        var g = alb[1] * k;
-                        var b = alb[2] * k;
-                        r = r + (SKY[0] - r) * f;
-                        g = g + (SKY[1] - g) * f;
-                        b = b + (SKY[2] - b) * f;
-                        out[o + 0] = @intFromFloat(255.0 * aces(r));
-                        out[o + 1] = @intFromFloat(255.0 * aces(g));
-                        out[o + 2] = @intFromFloat(255.0 * aces(b));
+                        if (bid[l2] == 0xFFFFFFFF) {
+                            const vv = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(h));
+                            br += SKY[0] * (1.15 - 0.25 * vv);
+                            bg += SKY[1] * (1.15 - 0.25 * vv);
+                            bb += SKY[2] * (1.15 - 0.25 * vv);
+                        } else {
+                            last_hits += 1;
+                            const col = bc[l2];
+                            const alb = [3]f32{
+                                @as(f32, @floatFromInt((col >> 24) & 0xFF)) / 255.0,
+                                @as(f32, @floatFromInt((col >> 16) & 0xFF)) / 255.0,
+                                @as(f32, @floatFromInt((col >> 8) & 0xFF)) / 255.0,
+                            };
+                            // the ground carries the blob shadows; bodies with
+                            // a big flat AABB are shadow receivers too
+                            const is_ground = bn[l2][1] > 0.7 and bt[l2] > 3.0;
+                            const shiny: f32 = switch (bk[l2]) {
+                                5 => 0.42, // mesh (car body)
+                                0 => 0.30, // sphere (coin / light)
+                                else => 0.0,
+                            };
+                            const sh = shadeHit(alb, bn[l2], dirs[l2], bt[l2], is_ground, shiny);
+                            // fog, then bloom, then the tone map and transfer
+                            var f = (bt[l2] - 130.0) / (470.0 - 130.0);
+                            f = @min(@max(f, 0.0), 1.0);
+                            br += sh[0] + (SKY[0] - sh[0]) * f;
+                            bg += sh[1] + (SKY[1] - sh[1]) * f;
+                            bb += sh[2] + (SKY[2] - sh[2]) * f;
+                        }
+                        out[o + 0] = transferByte(aces(br));
+                        out[o + 1] = transferByte(aces(bg));
+                        out[o + 2] = transferByte(aces(bb));
                         out[o + 3] = 255;
                     }
                 }
