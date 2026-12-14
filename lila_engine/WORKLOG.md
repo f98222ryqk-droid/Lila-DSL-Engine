@@ -3850,3 +3850,25 @@ holds, with the flag on, before it can be called one law.
 
 Nothing wired in this step. The KPT print is the deliverable: it is the fact the
 next step builds on, and it costs no pixel and no hash.
+
+## Q20-step-4 — the shadow sampled 8.42 units off the surface (fixed)
+
+The defect, in plain words: the light term shaded the point `view*dist`, which is
+camera-relative, while the shadow map is built from the rows' own world centres.
+So the shadow was looked up 8.42 units away from the pixel's surface, at frame
+299. Q18's numbers were about that wrong point — (509,219) as "shadowed" was a
+coincidence of the offset, not a shadow on that road.
+
+The winning row at (208,237) at frame 299 says it plainly:
+
+    WIN f=299 x=208 y=237 t=9.062042 row=764 w=(-2.096,0.923,0.854) vis=0.00
+        col=(141,149,165)      <- the world point IS shadowed
+    PIXEL f=299 scr=(208,237) ... w=(-1.63,8.47,-2.79) vis=1.00
+                                <- the old sample point was 8.42 units away
+
+Fix: `sh_cam` (the frame's camera), `shadowVis(sh_cam + view*dist)` in shadeHit,
+and the probe prints/samples the world point too. Measured after the fix, frame
+299: (208,237) on 114,122,137 off 141,149,165 = 27 codes; (509,219) 154,159,169
+both ways (it is lit); (100,200) and (53,190) unmoved; 14,312 of 196,608 pixels
+differ off vs on; seed 7 hash 0x10C40DB5022A35A5 with the flag off and on.
+Leg 2i is re-pinned from (509,219)/40 codes to (208,237)/25 codes (measured 27).

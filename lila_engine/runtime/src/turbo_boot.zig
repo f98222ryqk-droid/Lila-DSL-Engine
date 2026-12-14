@@ -231,6 +231,8 @@ const SUN = [3]f32{ 0.41, -0.5, 0.74 };
 // 159,210,158; coin 225,217,149; ramp 226,208,96; car bodies; dash) hold only
 // with the flag OFF. That is why the default is off.
 pub var shadows: bool = false;
+/// Q20 diagnostic: the camera this frame's rows were built for.
+pub var sh_cam: [3]f32 = .{ 0.0, 0.0, 0.0 };
 /// The gate's lever: the visibility term is forced to 1 (the map behaves as if
 /// it were clear), so a shadowed pixel must come back lit and the leg fails.
 pub var corrupt_shadow: bool = false;
@@ -1195,7 +1197,7 @@ fn shadeHit(
     // Q18: the sun's direct term wears the visibility (default 1 = off). The
     // hit is p = view * dist in the plane's camera-relative world space, the
     // same point the ground blob uses.
-    const vis: f32 = if (shadows) shadowVis(.{ view[0] * dist, view[1] * dist, view[2] * dist }) else 1.0;
+    const vis: f32 = if (shadows) shadowVis(.{ sh_cam[0] + view[0] * dist, sh_cam[1] + view[1] * dist, sh_cam[2] + view[2] * dist }) else 1.0;
     const litk = 0.34 + 0.66 * ndl * vis;
     var r = alb[0] * litk;
     var g = alb[1] * litk;
@@ -1269,6 +1271,7 @@ pub fn probePixelAt(px: u32, py: u32, w: u32, h: u32) void {
     }
     const mi = dl.meshRawPtr()[0];
     const cam = [3]f32{ q88(mi.camx), q88(mi.camy), q88(mi.camz) };
+    sh_cam = cam;
     const vyaw = q88(c.sinA(mi.camyaw));
     const cyaw = q88(c.cosA(mi.camyaw));
     const vpitch = q88(c.sinA(mi.campitch));
@@ -1309,7 +1312,9 @@ pub fn probePixelAt(px: u32, py: u32, w: u32, h: u32) void {
     const sl = @sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
     const l = [3]f32{ sun[0] / sl, sun[1] / sl, sun[2] / sl };
     const ndl = @max(0.0, best_n[0] * l[0] + best_n[1] * l[1] + best_n[2] * l[2]);
-    const p = [3]f32{ d[0] * best_t, d[1] * best_t, d[2] * best_t };
+    // Q20: the map is world space, so the shade point is cam + d*t — the same
+    // point the paint loop shades and the kernel's `cam + dir*t` gives.
+    const p = [3]f32{ sh_cam[0] + d[0] * best_t, sh_cam[1] + d[1] * best_t, sh_cam[2] + d[2] * best_t };
     const vis = shadowVis(p);
     if (best_row == 0xFFFFFFFF) {
         std.debug.print("PIXEL f={d} scr=({d},{d}) miss (sky)\n", .{ cur_frame, px, py });
@@ -1727,6 +1732,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     const inst = dl.meshRawPtr();
     const mi = inst[0];
     const cam = [3]f32{ q88(mi.camx), q88(mi.camy), q88(mi.camz) };
+    sh_cam = cam;
     const vyaw = q88(c.sinA(mi.camyaw));
     const cyaw = q88(c.cosA(mi.camyaw));
     const vpitch = q88(c.sinA(mi.campitch));

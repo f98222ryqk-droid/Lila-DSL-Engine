@@ -1480,3 +1480,15 @@ here. Also not covered: soft shadows (4 taps give five levels, no penumbra), GI,
 glyph shadows, the kernel's frustum fitting per frame, and any caster wider than
 the map's single disc. Q19a's state — map bound, `on = 0`, RG10 0/5,376 — is what the tree
 holds today.
+
+### Q20: the shadow now samples the surface
+
+The light term used to shade `view*dist` — camera-relative — while the shadow map
+is built in world space from the rows' own centres. So the shadow lookup landed
+8.42 units away from the surface of the pixel being painted, at frame 299 of
+turbo_rush. Q18's shadow numbers were about that wrong point: `(509,219)` is a
+lit road pixel, and its "64 codes darker" was the offset finding another caster,
+not a shadow on that road. `shadeHit` now samples `cam + view*dist`, the same
+point the kernel's `cam + dir*t` gives, and the probe prints that world point.
+The pinned pixel is `(208,237)` at frame 299: 114,122,137 with the flag on
+against 141,149,165 with it off, 27 codes.

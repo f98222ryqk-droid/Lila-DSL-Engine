@@ -256,7 +256,7 @@ else
     echo "   hash unchanged with the shadow on: $hon"
 fi
 # the two points, named by the row that paints them
-"$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --shadows --probe-pixel 509@219 > "$SO/p_sh.log" 2>&1
+"$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --shadows --probe-pixel 208@237 > "$SO/p_sh.log" 2>&1
 "$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --shadows --probe-pixel 100@200 > "$SO/p_lit.log" 2>&1
 "$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --shadows --probe-pixel 53@190 > "$SO/p_lit2.log" 2>&1
 p_sh="$(grep 'PIXEL f=299' "$SO/p_sh.log")"
@@ -265,7 +265,7 @@ p_lit2="$(grep 'PIXEL f=299' "$SO/p_lit2.log")"
 echo "   $p_sh"
 echo "   $p_lit"
 echo "   $p_lit2"
-case "$p_sh" in *"vis=0.00"*) : ;; *) bad "E_SHADOW pit the probe found no shadow at (509,219): $p_sh";; esac
+case "$p_sh" in *"vis=0.00"*) : ;; *) bad "E_SHADOW pit the probe found no shadow at (208,237): $p_sh";; esac
 case "$p_lit" in *"vis=1.00"*) : ;; *) bad "E_SHADOW the control point (100,200) is not lit: $p_lit";; esac
 case "$p_lit2" in *"vis=1.00"*) : ;; *) bad "E_SHADOW the control point (53,190) is not lit: $p_lit2";; esac
 # the sabotage must have landed before the pixels are judged
@@ -283,11 +283,11 @@ w, h, on = load(sys.argv[1]); _, _, off = load(sys.argv[2]); _, _, bad = load(sy
 def px(buf, x, y):
     o = (y * w + x) * 3
     return (buf[o], buf[o + 1], buf[o + 2])
-sh = (509, 219); lit = [(100, 200), (53, 190)]
+sh = (208, 237); lit = [(100, 200), (53, 190)]
 a = px(on, *sh); b = px(off, *sh); c = px(bad, *sh)
 drop = min(b[i] - a[i] for i in range(3))
 msgs = []
-if drop < 40:
+if drop < 25:
     msgs.append(f"E_SHADOW the shadowed point {sh} is only {drop} codes darker (on {a}, off {b})")
 if c != b:
     msgs.append(f"E_SHADOW the corrupt arm moved the shadowed point (corrupt {c}, off {b}) — the teeth failed")
