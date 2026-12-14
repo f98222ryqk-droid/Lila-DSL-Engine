@@ -539,3 +539,49 @@ can be compared word for word.
   keeps the transform small.
 - WGSL agreement is measured on SOFTWARE rendering only (Dawn +
   SwiftShader). Real hardware may round differently.
+
+---
+
+## The Mosaic MODERNIZATION run — SLICE 2 (2026-12-14)
+
+The single-pass display epilogue is now WAVEFRONT COMPACTED. It builds one u32
+heavy mask per 32-pixel tile row (a pixel is heavy when it has a solid hit, a
+glow, or a 4-neighbour silhouette edge; pure sky is light) and walks only the
+set bits with `@ctz`, so a light pixel never enters the full per-pixel path.
+The walk returns how many pixels it wrote, so covering every pixel exactly
+once is a law.
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| 2. wavefront compacted single-pass epilogue | `430f20e` | 0 diffs on ten real frames x 4 evidence patterns (40 pairs, 4,515,840 px per side), coverage exact; compact median 28.633 ms vs the 39.892 ms multi-pass bar (and 130.621 ms single) in the gate run, 11.350 ms in a quiet run | `test_mosaic_hdrp.sh` |
+
+### What is proven
+
+- The compacted epilogue is byte-identical to the uncompacted single pass on
+  the same ten real frames for FOUR evidence patterns (all light, all heavy, a
+  checkerboard, and a silhouette plane derived from the frame): 0 diffs.
+- The walk writes every pixel exactly once (`cover_bad=0`); a broken `@ctz`
+  clear step and a broken mask stride each make the gate exit non-zero.
+- Timing, 1920x1080 ReleaseFast, MEDIAN of five alternated rounds with one
+  clock: compact **28.633 ms**, single **130.621 ms**, multi **140.497 ms**
+  (gate run, busy VM). A quiet run measured 11.350 / 55.018 / 44.528 ms. The
+  compacted pass beats the slice-5 multi-pass figure 39.892 ms in both runs;
+  that figure was NOT weakened.
+- The WGSL twin is unchanged and still 0 of 900,000 bytes.
+- Every other gate stays green: 577 Rust tests, 90/90 + 9/9 state, float
+  rules, `render_gate.sh --strict`, and slice 1's modern-kernel gate.
+
+### What is NOT proven (and why)
+
+- The compaction does NOT skip lighting, AO, GGX or fog: this epilogue has
+  none of those. It is a DISPLAY transform (exposure, tonemap, grade, dither,
+  transfer) and every step is needed for every pixel, so a light pixel cannot
+  skip any of it without changing a byte. What the light path skips is the
+  full kernel's per-pixel style branches and call; the measured win comes from
+  running the same five steps eight lanes in flight (`@Vector(8, f32)`, strict
+  float, elementwise so the bytes are unchanged).
+- The evidence plane for the ten frames is synthetic (four patterns) or
+  derived from the frame colours; no live scene has been wired to supply
+  hit/glow evidence yet. That wiring is the honest next step.
+- Timings are on this VM only, and the VM is shared: the two runs above differ
+  by 2.5x. No GPU number is claimed.

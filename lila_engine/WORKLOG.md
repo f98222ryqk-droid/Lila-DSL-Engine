@@ -2353,3 +2353,52 @@ Then the clean legs above.
 - No draw loop calls the modern plane yet: no frame was drawn through it. The
   next slice wires it and measures.
 - The mesh arm is the meshlet BOUND, not triangle-exact.
+
+---
+
+## 2026-12-14 — opt::render slice 2: wavefront compacted epilogue (`430f20e`)
+
+### What changed
+- `runtime/src/display_epilogue.zig`: `heavyAt` (evidence byte, then the four
+  neighbours), `buildHeavyRow` (one u32 per 32-pixel tile on the current row),
+  `runSingleCompacted` (three tile paths: all-heavy and all-light straight
+  runs, and a mixed tile that walks the set bits with `@ctz` then the clear
+  bits), the 8-lane `pixel8`/`runPixels` kernel (the same five steps in
+  `@Vector(8, f32)`, strict float, elementwise), and `evidenceFromPlane`.
+- `runtime/src/test_epilogue.zig`: the compacted 0-diff test over the ten real
+  frames x four evidence patterns, the coverage law, and a timing test that
+  reports the MEDIAN of five alternated rounds for multi, single and compact.
+- `scripts/test_mosaic_hdrp.sh`: parses the compact line and the three
+  timings, asserts `diffs=0`, `cover_bad=0`, `patterns=40`, compact < single
+  and compact < 39.892 ms, and adds two corruption legs for the compaction.
+
+### What I had to find out first
+The "single-pass epilogue" is a display transform over a linear plane. It has
+no lighting, AO, GGX or fog, so the brief's "light pixels skip lighting, AO,
+GGX and fog" cannot apply here: skipping any of the five display steps changes
+bytes. The compaction therefore cannot win by skipping pixels; it wins by the
+loop SHAPE it enables. I measured the compaction alone (66.407 -> 48.170 ms),
+then added the eight-lane kernel (48.170 -> 11.350 ms on a quiet run).
+
+### The numbers (gate run of this commit)
+- `EPI compact frames n=10 patterns=40 diffs=0 cover_bad=0 px=112896`
+- `EPI timing multi_ms=140.497 single_ms=130.621 compact_ms=28.633 px=2073600 rounds=5 stat=median`
+  (same test in a quiet window: multi 44.528, single 55.018, compact 11.350)
+- Corruption: clear step -> exit 1 (`diffs=215397 cover_bad=20`); mask stride
+  -> exit 1 (`diffs=112950`).
+- Ten-frame single vs multi: 0 diffs. WGSL twin: 0 of 900,000 bytes.
+- `cargo test --release` 577 passed, 0 failed. State 90/90 + 9/9, no
+  re-record. Float rules PASS. `render_gate.sh --strict` ALL GREEN. Slice 1's
+  `test_opt_render_modern.sh` PASS.
+
+### One trap worth remembering
+My first corruption leg rewrote `mm &= mm - 1;` to `mm &= mm - 2;`. For a mask
+with bit 0 set that is an INFINITE loop (`1 & (1-2)` = 1), so the gate hung
+instead of failing. Both corruption legs now terminate, and each corrupted
+`zig test` runs under `timeout 180`.
+
+### What is still open
+- No live scene supplies the evidence plane yet; the ten frames use synthetic
+  and frame-derived evidence.
+- The win is the vector kernel, not skipped shading. A scene-level epilogue
+  (present.frame) is where a visibility skip would actually remove work.
