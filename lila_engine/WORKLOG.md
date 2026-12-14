@@ -3402,3 +3402,27 @@ so no hashed byte moved.
 **Proof.** `scripts/test_two_areas.sh` 10 checks ALL GREEN, with the teeth: a
 temp build carrying the old shared bit reads 1/6 and 5/0 and fails check 1 by
 name. State gate 90/90 + 9/9, seed 7 unchanged.
+
+## Q10 — fuzz the TypeScript front end (2026-12-14)
+
+**Fuzzer.** `scripts/fuzz_front_ts.py`, fixed seed 20261214, **200 files** in
+`demo/fuzz/corpus/`, three steps each (`front`, `front --emit-lila`, `build`),
+results pinned in `demo/fuzz/expected.tsv`. No network, no new packages.
+
+**Before.** 190 clean, **10 front-fail, 0 panics, 0 hangs**. Nine: `array
+element: cannot assign F32 to Fixed` (an f32 into a fixed array cell). One:
+`bad operand types for Sub: Int and F32` (the fma zero was a bare `0`). A
+third class from hand-cut reproducers: `n = n - 1.5` on an int global died at
+the lowered-text stage.
+
+**Fixed.** (1) `retype.rs` `target_ty`: an array cell is `fixed` → emits
+`arr[0] = fixed(a);`. (2) `retype.rs` fma: the zero is `f32(0.0)`. (3)
+`laws.rs` `law2_narrowing`: a decimal write into an int global is a named
+`law-2/numbers` rejection with the host line and a fix. After: **200/200
+clean, 0 findings**.
+
+**Gate.** `scripts/test_front_fuzz.sh` **9 checks ALL GREEN** — count pinned at
+200, corpus == generator, every row on record, six fixtures with exact
+messages, and the teeth (a flipped expectation fails by name:
+`FAIL f001_math.ts did not behave`). The 9 demo examples still build
+byte-identically.

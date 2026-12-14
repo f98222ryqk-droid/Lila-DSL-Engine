@@ -674,7 +674,7 @@ Run them from the repository root. Prerequisites:
 | Anim | `scripts/test_anim.sh` | One curve returns its keyed values (0, 52, 80) and two tracks on one entity stay independent. | L R P |
 | Auto render | `scripts/test_auto_render.sh` | A cart with `drawq` and no `render` block builds as wire v18, the notice and the glow warning print once each, and `lilac render` writes the three artifacts. | L |
 | Float rules | `scripts/test_fp_rules.sh` | Source audit: no `@setFloatMode`, no `@mulAdd`, no MXCSR write, no fast-math define, `canonF32` present. | grep |
-| TS frontend | `scripts/test_front_ts.sh` | All 9 `demo/front/*.ts` build, the `atan2` wiring holds, 10 rejections stay loud, 1 warning is checked. | L P |
+| TS frontend | `scripts/test_front_ts.sh`, `scripts/test_front_fuzz.sh` | All 9 `demo/front/*.ts` build, the `atan2` wiring holds, 10 rejections stay loud, 1 warning is checked. The fuzz gate pins a 200-file corpus (seed 20261214) to its recorded result, checks the six named fixtures (`demo/fuzz/cases/`), and fails by name on a flipped expectation. | L P |
 | Layout | `scripts/test_layout.sh` | `zig test runtime/src/test_layout.zig` — the layout table suite. | Z |
 | Platformer | `scripts/test_move_slide.sh` | Walls, corner, no tunnelling, 45° slope walk, steep stop, ceiling, three rays, gravity frames, thin floor, area enter/leave, and no directive cell aliasing. | L R P |
 | Scene draw | `scripts/test_scene_draw.sh` | Sprite, text and number draws all use the child's world position (frame 33, x = 22656). | L R P |

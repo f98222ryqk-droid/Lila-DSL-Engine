@@ -1718,3 +1718,69 @@ refused by name; teeth last (a temp build with the old shared bit reads
 `1/6` and `5/0`, so check 1 would fail by name).
 
 Nothing hashed moved: state gate 90/90 + 9/9, seed 7 `0x10C40DB5022A35A5`.
+
+## SLICE (2026-12-14) — Q10: fuzz the TypeScript front end
+
+### What the fuzzer is
+
+`scripts/fuzz_front_ts.py` writes `demo/fuzz/corpus/` from a fixed seed
+(**20261214, 200 files**), so every run is the same file list. Each file runs
+three steps in order: `lilac front` (no crash), `lilac front --emit-lila`
+(text produced), `lilac build` (the text compiles). A panic, a hang, or a
+result that disagrees with `demo/fuzz/expected.tsv` is a finding. No network,
+no package; the only tools are python3 and the built compiler.
+
+The generated shapes: module globals, array literals with `push` / `.length` /
+cell writes, flat records with destructuring, a `new`-instance class with
+methods, a pooled-entity class with `Lila.spawn`/`kill`/`drawq`, `if`/`else`,
+`for`, `while`, `switch` with breaks, `Math.*` calls, `console.log` (dropped),
+non-capturing arrows, trailing literal defaults, and a helper fn. 200 files
+draw from those shapes in a fixed order.
+
+### Measured
+
+**Before the fixes** (200 files): **190 clean, 10 front-fail, 0 panics,
+0 hangs** (a scan of all 200 outputs for `panicked` found none).
+
+The 10 failures were two defects:
+
+| # files | error |
+|---|---|
+| 9 | `29:5: array element: cannot assign F32 to Fixed` — an f32 value written into a fixed array cell |
+| 1 | `line 22:3: bad operand types for Sub: Int and F32` — the fused-multiply-add zero was a bare `0` |
+
+A third class came from hand-cut reproducers, not the corpus: an int global
+written with a decimal (`let n = 0; … n = n - 1.5;`) emitted untyped text and
+died as `6:3: global 'n': cannot assign Fixed to Int`.
+
+### Fixed at the root (all 10, plus the named law)
+
+- `front/retype.rs` `target_ty`: an array-cell target is `fixed` (the front end
+  only emits fixed arrays), so `arr[0] = a` now emits `arr[0] = fixed(a);`
+  (9 files).
+- `front/retype.rs` fma path: the synthesised zero is `f32(0.0)`, not `0`
+  (1 file) — a bare zero lowers as an INTEGER cell, and `Int - F32` is a
+  checker error.
+- `front/laws.rs` `law2_narrowing`: an `Assign` to an int global whose value
+  is provably a decimal (a decimal literal, a decimal global, or a call that
+  returns one) is now `error[law-2/numbers]: global 'n' is an integer (u16)
+  but this write produces a decimal — LILA never narrows a decimal into an
+  integer silently`, with the host line and a fix. That is the documented
+  LAW 2 rule, extended from literals to expressions.
+
+**After the fixes: 200 / 200 clean, 0 findings.** The corpus is unchanged
+(same seed, same generators, same bytes); only the recorded results moved.
+
+### Proof
+
+`scripts/test_front_fuzz.sh` — **9 checks ALL GREEN**: the corpus equals the
+generator and holds 200 files with 200 rows; each of the six named fixtures
+must give its exact message (`int_decimal_write` → the law-2 line at
+`:8`; `array_cell_float` → emits `arr[0] = fixed(a);` and builds; `fma_zero`
+→ emits `f32(0.0) - x` and builds; three corrupt fixtures → `front/syntax`
+with a position, never a panic); and the teeth: a copy of the table with one
+`clean` row flipped to `front-fail` must make the check fail by name
+(`FAIL f001_math.ts did not behave`).
+
+The 9 hand-written TS examples still build byte-identically (`demo/front/`
+`.libyte` files unchanged), and `test_front_ts.sh` is PASS.

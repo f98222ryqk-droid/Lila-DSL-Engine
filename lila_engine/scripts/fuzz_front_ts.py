@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""scripts/fuzz_front_ts.py — Q10: a deterministic fuzzer for the TypeScript
+front end.
+
+The corpus is WRITTEN FROM A FIXED SEED, so every run is the same file list:
+    SEED = 20261214, N = 200 files, all under demo/fuzz/corpus/.
+
+Three steps per file, in this order:
+    1. `lilac front <f>`            the front end must not crash
+    2. `lilac front <f> --emit-lila` the emitted text must be produced
+    3. `lilac build <f>`            the emitted Lila must compile
+
+A crash (`panicked`), a timeout, or a result that disagrees with
+demo/fuzz/expected.tsv is a finding. Nothing here talks to the network and
+nothing needs a package: only python3 and the built compiler.
+
+    python3 scripts/fuzz_front_ts.py --write     # (re)write the corpus + expected.tsv
+    python3 scripts/fuzz_front_ts.py --run       # run the corpus, print a table
+    python3 scripts/fuzz_front_ts.py --check     # the gate: corpus == generator,
+                                                 # every file == expected, count pinned
+"""
+import hashlib
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CORPUS = os.path.join(ROOT, "demo", "fuzz", "corpus")
+EXPECTED = os.path.join(ROOT, "demo", "fuzz", "expected.tsv")
+LILAC = os.environ.get("LILAC", os.path.join(ROOT, "compiler", "target", "release", "lilac"))
+SEED = 20261214
+NFILES = 200
+
+# --------------------------------------------------------------------------
+# the generator: a small grammar over the SUPPORTED subset
+# --------------------------------------------------------------------------
+NUMS = ["0.0", "1.0", "2.5", "-3.0", "16.0", "64.0", "0.5", "128.0"]
+INTS = ["0", "1", "2", "3", "8", "16"]
+
+
+def fn_num(r):
+    return r.choice(NUMS)
+
+
+def fn_expr(r, depth=0):
+    if depth >= 2:
+        return r.choice([fn_num(r), r.choice(["a", "b", "x", "y"])])
+    k = r.randrange(8)
+    if k == 0:
+        return r.choice(["a", "b", "x", "y"])
+    if k == 1:
+        return "%s + %s" % (fn_expr(r, depth + 1), fn_expr(r, depth + 1))
+    if k == 2:
+        return "%s - %s" % (fn_expr(r, depth + 1), fn_expr(r, depth + 1))
+    if k == 3:
+        return "%s * %s" % (fn_expr(r, depth + 1), fn_expr(r, depth + 1))
+    if k == 4:
+        return "Math.abs(%s)" % fn_expr(r, depth + 1)
+    if k == 5:
+        return "Math.sqrt(%s)" % fn_expr(r, depth + 1)
+    if k == 6:
+        return "Math.min(%s, %s)" % (fn_expr(r, depth + 1), fn_expr(r, depth + 1))
+    return fn_num(r)
+
+
+def fn_stmt(r, indent, feat):
+    """One statement of the supported subset. `feat` names what the program
+    declared (arr / rec / cls), so a statement never calls what is absent."""
+    pad = "    " * indent
+    choices = [0, 1, 2, 3, 4, 5, 6, 11, 12, 13, 14]
+    if feat.get("arr"):
+        choices += [7, 8]
+    if feat.get("rec"):
+        choices += [9, 10]
+    if feat.get("cls"):
+        choices += [15]
+    k = r.choice(choices)
+    if k == 0:
+        return "%sa = %s;" % (pad, fn_expr(r))
+    if k == 1:
+        return "%sb += %s;" % (pad, fn_num(r))
+    if k == 2:
+        return "%sif (%s > %s) {\n%s    a += 1.0;\n%s} else {\n%s    b -= 1.0;\n%s}" % (
+            pad, fn_expr(r), fn_num(r), pad, pad, pad, pad)
+    if k == 3:
+        return "%sif (%s < %s) { a += 1.0; }" % (pad, fn_expr(r), fn_num(r))
+    if k == 4:
+        return "%sfor (let i = 0; i < %s; i++) {\n%s    x += 1.0;\n%s}" % (
+            pad, r.choice(INTS), pad, pad)
+    if k == 5:
+        return "%slet j = 0;\n%swhile (j < %s) {\n%s    y += 1.0;\n%s    j++;\n%s}" % (
+            pad, pad, r.choice(INTS), pad, pad, pad)
+    if k == 6:
+        body = []
+        ncases = r.randrange(1, 4)
+        for c in range(ncases):
+            body.append("%s    case %d:\n%s        a += %s;\n%s        break;" % (
+                pad, c, pad, fn_num(r), pad))
+        body.append("%s    default:\n%s        b += 1.0;\n%s        break;" % (pad, pad, pad))
+        return "%sswitch (mode) {\n%s\n%s}" % (pad, "\n".join(body), pad)
+    if k == 7:
+        return "%sarr.push(%s);" % (pad, fn_num(r))
+    if k == 8:
+        return "%slet n = arr.length;\n%sif (n > 0) { arr[0] = a; }" % (pad, pad)
+    if k == 9:
+        return "%sconst { x: ax, y: ay } = rec;" % pad
+    if k == 10:
+        return "%srec.x = %s;" % (pad, fn_num(r))
+    if k == 11:
+        return '%sconsole.log("v", a, b);' % pad
+    if k == 12:
+        return "%sa += sq(3.0);" % pad
+    if k == 13:
+        return "%sa += helper(a, %s);" % (pad, fn_num(r))
+    if k == 14:
+        return "%sc += Math.floor(%s);" % (pad, fn_expr(r))
+    if k == 15:
+        return "%splayer.move(1.0, 0.0);" % pad
+    return "%sa = %s;" % (pad, fn_expr(r))
+
+
+def gen_file(r, idx):
+    """One program. Returns (shape, text)."""
+    shape = r.choice(["math", "arrays", "record", "class", "entity", "mixed"])
+    head = [
+        "// fuzz file %03d (seed %d, shape %s) — generated by scripts/fuzz_front_ts.py"
+        % (idx, SEED, shape),
+        "// regenerate with: python3 scripts/fuzz_front_ts.py --write",
+    ]
+    if shape == "entity":
+        head.append("Lila.game({ title: \"FUZZ %03d\", width: 96, height: 64, wrap: false });" % idx)
+        head.append("Lila.style({ name: \"main\", light: [0.30, 0.62, 0.85], quantize: 24 });")
+        head.append("Lila.render({ prims: [[\"glow\", \"dots\", 32]], maxPrims: 32 });")
+    head += ["let a = %s;" % fn_num(r), "let b = %s;" % fn_num(r),
+             "let x = %s;" % fn_num(r), "let y = %s;" % fn_num(r),
+             "let c = %s;" % fn_num(r), "let mode = %d;" % r.randrange(3)]
+    body = []
+    feat = {"arr": False, "rec": False, "cls": False}
+    if shape in ("arrays", "mixed"):
+        body.append("const arr = [%s];" % ", ".join(fn_num(r) for _ in range(4)))
+        feat["arr"] = True
+    if shape in ("record", "mixed"):
+        body.append("const rec = { x: %s, y: %s };" % (fn_num(r), fn_num(r)))
+        feat["rec"] = True
+    if shape in ("class", "mixed"):
+        feat["cls"] = True
+        body.append("class Player {\n    x: number = 48;\n    y: number = 32;\n"
+                    "    speed: number = 1.5;\n\n    move(dx: number, dy: number) {\n"
+                    "        this.x += dx * this.speed;\n        this.y += dy * this.speed;\n"
+                    "    }\n}\n\nconst player = new Player();")
+    if shape == "entity":
+        body.append("class Bullet {\n    x: number = 48;\n    y: number = 32;\n"
+                    "    vx: number = 0;\n    vy: number = -1.5;\n    ttl: number = 60;\n}")
+    body.append("function sq(v: number) {\n    return v * v;\n}")
+    body.append("function helper(v: number, w: number = 2) {\n    return v * w + v;\n}")
+    # update: 1..3 blocks of statements
+    stmts = []
+    for _ in range(r.randrange(1, 4)):
+        stmts.append(fn_stmt(r, 1, feat))
+    if shape in ("math", "mixed"):
+        stmts.append("    const aim = Math.atan2(y - 32.0, x - 48.0);\n"
+                     "    const aimRad = Lila.rad(aim);\n"
+                     "    if (aimRad > 0.5) { y += aimRad * 0.25; }")
+    if shape in ("class", "mixed"):
+        stmts.append("    player.move(1.0, 0.0);")
+    body.append("function update() {\n%s\n}" % "\n".join(stmts))
+    if shape == "entity":
+        body.append("function init() {\n    Lila.spawn(Bullet, { x: 48.0, y: 32.0 });\n}")
+        body.append("function update(e: Bullet) {\n    e.ttl -= 1;\n"
+                    "    if (e.ttl <= 0) {\n        Lila.kill(e);\n    }\n}")
+        body.append("function draw(e: Bullet) {\n"
+                    "    Lila.drawq(\"dots\", e.x, e.y, 0.0, 1.0, 0, 0xFFFFFFFF);\n}")
+    elif shape in ("math", "mixed", "class", "record", "arrays"):
+        body.append("function draw() {\n    Lila.drawq(\"dots\", x, y, 0.0, 1.0, 0, 0xFFFFFFFF);\n}")
+    return shape, "\n".join(head + [""] + body) + "\n"
+
+
+def build_corpus():
+    """The corpus is a pure function of SEED and NFILES."""
+    r = random.Random(SEED)
+    out = []
+    for i in range(1, NFILES + 1):
+        shape, text = gen_file(r, i)
+        out.append(("f%03d_%s.ts" % (i, shape), text))
+    return out
+
+
+def sha256(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+# --------------------------------------------------------------------------
+# the runner
+# --------------------------------------------------------------------------
+def run_steps(path, timeout=20):
+    """Front, emit, build. Returns (status, detail)."""
+    def call(args):
+        return subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
+
+    try:
+        p = call([LILAC, "front", path])
+        if p.returncode != 0:
+            msg = (p.stderr or p.stdout).strip().splitlines()
+            return "front-fail", msg[0] if msg else "(no message)"
+        p = call([LILAC, "front", path, "--emit-lila"])
+        if p.returncode != 0:
+            msg = (p.stderr or p.stdout).strip().splitlines()
+            return "emit-fail", msg[0] if msg else "(no message)"
+        p = call([LILAC, "build", path])
+        if p.returncode != 0:
+            msg = (p.stderr or p.stdout).strip().splitlines()
+            return "build-fail", msg[0] if msg else "(no message)"
+        return "clean", ""
+    except subprocess.TimeoutExpired:
+        return "timeout", "no answer within %d s" % timeout
+
+
+def find_crash(detail):
+    return "panicked" in detail.lower() or "internal error" in detail.lower()
+
+
+def cmd_write():
+    os.makedirs(CORPUS, exist_ok=True)
+    # the corpus is a pure function of the seed: an older generation's files
+    # are NOT part of it, and leaving one behind would break the count pin
+    for stale in os.listdir(CORPUS):
+        if stale.endswith(".ts"):
+            os.remove(os.path.join(CORPUS, stale))
+    rows = []
+    for name, text in build_corpus():
+        with open(os.path.join(CORPUS, name), "w") as f:
+            f.write(text)
+        status, detail = run_steps(os.path.join("demo", "fuzz", "corpus", name))
+        rows.append("%s\t%s\t%s\t%s" % (name, sha256(text), status, detail))
+    with open(EXPECTED, "w") as f:
+        f.write("\n".join(rows) + "\n")
+    print("wrote %d files to demo/fuzz/corpus/ and %d rows to demo/fuzz/expected.tsv"
+          % (len(rows), len(rows)))
+    return 0
+
+
+def read_expected(path=None):
+    rows = {}
+    path = path or EXPECTED
+    if not os.path.exists(path):
+        return rows
+    with open(path) as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            parts = line.split("\t")
+            rows[parts[0]] = parts
+    return rows
+
+
+def cmd_run(verbose=False):
+    want = read_expected()
+    files = sorted(os.listdir(CORPUS)) if os.path.isdir(CORPUS) else []
+    findings = []
+    counts = {}
+    for name in files:
+        if not name.endswith(".ts"):
+            continue
+        status, detail = run_steps(os.path.join("demo", "fuzz", "corpus", name))
+        counts[status] = counts.get(status, 0) + 1
+        exp = want.get(name)
+        if exp is None or exp[2] != status or (exp[3] if len(exp) > 3 else "") != detail:
+            findings.append((name, status, detail))
+            if verbose:
+                print("FINDING %s: %s — %s" % (name, status, detail))
+    print("corpus %d files: %s" % (len(files), ", ".join("%s=%d" % kv for kv in sorted(counts.items()))))
+    for name, status, detail in findings:
+        print("  finding %s [%s] %s" % (name, status, detail))
+    print("findings: %d" % len(findings))
+    return 1 if findings else 0
+
+
+def cmd_check(expect_path=None):
+    """The gate. Corpus must equal the generator, count pinned, every result known.
+    `expect_path` lets the gate run the check against a MUTATED table, so a
+    check that cannot fail is not a check."""
+    ok = True
+    gen = build_corpus()
+    if len(gen) != NFILES:
+        print("FAIL generator produced %d files, want %d" % (len(gen), NFILES))
+        ok = False
+    files = sorted(f for f in os.listdir(CORPUS) if f.endswith(".ts")) if os.path.isdir(CORPUS) else []
+    if len(files) != NFILES:
+        print("FAIL corpus holds %d files, want %d" % (len(files), NFILES))
+        ok = False
+    on_disk = {}
+    for name, text in gen:
+        p = os.path.join(CORPUS, name)
+        disk = open(p).read() if os.path.exists(p) else ""
+        on_disk[name] = disk
+        if disk != text:
+            print("FAIL %s differs from the generator (seed %d) — regenerate with --write" % (name, SEED))
+            ok = False
+    want = read_expected(expect_path)
+    if len(want) != NFILES:
+        print("FAIL expected table holds %d rows, want %d" % (len(want), NFILES))
+        ok = False
+    for name in files:
+        status, detail = run_steps(os.path.join("demo", "fuzz", "corpus", name))
+        exp = want.get(name)
+        if exp is None:
+            print("FAIL %s has no expected row" % name)
+            ok = False
+            continue
+        if exp[2] != status or (len(exp) > 3 and exp[3] != detail):
+            print("FAIL %s did not behave: want %r %r, got %r %r"
+                  % (name, exp[2], exp[3] if len(exp) > 3 else "", status, detail))
+            ok = False
+    print("front fuzz gate: %s (%d files, %d rows)" % ("ALL GREEN" if ok else "FAIL", len(files), len(want)))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    if not os.access(LILAC, os.X_OK):
+        print("no lilac at %s — build it: (cd compiler && cargo build --release)" % LILAC)
+        sys.exit(2)
+    args = sys.argv[1:]
+    expect = None
+    if "--expect" in args:
+        i = args.index("--expect")
+        expect = args[i + 1]
+        del args[i:i + 2]
+    mode = args[0] if args else "--check"
+    if mode == "--write":
+        sys.exit(cmd_write())
+    if mode == "--run":
+        sys.exit(cmd_run(verbose=True))
+    sys.exit(cmd_check(expect))

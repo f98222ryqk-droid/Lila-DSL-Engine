@@ -107,9 +107,43 @@ fn law2_narrowing(ir: &LilaFrontIr, diags: &mut Vec<FrontDiag>) {
         .filter(|g| g.ty.is_integer())
         .map(|g| g.display.as_str())
         .collect();
+    // Q10: a write to an int global whose value is a DECIMAL is the same
+    // silent narrowing the literal rule rejects, only spelled as an
+    // expression (`n = n - 1.5`). Before this check it fell through to the
+    // lowered-text stage and the file died with a checker message from a
+    // line the author never wrote.
+    let global_floats: HashSet<&str> = ir
+        .globals
+        .iter()
+        .filter(|g| !g.ty.is_integer())
+        .map(|g| g.display.as_str())
+        .collect();
     for f in &ir.fns {
         let mut locals: HashSet<String> = HashSet::new();
-        walk_narrow(&f.body, &mut locals, &global_ints, diags);
+        walk_narrow(&f.body, &mut locals, &global_ints, &global_floats, diags);
+    }
+}
+
+/// Can this expression hold a decimal? A decimal literal, a decimal global,
+/// or a call that returns one. Unknown calls and locals stay "no", so the
+/// rule never guesses: what it rejects, it rejects with proof.
+fn floaty(e: &FExpr, global_floats: &HashSet<&str>) -> bool {
+    match &e.kind {
+        FExprKind::Lit(l) => matches!(l.kind, LitKind::Fix | LitKind::F32),
+        FExprKind::Ident(n) => global_floats.contains(n.as_str()),
+        FExprKind::Unary { expr, .. } => floaty(expr, global_floats),
+        FExprKind::Binary { lhs, rhs, .. } => {
+            floaty(lhs, global_floats) || floaty(rhs, global_floats)
+        }
+        FExprKind::Ternary { then, els, .. } => {
+            floaty(then, global_floats) || floaty(els, global_floats)
+        }
+        FExprKind::Call { name, .. } => matches!(
+            name.as_str(),
+            "f32" | "fixed" | "fsqrt" | "fabs" | "fma" | "sin" | "cos" | "atan2" | "sqrt"
+                | "hypot" | "lerp" | "clamp" | "fmin" | "fmax"
+        ),
+        _ => false,
     }
 }
 
@@ -117,6 +151,7 @@ fn walk_narrow(
     stmts: &[FStmt],
     locals: &mut HashSet<String>,
     global_ints: &HashSet<&str>,
+    global_floats: &HashSet<&str>,
     diags: &mut Vec<FrontDiag>,
 ) {
     for s in stmts {
@@ -154,19 +189,32 @@ fn walk_narrow(
                                 ),
                                 hint: "write the integer directly, or declare the global as fixed".into(),
                             });
+                        } else if floaty(expr, global_floats) {
+                            diags.push(FrontDiag {
+                                span: s.span,
+                                code: DiagCode::Law2Numbers,
+                                msg: format!(
+                                    "global `{}` is an integer (u16) but this write produces a decimal — LILA never narrows a decimal into an integer silently",
+                                    n
+                                ),
+                                hint: format!(
+                                    "make the global decimal (`let {} = 0.0;`) so the value keeps its fraction, or truncate on purpose (`{} = int(...)`)",
+                                    n, n
+                                ),
+                            });
                         }
                     }
                 }
             }
             FStmtKind::If { then, els, .. } => {
-                walk_narrow(then, locals, global_ints, diags);
-                walk_narrow(els, locals, global_ints, diags);
+                walk_narrow(then, locals, global_ints, global_floats, diags);
+                walk_narrow(els, locals, global_ints, global_floats, diags);
             }
             FStmtKind::While { body, .. } | FStmtKind::ForEnt { body, .. } => {
-                walk_narrow(body, locals, global_ints, diags);
+                walk_narrow(body, locals, global_ints, global_floats, diags);
             }
             FStmtKind::ForNum { body, .. } => {
-                walk_narrow(body, locals, global_ints, diags);
+                walk_narrow(body, locals, global_ints, global_floats, diags);
             }
             _ => {}
         }

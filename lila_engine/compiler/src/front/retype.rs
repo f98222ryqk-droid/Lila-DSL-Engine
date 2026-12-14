@@ -252,7 +252,20 @@ impl<'a> W<'a> {
                             span: sp,
                             kind: FExprKind::Binary {
                                 op: BOp::Sub,
-                                lhs: Box::new(FExpr { span: sp, kind: FExprKind::Lit(Lit { text: "0".into(), kind: LitKind::F32 }) }),
+                                // Q10: the spelling matters. A bare `0` lowers
+                                // as an INTEGER cell (`Int - F32`) and `0.0`
+                                // lowers as Fixed (`Fixed - F32`) — both are
+                                // checker errors. The f32 zero must say so.
+                                lhs: Box::new(FExpr {
+                                    span: sp,
+                                    kind: FExprKind::Call {
+                                        name: "f32".into(),
+                                        args: vec![FExpr {
+                                            span: sp,
+                                            kind: FExprKind::Lit(Lit { text: "0.0".into(), kind: LitKind::F32 }),
+                                        }],
+                                    },
+                                }),
                                 rhs: Box::new(c),
                             },
                         }
@@ -549,6 +562,11 @@ impl<'a> W<'a> {
                 }
                 None
             }
+            // Q10: an array cell is `fixed` (the front end only emits fixed
+            // arrays), so `arr[i] = <number>` must carry the fixed cast.
+            // Without it the emitted text assigned F32 to a Fixed cell and
+            // the whole file died at the lowered-text stage.
+            FExprKind::Index { .. } => Some(FieldTy::Fixed),
             _ => None,
         }
     }

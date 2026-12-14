@@ -188,6 +188,37 @@ printed LILA through the real parser, checker and codegen before it says
 `build` on every `demo/front/*.ts` example and exits non-zero, naming the
 file and the message, if any of them fails.
 
+### Fuzzing the front end (Q10)
+
+`scripts/fuzz_front_ts.py` writes a corpus from a FIXED seed (20261214, 200
+files, `demo/fuzz/corpus/`), so every run is the same file list. Each file
+must pass three steps in order: `front` (no crash), `front --emit-lila`
+(text produced), `build` (the text compiles). A panic, a hang, or a result
+that disagrees with `demo/fuzz/expected.tsv` is a finding.
+
+The 200-file run found two real defects, both now fixed at the root:
+
+* **an f32 value into a fixed array cell** emitted `arr[0] = a;` and died at
+  the lowered-text stage (9 files). The cell is `fixed`, so the number now
+  carries the cell's cast: `arr[0] = fixed(a);` (`front/retype.rs`,
+  `target_ty`);
+* **the fused-multiply-add zero** was synthesised as a bare `0`, which lowers
+  as an INTEGER cell (`Int - F32` is a checker error). It now says
+  `f32(0.0)` (1 file).
+
+One class found with hand-cut reproducers stays an OPEN LAW, and it is
+named: assigning a decimal expression into an integer global
+(`let n = 0; ... n = n - 1.5;`) used to die at the lowered-text stage; it is
+now `error[law-2/numbers]: global `n` is an integer (u16) but this write
+produces a decimal — LILA never narrows a decimal into an integer silently`,
+with the host line and a fix (`front/laws.rs`, `law2_narrowing`). Fixtures:
+`demo/fuzz/cases/`.
+
+`scripts/test_front_fuzz.sh` is the gate: the corpus count is pinned at 200,
+every committed file must equal the generator, every result must match the
+table, the six named fixtures must give their exact messages, and a mutated
+expectation table must fail by name (the teeth).
+
 ## `--emit-lila` (the debugging tool)
 
 ```
