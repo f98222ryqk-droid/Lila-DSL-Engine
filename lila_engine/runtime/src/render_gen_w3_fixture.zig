@@ -2680,7 +2680,7 @@ pub fn mqSphereT(A: VF8, h: VF8, C: VF8) VF8 {
 /// vis bits — Q19: the sun's shadow visibility from the shared 64x64 map).
 pub const MQ_WORDS_PER_LANE: usize = 7;
 pub const MQ_OUT_WORDS: usize = MQ_LANES * MQ_WORDS_PER_LANE;
-pub const MQ_SHADOW_N: u32 = 64;
+pub const MQ_SHADOW_N: u32 = 256;
 pub const MQ_SHADOW_BASE: u32 = MQ_SHADOW_N * MQ_SHADOW_N;
 pub const MQ_SHADOW_WORDS: u32 = MQ_SHADOW_BASE + 16;
 pub var sh_on: bool = false;
@@ -2717,6 +2717,7 @@ pub fn mqShadowVis(px: f32, py: f32, pz: f32) f32 {
     // Q21a: a point outside the map is LIT. Test the f32 range BEFORE the
     // float-to-int, which traps on inf/NaN. `!(a >= 0)` also rejects NaN.
     const sn: f32 = @floatFromInt(MQ_SHADOW_N);
+    const sn_i: i32 = @intCast(MQ_SHADOW_N);
     if (!(uu >= 0.0) or !(uu < sn) or !(vv >= 0.0) or !(vv < sn)) return 1.0;
     const x0: i32 = @intFromFloat(@floor(uu - 0.5));
     const y0: i32 = @intFromFloat(@floor(vv - 0.5));
@@ -2727,10 +2728,10 @@ pub fn mqShadowVis(px: f32, py: f32, pz: f32) f32 {
         while (j < 2) : (j += 1) {
             const x = x0 + j;
             const y = y0 + i;
-            if (x < 0 or y < 0 or x >= 64 or y >= 64) {
+            if (x < 0 or y < 0 or x >= sn_i or y >= sn_i) {
                 lit += 1;
             } else {
-                const d: f32 = @bitCast(sh_words[@as(usize, @intCast(y)) * 64 + @as(usize, @intCast(x))]);
+                const d: f32 = @bitCast(sh_words[@as(usize, @intCast(y)) * @as(usize, MQ_SHADOW_N) + @as(usize, @intCast(x))]);
                 if (pd <= d) lit += 1;
             }
         }

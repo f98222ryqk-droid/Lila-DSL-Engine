@@ -3936,3 +3936,42 @@ cannot read the Rust `MQ_SHADOW_N`, so the shader body spells the map width out
 `Q21a` comment in the emitted `generated_renderer.wgsl` and comparing the two
 numbers against `compiler/src/opt/render_modern.rs`; RG10 0 of 5,824 fails loudly
 if they drift apart, because the twins then disagree texel for texel.
+
+## Q21b — the kernel's map is 256x256, and it matches the CPU
+
+`MQ_SHADOW_N = 256`: 65,536 depth words + 16 frustum words over the same 64-unit
+box. **A texel is 0.251 units**, 1,008 of 65,536 texels hold a caster at frame
+299, and `(208,237)` is **27 codes** — the CPU's own number — without touching
+the extent.
+
+| map | texel | texels set | `(208,237)` | differing pixels |
+| --- | --- | --- | --- | --- |
+| kernel 64x64 | 1.016 u | 62 of 4,096 | 12 codes | 12,077 |
+| **kernel 256x256** | **0.251 u** | **1,008 of 65,536** | **27 codes** | **9,789** |
+| CPU 256x256 | — | — | 27 codes | 14,312 |
+
+The pixel is full strength and fewer pixels move than on either other map: a
+0.251-unit texel stops the 4-tap PCF spilling a shadow past its own edge, so a
+shadow is narrower but not weaker at its centre. Controls unmoved, hash
+`0x10C40DB5022A35A5` with the flag off and on.
+
+## Q21c — why the twins disagreed at 256, and the fix
+
+First attempt failed RG10 with `diff=50 words=5824` and
+`first_diff case=0 lane=5 word=6 zig=0 wgsl=1065353216` — word 6 is `vis`, and
+`1065353216` is `1.0f`. So the **Zig twin said shadowed and the shader said
+lit**. The Zig side was right.
+
+Cause: the shader had a **second, hard-coded copy of the map size** — the frustum
+words were read at absolute offsets `4096..4109` (`shmap[4096u]` for `min_u`,
+and so on) while the depth index already used the width. At 64x64 those offsets
+were correct; at 256x256 the shader read `min_u`, `scale`, `axis`, `u`, `v` and
+`bias` out of the *middle of the depth map*, so every parameter was garbage and
+every tap came back lit. 64x64 hid it because `4096` was the true base then. It
+was not a truncation at 4,096 words, which is what I had guessed.
+
+Fix: the shader computes `let sb = 256u * 256u;` once and every frustum read is
+`shmap[sb + k]`, so the base follows the width. RG10 is back to 0 of 5,824, both
+teeth fire, naga green. The width now lives in exactly two places in the shader
+(`sb` and the PCF's `256`/`256u`), both next to a `Q21a` comment, and RG10 fails
+if either drifts from `MQ_SHADOW_N`.

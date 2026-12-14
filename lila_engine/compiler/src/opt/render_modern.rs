@@ -374,7 +374,7 @@ pub fn mqSphereT(A: VF8, h: VF8, C: VF8) VF8 {
 /// vis bits — Q19: the sun's shadow visibility from the shared 64x64 map).
 pub const MQ_WORDS_PER_LANE: usize = 7;
 pub const MQ_OUT_WORDS: usize = MQ_LANES * MQ_WORDS_PER_LANE;
-pub const MQ_SHADOW_N: u32 = 64;
+pub const MQ_SHADOW_N: u32 = 256;
 pub const MQ_SHADOW_BASE: u32 = MQ_SHADOW_N * MQ_SHADOW_N;
 pub const MQ_SHADOW_WORDS: u32 = MQ_SHADOW_BASE + 16;
 pub var sh_on: bool = false;
@@ -411,6 +411,7 @@ pub fn mqShadowVis(px: f32, py: f32, pz: f32) f32 {
     // Q21a: a point outside the map is LIT. Test the f32 range BEFORE the
     // float-to-int, which traps on inf/NaN. `!(a >= 0)` also rejects NaN.
     const sn: f32 = @floatFromInt(MQ_SHADOW_N);
+    const sn_i: i32 = @intCast(MQ_SHADOW_N);
     if (!(uu >= 0.0) or !(uu < sn) or !(vv >= 0.0) or !(vv < sn)) return 1.0;
     const x0: i32 = @intFromFloat(@floor(uu - 0.5));
     const y0: i32 = @intFromFloat(@floor(vv - 0.5));
@@ -421,10 +422,10 @@ pub fn mqShadowVis(px: f32, py: f32, pz: f32) f32 {
         while (j < 2) : (j += 1) {
             const x = x0 + j;
             const y = y0 + i;
-            if (x < 0 or y < 0 or x >= 64 or y >= 64) {
+            if (x < 0 or y < 0 or x >= sn_i or y >= sn_i) {
                 lit += 1;
             } else {
-                const d: f32 = @bitCast(sh_words[@as(usize, @intCast(y)) * 64 + @as(usize, @intCast(x))]);
+                const d: f32 = @bitCast(sh_words[@as(usize, @intCast(y)) * @as(usize, MQ_SHADOW_N) + @as(usize, @intCast(x))]);
                 if (pd <= d) lit += 1;
             }
         }
@@ -1209,22 +1210,25 @@ fn mqTextLane(cx: f32, cy: f32, cz: f32, p0b: u32, p1b: u32, px: f32, py: f32) -
 /// Q19: 4-tap PCF, the same law as the Zig twin's mqShadowVis — same
 /// operations in the same order (mul/add, no fma: WGSL has no bit-stable fma).
 fn mqShadowVis(p: vec3<f32>) -> f32 {{
-    if (bitcast<f32>(shmap[4099u]) == 0.0) {{
+    // Q21a: the twin spells the width out — one copy, `sb`. The frustum words
+    // sit right after the depth map, so every offset below is relative to it.
+    let sb = 256u * 256u;
+    if (bitcast<f32>(shmap[sb + 3u]) == 0.0) {{
         return 1.0;
     }}
-    let minu = bitcast<f32>(shmap[4096u]);
-    let minv = bitcast<f32>(shmap[4097u]);
-    let scale = bitcast<f32>(shmap[4098u]);
-    let ax = vec3<f32>(bitcast<f32>(shmap[4100u]), bitcast<f32>(shmap[4101u]), bitcast<f32>(shmap[4102u]));
-    let uh = vec3<f32>(bitcast<f32>(shmap[4103u]), bitcast<f32>(shmap[4104u]), bitcast<f32>(shmap[4105u]));
-    let vh = vec3<f32>(bitcast<f32>(shmap[4106u]), bitcast<f32>(shmap[4107u]), bitcast<f32>(shmap[4108u]));
-    let bias = bitcast<f32>(shmap[4109u]);
+    let minu = bitcast<f32>(shmap[sb + 0u]);
+    let minv = bitcast<f32>(shmap[sb + 1u]);
+    let scale = bitcast<f32>(shmap[sb + 2u]);
+    let ax = vec3<f32>(bitcast<f32>(shmap[sb + 4u]), bitcast<f32>(shmap[sb + 5u]), bitcast<f32>(shmap[sb + 6u]));
+    let uh = vec3<f32>(bitcast<f32>(shmap[sb + 7u]), bitcast<f32>(shmap[sb + 8u]), bitcast<f32>(shmap[sb + 9u]));
+    let vh = vec3<f32>(bitcast<f32>(shmap[sb + 10u]), bitcast<f32>(shmap[sb + 11u]), bitcast<f32>(shmap[sb + 12u]));
+    let bias = bitcast<f32>(shmap[sb + 13u]);
     let uu = (p.x * uh.x + p.y * uh.y + p.z * uh.z - minu) * scale;
     let vv = (p.x * vh.x + p.y * vh.y + p.z * vh.z - minv) * scale;
     let pd = p.x * ax.x + p.y * ax.y + p.z * ax.z - bias;
     // Q21a: same guard, same order as the Zig twin. `!(a < n)` is true for
     // NaN, so a non-finite point bails to lit instead of converting.
-    let sn = f32(64u);
+    let sn = f32(256u);
     if (!(uu >= 0.0) || !(uu < sn) || !(vv >= 0.0) || !(vv < sn)) {{ return 1.0; }}
     let x0 = i32(floor(uu - 0.5));
     let y0 = i32(floor(vv - 0.5));
@@ -1233,10 +1237,10 @@ fn mqShadowVis(p: vec3<f32>) -> f32 {{
         for (var j: i32 = 0; j < 2; j = j + 1) {{
             let x = x0 + j;
             let y = y0 + i;
-            if (x < 0 || y < 0 || x >= 64 || y >= 64) {{
+            if (x < 0 || y < 0 || x >= 256 || y >= 256) {{
                 lit = lit + 1u;
             }} else {{
-                let d = bitcast<f32>(shmap[u32(y) * 64u + u32(x)]);
+                let d = bitcast<f32>(shmap[u32(y) * 256u + u32(x)]);
                 if (pd <= d) {{
                     lit = lit + 1u;
                 }}

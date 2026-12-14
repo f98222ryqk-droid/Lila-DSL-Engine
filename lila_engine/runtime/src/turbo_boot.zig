@@ -300,15 +300,15 @@ fn rowRadius(r: gen.MqRow) f32 {
 // about 0.5 units, so the 4-tap PCF averages mostly lit taps. Measured frame
 // 299, seed 7: (208,237) on 129,137,152 off 141,149,165 = 12 codes against the
 // CPU's 27, and 12,077 differing pixels against the CPU's 14,312.
-var gen_sh_words: [4112]u32 = [_]u32{0} ** 4112;
+var gen_sh_words: [65552]u32 = [_]u32{0} ** 65552;
 pub fn buildKernelShadow(nr: u32) void {
     const far_bits: u32 = @bitCast(@as(f32, 1.0e9));
     var i: usize = 0;
-    while (i < 4096) : (i += 1) gen_sh_words[i] = far_bits;
+    while (i < 65536) : (i += 1) gen_sh_words[i] = far_bits;
     const half: f32 = 32.0;
     const min_u: f32 = shDot(sh_cam, sh_u) - half;
     const min_v: f32 = shDot(sh_cam, sh_v) - half;
-    const scale: f32 = 63.0 / (half * 2.0);
+    const scale: f32 = 255.0 / (half * 2.0);
     var ri: u32 = 0;
     while (ri < nr) : (ri += 1) {
         const r = rows[ri];
@@ -325,37 +325,37 @@ pub fn buildKernelShadow(nr: u32) void {
         const y1: i32 = @intFromFloat(@ceil((cv + rad - min_v) * scale));
         var y: i32 = y0;
         while (y <= y1) : (y += 1) {
-            if (y < 0 or y >= 64) continue;
+            if (y < 0 or y >= 256) continue;
             var x: i32 = x0;
             while (x <= x1) : (x += 1) {
-                if (x < 0 or x >= 64) continue;
+                if (x < 0 or x >= 256) continue;
                 const wu = min_u + (@as(f32, @floatFromInt(x)) + 0.5) / scale;
                 const wv = min_v + (@as(f32, @floatFromInt(y)) + 0.5) / scale;
                 const du = wu - cu;
                 const dv = wv - cv;
                 if (du * du + dv * dv > rad * rad) continue;
-                const idx: usize = @as(usize, @intCast(y)) * 64 + @as(usize, @intCast(x));
+                const idx: usize = @as(usize, @intCast(y)) * 256 + @as(usize, @intCast(x));
                 const cur: f32 = @bitCast(gen_sh_words[idx]);
                 if (cd < cur) gen_sh_words[idx] = @bitCast(cd);
             }
         }
     }
-    gen_sh_words[4096 + 0] = @bitCast(min_u);
-    gen_sh_words[4096 + 1] = @bitCast(min_v);
-    gen_sh_words[4096 + 2] = @bitCast(scale);
-    gen_sh_words[4096 + 3] = @bitCast(@as(f32, 1.0));
-    gen_sh_words[4096 + 4] = @bitCast(sh_axis[0]);
-    gen_sh_words[4096 + 5] = @bitCast(sh_axis[1]);
-    gen_sh_words[4096 + 6] = @bitCast(sh_axis[2]);
-    gen_sh_words[4096 + 7] = @bitCast(sh_u[0]);
-    gen_sh_words[4096 + 8] = @bitCast(sh_u[1]);
-    gen_sh_words[4096 + 9] = @bitCast(sh_u[2]);
-    gen_sh_words[4096 + 10] = @bitCast(sh_v[0]);
-    gen_sh_words[4096 + 11] = @bitCast(sh_v[1]);
-    gen_sh_words[4096 + 12] = @bitCast(sh_v[2]);
-    gen_sh_words[4096 + 13] = @bitCast(@as(f32, 0.08));
-    gen_sh_words[4096 + 14] = @bitCast(1.0 / scale);
-    gen_sh_words[4096 + 15] = 0;
+    gen_sh_words[65536 + 0] = @bitCast(min_u);
+    gen_sh_words[65536 + 1] = @bitCast(min_v);
+    gen_sh_words[65536 + 2] = @bitCast(scale);
+    gen_sh_words[65536 + 3] = @bitCast(@as(f32, 1.0));
+    gen_sh_words[65536 + 4] = @bitCast(sh_axis[0]);
+    gen_sh_words[65536 + 5] = @bitCast(sh_axis[1]);
+    gen_sh_words[65536 + 6] = @bitCast(sh_axis[2]);
+    gen_sh_words[65536 + 7] = @bitCast(sh_u[0]);
+    gen_sh_words[65536 + 8] = @bitCast(sh_u[1]);
+    gen_sh_words[65536 + 9] = @bitCast(sh_u[2]);
+    gen_sh_words[65536 + 10] = @bitCast(sh_v[0]);
+    gen_sh_words[65536 + 11] = @bitCast(sh_v[1]);
+    gen_sh_words[65536 + 12] = @bitCast(sh_v[2]);
+    gen_sh_words[65536 + 13] = @bitCast(@as(f32, 0.08));
+    gen_sh_words[65536 + 14] = @bitCast(1.0 / scale);
+    gen_sh_words[65536 + 15] = 0;
     gen.setShadow(&gen_sh_words);
 }
 

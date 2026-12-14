@@ -215,7 +215,7 @@ pub fn main() !void {
     var mesh_diffs: usize = 0;
 
     const SHADOW_CASES = 8;
-    const sh_n: usize = 4096;
+    const sh_n: usize = gen.MQ_SHADOW_BASE;
     var shadow_words: [sh_n + 16]u32 = undefined;
     const far_bits: u32 = @bitCast(@as(f32, 1.0e9));
     for (shadow_words[0..sh_n]) |*w| w.* = far_bits;
@@ -351,7 +351,7 @@ pub fn main() !void {
                         const tdu = @as(f32, @floatFromInt(tx)) + 0.5 - tu;
                         const tdv = @as(f32, @floatFromInt(ty)) + 0.5 - tv;
                         if (tdu * tdu + tdv * tdv <= 6.25) {
-                            shadow_words[@as(usize, @intCast(ty)) * 64 + @as(usize, @intCast(tx))] = @bitCast(p5z - 0.6);
+                            shadow_words[@as(usize, @intCast(ty)) * @as(usize, gen.MQ_SHADOW_N) + @as(usize, @intCast(tx))] = @bitCast(p5z - 0.6);
                         }
                     }
                 }

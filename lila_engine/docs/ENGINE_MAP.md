@@ -1514,3 +1514,20 @@ A 64x64 map fitted over every caster was tried and rejected: the casters span
 A 256x256 kernel map at the same box (0.25 units a texel) is the next step; it
 needs the kernel's hard-coded 64 removed from both emitters and the fixtures
 regrown.
+
+### Q21b: the kernel's map is 256x256
+
+`MQ_SHADOW_N` is 256 and the map is 65,536 depth words plus 16 frustum words
+over the 64-unit box around the camera. A texel is **0.251 units**, 1,008 of
+65,536 texels hold a caster at frame 299, `(208,237)` is **27 codes** darker —
+the same number the CPU's map gives — and 9,789 pixels differ from the flag-off
+frame. That is fewer than the 64 map's 12,077: a finer texel stops the 4-tap PCF
+spilling a shadow past its own edge, so shadows are narrower and still full
+strength at the centre.
+
+The shader carries its own copy of the width in two places — `let sb = 256u *
+256u;` for the frustum base and the PCF's `256`/`256u` — because a WGSL format
+string cannot read `MQ_SHADOW_N`. Both sit next to a `Q21a` comment, and RG10 0
+of 5,824 fails if either drifts, which it did once: with the width changed and
+`sb` not, the shader read its frustum words out of the middle of the depth map
+and returned lit every time, while the Zig twin was right.
