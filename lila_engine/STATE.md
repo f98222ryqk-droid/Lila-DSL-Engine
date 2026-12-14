@@ -733,3 +733,72 @@ correct behaviour, so the SAMPLE moved inward and the 2-code tolerance stayed.
   ground blob.
 - The road points are the FIRST road row whose three points all land in the
   frame, not every road row.
+
+---
+
+## SLICE 3c-2 (2026-12-14) — the three opened frames, and the preview
+
+The render run is closed. The three frames come from the final build
+(`runtime/runner`, seed 7, 300 frames, `--ppm-dir build/turbo/frames`) and were
+opened one by one. The seed 7 state hash did not move: `0x10C40DB5022A35A5`.
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| 3c-2. the three frames, the preview, the ledger | this commit | 151 / 152 / 167 Mosaic rows at frames 0/150/299 (0 discs); hash `0x10C40DB5022A35A5`; frames written by the same build that passes the seven gates | `test_turbo_rush_mosaic.sh` |
+
+### What each frame really shows
+
+- **f0000** — low camera behind the car. The grey road runs from the bottom
+  edge to the horizon with TWO dashed white stripe lines converging. Grass is a
+  thin green strip at each side near the horizon. The player car fills the lower
+  centre: a salmon trapezoid body, two dark grey capsule wheels, a blue-grey
+  rear window, and two cream bloom cores at the tail lights. HUD: 2-px dark
+  border, speed bar bottom left (orange-to-green fill, dark track left over),
+  seven yellow coin boxes top right.
+- **f0150** — the camera is high above the car. The road is a wide grey band
+  with a dashed stripe line running to the right; grass at both horizon edges.
+  The car reads as a salmon plane with grey capsule wheels and small white
+  specks. One green box (a tree) sits right of centre. One pale sphere on a tan
+  base sits at the left. Same HUD.
+- **f0299** — same high camera, further along. The road runs to the horizon with
+  a dashed centre line and a second dashed line at the left. Grass edges, two
+  green trees (the nearer one larger, each with a dark ground blob), the salmon
+  car plane with its wheels, one pale sphere on a tan base at the right edge,
+  and one small white glow on the far road. Same HUD.
+
+### What is NOT in the frames (findings, not hidden)
+
+- **No traffic car reads in any of the three frames.** The row counters say the
+  mesh arm (the car body) carries 4 rows at frame 0, 6 at frame 150 and 6 at
+  frame 299, and the sphere arm 24/22/24 rows; only the PLAYER's body and one or
+  two pale spheres are readable in the picture. I do not know from the frames
+  where the other bodies are, and I do not claim they are drawn.
+- **No ramp reads in any of the three frames.**
+- **Coins do not read as coins.** The cart's coins are yellow; the only round
+  world object is the pale blue-white sphere on a tan base. It is a sphere in
+  the row list, not a coin with a rim.
+- The HUD carries no text (it is flat screen-space geometry).
+
+### The preview
+
+`build/turbo/preview.png` is now frame 299 (was frame 0), and
+`test_turbo_rush_mosaic.sh` writes it from `turbo_f0299.ppm` so the gate can
+not put the old frame back. It is the frame with the most in it: road with two
+stripe lines, the car with its wheels, two trees, a sphere and the full HUD. It
+still leaves out traffic and ramps, because no frame of this seed-7 run shows
+them. These frames live under `build/` and stay out of git (the repo rule for
+build output); the gate re-renders them.
+
+### The seven gates, re-run after the frames and the preview
+
+| gate | result |
+|---|---|
+| `cargo test --release` | 382 passed / 0 failed / 1 ignored (lib) + 195 / 0 / 2 (bin) = **577 passed, 0 failed** |
+| `scripts/test_state_gate.sh` | **90/90** hashes, **9/9** snapshots, no re-record |
+| `scripts/test_fp_rules.sh` | PASS |
+| `scripts/render_gate.sh --strict` | ALL GREEN, no skip |
+| `scripts/test_opt_render_modern.sh` | PASS (RG10 0/4608, corruption caught) |
+| `scripts/test_mosaic_hdrp.sh` | PASS (10 frames, 300,000 WGSL vectors, bytes diff 0) |
+| `scripts/test_turbo_rush_mosaic.sh` | PASS (row probe 3 rows worst 1; six points d=0; road +8 caught by name; preview = frame 299) |
+
+Seed 7 state hash `0x10C40DB5022A35A5`, unchanged across every gate.

@@ -544,6 +544,28 @@ word.
 | 2. wavefront compacted epilogue | `430f20e` | 0 diffs over ten real frames x four evidence patterns; compact median 28.633 ms vs the 39.892 ms bar; two corruptions caught |
 | 3b. real shading | (this commit) | ground blob, GGX + Schlick rim, tail-light bloom, ACES; all four arms carry rows (box 110 / capsule 13 / sphere 24 / mesh 4); the shading law is 0 and 1 code from its f64 twin, and breaking the GGX or the shadow is caught |
 | 3a. turbo_rush in real 3D | `87625b5` | the modern plane has a real caller: 151 box rows a frame, 0 discs, baseline state hash unchanged, a frame that reads as a world |
+| 3c-1. the road wins, and its colour is proved | `3039c70` | six road pixels (0.3/0.5/0.7 of the half width, frames 150 and 299) read `154,159,169`, 0 codes from the row's f64 twin; the row probe runs after one frame and finds road/grass/car (0, 0, 1 codes); the road colour +8 codes fails the gate by name; seed 7 hash unchanged |
+| 3c-2. the three opened frames and the preview | this commit | f0000/f0150/f0299 rendered from the final build and opened: road with its stripe lines to the horizon, the player car, green trees, one pale sphere and the HUD in all three; traffic and ramps do NOT read in any of them |
 
-Still open: the road loses to the coplanar grass at high camera angles (frames 150/299); the meshlet arm renders the meshlet BOUND, not its triangles;
-turbo_rush's shading is flat (no shadows/GGX/bloom yet); the HUD is not drawn.
+### Why the road was missing: three separate causes
+
+1. **The world axis.** Slice 3b read the world as Y-up, so rows took their
+   depth from `mz` and their height from `my`. The 8.76 x 60 road ribbon stood
+   up as a 60-unit WALL, and once the camera rose the frame filled with
+   near-field bodies (the "blobs" of the 3c log). The world is Z-up
+   (`ba6df4f`, completed in `d1761c3`).
+2. **The coplanar height.** Even axis-correct, the road's top and the field's
+   top were both at 0.01, so at grazing camera angles the ribbon lost the
+   nearest-hit test by centimetres. The grey ground rows are lifted 0.35 above
+   the field (`155d5de`).
+3. **Coverage and the sample points.** The grass tiles are 208 wide and the
+   ribbon is 8.76 wide, so the road is legitimately COVERED at its outer edge
+   by a ramp or a field tile. The road won at its centre the whole time; the
+   old check sampled the edge, where reading grass is correct. The sample now
+   sits at 0.3, 0.5 and 0.7 of the half width and the 2-code tolerance did not
+   move (`3039c70`).
+
+Still open: the meshlet arm renders the meshlet BOUND, not its triangles; no
+traffic car and no ramp reads in the three opened frames; coins read as pale
+spheres, not discs; turbo_rush's shading is analytic (one sun, a ground blob,
+no shadow map, no GI); the HUD is flat screen-space geometry with no text.

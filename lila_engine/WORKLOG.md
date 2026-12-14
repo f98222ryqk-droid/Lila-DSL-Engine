@@ -2728,3 +2728,72 @@ chrome-linux64` symlink (the tools look for the older directory name), and
   ground blob.
 - The road pixel points are the first road row whose three points all land in
   the frame, not every road row.
+
+---
+
+## 2026-12-14 — 3c-2: the three frames opened, and what they do not show
+
+### How they were made
+
+`runtime/runner turbo_rush/turbo_rush_sim.libyte --boot mosaic --seed 7
+--frames 300 --state-hash --ppm-dir build/turbo/frames` from the committed
+build, then the PPMs converted to PNG (`build/turbo/frames/f0000.png`,
+`f0150.png`, `f0299.png`). Hash `0x10C40DB5022A35A5`; rows 151 / 152 / 167;
+0 discs at every frame. I opened all three at full size and then zoomed the
+horizon band of 150 and 299 at 4x-10x before writing this.
+
+### The three causes of the road miss, in order
+
+1. **The world axis (3b).** Rows took depth from `mz` and height from `my`
+   (Y-up reading), so the 8.76 x 60 ribbon stood as a 60-unit wall and the
+   raised camera filled the frame with near-field bodies. Fixed in `ba6df4f`
+   and completed in `d1761c3`: the world is Z-up.
+2. **The coplanar height (3c-1).** The road's top and the field's top were both
+   0.01, so at grazing angles the ribbon lost the nearest-hit test. The grey
+   ground rows are lifted 0.35 (`155d5de`).
+3. **Row coverage and the sample points (3c-1).** The field tiles are 208 wide
+   and the ribbon 8.76, so a ramp or a tile legitimately covers the road's outer
+   edge; the old check sampled exactly there. The sample moved to 0.3/0.5/0.7
+   of the half width with the 2-code tolerance unchanged (`3039c70`).
+
+### What the frames show
+
+- f0000: road bottom-to-horizon with two dashed stripe lines, grass strips at
+  the sides, the player car from behind (salmon body, grey capsule wheels,
+  blue-grey window, two bloom cores), full HUD.
+- f0150: high camera; road band with a dashed line to the right, a green tree right
+  of centre, one pale sphere on a tan base at the left, the car as a salmon
+  plane with wheels; full HUD.
+- f0299: high camera further on; road to the horizon with a centre and a left
+  dashed line, two green trees with ground blobs, one pale sphere at the right,
+  one white glow on the far road, the car plane with wheels; full HUD.
+
+### What they do NOT show (and I am not dressing this up)
+
+- No second car. The counters give mesh 4/6/6 and sphere 24/22/24 rows, but the
+  only car body that reads is the player's. Where the other bodies sit is not
+  visible from these frames, so I make no claim about it.
+- No ramp.
+- The coins do not read as coins: the round world object is a pale sphere on a
+  tan base, and the cart's coins are yellow.
+- No text in the HUD.
+
+### The preview
+
+`build/turbo/preview.png` is frame 299 now, picked because it holds the most:
+road + two stripe lines + car + wheels + two trees + a sphere + the whole HUD.
+It leaves traffic and ramps out. Frames stay under `build/` and out of git.
+
+### Gates after the frame work
+
+All seven re-ran after the frames and the preview were written, and all are
+green: `cargo test --release` 382 + 195 = 577 passed, 0 failed (3 ignored);
+`test_state_gate.sh` 90/90 hashes and 9/9 snapshots, no re-record;
+`test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+`test_opt_render_modern.sh` PASS (RG10 0/4608); `test_mosaic_hdrp.sh` PASS
+(300,000 WGSL vectors, bytes diff 0); `test_turbo_rush_mosaic.sh` PASS. Seed 7
+hash `0x10C40DB5022A35A5` still.
+
+The turbo gate used to write `build/turbo/preview.png` from frame 0, so it
+would have put the old frame back on every run. It writes it from
+`turbo_f0299.ppm` now, and `cmp` proves the file on disk is that frame.

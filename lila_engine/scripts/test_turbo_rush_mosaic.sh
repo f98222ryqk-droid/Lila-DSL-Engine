@@ -336,7 +336,11 @@ else:
     print(f"READS {w}x{h} rows_nonconst={nc} of={nd} frac={nc/nd:.3f}")
 PY
 mkdir -p "$ROOT/build/turbo"
-python3 "$OUT/ppm2png.py" png "$OUT/a/turbo_f0000.ppm" "$ROOT/build/turbo/preview.png" > "$OUT/png.log" 2>&1
+# THE PREVIEW is the LAST frame, not the first: frame 0 is the low camera behind
+# the car (road + car + HUD), while frame 299 also carries two trees, a sphere
+# and the far road, so it is the frame that shows the most at once. It still
+# has no traffic car and no ramp (see STATE.md 3c-2).
+python3 "$OUT/ppm2png.py" png "$OUT/a/turbo_f0299.ppm" "$ROOT/build/turbo/preview.png" > "$OUT/png.log" 2>&1
 png_rc=$?
 grep -oE 'PNG [0-9]+x[0-9]+' "$OUT/png.log" | sed 's/^/   /'
 [ "$png_rc" -eq 0 ] || bad "build/turbo/preview.png was not written"
