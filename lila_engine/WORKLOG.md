@@ -3736,3 +3736,21 @@ Split for the next slice:
 
 Nothing measured in this attempt that changes the Q18 numbers in the section
 above; seed 7 stays 0x10C40DB5022A35A5.
+
+## Q19a — the modern plane's fourth binding and the vis word (landed)
+
+Binding 3 on the WGSL twin is the SHARED sun shadow: 4096 depth words (f32
+bitcast) over a 64x64 grid, then 16 frustum words (min_u, min_v, scale, on,
+axis(3), u(3), v(3), bias, texel, pad). The Zig twin reads the same bytes
+through `gen.setShadow`. The kernel's output grew from 6 to 7 words per lane:
+t bits | token | nx | ny | nz | colour word | vis bits. Every consumer moved in
+the same commit — the probe's OUT_WORDS 56, the harness's outBytes 56, lane
+decode %56/7, RG10 96 x 56, the gate's 0 of 5,376.
+
+In this slice the map is uploaded but OFF (frustum word 3 = 0), so `mqShadowVis`
+returns 1.0 before it reads a texel. Measured: RG10 0 differing of 5,376 words
+over 96 cases, TEXT cases=19 hits=15, and the vis word in zig.bin is
+0x3F800000 in all 96 x 8 lanes (no case hits a shadow). The gate's own
+corruption leg moves 31 words, so the comparison is live.
+
+Seed 7 / 300 frames is 0x10C40DB5022A35A5 with --shadows off and on.

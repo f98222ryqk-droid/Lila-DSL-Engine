@@ -30,7 +30,7 @@ const LANES = 8;
 // v95: 64 words a case — the v95 lane pixels (px at 44..52, py at 52..60)
 // ride after the eight dirs, so the TEXT arm can test the glyph cell.
 const WORDS_PER_CASE = 64;
-const OUT_WORDS = 48;
+const OUT_WORDS = 56;
 const NCASES = 96;
 const MISS_BITS: u32 = @bitCast(@as(f32, -3.0e38));
 
@@ -210,6 +210,17 @@ pub fn main() !void {
     }
 
     // ---------------- the WGSL parity cases ----------------
+    // Q19a: the shared shadow map — uploaded and bound by both twins, but
+    // OFF (params word 3 = 0), so every lane reads vis = 1.0 and no case can
+    // hit a shadow. Q19b turns it on and adds the shadow cases.
+    const sh_n: usize = 4096;
+    var shadow_words: [sh_n + 16]u32 = undefined;
+    const far_bits: u32 = @bitCast(@as(f32, 1.0e9));
+    for (shadow_words[0..sh_n]) |*w| w.* = far_bits;
+    const shp = [_]f32{ -8.0, -8.0, 4.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.08, 0.25, 0.0 };
+    for (shp, 0..) |v, k| shadow_words[sh_n + k] = @bitCast(v);
+    gen.setShadow(&shadow_words);
+
     var cases: [NCASES][WORDS_PER_CASE]u32 = undefined;
     var outs: [NCASES][gen.MQ_OUT_WORDS]u32 = undefined;
     var mesh_diffs: usize = 0;
@@ -363,6 +374,7 @@ pub fn main() !void {
     }
     std.debug.print("TEXT cases={d} hits={d}\n", .{ text_cases, text_hits });
 
+    try dir.writeFile(io, .{ .sub_path = "../build/opt_modern/shadow.bin", .data = std.mem.sliceAsBytes(&shadow_words) });
     try dir.writeFile(io, .{ .sub_path = "../build/opt_modern/cases.bin", .data = std.mem.sliceAsBytes(&cases) });
     try dir.writeFile(io, .{ .sub_path = "../build/opt_modern/zig.bin", .data = std.mem.sliceAsBytes(&outs) });
 

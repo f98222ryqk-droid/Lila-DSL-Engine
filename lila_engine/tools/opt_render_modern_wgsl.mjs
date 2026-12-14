@@ -77,11 +77,12 @@ device.addEventListener?.("uncapturederror", (e) => console.error("wgpu:", e.err
 
 const cases = fs.readFileSync(casesPath);
 const zig = fs.readFileSync(zigPath);
-// v95: a CASE is 64 u32 (the lane pixels ride after the dirs); the KERNEL's
-// output is still 48 u32 (six words per lane), so the two buffers differ in
-// size and the compare walks the OUTPUT stride.
+// v95: a CASE is 64 u32 (the lane pixels ride after the dirs); since Q19 the
+// KERNEL's output is 56 u32 (seven words per lane — the 7th is the sun
+// shadow's vis), so the two buffers differ in size and the compare walks the
+// OUTPUT stride.
 const caseBytes = 64 * 4;
-const outBytes = 48 * 4;
+const outBytes = 56 * 4;
 if (cases.length === 0 || cases.length % caseBytes !== 0) {
   console.error(`error: ${casesPath} is not N*${caseBytes} bytes (${cases.length})`);
   process.exit(2);
@@ -111,6 +112,11 @@ const rb = device.createBuffer({
 const p = new ArrayBuffer(16);
 new Uint32Array(p)[0] = n;
 const params = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+// Q19: the shared shadow map — the same bytes the Zig twin's setShadow reads
+const shadowPath = casesPath.replace(/[^\/\\]+$/, "shadow.bin");
+const shBytes = fs.readFileSync(shadowPath);
+const shmap = device.createBuffer({ size: shBytes.length, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+device.queue.writeBuffer(shmap, 0, shBytes);
 device.queue.writeBuffer(params, 0, p);
 
 const shader = fs.readFileSync(shaderPath, "utf8");
@@ -132,6 +138,7 @@ const bind = device.createBindGroup({
     { binding: 0, resource: { buffer: src } },
     { binding: 1, resource: { buffer: dst } },
     { binding: 2, resource: { buffer: params } },
+    { binding: 3, resource: { buffer: shmap } },
   ],
 });
 
@@ -169,8 +176,8 @@ console.log(`WGSL modern diff=${diff} words=${outLen / 4} worst=${worst}`);
 if (first >= 0) {
   const c = Math.floor(first / outBytes);
   const off = first % outBytes;
-  const lane = Math.floor((off / 4) % 48 / 6);
-  const word = Math.floor((off / 4) % 6);
+  const lane = Math.floor((off / 4) % 56 / 7);
+  const word = Math.floor((off / 4) % 7);
   console.log(`WGSL modern first_diff case=${c} lane=${lane} word=${word} zig=${zig.readUInt32LE(first)} wgsl=${out.readUInt32LE(first)}`);
 }
 process.exit(diff === 0 ? 0 : 1);

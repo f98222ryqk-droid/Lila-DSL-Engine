@@ -22,7 +22,7 @@
 #      renderer's own pixels (`renderTileVec`) bit for bit on 4,096 rays;
 #      the tile clamp matches a brute-force walk on 10,000 spans; the 10-byte
 #      meshlet decode is exact; the octahedral normal stays unit inside 1e-6.
-#   4. RG10 PARITY: the Zig kernel and its WGSL twin agree on 0 of 4,608
+#   4. RG10 PARITY: the Zig kernel and its WGSL twin agree on 0 of 5,376
 #      u32 words (t bits, id, normal bits x3, colour) for 96 random cases
 #      over all four kinds.
 #   5. the arm table: one specialized arm per declared kind, and a 4x4 only
@@ -201,7 +201,7 @@ node tools/opt_render_modern_wgsl.mjs > "$OUT/parity.log" 2>&1
 rc=$?
 grep -oE "WGSL modern [^[:cntrl:]]*" "$OUT/parity.log" | sed 's/^/   /'
 [ "$rc" -eq 0 ] || bad "the Zig and WGSL kernels disagree (see $OUT/parity.log)"
-grep -q "WGSL modern diff=0 words=4608" "$OUT/parity.log" || bad "parity is not 0 of 4608 words"
+grep -q "WGSL modern diff=0 words=5376" "$OUT/parity.log" || bad "parity is not 0 of 4608 words"
 grep -q "WGSL modern ran n=96" "$OUT/parity.log" || bad "the WGSL twin did not run 96 cases"
 
 # ---- 5. one arm per kind, a 4x4 only where it is needed ---------------
@@ -275,7 +275,7 @@ grep -q "MQ_ROW_BYTES" "$MIXED/generated_renderer.wgsl" && echo "   wgsl: the 64
 
 echo
 if [ "$fail" -eq 0 ]; then
-    echo "PASS: opt::render modern kernels (RG1 byte identity, RG1 pixels, RG10 0/4608, the glyph arm in both kernels, corruption caught)"
+    echo "PASS: opt::render modern kernels (RG1 byte identity, RG1 pixels, RG10 0/5376, the glyph arm in both kernels, corruption caught)"
     exit 0
 fi
 echo "FAIL: see the lines above (logs in $OUT)"
