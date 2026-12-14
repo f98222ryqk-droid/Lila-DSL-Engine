@@ -43,6 +43,29 @@ for tag in tonemap dither exposure grade; do
     fi
 done
 
+# the wavefront compaction: a broken @ctz clear step and a broken mask stride
+# must each be caught by the coverage law (every pixel written exactly once)
+SRC=runtime/src/display_epilogue.zig
+cp "$SRC" "$OUT/epi_src.bak"
+restore_all() { cp "$OUT/reg.bak" "$REG"; cp "$OUT/epi_src.bak" "$SRC"; }
+trap restore_all EXIT
+for mode in ctz stride; do
+    cp "$OUT/epi_src.bak" "$SRC"
+    case "$mode" in
+        ctz)    sed -i 's/mm &= mm - 1;/mm = 0;/' "$SRC" ;;
+        stride) sed -i 's/const x = base + b;/const x = base + (b \& 15);/' "$SRC" ;;
+    esac
+    ( cd runtime && timeout 180 "$ZIG" test -OReleaseFast src/test_epilogue.zig --test-filter compacted ) > "$OUT/corrupt_$mode.log" 2>&1
+    rc=$?
+    cp "$OUT/epi_src.bak" "$SRC"
+    line="$(grep -oE 'EPI compact [^[:cntrl:]]*' "$OUT/corrupt_$mode.log" | head -1)"
+    if [ "$rc" -eq 0 ]; then
+        bad "a corrupted compaction ($mode) was NOT detected — the leg would be vacuous"
+    else
+        echo "   compact corruption ($mode) -> exit $rc ($line)"
+    fi
+done
+
 # the narrowed fast-math exclusion: a fake define in a GENERATED registry
 # must still fail the float-rule audit, and removing it must pass again
 REG=runtime/src/gen_spec_registry.zig
@@ -73,8 +96,25 @@ frames="$(grep -oE 'EPI frames n=[0-9]+ diffs=[0-9]+ px=[0-9]+' "$OUT/epi.log" |
 echo "$frames" | grep -q "diffs=0" || bad "single-pass and multi-pass bytes differ on the real frames"
 order="$(grep -oE 'EPI order cut=[0-9]+ worst=[0-9]+' "$OUT/epi.log" | head -1)"
 [ -n "$order" ] && echo "   $order" || bad "no old-order comparison"
-timing="$(grep -oE 'EPI timing multi_ms=[0-9.]+ single_ms=[0-9.]+ px=[0-9]+' "$OUT/epi.log" | head -1)"
+cmp_line="$(grep -oE 'EPI compact frames n=10 patterns=[0-9]+ diffs=[0-9]+ cover_bad=[0-9]+ px=[0-9]+' "$OUT/epi.log" | head -1)"
+[ -n "$cmp_line" ] && echo "   $cmp_line" || bad "no compacted 0-diff line"
+echo "$cmp_line" | grep -q "diffs=0 " || bad "the compacted epilogue does not match the single pass"
+echo "$cmp_line" | grep -q "cover_bad=0" || bad "the compaction did not write every pixel exactly once"
+echo "$cmp_line" | grep -q "patterns=40" || bad "the compaction was not tried with all evidence patterns"
+timing="$(grep -oE 'EPI timing multi_ms=[0-9.]+ single_ms=[0-9.]+ compact_ms=[0-9.]+ px=[0-9]+ rounds=5 stat=median' "$OUT/epi.log" | head -1)"
 [ -n "$timing" ] && echo "   $timing" || bad "no timing line"
+# the timings are MEDIANS of five runs. The bar is the slice-5 multi-pass
+# figure, 39.892 ms, and it is NOT weakened.
+mms="$(echo "$timing" | grep -oE 'multi_ms=[0-9.]+' | cut -d= -f2)"
+sms="$(echo "$timing" | grep -oE 'single_ms=[0-9.]+' | cut -d= -f2)"
+cms="$(echo "$timing" | grep -oE 'compact_ms=[0-9.]+' | cut -d= -f2)"
+[ -n "$mms" ] && [ -n "$sms" ] && [ -n "$cms" ] || bad "the timing line is incomplete"
+if [ -n "$cms" ]; then
+    awk -v c="$cms" 'BEGIN { exit (c + 0 < 39.892) ? 0 : 1 }' \
+        || bad "the compacted single pass ($cms ms) did not beat the 39.892 ms multi-pass baseline"
+    awk -v c="$cms" -v s="$sms" 'BEGIN { exit (c + 0 < s + 0) ? 0 : 1 }' \
+        || bad "the compacted single pass ($cms ms) is not faster than the uncompacted single pass ($sms ms)"
+fi
 
 b="$(grep -oE 'EPI bounds tm0=[^[:cntrl:]]*' "$OUT/epi.log" | head -1)"
 [ -n "$b" ] && echo "   $b" || bad "no tonemap bound line"

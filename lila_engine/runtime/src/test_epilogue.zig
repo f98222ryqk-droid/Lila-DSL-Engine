@@ -189,6 +189,83 @@ test "the ten real frames: single pass == multi pass bytes" {
     try std.testing.expect(order_diffs > 0);
 }
 
+// SLICE 2 — the wavefront compaction: on the same ten real frames, the
+// compacted single-pass bytes must equal the uncompacted single-pass bytes
+// for EVERY evidence pattern (all light, all heavy, a checkerboard, and the
+// scene-like plane classification). Coverage is a law too: the walk must
+// write every pixel exactly once.
+test "the ten real frames: compacted single pass == single pass bytes" {
+    const alloc = std.testing.allocator;
+    try ensureFrames();
+    const st = epi.Style{};
+    var total_px: usize = 0;
+    var diffs: usize = 0;
+    var cover_bad: usize = 0;
+    var patterns: u32 = 0;
+    const ntx_max: usize = 64;
+    var masks: [ntx_max]u32 = undefined;
+    var k: u32 = 1;
+    while (k <= 10) : (k += 1) {
+        var path_buf: [256]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buf, FRAME_DIR ++ "/frame_{d}.ppm", .{k});
+        const fr = try readPpm(alloc, path);
+        defer alloc.free(fr.rgb);
+        const lin = try linearOf(alloc, fr);
+        defer alloc.free(lin);
+        const n = @as(usize, fr.w) * fr.h;
+        const out_s = try alloc.alloc(u8, n * 3);
+        defer alloc.free(out_s);
+        const out_c = try alloc.alloc(u8, n * 3);
+        defer alloc.free(out_c);
+        const ev = try alloc.alloc(u8, n);
+        defer alloc.free(ev);
+        epi.runSingle(lin, fr.w, fr.h, &st, out_s);
+        var pat: u32 = 0;
+        while (pat < 4) : (pat += 1) {
+            switch (pat) {
+                0 => @memset(ev, 0),
+                1 => @memset(ev, 1),
+                2 => {
+                    for (0..n) |i| {
+                        const x: u32 = @intCast(i % fr.w);
+                        const y: u32 = @intCast(i / fr.w);
+                        ev[i] = if (((x >> 3) + (y >> 3)) % 2 == 0) 1 else 0;
+                    }
+                },
+                else => epi.evidenceFromPlane(lin, fr.w, fr.h, ev),
+            }
+            @memset(out_c, 0xAA);
+            const wrote = epi.runSingleCompacted(lin, fr.w, fr.h, ev, masks[0..], &st, out_c);
+            for (out_s, out_c) |s, c| {
+                if (s != c) diffs += 1;
+            }
+            if (wrote != n) cover_bad += 1;
+            patterns += 1;
+        }
+        total_px += n;
+    }
+    std.debug.print("EPI compact frames n=10 patterns={d} diffs={d} cover_bad={d} px={d}\n", .{ patterns, diffs, cover_bad, total_px });
+    try std.testing.expect(diffs == 0);
+    try std.testing.expect(cover_bad == 0);
+}
+
+/// The median of five timings (the brief asks for repeated runs).
+fn median5(v: [5]u64) u64 {
+    var t = v;
+    var i: usize = 0;
+    while (i < 5) : (i += 1) {
+        var j: usize = i + 1;
+        while (j < 5) : (j += 1) {
+            if (t[j] < t[i]) {
+                const x = t[i];
+                t[i] = t[j];
+                t[j] = x;
+            }
+        }
+    }
+    return t[2];
+}
+
 test "one 1920x1080 frame: multi-pass vs single-pass timing" {
     const alloc = std.testing.allocator;
     const W: u32 = 1920;
@@ -215,25 +292,36 @@ test "one 1920x1080 frame: multi-pass vs single-pass timing" {
     defer alloc.free(b);
     const st = epi.Style{};
 
-    // warm both paths, then THREE alternated rounds with ONE clock source;
-    // the best round of each is reported (noise: the two are close)
-    var best_multi: u64 = std.math.maxInt(u64);
-    var best_single: u64 = std.math.maxInt(u64);
+    // warm every path, then FIVE alternated rounds with ONE clock source; the
+    // MEDIAN of the five is reported for each (the brief asks for a median of
+    // repeated runs, not the best of one)
+    const ev = try alloc.alloc(u8, n);
+    defer alloc.free(ev);
+    epi.evidenceFromPlane(lin, W, H, ev);
+    var masks: [64]u32 = undefined;
+    var multi: [5]u64 = undefined;
+    var single: [5]u64 = undefined;
+    var compact: [5]u64 = undefined;
     epi.runMulti(lin, W, H, &st, a, b, out);
     epi.runSingle(lin, W, H, &st, out);
+    _ = epi.runSingleCompacted(lin, W, H, ev, masks[0..], &st, out);
     var round: u32 = 0;
-    while (round < 3) : (round += 1) {
+    while (round < 5) : (round += 1) {
         const t0 = nowNs();
         epi.runMulti(lin, W, H, &st, a, b, out);
         const t1 = nowNs();
         epi.runSingle(lin, W, H, &st, out);
         const t2 = nowNs();
-        if (t1 - t0 < best_multi) best_multi = t1 - t0;
-        if (t2 - t1 < best_single) best_single = t2 - t1;
+        _ = epi.runSingleCompacted(lin, W, H, ev, masks[0..], &st, out);
+        const t3 = nowNs();
+        multi[round] = t1 - t0;
+        single[round] = t2 - t1;
+        compact[round] = t3 - t2;
     }
-    std.debug.print("EPI timing multi_ms={d:.3} single_ms={d:.3} px={d}\n", .{
-        @as(f64, @floatFromInt(best_multi)) / 1e6,
-        @as(f64, @floatFromInt(best_single)) / 1e6,
+    std.debug.print("EPI timing multi_ms={d:.3} single_ms={d:.3} compact_ms={d:.3} px={d} rounds=5 stat=median\n", .{
+        @as(f64, @floatFromInt(median5(multi))) / 1e6,
+        @as(f64, @floatFromInt(median5(single))) / 1e6,
+        @as(f64, @floatFromInt(median5(compact))) / 1e6,
         n,
     });
 }
