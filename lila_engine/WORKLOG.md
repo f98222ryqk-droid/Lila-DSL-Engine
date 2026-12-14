@@ -3448,3 +3448,36 @@ ms/frame); hashing the exact input costs 0.0029 ms/frame, more than the work it
 would remove; turbo has nothing to win. The display tail's temporal tile cache
 (T1) already covers repeated output. Numbers and the reason are in
 `docs/ENGINE_MAP.md`; no hash was re-recorded.
+
+## Q12 — the ramps: three causes, one engine bug, one gate leg (2026-12-14)
+
+The open defect said ramp geometry (colour `0xFF9F1C`) never reaches the draw
+list. I measured instead of guessing, in this order:
+
+1. **No ramp exists in the gated window.** `Ramp` is spawned at one place,
+   `turbo_rush_sim.lila:583`, `if (t % 300 == 0 && dist > 250)`. Measured
+   `dist`: **114.62 at frame 300**, **238.04 at frame 600** — so the first ramp
+   appears at frame 900. Alive-ramp census (added for the measurement, then
+   removed): 0 / 0 / 0 at frames 0, 300, 600; 1 at 901, 2 at 1201, 3 at 1801.
+   `draw(r: Ramp)` cannot run before frame 900.
+2. **They do reach the list.** Frame 1801: **48 ramp rows** (3 x 16 triangle
+   rows, kind 5, rgba `0xFF9F1C`), and they paint **64 pixels**. The old claim
+   was a reading of a window with no ramp in it.
+3. **The colour was wrong — the real engine bug.** The nearest ramp pixel was
+   **(210,202,188)** (grey); the frame's own law for that albedo gives
+   **(226,208,96)** — **92 codes** off. `writeTriRows` packed the face normal
+   with `octa_normal.zig`'s 8-bit *cell* codec (0..255) and shifted the bytes
+   into the high halves of the kernel's snorm16x2 pair; `mqOctaDecode` read
+   127 as 0.992 and 100 as 0.781, `|u|+|v|>1` folded, and the normal decoded to
+   **(0.272,0.010,-0.962)** instead of the triangle's **(0,-0.265,0.964)**.
+
+FIX: `writeTriRows` writes the kernel's own map (u = x/l1, v = y/l1, fold for
+z < 0, 1/32767) — the exact inverse of `mqOctaDecode`. Same pixel after:
+`p3=0xE4730000`, normal **(0,-0.265,0.964)**, pixel **(226,208,96)**, **worst 0
+codes**.
+
+GATE: `test_turbo_rush_mosaic.sh` 2f runs 1880 frames with `--ramp-probe`
+(prints `RAMP rows=48 pixels=64 ... worst=0 tol=2`) and, with `--corrupt-ramp`,
+must exit 1 with `E_RAMP_ABSENT` and print `CORRUPT ramp rows suppressed` (the
+lever is proven to have landed). The seed-7 state hash still reads
+`0x10C40DB5022A35A5` — the fix touches only the render, never the sim.

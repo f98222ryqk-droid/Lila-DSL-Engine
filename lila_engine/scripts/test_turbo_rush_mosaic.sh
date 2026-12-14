@@ -111,6 +111,35 @@ for a in box capsule sphere mesh; do
     n="$(echo "$arms" | grep -oE "$a=[0-9]+" | cut -d= -f2)"
     [ -n "$n" ] && [ "$n" -ge 1 ] || bad "the $a arm has no row — no arm may stay unused"
 done
+# ---- 2f. THE RAMP: its rows in the draw list and its own pixels --------
+# The cart spawns a ramp only when `t % 300 == 0 && dist > 250`
+# (turbo_rush_sim.lila:583): dist is 114.62 at frame 300 and 238.04 at 600, so
+# the 300-frame window above has NO ramp at all (t5=0 alive). This leg runs to
+# frame 1879, where three ramps are alive and one is 6.2 units from the eye, and
+# samples the pixels the ramp's own rows painted.
+echo "== 2f. the ramp: rows in the draw list, and its own pixels"
+"$RUNNER" "$CART" --boot mosaic --seed 7 --frames 1880 --ramp-probe > "$OUT/ramp.log" 2>&1
+rprc=$?
+grep -E '^RAMP ' "$OUT/ramp.log" | sed 's/^/   /'
+[ "$rprc" -eq 0 ] || bad "the ramp probe failed (exit $rprc — 1 no rows, 2 no pixels, 3 colour)"
+rrows="$(grep -oE 'RAMP rows=[0-9]+' "$OUT/ramp.log" | head -1 | cut -d= -f2)"
+[ -n "$rrows" ] && [ "$rrows" -ge 16 ] || bad "the draw list holds '${rrows:-none}' ramp rows (need >= 16: one ramp is 16 triangle rows)"
+rw="$(grep -oE 'worst=[0-9]+' "$OUT/ramp.log" | head -1 | cut -d= -f2)"
+[ -n "$rw" ] && [ "$rw" -le 2 ] || bad "the ramp's pixel is '${rw:-none}' codes off the frame's law (bar 2)"
+# TEETH: the same run with the ramp rows suppressed must fail by name, and the
+# lever must say it landed (a silent lever would make this pass vacuously)
+"$RUNNER" "$CART" --boot mosaic --seed 7 --frames 1880 --ramp-probe --corrupt-ramp > "$OUT/ramp_corrupt.log" 2>&1
+cprc=$?
+if [ "$cprc" -eq 0 ]; then
+    bad "the corrupt-ramp run still exited 0 — the ramp check has no teeth"
+elif ! grep -q "CORRUPT ramp rows suppressed" "$OUT/ramp_corrupt.log"; then
+    bad "the corrupt ramp did not fail by name: the sabotage never landed"
+elif ! grep -q "E_RAMP_ABSENT" "$OUT/ramp_corrupt.log"; then
+    bad "the corrupt ramp failed, but without the named error E_RAMP_ABSENT"
+else
+    echo "   CORRUPT ramp rc=$cprc ($(grep -oE 'E_RAMP_ABSENT[^[:cntrl:]]*' "$OUT/ramp_corrupt.log" | head -1))"
+fi
+
 # ---- 2b. the shading law ----------------------------------------------
 echo "== 2b. the shading law"
 "$RUNNER" "$CART" --boot mosaic --shade-probe > "$OUT/probe.log" 2>&1

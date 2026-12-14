@@ -975,6 +975,13 @@ PASS (hash unchanged, six road pixels 0 codes).
 
 ### Open (content, not render)
 
+CORRECTED (Q12): the ramps DO reach the draw list — 48 rows at frame 1801 —
+and they paint pixels. What was broken is the NORMAL: every triangle row
+shaded with a face normal about 90 deg off (the ramp measured 210,202,188
+where its own law says 226,208,96). `writeTriRows` now writes the kernel's
+octa form and the ramp pixel matches the law within 0 codes. The 300-frame
+gate still has no ramp, because the cart spawns the first one at frame 900.
+
 The coin is an 8-corner box mesh (24 triangles, x=±0.160, y=±0.426, z=±0.031)
 and this seed never draws it: `fn draw(c: Coin)` returns at `c.y > 180`, and
 300 frames of the gated cart contain no row with the coin colour `0xFFC93C`.

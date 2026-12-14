@@ -29,7 +29,6 @@
 const std = @import("std");
 const c = @import("core.zig");
 const dl = @import("drawlist.zig");
-const octa = @import("octa_normal.zig");
 const gen = @import("turbo_rush_render.zig");
 // v95: the HUD's glyph table is the ENGINE's one 5x7 font (engine.zig's
 // glyph5x7) — this module holds no font of its own.
@@ -57,6 +56,20 @@ pub fn isTurboCart(path: []const u8) bool {
 
 /// The gate's corruption levers.
 pub var corrupt_no_hits: bool = false;
+
+/// Q12: THE RAMP PROBE. The cart spawns its first ramp at frame 900 (its own
+/// `t % 300 == 0 && dist > 250` gate: dist is 114.62 at frame 300), so the
+/// 300-frame gate never contains one. This probe runs on the LAST rendered
+/// frame of a longer run, where a ramp exists and is near the camera.
+pub var ramp_probe: bool = false;
+pub var ramp_probe_frame: u32 = 0;
+/// the probe's verdict: 0 ok, 1 no rows, 2 no pixels, 3 colour. The RUNNER
+/// exits with it AFTER the frame's picture is written, so a failure keeps its
+/// evidence (.ppm) beside the named error.
+pub var ramp_rc: u8 = 0;
+/// the gate's lever: drop every ramp instance before any arm sees it, so the
+/// ramp rows leave the draw list and the probe fails by name
+pub var corrupt_ramp: bool = false;
 /// breaks the GGX denominator (the shading law must catch it)
 pub var corrupt_shading: bool = false;
 pub var dbg: bool = false;
@@ -223,10 +236,33 @@ fn writeTriRows(mi: dl.MeshInstance, ca: f32, sa: f32, token: u16, nr: *u32) voi
             n[1] = -n[1];
             n[2] = -n[2];
         }
-        const e = octa.encode(n[0], n[1], n[2]);
-        const c0: i16 = @as(i16, @as(i8, @bitCast(e[0]))) << 8;
-        const c1: i16 = @as(i16, @as(i8, @bitCast(e[1]))) << 8;
-        const code: u32 = @as(u16, @bitCast(c0)) | (@as(u32, @as(u16, @bitCast(c1))) << 16);
+        // Q12 THE NORMAL WIRE FORM. p3 carries the face normal as the kernel's
+        // snorm16x2 octa pair (mqOctaDecode: x/32767, fold, normalize). This
+        // used octa_normal.zig's codec, which is a DIFFERENT form — two
+        // UNSIGNED 0..255 cells — and packed them as signed snorm16 halves, so
+        // every triangle row decoded to a normal about 90 deg off; the ramp's
+        // orange albedo then shaded to grey (210,202,188). The map below is the
+        // exact inverse of mqOctaDecode.
+        var ou = n[0];
+        var ov = n[1];
+        const l1n = @abs(n[0]) + @abs(n[1]) + @abs(n[2]);
+        if (l1n > 0.0) {
+            ou = n[0] / l1n;
+            ov = n[1] / l1n;
+        }
+        if (n[2] < 0.0) {
+            const su = if (ou < 0.0) -@as(f32, 1.0) else 1.0;
+            const sv = if (ov < 0.0) -@as(f32, 1.0) else 1.0;
+            const fu = (1.0 - @abs(ov)) * su;
+            const fv = (1.0 - @abs(ou)) * sv;
+            ou = fu;
+            ov = fv;
+        }
+        ou = @min(@max(ou, -1.0), 1.0);
+        ov = @min(@max(ov, -1.0), 1.0);
+        const cx: i16 = @intFromFloat(@round(ou * 32767.0));
+        const cy: i16 = @intFromFloat(@round(ov * 32767.0));
+        const code: u32 = @as(u16, @bitCast(cx)) | (@as(u32, @as(u16, @bitCast(cy))) << 16);
         const l1 = @sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
         const l2 = @sqrt(e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2]);
         rows[nr.*] = .{
@@ -385,6 +421,11 @@ fn buildRows() u32 {
     while (i < n and nr < MAX_ROWS) : (i += 1) {
         const nr0: u32 = nr;
         const mi = inst[i];
+        // Q12 lever: the ramp's rows never reach the list (the probe must fail)
+        if (corrupt_ramp and mi.rgba == 0xFF9F1CFF) {
+            std.debug.print("CORRUPT ramp rows suppressed f={d} i={d}\n", .{ cur_frame, i });
+            continue;
+        }
         const bb = meshAabbOf(mi.v_arr) orelse continue;
         const lc = [3]f32{ (bb[0] + bb[3]) * 0.5, (bb[1] + bb[4]) * 0.5, (bb[2] + bb[5]) * 0.5 };
         const lh = [3]f32{ (bb[3] - bb[0]) * 0.5, (bb[4] - bb[1]) * 0.5, (bb[5] - bb[2]) * 0.5 };
@@ -1039,6 +1080,169 @@ fn probeRow(tag: []const u8, rgba: u32, rough: f32) u32 {
     return worst;
 }
 
+/// Q12: the pixels the frame's ramp rows actually painted. The winner loop
+/// records them under `--ramp-probe` only (module state, never hashed), so the
+/// probe compares a pixel with the row that PAINTED it — no projection guess.
+var ramp_hits: u32 = 0;
+var ramp_hx: [64]u32 = undefined;
+var ramp_hy: [64]u32 = undefined;
+var ramp_hrow: [64]u32 = undefined;
+
+/// Q12: THE RAMP PIXEL PROBE. Counts the draw list's ramp rows (kind 5 with the
+/// cart's own ramp colour 0xFF9F1C) and checks the pixels those rows painted.
+/// For each recorded pixel it re-derives the frame's OWN law: the ray through
+/// the pixel meets the row's triangle plane at t, and shadeHit runs with the
+/// triangle's normal (e1 x e2, faced at the eye), the eye direction, the same
+/// ground test, the same 0.42 sheen, then the same fog, bloom, tone map and
+/// transfer. The bar is 2 codes per channel — the bar the row probe holds.
+fn rampProbe(
+    cam: [3]f32,
+    fwd: [3]f32,
+    right: [3]f32,
+    up: [3]f32,
+    tan_hw: f32,
+    tan_hh: f32,
+    w: u32,
+    h: u32,
+    out: []const u8,
+    nr: u32,
+) void {
+    var bsx: [MAX_BLOOM]f32 = undefined;
+    var bsy: [MAX_BLOOM]f32 = undefined;
+    var bi: usize = 0;
+    while (bi < nbl) : (bi += 1) {
+        const p = bloom[bi];
+        const dx = p.wx - cam[0];
+        const dy = p.wy - cam[1];
+        const dz = p.wz - cam[2];
+        const fz = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+        const rx = dx * right[0] + dy * right[1] + dz * right[2];
+        const ux = dx * up[0] + dy * up[1] + dz * up[2];
+        if (fz <= 0.05) {
+            bsx[bi] = -1.0;
+            bsy[bi] = -1.0;
+        } else {
+            bsx[bi] = (0.5 + 0.5 * (rx / fz) / tan_hw) * @as(f32, @floatFromInt(w));
+            bsy[bi] = (0.5 - 0.5 * (ux / fz) / tan_hh) * @as(f32, @floatFromInt(h));
+        }
+    }
+    var rows_count: u32 = 0;
+    var i: u32 = 0;
+    while (i < nr) : (i += 1) {
+        const r0 = rows[i];
+        if (r0.kind != 5 or r0.rgba != 0xFF9F1CFF) continue;
+        rows_count += 1;
+    }
+    if (rows_count == 0) {
+        std.debug.print("E_RAMP_ABSENT: 0 draw-list rows of the ramp colour 0xFF9F1C at frame {d} (corrupt_ramp={})\n", .{ cur_frame, corrupt_ramp });
+        ramp_rc = 1;
+        return;
+    }
+    if (ramp_hits == 0) {
+        std.debug.print("E_RAMP_NO_PIXELS: {d} ramp rows, but not one pixel of the frame is theirs at frame {d}\n", .{ rows_count, cur_frame });
+        ramp_rc = 2;
+        return;
+    }
+    // the nearest painted pixel that matches the law wins; a near miss is the
+    // number the failure prints
+    var best_worst: u32 = 0xFFFFFFFF;
+    var best_t: f32 = 0;
+    var bx: u32 = 0;
+    var by: u32 = 0;
+    var brow: u32 = 0;
+    var got: [3]u8 = .{ 0, 0, 0 };
+    var want: [3]u8 = .{ 0, 0, 0 };
+    var k: u32 = 0;
+    while (k < ramp_hits) : (k += 1) {
+        const x = ramp_hx[k];
+        const y = ramp_hy[k];
+        const r0 = rows[ramp_hrow[k]];
+        const e1 = [3]f32{ r0.p0, r0.p1, r0.p2 };
+        const e2 = [3]f32{ r0.qx, r0.qy, r0.qz };
+        var n = [3]f32{
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        };
+        const nl = @sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (!(nl > 0.0)) continue;
+        n = .{ n[0] / nl, n[1] / nl, n[2] / nl };
+        if (n[0] * (cam[0] - r0.cx) + n[1] * (cam[1] - r0.cy) + n[2] * (cam[2] - r0.cz) < 0.0) {
+            n = .{ -n[0], -n[1], -n[2] };
+        }
+        // the pixel's own ray, exactly as renderFrame built it
+        const u = (2.0 * (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(w)) - 1.0) * tan_hw;
+        const v = (1.0 - 2.0 * (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(h))) * tan_hh;
+        var d = [3]f32{
+            fwd[0] + right[0] * u + up[0] * v,
+            fwd[1] + right[1] * u + up[1] * v,
+            fwd[2] + right[2] * u + up[2] * v,
+        };
+        const dlen = @sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        d = .{ d[0] / dlen, d[1] / dlen, d[2] / dlen };
+        const den = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
+        if (!(@abs(den) > 1e-6)) continue;
+        const t = (n[0] * (r0.cx - cam[0]) + n[1] * (r0.cy - cam[1]) + n[2] * (r0.cz - cam[2])) / den;
+        if (!(t > 0.5)) continue;
+        const alb = [3]f32{
+            @as(f32, @floatFromInt((r0.rgba >> 24) & 0xFF)) / 255.0,
+            @as(f32, @floatFromInt((r0.rgba >> 16) & 0xFF)) / 255.0,
+            @as(f32, @floatFromInt((r0.rgba >> 8) & 0xFF)) / 255.0,
+        };
+        const ground = n[2] > 0.7 and t > 3.0;
+        const sh = shadeHit(alb, n, d, t, ground, 0.42);
+        var f = (t - 130.0) / (470.0 - 130.0);
+        f = @min(@max(f, 0.0), 1.0);
+        var br = sh[0] + (SKY[0] - sh[0]) * f;
+        var bg = sh[1] + (SKY[1] - sh[1]) * f;
+        var bb = sh[2] + (SKY[2] - sh[2]) * f;
+        var q: usize = 0;
+        while (q < nbl) : (q += 1) {
+            if (bsx[q] < 0) continue;
+            const dxp = @as(f32, @floatFromInt(x)) - bsx[q];
+            const dyp = @as(f32, @floatFromInt(y)) - bsy[q];
+            const d2 = dxp * dxp + dyp * dyp;
+            if (d2 < 25.0) {
+                const core = 1.0 - @sqrt(d2) / 5.0;
+                if (core > 0) {
+                    const cf = core * core * core * 1.1 + core * 0.28;
+                    const pt = bloom[q];
+                    br += pt.r * cf;
+                    bg += pt.g * cf;
+                    bb += pt.b * cf;
+                }
+            }
+        }
+        const wv = [3]u8{ transferByte(aces(br)), transferByte(aces(bg)), transferByte(aces(bb)) };
+        const o = (@as(usize, y) * w + x) * 4;
+        const g0 = [3]u8{ out[o], out[o + 1], out[o + 2] };
+        var worst: u32 = 0;
+        var ch: usize = 0;
+        while (ch < 3) : (ch += 1) {
+            const dd: u32 = if (g0[ch] > wv[ch]) g0[ch] - wv[ch] else wv[ch] - g0[ch];
+            if (dd > worst) worst = dd;
+        }
+        if (worst < best_worst) {
+            best_worst = worst;
+            best_t = t;
+            bx = x;
+            by = y;
+            brow = ramp_hrow[k];
+            got = g0;
+            want = wv;
+        }
+    }
+    std.debug.print("RAMP rows={d} pixels={d} row={d} scr=({d},{d}) d={d:.1} got={d},{d},{d} want={d},{d},{d} worst={d} tol=2\n", .{
+        rows_count, ramp_hits, brow, bx, by, best_t, got[0], got[1], got[2], want[0], want[1], want[2], best_worst,
+    });
+    if (best_worst > 2) {
+        std.debug.print("E_RAMP_COLOUR: the ramp's own pixel is {d} codes off the frame's law (bar 2)\n", .{best_worst});
+        ramp_rc = 3;
+        return;
+    }
+    ramp_rc = 0;
+}
+
 /// The three-colour row probe, run AFTER a frame has built its rows (before
 /// frame 0 the captured mesh list is empty, so an earlier placement measured
 /// nothing at all). Road = a lifted grey ground row, grass = a wide green
@@ -1103,6 +1307,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     if (dump_near) {
         std.debug.print("NEARCAM f={d} cam=({d:.2},{d:.2},{d:.2}) n={d}\n", .{ cur_frame, cam_pos[0], cam_pos[1], cam_pos[2], dl.meshCount() });
     }
+    ramp_hits = 0;
     const nr = buildRows();
     last_rows = nr;
     last_hits = 0;
@@ -1277,6 +1482,12 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                             bb += SKY[2] * (1.15 - 0.25 * vv);
                         } else {
                             last_hits += 1;
+                            if (ramp_probe and ramp_hits < ramp_hx.len and rows[bri[l2]].rgba == 0xFF9F1CFF) {
+                                ramp_hx[ramp_hits] = x;
+                                ramp_hy[ramp_hits] = y;
+                                ramp_hrow[ramp_hits] = bri[l2];
+                                ramp_hits += 1;
+                            }
                             const col = bc[l2];
                             const alb = [3]f32{
                                 @as(f32, @floatFromInt((col >> 24) & 0xFF)) / 255.0,
@@ -1399,6 +1610,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
         }
     }
     if (mesh_probe) meshProbe(cam, fwd, right, up, tan_hw, tan_hh, w, h, out, nr);
+    if (ramp_probe and cur_frame == ramp_probe_frame) rampProbe(cam, fwd, right, up, tan_hw, tan_hh, w, h, out, nr);
     if (row_probe_after and cur_frame == 0) rowColourProbe(nr);
     if (dbg) {
         std.debug.print("HUDG f={d} rows={d} glyphs={d} spdK={d} corrupt={} cell=({d},{d}) scale={d}\n", .{

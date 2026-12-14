@@ -638,6 +638,42 @@ All of it lives in `runtime/src/engine.zig` and runs inside `frame()`.
   `scene_world`. The parent cell format is `layout.ParentIdx` (`:173`):
   `0` is root, else `((type << 9) | slot) + 1`.
 
+### The ramps: three causes, one of them a real engine bug (Q12)
+
+The open defect said ramp geometry (colour `0xFF9F1C`) never reaches the draw
+list. Measured, in this order, on `turbo_rush/turbo_rush_sim.libyte --seed 7`:
+
+1. **The 300-frame gate has no ramp to draw.** `Ramp` is spawned at exactly one
+   place, `turbo_rush/turbo_rush_sim.lila:583`:
+   `if (t % 300 == 0 && dist > 250)`. The sim's own `dist` is **114.62 at frame
+   300** and **238.04 at frame 600**, so the first ramp is spawned at frame 900.
+   Alive ramps per frame, measured: **0** at frames 0, 300 and 600; **1** at
+   901; **2** at 1201; **3** at 1801. `draw(r: Ramp)` cannot run before 900.
+2. **They do reach the list.** At frame 1801 the draw list holds **48 ramp rows**
+   (3 ramps x 16 triangle rows, kind 5, rgba `0xFF9F1C`), and those rows paint
+   **64 pixels**. So "never reaches the list" was a measurement of a window that
+   had no ramp in it.
+3. **The colour was wrong: a real engine bug.** Before the fix, the nearest ramp
+   pixel measured **(210,202,188)** — grey — where the frame's own law for the
+   ramp's albedo is **(226,208,96)**, **92 codes** apart. The cause:
+   `writeTriRows` (`runtime/src/turbo_boot.zig`) packed the face normal with
+   `octa_normal.zig`'s codec, which is **two unsigned 0..255 cells**, and shifted
+   those bytes into the high halves of the kernel's **snorm16x2** pair.
+   `turbo_rush_render.zig`'s `mqOctaDecode` then read 127 as 0.992 and 100 as
+   0.781, `|u|+|v| > 1` took the fold branch, and the face normal decoded to
+   **(0.272,0.010,-0.962)** instead of the triangle's own **(0,-0.265,0.964)** —
+   about 90 deg off, so the ramp shaded with the wrong side of the light.
+
+The fix is in the writer, not the kernel: `writeTriRows` now packs the standard
+octa map at 1/32767 (u = x/l1, v = y/l1, fold for z < 0), the exact inverse of
+`mqOctaDecode`. Same pixel after the fix: `p3=0xE4730000`, decoded normal
+**(0,-0.265,0.964)**, pixel **(226,208,96)** = the law, **worst 0 codes**.
+
+The gate now carries the leg (`test_turbo_rush_mosaic.sh` 2f): a 1880-frame run
+prints `RAMP rows=48 pixels=64 ... worst=0 tol=2`, and a `--corrupt-ramp` run
+(same seed and frames) must exit 1 with `E_RAMP_ABSENT` and print
+`CORRUPT ramp rows suppressed`, so the sabotage is proven to have landed.
+
 ### `opt::render`'s per-frame cost, and the cache that was REJECTED (Q11)
 
 The per-frame `opt::render` stage is the analytic plane's build + frame inside
@@ -949,3 +985,11 @@ Recorded, not fixed. Each line names the file and the reason.
     and `ray` but not that the parser splits each into two or five cells
     (`compiler/src/parser.rs:2722`, `:2727`, `:2732`), nor that an area
     callback cannot tell entity types apart (one shared latch).
+
+15. FIXED (Q12): a triangle row's face normal was packed with the 8-bit
+    cell codec and read back as snorm16, so every mesh row shaded with a
+    normal about 90 deg off (the ramp rendered grey, 210,202,188, where its
+    law says 226,208,96). `writeTriRows` now writes the kernel's own map.
+16. The cart spawns its first ramp at frame 900 (`t % 300 == 0 && dist > 250`,
+    `turbo_rush_sim.lila:583`), so every 300-frame run has no ramp. The ramp
+    leg above is the only check that covers it.

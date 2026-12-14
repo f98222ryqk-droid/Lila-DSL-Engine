@@ -365,6 +365,10 @@ pub fn main(init: std.process.Init) !void {
             @import("turbo_boot.zig").dump_near = true;
         } else if (std.mem.eql(u8, args[i], "--dbg-rows")) {
             @import("turbo_boot.zig").dbg = true;
+        } else if (std.mem.eql(u8, args[i], "--ramp-probe")) {
+            @import("turbo_boot.zig").ramp_probe = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-ramp")) {
+            @import("turbo_boot.zig").corrupt_ramp = true;
         } else if (std.mem.eql(u8, args[i], "--dbg-mesh1")) {
             // STEP 1 probe: mesh triangles vs primitives the arm emits
             @import("turbo_boot.zig").dbg_mesh1 = true;
@@ -533,6 +537,9 @@ pub fn main(init: std.process.Init) !void {
     });
     if (mosaic_boot) {
         std.debug.print("{s}\n", .{turbo_boot.BOOT_LINE});
+        // Q12: the ramp probe samples the LAST frame — the cart spawns its
+        // first ramp at frame 900, so an early frame has no ramp to measure.
+        turbo_boot.ramp_probe_frame = if (frames > 0) frames - 1 else 0;
         if (seed != 0) std.debug.print(
             "turbo seed: {d} (mixed into the first 8 input words — the engine has no RNG seed hook)\n",
             .{seed},
@@ -1222,11 +1229,14 @@ pub fn main(init: std.process.Init) !void {
         }
         // v94: the three pictures (frame 0, the middle, the last) through the
         // Mosaic plane — never through the old sprite pass-through
-        if (mosaic_boot and ppm_dir != null and (frame == 0 or frame == frames / 2 or frame == frames - 1)) {
-            const pd = ppm_dir.?;
+        // Q12: the ramp probe needs the LAST frame composed even when no PPM
+        // directory is named (the ramp leg writes no picture it cannot use).
+        const ramp_frame = @import("turbo_boot.zig").ramp_probe and frame + 1 == frames;
+        if (mosaic_boot and (ppm_dir != null or ramp_frame) and (frame == 0 or frame == frames / 2 or frame == frames - 1)) {
+            const pd = ppm_dir;
             // the caller names the directory; create it (the gate's tmp dirs
             // do not exist yet, and a screenshot flag should not need mkdir)
-            dir.createDirPath(io, pd) catch {};
+            if (pd) |pdx| dir.createDirPath(io, pdx) catch {};
             if (c.game_w > 0 and c.game_h > 0) {
                 const gw = c.game_w;
                 const gh = c.game_h;
@@ -1234,7 +1244,9 @@ pub fn main(init: std.process.Init) !void {
                 @import("turbo_boot.zig").cur_frame = frame;
                 @import("turbo_boot.zig").cur_frame = frame;
                 const np = turbo_boot.renderFrame(arena, gw, gh, rgba) catch 0;
-                if (np > 0) {
+                if (np == 0) {
+                    std.debug.print("turbo frame {d}: the Mosaic plane is empty (0 sprites drawn)\n", .{frame});
+                } else if (pd) |pdd| {
                     const rgb = arena.alloc(u8, @as(usize, gw) * gh * 3) catch return error.OutOfMemory;
                     for (0..@as(usize, gw) * gh) |px| {
                         rgb[px * 3 + 0] = rgba[px * 4 + 0];
@@ -1243,14 +1255,15 @@ pub fn main(init: std.process.Init) !void {
                     }
                     const phdr = std.fmt.allocPrint(arena, "P6\n{d} {d}\n255\n", .{ gw, gh }) catch return error.OutOfMemory;
                     const whole = std.mem.concat(arena, u8, &.{ phdr, rgb }) catch return error.OutOfMemory;
-                    const path = std.fmt.allocPrint(arena, "{s}/turbo_f{d:0>4}.ppm", .{ pd, frame }) catch return error.OutOfMemory;
+                    const path = std.fmt.allocPrint(arena, "{s}/turbo_f{d:0>4}.ppm", .{ pdd, frame }) catch return error.OutOfMemory;
                     try dir.writeFile(io, .{ .sub_path = path, .data = whole });
                     std.debug.print("turbo frame {d}: {d} Mosaic rows (box={d} capsule={d} sphere={d} mesh={d}, 0 discs), {d} hits -> {s} ({d}B)\n", .{ frame, np, turbo_boot.last_box, turbo_boot.last_capsule, turbo_boot.last_sphere, turbo_boot.last_mesh, turbo_boot.last_hits, path, whole.len });
-                } else {
-                    std.debug.print("turbo frame {d}: the Mosaic plane is empty (0 sprites drawn)\n", .{frame});
                 }
             }
         }
+
+        // Q12: the ramp probe's verdict ends the run AFTER the picture landed
+        if (ramp_frame and @import("turbo_boot.zig").ramp_rc != 0) std.process.exit(@import("turbo_boot.zig").ramp_rc);
 
         // periodic gameplay trace (score/lives/wave + entity census); adapts
         // to the game's schema instead of assuming the shooter's globals
