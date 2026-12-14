@@ -1408,8 +1408,16 @@ Recorded, not fixed. Each line names the file and the reason.
 
 ## Q19b — OPEN: the kernel's shadow is measurable, but the twins disagree
 
-Status: not shipped. The recipe works; the parity does not, so the gate is red and
-nothing enters the tree. The working probe and gate edits are saved as scratch in
+Status: not shipped — teeth, docs table and the 18 gates are still to run.
+The RECIPE and the ORDERING are fixed: the disc is built inside case 0's own
+iteration and case 0 is re-run with the map on, so all 96 base cases see the
+same map the harness sees. Measured after that fix:
+
+    WGSL modern diff=0 words=5824 worst=0        (RG10 green, 104 x 56)
+    SHADOW cases=8 hit=8 both=8 vis0_lanes=16
+    MAP texels=19 hit=(1.0033697e0,-1.15358405e-1,3e0) depth=2.4e0
+
+The working probe and gate edits, with the ordering fix, are saved in
 `build/q19b/probe_q19b.zig` and `build/q19b/gate_q19b.sh`.
 
 What was measured, in this order:
@@ -1427,14 +1435,14 @@ puts 2 lanes in shadow and 3 in light in all eight cases; the other 3 lanes read
 0.25/0.5/0.75 because the 4-tap PCF averages. The map is real and the shadow
 fires — Q19a's "no case hits a shadow" is now false, deliberately.
 
-The blocker: RG10 reads `WGSL modern diff=10 words=5824` with the map on. Ten
-words out of 5,824 disagree between the Zig twin and the WGSL twin, and the
-first-diff line is saved above. Until those ten words are explained (a rounding
-difference in `floor(uu - 0.5)` at a texel boundary is the first suspect, since
-only the partial-PCF lanes can differ), Q19b cannot be committed: the corpus
-would ship a shadow the two twins do not agree on.
+The ten-word disagreement is explained and gone: the map was built after the
+96-case loop, so cases 0-95 ran with the map off while the harness ran all 104
+with it on. The first diff was case=0 lane=5 word=6 zig=1.0 wgsl=0.000000 —
+exactly a base-case lane inside the disc. Moving the disc build into case 0's
+iteration and re-running case 0 takes RG10 to 0 of 5,824.
 
-Still to do when Q19b resumes: explain the 10 words, then both teeth arms (WGSL
-`if (pd <= d) { lit = lit + 1u; }`, Zig `if (pd <= d) lit += 1;`), then the
-18 gates. Q19a's state — map bound, `on = 0`, RG10 0/5,376 — is what the tree
+Still to do: both teeth arms (WGSL `if (pd <= d) { lit = lit + 1u; }`, Zig
+`if (pd <= d) lit += 1;` in compiler/src/opt/render_modern.rs), the docs table
+(four bindings, params layout, "the kernel does not paint turbo_rush yet"), then
+the 18 gates. Q19a's state — map bound, `on = 0`, RG10 0/5,376 — is what the tree
 holds today.

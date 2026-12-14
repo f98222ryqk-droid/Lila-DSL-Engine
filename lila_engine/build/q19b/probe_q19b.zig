@@ -214,6 +214,15 @@ pub fn main() !void {
     var outs: [NCASES][gen.MQ_OUT_WORDS]u32 = undefined;
     var mesh_diffs: usize = 0;
 
+    const SHADOW_CASES = 8;
+    const sh_n: usize = 4096;
+    var shadow_words: [sh_n + 16]u32 = undefined;
+    const far_bits: u32 = @bitCast(@as(f32, 1.0e9));
+    for (shadow_words[0..sh_n]) |*w| w.* = far_bits;
+    const shp = [_]f32{ -8.0, -8.0, 4.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.08, 0.25, 0.0 };
+    for (shp, 0..) |v, k| shadow_words[sh_n + k] = @bitCast(v);
+    gen.setShadow(&shadow_words); // OFF until case 0's hit is known
+
     var row0: @TypeOf(rows[0]) = rows[0];
     var dirs0: [LANES][3]f32 = undefined;
     var pix0: [LANES][2]f32 = undefined;
@@ -321,6 +330,41 @@ pub fn main() !void {
             pix0 = pix;
         }
         gen.mqKernel8(&row, cam_pos, dirs, pix, &outs[ci]);
+        if (ci == 0) {
+            // Q19b-2: the disc is built HERE, inside case 0's own iteration,
+            // and case 0 is then re-run with the map on — so every one of the
+            // 96 base cases sees the same map the WGSL harness sees.
+            const th: f32 = @as(f32, @bitCast(outs[0][5 * gen.MQ_WORDS_PER_LANE + 0]));
+            if (th != -3.0e38) {
+                const p5x = cam_pos[0] + dirs[5][0] * th;
+                const p5y = cam_pos[1] + dirs[5][1] * th;
+                const p5z = cam_pos[2] + dirs[5][2] * th;
+                const tu: f32 = (p5x + 8.0) * 4.0;
+                const tv: f32 = (p5y + 8.0) * 4.0;
+                const cx0: i32 = @intFromFloat(@floor(tu));
+                const cy0: i32 = @intFromFloat(@floor(tv));
+                var ty: i32 = cy0 - 3;
+                while (ty <= cy0 + 3) : (ty += 1) {
+                    var tx: i32 = cx0 - 3;
+                    while (tx <= cx0 + 3) : (tx += 1) {
+                        if (tx < 0 or ty < 0 or tx >= 64 or ty >= 64) continue;
+                        const tdu = @as(f32, @floatFromInt(tx)) + 0.5 - tu;
+                        const tdv = @as(f32, @floatFromInt(ty)) + 0.5 - tv;
+                        if (tdu * tdu + tdv * tdv <= 6.25) {
+                            shadow_words[@as(usize, @intCast(ty)) * 64 + @as(usize, @intCast(tx))] = @bitCast(p5z - 0.6);
+                        }
+                    }
+                }
+                shadow_words[sh_n + 3] = @bitCast(@as(f32, 1.0));
+                gen.setShadow(&shadow_words);
+                var non_far: usize = 0;
+                for (shadow_words[0..sh_n]) |w| {
+                    if (w != far_bits) non_far += 1;
+                }
+                std.debug.print("MAP texels={d} hit=( {e}, {e}, {e}) u={e} v={e} depth={e}\n", .{ non_far, p5x, p5y, p5z, tu, tv, p5z - 0.6 });
+                gen.mqKernel8(&row, cam_pos, dirs, pix, &outs[0]);
+            }
+        }
 
         const w = &cases[ci];
         setF(w, 0, row.cx);
@@ -354,45 +398,6 @@ pub fn main() !void {
     }
 
     // v95: the parity set must EXERCISE the glyph arm, not just agree on
-    // Q19b: 8 shadow cases on the row the parity loop actually uses (centre
-    // 0.5,-0.25,4.0, r 1.7678). Case 0's lane 5 hits at t = 8.673641, so the
-    // caster disc sits on that point and the eight dirs fan around its dir.
-    const SHADOW_CASES = 8;
-    const sh_n: usize = 4096;
-    var shadow_words: [sh_n + 16]u32 = undefined;
-    const far_bits: u32 = @bitCast(@as(f32, 1.0e9));
-    for (shadow_words[0..sh_n]) |*w| w.* = far_bits;
-    const shp = [_]f32{ -8.0, -8.0, 4.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.08, 0.25, 0.0 };
-    for (shp, 0..) |v, k| shadow_words[sh_n + k] = @bitCast(v);
-
-    const t5: f32 = @as(f32, @bitCast(outs[0][5 * gen.MQ_WORDS_PER_LANE + 0]));
-    const p5x = cam_pos[0] + dirs0[5][0] * t5;
-    const p5y = cam_pos[1] + dirs0[5][1] * t5;
-    const p5z = cam_pos[2] + dirs0[5][2] * t5;
-    const tu: f32 = (p5x + 8.0) * 4.0;
-    const tv: f32 = (p5y + 8.0) * 4.0;
-    const cx0: i32 = @intFromFloat(@floor(tu));
-    const cy0: i32 = @intFromFloat(@floor(tv));
-    var ty: i32 = cy0 - 3;
-    while (ty <= cy0 + 3) : (ty += 1) {
-        var tx: i32 = cx0 - 3;
-        while (tx <= cx0 + 3) : (tx += 1) {
-            if (tx < 0 or ty < 0 or tx >= 64 or ty >= 64) continue;
-            const tdu = @as(f32, @floatFromInt(tx)) + 0.5 - tu;
-            const tdv = @as(f32, @floatFromInt(ty)) + 0.5 - tv;
-            if (tdu * tdu + tdv * tdv <= 6.25) {
-                shadow_words[@as(usize, @intCast(ty)) * 64 + @as(usize, @intCast(tx))] = @bitCast(p5z - 0.6);
-            }
-        }
-    }
-    var non_far: usize = 0;
-    for (shadow_words[0..sh_n]) |w| {
-        if (w != far_bits) non_far += 1;
-    }
-    shadow_words[sh_n + 3] = @bitCast(@as(f32, 1.0));
-    gen.setShadow(&shadow_words);
-    std.debug.print("MAP texels={d} hit=( {e}, {e}, {e}) u={e} v={e} depth={e}\n", .{ non_far, p5x, p5y, p5z, tu, tv, p5z - 0.6 });
-
     var scc: usize = 0;
     while (scc < SHADOW_CASES) : (scc += 1) {
         var dirs: [LANES][3]f32 = undefined;
