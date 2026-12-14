@@ -1,7 +1,7 @@
 //! ============================================================================
 //! generated_renderer.zig — opt::render v89 synthesis
 //! ============================================================================
-//! cart      : /workspace/chats/09f994363958fd194c3a4579/lila_engine/demo/render_prims.lila
+//! cart      : /workspace/chats/b6378d8d31f32875442c0c58/lila_engine/demo/render_prims.lila
 //! manifest  : #scene  hash 0eda2151407558ae
 //! kinds     : sphere+capsule+box+glow (a kind byte outside the declared set is a BadSpec at
 //!             build — the manifest IS the contract, RG5)
@@ -39,7 +39,7 @@
 //!
 //! THE STYLE PLANE: gr..ga are the legacy glow accumulation — bit-identical to generic (RG4).
 //!
-//! GENERATED FILE — do not edit. Regenerate: lilac render /workspace/chats/09f994363958fd194c3a4579/lila_engine/demo/render_prims.lila -o <dir>
+//! GENERATED FILE — do not edit. Regenerate: lilac render /workspace/chats/b6378d8d31f32875442c0c58/lila_engine/demo/render_prims.lila -o <dir>
 //! Gate: runtime/src/test_render_gen.zig via scripts/render_gate.sh
 const std = @import("std");
 
@@ -2087,8 +2087,9 @@ pub const RENDER_SCRATCH_FIXED: u32 = 83336;
 // 64 B, kind byte at 22, identity quat at 24..40, four param words at
 // 40..56. One specialized arm per declared kind; the transform is folded
 // per arm ({translate} = no rotation term, {yaw} = the 2x2 heading form,
-// {rotor3d} = the full unit-rotor sandwich). A 4x4 exists only where an
-// arm needs it: no arm of this manifest needs one
+// {rotor3d} = the full unit-rotor sandwich). The MESH arm reads one
+// TRIANGLE per row in world space and needs no transform at all; its bound
+// radius only feeds the cone reject.
 //
 // The kernel is 8 rays in flight (Zig @Vector(8, f32)); the WGSL twin below
 // runs the same 8 lanes one by one. Both write 6 u32 per lane, so the two
@@ -2100,17 +2101,20 @@ pub const MQ_NEAR: f32 = 0.5;
 pub const MQ_FAR: f32 = 50.0;
 pub const MQ_MISS: f32 = -3.0e38; // the tree's finite miss marker (WGSL cannot spell -inf in a constant)
 pub const MQ_MESH_STEP: f32 = 0.25;
+/// v95: a text cell's hit depth. It is positive (the caller's winner law is
+/// `t > 0`) and in FRONT of MQ_NEAR, so the HUD wins over every world row.
+pub const MQ_TEXT_T: f32 = 0.25;
 
 /// The transform each arm specializes to (derived from the kind's own
 /// symmetry, render_analyze::transform_class_for).
 pub const MqTransform = enum(u8) { translate = 0, yaw = 1, rotor3d = 2 };
 
-pub const MqArm = struct { kind: u8, name: []const u8, transform: MqTransform, matrix: bool };
+pub const MqArm = struct { kind: u8, name: []const u8, transform: MqTransform };
 pub const MQ_ARMS = [_]MqArm{
-    .{ .kind = 0, .name = "sphere", .transform = .translate, .matrix = false },
-    .{ .kind = 1, .name = "glow", .transform = .translate, .matrix = false },
-    .{ .kind = 4, .name = "capsule", .transform = .yaw, .matrix = false },
-    .{ .kind = 2, .name = "box", .transform = .rotor3d, .matrix = false },
+    .{ .kind = 0, .name = "sphere", .transform = .translate },
+    .{ .kind = 1, .name = "glow", .transform = .translate },
+    .{ .kind = 4, .name = "capsule", .transform = .yaw },
+    .{ .kind = 2, .name = "box", .transform = .rotor3d },
 };
 
 /// The 64-byte row (the spec's [[drawq_row]] row64, byte for byte).
@@ -2297,9 +2301,64 @@ pub fn mqSphereT(A: VF8, h: VF8, C: VF8) VF8 {
     return @select(f32, win, t, mq8(MQ_MISS));
 }
 
-/// One lane's packed result: 6 words (t bits, id, n bits x3, colour word).
-pub const MQ_WORDS_PER_LANE: usize = 6;
+/// One lane's packed result: 7 words (t bits, id, n bits x3, colour word,
+/// vis bits — Q19: the sun's shadow visibility from the shared 64x64 map).
+pub const MQ_WORDS_PER_LANE: usize = 7;
 pub const MQ_OUT_WORDS: usize = MQ_LANES * MQ_WORDS_PER_LANE;
+pub const MQ_SHADOW_N: u32 = 64;
+pub const MQ_SHADOW_BASE: u32 = MQ_SHADOW_N * MQ_SHADOW_N;
+pub const MQ_SHADOW_WORDS: u32 = MQ_SHADOW_BASE + 16;
+pub var sh_on: bool = false;
+var sh_words: [MQ_SHADOW_WORDS]u32 = [_]u32{0} ** MQ_SHADOW_WORDS;
+
+/// Upload the shared map: 4096 depth words (f32 bitcast), then 16 frustum
+/// words — min_u, min_v, scale, on, axis(3), u(3), v(3), bias, texel, pad.
+pub fn setShadow(src: []const u32) void {
+    const n = @min(src.len, MQ_SHADOW_WORDS);
+    for (&sh_words, 0..) |*w, i| w.* = if (i < n) src[i] else 0;
+    sh_on = n == MQ_SHADOW_WORDS and sh_words[MQ_SHADOW_BASE + 3] != 0;
+}
+
+/// Q19: 4-tap PCF, the CPU plane's law (mul/add only, no fma — the WGSL twin
+/// has no bit-stable fma, so both twins must use the same operations).
+pub fn mqShadowVis(px: f32, py: f32, pz: f32) f32 {
+    if (!sh_on) return 1.0;
+    const minu: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 0]);
+    const minv: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 1]);
+    const scale: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 2]);
+    const axx: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 4]);
+    const axy: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 5]);
+    const axz: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 6]);
+    const uhx: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 7]);
+    const uhy: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 8]);
+    const uhz: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 9]);
+    const vhx: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 10]);
+    const vhy: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 11]);
+    const vhz: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 12]);
+    const bias: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 13]);
+    const uu = (px * uhx + py * uhy + pz * uhz - minu) * scale;
+    const vv = (px * vhx + py * vhy + pz * vhz - minv) * scale;
+    const pd = px * axx + py * axy + pz * axz - bias;
+    const x0: i32 = @intFromFloat(@floor(uu - 0.5));
+    const y0: i32 = @intFromFloat(@floor(vv - 0.5));
+    var lit: u32 = 0;
+    var i: i32 = 0;
+    while (i < 2) : (i += 1) {
+        var j: i32 = 0;
+        while (j < 2) : (j += 1) {
+            const x = x0 + j;
+            const y = y0 + i;
+            if (x < 0 or y < 0 or x >= 64 or y >= 64) {
+                lit += 1;
+            } else {
+                const d: f32 = @bitCast(sh_words[@as(usize, @intCast(y)) * 64 + @as(usize, @intCast(x))]);
+                if (pd <= d) lit += 1;
+            }
+        }
+    }
+    return @as(f32, @floatFromInt(lit)) / 4.0;
+}
+
 
 // ---------------- the arms (one per declared kind) ----------------
 
@@ -2387,10 +2446,14 @@ fn mqArmBox(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
 }
 
 /// THE KERNEL — one row, eight rays, six words per lane. `dirs` are world
-/// directions (the caller's pixel rays). `out` is MQ_OUT_WORDS u32: for
-/// each lane, t bits | id | nx bits | ny bits | nz bits | colour word.
-pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[MQ_OUT_WORDS]u32) void {
+/// directions (the caller's pixel rays); `pix` are those same lanes' screen
+/// pixel centres (x, y), which the TEXT arm tests the glyph cell against.
+/// `out` is MQ_OUT_WORDS u32: for each lane, t bits | id | nx bits | ny bits
+/// | nz bits | colour word.
+pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, pix: [MQ_LANES][2]f32, out: *[MQ_OUT_WORDS]u32) void {
     @setFloatMode(.strict);
+    _ = pix; // this cart declares no glyph arm
+
     var dxs: [MQ_LANES]f32 = undefined;
     var dys: [MQ_LANES]f32 = undefined;
     var dzs: [MQ_LANES]f32 = undefined;
@@ -2438,7 +2501,9 @@ pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[M
     const code_x: i16 = @bitCast(@as(u16, @intCast(@as(u32, @bitCast(cl.p3)) & 0xFFFF)));
     const code_y: i16 = @bitCast(@as(u16, @intCast((@as(u32, @bitCast(cl.p3)) >> 16) & 0xFFFF)));
     const nrm = mqOctaDecode(code_x, code_y);
-    const identity = cl.qx == 0.0 and cl.qy == 0.0 and cl.qz == 0.0;
+    // a MESH row has no rotor: its q fields are the triangle's second edge, so
+    // the face normal in p3 is already world space (rotating it would be the bug)
+    const identity = @as(u8, cl.kind) == 5 or (cl.qx == 0.0 and cl.qy == 0.0 and cl.qz == 0.0);
     var nx: VF8 = mq8(nrm[0]);
     var ny: VF8 = mq8(nrm[1]);
     var nz: VF8 = mq8(nrm[2]);
@@ -2466,5 +2531,9 @@ pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[M
         out[b + 3] = @bitCast(ny_a[lane]);
         out[b + 4] = @bitCast(nz_a[lane]);
         out[b + 5] = aux_a[lane];
+        // Q19: the sun's shadow — this lane's hit point, 1.0 on a miss
+        const hit = t_a[lane];
+        const vis: f32 = if (hit == MQ_MISS) 1.0 else mqShadowVis(cam[0] + dirs[lane][0] * hit, cam[1] + dirs[lane][1] * hit, cam[2] + dirs[lane][2] * hit);
+        out[b + 6] = @bitCast(vis);
     }
 }
