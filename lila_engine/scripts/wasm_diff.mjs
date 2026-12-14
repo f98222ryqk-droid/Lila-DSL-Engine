@@ -19,7 +19,13 @@
 //     c.mem scratch window, which the native runner does not touch. So the
 //     comparable pair is "neither side pulls" (runner --no-audio).
 //
-// Usage: node scripts/wasm_diff.mjs <cart.libyte> [frames] [sample] [--teeth]
+// --movie <path> replays a text input movie: one hex mask per frame, '#' and
+// blank lines skipped — the same file runtime/runner --movie reads. The mask
+// goes in through lila_input_set() (c.wr32, which marks the page), NOT a raw
+// DataView store: a raw store leaves page_dirty untouched, and the Merkle
+// chain is built from the marked pages.
+//
+// Usage: node scripts/wasm_diff.mjs <cart.libyte> [frames] [sample] [--teeth] [--movie <path>]
 import fs from "node:fs";
 import path from "node:path";
 
@@ -28,7 +34,20 @@ const WASM = path.join(ROOT, "web/lila.wasm");
 
 const argv = process.argv.slice(2);
 const teeth = argv.includes("--teeth");
-const [cart, framesArg, sampleArg] = argv.filter((a) => !a.startsWith("--"));
+// flags that take a value, and the flags that take none
+const VAL = new Set(["--movie", "--dump-mem", "--teeth-movie"]);
+let moviePath = null, dumpMem = null, teethMovie = -1;
+const positional = [];
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === "--movie") moviePath = argv[++i];
+  else if (a === "--dump-mem") dumpMem = argv[++i];
+  else if (a === "--teeth-movie") teethMovie = parseInt(argv[++i], 10);
+  else if (VAL.has(a)) i++;
+  else if (a.startsWith("--")) { /* flag, no value */ }
+  else positional.push(a);
+}
+const [cart, framesArg, sampleArg] = positional;
 const frames = parseInt(framesArg ?? "300", 10);
 const sample = parseInt(sampleArg ?? "10", 10);
 const name = path.basename(cart, ".libyte");
@@ -53,7 +72,29 @@ const hex = () =>
 const eng = ex.lila_mem_ptr();
 const dv = new DataView(ex.memory.buffer);
 
+// the movie: one hex mask per line
+let masks = [];
+if (moviePath) {
+  masks = fs
+    .readFileSync(moviePath, "utf8")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("#"))
+    .map((l) => parseInt(l, 16) >>> 0);
+  console.log(`MOVIE ${name} masks=${masks.length} from=${moviePath}`);
+}
+
 for (let f = 0; f < frames; f++) {
+  if (masks.length > 0) {
+    if (f === teethMovie && f < masks.length) {
+      const before = masks[f];
+      masks[f] = before ^ 0x1;
+      console.log(
+        `SABOTAGE movie frame ${f} 0x${before.toString(16).toUpperCase().padStart(8, "0")} -> 0x${masks[f].toString(16).toUpperCase().padStart(8, "0")}`,
+      );
+    }
+    ex.lila_input_set(f < masks.length ? masks[f] : 0);
+  }
   if (teeth && f === frames - 1) {
     // SABOTAGE: one input bit on the last frame only. The guest's own writes
     // then differ from the native run by exactly that word, and the hash must
@@ -63,5 +104,9 @@ for (let f = 0; f < frames; f++) {
   }
   ex.lila_frame();
   if ((f + 1) % sample === 0) console.log(`CHAIN ${name} ${f + 1} 0x${hex()}`);
+}
+if (dumpMem) {
+  fs.writeFileSync(dumpMem, Buffer.from(new Uint8Array(ex.memory.buffer, eng, 2 * 1024 * 1024)));
+  console.log(`MEM ${name} ${dumpMem}`);
 }
 console.log(`END ${name} frames=${frames} hash=0x${hex()}`);

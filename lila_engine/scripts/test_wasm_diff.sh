@@ -50,6 +50,18 @@ RUNNER="$ROOT/runtime/runner"
 FRAMES=300
 SAMPLE=10
 CARTS=(demo/micro.lila demo/diff_core.lila demo/diff_pool.lila demo/diff_vec4.lila demo/diff_f64.lila demo/delay.lila)
+# The recorded input movie and the carts that actually REACT to it. Measured
+# (2026-12-14): a pulse in frames 0..58 compared with all-zero input, hashed at
+# frame 60 where every input word is 0 in both runs, moves the state of EXACTLY
+# six of the 26 demo carts: diff_garr micro demo19 demo17 delay voidrunner. The
+# other twenty (and bench_cpu and the four runtime fixtures, which hold no key()
+# at all) are input-blind: 6 of the 31 corpus carts read input. diff_core is in
+# the list below by request, not because it branches — its key() calls are
+# multiplied by zero (demo/diff_core.lila:26,52,53).
+# absolute: native_abi_movie runs the runner from $OUT, and --movie is a path
+MOVIE="$ROOT/scripts/movies/q17_inputs.txt"
+MOVIE_FRAMES=120
+MOVIE_CARTS=(demo/micro.lila demo/diff_core.lila demo/diff_garr.lila demo/demo19.lila demo/demo17.lila demo/delay.lila demo/voidrunner.lila)
 
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "  ok   $*"; }
@@ -65,6 +77,9 @@ command -v node >/dev/null 2>&1 || { echo "  FAIL node is not installed — the 
 # gate never leaves a (silent, --no-audio) WAV in the tree: test_front_ts.sh
 # reads game.wav and would then see silence.
 native_abi() { ( cd "$OUT" && "$RUNNER" "$1" --noauto --no-audio --frames "$2" --state-hash-abi 2>&1 \
+    | grep -oE 'state hash \(abi\): 0x[0-9A-F]+' | grep -oE '0x[0-9A-F]+' ); }
+
+native_abi_movie() { ( cd "$OUT" && "$RUNNER" "$1" --movie "$MOVIE" --no-audio --frames "$2" --state-hash-abi 2>&1 \
     | grep -oE 'state hash \(abi\): 0x[0-9A-F]+' | grep -oE '0x[0-9A-F]+' ); }
 
 PROBED=0; SAMPLES=0
@@ -126,9 +141,96 @@ else
   bad "no micro cart to sabotage"
 fi
 
+# ---- the movie: the same recorded input on both tiers -------------------
+if [ ! -f "$MOVIE" ]; then
+  bad "E_WASM_DIFF_MOVIE the movie $MOVIE is missing"
+else
+  echo "  -- input movie $MOVIE ($(grep -cE '^0x' "$MOVIE") masks)"
+  # one subdir per cart: the guest prints the .libyte basename (MOVIE/CHAIN/END),
+  # so the file must be called <cart name>.libyte for the greps below.
+  MDIR="$OUT/m"; mkdir -p "$MDIR"
+  MOK=0; MSAMPLES=0
+  for c in "${MOVIE_CARTS[@]}"; do
+    name=$(basename "$c" .lila)
+    [ -f "$c" ] || { bad "$c LISTED BUT ABSENT (corpus rot)"; continue; }
+    libyte="$MDIR/$name.libyte"
+    if ! "$LILAC" build "$c" -o "$libyte" > "$OUT/mv_$name.build.log" 2>&1; then
+      bad "E_WASM_DIFF_MOVIE $name: the cart does not build"; continue
+    fi
+    node scripts/wasm_diff.mjs "$libyte" "$MOVIE_FRAMES" "$SAMPLE" --movie "$MOVIE" > "$OUT/mv_$name.wasm.log" 2>&1
+    if [ $? -ne 0 ] || ! grep -q "^MOVIE $name masks=" "$OUT/mv_$name.wasm.log"; then
+      bad "E_WASM_DIFF_MOVIE $name: the guest did not read the movie"; continue
+    fi
+    mine_ok=1; mgot=0
+    for ((k = SAMPLE; k <= MOVIE_FRAMES; k += SAMPLE)); do
+      w=$(grep -oE "^CHAIN $name $k 0x[0-9A-F]+" "$OUT/mv_$name.wasm.log" | grep -oE '0x[0-9A-F]+')
+      n=$(native_abi_movie "$libyte" "$k")
+      if [ -z "$n" ] || [ -z "$w" ]; then
+        bad "E_WASM_DIFF_MOVIE $name: no hash at movie frame $k (native '${n}', guest '${w}')"; mine_ok=0; break
+      fi
+      mgot=$((mgot+1))
+      if [ "$n" != "$w" ]; then
+        bad "E_WASM_DIFF_MOVIE $name diverges at movie frame $k: native $n, wasm $w"; mine_ok=0; break
+      fi
+    done
+    if [ "$mine_ok" -eq 1 ]; then
+      mn=$(native_abi_movie "$libyte" "$MOVIE_FRAMES")
+      mw=$(grep -oE "^END $name frames=$MOVIE_FRAMES hash=0x[0-9A-F]+" "$OUT/mv_$name.wasm.log" | grep -oE '0x[0-9A-F]+')
+      if [ "$mn" = "$mw" ]; then
+        ok "movie $name: $mgot/$((MOVIE_FRAMES / SAMPLE)) samples equal, end $mn both tiers"
+        MOK=$((MOK+1)); MSAMPLES=$((MSAMPLES+mgot))
+      else
+        bad "E_WASM_DIFF_MOVIE $name end hash: native $mn, wasm $mw"
+      fi
+    fi
+  done
+
+  # the 2MB image itself, after the movie — not just the hash
+  if [ -f "$MDIR/micro.libyte" ]; then
+    node scripts/wasm_diff.mjs "$MDIR/micro.libyte" "$MOVIE_FRAMES" "$MOVIE_FRAMES" --movie "$MOVIE" --dump-mem "$OUT/mv_guest.bin" > /dev/null 2>&1
+    ( cd "$OUT" && "$RUNNER" "$MDIR/micro.libyte" --movie "$MOVIE" --no-audio --frames $((MOVIE_FRAMES + 1)) --snapshot "$OUT/mv_nat@$MOVIE_FRAMES" > /dev/null 2>&1 )
+    if [ -s "$OUT/mv_guest.bin" ] && [ -s "$OUT/mv_nat" ]; then
+      DIFFN=$(python3 - "$OUT/mv_nat" "$OUT/mv_guest.bin" <<'PYEOF'
+import sys
+a = open(sys.argv[1], 'rb').read()[44:44 + 2097152]
+b = open(sys.argv[2], 'rb').read()[:2097152]
+print(sum(1 for i in range(min(len(a), len(b))) if a[i] != b[i]) + abs(len(a) - len(b)))
+PYEOF
+)
+      if [ "$DIFFN" = "0" ]; then
+        ok "movie micro: the 2MB engine images are identical ($DIFFN differing bytes)"
+      else
+        bad "E_WASM_DIFF_MOVIE micro: $DIFFN differing bytes between the 2MB images after the movie"
+      fi
+    else
+      bad "E_WASM_DIFF_MOVIE micro: could not read the images for the byte diff"
+    fi
+  fi
+
+  # teeth: one mask bit flipped in a TEMP COPY, for the guest only
+  TEETH_MOVIE="$OUT/movie_teeth.txt"
+  cp "$MOVIE" "$TEETH_MOVIE"
+  node scripts/wasm_diff.mjs "$MDIR/micro.libyte" "$MOVIE_FRAMES" "$SAMPLE" --movie "$TEETH_MOVIE" --teeth-movie 60 > "$OUT/mv_teeth.log" 2>&1
+  if ! grep -q "^SABOTAGE movie frame 60 0x" "$OUT/mv_teeth.log"; then
+    bad "E_WASM_DIFF_MOVIE the movie sabotage did not land (no SABOTAGE line)"
+  else
+    tn=$(native_abi_movie "$MDIR/micro.libyte" "$MOVIE_FRAMES")
+    tw=$(grep -oE "^END micro frames=$MOVIE_FRAMES hash=0x[0-9A-F]+" "$OUT/mv_teeth.log" | grep -oE '0x[0-9A-F]+')
+    if [ "$tn" = "$tw" ]; then
+      bad "E_WASM_DIFF_MOVIE the sabotaged movie still equals the native hash ($tn) — no teeth"
+    else
+      echo "   CORRUPT E_WASM_DIFF_MOVIE micro (sabotage landed: $(grep -oE '^SABOTAGE movie frame 60 .*' "$OUT/mv_teeth.log" | head -1)): native $tn, wasm $tw"
+      PASS=$((PASS+1))
+    fi
+  fi
+  if [ "$MOK" -gt 0 ]; then
+    echo "  -- movie coverage: $MOK carts, $MSAMPLES chain samples"
+  fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then
-  echo "wasm differential gate: ALL GREEN ($PASS checks, $PROBED carts, $SAMPLES chain samples)"
+  echo "wasm differential gate: ALL GREEN ($PASS checks, $PROBED carts, $SAMPLES no-input chain samples, + the movie arm)"
   exit 0
 fi
 echo "wasm differential gate: FAIL ($PASS ok, $FAIL failed)"

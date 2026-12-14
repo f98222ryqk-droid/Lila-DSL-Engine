@@ -3639,3 +3639,36 @@ Gate: `scripts/test_wasm_diff.sh` (+ `scripts/wasm_diff.mjs`), 9 s. Teeth:
 `--teeth` sets one input bit on the last frame, prints `SABOTAGE input=0x1 at
 frame 299`, and the hash moves (0xA46AFB80DFEA79BB) into a named `E_WASM_DIFF`
 failure. Not covered: the autopilot script, the audio decode plane, pixels.
+
+## Q17 — a recorded input movie on both tiers (2026-12-14)
+
+Q16 left input out of the wasm differential. Now:
+`scripts/movies/q17_inputs.txt` = 120 hex masks (bit0 right, bit1 left, bit2 up,
+bit3 fire), tracked and readable. `runner --movie <path>` writes each mask to
+ADDR_INPUT verbatim (no autopilot, no seed mixing);
+`scripts/wasm_diff.mjs --movie <path>` writes the same mask through
+`lila_input_set()`.
+
+Measured, not assumed:
+1. After 120 movie frames the 2MB images are identical — 0 differing bytes
+   (native `--snapshot @120` vs guest `--dump-mem`).
+2. End hashes agree for micro 0xE5B8FF9BD51B5831, diff_core 0x9871A2DA910918A5,
+   diff_garr 0x1BE7992C1DADE53D, demo19 0xD9E5E1F353BDBC1B,
+   demo17 0x9559EC0FCFAB00C8, delay 0x883B50F71672EA64,
+   voidrunner 0x4826FCC041346032 — 12 samples each, 84 of 84 chain samples equal.
+3. A raw DataView store instead of `lila_input_set` gives the same hash on page 0
+   (the frame counter marks that page every frame) — measured, and
+   `lila_input_set` stays the rule.
+4. Input census, with the two wrong measurements kept: "movie vs no input" flags
+   26/26 carts and "pulse vs zero hashed at 60" flags 26/26 too, because
+   ADDR_INPUT is itself in the image and the last written mask still differs at
+   the sample frame. The honest test (pulse in frames 0..58, frame 59 = 0, hash
+   at 60 where every input word is 0 in both) gives 6 of 31: diff_garr, micro,
+   demo19, demo17, delay, voidrunner. diff_core has key() calls but multiplies
+   them out, so it is input-blind.
+5. Teeth: guest replays a temp copy with `--teeth-movie 60` (bit0 of frame 60
+   flipped). Prints `SABOTAGE movie frame 60 0x00000001 -> 0x00000000` first;
+   native 0xE5B8FF9BD51B5831 vs guest 0x4D39A50C045E261D; gate names
+   E_WASM_DIFF_MOVIE. Nothing loosened.
+6. Gate: scripts/test_wasm_diff.sh now has a movie arm (7 carts, 12 samples
+   each, the 2MB byte diff, and the teeth), 14 s total.

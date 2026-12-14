@@ -23,6 +23,7 @@
 //!   --zbuffer/--no-zbuffer   3D depth knob (painter's vs per-pixel Z)
 //!   --light3d/--fog3d       v16 STREAM-content knobs (vertex colors)
 //!   --preset cinematic|retro  stream-profile presets (light+fog on / off)
+//!   --movie FILE      replay one hex input mask per frame (text; no autopilot)
 //!   --state-hash-abi  the ABI's lila_state_hash() value (tt.stateHash(ADDR_FRAME))
 //!   --no-audio        the host does not pull sound (the audio plane stays zero —
 //!                     the wasm-tier comparison; --state-hash keeps frames-1)
@@ -224,6 +225,11 @@ pub fn main(init: std.process.Init) !void {
     var record_path: ?[]const u8 = null;
     var replay_path: ?[]const u8 = null;
     var patch_path: ?[]const u8 = null;
+    // --movie <path>: replay one input mask per frame from a human-readable
+    // text file (hex u32 per line, '#' comments). The mask is written to
+    // ADDR_INPUT verbatim — no autopilot, and NO seed mixing, so a guest that
+    // reads the same file writes the same word. Unused past the last line.
+    var movie_path: ?[]const u8 = null;
     var patch_at: u32 = 0xFFFFFFFF;
     var snap_path: ?[]const u8 = null;
     var snap_at: u32 = 0xFFFFFFFF;
@@ -327,6 +333,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--rewind") and i + 1 < args.len) {
             i += 1;
             rewind_n = std.fmt.parseInt(u32, args[i], 10) catch 0;
+        } else if (std.mem.eql(u8, args[i], "--movie") and i + 1 < args.len) {
+            i += 1;
+            movie_path = args[i];
         } else if (std.mem.eql(u8, args[i], "--record") and i + 1 < args.len) {
             i += 1;
             record_path = args[i];
@@ -1201,6 +1210,31 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var sim_ns_total: u64 = 0;
+    // the movie: one hex mask per line, '#' comments and blanks skipped
+    var movie_masks: []u32 = &.{};
+    if (movie_path) |mp| {
+        var mbuf: [64 * 1024]u8 = undefined;
+        const text = dir.readFile(io, mp, &mbuf) catch |e| {
+            std.debug.print("movie: cannot read {s}: {}\n", .{ mp, e });
+            return e;
+        };
+        var list: std.ArrayList(u32) = .empty;
+        var it = std.mem.tokenizeAny(u8, text, "\r\n");
+        while (it.next()) |line0| {
+            const line = std.mem.trim(u8, line0, " \t");
+            if (line.len == 0 or line[0] == '#') continue;
+            var hex_s = line;
+            if (hex_s.len > 2 and hex_s[0] == '0' and (hex_s[1] == 'x' or hex_s[1] == 'X')) hex_s = hex_s[2..];
+            const v = std.fmt.parseInt(u32, hex_s, 16) catch {
+                std.debug.print("movie: bad mask '{s}' in {s}\n", .{ line, mp });
+                return error.BadMovie;
+            };
+            try list.append(arena, v);
+        }
+        movie_masks = list.items;
+        std.debug.print("movie: {d} input masks from {s}\n", .{ movie_masks.len, mp });
+    }
+
     var frame: u32 = start_frame;
     while (frame < frames) : (frame += 1) {
         if (@import("turbo_boot.zig").census and frame % 300 == 0) @import("turbo_boot.zig").printCensus(frame);
@@ -1237,9 +1271,14 @@ pub fn main(init: std.process.Init) !void {
         }
 
         var input_word: u32 = if (noauto) 0 else autopilot(frame);
+        // --movie: the file is the whole input stream. No autopilot, no seed
+        // mixing (a guest replaying the same file writes the same word).
+        if (movie_masks.len > 0) {
+            input_word = if (frame < movie_masks.len) movie_masks[frame] else 0;
+        }
         // v94: the seed enters the deterministic input stream (the engine has
         // no RNG hook); same seed -> same timeline, other seed -> other game
-        if (mosaic_boot and seed != 0 and frame < 8) {
+        if (movie_masks.len == 0 and mosaic_boot and seed != 0 and frame < 8) {
             const mix: u32 = @truncate(seed *% 0x9E3779B97F4A7C15);
             input_word ^= mix;
         }

@@ -1884,3 +1884,13 @@ A_DEC_LEN/A_DEC_POS/A_HALF inside c.mem), and the frame argument
 `--no-audio` and `--state-hash-abi` (both default OFF), make the pair comparable.
 `scripts/test_wasm_diff.sh`: six carts, 30 chain samples each, 180 of 180 equal,
 9 s. Not covered: the autopilot input script, audio decode state, pixels.
+
+Q17: a recorded input movie (`scripts/movies/q17_inputs.txt`, 120 hex masks) is
+replayed by `runner --movie` and by `scripts/wasm_diff.mjs --movie` (through
+`lila_input_set`). Measured: after 120 frames the 2MB images are identical
+(0 differing bytes) and seven carts give the same 64-bit hash on both tiers at
+84 of 84 chain samples. 6 of the 31 corpus carts actually read input (diff_garr,
+micro, demo19, demo17, delay, voidrunner); the trap is that `ADDR_INPUT` lives in
+the hashed image, so a naive "movie vs no input" test flags all 31. Teeth flips
+one mask bit for the guest only: `E_WASM_DIFF_MOVIE`. Still out: the autopilot
+path, the audio plane, pixels.
