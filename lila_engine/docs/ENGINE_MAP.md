@@ -638,6 +638,39 @@ All of it lives in `runtime/src/engine.zig` and runs inside `frame()`.
   `scene_world`. The parent cell format is `layout.ParentIdx` (`:173`):
   `0` is root, else `((type << 9) | slot) + 1`.
 
+### `opt::render`'s per-frame cost, and the cache that was REJECTED (Q11)
+
+The per-frame `opt::render` stage is the analytic plane's build + frame inside
+`engine.frame()` (`lila_mosaic.buildFromDrawq` + `frameFromDrawq`, or the T4
+`frameFromSoa`). It is instrumented behind `--profile` (`opt::render: … ms`,
+plus a build split and an input-hash probe); the counters are module state and
+never hashed.
+
+Measured on this sandbox (2026-12-14, medians of one run each):
+
+| cart / command | frame | `opt::render` | share | input repeats |
+|---|---|---|---|---|
+| `turbo_rush_sim.libyte --boot mosaic --seed 7 --frames 300` | 0.544 ms | **0.0001 ms/frame** (0.04 ms total) | 0.02% | 299/300 frames |
+| `rf_flood.libyte --frames 120` | 0.053 ms | **0.012 ms/frame** (1.50 ms total) | ~23% | 93/120 frames |
+
+Turbo frames 0 / 150 / 299: 0.0002 / 0.0001 / 0.0002 ms of `opt::render` in a
+0.667 / 0.409 / 0.506 ms frame. Flood frames 0 / 60 / 119: 0.0280 (cold) /
+0.0118 / 0.0122 ms of `opt::render` in a 0.101 / 0.050 / 0.052 ms frame.
+
+**No incremental cache was added, and that is the result.** Reasons, all
+measured: (1) on the heavy demo only the BUILD can be skipped and it is
+**0.002 ms/frame** of the 0.012; the frame part (0.010 ms/frame) writes the
+rows the host reads and cannot be skipped safely; (2) hashing the exact input
+(every drawq row's bytes) costs **0.0029 ms/frame** — more than the build it
+would skip, so the cache would be slower than the work it removes; (3) on
+turbo `opt::render` is 0.0001 ms/frame, so nothing is left to win. The
+existing temporal tile cache in the display tail (`present.zig`, T1) already
+handles repeated output; this stage is not the bottleneck.
+
+The measurement is repeatable with the command in the table plus `--profile
+--timings`: the profile prints `opt::render: … ms`, `opt::render build: …
+ms`, and `input hash: … ms, same-as-previous N/M frames`.
+
 Separate from the flat solids list: the host-side spatial scan used by
 `OP_SPATSCAN` (`runtime/src/spatial.zig:209` `runScan`, `:561`
 `runScanMerged`) and the standalone grid (`runtime/src/spatial_grid.zig:28`).

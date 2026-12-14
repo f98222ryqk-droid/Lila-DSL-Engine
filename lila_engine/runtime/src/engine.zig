@@ -29,6 +29,19 @@ pub var prof_fn_ns: [c.MAX_FNS]u64 = [_]u64{0} ** c.MAX_FNS;
 pub var prof_fn_calls: [c.MAX_FNS]u64 = [_]u64{0} ** c.MAX_FNS;
 pub var prof_integ_ns: u64 = 0;
 pub var prof_integ_calls: u64 = 0;
+/// Q11: opt::render — the analytic plane's per-frame build (`buildFromDrawq`
+/// / `buildFromSoa`) plus its frame (`frameFromDrawq` / `frameFromSoa`).
+/// Wall clock, only accumulated when the profiler is on. Module state.
+pub var prof_opt_ns: u64 = 0;
+pub var prof_opt_calls: u64 = 0;
+pub var prof_opt_build_ns: u64 = 0;
+// Q11 measurement: does the build's INPUT repeat between frames? One hash of
+// the drawq rows per frame, and a count of frames whose hash equalled the
+// previous frame's. Profiled runs only; module state, never hashed.
+pub var prof_opt_hash_ns: u64 = 0;
+pub var prof_opt_same: u64 = 0;
+pub var prof_opt_prev_hash: u64 = 0;
+pub var prof_opt_last_ns: u64 = 0;
 
 pub inline fn nowNs() u64 {
     // wasm32-freestanding has no clock: the profiler degrades to call
@@ -251,6 +264,28 @@ pub fn frame() void {
     // and a host that reads it fails the run (dropped draws are corruption,
     // not degradation — the manifest's capacities are hard ring limits).
     const mb = @import("lila_mosaic.zig");
+    // Q11 measurement: hash the build's input (every drawq row's bytes) and
+    // count the frames whose input equals the previous frame's.
+    if (prof_on) {
+        const h_t0 = nowNs();
+        var h: u64 = 1469598103934665603;
+        const nsl = drawq_plane.slotCount_all();
+        var sl: u32 = 0;
+        while (sl < nsl) : (sl += 1) {
+            const k = drawq_plane.slotKind(sl);
+            const c2 = drawq_plane.slotCount(sl);
+            h = (h ^ k) *% 1099511628211;
+            h = (h ^ c2) *% 1099511628211;
+            for (drawq_plane.slotRows(sl)) |r| {
+                const rb = std.mem.asBytes(&r);
+                for (rb) |by| h = (h ^ by) *% 1099511628211;
+            }
+        }
+        if (h == prof_opt_prev_hash) prof_opt_same +%= 1;
+        prof_opt_prev_hash = h;
+        prof_opt_hash_ns +%= nowNs() -| h_t0;
+    }
+    const opt_t0: u64 = profEnter();
     if (mb.soaBound()) {
         // v88 T4: the zero-copy path — the bound slots' rows read
         // straight from the DENSE entity plane (buildFromSoa), the
@@ -271,7 +306,9 @@ pub fn frame() void {
             // hashed) — lila_c surfaces it, the runner fails the run
             c.drawq_overflow_slot = drawq_plane.overflowSlot();
         } else {
+            const b_t0: u64 = profEnter();
             const rc = mb.buildFromDrawq();
+            if (prof_on) prof_opt_build_ns +%= nowNs() -| b_t0;
             if (rc != mb.ERR_OK) {
                 c.drawq_overflow_slot = -3; // the bridge's named code path
                 c.drawq_bridge_rc = rc;
@@ -289,6 +326,12 @@ pub fn frame() void {
     } else {
         c.drawq_overflow_slot = -1;
         c.drawq_bridge_rc = 0;
+    }
+    // Q11: the opt::render stage's own wall clock (profiled frames only).
+    if (prof_on) {
+        prof_opt_last_ns = nowNs() -| opt_t0;
+        prof_opt_ns +%= prof_opt_last_ns;
+        prof_opt_calls +%= 1;
     }
 
     // decay screen-shake (bumped by the SHAKE opcode during updates)

@@ -3426,3 +3426,25 @@ clean, 0 findings**.
 messages, and the teeth (a flipped expectation fails by name:
 `FAIL f001_math.ts did not behave`). The 9 demo examples still build
 byte-identically.
+
+## Q11 — opt::render's cost, and the cache that was rejected (2026-12-14)
+
+**Measured first.** `opt::render` (the analytic plane's build + frame in
+`engine.frame()`) now reports behind `--profile`: total ns, a build split, and
+an input-hash probe.
+
+Turbo (`--boot mosaic --seed 7 --frames 300`): frames 0/150/299 read 0.0002 /
+0.0001 / 0.0002 ms of `opt::render` in 0.667 / 0.409 / 0.506 ms frames; 300
+frames total 0.04 ms = **0.0001 ms/frame** (0.544 ms/frame overall); input
+identical in **299/300** frames.
+
+Flood (`--frames 120`): frames 0/60/119 read 0.0280 (cold) / 0.0118 / 0.0122
+ms in 0.101 / 0.050 / 0.052 ms frames; 1.50 ms total = **0.012 ms/frame** (~23%
+of the frame), build **0.002 ms/frame**, input hash **0.0029 ms/frame**, input
+identical in **93/120** frames.
+
+**Decision: no cache.** Only the build can be skipped (0.002 of 0.012
+ms/frame); hashing the exact input costs 0.0029 ms/frame, more than the work it
+would remove; turbo has nothing to win. The display tail's temporal tile cache
+(T1) already covers repeated output. Numbers and the reason are in
+`docs/ENGINE_MAP.md`; no hash was re-recorded.

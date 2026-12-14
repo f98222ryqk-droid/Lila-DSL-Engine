@@ -1784,3 +1784,59 @@ with a position, never a panic); and the teeth: a copy of the table with one
 
 The 9 hand-written TS examples still build byte-identically (`demo/front/`
 `.libyte` files unchanged), and `test_front_ts.sh` is PASS.
+
+## SLICE (2026-12-14) — Q11: opt::render's cost, and the cache that was rejected
+
+### The measurement (first, as asked)
+
+`opt::render` here is the analytic plane's per-frame build + frame inside
+`engine.frame()` (`lila_mosaic.buildFromDrawq` + `frameFromDrawq`, or the T4
+`frameFromSoa`). It is now instrumented behind `--profile`: total ns, a build
+split, and an input-hash probe (does the drawq row bytes repeat?), all module
+state and never hashed.
+
+Turbo (`turbo_rush_sim.libyte --boot mosaic --seed 7 --frames 300 --profile
+--timings`), three named frames:
+
+| frame | whole frame | `opt::render` |
+|---|---|---|
+| 0 | 0.667 ms | 0.0002 ms |
+| 150 | 0.409 ms | 0.0001 ms |
+| 299 | 0.506 ms | 0.0002 ms |
+
+Totals: 300 frames in 163.242 ms (**0.544 ms/frame**), scheduled 56.95 ms
+(0.190 ms/frame), `opt::render` **0.04 ms total = 0.0001 ms/frame** (0.1% of
+scheduled), build 0.00 ms, input hash 0.04 ms, **input identical to the
+previous frame in 299/300 frames**.
+
+Flood (`rf_flood.libyte --frames 120 --profile --timings`):
+
+| frame | whole frame | `opt::render` |
+|---|---|---|
+| 0 (cold) | 0.101 ms | 0.0280 ms |
+| 60 | 0.050 ms | 0.0118 ms |
+| 119 | 0.052 ms | 0.0122 ms |
+
+Totals: 120 frames in 6.313 ms (**0.053 ms/frame**), scheduled 2.62 ms
+(0.022 ms/frame), `opt::render` 1.50 ms = **0.012 ms/frame** (57% of
+scheduled, ~23% of the whole frame), build **0.002 ms/frame**, input hash
+0.35 ms = 0.0029 ms/frame, **input identical in 93/120 frames**.
+
+### The decision: NO cache, measured and rejected
+
+1. On the heavy demo only the BUILD is a candidate, and it is 0.002 ms/frame
+   of the 0.012. The frame part (0.010 ms/frame) writes the rows the host
+   reads and cannot be skipped safely.
+2. The exact-input key (every drawq row's bytes) costs **0.0029 ms/frame** to
+   hash — more than the build it would skip. The cache would make the demo
+   slower, not faster.
+3. On turbo `opt::render` is 0.0001 ms/frame (299/300 frames have identical
+   input), so there is nothing to win even with a free key.
+
+Nothing computed changed, so no hash was re-recorded: state gate 90/90 + 9/9,
+seed 7 `0x10C40DB5022A35A5`. The instrumentation is the only code change; it
+adds one `nowNs` pair per profiled frame and three `std.debug` lines.
+
+The command in the table plus `--profile --timings` reproduces every number:
+the profile prints `opt::render: … ms`, `opt::render build: … ms`, and
+`input hash: … ms, same-as-previous N/M frames`.

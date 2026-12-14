@@ -1192,7 +1192,10 @@ pub fn main(init: std.process.Init) !void {
         if (timings_flag) sim_ns_total +|= frame_dt;
         if (timings_flag and (frame == 0 or frame == frames / 2 or frame == frames - 1)) {
             const ms: f64 = @as(f64, @floatFromInt(frame_dt)) / 1e6;
-            std.debug.print("turbo timing f={d} ms={d:.3}\n", .{ frame, ms });
+            const dot_ns: u64 = engine.prof_opt_last_ns;
+            std.debug.print("turbo timing f={d} ms={d:.3} opt_ms={d:.4}\n", .{
+                frame, ms, @as(f64, @floatFromInt(dot_ns)) / 1e6,
+            });
         }
         // the row colour probe: draw frame 0, then measure the rows it built.
         // The probe exits by itself: 0 clean, 3 when it finds under three
@@ -1799,6 +1802,21 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("  scheduled total: {d:.2} ms ({d:.3} ms/frame)\n", .{
             @as(f64, @floatFromInt(total_ns)) / 1e6,
             @as(f64, @floatFromInt(total_ns)) / 1e6 / @as(f64, @floatFromInt(frames -| start_frame)),
+        });
+        // Q11: the analytic plane's own cost (build + frame), outside the
+        // scheduled fns. This is the number the incremental-cache decision
+        // is made from.
+        std.debug.print("  opt::render: {d} frames  {d:.2} ms  ({d:.3} ms/frame, {d:.1}% of scheduled)\n", .{
+            engine.prof_opt_calls,
+            @as(f64, @floatFromInt(engine.prof_opt_ns)) / 1e6,
+            @as(f64, @floatFromInt(engine.prof_opt_ns)) / 1e6 / @as(f64, @floatFromInt(@max(engine.prof_opt_calls, 1))),
+            @as(f64, @floatFromInt(engine.prof_opt_ns)) / @as(f64, @floatFromInt(total_ns)) * 100.0,
+        });
+        std.debug.print("  opt::render build: {d:.2} ms ({d:.3} ms/frame) | input hash: {d:.2} ms, same-as-previous {d}/{d} frames\n", .{
+            @as(f64, @floatFromInt(engine.prof_opt_build_ns)) / 1e6,
+            @as(f64, @floatFromInt(engine.prof_opt_build_ns)) / 1e6 / @as(f64, @floatFromInt(@max(engine.prof_opt_calls, 1))),
+            @as(f64, @floatFromInt(engine.prof_opt_hash_ns)) / 1e6,
+            engine.prof_opt_same, engine.prof_opt_calls,
         });
     }
 
