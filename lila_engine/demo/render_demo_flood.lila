@@ -1,8 +1,20 @@
-// render_demo_flood.lila — the render_demo.lila FLOOD TWIN (the negative
-// test): 100 live Orbs against the orbs ring's HARD cap of 64. Every frame
-// the draw fns append 100 rows; the plane latches the slot and the runner
-// FAILS THE RUN (exit 4) — dropped draws are corruption, not degradation
-// (docs/OPT_RENDER.md section 8, the manifest's capacities are law).
+// render_demo_flood.lila — the render_demo.lila FLOOD TWIN (the POSITIVE
+// stress case): 100 live Orbs per frame through the orbs ring, plus the four
+// beams, four walls and the spark — 109 rows a frame, all drawn.
+//
+// The orbs ring is declared at 192, not 64: the manifest's capacities are the
+// author's DECLARED ceiling, and a ceiling under the cart's own scene refuses
+// rows at the drawq write, latches, and skips the whole analytic leg (the
+// demo then draws nothing at all — measured 2026-12-14: 109 submitted, 73
+// accepted, 36 refused, 0 rows staged).
+//
+// 192 holds the scene: a 900-frame run stays at 109 rows a frame with
+// `overflow slot -1` (measured). The ring keeps 92 rows of headroom for the
+// `#fire` spawn (one Orb per 12 frames while the key is held).
+//
+// The overflow law keeps its own cart: demo/render_demo_overflow.lila (2 orbs
+// against a 1-row ring) MUST latch and exit 4. Dropped draws are corruption,
+// not degradation (docs/OPT_RENDER.md section 8).
 //
 // A real game drives the analytic draw plane from its own draw fns
 // (docs/OPT_RENDER.md section 8): one `drawq(#arch, x, y, z, r, tok, rgba)`
@@ -13,8 +25,9 @@
 // Q8.8 half-length (2.5 -> 640), the box's r is the uniform half-extent
 // (0.5 — the bridge-truth subtest pins both laws bit-exactly).
 //
-// The rings are HARD limits: beams cap 16, walls cap 16, orbs cap 64. The
-// flood twin (demo/render_demo_flood.lila) exceeds them and MUST latch.
+// The rings are HARD limits: beams cap 16, walls cap 16, orbs cap 192 here
+// (the flood twin floods the ring and draws all 109 rows a frame). The
+// overflow law has its own cart: demo/render_demo_overflow.lila MUST latch.
 //
 // Both tiers append through the ONE lila_drawq leaf, so the plane is
 // tier-identical by construction — scripts/render_demo_e2e.sh proves it
@@ -38,11 +51,11 @@ entity Wall { x: fixed  y: fixed  z: fixed }
 // The manifest: ALL FOUR kinds ride the drawq wire. Capacities are the
 // ring ceilings the checker AND the loader both enforce.
 render #scene {
-  prim sphere   orbs   (64);
+  prim sphere   orbs   (192);
   prim capsule  beams  (16);
   prim box      walls  (16);
   prim glow     sparks (32);
-  max_prims: 224;
+  max_prims: 320;
   tile: 32;
 }
 
@@ -68,9 +81,9 @@ fn init() {
     spawn Beam { x: 43.5 + i * 3.0  y: 32.0  z: 4.0  phase: i * 0.8 };
     i = i + 1;
   }
-  // THE FLOOD: 100 orbs against the orbs ring's HARD cap of 64 — every
-  // frame appends 100 rows and the plane MUST latch (dropped draws are
-  // corruption, not degradation; the runner fails the run on the latch)
+  // THE FLOOD: 100 orbs every frame, all of them drawn — the orbs ring is
+  // declared 192 so the scene fits it (a ring smaller than the scene would
+  // refuse rows at the drawq write and skip the analytic leg entirely)
   let j = 0;
   while (j < 100) {
     spawn Orb { x: 8.0 + j * 0.8  y: 16.0  z: 12.0  r: 1.0 };

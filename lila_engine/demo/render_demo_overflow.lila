@@ -1,0 +1,39 @@
+// render_demo_overflow.lila — the OVERFLOW NEGATIVE (the rings are law).
+//
+// Two Orbs against a ONE-row orbs ring: the second append is REFUSED at the
+// drawq write, the plane latches slot 0, and the runner FAILS THE RUN (exit
+// 4) — dropped draws are corruption, not degradation (docs/OPT_RENDER.md
+// section 8; the checker AND the loader enforce the declared capacities).
+//
+// This cart exists so the law has a cart that cannot accidentally be sized
+// to fit: demo/render_demo_flood.lila is the POSITIVE stress case (109 real
+// rows a frame), and it must never latch.
+//
+// The runner prints the stage's own numbers on the latch:
+//   drawq plane: OVERFLOW latched (slot 0, bridge rc 0) — …
+//   drawq plane: rows submitted 3, accepted 2, rejected 1 — per slot …
+game { title: "DRAWQ OVF"  width: 96  height: 64  wrap: false }
+
+global { t: u16 = 0 }
+
+entity Orb { x: fixed  y: fixed  z: fixed  r: fixed }
+
+render #scene {
+  prim sphere orbs (1);
+  max_prims: 8;
+  tile: 32;
+}
+
+fn init() {
+  cam3(48.0, 32.0, -6.0, 0, 0);
+  spawn Orb { x: 42.0  y: 32.0  z: 6.0  r: 1.0 };
+  spawn Orb { x: 54.0  y: 32.0  z: 6.0  r: 1.0 };
+}
+
+fn update() {
+  t = t + 1;
+}
+
+fn draw(e: Orb) { drawq(#orbs, e.x, e.y, e.z, e.r, 0, 0x8844CCFF); }
+
+fn draw() {}

@@ -1330,6 +1330,27 @@ pub fn main(init: std.process.Init) !void {
     // module refused — ERR_LIMIT_DRAWQ's staging twin).
     if (c.drawq_overflow_slot >= 0 or c.drawq_bridge_rc < 0) {
         std.debug.print("drawq plane: OVERFLOW latched (slot {d}, bridge rc {d}) — the render manifest's ring cap was exceeded; dropped rows are corruption, not degradation\n", .{ c.drawq_overflow_slot, c.drawq_bridge_rc });
+        // The DRAWQ WRITE stage's own numbers: what the draw fns submitted,
+        // what landed, what the ring refused. A failing run must say where
+        // the rows died instead of leaving the render path looking empty.
+        var sub: u32 = 0;
+        var acc: u32 = 0;
+        var rej: u32 = 0;
+        var bs: u32 = 0;
+        const nsl = drawq_plane.slotCount_all();
+        var sbuf: [512]u8 = undefined;
+        var sw: usize = 0;
+        while (bs < nsl) : (bs += 1) {
+            const at = drawq_plane.slotAttempts(bs);
+            const landed = drawq_plane.slotCount(bs);
+            const refused = drawq_plane.slotRefusals(bs);
+            sub += at;
+            acc += landed;
+            rej += refused;
+            const piece = std.fmt.bufPrint(sbuf[sw..], " slot{d}={d}/{d}/{d}", .{ bs, at, landed, refused }) catch sbuf[sw..0];
+            sw += piece.len;
+        }
+        std.debug.print("drawq plane: rows submitted {d}, accepted {d}, rejected {d} — per slot submitted/accepted/rejected:{s}\n", .{ sub, acc, rej, sbuf[0..sw] });
         std.process.exit(4);
     }
 

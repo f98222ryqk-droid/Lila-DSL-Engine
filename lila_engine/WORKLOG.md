@@ -700,6 +700,11 @@ call is never reached in the 60-frame runner boot, so no sample is printed;
 the curve itself is the same fixed code path as the other ten.
 No golden or test had baked the flat value: state/snapshot goldens unchanged.
 
+**CLOSED (2026-12-14):** the reason it was never reached is measured below
+("The flood demo reaches the drawq stage"). The cart's orbs ring was smaller
+than its own scene; it now draws 109 rows a frame and its `drawq`/`anim`
+calls run.
+
 ### Milestone 6.10 — probe flag; flood unexplainable under the latch
 - `animprobe`, `drawprobe`, `animdbg` now print ONLY with `--probe`
   (off by default); gate scripts pass it. Normal runner output is unchanged.
@@ -709,6 +714,13 @@ No golden or test had baked the flat value: state/snapshot goldens unchanged.
   intended flood behavior, not a cart bug: OPEN ISSUE — the latch aborts
   the run, so its curve cannot be sampled without changing the runner's
   latch policy.
+
+  **CLOSED (2026-12-14) — and the "frame 16" figure does not reproduce:**
+  measured on the cart as it stood, the latch is on the FIRST frame
+  (`--frames 1` exits 4; submitted 109, accepted 73, refused 36). The demo
+  was the negative test by construction and could never draw; it is now the
+  positive flood demo (ring 192) and the latch law lives in
+  `demo/render_demo_overflow.lila`. See the new milestone at the end.
 - Declarative UI (vbox/hbox/anchor): NOT STARTED this turn.
 
 ### Milestone 6.11 — declarative UI first slice — GREEN
@@ -3061,3 +3073,57 @@ both caches; `npx playwright install chromium` plus the hdrp gate's own
 `npm i webgpu` (and a `chrome-linux -> chrome-linux64` symlink, the probe's
 path) put them back. With them missing the WGSL legs fail by environment,
 not by code.
+
+## The flood demo reaches the drawq stage (2026-12-14)
+
+**The bug:** `render_demo_flood` drew nothing. It was not a render bug and not
+a missing `drawq` call. The cart declared a 64-row orbs ring and submitted 100
+orbs: the 65th append was refused at the DRAWQ WRITE, the plane latched slot 0,
+and `engine.frame` skipped the whole analytic leg behind its own
+`drawq_plane.overflowed()` guard. Zero rows were staged, the runner exited 4
+before the dump and the PPM, so no frame was ever written.
+
+Measured per stage (1 frame, before the fix; the runner now prints the drawq
+write's own numbers on a refusal):
+
+| stage | rows in | rows out | where the rest died |
+|---|---|---|---|
+| drawq write (capture) | 109 | 73 | 36 orbs refused by the 64-row ring |
+| analytic staging (`buildFromDrawq`) | 73 | 0 | the engine skips the leg on a latch |
+| cull / tile clamp / tangent cone | 0 | 0 | the modern Mosaic kernel's stages; this cart's drawq feed does not call it |
+| frame | 0 | 0 px | the run exits 4 before the dump and the PPM |
+
+Per slot (submitted/accepted/refused): orbs 100/64/36, beams 4/4/0, walls
+4/4/0, sparks 1/1/0. The cart's own numbers: 100 Orbs + 4 Beams + 4 Walls +
+1 spark = 109 rows a frame.
+
+**Root cause (one sentence):** the demo's declared ring was smaller than its
+own scene, so the drawq write refused 36 of its rows and the latch made the
+engine discard the other 73.
+
+**Fix:** `demo/render_demo_flood.lila` declares `prim sphere orbs (192)` and
+`max_prims: 320` (the rings' sum must not exceed the plane budget). The cart
+is now the POSITIVE stress case. The overflow law keeps its own cart,
+`demo/render_demo_overflow.lila` (2 orbs against a 1-row ring: 2/1/1, exit 4,
+latch at slot 0). `scripts/render_demo_e2e.sh` leg 1/4 runs that cart with the
+same assertion (exit 4 + the named latch).
+
+**Instrumentation (measurement, not a bypass):** `drawq_plane` counts per-slot
+`attempts` and `refusals` (vm-internal statics, wiped per frame, never hashed);
+`attempts == counts + refusals` is the plane's own law. On a refusal the runner
+prints `drawq plane: rows submitted N, accepted N, rejected N — per slot
+submitted/accepted/rejected: …` after the latch line.
+
+**Proof:** `scripts/test_auto_render.sh` leg 4 — the flood cart runs clean
+(exit 0), the DQPL dump carries 109 rows, the 96x64 PPM has 2503 distinct
+colours; 900 frames stay at 109 rows with `overflow slot -1`. Leg 4b (the
+corruption) rebuilds the same cart with `prim sphere orbs (64)`: exit 4, the
+latch line names slot 0, the counts are exactly 109/73/36, and no dump is
+written. The leg checks its own `sed` changed the file, so it cannot go
+vacuous. 30 checks, PASS.
+
+**Found on the way:** `scripts/render_demo_e2e.sh` stops at leg 3/4 in this
+checkout because `runtime/src/test_render_demo.zig` is not in the tree
+(pre-existing; the leg this slice changed, 1/4, passes). The tile clamp and
+tangent-cone stages are the modern kernel's; this cart's rows never reach them
+in either state (0 measured, not assumed).

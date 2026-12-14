@@ -80,7 +80,12 @@ callbacks). Every piece is covered by a gate script and the two hash goldens.
   exists; a plain default build will fail the goldens.
 - **`scripts/build_engine.sh` ends with a missing `src/map_print.zig` step.**
   The runner and wasm still build; only the map print fails.
-- **`render_demo_flood` curve issue** is accepted and still open.
+- **`render_demo_flood`: FIXED (2026-12-14).** The cart declared a 64-row
+  orbs ring for a 100-orb scene, so 36 rows were refused at the drawq write,
+  the plane latched, and the engine skipped the whole analytic leg — the demo
+  drew nothing and its `drawq`/`anim` calls never ran. The ring is now 192
+  (109 rows a frame, all drawn); the latch law has its own cart
+  (`demo/render_demo_overflow.lila`). See the last slice.
 
 ## Pictures to look at
 
@@ -1108,3 +1113,78 @@ ALL GREEN · `test_opt_render_modern.sh` PASS (RG10 0/4608) ·
 `test_mosaic_hdrp.sh` PASS (WGSL 900,000 bytes, diff 0) ·
 `test_turbo_rush_mosaic.sh` PASS (seed 7 `0x10C40DB5022A35A5` twice) ·
 `run_diff.sh --all` **PASS 31, FAIL 0** · `test_spawn_stack.sh` PASS (2 legs).
+
+---
+
+## SLICE (2026-12-14) — the flood demo reaches the drawq stage and draws
+
+`render_demo_flood` drew nothing. It was not a render bug and not a missing
+drawq call: the cart declared a 64-row orbs ring and submitted 100 orbs.
+The 65th append was refused at the DRAWQ WRITE, the plane latched, and
+`engine.frame` skipped the whole analytic leg (its own `overflowed()` guard),
+so zero rows were staged and the run exited 4 before any frame was written.
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| the flood demo's ring fits its own scene (192, not 64) | this commit | `render_demo_flood.lila`, 30 frames: **109 rows** at the drawq write (100 orbs + 4 beams + 4 walls + 1 spark), `overflow slot -1`, 96x64 frame with **2503 distinct colours**, exit 0; 900 frames stay at 109 rows. Corruption (ring back to 64): 109 submitted / 73 accepted / **36 refused**, exit 4, latch at slot 0, no dump | `scripts/test_auto_render.sh` (leg 4 + 4b) |
+
+### Per-stage numbers (measured, 1 frame, before the fix)
+
+| stage | rows in | rows out | where the rest died |
+|---|---|---|---|
+| drawq write (capture) | 109 | 73 | **36 orbs refused by the 64-row ring** |
+| analytic staging (`buildFromDrawq`) | 73 | **0** | the engine skips the leg when the plane overflowed |
+| cull / tile clamp / tangent cone | 0 | 0 | those stages belong to the modern Mosaic kernel, which this cart's drawq feed does not call — 0 rows reached them |
+| frame written | 0 | 0 px | the runner exits 4 before the dump and the PPM |
+
+Per slot: orbs `100/64/36`, beams `4/4/0`, walls `4/4/0`, sparks `1/1/0`
+(submitted/accepted/refused). After the fix the same cart is 109/109/0, and
+the frame is 96x64 at 2503 distinct colours. The overflow cart
+(`render_demo_overflow.lila`, 2 orbs against a 1-row ring) is `2/1/1`, exit 4.
+
+### Root cause, one sentence
+
+The demo's declared ring was smaller than its own scene, so the drawq write
+refused 36 of its rows and the latch made the engine discard the other 73.
+
+### What changed
+
+- `demo/render_demo_flood.lila`: `prim sphere orbs (192)`, `max_prims: 320`
+  (the sum of the rings must not exceed the plane budget). It is now the
+  POSITIVE stress case (109 rows a frame, all drawn).
+- `demo/render_demo_overflow.lila` (new): 2 orbs against a 1-row ring — the
+  overflow law keeps a cart that cannot accidentally be sized to fit.
+- `scripts/render_demo_e2e.sh` leg 1/4 now runs that cart (same assertion:
+  exit 4 + the named latch).
+- `runtime/src/drawq_plane.zig`: per-slot `attempts` / `refusals` counters
+  (vm-internal statics, never hashed, wiped per frame). The plane's own law:
+  `attempts == counts + refusals`.
+- `runtime/src/runner.zig`: a refused frame now prints the DRAWQ WRITE stage's
+  own numbers — `drawq plane: rows submitted N, accepted N, rejected N — per
+  slot submitted/accepted/rejected: …` — instead of only the latch line.
+- `scripts/test_auto_render.sh` leg 4 + 4b: the flood cart must run clean with
+  a nonzero row count and a non-empty frame; the same cart with a 64-row ring
+  must fail by name at slot 0 with 109/73/36 and write no dump. The leg checks
+  that its own `sed` changed the file (no vacuous corruption).
+
+### Not proven / found on the way
+
+- The tile clamp and tangent-cone stages are the modern Mosaic kernel's; this
+  cart's rows take the analytic feed (`buildFromDrawq`/`frameFromDrawq`), so
+  no row reaches them in either state. 0 is measured, not assumed.
+- `scripts/render_demo_e2e.sh` stops at leg 3/4 in this checkout because
+  `runtime/src/test_render_demo.zig` is absent from the tree (pre-existing;
+  leg 1, the one this slice changed, passes).
+- The frame was opened: horizon, ground, four capsule beams, the glow spark
+  and the orb specks. The orbs are small at that distance; the demo's framing
+  is unchanged by this slice.
+
+### Gates after the fix
+
+`cargo test --release` **382 + 195 = 577 passed, 0 failed** (3 ignored) ·
+`test_state_gate.sh` **90/90** hashes + **9/9** snapshots · `test_fp_rules.sh`
+PASS · `test_front_ts.sh` PASS · `render_gate.sh --strict` ALL GREEN ·
+`test_opt_render_modern.sh` PASS (RG10 0/4608) · `test_mosaic_hdrp.sh` PASS ·
+`test_turbo_rush_mosaic.sh` PASS (seed 7 `0x10C40DB5022A35A5` twice) ·
+`run_diff.sh --all` **PASS 31, FAIL 0** · `test_auto_render.sh` **30 checks**
+PASS · `test_spawn_stack.sh` PASS · `test_ts_drawq_arena.sh` PASS.

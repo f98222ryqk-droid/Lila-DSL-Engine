@@ -39,19 +39,23 @@ if [ ! -x "$LILAC" ]; then echo "lilac not built: (cd compiler && cargo build --
 OUT="$ROOT/build/render_demo_e2e"
 rm -rf "$OUT"; mkdir -p "$OUT"
 
-echo "== 1/4 RINGS: the flood twin MUST latch (the negative law) =="
+echo "== 1/4 RINGS: the overflow negative MUST latch (the negative law) =="
+# v93: the flood cart is the POSITIVE stress case (109 rows a frame, all
+# drawn); the latch law has its own cart — 2 orbs against a 1-row ring.
+# test_auto_render.sh's flood leg carries the same law; both must stay loud.
 "$LILAC" build "$ROOT/demo/render_demo.lila" -o "$OUT/demo.libyte" >/dev/null
 "$LILAC" build "$ROOT/demo/render_demo_flood.lila" -o "$OUT/flood.libyte" >/dev/null
+"$LILAC" build "$ROOT/demo/render_demo_overflow.lila" -o "$OUT/overflow.libyte" >/dev/null
 ( cd "$RUNTIME" && "$ZIG" build-exe src/runner.zig -O ReleaseSafe -lc -femit-bin="$OUT/runner" ) >/dev/null
 set +e
-"$OUT/runner" "$OUT/flood.libyte" --frames 30 --noauto > "$OUT/flood.log" 2>&1
+"$OUT/runner" "$OUT/overflow.libyte" --frames 30 --noauto > "$OUT/flood.log" 2>&1
 FLOOD_RC=$?
 set -e
 [ "$FLOOD_RC" -eq 4 ] \
-  || { echo "RINGS FAILED: the flood cart exited $FLOOD_RC (expected 4 — the overflow latch)"; exit 1; }
+  || { echo "RINGS FAILED: the overflow cart exited $FLOOD_RC (expected 4 — the overflow latch)"; exit 1; }
 grep -q "OVERFLOW latched (slot 0" "$OUT/flood.log" \
   || { echo "RINGS FAILED: the latch message is missing"; exit 1; }
-echo "  100 orbs against the 64-row ring: latched, run failed loudly (exit 4)"
+echo "  2 orbs against the 1-row ring: latched, run failed loudly (exit 4)"
 
 echo "== 2/4 PLANE: the dump (the last frame's rows, DQPL) =="
 "$OUT/runner" "$OUT/demo.libyte" --frames 90 --noauto --dump-drawq "$OUT/plane.dq" > "$OUT/demo.log" 2>&1

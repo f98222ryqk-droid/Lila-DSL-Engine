@@ -134,6 +134,11 @@ var n_slots: u32 = 0;
 var kinds: [MAX_SLOTS]u8 = @splat(0);
 var caps: [MAX_SLOTS]u32 = @splat(0);
 var counts: [MAX_SLOTS]u32 = @splat(0);
+/// Diagnostic counters (never hashed, never snapshotted, wiped per frame):
+/// appends ATTEMPTED and REFUSED per slot. `counts` stays what landed, so
+/// `attempts == counts + refusals` is the plane's own law.
+var attempts: [MAX_SLOTS]u32 = @splat(0);
+var refusals: [MAX_SLOTS]u32 = @splat(0);
 /// bases[s] = the BYTE offset of slot s's ring in the DRAWQ section.
 var bases: [MAX_SLOTS + 1]u32 = @splat(0);
 var pool_bytes: u32 = 0;
@@ -145,6 +150,12 @@ var overflow_slot: i32 = -1;
 inline fn fail(code: i32, slot: u32) void {
     error_code = code;
     overflow_slot = @intCast(slot);
+}
+
+/// A refused append: latch the code AND count the slot's refusal.
+inline fn refuse(code: i32, slot: u32) void {
+    if (slot < MAX_SLOTS) refusals[slot] +%= 1;
+    fail(code, slot);
 }
 
 fn sectionBytes() u32 {
@@ -225,6 +236,8 @@ pub fn configure(new_kinds: []const u8, new_caps: []const u16, row_abi: u8) void
         bases[s] = acc_bytes;
         acc_bytes += cp * st;
         counts[s] = 0;
+        attempts[s] = 0;
+        refusals[s] = 0;
     }
     bases[n_slots] = acc_bytes;
 }
@@ -232,7 +245,11 @@ pub fn configure(new_kinds: []const u8, new_caps: []const u16, row_abi: u8) void
 /// The per-frame wipe (engine.zig calls it at frame start).
 pub fn beginFrame() void {
     var s: u32 = 0;
-    while (s < n_slots) : (s += 1) counts[s] = 0;
+    while (s < MAX_SLOTS) : (s += 1) {
+        counts[s] = 0;
+        attempts[s] = 0;
+        refusals[s] = 0;
+    }
     error_code = 0;
     overflow_slot = -1;
 }
@@ -242,6 +259,8 @@ pub fn resetOnLoad() void {
     n_slots = 0;
     error_code = 0;
     overflow_slot = -1;
+    @memset(&attempts, 0);
+    @memset(&refusals, 0);
 }
 
 /// Append one row to slot `slot`. `kind` is the spec's row kind (or
@@ -249,19 +268,20 @@ pub fn resetOnLoad() void {
 /// full arena latches ERR_LIMIT_OUT_ARENA; never a silent drop and never an
 /// out-of-bounds write.
 pub fn append(slot: u32, kind: u8, row: anytype) void {
+    if (slot < MAX_SLOTS) attempts[slot] +%= 1;
     if (slot >= n_slots) {
-        fail(c.ERR_LIMIT_OUT_ARENA, slot);
+        refuse(c.ERR_LIMIT_OUT_ARENA, slot);
         return;
     }
     const cnt = counts[slot];
     if (cnt >= caps[slot]) {
-        fail(c.ERR_LIMIT_OUT_ARENA, slot);
+        refuse(c.ERR_LIMIT_OUT_ARENA, slot);
         return;
     }
     const st = stride(slot);
     const off = bases[slot] + cnt * st;
     if (off + st > pool_bytes) {
-        fail(c.ERR_LIMIT_OUT_ARENA, slot);
+        refuse(c.ERR_LIMIT_OUT_ARENA, slot);
         return;
     }
     var buf: [64]u8 = [_]u8{0} ** 64;
@@ -307,6 +327,18 @@ pub fn slotKind(slot: u32) u8 {
 pub fn slotCount(slot: u32) u32 {
     if (slot >= n_slots) return 0;
     return counts[slot];
+}
+
+/// Appends ATTEMPTED to slot `slot` this frame (landed + refused).
+pub fn slotAttempts(slot: u32) u32 {
+    if (slot >= MAX_SLOTS) return 0;
+    return attempts[slot];
+}
+
+/// Appends REFUSED on slot `slot` this frame (ring full or arena full).
+pub fn slotRefusals(slot: u32) u32 {
+    if (slot >= MAX_SLOTS) return 0;
+    return refusals[slot];
 }
 
 /// The legacy uniform-ring typed reader. The row64 plane refuses to compile
