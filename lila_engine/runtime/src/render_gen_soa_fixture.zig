@@ -1,7 +1,7 @@
 //! ============================================================================
 //! generated_renderer.zig — opt::render v89 synthesis
 //! ============================================================================
-//! cart      : /workspace/chats/b6378d8d31f32875442c0c58/lila_engine/demo/render_sphere_soa.lila
+//! cart      : demo/render_sphere_soa.lila
 //! manifest  : #scene  hash 92b395795ab7eada
 //! kinds     : sphere+glow (a kind byte outside the declared set is a BadSpec at
 //!             build — the manifest IS the contract, RG5)
@@ -39,7 +39,7 @@
 //!
 //! THE STYLE PLANE: gr..ga carry the FUSED final color (style(winner) + additive glow) — different bits BY DESIGN, pinned by RG3's independent reference.
 //!
-//! GENERATED FILE — do not edit. Regenerate: lilac render /workspace/chats/b6378d8d31f32875442c0c58/lila_engine/demo/render_sphere_soa.lila -o <dir>
+//! GENERATED FILE — do not edit. Regenerate: lilac render demo/render_sphere_soa.lila -o <dir>
 //! Gate: runtime/src/test_render_gen.zig via scripts/render_gate.sh
 const std = @import("std");
 

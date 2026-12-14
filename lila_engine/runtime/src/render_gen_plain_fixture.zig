@@ -1,7 +1,7 @@
 //! ============================================================================
 //! generated_renderer.zig — opt::render v89 synthesis
 //! ============================================================================
-//! cart      : /workspace/chats/b6378d8d31f32875442c0c58/lila_engine/demo/render_sphere_plain.lila
+//! cart      : demo/render_sphere_plain.lila
 //! manifest  : #scene  hash 3b645b757f06923b
 //! kinds     : sphere+glow (a kind byte outside the declared set is a BadSpec at
 //!             build — the manifest IS the contract, RG5)
@@ -39,7 +39,7 @@
 //!
 //! THE STYLE PLANE: gr..ga are the legacy glow accumulation — bit-identical to generic (RG4).
 //!
-//! GENERATED FILE — do not edit. Regenerate: lilac render /workspace/chats/b6378d8d31f32875442c0c58/lila_engine/demo/render_sphere_plain.lila -o <dir>
+//! GENERATED FILE — do not edit. Regenerate: lilac render demo/render_sphere_plain.lila -o <dir>
 //! Gate: runtime/src/test_render_gen.zig via scripts/render_gate.sh
 const std = @import("std");
 
