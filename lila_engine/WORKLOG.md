@@ -34,16 +34,18 @@ Closest real gate used in its place for runtime changes:
 the runtime compile gate and record the missing `map_print.zig` step.
 
 Known ignored tests (pre-existing, from the compiler rounds):
-- lib: 1 ignored (`synth::tests::multi_skin_selection_cartridges_both_rigs`,
-  fixture `demo/forge_multirig/multirig.bin` absent — out of scope per rule 6).
+- lib: 0 ignored. `synth::tests::multi_skin_selection_cartridges_both_rigs`
+  was un-ignored in v96 (it builds its own `multirig.bin` beside its `.gltf`;
+  the ignore reason was stale, and the real fault was the CWD buffer lookup).
 - bin: 2 ignored (`mesh_import_two_doors_bake_identical_bytes`,
   `mesh_name_selector_lands_identical_bytes` — `pyr.bin` absent).
 
 ### What the zip does and does not contain
 - Present: 38 runtime sources, 65 demo `.lila` carts, the full compiler.
 - Absent: **every** `runtime/src/test_*.zig`, `runtime/src/aot_all.zig`,
-  `runtime/src/map_print.zig`, `test_v23_fixture.libyte`, `pyr.bin`,
-  `multirig.bin`.
+  `runtime/src/map_print.zig`, `test_v23_fixture.libyte`, `pyr.bin`.
+- Since v96: `demo/forge_multirig/multirig.bin` **is** carried (1184 B, the
+  scene's one buffer, decoded from the demo's own `multirig.gltf` data URI).
 - Consequence: the engine test gate, the AOT differential gate and the render
   gate's actual test step **cannot run in this checkout**. Any runtime change
   can only be proven to *compile* (wasm + runner) and by new standalone
@@ -3183,3 +3185,53 @@ the sim).
 **Not proven:** no kerning, one colour per row, the HUD is a screen-space
 overlay (no 3D occlusion), and the speed's source is a global read by
 declaration order (the boot's `HUDG spdK=` line makes a drift visible).
+
+## Q7 — `forge_multirig` carries its buffer (2026-12-14)
+
+**Measured first.** The demo's own forge, run from the tree, was **exit 0**
+and its three outputs were **byte-identical** to the committed ones
+(`game.lilapak f30ca7ee…`, `game.lilamanifest 497a8685…`,
+`game.forgepack 2b0f319d…`). The demo was not broken: its scene is
+`multirig.glb` (buffer in the BIN chunk) and `multirig.gltf` embeds the same
+buffer as a `data:` URI, so no file of the demo names `multirig.bin`.
+
+**What was broken.** The one real reference sat in the ignored compiler test
+`synth::tests::multi_skin_selection_cartridges_both_rigs`. Run with
+`--ignored` it failed at `src/synth.rs:2294`:
+`line 1: mesh 'leg': multirig.gltf: gltf: buffers[0].uri 'multirig.bin':
+cannot read 'multirig.bin': No such file or directory (os error 2)`. That test
+writes its OWN `multirig.bin` beside its own `.gltf`, so the file was never
+the problem — the ignore reason was stale.
+
+**Root cause.** `lower_meshes` read the mesh through `base_dir.join(path)` and
+then shadowed `p` with the bare declared path; the glTF loader takes the
+buffer directory from `p.parent()`, so a bare name gave `""` and the buffer
+was looked up in the **process CWD**. A scene's external buffer therefore
+depended on where you started the tool.
+
+**Fix.** Keep the resolved path (`base_dir.join(&file_path)`) for the buffer
+directory and print it in the read error; delete the stale `#[ignore]`. The
+test passes, so the suite is **383 lib + 195 bin = 578 passed, 2 ignored**
+(the `pyr.bin` pair only) instead of 577 with 3 ignored.
+
+**The file.** `demo/forge_multirig/multirig.bin` is now carried: **1184 B**,
+sha256 `b1e61fa15895bc3d764cecec6a6f3f8f36c48e700179220a1add124293e4f5ec`,
+decoded from the demo's own `multirig.gltf` buffer (`byteLength` 1184) and
+verified by a second, separate extraction. A `.gltf` naming it forges the
+**same pak hash** `f30ca7ee…` as the GLB door, from a foreign CWD.
+
+**Proof.** `scripts/test_forge_fixture.sh`, **17 checks, ALL GREEN**:
+corruption first (the `.glb` renamed → exit 1 `forge error: multirig.glb: No
+such file or directory`; the `.bin` deleted → exit 1 `... buffers[0].uri
+'multirig.bin': cannot read 'multirig.bin' ...`), each sabotage asserted to
+have landed before the forge runs; the shipped bytes pinned by sha256 and
+re-derived from the `.gltf`; the demo's forge exit 0 with all three outputs
+byte-identical; the external-buffer forge from a foreign working directory.
+
+**Nothing hashed moved:** 90/90 hashes + 9/9 snapshots, seed 7 still
+`0x10C40DB5022A35A5`; no hash or golden was re-recorded.
+
+**Not run / not proven:** `scripts/v62_negtest.sh` cannot run here (it needs
+`scripts/gen_v62_fixture_multirig.py` and `scripts/multirig_probe.c`, absent
+from the zip), and the demo's cart draws nothing — an idle sidecar — so its
+proof is the forge bytes, not a frame.

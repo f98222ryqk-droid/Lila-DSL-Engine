@@ -158,18 +158,23 @@ fn lower_meshes(prog: &mut Program, base_dir: &str) -> Result<Vec<(String, Strin
         // the browser VFS carries the bytes under the declared name (the
         // wasm path: no filesystem exists to read).
         let vfs_hit = MESH_VFS.lock().unwrap().iter().any(|(n, _)| n == &file_path);
+        // v96: keep the RESOLVED path (base_dir joined). The buffer resolver
+        // below takes its directory, so a glTF that names an external buffer
+        // (`multirig.bin`) is read BESIDE ITS OWN FILE, never from the
+        // process working directory — the shadowed bare path made the same
+        // scene load or fail depending on where the tool was started.
+        let resolved = std::path::Path::new(base_dir).join(&file_path);
         let bytes: Vec<u8> = if vfs_hit {
             MESH_VFS.lock().unwrap().iter()
                 .find(|(n, _)| n == &file_path)
                 .map(|(_, b)| b.clone())
                 .unwrap_or_default()
         } else {
-            let p = std::path::Path::new(base_dir).join(&file_path);
-            std::fs::read(&p).map_err(|e| {
-                format!("line {}: mesh '{}': cannot read '{}': {}", m.line, m.name, p.display(), e)
+            std::fs::read(&resolved).map_err(|e| {
+                format!("line {}: mesh '{}': cannot read '{}': {}", m.line, m.name, resolved.display(), e)
             })?
         };
-        let p = std::path::Path::new(&file_path);
+        let p = resolved.as_path();
         // v46: the door dispatch is shared with FORGE (extension first,
         // content sniff for unknown ones). The OBJ path below is the OLD
         // f64 reader UNCHANGED — every existing .obj cart must keep
@@ -2173,7 +2178,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Forge fixture demo/forge_multirig/multirig.bin, which the zip does not carry — regenerate the fixture, then delete this line"]
     fn multi_skin_selection_cartridges_both_rigs() {
         // v62: the PER-MESH SKIN through the CARTRIDGE door — one file,
         // two skins, two skinned meshes + one skinless prop. Each

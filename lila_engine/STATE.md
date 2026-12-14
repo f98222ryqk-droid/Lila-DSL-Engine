@@ -34,10 +34,11 @@ callbacks). Every piece is covered by a gate script and the two hash goldens.
 - Snapshot golden: **9/9** sha256 (3 carts x frames 0/100/200).
 - TypeScript frontend: **9** examples build, **1** atan2 wiring, **10**
   rejections stay loud, **1** warning checked. All pass.
-- Rust: **371** lib tests + **195** bin tests = **566 passed, 0 failed,
-  3 ignored**. The ignored tests need Forge fixtures (`pyr.gltf`/`pyr.bin`,
-  `multirig.bin`) that the zip does not carry; without those files they
-  would fail, so they are marked ignore with that reason.
+- Rust: **383** lib tests + **195** bin tests = **578 passed, 0 failed,
+  2 ignored**. The 2 ignored bin tests need the `pyr.gltf`/`pyr.bin` Forge
+  fixture pair that the zip does not carry. `multi_skin_selection_
+  cartridges_both_rigs` is **no longer ignored** (v96): its `multirig.bin`
+  is now carried by the demo and the buffer is read beside the `.gltf`.
 
 ## Bugs found and fixed
 
@@ -1273,3 +1274,84 @@ ordinal is visible. Timings: f0 0.728 ms, f150 0.418 ms, f299 0.405 ms;
 `test_mosaic_hdrp.sh` PASS · `test_turbo_rush_mosaic.sh` PASS (2f/2g green) ·
 `test_auto_render.sh` 30 checks PASS · `run_diff.sh --all` **PASS 31, FAIL 0**
 · `test_spawn_stack.sh` PASS · `test_ts_drawq_arena.sh` PASS.
+
+## SLICE (2026-12-14) — Q7: the demo carries its buffer, and the buffer is
+## read beside the `.gltf`
+
+### Measured first (before any edit)
+
+- The demo's own forge, from the tree: **exit 0**, and `game.lilapak`
+  `f30ca7ee31a6ae9d…`, `game.lilamanifest` `497a868561df5221…`,
+  `game.forgepack` `2b0f319d56897516…` — **byte-identical** to the committed
+  files. The demo was never broken: its scene is `multirig.glb` (buffer in the
+  GLB BIN chunk) and `multirig.gltf` embeds the same buffer as a `data:` URI,
+  so **none of the demo's own files name `multirig.bin`**.
+- The one real reference was `synth::tests::multi_skin_selection_cartridges
+  _both_rigs`, marked `#[ignore]` "needs …multirig.bin, which the zip does not
+  carry". Run with `--ignored` it **failed** (test binary exit 101):
+  `panicked at src/synth.rs:2294: called Result::unwrap() on an Err value:
+  "line 1: mesh 'leg': multirig.gltf: gltf: buffers[0].uri 'multirig.bin':
+  cannot read 'multirig.bin': No such file or directory (os error 2)"`.
+  The test **writes its own** `multirig.bin` next to its own `multirig.gltf`,
+  so the ignore reason was stale and the failure was not a missing fixture.
+
+### Root cause, one sentence
+
+`lower_meshes` read the mesh bytes through `base_dir.join(file_path)` but then
+shadowed `p` with `Path::new(&file_path)`, and the glTF buffer resolver takes
+`p.parent()` — so for a bare declared name (`multirig.gltf#Leg`) the buffer
+directory was `""`: an external buffer URI was read from the **process working
+directory**, and the same scene loaded or failed depending on where the tool
+was started.
+
+### What changed
+
+- `compiler/src/synth.rs`: keep the RESOLVED path
+  (`let resolved = base_dir.join(&file_path); let p = resolved.as_path();`);
+  the read error now prints the resolved path. The `#[ignore]` on that test is
+  removed — it passes.
+- `demo/forge_multirig/multirig.bin` **shipped**: 1184 B, sha256
+  `b1e61fa15895bc3d764cecec6a6f3f8f36c48e700179220a1add124293e4f5ec`. It is
+  decoded from the demo's own `multirig.gltf` buffer data URI (its
+  `byteLength` is 1184, asserted), never invented; two extractions agree byte
+  for byte. A `.gltf` that names it forges the SAME pak hash as the GLB —
+  `f30ca7ee…` — so it is exactly this scene's buffer.
+- `scripts/test_forge_fixture.sh` (new gate, **17 checks**): corruption first,
+  positive forge, pinned output hashes, external-buffer leg from a foreign CWD.
+
+### The missing-input behaviour (measured, already honest)
+
+- `multirig.glb` renamed away (asserted gone) → **exit 1**, `forge error:
+  multirig.glb: No such file or directory (os error 2)`.
+- `multirig.bin` deleted (asserted gone) → **exit 1**, `forge error:
+  multirig.gltf: gltf: buffers[0].uri 'multirig.bin': cannot read
+  'multirig.bin': No such file or directory (os error 2)`.
+- No empty frame and no silent skip, so no new error path was needed; the new
+  gate pins both messages and their non-zero exits.
+
+### NOT proven / limits
+
+- `scripts/v62_negtest.sh` **cannot run in this checkout**: it needs
+  `scripts/gen_v62_fixture_multirig.py` and `scripts/multirig_probe.c`, which
+  the zip does not carry. Its probe legs were therefore not run; the new gate
+  covers the same demo through the CLI instead.
+- The demo's cart draws nothing (`multirigpak.lila` is an idle sidecar: the
+  runner reports no analytic plane and writes no PPM), so the "named frame
+  with named pixels" leg does not exist for it. The proof is the byte-identical
+  forge output, not a picture.
+- The buffer URIs are still not percent-decoded (named rejection, unchanged).
+- The tracked `runtime/runner` in HEAD is older than the sources: run
+  `bash scripts/build_engine.sh mem_mb=2` before gating. With the committed
+  binary, `test_turbo_rush_mosaic.sh` fails its HUD legs (`no corrupt=true`,
+  `no HUDG line`) — the glyph arm is missing from that build, not from the
+  source. Every number above was measured after the rebuild.
+
+### Gates after the fix
+
+`cargo test --release` **383 + 195 = 578 passed, 0 failed, 2 ignored** (0 lib
+ignored) · state gate **90/90** hashes + **9/9** snapshots (seed 7
+`0x10C40DB5022A35A5`, no re-record) · `test_fp_rules.sh` PASS ·
+`render_gate.sh --strict` **ALL GREEN** · `test_opt_render_modern.sh` PASS
+(RG10 0/4608, 19 glyph cases / 15 hits) · `test_mosaic_hdrp.sh` PASS ·
+`test_turbo_rush_mosaic.sh` PASS (2f/2g green) · `test_auto_render.sh` 30
+checks PASS · `test_forge_fixture.sh` **17 checks ALL GREEN**.
