@@ -2260,9 +2260,64 @@ pub fn mqSphereT(A: VF8, h: VF8, C: VF8) VF8 {
     return @select(f32, win, t, mq8(MQ_MISS));
 }
 
-/// One lane's packed result: 6 words (t bits, id, n bits x3, colour word).
-pub const MQ_WORDS_PER_LANE: usize = 6;
+/// One lane's packed result: 7 words (t bits, id, n bits x3, colour word,
+/// vis bits — Q19: the sun's shadow visibility from the shared 64x64 map).
+pub const MQ_WORDS_PER_LANE: usize = 7;
 pub const MQ_OUT_WORDS: usize = MQ_LANES * MQ_WORDS_PER_LANE;
+pub const MQ_SHADOW_N: u32 = 64;
+pub const MQ_SHADOW_BASE: u32 = MQ_SHADOW_N * MQ_SHADOW_N;
+pub const MQ_SHADOW_WORDS: u32 = MQ_SHADOW_BASE + 16;
+pub var sh_on: bool = false;
+var sh_words: [MQ_SHADOW_WORDS]u32 = [_]u32{0} ** MQ_SHADOW_WORDS;
+
+/// Upload the shared map: 4096 depth words (f32 bitcast), then 16 frustum
+/// words — min_u, min_v, scale, on, axis(3), u(3), v(3), bias, texel, pad.
+pub fn setShadow(src: []const u32) void {
+    const n = @min(src.len, MQ_SHADOW_WORDS);
+    for (&sh_words, 0..) |*w, i| w.* = if (i < n) src[i] else 0;
+    sh_on = n == MQ_SHADOW_WORDS and sh_words[MQ_SHADOW_BASE + 3] != 0;
+}
+
+/// Q19: 4-tap PCF, the CPU plane's law (mul/add only, no fma — the WGSL twin
+/// has no bit-stable fma, so both twins must use the same operations).
+pub fn mqShadowVis(px: f32, py: f32, pz: f32) f32 {
+    if (!sh_on) return 1.0;
+    const minu: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 0]);
+    const minv: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 1]);
+    const scale: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 2]);
+    const axx: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 4]);
+    const axy: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 5]);
+    const axz: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 6]);
+    const uhx: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 7]);
+    const uhy: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 8]);
+    const uhz: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 9]);
+    const vhx: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 10]);
+    const vhy: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 11]);
+    const vhz: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 12]);
+    const bias: f32 = @bitCast(sh_words[MQ_SHADOW_BASE + 13]);
+    const uu = (px * uhx + py * uhy + pz * uhz - minu) * scale;
+    const vv = (px * vhx + py * vhy + pz * vhz - minv) * scale;
+    const pd = px * axx + py * axy + pz * axz - bias;
+    const x0: i32 = @intFromFloat(@floor(uu - 0.5));
+    const y0: i32 = @intFromFloat(@floor(vv - 0.5));
+    var lit: u32 = 0;
+    var i: i32 = 0;
+    while (i < 2) : (i += 1) {
+        var j: i32 = 0;
+        while (j < 2) : (j += 1) {
+            const x = x0 + j;
+            const y = y0 + i;
+            if (x < 0 or y < 0 or x >= 64 or y >= 64) {
+                lit += 1;
+            } else {
+                const d: f32 = @bitCast(sh_words[@as(usize, @intCast(y)) * 64 + @as(usize, @intCast(x))]);
+                if (pd <= d) lit += 1;
+            }
+        }
+    }
+    return @as(f32, @floatFromInt(lit)) / 4.0;
+}
+
 
 // ---------------- the arms (one per declared kind) ----------------
 
@@ -2486,5 +2541,9 @@ pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, pix: [MQ
         out[b + 3] = @bitCast(ny_a[lane]);
         out[b + 4] = @bitCast(nz_a[lane]);
         out[b + 5] = aux_a[lane];
+        // Q19: the sun's shadow — this lane's hit point, 1.0 on a miss
+        const hit = t_a[lane];
+        const vis: f32 = if (hit == MQ_MISS) 1.0 else mqShadowVis(cam[0] + dirs[lane][0] * hit, cam[1] + dirs[lane][1] * hit, cam[2] + dirs[lane][2] * hit);
+        out[b + 6] = @bitCast(vis);
     }
 }

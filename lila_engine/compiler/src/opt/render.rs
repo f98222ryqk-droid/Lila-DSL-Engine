@@ -1017,6 +1017,31 @@ fn resolve_soa_bindings(
     Ok(out)
 }
 
+
+/// The cart path as it is WRITTEN INTO the generated header: relative to the
+/// project root (the nearest ancestor of the cart that holds `compiler/` and
+/// `runtime/`), so the emitted file is the same bytes from any checkout root.
+/// One source of truth: the header never carries a machine path.
+fn cart_label(cart: &str) -> String {
+    let p = std::path::Path::new(cart);
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(c) => c.join(p),
+            Err(_) => return cart.to_string(),
+        }
+    };
+    for anc in abs.ancestors() {
+        if anc.join("compiler").is_dir() && anc.join("runtime").is_dir() {
+            if let Ok(rel) = abs.strip_prefix(anc) {
+                return rel.to_string_lossy().replace('\\', "/");
+            }
+        }
+    }
+    cart.to_string()
+}
+
 pub fn collect(prog: &Program, cart: &str, atom_names: &[String]) -> Result<RenderManifest, String> {
     if prog.renders.len() > 1 {
         let names: Vec<String> = prog.renders.iter().map(|r| format!("#{}", r.name)).collect();
@@ -1202,7 +1227,7 @@ pub fn collect(prog: &Program, cart: &str, atom_names: &[String]) -> Result<Rend
         slot.drawq_const = c;
     }
     let mut m = RenderManifest {
-        cart: cart.to_string(),
+        cart: cart_label(cart),
         render_name: rd.name.clone(),
         kinds,
         slots,
