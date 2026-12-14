@@ -1405,3 +1405,36 @@ Recorded, not fixed. Each line names the file and the reason.
     are the seven-colour palette and are now measured by their own rows and
     pixels in leg 2h (336 rows, worst 0 at frame 205), with `--corrupt-car` as
     the teeth.
+
+## Q19b — OPEN: the kernel's shadow is measurable, but the twins disagree
+
+Status: not shipped. The recipe works; the parity does not, so the gate is red and
+nothing enters the tree. The working probe and gate edits are saved as scratch in
+`build/q19b/probe_q19b.zig` and `build/q19b/gate_q19b.sh`.
+
+What was measured, in this order:
+
+    BOX cx=5e-1 cy=-2.5e-1 cz=4e0 r=1.767767e0
+    BOXL lane=5 t=8.673641e0 dir=(1.1568034e-1,-1.3299882e-2,3.458755e-1)
+    BOXL lane=0,1,2,3,4,6,7 t=-3e38          (the miss sentinel)
+    MAP texels=19 hit=(1.0033697e0,-1.15358405e-1,3e0) u=3.6013477e1 v=3.1538567e1 depth=2.4e0
+    SHADOWCASE ci=96..103 vis0=2 vis1=3      (3 lanes read a partial PCF value)
+    SHADOW cases=8 hit=8 both=8 vis0_lanes=16
+
+Reading: the template box row sits at (0.5, -0.25, 4.0) with r 1.7678, and only
+lane 5 of case 0 hits it (t = 8.673641). A caster disc on that hit (19 texels)
+puts 2 lanes in shadow and 3 in light in all eight cases; the other 3 lanes read
+0.25/0.5/0.75 because the 4-tap PCF averages. The map is real and the shadow
+fires — Q19a's "no case hits a shadow" is now false, deliberately.
+
+The blocker: RG10 reads `WGSL modern diff=10 words=5824` with the map on. Ten
+words out of 5,824 disagree between the Zig twin and the WGSL twin, and the
+first-diff line is saved above. Until those ten words are explained (a rounding
+difference in `floor(uu - 0.5)` at a texel boundary is the first suspect, since
+only the partial-PCF lanes can differ), Q19b cannot be committed: the corpus
+would ship a shadow the two twins do not agree on.
+
+Still to do when Q19b resumes: explain the 10 words, then both teeth arms (WGSL
+`if (pd <= d) { lit = lit + 1u; }`, Zig `if (pd <= d) lit += 1;`), then the
+18 gates. Q19a's state — map bound, `on = 0`, RG10 0/5,376 — is what the tree
+holds today.
