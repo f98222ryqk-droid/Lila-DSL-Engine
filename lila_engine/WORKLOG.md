@@ -2402,3 +2402,49 @@ instead of failing. Both corruption legs now terminate, and each corrupted
   and frame-derived evidence.
 - The win is the vector kernel, not skipped shading. A scene-level epilogue
   (present.frame) is where a visibility skip would actually remove work.
+
+---
+
+## 2026-12-14 — Mosaic slice 3a: turbo_rush in real 3D (`87625b5`)
+
+### What changed
+- `demo/turbo_rush_scene.lila` (new): the render manifest for the game's
+  frames — box, capsule, sphere, mesh + the game's `#toon` style. `lilac
+  render` emits `runtime/src/turbo_rush_render.zig` (generated, never edited
+  by hand; the gate re-renders it as part of the build instructions).
+- `runtime/src/drawlist.zig` + `runtime/src/render3d.zig`: the plain
+  `draw3d` path can now CAPTURE its instance (model position, yaw, colour,
+  camera) into the mesh list. Opt-in (`capture_plain`), OFF for every other
+  cart; the list is never in `c.mem` and never hashed.
+- `runtime/src/turbo_boot.zig`: the disc plane is deleted. Rows are built
+  from the mesh list (AABB per vertex array, cached; yaw folded into the
+  extents), the camera comes from the instance's baked camera, and
+  `mqKernel8` runs per row per eight-pixel group, keeping the nearest hit.
+  Flat shading: lambert on the sun, fog with the game's own range, ACES.
+- `runtime/src/runner.zig`: `--corrupt-no-hits` (the gate's lever) and a frame
+  line that prints `N boxes, 0 discs` and the hit count.
+
+### Two bugs, both caught by looking at the frame
+1. The tile loop stepped rows by 8 while the eight lanes are eight pixels
+   ACROSS, so only every eighth row was written (87% of the frame stayed the
+   buffer fill). Fixed to one row per step: the picture appeared.
+2. The first run had `0 rows`: turbo_rush draws with `draw3d`, and only the
+   textured `draw3dit` captured instances. The opt-in capture fixed it.
+
+### The numbers (gate run of this commit)
+- `state hash run1=0x10C40DB5022A35A5 run2=0x10C40DB5022A35A5`, equal to the
+  slice-6 baseline; seed 8 gives a different hash.
+- `151 boxes, 0 discs` at frame 0; 3 PPMs, two of them differ.
+- Timings f0 1.003 / f150 0.711 / f299 2.711 ms; total 395.791 ms, 1.319
+  ms/frame.
+- `build/turbo/preview.png` 512x384: sky, green ground slabs, a grey road with
+  a dashed white centre line to the horizon, and the red player car with its
+  navy windscreen in the foreground. Traffic/coins/ramps are not readable in
+  that frame.
+- Corruption: `--corrupt-no-hits` -> frame frac 0.000 (blank), gate fails it.
+- All other gates green: 577 Rust tests, 90/90 + 9/9 state, float rules,
+  `render_gate.sh --strict`, the modern gate, the HDRP gate.
+
+### What is still open
+- 3b: ground shadows, GGX + Schlick rim, bloom; then 3c: the final frame read.
+- Meshes are boxes (AABB), not triangles.

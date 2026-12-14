@@ -585,3 +585,46 @@ once is a law.
   hit/glow evidence yet. That wiring is the honest next step.
 - Timings are on this VM only, and the VM is shared: the two runs above differ
   by 2.5x. No GPU number is claimed.
+
+---
+
+## The Mosaic MODERNIZATION run — SLICE 3a (2026-12-14)
+
+The flat-disc stand-in is GONE. `turbo_rush` now renders its own 3D world
+through the modern plane: the mesh draw list captures every plain `draw3d`
+call (road slabs, ramps, cars, coins, trees) with its model position, yaw and
+colour; `turbo_boot.zig` turns each instance into one 64-byte Mosaic `box` row
+(the AABB of that mesh's own vertex array, rotated by its yaw) and the emitted
+modern kernel solves them eight rays at a time. Slice 1's kernel finally has
+a real caller, a real frame and real pixels.
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| 3a. turbo_rush in 3D through the modern plane | `87625b5` | 300 frames seed 7 -> state hash `0x10C40DB5022A35A5`, the same value slice 6 recorded; 151 boxes and **0 discs** per frame; 76% of the preview's rows vary (a real world); the no-hits corruption is blank (frac 0.000) | `test_turbo_rush_mosaic.sh` |
+
+### What is proven
+
+- The 3D world comes from the game's own draws: 151 rows at frame 0, growing
+  to 167 by frame 299 as traffic enters the view, ~110,000 hit pixels a frame.
+- Gameplay is untouched: the 300-frame seed-7 hash equals the recorded
+  baseline, and the capture state lives in Zig statics outside `c.mem`.
+- No disc prim exists on the draw path; the boot line says so, and the gate
+  counts the rows (`N boxes, 0 discs`).
+- The old path is still refused by name (`E_LEGACY_PATH_REMOVED`, exit 2).
+- The frame check has teeth: `--corrupt-no-hits` makes the caller report no
+  hit, the frame becomes pure sky, and the gate fails that case by name.
+- Timings (300 frames, seed 7): f0 **1.003 ms**, f150 **0.711 ms**, f299
+  **2.711 ms**; total **395.791 ms** = **1.319 ms/frame**.
+
+### What is NOT proven (and why)
+
+- Shading is FLAT (lambert on the sun, fog, ACES). There are no ground
+  shadows, no GGX, no Schlick rim and no bloom yet — that is 3b.
+- Each mesh is its AABB, not its triangles. A car is a stack of boxes and a
+  coin reads as a small cube. The meshlet arm (triangles) is not wired.
+- The preview (frame 0) shows the road with its dashed centre line, the grass
+  slabs and the player car. Traffic, coins and ramps are not readable in that
+  one frame; they are further down the road or behind the camera.
+- No HUD is drawn (the HUD is sprite work; the modern plane has no text).
+- The `sphere`/`capsule`/`mesh` arms exist in the generated renderer but no
+  row uses them yet.

@@ -526,3 +526,23 @@ prims directly) remains future work — the host-authored plane is the
 doctrine-compatible wire (the texmap precedent: host-installed render
 content). The WGSL shader path (compiler/src/opt/wgsl.rs + forge/wgslpgo.rs)
 is untouched and independent.
+
+---
+
+## The modernization run (2026-12-14)
+
+`opt::render` now emits a MODERN plane beside the legacy one: 64-byte drawq
+rows read directly, one specialized arm per kind, per-symmetry transforms
+(translate / yaw / rotor3d, a 4x4 only for the meshlet), octahedral normals,
+the tile clamp and the tangent-cone cull. The same kernel is emitted as Zig
+`@Vector(8, f32)` and as a scalar WGSL twin, and the two are compared word for
+word.
+
+| slice | commit | what it proves |
+|---|---|---|
+| 1. modern kernels | `2d17ee4` | legacy geometry byte-identical (55,693 Zig / 7,128 WGSL code bytes); 0 of 4,608 words differ; corruption caught |
+| 2. wavefront compacted epilogue | `430f20e` | 0 diffs over ten real frames x four evidence patterns; compact median 28.633 ms vs the 39.892 ms bar; two corruptions caught |
+| 3a. turbo_rush in real 3D | `87625b5` | the modern plane has a real caller: 151 box rows a frame, 0 discs, baseline state hash unchanged, a frame that reads as a world |
+
+Still open: the meshlet arm renders the meshlet BOUND, not its triangles;
+turbo_rush's shading is flat (no shadows/GGX/bloom yet); the HUD is not drawn.
