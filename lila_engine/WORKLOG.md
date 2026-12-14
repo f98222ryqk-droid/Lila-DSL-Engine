@@ -3606,3 +3606,36 @@ sampled the wrong place and read the sky". Measured, in order:
    The coin leg's shape print became `{name}SHAPE items=…` for the generalised
    probe, and its teeth still read `E_COIN_SHAPE`. Seed 7 is still
    `0x10C40DB5022A35A5`; no existing pixel check moved.
+
+## Q16 — the wasm tier joins the differential (2026-12-14)
+
+`run_diff.sh --all` proves interpreter == AOT == LLVM on the native tier; the wasm
+tier ran only the ABI test, so a wasm-only divergence passed every gate. Can the
+guest give a state hash? Yes — no ABI change: `lila_state_hash() -> u64` has been
+exported since v23.13 and returns `tt.stateHash(ADDR_FRAME)`.
+
+Measured, in order (micro, 300 frames):
+1. guest 0xE85E576F5DEA1BF9 vs native 0x0E5907D3C23EB780 — not equal. Byte diff of
+   the 2MB images: 5 bytes at 0x0, 0x80, 0x180720, 0x180724, 0x180728.
+2. 0x0/0x80 = ADDR_INPUT/ADDR_GLOBALS → the runner's `autopilot(frame)` (input 7).
+   Both tiers now run with no input (runner `--noauto`).
+3. 0x180720/24/28 = A_DEC_LEN/A_DEC_POS/A_HALF — the audio decoder, inside c.mem.
+   The runner pulls 735 samples per frame; a guest pulls only on
+   `lila_audio_fill`, which writes samples into a c.mem window the runner never
+   touches. New flag `--no-audio` (default off): with `--noauto --no-audio` the
+   2MB images are identical, 0 differing bytes.
+4. Same image, still different hash (0x7F467C9764EE66A5 vs 0x73AC0B03417707CF):
+   `tt.stateHash(frame)` hashes the frame number first, and `--state-hash` passes
+   the loop index (frames-1) while the ABI passes ADDR_FRAME (N). Wyhash itself is
+   portable (same source native/wasm: 0x095908F6D61C6859). New flag
+   `--state-hash-abi` prints the ABI value; then both tiers agree exactly.
+
+Result (300 frames, seed-independent): micro 0xE85E576F5DEA1BF9, diff_core
+0x22A545E9BB0E8AA1, diff_pool 0x4DB233B9CA9BBA4A, diff_vec4 0xEA3176C1FD675617,
+diff_f64 0x934CC41538EA706F, delay 0x2D620FF424B1A8D0 — native(abi) == wasm for
+all six, and 180 of 180 chain samples (frames 10..300) equal.
+
+Gate: `scripts/test_wasm_diff.sh` (+ `scripts/wasm_diff.mjs`), 9 s. Teeth:
+`--teeth` sets one input bit on the last frame, prints `SABOTAGE input=0x1 at
+frame 299`, and the hash moves (0xA46AFB80DFEA79BB) into a named `E_WASM_DIFF`
+failure. Not covered: the autopilot script, the audio decode plane, pixels.

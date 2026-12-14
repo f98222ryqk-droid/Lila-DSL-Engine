@@ -1875,3 +1875,12 @@ adds one `nowNs` pair per profiled frame and three `std.debug` lines.
 The command in the table plus `--profile --timings` reproduces every number:
 the profile prints `opt::render: … ms`, `opt::render build: … ms`, and
 `input hash: … ms, same-as-previous N/M frames`.
+
+Q16: the wasm tier is in the differential. The guest already exports
+`lila_state_hash()` (no ABI change); the two hosts simply disagreed three times:
+input (runner autopilot vs none), audio (runner's per-frame `audio.pull` advances
+A_DEC_LEN/A_DEC_POS/A_HALF inside c.mem), and the frame argument
+(`--state-hash` passes frames-1, the ABI passes ADDR_FRAME). Two new runner flags,
+`--no-audio` and `--state-hash-abi` (both default OFF), make the pair comparable.
+`scripts/test_wasm_diff.sh`: six carts, 30 chain samples each, 180 of 180 equal,
+9 s. Not covered: the autopilot input script, audio decode state, pixels.

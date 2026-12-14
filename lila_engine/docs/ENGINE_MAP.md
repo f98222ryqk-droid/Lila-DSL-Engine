@@ -638,6 +638,87 @@ All of it lives in `runtime/src/engine.zig` and runs inside `frame()`.
   `scene_world`. The parent cell format is `layout.ParentIdx` (`:173`):
   `0` is root, else `((type << 9) | slot) + 1`.
 
+### The wasm tier is in the differential now (Q16)
+
+`run_diff.sh --all` compares the interpreter against the AOT and LLVM backends on
+the NATIVE tier. `test_wasm_fresh.sh` proves the committed wasm bytes are a build
+of these sources. Neither compares the wasm guest's STATE with the native engine,
+so a wasm-only divergence passed both. It does not any more: `scripts/test_wasm_diff.sh` (and
+`scripts/wasm_diff.mjs`, its host half) runs six carts in `web/lila.wasm` (Node) and in `runtime/runner` and requires the
+same state hash at every sample.
+
+**No ABI change was needed.** The guest already exports `lila_state_hash() -> u64`
+(v23.13, "the determinism oracle" — `tt.stateHash(c.rd32(ADDR_FRAME))`). What was
+missing was not an export but an honest pair of hosts. Measured, in order:
+
+1. **A state hash out of the guest.** Load the cart into `lila_blob_ptr()`,
+   `lila_init`, call `lila_frame()` N times, read `lila_state_hash()`. First
+   attempt: micro native `0x0E5907D3C23EB780` vs wasm `0xE85E576F5DEA1BF9` — not
+   equal. The 2MB images were diffed byte by byte (native `--snapshot @1`, guest
+   `lila_mem_ptr()`): **5 differing bytes** at 0x0, 0x80, 0x180720, 0x180724,
+   0x180728.
+2. **0x0 and 0x80 are input.** `ADDR_INPUT` = 0x0 and `ADDR_GLOBALS` = 0x80: the
+   runner drives every cart with `autopilot(frame)` unless `--noauto` (input 7 =
+   three keys for micro), and the guest had no input. Fix: both tiers run with NO
+   input — the runner's existing `--noauto`, and the guest writes nothing.
+3. **0x180720..0x180728 are AUDIO.** Those three words are `A_DEC_LEN`,
+   `A_DEC_POS`, `A_HALF` (`audio.zig`) — the ADPCM decode state, which lives
+   inside `c.mem` and therefore inside the hash. The runner pulls one frame of
+   sound (`audio.pull`, 735 samples) every frame; the guest pulled none. A browser
+   host cannot be made to match that pull: `lila_audio_fill` writes the decoded
+   samples into an engine-space window of `c.mem`, and the native runner writes
+   them to its own host buffer instead. Fix: a new runner flag `--no-audio` (skip
+   the pull, write silence to the WAV; default OFF, so no existing gate or hash
+   moves). With `--noauto --no-audio` the 2MB images are **identical, 0 differing
+   bytes**, at frame 1.
+4. **Identical memory, different hash — the frame argument.** With the images
+   equal the hashes still disagreed: `0x7F467C9764EE66A5` vs `0x73AC0B03417707CF`.
+   `tt.stateHash(frame)` hashes the frame number FIRST, and the two callers pass
+   different ones: the runner's `--state-hash` chain passes the loop index
+   (`frames-1`), while the ABI export passes `ADDR_FRAME`, which `engine.frame()`
+   has already incremented (N). Same image, one 4-byte argument apart. `Wyhash`
+   itself was checked for target portability on its own (same source, native
+   `-O ReleaseFast` vs wasm32 `-O ReleaseSmall`: both `0x095908F6D61C6859`), so the
+   oracle is sound — the callers disagreed. Fix: a new runner flag
+   `--state-hash-abi` that prints exactly what the ABI returns,
+   `tt.stateHash(c.rd32(ADDR_FRAME))`, so both tiers evaluate the same function on
+   the same state.
+
+**The numbers** (300 frames, no input, no audio pull, seed-independent):
+
+```
+micro      native(abi) 0xE85E576F5DEA1BF9  wasm 0xE85E576F5DEA1BF9
+diff_core  native(abi) 0x22A545E9BB0E8AA1  wasm 0x22A545E9BB0E8AA1
+diff_pool  native(abi) 0x4DB233B9CA9BBA4A  wasm 0x4DB233B9CA9BBA4A
+diff_vec4  native(abi) 0xEA3176C1FD675617  wasm 0xEA3176C1FD675617
+diff_f64   native(abi) 0x934CC41538EA706F  wasm 0x934CC41538EA706F
+delay      native(abi) 0x2D620FF424B1A8D0  wasm 0x2D620FF424B1A8D0
+```
+
+and 30 chain samples each (frames 10, 20, … 300): **180 of 180 equal**. The
+comparison is the full 64-bit hash — frame counter, the Merkle chain over all
+2MB of engine memory, and the three diagnostic scalars — so it covers the VM, the
+pools, the f32/f64 paths, the stream bytes and the draw list.
+
+**Teeth.** `node scripts/wasm_diff.mjs <cart> 300 10 --teeth` writes one input
+bit on the last frame only. The guest prints that the sabotage landed and the
+hash moves: native `0xE85E576F5DEA1BF9` vs sabotaged wasm `0xA46AFB80DFEA79BB`,
+which the gate names as `E_WASM_DIFF`.
+
+**What the differential still does not cover**
+- The AUTOPILOT. The runner's scripted input (`autopilot(frame)`: thrust, left
+  and right pulses, fire bursts) is not replayed in the guest. Both tiers run
+  with input 0 here, so input-dependent branching is covered only by the native
+  `run_diff` arms. A future slice can replay a recorded movie on both tiers.
+- AUDIO decoding. With `--no-audio` on one side and no pull on the other, the
+  audio plane stays at its initial zeros on both sides. The decoder's per-frame
+  advance (`A_DEC_LEN/A_DEC_POS/A_HALF`) and the WAV bytes are outside the
+  differential.
+- PIXELS. This is a state gate; the picture gates are the render ones.
+- The rest of the `run_diff` corpus (25 further carts and the runtime fixtures)
+  is still native-only; six carts are cheap enough for this gate (9 s at 300
+  frames × 30 samples).
+
 ### The traffic car: the check was missing, the picture was right (Q15)
 
 The open defect was "no pixel check for a traffic car", with an earlier attempt

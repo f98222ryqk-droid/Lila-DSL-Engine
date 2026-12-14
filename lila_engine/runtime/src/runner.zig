@@ -23,6 +23,9 @@
 //!   --zbuffer/--no-zbuffer   3D depth knob (painter's vs per-pixel Z)
 //!   --light3d/--fog3d       v16 STREAM-content knobs (vertex colors)
 //!   --preset cinematic|retro  stream-profile presets (light+fog on / off)
+//!   --state-hash-abi  the ABI's lila_state_hash() value (tt.stateHash(ADDR_FRAME))
+//!   --no-audio        the host does not pull sound (the audio plane stays zero —
+//!                     the wasm-tier comparison; --state-hash keeps frames-1)
 
 const std = @import("std");
 const Io = std.Io;
@@ -225,6 +228,12 @@ pub fn main(init: std.process.Init) !void {
     var snap_path: ?[]const u8 = null;
     var snap_at: u32 = 0xFFFFFFFF;
     var noauto = false;
+    // --no-audio: the host does not pull the sound this frame. The audio plane
+    // (A_DEC_LEN/A_DEC_POS/A_HALF, audio.zig) is INSIDE c.mem and therefore
+    // inside the state hash, so a host that never pulls (the wasm tier, unless
+    // the page asks lila_audio_fill) can only equal a runner that never pulls.
+    // Default OFF: every existing gate and hash keeps the pull.
+    var no_audio = false;
     var load_path: ?[]const u8 = null;
     var profile = false;
     // v23.10 whole-game AOT: install the linked-in compiled fn table after
@@ -270,6 +279,13 @@ pub fn main(init: std.process.Init) !void {
     var row_probe_after_flag: bool = false;
     var seed: u64 = 0;
     var state_hash_flag = false;
+    // --state-hash-abi: print the hash the ABI export `lila_state_hash`
+    // returns — tt.stateHash(ADDR_FRAME), i.e. the POST-frame counter. The
+    // --state-hash chain uses the pre-increment loop index instead
+    // (tt.stateHash(frames-1)); both hash the same 2MB image and differ only
+    // in that 4-byte argument, which is why a wasm guest (whose only readout
+    // is the ABI export) needs this flag to compare equal.
+    var state_hash_abi_flag = false;
     var timings_flag = false;
     var ppm_dir: ?[]const u8 = null;
     var i: usize = 1;
@@ -349,6 +365,8 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--seed") and i + 1 < args.len) {
             i += 1;
             seed = std.fmt.parseInt(u64, args[i], 10) catch 0;
+        } else if (std.mem.eql(u8, args[i], "--state-hash-abi")) {
+            state_hash_abi_flag = true;
         } else if (std.mem.eql(u8, args[i], "--state-hash")) {
             state_hash_flag = true;
         } else if (std.mem.eql(u8, args[i], "--timings")) {
@@ -488,6 +506,8 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--mine-out") and i + 1 < args.len) {
             i += 1;
             mine_out_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--no-audio")) {
+            no_audio = true;
         } else if (std.mem.eql(u8, args[i], "--noauto")) {
             // headless idle: zero input mask (game-side AI / attract demos)
             noauto = true;
@@ -1253,8 +1273,9 @@ pub fn main(init: std.process.Init) !void {
             _ = turbo_boot.renderFrame(arena, gw0, gh0, rgba0) catch 0;
         }
 
-        // pull exactly one frame of audio
-        _ = audio.pull(&pcm);
+        // pull exactly one frame of audio (--no-audio: silence, and the audio
+        // plane stays at its initial zeroes — the wasm-tier comparison)
+        if (!no_audio) _ = audio.pull(&pcm);
         for (pcm) |s| {
             var b: [2]u8 = undefined;
             std.mem.writeInt(i16, &b, s, .little);
@@ -1682,6 +1703,9 @@ pub fn main(init: std.process.Init) !void {
     if (state_hash_flag) {
         const last: u32 = if (frames > 0) frames - 1 else 0;
         std.debug.print("state hash: 0x{X:0>16}\n", .{tt.stateHash(last)});
+    }
+    if (state_hash_abi_flag) {
+        std.debug.print("state hash (abi): 0x{X:0>16}\n", .{tt.stateHash(c.rd32(c.ADDR_FRAME))});
     }
     if (timings_flag) {
         const total_ms: f64 = @as(f64, @floatFromInt(sim_ns_total)) / 1e6;
