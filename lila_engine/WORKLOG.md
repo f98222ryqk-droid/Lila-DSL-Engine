@@ -3823,3 +3823,30 @@ inside the modern section (MQ_WORDS_PER_LANE 7, setShadow, mqShadowVis, the
 out[b + 6] write). No pixel moved — nothing uploads a map, so `sh_on` is false
 and `vis` reads 1.0. Seed 7 / 300 frames is 0x10C40DB5022A35A5 with --shadows
 off and on, and (53,190) still reads vis=1.00 at frame 299.
+
+## Q20-step-3 — measured first: the kernel and the CPU shade different points
+
+The print (permanent, only under --probe-pixel), frame 299, seed 7:
+
+    PIXEL f=299 scr=(509,219) row=2 kind=2 rgba=0x4A4F5CFF t=20.29 \
+          w=(14.24,14.00,-3.56) ndl=0.753 vis=1.00
+    KPT  scr=(509,219) cam=(-0.465,-7.543,3.645) \
+          view_dist=(14.245,13.999,-3.564) kernel=(13.780,6.457,0.080) \
+          delta=(-0.465,-7.543,3.645)
+
+So turbo does NOT pass the camera at the world origin. The CPU shade point
+(`view*dist`, camera-relative) and the kernel's hit (`cam + dir*t`) differ by
+exactly the camera vector, 8.42 units apart. That is a pure translation — a
+transform, not a law change — but it means the two `vis` laws today read the map
+at different points, and Q18's map is built in camera-relative space.
+
+Making them one law: the kernel is the reference (it does the ray cast), so the
+map must be built in the kernel's space — world space, `cam + dir*t` — and the
+frustum words carry the same origin. That is a translation of the map by `cam`
+per frame (or building the 64x64 map from the same casters in world space).
+Neither is done yet: changing the map's space also changes what Q18's shadowed
+pixel means, so it needs its own measurement of (509,219) and the four colour
+holds, with the flag on, before it can be called one law.
+
+Nothing wired in this step. The KPT print is the deliverable: it is the fact the
+next step builds on, and it costs no pixel and no hash.

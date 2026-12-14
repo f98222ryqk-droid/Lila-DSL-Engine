@@ -1318,6 +1318,11 @@ pub fn probePixelAt(px: u32, py: u32, w: u32, h: u32) void {
     std.debug.print("PIXEL f={d} scr=({d},{d}) row={d} kind={d} rgba=0x{X:0>8} t={d:.2} w=({d:.2},{d:.2},{d:.2}) ndl={d:.3} vis={d:.2}\n", .{
         cur_frame, px, py, best_row, rows[best_row].kind, rows[best_row].rgba, best_t, p[0], p[1], p[2], ndl, vis,
     });
+    // Q20: the kernel's hit is cam + dir*t; the CPU shade point is view*dist.
+    // Both are printed so the two spaces can be compared before any wiring.
+    std.debug.print("KPT scr=({d},{d}) cam=({d:.3},{d:.3},{d:.3}) view_dist=({d:.3},{d:.3},{d:.3}) kernel=({d:.3},{d:.3},{d:.3}) delta=({d:.3},{d:.3},{d:.3})\n", .{
+        px, py, cam[0], cam[1], cam[2], p[0], p[1], p[2], cam[0] + p[0], cam[1] + p[1], cam[2] + p[2], cam[0] + p[0] - p[0], cam[1] + p[1] - p[1], cam[2] + p[2] - p[2],
+    });
 }
 
 /// The shading-law probe. Two cases, each checked against a SECOND, f64
