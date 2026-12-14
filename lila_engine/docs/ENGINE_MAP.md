@@ -638,6 +638,71 @@ All of it lives in `runtime/src/engine.zig` and runs inside `frame()`.
   `scene_world`. The parent cell format is `layout.ParentIdx` (`:173`):
   `0` is root, else `((type << 9) | slot) + 1`.
 
+### The coin is a disc, and the row builder makes it (Q14)
+
+Q13 ended with the coin drawn as its 12-triangle plate and the note that a disc
+"needs a new asset plus a row-budget decision". Both were measured here.
+
+**The cart cannot carry the disc.** Its own draw call is part of the state
+image, so every cart edit moves the pinned seed-7 hash. Measured, 300 frames,
+seed 7:
+
+| cart edit | state hash |
+|---|---|
+| none (HEAD `c2c7873`) | `0x10C40DB5022A35A5` |
+| one number (`draw3d(box_110_28_110, 36, ...)` -> `48`) | `0x6BF35AE146349E5C` |
+| a `mesh disc_110_28_110` declaration + the draw call | `0x402F778178BA3CE1` |
+
+A 10-vertex / 16-triangle disc OBJ (`disc_110_28_110.obj`, radius 0.55,
+thickness 0.28, face on local y) loads and draws through the normal mesh path —
+that was measured before this decision — but it cannot be used without moving
+the pin. So the row builder makes the disc itself: `writeDiscRows`
+(`runtime/src/turbo_boot.zig`) builds an 8-gon lens from the instance's own
+AABB (radius = x half extent, half thickness = y half extent) in the coin's own
+frame, and `pushTriRow` writes one 64-byte triangle row per face. The cart is
+untouched; `web/lila.wasm` and the seed-7 hash are unchanged.
+
+**The triangle count comes from the row budget, not from a guess.**
+
+- Busiest frame in the measured window: **44 coins, frame 1573** (`--coin-max`
+  over 2401 frames; frame 1201's 37 is not the max).
+- Rows per coin: one per triangle. The disc is 16 triangles, so **16 rows per
+  coin** — 44 x 16 = **704** coin rows.
+- That frame holds **1747 of `MAX_ROWS` = 4096** rows in total (43%), so the
+  rest of the scene is 1043 rows. A 32-triangle disc would be 44 x 32 = 1408
+  coin rows (total 2451, 60%): it fits, but 16 triangles already read as round
+  at a coin's on-screen size (~11-20 px), and it costs half the rows. A 12-tri
+  disc would be a hexagon (13% radius error).
+- `MAX_ROWS` is not raised.
+
+**Proof, in gate leg 2g:**
+
+```
+COINMAX inst=44 at f=1573
+COINSHAPE coins=44 rows=704 per=16 want=16 total=1747 of 4096
+COIN rows=704 pixels=64 row=1420 scr=(250,166) d=49.9 got=225,217,149 want=225,217,149 worst=0 tol=2
+BUDGET max_coins=44 rows_per_coin=16 coin_rows=704 rest=1043 total_at_44_coins=1747 of 4096
+CORRUPT coin box rc=4 (E_COIN_SHAPE: 44 coin rows for 44 coins = 1 rows each, not 16 ...)
+CORRUPT coin rc=1 (E_COIN_ABSENT: 0 draw-list rows of the colour 0xFFC93CFF at frame 1201)
+```
+
+The pixel is the one the coin's own row won, checked against the frame's own
+law (2-code bar, measured 0). The shape check is rows-per-coin: 16 for the disc,
+24 for the old 12-triangle plate, 1 for the axis-aligned bound — the count names
+the shape. `--coin-box` keeps the colour and forces the old bound arm, so the
+check fails by name, and `--corrupt-coin` drops every coin instance and the
+`E_COIN_ABSENT` path fires.
+
+**What was tried and rejected, with the numbers.** A single-pixel roundness test
+at the old box's corner was measured and does not work here: at frame 1573 the
+corner point (world (3.31, -1.77, 1.41), screen (470, 251)) reads the road
+colour **154,159,169** (red minus blue -15) with the disc AND with the box arm,
+because the box arm is an axis-aligned bound whose screen corner does not land
+on that world corner. An 8-ray silhouette sweep also failed to separate them
+(disc radii 16,11,18,15,18,12,20,14 vs box 14,11,11,11,14,13,13,12: the coin
+spins, so the disc's own silhouette is an ellipse). The row count is exact where
+those two were not.
+
 ### The coin: it does draw, but the frame drew its bounding box (Q13)
 
 Two facts were open: the coin's mesh is an 8-corner box, and seed 7 never draws
@@ -1052,13 +1117,13 @@ Recorded, not fixed. Each line names the file and the reason.
 16. The cart spawns its first ramp at frame 900 (`t % 300 == 0 && dist > 250`,
     `turbo_rush_sim.lila:583`), so every 300-frame run has no ramp. The ramp
     leg above is the only check that covers it.
-17. FIXED (Q13): the coin (`0xFFC93C`) was in none of the row builder's three
-    colour/shape keys, so the frame drew its bounding box (one axis-aligned row
-    per coin) instead of the 12-triangle plate with its yaw spin. `TOK_COIN`
-    now sends it down the triangle path. Open: the plate is still an 8-corner
-    box, not a disc — see the Q13 section for the two blockers (cylinder axes,
-    row budget).
-18. `meshProbe` only sees rows with `token >= TOK_INST` (the dash), so the
-    ramp (`TOK_RAMP`) and coin (`TOK_COIN`) rows are measured by `rampProbe`,
-    not by the dash span test. A future object added with a small token needs
-    its own leg or it will be invisible to both probes.
+17. CLOSED (Q14): the coin is a DISC — 16 triangles (an 8-gon lens, face on
+    local y), generated by the row builder from the instance's own AABB because
+    a cart-side mesh moves the pinned hash (measured). 16 rows per coin; the
+    busiest frame (44 coins, f=1573) holds 1747 of 4096 rows. See the Q14
+    section for the budget and the two pixel tests that were rejected.
+18. CLOSED (Q14): `meshProbe` only sees rows with `token >= TOK_INST` (the
+    dash), so the ramp (`TOK_RAMP`) and the coin (`TOK_COIN`) are measured by
+    the generalised `rampProbe` under their own colours and tokens. Both have a
+    leg now (2f, 2g). A future object added with a small token still needs its
+    own leg or it will be invisible to both probes.

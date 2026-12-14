@@ -140,21 +140,32 @@ else
     echo "   CORRUPT ramp rc=$cprc ($(grep -oE 'E_RAMP_ABSENT[^[:cntrl:]]*' "$OUT/ramp_corrupt.log" | head -1))"
 fi
 
-# ---- 2g. THE COIN: its rows, its own pixels, and the census -----------
-# The coin's colour 0xFFC93CFF was in none of the three arm keys (dash, ramp,
-# traffic), so the frame drew the coin's BOUNDING BOX — one axis-aligned row,
-# and the spinning plate the cart asks for (12 triangles, yaw t*41) was never
-# on screen. Coins do spawn: t6 = 23 at frame 300 and 93 at 1200. The 300-frame
-# window above has 0 coin rows because a coin spawns at y=400 and takes ~500
-# frames to cross y<=180 (the cart's own draw gate). This leg runs to 1201,
-# where 37 coins are in the list and one is 10.0 units from the eye.
-echo "== 2g. the coin: rows in the draw list, and its own pixels"
-"$RUNNER" "$CART" --boot mosaic --seed 7 --frames 1202 --coin-probe > "$OUT/coin.log" 2>&1
+# ---- 2g. THE COIN: a disc, its rows, its pixels, the row budget ----
+# Q14: the coin is a thin disc, 16 triangles (an 8-gon lens with its face on
+# local y), one row per triangle -> 16 rows per coin. The cart cannot carry the
+# disc itself: its draw call is part of the state image, so any cart edit moves
+# the pinned seed-7 hash (measured: 0x402F778178BA3CE1 adding a mesh, and
+# 0x6BF35AE146349E5C changing one number). The row builder makes the disc from
+# the instance's own AABB instead, and the pin stays 0x10C40DB5022A35A5.
+echo "== 2g. the coin: the disc, its rows, its pixels, the row budget"
+# (a) the busiest frame over the measured window: 44 coins at frame 1573
+"$RUNNER" "$CART" --boot mosaic --seed 7 --frames 2401 --coin-max > "$OUT/coin_max.log" 2>&1
+grep -E '^COINMAX ' "$OUT/coin_max.log" | sed 's/^/   /'
+cmax="$(grep -oE '^COINMAX inst=[0-9]+' "$OUT/coin_max.log" | cut -d= -f2)"
+[ -n "$cmax" ] && [ "$cmax" -ge 40 ] || bad "the busiest frame holds '${cmax:-no}' coins (need >= 40; it was 44 at frame 1573)"
+# (b) that frame: rows per coin, the pixel law, the row budget
+"$RUNNER" "$CART" --boot mosaic --seed 7 --frames 1574 --coin-probe > "$OUT/coin.log" 2>&1
 corc=$?
-grep -E '^COIN ' "$OUT/coin.log" | sed 's/^/   /'
-[ "$corc" -eq 0 ] || bad "the coin probe failed (exit $corc — 1 no rows, 2 no pixels, 3 colour)"
-crows="$(grep -oE 'COIN rows=[0-9]+' "$OUT/coin.log" | head -1 | cut -d= -f2)"
-[ -n "$crows" ] && [ "$crows" -ge 24 ] || bad "the draw list holds '${crows:-none}' coin rows (need >= 24: one coin is 24 triangle rows)"
+grep -E '^COINSHAPE |^COIN ' "$OUT/coin.log" | sed 's/^/   /'
+[ "$corc" -eq 0 ] || bad "the coin probe failed (exit $corc — 1 no rows, 2 no pixels, 3 colour, 4 shape)"
+cc="$(grep -oE '^COINSHAPE coins=[0-9]+' "$OUT/coin.log" | cut -d= -f2)"
+crows="$(grep -oE '^COINSHAPE coins=[0-9]+ rows=[0-9]+' "$OUT/coin.log" | sed 's/.*rows=//')"
+cper="$(grep -oE 'per=[0-9]+' "$OUT/coin.log" | head -1 | cut -d= -f2)"
+ctot="$(grep -oE 'total=[0-9]+' "$OUT/coin.log" | head -1 | cut -d= -f2)"
+[ -n "$cper" ] && [ "$cper" -eq 16 ] || bad "each coin draws '${cper:-no}' rows, not 16 (a 16-triangle disc, one row each)"
+[ -n "$cc" ] && [ -n "$crows" ] && [ "$crows" -eq $(( cc * 16 )) ] || bad "the draw list holds ${crows:-?} coin rows for ${cc:-?} coins, not coins x 16"
+[ -n "$ctot" ] && [ "$ctot" -le 4096 ] || bad "the frame's ${ctot:-?} rows pass MAX_ROWS 4096"
+echo "   BUDGET max_coins=$cmax rows_per_coin=$cper coin_rows=$(( cmax * cper )) rest=$(( ctot - crows )) total_at_${cc}_coins=$ctot of 4096"
 cw="$(grep -oE 'worst=[0-9]+' "$OUT/coin.log" | head -1 | cut -d= -f2)"
 [ -n "$cw" ] && [ "$cw" -le 2 ] || bad "the coin's pixel is '${cw:-none}' codes off the frame's law (bar 2)"
 # COUNT: the live coins, as numbers, at every 300th frame
@@ -162,8 +173,19 @@ cw="$(grep -oE 'worst=[0-9]+' "$OUT/coin.log" | head -1 | cut -d= -f2)"
 grep -E '^CENSUS ' "$OUT/coin_census.log" | sed 's/^/   /'
 clive="$(grep -E '^CENSUS f=1200 ' "$OUT/coin_census.log" | grep -oE 't6=[0-9]+' | cut -d= -f2)"
 [ -n "$clive" ] && [ "$clive" -ge 40 ] || bad "frame 1200 holds '${clive:-no}' live coins (need >= 40)"
-# TEETH: the same probe with the coin rows suppressed must fail by name, and
-# the lever must say it landed (a silent lever would pass vacuously)
+# TEETH A (shape): the same frame with the coin forced back to its OLD bound
+"$RUNNER" "$CART" --boot mosaic --seed 7 --frames 1574 --coin-probe --coin-box > "$OUT/coin_box.log" 2>&1
+kbrc=$?
+if [ "$kbrc" -eq 0 ]; then
+    bad "the coin-box run still exited 0 — the shape check has no teeth"
+elif ! grep -q "CORRUPT coin box arm" "$OUT/coin_box.log"; then
+    bad "the coin-box lever did not say it landed (CORRUPT coin box arm)"
+elif ! grep -q "E_COIN_SHAPE" "$OUT/coin_box.log"; then
+    bad "the box arm failed, but without the named error E_COIN_SHAPE"
+else
+    echo "   CORRUPT coin box rc=$kbrc ($(grep -oE 'E_COIN_SHAPE[^[:cntrl:]]*' "$OUT/coin_box.log" | head -1))"
+fi
+# TEETH B (rows): every coin instance dropped before its rows exist
 "$RUNNER" "$CART" --boot mosaic --seed 7 --frames 1202 --coin-probe --corrupt-coin > "$OUT/coin_corrupt.log" 2>&1
 kprc=$?
 if [ "$kprc" -eq 0 ]; then

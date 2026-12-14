@@ -79,9 +79,32 @@ pub var ramp_rc: u8 = 0;
 /// ramp rows leave the draw list and the probe fails by name
 pub var corrupt_ramp: bool = false;
 pub var corrupt_coin: bool = false;
+/// Q14: `coin_box` draws the coin's OLD axis-aligned bound row (the shell the
+/// disc replaced) so the shape check has teeth; `coin_max` tracks the busiest
+/// frame's coin count for the row budget.
+pub var coin_box: bool = false;
+pub var coin_max: bool = false;
 /// Q13: print the live entity counts at every 300th frame, so a claim about
 /// "never spawned / never drawn" is a number, not a reading of one window.
 pub var census: bool = false;
+
+/// Q14: the coins the frame's mesh list holds, by the same colour-and-size test
+/// the row builder uses to tag them.
+pub fn coinInstances() u32 {
+    const n = dl.meshCount();
+    const inst = dl.meshRawPtr();
+    var k: u32 = 0;
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const mi = inst[i];
+        if (mi.rgba != 0xFFC93CFF) continue;
+        const bb = meshAabbOf(mi.v_arr) orelse continue;
+        const lh = [3]f32{ (bb[3] - bb[0]) * 0.5, (bb[4] - bb[1]) * 0.5, (bb[5] - bb[2]) * 0.5 };
+        const maxe = @max(lh[0], @max(lh[1], lh[2]));
+        if (maxe > 0.4 and maxe < 1.0) k += 1;
+    }
+    return k;
+}
 
 /// One line: frame, then the live count of every entity type, in the cart's
 /// own declaration order (t5 = Ramp, t6 = Coin).
@@ -227,6 +250,108 @@ fn meshletWord(center: f32, radius: f32) [3]u32 {
 ///   p3 = the FACE normal, octa16x2 (a mesh row has no rotor, so the kernel
 ///        uses that normal as world space)
 ///   r  = max(|e1|,|e2|) — the bound around v0, used ONLY by the cone reject
+/// Write ONE triangle row from three world-space vertices: e1/e2, the face
+/// normal faced at the eye, the snorm16x2 octa pair in p3, and the bound r.
+fn pushTriRow(w0: [3]f32, w1: [3]f32, w2: [3]f32, rgba: u32, token: u16, nr: *u32) void {
+    if (nr.* >= MAX_ROWS) return;
+    const w = [3][3]f32{ w0, w1, w2 };
+    const e1 = [3]f32{ w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2] };
+    const e2 = [3]f32{ w[2][0] - w[0][0], w[2][1] - w[0][1], w[2][2] - w[0][2] };
+    var n = [3]f32{
+        e1[1] * e2[2] - e1[2] * e2[1],
+        e1[2] * e2[0] - e1[0] * e2[2],
+        e1[0] * e2[1] - e1[1] * e2[0],
+    };
+    // TWO-SIDED: face the normal at the eye, or a back face shades black
+    const tx = cam_pos[0] - w[0][0];
+    const ty = cam_pos[1] - w[0][1];
+    const tz = cam_pos[2] - w[0][2];
+    if (n[0] * tx + n[1] * ty + n[2] * tz < 0.0) {
+        n[0] = -n[0];
+        n[1] = -n[1];
+        n[2] = -n[2];
+    }
+    // Q12 THE NORMAL WIRE FORM. p3 carries the face normal as the kernel's
+    // snorm16x2 octa pair (mqOctaDecode: x/32767, fold, normalize) — the exact
+    // inverse, never octa_normal.zig's unsigned 0..255 cell codec.
+    var ou = n[0];
+    var ov = n[1];
+    const l1n = @abs(n[0]) + @abs(n[1]) + @abs(n[2]);
+    if (l1n > 0.0) {
+        ou = n[0] / l1n;
+        ov = n[1] / l1n;
+    }
+    if (n[2] < 0.0) {
+        const su = if (ou < 0.0) -@as(f32, 1.0) else 1.0;
+        const sv = if (ov < 0.0) -@as(f32, 1.0) else 1.0;
+        const fu = (1.0 - @abs(ov)) * su;
+        const fv = (1.0 - @abs(ou)) * sv;
+        ou = fu;
+        ov = fv;
+    }
+    ou = @min(@max(ou, -1.0), 1.0);
+    ov = @min(@max(ov, -1.0), 1.0);
+    const nx: i16 = @intFromFloat(@round(ou * 32767.0));
+    const ny: i16 = @intFromFloat(@round(ov * 32767.0));
+    const code: u32 = @as(u16, @bitCast(nx)) | (@as(u32, @as(u16, @bitCast(ny))) << 16);
+    const la = @sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
+    const lb = @sqrt(e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2]);
+    rows[nr.*] = .{
+        .cx = w[0][0],
+        .cy = w[0][1],
+        .cz = w[0][2],
+        .r = @max(la, lb),
+        .rgba = rgba,
+        .token = token,
+        .kind = 5,
+        .flags = 0,
+        .qx = e2[0],
+        .qy = e2[1],
+        .qz = e2[2],
+        .qw = 1.0,
+        .p0 = e1[0],
+        .p1 = e1[1],
+        .p2 = e1[2],
+        .p3 = @bitCast(code),
+        ._reserved = [_]u8{0} ** 8,
+    };
+    nr.* += 1;
+}
+
+/// Q14: THE COIN'S DISC. The cart cannot carry a disc mesh: its own draw call
+/// is part of the state image, so any cart edit moves the pinned seed-7 hash
+/// (measured: 0x402F778178BA3CE1 adding a mesh declaration, 0x6BF35AE146349E5C
+/// changing one number). The row builder therefore makes the disc itself from
+/// the instance's own AABB — radius = the x half extent, half thickness = the y
+/// half extent — in the coin's own frame (yaw about z). 16 triangles (an 8-gon
+/// lens, front and back), ONE row each.
+fn writeDiscRows(mi: dl.MeshInstance, ca: f32, sa: f32, token: u16, lh: [3]f32, nr: *u32) void {
+    const R = lh[0];
+    const T = lh[1];
+    if (!(R > 0.05) or !(T > 0.005)) return;
+    const mx = q88(mi.mx);
+    const my = q88(mi.my);
+    const mz = q88(mi.mz);
+    var rim: [8][3]f32 = undefined;
+    var k: u32 = 0;
+    while (k < 8) : (k += 1) {
+        const a = @as(f32, @floatFromInt(k)) * (std.math.pi / 4.0);
+        const lx = R * @cos(a);
+        const lz = R * @sin(a);
+        rim[k] = .{ mx + ca * lx, my + sa * lx, mz + lz };
+    }
+    const front = [3]f32{ mx - sa * T, my + ca * T, mz };
+    const back = [3]f32{ mx + sa * T, my - ca * T, mz };
+    k = 0;
+    while (k < 8) : (k += 1) {
+        const a = rim[k];
+        const b = rim[(k + 1) % 8];
+        pushTriRow(front, b, a, mi.rgba, token, nr);
+        pushTriRow(back, a, b, mi.rgba, token, nr);
+    }
+}
+
+/// Emit ONE ROW PER TRIANGLE for an instance from the cart's own vertex array.
 fn writeTriRows(mi: dl.MeshInstance, ca: f32, sa: f32, token: u16, nr: *u32) void {
     const nv: u32 = if (mi.v_arr < c.n_arrs) @as(u32, c.arr_cap[mi.v_arr]) / 3 else 0;
     const base = c.arr_base[mi.v_arr];
@@ -244,71 +369,7 @@ fn writeTriRows(mi: dl.MeshInstance, ca: f32, sa: f32, token: u16, nr: *u32) voi
             const vz = q88(@bitCast(c.rd32(b + 8)));
             w[j] = .{ mx + ca * vx - sa * vy, my + sa * vx + ca * vy, mz + vz };
         }
-        const e1 = [3]f32{ w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2] };
-        const e2 = [3]f32{ w[2][0] - w[0][0], w[2][1] - w[0][1], w[2][2] - w[0][2] };
-        var n = [3]f32{
-            e1[1] * e2[2] - e1[2] * e2[1],
-            e1[2] * e2[0] - e1[0] * e2[2],
-            e1[0] * e2[1] - e1[1] * e2[0],
-        };
-        // TWO-SIDED: face the normal at the eye, or a back face shades black
-        const tx = cam_pos[0] - w[0][0];
-        const ty = cam_pos[1] - w[0][1];
-        const tz = cam_pos[2] - w[0][2];
-        if (n[0] * tx + n[1] * ty + n[2] * tz < 0.0) {
-            n[0] = -n[0];
-            n[1] = -n[1];
-            n[2] = -n[2];
-        }
-        // Q12 THE NORMAL WIRE FORM. p3 carries the face normal as the kernel's
-        // snorm16x2 octa pair (mqOctaDecode: x/32767, fold, normalize). This
-        // used octa_normal.zig's codec, which is a DIFFERENT form — two
-        // UNSIGNED 0..255 cells — and packed them as signed snorm16 halves, so
-        // every triangle row decoded to a normal about 90 deg off; the ramp's
-        // orange albedo then shaded to grey (210,202,188). The map below is the
-        // exact inverse of mqOctaDecode.
-        var ou = n[0];
-        var ov = n[1];
-        const l1n = @abs(n[0]) + @abs(n[1]) + @abs(n[2]);
-        if (l1n > 0.0) {
-            ou = n[0] / l1n;
-            ov = n[1] / l1n;
-        }
-        if (n[2] < 0.0) {
-            const su = if (ou < 0.0) -@as(f32, 1.0) else 1.0;
-            const sv = if (ov < 0.0) -@as(f32, 1.0) else 1.0;
-            const fu = (1.0 - @abs(ov)) * su;
-            const fv = (1.0 - @abs(ou)) * sv;
-            ou = fu;
-            ov = fv;
-        }
-        ou = @min(@max(ou, -1.0), 1.0);
-        ov = @min(@max(ov, -1.0), 1.0);
-        const cx: i16 = @intFromFloat(@round(ou * 32767.0));
-        const cy: i16 = @intFromFloat(@round(ov * 32767.0));
-        const code: u32 = @as(u16, @bitCast(cx)) | (@as(u32, @as(u16, @bitCast(cy))) << 16);
-        const l1 = @sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
-        const l2 = @sqrt(e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2]);
-        rows[nr.*] = .{
-            .cx = w[0][0],
-            .cy = w[0][1],
-            .cz = w[0][2],
-            .r = @max(l1, l2),
-            .rgba = mi.rgba,
-            .token = token,
-            .kind = 5,
-            .flags = 0,
-            .qx = e2[0],
-            .qy = e2[1],
-            .qz = e2[2],
-            .qw = 1.0,
-            .p0 = e1[0],
-            .p1 = e1[1],
-            .p2 = e1[2],
-            .p3 = @bitCast(code),
-            ._reserved = [_]u8{0} ** 8,
-        };
-        nr.* += 1;
+        pushTriRow(w[0], w[1], w[2], mi.rgba, token, nr);
     }
 }
 
@@ -538,18 +599,23 @@ fn buildRows() u32 {
                 // asks for (12 triangles, yaw t*41) was never on screen. The
                 // size window keeps the 0xFFC93CFF sparks (maxe 0.1) out.
                 tag = TOK_COIN;
+                if (coin_box) std.debug.print("CORRUPT coin box arm f={d} i={d}\n", .{ cur_frame, i });
             } else if (!corrupt_mesh_bound and is_car) {
                 tag = TOK_TRAFFIC; // the traffic body
             }
         }
         // the revert lever keeps the TAG and the single bound row, so the
         // probe has real rows to compare on both arms
-        const use_tri = tag != 0 and !corrupt_mesh_bound;
+        const use_tri = tag != 0 and !corrupt_mesh_bound and !(coin_box and tag == TOK_COIN);
         if (tag != 0) row.token = tag;
         if (use_tri) {
             row.kind = 5;
             last_mesh += 1;
         } else if (is_ground) {
+            row.kind = 2;
+            last_box += 1;
+        } else if (coin_box and tag == TOK_COIN) {
+            // Q14 lever: the coin's OLD bound, one axis-aligned row
             row.kind = 2;
             last_box += 1;
         } else if (maxe < 0.45) {
@@ -611,7 +677,7 @@ fn buildRows() u32 {
         }
         if (use_tri) {
             // ONE ROW PER TRIANGLE of this meshlet (the row is the triangle)
-            writeTriRows(mi, ca, sa, tag, &nr);
+            if (tag == TOK_COIN) writeDiscRows(mi, ca, sa, tag, lh, &nr) else writeTriRows(mi, ca, sa, tag, &nr);
         } else {
             rows[nr] = row;
             nr += 1;
@@ -1174,6 +1240,19 @@ fn rampProbe(
         std.debug.print("{s}_ABSENT: 0 draw-list rows of the colour 0x{X:0>8} at frame {d} (corrupt_ramp={})\n", .{ probe_err, probe_rgba, cur_frame, corrupt_ramp });
         ramp_rc = 1;
         return;
+    }
+    // Q14 SHAPE (not colour): one draw3d per coin, one row per triangle, and the
+    // disc is 16 triangles -> 16 rows per coin. The old 12-triangle plate gave
+    // 24 rows and the axis-aligned bound arm gives 1: the count names the shape.
+    if (probe_token != 0) {
+        const coins = coinInstances();
+        const per: u32 = if (coins == 0) 0 else rows_count / coins;
+        std.debug.print("COINSHAPE coins={d} rows={d} per={d} want=16 total={d} of {d}\n", .{ coins, rows_count, per, nr, MAX_ROWS });
+        if (coins == 0 or rows_count != coins * 16) {
+            std.debug.print("E_COIN_SHAPE: {d} coin rows for {d} coins = {d} rows each, not 16 (the disc is 16 triangles, one row each; the old plate was 24 rows, the box arm 1)\n", .{ rows_count, coins, per });
+            ramp_rc = 4;
+            return;
+        }
     }
     if (ramp_hits == 0) {
         std.debug.print("{s}_NO_PIXELS: {d} rows of that colour, but not one pixel of the frame is theirs at frame {d}\n", .{ probe_err, rows_count, cur_frame });

@@ -213,6 +213,8 @@ pub fn main(init: std.process.Init) !void {
 
     var in_path: []const u8 = "game.libyte";
     var frames: u32 = 600;
+    var coin_max_n: u32 = 0;
+    var coin_max_f: u32 = 0;
     var watch = false;
     var sram_path: ?[]const u8 = null; // v7: persistence file (opt-in keeps traces deterministic)
     var rewind_n: u32 = 0;
@@ -367,6 +369,12 @@ pub fn main(init: std.process.Init) !void {
             @import("turbo_boot.zig").dbg = true;
         } else if (std.mem.eql(u8, args[i], "--ramp-probe")) {
             @import("turbo_boot.zig").ramp_probe = true;
+        } else if (std.mem.eql(u8, args[i], "--coin-box")) {
+            // Q14 teeth: the coin keeps its disc rows' colour, the frame draws
+            // the OLD axis-aligned bound instead
+            @import("turbo_boot.zig").coin_box = true;
+        } else if (std.mem.eql(u8, args[i], "--coin-max")) {
+            @import("turbo_boot.zig").coin_max = true;
         } else if (std.mem.eql(u8, args[i], "--census")) {
             @import("turbo_boot.zig").census = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-coin")) {
@@ -1209,6 +1217,13 @@ pub fn main(init: std.process.Init) !void {
         engine.frame();
         const frame_dt: u64 = if (timings_flag) engine.nowNs() -| frame_t0 else 0;
         if (timings_flag) sim_ns_total +|= frame_dt;
+        if (@import("turbo_boot.zig").coin_max) {
+            const cc = @import("turbo_boot.zig").coinInstances();
+            if (cc > coin_max_n) {
+                coin_max_n = cc;
+                coin_max_f = frame;
+            }
+        }
         if (timings_flag and (frame == 0 or frame == frames / 2 or frame == frames - 1)) {
             const ms: f64 = @as(f64, @floatFromInt(frame_dt)) / 1e6;
             const dot_ns: u64 = engine.prof_opt_last_ns;
@@ -1274,6 +1289,9 @@ pub fn main(init: std.process.Init) !void {
             }
         }
 
+        if (@import("turbo_boot.zig").coin_max and frame + 1 == frames) {
+            std.debug.print("COINMAX inst={d} at f={d}\n", .{ coin_max_n, coin_max_f });
+        }
         // Q12: the ramp probe's verdict ends the run AFTER the picture landed
         if (ramp_frame and @import("turbo_boot.zig").ramp_rc != 0) std.process.exit(@import("turbo_boot.zig").ramp_rc);
 

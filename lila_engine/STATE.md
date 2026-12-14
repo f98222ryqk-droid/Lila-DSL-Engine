@@ -994,6 +994,14 @@ frame's law within 0 codes (`--coin-probe`), and leg 2g pins it. Open: the coin
 is still an 8-corner plate, not a disc (no cylinder asset with its axis on y,
 and a disc's 64 rows/coin would press on MAX_ROWS = 4096).
 
+CLOSED (Q14): the coin IS a disc now — 16 triangles (an 8-gon lens with its
+face on local y), 16 rows per coin. The cart cannot carry the mesh: its draw
+call is part of the state image, so a cart edit moves the pinned hash (measured
+0x6BF35AE146349E5C for one changed number, 0x402F778178BA3CE1 for a new mesh
+declaration). The row builder generates the disc from the instance's own AABB
+instead, and the seed-7 hash stays 0x10C40DB5022A35A5. Budget measured at the
+busiest frame (44 coins, f=1573): 704 coin rows, 1747 of MAX_ROWS 4096 (43%).
+
 The coin is an 8-corner box mesh (24 triangles, x=±0.160, y=±0.426, z=±0.031)
 and this seed never draws it: `fn draw(c: Coin)` returns at `c.y > 180`, and
 300 frames of the gated cart contain no row with the coin colour `0xFFC93C`.

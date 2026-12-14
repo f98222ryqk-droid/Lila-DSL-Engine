@@ -3528,3 +3528,50 @@ the coin. I measured first. The second fact is **false**.
    `draw3d` has no per-call scale. A disc needs a new asset plus a row-budget
    decision (a 32-tri disc is 64 rows per coin against `MAX_ROWS = 4096`, with up
    to ~90 coins alive). Not invented in this slice.
+
+## Q14 — the coin gets a disc, made by the row builder (2026-12-14)
+
+The decision was "give the coin a thin disc, axis on y, and keep the row budget
+safe and named". I measured before and after, and the cart turned out to be
+closed to it.
+
+1. **Max coins in one frame: 44, at frame 1573** (`--coin-max` over 2401
+   frames, seed 7). Frame 1201's 37 was not the max.
+2. **The disc, first as a cart asset** (`disc_110_28_110.obj`: 10 vertices, 16
+   triangles, an 8-gon lens, radius 0.55, thickness 0.28, face on local y, the
+   old plate's AABB; `mesh disc_110_28_110` + `draw3d(..., 48, ...)`). It loaded
+   and drew: `COINSHAPE coins=44 rows=1408 per=32`, pixel 0 codes off the law.
+3. **The pinned hash forbids it.** Measured on 300 frames, seed 7: HEAD
+   `0x10C40DB5022A35A5`; that asset + draw call `0x402F778178BA3CE1`; and a cart
+   edit of ONE number (`36` -> `48`, same box mesh) `0x6BF35AE146349E5C`. The pin
+   covers the cart image, so any cart-side coin change moves it. I stopped and
+   asked; the answer was: host generates the disc, keep the hash.
+4. **The fix.** `writeDiscRows` + `pushTriRow` (`runtime/src/turbo_boot.zig`):
+   the 16 triangles are built from the instance's own AABB (radius = x half
+   extent, half thickness = y half extent) in the coin's frame. Cart untouched;
+   seed-7 hash still `0x10C40DB5022A35A5`; `web/lila.wasm` unchanged.
+5. **Triangle count from the budget.** One row per triangle, so 16 triangles =
+   16 rows per coin. 44 x 16 = **704** coin rows at the busiest frame, which
+   holds **1747 of MAX_ROWS 4096** (rest of the scene 1043). A 32-tri disc would
+   be 1408 coin rows / 2451 total (60%) — it fits but costs twice the rows for a
+   shape that is already round at 11-20 px. A 12-tri disc would be a hexagon.
+   `MAX_ROWS` is NOT raised.
+6. **Proof (gate leg 2g):**
+   `COINMAX inst=44 at f=1573`; `COINSHAPE coins=44 rows=704 per=16 want=16
+   total=1747 of 4096`; `COIN rows=704 pixels=64 row=1420 scr=(250,166) d=49.9
+   got=225,217,149 want=225,217,149 worst=0 tol=2`; `BUDGET max_coins=44
+   rows_per_coin=16 coin_rows=704 rest=1043`.
+7. **Teeth.** `--coin-box` keeps the colour and draws the OLD axis-aligned
+   bound: 44 coins -> 44 rows, `E_COIN_SHAPE` by name, exit 4.
+   `--corrupt-coin` drops every coin instance: `E_COIN_ABSENT`, exit 1.
+8. **A pixel roundness test was tried and rejected, with numbers.** The old
+   box corner (world (3.31,-1.77,1.41), screen (470,251)) reads the road colour
+   154,159,169 (red-blue -15) with the disc AND the box arm; the box arm is an
+   axis-aligned bound whose screen corner is not that world corner. An 8-ray
+   silhouette sweep gave disc 16,11,18,15,18,12,20,14 vs box 14,11,11,11,14,13,
+   13,12 — the coin spins, so the disc's own outline is an ellipse, and the
+   sweep does not separate them either. The exact shape discriminator is
+   rows-per-coin (16 disc / 24 old plate / 1 bound), which is what the leg
+   asserts.
+9. The ramp leg is unchanged: `RAMP rows=48 ... worst=0`, and the 300-frame
+   baseline hash did not move.
