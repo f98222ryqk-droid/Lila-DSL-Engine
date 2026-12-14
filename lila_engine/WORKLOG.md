@@ -3273,3 +3273,5 @@ stale args (`o=(503,504) d=(511,1) max=1` for an authored `(0,0)(1,0) 120`);
 
 **Nothing hashed moved:** 90/90 + 9/9, seed 7 `0x10C40DB5022A35A5`, no
 re-record.
+
+**v97 runner refresh:** the tracked `runtime/runner` was older than its own sources (no glyph arm), so the HUD gates failed on a clean checkout; it is rebuilt from HEAD (sha256 `6fddc3d9…`, byte-identical across two builds) and the same gates pass with it.
