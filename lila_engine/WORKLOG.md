@@ -2448,3 +2448,38 @@ instead of failing. Both corruption legs now terminate, and each corrupted
 ### What is still open
 - 3b: ground shadows, GGX + Schlick rim, bloom; then 3c: the final frame read.
 - Meshes are boxes (AABB), not triangles.
+
+---
+
+## 2026-12-14 — Mosaic slice 3b: the shading
+
+### What changed
+- `turbo_boot.zig`: per-instance arm choice from the AABB shape (box /
+  capsule / sphere / mesh), the analytic ground blob, GGX + Schlick rim with
+  `mqFastRsqrtFma`, screen-space bloom from the small red tail-light rows,
+  ACES then the gamma-2.0 transfer. `--shade-probe` prints three law cases
+  (flat, GGX, shadow) against a second f64 implementation.
+- `runner.zig`: `--corrupt-shading` (breaks the GGX denominator AND the shadow
+  term) and `--shade-probe`, both parsed before they act, so flag order does
+  not matter.
+- `scripts/test_turbo_rush_mosaic.sh`: the arm counts (all four ≥ 1), the three
+  law cases, the corruption leg, and the three PNG frames.
+
+### Two bugs I found by looking
+1. The probe compared a pre-tone-map colour with a tone-mapped expectation
+   (worst 25). The frame applies `aces()`, the probe did not.
+2. `--shade-probe` exited during argument parsing, so `--corrupt-shading`
+   (later on the line) never took effect: the corruption looked clean. Fixed
+   by acting on the flag after the loop.
+
+### The numbers (this gate run)
+- hash `0x10C40DB5022A35A5` twice; seed 8 distinct; legacy exit 2; 0 discs.
+- arms box=110 capsule=13 sphere=24 mesh=4 (frame 0).
+- law worst 0; GGX worst 1; shadow darker 67; corrupt: darker 0, worst 40.
+- timings 2.080 / 0.721 / 0.405 ms; total 403.260 ms = 1.344 ms/frame.
+- All other gates green: 577 Rust tests, state 90/90 + 9/9, float rules,
+  render gate, modern gate, HDRP gate.
+
+### Open
+- Frames 150 and 299 show no road: the coplanar grass wins once the camera
+  rises. Not fixed; it is the first item of 3c.

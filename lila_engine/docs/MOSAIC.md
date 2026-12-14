@@ -542,7 +542,8 @@ word.
 |---|---|---|
 | 1. modern kernels | `2d17ee4` | legacy geometry byte-identical (55,693 Zig / 7,128 WGSL code bytes); 0 of 4,608 words differ; corruption caught |
 | 2. wavefront compacted epilogue | `430f20e` | 0 diffs over ten real frames x four evidence patterns; compact median 28.633 ms vs the 39.892 ms bar; two corruptions caught |
+| 3b. real shading | (this commit) | ground blob, GGX + Schlick rim, tail-light bloom, ACES; all four arms carry rows (box 110 / capsule 13 / sphere 24 / mesh 4); the shading law is 0 and 1 code from its f64 twin, and breaking the GGX or the shadow is caught |
 | 3a. turbo_rush in real 3D | `87625b5` | the modern plane has a real caller: 151 box rows a frame, 0 discs, baseline state hash unchanged, a frame that reads as a world |
 
-Still open: the meshlet arm renders the meshlet BOUND, not its triangles;
+Still open: the road loses to the coplanar grass at high camera angles (frames 150/299); the meshlet arm renders the meshlet BOUND, not its triangles;
 turbo_rush's shading is flat (no shadows/GGX/bloom yet); the HUD is not drawn.

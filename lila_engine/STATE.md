@@ -628,3 +628,52 @@ a real caller, a real frame and real pixels.
 - No HUD is drawn (the HUD is sprite work; the modern plane has no text).
 - The `sphere`/`capsule`/`mesh` arms exist in the generated renderer but no
   row uses them yet.
+
+---
+
+## SLICE 3b (2026-12-14) — real shading, still through the modern plane
+
+The scene is shaded now, all analytic and all inside the caller: one soft
+ground blob per body (sized from its footprint, darker at the contact point, no
+shadow map), GGX specular with a Schlick rim on the car bodies and the coins
+(using the kernel's decoded octahedral normal and `mqFastRsqrtFma`), a bright
+core plus a soft falloff for the tail-light bloom (added after lighting, before
+the tone map), then ACES and the gamma-2.0 transfer.
+
+NO ARM IS UNUSED. Frame 0: box=110, capsule=13, sphere=24, mesh=4 (167 rows
+at frame 299: box=118, capsule=19, sphere=24, mesh=6).
+- `box` — the ground slabs, the road pieces and the square bodies
+- `capsule` — the wheels (a thin disc becomes a rounded pill)
+- `sphere` — the coins and the small tail-light cubes (the glow cores)
+- `mesh` — the car body, with its own 10-byte meshlet. The arm solves the
+  meshlet BOUND, so the body's silhouette still comes from its box rows.
+
+| the number that proves it | value |
+|---|---|
+| seed 7, 300 frames, state hash (twice) | `0x10C40DB5022A35A5` — unchanged |
+| the flat-surface law (expected, actual) | `190,208,213` = `190,208,213`, worst 0 codes |
+| the GGX panel law (expected, actual) | `191,209,214` vs `192,209,214`, worst 1 code |
+| the ground blob (contact vs far) | `123` vs `190`, darker 67 codes |
+| broken GGX denominator + broken shadow | shadow darker 0, probe worst 40 — caught |
+| timings, 300 frames seed 7 | f0 2.080, f150 0.721, f299 0.405 ms; total 403.260 ms = 1.344 ms/frame |
+
+### Frames I opened (build/turbo/f0000.png, f0150.png, f0299.png)
+
+- **0**: sky, green ground, the grey road with its dashed centre line to the
+  horizon, and the red player car from behind: salmon body (ACES lifts and
+  desaturates it), a blue windscreen blob, dark grey capsule wheels, and small
+  cream bloom cores at the tail lights.
+- **150** and **299**: the camera is high above the car. The car reads as a
+  flat salmon plane with grey capsule wheels around it, green ground, a green
+  box (a tree) and a pale dome (a far coin). **The grey road is not visible in
+  these two frames** — an open defect (see below).
+- The tail lights now bloom only from the small red cubes; the earlier build
+  put bloom dots on the body itself (fixed).
+
+### Still unproven / open
+
+- The road disappears at the two later frames. The grass and the road slabs
+  are coplanar; the road is lifted 3 cm and still loses once the camera rises.
+  Not understood yet.
+- The mesh arm solves the meshlet BOUND, not triangles; coins are spheres.
+- No HUD, no shadow from the sun (the blob only), no GI.
