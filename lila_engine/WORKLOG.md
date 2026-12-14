@@ -2550,3 +2550,35 @@ ROAD BAND is still absent. The road rows are grey, flat, 8.76 wide and 0.65
 above the grass, so they should win; they do not. Next step: dump the road rows
 at frame 150 with their height and the grass height, and check the box arm's
 y-slab against the ray. The road pixel check is therefore not in the gate yet.
+
+---
+
+## 2026-12-14 — 3c third attempt: the renderer was asked, and it answered
+
+Method: `--dbg-rows` (kept off the tree, per the fallback rule) recorded the
+winning row index per pixel and probed each flat slab with its own eight-lane
+kernel call. Result for frame 0, the road row and the grass row at the same
+ray: `GNDROW i=2 ... t=4.79 rgba=0x4A4F5C` (the road, grey) against
+`GNDROW i=0 ... t=4.96 rgba=0x4FB84E` (the grass, green). The road IS submitted
+and IS hit, and its t is SMALLER, so it wins that ray.
+
+At frames 150 and 299 the winning row at every sampled pixel was a large grass
+tile: `PIX (120,260) id=124 c=(-104.00,11.81,0.01) rgba=0x5BC95A`,
+`PIX (400,260) id=123 c=(104.00,-18.19,0.01) rgba=0x4FB84E`. The road row at
+those frames returns t=7.28 while the grass returns 7.53 — the road is still in
+front — but the camera is far off the road centre, so the sampled pixels are
+grass, and the earlier "car" probes (`id=139 c=(0,0,0.55) rgba=0xFF4B3E`) were
+the player car.
+
+**Which of the four:** the road row is SUBMITTED and HIT (not dropped, not
+culled by the tile clamp or the cone). The miss is the nearest-hit test
+combined with row coverage: many large grass tiles at height ~0.01 cover the
+screens, and the road band is only 8.76 wide, so at frames 150/299 the sampled
+pixels and most of the visible field are grass. The road is being covered by
+coplanar grass tiles whose extents (208 wide) reach past it.
+
+Per the rule, the debug work is reverted and 3c is split:
+- **3c-1** "road row correctness, proved by the row-id dump and the 3-point
+  road pixel check, no other change" — make the road band win over the
+  coplanar grass tiles (the row set, not the kernel).
+- **3c-2** "final gate, three opened frames, preview, ledger".
