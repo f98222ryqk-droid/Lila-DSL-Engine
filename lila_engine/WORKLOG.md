@@ -3708,3 +3708,31 @@ NOT covered: the generated modern kernel and its WGSL twin (3 bindings at
 render_modern.rs:731-733; a depth map needs a 4th — an ABI change, out of scope),
 RG10 stays 0/4608, soft shadows, GI, glyph shadows, big casters, and mesh rows
 cast with a clamped 1.1 radius (a mesh row's p0 is a meshlet id, not an extent).
+
+## Q19 attempt — stopped and reverted (no code landed)
+
+What I did: patched `compiler/src/opt/render_modern.rs` for option A in one
+pass — `MQ_WORDS_PER_LANE` 6 -> 7 (56 words a case), the Zig `sh_on` /
+`sh_words` / `setShadow` / `mqShadowVis` block, the per-lane `out[b + 6]` vis
+write, WGSL `@binding(3) shmap`, the WGSL `mqShadowVis`, the `c*56u + lane*7u`
+stride and the `outs[o + 6u]` write. One compile error (the inserted WGSL
+`if` block was written inside a `format!` raw string with single braces, so the
+format parser read `{ vis = ...` as a placeholder); fixed by doubling them.
+`cargo build --release` then finished clean.
+
+Why I reverted: the change is one contract across five files — emitter Zig,
+emitter WGSL, the probe's `OUT_WORDS`/`outs` (48 -> 56), `shadow.bin`, the
+harness's `outBytes`/lane decode/binding 3 — and the 18 gates. I got the emitter
+in and could not get the consumer chain and the gates done in the same turn.
+A 56-word kernel with 48-word consumers is a broken tree, so I took the smaller
+shape: `git checkout -- compiler/src/opt/render_modern.rs`, tree clean at
+`12e4c97`.
+
+Split for the next slice:
+  Q19a — emitter + binding 3 + vis + probe OUT_WORDS + harness, map bound but
+          every case lit (no new cases): proves the contract move, RG10 must be
+          0/5376.
+  Q19b — the 8 shadow cases with real counts, both teeth arms, the docs.
+
+Nothing measured in this attempt that changes the Q18 numbers in the section
+above; seed 7 stays 0x10C40DB5022A35A5.
