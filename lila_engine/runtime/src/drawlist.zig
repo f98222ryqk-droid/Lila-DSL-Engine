@@ -421,6 +421,11 @@ var mkey_cursor: [MESH_BATCH_CAP]u32 = undefined; // per-batch write cursor
 /// per-frame capture misses (budget overflow / mid-draw stream drop):
 /// nonzero means the mesh list is NOT a complete representation — the
 /// host MUST fall back to the raw stream for the frame.
+/// When true, the UNTEXTURED draw3d path also captures its instance (model
+/// position + yaw + colour) into the mesh list. turbo_rush's Mosaic boot
+/// turns this on: its whole world is draw3d calls, and the mesh list is the
+/// scene. OFF by default, so every other cart's list is unchanged.
+pub var capture_plain: bool = false;
 pub var mesh_dropped_frame: u32 = 0;
 pub var mesh_dropped_total: u32 = 0;
 

@@ -84,6 +84,23 @@ else
     [ "$ha" = "$hb" ] || bad "the same cart and seed gave DIFFERENT state hashes"
 fi
 
+# THE GAMEPLAY BASELINE: this is the hash slice 6 recorded for seed 7 over
+# 300 frames. A visual change must not move it. It is pinned, not compared
+# to itself.
+BASE7="0x10C40DB5022A35A5"
+if [ -n "$ha" ] && [ "$ha" != "$BASE7" ]; then
+    bad "the state hash moved: run=$ha baseline=$BASE7 (the render must not touch the sim)"
+elif [ -n "$ha" ]; then
+    echo "   state hash matches the slice-6 baseline $BASE7"
+fi
+
+# NO DISCS: every row this boot writes is a box (the stand-in is gone)
+discs="$(grep -oE '[0-9]+ boxes, [0-9]+ discs' "$OUT/a.log" | head -1)"
+[ -n "$discs" ] && echo "   rows: $discs" || bad "no row/disc count in the boot log"
+grep -qE '\([0-9]+ boxes, 0 discs\)' "$OUT/a.log" || bad "a disc prim is still on the draw path"
+nbox="$(grep -oE '[0-9]+ boxes' "$OUT/a.log" | head -1 | cut -d' ' -f1)"
+[ -n "$nbox" ] && [ "$nbox" -ge 20 ] || bad "too few 3D rows (found '${nbox:-none}')"
+
 timings="$(grep -oE 'turbo timing f=[0-9]+ ms=[0-9.]+' "$OUT/a.log")"
 [ -n "$timings" ] || bad "no per-frame timing lines"
 echo "$timings" | sed 's/^/   /'
@@ -95,9 +112,9 @@ echo "$total" | grep -q "frames=300" || bad "the run did not complete 300 frames
 
 # ---- 2. the boot log names Mosaic, never the old path -----------------
 echo "== 2. the boot log"
-boot="$(grep -oE 'boot: Mosaic analytic path[^[:cntrl:]]*' "$OUT/a.log" | head -1)"
+boot="$(grep -oE 'boot: Mosaic modern plane[^[:cntrl:]]*' "$OUT/a.log" | head -1)"
 if [ -z "$boot" ]; then
-    bad "the boot log does not name the Mosaic analytic path"
+    bad "the boot log does not name the modern Mosaic plane"
 else
     echo "   BOOT $boot"
 fi
@@ -106,7 +123,7 @@ old_hits="$(grep -inE 'canvas|sprite overlay|pass.?through pipeline' "$OUT/a.log
 # 'pass-through' may appear ONLY in the Mosaic boot line itself
 pt_total="$(grep -ci 'pass-through' "$OUT/a.log" || true)"
 pt_boot="$(grep -ci 'pass-through' "$OUT/b.log" || true)"
-pt_in_line="$(grep -i 'boot: Mosaic analytic path' "$OUT/a.log" | grep -ci 'pass-through' || true)"
+pt_in_line="$(grep -i 'boot: Mosaic modern plane' "$OUT/a.log" | grep -ci 'pass-through' || true)"
 if [ "$pt_total" -ne "$pt_in_line" ]; then
     bad "'pass-through' appears outside the Mosaic boot line ($pt_total total, $pt_in_line in the line)"
 else
@@ -137,9 +154,74 @@ if [ "$nppm" -ge 2 ]; then
     [ -n "$first" ] && echo "   PICTURES n=$nppm differ=$differs"
 fi
 
+# ---- 4. the frame really reads as a 3D world ---------------------------
+echo "== 4. build/turbo/preview.png and the frame check"
+cat > "$OUT/ppm2png.py" <<'PY'
+import sys, zlib, struct
+def read_ppm(p):
+    d = open(p, 'rb').read()
+    parts = d.split(b'\n', 3)
+    w, h = map(int, parts[1].split())
+    return w, h, parts[3]
+def write_png(path, w, h, rgb):
+    raw = b''.join(b'\x00' + rgb[y*w*3:(y+1)*w*3] for y in range(h))
+    def chunk(t, data):
+        c = struct.pack('>I', len(data)) + t + data
+        return c + struct.pack('>I', zlib.crc32(t + data) & 0xffffffff)
+    png = b'\x89PNG\r\n\x1a\n'
+    png += chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+    png += chunk(b'IDAT', zlib.compress(raw, 6))
+    png += chunk(b'IEND', b'')
+    open(path, 'wb').write(png)
+def reads(p):
+    w, h, rgb = read_ppm(p)
+    nonconst = 0
+    for y in range(h):
+        row = rgb[y*w*3:(y+1)*w*3]
+        if any(row[i:i+3] != row[0:3] for i in range(0, len(row), 3)):
+            nonconst += 1
+    return w, h, nonconst
+cmd = sys.argv[1]
+if cmd == 'png':
+    w, h, rgb = read_ppm(sys.argv[2])
+    write_png(sys.argv[3], w, h, rgb)
+    print(f"PNG {w}x{h}")
+else:
+    w, h, nc = reads(sys.argv[2])
+    print(f"READS {w}x{h} rows_nonconst={nc} frac={nc/h:.3f}")
+PY
+mkdir -p "$ROOT/build/turbo"
+python3 "$OUT/ppm2png.py" png "$OUT/a/turbo_f0000.ppm" "$ROOT/build/turbo/preview.png" > "$OUT/png.log" 2>&1
+png_rc=$?
+grep -oE 'PNG [0-9]+x[0-9]+' "$OUT/png.log" | sed 's/^/   /'
+[ "$png_rc" -eq 0 ] || bad "build/turbo/preview.png was not written"
+[ -s "$ROOT/build/turbo/preview.png" ] || bad "build/turbo/preview.png is empty"
+reads="$(python3 "$OUT/ppm2png.py" reads "$OUT/a/turbo_f0000.ppm" 2>/dev/null)"
+[ -n "$reads" ] && echo "   real frame: $reads" || bad "no frame read line"
+frac="$(echo "$reads" | grep -oE 'frac=[0-9.]+' | cut -d= -f2)"
+awk -v f="${frac:-0}" 'BEGIN { exit (f + 0 > 0.6) ? 0 : 1 }' || bad "the frame does not read as a 3D world (only $frac of rows vary)"
+
+# NON-VACUOUS: the same check must FAIL on a frame with no hits
+run_boot_corrupt() {
+    ( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --frames 3 --seed 7 --corrupt-no-hits \
+        --ppm-dir "$1" ) > "$2" 2>&1
+}
+run_boot_corrupt "$OUT/corrupt" "$OUT/corrupt.log"
+crc=$?
+cfrac="$(python3 "$OUT/ppm2png.py" reads "$OUT/corrupt/turbo_f0000.ppm" 2>/dev/null | grep -oE 'frac=[0-9.]+' | cut -d= -f2)"
+if [ "$crc" -ne 0 ]; then
+    bad "the corrupt run failed for the wrong reason (exit $crc)"
+elif [ -z "$cfrac" ]; then
+    bad "the corrupt run wrote no frame"
+elif awk -v f="$cfrac" 'BEGIN { exit (f + 0 > 0.05) ? 1 : 0 }'; then
+    echo "   CORRUPT no-hits frame is blank (frac=$cfrac) — the check has teeth"
+else
+    bad "the no-hits corruption still reads as a world (frac=$cfrac) — the frame check is vacuous"
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
-    echo "PASS: turbo_rush boots through Mosaic (corruption caught, 300 frames, hashes, pictures, timings)"
+    echo "PASS: turbo_rush renders in 3D through the modern plane (baseline hash, no discs, real frame, corruption caught)"
 else
     echo "FAIL: turbo_rush Mosaic boot gate"
 fi

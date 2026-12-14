@@ -1,0 +1,30 @@
+// turbo_rush_scene.lila — the MODERN RENDER CART (slice 3a).
+//
+// This cart is NOT the game. It is the render manifest the game's frames are
+// drawn through: `lilac render` turns it into runtime/src/turbo_rush_render.zig
+// (a generated file — never hand-edited), and turbo_boot.zig fills the rows
+// from turbo_rush's own mesh draw list:
+//   box      the road slabs, ramps and cars (an AABB per mesh instance)
+//   capsule  reserved for the next sub-slice (wheels)
+//   sphere   reserved for the next sub-slice (coins)
+//   mesh     reserved for the next sub-slice (meshlet props)
+// All four arms exist, so the modern plane carries one specialized arm per
+// shape the world needs. The style is the game's own (#toon), used for the
+// flat shading constants.
+
+game { title: "TURBO RUSH 3D"  width: 512  height: 384  wrap: false }
+
+style #toon { light: cel 0.38 0.62 0.95; sun: 0.41 -0.5 0.74; fog: 0x9FDDF7 130 470; }
+
+render #scene {
+  prim box      world   (640);
+  prim capsule  wheels  (64);
+  prim sphere   coins   (64);
+  prim mesh     props   (128);
+  style: #toon;
+  max_prims: 896;
+  tile: 32;
+}
+
+fn update() {}
+fn draw() {}

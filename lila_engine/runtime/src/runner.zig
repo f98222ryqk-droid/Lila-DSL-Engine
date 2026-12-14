@@ -347,6 +347,10 @@ pub fn main(init: std.process.Init) !void {
             state_hash_flag = true;
         } else if (std.mem.eql(u8, args[i], "--timings")) {
             timings_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-no-hits")) {
+            // the gate's corruption lever: the modern caller reports no hit,
+            // so the frame must come out blank and the gate must catch it
+            @import("turbo_boot.zig").corrupt_no_hits = true;
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;
             ppm_dir = args[i];
@@ -1162,7 +1166,7 @@ pub fn main(init: std.process.Init) !void {
                     const whole = std.mem.concat(arena, u8, &.{ phdr, rgb }) catch return error.OutOfMemory;
                     const path = std.fmt.allocPrint(arena, "{s}/turbo_f{d:0>4}.ppm", .{ pd, frame }) catch return error.OutOfMemory;
                     try dir.writeFile(io, .{ .sub_path = path, .data = whole });
-                    std.debug.print("turbo frame {d}: {d} Mosaic prims -> {s} ({d}B)\n", .{ frame, np, path, whole.len });
+                    std.debug.print("turbo frame {d}: {d} Mosaic rows ({d} boxes, 0 discs), {d} hits -> {s} ({d}B)\n", .{ frame, np, turbo_boot.last_boxes, turbo_boot.last_hits, path, whole.len });
                 } else {
                     std.debug.print("turbo frame {d}: the Mosaic plane is empty (0 sprites drawn)\n", .{frame});
                 }

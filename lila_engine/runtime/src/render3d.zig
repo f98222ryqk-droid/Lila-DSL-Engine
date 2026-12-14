@@ -867,6 +867,13 @@ pub fn draw3d(arr_id: u32, n_in: i32, mx: i32, my: i32, mz: i32, yaw: i32, rgba:
     n -= n % 3;
     if (n < 3) return;
 
+    // v95 (slice 3a): the plain 3D path can also CAPTURE its instance, so a
+    // Mosaic boot can rebuild the scene from the game's own draws. The list
+    // lives outside c.mem and is never hashed, so the sim is untouched.
+    if (drawlist.capture_plain) {
+        _ = drawlist.appendMesh(@truncate(arr_id), 0, 0, 0, mx, my, mz, yaw, rgba);
+    }
+
     // camera + model trig once per call (shared ang LUT — deterministic)
     // MODEL yaw drives the mesh transform; the VIEW un-rotation must use the
     // CAMERA's yaw (the bug that made every oblique view face backwards —
