@@ -802,3 +802,80 @@ build output); the gate re-renders them.
 | `scripts/test_turbo_rush_mosaic.sh` | PASS (row probe 3 rows worst 1; six points d=0; road +8 caught by name; preview = frame 299) |
 
 Seed 7 state hash `0x10C40DB5022A35A5`, unchanged across every gate.
+
+---
+
+## AOT SLICE (2026-12-14) — `aot_all.zig` runs, and the whole corpus is bit-identical
+
+`scripts/run_diff.sh` is unblocked. The combined engine+bridge library builds
+from source every run, and the corpus now passes on BOTH backends (C and LLVM)
+for 600 frames a cart, twice in a row.
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| the whole-repo AOT differential runs for real | this commit | **31 carts x 2 backends, 600 frames each: PASS 31, FAIL 0**, twice in a row (`RUN1/2_RC=0`); seed 7 hash `0x10C40DB5022A35A5` unchanged; the corruption proof fails by name | `scripts/run_diff.sh --all` |
+
+### What was broken, in the order it was found
+
+1. **`runtime/src/aot_all.zig` was not in this tree.** The exact first error was
+   `aot_all.zig:1:1: error: unable to load 'aot_all.zig': FileNotFound` from
+   `zig build-lib`, which `run_diff.sh` reports as `BRIDGE BUILD FAILED` before
+   any cart runs. The 8-line file exists in this repo's history (commit
+   `1ec29bc`, under `lila-engine-v23.6/`) and was restored verbatim.
+2. **The script's scratch paths were hardcoded under `/tmp`.** On this VM `/tmp`
+   is shared with other sessions: `/tmp/aotdiff`, `/tmp/liblila_c.so`,
+   `/tmp/liblila_aot_bridge.so` and `/tmp/bridge_exports.txt` belong to another
+   session and gave `Permission denied` on every write. All of them are now
+   rooted at `${TMPDIR:-/tmp}`.
+3. **THE REAL BUG — the AOT f32 leaves skipped the engine's canon fold.** Every
+   `vm.zig` f32 handler is `push(@bitCast(c.canonF32(@bitCast(ff.<op>(...)))))`,
+   and `core.canonF32` folds `-0.0` to `+0.0` and every NaN payload to
+   `0x7FC00000`. The bridge's `lila_f32_{add,sub,mul,div,sqrt,fma}` and
+   `lila_{i2f32,fix2f32}` returned the raw `ffast` result, so the AOT tier could
+   store a bit the interpreter never stores. The first wrong result:
+   `demo/test_fassoc_fixture.lila` **frame 6**,
+   `interp=07abf1d32614015a aot=636c9b5329098281`; the byte diff was exactly two
+   bytes — `0xCC` (`negz = -1.0f * 0.0f`: `+0` vs `-0`) and `0xF8` (`cmp`
+   `0x07D9` vs `0x07F9`, the `1.0f / negz < 0.0f` bit flipping by 32).
+4. **Corpus rot: `runtime/src/test_v23_fixture.lila` was absent.** The corpus
+   lists it and the script's loud-miss rule failed it by name
+   (`LISTED BUT NO SOURCE`). The source is in the same history commit and was
+   restored; the `.libyte` is rebuilt from source every run.
+
+### What `run_diff.sh` does now
+
+Per cart: `lilac aot` -> `gcc -O2` -> link `lila_aot_diff.c` against the fresh
+`liblila_all.so` (C), and `lilac aot-llvm` -> `zig cc` -> the same harness
+(LLVM). Each harness runs one pure-interpreter pass and one AOT-installed pass
+and requires the same `lila_state_hash` on every one of 600 frames. The corpus
+is 26 named carts + `bench_cpu` + 4 runtime fixtures = 31.
+
+### The corruption proof
+
+With `lila_f32_mul` put back to the pre-fix leaf (no `canonF32`), the same
+command fails by name:
+`test_fassoc_fixture ... [C]/[LLVM] RUN FAILED: FAIL: frame 6 hash mismatch
+interp=07abf1d32614015a aot=636c9b5329098281`, `9 MISMATCHED FRAMES`,
+`failed: test_fassoc_fixture`. Restored, the cart passes again.
+
+### The seven gates (seed 7 `0x10C40DB5022A35A5`)
+
+`cargo test --release` 382 + 195 = **577 passed, 0 failed** (3 ignored) ·
+`test_state_gate.sh` **90/90** hashes + **9/9** snapshots, no re-record ·
+`test_fp_rules.sh` PASS · `render_gate.sh --strict` ALL GREEN ·
+`test_opt_render_modern.sh` PASS (RG10 0/4608) · `test_mosaic_hdrp.sh` PASS
+(compact 10.955 ms against the 39.892 ms bar) · `test_turbo_rush_mosaic.sh`
+PASS.
+
+### Not proven / honest notes
+
+- The fixture's own prose says `negz` must be `0x80000000` and `cmp` must be
+  2041. Under the engine's canon law the answer is `negz = 0x00000000` and
+  `cmp = 2009` (both measured at frame 6, both tiers). The differential proves
+  the two tiers agree; it does not adjudicate the fixture's comments, which are
+  stale relative to `canonF32`. Changing the law is a separate decision.
+- The HDRP gate's timing bar is load-sensitive: beside two other gates the
+  compact pass measured 42.924 ms (bar 39.892) and the gate failed; alone it
+  measured 10.955 ms and passed. Nothing in this slice touches that pass.
+- `run_diff.sh` is not one of the seven gates; it is the gate this slice
+  unblocked, and it was run twice end to end.

@@ -2797,3 +2797,83 @@ hash `0x10C40DB5022A35A5` still.
 The turbo gate used to write `build/turbo/preview.png` from frame 0, so it
 would have put the old frame back on every run. It writes it from
 `turbo_f0299.ppm` now, and `cmp` proves the file on disk is that frame.
+
+---
+
+## 2026-12-14 — the AOT differential runs: aot_all.zig, the canon fold, and the corpus
+
+### 1. The file was not there
+
+`zig build-lib aot_all.zig` gave `aot_all.zig:1:1: error: unable to load
+'aot_all.zig': FileNotFound`; `run_diff.sh` turns that into `BRIDGE BUILD
+FAILED` before one cart runs. The file is 8 lines and it IS in this repo's
+history (`git show 1ec29bc:lila-engine-v23.6/runtime/src/aot_all.zig`): a
+`comptime` block that imports `lila_c.zig` and `lila_aot_bridge.zig` into one
+shared library. Restored verbatim; the library then built on the first try.
+
+### 2. The next wall was /tmp, not code
+
+`cp: cannot create regular file '/tmp/liblila_c.so': Permission denied` and the
+same for `/tmp/aotdiff/*`. Those paths belong to another session on this shared
+VM. `run_diff.sh` now roots every scratch path at `${TMPDIR:-/tmp}`
+(`$BASE`), including the `-L`/`-rpath` of the harness link.
+
+### 3. The corpus, and the first real wrong result
+
+`bash scripts/run_diff.sh --all`: PASS 29, FAIL 2.
+- `test_v23_fixture LISTED BUT NO SOURCE` — corpus rot. The source sits in
+  `1ec29bc` (`lila-engine-v23.6/runtime/src/test_v23_fixture.lila`), restored
+  to `runtime/src/`; the script rebuilds its `.libyte` every run.
+- `test_fassoc_fixture [C]/[LLVM] RUN FAILED: FAIL: frame 6 hash mismatch
+  interp=07abf1d32614015a aot=636c9b5329098281` — a genuine tier divergence,
+  identical on both AOT backends (so it lives in a shared leaf, not in an
+  emitter).
+
+### 4. Finding it: two bytes, one sign
+
+`scripts/lila_aot_diff_dbg.c` snapshot at frame 6:
+`DIFF range 0x0000FB..0x0000FB (1 bytes): 00/80` and
+`DIFF range 0x000124..0x000124 (1 bytes): d9/f9`.
+A throwaway C probe outside the tree (both passes, live `lila_mem_ptr()`) then
+dumped the whole globals block. Interpreter vs AOT at frame 6:
+
+```
+0xCC: 00000000  vs 80000000   <- negz = (0.0f - 1.0f) * 0.0f  (+0 vs -0)
+0xF8: 000007d9  vs 000007f9   <- cmp  bit 32 = (1.0f / negz < 0.0f)
+```
+
+`core.canonF32` folds `-0.0 -> +0.0` (and NaN -> `0x7FC00000`), and every vm.zig
+f32 handler wraps its `ffast` result in it. The bridge's leaves did not. The fix
+wraps `lila_f32_{add,sub,mul,div,sqrt,fma}`, `lila_i2f32` and `lila_fix2f32` in
+`c.canonF32`, which is exactly what the interpreter does — one law, both tiers.
+f64 needs no change: no vm.zig f64 handler applies a `-0` fold, and `ffast`'s
+f64 ops already canonicalize NaN.
+
+Result: `test_fassoc_fixture C:OK LLVM:OK` at 600 frames. Two full corpus runs
+back to back: `PASS 31 FAIL 0` (`RUN1_RC=0`, `RUN2_RC=0`).
+
+### 5. The corruption proof
+
+Putting `lila_f32_mul` back to the raw leaf makes the same command fail by
+name: `test_fassoc_fixture [C]/[LLVM] RUN FAILED: FAIL: frame 6 hash mismatch
+interp=07abf1d32614015a aot=636c9b5329098281`, `9 MISMATCHED FRAMES`, `failed:
+test_fassoc_fixture`. Restored; green again.
+
+### 6. The seven gates
+
+`cargo test --release` 382 + 195 = 577 passed, 0 failed (3 ignored);
+`test_state_gate.sh` 90/90 hashes, 9/9 snapshots, no re-record;
+`test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+`test_opt_render_modern.sh` PASS (RG10 0/4608); `test_mosaic_hdrp.sh` PASS;
+`test_turbo_rush_mosaic.sh` PASS (hash `0x10C40DB5022A35A5`).
+
+### 7. What I could not settle, and the wall I hit
+
+- The HDRP gate failed once on its TIMING bar (`compact_ms=42.924` vs
+  `39.892`) while it ran beside two other gates; run alone it measured
+  `10.955 ms` and passed. That bar is load-sensitive on this VM. I did not
+  touch it.
+- `test_fassoc_fixture`'s prose says `negz` is `0x80000000` and `cmp` is 2041.
+  The engine's canon law gives `negz = 0x00000000`, `cmp = 2009`, in BOTH tiers
+  (measured). The differential proves agreement, not the prose; changing the
+  canon law is a separate slice with its own gate.

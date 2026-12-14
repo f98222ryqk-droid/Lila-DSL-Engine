@@ -928,30 +928,38 @@ export fn lila_noise2(x: i32, y: i32) i32 {
 // host compiler flag can reassociate or contract them — see
 // test_fassoc.zig for the ordering proof) ---------------
 
+// THE CANON LAW AT THE C BOUNDARY. Every vm.zig f32 handler is
+// `push(@bitCast(c.canonF32(@bitCast(ff.<op>(...)))))`: ffast folds NaN
+// payloads, and canonF32 additionally folds -0.0 to +0.0. The leaves below
+// must apply the SAME fold or the AOT tier can store a bit the interpreter
+// never stores — the exact divergence `demo/test_fassoc_fixture.lila`
+// caught at frame 6 (`negz = -1.0f * 0.0f` was -0 under AOT, +0 under the
+// interpreter, and `1.0f / negz < 0.0f` then flipped cmp by 32).
+
 export fn lila_f32_add(a: u32, b: u32) u32 {
-    return ff.add(a, b);
+    return c.canonF32(ff.add(a, b));
 }
 
 export fn lila_f32_sub(a: u32, b: u32) u32 {
-    return ff.sub(a, b);
+    return c.canonF32(ff.sub(a, b));
 }
 
 export fn lila_f32_mul(a: u32, b: u32) u32 {
-    return ff.mul(a, b);
+    return c.canonF32(ff.mul(a, b));
 }
 
 export fn lila_f32_div(a: u32, b: u32) u32 {
-    return ff.div(a, b);
+    return c.canonF32(ff.div(a, b));
 }
 
 // v93 slice 6: the fused multiply-add leaf. Every backend (interpreter,
 // the AOT C inline arm, the AOT LLVM arm, wasm) reaches these SAME bits.
 pub export fn lila_f32_fma(a: u32, b: u32, z: u32) u32 {
-    return ff.fma(a, b, z);
+    return c.canonF32(ff.fma(a, b, z));
 }
 
 export fn lila_f32_sqrt(a: u32) u32 {
-    return ff.sqrt(a);
+    return c.canonF32(ff.sqrt(a));
 }
 
 export fn lila_f32_eq(a: u32, b: u32) i32 {
@@ -980,7 +988,7 @@ export fn lila_f32_ge(a: u32, b: u32) i32 {
 }
 
 export fn lila_i2f32(v: i32) u32 {
-    return ff.fromI32(v);
+    return c.canonF32(ff.fromI32(v)); // vm.zig OP_I2F32 wraps the same way
 }
 
 export fn lila_f322i(f: u32) i32 {
@@ -988,7 +996,7 @@ export fn lila_f322i(f: u32) i32 {
 }
 
 export fn lila_fix2f32(q: i32) u32 {
-    return ff.fromFix(q);
+    return c.canonF32(ff.fromFix(q)); // vm.zig OP_FIX2F32 wraps the same way
 }
 
 export fn lila_f322fix(f: u32) i32 {

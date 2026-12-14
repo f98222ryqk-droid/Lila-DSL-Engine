@@ -1,0 +1,43 @@
+// runtime/src/test_v23_fixture.lila — the v23 POINTER-OVERLAY fixture.
+//
+// Exercises the interop emitter + runtime overlay against the INTERESTING
+// layout case: optimize: true (access-density reorder + zero-hole repack)
+// with every lane kind present — fixed->f32, f32 raw-bits, u8/u3/bool/ang
+// int lanes, an s16 SIGNED lane, and a cold field that must stay OUT of
+// the interop row (behind the lila_field_read pull API).
+//
+// Regenerate the committed .libyte + bridges with:
+//   ../compiler/target/release/lilac build src/test_v23_fixture.lila \
+//       -o src/test_v23_fixture.libyte --emit-bridges src
+
+game { title: "V23 OVERLAY"  width: 256  height: 256  wrap: false  optimize: true }
+
+entity Drone {
+  x: fixed  y: fixed  vx: fixed  vy: fixed
+  hp: u8 = 9  kind: u3 = 0  armed: bool = false  spin: ang = 0  heat: s16 = 0  wf: f32 = 0.0f
+  cold bio: u8 = 0
+}
+
+entity Spark { x: fixed  y: fixed  life: u8 = 30 }
+
+global { g_phase: u8 = 0  g_frames: u16 = 0 }
+
+fn init() {
+  spawn Drone { x: 10.0, y: 20.0, vx: 0.5, vy: 1.5, hp: 9, kind: 5, armed: true, heat: -300, wf: 1.5f };
+  spawn Drone { x: 30.0, y: 40.0, vx: 0.25, vy: 0.75 };
+  spawn Spark { x: 5.0, y: 6.0, life: 3 };
+}
+
+fn update(d: Drone) {
+  d.x += d.vx;
+  d.y += d.vy;
+  if (g_phase == 1) { d.heat += 5; }
+  if (g_phase == 2) { d.hp -= 1; }
+  g_frames += 1;
+}
+
+fn update(s: Spark) {
+  s.x += 1.0;
+  s.life -= 1;
+  if (s.life == 0) { kill s; }
+}

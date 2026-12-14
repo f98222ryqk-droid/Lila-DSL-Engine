@@ -20,9 +20,15 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export LILA_NO_THREADS=1  # C-host .so: zig 0.16 std.Thread.spawn is broken outside a Zig exe
 LILAC=$ROOT/compiler/target/release/lilac
-SO=/tmp/liblila_all.so
+# The bridge, its two copies, the export snapshot and the per-cart build dirs
+# used to be hardcoded under /tmp. That is shared between sessions on this VM,
+# so a second session hits "Permission denied" on files another session owns
+# (and a stale liblila_all.so in /tmp can silently win the dynamic load). Root
+# every scratch path at $TMPDIR instead: TMPDIR=$HOME/tmp bash run_diff.sh.
+BASE=${TMPDIR:-/tmp}
+SO=$BASE/liblila_all.so
 BRIDGE=$SO
-WORK=/tmp/aotdiff
+WORK=$BASE/aotdiff
 SCRIPTS="$ROOT/scripts"
 # NOTE: `a || b && c` evaluates c even when a succeeds (sh precedence), which
 # made ZIG capture TWO lines the moment `command -v zig` worked. Resolve
@@ -49,14 +55,14 @@ mkdir -p $WORK
 # hour of "two images" ghosting).
 (cd runtime/src && "$ZIG" build-lib aot_all.zig -dynamic -O ReleaseFast -lc \
    --name lila_all -femit-bin=$SO) > /dev/null || { echo "BRIDGE BUILD FAILED"; exit 1; }
-cp $SO /tmp/liblila_c.so
-cp $SO /tmp/liblila_aot_bridge.so
+cp $SO $BASE/liblila_c.so
+cp $SO $BASE/liblila_aot_bridge.so
 # snapshot the bridge's export list ONCE per run — the phantom check used to
 # re-invoke nm -D per symbol per cart, and a transient short read on the
 # freshly-written .so flagged REAL exports as missing (demo19/lila_call_fn
 # "phantom" that linked fine 30 seconds later).
-nm -D "$SO" 2>/dev/null | awk '$2 == "T" || $2 == "W" {print $3}' | sort -u > /tmp/bridge_exports.txt
-[ -s /tmp/bridge_exports.txt ] || { echo "EXPORT SNAPSHOT FAILED"; exit 1; }
+nm -D "$SO" 2>/dev/null | awk '$2 == "T" || $2 == "W" {print $3}' | sort -u > "$WORK/bridge_exports.txt"
+[ -s "$WORK/bridge_exports.txt" ] || { echo "EXPORT SNAPSHOT FAILED"; exit 1; }
 
 build_and_run_c() {
   local cart=$1
@@ -71,9 +77,9 @@ build_and_run_c() {
     || { echo "  [C] cc FAILED:"; head -5 "$out/cc.log"; return 1; }
   # phantom-symbol check: every undefined lila_* must exist in the bridge
   local missing=$(nm -u "$out/lila_aot.o" | grep "lila_" | awk '{print $2}' | while read s; do
-      grep -qx "$s" /tmp/bridge_exports.txt || echo "$s"; done)
+      grep -qx "$s" "$WORK/bridge_exports.txt" || echo "$s"; done)
   if [ -n "$missing" ]; then echo "  [C] PHANTOM SYMBOLS: $missing"; return 1; fi
-  gcc -O2 -I"$out" -I$ROOT/runtime/src "$SCRIPTS/lila_aot_diff.c" "$out/lila_aot.o" -L/tmp -llila_c -llila_aot_bridge -Wl,-rpath,/tmp \
+  gcc -O2 -I"$out" -I$ROOT/runtime/src "$SCRIPTS/lila_aot_diff.c" "$out/lila_aot.o" -L"$BASE" -llila_c -llila_aot_bridge -Wl,-rpath,"$BASE" \
     -o "$out/diffbin" 2>"$out/link.log" || { echo "  [C] link FAILED:"; head -5 "$out/link.log"; return 1; }
   local cart_file=$2
   "$out/diffbin" "$cart_file" "$frames" > "$out/run.log" 2>&1 || { echo "  [C] RUN FAILED:"; tail -4 "$out/run.log"; return 1; }
@@ -94,7 +100,7 @@ build_and_run_llvm() {
     || { echo "  [LLVM] ir FAILED:"; tail -5 "$out/ll.log"; return 1; }
   local tn=$(grep -o '@lila_aot_table = global \[[0-9]* x ptr\]' "$out/lila_aot.ll" | grep -o '[0-9]*')
   gcc -O2 -I"$out" -I$ROOT/runtime/src -DLILA_AOT_LLVM -DLILA_AOT_TABLE_N=${tn:-0} \
-    "$SCRIPTS/lila_aot_diff.c" "$out/lila_aot.o" -L/tmp -llila_c -llila_aot_bridge -Wl,-rpath,/tmp \
+    "$SCRIPTS/lila_aot_diff.c" "$out/lila_aot.o" -L"$BASE" -llila_c -llila_aot_bridge -Wl,-rpath,"$BASE" \
     -o "$out/diffbin" 2>"$out/link.log" || { echo "  [LLVM] link FAILED:"; head -5 "$out/link.log"; return 1; }
   local cart_file=$2
   "$out/diffbin" "$cart_file" "$frames" > "$out/run.log" 2>&1 || { echo "  [LLVM] RUN FAILED:"; tail -4 "$out/run.log"; return 1; }
