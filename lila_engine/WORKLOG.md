@@ -3975,3 +3975,133 @@ Fix: the shader computes `let sb = 256u * 256u;` once and every frustum read is
 teeth fire, naga green. The width now lives in exactly two places in the shader
 (`sb` and the PCF's `256`/`256u`), both next to a `Q21a` comment, and RG10 fails
 if either drifts from `MQ_SHADOW_N`.
+
+## R1 — a real render bench, and the row cull it paid for (2026-12-14)
+
+Base `d933e81`. The rule for the slice: pixels identical, seed 7
+`0x10C40DB5022A35A5`, seed 8 `0x6A9E38C601B558F0`, 90 state and 9 snapshot
+hashes unmoved, RG10 0 of 5,824. Nothing below moves a pixel.
+
+### 1. The tool: `--bench-render` + `scripts/render_bench.sh`
+
+A picture run composes three frames (0, 150, 299), so there was no per-frame
+render cost to read anywhere. `runner --bench-render` composes EVERY frame and
+times six stages with `eng.nowNs()` — one `clock_gettime(MONOTONIC)` pair each,
+the same clock `--timings` uses. The script runs it `RUNS` times (default 3) and
+prints min / median / max of each stage's ms/frame, plus the kernel call count,
+the lane groups and the measured cost of one clock pair.
+
+What each stage owns, and what it does not:
+
+| stage | owns | does not own |
+|---|---|---|
+| `rows` | `buildRows()`: the instance pass, the triangle packing, the HUD rows | the per-row screen boxes (they sit in `total`) |
+| `rows_mesh` | of which: `writeTriRows`/`writeDiscRows` | — |
+| `rows_hud` | `buildHudRows()` | — |
+| `shadow` | `buildShadowMap` + `buildKernelShadow` | the PCF taps (inside `kernel`) |
+| `kernel` | one 8-pixel group's row loop: `gen.mqKernel8` a row, the winner pick, the cull test | the lane pass |
+| `shade` | that group's lane pass: bloom, `shadeHit`, fog, tone map, transfer | — |
+| `total` | one pair around `renderFrame` | — |
+
+Bloom and the tone map are interleaved with `shadeHit` per lane; splitting them
+would need a pair a LANE (12.3M a frame), so they stay inside `shade` and the
+tool says so. Every stage number includes its own clock pair; the pair's own
+cost is measured and printed (116–166 ns here). The bench writes no PPM and no
+hashed byte — the state hash is `0x10C40DB5022A35A5` with every frame composed.
+
+Reproduce: `RUNS=3 FRAMES=300 scripts/render_bench.sh`.
+
+### 2. The table (turbo_rush, seed 7, 300 frames, ms/frame)
+
+Before = one run at `d933e81`; after = median of 3 runs (min/max in the log).
+
+| stage | before, off | after, off | before, on | after, on |
+|---|---|---|---|---|
+| rows | 0.0443 | 0.0395 | 0.0371 | 0.0367 |
+| rows_mesh | 0.0226 | 0.0212 | 0.0221 | 0.0193 |
+| rows_hud | 0.0026 | 0.0034 | 0.0025 | 0.0027 |
+| shadow | 0.0000 | 0.0000 | 0.2015 | 0.1980 |
+| kernel | **1330.44** | **291.14** | **1359.05** | **265.59** |
+| shade | 17.75 | 20.80 | 17.68 | 17.87 |
+| total | **1355.92** | **320.74** | **1384.68** | **291.28** |
+
+After, shadow off: total min 315.44 / median 320.74 / max 330.41. After, shadow
+on: min 281.48 / median 291.28 / max 307.84. The kernel is 98% of the frame, so
+it is the only stage worth attacking. `shade` did not improve (17.75 → 20.80,
+min 20.29): the cull does not touch it, and the before figure is a single run.
+
+### 3. The change: one visibility decision a row, once a frame
+
+The paint loop called `gen.mqKernel8` for every row in every 8-pixel lane group
+and the kernel has no cull of its own: **18,034,148** full eight-lane solves a
+frame. `buildRowScreen` now decides each row once a frame and the row loop skips
+the rows that cannot paint:
+
+1. **degenerate triangle** — `r = max(|e1|,|e2|) = 0` means all three vertices
+   coincide, so `det = e1 . (dir x e2) = 0` and `mqArmMesh`'s `det != 0` test
+   can never pass. 300 rows a frame.
+2. **behind the eye** — every lane ray is `(fwd + right*u + up*v)` normalized,
+   so `dot(dir, fwd) = 1/len > 0` and a hit at `t > 0` has positive depth; a
+   bound whose deepest point `fz + rb` is behind the camera plane cannot be hit.
+   374 rows a frame.
+3. **screen box** — the row's bound projected exactly, in the renderer's own ray
+   coordinates: for a point `centre + w`, `|w| <= rb`, `u = (rx + wr)/(fz + wf)`,
+   so the interval is the min/max over all four combinations of `rx ± rb` over
+   `fz ± rb`.
+
+The bound is read from the numbers the arm solves with, not from the stored `r`:
+sphere `1/sqrt(p0)`, capsule `max(|p0|,|p1|) + r`, triangle `r` (which IS
+`max(|e1|,|e2|)` around `v0`), box `sqrt((1/p0)^2 + (1/p1)^2 + (1/p2)^2)`.
+
+That last one is the finding: `mqArmBox`'s slab test is `|local * k| <= 1`, so a
+box's half extent is `1/k`, not `1/sqrt(k)`. The row builder writes `1/h^2`, so
+the box the kernel really solves is `h^2` wide. Row 55 at frame 150 is a
+400x60x1 road slab written as `p = (2.5e-5, 1.12e-3, 4.0)` and solved as
+40,000 x 894 x 0.25 — which is why a road row paints a pixel 50 units away while
+its centre is 683 units off. The mismatch is pre-existing and NOT changed here
+(fixing it would move the picture); the cull follows the solve.
+
+**Operation count.** Kernel calls a frame **18,034,148 → 2,347,499** (−87%;
+733.8 → 95.6 a lane group). Rows a frame: 736 at frame 0. The new per-frame cost
+is one pass over the rows (736 x ~20 flops, 4 divisions) and 68 KB of module
+statics outside `c.mem`. No byte of a row moved, no layout changed.
+
+### 4. Three box attempts that moved pixels, and why (kept on purpose)
+
+Each was caught by the PPM comparison against `d933e81`'s own frames and fixed at
+the cause, not by loosening the check:
+
+| attempt | frame 150 | cause |
+|---|---|---|
+| angular radius `rb/sqrt(fz^2-rb^2)` | 11,146 px | the radius is the CENTRE's scale; at the frame edge the angular spread is up to sqrt(2) larger |
+| interval from the two corners | 53,650 px | a negative numerator grows when the denominator shrinks, so the interval inverted for every row off to one side |
+| bound from the stored `r` | 53,650 px | a box's solved half extent is `1/p`, not `1/sqrt(p)` — a road row looked 200 units wide and is 40,000 |
+
+The hit check that found the last one is worth keeping in the log: with the cull
+off, every kernel hit was compared against its own row's box. It read
+`hits=103188 outside_box=0` only after the bound followed the solve. (Two
+earlier readings of `hits=0` were the check being blind: those runs composed no
+frame, because a run with no `--ppm-dir`, no `--shadows` and no probe draws
+nothing.)
+
+### 5. Proof
+
+- PPM frames 0/150/299, shadows off and on: **0 differing pixels, 6 of 6**,
+  against the pictures `d933e81` writes.
+- Seed 7 / 300 frames `0x10C40DB5022A35A5` with the flag off and on; seed 8 /
+  60 frames `0x6A9E38C601B558F0`.
+- RG10 0 of 5,824 (`test_opt_render_modern.sh`); 90/90 state and 9/9 snapshot
+  hashes (`test_state_gate.sh`); naga green.
+- The gate's new leg 2j is the standing proof: the same renderer with
+  `--no-cull` (every row kept) must match byte for byte in both shadow states,
+  and `--corrupt-cull` (every box halved) must move pixels — otherwise the
+  identity arm proves nothing. Measured: identity 0 differing pixels in 3 of 3
+  frames in BOTH shadow states; the teeth move **6,621 pixels** over the three
+  frames.
+
+### 6. Not measured
+
+The cull's cost on a different row mix; the WASM tier (the bench is native
+only); the PPM write. The three rules are proven on turbo_rush's own rows, not
+on a corpus. The bench's own overhead is stated, not subtracted: two clock pairs
+a lane group, 8.2 ms/frame of the 320.74 at 166 ns a pair.

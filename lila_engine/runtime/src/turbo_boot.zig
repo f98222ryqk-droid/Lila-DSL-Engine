@@ -240,6 +240,97 @@ pub var corrupt_shadow: bool = false;
 pub var shadow_casters: u32 = 0;
 pub var shadow_texels: u32 = 0;
 
+// ---------------- R1: the render bench (default OFF, measurement only) -----
+// `--bench-render` (runner) sets `bench_on` AND makes the runner compose EVERY
+// frame. Without that flag no clock here runs and no pixel changes. Every stage
+// is a pair of `eng.nowNs()` calls — clock_gettime(MONOTONIC), the same clock
+// `--timings` uses. All module state, never hashed.
+//
+// What each stage owns, and what it does NOT:
+//   rows       buildRows() whole: the instance pass, the triangle packing and
+//              the HUD rows.
+//   rows_mesh    of which: writeDiscRows/writeTriRows (one row a triangle).
+//   rows_hud     buildHudRows.
+//   shadow     buildShadowMap + buildKernelShadow (only with --shadows).
+//   kernel     the row loop of one 8-pixel lane group: gen.mqKernel8 for every
+//              row, plus the winner pick. `kernel_calls` counts the calls.
+//   shade      the lane pass of that same group: the bloom scan, shadeHit (the
+//              ground blob, GGX, the vis term), fog, tone map and transfer.
+//              bloom/tone map cannot be clocked apart from shadeHit without a
+//              pair a LANE (12.3M pairs a frame), so they stay inside it.
+//   total      one pair around renderFrame.
+// A stage number includes its own clock pair; `clock_pair_ns` prints what one
+// pair costs, measured, so the reader can subtract it.
+pub const B_ROWS: usize = 0;
+pub const B_MESH: usize = 1;
+pub const B_HUD: usize = 2;
+pub const B_SHADOW: usize = 3;
+pub const B_KERNEL: usize = 4;
+pub const B_SHADE: usize = 5;
+const B_N: usize = 6;
+pub var bench_on: bool = false;
+var bench_ns: [B_N]u64 = .{0} ** B_N;
+var bench_calls: [B_N]u64 = .{0} ** B_N;
+var bench_kernel_calls: u64 = 0;
+var bench_groups: u64 = 0;
+var bench_cull_rows: u64 = 0; // rows a frame the box test could vouch for
+var bench_culled: u64 = 0; // (row, lane group) pairs the cull skipped
+var bench_skip_kind: u64 = 0; // diagnostic: rows rejected by each guard
+var bench_skip_rb: u64 = 0;
+var bench_skip_fz: u64 = 0;
+var bench_dead_point: u64 = 0; // rows a frame with a zero extent
+var bench_dead_behind: u64 = 0; // rows a frame entirely behind the eye
+var bench_dead: u64 = 0; // (row, lane group) pairs the dead rule skipped
+var bench_frames: u64 = 0;
+var bench_total_ns: u64 = 0;
+
+inline fn bclock() u64 {
+    return if (bench_on) eng.nowNs() else 0;
+}
+inline fn bstage(stage: usize, t0: u64) void {
+    if (bench_on) {
+        bench_ns[stage] +%= eng.nowNs() -| t0;
+        bench_calls[stage] +%= 1;
+    }
+}
+
+/// One machine-readable line a stage: `BENCH stage=<name> frames=<n>
+/// total_ms=<x> ms_per_frame=<y> calls=<n> ns_per_call=<z>`, then a line with
+/// the kernel call count, the lane groups and the measured cost of one clock
+/// pair. The pair cost is measured here (1,000 empty pairs) because every stage
+/// number carries it.
+pub fn printBench() void {
+    if (!bench_on or bench_frames == 0) return;
+    var k: u32 = 0;
+    var pair_ns_total: u64 = 0;
+    while (k < 1000) : (k += 1) {
+        const a = eng.nowNs();
+        const b = eng.nowNs();
+        pair_ns_total +%= b -| a;
+    }
+    const names = [_][]const u8{ "rows", "rows_mesh", "rows_hud", "shadow", "kernel", "shade" };
+    const nf: f64 = @floatFromInt(bench_frames);
+    for (bench_ns, 0..) |ns, si| {
+        const ms_total = @as(f64, @floatFromInt(ns)) / 1e6;
+        const calls: f64 = @floatFromInt(@max(bench_calls[si], 1));
+        std.debug.print("BENCH stage={s} frames={d} total_ms={d:.3} ms_per_frame={d:.4} calls={d} ns_per_call={d:.1}\n", .{
+            names[si], bench_frames, ms_total, ms_total / nf, bench_calls[si],
+            @as(f64, @floatFromInt(ns)) / calls,
+        });
+    }
+    const tot_ms = @as(f64, @floatFromInt(bench_total_ns)) / 1e6;
+    std.debug.print("BENCH stage=total frames={d} total_ms={d:.3} ms_per_frame={d:.4} calls={d} ns_per_call={d:.1}\n", .{
+        bench_frames, tot_ms, tot_ms / nf, bench_frames,
+        @as(f64, @floatFromInt(bench_total_ns)) / nf,
+    });
+    std.debug.print("BENCH kernel_calls={d} lane_groups={d} clock_pair_ns={d:.1} kernels_per_group={d:.1} culled_pairs={d} cullable_rows_per_frame={d:.1}\n", .{
+        bench_kernel_calls, bench_groups, @as(f64, @floatFromInt(pair_ns_total)) / 1000.0,
+        @as(f64, @floatFromInt(bench_kernel_calls)) / @as(f64, @floatFromInt(@max(bench_groups, 1))),
+        bench_culled, @as(f64, @floatFromInt(bench_cull_rows)) / nf,
+    });
+    std.debug.print("BENCH skips kind={d} rb={d} fz={d} dead_point={d} dead_behind={d} dead_pairs={d} (rows over the run)\n", .{ bench_skip_kind, bench_skip_rb, bench_skip_fz, bench_dead_point, bench_dead_behind, bench_dead });
+}
+
 const SHADOW_N: u32 = 256; // texels per side
 const SHADOW_FAR: f32 = 1e30;
 const SHADOW_BIAS: f32 = 0.08; // world units along the sun
@@ -970,7 +1061,9 @@ fn buildRows() u32 {
         }
         if (use_tri) {
             // ONE ROW PER TRIANGLE of this meshlet (the row is the triangle)
+            const t_m = bclock();
             if (tag == TOK_COIN) writeDiscRows(mi, ca, sa, tag, lh, &nr) else writeTriRows(mi, ca, sa, tag, &nr);
+            bstage(B_MESH, t_m);
         } else {
             rows[nr] = row;
             nr += 1;
@@ -998,7 +1091,9 @@ fn buildRows() u32 {
     // v95: the HUD — a frame number and the speed, top-left, one row per
     // inked glyph, solved by the modern plane's glyph arm.
     const nr_world = nr;
+    const t_hud = bclock();
     nr = buildHudRows(nr);
+    bstage(B_HUD, t_hud);
     hud_rows = nr - nr_world;
     return nr;
 }
@@ -1793,7 +1888,168 @@ fn rowColourProbe(nr: u32) void {
 }
 
 /// One frame through the MODERN plane. `out` is w*h*4 RGBA.
+// ---------------- R1b: one screen box a row, once a frame ----------------
+// The paint loop calls gen.mqKernel8 for every row in every 8-pixel lane group,
+// and the kernel has no cull of its own: 17.8M full eight-lane solves a frame.
+// A row whose bound cannot cover the group's eight pixel columns or its pixel
+// row cannot put a hit in any of those lanes, so the call is skipped and every
+// winner is unchanged (`bt`/`bid` keep their previous values, exactly as on a
+// miss).
+//
+// The box is the row's own bounding sphere projected to screen and padded by 2
+// pixels. The radius is exactly the bound the kernel's own arm tests with: the
+// row's `r` for a sphere, a box and a triangle (max(|e1|,|e2|) around v0), and
+// `max(|p0|,|p1|) + r` for a capsule, whose `r` is the body radius, not the
+// extent. A row the test cannot vouch for is NEVER
+// culled: behind the near plane, too close for the projection to be safe
+// (fz <= 1.05 * r), a non-finite bound, or a glyph row (kind 6 keeps its own
+// exact cell test).
+/// The R1b levers. `cull_off` renders the same frame with every row kept — the
+/// identity arm: the culled picture must equal it, pixel for pixel.
+/// `corrupt_cull` halves each box, so rows that CAN paint a pixel are skipped —
+/// the teeth: the picture must move, or the identity arm proves nothing.
+pub var cull_off: bool = false;
+pub var corrupt_cull: bool = false;
+var row_cull: [MAX_ROWS]bool = [_]bool{false} ** MAX_ROWS;
+var row_dead: [MAX_ROWS]bool = [_]bool{false} ** MAX_ROWS;
+var row_bx0: [MAX_ROWS]f32 = undefined;
+var row_bx1: [MAX_ROWS]f32 = undefined;
+var row_by0: [MAX_ROWS]f32 = undefined;
+var row_by1: [MAX_ROWS]f32 = undefined;
+
+fn rowBoundRadius(r: gen.MqRow) f32 {
+    // The bound is read from the SAME numbers the arm solves with, not from the
+    // stored `r`: a sphere's is 1/sqrt(p0); a capsule's is the far pole,
+    // max|p| + r (its `r` is the body radius, not the extent); a box's is
+    // sqrt((1/p0)^2 + (1/p1)^2 + (1/p2)^2) — see the box arm's note below. A
+    // triangle's `r` IS its bound (max(|e1|,|e2|) around v0), so it stays.
+    switch (r.kind) {
+        0 => {
+            if (r.p0 > 0.0) return 1.0 / @sqrt(r.p0);
+            return r.r;
+        },
+        2 => {
+            // mqArmBox's slab test is |local * k| <= 1, so a box's half extent
+            // along an axis is 1/k — NOT 1/sqrt(k). The row builder writes
+            // 1/h^2, so the box the kernel really solves is h^2 wide (measured:
+            // row 55 at frame 150 is a 400x60x1 road slab written as
+            // p = (2.5e-5, 1.12e-3, 4.0) and solved as 40,000 x 894 x 0.25).
+            // The bound must follow the SOLVE, or a road row looks small and
+            // the cull drops it (measured: 53,650 pixels at frame 150).
+            if (r.p0 > 0.0 and r.p1 > 0.0 and r.p2 > 0.0) {
+                const hx = 1.0 / r.p0;
+                const hy = 1.0 / r.p1;
+                const hz = 1.0 / r.p2;
+                return @sqrt(hx * hx + hy * hy + hz * hz);
+            }
+            return r.r;
+        },
+        4 => return @max(@abs(r.p0), @abs(r.p1)) + r.r,
+        else => return r.r,
+    }
+}
+
+fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, tan_hw: f32, tan_hh: f32, w: u32, h: u32) void {
+    const wf: f32 = @floatFromInt(w);
+    const hf: f32 = @floatFromInt(h);
+    if (corrupt_cull) std.debug.print("CORRUPT cull f={d} every row box halved\n", .{cur_frame});
+    var i: u32 = 0;
+    while (i < nr) : (i += 1) {
+        row_cull[i] = false;
+        row_dead[i] = false;
+        if (cull_off) continue;
+        const r = rows[i];
+        if (r.kind == 6) {
+            if (bench_on) bench_skip_kind += 1;
+            continue; // the glyph cell test is exact and cheaper
+        }
+        const rb = rowBoundRadius(r);
+        // R1b-1: a triangle row whose three vertices coincide (r = max(|e1|,
+        // |e2|) = 0) has det = e1 . (dir x e2) = 0, so mqArmMesh's
+        // `det != 0` test can never pass: it cannot paint, in any lane.
+        if (r.kind == 5 and r.r == 0.0) {
+            row_dead[i] = true;
+            if (bench_on) bench_dead_point += 1;
+            continue;
+        }
+        if (!(rb > 0.0) or !(rb < 1e6)) {
+            if (bench_on) bench_skip_rb += 1;
+            continue;
+        }
+        const dx = r.cx - cam[0];
+        const dy = r.cy - cam[1];
+        const dz = r.cz - cam[2];
+        const fz = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+        // R1b-2: the whole bound is behind the eye. Every lane ray is
+        // `(fwd + right*u + up*v)` normalized, so its dot with fwd is 1/len > 0
+        // and a hit at t > 0 has a POSITIVE depth; a bound whose deepest point
+        // (fz + rb) is behind the camera plane cannot be hit by any of them.
+        if (fz + rb < 0.0) {
+            row_dead[i] = true;
+            if (bench_on) bench_dead_behind += 1;
+            continue;
+        }
+        if (!(fz > rb * 1.05)) {
+            if (bench_on) bench_skip_fz += 1;
+            continue; // the projected radius blows up here
+        }
+        const rx = dx * right[0] + dy * right[1] + dz * right[2];
+        const ux = dx * up[0] + dy * up[1] + dz * up[2];
+        // The EXACT screen extent of the bound, in the renderer's own ray
+        // coordinates. A lane's ray is (fwd + right*u + up*v), so its column is
+        // fixed by u alone. For a point Q inside the bound write Q = centre + w
+        // with |w| <= rb: then u(Q) = (rx + wr) / (fz + wf) with |wr| <= rb and
+        // |wf| <= rb, which is smallest at (rx - rb)/(fz + rb) and largest at
+        // (rx + rb)/(fz - rb). No angle, no tangent: the box holds at the frame
+        // edges and corners too (an angular radius is up to sqrt(2) too small
+        // there — measured 11,146 pixels at frame 150 when the box was built
+        // from one).
+        // The extremes are NOT (rx - rb)/(fz + rb) and (rx + rb)/(fz - rb): a
+        // negative numerator grows when the denominator shrinks, so the true
+        // interval is the min/max over all four combinations. (Taking the two
+        // corners alone inverted the interval for every row whose centre sits
+        // off to one side — measured: 53,650 pixels at frame 150.)
+        const ua = (rx - rb) / (fz + rb);
+        const ub = (rx - rb) / (fz - rb);
+        const uc = (rx + rb) / (fz + rb);
+        const ud = (rx + rb) / (fz - rb);
+        const uxu0 = @min(@min(ua, ub), @min(uc, ud));
+        const uxu1 = @max(@max(ua, ub), @max(uc, ud));
+        const va = (ux - rb) / (fz + rb);
+        const vb = (ux - rb) / (fz - rb);
+        const vc = (ux + rb) / (fz + rb);
+        const vd = (ux + rb) / (fz - rb);
+        const uyu0 = @min(@min(va, vb), @min(vc, vd));
+        const uyu1 = @max(@max(va, vb), @max(vc, vd));
+        const k: f32 = if (corrupt_cull) 0.5 else 1.0;
+        row_bx0[i] = (0.5 + 0.5 * uxu0 / tan_hw) * wf - 2.0;
+        row_bx1[i] = (0.5 + 0.5 * uxu1 / tan_hw) * wf + 2.0;
+        row_by0[i] = (0.5 - 0.5 * uyu1 / tan_hh) * hf - 2.0;
+        row_by1[i] = (0.5 - 0.5 * uyu0 / tan_hh) * hf + 2.0;
+        if (corrupt_cull) {
+            // the teeth: shrink each box toward its centre
+            const mx = (row_bx0[i] + row_bx1[i]) * 0.5;
+            const my = (row_by0[i] + row_by1[i]) * 0.5;
+            row_bx0[i] = mx + (row_bx0[i] - mx) * k;
+            row_bx1[i] = mx + (row_bx1[i] - mx) * k;
+            row_by0[i] = my + (row_by0[i] - my) * k;
+            row_by1[i] = my + (row_by1[i] - my) * k;
+        }
+        row_cull[i] = true;
+        if (bench_on) bench_cull_rows += 1;
+    }
+}
+
 pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
+    // R1: one clock pair a frame for the TOTAL. Off unless the runner asked, so
+    // the shipping path runs no clock at all.
+    const bench_frame_t0: u64 = if (bench_on) eng.nowNs() else 0;
+    defer {
+        if (bench_on) {
+            bench_total_ns +%= eng.nowNs() -| bench_frame_t0;
+            bench_frames += 1;
+        }
+    }
     if (dl.meshCount() > 0) {
         const ci0 = dl.meshRawPtr()[0];
         cam_pos = .{ q88(ci0.camx), q88(ci0.camy), q88(ci0.camz) };
@@ -1802,12 +2058,18 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
         std.debug.print("NEARCAM f={d} cam=({d:.2},{d:.2},{d:.2}) n={d}\n", .{ cur_frame, cam_pos[0], cam_pos[1], cam_pos[2], dl.meshCount() });
     }
     ramp_hits = 0;
+    const t_rows = bclock();
     const nr = buildRows();
+    bstage(B_ROWS, t_rows);
     last_rows = nr;
     last_hits = 0;
     if (nr == 0) return 0;
-    if (shadows) buildShadowMap(nr);
-    if (shadows) buildKernelShadow(nr);
+    if (shadows) {
+        const t_sh = bclock();
+        buildShadowMap(nr);
+        buildKernelShadow(nr);
+        bstage(B_SHADOW, t_sh);
+    }
 
     const inst = dl.meshRawPtr();
     const mi = inst[0];
@@ -1846,6 +2108,8 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     }
 
     var words: [gen.MQ_OUT_WORDS]u32 = undefined;
+    // R1b: the frame's per-row screen boxes (one a row, not one a group)
+    buildRowScreen(nr, cam, fwd, right, up, tan_hw, tan_hh, w, h);
     var tx: u32 = 0;
     const ntx = (w + 31) / 32;
     const nty = (h + 31) / 32;
@@ -1902,8 +2166,23 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         const xx = @min(x0 + @as(u32, @intCast(l2)), w - 1);
                         pixs[l2] = .{ @as(f32, @floatFromInt(xx)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
                     }
+                    const t_k = bclock();
+                    if (bench_on) bench_groups += 1;
+                    // R1b: this group's eight columns and its one pixel row
+                    const xlo: f32 = @floatFromInt(x0);
+                    const xhi: f32 = @as(f32, @floatFromInt(@min(x0 + @as(u32, gen.MQ_LANES - 1), w - 1))) + 1.0;
+                    const ylo: f32 = @floatFromInt(y);
+                    const yhi: f32 = ylo + 1.0;
                     var ri: u32 = 0;
                     while (ri < nr) : (ri += 1) {
+                        if (row_dead[ri]) {
+                            if (bench_on) bench_dead += 1;
+                            continue;
+                        }
+                        if (row_cull[ri] and (row_bx1[ri] < xlo or row_bx0[ri] > xhi or row_by1[ri] < ylo or row_by0[ri] > yhi)) {
+                            if (bench_on) bench_culled += 1;
+                            continue;
+                        }
                         // a glyph row misses every lane outside its cell rect,
                         // so the call is skipped there (the same result, no
                         // wasted work on the 15 HUD rows of every group)
@@ -1918,6 +2197,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                                 @as(f32, @floatFromInt(y)) >= ghy) continue; // zig fmt: keep
                         }
                         gen.mqKernel8(&rows[ri], cam, dirs, pixs, &words);
+                        if (bench_on) bench_kernel_calls += 1;
                         const kk = rows[ri].kind;
                         l2 = 0;
                         while (l2 < gen.MQ_LANES) : (l2 += 1) {
@@ -1939,6 +2219,8 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                             }
                         }
                     }
+                    bstage(B_KERNEL, t_k);
+                    const t_s = bclock();
                     l2 = 0;
                     while (l2 < gen.MQ_LANES) : (l2 += 1) {
                         const x = x0 + @as(u32, @intCast(l2));
@@ -2017,6 +2299,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         out[o + 2] = transferByte(aces(bb));
                         out[o + 3] = 255;
                     }
+                    bstage(B_SHADE, t_s);
                 }
             }
         }

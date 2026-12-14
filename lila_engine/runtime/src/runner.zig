@@ -300,6 +300,10 @@ pub fn main(init: std.process.Init) !void {
     var state_hash_abi_flag = false;
     var timings_flag = false;
     var ppm_dir: ?[]const u8 = null;
+    // R1: the render bench — compose EVERY frame and time the plane's stages.
+    // Measurement only: it writes no PPM and no hashed byte (see
+    // turbo_boot.printBench).
+    var bench_render = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--frames") and i + 1 < args.len) {
@@ -488,6 +492,15 @@ pub fn main(init: std.process.Init) !void {
             engine.max_areas_override = std.fmt.parseInt(u32, args[i], 10) catch 0;
             std.debug.print("DIAG: area cap overridden to {d} (--area-cap; engine MAX_AREAS {d})\n", .{ engine.areaCap(), engine.MAX_AREAS });
 
+        } else if (std.mem.eql(u8, args[i], "--no-cull")) {
+            // R1b identity arm: every row is kept, the same frame otherwise
+            @import("turbo_boot.zig").cull_off = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-cull")) {
+            // R1b teeth: the row boxes are halved, so the picture must move
+            @import("turbo_boot.zig").corrupt_cull = true;
+        } else if (std.mem.eql(u8, args[i], "--bench-render")) {
+            bench_render = true;
+            @import("turbo_boot.zig").bench_on = true;
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;
             ppm_dir = args[i];
@@ -1256,6 +1269,13 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("movie: {d} input masks from {s}\n", .{ movie_masks.len, mp });
     }
 
+    // R1: one buffer for the bench, not one a frame (300 x 786,432 B would
+    // grow the arena by 236 MB).
+    var bench_rgba: []u8 = &[_]u8{};
+    if (bench_render and c.game_w > 0 and c.game_h > 0) {
+        bench_rgba = arena.alloc(u8, @as(usize, c.game_w) * @as(usize, c.game_h) * 4) catch return error.OutOfMemory;
+    }
+
     var frame: u32 = start_frame;
     while (frame < frames) : (frame += 1) {
         if (@import("turbo_boot.zig").census and frame % 300 == 0) @import("turbo_boot.zig").printCensus(frame);
@@ -1351,7 +1371,10 @@ pub fn main(init: std.process.Init) !void {
         // Q12: the ramp probe needs the LAST frame composed even when no PPM
         // directory is named (the ramp leg writes no picture it cannot use).
         const ramp_frame = @import("turbo_boot.zig").ramp_probe and frame + 1 == frames;
-        if (mosaic_boot and (ppm_dir != null or ramp_frame or probe_pixel_on or turbo_boot.shadows) and (frame == 0 or frame == frames / 2 or frame == frames - 1)) {
+        // R1: --bench-render composes every frame; the picture flags keep their
+        // three frames. The plane writes no hashed byte either way.
+        const pic_frame = bench_render or frame == 0 or frame == frames / 2 or frame == frames - 1;
+        if (mosaic_boot and (bench_render or ppm_dir != null or ramp_frame or probe_pixel_on or turbo_boot.shadows) and pic_frame) {
             const pd = ppm_dir;
             // the caller names the directory; create it (the gate's tmp dirs
             // do not exist yet, and a screenshot flag should not need mkdir)
@@ -1359,7 +1382,7 @@ pub fn main(init: std.process.Init) !void {
             if (c.game_w > 0 and c.game_h > 0) {
                 const gw = c.game_w;
                 const gh = c.game_h;
-                const rgba = arena.alloc(u8, @as(usize, gw) * gh * 4) catch return error.OutOfMemory;
+                const rgba = if (bench_render) bench_rgba else (arena.alloc(u8, @as(usize, gw) * gh * 4) catch return error.OutOfMemory);
                 @import("turbo_boot.zig").cur_frame = frame;
                 @import("turbo_boot.zig").cur_frame = frame;
                 const np = turbo_boot.renderFrame(arena, gw, gh, rgba) catch 0;
@@ -1367,7 +1390,7 @@ pub fn main(init: std.process.Init) !void {
                     turbo_boot.cur_frame = frame;
                     turbo_boot.probePixelAt(probe_pixel_at & 0xFFFF, probe_pixel_at >> 16, gw, gh);
                 }
-                if (turbo_boot.shadows) {
+                if (turbo_boot.shadows and !bench_render) {
                     std.debug.print("SHADOW f={d} casters={d} texels={d} corrupt={}\n", .{
                         frame, turbo_boot.shadow_casters, turbo_boot.shadow_texels, turbo_boot.corrupt_shadow,
                     });
@@ -1767,6 +1790,9 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("--ppm: no analytic plane in this cart (nothing presented)\n", .{});
         }
     }
+
+    // R1: the per-stage table (nothing prints without --bench-render)
+    if (bench_render) turbo_boot.printBench();
 
     // v94: the final state hash (the determinism proof)
     if (state_hash_flag) {

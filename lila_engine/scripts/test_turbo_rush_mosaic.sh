@@ -668,9 +668,77 @@ else
     bad "the no-hits corruption still reads as a world (frac=$cfrac) — the frame check is vacuous"
 fi
 
+# ---- 2j. R1b: the per-row screen box cull ------------------------------
+# The paint loop now skips a row whose projected bound cannot cover an 8-pixel
+# lane group. The identity arm is the SAME renderer with --no-cull (every row
+# kept); the pictures must be equal byte for byte, in both shadow states. The
+# teeth halve every box, so rows that can paint a pixel are skipped and the
+# pictures MUST move — a comparison that cannot see a lost row proves nothing.
+echo "== 2j. R1b: the row cull is pixel-identical, and its teeth are live"
+cat > "$OUT/ppmdiff.py" <<'PY'
+import sys
+a = open(sys.argv[1], 'rb').read()
+b = open(sys.argv[2], 'rb').read()
+if len(a) != len(b):
+    print("DIFF px=length bytes=%d" % abs(len(a) - len(b)))
+    sys.exit(0)
+n = 0
+for i in range(0, len(a), 3):
+    if a[i:i+3] != b[i:i+3]:
+        n += 1
+by = sum(1 for i in range(len(a)) if a[i] != b[i])
+print("DIFF px=%d bytes=%d of=%d" % (n, by, len(a)))
+PY
+cull_run() { # dir, log, flags...
+    local d="$1" lg="$2"
+    shift 2
+    mkdir -p "$d"
+    ( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --ppm-dir "$d" "$@" ) > "$lg" 2>&1
+}
+for cfg in off on; do
+    flags=""
+    [ "$cfg" = "on" ] && flags="--shadows"
+    # shellcheck disable=SC2086
+    cull_run "$OUT/cull_${cfg}_on" "$OUT/cull_${cfg}_on.log" $flags
+    rc_on=$?
+    # shellcheck disable=SC2086
+    cull_run "$OUT/cull_${cfg}_off" "$OUT/cull_${cfg}_off.log" $flags --no-cull
+    rc_off=$?
+    [ "$rc_on" -eq 0 ] || bad "the culled $cfg run failed (exit $rc_on)"
+    [ "$rc_off" -eq 0 ] || bad "the --no-cull $cfg run failed (exit $rc_off)"
+    moved=0
+    for ff in 0000 0150 0299; do
+        line="$(python3 "$OUT/ppmdiff.py" "$OUT/cull_${cfg}_on/turbo_f$ff.ppm" "$OUT/cull_${cfg}_off/turbo_f$ff.ppm" 2>/dev/null)"
+        n="$(echo "$line" | grep -oE 'px=[0-9]+' | cut -d= -f2)"
+        if [ "${n:-length}" != "0" ]; then
+            bad "E_CULL_PIXELS shadows=$cfg frame $ff: the cull moved ${n:-?} pixels against --no-cull ($line)"
+            moved=$((moved + 1))
+        fi
+    done
+    [ "$moved" -eq 0 ] && echo "   IDENTITY shadows=$cfg: 3 of 3 frames, 0 differing pixels against --no-cull"
+done
+cull_run "$OUT/cull_bad" "$OUT/cull_bad.log" --corrupt-cull
+rc_bad=$?
+if ! grep -q "CORRUPT cull" "$OUT/cull_bad.log"; then
+    bad "the corrupt cull run did not assert its own sabotage line"
+fi
+bad_px=0
+for ff in 0000 0150 0299; do
+    line="$(python3 "$OUT/ppmdiff.py" "$OUT/cull_bad/turbo_f$ff.ppm" "$OUT/cull_off_off/turbo_f$ff.ppm" 2>/dev/null)"
+    n="$(echo "$line" | grep -oE 'px=[0-9]+' | cut -d= -f2)"
+    bad_px=$((bad_px + ${n:-0}))
+done
+if [ "$rc_bad" -ne 0 ]; then
+    bad "the corrupt cull run failed for the wrong reason (exit $rc_bad)"
+elif [ "$bad_px" -eq 0 ]; then
+    bad "E_CULL_TEETH: halving every row box moved 0 pixels — the identity arm above is vacuous"
+else
+    echo "   CORRUPT halved boxes move $bad_px pixels over 3 frames — a wrongly skipped row is visible to this check"
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
-    echo "PASS: turbo_rush renders in 3D through the modern plane (baseline hash, no discs, real frame, HUD glyphs at a named place and colour, corruption caught)"
+echo "PASS: turbo_rush renders in 3D through the modern plane (baseline hash, no discs, real frame, HUD glyphs at a named place and colour, corruption caught)"
 else
     echo "FAIL: turbo_rush Mosaic boot gate"
 fi

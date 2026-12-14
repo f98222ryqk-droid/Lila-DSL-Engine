@@ -1904,3 +1904,26 @@ lit law moves. Measured on turbo_rush seed 7/300f: the road at (509,219) goes
 off, and the cost is 0.377 -> 0.446 ms/frame. NOT in the generated modern kernel
 or its WGSL twin: the twin's host surface is 3 bindings and a depth map needs a
 4th — an ABI change, out of scope here.
+
+## R1 — the render bench, and the row cull (2026-12-14)
+
+`runner --bench-render` composes every frame and times six stages with the
+monotonic clock; `scripts/render_bench.sh` prints min/median/max over runs.
+First table (turbo_rush, seed 7, 300 frames, ms/frame, shadow off): rows 0.044,
+rows_mesh 0.023, rows_hud 0.003, shadow 0.000, **kernel 1330.44**, shade 17.75,
+**total 1355.92** — the kernel is 98% of the frame.
+
+The win: `buildRowScreen` decides each row once a frame and the paint loop skips
+the rows that cannot paint — a degenerate triangle (`r = 0`, `det` can never be
+non-zero), a bound entirely behind the eye, and a row whose exact screen box
+misses the 8-pixel group. Kernel calls a frame **18,034,148 → 2,347,499**
+(−87%), **total 1355.92 → 320.74 ms/frame** (4.23x), kernel 1330.44 → 291.14
+(4.57x). Shadow on: 1384.68 → 291.28.
+
+Pixels: 0 differing in 6 of 6 frames (0/150/299, shadows off and on) against
+`d933e81`'s pictures; seed 7 `0x10C40DB5022A35A5` both ways; seed 8 / 60 frames
+`0x6A9E38C601B558F0`; RG10 0 of 5,824; 90/90 + 9/9; 18 gates green. The gate's
+leg 2j compares the cull against `--no-cull` (0 pixels) and `--corrupt-cull`
+(must move). Found on the way: `mqArmBox`'s slab test is `|local * k| <= 1`, so
+the row builder's `1/h^2` makes the solved box `h^2` wide — pre-existing,
+documented, not changed.
