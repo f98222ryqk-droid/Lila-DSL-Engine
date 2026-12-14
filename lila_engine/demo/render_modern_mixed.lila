@@ -1,0 +1,25 @@
+// render_modern_mixed.lila — the modern-kernel fixture (opt::render slice 1).
+//
+// One cart with a MESHLET, a BOX, a CAPSULE and a GLOW, so the emitted
+// generated_renderer.zig/.wgsl must carry one specialized arm per kind:
+//   mesh    -> rotor3d  (general orientation; the only arm that needs a 4x4)
+//   box     -> rotor3d  (three distinct axes; rotor applied per vertex)
+//   capsule -> yaw      (axisymmetric: qz/qw are sin/cos, no trig call)
+//   glow    -> translate (isotropic: no rotation term exists at all)
+
+game { title: "MODERN MIXED"  width: 96  height: 64  wrap: false }
+
+style #toon { light: cel 0.35; sun: 1 2 1; }
+
+render #scene {
+  prim mesh     hull    (64);
+  prim box      walls   (64);
+  prim capsule  beams   (64);
+  prim glow     motes   (32);
+  style: #toon;
+  max_prims: 224;
+  tile: 32;
+}
+
+fn update() {}
+fn draw() {}

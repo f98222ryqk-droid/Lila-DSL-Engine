@@ -312,7 +312,12 @@ pub struct RenderDecl {
 /// packed — SphereRowQ 12 B, RG3-Q), and the KERNEL DEAD-CODE
 /// SPECIALIZATION audit (the flat-light WGSL normal skip + the zero-
 /// style-flag-branch unit gate).
-pub const EMITTER_VERSION: &str = "v88";
+/// v89: opt::render SLICE 1 — the MODERN MOSAIC KERNEL section (the 64 B
+/// drawq row plane: one specialized arm per kind incl. the meshlet bound,
+/// rotor transforms, octahedral snorm16x2 normals, the tile clamp and the
+/// tangent-cone cull) appended to both artifacts. The legacy plane is
+/// unchanged; the version bump keeps a stale cached artifact unshippable.
+pub const EMITTER_VERSION: &str = "v89";
 
 /// The lila.h ABI ceiling for the plane (LILA_MOSAIC_MAX_PRIMS).
 pub const ABI_MAX_PRIMS: u32 = 2048;
@@ -1173,6 +1178,8 @@ pub fn collect(prog: &Program, cart: &str, atom_names: &[String]) -> Result<Rend
             && !kinds.contains(&PrimKind::Sphere)
             && !kinds.contains(&PrimKind::Capsule)
             && !kinds.contains(&PrimKind::Box)
+            // a meshlet row carries a decoded normal, so it is a surface too
+            && !kinds.contains(&PrimKind::Mesh)
         {
             return Err(format!(
                 "render #{}: style #{} needs a surface class — add `prim sphere ...` (glow rows have no normals to shade)",
@@ -1221,9 +1228,18 @@ pub struct EmitResult {
 /// Emit all three artifacts. Validation happens in render_verb (which can
 /// keep the rejected shader next to the output for debugging).
 pub fn emit_all(m: &RenderManifest) -> EmitResult {
+    // opt::render slice 1: the modern drawq kernel is APPENDED to both
+    // artifacts — the legacy geometry plane above it is emitted byte for
+    // byte as before (RG1 diffs it against the pre-change artifact), so a
+    // modern arm can never move a legacy pixel.
+    let mp = crate::opt::render_modern::plan_modern(m);
+    let mut zig = render_emit::emit_zig(m);
+    zig.push_str(&crate::opt::render_modern::emit_modern_zig(m, &mp));
+    let mut wgsl = render_emit::emit_wgsl(m);
+    wgsl.push_str(&crate::opt::render_modern::emit_modern_wgsl(m, &mp));
     EmitResult {
-        zig: render_emit::emit_zig(m),
-        wgsl: render_emit::emit_wgsl(m),
+        zig,
+        wgsl,
         json: render_emit::emit_manifest_json(m),
     }
 }

@@ -1,8 +1,8 @@
 {
-  "emitter": "v88",
-  "cart": "/workspace/chats/c51dbaaff495dc78ba8eba91/lila_engine/demo/render_sphere_plain.lila",
+  "emitter": "v89",
+  "cart": "/workspace/chats/09f994363958fd194c3a4579/lila_engine/demo/render_sphere_plain.lila",
   "render": "scene",
-  "manifest_hash": "11e8648e284e591c",
+  "manifest_hash": "3b645b757f06923b",
   "kinds": [
     { "kind": "sphere", "wire_byte": 0, "solver": "mosaic.solveQuad", "wgsl_solver": "solve_quad", "bin": "exact_conic", "token": "ignored", "slot": "bullets", "capacity": 256 },
     { "kind": "glow", "wire_byte": 7, "solver": "mosaic.renderTileCore", "wgsl_solver": "glow_sums", "bin": "sphere_exact", "token": "ignored", "slot": "sparks", "capacity": 64 }

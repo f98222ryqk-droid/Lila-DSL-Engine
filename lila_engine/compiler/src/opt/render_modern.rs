@@ -1,0 +1,1270 @@
+//! render_modern.rs — opt::render SLICE 1: THE MODERN MOSAIC KERNEL.
+//!
+//! The v1 emitter (render_emit.rs) stamps the analytic ABI-8 drop-in: the
+//! SoA table, the per-kind trace, the bins and the style epilogue. This
+//! module adds the SECOND surface the modern Mosaic run needs — the kernel
+//! that reads the 64-byte OutArena `drawq` rows directly (spec
+//! [[drawq_row]] row64), not the ColdRow table:
+//!
+//!   * one specialized arm per declared kind: sphere, glow, capsule, box,
+//!     mesh (the meshlet arm decodes the spec's 10-byte [[meshlet_row]]),
+//!   * the transform is specialized per kind by its own symmetry —
+//!     isotropic bodies (sphere, glow) get `translate`, an axisymmetric
+//!     body (capsule) gets `yaw`, a body with three distinct axes (box,
+//!     mesh) gets `rotor3d`. A 4x4 matrix is emitted ONLY where an arm
+//!     needs it (mesh + rotor3d); every other arm rotates the ray with the
+//!     same formula's folded form, and the translate arm has no rotation
+//!     term at all,
+//!   * octahedral snorm16x2 normals decoded once per row,
+//!   * row/column `[x0, x1] x [y0, y1]` tile clamping,
+//!   * a tangent-cone cull driven by `mqFastRsqrtFma` (one bit estimate +
+//!     two Newton steps).
+//!
+//! THE SAME KERNEL IS EMITTED TWICE: `@Vector(8, f32)` Zig (8 rays in
+//! flight) and scalar WGSL (8 lanes unrolled in a loop). Both write the
+//! same words: 6 u32 per lane — the t BITS, the id, the three normal BITS
+//! and the colour/emission word. The gate (scripts/test_opt_render_modern.sh,
+//! RG10) runs both on the same cases and compares the bytes; the WSGSL file
+//! is naga-validated by the compiler like every other emitted kernel.
+//!
+//! WHAT THIS SECTION IS NOT: it never replaces the legacy trace. The legacy
+//! geometry plane is emitted unchanged (RG1 re-checks it against the
+//! pre-change artifact), and the mesh arm reports the meshlet BOUND
+//! (bounding sphere), not a triangle-exact hit — the triangles live in the
+//! draw3d mesh path.
+
+use crate::opt::render::RenderManifest;
+use crate::opt::render_analyze::{transform_class_for, TransformClass};
+
+/// One emitted arm: the row kind, the transform class the arm specializes
+/// to, and whether the arm materializes a 4x4 matrix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModernArm {
+    pub kind: &'static str,
+    /// the [[drawq_kind]] wire id (sphere 0, glow 1, box 2, capsule 4, mesh 5)
+    pub id: u8,
+    pub transform: TransformClass,
+    pub matrix: bool,
+}
+
+/// The derived modern plan — pure function of the manifest's declared kinds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModernPlan {
+    pub arms: Vec<ModernArm>,
+    /// the tile edge the clamp runs against (the manifest's tile)
+    pub tile: u32,
+}
+
+impl ModernPlan {
+    pub fn has(&self, kind: &str) -> bool {
+        self.arms.iter().any(|a| a.kind == kind)
+    }
+    pub fn arm(&self, kind: &str) -> Option<&ModernArm> {
+        self.arms.iter().find(|a| a.kind == kind)
+    }
+}
+
+/// The arm order the emitter stamps (declaration order is the manifest's;
+/// this is the canonical vocabulary order, so two carts with the same kinds
+/// in a different order emit the same arms in the same order).
+const ARM_ORDER: [(&str, u8); 5] = [
+    ("sphere", 0),
+    ("glow", 1),
+    ("capsule", 4),
+    ("box", 2),
+    ("mesh", 5),
+];
+
+/// Derive the modern plan. A kind the manifest does not declare gets no
+/// arm — the kernel's `else` is `unreachable` (a foreign kind byte can
+/// never be resident: the table is the manifest's own).
+pub fn plan_modern(m: &RenderManifest) -> ModernPlan {
+    let mut arms: Vec<ModernArm> = Vec::with_capacity(5);
+    for (name, id) in ARM_ORDER {
+        if !m.kinds.iter().any(|k| k.name() == name) {
+            continue;
+        }
+        let transform = transform_class_for(name, None);
+        // the 4x4 exists ONLY for the general-orientation meshlet arm
+        let matrix = name == "mesh" && transform == TransformClass::Rotor3d;
+        arms.push(ModernArm { kind: name, id, transform, matrix });
+    }
+    ModernPlan { arms, tile: m.tile }
+}
+
+fn tword(t: TransformClass) -> &'static str {
+    match t {
+        TransformClass::Translate => "translate",
+        TransformClass::Yaw => "yaw",
+        TransformClass::Rotor3d => "rotor3d",
+    }
+}
+
+fn f32w(x: f32) -> String {
+    if x == x.trunc() && x.abs() < 1e16 {
+        format!("{:.1}", x)
+    } else {
+        let s = format!("{}", x);
+        if s.contains('.') {
+            s
+        } else {
+            format!("{}.0", s)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// the Zig twin
+// ---------------------------------------------------------------------------
+
+/// The Zig side of the modern section: the 64-byte row, the eight-lane
+/// kernel, and one arm function per declared kind.
+pub fn emit_modern_zig(m: &RenderManifest, p: &ModernPlan) -> String {
+    let mut s = String::with_capacity(12 * 1024);
+    let arm_list = p
+        .arms
+        .iter()
+        .map(|a| {
+            format!(
+                "    .{{ .kind = {}, .name = \"{}\", .transform = .{}, .matrix = {} }},",
+                a.id, a.kind, tword(a.transform), a.matrix
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    s.push_str(&format!(
+        r#"
+// ============================================================================
+// MODERN MOSAIC KERNEL (opt::render slice 1) — the 64 B drawq row plane
+// ============================================================================
+// The rows below ARE the OutArena drawq rows (spec [[drawq_row]] row64):
+// 64 B, kind byte at 22, identity quat at 24..40, four param words at
+// 40..56. One specialized arm per declared kind; the transform is folded
+// per arm ({{translate}} = no rotation term, {{yaw}} = the 2x2 heading form,
+// {{rotor3d}} = the full unit-rotor sandwich). A 4x4 exists only where an
+// arm needs it: {matrix_note}
+//
+// The kernel is 8 rays in flight (Zig @Vector(8, f32)); the WGSL twin below
+// runs the same 8 lanes one by one. Both write 6 u32 per lane, so the two
+// can be compared BIT FOR BIT (RG10): t bits, id, n bits x3, colour word.
+pub const MQ_LANES: usize = 8;
+pub const MQ_ROW_BYTES: usize = 64;
+pub const MQ_TILE: u32 = {tile};
+pub const MQ_NEAR: f32 = 0.5;
+pub const MQ_FAR: f32 = 50.0;
+pub const MQ_MISS: f32 = -3.0e38; // the tree's finite miss marker (WGSL cannot spell -inf in a constant)
+pub const MQ_MESH_STEP: f32 = 0.25;
+
+/// The transform each arm specializes to (derived from the kind's own
+/// symmetry, render_analyze::transform_class_for).
+pub const MqTransform = enum(u8) {{ translate = 0, yaw = 1, rotor3d = 2 }};
+
+pub const MqArm = struct {{ kind: u8, name: []const u8, transform: MqTransform, matrix: bool }};
+pub const MQ_ARMS = [_]MqArm{{
+{arm_list}
+}};
+
+/// The 64-byte row (the spec's [[drawq_row]] row64, byte for byte).
+pub const MqRow = extern struct {{
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    r: f32,
+    rgba: u32,
+    token: u16,
+    kind: u8,
+    flags: u8,
+    qx: f32,
+    qy: f32,
+    qz: f32,
+    qw: f32,
+    p0: f32,
+    p1: f32,
+    p2: f32,
+    p3: f32,
+    _reserved: [8]u8,
+}};
+
+comptime {{
+    if (@sizeOf(MqRow) != MQ_ROW_BYTES) @compileError("modern: MqRow must stay 64 B ([[drawq_row]] row64)");
+    if (@offsetOf(MqRow, "kind") != 22) @compileError("modern: MqRow.kind must sit at offset 22");
+    if (@offsetOf(MqRow, "qx") != 24) @compileError("modern: MqRow.qx must sit at offset 24");
+}}
+
+pub const VF8 = @Vector(MQ_LANES, f32);
+pub const VB8 = @Vector(MQ_LANES, bool);
+pub const VU8 = @Vector(MQ_LANES, u32);
+
+inline fn mq8(x: f32) VF8 {{
+    return @splat(x);
+}}
+
+pub const MqVec3 = struct {{ x: VF8, y: VF8, z: VF8 }};
+
+/// The tile-clamp result: an inclusive span plus its count (0 = empty).
+pub const MqSpan = struct {{ lo: u32, hi: u32, n: u32 }};
+
+/// Row/column tile clamping: turn an inclusive span that may leave the
+/// grid into the addressable one. The only arithmetic is integer
+/// min/max — the same law in the WGSL twin.
+pub fn mqTileClamp(v0: i32, v1: i32, n: u32) MqSpan {{
+    if (n == 0 or v1 < v0) return .{{ .lo = 0, .hi = 0, .n = 0 }};
+    const top: i32 = @intCast(n - 1);
+    if (v0 > top or v1 < 0) return .{{ .lo = 0, .hi = 0, .n = 0 }};
+    const lo = @max(v0, 0);
+    const hi = @min(v1, top);
+    if (hi < lo) return .{{ .lo = 0, .hi = 0, .n = 0 }};
+    return .{{ .lo = @intCast(lo), .hi = @intCast(hi), .n = @intCast(hi - lo + 1) }};
+}}
+
+pub fn mqTileClampCol(x0: i32, x1: i32, ntx: u32) MqSpan {{
+    return mqTileClamp(x0, x1, ntx);
+}}
+
+pub fn mqTileClampRow(y0: i32, y1: i32, nty: u32) MqSpan {{
+    return mqTileClamp(y0, y1, nty);
+}}
+
+/// 1/sqrt(x) lane-wise: one bit estimate + two Newton steps. The steps are
+/// written as mul/add (not a fused op) because WGSL has no bit-stable fma,
+/// and byte parity with the WGSL twin is the stronger law here.
+pub fn mqFastRsqrtFma(x: VF8) VF8 {{
+    @setFloatMode(.strict);
+    var i: VU8 = @bitCast(x);
+    const one: @Vector(MQ_LANES, u5) = @splat(1);
+    i = @as(VU8, @splat(0x5f3759df)) - (i >> one);
+    var y: VF8 = @bitCast(i);
+    const half: VF8 = @splat(-0.5);
+    const three: VF8 = @splat(1.5);
+    y = y * (three + half * x * y * y);
+    y = y * (three + half * x * y * y);
+    return y;
+}}
+
+/// The octahedral snorm16x2 decode (the spec's 2-byte normal). The two
+/// codes are the row's p0 low/high half-words.
+pub fn mqOctaDecode(sx: i16, sy: i16) [3]f32 {{
+    @setFloatMode(.strict);
+    const sc: f32 = 1.0 / 32767.0;
+    var fx = std.math.clamp(@as(f32, @floatFromInt(sx)) * sc, -1.0, 1.0);
+    var fy = std.math.clamp(@as(f32, @floatFromInt(sy)) * sc, -1.0, 1.0);
+    const z = 1.0 - (@abs(fx) + @abs(fy));
+    if (z < 0.0) {{
+        const ox = fx;
+        fx = (1.0 - @abs(fy)) * (if (ox < 0.0) -@as(f32, 1.0) else 1.0);
+        fy = (1.0 - @abs(ox)) * (if (fy < 0.0) -@as(f32, 1.0) else 1.0);
+    }}
+    const len = @sqrt(fx * fx + fy * fy + z * z);
+    if (!(len > 0.0)) return .{{ 0.0, 0.0, 1.0 }};
+    return .{{ fx / len, fy / len, z / len }};
+}}
+
+/// The rotation matrix, EXACTLY the prep law (r0x..r2z, row-major) — the
+/// legacy prepFrame builds these nine expressions and the arms reuse them,
+/// so the modern arm rotates the ray to the same bits the legacy trace did.
+pub fn mqRotorMatrix(qx: f32, qy: f32, qz: f32, qw: f32) [9]f32 {{
+    @setFloatMode(.strict);
+    const xx = qx * qx;
+    const yy = qy * qy;
+    const zz = qz * qz;
+    const xy = qx * qy;
+    const xz = qx * qz;
+    const yz = qy * qz;
+    const wx = qw * qx;
+    const wy = qw * qy;
+    const wz = qw * qz;
+    return .{{
+        1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy),
+        2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx),
+        2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy),
+    }};
+}}
+"#,
+        matrix_note = if p.arms.iter().any(|a| a.matrix) {
+            "the MESHLET arm (rotor3d)".to_string()
+        } else {
+            "no arm of this manifest needs one".to_string()
+        },
+        tile = p.tile,
+        arm_list = arm_list,
+    ));
+
+    // the 4x4 — emitted ONLY when an arm materializes it
+    if p.arms.iter().any(|a| a.matrix) {
+        s.push_str(
+            r#"
+/// The 4x4 the meshlet arm materializes (column-major, translation in the
+/// last column). No other arm emits or uses a matrix.
+pub fn mqMat4(qx: f32, qy: f32, qz: f32, qw: f32, cx: f32, cy: f32, cz: f32) [16]f32 {
+    @setFloatMode(.strict);
+    const m = mqRotorMatrix(qx, qy, qz, qw);
+    return .{
+        m[0], m[3], m[6], 0.0,
+        m[1], m[4], m[7], 0.0,
+        m[2], m[5], m[8], 0.0,
+        cx,   cy,   cz,   1.0,
+    };
+}
+
+/// Apply the 4x4 to one point (w = 1).
+pub fn mqMat4Point(m: [16]f32, x: f32, y: f32, z: f32) [3]f32 {
+    @setFloatMode(.strict);
+    return .{
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
+    };
+}
+"#,
+        );
+    }
+
+    s.push_str(
+        r#"
+/// The spec's 10-byte [[meshlet_row]] m10, read from the row's three
+/// payload words (the 10 bytes as one little-endian stream: id u16,
+/// vert_first u16, vert_count u8, tri_count u8, center q2 i8[3], radius
+/// q2 u8). The bound centre/radius decode to world units (step 0.25).
+pub const MqMeshlet = struct {
+    id: u16,
+    vert_first: u16,
+    vert_count: u8,
+    tri_count: u8,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    r: f32,
+};
+
+pub fn mqMeshlet10(p0: u32, p1: u32, p2: u32) MqMeshlet {
+    return .{
+        .id = @intCast(p0 & 0xFFFF),
+        .vert_first = @intCast((p0 >> 16) & 0xFFFF),
+        .vert_count = @intCast((p1 >> 0) & 0xFF),
+        .tri_count = @intCast((p1 >> 8) & 0xFF),
+        .cx = @as(f32, @floatFromInt(@as(i8, @bitCast(@as(u8, @intCast((p1 >> 16) & 0xFF)))))) * MQ_MESH_STEP,
+        .cy = @as(f32, @floatFromInt(@as(i8, @bitCast(@as(u8, @intCast((p1 >> 24) & 0xFF)))))) * MQ_MESH_STEP,
+        .cz = @as(f32, @floatFromInt(@as(i8, @bitCast(@as(u8, @intCast(p2 & 0xFF)))))) * MQ_MESH_STEP,
+        .r = @as(f32, @floatFromInt((p2 >> 8) & 0xFF)) * MQ_MESH_STEP,
+    };
+}
+
+/// The tangent-cone cull: is the row's bound inside the 8 rays' cones?
+/// d = |centre - camera|, sin(theta) = r/d (mqFastRsqrtFma), and the ray is
+/// alive when its angle to the centre is inside theta — or when the camera
+/// sits inside the bound (every ray is). Pure mul/add/sqrt: the same bits
+/// in the WGSL twin.
+pub fn mqConeAlive(cx: f32, cy: f32, cz: f32, r: f32, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VB8 {
+    @setFloatMode(.strict);
+    const lx = cx - cam[0];
+    const ly = cy - cam[1];
+    const lz = cz - cam[2];
+    const d2 = lx * lx + ly * ly + lz * lz;
+    if (!(d2 > 0.0)) return @splat(true);
+    const inv_d = mqFastRsqrtFma(mq8(d2));
+    // cos(phi) = dot(dir, centre - cam) / (|dir| * d) — the ray is NOT
+    // assumed normalized (the pixel rays are |1 dirs, but the kernel takes
+    // any direction)
+    const inv_r = mqFastRsqrtFma(dx * dx + dy * dy + dz * dz);
+    const cos_phi = (dx * mq8(lx) + dy * mq8(ly) + dz * mq8(lz)) * inv_d * inv_r;
+    // the tangent cone, in the CONSERVATIVE no-sqrt form: a ray that hits
+    // the bound has cos(phi) >= sqrt(1 - (r/d)^2) >= 1 - r/d, so testing
+    // against 1 - r/d can only KEEP rays (never cull a hit), and it uses
+    // mqFastRsqrtFma directly
+    const cos_t = mq8(1.0) - mq8(r) * inv_d;
+    const inside = mq8(r * r) >= mq8(d2); // camera inside the bound
+    return (cos_phi >= cos_t) | inside;
+}
+
+/// The near/far entry pick for a bounding-sphere solve (the mesh arm).
+pub fn mqSphereT(A: VF8, h: VF8, C: VF8) VF8 {
+    @setFloatMode(.strict);
+    const disc = h * h - A * C;
+    const ok = (disc >= mq8(0.0)) & (A > mq8(0.0));
+    const s = @sqrt(@select(f32, ok, disc, mq8(0.0)));
+    const t0 = (h - s) / A;
+    const t1 = (h + s) / A;
+    const t = @select(f32, t0 > mq8(MQ_NEAR), t0, t1);
+    const win = ok & (t > mq8(MQ_NEAR)) & (t <= mq8(MQ_FAR));
+    return @select(f32, win, t, mq8(MQ_MISS));
+}
+
+/// One lane's packed result: 6 words (t bits, id, n bits x3, colour word).
+pub const MQ_WORDS_PER_LANE: usize = 6;
+pub const MQ_OUT_WORDS: usize = MQ_LANES * MQ_WORDS_PER_LANE;
+"#,
+    );
+
+    // ---- the per-kind arms (only the declared ones) ----
+    let sphere = p.arm("sphere").is_some();
+    let glow = p.arm("glow").is_some();
+    let capsule = p.arm("capsule").is_some();
+    let boxk = p.arm("box").is_some();
+    let mesh = p.arm("mesh").is_some();
+
+    s.push_str("\n// ---------------- the arms (one per declared kind) ----------------\n");
+
+    if sphere {
+        s.push_str(
+            r#"
+/// SPHERE — isotropic, so the arm is `translate`: no rotation term exists
+/// (the identity the legacy prep stamps), and the solve is the module's own
+/// vectorized sphere arm with k = 1/r^2. Bit-identical to the legacy
+/// ellipsoid trace by construction; RG1 re-checks it from traceWorld.
+fn mqArmSphere(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
+    @setFloatMode(.strict);
+    const lx = mq8(cam[0] - cl.cx);
+    const ly = mq8(cam[1] - cl.cy);
+    const lz = mq8(cam[2] - cl.cz);
+    const k = mq8(1.0 / (cl.r * cl.r));
+    const A = k * (dx * dx + dy * dy + dz * dz);
+    const h = k * (lx * dx + ly * dy + lz * dz);
+    const C = k * (lx * lx + ly * ly + lz * lz) - mq8(1.0);
+    const t = solidTraceVecSphere(A, h, C);
+    const alive = mqConeAlive(cl.cx, cl.cy, cl.cz, cl.r, cam, dx, dy, dz);
+    return @select(f32, alive, t, mq8(MQ_MISS));
+}
+"#,
+        );
+    }
+    if glow {
+        s.push_str(
+            r#"
+/// GLOW — isotropic and additive, so the arm is `translate` too. The
+/// falloff is the module's own law (a = clamp(1 - dmin2/R^2)^2); the arm
+/// has no hit (t = miss) and reports the emission in the colour word.
+fn mqArmGlow(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
+    @setFloatMode(.strict);
+    const ocx = cl.cx - cam[0];
+    const ocy = cl.cy - cam[1];
+    const ocz = cl.cz - cam[2];
+    const tca = mq8(ocx) * dx + mq8(ocy) * dy + mq8(ocz) * dz;
+    const inv_d2 = mq8(1.0) / (dx * dx + dy * dy + dz * dz);
+    const dmin2 = mq8(ocx * ocx + ocy * ocy + ocz * ocz) - tca * tca * inv_d2;
+    var a = mq8(1.0) - dmin2 * mq8(1.0 / (cl.r * cl.r));
+    a = @select(f32, a < mq8(0.0), mq8(0.0), a);
+    a = a * a;
+    return a; // the caller packs the emission bits; t stays MISS
+}
+"#,
+        );
+    }
+    if capsule {
+        s.push_str(
+            r#"
+/// CAPSULE — axisymmetric, so the arm is `yaw`: the 2x2 heading form built
+/// from qz/qw (cos = 1 - 2qz^2, sin = 2 qz qw) rotates the ray into the
+/// body frame. No matrix, no fourth row: the z axis is the capsule's own
+/// axis and yaw cannot move it. The solve is the module's capsule arm.
+fn mqArmCapsule(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
+    @setFloatMode(.strict);
+    const nx = cam[0] - cl.cx;
+    const ny = cam[1] - cl.cy;
+    const nz = cam[2] - cl.cz;
+    const c = mq8(1.0 - 2.0 * (cl.qz * cl.qz));
+    const s = mq8(2.0 * (cl.qz * cl.qw));
+    // the prep matrix's own convention (r0y = +sin, r1x = -sin): the
+    // transpose of the textbook yaw, so the arm rotates the ray to the
+    // SAME local frame the legacy prep did
+    const lx = mq8(nx) * c + mq8(ny) * s;
+    const ly = -mq8(nx) * s + mq8(ny) * c;
+    const lz = mq8(nz);
+    const ldx = dx * c + dy * s;
+    const ldy = -dx * s + dy * c;
+    const ldz = dz;
+    const t = capsuleTraceVec(1.0 / (cl.r * cl.r), cl.p0, cl.p1, lx, ly, lz, ldx, ldy, ldz);
+    // the capsule's bound is its own: the far end's far pole
+    // (max|z| + r) — the row's r is the body radius, not the extent
+    const bound = @max(@abs(cl.p0), @abs(cl.p1)) + cl.r;
+    const alive = mqConeAlive(cl.cx, cl.cy, cl.cz, bound, cam, dx, dy, dz);
+    return @select(f32, alive, t, mq8(MQ_MISS));
+}
+"#,
+        );
+    }
+    if boxk {
+        s.push_str(
+            r#"
+/// BOX — three distinct axes, so the arm is `rotor3d`: the unit rotor's
+/// nine matrix entries (the prep law, verbatim) rotate the ray into the
+/// body frame; the solve is the module's 3-slab box arm (no roots at all).
+fn mqArmBox(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
+    @setFloatMode(.strict);
+    const m = mqRotorMatrix(cl.qx, cl.qy, cl.qz, cl.qw);
+    const nx = cam[0] - cl.cx;
+    const ny = cam[1] - cl.cy;
+    const nz = cam[2] - cl.cz;
+    const lx = mq8(m[0]) * mq8(nx) + mq8(m[1]) * mq8(ny) + mq8(m[2]) * mq8(nz);
+    const ly = mq8(m[3]) * mq8(nx) + mq8(m[4]) * mq8(ny) + mq8(m[5]) * mq8(nz);
+    const lz = mq8(m[6]) * mq8(nx) + mq8(m[7]) * mq8(ny) + mq8(m[8]) * mq8(nz);
+    const ldx = mq8(m[0]) * dx + mq8(m[1]) * dy + mq8(m[2]) * dz;
+    const ldy = mq8(m[3]) * dx + mq8(m[4]) * dy + mq8(m[5]) * dz;
+    const ldz = mq8(m[6]) * dx + mq8(m[7]) * dy + mq8(m[8]) * dz;
+    const t = boxTraceVec(cl.p0, cl.p1, cl.p2, lx, ly, lz, ldx, ldy, ldz);
+    const alive = mqConeAlive(cl.cx, cl.cy, cl.cz, cl.r, cam, dx, dy, dz);
+    return @select(f32, alive, t, mq8(MQ_MISS));
+}
+"#,
+        );
+    }
+    if mesh {
+        if p.arm("mesh").map(|a| a.matrix).unwrap_or(false) {
+            s.push_str(
+                r#"
+/// MESH — the only arm that materializes a 4x4: the meshlet's decoded
+/// centre goes through the rotor matrix, and the kernel solves the
+/// meshlet's BOUNDING SPHERE (the 10-byte row's own bound). It is a bound,
+/// not a triangle-exact hit: triangles ride draw3d, not this kernel.
+fn mqArmMesh(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
+    @setFloatMode(.strict);
+    const ml = mqMeshlet10(@as(u32, @bitCast(cl.p0)), @as(u32, @bitCast(cl.p1)), @as(u32, @bitCast(cl.p2)));
+    const m = mqMat4(cl.qx, cl.qy, cl.qz, cl.qw, cl.cx, cl.cy, cl.cz);
+    const w = mqMat4Point(m, ml.cx, ml.cy, ml.cz);
+    const ox = mq8(w[0] - cam[0]);
+    const oy = mq8(w[1] - cam[1]);
+    const oz = mq8(w[2] - cam[2]);
+    const A = dx * dx + dy * dy + dz * dz;
+    const h = ox * dx + oy * dy + oz * dz;
+    const C = ox * ox + oy * oy + oz * oz - mq8(ml.r * ml.r);
+    const t = mqSphereT(A, h, C);
+    const alive = mqConeAlive(w[0], w[1], w[2], ml.r, cam, dx, dy, dz);
+    return @select(f32, alive, t, mq8(MQ_MISS));
+}
+"#,
+            );
+        } else {
+            s.push_str(
+                r#"
+/// MESH — the meshlet's decoded centre goes through the rotor sandwich
+/// (no matrix: the plan found no arm that needs one), and the kernel
+/// solves the meshlet's BOUNDING SPHERE (the 10-byte row's own bound).
+fn mqArmMesh(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
+    @setFloatMode(.strict);
+    const ml = mqMeshlet10(@as(u32, @bitCast(cl.p0)), @as(u32, @bitCast(cl.p1)), @as(u32, @bitCast(cl.p2)));
+    const m = mqRotorMatrix(cl.qx, cl.qy, cl.qz, cl.qw);
+    const wx = m[0] * ml.cx + m[1] * ml.cy + m[2] * ml.cz + cl.cx;
+    const wy = m[3] * ml.cx + m[4] * ml.cy + m[5] * ml.cz + cl.cy;
+    const wz = m[6] * ml.cx + m[7] * ml.cy + m[8] * ml.cz + cl.cz;
+    const ox = mq8(wx - cam[0]);
+    const oy = mq8(wy - cam[1]);
+    const oz = mq8(wz - cam[2]);
+    const A = dx * dx + dy * dy + dz * dz;
+    const h = ox * dx + oy * dy + oz * dz;
+    const C = ox * ox + oy * oy + oz * oz - mq8(ml.r * ml.r);
+    const t = mqSphereT(A, h, C);
+    const alive = mqConeAlive(wx, wy, wz, ml.r, cam, dx, dy, dz);
+    return @select(f32, alive, t, mq8(MQ_MISS));
+}
+"#,
+            );
+        }
+    }
+
+    // ---- the kernel ----
+    let mut arms = String::new();
+    if sphere {
+        arms.push_str(
+            "        0 => { // sphere\n            t = mqArmSphere(cl, cam, dxv, dyv, dzv);\n            aux_v = @splat(cl.rgba);\n        },\n",
+        );
+    }
+    if glow {
+        arms.push_str(
+            "        1 => { // glow\n            t = mq8(MQ_MISS);\n            const a = mqArmGlow(cl, cam, dxv, dyv, dzv);\n            aux_v = @bitCast(a);\n        },\n",
+        );
+    }
+    if capsule {
+        arms.push_str(
+            "        4 => { // capsule\n            t = mqArmCapsule(cl, cam, dxv, dyv, dzv);\n            aux_v = @splat(cl.rgba);\n        },\n",
+        );
+    }
+    if boxk {
+        arms.push_str(
+            "        2 => { // box\n            t = mqArmBox(cl, cam, dxv, dyv, dzv);\n            aux_v = @splat(cl.rgba);\n        },\n",
+        );
+    }
+    if mesh {
+        arms.push_str(
+            "        5 => { // mesh\n            t = mqArmMesh(cl, cam, dxv, dyv, dzv);\n            aux_v = @splat(cl.rgba);\n        },\n",
+        );
+    }
+
+    s.push_str(&format!(
+        r#"
+/// THE KERNEL — one row, eight rays, six words per lane. `dirs` are world
+/// directions (the caller's pixel rays). `out` is MQ_OUT_WORDS u32: for
+/// each lane, t bits | id | nx bits | ny bits | nz bits | colour word.
+pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[MQ_OUT_WORDS]u32) void {{
+    @setFloatMode(.strict);
+    var dxs: [MQ_LANES]f32 = undefined;
+    var dys: [MQ_LANES]f32 = undefined;
+    var dzs: [MQ_LANES]f32 = undefined;
+    var l: usize = 0;
+    while (l < MQ_LANES) : (l += 1) {{
+        dxs[l] = dirs[l][0];
+        dys[l] = dirs[l][1];
+        dzs[l] = dirs[l][2];
+    }}
+    const dxv: VF8 = dxs;
+    const dyv: VF8 = dys;
+    const dzv: VF8 = dzs;
+
+    var t: VF8 = mq8(MQ_MISS);
+    // the colour word is PER LANE: a solid arm splats its row colour, the
+    // glow arm carries that lane's emission
+    var aux_v: VU8 = @splat(0);
+    switch (@as(u8, cl.kind)) {{
+{arms}        else => unreachable, // a kind byte outside the plan cannot be resident
+    }}
+
+    // every miss lands on the ONE finite sentinel (a solver may return -inf;
+    // the WGSL twin normalizes the same way)
+    t = @select(f32, t > mq8(MQ_MISS), t, mq8(MQ_MISS));
+
+    // the row's octahedral normal (the snorm16x2 pair in p3), decoded once
+    // and rotated by the arm's own transform class
+    const code_x: i16 = @bitCast(@as(u16, @intCast(@as(u32, @bitCast(cl.p3)) & 0xFFFF)));
+    const code_y: i16 = @bitCast(@as(u16, @intCast((@as(u32, @bitCast(cl.p3)) >> 16) & 0xFFFF)));
+    const nrm = mqOctaDecode(code_x, code_y);
+    const identity = cl.qx == 0.0 and cl.qy == 0.0 and cl.qz == 0.0;
+    var nx: VF8 = mq8(nrm[0]);
+    var ny: VF8 = mq8(nrm[1]);
+    var nz: VF8 = mq8(nrm[2]);
+    if (!identity) {{
+        const m = mqRotorMatrix(cl.qx, cl.qy, cl.qz, cl.qw);
+        const vx = mq8(nrm[0]);
+        const vy = mq8(nrm[1]);
+        const vz = mq8(nrm[2]);
+        nx = mq8(m[0]) * vx + mq8(m[1]) * vy + mq8(m[2]) * vz;
+        ny = mq8(m[3]) * vx + mq8(m[4]) * vy + mq8(m[5]) * vz;
+        nz = mq8(m[6]) * vx + mq8(m[7]) * vy + mq8(m[8]) * vz;
+    }}
+
+    const t_a: [MQ_LANES]f32 = t;
+    const nx_a: [MQ_LANES]f32 = nx;
+    const ny_a: [MQ_LANES]f32 = ny;
+    const nz_a: [MQ_LANES]f32 = nz;
+    const aux_a: [MQ_LANES]u32 = aux_v;
+    var lane: usize = 0;
+    while (lane < MQ_LANES) : (lane += 1) {{
+        const b = lane * MQ_WORDS_PER_LANE;
+        out[b + 0] = @bitCast(t_a[lane]);
+        out[b + 1] = @as(u32, cl.token);
+        out[b + 2] = @bitCast(nx_a[lane]);
+        out[b + 3] = @bitCast(ny_a[lane]);
+        out[b + 4] = @bitCast(nz_a[lane]);
+        out[b + 5] = aux_a[lane];
+    }}
+}}
+"#,
+        arms = arms
+    ));
+    s
+}
+
+// ---------------------------------------------------------------------------
+// the WGSL twin
+// ---------------------------------------------------------------------------
+
+/// The WGSL side: the same arms, the same 8 lanes, one case per invocation.
+/// The cases buffer is the Zig probe's own file format, so a byte compare of
+/// the two output buffers IS the parity proof.
+pub fn emit_modern_wgsl(_m: &RenderManifest, p: &ModernPlan) -> String {
+    let sphere = p.arm("sphere").is_some();
+    let glow = p.arm("glow").is_some();
+    let capsule = p.arm("capsule").is_some();
+    let boxk = p.arm("box").is_some();
+    let mesh = p.arm("mesh").is_some();
+
+    let arm_list = p
+        .arms
+        .iter()
+        .map(|a| {
+            format!(
+                "//   {} -> {} (kind {}{})",
+                a.kind,
+                tword(a.transform),
+                a.id,
+                if a.matrix { ", 4x4" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut s = String::with_capacity(14 * 1024);
+    s.push_str(&format!(
+        r#"
+// ============================================================================
+// MODERN MOSAIC KERNEL — the WGSL twin of mqKernel8 (opt::render slice 1)
+// ============================================================================
+// The same 64 B drawq rows, the same eight lanes, the same six words per
+// lane as the Zig kernel. One case per invocation:
+//   cases: 48 u32 — row f32 words 0..4, rgba 4, token|kind<<24 at 5,
+//          quat 6..10, p0..p2 at 10..13, camera 16..19,
+//          eight dirs f32 at 20..44 (dx, dy, dz per lane)
+//   outs : 48 u32 — per lane: t bits | id | n bits x3 | colour word
+{arm_list}
+const MQ_LANES: u32 = 8u;
+const MQ_NEAR: f32 = 0.5;
+const MQ_FAR: f32 = 50.0;
+const MQ_MESH_STEP: f32 = 0.25;
+
+@group(0) @binding(0) var<storage, read> cases: array<u32>;
+@group(0) @binding(1) var<storage, read_write> outs: array<u32>;
+@group(0) @binding(2) var<uniform> params: vec4<u32>;
+
+struct MqQuad {{
+    has: bool,
+    t0: f32,
+    t1: f32,
+}}
+
+/// 1/sqrt(x): one bit estimate + two Newton steps. The steps are written as
+/// mul/add, NOT a fused op: WGSL has no bit-stable fma, and byte parity with
+/// the Zig twin is the stronger law.
+fn mqFastRsqrtFma(x: f32) -> f32 {{
+    var i: u32 = bitcast<u32>(x);
+    i = 0x5f3759dfu - (i >> 1u);
+    var y: f32 = bitcast<f32>(i);
+    y = y * (1.5 + (-0.5) * x * y * y);
+    y = y * (1.5 + (-0.5) * x * y * y);
+    return y;
+}}
+
+/// The stable quadratic, exactly the Zig solveQuadVec's scalar law.
+fn mqSolveQuad(a: f32, h: f32, c: f32) -> MqQuad {{
+    let zero = 0.0;
+    let lin = -c / (2.0 * h);
+    let lin_g = select(lin, zero, h == zero);
+    let disc = h * h - a * c;
+    let has_disc = disc >= zero;
+    let s = sqrt(select(zero, disc, has_disc));
+    let sgn = (bitcast<u32>(h) & 0x80000000u) != 0u;
+    let q = -(h + select(s, -s, sgn));
+    let qz = q == zero;
+    let r_a = select(q / a, lin_g, a == zero);
+    let t1v = select(r_a, zero, qz);
+    let t2v = select(c / q, zero, qz);
+    let has = select(has_disc, h != zero, a == zero);
+    var out: MqQuad;
+    out.has = has;
+    out.t0 = min(t1v, t2v);
+    out.t1 = max(t1v, t2v);
+    return out;
+}}
+
+/// Row/column tile clamping — the same integer law as mqTileClamp.
+fn mqTileClamp(v0: i32, v1: i32, n: u32) -> vec3<u32> {{
+    if (n == 0u || v1 < v0) {{ return vec3<u32>(0u, 0u, 0u); }}
+    let top: i32 = i32(n - 1u);
+    if (v0 > top || v1 < 0) {{ return vec3<u32>(0u, 0u, 0u); }}
+    let lo = max(v0, 0);
+    let hi = min(v1, top);
+    if (hi < lo) {{ return vec3<u32>(0u, 0u, 0u); }}
+    return vec3<u32>(u32(lo), u32(hi), u32(hi - lo + 1));
+}}
+
+fn mqTileClampCol(x0: i32, x1: i32, ntx: u32) -> vec3<u32> {{
+    return mqTileClamp(x0, x1, ntx);
+}}
+
+fn mqTileClampRow(y0: i32, y1: i32, nty: u32) -> vec3<u32> {{
+    return mqTileClamp(y0, y1, nty);
+}}
+
+fn mqOctaDecodeX(sx: i32) -> f32 {{
+    return clamp(f32(sx) * (1.0 / 32767.0), -1.0, 1.0);
+}}
+
+/// The octahedral snorm16x2 decode (WGSL has no tuples: fix both components,
+/// then read the vec3 back).
+fn mqOctaFix(fx0: f32, fy0: f32) -> vec3<f32> {{
+    var fx = fx0;
+    var fy = fy0;
+    let z = 1.0 - (abs(fx) + abs(fy));
+    if (z < 0.0) {{
+        let ox = fx;
+        let sxf = select(1.0, -1.0, ox < 0.0);
+        let syf = select(1.0, -1.0, fy < 0.0);
+        fx = (1.0 - abs(fy)) * sxf;
+        fy = (1.0 - abs(ox)) * syf;
+    }}
+    let len = sqrt(fx * fx + fy * fy + z * z);
+    if (!(len > 0.0)) {{ return vec3<f32>(0.0, 0.0, 1.0); }}
+    return vec3<f32>(fx / len, fy / len, z / len);
+}}
+
+/// The rotation matrix — the prep law's nine expressions (column-major in
+/// WGSL; m[col][row] is the Zig array's m[row*3+col]).
+fn mqRotorMatrix(qx: f32, qy: f32, qz: f32, qw: f32) -> mat3x3<f32> {{
+    let xx = qx * qx;
+    let yy = qy * qy;
+    let zz = qz * qz;
+    let xy = qx * qy;
+    let xz = qx * qz;
+    let yz = qy * qz;
+    let wx = qw * qx;
+    let wy = qw * qy;
+    let wz = qw * qz;
+    return mat3x3<f32>(
+        vec3<f32>(1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)),
+        vec3<f32>(2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)),
+        vec3<f32>(2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)),
+    );
+}}
+
+/// The tangent-cone cull (mqFastRsqrtFma drives sin(theta)).
+fn mqConeAlive(cx: f32, cy: f32, cz: f32, r: f32, camx: f32, camy: f32, camz: f32, dx: f32, dy: f32, dz: f32) -> bool {{
+    let lx = cx - camx;
+    let ly = cy - camy;
+    let lz = cz - camz;
+    let d2 = lx * lx + ly * ly + lz * lz;
+    if (!(d2 > 0.0)) {{ return true; }}
+    let inv_d = mqFastRsqrtFma(d2);
+    let inv_r = mqFastRsqrtFma(dx * dx + dy * dy + dz * dz);
+    let cos_phi = (dx * lx + dy * ly + dz * lz) * inv_d * inv_r;
+    let cos_t = 1.0 - r * inv_d;
+    let inside = (r * r) >= d2;
+    return (cos_phi >= cos_t) || inside;
+}}
+
+/// The bounding-sphere entry pick (the meshlet arm).
+fn mqSphereT(A: f32, h: f32, C: f32) -> f32 {{
+    var neg_inf: f32 = -3.0e38;
+    let disc = h * h - A * C;
+    let ok = (disc >= 0.0) && (A > 0.0);
+    let s = sqrt(select(0.0, disc, ok));
+    let t0 = (h - s) / A;
+    let t1 = (h + s) / A;
+    let t = select(t1, t0, t0 > MQ_NEAR);
+    let win = ok && (t > MQ_NEAR) && (t <= MQ_FAR);
+    return select(neg_inf, t, win);
+}}
+"#,
+        arm_list = arm_list
+    ));
+
+    if sphere {
+        s.push_str(
+            r#"
+/// SPHERE (translate): no rotation term, k = 1/r^2, then the module's own
+/// sphere interval law (the scalar mirror of solidTraceVecSphere).
+fn mqSolidSphere(A: f32, h: f32, C: f32) -> f32 {
+    var neg_inf: f32 = -3.0e38;
+    var pos_inf: f32 = 3.0e38;
+    let zero = 0.0;
+    let rq = mqSolveQuad(A, h, C);
+    let az = A == zero;
+    let hpos = h > zero;
+    let lin = -C / (2.0 * h);
+    let lin_g = select(lin, zero, h == zero);
+    let a_lo = select(rq.t0, select(lin_g, neg_inf, hpos), az);
+    let a_hi = select(rq.t1, select(pos_inf, lin_g, hpos), az);
+    let a_ok = select(rq.has, select(h != zero, C < zero, h == zero), az);
+    let A_lo = max(a_lo, neg_inf);
+    let A_hi = min(a_hi, pos_inf);
+    let A_ok = a_ok && (A_lo <= A_hi);
+    let A_behind = A_hi <= MQ_NEAR;
+    let A_entry = (!A_behind) && (A_lo > MQ_NEAR) && (A_lo <= MQ_FAR);
+    let A_exit = (!A_behind) && (!A_entry) && (A_hi <= MQ_FAR);
+    let t_A = select(A_hi, A_lo, A_lo > MQ_NEAR);
+    let hit_A = A_ok && (!A_behind) && (A_entry || A_exit);
+    return select(neg_inf, t_A, hit_A);
+}
+
+fn mqArmSphere(cx: f32, cy: f32, cz: f32, r: f32, camx: f32, camy: f32, camz: f32, dx: f32, dy: f32, dz: f32) -> f32 {
+    var neg_inf: f32 = -3.0e38;
+    let nx = camx - cx;
+    let ny = camy - cy;
+    let nz = camz - cz;
+    let k = 1.0 / (r * r);
+    let A = k * (dx * dx + dy * dy + dz * dz);
+    let h = k * (nx * dx + ny * dy + nz * dz);
+    let C = k * (nx * nx + ny * ny + nz * nz) - 1.0;
+    let t = mqSolidSphere(A, h, C);
+    if (!mqConeAlive(cx, cy, cz, r, camx, camy, camz, dx, dy, dz)) { return neg_inf; }
+    return t;
+}
+"#,
+        );
+    }
+    if glow {
+        s.push_str(
+            r#"
+/// GLOW (translate): the additive falloff, a = clamp(1 - dmin2/R^2)^2.
+fn mqArmGlow(cx: f32, cy: f32, cz: f32, r: f32, camx: f32, camy: f32, camz: f32, dx: f32, dy: f32, dz: f32) -> f32 {
+    let ocx = cx - camx;
+    let ocy = cy - camy;
+    let ocz = cz - camz;
+    let tca = ocx * dx + ocy * dy + ocz * dz;
+    let inv_d2 = 1.0 / (dx * dx + dy * dy + dz * dz);
+    let dmin2 = (ocx * ocx + ocy * ocy + ocz * ocz) - tca * tca * inv_d2;
+    var a = 1.0 - dmin2 * (1.0 / (r * r));
+    a = select(a, 0.0, a < 0.0);
+    a = a * a;
+    return a;
+}
+"#,
+        );
+    }
+    if capsule {
+        s.push_str(
+            r#"
+/// CAPSULE (yaw): the 2x2 heading form from qz/qw, then the capsule's
+/// convex-union interval — the scalar mirror of capsuleTraceVec.
+fn mqArmCapsule(cx: f32, cy: f32, cz: f32, r: f32, qz: f32, qw: f32, z0: f32, z1: f32, camx: f32, camy: f32, camz: f32, dx: f32, dy: f32, dz: f32) -> f32 {
+    var neg_inf: f32 = -3.0e38;
+    var pos_inf: f32 = 3.0e38;
+    let one = 1.0;
+    let nx = camx - cx;
+    let ny = camy - cy;
+    let nz = camz - cz;
+    let c = 1.0 - 2.0 * (qz * qz);
+    let s = 2.0 * (qz * qw);
+    let lx = nx * c + ny * s;
+    let ly = -nx * s + ny * c;
+    let lz = nz;
+    let ldx = dx * c + dy * s;
+    let ldy = -dx * s + dy * c;
+    let ldz = dz;
+    let kv = 1.0 / (r * r);
+
+    // --- the cylinder piece (the solidTraceVec select trees verbatim) ---
+    let Ac = kv * (ldx * ldx + ldy * ldy);
+    let hc = kv * (lx * ldx + ly * ldy);
+    let Cc = kv * (lx * lx + ly * ly) - one;
+    let din = ldz == 0.0;
+    let rcp = one / ldz;
+    let v0 = z0;
+    let v1 = z1;
+    let ta = select((v0 - lz) * rcp, neg_inf, din);
+    let tb = select((v1 - lz) * rcp, pos_inf, din);
+    let lo = min(ta, tb);
+    let hi = max(ta, tb);
+    let oin = (lz >= v0) && (lz <= v1);
+    let slo = select(lo, neg_inf, din && oin);
+    let shi = select(hi, pos_inf, din && oin);
+
+    let rq = mqSolveQuad(Ac, hc, Cc);
+    let az = Ac == 0.0;
+    let hpos = hc > 0.0;
+    let lin = -Cc / (2.0 * hc);
+    let lin_g = select(lin, 0.0, hc == 0.0);
+    let a_lo = select(rq.t0, select(neg_inf, lin_g, hpos), az);
+    let a_hi = select(rq.t1, select(pos_inf, lin_g, hpos), az);
+    let a_ok = select(rq.has, select(hc != 0.0, Cc < 0.0, hc == 0.0), az);
+    let c_lo = max(a_lo, slo);
+    let c_hi = min(a_hi, shi);
+    let c_ok = a_ok && (c_lo <= c_hi);
+
+    // --- the two cap spheres ---
+    let d2 = ldx * ldx + ldy * ldy + ldz * ldz;
+    let Ad = kv * d2;
+    let oz0 = lz - v0;
+    let r0 = mqSolveQuad(Ad, kv * (lx * ldx + ly * ldy + oz0 * ldz), kv * (lx * lx + ly * ly + oz0 * oz0) - one);
+    let oz1 = lz - v1;
+    let r1 = mqSolveQuad(Ad, kv * (lx * ldx + ly * ldy + oz1 * ldz), kv * (lx * lx + ly * ly + oz1 * oz1) - one);
+
+    let t_in = min(select(pos_inf, c_lo, c_ok), min(select(pos_inf, r0.t0, r0.has), select(pos_inf, r1.t0, r1.has)));
+    let t_out = max(select(neg_inf, c_hi, c_ok), max(select(neg_inf, r0.t1, r0.has), select(neg_inf, r1.t1, r1.has)));
+    let valid = t_in <= t_out;
+    let behind = t_out <= MQ_NEAR;
+    let entry = (!behind) && (t_in > MQ_NEAR) && (t_in <= MQ_FAR);
+    let exit_ = (!behind) && (!entry) && (t_out <= MQ_FAR);
+    let t = select(t_out, t_in, t_in > MQ_NEAR);
+    var tt = select(neg_inf, t, valid && (!behind) && (entry || exit_));
+    let bound = max(abs(v0), abs(v1)) + r;
+    if (!mqConeAlive(cx, cy, cz, bound, camx, camy, camz, dx, dy, dz)) { tt = neg_inf; }
+    return tt;
+}
+"#,
+        );
+    }
+    if boxk {
+        s.push_str(
+            r#"
+/// BOX (rotor3d): the nine-entry rotor matrix, then 3 slabs to +-1.
+fn mqArmBox(cx: f32, cy: f32, cz: f32, k0: f32, k1: f32, k2: f32, r: f32, qx: f32, qy: f32, qz: f32, qw: f32, camx: f32, camy: f32, camz: f32, dx: f32, dy: f32, dz: f32) -> f32 {
+    var neg_inf: f32 = -3.0e38;
+    var pos_inf: f32 = 3.0e38;
+    let m = mqRotorMatrix(qx, qy, qz, qw);
+    let nx = camx - cx;
+    let ny = camy - cy;
+    let nz = camz - cz;
+    let lx = m[0][0] * nx + m[1][0] * ny + m[2][0] * nz;
+    let ly = m[0][1] * nx + m[1][1] * ny + m[2][1] * nz;
+    let lz = m[0][2] * nx + m[1][2] * ny + m[2][2] * nz;
+    let ldx = m[0][0] * dx + m[1][0] * dy + m[2][0] * dz;
+    let ldy = m[0][1] * dx + m[1][1] * dy + m[2][1] * dz;
+    let ldz = m[0][2] * dx + m[1][2] * dy + m[2][2] * dz;
+    let ox = lx * k0;
+    let oy = ly * k1;
+    let oz = lz * k2;
+    let ddx = ldx * k0;
+    let ddy = ldy * k1;
+    let ddz = ldz * k2;
+    var lo = neg_inf;
+    var hi = pos_inf;
+    var miss = false;
+    if (ddx == 0.0) {
+        if (ox < -1.0 || ox > 1.0) { miss = true; }
+    } else {
+        let rcp = 1.0 / ddx;
+        let ta = (-1.0 - ox) * rcp;
+        let tb = (1.0 - ox) * rcp;
+        lo = max(lo, min(ta, tb));
+        hi = min(hi, max(ta, tb));
+    }
+    if (ddy == 0.0) {
+        if (oy < -1.0 || oy > 1.0) { miss = true; }
+    } else {
+        let rcp = 1.0 / ddy;
+        let ta = (-1.0 - oy) * rcp;
+        let tb = (1.0 - oy) * rcp;
+        lo = max(lo, min(ta, tb));
+        hi = min(hi, max(ta, tb));
+    }
+    if (ddz == 0.0) {
+        if (oz < -1.0 || oz > 1.0) { miss = true; }
+    } else {
+        let rcp = 1.0 / ddz;
+        let ta = (-1.0 - oz) * rcp;
+        let tb = (1.0 - oz) * rcp;
+        lo = max(lo, min(ta, tb));
+        hi = min(hi, max(ta, tb));
+    }
+    var t = neg_inf;
+    let overlap = (!miss) && (lo <= hi);
+    let behind = hi <= MQ_NEAR;
+    let entry = (!behind) && (lo > MQ_NEAR) && (lo <= MQ_FAR);
+    let exit_ = (!behind) && (!entry) && (hi <= MQ_FAR);
+    let tv = select(hi, lo, lo > MQ_NEAR);
+    if (overlap && (!behind) && (entry || exit_)) { t = tv; }
+    if (!mqConeAlive(cx, cy, cz, r, camx, camy, camz, dx, dy, dz)) { t = neg_inf; }
+    let _k = k0 + k1 + k2;
+    return t;
+}
+"#,
+        );
+    }
+    if mesh {
+        s.push_str(
+            r#"
+/// MESH (rotor3d, the only 4x4 arm): decode the 10-byte meshlet row, put
+/// its centre through the matrix, solve its bounding sphere.
+fn mqArmMesh(cx: f32, cy: f32, cz: f32, r: f32, qx: f32, qy: f32, qz: f32, qw: f32, p0: u32, p1: u32, p2: u32, camx: f32, camy: f32, camz: f32, dx: f32, dy: f32, dz: f32) -> f32 {
+    var neg_inf: f32 = -3.0e38;
+    let mcx = f32(i32(p1 << 8u) >> 24u) * MQ_MESH_STEP; // byte 2 (sign-extended)
+    let mcy = f32(i32(p1 & 0xFF000000u) >> 24u) * MQ_MESH_STEP;
+    let mcz = f32(i32(p2 << 24u) >> 24u) * MQ_MESH_STEP;
+    let mr = f32((p2 >> 8u) & 0xFFu) * MQ_MESH_STEP;
+    let m = mqRotorMatrix(qx, qy, qz, qw);
+    let wx = m[0][0] * mcx + m[1][0] * mcy + m[2][0] * mcz + cx;
+    let wy = m[0][1] * mcx + m[1][1] * mcy + m[2][1] * mcz + cy;
+    let wz = m[0][2] * mcx + m[1][2] * mcy + m[2][2] * mcz + cz;
+    let ox = wx - camx;
+    let oy = wy - camy;
+    let oz = wz - camz;
+    let A = dx * dx + dy * dy + dz * dz;
+    let h = ox * dx + oy * dy + oz * dz;
+    let C = ox * ox + oy * oy + oz * oz - mr * mr;
+    var t = mqSphereT(A, h, C);
+    if (!mqConeAlive(wx, wy, wz, mr, camx, camy, camz, dx, dy, dz)) { t = neg_inf; }
+    let _r = r;
+    return t;
+}
+"#,
+        );
+    }
+
+    let mut dispatch = String::new();
+    if sphere {
+        dispatch.push_str("        if (kind == 0u) { t = mqArmSphere(cx, cy, cz, r, camx, camy, camz, dx, dy, dz); aux = rgba; }\n");
+    }
+    if glow {
+        dispatch.push_str("        if (kind == 1u) { t = -3.0e38; let a = mqArmGlow(cx, cy, cz, r, camx, camy, camz, dx, dy, dz); aux = bitcast<u32>(a); }\n");
+    }
+    if capsule {
+        dispatch.push_str("        if (kind == 4u) { t = mqArmCapsule(cx, cy, cz, r, qz, qw, bitcast<f32>(cases[base + 10u]), bitcast<f32>(cases[base + 11u]), camx, camy, camz, dx, dy, dz); aux = rgba; }\n");
+    }
+    if boxk {
+        dispatch.push_str("        if (kind == 2u) { t = mqArmBox(cx, cy, cz, bitcast<f32>(cases[base + 10u]), bitcast<f32>(cases[base + 11u]), bitcast<f32>(cases[base + 12u]), r, qx, qy, qz, qw, camx, camy, camz, dx, dy, dz); aux = rgba; }\n");
+    }
+    if mesh {
+        dispatch.push_str("        if (kind == 5u) { t = mqArmMesh(cx, cy, cz, r, qx, qy, qz, qw, cases[base + 10u], cases[base + 11u], cases[base + 12u], camx, camy, camz, dx, dy, dz); aux = rgba; }\n");
+    }
+
+    s.push_str(&format!(
+        r#"
+@compute @workgroup_size(1)
+fn mq_main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let c = gid.x;
+    let n = params.x;
+    if (c >= n) {{ return; }}
+    let base = c * 48u;
+    let cx = bitcast<f32>(cases[base + 0u]);
+    let cy = bitcast<f32>(cases[base + 1u]);
+    let cz = bitcast<f32>(cases[base + 2u]);
+    let r = bitcast<f32>(cases[base + 3u]);
+    let rgba = cases[base + 4u];
+    let token = cases[base + 5u] & 0xFFFFu;
+    let kind = cases[base + 5u] >> 24u;
+    let qx = bitcast<f32>(cases[base + 6u]);
+    let qy = bitcast<f32>(cases[base + 7u]);
+    let qz = bitcast<f32>(cases[base + 8u]);
+    let qw = bitcast<f32>(cases[base + 9u]);
+    let camx = bitcast<f32>(cases[base + 16u]);
+    let camy = bitcast<f32>(cases[base + 17u]);
+    let camz = bitcast<f32>(cases[base + 18u]);
+
+    // the row's octahedral normal (p3), decoded once and rotated by the rotor
+    let nx0 = mqOctaDecodeX(i32(cases[base + 13u] << 16u) >> 16u);
+    let ny0 = mqOctaDecodeX(i32(cases[base + 13u]) >> 16u);
+    var n3 = mqOctaFix(nx0, ny0);
+    if (!(qx == 0.0 && qy == 0.0 && qz == 0.0)) {{
+        let m = mqRotorMatrix(qx, qy, qz, qw);
+        n3 = m * n3;
+    }}
+
+    for (var lane: u32 = 0u; lane < 8u; lane = lane + 1u) {{
+        let dx = bitcast<f32>(cases[base + 20u + lane * 3u]);
+        let dy = bitcast<f32>(cases[base + 21u + lane * 3u]);
+        let dz = bitcast<f32>(cases[base + 22u + lane * 3u]);
+        var t: f32 = -3.0e38;
+        var aux: u32 = 0u;
+{dispatch}        // every miss lands on the ONE finite sentinel (the arm's solver may
+        // return -inf; the Zig twin normalizes the same way)
+        t = select(-3.0e38, t, t > -3.0e38);
+        let o = base + lane * 6u;
+        outs[o + 0u] = bitcast<u32>(t);
+        outs[o + 1u] = token;
+        outs[o + 2u] = bitcast<u32>(n3.x);
+        outs[o + 3u] = bitcast<u32>(n3.y);
+        outs[o + 4u] = bitcast<u32>(n3.z);
+        outs[o + 5u] = aux;
+    }}
+}}
+"#,
+        dispatch = dispatch
+    ));
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::opt::render::PrimKind;
+
+    fn manifest(kinds: &[PrimKind]) -> RenderManifest {
+        RenderManifest {
+            cart: "t".into(),
+            render_name: "s".into(),
+            kinds: kinds.to_vec(),
+            slots: kinds
+                .iter()
+                .map(|&k| crate::opt::render::PrimSlot {
+                    kind: k,
+                    name: k.name().to_string(),
+                    capacity: 64,
+                    is_static: false,
+                    is_packed: false,
+                    drawq_const: None,
+                    soa_bind: None,
+                })
+                .collect(),
+            max_prims: 224,
+            tile: 32,
+            style: None,
+            soa_bindings: Vec::new(),
+            inventory: Default::default(),
+            hash: 0,
+        }
+    }
+
+    /// One arm per declared kind, in wire-id order, each with the transform
+    /// its own symmetry allows — and a 4x4 only for the meshlet.
+    #[test]
+    fn the_plan_specializes_every_kind_and_materializes_one_4x4() {
+        let m = manifest(&[
+            PrimKind::Sphere,
+            PrimKind::Glow,
+            PrimKind::Box,
+            PrimKind::Capsule,
+            PrimKind::Mesh,
+        ]);
+        let p = plan_modern(&m);
+        let got: Vec<(&str, u8, TransformClass, bool)> = p
+            .arms
+            .iter()
+            .map(|a| (a.kind, a.id, a.transform, a.matrix))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("sphere", 0, TransformClass::Translate, false),
+                ("glow", 1, TransformClass::Translate, false),
+                ("capsule", 4, TransformClass::Yaw, false),
+                ("box", 2, TransformClass::Rotor3d, false),
+                ("mesh", 5, TransformClass::Rotor3d, true),
+            ]
+        );
+        assert_eq!(p.arms.iter().filter(|a| a.matrix).count(), 1);
+    }
+
+    /// The plan is a function of the DECLARED kinds only: no mesh, no 4x4,
+    /// and the emitted files carry no mesh arm at all.
+    #[test]
+    fn a_cart_without_a_meshlet_needs_no_matrix() {
+        let m = manifest(&[
+            PrimKind::Sphere,
+            PrimKind::Glow,
+            PrimKind::Box,
+            PrimKind::Capsule,
+        ]);
+        let p = plan_modern(&m);
+        assert!(p.arms.iter().all(|a| !a.matrix), "no arm may carry a 4x4");
+        let zig = emit_modern_zig(&m, &p);
+        let wgsl = emit_modern_wgsl(&m, &p);
+        assert!(!zig.contains("fn mqArmMesh"), "no mesh arm in the Zig file");
+        assert!(!wgsl.contains("fn mqArmMesh"), "no mesh arm in the WGSL file");
+        for arm in ["mqArmSphere", "mqArmGlow", "mqArmCapsule", "mqArmBox"] {
+            assert!(zig.contains(&format!("fn {arm}")), "the Zig file lost {arm}");
+            assert!(wgsl.contains(&format!("fn {arm}")), "the WGSL file lost {arm}");
+        }
+    }
+
+    /// The WGSL twin must stay naga-clean: no infinity literal can appear in
+    /// a constant (naga's const evaluator rejects it), so the kernel spells
+    /// the miss marker as a finite sentinel and both sides agree on it.
+    #[test]
+    fn the_wgsl_twin_spells_no_infinity_literal() {
+        let m = manifest(&[PrimKind::Box, PrimKind::Capsule, PrimKind::Mesh]);
+        let p = plan_modern(&m);
+        let wgsl = emit_modern_wgsl(&m, &p);
+        assert!(!wgsl.contains("0xff800000u"), "an -inf bitcast leaked into the WGSL");
+        assert!(!wgsl.contains("0x7f800000u"), "a +inf bitcast leaked into the WGSL");
+        assert!(!wgsl.contains("-1.0 / 0.0"), "a division by zero leaked into the WGSL");
+        assert!(wgsl.contains("-3.0e38"), "no finite miss sentinel");
+        // the cull, the clamp and the fast reciprocal square root are all there
+        for f in ["fn mqConeAlive", "fn mqTileClampCol", "fn mqTileClampRow", "fn mqFastRsqrtFma", "fn mq_main"] {
+            assert!(wgsl.contains(f), "the WGSL twin lost {f}");
+        }
+    }
+
+    /// The modern plane is the spec's row: 64 bytes, 10-byte meshlet rows,
+    /// 8 lanes, 6 words per lane.
+    #[test]
+    fn the_kernel_is_the_spec_row() {
+        let m = manifest(&[PrimKind::Mesh, PrimKind::Glow]);
+        let p = plan_modern(&m);
+        let zig = emit_modern_zig(&m, &p);
+        assert!(zig.contains("MQ_LANES: usize = 8"));
+        assert!(zig.contains("MQ_ROW_BYTES: usize = 64"));
+        assert!(zig.contains("pub fn mqMeshlet10("));
+        assert!(zig.contains("MQ_MESH_STEP: f32 = 0.25"));
+        // the meshlet row decodes from its own three words (10 bytes)
+        assert!(zig.contains("fn mqMeshlet10(p0: u32, p1: u32, p2: u32) MqMeshlet"));
+        let wgsl = emit_modern_wgsl(&m, &p);
+        assert!(wgsl.contains("const MQ_LANES: u32 = 8u"));
+        assert!(wgsl.contains("const MQ_MESH_STEP: f32 = 0.25"));
+    }
+}

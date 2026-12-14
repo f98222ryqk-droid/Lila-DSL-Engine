@@ -1,8 +1,8 @@
 {
-  "emitter": "v88",
-  "cart": "/workspace/chats/c51dbaaff495dc78ba8eba91/lila_engine/demo/render_sphere_mat.lila",
+  "emitter": "v89",
+  "cart": "/workspace/chats/09f994363958fd194c3a4579/lila_engine/build/render_gate/mat_edit.lila",
   "render": "scene",
-  "manifest_hash": "6136010f25637050",
+  "manifest_hash": "795014c617673a9f",
   "kinds": [
     { "kind": "sphere", "wire_byte": 0, "solver": "mosaic.solveQuad", "wgsl_solver": "solve_quad", "bin": "exact_conic", "token": "ignored", "slot": "bullets", "capacity": 256 },
     { "kind": "glow", "wire_byte": 7, "solver": "mosaic.renderTileCore", "wgsl_solver": "glow_sums", "bin": "sphere_exact", "token": "ignored", "slot": "sparks", "capacity": 64 }
@@ -23,7 +23,7 @@
     "hemi": { "ground": [0.227451, 0.18039216, 0.1254902], "sky": [0.61960787, 0.7137255, 0.8470589], "law": "amb = ground + (sky - ground) * (ny*0.5 + 0.5); + albedo*amb (S11 — the analytic bounce, zero memory)" },
     "gloss": { "alpha_sq": 0.00390625, "inv_pi_alpha_sq": 0.001243398, "law": "d = nh2*(ALPHA_SQ-1)+1; spec = A2_OVER_PI/(d*d) = a2/(pi*d*d) (the EXACT rational D_GGX, zero pow; constants folded in f64, one round)" },
     "metallic": { "m": 0.6015625, "law": "spec tint = mix(white, albedo, m): 0 = dielectric, 1 = metal" },
-    "rim": { "strength": 0.8984375, "tint": [0.61960787, 0.7137255, 0.8470589], "law": "Schlick^5: f=1-nv; f2=f*f; fres=f2*f2*f (three multiplies, zero pow); + tint*strength*fres" },
+    "rim": { "strength": 0.5, "tint": [0.61960787, 0.7137255, 0.8470589], "law": "Schlick^5: f=1-nv; f2=f*f; fres=f2*f2*f (three multiplies, zero pow); + tint*strength*fres" },
     "vignette": { "coeffs": [1, -0.75, 0.1796875], "law": "the CUSTOM EQUATION: the user polynomial over r2n = 0.5*((2x/w-1)^2+(2y/h-1)^2), Horner form (zero pow), the LAST output step; factor clamps [0,4]; alpha never" },
     "ao_rate": "full", "scatter_rate": "full",
     "ramp": { "lut_n": 1024 }

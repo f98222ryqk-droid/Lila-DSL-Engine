@@ -1135,6 +1135,12 @@ fn f32_lit_wgsl(x: f32) -> String {
 fn kind_guard(kinds: &[PrimKind]) -> String {
     kinds
         .iter()
+        // MESH rows never enter the analytic table: their solve is the
+        // mesh_surface family (draw3d), and the modern kernel reads them
+        // from the 64 B drawq plane. Excluding mesh from the guard keeps
+        // `@enumFromInt` total (Kind has no mesh member) — a mesh row in
+        // the analytic table is a loud BadSpec, never a trap.
+        .filter(|k| !matches!(k, PrimKind::Mesh))
         .map(|k| format!("kind_byte != {}", k.wire_byte()))
         .collect::<Vec<_>>()
         .join(" and ")
@@ -2122,7 +2128,10 @@ fn zig_trace_prim(sphere: bool, glow: bool, capsule: bool, boxk: bool) -> String
         arms.push_str("        .glow => unreachable, // handled on the world-frame path (the bridge answers ERR_GLOW)\n");
     }
     arms.push_str("        else => unreachable, // a kind byte outside this manifest's classes cannot be resident");
-    if sphere {
+    // the switch exists whenever a SOLID class does: a box+capsule manifest
+    // (no sphere) used to fall through to the glow-only stub, whose
+    // tracePrim always returns null — traceWorld then missed every ray.
+    if sphere || capsule || boxk {
         return format!(
 r#"// ---------------- per-kind trace (the ONE code path) ----------------
 
@@ -3898,7 +3907,11 @@ r#"    const NEAR = vsplat(MOSAIC_S_NEAR);
             const inv_d2v = one / (dxv * dxv + dyv * dyv + one);
 "#,
     );
-    if sphere {
+    // the skip ratio and the winner registers belong to EVERY solid arm,
+    // not just the sphere: a box+capsule manifest (no sphere declared)
+    // emitted `rcp_dv` only in the sphere branch, so the vec loop did not
+    // compile. Declared whenever any solid class exists.
+    if sphere || capsule || boxk {
         s.push_str("            // v71: 1/|d| for the front-to-back skip (per lane)\n            const rcp_dv = one / @sqrt(dxv * dxv + dyv * dyv + one);\n\n");
         s.push_str("            var best_t = POS_INF;\n            var best_id: @Vector(VL, u32) = @splat(NO_HIT);\n");
     }
@@ -4032,14 +4045,21 @@ r#"                // S5+S1: the ONLY solid arm (the manifest's sphere class);
                 };
 "#,
             );
-        } else {
+                } else {
             s.push_str(
-r#"                // S5: the DECLARED solid arms only — the wave-2 solves are
+                r#"                // S5: the DECLARED solid arms only — the wave-2 solves are
                 // the generic vec arms VERBATIM (the box skips every
                 // quadratic root-find: 3 slabs, no solveQuad — the per-visit
                 // win over the generic 9-way switch)
                 const t_cand: VF = switch (cl.kind) {
-                    .ellipsoid => blk: {
+"#,
+            );
+            // the ellipsoid prong exists only when the sphere class does:
+            // solidTraceVecSphere is emitted per declared kind, so a
+            // box+capsule manifest that carried the prong did not compile.
+            if sphere {
+                s.push_str(
+                    r#"                    .ellipsoid => blk: {
                         const k = vsplat(cl.k0);
                         break :blk solidTraceVecSphere(
                             k * ldx * ldx + k * ldy * ldy + k * ldz * ldz,
@@ -4048,7 +4068,8 @@ r#"                // S5: the DECLARED solid arms only — the wave-2 solves are
                         );
                     },
 "#,
-            );
+                );
+            }
             if boxk {
                 s.push_str("                    .box => boxTraceVec(cl.k0, cl.k1, cl.k2, lx, ly, lz, ldx, ldy, ldz),\n");
             }

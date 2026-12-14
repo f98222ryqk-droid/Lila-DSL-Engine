@@ -2455,8 +2455,16 @@ impl Parser {
                         "glow" => PrimKind::Glow,
                         "capsule" => PrimKind::Capsule,
                         "box" => PrimKind::Box,
+                        // opt::render slice 1: the MESHLET class — the
+                        // 10-byte quantized row (spec [[meshlet_row]] m10).
+                        // Its solver is the mesh_surface family
+                        // (gen_spec_registry: kernel render3d.draw3d), so
+                        // the analytic plane carries its bound, never a
+                        // triangle walk.
+                        "mesh" => PrimKind::Mesh,
+                        "cylinder" => PrimKind::Cylinder,
                         other => return Err(format!(
-                            "line {}:{}: unknown prim kind '{}' (the wave-1/2 vocabulary: sphere | glow | capsule | box)",
+                            "line {}:{}: unknown prim kind '{}' (the vocabulary: sphere | glow | capsule | box | mesh | cylinder)",
                             self.line(), self.col(), other
                         )),
                     };

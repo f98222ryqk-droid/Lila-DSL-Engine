@@ -1,0 +1,5 @@
+game { title: "B"  width: 64  height: 64  wrap: false }
+style #s { ao: rate; }
+render #r { prim sphere a (64); style: #s; }
+fn update() {}
+fn draw() {}

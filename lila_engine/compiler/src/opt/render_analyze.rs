@@ -31,6 +31,55 @@
 use crate::ast::{CameraDof, LayerClass, Program, SpaceKind};
 use std::time::Instant;
 
+/// The transform class an ANALYTIC ARM specializes to (opt::render slice 1).
+///
+/// The class is a property of the BODY's own symmetry, not of a flag:
+///   * `Translate` — the body looks the same from every direction (sphere,
+///     glow): no rotation term exists, so the arm emits none,
+///   * `Yaw` — one axis is the body's own (capsule, cylinder): a heading
+///     about the body axis is the whole rotation, and the arm folds it to
+///     the 2x2 form (cos = 1 - 2qz^2, sin = 2 qz qw — no trig call),
+///   * `Rotor3d` — three distinct axes (box, mesh): the unit rotor's nine
+///     matrix entries carry the orientation, and only a meshlet arm ever
+///     materializes a 4x4.
+///
+/// A camera that cannot rotate (locked / translate-only) narrows every body
+/// to `Translate`; a fixed-angle camera narrows everything to `Yaw`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransformClass {
+    Translate,
+    Yaw,
+    Rotor3d,
+}
+
+/// Derive one arm's transform class from the kind's symmetry and the
+/// camera's DOF (None = the manifest carried no world block; the kind's own
+/// symmetry decides).
+pub fn transform_class_for(kind: &str, camera: Option<CameraDof>) -> TransformClass {
+    use crate::ast::CameraDof as C;
+    let by_symmetry = match kind {
+        // isotropic bodies
+        "sphere" | "glow" => TransformClass::Translate,
+        // one axis is the body's own
+        "capsule" | "cylinder" => TransformClass::Yaw,
+        // three distinct axes
+        "box" | "mesh" => TransformClass::Rotor3d,
+        // an unknown spelling cannot be specialized — the general class
+        _ => TransformClass::Rotor3d,
+    };
+    match camera {
+        Some(C::Locked) | Some(C::TranslateOnly) => TransformClass::Translate,
+        Some(C::FixedAngle(_)) => {
+            if by_symmetry == TransformClass::Rotor3d {
+                TransformClass::Yaw
+            } else {
+                by_symmetry
+            }
+        }
+        _ => by_symmetry,
+    }
+}
+
 /// The five traversal families D1 derives from (the topology's word).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Traversal {
@@ -464,6 +513,26 @@ fn draw() {}
         assert_eq!(analyze_src(&vox).traversal, Traversal::DdaTraversal);
         let plane = ISO_WORLD.replace("space: iso_2_5d", "space: plane_2d");
         assert_eq!(analyze_src(&plane).traversal, Traversal::SpriteStream);
+    }
+
+    #[test]
+    fn the_modern_arms_specialize_on_the_body_symmetry() {
+        use crate::ast::CameraDof as C;
+        // no camera: the kind's own symmetry decides
+        assert_eq!(transform_class_for("sphere", None), TransformClass::Translate);
+        assert_eq!(transform_class_for("glow", None), TransformClass::Translate);
+        assert_eq!(transform_class_for("capsule", None), TransformClass::Yaw);
+        assert_eq!(transform_class_for("box", None), TransformClass::Rotor3d);
+        assert_eq!(transform_class_for("mesh", None), TransformClass::Rotor3d);
+        // a camera that cannot rotate removes the rotation term entirely
+        assert_eq!(transform_class_for("mesh", Some(C::Locked)), TransformClass::Translate);
+        assert_eq!(transform_class_for("box", Some(C::TranslateOnly)), TransformClass::Translate);
+        // a fixed-angle camera can only yaw
+        assert_eq!(transform_class_for("mesh", Some(C::FixedAngle(35.0))), TransformClass::Yaw);
+        assert_eq!(transform_class_for("capsule", Some(C::FixedAngle(35.0))), TransformClass::Yaw);
+        assert_eq!(transform_class_for("sphere", Some(C::FixedAngle(35.0))), TransformClass::Translate);
+        // a free camera keeps the general class
+        assert_eq!(transform_class_for("box", Some(C::Free6dof)), TransformClass::Rotor3d);
     }
 
     #[test]

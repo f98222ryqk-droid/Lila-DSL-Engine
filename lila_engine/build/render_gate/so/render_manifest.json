@@ -1,8 +1,8 @@
 {
-  "emitter": "v88",
-  "cart": "/workspace/chats/c51dbaaff495dc78ba8eba91/lila_engine/build/render_gate/sphere_only.lila",
+  "emitter": "v89",
+  "cart": "/workspace/chats/09f994363958fd194c3a4579/lila_engine/build/render_gate/sphere_only.lila",
   "render": "s",
-  "manifest_hash": "ef9972d1ae640f74",
+  "manifest_hash": "89dce64dac9c6e4f",
   "kinds": [
     { "kind": "sphere", "wire_byte": 0, "solver": "mosaic.solveQuad", "wgsl_solver": "solve_quad", "bin": "exact_conic", "token": "ignored", "slot": "a", "capacity": 64 }
   ],

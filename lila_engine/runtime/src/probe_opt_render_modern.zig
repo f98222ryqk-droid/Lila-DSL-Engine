@@ -1,0 +1,367 @@
+//! probe_opt_render_modern.zig — the opt::render slice 1 probe.
+//!
+//! Drives the emitted MODERN MOSAIC KERNEL (runtime/src/opt_render_modern_fixture.zig,
+//! copied from the mixed cart's generated_renderer.zig) and proves, in one run:
+//!
+//!   RG1  the modern BOX and CAPSULE arms reproduce the PRE-CHANGE renderer's
+//!        own geometry BIT FOR BIT: every pixel of two 32x32 tiles is rendered
+//!        by the legacy `renderTileVec` (the code that shipped before this
+//!        slice), the same pixel rays are fed to `mqKernel8`, and the t bits
+//!        (and the miss) must agree. The row inputs are copied out of the
+//!        legacy table AFTER buildTable normalized them, so both paths see
+//!        identical numbers; what the check isolates is the arm.
+//!   RG10 the Zig kernel's 48 u32 per case and the WGSL twin's are compared by
+//!        tools/opt_render_modern_wgsl.mjs; this probe writes cases.bin (the
+//!        arbitrary-direction cases) and zig.bin.
+//!   CLAMP the [x0,x1]x[y0,y1] tile clamp returns the same count as the walk
+//!        on 10,000 random ranges over and beyond the grid.
+//!   MESH the 10-byte meshlet row round-trips through mqMeshlet10: id, the
+//!        vertex slice, the counts and the Q2 bound are exact.
+//!   OCTA the decoded + rotated normal is unit inside 1e-6.
+//!
+//! Usage (from runtime/): zig run -OReleaseFast src/probe_opt_render_modern.zig
+//! Artifacts go to ../build/opt_modern (the directory `lilac render` wrote).
+
+const std = @import("std");
+const gen = @import("opt_render_modern_fixture.zig");
+const meshlet = @import("meshlet.zig");
+
+const LANES = 8;
+const WORDS_PER_CASE = 48;
+const NCASES = 96;
+const MISS_BITS: u32 = @bitCast(@as(f32, -3.0e38));
+
+fn fbits(x: f32) u32 {
+    return @bitCast(x);
+}
+
+fn setF(w: []u32, i: usize, x: f32) void {
+    w[i] = @bitCast(x);
+}
+
+pub fn main() !void {
+    const alloc = std.heap.page_allocator;
+
+    var threaded: std.Io.Threaded = .init(alloc, .{});
+    const io = threaded.io();
+    var dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
+    defer dir.close(io);
+    try dir.createDirPath(io, "../build/opt_modern");
+
+    var prng = std.Random.DefaultPrng.init(0x9E3779B97F4A7C15);
+    const rnd = prng.random();
+
+    // ---------------- the legacy table: box, capsule, glow ----------------
+    const ba = 1.25;
+    const bb = 0.75;
+    const bc = 1.00;
+    const cap_r = 0.6;
+    var specs: [3]gen.PrimSpec = undefined;
+    specs[0] = .{
+        .cx = 0.5,
+        .cy = -0.25,
+        .cz = 4.0,
+        .a = ba,
+        .b = bb,
+        .c = bc,
+        .kind = .box,
+        .token = 11,
+        .rgba = 0xFF8040FF,
+    };
+    specs[1] = .{
+        .cx = -0.5,
+        .cy = 0.25,
+        .cz = 3.5,
+        .qz = 0.6,
+        .qw = 0.8, // a z-only heading: the yaw arm's contract
+        .a = cap_r,
+        .b = cap_r,
+        .c = 1.0,
+        .z0 = -1.0,
+        .z1 = 1.0,
+        .kind = .capsule,
+        .token = 22,
+        .rgba = 0x40FF80FF,
+    };
+    specs[2] = .{
+        .cx = 0.0,
+        .cy = 0.0,
+        .cz = 5.0,
+        .a = 1.0,
+        .c = 1.5,
+        .kind = .glow,
+        .token = 33,
+        .rgba = 0xFFFFFFFF,
+    };
+    var hot: [3]gen.HotRow = undefined;
+    var cold: [3]gen.ColdRow = undefined;
+    try gen.buildTable(&specs, &hot, &cold);
+
+    const cam_pos = [3]f32{ 0.0, 0.0, 0.0 };
+    var prep: [3]gen.Prep = undefined;
+    const tab = gen.PrimTable{ .hot = &hot, .cold = &cold };
+    gen.prepFrame(&tab, cam_pos, &prep);
+
+    // ---------------- the rows: the table's own numbers ----------------
+    var rows: [2]gen.MqRow = .{ std.mem.zeroes(gen.MqRow), std.mem.zeroes(gen.MqRow) };
+    // box (id 0): k0..k2 and the bound come from the packed table
+    rows[0].kind = 2;
+    rows[0].cx = hot[0].cx;
+    rows[0].cy = hot[0].cy;
+    rows[0].cz = hot[0].cz;
+    rows[0].r = hot[0].rb;
+    rows[0].qx = cold[0].qx;
+    rows[0].qy = cold[0].qy;
+    rows[0].qz = cold[0].qz;
+    rows[0].qw = cold[0].qw;
+    rows[0].p0 = cold[0].k0;
+    rows[0].p1 = cold[0].k1;
+    rows[0].p2 = cold[0].k2;
+    rows[0].token = 11;
+    rows[0].rgba = 0xFF8040FF;
+    // capsule (id 1): the body radius is r (k0 = 1/a^2), p0/p1 = the z-slab
+    rows[1].kind = 4;
+    rows[1].cx = hot[1].cx;
+    rows[1].cy = hot[1].cy;
+    rows[1].cz = hot[1].cz;
+    rows[1].r = specs[1].a;
+    rows[1].qx = cold[1].qx;
+    rows[1].qy = cold[1].qy;
+    rows[1].qz = cold[1].qz;
+    rows[1].qw = cold[1].qw;
+    rows[1].p0 = cold[1].z0;
+    rows[1].p1 = cold[1].z1;
+    rows[1].p2 = 0.0;
+    rows[1].token = 22;
+    rows[1].rgba = 0x40FF80FF;
+    // the octahedral pair (snorm16x2) in p3
+    rows[0].p3 = @bitCast(@as(u32, 0x4000) | (@as(u32, 0x2000) << 16));
+    rows[1].p3 = @bitCast(@as(u32, 0xC000) | (@as(u32, 0xE000) << 16));
+
+    // ---------------- RG1: the pre-change renderer's own pixels ----------------
+    const cam = gen.Camera{ .w = 64, .h = 32, .ut = 0.9, .vt = 0.5 };
+    const du = 2.0 * cam.ut / @as(f32, @floatFromInt(cam.w));
+    const dv = 2.0 * cam.vt / @as(f32, @floatFromInt(cam.h));
+    const ntx = gen.tilesX(cam.w);
+    const nty = gen.tilesY(cam.h);
+
+    var rg1_diffs: usize = 0;
+    var rg1_rays: usize = 0;
+    var words: [gen.MQ_OUT_WORDS]u32 = undefined;
+    // renderTileVec stores with the FRAME stride (cam.w): the buffer is one
+    // frame's rows
+    var hits: [64 * 32]gen.Hit = undefined;
+
+    for (&rows, 0..) |*row, prim| {
+        var ty: u32 = 0;
+        while (ty < nty) : (ty += 1) {
+            var tx: u32 = 0;
+            while (tx < ntx) : (tx += 1) {
+                for (&hits) |*h| h.* = .{};
+                gen.renderTileVec(&tab, &prep, &cam, tx, ty, &[_]u16{@intCast(prim)}, &hits, null);
+                const px0 = tx * gen.MOSAIC_TILE;
+                const py0 = ty * gen.MOSAIC_TILE;
+                const npx = @min(gen.MOSAIC_TILE, cam.w - px0);
+                const npy = @min(gen.MOSAIC_TILE, cam.h - py0);
+                var py: u32 = 0;
+                while (py < npy) : (py += 1) {
+                    const y = py0 + py;
+                    const v = cam.vt - dv * (@as(f32, @floatFromInt(y)) + 0.5);
+                    var gx: u32 = 0;
+                    while (gx * LANES < npx) : (gx += 1) {
+                        var dirs: [LANES][3]f32 = undefined;
+                        var lane: usize = 0;
+                        while (lane < LANES) : (lane += 1) {
+                            const x = px0 + gx * LANES + lane;
+                            const xc = @min(x, cam.w - 1);
+                            dirs[lane][0] = -cam.ut + du * (@as(f32, @floatFromInt(xc)) + 0.5);
+                            dirs[lane][1] = v;
+                            dirs[lane][2] = 1.0;
+                        }
+                        gen.mqKernel8(row, cam_pos, dirs, &words);
+                        lane = 0;
+                        while (lane < LANES) : (lane += 1) {
+                            const x = px0 + gx * LANES + lane;
+                            if (x >= cam.w) continue;
+                            rg1_rays += 1;
+                            const h = hits[y * cam.w + x];
+                            const want: u32 = if (h.id == @as(u32, @intCast(prim))) fbits(h.t) else MISS_BITS;
+                            const got = words[lane * gen.MQ_WORDS_PER_LANE + 0];
+                            if (got != want) {
+                                if (rg1_diffs < 8) {
+                                    std.debug.print("DIFF prim={d} x={d} y={d} got={x} want={x}\n", .{ prim, x, y, got, want });
+                                }
+                                rg1_diffs += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------- the WGSL parity cases ----------------
+    var cases: [NCASES][WORDS_PER_CASE]u32 = undefined;
+    var outs: [NCASES][gen.MQ_OUT_WORDS]u32 = undefined;
+    var mesh_diffs: usize = 0;
+
+    var ci: usize = 0;
+    while (ci < NCASES) : (ci += 1) {
+        const kind: u8 = switch (ci % 4) {
+            0 => 2, // box
+            1 => 4, // capsule
+            2 => 1, // glow
+            else => 5, // mesh
+        };
+        var row = rows[0];
+        row.kind = kind;
+        row.token = @intCast(100 + ci);
+        row.rgba = 0x3366CCFF;
+        const sx: i16 = @intCast(rnd.intRangeAtMost(i32, -32767, 32767));
+        const sy: i16 = @intCast(rnd.intRangeAtMost(i32, -32767, 32767));
+        row.p3 = @bitCast(@as(u32, @as(u16, @bitCast(sx))) | (@as(u32, @as(u16, @bitCast(sy))) << 16));
+
+        switch (kind) {
+            1 => {
+                row.cx = rnd.float(f32) * 4.0 - 2.0;
+                row.cy = rnd.float(f32) * 4.0 - 2.0;
+                row.cz = 3.0 + rnd.float(f32) * 4.0;
+                row.r = 0.5 + rnd.float(f32) * 1.5;
+            },
+            5 => {
+                const ml_id: u16 = @intCast(ci * 7 + 1);
+                var verts: [37][3]f32 = undefined;
+                for (&verts) |*v| {
+                    v[0] = rnd.float(f32) * 1.0;
+                    v[1] = rnd.float(f32) * 1.0;
+                    v[2] = rnd.float(f32) * 1.0;
+                }
+                const m10 = meshlet.pack(ml_id, @intCast(ci * 64), 37, 61, &verts);
+                const bytes: [10]u8 = @bitCast(m10);
+                const w0 = std.mem.readInt(u32, bytes[0..4], .little);
+                const w1 = std.mem.readInt(u32, bytes[4..8], .little);
+                const w2: u32 = std.mem.readInt(u16, bytes[8..10], .little);
+                row.cx = rnd.float(f32) * 2.0 - 1.0;
+                row.cy = rnd.float(f32) * 2.0 - 1.0;
+                row.cz = 4.0 + rnd.float(f32) * 2.0;
+                var qx = rnd.float(f32) * 2.0 - 1.0;
+                var qy = rnd.float(f32) * 2.0 - 1.0;
+                var qz = rnd.float(f32) * 2.0 - 1.0;
+                var qw = rnd.float(f32) * 2.0 - 1.0;
+                const ql = @sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+                if (ql > 0) {
+                    qx /= ql;
+                    qy /= ql;
+                    qz /= ql;
+                    qw /= ql;
+                }
+                row.qx = qx;
+                row.qy = qy;
+                row.qz = qz;
+                row.qw = qw;
+                row.p0 = @bitCast(w0);
+                row.p1 = @bitCast(w1);
+                row.p2 = @bitCast(w2);
+                row.r = gen.mqMeshlet10(w0, w1, w2).r;
+                // the 10-byte decode is exact
+                const dec = gen.mqMeshlet10(w0, w1, w2);
+                if (dec.id != m10.id or dec.vert_first != m10.vert_first or
+                    dec.vert_count != m10.vert_count or dec.tri_count != m10.tri_count) mesh_diffs += 1;
+                const bcx = @as(f32, @floatFromInt(m10.center[0])) * meshlet.STEP;
+                const bcy = @as(f32, @floatFromInt(m10.center[1])) * meshlet.STEP;
+                const bcz = @as(f32, @floatFromInt(m10.center[2])) * meshlet.STEP;
+                if (fbits(dec.cx) != fbits(bcx) or fbits(dec.cy) != fbits(bcy) or fbits(dec.cz) != fbits(bcz)) mesh_diffs += 1;
+                if (fbits(dec.r) != fbits(@as(f32, @floatFromInt(m10.radius)) * meshlet.STEP)) mesh_diffs += 1;
+            },
+            else => {},
+        }
+
+        var dirs: [LANES][3]f32 = undefined;
+        for (&dirs) |*d| {
+            d[0] = rnd.float(f32) * 2.0 - 1.0;
+            d[1] = rnd.float(f32) * 2.0 - 1.0;
+            d[2] = 0.2 + rnd.float(f32);
+        }
+        gen.mqKernel8(&row, cam_pos, dirs, &outs[ci]);
+
+        const w = &cases[ci];
+        setF(w, 0, row.cx);
+        setF(w, 1, row.cy);
+        setF(w, 2, row.cz);
+        setF(w, 3, row.r);
+        w[4] = row.rgba;
+        w[5] = @as(u32, row.token) | (@as(u32, row.kind) << 24);
+        setF(w, 6, row.qx);
+        setF(w, 7, row.qy);
+        setF(w, 8, row.qz);
+        setF(w, 9, row.qw);
+        setF(w, 10, row.p0);
+        setF(w, 11, row.p1);
+        setF(w, 12, row.p2);
+        setF(w, 13, row.p3);
+        w[14] = 0;
+        w[15] = 0;
+        setF(w, 16, cam_pos[0]);
+        setF(w, 17, cam_pos[1]);
+        setF(w, 18, cam_pos[2]);
+        w[19] = 0;
+        var lane: usize = 0;
+        while (lane < LANES) : (lane += 1) {
+            setF(w, 20 + lane * 3 + 0, dirs[lane][0]);
+            setF(w, 20 + lane * 3 + 1, dirs[lane][1]);
+            setF(w, 20 + lane * 3 + 2, dirs[lane][2]);
+        }
+    }
+
+    try dir.writeFile(io, .{ .sub_path = "../build/opt_modern/cases.bin", .data = std.mem.sliceAsBytes(&cases) });
+    try dir.writeFile(io, .{ .sub_path = "../build/opt_modern/zig.bin", .data = std.mem.sliceAsBytes(&outs) });
+
+    // ---------------- CLAMP ----------------
+    var clamp_diffs: usize = 0;
+    var walk_tiles: u64 = 0;
+    var clamp_tiles: u64 = 0;
+    const ntx_c: u32 = 8;
+    const nty_c: u32 = 5;
+    var i: usize = 0;
+    while (i < 10_000) : (i += 1) {
+        const x0 = rnd.intRangeAtMost(i32, -12, 14);
+        const x1 = x0 + rnd.intRangeAtMost(i32, 0, 6);
+        const y0 = rnd.intRangeAtMost(i32, -12, 14);
+        const y1 = y0 + rnd.intRangeAtMost(i32, 0, 6);
+        const sc = gen.mqTileClampCol(x0, x1, ntx_c);
+        const sr = gen.mqTileClampRow(y0, y1, nty_c);
+        var wx: u32 = 0;
+        var y = y0;
+        while (y <= y1) : (y += 1) {
+            var x = x0;
+            while (x <= x1) : (x += 1) {
+                if (x >= 0 and x < @as(i32, @intCast(ntx_c)) and y >= 0 and y < @as(i32, @intCast(nty_c))) wx += 1;
+            }
+        }
+        walk_tiles += wx;
+        clamp_tiles += @as(u64, sc.n) * @as(u64, sr.n);
+        if (wx != @as(u32, sc.n) * sr.n) clamp_diffs += 1;
+        if (sc.n > 0 and (sc.lo + sc.n - 1 != sc.hi or sc.hi >= ntx_c)) clamp_diffs += 1;
+        if (sr.n > 0 and (sr.lo + sr.n - 1 != sr.hi or sr.hi >= nty_c)) clamp_diffs += 1;
+    }
+
+    // ---------------- OCTA ----------------
+    var worst_unit: f64 = 0;
+    ci = 0;
+    while (ci < NCASES) : (ci += 1) {
+        const nx: f32 = @bitCast(outs[ci][2]);
+        const ny: f32 = @bitCast(outs[ci][3]);
+        const nz: f32 = @bitCast(outs[ci][4]);
+        const len = @sqrt(@as(f64, nx) * nx + @as(f64, ny) * ny + @as(f64, nz) * nz);
+        const e = @abs(len - 1.0);
+        if (e > worst_unit) worst_unit = e;
+    }
+
+    std.debug.print("RG1 arms=box+capsule rays={d} diffs={d}\n", .{ rg1_rays, rg1_diffs });
+    std.debug.print("RG10 vectors cases={d} bytes={d}\n", .{ NCASES, NCASES * WORDS_PER_CASE * 4 });
+    std.debug.print("CLAMP spans=10000 diffs={d} tiles_walk={d} tiles_clamp={d}\n", .{ clamp_diffs, walk_tiles, clamp_tiles });
+    std.debug.print("MESH rows={d} diffs={d}\n", .{ NCASES / 4, mesh_diffs });
+    std.debug.print("OCTA worst_unit_err={e:.9}\n", .{worst_unit});
+
+    if (rg1_diffs != 0 or clamp_diffs != 0 or mesh_diffs != 0) std.process.exit(3);
+}

@@ -1,0 +1,30 @@
+{
+  "synth_version": "v83",
+  "structural_hash": "2216636181e8e325",
+  "invariants": {
+    "topology": "2.5D_isometric",
+    "camera_dof": "fixed_angle",
+    "static_frac": 0.9552,
+    "depth_order": "monotonic_axis",
+    "depth_buffer": false,
+    "lights": 5,
+    "sun_dir": [-0.423999, -0.847998, -0.317999],
+    "layers": [
+      { "name": "terrain", "class": "static_grid", "max_n": 2048, "index_bits": 16, "unrolled": false },
+      { "name": "actors", "class": "dynamic_sprites", "max_n": 64, "index_bits": 8, "unrolled": true },
+      { "name": "vfx", "class": "analytic_fields", "max_n": 32, "index_bits": 8, "unrolled": true }
+    ]
+  },
+  "passes": [
+    { "kernel": "gen_pass_bake.wgsl", "rule": "D2" },
+    { "kernel": "gen_pass_analytic.wgsl", "rule": "D1" },
+    { "kernel": "gen_pass_epilogue.wgsl", "rule": "D4" }
+  ],
+  "derivation": [
+    "D2: 2048 static rows (96% of the world) -> PASS 0 load-time bake; per-frame work is the dynamic overlay only",
+    "D1: analytic_fields -> the tiled analytic solver (the v78 module: plane 224, tile 32)",
+    "D3: monotonic_axis (one counting-sort key replaces the depth test) -> the depth buffer is DELETED",
+    "D4: 5 light(s) unrolled in registers + 5 style node(s) -> ONE fused epilogue (zero G-buffer, zero intermediate VRAM, zero post passes)",
+    "I4: 2 layer(s) at N <= 64 -> register-unrolled loops (zero loop overhead)"
+  ]
+}

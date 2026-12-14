@@ -58,6 +58,11 @@ pub mod render_emit_v2; // v83 OPT_RENDER v2: Stage 3 — the plan/WGSL/ABI emit
 /// emitter is output-only and versioned independently (EMITTER_VERSION
 /// rides the cache key).
 pub mod render_emit;
+/// opt::render slice 1: the MODERN MOSAIC KERNEL — the 64 B drawq row plane
+/// (one specialized arm per kind, rotor transforms, octahedral normals, the
+/// meshlet bound, the tile clamp and the tangent-cone cull), emitted as a
+/// `@Vector(8, f32)` Zig kernel and its scalar WGSL twin.
+pub mod render_modern;
 
 /// Optimizer build report — printed by `lilac build` so the dev SEES what the
 /// compiler did to their "naive" code (the unoptimized -> elite story).

@@ -1,8 +1,8 @@
 {
-  "emitter": "v88",
-  "cart": "/workspace/chats/c51dbaaff495dc78ba8eba91/lila_engine/build/render_gate/glow_only.lila",
+  "emitter": "v89",
+  "cart": "/workspace/chats/09f994363958fd194c3a4579/lila_engine/build/render_gate/glow_only.lila",
   "render": "s",
-  "manifest_hash": "450d65861c080174",
+  "manifest_hash": "2b6394bf2c2abf63",
   "kinds": [
     { "kind": "glow", "wire_byte": 7, "solver": "mosaic.renderTileCore", "wgsl_solver": "glow_sums", "bin": "sphere_exact", "token": "ignored", "slot": "a", "capacity": 64 }
   ],

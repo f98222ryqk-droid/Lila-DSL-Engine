@@ -1,0 +1,28 @@
+// render_modern_base.lila — the RG1 pre-change fixture (opt::render slice 1).
+//
+// The same four surface classes as the mixed cart MINUS the meshlet, so the
+// PRE-CHANGE compiler also accepts it. The gate renders this cart with the
+// frozen pre-change binary and with the current one and requires the emitted
+// geometry (table build, prep, tile core and the three trace kernels) to be
+// BYTE-IDENTICAL: the modernization is additive, it must not perturb the
+// legacy plane at all.
+//
+// The sphere is deliberate: with a sphere the legacy emitter's sphere-only
+// prongs take their normal shape, so the byte diff is not vacuous.
+
+game { title: "MODERN BASE"  width: 96  height: 64  wrap: false }
+
+style #toon { light: cel 0.35; sun: 1 2 1; }
+
+render #scene {
+  prim sphere   suns    (48);
+  prim box      walls   (64);
+  prim capsule  beams   (64);
+  prim glow     motes   (32);
+  style: #toon;
+  max_prims: 224;
+  tile: 32;
+}
+
+fn update() {}
+fn draw() {}

@@ -1,8 +1,8 @@
 {
-  "emitter": "v88",
-  "cart": "/workspace/chats/c51dbaaff495dc78ba8eba91/lila_engine/demo/render_prims.lila",
+  "emitter": "v89",
+  "cart": "/workspace/chats/09f994363958fd194c3a4579/lila_engine/demo/render_prims.lila",
   "render": "scene",
-  "manifest_hash": "b33bf66bdcf3c953",
+  "manifest_hash": "0eda2151407558ae",
   "kinds": [
     { "kind": "sphere", "wire_byte": 0, "solver": "mosaic.solveQuad", "wgsl_solver": "solve_quad", "bin": "exact_conic", "token": "ignored", "slot": "orbs", "capacity": 64 },
     { "kind": "capsule", "wire_byte": 8, "solver": "mosaic.capsuleTraceVec", "wgsl_solver": "capsule_union", "bin": "capsule_union", "token": "half_length_q8", "slot": "beams", "capacity": 64 },
