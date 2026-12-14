@@ -2293,3 +2293,63 @@ Then the clean legs above.
   opcode AOT proof (C and LLVM, 60 frames, bit-identical) exists.
 - The turbo_rush picture is a stand-in (above); the cart itself is
   unchanged and its textures are not sampled by the analytic pass.
+
+---
+
+## 2026-12-14 — opt::render slice 1: modern Mosaic kernels (`2d17ee4`)
+
+### What I changed
+- `compiler/src/opt/render_modern.rs` (new): `plan_modern` derives one arm per
+  declared kind; the emitter writes the Zig `@Vector(8, f32)` kernel
+  (`mqKernel8`, 6 u32 per lane) and its scalar WGSL twin (`mq_main`) from the
+  SAME plan, so the two cannot drift. Constants: 8 lanes, 64-byte row, 10-byte
+  meshlet step 0.25.
+- `compiler/src/opt/render_analyze.rs`: `TransformClass` + `transform_class_for`
+  (sphere/glow -> translate, capsule/cylinder -> yaw, box/mesh -> rotor3d; a
+  locked or translate-only camera DOF narrows further) and its unit test.
+- `compiler/src/opt/render.rs`: `emit_all` appends the modern Zig and WGSL
+  sections; mesh counts as a surface class; `EMITTER_VERSION` v88 -> v89.
+- `compiler/src/opt/render_emit.rs`: four legacy-emitter pores that a no-sphere
+  cart exposed — the kind guard skipped Mesh, `rcp_dv`/`best_t` and the
+  `.ellipsoid` prong were sphere-gated, and `tracePrim` was a null stub when no
+  sphere was declared. A cart of box+capsule+glow did not compile before.
+- `compiler/src/parser.rs`: `mesh` and `cylinder` prim kinds.
+- `scripts/test_opt_render_modern.sh` (new), `runtime/src/probe_opt_render_modern.zig`,
+  `runtime/src/opt_render_modern_fixture.zig`, `tools/opt_render_modern_wgsl.mjs`,
+  `demo/render_modern_mixed.lila` (mesh+box+capsule+glow),
+  `demo/render_modern_base.lila` (sphere+box+capsule+glow, for the pre-change
+  byte law) and the frozen pre-change renderer under
+  `tests/opt_render_modern/pre_change/` (emitted by the v88 compiler, produced
+  by stashing the five edited files and rebuilding).
+
+### Bugs found while proving it (each caught by a gate, not by eye)
+1. The yaw arm rotated the ray with the TEXTBOOK yaw while the legacy prep
+   builds the transpose (`r0y = +sin`, `r1x = -sin`). The capsule is symmetric
+   under the yaw, so it looked right and disagreed by 4 ULP on 2 of 4,096
+   rays. Fixed to the prep's own convention: RG1 0 diffs.
+2. The WGSL mesh centre read the WRONG BYTE (`i32(p1 << 16u) >> 24u` is byte 3,
+   not byte 2), so the WGSL meshlet sat 15 units away and every mesh lane
+   missed. One lane in 4,608 words disagreed. Fixed: parity 0 diffs.
+3. naga rejects an infinity in a constant (`value -inf cannot be represented as
+   'f32'`), even through `bitcast<f32>(0xff800000u)` and even in a `var`
+   initialiser, and WGSL has no bit-stable fma. The kernel now uses ONE finite
+   miss sentinel (-3e38) on both sides, `@setFloatMode(.strict)` in every
+   emitted modern function, and mul/add Newton steps instead of fma.
+
+### The numbers (gate run of this commit)
+- RG1 byte identity: 55,693 Zig and 7,128 WGSL code bytes equal to the
+  pre-change renderer.
+- RG1 pixels: `renderTileVec` vs the box/capsule arms, 4,096 rays, diffs=0.
+- RG10: Zig vs WGSL (Dawn + SwiftShader), 0 of 4,608 words, 96 cases.
+- CLAMP: 10,000 spans, diffs=0, tiles_walk = tiles_clamp = 8,635.
+- MESH: 24 rows, diffs=0. OCTA: worst unit error 2.58e-7.
+- Corruption: Zig step constant -> probe exit 3 (48 mesh diffs); WGSL step
+  constant -> parity exit 1 (14 diffs); renamed legacy function -> byte law 0.
+- `cargo test --release`: 382 + 195 = 577 passed, 0 failed, 3 ignored.
+- `test_state_gate.sh`: 90/90 hashes, 9/9 snapshots, no re-record.
+- `test_fp_rules.sh`: PASS. `render_gate.sh --strict`: ALL GREEN.
+
+### What is still open
+- No draw loop calls the modern plane yet: no frame was drawn through it. The
+  next slice wires it and measures.
+- The mesh arm is the meshlet BOUND, not triangle-exact.

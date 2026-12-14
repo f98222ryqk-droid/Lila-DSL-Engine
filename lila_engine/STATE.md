@@ -472,9 +472,70 @@ mkdir -p build/tmp
 ./scripts/test_auto_render.sh
 ./scripts/test_ts_drawq_arena.sh
 ./scripts/test_front_ts.sh
+./scripts/test_opt_render_modern.sh
 ./scripts/test_mosaic_rotors_meshlets.sh
 ./scripts/test_mosaic_culling.sh
 ./scripts/test_mosaic_sat_runs.sh
 ./scripts/test_mosaic_hdrp.sh
 ./scripts/test_turbo_rush_mosaic.sh
 ```
+
+---
+
+## The Mosaic MODERNIZATION run — SLICE 1 (2026-12-14)
+
+`opt::render` now emits a SECOND plane beside the legacy one: the modern
+Mosaic kernel. It reads the 64-byte OutArena `drawq` rows directly and
+carries one specialized arm per declared kind — `sphere`, `glow`, `capsule`,
+`box`, `mesh` (10-byte quantized meshlets). The transform is folded per arm
+by the body's own symmetry: `translate` for sphere and glow (no rotation
+term exists at all), `yaw` for the axisymmetric capsule (a z-only quat 2x2,
+no trig call), `rotor3d` for box and mesh. A 4x4 matrix exists only where an
+arm needs one (mesh + rotor3d); the sphere/glow/capsule/box arms carry
+`matrix = false`. Normals are octahedral `snorm16x2`, decoded once per row.
+Row/column `[x0,x1] x [y0,y1]` tile clamping and a tangent-cone cull on
+`fast_rsqrt_fma` (one bit estimate + two Newton steps) are in both kernels.
+
+The same kernel is emitted twice: Zig `@Vector(8, f32)` and a scalar WGSL
+twin, six u32 per lane (t bits, id, normal bits x3, colour word), so the two
+can be compared word for word.
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| 1. modern kernels: 64 B rows, per-kind arms, rotor/yaw/translate, octa normals, tile clamp, cone cull | `2d17ee4` | RG1 byte identity: 55,693 Zig and 7,128 WGSL code bytes equal to the pre-change renderer; RG1 pixels: 4,096 rays diffs=0; RG10: 0 of 4,608 words; clamp: 10,000 spans diffs=0; meshlet: 24 rows diffs=0; octa unit error 2.58e-7 | `test_opt_render_modern.sh` |
+
+### What is proven
+
+- The modernization is ADDITIVE: every code line of the legacy geometry
+  plane is byte-identical to the renderer the previous commit emitted
+  (frozen under `tests/opt_render_modern/pre_change/`), in Zig and WGSL.
+  Only the header comment (version, manifest hash) differs, and the modern
+  section is appended.
+- The box and capsule arms reproduce the PRE-CHANGE renderer's own pixels
+  bit for bit: 4,096 rays, t bits and the miss both equal, diffs=0.
+- The Zig kernel and its WGSL twin agree on 0 of 4,608 u32 words over 96
+  random cases covering all four kinds of the mixed cart.
+- The tile clamp returns the same tile count as a brute-force walk on
+  10,000 ranges over and beyond the grid (8,635 tiles), diffs=0.
+- The 10-byte meshlet row decodes exactly (id, vertex slice, counts, center,
+  radius), 24 rows, diffs=0; the decoded normal stays unit (2.58e-7).
+- The gate is not vacuous: a changed meshlet step constant in the emitted
+  Zig (48 diffs, exit 3), the same constant in the emitted WGSL (14 diffs,
+  exit 1) and a renamed legacy function all make it fail by name.
+
+### What is NOT proven (and why)
+
+- The mesh arm reports the meshlet BOUND (its bounding sphere), not a
+  triangle-exact hit. Triangles stay in the draw3d mesh path.
+- The modern plane is emitted and gated, but no draw loop calls it yet: no
+  frame is drawn through it, so no pixels were seen and NO speedup is
+  claimed. That is the next slice.
+- The numeric pixel law covers the box and capsule arms only (they have a
+  legacy pixel path to compare with). Sphere, glow and mesh are covered by
+  the byte law plus the Zig/WGSL parity, not by pixels.
+- The 4x4 exists in the Zig plane for the mesh arm (`mqMat4`/`mqMat4Point`);
+  the WGSL twin folds the same transform into a `mat3x3` plus the row
+  centre, because WGSL matrix layout is column-major and the emitted twin
+  keeps the transform small.
+- WGSL agreement is measured on SOFTWARE rendering only (Dawn +
+  SwiftShader). Real hardware may round differently.
