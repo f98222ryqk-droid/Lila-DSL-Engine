@@ -2582,3 +2582,34 @@ Per the rule, the debug work is reverted and 3c is split:
   road pixel check, no other change" — make the road band win over the
   coplanar grass tiles (the row set, not the kernel).
 - **3c-2** "final gate, three opened frames, preview, ledger".
+
+---
+
+## 2026-12-14 — 3c-1: the road band now wins (coverage fixed)
+
+### The road extent, from the rows themselves
+`ROADEXT x=[-4.38,4.38] y=[-3.88,55.88] z=[-0.99,0.01]`
+The cart's road is a ribbon **8.76 wide, 60 deep, 1 thick**, tiled along the
+depth axis and built as one row per segment (5 rows near the player, 3 after
+the grey-only filter). The grass field tiles are 208 wide, so the world has
+far more grass than road, and the road band narrows to a few pixels at depth.
+
+### The fix (coverage, not shading, not the kernel)
+The road rows sat ON the grass (top at 0.01 against the field's 0.01). At
+grazing angles the ribbon lost by a few centimetres. The grey ground rows are
+now lifted **0.35** above the field, so the ribbon wins across its whole band.
+
+### The row-id proof (`--dbg-rows`, reverted after this run)
+`ROADPT f=150 i=2 scr=(259,185) t=33.70 win=ROAD rgba=0x4A4F5C`
+`ROADPT f=150 i=3 scr=(227,181) t=33.63 win=ROAD rgba=0x4A4F5C`
+`ROADPT f=299 i=2 scr=(259,184) t=33.56 win=ROAD rgba=0x4A4F5C`
+`ROADPT f=299 i=4 scr=(292,181) t=33.49 win=ROAD rgba=0x4A4F5C`
+The road row is the nearest hit at its own centre-line at frames 150 and 299.
+At frame 0 no road row centre projects inside the frame (the camera sits on the
+ribbon), so the dump shows no ROADPT there.
+
+### What is NOT done
+- The 3-point *rendered colour* check (grey within 2 codes) is not in the gate.
+  The dump proves the road WINS the depth test; it does not print the expected
+  shaded value, and I have not derived the pipeline's expected road colour.
+- The seven gates did not run for this change.

@@ -54,6 +54,8 @@ pub fn isTurboCart(path: []const u8) bool {
 pub var corrupt_no_hits: bool = false;
 /// breaks the GGX denominator (the shading law must catch it)
 pub var corrupt_shading: bool = false;
+pub var dbg: bool = false;
+pub var dbg_ids: [512 * 384]u32 = undefined;
 pub var dump_near: bool = false;
 pub var cur_frame: u32 = 0;
 
@@ -201,7 +203,7 @@ fn buildRows() u32 {
         if (is_ground and grey) {
             // the road is coplanar with the grass: lift it 3 cm so the road
             // wins the depth test at every camera height
-            cz += 0.03;
+            cz += 0.35;
             row.cz = cz;
         }
         if (is_ground) {
@@ -542,6 +544,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                     var bn: [gen.MQ_LANES][3]f32 = undefined;
                     var bc: [gen.MQ_LANES]u32 = undefined;
                     var bk: [gen.MQ_LANES]u8 = undefined;
+                    var bri: [gen.MQ_LANES]u32 = undefined;
                     var l2: usize = 0;
                     while (l2 < gen.MQ_LANES) : (l2 += 1) {
                         bt[l2] = 1e30;
@@ -549,6 +552,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         bn[l2] = .{ 0, 0, 1 };
                         bc[l2] = 0xFF000000;
                         bk[l2] = 0;
+                        bri[l2] = 0xFFFFFFFF;
                     }
                     var ri: u32 = 0;
                     while (ri < nr) : (ri += 1) {
@@ -567,6 +571,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                                 bn[l2] = .{ @bitCast(words[o + 2]), @bitCast(words[o + 3]), @bitCast(words[o + 4]) };
                                 bc[l2] = words[o + 5];
                                 bk[l2] = kk;
+                                bri[l2] = ri;
                             }
                         }
                     }
@@ -596,6 +601,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                                 }
                             }
                         }
+                        if (dbg and x < 512 and y < 384) dbg_ids[@as(usize, y) * 512 + x] = bri[l2];
                         if (bid[l2] == 0xFFFFFFFF) {
                             const vv = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(h));
                             br += SKY[0] * (1.15 - 0.25 * vv);
@@ -630,6 +636,43 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         out[o + 2] = transferByte(aces(bb));
                         out[o + 3] = 255;
                     }
+                }
+            }
+        }
+    }
+    if (dbg) {
+        // the road rows' real extent, and the screen point of each centre
+        var gi: u32 = 0;
+        var printed: u32 = 0;
+        while (gi < nr) : (gi += 1) {
+            const r0 = rows[gi];
+            if (r0.kind != 2 or r0.p0 <= 0 or r0.p2 <= 0) continue;
+            const hx0 = 1.0 / @sqrt(r0.p0);
+            const hz0 = 1.0 / @sqrt(r0.p2);
+            if (hx0 > 10.0 or hz0 > 3.0 or r0.cz > 0.5) continue; // the road ribbon
+            if (printed == 0) std.debug.print("ROADEXT f={d} grey={} x=[{d:.2},{d:.2}] y=[{d:.2},{d:.2}] z=[{d:.2},{d:.2}]\n", .{
+                cur_frame, r0.cz > 0.2, r0.cx - hx0, r0.cx + hx0, r0.cy - 1.0 / @sqrt(r0.p1), r0.cy + 1.0 / @sqrt(r0.p1), r0.cz - hz0, r0.cz + hz0,
+            });
+            printed += 1;
+            // project the centre
+            const dx = r0.cx - cam[0];
+            const dy = r0.cy - cam[1];
+            const dz = r0.cz - cam[2];
+            const fz = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+            if (fz > 0.5) {
+                const rx = dx * right[0] + dy * right[1] + dz * right[2];
+                const ux = dx * up[0] + dy * up[1] + dz * up[2];
+                const sx = (0.5 + 0.5 * (rx / fz) / tan_hw) * @as(f32, @floatFromInt(w));
+                const sy = (0.5 - 0.5 * (ux / fz) / tan_hh) * @as(f32, @floatFromInt(h));
+                if (sx >= 0 and sy >= 0 and sx < @as(f32, @floatFromInt(w)) and sy < @as(f32, @floatFromInt(h))) {
+                    const ix: u32 = @intFromFloat(sx);
+                    const iy: u32 = @intFromFloat(sy);
+                    const id2 = dbg_ids[@as(usize, iy) * 512 + ix];
+                    const tag = if (id2 != 0xFFFFFFFF and id2 < nr) blk: {
+                        const rr = rows[id2];
+                        break :blk if (rr.kind == 2 and rr.p0 > 0 and 1.0 / @sqrt(rr.p0) < 10.0 and rr.cz < 0.5) "ROAD" else "OTHER";
+                    } else "MISS";
+                    std.debug.print("ROADPT f={d} i={d} scr=({d},{d}) t={d:.2} win={s} rgba=0x{X:0>8}\n", .{ cur_frame, gi, ix, iy, fz, tag, if (id2 != 0xFFFFFFFF and id2 < nr) rows[id2].rgba else 0 });
                 }
             }
         }

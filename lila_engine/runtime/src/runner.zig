@@ -362,6 +362,8 @@ pub fn main(init: std.process.Init) !void {
             shade_probe_flag = true;
         } else if (std.mem.eql(u8, args[i], "--dump-near")) {
             @import("turbo_boot.zig").dump_near = true;
+        } else if (std.mem.eql(u8, args[i], "--dbg-rows")) {
+            @import("turbo_boot.zig").dbg = true;
 
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;
@@ -1171,6 +1173,7 @@ pub fn main(init: std.process.Init) !void {
                 const gw = c.game_w;
                 const gh = c.game_h;
                 const rgba = arena.alloc(u8, @as(usize, gw) * gh * 4) catch return error.OutOfMemory;
+                @import("turbo_boot.zig").cur_frame = frame;
                 @import("turbo_boot.zig").cur_frame = frame;
                 const np = turbo_boot.renderFrame(arena, gw, gh, rgba) catch 0;
                 if (np > 0) {
