@@ -3275,3 +3275,29 @@ stale args (`o=(503,504) d=(511,1) max=1` for an authored `(0,0)(1,0) 120`);
 re-record.
 
 **v97 runner refresh:** the tracked `runtime/runner` was older than its own sources (no glyph arm), so the HUD gates failed on a clean checkout; it is rebuilt from HEAD (sha256 `6fddc3d9…`, byte-identical across two builds) and the same gates pass with it.
+
+## Q8b — the tracked `runtime/runner` matches its code (2026-12-14)
+
+**Measured first.** A clean archive of HEAD (`1ffdd6a`, no build) with its
+committed runner (`877f1234…`, 8047360 B) failed `test_turbo_rush_mosaic.sh`
+with **exit 1**: `no HUDG line at frame 150`, `frame 150 did not submit 14
+glyph rows (got: none)`, `the HUD printed no speed at frame 150 (spdK=none)`,
+`the --corrupt-glyph lever did not land (no corrupt=true in '')`. The blob
+predates the glyph arm; the sources were fine.
+
+**Refresh.** `build_engine.sh mem_mb=2` from the same sources: **8081936 B,
+sha256 `6fddc3d9…`**, committed alone with this note. Two builds in one
+directory are byte-identical; a build in another directory differs (1303595
+bytes — the binary embeds its build path), so the proof is by behaviour: a
+clean archive of the new commit passes the HUD gate with the committed bytes
+and a fresh build there prints the same lines (`rows=14 spdK=119
+corrupt=false`; `rows=16 spdK=119 corrupt=true`).
+
+**Anti-rot check.** `scripts/test_runner_fresh.sh` (5 checks, ALL GREEN) runs
+the COMMITTED bytes out of git, demands the clean and `corrupt=true` HUDG
+lines at frame 150, and proves it has teeth by requiring the pre-refresh blob
+(`584f79b^`) to fail them (the two blobs are asserted different first).
+
+**What it cannot catch:** a committed runner that still has the glyph arm but
+misses a later fix, and the other tracked binaries (`web/lila.wasm`,
+`runtime/wasm.wasm`).

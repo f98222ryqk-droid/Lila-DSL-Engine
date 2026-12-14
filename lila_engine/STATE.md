@@ -1341,11 +1341,11 @@ was started.
   with named pixels" leg does not exist for it. The proof is the byte-identical
   forge output, not a picture.
 - The buffer URIs are still not percent-decoded (named rejection, unchanged).
-- The tracked `runtime/runner` in HEAD is older than the sources: run
-  `bash scripts/build_engine.sh mem_mb=2` before gating. With the committed
-  binary, `test_turbo_rush_mosaic.sh` fails its HUD legs (`no corrupt=true`,
-  `no HUDG line`) — the glyph arm is missing from that build, not from the
-  source. Every number above was measured after the rebuild.
+- The tracked `runtime/runner` in HEAD was older than the sources when that
+  slice was written: with that binary `test_turbo_rush_mosaic.sh` failed its
+  HUD legs (`no HUDG line`, `no corrupt=true`). It is refreshed as of
+  `584f79b` (sha256 `6fddc3d9…`) and `scripts/test_runner_fresh.sh` now tests
+  the COMMITTED bytes, so the trap cannot come back silently.
 
 ### Gates after the fix
 
@@ -1433,3 +1433,63 @@ re-record) · `test_fp_rules.sh` PASS · `render_gate.sh --strict` ALL GREEN ·
 `test_turbo_rush_mosaic.sh` PASS · `test_auto_render.sh` 30 checks PASS ·
 `test_forge_fixture.sh` 17 checks PASS · `test_solids_cap.sh` **12 checks
 ALL GREEN**.
+
+## SLICE (2026-12-14) — Q8b: the tracked `runtime/runner` matches its code
+
+### Measured first (clean tree of HEAD, no build)
+
+`git archive 1ffdd6a` into a fresh directory (the clone of this repo fails
+with an access-rights error, so the archive is the clean checkout), the
+prebuilt compiler copied in because `compiler/target/` is not tracked, and
+`test_turbo_rush_mosaic.sh` run with the COMMITTED binary
+(`877f1234…`, 8047360 B): **exit 1** —
+
+- `FAIL: no HUDG line at frame 150`
+- `FAIL: frame 150 did not submit 14 glyph rows (got: none)`
+- `FAIL: the HUD printed no speed at frame 150 (spdK=none)`
+- `FAIL: the --corrupt-glyph lever did not land (no corrupt=true in '')`
+- `FAIL: the corrupt run submitted no glyph rows — the rows must still reach the plane`
+
+The binary simply predates the glyph arm. The sources were never wrong.
+
+### The refresh (`584f79b`, binary only)
+
+`bash scripts/build_engine.sh mem_mb=2` from the same sources: the tracked
+runner becomes **8081936 B, sha256 `6fddc3d9…`**. Two builds in the same
+directory are **byte-identical** (`cmp` clean). A build of the same sources in
+ANOTHER directory differs in **1303595 bytes**: the binary embeds its build
+path (`/workspace/…/lila_engine` vs `/tmp/clean_new/lila_engine`, 32 bytes of
+size difference), so byte equality across directories is not expected and not
+claimed. Behaviour is identical: the clean archive of `584f79b` passes the
+HUD gate with the committed bytes (`HUDG f=150 rows=14 glyphs=14 spdK=119
+corrupt=false`) and a fresh build in that same directory prints the same two
+lines (`… corrupt=false` / `… corrupt=true`).
+
+### The anti-rot check (`scripts/test_runner_fresh.sh`, 5 checks)
+
+It extracts the runner **as committed** (`git show HEAD:lila_engine/runtime/runner`,
+so the working tree cannot mask the problem), runs it on the HUD gate's own
+cart at `--frames 300 --dbg-rows`, and demands
+`HUDG f=150 rows=14 glyphs=14 spdK=<n> corrupt=false` plus, with
+`--corrupt-glyph`, `HUDG f=150 rows=<n> glyphs=<n> spdK=<n> corrupt=true`.
+Teeth: the identical checks run against the pre-refresh blob (`584f79b^`,
+sha256 `877f1234…`) and MUST fail; the two blobs are asserted different first,
+so the teeth leg cannot pass vacuously. Measured: the old blob is refused by
+name (`no clean HUDG line at frame 150`), the committed blob prints both lines.
+
+**What it cannot catch:** drift that leaves the glyph arm intact (a later fix
+missing from the binary still prints both lines — only a rebuild-and-compare
+would see that, and this check deliberately does not rebuild), and it says
+nothing about the other tracked binaries (`web/lila.wasm`,
+`runtime/wasm.wasm`).
+
+### Gates after the refresh
+
+`cargo test --release` **383 + 195 = 578 passed, 0 failed, 2 ignored** · state
+gate **90/90** hashes + **9/9** snapshots (seed 7 `0x10C40DB5022A35A5`, no
+re-record) · `test_fp_rules.sh` PASS · `render_gate.sh --strict` ALL GREEN ·
+`test_opt_render_modern.sh` PASS · `test_mosaic_hdrp.sh` PASS ·
+`test_turbo_rush_mosaic.sh` PASS (with the refreshed binary) ·
+`test_auto_render.sh` 30 checks PASS · `test_forge_fixture.sh` 17 checks PASS ·
+`test_solids_cap.sh` 12 checks PASS · `test_runner_fresh.sh` **5 checks ALL
+GREEN**.
