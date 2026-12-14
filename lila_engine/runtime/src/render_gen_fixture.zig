@@ -2643,6 +2643,10 @@ pub fn mqShadowVis(px: f32, py: f32, pz: f32) f32 {
     const uu = (px * uhx + py * uhy + pz * uhz - minu) * scale;
     const vv = (px * vhx + py * vhy + pz * vhz - minv) * scale;
     const pd = px * axx + py * axy + pz * axz - bias;
+    // Q21a: a point outside the map is LIT. Test the f32 range BEFORE the
+    // float-to-int, which traps on inf/NaN. `!(a >= 0)` also rejects NaN.
+    const sn: f32 = @floatFromInt(MQ_SHADOW_N);
+    if (!(uu >= 0.0) or !(uu < sn) or !(vv >= 0.0) or !(vv < sn)) return 1.0;
     const x0: i32 = @intFromFloat(@floor(uu - 0.5));
     const y0: i32 = @intFromFloat(@floor(vv - 0.5));
     var lit: u32 = 0;

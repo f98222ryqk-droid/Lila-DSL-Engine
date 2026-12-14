@@ -408,6 +408,10 @@ pub fn mqShadowVis(px: f32, py: f32, pz: f32) f32 {
     const uu = (px * uhx + py * uhy + pz * uhz - minu) * scale;
     const vv = (px * vhx + py * vhy + pz * vhz - minv) * scale;
     const pd = px * axx + py * axy + pz * axz - bias;
+    // Q21a: a point outside the map is LIT. Test the f32 range BEFORE the
+    // float-to-int, which traps on inf/NaN. `!(a >= 0)` also rejects NaN.
+    const sn: f32 = @floatFromInt(MQ_SHADOW_N);
+    if (!(uu >= 0.0) or !(uu < sn) or !(vv >= 0.0) or !(vv < sn)) return 1.0;
     const x0: i32 = @intFromFloat(@floor(uu - 0.5));
     const y0: i32 = @intFromFloat(@floor(vv - 0.5));
     var lit: u32 = 0;
@@ -1218,6 +1222,10 @@ fn mqShadowVis(p: vec3<f32>) -> f32 {{
     let uu = (p.x * uh.x + p.y * uh.y + p.z * uh.z - minu) * scale;
     let vv = (p.x * vh.x + p.y * vh.y + p.z * vh.z - minv) * scale;
     let pd = p.x * ax.x + p.y * ax.y + p.z * ax.z - bias;
+    // Q21a: same guard, same order as the Zig twin. `!(a < n)` is true for
+    // NaN, so a non-finite point bails to lit instead of converting.
+    let sn = f32(64u);
+    if (!(uu >= 0.0) || !(uu < sn) || !(vv >= 0.0) || !(vv < sn)) {{ return 1.0; }}
     let x0 = i32(floor(uu - 0.5));
     let y0 = i32(floor(vv - 0.5));
     var lit: u32 = 0u;

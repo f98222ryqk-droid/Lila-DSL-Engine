@@ -3904,3 +3904,35 @@ The 64x64 map fitted over every caster is rejected and stays in the log: 19
 texels is no shadow. The 64-unit box is committed. Leg 2i is re-pinned to 10
 codes (measured 12) and the gate's corrupt arm now breaks the kernel's `vis`,
 which is the lever the shadow actually goes through.
+
+## Q21a — an out-of-range shadow point trapped the convert (fixed, proven)
+
+The shared PCF law converted `uu`/`vv` to integers before it tested the range.
+A point outside the map, or a non-finite one, made `@intFromFloat` trap:
+`integer part of floating point value out of bounds`. It was not hypothetical —
+the pinned seed 7 / 300-frame `--shadows` run aborted at frame 150. A 64x64 map
+had hidden it because its taps clamped, and nothing forced `uu`/`vv` out of
+range until the map got a bigger fit.
+
+Guard, in both twins, same order: test `uu`/`vv` in f32 and bail to **lit
+(1.0)** before the convert. I chose lit, not a clamp, because a clamp invents a
+texel that does not exist and would make a point outside the map read as
+shadowed by whatever sits at the edge. NaN is rejected by the same test:
+`!(uu >= 0.0)` and `!(uu < n)` are both true for NaN.
+
+Proven at frame 299 with the kernel's own `mqShadowVis`:
+
+    GUARD nan=1.00 far=1.00 huge=1.00 inside=0.00
+
+`nan` is `std.math.nan`, `far` is `1e30` on every axis, `huge` is `±1e9`, and
+`inside` is the origin, which sits in shadow by the fixture map. The 300-frame
+`--shadows` run that used to abort now completes. The 64-map numbers did not
+move: `(208,237)` 12 codes (129,137,152 on / 141,149,165 off), 12,077 differing
+pixels, hash `0x10C40DB5022A35A5`, RG10 0 of 5,824.
+
+**The WGSL twin carries its own copy of the number.** A WGSL format string
+cannot read the Rust `MQ_SHADOW_N`, so the shader body spells the map width out
+(`64` today, and `256u` in the PCF index). A reader checks it by looking for the
+`Q21a` comment in the emitted `generated_renderer.wgsl` and comparing the two
+numbers against `compiler/src/opt/render_modern.rs`; RG10 0 of 5,824 fails loudly
+if they drift apart, because the twins then disagree texel for texel.
