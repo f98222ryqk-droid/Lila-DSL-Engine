@@ -253,8 +253,24 @@ code: `stack[512]`, `sp`, `frames[32]`, `fp`, `pc`, `ret_val`.
 
 - `STACK_SIZE` 512 (`vm.zig:24`), `MAX_FRAMES` 32, `MAX_LOCALS` 32,
   `MAX_ITERS` 8.
-- `push` drops a value when the stack is full; `pop` returns 0 on underflow
-  (`vm.zig:200`). Neither traps.
+- `pop` returns 0 on underflow (`vm.zig`); it never traps.
+- **The value stack is a NAMED limit (v97).** `push` writes up to
+  `c.stack_cap` cells — 512 (`STACK_SIZE`) by default; the runner's
+  `--stack-cap N` can only SHRINK it. A push past that latches
+  `c.stack_overflow` (0 = clean, else the `sp` at the first refusal) instead
+  of dropping the value in silence; `engine.frame()` stops before physics,
+  rays and draw, and the runner prints `stack: OVERFLOW latched (value stack
+  full at 512 of 512 cells) … every value pushed after that is gone` and
+  exits **6**.
+  Why it fills: a statement `spawn` leaves its handle cell on the value stack
+  (the per-statement `OP_DROP` is parked — the state hash covers the decoded
+  CODE region, so one inserted instruction moves the golden), so ONE CALL can
+  leave at most 512 cells. A loop of N spawn statements reaches the cap.
+  Measured: 501 loop spawns + an 11-cell probe spawn = peak 512 with the
+  authored arguments; 502 refuses by name. `demo/loop_spawn_args.lila` is the
+  probe, `scripts/test_loop_spawn_args.sh` the gate. Making 511/512/513 spawns
+  work needs the parked hash change (narrow the hash off CODE), not a wider
+  stack — a wider stack only moves the same corruption further away.
 
 Public entry points: `resetVm` `:174`, `call_fn` `:246`, `run` `:251`,
 `runValue` `:279`, `runEntity` `:316`, `stepFast` `:363`, `step` `:450`,

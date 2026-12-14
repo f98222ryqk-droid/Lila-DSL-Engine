@@ -211,10 +211,19 @@ pub var peak_sp: u32 = 0;
 var sp_base: [MAX_FRAMES]u32 = .{0} ** MAX_FRAMES;
 
 inline fn push(v: i32) void {
-    if (st().sp < STACK_SIZE) {
+    // v97 Q8c: 512 cells (or the runner's `--stack-cap` lever, always clamped
+    // to STACK_SIZE so a lever can only shrink the stack).
+    const cap: u32 = if (c.stack_cap < STACK_SIZE) c.stack_cap else STACK_SIZE;
+    if (st().sp < cap) {
         st().stack[st().sp] = v;
         st().sp += 1;
         if (st().sp > peak_sp) peak_sp = st().sp;
+    } else if (c.stack_overflow == 0) {
+        // A full stack used to DROP the value in silence: a spawn inside a long
+        // loop then read cells nobody wrote, and the tray/ray arguments came
+        // out as stale numbers while the run exited 0. Latch the first refusal;
+        // engine.frame() stops and the runner fails the run by name.
+        c.stack_overflow = st().sp;
     }
 }
 inline fn pop() i32 {

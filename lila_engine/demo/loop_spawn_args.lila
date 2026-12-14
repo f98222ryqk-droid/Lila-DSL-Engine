@@ -1,0 +1,25 @@
+// v97 Q8c loop_spawn_args: the smallest cart that showed a spawn AFTER a long
+// loop reading arguments nobody wrote. 512 iterations of a spawn loop, then one
+// Probe whose ray cells are the sentinels 11, 22, 1, 0, 120.
+//
+// BEFORE the v97 fix this printed a line built from stale loop cells and exited
+// 0 — the tray's own numbers, from nowhere:
+//   ray: slot=0 hit=-1 dist=-1 o=(503,504) d=(511,1) max=1
+// AFTER: the value stack's 512 cells are a named limit, so the same run refuses:
+//   stack: OVERFLOW latched (value stack full at 512 of 512 cells) — ...
+//   exit 6
+// The last count that still fits is 501 for this 11-cell probe spawn.
+// scripts/test_loop_spawn_args.sh proves both ends (300 and 501 exact, 502/511/
+// 512/513 refused, and the refusal has teeth under --stack-cap 4).
+game { title: "LOOP-SPAWN"  width: 320  height: 240  wrap: false  capacity { entities: 512 } }
+entity Wall  { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Probe { x: fixed  y: fixed  vx: fixed  vy: fixed }
+fn init() {
+  // one spawn per iteration: each statement spawn leaves its handle cell on the
+  // value stack, so this loop's depth grows by one cell per iteration
+  for (i: 0..512) { spawn Wall { x: fixed(i), y: 200.0, vx: 0.0, vy: 0.0, size: 1, 1, solid: true }; }
+  // every ray cell the tray reads is a distinct sentinel: a shift shows up here
+  spawn Probe { x: 11.0, y: 22.0, vx: 0.0, vy: 0.0, size: 1, 1, ray: 11, 22, 1, 0, 120 };
+}
+fn update() { }
+fn draw() { }

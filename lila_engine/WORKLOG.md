@@ -3301,3 +3301,53 @@ lines at frame 150, and proves it has teeth by requiring the pre-refresh blob
 **What it cannot catch:** a committed runner that still has the glyph arm but
 misses a later fix, and the other tracked binaries (`web/lila.wasm`,
 `runtime/wasm.wasm`).
+
+## Q8c — a spawn after a long loop, and the value stack's law (2026-12-14)
+
+**Smallest cart.** `demo/loop_spawn_args.lila`: `for (i: 0..512)` spawn loop,
+then one Probe with `ray: 11, 22, 1, 0, 120` — every argument the tray reads is
+printed by `--probe`.
+
+**Measured before.** `stack: peak` = N + 11 (100 → 111, 500 → 511): one cell
+per iteration. 300, 500 and **501** iterations printed the authored
+`o=(11,22) d=(1,0) max=120`, exit 0. **502** printed NO ray line (the `max`
+cell was dropped, so `dist` read 0); 503 `o=(1,1) d=(11,22) max=1`; 504
+`o=(503,1) d=(1,11) max=22`; 505 `o=(503,504) d=(1,1) max=11`; 511/512/513
+`d=(510,1)`/`d=(511,1)`/`d=(-1,1)` — **exit 0 every time, nothing denied**.
+
+**Root cause.** `push` refused values once `sp` hit `STACK_SIZE` (512) and
+dropped them silently. The stack fills because a statement `spawn` leaves its
+handle cell on the value stack (the per-statement `OP_DROP` is parked: the state
+hash covers the decoded CODE region — 121 bytes inside `.code`, measured in the
+Q3 slice). Same class as Q3: Q3 fixed the CALL boundary; this is the residual
+inside one call.
+
+**Tiers.** `run_diff.sh demo/loop_spawn_args.lila 5` → **PASS 1, FAIL 0**: the
+interpreter, C and LLVM agree on the (garbage) hashed `ui_ray` cells, so the
+fault is in the shared value-stack write, not in a tier.
+
+**Fix.** A named law, not a wider buffer: `core.stack_cap` (512; `--stack-cap N`
+can only shrink it) and `core.stack_overflow`; `push` latches the first refusal;
+`engine.frame()` stops after the update sweep; the runner prints
+`stack: OVERFLOW latched (value stack full at 512 of 512 cells) — a statement
+spawn leaves its handle cell on the stack, so one call may leave at most 512
+cells; every value pushed after that is gone` and exits **6**.
+
+**Measured after.** 300 and 501 exact, exit 0 (peak 311 / 512). 502, 511, 512
+and 513 exit 6 with the named line and NO ray line. `--stack-cap 4` on the 501
+cart exits 6 at `full at 4 of 512 cells`.
+
+**Proof.** `scripts/test_loop_spawn_args.sh` — **21 checks, ALL GREEN**
+(corruption lever first, its DIAG line asserted).
+
+**Interaction.** The Q8 solids gate's 1024/1025-solid carts spawned in one init
+call and are now refused by the stack law; they spawn 32 per call over 40 frames
+and the gate is green again with the same numbers.
+
+**Not fixed (needs the parked hash move).** 511/512/513 spawns cannot carry
+correct arguments while the handle cells take the room; emitting the `OP_DROP`
+moves the golden, which is not allowed. A wider stack only hides the same
+corruption further away.
+
+**Nothing hashed moved:** 90/90 + 9/9, seed 7 `0x10C40DB5022A35A5`, no
+re-record; `run_diff.sh --all` 31/31.

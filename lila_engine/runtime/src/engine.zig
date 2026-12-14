@@ -159,6 +159,10 @@ pub fn frame() void {
     // from nextLive and the handle's gen is read right here, so
     // fieldLoad's internal gen/alive re-checks are tautologies — the fast
     // path is bit-identical by construction.
+    // v97 Q8c: the interpreter's value stack is a hard cap. A refused push
+    // lost a value, so nothing this frame computed can be trusted: stop before
+    // physics, rays and draw (no partial frame), and the runner fails by name.
+    if (c.stack_overflow != 0) return;
     const t_integ: u64 = if (prof_on) nowNs() else 0;
     buildSolids();
     // v97: the solids list is a HARD cap. The solids that do not fit would be

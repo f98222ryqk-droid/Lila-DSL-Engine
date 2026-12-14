@@ -65,6 +65,15 @@ callbacks). Every piece is covered by a gate script and the two hash goldens.
   Fixed in `vm.zig` (`sp_base` + the `popFrame` restore). The per-statement
   `OP_DROP` stays out: the state hash covers the decoded CODE region, so one
   inserted instruction moves the golden (measured, see the last slice).
+- **A statement spawn still leaves its handle cell on the value stack** (the
+  `OP_DROP` in the bullet above stays parked). One CALL may therefore leave at
+  most 512 cells; a loop of N spawns fills it. Since v97 that is a NAMED
+  limit, not silent corruption: the frame stops and the run exits **6** with
+  `stack: OVERFLOW latched (value stack full at 512 of 512 cells)`. Measured:
+  501 loop spawns + an 11-cell probe spawn = peak 512 with the authored
+  arguments; 502 refuses. 511/512/513 cannot print correct arguments until the
+  hash stops covering CODE (the parked `2d` move) — a wider stack only moves
+  the same corruption further away.
 - **Runtime engine test suites** (`test_map` and friends) are absent from the
   zip, so Zig unit tests cannot run.
 - **SimArena and OutArena moves** are deferred: the hashed spans are split by
@@ -1493,3 +1502,104 @@ re-record) · `test_fp_rules.sh` PASS · `render_gate.sh --strict` ALL GREEN ·
 `test_auto_render.sh` 30 checks PASS · `test_forge_fixture.sh` 17 checks PASS ·
 `test_solids_cap.sh` 12 checks PASS · `test_runner_fresh.sh` **5 checks ALL
 GREEN**.
+
+## SLICE (2026-12-14) — Q8c: a spawn after a long loop, and the value stack's law
+
+### The smallest cart (`demo/loop_spawn_args.lila`)
+
+`for (i: 0..512) { spawn Wall {...} }` then one `spawn Probe` whose five ray
+cells are the distinct sentinels `11, 22, 1, 0, 120`. `--probe` prints every
+argument the tray reads (`o=`, `d=`, `max=`), so a shift is visible in one
+line.
+
+### Measured before (exit 0 every time, nothing denied)
+
+`stack: peak` was **N + 11** for N loop spawns (100 → 111, 300 → 311, 500 →
+511): one cell per iteration.
+
+| N | ray line printed | exit |
+|---|---|---|
+| 300 | `o=(11,22) d=(1,0) max=120` (authored) | 0 |
+| 500 | `o=(11,22) d=(1,0) max=120` | 0 |
+| 501 | `o=(11,22) d=(1,0) max=120` (peak 512) | 0 |
+| 502 | **no ray line at all** — the `max` cell was dropped, so `dist` read 0 | 0 |
+| 503 | `o=(1,1) d=(11,22) max=1` | 0 |
+| 504 | `o=(503,1) d=(1,11) max=22` | 0 |
+| 505 | `o=(503,504) d=(1,1) max=11` | 0 |
+| 510 / 511 / 512 / 513 | `d=(509,1)` / `d=(510,1)` / `d=(511,1)` / `d=(-1,1)` | 0 |
+
+So it starts at **502 iterations** (501 is the last correct one) and never
+stops: the window shifts by one for every extra spawn.
+
+### Root cause
+
+`vm.zig` `push` refused NEW values once `sp` reached `STACK_SIZE` (512) and
+dropped them in silence. The stack fills because a statement `spawn` leaves its
+result — the entity handle — on the value stack: the per-statement `OP_DROP` is
+parked, because the state hash covers the decoded CODE region (measured before:
+121 bytes inside `.code`, `diff_core` frame 0). So one CALL leaves one cell per
+spawn statement, and a loop leaves one per iteration.
+
+This is the same class as Q3: Q3 restored the caller's window at the CALL
+boundary (`sp_base` + `popFrame`); the residual — "a single call that spawns
+more times than the stack has room for still grows within that call" — is what
+this cart reaches.
+
+### Which tier was wrong
+
+Both. `scripts/run_diff.sh demo/loop_spawn_args.lila 5` on the 512-iteration
+cart: **PASS 1, FAIL 0** — the interpreter, C and LLVM tiers produce the SAME
+(the garbage `ui_ray` cells are hashed), so the defect is upstream of the
+tiers, in the shared value-stack write.
+
+### The fix (loud law, no wider buffer)
+
+- `core.zig`: `stack_cap` (512 = `STACK_SIZE`; the runner's `--stack-cap N`
+  can only SHRINK it) and `stack_overflow` (0 = clean, else the `sp` at the
+  first refusal). Module state — never hashed, never snapshotted.
+- `vm.zig` `push`: a refused push latches `stack_overflow` instead of dropping
+  the value in silence.
+- `engine.zig`: `frame()` returns right after the update sweep when the latch
+  is set — before physics, rays and draw (no partial frame).
+- `runner.zig`: `--stack-cap N` (prints a `DIAG:` line) and the refusal:
+  `stack: OVERFLOW latched (value stack full at 512 of 512 cells) — a statement
+  spawn leaves its handle cell on the stack, so one call may leave at most 512
+  cells; every value pushed after that is gone` → **exit 6**.
+
+| cart | before | after |
+|---|---|---|
+| 300 iterations | exact line, exit 0 | exact line, exit 0 (peak 311) |
+| 501 iterations | exact line, exit 0 | exact line, exit 0 (peak 512) |
+| 502 / 511 / 512 / 513 | garbage values or no ray line, exit 0 | **exit 6**, named, no ray line |
+| 501 + `--stack-cap 4` | n/a | **exit 6**, `full at 4 of 512 cells` |
+
+**511/512/513 cannot print correct arguments** with this fix: the cells to hold
+them do not exist because the handles took them. Correcting that needs the
+parked hash move (narrow the hash off CODE) so the `OP_DROP` can be emitted — a
+wider stack would only move the same corruption further away.
+
+### Proof
+
+`scripts/test_loop_spawn_args.sh` — **21 checks, ALL GREEN**: the lever first
+(`--stack-cap 4` must exit 6 and name the cap, its DIAG line asserted before
+the run), 300 and 501 exact (`ray: slot=0 hit=-1 dist=-1 o=(11,22) d=(1,0)
+max=120`), 502/511/512/513 exit 6 with the named line and NO ray line, and the
+demo cart at 512 refusing the same way.
+
+### Interaction found (fixed in the same slice)
+
+`test_solids_cap.sh`'s at-cap and over-cap carts spawned 1024/1025 solids in one
+`init` call, which the new stack law refuses (exit 6). Those carts now spread
+their spawns over frames (32 per call, 40 frames) — the solids gate is green
+again with the same numbers (1024 → exit 0, 1025 → exit 5).
+
+### Gates after the fix
+
+`cargo test --release` **383 + 195 = 578 passed, 0 failed, 2 ignored** · state
+gate **90/90** + **9/9** (seed 7 `0x10C40DB5022A35A5`, no re-record) ·
+`test_fp_rules.sh` PASS · `render_gate.sh --strict` ALL GREEN ·
+`test_opt_render_modern.sh` PASS · `test_mosaic_hdrp.sh` PASS ·
+`test_turbo_rush_mosaic.sh` PASS · `test_auto_render.sh` 30 checks PASS ·
+`test_forge_fixture.sh` 17 checks PASS · `test_solids_cap.sh` 12 checks PASS ·
+`test_runner_fresh.sh` PASS · `test_loop_spawn_args.sh` **21 checks ALL
+GREEN** · `run_diff.sh --all` **PASS 31, FAIL 0**.

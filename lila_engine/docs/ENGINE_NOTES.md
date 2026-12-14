@@ -103,6 +103,12 @@ spawn Mov { x: 0.0, y: 0.0, vx: 1.0, vy: 0.0, scale: 1.0, parent: root };
   solid too many is a NAMED refusal (`solids list: OVERFLOW latched (N
   solids requested, cap 1024)`, exit 5), never a silent drop — see
   `docs/ENGINE_MAP.md` section 8.
+- **The interpreter's value stack holds 512 cells and one call may leave at
+  most 512.** A statement `spawn` leaves its handle cell on the stack, so a
+  loop of N spawns fills it. Over the cap the frame stops and the run exits 6
+  with `stack: OVERFLOW latched (value stack full at 512 of 512 cells)` — it
+  never runs on dropped values. Measured boundary: 501 spawns plus an 11-cell
+  probe spawn fits (peak 512); 502 refuses.
 - One area per cart is the tested case. Overlapping areas share the inside
   latch, so do not rely on two areas in one cart.
 - The label font covers A–Z, 0–9, space, `.`, `-`, `:`, `%`. Lowercase and

@@ -387,6 +387,12 @@ pub fn main(init: std.process.Init) !void {
             // v95 the gate's lever: every HUD glyph row still lands, with NO
             // ink in its bits — the text arm must draw nothing
             @import("turbo_boot.zig").corrupt_glyph = true;
+        } else if (std.mem.eql(u8, args[i], "--stack-cap") and i + 1 < args.len) {
+            // v97 Q8c the gate's lever: shrink the value stack for THIS run, so
+            // a cart that passes must be refused BY NAME
+            i += 1;
+            c.stack_cap = std.fmt.parseInt(u32, args[i], 10) catch 0;
+            std.debug.print("DIAG: value stack capped at {d} cells (--stack-cap; engine STACK_SIZE 512)\n", .{c.stack_cap});
         } else if (std.mem.eql(u8, args[i], "--max-solids") and i + 1 < args.len) {
             // v97 the gate's lever: shrink the flat solids cap for THIS run,
             // so a cart that passes at the real cap must be refused BY NAME
@@ -1330,6 +1336,14 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
         }
+    }
+
+    // v97 Q8c: the value-stack latch FAILS THE RUN. A refused push lost an
+    // argument cell, so any entity spawned after it holds stale values — the
+    // "tray arguments from nowhere" corruption. Nothing is drawn with them.
+    if (c.stack_overflow != 0) {
+        std.debug.print("stack: OVERFLOW latched (value stack full at {d} of {d} cells) — a statement spawn leaves its handle cell on the stack, so one call may leave at most {d} cells; every value pushed after that is gone\n", .{ c.stack_overflow, @import("vm.zig").STACK_SIZE, @import("vm.zig").STACK_SIZE });
+        std.process.exit(6);
     }
 
     // v97: the flat solids list's overflow latch FAILS THE RUN, exactly like

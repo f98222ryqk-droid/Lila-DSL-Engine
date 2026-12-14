@@ -41,30 +41,34 @@ ok() { checks=$((checks + 1)); echo "  ok   $*"; }
 [ -x "$RUNNER" ] || { echo "error: no runner at $RUNNER (bash scripts/build_engine.sh mem_mb=2)" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "error: this gate generates its carts with python3" >&2; exit 2; }
 
-HDR='game { title: "SOLIDS"  width: 320  height: 240  wrap: false  capacity { entities: 512 } }'
-
 # at-cap / over-cap carts: 512 entities per type is the per-type cap, so the
-# counts come from several types. Spawns live in loops, so the cart stays far
-# under the 8192-instruction budget.
+# counts come from several types. The spawns are spread over FRAMES (32 per
+# call) because a statement spawn leaves a cell on the interpreter's value
+# stack — one call can leave at most 512 cells (Q8c), so a 1024-spawn init
+# would be refused by that law before the solids list is ever full.
 python3 - "$OUT" <<'PY'
 import sys
 out = sys.argv[1]
 hdr = 'game { title: "SOLIDS"  width: 320  height: 240  wrap: false  capacity { entities: 512 } }'
-dummy = '  for (i: 0..%d) { spawn %s { x: fixed(i), y: 200.0, vx: 0.0, vy: 0.0, size: 1, 1, solid: true }; }'
-tail = ['}', 'fn update() { }', 'fn draw() { }', '']
-
-def cart(path, types):
-    L = [hdr]
-    for name, _ in types:
-        L.append('entity %s { x: fixed  y: fixed  vx: fixed  vy: fixed }' % name)
-    L += ['fn init() {']
-    for name, n in types:
-        L.append(dummy % (n, name))
-    L += tail
+# one 32-spawn block per frame, types switched by the running count
+def cart(path, want):
+    L = [hdr,
+         'entity W0 { x: fixed  y: fixed  vx: fixed  vy: fixed }',
+         'entity W1 { x: fixed  y: fixed  vx: fixed  vy: fixed }',
+         'entity W2 { x: fixed  y: fixed  vx: fixed  vy: fixed }',
+         'global { made: u16 = 0 }',
+         'fn update() {',
+         '  for (k: 0..32) {',
+         '    if (made < 512) { spawn W0 { x: fixed(made), y: 200.0, vx: 0.0, vy: 0.0, size: 1, 1, solid: true }; made += 1; }',
+         '    else if (made < 1024) { spawn W1 { x: fixed(made), y: 200.0, vx: 0.0, vy: 0.0, size: 1, 1, solid: true }; made += 1; }',
+         '    else if (made < %d) { spawn W2 { x: fixed(made), y: 200.0, vx: 0.0, vy: 0.0, size: 1, 1, solid: true }; made += 1; }' % want,
+         '  }',
+         '}',
+         'fn draw() { }', '']
     open(path, 'w').write('\n'.join(L))
 
-cart(out + '/cap_1024.lila', [('W0', 512), ('W1', 512)])   # exactly the cap
-cart(out + '/cap_1025.lila', [('W0', 512), ('W1', 512), ('W2', 1)])  # one over
+cart(out + '/cap_1024.lila', 1024)   # exactly the cap
+cart(out + '/cap_1025.lila', 1025)   # one over
 PY
 [ -f "$OUT/cap_1024.lila" ] && [ -f "$OUT/cap_1025.lila" ] || { echo "FAIL: cart generation"; exit 1; }
 echo "  gen  carts: cap_1024.lila (1024 solids), cap_1025.lila (1025 solids)"
@@ -74,7 +78,7 @@ build() { # cart.lila -> libyte, exit code
 }
 run() { # libyte, extra args... -> log; echoes the exit code
     local cart="$1"; shift
-    ( cd "$OUT" && "$RUNNER" "$cart" --frames 2 --probe --noauto "$@" ) > "$cart.run.log" 2>&1
+    ( cd "$OUT" && "$RUNNER" "$cart" --frames 40 --probe --noauto "$@" ) > "$cart.run.log" 2>&1
     echo $?
 }
 

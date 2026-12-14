@@ -1214,6 +1214,12 @@ pub var drawq_bridge_rc: i32 = 0;
 /// solids the frame asked for (more than engine.solidCap()). Module state —
 /// never hashed, never snapshotted; the host surfaces it and fails the run.
 pub var solids_overflow: u32 = 0;
+/// v97 Q8c: the interpreter's value-stack law. `stack_cap` is the highest cell
+/// `push` may write (512 = STACK_SIZE, unless the runner's `--stack-cap` lever
+/// lowers it for one run); `stack_overflow` is the latch — 0 = clean, else the
+/// sp at the FIRST refused push. Module state, never hashed, never snapshotted.
+pub var stack_cap: u32 = 512;
+pub var stack_overflow: u32 = 0;
 pub var stream_drop_total: u32 = 0; // vertices dropped: vertex budget exceeded
 pub var spawn_denied_total: u32 = 0; // spawns dropped: entity pool / cap full
 /// v92 6.4: spawns whose `parent:` handle was dead at spawn time (the child
