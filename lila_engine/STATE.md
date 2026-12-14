@@ -677,3 +677,59 @@ at frame 299: box=118, capsule=19, sphere=24, mesh=6).
   Not understood yet.
 - The mesh arm solves the meshlet BOUND, not triangles; coins are spheres.
 - No HUD, no shadow from the sun (the blob only), no GI.
+
+---
+
+## SLICE 3c-1 (2026-12-14) — the road check is six pixels, and they are grey
+
+The road is proven by its PIXELS now, not only by its row id. Six points on the
+road band — three at frame 150 and three at frame 299 — sit at 0.3, 0.5 and 0.7
+of the row's half width and read `154,159,169`: the road row's own shaded
+colour, 0 codes from the f64 twin of the same law. The outer-edge points used
+before read a ramp and a field tile that stand in front of the road. That is
+correct behaviour, so the SAMPLE moved inward and the 2-code tolerance stayed.
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| 3c-1. the six-point road pixel check + the after-frame row probe | this commit | six road points all `154,159,169` (d=0); row probe 3 rows, worst 1 code; road colour +8 codes → the gate fails by name; seed 7 hash `0x10C40DB5022A35A5` unchanged | `test_turbo_rush_mosaic.sh` |
+
+### What is proven
+
+- `--row-probe-after` runs ONE frame, then shades three real rows through the
+  frame's own law beside an f64 twin: road `0x4A4F5C` → 154,159,169 (0 codes),
+  grass `0x4FB84E` → 159,210,158 (0), car `0x8A5A33` → 195,168,127 (1 code, u8
+  rounding). Under three colour rows the runner prints `E_ROW_PROBE_SHORT` and
+  exits 3; the gate fails on it.
+- The six road pixels — f150 `(246,185) (259,185) (272,185)`, f299 `(246,184)
+  (259,184) (272,184)` — all read 154,159,169, and the winning row at each is
+  the sampled road row itself. This reads the FRAME BUFFER.
+- The corruption leg moves every road row colour 8 codes: the points then read
+  161,165,175 (7 codes out) and the gate fails with `FAIL: road pixel check`.
+
+### Two pre-existing gate defects fixed in the same sweep
+
+- turbo_rush's frame check measured the HUD: the 2-px border touches every row,
+  so a no-hits frame read frac 0.990 and the "vacuous" leg failed on HEAD too
+  (the pre-change runner gives the same 0.990). It now measures the scene band
+  (3 px in from each side, 30 rows in from the top and bottom): real frame
+  0.645, no-hits 0.043, thresholds unchanged (0.6 / 0.05).
+- `render_gate.sh` piped lilac into `grep -q` under `set -o pipefail`: grep exits
+  at the match, lilac's next write gets EPIPE, lilac panics, and a WARM cache
+  reported `CACHE FAILED`. Output is now captured, then grepped; the asserted
+  patterns are unchanged.
+
+### The seven gates (seed 7 state hash `0x10C40DB5022A35A5`)
+
+`cargo test --release` 382+195 = **577 passed, 0 failed** (3 ignored) ·
+`test_state_gate.sh` **90/90** hashes + **9/9** snapshots, no re-record ·
+`test_fp_rules.sh` PASS · `render_gate.sh --strict` ALL GREEN ·
+`test_opt_render_modern.sh` PASS (RG10 0/4608) · `test_mosaic_hdrp.sh` PASS
+(300,000 WGSL vectors, bytes diff 0) · `test_turbo_rush_mosaic.sh` PASS.
+
+### Not proven
+
+- The row probe shades with a straight-down view, so GGX and the rim are 0 on
+  purpose: it is a colour probe. `shadeProbe` still covers the GGX panel and the
+  ground blob.
+- The road points are the FIRST road row whose three points all land in the
+  frame, not every road row.

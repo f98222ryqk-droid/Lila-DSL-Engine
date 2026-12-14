@@ -58,6 +58,14 @@ pub var dbg: bool = false;
 pub var dbg_ids: [512 * 384]u32 = undefined;
 pub var dump_near: bool = false;
 pub var cur_frame: u32 = 0;
+/// `--row-probe-after`: simulate ONE frame, draw it, then shade three real
+/// rows (road, grass, car) through this file's law beside an f64 twin of the
+/// same law. Fewer than three colour rows is a HARD exit (3), never a quiet
+/// pass: a probe that measured nothing must not look like a probe that agreed.
+pub var row_probe_after: bool = false;
+/// `--corrupt-road-colour`: the gate's lever — shift every road row colour by
+/// 8 codes, so the six-point road pixel check must fail by name.
+pub var corrupt_road_colour: bool = false;
 
 /// Per-frame counters for the gate.
 pub var last_rows: u32 = 0;
@@ -205,6 +213,14 @@ fn buildRows() u32 {
             // wins the depth test at every camera height
             cz += 0.35;
             row.cz = cz;
+            if (corrupt_road_colour) {
+                // the gate's lever: every road row colour moves 8 codes up,
+                // so the road pixel check has to catch it (saturating)
+                const nr8: u32 = @min(@as(u32, rr) + 8, 255);
+                const ng8: u32 = @min(@as(u32, gg) + 8, 255);
+                const nb8: u32 = @min(@as(u32, bbc) + 8, 255);
+                row.rgba = (nr8 << 24) | (ng8 << 16) | (nb8 << 8) | (@as(u32, mi.rgba) & 0xFF);
+            }
         }
         if (is_ground) {
             row.kind = 2;
@@ -458,6 +474,120 @@ pub fn shadeProbe() u32 {
     return all;
 }
 
+/// Project a world point through the frame's camera. Returns sx, sy and the
+/// view depth; null when the point is behind the eye or off the frame.
+fn projectPt(
+    cam: [3]f32,
+    fwd: [3]f32,
+    right: [3]f32,
+    up: [3]f32,
+    tan_hw: f32,
+    tan_hh: f32,
+    w: u32,
+    h: u32,
+    p: [3]f32,
+) ?[3]f32 {
+    const dx = p[0] - cam[0];
+    const dy = p[1] - cam[1];
+    const dz = p[2] - cam[2];
+    const fz = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+    if (fz <= 0.5) return null;
+    const rx = dx * right[0] + dy * right[1] + dz * right[2];
+    const ux = dx * up[0] + dy * up[1] + dz * up[2];
+    const sx = (0.5 + 0.5 * (rx / fz) / tan_hw) * @as(f32, @floatFromInt(w));
+    const sy = (0.5 - 0.5 * (ux / fz) / tan_hh) * @as(f32, @floatFromInt(h));
+    if (!(sx >= 0.0) or !(sy >= 0.0)) return null;
+    if (sx >= @as(f32, @floatFromInt(w)) or sy >= @as(f32, @floatFromInt(h))) return null;
+    return .{ sx, sy, fz };
+}
+
+/// ONE row through the real law, beside a SECOND (f64) implementation of the
+/// same law, printed as `ROWPROBE row=<name> ... worst=<codes>`. The view is
+/// straight down with the row's own albedo, so the GGX and rim terms are 0 and
+/// the f64 twin is exactly `expectByte`: the check compares the pipeline's own
+/// ACES + transfer against that twin, not against a constant in the gate.
+fn probeRow(tag: []const u8, rgba: u32, rough: f32) u32 {
+    const alb = [3]f32{
+        @as(f32, @floatFromInt((rgba >> 24) & 0xFF)) / 255.0,
+        @as(f32, @floatFromInt((rgba >> 16) & 0xFF)) / 255.0,
+        @as(f32, @floatFromInt((rgba >> 8) & 0xFF)) / 255.0,
+    };
+    const n = [3]f32{ 0.0, 0.0, 1.0 };
+    const view = [3]f32{ 0.0, 0.0, -1.0 };
+    const got = shadeHit(alb, n, view, 40.0, false, rough);
+    const sl: f64 = @sqrt(0.41 * 0.41 + 0.5 * 0.5 + 0.74 * 0.74);
+    const ndl: f64 = @max(0.0, 0.74 / sl);
+    var worst: u32 = 0;
+    var exp: [3]u8 = undefined;
+    var act: [3]u8 = undefined;
+    var ch: usize = 0;
+    while (ch < 3) : (ch += 1) {
+        exp[ch] = expectByte(@as(f64, alb[ch]), ndl);
+        act[ch] = transferByte(aces(got[ch]));
+        const d: u32 = if (act[ch] > exp[ch]) act[ch] - exp[ch] else exp[ch] - act[ch];
+        if (d > worst) worst = d;
+    }
+    std.debug.print("ROWPROBE row={s} rgba=0x{X:0>8} expected={d},{d},{d} actual={d},{d},{d} worst={d}\n", .{
+        tag, rgba, exp[0], exp[1], exp[2], act[0], act[1], act[2], worst,
+    });
+    return worst;
+}
+
+/// The three-colour row probe, run AFTER a frame has built its rows (before
+/// frame 0 the captured mesh list is empty, so an earlier placement measured
+/// nothing at all). Road = a lifted grey ground row, grass = a wide green
+/// ground row, car = the MESH arm row. Under three rows is exit 3.
+fn rowColourProbe(nr: u32) void {
+    var found: u32 = 0;
+    var worst: u32 = 0;
+    var seen_road = false;
+    var seen_grass = false;
+    var seen_car = false;
+    var i: u32 = 0;
+    while (i < nr and found < 3) : (i += 1) {
+        const r = rows[i];
+        const rr = (r.rgba >> 24) & 0xFF;
+        const gg = (r.rgba >> 16) & 0xFF;
+        const bb = (r.rgba >> 8) & 0xFF;
+        const vmax = @max(rr, @max(gg, bb));
+        const vmin = @min(rr, @min(gg, bb));
+        if (!seen_car and r.kind == 5) {
+            seen_car = true;
+            found += 1;
+            const w0 = probeRow("car", r.rgba, 0.42);
+            if (w0 > worst) worst = w0;
+            continue;
+        }
+        if (r.kind != 2 or !(r.p0 > 0.0) or !(r.p2 > 0.0)) continue;
+        const hx = 1.0 / @sqrt(r.p0);
+        const hz = 1.0 / @sqrt(r.p2);
+        // the road ribbon: grey, 8.76 wide, 1 thick, lifted so its top sits
+        // above the field. Its CENTRE is below zero (the slab is 1 thick), so
+        // the test is cz < 0.5, the same test the row dump uses.
+        if (!seen_road and hx > 1.0 and hx < 10.0 and hz < 3.0 and
+            r.cz < 0.5 and (vmax - vmin) < 24)
+        {
+            seen_road = true;
+            found += 1;
+            const w0 = probeRow("road", r.rgba, 0.0);
+            if (w0 > worst) worst = w0;
+        } else if (!seen_grass and hx > 20.0 and r.cz < 0.2 and
+            gg > rr + 20 and gg > bb + 20)
+        {
+            seen_grass = true;
+            found += 1;
+            const w0 = probeRow("grass", r.rgba, 0.0);
+            if (w0 > worst) worst = w0;
+        }
+    }
+    std.debug.print("ROWPROBE rows={d} worst={d}\n", .{ found, worst });
+    if (found < 3) {
+        std.debug.print("E_ROW_PROBE_SHORT: only {d} of 3 colour rows found after frame 0 (need road, grass, car) — the probe measured nothing\n", .{found});
+        std.process.exit(3);
+    }
+    std.process.exit(0);
+}
+
 /// One frame through the MODERN plane. `out` is w*h*4 RGBA.
 pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     if (dl.meshCount() > 0) {
@@ -644,6 +774,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
         // the road rows' real extent, and the screen point of each centre
         var gi: u32 = 0;
         var printed: u32 = 0;
+        var sampled = false;
         while (gi < nr) : (gi += 1) {
             const r0 = rows[gi];
             if (r0.kind != 2 or r0.p0 <= 0 or r0.p2 <= 0) continue;
@@ -675,8 +806,61 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                     std.debug.print("ROADPT f={d} i={d} scr=({d},{d}) t={d:.2} win={s} rgba=0x{X:0>8}\n", .{ cur_frame, gi, ix, iy, fz, tag, if (id2 != 0xFFFFFFFF and id2 < nr) rows[id2].rgba else 0 });
                 }
             }
+            // THE ROAD PIXEL CHECK's points: 0.3, 0.5 and 0.7 of THIS row's
+            // half width across x. The two outer-edge points used before hit a
+            // ramp or a field tile that sits in front of the road — correct
+            // behaviour, so the sample moves inward rather than the check
+            // getting weaker. The first road row whose three points all land
+            // in the frame is the one measured.
+            if (!sampled) {
+                const fracs = [3]f32{ 0.3, 0.5, 0.7 };
+                var pts: [3][2]u32 = undefined;
+                var all_in = true;
+                var k: usize = 0;
+                while (k < 3) : (k += 1) {
+                    const wx = r0.cx + (fracs[k] * 2.0 - 1.0) * hx0;
+                    const pp = projectPt(cam, fwd, right, up, tan_hw, tan_hh, w, h, .{ wx, r0.cy, r0.cz });
+                    if (pp == null) {
+                        all_in = false;
+                        break;
+                    }
+                    const q = pp.?;
+                    pts[k] = .{ @intFromFloat(q[0]), @intFromFloat(q[1]) };
+                }
+                if (all_in) {
+                    const sl0: f64 = @sqrt(0.41 * 0.41 + 0.5 * 0.5 + 0.74 * 0.74);
+                    const ndl0: f64 = 0.74 / sl0;
+                    var want: [3]u8 = undefined;
+                    var ch2: usize = 0;
+                    while (ch2 < 3) : (ch2 += 1) {
+                        const shift: u5 = @intCast(24 - 8 * ch2);
+                        const albv = @as(f64, @floatFromInt((r0.rgba >> shift) & 0xFF)) / 255.0;
+                        want[ch2] = expectByte(albv, ndl0);
+                    }
+                    k = 0;
+                    while (k < 3) : (k += 1) {
+                        const ix = pts[k][0];
+                        const iy = pts[k][1];
+                        if (ix >= w or iy >= h) continue;
+                        const o2 = (@as(usize, iy) * w + ix) * 4;
+                        const got = [3]u8{ out[o2], out[o2 + 1], out[o2 + 2] };
+                        const id2 = dbg_ids[@as(usize, iy) * 512 + ix];
+                        var worst3: u32 = 0;
+                        var ch3: usize = 0;
+                        while (ch3 < 3) : (ch3 += 1) {
+                            const d3: u32 = if (got[ch3] > want[ch3]) got[ch3] - want[ch3] else want[ch3] - got[ch3];
+                            if (d3 > worst3) worst3 = d3;
+                        }
+                        std.debug.print("ROADPX f={d} i={d} frac={d:.2} scr=({d},{d}) got={d},{d},{d} want={d},{d},{d} d={d} win={d}\n", .{
+                            cur_frame, gi, fracs[k], ix, iy, got[0], got[1], got[2], want[0], want[1], want[2], worst3, id2,
+                        });
+                    }
+                    sampled = true;
+                }
+            }
         }
     }
+    if (row_probe_after and cur_frame == 0) rowColourProbe(nr);
     drawHud(w, h, out);
     return nr;
 }

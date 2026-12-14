@@ -265,6 +265,7 @@ pub fn main(init: std.process.Init) !void {
     // path; the old pass-through is a named refusal, never a fallback.
     var boot_opt: ?[]const u8 = null;
     var shade_probe_flag: bool = false;
+    var row_probe_after_flag: bool = false;
     var seed: u64 = 0;
     var state_hash_flag = false;
     var timings_flag = false;
@@ -364,6 +365,12 @@ pub fn main(init: std.process.Init) !void {
             @import("turbo_boot.zig").dump_near = true;
         } else if (std.mem.eql(u8, args[i], "--dbg-rows")) {
             @import("turbo_boot.zig").dbg = true;
+        } else if (std.mem.eql(u8, args[i], "--row-probe-after")) {
+            // simulate ONE frame, draw it, then shade the three real rows
+            row_probe_after_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-road-colour")) {
+            // the gate's lever: every road row colour moves 8 codes
+            @import("turbo_boot.zig").corrupt_road_colour = true;
 
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;
@@ -436,6 +443,10 @@ pub fn main(init: std.process.Init) !void {
         const worst = @import("turbo_boot.zig").shadeProbe();
         std.debug.print("SHADE probe worst={d}\n", .{worst});
         std.process.exit(0);
+    }
+    if (row_probe_after_flag) {
+        @import("turbo_boot.zig").row_probe_after = true;
+        frames = 1; // one frame builds the rows; the probe then measures them
     }
     if (boot_opt) |bo| {
         if (std.mem.eql(u8, bo, "mosaic")) {
@@ -1148,6 +1159,16 @@ pub fn main(init: std.process.Init) !void {
         if (timings_flag and (frame == 0 or frame == frames / 2 or frame == frames - 1)) {
             const ms: f64 = @as(f64, @floatFromInt(frame_dt)) / 1e6;
             std.debug.print("turbo timing f={d} ms={d:.3}\n", .{ frame, ms });
+        }
+        // the row colour probe: draw frame 0, then measure the rows it built.
+        // The probe exits by itself: 0 clean, 3 when it finds under three
+        // colour rows (a probe that measured nothing must never look green).
+        if (row_probe_after_flag and frame == 0 and c.game_w > 0 and c.game_h > 0) {
+            const gw0 = c.game_w;
+            const gh0 = c.game_h;
+            const rgba0 = arena.alloc(u8, @as(usize, gw0) * gh0 * 4) catch return error.OutOfMemory;
+            @import("turbo_boot.zig").cur_frame = 0;
+            _ = turbo_boot.renderFrame(arena, gw0, gh0, rgba0) catch 0;
         }
 
         // pull exactly one frame of audio

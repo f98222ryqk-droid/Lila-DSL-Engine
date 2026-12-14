@@ -2629,3 +2629,102 @@ That is the only thing blocking the three-colour probe; the road coverage fix
 Reverted the probe so the tree holds no half-wired check. Next step, one small
 change: call `rowProbe` from inside `renderFrame` when `dbg` is set at frame 0,
 after `buildRows`, and print there.
+
+---
+
+## 2026-12-14 — 3c-1 finished: the road check is six pixels, and they are grey
+
+### What the row dump said about the road extent
+
+`ROADEXT f=150 grey=false x=[-4.38,4.38] y=[-3.88,55.88] z=[-0.67,0.33]`
+The ribbon's CENTRE is `cz = -0.17`, not `> 0.2`: the slab is 1 thick, so the
+0.35 lift moves its TOP to 0.33 and its centre stays below zero. My first probe
+used `cz > 0.2` as its "is the road lifted" test, so it found grass and car but
+no road and exited 3 — the hard exit worked, and it exposed my own wrong test.
+The test is now `cz < 0.5` (grey, 1 < hx < 10, hz < 3), the same rule the row
+dump uses.
+
+### The row colour probe, after one frame (`--row-probe-after`)
+
+It runs ONE frame (the runner forces frames = 1), draws it, then shades three
+real rows through `shadeHit` beside an f64 twin of the same law:
+
+| row | rgba | expected | actual | worst |
+|---|---|---|---|---|
+| road | `0x4A4F5CFF` | 154,159,169 | 154,159,169 | 0 |
+| grass | `0x4FB84EFF` | 159,210,158 | 159,210,158 | 0 |
+| car | `0x8A5A33FF` | 195,168,126 | 195,168,127 | 1 |
+
+Worst 1 code is u8 rounding in the f64 twin, inside the 2-code tolerance.
+Under three colour rows the probe prints `E_ROW_PROBE_SHORT` and exits 3; the
+gate fails on it. (The earlier pre-frame probe printed `ROWPROBE worst=0` with
+NO rows, which is exactly the failure this ordering removes.)
+
+### The six road points: 0.3, 0.5 and 0.7 of the half width
+
+The two outer-edge points used before read a ramp and a field tile that stand in
+front of the road. That is correct behaviour (the tile really is in front), so
+the SAMPLE moved inward and the 2-code tolerance stayed as it was.
+
+```
+ROADPX f=150 i=2 frac=0.30 scr=(246,185) got=154,159,169 want=154,159,169 d=0 win=2
+ROADPX f=150 i=2 frac=0.50 scr=(259,185) got=154,159,169 want=154,159,169 d=0 win=2
+ROADPX f=150 i=2 frac=0.70 scr=(272,185) got=154,159,169 want=154,159,169 d=0 win=2
+ROADPX f=299 i=2 frac=0.30 scr=(246,184) got=154,159,169 want=154,159,169 d=0 win=2
+ROADPX f=299 i=2 frac=0.50 scr=(259,184) got=154,159,169 want=154,159,169 d=0 win=2
+ROADPX f=299 i=2 frac=0.70 scr=(272,184) got=154,159,169 want=154,159,169 d=0 win=2
+```
+
+Six points, all `d=0`, and the winning row at each of them is row 2 — the road
+row that was sampled. The check reads the FRAME BUFFER, not the row table.
+
+### The corruption leg
+
+`--corrupt-road-colour` moves every road row colour 8 codes up. The six points
+then read `161,165,175` — 7 codes from `154,159,169` — and the gate fails with
+`FAIL: road pixel check off by 7 codes (want 154,159,169)`. The gate needs the
+failure to carry that name, not just a non-zero exit.
+
+### Two gate defects found by the sweep (both pre-existing, both fixed)
+
+1. **turbo_rush's frame check measured the HUD.** The 2-px border touches the
+   first and last two pixels of EVERY row, so `rows_nonconst` counted every row:
+   the no-hits corruption frame read `frac=0.990` and the "vacuous" leg failed.
+   The pre-change runner (built from `git checkout -- src`, before my edits)
+   produced the SAME 0.990, so the defect was already in the tree. The
+   measurement now takes the scene band (3 px in from each side, 30 rows in from
+   the top and the bottom): real frame `0.645`, no-hits frame `0.043`. The
+   thresholds (0.6 and 0.05) did not move.
+2. **`render_gate.sh` piped lilac into `grep -q` under `set -o pipefail`.** grep
+   exits at the first match, lilac's next write gets EPIPE, lilac panics, and
+   pipefail turns a warm cache into `CACHE FAILED: second run did not hit`
+   (reproduced twice on this loaded VM; the cache HITs when the output is
+   captured first). Four call sites now capture the output and then grep it.
+   The asserted patterns are unchanged.
+
+### The seven gates (seed 7 state hash `0x10C40DB5022A35A5`, unchanged)
+
+| gate | result |
+|---|---|
+| `cargo test --release` | 382 passed / 0 failed / 1 ignored (lib) + 195 / 0 / 2 (bin) = **577 passed, 0 failed** |
+| `scripts/test_state_gate.sh` | **90/90** hashes, **9/9** snapshots, no re-record |
+| `scripts/test_fp_rules.sh` | PASS |
+| `scripts/render_gate.sh --strict` | ALL GREEN (no skip) |
+| `scripts/test_opt_render_modern.sh` | PASS (RG10 0/4608, corruption caught) |
+| `scripts/test_mosaic_hdrp.sh` | PASS (10 frames, 300,000 WGSL vectors, bytes diff 0) |
+| `scripts/test_turbo_rush_mosaic.sh` | PASS (row probe 3 rows worst 1; six road points d=0; road +8 caught by name) |
+
+Environment notes for the next session: zig 0.16.0 at `$HOME/.local/zig/zig`
+(re-extract `/tmp/zig.tar.xz`), rust at `$HOME/.cargo/bin`, Playwright Chromium
+installed with `npx playwright install chromium` plus a `chrome-linux ->
+chrome-linux64` symlink (the tools look for the older directory name), and
+`TMPDIR=$HOME/tmp` for `cargo test` (three include/forge tests write fixed
+`/tmp/lila_*` directories that belong to another chat and are not writable).
+
+### Not done
+
+- The row probe shades with a straight-down view, so GGX and the rim are 0 on
+  purpose: it is a COLOUR probe. `shadeProbe` still covers the GGX panel and the
+  ground blob.
+- The road pixel points are the first road row whose three points all land in
+  the frame, not every road row.

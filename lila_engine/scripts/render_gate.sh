@@ -43,6 +43,19 @@ skip() { # step, missing file
   SKIPPED+=("$1 ($2)")
 }
 
+# `lilac ... | grep -q` is a race under `set -o pipefail`: grep exits at the
+# first match, lilac's next write to stdout gets EPIPE and panics, and pipefail
+# then reports FAILURE for a run that DID print the line (seen on a loaded
+# VM: "CACHE FAILED: second run did not hit" while the cache was warm).
+# Capture the output first, then grep it. The assertion is unchanged.
+lilac_has() { # pattern, then the lilac args
+  local pat="$1"
+  shift
+  local out
+  out="$("$LILAC" "$@" 2>&1)"
+  printf '%s\n' "$out" | grep -q -- "$pat"
+}
+
 # ---------------------------------------------------------------------------
 # 0/5 THE TABLE-DRIVEN SYNTHESIS (v80 OPT_RENDER §13): the Feature Manifest
 # is the source of truth; the committed gen_* artifacts must be EXACTLY what
@@ -93,7 +106,7 @@ echo "== 1/5 synthesize the fixture renderers (wave 1 + wave 2 + wave 3 + v87) =
 "$ZIG" ast-check "$OUT/split/generated_renderer.zig"
 "$ZIG" ast-check "$OUT/packed/generated_renderer.zig"
 # the cache-hit path (the <50ms loop): a second run must HIT
-"$LILAC" render "$ROOT/demo/render_sphere.lila" -o "$OUT/style" | grep -q "cache: HIT" \
+lilac_has "cache: HIT" render "$ROOT/demo/render_sphere.lila" -o "$OUT/style" \
   || { echo "CACHE FAILED: second run did not hit"; exit 1; }
 
 echo "== 2/5 the zero-bytes proof (the sdf-block posture) =="
@@ -213,10 +226,10 @@ fi
 # THE STRUCTURAL CACHE GATE: only the six invariants feed the key — a
 # GAMEPLAY edit must HIT (the <50 ms loop); a STRUCTURAL edit must MISS
 sed 's/hits = hits + 1;/hits = hits + 2;/' "$ROOT/demo/render_world.lila" > "$OUT/world_edit.lila"
-"$LILAC" render "$OUT/world_edit.lila" -o "$OUT/world" 2>/dev/null | grep -q "cache: HIT (structural" \
+lilac_has "cache: HIT (structural" render "$OUT/world_edit.lila" -o "$OUT/world" \
   || { echo "V2 CACHE FAILED: a gameplay edit missed the structural cache"; exit 1; }
 sed 's/camera: fixed_angle(35)/camera: free_6dof/' "$ROOT/demo/render_world.lila" > "$OUT/world_struct.lila"
-"$LILAC" render "$OUT/world_struct.lila" -o "$OUT/world" 2>/dev/null | grep -q "cache: MISS" \
+lilac_has "cache: MISS" render "$OUT/world_struct.lila" -o "$OUT/world" \
   || { echo "V2 CACHE FAILED: a structural edit hit a stale cache"; exit 1; }
 echo "  structural cache: gameplay edit HITs (<50 ms), structural edit MISSes (re-derived)"
 # the zero-bytes law covers the v2 blocks too
@@ -240,7 +253,7 @@ echo "  v88 T3: ao: half_rate + scatter: quarter_rate -> AO_RATE=2/SCATTER_RATE=
 # v86 wave-4: the CONTENT-ADDRESSED cache covers the material nodes — a
 # rim-strength edit must MISS (a stale kernel never ships)
 sed 's/rim: 0.9;/rim: 0.5;/' "$ROOT/demo/render_sphere_mat.lila" > "$OUT/mat_edit.lila"
-"$LILAC" render "$OUT/mat_edit.lila" -o "$OUT/mat" 2>/dev/null | grep -q "cache: MISS" \
+lilac_has "cache: MISS" render "$OUT/mat_edit.lila" -o "$OUT/mat" \
   || { echo "CACHE FAILED: a material edit hit a stale artifact"; exit 1; }
 echo "  material edit: cache MISS (the style nodes are in the key)"
 # restore the canonical fixture (the structural-edit run overwrote the cache)

@@ -12,6 +12,12 @@
 #   3. three pictures were written, P6 512x384, and at least two differ
 #   4. the per-frame timings at the start, the middle and the end, and the
 #      total for 300 frames
+#   2c. the row colour probe AFTER one frame: road, grass and car shaded
+#      through the pipeline beside an f64 twin, each within 2 codes; under
+#      three colour rows is a hard failure (the runner exits 3)
+#   2d. the road pixels: six points (0.3/0.5/0.7 of the road half width, three
+#      at frame 150 and three at frame 299) within 2 codes of 154,159,169
+#   2e. CORRUPT: the road row colour shifted 8 codes must fail 2d by name
 #
 #   LILA_GATE_TMP=/path/you/own scripts/test_turbo_rush_mosaic.sh
 set -u
@@ -133,6 +139,99 @@ else
     echo "   CORRUPT shading: shadow darker=$cdark, probe worst=$cworst (caught by name)"
 fi
 
+# ---- 2c. the row colour probe, AFTER one frame -------------------------
+# The probe shades three REAL rows (road, grass, car) through the frame's own
+# law beside an f64 twin of that law. It runs after frame 0 has drawn, because
+# before the first frame the captured mesh list is empty and the probe would
+# measure nothing. Fewer than three colour rows is exit 3, and this step
+# fails on it — a probe that found nothing must never look like agreement.
+echo "== 2c. the row colour probe (road, grass, car — after one frame)"
+"$RUNNER" "$CART" --boot mosaic --seed 7 --row-probe-after > "$OUT/rowprobe.log" 2>&1
+rprc=$?
+grep -E '^ROWPROBE' "$OUT/rowprobe.log" | sed 's/^/   /'
+nprobe="$(grep -cE '^ROWPROBE row=' "$OUT/rowprobe.log" || true)"
+pworst="$(grep -oE '^ROWPROBE rows=[0-9]+ worst=[0-9]+' "$OUT/rowprobe.log" | grep -oE 'worst=[0-9]+' | cut -d= -f2 | tail -1)"
+if [ "${nprobe:-0}" -lt 3 ]; then
+    bad "the row probe found fewer than three colour rows (found ${nprobe:-0}, exit $rprc)"
+elif [ "$rprc" -ne 0 ]; then
+    bad "the row probe exited $rprc; it must exit 0 only when it measured three rows"
+elif [ -z "${pworst:-}" ] || [ "$pworst" -gt 2 ]; then
+    bad "the row probe is off by more than 2 codes (worst=${pworst:-none})"
+else
+    echo "   ROWPROBE rows=$nprobe worst=$pworst (tolerance 2)"
+fi
+
+# ---- 2d. the road pixels: six points, within 2 codes of 154,159,169 ----
+# Each point sits at 0.3, 0.5 or 0.7 of a road row's HALF WIDTH — three points
+# at frame 150 and three at frame 299. The two outer-edge points used before
+# hit a ramp or a field tile that sits in front of the road; that is correct
+# behaviour, so the sample moved inward instead of the check getting weaker.
+# Every failure of this check is named "road pixel check".
+road_pixel_check() { # log ; prints named FAIL lines, returns the count
+    local lg="$1" line got r g b dr dg db dm n150 n299 nbad=0
+    n150="$(grep -cE '^ROADPX f=150 ' "$lg" || true)"
+    n299="$(grep -cE '^ROADPX f=299 ' "$lg" || true)"
+    if [ "${n150:-0}" -ne 3 ]; then
+        echo "FAIL: road pixel check needs three points at frame 150 (found ${n150:-0})"
+        nbad=$((nbad + 1))
+    fi
+    if [ "${n299:-0}" -ne 3 ]; then
+        echo "FAIL: road pixel check needs three points at frame 299 (found ${n299:-0})"
+        nbad=$((nbad + 1))
+    fi
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        got="$(echo "$line" | grep -oE 'got=[0-9]+,[0-9]+,[0-9]+' | cut -d= -f2)"
+        if [ -z "$got" ]; then
+            echo "FAIL: road pixel check line has no colour — $line"
+            nbad=$((nbad + 1))
+            continue
+        fi
+        echo "   $line"
+        r="${got%%,*}"
+        g="${got#*,}"
+        g="${g%%,*}"
+        b="${got##*,}"
+        dr=$(( r > 154 ? r - 154 : 154 - r ))
+        dg=$(( g > 159 ? g - 159 : 159 - g ))
+        db=$(( b > 169 ? b - 169 : 169 - b ))
+        dm="$dr"
+        [ "$dg" -gt "$dm" ] && dm="$dg"
+        [ "$db" -gt "$dm" ] && dm="$db"
+        if [ "$dm" -gt 2 ]; then
+            echo "FAIL: road pixel check off by $dm codes (want 154,159,169) — $line"
+            nbad=$((nbad + 1))
+        fi
+    done < <(grep -E '^ROADPX ' "$lg")
+    return "$nbad"
+}
+
+echo "== 2d. the road pixels: six points, 0.3/0.5/0.7 of the half width"
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --seed 7 --frames 300 --dbg-rows \
+    --ppm-dir "$OUT/road" ) > "$OUT/road.log" 2>&1
+road_out="$(road_pixel_check "$OUT/road.log")"
+road_rc=$?
+[ -n "$road_out" ] && echo "$road_out"
+if [ "$road_rc" -ne 0 ]; then
+    fail=1
+else
+    echo "   ROAD six points within 2 codes of 154,159,169"
+fi
+
+# ---- 2e. CORRUPT: the road colour moved 8 codes, caught by name --------
+echo "== 2e. CORRUPT: the road row colour shifted 8 codes"
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --seed 7 --frames 300 --dbg-rows \
+    --corrupt-road-colour --ppm-dir "$OUT/road_corrupt" ) > "$OUT/road_corrupt.log" 2>&1
+corrupt_out="$(road_pixel_check "$OUT/road_corrupt.log")"
+corrupt_rc=$?
+if [ "$corrupt_rc" -eq 0 ]; then
+    bad "shifting the road colour by 8 codes did NOT fail the check — 2d is vacuous"
+elif ! echo "$corrupt_out" | grep -q 'FAIL: road pixel check'; then
+    bad "the road corruption was caught, but not by name (no 'FAIL: road pixel check')"
+else
+    echo "   CORRUPT road colour +8: $(echo "$corrupt_out" | grep 'off by' | head -1)"
+fi
+
 timings="$(grep -oE 'turbo timing f=[0-9]+ ms=[0-9.]+' "$OUT/a.log")"
 [ -n "$timings" ] || bad "no per-frame timing lines"
 echo "$timings" | sed 's/^/   /'
@@ -207,20 +306,34 @@ def write_png(path, w, h, rgb):
     open(path, 'wb').write(png)
 def reads(p):
     w, h, rgb = read_ppm(p)
+    # the HUD (a 2-px border, a speed bar, coin boxes) is drawn LAST in screen
+    # space and is not part of the 3D world. The border touches the first and
+    # last two pixels of EVERY row, so measuring from x=0 made this check read
+    # a blank frame as a world ('frac=0.990', reproduced on the pre-change
+    # runner). Measure the inner area only: the world check keeps its teeth
+    # and the HUD stops deciding it.
+    # The coin boxes (top) and the speed bar (bottom) are HUD too, and the
+    # screen-space tail-light glow is drawn whether a row was hit or not, so
+    # the measurement is the SCENE BAND: 30 px in from the top and the bottom.
+    # A no-hits frame then counts only its glow rows (14 of 324 = 0.043); a
+    # real frame counts the world (229 of 324 = 0.707).
+    x0, x1 = 3, w - 3
+    y0, y1 = 30, h - 30
     nonconst = 0
-    for y in range(h):
+    for y in range(y0, y1):
         row = rgb[y*w*3:(y+1)*w*3]
-        if any(row[i:i+3] != row[0:3] for i in range(0, len(row), 3)):
+        seg = row[x0*3:x1*3]
+        if any(seg[i:i+3] != seg[0:3] for i in range(0, len(seg), 3)):
             nonconst += 1
-    return w, h, nonconst
+    return w, h, nonconst, y1 - y0
 cmd = sys.argv[1]
 if cmd == 'png':
     w, h, rgb = read_ppm(sys.argv[2])
     write_png(sys.argv[3], w, h, rgb)
     print(f"PNG {w}x{h}")
 else:
-    w, h, nc = reads(sys.argv[2])
-    print(f"READS {w}x{h} rows_nonconst={nc} frac={nc/h:.3f}")
+    w, h, nc, nd = reads(sys.argv[2])
+    print(f"READS {w}x{h} rows_nonconst={nc} of={nd} frac={nc/nd:.3f}")
 PY
 mkdir -p "$ROOT/build/turbo"
 python3 "$OUT/ppm2png.py" png "$OUT/a/turbo_f0000.ppm" "$ROOT/build/turbo/preview.png" > "$OUT/png.log" 2>&1
