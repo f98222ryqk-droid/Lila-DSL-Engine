@@ -2514,3 +2514,39 @@ pale sphere and a salmon sphere). A small sphere close to the lens covers the
 frame, and the camera appears to sit inside a body at those frames. The road
 pixel check therefore FAILS (px (200,300) reads 225,166,157 = salmon, not road
 grey), so the gate is not updated for the pixel check and 3c is not complete.
+
+---
+
+## 2026-12-14 — 3c second attempt: the world axis found, the road band still missing
+
+### The blob cause (found with `--dump-near`)
+At frame 150 the camera was at `(-0.48, -7.68, 3.69)` and every row was read
+with the wrong axis. A dump of the same rows before and after the change:
+`NEAR f=150 i=0 arm=2 arr=0 c=(-201.50,26.00,-0.62) h=(201.71,0.50,29.88)`.
+The slab is 403 wide, 60 deep and 1 thick. The draw call's SECOND argument is
+the DEPTH (my) and the third is the HEIGHT (mz) — the camera's own third value
+is 3.4, its height. So the WORLD IS Z-UP and the meshes are Z-up too. 3b had
+the two swapped in spirit: it built rows from a Y-up world, which turned the
+road into a wall and, once the camera rose, left the view filled by near-field
+shapes (the "blobs"). The blobs were the car body and a coin at the lens, not
+screen-space quads and not a wrong camera — the baked camera was the frame's
+own camera all along.
+
+### What is fixed
+- Rows: `hy` = depth, `hz` = height, height from the mesh's own local z. The
+  ground test and the road lift use the height. Ground shading uses `n.z`.
+- The sun needs no flip; the shading law probe follows the same axis.
+- The shading law now reads `expected 202,217,222 = actual 202,217,222,
+  worst 0`; the GGX case `202,217,222 = 202,217,222, worst 0`; the ground blob
+  `contact 139 vs away 202, darker 63`.
+- Hash unchanged at `0x10C40DB5022A35A5`; 300 frames seed 7 in 358.814 ms
+  (f0 2.714, f150 0.676, f299 0.669 ms) = 1.196 ms/frame.
+- The HUD (border, speed bar, coin boxes) is visible in all three frames.
+
+### Still wrong (why 3c is still not done)
+Frame 150 reads as a world now — sky, green ground to the horizon, the red car
+from a high camera, capsule wheels, a tree, coins and the HUD — but the grey
+ROAD BAND is still absent. The road rows are grey, flat, 8.76 wide and 0.65
+above the grass, so they should win; they do not. Next step: dump the road rows
+at frame 150 with their height and the grass height, and check the box arm's
+y-slab against the ray. The road pixel check is therefore not in the gate yet.

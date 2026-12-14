@@ -360,6 +360,8 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--shade-probe")) {
             // run AFTER every flag is parsed, so --corrupt-shading counts
             shade_probe_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--dump-near")) {
+            @import("turbo_boot.zig").dump_near = true;
 
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;
@@ -1169,6 +1171,7 @@ pub fn main(init: std.process.Init) !void {
                 const gw = c.game_w;
                 const gh = c.game_h;
                 const rgba = arena.alloc(u8, @as(usize, gw) * gh * 4) catch return error.OutOfMemory;
+                @import("turbo_boot.zig").cur_frame = frame;
                 const np = turbo_boot.renderFrame(arena, gw, gh, rgba) catch 0;
                 if (np > 0) {
                     const rgb = arena.alloc(u8, @as(usize, gw) * gh * 3) catch return error.OutOfMemory;

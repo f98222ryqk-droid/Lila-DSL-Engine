@@ -54,6 +54,8 @@ pub fn isTurboCart(path: []const u8) bool {
 pub var corrupt_no_hits: bool = false;
 /// breaks the GGX denominator (the shading law must catch it)
 pub var corrupt_shading: bool = false;
+pub var dump_near: bool = false;
+pub var cur_frame: u32 = 0;
 
 /// Per-frame counters for the gate.
 pub var last_rows: u32 = 0;
@@ -156,20 +158,20 @@ fn buildRows() u32 {
         const ca = q88(c.cosA(ang));
         const asa = @abs(sa);
         const aca = @abs(ca);
-        // THE MESHES ARE Z-UP: local x is width, local y is DEPTH, local z is
-        // HEIGHT. The world is Y-up, so the row swaps local y and z. Without
-        // the swap every slab stands as a wall 60 units tall and 1 deep, so
-        // the road disappears as soon as the camera rises (the 3b defect).
+        // THE WORLD IS Z-UP and the meshes match it: local x is width, local
+        // y is DEPTH, local z is HEIGHT. The draw call agrees (my = depth,
+        // mz = height, and the camera's own mz is 3.4 = its height). 3b read
+        // this as Y-up, so the road stood as a 60-unit wall.
         const hx = aca * lh[0] + asa * lh[1]; // width
-        const hz = asa * lh[0] + aca * lh[1]; // depth
-        const hy = lh[2]; // height
+        const hy = asa * lh[0] + aca * lh[1]; // depth
+        const hz = lh[2]; // height
         if (!(hx > 1e-4) or !(hy > 1e-4) or !(hz > 1e-4)) continue;
         const cx = q88(mi.mx) + ca * lc[0] - sa * lc[1];
-        var cy = q88(mi.my) + lc[2]; // up, from the mesh's own z
-        const cz = q88(mi.mz) + sa * lc[0] + ca * lc[1]; // depth
+        const cy = q88(mi.my) + sa * lc[0] + ca * lc[1]; // depth
+        var cz = q88(mi.mz) + lc[2]; // height, from the mesh's own z
         const maxe = @max(hx, @max(hy, hz));
         const mine = @min(hx, @min(hy, hz));
-        const is_ground = (cy < 0.35 and maxe > 20.0);
+        const is_ground = (cz < 0.6 and maxe > 20.0);
         const red = ((mi.rgba >> 24) & 0xFF) > 180 and ((mi.rgba >> 16) & 0xFF) < 120;
         const rr = (mi.rgba >> 24) & 0xFF;
         const gg = (mi.rgba >> 16) & 0xFF;
@@ -199,8 +201,8 @@ fn buildRows() u32 {
         if (is_ground and grey) {
             // the road is coplanar with the grass: lift it 3 cm so the road
             // wins the depth test at every camera height
-            cy += 0.03;
-            row.cy = cy;
+            cz += 0.03;
+            row.cz = cz;
         }
         if (is_ground) {
             row.kind = 2;
@@ -241,7 +243,7 @@ fn buildRows() u32 {
         // bodies and lights feed the shading lists (ground rows do not)
         if (!is_ground) {
             if (nb < MAX_BODIES) {
-                bodies[nb] = .{ .cx = cx, .cz = cz, .rx = hx, .rz = hz, .y = cy - hy };
+                bodies[nb] = .{ .cx = cx, .cz = cz, .rx = hx, .rz = hy, .y = cz - hz };
                 nb += 1;
             }
             if (red and maxe < 0.45 and nbl < MAX_BLOOM) {
@@ -254,6 +256,14 @@ fn buildRows() u32 {
                     .b = 0.18,
                 };
                 nbl += 1;
+            }
+        }
+        if (dump_near) {
+            const dd = distCam(cx, cy, cz);
+            if (dd < 1.6 or dd < row.r) {
+                std.debug.print("NEAR f={d} i={d} arm={d} arr={d} c=({d:.2},{d:.2},{d:.2}) h=({d:.2},{d:.2},{d:.2}) r={d:.2} d={d:.2} rgba=0x{X:0>8}\n", .{
+                    cur_frame, i, row.kind, mi.v_arr, cx, cy, cz, hx, hy, hz, row.r, dd, mi.rgba,
+                });
             }
         }
         rows[nr] = row;
@@ -295,7 +305,7 @@ fn shadeHit(
     rough: f32,
 ) [3]f32 {
     @setFloatMode(.strict);
-    const sun = [3]f32{ SUN[0], -SUN[1], SUN[2] };
+    const sun = [3]f32{ SUN[0], SUN[1], SUN[2] };
     const sl = @sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
     const l = [3]f32{ sun[0] / sl, sun[1] / sl, sun[2] / sl };
     const ndl = @max(0.0, n[0] * l[0] + n[1] * l[1] + n[2] * l[2]);
@@ -368,14 +378,14 @@ fn expectByte(alb: f64, ndl: f64) u8 {
 /// shadow term) must push them over 1 — that is the corruption leg.
 pub fn shadeProbe() u32 {
     const alb = [3]f32{ 0.62, 0.86, 0.97 };
-    const n = [3]f32{ 0.0, 1.0, 0.0 };
-    const view = [3]f32{ 0.0, -0.7, 0.7 };
+    const n = [3]f32{ 0.0, 0.0, 1.0 };
+    const view = [3]f32{ 0.0, 0.0, -1.0 };
     const sl = @sqrt(0.41 * 0.41 + 0.5 * 0.5 + 0.74 * 0.74);
-    const ly: f64 = 0.5 / @as(f64, sl); // the sun's y after the flip
-    const ndl: f64 = @max(0.0, ly);
+    const lz: f64 = 0.74 / @as(f64, sl); // the sun's height
+    const ndl: f64 = @max(0.0, lz);
 
     // 1. the flat floor
-    const got = shadeHit(alb, n, view, 40.0, false, 0.0);
+    const got = shadeHit(alb, n, view, 40.0, false, 0.0); // n is +z (up)
     var worst: u32 = 0;
     var exp_flat: [3]u8 = undefined;
     var act_flat: [3]u8 = undefined;
@@ -392,14 +402,14 @@ pub fn shadeProbe() u32 {
 
     // 2. the shiny panel: the GGX term and the Schlick rim, in f64
     const got2 = shadeHit(alb, n, view, 12.0, false, 0.42);
-    const ndv: f64 = 0.02 + 0.7 / @sqrt(0.7 * 0.7 + 0.7 * 0.7); // n . -view, clamped
+    const ndv: f64 = 1.0; // n . -view, clamped
     const a2 = (0.42 * 0.42) * (0.42 * 0.42);
-    var hh = [3]f64{ 0.41 / @as(f64, sl), ly - 0.7, 0.74 / @as(f64, sl) + 0.7 };
+    var hh = [3]f64{ 0.41 / @as(f64, sl), 0.5 / @as(f64, sl), 0.74 / @as(f64, sl) - 1.0 }; // L + view
     const hl = @sqrt(hh[0] * hh[0] + hh[1] * hh[1] + hh[2] * hh[2]);
     hh[0] /= hl;
     hh[1] /= hl;
     hh[2] /= hl;
-    const ndh = @max(0.0, hh[1]);
+    const ndh = @max(0.0, hh[2]);
     const t = ndh * ndh * (a2 - 1.0) + 1.0;
     const den = 3.14159265 * t * t;
     const dd = a2 / den;
@@ -430,7 +440,7 @@ pub fn shadeProbe() u32 {
     const saved0 = bodies[0];
     bodies[0] = .{ .cx = 0.0, .cz = -40.0, .rx = 0.6, .rz = 1.4, .y = 0.0 };
     nb = 1;
-    const down = [3]f32{ 0.0, 0.0, -1.0 };
+    const down = [3]f32{ 0.0, 0.0, -1.0 }; // straight down in a Z-up world
     const near = shadeHit(alb, n, down, 40.0, true, 0.0);
     bodies[0].cz = 400.0;
     const far = shadeHit(alb, n, down, 40.0, true, 0.0);
@@ -451,6 +461,9 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     if (dl.meshCount() > 0) {
         const ci0 = dl.meshRawPtr()[0];
         cam_pos = .{ q88(ci0.camx), q88(ci0.camy), q88(ci0.camz) };
+    }
+    if (dump_near) {
+        std.debug.print("NEARCAM f={d} cam=({d:.2},{d:.2},{d:.2}) n={d}\n", .{ cur_frame, cam_pos[0], cam_pos[1], cam_pos[2], dl.meshCount() });
     }
     const nr = buildRows();
     last_rows = nr;
@@ -598,7 +611,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                             };
                             // the ground carries the blob shadows; bodies with
                             // a big flat AABB are shadow receivers too
-                            const is_ground = bn[l2][1] > 0.7 and bt[l2] > 3.0;
+                            const is_ground = bn[l2][2] > 0.7 and bt[l2] > 3.0;
                             const shiny: f32 = switch (bk[l2]) {
                                 5 => 0.42, // mesh (car body)
                                 0 => 0.30, // sphere (coin / light)
