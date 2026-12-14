@@ -1002,6 +1002,14 @@ declaration). The row builder generates the disc from the instance's own AABB
 instead, and the seed-7 hash stays 0x10C40DB5022A35A5. Budget measured at the
 busiest frame (44 coins, f=1573): 704 coin rows, 1747 of MAX_ROWS 4096 (43%).
 
+CLOSED (Q15): the traffic car has a real pixel check now (leg 2h). The old "car"
+clause was not one: `probeRow` re-ran the shading law with a fixed normal and
+compared it with its f64 twin (ROWPROBE expected 195,168,126 actual 195,168,127
+— one code of f32/f64 rounding), and the row it took was a tree trunk
+(0x8A5A33), not a car. The cars themselves are drawn correctly: 336 traffic
+rows at frame 205, nearest painted body 29.5 units away, pixel 0 codes off the
+frame's law (bar 2). `--corrupt-car` is the teeth.
+
 The coin is an 8-corner box mesh (24 triangles, x=±0.160, y=±0.426, z=±0.031)
 and this seed never draws it: `fn draw(c: Coin)` returns at `c.y > 180`, and
 300 frames of the gated cart contain no row with the coin colour `0xFFC93C`.

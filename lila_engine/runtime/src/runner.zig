@@ -377,6 +377,16 @@ pub fn main(init: std.process.Init) !void {
             @import("turbo_boot.zig").coin_max = true;
         } else if (std.mem.eql(u8, args[i], "--census")) {
             @import("turbo_boot.zig").census = true;
+        } else if (std.mem.eql(u8, args[i], "--car-probe")) {
+            // Q15: the same face probe, aimed at the traffic bodies by TOKEN
+            @import("turbo_boot.zig").ramp_probe = true;
+            @import("turbo_boot.zig").probe_rgba = 0; // any colour: the 7-body palette
+            @import("turbo_boot.zig").probe_name = "CAR";
+            @import("turbo_boot.zig").probe_err = "E_CAR";
+            @import("turbo_boot.zig").probe_token = @import("turbo_boot.zig").TOK_TRAFFIC;
+            @import("turbo_boot.zig").probe_per = 0;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-car")) {
+            @import("turbo_boot.zig").corrupt_car = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-coin")) {
             @import("turbo_boot.zig").corrupt_coin = true;
         } else if (std.mem.eql(u8, args[i], "--coin-probe")) {
@@ -386,6 +396,7 @@ pub fn main(init: std.process.Init) !void {
             @import("turbo_boot.zig").probe_name = "COIN";
             @import("turbo_boot.zig").probe_err = "E_COIN";
             @import("turbo_boot.zig").probe_token = @import("turbo_boot.zig").TOK_COIN;
+            @import("turbo_boot.zig").probe_per = 16; // the disc is 16 triangles
         } else if (std.mem.eql(u8, args[i], "--corrupt-ramp")) {
             @import("turbo_boot.zig").corrupt_ramp = true;
         } else if (std.mem.eql(u8, args[i], "--dbg-mesh1")) {

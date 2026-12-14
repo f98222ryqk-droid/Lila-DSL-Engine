@@ -158,8 +158,8 @@ cmax="$(grep -oE '^COINMAX inst=[0-9]+' "$OUT/coin_max.log" | cut -d= -f2)"
 corc=$?
 grep -E '^COINSHAPE |^COIN ' "$OUT/coin.log" | sed 's/^/   /'
 [ "$corc" -eq 0 ] || bad "the coin probe failed (exit $corc — 1 no rows, 2 no pixels, 3 colour, 4 shape)"
-cc="$(grep -oE '^COINSHAPE coins=[0-9]+' "$OUT/coin.log" | cut -d= -f2)"
-crows="$(grep -oE '^COINSHAPE coins=[0-9]+ rows=[0-9]+' "$OUT/coin.log" | sed 's/.*rows=//')"
+cc="$(grep -oE '^COINSHAPE items=[0-9]+' "$OUT/coin.log" | cut -d= -f2)"
+crows="$(grep -oE '^COINSHAPE items=[0-9]+ rows=[0-9]+' "$OUT/coin.log" | sed 's/.*rows=//')"
 cper="$(grep -oE 'per=[0-9]+' "$OUT/coin.log" | head -1 | cut -d= -f2)"
 ctot="$(grep -oE 'total=[0-9]+' "$OUT/coin.log" | head -1 | cut -d= -f2)"
 [ -n "$cper" ] && [ "$cper" -eq 16 ] || bad "each coin draws '${cper:-no}' rows, not 16 (a 16-triangle disc, one row each)"
@@ -196,6 +196,42 @@ elif ! grep -q "E_COIN_ABSENT" "$OUT/coin_corrupt.log"; then
     bad "the corrupt coin failed, but without the named error E_COIN_ABSENT"
 else
     echo "   CORRUPT coin rc=$kprc ($(grep -oE 'E_COIN_ABSENT[^[:cntrl:]]*' "$OUT/coin_corrupt.log" | head -1))"
+fi
+
+# ---- 2h. THE TRAFFIC CAR: its rows and its own pixels ------------------
+# The "car" clause in leg 2c is NOT a pixel check: probeRow re-runs the shading
+# law with a fixed normal (0,0,1) and a fixed view, then compares it with an f64
+# twin — it never reads the frame and never looks at a row's geometry. The row
+# it grabs is the first kind-5 row, and at frame 0 that is a TREE TRUNK, rgba
+# 0x8A5A33: ROWPROBE prints expected=195,168,126 actual=195,168,127 worst=1,
+# a one-code rounding difference between the f32 path and the f64 twin. Traffic
+# bodies are the cart's seven-colour palette (0xFF8A3D, 0x4DA8FF, 0xB78BFF,
+# 0x57D9A3, 0xF96BA8, 0xE8ECF2, 0xFFD23F) and none of them is 0x8A5A33, so that
+# clause never measured a car. This leg takes the pixels the traffic rows
+# actually won, at frame 205: 17 bodies, 336 rows, the nearest painted body
+# 29.5 units from the eye.
+echo "== 2h. the traffic car: its rows, and its own pixels"
+"$RUNNER" "$CART" --boot mosaic --seed 7 --frames 206 --car-probe > "$OUT/car.log" 2>&1
+carc=$?
+grep -E '^CARSHAPE |^CAR ' "$OUT/car.log" | sed 's/^/   /'
+[ "$carc" -eq 0 ] || bad "the car probe failed (exit $carc — 1 no rows, 2 no pixels, 3 colour)"
+citems="$(grep -oE '^CARSHAPE items=[0-9]+' "$OUT/car.log" | cut -d= -f2)"
+ccrows="$(grep -oE '^CARSHAPE items=[0-9]+ rows=[0-9]+' "$OUT/car.log" | sed 's/.*rows=//')"
+[ -n "$citems" ] && [ "$citems" -ge 1 ] || bad "the frame holds '${citems:-no}' traffic bodies (need >= 1)"
+[ -n "$ccrows" ] && [ "$ccrows" -ge 12 ] || bad "the draw list holds '${ccrows:-no}' traffic rows (need >= 12: one body is 12 triangles)"
+ccw="$(grep -oE '^CAR rows=[0-9]+ pixels=[0-9]+ .*worst=[0-9]+' "$OUT/car.log" | grep -oE 'worst=[0-9]+' | cut -d= -f2)"
+[ -n "$ccw" ] && [ "$ccw" -le 2 ] || bad "the car's pixel is '${ccw:-none}' codes off the frame's law (bar 2)"
+# TEETH: every traffic body dropped before its rows exist
+"$RUNNER" "$CART" --boot mosaic --seed 7 --frames 206 --car-probe --corrupt-car > "$OUT/car_corrupt.log" 2>&1
+krc=$?
+if [ "$krc" -eq 0 ]; then
+    bad "the corrupt-car run still exited 0 — the car check has no teeth"
+elif ! grep -q "CORRUPT car rows suppressed" "$OUT/car_corrupt.log"; then
+    bad "the corrupt car did not say the sabotage landed (CORRUPT car rows suppressed)"
+elif ! grep -q "E_CAR_ABSENT" "$OUT/car_corrupt.log"; then
+    bad "the corrupt car failed, but without the named error E_CAR_ABSENT"
+else
+    echo "   CORRUPT car rc=$krc ($(grep -oE 'E_CAR_ABSENT[^[:cntrl:]]*' "$OUT/car_corrupt.log" | head -1))"
 fi
 
 # ---- 2b. the shading law ----------------------------------------------

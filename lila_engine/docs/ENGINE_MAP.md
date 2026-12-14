@@ -638,6 +638,50 @@ All of it lives in `runtime/src/engine.zig` and runs inside `frame()`.
   `scene_world`. The parent cell format is `layout.ParentIdx` (`:173`):
   `0` is root, else `((type << 9) | slot) + 1`.
 
+### The traffic car: the check was missing, the picture was right (Q15)
+
+The open defect was "no pixel check for a traffic car", with an earlier attempt
+that sampled a 10x23 box and read the sky. Measured here, in order.
+
+1. **The old "car" clause is not a pixel check at all.** `probeRow`
+   (`runtime/src/turbo_boot.zig`) takes a colour and a roughness, re-runs
+   `shadeHit` with a FIXED normal (0,0,1) and a FIXED view (0,0,-1) at t=40, and
+   compares the result with an f64 twin of the same law. It never reads the
+   frame buffer and never uses a row's geometry.
+2. **And the row it grabs is not a car.** Leg 2c takes the first `kind == 5` row
+   and labels it "car". At frame 0 that row is a TREE TRUNK,
+   `ROWPROBE row=car rgba=0x8A5A33FF expected=195,168,126 actual=195,168,127
+   worst=1`. Traffic bodies are the cart's seven-colour palette
+   (`0xFF8A3D`, `0x4DA8FF`, `0xB78BFF`, `0x57D9A3`, `0xF96BA8`, `0xE8ECF2`,
+   `0xFFD23F`) plus a dark chassis — `0x8A5A33` is the trunk colour, so leg 2c
+   never measured a car in either sense.
+3. **The 126 vs 127 is rounding, not error.** `expected` comes from the f64 twin
+   (`expectByte`) and `actual` from the f32 path (`shadeHit` + tone map); one
+   code of difference on the red channel of a brown albedo is the f32/f64 gap,
+   and the same row's other two channels agree exactly.
+4. **The cars are drawn correctly.** The new `--car-probe` records the pixels the
+   traffic rows actually won (the Q12 recorder, aimed by `TOK_TRAFFIC` with any
+   colour) and re-derives the frame's law for each. Frame 205, seed 7:
+
+```
+CARSHAPE items=17 rows=336 per=19 want=0 total=821 of 4096
+CAR rows=336 pixels=64 row=220 scr=(53,190) d=29.5 got=183,154,114 want=183,154,114 worst=0 tol=2
+```
+
+   17 body instances, 336 triangle rows, and the nearest painted body 29.5 units
+   from the eye matches the law within **0 codes**. Frames 165, 185, 245, 265,
+   400, 500, 600 and 800 were measured the same way: all worst 0. At frame 1200
+   the rows are behind the camera (`E_CAR_NO_PIXELS`), which is why the leg uses
+   frame 205.
+
+5. **Teeth.** `--corrupt-car` drops every instance the `is_car` shape test
+   accepts, before any arm sees it: 5 `CORRUPT car rows suppressed` lines at
+   frame 205, exit 1, `E_CAR_ABSENT: 0 draw-list rows with token 3 at frame 205
+   (any colour)`. Leg 2h asserts the landing, the named error and the count.
+
+So: the car was drawn and shaded correctly; the check was wrong twice over (no
+pixel read, and a tree trunk under the label "car").
+
 ### The coin is a disc, and the row builder makes it (Q14)
 
 Q13 ended with the coin drawn as its 12-triangle plate and the note that a disc
@@ -1127,3 +1171,9 @@ Recorded, not fixed. Each line names the file and the reason.
     the generalised `rampProbe` under their own colours and tokens. Both have a
     leg now (2f, 2g). A future object added with a small token still needs its
     own leg or it will be invisible to both probes.
+19. CLOSED (Q15): the "car" clause of leg 2c never measured a car — it re-ran
+    the shading law with a fixed normal and compared it with its f64 twin, and
+    the row it took (first kind 5) was a tree trunk, `0x8A5A33`. Traffic bodies
+    are the seven-colour palette and are now measured by their own rows and
+    pixels in leg 2h (336 rows, worst 0 at frame 205), with `--corrupt-car` as
+    the teeth.

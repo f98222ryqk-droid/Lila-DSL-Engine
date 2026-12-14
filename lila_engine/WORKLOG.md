@@ -3575,3 +3575,34 @@ closed to it.
    asserts.
 9. The ramp leg is unchanged: `RAMP rows=48 ... worst=0`, and the 300-frame
    baseline hash did not move.
+
+## Q15 — the traffic car: the picture was right, the check was not (2026-12-14)
+
+The open defect was "no pixel check for a traffic car; an earlier attempt
+sampled the wrong place and read the sky". Measured, in order:
+
+1. **The old clause is not a pixel check.** `probeRow` re-runs `shadeHit` with a
+   fixed normal (0,0,1) and a fixed view at t=40 and compares it with an f64
+   twin. No frame buffer, no row geometry.
+2. **And its row is a tree trunk.** Leg 2c takes the first kind-5 row and calls
+   it "car": `ROWPROBE row=car rgba=0x8A5A33FF expected=195,168,126
+   actual=195,168,127 worst=1`. `0x8A5A33` is the trunk colour in `draw(tr:
+   Tree)`; traffic bodies are seven palette colours (0xFF8A3D, 0x4DA8FF,
+   0xB78BFF, 0x57D9A3, 0xF96BA8, 0xE8ECF2, 0xFFD23F) plus a dark chassis.
+3. **126 vs 127 is rounding.** f64 `expectByte` against the f32 `shadeHit` +
+   tone map: one code on the red channel, the other two agree exactly.
+4. **The cars are drawn correctly.** `--car-probe` records the pixels the
+   traffic rows won (token TOK_TRAFFIC, any colour) and re-derives the frame's
+   law per pixel. Frame 205, seed 7:
+   `CARSHAPE items=17 rows=336 per=19 want=0 total=821 of 4096`
+   `CAR rows=336 pixels=64 row=220 scr=(53,190) d=29.5 got=183,154,114
+   want=183,154,114 worst=0 tol=2`. Frames 165/185/245/265/400/500/600/800:
+   worst 0 at all of them. Frame 1200: the rows are behind the camera
+   (E_CAR_NO_PIXELS), so the leg uses 205.
+5. **Teeth:** `--corrupt-car` drops every instance the `is_car` shape test
+   accepts — 5 `CORRUPT car rows suppressed` lines at frame 205, exit 1,
+   `E_CAR_ABSENT: 0 draw-list rows with token 3 … (any colour)`.
+6. **GATE:** leg 2h (rows >= 12, bodies >= 1, worst <= 2, the named failure).
+   The coin leg's shape print became `{name}SHAPE items=…` for the generalised
+   probe, and its teeth still read `E_COIN_SHAPE`. Seed 7 is still
+   `0x10C40DB5022A35A5`; no existing pixel check moved.

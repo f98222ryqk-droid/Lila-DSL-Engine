@@ -71,6 +71,11 @@ pub var probe_err: []const u8 = "E_RAMP";
 /// 0 = the colour alone names the rows (the ramp); TOK_COIN = only the coin's
 /// own rows count, so the 0xFFC93CFF sparks cannot stand in for it.
 pub var probe_token: u16 = 0;
+/// rows per item that the shape check demands (0 = no shape check): the coin
+/// is 16 triangles = 16 rows; a traffic body is a 12-triangle mesh whose array
+/// cell count doubles it to 24, and a truck draws more than one body instance,
+/// so the car leg only counts.
+pub var probe_per: u32 = 0;
 /// the probe's verdict: 0 ok, 1 no rows, 2 no pixels, 3 colour. The RUNNER
 /// exits with it AFTER the frame's picture is written, so a failure keeps its
 /// evidence (.ppm) beside the named error.
@@ -84,6 +89,8 @@ pub var corrupt_coin: bool = false;
 /// frame's coin count for the row budget.
 pub var coin_box: bool = false;
 pub var coin_max: bool = false;
+/// Q15 lever: every traffic body skipped before its rows exist.
+pub var corrupt_car: bool = false;
 /// Q13: print the live entity counts at every 300th frame, so a claim about
 /// "never spawned / never drawn" is a number, not a reading of one window.
 pub var census: bool = false;
@@ -102,6 +109,30 @@ pub fn coinInstances() u32 {
         const lh = [3]f32{ (bb[3] - bb[0]) * 0.5, (bb[4] - bb[1]) * 0.5, (bb[5] - bb[2]) * 0.5 };
         const maxe = @max(lh[0], @max(lh[1], lh[2]));
         if (maxe > 0.4 and maxe < 1.0) k += 1;
+    }
+    return k;
+}
+
+/// Q15: the traffic bodies the frame's mesh list holds, by the same is_car shape
+/// test the row builder uses to tag them.
+pub fn trafficInstances() u32 {
+    const n = dl.meshCount();
+    const inst = dl.meshRawPtr();
+    var k: u32 = 0;
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const mi = inst[i];
+        const bb = meshAabbOf(mi.v_arr) orelse continue;
+        const lh = [3]f32{ (bb[3] - bb[0]) * 0.5, (bb[4] - bb[1]) * 0.5, (bb[5] - bb[2]) * 0.5 };
+        const maxe = @max(lh[0], @max(lh[1], lh[2]));
+        const asa = @abs(q88(c.sinA(@intCast(mi.yaw & 0x0FFF))));
+        const aca = @abs(q88(c.cosA(@intCast(mi.yaw & 0x0FFF))));
+        const hy = asa * lh[0] + aca * lh[1];
+        const cx = q88(mi.mx);
+        const cy = q88(mi.my);
+        const cz = q88(mi.mz);
+        if (maxe > 1.1 and maxe < 5.0 and hy < 0.95 and
+            distCam(cx, cy, cz) > @sqrt(lh[0] * lh[0] + lh[1] * lh[1] + lh[2] * lh[2]) + 0.25) k += 1;
     }
     return k;
 }
@@ -154,7 +185,7 @@ const TOK_OTHER: u16 = 1;
 /// it is the same tag on the bound row the revert lever emits, so the probe
 /// measures the same object on both arms. DEBUG ONLY — never hashed.
 const TOK_INST: u16 = 1024;
-const TOK_TRAFFIC: u16 = 3;
+pub const TOK_TRAFFIC: u16 = 3;
 const TOK_RAMP: u16 = 4;
 pub const TOK_COIN: u16 = 5;
 
@@ -233,6 +264,18 @@ fn meshAabbOf(v_arr: u16) ?[6]f32 {
     aabb[v_arr] = .{ mn[0], mn[1], mn[2], mx[0], mx[1], mx[2] };
     aabb_ok[v_arr] = true;
     return aabb[v_arr];
+}
+
+/// Q15: the shape test buildRows uses for `is_car`, available as a predicate.
+fn is_car_shape(mi: dl.MeshInstance) bool {
+    const bb = meshAabbOf(mi.v_arr) orelse return false;
+    const lh = [3]f32{ (bb[3] - bb[0]) * 0.5, (bb[4] - bb[1]) * 0.5, (bb[5] - bb[2]) * 0.5 };
+    const maxe = @max(lh[0], @max(lh[1], lh[2]));
+    const asa = @abs(q88(c.sinA(@intCast(mi.yaw & 0x0FFF))));
+    const aca = @abs(q88(c.cosA(@intCast(mi.yaw & 0x0FFF))));
+    const hy = asa * lh[0] + aca * lh[1];
+    return maxe > 1.1 and maxe < 5.0 and hy < 0.95 and
+        distCam(q88(mi.mx), q88(mi.my), q88(mi.mz)) > @sqrt(lh[0] * lh[0] + lh[1] * lh[1] + lh[2] * lh[2]) + 0.25;
 }
 
 fn meshletWord(center: f32, radius: f32) [3]u32 {
@@ -512,6 +555,10 @@ fn buildRows() u32 {
             continue;
         }
         // Q12 lever: the ramp's rows never reach the list (the probe must fail)
+        if (corrupt_car and is_car_shape(mi)) {
+            std.debug.print("CORRUPT car rows suppressed f={d} i={d}\n", .{ cur_frame, i });
+            continue;
+        }
         if (corrupt_ramp and mi.rgba == 0xFF9F1CFF) {
             std.debug.print("CORRUPT ramp rows suppressed f={d} i={d}\n", .{ cur_frame, i });
             continue;
@@ -1232,12 +1279,16 @@ fn rampProbe(
     var i: u32 = 0;
     while (i < nr) : (i += 1) {
         const r0 = rows[i];
-        if (r0.rgba != probe_rgba) continue;
+        if (probe_rgba != 0 and r0.rgba != probe_rgba) continue;
         if (probe_token != 0 and r0.token != probe_token) continue;
         rows_count += 1;
     }
     if (rows_count == 0) {
-        std.debug.print("{s}_ABSENT: 0 draw-list rows of the colour 0x{X:0>8} at frame {d} (corrupt_ramp={})\n", .{ probe_err, probe_rgba, cur_frame, corrupt_ramp });
+        if (probe_rgba == 0) {
+            std.debug.print("{s}_ABSENT: 0 draw-list rows with token {d} at frame {d} (any colour)\n", .{ probe_err, probe_token, cur_frame });
+        } else {
+            std.debug.print("{s}_ABSENT: 0 draw-list rows of the colour 0x{X:0>8} at frame {d} (corrupt_ramp={})\n", .{ probe_err, probe_rgba, cur_frame, corrupt_ramp });
+        }
         ramp_rc = 1;
         return;
     }
@@ -1245,11 +1296,13 @@ fn rampProbe(
     // disc is 16 triangles -> 16 rows per coin. The old 12-triangle plate gave
     // 24 rows and the axis-aligned bound arm gives 1: the count names the shape.
     if (probe_token != 0) {
-        const coins = coinInstances();
+        const coins = if (probe_token == TOK_COIN) coinInstances() else trafficInstances();
         const per: u32 = if (coins == 0) 0 else rows_count / coins;
-        std.debug.print("COINSHAPE coins={d} rows={d} per={d} want=16 total={d} of {d}\n", .{ coins, rows_count, per, nr, MAX_ROWS });
-        if (coins == 0 or rows_count != coins * 16) {
-            std.debug.print("E_COIN_SHAPE: {d} coin rows for {d} coins = {d} rows each, not 16 (the disc is 16 triangles, one row each; the old plate was 24 rows, the box arm 1)\n", .{ rows_count, coins, per });
+        std.debug.print("{s}SHAPE items={d} rows={d} per={d} want={d} total={d} of {d}\n", .{ probe_name, coins, rows_count, per, probe_per, nr, MAX_ROWS });
+        if (probe_per == 0) {
+            // the car leg counts; its bodies come in more than one piece
+        } else if (coins == 0 or rows_count != coins * probe_per) {
+            std.debug.print("{s}_SHAPE: {d} rows for {d} items = {d} rows each, not {d}\n", .{ probe_err, rows_count, coins, per, probe_per });
             ramp_rc = 4;
             return;
         }
@@ -1598,7 +1651,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                             bb += SKY[2] * (1.15 - 0.25 * vv);
                         } else {
                             last_hits += 1;
-                            if (ramp_probe and ramp_hits < ramp_hx.len and rows[bri[l2]].rgba == probe_rgba and (probe_token == 0 or rows[bri[l2]].token == probe_token)) {
+                            if (ramp_probe and ramp_hits < ramp_hx.len and (probe_rgba == 0 or rows[bri[l2]].rgba == probe_rgba) and (probe_token == 0 or rows[bri[l2]].token == probe_token)) {
                                 ramp_hx[ramp_hits] = x;
                                 ramp_hy[ramp_hits] = y;
                                 ramp_hrow[ramp_hits] = bri[l2];
