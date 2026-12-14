@@ -1664,3 +1664,57 @@ watch, new numbers.
 the value stack does not grow: 511/512/513 spawns then carry exact arguments,
 and the silent-drop class closes for good. The 512-cell latch stays as a
 backstop for deep expression nesting.
+
+## SLICE (2026-12-14) — Q9: one area per cart was a latent limit
+
+### What the law really was
+
+An area is an entity property (`area: w, h` → `ui_area_w/h`, plus
+`ui_on_enter/leave`), and `areaPass` already walked EVERY area box each
+frame. What it did not have was an inside edge per box: `signal.in_area` was
+ONE bit per candidate entity (`u8`), shared by every box.
+
+Measured with `--probe` (`area:` lines, 60 frames):
+
+| cart | box 0 | box 1 | exit |
+|---|---|---|---|
+| `demo/two_areas.lila` (overlapping, mover enters both then leaves) | `enter=1 leave=6` | `enter=5 leave=0` | 0 |
+| `demo/two_areas_apart.lila` (disjoint, one crossing each) | `enter=27 leave=24` | `enter=24 leave=27` | 0 |
+| `demo/move_slide.lila` (one box) | `enter=1 leave=1 last=0` | — | 0 |
+
+So the answer to "what happens with a second area today" is: **nothing
+refuses or crashes** — the boxes share the bit, the second box loses its
+crossings, and once a mover is inside only one box the pair emits a false
+enter/leave EVERY frame. Silent, exit 0, no message.
+
+### The decision: allow several, with a named cap of 32
+
+Cheap, and it moves no hashed byte: `signal.zig` has always lived outside
+`c.mem` for exactly this reason. The latch is a `u32` bitmask per candidate
+and box *k* (dense index, slot order) owns bit *k*, so 32 boxes are the
+natural width; a per-pair byte array would be 32 KB. A scene-graph area
+model would be a much bigger change than the cart format needs.
+
+- `signal.in_area`: `[N]u8` → `[N]u32`.
+- `engine`: a prepass builds the dense box list; `MAX_AREAS = 32`;
+  `--area-cap N` can only shrink it; `c.area_overflow` latches the count;
+  `frame()` stops right after `areaPass()` (no partial frame).
+- `runner`: `areas: OVERFLOW latched (N area boxes requested, cap 32) — the
+  inside latch is one bit per box, so a box above the cap would never fire
+  enter/leave; a cart may declare at most 32 area box(es)` → **exit 7**.
+
+Measured after: `two_areas` **1/1 and 1/1**, `two_areas_apart` **1/1 and
+1/1**, `move_slide` unchanged (`slot=0 enter=1 leave=1 last=0`), all exit 0.
+`demo/many_areas.lila` (33 boxes) → exit 7, `(33 area boxes requested, cap
+32)`. `--area-cap 1` on `two_areas` → exit 7, `(2 area boxes requested, cap
+1)`, and no `area:` line.
+
+### Proof
+
+`scripts/test_two_areas.sh` — **10 checks ALL GREEN**: the lever first (its
+`DIAG:` line asserted, then exit 7 by name, then "no area line on the refused
+run"); both cart cases exact; one box unchanged to the character; 33 boxes
+refused by name; teeth last (a temp build with the old shared bit reads
+`1/6` and `5/0`, so check 1 would fail by name).
+
+Nothing hashed moved: state gate 90/90 + 9/9, seed 7 `0x10C40DB5022A35A5`.

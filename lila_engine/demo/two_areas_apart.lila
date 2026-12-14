@@ -1,0 +1,16 @@
+// demo/two_areas_apart.lila — Q9 control: two DISJOINT area boxes, same mover.
+// The mover starts inside box A (100..140) and walks right into box B
+// (160..200). Disjoint boxes cross one after the other, which the per-entity
+// inside latch already handles — this cart is the "old law is fine" control.
+game { title: "AREAS APART" width: 320 height: 240 wrap: false  capacity { entities: 16 } }
+entity Stroller { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Zone { x: fixed  y: fixed  vx: fixed  vy: fixed }
+global { tick: u16 = 0 }
+fn init() {
+  spawn Stroller { x: 105.0, y: 105.0, vx: 0.0, vy: 0.0, size: 8, 8 };
+  spawn Zone { x: 100.0, y: 100.0, vx: 0.0, vy: 0.0, area: 40, 20 };
+  spawn Zone { x: 160.0, y: 100.0, vx: 0.0, vy: 0.0, area: 40, 20 };
+}
+fn update() { tick += 1; }
+fn update(e: Stroller) { if tick > 10 { e.vx = 2.0; } }
+fn draw() { }

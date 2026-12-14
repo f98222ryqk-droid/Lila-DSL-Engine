@@ -3381,3 +3381,24 @@ so **60 of 90 hashes and 6 of 9 snapshots** would be re-recorded. It buys:
 spawns no longer touch the value stack, so 511/512/513 carry exact arguments
 and the silent-drop class closes; the 512-cell latch remains for expression
 depth.
+
+## Q9 — one area per cart was a latent limit (2026-12-14)
+
+**Measured before.** `areaPass` walked every box already; the latch
+`signal.in_area` was one shared bit per candidate entity. Two overlapping
+boxes with a mover that enters both and leaves: box 0 `enter=1 leave=6`, box 1
+`enter=5 leave=0` (want 1/1). Two disjoint boxes: 27/24 and 24/27 (want 1/1).
+One box (`move_slide`): 1/1, correct. Exit 0 and no message in every case.
+
+**Fix.** One inside bit per box: `in_area` is a `u32` bitmask (box *k* = bit
+*k*, dense slot order), a prepass lists the boxes, `MAX_AREAS = 32` with a
+named refusal above it (`areas: OVERFLOW latched (N area boxes requested, cap
+32)`, exit 7) and a `--area-cap N` lever. `signal.zig` lives outside `c.mem`,
+so no hashed byte moved.
+
+**After.** `two_areas` 1/1 and 1/1; `two_areas_apart` 1/1 and 1/1;
+`move_slide` unchanged; 33 boxes exit 7; `--area-cap 1` exit 7 by name.
+
+**Proof.** `scripts/test_two_areas.sh` 10 checks ALL GREEN, with the teeth: a
+temp build carrying the old shared bit reads 1/6 and 5/0 and fails check 1 by
+name. State gate 90/90 + 9/9, seed 7 unchanged.

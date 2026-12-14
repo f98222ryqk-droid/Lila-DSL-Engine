@@ -1,0 +1,42 @@
+// demo/many_areas.lila — Q9 over-cap probe: 33 area boxes (cap 32).
+game { title: "MANY AREAS" width: 320 height: 240 wrap: false capacity { entities: 64 } }
+entity Stroller { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Zone { x: fixed  y: fixed  vx: fixed  vy: fixed }
+fn init() {
+  spawn Stroller { x: 1.0, y: 1.0, vx: 0.0, vy: 0.0, size: 8, 8 };
+  spawn Zone { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 8.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 16.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 24.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 32.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 40.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 48.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 56.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 64.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 72.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 80.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 88.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 96.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 104.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 112.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 120.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 128.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 136.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 144.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 152.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 160.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 168.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 176.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 184.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 192.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 200.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 208.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 216.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 224.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 232.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 240.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 248.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+  spawn Zone { x: 256.0, y: 0.0, vx: 0.0, vy: 0.0, area: 4, 4 };
+}
+fn update() { }
+fn draw() { }

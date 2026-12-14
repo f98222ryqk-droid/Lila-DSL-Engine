@@ -208,6 +208,10 @@ pub fn frame() void {
     } // sub-step loop
 
     areaPass();
+    // v97 Q9: the area pass's cap is HARD. A box beyond it would never fire
+    // enter/leave, so the frame stops here — no partial frame — and the runner
+    // fails the run by name.
+    if (c.area_overflow != 0) return;
 
     // ---------------- v92 6.4: world transform (OutArena plane) ----------------
     // Runs AFTER the position pass. Local positions in SimArena are never
@@ -1029,50 +1033,90 @@ pub fn dumpRay() void {
     }
 }
 
+/// v97 Q9: the area pass's cap. The inside latch is a u32 bitmask, so a cart
+/// may declare at most this many area boxes; the runner's `--area-cap N` lever
+/// can only shrink it. Never hashed.
+pub const MAX_AREAS: u32 = 32;
+pub var max_areas_override: u32 = 0;
+/// the dense area list for THIS frame (slot order). Module state, never hashed.
+var area_slots: [MAX_AREAS]u32 = undefined;
+
+pub fn areaCap() u32 {
+    return if (max_areas_override != 0 and max_areas_override < MAX_AREAS)
+        max_areas_override
+    else
+        MAX_AREAS;
+}
+
 /// v92 6.21: area signals. Per area entity, test every positioned entity's
-/// AABB once per frame; call on_enter/on_leave only on a crossing. The
-/// inside bit is per candidate entity (one area in the gate).
+/// AABB once per frame; call on_enter/on_leave only on a crossing.
+///
+/// v97 Q9: the inside latch is one BIT PER BOX (dense index in slot order),
+/// not one shared bit per candidate. Several areas in one cart now each keep
+/// their own inside edge; two overlapping boxes used to steal each other's
+/// crossings every frame (measured: enter=1 leave=6 on one box, enter=5
+/// leave=0 on the other, where both should read 1/1).
 fn areaPass() void {
-    var at_t: u32 = 0;
-    while (at_t < c.n_entities) : (at_t += 1) {
-        if (c.integCount(at_t) < 2) continue;
-        var aidx = ent.nextLive(at_t, 0);
-        while (aidx != 0xFFFFFFFF) {
-            const aat = at_t * c.MAX_ENT + aidx;
-            const aw = c.ui_area_w[aat] * 256;
-            const ah = c.ui_area_h[aat] * 256;
-            if (aw > 0 and ah > 0) {
-                const ahd = (@as(u32, ent.genOf(at_t, aidx)) << 20) | aidx;
-                const ax = ent.fastLoad(ent.resolveTf(c.integPos(at_t, 0)), ahd);
-                const ay = ent.fastLoad(ent.resolveTf(c.integPos(at_t, 1)), ahd);
-                var bt: u32 = 0;
-                while (bt < c.n_entities) : (bt += 1) {
-                    if (c.integCount(bt) < 2 or bt == at_t) continue;
-                    var bidx = ent.nextLive(bt, 0);
-                    while (bidx != 0xFFFFFFFF) {
-                        const bat = bt * c.MAX_ENT + bidx;
-                        const bhd = (@as(u32, ent.genOf(bt, bidx)) << 20) | bidx;
-                        const bx = ent.fastLoad(ent.resolveTf(c.integPos(bt, 0)), bhd);
-                        const by = ent.fastLoad(ent.resolveTf(c.integPos(bt, 1)), bhd);
-                        const bw = c.ui_w[bat] * 256;
-                        const bh = c.ui_h[bat] * 256;
-                        const inside = bx < ax + aw and bx + bw > ax and by < ay + ah and by + bh > ay;
-                        if (inside and sg.in_area[bat] == 0) {
-                            sg.in_area[bat] = 1;
-                            sg.enter_count[aat] += 1;
-                            sg.area_last[aat] = @bitCast(bhd);
-                            if (c.ui_on_enter[aat] != 0) _ = callUser(c.ui_on_enter[aat] - 1, @bitCast(bhd));
-                        } else if (!inside and sg.in_area[bat] == 1) {
-                            sg.in_area[bat] = 0;
-                            sg.leave_count[aat] += 1;
-                            sg.area_last[aat] = @bitCast(bhd);
-                            if (c.ui_on_leave[aat] != 0) _ = callUser(c.ui_on_leave[aat] - 1, @bitCast(bhd));
-                        }
-                        bidx = ent.nextLive(bt, bidx + 1);
-                    }
-                }
+    c.area_overflow = 0;
+    const cap = areaCap();
+    // prepass: the dense area list. Order = type then slot, which is the order
+    // `--probe` prints the `area:` lines in.
+    var n_areas: u32 = 0;
+    var at_t0: u32 = 0;
+    while (at_t0 < c.n_entities) : (at_t0 += 1) {
+        if (c.integCount(at_t0) < 2) continue;
+        var aidx0 = ent.nextLive(at_t0, 0);
+        while (aidx0 != 0xFFFFFFFF) {
+            const aat0 = at_t0 * c.MAX_ENT + aidx0;
+            if (c.ui_area_w[aat0] > 0 and c.ui_area_h[aat0] > 0) {
+                if (n_areas < cap) area_slots[n_areas] = aat0;
+                n_areas += 1;
             }
-            aidx = ent.nextLive(at_t, aidx + 1);
+            aidx0 = ent.nextLive(at_t0, aidx0 + 1);
+        }
+    }
+    if (n_areas > cap) {
+        // the count requested, not the count kept: the host names the shortfall
+        c.area_overflow = n_areas;
+        return;
+    }
+    var k: u32 = 0;
+    while (k < n_areas) : (k += 1) {
+        const aat = area_slots[k];
+        const at_t = aat / c.MAX_ENT;
+        const aidx = aat - at_t * c.MAX_ENT;
+        const aw = c.ui_area_w[aat] * 256;
+        const ah = c.ui_area_h[aat] * 256;
+        const ahd = (@as(u32, ent.genOf(at_t, @intCast(aidx))) << 20) | aidx;
+        const bit: u32 = @as(u32, 1) << @intCast(k);
+        const ax = ent.fastLoad(ent.resolveTf(c.integPos(at_t, 0)), ahd);
+        const ay = ent.fastLoad(ent.resolveTf(c.integPos(at_t, 1)), ahd);
+        var bt: u32 = 0;
+        while (bt < c.n_entities) : (bt += 1) {
+            if (c.integCount(bt) < 2 or bt == at_t) continue;
+            var bidx = ent.nextLive(bt, 0);
+            while (bidx != 0xFFFFFFFF) {
+                const bat = bt * c.MAX_ENT + bidx;
+                const bhd = (@as(u32, ent.genOf(bt, bidx)) << 20) | bidx;
+                const bx = ent.fastLoad(ent.resolveTf(c.integPos(bt, 0)), bhd);
+                const by = ent.fastLoad(ent.resolveTf(c.integPos(bt, 1)), bhd);
+                const bw = c.ui_w[bat] * 256;
+                const bh = c.ui_h[bat] * 256;
+                const inside = bx < ax + aw and bx + bw > ax and by < ay + ah and by + bh > ay;
+                const was_in = (sg.in_area[bat] & bit) != 0;
+                if (inside and !was_in) {
+                    sg.in_area[bat] |= bit;
+                    sg.enter_count[aat] += 1;
+                    sg.area_last[aat] = @bitCast(bhd);
+                    if (c.ui_on_enter[aat] != 0) _ = callUser(c.ui_on_enter[aat] - 1, @bitCast(bhd));
+                } else if (!inside and was_in) {
+                    sg.in_area[bat] &= ~bit;
+                    sg.leave_count[aat] += 1;
+                    sg.area_last[aat] = @bitCast(bhd);
+                    if (c.ui_on_leave[aat] != 0) _ = callUser(c.ui_on_leave[aat] - 1, @bitCast(bhd));
+                }
+                bidx = ent.nextLive(bt, bidx + 1);
+            }
         }
     }
 }

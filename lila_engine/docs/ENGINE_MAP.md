@@ -345,7 +345,7 @@ imported and called from `vm.zig` (`:15`, `:16`).
 9. **Position pass** — for each type with an integration pair,
    `pos = pos + vel` (masked when the world wraps). An entity with
    `move_and_slide` runs `moveAndSlide` `:803` instead, which owns both axes.
-10. **`areaPass()`** `:951` — area enter and leave callbacks.
+10. **`areaPass()`** `:1052` — area enter and leave callbacks (one inside bit per box).
 11. **`sceneWorldPass()`** `:1015` — world position from the parent chain,
     into `scene_world`.
 12. **`uiLayoutPass()`** `:1182` — vbox/hbox placement, anchors, bar pixels,
@@ -608,10 +608,31 @@ All of it lives in `runtime/src/engine.zig` and runs inside `frame()`.
   sample one pixel per step along `(dx, dy)` up to `dist` and report the
   first solid whose box contains the sample. Writes packed `type*512+slot`
   and the distance.
-- **Areas** — `areaPass` `:951`. For each area entity, test every other
-  positioned entity's AABB. On a crossing it sets the inside latch, counts
-  enter/leave and calls `on_enter`/`on_leave` with the handle. The latch is
-  per candidate entity, so all areas share it.
+- **Areas** — `areaPass` now at `:1052`. A prepass lists every area box
+  (entity with `area_w > 0` and `area_h > 0`) in slot order; then each box is
+  tested against every other positioned entity's AABB. On a crossing it sets
+  THAT BOX's inside bit, counts enter/leave and calls `on_enter`/`on_leave`
+  with the handle.
+
+  **The inside latch is one bit per box** (v97 Q9): `signal.in_area` is a
+  `u32` bitmask per candidate entity, and box *k* owns bit *k*. Before Q9 one
+  shared bit per candidate stood in for all boxes, so two boxes stole each
+  other's crossings: with two overlapping boxes and a mover that enters both
+  and leaves, box 0 read `enter=1 leave=6` and box 1 `enter=5 leave=0` (want
+  1/1 each), and two disjoint boxes read 27/24 and 24/27 (want 1/1). No
+  hashed byte moved: `signal.zig` and the new latch live outside `c.mem`
+  (their own header has always said so), and the state gate stayed 90/90 +
+  9/9.
+
+  **The cap is 32 area boxes** (`engine.MAX_AREAS`, the width of the
+  bitmask) and it is NAMED, not silent: above it the frame stops after the
+  prepass and the runner prints `areas: OVERFLOW latched (N area boxes
+  requested, cap 32) … a cart may declare at most 32 area box(es)` and exits
+  **7**. `--area-cap N` is the runner's lever; it can only shrink the cap, so
+  a gate can prove the refusal on a cart that otherwise passes. Why a cap at
+  all: one bit per box keeps the latch in module memory (no hashed byte), a
+  per-pair byte array would be 32 KB and a scene-graph area model is a bigger
+  change than the cart format needs.
 - **Scene tree** — `sceneWorldPass` `:1015`. Sums the local positions of up
   to 16 live ancestors, adds the entity's own position, writes
   `scene_world`. The parent cell format is `layout.ParentIdx` (`:173`):
@@ -769,7 +790,7 @@ ZIG=$HOME/.local/zig/zig scripts/test_move_slide.sh
 | Add or change an opcode | `spec/render_spec.toml`, then `cargo build` in `compiler/` (regenerates `compiler/src/gen_opcodes.rs`), then the emit arm in `compiler/src/codegen.rs` and the dispatch arm in `runtime/src/vm.zig`. Add the AOT arm in `compiler/src/opt/cbackend.rs` when the tier needs it. |
 | Change a language statement | `compiler/src/lexer.rs`, `compiler/src/parser.rs`, `compiler/src/ast.rs` (`Stmt` `:509`), `compiler/src/checker/stmt.rs`, `compiler/src/codegen.rs`. |
 | Add a `spawn` directive | `compiler/src/parser.rs:2713` (the init list), `compiler/src/codegen.rs:646` (the directive-to-cell table), the cell in `runtime/src/core.zig`, and the pass that reads it in `runtime/src/engine.zig`. |
-| Change the frame order or a gameplay pass | `runtime/src/engine.zig:86` `frame()`, plus `moveAndSlide` `:803`, `areaPass` `:951`, `sceneWorldPass` `:1015`, `uiLayoutPass` `:1182`. |
+| Change the frame order or a gameplay pass | `runtime/src/engine.zig:86` `frame()`, plus `moveAndSlide` `:803`, `areaPass` `:1052`, `sceneWorldPass` `:1015`, `uiLayoutPass` `:1182`. |
 | Change the renderer | `runtime/src/render.zig` (stream), `runtime/src/drawlist.zig` (instances), `runtime/src/drawq_plane.zig` (rows), `runtime/src/mosaic.zig` (prim math), `runtime/src/lila_mosaic.zig` (bridge), `runtime/src/present.zig` (pixels). |
 | Change memory layout | `runtime/src/engine_config.zig` (knobs), `runtime/src/core.zig` (bases), then `runtime/src/layout.zig` `legacyDefault` — its comptime pin catches drift. Run `scripts/test_state_gate.sh`; a moved hashed byte fails it. |
 | Change the cartridge format | `compiler/src/libyte.rs` and `runtime/src/loader.zig` together, then `lilac disasm` a demo and run `scripts/test_state_gate.sh`. |

@@ -109,8 +109,10 @@ spawn Mov { x: 0.0, y: 0.0, vx: 1.0, vy: 0.0, scale: 1.0, parent: root };
   with `stack: OVERFLOW latched (value stack full at 512 of 512 cells)` — it
   never runs on dropped values. Measured boundary: 501 spawns plus an 11-cell
   probe spawn fits (peak 512); 502 refuses.
-- One area per cart is the tested case. Overlapping areas share the inside
-  latch, so do not rely on two areas in one cart.
+- A cart may declare at most **32 area boxes** (`area: w, h` entities). Each
+  box keeps its own inside edge, so overlapping and disjoint boxes all count
+  their own enter/leave. Above 32 the run refuses by name (`areas: OVERFLOW
+  latched (N area boxes requested, cap 32)`, exit 7) — never a dead box.
 - The label font covers A–Z, 0–9, space, `.`, `-`, `:`, `%`. Lowercase and
   other symbols draw the fallback swatch.
 - PPM sprites are flat colour. They are axis-aligned rectangles; rotation

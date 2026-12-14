@@ -399,6 +399,12 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
             engine.max_solids_override = std.fmt.parseInt(u32, args[i], 10) catch 0;
             std.debug.print("DIAG: solids cap overridden to {d} (--max-solids; engine MaxSolids {d})\n", .{ engine.solidCap(), engine.MaxSolids });
+            } else if (std.mem.eql(u8, args[i], "--area-cap") and i + 1 < args.len) {
+            // v97 Q9 the gate's lever: shrink the area-box cap for THIS run, so
+            // a cart that passes at the real cap must be refused BY NAME
+            i += 1;
+            engine.max_areas_override = std.fmt.parseInt(u32, args[i], 10) catch 0;
+            std.debug.print("DIAG: area cap overridden to {d} (--area-cap; engine MAX_AREAS {d})\n", .{ engine.areaCap(), engine.MAX_AREAS });
 
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;
@@ -1352,6 +1358,13 @@ pub fn main(init: std.process.Init) !void {
     if (c.solids_overflow != 0) {
         std.debug.print("solids list: OVERFLOW latched ({d} solids requested, cap {d}) — the flat solids list is full; a solid beyond the cap would be dropped from collision and rays\n", .{ c.solids_overflow, engine.solidCap() });
         std.process.exit(5);
+    }
+
+    // v97 Q9: an area box beyond the cap would NEVER fire enter/leave (the
+    // inside latch is one bit per box), so the run fails by name, exit 7.
+    if (c.area_overflow != 0) {
+        std.debug.print("areas: OVERFLOW latched ({d} area boxes requested, cap {d}) — the inside latch is one bit per box, so a box above the cap would never fire enter/leave; a cart may declare at most {d} area box(es)\n", .{ c.area_overflow, engine.areaCap(), engine.areaCap() });
+        std.process.exit(7);
     }
 
     // v78 STAGED-B: the overflow latch FAILS THE RUN (docs/OPT_RENDER.md

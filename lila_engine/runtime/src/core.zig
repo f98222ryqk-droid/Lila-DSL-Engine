@@ -1220,6 +1220,11 @@ pub var solids_overflow: u32 = 0;
 /// sp at the FIRST refused push. Module state, never hashed, never snapshotted.
 pub var stack_cap: u32 = 512;
 pub var stack_overflow: u32 = 0;
+/// v97 Q9: the area pass's overflow latch. 0 = clean; else the number of area
+/// BOXES the frame found (more than engine.areaCap()). The inside latch is one
+/// bit per box, so a box beyond the cap would never fire enter/leave. Module
+/// state — never hashed, never snapshotted; the host surfaces it.
+pub var area_overflow: u32 = 0;
 pub var stream_drop_total: u32 = 0; // vertices dropped: vertex budget exceeded
 pub var spawn_denied_total: u32 = 0; // spawns dropped: entity pool / cap full
 /// v92 6.4: spawns whose `parent:` handle was dead at spawn time (the child
