@@ -1603,3 +1603,64 @@ gate **90/90** + **9/9** (seed 7 `0x10C40DB5022A35A5`, no re-record) ·
 `test_forge_fixture.sh` 17 checks PASS · `test_solids_cap.sh` 12 checks PASS ·
 `test_runner_fresh.sh` PASS · `test_loop_spawn_args.sh` **21 checks ALL
 GREEN** · `run_diff.sh --all` **PASS 31, FAIL 0**.
+
+## SLICE (2026-12-14) — Q8d: the tracked wasm twins, and the parked DROP's price
+
+### Measured before (the trap, and why nothing saw it)
+
+Both tracked blobs were `735a5c99…` (345,229 B). The only consumer that runs
+here is `node scripts/wasm_abi_test.mjs` (the same file `v49_negtest.sh` GATE 2
+runs): on the committed pair it printed **`wasm ABI 6 pool + pack addressing:
+241 passed / 0 failed`**, exit 0. So the pair was stale and green at the same
+time — there was no freshness gate for either file.
+
+### Rebuilt (no source change)
+
+`bash scripts/build_engine.sh mem_mb=2` (ReleaseSmall, default profile) writes
+`runtime/wasm.wasm` and copies it to `web/lila.wasm`. Both are now
+**`4075fd25…`, 354,847 B** (+9,618 B).
+
+- Two builds in `runtime/` → byte-identical.
+- A build written elsewhere (`-femit-bin=/tmp/wtest.wasm`, same sources) →
+  byte-identical too: the wasm module does not embed its build path. (The
+  native runner does — that is why its gate checks behaviour, not bytes.)
+
+Commit `251e243` is the two blobs and one ledger line, nothing else.
+
+### Proof after the commit
+
+Clean `git archive 251e243` → `web/lila.wasm` and `runtime/wasm.wasm` both
+`4075fd25…`; `node scripts/wasm_abi_test.mjs` in that archive (with the
+gitignored `lilac` copied in) → **241 passed / 0 failed**. A tree that has
+never seen my working copy loads the committed bytes and passes.
+
+### The gate
+
+`scripts/test_wasm_fresh.sh` — **7 checks ALL GREEN**: the fresh build's sha;
+the twins are one build; `web/lila.wasm` matches a build of these sources;
+`runtime/wasm.wasm` matches; teeth (the pre-refresh blob `735a5c99…`, read from
+`7fd5f80`, differs from the fresh build); teeth (`the committed wasm is older
+than these sources` refuses the old blob by name); functional (the committed
+bytes pass the ABI test, 241/0 — labelled, because the old blob passed it too).
+It reads the committed bytes with `git show`, never the working tree.
+
+### The parked root fix (the DROP): its exact price, for Sanad
+
+**What moves.** One `OP_DROP` after each statement `spawn`, i.e. the decoded
+CODE region only. Measured in the Q3 slice on `diff_core`: the frame-0
+snapshot differs by **121 bytes, all inside `.code`** (base 0xB0000) from
+instruction 109; entity rows and globals are byte-identical.
+
+**Which goldens.** `runtime/state_golden.txt` holds 3 carts × 30 samples =
+**90 hashes**; `runtime/snapshot_golden.txt` holds 3 carts × 3 frames =
+**9 snapshots**. Statement spawns in those carts: `diff_core` 2,
+`test_states_fixture` 1, `micro` **0** — `micro`'s code bytes cannot change, so
+its chain cannot move. The re-record is therefore **60 of 90 hashes and 6 of 9
+snapshots** (derived from the cart sources; `diff_core`'s move is the measured
+121 bytes). The gate keeps its shape: same 90/90 + 9/9 counts, same seed-7
+watch, new numbers.
+
+**What it buys.** A call may spawn as many times as the entity cap allows and
+the value stack does not grow: 511/512/513 spawns then carry exact arguments,
+and the silent-drop class closes for good. The 512-cell latch stays as a
+backstop for deep expression nesting.

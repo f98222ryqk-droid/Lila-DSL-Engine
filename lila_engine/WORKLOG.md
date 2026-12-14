@@ -3353,3 +3353,31 @@ corruption further away.
 re-record; `run_diff.sh --all` 31/31.
 
 **v97 wasm refresh:** the tracked `web/lila.wasm` + `runtime/wasm.wasm` were older than the sources; rebuilt from HEAD (sha256 `4075fd25…`, byte-identical across two builds and to a temp-path build), one build, one copy.
+
+## Q8d — the tracked wasm twins, and the parked DROP's price (2026-12-14)
+
+**Before.** `web/lila.wasm` + `runtime/wasm.wasm` were both `735a5c99…`,
+345,229 B. `node scripts/wasm_abi_test.mjs` on the committed pair printed
+`wasm ABI 6 pool + pack addressing: 241 passed / 0 failed`, exit 0 — stale and
+green at once. That test is the only runnable consumer of the blob (v49_negtest
+GATE 2 runs the same file).
+
+**Rebuilt.** `bash scripts/build_engine.sh mem_mb=2` → both `4075fd25…`,
+354,847 B (+9,618 B). Two builds in `runtime/` are byte-identical; a build
+written to a temp path is byte-identical too, so the module is path-independent
+(unlike the native runner). Committed alone as `251e243` — two blobs, one line.
+
+**Proof.** A clean `git archive 251e243` has both blobs at `4075fd25…` and
+passes the ABI test (**241/0**). The gate `scripts/test_wasm_fresh.sh` is
+**7 checks ALL GREEN**, with the teeth: the pre-refresh blob (`735a5c99…` from
+`7fd5f80`) fails `the committed wasm is older than these sources` by name.
+
+**The parked DROP's price (for Sanad).** Moves only the decoded CODE region —
+one `OP_DROP` per statement `spawn`; on `diff_core` that was measured as 121
+bytes, all inside `.code` from instruction 109, with entity rows and globals
+identical. Goldens: 90 hashes + 9 snapshots over 3 carts; the carts with a
+statement spawn are `diff_core` (2) and `test_states_fixture` (1), `micro` (0),
+so **60 of 90 hashes and 6 of 9 snapshots** would be re-recorded. It buys:
+spawns no longer touch the value stack, so 511/512/513 carry exact arguments
+and the silent-drop class closes; the 512-cell latch remains for expression
+depth.
