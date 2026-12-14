@@ -75,7 +75,8 @@ callbacks). Every piece is covered by a gate script and the two hash goldens.
   number cannot change at runtime. `label_scale` is not implemented.
 - **Font covers A-Z, 0-9, space and `. - : %`.** Other glyphs draw a swatch.
 - **PPM sprites are flat colour**, axis-aligned, and ignore rotation.
-- **Solids list is flat, max 256**, rebuilt every frame; no spatial grid.
+- **Solids list is flat, max 1024** (256 before v97), rebuilt every frame;
+  no spatial grid. Over the cap is a named refusal (exit 5), not a drop.
 - **Default `engine_config.zig` is MEM_MB=8**, but the goldens were recorded
   with a 2 MB runner. The state gate now builds `mem_mb=2` when no runner
   exists; a plain default build will fail the goldens.
@@ -1355,3 +1356,80 @@ ignored) · state gate **90/90** hashes + **9/9** snapshots (seed 7
 (RG10 0/4608, 19 glyph cases / 15 hits) · `test_mosaic_hdrp.sh` PASS ·
 `test_turbo_rush_mosaic.sh` PASS (2f/2g green) · `test_auto_render.sh` 30
 checks PASS · `test_forge_fixture.sh` **17 checks ALL GREEN**.
+
+## SLICE (2026-12-14) — Q8: the flat solids list says its cap out loud
+
+### The cap, exactly where it was
+
+`runtime/src/engine.zig`: `const MaxSolids = 256` with three static planes —
+`solids: [256][5]i32` (x, y, w, h, rise in pixels, 5120 B), `solids_type`
+(1024 B) and `solids_slot` (1024 B). `buildSolids()` walked every live entity
+and, at the 257th solid, the guard `n_solids < MaxSolids` simply stopped
+writing. Nothing else happened.
+
+### Measured before (no edit, seed-less probe carts)
+
+- 256 plates (255 dummies + 1 target as the LAST entry): `ray: slot=0
+  hit=255 dist=100`, **exit 0**.
+- 300 plates: `ray: slot=0 hit=-1 dist=-1`, **exit 0**, **no message**.
+  The ray can only see the 300th plate, so the miss is the drop: entries
+  257..300 were **silently discarded** — not wrapped, not refused, no crash.
+
+### The fix: raise the cap AND refuse loudly above it
+
+`MaxSolids` is now **1024** (two full 512-slot types). The storage is module
+statics OUTSIDE `c.mem` (28 KB when full), so it is not part of the state
+hash and no golden moves. Above the cap the law is now loud, exactly like the
+drawq ring: `buildSolids()` counts every solid it sees, `c.solids_overflow`
+carries the count requested, `frame()` returns at `engine.zig:167` (before
+rays, movers and the draw), and the runner prints one line and exits **5**:
+
+`solids list: OVERFLOW latched (1025 solids requested, cap 1024) — the flat
+solids list is full; a solid beyond the cap would be dropped from collision
+and rays`
+
+The runner's `--max-solids N` shrinks the cap for one run (prints
+`DIAG: solids cap overridden to N`) so the gate can prove the refusal fires
+on a cart that otherwise passes.
+
+### Measured after
+
+| cart | solids | exit | line |
+|---|---|---|---|
+| `demo/solids_cap.lila` | 300 | 0 | `ray: slot=0 hit=299 dist=100` |
+| same, `--max-solids 300` | 300 | 0 | `hit=299` (cap inclusive) |
+| same, `--max-solids 1` | 300 | **5** | `OVERFLOW latched (300 solids requested, cap 1)` |
+| generated two-type cart | 1024 | 0 | 0 spawns denied, no latch |
+| generated three-type cart | 1025 | **5** | `OVERFLOW latched (1025 solids requested, cap 1024)` |
+| generated one-type cart | 256 | 0 | `hit=255` (unchanged) |
+
+`docs/ENGINE_MAP.md` section 8 now carries the law, the place, the size, the
+28 KB of storage, the exit code and the inclusive boundary;
+`docs/ENGINE_NOTES.md` and the limits list above match it.
+
+### Proof
+
+`scripts/test_solids_cap.sh` — **12 checks, ALL GREEN**: the corruption leg
+first (`--max-solids 1` must exit 5 and name `300 solids requested, cap 1`,
+with the override's own DIAG line asserted before the run), the 300-solid
+payoff (the ray reaches the LAST entry, `hit=299`), the at-cap cart (1024,
+exit 0, 0 spawns denied), one over (1025, exit 5, named) and the inclusive
+boundary (`--max-solids 300` on the same cart, exit 0, `hit=299`).
+
+### Found on the way (NOT fixed, not diagnosed)
+
+A `spawn` written AFTER a 512-iteration `for` loop staged stale arguments:
+the probe's ray printed `o=(503,504) d=(511,1) max=1` instead of the authored
+`o=(0,0) d=(1,0) max=120` (exit 0, 0 spawns denied). The same cart shape with
+299 iterations, or with the probe spawned FIRST, printed the authored values.
+Recorded here only; it is a frontend/staging question for its own slice.
+
+### Gates after the fix
+
+`cargo test --release` **383 + 195 = 578 passed, 0 failed, 2 ignored** · state
+gate **90/90** hashes + **9/9** snapshots (seed 7 `0x10C40DB5022A35A5`, no
+re-record) · `test_fp_rules.sh` PASS · `render_gate.sh --strict` ALL GREEN ·
+`test_opt_render_modern.sh` PASS · `test_mosaic_hdrp.sh` PASS ·
+`test_turbo_rush_mosaic.sh` PASS · `test_auto_render.sh` 30 checks PASS ·
+`test_forge_fixture.sh` 17 checks PASS · `test_solids_cap.sh` **12 checks
+ALL GREEN**.

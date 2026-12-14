@@ -161,6 +161,10 @@ pub fn frame() void {
     // path is bit-identical by construction.
     const t_integ: u64 = if (prof_on) nowNs() else 0;
     buildSolids();
+    // v97: the solids list is a HARD cap. The solids that do not fit would be
+    // dropped from collision and rays, so the frame stops before any of them
+    // is used or drawn: no partial frame, and the runner fails the run by name.
+    if (c.solids_overflow != 0) return;
     raycastPass();
     t = 0;
     while (t < c.n_entities) : (t += 1) {
@@ -791,14 +795,37 @@ pub fn sceneWorldPos(t: u32, idx: u32) [2]i32 {
 // Broad phase: a flat solids list rebuilt from the solid flags each frame
 // (no spatial grid yet). Narrow phase: 1-px substeps along x, then y, so a
 // mover never passes through a solid thinner than its per-frame speed.
-const MaxSolids = 256;
+// v97: 1024 (was 256). A 300-plate scene used to LOSE its 257th..300th
+// solids with no message and exit 0 — a dropped solid is missing collision
+// and missing ray hits, which is corruption, not degradation. The storage is
+// module statics OUTSIDE c.mem (never hashed, never snapshotted), so raising
+// it moves no hash: 1024 entries cost 28 KB (20 B box + 8 B the pair of
+// identifying planes). 1024 = two full 512-slot types, and anything above it
+// is REFUSED BY NAME — the latch below stops the frame and the runner exits
+// non-zero (docs/ENGINE_MAP.md section 8 has the law).
+pub const MaxSolids = 1024;
 var solids: [MaxSolids][5]i32 = undefined; // x, y, w, h, rise in pixels
 var n_solids: u32 = 0;
 var solids_type: [MaxSolids]u32 = undefined;
 var solids_slot: [MaxSolids]u32 = undefined;
 
+/// v97: the runner's `--max-solids N` lever shrinks the effective cap for one
+/// run, so a gate can prove the refusal fires on a cart that otherwise passes.
+/// 0 = no override. Never hashed.
+pub var max_solids_override: u32 = 0;
+
+pub fn solidCap() u32 {
+    return if (max_solids_override != 0 and max_solids_override < MaxSolids)
+        max_solids_override
+    else
+        MaxSolids;
+}
+
 fn buildSolids() void {
     n_solids = 0;
+    c.solids_overflow = 0;
+    const cap = solidCap();
+    var seen: u32 = 0;
     var t: u32 = 0;
     while (t < c.n_entities) : (t += 1) {
         if (c.integCount(t) < 2) continue;
@@ -807,22 +834,27 @@ fn buildSolids() void {
         var idx = ent.nextLive(t, 0);
         while (idx != 0xFFFFFFFF) {
             const at = t * c.MAX_ENT + idx;
-            if (c.ui_solid[at] != 0 and n_solids < MaxSolids) {
-                const h = (@as(u32, ent.genOf(t, idx)) << 20) | idx;
-                solids_type[n_solids] = t;
-                solids_slot[n_solids] = idx;
-                solids[n_solids] = .{
-                    @divTrunc(ent.fastLoad(x_d, h), 256),
-                    @divTrunc(ent.fastLoad(y_d, h), 256),
-                    c.ui_w[at],
-                    c.ui_h[at],
-                    c.ui_slope[at],
-                };
-                n_solids += 1;
+            if (c.ui_solid[at] != 0) {
+                seen += 1;
+                if (n_solids < cap) {
+                    const h = (@as(u32, ent.genOf(t, idx)) << 20) | idx;
+                    solids_type[n_solids] = t;
+                    solids_slot[n_solids] = idx;
+                    solids[n_solids] = .{
+                        @divTrunc(ent.fastLoad(x_d, h), 256),
+                        @divTrunc(ent.fastLoad(y_d, h), 256),
+                        c.ui_w[at],
+                        c.ui_h[at],
+                        c.ui_slope[at],
+                    };
+                    n_solids += 1;
+                }
             }
             idx = ent.nextLive(t, idx + 1);
         }
     }
+    // the count requested, not the count kept: the host names the shortfall
+    if (seen > cap) c.solids_overflow = seen;
 }
 
 /// Top surface of a (possibly sloped) solid at world x. A positive rise

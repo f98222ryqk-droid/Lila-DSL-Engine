@@ -1,0 +1,18 @@
+// v97 Q8 solids-cap probe: 300 plates (299 in a loop, the 300th last in the
+// list) and one ray aimed at that 300th plate. The plate is the LAST entry of
+// the flat solids list, so its hit is the proof that entry 300 is present:
+//   ray: slot=0 hit=299 dist=100    -> the 300th solid is in the list
+//   ray: slot=0 hit=-1  dist=-1     -> entry 300 was dropped (MaxSolids 256)
+// --max-solids 1 turns the same cart into the refusal leg (exit 5, named).
+game { title: "SOLIDS-CAP"  width: 320  height: 240  wrap: false  capacity { entities: 512 } }
+entity Wall  { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Probe { x: fixed  y: fixed  vx: fixed  vy: fixed }
+fn init() {
+  // 299 plates away from the ray's path (y = 200), then the target plate.
+  for (i: 0..299) { spawn Wall { x: fixed(i), y: 200.0, vx: 0.0, vy: 0.0, size: 1, 1, solid: true }; }
+  spawn Wall { x: 100.0, y: 0.0, vx: 0.0, vy: 0.0, size: 4, 4, solid: true };
+  // one ray along y = 0 from x = 0 to x = 120: only the target plate is on it
+  spawn Probe { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, size: 1, 1, ray: 0, 0, 1, 0, 120 };
+}
+fn update() { }
+fn draw() { }

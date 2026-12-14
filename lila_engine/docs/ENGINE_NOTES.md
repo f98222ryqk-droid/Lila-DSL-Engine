@@ -98,8 +98,11 @@ spawn Mov { x: 0.0, y: 0.0, vx: 1.0, vy: 0.0, scale: 1.0, parent: root };
 
 ## Known limits
 
-- The solids list is flat and holds at most 256 solids. The engine rebuilds
-  it every frame. There is no spatial grid.
+- The solids list is flat and holds at most **1024** solids (256 before
+  v97). The engine rebuilds it every frame. There is no spatial grid. One
+  solid too many is a NAMED refusal (`solids list: OVERFLOW latched (N
+  solids requested, cap 1024)`, exit 5), never a silent drop — see
+  `docs/ENGINE_MAP.md` section 8.
 - One area per cart is the tested case. Overlapping areas share the inside
   latch, so do not rely on two areas in one cart.
 - The label font covers A–Z, 0–9, space, `.`, `-`, `:`, `%`. Lowercase and

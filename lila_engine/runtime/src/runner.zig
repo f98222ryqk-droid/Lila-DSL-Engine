@@ -387,6 +387,12 @@ pub fn main(init: std.process.Init) !void {
             // v95 the gate's lever: every HUD glyph row still lands, with NO
             // ink in its bits — the text arm must draw nothing
             @import("turbo_boot.zig").corrupt_glyph = true;
+        } else if (std.mem.eql(u8, args[i], "--max-solids") and i + 1 < args.len) {
+            // v97 the gate's lever: shrink the flat solids cap for THIS run,
+            // so a cart that passes at the real cap must be refused BY NAME
+            i += 1;
+            engine.max_solids_override = std.fmt.parseInt(u32, args[i], 10) catch 0;
+            std.debug.print("DIAG: solids cap overridden to {d} (--max-solids; engine MaxSolids {d})\n", .{ engine.solidCap(), engine.MaxSolids });
 
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;
@@ -1324,6 +1330,14 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
         }
+    }
+
+    // v97: the flat solids list's overflow latch FAILS THE RUN, exactly like
+    // the drawq ring below: a solid beyond the cap is dropped from collision
+    // and from rays, and a silent drop is corruption, not degradation.
+    if (c.solids_overflow != 0) {
+        std.debug.print("solids list: OVERFLOW latched ({d} solids requested, cap {d}) — the flat solids list is full; a solid beyond the cap would be dropped from collision and rays\n", .{ c.solids_overflow, engine.solidCap() });
+        std.process.exit(5);
     }
 
     // v78 STAGED-B: the overflow latch FAILS THE RUN (docs/OPT_RENDER.md

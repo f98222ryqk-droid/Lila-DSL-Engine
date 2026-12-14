@@ -1210,6 +1210,10 @@ pub var last_error: i32 = 0; // loader rc of the most recent load attempt
 // error (drawq_bridge_rc carries it). The host surfaces these LOUDLY.
 pub var drawq_overflow_slot: i32 = -1;
 pub var drawq_bridge_rc: i32 = 0;
+/// v97: the flat solids list's overflow latch. 0 = clean; else the number of
+/// solids the frame asked for (more than engine.solidCap()). Module state —
+/// never hashed, never snapshotted; the host surfaces it and fails the run.
+pub var solids_overflow: u32 = 0;
 pub var stream_drop_total: u32 = 0; // vertices dropped: vertex budget exceeded
 pub var spawn_denied_total: u32 = 0; // spawns dropped: entity pool / cap full
 /// v92 6.4: spawns whose `parent:` handle was dead at spawn time (the child

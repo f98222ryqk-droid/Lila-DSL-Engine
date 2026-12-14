@@ -559,10 +559,25 @@ then for each UI entity:
 
 All of it lives in `runtime/src/engine.zig` and runs inside `frame()`.
 
-- **Solids** — `buildSolids` `:752`. Scans every live entity with a solid
+- **Solids** — `buildSolids` `:824`. Scans every live entity with a solid
   cell and stores `{x, y, w, h, rise}` in pixels. The list is flat, holds at
-  most 256 entries (`MaxSolids` `:746`) and is rebuilt every frame. There is
+  most 1024 entries (`MaxSolids` `:806`) and is rebuilt every frame. There is
   no spatial grid for it.
+  **The cap is a hard limit and it is loud** (v97): the scan counts every
+  solid it finds, and when the count is larger than the cap the frame sets
+  `c.solids_overflow` and RETURNS at `engine.zig:167` — before the solids are
+  used by rays or movers and before anything is drawn. The runner then prints
+  `solids list: OVERFLOW latched (N solids requested, cap 1024)` and exits
+  **5**; a host reads `solids_overflow` (0 = clean) and fails the run. A
+  solid that does not fit is never silently dropped: entry 1025 is refused,
+  entry 1024 is kept (the boundary is inclusive).
+  The storage is module statics OUTSIDE `c.mem` (`solids` 1024×20 B +
+  `solids_type` + `solids_slot` = 28 KB), so the cap is not part of the
+  state hash and no golden moves when it changes. It was 256 before v97 and
+  a 300-plate cart silently lost its 257th..300th solids (`exit 0`, no
+  message). `demo/solids_cap.lila` is the probe: its ray reaches the LAST
+  list entry (`hit=299`). `--max-solids N` on the runner shrinks the cap for
+  one run (a gate lever, prints a `DIAG:` line).
 - **move_and_slide** — `moveAndSlide` `:803`. Runs instead of the generic
   integrator when the entity sets `move_and_slide`. It adds gravity to `vy`,
   then moves one pixel per substep on x and then on y, and stops flush

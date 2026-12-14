@@ -3235,3 +3235,41 @@ byte-identical; the external-buffer forge from a foreign working directory.
 `scripts/gen_v62_fixture_multirig.py` and `scripts/multirig_probe.c`, absent
 from the zip), and the demo's cart draws nothing — an idle sidecar — so its
 proof is the forge bytes, not a frame.
+
+## Q8 — the flat solids list's cap (2026-12-14)
+
+**Where it was.** `runtime/src/engine.zig`: `const MaxSolids = 256`, three
+static planes (`solids: [256][5]i32` = x,y,w,h,rise; `solids_type`;
+`solids_slot`). `buildSolids()` guarded its write with `n_solids < MaxSolids`.
+
+**Measured before.** A 300-plate probe cart (one ray aimed at the LAST plate)
+printed `ray: slot=0 hit=-1 dist=-1` and exited **0** with no message; the same
+cart with 256 plates printed `hit=255` and exited 0. So the 257th..300th
+solids were **dropped silently** — no wrap, no refusal, no crash.
+
+**Fix.** `MaxSolids` = **1024** (two full 512-slot types; 28 KB of module
+statics outside `c.mem`, so nothing hashed moves) and, above the cap, a named
+refusal in the drawq ring's style: `buildSolids()` counts every solid,
+`c.solids_overflow` carries the count requested, `frame()` returns before
+rays/movers/draw, and the runner prints
+`solids list: OVERFLOW latched (N solids requested, cap 1024)` and exits **5**.
+`--max-solids N` is the gate's lever (prints a `DIAG:` line).
+
+**Measured after.** 300 plates: exit 0, `hit=299` (the last entry is real).
+1024: exit 0, 0 spawns denied, no latch. 1025: exit 5, the named line.
+`--max-solids 300` on the demo: exit 0 (inclusive). `--max-solids 1`: exit 5,
+`(300 solids requested, cap 1)`.
+
+**Proof.** `scripts/test_solids_cap.sh`, **12 checks, ALL GREEN**, corruption
+leg first (the override is asserted landed before the run, and the refusal is
+matched by name).
+
+**Docs.** `docs/ENGINE_MAP.md` section 8 (the place, the size, the law, the
+exit code, the inclusive boundary), `docs/ENGINE_NOTES.md` and the limits list.
+
+**Not fixed, found on the way.** A `spawn` after a 512-iteration loop staged
+stale args (`o=(503,504) d=(511,1) max=1` for an authored `(0,0)(1,0) 120`);
+299 iterations or probe-first behaved. Logged for its own slice.
+
+**Nothing hashed moved:** 90/90 + 9/9, seed 7 `0x10C40DB5022A35A5`, no
+re-record.
