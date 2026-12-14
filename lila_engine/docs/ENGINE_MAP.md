@@ -681,7 +681,7 @@ Every line below was run.
 | `lilac aot game.lila -o outdir` | Emit `lila_aot.h`, `lila_aot.c`, `game.libyte`. |
 | `lilac aot-llvm game.lila -o outdir` | Emit `lila_aot.ll` and `game.libyte`. |
 | `lilac shader game.lila -o outdir` | Emit and naga-validate the WGSL tracer. `demo/demo19.lila` has the one `sdf` block. |
-| `lilac wavfit sound.wav` | Fit one WAV and print the program. Needs a non-silent WAV. |
+| `lilac wavfit sound.wav` | Fit one WAV and print the program. A silent WAV prints peak 0 and rms 0 and exits 0. |
 | `lilac forge game.lila --assets a.lilaforge --corpus dir --card desktop -o out` | Whole-game asset optimizer. |
 | `lilac dreamtrace game.libyte map.dreammap` | Report branch evidence from self-play. |
 
@@ -849,13 +849,12 @@ Recorded, not fixed. Each line names the file and the reason.
 9. `runtime/runner --ppm` on a cart with no analytic plane prints one line
    and writes no file, but exits 0 (seen with `demo/move_slide.lila`). A
    script that checks only the exit code believes it produced a picture.
-10. `lilac debug-json` fails on any cart with `include`: `lilac debug-json
-    demo/demo17.lila` reports a parse error at the `include` line, while
-    `lilac build demo/demo17.lila` builds the same cart. Single-file carts
-    (`demo/demo20.lila`) work.
-11. The only WAV in the tree is `game.wav`, and it is silent, so
-    `lilac wavfit game.wav` fails with "wav is (near) silent". No non-silent
-    sample ships for that verb.
+10. FIXED (f57373a): `lilac debug-json` went through `front::load_source`,
+    so a cart with `include` now gives the same JSON as the flat cart.
+11. FIXED (this commit): `lilac wavfit game.wav` reported "wav is (near)
+    silent" and exited 1. It now measures the file (peak 0, rms 0) and exits
+    0. The only WAV in the tree is still that silent `game.wav`, so no
+    non-silent sample ships for the verb.
 12. `runtime/src/vm.zig:200` drops a value when the stack is full, and the
     `else => {}` arm of `dispatch` (`:2412`) makes an unknown opcode a silent
     no-op. Both hide bugs instead of reporting them.

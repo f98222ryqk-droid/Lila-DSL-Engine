@@ -259,6 +259,51 @@ fn rms_windows(x: &[f32], win: usize) -> Vec<f32> {
     }).collect()
 }
 
+/// What a WAV MEASURES as, before any model is fitted. A silent file is
+/// valid audio: its peak is 0 and its RMS is 0, and those are measurements,
+/// not missing values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Levels {
+    pub peak: f32,
+    pub rms: f32,
+}
+
+/// Peak (max |sample|) and RMS of the mono PCM, 0..1.
+pub fn levels(pcm: &Pcm) -> Levels {
+    if pcm.samples.is_empty() {
+        return Levels { peak: 0.0, rms: 0.0 };
+    }
+    let mut peak = 0.0f32;
+    let mut sum = 0.0f64;
+    for v in &pcm.samples {
+        let a = v.abs();
+        if a > peak { peak = a; }
+        sum += (*v as f64) * (*v as f64);
+    }
+    Levels { peak, rms: (sum / pcm.samples.len() as f64).sqrt() as f32 }
+}
+
+/// The answer for any VALID audio file. Silence has no synthesis program to
+/// fit, so this reports the measured levels and says so — it is not an error.
+/// `fit` keeps its guard: a cart asset that is silent is a content problem
+/// the build report must show.
+pub enum FitOutcome {
+    Fitted(FittedSfx),
+    Silent(Levels),
+}
+
+/// `fit` for callers that must answer for every valid WAV (`lilac wavfit`).
+pub fn fit_any(name: &str, pcm: &Pcm) -> Result<FitOutcome, String> {
+    let l = levels(pcm);
+    if l.peak < SILENT_PEAK {
+        return Ok(FitOutcome::Silent(l));
+    }
+    fit(name, pcm).map(FitOutcome::Fitted)
+}
+
+/// A peak under this is silence, not audio (the same bar `fit` uses).
+pub const SILENT_PEAK: f32 = 1e-5;
+
 /// Fit one .wav into an O(1) synthesis program. `name` is for error messages.
 pub fn fit(name: &str, pcm: &Pcm) -> Result<FittedSfx, String> {
     let sr = ANALYSIS_SR;
@@ -266,7 +311,7 @@ pub fn fit(name: &str, pcm: &Pcm) -> Result<FittedSfx, String> {
 
     // ---- trim + normalize ----
     let peak = x.iter().cloned().fold(0.0f32, f32::max).max(-x.iter().cloned().fold(0.0f32, f32::max));
-    if peak < 1e-5 {
+    if peak < SILENT_PEAK {
         return Err(format!("{}: wav is (near) silent", name));
     }
     let x: Vec<f32> = x.iter().map(|v| v / peak).collect();

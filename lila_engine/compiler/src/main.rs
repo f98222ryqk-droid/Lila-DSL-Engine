@@ -581,8 +581,15 @@ fn main() {
                 Ok(b) => b,
                 Err(e) => { eprintln!("error: cannot read '{}': {}", args[2], e); std::process::exit(1); }
             };
-            match opt::audio::parse_wav(&bytes).and_then(|pcm| opt::audio::fit(&args[2], &pcm)) {
-                Ok(fit) => {
+            match opt::audio::parse_wav(&bytes).and_then(|pcm| opt::audio::fit_any(&args[2], &pcm)) {
+                // SILENCE IS AUDIO. A silent WAV has a peak of 0 and an RMS of
+                // 0 — those are measurements, so this verb reports them and
+                // exits 0 instead of refusing the file.
+                Ok(opt::audio::FitOutcome::Silent(l)) => {
+                    println!("{}: silent — peak 0 rms 0 (measured {:.6} / {:.6})", args[2], l.peak, l.rms);
+                    println!("  no synthesis program: a silent file has nothing to fit");
+                }
+                Ok(opt::audio::FitOutcome::Fitted(fit)) => {
                     let (kind, desc) = match &fit.model {
                         opt::audio::FittedModel::Fm(p) => ("FM", format!(
                             "f0={}Hz sweep={:+}Hz/s ratio={:.3} index={:.2} decay={} vol={} noise={}",

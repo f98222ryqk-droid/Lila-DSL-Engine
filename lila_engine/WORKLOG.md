@@ -2984,3 +2984,17 @@ GREEN; opt_modern PASS (RG10 0/4608); hdrp PASS (compact 11.104 ms); turbo
 PASS (hash `0x10C40DB5022A35A5`); front_ts PASS (2 include-order checks).
 
 Open: `lilac wavfit` on a silent `game.wav`. Not touched.
+
+---
+
+## 2026-12-14 — `lilac wavfit` and silence
+
+Reproduced: `lilac wavfit game.wav` → `error: game.wav: wav is (near) silent`,
+exit 1. The cause is an explicit guard in `fit` (`peak < 1e-5`), not arithmetic.
+
+`levels()` now measures peak and RMS; `fit_any()` answers `Silent(levels)` for a
+silent file, and the verb prints `peak 0 rms 0` plus the word "silent" and exits
+0. `fit` is untouched, so the build path still refuses a silent cart asset.
+
+Gate: `test_front_ts.sh` checks the silent file (2 checks: silence, corruption
+by one loud sample). cargo 577 passed / 0 failed; state 90/90 + 9/9; fp PASS.

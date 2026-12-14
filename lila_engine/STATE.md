@@ -991,3 +991,45 @@ directive to the end of the cart — the included functions then run after
 ### Open
 
 `lilac wavfit` errors on a silent `game.wav`. Not touched in this slice.
+
+---
+
+## SILENCE IN `wavfit` (2026-12-14) — tool bug, fixed
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| `lilac wavfit` answers for a silent WAV | this commit | `game.wav` prints **peak 0, rms 0**, exit **0** (measured 0.000000 / 0.000000); a copy with one loud sample fails the same check by name | `test_front_ts.sh` (+2 checks) |
+
+The error, exactly: `error: game.wav: wav is (near) silent`, exit 1.
+
+The cause, checked: **not** a divide by zero, **not** a NaN, **not** an empty
+peak search. `opt::audio::fit` has an explicit guard, `if peak < 1e-5 { return
+Err(...) }` — a deliberate refusal. It exists for a good reason on the build
+path (a silent sfx asset in a cart is a content bug the build report must
+show), but the CLI reused `fit` for a verb that must inspect any valid WAV.
+
+The fix: `opt::audio::levels()` measures peak (max |sample|) and RMS over the
+mono PCM. `opt::audio::fit_any()` returns `FitOutcome::Silent(levels)` when the
+peak is under the same bar, and `Fitted` otherwise. `wavfit` prints
+
+```
+game.wav: silent — peak 0 rms 0 (measured 0.000000 / 0.000000)
+  no synthesis program: a silent file has nothing to fit
+```
+
+and exits 0. Nothing is invented: 0 is the measurement. `fit` keeps its guard,
+so `build` behaves exactly as before.
+
+The proof: `scripts/test_front_ts.sh` runs `wavfit game.wav` and requires exit
+0, `peak 0`, `rms 0` and the word "silent". The corruption leg writes a copy
+with one loud sample in the data chunk; the check then fails by name —
+`FAIL: wavfit silent — exit 1 on …: error: … usable audio shorter than 6 ms`.
+A silent check that cannot fail is not a check.
+
+Gate: 9 examples, 9 rejections, 1 warning, 2 include-order checks, **2
+wavfit-silence checks**.
+
+### Open
+
+None for these two verbs. The docs claim in `docs/ENGINE_MAP.md` ("Needs a
+non-silent WAV", known gaps 10 and 11) is corrected in the same commit.

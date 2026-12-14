@@ -238,6 +238,62 @@ case "$out" in
         ;;
 esac
 
+# ---- wavfit must ANSWER for a silent WAV ----------------------------------
+# A silent file is valid audio: it measures peak 0 and RMS 0, the tool says
+# the file is silent, and it exits 0. It used to exit 1 with
+# "wav is (near) silent".
+wavfit_silence() {
+    out="$("$LILAC" wavfit "$1" 2>&1)"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "FAIL: wavfit silent — exit $rc on $1: $(echo "$out" | head -1)"
+        return 1
+    fi
+    if ! echo "$out" | grep -q "peak 0"; then
+        echo "FAIL: wavfit silent — no 'peak 0' in: $(echo "$out" | head -1)"
+        return 1
+    fi
+    if ! echo "$out" | grep -q "rms 0"; then
+        echo "FAIL: wavfit silent — no 'rms 0' in: $(echo "$out" | head -1)"
+        return 1
+    fi
+    if ! echo "$out" | grep -qi "silent"; then
+        echo "FAIL: wavfit silent — the report does not say the file is silent"
+        return 1
+    fi
+    return 0
+}
+
+wavfit_ok=0
+out="$(wavfit_silence game.wav)"
+if [ -z "$out" ]; then
+    echo "ok   wavfit silence  (peak 0 rms 0, exit 0)"
+    wavfit_ok=$((wavfit_ok + 1))
+else
+    echo "$out"
+    fail=$((fail + 1))
+fi
+
+# Corruption: one loud sample in a copy of the same file. The check must then
+# fail by name — a leg that cannot fail is not a leg.
+if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import struct,sys;b=bytearray(open("game.wav","rb").read());i=b.find(b"data");assert i>0,sys.exit("no data chunk");b[i+8:i+10]=struct.pack("<h",20000);open(sys.argv[1],"wb").write(b)' "$TMP/loud.wav"
+    out="$(wavfit_silence "$TMP/loud.wav")"
+    case "$out" in
+        *"FAIL: wavfit silent"*)
+            echo "ok   wavfit silence corruption caught (one loud sample in the copy)"
+            wavfit_ok=$((wavfit_ok + 1))
+            ;;
+        *)
+            echo "FAIL: wavfit silence corruption NOT caught — a loud sample still reads peak 0"
+            fail=$((fail + 1))
+            ;;
+    esac
+else
+    echo "FAIL: wavfit silence corruption NOT caught — python3 is missing, the loud copy was not made"
+    fail=$((fail + 1))
+fi
+
 echo
 if [ "$n" -lt 5 ]; then
     echo "FAIL: expected at least 5 TypeScript examples in demo/front/, found $n"
@@ -247,4 +303,4 @@ if [ "$fail" -ne 0 ]; then
     echo "FAIL: $fail of $n examples / $rejects rejections did not behave"
     exit 1
 fi
-echo "PASS: all $n TypeScript examples build to .libyte; $wired atan2 wiring; $json json format; $rejects rejections stay loud; $warns warning checked; $inc_json include-order checks"
+echo "PASS: all $n TypeScript examples build to .libyte; $wired atan2 wiring; $json json format; $rejects rejections stay loud; $warns warning checked; $inc_json include-order checks; $wavfit_ok wavfit-silence checks"
