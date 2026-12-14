@@ -272,6 +272,18 @@ pub var bench_on: bool = false;
 var bench_ns: [B_N]u64 = .{0} ** B_N;
 var bench_calls: [B_N]u64 = .{0} ** B_N;
 var bench_kernel_calls: u64 = 0;
+var bench_kind_calls: [8]u64 = .{0} ** 8; // kernel calls a frame, by row kind
+// R2: the mesh arm timed on its own. A clock pair a call is 115 ns against a
+// mesh call's 1,657, so the pair is 7% of what it measures; the printed
+// ns_per_call includes it and the pair cost is printed beside it.
+var bench_mesh_ns: u64 = 0;
+var bench_mesh_calls: u64 = 0;
+/// R2: time the mesh arm on its own. Off by default, because a clock pair a
+/// call is 150 ns against a mesh call's 180 and would distort the table.
+pub var bench_mesh_time: bool = false;
+/// R2 bench lever: drop the mesh rows from the paint loop, so the kernel stage
+/// can be measured with and without them. The picture is WRONG with this on.
+pub var bench_skip_mesh: bool = false;
 var bench_groups: u64 = 0;
 var bench_cull_rows: u64 = 0; // rows a frame the box test could vouch for
 var bench_culled: u64 = 0; // (row, lane group) pairs the cull skipped
@@ -329,6 +341,13 @@ pub fn printBench() void {
         bench_culled, @as(f64, @floatFromInt(bench_cull_rows)) / nf,
     });
     std.debug.print("BENCH skips kind={d} rb={d} fz={d} dead_point={d} dead_behind={d} dead_pairs={d} (rows over the run)\n", .{ bench_skip_kind, bench_skip_rb, bench_skip_fz, bench_dead_point, bench_dead_behind, bench_dead });
+    std.debug.print("BENCH kinds sphere={d} glow={d} box={d} capsule={d} mesh={d} text={d} (kernel calls over the run)\n", .{ bench_kind_calls[0], bench_kind_calls[1], bench_kind_calls[2], bench_kind_calls[4], bench_kind_calls[5], bench_kind_calls[6] });
+    if (bench_mesh_calls > 0) {
+        const mm = @as(f64, @floatFromInt(bench_mesh_ns)) / 1e6;
+        std.debug.print("BENCH mesh_arm calls={d} total_ms={d:.3} ms_per_frame={d:.4} ns_per_call={d:.1} (includes one clock pair a call)\n", .{
+            bench_mesh_calls, mm, mm / nf, @as(f64, @floatFromInt(bench_mesh_ns)) / @as(f64, @floatFromInt(bench_mesh_calls)),
+        });
+    }
 }
 
 const SHADOW_N: u32 = 256; // texels per side
@@ -2126,6 +2145,11 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                     const x0 = tx * 32 + lx;
                     if (x0 >= w) break;
                     var dirs: [gen.MQ_LANES][3]f32 = undefined;
+                    // R2: the same eight rays in lane order, built once a
+                    // group instead of once a row inside the kernel
+                    var dxs: [gen.MQ_LANES]f32 = undefined;
+                    var dys: [gen.MQ_LANES]f32 = undefined;
+                    var dzs: [gen.MQ_LANES]f32 = undefined;
                     var lane: usize = 0;
                     while (lane < gen.MQ_LANES) : (lane += 1) {
                         const x = @min(x0 + @as(u32, @intCast(lane)), w - 1);
@@ -2140,7 +2164,13 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         d[1] /= len;
                         d[2] /= len;
                         dirs[lane] = d;
+                        dxs[lane] = d[0];
+                        dys[lane] = d[1];
+                        dzs[lane] = d[2];
                     }
+                    const dxv: gen.VF8 = dxs;
+                    const dyv: gen.VF8 = dys;
+                    const dzv: gen.VF8 = dzs;
                     var bt: [gen.MQ_LANES]f32 = undefined;
                     var bv: [gen.MQ_LANES]f32 = undefined;
                     var bid: [gen.MQ_LANES]u32 = undefined;
@@ -2196,9 +2226,18 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                                 @as(f32, @floatFromInt(y)) + 1.0 <= rows[ri].cy or
                                 @as(f32, @floatFromInt(y)) >= ghy) continue; // zig fmt: keep
                         }
-                        gen.mqKernel8(&rows[ri], cam, dirs, pixs, &words);
-                        if (bench_on) bench_kernel_calls += 1;
+                        if (bench_skip_mesh and rows[ri].kind == 5) continue;
                         const kk = rows[ri].kind;
+                        const t_m = if (bench_mesh_time and kk == 5) bclock() else 0;
+                        gen.mqKernel8SoA(&rows[ri], cam, dxv, dyv, dzv, pixs, &words);
+                        if (bench_mesh_time and kk == 5) {
+                            bench_mesh_ns +%= eng.nowNs() -| t_m;
+                            bench_mesh_calls += 1;
+                        }
+                        if (bench_on) {
+                            bench_kernel_calls += 1;
+                            if (kk < 8) bench_kind_calls[kk] += 1;
+                        }
                         l2 = 0;
                         while (l2 < gen.MQ_LANES) : (l2 += 1) {
                             const o = @as(usize, l2) * gen.MQ_WORDS_PER_LANE;

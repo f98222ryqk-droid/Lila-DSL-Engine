@@ -501,6 +501,16 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--bench-render")) {
             bench_render = true;
             @import("turbo_boot.zig").bench_on = true;
+        } else if (std.mem.eql(u8, args[i], "--bench-mesh-time")) {
+            // R2: a clock pair around every mesh-arm call, so the arm can be
+            // timed on its own (the pair is 150 ns against the call's 180)
+            @import("turbo_boot.zig").bench_mesh_time = true;
+        } else if (std.mem.eql(u8, args[i], "--bench-skip-mesh")) {
+            // R2 bench lever: the mesh rows leave the paint loop, so the
+            // kernel stage can be measured with and without them. The picture
+            // is WRONG with this on; it is a measurement, not a mode.
+            @import("turbo_boot.zig").bench_skip_mesh = true;
+            std.debug.print("DIAG: mesh rows skipped in the paint loop (--bench-skip-mesh; the picture is not the cart's)\n", .{});
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;
             ppm_dir = args[i];

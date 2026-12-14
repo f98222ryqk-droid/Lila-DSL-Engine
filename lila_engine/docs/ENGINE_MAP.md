@@ -1619,3 +1619,40 @@ frames in both shadow states, and 6,621 pixels moved by the teeth.
 **Not measured.** The cost of the cull on a scene with different row mixes; the
 WASM tier (the bench is native only); the PPM write. The three rules are proven
 on turbo_rush's own rows, not on a corpus.
+
+### R2 — the lane loop's invariants, and where the kernel's time really is
+
+`runner --bench-mesh-time` puts one clock pair around every mesh-arm call and
+`--bench-skip-mesh` drops the mesh rows from the paint loop. Both are levers:
+the picture is wrong with them on. Measured on turbo_rush (seed 7, 300 frames):
+
+| arm | calls a frame | share of the kernel |
+|---|---|---|
+| box | 2,310,899 | ~210 of 213.8 ms |
+| mesh | 34,090 | 5.4 ms (2.5%) |
+| sphere | 1,281 | 0.1 ms |
+| capsule | 868 | 0.1 ms |
+| text | 361 | 0.03 ms |
+
+A mesh call is 180.4 ns with a 121.9 ns clock pair inside it, so ~58 ns of work
+for eight lanes. The mesh arm is NOT the heavy one: the box arm is 98% of the
+calls. Making the triangle solve cheaper would be worth 2.7 ms of a 239 ms
+frame.
+
+What the slice did instead is take every lane-invariant value out of the vector
+path, in the emitter: `C` in the sphere arm, the local origin in the capsule and
+box arms, `inv_d`/`cos_t`/`inside` in
+the cone (`mqFastRsqrt1` is the scalar twin of `mqFastRsqrtFma`, same estimate
+and same two Newton steps), the normal's rotor rotation, the thirteen frustum
+words (decoded once in `setShadow` into `sh_pre`), the lane store (`inline for`,
+so the lanes stay in registers) and the eight rays (`mqKernel8SoA` takes the
+vectors the paint loop builds once a group; `mqKernel8` stays as the
+transposing wrapper so the probe, the fixtures and RG10 do not move).
+
+The mesh arm's own solve is untouched: a scalar `qvec` hoist there rewrote the
+three lines `test_opt_render_modern.sh` greps as proof the arm is the triangle
+solve, so it went back byte for byte rather than have its assertion edited.
+
+Kernel 275.22 → 213.76 ms/frame, total 303.21 → 239.01 with zero pixels moved.
+Binary `nm` shows `mqKernel8SoA` as its own symbol, so this is not an inlining
+coincidence.

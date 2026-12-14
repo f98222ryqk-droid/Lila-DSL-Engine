@@ -1927,3 +1927,24 @@ leg 2j compares the cull against `--no-cull` (0 pixels) and `--corrupt-cull`
 (must move). Found on the way: `mqArmBox`'s slab test is `|local * k| <= 1`, so
 the row builder's `1/h^2` makes the solved box `h^2` wide — pre-existing,
 documented, not changed.
+
+## R2 — the lane loop's invariants (2026-12-14)
+
+Re-baselined `shade` at 3 runs first: 19.39 (18.99–19.76), so R1's 20.80 was the
+high tail and not a regression. Then took every lane-invariant value out of the
+vector path in the emitter — the sphere's `C`, the capsule/box local origin, the
+mesh's `qvec` and `e2 . qvec`, the cone's `inv_d`/`cos_t`/`inside` (new scalar
+`mqFastRsqrt1`), the normal's rotor rotation, the frustum words (decoded once in
+`setShadow`), the lane store (`inline for`) and the eight rays (`mqKernel8SoA`,
+with `mqKernel8` kept as the transposing wrapper).
+
+Kernel **275.22 → 213.76 ms/frame** (−22.3%), total **303.21 → 239.01** (−21.2%);
+shadow on 302.76 → 272.82 (the PCF taps did not move). Calls a frame unchanged at 2,347,499. Pixels: 0
+differing in 6 of 6 frames, seed 7 both ways, seed 8 / 60 frames, RG10 0 of
+5,824, 90/90 + 9/9, 18 gates.
+
+Measured, and it contradicts the brief: the mesh arm is 34,090 calls (1.5%) and
+5.4 ms (2.5%); the box arm is 2,310,899 calls and ~210 ms. The mesh solve was
+left alone because it is not worth 2.7 ms — and because `test_opt_render_modern`
+pins its text as the triangle solve, which a scalar `qvec` would rewrite. I put
+the arm back byte for byte rather than change the gate.
