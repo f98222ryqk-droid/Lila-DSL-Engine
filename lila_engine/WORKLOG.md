@@ -3351,3 +3351,5 @@ corruption further away.
 
 **Nothing hashed moved:** 90/90 + 9/9, seed 7 `0x10C40DB5022A35A5`, no
 re-record; `run_diff.sh --all` 31/31.
+
+**v97 wasm refresh:** the tracked `web/lila.wasm` + `runtime/wasm.wasm` were older than the sources; rebuilt from HEAD (sha256 `4075fd25…`, byte-identical across two builds and to a temp-path build), one build, one copy.
