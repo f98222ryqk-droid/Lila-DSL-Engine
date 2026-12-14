@@ -1,0 +1,16 @@
+// test_include_order_split.lila — one include, on its own line.
+// The included statements run at the point of the directive, so this cart
+// and test_include_order_flat.lila must give byte-identical debug-json.
+game { title: "INC ORDER"  width: 320  height: 240  wrap: false }
+
+key { #right }
+
+global { score: u16 = 0 }
+
+include "test_include_order_lib.lila"
+
+fn update() {
+  score = score + spawn_at(1, 2) + tick_bells();
+}
+
+fn draw() {}

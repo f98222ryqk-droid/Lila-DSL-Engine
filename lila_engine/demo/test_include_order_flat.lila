@@ -1,0 +1,22 @@
+// test_include_order_flat.lila — the SAME cart as test_include_order_split.lila
+// with the included file written out at the directive's place. This is the
+// oracle: the two must give byte-identical `lilac debug-json` output.
+game { title: "INC ORDER"  width: 320  height: 240  wrap: false }
+
+key { #right }
+
+global { score: u16 = 0 }
+
+fn spawn_at(x: u8, y: u8) {
+  return x + y;
+}
+
+fn tick_bells() {
+  return 1;
+}
+
+fn update() {
+  score = score + spawn_at(1, 2) + tick_bells();
+}
+
+fn draw() {}

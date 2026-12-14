@@ -180,6 +180,64 @@ else
     echo "ok   warn recursion with a local array"
 fi
 
+# ---- debug-json must SPLICE `include`, in the order the language runs -------
+# A cart with one `include` must give the SAME debug-json as the same cart
+# written out flat at the directive's place. `lilac debug-json` read the file
+# directly, so the parser saw the literal directive line and died with
+# "expected a top-level declaration" — this leg is the oracle for the fix.
+INC_SPLIT=demo/test_include_order_split.lila
+INC_FLAT=demo/test_include_order_flat.lila
+
+"$LILAC" debug-json "$INC_FLAT" >"$TMP/inc_flat.json" 2>"$TMP/inc_flat.err"
+if [ $? -ne 0 ]; then
+    echo "FAIL: include order — the flat oracle cart does not compile"
+    sed 's/^/    /' "$TMP/inc_flat.err"
+    fail=$((fail + 1))
+fi
+
+check_include_order() {
+    rm -f "$TMP/inc_split.json"
+    if ! "$LILAC" debug-json "$1" >"$TMP/inc_split.json" 2>"$TMP/inc_split.err"; then
+        echo "FAIL: include order — debug-json failed on $1: $(head -1 "$TMP/inc_split.err")"
+        return 1
+    fi
+    if ! cmp -s "$TMP/inc_split.json" "$TMP/inc_flat.json"; then
+        echo "FAIL: include order — $1 does not match the flat cart"
+        return 1
+    fi
+    return 0
+}
+
+inc_json=0
+if out="$(check_include_order "$INC_SPLIT")"; then
+    echo "ok   include order  ($(grep -o '"n":"[a-z_]*"' "$TMP/inc_split.json" | sed 's/"n":"//; s/"//' | tr '\n' ' '))"
+    inc_json=$((inc_json + 1))
+else
+    echo "$out"
+    fail=$((fail + 1))
+fi
+
+# Corruption: move the directive to the END of the cart. The included fns then
+# run after update/draw, so the JSON must differ and the check must say so by
+# name. A leg that cannot fail is not a leg.
+INC_BAD="$TMP/inc_moved.lila"
+cp demo/test_include_order_lib.lila "$TMP/test_include_order_lib.lila"
+{
+    grep -v '^include ' "$INC_SPLIT"
+    echo 'include "test_include_order_lib.lila"'
+} >"$INC_BAD"
+out="$(check_include_order "$INC_BAD")"
+case "$out" in
+    *"FAIL: include order"*)
+        echo "ok   include order corruption caught (directive moved to the end)"
+        inc_json=$((inc_json + 1))
+        ;;
+    *)
+        echo "FAIL: include order corruption NOT caught — moving the directive to the end changed nothing"
+        fail=$((fail + 1))
+        ;;
+esac
+
 echo
 if [ "$n" -lt 5 ]; then
     echo "FAIL: expected at least 5 TypeScript examples in demo/front/, found $n"
@@ -189,4 +247,4 @@ if [ "$fail" -ne 0 ]; then
     echo "FAIL: $fail of $n examples / $rejects rejections did not behave"
     exit 1
 fi
-echo "PASS: all $n TypeScript examples build to .libyte; $wired atan2 wiring; $json json format; $rejects rejections stay loud; $warns warning checked"
+echo "PASS: all $n TypeScript examples build to .libyte; $wired atan2 wiring; $json json format; $rejects rejections stay loud; $warns warning checked; $inc_json include-order checks"

@@ -2956,3 +2956,31 @@ The coin: an 8-corner box mesh, 24 triangles, and this seed never draws it
 (`c.y > 180`). The ramps: `0xFF9F1C`, also absent from the draw list. A round
 coin needs round geometry in the cart. That is content, and it is not this
 slice.
+
+---
+
+## 2026-12-14 — `lilac debug-json` and include
+
+Reproduced on `demo/demo17.lila`:
+
+```
+parse error at line 21:1: expected a top-level declaration (found Ident("include"))
+(1 parse errors total — fix these before semantic checks run)
+```
+
+`debug-json` was the one source verb that still used `read_source`, so the
+splice never ran. It now goes through `front::load_source` +
+`compile_source(..., base_dir, ...)`, like `build`. `demo/demo17.lila`
+compiles and prints its JSON.
+
+Proof pair: `demo/test_include_order_split.lila` (one include) against
+`demo/test_include_order_flat.lila` (flat oracle) — byte-identical, function
+order `spawn_at tick_bells update draw`. The gate's corruption leg moves the
+directive to the end of a copy; the check fails by name
+(`FAIL: include order — … does not match the flat cart`).
+
+Gates: cargo 577 passed / 0 failed; state 90/90 + 9/9; fp PASS; render ALL
+GREEN; opt_modern PASS (RG10 0/4608); hdrp PASS (compact 11.104 ms); turbo
+PASS (hash `0x10C40DB5022A35A5`); front_ts PASS (2 include-order checks).
+
+Open: `lilac wavfit` on a silent `game.wav`. Not touched.

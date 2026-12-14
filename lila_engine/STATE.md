@@ -957,3 +957,37 @@ and this seed never draws it: `fn draw(c: Coin)` returns at `c.y > 180`, and
 300 frames of the gated cart contain no row with the coin colour `0xFFC93C`.
 The ramps (`0xFF9F1C`, the wedge) never reach the list either. A round coin
 needs round geometry — a mesh change in the cart, not an arm change.
+
+---
+
+## INCLUDE IN `debug-json` (2026-12-14) — tool bug, fixed
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| `lilac debug-json` splices `include` | this commit | split cart and flat cart give **byte-identical JSON**, `fns` order `spawn_at tick_bells update draw`; moving the directive to the end makes the same check fail by name | `test_front_ts.sh` (+2 checks) |
+
+The error, exactly: `parse error at line 21:1: expected a top-level declaration (found Ident("include"))` on `demo/demo17.lila`.
+
+The cause: the verb read the file with `read_source` and handed the raw
+text to the compiler. `include` is a textual splice done by `include::load`
+BEFORE lexing (`compiler/src/include.rs`), so the parser met the directive
+line itself and rejected it. Every other source-loading verb already went
+through the front door (`front::load_source`); this one did not.
+
+The fix: `debug-json` now calls `front::load_source` and `compile_source`
+with the cart's own directory as `base_dir`, and renders errors through
+`diag::render_with_files` — the same path `build` uses, so diagnostics name
+the real file and line.
+
+The proof: `demo/test_include_order_split.lila` (one `include`) and
+`demo/test_include_order_flat.lila` (the same statements written out at the
+directive's place) must give the same JSON. `scripts/test_front_ts.sh` runs
+both, compares byte for byte, and then corrupts a copy by moving the
+directive to the end of the cart — the included functions then run after
+`update`/`draw`, the JSON differs, and the step prints
+`FAIL: include order — … does not match the flat cart`. The gate reports
+2 include-order checks, 9 TypeScript examples, 9 rejections, 1 warning.
+
+### Open
+
+`lilac wavfit` errors on a silent `game.wav`. Not touched in this slice.

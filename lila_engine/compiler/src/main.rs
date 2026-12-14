@@ -388,13 +388,26 @@ fn main() {
                 eprintln!("usage: lilac debug-json <input.lila>");
                 std::process::exit(2);
             }
-            let src = match read_source(&args[2]) {
+            // v24: `include` is a textual splice done BEFORE lexing
+            // (include.rs), so this verb must go through the same front door
+            // `build` uses. Reading the file directly handed the parser the
+            // literal `include "x.lila"` line and it died with
+            // "expected a top-level declaration". The included statements
+            // now land where the directive sits, which is where they run.
+            let in_path = &args[2];
+            let source = match front::load_source(std::path::Path::new(in_path)) {
                 Ok(s) => s,
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
             };
-            match compile_to_libyte(&src, None, None) {
+            let base_dir = std::path::Path::new(in_path)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned());
+            match compile_source(&source, None, base_dir.as_deref(), None, None) {
                 Ok((_cart, report)) => println!("{}", debug_info_json(&report.debug)),
-                Err(e) => { eprintln!("{}", e); std::process::exit(1); }
+                Err(e) => {
+                    eprintln!("{}", diag::render_with_files(&source, &e));
+                    std::process::exit(1);
+                }
             }
         }
         "disasm" => {

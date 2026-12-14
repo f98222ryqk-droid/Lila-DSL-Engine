@@ -1,0 +1,12 @@
+// test_include_order_lib.lila — the half that `include` splices in.
+// Paired with test_include_order_split.lila (uses the directive) and
+// test_include_order_flat.lila (the same statements written out flat).
+// The two carts must produce the SAME debug-json, statement for statement.
+
+fn spawn_at(x: u8, y: u8) {
+  return x + y;
+}
+
+fn tick_bells() {
+  return 1;
+}
