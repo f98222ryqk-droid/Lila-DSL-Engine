@@ -2877,3 +2877,82 @@ test_fassoc_fixture`. Restored; green again.
   The engine's canon law gives `negz = 0x00000000`, `cmp = 2009`, in BOTH tiers
   (measured). The differential proves agreement, not the prose; changing the
   canon law is a separate slice with its own gate.
+
+---
+
+## 2026-12-14 — the mesh arm draws triangles
+
+### Step 1: what the arm really received
+
+`--dbg-mesh1` printed one line per captured instance. Frame 0: **151
+instances, 151 rows, 10,872 triangles** in the meshes (box=110 capsule=13
+sphere=24 mesh=4). Frame 299: **167 instances, 167 rows, 12,024 triangles**
+(box=118 capsule=19 sphere=24 mesh=6). Every mesh is a triangle soup of boxes
+and pyramids: `v=72 tri=24` (8 distinct corners) or `v=36 tri=12` (5). So each
+mesh-arm row covered 24 real triangles and drew one sphere of radius = half
+the AABB diagonal.
+
+### Step 2: the design
+
+One row per triangle, world space, no new kind and no new opcode — the 64-byte
+`[[drawq_row]]` already has the nine floats a triangle needs once the arm stops
+needing a rotor: v0 in the row position, e1/e2 in the param and quaternion
+words, the face normal in p3 (the octa pair the kernel already decodes), and
+`r` as the reject-only bound. The kernel's normal step now treats a mesh row
+as identity, because its `q` slots hold geometry.
+
+The 4x4 went away with the bound solve. `plan_modern` sets `matrix: false`
+for every arm, `mqMat4`/`mqMat4Point` are no longer emitted, and
+`test_opt_render_modern.sh` now asserts BOTH halves of that: zero `.matrix =
+true` flags and no `fn mqMat4`, plus the triangle solve present in both twins.
+
+### Step 3: what it looks like as numbers
+
+| frame | rows before | rows after | mesh-arm instances before/after |
+|---|---|---|---|
+| 0 | 151 | 726 | 4 / 25 |
+| 150 | 152 | 704 | 6 / 24 |
+| 299 | 167 | 765 | 6 / 26 |
+
+Seed 7 over 300 frames: `0x10C40DB5022A35A5` before and after, twice.
+
+### Step 4: the parity proof
+
+RG10 compares the Zig kernel and the WGSL twin word for word on 96 cases:
+**diff=0 of 4,608 words** with the triangle solve. Three corruptions are still
+caught: the Zig arm (48 diffs on the meshlet decode), the WGSL arm (the miss
+branch — `else { t = 1.0; }` gives 37 differing words), and the legacy bytes.
+
+### Step 5: the pixel check, and why there is none
+
+Your instruction was a dash check with a revert leg, and "if it cannot fail
+when reverted, say so plainly". It cannot. Measured on the final build:
+
+```
+f=150  rows=24  scr=(252,167) c=213,225,229 want=222,222,220 d=9  w=153 h=174    (triangles)
+f=299  rows=24  scr=(252,170) c=215,225,229 want=222,222,220 d=9  w=123 h=6      (triangles)
+f=150  rows=1   scr=(252,167) c=213,225,229 want=222,222,220 d=9  w=281 h=173    (bound lever)
+```
+
+The dash is 0.16 x 0.43 x 0.03 units lying flat; at the camera's eye height it
+is almost edge-on, so its top face is a sliver and its far copies are
+fog-blended into a horizon that is white (d=9 against the dash's own white).
+The run-length test gives 153x174 on one frame and 123x6 on the next, on the
+same arm. Nothing in that measurement separates the plate from the bound
+sphere, so no leg was shipped. The per-instance tag (`TOK_INST + i`, outside
+everything hashed) is in, and `--corrupt-mesh-bound` keeps it, so the probe can
+be used again later.
+
+### Step 6: the seven gates
+
+`cargo test --release` 577 passed, 0 failed; `test_state_gate.sh` 90/90 + 9/9;
+`test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+`test_opt_render_modern.sh` PASS; `test_mosaic_hdrp.sh` PASS (compact 10.976
+ms); `test_turbo_rush_mosaic.sh` PASS (hash unchanged, road 0 codes).
+
+### Step 7: what is open
+
+The coin: an 8-corner box mesh, 24 triangles, and this seed never draws it
+(`c.y > 180`). The ramps: `0xFF9F1C`, also absent from the draw list. A round
+coin needs round geometry in the cart. That is content, and it is not this
+slice.

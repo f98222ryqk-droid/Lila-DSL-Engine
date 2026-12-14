@@ -29,9 +29,15 @@
 //!
 //! WHAT THIS SECTION IS NOT: it never replaces the legacy trace. The legacy
 //! geometry plane is emitted unchanged (RG1 re-checks it against the
-//! pre-change artifact), and the mesh arm reports the meshlet BOUND
-//! (bounding sphere), not a triangle-exact hit — the triangles live in the
-//! draw3d mesh path.
+//! pre-change artifact).
+//!
+//! THE MESH ARM DRAWS TRIANGLES (this slice). A mesh row is ONE TRIANGLE of
+//! a meshlet, in world space: the caller walks the mesh's own vertex list
+//! (three vertices per triangle) and writes one row per triangle. The row's
+//! `r` is the triangle's bound and it is used ONLY by the cone reject — the
+//! bound is never drawn. Before this slice the arm solved that bound as a
+//! sphere, so every mesh drew as a ball and no arm needed a matrix; the 4x4
+//! is gone with it.
 
 use crate::opt::render::RenderManifest;
 use crate::opt::render_analyze::{transform_class_for, TransformClass};
@@ -44,7 +50,6 @@ pub struct ModernArm {
     /// the [[drawq_kind]] wire id (sphere 0, glow 1, box 2, capsule 4, mesh 5)
     pub id: u8,
     pub transform: TransformClass,
-    pub matrix: bool,
 }
 
 /// The derived modern plan — pure function of the manifest's declared kinds.
@@ -85,9 +90,9 @@ pub fn plan_modern(m: &RenderManifest) -> ModernPlan {
             continue;
         }
         let transform = transform_class_for(name, None);
-        // the 4x4 exists ONLY for the general-orientation meshlet arm
-        let matrix = name == "mesh" && transform == TransformClass::Rotor3d;
-        arms.push(ModernArm { kind: name, id, transform, matrix });
+        // A mesh row carries WORLD-space triangle corners, so no arm needs a
+        // 4x4 any more (the mesh arm used to place a local bound through it).
+        arms.push(ModernArm { kind: name, id, transform });
     }
     ModernPlan { arms, tile: m.tile }
 }
@@ -126,8 +131,10 @@ pub fn emit_modern_zig(m: &RenderManifest, p: &ModernPlan) -> String {
         .iter()
         .map(|a| {
             format!(
-                "    .{{ .kind = {}, .name = \"{}\", .transform = .{}, .matrix = {} }},",
-                a.id, a.kind, tword(a.transform), a.matrix
+                "    .{{ .kind = {}, .name = \"{}\", .transform = .{} }},",
+                a.id,
+                a.kind,
+                tword(a.transform)
             )
         })
         .collect::<Vec<_>>()
@@ -141,8 +148,9 @@ pub fn emit_modern_zig(m: &RenderManifest, p: &ModernPlan) -> String {
 // 64 B, kind byte at 22, identity quat at 24..40, four param words at
 // 40..56. One specialized arm per declared kind; the transform is folded
 // per arm ({{translate}} = no rotation term, {{yaw}} = the 2x2 heading form,
-// {{rotor3d}} = the full unit-rotor sandwich). A 4x4 exists only where an
-// arm needs it: {matrix_note}
+// {{rotor3d}} = the full unit-rotor sandwich). The MESH arm reads one
+// TRIANGLE per row in world space and needs no transform at all; its bound
+// radius only feeds the cone reject.
 //
 // The kernel is 8 rays in flight (Zig @Vector(8, f32)); the WGSL twin below
 // runs the same 8 lanes one by one. Both write 6 u32 per lane, so the two
@@ -159,7 +167,7 @@ pub const MQ_MESH_STEP: f32 = 0.25;
 /// symmetry, render_analyze::transform_class_for).
 pub const MqTransform = enum(u8) {{ translate = 0, yaw = 1, rotor3d = 2 }};
 
-pub const MqArm = struct {{ kind: u8, name: []const u8, transform: MqTransform, matrix: bool }};
+pub const MqArm = struct {{ kind: u8, name: []const u8, transform: MqTransform }};
 pub const MQ_ARMS = [_]MqArm{{
 {arm_list}
 }};
@@ -280,44 +288,12 @@ pub fn mqRotorMatrix(qx: f32, qy: f32, qz: f32, qw: f32) [9]f32 {{
     }};
 }}
 "#,
-        matrix_note = if p.arms.iter().any(|a| a.matrix) {
-            "the MESHLET arm (rotor3d)".to_string()
-        } else {
-            "no arm of this manifest needs one".to_string()
-        },
         tile = p.tile,
         arm_list = arm_list,
     ));
 
-    // the 4x4 — emitted ONLY when an arm materializes it
-    if p.arms.iter().any(|a| a.matrix) {
-        s.push_str(
-            r#"
-/// The 4x4 the meshlet arm materializes (column-major, translation in the
-/// last column). No other arm emits or uses a matrix.
-pub fn mqMat4(qx: f32, qy: f32, qz: f32, qw: f32, cx: f32, cy: f32, cz: f32) [16]f32 {
-    @setFloatMode(.strict);
-    const m = mqRotorMatrix(qx, qy, qz, qw);
-    return .{
-        m[0], m[3], m[6], 0.0,
-        m[1], m[4], m[7], 0.0,
-        m[2], m[5], m[8], 0.0,
-        cx,   cy,   cz,   1.0,
-    };
-}
-
-/// Apply the 4x4 to one point (w = 1).
-pub fn mqMat4Point(m: [16]f32, x: f32, y: f32, z: f32) [3]f32 {
-    @setFloatMode(.strict);
-    return .{
-        m[0] * x + m[4] * y + m[8] * z + m[12],
-        m[1] * x + m[5] * y + m[9] * z + m[13],
-        m[2] * x + m[6] * y + m[10] * z + m[14],
-    };
-}
-"#,
-        );
-    }
+    // the 4x4 is GONE: a mesh row carries world-space triangle corners, so
+    // no arm needs a matrix any more (see the header).
 
     s.push_str(
         r#"
@@ -508,56 +484,49 @@ fn mqArmBox(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
         );
     }
     if mesh {
-        if p.arm("mesh").map(|a| a.matrix).unwrap_or(false) {
-            s.push_str(
-                r#"
-/// MESH — the only arm that materializes a 4x4: the meshlet's decoded
-/// centre goes through the rotor matrix, and the kernel solves the
-/// meshlet's BOUNDING SPHERE (the 10-byte row's own bound). It is a bound,
-/// not a triangle-exact hit: triangles ride draw3d, not this kernel.
+        s.push_str(
+            r#"
+/// MESH — ONE TRIANGLE PER ROW, in world space. The row carries the mesh's
+/// own triangle (three vertices per triangle, transformed once when the row
+/// is written):
+///   cx,cy,cz = v0              p0,p1,p2 = e1 = v1 - v0
+///   qx,qy,qz = e2 = v2 - v0    p3 = the octa16x2 FACE normal
+///   r        = max(|e1|,|e2|)  — the bound around v0, used ONLY by the cone
+///              reject. The bound is never drawn; that was the bug.
+/// The solve is the two-sided Moller-Trumbore the rays already feed, in
+/// mul/add/sub and ONE divide (both twins divide, so the bits match).
 fn mqArmMesh(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
     @setFloatMode(.strict);
-    const ml = mqMeshlet10(@as(u32, @bitCast(cl.p0)), @as(u32, @bitCast(cl.p1)), @as(u32, @bitCast(cl.p2)));
-    const m = mqMat4(cl.qx, cl.qy, cl.qz, cl.qw, cl.cx, cl.cy, cl.cz);
-    const w = mqMat4Point(m, ml.cx, ml.cy, ml.cz);
-    const ox = mq8(w[0] - cam[0]);
-    const oy = mq8(w[1] - cam[1]);
-    const oz = mq8(w[2] - cam[2]);
-    const A = dx * dx + dy * dy + dz * dz;
-    const h = ox * dx + oy * dy + oz * dz;
-    const C = ox * ox + oy * oy + oz * oz - mq8(ml.r * ml.r);
-    const t = mqSphereT(A, h, C);
-    const alive = mqConeAlive(w[0], w[1], w[2], ml.r, cam, dx, dy, dz);
-    return @select(f32, alive, t, mq8(MQ_MISS));
+    const e1x = mq8(cl.p0);
+    const e1y = mq8(cl.p1);
+    const e1z = mq8(cl.p2);
+    const e2x = mq8(cl.qx);
+    const e2y = mq8(cl.qy);
+    const e2z = mq8(cl.qz);
+    const tx = mq8(cam[0] - cl.cx);
+    const ty = mq8(cam[1] - cl.cy);
+    const tz = mq8(cam[2] - cl.cz);
+    // pvec = dir x e2, det = e1 . pvec
+    const px = dy * e2z - dz * e2y;
+    const py = dz * e2x - dx * e2z;
+    const pz = dx * e2y - dy * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    // qvec = tvec x e1
+    const qx2 = ty * e1z - tz * e1y;
+    const qy2 = tz * e1x - tx * e1z;
+    const qz2 = tx * e1y - ty * e1x;
+    // both sides of the triangle: u, v and t share the 1/det, so the inside
+    // test is sign-agnostic and t > NEAR still means "in front of the eye"
+    const u = (tx * px + ty * py + tz * pz) / det;
+    const v = (dx * qx2 + dy * qy2 + dz * qz2) / det;
+    const th = (e2x * qx2 + e2y * qy2 + e2z * qz2) / det;
+    const inside = (det != mq8(0.0)) & (u >= mq8(0.0)) & (v >= mq8(0.0)) &
+        (u + v <= mq8(1.0)) & (th > mq8(MQ_NEAR)) & (th <= mq8(MQ_FAR));
+    const alive = mqConeAlive(cl.cx, cl.cy, cl.cz, cl.r, cam, dx, dy, dz);
+    return @select(f32, inside & alive, th, mq8(MQ_MISS));
 }
 "#,
-            );
-        } else {
-            s.push_str(
-                r#"
-/// MESH — the meshlet's decoded centre goes through the rotor sandwich
-/// (no matrix: the plan found no arm that needs one), and the kernel
-/// solves the meshlet's BOUNDING SPHERE (the 10-byte row's own bound).
-fn mqArmMesh(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
-    @setFloatMode(.strict);
-    const ml = mqMeshlet10(@as(u32, @bitCast(cl.p0)), @as(u32, @bitCast(cl.p1)), @as(u32, @bitCast(cl.p2)));
-    const m = mqRotorMatrix(cl.qx, cl.qy, cl.qz, cl.qw);
-    const wx = m[0] * ml.cx + m[1] * ml.cy + m[2] * ml.cz + cl.cx;
-    const wy = m[3] * ml.cx + m[4] * ml.cy + m[5] * ml.cz + cl.cy;
-    const wz = m[6] * ml.cx + m[7] * ml.cy + m[8] * ml.cz + cl.cz;
-    const ox = mq8(wx - cam[0]);
-    const oy = mq8(wy - cam[1]);
-    const oz = mq8(wz - cam[2]);
-    const A = dx * dx + dy * dy + dz * dz;
-    const h = ox * dx + oy * dy + oz * dz;
-    const C = ox * ox + oy * oy + oz * oz - mq8(ml.r * ml.r);
-    const t = mqSphereT(A, h, C);
-    const alive = mqConeAlive(wx, wy, wz, ml.r, cam, dx, dy, dz);
-    return @select(f32, alive, t, mq8(MQ_MISS));
-}
-"#,
-            );
-        }
+        );
     }
 
     // ---- the kernel ----
@@ -625,7 +594,9 @@ pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[M
     const code_x: i16 = @bitCast(@as(u16, @intCast(@as(u32, @bitCast(cl.p3)) & 0xFFFF)));
     const code_y: i16 = @bitCast(@as(u16, @intCast((@as(u32, @bitCast(cl.p3)) >> 16) & 0xFFFF)));
     const nrm = mqOctaDecode(code_x, code_y);
-    const identity = cl.qx == 0.0 and cl.qy == 0.0 and cl.qz == 0.0;
+    // a MESH row has no rotor: its q fields are the triangle's second edge, so
+    // the face normal in p3 is already world space (rotating it would be the bug)
+    const identity = @as(u8, cl.kind) == 5 or (cl.qx == 0.0 and cl.qy == 0.0 and cl.qz == 0.0);
     var nx: VF8 = mq8(nrm[0]);
     var ny: VF8 = mq8(nrm[1]);
     var nz: VF8 = mq8(nrm[2]);
@@ -680,11 +651,10 @@ pub fn emit_modern_wgsl(_m: &RenderManifest, p: &ModernPlan) -> String {
         .iter()
         .map(|a| {
             format!(
-                "//   {} -> {} (kind {}{})",
+                "//   {} -> {} (kind {})",
                 a.kind,
                 tword(a.transform),
-                a.id,
-                if a.matrix { ", 4x4" } else { "" }
+                a.id
             )
         })
         .collect::<Vec<_>>()
@@ -1049,27 +1019,27 @@ fn mqArmBox(cx: f32, cy: f32, cz: f32, k0: f32, k1: f32, k2: f32, r: f32, qx: f3
     if mesh {
         s.push_str(
             r#"
-/// MESH (rotor3d, the only 4x4 arm): decode the 10-byte meshlet row, put
-/// its centre through the matrix, solve its bounding sphere.
-fn mqArmMesh(cx: f32, cy: f32, cz: f32, r: f32, qx: f32, qy: f32, qz: f32, qw: f32, p0: u32, p1: u32, p2: u32, camx: f32, camy: f32, camz: f32, dx: f32, dy: f32, dz: f32) -> f32 {
+/// MESH — one TRIANGLE per row, world space (the Zig twin's exact ops).
+fn mqArmMesh(cx: f32, cy: f32, cz: f32, r: f32, e1x: f32, e1y: f32, e1z: f32, e2x: f32, e2y: f32, e2z: f32, camx: f32, camy: f32, camz: f32, dx: f32, dy: f32, dz: f32) -> f32 {
     var neg_inf: f32 = -3.0e38;
-    let mcx = f32(i32(p1 << 8u) >> 24u) * MQ_MESH_STEP; // byte 2 (sign-extended)
-    let mcy = f32(i32(p1 & 0xFF000000u) >> 24u) * MQ_MESH_STEP;
-    let mcz = f32(i32(p2 << 24u) >> 24u) * MQ_MESH_STEP;
-    let mr = f32((p2 >> 8u) & 0xFFu) * MQ_MESH_STEP;
-    let m = mqRotorMatrix(qx, qy, qz, qw);
-    let wx = m[0][0] * mcx + m[1][0] * mcy + m[2][0] * mcz + cx;
-    let wy = m[0][1] * mcx + m[1][1] * mcy + m[2][1] * mcz + cy;
-    let wz = m[0][2] * mcx + m[1][2] * mcy + m[2][2] * mcz + cz;
-    let ox = wx - camx;
-    let oy = wy - camy;
-    let oz = wz - camz;
-    let A = dx * dx + dy * dy + dz * dz;
-    let h = ox * dx + oy * dy + oz * dz;
-    let C = ox * ox + oy * oy + oz * oz - mr * mr;
-    var t = mqSphereT(A, h, C);
-    if (!mqConeAlive(wx, wy, wz, mr, camx, camy, camz, dx, dy, dz)) { t = neg_inf; }
-    let _r = r;
+    let tx = camx - cx;
+    let ty = camy - cy;
+    let tz = camz - cz;
+    let px = dy * e2z - dz * e2y;
+    let py = dz * e2x - dx * e2z;
+    let pz = dx * e2y - dy * e2x;
+    let det = e1x * px + e1y * py + e1z * pz;
+    let qx2 = ty * e1z - tz * e1y;
+    let qy2 = tz * e1x - tx * e1z;
+    let qz2 = tx * e1y - ty * e1x;
+    let u = (tx * px + ty * py + tz * pz) / det;
+    let v = (dx * qx2 + dy * qy2 + dz * qz2) / det;
+    let th = (e2x * qx2 + e2y * qy2 + e2z * qz2) / det;
+    var t = neg_inf;
+    let inside = (det != 0.0) && (u >= 0.0) && (v >= 0.0) && (u + v <= 1.0) &&
+        (th > MQ_NEAR) && (th <= MQ_FAR);
+    if (inside) { t = th; }
+    if (!mqConeAlive(cx, cy, cz, r, camx, camy, camz, dx, dy, dz)) { t = neg_inf; }
     return t;
 }
 "#,
@@ -1090,7 +1060,7 @@ fn mqArmMesh(cx: f32, cy: f32, cz: f32, r: f32, qx: f32, qy: f32, qz: f32, qw: f
         dispatch.push_str("        if (kind == 2u) { t = mqArmBox(cx, cy, cz, bitcast<f32>(cases[base + 10u]), bitcast<f32>(cases[base + 11u]), bitcast<f32>(cases[base + 12u]), r, qx, qy, qz, qw, camx, camy, camz, dx, dy, dz); aux = rgba; }\n");
     }
     if mesh {
-        dispatch.push_str("        if (kind == 5u) { t = mqArmMesh(cx, cy, cz, r, qx, qy, qz, qw, cases[base + 10u], cases[base + 11u], cases[base + 12u], camx, camy, camz, dx, dy, dz); aux = rgba; }\n");
+        dispatch.push_str("        if (kind == 5u) { t = mqArmMesh(cx, cy, cz, r, bitcast<f32>(cases[base + 10u]), bitcast<f32>(cases[base + 11u]), bitcast<f32>(cases[base + 12u]), qx, qy, qz, camx, camy, camz, dx, dy, dz); aux = rgba; }\n");
     }
 
     s.push_str(&format!(
@@ -1120,7 +1090,9 @@ fn mq_main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let nx0 = mqOctaDecodeX(i32(cases[base + 13u] << 16u) >> 16u);
     let ny0 = mqOctaDecodeX(i32(cases[base + 13u]) >> 16u);
     var n3 = mqOctaFix(nx0, ny0);
-    if (!(qx == 0.0 && qy == 0.0 && qz == 0.0)) {{
+    // a MESH row has no rotor (its q fields are the second edge): the face
+    // normal is already world space, exactly as the Zig twin's identity test
+    if (!(kind == 5u || (qx == 0.0 && qy == 0.0 && qz == 0.0))) {{
         let m = mqRotorMatrix(qx, qy, qz, qw);
         n3 = m * n3;
     }}
@@ -1181,9 +1153,11 @@ mod tests {
     }
 
     /// One arm per declared kind, in wire-id order, each with the transform
-    /// its own symmetry allows — and a 4x4 only for the meshlet.
+    /// its own symmetry allows — and NO 4x4 anywhere: the mesh arm's rows are
+    /// world-space triangles, so the matrix it used to place a local bound has
+    /// no reader left.
     #[test]
-    fn the_plan_specializes_every_kind_and_materializes_one_4x4() {
+    fn the_plan_specializes_every_kind_and_materializes_no_matrix() {
         let m = manifest(&[
             PrimKind::Sphere,
             PrimKind::Glow,
@@ -1192,22 +1166,25 @@ mod tests {
             PrimKind::Mesh,
         ]);
         let p = plan_modern(&m);
-        let got: Vec<(&str, u8, TransformClass, bool)> = p
-            .arms
-            .iter()
-            .map(|a| (a.kind, a.id, a.transform, a.matrix))
-            .collect();
+        let got: Vec<(&str, u8, TransformClass)> =
+            p.arms.iter().map(|a| (a.kind, a.id, a.transform)).collect();
         assert_eq!(
             got,
             vec![
-                ("sphere", 0, TransformClass::Translate, false),
-                ("glow", 1, TransformClass::Translate, false),
-                ("capsule", 4, TransformClass::Yaw, false),
-                ("box", 2, TransformClass::Rotor3d, false),
-                ("mesh", 5, TransformClass::Rotor3d, true),
+                ("sphere", 0, TransformClass::Translate),
+                ("glow", 1, TransformClass::Translate),
+                ("capsule", 4, TransformClass::Yaw),
+                ("box", 2, TransformClass::Rotor3d),
+                ("mesh", 5, TransformClass::Rotor3d),
             ]
         );
-        assert_eq!(p.arms.iter().filter(|a| a.matrix).count(), 1);
+        let zig = emit_modern_zig(&m, &p);
+        let wgsl = emit_modern_wgsl(&m, &p);
+        assert!(!zig.contains("fn mqMat4"), "the Zig file still emits a 4x4");
+        // the mesh arm IS a triangle solve (one row per triangle)
+        assert!(zig.contains("fn mqArmMesh(cl: *const MqRow"));
+        assert!(zig.contains("e2x * qx2 + e2y * qy2 + e2z * qz2"), "the Zig mesh arm lost Moller-Trumbore");
+        assert!(wgsl.contains("let th = (e2x * qx2 + e2y * qy2 + e2z * qz2) / det;"));
     }
 
     /// The plan is a function of the DECLARED kinds only: no mesh, no 4x4,
@@ -1221,7 +1198,6 @@ mod tests {
             PrimKind::Capsule,
         ]);
         let p = plan_modern(&m);
-        assert!(p.arms.iter().all(|a| !a.matrix), "no arm may carry a 4x4");
         let zig = emit_modern_zig(&m, &p);
         let wgsl = emit_modern_wgsl(&m, &p);
         assert!(!zig.contains("fn mqArmMesh"), "no mesh arm in the Zig file");
@@ -1266,5 +1242,8 @@ mod tests {
         let wgsl = emit_modern_wgsl(&m, &p);
         assert!(wgsl.contains("const MQ_LANES: u32 = 8u"));
         assert!(wgsl.contains("const MQ_MESH_STEP: f32 = 0.25"));
+        // the mesh arm's payload: v0 in the row position, e1/e2 in the edges
+        assert!(zig.contains("const e2x = mq8(cl.qx);"), "the q fields are not the second edge");
+        assert!(wgsl.contains("e1x: f32, e1y: f32, e1z: f32, e2x: f32"), "the WGSL mesh arm lost the edges");
     }
 }

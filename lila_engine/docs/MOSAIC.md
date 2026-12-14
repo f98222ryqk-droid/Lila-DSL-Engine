@@ -569,3 +569,37 @@ Still open: the meshlet arm renders the meshlet BOUND, not its triangles; no
 traffic car and no ramp reads in the three opened frames; coins read as pale
 spheres, not discs; turbo_rush's shading is analytic (one sun, a ground blob,
 no shadow map, no GI); the HUD is flat screen-space geometry with no text.
+
+---
+
+## The mesh arm draws triangles (2026-12-14)
+
+The modern plane's `mesh` arm solved the meshlet's bounding sphere: every mesh
+in the world drew as a ball of radius = half its AABB diagonal. It now draws
+**one triangle per row**, in world space:
+
+| row field | triangle payload |
+|---|---|
+| `cx,cy,cz` | v0, a corner |
+| `p0,p1,p2` | e1 = v1 - v0 |
+| `qx,qy,qz` | e2 = v2 - v0 (this arm has no rotor) |
+| `p3` | the octa16x2 FACE normal |
+| `r` | max(|e1|,|e2|) — the cone reject only, never drawn |
+
+The solve is a two-sided Möller–Trumbore, mul/add/sub plus one divide, the same
+ops in the Zig kernel and the WGSL twin (RG10: 0 of 4,608 words differ). No new
+kind and no new opcode: the 64-byte row already carried the nine floats. The
+4x4 is gone, because a world-space triangle has nothing left to place.
+
+Rows per frame, seed 7: 151/152/167 before, **726/704/765** after; the
+mesh-arm instances go 4/6/6 -> 25/24/26 and the world's meshes hold 10,872 /
+10,944 / 12,024 triangles. The state hash does not move: `0x10C40DB5022A35A5`.
+
+`--corrupt-mesh-bound` draws the old bound row again (the revert lever),
+`--mesh-probe` measures one dash, `--dbg-mesh1` prints the counts.
+
+Open, and it is content rather than render: the coin is an 8-corner box mesh
+and this seed never draws it (`c.y > 180`); the ramps never reach the draw
+list either. The dash pixel check that was to prove the arm failed to separate
+the plate from the bound sphere (its top face is a sliver at eye height and the
+horizon fog is white), so it is not in the gate.

@@ -365,6 +365,18 @@ pub fn main(init: std.process.Init) !void {
             @import("turbo_boot.zig").dump_near = true;
         } else if (std.mem.eql(u8, args[i], "--dbg-rows")) {
             @import("turbo_boot.zig").dbg = true;
+        } else if (std.mem.eql(u8, args[i], "--dbg-mesh1")) {
+            // STEP 1 probe: mesh triangles vs primitives the arm emits
+            @import("turbo_boot.zig").dbg_mesh1 = true;
+        } else if (std.mem.eql(u8, args[i], "--mesh-probe")) {
+            // measure the DRAWN shape of one coin, one traffic body, one ramp
+            @import("turbo_boot.zig").mesh_probe = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-mesh-bound")) {
+            // the revert lever: the mesh arm draws the meshlet BOUND again
+            @import("turbo_boot.zig").corrupt_mesh_bound = true;
+        } else if (std.mem.eql(u8, args[i], "--dbg-mesh-verts") and i + 1 < args.len) {
+            i += 1;
+            @import("turbo_boot.zig").dbg_mesh_verts = std.fmt.parseInt(i32, args[i], 10) catch -1;
         } else if (std.mem.eql(u8, args[i], "--row-probe-after")) {
             // simulate ONE frame, draw it, then shade the three real rows
             row_probe_after_flag = true;

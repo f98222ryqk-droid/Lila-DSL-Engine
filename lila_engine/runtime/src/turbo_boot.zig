@@ -29,6 +29,7 @@
 const std = @import("std");
 const c = @import("core.zig");
 const dl = @import("drawlist.zig");
+const octa = @import("octa_normal.zig");
 const gen = @import("turbo_rush_render.zig");
 
 pub const BOOT_LINE = "boot: Mosaic modern plane — turbo_rush (3D rows + analytic shading, no discs)";
@@ -66,6 +67,32 @@ pub var row_probe_after: bool = false;
 /// `--corrupt-road-colour`: the gate's lever — shift every road row colour by
 /// 8 codes, so the six-point road pixel check must fail by name.
 pub var corrupt_road_colour: bool = false;
+/// `--dbg-mesh1`: the slice's STEP 1 count. For every captured instance it
+/// prints how many triangles the mesh really has (i_arr corners / 3) and how
+/// many primitives the arm emits for it. One line per instance, numbers only.
+pub var dbg_mesh1: bool = false;
+/// `--dbg-mesh-verts <i>`: dump instance i's LOCAL vertices and index triples
+/// (the meshlet's real triangle list) so the shapes can be read as numbers.
+pub var dbg_mesh_verts: i32 = -1;
+/// `--mesh-probe`: after a frame is drawn, measure the DRAWN shape of one
+/// coin, one traffic body and one ramp (see meshProbe).
+pub var mesh_probe: bool = false;
+/// `--corrupt-mesh-bound`: the gate's revert lever. Draw the meshlet's bound
+/// sphere again — ONE row per instance, the pre-slice arm — so every triangle
+/// check must fail by name.
+pub var corrupt_mesh_bound: bool = false;
+
+/// The row token the boot stamps so the probe can find an object's rows.
+/// DEBUG ONLY: the token is the kernel's id word and is never hashed.
+const TOK_OTHER: u16 = 1;
+/// A per-INSTANCE tag: 1024 + the draw-list index. The 16 dashes sit next to
+/// each other in the row plane, so a class tag cannot tell them apart (a
+/// span walk merged three of them, 128 rows). One tag per instance does, and
+/// it is the same tag on the bound row the revert lever emits, so the probe
+/// measures the same object on both arms. DEBUG ONLY — never hashed.
+const TOK_INST: u16 = 1024;
+const TOK_TRAFFIC: u16 = 3;
+const TOK_RAMP: u16 = 4;
 
 /// Per-frame counters for the gate.
 pub var last_rows: u32 = 0;
@@ -77,7 +104,10 @@ pub var last_mesh: u32 = 0;
 /// the shading-law probe's last reading (expected vs actual, in codes)
 pub var law_worst: u32 = 0;
 
-const MAX_ROWS: usize = 1024;
+/// The plane's row ceiling. One row is one TRIANGLE of a mesh now, so a frame
+/// with 24-triangle props needs several hundred rows (measured: 606 at frame
+/// 299, against 167 rows when a mesh was a single bound).
+const MAX_ROWS: usize = 4096;
 const AABB_CACHE: usize = 64;
 const MAX_BODIES: usize = 256;
 const MAX_BLOOM: usize = 8;
@@ -133,6 +163,96 @@ fn meshletWord(center: f32, radius: f32) [3]u32 {
     return .{ 0, 0, 0 };
 }
 
+/// Emit ONE ROW PER TRIANGLE for an instance. The cart draws unindexed: the
+/// mesh's vertex list holds THREE VERTICES PER TRIANGLE, so triangle k is
+/// vertices 3k, 3k+1, 3k+2. Each triangle is transformed to world space here
+/// (yaw about Z, then the instance's translate, the same law the bound rows
+/// use) and written as one 64-byte mesh row:
+///   cx,cy,cz = v0    p0,p1,p2 = e1 = v1 - v0    qx,qy,qz = e2 = v2 - v0
+///   p3 = the FACE normal, octa16x2 (a mesh row has no rotor, so the kernel
+///        uses that normal as world space)
+///   r  = max(|e1|,|e2|) — the bound around v0, used ONLY by the cone reject
+fn writeTriRows(mi: dl.MeshInstance, ca: f32, sa: f32, token: u16, nr: *u32) void {
+    const nv: u32 = if (mi.v_arr < c.n_arrs) @as(u32, c.arr_cap[mi.v_arr]) / 3 else 0;
+    const base = c.arr_base[mi.v_arr];
+    const mx = q88(mi.mx);
+    const my = q88(mi.my);
+    const mz = q88(mi.mz);
+    var k: u32 = 0;
+    while (k + 2 < nv and nr.* < MAX_ROWS) : (k += 3) {
+        var w: [3][3]f32 = undefined;
+        var j: usize = 0;
+        while (j < 3) : (j += 1) {
+            const b = base + (k + @as(u32, @intCast(j))) * 12;
+            const vx = q88(@bitCast(c.rd32(b)));
+            const vy = q88(@bitCast(c.rd32(b + 4)));
+            const vz = q88(@bitCast(c.rd32(b + 8)));
+            w[j] = .{ mx + ca * vx - sa * vy, my + sa * vx + ca * vy, mz + vz };
+        }
+        const e1 = [3]f32{ w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2] };
+        const e2 = [3]f32{ w[2][0] - w[0][0], w[2][1] - w[0][1], w[2][2] - w[0][2] };
+        var n = [3]f32{
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        };
+        // TWO-SIDED: face the normal at the eye, or a back face shades black
+        const tx = cam_pos[0] - w[0][0];
+        const ty = cam_pos[1] - w[0][1];
+        const tz = cam_pos[2] - w[0][2];
+        if (n[0] * tx + n[1] * ty + n[2] * tz < 0.0) {
+            n[0] = -n[0];
+            n[1] = -n[1];
+            n[2] = -n[2];
+        }
+        const e = octa.encode(n[0], n[1], n[2]);
+        const c0: i16 = @as(i16, @as(i8, @bitCast(e[0]))) << 8;
+        const c1: i16 = @as(i16, @as(i8, @bitCast(e[1]))) << 8;
+        const code: u32 = @as(u16, @bitCast(c0)) | (@as(u32, @as(u16, @bitCast(c1))) << 16);
+        const l1 = @sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
+        const l2 = @sqrt(e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2]);
+        rows[nr.*] = .{
+            .cx = w[0][0],
+            .cy = w[0][1],
+            .cz = w[0][2],
+            .r = @max(l1, l2),
+            .rgba = mi.rgba,
+            .token = token,
+            .kind = 5,
+            .flags = 0,
+            .qx = e2[0],
+            .qy = e2[1],
+            .qz = e2[2],
+            .qw = 1.0,
+            .p0 = e1[0],
+            .p1 = e1[1],
+            .p2 = e1[2],
+            .p3 = @bitCast(code),
+            ._reserved = [_]u8{0} ** 8,
+        };
+        nr.* += 1;
+    }
+}
+
+fn dumpMeshVerts(mi: dl.MeshInstance, frame: u32) void {
+    const vbase = c.arr_base[mi.v_arr];
+    const nv: u32 = @as(u32, c.arr_cap[mi.v_arr]) / 3;
+    const ibase = c.arr_base[mi.i_arr];
+    const ni: u32 = c.arr_cap[mi.i_arr];
+    std.debug.print("MVERT f={d} v_arr={d} i_arr={d} nv={d} nidx={d} ntri={d}\n", .{ frame, mi.v_arr, mi.i_arr, nv, ni, ni / 3 });
+    var k: u32 = 0;
+    while (k < nv and k < 200) : (k += 1) {
+        const x = q88(@bitCast(c.rd32(vbase + k * 12)));
+        const y = q88(@bitCast(c.rd32(vbase + k * 12 + 4)));
+        const z = q88(@bitCast(c.rd32(vbase + k * 12 + 8)));
+        std.debug.print("MV v{d}={d:.4},{d:.4},{d:.4}\n", .{ k, x, y, z });
+    }
+    k = 0;
+    while (k < ni and k < 24) : (k += 1) {
+        std.debug.print("MI i{d}={d}\n", .{ k, c.rd32(ibase + k * 4) });
+    }
+}
+
 var cam_pos: [3]f32 = .{ 0, 0, 0 };
 
 fn distCam(x: f32, y: f32, z: f32) f32 {
@@ -158,7 +278,9 @@ fn buildRows() u32 {
     last_sphere = 0;
     last_mesh = 0;
     var i: u32 = 0;
+    var tri_total: u32 = 0;
     while (i < n and nr < MAX_ROWS) : (i += 1) {
+        const nr0: u32 = nr;
         const mi = inst[i];
         const bb = meshAabbOf(mi.v_arr) orelse continue;
         const lc = [3]f32{ (bb[0] + bb[3]) * 0.5, (bb[1] + bb[4]) * 0.5, (bb[2] + bb[5]) * 0.5 };
@@ -222,7 +344,32 @@ fn buildRows() u32 {
                 row.rgba = (nr8 << 24) | (ng8 << 16) | (nb8 << 8) | (@as(u32, mi.rgba) & 0xFF);
             }
         }
-        if (is_ground) {
+        // WHICH INSTANCES GET THE TRIANGLE PATH: the coin plate, the ramps (a
+        // wedge is 12 triangles) and the traffic bodies. Everything else keeps
+        // its AABB arm, which is exact for a box and cheaper than 24 rows.
+        const is_car = maxe > 1.1 and maxe < 5.0 and hy < 0.95 and
+            distCam(cx, cy, cz) > @sqrt(hx * hx + hy * hy + hz * hz) + 0.25;
+        const ntri: u32 = if (mi.v_arr < c.n_arrs) @as(u32, c.arr_cap[mi.v_arr]) / 9 else 0;
+        var tag: u16 = 0;
+        if (!is_ground and ntri > 0) {
+            if (mi.rgba == 0xF6F6EFFF and maxe < 0.45) {
+                // the road dash: the plate of this world (the coin's own shape
+                // is 8 corners and this seed never draws it)
+                tag = TOK_INST + @as(u16, @intCast(i % 1024));
+            } else if (!corrupt_mesh_bound and mi.rgba == 0xFF9F1CFF and maxe < 5.0) {
+                tag = TOK_RAMP; // the wedge — the ramp's own colour
+            } else if (!corrupt_mesh_bound and is_car) {
+                tag = TOK_TRAFFIC; // the traffic body
+            }
+        }
+        // the revert lever keeps the TAG and the single bound row, so the
+        // probe has real rows to compare on both arms
+        const use_tri = tag != 0 and !corrupt_mesh_bound;
+        if (tag != 0) row.token = tag;
+        if (use_tri) {
+            row.kind = 5;
+            last_mesh += 1;
+        } else if (is_ground) {
             row.kind = 2;
             last_box += 1;
         } else if (maxe < 0.45) {
@@ -239,11 +386,9 @@ fn buildRows() u32 {
             row.p1 = hz;
             row.p2 = 0;
             last_capsule += 1;
-        } else if (maxe > 1.1 and maxe < 5.0 and hy < 0.95 and
-            distCam(cx, cy, cz) > @sqrt(hx * hx + hy * hy + hz * hz) + 0.25)
-        {
-            // a car body: the MESH arm, with its own 10-byte meshlet (the arm
-            // solves the meshlet BOUND; the body's box rows keep the shape)
+        } else if (is_car) {
+            // ONLY the revert lever reaches this: the pre-slice bound row, one
+            // per instance, with the meshlet's 10-byte word in p0..p2.
             row.kind = 5;
             const qx: i16 = @intFromFloat(@max(-127.0, @min(127.0, @round(lc[0] / 0.25))));
             const qy: i16 = @intFromFloat(@max(-127.0, @min(127.0, @round(lc[1] / 0.25))));
@@ -284,10 +429,263 @@ fn buildRows() u32 {
                 });
             }
         }
-        rows[nr] = row;
-        nr += 1;
+        if (use_tri) {
+            // ONE ROW PER TRIANGLE of this meshlet (the row is the triangle)
+            writeTriRows(mi, ca, sa, tag, &nr);
+        } else {
+            rows[nr] = row;
+            nr += 1;
+        }
+        if (dbg_mesh_verts >= 0 and @as(u32, @intCast(dbg_mesh_verts)) == i) {
+            dumpMeshVerts(mi, cur_frame);
+        }
+        if (dbg_mesh1) {
+            // STEP 1: what the mesh really is, and what the arm emits for it.
+            // The mesh's triangles are the index buffer's corners / 3; the
+            // arm today emits ONE row per instance — the meshlet's bound.
+            // the cart draws unindexed: three vertices per triangle
+            const nv: u32 = if (mi.v_arr < c.n_arrs) @as(u32, c.arr_cap[mi.v_arr]) / 3 else 0;
+            tri_total += ntri;
+            std.debug.print("MESH1 f={d} i={d} v_arr={d} i_arr={d} v={d} tri={d} arm={d} rows={d} rgba=0x{X:0>8} c=({d:.2},{d:.2},{d:.2}) h=({d:.2},{d:.2},{d:.2})\n", .{
+                cur_frame, i, mi.v_arr, mi.i_arr, nv, ntri, row.kind, nr - nr0, mi.rgba, cx, cy, cz, hx, hy, hz,
+            });
+        }
+    }
+    if (dbg_mesh1) {
+        std.debug.print("MESH1 TOTAL inst={d} rows={d} tris={d} box={d} capsule={d} sphere={d} mesh={d}\n", .{
+            n, nr, tri_total, last_box, last_capsule, last_sphere, last_mesh,
+        });
     }
     return nr;
+}
+
+/// Colour match in codes.
+fn sameColour(a: [3]u8, b: [3]u8, tol: i32) bool {
+    const dr = @as(i32, a[0]) - @as(i32, b[0]);
+    const dg = @as(i32, a[1]) - @as(i32, b[1]);
+    const db = @as(i32, a[2]) - @as(i32, b[2]);
+    return @abs(dr) <= tol and @abs(dg) <= tol and @abs(db) <= tol;
+}
+
+/// The run of same-coloured pixels from (x, y) one step at a time.
+fn runLen(out: []const u8, w: u32, h: u32, x: u32, y: u32, c0: [3]u8, dx: i32, dy: i32, tol: i32) u32 {
+    var n: u32 = 0;
+    var px: i32 = @as(i32, @intCast(x)) + dx;
+    var py: i32 = @as(i32, @intCast(y)) + dy;
+    while (px >= 0 and py >= 0 and px < @as(i32, @intCast(w)) and py < @as(i32, @intCast(h))) {
+        const o = (@as(usize, @intCast(py)) * w + @as(usize, @intCast(px))) * 4;
+        if (!sameColour(.{ out[o], out[o + 1], out[o + 2] }, c0, tol)) break;
+        n += 1;
+        px += dx;
+        py += dy;
+    }
+    return n;
+}
+
+/// Orange-ish (the ramp's own hue): red clearly above green, green above blue.
+fn orangeish(c0: [3]u8) bool {
+    return c0[0] > 120 and @as(i32, c0[0]) > @as(i32, c0[1]) + 30 and c0[1] > c0[2];
+}
+
+/// A saturated colour (not sky, not road grey, not grass): the object is in
+/// front of us at that pixel.
+fn satur(c0: [3]u8) bool {
+    const mx = @max(c0[0], @max(c0[1], c0[2]));
+    const mn = @min(c0[0], @min(c0[1], c0[2]));
+    return @as(i32, mx) - @as(i32, mn) > 40;
+}
+
+/// The centre of a tagged object: the mean of its triangle centres (the mesh
+/// build) or the mean of the row centres (the bound build, one row).
+fn groupCentre(tok: u16, nr: u32, bound: bool) ?[3]f32 {
+    var n: u32 = 0;
+    var sx: f32 = 0;
+    var sy: f32 = 0;
+    var sz: f32 = 0;
+    var i: u32 = 0;
+    while (i < nr) : (i += 1) {
+        const r0 = rows[i];
+        if (r0.token != tok) continue;
+        // ONE object, not the mean of every car on the road: two cars 40 units
+        // apart average to the empty sky between them (measured: 216,226,229).
+        if (n == 24) break;
+        if (bound) {
+            sx += r0.cx;
+            sy += r0.cy;
+            sz += r0.cz;
+        } else {
+            sx += r0.cx + (r0.p0 + r0.qx) / 3.0;
+            sy += r0.cy + (r0.p1 + r0.qy) / 3.0;
+            sz += r0.cz + (r0.p2 + r0.qz) / 3.0;
+        }
+        n += 1;
+    }
+    if (n == 0) return null;
+    const f = 1.0 / @as(f32, @floatFromInt(n));
+    return .{ sx * f, sy * f, sz * f };
+}
+
+/// The DRAWN shape of the road dash, measured on the frame that was just
+/// drawn. The dash is the cart's 24-triangle PLATE (the coin's own shape),
+/// and it is the object this seed actually draws, so it proves the arm draws
+/// real triangles:
+///   colour  — the pixel at the dash's centre against the frame's own law for
+///             a flat top face (the same f64 twin the road probe uses).
+///   shape   — the run of same-coloured pixels across that centre: a bound
+///             sphere is 1:1, a flat plate is far wider than tall.
+///   corners — the FOUR CORNERS of the dash's own screen rectangle: a bound
+///             rectangle fills them, a receding plate does not.
+fn meshProbe(
+    cam: [3]f32,
+    fwd: [3]f32,
+    right: [3]f32,
+    up: [3]f32,
+    tan_hw: f32,
+    tan_hh: f32,
+    w: u32,
+    h: u32,
+    out: []const u8,
+    nr: u32,
+) void {
+    const bound = corrupt_mesh_bound;
+    // ONE dash: find a row whose own face reads the dash colour, then measure
+    // that dash's whole row span (24 triangles, or the single bound row).
+    const sl: f64 = @sqrt(0.41 * 0.41 + 0.5 * 0.5 + 0.74 * 0.74);
+    const ndl: f64 = 0.74 / sl;
+    var pick: u32 = 0xFFFFFFFF;
+    var px: u32 = 0;
+    var py: u32 = 0;
+    var pcol: [3]u8 = .{ 0, 0, 0 };
+    var prgba: u32 = 0;
+    // the NEAREST on-screen dash: a far one is fog-blended to the horizon
+    // colour, which passed a 20-code test against the dash's own white
+    var best_d: f32 = 1e30;
+    var i: u32 = 0;
+    while (i < nr) : (i += 1) {
+        const r0 = rows[i];
+        if (r0.token < TOK_INST) continue;
+        const ctr = if (bound)
+            [3]f32{ r0.cx, r0.cy, r0.cz }
+        else
+            [3]f32{ r0.cx + (r0.p0 + r0.qx) / 3.0, r0.cy + (r0.p1 + r0.qy) / 3.0, r0.cz + (r0.p2 + r0.qz) / 3.0 };
+        const pp = projectPt(cam, fwd, right, up, tan_hw, tan_hh, w, h, ctr) orelse continue;
+        const x: u32 = @intFromFloat(pp[0]);
+        const y: u32 = @intFromFloat(pp[1]);
+        if (x < 2 or y < 2 or x + 2 >= w or y + 2 >= h) continue;
+        const o = (@as(usize, y) * w + x) * 4;
+        const c0 = [3]u8{ out[o], out[o + 1], out[o + 2] };
+        var want: [3]u8 = undefined;
+        var ch: usize = 0;
+        while (ch < 3) : (ch += 1) {
+            const shift: u5 = @intCast(24 - 8 * ch);
+            const albv = @as(f64, @floatFromInt((r0.rgba >> shift) & 0xFF)) / 255.0;
+            want[ch] = expectByte(albv, ndl);
+        }
+        if (!sameColour(c0, want, 10)) continue; // hidden, or fogged to the sky
+        const dxq = ctr[0] - cam[0];
+        const dyq = ctr[1] - cam[1];
+        const dzq = ctr[2] - cam[2];
+        const dq = @sqrt(dxq * dxq + dyq * dyq + dzq * dzq);
+        if (dq > 30.0 or dq >= best_d) continue;
+        best_d = dq;
+        pick = i;
+        px = x;
+        py = y;
+        pcol = c0;
+        prgba = r0.rgba;
+    }
+    if (pick == 0xFFFFFFFF) {
+        std.debug.print("MPROBE obj=dash f={d} rows=0 face=hidden\n", .{cur_frame});
+        return;
+    }
+    // the span of that dash
+    var s0: u32 = pick;
+    while (s0 > 0 and rows[s0 - 1].token == rows[pick].token and pick - s0 < 64) s0 -= 1;
+    var e0: u32 = pick + 1;
+    while (e0 < nr and rows[e0].token == rows[pick].token and e0 - pick < 64) e0 += 1;
+    var minx: f32 = 1e30;
+    var maxx: f32 = -1e30;
+    var miny: f32 = 1e30;
+    var maxy: f32 = -1e30;
+    var sx: f32 = 0;
+    var sy: f32 = 0;
+    var sz: f32 = 0;
+    var r0: u32 = s0;
+    while (r0 < e0) : (r0 += 1) {
+        const rw0 = rows[r0];
+        sx += rw0.cx + (rw0.p0 + rw0.qx) / 3.0;
+        sy += rw0.cy + (rw0.p1 + rw0.qy) / 3.0;
+        sz += rw0.cz + (rw0.p2 + rw0.qz) / 3.0;
+        var pts: [4][3]f32 = undefined;
+        if (bound) {
+            const hx = if (rw0.p0 > 0) 1.0 / @sqrt(rw0.p0) else rw0.r;
+            const hy = if (rw0.p1 > 0) 1.0 / @sqrt(rw0.p1) else rw0.r;
+            const hz = if (rw0.p2 > 0) 1.0 / @sqrt(rw0.p2) else rw0.r;
+            pts = .{
+                .{ rw0.cx - hx, rw0.cy - hy, rw0.cz - hz },
+                .{ rw0.cx + hx, rw0.cy - hy, rw0.cz - hz },
+                .{ rw0.cx - hx, rw0.cy + hy, rw0.cz + hz },
+                .{ rw0.cx + hx, rw0.cy + hy, rw0.cz + hz },
+            };
+        } else {
+            pts = .{
+                .{ rw0.cx, rw0.cy, rw0.cz },
+                .{ rw0.cx + rw0.p0, rw0.cy + rw0.p1, rw0.cz + rw0.p2 },
+                .{ rw0.cx + rw0.qx, rw0.cy + rw0.qy, rw0.cz + rw0.qz },
+                .{ rw0.cx + rw0.p0 + rw0.qx, rw0.cy + rw0.p1 + rw0.qy, rw0.cz + rw0.p2 + rw0.qz },
+            };
+        }
+        for (pts) |pt| {
+            if (projectPt(cam, fwd, right, up, tan_hw, tan_hh, w, h, pt)) |q| {
+                minx = @min(minx, q[0]);
+                maxx = @max(maxx, q[0]);
+                miny = @min(miny, q[1]);
+                maxy = @max(maxy, q[1]);
+            }
+        }
+    }
+    const n = @as(f32, @floatFromInt(e0 - s0));
+    const ctr2 = [3]f32{ sx / n, sy / n, sz / n };
+    var dmax: i32 = 0;
+    var cxy = [2]u32{ px, py };
+    if (projectPt(cam, fwd, right, up, tan_hw, tan_hh, w, h, ctr2)) |q| {
+        const x: u32 = @intFromFloat(q[0]);
+        const y: u32 = @intFromFloat(q[1]);
+        if (x < 2 or y < 2 or x + 2 >= w or y + 2 >= h) {
+            std.debug.print("MPROBE obj=dash f={d} rows={d} scr=out\n", .{ cur_frame, e0 - s0 });
+            return;
+        }
+        const o = (@as(usize, y) * w + x) * 4;
+        pcol = .{ out[o], out[o + 1], out[o + 2] };
+        cxy = .{ x, y };
+    }
+    // the dash's own colour, through the frame's law for a flat top face
+    var want: [3]u8 = undefined;
+    var ch: usize = 0;
+    while (ch < 3) : (ch += 1) {
+        const shift: u5 = @intCast(24 - 8 * ch);
+        const albv = @as(f64, @floatFromInt((prgba >> shift) & 0xFF)) / 255.0;
+        want[ch] = expectByte(albv, ndl);
+        const d = @as(i32, pcol[ch]) - @as(i32, want[ch]);
+        const a: i32 = @intCast(@abs(d));
+        if (a > dmax) dmax = a;
+    }
+    const rw = 1 + runLen(out, w, h, cxy[0], cxy[1], pcol, -1, 0, 10) + runLen(out, w, h, cxy[0], cxy[1], pcol, 1, 0, 10);
+    const rh = 1 + runLen(out, w, h, cxy[0], cxy[1], pcol, 0, -1, 10) + runLen(out, w, h, cxy[0], cxy[1], pcol, 0, 1, 10);
+    var close: u32 = 0;
+    if (maxx > minx and maxy > miny) {
+        const xs = [2]u32{ @intFromFloat(@max(0.0, minx)), @intFromFloat(@min(@as(f32, @floatFromInt(w - 1)), maxx)) };
+        const ys = [2]u32{ @intFromFloat(@max(0.0, miny)), @intFromFloat(@min(@as(f32, @floatFromInt(h - 1)), maxy)) };
+        for (ys) |yy| {
+            for (xs) |xx| {
+                const oc = (@as(usize, yy) * w + xx) * 4;
+                if (sameColour(.{ out[oc], out[oc + 1], out[oc + 2] }, pcol, 12)) close += 1;
+            }
+        }
+    }
+    std.debug.print("MPROBE obj=dash f={d} rows={d} scr=({d},{d}) c={d},{d},{d} want={d},{d},{d} d={d} w={d} h={d} box=({d:.0},{d:.0})-({d:.0},{d:.0}) corners={d}\n", .{
+        cur_frame, e0 - s0, cxy[0], cxy[1], pcol[0], pcol[1], pcol[2], want[0], want[1], want[2], dmax, rw, rh, minx, miny, maxx, maxy, close,
+    });
 }
 
 /// ACES, one rational per channel (the tree's fit).
@@ -860,6 +1258,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
             }
         }
     }
+    if (mesh_probe) meshProbe(cam, fwd, right, up, tan_hw, tan_hh, w, h, out, nr);
     if (row_probe_after and cur_frame == 0) rowColourProbe(nr);
     drawHud(w, h, out);
     return nr;

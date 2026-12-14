@@ -879,3 +879,81 @@ PASS.
   measured 10.955 ms and passed. Nothing in this slice touches that pass.
 - `run_diff.sh` is not one of the seven gates; it is the gate this slice
   unblocked, and it was run twice end to end.
+
+---
+
+## MESH-TRIANGLE SLICE (2026-12-14) — the `mesh` arm draws triangles, not the bound
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| the mesh arm is one triangle per row | this commit | rows 151/152/167 -> **726/704/765** (mesh arm 4/6/6 -> 25/24/26 instances); 10,872 / 10,944 / 12,024 triangles in the meshes; seed 7 still `0x10C40DB5022A35A5`; RG10 parity **0 of 4,608** words with the triangle arm | `test_opt_render_modern.sh`, `test_turbo_rush_mosaic.sh` |
+
+### What changed
+
+A mesh row is now ONE TRIANGLE of the meshlet, in world space: `cx,cy,cz` =
+v0, `p0..p2` = e1 = v1 - v0, `qx,qy,qz` = e2 = v2 - v0, `p3` = the octa16x2
+FACE normal, and `r` = max(|e1|,|e2|) — the bound around v0, used ONLY by the
+cone reject. It is never drawn; that was the bug. The arm is the two-sided
+Möller–Trumbore solve, the same ops in the Zig kernel and in the WGSL twin
+(`det != 0`, `u >= 0`, `v >= 0`, `u+v <= 1`, `NEAR < t <= FAR`).
+
+`turbo_boot.zig` walks the mesh's own vertex list (the cart draws unindexed:
+three vertices per triangle), transforms each triangle to world space with the
+instance's yaw and translate, takes the face normal facing the eye, and
+writes one row per triangle. The 4x4 is gone: a world-space triangle row has
+nothing to place, so `plan_modern` sets no matrix arm and the emitters carry
+no `mqMat4`.
+
+`--corrupt-mesh-bound` is the revert lever: it draws the meshlet's bound row
+again (one row per instance, the pre-slice arm) and keeps the same per-instance
+token on that row. `--mesh-probe` measures one dash; `--dbg-mesh1` prints the
+triangle and row counts.
+
+### The pixel check I did NOT ship, and why
+
+The road dash was to carry it: the dash is the cart's 24-triangle plate, the
+coin's own shape. Measured on the final build, frame 150 and 299, one dash
+(the nearest on-screen one, per-instance tag): the centre pixel reads the sky
+or the road, `c=213,225,229` and `c=215,225,229` against the dash's own
+`want=222,222,220` (d=9 both, because the horizon fog is white), and the runs
+across that pixel are `w=153 h=174` and `w=123 h=6`. The dash is 0.16 x 0.43 x
+0.03 world units lying flat, so at the camera's height it is almost edge-on;
+its top face is a few pixels and its far copies are fog-blended into the sky.
+In the bound arm the same probe reads `w=281 h=173` (frame 150). No leg built
+from that measurement fails on one arm and passes on the other, so there is NO
+dash pixel check in the gate. The arm is proven by RG10 parity (0/4,608 words
+with the triangle solve), by the row and triangle counts above, and by the
+unchanged state hash.
+
+The traffic-body check is also left out: its sample area lands between cars
+(w=10 h=23 at frame 150, sky at 299). That is my sample, not the car.
+
+### Frame time, 300 frames, measured twice (the gate's two runs)
+
+| arm | run 1 | run 2 |
+|---|---|---|
+| bound (pre-slice) | 131.303 ms (0.438 ms/f) | 125.341 ms (0.418 ms/f) |
+| triangles (this) | 131.644 ms (0.439 ms/f) | 134.898 ms (0.450 ms/f) |
+
+The frame loop's own clock (`turbo timing`) measures the SIM frame, not the
+render; the totals above include the three rendered frames, so the render cost
+is inside them.
+
+### The seven gates
+
+`cargo test --release` 382 + 195 = **577 passed, 0 failed** (3 ignored) ·
+`test_state_gate.sh` **90/90** + **9/9**, no re-record · `test_fp_rules.sh`
+PASS · `render_gate.sh --strict` ALL GREEN · `test_opt_render_modern.sh` PASS
+(RG1 bytes, RG1 pixels, RG10 0/4608, all three corruptions caught; the 4x4 leg
+now asserts NO arm needs one and the arm is the triangle solve; the WGSL
+corruption lever now breaks the arm's miss branch) · `test_mosaic_hdrp.sh`
+PASS (compact 10.976 ms vs the 39.892 ms bar) · `test_turbo_rush_mosaic.sh`
+PASS (hash unchanged, six road pixels 0 codes).
+
+### Open (content, not render)
+
+The coin is an 8-corner box mesh (24 triangles, x=±0.160, y=±0.426, z=±0.031)
+and this seed never draws it: `fn draw(c: Coin)` returns at `c.y > 180`, and
+300 frames of the gated cart contain no row with the coin colour `0xFFC93C`.
+The ramps (`0xFF9F1C`, the wedge) never reach the list either. A round coin
+needs round geometry — a mesh change in the cart, not an arm change.

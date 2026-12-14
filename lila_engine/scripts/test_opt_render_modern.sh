@@ -118,9 +118,16 @@ cp "$OUT/fixture.clean" "$FIXTURE"
 ( cd runtime && "$ZIG" run -OReleaseFast src/probe_opt_render_modern.zig ) > "$OUT/probe_clean.log" 2>&1 \
     || bad "the clean probe fails after the restore"
 
-# (b) the WGSL twin: the same constant
-sed -i 's/MQ_MESH_STEP: f32 = 0.25/MQ_MESH_STEP: f32 = 0.5/' "$MIXED/generated_renderer.wgsl"
-grep -q 'MQ_MESH_STEP: f32 = 0.5' "$MIXED/generated_renderer.wgsl" || bad "the WGSL corruption did not apply"
+# (b) the WGSL twin: the near plane the arms (and the triangle solve) read.
+# MQ_MESH_STEP is no longer the lever: the mesh arm solves triangles now and
+# never touches it, so a corrupted step would not change one word.
+# the barycentric bound of the triangle solve: widening it turns misses into
+# hits, so a twin that does not run the real arm cannot match the Zig bins
+# the arm's MISS branch: turning every mesh miss into a hit at t = 1.0 must
+# change words on every mesh lane (the 96 cases are mostly misses, so a
+# corruption of the inside test alone was not detected — measured)
+sed -i 's/if (inside) { t = th; }/if (inside) { t = th; } else { t = 1.0; }/' "$MIXED/generated_renderer.wgsl"
+grep -q 'else { t = 1.0; }' "$MIXED/generated_renderer.wgsl" || bad "the WGSL corruption did not apply"
 node tools/opt_render_modern_wgsl.mjs > "$OUT/corrupt_wgsl.log" 2>&1
 rc=$?
 line="$(grep -oE 'WGSL modern diff=[0-9]+ words=[0-9]+' "$OUT/corrupt_wgsl.log" | head -1)"
@@ -210,13 +217,26 @@ done
 for kind in sphere glow capsule box; do
     grep -q "\.name = \"$kind\"" "$BASE/generated_renderer.zig" || bad "the base cart has no $kind arm"
 done
-# the 4x4: exactly one true flag, and only the mesh arm carries it
+# NO 4x4 ANYWHERE: a mesh row carries world-space triangle corners, so the
+# matrix the mesh arm used to place a local bound has no reader left. The law
+# is now negative (zero flags, zero matrix code) AND positive (the arm is the
+# triangle solve), so this leg kept its teeth.
 n_true="$(grep -c "\.matrix = true" "$MIXED/generated_renderer.zig")"
 n_tru_b="$(grep -c "\.matrix = true" "$BASE/generated_renderer.zig")"
-[ "$n_true" = "1" ] || bad "the mixed cart needs exactly one 4x4 arm, found $n_true"
+[ "$n_true" = "0" ] || bad "the mesh arm must need no 4x4 any more, found $n_true"
 [ "$n_tru_b" = "0" ] || bad "a cart of sphere/box/capsule/glow needs no 4x4, found $n_tru_b"
-grep -q "\.name = \"mesh\", .transform = .rotor3d, .matrix = true" "$MIXED/generated_renderer.zig" \
-    || bad "the matrix arm is not the meshlet"
+grep -q "fn mqMat4" "$MIXED/generated_renderer.zig" && bad "the Zig file still emits a 4x4"
+grep -q "\\.name = \"mesh\", .transform = .rotor3d" "$MIXED/generated_renderer.zig" \
+    || bad "the mesh arm is not specialized to rotor3d"
+# the mesh arm IS one triangle per row: the two-sided Moller-Trumbore solve
+grep -q "const det = e1x \* px + e1y \* py + e1z \* pz;" "$MIXED/generated_renderer.zig" \
+    || bad "the Zig mesh arm is not the triangle solve"
+grep -q "let det = e1x \* px + e1y \* py + e1z \* pz;" "$MIXED/generated_renderer.wgsl" \
+    || bad "the WGSL mesh arm is not the triangle solve"
+grep -q "e2x \* qx2 + e2y \* qy2 + e2z \* qz2" "$MIXED/generated_renderer.zig" \
+    || bad "the Zig mesh arm lost the t term"
+grep -q "const inside = (det != mq8(0.0))" "$MIXED/generated_renderer.zig" \
+    || bad "the Zig mesh arm lost the inside test"
 grep -q "\.name = \"capsule\", .transform = .yaw" "$MIXED/generated_renderer.zig" \
     || bad "the capsule did not specialize to the yaw form"
 grep -q "\.name = \"glow\", .transform = .translate" "$MIXED/generated_renderer.zig" \

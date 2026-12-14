@@ -2045,8 +2045,9 @@ pub const RENDER_SCRATCH_FIXED: u32 = 96776;
 // 64 B, kind byte at 22, identity quat at 24..40, four param words at
 // 40..56. One specialized arm per declared kind; the transform is folded
 // per arm ({translate} = no rotation term, {yaw} = the 2x2 heading form,
-// {rotor3d} = the full unit-rotor sandwich). A 4x4 exists only where an
-// arm needs it: the MESHLET arm (rotor3d)
+// {rotor3d} = the full unit-rotor sandwich). The MESH arm reads one
+// TRIANGLE per row in world space and needs no transform at all; its bound
+// radius only feeds the cone reject.
 //
 // The kernel is 8 rays in flight (Zig @Vector(8, f32)); the WGSL twin below
 // runs the same 8 lanes one by one. Both write 6 u32 per lane, so the two
@@ -2063,12 +2064,12 @@ pub const MQ_MESH_STEP: f32 = 0.25;
 /// symmetry, render_analyze::transform_class_for).
 pub const MqTransform = enum(u8) { translate = 0, yaw = 1, rotor3d = 2 };
 
-pub const MqArm = struct { kind: u8, name: []const u8, transform: MqTransform, matrix: bool };
+pub const MqArm = struct { kind: u8, name: []const u8, transform: MqTransform };
 pub const MQ_ARMS = [_]MqArm{
-    .{ .kind = 0, .name = "sphere", .transform = .translate, .matrix = false },
-    .{ .kind = 4, .name = "capsule", .transform = .yaw, .matrix = false },
-    .{ .kind = 2, .name = "box", .transform = .rotor3d, .matrix = false },
-    .{ .kind = 5, .name = "mesh", .transform = .rotor3d, .matrix = true },
+    .{ .kind = 0, .name = "sphere", .transform = .translate },
+    .{ .kind = 4, .name = "capsule", .transform = .yaw },
+    .{ .kind = 2, .name = "box", .transform = .rotor3d },
+    .{ .kind = 5, .name = "mesh", .transform = .rotor3d },
 };
 
 /// The 64-byte row (the spec's [[drawq_row]] row64, byte for byte).
@@ -2184,29 +2185,6 @@ pub fn mqRotorMatrix(qx: f32, qy: f32, qz: f32, qw: f32) [9]f32 {
         1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy),
         2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx),
         2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy),
-    };
-}
-
-/// The 4x4 the meshlet arm materializes (column-major, translation in the
-/// last column). No other arm emits or uses a matrix.
-pub fn mqMat4(qx: f32, qy: f32, qz: f32, qw: f32, cx: f32, cy: f32, cz: f32) [16]f32 {
-    @setFloatMode(.strict);
-    const m = mqRotorMatrix(qx, qy, qz, qw);
-    return .{
-        m[0], m[3], m[6], 0.0,
-        m[1], m[4], m[7], 0.0,
-        m[2], m[5], m[8], 0.0,
-        cx,   cy,   cz,   1.0,
-    };
-}
-
-/// Apply the 4x4 to one point (w = 1).
-pub fn mqMat4Point(m: [16]f32, x: f32, y: f32, z: f32) [3]f32 {
-    @setFloatMode(.strict);
-    return .{
-        m[0] * x + m[4] * y + m[8] * z + m[12],
-        m[1] * x + m[5] * y + m[9] * z + m[13],
-        m[2] * x + m[6] * y + m[10] * z + m[14],
     };
 }
 
@@ -2350,24 +2328,44 @@ fn mqArmBox(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
     return @select(f32, alive, t, mq8(MQ_MISS));
 }
 
-/// MESH — the only arm that materializes a 4x4: the meshlet's decoded
-/// centre goes through the rotor matrix, and the kernel solves the
-/// meshlet's BOUNDING SPHERE (the 10-byte row's own bound). It is a bound,
-/// not a triangle-exact hit: triangles ride draw3d, not this kernel.
+/// MESH — ONE TRIANGLE PER ROW, in world space. The row carries the mesh's
+/// own triangle (three vertices per triangle, transformed once when the row
+/// is written):
+///   cx,cy,cz = v0              p0,p1,p2 = e1 = v1 - v0
+///   qx,qy,qz = e2 = v2 - v0    p3 = the octa16x2 FACE normal
+///   r        = max(|e1|,|e2|)  — the bound around v0, used ONLY by the cone
+///              reject. The bound is never drawn; that was the bug.
+/// The solve is the two-sided Moller-Trumbore the rays already feed, in
+/// mul/add/sub and ONE divide (both twins divide, so the bits match).
 fn mqArmMesh(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
     @setFloatMode(.strict);
-    const ml = mqMeshlet10(@as(u32, @bitCast(cl.p0)), @as(u32, @bitCast(cl.p1)), @as(u32, @bitCast(cl.p2)));
-    const m = mqMat4(cl.qx, cl.qy, cl.qz, cl.qw, cl.cx, cl.cy, cl.cz);
-    const w = mqMat4Point(m, ml.cx, ml.cy, ml.cz);
-    const ox = mq8(w[0] - cam[0]);
-    const oy = mq8(w[1] - cam[1]);
-    const oz = mq8(w[2] - cam[2]);
-    const A = dx * dx + dy * dy + dz * dz;
-    const h = ox * dx + oy * dy + oz * dz;
-    const C = ox * ox + oy * oy + oz * oz - mq8(ml.r * ml.r);
-    const t = mqSphereT(A, h, C);
-    const alive = mqConeAlive(w[0], w[1], w[2], ml.r, cam, dx, dy, dz);
-    return @select(f32, alive, t, mq8(MQ_MISS));
+    const e1x = mq8(cl.p0);
+    const e1y = mq8(cl.p1);
+    const e1z = mq8(cl.p2);
+    const e2x = mq8(cl.qx);
+    const e2y = mq8(cl.qy);
+    const e2z = mq8(cl.qz);
+    const tx = mq8(cam[0] - cl.cx);
+    const ty = mq8(cam[1] - cl.cy);
+    const tz = mq8(cam[2] - cl.cz);
+    // pvec = dir x e2, det = e1 . pvec
+    const px = dy * e2z - dz * e2y;
+    const py = dz * e2x - dx * e2z;
+    const pz = dx * e2y - dy * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    // qvec = tvec x e1
+    const qx2 = ty * e1z - tz * e1y;
+    const qy2 = tz * e1x - tx * e1z;
+    const qz2 = tx * e1y - ty * e1x;
+    // both sides of the triangle: u, v and t share the 1/det, so the inside
+    // test is sign-agnostic and t > NEAR still means "in front of the eye"
+    const u = (tx * px + ty * py + tz * pz) / det;
+    const v = (dx * qx2 + dy * qy2 + dz * qz2) / det;
+    const th = (e2x * qx2 + e2y * qy2 + e2z * qz2) / det;
+    const inside = (det != mq8(0.0)) & (u >= mq8(0.0)) & (v >= mq8(0.0)) &
+        (u + v <= mq8(1.0)) & (th > mq8(MQ_NEAR)) & (th <= mq8(MQ_FAR));
+    const alive = mqConeAlive(cl.cx, cl.cy, cl.cz, cl.r, cam, dx, dy, dz);
+    return @select(f32, inside & alive, th, mq8(MQ_MISS));
 }
 
 /// THE KERNEL — one row, eight rays, six words per lane. `dirs` are world
@@ -2421,7 +2419,9 @@ pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[M
     const code_x: i16 = @bitCast(@as(u16, @intCast(@as(u32, @bitCast(cl.p3)) & 0xFFFF)));
     const code_y: i16 = @bitCast(@as(u16, @intCast((@as(u32, @bitCast(cl.p3)) >> 16) & 0xFFFF)));
     const nrm = mqOctaDecode(code_x, code_y);
-    const identity = cl.qx == 0.0 and cl.qy == 0.0 and cl.qz == 0.0;
+    // a MESH row has no rotor: its q fields are the triangle's second edge, so
+    // the face normal in p3 is already world space (rotating it would be the bug)
+    const identity = @as(u8, cl.kind) == 5 or (cl.qx == 0.0 and cl.qy == 0.0 and cl.qz == 0.0);
     var nx: VF8 = mq8(nrm[0]);
     var ny: VF8 = mq8(nrm[1]);
     var nz: VF8 = mq8(nrm[2]);
