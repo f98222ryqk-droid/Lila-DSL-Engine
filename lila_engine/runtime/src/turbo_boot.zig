@@ -121,6 +121,15 @@ fn meshletWord(center: f32, radius: f32) [3]u32 {
     return .{ 0, 0, 0 };
 }
 
+var cam_pos: [3]f32 = .{ 0, 0, 0 };
+
+fn distCam(x: f32, y: f32, z: f32) f32 {
+    const dx = x - cam_pos[0];
+    const dy = y - cam_pos[1];
+    const dz = z - cam_pos[2];
+    return @sqrt(dx * dx + dy * dy + dz * dz);
+}
+
 /// Build the frame's 64-byte rows. Each instance picks its arm from its own
 /// AABB shape: small and round -> sphere, thin disc -> capsule, wide flat body
 /// -> mesh, everything else -> box. Bodies also feed the ground-shadow list,
@@ -147,13 +156,17 @@ fn buildRows() u32 {
         const ca = q88(c.cosA(ang));
         const asa = @abs(sa);
         const aca = @abs(ca);
-        const hx = aca * lh[0] + asa * lh[1];
-        const hy = asa * lh[0] + aca * lh[1];
-        const hz = lh[2];
+        // THE MESHES ARE Z-UP: local x is width, local y is DEPTH, local z is
+        // HEIGHT. The world is Y-up, so the row swaps local y and z. Without
+        // the swap every slab stands as a wall 60 units tall and 1 deep, so
+        // the road disappears as soon as the camera rises (the 3b defect).
+        const hx = aca * lh[0] + asa * lh[1]; // width
+        const hz = asa * lh[0] + aca * lh[1]; // depth
+        const hy = lh[2]; // height
         if (!(hx > 1e-4) or !(hy > 1e-4) or !(hz > 1e-4)) continue;
         const cx = q88(mi.mx) + ca * lc[0] - sa * lc[1];
-        var cy = q88(mi.my) + sa * lc[0] + ca * lc[1];
-        const cz = q88(mi.mz) + lc[2];
+        var cy = q88(mi.my) + lc[2]; // up, from the mesh's own z
+        const cz = q88(mi.mz) + sa * lc[0] + ca * lc[1]; // depth
         const maxe = @max(hx, @max(hy, hz));
         const mine = @min(hx, @min(hy, hz));
         const is_ground = (cy < 0.35 and maxe > 20.0);
@@ -206,7 +219,9 @@ fn buildRows() u32 {
             row.p1 = hz;
             row.p2 = 0;
             last_capsule += 1;
-        } else if (maxe > 1.1 and maxe < 5.0 and hy < 0.95) {
+        } else if (maxe > 1.1 and maxe < 5.0 and hy < 0.95 and
+            distCam(cx, cy, cz) > @sqrt(hx * hx + hy * hy + hz * hz) + 0.25)
+        {
             // a car body: the MESH arm, with its own 10-byte meshlet (the arm
             // solves the meshlet BOUND; the body's box rows keep the shape)
             row.kind = 5;
@@ -433,6 +448,10 @@ pub fn shadeProbe() u32 {
 
 /// One frame through the MODERN plane. `out` is w*h*4 RGBA.
 pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
+    if (dl.meshCount() > 0) {
+        const ci0 = dl.meshRawPtr()[0];
+        cam_pos = .{ q88(ci0.camx), q88(ci0.camy), q88(ci0.camz) };
+    }
     const nr = buildRows();
     last_rows = nr;
     last_hits = 0;
@@ -602,5 +621,70 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
             }
         }
     }
+    drawHud(w, h, out);
     return nr;
+}
+
+/// The HUD as geometry (the modern plane draws no text): a speed bar at the
+/// bottom left, a coin count as small boxes at the top right, and a thin
+/// border. Screen space, drawn last, outside the state hash.
+fn drawHud(w: u32, h: u32, out: []u8) void {
+    const bar_w: u32 = w / 3;
+    const bar_h: u32 = @max(6, h / 48);
+    const x0: u32 = w / 24;
+    const y0: u32 = h - h / 16;
+    // the frame border, 2 px
+    var x: u32 = 0;
+    while (x < w) : (x += 1) {
+        var k: u32 = 0;
+        while (k < 2) : (k += 1) {
+            setPx(w, h, out, x, k, 24, 24, 30);
+            setPx(w, h, out, x, h - 1 - k, 24, 24, 30);
+        }
+    }
+    var y: u32 = 0;
+    while (y < h) : (y += 1) {
+        var k: u32 = 0;
+        while (k < 2) : (k += 1) {
+            setPx(w, h, out, k, y, 24, 24, 30);
+            setPx(w, h, out, w - 1 - k, y, 24, 24, 30);
+        }
+    }
+    // the bar's track, then its fill (a fixed 62% for this slice)
+    var yy: u32 = 0;
+    while (yy < bar_h) : (yy += 1) {
+        var xx: u32 = 0;
+        while (xx < bar_w) : (xx += 1) {
+            setPx(w, h, out, x0 + xx, y0 + yy, 30, 30, 36);
+        }
+    }
+    const fill = bar_w * 62 / 100;
+    yy = 0;
+    while (yy < bar_h) : (yy += 1) {
+        var xx: u32 = 0;
+        while (xx < fill) : (xx += 1) {
+            const t = @as(f32, @floatFromInt(xx)) / @as(f32, @floatFromInt(bar_w));
+            setPx(w, h, out, x0 + xx, y0 + yy, @intCast(@as(u32, @intFromFloat(255.0 * (1.0 - t)))), @intCast(@as(u32, @intFromFloat(120.0 + 90.0 * t))), 40);
+        }
+    }
+    // the coin count: one small box per coin, up to 12
+    var ci: u32 = 0;
+    while (ci < 7) : (ci += 1) {
+        var by: u32 = 0;
+        while (by < 10) : (by += 1) {
+            var bx: u32 = 0;
+            while (bx < 10) : (bx += 1) {
+                setPx(w, h, out, w - w / 24 - ci * 13 - bx, h / 24 + by, 250, 205, 70);
+            }
+        }
+    }
+}
+
+fn setPx(w: u32, h: u32, out: []u8, x: u32, y: u32, r: u8, g: u8, b: u8) void {
+    if (x >= w or y >= h) return;
+    const o = (@as(usize, y) * w + x) * 4;
+    out[o + 0] = r;
+    out[o + 1] = g;
+    out[o + 2] = b;
+    out[o + 3] = 255;
 }

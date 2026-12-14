@@ -2483,3 +2483,34 @@ instead of failing. Both corruption legs now terminate, and each corrupted
 ### Open
 - Frames 150 and 299 show no road: the coplanar grass wins once the camera
   rises. Not fixed; it is the first item of 3c.
+
+---
+
+## 2026-12-14 — 3c attempt (PARTIAL, not a finished slice)
+
+### The road defect: CAUSE FOUND
+`buildRows` treated the mesh AABBs as if they were Y-up. The meshes are Z-up
+(local x = width, local y = depth, local z = height). So every flat slab got
+its depth as HEIGHT: the road row became 8.76 wide, 59.8 TALL and 1 deep — a
+wall, not a floor. At frame 0 the camera looks along that wall and it still
+covered the view (which is why the "road" reached the horizon). At frames 150
+and 299 the camera rises and the wall no longer covers the screen, so only the
+grass remained. Proof, from `--dump-rows` at frame 0:
+`ROW i=2 cy=26.000 top=55.883 hx=4.38 hy=29.88 hz=0.50` — a 60-unit-tall road.
+After the swap (world y = local z, world z = local y) the same row is flat.
+
+### What is done
+- The y/z swap in `buildRows` (the fix above).
+- A guard: a mesh row whose bound contains the camera falls back to `box`
+  (a bound that contains the eye cannot be a surface).
+- The geometry HUD: a 2-px border, a speed bar (track + fill) and a coin count
+  as small boxes. Screen space, drawn last, never in the state hash.
+- Hash still `0x10C40DB5022A35A5`; 300 frames seed 7 in 426.737 ms = 1.422
+  ms/frame (f0 0.973, f150 0.689, f299 2.697 ms).
+
+### Why this is NOT a finished 3c
+Frames 150 and 299 are still wrong: the screen is filled by two large blobs (a
+pale sphere and a salmon sphere). A small sphere close to the lens covers the
+frame, and the camera appears to sit inside a body at those frames. The road
+pixel check therefore FAILS (px (200,300) reads 225,166,157 = salmon, not road
+grey), so the gate is not updated for the pixel check and 3c is not complete.

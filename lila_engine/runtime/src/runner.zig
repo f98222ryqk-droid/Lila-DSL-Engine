@@ -360,6 +360,7 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--shade-probe")) {
             // run AFTER every flag is parsed, so --corrupt-shading counts
             shade_probe_flag = true;
+
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;
             ppm_dir = args[i];
