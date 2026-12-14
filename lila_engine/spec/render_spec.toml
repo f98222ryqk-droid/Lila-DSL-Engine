@@ -1533,6 +1533,27 @@ bin_strategy = "exact_conic"
 token        = "ignored"
 doc          = "the analytic cylinder under the r == a == b archetype contract"
 
+# ---------------------------------------------------------------------------
+# v95 slate: TEXT — the screen-space glyph cell. A text row is one 5x7 glyph
+# of the engine's own font (runtime/src/engine.zig's glyph5x7 table, the SAME
+# table the PPM renderer overlays; there is no second font). The row carries
+# the cell's top-left corner in SCREEN pixels (cx, cy), the scale in pixels
+# per font pixel (cz), the colour (rgba) and the 35 glyph bits (p0 = bits
+# 0..31, p1's low 3 bits = bits 32..34, bit i set = column i%5 of row i/5 is
+# ink). The modern kernel's text arm tests the lane's own pixel against those
+# bits — the same arm in the Zig kernel and the WGSL twin. `analytic = false`:
+# the meshlet path's own precedent, no mosaic Kind, no analytic solve.
+[[primitive]]
+name         = "glyph"
+id           = 10
+zig_kind     = "text"
+zig_solver   = "mqArmText"
+wgsl_solver  = "text_cell"
+bin_strategy = "screen_rect"          # the cell's screen rect, no world bound
+token        = "ignored"
+analytic     = false
+doc          = "a screen-space 5x7 glyph cell drawn by the modern plane's text arm"
+
 [[primitive]]
 name         = "mesh"
 id           = 9
@@ -1598,6 +1619,12 @@ name = "mesh"
 id   = 5
 prim = "mesh"
 doc  = "a mesh archetype (the meshlet path)"
+
+[[drawq_kind]]
+name = "glyph"
+id   = 6
+prim = "glyph"
+doc  = "a screen-space 5x7 glyph cell (the HUD's text arm)"
 
 # ---------------------------------------------------------------------------
 # [[ir_type]] — THE FRONT-END IR TYPE SPELLINGS. A host value that is not the

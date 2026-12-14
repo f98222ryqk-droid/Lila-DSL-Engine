@@ -2450,23 +2450,23 @@ impl Parser {
                         }
                     }
                     let kind_name = self.expect_ident()?;
-                    let kind = match kind_name.as_str() {
-                        "sphere" => PrimKind::Sphere,
-                        "glow" => PrimKind::Glow,
-                        "capsule" => PrimKind::Capsule,
-                        "box" => PrimKind::Box,
-                        // opt::render slice 1: the MESHLET class — the
-                        // 10-byte quantized row (spec [[meshlet_row]] m10).
-                        // Its solver is the mesh_surface family
-                        // (gen_spec_registry: kernel render3d.draw3d), so
-                        // the analytic plane carries its bound, never a
-                        // triangle walk.
-                        "mesh" => PrimKind::Mesh,
-                        "cylinder" => PrimKind::Cylinder,
-                        other => return Err(format!(
-                            "line {}:{}: unknown prim kind '{}' (the vocabulary: sphere | glow | capsule | box | mesh | cylinder)",
-                            self.line(), self.col(), other
-                        )),
+                    // v95: the vocabulary is the SPEC's [[primitive]] table
+                    // (gen_spec_registry's generated from_name + prims), not a
+                    // second hand-kept list here — a new primitive is ONE spec
+                    // block and `cargo build`, exactly as the manifest says.
+                    let kind = match PrimKind::from_name(&kind_name) {
+                        Some(k) => k,
+                        None => {
+                            let vocab = PrimKind::ALL
+                                .iter()
+                                .map(|k| k.name())
+                                .collect::<Vec<_>>()
+                                .join(" | ");
+                            return Err(format!(
+                                "line {}:{}: unknown prim kind '{}' (the vocabulary: {})",
+                                self.line(), self.col(), kind_name, vocab
+                            ));
+                        }
                     };
                     let pname = self.expect_ident()?;
                     self.expect(Tok::LParen)?;

@@ -3127,3 +3127,59 @@ checkout because `runtime/src/test_render_demo.zig` is not in the tree
 (pre-existing; the leg this slice changed, 1/4, passes). The tile clamp and
 tangent-cone stages are the modern kernel's; this cart's rows never reach them
 in either state (0 measured, not assumed).
+
+## Q5 — HUD text in the modern plane (2026-12-14)
+
+**The wall:** the modern plane had no text path. The kernel wrote six words per
+lane (t, id, normal ×3, colour) from analytic arms only; a HUD could not exist.
+
+**The font is the engine's, not a new one.** `runtime/src/engine.zig`'s
+`glyph5x7` — the 5x7 bitmap table the UI labels draw into `ui_text_px` and the
+PPM writer overlays. It only needed `pub`. The kernel never sees the table: the
+caller turns a glyph into 35 bits, and the arm tests the bits.
+
+**The row came through the spec.** One `[[primitive]]` (`glyph`, wire 10,
+`analytic = false`, `bin_strategy = screen_rect` — the set in build.rs gained
+that strategy) + one `[[drawq_kind]]` (`glyph`, id 6), then `cargo build`
+regenerated all six registry artifacts (SPEC_HASH `0x2bf1df7670834672`). The
+parser's prim vocabulary now reads the generated `PrimKind::from_name` /
+`PrimKind::ALL`, so the second hand-kept list is gone.
+
+**The op is in both kernels.** `mqTextLane` (Zig) and `mqTextLane` (WGSL) are
+the same scalar law: guard on `cz > 0`, divide the pixel by the scale, floor to
+(col, row), reject outside 5x7, then test bit `row*5 + col` in `p0`/`p1`.
+`mqKernel8` gained the eight LANE PIXEL CENTRES (`pix: [8][2]f32`), because a
+text cell is screen space and the ray cannot tell you which pixel it is. The
+WGSL case layout grew to 64 u32 (pixels at 44..52 / 52..60); the output is
+still 48, so the parity tool now compares on the OUTPUT stride.
+
+**Interop found on the way (each measured, not guessed):**
+- `text` is a DSL keyword (`text { ... }`), so `prim text hud (…);` does not
+  parse — the kind is named **glyph**.
+- A cart with no glyph arm never reads `pix`, and Zig rejects an unused
+  parameter: the emitter writes `_ = pix;` for those carts.
+- The row colour packs `0xRRGGBBAA`, not `0xAARRGGBB`: the amber failed the
+  pixel check until it was `0xFFD23FFF`.
+- The speed is `spdK`, the 10th global of `turbo_rush_sim.lila`'s block; at
+  frame 0 the title screen leaves it 0, so frames 0/150/299 read 0/119/92.
+
+**Measured (seed 7, 512x384):** frame 150 submits **14 glyph rows**, `spdK=119`;
+the PPM has **(6,6) = (255,255,255)** (the F's first cell) and
+**(6,26) = (255,210,63)** (the K), with 528 white and 324 amber pixels in the
+top-left 200x50. Frame 299: 13 rows, 92 km/h, 520/300 pixels. Frame 0: 10 rows,
+420/260. 300 frames in 120.017 ms (0.400 ms/frame).
+
+**Proof:** `test_turbo_rush_mosaic.sh` 2f (named place, named colours, three
+frames) + 2g (`--corrupt-glyph` blanks the bits while `rows=16` still reach the
+plane, and the same check fails **by name**). `test_opt_render_modern.sh`
+asserts the arm in both files and that the parity set is not vacuous —
+**19 glyph cases, 15 with a hit**, RG10 **diff=0 of 4,608 words**. Corrupting
+the WGSL arm still shows 31 words of difference.
+
+**Nothing hashed moved:** 90/90 + 9/9 state goldens unchanged, seed 7 still
+`0x10C40DB5022A35A5` (the HUD is render-only, and `renderFrame` runs outside
+the sim).
+
+**Not proven:** no kerning, one colour per row, the HUD is a screen-space
+overlay (no 3D occlusion), and the speed's source is a global read by
+declaration order (the boot's `HUDG spdK=` line makes a drift visible).

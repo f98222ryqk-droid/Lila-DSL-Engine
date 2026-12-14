@@ -72,19 +72,21 @@ impl ModernPlan {
 /// The arm order the emitter stamps (declaration order is the manifest's;
 /// this is the canonical vocabulary order, so two carts with the same kinds
 /// in a different order emit the same arms in the same order).
-const ARM_ORDER: [(&str, u8); 5] = [
+const ARM_ORDER: [(&str, u8); 6] = [
     ("sphere", 0),
     ("glow", 1),
     ("capsule", 4),
     ("box", 2),
     ("mesh", 5),
+    // v95: the HUD's text arm — one 5x7 glyph cell per row, screen space
+    ("glyph", 6),
 ];
 
 /// Derive the modern plan. A kind the manifest does not declare gets no
 /// arm — the kernel's `else` is `unreachable` (a foreign kind byte can
 /// never be resident: the table is the manifest's own).
 pub fn plan_modern(m: &RenderManifest) -> ModernPlan {
-    let mut arms: Vec<ModernArm> = Vec::with_capacity(5);
+    let mut arms: Vec<ModernArm> = Vec::with_capacity(6);
     for (name, id) in ARM_ORDER {
         if !m.kinds.iter().any(|k| k.name() == name) {
             continue;
@@ -162,6 +164,9 @@ pub const MQ_NEAR: f32 = 0.5;
 pub const MQ_FAR: f32 = 50.0;
 pub const MQ_MISS: f32 = -3.0e38; // the tree's finite miss marker (WGSL cannot spell -inf in a constant)
 pub const MQ_MESH_STEP: f32 = 0.25;
+/// v95: a text cell's hit depth. It is positive (the caller's winner law is
+/// `t > 0`) and in FRONT of MQ_NEAR, so the HUD wins over every world row.
+pub const MQ_TEXT_T: f32 = 0.25;
 
 /// The transform each arm specializes to (derived from the kind's own
 /// symmetry, render_analyze::transform_class_for).
@@ -377,6 +382,7 @@ pub const MQ_OUT_WORDS: usize = MQ_LANES * MQ_WORDS_PER_LANE;
     let capsule = p.arm("capsule").is_some();
     let boxk = p.arm("box").is_some();
     let mesh = p.arm("mesh").is_some();
+    let text = p.arm("glyph").is_some();
 
     s.push_str("\n// ---------------- the arms (one per declared kind) ----------------\n");
 
@@ -529,6 +535,35 @@ fn mqArmMesh(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
         );
     }
 
+    if text {
+        s.push_str(
+            r#"
+/// TEXT: the lane's own pixel against ONE 5x7 glyph cell. The glyph bits are
+/// the row's p0 (bits 0..31) and p1's low three bits (32..34); bit i set
+/// means column i%5 of row i/5 is ink. The FONT is the engine's one table
+/// (engine.zig's glyph5x7): the caller looks the glyph up, the kernel tests
+/// the bits. Screen space — no ray, no cone, no tile clamp. The result is a
+/// hit at MQ_TEXT_T (a tiny positive t, in FRONT of MQ_NEAR, so the HUD wins
+/// the winner law) or the one finite miss sentinel.
+pub fn mqTextLane(cl: *const MqRow, px: f32, py: f32) f32 {{
+    @setFloatMode(.strict);
+    if (!(cl.cz > 0.0)) return MQ_MISS;
+    const inv = 1.0 / cl.cz;
+    const fx = (px - cl.cx) * inv;
+    const fy = (py - cl.cy) * inv;
+    if (!(fx >= 0.0) or !(fx < 5.0) or !(fy >= 0.0) or !(fy < 7.0)) return MQ_MISS;
+    const col: u32 = @intFromFloat(fx);
+    const row: u32 = @intFromFloat(fy);
+    const i: u32 = row * 5 + col;
+    const lo: u32 = @as(u32, @bitCast(cl.p0));
+    const hi: u32 = @as(u32, @bitCast(cl.p1)) & 0x7;
+    const on: u32 = if (i < 32) (lo >> @intCast(i)) & 1 else (hi >> @intCast(i - 32)) & 1;
+    return if (on != 0) MQ_TEXT_T else MQ_MISS;
+}}
+"#,
+        );
+    }
+
     // ---- the kernel ----
     let mut arms = String::new();
     if sphere {
@@ -556,14 +591,22 @@ fn mqArmMesh(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
             "        5 => { // mesh\n            t = mqArmMesh(cl, cam, dxv, dyv, dzv);\n            aux_v = @splat(cl.rgba);\n        },\n",
         );
     }
+    if text {
+        arms.push_str(
+            "        6 => { // text: the lane's pixel, not its ray\n            var tl: [MQ_LANES]f32 = undefined;\n            var ti: usize = 0;\n            while (ti < MQ_LANES) : (ti += 1) tl[ti] = mqTextLane(cl, pix[ti][0], pix[ti][1]);\n            t = tl;\n            aux_v = @splat(cl.rgba);\n        },\n",
+        );
+    }
 
     s.push_str(&format!(
         r#"
 /// THE KERNEL — one row, eight rays, six words per lane. `dirs` are world
-/// directions (the caller's pixel rays). `out` is MQ_OUT_WORDS u32: for
-/// each lane, t bits | id | nx bits | ny bits | nz bits | colour word.
-pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[MQ_OUT_WORDS]u32) void {{
+/// directions (the caller's pixel rays); `pix` are those same lanes' screen
+/// pixel centres (x, y), which the TEXT arm tests the glyph cell against.
+/// `out` is MQ_OUT_WORDS u32: for each lane, t bits | id | nx bits | ny bits
+/// | nz bits | colour word.
+pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, pix: [MQ_LANES][2]f32, out: *[MQ_OUT_WORDS]u32) void {{
     @setFloatMode(.strict);
+{pix_discard}
     var dxs: [MQ_LANES]f32 = undefined;
     var dys: [MQ_LANES]f32 = undefined;
     var dzs: [MQ_LANES]f32 = undefined;
@@ -627,7 +670,10 @@ pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[M
     }}
 }}
 "#,
-        arms = arms
+        arms = arms,
+        // a cart with no glyph arm never reads the lane pixels; Zig rejects
+        // an unused parameter, so the emitted kernel discards it by name
+        pix_discard = if text { "" } else { "    _ = pix; // this cart declares no glyph arm\n" }
     ));
     s
 }
@@ -645,6 +691,7 @@ pub fn emit_modern_wgsl(_m: &RenderManifest, p: &ModernPlan) -> String {
     let capsule = p.arm("capsule").is_some();
     let boxk = p.arm("box").is_some();
     let mesh = p.arm("mesh").is_some();
+    let text = p.arm("glyph").is_some();
 
     let arm_list = p
         .arms
@@ -668,15 +715,18 @@ pub fn emit_modern_wgsl(_m: &RenderManifest, p: &ModernPlan) -> String {
 // ============================================================================
 // The same 64 B drawq rows, the same eight lanes, the same six words per
 // lane as the Zig kernel. One case per invocation:
-//   cases: 48 u32 — row f32 words 0..4, rgba 4, token|kind<<24 at 5,
+//   cases: 64 u32 — row f32 words 0..4, rgba 4, token|kind<<24 at 5,
 //          quat 6..10, p0..p2 at 10..13, camera 16..19,
-//          eight dirs f32 at 20..44 (dx, dy, dz per lane)
+//          eight dirs f32 at 20..44 (dx, dy, dz per lane),
+//          eight lane pixels f32 at 44..52 (px) and 52..60 (py) — v95,
+//          the TEXT arm's input
 //   outs : 48 u32 — per lane: t bits | id | n bits x3 | colour word
 {arm_list}
 const MQ_LANES: u32 = 8u;
 const MQ_NEAR: f32 = 0.5;
 const MQ_FAR: f32 = 50.0;
 const MQ_MESH_STEP: f32 = 0.25;
+const MQ_TEXT_T: f32 = 0.25;
 
 @group(0) @binding(0) var<storage, read> cases: array<u32>;
 @group(0) @binding(1) var<storage, read_write> outs: array<u32>;
@@ -1062,6 +1112,31 @@ fn mqArmMesh(cx: f32, cy: f32, cz: f32, r: f32, e1x: f32, e1y: f32, e1z: f32, e2
     if mesh {
         dispatch.push_str("        if (kind == 5u) { t = mqArmMesh(cx, cy, cz, r, bitcast<f32>(cases[base + 10u]), bitcast<f32>(cases[base + 11u]), bitcast<f32>(cases[base + 12u]), qx, qy, qz, camx, camy, camz, dx, dy, dz); aux = rgba; }\n");
     }
+    if text {
+        s.push_str(
+            r#"
+/// TEXT — the lane's own pixel against one 5x7 glyph cell (the Zig twin's
+/// exact ops and the engine's ONE font). Screen space: no ray, no cone.
+fn mqTextLane(cx: f32, cy: f32, cz: f32, p0b: u32, p1b: u32, px: f32, py: f32) -> f32 {
+    if (!(cz > 0.0)) { return -3.0e38; }
+    let inv = 1.0 / cz;
+    let fx = (px - cx) * inv;
+    let fy = (py - cy) * inv;
+    if (!(fx >= 0.0) || !(fx < 5.0) || !(fy >= 0.0) || !(fy < 7.0)) { return -3.0e38; }
+    let col: u32 = u32(fx);
+    let row: u32 = u32(fy);
+    let i: u32 = row * 5u + col;
+    let lo: u32 = p0b;
+    let hi: u32 = p1b & 7u;
+    var on: u32 = 0u;
+    if (i < 32u) { on = (lo >> i) & 1u; } else { on = (hi >> (i - 32u)) & 1u; }
+    if (on != 0u) { return MQ_TEXT_T; }
+    return -3.0e38;
+}
+"#,
+        );
+        dispatch.push_str("        if (kind == 6u) { t = mqTextLane(cx, cy, cz, cases[base + 10u], cases[base + 11u], bitcast<f32>(cases[base + 44u + lane]), bitcast<f32>(cases[base + 52u + lane])); aux = rgba; }\n");
+    }
 
     s.push_str(&format!(
         r#"
@@ -1070,7 +1145,7 @@ fn mq_main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let c = gid.x;
     let n = params.x;
     if (c >= n) {{ return; }}
-    let base = c * 48u;
+    let base = c * 64u;
     let cx = bitcast<f32>(cases[base + 0u]);
     let cy = bitcast<f32>(cases[base + 1u]);
     let cz = bitcast<f32>(cases[base + 2u]);
@@ -1106,7 +1181,7 @@ fn mq_main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 {dispatch}        // every miss lands on the ONE finite sentinel (the arm's solver may
         // return -inf; the Zig twin normalizes the same way)
         t = select(-3.0e38, t, t > -3.0e38);
-        let o = base + lane * 6u;
+        let o = c * 48u + lane * 6u;
         outs[o + 0u] = bitcast<u32>(t);
         outs[o + 1u] = token;
         outs[o + 2u] = bitcast<u32>(n3.x);

@@ -16,8 +16,9 @@ render #scene {
   prim box      walls   (64);
   prim capsule  beams   (64);
   prim glow     motes   (32);
+  prim glyph    hud     (32);
   style: #toon;
-  max_prims: 224;
+  max_prims: 256;
   tile: 32;
 }
 

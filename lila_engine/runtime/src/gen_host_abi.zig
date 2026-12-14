@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x46979be5ec42923f — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x08926e254d165a8d — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 // THE HOST ABI REGISTRY: every [[host_intrinsic]] row — the `lila_*`
@@ -59,959 +59,959 @@ pub const HostIntrinsic = struct {
 };
 
 pub const HOST_INTRINSICS = [_]HostIntrinsic{
-    // [spec/render_spec.toml:1748] lila_abi_version — identity
-    .{ .name = "lila_abi_version", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "identity", .doc = "", .line = 1748 },
-    // [spec/render_spec.toml:1755] lila_engine_version — identity
-    .{ .name = "lila_engine_version", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "identity", .doc = "", .line = 1755 },
-    // [spec/render_spec.toml:1762] lila_name — v20_abi_4_reflection_pool_introspection
-    .{ .name = "lila_name", .zig = "fn (u8, u32, u32, [*]u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v20_abi_4_reflection_pool_introspection", .doc = "Copy a reflection name into `out` (NUL-terminated); returns the length or -1 when unknown. kind: 0=entity(a=type) 1=field(a=tf) 2=fn(a=fi) 3=pool(a=pi) 4=pool field(a=pi,b=field). Requires the cartridge to ship `game { reflection: true }` (the names trailer).", .line = 1762 },
-    // [spec/render_spec.toml:1770] lila_pool_count — v20_abi_4_reflection_pool_introspection
-    .{ .name = "lila_pool_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v20_abi_4_reflection_pool_introspection", .doc = "Number of dynamic pools the cartridge declared.", .line = 1770 },
-    // [spec/render_spec.toml:1778] lila_pool_cap — v20_abi_4_reflection_pool_introspection
-    .{ .name = "lila_pool_cap", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v20_abi_4_reflection_pool_introspection", .doc = "Declared capacity of pool pi (0-based), or -1.", .line = 1778 },
-    // [spec/render_spec.toml:1786] lila_pool_len — v20_abi_4_reflection_pool_introspection
-    .{ .name = "lila_pool_len", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v20_abi_4_reflection_pool_introspection", .doc = "LIVE row count of pool pi (read straight from the flat image — the same bytes the hash chain covers), or -1.", .line = 1786 },
-    // [spec/render_spec.toml:1794] lila_pool_fields — abi_6_v23_7_part_3_pool_cell_addressing
-    .{ .name = "lila_pool_fields", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Declared fields in pool pi's schema, -1 when pi is outside the schema.", .line = 1794 },
-    // [spec/render_spec.toml:1801] lila_pool_fwidth — abi_6_v23_7_part_3_pool_cell_addressing
-    .{ .name = "lila_pool_fwidth", .zig = "fn (i32, i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Cells per row for field f of pool pi (1 scalar / 2 f64/i64/u64 / 4 vec4fixed), -1 when (pi, f) is outside the schema.", .line = 1801 },
-    // [spec/render_spec.toml:1808] lila_pool_fvt — abi_6_v23_7_part_3_pool_cell_addressing
-    .{ .name = "lila_pool_fvt", .zig = "fn (i32, i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Schema vt tag for field f (0=fixed 1=int 2=bool 3=ang 4=f32 5=f64 7=vec4fixed 8=i64 9=u64), -1 when (pi, f) is outside the schema. Hosts LABEL lanes with the tag — the v23.1 hazard class was an f64 plane mislabeled as a 16-bit angle — so the tag rides verbatim instead of being derived.", .line = 1808 },
-    // [spec/render_spec.toml:1815] lila_pool_fcol — abi_6_v23_7_part_3_pool_cell_addressing
-    .{ .name = "lila_pool_fcol", .zig = "fn (i32, i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Column of field f within the pool's field plane (the width-aware prefix sum the loader laid out), -1 when (pi, f) is outside the schema.", .line = 1815 },
-    // [spec/render_spec.toml:1822] lila_pool_cell_addr — abi_6_v23_7_part_3_pool_cell_addressing
-    .{ .name = "lila_pool_cell_addr", .zig = "fn (i32, i32, i32, i32) callconv(.c) ?[*]u8", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Pointer to one live cell (row, lane of field f in pool pi), NULL when the tuple does not address a live cell (schema OOB, row past the live count, lane past the field width). The address is engine-flat — the same space lila_mem_ptr/lila_read32 speak.", .line = 1822 },
-    // [spec/render_spec.toml:1829] lila_pool_cell_read — abi_6_v23_7_part_3_pool_cell_addressing
-    .{ .name = "lila_pool_cell_read", .zig = "fn (i32, i32, i32, i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Checked cell read: the i32 cell value, 0 when the tuple does not address a live cell (the stale-reads-zero contract).", .line = 1829 },
-    // [spec/render_spec.toml:1836] lila_pool_cell_write — abi_6_v23_7_part_3_pool_cell_addressing
-    .{ .name = "lila_pool_cell_write", .zig = "fn (i32, i32, i32, i32, i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Checked cell write: 0 when the value landed (the game's next PL_LD of this cell reads it), -1 when the tuple does not address a live cell. Legal between ticks, like every other host poke.", .line = 1836 },
-    // [spec/render_spec.toml:1843] lila_mem_mb — abi_6_v23_7_part_3_pool_cell_addressing
-    .{ .name = "lila_mem_mb", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "The flat-image size of this engine build, in MB (the v20 memory tier).", .line = 1843 },
-    // [spec/render_spec.toml:1851] lila_set_light3d — abi_6_v23_7_part_3_pool_cell_addressing
-    .{ .name = "lila_set_light3d", .zig = "fn (u32) callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "v35: the v16 light3d knob from the host chair — the runner's --light3d for embedders. Render-only STREAM-content policy: the knob picks the 3D emit path's shading (flat Lambert vs the default depth cue) for every Mosaic GPU host AND every drawlist expansion (the oracle rows a GPU host falls back to; the CPU raster that once consumed this retired in v66). It is NOT hashed state — the sim, snapshots, rollback and replays are bit-identical with the knob either way (the runner has flipped it per-CLI since v16). The knob persists across lila_init/ hot_swap (a load-time global, never reset); hosts that want the boot default re-assert after every cart load, the install_atlas doctrine.", .line = 1851 },
-    // [spec/render_spec.toml:1858] lila_render_knobs — v36_framebuffer_knob_surface_the_wasm_tier_s_twin
-    .{ .name = "lila_render_knobs", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = false, .cs = false, .group = "v36_framebuffer_knob_surface_the_wasm_tier_s_twin", .doc = "", .line = 1858 },
-    // [spec/render_spec.toml:1864] lila_set_render_knob — v36_framebuffer_knob_surface_the_wasm_tier_s_twin
-    .{ .name = "lila_set_render_knob", .zig = "fn (u32, u32) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "v36_framebuffer_knob_surface_the_wasm_tier_s_twin", .doc = "", .line = 1864 },
-    // [spec/render_spec.toml:1870] lila_light3d — v36_framebuffer_knob_surface_the_wasm_tier_s_twin
-    .{ .name = "lila_light3d", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v36_framebuffer_knob_surface_the_wasm_tier_s_twin", .doc = "Read the knob back (1/0) — the ABI round-trip proof.", .line = 1870 },
-    // [spec/render_spec.toml:1877] lila_init — lifecycle
-    .{ .name = "lila_init", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "lifecycle", .doc = "Load a .libyte (v1..v4) and run its init() fns. Returns 0 on success, a loader error code otherwise (lila_last_error mirrors it).", .line = 1877 },
-    // [spec/render_spec.toml:1885] lila_hot_swap — lifecycle
-    .{ .name = "lila_hot_swap", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "lifecycle", .doc = "Live reload of a new .libyte, preserving entity+globals state when the schema signature matches (the live-coding primitive). Returns 1 if state was preserved, 0 if it was a full re-init.", .line = 1885 },
-    // [spec/render_spec.toml:1893] lila_frame — the_frame
-    .{ .name = "lila_frame", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "the_frame", .doc = "One 60Hz simulation tick. Runs updates, auto-integration, draws (into the render stream), decays screen-shake, advances the frame counter. When the opt-in history ring is armed (lila_history_start), the PREVIOUS frame's settled (post-audio-pull) state is delta-captured first — exactly the state the canonical hash contract hashes, so seeks restore hash-identical states. Read-only pass: the simulation and its hash chain are untouched.", .line = 1893 },
-    // [spec/render_spec.toml:1901] lila_tick — the_frame
-    .{ .name = "lila_tick", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = true, .group = "the_frame", .doc = "Current frame counter (the u32 at address 0x04).", .line = 1901 },
-    // [spec/render_spec.toml:1909] lila_input_set — input
-    .{ .name = "lila_input_set", .zig = "fn (u32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "input", .doc = "Write the input bitmask BEFORE calling lila_frame(). Bit i = key i as the game's key() queries define it (v16 demo: 0=left 1=right 2=up 3=fire). Edge registers (key_pressed/key_released) are maintained automatically by the engine for games that use them.", .line = 1909 },
-    // [spec/render_spec.toml:1917] lila_input_get — input
-    .{ .name = "lila_input_get", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = true, .group = "input", .doc = "", .line = 1917 },
-    // [spec/render_spec.toml:1924] lila_state_hash — determinism_primitives
-    .{ .name = "lila_state_hash", .zig = "fn (u32) callconv(.c) u64", .module = "lila_c", .public = true, .cs = true, .group = "determinism_primitives", .doc = "The CURRENT chain hash (v25: the incremental two-level Merkle chain — write-tracked dirty pages, per-page cached Wyhash, in-order L1 roots). Pure integer math, identical on every platform. Call AFTER stepping the f-th frame, passing the same 0-based f the runner's movies use. Movies the CURRENT engine records (LIR v3) store these values.", .line = 1924 },
-    // [spec/render_spec.toml:1932] lila_state_hash_legacy — determinism_primitives
-    .{ .name = "lila_state_hash_legacy", .zig = "fn (u32) callconv(.c) u64", .module = "lila_c", .public = true, .cs = false, .group = "determinism_primitives", .doc = "The v1-v24 chain hash: Wyhash over (frame, full flat memory, host scalars) in one streaming pass. Movies recorded before v25 (LIR v1/v2) store THESE values — hosts verifying old movies against this ABI pick the definition by the movie's version word, exactly like the runner. Slow by design; never call it per-frame for new recordings.", .line = 1932 },
-    // [spec/render_spec.toml:1939] lila_cart_hash — determinism_primitives
-    .{ .name = "lila_cart_hash", .zig = "fn () callconv(.c) u64", .module = "lila_c", .public = true, .cs = false, .group = "determinism_primitives", .doc = "v26.5: FNV-1a 64 over the loaded cart blob — the pairing stamp for guarded AOT installs. Hosts pass the compiler's stamp (from the cart's AOT .so, lila_aot_cart_hash()) to lila_aot_install_for_cart; a value differing from THIS hash means the table was built for another image and the install refuses. 0 before the first successful load.", .line = 1939 },
-    // [spec/render_spec.toml:1946] lila_snapshot_size — determinism_primitives
-    .{ .name = "lila_snapshot_size", .zig = "fn () callconv(.c) usize", .module = "lila_c", .public = true, .cs = true, .group = "determinism_primitives", .doc = "Byte size of an LSA1 save-state image (44 + MEM_SIZE).", .line = 1946 },
-    // [spec/render_spec.toml:1954] lila_snapshot_save — determinism_primitives
-    .{ .name = "lila_snapshot_save", .zig = "fn ([*]u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "determinism_primitives", .doc = "Serialize the ENTIRE engine state (a 2MB memcpy) into dst as an LSA1 image — the \\\"save anywhere, instantly\\\" primitive. Returns 0 on success, -1 if the buffer is too small.", .line = 1954 },
-    // [spec/render_spec.toml:1962] lila_snapshot_load — determinism_primitives
-    .{ .name = "lila_snapshot_load", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "determinism_primitives", .doc = "Restore an LSA1 image (another memcpy back + interpreter reset). Returns the stored frame number (>= 0), or -1 if rejected. Rejection causes are distinguishable via lila_last_error (G0.3): ERR_SNAP_MAGIC (not an LSA image), ERR_SNAP_VERSION (future format or missing migration step), ERR_SNAP_SIZE (wrong memory tier / truncated), or ERR_SNAP_SCHEMA (the image was saved by a DIFFERENT cartridge — loading it was silent corruption before this gate existed).", .line = 1962 },
-    // [spec/render_spec.toml:1970] lila_mem_ptr — memory_bridge
-    .{ .name = "lila_mem_ptr", .zig = "fn () callconv(.c) [*]u8", .module = "lila_c", .public = true, .cs = true, .group = "memory_bridge", .doc = "Direct pointer to the flat engine memory. READ by convention; the sanctioned host-writable words are input (0x00) and camera (0x54..0x6C).", .line = 1970 },
-    // [spec/render_spec.toml:1978] lila_mem_size — memory_bridge
-    .{ .name = "lila_mem_size", .zig = "fn () callconv(.c) usize", .module = "lila_c", .public = true, .cs = true, .group = "memory_bridge", .doc = "", .line = 1978 },
-    // [spec/render_spec.toml:1985] lila_asset_ptr — v24_the_asset_plane_p24_plane_split
-    .{ .name = "lila_asset_ptr", .zig = "fn () callconv(.c) [*]u8", .module = "lila_c", .public = true, .cs = false, .group = "v24_the_asset_plane_p24_plane_split", .doc = "Plane base for host streaming (write at boot; read any time).", .line = 1985 },
-    // [spec/render_spec.toml:1992] lila_asset_size — v24_the_asset_plane_p24_plane_split
-    .{ .name = "lila_asset_size", .zig = "fn () callconv(.c) usize", .module = "lila_c", .public = true, .cs = false, .group = "v24_the_asset_plane_p24_plane_split", .doc = "Plane capacity in bytes (profile knob ASSET_MB).", .line = 1992 },
-    // [spec/render_spec.toml:1999] lila_asset_len — v24_the_asset_plane_p24_plane_split
-    .{ .name = "lila_asset_len", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v24_the_asset_plane_p24_plane_split", .doc = "Bytes installed by the cartridge's embedded trailer (host extends past this at its own risk — reads past it land on whatever the host left).", .line = 1999 },
-    // [spec/render_spec.toml:2006] lila_read32 — v24_the_asset_plane_p24_plane_split
-    .{ .name = "lila_read32", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v24_the_asset_plane_p24_plane_split", .doc = "Read a 32-bit word at an engine address (see the address map in lila.h).", .line = 2006 },
-    // [spec/render_spec.toml:2014] lila_write32 — v24_the_asset_plane_p24_plane_split
-    .{ .name = "lila_write32", .zig = "fn (u32, i32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "v24_the_asset_plane_p24_plane_split", .doc = "Write a 32-bit word at an engine address. For host-fed state ONLY (input, camera, scene). Writing simulation words diverges recorded timelines — deterministic, but no longer the same movie.", .line = 2014 },
-    // [spec/render_spec.toml:2022] lila_stream_ptr — render_stream_path_a_render_the_game_s_draws
-    .{ .name = "lila_stream_ptr", .zig = "fn () callconv(.c) [*]const u8", .module = "lila_c", .public = true, .cs = true, .group = "render_stream_path_a_render_the_game_s_draws", .doc = "Pointer to the vertex stream filled by this frame's draw fns: count x 14-byte verts (i16 x, i16 y, u16 uv, u32 rgba, u16 token), screen-space pixels. Rasterized by the runner/wasm host; a Unity or Unreal host can turn the same records into quads/meshes instead.", .line = 2022 },
-    // [spec/render_spec.toml:2030] lila_stream_count — render_stream_path_a_render_the_game_s_draws
-    .{ .name = "lila_stream_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "render_stream_path_a_render_the_game_s_draws", .doc = "", .line = 2030 },
-    // [spec/render_spec.toml:2037] lila_stream_batches — v17_2_host_services_hostopt_zig
-    .{ .name = "lila_stream_batches", .zig = "fn (*i32) callconv(.c) [*]const hostopt.CBatch", .module = "lila_c", .public = true, .cs = true, .group = "v17_2_host_services_hostopt_zig", .doc = "Batched feed for instanced rendering: the same verts, grouped by token, stable within groups, batches in first-appearance (painter) order. *out_count == 0 -> fall back to the raw stream above.", .line = 2037 },
-    // [spec/render_spec.toml:2045] lila_stream_sorted_ptr — v17_2_host_services_hostopt_zig
-    .{ .name = "lila_stream_sorted_ptr", .zig = "fn () callconv(.c) [*]const u8", .module = "lila_c", .public = true, .cs = true, .group = "v17_2_host_services_hostopt_zig", .doc = "", .line = 2045 },
-    // [spec/render_spec.toml:2052] lila_drawlist_count — v27_draw_list_drawlist_zig_the_p25_gpu_feed
-    .{ .name = "lila_drawlist_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "", .line = 2052 },
-    // [spec/render_spec.toml:2058] lila_drawlist_instances — v27_draw_list_drawlist_zig_the_p25_gpu_feed
-    .{ .name = "lila_drawlist_instances", .zig = "fn () callconv(.c) [*]const drawlist.Instance", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "The raw capture in DRAW ORDER (matches the stream's sprite-draw order). Each record: LILA_INSTANCE_STRIDE bytes (bx i32, by i32, scale i32, rgba u32, sprite u16, rot i16, pad u16 — see lila.h).", .line = 2058 },
-    // [spec/render_spec.toml:2065] lila_drawlist_batch_count — v27_draw_list_drawlist_zig_the_p25_gpu_feed
-    .{ .name = "lila_drawlist_batch_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "Instances grouped by sprite for instanced draws: batches in first-appearance (painter's) order; within a batch, draw order is kept.", .line = 2065 },
-    // [spec/render_spec.toml:2072] lila_drawlist_batches — v27_draw_list_drawlist_zig_the_p25_gpu_feed
-    .{ .name = "lila_drawlist_batches", .zig = "fn () callconv(.c) [*]const drawlist.IBatch", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "", .line = 2072 },
-    // [spec/render_spec.toml:2078] lila_drawlist_sorted_ptr — v27_draw_list_drawlist_zig_the_p25_gpu_feed
-    .{ .name = "lila_drawlist_sorted_ptr", .zig = "fn () callconv(.c) [*]const drawlist.Instance", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "", .line = 2078 },
-    // [spec/render_spec.toml:2084] lila_drawlist_dropped_frame — v27_draw_list_drawlist_zig_the_p25_gpu_feed
-    .{ .name = "lila_drawlist_dropped_frame", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "Drops THIS frame (vert-budget or instance-budget overflows). Nonzero means the list is not a complete representation of the frame's sprite draws — the raw stream is authoritative for that frame.", .line = 2084 },
-    // [spec/render_spec.toml:2091] lila_drawlist_dropped_total — v27_draw_list_drawlist_zig_the_p25_gpu_feed
-    .{ .name = "lila_drawlist_dropped_total", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "Lifetime diagnostic (wraps at 2^32; not snapshot state).", .line = 2091 },
-    // [spec/render_spec.toml:2098] lila_drawlist_expand — v27_draw_list_drawlist_zig_the_p25_gpu_feed
-    .{ .name = "lila_drawlist_expand", .zig = "fn (u32, [*]u8, usize) callconv(.c) usize", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "The oracle expansion: instance `idx` -> nv packed 14-byte verts, byte- identical to the stream slice that draw emitted. Returns bytes written (nv*14), or 0 (bad index / cap too small). Hosts use this to verify their GPU quad expansion against the engine's own math.", .line = 2098 },
-    // [spec/render_spec.toml:2105] lila_drawlist_mesh_count — v32_textured_mesh_instance_feed_drawlist_zig
-    .{ .name = "lila_drawlist_mesh_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "", .line = 2105 },
-    // [spec/render_spec.toml:2111] lila_drawlist_mesh_instances — v32_textured_mesh_instance_feed_drawlist_zig
-    .{ .name = "lila_drawlist_mesh_instances", .zig = "fn () callconv(.c) [*]const drawlist.MeshInstance", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "The raw capture in DRAW ORDER. Each record: LILA_MESH_INSTANCE_STRIDE bytes (see lila.h — v_arr/uv_arr/i_arr/tex u16, mx/my/mz i32, yaw i16, pad u16, rgba u32, camx/camy/camz/camyaw/campitch i32).", .line = 2111 },
-    // [spec/render_spec.toml:2118] lila_drawlist_mesh_batch_count — v32_textured_mesh_instance_feed_drawlist_zig
-    .{ .name = "lila_drawlist_mesh_batch_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "Instances grouped by (mesh, texture): first-appearance batch order, draw order within. batchCount 0 with count > 0 = more distinct meshes than the sorted feed carries — use raw draw order.", .line = 2118 },
-    // [spec/render_spec.toml:2125] lila_drawlist_mesh_batches — v32_textured_mesh_instance_feed_drawlist_zig
-    .{ .name = "lila_drawlist_mesh_batches", .zig = "fn () callconv(.c) [*]const drawlist.MBatch", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "", .line = 2125 },
-    // [spec/render_spec.toml:2131] lila_drawlist_mesh_sorted_ptr — v32_textured_mesh_instance_feed_drawlist_zig
-    .{ .name = "lila_drawlist_mesh_sorted_ptr", .zig = "fn () callconv(.c) [*]const drawlist.MeshInstance", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "", .line = 2131 },
-    // [spec/render_spec.toml:2137] lila_drawlist_mesh_dropped_frame — v32_textured_mesh_instance_feed_drawlist_zig
-    .{ .name = "lila_drawlist_mesh_dropped_frame", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "Drops THIS frame (instance budget / mid-draw stream truncation): nonzero -> the mesh list is incomplete, the raw stream is authoritative.", .line = 2137 },
-    // [spec/render_spec.toml:2144] lila_drawlist_mesh_expand — v32_textured_mesh_instance_feed_drawlist_zig
-    .{ .name = "lila_drawlist_mesh_expand", .zig = "fn (u32, [*]u8, usize) callconv(.c) usize", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "The oracle expansion: mesh instance `idx` -> the draw's packed 14-byte stream verts (wire/lit/flat + clip, all with the record's UVs), byte- identical to what the draw emitted. Returns bytes written or 0 (bad index / cap too small / stale arrays). Worst case cap: 256 tris x 18 wire verts x 14 = 64512. Same-frame exact — the arrays are read LIVE, so expand right after the frame (the way the content test does).", .line = 2144 },
-    // [spec/render_spec.toml:2151] lila_array_count — v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload
-    .{ .name = "lila_array_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload", .doc = "Number of declared arrays (the v11 arrays plane).", .line = 2151 },
-    // [spec/render_spec.toml:2158] lila_array_cells — v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload
-    .{ .name = "lila_array_cells", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload", .doc = "The array's capacity in CELLS (a fixed/int cell = 4 bytes; an f64 array stores each element in 2 cells). -1 = bad id.", .line = 2158 },
-    // [spec/render_spec.toml:2165] lila_array_ptr — v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload
-    .{ .name = "lila_array_ptr", .zig = "fn (u32) callconv(.c) ?[*]const u8", .module = "lila_c", .public = true, .cs = false, .group = "v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload", .doc = "Pointer to the array's cell plane inside the engine image (read-only for the host: c.mem, little-endian i32 cells). NULL = bad id. The mesh vocabulary on top: verts = 3 cells per unique vertex, uvs = 2 cells (each 0..65535 sprite-local normalized), idx = 1 cell per corner.", .line = 2165 },
-    // [spec/render_spec.toml:2172] lila_mosaic_reset — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_reset", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Clear the analytic plane (also happens on every lila_init/hot_swap — a new cartridge means new content, the texmap rule).", .line = 2172 },
-    // [spec/render_spec.toml:2179] lila_mosaic_build — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_build", .zig = "fn ([*]const mosaic.PrimSpec, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Validate + pack a host spec table (n rows of LilaPrimSpec — the extern layout lila.h documents, 60 B/row) into the resident SoA rows. The bounding radius is COMPUTED here per kind — callers cannot lie about it. Returns 0, or a named code (lila_mosaic_error_name); a BadSpec names its row through lila_mosaic_bad_row.", .line = 2179 },
-    // [spec/render_spec.toml:2186] lila_mosaic_count — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Resident prim count (0 until a successful build).", .line = 2186 },
-    // [spec/render_spec.toml:2193] lila_mosaic_hot_ptr — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_hot_ptr", .zig = "fn () callconv(.c) ?[*]const mosaic.HotRow", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The resident hot rows (16 B/prim: cx, cy, cz, rb f32) — upload once per scene. NULL before a build.", .line = 2193 },
-    // [spec/render_spec.toml:2200] lila_mosaic_cold_ptr — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_cold_ptr", .zig = "fn () callconv(.c) ?[*]const mosaic.ColdRow", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The resident cold rows (48 B/prim: quat, k-coeffs, slab, kind, token, rgba — the layout lila.h documents) — upload once per scene.", .line = 2200 },
-    // [spec/render_spec.toml:2207] lila_mosaic_frame — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_frame", .zig = "fn (u32, u32, f32, f32, f32, f32, f32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "One frame's constants: camera + position, prep + plan into the bridge statics. Returns the frame's MARK COUNT (>= 0 — size the bins' flat array to exactly this many u16), or a named error. Must follow a successful build; invalidates the previous frame.", .line = 2207 },
-    // [spec/render_spec.toml:2214] lila_mosaic_tiles — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_tiles", .zig = "fn (*u32, *u32) callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The current camera's tile grid — counts is ntx*nty u16, offsets is ntx*nty+1 u32 (call after lila_mosaic_frame).", .line = 2214 },
-    // [spec/render_spec.toml:2221] lila_mosaic_prep_ptr — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_prep_ptr", .zig = "fn () callconv(.c) ?[*]const mosaic.Prep", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The per-frame prep rows (76 B/prim: the reject/skip constants + the world->local rotation) — upload once per frame, or read CPU-side. NULL before frame().", .line = 2221 },
-    // [spec/render_spec.toml:2228] lila_mosaic_order_ptr — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_order_ptr", .zig = "fn () callconv(.c) ?[*]const u16", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The frame's draw order (n u16 prim ids, near-first, id-stable within a bucket — the record the bins admit, in order). NULL before frame().", .line = 2228 },
-    // [spec/render_spec.toml:2235] lila_mosaic_marks — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_marks", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The mark count of the planned frame (the value frame() returned).", .line = 2235 },
-    // [spec/render_spec.toml:2242] lila_mosaic_bins — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_bins", .zig = "fn ([*]u16, u32, [*]u32, u32, [*]u16, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Fill the host's CSR walk lists from the plan (the module's buildBinsPlanned, verbatim, over host memory): every tile list is near-to-far. Returns 0 or a named code (cap = flat too small).", .line = 2242 },
-    // [spec/render_spec.toml:2249] lila_mosaic_render_tile — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_render_tile", .zig = "fn (u32, u32, [*]mosaic.Hit, u32, ?*mosaic.Stats) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The CPU ORACLE render: tile (tx, ty) -> packed LilaHit rows (npx*npy, row-major within the tile). The tile's list is assembled from the same plan the bins were filled from — oracle and feed cannot disagree. Returns rows written, or a named code. out_stats is optional profiling counters (may be NULL).", .line = 2249 },
-    // [spec/render_spec.toml:2256] lila_mosaic_trace — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_trace", .zig = "fn (u32, f32, f32, f32, *f32, *u8) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "EXACT closed-form raycast vs prim `id` (origin = frame()'s camera; dir need not be normalized — t is in the dir's units). Writes out_t + out_detail (lila.h's table). Returns 1 hit / 0 miss / < 0 error.", .line = 2256 },
-    // [spec/render_spec.toml:2263] lila_mosaic_normal — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_normal", .zig = "fn (u32, f32, f32, f32, f32, u8, *[3]f32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The hit's world normal (outward, unit) — pass back the (t, detail) lila_mosaic_trace returned. Analytic gradient; one code path with the pixel loop. Returns 0 / < 0.", .line = 2263 },
-    // [spec/render_spec.toml:2270] lila_mosaic_bad_row — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_bad_row", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The 0-based spec row that failed the last lila_mosaic_build (-1 = the last build passed).", .line = 2270 },
-    // [spec/render_spec.toml:2277] lila_mosaic_error_name — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_mosaic_error_name", .zig = "fn (i32, [*]u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "NUL-terminated name of a lila_mosaic_* error code (the pak's loud contract): writes at most cap-1 bytes, returns the full length, -1 unknown.", .line = 2277 },
-    // [spec/render_spec.toml:2284] lila_delta_max — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_delta_max", .zig = "fn () callconv(.c) usize", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Delta snapshots vs a full LSA1 base: lila_delta_save encodes only the changed words (+ host scalars); lila_delta_load reconstructs through the same verified LSA1 path. Returns bytes written / frame or -1.", .line = 2284 },
-    // [spec/render_spec.toml:2291] lila_delta_save — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_delta_save", .zig = "fn ([*]const u8, usize, [*]u8, usize) callconv(.c) usize", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "", .line = 2291 },
-    // [spec/render_spec.toml:2297] lila_delta_load — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_delta_load", .zig = "fn ([*]const u8, usize, [*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "", .line = 2297 },
-    // [spec/render_spec.toml:2303] lila_delta_tracking_enable — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_delta_tracking_enable", .zig = "fn (bool) callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "v26.2: OPT IN to page-tracked delta encoding. While enabled, every engine store also marks a page bitmap that drains ONLY when a full snapshot is captured — so a lila_delta_save against the image saved at the LAST capture compares only the pages that actually changed (O(changed pages) instead of O(image)). Deltas against any other base (older checkpoints, interleaved ring saves, post-restore states) automatically take the exact full-scan path — never stale, never wrong; the emitted region format is byte-identical either way. Costs one byte store per store-span while ON; zero when OFF (default). Call before the capture that becomes your delta base.", .line = 2303 },
-    // [spec/render_spec.toml:2310] lila_delta_tracked_hits — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
-    .{ .name = "lila_delta_tracked_hits", .zig = "fn () callconv(.c) u64", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Diagnostics: how many lila_delta_save calls took the page-tracked fast path so far. Lets a host VERIFY its save-base-then-delta flow actually arms tracking (the frame gate silently falls back to the exact full scan on any other pairing — correct, but hosts paying for O(changed) want to know it engaged).", .line = 2310 },
-    // [spec/render_spec.toml:2317] lila_tables_install — v19_execution_as_data_tables
-    .{ .name = "lila_tables_install", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v19_execution_as_data_tables", .doc = "", .line = 2317 },
-    // [spec/render_spec.toml:2324] lila_tables_stats — v19_execution_as_data_tables
-    .{ .name = "lila_tables_stats", .zig = "fn (*u64, *u64, *u64, *u64, *u32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "v19_execution_as_data_tables", .doc = "Aggregate table telemetry (hits/misses/spot-checks/mismatches) for dashboards and tests. OUTSIDE the hashed memory — diagnostics only.", .line = 2324 },
-    // [spec/render_spec.toml:2332] lila_pak_load — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_load", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2332 },
-    // [spec/render_spec.toml:2338] lila_pak_clear — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_clear", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2338 },
-    // [spec/render_spec.toml:2344] lila_pak_region_count — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_region_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2344 },
-    // [spec/render_spec.toml:2350] lila_pak_region — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_region", .zig = "fn (u32, [*]u8, *u32, *u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "One region manifest row: the 4-byte tag, the per-tag index (the manifest's meshes[i] binds MESH region i to its entity name — the host reads the LMAN region's JSON for names), and the payload length.", .line = 2350 },
-    // [spec/render_spec.toml:2357] lila_pak_region_ptr — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_region_ptr", .zig = "fn (u32) callconv(.c) ?[*]const u8", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The verified region bytes (zero-copy, inside the borrowed buffer). Region 0 is always LMAN — the JSON manifest, host-interpreted.", .line = 2357 },
-    // [spec/render_spec.toml:2364] lila_pak_mesh_count — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2364 },
-    // [spec/render_spec.toml:2370] lila_pak_mesh_region — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_region", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The region ordinal this mesh's FGM1 lives at (region tag MESH).", .line = 2370 },
-    // [spec/render_spec.toml:2377] lila_pak_mesh_vert_count — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_vert_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "FGM1 packed verts: n rows x 12 bytes (i16x3 pos + i8x2 octa normal + u16x2 uv). Dequantize with the mesh's bbox: pos = bb_min + q/32767 * bb_extent (lila_pak_mesh_bbox) — the host-side recipe the probes pin.", .line = 2377 },
-    // [spec/render_spec.toml:2384] lila_pak_mesh_verts — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_verts", .zig = "fn (u32) callconv(.c) ?[*]const u8", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2384 },
-    // [spec/render_spec.toml:2390] lila_pak_mesh_tri_count — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_tri_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2390 },
-    // [spec/render_spec.toml:2396] lila_pak_mesh_indices — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_indices", .zig = "fn (u32) callconv(.c) ?[*]const u32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2396 },
-    // [spec/render_spec.toml:2402] lila_pak_mesh_meshlet_count — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_meshlet_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The meshlet table — 32-byte extern rows, zero-copy into the pack: (tri_first, tri_count, vert_first, vert_count, center f32[3], radius f32). Tri ranges tile [0, tri_count) and vert ranges tile [0, vert_count) exactly (validated at load — the writer partitions the streams); center/radius are world-space culling bounds.", .line = 2402 },
-    // [spec/render_spec.toml:2409] lila_pak_mesh_meshlets — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_meshlets", .zig = "fn (u32) callconv(.c) ?[*]const pak.MeshletView", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2409 },
-    // [spec/render_spec.toml:2415] lila_pak_mesh_lod_count — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_lod_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The LOD ladder (may be 0 levels — full detail is \\\"draw all meshlets\\\"). 28-byte extern rows: (first_id, n_ids, max_error, center f32[3], radius) — first_id indexes THIS mesh's flat id list (lila_pak_mesh_lod_ids), the ids are meshlet ordinals in the forge's merge order, max_error is the measured bound growth in world units.", .line = 2415 },
-    // [spec/render_spec.toml:2422] lila_pak_mesh_lods — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_lods", .zig = "fn (u32) callconv(.c) ?[*]const pak.LodView", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2422 },
-    // [spec/render_spec.toml:2428] lila_pak_mesh_lod_ids — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_lod_ids", .zig = "fn (u32) callconv(.c) ?[*]const u32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2428 },
-    // [spec/render_spec.toml:2434] lila_pak_mesh_bbox — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_bbox", .zig = "fn (u32, *[3]f32, *[3]f32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2434 },
-    // [spec/render_spec.toml:2440] lila_pak_rig_count — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_rig_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2440 },
-    // [spec/render_spec.toml:2446] lila_pak_rig_region — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_rig_region", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The region ordinal this rig's RIG1 lives at.", .line = 2446 },
-    // [spec/render_spec.toml:2453] lila_pak_rig_mesh — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_rig_mesh", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The paired mesh's ordinal in the mesh table (the join).", .line = 2453 },
-    // [spec/render_spec.toml:2460] lila_pak_mesh_rig — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_mesh_rig", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The rig completing mesh m, or -1 when the mesh is STATIC (no RIG1 region carries m's tag index — the mixed-file law's runtime face; the same \\\"no answer\\\" -1 the mesh queries serve for not-loaded/OOB).", .line = 2460 },
-    // [spec/render_spec.toml:2467] lila_pak_rig_joint_count — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_rig_joint_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2467 },
-    // [spec/render_spec.toml:2473] lila_pak_rig_vert_count — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_rig_vert_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "== the paired MESH's own vert count (the cross-section law, re-served).", .line = 2473 },
-    // [spec/render_spec.toml:2480] lila_pak_rig_parents — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_rig_parents", .zig = "fn (u32) callconv(.c) ?[*]const i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "joint_count rows, i32; -1 = no parent in this skin; PARENTS-FIRST.", .line = 2480 },
-    // [spec/render_spec.toml:2487] lila_pak_rig_ibms — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_rig_ibms", .zig = "fn (u32) callconv(.c) ?[*]const f32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "joint_count x 16 f32, column-major (the LILA m4 order AND Unity's Matrix4x4 — cells 12/13/14 are the translation).", .line = 2487 },
-    // [spec/render_spec.toml:2494] lila_pak_rig_rest_tr — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_rig_rest_tr", .zig = "fn (u32) callconv(.c) ?[*]const f32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "joint_count x 3 f32 (the rest translation).", .line = 2494 },
-    // [spec/render_spec.toml:2501] lila_pak_rig_rest_rq — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_rig_rest_rq", .zig = "fn (u32) callconv(.c) ?[*]const f32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "joint_count x 4 f32, xyzw (the glTF order IS Unity's).", .line = 2501 },
-    // [spec/render_spec.toml:2508] lila_pak_rig_influences — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_rig_influences", .zig = "fn (u32) callconv(.c) ?[*]const pak.RigInfluence", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "vert_count rows of 12 B (row i pairs with MESH vert i).", .line = 2508 },
-    // [spec/render_spec.toml:2515] lila_pak_error_name — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_pak_error_name", .zig = "fn (i32, [*]u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The named text for a lila_pak_* error code (NUL-terminated into out, at most cap-1 bytes; returns the full length, -1 unknown). The loud contract, consumable: the probes and negtests grep these strings.", .line = 2515 },
-    // [spec/render_spec.toml:2522] lila_history_start — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_history_start", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2522 },
-    // [spec/render_spec.toml:2528] lila_history_stop — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_history_stop", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2528 },
-    // [spec/render_spec.toml:2534] lila_history_begin — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_history_begin", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2534 },
-    // [spec/render_spec.toml:2540] lila_history_frames — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_history_frames", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2540 },
-    // [spec/render_spec.toml:2546] lila_history_seek — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_history_seek", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2546 },
-    // [spec/render_spec.toml:2552] lila_sprite_count — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_sprite_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "Sprite manifest (Path B asset discovery): the loader's sprite table, same 14B vert layout as the render stream. Build placeholder meshes/textures from these at boot — per game, no game-specific code.", .line = 2552 },
-    // [spec/render_spec.toml:2559] lila_sprite_vert_count — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_sprite_vert_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2559 },
-    // [spec/render_spec.toml:2565] lila_sprite_verts — v49_abi_7_the_pack_p26_1
-    .{ .name = "lila_sprite_verts", .zig = "fn (u32) callconv(.c) ?[*]const u8", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2565 },
-    // [spec/render_spec.toml:2571] lila_texture_install — v29_texture_mapping_plane_render_interpretation
-    .{ .name = "lila_texture_install", .zig = "fn (u16, u16, u16, u16, u16) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v29_texture_mapping_plane_render_interpretation", .doc = "", .line = 2571 },
-    // [spec/render_spec.toml:2577] lila_texture_rect — v29_texture_mapping_plane_render_interpretation
-    .{ .name = "lila_texture_rect", .zig = "fn (u16, [*]u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v29_texture_mapping_plane_render_interpretation", .doc = "out[0..4] = x, y, w, h (u32s). Returns 0 when installed, -1 when the sprite has no atlas rect (PGX geometry, unpacked format, or plain flat-poly sprite — host renders those through its other paths).", .line = 2577 },
-    // [spec/render_spec.toml:2584] lila_texture_count — v29_texture_mapping_plane_render_interpretation
-    .{ .name = "lila_texture_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v29_texture_mapping_plane_render_interpretation", .doc = "", .line = 2584 },
-    // [spec/render_spec.toml:2590] lila_texture_clear — v29_texture_mapping_plane_render_interpretation
-    .{ .name = "lila_texture_clear", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v29_texture_mapping_plane_render_interpretation", .doc = "Emergency host-side wipe (keep the plane empty without reloading).", .line = 2590 },
-    // [spec/render_spec.toml:2597] lila_table_count — v55_the_dispatch_table_host_surface_runtime_resizable
-    .{ .name = "lila_table_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v55_the_dispatch_table_host_surface_runtime_resizable", .doc = "Number of dispatch tables this cart declared (0..8).", .line = 2597 },
-    // [spec/render_spec.toml:2604] lila_table_get — v55_the_dispatch_table_host_surface_runtime_resizable
-    .{ .name = "lila_table_get", .zig = "fn (u16, u16, [*]u16) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v55_the_dispatch_table_host_surface_runtime_resizable", .doc = "Read one mapping. Returns 0 (out_fn written; 0xFFFF when the key is unmapped), ERR_BAD_HEADER (-6) when table >= lila_table_count().", .line = 2604 },
-    // [spec/render_spec.toml:2611] lila_table_set — v55_the_dispatch_table_host_surface_runtime_resizable
-    .{ .name = "lila_table_set", .zig = "fn (u16, u16, u16) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v55_the_dispatch_table_host_surface_runtime_resizable", .doc = "Rebind or add one mapping (the runtime-resizable surface). Returns 0 on success; ERR_BAD_HEADER (-6) when table >= the cart's table count; ERR_LIMIT_FNS (-8) when fn >= the cart's fn count (a mapping may only target THIS cart's fns — a stale fn index would call garbage); ERR_LIMIT_TABLES (-9) when a NEW wide key would exceed the build profile's MAX_WIDE_TBL (rebinding an existing key never fails).", .line = 2611 },
-    // [spec/render_spec.toml:2618] lila_table_misses — v55_the_dispatch_table_host_surface_runtime_resizable
-    .{ .name = "lila_table_misses", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v55_the_dispatch_table_host_surface_runtime_resizable", .doc = "Dispatch calls on unmapped WIDE keys since the last load (skipped, not fired — see the v55 miss law). Diagnostic only, never hashed: the pool_denied_total pattern. Reset by every load.", .line = 2618 },
-    // [spec/render_spec.toml:2625] lila_loc_count — v56_the_locale_selection_host_surface
-    .{ .name = "lila_loc_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v56_the_locale_selection_host_surface", .doc = "Locales this cart declared (1 = locale 0 only, no variants shipped). Ids 0..count-1 are selectable.", .line = 2625 },
-    // [spec/render_spec.toml:2632] lila_loc_get — v56_the_locale_selection_host_surface
-    .{ .name = "lila_loc_get", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v56_the_locale_selection_host_surface", .doc = "The active locale (0 after every load).", .line = 2632 },
-    // [spec/render_spec.toml:2639] lila_loc_set — v56_the_locale_selection_host_surface
-    .{ .name = "lila_loc_set", .zig = "fn (u8) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v56_the_locale_selection_host_surface", .doc = "Select the active locale. Returns 0 on success; ERR_BAD_HEADER (-6) when loc >= the cart's declared locale count (the cart knows its locales — picking one it does not ship is a host bug, loud by design; WITHIN the shipped set the fallback law guarantees every handle resolves). Switching never writes c.mem: the state hash moves only through the different string a subsequent draw emits (the texmap doctrine — presentation, not simulation).", .line = 2639 },
-    // [spec/render_spec.toml:2646] lila_audio_fill — audio
-    .{ .name = "lila_audio_fill", .zig = "fn ([*]i16, usize) callconv(.c) usize", .module = "lila_c", .public = true, .cs = true, .group = "audio", .doc = "Pull up to `len` i16 PCM samples (call with 735 = 44100/60 per frame, AFTER lila_frame, to keep audio phase on the hash chain). Returns the number of samples written.", .line = 2646 },
-    // [spec/render_spec.toml:2654] lila_entity_types — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_entity_types", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2654 },
-    // [spec/render_spec.toml:2661] lila_entity_count — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_entity_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2661 },
-    // [spec/render_spec.toml:2668] lila_live_ents — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_live_ents", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2668 },
-    // [spec/render_spec.toml:2675] lila_tf_count — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_tf_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Typed-field registry (see SPEC.md): the schema of every entity field plus globals. ent == 0xFF marks a global.", .line = 2675 },
-    // [spec/render_spec.toml:2683] lila_tf_ent — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_tf_ent", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2683 },
-    // [spec/render_spec.toml:2690] lila_tf_off — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_tf_off", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Byte offset of the field inside its entity's 32-byte dense row.", .line = 2690 },
-    // [spec/render_spec.toml:2698] lila_tf_bits — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_tf_bits", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Field width in bits.", .line = 2698 },
-    // [spec/render_spec.toml:2706] lila_tf_vt — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_tf_vt", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Value type code (0 = fixed Q24.8, per SPEC.md typed-field registry).", .line = 2706 },
-    // [spec/render_spec.toml:2714] lila_tf_cold — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_tf_cold", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "1 if the field lives in the cold row (8B stride) instead of dense.", .line = 2714 },
-    // [spec/render_spec.toml:2722] lila_next_live — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_next_live", .zig = "fn (u32, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Walk live slots of a type: returns the next live index >= from, or -1. Pair with lila_gen to build stable handles.", .line = 2722 },
-    // [spec/render_spec.toml:2730] lila_gen — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_gen", .zig = "fn (u32, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2730 },
-    // [spec/render_spec.toml:2737] lila_make_handle — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_make_handle", .zig = "fn (u32, u32) callconv(.c) u32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "handle = (gen << 20) | idx — the entity's identity across respawns.", .line = 2737 },
-    // [spec/render_spec.toml:2745] lila_field_read — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_field_read", .zig = "fn (u32, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Read/write a typed field of entity `handle` (the engine's own accessors — no duplicated address math). Writes are game-visible next frame.", .line = 2745 },
-    // [spec/render_spec.toml:2753] lila_field_write — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_field_write", .zig = "fn (u32, u32, i32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2753 },
-    // [spec/render_spec.toml:2760] lila_global_read — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_global_read", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Read/write a global (tf with ent == 0xFF) — score, lives, wave, ...", .line = 2760 },
-    // [spec/render_spec.toml:2768] lila_global_write — entity_bridge_path_b_read_tables_drive_transforms
-    .{ .name = "lila_global_write", .zig = "fn (u32, i32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2768 },
-    // [spec/render_spec.toml:2775] lila_ent_pull — v25_batched_entity_pull_path_b_one_call_per_type
-    .{ .name = "lila_ent_pull", .zig = "fn (u32, [*]const u16, u32, [*]u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v25_batched_entity_pull_path_b_one_call_per_type", .doc = "One-call batched entity read. Walks live slots of `t` in slot order (lila_next_live order — deterministic), extracts the requested fields, writes packed rows into `dst`: row r = { u32 slot; u32 handle; i32 lanes[n_tfs]; } row_bytes = 8 + 4 * n_tfs   (little-endian, no padding) `slot` = entity slot index; `handle` = (gen<<20)|slot — stable identity across respawns; lanes in tf-list order, each == lila_field_read(tf, handle) exactly (soft-land semantics included: an out-of-registry tf lane reads 0, a stale-gen/dead slot never appears in the walk). Returns rows written. If the return == cap_rows, MORE live entities exist — compare against lila_entity_count(t) and re-buffer. Errors: -1 bad type, -2 n_tfs out of range (1..32), -3 a requested tf is wider than 32 bits (f64/vec4 lanes stay on the overlay / per-field APIs — rejecting loudly beats truncating silently).", .line = 2775 },
-    // [spec/render_spec.toml:2782] lila_overlay_layout_hash — v23_abi_5_pointer_overlays_zero_copy
-    .{ .name = "lila_overlay_layout_hash", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "The loaded cartridge's interop layout hash — compare against LILA_INTEROP_LAYOUT_HASH in the generated LilaInterop.h / .cs.", .line = 2782 },
-    // [spec/render_spec.toml:2790] lila_overlay_row_bytes — v23_abi_5_pointer_overlays_zero_copy
-    .{ .name = "lila_overlay_row_bytes", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "Interop row size in bytes for entity type t (lila_meta included).", .line = 2790 },
-    // [spec/render_spec.toml:2798] lila_overlay_install — v23_abi_5_pointer_overlays_zero_copy
-    .{ .name = "lila_overlay_install", .zig = "fn (u32, [*]u8, u32, u32, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "Register a host buffer as type t's mirror surface. stride may exceed the row size (embed the row in a bigger host struct); cap = rows allocated. 0 ok; -1 bad type; -2 layout hash mismatch (REGENERATE the interop files); -3 stride < row size; -4 cap > MAX_ENT.", .line = 2798 },
-    // [spec/render_spec.toml:2806] lila_overlay_flush — v23_abi_5_pointer_overlays_zero_copy
-    .{ .name = "lila_overlay_flush", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "Flush every installed overlay NOW. Read-only on engine memory — the hash chain, snapshots and rollback are untouched by construction.", .line = 2806 },
-    // [spec/render_spec.toml:2814] lila_overlay_tick — v23_abi_5_pointer_overlays_zero_copy
-    .{ .name = "lila_overlay_tick", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "One tick + flush (lila_input_set BEFORE this, as with lila_frame).", .line = 2814 },
-    // [spec/render_spec.toml:2822] lila_tick_pipeline — v23_abi_5_pointer_overlays_zero_copy
-    .{ .name = "lila_tick_pipeline", .zig = "fn (?[*]u8, u32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "The one-call pointer-overlay pipeline (single-type games): point type 0 at host_ptr (entity_count rows, canonical stride) and run one full frame with the flush built in. Multi-type games: install per type, then lila_overlay_tick / lila_overlay_flush.", .line = 2822 },
-    // [spec/render_spec.toml:2830] lila_overlay_written — v23_abi_5_pointer_overlays_zero_copy
-    .{ .name = "lila_overlay_written", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "Rows written by the last flush (diagnostics). -1 = bad type.", .line = 2830 },
-    // [spec/render_spec.toml:2838] lila_overlay_spawn_from — v23_abi_5_pointer_overlays_zero_copy
-    .{ .name = "lila_overlay_spawn_from", .zig = "fn (u32, [*]const u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "Spawn entities of type t from host interop rows (the import path — boot/level loads): floats quantize through the lila_f_to_q truncation here, so the result is bit-identical to host-fed lila_field_write spawns. Returns the number spawned; -1 = bad type.", .line = 2838 },
-    // [spec/render_spec.toml:2846] lila_sram_ptr — sram_persistence
-    .{ .name = "lila_sram_ptr", .zig = "fn () callconv(.c) [*]u8", .module = "lila_c", .public = true, .cs = true, .group = "sram_persistence", .doc = "256-byte battery-backed block. Copy saved bytes here BEFORE lila_init (init's zeroing pass skips this range). Poll lila_sram_dirty each frame.", .line = 2846 },
-    // [spec/render_spec.toml:2854] lila_sram_size — sram_persistence
-    .{ .name = "lila_sram_size", .zig = "fn () callconv(.c) usize", .module = "lila_c", .public = true, .cs = true, .group = "sram_persistence", .doc = "", .line = 2854 },
-    // [spec/render_spec.toml:2861] lila_sram_dirty — sram_persistence
-    .{ .name = "lila_sram_dirty", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "sram_persistence", .doc = "", .line = 2861 },
-    // [spec/render_spec.toml:2868] lila_cap_types — build_profile_diagnostics
-    .{ .name = "lila_cap_types", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2868 },
-    // [spec/render_spec.toml:2875] lila_cap_ent — build_profile_diagnostics
-    .{ .name = "lila_cap_ent", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2875 },
-    // [spec/render_spec.toml:2882] lila_cap_verts — build_profile_diagnostics
-    .{ .name = "lila_cap_verts", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2882 },
-    // [spec/render_spec.toml:2889] lila_cap_instr — build_profile_diagnostics
-    .{ .name = "lila_cap_instr", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2889 },
-    // [spec/render_spec.toml:2896] lila_screen_w — build_profile_diagnostics
-    .{ .name = "lila_screen_w", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "Screen (viewport) size this game declared.", .line = 2896 },
-    // [spec/render_spec.toml:2904] lila_screen_h — build_profile_diagnostics
-    .{ .name = "lila_screen_h", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2904 },
-    // [spec/render_spec.toml:2911] lila_world_w — build_profile_diagnostics
-    .{ .name = "lila_world_w", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "Simulation bounds (== screen when the game declared no larger world).", .line = 2911 },
-    // [spec/render_spec.toml:2919] lila_world_h — build_profile_diagnostics
-    .{ .name = "lila_world_h", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2919 },
-    // [spec/render_spec.toml:2926] lila_last_error — build_profile_diagnostics
-    .{ .name = "lila_last_error", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2926 },
-    // [spec/render_spec.toml:2933] lila_stream_dropped — build_profile_diagnostics
-    .{ .name = "lila_stream_dropped", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2933 },
-    // [spec/render_spec.toml:2940] lila_spawn_denied — build_profile_diagnostics
-    .{ .name = "lila_spawn_denied", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2940 },
-    // [spec/render_spec.toml:2947] lila_set_breakpoint — breakpoints
-    .{ .name = "lila_set_breakpoint", .zig = "fn (i32, i32) callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "breakpoints", .doc = "Set a breakpoint at (fn_idx, pc_offset). Returns bp_id (>0) or -1.", .line = 2947 },
-    // [spec/render_spec.toml:2954] lila_clear_breakpoint — breakpoints
-    .{ .name = "lila_clear_breakpoint", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "breakpoints", .doc = "Clear a breakpoint by id. Returns 0 on success, -1 if not found.", .line = 2954 },
-    // [spec/render_spec.toml:2961] lila_clear_all_breakpoints — breakpoints
-    .{ .name = "lila_clear_all_breakpoints", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "breakpoints", .doc = "Clear all breakpoints (e.g., on hot-swap).", .line = 2961 },
-    // [spec/render_spec.toml:2968] lila_check_breakpoint_hit — breakpoints
-    .{ .name = "lila_check_breakpoint_hit", .zig = "fn (i32, i32) callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "breakpoints", .doc = "Check if the current (fn_idx, pc) hits a breakpoint. The VM calls this from its step loop. Returns 1 if the host should pause, 0 otherwise.", .line = 2968 },
-    // [spec/render_spec.toml:2975] lila_inspect_local — inspection_read_engine_memory
-    .{ .name = "lila_inspect_local", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "inspection_read_engine_memory", .doc = "Read a local variable from the current frame. slot is the u8 operand of OP_LD_LOCAL. Returns 0 if out of range.", .line = 2975 },
-    // [spec/render_spec.toml:2982] lila_write_local — inspection_read_engine_memory
-    .{ .name = "lila_write_local", .zig = "fn (i32, i32) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "inspection_read_engine_memory", .doc = "Write a local variable in the current frame. Affects the hash chain.", .line = 2982 },
-    // [spec/render_spec.toml:2989] lila_inspect_global — inspection_read_engine_memory
-    .{ .name = "lila_inspect_global", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "inspection_read_engine_memory", .doc = "Read a global variable. offset is the u16 operand of OP_LD_GLBL.", .line = 2989 },
-    // [spec/render_spec.toml:2996] lila_write_global — inspection_read_engine_memory
-    .{ .name = "lila_write_global", .zig = "fn (i32, i32) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "inspection_read_engine_memory", .doc = "Write a global variable. Affects the hash chain.", .line = 2996 },
-    // [spec/render_spec.toml:3003] lila_trace_set_callback — chrome_tracing_event_emission_for_host_profiler
-    .{ .name = "lila_trace_set_callback", .zig = "fn (?*const fn (i32, [*]const u8, usize, u64) void) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "chrome_tracing_event_emission_for_host_profiler", .doc = "Set the trace callback (null to disable).", .line = 3003 },
-    // [spec/render_spec.toml:3010] lila_trace_begin — chrome_tracing_event_emission_for_host_profiler
-    .{ .name = "lila_trace_begin", .zig = "fn ([*]const u8, usize) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "chrome_tracing_event_emission_for_host_profiler", .doc = "Emit a trace begin event. The VM calls this at fn entry.", .line = 3010 },
-    // [spec/render_spec.toml:3017] lila_trace_end — chrome_tracing_event_emission_for_host_profiler
-    .{ .name = "lila_trace_end", .zig = "fn ([*]const u8, usize) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "chrome_tracing_event_emission_for_host_profiler", .doc = "Emit a trace end event. The VM calls this at fn exit.", .line = 3017 },
-    // [spec/render_spec.toml:3024] lila_trace_instant — chrome_tracing_event_emission_for_host_profiler
-    .{ .name = "lila_trace_instant", .zig = "fn ([*]const u8, usize) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "chrome_tracing_event_emission_for_host_profiler", .doc = "Emit an instant event (point-in-time marker, e.g. a scene change).", .line = 3024 },
-    // [spec/render_spec.toml:3031] lila_trace_drain — chrome_tracing_event_emission_for_host_profiler
-    .{ .name = "lila_trace_drain", .zig = "fn ([*]u8, usize) callconv(.c) usize", .module = "lila_c", .public = false, .cs = false, .group = "chrome_tracing_event_emission_for_host_profiler", .doc = "Drain the trace buffer (host polls this if no callback was set). Returns the number of events written to out (up to out_cap).", .line = 3031 },
-    // [spec/render_spec.toml:3038] lila_step — step_single_instruction_advance
-    .{ .name = "lila_step", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "step_single_instruction_advance", .doc = "Advance the VM by ONE instruction. Returns the new pc, or -1 if a breakpoint fires this step (host should pause). The host calls this in a loop for step-by-step debugging.", .line = 3038 },
-    // [spec/render_spec.toml:3046] lila_aot_install — aot_install_guarded
-    .{ .name = "lila_aot_install", .zig = "fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32) callconv(.c) void", .module = "lila_aot_bridge", .public = true, .cs = false, .group = "aot_install_guarded", .doc = "install the AOT fn table (guarded: cart hash must match unless table matches the interpreter)", .line = 3046 },
-    // [spec/render_spec.toml:3055] lila_aot_install_for_cart — aot_install_guarded
-    .{ .name = "lila_aot_install_for_cart", .zig = "fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32, u64) callconv(.c) i32", .module = "lila_aot_bridge", .public = true, .cs = false, .group = "aot_install_guarded", .doc = "guarded install for a specific cart hash (0 = ok, else a named error)", .line = 3055 },
-    // [spec/render_spec.toml:3064] lila_aot_installed — aot_install_guarded
-    .{ .name = "lila_aot_installed", .zig = "fn () callconv(.c) u32", .module = "lila_aot_bridge", .public = true, .cs = false, .group = "aot_install_guarded", .doc = "the installed table length (0 = none)", .line = 3064 },
-    // [spec/render_spec.toml:3073] lila_aot_uninstall — aot_install_guarded
-    .{ .name = "lila_aot_uninstall", .zig = "fn () callconv(.c) void", .module = "lila_aot_bridge", .public = true, .cs = false, .group = "aot_install_guarded", .doc = "drop the AOT table (the interpreter owns everything again)", .line = 3073 },
+    // [spec/render_spec.toml:1775] lila_abi_version — identity
+    .{ .name = "lila_abi_version", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "identity", .doc = "", .line = 1775 },
+    // [spec/render_spec.toml:1782] lila_engine_version — identity
+    .{ .name = "lila_engine_version", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "identity", .doc = "", .line = 1782 },
+    // [spec/render_spec.toml:1789] lila_name — v20_abi_4_reflection_pool_introspection
+    .{ .name = "lila_name", .zig = "fn (u8, u32, u32, [*]u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v20_abi_4_reflection_pool_introspection", .doc = "Copy a reflection name into `out` (NUL-terminated); returns the length or -1 when unknown. kind: 0=entity(a=type) 1=field(a=tf) 2=fn(a=fi) 3=pool(a=pi) 4=pool field(a=pi,b=field). Requires the cartridge to ship `game { reflection: true }` (the names trailer).", .line = 1789 },
+    // [spec/render_spec.toml:1797] lila_pool_count — v20_abi_4_reflection_pool_introspection
+    .{ .name = "lila_pool_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v20_abi_4_reflection_pool_introspection", .doc = "Number of dynamic pools the cartridge declared.", .line = 1797 },
+    // [spec/render_spec.toml:1805] lila_pool_cap — v20_abi_4_reflection_pool_introspection
+    .{ .name = "lila_pool_cap", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v20_abi_4_reflection_pool_introspection", .doc = "Declared capacity of pool pi (0-based), or -1.", .line = 1805 },
+    // [spec/render_spec.toml:1813] lila_pool_len — v20_abi_4_reflection_pool_introspection
+    .{ .name = "lila_pool_len", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v20_abi_4_reflection_pool_introspection", .doc = "LIVE row count of pool pi (read straight from the flat image — the same bytes the hash chain covers), or -1.", .line = 1813 },
+    // [spec/render_spec.toml:1821] lila_pool_fields — abi_6_v23_7_part_3_pool_cell_addressing
+    .{ .name = "lila_pool_fields", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Declared fields in pool pi's schema, -1 when pi is outside the schema.", .line = 1821 },
+    // [spec/render_spec.toml:1828] lila_pool_fwidth — abi_6_v23_7_part_3_pool_cell_addressing
+    .{ .name = "lila_pool_fwidth", .zig = "fn (i32, i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Cells per row for field f of pool pi (1 scalar / 2 f64/i64/u64 / 4 vec4fixed), -1 when (pi, f) is outside the schema.", .line = 1828 },
+    // [spec/render_spec.toml:1835] lila_pool_fvt — abi_6_v23_7_part_3_pool_cell_addressing
+    .{ .name = "lila_pool_fvt", .zig = "fn (i32, i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Schema vt tag for field f (0=fixed 1=int 2=bool 3=ang 4=f32 5=f64 7=vec4fixed 8=i64 9=u64), -1 when (pi, f) is outside the schema. Hosts LABEL lanes with the tag — the v23.1 hazard class was an f64 plane mislabeled as a 16-bit angle — so the tag rides verbatim instead of being derived.", .line = 1835 },
+    // [spec/render_spec.toml:1842] lila_pool_fcol — abi_6_v23_7_part_3_pool_cell_addressing
+    .{ .name = "lila_pool_fcol", .zig = "fn (i32, i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Column of field f within the pool's field plane (the width-aware prefix sum the loader laid out), -1 when (pi, f) is outside the schema.", .line = 1842 },
+    // [spec/render_spec.toml:1849] lila_pool_cell_addr — abi_6_v23_7_part_3_pool_cell_addressing
+    .{ .name = "lila_pool_cell_addr", .zig = "fn (i32, i32, i32, i32) callconv(.c) ?[*]u8", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Pointer to one live cell (row, lane of field f in pool pi), NULL when the tuple does not address a live cell (schema OOB, row past the live count, lane past the field width). The address is engine-flat — the same space lila_mem_ptr/lila_read32 speak.", .line = 1849 },
+    // [spec/render_spec.toml:1856] lila_pool_cell_read — abi_6_v23_7_part_3_pool_cell_addressing
+    .{ .name = "lila_pool_cell_read", .zig = "fn (i32, i32, i32, i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Checked cell read: the i32 cell value, 0 when the tuple does not address a live cell (the stale-reads-zero contract).", .line = 1856 },
+    // [spec/render_spec.toml:1863] lila_pool_cell_write — abi_6_v23_7_part_3_pool_cell_addressing
+    .{ .name = "lila_pool_cell_write", .zig = "fn (i32, i32, i32, i32, i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "Checked cell write: 0 when the value landed (the game's next PL_LD of this cell reads it), -1 when the tuple does not address a live cell. Legal between ticks, like every other host poke.", .line = 1863 },
+    // [spec/render_spec.toml:1870] lila_mem_mb — abi_6_v23_7_part_3_pool_cell_addressing
+    .{ .name = "lila_mem_mb", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "The flat-image size of this engine build, in MB (the v20 memory tier).", .line = 1870 },
+    // [spec/render_spec.toml:1878] lila_set_light3d — abi_6_v23_7_part_3_pool_cell_addressing
+    .{ .name = "lila_set_light3d", .zig = "fn (u32) callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "abi_6_v23_7_part_3_pool_cell_addressing", .doc = "v35: the v16 light3d knob from the host chair — the runner's --light3d for embedders. Render-only STREAM-content policy: the knob picks the 3D emit path's shading (flat Lambert vs the default depth cue) for every Mosaic GPU host AND every drawlist expansion (the oracle rows a GPU host falls back to; the CPU raster that once consumed this retired in v66). It is NOT hashed state — the sim, snapshots, rollback and replays are bit-identical with the knob either way (the runner has flipped it per-CLI since v16). The knob persists across lila_init/ hot_swap (a load-time global, never reset); hosts that want the boot default re-assert after every cart load, the install_atlas doctrine.", .line = 1878 },
+    // [spec/render_spec.toml:1885] lila_render_knobs — v36_framebuffer_knob_surface_the_wasm_tier_s_twin
+    .{ .name = "lila_render_knobs", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = false, .cs = false, .group = "v36_framebuffer_knob_surface_the_wasm_tier_s_twin", .doc = "", .line = 1885 },
+    // [spec/render_spec.toml:1891] lila_set_render_knob — v36_framebuffer_knob_surface_the_wasm_tier_s_twin
+    .{ .name = "lila_set_render_knob", .zig = "fn (u32, u32) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "v36_framebuffer_knob_surface_the_wasm_tier_s_twin", .doc = "", .line = 1891 },
+    // [spec/render_spec.toml:1897] lila_light3d — v36_framebuffer_knob_surface_the_wasm_tier_s_twin
+    .{ .name = "lila_light3d", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v36_framebuffer_knob_surface_the_wasm_tier_s_twin", .doc = "Read the knob back (1/0) — the ABI round-trip proof.", .line = 1897 },
+    // [spec/render_spec.toml:1904] lila_init — lifecycle
+    .{ .name = "lila_init", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "lifecycle", .doc = "Load a .libyte (v1..v4) and run its init() fns. Returns 0 on success, a loader error code otherwise (lila_last_error mirrors it).", .line = 1904 },
+    // [spec/render_spec.toml:1912] lila_hot_swap — lifecycle
+    .{ .name = "lila_hot_swap", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "lifecycle", .doc = "Live reload of a new .libyte, preserving entity+globals state when the schema signature matches (the live-coding primitive). Returns 1 if state was preserved, 0 if it was a full re-init.", .line = 1912 },
+    // [spec/render_spec.toml:1920] lila_frame — the_frame
+    .{ .name = "lila_frame", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "the_frame", .doc = "One 60Hz simulation tick. Runs updates, auto-integration, draws (into the render stream), decays screen-shake, advances the frame counter. When the opt-in history ring is armed (lila_history_start), the PREVIOUS frame's settled (post-audio-pull) state is delta-captured first — exactly the state the canonical hash contract hashes, so seeks restore hash-identical states. Read-only pass: the simulation and its hash chain are untouched.", .line = 1920 },
+    // [spec/render_spec.toml:1928] lila_tick — the_frame
+    .{ .name = "lila_tick", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = true, .group = "the_frame", .doc = "Current frame counter (the u32 at address 0x04).", .line = 1928 },
+    // [spec/render_spec.toml:1936] lila_input_set — input
+    .{ .name = "lila_input_set", .zig = "fn (u32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "input", .doc = "Write the input bitmask BEFORE calling lila_frame(). Bit i = key i as the game's key() queries define it (v16 demo: 0=left 1=right 2=up 3=fire). Edge registers (key_pressed/key_released) are maintained automatically by the engine for games that use them.", .line = 1936 },
+    // [spec/render_spec.toml:1944] lila_input_get — input
+    .{ .name = "lila_input_get", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = true, .group = "input", .doc = "", .line = 1944 },
+    // [spec/render_spec.toml:1951] lila_state_hash — determinism_primitives
+    .{ .name = "lila_state_hash", .zig = "fn (u32) callconv(.c) u64", .module = "lila_c", .public = true, .cs = true, .group = "determinism_primitives", .doc = "The CURRENT chain hash (v25: the incremental two-level Merkle chain — write-tracked dirty pages, per-page cached Wyhash, in-order L1 roots). Pure integer math, identical on every platform. Call AFTER stepping the f-th frame, passing the same 0-based f the runner's movies use. Movies the CURRENT engine records (LIR v3) store these values.", .line = 1951 },
+    // [spec/render_spec.toml:1959] lila_state_hash_legacy — determinism_primitives
+    .{ .name = "lila_state_hash_legacy", .zig = "fn (u32) callconv(.c) u64", .module = "lila_c", .public = true, .cs = false, .group = "determinism_primitives", .doc = "The v1-v24 chain hash: Wyhash over (frame, full flat memory, host scalars) in one streaming pass. Movies recorded before v25 (LIR v1/v2) store THESE values — hosts verifying old movies against this ABI pick the definition by the movie's version word, exactly like the runner. Slow by design; never call it per-frame for new recordings.", .line = 1959 },
+    // [spec/render_spec.toml:1966] lila_cart_hash — determinism_primitives
+    .{ .name = "lila_cart_hash", .zig = "fn () callconv(.c) u64", .module = "lila_c", .public = true, .cs = false, .group = "determinism_primitives", .doc = "v26.5: FNV-1a 64 over the loaded cart blob — the pairing stamp for guarded AOT installs. Hosts pass the compiler's stamp (from the cart's AOT .so, lila_aot_cart_hash()) to lila_aot_install_for_cart; a value differing from THIS hash means the table was built for another image and the install refuses. 0 before the first successful load.", .line = 1966 },
+    // [spec/render_spec.toml:1973] lila_snapshot_size — determinism_primitives
+    .{ .name = "lila_snapshot_size", .zig = "fn () callconv(.c) usize", .module = "lila_c", .public = true, .cs = true, .group = "determinism_primitives", .doc = "Byte size of an LSA1 save-state image (44 + MEM_SIZE).", .line = 1973 },
+    // [spec/render_spec.toml:1981] lila_snapshot_save — determinism_primitives
+    .{ .name = "lila_snapshot_save", .zig = "fn ([*]u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "determinism_primitives", .doc = "Serialize the ENTIRE engine state (a 2MB memcpy) into dst as an LSA1 image — the \\\"save anywhere, instantly\\\" primitive. Returns 0 on success, -1 if the buffer is too small.", .line = 1981 },
+    // [spec/render_spec.toml:1989] lila_snapshot_load — determinism_primitives
+    .{ .name = "lila_snapshot_load", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "determinism_primitives", .doc = "Restore an LSA1 image (another memcpy back + interpreter reset). Returns the stored frame number (>= 0), or -1 if rejected. Rejection causes are distinguishable via lila_last_error (G0.3): ERR_SNAP_MAGIC (not an LSA image), ERR_SNAP_VERSION (future format or missing migration step), ERR_SNAP_SIZE (wrong memory tier / truncated), or ERR_SNAP_SCHEMA (the image was saved by a DIFFERENT cartridge — loading it was silent corruption before this gate existed).", .line = 1989 },
+    // [spec/render_spec.toml:1997] lila_mem_ptr — memory_bridge
+    .{ .name = "lila_mem_ptr", .zig = "fn () callconv(.c) [*]u8", .module = "lila_c", .public = true, .cs = true, .group = "memory_bridge", .doc = "Direct pointer to the flat engine memory. READ by convention; the sanctioned host-writable words are input (0x00) and camera (0x54..0x6C).", .line = 1997 },
+    // [spec/render_spec.toml:2005] lila_mem_size — memory_bridge
+    .{ .name = "lila_mem_size", .zig = "fn () callconv(.c) usize", .module = "lila_c", .public = true, .cs = true, .group = "memory_bridge", .doc = "", .line = 2005 },
+    // [spec/render_spec.toml:2012] lila_asset_ptr — v24_the_asset_plane_p24_plane_split
+    .{ .name = "lila_asset_ptr", .zig = "fn () callconv(.c) [*]u8", .module = "lila_c", .public = true, .cs = false, .group = "v24_the_asset_plane_p24_plane_split", .doc = "Plane base for host streaming (write at boot; read any time).", .line = 2012 },
+    // [spec/render_spec.toml:2019] lila_asset_size — v24_the_asset_plane_p24_plane_split
+    .{ .name = "lila_asset_size", .zig = "fn () callconv(.c) usize", .module = "lila_c", .public = true, .cs = false, .group = "v24_the_asset_plane_p24_plane_split", .doc = "Plane capacity in bytes (profile knob ASSET_MB).", .line = 2019 },
+    // [spec/render_spec.toml:2026] lila_asset_len — v24_the_asset_plane_p24_plane_split
+    .{ .name = "lila_asset_len", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v24_the_asset_plane_p24_plane_split", .doc = "Bytes installed by the cartridge's embedded trailer (host extends past this at its own risk — reads past it land on whatever the host left).", .line = 2026 },
+    // [spec/render_spec.toml:2033] lila_read32 — v24_the_asset_plane_p24_plane_split
+    .{ .name = "lila_read32", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v24_the_asset_plane_p24_plane_split", .doc = "Read a 32-bit word at an engine address (see the address map in lila.h).", .line = 2033 },
+    // [spec/render_spec.toml:2041] lila_write32 — v24_the_asset_plane_p24_plane_split
+    .{ .name = "lila_write32", .zig = "fn (u32, i32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "v24_the_asset_plane_p24_plane_split", .doc = "Write a 32-bit word at an engine address. For host-fed state ONLY (input, camera, scene). Writing simulation words diverges recorded timelines — deterministic, but no longer the same movie.", .line = 2041 },
+    // [spec/render_spec.toml:2049] lila_stream_ptr — render_stream_path_a_render_the_game_s_draws
+    .{ .name = "lila_stream_ptr", .zig = "fn () callconv(.c) [*]const u8", .module = "lila_c", .public = true, .cs = true, .group = "render_stream_path_a_render_the_game_s_draws", .doc = "Pointer to the vertex stream filled by this frame's draw fns: count x 14-byte verts (i16 x, i16 y, u16 uv, u32 rgba, u16 token), screen-space pixels. Rasterized by the runner/wasm host; a Unity or Unreal host can turn the same records into quads/meshes instead.", .line = 2049 },
+    // [spec/render_spec.toml:2057] lila_stream_count — render_stream_path_a_render_the_game_s_draws
+    .{ .name = "lila_stream_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "render_stream_path_a_render_the_game_s_draws", .doc = "", .line = 2057 },
+    // [spec/render_spec.toml:2064] lila_stream_batches — v17_2_host_services_hostopt_zig
+    .{ .name = "lila_stream_batches", .zig = "fn (*i32) callconv(.c) [*]const hostopt.CBatch", .module = "lila_c", .public = true, .cs = true, .group = "v17_2_host_services_hostopt_zig", .doc = "Batched feed for instanced rendering: the same verts, grouped by token, stable within groups, batches in first-appearance (painter) order. *out_count == 0 -> fall back to the raw stream above.", .line = 2064 },
+    // [spec/render_spec.toml:2072] lila_stream_sorted_ptr — v17_2_host_services_hostopt_zig
+    .{ .name = "lila_stream_sorted_ptr", .zig = "fn () callconv(.c) [*]const u8", .module = "lila_c", .public = true, .cs = true, .group = "v17_2_host_services_hostopt_zig", .doc = "", .line = 2072 },
+    // [spec/render_spec.toml:2079] lila_drawlist_count — v27_draw_list_drawlist_zig_the_p25_gpu_feed
+    .{ .name = "lila_drawlist_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "", .line = 2079 },
+    // [spec/render_spec.toml:2085] lila_drawlist_instances — v27_draw_list_drawlist_zig_the_p25_gpu_feed
+    .{ .name = "lila_drawlist_instances", .zig = "fn () callconv(.c) [*]const drawlist.Instance", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "The raw capture in DRAW ORDER (matches the stream's sprite-draw order). Each record: LILA_INSTANCE_STRIDE bytes (bx i32, by i32, scale i32, rgba u32, sprite u16, rot i16, pad u16 — see lila.h).", .line = 2085 },
+    // [spec/render_spec.toml:2092] lila_drawlist_batch_count — v27_draw_list_drawlist_zig_the_p25_gpu_feed
+    .{ .name = "lila_drawlist_batch_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "Instances grouped by sprite for instanced draws: batches in first-appearance (painter's) order; within a batch, draw order is kept.", .line = 2092 },
+    // [spec/render_spec.toml:2099] lila_drawlist_batches — v27_draw_list_drawlist_zig_the_p25_gpu_feed
+    .{ .name = "lila_drawlist_batches", .zig = "fn () callconv(.c) [*]const drawlist.IBatch", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "", .line = 2099 },
+    // [spec/render_spec.toml:2105] lila_drawlist_sorted_ptr — v27_draw_list_drawlist_zig_the_p25_gpu_feed
+    .{ .name = "lila_drawlist_sorted_ptr", .zig = "fn () callconv(.c) [*]const drawlist.Instance", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "", .line = 2105 },
+    // [spec/render_spec.toml:2111] lila_drawlist_dropped_frame — v27_draw_list_drawlist_zig_the_p25_gpu_feed
+    .{ .name = "lila_drawlist_dropped_frame", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "Drops THIS frame (vert-budget or instance-budget overflows). Nonzero means the list is not a complete representation of the frame's sprite draws — the raw stream is authoritative for that frame.", .line = 2111 },
+    // [spec/render_spec.toml:2118] lila_drawlist_dropped_total — v27_draw_list_drawlist_zig_the_p25_gpu_feed
+    .{ .name = "lila_drawlist_dropped_total", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "Lifetime diagnostic (wraps at 2^32; not snapshot state).", .line = 2118 },
+    // [spec/render_spec.toml:2125] lila_drawlist_expand — v27_draw_list_drawlist_zig_the_p25_gpu_feed
+    .{ .name = "lila_drawlist_expand", .zig = "fn (u32, [*]u8, usize) callconv(.c) usize", .module = "lila_c", .public = true, .cs = false, .group = "v27_draw_list_drawlist_zig_the_p25_gpu_feed", .doc = "The oracle expansion: instance `idx` -> nv packed 14-byte verts, byte- identical to the stream slice that draw emitted. Returns bytes written (nv*14), or 0 (bad index / cap too small). Hosts use this to verify their GPU quad expansion against the engine's own math.", .line = 2125 },
+    // [spec/render_spec.toml:2132] lila_drawlist_mesh_count — v32_textured_mesh_instance_feed_drawlist_zig
+    .{ .name = "lila_drawlist_mesh_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "", .line = 2132 },
+    // [spec/render_spec.toml:2138] lila_drawlist_mesh_instances — v32_textured_mesh_instance_feed_drawlist_zig
+    .{ .name = "lila_drawlist_mesh_instances", .zig = "fn () callconv(.c) [*]const drawlist.MeshInstance", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "The raw capture in DRAW ORDER. Each record: LILA_MESH_INSTANCE_STRIDE bytes (see lila.h — v_arr/uv_arr/i_arr/tex u16, mx/my/mz i32, yaw i16, pad u16, rgba u32, camx/camy/camz/camyaw/campitch i32).", .line = 2138 },
+    // [spec/render_spec.toml:2145] lila_drawlist_mesh_batch_count — v32_textured_mesh_instance_feed_drawlist_zig
+    .{ .name = "lila_drawlist_mesh_batch_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "Instances grouped by (mesh, texture): first-appearance batch order, draw order within. batchCount 0 with count > 0 = more distinct meshes than the sorted feed carries — use raw draw order.", .line = 2145 },
+    // [spec/render_spec.toml:2152] lila_drawlist_mesh_batches — v32_textured_mesh_instance_feed_drawlist_zig
+    .{ .name = "lila_drawlist_mesh_batches", .zig = "fn () callconv(.c) [*]const drawlist.MBatch", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "", .line = 2152 },
+    // [spec/render_spec.toml:2158] lila_drawlist_mesh_sorted_ptr — v32_textured_mesh_instance_feed_drawlist_zig
+    .{ .name = "lila_drawlist_mesh_sorted_ptr", .zig = "fn () callconv(.c) [*]const drawlist.MeshInstance", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "", .line = 2158 },
+    // [spec/render_spec.toml:2164] lila_drawlist_mesh_dropped_frame — v32_textured_mesh_instance_feed_drawlist_zig
+    .{ .name = "lila_drawlist_mesh_dropped_frame", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "Drops THIS frame (instance budget / mid-draw stream truncation): nonzero -> the mesh list is incomplete, the raw stream is authoritative.", .line = 2164 },
+    // [spec/render_spec.toml:2171] lila_drawlist_mesh_expand — v32_textured_mesh_instance_feed_drawlist_zig
+    .{ .name = "lila_drawlist_mesh_expand", .zig = "fn (u32, [*]u8, usize) callconv(.c) usize", .module = "lila_c", .public = true, .cs = false, .group = "v32_textured_mesh_instance_feed_drawlist_zig", .doc = "The oracle expansion: mesh instance `idx` -> the draw's packed 14-byte stream verts (wire/lit/flat + clip, all with the record's UVs), byte- identical to what the draw emitted. Returns bytes written or 0 (bad index / cap too small / stale arrays). Worst case cap: 256 tris x 18 wire verts x 14 = 64512. Same-frame exact — the arrays are read LIVE, so expand right after the frame (the way the content test does).", .line = 2171 },
+    // [spec/render_spec.toml:2178] lila_array_count — v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload
+    .{ .name = "lila_array_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload", .doc = "Number of declared arrays (the v11 arrays plane).", .line = 2178 },
+    // [spec/render_spec.toml:2185] lila_array_cells — v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload
+    .{ .name = "lila_array_cells", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload", .doc = "The array's capacity in CELLS (a fixed/int cell = 4 bytes; an f64 array stores each element in 2 cells). -1 = bad id.", .line = 2185 },
+    // [spec/render_spec.toml:2192] lila_array_ptr — v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload
+    .{ .name = "lila_array_ptr", .zig = "fn (u32) callconv(.c) ?[*]const u8", .module = "lila_c", .public = true, .cs = false, .group = "v32_mesh_geometry_abi_static_array_reads_for_the_gpu_upload", .doc = "Pointer to the array's cell plane inside the engine image (read-only for the host: c.mem, little-endian i32 cells). NULL = bad id. The mesh vocabulary on top: verts = 3 cells per unique vertex, uvs = 2 cells (each 0..65535 sprite-local normalized), idx = 1 cell per corner.", .line = 2192 },
+    // [spec/render_spec.toml:2199] lila_mosaic_reset — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_reset", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Clear the analytic plane (also happens on every lila_init/hot_swap — a new cartridge means new content, the texmap rule).", .line = 2199 },
+    // [spec/render_spec.toml:2206] lila_mosaic_build — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_build", .zig = "fn ([*]const mosaic.PrimSpec, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Validate + pack a host spec table (n rows of LilaPrimSpec — the extern layout lila.h documents, 60 B/row) into the resident SoA rows. The bounding radius is COMPUTED here per kind — callers cannot lie about it. Returns 0, or a named code (lila_mosaic_error_name); a BadSpec names its row through lila_mosaic_bad_row.", .line = 2206 },
+    // [spec/render_spec.toml:2213] lila_mosaic_count — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Resident prim count (0 until a successful build).", .line = 2213 },
+    // [spec/render_spec.toml:2220] lila_mosaic_hot_ptr — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_hot_ptr", .zig = "fn () callconv(.c) ?[*]const mosaic.HotRow", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The resident hot rows (16 B/prim: cx, cy, cz, rb f32) — upload once per scene. NULL before a build.", .line = 2220 },
+    // [spec/render_spec.toml:2227] lila_mosaic_cold_ptr — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_cold_ptr", .zig = "fn () callconv(.c) ?[*]const mosaic.ColdRow", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The resident cold rows (48 B/prim: quat, k-coeffs, slab, kind, token, rgba — the layout lila.h documents) — upload once per scene.", .line = 2227 },
+    // [spec/render_spec.toml:2234] lila_mosaic_frame — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_frame", .zig = "fn (u32, u32, f32, f32, f32, f32, f32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "One frame's constants: camera + position, prep + plan into the bridge statics. Returns the frame's MARK COUNT (>= 0 — size the bins' flat array to exactly this many u16), or a named error. Must follow a successful build; invalidates the previous frame.", .line = 2234 },
+    // [spec/render_spec.toml:2241] lila_mosaic_tiles — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_tiles", .zig = "fn (*u32, *u32) callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The current camera's tile grid — counts is ntx*nty u16, offsets is ntx*nty+1 u32 (call after lila_mosaic_frame).", .line = 2241 },
+    // [spec/render_spec.toml:2248] lila_mosaic_prep_ptr — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_prep_ptr", .zig = "fn () callconv(.c) ?[*]const mosaic.Prep", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The per-frame prep rows (76 B/prim: the reject/skip constants + the world->local rotation) — upload once per frame, or read CPU-side. NULL before frame().", .line = 2248 },
+    // [spec/render_spec.toml:2255] lila_mosaic_order_ptr — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_order_ptr", .zig = "fn () callconv(.c) ?[*]const u16", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The frame's draw order (n u16 prim ids, near-first, id-stable within a bucket — the record the bins admit, in order). NULL before frame().", .line = 2255 },
+    // [spec/render_spec.toml:2262] lila_mosaic_marks — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_marks", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The mark count of the planned frame (the value frame() returned).", .line = 2262 },
+    // [spec/render_spec.toml:2269] lila_mosaic_bins — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_bins", .zig = "fn ([*]u16, u32, [*]u32, u32, [*]u16, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Fill the host's CSR walk lists from the plan (the module's buildBinsPlanned, verbatim, over host memory): every tile list is near-to-far. Returns 0 or a named code (cap = flat too small).", .line = 2269 },
+    // [spec/render_spec.toml:2276] lila_mosaic_render_tile — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_render_tile", .zig = "fn (u32, u32, [*]mosaic.Hit, u32, ?*mosaic.Stats) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The CPU ORACLE render: tile (tx, ty) -> packed LilaHit rows (npx*npy, row-major within the tile). The tile's list is assembled from the same plan the bins were filled from — oracle and feed cannot disagree. Returns rows written, or a named code. out_stats is optional profiling counters (may be NULL).", .line = 2276 },
+    // [spec/render_spec.toml:2283] lila_mosaic_trace — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_trace", .zig = "fn (u32, f32, f32, f32, *f32, *u8) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "EXACT closed-form raycast vs prim `id` (origin = frame()'s camera; dir need not be normalized — t is in the dir's units). Writes out_t + out_detail (lila.h's table). Returns 1 hit / 0 miss / < 0 error.", .line = 2283 },
+    // [spec/render_spec.toml:2290] lila_mosaic_normal — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_normal", .zig = "fn (u32, f32, f32, f32, f32, u8, *[3]f32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The hit's world normal (outward, unit) — pass back the (t, detail) lila_mosaic_trace returned. Analytic gradient; one code path with the pixel loop. Returns 0 / < 0.", .line = 2290 },
+    // [spec/render_spec.toml:2297] lila_mosaic_bad_row — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_bad_row", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "The 0-based spec row that failed the last lila_mosaic_build (-1 = the last build passed).", .line = 2297 },
+    // [spec/render_spec.toml:2304] lila_mosaic_error_name — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_mosaic_error_name", .zig = "fn (i32, [*]u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "NUL-terminated name of a lila_mosaic_* error code (the pak's loud contract): writes at most cap-1 bytes, returns the full length, -1 unknown.", .line = 2304 },
+    // [spec/render_spec.toml:2311] lila_delta_max — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_delta_max", .zig = "fn () callconv(.c) usize", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Delta snapshots vs a full LSA1 base: lila_delta_save encodes only the changed words (+ host scalars); lila_delta_load reconstructs through the same verified LSA1 path. Returns bytes written / frame or -1.", .line = 2311 },
+    // [spec/render_spec.toml:2318] lila_delta_save — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_delta_save", .zig = "fn ([*]const u8, usize, [*]u8, usize) callconv(.c) usize", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "", .line = 2318 },
+    // [spec/render_spec.toml:2324] lila_delta_load — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_delta_load", .zig = "fn ([*]const u8, usize, [*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "", .line = 2324 },
+    // [spec/render_spec.toml:2330] lila_delta_tracking_enable — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_delta_tracking_enable", .zig = "fn (bool) callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "v26.2: OPT IN to page-tracked delta encoding. While enabled, every engine store also marks a page bitmap that drains ONLY when a full snapshot is captured — so a lila_delta_save against the image saved at the LAST capture compares only the pages that actually changed (O(changed pages) instead of O(image)). Deltas against any other base (older checkpoints, interleaved ring saves, post-restore states) automatically take the exact full-scan path — never stale, never wrong; the emitted region format is byte-identical either way. Costs one byte store per store-span while ON; zero when OFF (default). Call before the capture that becomes your delta base.", .line = 2330 },
+    // [spec/render_spec.toml:2337] lila_delta_tracked_hits — v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig
+    .{ .name = "lila_delta_tracked_hits", .zig = "fn () callconv(.c) u64", .module = "lila_c", .public = true, .cs = false, .group = "v74_abi_8_the_mosaic_analytic_feed_lila_mosaic_zig", .doc = "Diagnostics: how many lila_delta_save calls took the page-tracked fast path so far. Lets a host VERIFY its save-base-then-delta flow actually arms tracking (the frame gate silently falls back to the exact full scan on any other pairing — correct, but hosts paying for O(changed) want to know it engaged).", .line = 2337 },
+    // [spec/render_spec.toml:2344] lila_tables_install — v19_execution_as_data_tables
+    .{ .name = "lila_tables_install", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v19_execution_as_data_tables", .doc = "", .line = 2344 },
+    // [spec/render_spec.toml:2351] lila_tables_stats — v19_execution_as_data_tables
+    .{ .name = "lila_tables_stats", .zig = "fn (*u64, *u64, *u64, *u64, *u32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "v19_execution_as_data_tables", .doc = "Aggregate table telemetry (hits/misses/spot-checks/mismatches) for dashboards and tests. OUTSIDE the hashed memory — diagnostics only.", .line = 2351 },
+    // [spec/render_spec.toml:2359] lila_pak_load — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_load", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2359 },
+    // [spec/render_spec.toml:2365] lila_pak_clear — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_clear", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2365 },
+    // [spec/render_spec.toml:2371] lila_pak_region_count — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_region_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2371 },
+    // [spec/render_spec.toml:2377] lila_pak_region — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_region", .zig = "fn (u32, [*]u8, *u32, *u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "One region manifest row: the 4-byte tag, the per-tag index (the manifest's meshes[i] binds MESH region i to its entity name — the host reads the LMAN region's JSON for names), and the payload length.", .line = 2377 },
+    // [spec/render_spec.toml:2384] lila_pak_region_ptr — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_region_ptr", .zig = "fn (u32) callconv(.c) ?[*]const u8", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The verified region bytes (zero-copy, inside the borrowed buffer). Region 0 is always LMAN — the JSON manifest, host-interpreted.", .line = 2384 },
+    // [spec/render_spec.toml:2391] lila_pak_mesh_count — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2391 },
+    // [spec/render_spec.toml:2397] lila_pak_mesh_region — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_region", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The region ordinal this mesh's FGM1 lives at (region tag MESH).", .line = 2397 },
+    // [spec/render_spec.toml:2404] lila_pak_mesh_vert_count — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_vert_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "FGM1 packed verts: n rows x 12 bytes (i16x3 pos + i8x2 octa normal + u16x2 uv). Dequantize with the mesh's bbox: pos = bb_min + q/32767 * bb_extent (lila_pak_mesh_bbox) — the host-side recipe the probes pin.", .line = 2404 },
+    // [spec/render_spec.toml:2411] lila_pak_mesh_verts — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_verts", .zig = "fn (u32) callconv(.c) ?[*]const u8", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2411 },
+    // [spec/render_spec.toml:2417] lila_pak_mesh_tri_count — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_tri_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2417 },
+    // [spec/render_spec.toml:2423] lila_pak_mesh_indices — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_indices", .zig = "fn (u32) callconv(.c) ?[*]const u32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2423 },
+    // [spec/render_spec.toml:2429] lila_pak_mesh_meshlet_count — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_meshlet_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The meshlet table — 32-byte extern rows, zero-copy into the pack: (tri_first, tri_count, vert_first, vert_count, center f32[3], radius f32). Tri ranges tile [0, tri_count) and vert ranges tile [0, vert_count) exactly (validated at load — the writer partitions the streams); center/radius are world-space culling bounds.", .line = 2429 },
+    // [spec/render_spec.toml:2436] lila_pak_mesh_meshlets — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_meshlets", .zig = "fn (u32) callconv(.c) ?[*]const pak.MeshletView", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2436 },
+    // [spec/render_spec.toml:2442] lila_pak_mesh_lod_count — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_lod_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The LOD ladder (may be 0 levels — full detail is \\\"draw all meshlets\\\"). 28-byte extern rows: (first_id, n_ids, max_error, center f32[3], radius) — first_id indexes THIS mesh's flat id list (lila_pak_mesh_lod_ids), the ids are meshlet ordinals in the forge's merge order, max_error is the measured bound growth in world units.", .line = 2442 },
+    // [spec/render_spec.toml:2449] lila_pak_mesh_lods — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_lods", .zig = "fn (u32) callconv(.c) ?[*]const pak.LodView", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2449 },
+    // [spec/render_spec.toml:2455] lila_pak_mesh_lod_ids — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_lod_ids", .zig = "fn (u32) callconv(.c) ?[*]const u32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2455 },
+    // [spec/render_spec.toml:2461] lila_pak_mesh_bbox — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_bbox", .zig = "fn (u32, *[3]f32, *[3]f32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2461 },
+    // [spec/render_spec.toml:2467] lila_pak_rig_count — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_rig_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2467 },
+    // [spec/render_spec.toml:2473] lila_pak_rig_region — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_rig_region", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The region ordinal this rig's RIG1 lives at.", .line = 2473 },
+    // [spec/render_spec.toml:2480] lila_pak_rig_mesh — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_rig_mesh", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The paired mesh's ordinal in the mesh table (the join).", .line = 2480 },
+    // [spec/render_spec.toml:2487] lila_pak_mesh_rig — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_mesh_rig", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The rig completing mesh m, or -1 when the mesh is STATIC (no RIG1 region carries m's tag index — the mixed-file law's runtime face; the same \\\"no answer\\\" -1 the mesh queries serve for not-loaded/OOB).", .line = 2487 },
+    // [spec/render_spec.toml:2494] lila_pak_rig_joint_count — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_rig_joint_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2494 },
+    // [spec/render_spec.toml:2500] lila_pak_rig_vert_count — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_rig_vert_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "== the paired MESH's own vert count (the cross-section law, re-served).", .line = 2500 },
+    // [spec/render_spec.toml:2507] lila_pak_rig_parents — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_rig_parents", .zig = "fn (u32) callconv(.c) ?[*]const i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "joint_count rows, i32; -1 = no parent in this skin; PARENTS-FIRST.", .line = 2507 },
+    // [spec/render_spec.toml:2514] lila_pak_rig_ibms — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_rig_ibms", .zig = "fn (u32) callconv(.c) ?[*]const f32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "joint_count x 16 f32, column-major (the LILA m4 order AND Unity's Matrix4x4 — cells 12/13/14 are the translation).", .line = 2514 },
+    // [spec/render_spec.toml:2521] lila_pak_rig_rest_tr — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_rig_rest_tr", .zig = "fn (u32) callconv(.c) ?[*]const f32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "joint_count x 3 f32 (the rest translation).", .line = 2521 },
+    // [spec/render_spec.toml:2528] lila_pak_rig_rest_rq — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_rig_rest_rq", .zig = "fn (u32) callconv(.c) ?[*]const f32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "joint_count x 4 f32, xyzw (the glTF order IS Unity's).", .line = 2528 },
+    // [spec/render_spec.toml:2535] lila_pak_rig_influences — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_rig_influences", .zig = "fn (u32) callconv(.c) ?[*]const pak.RigInfluence", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "vert_count rows of 12 B (row i pairs with MESH vert i).", .line = 2535 },
+    // [spec/render_spec.toml:2542] lila_pak_error_name — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_pak_error_name", .zig = "fn (i32, [*]u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "The named text for a lila_pak_* error code (NUL-terminated into out, at most cap-1 bytes; returns the full length, -1 unknown). The loud contract, consumable: the probes and negtests grep these strings.", .line = 2542 },
+    // [spec/render_spec.toml:2549] lila_history_start — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_history_start", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2549 },
+    // [spec/render_spec.toml:2555] lila_history_stop — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_history_stop", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2555 },
+    // [spec/render_spec.toml:2561] lila_history_begin — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_history_begin", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2561 },
+    // [spec/render_spec.toml:2567] lila_history_frames — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_history_frames", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2567 },
+    // [spec/render_spec.toml:2573] lila_history_seek — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_history_seek", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2573 },
+    // [spec/render_spec.toml:2579] lila_sprite_count — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_sprite_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "Sprite manifest (Path B asset discovery): the loader's sprite table, same 14B vert layout as the render stream. Build placeholder meshes/textures from these at boot — per game, no game-specific code.", .line = 2579 },
+    // [spec/render_spec.toml:2586] lila_sprite_vert_count — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_sprite_vert_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2586 },
+    // [spec/render_spec.toml:2592] lila_sprite_verts — v49_abi_7_the_pack_p26_1
+    .{ .name = "lila_sprite_verts", .zig = "fn (u32) callconv(.c) ?[*]const u8", .module = "lila_c", .public = true, .cs = false, .group = "v49_abi_7_the_pack_p26_1", .doc = "", .line = 2592 },
+    // [spec/render_spec.toml:2598] lila_texture_install — v29_texture_mapping_plane_render_interpretation
+    .{ .name = "lila_texture_install", .zig = "fn (u16, u16, u16, u16, u16) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v29_texture_mapping_plane_render_interpretation", .doc = "", .line = 2598 },
+    // [spec/render_spec.toml:2604] lila_texture_rect — v29_texture_mapping_plane_render_interpretation
+    .{ .name = "lila_texture_rect", .zig = "fn (u16, [*]u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v29_texture_mapping_plane_render_interpretation", .doc = "out[0..4] = x, y, w, h (u32s). Returns 0 when installed, -1 when the sprite has no atlas rect (PGX geometry, unpacked format, or plain flat-poly sprite — host renders those through its other paths).", .line = 2604 },
+    // [spec/render_spec.toml:2611] lila_texture_count — v29_texture_mapping_plane_render_interpretation
+    .{ .name = "lila_texture_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v29_texture_mapping_plane_render_interpretation", .doc = "", .line = 2611 },
+    // [spec/render_spec.toml:2617] lila_texture_clear — v29_texture_mapping_plane_render_interpretation
+    .{ .name = "lila_texture_clear", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = false, .group = "v29_texture_mapping_plane_render_interpretation", .doc = "Emergency host-side wipe (keep the plane empty without reloading).", .line = 2617 },
+    // [spec/render_spec.toml:2624] lila_table_count — v55_the_dispatch_table_host_surface_runtime_resizable
+    .{ .name = "lila_table_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v55_the_dispatch_table_host_surface_runtime_resizable", .doc = "Number of dispatch tables this cart declared (0..8).", .line = 2624 },
+    // [spec/render_spec.toml:2631] lila_table_get — v55_the_dispatch_table_host_surface_runtime_resizable
+    .{ .name = "lila_table_get", .zig = "fn (u16, u16, [*]u16) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v55_the_dispatch_table_host_surface_runtime_resizable", .doc = "Read one mapping. Returns 0 (out_fn written; 0xFFFF when the key is unmapped), ERR_BAD_HEADER (-6) when table >= lila_table_count().", .line = 2631 },
+    // [spec/render_spec.toml:2638] lila_table_set — v55_the_dispatch_table_host_surface_runtime_resizable
+    .{ .name = "lila_table_set", .zig = "fn (u16, u16, u16) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v55_the_dispatch_table_host_surface_runtime_resizable", .doc = "Rebind or add one mapping (the runtime-resizable surface). Returns 0 on success; ERR_BAD_HEADER (-6) when table >= the cart's table count; ERR_LIMIT_FNS (-8) when fn >= the cart's fn count (a mapping may only target THIS cart's fns — a stale fn index would call garbage); ERR_LIMIT_TABLES (-9) when a NEW wide key would exceed the build profile's MAX_WIDE_TBL (rebinding an existing key never fails).", .line = 2638 },
+    // [spec/render_spec.toml:2645] lila_table_misses — v55_the_dispatch_table_host_surface_runtime_resizable
+    .{ .name = "lila_table_misses", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v55_the_dispatch_table_host_surface_runtime_resizable", .doc = "Dispatch calls on unmapped WIDE keys since the last load (skipped, not fired — see the v55 miss law). Diagnostic only, never hashed: the pool_denied_total pattern. Reset by every load.", .line = 2645 },
+    // [spec/render_spec.toml:2652] lila_loc_count — v56_the_locale_selection_host_surface
+    .{ .name = "lila_loc_count", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v56_the_locale_selection_host_surface", .doc = "Locales this cart declared (1 = locale 0 only, no variants shipped). Ids 0..count-1 are selectable.", .line = 2652 },
+    // [spec/render_spec.toml:2659] lila_loc_get — v56_the_locale_selection_host_surface
+    .{ .name = "lila_loc_get", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "v56_the_locale_selection_host_surface", .doc = "The active locale (0 after every load).", .line = 2659 },
+    // [spec/render_spec.toml:2666] lila_loc_set — v56_the_locale_selection_host_surface
+    .{ .name = "lila_loc_set", .zig = "fn (u8) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v56_the_locale_selection_host_surface", .doc = "Select the active locale. Returns 0 on success; ERR_BAD_HEADER (-6) when loc >= the cart's declared locale count (the cart knows its locales — picking one it does not ship is a host bug, loud by design; WITHIN the shipped set the fallback law guarantees every handle resolves). Switching never writes c.mem: the state hash moves only through the different string a subsequent draw emits (the texmap doctrine — presentation, not simulation).", .line = 2666 },
+    // [spec/render_spec.toml:2673] lila_audio_fill — audio
+    .{ .name = "lila_audio_fill", .zig = "fn ([*]i16, usize) callconv(.c) usize", .module = "lila_c", .public = true, .cs = true, .group = "audio", .doc = "Pull up to `len` i16 PCM samples (call with 735 = 44100/60 per frame, AFTER lila_frame, to keep audio phase on the hash chain). Returns the number of samples written.", .line = 2673 },
+    // [spec/render_spec.toml:2681] lila_entity_types — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_entity_types", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2681 },
+    // [spec/render_spec.toml:2688] lila_entity_count — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_entity_count", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2688 },
+    // [spec/render_spec.toml:2695] lila_live_ents — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_live_ents", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2695 },
+    // [spec/render_spec.toml:2702] lila_tf_count — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_tf_count", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Typed-field registry (see SPEC.md): the schema of every entity field plus globals. ent == 0xFF marks a global.", .line = 2702 },
+    // [spec/render_spec.toml:2710] lila_tf_ent — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_tf_ent", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2710 },
+    // [spec/render_spec.toml:2717] lila_tf_off — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_tf_off", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Byte offset of the field inside its entity's 32-byte dense row.", .line = 2717 },
+    // [spec/render_spec.toml:2725] lila_tf_bits — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_tf_bits", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Field width in bits.", .line = 2725 },
+    // [spec/render_spec.toml:2733] lila_tf_vt — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_tf_vt", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Value type code (0 = fixed Q24.8, per SPEC.md typed-field registry).", .line = 2733 },
+    // [spec/render_spec.toml:2741] lila_tf_cold — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_tf_cold", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "1 if the field lives in the cold row (8B stride) instead of dense.", .line = 2741 },
+    // [spec/render_spec.toml:2749] lila_next_live — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_next_live", .zig = "fn (u32, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Walk live slots of a type: returns the next live index >= from, or -1. Pair with lila_gen to build stable handles.", .line = 2749 },
+    // [spec/render_spec.toml:2757] lila_gen — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_gen", .zig = "fn (u32, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2757 },
+    // [spec/render_spec.toml:2764] lila_make_handle — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_make_handle", .zig = "fn (u32, u32) callconv(.c) u32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "handle = (gen << 20) | idx — the entity's identity across respawns.", .line = 2764 },
+    // [spec/render_spec.toml:2772] lila_field_read — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_field_read", .zig = "fn (u32, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Read/write a typed field of entity `handle` (the engine's own accessors — no duplicated address math). Writes are game-visible next frame.", .line = 2772 },
+    // [spec/render_spec.toml:2780] lila_field_write — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_field_write", .zig = "fn (u32, u32, i32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2780 },
+    // [spec/render_spec.toml:2787] lila_global_read — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_global_read", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "Read/write a global (tf with ent == 0xFF) — score, lives, wave, ...", .line = 2787 },
+    // [spec/render_spec.toml:2795] lila_global_write — entity_bridge_path_b_read_tables_drive_transforms
+    .{ .name = "lila_global_write", .zig = "fn (u32, i32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "entity_bridge_path_b_read_tables_drive_transforms", .doc = "", .line = 2795 },
+    // [spec/render_spec.toml:2802] lila_ent_pull — v25_batched_entity_pull_path_b_one_call_per_type
+    .{ .name = "lila_ent_pull", .zig = "fn (u32, [*]const u16, u32, [*]u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "v25_batched_entity_pull_path_b_one_call_per_type", .doc = "One-call batched entity read. Walks live slots of `t` in slot order (lila_next_live order — deterministic), extracts the requested fields, writes packed rows into `dst`: row r = { u32 slot; u32 handle; i32 lanes[n_tfs]; } row_bytes = 8 + 4 * n_tfs   (little-endian, no padding) `slot` = entity slot index; `handle` = (gen<<20)|slot — stable identity across respawns; lanes in tf-list order, each == lila_field_read(tf, handle) exactly (soft-land semantics included: an out-of-registry tf lane reads 0, a stale-gen/dead slot never appears in the walk). Returns rows written. If the return == cap_rows, MORE live entities exist — compare against lila_entity_count(t) and re-buffer. Errors: -1 bad type, -2 n_tfs out of range (1..32), -3 a requested tf is wider than 32 bits (f64/vec4 lanes stay on the overlay / per-field APIs — rejecting loudly beats truncating silently).", .line = 2802 },
+    // [spec/render_spec.toml:2809] lila_overlay_layout_hash — v23_abi_5_pointer_overlays_zero_copy
+    .{ .name = "lila_overlay_layout_hash", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "The loaded cartridge's interop layout hash — compare against LILA_INTEROP_LAYOUT_HASH in the generated LilaInterop.h / .cs.", .line = 2809 },
+    // [spec/render_spec.toml:2817] lila_overlay_row_bytes — v23_abi_5_pointer_overlays_zero_copy
+    .{ .name = "lila_overlay_row_bytes", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "Interop row size in bytes for entity type t (lila_meta included).", .line = 2817 },
+    // [spec/render_spec.toml:2825] lila_overlay_install — v23_abi_5_pointer_overlays_zero_copy
+    .{ .name = "lila_overlay_install", .zig = "fn (u32, [*]u8, u32, u32, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "Register a host buffer as type t's mirror surface. stride may exceed the row size (embed the row in a bigger host struct); cap = rows allocated. 0 ok; -1 bad type; -2 layout hash mismatch (REGENERATE the interop files); -3 stride < row size; -4 cap > MAX_ENT.", .line = 2825 },
+    // [spec/render_spec.toml:2833] lila_overlay_flush — v23_abi_5_pointer_overlays_zero_copy
+    .{ .name = "lila_overlay_flush", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "Flush every installed overlay NOW. Read-only on engine memory — the hash chain, snapshots and rollback are untouched by construction.", .line = 2833 },
+    // [spec/render_spec.toml:2841] lila_overlay_tick — v23_abi_5_pointer_overlays_zero_copy
+    .{ .name = "lila_overlay_tick", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "One tick + flush (lila_input_set BEFORE this, as with lila_frame).", .line = 2841 },
+    // [spec/render_spec.toml:2849] lila_tick_pipeline — v23_abi_5_pointer_overlays_zero_copy
+    .{ .name = "lila_tick_pipeline", .zig = "fn (?[*]u8, u32) callconv(.c) void", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "The one-call pointer-overlay pipeline (single-type games): point type 0 at host_ptr (entity_count rows, canonical stride) and run one full frame with the flush built in. Multi-type games: install per type, then lila_overlay_tick / lila_overlay_flush.", .line = 2849 },
+    // [spec/render_spec.toml:2857] lila_overlay_written — v23_abi_5_pointer_overlays_zero_copy
+    .{ .name = "lila_overlay_written", .zig = "fn (u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "Rows written by the last flush (diagnostics). -1 = bad type.", .line = 2857 },
+    // [spec/render_spec.toml:2865] lila_overlay_spawn_from — v23_abi_5_pointer_overlays_zero_copy
+    .{ .name = "lila_overlay_spawn_from", .zig = "fn (u32, [*]const u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "v23_abi_5_pointer_overlays_zero_copy", .doc = "Spawn entities of type t from host interop rows (the import path — boot/level loads): floats quantize through the lila_f_to_q truncation here, so the result is bit-identical to host-fed lila_field_write spawns. Returns the number spawned; -1 = bad type.", .line = 2865 },
+    // [spec/render_spec.toml:2873] lila_sram_ptr — sram_persistence
+    .{ .name = "lila_sram_ptr", .zig = "fn () callconv(.c) [*]u8", .module = "lila_c", .public = true, .cs = true, .group = "sram_persistence", .doc = "256-byte battery-backed block. Copy saved bytes here BEFORE lila_init (init's zeroing pass skips this range). Poll lila_sram_dirty each frame.", .line = 2873 },
+    // [spec/render_spec.toml:2881] lila_sram_size — sram_persistence
+    .{ .name = "lila_sram_size", .zig = "fn () callconv(.c) usize", .module = "lila_c", .public = true, .cs = true, .group = "sram_persistence", .doc = "", .line = 2881 },
+    // [spec/render_spec.toml:2888] lila_sram_dirty — sram_persistence
+    .{ .name = "lila_sram_dirty", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "sram_persistence", .doc = "", .line = 2888 },
+    // [spec/render_spec.toml:2895] lila_cap_types — build_profile_diagnostics
+    .{ .name = "lila_cap_types", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2895 },
+    // [spec/render_spec.toml:2902] lila_cap_ent — build_profile_diagnostics
+    .{ .name = "lila_cap_ent", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2902 },
+    // [spec/render_spec.toml:2909] lila_cap_verts — build_profile_diagnostics
+    .{ .name = "lila_cap_verts", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2909 },
+    // [spec/render_spec.toml:2916] lila_cap_instr — build_profile_diagnostics
+    .{ .name = "lila_cap_instr", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2916 },
+    // [spec/render_spec.toml:2923] lila_screen_w — build_profile_diagnostics
+    .{ .name = "lila_screen_w", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "Screen (viewport) size this game declared.", .line = 2923 },
+    // [spec/render_spec.toml:2931] lila_screen_h — build_profile_diagnostics
+    .{ .name = "lila_screen_h", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2931 },
+    // [spec/render_spec.toml:2938] lila_world_w — build_profile_diagnostics
+    .{ .name = "lila_world_w", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "Simulation bounds (== screen when the game declared no larger world).", .line = 2938 },
+    // [spec/render_spec.toml:2946] lila_world_h — build_profile_diagnostics
+    .{ .name = "lila_world_h", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2946 },
+    // [spec/render_spec.toml:2953] lila_last_error — build_profile_diagnostics
+    .{ .name = "lila_last_error", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2953 },
+    // [spec/render_spec.toml:2960] lila_stream_dropped — build_profile_diagnostics
+    .{ .name = "lila_stream_dropped", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2960 },
+    // [spec/render_spec.toml:2967] lila_spawn_denied — build_profile_diagnostics
+    .{ .name = "lila_spawn_denied", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = true, .group = "build_profile_diagnostics", .doc = "", .line = 2967 },
+    // [spec/render_spec.toml:2974] lila_set_breakpoint — breakpoints
+    .{ .name = "lila_set_breakpoint", .zig = "fn (i32, i32) callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "breakpoints", .doc = "Set a breakpoint at (fn_idx, pc_offset). Returns bp_id (>0) or -1.", .line = 2974 },
+    // [spec/render_spec.toml:2981] lila_clear_breakpoint — breakpoints
+    .{ .name = "lila_clear_breakpoint", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "breakpoints", .doc = "Clear a breakpoint by id. Returns 0 on success, -1 if not found.", .line = 2981 },
+    // [spec/render_spec.toml:2988] lila_clear_all_breakpoints — breakpoints
+    .{ .name = "lila_clear_all_breakpoints", .zig = "fn () callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "breakpoints", .doc = "Clear all breakpoints (e.g., on hot-swap).", .line = 2988 },
+    // [spec/render_spec.toml:2995] lila_check_breakpoint_hit — breakpoints
+    .{ .name = "lila_check_breakpoint_hit", .zig = "fn (i32, i32) callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "breakpoints", .doc = "Check if the current (fn_idx, pc) hits a breakpoint. The VM calls this from its step loop. Returns 1 if the host should pause, 0 otherwise.", .line = 2995 },
+    // [spec/render_spec.toml:3002] lila_inspect_local — inspection_read_engine_memory
+    .{ .name = "lila_inspect_local", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "inspection_read_engine_memory", .doc = "Read a local variable from the current frame. slot is the u8 operand of OP_LD_LOCAL. Returns 0 if out of range.", .line = 3002 },
+    // [spec/render_spec.toml:3009] lila_write_local — inspection_read_engine_memory
+    .{ .name = "lila_write_local", .zig = "fn (i32, i32) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "inspection_read_engine_memory", .doc = "Write a local variable in the current frame. Affects the hash chain.", .line = 3009 },
+    // [spec/render_spec.toml:3016] lila_inspect_global — inspection_read_engine_memory
+    .{ .name = "lila_inspect_global", .zig = "fn (i32) callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "inspection_read_engine_memory", .doc = "Read a global variable. offset is the u16 operand of OP_LD_GLBL.", .line = 3016 },
+    // [spec/render_spec.toml:3023] lila_write_global — inspection_read_engine_memory
+    .{ .name = "lila_write_global", .zig = "fn (i32, i32) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "inspection_read_engine_memory", .doc = "Write a global variable. Affects the hash chain.", .line = 3023 },
+    // [spec/render_spec.toml:3030] lila_trace_set_callback — chrome_tracing_event_emission_for_host_profiler
+    .{ .name = "lila_trace_set_callback", .zig = "fn (?*const fn (i32, [*]const u8, usize, u64) void) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "chrome_tracing_event_emission_for_host_profiler", .doc = "Set the trace callback (null to disable).", .line = 3030 },
+    // [spec/render_spec.toml:3037] lila_trace_begin — chrome_tracing_event_emission_for_host_profiler
+    .{ .name = "lila_trace_begin", .zig = "fn ([*]const u8, usize) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "chrome_tracing_event_emission_for_host_profiler", .doc = "Emit a trace begin event. The VM calls this at fn entry.", .line = 3037 },
+    // [spec/render_spec.toml:3044] lila_trace_end — chrome_tracing_event_emission_for_host_profiler
+    .{ .name = "lila_trace_end", .zig = "fn ([*]const u8, usize) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "chrome_tracing_event_emission_for_host_profiler", .doc = "Emit a trace end event. The VM calls this at fn exit.", .line = 3044 },
+    // [spec/render_spec.toml:3051] lila_trace_instant — chrome_tracing_event_emission_for_host_profiler
+    .{ .name = "lila_trace_instant", .zig = "fn ([*]const u8, usize) callconv(.c) void", .module = "lila_c", .public = false, .cs = false, .group = "chrome_tracing_event_emission_for_host_profiler", .doc = "Emit an instant event (point-in-time marker, e.g. a scene change).", .line = 3051 },
+    // [spec/render_spec.toml:3058] lila_trace_drain — chrome_tracing_event_emission_for_host_profiler
+    .{ .name = "lila_trace_drain", .zig = "fn ([*]u8, usize) callconv(.c) usize", .module = "lila_c", .public = false, .cs = false, .group = "chrome_tracing_event_emission_for_host_profiler", .doc = "Drain the trace buffer (host polls this if no callback was set). Returns the number of events written to out (up to out_cap).", .line = 3058 },
+    // [spec/render_spec.toml:3065] lila_step — step_single_instruction_advance
+    .{ .name = "lila_step", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = false, .cs = false, .group = "step_single_instruction_advance", .doc = "Advance the VM by ONE instruction. Returns the new pc, or -1 if a breakpoint fires this step (host should pause). The host calls this in a loop for step-by-step debugging.", .line = 3065 },
+    // [spec/render_spec.toml:3073] lila_aot_install — aot_install_guarded
+    .{ .name = "lila_aot_install", .zig = "fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32) callconv(.c) void", .module = "lila_aot_bridge", .public = true, .cs = false, .group = "aot_install_guarded", .doc = "install the AOT fn table (guarded: cart hash must match unless table matches the interpreter)", .line = 3073 },
+    // [spec/render_spec.toml:3082] lila_aot_install_for_cart — aot_install_guarded
+    .{ .name = "lila_aot_install_for_cart", .zig = "fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32, u64) callconv(.c) i32", .module = "lila_aot_bridge", .public = true, .cs = false, .group = "aot_install_guarded", .doc = "guarded install for a specific cart hash (0 = ok, else a named error)", .line = 3082 },
+    // [spec/render_spec.toml:3091] lila_aot_installed — aot_install_guarded
+    .{ .name = "lila_aot_installed", .zig = "fn () callconv(.c) u32", .module = "lila_aot_bridge", .public = true, .cs = false, .group = "aot_install_guarded", .doc = "the installed table length (0 = none)", .line = 3091 },
+    // [spec/render_spec.toml:3100] lila_aot_uninstall — aot_install_guarded
+    .{ .name = "lila_aot_uninstall", .zig = "fn () callconv(.c) void", .module = "lila_aot_bridge", .public = true, .cs = false, .group = "aot_install_guarded", .doc = "drop the AOT table (the interpreter owns everything again)", .line = 3100 },
 };
 
 pub const HOST_ABI_COUNT: usize = HOST_INTRINSICS.len;
 /// FNV-1a over the [[host_intrinsic]] canonical rows (SPEC_HASH's sibling;
 /// pinned by the Rust gate and render_gate.sh step 0).
 pub const HOST_ABI_HASH: u64 = 0xc4a00617b9b6fdb8;
-pub const SPEC_HASH: u64 = 0x46979be5ec42923f;
+pub const SPEC_HASH: u64 = 0x8926e254d165a8d;
 
 // ---------------------------------------------------------------------------
 // SPEC-9 — the signature pins: an export that drifts from the manifest
 // is a COMPILE error (before any test, before any host binds it)
 // ---------------------------------------------------------------------------
 comptime {
-    // [spec/render_spec.toml:1748] lila_abi_version
+    // [spec/render_spec.toml:1775] lila_abi_version
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_abi_version)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1748]: lila_abi_version is '" ++ @typeName(@TypeOf(lila_c.lila_abi_version)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:1755] lila_engine_version
+        @compileError("host ABI drift [spec/render_spec.toml:1775]: lila_abi_version is '" ++ @typeName(@TypeOf(lila_c.lila_abi_version)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:1782] lila_engine_version
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_engine_version)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1755]: lila_engine_version is '" ++ @typeName(@TypeOf(lila_c.lila_engine_version)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:1762] lila_name
+        @compileError("host ABI drift [spec/render_spec.toml:1782]: lila_engine_version is '" ++ @typeName(@TypeOf(lila_c.lila_engine_version)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:1789] lila_name
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_name)), "fn (u8, u32, u32, [*]u8, u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1762]: lila_name is '" ++ @typeName(@TypeOf(lila_c.lila_name)) ++ "' in lila_c.zig but the manifest pins 'fn (u8, u32, u32, [*]u8, u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:1770] lila_pool_count
+        @compileError("host ABI drift [spec/render_spec.toml:1789]: lila_name is '" ++ @typeName(@TypeOf(lila_c.lila_name)) ++ "' in lila_c.zig but the manifest pins 'fn (u8, u32, u32, [*]u8, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:1797] lila_pool_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pool_count)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1770]: lila_pool_count is '" ++ @typeName(@TypeOf(lila_c.lila_pool_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:1778] lila_pool_cap
+        @compileError("host ABI drift [spec/render_spec.toml:1797]: lila_pool_count is '" ++ @typeName(@TypeOf(lila_c.lila_pool_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:1805] lila_pool_cap
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pool_cap)), "fn (i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1778]: lila_pool_cap is '" ++ @typeName(@TypeOf(lila_c.lila_pool_cap)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:1786] lila_pool_len
+        @compileError("host ABI drift [spec/render_spec.toml:1805]: lila_pool_cap is '" ++ @typeName(@TypeOf(lila_c.lila_pool_cap)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:1813] lila_pool_len
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pool_len)), "fn (i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1786]: lila_pool_len is '" ++ @typeName(@TypeOf(lila_c.lila_pool_len)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:1794] lila_pool_fields
+        @compileError("host ABI drift [spec/render_spec.toml:1813]: lila_pool_len is '" ++ @typeName(@TypeOf(lila_c.lila_pool_len)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:1821] lila_pool_fields
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pool_fields)), "fn (i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1794]: lila_pool_fields is '" ++ @typeName(@TypeOf(lila_c.lila_pool_fields)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:1801] lila_pool_fwidth
+        @compileError("host ABI drift [spec/render_spec.toml:1821]: lila_pool_fields is '" ++ @typeName(@TypeOf(lila_c.lila_pool_fields)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:1828] lila_pool_fwidth
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pool_fwidth)), "fn (i32, i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1801]: lila_pool_fwidth is '" ++ @typeName(@TypeOf(lila_c.lila_pool_fwidth)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:1808] lila_pool_fvt
+        @compileError("host ABI drift [spec/render_spec.toml:1828]: lila_pool_fwidth is '" ++ @typeName(@TypeOf(lila_c.lila_pool_fwidth)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:1835] lila_pool_fvt
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pool_fvt)), "fn (i32, i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1808]: lila_pool_fvt is '" ++ @typeName(@TypeOf(lila_c.lila_pool_fvt)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:1815] lila_pool_fcol
+        @compileError("host ABI drift [spec/render_spec.toml:1835]: lila_pool_fvt is '" ++ @typeName(@TypeOf(lila_c.lila_pool_fvt)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:1842] lila_pool_fcol
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pool_fcol)), "fn (i32, i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1815]: lila_pool_fcol is '" ++ @typeName(@TypeOf(lila_c.lila_pool_fcol)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:1822] lila_pool_cell_addr
+        @compileError("host ABI drift [spec/render_spec.toml:1842]: lila_pool_fcol is '" ++ @typeName(@TypeOf(lila_c.lila_pool_fcol)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:1849] lila_pool_cell_addr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pool_cell_addr)), "fn (i32, i32, i32, i32) callconv(.c) ?[*]u8"))
-        @compileError("host ABI drift [spec/render_spec.toml:1822]: lila_pool_cell_addr is '" ++ @typeName(@TypeOf(lila_c.lila_pool_cell_addr)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32, i32, i32) callconv(.c) ?[*]u8'");
-    // [spec/render_spec.toml:1829] lila_pool_cell_read
+        @compileError("host ABI drift [spec/render_spec.toml:1849]: lila_pool_cell_addr is '" ++ @typeName(@TypeOf(lila_c.lila_pool_cell_addr)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32, i32, i32) callconv(.c) ?[*]u8'");
+    // [spec/render_spec.toml:1856] lila_pool_cell_read
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pool_cell_read)), "fn (i32, i32, i32, i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1829]: lila_pool_cell_read is '" ++ @typeName(@TypeOf(lila_c.lila_pool_cell_read)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32, i32, i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:1836] lila_pool_cell_write
+        @compileError("host ABI drift [spec/render_spec.toml:1856]: lila_pool_cell_read is '" ++ @typeName(@TypeOf(lila_c.lila_pool_cell_read)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32, i32, i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:1863] lila_pool_cell_write
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pool_cell_write)), "fn (i32, i32, i32, i32, i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1836]: lila_pool_cell_write is '" ++ @typeName(@TypeOf(lila_c.lila_pool_cell_write)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32, i32, i32, i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:1843] lila_mem_mb
+        @compileError("host ABI drift [spec/render_spec.toml:1863]: lila_pool_cell_write is '" ++ @typeName(@TypeOf(lila_c.lila_pool_cell_write)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32, i32, i32, i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:1870] lila_mem_mb
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mem_mb)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1843]: lila_mem_mb is '" ++ @typeName(@TypeOf(lila_c.lila_mem_mb)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:1851] lila_set_light3d
+        @compileError("host ABI drift [spec/render_spec.toml:1870]: lila_mem_mb is '" ++ @typeName(@TypeOf(lila_c.lila_mem_mb)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:1878] lila_set_light3d
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_set_light3d)), "fn (u32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:1851]: lila_set_light3d is '" ++ @typeName(@TypeOf(lila_c.lila_set_light3d)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) void'");
-    // [spec/render_spec.toml:1858] lila_render_knobs
+        @compileError("host ABI drift [spec/render_spec.toml:1878]: lila_set_light3d is '" ++ @typeName(@TypeOf(lila_c.lila_set_light3d)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) void'");
+    // [spec/render_spec.toml:1885] lila_render_knobs
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_render_knobs)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1858]: lila_render_knobs is '" ++ @typeName(@TypeOf(lila_c.lila_render_knobs)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:1864] lila_set_render_knob
+        @compileError("host ABI drift [spec/render_spec.toml:1885]: lila_render_knobs is '" ++ @typeName(@TypeOf(lila_c.lila_render_knobs)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:1891] lila_set_render_knob
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_set_render_knob)), "fn (u32, u32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:1864]: lila_set_render_knob is '" ++ @typeName(@TypeOf(lila_c.lila_set_render_knob)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32) callconv(.c) void'");
-    // [spec/render_spec.toml:1870] lila_light3d
+        @compileError("host ABI drift [spec/render_spec.toml:1891]: lila_set_render_knob is '" ++ @typeName(@TypeOf(lila_c.lila_set_render_knob)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32) callconv(.c) void'");
+    // [spec/render_spec.toml:1897] lila_light3d
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_light3d)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1870]: lila_light3d is '" ++ @typeName(@TypeOf(lila_c.lila_light3d)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:1877] lila_init
+        @compileError("host ABI drift [spec/render_spec.toml:1897]: lila_light3d is '" ++ @typeName(@TypeOf(lila_c.lila_light3d)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:1904] lila_init
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_init)), "fn ([*]const u8, usize) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1877]: lila_init is '" ++ @typeName(@TypeOf(lila_c.lila_init)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
-    // [spec/render_spec.toml:1885] lila_hot_swap
+        @compileError("host ABI drift [spec/render_spec.toml:1904]: lila_init is '" ++ @typeName(@TypeOf(lila_c.lila_init)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
+    // [spec/render_spec.toml:1912] lila_hot_swap
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hot_swap)), "fn ([*]const u8, usize) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1885]: lila_hot_swap is '" ++ @typeName(@TypeOf(lila_c.lila_hot_swap)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
-    // [spec/render_spec.toml:1893] lila_frame
+        @compileError("host ABI drift [spec/render_spec.toml:1912]: lila_hot_swap is '" ++ @typeName(@TypeOf(lila_c.lila_hot_swap)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
+    // [spec/render_spec.toml:1920] lila_frame
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_frame)), "fn () callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:1893]: lila_frame is '" ++ @typeName(@TypeOf(lila_c.lila_frame)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
-    // [spec/render_spec.toml:1901] lila_tick
+        @compileError("host ABI drift [spec/render_spec.toml:1920]: lila_frame is '" ++ @typeName(@TypeOf(lila_c.lila_frame)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
+    // [spec/render_spec.toml:1928] lila_tick
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_tick)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1901]: lila_tick is '" ++ @typeName(@TypeOf(lila_c.lila_tick)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:1909] lila_input_set
+        @compileError("host ABI drift [spec/render_spec.toml:1928]: lila_tick is '" ++ @typeName(@TypeOf(lila_c.lila_tick)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:1936] lila_input_set
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_input_set)), "fn (u32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:1909]: lila_input_set is '" ++ @typeName(@TypeOf(lila_c.lila_input_set)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) void'");
-    // [spec/render_spec.toml:1917] lila_input_get
+        @compileError("host ABI drift [spec/render_spec.toml:1936]: lila_input_set is '" ++ @typeName(@TypeOf(lila_c.lila_input_set)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) void'");
+    // [spec/render_spec.toml:1944] lila_input_get
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_input_get)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1917]: lila_input_get is '" ++ @typeName(@TypeOf(lila_c.lila_input_get)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:1924] lila_state_hash
+        @compileError("host ABI drift [spec/render_spec.toml:1944]: lila_input_get is '" ++ @typeName(@TypeOf(lila_c.lila_input_get)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:1951] lila_state_hash
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_state_hash)), "fn (u32) callconv(.c) u64"))
-        @compileError("host ABI drift [spec/render_spec.toml:1924]: lila_state_hash is '" ++ @typeName(@TypeOf(lila_c.lila_state_hash)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) u64'");
-    // [spec/render_spec.toml:1932] lila_state_hash_legacy
+        @compileError("host ABI drift [spec/render_spec.toml:1951]: lila_state_hash is '" ++ @typeName(@TypeOf(lila_c.lila_state_hash)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) u64'");
+    // [spec/render_spec.toml:1959] lila_state_hash_legacy
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_state_hash_legacy)), "fn (u32) callconv(.c) u64"))
-        @compileError("host ABI drift [spec/render_spec.toml:1932]: lila_state_hash_legacy is '" ++ @typeName(@TypeOf(lila_c.lila_state_hash_legacy)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) u64'");
-    // [spec/render_spec.toml:1939] lila_cart_hash
+        @compileError("host ABI drift [spec/render_spec.toml:1959]: lila_state_hash_legacy is '" ++ @typeName(@TypeOf(lila_c.lila_state_hash_legacy)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) u64'");
+    // [spec/render_spec.toml:1966] lila_cart_hash
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_cart_hash)), "fn () callconv(.c) u64"))
-        @compileError("host ABI drift [spec/render_spec.toml:1939]: lila_cart_hash is '" ++ @typeName(@TypeOf(lila_c.lila_cart_hash)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u64'");
-    // [spec/render_spec.toml:1946] lila_snapshot_size
+        @compileError("host ABI drift [spec/render_spec.toml:1966]: lila_cart_hash is '" ++ @typeName(@TypeOf(lila_c.lila_cart_hash)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u64'");
+    // [spec/render_spec.toml:1973] lila_snapshot_size
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_snapshot_size)), "fn () callconv(.c) usize"))
-        @compileError("host ABI drift [spec/render_spec.toml:1946]: lila_snapshot_size is '" ++ @typeName(@TypeOf(lila_c.lila_snapshot_size)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) usize'");
-    // [spec/render_spec.toml:1954] lila_snapshot_save
+        @compileError("host ABI drift [spec/render_spec.toml:1973]: lila_snapshot_size is '" ++ @typeName(@TypeOf(lila_c.lila_snapshot_size)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) usize'");
+    // [spec/render_spec.toml:1981] lila_snapshot_save
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_snapshot_save)), "fn ([*]u8, usize) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1954]: lila_snapshot_save is '" ++ @typeName(@TypeOf(lila_c.lila_snapshot_save)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]u8, usize) callconv(.c) i32'");
-    // [spec/render_spec.toml:1962] lila_snapshot_load
+        @compileError("host ABI drift [spec/render_spec.toml:1981]: lila_snapshot_save is '" ++ @typeName(@TypeOf(lila_c.lila_snapshot_save)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]u8, usize) callconv(.c) i32'");
+    // [spec/render_spec.toml:1989] lila_snapshot_load
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_snapshot_load)), "fn ([*]const u8, usize) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1962]: lila_snapshot_load is '" ++ @typeName(@TypeOf(lila_c.lila_snapshot_load)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
-    // [spec/render_spec.toml:1970] lila_mem_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:1989]: lila_snapshot_load is '" ++ @typeName(@TypeOf(lila_c.lila_snapshot_load)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
+    // [spec/render_spec.toml:1997] lila_mem_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mem_ptr)), "fn () callconv(.c) [*]u8"))
-        @compileError("host ABI drift [spec/render_spec.toml:1970]: lila_mem_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_mem_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]u8'");
-    // [spec/render_spec.toml:1978] lila_mem_size
+        @compileError("host ABI drift [spec/render_spec.toml:1997]: lila_mem_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_mem_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]u8'");
+    // [spec/render_spec.toml:2005] lila_mem_size
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mem_size)), "fn () callconv(.c) usize"))
-        @compileError("host ABI drift [spec/render_spec.toml:1978]: lila_mem_size is '" ++ @typeName(@TypeOf(lila_c.lila_mem_size)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) usize'");
-    // [spec/render_spec.toml:1985] lila_asset_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2005]: lila_mem_size is '" ++ @typeName(@TypeOf(lila_c.lila_mem_size)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) usize'");
+    // [spec/render_spec.toml:2012] lila_asset_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_asset_ptr)), "fn () callconv(.c) [*]u8"))
-        @compileError("host ABI drift [spec/render_spec.toml:1985]: lila_asset_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_asset_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]u8'");
-    // [spec/render_spec.toml:1992] lila_asset_size
+        @compileError("host ABI drift [spec/render_spec.toml:2012]: lila_asset_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_asset_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]u8'");
+    // [spec/render_spec.toml:2019] lila_asset_size
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_asset_size)), "fn () callconv(.c) usize"))
-        @compileError("host ABI drift [spec/render_spec.toml:1992]: lila_asset_size is '" ++ @typeName(@TypeOf(lila_c.lila_asset_size)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) usize'");
-    // [spec/render_spec.toml:1999] lila_asset_len
+        @compileError("host ABI drift [spec/render_spec.toml:2019]: lila_asset_size is '" ++ @typeName(@TypeOf(lila_c.lila_asset_size)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) usize'");
+    // [spec/render_spec.toml:2026] lila_asset_len
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_asset_len)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:1999]: lila_asset_len is '" ++ @typeName(@TypeOf(lila_c.lila_asset_len)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2006] lila_read32
+        @compileError("host ABI drift [spec/render_spec.toml:2026]: lila_asset_len is '" ++ @typeName(@TypeOf(lila_c.lila_asset_len)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2033] lila_read32
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_read32)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2006]: lila_read32 is '" ++ @typeName(@TypeOf(lila_c.lila_read32)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2014] lila_write32
+        @compileError("host ABI drift [spec/render_spec.toml:2033]: lila_read32 is '" ++ @typeName(@TypeOf(lila_c.lila_read32)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2041] lila_write32
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_write32)), "fn (u32, i32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2014]: lila_write32 is '" ++ @typeName(@TypeOf(lila_c.lila_write32)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, i32) callconv(.c) void'");
-    // [spec/render_spec.toml:2022] lila_stream_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2041]: lila_write32 is '" ++ @typeName(@TypeOf(lila_c.lila_write32)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, i32) callconv(.c) void'");
+    // [spec/render_spec.toml:2049] lila_stream_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_stream_ptr)), "fn () callconv(.c) [*]const u8"))
-        @compileError("host ABI drift [spec/render_spec.toml:2022]: lila_stream_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_stream_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const u8'");
-    // [spec/render_spec.toml:2030] lila_stream_count
+        @compileError("host ABI drift [spec/render_spec.toml:2049]: lila_stream_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_stream_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const u8'");
+    // [spec/render_spec.toml:2057] lila_stream_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_stream_count)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2030]: lila_stream_count is '" ++ @typeName(@TypeOf(lila_c.lila_stream_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2037] lila_stream_batches
+        @compileError("host ABI drift [spec/render_spec.toml:2057]: lila_stream_count is '" ++ @typeName(@TypeOf(lila_c.lila_stream_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2064] lila_stream_batches
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_stream_batches)), "fn (*i32) callconv(.c) [*]const hostopt.CBatch"))
-        @compileError("host ABI drift [spec/render_spec.toml:2037]: lila_stream_batches is '" ++ @typeName(@TypeOf(lila_c.lila_stream_batches)) ++ "' in lila_c.zig but the manifest pins 'fn (*i32) callconv(.c) [*]const hostopt.CBatch'");
-    // [spec/render_spec.toml:2045] lila_stream_sorted_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2064]: lila_stream_batches is '" ++ @typeName(@TypeOf(lila_c.lila_stream_batches)) ++ "' in lila_c.zig but the manifest pins 'fn (*i32) callconv(.c) [*]const hostopt.CBatch'");
+    // [spec/render_spec.toml:2072] lila_stream_sorted_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_stream_sorted_ptr)), "fn () callconv(.c) [*]const u8"))
-        @compileError("host ABI drift [spec/render_spec.toml:2045]: lila_stream_sorted_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_stream_sorted_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const u8'");
-    // [spec/render_spec.toml:2052] lila_drawlist_count
+        @compileError("host ABI drift [spec/render_spec.toml:2072]: lila_stream_sorted_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_stream_sorted_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const u8'");
+    // [spec/render_spec.toml:2079] lila_drawlist_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_count)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2052]: lila_drawlist_count is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2058] lila_drawlist_instances
+        @compileError("host ABI drift [spec/render_spec.toml:2079]: lila_drawlist_count is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2085] lila_drawlist_instances
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_instances)), "fn () callconv(.c) [*]const drawlist.Instance"))
-        @compileError("host ABI drift [spec/render_spec.toml:2058]: lila_drawlist_instances is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_instances)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.Instance'");
-    // [spec/render_spec.toml:2065] lila_drawlist_batch_count
+        @compileError("host ABI drift [spec/render_spec.toml:2085]: lila_drawlist_instances is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_instances)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.Instance'");
+    // [spec/render_spec.toml:2092] lila_drawlist_batch_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_batch_count)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2065]: lila_drawlist_batch_count is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_batch_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2072] lila_drawlist_batches
+        @compileError("host ABI drift [spec/render_spec.toml:2092]: lila_drawlist_batch_count is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_batch_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2099] lila_drawlist_batches
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_batches)), "fn () callconv(.c) [*]const drawlist.IBatch"))
-        @compileError("host ABI drift [spec/render_spec.toml:2072]: lila_drawlist_batches is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_batches)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.IBatch'");
-    // [spec/render_spec.toml:2078] lila_drawlist_sorted_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2099]: lila_drawlist_batches is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_batches)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.IBatch'");
+    // [spec/render_spec.toml:2105] lila_drawlist_sorted_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_sorted_ptr)), "fn () callconv(.c) [*]const drawlist.Instance"))
-        @compileError("host ABI drift [spec/render_spec.toml:2078]: lila_drawlist_sorted_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_sorted_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.Instance'");
-    // [spec/render_spec.toml:2084] lila_drawlist_dropped_frame
+        @compileError("host ABI drift [spec/render_spec.toml:2105]: lila_drawlist_sorted_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_sorted_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.Instance'");
+    // [spec/render_spec.toml:2111] lila_drawlist_dropped_frame
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_dropped_frame)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2084]: lila_drawlist_dropped_frame is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_dropped_frame)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2091] lila_drawlist_dropped_total
+        @compileError("host ABI drift [spec/render_spec.toml:2111]: lila_drawlist_dropped_frame is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_dropped_frame)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2118] lila_drawlist_dropped_total
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_dropped_total)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2091]: lila_drawlist_dropped_total is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_dropped_total)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2098] lila_drawlist_expand
+        @compileError("host ABI drift [spec/render_spec.toml:2118]: lila_drawlist_dropped_total is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_dropped_total)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2125] lila_drawlist_expand
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_expand)), "fn (u32, [*]u8, usize) callconv(.c) usize"))
-        @compileError("host ABI drift [spec/render_spec.toml:2098]: lila_drawlist_expand is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_expand)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]u8, usize) callconv(.c) usize'");
-    // [spec/render_spec.toml:2105] lila_drawlist_mesh_count
+        @compileError("host ABI drift [spec/render_spec.toml:2125]: lila_drawlist_expand is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_expand)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]u8, usize) callconv(.c) usize'");
+    // [spec/render_spec.toml:2132] lila_drawlist_mesh_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_mesh_count)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2105]: lila_drawlist_mesh_count is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2111] lila_drawlist_mesh_instances
+        @compileError("host ABI drift [spec/render_spec.toml:2132]: lila_drawlist_mesh_count is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2138] lila_drawlist_mesh_instances
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_mesh_instances)), "fn () callconv(.c) [*]const drawlist.MeshInstance"))
-        @compileError("host ABI drift [spec/render_spec.toml:2111]: lila_drawlist_mesh_instances is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_instances)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.MeshInstance'");
-    // [spec/render_spec.toml:2118] lila_drawlist_mesh_batch_count
+        @compileError("host ABI drift [spec/render_spec.toml:2138]: lila_drawlist_mesh_instances is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_instances)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.MeshInstance'");
+    // [spec/render_spec.toml:2145] lila_drawlist_mesh_batch_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_mesh_batch_count)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2118]: lila_drawlist_mesh_batch_count is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_batch_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2125] lila_drawlist_mesh_batches
+        @compileError("host ABI drift [spec/render_spec.toml:2145]: lila_drawlist_mesh_batch_count is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_batch_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2152] lila_drawlist_mesh_batches
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_mesh_batches)), "fn () callconv(.c) [*]const drawlist.MBatch"))
-        @compileError("host ABI drift [spec/render_spec.toml:2125]: lila_drawlist_mesh_batches is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_batches)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.MBatch'");
-    // [spec/render_spec.toml:2131] lila_drawlist_mesh_sorted_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2152]: lila_drawlist_mesh_batches is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_batches)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.MBatch'");
+    // [spec/render_spec.toml:2158] lila_drawlist_mesh_sorted_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_mesh_sorted_ptr)), "fn () callconv(.c) [*]const drawlist.MeshInstance"))
-        @compileError("host ABI drift [spec/render_spec.toml:2131]: lila_drawlist_mesh_sorted_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_sorted_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.MeshInstance'");
-    // [spec/render_spec.toml:2137] lila_drawlist_mesh_dropped_frame
+        @compileError("host ABI drift [spec/render_spec.toml:2158]: lila_drawlist_mesh_sorted_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_sorted_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]const drawlist.MeshInstance'");
+    // [spec/render_spec.toml:2164] lila_drawlist_mesh_dropped_frame
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_mesh_dropped_frame)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2137]: lila_drawlist_mesh_dropped_frame is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_dropped_frame)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2144] lila_drawlist_mesh_expand
+        @compileError("host ABI drift [spec/render_spec.toml:2164]: lila_drawlist_mesh_dropped_frame is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_dropped_frame)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2171] lila_drawlist_mesh_expand
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_drawlist_mesh_expand)), "fn (u32, [*]u8, usize) callconv(.c) usize"))
-        @compileError("host ABI drift [spec/render_spec.toml:2144]: lila_drawlist_mesh_expand is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_expand)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]u8, usize) callconv(.c) usize'");
-    // [spec/render_spec.toml:2151] lila_array_count
+        @compileError("host ABI drift [spec/render_spec.toml:2171]: lila_drawlist_mesh_expand is '" ++ @typeName(@TypeOf(lila_c.lila_drawlist_mesh_expand)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]u8, usize) callconv(.c) usize'");
+    // [spec/render_spec.toml:2178] lila_array_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_array_count)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2151]: lila_array_count is '" ++ @typeName(@TypeOf(lila_c.lila_array_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2158] lila_array_cells
+        @compileError("host ABI drift [spec/render_spec.toml:2178]: lila_array_count is '" ++ @typeName(@TypeOf(lila_c.lila_array_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2185] lila_array_cells
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_array_cells)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2158]: lila_array_cells is '" ++ @typeName(@TypeOf(lila_c.lila_array_cells)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2165] lila_array_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2185]: lila_array_cells is '" ++ @typeName(@TypeOf(lila_c.lila_array_cells)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2192] lila_array_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_array_ptr)), "fn (u32) callconv(.c) ?[*]const u8"))
-        @compileError("host ABI drift [spec/render_spec.toml:2165]: lila_array_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_array_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u8'");
-    // [spec/render_spec.toml:2172] lila_mosaic_reset
+        @compileError("host ABI drift [spec/render_spec.toml:2192]: lila_array_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_array_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u8'");
+    // [spec/render_spec.toml:2199] lila_mosaic_reset
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_reset)), "fn () callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2172]: lila_mosaic_reset is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_reset)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
-    // [spec/render_spec.toml:2179] lila_mosaic_build
+        @compileError("host ABI drift [spec/render_spec.toml:2199]: lila_mosaic_reset is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_reset)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
+    // [spec/render_spec.toml:2206] lila_mosaic_build
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_build)), "fn ([*]const mosaic.PrimSpec, u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2179]: lila_mosaic_build is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_build)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const mosaic.PrimSpec, u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2186] lila_mosaic_count
+        @compileError("host ABI drift [spec/render_spec.toml:2206]: lila_mosaic_build is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_build)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const mosaic.PrimSpec, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2213] lila_mosaic_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_count)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2186]: lila_mosaic_count is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2193] lila_mosaic_hot_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2213]: lila_mosaic_count is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2220] lila_mosaic_hot_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_hot_ptr)), "fn () callconv(.c) ?[*]const mosaic.HotRow"))
-        @compileError("host ABI drift [spec/render_spec.toml:2193]: lila_mosaic_hot_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_hot_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) ?[*]const mosaic.HotRow'");
-    // [spec/render_spec.toml:2200] lila_mosaic_cold_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2220]: lila_mosaic_hot_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_hot_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) ?[*]const mosaic.HotRow'");
+    // [spec/render_spec.toml:2227] lila_mosaic_cold_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_cold_ptr)), "fn () callconv(.c) ?[*]const mosaic.ColdRow"))
-        @compileError("host ABI drift [spec/render_spec.toml:2200]: lila_mosaic_cold_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_cold_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) ?[*]const mosaic.ColdRow'");
-    // [spec/render_spec.toml:2207] lila_mosaic_frame
+        @compileError("host ABI drift [spec/render_spec.toml:2227]: lila_mosaic_cold_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_cold_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) ?[*]const mosaic.ColdRow'");
+    // [spec/render_spec.toml:2234] lila_mosaic_frame
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_frame)), "fn (u32, u32, f32, f32, f32, f32, f32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2207]: lila_mosaic_frame is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_frame)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32, f32, f32, f32, f32, f32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2214] lila_mosaic_tiles
+        @compileError("host ABI drift [spec/render_spec.toml:2234]: lila_mosaic_frame is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_frame)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32, f32, f32, f32, f32, f32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2241] lila_mosaic_tiles
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_tiles)), "fn (*u32, *u32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2214]: lila_mosaic_tiles is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_tiles)) ++ "' in lila_c.zig but the manifest pins 'fn (*u32, *u32) callconv(.c) void'");
-    // [spec/render_spec.toml:2221] lila_mosaic_prep_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2241]: lila_mosaic_tiles is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_tiles)) ++ "' in lila_c.zig but the manifest pins 'fn (*u32, *u32) callconv(.c) void'");
+    // [spec/render_spec.toml:2248] lila_mosaic_prep_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_prep_ptr)), "fn () callconv(.c) ?[*]const mosaic.Prep"))
-        @compileError("host ABI drift [spec/render_spec.toml:2221]: lila_mosaic_prep_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_prep_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) ?[*]const mosaic.Prep'");
-    // [spec/render_spec.toml:2228] lila_mosaic_order_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2248]: lila_mosaic_prep_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_prep_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) ?[*]const mosaic.Prep'");
+    // [spec/render_spec.toml:2255] lila_mosaic_order_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_order_ptr)), "fn () callconv(.c) ?[*]const u16"))
-        @compileError("host ABI drift [spec/render_spec.toml:2228]: lila_mosaic_order_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_order_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) ?[*]const u16'");
-    // [spec/render_spec.toml:2235] lila_mosaic_marks
+        @compileError("host ABI drift [spec/render_spec.toml:2255]: lila_mosaic_order_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_order_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) ?[*]const u16'");
+    // [spec/render_spec.toml:2262] lila_mosaic_marks
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_marks)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2235]: lila_mosaic_marks is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_marks)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2242] lila_mosaic_bins
+        @compileError("host ABI drift [spec/render_spec.toml:2262]: lila_mosaic_marks is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_marks)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2269] lila_mosaic_bins
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_bins)), "fn ([*]u16, u32, [*]u32, u32, [*]u16, u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2242]: lila_mosaic_bins is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_bins)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]u16, u32, [*]u32, u32, [*]u16, u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2249] lila_mosaic_render_tile
+        @compileError("host ABI drift [spec/render_spec.toml:2269]: lila_mosaic_bins is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_bins)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]u16, u32, [*]u32, u32, [*]u16, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2276] lila_mosaic_render_tile
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_render_tile)), "fn (u32, u32, [*]mosaic.Hit, u32, ?*mosaic.Stats) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2249]: lila_mosaic_render_tile is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_render_tile)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32, [*]mosaic.Hit, u32, ?*mosaic.Stats) callconv(.c) i32'");
-    // [spec/render_spec.toml:2256] lila_mosaic_trace
+        @compileError("host ABI drift [spec/render_spec.toml:2276]: lila_mosaic_render_tile is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_render_tile)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32, [*]mosaic.Hit, u32, ?*mosaic.Stats) callconv(.c) i32'");
+    // [spec/render_spec.toml:2283] lila_mosaic_trace
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_trace)), "fn (u32, f32, f32, f32, *f32, *u8) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2256]: lila_mosaic_trace is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_trace)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, f32, f32, f32, *f32, *u8) callconv(.c) i32'");
-    // [spec/render_spec.toml:2263] lila_mosaic_normal
+        @compileError("host ABI drift [spec/render_spec.toml:2283]: lila_mosaic_trace is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_trace)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, f32, f32, f32, *f32, *u8) callconv(.c) i32'");
+    // [spec/render_spec.toml:2290] lila_mosaic_normal
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_normal)), "fn (u32, f32, f32, f32, f32, u8, *[3]f32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2263]: lila_mosaic_normal is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_normal)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, f32, f32, f32, f32, u8, *[3]f32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2270] lila_mosaic_bad_row
+        @compileError("host ABI drift [spec/render_spec.toml:2290]: lila_mosaic_normal is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_normal)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, f32, f32, f32, f32, u8, *[3]f32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2297] lila_mosaic_bad_row
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_bad_row)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2270]: lila_mosaic_bad_row is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_bad_row)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2277] lila_mosaic_error_name
+        @compileError("host ABI drift [spec/render_spec.toml:2297]: lila_mosaic_bad_row is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_bad_row)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2304] lila_mosaic_error_name
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_mosaic_error_name)), "fn (i32, [*]u8, u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2277]: lila_mosaic_error_name is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_error_name)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, [*]u8, u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2284] lila_delta_max
+        @compileError("host ABI drift [spec/render_spec.toml:2304]: lila_mosaic_error_name is '" ++ @typeName(@TypeOf(lila_c.lila_mosaic_error_name)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, [*]u8, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2311] lila_delta_max
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_delta_max)), "fn () callconv(.c) usize"))
-        @compileError("host ABI drift [spec/render_spec.toml:2284]: lila_delta_max is '" ++ @typeName(@TypeOf(lila_c.lila_delta_max)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) usize'");
-    // [spec/render_spec.toml:2291] lila_delta_save
+        @compileError("host ABI drift [spec/render_spec.toml:2311]: lila_delta_max is '" ++ @typeName(@TypeOf(lila_c.lila_delta_max)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) usize'");
+    // [spec/render_spec.toml:2318] lila_delta_save
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_delta_save)), "fn ([*]const u8, usize, [*]u8, usize) callconv(.c) usize"))
-        @compileError("host ABI drift [spec/render_spec.toml:2291]: lila_delta_save is '" ++ @typeName(@TypeOf(lila_c.lila_delta_save)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize, [*]u8, usize) callconv(.c) usize'");
-    // [spec/render_spec.toml:2297] lila_delta_load
+        @compileError("host ABI drift [spec/render_spec.toml:2318]: lila_delta_save is '" ++ @typeName(@TypeOf(lila_c.lila_delta_save)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize, [*]u8, usize) callconv(.c) usize'");
+    // [spec/render_spec.toml:2324] lila_delta_load
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_delta_load)), "fn ([*]const u8, usize, [*]const u8, usize) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2297]: lila_delta_load is '" ++ @typeName(@TypeOf(lila_c.lila_delta_load)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize, [*]const u8, usize) callconv(.c) i32'");
-    // [spec/render_spec.toml:2303] lila_delta_tracking_enable
+        @compileError("host ABI drift [spec/render_spec.toml:2324]: lila_delta_load is '" ++ @typeName(@TypeOf(lila_c.lila_delta_load)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize, [*]const u8, usize) callconv(.c) i32'");
+    // [spec/render_spec.toml:2330] lila_delta_tracking_enable
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_delta_tracking_enable)), "fn (bool) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2303]: lila_delta_tracking_enable is '" ++ @typeName(@TypeOf(lila_c.lila_delta_tracking_enable)) ++ "' in lila_c.zig but the manifest pins 'fn (bool) callconv(.c) void'");
-    // [spec/render_spec.toml:2310] lila_delta_tracked_hits
+        @compileError("host ABI drift [spec/render_spec.toml:2330]: lila_delta_tracking_enable is '" ++ @typeName(@TypeOf(lila_c.lila_delta_tracking_enable)) ++ "' in lila_c.zig but the manifest pins 'fn (bool) callconv(.c) void'");
+    // [spec/render_spec.toml:2337] lila_delta_tracked_hits
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_delta_tracked_hits)), "fn () callconv(.c) u64"))
-        @compileError("host ABI drift [spec/render_spec.toml:2310]: lila_delta_tracked_hits is '" ++ @typeName(@TypeOf(lila_c.lila_delta_tracked_hits)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u64'");
-    // [spec/render_spec.toml:2317] lila_tables_install
+        @compileError("host ABI drift [spec/render_spec.toml:2337]: lila_delta_tracked_hits is '" ++ @typeName(@TypeOf(lila_c.lila_delta_tracked_hits)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u64'");
+    // [spec/render_spec.toml:2344] lila_tables_install
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_tables_install)), "fn ([*]const u8, usize) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2317]: lila_tables_install is '" ++ @typeName(@TypeOf(lila_c.lila_tables_install)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
-    // [spec/render_spec.toml:2324] lila_tables_stats
+        @compileError("host ABI drift [spec/render_spec.toml:2344]: lila_tables_install is '" ++ @typeName(@TypeOf(lila_c.lila_tables_install)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
+    // [spec/render_spec.toml:2351] lila_tables_stats
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_tables_stats)), "fn (*u64, *u64, *u64, *u64, *u32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2324]: lila_tables_stats is '" ++ @typeName(@TypeOf(lila_c.lila_tables_stats)) ++ "' in lila_c.zig but the manifest pins 'fn (*u64, *u64, *u64, *u64, *u32) callconv(.c) void'");
-    // [spec/render_spec.toml:2332] lila_pak_load
+        @compileError("host ABI drift [spec/render_spec.toml:2351]: lila_tables_stats is '" ++ @typeName(@TypeOf(lila_c.lila_tables_stats)) ++ "' in lila_c.zig but the manifest pins 'fn (*u64, *u64, *u64, *u64, *u32) callconv(.c) void'");
+    // [spec/render_spec.toml:2359] lila_pak_load
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_load)), "fn ([*]const u8, usize) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2332]: lila_pak_load is '" ++ @typeName(@TypeOf(lila_c.lila_pak_load)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
-    // [spec/render_spec.toml:2338] lila_pak_clear
+        @compileError("host ABI drift [spec/render_spec.toml:2359]: lila_pak_load is '" ++ @typeName(@TypeOf(lila_c.lila_pak_load)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
+    // [spec/render_spec.toml:2365] lila_pak_clear
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_clear)), "fn () callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2338]: lila_pak_clear is '" ++ @typeName(@TypeOf(lila_c.lila_pak_clear)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
-    // [spec/render_spec.toml:2344] lila_pak_region_count
+        @compileError("host ABI drift [spec/render_spec.toml:2365]: lila_pak_clear is '" ++ @typeName(@TypeOf(lila_c.lila_pak_clear)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
+    // [spec/render_spec.toml:2371] lila_pak_region_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_region_count)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2344]: lila_pak_region_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_region_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2350] lila_pak_region
+        @compileError("host ABI drift [spec/render_spec.toml:2371]: lila_pak_region_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_region_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2377] lila_pak_region
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_region)), "fn (u32, [*]u8, *u32, *u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2350]: lila_pak_region is '" ++ @typeName(@TypeOf(lila_c.lila_pak_region)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]u8, *u32, *u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2357] lila_pak_region_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2377]: lila_pak_region is '" ++ @typeName(@TypeOf(lila_c.lila_pak_region)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]u8, *u32, *u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2384] lila_pak_region_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_region_ptr)), "fn (u32) callconv(.c) ?[*]const u8"))
-        @compileError("host ABI drift [spec/render_spec.toml:2357]: lila_pak_region_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_pak_region_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u8'");
-    // [spec/render_spec.toml:2364] lila_pak_mesh_count
+        @compileError("host ABI drift [spec/render_spec.toml:2384]: lila_pak_region_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_pak_region_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u8'");
+    // [spec/render_spec.toml:2391] lila_pak_mesh_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_count)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2364]: lila_pak_mesh_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2370] lila_pak_mesh_region
+        @compileError("host ABI drift [spec/render_spec.toml:2391]: lila_pak_mesh_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2397] lila_pak_mesh_region
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_region)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2370]: lila_pak_mesh_region is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_region)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2377] lila_pak_mesh_vert_count
+        @compileError("host ABI drift [spec/render_spec.toml:2397]: lila_pak_mesh_region is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_region)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2404] lila_pak_mesh_vert_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_vert_count)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2377]: lila_pak_mesh_vert_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_vert_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2384] lila_pak_mesh_verts
+        @compileError("host ABI drift [spec/render_spec.toml:2404]: lila_pak_mesh_vert_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_vert_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2411] lila_pak_mesh_verts
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_verts)), "fn (u32) callconv(.c) ?[*]const u8"))
-        @compileError("host ABI drift [spec/render_spec.toml:2384]: lila_pak_mesh_verts is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_verts)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u8'");
-    // [spec/render_spec.toml:2390] lila_pak_mesh_tri_count
+        @compileError("host ABI drift [spec/render_spec.toml:2411]: lila_pak_mesh_verts is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_verts)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u8'");
+    // [spec/render_spec.toml:2417] lila_pak_mesh_tri_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_tri_count)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2390]: lila_pak_mesh_tri_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_tri_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2396] lila_pak_mesh_indices
+        @compileError("host ABI drift [spec/render_spec.toml:2417]: lila_pak_mesh_tri_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_tri_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2423] lila_pak_mesh_indices
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_indices)), "fn (u32) callconv(.c) ?[*]const u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2396]: lila_pak_mesh_indices is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_indices)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u32'");
-    // [spec/render_spec.toml:2402] lila_pak_mesh_meshlet_count
+        @compileError("host ABI drift [spec/render_spec.toml:2423]: lila_pak_mesh_indices is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_indices)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u32'");
+    // [spec/render_spec.toml:2429] lila_pak_mesh_meshlet_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_meshlet_count)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2402]: lila_pak_mesh_meshlet_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_meshlet_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2409] lila_pak_mesh_meshlets
+        @compileError("host ABI drift [spec/render_spec.toml:2429]: lila_pak_mesh_meshlet_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_meshlet_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2436] lila_pak_mesh_meshlets
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_meshlets)), "fn (u32) callconv(.c) ?[*]const pak.MeshletView"))
-        @compileError("host ABI drift [spec/render_spec.toml:2409]: lila_pak_mesh_meshlets is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_meshlets)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const pak.MeshletView'");
-    // [spec/render_spec.toml:2415] lila_pak_mesh_lod_count
+        @compileError("host ABI drift [spec/render_spec.toml:2436]: lila_pak_mesh_meshlets is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_meshlets)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const pak.MeshletView'");
+    // [spec/render_spec.toml:2442] lila_pak_mesh_lod_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_lod_count)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2415]: lila_pak_mesh_lod_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_lod_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2422] lila_pak_mesh_lods
+        @compileError("host ABI drift [spec/render_spec.toml:2442]: lila_pak_mesh_lod_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_lod_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2449] lila_pak_mesh_lods
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_lods)), "fn (u32) callconv(.c) ?[*]const pak.LodView"))
-        @compileError("host ABI drift [spec/render_spec.toml:2422]: lila_pak_mesh_lods is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_lods)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const pak.LodView'");
-    // [spec/render_spec.toml:2428] lila_pak_mesh_lod_ids
+        @compileError("host ABI drift [spec/render_spec.toml:2449]: lila_pak_mesh_lods is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_lods)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const pak.LodView'");
+    // [spec/render_spec.toml:2455] lila_pak_mesh_lod_ids
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_lod_ids)), "fn (u32) callconv(.c) ?[*]const u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2428]: lila_pak_mesh_lod_ids is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_lod_ids)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u32'");
-    // [spec/render_spec.toml:2434] lila_pak_mesh_bbox
+        @compileError("host ABI drift [spec/render_spec.toml:2455]: lila_pak_mesh_lod_ids is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_lod_ids)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u32'");
+    // [spec/render_spec.toml:2461] lila_pak_mesh_bbox
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_bbox)), "fn (u32, *[3]f32, *[3]f32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2434]: lila_pak_mesh_bbox is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_bbox)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, *[3]f32, *[3]f32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2440] lila_pak_rig_count
+        @compileError("host ABI drift [spec/render_spec.toml:2461]: lila_pak_mesh_bbox is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_bbox)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, *[3]f32, *[3]f32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2467] lila_pak_rig_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_rig_count)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2440]: lila_pak_rig_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2446] lila_pak_rig_region
+        @compileError("host ABI drift [spec/render_spec.toml:2467]: lila_pak_rig_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2473] lila_pak_rig_region
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_rig_region)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2446]: lila_pak_rig_region is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_region)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2453] lila_pak_rig_mesh
+        @compileError("host ABI drift [spec/render_spec.toml:2473]: lila_pak_rig_region is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_region)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2480] lila_pak_rig_mesh
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_rig_mesh)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2453]: lila_pak_rig_mesh is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_mesh)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2460] lila_pak_mesh_rig
+        @compileError("host ABI drift [spec/render_spec.toml:2480]: lila_pak_rig_mesh is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_mesh)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2487] lila_pak_mesh_rig
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_mesh_rig)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2460]: lila_pak_mesh_rig is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_rig)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2467] lila_pak_rig_joint_count
+        @compileError("host ABI drift [spec/render_spec.toml:2487]: lila_pak_mesh_rig is '" ++ @typeName(@TypeOf(lila_c.lila_pak_mesh_rig)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2494] lila_pak_rig_joint_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_rig_joint_count)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2467]: lila_pak_rig_joint_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_joint_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2473] lila_pak_rig_vert_count
+        @compileError("host ABI drift [spec/render_spec.toml:2494]: lila_pak_rig_joint_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_joint_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2500] lila_pak_rig_vert_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_rig_vert_count)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2473]: lila_pak_rig_vert_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_vert_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2480] lila_pak_rig_parents
+        @compileError("host ABI drift [spec/render_spec.toml:2500]: lila_pak_rig_vert_count is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_vert_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2507] lila_pak_rig_parents
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_rig_parents)), "fn (u32) callconv(.c) ?[*]const i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2480]: lila_pak_rig_parents is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_parents)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const i32'");
-    // [spec/render_spec.toml:2487] lila_pak_rig_ibms
+        @compileError("host ABI drift [spec/render_spec.toml:2507]: lila_pak_rig_parents is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_parents)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const i32'");
+    // [spec/render_spec.toml:2514] lila_pak_rig_ibms
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_rig_ibms)), "fn (u32) callconv(.c) ?[*]const f32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2487]: lila_pak_rig_ibms is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_ibms)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const f32'");
-    // [spec/render_spec.toml:2494] lila_pak_rig_rest_tr
+        @compileError("host ABI drift [spec/render_spec.toml:2514]: lila_pak_rig_ibms is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_ibms)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const f32'");
+    // [spec/render_spec.toml:2521] lila_pak_rig_rest_tr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_rig_rest_tr)), "fn (u32) callconv(.c) ?[*]const f32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2494]: lila_pak_rig_rest_tr is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_rest_tr)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const f32'");
-    // [spec/render_spec.toml:2501] lila_pak_rig_rest_rq
+        @compileError("host ABI drift [spec/render_spec.toml:2521]: lila_pak_rig_rest_tr is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_rest_tr)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const f32'");
+    // [spec/render_spec.toml:2528] lila_pak_rig_rest_rq
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_rig_rest_rq)), "fn (u32) callconv(.c) ?[*]const f32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2501]: lila_pak_rig_rest_rq is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_rest_rq)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const f32'");
-    // [spec/render_spec.toml:2508] lila_pak_rig_influences
+        @compileError("host ABI drift [spec/render_spec.toml:2528]: lila_pak_rig_rest_rq is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_rest_rq)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const f32'");
+    // [spec/render_spec.toml:2535] lila_pak_rig_influences
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_rig_influences)), "fn (u32) callconv(.c) ?[*]const pak.RigInfluence"))
-        @compileError("host ABI drift [spec/render_spec.toml:2508]: lila_pak_rig_influences is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_influences)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const pak.RigInfluence'");
-    // [spec/render_spec.toml:2515] lila_pak_error_name
+        @compileError("host ABI drift [spec/render_spec.toml:2535]: lila_pak_rig_influences is '" ++ @typeName(@TypeOf(lila_c.lila_pak_rig_influences)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const pak.RigInfluence'");
+    // [spec/render_spec.toml:2542] lila_pak_error_name
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_pak_error_name)), "fn (i32, [*]u8, u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2515]: lila_pak_error_name is '" ++ @typeName(@TypeOf(lila_c.lila_pak_error_name)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, [*]u8, u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2522] lila_history_start
+        @compileError("host ABI drift [spec/render_spec.toml:2542]: lila_pak_error_name is '" ++ @typeName(@TypeOf(lila_c.lila_pak_error_name)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, [*]u8, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2549] lila_history_start
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_history_start)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2522]: lila_history_start is '" ++ @typeName(@TypeOf(lila_c.lila_history_start)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2528] lila_history_stop
+        @compileError("host ABI drift [spec/render_spec.toml:2549]: lila_history_start is '" ++ @typeName(@TypeOf(lila_c.lila_history_start)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2555] lila_history_stop
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_history_stop)), "fn () callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2528]: lila_history_stop is '" ++ @typeName(@TypeOf(lila_c.lila_history_stop)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
-    // [spec/render_spec.toml:2534] lila_history_begin
+        @compileError("host ABI drift [spec/render_spec.toml:2555]: lila_history_stop is '" ++ @typeName(@TypeOf(lila_c.lila_history_stop)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
+    // [spec/render_spec.toml:2561] lila_history_begin
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_history_begin)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2534]: lila_history_begin is '" ++ @typeName(@TypeOf(lila_c.lila_history_begin)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2540] lila_history_frames
+        @compileError("host ABI drift [spec/render_spec.toml:2561]: lila_history_begin is '" ++ @typeName(@TypeOf(lila_c.lila_history_begin)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2567] lila_history_frames
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_history_frames)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2540]: lila_history_frames is '" ++ @typeName(@TypeOf(lila_c.lila_history_frames)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2546] lila_history_seek
+        @compileError("host ABI drift [spec/render_spec.toml:2567]: lila_history_frames is '" ++ @typeName(@TypeOf(lila_c.lila_history_frames)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2573] lila_history_seek
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_history_seek)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2546]: lila_history_seek is '" ++ @typeName(@TypeOf(lila_c.lila_history_seek)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2552] lila_sprite_count
+        @compileError("host ABI drift [spec/render_spec.toml:2573]: lila_history_seek is '" ++ @typeName(@TypeOf(lila_c.lila_history_seek)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2579] lila_sprite_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_sprite_count)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2552]: lila_sprite_count is '" ++ @typeName(@TypeOf(lila_c.lila_sprite_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2559] lila_sprite_vert_count
+        @compileError("host ABI drift [spec/render_spec.toml:2579]: lila_sprite_count is '" ++ @typeName(@TypeOf(lila_c.lila_sprite_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2586] lila_sprite_vert_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_sprite_vert_count)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2559]: lila_sprite_vert_count is '" ++ @typeName(@TypeOf(lila_c.lila_sprite_vert_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2565] lila_sprite_verts
+        @compileError("host ABI drift [spec/render_spec.toml:2586]: lila_sprite_vert_count is '" ++ @typeName(@TypeOf(lila_c.lila_sprite_vert_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2592] lila_sprite_verts
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_sprite_verts)), "fn (u32) callconv(.c) ?[*]const u8"))
-        @compileError("host ABI drift [spec/render_spec.toml:2565]: lila_sprite_verts is '" ++ @typeName(@TypeOf(lila_c.lila_sprite_verts)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u8'");
-    // [spec/render_spec.toml:2571] lila_texture_install
+        @compileError("host ABI drift [spec/render_spec.toml:2592]: lila_sprite_verts is '" ++ @typeName(@TypeOf(lila_c.lila_sprite_verts)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) ?[*]const u8'");
+    // [spec/render_spec.toml:2598] lila_texture_install
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_texture_install)), "fn (u16, u16, u16, u16, u16) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2571]: lila_texture_install is '" ++ @typeName(@TypeOf(lila_c.lila_texture_install)) ++ "' in lila_c.zig but the manifest pins 'fn (u16, u16, u16, u16, u16) callconv(.c) i32'");
-    // [spec/render_spec.toml:2577] lila_texture_rect
+        @compileError("host ABI drift [spec/render_spec.toml:2598]: lila_texture_install is '" ++ @typeName(@TypeOf(lila_c.lila_texture_install)) ++ "' in lila_c.zig but the manifest pins 'fn (u16, u16, u16, u16, u16) callconv(.c) i32'");
+    // [spec/render_spec.toml:2604] lila_texture_rect
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_texture_rect)), "fn (u16, [*]u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2577]: lila_texture_rect is '" ++ @typeName(@TypeOf(lila_c.lila_texture_rect)) ++ "' in lila_c.zig but the manifest pins 'fn (u16, [*]u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2584] lila_texture_count
+        @compileError("host ABI drift [spec/render_spec.toml:2604]: lila_texture_rect is '" ++ @typeName(@TypeOf(lila_c.lila_texture_rect)) ++ "' in lila_c.zig but the manifest pins 'fn (u16, [*]u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2611] lila_texture_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_texture_count)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2584]: lila_texture_count is '" ++ @typeName(@TypeOf(lila_c.lila_texture_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2590] lila_texture_clear
+        @compileError("host ABI drift [spec/render_spec.toml:2611]: lila_texture_count is '" ++ @typeName(@TypeOf(lila_c.lila_texture_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2617] lila_texture_clear
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_texture_clear)), "fn () callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2590]: lila_texture_clear is '" ++ @typeName(@TypeOf(lila_c.lila_texture_clear)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
-    // [spec/render_spec.toml:2597] lila_table_count
+        @compileError("host ABI drift [spec/render_spec.toml:2617]: lila_texture_clear is '" ++ @typeName(@TypeOf(lila_c.lila_texture_clear)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
+    // [spec/render_spec.toml:2624] lila_table_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_table_count)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2597]: lila_table_count is '" ++ @typeName(@TypeOf(lila_c.lila_table_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2604] lila_table_get
+        @compileError("host ABI drift [spec/render_spec.toml:2624]: lila_table_count is '" ++ @typeName(@TypeOf(lila_c.lila_table_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2631] lila_table_get
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_table_get)), "fn (u16, u16, [*]u16) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2604]: lila_table_get is '" ++ @typeName(@TypeOf(lila_c.lila_table_get)) ++ "' in lila_c.zig but the manifest pins 'fn (u16, u16, [*]u16) callconv(.c) i32'");
-    // [spec/render_spec.toml:2611] lila_table_set
+        @compileError("host ABI drift [spec/render_spec.toml:2631]: lila_table_get is '" ++ @typeName(@TypeOf(lila_c.lila_table_get)) ++ "' in lila_c.zig but the manifest pins 'fn (u16, u16, [*]u16) callconv(.c) i32'");
+    // [spec/render_spec.toml:2638] lila_table_set
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_table_set)), "fn (u16, u16, u16) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2611]: lila_table_set is '" ++ @typeName(@TypeOf(lila_c.lila_table_set)) ++ "' in lila_c.zig but the manifest pins 'fn (u16, u16, u16) callconv(.c) i32'");
-    // [spec/render_spec.toml:2618] lila_table_misses
+        @compileError("host ABI drift [spec/render_spec.toml:2638]: lila_table_set is '" ++ @typeName(@TypeOf(lila_c.lila_table_set)) ++ "' in lila_c.zig but the manifest pins 'fn (u16, u16, u16) callconv(.c) i32'");
+    // [spec/render_spec.toml:2645] lila_table_misses
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_table_misses)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2618]: lila_table_misses is '" ++ @typeName(@TypeOf(lila_c.lila_table_misses)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2625] lila_loc_count
+        @compileError("host ABI drift [spec/render_spec.toml:2645]: lila_table_misses is '" ++ @typeName(@TypeOf(lila_c.lila_table_misses)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2652] lila_loc_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_loc_count)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2625]: lila_loc_count is '" ++ @typeName(@TypeOf(lila_c.lila_loc_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2632] lila_loc_get
+        @compileError("host ABI drift [spec/render_spec.toml:2652]: lila_loc_count is '" ++ @typeName(@TypeOf(lila_c.lila_loc_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2659] lila_loc_get
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_loc_get)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2632]: lila_loc_get is '" ++ @typeName(@TypeOf(lila_c.lila_loc_get)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2639] lila_loc_set
+        @compileError("host ABI drift [spec/render_spec.toml:2659]: lila_loc_get is '" ++ @typeName(@TypeOf(lila_c.lila_loc_get)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2666] lila_loc_set
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_loc_set)), "fn (u8) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2639]: lila_loc_set is '" ++ @typeName(@TypeOf(lila_c.lila_loc_set)) ++ "' in lila_c.zig but the manifest pins 'fn (u8) callconv(.c) i32'");
-    // [spec/render_spec.toml:2646] lila_audio_fill
+        @compileError("host ABI drift [spec/render_spec.toml:2666]: lila_loc_set is '" ++ @typeName(@TypeOf(lila_c.lila_loc_set)) ++ "' in lila_c.zig but the manifest pins 'fn (u8) callconv(.c) i32'");
+    // [spec/render_spec.toml:2673] lila_audio_fill
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_audio_fill)), "fn ([*]i16, usize) callconv(.c) usize"))
-        @compileError("host ABI drift [spec/render_spec.toml:2646]: lila_audio_fill is '" ++ @typeName(@TypeOf(lila_c.lila_audio_fill)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]i16, usize) callconv(.c) usize'");
-    // [spec/render_spec.toml:2654] lila_entity_types
+        @compileError("host ABI drift [spec/render_spec.toml:2673]: lila_audio_fill is '" ++ @typeName(@TypeOf(lila_c.lila_audio_fill)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]i16, usize) callconv(.c) usize'");
+    // [spec/render_spec.toml:2681] lila_entity_types
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_entity_types)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2654]: lila_entity_types is '" ++ @typeName(@TypeOf(lila_c.lila_entity_types)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2661] lila_entity_count
+        @compileError("host ABI drift [spec/render_spec.toml:2681]: lila_entity_types is '" ++ @typeName(@TypeOf(lila_c.lila_entity_types)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2688] lila_entity_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_entity_count)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2661]: lila_entity_count is '" ++ @typeName(@TypeOf(lila_c.lila_entity_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2668] lila_live_ents
+        @compileError("host ABI drift [spec/render_spec.toml:2688]: lila_entity_count is '" ++ @typeName(@TypeOf(lila_c.lila_entity_count)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2695] lila_live_ents
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_live_ents)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2668]: lila_live_ents is '" ++ @typeName(@TypeOf(lila_c.lila_live_ents)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2675] lila_tf_count
+        @compileError("host ABI drift [spec/render_spec.toml:2695]: lila_live_ents is '" ++ @typeName(@TypeOf(lila_c.lila_live_ents)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2702] lila_tf_count
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_tf_count)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2675]: lila_tf_count is '" ++ @typeName(@TypeOf(lila_c.lila_tf_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2683] lila_tf_ent
+        @compileError("host ABI drift [spec/render_spec.toml:2702]: lila_tf_count is '" ++ @typeName(@TypeOf(lila_c.lila_tf_count)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2710] lila_tf_ent
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_tf_ent)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2683]: lila_tf_ent is '" ++ @typeName(@TypeOf(lila_c.lila_tf_ent)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2690] lila_tf_off
+        @compileError("host ABI drift [spec/render_spec.toml:2710]: lila_tf_ent is '" ++ @typeName(@TypeOf(lila_c.lila_tf_ent)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2717] lila_tf_off
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_tf_off)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2690]: lila_tf_off is '" ++ @typeName(@TypeOf(lila_c.lila_tf_off)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2698] lila_tf_bits
+        @compileError("host ABI drift [spec/render_spec.toml:2717]: lila_tf_off is '" ++ @typeName(@TypeOf(lila_c.lila_tf_off)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2725] lila_tf_bits
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_tf_bits)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2698]: lila_tf_bits is '" ++ @typeName(@TypeOf(lila_c.lila_tf_bits)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2706] lila_tf_vt
+        @compileError("host ABI drift [spec/render_spec.toml:2725]: lila_tf_bits is '" ++ @typeName(@TypeOf(lila_c.lila_tf_bits)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2733] lila_tf_vt
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_tf_vt)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2706]: lila_tf_vt is '" ++ @typeName(@TypeOf(lila_c.lila_tf_vt)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2714] lila_tf_cold
+        @compileError("host ABI drift [spec/render_spec.toml:2733]: lila_tf_vt is '" ++ @typeName(@TypeOf(lila_c.lila_tf_vt)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2741] lila_tf_cold
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_tf_cold)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2714]: lila_tf_cold is '" ++ @typeName(@TypeOf(lila_c.lila_tf_cold)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2722] lila_next_live
+        @compileError("host ABI drift [spec/render_spec.toml:2741]: lila_tf_cold is '" ++ @typeName(@TypeOf(lila_c.lila_tf_cold)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2749] lila_next_live
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_next_live)), "fn (u32, u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2722]: lila_next_live is '" ++ @typeName(@TypeOf(lila_c.lila_next_live)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2730] lila_gen
+        @compileError("host ABI drift [spec/render_spec.toml:2749]: lila_next_live is '" ++ @typeName(@TypeOf(lila_c.lila_next_live)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2757] lila_gen
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_gen)), "fn (u32, u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2730]: lila_gen is '" ++ @typeName(@TypeOf(lila_c.lila_gen)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2737] lila_make_handle
+        @compileError("host ABI drift [spec/render_spec.toml:2757]: lila_gen is '" ++ @typeName(@TypeOf(lila_c.lila_gen)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2764] lila_make_handle
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_make_handle)), "fn (u32, u32) callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2737]: lila_make_handle is '" ++ @typeName(@TypeOf(lila_c.lila_make_handle)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32) callconv(.c) u32'");
-    // [spec/render_spec.toml:2745] lila_field_read
+        @compileError("host ABI drift [spec/render_spec.toml:2764]: lila_make_handle is '" ++ @typeName(@TypeOf(lila_c.lila_make_handle)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32) callconv(.c) u32'");
+    // [spec/render_spec.toml:2772] lila_field_read
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_field_read)), "fn (u32, u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2745]: lila_field_read is '" ++ @typeName(@TypeOf(lila_c.lila_field_read)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2753] lila_field_write
+        @compileError("host ABI drift [spec/render_spec.toml:2772]: lila_field_read is '" ++ @typeName(@TypeOf(lila_c.lila_field_read)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2780] lila_field_write
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_field_write)), "fn (u32, u32, i32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2753]: lila_field_write is '" ++ @typeName(@TypeOf(lila_c.lila_field_write)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32, i32) callconv(.c) void'");
-    // [spec/render_spec.toml:2760] lila_global_read
+        @compileError("host ABI drift [spec/render_spec.toml:2780]: lila_field_write is '" ++ @typeName(@TypeOf(lila_c.lila_field_write)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, u32, i32) callconv(.c) void'");
+    // [spec/render_spec.toml:2787] lila_global_read
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_global_read)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2760]: lila_global_read is '" ++ @typeName(@TypeOf(lila_c.lila_global_read)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2768] lila_global_write
+        @compileError("host ABI drift [spec/render_spec.toml:2787]: lila_global_read is '" ++ @typeName(@TypeOf(lila_c.lila_global_read)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2795] lila_global_write
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_global_write)), "fn (u32, i32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2768]: lila_global_write is '" ++ @typeName(@TypeOf(lila_c.lila_global_write)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, i32) callconv(.c) void'");
-    // [spec/render_spec.toml:2775] lila_ent_pull
+        @compileError("host ABI drift [spec/render_spec.toml:2795]: lila_global_write is '" ++ @typeName(@TypeOf(lila_c.lila_global_write)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, i32) callconv(.c) void'");
+    // [spec/render_spec.toml:2802] lila_ent_pull
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_ent_pull)), "fn (u32, [*]const u16, u32, [*]u8, u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2775]: lila_ent_pull is '" ++ @typeName(@TypeOf(lila_c.lila_ent_pull)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]const u16, u32, [*]u8, u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2782] lila_overlay_layout_hash
+        @compileError("host ABI drift [spec/render_spec.toml:2802]: lila_ent_pull is '" ++ @typeName(@TypeOf(lila_c.lila_ent_pull)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]const u16, u32, [*]u8, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2809] lila_overlay_layout_hash
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_overlay_layout_hash)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2782]: lila_overlay_layout_hash is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_layout_hash)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:2790] lila_overlay_row_bytes
+        @compileError("host ABI drift [spec/render_spec.toml:2809]: lila_overlay_layout_hash is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_layout_hash)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:2817] lila_overlay_row_bytes
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_overlay_row_bytes)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2790]: lila_overlay_row_bytes is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_row_bytes)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2798] lila_overlay_install
+        @compileError("host ABI drift [spec/render_spec.toml:2817]: lila_overlay_row_bytes is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_row_bytes)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2825] lila_overlay_install
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_overlay_install)), "fn (u32, [*]u8, u32, u32, u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2798]: lila_overlay_install is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_install)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]u8, u32, u32, u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2806] lila_overlay_flush
+        @compileError("host ABI drift [spec/render_spec.toml:2825]: lila_overlay_install is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_install)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]u8, u32, u32, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2833] lila_overlay_flush
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_overlay_flush)), "fn () callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2806]: lila_overlay_flush is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_flush)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
-    // [spec/render_spec.toml:2814] lila_overlay_tick
+        @compileError("host ABI drift [spec/render_spec.toml:2833]: lila_overlay_flush is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_flush)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
+    // [spec/render_spec.toml:2841] lila_overlay_tick
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_overlay_tick)), "fn () callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2814]: lila_overlay_tick is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_tick)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
-    // [spec/render_spec.toml:2822] lila_tick_pipeline
+        @compileError("host ABI drift [spec/render_spec.toml:2841]: lila_overlay_tick is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_tick)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
+    // [spec/render_spec.toml:2849] lila_tick_pipeline
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_tick_pipeline)), "fn (?[*]u8, u32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2822]: lila_tick_pipeline is '" ++ @typeName(@TypeOf(lila_c.lila_tick_pipeline)) ++ "' in lila_c.zig but the manifest pins 'fn (?[*]u8, u32) callconv(.c) void'");
-    // [spec/render_spec.toml:2830] lila_overlay_written
+        @compileError("host ABI drift [spec/render_spec.toml:2849]: lila_tick_pipeline is '" ++ @typeName(@TypeOf(lila_c.lila_tick_pipeline)) ++ "' in lila_c.zig but the manifest pins 'fn (?[*]u8, u32) callconv(.c) void'");
+    // [spec/render_spec.toml:2857] lila_overlay_written
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_overlay_written)), "fn (u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2830]: lila_overlay_written is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_written)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2838] lila_overlay_spawn_from
+        @compileError("host ABI drift [spec/render_spec.toml:2857]: lila_overlay_written is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_written)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2865] lila_overlay_spawn_from
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_overlay_spawn_from)), "fn (u32, [*]const u8, u32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2838]: lila_overlay_spawn_from is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_spawn_from)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]const u8, u32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2846] lila_sram_ptr
+        @compileError("host ABI drift [spec/render_spec.toml:2865]: lila_overlay_spawn_from is '" ++ @typeName(@TypeOf(lila_c.lila_overlay_spawn_from)) ++ "' in lila_c.zig but the manifest pins 'fn (u32, [*]const u8, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2873] lila_sram_ptr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_sram_ptr)), "fn () callconv(.c) [*]u8"))
-        @compileError("host ABI drift [spec/render_spec.toml:2846]: lila_sram_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_sram_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]u8'");
-    // [spec/render_spec.toml:2854] lila_sram_size
+        @compileError("host ABI drift [spec/render_spec.toml:2873]: lila_sram_ptr is '" ++ @typeName(@TypeOf(lila_c.lila_sram_ptr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) [*]u8'");
+    // [spec/render_spec.toml:2881] lila_sram_size
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_sram_size)), "fn () callconv(.c) usize"))
-        @compileError("host ABI drift [spec/render_spec.toml:2854]: lila_sram_size is '" ++ @typeName(@TypeOf(lila_c.lila_sram_size)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) usize'");
-    // [spec/render_spec.toml:2861] lila_sram_dirty
+        @compileError("host ABI drift [spec/render_spec.toml:2881]: lila_sram_size is '" ++ @typeName(@TypeOf(lila_c.lila_sram_size)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) usize'");
+    // [spec/render_spec.toml:2888] lila_sram_dirty
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_sram_dirty)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2861]: lila_sram_dirty is '" ++ @typeName(@TypeOf(lila_c.lila_sram_dirty)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2868] lila_cap_types
+        @compileError("host ABI drift [spec/render_spec.toml:2888]: lila_sram_dirty is '" ++ @typeName(@TypeOf(lila_c.lila_sram_dirty)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2895] lila_cap_types
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_cap_types)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2868]: lila_cap_types is '" ++ @typeName(@TypeOf(lila_c.lila_cap_types)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2875] lila_cap_ent
+        @compileError("host ABI drift [spec/render_spec.toml:2895]: lila_cap_types is '" ++ @typeName(@TypeOf(lila_c.lila_cap_types)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2902] lila_cap_ent
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_cap_ent)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2875]: lila_cap_ent is '" ++ @typeName(@TypeOf(lila_c.lila_cap_ent)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2882] lila_cap_verts
+        @compileError("host ABI drift [spec/render_spec.toml:2902]: lila_cap_ent is '" ++ @typeName(@TypeOf(lila_c.lila_cap_ent)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2909] lila_cap_verts
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_cap_verts)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2882]: lila_cap_verts is '" ++ @typeName(@TypeOf(lila_c.lila_cap_verts)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2889] lila_cap_instr
+        @compileError("host ABI drift [spec/render_spec.toml:2909]: lila_cap_verts is '" ++ @typeName(@TypeOf(lila_c.lila_cap_verts)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2916] lila_cap_instr
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_cap_instr)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2889]: lila_cap_instr is '" ++ @typeName(@TypeOf(lila_c.lila_cap_instr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2896] lila_screen_w
+        @compileError("host ABI drift [spec/render_spec.toml:2916]: lila_cap_instr is '" ++ @typeName(@TypeOf(lila_c.lila_cap_instr)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2923] lila_screen_w
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_screen_w)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2896]: lila_screen_w is '" ++ @typeName(@TypeOf(lila_c.lila_screen_w)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2904] lila_screen_h
+        @compileError("host ABI drift [spec/render_spec.toml:2923]: lila_screen_w is '" ++ @typeName(@TypeOf(lila_c.lila_screen_w)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2931] lila_screen_h
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_screen_h)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2904]: lila_screen_h is '" ++ @typeName(@TypeOf(lila_c.lila_screen_h)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2911] lila_world_w
+        @compileError("host ABI drift [spec/render_spec.toml:2931]: lila_screen_h is '" ++ @typeName(@TypeOf(lila_c.lila_screen_h)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2938] lila_world_w
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_world_w)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2911]: lila_world_w is '" ++ @typeName(@TypeOf(lila_c.lila_world_w)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2919] lila_world_h
+        @compileError("host ABI drift [spec/render_spec.toml:2938]: lila_world_w is '" ++ @typeName(@TypeOf(lila_c.lila_world_w)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2946] lila_world_h
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_world_h)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2919]: lila_world_h is '" ++ @typeName(@TypeOf(lila_c.lila_world_h)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2926] lila_last_error
+        @compileError("host ABI drift [spec/render_spec.toml:2946]: lila_world_h is '" ++ @typeName(@TypeOf(lila_c.lila_world_h)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2953] lila_last_error
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_last_error)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2926]: lila_last_error is '" ++ @typeName(@TypeOf(lila_c.lila_last_error)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2933] lila_stream_dropped
+        @compileError("host ABI drift [spec/render_spec.toml:2953]: lila_last_error is '" ++ @typeName(@TypeOf(lila_c.lila_last_error)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2960] lila_stream_dropped
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_stream_dropped)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2933]: lila_stream_dropped is '" ++ @typeName(@TypeOf(lila_c.lila_stream_dropped)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2940] lila_spawn_denied
+        @compileError("host ABI drift [spec/render_spec.toml:2960]: lila_stream_dropped is '" ++ @typeName(@TypeOf(lila_c.lila_stream_dropped)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2967] lila_spawn_denied
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_spawn_denied)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2940]: lila_spawn_denied is '" ++ @typeName(@TypeOf(lila_c.lila_spawn_denied)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:2947] lila_set_breakpoint
+        @compileError("host ABI drift [spec/render_spec.toml:2967]: lila_spawn_denied is '" ++ @typeName(@TypeOf(lila_c.lila_spawn_denied)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:2974] lila_set_breakpoint
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_set_breakpoint)), "fn (i32, i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2947]: lila_set_breakpoint is '" ++ @typeName(@TypeOf(lila_c.lila_set_breakpoint)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2954] lila_clear_breakpoint
+        @compileError("host ABI drift [spec/render_spec.toml:2974]: lila_set_breakpoint is '" ++ @typeName(@TypeOf(lila_c.lila_set_breakpoint)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2981] lila_clear_breakpoint
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_clear_breakpoint)), "fn (i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2954]: lila_clear_breakpoint is '" ++ @typeName(@TypeOf(lila_c.lila_clear_breakpoint)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2961] lila_clear_all_breakpoints
+        @compileError("host ABI drift [spec/render_spec.toml:2981]: lila_clear_breakpoint is '" ++ @typeName(@TypeOf(lila_c.lila_clear_breakpoint)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:2988] lila_clear_all_breakpoints
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_clear_all_breakpoints)), "fn () callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2961]: lila_clear_all_breakpoints is '" ++ @typeName(@TypeOf(lila_c.lila_clear_all_breakpoints)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
-    // [spec/render_spec.toml:2968] lila_check_breakpoint_hit
+        @compileError("host ABI drift [spec/render_spec.toml:2988]: lila_clear_all_breakpoints is '" ++ @typeName(@TypeOf(lila_c.lila_clear_all_breakpoints)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) void'");
+    // [spec/render_spec.toml:2995] lila_check_breakpoint_hit
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_check_breakpoint_hit)), "fn (i32, i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2968]: lila_check_breakpoint_hit is '" ++ @typeName(@TypeOf(lila_c.lila_check_breakpoint_hit)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2975] lila_inspect_local
+        @compileError("host ABI drift [spec/render_spec.toml:2995]: lila_check_breakpoint_hit is '" ++ @typeName(@TypeOf(lila_c.lila_check_breakpoint_hit)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:3002] lila_inspect_local
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_inspect_local)), "fn (i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2975]: lila_inspect_local is '" ++ @typeName(@TypeOf(lila_c.lila_inspect_local)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2982] lila_write_local
+        @compileError("host ABI drift [spec/render_spec.toml:3002]: lila_inspect_local is '" ++ @typeName(@TypeOf(lila_c.lila_inspect_local)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:3009] lila_write_local
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_write_local)), "fn (i32, i32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2982]: lila_write_local is '" ++ @typeName(@TypeOf(lila_c.lila_write_local)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) void'");
-    // [spec/render_spec.toml:2989] lila_inspect_global
+        @compileError("host ABI drift [spec/render_spec.toml:3009]: lila_write_local is '" ++ @typeName(@TypeOf(lila_c.lila_write_local)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) void'");
+    // [spec/render_spec.toml:3016] lila_inspect_global
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_inspect_global)), "fn (i32) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:2989]: lila_inspect_global is '" ++ @typeName(@TypeOf(lila_c.lila_inspect_global)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
-    // [spec/render_spec.toml:2996] lila_write_global
+        @compileError("host ABI drift [spec/render_spec.toml:3016]: lila_inspect_global is '" ++ @typeName(@TypeOf(lila_c.lila_inspect_global)) ++ "' in lila_c.zig but the manifest pins 'fn (i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:3023] lila_write_global
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_write_global)), "fn (i32, i32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:2996]: lila_write_global is '" ++ @typeName(@TypeOf(lila_c.lila_write_global)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) void'");
-    // [spec/render_spec.toml:3003] lila_trace_set_callback
+        @compileError("host ABI drift [spec/render_spec.toml:3023]: lila_write_global is '" ++ @typeName(@TypeOf(lila_c.lila_write_global)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32) callconv(.c) void'");
+    // [spec/render_spec.toml:3030] lila_trace_set_callback
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_trace_set_callback)), "fn (?*const fn (i32, [*]const u8, usize, u64) void) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:3003]: lila_trace_set_callback is '" ++ @typeName(@TypeOf(lila_c.lila_trace_set_callback)) ++ "' in lila_c.zig but the manifest pins 'fn (?*const fn (i32, [*]const u8, usize, u64) void) callconv(.c) void'");
-    // [spec/render_spec.toml:3010] lila_trace_begin
+        @compileError("host ABI drift [spec/render_spec.toml:3030]: lila_trace_set_callback is '" ++ @typeName(@TypeOf(lila_c.lila_trace_set_callback)) ++ "' in lila_c.zig but the manifest pins 'fn (?*const fn (i32, [*]const u8, usize, u64) void) callconv(.c) void'");
+    // [spec/render_spec.toml:3037] lila_trace_begin
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_trace_begin)), "fn ([*]const u8, usize) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:3010]: lila_trace_begin is '" ++ @typeName(@TypeOf(lila_c.lila_trace_begin)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) void'");
-    // [spec/render_spec.toml:3017] lila_trace_end
+        @compileError("host ABI drift [spec/render_spec.toml:3037]: lila_trace_begin is '" ++ @typeName(@TypeOf(lila_c.lila_trace_begin)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) void'");
+    // [spec/render_spec.toml:3044] lila_trace_end
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_trace_end)), "fn ([*]const u8, usize) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:3017]: lila_trace_end is '" ++ @typeName(@TypeOf(lila_c.lila_trace_end)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) void'");
-    // [spec/render_spec.toml:3024] lila_trace_instant
+        @compileError("host ABI drift [spec/render_spec.toml:3044]: lila_trace_end is '" ++ @typeName(@TypeOf(lila_c.lila_trace_end)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) void'");
+    // [spec/render_spec.toml:3051] lila_trace_instant
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_trace_instant)), "fn ([*]const u8, usize) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:3024]: lila_trace_instant is '" ++ @typeName(@TypeOf(lila_c.lila_trace_instant)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) void'");
-    // [spec/render_spec.toml:3031] lila_trace_drain
+        @compileError("host ABI drift [spec/render_spec.toml:3051]: lila_trace_instant is '" ++ @typeName(@TypeOf(lila_c.lila_trace_instant)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) void'");
+    // [spec/render_spec.toml:3058] lila_trace_drain
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_trace_drain)), "fn ([*]u8, usize) callconv(.c) usize"))
-        @compileError("host ABI drift [spec/render_spec.toml:3031]: lila_trace_drain is '" ++ @typeName(@TypeOf(lila_c.lila_trace_drain)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]u8, usize) callconv(.c) usize'");
-    // [spec/render_spec.toml:3038] lila_step
+        @compileError("host ABI drift [spec/render_spec.toml:3058]: lila_trace_drain is '" ++ @typeName(@TypeOf(lila_c.lila_trace_drain)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]u8, usize) callconv(.c) usize'");
+    // [spec/render_spec.toml:3065] lila_step
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_step)), "fn () callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:3038]: lila_step is '" ++ @typeName(@TypeOf(lila_c.lila_step)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
-    // [spec/render_spec.toml:3046] lila_aot_install
+        @compileError("host ABI drift [spec/render_spec.toml:3065]: lila_step is '" ++ @typeName(@TypeOf(lila_c.lila_step)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:3073] lila_aot_install
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_aot_bridge.lila_aot_install)), "fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32) callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:3046]: lila_aot_install is '" ++ @typeName(@TypeOf(lila_aot_bridge.lila_aot_install)) ++ "' in lila_aot_bridge.zig but the manifest pins 'fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32) callconv(.c) void'");
-    // [spec/render_spec.toml:3055] lila_aot_install_for_cart
+        @compileError("host ABI drift [spec/render_spec.toml:3073]: lila_aot_install is '" ++ @typeName(@TypeOf(lila_aot_bridge.lila_aot_install)) ++ "' in lila_aot_bridge.zig but the manifest pins 'fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32) callconv(.c) void'");
+    // [spec/render_spec.toml:3082] lila_aot_install_for_cart
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_aot_bridge.lila_aot_install_for_cart)), "fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32, u64) callconv(.c) i32"))
-        @compileError("host ABI drift [spec/render_spec.toml:3055]: lila_aot_install_for_cart is '" ++ @typeName(@TypeOf(lila_aot_bridge.lila_aot_install_for_cart)) ++ "' in lila_aot_bridge.zig but the manifest pins 'fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32, u64) callconv(.c) i32'");
-    // [spec/render_spec.toml:3064] lila_aot_installed
+        @compileError("host ABI drift [spec/render_spec.toml:3082]: lila_aot_install_for_cart is '" ++ @typeName(@TypeOf(lila_aot_bridge.lila_aot_install_for_cart)) ++ "' in lila_aot_bridge.zig but the manifest pins 'fn ([*]const ?*const fn (*lila_aot_bridge.LilaState) callconv(.c) void, u32, u64) callconv(.c) i32'");
+    // [spec/render_spec.toml:3091] lila_aot_installed
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_aot_bridge.lila_aot_installed)), "fn () callconv(.c) u32"))
-        @compileError("host ABI drift [spec/render_spec.toml:3064]: lila_aot_installed is '" ++ @typeName(@TypeOf(lila_aot_bridge.lila_aot_installed)) ++ "' in lila_aot_bridge.zig but the manifest pins 'fn () callconv(.c) u32'");
-    // [spec/render_spec.toml:3073] lila_aot_uninstall
+        @compileError("host ABI drift [spec/render_spec.toml:3091]: lila_aot_installed is '" ++ @typeName(@TypeOf(lila_aot_bridge.lila_aot_installed)) ++ "' in lila_aot_bridge.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:3100] lila_aot_uninstall
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_aot_bridge.lila_aot_uninstall)), "fn () callconv(.c) void"))
-        @compileError("host ABI drift [spec/render_spec.toml:3073]: lila_aot_uninstall is '" ++ @typeName(@TypeOf(lila_aot_bridge.lila_aot_uninstall)) ++ "' in lila_aot_bridge.zig but the manifest pins 'fn () callconv(.c) void'");
+        @compileError("host ABI drift [spec/render_spec.toml:3100]: lila_aot_uninstall is '" ++ @typeName(@TypeOf(lila_aot_bridge.lila_aot_uninstall)) ++ "' in lila_aot_bridge.zig but the manifest pins 'fn () callconv(.c) void'");
 }
 
 // ---------------------------------------------------------------------------

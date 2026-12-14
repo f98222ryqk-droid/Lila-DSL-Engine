@@ -383,6 +383,10 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--corrupt-road-colour")) {
             // the gate's lever: every road row colour moves 8 codes
             @import("turbo_boot.zig").corrupt_road_colour = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-glyph")) {
+            // v95 the gate's lever: every HUD glyph row still lands, with NO
+            // ink in its bits — the text arm must draw nothing
+            @import("turbo_boot.zig").corrupt_glyph = true;
 
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;

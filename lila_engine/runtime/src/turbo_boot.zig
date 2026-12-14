@@ -31,6 +31,10 @@ const c = @import("core.zig");
 const dl = @import("drawlist.zig");
 const octa = @import("octa_normal.zig");
 const gen = @import("turbo_rush_render.zig");
+// v95: the HUD's glyph table is the ENGINE's one 5x7 font (engine.zig's
+// glyph5x7) — this module holds no font of its own.
+const eng = @import("engine.zig");
+const ent = @import("entity.zig");
 
 pub const BOOT_LINE = "boot: Mosaic modern plane — turbo_rush (3D rows + analytic shading, no discs)";
 
@@ -101,6 +105,20 @@ pub var last_box: u32 = 0;
 pub var last_capsule: u32 = 0;
 pub var last_sphere: u32 = 0;
 pub var last_mesh: u32 = 0;
+
+// ---- v95: the HUD's text rows (the modern plane's glyph arm) ----
+/// rows the HUD submitted this frame (one per inked glyph) and the glyphs
+/// they carry — module statics, never hashed, printed by the runner.
+pub var hud_rows: u32 = 0;
+pub var hud_glyphs: u32 = 0;
+/// the gate's lever: every glyph row is still submitted, with NO ink in its
+/// bits, so the text arm must draw nothing and the HUD pixel check must fail.
+pub var corrupt_glyph: bool = false;
+/// the HUD's colours — the gate checks these exact bytes in the PPM.
+pub const HUD_WHITE: u32 = 0xFFFFFFFF;
+/// the row's colour packet is 0xRRGGBBAA (the world's rows pack it the same
+/// way), so this is the game's own #D23F amber with a full alpha.
+pub const HUD_ACCENT: u32 = 0xFFD23FFF;
 /// the shading-law probe's last reading (expected vs actual, in codes)
 pub var law_worst: u32 = 0;
 
@@ -260,6 +278,91 @@ fn distCam(x: f32, y: f32, z: f32) f32 {
     const dy = y - cam_pos[1];
     const dz = z - cam_pos[2];
     return @sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// ---------------------------------------------------------------------------
+// v95 — THE HUD'S TEXT ROWS (the modern plane's glyph arm)
+// ---------------------------------------------------------------------------
+
+/// One glyph as 35 bits: bit (row*5 + col) set means ink, col counted from
+/// the left. The table is the ENGINE's 5x7 font (engine.zig's glyph5x7, the
+/// same table the UI labels and the PPM writer already use) — there is no
+/// second font in this file, and no font in the emitted kernel.
+fn glyphBits(ch: u8) u64 {
+    const g = eng.glyph5x7(ch) orelse return 0;
+    var bits: u64 = 0;
+    var r: usize = 0;
+    while (r < 7) : (r += 1) {
+        var col: usize = 0;
+        while (col < 5) : (col += 1) {
+            if ((g[r] & (@as(u8, 1) << @intCast(4 - col))) != 0) {
+                bits |= @as(u64, 1) << @intCast(r * 5 + col);
+            }
+        }
+    }
+    return bits;
+}
+
+/// Append ONE glyph row (kind 6). The row carries the cell's top-left corner
+/// in screen pixels (cx, cy), the scale in pixels per font pixel (cz), the
+/// colour (rgba) and the 35 glyph bits (p0 = bits 0..31, p1's low 3 bits =
+/// bits 32..34). A blank glyph is not a row.
+fn pushGlyphRow(nr: *u32, ch: u8, x: f32, y: f32, s: f32, rgba: u32) void {
+    var bits = glyphBits(ch);
+    if (bits == 0 and !corrupt_glyph) return; // a space draws nothing
+    if (corrupt_glyph) bits = 0; // the lever: the row lands, its ink does not
+    if (nr.* >= MAX_ROWS) return;
+    var row: gen.MqRow = std.mem.zeroes(gen.MqRow);
+    row.kind = 6;
+    row.cx = x;
+    row.cy = y;
+    row.cz = s;
+    row.rgba = rgba;
+    row.p0 = @bitCast(@as(u32, @truncate(bits)));
+    row.p1 = @bitCast(@as(u32, @truncate(bits >> 32)) & 0x7);
+    rows[nr.*] = row;
+    nr.* += 1;
+    hud_glyphs += 1;
+}
+
+fn hudLine(nr: *u32, text: []const u8, x: f32, y: f32, s: f32, rgba: u32) void {
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        pushGlyphRow(nr, text[i], x + @as(f32, @floatFromInt(i)) * 6.0 * s, y, s, rgba);
+    }
+}
+
+fn firstGlobalTf() u32 {
+    var tf: u32 = 0;
+    while (tf < c.n_tfs) : (tf += 1) {
+        if (c.tfEnt(tf) == 0xFF) return tf;
+    }
+    return 0;
+}
+
+/// The speed the HUD prints: the sim's own `spdK` global (km/h), read by
+/// DECLARATION ORDER — turbo_rush_sim.lila's `global {}` block declares
+/// state, score, coinsGot, dist, topSpeed, best, t, roadScroll, spdU, spdK
+/// (spdK is the 10th). The boot prints the value it read (HUDG), so a drifted
+/// ordinal is visible, never silent.
+/// The global is Q24.8 `fixed`, so the printed number is the raw value / 256
+/// (e.g. f150 reads 30495 -> "KPH 119").
+fn hudSpeed() i32 {
+    return @divTrunc(ent.globalLoad(firstGlobalTf() + 9), 256);
+}
+
+/// The HUD: the frame number and the speed, top left, two lines.
+fn buildHudRows(nr0: u32) u32 {
+    var nr = nr0;
+    hud_glyphs = 0;
+    const s: f32 = 2.0;
+    const x0: f32 = 6.0;
+    var line: [24]u8 = undefined;
+    const l1 = std.fmt.bufPrint(&line, "FRAME {d}", .{cur_frame}) catch "FRAME";
+    hudLine(&nr, l1, x0, 6.0, s, HUD_WHITE);
+    const l2 = std.fmt.bufPrint(&line, "KPH {d}", .{hudSpeed()}) catch "KPH";
+    hudLine(&nr, l2, x0, 26.0, s, HUD_ACCENT);
+    return nr;
 }
 
 /// Build the frame's 64-byte rows. Each instance picks its arm from its own
@@ -456,6 +559,11 @@ fn buildRows() u32 {
             n, nr, tri_total, last_box, last_capsule, last_sphere, last_mesh,
         });
     }
+    // v95: the HUD — a frame number and the speed, top-left, one row per
+    // inked glyph, solved by the modern plane's glyph arm.
+    const nr_world = nr;
+    nr = buildHudRows(nr);
+    hud_rows = nr - nr_world;
     return nr;
 }
 
@@ -1082,9 +1190,30 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         bk[l2] = 0;
                         bri[l2] = 0xFFFFFFFF;
                     }
+                    // v95: the lanes' own pixel centres — the TEXT arm
+                    // tests the glyph cell against these, not the ray.
+                    var pixs: [gen.MQ_LANES][2]f32 = undefined;
+                    l2 = 0;
+                    while (l2 < gen.MQ_LANES) : (l2 += 1) {
+                        const xx = @min(x0 + @as(u32, @intCast(l2)), w - 1);
+                        pixs[l2] = .{ @as(f32, @floatFromInt(xx)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+                    }
                     var ri: u32 = 0;
                     while (ri < nr) : (ri += 1) {
-                        gen.mqKernel8(&rows[ri], cam, dirs, &words);
+                        // a glyph row misses every lane outside its cell rect,
+                        // so the call is skipped there (the same result, no
+                        // wasted work on the 15 HUD rows of every group)
+                        if (rows[ri].kind == 6) {
+                            const gs = rows[ri].cz;
+                            const ghx = rows[ri].cx + 5.0 * gs;
+                            const ghy = rows[ri].cy + 7.0 * gs;
+                            const lane_hi: u32 = @min(x0 + @as(u32, gen.MQ_LANES - 1), w - 1);
+                            if (@as(f32, @floatFromInt(x0)) >= ghx or
+                                @as(f32, @floatFromInt(lane_hi)) + 1.0 <= rows[ri].cx or
+                                @as(f32, @floatFromInt(y)) + 1.0 <= rows[ri].cy or
+                                @as(f32, @floatFromInt(y)) >= ghy) continue; // zig fmt: keep
+                        }
+                        gen.mqKernel8(&rows[ri], cam, dirs, pixs, &words);
                         const kk = rows[ri].kind;
                         l2 = 0;
                         while (l2 < gen.MQ_LANES) : (l2 += 1) {
@@ -1130,6 +1259,17 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                             }
                         }
                         if (dbg and x < 512 and y < 384) dbg_ids[@as(usize, y) * 512 + x] = bri[l2];
+                        // v95: a GLYPH hit is the HUD's colour, exactly —
+                        // no shading, no fog, no tone map (a HUD is not a lit
+                        // surface, and the gate names the exact bytes).
+                        if (bid[l2] != 0xFFFFFFFF and bk[l2] == 6) {
+                            const gcol = bc[l2];
+                            out[o + 0] = @truncate(gcol >> 24);
+                            out[o + 1] = @truncate(gcol >> 16);
+                            out[o + 2] = @truncate(gcol >> 8);
+                            out[o + 3] = 255;
+                            continue;
+                        }
                         if (bid[l2] == 0xFFFFFFFF) {
                             const vv = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(h));
                             br += SKY[0] * (1.15 - 0.25 * vv);
@@ -1260,6 +1400,11 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     }
     if (mesh_probe) meshProbe(cam, fwd, right, up, tan_hw, tan_hh, w, h, out, nr);
     if (row_probe_after and cur_frame == 0) rowColourProbe(nr);
+    if (dbg) {
+        std.debug.print("HUDG f={d} rows={d} glyphs={d} spdK={d} corrupt={} cell=({d},{d}) scale={d}\n", .{
+            cur_frame, hud_rows, hud_glyphs, hudSpeed(), corrupt_glyph, @as(u32, 6), @as(u32, 6), @as(u32, 2),
+        });
+    }
     drawHud(w, h, out);
     return nr;
 }

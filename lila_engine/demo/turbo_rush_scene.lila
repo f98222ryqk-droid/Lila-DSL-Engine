@@ -21,8 +21,11 @@ render #scene {
   prim capsule  wheels  (64);
   prim sphere   coins   (64);
   prim mesh     props   (128);
+  // v95: the HUD's 5x7 glyph cells (the modern plane's text arm) — one row
+  // per inked glyph, screen space, drawn last.
+  prim glyph    hud     (32);
   style: #toon;
-  max_prims: 896;
+  max_prims: 928;
   tile: 32;
 }
 

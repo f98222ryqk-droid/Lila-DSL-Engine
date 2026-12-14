@@ -503,9 +503,12 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
                     return Err(format!("spec/render_spec.toml:{}: primitive '{}' id {} outside 0..=255", e.line, e.name(), id));
                 }
                 let bin = e.str_field("bin_strategy").unwrap();
-                if !["exact_conic", "sphere_exact", "capsule_union", "box_hull"].contains(&bin) {
+                // v95: "screen_rect" is the text cell's own strategy — a glyph
+                // cell bins by its SCREEN rectangle (no world bound exists);
+                // the mesh arm's "box_hull" stays the world-space default.
+                if !["exact_conic", "sphere_exact", "capsule_union", "box_hull", "screen_rect"].contains(&bin) {
                     return Err(format!(
-                        "spec/render_spec.toml:{}: primitive '{}' bin_strategy '{}' not in the set (exact_conic | sphere_exact | capsule_union | box_hull)",
+                        "spec/render_spec.toml:{}: primitive '{}' bin_strategy '{}' not in the set (exact_conic | sphere_exact | capsule_union | box_hull | screen_rect)",
                         e.line, e.name(), bin
                     ));
                 }

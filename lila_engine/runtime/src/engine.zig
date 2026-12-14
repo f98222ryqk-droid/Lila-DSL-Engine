@@ -1127,7 +1127,9 @@ pub const UI_PX_MAX = 1024 * 768;
 pub var ui_text_px: [UI_PX_MAX]u32 = .{0} ** UI_PX_MAX;
 
 /// 5x7 font: each row is 5 low bits, bit 4 = leftmost column.
-fn glyph5x7(ch: u8) ?[7]u8 {
+/// v95: PUB — the modern plane's glyph arm (turbo_boot's HUD rows) reads
+/// this ONE table. There is no second font.
+pub fn glyph5x7(ch: u8) ?[7]u8 {
     return switch (ch) {
         'A' => .{ 0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001 },
         'B' => .{ 0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110 },

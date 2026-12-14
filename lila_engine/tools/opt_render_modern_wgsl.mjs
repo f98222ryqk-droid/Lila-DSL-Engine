@@ -77,16 +77,20 @@ device.addEventListener?.("uncapturederror", (e) => console.error("wgpu:", e.err
 
 const cases = fs.readFileSync(casesPath);
 const zig = fs.readFileSync(zigPath);
-const perCase = 48 * 4;
-if (cases.length === 0 || cases.length % perCase !== 0) {
-  console.error(`error: ${casesPath} is not N*${perCase} bytes (${cases.length})`);
+// v95: a CASE is 64 u32 (the lane pixels ride after the dirs); the KERNEL's
+// output is still 48 u32 (six words per lane), so the two buffers differ in
+// size and the compare walks the OUTPUT stride.
+const caseBytes = 64 * 4;
+const outBytes = 48 * 4;
+if (cases.length === 0 || cases.length % caseBytes !== 0) {
+  console.error(`error: ${casesPath} is not N*${caseBytes} bytes (${cases.length})`);
   process.exit(2);
 }
-if (zig.length !== cases.length) {
-  console.error(`error: ${zigPath} (${zig.length} B) does not match the case file (${cases.length} B)`);
+const n = cases.length / caseBytes;
+if (zig.length !== n * outBytes) {
+  console.error(`error: ${zigPath} (${zig.length} B) is not N*${outBytes} bytes (n=${n})`);
   process.exit(2);
 }
-const n = cases.length / perCase;
 
 const src = device.createBuffer({
   size: cases.length,
@@ -94,12 +98,13 @@ const src = device.createBuffer({
 });
 device.queue.writeBuffer(src, 0, cases.buffer, cases.byteOffset, cases.length);
 
+const outLen = n * outBytes;
 const dst = device.createBuffer({
-  size: cases.length,
+  size: outLen,
   usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
 });
 const rb = device.createBuffer({
-  size: cases.length,
+  size: outLen,
   usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
 });
 
@@ -136,19 +141,19 @@ pass.setPipeline(pipeline);
 pass.setBindGroup(0, bind);
 pass.dispatchWorkgroups(n);
 pass.end();
-enc.copyBufferToBuffer(dst, 0, rb, 0, cases.length);
+enc.copyBufferToBuffer(dst, 0, rb, 0, outLen);
 device.queue.submit([enc.finish()]);
 await rb.mapAsync(GPUMapMode.READ);
 const words = new Uint32Array(rb.getMappedRange().slice(0));
 rb.unmap();
 
-const out = Buffer.from(words.buffer, words.byteOffset, cases.length);
+const out = Buffer.from(words.buffer, words.byteOffset, outLen);
 fs.writeFileSync(wgslOutPath, Buffer.from(out));
 
 let diff = 0;
 let worst = 0;
 let first = -1;
-for (let i = 0; i < cases.length; i += 4) {
+for (let i = 0; i < outLen; i += 4) {
   const a = zig.readUInt32LE(i);
   const b = out.readUInt32LE(i);
   if (a !== b) {
@@ -160,10 +165,10 @@ for (let i = 0; i < cases.length; i += 4) {
 }
 const info = adapter.info ?? {};
 console.log(`WGSL modern ran n=${n} adapter=${info.device ?? info.vendor ?? "swiftshader"}`);
-console.log(`WGSL modern diff=${diff} words=${cases.length / 4} worst=${worst}`);
+console.log(`WGSL modern diff=${diff} words=${outLen / 4} worst=${worst}`);
 if (first >= 0) {
-  const c = Math.floor(first / perCase);
-  const off = first % perCase;
+  const c = Math.floor(first / outBytes);
+  const off = first % outBytes;
   const lane = Math.floor((off / 4) % 48 / 6);
   const word = Math.floor((off / 4) % 6);
   console.log(`WGSL modern first_diff case=${c} lane=${lane} word=${word} zig=${zig.readUInt32LE(first)} wgsl=${out.readUInt32LE(first)}`);

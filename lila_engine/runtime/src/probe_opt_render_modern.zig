@@ -27,7 +27,10 @@ const gen = @import("opt_render_modern_fixture.zig");
 const meshlet = @import("meshlet.zig");
 
 const LANES = 8;
-const WORDS_PER_CASE = 48;
+// v95: 64 words a case — the v95 lane pixels (px at 44..52, py at 52..60)
+// ride after the eight dirs, so the TEXT arm can test the glyph cell.
+const WORDS_PER_CASE = 64;
+const OUT_WORDS = 48;
 const NCASES = 96;
 const MISS_BITS: u32 = @bitCast(@as(f32, -3.0e38));
 
@@ -178,7 +181,13 @@ pub fn main() !void {
                             dirs[lane][1] = v;
                             dirs[lane][2] = 1.0;
                         }
-                        gen.mqKernel8(row, cam_pos, dirs, &words);
+                        var pix: [LANES][2]f32 = undefined;
+                        lane = 0;
+                        while (lane < LANES) : (lane += 1) {
+                            const xx = px0 + gx * LANES + lane;
+                            pix[lane] = .{ @floatFromInt(@min(xx, cam.w - 1)), @floatFromInt(y) };
+                        }
+                        gen.mqKernel8(row, cam_pos, dirs, pix, &words);
                         lane = 0;
                         while (lane < LANES) : (lane += 1) {
                             const x = px0 + gx * LANES + lane;
@@ -207,11 +216,12 @@ pub fn main() !void {
 
     var ci: usize = 0;
     while (ci < NCASES) : (ci += 1) {
-        const kind: u8 = switch (ci % 4) {
+        const kind: u8 = switch (ci % 5) {
             0 => 2, // box
             1 => 4, // capsule
             2 => 1, // glow
-            else => 5, // mesh
+            3 => 5, // mesh
+            else => 6, // text (v95: the HUD's glyph cell)
         };
         var row = rows[0];
         row.kind = kind;
@@ -273,6 +283,21 @@ pub fn main() !void {
                 if (fbits(dec.cx) != fbits(bcx) or fbits(dec.cy) != fbits(bcy) or fbits(dec.cz) != fbits(bcz)) mesh_diffs += 1;
                 if (fbits(dec.r) != fbits(@as(f32, @floatFromInt(m10.radius)) * meshlet.STEP)) mesh_diffs += 1;
             },
+            6 => {
+                // a text cell: a screen corner, a scale, and 35 glyph bits —
+                // the same shape turbo_boot's HUD rows carry
+                row.cx = rnd.float(f32) * 8.0;
+                row.cy = rnd.float(f32) * 8.0;
+                row.cz = 1.0 + rnd.float(f32) * 2.0;
+                row.r = 0.0;
+                row.qx = 0.0;
+                row.qy = 0.0;
+                row.qz = 0.0;
+                row.qw = 0.0;
+                row.p0 = @bitCast(rnd.int(u32));
+                row.p1 = @bitCast(rnd.int(u32) & 0x7);
+                row.p2 = 0.0;
+            },
             else => {},
         }
 
@@ -282,7 +307,12 @@ pub fn main() !void {
             d[1] = rnd.float(f32) * 2.0 - 1.0;
             d[2] = 0.2 + rnd.float(f32);
         }
-        gen.mqKernel8(&row, cam_pos, dirs, &outs[ci]);
+        var pix: [LANES][2]f32 = undefined;
+        var lane: usize = 0;
+        while (lane < LANES) : (lane += 1) {
+            pix[lane] = .{ rnd.float(f32) * 16.0, rnd.float(f32) * 16.0 };
+        }
+        gen.mqKernel8(&row, cam_pos, dirs, pix, &outs[ci]);
 
         const w = &cases[ci];
         setF(w, 0, row.cx);
@@ -305,13 +335,33 @@ pub fn main() !void {
         setF(w, 17, cam_pos[1]);
         setF(w, 18, cam_pos[2]);
         w[19] = 0;
-        var lane: usize = 0;
+        lane = 0;
         while (lane < LANES) : (lane += 1) {
             setF(w, 20 + lane * 3 + 0, dirs[lane][0]);
             setF(w, 20 + lane * 3 + 1, dirs[lane][1]);
             setF(w, 20 + lane * 3 + 2, dirs[lane][2]);
+            setF(w, 44 + lane, pix[lane][0]);
+            setF(w, 52 + lane, pix[lane][1]);
         }
     }
+
+    // v95: the parity set must EXERCISE the glyph arm, not just agree on
+    // misses — count the text cases that produced a hit on any lane.
+    var text_cases: usize = 0;
+    var text_hits: usize = 0;
+    ci = 0;
+    while (ci < NCASES) : (ci += 1) {
+        if ((ci % 5) != 4) continue;
+        text_cases += 1;
+        var l: usize = 0;
+        while (l < LANES) : (l += 1) {
+            if (outs[ci][l * gen.MQ_WORDS_PER_LANE + 0] != MISS_BITS) {
+                text_hits += 1;
+                break;
+            }
+        }
+    }
+    std.debug.print("TEXT cases={d} hits={d}\n", .{ text_cases, text_hits });
 
     try dir.writeFile(io, .{ .sub_path = "../build/opt_modern/cases.bin", .data = std.mem.sliceAsBytes(&cases) });
     try dir.writeFile(io, .{ .sub_path = "../build/opt_modern/zig.bin", .data = std.mem.sliceAsBytes(&outs) });

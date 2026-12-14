@@ -2,11 +2,11 @@
 //! generated_renderer.zig — opt::render v89 synthesis
 //! ============================================================================
 //! cart      : demo/turbo_rush_scene.lila
-//! manifest  : #scene  hash e8f367668a2d830a
-//! kinds     : box+capsule+sphere+mesh (a kind byte outside the declared set is a BadSpec at
+//! manifest  : #scene  hash 5744adb4c2340636
+//! kinds     : box+capsule+sphere+mesh+glyph (a kind byte outside the declared set is a BadSpec at
 //!             build — the manifest IS the contract, RG5)
 //! style    : #toon cel 4-band 0.37890625 0.62109375 0.94921875 (squared tests + sign guard), baked sun, linear lum + fog
-//! plane     : 896 prims (the bridge statics size by MOSAIC_MAX_PRIMS;
+//! plane     : 928 prims (the bridge statics size by MOSAIC_MAX_PRIMS;
 //!             lila.h's 2048 stays the ABI ceiling)
 //!
 //! ABI       : drop-in replacement for runtime/src/mosaic.zig. lila_mosaic.zig
@@ -50,7 +50,7 @@ const std = @import("std");
 /// game carries 320-prim statics, not 2048. lila.h's LILA_MOSAIC_MAX_PRIMS
 /// (2048) stays the ABI CEILING: a host over-feeding the declared plane is
 /// answered ERR_BAD_COUNT, loudly (the manifest is the contract).
-pub const MOSAIC_MAX_PRIMS: u32 = 896;
+pub const MOSAIC_MAX_PRIMS: u32 = 928;
 pub const MOSAIC_MAX_LIST: u32 = MOSAIC_MAX_PRIMS;
 /// ABI-pinned (lila.h LILA_MOSAIC_TILE; per-game tiling is roadmap wave 3)
 pub const MOSAIC_TILE: u32 = 32;
@@ -174,7 +174,7 @@ pub fn buildTable(
         // CONTRACT — only this game's declared classes build here.
         const row_bytes: [*]const u8 = @ptrCast(&p);
         const kind_byte = row_bytes[@offsetOf(PrimSpec, "kind")];
-        if (kind_byte != 5 and kind_byte != 8 and kind_byte != 0) return error.BadSpec;
+        if (kind_byte != 5 and kind_byte != 8 and kind_byte != 0 and kind_byte != 10) return error.BadSpec;
         const is_glow = kind_byte == 7;
         // normalize the orientation (a zero quat is a BadSpec, loudly)
         const ql = @sqrt(p.qx * p.qx + p.qy * p.qy + p.qz * p.qz + p.qw * p.qw);
@@ -2036,7 +2036,7 @@ fn renderTileVecCore(
 // and the temporal signature array. The HOST's overlay must cover it
 // (the engine's phase law: the sim's phases 4/5 never overlap the render
 // scratch in time — docs/OPT_RENDER.md section 19).
-pub const RENDER_SCRATCH_FIXED: u32 = 96776;
+pub const RENDER_SCRATCH_FIXED: u32 = 97416;
 
 // ============================================================================
 // MODERN MOSAIC KERNEL (opt::render slice 1) — the 64 B drawq row plane
@@ -2059,6 +2059,9 @@ pub const MQ_NEAR: f32 = 0.5;
 pub const MQ_FAR: f32 = 50.0;
 pub const MQ_MISS: f32 = -3.0e38; // the tree's finite miss marker (WGSL cannot spell -inf in a constant)
 pub const MQ_MESH_STEP: f32 = 0.25;
+/// v95: a text cell's hit depth. It is positive (the caller's winner law is
+/// `t > 0`) and in FRONT of MQ_NEAR, so the HUD wins over every world row.
+pub const MQ_TEXT_T: f32 = 0.25;
 
 /// The transform each arm specializes to (derived from the kind's own
 /// symmetry, render_analyze::transform_class_for).
@@ -2070,6 +2073,7 @@ pub const MQ_ARMS = [_]MqArm{
     .{ .kind = 4, .name = "capsule", .transform = .yaw },
     .{ .kind = 2, .name = "box", .transform = .rotor3d },
     .{ .kind = 5, .name = "mesh", .transform = .rotor3d },
+    .{ .kind = 6, .name = "glyph", .transform = .translate },
 };
 
 /// The 64-byte row (the spec's [[drawq_row]] row64, byte for byte).
@@ -2368,11 +2372,37 @@ fn mqArmMesh(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
     return @select(f32, inside & alive, th, mq8(MQ_MISS));
 }
 
-/// THE KERNEL — one row, eight rays, six words per lane. `dirs` are world
-/// directions (the caller's pixel rays). `out` is MQ_OUT_WORDS u32: for
-/// each lane, t bits | id | nx bits | ny bits | nz bits | colour word.
-pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[MQ_OUT_WORDS]u32) void {
+/// TEXT: the lane's own pixel against ONE 5x7 glyph cell. The glyph bits are
+/// the row's p0 (bits 0..31) and p1's low three bits (32..34); bit i set
+/// means column i%5 of row i/5 is ink. The FONT is the engine's one table
+/// (engine.zig's glyph5x7): the caller looks the glyph up, the kernel tests
+/// the bits. Screen space — no ray, no cone, no tile clamp. The result is a
+/// hit at MQ_TEXT_T (a tiny positive t, in FRONT of MQ_NEAR, so the HUD wins
+/// the winner law) or the one finite miss sentinel.
+pub fn mqTextLane(cl: *const MqRow, px: f32, py: f32) f32 {{
     @setFloatMode(.strict);
+    if (!(cl.cz > 0.0)) return MQ_MISS;
+    const inv = 1.0 / cl.cz;
+    const fx = (px - cl.cx) * inv;
+    const fy = (py - cl.cy) * inv;
+    if (!(fx >= 0.0) or !(fx < 5.0) or !(fy >= 0.0) or !(fy < 7.0)) return MQ_MISS;
+    const col: u32 = @intFromFloat(fx);
+    const row: u32 = @intFromFloat(fy);
+    const i: u32 = row * 5 + col;
+    const lo: u32 = @as(u32, @bitCast(cl.p0));
+    const hi: u32 = @as(u32, @bitCast(cl.p1)) & 0x7;
+    const on: u32 = if (i < 32) (lo >> @intCast(i)) & 1 else (hi >> @intCast(i - 32)) & 1;
+    return if (on != 0) MQ_TEXT_T else MQ_MISS;
+}}
+
+/// THE KERNEL — one row, eight rays, six words per lane. `dirs` are world
+/// directions (the caller's pixel rays); `pix` are those same lanes' screen
+/// pixel centres (x, y), which the TEXT arm tests the glyph cell against.
+/// `out` is MQ_OUT_WORDS u32: for each lane, t bits | id | nx bits | ny bits
+/// | nz bits | colour word.
+pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, pix: [MQ_LANES][2]f32, out: *[MQ_OUT_WORDS]u32) void {
+    @setFloatMode(.strict);
+
     var dxs: [MQ_LANES]f32 = undefined;
     var dys: [MQ_LANES]f32 = undefined;
     var dzs: [MQ_LANES]f32 = undefined;
@@ -2405,6 +2435,13 @@ pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[M
         },
         5 => { // mesh
             t = mqArmMesh(cl, cam, dxv, dyv, dzv);
+            aux_v = @splat(cl.rgba);
+        },
+        6 => { // text: the lane's pixel, not its ray
+            var tl: [MQ_LANES]f32 = undefined;
+            var ti: usize = 0;
+            while (ti < MQ_LANES) : (ti += 1) tl[ti] = mqTextLane(cl, pix[ti][0], pix[ti][1]);
+            t = tl;
             aux_v = @splat(cl.rgba);
         },
         else => unreachable, // a kind byte outside the plan cannot be resident

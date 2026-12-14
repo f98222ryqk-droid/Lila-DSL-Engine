@@ -251,6 +251,21 @@ grep -q "fn mqOctaDecodeX" "$MIXED/generated_renderer.wgsl" || bad "no octahedra
 grep -q "fn mqFastRsqrtFma" "$MIXED/generated_renderer.wgsl" || bad "no fast_rsqrt_fma in the WGSL twin"
 grep -q "octa" "$MIXED/generated_renderer.zig" || bad "no octahedral decode in the Zig kernel"
 
+# v95: THE GLYPH ARM (the HUD's text). The arm exists in BOTH kernels, the
+# WGSL dispatches it on kind 6, and the parity run above covers it: the probe
+# reports how many glyph cases actually fired (a set of all-miss glyph cases
+# would agree trivially, so this count is the non-vacuity proof).
+grep -q '.name = "glyph", .transform = .translate' "$MIXED/generated_renderer.zig" \
+    || bad "the mixed cart has no glyph arm"
+grep -q "fn mqTextLane" "$MIXED/generated_renderer.zig" || bad "the Zig kernel lost the glyph op"
+grep -q "fn mqTextLane" "$MIXED/generated_renderer.wgsl" || bad "the WGSL twin lost the glyph op"
+grep -q "if (kind == 6u) { t = mqTextLane" "$MIXED/generated_renderer.wgsl" \
+    || bad "the WGSL twin does not dispatch the glyph arm"
+tcase="$(grep -oE 'TEXT cases=[0-9]+ hits=[0-9]+' "$OUT/probe.log" | head -1)"
+[ -n "$tcase" ] && echo "   $tcase" || bad "the probe reported no glyph cases"
+thits="$(echo "$tcase" | grep -oE 'hits=[0-9]+' | cut -d= -f2)"
+[ -n "$thits" ] && [ "$thits" -ge 1 ] || bad "no glyph case produced a hit (the parity leg would be vacuous)"
+
 # ---- 6. the 64-byte row ----------------------------------------------
 echo "== 6. the drawq row is 64 bytes and 8 lanes wide"
 grep -q "MOSAIC_ROW_BYTES\* = 64\|MQ_ROW_BYTES: usize = 64" "$MIXED/generated_renderer.zig" \
@@ -260,7 +275,7 @@ grep -q "MQ_ROW_BYTES" "$MIXED/generated_renderer.wgsl" && echo "   wgsl: the 64
 
 echo
 if [ "$fail" -eq 0 ]; then
-    echo "PASS: opt::render modern kernels (RG1 byte identity, RG1 pixels, RG10 0/4608, corruption caught)"
+    echo "PASS: opt::render modern kernels (RG1 byte identity, RG1 pixels, RG10 0/4608, the glyph arm in both kernels, corruption caught)"
     exit 0
 fi
 echo "FAIL: see the lines above (logs in $OUT)"

@@ -635,7 +635,9 @@ a real caller, a real frame and real pixels.
 - The preview (frame 0) shows the road with its dashed centre line, the grass
   slabs and the player car. Traffic, coins and ramps are not readable in that
   one frame; they are further down the road or behind the camera.
-- No HUD is drawn (the HUD is sprite work; the modern plane has no text).
+- No HUD was drawn (the HUD is sprite work; the modern plane had no text).
+  **CLOSED 2026-12-14 (v95):** the modern plane has a GLYPH arm now and
+  turbo_rush draws a real HUD through it — see the last slice.
 - The `sphere`/`capsule`/`mesh` arms exist in the generated renderer but no
   row uses them yet.
 
@@ -1188,3 +1190,86 @@ PASS · `test_front_ts.sh` PASS · `render_gate.sh --strict` ALL GREEN ·
 `test_turbo_rush_mosaic.sh` PASS (seed 7 `0x10C40DB5022A35A5` twice) ·
 `run_diff.sh --all` **PASS 31, FAIL 0** · `test_auto_render.sh` **30 checks**
 PASS · `test_spawn_stack.sh` PASS · `test_ts_drawq_arena.sh` PASS.
+
+---
+
+## SLICE (2026-12-14) — Q5: HUD text in the modern plane
+
+The modern plane had no text path, so a HUD was impossible. It has one now:
+a GLYPH arm (kind 6) that tests a lane's own pixel against a 5x7 glyph cell,
+in the Zig kernel and its WGSL twin.
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| the HUD draws through the plane's glyph arm | this commit | turbo_rush seed 7, frame 150: **14 glyph rows** submitted, `spdK=119`; PPM 512x384 with the F's first cell at **(6,6) = (255,255,255)** and the K at **(6,26) = (255,210,63)**; 528 white + 324 amber glyph pixels top-left; seed 7 still **`0x10C40DB5022A35A5`**; RG10 parity **0 of 4,608** words with **19 glyph cases, 15 hitting** | `test_turbo_rush_mosaic.sh` (2f + 2g), `test_opt_render_modern.sh` |
+
+### The font (one table, no second one)
+
+`runtime/src/engine.zig`'s **`glyph5x7`** — the 5x7 bitmap table (A–Z, 0–9,
+`.` `-` `:` `%` space; each row 5 bits, bit 4 = leftmost). It is the table the
+UI labels draw into `ui_text_px` and the PPM writer overlays. v95 made it
+`pub`; `turbo_boot` reads THAT table and the kernel only tests the bits.
+
+### The row (spec, not a hand-kept list)
+
+`spec/render_spec.toml` gained ONE `[[primitive]]` (`glyph`, wire 10,
+`analytic = false`, `bin_strategy = screen_rect`) and ONE `[[drawq_kind]]`
+(`glyph`, id 6). `cargo build` regenerated the registries (SPEC_HASH
+`0x2bf1df7670834672`). A text row is a 64-byte row: `cx,cy` = the cell's
+top-left in SCREEN pixels, `cz` = pixels per font pixel, `rgba` = the colour,
+`p0` = bits 0..31, `p1`'s low 3 bits = bits 32..34. `mqTextLane` returns
+`MQ_TEXT_T` (0.25 — in front of MQ_NEAR, so the HUD wins the winner law) or
+the one miss sentinel. The caller composites a glyph hit as its EXACT colour
+(no shading, no fog, no tone map) — a HUD is not a lit surface.
+
+The parser's `prim` vocabulary now comes from the generated
+`PrimKind::from_name` / `PrimKind::ALL` instead of a hand-kept `match` (the
+manifest's own doctrine), so a new primitive is one spec block.
+
+### Measured numbers (seed 7, 512x384)
+
+| frame | glyph rows | spdK (km/h) | white px top-left | amber px top-left |
+|---|---|---|---|---|
+| 0 | 10 (`FRAME 0`, title: speed 0) | 0 | 420 | 260 |
+| 150 | 14 (`FRAME 150`, `KPH 119`) | 119 | 528 | 324 |
+| 299 | 13 (`FRAME 299`, `KPH 92`) | 92 | 520 | 300 |
+
+The speed is the sim's own `spdK` global (Q24.8, printed /256), read by
+declaration order and printed by the boot (`HUDG … spdK=`), so a drifted
+ordinal is visible. Timings: f0 0.728 ms, f150 0.418 ms, f299 0.405 ms;
+300 frames 120.017 ms = **0.400 ms/frame**.
+
+### Proof (and its corruption legs)
+
+- `test_turbo_rush_mosaic.sh` 2f: the HUD run exits 0, frame 150 submits
+  **rows=14 glyphs=14**, and the PPM carries white at (6,6) and amber at
+  (6,26) at frames 0, 150 AND 299, with ≥100 white and ≥50 amber pixels.
+- 2g CORRUPT: `--corrupt-glyph` blanks every glyph's bits while the rows STILL
+  reach the plane (`rows=16`, `corrupt=true`). The same pixel check then
+  fails **by name** (`FAIL: HUD pixel check … not white`) and 0 white pixels
+  remain — so 2f cannot pass without real ink.
+- `test_opt_render_modern.sh`: the glyph arm exists in both kernels, the WGSL
+  dispatches kind 6, and RG10 is **diff=0 of 4,608 words** over 96 cases of
+  which **19 are glyph rows and 15 hit** (an all-miss set would agree
+  trivially). Corrupting the WGSL arm still reports 31 words of difference.
+
+### NOT proven / limits
+
+- One row per glyph, one colour per row: no kerning, no per-pixel alpha.
+- The glyph cell is screen space: it does not occlude in 3D — it is an overlay
+  by construction (and drawn last).
+- The HUD's speed comes from one global by DECLARATION ORDER (spdK is the
+  10th in `turbo_rush_sim.lila`'s `global {}` block). A cart that reorders its
+  globals moves it; the boot's `HUDG spdK=` line makes that visible.
+- No state hash, snapshot or golden was re-recorded: 90/90 + 9/9 unchanged,
+  and seed 7 stays `0x10C40DB5022A35A5`.
+
+### Gates after the fix
+
+`cargo test --release` **382 + 195 = 577 passed, 0 failed** · state gate
+**90/90** hashes + **9/9** snapshots · `test_fp_rules.sh` PASS ·
+`test_front_ts.sh` PASS · `render_gate.sh --strict` **ALL GREEN** ·
+`test_opt_render_modern.sh` PASS (RG10 0/4608, 19 glyph cases / 15 hits) ·
+`test_mosaic_hdrp.sh` PASS · `test_turbo_rush_mosaic.sh` PASS (2f/2g green) ·
+`test_auto_render.sh` 30 checks PASS · `run_diff.sh --all` **PASS 31, FAIL 0**
+· `test_spawn_stack.sh` PASS · `test_ts_drawq_arena.sh` PASS.

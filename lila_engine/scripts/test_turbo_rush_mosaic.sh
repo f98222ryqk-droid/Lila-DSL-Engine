@@ -232,6 +232,108 @@ else
     echo "   CORRUPT road colour +8: $(echo "$corrupt_out" | grep 'off by' | head -1)"
 fi
 
+# ---- 2f. THE HUD: real glyph rows through the modern plane ------------
+# v95: the modern plane now has a TEXT arm. The HUD is the frame number and
+# the speed, top left, one row per inked glyph, solved by the kernel. This leg
+# names the place (6,6 and 6,26), the colours (white and the game's amber) and
+# the frame (150); the corruption leg blanks the glyph bits so the SAME check
+# must fail by name while the rows still reach the plane.
+echo "== 2f. the HUD (frame number + speed, top left, through the glyph arm)"
+cat > "$OUT/hudpx.py" <<'PY'
+import sys
+
+def read(p):
+    d = open(p, 'rb').read()
+    q = d.split(b'\n', 3)
+    w, h = map(int, q[1].split())
+    return w, h, q[3]
+
+def at(px, w, x, y):
+    o = (y * w + x) * 3
+    return (px[o], px[o + 1], px[o + 2])
+
+WHITE = (255, 255, 255)
+AMBER = (255, 210, 63)
+
+def check(p, f):
+    w, h, px = read(p)
+    bad = 0
+    a = at(px, w, 6, 6)
+    print(f"HUDPX f={f} at=6,6 got={a[0]},{a[1]},{a[2]} want=255,255,255")
+    if a != WHITE:
+        print(f"FAIL: HUD pixel check frame {f}: the F's first cell at (6,6) is {a}, not white")
+        bad += 1
+    k = at(px, w, 6, 26)
+    print(f"HUDPX f={f} at=6,26 got={k[0]},{k[1]},{k[2]} want=255,210,63")
+    if k != AMBER:
+        print(f"FAIL: HUD pixel check frame {f}: the K at (6,26) is {k}, not amber 255,210,63")
+        bad += 1
+    nw = na = 0
+    for y in range(0, 50):
+        for x in range(0, 200):
+            c = at(px, w, x, y)
+            if c == WHITE:
+                nw += 1
+            elif c == AMBER:
+                na += 1
+    print(f"HUDPX f={f} white={nw} amber={na}")
+    if nw < 100:
+        print(f"FAIL: HUD pixel check frame {f}: only {nw} white glyph pixels (want >= 100)")
+        bad += 1
+    if na < 50:
+        print(f"FAIL: HUD pixel check frame {f}: only {na} amber glyph pixels (want >= 50)")
+        bad += 1
+    return bad
+
+n = 0
+for arg in sys.argv[1:]:
+    f, p = arg.split('=')
+    n += check(p, f)
+sys.exit(0 if n == 0 else 1)
+PY
+HUD="$OUT/hud"
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --seed 7 --frames 300 --dbg-rows --ppm-dir "$HUD" ) > "$OUT/hud.log" 2>&1
+hud_rc=$?
+[ "$hud_rc" -eq 0 ] || bad "the HUD run exited $hud_rc"
+hudg="$(grep -E '^HUDG f=150 ' "$OUT/hud.log" | head -1)"
+[ -n "$hudg" ] && echo "   $hudg" || bad "no HUDG line at frame 150"
+grep -qE '^HUDG f=150 rows=14 glyphs=14 spdK=[0-9]+ corrupt=false' "$OUT/hud.log" \
+    || bad "frame 150 did not submit 14 glyph rows (got: ${hudg:-none})"
+hspd="$(echo "$hudg" | grep -oE 'spdK=[0-9]+' | cut -d= -f2)"
+[ -n "$hspd" ] && [ "$hspd" -ge 1 ] || bad "the HUD printed no speed at frame 150 (spdK=${hspd:-none})"
+hud_out="$(python3 "$OUT/hudpx.py" f0="$HUD/turbo_f0000.ppm" f150="$HUD/turbo_f0150.ppm" f299="$HUD/turbo_f0299.ppm" 2>&1)"
+hud_px_rc=$?
+echo "$hud_out" | grep -v '^FAIL' | sed 's/^/   /'
+if [ "$hud_px_rc" -ne 0 ]; then
+    echo "$hud_out" | grep '^FAIL' | sed 's/^/   /'
+    fail=1
+else
+    echo "   HUD glyph pixels: white at (6,6), amber at (6,26), frames 0/150/299"
+fi
+
+# ---- 2g. CORRUPT: the glyph bits are blanked ------------------------
+# The rows still reach the plane (HUDG prints rows>=1) and the lever is
+# visible (corrupt=true); only the INK is gone. A check that passed here
+# would be vacuous, so this leg fails by name if it does.
+echo "== 2g. CORRUPT: the glyph bits are blanked (the arm must draw nothing)"
+HUDC="$OUT/hud_corrupt"
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --seed 7 --frames 300 --dbg-rows --corrupt-glyph --ppm-dir "$HUDC" ) > "$OUT/hud_corrupt.log" 2>&1
+clog="$(grep -E '^HUDG f=150 ' "$OUT/hud_corrupt.log" | head -1)"
+echo "$clog" | grep -q 'corrupt=true' \
+    || bad "the --corrupt-glyph lever did not land (no corrupt=true in '$clog')"
+crows="$(echo "$clog" | grep -oE 'rows=[0-9]+' | cut -d= -f2)"
+[ -n "$crows" ] && [ "$crows" -ge 1 ] \
+    || bad "the corrupt run submitted no glyph rows — the rows must still reach the plane"
+cout="$(python3 "$OUT/hudpx.py" f150="$HUDC/turbo_f0150.ppm" 2>&1)"
+crc=$?
+if [ "$crc" -eq 0 ]; then
+    bad "blanking the glyph bits did NOT fail the HUD pixel check — 2f is vacuous"
+elif ! echo "$cout" | grep -q 'FAIL: HUD pixel check'; then
+    bad "the HUD corruption was caught, but not by name (no 'FAIL: HUD pixel check')"
+else
+    echo "   CORRUPT glyph bits (rows=$crows still submitted): $(echo "$cout" | grep 'FAIL: HUD pixel check' | head -1)"
+fi
+
 timings="$(grep -oE 'turbo timing f=[0-9]+ ms=[0-9.]+' "$OUT/a.log")"
 [ -n "$timings" ] || bad "no per-frame timing lines"
 echo "$timings" | sed 's/^/   /'
@@ -376,7 +478,7 @@ fi
 
 echo
 if [ "$fail" -eq 0 ]; then
-    echo "PASS: turbo_rush renders in 3D through the modern plane (baseline hash, no discs, real frame, corruption caught)"
+    echo "PASS: turbo_rush renders in 3D through the modern plane (baseline hash, no discs, real frame, HUD glyphs at a named place and colour, corruption caught)"
 else
     echo "FAIL: turbo_rush Mosaic boot gate"
 fi

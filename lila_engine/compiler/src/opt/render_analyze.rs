@@ -64,6 +64,8 @@ pub fn transform_class_for(kind: &str, camera: Option<CameraDof>) -> TransformCl
         "capsule" | "cylinder" => TransformClass::Yaw,
         // three distinct axes
         "box" | "mesh" => TransformClass::Rotor3d,
+        // v95: a text cell is screen space — it carries no rotation at all
+        "glyph" => TransformClass::Translate,
         // an unknown spelling cannot be specialized — the general class
         _ => TransformClass::Rotor3d,
     };
