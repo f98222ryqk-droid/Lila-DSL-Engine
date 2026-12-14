@@ -1,0 +1,22 @@
+// spawn_free.lila — the smallest cart that grows the value stack without a
+// free. `init` spawns one Dot; `update` runs once per live entity per frame
+// and spawns one more. Every statement spawn leaves its handle cell on the
+// stack, so the depth grows by one per call until it reaches the 512-cell
+// cap, where `push` starts dropping live values. The interpreter and the
+// LLVM tier grew without bound; the C tier's vreg epilogue trimmed the same
+// cells (`st->sp = sp0 + net`), so the tiers disagreed on the entity rows.
+game { title: "SPAWN_FREE"  width: 256  height: 256  wrap: false }
+
+entity Dot { x: fixed = 0.0 }
+global { n: u16 = 0 }
+
+fn init() {
+  spawn Dot { x: 4.0 };
+}
+
+fn update(d: Dot) {
+  spawn Dot { x: 1.0 };
+  n += 1;
+}
+
+fn draw() {}

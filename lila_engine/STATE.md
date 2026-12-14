@@ -56,9 +56,14 @@ callbacks). Every piece is covered by a gate script and the two hash goldens.
 
 ## Deferred / still broken (plain words)
 
-- **DROP after spawn:** adding `OP_DROP` after `Stmt::Spawn` moved
-  `diff_core` at frame 20; frames 0 and 10 matched. Cause not proven
-  (instruction-index/fusion suspicion). Tree keeps push-only, no DROP.
+- **DROP after spawn: FIXED (2026-12-14), and it was never a DROP bug.**
+  `popFrame` gave the frame back but not the callee's value-stack window, so
+  a statement spawn's handle cell crossed every call boundary. The depth hit
+  the 512-cell cap and `push` dropped live values; the C tier's vreg
+  epilogue trimmed the same cells, so the tiers disagreed on the entity rows.
+  Fixed in `vm.zig` (`sp_base` + the `popFrame` restore). The per-statement
+  `OP_DROP` stays out: the state hash covers the decoded CODE region, so one
+  inserted instruction moves the golden (measured, see the last slice).
 - **Runtime engine test suites** (`test_map` and friends) are absent from the
   zip, so Zig unit tests cannot run.
 - **SimArena and OutArena moves** are deferred: the hashed spans are split by
@@ -1033,3 +1038,73 @@ wavfit-silence checks**.
 
 None for these two verbs. The docs claim in `docs/ENGINE_MAP.md` ("Needs a
 non-silent WAV", known gaps 10 and 11) is corrected in the same commit.
+
+---
+
+## SLICE (2026-12-14) — the spawn handle free (the "DROP after spawn" wall)
+
+The wall is closed, and it was never a DROP bug. A statement `spawn` leaves
+its handle cell on the value stack (the 6.2f push-only contract). The value
+stack is TLS, not part of the hashed image, so nothing noticed until the depth
+reached its 512-cell cap and `push` began DROPPING live values. `popFrame`
+gave the callee's frame back but never the callee's stack window, so the leak
+crossed every call boundary and grew without bound.
+
+| slice | commit | the number that proves it | gate |
+|---|---|---|---|
+| the callee's stack window is freed at `popFrame` | this commit | `demo/spawn_free.lila`, 600 frames: interpreter = C = LLVM at `931f3028536551cf` (frame 0); runner stack `peak 3 last 0` (was `peak 511 last 509`); the reverted free fails by name at `frame 0 hash mismatch interp=f4a349b8fe8a133b aot=931f3028536551cf` | `scripts/test_spawn_stack.sh` |
+
+### The divergence, measured (before the fix)
+
+- Smallest cart: `init` spawns one `Dot`; `update` (one call per live entity
+  per frame) spawns one more. Nothing else.
+- `run_diff.sh demo/spawn_free.lila 600`: **frame 0** is the first frame that
+  differs — `interp=f4a349b8fe8a133b aot=931f3028536551cf` (C tier). The LLVM
+  tier agreed with the interpreter, so two tiers leaked and one did not.
+- Live state at frame 0, dumped by a C probe against the same bridge:
+  - interpreter: `live=509`, slots 509 / 510 / 511 `Dot.x = 0x00000000`
+  - C AOT: `live=512`, slots 509 / 510 / 511 `Dot.x = 0x00000100` (1.0 in 8.8)
+  - The differing field is `Dot.x` (tf[0], dense row offset 0, 32-bit 8.8
+    fixed) on the three slots the interpreter never got to spawn, plus those
+    slots' existence bits.
+- The runner's own line: `stack: peak 511 last 509` (after: `peak 3 last 0`),
+  and `score=508` vs `score=22528` at frame 299.
+
+### The real cause
+
+`vm.popFrame` restored `pc` but not `sp`. The C tier hid it: its vreg
+epilogue writes `st->sp = sp0 + <model net>` at fn exit, so C trimmed the
+cells the interpreter kept. **The compiled C tier was right and the
+interpreter was wrong.** Fix: `callFn` records `sp_base[fp] = sp`, `popFrame`
+restores `st().sp` from it (vm-internal array, not in the C ABI prefix, never
+hashed, never snapshotted). This is a **missing free**, not a lifetime or
+arena-slot bug: no entity slot was freed or reused wrongly — the entity rows
+differed only because the spawn statement never ran.
+
+### Why the per-statement DROP still does not ship
+
+Emitting `OP_DROP` after `Stmt::Spawn` makes the statement stack-neutral and
+is the compiler-side fix. It cannot land yet: the state hash covers the
+decoded CODE region, so one inserted instruction moves `diff_core`'s whole
+instruction tail. Measured with the DROP in: state gate first difference
+`diff_core` frame 0 (golden `1c4f4bc187d14793`); snapshot diff **121 bytes,
+all inside `.code`** (base `0xB0000`), starting at instruction 109 — the
+inserted DROP. Entity rows and globals were byte-identical. Re-recording is
+not allowed, so the fix is the runtime free. Narrowing the hash away from
+CODE is the parked `2d` move and needs the owner.
+
+### Not proven
+
+- A single call that spawns more times than the stack has room for still
+  grows within that call; the free is at the call boundary.
+- The wasm tier is not in the differential (no browser harness for this cart).
+
+### Gates after the fix
+
+`cargo test --release` **382 + 195 = 577 passed, 0 failed** (3 ignored) ·
+`test_state_gate.sh` **90/90** hashes + **9/9** snapshots, no re-record ·
+`test_fp_rules.sh` PASS · `test_front_ts.sh` PASS · `render_gate.sh --strict`
+ALL GREEN · `test_opt_render_modern.sh` PASS (RG10 0/4608) ·
+`test_mosaic_hdrp.sh` PASS (WGSL 900,000 bytes, diff 0) ·
+`test_turbo_rush_mosaic.sh` PASS (seed 7 `0x10C40DB5022A35A5` twice) ·
+`run_diff.sh --all` **PASS 31, FAIL 0** · `test_spawn_stack.sh` PASS (2 legs).

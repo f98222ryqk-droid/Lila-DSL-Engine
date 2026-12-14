@@ -519,7 +519,7 @@ grid already serves enter/exit collide, where the field is sparse.
   expression form, checker `VT::Ent(ei)`, codegen (no DROP), and the
   positive + denied-sentinel tests.
 
-### Open issue — DROP after spawn diverges at frame 20
+### Open issue — DROP after spawn diverges at frame 20 — CLOSED 2026-12-14
 Inserting `OP_DROP` immediately after `Stmt::Spawn` (with push in place)
 moved `diff_core` at **frame 20** (`d25fe5fe08f0cc82` vs golden); frames 0
 and 10 matched. `diff_core` spawns only twice, both in `init()`, so the
@@ -527,6 +527,13 @@ trigger is instruction-index dependent (suspected fusion pair or a captured
 `extra_off`/`iExtra`), not a per-spawn imbalance. Not fixed tonight; the
 tree carries push-only, no DROP. Investigation starts with a disasm diff of
 the two builds and the fusion/extra tables.
+
+**CLOSED (2026-12-14) — it was never a DROP bug, and the fusion suspicion was
+wrong.** The frame-20 move was the state hash's CODE region: one inserted
+instruction shifts every instruction after it and the decoded stream is
+hashed. The real defect was the MISSING FREE behind it — `popFrame` never
+restored `sp`, so a statement spawn's handle cell crossed every call
+boundary. See "The spawn handle free" below.
 
 ### Deferred (with reasons)
 1. **Bump-carve SimArena (moving bytes)** — the hashed spans are not one run
@@ -2998,3 +3005,59 @@ silent file, and the verb prints `peak 0 rms 0` plus the word "silent" and exits
 
 Gate: `test_front_ts.sh` checks the silent file (2 checks: silence, corruption
 by one loud sample). cargo 577 passed / 0 failed; state 90/90 + 9/9; fp PASS.
+
+## The spawn handle free — the "DROP after spawn" wall (2026-12-14)
+
+**The open issue above is closed, and it was never a DROP bug.** A statement
+`spawn` leaves its handle cell on the value stack (6.2f's push-only contract).
+`vm.popFrame` restored `pc` but never `sp`, so the callee's leftover cell
+became the caller's stack: the depth grew by one cell per spawn statement per
+call until it hit the 512-cell cap, where `push` silently DROPPED live values.
+The C tier never showed it because its vreg epilogue writes
+`st->sp = sp0 + <model net>` at fn exit — the compiled tier was TRIMMING the
+cells the interpreter kept. LLVM has no such epilogue, so it leaked with the
+interpreter: two tiers leaked, one did not.
+
+Reproduction (smallest cart, `demo/spawn_free.lila`: one spawn in `init`, one
+in `update`, which runs once per live entity per frame):
+
+- `run_diff.sh demo/spawn_free.lila 600` — first differing frame **0**:
+  `interp=f4a349b8fe8a133b aot=931f3028536551cf` (C); LLVM = interpreter.
+- live dump at frame 0 (C probe against the same bridge): interpreter
+  `live=509` with slots 509..511 `Dot.x = 0x00000000`; C AOT `live=512` with
+  `0x00000100` (1.0 in 8.8).
+- runner: `stack: peak 511 last 509`, `score=508` at frame 299.
+
+Fix: `callFn` records `sp_base[st().fp] = st().sp`; `popFrame` restores
+`st().sp = sp_base[st().fp]`. vm-internal array — not in the C ABI prefix,
+never hashed, never snapshotted. That is why the 90 hashes and 9 snapshots are
+untouched: the interpreter's state was right on the golden carts (they never
+fill the stack), only its stack depth was wrong.
+
+After: `run_diff.sh demo/spawn_free.lila 600` -> interpreter = C = LLVM at
+`931f3028536551cf`, `stack: peak 3 last 0`, `score=22528`; `run_diff.sh --all`
+31/31; state gate 90/90 + 9/9. Corruption leg: the same cart against a bridge
+built from a copy of `runtime/src` with the `popFrame` restore deleted gives
+`frame 0 hash mismatch interp=f4a349b8fe8a133b aot=931f3028536551cf`. New gate
+`scripts/test_spawn_stack.sh` (2 legs). `run_diff.sh` gained
+`LILA_RUNTIME_SRC` so a gate can build the bridge from a patched copy.
+
+The per-statement `OP_DROP` is still the cleaner compiler-side fix and still
+cannot ship: the state hash covers the decoded CODE region, so one inserted
+instruction moves `diff_core`'s instruction tail. Measured with the DROP in:
+state gate first difference `diff_core` frame 0 (golden
+`1c4f4bc187d14793`); snapshot diff **121 bytes, all inside `.code`** (base
+`0xB0000`) from instruction 109 (the DROP); entity rows and globals
+byte-identical. Re-recording the goldens is not allowed; narrowing the hash
+away from CODE is the parked `2d` move.
+
+Residual limit: a single call that spawns more times than the stack has room
+for still grows within that call. The free is at the call boundary.
+
+Environment note (not a code change): `test_opt_render_modern.sh` and
+`test_mosaic_hdrp.sh` need Playwright's chromium with SwiftShader and the
+`build/wgsl_tools/node_modules/webgpu` package. The checkpoint restore drops
+both caches; `npx playwright install chromium` plus the hdrp gate's own
+`npm i webgpu` (and a `chrome-linux -> chrome-linux64` symlink, the probe's
+path) put them back. With them missing the WGSL legs fail by environment,
+not by code.

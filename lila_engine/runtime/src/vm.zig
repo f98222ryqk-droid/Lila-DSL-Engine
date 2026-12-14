@@ -199,6 +199,17 @@ pub fn restore(s: State) void {
 /// spawn-handle change; never hashed, never snapshotted).
 pub var peak_sp: u32 = 0;
 
+/// Where each live frame found the value stack, recorded by `callFn`.
+/// `popFrame` restores it, so a callee's leftover cells (an OP_SPAWN handle
+/// whose statement does not drop it, a value a Tail-1 fn leaves behind)
+/// never leak into the caller. Without this, the leak grew by one cell per
+/// spawn statement per call: the stack hit its 512-cell cap and `push`
+/// silently dropped live values, while the C tier's vreg epilogue
+/// (`st->sp = sp0 + net`) already trimmed the same cells — the two tiers
+/// then disagreed on the entity rows. vm-internal: NOT part of the C ABI
+/// prefix, never hashed, never snapshotted.
+var sp_base: [MAX_FRAMES]u32 = .{0} ** MAX_FRAMES;
+
 inline fn push(v: i32) void {
     if (st().sp < STACK_SIZE) {
         st().stack[st().sp] = v;
@@ -227,6 +238,8 @@ fn callFn(fi: u32, args: []const i32) bool {
     for (args, 0..) |a, i| {
         if (i < MAX_LOCALS) f.locals[i] = a;
     }
+    // Remember the caller's stack depth for popFrame's restore.
+    sp_base[st().fp] = st().sp;
     st().fp += 1;
     st().pc = c.fnStart(fi);
     tailcall.onPush(st().fp);
@@ -2522,6 +2535,9 @@ fn popFrame() void {
         return;
     }
     st().fp -= 1;
+    // Free the callee's stack window: a fn may leave cells behind (the
+    // statement spawn's handle is one) and they must not reach the caller.
+    st().sp = sp_base[st().fp];
     // v23.1: prune exception handlers registered by the frames being
     // popped — a `return` from inside a try body must not leave a stale
     // handler pointing into an abandoned frame (the compiler unwinds

@@ -18,6 +18,9 @@
 # Usage: scripts/run_diff.sh <cart.lila> [frames]   (or --all for the corpus)
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The engine sources the bridge is built from. A gate that must prove a
+# runtime leg can point this at a PATCHED copy (test_spawn_stack.sh does).
+RT="${LILA_RUNTIME_SRC:-$ROOT/runtime/src}"
 export LILA_NO_THREADS=1  # C-host .so: zig 0.16 std.Thread.spawn is broken outside a Zig exe
 LILAC=$ROOT/compiler/target/release/lilac
 # The bridge, its two copies, the export snapshot and the per-cart build dirs
@@ -53,7 +56,7 @@ mkdir -p $WORK
 # (liblila_all.so) is what the dynamic loader resolves at runtime; a stale
 # copy elsewhere in /tmp silently wins otherwise (this exact trap cost an
 # hour of "two images" ghosting).
-(cd runtime/src && "$ZIG" build-lib aot_all.zig -dynamic -O ReleaseFast -lc \
+(cd "$RT" && "$ZIG" build-lib aot_all.zig -dynamic -O ReleaseFast -lc \
    --name lila_all -femit-bin=$SO) > /dev/null || { echo "BRIDGE BUILD FAILED"; exit 1; }
 cp $SO $BASE/liblila_c.so
 cp $SO $BASE/liblila_aot_bridge.so
