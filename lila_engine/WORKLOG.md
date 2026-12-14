@@ -3754,3 +3754,26 @@ over 96 cases, TEXT cases=19 hits=15, and the vis word in zig.bin is
 corruption leg moves 31 words, so the comparison is live.
 
 Seed 7 / 300 frames is 0x10C40DB5022A35A5 with --shadows off and on.
+
+## Q19b — the kernel's shadow, landed
+
+The modern plane's kernel and its WGSL twin now carry a real shadow: binding 3
+is one shared 64x64 map, each lane gains a 7th word `vis` from a 4-tap PCF, and
+104 cases (96 parity + 8 shadow) read it. RG10 is 0 differing of 5,824 words.
+
+The 8 shadow cases build a caster disc on the hit the template box row really
+has (centre 0.5,-0.25,4.0, r 1.7678; case 0 lane 5 hits at t = 8.673641). The
+disc is written INSIDE case 0's iteration and case 0 is re-run, so all 96 base
+cases see the map the harness sees. Before that ordering fix the parity read 10
+words wrong (case 0, lane 5, word 6, zig 1.0, wgsl 0.0 — a base lane inside the
+disc while the Zig side had the map off).
+
+Measured: SHADOW cases=8 hit=8 both=8 vis0_lanes=16; 3 lanes a case on a partial
+PCF value. Teeth: breaking the WGSL compare alone reads diff=50 with zig.bin
+byte-identical; breaking the Zig compare alone reads diff=50 with wgsl.bin
+byte-identical. A `<=` to `<` tooth reads diff=0 (it only differs on an exact
+tie), so the tooth adds 1.0 to the compare instead.
+
+Seed 7 / 300 frames: 0x10C40DB5022A35A5 with --shadows off and on. The kernel
+does not paint turbo_rush yet, so the kernel cost stays not-measurable; the CPU
+figure is still 0.446 ms/frame from Q18.

@@ -1406,9 +1406,10 @@ Recorded, not fixed. Each line names the file and the reason.
     pixels in leg 2h (336 rows, worst 0 at frame 205), with `--corrupt-car` as
     the teeth.
 
-## Q19b — OPEN: the kernel's shadow is measurable, but the twins disagree
+## Q19b — the kernel's shadow (landed)
 
-Status: not shipped — teeth, docs table and the 18 gates are still to run.
+Status: landed. The kernel computes a per-lane shadow visibility that both twins
+agree on, the two teeth arms fire, and the 18 gates are green.
 The RECIPE and the ORDERING are fixed: the disc is built inside case 0's own
 iteration and case 0 is re-run with the map on, so all 96 base cases see the
 same map the harness sees. Measured after that fix:
@@ -1441,8 +1442,41 @@ with it on. The first diff was case=0 lane=5 word=6 zig=1.0 wgsl=0.000000 —
 exactly a base-case lane inside the disc. Moving the disc build into case 0's
 iteration and re-running case 0 takes RG10 to 0 of 5,824.
 
-Still to do: both teeth arms (WGSL `if (pd <= d) { lit = lit + 1u; }`, Zig
-`if (pd <= d) lit += 1;` in compiler/src/opt/render_modern.rs), the docs table
-(four bindings, params layout, "the kernel does not paint turbo_rush yet"), then
-the 18 gates. Q19a's state — map bound, `on = 0`, RG10 0/5,376 — is what the tree
+### The four bindings of the modern plane
+
+| binding | kind | what it is |
+|---|---|---|
+| 0 | storage, read | `cases` — 64 u32 a case: row 0..19, camera 16..19, dirs 20..44, lane pixels 44..60 |
+| 1 | storage, read write | `outs` — 56 u32 a case: 7 words x 8 lanes |
+| 2 | uniform | `params` — `vec4<u32>`, `.x` is the case count |
+| 3 | storage, read | `shmap` — 4096 depth words then 16 frustum words |
+
+### The 7th lane word and the params layout
+
+A lane is `t | token | nx | ny | nz | colour | vis`. `vis` is the 4-tap PCF
+result of the same law as the CPU plane's `shadeHit`: the map stores a depth on
+the light axis, `pd = p.axis - bias` (bias 0.08) and a tap is lit when
+`pd <= d`; `vis = taps/4` (0.0, 0.25, 0.5, 0.75 or 1.0). The 16 frustum words
+are `min_u, min_v, scale, on` then `axis(3), u(3), v(3), bias, texel, pad`.
+The Zig twin reads the same bytes through `gen.setShadow`; the harness binds
+`build/opt_modern/shadow.bin` as binding 3, so both sides read one map.
+
+### Teeth
+
+Two arms, each asserting its own sabotage line first: break the WGSL compare
+(`if (pd <= d) {` at line 586 of the generated WGSL) and the parity reads
+`diff=50` while `zig.bin` stays byte-identical; break the Zig compare
+(`if (pd <= d) lit += 1;` at line 2247 of the fixture) and the parity reads
+`diff=50` while `wgsl.bin` stays byte-identical. A `<=` to `<` break is NOT a
+usable tooth here: it only differs on an exact tie, which this corpus never
+produces (measured: `diff=0`). The tooth adds 1.0 to the compare instead.
+
+### Not covered
+
+The kernel does not paint turbo_rush yet — `shadeHit` still does, so the kernel
+cost is **not measurable** and the CPU figure stays 0.446 ms/frame from Q18.
+Switching turbo_rush to read `vis` from the kernel is the next gap, not done
+here. Also not covered: soft shadows (4 taps give five levels, no penumbra), GI,
+glyph shadows, the kernel's frustum fitting per frame, and any caster wider than
+the map's single disc. Q19a's state — map bound, `on = 0`, RG10 0/5,376 — is what the tree
 holds today.

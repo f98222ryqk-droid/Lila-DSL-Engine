@@ -31,7 +31,7 @@ const LANES = 8;
 // ride after the eight dirs, so the TEXT arm can test the glyph cell.
 const WORDS_PER_CASE = 64;
 const OUT_WORDS = 56;
-const NCASES = 96;
+const NCASES = 104;
 const MISS_BITS: u32 = @bitCast(@as(f32, -3.0e38));
 
 fn fbits(x: f32) u32 {
@@ -210,21 +210,22 @@ pub fn main() !void {
     }
 
     // ---------------- the WGSL parity cases ----------------
-    // Q19a: the shared shadow map — uploaded and bound by both twins, but
-    // OFF (params word 3 = 0), so every lane reads vis = 1.0 and no case can
-    // hit a shadow. Q19b turns it on and adds the shadow cases.
+    var cases: [NCASES][WORDS_PER_CASE]u32 = undefined;
+    var outs: [NCASES][gen.MQ_OUT_WORDS]u32 = undefined;
+    var mesh_diffs: usize = 0;
+
+    const SHADOW_CASES = 8;
     const sh_n: usize = 4096;
     var shadow_words: [sh_n + 16]u32 = undefined;
     const far_bits: u32 = @bitCast(@as(f32, 1.0e9));
     for (shadow_words[0..sh_n]) |*w| w.* = far_bits;
     const shp = [_]f32{ -8.0, -8.0, 4.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.08, 0.25, 0.0 };
     for (shp, 0..) |v, k| shadow_words[sh_n + k] = @bitCast(v);
-    gen.setShadow(&shadow_words);
+    gen.setShadow(&shadow_words); // OFF until case 0's hit is known
 
-    var cases: [NCASES][WORDS_PER_CASE]u32 = undefined;
-    var outs: [NCASES][gen.MQ_OUT_WORDS]u32 = undefined;
-    var mesh_diffs: usize = 0;
-
+    var row0: @TypeOf(rows[0]) = rows[0];
+    var dirs0: [LANES][3]f32 = undefined;
+    var pix0: [LANES][2]f32 = undefined;
     var ci: usize = 0;
     while (ci < NCASES) : (ci += 1) {
         const kind: u8 = switch (ci % 5) {
@@ -323,7 +324,47 @@ pub fn main() !void {
         while (lane < LANES) : (lane += 1) {
             pix[lane] = .{ rnd.float(f32) * 16.0, rnd.float(f32) * 16.0 };
         }
+        if (ci == 0) {
+            row0 = row;
+            dirs0 = dirs;
+            pix0 = pix;
+        }
         gen.mqKernel8(&row, cam_pos, dirs, pix, &outs[ci]);
+        if (ci == 0) {
+            // Q19b-2: the disc is built HERE, inside case 0's own iteration,
+            // and case 0 is then re-run with the map on — so every one of the
+            // 96 base cases sees the same map the WGSL harness sees.
+            const th: f32 = @as(f32, @bitCast(outs[0][5 * gen.MQ_WORDS_PER_LANE + 0]));
+            if (th != -3.0e38) {
+                const p5x = cam_pos[0] + dirs[5][0] * th;
+                const p5y = cam_pos[1] + dirs[5][1] * th;
+                const p5z = cam_pos[2] + dirs[5][2] * th;
+                const tu: f32 = (p5x + 8.0) * 4.0;
+                const tv: f32 = (p5y + 8.0) * 4.0;
+                const cx0: i32 = @intFromFloat(@floor(tu));
+                const cy0: i32 = @intFromFloat(@floor(tv));
+                var ty: i32 = cy0 - 3;
+                while (ty <= cy0 + 3) : (ty += 1) {
+                    var tx: i32 = cx0 - 3;
+                    while (tx <= cx0 + 3) : (tx += 1) {
+                        if (tx < 0 or ty < 0 or tx >= 64 or ty >= 64) continue;
+                        const tdu = @as(f32, @floatFromInt(tx)) + 0.5 - tu;
+                        const tdv = @as(f32, @floatFromInt(ty)) + 0.5 - tv;
+                        if (tdu * tdu + tdv * tdv <= 6.25) {
+                            shadow_words[@as(usize, @intCast(ty)) * 64 + @as(usize, @intCast(tx))] = @bitCast(p5z - 0.6);
+                        }
+                    }
+                }
+                shadow_words[sh_n + 3] = @bitCast(@as(f32, 1.0));
+                gen.setShadow(&shadow_words);
+                var non_far: usize = 0;
+                for (shadow_words[0..sh_n]) |w| {
+                    if (w != far_bits) non_far += 1;
+                }
+                std.debug.print("MAP texels={d} hit=( {e}, {e}, {e}) u={e} v={e} depth={e}\n", .{ non_far, p5x, p5y, p5z, tu, tv, p5z - 0.6 });
+                gen.mqKernel8(&row, cam_pos, dirs, pix, &outs[0]);
+            }
+        }
 
         const w = &cases[ci];
         setF(w, 0, row.cx);
@@ -357,6 +398,62 @@ pub fn main() !void {
     }
 
     // v95: the parity set must EXERCISE the glyph arm, not just agree on
+    var scc: usize = 0;
+    while (scc < SHADOW_CASES) : (scc += 1) {
+        var dirs: [LANES][3]f32 = undefined;
+        var l: usize = 0;
+        while (l < LANES) : (l += 1) {
+            const f: f32 = @as(f32, @floatFromInt(l));
+            dirs[l] = .{ dirs0[5][0] + (f - 3.5) * 0.030, dirs0[5][1] + (f - 3.5) * 0.004, dirs0[5][2] };
+        }
+        gen.mqKernel8(&row0, cam_pos, dirs, pix0, &outs[96 + scc]);
+        const w = &cases[96 + scc];
+        setF(w, 0, row0.cx);
+        setF(w, 1, row0.cy);
+        setF(w, 2, row0.cz);
+        setF(w, 3, row0.r);
+        w[4] = row0.rgba;
+        w[5] = @as(u32, row0.token) | (@as(u32, row0.kind) << 24);
+        setF(w, 6, row0.qx);
+        setF(w, 7, row0.qy);
+        setF(w, 8, row0.qz);
+        setF(w, 9, row0.qw);
+        setF(w, 10, row0.p0);
+        setF(w, 11, row0.p1);
+        setF(w, 12, row0.p2);
+        setF(w, 13, row0.p3);
+        setF(w, 16, cam_pos[0]);
+        setF(w, 17, cam_pos[1]);
+        setF(w, 18, cam_pos[2]);
+        var l2: usize = 0;
+        while (l2 < LANES) : (l2 += 1) {
+            setF(w, 20 + l2 * 3 + 0, dirs[l2][0]);
+            setF(w, 20 + l2 * 3 + 1, dirs[l2][1]);
+            setF(w, 20 + l2 * 3 + 2, dirs[l2][2]);
+            setF(w, 44 + l2, pix0[l2][0]);
+            setF(w, 52 + l2, pix0[l2][1]);
+        }
+    }
+    var hit_cases: usize = 0;
+    var both_cases: usize = 0;
+    var shadowed_lanes: usize = 0;
+    var ci2: usize = 96;
+    while (ci2 < NCASES) : (ci2 += 1) {
+        var n0: usize = 0;
+        var n1: usize = 0;
+        var l: usize = 0;
+        while (l < LANES) : (l += 1) {
+            const v: f32 = @bitCast(outs[ci2][l * gen.MQ_WORDS_PER_LANE + 6]);
+            if (v == 0.0) n0 += 1 else if (v == 1.0) n1 += 1;
+        }
+        shadowed_lanes += n0;
+        if (n0 > 0) hit_cases += 1;
+        if (n0 > 0 and n1 > 0) both_cases += 1;
+        std.debug.print("SHADOWCASE ci={d} vis0={d} vis1={d}\n", .{ ci2, n0, n1 });
+    }
+    std.debug.print("SHADOW cases={d} hit={d} both={d} vis0_lanes={d}\n", .{ SHADOW_CASES, hit_cases, both_cases, shadowed_lanes });
+
+
     // misses — count the text cases that produced a hit on any lane.
     var text_cases: usize = 0;
     var text_hits: usize = 0;
@@ -374,6 +471,14 @@ pub fn main() !void {
     }
     std.debug.print("TEXT cases={d} hits={d}\n", .{ text_cases, text_hits });
 
+    // Q19b: what the template box row returns, lane by lane
+    std.debug.print("BOX cx={e} cy={e} cz={e} r={e}\n", .{ row0.cx, row0.cy, row0.cz, row0.r });
+    var lb: usize = 0;
+    while (lb < LANES) : (lb += 1) {
+        std.debug.print("BOXL lane={d} t={e} dir=({e},{e},{e})\n", .{ lb, @as(f32, @bitCast(outs[0][lb * gen.MQ_WORDS_PER_LANE + 0])), dirs0[lb][0], dirs0[lb][1], dirs0[lb][2] });
+    }
+
+    try dir.writeFile(io, .{ .sub_path = "../build/opt_modern/shadow.bin", .data = std.mem.sliceAsBytes(&shadow_words) });
     try dir.writeFile(io, .{ .sub_path = "../build/opt_modern/shadow.bin", .data = std.mem.sliceAsBytes(&shadow_words) });
     try dir.writeFile(io, .{ .sub_path = "../build/opt_modern/cases.bin", .data = std.mem.sliceAsBytes(&cases) });
     try dir.writeFile(io, .{ .sub_path = "../build/opt_modern/zig.bin", .data = std.mem.sliceAsBytes(&outs) });
