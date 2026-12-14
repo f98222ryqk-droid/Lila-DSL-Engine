@@ -2613,3 +2613,19 @@ ribbon), so the dump shows no ROADPT there.
   The dump proves the road WINS the depth test; it does not print the expected
   shaded value, and I have not derived the pipeline's expected road colour.
 - The seven gates did not run for this change.
+
+---
+
+## 2026-12-14 — 3c-1 stop point: the row probe needs a frame first
+
+I wrote `--row-probe` (three real rows — road, grass, car — shaded through the
+real pipeline beside an f64 twin) and ran it. It printed `ROWPROBE worst=0`
+with NO rows: the probe runs before the first frame, so the captured mesh list
+is still empty and `buildRows` returns 0. The probe must run after frame 0 has
+drawn (or inside the frame-0 render), otherwise it has nothing to measure.
+That is the only thing blocking the three-colour probe; the road coverage fix
+(`155d5de`) is unchanged and its row-id proof stands.
+
+Reverted the probe so the tree holds no half-wired check. Next step, one small
+change: call `rowProbe` from inside `renderFrame` when `dbg` is set at frame 0,
+after `buildRows`, and print there.
