@@ -638,6 +638,65 @@ All of it lives in `runtime/src/engine.zig` and runs inside `frame()`.
   `scene_world`. The parent cell format is `layout.ParentIdx` (`:173`):
   `0` is root, else `((type << 9) | slot) + 1`.
 
+### The coin: it does draw, but the frame drew its bounding box (Q13)
+
+Two facts were open: the coin's mesh is an 8-corner box, and seed 7 never draws
+the coin. The second is **false**. Measured on
+`turbo_rush/turbo_rush_sim.libyte --seed 7`, a 2401-frame run with `--census`
+(live entity counts at every 300th frame; the coin is entity 6 in the cart's
+declaration order):
+
+```
+CENSUS f=0    t6=0    CENSUS f=300  t6=23   CENSUS f=600  t6=45
+CENSUS f=900  t6=82   CENSUS f=1200 t6=93   CENSUS f=1500 t6=79
+CENSUS f=1800 t6=82   CENSUS f=2100 t6=74   CENSUS f=2400 t6=7
+```
+
+1. **Why the 300-frame window showed nothing.** The cart spawns coins from
+   frame 0 (`turbo_rush_sim.lila:571`, `:576`, `:589`) at `y = 400 + i * 6`.
+   Its own draw gate is `if (c.y > 180) { return; }` (`:680`), so a coin is
+   drawn only after it has driven ~500 frames toward the eye. The first coin
+   rows appear around frame 500; the draw list holds **696** coin rows at frame
+   899 and **888** at frame 1201 (37 coins x 24 rows). So the coin was never
+   missing: the window was too short, exactly as for the ramps.
+2. **The real defect: the coin was drawn as its bounding box.** The arm
+   selector in `buildRows` (`runtime/src/turbo_boot.zig`) named three keys —
+   the dash's white (`0xF6F6EF`, `maxe < 0.45`), the ramp's orange
+   (`0xFF9F1C`, `maxe < 5.0`) and a car by shape (`is_car`) — and the coin
+   (`0xFFC93C`) is in none of them. It fell through to `kind = 2`, one
+   axis-aligned box row per coin, so the 12 triangles of
+   `box_110_28_110` and the cart's own yaw spin (`ang((t + c.ph) * 41)`,
+   `:683`) were never on screen. Measured before the fix at frame 1201:
+   `MESH1 ... v_arr=23 v=72 tri=24 arm=2 rows=1 rgba=0xFFC93CFF`.
+3. **The fix.** A fourth key: `TOK_COIN` (token 5) for
+   `rgba == 0xFFC93CFF and 0.4 < maxe < 1.0` (the size window keeps the
+   `0xFFC93CFF` sparks of `draw(pt: Particle)`, `:748`, whose `maxe` is ~0.1,
+   out). The coin now takes the triangle path: 24 rows per coin (12 faces, and
+   the row writer's doubling — see the known limit below). Frame 1201 holds
+   **888** coin rows. The ramp's own numbers did not move
+   (`RAMP rows=48 pixels=64 ... worst=0`), and the seed-7 state hash is still
+   `0x10C40DB5022A35A5` (the change is in the row builder, not the sim).
+4. **Proof, from the row that painted the pixel** (`--coin-probe`, the Q12
+   recorder aimed at the coin's colour and its own token):
+   `COIN rows=888 pixels=64 row=802 scr=(223,217) d=10.0 got=229,223,185
+   want=229,223,185 worst=0 tol=2`. The probe re-derives the frame's law for
+   that pixel (ray vs the row's triangle plane, the triangle's own normal, the
+   same `shadeHit`, fog, bloom, tone map and transfer) and allows 2 codes.
+5. **Teeth.** `--corrupt-coin` drops every coin instance before the rows are
+   built: the run prints **37** `CORRUPT coin rows suppressed` lines and exits
+   **1** with `E_COIN_ABSENT: 0 draw-list rows of the colour 0xFFC93CFF at
+   frame 1201`. Both are asserted in `scripts/test_turbo_rush_mosaic.sh` leg
+   **2g** (rows >= 24, worst <= 2, live coins >= 40 at frame 1200, and the
+   named failure).
+
+**Still open: the coin is a plate, not a disc.** The cart format does support
+cylinder meshes (`cyl_34_84_84`, `cyl_36_90_96`) and a `mesh ... scale N` word,
+but those cylinders run along local **x**, while a coin's face must look at the
+camera (local **y**), and `draw3d` carries no per-call scale. A disc therefore
+needs a new asset (a thin cylinder with its axis on y) plus a row-budget
+decision: a 32-triangle disc costs 64 rows per coin against `MAX_ROWS = 4096`,
+and up to ~90 coins are alive. Not done here; the coin keeps its 8-corner box.
+
 ### The ramps: three causes, one of them a real engine bug (Q12)
 
 The open defect said ramp geometry (colour `0xFF9F1C`) never reaches the draw
@@ -993,3 +1052,13 @@ Recorded, not fixed. Each line names the file and the reason.
 16. The cart spawns its first ramp at frame 900 (`t % 300 == 0 && dist > 250`,
     `turbo_rush_sim.lila:583`), so every 300-frame run has no ramp. The ramp
     leg above is the only check that covers it.
+17. FIXED (Q13): the coin (`0xFFC93C`) was in none of the row builder's three
+    colour/shape keys, so the frame drew its bounding box (one axis-aligned row
+    per coin) instead of the 12-triangle plate with its yaw spin. `TOK_COIN`
+    now sends it down the triangle path. Open: the plate is still an 8-corner
+    box, not a disc — see the Q13 section for the two blockers (cylinder axes,
+    row budget).
+18. `meshProbe` only sees rows with `token >= TOK_INST` (the dash), so the
+    ramp (`TOK_RAMP`) and coin (`TOK_COIN`) rows are measured by `rampProbe`,
+    not by the dash span test. A future object added with a small token needs
+    its own leg or it will be invisible to both probes.

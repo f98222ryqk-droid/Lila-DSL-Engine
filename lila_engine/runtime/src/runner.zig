@@ -367,6 +367,17 @@ pub fn main(init: std.process.Init) !void {
             @import("turbo_boot.zig").dbg = true;
         } else if (std.mem.eql(u8, args[i], "--ramp-probe")) {
             @import("turbo_boot.zig").ramp_probe = true;
+        } else if (std.mem.eql(u8, args[i], "--census")) {
+            @import("turbo_boot.zig").census = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-coin")) {
+            @import("turbo_boot.zig").corrupt_coin = true;
+        } else if (std.mem.eql(u8, args[i], "--coin-probe")) {
+            // Q13: the same face probe, aimed at the coin's colour
+            @import("turbo_boot.zig").ramp_probe = true;
+            @import("turbo_boot.zig").probe_rgba = 0xFFC93CFF;
+            @import("turbo_boot.zig").probe_name = "COIN";
+            @import("turbo_boot.zig").probe_err = "E_COIN";
+            @import("turbo_boot.zig").probe_token = @import("turbo_boot.zig").TOK_COIN;
         } else if (std.mem.eql(u8, args[i], "--corrupt-ramp")) {
             @import("turbo_boot.zig").corrupt_ramp = true;
         } else if (std.mem.eql(u8, args[i], "--dbg-mesh1")) {
@@ -1153,6 +1164,7 @@ pub fn main(init: std.process.Init) !void {
     var sim_ns_total: u64 = 0;
     var frame: u32 = start_frame;
     while (frame < frames) : (frame += 1) {
+        if (@import("turbo_boot.zig").census and frame % 300 == 0) @import("turbo_boot.zig").printCensus(frame);
         // deterministic live coding: swap the bytecode mid-run; entity +
         // page-0 state survive when the schema hash matches
         if (frame == patch_at) {

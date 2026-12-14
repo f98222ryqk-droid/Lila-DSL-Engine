@@ -63,6 +63,14 @@ pub var corrupt_no_hits: bool = false;
 /// frame of a longer run, where a ramp exists and is near the camera.
 pub var ramp_probe: bool = false;
 pub var ramp_probe_frame: u32 = 0;
+/// WHICH face the probe measures: the ramp's colour by default, the coin's
+/// under `--coin-probe`. One recorder, one law, two objects (Q13).
+pub var probe_rgba: u32 = 0xFF9F1CFF;
+pub var probe_name: []const u8 = "RAMP";
+pub var probe_err: []const u8 = "E_RAMP";
+/// 0 = the colour alone names the rows (the ramp); TOK_COIN = only the coin's
+/// own rows count, so the 0xFFC93CFF sparks cannot stand in for it.
+pub var probe_token: u16 = 0;
 /// the probe's verdict: 0 ok, 1 no rows, 2 no pixels, 3 colour. The RUNNER
 /// exits with it AFTER the frame's picture is written, so a failure keeps its
 /// evidence (.ppm) beside the named error.
@@ -70,6 +78,21 @@ pub var ramp_rc: u8 = 0;
 /// the gate's lever: drop every ramp instance before any arm sees it, so the
 /// ramp rows leave the draw list and the probe fails by name
 pub var corrupt_ramp: bool = false;
+pub var corrupt_coin: bool = false;
+/// Q13: print the live entity counts at every 300th frame, so a claim about
+/// "never spawned / never drawn" is a number, not a reading of one window.
+pub var census: bool = false;
+
+/// One line: frame, then the live count of every entity type, in the cart's
+/// own declaration order (t5 = Ramp, t6 = Coin).
+pub fn printCensus(f: u32) void {
+    var tt: u32 = 0;
+    std.debug.print("CENSUS f={d}", .{f});
+    while (tt < c.n_entities) : (tt += 1) {
+        std.debug.print(" t{d}={d}", .{ tt, ent.count(tt) });
+    }
+    std.debug.print("\n", .{});
+}
 /// breaks the GGX denominator (the shading law must catch it)
 pub var corrupt_shading: bool = false;
 pub var dbg: bool = false;
@@ -110,6 +133,7 @@ const TOK_OTHER: u16 = 1;
 const TOK_INST: u16 = 1024;
 const TOK_TRAFFIC: u16 = 3;
 const TOK_RAMP: u16 = 4;
+pub const TOK_COIN: u16 = 5;
 
 /// Per-frame counters for the gate.
 pub var last_rows: u32 = 0;
@@ -421,6 +445,11 @@ fn buildRows() u32 {
     while (i < n and nr < MAX_ROWS) : (i += 1) {
         const nr0: u32 = nr;
         const mi = inst[i];
+        // Q13 lever: the coin's rows never reach the list (the probe must fail)
+        if (corrupt_coin and mi.rgba == 0xFFC93CFF) {
+            std.debug.print("CORRUPT coin rows suppressed f={d} i={d}\n", .{ cur_frame, i });
+            continue;
+        }
         // Q12 lever: the ramp's rows never reach the list (the probe must fail)
         if (corrupt_ramp and mi.rgba == 0xFF9F1CFF) {
             std.debug.print("CORRUPT ramp rows suppressed f={d} i={d}\n", .{ cur_frame, i });
@@ -502,6 +531,13 @@ fn buildRows() u32 {
                 tag = TOK_INST + @as(u16, @intCast(i % 1024));
             } else if (!corrupt_mesh_bound and mi.rgba == 0xFF9F1CFF and maxe < 5.0) {
                 tag = TOK_RAMP; // the wedge — the ramp's own colour
+            } else if (!corrupt_mesh_bound and mi.rgba == 0xFFC93CFF and maxe > 0.4 and maxe < 1.0) {
+                // Q13: the coin. Its three colour keys (dash, ramp, traffic)
+                // never named it, so the frame drew its BOUNDING BOX — one
+                // axis-aligned row per coin — and the spinning plate the cart
+                // asks for (12 triangles, yaw t*41) was never on screen. The
+                // size window keeps the 0xFFC93CFF sparks (maxe 0.1) out.
+                tag = TOK_COIN;
             } else if (!corrupt_mesh_bound and is_car) {
                 tag = TOK_TRAFFIC; // the traffic body
             }
@@ -1130,16 +1166,17 @@ fn rampProbe(
     var i: u32 = 0;
     while (i < nr) : (i += 1) {
         const r0 = rows[i];
-        if (r0.kind != 5 or r0.rgba != 0xFF9F1CFF) continue;
+        if (r0.rgba != probe_rgba) continue;
+        if (probe_token != 0 and r0.token != probe_token) continue;
         rows_count += 1;
     }
     if (rows_count == 0) {
-        std.debug.print("E_RAMP_ABSENT: 0 draw-list rows of the ramp colour 0xFF9F1C at frame {d} (corrupt_ramp={})\n", .{ cur_frame, corrupt_ramp });
+        std.debug.print("{s}_ABSENT: 0 draw-list rows of the colour 0x{X:0>8} at frame {d} (corrupt_ramp={})\n", .{ probe_err, probe_rgba, cur_frame, corrupt_ramp });
         ramp_rc = 1;
         return;
     }
     if (ramp_hits == 0) {
-        std.debug.print("E_RAMP_NO_PIXELS: {d} ramp rows, but not one pixel of the frame is theirs at frame {d}\n", .{ rows_count, cur_frame });
+        std.debug.print("{s}_NO_PIXELS: {d} rows of that colour, but not one pixel of the frame is theirs at frame {d}\n", .{ probe_err, rows_count, cur_frame });
         ramp_rc = 2;
         return;
     }
@@ -1232,11 +1269,11 @@ fn rampProbe(
             want = wv;
         }
     }
-    std.debug.print("RAMP rows={d} pixels={d} row={d} scr=({d},{d}) d={d:.1} got={d},{d},{d} want={d},{d},{d} worst={d} tol=2\n", .{
-        rows_count, ramp_hits, brow, bx, by, best_t, got[0], got[1], got[2], want[0], want[1], want[2], best_worst,
+    std.debug.print("{s} rows={d} pixels={d} row={d} scr=({d},{d}) d={d:.1} got={d},{d},{d} want={d},{d},{d} worst={d} tol=2\n", .{
+        probe_name, rows_count, ramp_hits, brow, bx, by, best_t, got[0], got[1], got[2], want[0], want[1], want[2], best_worst,
     });
     if (best_worst > 2) {
-        std.debug.print("E_RAMP_COLOUR: the ramp's own pixel is {d} codes off the frame's law (bar 2)\n", .{best_worst});
+        std.debug.print("{s}_COLOUR: the {s}'s own pixel is {d} codes off the frame's law (bar 2)\n", .{ probe_err, probe_name, best_worst });
         ramp_rc = 3;
         return;
     }
@@ -1482,7 +1519,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                             bb += SKY[2] * (1.15 - 0.25 * vv);
                         } else {
                             last_hits += 1;
-                            if (ramp_probe and ramp_hits < ramp_hx.len and rows[bri[l2]].rgba == 0xFF9F1CFF) {
+                            if (ramp_probe and ramp_hits < ramp_hx.len and rows[bri[l2]].rgba == probe_rgba and (probe_token == 0 or rows[bri[l2]].token == probe_token)) {
                                 ramp_hx[ramp_hits] = x;
                                 ramp_hy[ramp_hits] = y;
                                 ramp_hrow[ramp_hits] = bri[l2];

@@ -3481,3 +3481,50 @@ GATE: `test_turbo_rush_mosaic.sh` 2f runs 1880 frames with `--ramp-probe`
 must exit 1 with `E_RAMP_ABSENT` and print `CORRUPT ramp rows suppressed` (the
 lever is proven to have landed). The seed-7 state hash still reads
 `0x10C40DB5022A35A5` — the fix touches only the render, never the sim.
+
+## Q13 — the coin: it draws, but the frame drew its bounding box (2026-12-14)
+
+Two facts were open: the coin's mesh is an 8-corner box, and seed 7 never draws
+the coin. I measured first. The second fact is **false**.
+
+1. **Census, 2401 frames, seed 7** (`--census`, new: live entity counts at every
+   300th frame, `turbo_boot.printCensus`): the coin is entity 6, and t6 =
+   **0, 23, 45, 82, 93, 79, 82, 74, 7** at frames 0, 300, 600, 900, 1200, 1500,
+   1800, 2100, 2400. Coins spawn from frame 0 (`turbo_rush_sim.lila:571`, `:576`,
+   `:589`, at `y = 400 + i * 6`). They are not missing; they are far away.
+2. **Why the 300-frame gate saw none.** The cart's own gate,
+   `if (c.y > 180) { return; }` (`:680`), holds a coin back until it has driven
+   ~500 frames toward the eye. Coin rows in the draw list: **0** in 0..300,
+   **696** at frame 899, **888** at frame 1201 (37 coins x 24 rows). So the coin
+   was never absent — the window was too short, the same shape of error as the
+   ramps.
+3. **The real defect.** `buildRows` names its arm with three keys: the dash's
+   white (`0xF6F6EF`, `maxe < 0.45`), the ramp's orange (`0xFF9F1C`,
+   `maxe < 5.0`), and a car by shape. The coin (`0xFFC93C`) is in none of them,
+   so it fell through to `kind = 2` — ONE axis-aligned box row per coin. The 12
+   triangles of `box_110_28_110` and the cart's yaw spin
+   (`ang((t + c.ph) * 41)`, `:683`) were never on screen. Before the fix, frame
+   1201 measured `MESH1 ... v_arr=23 v=72 tri=24 arm=2 rows=1 rgba=0xFFC93CFF`.
+4. **The fix, at the root.** A fourth key, `TOK_COIN` (token 5), for
+   `rgba == 0xFFC93CFF and 0.4 < maxe < 1.0`; the size window keeps the
+   `0xFFC93CFF` sparks of `draw(pt: Particle)` (`:748`, `maxe` ~0.1) out. The
+   coin now takes the triangle path: 24 rows per coin.
+5. **Proof.** `--coin-probe` is the Q12 recorder aimed at the coin's colour and
+   its own token (`probe_rgba` / `probe_name` / `probe_err` / `probe_token`, so
+   the sparks cannot stand in for the coin):
+   `COIN rows=888 pixels=64 row=802 scr=(223,217) d=10.0 got=229,223,185
+   want=229,223,185 worst=0 tol=2`. The sample point is the pixel the coin's own
+   row won, not a point picked by eye; the bar is 2 codes per channel.
+6. **Teeth.** `--corrupt-coin` drops every coin instance before the rows are
+   built: 37 `CORRUPT coin rows suppressed` lines, exit **1**,
+   `E_COIN_ABSENT: 0 draw-list rows of the colour 0xFFC93CFF at frame 1201`.
+7. **GATE:** leg **2g** in `test_turbo_rush_mosaic.sh` — 1202 frames, rows >= 24,
+   worst <= 2, "live coins >= 40 at frame 1200" from `--census`, and the teeth
+   run asserted by name. The ramp leg (2f) and the 300-frame baseline hash
+   `0x10C40DB5022A35A5` are unchanged.
+8. **Open, and written down as open:** the coin is still an 8-corner box plate.
+   The cart has cylinder meshes (`cyl_34_84_84`, `cyl_36_90_96`) but they run
+   along local x while a coin's face must look at the camera (local y), and
+   `draw3d` has no per-call scale. A disc needs a new asset plus a row-budget
+   decision (a 32-tri disc is 64 rows per coin against `MAX_ROWS = 4096`, with up
+   to ~90 coins alive). Not invented in this slice.

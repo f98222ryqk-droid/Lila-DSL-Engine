@@ -140,6 +140,42 @@ else
     echo "   CORRUPT ramp rc=$cprc ($(grep -oE 'E_RAMP_ABSENT[^[:cntrl:]]*' "$OUT/ramp_corrupt.log" | head -1))"
 fi
 
+# ---- 2g. THE COIN: its rows, its own pixels, and the census -----------
+# The coin's colour 0xFFC93CFF was in none of the three arm keys (dash, ramp,
+# traffic), so the frame drew the coin's BOUNDING BOX — one axis-aligned row,
+# and the spinning plate the cart asks for (12 triangles, yaw t*41) was never
+# on screen. Coins do spawn: t6 = 23 at frame 300 and 93 at 1200. The 300-frame
+# window above has 0 coin rows because a coin spawns at y=400 and takes ~500
+# frames to cross y<=180 (the cart's own draw gate). This leg runs to 1201,
+# where 37 coins are in the list and one is 10.0 units from the eye.
+echo "== 2g. the coin: rows in the draw list, and its own pixels"
+"$RUNNER" "$CART" --boot mosaic --seed 7 --frames 1202 --coin-probe > "$OUT/coin.log" 2>&1
+corc=$?
+grep -E '^COIN ' "$OUT/coin.log" | sed 's/^/   /'
+[ "$corc" -eq 0 ] || bad "the coin probe failed (exit $corc — 1 no rows, 2 no pixels, 3 colour)"
+crows="$(grep -oE 'COIN rows=[0-9]+' "$OUT/coin.log" | head -1 | cut -d= -f2)"
+[ -n "$crows" ] && [ "$crows" -ge 24 ] || bad "the draw list holds '${crows:-none}' coin rows (need >= 24: one coin is 24 triangle rows)"
+cw="$(grep -oE 'worst=[0-9]+' "$OUT/coin.log" | head -1 | cut -d= -f2)"
+[ -n "$cw" ] && [ "$cw" -le 2 ] || bad "the coin's pixel is '${cw:-none}' codes off the frame's law (bar 2)"
+# COUNT: the live coins, as numbers, at every 300th frame
+"$RUNNER" "$CART" --boot mosaic --seed 7 --frames 1201 --census > "$OUT/coin_census.log" 2>&1
+grep -E '^CENSUS ' "$OUT/coin_census.log" | sed 's/^/   /'
+clive="$(grep -E '^CENSUS f=1200 ' "$OUT/coin_census.log" | grep -oE 't6=[0-9]+' | cut -d= -f2)"
+[ -n "$clive" ] && [ "$clive" -ge 40 ] || bad "frame 1200 holds '${clive:-no}' live coins (need >= 40)"
+# TEETH: the same probe with the coin rows suppressed must fail by name, and
+# the lever must say it landed (a silent lever would pass vacuously)
+"$RUNNER" "$CART" --boot mosaic --seed 7 --frames 1202 --coin-probe --corrupt-coin > "$OUT/coin_corrupt.log" 2>&1
+kprc=$?
+if [ "$kprc" -eq 0 ]; then
+    bad "the corrupt-coin run still exited 0 — the coin check has no teeth"
+elif ! grep -q "CORRUPT coin rows suppressed" "$OUT/coin_corrupt.log"; then
+    bad "the corrupt coin did not say the sabotage landed (CORRUPT coin rows suppressed)"
+elif ! grep -q "E_COIN_ABSENT" "$OUT/coin_corrupt.log"; then
+    bad "the corrupt coin failed, but without the named error E_COIN_ABSENT"
+else
+    echo "   CORRUPT coin rc=$kprc ($(grep -oE 'E_COIN_ABSENT[^[:cntrl:]]*' "$OUT/coin_corrupt.log" | head -1))"
+fi
+
 # ---- 2b. the shading law ----------------------------------------------
 echo "== 2b. the shading law"
 "$RUNNER" "$CART" --boot mosaic --shade-probe > "$OUT/probe.log" 2>&1

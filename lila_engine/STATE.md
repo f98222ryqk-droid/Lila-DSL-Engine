@@ -982,6 +982,18 @@ where its own law says 226,208,96). `writeTriRows` now writes the kernel's
 octa form and the ramp pixel matches the law within 0 codes. The 300-frame
 gate still has no ramp, because the cart spawns the first one at frame 900.
 
+CORRECTED (Q13): the coin DOES draw, and it did before this slice. A 2401-frame
+census (seed 7) counts t6 = 0/23/45/82/93/79/82/74/7 at frames 0..2400, and the
+draw list holds 888 coin rows at frame 1201. The 300-frame window has none
+because a coin spawns at y=400 and the cart's own gate (`c.y > 180`) holds it
+back for ~500 frames. What WAS broken: the row builder's three arm keys (dash,
+ramp, car) never named the coin's colour, so it fell through to the box arm and
+the frame drew its BOUNDING BOX — one axis-aligned row, no spinning plate.
+`TOK_COIN` now sends it down the triangle path; its own pixel matches the
+frame's law within 0 codes (`--coin-probe`), and leg 2g pins it. Open: the coin
+is still an 8-corner plate, not a disc (no cylinder asset with its axis on y,
+and a disc's 64 rows/coin would press on MAX_ROWS = 4096).
+
 The coin is an 8-corner box mesh (24 triangles, x=±0.160, y=±0.426, z=±0.031)
 and this seed never draws it: `fn draw(c: Coin)` returns at `c.y > 180`, and
 300 frames of the gated cart contain no row with the coin colour `0xFFC93C`.
