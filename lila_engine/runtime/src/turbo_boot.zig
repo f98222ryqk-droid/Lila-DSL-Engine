@@ -383,7 +383,10 @@ fn rowRadius(r: gen.MqRow) f32 {
         const arr = [3]f32{ r.p0, r.p1, r.p2 };
         for (arr) |v| {
             if (v > 1e-6 and v < 1e6) {
-                // a box's p is 1/h (R3), a sphere's is 1/r^2
+                // the reciprocal convention: a BOX row stores 1/h (a linear
+                // slab law), so its half extent is 1/p — a SPHERE row stores
+                // 1/r^2 (a quadratic law), so its radius is 1/sqrt(p). Mixing
+                // the two is the R3 bug in either direction.
                 const hx = if (r.kind == 2) 1.0 / v else 1.0 / @sqrt(v);
                 if (hx > m and hx < 40.0) m = hx;
             }
@@ -961,9 +964,14 @@ fn buildRows() u32 {
             .qy = 0,
             .qz = 0,
             .qw = 1,
-            // R3: the box arm's slab test is |local * k| <= 1, so a box's k is
-            // the RECIPROCAL half extent, 1/h — not the sphere's 1/r^2. With
-            // 1/h^2 every box was solved h^2 wide.
+            // THE RECIPROCAL CONVENTION, exactly one law a kind:
+            //   a BOX row stores 1/h  (h = the half extent) because the box
+            //     arm's slab test is |local * k| <= 1 — a LINEAR law, so k
+            //     must be 1/h;
+            //   a SPHERE row stores 1/r^2 (line 1028) because the sphere arm
+            //     solves k*|local|^2 - 1 = 0 — a QUADRATIC law.
+            // Writing 1/h^2 for a box (the R3 bug) makes the slab test bound
+            // |local| <= h^2, and every box is solved h^2 wide.
             .p0 = 1.0 / hx,
             .p1 = 1.0 / hy,
             .p2 = 1.0 / hz,
@@ -1026,7 +1034,9 @@ fn buildRows() u32 {
             row.kind = 2;
             last_box += 1;
         } else if (maxe < 0.45) {
-            // a coin or a tail light: a SPHERE (translate arm)
+            // a coin or a tail light: a SPHERE (translate arm), whose k is
+            // 1/r^2 because the sphere arm solves a quadratic (see the box
+            // row's reciprocal note above: a box stores 1/h, linearly)
             row.kind = 0;
             row.r = maxe;
             row.p0 = 1.0 / (maxe * maxe);
@@ -1881,7 +1891,9 @@ fn rowColourProbe(nr: u32) void {
             continue;
         }
         if (r.kind != 2 or !(r.p0 > 0.0) or !(r.p2 > 0.0)) continue;
-        const hx = 1.0 / r.p0; // a box's p is 1/h (R3)
+        // a BOX row stores 1/h, so the half extent is 1/p here (a sphere row
+        // would need 1/sqrt(p); this probe only reads box rows)
+        const hx = 1.0 / r.p0;
         const hz = 1.0 / r.p2;
         // the road ribbon: grey, 8.76 wide, 1 thick, lifted so its top sits
         // above the field. Its CENTRE is below zero (the slab is 1 thick), so
@@ -2355,7 +2367,9 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
         while (gi < nr) : (gi += 1) {
             const r0 = rows[gi];
             if (r0.kind != 2 or r0.p0 <= 0 or r0.p2 <= 0) continue;
-            const hx0 = 1.0 / r0.p0; // a box's p is 1/h (R3)
+            // a BOX row stores 1/h (linear slab law), so 1/p is the half
+            // extent; a sphere row would need 1/sqrt(p) instead
+            const hx0 = 1.0 / r0.p0;
             const hz0 = 1.0 / r0.p2;
             if (hx0 > 10.0 or hz0 > 3.0 or r0.cz > 0.5) continue; // the road ribbon
             if (printed == 0) std.debug.print("ROADEXT f={d} grey={} x=[{d:.2},{d:.2}] y=[{d:.2},{d:.2}] z=[{d:.2},{d:.2}]\n", .{
@@ -2378,6 +2392,8 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                     const id2 = dbg_ids[@as(usize, iy) * 512 + ix];
                     const tag = if (id2 != 0xFFFFFFFF and id2 < nr) blk: {
                         const rr = rows[id2];
+                        // kind 2 is a box: 1/p is its half extent (a sphere
+                        // row would be 1/sqrt(p) — see the builder's note)
                         break :blk if (rr.kind == 2 and rr.p0 > 0 and 1.0 / rr.p0 < 10.0 and rr.cz < 0.5) "ROAD" else "OTHER";
                     } else "MISS";
                     std.debug.print("ROADPT f={d} i={d} scr=({d},{d}) t={d:.2} win={s} rgba=0x{X:0>8}\n", .{ cur_frame, gi, ix, iy, fz, tag, if (id2 != 0xFFFFFFFF and id2 < nr) rows[id2].rgba else 0 });

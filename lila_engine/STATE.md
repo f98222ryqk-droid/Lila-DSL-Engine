@@ -1965,3 +1965,18 @@ Kernel calls a frame 2,347,499 → 656,778; total 239.01 → 117.58 ms (shadow o
 
 **The render reference is now `build/r3_ref_ppm/` (seed 7, frames 0/150/299,
 shadows off and on). `build/r2_ppm4/` from `9b61aa6` is SUPERSEDED.**
+
+## R6 — the quadric audit (2026-12-15)
+
+Audited every arm: sphere and capsule are closed form through the stable
+`solveQuadVec` (`q = -(h + copysign(sqrt(disc), h))`, roots `q/A` and `C/q`,
+`disc` tested before any divide, `A == 0` and `q == 0` their own cases), the
+capsule's cylinder piece already solves in the projection (x,y only), the box is
+a slab test with no root, the mesh is Moller-Trumbore, the glyph and the glow are
+projections, and "cone" is the tangent-cone reject, not an intersection. So the
+four items Sanad named were already in place; no maths changed. The only
+unstable form left is the dead `mqSphereT` (zero callers) — flagged, not wired.
+
+What landed: the reciprocal convention is now written at every reader — a sphere
+row stores `1/r^2` (quadratic law), a box row stores `1/h` (linear slab law).
+0 differing pixels against `build/r3_ref_ppm/`, all hashes unmoved, 18 gates.

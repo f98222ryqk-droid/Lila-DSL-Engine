@@ -4340,3 +4340,104 @@ ms/frame; it is now 117.58.
 
 Nothing was done to the mesh arm or to any gate. The `h^2` bug is gone; the
 render is now the geometry the cart declares.
+
+## R6 — the quadric audit, and the reciprocal convention (2026-12-15)
+
+Base `7fd5a25`. Rule: identical output. The deliverable is the audit; maths
+changes only where they are provably bit-identical.
+
+### 1. The arm audit: what each arm solves, and how
+
+Line numbers are `runtime/src/turbo_rush_render.zig` at `7fd5a25`.
+
+| arm | kind | the law it solves | how | lines |
+|---|---|---|---|---|
+| sphere | 0 | ellipsoid quadric `k|d|^2 t^2 - 2k(l.d) t + (k|l|^2 - 1) = 0`, k = 1/r^2 | **closed form**, stable roots | arm 2402; `solidTraceVecSphere` 1700; `solveQuadVec` 1375 |
+| capsule | 4 | swept sphere = cylinder piece (a quadric in x,y only) UNION two cap spheres | **projected closed form**: the radial quadratic `k(ldx^2+ldy^2) t^2 - 2k(l.ld) t + (k(lx^2+ly^2) - 1) = 0` solved in the projection, each cap a full 3-D quadratic, then the convex-union interval | arm 2421; `capsuleTraceVec` 1496 (cylinder 1524-1548, caps 1549-1552, union 1553) |
+| box | 2 | three axis slabs `|local . k| <= 1` | **slab test** — no root, no sqrt, no quadratic | arm 2449; `boxTraceVec` 1610 |
+| mesh | 5 | one triangle per row, two-sided | **closed form** Moller-Trumbore: one `det`, three divides (`u`, `v`, `th`), no sqrt | arm 2477 |
+| glyph | 6 | the lane's pixel against a 5x7 cell in screen space | **projection** (`(px - cx) / cz`), no ray at all | `mqTextLane` 2515 |
+| glow | 1 | closest approach of the ray to a point | **projection** (`dmin^2 = |oc|^2 - tca^2/|d|^2`), no root; the arm declares no hit, it reports emission. turbo_rush declares it in the plan but draws no glow row (0 calls a frame) | emitter `render_modern.rs`, arm text |
+| cone | — | there is no ray-cone INTERSECTION arm in this kernel. What is named "cone" is `mqConeAlive` (2241), the tangent-cone **reject**: `cos(phi) >= 1 - r/d` from a fast rsqrt. The conic SOLIDS (cylinder/cone/paraboloid/hyperboloid) exist in the generic `solidTraceVec` (1429) for other carts, and they use the same `solveQuadVec` | reject test, no root | 2241 |
+
+So of the seven, four are closed form (sphere, capsule, mesh, and the conics of
+the generic path), two are projections (glyph, glow), one is a slab test (box),
+and one is a reject radius (the tangent cone). Nothing in the live path is
+stepped or iterative.
+
+### 2. The quadratic is already in the form Sanad asked for
+
+Every request in this slice was checked against the code before anything was
+changed:
+
+- **stable roots**: `solveQuadVec` (1375-1388) computes
+  `q = -(h + copysign(sqrt(disc), h))` and takes `q/A` and `C/q`. That is
+  `q = -(b + sign(b)*sqrt(disc))/2`; the two-root cancellation form is NOT
+  used. The scalar twin `solveQuad` (394) is the same. The comment above it
+  already said "the vectorized stable quadratic".
+- **disc before a**: `has_disc = disc >= 0` is tested before the divides;
+  `s = sqrt(select(has_disc, disc, 0))`, so a negative disc never reaches
+  `sqrt` as a NaN and never divides.
+- **a = 0 and q = 0**: `A == 0` takes the linear branch (`t = -C/(2h)`), `q == 0`
+  is its own case (`t1 = t2 = 0`), both by select in the vector form and by
+  `if` in the scalar form.
+- **capsule projects first**: the cylinder piece of `capsuleTraceVec` builds
+  `Ac = k(ldx^2 + ldy^2)` — the radial projection only — so it does not repeat
+  the z term per endpoint; the two cap spheres are the only full 3-D solves,
+  and they are two, not four.
+- **behind the eye before the far root**: this one is NOT done per lane, and it
+  cannot be in an 8-lane vector: both roots come out of the same two divides,
+  and the near/far pick (`t_A = select(lo > NEAR, lo, hi)`) plus the behind
+  test (`A_hi <= NEAR`) run after them. A per-lane early exit needs a branch per
+  lane, which is what a SIMD kernel exists to avoid. It is not a bug; it is the
+  shape of the code.
+
+Only unstable form left in the file: **`mqSphereT` (2267)** uses
+`t0 = (h - s)/A; t1 = (h + s)/A`. It has **zero callers** in the tree and is not
+emitted into the kernel's switch. It is flagged here so nobody wires it up: the
+stable form is `solveQuadVec`.
+
+So this slice changes no maths. That is the answer, not a shortfall: the four
+items Sanad named were already in place, and the quadrics are 0.3% of the
+kernel anyway (sphere 1,281 calls a frame + capsule 868, against box 656,778 —
+see R3's table).
+
+### 3. What did land: the reciprocal convention, said plainly
+
+R3 showed the sphere and the box store different things. Every reader now says
+so at the point of use, so the next person cannot square a box (or take a
+square root of a sphere) by copying the neighbouring line:
+
+- `turbo_boot.zig:963-965` (box row): a box stores `1/h` because its arm's slab
+  test is linear.
+- `turbo_boot.zig:1028` (sphere row): a sphere stores `1/r^2` because its arm
+  solves a quadratic.
+- `rowRadius`, the row colour probe, `ROADEXT` and `ROADPX`: a box row's half
+  extent is `1/p`; a sphere row's radius is `1/sqrt(p)`.
+
+### 4. Proof
+
+- 0 differing pixels in 6 of 6 frames against `build/r3_ref_ppm/` (0/150/299,
+  shadows off and on).
+- Seed 7 / 300 frames `0x10C40DB5022A35A5` both ways; seed 8 / 60 frames
+  `0x6A9E38C601B558F0`; 90/90 state; 9/9 snapshot. No re-record.
+- RG10 `diff=0 words=5824`, both teeth at `diff=50`; 18 gates rc=0, hdrp before
+  opt_modern; run_diff PASS 31 FAIL 0; leg 2j 0 pixels against `--no-cull` and
+  its teeth still move 9,930.
+
+### 5. Timing
+
+A comment cannot move a cycle, so the table is a re-measure of the same
+behaviour; it is here to show no regression, three runs, min/median/max:
+
+| | R3 | R6 |
+|---|---|---|
+| kernel, shadow off | 92.07 (91.77/92.07/93.28) | 95.05 (90.18/95.05/95.08) |
+| total, shadow off | 117.58 (117.21/117.58/118.83) | 120.96 (114.95/120.96/121.04) |
+| kernel, shadow on | 91.90 (90.06/91.90/92.45) | 90.34 (88.09/90.34/95.87) |
+| total, shadow on | 116.73 (114.44/116.73/117.81) | 114.62 (111.63/114.62/121.73) |
+
+The shadow-off median is 3 ms above R3's and the shadow-on median is 1.6 ms
+below it, with a spread of 4.9 and 7.8 ms inside each run. The machine code is
+the same (comments only), so the difference is noise: R3's 92.07 sits inside
+this run's own 90.18-95.08. Kernel calls a frame are unchanged at 656,778.
