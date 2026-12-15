@@ -210,6 +210,16 @@ void    lila_phys_hit(int32_t out_arr, int32_t off, int32_t index);
 int32_t lila_phys_ray(int32_t ox, int32_t oy, int32_t oz, int32_t dx, int32_t dy, int32_t dz, int32_t maxd);
 void    lila_phys_ray_hit(int32_t out_arr, int32_t off);
 int32_t lila_phys_status(void);
+void    lila_phys_gravity(int32_t x, int32_t y, int32_t z);
+int32_t lila_phys_add_body_box(int32_t cx, int32_t cy, int32_t cz, int32_t hx, int32_t hy, int32_t hz, int32_t q, int32_t qoff, int32_t mass, int32_t rest, int32_t fric);
+int32_t lila_phys_add_body_sphere(int32_t cx, int32_t cy, int32_t cz, int32_t r, int32_t mass, int32_t rest, int32_t fric);
+int32_t lila_phys_add_body_capsule(int32_t ax, int32_t ay, int32_t az, int32_t bx, int32_t by, int32_t bz, int32_t r, int32_t mass, int32_t rest, int32_t fric);
+int32_t lila_phys_add_body_aabb(int32_t cx, int32_t cy, int32_t cz, int32_t hx, int32_t hy, int32_t hz, int32_t mass, int32_t rest, int32_t fric);
+void    lila_phys_set_body_vel(int32_t id, int32_t vx, int32_t vy, int32_t vz);
+void    lila_phys_get_body_pos(int32_t id, int32_t out_arr, int32_t off);
+void    lila_phys_get_body_vel(int32_t id, int32_t out_arr, int32_t off);
+int32_t lila_phys_body_grounded(int32_t id);
+int32_t lila_phys_step(int32_t dt);
 
 /* v11 ARRAYS (raw plane cells; the interpreter's mask/mod indexing lives in
  * these bridge calls — identical soft-land semantics). The 64-bit forms move

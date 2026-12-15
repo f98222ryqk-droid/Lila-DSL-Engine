@@ -2246,6 +2246,90 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             aot_bridge.lila_phys_ray_hit(out_arr, off);
         },
         c.OP_PHYS_STATUS => push(aot_bridge.lila_phys_status()),
+        // ---- A3 dynamic bodies (all through the bridge leaves) ----
+        c.OP_PHYS_GRAVITY => {
+            const z = pop();
+            const y = pop();
+            const x = pop();
+            aot_bridge.lila_phys_gravity(x, y, z);
+        },
+        c.OP_PHYS_ADD_BODY => {
+            // a = shape selector: 0 box, 1 sphere, 2 capsule, 3 aabb
+            const fric = pop();
+            const rest = pop();
+            const mass = pop();
+            switch (a) {
+                0 => {
+                    const qoff = pop();
+                    const q = pop();
+                    const hz = pop();
+                    const hy = pop();
+                    const hx = pop();
+                    const cz = pop();
+                    const cy = pop();
+                    const cx = pop();
+                    push(aot_bridge.lila_phys_add_body_box(cx, cy, cz, hx, hy, hz, q, qoff, mass, rest, fric));
+                },
+                1 => {
+                    const r = pop();
+                    const cz = pop();
+                    const cy = pop();
+                    const cx = pop();
+                    push(aot_bridge.lila_phys_add_body_sphere(cx, cy, cz, r, mass, rest, fric));
+                },
+                2 => {
+                    const r = pop();
+                    const bz = pop();
+                    const by = pop();
+                    const bx = pop();
+                    const az = pop();
+                    const ay = pop();
+                    const ax = pop();
+                    push(aot_bridge.lila_phys_add_body_capsule(ax, ay, az, bx, by, bz, r, mass, rest, fric));
+                },
+                else => {
+                    const hz = pop();
+                    const hy = pop();
+                    const hx = pop();
+                    const cz = pop();
+                    const cy = pop();
+                    const cx = pop();
+                    push(aot_bridge.lila_phys_add_body_aabb(cx, cy, cz, hx, hy, hz, mass, rest, fric));
+                },
+            }
+        },
+        c.OP_PHYS_BODY => {
+            // a = 0 set_vel, 1 get_pos, 2 get_vel, 3 grounded, 4 step
+            switch (a) {
+                0 => {
+                    const vz = pop();
+                    const vy = pop();
+                    const vx = pop();
+                    const id = pop();
+                    aot_bridge.lila_phys_set_body_vel(id, vx, vy, vz);
+                },
+                1 => {
+                    const off = pop();
+                    const out_arr = pop();
+                    const id = pop();
+                    aot_bridge.lila_phys_get_body_pos(id, out_arr, off);
+                },
+                2 => {
+                    const off = pop();
+                    const out_arr = pop();
+                    const id = pop();
+                    aot_bridge.lila_phys_get_body_vel(id, out_arr, off);
+                },
+                3 => {
+                    const id = pop();
+                    push(aot_bridge.lila_phys_body_grounded(id));
+                },
+                else => {
+                    const dt = pop();
+                    push(aot_bridge.lila_phys_step(dt));
+                },
+            }
+        },
         c.OP_ROTOR_MUL => {
             // stack: d_aid, doff, a_aid, aoff, b_aid, boff
             const boff = pop();

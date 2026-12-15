@@ -5237,3 +5237,80 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
 - Not done: swept movement, bodies, frame integration (A3); no `capsuleCast`;
   no renderer, 2D solids layer, `moveAndSlide`, hash, or legacy golden
   changes.
+
+## A3 — dynamic bodies (2026-12-15)
+
+- Added a separate 512-body list in `runtime/src/phys3d.zig` outside `c.mem`
+  (`MAX_BODIES`, runner `--phys-body-cap N` for tests): shape (sphere, box
+  with rotor, capsule, AABB), inverse mass, linear velocity, restitution,
+  friction and grounded. Overflow returns `-1`, is not added, latches status
+  `1` (`full`) and increments `overflow_events`; bad args latch `2` and change
+  nothing. `phys_reset()` clears bodies, gravity and grounded/sabotage flags.
+- Fixed-step `step(dt)`: gravity `vel += g*dt` for all bodies in id order;
+  clear grounded flags; compute fastest speed and smallest body shape extent
+  and clamp with `n_sub = ceil(max_speed*dt / (0.5*min_r))` (cap 1,000,000)
+  so the fastest body moves less than half the smallest body extent per
+  substep. Chose a deterministic substep clamp over conservative advancement:
+  it reuses the discrete contact detector for every shape pair and keeps one
+  obvious cross-tier byte contract; a true TOI sweep is deferred. Each
+  substep translates all bodies in id order, then resolves positive-depth
+  contacts in `(body id, other id)` ascending order: static collider ids
+  ascending first, then other bodies `j > i` ascending with conceptual id
+  `4096+j`. Pairs: sphere-sphere/sphere-box/sphere-capsule/capsule-capsule/
+  box-box (15-axis SAT)/box-capsule (fixed 32-step ternary closest point).
+  Normal always points from B to A. Per contact: inverse-mass position
+  correction, then normal impulse `jn = -(1+e)*vn/(invA+invB)` when `vn < 0`
+  (body-static uses body e/mu; body-body `max(eA,eB)` and `sqrt(muA*muB)`;
+  `-vn <= 0.25` treats e as 0 for resting contacts), then tangential friction
+  `min(|vt|/invsum, mu*jn)` opposite `vt`. No accumulated impulse solver,
+  contact cache, rotational dynamics or torque (A4). Grounded after the step
+  when a supporting contact had `n.y >= 1-1e-3` and `|vy| <= 1e-3`.
+- Opcode wire space below the fused range `0xF0..0xFF` is full (first attempt
+  used 0xF0..0xF9; that collided with the VM's fused-pair opcodes and caused
+  interpreter/AOT divergence with zero/-1 sentinel SRAM, so it was replaced
+  before the slice gate). A3 now defines **three** spec opcodes with a u8
+  selector operand: `PHYS_GRAVITY` 0x9E (none, 3→0), `PHYS_ADD_BODY` 0x9F
+  (u8 shape: 0 box 11→1, 1 sphere 7→1, 2 capsule 10→1, 3 AABB 9→1) and
+  `PHYS_BODY` 0x75 (u8 op: 0 set_vel 4→0, 1 get_pos 3→0, 2 get_vel 3→0,
+  3 grounded 1→1, 4 step 1→1). Compiler surfaces: `phys_gravity(x,y,z);`,
+  `phys_add_body(...)` arity overload returning id, `phys_set_body_vel(id,
+  vx,vy,vz);`, `phys_get_body_pos/vel(id,out,off);` (3 raw f32 cells),
+  `phys_body_grounded(id)` (0/1), `phys_step(dt)` (contact count). Compiler
+  AST/parser/checker/codegen/scope/arena/tier/collide_class updated; C
+  vreg/snippet arms and LLVM guarded arms dispatch selectors; VM/loader decode
+  selector; all tiers call the same ten `lila_phys_*` bridge leaves,
+  regenerated from `spec/render_spec.toml` by `cargo build --release --
+  manifest-path compiler/Cargo.toml` (no generated file hand-edited).
+- Demo `demo/phys3d_bodies.lila`: ground box id 0, wall id 1; bodies 0 sphere
+  and 1 box settle, 2 ball launched +X at wall bounces (e=0.8), 3 AABB slider
+  stops by friction (mu=0.5), 4 ball drop records first-bounce apex (e=0.6);
+  300 fixed 1/60 s steps; raw SRAM pins plus status/id/bad-arg probes.
+- Pinned SRAM: sphere `y=0.5` 0x3F000000, `x=-2.0` 0xC0000000, grounded 1;
+  box `y=0.25` 0x3E800000, `x=-0.5` 0xBF000000, grounded 1; slider
+  `x=-1.7577500343322754` 0xBFE0FDF4, `y=0.25` 0x3E800000, grounded 1; wall
+  bounce `vx=-4.0` 0xC0800000 with contacts 2; bounce apex
+  `y=1.2527782917022705` 0x3FA05B0A; final contacts 5; init status 0;
+  fourth body id 4; zero-radius bad probe status 2. `--phys-body-cap 3`
+  refuses the fourth body: status 1, id -1. New gate
+  `scripts/test_phys3d_bodies.sh` + `scripts/check_phys3d_bodies_sram.py`
+  asserts interpreter/AOT C/LLVM SRAM+drawq byte identity (LLVM 3/3 native),
+  pinned values, capacity refusal, and teeth `--corrupt-phys-restitution` /
+  `--corrupt-phys-sweep` each printing `SABOTAGE ... landed` first and then
+  being rejected by the checker.
+- Docs: `docs/PHYS3D.md` body semantics, dt clamp rule + why, contact
+  ordering, restitution/friction formulas, grounded rule, exact 3-row opcode
+  table with selectors, worked example, A3 pins/gate; `docs/ENGINE_MAP.md`
+  section 8 physics paragraph and gate row.
+- Proof: `test_phys3d_bodies.sh` PASS; `test_phys3d.sh` PASS (12 Zig tests,
+  2,500 f64 cases, A2 cart leg); `run_diff.sh --all` PASS 33 FAIL 0 (32
+  existing + `demo/phys3d_bodies.lila`, C:OK LLVM:OK); `test_wasm_diff.sh`
+  ALL GREEN 18 checks, 8 carts, 240 no-input samples, phys3d_bodies 30/30 end
+  `0x70A3B3BFE2573F72`; cargo test --release 383 lib + 195 bin = 578 passed,
+  0 failed, 2 ignored; state 90/90 + 9/9; fp rules PASS; render_gate --strict
+  ALL GREEN; rebuilt `runtime/runner`, `web/lila.wasm`, `runtime/wasm.wasm`
+  (`test_runner_fresh.sh` green; wasm freshness compares committed blobs and
+  is re-run after commit).
+- Not done: accumulated impulse solver, contact cache/warm starting,
+  rotational dynamics/torque (A4); no `capsuleCast`; no automatic frame
+  physics step; no renderer, 2D solids, `moveAndSlide`, hash or legacy golden
+  changes.

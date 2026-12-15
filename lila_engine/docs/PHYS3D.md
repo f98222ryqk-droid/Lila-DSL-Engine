@@ -1,11 +1,12 @@
-# The 3D collision world (A1 + A2)
+# The 3D collision world (A1 + A2 + A3)
 
 `runtime/src/phys3d.zig` is a self-contained 3D collision world. A1 built the
-world and its queries; A2 exposes it to `.lila` carts through nine opcodes and
-the `phys_*` language builtins. Every byte of world state lives in Zig module
-statics **outside `c.mem`**, so no state hash, snapshot or golden changes.
-The engine frame still does not integrate physics; only cart opcodes drive
-the world.
+world and its queries; A2 exposed it to `.lila` carts through nine opcodes and
+the `phys_*` language builtins; A3 adds a separate dynamic-body list that the
+cart moves with `phys_step`. Every byte of world state (colliders, bodies,
+gravity, latches) lives in Zig module statics **outside `c.mem`**, so no state
+hash, snapshot or golden changes. The engine frame still does not integrate
+physics; only cart opcodes drive the world.
 
 ## The world
 
@@ -214,6 +215,210 @@ fn init() {
 }
 ```
 
+## Dynamic bodies (A3)
+
+### Body list and fields
+
+A3 keeps a **separate** `bodies` array of **512** entries (`phys3d.MAX_BODIES`)
+beside the 4096 static colliders. It is outside `c.mem`. The runner's
+`--phys-body-cap N` can shrink the active body capacity to `1..=512` for a
+test; it can never grow past 512. A refused add returns id **`-1`**, is not
+added, latches status `1` (`full`) and increments `overflow_events`; this is
+the `error.WorldFull` rule for the body list. The same shared
+`phys_status()` latch reports both collider and body refusals (`0` ok,
+`1` full, `2` bad argument).
+
+Each body has:
+
+- **shape** — sphere, oriented box (rotor in the same `(x,y,z,w)` Q24.8
+  array form as static boxes), capsule, or **AABB** (an axis-aligned box
+  stored with the identity rotor; at contact time both box and AABB use the
+  box shape path);
+- **inverse mass** `inv_mass = 1.0 / mass` (`mass > 0`); **linear
+  velocity** `vel` (zero on add); **restitution** `0..=1`; **friction**
+  `>= 0`; and the **grounded** flag (false on add, recomputed each step).
+
+Bad arguments — non-finite values, zero/negative radius or box half extent,
+`mass <= 0`, restitution outside `0..=1`, negative friction, an invalid rotor
+or output array — latch status `2` (`bad`), return `-1`, and add or change
+nothing. `phys_reset()` clears the bodies, sets gravity to `(0,0,0)`, clears
+all grounded/sabotage flags and both counters, and preserves the capacities
+and the runner's corruption switches. `engine.init()` and a schema-changing
+hot-swap call the same reset.
+
+### Fixed-step integration and dt substep clamp
+
+`phys_step(dt)` is one fixed step driven by the cart:
+
+1. For every body in ascending id order, add gravity for the step:
+   `vel += gravity * dt`; clear `grounded` and the step's ground-hit flag.
+2. Compute the fastest body speed `max_speed = max_i |vel_i|` and the
+   smallest body shape extent `min_r` (sphere/capsule radius; minimum box or
+   AABB half extent). Let `bound = 0.5 * min_r` (`SAFETY_FRAC = 0.5`).
+   Choose `n_sub = max(1, ceil((max_speed * dt) / bound))`, capped at
+   1,000,000, and `sub_dt = dt / n_sub`. Thus the fastest body moves **less
+   than half the smallest body shape extent per substep**. This is the
+   chosen anti-tunneling rule: a deterministic substep clamp, not a
+   conservative-advancement sweep. It was chosen because it reuses the same
+   discrete contact detector for every shape pair, has one obvious ordering,
+   and stays exact and stable at normal gameplay speeds. Conservative
+   advancement would need a shape-specific time-of-impact solver for every
+   pair and still needs the same contact response; the clamp is simpler to
+   keep bit-exact across interpreter, AOT C, LLVM and wasm. The 1,000,000
+   cap is a loud practical bound, not a claim of continuous collision
+   detection at extreme speeds.
+3. Repeat `n_sub` times: translate **every** body in ascending id order by
+   `vel * sub_dt`, then resolve contacts in the deterministic order below.
+4. After all substeps, set `grounded` per body from its ground-hit flag and
+   post-step vertical velocity (see below). Return the total number of
+   contacts resolved (`depth > 0`) across all substeps; `dt == 0` or no
+   bodies returns 0 with status ok, and negative/non-finite `dt` latches bad
+   and returns 0.
+
+### Contact ordering
+
+Inside each substep, contacts are visited in **`(body id, other id)` ascending
+order**:
+
+- For body `i = 0,1,...` in ascending id order: first static colliders whose
+  broadphase candidate bitset is set, iterated in ascending collider id
+  (`0..4095`); then other bodies `j = i+1..` in ascending `j`. A body pair is
+  therefore resolved once, under its lower body id, with the higher body's
+  conceptual other id `MAX_COLLIDERS + j = 4096 + j`. Because every static id
+  is `< 4096 + j`, static contacts of body `i` precede that body's body-body
+  contacts. A contact with `depth <= 0` is ignored and not counted.
+
+### Contact geometry and normals
+
+All geometry runs in strict f32 under `@setFloatMode(.strict)`. Pair tests
+are: sphere-sphere, sphere-box (closest point in the box frame), sphere-
+capsule (closest point on the capsule segment), capsule-capsule (closest
+segment points), box-box (15-axis SAT, smallest overlap axis), and box-
+capsule (a deterministic fixed **32-step ternary search** of the convex
+squared distance from the capsule segment to the box, then the closest-point
+normal). The contact normal always points **from B toward A**, so body A is
+pushed along `+normal`; for a body against a static collider, B is the static
+collider (a floor gives `+Y` on the body). Rotors orient the shape only; A3
+has no angular velocity or torque impulse.
+
+### Restitution and friction (no accumulated impulse solver)
+
+For each positive-depth contact, position is corrected first, then velocity.
+With `invsum = invA + invB` (static B has `invB = 0`, `invsum = invA`):
+
+- **Position correction:**
+  `A.center += n * depth * invA / invsum` and (for two bodies)
+  `B.center -= n * depth * invB / invsum`. For a body-static contact the body
+  moves by `n * depth`. A capsule also translates both endpoints.
+- **Relative normal velocity:** `v_rel = vA - vB`, `vn = dot(v_rel, n)`.
+  Only a closing contact (`vn < 0`) gets an impulse. Effective restitution
+  `e` is the body's own restitution for body-static, or `max(eA, eB)` for
+  body-body. If `-vn <= REST_EPS` (`0.25`) the impact is a resting contact and
+  `e` is treated as `0` (so settled bodies do not jitter). Otherwise
+  `e` is applied as given.
+- **Normal impulse:** `jn = -(1 + e) * vn / invsum`;
+  `vA += n * jn * invA`, and for body-body `vB -= n * jn * invB`.
+- **Tangential friction:** after the normal impulse, recompute `v_rel` and
+  remove its normal part: `vt = v_rel - n * dot(v_rel, n)`. If
+  `|vt|^2 > 1e-12`, with tangent direction `t = vt / |vt|`, the tangent
+  impulse magnitude is `jt = min(|vt| / invsum, mu * jn)` and
+  `vA -= t * jt * invA`, `vB += t * jt * invB`. Effective friction `mu` is
+  the body's own friction for body-static, or `sqrt(frictionA * frictionB)`
+  for body-body.
+
+There is **no accumulated impulse solver, no contact cache, no warm
+starting, and no rotational dynamics** in A3; that is slice A4. The order
+above is applied per contact as visited and is part of the deterministic
+byte contract.
+
+### Grounded rule
+
+A body is marked `grounded = true` after the step when it had at least one
+supporting contact during the step with normal `n.y >= 1.0 - 1e-3`
+(`GROUND_NY_EPS`) **and** its final vertical velocity satisfies
+`|vel.y| <= 1e-3` (`GROUND_VEL_EPS`). For a body-body pair, body A gets the
+hit when `n.y >= 1 - eps`, and body B gets the symmetric hit when
+`n.y <= -(1 - eps)`. `phys_body_grounded(id)` returns `1` or `0`; an invalid
+id returns `0` and latches bad.
+
+### A3 opcode rows and cart surface
+
+The wire opcode space below the fused range `0xF0..0xFF` is full, so A3 adds
+**three** opcode bytes with an 8-bit selector operand rather than ten bytes.
+They are defined in `spec/render_spec.toml` and regenerated by
+`cargo build --release`; no generated file is hand-edited. All tiers call the
+same ten `lila_phys_*` bridge leaves (shape adds, gravity, set/get velocity,
+set/get position, grounded, step).
+
+| Opcode | Code | Form | Stack (pop → push) | Language surface | Meaning |
+|---|---|---|---|---|---|
+| `PHYS_GRAVITY` | `0x9E` | none, none, none | 3 → 0 | `phys_gravity(x, y, z);` | set gravity vector in units/s² (3 raw f32 cells) |
+| `PHYS_ADD_BODY` | `0x9F` | **u8**, none, none | 11/7/10/9 → 1 | `phys_add_body(...)` arity overload | add a body; `a` shape selector: `0` box (`cx,cy,cz,hx,hy,hz,q,qoff,mass,rest,fric`), `1` sphere (`cx,cy,cz,r,mass,rest,fric`), `2` capsule (`ax,ay,az,bx,by,bz,r,mass,rest,fric`), `3` AABB (`cx,cy,cz,hx,hy,hz,mass,rest,fric`); returns int id or `-1` |
+| `PHYS_BODY` | `0x75` | **u8**, none, none | 4/3/3/1/1 → 0/0/0/1/1 | statements or builtins below | `a` sub-op selector: `0` set velocity (`phys_set_body_vel(id,vx,vy,vz);`, 4→0), `1` get position (`phys_get_body_pos(id,out,off);`, 3→0), `2` get velocity (`phys_get_body_vel(id,out,off);`, 3→0), `3` grounded (`phys_body_grounded(id)`, 1→1), `4` step (`phys_step(dt)`, 1→1) |
+
+`phys_add_body` returns the int body id (0 after reset, in add order) or
+`-1` on refusal. `phys_set_body_vel` overwrites the velocity (invalid id or
+non-finite vector latches bad; nothing changes). `phys_get_body_pos` /
+`phys_get_body_vel` write **three raw f32 cells** `(x,y,z)` into a global
+array at `off` with array wrap; an invalid id writes `-1.0f` in all three
+cells and latches bad. `phys_step(dt)` takes a raw f32 dt and returns the
+contact count. `phys_body_grounded(id)` returns `0` or `1`.
+
+### Worked dynamic-body cart example
+
+```lila
+global {
+  arr fixed[16] rots
+  arr f32[16] pos
+}
+
+fn init() {
+  quat_aa(rots, 0, 0.0, 0.0, 0.0, ang(0));   // identity rotor (x,y,z,w)
+  phys_reset();
+  phys_gravity(0.0f, -9.8f, 0.0f);
+  phys_add_box(0.0f, -0.5f, 0.0f, 5.0f, 0.5f, 5.0f, rots, 0); // ground id 0
+  let ball = phys_add_body(0.0f, 2.0f, 0.0f, 0.5f, 1.0f, 0.8f, 0.2f);
+  phys_set_body_vel(ball, 3.0f, 0.0f, 0.0f);
+}
+
+fn update() {
+  let contacts = phys_step(0.016666668f);  // one fixed 1/60 s step
+  phys_get_body_pos(ball, pos, 0);        // 3 raw f32 cells at pos[0..2]
+  let landed = phys_body_grounded(ball);  // 1 when supported and vy ~ 0
+}
+```
+
+`demo/phys3d_bodies.lila` is the full pinned example (300 steps): it drops a
+sphere (r=0.5) and a box (half y=0.25) onto a ground box, launches a ball at
+an `+X` wall with restitution 0.8, slides an AABB with friction 0.5 to rest,
+and drops a ball with restitution 0.6 to capture its first-bounce apex. It
+also probes bad arguments (zero radius).
+
+### A3 gate and pinned numbers
+
+`scripts/test_phys3d_bodies.sh` builds the static AOT C and LLVM binaries and
+runs the interpreter, AOT C and LLVM tiers. On the pinned 300-step run:
+
+- sphere rest: `x = -2.0` (`0xC0000000`), `y = 0.5` (`0x3F000000`), grounded
+  = `1`;
+- box rest: `x = -0.5` (`0xBF000000`), `y = 0.25` (`0x3E800000`), grounded = `1`;
+- friction slider rest: `x = -1.7577500343322754` (`0xBFE0FDF4`),
+  `y = 0.25` (`0x3E800000`), grounded = `1`;
+- wall bounce: first post-impact velocity x = **`-4.0`** (`0xC0800000`),
+  that step's contact count = **`2`**;
+- dropped-ball first-bounce apex: `y = 1.2527782917022705` (`0x3FA05B0A`),
+  final grounded = `1`;
+- final-step contact count = **`5`**; init status = `0`; fourth body id = `4`;
+  zero-radius bad probe status = `2`;
+- interpreter vs AOT C SRAM (256 B), drawq (49 B) and logs (after the AOT
+  install line) are byte-identical; LLVM SRAM/drawq are byte-identical to the
+  interpreter and all three tiers run 3/3 fns native;
+- `--phys-body-cap 3` refuses the fourth body with status `1` and id `-1` on
+  interpreter and AOT C (same SRAM bytes);
+- teeth: `--corrupt-phys-restitution` and `--corrupt-phys-sweep` each print
+  `SABOTAGE phys-restitution landed` / `SABOTAGE phys-sweep landed` **before**
+  the SRAM checker rejects the corrupted result.
+
 ## Loud overflow
 
 The world has a hard cap of 4096 colliders (or a smaller `--phys-cap` for a
@@ -237,8 +442,10 @@ the status and both counters.
 | Probe entry | `runtime/src/probe_phys3d.zig` |
 | Sabotage probe | `runtime/src/probe_phys3d_bad.zig` |
 | Runner probe | `runtime/runner --phys-probe` |
-| Demo cart | `demo/phys3d.lila` |
-| Gate | `scripts/test_phys3d.sh` + `scripts/check_phys3d_sram.py` |
+| Demo cart (A2) | `demo/phys3d.lila` |
+| Gate (A1/A2) | `scripts/test_phys3d.sh` + `scripts/check_phys3d_sram.py` |
+| Dynamic-body demo (A3) | `demo/phys3d_bodies.lila` |
+| Dynamic-body gate / checker | `scripts/test_phys3d_bodies.sh` + `scripts/check_phys3d_bodies_sram.py` |
 
 The Zig suite checks every query against a separately written plain f64
 reference over 20 seeded random worlds — **2,500 cases** (1,000 overlap
@@ -276,5 +483,12 @@ id. On the pinned run the gate asserts:
 ## Not done in this slice
 
 - No `capsuleCast`.
-- No swept movement, bodies, or frame-integrated physics (slice A3).
+- No accumulated impulse solver, contact cache, warm starting, rotational
+  dynamics, or torque/angular velocity (slice A4). Bodies translate only;
+  the box/capsule rotors orient shapes but do not rotate during a step.
+- No automatic frame integration: the engine frame does not call physics;
+  the cart must call `phys_step(dt)`.
 - No renderer, 2D solids layer or `moveAndSlide` changes.
+- The substep clamp is a deterministic anti-tunneling guard at normal
+  speeds, not a continuous collision detector; very high speeds hit the
+  1,000,000-substep cap.

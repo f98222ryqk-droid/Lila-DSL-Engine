@@ -452,6 +452,16 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
                 for x in [off, index] { walk_expr_for_tier1(x, found); }
             }
             Stmt::PhysRayHit { off, .. } => { walk_expr_for_tier1(off, found); }
+            Stmt::PhysGravity { x, y, z } => {
+                for e in [x, y, z] { walk_expr_for_tier1(e, found); }
+            }
+            Stmt::PhysSetBodyVel { id, vx, vy, vz } => {
+                for e in [id, vx, vy, vz] { walk_expr_for_tier1(e, found); }
+            }
+            Stmt::PhysGetBodyPos { id, off, .. } | Stmt::PhysGetBodyVel { id, off, .. } => {
+                walk_expr_for_tier1(id, found);
+                walk_expr_for_tier1(off, found);
+            }
         }
     }
 }

@@ -719,6 +719,17 @@ impl<'a> Walker<'a> {
                 *out = resolve_name(self.sc, &self.cur, out, Some(Reg::Garr), line)?;
                 self.walk_expr(off, line)?;
             }
+            Stmt::PhysGravity { x, y, z } => {
+                for e in [x, y, z].iter_mut() { self.walk_expr(e, line)?; }
+            }
+            Stmt::PhysSetBodyVel { id, vx, vy, vz } => {
+                for e in [id, vx, vy, vz].iter_mut() { self.walk_expr(e, line)?; }
+            }
+            Stmt::PhysGetBodyPos { id, out, off } | Stmt::PhysGetBodyVel { id, out, off } => {
+                *out = resolve_name(self.sc, &self.cur, out, Some(Reg::Garr), line)?;
+                self.walk_expr(id, line)?;
+                self.walk_expr(off, line)?;
+            }
             Stmt::Break | Stmt::Continue
             | Stmt::Sfx(_) | Stmt::Music(_) | Stmt::StopMusic | Stmt::Shake(_)
             | Stmt::Goto(_) | Stmt::Emit(_) | Stmt::MusicVol(_) | Stmt::FsmStep(_) => {}

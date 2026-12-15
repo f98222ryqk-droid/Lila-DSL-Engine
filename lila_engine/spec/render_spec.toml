@@ -1534,6 +1534,37 @@ form  = ["none", "none", "none"]
 tier  = "all"
 
 # -----------------------------------------------------------------------------
+# A3 — dynamic bodies. The wire is full below the fused range (0xF0..0xFF is
+# reserved for pair ids), so the ten cart operations share three opcode bytes:
+# PHYS_GRAVITY (no operand), PHYS_ADD_BODY (a = shape selector 0=box,
+# 1=sphere, 2=capsule, 3=aabb), PHYS_BODY (a = 0=set_vel, 1=get_pos,
+# 2=get_vel, 3=grounded, 4=step). Geometry scalars arrive as raw f32 bits; the
+# box body rotor is four Q24.8 cells (x,y,z,w) via (array, off).
+# PHYS_ADD_BODY returns the body id or -1 on refusal (status latches full/bad).
+# PHYS_BODY get_pos/get_vel write three raw f32 cells into a global array at
+# off. PHYS_BODY step returns the number of contacts resolved. docs/PHYS3D.md
+# owns the body semantics, dt substep clamp, contact ordering and formulas.
+# -----------------------------------------------------------------------------
+
+[[opcode]]
+name  = "PHYS_GRAVITY"
+code  = 0x9E
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PHYS_ADD_BODY"
+code  = 0x9F
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "PHYS_BODY"
+code  = 0x75
+form  = ["u8", "none", "none"]
+tier  = "all"
+
+# -----------------------------------------------------------------------------
 # [[primitive]] — the render primitive vocabulary (`render #n { prim <kind>
 # <slot> (<cap>); }`). `id` is the ABI-8 wire byte: it MUST equal the
 # discriminant of mosaic.zig's `Kind` member named by `zig_kind` — the Zig

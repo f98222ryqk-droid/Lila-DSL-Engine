@@ -1607,6 +1607,20 @@ pub const OP_PHYS_RAY: u8 = 0xEF;
 pub const OP_PHYS_HIT: u8 = 0x9B;
 pub const OP_PHYS_RAY_HIT: u8 = 0x9C;
 pub const OP_PHYS_STATUS: u8 = 0x9D;
+// A3 dynamic bodies: 3 wire bytes (0xF0..0xFF is the fused-op range).
+pub const OP_PHYS_GRAVITY: u8 = 0x9E;
+pub const OP_PHYS_ADD_BODY: u8 = 0x9F;
+pub const OP_PHYS_BODY: u8 = 0x75;
+// Selectors in the u8 `a` operand.
+pub const PHYS_BODY_SHAPE_BOX: i32 = 0;
+pub const PHYS_BODY_SHAPE_SPHERE: i32 = 1;
+pub const PHYS_BODY_SHAPE_CAPSULE: i32 = 2;
+pub const PHYS_BODY_SHAPE_AABB: i32 = 3;
+pub const PHYS_OP_SET_VEL: i32 = 0;
+pub const PHYS_OP_GET_POS: i32 = 1;
+pub const PHYS_OP_GET_VEL: i32 = 2;
+pub const PHYS_OP_GROUNDED: i32 = 3;
+pub const PHYS_OP_STEP: i32 = 4;
 
 // ---- v20 opcodes: pools (dynamic side tables) ----
 // Appended after v17's 0x65; a file using any of them (or declaring pools,
@@ -2113,6 +2127,9 @@ pub fn opName(op: u8) ?[]const u8 {
         OP_PHYS_HIT => "PHYS_HIT",
         OP_PHYS_RAY_HIT => "PHYS_RAY_HIT",
         OP_PHYS_STATUS => "PHYS_STATUS",
+        OP_PHYS_GRAVITY => "PHYS_GRAVITY",
+        OP_PHYS_ADD_BODY => "PHYS_ADD_BODY",
+        OP_PHYS_BODY => "PHYS_BODY",
         OP_PL_PUSH => "PL_PUSH",
         OP_PL_REM => "PL_REM",
         OP_PL_LEN => "PL_LEN",

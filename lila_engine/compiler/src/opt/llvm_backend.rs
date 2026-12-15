@@ -1917,6 +1917,86 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
+        OP_PHYS_GRAVITY => {
+            let p = e.popn(3); // z, y, x
+            e.w(&format!("call void @lila_phys_gravity(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_ADD_BODY if a == 0 => {
+            let p = e.popn(11); // fric, rest, mass, qoff, q, hz, hy, hx, cz, cy, cx
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_add_body_box(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", v, p[10], p[9], p[8], p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_ADD_BODY if a == 1 => {
+            let p = e.popn(7); // fric, rest, mass, r, cz, cy, cx
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_add_body_sphere(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", v, p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_ADD_BODY if a == 2 => {
+            let p = e.popn(10); // fric, rest, mass, r, bz, by, bx, az, ay, ax
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_add_body_capsule(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", v, p[9], p[8], p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_ADD_BODY => {
+            let p = e.popn(9); // fric, rest, mass, hz, hy, hx, cz, cy, cx
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_add_body_aabb(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", v, p[8], p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 0 => {
+            let p = e.popn(4); // vz, vy, vx, id
+            e.w(&format!("call void @lila_phys_set_body_vel(i32 {}, i32 {}, i32 {}, i32 {})", p[3], p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_BODY if a == 1 => {
+            let p = e.popn(3); // off, out_arr, id
+            e.w(&format!("call void @lila_phys_get_body_pos(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_BODY if a == 2 => {
+            let p = e.popn(3); // off, out_arr, id
+            e.w(&format!("call void @lila_phys_get_body_vel(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_BODY if a == 3 => {
+            let p = e.popn(1); // id
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_body_grounded(i32 {})", v, p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY => {
+            let p = e.popn(1); // dt
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_step(i32 {})", v, p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
         OP_F32_SQRT => {
             let av = e.pop();
             let r = {
@@ -2481,6 +2561,16 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_phys_ray(i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_phys_ray_hit(i32, i32)",
     "declare i32 @lila_phys_status()",
+    "declare void @lila_phys_gravity(i32, i32, i32)",
+    "declare i32 @lila_phys_add_body_box(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)",
+    "declare i32 @lila_phys_add_body_sphere(i32, i32, i32, i32, i32, i32, i32)",
+    "declare i32 @lila_phys_add_body_capsule(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)",
+    "declare i32 @lila_phys_add_body_aabb(i32, i32, i32, i32, i32, i32, i32, i32, i32)",
+    "declare void @lila_phys_set_body_vel(i32, i32, i32, i32)",
+    "declare void @lila_phys_get_body_pos(i32, i32, i32)",
+    "declare void @lila_phys_get_body_vel(i32, i32, i32)",
+    "declare i32 @lila_phys_body_grounded(i32)",
+    "declare i32 @lila_phys_step(i32)",
     "declare i32 @lila_fsm_next(i32, i32, i32)",
     "",
     "declare i32 @lila_ld_garr(i32, i32)",

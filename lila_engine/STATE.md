@@ -2128,3 +2128,63 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   --strict ALL GREEN; hdrp PASS (0 of 900,000 bytes); opt_modern PASS
   (RG10 0/5,824); 18-gate set rc=0 with hdrp before opt_modern. No renderer,
   2D solids, `moveAndSlide`, hash or legacy golden changes.
+
+## A3 — dynamic bodies (2026-12-15)
+
+- `runtime/src/phys3d.zig` now has a separate 512-body dynamic list outside
+  `c.mem` (`MAX_BODIES`; runner `--phys-body-cap N` shrinks it for tests).
+  Bodies are sphere, oriented box (rotor), capsule or AABB; fields are shape,
+  inverse mass, linear velocity, restitution, friction and grounded.
+  Overflow returns `-1`, is not added, latches status `1` (`full`) and bumps
+  `overflow_events`; bad arguments latch status `2` and change nothing.
+  `phys_reset()` clears bodies, gravity and grounded/sabotage flags too.
+- Fixed step: gravity `vel += g*dt` by id, then a deterministic substep clamp
+  at `0.5 * smallest body shape extent` per substep (the documented
+  anti-tunneling choice; not conservative advancement), move all bodies in
+  id order, and resolve contacts in `(body id, other id)` ascending order:
+  static colliders by ascending collider id, then other bodies by ascending
+  `j` with conceptual other id `4096+j`. Contact geometry covers all shape
+  pairs; normals always point B→A. Per contact: inverse-mass position
+  correction, normal impulse `jn = -(1+e)*vn/(invA+invB)` (body-static uses
+  the body's own e/mu; body-body uses `max(eA,eB)` and `sqrt(muA*muB)`),
+  resting cutoff `-vn <= 0.25`, then Coulomb tangential friction
+  `min(|vt|/invsum, mu*jn)`. No accumulated impulse solver, contact cache,
+  rotation or torque (A4). Grounded = supporting normal `n.y >= 1-1e-3` and
+  `|vy| <= 1e-3` after the step.
+- Cart surface through `spec/render_spec.toml` + regenerated tables: A3 uses
+  three wire bytes because the space below the fused `0xF0..0xFF` range is
+  full: `PHYS_GRAVITY` 0x9E (3→0), `PHYS_ADD_BODY` 0x9F with u8 shape
+  selector 0 box/1 sphere/2 capsule/3 AABB (11/7/10/9→1), `PHYS_BODY` 0x75
+  with u8 selector 0 set_vel/1 get_pos/2 get_vel/3 grounded/4 step
+  (4/3/3/1/1→0/0/0/1/1). Language forms: `phys_gravity(x,y,z);`,
+  `phys_add_body(...)` arity overload returning id, `phys_set_body_vel(...)`,
+  `phys_get_body_pos/vel(id,out,off)` writing 3 raw f32 cells,
+  `phys_body_grounded(id)` (0/1), `phys_step(dt)` returning contact count.
+  Interpreter, AOT C, LLVM and wasm all call the same `lila_phys_*` leaves.
+- Demo `demo/phys3d_bodies.lila` (300 fixed 1/60 s steps): sphere and box
+  settle on the ground, ball bounces off the +X wall (e=0.8), AABB slides to
+  rest (mu=0.5), ball drop records first-bounce apex (e=0.6); raw SRAM pins
+  and bad-arg probe. New gate `scripts/test_phys3d_bodies.sh` +
+  `scripts/check_phys3d_bodies_sram.py`.
+- Pinned numbers: sphere `x=-2.0` (0xC0000000), `y=0.5` (0x3F000000),
+  grounded 1; box `x=-0.5` (0xBF000000), `y=0.25` (0x3E800000), grounded 1;
+  slider `x=-1.7577500343322754` (0xBFE0FDF4), `y=0.25` (0x3E800000),
+  grounded 1; wall bounce `vx=-4.0` (0xC0800000) with 2 contacts; bounce apex
+  `y=1.2527782917022705` (0x3FA05B0A); final contacts 5; init status 0;
+  fourth body id 4; bad-arg status 2; `--phys-body-cap 3` status 1, id -1.
+  Sabotage teeth `--corrupt-phys-restitution` and `--corrupt-phys-sweep`
+  print `SABOTAGE ... landed` first and are then rejected by the checker.
+- Proof: `test_phys3d_bodies.sh` PASS (interpreter, AOT C and LLVM SRAM/drawq
+  byte-identical; LLVM 3/3 native; capacity refusal; 2 teeth);
+  `test_phys3d.sh` PASS (12 tests, 2,500 cases, A2 cart leg green);
+  `run_diff.sh --all` PASS 33 FAIL 0 (32 existing + `demo/phys3d_bodies.lila`,
+  C:OK LLVM:OK); `test_wasm_diff.sh` ALL GREEN 18 checks, 8 carts, 240
+  no-input samples (phys3d_bodies 30/30 end 0x70A3B3BFE2573F72); cargo 383 +
+  195 = 578 passed, 0 failed, 2 ignored; state 90/90 + 9/9; fp PASS;
+  `render_gate.sh --strict` ALL GREEN. Updated `docs/PHYS3D.md`,
+  `docs/ENGINE_MAP.md`, `WORKLOG.md` and rebuilt `runtime/runner`,
+  `web/lila.wasm`, `runtime/wasm.wasm`.
+- Not done: no accumulated impulse solver/contact cache/warm starting,
+  rotational dynamics or torque (A4); no `capsuleCast`; engine frame does not
+  auto-step physics; no renderer, 2D solids, `moveAndSlide`, hash or legacy
+  golden changes.

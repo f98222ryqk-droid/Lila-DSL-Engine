@@ -939,6 +939,27 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             check_arr_off(off, oid, 7, "phys_ray_hit output", out, env, f, r)?;
             Ok(())
         }
+        Stmt::PhysGravity { x, y, z } => {
+            for (e, w) in [(x, "x"), (y, "y"), (z, "z")] {
+                check_phys_f32(e, env, f, r, &format!("phys_gravity {}", w))?;
+            }
+            Ok(())
+        }
+        Stmt::PhysSetBodyVel { id, vx, vy, vz } => {
+            check_phys_int(id, env, f, r, "phys_set_body_vel id")?;
+            for (e, w) in [(vx, "vx"), (vy, "vy"), (vz, "vz")] {
+                check_phys_f32(e, env, f, r, &format!("phys_set_body_vel {}", w))?;
+            }
+            Ok(())
+        }
+        Stmt::PhysGetBodyPos { id, out, off } | Stmt::PhysGetBodyVel { id, out, off } => {
+            let what = if matches!(s, Stmt::PhysGetBodyPos { .. }) { "phys_get_body_pos" } else { "phys_get_body_vel" };
+            check_phys_int(id, env, f, r, &format!("{} id", what))?;
+            let oid = r.arr_index.get(&(GLOBAL_ENT, out.clone())).copied()
+                .ok_or_else(|| format!("line {}: {} output '{}' is not a global array", crate::diag::cur_pos(), what, out))?;
+            check_arr_off(off, oid, 3, &format!("{} output", what), out, env, f, r)?;
+            Ok(())
+        }
         Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
             if is_draw_fn(f) {
                 return Err(format!("line {}: m4qt is not allowed in draw fns (it writes rig state)", crate::diag::cur_pos()));

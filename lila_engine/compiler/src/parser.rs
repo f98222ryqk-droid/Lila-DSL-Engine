@@ -3387,6 +3387,56 @@ impl Parser {
             self.expect(Tok::Semi)?;
             return Ok(Stmt::PhysRayHit { out, off });
         }
+        if self.is_kw("phys_gravity") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let x = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let y = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let z = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysGravity { x, y, z });
+        }
+        if self.is_kw("phys_set_body_vel") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let id = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let vx = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let vy = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let vz = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysSetBodyVel { id, vx, vy, vz });
+        }
+        if self.is_kw("phys_get_body_pos") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let id = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let out = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let off = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysGetBodyPos { id, out, off });
+        }
+        if self.is_kw("phys_get_body_vel") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let id = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let out = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let off = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysGetBodyVel { id, out, off });
+        }
         if self.is_kw("m4qt") && matches!(self.peek_at(1), Tok::LParen) {
             self.pos += 1;
             self.expect(Tok::LParen)?;

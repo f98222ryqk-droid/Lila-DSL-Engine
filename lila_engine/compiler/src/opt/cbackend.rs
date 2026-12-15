@@ -620,6 +620,20 @@ fn vreg_effect(ctx: &Ctx, op: u8, a: i32, b: i32) -> Option<(u32, u32)> {
         OP_PHYS_HIT => (3, 0),
         OP_PHYS_RAY_HIT => (2, 0),
         OP_PHYS_STATUS => (0, 1),
+        OP_PHYS_GRAVITY => (3, 0),
+        OP_PHYS_ADD_BODY => match a {
+            0 => (11, 1),
+            1 => (7, 1),
+            2 => (10, 1),
+            3 => (9, 1),
+            _ => return None,
+        },
+        OP_PHYS_BODY => match a {
+            0 => (4, 0),
+            1 | 2 => (3, 0),
+            3 | 4 => (1, 1),
+            _ => return None,
+        },
         OP_CAMERA => (2, 0),
         // ---- v23.11: SEL_W with a baked 2/4-cell width is modelable
         // (exactly the widths codegen emits; any other width — even a
@@ -1837,6 +1851,10 @@ fn lower_op(op: u8, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         OP_PHYS_RAY => Some("{ int32_t maxd=st->stack[--st->sp], dz=st->stack[--st->sp], dy=st->stack[--st->sp], dx=st->stack[--st->sp], oz=st->stack[--st->sp], oy=st->stack[--st->sp], ox=st->stack[--st->sp]; st->stack[st->sp++] = lila_phys_ray(ox, oy, oz, dx, dy, dz, maxd); }"),
         OP_PHYS_RAY_HIT => Some("{ int32_t off=st->stack[--st->sp], out_arr=st->stack[--st->sp]; lila_phys_ray_hit(out_arr, off); }"),
         OP_PHYS_STATUS => Some("{ st->stack[st->sp++] = lila_phys_status(); }"),
+        // ---- A3 dynamic bodies ----
+        OP_PHYS_GRAVITY => Some("{ int32_t z=st->stack[--st->sp], y=st->stack[--st->sp], x=st->stack[--st->sp]; lila_phys_gravity(x, y, z); }"),
+        OP_PHYS_ADD_BODY => Some("{ int32_t fric=st->stack[--st->sp], rest=st->stack[--st->sp], mass=st->stack[--st->sp], r; if (a==0) { int32_t qoff=st->stack[--st->sp], q=st->stack[--st->sp], hz=st->stack[--st->sp], hy=st->stack[--st->sp], hx=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; r = lila_phys_add_body_box(cx, cy, cz, hx, hy, hz, q, qoff, mass, rest, fric); } else if (a==1) { int32_t rr=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; r = lila_phys_add_body_sphere(cx, cy, cz, rr, mass, rest, fric); } else if (a==2) { int32_t rr=st->stack[--st->sp], bz=st->stack[--st->sp], by=st->stack[--st->sp], bx=st->stack[--st->sp], az=st->stack[--st->sp], ay=st->stack[--st->sp], ax=st->stack[--st->sp]; r = lila_phys_add_body_capsule(ax, ay, az, bx, by, bz, rr, mass, rest, fric); } else { int32_t hz=st->stack[--st->sp], hy=st->stack[--st->sp], hx=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; r = lila_phys_add_body_aabb(cx, cy, cz, hx, hy, hz, mass, rest, fric); } st->stack[st->sp++] = r; }"),
+        OP_PHYS_BODY => Some("{ if (a==0) { int32_t vz=st->stack[--st->sp], vy=st->stack[--st->sp], vx=st->stack[--st->sp], id=st->stack[--st->sp]; lila_phys_set_body_vel(id, vx, vy, vz); } else if (a==1) { int32_t off=st->stack[--st->sp], out_arr=st->stack[--st->sp], id=st->stack[--st->sp]; lila_phys_get_body_pos(id, out_arr, off); } else if (a==2) { int32_t off=st->stack[--st->sp], out_arr=st->stack[--st->sp], id=st->stack[--st->sp]; lila_phys_get_body_vel(id, out_arr, off); } else if (a==3) { int32_t id=st->stack[--st->sp]; st->stack[st->sp++] = lila_phys_body_grounded(id); } else { int32_t dt=st->stack[--st->sp]; st->stack[st->sp++] = lila_phys_step(dt); } }"),
 
         // ---- Dispatch tables / RET_V ----
         // (CALL_TBL touches the call graph + runs a callee: interpreter

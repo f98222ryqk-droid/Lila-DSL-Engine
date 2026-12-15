@@ -296,6 +296,10 @@ pub fn main(init: std.process.Init) !void {
     var phys_cap_set = false;
     var corrupt_phys_normal = false;
     var corrupt_phys_order = false;
+    var corrupt_phys_restitution = false;
+    var corrupt_phys_sweep = false;
+    var phys_body_cap: u32 = 0;
+    var phys_body_cap_set = false;
     var row_probe_after_flag: bool = false;
     var seed: u64 = 0;
     var state_hash_flag = false;
@@ -350,6 +354,14 @@ pub fn main(init: std.process.Init) !void {
             corrupt_phys_normal = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-phys-order")) {
             corrupt_phys_order = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-phys-restitution")) {
+            corrupt_phys_restitution = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-phys-sweep")) {
+            corrupt_phys_sweep = true;
+        } else if (std.mem.eql(u8, args[i], "--phys-body-cap") and i + 1 < args.len) {
+            i += 1;
+            phys_body_cap = std.fmt.parseInt(u32, args[i], 10) catch 0;
+            phys_body_cap_set = true;
         } else if (std.mem.eql(u8, args[i], "--probe")) {
             probe_flag = true;
         } else if (std.mem.eql(u8, args[i], "--watch")) {
@@ -743,6 +755,12 @@ pub fn main(init: std.process.Init) !void {
     }
     phys.corrupt_ray_normal = corrupt_phys_normal;
     phys.corrupt_overlap_order = corrupt_phys_order;
+    phys.corrupt_restitution = corrupt_phys_restitution;
+    phys.corrupt_sweep = corrupt_phys_sweep;
+    if (phys_body_cap_set) {
+        const got = phys.setBodyCapForRun(phys_body_cap);
+        std.debug.print("DIAG: phys body capacity = {d} (--phys-body-cap)\n", .{got});
+    }
     const rc = engine.init(blob);
     // v69: --decode-unfused swaps the fused pre-decode for the verbatim one
     // (same cache, same bytes, peephole off — the debugger's decode).
@@ -1957,12 +1975,18 @@ pub fn main(init: std.process.Init) !void {
     if (c.dead_parent_total > 0) {
         std.debug.print("DIAG: {d} spawns had a dead parent (the child was kept as a root — parent handle is not live at spawn time)\n", .{c.dead_parent_total});
     }
-    if (corrupt_phys_normal or corrupt_phys_order) {
+    if (corrupt_phys_normal or corrupt_phys_order or corrupt_phys_restitution or corrupt_phys_sweep) {
         if (corrupt_phys_normal) {
             std.debug.print("SABOTAGE phys-normal {s}\n", .{if (phys.sabotage_normal_landed) "landed" else "missed"});
         }
         if (corrupt_phys_order) {
             std.debug.print("SABOTAGE phys-order {s}\n", .{if (phys.sabotage_order_landed) "landed" else "missed"});
+        }
+        if (corrupt_phys_restitution) {
+            std.debug.print("SABOTAGE phys-restitution {s}\n", .{if (phys.sabotage_restitution_landed) "landed" else "missed"});
+        }
+        if (corrupt_phys_sweep) {
+            std.debug.print("SABOTAGE phys-sweep {s}\n", .{if (phys.sabotage_sweep_landed) "landed" else "missed"});
         }
     }
     if (c.stream_drop_total == 0 and c.spawn_denied_total == 0) {

@@ -72,6 +72,10 @@ echo "  38 suites ok (incl. the v32 mesh + fassoc ordering + v72 mosaic analytic
 ZIG="$ZIG" bash scripts/test_phys3d.sh >/tmp/phys3d_verify.log 2>&1 \
   || { tail -20 /tmp/phys3d_verify.log; die "3D collision world gate"; }
 echo "  phys3d ok (12 tests + 2,500 f64 cases + probe checksum + cart interp/AOT + teeth)"
+# A3: dynamic bodies (512 bodies outside c.mem; interp+C+LLVM, capacity, teeth)
+ZIG="$ZIG" bash scripts/test_phys3d_bodies.sh >/tmp/phys3d_bodies_verify.log 2>&1 \
+  || { tail -20 /tmp/phys3d_bodies_verify.log; die "3D dynamic bodies gate"; }
+echo "  phys3d_bodies ok (pinned rest/apex/contacts, interp+AOT C+LLVM, cap, 2 teeth)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )

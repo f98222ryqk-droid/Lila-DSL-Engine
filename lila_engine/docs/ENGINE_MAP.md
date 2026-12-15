@@ -578,16 +578,21 @@ then for each UI entity:
 
 All of the 2D gameplay layer below lives in `runtime/src/engine.zig` and runs
 inside `frame()`. A separate **3D collision world** exists beside the 2D
-solids layer: `runtime/src/phys3d.zig` (4096 colliders of three kinds, a
-4-unit XZ grid, exact overlap and ray queries). It is module state outside
-`c.mem`, and a cart can now drive it directly through the nine `PHYS_*`
-opcodes and `phys_*` builtins: reset the world, add oriented boxes/spheres/
-capsules, run sphere-overlap and ray queries, read hit ids/AABBs/points/
-normals, and read the status latch. The world is empty at cart start and
-`phys_reset()` clears it. The interpreter, AOT C, LLVM and wasm tiers all
-call the same bridge leaves, so the bits match across tiers. The engine
-frame itself still does not call the world (swept movement and bodies are
-slice A3). See [PHYS3D.md](PHYS3D.md).
+solids layer: `runtime/src/phys3d.zig` (4096 static colliders of three kinds,
+a 4-unit XZ grid, exact overlap and ray queries, plus an A3 list of 512
+dynamic bodies). It is module state outside `c.mem`, and a cart can drive it
+directly through the A2+A3 `PHYS_*` opcodes and `phys_*` builtins: reset the
+world (colliders and bodies), add oriented boxes/spheres/capsules, run
+sphere-overlap and ray queries, read hit ids/AABBs/points/normals, add
+dynamic spheres/boxes/capsules/AABBs, set gravity and body velocities, read
+body position/velocity/grounded, and step fixed dt with gravity, the
+half-smallest-extent substep clamp, move-and-slide contacts sorted by
+`(body id, other id)`, and per-contact restitution/friction impulses. The
+world is empty at cart start and `phys_reset()` clears colliders, bodies,
+gravity and flags. The interpreter, AOT C, LLVM and wasm tiers all call the
+same `lila_phys_*` bridge leaves, so the bits match across tiers. The engine
+frame itself still does not call the world; the cart calls `phys_step(dt)`.
+See [PHYS3D.md](PHYS3D.md).
 
 - **Solids** — `buildSolids` `:824`. Scans every live entity with a solid
   cell and stores `{x, y, w, h, rise}` in pixels. The list is flat, holds at
@@ -1160,6 +1165,7 @@ Run them from the repository root. Prerequisites:
 | Scene tree | `scripts/test_scene_tree.sh` | child world = parent world + local, for 2 children, 3 parented spawns in a row, and a 3-level chain. | L R P |
 | Spatial grid | `scripts/test_spatial_grid.sh` | Grid determinism, border cases, 1000 brute-force cases, a 50k rebuild. | Z |
 | 3D physics (A1/A2) | `scripts/test_phys3d.sh` | The 3D collision world: 12 Zig tests (hard cases, overflow, determinism, AABBs, 2,500 f64 random cases), the fixed-world probe checksum, the `--phys-probe` flag, and the A2 cart leg (interpreter vs AOT C bit-identical SRAM/drawq, exact hit ids/distances/normals/AABBs, ray miss, capacity refusal, bad-arg status, corruption teeth). | Z R P |
+| 3D bodies (A3) | `scripts/test_phys3d_bodies.sh` | Dynamic bodies: pinned rest heights/positions, grounded flags, final/wall contact counts, wall bounce vx, first-bounce apex; interpreter, AOT C and LLVM byte-identical SRAM/drawq; `--phys-body-cap 3` refusal; restitution/sweep corruption teeth land before rejection. | Z R P |
 | State | `scripts/test_state_gate.sh` | 90 sampled state hashes (3 carts × 300 frames) and 9 snapshot hashes match the goldens. `--bless` rewrites them. | L R P |
 | UI layout | `scripts/test_ui_layout.sh` | vbox/hbox stacking, named anchors, bar fill pixels, the PPM shows sprites, bars and children, a bad anchor is rejected. | L R P |
 

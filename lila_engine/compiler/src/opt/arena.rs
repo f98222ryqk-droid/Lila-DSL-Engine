@@ -452,6 +452,18 @@ fn walk_stmts(
                 writes.insert(format!("arr:{}", out));
                 walk_expr(off, ctx, params, reads);
             }
+            Stmt::PhysGravity { x, y, z } => {
+                writes.insert("phys:world".to_string());
+                for e in [x, y, z] { walk_expr(e, ctx, params, reads); }
+            }
+            Stmt::PhysSetBodyVel { id, vx, vy, vz } => {
+                writes.insert("phys:world".to_string());
+                for e in [id, vx, vy, vz] { walk_expr(e, ctx, params, reads); }
+            }
+            Stmt::PhysGetBodyPos { id, out, off } | Stmt::PhysGetBodyVel { id, out, off } => {
+                writes.insert(format!("arr:{}", out));
+                for e in [id, off] { walk_expr(e, ctx, params, reads); }
+            }
             Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
                 writes.insert(format!("arr:{}", m));
                 reads.insert(format!("arr:{}", q));
@@ -800,6 +812,8 @@ impl<'a> RwAnalyzer<'a> {
             // parallel grouping exactly like the other engine services
             | Stmt::PhysReset | Stmt::PhysAddBox { .. } | Stmt::PhysAddSphere { .. }
             | Stmt::PhysAddCapsule { .. } | Stmt::PhysHit { .. } | Stmt::PhysRayHit { .. }
+            | Stmt::PhysGravity { .. } | Stmt::PhysSetBodyVel { .. }
+            | Stmt::PhysGetBodyPos { .. } | Stmt::PhysGetBodyVel { .. }
             // v20 coroutines: lowered away pre-check — if one ever reaches
             // here it writes entity state (st/wt), so conservatively impure
             | Stmt::State(..) | Stmt::Wait(_) | Stmt::GotoState(_)

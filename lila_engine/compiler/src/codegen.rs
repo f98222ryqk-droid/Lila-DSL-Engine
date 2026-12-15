@@ -1086,6 +1086,34 @@ impl<'a> Gen<'a> {
                 self.instrs.push(Instr::new(OP_PHYS_RAY_HIT));
                 Ok(())
             }
+            Stmt::PhysGravity { x, y, z } => {
+                for e in [x, y, z] { self.gen_expr(e, env, f, refs)?; }
+                self.instrs.push(Instr::new(OP_PHYS_GRAVITY));
+                Ok(())
+            }
+            Stmt::PhysSetBodyVel { id, vx, vy, vz } => {
+                for e in [id, vx, vy, vz] { self.gen_expr(e, env, f, refs)?; }
+                self.instrs.push(Instr::a(OP_PHYS_BODY, 0));
+                Ok(())
+            }
+            Stmt::PhysGetBodyPos { id, out, off } => {
+                let oid = *self.arrs.get(&(GLOBAL_ENT, out.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("phys_get_body_pos output array {} missing", out)))?;
+                self.gen_expr(id, env, f, refs)?;
+                self.push_const(oid as i32);
+                self.gen_expr(off, env, f, refs)?;
+                self.instrs.push(Instr::a(OP_PHYS_BODY, 1));
+                Ok(())
+            }
+            Stmt::PhysGetBodyVel { id, out, off } => {
+                let oid = *self.arrs.get(&(GLOBAL_ENT, out.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("phys_get_body_vel output array {} missing", out)))?;
+                self.gen_expr(id, env, f, refs)?;
+                self.push_const(oid as i32);
+                self.gen_expr(off, env, f, refs)?;
+                self.instrs.push(Instr::a(OP_PHYS_BODY, 2));
+                Ok(())
+            }
             Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
                 let mid = *self.arrs.get(&(GLOBAL_ENT, m.clone()))
                     .ok_or_else(|| crate::diag::internal(&format!("m4qt array {} missing", m)))?;
@@ -2556,6 +2584,47 @@ impl<'a> Gen<'a> {
                     }
                     "phys_status" => {
                         self.instrs.push(Instr::new(OP_PHYS_STATUS));
+                        Ok(VT::Int)
+                    }
+                    "phys_add_body" => {
+                        // selector: 0=box, 1=sphere, 2=capsule, 3=aabb
+                        match args.len() {
+                            7 => {
+                                for a in args { self.gen_expr(a, env, f, refs)?; }
+                                self.instrs.push(Instr::a(OP_PHYS_ADD_BODY, 1));
+                            }
+                            9 => {
+                                for a in args { self.gen_expr(a, env, f, refs)?; }
+                                self.instrs.push(Instr::a(OP_PHYS_ADD_BODY, 3));
+                            }
+                            10 => {
+                                for a in args { self.gen_expr(a, env, f, refs)?; }
+                                self.instrs.push(Instr::a(OP_PHYS_ADD_BODY, 2));
+                            }
+                            11 => {
+                                for a in &args[0..6] { self.gen_expr(a, env, f, refs)?; }
+                                let qname = match &args[6] {
+                                    Expr::Ident(n) => n.clone(),
+                                    _ => return Err(crate::diag::internal("phys_add_body rotor not ident")),
+                                };
+                                let qid = *self.arrs.get(&(GLOBAL_ENT, qname))
+                                    .ok_or_else(|| crate::diag::internal("phys_add_body rotor array missing"))?;
+                                self.push_const(qid as i32);
+                                for a in &args[7..11] { self.gen_expr(a, env, f, refs)?; }
+                                self.instrs.push(Instr::a(OP_PHYS_ADD_BODY, 0));
+                            }
+                            _ => return Err(crate::diag::internal("phys_add_body bad arity")),
+                        }
+                        Ok(VT::Int)
+                    }
+                    "phys_step" => {
+                        self.gen_expr(&args[0], env, f, refs)?;
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 4));
+                        Ok(VT::Int)
+                    }
+                    "phys_body_grounded" => {
+                        self.gen_expr(&args[0], env, f, refs)?;
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 3));
                         Ok(VT::Int)
                     }
                     // v93: the front's fused multiply-add — ONE opcode,

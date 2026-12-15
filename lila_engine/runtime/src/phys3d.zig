@@ -174,6 +174,10 @@ pub fn reset() void {
     cart_last_ray_valid = false;
     sabotage_normal_landed = false;
     sabotage_order_landed = false;
+    n_bodies = 0;
+    body_gravity = zero3();
+    sabotage_restitution_landed = false;
+    sabotage_sweep_landed = false;
 }
 
 pub fn count() u32 {
@@ -941,6 +945,831 @@ pub fn cartStatus() i32 {
         .full => 1,
         .bad => 2,
     };
+}
+
+// ----------------------------- A3 dynamic bodies --------------------------
+// A separate list of 512 dynamic bodies outside c.mem. Static colliders stay
+// in the A1 list above. Bodies integrate gravity and move through a fixed
+// substep-clamped sweep with move-and-slide against static colliders and
+// other bodies, contacts visited in (body id, other id) ascending order.
+// Every byte is module state, so no state hash or legacy cart changes.
+
+pub const MAX_BODIES: u32 = 512;
+pub const BODY_MISS_F32: f32 = -1.0;
+const GROUND_NY_EPS: f32 = 1e-3;
+const GROUND_VEL_EPS: f32 = 1e-3;
+const REST_EPS: f32 = 0.25;
+const SAFETY_FRAC: f32 = 0.5;
+
+pub const BodyShape = enum(u8) {
+    sphere = 0,
+    box = 1,
+    capsule = 2,
+    aabb = 3,
+};
+
+pub const Body = struct {
+    shape: BodyShape,
+    center: Vec3,
+    half: Vec3,
+    radius: f32,
+    a: Vec3,
+    b: Vec3,
+    rotor: rotor.Rotor,
+    inv_rotor: rotor.Rotor,
+    m3: [9]f32,
+    mt3: [9]f32,
+    inv_mass: f32,
+    vel: Vec3,
+    restitution: f32,
+    friction: f32,
+    grounded: bool,
+};
+
+var bodies: [MAX_BODIES]Body = undefined;
+var n_bodies: u32 = 0;
+var body_gravity: Vec3 = zero3();
+var body_cap_limit: u32 = MAX_BODIES;
+var body_ground_hit: [MAX_BODIES]bool = undefined;
+pub var corrupt_restitution: bool = false;
+pub var corrupt_sweep: bool = false;
+pub var sabotage_restitution_landed: bool = false;
+pub var sabotage_sweep_landed: bool = false;
+
+pub fn setBodyCapForRun(n: u32) u32 {
+    body_cap_limit = if (n == 0) 1 else if (n > MAX_BODIES) MAX_BODIES else n;
+    return body_cap_limit;
+}
+
+pub fn bodyCapacity() u32 {
+    return body_cap_limit;
+}
+
+pub fn bodyCount() u32 {
+    return n_bodies;
+}
+
+fn neg3(v: Vec3) Vec3 {
+    return .{ .x = -v.x, .y = -v.y, .z = -v.z };
+}
+
+fn cross3(a: Vec3, b: Vec3) Vec3 {
+    return .{
+        .x = a.y * b.z - a.z * b.y,
+        .y = a.z * b.x - a.x * b.z,
+        .z = a.x * b.y - a.y * b.x,
+    };
+}
+
+fn m3MulVec(m: [9]f32, v: Vec3) Vec3 {
+    return .{
+        .x = m[0] * v.x + m[1] * v.y + m[2] * v.z,
+        .y = m[3] * v.x + m[4] * v.y + m[5] * v.z,
+        .z = m[6] * v.x + m[7] * v.y + m[8] * v.z,
+    };
+}
+
+fn clampf(v: f32, lo: f32, hi: f32) f32 {
+    return @max(lo, @min(hi, v));
+}
+
+const ShapeTag = enum { sphere, box, capsule };
+
+const Shape = struct {
+    tag: ShapeTag,
+    center: Vec3,
+    half: Vec3,
+    radius: f32,
+    a: Vec3,
+    b: Vec3,
+    m3: [9]f32,
+    mt3: [9]f32,
+};
+
+fn shapeOfCollider(c: *const Collider) Shape {
+    return switch (c.kind) {
+        .box => .{
+            .tag = .box,
+            .center = c.center,
+            .half = c.half,
+            .radius = 0.0,
+            .a = zero3(),
+            .b = zero3(),
+            .m3 = c.m3,
+            .mt3 = c.mt3,
+        },
+        .sphere => .{
+            .tag = .sphere,
+            .center = c.center,
+            .half = zero3(),
+            .radius = c.radius,
+            .a = zero3(),
+            .b = zero3(),
+            .m3 = c.m3,
+            .mt3 = c.mt3,
+        },
+        .capsule => .{
+            .tag = .capsule,
+            .center = c.center,
+            .half = zero3(),
+            .radius = c.radius,
+            .a = c.a,
+            .b = c.b,
+            .m3 = c.m3,
+            .mt3 = c.mt3,
+        },
+    };
+}
+
+fn shapeOfBody(b: *const Body) Shape {
+    const tag: ShapeTag = switch (b.shape) {
+        .sphere => .sphere,
+        .capsule => .capsule,
+        .box, .aabb => .box,
+    };
+    return .{
+        .tag = tag,
+        .center = b.center,
+        .half = b.half,
+        .radius = b.radius,
+        .a = b.a,
+        .b = b.b,
+        .m3 = b.m3,
+        .mt3 = b.mt3,
+    };
+}
+
+const AabbBox = struct { min: Vec3, max: Vec3 };
+
+fn shapeAabb(s: Shape) AabbBox {
+    @setFloatMode(.strict);
+    switch (s.tag) {
+        .sphere => return .{
+            .min = vec3(s.center.x - s.radius, s.center.y - s.radius, s.center.z - s.radius),
+            .max = vec3(s.center.x + s.radius, s.center.y + s.radius, s.center.z + s.radius),
+        },
+        .capsule => return .{
+            .min = vec3(@min(s.a.x, s.b.x) - s.radius, @min(s.a.y, s.b.y) - s.radius, @min(s.a.z, s.b.z) - s.radius),
+            .max = vec3(@max(s.a.x, s.b.x) + s.radius, @max(s.a.y, s.b.y) + s.radius, @max(s.a.z, s.b.z) + s.radius),
+        },
+        .box => {
+            const ex = @abs(s.m3[0]) * s.half.x + @abs(s.m3[1]) * s.half.y + @abs(s.m3[2]) * s.half.z;
+            const ey = @abs(s.m3[3]) * s.half.x + @abs(s.m3[4]) * s.half.y + @abs(s.m3[5]) * s.half.z;
+            const ez = @abs(s.m3[6]) * s.half.x + @abs(s.m3[7]) * s.half.y + @abs(s.m3[8]) * s.half.z;
+            return .{
+                .min = vec3(s.center.x - ex, s.center.y - ey, s.center.z - ez),
+                .max = vec3(s.center.x + ex, s.center.y + ey, s.center.z + ez),
+            };
+        },
+    }
+}
+
+const ContactGeom = struct { normal: Vec3, depth: f32 };
+
+fn sphereSphereContact(ca: Vec3, ra: f32, cb: Vec3, rb: f32) ?ContactGeom {
+    @setFloatMode(.strict);
+    const dv = sub3(ca, cb);
+    const sum = ra + rb;
+    const d2 = dot3(dv, dv);
+    if (d2 > sum * sum) return null;
+    const dist = @sqrt(d2);
+    if (dist == 0.0) return .{ .normal = vec3(0.0, 1.0, 0.0), .depth = sum };
+    return .{ .normal = mul3(dv, 1.0 / dist), .depth = sum - dist };
+}
+
+fn sphereBoxContact(sc: Vec3, sr: f32, box: Shape) ?ContactGeom {
+    @setFloatMode(.strict);
+    const rel = sub3(sc, box.center);
+    const local = m3MulVec(box.mt3, rel);
+    const cx = clampf(local.x, -box.half.x, box.half.x);
+    const cy = clampf(local.y, -box.half.y, box.half.y);
+    const cz = clampf(local.z, -box.half.z, box.half.z);
+    const dx = local.x - cx;
+    const dy = local.y - cy;
+    const dz = local.z - cz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > 0.0) {
+        const dist = @sqrt(d2);
+        if (dist > sr) return null;
+        const ln = vec3(dx / dist, dy / dist, dz / dist);
+        return .{ .normal = m3MulVec(box.m3, ln), .depth = sr - dist };
+    }
+    // Centre inside the box: push out through the nearest face.
+    var face_d = box.half.x - @abs(local.x);
+    var axis: u32 = 0;
+    var sign: f32 = if (local.x >= 0.0) 1.0 else -1.0;
+    const fy = box.half.y - @abs(local.y);
+    if (fy < face_d) { face_d = fy; axis = 1; sign = if (local.y >= 0.0) 1.0 else -1.0; }
+    const fz = box.half.z - @abs(local.z);
+    if (fz < face_d) { face_d = fz; axis = 2; sign = if (local.z >= 0.0) 1.0 else -1.0; }
+    var ln = zero3();
+    if (axis == 0) ln.x = sign else if (axis == 1) ln.y = sign else ln.z = sign;
+    return .{ .normal = m3MulVec(box.m3, ln), .depth = face_d + sr };
+}
+
+fn closestOnSegment(p: Vec3, a: Vec3, b: Vec3) Vec3 {
+    @setFloatMode(.strict);
+    const ab = sub3(b, a);
+    const len2 = dot3(ab, ab);
+    var t: f32 = 0.0;
+    if (len2 > 0.0) {
+        t = clampf(dot3(sub3(p, a), ab) / len2, 0.0, 1.0);
+    }
+    return add3(a, mul3(ab, t));
+}
+
+fn sphereCapsuleContact(sc: Vec3, sr: f32, cap: Shape) ?ContactGeom {
+    @setFloatMode(.strict);
+    const q = closestOnSegment(sc, cap.a, cap.b);
+    const dv = sub3(sc, q);
+    const sum = sr + cap.radius;
+    const d2 = dot3(dv, dv);
+    if (d2 > sum * sum) return null;
+    const dist = @sqrt(d2);
+    if (dist == 0.0) return .{ .normal = vec3(0.0, 1.0, 0.0), .depth = sum };
+    return .{ .normal = mul3(dv, 1.0 / dist), .depth = sum - dist };
+}
+
+fn extentAlong(half: Vec3, axes: [3]Vec3, axis: Vec3) f32 {
+    const x = @abs(dot3(axes[0], axis));
+    const y = @abs(dot3(axes[1], axis));
+    const z = @abs(dot3(axes[2], axis));
+    return half.x * x + half.y * y + half.z * z;
+}
+
+fn boxBoxContact(a: Shape, b: Shape) ?ContactGeom {
+    @setFloatMode(.strict);
+    const axesA = [3]Vec3{
+        vec3(a.m3[0], a.m3[3], a.m3[6]),
+        vec3(a.m3[1], a.m3[4], a.m3[7]),
+        vec3(a.m3[2], a.m3[5], a.m3[8]),
+    };
+    const axesB = [3]Vec3{
+        vec3(b.m3[0], b.m3[3], b.m3[6]),
+        vec3(b.m3[1], b.m3[4], b.m3[7]),
+        vec3(b.m3[2], b.m3[5], b.m3[8]),
+    };
+    var axes: [15]Vec3 = undefined;
+    axes[0] = axesA[0];
+    axes[1] = axesA[1];
+    axes[2] = axesA[2];
+    axes[3] = axesB[0];
+    axes[4] = axesB[1];
+    axes[5] = axesB[2];
+    var idx: u32 = 6;
+    var i: u32 = 0;
+    while (i < 3) : (i += 1) {
+        var j: u32 = 0;
+        while (j < 3) : (j += 1) {
+            axes[idx] = cross3(axesA[i], axesB[j]);
+            idx += 1;
+        }
+    }
+    const d = sub3(a.center, b.center);
+    var best_overlap: f32 = INF;
+    var best_axis: Vec3 = vec3(0.0, 1.0, 0.0);
+    var have = false;
+    for (axes) |raw| {
+        const l2 = dot3(raw, raw);
+        if (l2 < 1e-12) continue;
+        const axis = mul3(raw, 1.0 / @sqrt(l2));
+        const da = dot3(d, axis);
+        const ea = extentAlong(a.half, axesA, axis);
+        const eb = extentAlong(b.half, axesB, axis);
+        const ov = ea + eb - @abs(da);
+        if (ov <= 0.0) return null;
+        if (!have or ov < best_overlap) {
+            have = true;
+            best_overlap = ov;
+            best_axis = if (da >= 0.0) axis else neg3(axis);
+        }
+    }
+    if (!have) return null;
+    return .{ .normal = best_axis, .depth = best_overlap };
+}
+
+const SegmentPair = struct { p1: Vec3, p2: Vec3 };
+
+fn closestSegments(a1: Vec3, b1: Vec3, a2: Vec3, b2: Vec3) SegmentPair {
+    @setFloatMode(.strict);
+    const d1 = sub3(b1, a1);
+    const d2 = sub3(b2, a2);
+    const r = sub3(a1, a2);
+    const a = dot3(d1, d1);
+    const e = dot3(d2, d2);
+    const f = dot3(d2, r);
+    var s: f32 = 0.0;
+    var t: f32 = 0.0;
+    const eps: f32 = 1e-12;
+    if (a <= eps and e <= eps) {
+        return .{ .p1 = a1, .p2 = a2 };
+    }
+    if (a <= eps) {
+        t = clampf(f / e, 0.0, 1.0);
+    } else {
+        const c = dot3(d1, r);
+        if (e <= eps) {
+            s = clampf(-c / a, 0.0, 1.0);
+        } else {
+            const bb = dot3(d1, d2);
+            const denom = a * e - bb * bb;
+            if (denom != 0.0) s = clampf((bb * f - c * e) / denom, 0.0, 1.0);
+            t = (bb * s + f) / e;
+            if (t < 0.0) {
+                t = 0.0;
+                s = clampf(-c / a, 0.0, 1.0);
+            } else if (t > 1.0) {
+                t = 1.0;
+                s = clampf((bb - c) / a, 0.0, 1.0);
+            }
+        }
+    }
+    return .{
+        .p1 = add3(a1, mul3(d1, s)),
+        .p2 = add3(a2, mul3(d2, t)),
+    };
+}
+
+fn sphereCapsuleFallbackNormal(a: Shape, b: Shape) Vec3 {
+    const ca = if (a.tag == .capsule) mul3(add3(a.a, a.b), 0.5) else a.center;
+    const cb = if (b.tag == .capsule) mul3(add3(b.a, b.b), 0.5) else b.center;
+    const d = sub3(ca, cb);
+    const l2 = dot3(d, d);
+    if (l2 == 0.0) return vec3(0.0, 1.0, 0.0);
+    return unit3(d);
+}
+
+fn capsuleCapsuleContact(a: Shape, b: Shape) ?ContactGeom {
+    @setFloatMode(.strict);
+    const sp = closestSegments(a.a, a.b, b.a, b.b);
+    const dv = sub3(sp.p1, sp.p2);
+    const sum = a.radius + b.radius;
+    const d2 = dot3(dv, dv);
+    if (d2 > sum * sum) return null;
+    const dist = @sqrt(d2);
+    if (dist == 0.0) {
+        return .{ .normal = sphereCapsuleFallbackNormal(a, b), .depth = sum };
+    }
+    return .{ .normal = mul3(dv, 1.0 / dist), .depth = sum - dist };
+}
+
+fn pointBoxDist2(p: Vec3, box: Shape) f32 {
+    @setFloatMode(.strict);
+    const local = m3MulVec(box.mt3, sub3(p, box.center));
+    const dx = local.x - clampf(local.x, -box.half.x, box.half.x);
+    const dy = local.y - clampf(local.y, -box.half.y, box.half.y);
+    const dz = local.z - clampf(local.z, -box.half.z, box.half.z);
+    return dx * dx + dy * dy + dz * dz;
+}
+
+/// Box-to-capsule contact. The closest segment point to the box is found by a
+/// fixed 32-step ternary search on the convex squared-distance function; the
+/// normal points from the box toward the capsule.
+fn boxCapsuleContact(box: Shape, cap: Shape) ?ContactGeom {
+    @setFloatMode(.strict);
+    const ab = sub3(cap.b, cap.a);
+    var lo: f32 = 0.0;
+    var hi: f32 = 1.0;
+    var iter: u32 = 0;
+    while (iter < 32) : (iter += 1) {
+        const m1 = (2.0 * lo + hi) / 3.0;
+        const m2 = (lo + 2.0 * hi) / 3.0;
+        const d1 = pointBoxDist2(add3(cap.a, mul3(ab, m1)), box);
+        const d2 = pointBoxDist2(add3(cap.a, mul3(ab, m2)), box);
+        if (d1 <= d2) hi = m2 else lo = m1;
+    }
+    const t = (lo + hi) * 0.5;
+    const p = add3(cap.a, mul3(ab, t));
+    const local = m3MulVec(box.mt3, sub3(p, box.center));
+    const cx = clampf(local.x, -box.half.x, box.half.x);
+    const cy = clampf(local.y, -box.half.y, box.half.y);
+    const cz = clampf(local.z, -box.half.z, box.half.z);
+    const dx = local.x - cx;
+    const dy = local.y - cy;
+    const dz = local.z - cz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > 0.0) {
+        const dist = @sqrt(d2);
+        if (dist > cap.radius) return null;
+        const ln = vec3(dx / dist, dy / dist, dz / dist);
+        return .{ .normal = m3MulVec(box.m3, ln), .depth = cap.radius - dist };
+    }
+    var face_d = box.half.x - @abs(local.x);
+    var axis: u32 = 0;
+    var sign: f32 = if (local.x >= 0.0) 1.0 else -1.0;
+    const fy = box.half.y - @abs(local.y);
+    if (fy < face_d) { face_d = fy; axis = 1; sign = if (local.y >= 0.0) 1.0 else -1.0; }
+    const fz = box.half.z - @abs(local.z);
+    if (fz < face_d) { face_d = fz; axis = 2; sign = if (local.z >= 0.0) 1.0 else -1.0; }
+    var ln = zero3();
+    if (axis == 0) ln.x = sign else if (axis == 1) ln.y = sign else ln.z = sign;
+    return .{ .normal = m3MulVec(box.m3, ln), .depth = face_d + cap.radius };
+}
+
+/// Normal always points from B toward A (so A is pushed along +normal).
+fn contactShapes(a: Shape, b: Shape) ?ContactGeom {
+    @setFloatMode(.strict);
+    switch (a.tag) {
+        .sphere => switch (b.tag) {
+            .sphere => return sphereSphereContact(a.center, a.radius, b.center, b.radius),
+            .box => return sphereBoxContact(a.center, a.radius, b),
+            .capsule => return sphereCapsuleContact(a.center, a.radius, b),
+        },
+        .box => switch (b.tag) {
+            .sphere => {
+                const g = sphereBoxContact(b.center, b.radius, a) orelse return null;
+                return .{ .normal = neg3(g.normal), .depth = g.depth };
+            },
+            .box => return boxBoxContact(a, b),
+            .capsule => {
+                const g = boxCapsuleContact(a, b) orelse return null;
+                return .{ .normal = neg3(g.normal), .depth = g.depth };
+            },
+        },
+        .capsule => switch (b.tag) {
+            .sphere => {
+                const g = sphereCapsuleContact(b.center, b.radius, a) orelse return null;
+                return .{ .normal = neg3(g.normal), .depth = g.depth };
+            },
+            .box => return boxCapsuleContact(b, a),
+            .capsule => return capsuleCapsuleContact(a, b),
+        },
+    }
+}
+
+fn translateBody(b: *Body, delta: Vec3) void {
+    b.center = add3(b.center, delta);
+    if (b.shape == .capsule) {
+        b.a = add3(b.a, delta);
+        b.b = add3(b.b, delta);
+    }
+}
+
+fn bodyMinExtent(b: *const Body) f32 {
+    return switch (b.shape) {
+        .sphere, .capsule => b.radius,
+        .box, .aabb => @min(b.half.x, @min(b.half.y, b.half.z)),
+    };
+}
+
+fn resolvePosition(ia: u32, ib: ?u32, g: ContactGeom) void {
+    @setFloatMode(.strict);
+    const a = &bodies[ia];
+    if (ib) |j| {
+        const b = &bodies[j];
+        const invsum = a.inv_mass + b.inv_mass;
+        if (invsum <= 0.0) return;
+        if (g.normal.y >= 1.0 - GROUND_NY_EPS) body_ground_hit[ia] = true;
+        if (g.normal.y <= -(1.0 - GROUND_NY_EPS)) body_ground_hit[j] = true;
+        translateBody(a, mul3(g.normal, g.depth * (a.inv_mass / invsum)));
+        translateBody(b, mul3(g.normal, -g.depth * (b.inv_mass / invsum)));
+    } else {
+        if (g.normal.y >= 1.0 - GROUND_NY_EPS) body_ground_hit[ia] = true;
+        translateBody(a, mul3(g.normal, g.depth));
+    }
+}
+
+fn applyContactVelocity(ia: u32, ib: ?u32, n: Vec3) void {
+    @setFloatMode(.strict);
+    const a = &bodies[ia];
+    const inv_a = a.inv_mass;
+    var inv_b: f32 = 0.0;
+    var va = a.vel;
+    var vb = zero3();
+    if (ib) |j| {
+        inv_b = bodies[j].inv_mass;
+        vb = bodies[j].vel;
+    }
+    const invsum = inv_a + inv_b;
+    if (invsum <= 0.0) return;
+    const rel = sub3(va, vb);
+    const vn = dot3(rel, n);
+    if (vn < 0.0) {
+        var e: f32 = a.restitution;
+        var mu: f32 = a.friction;
+        if (ib) |j| {
+            e = @max(e, bodies[j].restitution);
+            mu = @sqrt(a.friction * bodies[j].friction);
+        }
+        if (-vn > REST_EPS) {
+            if (corrupt_restitution and e > 0.0) {
+                sabotage_restitution_landed = true;
+                e = 0.0;
+            }
+        } else {
+            e = 0.0;
+        }
+        const jn = -(1.0 + e) * vn / invsum;
+        const pvec = mul3(n, jn);
+        va = add3(va, mul3(pvec, inv_a));
+        if (ib) |j| vb = sub3(vb, mul3(pvec, bodies[j].inv_mass));
+        const rel2 = sub3(va, vb);
+        const vn2 = dot3(rel2, n);
+        const vt = sub3(rel2, mul3(n, vn2));
+        const sp2 = dot3(vt, vt);
+        if (sp2 > 1e-12) {
+            const speed = @sqrt(sp2);
+            const tdir = mul3(vt, 1.0 / speed);
+            var jt = speed / invsum;
+            const lim = mu * jn;
+            if (jt > lim) jt = lim;
+            const fvec = mul3(tdir, -jt);
+            va = add3(va, mul3(fvec, inv_a));
+            if (ib) |j| vb = sub3(vb, mul3(fvec, bodies[j].inv_mass));
+        }
+        a.vel = va;
+        if (ib) |j| bodies[j].vel = vb;
+    }
+}
+
+/// One fixed step: gravity, then substep-clamped sweep and move-and-slide
+/// against static colliders and other bodies. Returns contacts resolved.
+pub fn step(dt: f32) i32 {
+    @setFloatMode(.strict);
+    if (!finite1(dt) or dt < 0.0) {
+        cartBad();
+        return 0;
+    }
+    if (dt == 0.0 or n_bodies == 0) {
+        last_status = .ok;
+        return 0;
+    }
+    var i: u32 = 0;
+    while (i < n_bodies) : (i += 1) {
+        bodies[i].vel = add3(bodies[i].vel, mul3(body_gravity, dt));
+        bodies[i].grounded = false;
+        body_ground_hit[i] = false;
+    }
+    var max_speed: f32 = 0.0;
+    var min_r: f32 = INF;
+    i = 0;
+    while (i < n_bodies) : (i += 1) {
+        const sp = @sqrt(dot3(bodies[i].vel, bodies[i].vel));
+        if (sp > max_speed) max_speed = sp;
+        const r = bodyMinExtent(&bodies[i]);
+        if (r < min_r) min_r = r;
+    }
+    var n_sub: u32 = 1;
+    const bound = SAFETY_FRAC * min_r;
+    const max_move = max_speed * dt;
+    if (bound > 0.0 and max_move > bound) {
+        const ratio = max_move / bound;
+        const c = @ceil(ratio);
+        if (c > 1000000.0) {
+            n_sub = 1000000;
+        } else if (c > 1.0) {
+            n_sub = @intFromFloat(c);
+        }
+    }
+    if (corrupt_sweep) sabotage_sweep_landed = true;
+    const sub_dt = dt / @as(f32, @floatFromInt(n_sub));
+    var contacts: i32 = 0;
+    var s: u32 = 0;
+    while (s < n_sub) : (s += 1) {
+        if (!corrupt_sweep) {
+            i = 0;
+            while (i < n_bodies) : (i += 1) {
+                translateBody(&bodies[i], mul3(bodies[i].vel, sub_dt));
+            }
+        }
+        i = 0;
+        while (i < n_bodies) : (i += 1) {
+            // Static colliders in ascending id order.
+            const ab = shapeAabb(shapeOfBody(&bodies[i]));
+            gatherAabb(ab.min, ab.max);
+            var w: u32 = 0;
+            while (w < cand_bits.len) : (w += 1) {
+                var bits = cand_bits[w];
+                while (bits != 0) {
+                    const bit = @ctz(bits);
+                    bits &= bits - 1;
+                    const sid = w * 64 + bit;
+                    if (sid >= n_colliders) continue;
+                    const bs = shapeOfBody(&bodies[i]);
+                    const cs = shapeOfCollider(&colliders[sid]);
+                    if (contactShapes(bs, cs)) |g| {
+                        if (g.depth > 0.0) {
+                            resolvePosition(i, null, g);
+                            applyContactVelocity(i, null, g.normal);
+                            contacts += 1;
+                        }
+                    }
+                }
+            }
+            // Other bodies in ascending other id (other id = MAX_COLLIDERS+j).
+            var j: u32 = i + 1;
+            while (j < n_bodies) : (j += 1) {
+                const ai = shapeAabb(shapeOfBody(&bodies[i]));
+                const aj = shapeAabb(shapeOfBody(&bodies[j]));
+                if (ai.max.x < aj.min.x - BROAD_EPS or ai.min.x > aj.max.x + BROAD_EPS or
+                    ai.max.y < aj.min.y - BROAD_EPS or ai.min.y > aj.max.y + BROAD_EPS or
+                    ai.max.z < aj.min.z - BROAD_EPS or ai.min.z > aj.max.z + BROAD_EPS) continue;
+                const bs = shapeOfBody(&bodies[i]);
+                const bsj = shapeOfBody(&bodies[j]);
+                if (contactShapes(bs, bsj)) |g| {
+                    if (g.depth > 0.0) {
+                        resolvePosition(i, j, g);
+                        applyContactVelocity(i, j, g.normal);
+                        contacts += 1;
+                    }
+                }
+            }
+        }
+    }
+    i = 0;
+    while (i < n_bodies) : (i += 1) {
+        if (body_ground_hit[i] and @abs(bodies[i].vel.y) <= GROUND_VEL_EPS) {
+            bodies[i].grounded = true;
+        } else {
+            bodies[i].grounded = false;
+        }
+    }
+    last_status = .ok;
+    return contacts;
+}
+
+fn bodyShapeM3(r: rotor.Rotor) [9]f32 {
+    return rotor.toM3(r);
+}
+
+fn makeBodyCommon(
+    shape: BodyShape,
+    center: Vec3,
+    half: Vec3,
+    radius: f32,
+    a: Vec3,
+    b: Vec3,
+    r: rotor.Rotor,
+    inv_mass: f32,
+    restitution: f32,
+    friction: f32,
+) Body {
+    if (shape == .box) {
+        const q = rotor.normalize(r);
+        const inv = rotor.Rotor{ q[0], -q[1], -q[2], -q[3] };
+        const m3 = bodyShapeM3(q);
+        return .{
+            .shape = shape,
+            .center = center,
+            .half = half,
+            .radius = radius,
+            .a = a,
+            .b = b,
+            .rotor = q,
+            .inv_rotor = inv,
+            .m3 = m3,
+            .mt3 = transpose3(m3),
+            .inv_mass = inv_mass,
+            .vel = zero3(),
+            .restitution = restitution,
+            .friction = friction,
+            .grounded = false,
+        };
+    }
+    return .{
+        .shape = shape,
+        .center = center,
+        .half = half,
+        .radius = radius,
+        .a = a,
+        .b = b,
+        .rotor = rotor.IDENTITY,
+        .inv_rotor = rotor.IDENTITY,
+        .m3 = .{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 },
+        .mt3 = .{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 },
+        .inv_mass = inv_mass,
+        .vel = zero3(),
+        .restitution = restitution,
+        .friction = friction,
+        .grounded = false,
+    };
+}
+
+fn bodyBad() i32 {
+    cartBad();
+    return -1;
+}
+
+fn bodyFull() i32 {
+    last_status = .full;
+    overflow_events += 1;
+    return -1;
+}
+
+fn validBodyParams(mass: f32, restitution: f32, friction: f32) bool {
+    return finite1(mass) and mass > 0.0 and
+        finite1(restitution) and restitution >= 0.0 and restitution <= 1.0 and
+        finite1(friction) and friction >= 0.0;
+}
+
+pub fn cartSetGravity(g: Vec3) void {
+    @setFloatMode(.strict);
+    if (!finite3(g)) {
+        cartBad();
+        return;
+    }
+    body_gravity = g;
+    last_status = .ok;
+}
+
+pub fn cartAddBodySphere(center: Vec3, radius: f32, mass: f32, restitution: f32, friction: f32) i32 {
+    @setFloatMode(.strict);
+    if (!finite3(center) or !finite1(radius) or radius <= 0.0 or !validBodyParams(mass, restitution, friction)) return bodyBad();
+    if (n_bodies >= body_cap_limit) return bodyFull();
+    const id = n_bodies;
+    bodies[id] = makeBodyCommon(.sphere, center, zero3(), radius, zero3(), zero3(), rotor.IDENTITY, 1.0 / mass, restitution, friction);
+    n_bodies += 1;
+    last_status = .ok;
+    return @intCast(id);
+}
+
+pub fn cartAddBodyBox(center: Vec3, half: Vec3, r: rotor.Rotor, mass: f32, restitution: f32, friction: f32) i32 {
+    @setFloatMode(.strict);
+    if (!finite3(center) or !finite3(half) or half.x <= 0.0 or half.y <= 0.0 or half.z <= 0.0 or
+        !finite1(r[0]) or !finite1(r[1]) or !finite1(r[2]) or !finite1(r[3]) or
+        !validBodyParams(mass, restitution, friction)) return bodyBad();
+    if (n_bodies >= body_cap_limit) return bodyFull();
+    const id = n_bodies;
+    bodies[id] = makeBodyCommon(.box, center, half, 0.0, zero3(), zero3(), r, 1.0 / mass, restitution, friction);
+    n_bodies += 1;
+    last_status = .ok;
+    return @intCast(id);
+}
+
+pub fn cartAddBodyAabb(center: Vec3, half: Vec3, mass: f32, restitution: f32, friction: f32) i32 {
+    @setFloatMode(.strict);
+    if (!finite3(center) or !finite3(half) or half.x <= 0.0 or half.y <= 0.0 or half.z <= 0.0 or
+        !validBodyParams(mass, restitution, friction)) return bodyBad();
+    if (n_bodies >= body_cap_limit) return bodyFull();
+    const id = n_bodies;
+    bodies[id] = makeBodyCommon(.aabb, center, half, 0.0, zero3(), zero3(), rotor.IDENTITY, 1.0 / mass, restitution, friction);
+    n_bodies += 1;
+    last_status = .ok;
+    return @intCast(id);
+}
+
+pub fn cartAddBodyCapsule(a: Vec3, b: Vec3, radius: f32, mass: f32, restitution: f32, friction: f32) i32 {
+    @setFloatMode(.strict);
+    if (!finite3(a) or !finite3(b) or !finite1(radius) or radius <= 0.0 or !validBodyParams(mass, restitution, friction)) return bodyBad();
+    if (n_bodies >= body_cap_limit) return bodyFull();
+    const id = n_bodies;
+    const center = mul3(add3(a, b), 0.5);
+    bodies[id] = makeBodyCommon(.capsule, center, zero3(), radius, a, b, rotor.IDENTITY, 1.0 / mass, restitution, friction);
+    n_bodies += 1;
+    last_status = .ok;
+    return @intCast(id);
+}
+
+fn bodyIdOf(id: i32) ?u32 {
+    if (id < 0) return null;
+    const uid: u32 = @intCast(id);
+    if (uid >= n_bodies) return null;
+    return uid;
+}
+
+pub fn cartSetBodyVel(id: i32, v: Vec3) void {
+    @setFloatMode(.strict);
+    const uid = bodyIdOf(id) orelse {
+        cartBad();
+        return;
+    };
+    if (!finite3(v)) {
+        cartBad();
+        return;
+    }
+    bodies[uid].vel = v;
+    last_status = .ok;
+}
+
+pub fn cartBodyPos(id: i32) ?Vec3 {
+    const uid = bodyIdOf(id) orelse {
+        cartBad();
+        return null;
+    };
+    last_status = .ok;
+    return bodies[uid].center;
+}
+
+pub fn cartBodyVel(id: i32) ?Vec3 {
+    const uid = bodyIdOf(id) orelse {
+        cartBad();
+        return null;
+    };
+    last_status = .ok;
+    return bodies[uid].vel;
+}
+
+pub fn cartBodyGrounded(id: i32) i32 {
+    const uid = bodyIdOf(id) orelse {
+        cartBad();
+        return 0;
+    };
+    last_status = .ok;
+    return if (bodies[uid].grounded) 1 else 0;
+}
+
+pub fn cartStep(dt: f32) i32 {
+    return step(dt);
 }
 
 // --------------------------------- probe -----------------------------------

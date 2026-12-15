@@ -944,6 +944,9 @@ fn loadInner(blob: []const u8) i32 {
         const OP_PHYS_HIT: u8 = 0x9B;
         const OP_PHYS_RAY_HIT: u8 = 0x9C;
         const OP_PHYS_STATUS: u8 = 0x9D;
+        const OP_PHYS_GRAVITY: u8 = 0x9E;
+        const OP_PHYS_ADD_BODY: u8 = 0x9F;
+        const OP_PHYS_BODY: u8 = 0x75;
         // v17 expression language (mirror compiler codegen.sig)
         const OP_RET_V: u8 = 0x60;         // (None, None, None)
         const OP_RET_GET: u8 = 0x61;       // (None, None, None)
@@ -1102,7 +1105,9 @@ fn loadInner(blob: []const u8) i32 {
             OP_QUAT_AA, OP_Q_MUL, OP_M4_QT, OP_M4_MUL, OP_SKIN3 => {},
             OP_ROTOR_MUL, OP_ROTOR_PT, OP_ROTOR_NRM => {},
             OP_PHYS_RESET, OP_PHYS_ADD_BOX, OP_PHYS_ADD_SPHERE, OP_PHYS_ADD_CAPSULE,
-            OP_PHYS_OVERLAP, OP_PHYS_RAY, OP_PHYS_HIT, OP_PHYS_RAY_HIT, OP_PHYS_STATUS => {},
+            OP_PHYS_OVERLAP, OP_PHYS_RAY, OP_PHYS_HIT, OP_PHYS_RAY_HIT, OP_PHYS_STATUS,
+            OP_PHYS_GRAVITY => {},
+            OP_PHYS_ADD_BODY, OP_PHYS_BODY => a = @bitCast(rdU(code_bytes, &bitpos, 8)),
             // v17
             OP_RET_V, OP_RET_GET, OP_ITER_POP, OP_M4_LOOK => {},
             OP_KEY_EDGE => {

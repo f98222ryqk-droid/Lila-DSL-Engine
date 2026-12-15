@@ -825,6 +825,100 @@ pub export fn lila_phys_status() i32 {
     return @import("phys3d.zig").cartStatus();
 }
 
+// ---- A3: dynamic bodies ----------------------------------------------------
+fn physWrite3(out_arr: i32, off: i32, vals: [3]f32) void {
+    const id: u32 = @as(u32, @bitCast(out_arr)) & 0xFF;
+    if (id >= c.n_arrs or c.arr_ent[id] != 0xFF) {
+        @import("phys3d.zig").markBad();
+        return;
+    }
+    var k: i32 = 0;
+    while (k < 3) : (k += 1) {
+        c.wr32(physCellAddr(id, off +% k), @bitCast(vals[@intCast(k)]));
+    }
+}
+
+pub export fn lila_phys_gravity(x: i32, y: i32, z: i32) void {
+    @import("phys3d.zig").cartSetGravity(.{ .x = physF32(x), .y = physF32(y), .z = physF32(z) });
+}
+
+pub export fn lila_phys_add_body_box(cx: i32, cy: i32, cz: i32, hx: i32, hy: i32, hz: i32, q: i32, qoff: i32, mass: i32, rest: i32, fric: i32) i32 {
+    const phys = @import("phys3d.zig");
+    const r = physReadRotor(q, qoff) orelse {
+        phys.markBad();
+        return -1;
+    };
+    return phys.cartAddBodyBox(
+        phys.vec3(physF32(cx), physF32(cy), physF32(cz)),
+        phys.vec3(physF32(hx), physF32(hy), physF32(hz)),
+        r,
+        physF32(mass),
+        physF32(rest),
+        physF32(fric),
+    );
+}
+
+pub export fn lila_phys_add_body_sphere(cx: i32, cy: i32, cz: i32, r: i32, mass: i32, rest: i32, fric: i32) i32 {
+    return @import("phys3d.zig").cartAddBodySphere(
+        .{ .x = physF32(cx), .y = physF32(cy), .z = physF32(cz) },
+        physF32(r),
+        physF32(mass),
+        physF32(rest),
+        physF32(fric),
+    );
+}
+
+pub export fn lila_phys_add_body_capsule(ax: i32, ay: i32, az: i32, bx: i32, by: i32, bz: i32, r: i32, mass: i32, rest: i32, fric: i32) i32 {
+    return @import("phys3d.zig").cartAddBodyCapsule(
+        .{ .x = physF32(ax), .y = physF32(ay), .z = physF32(az) },
+        .{ .x = physF32(bx), .y = physF32(by), .z = physF32(bz) },
+        physF32(r),
+        physF32(mass),
+        physF32(rest),
+        physF32(fric),
+    );
+}
+
+pub export fn lila_phys_add_body_aabb(cx: i32, cy: i32, cz: i32, hx: i32, hy: i32, hz: i32, mass: i32, rest: i32, fric: i32) i32 {
+    return @import("phys3d.zig").cartAddBodyAabb(
+        .{ .x = physF32(cx), .y = physF32(cy), .z = physF32(cz) },
+        .{ .x = physF32(hx), .y = physF32(hy), .z = physF32(hz) },
+        physF32(mass),
+        physF32(rest),
+        physF32(fric),
+    );
+}
+
+pub export fn lila_phys_set_body_vel(id: i32, vx: i32, vy: i32, vz: i32) void {
+    @import("phys3d.zig").cartSetBodyVel(id, .{ .x = physF32(vx), .y = physF32(vy), .z = physF32(vz) });
+}
+
+pub export fn lila_phys_get_body_pos(id: i32, out_arr: i32, off: i32) void {
+    const phys = @import("phys3d.zig");
+    if (phys.cartBodyPos(id)) |p| {
+        physWrite3(out_arr, off, .{ p.x, p.y, p.z });
+    } else {
+        physWrite3(out_arr, off, .{ phys.BODY_MISS_F32, phys.BODY_MISS_F32, phys.BODY_MISS_F32 });
+    }
+}
+
+pub export fn lila_phys_get_body_vel(id: i32, out_arr: i32, off: i32) void {
+    const phys = @import("phys3d.zig");
+    if (phys.cartBodyVel(id)) |v| {
+        physWrite3(out_arr, off, .{ v.x, v.y, v.z });
+    } else {
+        physWrite3(out_arr, off, .{ phys.BODY_MISS_F32, phys.BODY_MISS_F32, phys.BODY_MISS_F32 });
+    }
+}
+
+pub export fn lila_phys_body_grounded(id: i32) i32 {
+    return @import("phys3d.zig").cartBodyGrounded(id);
+}
+
+pub export fn lila_phys_step(dt: i32) i32 {
+    return @import("phys3d.zig").cartStep(physF32(dt));
+}
+
 // ---- v11 ARRAYS (the interpreter's exact mask/mod indexing) -----------------
 // v23.5: element addressing scales by c.arr_wide[id] (1 cell, or 2 for f64
 // arrays). The 64-bit helpers below move the (lo, hi) pair as ONE u64 —

@@ -653,6 +653,10 @@ pub enum Stmt {
     PhysRayHit {
         out: String, off: Expr,
     },
+    PhysGravity { x: Expr, y: Expr, z: Expr },
+    PhysSetBodyVel { id: Expr, vx: Expr, vy: Expr, vz: Expr },
+    PhysGetBodyPos { id: Expr, out: String, off: Expr },
+    PhysGetBodyVel { id: Expr, out: String, off: Expr },
     M4QT {
         m: String,
         moff: Expr,
@@ -1267,6 +1271,16 @@ fn walk_call_names_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a str)) {
             for e in [off, index] { walk_call_names_expr(e, f); }
         }
         Stmt::PhysRayHit { off, .. } => walk_call_names_expr(off, f),
+        Stmt::PhysGravity { x, y, z } => {
+            for e in [x, y, z] { walk_call_names_expr(e, f); }
+        }
+        Stmt::PhysSetBodyVel { id, vx, vy, vz } => {
+            for e in [id, vx, vy, vz] { walk_call_names_expr(e, f); }
+        }
+        Stmt::PhysGetBodyPos { id, off, .. } | Stmt::PhysGetBodyVel { id, off, .. } => {
+            walk_call_names_expr(id, f);
+            walk_call_names_expr(off, f);
+        }
         Stmt::Draw3DI { nv, ni, x, y, z, yaw, rgba, .. } => {
             for x2 in [nv, ni, x, y, z, yaw, rgba] {
                 walk_call_names_expr(x2, f);

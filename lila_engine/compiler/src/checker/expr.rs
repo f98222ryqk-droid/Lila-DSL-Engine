@@ -1125,6 +1125,58 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Int)
         }
+        "phys_add_body" => {
+            let n = args.len();
+            let (scalar_idxs, rotor_idx, off_idx): (Vec<usize>, Option<usize>, Option<usize>) = match n {
+                7 => ((0..=6).collect(), None, None),       // sphere: c3 r mass rest fric
+                9 => ((0..=8).collect(), None, None),       // aabb: c3 h3 mass rest fric
+                10 => ((0..=9).collect(), None, None),      // capsule: a3 b3 r mass rest fric
+                11 => (vec![0, 1, 2, 3, 4, 5, 8, 9, 10], Some(6), Some(7)), // box
+                _ => return Err(format!("line {}: phys_add_body expects sphere (7), aabb (9), capsule (10) or box (11) args, got {}", crate::diag::cur_pos(), n)),
+            };
+            for i in scalar_idxs {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::F32 {
+                    return Err(format!("line {}: phys_add_body arg {} must be f32, got {:?} (use an f-suffixed literal or f32(x))", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            if let Some(ri) = rotor_idx {
+                let qname = match &args[ri] {
+                    Expr::Ident(name) => name.clone(),
+                    _ => return Err(format!("line {}: phys_add_body rotor must be a global array name", crate::diag::cur_pos())),
+                };
+                if !r.arr_index.contains_key(&(crate::checker::GLOBAL_ENT, qname.clone())) {
+                    return Err(format!("line {}: phys_add_body rotor '{}' is not a global array", crate::diag::cur_pos(), qname));
+                }
+                if let Some(oi) = off_idx {
+                    let vt = expr_type(&args[oi], env, f, r)?;
+                    if vt != VT::Int {
+                        return Err(format!("line {}: phys_add_body rotor offset must be int, got {:?}", crate::diag::cur_pos(), vt));
+                    }
+                }
+            }
+            Ok(VT::Int)
+        }
+        "phys_step" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: phys_step(dt) takes one f32 arg", crate::diag::cur_pos()));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            if vt != VT::F32 {
+                return Err(format!("line {}: phys_step dt must be f32, got {:?} (use an f-suffixed literal or f32(x))", crate::diag::cur_pos(), vt));
+            }
+            Ok(VT::Int)
+        }
+        "phys_body_grounded" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: phys_body_grounded(id) takes one int arg", crate::diag::cur_pos()));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            if vt != VT::Int {
+                return Err(format!("line {}: phys_body_grounded id must be int, got {:?}", crate::diag::cur_pos(), vt));
+            }
+            Ok(VT::Int)
+        }
         // v8 OPTIMIZER subsystem 3: swept Minkowski interval test —
         // swept_hit(ax, ay, avx, avy, bx, by, hw, hh) -> bool. Compiled to a
         // SINGLE branchless opcode (OP_SWEPT); the exact per-axis 1D solve is
