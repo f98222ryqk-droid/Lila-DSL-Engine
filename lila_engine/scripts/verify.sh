@@ -112,6 +112,10 @@ echo "  hud_text ok (full 95-glyph font, kerning on/off, 2x/3x scale, screen-spa
 ZIG="$ZIG" bash scripts/test_carhud.sh >/tmp/carhud_verify.log 2>&1 \
   || { tail -20 /tmp/carhud_verify.log; die "car HUD gate"; }
 echo "  carhud ok (3 frames pinned, speed matches physics, 2x warning conditional, screen HUD fixed while world label moves, interp+AOT C+LLVM+wasm identical, 2 teeth, cost reported)"
+# D1: deterministic integer audio mixer
+ZIG="$ZIG" bash scripts/test_audio.sh >/tmp/audio_verify.log 2>&1 \
+  || { tail -20 /tmp/audio_verify.log; die "audio mixer gate"; }
+echo "  audio ok (44100-frame stereo WAV pinned, RMS/pan/loop/ramp facts, interp+AOT C+LLVM+wasm byte-identical, 2 teeth, cost + sizes reported)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )

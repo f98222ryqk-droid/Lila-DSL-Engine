@@ -2629,3 +2629,60 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   samples + movie arm). Known checkout gaps unchanged:
   `build_engine.sh --test` needs missing `runtime/src/test_*.zig`;
   `freeze_goldens.sh --check` reports no manifest.
+
+## D1 — deterministic integer audio mixer (2026-12-15)
+
+- New mixer in `runtime/src/audio.zig` (legacy tracker/ADPCM path untouched)
+  with state outside `c.mem`: 8 samples x 8192 B = 65,536-byte signed 8-bit
+  mono PCM store, 32 voices (32 B each, 1,024 B; `MixerState` 1,096 B),
+  44,100-frame stereo capture (176,400 B), Q32.32 phase step
+  `(rate << 32) / 44100`, linear interpolation with arithmetic shift,
+  Q8.8 gain (256 unity), linear pan [-256,256], 64-sample linear attack and
+  release ramp (sample 0 silent), exact loop wrap, one-shot self-free and
+  singular saturation to signed 16-bit. Master gain Q8.8 on the voice sum.
+- Spec opcodes through `spec/render_spec.toml` (generated artifacts rebuilt
+  by `cargo build`): `AUDIO_RESET` 0xF4, `AUDIO_LOAD` 0xF5, `AUDIO_PLAY`
+  0xF6, `AUDIO_STOP` 0xF7, `AUDIO_GAIN` 0xF8, `AUDIO_MIX` 0xF9 (stack form,
+  tier all). Free bytes taken from the old fused range after C1: `FUSE0`
+  moved 0xF4 -> 0xFA and `FUSE_PAIRS` reduced 12 -> 6 (remaining pairs
+  0..5 kept). Compiler AST/parser/checker/codegen/opt plus AOT C/LLVM arms,
+  `lila_audio_*` bridge leaves and VM dispatch added. Runner flags
+  `--mix-wav` (writes `out/mix.wav`), `--audio-bench` (5 x one-second
+  renders), `--corrupt-audio-gain` (force contributions to zero) and
+  `--corrupt-audio-loop` (skip one sample at each wrap). Wasm exports read
+  the deterministic capture buffer without an audio device.
+- Demo `demo/audio_mixer.lila`: 60 frames x 735 stereo frames = 44,100
+  frames (one second). Sample 0 = 22050 Hz square burst hard left (-256)
+  at frames 2/22/42; sample 1 = 11025 Hz triangle burst hard right (+256)
+  at frames 12/32/52; sample 2 = 44100 Hz triangle loop (1470 frames,
+  period 210) centered and looping from init, stopped at frame 58 with
+  the 64-sample release ramp; voice and master `audio_gain` exercised.
+- Gate `scripts/test_audio.sh` + `scripts/check_audio_mix.py` +
+  `scripts/wasm_audio_mix.mjs`: WAV SHA-256
+  `1989406712026fd48492fa855f19df647e0f13fe7c32709acc17aace08bea3d0`,
+  44,100 frames / 176,444 bytes; state hash ABI `0xB8A9F9FD16B9D481`.
+  Measured facts: RMS L 14426.58 / R 8996.71 (floor 2000), left pan
+  residual 23517.51 / right 8932.67 (floor 2000), loop wrap RMS 8348.72
+  (floor 2000) with 0 period-210 mismatches across WAV frame 7350, ramp
+  first frame 0,0 with step 204,204 and steady loop RMS 7759.24.
+  Interp/AOT C/LLVM/wasm WAVs byte-identical; both teeth print `SABOTAGE
+  audio-gain|audio-loop landed` then the checker rejects.
+- Measured cost (final gate, median of 5 with spread): pure mix one second
+  of audio 1,203,901 ns (1,180,640..1,211,111 ns); 60-frame demo run
+  `--timings` total 2.749 ms (2.718..2.782 ms). Exact sizes (Zig report):
+  sample `.audio` store 65,536 B, voice array 1,024 B, `MixerState` 1,096 B,
+  capture buffers 176,400 B.
+- New Zig unit tests `runtime/src/test_audio_mixer.zig` (8 tests: exact
+  interpolation values, 22050/11025 phase steps, loop wrap/periodicity,
+  attack/release ramp, saturation, linear pan/master gain, one-shot free)
+  pass directly with `zig test runtime/src/test_audio_mixer.zig -lc` and
+  are listed in `scripts/build_engine.sh --test`.
+- Integration: demo added to `run_diff.sh --all`, `test_wasm_diff.sh`,
+  `verify.sh`; docs STATE/WORKLOG/ENGINE_MAP updated. Final gates:
+  cargo test --release 383 lib + 195 bin pass (2 ignored); state gate 90/90
+  + 9/9 unchanged; fp rules PASS; render_gate --strict ALL GREEN (build/
+  render_gate path comments restored); test_hud/test_hud_text/test_carhud
+  PASS unchanged; test_audio PASS; run_diff --all PASS 43 FAIL 0;
+  test_wasm_diff ALL GREEN (28 checks, 18 carts, 540 chain samples + movie).
+  Known checkout gaps unchanged: `build_engine.sh --test` needs missing
+  `runtime/src/test_*.zig`; `freeze_goldens.sh --check` reports no manifest.

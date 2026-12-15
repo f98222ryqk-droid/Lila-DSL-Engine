@@ -700,6 +700,17 @@ impl<'a> Walker<'a> {
                 self.walk_block(catch_body)?;
                 self.locals.pop();
             }
+            Stmt::AudioReset => {}
+            Stmt::AudioLoad { id, src, off, len, rate } => {
+                *src = resolve_name(self.sc, &self.cur, src, Some(Reg::Garr), line)?;
+                for x in [id, off, len, rate].iter_mut() { self.walk_expr(x, line)?; }
+            }
+            Stmt::AudioStop(v) => self.walk_expr(v, line)?,
+            Stmt::AudioGain(v, g) => {
+                self.walk_expr(v, line)?;
+                self.walk_expr(g, line)?;
+            }
+            Stmt::AudioMix(n) => self.walk_expr(n, line)?,
             Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
                 self.walk_expr(id, line)?;
                 match src {

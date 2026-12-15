@@ -210,6 +210,13 @@ void    lila_str_set(int32_t id, int32_t src, int32_t off, int32_t len);
 void    lila_str_append(int32_t id, int32_t src, int32_t off, int32_t len);
 void    lila_str_clear(int32_t id);
 void    lila_str_int(int32_t id, int32_t value, int32_t slot, int32_t width);
+/* Slice D1 deterministic audio mixer leaves */
+void    lila_audio_reset(void);
+void    lila_audio_load(int32_t id, int32_t src, int32_t off, int32_t len, int32_t rate);
+int32_t lila_audio_play(int32_t sample, int32_t gain, int32_t pan, int32_t loop);
+void    lila_audio_stop(int32_t voice);
+void    lila_audio_gain(int32_t voice, int32_t gain);
+void    lila_audio_mix(int32_t frames);
 void    lila_phys_add_box(int32_t cx, int32_t cy, int32_t cz, int32_t hx, int32_t hy, int32_t hz, int32_t q, int32_t qoff);
 void    lila_phys_add_sphere(int32_t cx, int32_t cy, int32_t cz, int32_t r);
 void    lila_phys_add_capsule(int32_t ax, int32_t ay, int32_t az, int32_t bx, int32_t by, int32_t bz, int32_t r);

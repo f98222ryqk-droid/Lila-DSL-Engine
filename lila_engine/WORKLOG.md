@@ -5726,3 +5726,60 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   --all PASS 42 FAIL 0; test_wasm_diff ALL GREEN (27 checks, 17 carts,
   510 samples + movie). Known gaps unchanged: missing `runtime/src/test_*.zig`
   and `freeze_goldens.sh --check` no manifest.
+
+## D1 — deterministic integer audio mixer (2026-12-15)
+
+- Added the D1 mixer in `runtime/src/audio.zig` next to the untouched legacy
+  tracker/ADPCM code: engine-owned static state outside `c.mem` (8 x 8192 =
+  65,536 B signed 8-bit mono PCM, 32 voices = 1,024 B, `MixerState` 1,096 B,
+  44,100-frame stereo capture = 176,400 B; exact sizes printed by
+  `--audio-bench`). Fixed-point laws: phase step `(rate << 32) / 44100`,
+  linear interpolation `s0 + (((s1-s0)*frac) >> 32)`, sample `s8 << 8`,
+  gain Q8.8 clamp 0..256, linear pan `l=256-max(pan,0)` /
+  `r=256+min(pan,0)`, envelope 64-sample linear ramp (0 on first sample),
+  contribution `trunc(s*gain*panFactor*env / 4,194,304)`, master Q8.8 on the
+  sum `trunc(sum*master/256)`, singular saturation to [-32768,32767].
+  Loop wraps exactly with fractional phase preserved; one-shots free at the
+  sample end; `AUDIO_STOP` fades over 64 samples then frees.
+- Opcodes via `spec/render_spec.toml`: took `0xF4..0xF9` (`AUDIO_RESET`,
+  `AUDIO_LOAD`, `AUDIO_PLAY`, `AUDIO_STOP`, `AUDIO_GAIN`, `AUDIO_MIX`,
+  stack form tier all). `FUSE0` moved 0xF4 -> 0xFA and `FUSE_PAIRS` cut 12
+  -> 6 so the fused range fits 0xFA..0xFF. Generated Rust/Zig artifacts
+  rebuilt only through `cargo build --release`; handwritten parser/AST/
+  scope/synth/checker/codegen/opt-arena/tier/collide arms, C/LLVM emitters,
+  bridge leaves `lila_audio_*`, header declarations and VM dispatch added.
+  `audio_play(sample,gain,pan,loop)` is an expression builtin returning the
+  voice id (-1 if busy/invalid). No mesh/physics/text/texture code changed.
+- Runner: `--mix-wav` writes `out/mix.wav` (44.1 kHz 16-bit stereo, 44-byte
+  header), `--audio-bench` times 5 x (60 calls x 735 frames = 44,100
+  frames), `--corrupt-audio-gain` forces contributions to zero and
+  `--corrupt-audio-loop` skips one sample at each loop wrap; both print
+  `SABOTAGE audio-gain|audio-loop landed`. `--timings` supplies the
+  60-frame demo wall time. Wasm exports `lila_audio_out_l_ptr/r_ptr/
+  out_frames/reset_d1` let `scripts/wasm_audio_mix.mjs` write the same WAV
+  without an audio device.
+- Demo `demo/audio_mixer.lila`: sample 0 22050 Hz square hard-left bursts
+  at frames 2/22/42, sample 1 11025 Hz triangle hard-right bursts at frames
+  12/32/52, sample 2 44100 Hz 1470-sample triangle loop (period 210)
+  centered from init through frame 58 (`audio_stop`), voice/master
+  `audio_gain` exercised, `audio_mix(735)` each frame for 60 frames.
+- New gate `scripts/test_audio.sh` + checker + wasm script pins WAV SHA-256
+  `1989406712026fd48492fa855f19df647e0f13fe7c32709acc17aace08bea3d0`
+  (44,100 frames, 176,444 bytes) and state hash `0xB8A9F9FD16B9D481`.
+  Facts: RMS L 14426.58 / R 8996.71 (floor 2000), left pan residual
+  23517.51 / right 8932.67 (floor 2000), loop wrap RMS 8348.72 (floor 2000)
+  with 0 period-210 mismatches at WAV 7350, ramp first frame 0,0 step
+  204,204 steady RMS 7759.24. Interp/AOT C/LLVM (3/3 native fns) and wasm
+  WAVs byte-identical. Teeth land first then checker rejects: gain -> silent
+  RMS 0, loop -> 208 periodic mismatches. Costs (final gate, median of 5
+  with spread): pure mix 1,203,901 ns per second (1,180,640..1,211,111);
+  demo 60 frames `--timings` 2.749 ms (2.718..2.782). Sizes: samples
+  65,536 B, voices 1,024 B, `MixerState` 1,096 B, capture 176,400 B. New
+  `runtime/src/test_audio_mixer.zig` 8/8 pass directly and added to
+  `build_engine.sh --test`. Demo added to run_diff/test_wasm_diff/verify;
+  docs updated. Final gates: cargo test 383 lib + 195 bin (2 ignored);
+  state 90/90 + 9/9; fp rules PASS; render_gate --strict ALL GREEN;
+  test_hud/test_hud_text/test_carhud PASS; test_audio PASS; run_diff --all
+  PASS 43 FAIL 0; test_wasm_diff ALL GREEN (28 checks, 18 carts, 540
+  samples + movie). Known gaps unchanged: missing `runtime/src/test_*.zig`
+  and `freeze_goldens.sh --check` no manifest.

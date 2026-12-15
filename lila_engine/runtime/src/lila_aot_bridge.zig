@@ -787,6 +787,31 @@ pub export fn lila_str_int(id: i32, value: i32, slot: i32, width: i32) void {
     @import("strings.zig").putInt(id, value, slot, width);
 }
 
+/// Slice D1 deterministic mixer leaves (shared by interpreter, AOT C and LLVM).
+pub export fn lila_audio_reset() void {
+    @import("audio.zig").d1Reset();
+}
+
+pub export fn lila_audio_load(id: i32, src: i32, off: i32, len: i32, rate: i32) void {
+    @import("audio.zig").d1Load(id, src, off, len, rate);
+}
+
+pub export fn lila_audio_play(sample: i32, gain: i32, pan: i32, loop: i32) i32 {
+    return @import("audio.zig").d1Play(sample, gain, pan, loop);
+}
+
+pub export fn lila_audio_stop(voice: i32) void {
+    @import("audio.zig").d1Stop(voice);
+}
+
+pub export fn lila_audio_gain(voice: i32, gain: i32) void {
+    @import("audio.zig").d1Gain(voice, gain);
+}
+
+pub export fn lila_audio_mix(frames: i32) void {
+    @import("audio.zig").d1Mix(frames);
+}
+
 pub export fn lila_phys_add_box(cx: i32, cy: i32, cz: i32, hx: i32, hy: i32, hz: i32, q: i32, qoff: i32) void {
     const phys = @import("phys3d.zig");
     const r = physReadRotor(q, qoff) orelse {

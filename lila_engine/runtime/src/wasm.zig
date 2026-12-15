@@ -1320,3 +1320,31 @@ export fn lila_tex_fb_ptr() i32 {
 export fn lila_tex_fb_len() i32 {
     return @intCast(@import("texraster.zig").fbSlice().len);
 }
+
+// ---------------- Slice D1 mixer output export surface -----------------
+// No audio device is needed in wasm: the cart's AUDIO_MIX calls fill the
+// same deterministic stereo capture buffer as native, and the host reads it
+// through these pointers and compares the WAV bytes with interp/AOT.
+export fn lila_audio_reset_d1() void {
+    audio.d1Reset();
+}
+
+export fn lila_audio_out_l_ptr() i32 {
+    return @intCast(@intFromPtr(audio.d1OutL().ptr));
+}
+
+export fn lila_audio_out_r_ptr() i32 {
+    return @intCast(@intFromPtr(audio.d1OutR().ptr));
+}
+
+export fn lila_audio_out_frames() i32 {
+    return @intCast(audio.d1OutFrames());
+}
+
+export fn lila_audio_sample_bytes() i32 {
+    return @intCast(audio.SAMPLE_BYTES);
+}
+
+export fn lila_audio_state_bytes() i32 {
+    return @intCast(audio.d1VoiceBytes());
+}

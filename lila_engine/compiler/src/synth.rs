@@ -1397,6 +1397,17 @@ fn lower_stmt_exprs(s: &mut Stmt, t: &StructTable, locals: &HashSet<String>) -> 
             for x in [a, b, c] { lower_expr(x, t, locals)?; }
             Ok(())
         }
+        Stmt::AudioReset => Ok(()),
+        Stmt::AudioLoad { id, off, len, rate, .. } => {
+            for e in [id, off, len, rate] { lower_expr(e, t, locals)?; }
+            Ok(())
+        }
+        Stmt::AudioStop(v) => lower_expr(v, t, locals),
+        Stmt::AudioGain(v, g) => {
+            lower_expr(v, t, locals)?;
+            lower_expr(g, t, locals)
+        }
+        Stmt::AudioMix(n) => lower_expr(n, t, locals),
         Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
             lower_expr(id, t, locals)?;
             if let StrSource::Arr(_, off, len) = src {

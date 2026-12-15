@@ -477,12 +477,6 @@ inline fn stepFast() void {
         c.FUSE0 + 3 => { hPushPool(di.a); hAdd(); st().pc = next + 1; return; },
         c.FUSE0 + 4 => { hMulF(); hPushPool(di.c); st().pc = next + 1; return; },
         c.FUSE0 + 5 => { hPushPool(di.a); hSub(); st().pc = next + 1; return; },
-        c.FUSE0 + 6 => { hPushS8(di.a); hMulF(); st().pc = next + 1; return; },
-        c.FUSE0 + 7 => { hPushS8(di.a); hRandMax(); st().pc = next + 1; return; },
-        c.FUSE0 + 8 => { hPushPool(di.a); hRandMax(); st().pc = next + 1; return; },
-        c.FUSE0 + 9 => { hAdd(); hPushPool(di.c); st().pc = next + 1; return; },
-        c.FUSE0 + 10 => { hAdd(); hPushS8(di.c); st().pc = next + 1; return; },
-        c.FUSE0 + 11 => { hSub(); hPushS8(di.c); st().pc = next + 1; return; },
 
         // dispatch owns st().pc completely: its fall-through tail stores
         // next, and its early-return arms (RET / CALL_FN / jumps / ...) set
@@ -810,6 +804,37 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const value = pop();
             const id = pop();
             aot_bridge.lila_str_int(id, value, slot, width);
+        },
+        c.OP_AUDIO_RESET => {
+            aot_bridge.lila_audio_reset();
+        },
+        c.OP_AUDIO_LOAD => {
+            const rate = pop();
+            const len = pop();
+            const off = pop();
+            const src = pop();
+            const id = pop();
+            aot_bridge.lila_audio_load(id, src, off, len, rate);
+        },
+        c.OP_AUDIO_PLAY => {
+            const loop = pop();
+            const pan = pop();
+            const gain = pop();
+            const sample = pop();
+            push(aot_bridge.lila_audio_play(sample, gain, pan, loop));
+        },
+        c.OP_AUDIO_STOP => {
+            const voice = pop();
+            aot_bridge.lila_audio_stop(voice);
+        },
+        c.OP_AUDIO_GAIN => {
+            const gain = pop();
+            const voice = pop();
+            aot_bridge.lila_audio_gain(voice, gain);
+        },
+        c.OP_AUDIO_MIX => {
+            const frames = pop();
+            aot_bridge.lila_audio_mix(frames);
         },
         c.OP_PUSH_S8 => hPushS8(a),
         c.OP_PUSH_POOL => hPushPool(a),

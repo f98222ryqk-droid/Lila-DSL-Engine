@@ -201,6 +201,23 @@ fn wavHeader(buf: []u8, n_samples: u32) void {
     std.mem.writeInt(u32, buf[40..44], n_samples * 2, .little);
 }
 
+/// Slice D1: 44.1 kHz 16-bit STEREO WAV header (4 bytes per frame).
+fn wavHeaderStereo(buf: []u8, n_frames: u32) void {
+    @memset(buf, 0);
+    @memcpy(buf[0..4], "RIFF");
+    std.mem.writeInt(u32, buf[4..8], 36 + n_frames * 4, .little);
+    @memcpy(buf[8..16], "WAVEfmt ");
+    std.mem.writeInt(u32, buf[16..20], 16, .little);
+    std.mem.writeInt(u16, buf[20..22], 1, .little); // PCM
+    std.mem.writeInt(u16, buf[22..24], 2, .little); // stereo
+    std.mem.writeInt(u32, buf[24..28], SR, .little);
+    std.mem.writeInt(u32, buf[28..32], SR * 4, .little);
+    std.mem.writeInt(u16, buf[32..34], 4, .little);
+    std.mem.writeInt(u16, buf[34..36], 16, .little);
+    @memcpy(buf[36..40], "data");
+    std.mem.writeInt(u32, buf[40..44], n_frames * 4, .little);
+}
+
 fn fnLabel(buf: []u8, i: u32) []const u8 {
     return switch (c.fnKind(i)) {
         c.FN_INIT => "init",
@@ -318,6 +335,13 @@ pub fn main(init: std.process.Init) !void {
     var corrupt_carhud_speed = false;
     var corrupt_carhud_anchor = false;
     var carhud_bench = false;
+    // Slice D1 audio mixer gate knobs: --mix-wav writes out/mix.wav,
+    // --audio-bench times 5 one-second (60 x 735-frame) renders, and the
+    // corrupt switches are the gate's sabotage teeth.
+    var mix_wav = false;
+    var audio_bench = false;
+    var corrupt_audio_gain = false;
+    var corrupt_audio_loop = false;
     var tex_profile = false;
     var tex_mip_map_path: ?[]const u8 = null;
     var tex_sample_map_path: ?[]const u8 = null;
@@ -757,6 +781,14 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--mine-out") and i + 1 < args.len) {
             i += 1;
             mine_out_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--mix-wav")) {
+            mix_wav = true;
+        } else if (std.mem.eql(u8, args[i], "--audio-bench")) {
+            audio_bench = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-audio-gain")) {
+            corrupt_audio_gain = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-audio-loop")) {
+            corrupt_audio_loop = true;
         } else if (std.mem.eql(u8, args[i], "--no-audio")) {
             no_audio = true;
         } else if (std.mem.eql(u8, args[i], "--noauto")) {
@@ -864,6 +896,10 @@ pub fn main(init: std.process.Init) !void {
     const strings = @import("strings.zig");
     strings.corrupt_len = corrupt_str_len;
     strings.corrupt_int = corrupt_str_int;
+    audio.corrupt_gain = corrupt_audio_gain;
+    audio.corrupt_loop = corrupt_audio_loop;
+    audio.sabotage_gain_landed = false;
+    audio.sabotage_loop_landed = false;
     engine.sabotage_corrupt_glyph = corrupt_hud_glyph;
     engine.sabotage_scale = corrupt_hud_scale;
     engine.sabotage_glyph_landed = false;
@@ -2075,6 +2111,8 @@ pub fn main(init: std.process.Init) !void {
     }
     if (corrupt_str_len) std.debug.print("SABOTAGE str-len {s}\n", .{if (strings.sabotage_len_landed) "landed" else "missed"});
     if (corrupt_str_int) std.debug.print("SABOTAGE str-int {s}\n", .{if (strings.sabotage_int_landed) "landed" else "missed"});
+    if (corrupt_audio_gain) std.debug.print("SABOTAGE audio-gain {s}\n", .{if (audio.sabotage_gain_landed) "landed" else "missed"});
+    if (corrupt_audio_loop) std.debug.print("SABOTAGE audio-loop {s}\n", .{if (audio.sabotage_loop_landed) "landed" else "missed"});
     if (corrupt_hud_glyph) std.debug.print("SABOTAGE hud-glyph {s}\n", .{if (engine.sabotage_glyph_landed) "landed" else "missed"});
     if (corrupt_hud_scale) std.debug.print("SABOTAGE hud-scale {s}\n", .{if (engine.sabotage_scale_landed) "landed" else "missed"});
     if (corrupt_carhud_speed) std.debug.print("SABOTAGE carhud-speed {s}\n", .{if (engine.sabotage_carhud_speed_landed) "landed" else "missed"});
@@ -2336,6 +2374,49 @@ pub fn main(init: std.process.Init) !void {
     // WAV out
     try dir.writeFile(io, .{ .sub_path = "game.wav", .data = wav.items });
     std.debug.print("wrote game.wav ({d} samples)\n", .{n_sim * SAMPLES_PER_FRAME});
+
+    // Slice D1: stereo mixer WAV -> out/mix.wav (44.1 kHz, 16-bit, stereo).
+    if (mix_wav) {
+        const nf = audio.d1OutFrames();
+        const total: usize = 44 + @as(usize, nf) * 4;
+        const mw = try arena.alloc(u8, total);
+        wavHeaderStereo(mw[0..44], nf);
+        const l = audio.d1OutL();
+        const r = audio.d1OutR();
+        var fi: u32 = 0;
+        while (fi < nf) : (fi += 1) {
+            std.mem.writeInt(i16, mw[44 + @as(usize, fi) * 4 ..][0..2], l[fi], .little);
+            std.mem.writeInt(i16, mw[46 + @as(usize, fi) * 4 ..][0..2], r[fi], .little);
+        }
+        dir.createDirPath(io, "out") catch {};
+        try dir.writeFile(io, .{ .sub_path = "out/mix.wav", .data = mw });
+        std.debug.print("wrote out/mix.wav ({d} frames, {d} bytes)\n", .{ nf, total });
+    }
+
+    // Slice D1: pure mixer timing (5 x one second of audio = 60 x 735 frames).
+    if (audio_bench) {
+        var runs: [5]u64 = undefined;
+        var ri: usize = 0;
+        while (ri < 5) : (ri += 1) {
+            audio.d1BenchSeed();
+            const t0 = benchNowNs();
+            var k: u32 = 0;
+            while (k < 60) : (k += 1) audio.d1Mix(735);
+            runs[ri] = benchNowNs() -| t0;
+        }
+        var a: usize = 1;
+        while (a < 5) : (a += 1) {
+            var b = a;
+            while (b > 0 and runs[b - 1] > runs[b]) : (b -= 1) {
+                const tmp = runs[b];
+                runs[b] = runs[b - 1];
+                runs[b - 1] = tmp;
+            }
+        }
+        std.debug.print("AUDIOBENCH frames=44100 runs=5 median_ns={d} min_ns={d} max_ns={d} sample_bytes={d} voice_bytes={d} state_bytes={d} capture_bytes={d}\n", .{
+            runs[2], runs[0], runs[4], audio.SAMPLE_BYTES, audio.d1VoiceBytes(), audio.d1StateBytes(), audio.OUT_CAP * 4,
+        });
+    }
     // v92 6.2f stack instrumentation: peak and last-frame depth. The
     // push-only spawn handle must not grow the VM stack frame on frame.
     std.debug.print("stack: peak {d} last {d}\n", .{ @import("vm.zig").peak_sp, @import("vm.zig").statePtr().sp });

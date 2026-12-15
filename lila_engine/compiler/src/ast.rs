@@ -751,6 +751,12 @@ pub enum Stmt {
     Goto(u16),
     Draw(u16, Expr, Expr, Expr, Expr, Expr), // sprite, x, y, rot, scale, rgba
     DrawText(u16, Expr, Expr, Expr),        // text atom, x, y, rgba
+    /// Slice D1 deterministic audio mixer statements.
+    AudioReset,
+    AudioLoad { id: Expr, src: String, off: Expr, len: Expr, rate: Expr },
+    AudioStop(Expr),
+    AudioGain(Expr, Expr),
+    AudioMix(Expr),
     /// Slice C1 runtime string buffer operations (OutArena .strings).
     StrSet(Expr, StrSource),                // id, source
     StrAppend(Expr, StrSource),
@@ -1353,6 +1359,16 @@ fn walk_call_names_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a str)) {
                 walk_call_names_expr(x2, f);
             }
         }
+        Stmt::AudioReset => {}
+        Stmt::AudioLoad { id, off, len, rate, .. } => {
+            for e in [id, off, len, rate] { walk_call_names_expr(e, f); }
+        }
+        Stmt::AudioStop(v) => walk_call_names_expr(v, f),
+        Stmt::AudioGain(v, g) => {
+            walk_call_names_expr(v, f);
+            walk_call_names_expr(g, f);
+        }
+        Stmt::AudioMix(n) => walk_call_names_expr(n, f),
         Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
             walk_call_names_expr(id, f);
             match src {

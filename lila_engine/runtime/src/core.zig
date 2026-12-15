@@ -977,12 +977,12 @@ pub var code_dec_n: u32 = 0;
 //      last hook disarms. dbgStepOne and breakpoints see every pc.
 //   4. hot-swap: decodeCode runs per load with the new cart's stream.
 
-/// Fused-op base. The wire's opcode space ends at 0xF3 (Slice C1 string
-/// ops F0..F3); 0xF4..0xFF holds the 12 pair ids. A loud comptime guard
-/// pins the wire below FUSE0.
-pub const FUSE0: u8 = 0xF4;
+/// Fused-op base. The wire's opcode space ends at 0xF9 (Slice C1 string
+/// ops F0..F3, Slice D1 audio ops F4..F9); 0xFA..0xFF holds the 6 pair
+/// ids kept after D1. A loud comptime guard pins the wire below FUSE0.
+pub const FUSE0: u8 = 0xFA;
 comptime {
-    if (OP_STR_INT >= FUSE0) @compileError("wire opcode space grew into the fused range");
+    if (OP_AUDIO_MIX >= FUSE0) @compileError("wire opcode space grew into the fused range");
 }
 
 /// The 16 measured pairs, coverage-ordered (decode scans the table; a
@@ -997,21 +997,15 @@ pub const FUSE_PAIRS = [_]FusePair{
     .{ .a = OP_PUSH_POOL, .b = OP_ADD_F }, // 4.43%
     .{ .a = OP_MUL_F, .b = OP_PUSH_POOL }, // 4.40%
     .{ .a = OP_PUSH_POOL, .b = OP_SUB_F }, // 4.40%
-    .{ .a = OP_PUSH_S8, .b = OP_MUL_F }, // 4.35%
-    .{ .a = OP_PUSH_S8, .b = OP_RAND_MAX }, // 4.34%
-    .{ .a = OP_PUSH_POOL, .b = OP_RAND_MAX }, // 4.33%
-    .{ .a = OP_ADD_F, .b = OP_PUSH_POOL }, // 2.32%
-    .{ .a = OP_ADD_F, .b = OP_PUSH_S8 }, // 2.20%
-    .{ .a = OP_SUB_F, .b = OP_PUSH_S8 }, // 2.18%
 };
 comptime {
     // fused ops can never appear in the table (the peephole reads raw
-    // decodes only), and the table must fit 0xF4..0xFF.
+    // decodes only), and the table must fit 0xFA..0xFF.
     for (FUSE_PAIRS) |p| {
         if (p.b >= FUSE0) @compileError("fuse table: fused op as second half");
         if (p.a >= FUSE0) @compileError("fuse table: fused op as first half");
     }
-    if (FUSE_PAIRS.len > 12) @compileError("fuse table exceeds the 0xF4..0xFF range");
+    if (FUSE_PAIRS.len > 6) @compileError("fuse table exceeds the 0xFA..0xFF range");
 }
 
 /// The pair index for (a, b), or null. Comptime-unrolled over the 16-entry
@@ -1896,6 +1890,12 @@ pub const OP_STR_SET: u8 = 0xF0;
 pub const OP_STR_APPEND: u8 = 0xF1;
 pub const OP_STR_CLEAR: u8 = 0xF2;
 pub const OP_STR_INT: u8 = 0xF3;
+pub const OP_AUDIO_RESET: u8 = 0xF4;
+pub const OP_AUDIO_LOAD: u8 = 0xF5;
+pub const OP_AUDIO_PLAY: u8 = 0xF6;
+pub const OP_AUDIO_STOP: u8 = 0xF7;
+pub const OP_AUDIO_GAIN: u8 = 0xF8;
+pub const OP_AUDIO_MIX: u8 = 0xF9;
 
 /// v54: the family's single-source semantics. Every fn is pure and exact
 /// (deterministic integer math — no rounding, no UB: the divide guards
@@ -2170,6 +2170,12 @@ pub fn opName(op: u8) ?[]const u8 {
         OP_STR_APPEND => "STR_APPEND",
         OP_STR_CLEAR => "STR_CLEAR",
         OP_STR_INT => "STR_INT",
+        OP_AUDIO_RESET => "AUDIO_RESET",
+        OP_AUDIO_LOAD => "AUDIO_LOAD",
+        OP_AUDIO_PLAY => "AUDIO_PLAY",
+        OP_AUDIO_STOP => "AUDIO_STOP",
+        OP_AUDIO_GAIN => "AUDIO_GAIN",
+        OP_AUDIO_MIX => "AUDIO_MIX",
         OP_NOISE1 => "NOISE1",
         OP_NOISE2 => "NOISE2",
         OP_M_NEXT => "M_NEXT",

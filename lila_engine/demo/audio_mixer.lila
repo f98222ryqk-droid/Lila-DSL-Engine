@@ -1,0 +1,91 @@
+// demo/audio_mixer.lila — Slice D1: deterministic integer audio mixer.
+//
+// 60 engine frames x 735 stereo frames = 44,100 frames = one 1-second
+// 44.1 kHz 16-bit stereo WAV (run with --mix-wav).
+//
+// Three signed-8-bit mono samples live in global u32 arrays and are copied
+// into the mixer's engine-owned .audio store (65,536 bytes) by audio_load:
+//   sample 0: 22050 Hz square burst, 2048 source samples, hard left (-256)
+//   sample 1: 11025 Hz triangle burst, 1024 source samples, hard right (+256)
+//   sample 2: 44100 Hz triangle loop, 1470 source samples (period 210),
+//             centered, looping from init through frame 57
+// Burst sequence: left at frames 2/22/42, right at frames 12/32/52 (each
+// burst is 4096 output frames ~ 5.57 engine frames, so frames 8..11 are
+// loop-only clean gaps). audio_stop(loop_v) at frame 58 exercises the exact
+// 64-sample release ramp; audio_gain exercises both master and voice gains.
+
+game { title: "AUDIO-MIXER"  width: 160  height: 120  wrap: false }
+
+global {
+  arr u32[2048] pcm_left
+  arr u32[1024] pcm_right
+  arr u32[1470] pcm_loop
+  frame: u16 = 0
+  loop_v: u16 = 0
+}
+
+fn init() {
+  for (i: 0..2048) {
+    let a = i % 10;
+    let v = 100;
+    if (a >= 5) { v = -100; }
+    pcm_left[i] = (v + 256) & 255;
+  }
+  for (i: 0..1024) {
+    let a = i % 16;
+    let v = (a - 8) * 8;
+    pcm_right[i] = (v + 264) & 255;
+  }
+  for (i: 0..1470) {
+    let a = i % 210;
+    let v = 52 - a;
+    if (a < 105) {
+      v = a - 52;
+    } else {
+      v = 52 - (a - 105);
+    }
+    pcm_loop[i] = (v + 256) & 255;
+  }
+  audio_reset();
+  audio_load(0, pcm_left, 0, 2048, 22050);
+  audio_load(1, pcm_right, 0, 1024, 11025);
+  audio_load(2, pcm_loop, 0, 1470, 44100);
+  audio_gain(-1, 256);
+  loop_v = audio_play(2, 256, 0, 1);
+}
+
+fn update() {
+  if (frame == 2) {
+    let v = audio_play(0, 256, -256, 0);
+    audio_gain(v, 256);
+  }
+  if (frame == 12) {
+    let v = audio_play(1, 256, 256, 0);
+    audio_gain(v, 256);
+  }
+  if (frame == 22) {
+    let v = audio_play(0, 256, -256, 0);
+    audio_gain(v, 256);
+  }
+  if (frame == 32) {
+    let v = audio_play(1, 256, 256, 0);
+    audio_gain(v, 256);
+  }
+  if (frame == 42) {
+    let v = audio_play(0, 256, -256, 0);
+    audio_gain(v, 256);
+  }
+  if (frame == 52) {
+    let v = audio_play(1, 256, 256, 0);
+    audio_gain(v, 256);
+  }
+  if (frame == 58) {
+    audio_stop(loop_v);
+    audio_gain(-1, 256);
+  }
+  audio_mix(735);
+  frame += 1;
+}
+
+fn draw() {
+}

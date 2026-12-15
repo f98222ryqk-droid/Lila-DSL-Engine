@@ -1051,6 +1051,43 @@ impl<'a> Gen<'a> {
                 self.instrs.push(Instr::new(OP_PHYS_RESET));
                 Ok(())
             }
+            Stmt::AudioReset => {
+                self.instrs.push(Instr::new(OP_AUDIO_RESET));
+                Ok(())
+            }
+            Stmt::AudioLoad { id, src, off, len, rate } => {
+                let sid = *self.arrs.get(&(GLOBAL_ENT, src.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("audio source array {} missing", src)))?;
+                let vt = self.gen_expr(id, env, f, refs)?;
+                if vt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                self.push_const(-(sid as i32) - 1);
+                for e in [off, len, rate] {
+                    let t = self.gen_expr(e, env, f, refs)?;
+                    if t == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                }
+                self.instrs.push(Instr::new(OP_AUDIO_LOAD));
+                Ok(())
+            }
+            Stmt::AudioStop(v) => {
+                let vt = self.gen_expr(v, env, f, refs)?;
+                if vt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                self.instrs.push(Instr::new(OP_AUDIO_STOP));
+                Ok(())
+            }
+            Stmt::AudioGain(v, g) => {
+                let vt = self.gen_expr(v, env, f, refs)?;
+                if vt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                let gt = self.gen_expr(g, env, f, refs)?;
+                if gt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                self.instrs.push(Instr::new(OP_AUDIO_GAIN));
+                Ok(())
+            }
+            Stmt::AudioMix(n) => {
+                let nt = self.gen_expr(n, env, f, refs)?;
+                if nt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                self.instrs.push(Instr::new(OP_AUDIO_MIX));
+                Ok(())
+            }
             Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
                 let is_set = matches!(s, Stmt::StrSet(..));
                 let ivt = self.gen_expr(id, env, f, refs)?;
@@ -2699,6 +2736,14 @@ impl<'a> Gen<'a> {
                         else if t == VT::F64 { self.instrs.push(Instr::new(OP_F642I)); }
                         // v54: the low 32 bits (wrap convention)
                         else if matches!(t, VT::I64 | VT::U64) { self.instrs.push(Instr::new(OP_I642I)); }
+                        Ok(VT::Int)
+                    }
+                    "audio_play" => {
+                        for a in args {
+                            let t = self.gen_expr(a, env, f, refs)?;
+                            if t == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                        }
+                        self.instrs.push(Instr::new(OP_AUDIO_PLAY));
                         Ok(VT::Int)
                     }
                     // A2: 3D collision world expression queries

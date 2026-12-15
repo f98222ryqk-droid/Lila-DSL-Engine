@@ -1114,6 +1114,19 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Fixed)
         }
+        // Slice D1: start a mixer voice, returning its id (-1 if busy/bad).
+        "audio_play" => {
+            if args.len() != 4 {
+                return Err(format!("line {}: audio_play(sample, gain, pan, loop) takes four args", crate::diag::cur_pos()));
+            }
+            for (i, a) in args.iter().enumerate() {
+                let vt = expr_type(a, env, f, r)?;
+                if !matches!(vt, VT::Fixed | VT::Int) {
+                    return Err(format!("line {}: audio_play arg {} must be fixed or int, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            Ok(VT::Int)
+        }
         // A2: 3D collision world expression queries
         "phys_overlap" => {
             if args.len() != 4 {

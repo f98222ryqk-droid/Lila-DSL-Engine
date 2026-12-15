@@ -1888,6 +1888,40 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.w(&format!("call void @lila_str_int(i32 {}, i32 {}, i32 {}, i32 {})", p[3], p[2], p[1], p[0]));
             next
         }
+        OP_AUDIO_RESET => {
+            e.w("call void @lila_audio_reset()");
+            next
+        }
+        OP_AUDIO_LOAD => {
+            let p = e.popn(5); // rate, len, off, src, id
+            e.w(&format!("call void @lila_audio_load(i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[4], p[3], p[2], p[1], p[0]));
+            next
+        }
+        OP_AUDIO_PLAY => {
+            let p = e.popn(4); // loop, pan, gain, sample
+            let v = {
+                let t = e.v();
+                e.w(&format!("{} = call i32 @lila_audio_play(i32 {}, i32 {}, i32 {}, i32 {})", t, p[3], p[2], p[1], p[0]));
+                t
+            };
+            e.push(&v);
+            next
+        }
+        OP_AUDIO_STOP => {
+            let p = e.popn(1);
+            e.w(&format!("call void @lila_audio_stop(i32 {})", p[0]));
+            next
+        }
+        OP_AUDIO_GAIN => {
+            let p = e.popn(2); // gain, voice
+            e.w(&format!("call void @lila_audio_gain(i32 {}, i32 {})", p[1], p[0]));
+            next
+        }
+        OP_AUDIO_MIX => {
+            let p = e.popn(1);
+            e.w(&format!("call void @lila_audio_mix(i32 {})", p[0]));
+            next
+        }
         OP_MESH_TILE => {
             let p = e.popn(3); // repeat, tile, verts
             e.w(&format!("call void @lila_mesh_tile(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
@@ -2619,6 +2653,12 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare void @lila_str_append(i32, i32, i32, i32)",
     "declare void @lila_str_clear(i32)",
     "declare void @lila_str_int(i32, i32, i32, i32)",
+    "declare void @lila_audio_reset()",
+    "declare void @lila_audio_load(i32, i32, i32, i32, i32)",
+    "declare i32 @lila_audio_play(i32, i32, i32, i32)",
+    "declare void @lila_audio_stop(i32)",
+    "declare void @lila_audio_gain(i32, i32)",
+    "declare void @lila_audio_mix(i32)",
     "declare void @lila_phys_add_box(i32, i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_phys_add_sphere(i32, i32, i32, i32)",
     "declare void @lila_phys_add_capsule(i32, i32, i32, i32, i32, i32, i32)",

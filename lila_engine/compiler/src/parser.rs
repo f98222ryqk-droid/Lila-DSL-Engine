@@ -3706,6 +3706,55 @@ impl Parser {
             self.expect(Tok::Semi)?;
             return Ok(Stmt::Draw(spr, x, y, rot, scale, rgba));
         }
+        if self.is_kw("audio_reset") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::AudioReset);
+        }
+        if self.is_kw("audio_load") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let id = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let src = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let off = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let len = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let rate = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::AudioLoad { id, src, off, len, rate });
+        }
+        if self.is_kw("audio_stop") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let v = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::AudioStop(v));
+        }
+        if self.is_kw("audio_gain") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let v = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let g = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::AudioGain(v, g));
+        }
+        if self.is_kw("audio_mix") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let n = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::AudioMix(n));
+        }
         if self.is_kw("str_set") || self.is_kw("str_append") {
             if matches!(self.peek_at(1), Tok::LParen) {
                 let is_set = self.is_kw("str_set");

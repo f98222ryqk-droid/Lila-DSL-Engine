@@ -94,6 +94,7 @@ pub fn reset() void {
     wrT(A_DEC_POS, 0);
     wrT(A_HALF, 0);
     wrT(A_MVOL, 16); // v7: full volume unless the game ducks it
+    d1Reset(); // Slice D1: fresh mixer state per cartridge
 }
 
 /// v7: master music volume (0 = mute, 16 = unity). Scaled per tracker
@@ -549,5 +550,335 @@ pub fn pull(dst: []i16) u32 {
         }
     }
     return written;
+}
+
+// ============================================================================
+// Slice D1 — deterministic integer audio mixer
+// ============================================================================
+// State lives OUTSIDE c.mem in module statics (never hashed, never rolled
+// back). Sample storage is engine-owned signed 8-bit mono PCM:
+//   MAX_SAMPLES = 8 x SAMPLE_CAP = 8192 bytes  => 65,536 bytes.
+// Each voice stores the PCM pointer/count, source rate, Q8.8 gain, linear
+// pan [-256,256], loop flag, Q32.32 phase position and playing/release
+// state. Mix output is captured into a 44,100-frame stereo i16 buffer
+// (176,400 bytes).
+//
+// Fixed-point conventions (all integer, identical on every tier):
+//   phase step      = (rate << 32) / 44100   (Q32.32, truncating division)
+//   interpolation   = s0 + (((s1-s0) * frac) >> 32)  (arithmetic shift)
+//   sample level    = signed 8-bit PCM << 8   (full-scale 16-bit)
+//   gain            = Q8.8, 256 = unity, clamped 0..256
+//   pan             = linear [-256,256]: l=256-max(pan,0), r=256+min(pan,0)
+//   envelope        = 64-sample linear ramp (0..64), 0 on first sample
+//   contribution    = trunc(sample * gain * panFactor * env / 4,194,304)
+//   master          = Q8.8 applied to the voice sum: trunc(sum * master / 256)
+//   output          = singular saturation to signed 16-bit
+
+pub const MAX_VOICES: usize = 32;
+pub const MAX_SAMPLES: usize = 8;
+pub const SAMPLE_CAP: usize = 8192;
+pub const SAMPLE_BYTES: usize = MAX_SAMPLES * SAMPLE_CAP; // 65,536
+pub const OUT_CAP: u32 = 44100;
+pub const RAMP_LEN: i32 = 64;
+pub const OUT_RATE: u32 = 44100;
+
+pub const Voice = struct {
+    alive: bool = false,
+    releasing: bool = false,
+    loop: bool = false,
+    sample_id: u8 = 0,
+    // padding keeps fields naturally aligned; size is reported, not assumed
+    gain: i32 = 256,
+    pan: i32 = 0,
+    env: i32 = 0,
+    pos: u64 = 0,
+    step: u64 = 0,
+};
+
+pub const MixerState = struct {
+    voices: [MAX_VOICES]Voice = [_]Voice{.{}} ** MAX_VOICES,
+    sample_len: [MAX_SAMPLES]u32 = [_]u32{0} ** MAX_SAMPLES,
+    sample_rate: [MAX_SAMPLES]u32 = [_]u32{OUT_RATE} ** MAX_SAMPLES,
+    master: i32 = 256,
+    out_frames: u32 = 0,
+};
+
+var d1_voice: [MAX_VOICES]Voice = [_]Voice{.{}} ** MAX_VOICES;
+var d1_len: [MAX_SAMPLES]u32 = [_]u32{0} ** MAX_SAMPLES;
+var d1_rate: [MAX_SAMPLES]u32 = [_]u32{OUT_RATE} ** MAX_SAMPLES;
+var d1_pcm: [MAX_SAMPLES][SAMPLE_CAP]u8 = [_][SAMPLE_CAP]u8{[_]u8{0} ** SAMPLE_CAP} ** MAX_SAMPLES;
+var d1_out_l: [OUT_CAP]i16 = [_]i16{0} ** OUT_CAP;
+var d1_out_r: [OUT_CAP]i16 = [_]i16{0} ** OUT_CAP;
+var d1_master: i32 = 256;
+var d1_frames: u32 = 0;
+
+/// Gate teeth (runner --corrupt-audio-gain / --corrupt-audio-loop).
+pub var corrupt_gain: bool = false;
+pub var corrupt_loop: bool = false;
+pub var sabotage_gain_landed: bool = false;
+pub var sabotage_loop_landed: bool = false;
+
+fn clampI32(v: i64, lo: i64, hi: i64) i32 {
+    if (v < lo) return @intCast(lo);
+    if (v > hi) return @intCast(hi);
+    return @intCast(v);
+}
+
+pub fn d1Reset() void {
+    d1_voice = [_]Voice{.{}} ** MAX_VOICES;
+    d1_len = [_]u32{0} ** MAX_SAMPLES;
+    d1_rate = [_]u32{OUT_RATE} ** MAX_SAMPLES;
+    d1_pcm = [_][SAMPLE_CAP]u8{[_]u8{0} ** SAMPLE_CAP} ** MAX_SAMPLES;
+    d1_out_l = [_]i16{0} ** OUT_CAP;
+    d1_out_r = [_]i16{0} ** OUT_CAP;
+    d1_master = 256;
+    d1_frames = 0;
+    sabotage_gain_landed = false;
+    sabotage_loop_landed = false;
+}
+
+pub fn d1OutL() []i16 {
+    return d1_out_l[0..];
+}
+
+pub fn d1OutR() []i16 {
+    return d1_out_r[0..];
+}
+
+pub fn d1OutFrames() u32 {
+    return d1_frames;
+}
+
+pub fn d1VoiceBytes() usize {
+    return @sizeOf(Voice) * MAX_VOICES;
+}
+
+pub fn d1StateBytes() usize {
+    return @sizeOf(MixerState);
+}
+
+/// Direct PCM load used by the Zig unit tests.
+pub fn d1LoadRaw(id: i32, bytes: []const u8, rate: u32) void {
+    if (id < 0 or @as(usize, @intCast(id)) >= MAX_SAMPLES) return;
+    const sid: usize = @intCast(id);
+    const take = @min(bytes.len, SAMPLE_CAP);
+    var i: usize = 0;
+    while (i < take) : (i += 1) d1_pcm[sid][i] = bytes[i];
+    d1_len[sid] = @intCast(take);
+    d1_rate[sid] = if (rate > 0) rate else OUT_RATE;
+}
+
+/// Linear-interpolation probe used by the Zig unit tests (exact known values).
+pub fn d1InterpAt(sample_id: u32, loop: bool, pos: u64) i32 {
+    const v = Voice{ .alive = true, .loop = loop, .sample_id = @intCast(sample_id) };
+    return d1SampleS16(&v, pos);
+}
+
+/// Load sample `id` from global u32 array `src` (encoded -(arr_id+1)), cells
+/// at [off, off+len) with the PCM byte in each cell's low 8 bits. `rate` is
+/// the source sample rate in Hz. Invalid requests leave the sample empty.
+pub fn d1Load(id: i32, src: i32, off: i32, len: i32, rate: i32) void {
+    if (id < 0 or @as(usize, @intCast(id)) >= MAX_SAMPLES) return;
+    const sid: usize = @intCast(id);
+    d1_len[sid] = 0;
+    const aid_i: i64 = -@as(i64, src) - 1;
+    if (aid_i < 0) return;
+    const aid: u32 = @intCast(aid_i);
+    if (aid >= c.n_arrs or c.arr_ent[aid] != 0xFF) return;
+    const slen = c.arr_cap[aid];
+    const start: u32 = if (off <= 0) 0 else @min(@as(u32, @intCast(off)), slen);
+    var take: u32 = if (len <= 0) 0 else @min(@as(u32, @intCast(len)), slen - start);
+    if (take > SAMPLE_CAP) take = SAMPLE_CAP;
+    var i: u32 = 0;
+    while (i < take) : (i += 1) {
+        d1_pcm[sid][i] = @truncate(c.rd32(c.arr_base[aid] + (start + i) * 4));
+    }
+    d1_len[sid] = take;
+    d1_rate[sid] = if (rate > 0) @intCast(rate) else OUT_RATE;
+}
+
+/// Start a voice. Returns the voice id 0..MAX_VOICES-1, or -1 when the
+/// sample is empty/invalid or all voices are busy.
+pub fn d1Play(sample: i32, gain: i32, pan: i32, loop: i32) i32 {
+    if (sample < 0 or @as(usize, @intCast(sample)) >= MAX_SAMPLES) return -1;
+    const sid: usize = @intCast(sample);
+    if (d1_len[sid] == 0) return -1;
+    var slot: ?usize = null;
+    var i: usize = 0;
+    while (i < MAX_VOICES) : (i += 1) {
+        if (!d1_voice[i].alive) { slot = i; break; }
+    }
+    const vi = slot orelse return -1;
+    const rate: u64 = d1_rate[sid];
+    d1_voice[vi] = .{
+        .alive = true,
+        .releasing = false,
+        .loop = loop != 0,
+        .sample_id = @intCast(sid),
+        .gain = clampI32(gain, 0, 256),
+        .pan = clampI32(pan, -256, 256),
+        .env = 0,
+        .pos = 0,
+        .step = (rate << 32) / OUT_RATE,
+    };
+    return @intCast(vi);
+}
+
+/// Request release of voice `voice` (-1 = all voices). A voice at full gain
+/// fades out over exactly RAMP_LEN output samples, then frees itself.
+pub fn d1Stop(voice: i32) void {
+    if (voice < 0) {
+        var i: usize = 0;
+        while (i < MAX_VOICES) : (i += 1) {
+            if (d1_voice[i].alive) d1_voice[i].releasing = true;
+        }
+        return;
+    }
+    if (@as(usize, @intCast(voice)) >= MAX_VOICES) return;
+    const v = &d1_voice[@intCast(voice)];
+    if (v.alive) v.releasing = true;
+}
+
+/// Set a voice gain (voice >= 0) or master gain (voice < 0), Q8.8.
+pub fn d1Gain(voice: i32, gain: i32) void {
+    const g = clampI32(gain, 0, 256);
+    if (voice < 0) {
+        d1_master = g;
+        return;
+    }
+    if (@as(usize, @intCast(voice)) >= MAX_VOICES) return;
+    d1_voice[@intCast(voice)].gain = g;
+}
+
+fn d1SampleS16(v: *const Voice, pos: u64) i32 {
+    const sid: usize = v.sample_id;
+    const n: u32 = d1_len[sid];
+    if (n == 0) return 0;
+    const idx: u32 = @intCast(pos >> 32);
+    if (idx >= n) return 0;
+    const frac: u64 = pos & 0xFFFFFFFF;
+    const raw0: i8 = @bitCast(d1_pcm[sid][idx]);
+    const s0: i64 = @as(i64, raw0) << 8;
+    const has_next = if (v.loop) true else (idx + 1 < n);
+    var s1: i64 = s0;
+    if (has_next) {
+        var j: u32 = idx + 1;
+        if (j >= n) j = 0;
+        const raw1: i8 = @bitCast(d1_pcm[sid][j]);
+        s1 = @as(i64, raw1) << 8;
+    }
+    const diff: i64 = s1 - s0;
+    const prod: i64 = diff * @as(i64, @intCast(frac));
+    const interp: i64 = s0 + (prod >> 32);
+    return @intCast(interp);
+}
+
+fn d1Sat16(v: i64) i16 {
+    if (v > 32767) return 32767;
+    if (v < -32768) return -32768;
+    return @intCast(v);
+}
+
+fn d1VoiceFactor(pan: i32, left: bool) i64 {
+    if (left) return 256 - @max(pan, 0);
+    return 256 + @min(pan, 0);
+}
+
+/// Render `frames` stereo frames at 44,100 Hz into the capture buffer.
+pub fn d1Mix(frames: i32) void {
+    if (frames <= 0) return;
+    var n: u32 = @intCast(frames);
+    if (d1_frames >= OUT_CAP) return;
+    if (n > OUT_CAP - d1_frames) n = OUT_CAP - d1_frames;
+    var f: u32 = 0;
+    while (f < n) : (f += 1) {
+        var sum_l: i64 = 0;
+        var sum_r: i64 = 0;
+        var vi: usize = 0;
+        while (vi < MAX_VOICES) : (vi += 1) {
+            const v = &d1_voice[vi];
+            if (!v.alive) continue;
+            if (corrupt_gain) sabotage_gain_landed = true;
+            const s16: i64 = d1SampleS16(v, v.pos);
+            const env: i64 = v.env;
+            const lf = d1VoiceFactor(v.pan, true);
+            const rf = d1VoiceFactor(v.pan, false);
+            const base = s16 * @as(i64, v.gain) * env;
+            var cl: i64 = @divTrunc(base * lf, 4194304);
+            var cr: i64 = @divTrunc(base * rf, 4194304);
+            if (corrupt_gain) {
+                cl = 0;
+                cr = 0;
+            }
+            sum_l += cl;
+            sum_r += cr;
+
+            // advance phase
+            v.pos +%= v.step;
+            const n_frames: u32 = d1_len[v.sample_id];
+            const len_fx: u64 = @as(u64, n_frames) << 32;
+            if (n_frames == 0) {
+                v.alive = false;
+            } else if (v.loop) {
+                if (v.pos >= len_fx) {
+                    const wrapped = v.pos - len_fx;
+                    if (corrupt_loop) {
+                        sabotage_loop_landed = true;
+                        // ONE SAMPLE WRONG: skip the first sample of the loop
+                        var bad = wrapped +% (@as(u64, 1) << 32);
+                        if (bad >= len_fx) bad -= len_fx;
+                        v.pos = bad;
+                    } else {
+                        v.pos = wrapped % len_fx;
+                    }
+                }
+            } else if (v.pos >= len_fx) {
+                v.alive = false;
+            }
+
+            // envelope advance after using its current level
+            if (v.releasing) {
+                if (v.env > 0) v.env -= 1;
+                if (v.env <= 0) v.alive = false;
+            } else if (v.env < RAMP_LEN) {
+                v.env += 1;
+            }
+        }
+        var out_l = sum_l;
+        var out_r = sum_r;
+        if (corrupt_gain) {
+            out_l = 0;
+            out_r = 0;
+        } else {
+            out_l = @divTrunc(out_l * @as(i64, d1_master), 256);
+            out_r = @divTrunc(out_r * @as(i64, d1_master), 256);
+        }
+        d1_out_l[d1_frames + f] = d1Sat16(out_l);
+        d1_out_r[d1_frames + f] = d1Sat16(out_r);
+    }
+    d1_frames += n;
+}
+
+/// Fill three bench voices (a 22050 Hz one-shot left, an 11025 Hz one-shot
+/// right and a 44100 Hz looping tone) for the runner's mixer timing mode.
+pub fn d1BenchSeed() void {
+    d1Reset();
+    var i: u32 = 0;
+    while (i < SAMPLE_CAP) : (i += 1) {
+        const a: i32 = @intCast(i % 64);
+        const tri: i32 = if (a < 32) a * 4 - 62 else (63 - a) * 4 - 62;
+        d1_pcm[0][i] = @bitCast(@as(i8, @intCast(tri)));
+        d1_pcm[1][i] = @bitCast(@as(i8, @intCast((a - 32) * 3)));
+        d1_pcm[2][i] = @bitCast(@as(i8, @intCast((a - 32) * 4)));
+    }
+    d1_len[0] = 8192;
+    d1_len[1] = 8192;
+    d1_len[2] = 1470;
+    d1_rate[0] = 22050;
+    d1_rate[1] = 11025;
+    d1_rate[2] = 44100;
+    _ = d1Play(0, 256, -256, 0);
+    _ = d1Play(1, 256, 256, 0);
+    _ = d1Play(2, 256, 0, 1);
 }
 

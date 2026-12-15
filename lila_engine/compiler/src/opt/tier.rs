@@ -445,6 +445,13 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
                 for x in [tile, repeat] { walk_expr_for_tier1(x, found); }
                 if let Some(fe) = filter { walk_expr_for_tier1(fe, found); }
             }
+            Stmt::AudioReset => {}
+            Stmt::AudioLoad { id, off, len, rate, .. } => {
+                for e in [id, off, len, rate] { walk_expr_for_tier1(e, found); }
+            }
+            Stmt::AudioStop(v) => walk_expr_for_tier1(v, found),
+            Stmt::AudioGain(v, g) => { walk_expr_for_tier1(v, found); walk_expr_for_tier1(g, found); }
+            Stmt::AudioMix(n) => walk_expr_for_tier1(n, found),
             Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
                 walk_expr_for_tier1(id, found);
                 if let StrSource::Arr(_, off, len) = src {

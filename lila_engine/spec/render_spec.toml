@@ -1573,7 +1573,8 @@ tier  = "all"
 # -----------------------------------------------------------------------------
 # Slice C1 — runtime dynamic text buffer (OutArena .strings, 64 x 49 B).
 # All four are stack-form opcodes (no wire operands); the fused-pair range
-# starts at 0xF4 after this slice (12 pairs kept).
+# started at 0xF4 after C1 (12 pairs kept). Slice D1 moves FUSE0 to 0xFA
+# (6 pairs kept) and takes 0xF4..0xF9 for the audio mixer.
 #   STR_SET    pops (id, src, off, len) — replace string id from a text-table
 #              handle (src >= 0) or global byte array (src = -(arr_id+1)).
 #   STR_APPEND pops (id, src, off, len) — append source bytes.
@@ -1602,6 +1603,56 @@ tier  = "all"
 [[opcode]]
 name  = "STR_INT"
 code  = 0xF3
+form  = ["none", "none", "none"]
+tier  = "all"
+
+# -----------------------------------------------------------------------------
+# Slice D1 — deterministic integer audio mixer (engine state outside c.mem).
+# Stack-form opcodes; all leaves live in runtime/src/audio.zig via
+# lila_audio_* in lila_aot_bridge.zig (interp, AOT C, LLVM and wasm share
+# the exact same integer math).
+#   AUDIO_RESET pops nothing — clears samples, voices, master gain, capture.
+#   AUDIO_LOAD  pops (id, src, off, len, rate) — load signed 8-bit PCM from
+#               global array src (src = -(arr_id+1)) into sample id.
+#   AUDIO_PLAY  pops (sample, gain, pan, loop) and pushes the voice id.
+#   AUDIO_STOP  pops (voice) — start the 64-sample release ramp (-1 = all).
+#   AUDIO_GAIN  pops (voice, gain) — voice < 0 sets master gain Q8.8.
+#   AUDIO_MIX   pops (frames) — render frames stereo frames into the
+#               engine capture buffer (735 = one 60 Hz frame at 44100 Hz).
+# -----------------------------------------------------------------------------
+[[opcode]]
+name  = "AUDIO_RESET"
+code  = 0xF4
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "AUDIO_LOAD"
+code  = 0xF5
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "AUDIO_PLAY"
+code  = 0xF6
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "AUDIO_STOP"
+code  = 0xF7
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "AUDIO_GAIN"
+code  = 0xF8
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "AUDIO_MIX"
+code  = 0xF9
 form  = ["none", "none", "none"]
 tier  = "all"
 

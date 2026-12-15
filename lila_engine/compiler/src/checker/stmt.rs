@@ -925,6 +925,30 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
         Stmt::RotorNrm { d, doff, q, qoff, x, y, z } => {
             check_rotor_apply(d, doff, q, qoff, x, y, z, "rotor_nrm", env, f, r)
         }
+        Stmt::AudioReset => Ok(()),
+        Stmt::AudioLoad { id, src, off, len, rate } => {
+            check_num_arg(id, env, f, r, "audio_load id")?;
+            if !r.arr_index.contains_key(&(GLOBAL_ENT, src.clone())) {
+                return Err(format!("line {}: audio_load source '{}' is not a global array", crate::diag::cur_pos(), src));
+            }
+            check_num_arg(off, env, f, r, "audio_load offset")?;
+            check_num_arg(len, env, f, r, "audio_load length")?;
+            check_num_arg(rate, env, f, r, "audio_load rate")?;
+            Ok(())
+        }
+        Stmt::AudioStop(v) => {
+            check_num_arg(v, env, f, r, "audio_stop voice")?;
+            Ok(())
+        }
+        Stmt::AudioGain(v, g) => {
+            check_num_arg(v, env, f, r, "audio_gain voice")?;
+            check_num_arg(g, env, f, r, "audio_gain gain")?;
+            Ok(())
+        }
+        Stmt::AudioMix(n) => {
+            check_num_arg(n, env, f, r, "audio_mix frames")?;
+            Ok(())
+        }
         Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
             check_num_arg(id, env, f, r, "str id")?;
             match src {

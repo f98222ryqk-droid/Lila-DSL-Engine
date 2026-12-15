@@ -143,7 +143,7 @@ The generator is `compiler/build.rs`, a Cargo build script. It reads the
 spec and writes six tracked files (see the header of `compiler/build.rs:1`;
 rule R1 is "generated files land at tracked source paths"):
 
-- `compiler/src/gen_opcodes.rs` — 244 `OP_*` constants, `sig()` `:296`,
+- `compiler/src/gen_opcodes.rs` — 250 `OP_*` constants, `sig()` `:296`,
   `opname()` `:532`.
 - `compiler/src/gen_spec_registry.rs` — render prim kinds, wire bytes,
   solver routing, limits.
@@ -157,13 +157,15 @@ To change or add an opcode: edit the spec, run `cargo build` in
 `runtime/src/vm.zig` dispatch arm and, when the tier needs it, the AOT arm
 in `compiler/src/opt/cbackend.rs`. The generated gates name a missing arm.
 
-The wire space runs `0x00`..`0xF3`. Codes `0x75`, `0x9B`..`0x9F` and
+The wire space runs `0x00`..`0xF9`. Codes `0x75`, `0x9B`..`0x9F` and
 `0xE6`..`0xEF` are unused. Slice C1 added `STR_SET`/`STR_APPEND`/
 `STR_CLEAR`/`STR_INT` at `0xF0`..`0xF3` (stack form, tier all, no
-operands, so the loader default decodes them unchanged). `0xF4`..`0xFF`
+operands, so the loader default decodes them unchanged). Slice D1 took
+`0xF4`..`0xF9` for `AUDIO_RESET`/`AUDIO_LOAD`/`AUDIO_PLAY`/`AUDIO_STOP`/
+`AUDIO_GAIN`/`AUDIO_MIX` (same stack form, tier all). `0xFA`..`0xFF`
 belong to the interpreter's private fused pair ops and never appear in a
-cart: `FUSE0` moved from `0xF0` to `0xF4` and `FUSE_PAIRS` shrank from 16
-to 12 entries (the last four pairs were dropped; wire bytes below `0xF4`
+cart: `FUSE0` moved from `0xF4` to `0xFA` and `FUSE_PAIRS` shrank from 12
+to 6 entries (the last six pairs were dropped; wire bytes below `0xFA`
 are unchanged).
 
 ---
@@ -299,8 +301,8 @@ Public entry points: `resetVm` `:174`, `call_fn` `:246`, `run` `:251`,
 ### The decode cache and fused pairs
 
 `decodeCode` (`core.zig:1030`) copies every slot verbatim, then runs a
-peephole over 16 measured opcode pairs (`FUSE_PAIRS`, `core.zig:986`,
-`FUSE0 = 0xF0` at `core.zig:976`, lookup `fuseIndex` `:1016`). The first op
+peephole over 6 measured opcode pairs (`FUSE_PAIRS`, `core.zig:993`,
+`FUSE0 = 0xFA` at `core.zig:983`, lookup `fuseIndex` `:1019`). The first op
 of a pair becomes `FUSE0 + k`; the second slot keeps its verbatim decode, so
 a jump into the middle of a pair still lands on valid code. Fused ops exist
 only in the cache. The wire bytes, the disassembler and the AOT backends
@@ -651,6 +653,22 @@ then for each UI entity:
   any cam3 register is nonzero; carts with cam3 all zero (including C1)
   keep the exact legacy path. No new opcode/generated artifact was needed;
   Slice C2 kept the C1 `.strings` buffer layout untouched.
+- Slice D1 (`demo/audio_mixer.lila`, `scripts/test_audio.sh` /
+  `scripts/check_audio_mix.py` / `scripts/wasm_audio_mix.mjs`) adds the
+  deterministic integer audio mixer in `runtime/src/audio.zig` outside
+  `c.mem`: engine-owned 65,536-byte signed-8-bit mono sample store
+  (8 x 8192), 32 voices (1,024 bytes; `MixerState` 1,096 bytes),
+  44,100-frame stereo capture (176,400 bytes), Q32.32 linear resampling
+  to 44100 Hz, Q8.8 gain, linear pan, 64-sample attack/release ramp,
+  exact loop wrap, one-shot free and 16-bit saturation. Opcodes
+  `AUDIO_RESET` 0xF4, `AUDIO_LOAD` 0xF5, `AUDIO_PLAY` 0xF6, `AUDIO_STOP`
+  0xF7, `AUDIO_GAIN` 0xF8, `AUDIO_MIX` 0xF9 through `spec/render_spec.toml`
+  with shared `lila_audio_*` leaves in interp/AOT C/LLVM/wasm; runner
+  `--mix-wav` writes `out/mix.wav` (44100 Hz 16-bit stereo), `--audio-bench`
+  times 5 one-second renders, and `--corrupt-audio-gain` / `--corrupt-audio-loop`
+  are the two teeth. Demo pins WAV SHA-256
+  `1989406712026fd48492fa855f19df647e0f13fe7c32709acc17aace08bea3d0`,
+  state hash `0xB8A9F9FD16B9D481`, and measures pure mix ~1.20 ms/s.
 - Slice C3 (`demo/phys3d_carhud.lila`, `scripts/test_carhud.sh` /
   `scripts/check_carhud_fb.py`) puts the label system on the moving A5
   car scene: three `label_screen: true` HUD lines (`Speed NNN` from body
