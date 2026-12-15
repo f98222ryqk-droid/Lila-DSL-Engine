@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x01afad97d83efa6d — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xa552c7172ba5c86e — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 // SYNTHESIZED GATE HARNESS (R3): one test family per feature block —
 // boundary probes derived from the spec's own numeric limits, driven
@@ -314,16 +314,18 @@ fn opcodes_pin_codegen_constants() {
             "PHYS_GRAVITY" => crate::codegen::OP_PHYS_GRAVITY, // [spec/render_spec.toml:1555]
             "PHYS_ADD_BODY" => crate::codegen::OP_PHYS_ADD_BODY, // [spec/render_spec.toml:1561]
             "PHYS_BODY" => crate::codegen::OP_PHYS_BODY, // [spec/render_spec.toml:1567]
-            "STR_SET" => crate::codegen::OP_STR_SET, // [spec/render_spec.toml:1585]
-            "STR_APPEND" => crate::codegen::OP_STR_APPEND, // [spec/render_spec.toml:1591]
-            "STR_CLEAR" => crate::codegen::OP_STR_CLEAR, // [spec/render_spec.toml:1597]
-            "STR_INT" => crate::codegen::OP_STR_INT, // [spec/render_spec.toml:1603]
-            "AUDIO_RESET" => crate::codegen::OP_AUDIO_RESET, // [spec/render_spec.toml:1623]
-            "AUDIO_LOAD" => crate::codegen::OP_AUDIO_LOAD, // [spec/render_spec.toml:1629]
-            "AUDIO_PLAY" => crate::codegen::OP_AUDIO_PLAY, // [spec/render_spec.toml:1635]
-            "AUDIO_STOP" => crate::codegen::OP_AUDIO_STOP, // [spec/render_spec.toml:1641]
-            "AUDIO_GAIN" => crate::codegen::OP_AUDIO_GAIN, // [spec/render_spec.toml:1647]
-            "AUDIO_MIX" => crate::codegen::OP_AUDIO_MIX, // [spec/render_spec.toml:1653]
+            "STR_SET" => crate::codegen::OP_STR_SET, // [spec/render_spec.toml:1586]
+            "STR_APPEND" => crate::codegen::OP_STR_APPEND, // [spec/render_spec.toml:1592]
+            "STR_CLEAR" => crate::codegen::OP_STR_CLEAR, // [spec/render_spec.toml:1598]
+            "STR_INT" => crate::codegen::OP_STR_INT, // [spec/render_spec.toml:1604]
+            "AUDIO_RESET" => crate::codegen::OP_AUDIO_RESET, // [spec/render_spec.toml:1624]
+            "AUDIO_LOAD" => crate::codegen::OP_AUDIO_LOAD, // [spec/render_spec.toml:1630]
+            "AUDIO_PLAY" => crate::codegen::OP_AUDIO_PLAY, // [spec/render_spec.toml:1636]
+            "AUDIO_STOP" => crate::codegen::OP_AUDIO_STOP, // [spec/render_spec.toml:1642]
+            "AUDIO_GAIN" => crate::codegen::OP_AUDIO_GAIN, // [spec/render_spec.toml:1648]
+            "AUDIO_MIX" => crate::codegen::OP_AUDIO_MIX, // [spec/render_spec.toml:1654]
+            "AUDIO_PLAY_AT" => crate::codegen::OP_AUDIO_PLAY_AT, // [spec/render_spec.toml:1671]
+            "AUDIO_LISTENER" => crate::codegen::OP_AUDIO_LISTENER, // [spec/render_spec.toml:1677]
             _ => panic!("{} has no codegen::OP_* constant — the spec and codegen.rs drifted (regenerate + rewire)", spec.name),
         };
         assert_eq!(
@@ -497,7 +499,7 @@ fn host_intrinsics_pin_the_zig_registry() {
 // [[style_node]] gates — boundary probes through the REAL parser
 // (auto-derived from the spec's numeric limits + the explicit probe lists)
 // ---------------------------------------------------------------------------
-/// [spec/render_spec.toml:1899] style_node light — the declared limits ARE the parser's
+/// [spec/render_spec.toml:1923] style_node light — the declared limits ARE the parser's
 #[test]
 fn style_node_light_probes() {
     // max_bands = 8: 8 ascending bands parse, 9 refuse
@@ -507,25 +509,25 @@ fn style_node_light_probes() {
     assert_refused("light: bogus 0.5;", "spec probe_refused", "cel");
 }
 
-/// [spec/render_spec.toml:1912] style_node sun — the declared limits ARE the parser's
+/// [spec/render_spec.toml:1936] style_node sun — the declared limits ARE the parser's
 #[test]
 fn style_node_sun_probes() {
     assert_refused("sun: 0 0 0;", "spec probe_refused", "sun");
 }
 
-/// [spec/render_spec.toml:1921] style_node ramp — the declared limits ARE the parser's
+/// [spec/render_spec.toml:1945] style_node ramp — the declared limits ARE the parser's
 #[test]
 fn style_node_ramp_probes() {
 }
 
-/// [spec/render_spec.toml:1927] style_node fog — the declared limits ARE the parser's
+/// [spec/render_spec.toml:1951] style_node fog — the declared limits ARE the parser's
 #[test]
 fn style_node_fog_probes() {
     assert_refused("fog: 0x8090A8 6.0 5.0;", "spec probe_refused", "fog");
     assert_refused("fog: 0x8090A8 -1.0 5.0;", "spec probe_refused", "fog");
 }
 
-/// [spec/render_spec.toml:1937] style_node quantize — the declared limits ARE the parser's
+/// [spec/render_spec.toml:1961] style_node quantize — the declared limits ARE the parser's
 #[test]
 fn style_node_quantize_probes() {
     // levels 2..=256: both edges parse, both neighbors refuse
@@ -543,7 +545,7 @@ fn style_node_quantize_probes() {
 fn spec_shape_matches_the_manifest() {
     assert_eq!(PRIM_COUNT, 7);
     assert_eq!(STYLE_NODE_COUNT, 5);
-    assert_eq!(OPCODE_COUNT, 250);
+    assert_eq!(OPCODE_COUNT, 252);
     assert_eq!(SPEC_FILE, "spec/render_spec.toml");
 }
 

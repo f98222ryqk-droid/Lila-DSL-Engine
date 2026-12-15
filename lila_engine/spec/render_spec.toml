@@ -1574,7 +1574,8 @@ tier  = "all"
 # Slice C1 — runtime dynamic text buffer (OutArena .strings, 64 x 49 B).
 # All four are stack-form opcodes (no wire operands); the fused-pair range
 # started at 0xF4 after C1 (12 pairs kept). Slice D1 moves FUSE0 to 0xFA
-# (6 pairs kept) and takes 0xF4..0xF9 for the audio mixer.
+# (6 pairs kept) and takes 0xF4..0xF9 for the audio mixer. Slice D2 moves
+# FUSE0 to 0xFC (4 pairs kept) and takes 0xFA..0xFB for spatial audio.
 #   STR_SET    pops (id, src, off, len) — replace string id from a text-table
 #              handle (src >= 0) or global byte array (src = -(arr_id+1)).
 #   STR_APPEND pops (id, src, off, len) — append source bytes.
@@ -1653,6 +1654,29 @@ tier  = "all"
 [[opcode]]
 name  = "AUDIO_MIX"
 code  = 0xF9
+form  = ["none", "none", "none"]
+tier  = "all"
+
+# -----------------------------------------------------------------------------
+# Slice D2 — spatial audio (additive on the D1 mixer).
+#   AUDIO_PLAY_AT pops (sample, gain, pan, loop, x, y, z, occlude) and pushes
+#               the voice id. Position x/y/z are Q24.8 world raw fixed cells;
+#               occlude != 0 asks for the phys3d ray occlusion test.
+#   AUDIO_LISTENER pops (px,py,pz, fx,fy,fz, rx,ry,rz) — position Q24.8 raw,
+#               forward/right unit vectors Q8.8 raw (256 = 1.0), set once per
+#               frame from the camera. Default is pos (0,0,0), forward
+#               +Z, right +X, which leaves every non-positional D1 voice
+#               byte-identical.
+# -----------------------------------------------------------------------------
+[[opcode]]
+name  = "AUDIO_PLAY_AT"
+code  = 0xFA
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "AUDIO_LISTENER"
+code  = 0xFB
 form  = ["none", "none", "none"]
 tier  = "all"
 

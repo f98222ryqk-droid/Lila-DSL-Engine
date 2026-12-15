@@ -1398,6 +1398,10 @@ fn lower_stmt_exprs(s: &mut Stmt, t: &StructTable, locals: &HashSet<String>) -> 
             Ok(())
         }
         Stmt::AudioReset => Ok(()),
+        Stmt::AudioListener(args) => {
+            for e in args { lower_expr(e, t, locals)?; }
+            Ok(())
+        }
         Stmt::AudioLoad { id, off, len, rate, .. } => {
             for e in [id, off, len, rate] { lower_expr(e, t, locals)?; }
             Ok(())

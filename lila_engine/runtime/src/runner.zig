@@ -218,6 +218,121 @@ fn wavHeaderStereo(buf: []u8, n_frames: u32) void {
     std.mem.writeInt(u32, buf[40..44], n_frames * 4, .little);
 }
 
+// Slice D2 live playback: dynamically load libasound.so.2 so the build has
+// no link dependency on ALSA. Adds one WASAPI/ALSA-agnostic path here (open
+// default playback, set 44.1 kHz stereo S16_LE params, write 512-frame stereo
+// blocks with snd_pcm_writei). Missing library/symbol/device returns null so
+// the caller prints the reason and falls back to out/mix.wav.
+const LiveAudioOut = struct {
+    lib: std.DynLib,
+    handle: ?*anyopaque,
+    writei: *const fn (?*anyopaque, [*]const u8, c_ulong) callconv(.c) c_long,
+    prepare: ?*const fn (?*anyopaque) callconv(.c) c_int,
+    drain: ?*const fn (?*anyopaque) callconv(.c) c_int,
+    close_fn: *const fn (?*anyopaque) callconv(.c) c_int,
+    sent: u32 = 0,
+};
+
+fn openLiveAudio() ?LiveAudioOut {
+    var lib = std.DynLib.open("libasound.so.2") catch {
+        std.debug.print("live audio: libasound.so.2 not found; falling back to out/mix.wav\n", .{});
+        return null;
+    };
+    const OpenFn = *const fn ([*:0]const u8, *?*anyopaque, c_int, c_int) callconv(.c) c_int;
+    const SetFn = *const fn (?*anyopaque, c_int, c_int, c_uint, c_uint, c_int, c_uint) callconv(.c) c_int;
+    const WriteFn = *const fn (?*anyopaque, [*]const u8, c_ulong) callconv(.c) c_long;
+    const CloseFn = *const fn (?*anyopaque) callconv(.c) c_int;
+    const PrepFn = *const fn (?*anyopaque) callconv(.c) c_int;
+    const StrFn = *const fn (c_int) callconv(.c) [*:0]const u8;
+    const open_f = lib.lookup(OpenFn, "snd_pcm_open") orelse {
+        std.debug.print("live audio: libasound has no snd_pcm_open; falling back to out/mix.wav\n", .{});
+        lib.close();
+        return null;
+    };
+    const set_f = lib.lookup(SetFn, "snd_pcm_set_params") orelse {
+        std.debug.print("live audio: libasound has no snd_pcm_set_params; falling back to out/mix.wav\n", .{});
+        lib.close();
+        return null;
+    };
+    const write_f = lib.lookup(WriteFn, "snd_pcm_writei") orelse {
+        std.debug.print("live audio: libasound has no snd_pcm_writei; falling back to out/mix.wav\n", .{});
+        lib.close();
+        return null;
+    };
+    const close_f = lib.lookup(CloseFn, "snd_pcm_close") orelse {
+        std.debug.print("live audio: libasound has no snd_pcm_close; falling back to out/mix.wav\n", .{});
+        lib.close();
+        return null;
+    };
+    const err_f = lib.lookup(StrFn, "snd_strerror");
+    var handle: ?*anyopaque = null;
+    // SND_PCM_STREAM_PLAYBACK = 0, blocking mode = 0, device "default".
+    const orc = open_f("default", &handle, 0, 0);
+    if (orc < 0 or handle == null) {
+        const msg: [*:0]const u8 = if (err_f) |ef| ef(orc) else "unknown";
+        std.debug.print("live audio: snd_pcm_open(default) failed rc={d} ({s}); falling back to out/mix.wav\n", .{ orc, std.mem.span(msg) });
+        lib.close();
+        return null;
+    }
+    // SND_PCM_FORMAT_S16_LE = 2, SND_PCM_ACCESS_RW_INTERLEAVED = 3,
+    // 2 channels, 44100 Hz, soft_resample = 1, latency 100 ms.
+    const src = set_f(handle, 2, 3, 2, 44100, 1, 100000);
+    if (src < 0) {
+        const msg: [*:0]const u8 = if (err_f) |ef| ef(src) else "unknown";
+        std.debug.print("live audio: snd_pcm_set_params failed rc={d} ({s}); falling back to out/mix.wav\n", .{ src, std.mem.span(msg) });
+        _ = close_f(handle);
+        lib.close();
+        return null;
+    }
+    std.debug.print("live audio: ALSA default opened (44100 Hz stereo S16_LE, 512-frame blocks)\n", .{});
+    return .{
+        .lib = lib,
+        .handle = handle,
+        .writei = write_f,
+        .prepare = lib.lookup(PrepFn, "snd_pcm_prepare"),
+        .drain = lib.lookup(PrepFn, "snd_pcm_drain"),
+        .close_fn = close_f,
+    };
+}
+
+fn liveWriteFrames(l: *LiveAudioOut, lch: []const i16, rch: []const i16, start: u32, count: u32) bool {
+    var buf: [512 * 2]i16 = undefined;
+    var k: u32 = 0;
+    while (k < count) : (k += 1) {
+        const idx: usize = @as(usize, start) + @as(usize, k);
+        buf[@as(usize, k) * 2] = lch[idx];
+        buf[@as(usize, k) * 2 + 1] = rch[idx];
+    }
+    const base: [*]const u8 = @ptrCast(&buf);
+    var done: u32 = 0;
+    while (done < count) {
+        const n = l.writei(l.handle, base + @as(usize, done) * 4, @intCast(count - done));
+        if (n > 0) {
+            done += @intCast(n);
+        } else if (n == -32) { // -EPIPE: underrun, prepare and retry
+            if (l.prepare) |pf| _ = pf(l.handle);
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn feedLiveAudio(l: *LiveAudioOut, total: u32) bool {
+    if (total <= l.sent) return true;
+    while (total - l.sent >= 512) {
+        if (!liveWriteFrames(l, audio.d2OutL(), audio.d2OutR(), l.sent, 512)) return false;
+        l.sent += 512;
+    }
+    return true;
+}
+
+fn closeLiveAudio(l: *LiveAudioOut) void {
+    if (l.drain) |df| _ = df(l.handle);
+    _ = l.close_fn(l.handle);
+    l.lib.close();
+}
+
 fn fnLabel(buf: []u8, i: u32) []const u8 {
     return switch (c.fnKind(i)) {
         c.FN_INIT => "init",
@@ -340,8 +455,16 @@ pub fn main(init: std.process.Init) !void {
     // corrupt switches are the gate's sabotage teeth.
     var mix_wav = false;
     var audio_bench = false;
+    var audio_spatial_bench = false;
     var corrupt_audio_gain = false;
     var corrupt_audio_loop = false;
+    var corrupt_audio_listener_right = false;
+    var corrupt_audio_atten = false;
+    var audio_no_occlusion = false;
+    // Slice D2 live playback: --play-audio opens the default ALSA output and
+    // streams the mix in 512-frame blocks while the cart runs. Failure to
+    // open a device prints why and falls back to the WAV path (out/mix.wav).
+    var live_audio = false;
     var tex_profile = false;
     var tex_mip_map_path: ?[]const u8 = null;
     var tex_sample_map_path: ?[]const u8 = null;
@@ -785,10 +908,20 @@ pub fn main(init: std.process.Init) !void {
             mix_wav = true;
         } else if (std.mem.eql(u8, args[i], "--audio-bench")) {
             audio_bench = true;
+        } else if (std.mem.eql(u8, args[i], "--audio-spatial-bench")) {
+            audio_spatial_bench = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-audio-gain")) {
             corrupt_audio_gain = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-audio-loop")) {
             corrupt_audio_loop = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-audio-listener-right")) {
+            corrupt_audio_listener_right = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-audio-atten")) {
+            corrupt_audio_atten = true;
+        } else if (std.mem.eql(u8, args[i], "--audio-no-occlusion")) {
+            audio_no_occlusion = true;
+        } else if (std.mem.eql(u8, args[i], "--play-audio")) {
+            live_audio = true;
         } else if (std.mem.eql(u8, args[i], "--no-audio")) {
             no_audio = true;
         } else if (std.mem.eql(u8, args[i], "--noauto")) {
@@ -898,8 +1031,13 @@ pub fn main(init: std.process.Init) !void {
     strings.corrupt_int = corrupt_str_int;
     audio.corrupt_gain = corrupt_audio_gain;
     audio.corrupt_loop = corrupt_audio_loop;
+    audio.corrupt_listener_right = corrupt_audio_listener_right;
+    audio.corrupt_atten_clamp = corrupt_audio_atten;
+    audio.disable_occlusion = audio_no_occlusion;
     audio.sabotage_gain_landed = false;
     audio.sabotage_loop_landed = false;
+    audio.sabotage_listener_right_landed = false;
+    audio.sabotage_atten_landed = false;
     engine.sabotage_corrupt_glyph = corrupt_hud_glyph;
     engine.sabotage_scale = corrupt_hud_scale;
     engine.sabotage_glyph_landed = false;
@@ -1627,6 +1765,17 @@ pub fn main(init: std.process.Init) !void {
         engine.rememberSchema();
     }
 
+    var live_out: ?LiveAudioOut = null;
+    var live_t0_ns: i96 = 0;
+    if (live_audio) {
+        live_out = openLiveAudio();
+        if (live_out == null) {
+            mix_wav = true;
+        } else {
+            live_t0_ns = Io.Clock.awake.now(io).nanoseconds;
+        }
+    }
+
     var frame: u32 = start_frame;
     while (frame < frames) : (frame += 1) {
         if (@import("turbo_boot.zig").census and frame % 300 == 0) @import("turbo_boot.zig").printCensus(frame);
@@ -1678,6 +1827,29 @@ pub fn main(init: std.process.Init) !void {
         const frame_t0: u64 = if (timings_flag) engine.nowNs() else 0;
         engine.frame();
         const frame_dt: u64 = if (timings_flag) engine.nowNs() -| frame_t0 else 0;
+        var live_dead = false;
+        if (live_out) |*lv| {
+            const total = audio.d2OutFrames();
+            if (!feedLiveAudio(lv, total)) {
+                std.debug.print("live audio: write failed at sent={d}/{d} frames; continuing with WAV fallback\n", .{ lv.sent, total });
+                closeLiveAudio(lv);
+                live_dead = true;
+            } else {
+                // Pace playback to 60 Hz (735 frames/frame at 44100 Hz) so the
+                // blocks stream while the cart runs rather than all at once.
+                const sim_frames: u64 = (frame + 1 - start_frame) * 735;
+                const target_ns: i96 = @intCast(sim_frames * 1_000_000_000 / 44100);
+                const now_ns = Io.Clock.awake.now(io).nanoseconds;
+                const deadline = live_t0_ns + target_ns;
+                if (now_ns < deadline) {
+                    io.sleep(Io.Duration.fromNanoseconds(deadline - now_ns), .awake) catch {};
+                }
+            }
+        }
+        if (live_dead) {
+            live_out = null;
+            mix_wav = true;
+        }
         if (timings_flag) sim_ns_total +|= frame_dt;
         if (@import("turbo_boot.zig").coin_max) {
             const cc = @import("turbo_boot.zig").coinInstances();
@@ -1879,6 +2051,15 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
         }
+    }
+
+    if (live_out) |*lv| {
+        const total = audio.d2OutFrames();
+        if (total > lv.sent) {
+            _ = liveWriteFrames(lv, audio.d2OutL(), audio.d2OutR(), lv.sent, total - lv.sent);
+        }
+        closeLiveAudio(lv);
+        live_out = null;
     }
 
     // v97 Q8c: the value-stack latch FAILS THE RUN. A refused push lost an
@@ -2113,6 +2294,8 @@ pub fn main(init: std.process.Init) !void {
     if (corrupt_str_int) std.debug.print("SABOTAGE str-int {s}\n", .{if (strings.sabotage_int_landed) "landed" else "missed"});
     if (corrupt_audio_gain) std.debug.print("SABOTAGE audio-gain {s}\n", .{if (audio.sabotage_gain_landed) "landed" else "missed"});
     if (corrupt_audio_loop) std.debug.print("SABOTAGE audio-loop {s}\n", .{if (audio.sabotage_loop_landed) "landed" else "missed"});
+    if (corrupt_audio_listener_right) std.debug.print("SABOTAGE audio-listener-right {s}\n", .{if (audio.sabotage_listener_right_landed) "landed" else "missed"});
+    if (corrupt_audio_atten) std.debug.print("SABOTAGE audio-atten {s}\n", .{if (audio.sabotage_atten_landed) "landed" else "missed"});
     if (corrupt_hud_glyph) std.debug.print("SABOTAGE hud-glyph {s}\n", .{if (engine.sabotage_glyph_landed) "landed" else "missed"});
     if (corrupt_hud_scale) std.debug.print("SABOTAGE hud-scale {s}\n", .{if (engine.sabotage_scale_landed) "landed" else "missed"});
     if (corrupt_carhud_speed) std.debug.print("SABOTAGE carhud-speed {s}\n", .{if (engine.sabotage_carhud_speed_landed) "landed" else "missed"});
@@ -2377,12 +2560,12 @@ pub fn main(init: std.process.Init) !void {
 
     // Slice D1: stereo mixer WAV -> out/mix.wav (44.1 kHz, 16-bit, stereo).
     if (mix_wav) {
-        const nf = audio.d1OutFrames();
+        const nf = audio.d2OutFrames();
         const total: usize = 44 + @as(usize, nf) * 4;
         const mw = try arena.alloc(u8, total);
         wavHeaderStereo(mw[0..44], nf);
-        const l = audio.d1OutL();
-        const r = audio.d1OutR();
+        const l = audio.d2OutL();
+        const r = audio.d2OutR();
         var fi: u32 = 0;
         while (fi < nf) : (fi += 1) {
             std.mem.writeInt(i16, mw[44 + @as(usize, fi) * 4 ..][0..2], l[fi], .little);
@@ -2415,6 +2598,51 @@ pub fn main(init: std.process.Init) !void {
         }
         std.debug.print("AUDIOBENCH frames=44100 runs=5 median_ns={d} min_ns={d} max_ns={d} sample_bytes={d} voice_bytes={d} state_bytes={d} capture_bytes={d}\n", .{
             runs[2], runs[0], runs[4], audio.SAMPLE_BYTES, audio.d1VoiceBytes(), audio.d1StateBytes(), audio.OUT_CAP * 4,
+        });
+    }
+
+    // Slice D2: positional vs plain voice cost per second of audio. One
+    // looping voice, 5 interleaved runs each (median + min/max spread); each
+    // timed run renders 5 seconds and reports per-second ns (larger timing
+    // window, lower timer jitter).
+    if (audio_spatial_bench) {
+        var plain: [9]u64 = undefined;
+        var pos: [9]u64 = undefined;
+        var ri: usize = 0;
+        while (ri < 9) : (ri += 1) {
+            audio.d2BenchSeed(false);
+            var t0 = benchNowNs();
+            var sec: u32 = 0;
+            while (sec < 5) : (sec += 1) {
+                audio.d2BenchRewind();
+                var k: u32 = 0;
+                while (k < 60) : (k += 1) audio.d1Mix(735);
+            }
+            plain[ri] = (benchNowNs() -| t0) / 5;
+
+            audio.d2BenchSeed(true);
+            t0 = benchNowNs();
+            sec = 0;
+            while (sec < 5) : (sec += 1) {
+                audio.d2BenchRewind();
+                var k: u32 = 0;
+                while (k < 60) : (k += 1) audio.d1Mix(735);
+            }
+            pos[ri] = (benchNowNs() -| t0) / 5;
+        }
+        for ([_]*[9]u64{ &plain, &pos }) |arr| {
+            var a: usize = 1;
+            while (a < 9) : (a += 1) {
+                var b = a;
+                while (b > 0 and arr[b - 1] > arr[b]) : (b -= 1) {
+                    const tmp = arr[b];
+                    arr[b] = arr[b - 1];
+                    arr[b - 1] = tmp;
+                }
+            }
+        }
+        std.debug.print("AUDIOSPATIALBENCH frames=44100 runs=9 plain_median_ns={d} plain_min_ns={d} plain_max_ns={d} pos_median_ns={d} pos_min_ns={d} pos_max_ns={d} capture_bytes={d}\n", .{
+            plain[4], plain[0], plain[8], pos[4], pos[0], pos[8], audio.d2CaptureBytes(),
         });
     }
     // v92 6.2f stack instrumentation: peak and last-frame depth. The

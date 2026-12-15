@@ -977,12 +977,13 @@ pub var code_dec_n: u32 = 0;
 //      last hook disarms. dbgStepOne and breakpoints see every pc.
 //   4. hot-swap: decodeCode runs per load with the new cart's stream.
 
-/// Fused-op base. The wire's opcode space ends at 0xF9 (Slice C1 string
-/// ops F0..F3, Slice D1 audio ops F4..F9); 0xFA..0xFF holds the 6 pair
-/// ids kept after D1. A loud comptime guard pins the wire below FUSE0.
-pub const FUSE0: u8 = 0xFA;
+/// Fused-op base. The wire's opcode space ends at 0xFB (Slice C1 string
+/// ops F0..F3, Slice D1 audio ops F4..F9, Slice D2 spatial ops FA..FB);
+/// 0xFC..0xFF holds the 4 pair ids kept after D2. A loud comptime guard
+/// pins the wire below FUSE0.
+pub const FUSE0: u8 = 0xFC;
 comptime {
-    if (OP_AUDIO_MIX >= FUSE0) @compileError("wire opcode space grew into the fused range");
+    if (OP_AUDIO_LISTENER >= FUSE0) @compileError("wire opcode space grew into the fused range");
 }
 
 /// The 16 measured pairs, coverage-ordered (decode scans the table; a
@@ -995,8 +996,6 @@ pub const FUSE_PAIRS = [_]FusePair{
     .{ .a = OP_I2F, .b = OP_PUSH_POOL }, // 4.51%
     .{ .a = OP_I2F, .b = OP_PUSH_S8 }, // 4.44%
     .{ .a = OP_PUSH_POOL, .b = OP_ADD_F }, // 4.43%
-    .{ .a = OP_MUL_F, .b = OP_PUSH_POOL }, // 4.40%
-    .{ .a = OP_PUSH_POOL, .b = OP_SUB_F }, // 4.40%
 };
 comptime {
     // fused ops can never appear in the table (the peephole reads raw
@@ -1896,6 +1895,8 @@ pub const OP_AUDIO_PLAY: u8 = 0xF6;
 pub const OP_AUDIO_STOP: u8 = 0xF7;
 pub const OP_AUDIO_GAIN: u8 = 0xF8;
 pub const OP_AUDIO_MIX: u8 = 0xF9;
+pub const OP_AUDIO_PLAY_AT: u8 = 0xFA;
+pub const OP_AUDIO_LISTENER: u8 = 0xFB;
 
 /// v54: the family's single-source semantics. Every fn is pure and exact
 /// (deterministic integer math — no rounding, no UB: the divide guards
@@ -2176,6 +2177,8 @@ pub fn opName(op: u8) ?[]const u8 {
         OP_AUDIO_STOP => "AUDIO_STOP",
         OP_AUDIO_GAIN => "AUDIO_GAIN",
         OP_AUDIO_MIX => "AUDIO_MIX",
+        OP_AUDIO_PLAY_AT => "AUDIO_PLAY_AT",
+        OP_AUDIO_LISTENER => "AUDIO_LISTENER",
         OP_NOISE1 => "NOISE1",
         OP_NOISE2 => "NOISE2",
         OP_M_NEXT => "M_NEXT",

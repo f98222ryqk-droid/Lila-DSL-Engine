@@ -143,7 +143,7 @@ The generator is `compiler/build.rs`, a Cargo build script. It reads the
 spec and writes six tracked files (see the header of `compiler/build.rs:1`;
 rule R1 is "generated files land at tracked source paths"):
 
-- `compiler/src/gen_opcodes.rs` — 250 `OP_*` constants, `sig()` `:296`,
+- `compiler/src/gen_opcodes.rs` — 252 `OP_*` constants, `sig()` `:296`,
   `opname()` `:532`.
 - `compiler/src/gen_spec_registry.rs` — render prim kinds, wire bytes,
   solver routing, limits.
@@ -157,16 +157,17 @@ To change or add an opcode: edit the spec, run `cargo build` in
 `runtime/src/vm.zig` dispatch arm and, when the tier needs it, the AOT arm
 in `compiler/src/opt/cbackend.rs`. The generated gates name a missing arm.
 
-The wire space runs `0x00`..`0xF9`. Codes `0x75`, `0x9B`..`0x9F` and
+The wire space runs `0x00`..`0xFB`. Codes `0x75`, `0x9B`..`0x9F` and
 `0xE6`..`0xEF` are unused. Slice C1 added `STR_SET`/`STR_APPEND`/
 `STR_CLEAR`/`STR_INT` at `0xF0`..`0xF3` (stack form, tier all, no
 operands, so the loader default decodes them unchanged). Slice D1 took
 `0xF4`..`0xF9` for `AUDIO_RESET`/`AUDIO_LOAD`/`AUDIO_PLAY`/`AUDIO_STOP`/
-`AUDIO_GAIN`/`AUDIO_MIX` (same stack form, tier all). `0xFA`..`0xFF`
-belong to the interpreter's private fused pair ops and never appear in a
-cart: `FUSE0` moved from `0xF4` to `0xFA` and `FUSE_PAIRS` shrank from 12
-to 6 entries (the last six pairs were dropped; wire bytes below `0xFA`
-are unchanged).
+`AUDIO_GAIN`/`AUDIO_MIX` (same stack form, tier all). Slice D2 took
+`0xFA`/`0xFB` for `AUDIO_PLAY_AT`/`AUDIO_LISTENER` (same stack form, tier
+all). `0xFC`..`0xFF` belong to the interpreter's private fused pair ops
+and never appear in a cart: `FUSE0` moved from `0xFA` to `0xFC` and
+`FUSE_PAIRS` shrank from 6 to 4 entries (the last two pairs were dropped;
+wire bytes below `0xFC` are unchanged).
 
 ---
 
@@ -301,8 +302,8 @@ Public entry points: `resetVm` `:174`, `call_fn` `:246`, `run` `:251`,
 ### The decode cache and fused pairs
 
 `decodeCode` (`core.zig:1030`) copies every slot verbatim, then runs a
-peephole over 6 measured opcode pairs (`FUSE_PAIRS`, `core.zig:993`,
-`FUSE0 = 0xFA` at `core.zig:983`, lookup `fuseIndex` `:1019`). The first op
+peephole over 4 measured opcode pairs (`FUSE_PAIRS`, `core.zig:993`,
+`FUSE0 = 0xFC` at `core.zig:983`, lookup `fuseIndex` `:1019`). The first op
 of a pair becomes `FUSE0 + k`; the second slot keeps its verbatim decode, so
 a jump into the middle of a pair still lands on valid code. Fused ops exist
 only in the cache. The wire bytes, the disassembler and the AOT backends
@@ -669,6 +670,23 @@ then for each UI entity:
   are the two teeth. Demo pins WAV SHA-256
   `1989406712026fd48492fa855f19df647e0f13fe7c32709acc17aace08bea3d0`,
   state hash `0xB8A9F9FD16B9D481`, and measures pure mix ~1.20 ms/s.
+- Slice D2 (`demo/audio_spatial.lila`, `scripts/test_audio_spatial.sh` /
+  `scripts/check_audio_spatial.py`) adds spatial playback on the D1 mixer:
+  `AUDIO_LISTENER` 0xFB sets position + forward/right vectors (default 0,
+  +Z, +X keeps D1 identical); `AUDIO_PLAY_AT` 0xFA places a voice at Q24.8
+  world position with optional phys3d ray occlusion. Per active voice per
+  `d1Mix` block: inverse distance gain (reference 1.0, max 8.0, clamp
+  0..256), pan from normalized voice direction dot listener right added to
+  base pan and clamped [-256,256], occlusion hit factor 0.25 via
+  `phys.rayCast` (physics module untouched). Integer/fixed point; shared
+  `lila_audio_*` leaves across interp/AOT C/LLVM/wasm. D2 capture is 88,200
+  stereo frames; runner `--play-audio` streams 512-frame blocks to ALSA via
+  dynamic `libasound.so.2` with WAV fallback, kept out of gates. Pins: WAV
+  SHA-256 `24f9ab94d72da77d65d45f1e04db4de62ddc8a6b441aaaf9237a43b8f054c7dc`
+  (unoccluded `7d1df043dde87d83507c5f19ca39e324f74817a74459d67d6a9d905c6852ab61`),
+  state `0x7B844D212082482B`; balance flips at frames 32 and 70/71, curve
+  error 0, occluded quieter 119/119; positional vs plain cost +25.3 us/s
+  (~+2.8%, medians 925.9 vs 900.6 us/s over 9 runs).
 - Slice C3 (`demo/phys3d_carhud.lila`, `scripts/test_carhud.sh` /
   `scripts/check_carhud_fb.py`) puts the label system on the moving A5
   car scene: three `label_screen: true` HUD lines (`Speed NNN` from body

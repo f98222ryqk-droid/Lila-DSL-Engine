@@ -1055,6 +1055,13 @@ impl<'a> Gen<'a> {
                 self.instrs.push(Instr::new(OP_AUDIO_RESET));
                 Ok(())
             }
+            Stmt::AudioListener(args) => {
+                // D2: positions stay raw Q24.8 cells and vectors raw Q8.8 cells
+                // (fixed literals 1.0 = 256; ints are already raw).
+                for a in args { self.gen_expr(a, env, f, refs)?; }
+                self.instrs.push(Instr::new(OP_AUDIO_LISTENER));
+                Ok(())
+            }
             Stmt::AudioLoad { id, src, off, len, rate } => {
                 let sid = *self.arrs.get(&(GLOBAL_ENT, src.clone()))
                     .ok_or_else(|| crate::diag::internal(&format!("audio source array {} missing", src)))?;
@@ -2744,6 +2751,12 @@ impl<'a> Gen<'a> {
                             if t == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
                         }
                         self.instrs.push(Instr::new(OP_AUDIO_PLAY));
+                        Ok(VT::Int)
+                    }
+                    "audio_play_at" => {
+                        // D2: x/y/z and vectors are raw Q24.8/Q8.8 cells.
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::new(OP_AUDIO_PLAY_AT));
                         Ok(VT::Int)
                     }
                     // A2: 3D collision world expression queries

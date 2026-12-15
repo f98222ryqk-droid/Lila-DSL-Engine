@@ -116,6 +116,10 @@ echo "  carhud ok (3 frames pinned, speed matches physics, 2x warning conditiona
 ZIG="$ZIG" bash scripts/test_audio.sh >/tmp/audio_verify.log 2>&1 \
   || { tail -20 /tmp/audio_verify.log; die "audio mixer gate"; }
 echo "  audio ok (44100-frame stereo WAV pinned, RMS/pan/loop/ramp facts, interp+AOT C+LLVM+wasm byte-identical, 2 teeth, cost + sizes reported)"
+# D2: spatial audio + live playback path
+ZIG="$ZIG" bash scripts/test_audio_spatial.sh >/tmp/audio_spatial_verify.log 2>&1 \
+  || { tail -20 /tmp/audio_spatial_verify.log; die "spatial audio gate"; }
+echo "  audio_spatial ok (88200-frame WAV pinned, pan flips, attenuation curve, occlusion, interp+AOT C+LLVM+wasm byte-identical, 2 teeth, positional-vs-plain cost reported)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )

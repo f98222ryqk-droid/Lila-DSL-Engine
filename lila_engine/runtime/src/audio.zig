@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const c = @import("core.zig");
+const phys = @import("phys3d.zig");
 
 pub const SR: u32 = 44100;
 pub const BLOCK: u32 = 248; // samples per half-block (124B nibbles)
@@ -579,8 +580,12 @@ pub const MAX_SAMPLES: usize = 8;
 pub const SAMPLE_CAP: usize = 8192;
 pub const SAMPLE_BYTES: usize = MAX_SAMPLES * SAMPLE_CAP; // 65,536
 pub const OUT_CAP: u32 = 44100;
+pub const D2_CAP: u32 = 88200;
 pub const RAMP_LEN: i32 = 64;
 pub const OUT_RATE: u32 = 44100;
+pub const REF_RAW: i32 = 256; // 1.0 world in Q24.8
+pub const MAX_RAW: i32 = 2048; // 8.0 world in Q24.8
+pub const OCCLUDED_Q8: i32 = 64; // occluded gain factor 0.25 (Q8.8)
 
 pub const Voice = struct {
     alive: bool = false,
@@ -612,11 +617,46 @@ var d1_out_r: [OUT_CAP]i16 = [_]i16{0} ** OUT_CAP;
 var d1_master: i32 = 256;
 var d1_frames: u32 = 0;
 
-/// Gate teeth (runner --corrupt-audio-gain / --corrupt-audio-loop).
+// ---- Slice D2 spatial state (additive; outside c.mem, never hashed) ----
+pub const PosInfo = struct {
+    active: bool = false,
+    occlude: bool = false,
+    x: i32 = 0,
+    y: i32 = 0,
+    z: i32 = 0,
+};
+
+pub const Listener = struct {
+    x: i32 = 0,
+    y: i32 = 0,
+    z: i32 = 0,
+    fx: i32 = 0,
+    fy: i32 = 0,
+    fz: i32 = 256,
+    rx: i32 = 256,
+    ry: i32 = 0,
+    rz: i32 = 0,
+};
+
+var d2_pos: [MAX_VOICES]PosInfo = [_]PosInfo{.{}} ** MAX_VOICES;
+var d2_listener: Listener = .{};
+// Full D2 capture: 2 seconds (88200 frames). The legacy first 44100 frames
+// remain mirrored into d1_out_l/r so the D1 WAV/size pins stay exact.
+var d2_out_l: [D2_CAP]i16 = [_]i16{0} ** D2_CAP;
+var d2_out_r: [D2_CAP]i16 = [_]i16{0} ** D2_CAP;
+var d2_frames: u32 = 0;
+
+/// Gate teeth (D1: --corrupt-audio-gain / --corrupt-audio-loop; D2:
+/// --corrupt-audio-listener-right / --corrupt-audio-atten).
 pub var corrupt_gain: bool = false;
 pub var corrupt_loop: bool = false;
+pub var corrupt_listener_right: bool = false;
+pub var corrupt_atten_clamp: bool = false;
+pub var disable_occlusion: bool = false;
 pub var sabotage_gain_landed: bool = false;
 pub var sabotage_loop_landed: bool = false;
+pub var sabotage_listener_right_landed: bool = false;
+pub var sabotage_atten_landed: bool = false;
 
 fn clampI32(v: i64, lo: i64, hi: i64) i32 {
     if (v < lo) return @intCast(lo);
@@ -633,8 +673,167 @@ pub fn d1Reset() void {
     d1_out_r = [_]i16{0} ** OUT_CAP;
     d1_master = 256;
     d1_frames = 0;
+    d2_pos = [_]PosInfo{.{}} ** MAX_VOICES;
+    d2_listener = .{};
+    d2_out_l = [_]i16{0} ** D2_CAP;
+    d2_out_r = [_]i16{0} ** D2_CAP;
+    d2_frames = 0;
     sabotage_gain_landed = false;
     sabotage_loop_landed = false;
+    sabotage_listener_right_landed = false;
+    sabotage_atten_landed = false;
+}
+
+pub fn d2OutL() []i16 {
+    return d2_out_l[0..];
+}
+
+pub fn d2OutR() []i16 {
+    return d2_out_r[0..];
+}
+
+pub fn d2OutFrames() u32 {
+    return d2_frames;
+}
+
+pub fn d2CaptureBytes() usize {
+    return D2_CAP * 4;
+}
+
+fn isqrtU64(v: u64) u64 {
+    if (v == 0) return 0;
+    var bit: u64 = @as(u64, 1) << 62;
+    while (bit > v) bit >>= 2;
+    var rem: u64 = v;
+    var res: u64 = 0;
+    while (bit != 0) {
+        if (rem >= res + bit) {
+            rem -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return res;
+}
+
+/// Distance in Q24.8 raw world units (floor integer sqrt of the squared
+/// Q24.8 deltas). Deterministic integer math shared by every tier.
+pub fn d2DistRaw(x: i32, y: i32, z: i32, lx: i32, ly: i32, lz: i32) i64 {
+    const dx = @as(i64, x) - @as(i64, lx);
+    const dy = @as(i64, y) - @as(i64, ly);
+    const dz = @as(i64, z) - @as(i64, lz);
+    const sq: u64 = @intCast(dx * dx + dy * dy + dz * dz);
+    return @intCast(isqrtU64(sq));
+}
+
+/// Stated attenuation curve (Q8.8, 256 = unity), inverse with reference
+/// distance REF_RAW = 1.0 world and max distance MAX_RAW = 8.0 world:
+///   d <= REF: 256
+///   d >= MAX: 0
+///   else: trunc(REF * (MAX - d) * 256 / (d * (MAX - REF))), clamped 0..256
+/// Exact unit-test values: d=0/128/256 -> 256; 512 -> 109; 1024 -> 36;
+/// 2048/4096 -> 0.
+pub fn d2AttenQ8(dist_raw: i64) i32 {
+    if (corrupt_atten_clamp) {
+        // SABOTAGE: bypass both clamps (gain can exceed unity).
+        if (dist_raw <= 0) return 256;
+        const num = @as(i64, REF_RAW) * (@as(i64, MAX_RAW) - dist_raw) * 256;
+        const den = dist_raw * (@as(i64, MAX_RAW) - @as(i64, REF_RAW));
+        return clampI32(@divTrunc(num, den), -4096, 4096);
+    }
+    if (dist_raw <= REF_RAW) return 256;
+    if (dist_raw >= MAX_RAW) return 0;
+    const num = @as(i64, REF_RAW) * (@as(i64, MAX_RAW) - dist_raw) * 256;
+    const den = dist_raw * (@as(i64, MAX_RAW) - @as(i64, REF_RAW));
+    return clampI32(@divTrunc(num, den), 0, 256);
+}
+
+/// Pan contribution from the voice direction dotted with the listener right
+/// vector. Positions are Q24.8; right is Q8.8 (256 = 1.0). Direction is
+/// normalized to Q8.8 per axis (truncating), dotted in Q16.16, then truncated
+/// back to Q8.8 and clamped [-256,256].
+pub fn d2PanDotQ8(lx: i32, ly: i32, lz: i32, sx: i32, sy: i32, sz: i32, rx: i32, ry: i32, rz: i32, dist_raw: i64) i32 {
+    if (dist_raw <= 0) return 0;
+    const dx = @as(i64, sx) - @as(i64, lx);
+    const dy = @as(i64, sy) - @as(i64, ly);
+    const dz = @as(i64, sz) - @as(i64, lz);
+    const dirx = clampI32(@divTrunc(dx * 256, dist_raw), -256, 256);
+    const diry = clampI32(@divTrunc(dy * 256, dist_raw), -256, 256);
+    const dirz = clampI32(@divTrunc(dz * 256, dist_raw), -256, 256);
+    const dot = @as(i64, dirx) * @as(i64, rx) + @as(i64, diry) * @as(i64, ry) + @as(i64, dirz) * @as(i64, rz);
+    return clampI32(@divTrunc(dot, 256), -256, 256);
+}
+
+/// Combine the voice's base pan with the spatial pan, clamped [-256,256].
+pub fn d2PanTotal(base_pan: i32, pan_dot: i32) i32 {
+    return clampI32(@as(i64, base_pan) + @as(i64, pan_dot), -256, 256);
+}
+
+/// Occlusion factor (Q8.8): 64 (0.25) when an occluding ray hit applies,
+/// otherwise 256 (1.0).
+pub fn d2OcclusionQ8(occlude: bool, hit: bool) i32 {
+    if (!occlude or !hit or disable_occlusion) return 256;
+    return OCCLUDED_Q8;
+}
+
+/// Existing phys3d ray path (same rayCast PHYS_RAY calls): listener -> voice.
+fn d2RayHits(lx: i32, ly: i32, lz: i32, sx: i32, sy: i32, sz: i32) bool {
+    @setFloatMode(.strict);
+    const inv: f32 = 1.0 / 256.0;
+    const dx = @as(f32, @floatFromInt(@as(i64, sx) - @as(i64, lx))) * inv;
+    const dy = @as(f32, @floatFromInt(@as(i64, sy) - @as(i64, ly))) * inv;
+    const dz = @as(f32, @floatFromInt(@as(i64, sz) - @as(i64, lz))) * inv;
+    const len2 = dx * dx + dy * dy + dz * dz;
+    if (!(len2 > 0.0)) return false;
+    const dist = @sqrt(len2);
+    const d = phys.vec3(dx / dist, dy / dist, dz / dist);
+    const o = phys.vec3(
+        @as(f32, @floatFromInt(lx)) * inv,
+        @as(f32, @floatFromInt(ly)) * inv,
+        @as(f32, @floatFromInt(lz)) * inv,
+    );
+    return phys.rayCast(o, d, dist) != null;
+}
+
+/// Set the listener (opcode AUDIO_LISTENER). Position Q24.8 raw, forward and
+/// right Q8.8 raw (256 = 1.0). Default is pos 0, forward +Z, right +X.
+pub fn d2SetListener(px: i32, py: i32, pz: i32, fx: i32, fy: i32, fz: i32, rx: i32, ry: i32, rz: i32) void {
+    d2_listener = .{
+        .x = px,
+        .y = py,
+        .z = pz,
+        .fx = clampI32(fx, -256, 256),
+        .fy = clampI32(fy, -256, 256),
+        .fz = clampI32(fz, -256, 256),
+        .rx = clampI32(rx, -256, 256),
+        .ry = clampI32(ry, -256, 256),
+        .rz = clampI32(rz, -256, 256),
+    };
+}
+
+/// Start a positional voice (opcode AUDIO_PLAY_AT). Position is Q24.8 raw;
+/// occlude != 0 enables the phys3d occlusion ray test.
+pub fn d2PlayAt(sample: i32, gain: i32, pan: i32, loop: i32, x: i32, y: i32, z: i32, occlude: i32) i32 {
+    const vi = d1Play(sample, gain, pan, loop);
+    if (vi < 0) return vi;
+    d2_pos[@intCast(vi)] = .{
+        .active = true,
+        .occlude = occlude != 0,
+        .x = x,
+        .y = y,
+        .z = z,
+    };
+    return vi;
+}
+
+pub fn d2Listener() Listener {
+    return d2_listener;
+}
+
+pub fn d2PosInfo(vi: usize) PosInfo {
+    return d2_pos[vi];
 }
 
 pub fn d1OutL() []i16 {
@@ -721,6 +920,7 @@ pub fn d1Play(sample: i32, gain: i32, pan: i32, loop: i32) i32 {
         .pos = 0,
         .step = (rate << 32) / OUT_RATE,
     };
+    d2_pos[vi] = .{};
     return @intCast(vi);
 }
 
@@ -785,11 +985,50 @@ fn d1VoiceFactor(pan: i32, left: bool) i64 {
 }
 
 /// Render `frames` stereo frames at 44,100 Hz into the capture buffer.
+/// Spatial attenuation, pan and occlusion are computed ONCE per active
+/// positional voice per mix block (one d1Mix call = one engine frame's
+/// AUDIO_MIX block), not per sample.
 pub fn d1Mix(frames: i32) void {
     if (frames <= 0) return;
     var n: u32 = @intCast(frames);
-    if (d1_frames >= OUT_CAP) return;
-    if (n > OUT_CAP - d1_frames) n = OUT_CAP - d1_frames;
+    if (d2_frames >= D2_CAP) return;
+    if (n > D2_CAP - d2_frames) n = D2_CAP - d2_frames;
+
+    var eff_gain: [MAX_VOICES]i32 = undefined;
+    var eff_pan: [MAX_VOICES]i32 = undefined;
+    {
+        var vi: usize = 0;
+        while (vi < MAX_VOICES) : (vi += 1) {
+            const v = &d1_voice[vi];
+            eff_gain[vi] = v.gain;
+            eff_pan[vi] = v.pan;
+            if (!v.alive) continue;
+            const p = d2_pos[vi];
+            if (!p.active) continue;
+            const dist_raw = d2DistRaw(p.x, p.y, p.z, d2_listener.x, d2_listener.y, d2_listener.z);
+            const att = d2AttenQ8(dist_raw);
+            if (corrupt_atten_clamp) sabotage_atten_landed = true;
+            var hit = false;
+            if (p.occlude and !disable_occlusion) {
+                hit = d2RayHits(d2_listener.x, d2_listener.y, d2_listener.z, p.x, p.y, p.z);
+            }
+            const occ = d2OcclusionQ8(p.occlude, hit);
+            var rx = d2_listener.rx;
+            var ry = d2_listener.ry;
+            var rz = d2_listener.rz;
+            if (corrupt_listener_right) {
+                sabotage_listener_right_landed = true;
+                rx = 0;
+                ry = 0;
+                rz = 0;
+            }
+            const pan_dot = d2PanDotQ8(d2_listener.x, d2_listener.y, d2_listener.z, p.x, p.y, p.z, rx, ry, rz, dist_raw);
+            eff_pan[vi] = d2PanTotal(v.pan, pan_dot);
+            const g = @divTrunc(@as(i64, v.gain) * @as(i64, att) * @as(i64, occ), 65536);
+            eff_gain[vi] = if (corrupt_atten_clamp) clampI32(g, -65536, 65536) else clampI32(g, 0, 256);
+        }
+    }
+
     var f: u32 = 0;
     while (f < n) : (f += 1) {
         var sum_l: i64 = 0;
@@ -801,9 +1040,9 @@ pub fn d1Mix(frames: i32) void {
             if (corrupt_gain) sabotage_gain_landed = true;
             const s16: i64 = d1SampleS16(v, v.pos);
             const env: i64 = v.env;
-            const lf = d1VoiceFactor(v.pan, true);
-            const rf = d1VoiceFactor(v.pan, false);
-            const base = s16 * @as(i64, v.gain) * env;
+            const lf = d1VoiceFactor(eff_pan[vi], true);
+            const rf = d1VoiceFactor(eff_pan[vi], false);
+            const base = s16 * @as(i64, eff_gain[vi]) * env;
             var cl: i64 = @divTrunc(base * lf, 4194304);
             var cr: i64 = @divTrunc(base * rf, 4194304);
             if (corrupt_gain) {
@@ -853,10 +1092,16 @@ pub fn d1Mix(frames: i32) void {
             out_l = @divTrunc(out_l * @as(i64, d1_master), 256);
             out_r = @divTrunc(out_r * @as(i64, d1_master), 256);
         }
-        d1_out_l[d1_frames + f] = d1Sat16(out_l);
-        d1_out_r[d1_frames + f] = d1Sat16(out_r);
+        const oi = d2_frames + f;
+        d2_out_l[oi] = d1Sat16(out_l);
+        d2_out_r[oi] = d1Sat16(out_r);
+        if (oi < OUT_CAP) {
+            d1_out_l[oi] = d1Sat16(out_l);
+            d1_out_r[oi] = d1Sat16(out_r);
+        }
     }
-    d1_frames += n;
+    d2_frames += n;
+    d1_frames = @min(d2_frames, OUT_CAP);
 }
 
 /// Fill three bench voices (a 22050 Hz one-shot left, an 11025 Hz one-shot
@@ -880,5 +1125,35 @@ pub fn d1BenchSeed() void {
     _ = d1Play(0, 256, -256, 0);
     _ = d1Play(1, 256, 256, 0);
     _ = d1Play(2, 256, 0, 1);
+}
+
+/// Rewind only the capture cursors for repeated bench seconds (lets one
+/// seeded voice be timed over several seconds without hitting D2_CAP).
+pub fn d2BenchRewind() void {
+    d1_frames = 0;
+    d2_frames = 0;
+}
+
+/// Seed one looping triangle voice for the D2 positional-vs-plain timing
+/// mode. Positional mode enables occlusion and installs one wall collider in
+/// the phys3d world (a deterministic hit for the ray path); plain mode is
+/// the same voice through D1 AUDIO_PLAY with no position.
+pub fn d2BenchSeed(positional: bool) void {
+    d1Reset();
+    var i: u32 = 0;
+    while (i < 1470) : (i += 1) {
+        const a: i32 = @intCast(i % 147);
+        const tri: i32 = if (a < 74) @divTrunc(a * 200, 73) - 100 else 100 - @divTrunc((a - 74) * 200, 73);
+        d1_pcm[0][i] = @bitCast(@as(i8, @intCast(tri)));
+    }
+    d1_len[0] = 1470;
+    d1_rate[0] = 44100;
+    if (positional) {
+        phys.reset();
+        phys.cartAddBox(phys.vec3(1.0, 0.25, 0.25), phys.vec3(0.1, 2.0, 2.0), .{ 1.0, 0.0, 0.0, 0.0 });
+        _ = d2PlayAt(0, 256, 0, 1, 512, 128, 128, 1);
+    } else {
+        _ = d1Play(0, 256, 0, 1);
+    }
 }
 

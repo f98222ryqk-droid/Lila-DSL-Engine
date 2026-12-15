@@ -3713,6 +3713,18 @@ impl Parser {
             self.expect(Tok::Semi)?;
             return Ok(Stmt::AudioReset);
         }
+        if self.is_kw("audio_listener") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let mut args = Vec::new();
+            for k in 0..9 {
+                if k > 0 { self.expect(Tok::Comma)?; }
+                args.push(self.parse_expr()?);
+            }
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::AudioListener(args));
+        }
         if self.is_kw("audio_load") && matches!(self.peek_at(1), Tok::LParen) {
             self.pos += 1;
             self.expect(Tok::LParen)?;

@@ -1922,6 +1922,21 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.w(&format!("call void @lila_audio_mix(i32 {})", p[0]));
             next
         }
+        OP_AUDIO_PLAY_AT => {
+            let p = e.popn(8); // occlude, z, y, x, loop, pan, gain, sample
+            let v = {
+                let t = e.v();
+                e.w(&format!("{} = call i32 @lila_audio_play_at(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", t, p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+                t
+            };
+            e.push(&v);
+            next
+        }
+        OP_AUDIO_LISTENER => {
+            let p = e.popn(9); // rz, ry, rx, fz, fy, fx, pz, py, px
+            e.w(&format!("call void @lila_audio_listener(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[8], p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+            next
+        }
         OP_MESH_TILE => {
             let p = e.popn(3); // repeat, tile, verts
             e.w(&format!("call void @lila_mesh_tile(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
@@ -2659,6 +2674,8 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare void @lila_audio_stop(i32)",
     "declare void @lila_audio_gain(i32, i32)",
     "declare void @lila_audio_mix(i32)",
+    "declare i32 @lila_audio_play_at(i32, i32, i32, i32, i32, i32, i32, i32)",
+    "declare void @lila_audio_listener(i32, i32, i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_phys_add_box(i32, i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_phys_add_sphere(i32, i32, i32, i32)",
     "declare void @lila_phys_add_capsule(i32, i32, i32, i32, i32, i32, i32)",

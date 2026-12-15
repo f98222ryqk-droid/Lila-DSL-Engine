@@ -1,0 +1,265 @@
+// demo/audio_spatial.lila — Slice D2: spatial audio in the 3D car scene.
+//
+// 320x240. Same car physics/HUD scene as demo/phys3d_carhud.lila (chassis,
+// four wheels, ground, ramp, step, wall, six loose boxes, drawq rows). Two
+// looping positional voices sit at fixed Q24.8 world points:
+//   source A at (-1.5, 0.5, 0.5): triangle period 147 (300 Hz), unoccluded
+//   source B at (+1.5, 0.5, 2.0): triangle period 245 (180 Hz), occluded by
+//       a wall collider at z=1.25 (`audio_play_at(..., occlude=1)`)
+// The listener/camera sweeps +X from -4.0 at +20 raw Q24.8 per frame over
+// 120 frames (right vector +X, forward +Z), so the camera passes A at frame
+// 32 and B at frame 70, and both pan/fade change per 735-sample mix block.
+// Exactly 5 periods of A and 3 of B fit in one 735-frame block, so each
+// 60 Hz block's bin 5 / bin 3 DFT isolates one voice's gain and pan.
+
+game { title: "AUDIO-SPATIAL"  width: 320  height: 240  wrap: false }
+
+render #scene {
+  prim box world (64);
+  prim sphere wheel (8);
+  max_prims: 96;
+  tile: 32;
+}
+
+entity Tag { x: fixed  y: fixed  vx: fixed  vy: fixed }
+entity Warn { x: fixed  y: fixed  vx: fixed  vy: fixed }
+
+text {
+  #speed: "Speed ",
+  #frame: "Frame ",
+  #warn: "Over Limit",
+  #box: "Box"
+}
+
+global {
+  arr fixed[64] raw
+  arr f32[16] fp
+  arr f32[16] fq
+  arr f32[24] wp
+  arr f32[24] wv
+  arr f32[24] wa
+  arr f32[40] ip
+  arr f32[24] ib
+  arr f32[16] rots
+  arr f32[16] mnt
+  arr fixed[40] dp
+  arr u32[1470] pcm_a
+  arr u32[1470] pcm_b
+  listener_x: fixed = 0.0
+  camx: fixed = 0.0
+  camy: fixed = 0.0
+  camz: fixed = 0.0
+  offy: fixed = 0.0
+  offz: fixed = 0.0
+  frame: u16 = 0
+  speed_kmh: u16 = 0
+  warn_on: u16 = 0
+}
+
+fn init() {
+  quat_aa(rots, 0, 0.0, 0.0, 0.0, ang(0));
+  quat_aa(rots, 4, 1.0, 0.0, 0.0, ang(3982));
+  phys_reset();
+  phys_gravity(0.0f, -9.8f, 0.0f);
+  phys_add_box(0.0f, -0.5f, 0.0f, 40.0f, 0.5f, 40.0f, rots, 0);
+  phys_add_box(0.0f, 0.283f, -8.5f, 2.5f, 0.10f, 2.2f, rots, 4);
+  phys_add_box(0.0f, 0.4f, -5.8f, 3.5f, 0.4f, 0.6f, rots, 0);
+  phys_add_box(0.0f, 1.5f, 4.2f, 8.0f, 1.5f, 0.3f, rots, 0);
+  // D2 occlusion wall between the listener path (z=0) and source B (z=2).
+  phys_add_box(0.0f, 0.5f, 1.25f, 12.0f, 1.0f, 0.1f, rots, 0);
+  mnt[0] = 1.30f;  mnt[1] = -0.15f; mnt[2] = 1.25f;
+  mnt[3] = -1.30f; mnt[4] = -0.15f; mnt[5] = 1.25f;
+  mnt[6] = 1.30f;  mnt[7] = -0.15f; mnt[8] = -1.25f;
+  mnt[9] = -1.30f; mnt[10] = -0.15f; mnt[11] = -1.25f;
+  let ch = phys_add_body(0.0f, 0.70f, -15.0f, 0.9f, 0.25f, 1.8f, rots, 0, 1200.0f, 0.0f, 0.6f);
+  let w1 = phys_add_body(1.30f, 0.35f, -13.75f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w2 = phys_add_body(-1.30f, 0.35f, -13.75f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w3 = phys_add_body(1.30f, 0.35f, -16.25f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w4 = phys_add_body(-1.30f, 0.35f, -16.25f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let x0 = phys_add_body(0.45f, 0.30f, -12.7f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x1 = phys_add_body(-0.45f, 0.30f, -12.7f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x2 = phys_add_body(0.45f, 0.30f, -12.1f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x3 = phys_add_body(-0.45f, 0.30f, -12.1f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x4 = phys_add_body(0.45f, 0.30f, -11.5f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x5 = phys_add_body(-0.45f, 0.30f, -11.5f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  for (k: 0..6) {
+    phys_get_body_pos(5 + k, ib, k * 3);
+  }
+  // D2 samples: signed 8-bit mono triangles stored in the low byte of each
+  // u32 cell; 1470-sample loops (10 cycles of 147 / 6 cycles of 245).
+  for (i: 0..1470) {
+    let a = i % 147;
+    let va = -100 + (a * 200) / 73;
+    if (a >= 74) { va = 100 - ((a - 74) * 200) / 73; }
+    pcm_a[i] = (va + 256) & 255;
+    let b = i % 245;
+    let vb = -100 + (b * 200) / 122;
+    if (b >= 123) { vb = 100 - ((b - 123) * 200) / 122; }
+    pcm_b[i] = (vb + 256) & 255;
+  }
+  audio_reset();
+  audio_load(0, pcm_a, 0, 1470, 44100);
+  audio_load(1, pcm_b, 0, 1470, 44100);
+  audio_gain(-1, 256);
+  let va = audio_play_at(0, 256, 0, 1, -384, 128, 128, 0);
+  let vb = audio_play_at(1, 256, 0, 1, 384, 128, 512, 1);
+  listener_x = -4.0;
+  // Touch SRAM once at init so the dual-pass AOT diff harness (which resets
+  // SRAM bytes but keeps module scalars) sees a clean dirty page at frame 0.
+  save(20, frame);
+  spawn Tag { x: 8.0, y: 8.0, vx: 0.0, vy: 0.0, label_str: 0, label_screen: true };
+  spawn Tag { x: 8.0, y: 22.0, vx: 0.0, vy: 0.0, label_str: 1, label_screen: true };
+  spawn Tag { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, label: #box };
+}
+
+fn wheel(i: u8) {
+  let id = 1 + i;
+  phys_get_body_pos(id, wp, 0);
+  phys_get_body_vel(id, wv, 0);
+  let ux = mnt[i * 3]; let uy = mnt[i * 3 + 1]; let uz = mnt[i * 3 + 2];
+  let qx = fq[0]; let qy = fq[1]; let qz = fq[2]; let qw = fq[3];
+  let tx = 2.0f * (qy * uz - qz * uy);
+  let ty = 2.0f * (qz * ux - qx * uz);
+  let tz = 2.0f * (qx * uy - qy * ux);
+  let rx = ux + qw * tx + (qy * tz - qz * ty);
+  let ry = uy + qw * ty + (qz * tx - qx * tz);
+  let rz = uz + qw * tz + (qx * ty - qy * tx);
+  let mx = fp[0] + rx; let my = fp[1] + ry; let mz = fp[2] + rz;
+  let mvx = fp[3] + fp[7] * rz - fp[8] * ry;
+  let mvy = fp[4] + fp[8] * rx - fp[6] * rz;
+  let mvz = fp[5] + fp[6] * ry - fp[7] * rx;
+  let d = phys_ray(mx, my, mz, 0.0f, -1.0f, 0.0f, 0.6f);
+  let f = 0.0f;
+  if (d >= 0.0f) {
+    let comp = 0.55f - d;
+    if (comp < 0.0f) { comp = 0.0f; }
+    f = 80000.0f * comp + 4500.0f * (wv[1] - mvy);
+  }
+  if (f < 0.0f) { f = 0.0f; }
+  if (f > 14000.0f) { f = 14000.0f; }
+  let j = f * 0.016666668f;
+  if (j > 0.0f) {
+    apply_impulse(0, 0.0f, j, 0.0f, mx, my, mz);
+    apply_impulse(id, 0.0f, -j, 0.0f, wp[0], wp[1], wp[2]);
+  }
+  let ax = 25.0f * ((mvx + 12.0f * (mx - wp[0])) - wv[0]) * 0.5f;
+  let az = 25.0f * ((mvz + 12.0f * (mz - wp[2])) - wv[2]) * 0.5f;
+  apply_impulse(id, ax, 0.0f, az, wp[0], wp[1], wp[2]);
+  apply_impulse(0, -ax, 0.0f, -az, mx, my, mz);
+}
+
+fn control() {
+  let cwy = fp[7];
+  if (frame <= 120) {
+    apply_torque_impulse(3, 18.0f, 0.0f, 0.0f);
+    apply_torque_impulse(4, 18.0f, 0.0f, 0.0f);
+  } else if (frame <= 170) {
+    get_ang_vel(1, wa, 0);
+    set_ang_vel(1, wa[0], 4.0f, wa[2]);
+    get_ang_vel(2, wa, 3);
+    set_ang_vel(2, wa[3], 4.0f, wa[5]);
+    apply_torque_impulse(0, 0.0f, 600.0f * (1.0f - cwy), 0.0f);
+    let fx = 2.0f * (fq[3] * fq[1] + fq[2] * fq[0]);
+    let fz = 1.0f - 2.0f * (fq[0] * fq[0] + fq[1] * fq[1]);
+    let sp = fsqrt(fp[3] * fp[3] + fp[5] * fp[5]);
+    apply_impulse(0, 1200.0f * 0.5f * (sp * fx - fp[3]), 0.0f, 1200.0f * 0.5f * (sp * fz - fp[5]), fp[0], fp[1], fp[2]);
+  } else if (frame <= 240) {
+    get_ang_vel(1, wa, 0);
+    set_ang_vel(1, wa[0], 0.0f, wa[2]);
+    get_ang_vel(2, wa, 3);
+    set_ang_vel(2, wa[3], 0.0f, wa[5]);
+    apply_torque_impulse(0, 0.0f, -600.0f * cwy, 0.0f);
+  } else if (frame <= 300) {
+    get_ang_vel(1, wa, 0);
+    set_ang_vel(1, 0.0f, 0.0f, 0.0f);
+    get_ang_vel(2, wa, 0);
+    set_ang_vel(2, 0.0f, 0.0f, 0.0f);
+    get_ang_vel(3, wa, 0);
+    set_ang_vel(3, 0.0f, 0.0f, 0.0f);
+    get_ang_vel(4, wa, 0);
+    set_ang_vel(4, 0.0f, 0.0f, 0.0f);
+    apply_torque_impulse(0, 0.0f, -600.0f * cwy, 0.0f);
+  }
+}
+
+fn update() {
+  frame += 1;
+  phys_get_body_pos(0, fp, 0);
+  phys_get_body_vel(0, fp, 3);
+  get_ang_vel(0, fp, 6);
+  get_rot(0, fq, 0);
+  for (i: 0..4) {
+    call wheel(i);
+  }
+  call control();
+  let c = phys_step(0.016666668f);
+  phys_get_body_pos(0, fp, 0);
+  phys_get_body_vel(0, fp, 3);
+  let sp = fsqrt(fp[3] * fp[3] + fp[5] * fp[5]);
+  speed_kmh = int(sp * 3.6f);
+
+  str_clear(0);
+  str_set(0, #speed);
+  str_int(0, speed_kmh, 6, 3);
+  str_clear(1);
+  str_set(1, #frame);
+  str_int(1, frame, 6, 3);
+
+  if (speed_kmh > 20) {
+    if (warn_on == 0) {
+      spawn Warn { x: 8.0, y: 40.0, vx: 0.0, vy: 0.0, label: #warn, label_scale: 2, label_screen: true };
+      warn_on = 1;
+    }
+  }
+
+  if (frame == 60) {
+    save(0, fp[3]); save(1, fp[5]); save(2, sp);
+  }
+  if (frame == 120) {
+    save(3, fp[3]); save(4, fp[5]); save(5, sp);
+  }
+  if (frame == 300) {
+    save(6, fp[3]); save(7, fp[5]); save(8, sp);
+  }
+
+  for (b: 0..11) {
+    phys_get_body_pos(b, ip, b * 3);
+  }
+  for (b: 0..11) {
+    dp[b * 3] = fixed(ip[b * 3]);
+    dp[b * 3 + 1] = fixed(ip[b * 3 + 1]);
+    dp[b * 3 + 2] = fixed(ip[b * 3 + 2]);
+  }
+  // D2: listener = scripted camera sweeping past the two fixed sources.
+  audio_listener(listener_x, 0.5, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0);
+  audio_mix(735);
+  camx = listener_x;
+  camy = 0.5;
+  camz = 0.0;
+  offy = camy - camz;
+  offz = camz - camy;
+  cam3(camx, camy, camz, 0, 0);
+  listener_x = listener_x + fixed(0.078125f);
+}
+
+fn update(e: Warn) {
+  if (speed_kmh <= 20) {
+    kill(e);
+    warn_on = 0;
+  }
+}
+
+fn draw() {
+  drawq(#world, 0.0, -40.0 + offy, 0.0 + offz, 40.0, 0, 0x202830FF);
+  drawq(#world, 0.0, 0.25 + offy, -8.5 + offz, 0.5, 0, 0x805030FF);
+  drawq(#world, 0.0, 0.4 + offy, -5.8 + offz, 0.4, 0, 0x606870FF);
+  drawq(#world, 0.0, 1.5 + offy, 4.2 + offz, 1.5, 0, 0x803030FF);
+  drawq(#world, 0.0, 0.3 + offy, 0.0 + offz, 0.3, 0, 0x30A050FF);
+  for (k: 0..6) {
+    drawq(#world, dp[15 + k * 3], dp[16 + k * 3] + offy, dp[17 + k * 3] + offz, 0.28, 0, 0x805030FF);
+  }
+  drawq(#world, dp[0], dp[1] + offy, dp[2] + offz, 0.85, 0, 0x3080C0FF);
+  for (j: 0..4) {
+    drawq(#wheel, dp[3 + j * 3], dp[4 + j * 3] + offy, dp[5 + j * 3] + offz, 0.35, 0, 0x202020FF);
+  }
+}

@@ -475,8 +475,7 @@ inline fn stepFast() void {
         c.FUSE0 + 1 => { hI2F(); hPushPool(di.c); st().pc = next + 1; return; },
         c.FUSE0 + 2 => { hI2F(); hPushS8(di.c); st().pc = next + 1; return; },
         c.FUSE0 + 3 => { hPushPool(di.a); hAdd(); st().pc = next + 1; return; },
-        c.FUSE0 + 4 => { hMulF(); hPushPool(di.c); st().pc = next + 1; return; },
-        c.FUSE0 + 5 => { hPushPool(di.a); hSub(); st().pc = next + 1; return; },
+
 
         // dispatch owns st().pc completely: its fall-through tail stores
         // next, and its early-return arms (RET / CALL_FN / jumps / ...) set
@@ -835,6 +834,29 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
         c.OP_AUDIO_MIX => {
             const frames = pop();
             aot_bridge.lila_audio_mix(frames);
+        },
+        c.OP_AUDIO_PLAY_AT => {
+            const occlude = pop();
+            const z = pop();
+            const y = pop();
+            const x = pop();
+            const loop = pop();
+            const pan = pop();
+            const gain = pop();
+            const sample = pop();
+            push(aot_bridge.lila_audio_play_at(sample, gain, pan, loop, x, y, z, occlude));
+        },
+        c.OP_AUDIO_LISTENER => {
+            const rz = pop();
+            const ry = pop();
+            const rx = pop();
+            const fz = pop();
+            const fy = pop();
+            const fx = pop();
+            const pz = pop();
+            const py = pop();
+            const px = pop();
+            aot_bridge.lila_audio_listener(px, py, pz, fx, fy, fz, rx, ry, rz);
         },
         c.OP_PUSH_S8 => hPushS8(a),
         c.OP_PUSH_POOL => hPushPool(a),

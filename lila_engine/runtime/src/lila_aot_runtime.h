@@ -217,6 +217,8 @@ int32_t lila_audio_play(int32_t sample, int32_t gain, int32_t pan, int32_t loop)
 void    lila_audio_stop(int32_t voice);
 void    lila_audio_gain(int32_t voice, int32_t gain);
 void    lila_audio_mix(int32_t frames);
+int32_t lila_audio_play_at(int32_t sample, int32_t gain, int32_t pan, int32_t loop, int32_t x, int32_t y, int32_t z, int32_t occlude);
+void    lila_audio_listener(int32_t px, int32_t py, int32_t pz, int32_t fx, int32_t fy, int32_t fz, int32_t rx, int32_t ry, int32_t rz);
 void    lila_phys_add_box(int32_t cx, int32_t cy, int32_t cz, int32_t hx, int32_t hy, int32_t hz, int32_t q, int32_t qoff);
 void    lila_phys_add_sphere(int32_t cx, int32_t cy, int32_t cz, int32_t r);
 void    lila_phys_add_capsule(int32_t ax, int32_t ay, int32_t az, int32_t bx, int32_t by, int32_t bz, int32_t r);

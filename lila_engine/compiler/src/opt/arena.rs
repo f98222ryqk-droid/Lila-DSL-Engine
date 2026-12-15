@@ -281,11 +281,12 @@ fn walk_stmts(
             // v20 signals: emit fires handlers (transitively arbitrary) —
             // mark a synthetic write so callers treat it as wide traffic
             Stmt::DrawNumZ(..) => {} // draw-pass presentation (like DrawNum)
-            Stmt::AudioReset | Stmt::AudioStop(..) | Stmt::AudioGain(..) | Stmt::AudioMix(..) => {
+            Stmt::AudioReset | Stmt::AudioListener(..) | Stmt::AudioStop(..) | Stmt::AudioGain(..) | Stmt::AudioMix(..) => {
                 writes.insert("audio:mixer".to_string());
                 match st {
                     Stmt::AudioStop(e) | Stmt::AudioMix(e) => walk_expr(e, ctx, params, reads),
                     Stmt::AudioGain(a, b) => { walk_expr(a, ctx, params, reads); walk_expr(b, ctx, params, reads); }
+                    Stmt::AudioListener(args) => { for e in args { walk_expr(e, ctx, params, reads); } }
                     _ => {}
                 }
             }
@@ -868,7 +869,7 @@ impl<'a> RwAnalyzer<'a> {
             // Slice C1 dynamic strings + A2 collision world: module state
             // outside c.mem — impure for parallel grouping like other services
             | Stmt::StrSet(..) | Stmt::StrAppend(..) | Stmt::StrClear(_) | Stmt::StrInt(..)
-            | Stmt::AudioReset | Stmt::AudioLoad { .. } | Stmt::AudioStop(..)
+            | Stmt::AudioReset | Stmt::AudioListener(..) | Stmt::AudioLoad { .. } | Stmt::AudioStop(..)
             | Stmt::AudioGain(..) | Stmt::AudioMix(..)
             | Stmt::PhysReset | Stmt::PhysAddBox { .. } | Stmt::PhysAddSphere { .. }
             | Stmt::PhysAddCapsule { .. } | Stmt::PhysHit { .. } | Stmt::PhysRayHit { .. }

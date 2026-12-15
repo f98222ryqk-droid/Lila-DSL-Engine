@@ -446,6 +446,9 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
                 if let Some(fe) = filter { walk_expr_for_tier1(fe, found); }
             }
             Stmt::AudioReset => {}
+            Stmt::AudioListener(args) => {
+                for e in args { walk_expr_for_tier1(e, found); }
+            }
             Stmt::AudioLoad { id, off, len, rate, .. } => {
                 for e in [id, off, len, rate] { walk_expr_for_tier1(e, found); }
             }

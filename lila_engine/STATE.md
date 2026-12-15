@@ -2686,3 +2686,74 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   test_wasm_diff ALL GREEN (28 checks, 18 carts, 540 chain samples + movie).
   Known checkout gaps unchanged: `build_engine.sh --test` needs missing
   `runtime/src/test_*.zig`; `freeze_goldens.sh --check` reports no manifest.
+
+## D2 — spatial audio and live playback (2026-12-15)
+
+- Additive on D1: listener state (position Q24.8 raw; forward/right vectors
+  Q8.8 raw, 256 = 1.0) through new `AUDIO_LISTENER` opcode 0xFB; default
+  listener is pos 0, forward +Z `(0,0,256)`, right +X `(256,0,0)` and leaves
+  every non-positional D1 voice byte-identical. Explicit opcode chosen over
+  reusing `cam3` because cam3 has no right vector and its axes are camera
+  axes, not an explicit listener pose. Positional play uses `AUDIO_PLAY_AT`
+  opcode 0xFA (stack form, 8 args, returns voice id; x/y/z Q24.8 raw,
+  occlude flag). Wire space was full, so `FUSE0` moved 0xFA -> 0xFC and
+  `FUSE_PAIRS` shrank 6 -> 4 (last two pairs dropped; bytes below 0xFA
+  unchanged). Shared `lila_audio_play_at` / `lila_audio_listener` leaves in
+  interp/AOT C/LLVM/wasm; no mesh/physics solver/text/texture changes.
+- Per positional voice, once per `d1Mix` call (mix block = one engine frame /
+  `AUDIO_MIX` call, not per sample): inverse distance gain with reference
+  1.0 world (`REF_RAW=256`) and max 8.0 world (`MAX_RAW=2048`): `dist<=REF`
+  -> 256, `dist>=MAX` -> 0, else `trunc(256*(2048-dist)*256 /
+  (dist*(2048-256)))` clamped 0..256. Exact Q8 values: d 0/128/256 -> 256,
+  512 -> 109, 1024 -> 36, 2048/4096 -> 0. Pan: integer floor sqrt for
+  distance, per-axis Q8.8 normalized direction, dot with listener right
+  Q16.16 scaled to Q8.8 clamped [-256,256], total `clamp(base_pan+dot,
+  -256,256)`. Occlusion: when requested, listener->voice `phys.rayCast(...)`
+  with maxDist = exact distance; a hit multiplies gain by `OCCLUDED_Q8=64`
+  (0.25). All integer/fixed point, identical across interp/AOT C/LLVM/wasm.
+- D2 capture is 88,200 stereo frames (352,800 B) with D1 structures/sizes
+  unchanged; legacy `d1_out_l/r` mirror the first 44,100 frames so D1 pins
+  stay identical. Runner `--play-audio` opens the default output through a
+  dynamic `libasound.so.2` (`snd_pcm_open/set_params/writei/prepare/drain/
+  close`), streams 512-frame blocks at 60 Hz pacing while the cart runs,
+  and falls back to `out/mix.wav` with a printed reason when unavailable;
+  kept out of deterministic gates. `--audio-no-occlusion` gives the same
+  voice unoccluded reference; `--corrupt-audio-listener-right` (right vector
+  zero) and `--corrupt-audio-atten` (clamp bypass) are the teeth;
+  `--audio-spatial-bench` times 9 interleaved 5-second runs each, reported
+  per second.
+- Demo `demo/audio_spatial.lila` (320x240, car scene from
+  `phys3d_carhud.lila`): source A at (-1.5, 0.5, 0.5) period 147 (300 Hz)
+  unoccluded, source B at (1.5, 0.5, 2.0) period 245 (180 Hz) occluded by a
+  wall collider at z=1.25; camera/listener sweeps x -4.0 -> +0.78 over 120
+  frames (listener x raw -1024 + 20*frame); 120 x 735 = 88,200 frames.
+- Gate `scripts/test_audio_spatial.sh` + `scripts/check_audio_spatial.py`:
+  WAV SHA-256 normal
+  `24f9ab94d72da77d65d45f1e04db4de62ddc8a6b441aaaf9237a43b8f054c7dc`,
+  no-occlusion
+  `7d1df043dde87d83507c5f19ca39e324f74817a74459d67d6a9d905c6852ab61`,
+  88,200 frames / 352,844 bytes; state hash ABI `0x7B844D212082482B`.
+  Facts: A balance flips at frame 32 (0.918 -> -0.947), B flips at 70/71
+  (0.348 -> -0.415); curve max error A 0.00 / B 0.00 Q8.8 (tolerance
+  max(3 Q8.8, 3%), 0 bad); occluded/unoccluded ratio 0.2388..0.2500 on 54
+  measurable frames, normal quieter on 119/119; interp/AOT C/LLVM (6/6
+  native fns) and wasm WAVs byte-identical; both teeth print `SABOTAGE
+  audio-listener-right|audio-atten landed` then the checker rejects.
+- Measured cost (final gate, median of 9 runs with spread, per second of
+  audio): plain voice 900,592 ns (894,840..954,568); positional voice
+  925,892 ns (906,426..965,770); delta +25,300 ns (+2.8%). Capture 352,800 B.
+- New Zig unit tests `runtime/src/test_audio_spatial.zig` (6 exact tests:
+  attenuation values, pan exact/clamp, occlusion factor, listener default/
+  setter, positional-at-listener == plain, block integration) pass directly
+  with `zig test` and are listed in `build_engine.sh --test`; D1 tests 8/8
+  still pass. Live playback fallback observed on this VM (`libasound.so.2
+  not found; falling back to out/mix.wav`); real-device audio not tested.
+- Final gates: cargo test --release 383 lib + 195 bin pass (2 ignored);
+  state gate 90/90 + 9/9 unchanged; fp rules PASS; render_gate --strict ALL
+  GREEN (build/render_gate restored); test_hud/test_hud_text/test_carhud
+  PASS unchanged; test_audio PASS unchanged (D1 SHA still
+  `19894067...a3d0`); test_audio_spatial PASS; run_diff --all PASS 44 FAIL
+  0; test_wasm_diff ALL GREEN (29 checks, 19 carts, 570 chain samples +
+  movie). Known checkout gaps unchanged: `build_engine.sh --test` needs
+  missing `runtime/src/test_*.zig`; `freeze_goldens.sh --check` reports no
+  manifest.

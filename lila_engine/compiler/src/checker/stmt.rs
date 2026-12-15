@@ -926,6 +926,18 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             check_rotor_apply(d, doff, q, qoff, x, y, z, "rotor_nrm", env, f, r)
         }
         Stmt::AudioReset => Ok(()),
+        Stmt::AudioListener(args) => {
+            if args.len() != 9 {
+                return Err(format!("line {}: audio_listener(px, py, pz, fx, fy, fz, rx, ry, rz) takes nine args", crate::diag::cur_pos()));
+            }
+            for (i, a) in args.iter().enumerate() {
+                let vt = expr_type(a, &env.locals, f, r)?;
+                if !matches!(vt, VT::Fixed | VT::Int) {
+                    return Err(format!("line {}: audio_listener arg {} must be fixed or int, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            Ok(())
+        }
         Stmt::AudioLoad { id, src, off, len, rate } => {
             check_num_arg(id, env, f, r, "audio_load id")?;
             if !r.arr_index.contains_key(&(GLOBAL_ENT, src.clone())) {

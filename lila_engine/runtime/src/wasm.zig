@@ -1330,15 +1330,15 @@ export fn lila_audio_reset_d1() void {
 }
 
 export fn lila_audio_out_l_ptr() i32 {
-    return @intCast(@intFromPtr(audio.d1OutL().ptr));
+    return @intCast(@intFromPtr(audio.d2OutL().ptr));
 }
 
 export fn lila_audio_out_r_ptr() i32 {
-    return @intCast(@intFromPtr(audio.d1OutR().ptr));
+    return @intCast(@intFromPtr(audio.d2OutR().ptr));
 }
 
 export fn lila_audio_out_frames() i32 {
-    return @intCast(audio.d1OutFrames());
+    return @intCast(audio.d2OutFrames());
 }
 
 export fn lila_audio_sample_bytes() i32 {

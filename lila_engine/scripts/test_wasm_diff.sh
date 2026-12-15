@@ -49,7 +49,7 @@ LILAC="$ROOT/compiler/target/release/lilac"
 RUNNER="$ROOT/runtime/runner"
 FRAMES=300
 SAMPLE=10
-CARTS=(demo/micro.lila demo/diff_core.lila demo/diff_pool.lila demo/diff_vec4.lila demo/diff_f64.lila demo/delay.lila demo/phys3d.lila demo/phys3d_bodies.lila demo/phys3d_spin.lila demo/phys3d_capsules.lila demo/phys3d_car.lila demo/phys3d_textured.lila demo/phys3d_mips.lila demo/phys3d_scene.lila demo/phys3d_hud.lila demo/phys3d_hud_text.lila demo/phys3d_carhud.lila demo/audio_mixer.lila)
+CARTS=(demo/micro.lila demo/diff_core.lila demo/diff_pool.lila demo/diff_vec4.lila demo/diff_f64.lila demo/delay.lila demo/phys3d.lila demo/phys3d_bodies.lila demo/phys3d_spin.lila demo/phys3d_capsules.lila demo/phys3d_car.lila demo/phys3d_textured.lila demo/phys3d_mips.lila demo/phys3d_scene.lila demo/phys3d_hud.lila demo/phys3d_hud_text.lila demo/phys3d_carhud.lila demo/audio_mixer.lila demo/audio_spatial.lila)
 # The recorded input movie and the carts that actually REACT to it. Measured
 # (2026-12-14): a pulse in frames 0..58 compared with all-zero input, hashed at
 # frame 60 where every input word is 0 in both runs, moves the state of EXACTLY

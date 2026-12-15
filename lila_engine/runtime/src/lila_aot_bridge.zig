@@ -812,6 +812,14 @@ pub export fn lila_audio_mix(frames: i32) void {
     @import("audio.zig").d1Mix(frames);
 }
 
+pub export fn lila_audio_play_at(sample: i32, gain: i32, pan: i32, loop: i32, x: i32, y: i32, z: i32, occlude: i32) i32 {
+    return @import("audio.zig").d2PlayAt(sample, gain, pan, loop, x, y, z, occlude);
+}
+
+pub export fn lila_audio_listener(px: i32, py: i32, pz: i32, fx: i32, fy: i32, fz: i32, rx: i32, ry: i32, rz: i32) void {
+    @import("audio.zig").d2SetListener(px, py, pz, fx, fy, fz, rx, ry, rz);
+}
+
 pub export fn lila_phys_add_box(cx: i32, cy: i32, cz: i32, hx: i32, hy: i32, hz: i32, q: i32, qoff: i32) void {
     const phys = @import("phys3d.zig");
     const r = physReadRotor(q, qoff) orelse {

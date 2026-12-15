@@ -632,6 +632,8 @@ fn vreg_effect(ctx: &Ctx, op: u8, a: i32, b: i32) -> Option<(u32, u32)> {
         OP_AUDIO_STOP => (1, 0),
         OP_AUDIO_GAIN => (2, 0),
         OP_AUDIO_MIX => (1, 0),
+        OP_AUDIO_PLAY_AT => (8, 1),
+        OP_AUDIO_LISTENER => (9, 0),
         OP_PHYS_ADD_BODY => match a {
             0 => (11, 1),
             1 => (7, 1),
@@ -1870,6 +1872,8 @@ fn lower_op(op: u8, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         OP_AUDIO_STOP => Some("{ int32_t voice=st->stack[--st->sp]; lila_audio_stop(voice); }"),
         OP_AUDIO_GAIN => Some("{ int32_t gain=st->stack[--st->sp], voice=st->stack[--st->sp]; lila_audio_gain(voice, gain); }"),
         OP_AUDIO_MIX => Some("{ int32_t frames=st->stack[--st->sp]; lila_audio_mix(frames); }"),
+        OP_AUDIO_PLAY_AT => Some("{ int32_t occlude=st->stack[--st->sp], z=st->stack[--st->sp], y=st->stack[--st->sp], x=st->stack[--st->sp], loop=st->stack[--st->sp], pan=st->stack[--st->sp], gain=st->stack[--st->sp], sample=st->stack[--st->sp]; st->stack[st->sp++] = lila_audio_play_at(sample, gain, pan, loop, x, y, z, occlude); }"),
+        OP_AUDIO_LISTENER => Some("{ int32_t rz=st->stack[--st->sp], ry=st->stack[--st->sp], rx=st->stack[--st->sp], fz=st->stack[--st->sp], fy=st->stack[--st->sp], fx=st->stack[--st->sp], pz=st->stack[--st->sp], py=st->stack[--st->sp], px=st->stack[--st->sp]; lila_audio_listener(px, py, pz, fx, fy, fz, rx, ry, rz); }"),
         OP_MESH_TILE => Some("{ int32_t repeat=st->stack[--st->sp], tile=st->stack[--st->sp], verts=st->stack[--st->sp]; lila_mesh_tile(verts, tile, repeat); }"),
         OP_PHYS_ADD_BOX => Some("{ int32_t qoff=st->stack[--st->sp], q=st->stack[--st->sp], hz=st->stack[--st->sp], hy=st->stack[--st->sp], hx=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; lila_phys_add_box(cx, cy, cz, hx, hy, hz, q, qoff); }"),
         OP_PHYS_ADD_SPHERE => Some("{ int32_t r=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; lila_phys_add_sphere(cx, cy, cz, r); }"),

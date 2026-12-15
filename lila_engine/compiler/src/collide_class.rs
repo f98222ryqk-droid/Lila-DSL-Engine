@@ -369,7 +369,7 @@ fn scan_stmts(prog: &Program, touch: &TouchNames, stmts: &[Stmt], env: &Env, o: 
             | Stmt::PhysApplyTorqueImpulse { .. } | Stmt::PhysSetSolver { .. }
             | Stmt::TexSet { .. } | Stmt::MeshTile { .. }
             | Stmt::StrSet(..) | Stmt::StrAppend(..) | Stmt::StrClear(_) | Stmt::StrInt(..)
-            | Stmt::AudioReset | Stmt::AudioLoad { .. } | Stmt::AudioStop(..)
+            | Stmt::AudioReset | Stmt::AudioListener(..) | Stmt::AudioLoad { .. } | Stmt::AudioStop(..)
             | Stmt::AudioGain(..) | Stmt::AudioMix(..)
             | Stmt::Emit(_) | Stmt::MapPut(..) | Stmt::MapDel(..) | Stmt::PSort(..)
             | Stmt::QPush(..) | Stmt::SPush(..) | Stmt::AFill(..) | Stmt::ACopy(..)

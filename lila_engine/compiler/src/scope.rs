@@ -701,6 +701,9 @@ impl<'a> Walker<'a> {
                 self.locals.pop();
             }
             Stmt::AudioReset => {}
+            Stmt::AudioListener(args) => {
+                for x in args.iter_mut() { self.walk_expr(x, line)?; }
+            }
             Stmt::AudioLoad { id, src, off, len, rate } => {
                 *src = resolve_name(self.sc, &self.cur, src, Some(Reg::Garr), line)?;
                 for x in [id, off, len, rate].iter_mut() { self.walk_expr(x, line)?; }

@@ -128,7 +128,7 @@ run_tests() {
   # through lila_c's ABI 8 exports vs direct module calls, byte-parity over
   # build/frame/bins/oracle/probes + the error contract + the hash-blind red
   # line + the cart-load wipe).
-  for t in test_map test_lut_canary test_v7 test_v11 test_v12 test_v17 test_v20 test_v21 test_v22 test_v23 test_v231 test_g03 test_v24plane test_merkle test_dream test_f32 test_i64 test_tbl test_loc test_states test_agg_sig test_mosaic_analytic test_mosaic_abi test_spatial test_pullbatch test_v26 test_v27drawlist test_v29texmap test_v32draw3dit test_pak test_rig softfloat test_ffast test_fassoc test_predecode test_loader hostopt lila_opt wasm test_audio_mixer; do
+  for t in test_map test_lut_canary test_v7 test_v11 test_v12 test_v17 test_v20 test_v21 test_v22 test_v23 test_v231 test_g03 test_v24plane test_merkle test_dream test_f32 test_i64 test_tbl test_loc test_states test_agg_sig test_mosaic_analytic test_mosaic_abi test_spatial test_pullbatch test_v26 test_v27drawlist test_v29texmap test_v32draw3dit test_pak test_rig softfloat test_ffast test_fassoc test_predecode test_loader hostopt lila_opt wasm test_audio_mixer test_audio_spatial; do
     echo "== $t =="
     # -lc: zig 0.16 demands an explicit libc opt-in when a suite's transitive
     # imports touch std.c (v17+ engine suites do); the pure-core suites are
