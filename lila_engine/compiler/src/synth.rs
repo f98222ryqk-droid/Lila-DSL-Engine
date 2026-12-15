@@ -1397,6 +1397,19 @@ fn lower_stmt_exprs(s: &mut Stmt, t: &StructTable, locals: &HashSet<String>) -> 
             for x in [a, b, c] { lower_expr(x, t, locals)?; }
             Ok(())
         }
+        Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
+            lower_expr(id, t, locals)?;
+            if let StrSource::Arr(_, off, len) = src {
+                lower_expr(off, t, locals)?;
+                lower_expr(len, t, locals)?;
+            }
+            Ok(())
+        }
+        Stmt::StrClear(id) => lower_expr(id, t, locals),
+        Stmt::StrInt(id, v, slot, width) => {
+            for e in [id, v, slot, width] { lower_expr(e, t, locals)?; }
+            Ok(())
+        }
         Stmt::DrawNum(a, b, c, d) => {
             for x in [a, b, c, d] { lower_expr(x, t, locals)?; }
             Ok(())

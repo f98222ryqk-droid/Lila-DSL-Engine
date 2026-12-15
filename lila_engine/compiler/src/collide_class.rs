@@ -368,6 +368,7 @@ fn scan_stmts(prog: &Program, touch: &TouchNames, stmts: &[Stmt], env: &Env, o: 
             | Stmt::PhysGetBodyRot { .. } | Stmt::PhysApplyImpulse { .. }
             | Stmt::PhysApplyTorqueImpulse { .. } | Stmt::PhysSetSolver { .. }
             | Stmt::TexSet { .. } | Stmt::MeshTile { .. }
+            | Stmt::StrSet(..) | Stmt::StrAppend(..) | Stmt::StrClear(_) | Stmt::StrInt(..)
             | Stmt::Emit(_) | Stmt::MapPut(..) | Stmt::MapDel(..) | Stmt::PSort(..)
             | Stmt::QPush(..) | Stmt::SPush(..) | Stmt::AFill(..) | Stmt::ACopy(..)
             | Stmt::AShuf(..) | Stmt::PoolPush(..) | Stmt::PoolRemove(_)

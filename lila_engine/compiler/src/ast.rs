@@ -506,6 +506,14 @@ pub enum AssignOp { Set, Add, Sub, Mul, Div, Mod, And, Or, Xor, Shl, Shr, UShr }
 
 
 #[derive(Debug, Clone)]
+pub enum StrSource {
+    /// Cart text atom (`#name`): resolved to its text-table handle at codegen.
+    Text(u16),
+    /// Global byte array (`arr u8[..]`): cell i's low byte is byte i.
+    Arr(String, Expr, Expr), // array, offset, length
+}
+
+#[derive(Debug, Clone)]
 pub enum Stmt {
     Let(String, Expr),
     Assign(Expr, AssignOp, Expr),
@@ -743,6 +751,11 @@ pub enum Stmt {
     Goto(u16),
     Draw(u16, Expr, Expr, Expr, Expr, Expr), // sprite, x, y, rot, scale, rgba
     DrawText(u16, Expr, Expr, Expr),        // text atom, x, y, rgba
+    /// Slice C1 runtime string buffer operations (OutArena .strings).
+    StrSet(Expr, StrSource),                // id, source
+    StrAppend(Expr, StrSource),
+    StrClear(Expr),
+    StrInt(Expr, Expr, Expr, Expr),         // id, value, slot, width
     DrawNum(Expr, Expr, Expr, Expr),        // value, x, y, rgba
     CallStmt(String, Vec<Expr>),
     CallTable(String, Box<Expr>, String), // table name, key expr, entity var name
@@ -1339,6 +1352,20 @@ fn walk_call_names_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a str)) {
             for x2 in [x, y, rgba] {
                 walk_call_names_expr(x2, f);
             }
+        }
+        Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
+            walk_call_names_expr(id, f);
+            match src {
+                StrSource::Text(_) => {}
+                StrSource::Arr(_, off, len) => {
+                    walk_call_names_expr(off, f);
+                    walk_call_names_expr(len, f);
+                }
+            }
+        }
+        Stmt::StrClear(id) => walk_call_names_expr(id, f),
+        Stmt::StrInt(id, v, slot, width) => {
+            for e in [id, v, slot, width] { walk_call_names_expr(e, f); }
         }
         Stmt::DrawNum(v, x, y, rgba) => {
             for x2 in [v, x, y, rgba] {

@@ -20,6 +20,7 @@ const overlay = @import("overlay.zig");
 const bridge = @import("lila_aot_bridge.zig");
 const texatlas = @import("texatlas.zig");
 const texraster = @import("texraster.zig");
+const strings = @import("strings.zig");
 
 // ---------------- optional per-system profiler ----------------
 // Unreal Insights-lite: when prof_on, every scheduled fn and the auto-
@@ -75,6 +76,7 @@ pub fn init(blob: []const u8) i32 {
     overlay.reset();
     texatlas.reset();
     texraster.reset();
+    strings.reset();
     const rc = loader.load(blob);
     if (rc != c.ERR_OK) return rc;
     // v26.5: stamp the pairing hash + retire a stale AOT table. Same-image
@@ -1309,12 +1311,40 @@ pub fn glyph5x7(ch: u8) ?[7]u8 {
 
 /// Draw a label's glyphs into ui_text_px. Returns false when the text has a
 /// character the font does not cover (caller falls back to the swatch).
-fn drawLabelGlyphs(at: usize) bool {
-    const idx: u32 = @intCast(c.ui_label[at] - 1);
-    const row = c.ADDR_TEXTS + idx * c.TEXT_STRIDE;
-    const len: usize = c.mem[row];
+pub fn drawLabelGlyphs(at: usize) bool {
+    // Static labels keep the exact baked-text path (positive label encoding);
+    // dynamic label_str labels carry -(string_id + 1) and read the OutArena
+    // string buffer instead (Slice C1).
+    const lbl = c.ui_label[at];
     var gx: i32 = @divTrunc(scene_world[at][0], 256);
     const gy: i32 = @divTrunc(scene_world[at][1], 256);
+    if (lbl < 0) {
+        const sid: i32 = -lbl - 1;
+        const len: usize = strings.visibleLen(sid);
+        var k: usize = 0;
+        while (k < len) : (k += 1) {
+            const ch = strings.byteAt(sid, k);
+            const g = glyph5x7(ch) orelse return false;
+            var r: usize = 0;
+            while (r < 7) : (r += 1) {
+                var col: usize = 0;
+                while (col < 5) : (col += 1) {
+                    if (g[r] & (@as(u8, 1) << @intCast(4 - col)) != 0) {
+                        const x = gx + @as(i32, @intCast(col));
+                        const y = gy + @as(i32, @intCast(r));
+                        if (x >= 0 and x < @as(i32, @intCast(ui_px_w)) and y >= 0 and y < @as(i32, @intCast(ui_px_h))) {
+                            ui_text_px[@as(usize, @intCast(y)) * ui_px_w + @as(usize, @intCast(x))] = 0xFFFFFFFF;
+                        }
+                    }
+                }
+            }
+            gx += 6;
+        }
+        return true;
+    }
+    const idx: u32 = @intCast(lbl - 1);
+    const row = c.ADDR_TEXTS + idx * c.TEXT_STRIDE;
+    const len: usize = c.mem[row];
     var k: usize = 0;
     while (k < len) : (k += 1) {
         const ch = c.mem[row + 1 + k];
@@ -1336,6 +1366,51 @@ fn drawLabelGlyphs(at: usize) bool {
     }
     return true;
 }
+/// Slice C1 gate/bench helpers. A dynamic label is encoded negative in
+/// c.ui_label (string id + 1); a static label is positive (text atom + 1).
+/// Scan live entities for one of either kind.
+pub fn findLabelEntity(want_dynamic: bool) ?usize {
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        var idx = ent.nextLive(t, 0);
+        while (idx != 0xFFFFFFFF) {
+            const at = @as(usize, t) * c.MAX_ENT + idx;
+            const lbl = c.ui_label[at];
+            if ((want_dynamic and lbl < 0) or (!want_dynamic and lbl > 0)) return at;
+            idx = ent.nextLive(t, idx + 1);
+        }
+    }
+    return null;
+}
+
+/// FNV-1a over the label glyph plane (each pixel as LE u32), plus ink count.
+pub fn uiTextChecksum() u64 {
+    const w: usize = @min(ui_px_w, 1024);
+    const h: usize = @min(ui_px_h, 768);
+    var hash: u64 = 1469598103934665603;
+    var n: usize = 0;
+    while (n < w * h) : (n += 1) {
+        const v = ui_text_px[n];
+        var k: usize = 0;
+        while (k < 4) : (k += 1) {
+            hash ^= @as(u8, @truncate(v >> @intCast(8 * k)));
+            hash *%= 1099511628211;
+        }
+    }
+    return hash;
+}
+
+pub fn uiTextInk() u32 {
+    const w: usize = @min(ui_px_w, 1024);
+    const h: usize = @min(ui_px_h, 768);
+    var n: usize = 0;
+    var c0: u32 = 0;
+    while (n < w * h) : (n += 1) {
+        if (ui_text_px[n] != 0) c0 += 1;
+    }
+    return c0;
+}
+
 pub var ui_px: [UI_PX_MAX]u8 = .{0} ** UI_PX_MAX;
 pub var ui_px_w: u32 = 0;
 pub var ui_px_h: u32 = 0;

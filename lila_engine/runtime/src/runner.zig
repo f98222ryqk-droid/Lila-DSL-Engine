@@ -302,6 +302,13 @@ pub fn main(init: std.process.Init) !void {
     var corrupt_mip_level = false;
     var corrupt_lod_tri = false;
     var corrupt_scene_tile = false;
+    // Slice C1 dynamic-label gate knobs: --corrupt-str-len / --corrupt-str-int
+    // are teeth; --hud-pin prints the glyph-plane checksum; --hud-bench times
+    // drawLabelGlyphs on a static vs a dynamic label entity.
+    var corrupt_str_len = false;
+    var corrupt_str_int = false;
+    var hud_pin = false;
+    var hud_bench = false;
     var tex_profile = false;
     var tex_mip_map_path: ?[]const u8 = null;
     var tex_sample_map_path: ?[]const u8 = null;
@@ -666,6 +673,14 @@ pub fn main(init: std.process.Init) !void {
             corrupt_lod_tri = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-scene-tile")) {
             corrupt_scene_tile = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-str-len")) {
+            corrupt_str_len = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-str-int")) {
+            corrupt_str_int = true;
+        } else if (std.mem.eql(u8, args[i], "--hud-pin")) {
+            hud_pin = true;
+        } else if (std.mem.eql(u8, args[i], "--hud-bench")) {
+            hud_bench = true;
         } else if (std.mem.eql(u8, args[i], "--tex-profile")) {
             tex_profile = true;
         } else if (std.mem.eql(u8, args[i], "--tex-mip-map") and i + 1 < args.len) {
@@ -823,6 +838,9 @@ pub fn main(init: std.process.Init) !void {
     // A2: install the physics capacity/sabotage knobs before cart init runs
     // (engine.init resets the world but keeps the capacity and corruption
     // switches; the reset clears the per-run landed flags).
+    const strings = @import("strings.zig");
+    strings.corrupt_len = corrupt_str_len;
+    strings.corrupt_int = corrupt_str_int;
     const phys = @import("phys3d.zig");
     if (phys_cap_set) {
         const got = phys.setCapForRun(phys_cap);
@@ -1969,6 +1987,13 @@ pub fn main(init: std.process.Init) !void {
         if (corrupt_lod_tri) std.debug.print("SABOTAGE corrupt-lod-tri {s}\n", .{if (tr.sabotage_lod_tri_landed) "landed" else "missed"});
         if (corrupt_scene_tile) std.debug.print("SABOTAGE corrupt-scene-tile {s}\n", .{if (tr.sabotage_scene_tile_landed) "landed" else "missed"});
     }
+    if (corrupt_str_len) std.debug.print("SABOTAGE str-len {s}\n", .{if (strings.sabotage_len_landed) "landed" else "missed"});
+    if (corrupt_str_int) std.debug.print("SABOTAGE str-int {s}\n", .{if (strings.sabotage_int_landed) "landed" else "missed"});
+    if (hud_pin) {
+        std.debug.print("HUDPIN checksum=0x{X:0>16} ink={d} w={d} h={d}\n", .{
+            engine.uiTextChecksum(), engine.uiTextInk(), engine.ui_px_w, engine.ui_px_h,
+        });
+    }
     if (ppm_path) |pp| {
         const mb = @import("lila_mosaic.zig");
         const present = @import("present.zig");
@@ -2106,6 +2131,57 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("presented {d}x{d} frame -> {s} ({d}B, the v85 tail)\n", .{ gw, gh, pp, whole.len });
         } else {
             std.debug.print("--ppm: no analytic plane in this cart (nothing presented)\n", .{});
+        }
+    }
+
+    // Slice C1: time the actual label glyph draw on a static vs dynamic label.
+    // 5 independent runs each; print medians (sorted middle) and min/max spread.
+    if (hud_bench) {
+        const sat = engine.findLabelEntity(false);
+        const dat = engine.findLabelEntity(true);
+        if (sat == null or dat == null) {
+            std.debug.print("HUDBENCH missing static={} dynamic={}\n", .{ sat != null, dat != null });
+        } else {
+            const iters: u32 = 2000;
+            var sr: [5]u64 = undefined;
+            var dr: [5]u64 = undefined;
+            var run: usize = 0;
+            while (run < 5) : (run += 1) {
+                var t0 = benchNowNs();
+                var k: u32 = 0;
+                while (k < iters) : (k += 1) _ = engine.drawLabelGlyphs(sat.?);
+                sr[run] = benchNowNs() - t0;
+                t0 = benchNowNs();
+                k = 0;
+                while (k < iters) : (k += 1) _ = engine.drawLabelGlyphs(dat.?);
+                dr[run] = benchNowNs() - t0;
+            }
+            for (sr, 0..) |_, ai| {
+                var bi = ai;
+                while (bi > 0 and sr[bi - 1] > sr[bi]) : (bi -= 1) {
+                    const tmp = sr[bi];
+                    sr[bi] = sr[bi - 1];
+                    sr[bi - 1] = tmp;
+                }
+            }
+            for (dr, 0..) |_, ai| {
+                var bi = ai;
+                while (bi > 0 and dr[bi - 1] > dr[bi]) : (bi -= 1) {
+                    const tmp = dr[bi];
+                    dr[bi] = dr[bi - 1];
+                    dr[bi - 1] = tmp;
+                }
+            }
+            const smed = sr[2];
+            const dmed = dr[2];
+            const fi: f64 = @floatFromInt(iters);
+            const delta_i: i64 = @as(i64, @intCast(dmed)) - @as(i64, @intCast(smed));
+            std.debug.print("HUDBENCH iters={d} static_median_ns={d} static_min_ns={d} static_max_ns={d} dynamic_median_ns={d} dynamic_min_ns={d} dynamic_max_ns={d} delta_median_ns={d} static_ns_per_call={d:.2} dynamic_ns_per_call={d:.2} delta_ns_per_call={d:.2}\n", .{
+                iters, smed, sr[0], sr[4], dmed, dr[0], dr[4], delta_i,
+                @as(f64, @floatFromInt(smed)) / fi,
+                @as(f64, @floatFromInt(dmed)) / fi,
+                @as(f64, @floatFromInt(delta_i)) / fi,
+            });
         }
     }
 

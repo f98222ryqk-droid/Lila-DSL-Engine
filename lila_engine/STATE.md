@@ -2452,3 +2452,58 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   B1 gate PASS; B2 gate PASS; B3 gate PASS; state gate 90/90 + 9/9; render
   gate `--strict` green; full AOT/wasm diffs include scene cart. Docs
   TEXTURE.md, ENGINE_MAP, STATE, WORKLOG; no golden moved.
+
+## C1 — runtime string buffer / dynamic labels (2026-12-15)
+
+- `runtime/src/strings.zig` owns the runtime string buffer in the OutArena
+  section `.strings` (outside `c.mem`, never hashed/snapshotted): 64 strings
+  × 48 ASCII bytes + 1 length byte = 64 × 49 = 3,136 bytes (`0xC40`), row
+  `[len u8][48 bytes]`. `layout.Section` gained `.strings` and
+  `out_arena.SECTION_COUNT` is 8; `engine.init` resets/zeros the section.
+- Opcodes through `spec/render_spec.toml` (regenerated all six artifacts;
+  generated WGSL remains naga-clean): `STR_SET` 0xF0, `STR_APPEND` 0xF1,
+  `STR_CLEAR` 0xF2, `STR_INT` 0xF3 (stack form, tier all, no inline
+  operands). To make room, the private fused pair range moved `FUSE0`
+  0xF0 -> 0xF4 and `FUSE_PAIRS` shrank 16 -> 12 (last four pairs dropped;
+  all wire bytes below 0xF0 unchanged). Source selector shared by
+  SET/APPEND: `src >= 0` is a text atom handle in `ADDR_TEXTS`; `src < 0`
+  encodes global array id `-(id+1)` with each u32 cell's low byte as one
+  ASCII byte (extra data). `STR_INT` writes signed decimal at a slot with
+  selectable minimum field width including sign (`-12`, width 4 => `-012`),
+  slot past end space-fills, INT_MIN-safe via i64, invalid ids no-op.
+  Float formatting with N decimals was dropped: it needs a new softfloat
+  decimal routine and did not meet the "zero extra cost" condition.
+- Compiler AST/parser/checker/codegen/scope/synth/arena/tier walkers plus
+  C backend and LLVM backend lower the new statements and emit
+  `lila_str_set/append/clear/int` leaves (bridge + header). Loader default
+  handles no-operand opcodes; VM dispatch added; AOT C/LLVM/wasm/interp
+  tiers all run them. Static `label:` entities keep the positive
+  `ADDR_TEXTS` path untouched; spawn `label_str: id` compiles to pseudo-tf
+  `UI_LABEL_STR_TF = 0x3FE8`, VM stores `-(id+1)` in `c.ui_label`, and
+  `drawLabelGlyphs` has a negative branch reading `strings.visibleLen` /
+  `byteAt` before the unchanged static branch.
+- Demo `demo/phys3d_hud.lila` (320x240): three labels at y 10/26/42 —
+  static baked `FRAME 000 LIVE`, live `FRAME NNN LIVE` rebuilt each
+  `update()` via clear + set literal prefix + `str_int(frame, slot 6,
+  width 3)` + append suffix, and `DATA` loaded once in `init()` from a
+  global u32 array (extra-data source). Analytic glow row keeps the PPM
+  present tail active; no full-screen sprite covers the fallback swatch.
+- Gate `scripts/test_hud.sh` + `scripts/check_hud_fb.py` +
+  `scripts/wasm_hud_frame.mjs`: pins two frames (PPM FNV / HUDPIN
+  checksum+ink): frame 10 `0x181CEE44C12D7877` / `0x91EB8E20EF5AE923`
+  (ink 456), frame 35 `0x4D19903907F34E15` / `0x12497F666419F29B`
+  (ink 458); decodes exact labels and proves static/DATA bands frozen while
+  live band changes; interp/AOT C/LLVM PPM byte-identical at both frames
+  (3/3 native fns); wasm glyph checksum/ink/state equal native; teeth
+  `--corrupt-str-len` and `--corrupt-str-int` print `SABOTAGE ... landed`
+  then the checker rejects. Bench (`--hud-bench`, median of 5 runs × 2000
+  iterations): final gate run static 345.48 ns/call (totals
+  665,000..837,881 ns), dynamic 341.37 ns/call (totals
+  678,680..703,330 ns), delta -4.11 ns/call within the ~1% run-to-run
+  noise (an earlier identical gate run measured 330.82 vs 333.94,
+  +3.13 ns/call).
+  Demo added to `scripts/run_diff.sh --all`, `scripts/test_wasm_diff.sh`
+  and `scripts/verify.sh`. State gate 90/90 hashes + 9/9 snapshots
+  unchanged (no re-record); existing B1/B2/B3 gates unchanged. Missing
+  `runtime/src/test_*.zig` and goldens manifest blockers still prevent
+  `build_engine.sh --test` and `freeze_goldens.sh --check`.

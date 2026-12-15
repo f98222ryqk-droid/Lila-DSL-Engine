@@ -5606,3 +5606,36 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   unchanged). Final gate pass: flat 1,169,680, mode3 2,034,310 (+864,630 ns),
   mode2 4,570,392 (2.25x). Demo added to run_diff/test_wasm_diff and verify.
   Docs TEXTURE, ENGINE_MAP, STATE.
+
+## C1 — runtime string buffer / dynamic labels (2026-12-15)
+
+- Added `runtime/src/strings.zig`: OutArena `.strings` buffer 64 rows ×
+  `[len u8][48 bytes]` = 3,136 B (`0xC40`); layout/out_arena gained the
+  eighth section; `engine.init` resets it. Added `STR_SET` 0xF0,
+  `STR_APPEND` 0xF1, `STR_CLEAR` 0xF2, `STR_INT` 0xF3 in
+  spec/render_spec.toml (regenerated artifacts; no hand-edited generated
+  files), moved fused range `FUSE0` 0xF0 -> 0xF4 and cut `FUSE_PAIRS`
+  16 -> 12; old wire bytes untouched. Compiler AST/parser/checker/scope/
+  synth/codegen/tier/arena/C/LLVM arms plus bridge leaves and header; VM
+  dispatch; loader no-operand default. Spawn `label_str: id` -> pseudo-tf
+  0x3FE8 -> negative `c.ui_label`; `drawLabelGlyphs` negative dynamic
+  branch reads `.strings`, static positive branch unchanged. Float
+  formatting dropped (needs softfloat decimal routine; not zero extra
+  cost).
+- Demo `demo/phys3d_hud.lila`: static `FRAME 000 LIVE`, live
+  `FRAME NNN LIVE` (clear/set/str_int/append every update), and `DATA` from
+  a global u32 array in init. Gate `scripts/test_hud.sh` +
+  `scripts/check_hud_fb.py` + `scripts/wasm_hud_frame.mjs`: two frames
+  pinned (PPM FNV `0x181CEE44C12D7877` frame 10, `0x4D19903907F34E15`
+  frame 35; HUDPIN checksums `0x91EB8E20EF5AE923` ink 456 and
+  `0x12497F666419F29B` ink 458), exact label decode, static/DATA frozen
+  while live changes, interp/AOT C/LLVM/wasm identity (3/3 native fns),
+  teeth `--corrupt-str-len` and `--corrupt-str-int` land then reject.
+  Measured medians of 5 runs × 2000 calls (final gate run): static
+  345.48 ns/call (665,000..837,881 ns totals), dynamic 341.37 ns/call
+  (678,680..703,330 ns totals), delta -4.11 ns/call (within run-to-run
+  noise; earlier run 330.82 vs 333.94, +3.13 ns/call). Demo added to run_diff --all,
+  test_wasm_diff and verify. State gate 90/90 + 9/9 unchanged; docs
+  ENGINE_MAP, STATE, WORKLOG. Known checkout blockers unchanged:
+  `runtime/src/test_*.zig` missing (build_engine.sh --test) and
+  `freeze_goldens.sh --check` reports no manifest.

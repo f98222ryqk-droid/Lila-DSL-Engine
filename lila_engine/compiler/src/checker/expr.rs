@@ -116,6 +116,13 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                     }
                     continue;
                 }
+                if fname == "label_str" {
+                    let lvt = expr_type(e, env, f, r)?;
+                    if !matches!(lvt, VT::Int | VT::Fixed) {
+                        return Err(format!("line {}: spawn {}: label_str needs a string id 0..63", crate::diag::cur_pos(), ent));
+                    }
+                    continue;
+                }
                 if fname == "bar" {
                     let bvt = expr_type(e, env, f, r)?;
                     if !matches!(bvt, VT::Fixed | VT::Int | VT::F32) {

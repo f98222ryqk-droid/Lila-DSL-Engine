@@ -23,7 +23,7 @@ const c = @import("core.zig");
 const layout = @import("layout.zig");
 
 pub const Section = layout.Section;
-pub const SECTION_COUNT = 7;
+pub const SECTION_COUNT = 8;
 /// Hard cap per section. A section past this is a loud load-time error.
 pub const CAP_BYTES: usize = 8 * 1024 * 1024;
 pub const SLAB_BYTES: usize = 64 * 1024;
@@ -109,6 +109,7 @@ fn publish(s: Section) void {
         .transients => layout.current.transients = r,
         .drawq => layout.current.drawq = r,
         .atlas => layout.current.atlas = r,
+        .strings => layout.current.strings = r,
         .code, .extra, .stream => {},
     }
 }
@@ -176,4 +177,5 @@ pub fn reset() void {
     layout.current.transients = .{ .base = 0, .len = 0 };
     layout.current.drawq = .{ .base = 0, .len = 0 };
     layout.current.atlas = .{ .base = 0, .len = 0 };
+    layout.current.strings = .{ .base = 0, .len = 0 };
 }

@@ -205,6 +205,11 @@ void    lila_phys_reset(void);
 /* B1 textured meshes: texture atlas + material binding leaves. */
 void    lila_tex_set(int32_t tile, int32_t src_arr, int32_t off, int32_t w, int32_t h);
 void    lila_mesh_tile(int32_t verts, int32_t tile, int32_t repeat);
+/* Slice C1 dynamic text: OutArena string buffer leaves. */
+void    lila_str_set(int32_t id, int32_t src, int32_t off, int32_t len);
+void    lila_str_append(int32_t id, int32_t src, int32_t off, int32_t len);
+void    lila_str_clear(int32_t id);
+void    lila_str_int(int32_t id, int32_t value, int32_t slot, int32_t width);
 void    lila_phys_add_box(int32_t cx, int32_t cy, int32_t cz, int32_t hx, int32_t hy, int32_t hz, int32_t q, int32_t qoff);
 void    lila_phys_add_sphere(int32_t cx, int32_t cy, int32_t cz, int32_t r);
 void    lila_phys_add_capsule(int32_t ax, int32_t ay, int32_t az, int32_t bx, int32_t by, int32_t bz, int32_t r);

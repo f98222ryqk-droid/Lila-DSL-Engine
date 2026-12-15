@@ -281,6 +281,22 @@ fn walk_stmts(
             // v20 signals: emit fires handlers (transitively arbitrary) —
             // mark a synthetic write so callers treat it as wide traffic
             Stmt::DrawNumZ(..) => {} // draw-pass presentation (like DrawNum)
+            Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
+                writes.insert("str:buffer".to_string());
+                walk_expr(id, ctx, params, reads);
+                if let StrSource::Arr(_, off, len) = src {
+                    walk_expr(off, ctx, params, reads);
+                    walk_expr(len, ctx, params, reads);
+                }
+            }
+            Stmt::StrClear(id) => {
+                writes.insert("str:buffer".to_string());
+                walk_expr(id, ctx, params, reads);
+            }
+            Stmt::StrInt(id, v, slot, width) => {
+                writes.insert("str:buffer".to_string());
+                for e in [id, v, slot, width] { walk_expr(e, ctx, params, reads); }
+            }
             Stmt::Emit(_) => {
                 writes.insert("emit:signal".to_string());
             }
@@ -837,8 +853,9 @@ impl<'a> RwAnalyzer<'a> {
             | Stmt::RotorMul { .. } | Stmt::RotorPt { .. } | Stmt::RotorNrm { .. }
             | Stmt::M4Mul { .. } | Stmt::SkinV { .. } | Stmt::Draw3DI { .. }
             | Stmt::Draw3DIT { .. }
-            // A2 collision world: module state outside c.mem — impure for
-            // parallel grouping exactly like the other engine services
+            // Slice C1 dynamic strings + A2 collision world: module state
+            // outside c.mem — impure for parallel grouping like other services
+            | Stmt::StrSet(..) | Stmt::StrAppend(..) | Stmt::StrClear(_) | Stmt::StrInt(..)
             | Stmt::PhysReset | Stmt::PhysAddBox { .. } | Stmt::PhysAddSphere { .. }
             | Stmt::PhysAddCapsule { .. } | Stmt::PhysHit { .. } | Stmt::PhysRayHit { .. }
             | Stmt::PhysGravity { .. } | Stmt::PhysSetBodyVel { .. }

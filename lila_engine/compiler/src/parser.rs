@@ -2749,6 +2749,8 @@ impl Parser {
                             inits.push((format!("ray{}", ri), e2));
                             ri += 1;
                         }
+                    } else if f == "label_str" {
+                        inits.push(("label_str".to_string(), e));
                     } else {
                         inits.push((f, e));
                     }
@@ -2795,6 +2797,8 @@ impl Parser {
                             inits.push((format!("ray{}", ri), e2));
                             ri += 1;
                         }
+                    } else if f == "label_str" {
+                        inits.push(("label_str".to_string(), e));
                     } else {
                         inits.push((f, e));
                     }
@@ -3702,6 +3706,50 @@ impl Parser {
             self.expect(Tok::Semi)?;
             return Ok(Stmt::Draw(spr, x, y, rot, scale, rgba));
         }
+        if self.is_kw("str_set") || self.is_kw("str_append") {
+            if matches!(self.peek_at(1), Tok::LParen) {
+                let is_set = self.is_kw("str_set");
+                self.pos += 1;
+                self.expect(Tok::LParen)?;
+                let id = self.parse_expr()?;
+                self.expect(Tok::Comma)?;
+                let src = if matches!(self.peek(), Tok::Atom(_)) {
+                    StrSource::Text(self.expect_atom()?)
+                } else {
+                    let arr = self.parse_qual_ident()?;
+                    self.expect(Tok::Comma)?;
+                    let off = self.parse_expr()?;
+                    self.expect(Tok::Comma)?;
+                    let len = self.parse_expr()?;
+                    StrSource::Arr(arr, off, len)
+                };
+                self.expect(Tok::RParen)?;
+                self.expect(Tok::Semi)?;
+                return Ok(if is_set { Stmt::StrSet(id, src) } else { Stmt::StrAppend(id, src) });
+            }
+        }
+        if self.is_kw("str_clear") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let id = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::StrClear(id));
+        }
+        if self.is_kw("str_int") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let id = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let v = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let slot = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let width = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::StrInt(id, v, slot, width));
+        }
         if self.is_kw("draw_text") && matches!(self.peek_at(1), Tok::LParen) {
             self.pos += 1;
             self.expect(Tok::LParen)?;
@@ -3907,6 +3955,8 @@ impl Parser {
                             inits.push((format!("ray{}", ri), e2));
                             ri += 1;
                         }
+                    } else if f == "label_str" {
+                        inits.push(("label_str".to_string(), e));
                     } else {
                         inits.push((f, e));
                     }

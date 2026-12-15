@@ -143,7 +143,7 @@ The generator is `compiler/build.rs`, a Cargo build script. It reads the
 spec and writes six tracked files (see the header of `compiler/build.rs:1`;
 rule R1 is "generated files land at tracked source paths"):
 
-- `compiler/src/gen_opcodes.rs` — 224 `OP_*` constants, `sig()` `:296`,
+- `compiler/src/gen_opcodes.rs` — 244 `OP_*` constants, `sig()` `:296`,
   `opname()` `:532`.
 - `compiler/src/gen_spec_registry.rs` — render prim kinds, wire bytes,
   solver routing, limits.
@@ -157,10 +157,14 @@ To change or add an opcode: edit the spec, run `cargo build` in
 `runtime/src/vm.zig` dispatch arm and, when the tier needs it, the AOT arm
 in `compiler/src/opt/cbackend.rs`. The generated gates name a missing arm.
 
-The wire space runs `0x00`..`0xE5`. Codes `0x75`, `0x9B`..`0x9F` and
-`0xE6`..`0xEF` are unused. `0x7E` is the single reserved slot (`SIGNAL`,
-never emitted). `0xF0`..`0xFF` belong to the interpreter's private fused
-pair ops and never appear in a cart.
+The wire space runs `0x00`..`0xF3`. Codes `0x75`, `0x9B`..`0x9F` and
+`0xE6`..`0xEF` are unused. Slice C1 added `STR_SET`/`STR_APPEND`/
+`STR_CLEAR`/`STR_INT` at `0xF0`..`0xF3` (stack form, tier all, no
+operands, so the loader default decodes them unchanged). `0xF4`..`0xFF`
+belong to the interpreter's private fused pair ops and never appear in a
+cart: `FUSE0` moved from `0xF0` to `0xF4` and `FUSE_PAIRS` shrank from 16
+to 12 entries (the last four pairs were dropped; wire bytes below `0xF4`
+are unchanged).
 
 ---
 
@@ -458,8 +462,13 @@ Both are *views*, not carves. No byte moves.
 - `SimArena` (`layout.zig:231`) — the hashed simulation spans: globals,
   entities, arrays, pools, audio triggers. `from(table)` and `used()` are
   bookkeeping. The byte-moving carve is not done.
-- `OutArena` (`layout.zig:269`) — transient output spans: code, extra,
-  stream. `budget()` sums them.
+- `OutArena` (`layout.zig`) — transient output spans: code, extra, stream,
+  spatial_grid, transients, drawq, atlas and strings (eight sections in
+  `Section`). `budget()` sums all of them. The `.strings` section (Slice
+  C1, `runtime/src/strings.zig`) holds 64 strings × 49 bytes = 3,136 bytes
+  (`0xC40`): each row is `[len u8][48 ASCII bytes]`, row id `s` at offset
+  `s * 49`; `out_arena.SECTION_COUNT` is 8 and `engine.init` resets the
+  section to zero without touching hashed state.
 
 `STATE.md` records why the carve is deferred: the hashed spans are split by
 code, the stream is a hash input, and no snapshot-byte gate exists yet.
@@ -477,6 +486,8 @@ back:
 - The standalone spatial grid (`runtime/src/spatial_grid.zig`).
 - The 3D collision world (`runtime/src/phys3d.zig`; see [PHYS3D.md](PHYS3D.md)).
 - Wide dispatch tables, locale texts and reflection names (`core.zig`).
+- The runtime string buffer (`runtime/src/strings.zig`, OutArena section
+  `.strings`, 3,136 bytes; Slice C1).
 - The asset plane, the texture map, the pak plane
   (`asset.zig`, `texmap.zig`, `pak.zig`).
 - Host overlays (`overlay.zig`), host accelerators (`hostopt.zig`), baked
@@ -615,7 +626,29 @@ then for each UI entity:
 - bar: fill `w * bar` pixels and append sprite quads to the draw list.
 - label: draw 5×7 glyphs from the built-in font into `ui_text_px`. A
   character the font lacks draws a swatch. The font covers A-Z, 0-9, space,
-  `.`, `-`, `:`, `%` (`glyph5x7`, `engine.zig:1082`).
+  `.`, `-`, `:`, `%` (`glyph5x7`, `engine.zig`). Static `label: #atom`
+  stores `atom_handle + 1` (positive) and keeps the baked `ADDR_TEXTS`
+  glyph path bit-identical.
+- `label_str: id` (Slice C1; spawn pseudo-field compiled to
+  `UI_LABEL_STR_TF = 0x3FE8`) stores `-(id + 1)` in `c.ui_label`. In
+  `drawLabelGlyphs`, negative labels read the OutArena `.strings` row:
+  `strings.visibleLen(id)` bytes via `strings.byteAt(id, k)`. The dynamic
+  branch is checked before the untouched static branch.
+- Runtime string ops (`STR_SET` 0xF0, `STR_APPEND` 0xF1, `STR_CLEAR`
+  0xF2, `STR_INT` 0xF3) are cart statements `str_set(id, #text);` /
+  `str_set(id, arr, off, len);` (same for `str_append`), `str_clear(id);`,
+  `str_int(id, value, slot, width);`. Source selector `src >= 0` is a text
+  atom handle (cart literal in `ADDR_TEXTS`); `src < 0` encodes global
+  array id `-(arr_id + 1)` (extra data; each u32 cell contributes its low
+  byte). `off`/`len` clamp, negative `len` means to end. `STR_INT` writes
+  signed decimal with `width` as minimum total field width including the
+  sign, zero-padding after the sign (`-12`, width 4 => `-012`); a slot
+  past the current length space-fills the gap; invalid ids soft-no-op.
+  Fixed-point float formatting was omitted (it would need a new softfloat
+  decimal routine and was not zero extra cost). AOT C and LLVM lower the
+  four ops to `lila_str_set/append/clear/int` (declared in
+  `lila_aot_runtime.h`); wasm exports `lila_hud_checksum` /
+  `lila_hud_ink` over `ui_text_px`.
 
 ---
 

@@ -324,6 +324,13 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
                     }
                     continue;
                 }
+                if fname == "label_str" {
+                    let lvt = expr_type(e, &env.locals, f, r)?;
+                    if !matches!(lvt, VT::Int | VT::Fixed) {
+                        return Err(format!("line {}: spawn {}: label_str needs a string id 0..63", crate::diag::cur_pos(), ent));
+                    }
+                    continue;
+                }
                 if fname == "bar" {
                     let bvt = expr_type(e, &env.locals, f, r)?;
                     if !matches!(bvt, VT::Fixed | VT::Int | VT::F32) {
@@ -904,6 +911,35 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
         }
         Stmt::RotorNrm { d, doff, q, qoff, x, y, z } => {
             check_rotor_apply(d, doff, q, qoff, x, y, z, "rotor_nrm", env, f, r)
+        }
+        Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
+            check_num_arg(id, env, f, r, "str id")?;
+            match src {
+                StrSource::Text(a) => {
+                    if !r.texts.iter().any(|(ta, _)| ta == a) {
+                        return Err(format!("line {}: #{} is not a text atom", crate::diag::cur_pos(), r.aname(*a)));
+                    }
+                }
+                StrSource::Arr(arr, off, len) => {
+                    if !r.arr_index.contains_key(&(GLOBAL_ENT, arr.clone())) {
+                        return Err(format!("line {}: str source '{}' is not a global array", crate::diag::cur_pos(), arr));
+                    }
+                    check_num_arg(off, env, f, r, "str source offset")?;
+                    check_num_arg(len, env, f, r, "str source length")?;
+                }
+            }
+            Ok(())
+        }
+        Stmt::StrClear(id) => {
+            check_num_arg(id, env, f, r, "str id")?;
+            Ok(())
+        }
+        Stmt::StrInt(id, v, slot, width) => {
+            check_num_arg(id, env, f, r, "str id")?;
+            check_num_arg(v, env, f, r, "str_int value")?;
+            check_num_arg(slot, env, f, r, "str_int slot")?;
+            check_num_arg(width, env, f, r, "str_int width")?;
+            Ok(())
         }
         Stmt::PhysReset => Ok(()),
         Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, q, qoff } => {

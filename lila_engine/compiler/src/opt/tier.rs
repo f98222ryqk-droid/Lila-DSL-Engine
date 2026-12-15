@@ -445,6 +445,17 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
                 for x in [tile, repeat] { walk_expr_for_tier1(x, found); }
                 if let Some(fe) = filter { walk_expr_for_tier1(fe, found); }
             }
+            Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
+                walk_expr_for_tier1(id, found);
+                if let StrSource::Arr(_, off, len) = src {
+                    walk_expr_for_tier1(off, found);
+                    walk_expr_for_tier1(len, found);
+                }
+            }
+            Stmt::StrClear(id) => walk_expr_for_tier1(id, found),
+            Stmt::StrInt(id, v, slot, width) => {
+                for e in [id, v, slot, width] { walk_expr_for_tier1(e, found); }
+            }
             Stmt::PhysReset => {}
             Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, qoff, .. } => {
                 for x in [cx, cy, cz, hx, hy, hz, qoff] { walk_expr_for_tier1(x, found); }

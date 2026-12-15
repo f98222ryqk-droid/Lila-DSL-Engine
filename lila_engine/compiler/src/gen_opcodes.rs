@@ -17,13 +17,13 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xff64b19f961f5260 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x5567d78ea3ba50c4 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 // THE WIRE VOCABULARY: the OP_* constants, the operand forms (sig)
 // and the disasm mnemonics — one row per [[opcode]] block in the
 // manifest. codegen.rs glob-re-exports this module, so the constants
-// are `codegen::OP_*` exactly as before (240 of them — v81).
+// are `codegen::OP_*` exactly as before (244 of them — v81).
 //
 // Adding an opcode: ONE [[opcode]] block in spec/render_spec.toml + the
 // arms (the math body — the codegen emit arm, the vm.zig interpreter
@@ -276,6 +276,10 @@ pub const OP_PHYS_STATUS: u8 = 0x9D; // [spec/render_spec.toml:1536]
 pub const OP_PHYS_GRAVITY: u8 = 0x9E; // [spec/render_spec.toml:1555]
 pub const OP_PHYS_ADD_BODY: u8 = 0x9F; // [spec/render_spec.toml:1561]
 pub const OP_PHYS_BODY: u8 = 0x75; // [spec/render_spec.toml:1567]
+pub const OP_STR_SET: u8 = 0xF0; // [spec/render_spec.toml:1584]
+pub const OP_STR_APPEND: u8 = 0xF1; // [spec/render_spec.toml:1590]
+pub const OP_STR_CLEAR: u8 = 0xF2; // [spec/render_spec.toml:1596]
+pub const OP_STR_INT: u8 = 0xF3; // [spec/render_spec.toml:1602]
 
 // ---------------------------------------------------------------------------
 // The operand kinds (was: codegen.rs's OpK) — the wire's immediate shapes
@@ -551,6 +555,10 @@ pub fn sig(op: u8) -> (OpK, OpK, OpK) {
         OP_PHYS_GRAVITY => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1555]
         OP_PHYS_ADD_BODY => (OpK::U8, OpK::None, OpK::None), // [spec/render_spec.toml:1561]
         OP_PHYS_BODY => (OpK::U8, OpK::None, OpK::None), // [spec/render_spec.toml:1567]
+        OP_STR_SET => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1584]
+        OP_STR_APPEND => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1590]
+        OP_STR_CLEAR => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1596]
+        OP_STR_INT => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1602]
         _ => (OpK::None, OpK::None, OpK::None), // unknown byte: no operands
     }
 }
@@ -803,6 +811,10 @@ pub fn opname(op: u8) -> &'static str {
         OP_PHYS_GRAVITY => "PHYS_GRAVITY", // [spec/render_spec.toml:1555]
         OP_PHYS_ADD_BODY => "PHYS_ADD_BODY", // [spec/render_spec.toml:1561]
         OP_PHYS_BODY => "PHYS_BODY", // [spec/render_spec.toml:1567]
+        OP_STR_SET => "STR_SET", // [spec/render_spec.toml:1584]
+        OP_STR_APPEND => "STR_APPEND", // [spec/render_spec.toml:1590]
+        OP_STR_CLEAR => "STR_CLEAR", // [spec/render_spec.toml:1596]
+        OP_STR_INT => "STR_INT", // [spec/render_spec.toml:1602]
         _ => "???",
     }
 }

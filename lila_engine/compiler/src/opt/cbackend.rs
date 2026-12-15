@@ -623,6 +623,9 @@ fn vreg_effect(ctx: &Ctx, op: u8, a: i32, b: i32) -> Option<(u32, u32)> {
         OP_PHYS_GRAVITY => (3, 0),
         OP_TEX_SET => (5, 0),
         OP_MESH_TILE => (3, 0),
+        OP_STR_SET | OP_STR_APPEND => (4, 0),
+        OP_STR_CLEAR => (1, 0),
+        OP_STR_INT => (4, 0),
         OP_PHYS_ADD_BODY => match a {
             0 => (11, 1),
             1 => (7, 1),
@@ -1851,6 +1854,10 @@ fn lower_op(op: u8, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         // call the same lila_phys_* leaves (bit-identical by construction).
         OP_PHYS_RESET => Some("{ lila_phys_reset(); }"),
         OP_TEX_SET => Some("{ int32_t h=st->stack[--st->sp], w=st->stack[--st->sp], off=st->stack[--st->sp], src=st->stack[--st->sp], tile=st->stack[--st->sp]; lila_tex_set(tile, src, off, w, h); }"),
+        OP_STR_SET => Some("{ int32_t len=st->stack[--st->sp], off=st->stack[--st->sp], src=st->stack[--st->sp], id=st->stack[--st->sp]; lila_str_set(id, src, off, len); }"),
+        OP_STR_APPEND => Some("{ int32_t len=st->stack[--st->sp], off=st->stack[--st->sp], src=st->stack[--st->sp], id=st->stack[--st->sp]; lila_str_append(id, src, off, len); }"),
+        OP_STR_CLEAR => Some("{ int32_t id=st->stack[--st->sp]; lila_str_clear(id); }"),
+        OP_STR_INT => Some("{ int32_t width=st->stack[--st->sp], slot=st->stack[--st->sp], value=st->stack[--st->sp], id=st->stack[--st->sp]; lila_str_int(id, value, slot, width); }"),
         OP_MESH_TILE => Some("{ int32_t repeat=st->stack[--st->sp], tile=st->stack[--st->sp], verts=st->stack[--st->sp]; lila_mesh_tile(verts, tile, repeat); }"),
         OP_PHYS_ADD_BOX => Some("{ int32_t qoff=st->stack[--st->sp], q=st->stack[--st->sp], hz=st->stack[--st->sp], hy=st->stack[--st->sp], hx=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; lila_phys_add_box(cx, cy, cz, hx, hy, hz, q, qoff); }"),
         OP_PHYS_ADD_SPHERE => Some("{ int32_t r=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; lila_phys_add_sphere(cx, cy, cz, r); }"),

@@ -1290,6 +1290,17 @@ test "v74 wasm mosaic installs are hash-blind (the texmap red line, mosaic surfa
 // ---------------- B2 texture rasterizer export surface -------------------
 // Additive wasm exports used by the B2 textured gate to render the captured
 // frame in the wasm tier and compare its RGBA framebuffer bytes with native.
+// ---------------- Slice C1 HUD glyph plane export surface --------------
+// Additive wasm export used by scripts/test_hud.sh to compare the dynamic
+// label plane (outside c.mem) against the native runner's HUDPIN checksum.
+export fn lila_hud_checksum() u64 {
+    return @import("engine.zig").uiTextChecksum();
+}
+
+export fn lila_hud_ink() u32 {
+    return @import("engine.zig").uiTextInk();
+}
+
 export fn lila_tex_capture(on: u32) void {
     @import("texraster.zig").capture = on != 0;
 }

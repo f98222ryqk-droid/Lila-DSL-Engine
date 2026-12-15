@@ -700,6 +700,21 @@ impl<'a> Walker<'a> {
                 self.walk_block(catch_body)?;
                 self.locals.pop();
             }
+            Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
+                self.walk_expr(id, line)?;
+                match src {
+                    StrSource::Text(_) => {}
+                    StrSource::Arr(arr, off, len) => {
+                        *arr = resolve_name(self.sc, &self.cur, arr, Some(Reg::Garr), line)?;
+                        self.walk_expr(off, line)?;
+                        self.walk_expr(len, line)?;
+                    }
+                }
+            }
+            Stmt::StrClear(id) => self.walk_expr(id, line)?,
+            Stmt::StrInt(id, v, slot, width) => {
+                for x in [id, v, slot, width].iter_mut() { self.walk_expr(x, line)?; }
+            }
             Stmt::TexSet { tile, src, off, w, h } => {
                 *src = resolve_name(self.sc, &self.cur, src, Some(Reg::Garr), line)?;
                 for x in [tile, off, w, h].iter_mut() { self.walk_expr(x, line)?; }

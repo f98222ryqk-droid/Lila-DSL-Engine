@@ -483,10 +483,6 @@ inline fn stepFast() void {
         c.FUSE0 + 9 => { hAdd(); hPushPool(di.c); st().pc = next + 1; return; },
         c.FUSE0 + 10 => { hAdd(); hPushS8(di.c); st().pc = next + 1; return; },
         c.FUSE0 + 11 => { hSub(); hPushS8(di.c); st().pc = next + 1; return; },
-        c.FUSE0 + 12 => { hPushS8(di.a); hPushPool(di.c); st().pc = next + 1; return; },
-        c.FUSE0 + 13 => { hPushS8(di.a); hPushS8(di.c); st().pc = next + 1; return; },
-        c.FUSE0 + 14 => { hLdLocal(di.a); hPushS8(di.c); st().pc = next + 1; return; },
-        c.FUSE0 + 15 => { hLdEnt(di.a, di.b); hPushPool(di.c); st().pc = next + 1; return; },
 
         // dispatch owns st().pc completely: its fall-through tail stores
         // next, and its early-return arms (RET / CALL_FN / jumps / ...) set
@@ -790,6 +786,31 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const tile = pop();
             aot_bridge.lila_tex_set(tile, src, off, w, h);
         },
+        c.OP_STR_SET => {
+            const len = pop();
+            const off = pop();
+            const src = pop();
+            const id = pop();
+            aot_bridge.lila_str_set(id, src, off, len);
+        },
+        c.OP_STR_APPEND => {
+            const len = pop();
+            const off = pop();
+            const src = pop();
+            const id = pop();
+            aot_bridge.lila_str_append(id, src, off, len);
+        },
+        c.OP_STR_CLEAR => {
+            const id = pop();
+            aot_bridge.lila_str_clear(id);
+        },
+        c.OP_STR_INT => {
+            const width = pop();
+            const slot = pop();
+            const value = pop();
+            const id = pop();
+            aot_bridge.lila_str_int(id, value, slot, width);
+        },
         c.OP_PUSH_S8 => hPushS8(a),
         c.OP_PUSH_POOL => hPushPool(a),
         c.OP_LD_LOCAL => hLdLocal(a),
@@ -950,7 +971,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                         continue;
                     }
                     // v92 6.11 UI directives: one cell each, no field store.
-                    if (tf >= 0x3FE9 and tf <= 0x3FFE) {
+                    if (tf >= 0x3FE8 and tf <= 0x3FFE) {
                         const slot: u32 = handle & 511;
                         const at = t * c.MAX_ENT + slot;
                         const v = st().stack[base + cells];
@@ -963,6 +984,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                         if (tf == 0x3FF9) { c.ui_h[at] = v; }
                         if (tf == 0x3FF8) { c.ui_bar[at] = v; }
                         if (tf == 0x3FF7) { c.ui_label[at] = v + 1; } // +1: 0 means no label
+                        if (tf == 0x3FE8) { c.ui_label[at] = -(v + 1); } // negative: string-buffer id
                         if (tf == 0x3FF6) { c.ui_solid[at] = if (v != 0) 1 else 0; }
                         if (tf == 0x3FF5) { c.ui_slide[at] = if (v != 0) 1 else 0; }
                         if (tf == 0x3FF4) { c.ui_slope[at] = v; }

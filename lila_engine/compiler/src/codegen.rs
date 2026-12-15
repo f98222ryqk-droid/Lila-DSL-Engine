@@ -27,6 +27,7 @@ pub const AREA_H_TF: u16 = 0x3FEC; // dedicated cell
 pub const ON_ENTER_TF: u16 = 0x3FEB; // dedicated cell
 pub const ON_LEAVE_TF: u16 = 0x3FEA; // dedicated cell
 pub const GRAVITY_TF: u16 = 0x3FE9; // dedicated cell (fixed px/frame^2)
+pub const UI_LABEL_STR_TF: u16 = 0x3FE8; // Slice C1: dynamic label string id
 
 /// v92 6.12: same nine names as checker::stmt::anchor_index.
 fn anchor_idx(n: &str) -> Option<i32> {
@@ -664,7 +665,7 @@ impl<'a> Gen<'a> {
                     }
                 }
                 // v92 6.11 UI: pseudo cells for container/anchor directives.
-                for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF), ("slope", SLOPE_TF), ("slope_limit", SLOPE_LIMIT_TF), ("ray0", RAY_TFS[0]), ("ray1", RAY_TFS[1]), ("ray2", RAY_TFS[2]), ("ray3", RAY_TFS[3]), ("ray4", RAY_TFS[4]), ("area_w", AREA_W_TF), ("area_h", AREA_H_TF), ("on_enter", ON_ENTER_TF), ("on_leave", ON_LEAVE_TF), ("gravity", GRAVITY_TF)] {
+                for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("label_str", UI_LABEL_STR_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF), ("slope", SLOPE_TF), ("slope_limit", SLOPE_LIMIT_TF), ("ray0", RAY_TFS[0]), ("ray1", RAY_TFS[1]), ("ray2", RAY_TFS[2]), ("ray3", RAY_TFS[3]), ("ray4", RAY_TFS[4]), ("area_w", AREA_W_TF), ("area_h", AREA_H_TF), ("on_enter", ON_ENTER_TF), ("on_leave", ON_LEAVE_TF), ("gravity", GRAVITY_TF)] {
                     for (fname, e) in inits {
                         if fname == pname {
                             if pname == "on_enter" || pname == "on_leave" {
@@ -696,7 +697,7 @@ impl<'a> Gen<'a> {
                 }
                 // evaluate in source order; convert to field types
                 for (fname, e) in inits {
-                    if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "solid" || fname == "move_and_slide" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" || fname == "area_w" || fname == "area_h" || fname == "on_enter" || fname == "on_leave" || fname == "gravity" { continue; }
+                    if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "label_str" || fname == "solid" || fname == "move_and_slide" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" || fname == "area_w" || fname == "area_h" || fname == "on_enter" || fname == "on_leave" || fname == "gravity" { continue; }
                     let fi = ent_info.fields.iter().position(|x| &x.name == fname)
                         .ok_or_else(|| format!("entity {} has no field {}", ent, fname))?;
                     let fvt = ent_info.fields[fi].vt;
@@ -1042,6 +1043,50 @@ impl<'a> Gen<'a> {
             }
             Stmt::PhysReset => {
                 self.instrs.push(Instr::new(OP_PHYS_RESET));
+                Ok(())
+            }
+            Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
+                let is_set = matches!(s, Stmt::StrSet(..));
+                let ivt = self.gen_expr(id, env, f, refs)?;
+                if ivt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                match src {
+                    StrSource::Text(a) => {
+                        let ta: Vec<u16> = self.ctx.texts.iter().map(|(t, _)| *t).collect();
+                        let p = self.dom_pos(&ta, *a, "text")? as i32;
+                        let tlen = self.ctx.texts[p as usize].1.len() as i32;
+                        self.push_const(p);
+                        self.push_const(0);
+                        self.push_const(tlen);
+                    }
+                    StrSource::Arr(arr, off, len) => {
+                        let aid = *self.arrs.get(&(GLOBAL_ENT, arr.clone()))
+                            .ok_or_else(|| crate::diag::internal(&format!("str source array {} missing", arr)))?;
+                        self.push_const(-(aid as i32) - 1);
+                        let ovt = self.gen_expr(off, env, f, refs)?;
+                        if ovt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                        let lvt = self.gen_expr(len, env, f, refs)?;
+                        if lvt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                    }
+                }
+                self.instrs.push(Instr::new(if is_set { OP_STR_SET } else { OP_STR_APPEND }));
+                Ok(())
+            }
+            Stmt::StrClear(id) => {
+                let ivt = self.gen_expr(id, env, f, refs)?;
+                if ivt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                self.instrs.push(Instr::new(OP_STR_CLEAR));
+                Ok(())
+            }
+            Stmt::StrInt(id, v, slot, width) => {
+                let ivt = self.gen_expr(id, env, f, refs)?;
+                if ivt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                let vvt = self.gen_expr(v, env, f, refs)?;
+                if vvt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                let svt = self.gen_expr(slot, env, f, refs)?;
+                if svt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                let wvt = self.gen_expr(width, env, f, refs)?;
+                if wvt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                self.instrs.push(Instr::new(OP_STR_INT));
                 Ok(())
             }
             Stmt::TexSet { tile, src, off, w, h } => {
@@ -2210,7 +2255,7 @@ impl<'a> Gen<'a> {
                     has_parent = true;
                 }
             }
-            for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF), ("slope", SLOPE_TF), ("slope_limit", SLOPE_LIMIT_TF), ("ray0", RAY_TFS[0]), ("ray1", RAY_TFS[1]), ("ray2", RAY_TFS[2]), ("ray3", RAY_TFS[3]), ("ray4", RAY_TFS[4]), ("area_w", AREA_W_TF), ("area_h", AREA_H_TF), ("on_enter", ON_ENTER_TF), ("on_leave", ON_LEAVE_TF), ("gravity", GRAVITY_TF)] {
+            for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("label_str", UI_LABEL_STR_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF), ("slope", SLOPE_TF), ("slope_limit", SLOPE_LIMIT_TF), ("ray0", RAY_TFS[0]), ("ray1", RAY_TFS[1]), ("ray2", RAY_TFS[2]), ("ray3", RAY_TFS[3]), ("ray4", RAY_TFS[4]), ("area_w", AREA_W_TF), ("area_h", AREA_H_TF), ("on_enter", ON_ENTER_TF), ("on_leave", ON_LEAVE_TF), ("gravity", GRAVITY_TF)] {
                 for (fname, ex) in inits {
                     if fname == pname {
                         if pname == "on_enter" || pname == "on_leave" {
@@ -2241,7 +2286,7 @@ impl<'a> Gen<'a> {
                 }
             }
             for (fname, ex) in inits {
-                if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "solid" || fname == "move_and_slide" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" || fname == "area_w" || fname == "area_h" || fname == "on_enter" || fname == "on_leave" || fname == "gravity" { continue; }
+                if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "label_str" || fname == "solid" || fname == "move_and_slide" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" || fname == "area_w" || fname == "area_h" || fname == "on_enter" || fname == "on_leave" || fname == "gravity" { continue; }
                 let fi = ent_info.fields.iter().position(|x| &x.name == fname)
                     .ok_or_else(|| format!("entity {} has no field {}", ent, fname))?;
                 let fvt = ent_info.fields[fi].vt;

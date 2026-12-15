@@ -977,12 +977,12 @@ pub var code_dec_n: u32 = 0;
 //      last hook disarms. dbgStepOne and breakpoints see every pc.
 //   4. hot-swap: decodeCode runs per load with the new cart's stream.
 
-/// Fused-op base. The wire's opcode space ends at 0xE4 (the v54 i64/u64
-/// family C6..E4); 0xF0..0xFF is unreachable by any cartridge and holds
-/// the 16 pair ids. A loud comptime guard pins the wire below FUSE0.
-pub const FUSE0: u8 = 0xF0;
+/// Fused-op base. The wire's opcode space ends at 0xF3 (Slice C1 string
+/// ops F0..F3); 0xF4..0xFF holds the 12 pair ids. A loud comptime guard
+/// pins the wire below FUSE0.
+pub const FUSE0: u8 = 0xF4;
 comptime {
-    if (OP_F642U64 >= FUSE0) @compileError("wire opcode space grew into the fused range");
+    if (OP_STR_INT >= FUSE0) @compileError("wire opcode space grew into the fused range");
 }
 
 /// The 16 measured pairs, coverage-ordered (decode scans the table; a
@@ -1003,19 +1003,15 @@ pub const FUSE_PAIRS = [_]FusePair{
     .{ .a = OP_ADD_F, .b = OP_PUSH_POOL }, // 2.32%
     .{ .a = OP_ADD_F, .b = OP_PUSH_S8 }, // 2.20%
     .{ .a = OP_SUB_F, .b = OP_PUSH_S8 }, // 2.18%
-    .{ .a = OP_PUSH_S8, .b = OP_PUSH_POOL }, // 1.77%
-    .{ .a = OP_PUSH_S8, .b = OP_PUSH_S8 }, // 1.59%
-    .{ .a = OP_LD_LOCAL, .b = OP_PUSH_S8 }, // 1.17%
-    .{ .a = OP_LD_ENT, .b = OP_PUSH_POOL }, // 0.86%
 };
 comptime {
     // fused ops can never appear in the table (the peephole reads raw
-    // decodes only), and the table must fit 0xF0..0xFF.
+    // decodes only), and the table must fit 0xF4..0xFF.
     for (FUSE_PAIRS) |p| {
         if (p.b >= FUSE0) @compileError("fuse table: fused op as second half");
         if (p.a >= FUSE0) @compileError("fuse table: fused op as first half");
     }
-    if (FUSE_PAIRS.len > 16) @compileError("fuse table exceeds the 0xF0..0xFF range");
+    if (FUSE_PAIRS.len > 12) @compileError("fuse table exceeds the 0xF4..0xFF range");
 }
 
 /// The pair index for (a, b), or null. Comptime-unrolled over the 16-entry
@@ -1890,6 +1886,11 @@ pub const OP_F642U64: u8 = 0xE4; // f64 -> u64 (trunc toward zero, NaN->0, satur
 // section 8) — a = archetype slot; pops rgba, r, z, y, x; appends one packed
 // 24 B row to the per-archetype ring outside c.mem.
 pub const OP_DRAWQ: u8 = 0xE5;
+// Slice C1 runtime string buffer opcodes (stack-form, no wire operands).
+pub const OP_STR_SET: u8 = 0xF0;
+pub const OP_STR_APPEND: u8 = 0xF1;
+pub const OP_STR_CLEAR: u8 = 0xF2;
+pub const OP_STR_INT: u8 = 0xF3;
 
 /// v54: the family's single-source semantics. Every fn is pure and exact
 /// (deterministic integer math — no rounding, no UB: the divide guards
@@ -2160,6 +2161,10 @@ pub fn opName(op: u8) ?[]const u8 {
         OP_ASTAR => "ASTAR",
         OP_FRAME => "FRAME",
         OP_DRAW_NUMZ => "DRAW_NUMZ",
+        OP_STR_SET => "STR_SET",
+        OP_STR_APPEND => "STR_APPEND",
+        OP_STR_CLEAR => "STR_CLEAR",
+        OP_STR_INT => "STR_INT",
         OP_NOISE1 => "NOISE1",
         OP_NOISE2 => "NOISE2",
         OP_M_NEXT => "M_NEXT",

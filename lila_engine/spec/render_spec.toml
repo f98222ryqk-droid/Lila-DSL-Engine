@@ -1571,6 +1571,41 @@ form  = ["u8", "none", "none"]
 tier  = "all"
 
 # -----------------------------------------------------------------------------
+# Slice C1 — runtime dynamic text buffer (OutArena .strings, 64 x 49 B).
+# All four are stack-form opcodes (no wire operands); the fused-pair range
+# starts at 0xF4 after this slice (12 pairs kept).
+#   STR_SET    pops (id, src, off, len) — replace string id from a text-table
+#              handle (src >= 0) or global byte array (src = -(arr_id+1)).
+#   STR_APPEND pops (id, src, off, len) — append source bytes.
+#   STR_CLEAR  pops (id) — set length 0.
+#   STR_INT    pops (id, value, slot, width) — signed decimal at byte slot,
+#              width-padded after the sign; gap before slot is spaces.
+# -----------------------------------------------------------------------------
+[[opcode]]
+name  = "STR_SET"
+code  = 0xF0
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "STR_APPEND"
+code  = 0xF1
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "STR_CLEAR"
+code  = 0xF2
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "STR_INT"
+code  = 0xF3
+form  = ["none", "none", "none"]
+tier  = "all"
+
+# -----------------------------------------------------------------------------
 # [[primitive]] — the render primitive vocabulary (`render #n { prim <kind>
 # <slot> (<cap>); }`). `id` is the ABI-8 wire byte: it MUST equal the
 # discriminant of mosaic.zig's `Kind` member named by `zig_kind` — the Zig

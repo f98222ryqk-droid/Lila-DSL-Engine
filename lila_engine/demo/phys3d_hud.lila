@@ -1,0 +1,62 @@
+// demo/phys3d_hud.lila — Slice C1 runtime dynamic text HUD (320x240).
+//
+// Two adjacent labels with the same 14-character shape:
+//   - Static label `label: #frozen` shows baked text "FRAME 000 LIVE"
+//     through the untouched ADDR_TEXTS path.
+//   - Dynamic label `label_str: 0` is rebuilt every update() from the
+//     OutArena `.strings` buffer: clear, set from literal #prefix, write
+//     the live frame number as a zero-padded 3-wide decimal at slot 6,
+//     then append literal #suffix. So it reads "FRAME 010 LIVE" etc.
+//   - A third dynamic label `label_str: 1` is loaded once in init() from
+//     a global byte array (extra data): each u32 cell's low byte is one
+//     ASCII character -> "DATA". This exercises the ptr/extra-data source.
+//
+// The analytic glow row keeps the PPM present tail active so --ppm captures
+// the labels (overlaid from ui_text_px) and a wrong string buffer is
+// immediately visible as wrong glyphs. No full-screen sprite is drawn in
+// draw(): a corrupt length that triggers the unrenderable-glyph fallback
+// must stay visible to the gate instead of being painted over.
+game { title: "PHYS3D-HUD"  width: 320  height: 240  wrap: false }
+
+render #scene { prim glow marker (64); }
+
+entity Tag { x: fixed  y: fixed  vx: fixed  vy: fixed }
+
+// Unused in the normal picture; sprite 0 is what the engine's fallback swatch
+// uses when a label hits an unrenderable glyph (the corrupt-length tooth).
+sprite #swatch (2) { poly [ 0,0, 4,0, 4,4, 0,4 ] fill: 0xDD8800 }
+
+text {
+  #frozen: "FRAME 000 LIVE",
+  #prefix: "FRAME ",
+  #suffix: " LIVE"
+}
+
+global {
+  arr u32[8] rawtag
+  frame: u16 = 0
+}
+
+fn init() {
+  // low byte of each cell is an ASCII character: D A T A
+  rawtag[0] = 68;
+  rawtag[1] = 65;
+  rawtag[2] = 84;
+  rawtag[3] = 65;
+  str_set(1, rawtag, 0, 4);
+  spawn Tag { x: 12.0, y: 10.0, vx: 0.0, vy: 0.0, label: #frozen };
+  spawn Tag { x: 12.0, y: 26.0, vx: 0.0, vy: 0.0, label_str: 0 };
+  spawn Tag { x: 12.0, y: 42.0, vx: 0.0, vy: 0.0, label_str: 1 };
+}
+
+fn update() {
+  frame += 1;
+  str_clear(0);
+  str_set(0, #prefix);
+  str_int(0, frame, 6, 3);
+  str_append(0, #suffix);
+}
+
+fn draw() {
+  drawq(#marker, 160, 120, 0, 24, 0, 0x22334440);
+}

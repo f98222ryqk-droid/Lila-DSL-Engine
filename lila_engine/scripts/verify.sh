@@ -100,6 +100,10 @@ echo "  textured_mips ok (B1 pin unchanged, 3 B2 pins, 20/20 f64 perspective pro
 ZIG="$ZIG" bash scripts/test_scene.sh >/tmp/scene_verify.log 2>&1 \
   || { tail -20 /tmp/scene_verify.log; die "textured scene gate"; }
 echo "  scene ok (3 pins, mode3 interp+AOT C+LLVM+wasm identical, <1.5ms over flat and >=2x vs mode2, 2 teeth)"
+# C1: runtime string buffer / dynamic labels
+ZIG="$ZIG" bash scripts/test_hud.sh >/tmp/hud_verify.log 2>&1 \
+  || { tail -20 /tmp/hud_verify.log; die "dynamic HUD gate"; }
+echo "  hud ok (2 frames pinned, static+live+extra labels decoded, interp+AOT C+LLVM+wasm identical, 2 teeth, bench reported)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )

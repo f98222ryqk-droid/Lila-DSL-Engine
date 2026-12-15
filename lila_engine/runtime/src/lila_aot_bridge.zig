@@ -770,6 +770,23 @@ pub export fn lila_mesh_tile(verts: i32, tile: i32, repeat: i32) void {
     @import("texatlas.zig").bindMaterial(verts, tile, repeat);
 }
 
+/// Slice C1 dynamic text leaves (shared by interpreter, AOT C and LLVM).
+pub export fn lila_str_set(id: i32, src: i32, off: i32, len: i32) void {
+    @import("strings.zig").set(id, src, off, len);
+}
+
+pub export fn lila_str_append(id: i32, src: i32, off: i32, len: i32) void {
+    @import("strings.zig").append(id, src, off, len);
+}
+
+pub export fn lila_str_clear(id: i32) void {
+    @import("strings.zig").clear(id);
+}
+
+pub export fn lila_str_int(id: i32, value: i32, slot: i32, width: i32) void {
+    @import("strings.zig").putInt(id, value, slot, width);
+}
+
 pub export fn lila_phys_add_box(cx: i32, cy: i32, cz: i32, hx: i32, hy: i32, hz: i32, q: i32, qoff: i32) void {
     const phys = @import("phys3d.zig");
     const r = physReadRotor(q, qoff) orelse {
