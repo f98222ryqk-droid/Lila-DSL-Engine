@@ -464,6 +464,26 @@ fn walk_stmts(
                 writes.insert(format!("arr:{}", out));
                 for e in [id, off] { walk_expr(e, ctx, params, reads); }
             }
+            Stmt::PhysSetBodyAngVel { id, wx, wy, wz } => {
+                writes.insert("phys:world".to_string());
+                for e in [id, wx, wy, wz] { walk_expr(e, ctx, params, reads); }
+            }
+            Stmt::PhysGetBodyAngVel { id, out, off } | Stmt::PhysGetBodyRot { id, out, off } => {
+                writes.insert(format!("arr:{}", out));
+                for e in [id, off] { walk_expr(e, ctx, params, reads); }
+            }
+            Stmt::PhysApplyImpulse { id, ix, iy, iz, px, py, pz } => {
+                writes.insert("phys:world".to_string());
+                for e in [id, ix, iy, iz, px, py, pz] { walk_expr(e, ctx, params, reads); }
+            }
+            Stmt::PhysApplyTorqueImpulse { id, tx, ty, tz } => {
+                writes.insert("phys:world".to_string());
+                for e in [id, tx, ty, tz] { walk_expr(e, ctx, params, reads); }
+            }
+            Stmt::PhysSetSolver { iterations, slop, threshold } => {
+                writes.insert("phys:world".to_string());
+                for e in [iterations, slop, threshold] { walk_expr(e, ctx, params, reads); }
+            }
             Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
                 writes.insert(format!("arr:{}", m));
                 reads.insert(format!("arr:{}", q));
@@ -814,6 +834,9 @@ impl<'a> RwAnalyzer<'a> {
             | Stmt::PhysAddCapsule { .. } | Stmt::PhysHit { .. } | Stmt::PhysRayHit { .. }
             | Stmt::PhysGravity { .. } | Stmt::PhysSetBodyVel { .. }
             | Stmt::PhysGetBodyPos { .. } | Stmt::PhysGetBodyVel { .. }
+            | Stmt::PhysSetBodyAngVel { .. } | Stmt::PhysGetBodyAngVel { .. }
+            | Stmt::PhysGetBodyRot { .. } | Stmt::PhysApplyImpulse { .. }
+            | Stmt::PhysApplyTorqueImpulse { .. } | Stmt::PhysSetSolver { .. }
             // v20 coroutines: lowered away pre-check — if one ever reaches
             // here it writes entity state (st/wt), so conservatively impure
             | Stmt::State(..) | Stmt::Wait(_) | Stmt::GotoState(_)

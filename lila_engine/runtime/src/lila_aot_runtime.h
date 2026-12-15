@@ -220,6 +220,12 @@ void    lila_phys_get_body_pos(int32_t id, int32_t out_arr, int32_t off);
 void    lila_phys_get_body_vel(int32_t id, int32_t out_arr, int32_t off);
 int32_t lila_phys_body_grounded(int32_t id);
 int32_t lila_phys_step(int32_t dt);
+void    lila_phys_set_body_ang_vel(int32_t id, int32_t wx, int32_t wy, int32_t wz);
+void    lila_phys_get_body_ang_vel(int32_t id, int32_t out_arr, int32_t off);
+void    lila_phys_get_body_rot(int32_t id, int32_t out_arr, int32_t off);
+void    lila_phys_apply_impulse(int32_t id, int32_t ix, int32_t iy, int32_t iz, int32_t px, int32_t py, int32_t pz);
+void    lila_phys_apply_torque_impulse(int32_t id, int32_t tx, int32_t ty, int32_t tz);
+void    lila_phys_set_solver(int32_t iterations, int32_t slop, int32_t threshold);
 
 /* v11 ARRAYS (raw plane cells; the interpreter's mask/mod indexing lives in
  * these bridge calls — identical soft-land semantics). The 64-bit forms move

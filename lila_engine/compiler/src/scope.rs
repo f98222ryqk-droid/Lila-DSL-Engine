@@ -730,6 +730,23 @@ impl<'a> Walker<'a> {
                 self.walk_expr(id, line)?;
                 self.walk_expr(off, line)?;
             }
+            Stmt::PhysSetBodyAngVel { id, wx, wy, wz } => {
+                for e in [id, wx, wy, wz].iter_mut() { self.walk_expr(e, line)?; }
+            }
+            Stmt::PhysGetBodyAngVel { id, out, off } | Stmt::PhysGetBodyRot { id, out, off } => {
+                *out = resolve_name(self.sc, &self.cur, out, Some(Reg::Garr), line)?;
+                self.walk_expr(id, line)?;
+                self.walk_expr(off, line)?;
+            }
+            Stmt::PhysApplyImpulse { id, ix, iy, iz, px, py, pz } => {
+                for e in [id, ix, iy, iz, px, py, pz].iter_mut() { self.walk_expr(e, line)?; }
+            }
+            Stmt::PhysApplyTorqueImpulse { id, tx, ty, tz } => {
+                for e in [id, tx, ty, tz].iter_mut() { self.walk_expr(e, line)?; }
+            }
+            Stmt::PhysSetSolver { iterations, slop, threshold } => {
+                for e in [iterations, slop, threshold].iter_mut() { self.walk_expr(e, line)?; }
+            }
             Stmt::Break | Stmt::Continue
             | Stmt::Sfx(_) | Stmt::Music(_) | Stmt::StopMusic | Stmt::Shake(_)
             | Stmt::Goto(_) | Stmt::Emit(_) | Stmt::MusicVol(_) | Stmt::FsmStep(_) => {}

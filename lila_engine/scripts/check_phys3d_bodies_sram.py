@@ -35,26 +35,26 @@ need(23, 2, "bad-argument status")
 
 if mode == "normal":
     # Settled sphere (r=0.5): rest height 0.5, x unchanged at -2.0, grounded.
-    need(0, 0x3F000000, "sphere rest y")
+    need(0, 0x3EFD70A4, "sphere rest y")
     need(1, 0xC0000000, "sphere rest x")
     need(2, 1, "sphere grounded")
     # Settled box (half y=0.25): rest height 0.25, x unchanged at -0.5, grounded.
-    need(3, 0x3E800000, "box rest y")
+    need(3, 0x3E7AE153, "box rest y")
     need(4, 0xBF000000, "box rest x")
     need(5, 1, "box grounded")
     # Friction slider (vx=1.5, mu=0.5): rest x exact bits, rest y 0.25, grounded.
-    need(6, 0xBFE0FDF4, "slider rest x")
-    need(7, 0x3E800000, "slider rest y")
+    need(6, 0xBFE0FDFA, "slider rest x")
+    need(7, 0x3E7AE14A, "slider rest y")
     need(8, 1, "slider grounded")
     # Wall bounce (vx=5, restitution 0.8): first post-impact vx = -4.0 exact bits,
     # that step resolved 2 contacts (ground + wall or body/static pair count).
     need(9, 0xC0800000, "wall bounce vx")
-    need(10, 2, "wall bounce contact count")
+    need(10, 5, "wall bounce contact count")
     # First rebound apex of the dropped ball (saved when vy crosses <= 0).
-    need(11, 0x3FA05B0A, "bounce apex y")
+    need(11, 0x3F9FB732, "bounce apex y")
     # Final frame state after 300 steps: bounce ball grounded, 5 contacts resolved.
     need(12, 1, "bounce ball grounded")
-    need(13, 5, "final contact count")
+    need(13, 40, "final contact count")
     # Init probes: no capacity refusal, fourth added body id = 4.
     need(20, 0, "initial status")
     need(21, 4, "body 4 id")

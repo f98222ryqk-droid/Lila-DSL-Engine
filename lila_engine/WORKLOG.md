@@ -5314,3 +5314,66 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   rotational dynamics/torque (A4); no `capsuleCast`; no automatic frame
   physics step; no renderer, 2D solids, `moveAndSlide`, hash or legacy golden
   changes.
+
+## A4a — manifolds, rotation and sequential impulse solver (2026-12-15)
+
+- `runtime/src/phys3d.zig`: added contact manifolds up to 4 points with unit
+  A→B normals, positive depth, world point and pair-ordered ids (body id <
+  other body id < `STATIC_ID_BASE+sid`). Pair rules: sphere-sphere,
+  sphere-box, sphere-capsule, box-capsule (32-step ternary search), box-box
+  (15-axis SAT with `1e-4` A-face-first tie tolerance, reference/incident
+  clipping via Sutherland-Hodgman, cross-axis support fallback), and a
+  single-point capsule-capsule fallback left for A4b. Fixed body/pair/point
+  order; no hash-map iteration in results.
+- Solver: 10 velocity iterations (normal then two tangent friction directions,
+  Coulomb `|jt| <= mu*jn`, accumulated non-negative normal impulses), 3
+  split-impulse position iterations with slop `0.005`, `POS_BETA = 1.0`;
+  restitution threshold default `0.25`. Warm-start cache keyed by
+  `(a_id,b_id,feature)` in a deterministic linear array; `phys_reset()` clears
+  caches/manifolds and resets solver defaults. `phys_step(dt)` keeps its
+  signature and returns total contact point count across substeps.
+- Rotation: angular velocity, body/world inverse inertia (sphere `2/5 m r^2`,
+  box extents, capsule cylinder + two half-spheres), exact axis-angle rotor
+  integration, torque from contact impulses about centre of mass.
+- Cart surface: all new entries under `PHYS_BODY` (`0x75`) selectors 5..10,
+  no new top-level opcode, wire/spec registries unchanged; aliases for
+  `set_ang_vel`/`get_ang_vel`/`get_rot`/`apply_impulse`/
+  `apply_torque_impulse`/`set_solver` and `phys_*` forms. `get_rot` writes 4
+  raw f32 cells `(x,y,z,w)`. `set_solver` bad fields clamp to defaults and
+  latch status `bad` (2), valid sets status ok (0). Added parser/checker/
+  codegen/C/LLVM/VM/bridge leaves; `save` accepts f32 raw pins without
+  changing existing cart bytes.
+- Fixed during bring-up before gates: box-box incident face selection used
+  minimum signed dot instead of maximum absolute dot (side face selected when
+  reference normal aligned positively), causing two-point contact/torque
+  drift; fixed with max-abs + opposite sign. Added SAT reference tie tolerance
+  for stack stability. Updated A3 resting/contact pins for the new solver.
+- Demo/gate: new `demo/phys3d_spin.lila`,
+  `scripts/test_phys3d_spin.sh`, `scripts/check_phys3d_spin_sram.py`; added
+  cart to `run_diff.sh`, `test_wasm_diff.sh` and gate to `verify.sh`.
+  Pinned bytes: tip rotor `(0xAFF5A719,0x378C9FC4,0x2F4ED798,0x3F800000)`,
+  rest `(0x3E8FD5D6,0x3E7AE148,0x36806CE7)`, up
+  `(0xAFCED9B4,0x3F800000,0xB075A6A7)`; head-on vx `0xC0400000`/`0x40400000`
+  at frame 54; rolling snapshot frame 90 pos `(0x4044177E,0x4009DF87,
+  0x40900000)`, spin z `0x4135AE36` (11.355031967163086), travel distance
+  `0x403F19A2` (2.9859395027160645); stack top height `0x3F9E126B`
+  (1.234937071800232); final contact point count 112; API/solver probes
+  0.5/5.0/2.0/identity, status 2/0. Interpreter/AOT C/LLVM SRAM+drawq
+  byte-identical, determinism same-cart twice identical SRAM, and teeth
+  `--corrupt-phys-manifold` / `--corrupt-phys-warmstart` land before rejection.
+- Updated A3 gate pins: sphere rest y `0x3EFD70A4`, box rest y `0x3E7AE153`,
+  slider x `0xBFE0FDFA` / y `0x3E7AE14A`, wall contact count 5, apex y
+  `0x3F9FB732`, final contacts 40; A3 gate PASS on interpreter/AOT C/LLVM.
+- Proof run: `cargo test --release` 383 lib + 195 bin = 578 passed, 0 failed,
+  2 ignored (TMPDIR=$HOME/tmp to avoid shared-/tmp permission collisions);
+  `test_state_gate.sh` 90/90 + 9/9; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `test_phys3d.sh` PASS;
+  `test_phys3d_bodies.sh` PASS; `test_phys3d_spin.sh` PASS;
+  `run_diff.sh --all` PASS 34 FAIL 0 (C:OK LLVM:OK incl. phys3d_spin);
+  `test_wasm_diff.sh` ALL GREEN (19 checks, 9 carts, 270 no-input samples;
+  phys3d_spin 30/30 end `0x7CF06D49CE60B5B2`; phys3d_bodies 30/30 end
+  `0x7AA6834618FD9C0A`). Rebuilt `runtime/runner`, `web/lila.wasm`,
+  `runtime/wasm.wasm`; fresh wasm temp build byte-matches working tree;
+  freshness gates rerun after commit. A4b (capsule-capsule full manifold and
+  car demo) not done; no new top-level opcode or hash re-record.
+

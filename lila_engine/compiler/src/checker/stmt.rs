@@ -960,6 +960,45 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             check_arr_off(off, oid, 3, &format!("{} output", what), out, env, f, r)?;
             Ok(())
         }
+        Stmt::PhysSetBodyAngVel { id, wx, wy, wz } => {
+            check_phys_int(id, env, f, r, "set_ang_vel id")?;
+            for (e, w) in [(wx, "wx"), (wy, "wy"), (wz, "wz")] {
+                check_phys_f32(e, env, f, r, &format!("set_ang_vel {}", w))?;
+            }
+            Ok(())
+        }
+        Stmt::PhysGetBodyAngVel { id, out, off } | Stmt::PhysGetBodyRot { id, out, off } => {
+            let rot = matches!(s, Stmt::PhysGetBodyRot { .. });
+            let what = if rot { "get_rot" } else { "get_ang_vel" };
+            check_phys_int(id, env, f, r, &format!("{} id", what))?;
+            let oid = r.arr_index.get(&(GLOBAL_ENT, out.clone())).copied()
+                .ok_or_else(|| format!("line {}: {} output '{}' is not a global array", crate::diag::cur_pos(), what, out))?;
+            check_arr_off(off, oid, if rot { 4 } else { 3 }, &format!("{} output", what), out, env, f, r)?;
+            Ok(())
+        }
+        Stmt::PhysApplyImpulse { id, ix, iy, iz, px, py, pz } => {
+            check_phys_int(id, env, f, r, "apply_impulse id")?;
+            for (e, w) in [(ix, "ix"), (iy, "iy"), (iz, "iz"), (px, "px"), (py, "py"), (pz, "pz")] {
+                check_phys_f32(e, env, f, r, &format!("apply_impulse {}", w))?;
+            }
+            Ok(())
+        }
+        Stmt::PhysApplyTorqueImpulse { id, tx, ty, tz } => {
+            check_phys_int(id, env, f, r, "apply_torque_impulse id")?;
+            for (e, w) in [(tx, "tx"), (ty, "ty"), (tz, "tz")] {
+                check_phys_f32(e, env, f, r, &format!("apply_torque_impulse {}", w))?;
+            }
+            Ok(())
+        }
+        Stmt::PhysSetSolver { iterations, slop, threshold } => {
+            let it = expr_type(iterations, &env.locals, f, r)?;
+            if !matches!(it, VT::Int | VT::F32 | VT::Fixed) {
+                return Err(format!("line {}: set_solver iterations must be numeric, got {:?}", crate::diag::cur_pos(), it));
+            }
+            check_phys_f32(slop, env, f, r, "set_solver slop")?;
+            check_phys_f32(threshold, env, f, r, "set_solver restitution_threshold")?;
+            Ok(())
+        }
         Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
             if is_draw_fn(f) {
                 return Err(format!("line {}: m4qt is not allowed in draw fns (it writes rig state)", crate::diag::cur_pos()));
@@ -1008,8 +1047,8 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
                 return Err(format!("line {}: save slot index must be int, got {:?}", crate::diag::cur_pos(), ivt));
             }
             let vvt = expr_type(v, &env.locals, f, r)?;
-            if !matches!(vvt, VT::Int | VT::Fixed) {
-                return Err(format!("line {}: save value must be int or fixed, got {:?}", crate::diag::cur_pos(), vvt));
+            if !matches!(vvt, VT::Int | VT::Fixed | VT::F32) {
+                return Err(format!("line {}: save value must be int, fixed or f32, got {:?}", crate::diag::cur_pos(), vvt));
             }
             Ok(())
         }

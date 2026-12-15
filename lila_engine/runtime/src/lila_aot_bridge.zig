@@ -915,6 +915,57 @@ pub export fn lila_phys_body_grounded(id: i32) i32 {
     return @import("phys3d.zig").cartBodyGrounded(id);
 }
 
+fn physWrite4(out_arr: i32, off: i32, vals: [4]f32) void {
+    const id: u32 = @as(u32, @bitCast(out_arr)) & 0xFF;
+    if (id >= c.n_arrs or c.arr_ent[id] != 0xFF) {
+        @import("phys3d.zig").markBad();
+        return;
+    }
+    var k: i32 = 0;
+    while (k < 4) : (k += 1) {
+        c.wr32(physCellAddr(id, off +% k), @bitCast(vals[@intCast(k)]));
+    }
+}
+
+pub export fn lila_phys_set_body_ang_vel(id: i32, wx: i32, wy: i32, wz: i32) void {
+    @import("phys3d.zig").cartSetBodyAngVel(id, .{ .x = physF32(wx), .y = physF32(wy), .z = physF32(wz) });
+}
+
+pub export fn lila_phys_get_body_ang_vel(id: i32, out_arr: i32, off: i32) void {
+    const phys = @import("phys3d.zig");
+    if (phys.cartBodyAngVel(id)) |w| {
+        physWrite3(out_arr, off, .{ w.x, w.y, w.z });
+    } else {
+        physWrite3(out_arr, off, .{ phys.BODY_MISS_F32, phys.BODY_MISS_F32, phys.BODY_MISS_F32 });
+    }
+}
+
+pub export fn lila_phys_get_body_rot(id: i32, out_arr: i32, off: i32) void {
+    const phys = @import("phys3d.zig");
+    if (phys.cartBodyRot(id)) |q| {
+        // cells are (x, y, z, w), matching the rotor layout add_body_box reads.
+        physWrite4(out_arr, off, .{ q[1], q[2], q[3], q[0] });
+    } else {
+        physWrite4(out_arr, off, .{ phys.BODY_MISS_F32, phys.BODY_MISS_F32, phys.BODY_MISS_F32, phys.BODY_MISS_F32 });
+    }
+}
+
+pub export fn lila_phys_apply_impulse(id: i32, ix: i32, iy: i32, iz: i32, px: i32, py: i32, pz: i32) void {
+    @import("phys3d.zig").cartApplyImpulse(
+        id,
+        .{ .x = physF32(ix), .y = physF32(iy), .z = physF32(iz) },
+        .{ .x = physF32(px), .y = physF32(py), .z = physF32(pz) },
+    );
+}
+
+pub export fn lila_phys_apply_torque_impulse(id: i32, tx: i32, ty: i32, tz: i32) void {
+    @import("phys3d.zig").cartApplyTorqueImpulse(id, .{ .x = physF32(tx), .y = physF32(ty), .z = physF32(tz) });
+}
+
+pub export fn lila_phys_set_solver(iterations: i32, slop: i32, threshold: i32) void {
+    _ = @import("phys3d.zig").cartSetSolver(iterations, physF32(slop), physF32(threshold));
+}
+
 pub export fn lila_phys_step(dt: i32) i32 {
     return @import("phys3d.zig").cartStep(physF32(dt));
 }

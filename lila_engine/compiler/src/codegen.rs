@@ -1114,6 +1114,40 @@ impl<'a> Gen<'a> {
                 self.instrs.push(Instr::a(OP_PHYS_BODY, 2));
                 Ok(())
             }
+            Stmt::PhysSetBodyAngVel { id, wx, wy, wz } => {
+                for e in [id, wx, wy, wz] { self.gen_expr(e, env, f, refs)?; }
+                self.instrs.push(Instr::a(OP_PHYS_BODY, 5));
+                Ok(())
+            }
+            Stmt::PhysGetBodyAngVel { id, out, off } | Stmt::PhysGetBodyRot { id, out, off } => {
+                let rot = matches!(s, Stmt::PhysGetBodyRot { .. });
+                let what = if rot { "get_rot" } else { "get_ang_vel" };
+                let oid = *self.arrs.get(&(GLOBAL_ENT, out.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("{} output array {} missing", what, out)))?;
+                self.gen_expr(id, env, f, refs)?;
+                self.push_const(oid as i32);
+                self.gen_expr(off, env, f, refs)?;
+                self.instrs.push(Instr::a(OP_PHYS_BODY, if rot { 7 } else { 6 }));
+                Ok(())
+            }
+            Stmt::PhysApplyImpulse { id, ix, iy, iz, px, py, pz } => {
+                for e in [id, ix, iy, iz, px, py, pz] { self.gen_expr(e, env, f, refs)?; }
+                self.instrs.push(Instr::a(OP_PHYS_BODY, 8));
+                Ok(())
+            }
+            Stmt::PhysApplyTorqueImpulse { id, tx, ty, tz } => {
+                for e in [id, tx, ty, tz] { self.gen_expr(e, env, f, refs)?; }
+                self.instrs.push(Instr::a(OP_PHYS_BODY, 9));
+                Ok(())
+            }
+            Stmt::PhysSetSolver { iterations, slop, threshold } => {
+                let vt = self.gen_expr(iterations, env, f, refs)?;
+                self.convert(vt, VT::Int);
+                self.gen_expr(slop, env, f, refs)?;
+                self.gen_expr(threshold, env, f, refs)?;
+                self.instrs.push(Instr::a(OP_PHYS_BODY, 10));
+                Ok(())
+            }
             Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
                 let mid = *self.arrs.get(&(GLOBAL_ENT, m.clone()))
                     .ok_or_else(|| crate::diag::internal(&format!("m4qt array {} missing", m)))?;

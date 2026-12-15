@@ -178,6 +178,15 @@ pub fn reset() void {
     body_gravity = zero3();
     sabotage_restitution_landed = false;
     sabotage_sweep_landed = false;
+    sabotage_manifold_landed = false;
+    sabotage_warmstart_landed = false;
+    prev_cache_n = 0;
+    next_cache_n = 0;
+    n_manifolds = 0;
+    total_contact_points = 0;
+    solver_iterations = SOLVER_ITERS_DEFAULT;
+    solver_slop = SOLVER_SLOP_DEFAULT;
+    solver_restitution_threshold = REST_EPS_DEFAULT;
 }
 
 pub fn count() u32 {
@@ -947,19 +956,29 @@ pub fn cartStatus() i32 {
     };
 }
 
-// ----------------------------- A3 dynamic bodies --------------------------
+// ----------------------------- A3/A4 dynamic bodies -----------------------
 // A separate list of 512 dynamic bodies outside c.mem. Static colliders stay
 // in the A1 list above. Bodies integrate gravity and move through a fixed
-// substep-clamped sweep with move-and-slide against static colliders and
-// other bodies, contacts visited in (body id, other id) ascending order.
-// Every byte is module state, so no state hash or legacy cart changes.
+// substep-clamped sweep; contacts are solved by a deterministic sequential
+// impulse solver with contact manifolds, rotation, warm starting and split
+// impulse position correction. Every byte is module state, so no state hash or
+// legacy cart changes.
 
 pub const MAX_BODIES: u32 = 512;
 pub const BODY_MISS_F32: f32 = -1.0;
+pub const STATIC_ID_BASE: u32 = MAX_BODIES;
 const GROUND_NY_EPS: f32 = 1e-3;
 const GROUND_VEL_EPS: f32 = 1e-3;
-const REST_EPS: f32 = 0.25;
+const REST_EPS_DEFAULT: f32 = 0.25;
+const SOLVER_ITERS_DEFAULT: u32 = 10;
+const SOLVER_ITERS_MAX: u32 = 64;
+const POS_ITERS: u32 = 3;
+const SOLVER_SLOP_DEFAULT: f32 = 0.005;
+const POS_BETA: f32 = 1.0;
 const SAFETY_FRAC: f32 = 0.5;
+const MAX_MANIFOLDS: u32 = 2048;
+const MAX_CACHE_POINTS: u32 = 8192;
+const PI_F32: f32 = 3.14159265358979323846;
 
 pub const BodyShape = enum(u8) {
     sphere = 0,
@@ -973,17 +992,61 @@ pub const Body = struct {
     center: Vec3,
     half: Vec3,
     radius: f32,
+    segment_half: f32,
     a: Vec3,
     b: Vec3,
     rotor: rotor.Rotor,
     inv_rotor: rotor.Rotor,
     m3: [9]f32,
     mt3: [9]f32,
+    mass: f32,
     inv_mass: f32,
     vel: Vec3,
+    ang_vel: Vec3,
+    pvel: Vec3,
+    pang_vel: Vec3,
+    inv_inertia_body: [9]f32,
+    inv_inertia_world: [9]f32,
     restitution: f32,
     friction: f32,
     grounded: bool,
+};
+
+const ContactPoint = struct {
+    pos: Vec3,
+    rA: Vec3,
+    rB: Vec3,
+    depth: f32,
+    feature: u32,
+    inv_kn: f32,
+    inv_kt1: f32,
+    inv_kt2: f32,
+    rest_target: f32,
+    jn: f32,
+    jt1: f32,
+    jt2: f32,
+    pjn: f32,
+};
+
+const Manifold = struct {
+    a_id: u32,
+    b_id: u32,
+    normal: Vec3,
+    e: f32,
+    mu: f32,
+    t1: Vec3,
+    t2: Vec3,
+    count: u32,
+    points: [4]ContactPoint,
+};
+
+const CacheEntry = struct {
+    a_id: u32,
+    b_id: u32,
+    feature: u32,
+    jn: f32,
+    jt1: f32,
+    jt2: f32,
 };
 
 var bodies: [MAX_BODIES]Body = undefined;
@@ -991,10 +1054,31 @@ var n_bodies: u32 = 0;
 var body_gravity: Vec3 = zero3();
 var body_cap_limit: u32 = MAX_BODIES;
 var body_ground_hit: [MAX_BODIES]bool = undefined;
+var manifolds: [MAX_MANIFOLDS]Manifold = undefined;
+var n_manifolds: u32 = 0;
+var total_contact_points: u32 = 0;
+var prev_cache: [MAX_CACHE_POINTS]CacheEntry = undefined;
+var prev_cache_n: u32 = 0;
+var next_cache: [MAX_CACHE_POINTS]CacheEntry = undefined;
+var next_cache_n: u32 = 0;
+var solver_iterations: u32 = SOLVER_ITERS_DEFAULT;
+var solver_slop: f32 = SOLVER_SLOP_DEFAULT;
+var solver_restitution_threshold: f32 = REST_EPS_DEFAULT;
 pub var corrupt_restitution: bool = false;
 pub var corrupt_sweep: bool = false;
+pub var corrupt_manifold: bool = false;
+pub var corrupt_warmstart: bool = false;
 pub var sabotage_restitution_landed: bool = false;
 pub var sabotage_sweep_landed: bool = false;
+pub var sabotage_manifold_landed: bool = false;
+pub var sabotage_warmstart_landed: bool = false;
+
+pub fn clearBodyCaches() void {
+    prev_cache_n = 0;
+    next_cache_n = 0;
+    n_manifolds = 0;
+    total_contact_points = 0;
+}
 
 pub fn setBodyCapForRun(n: u32) u32 {
     body_cap_limit = if (n == 0) 1 else if (n > MAX_BODIES) MAX_BODIES else n;
@@ -1031,6 +1115,12 @@ fn m3MulVec(m: [9]f32, v: Vec3) Vec3 {
 
 fn clampf(v: f32, lo: f32, hi: f32) f32 {
     return @max(lo, @min(hi, v));
+}
+
+fn halfAt(h: Vec3, i: u32) f32 {
+    if (i == 0) return h.x;
+    if (i == 1) return h.y;
+    return h.z;
 }
 
 const ShapeTag = enum { sphere, box, capsule };
@@ -1124,70 +1214,12 @@ fn shapeAabb(s: Shape) AabbBox {
     }
 }
 
-const ContactGeom = struct { normal: Vec3, depth: f32 };
-
-fn sphereSphereContact(ca: Vec3, ra: f32, cb: Vec3, rb: f32) ?ContactGeom {
-    @setFloatMode(.strict);
-    const dv = sub3(ca, cb);
-    const sum = ra + rb;
-    const d2 = dot3(dv, dv);
-    if (d2 > sum * sum) return null;
-    const dist = @sqrt(d2);
-    if (dist == 0.0) return .{ .normal = vec3(0.0, 1.0, 0.0), .depth = sum };
-    return .{ .normal = mul3(dv, 1.0 / dist), .depth = sum - dist };
-}
-
-fn sphereBoxContact(sc: Vec3, sr: f32, box: Shape) ?ContactGeom {
-    @setFloatMode(.strict);
-    const rel = sub3(sc, box.center);
-    const local = m3MulVec(box.mt3, rel);
-    const cx = clampf(local.x, -box.half.x, box.half.x);
-    const cy = clampf(local.y, -box.half.y, box.half.y);
-    const cz = clampf(local.z, -box.half.z, box.half.z);
-    const dx = local.x - cx;
-    const dy = local.y - cy;
-    const dz = local.z - cz;
-    const d2 = dx * dx + dy * dy + dz * dz;
-    if (d2 > 0.0) {
-        const dist = @sqrt(d2);
-        if (dist > sr) return null;
-        const ln = vec3(dx / dist, dy / dist, dz / dist);
-        return .{ .normal = m3MulVec(box.m3, ln), .depth = sr - dist };
-    }
-    // Centre inside the box: push out through the nearest face.
-    var face_d = box.half.x - @abs(local.x);
-    var axis: u32 = 0;
-    var sign: f32 = if (local.x >= 0.0) 1.0 else -1.0;
-    const fy = box.half.y - @abs(local.y);
-    if (fy < face_d) { face_d = fy; axis = 1; sign = if (local.y >= 0.0) 1.0 else -1.0; }
-    const fz = box.half.z - @abs(local.z);
-    if (fz < face_d) { face_d = fz; axis = 2; sign = if (local.z >= 0.0) 1.0 else -1.0; }
-    var ln = zero3();
-    if (axis == 0) ln.x = sign else if (axis == 1) ln.y = sign else ln.z = sign;
-    return .{ .normal = m3MulVec(box.m3, ln), .depth = face_d + sr };
-}
-
-fn closestOnSegment(p: Vec3, a: Vec3, b: Vec3) Vec3 {
-    @setFloatMode(.strict);
-    const ab = sub3(b, a);
-    const len2 = dot3(ab, ab);
-    var t: f32 = 0.0;
-    if (len2 > 0.0) {
-        t = clampf(dot3(sub3(p, a), ab) / len2, 0.0, 1.0);
-    }
-    return add3(a, mul3(ab, t));
-}
-
-fn sphereCapsuleContact(sc: Vec3, sr: f32, cap: Shape) ?ContactGeom {
-    @setFloatMode(.strict);
-    const q = closestOnSegment(sc, cap.a, cap.b);
-    const dv = sub3(sc, q);
-    const sum = sr + cap.radius;
-    const d2 = dot3(dv, dv);
-    if (d2 > sum * sum) return null;
-    const dist = @sqrt(d2);
-    if (dist == 0.0) return .{ .normal = vec3(0.0, 1.0, 0.0), .depth = sum };
-    return .{ .normal = mul3(dv, 1.0 / dist), .depth = sum - dist };
+fn boxAxes(s: Shape) [3]Vec3 {
+    return .{
+        vec3(s.m3[0], s.m3[3], s.m3[6]),
+        vec3(s.m3[1], s.m3[4], s.m3[7]),
+        vec3(s.m3[2], s.m3[5], s.m3[8]),
+    };
 }
 
 fn extentAlong(half: Vec3, axes: [3]Vec3, axis: Vec3) f32 {
@@ -1197,55 +1229,13 @@ fn extentAlong(half: Vec3, axes: [3]Vec3, axis: Vec3) f32 {
     return half.x * x + half.y * y + half.z * z;
 }
 
-fn boxBoxContact(a: Shape, b: Shape) ?ContactGeom {
+fn closestOnSegment(p: Vec3, a: Vec3, b: Vec3) Vec3 {
     @setFloatMode(.strict);
-    const axesA = [3]Vec3{
-        vec3(a.m3[0], a.m3[3], a.m3[6]),
-        vec3(a.m3[1], a.m3[4], a.m3[7]),
-        vec3(a.m3[2], a.m3[5], a.m3[8]),
-    };
-    const axesB = [3]Vec3{
-        vec3(b.m3[0], b.m3[3], b.m3[6]),
-        vec3(b.m3[1], b.m3[4], b.m3[7]),
-        vec3(b.m3[2], b.m3[5], b.m3[8]),
-    };
-    var axes: [15]Vec3 = undefined;
-    axes[0] = axesA[0];
-    axes[1] = axesA[1];
-    axes[2] = axesA[2];
-    axes[3] = axesB[0];
-    axes[4] = axesB[1];
-    axes[5] = axesB[2];
-    var idx: u32 = 6;
-    var i: u32 = 0;
-    while (i < 3) : (i += 1) {
-        var j: u32 = 0;
-        while (j < 3) : (j += 1) {
-            axes[idx] = cross3(axesA[i], axesB[j]);
-            idx += 1;
-        }
-    }
-    const d = sub3(a.center, b.center);
-    var best_overlap: f32 = INF;
-    var best_axis: Vec3 = vec3(0.0, 1.0, 0.0);
-    var have = false;
-    for (axes) |raw| {
-        const l2 = dot3(raw, raw);
-        if (l2 < 1e-12) continue;
-        const axis = mul3(raw, 1.0 / @sqrt(l2));
-        const da = dot3(d, axis);
-        const ea = extentAlong(a.half, axesA, axis);
-        const eb = extentAlong(b.half, axesB, axis);
-        const ov = ea + eb - @abs(da);
-        if (ov <= 0.0) return null;
-        if (!have or ov < best_overlap) {
-            have = true;
-            best_overlap = ov;
-            best_axis = if (da >= 0.0) axis else neg3(axis);
-        }
-    }
-    if (!have) return null;
-    return .{ .normal = best_axis, .depth = best_overlap };
+    const ab = sub3(b, a);
+    const den = dot3(ab, ab);
+    if (den == 0.0) return a;
+    const t = clampf(dot3(sub3(p, a), ab) / den, 0.0, 1.0);
+    return add3(a, mul3(ab, t));
 }
 
 const SegmentPair = struct { p1: Vec3, p2: Vec3 };
@@ -1254,20 +1244,18 @@ fn closestSegments(a1: Vec3, b1: Vec3, a2: Vec3, b2: Vec3) SegmentPair {
     @setFloatMode(.strict);
     const d1 = sub3(b1, a1);
     const d2 = sub3(b2, a2);
-    const r = sub3(a1, a2);
+    const rr = sub3(a1, a2);
     const a = dot3(d1, d1);
     const e = dot3(d2, d2);
-    const f = dot3(d2, r);
+    const f = dot3(d2, rr);
     var s: f32 = 0.0;
     var t: f32 = 0.0;
     const eps: f32 = 1e-12;
-    if (a <= eps and e <= eps) {
-        return .{ .p1 = a1, .p2 = a2 };
-    }
+    if (a <= eps and e <= eps) return .{ .p1 = a1, .p2 = a2 };
     if (a <= eps) {
         t = clampf(f / e, 0.0, 1.0);
     } else {
-        const c = dot3(d1, r);
+        const c = dot3(d1, rr);
         if (e <= eps) {
             s = clampf(-c / a, 0.0, 1.0);
         } else {
@@ -1284,33 +1272,429 @@ fn closestSegments(a1: Vec3, b1: Vec3, a2: Vec3, b2: Vec3) SegmentPair {
             }
         }
     }
-    return .{
-        .p1 = add3(a1, mul3(d1, s)),
-        .p2 = add3(a2, mul3(d2, t)),
-    };
+    return .{ .p1 = add3(a1, mul3(d1, s)), .p2 = add3(a2, mul3(d2, t)) };
 }
 
-fn sphereCapsuleFallbackNormal(a: Shape, b: Shape) Vec3 {
-    const ca = if (a.tag == .capsule) mul3(add3(a.a, a.b), 0.5) else a.center;
-    const cb = if (b.tag == .capsule) mul3(add3(b.a, b.b), 0.5) else b.center;
-    const d = sub3(ca, cb);
-    const l2 = dot3(d, d);
-    if (l2 == 0.0) return vec3(0.0, 1.0, 0.0);
-    return unit3(d);
-}
+// --------------------------- rotors and inertia ---------------------------
 
-fn capsuleCapsuleContact(a: Shape, b: Shape) ?ContactGeom {
+fn rotorFromYToDir(dir_in: Vec3) rotor.Rotor {
     @setFloatMode(.strict);
-    const sp = closestSegments(a.a, a.b, b.a, b.b);
-    const dv = sub3(sp.p1, sp.p2);
-    const sum = a.radius + b.radius;
+    const u = unit3(dir_in);
+    const l2 = dot3(u, u);
+    if (l2 == 0.0) return rotor.IDENTITY;
+    const dy = clampf(u.y, -1.0, 1.0);
+    if (dy > 0.999999) return rotor.IDENTITY;
+    if (dy < -0.999999) return rotor.fromAxisAngle(1.0, 0.0, 0.0, PI_F32);
+    const ax = cross3(vec3(0.0, 1.0, 0.0), u); // (uz, 0, -ux)
+    const l = @sqrt(dot3(ax, ax));
+    if (l < 1e-12) return rotor.IDENTITY;
+    const ang = std.math.acos(dy);
+    return rotor.fromAxisAngle(ax.x / l, ax.y / l, ax.z / l, ang);
+}
+
+fn diagInertia(ix: f32, iy: f32, iz: f32) [9]f32 {
+    const invx: f32 = if (ix > 1e-12) 1.0 / ix else 0.0;
+    const invy: f32 = if (iy > 1e-12) 1.0 / iy else 0.0;
+    const invz: f32 = if (iz > 1e-12) 1.0 / iz else 0.0;
+    return .{ invx, 0.0, 0.0, 0.0, invy, 0.0, 0.0, 0.0, invz };
+}
+
+fn computeInvInertiaBody(shape: BodyShape, half: Vec3, radius: f32, segment_half: f32, mass: f32) [9]f32 {
+    @setFloatMode(.strict);
+    switch (shape) {
+        .sphere => {
+            const i = 0.4 * mass * radius * radius;
+            return diagInertia(i, i, i);
+        },
+        .box, .aabb => {
+            const ix = (mass / 3.0) * (half.y * half.y + half.z * half.z);
+            const iy = (mass / 3.0) * (half.x * half.x + half.z * half.z);
+            const iz = (mass / 3.0) * (half.x * half.x + half.y * half.y);
+            return diagInertia(ix, iy, iz);
+        },
+        .capsule => {
+            // Capsule local axis is +Y: cylinder of half-length h plus two
+            // hemispherical caps (combined mass treated as one sphere at the
+            // centre with parallel-axis offset h for X/Z).
+            const r = radius;
+            const h = segment_half;
+            const vc = PI_F32 * r * r * (2.0 * h);
+            const vs = (4.0 / 3.0) * PI_F32 * r * r * r;
+            const total = vc + vs;
+            const mc = if (total > 0.0) mass * vc / total else 0.0;
+            const ms = if (total > 0.0) mass * vs / total else mass;
+            const iy = 0.5 * mc * r * r + 0.4 * ms * r * r;
+            const ix = mc * (r * r / 4.0 + h * h / 3.0) + 0.4 * ms * r * r + ms * h * h;
+            return diagInertia(ix, iy, ix);
+        },
+    }
+}
+
+fn updateBodyDerived(b: *Body) void {
+    @setFloatMode(.strict);
+    b.rotor = rotor.normalize(b.rotor);
+    b.inv_rotor = .{ b.rotor[0], -b.rotor[1], -b.rotor[2], -b.rotor[3] };
+    b.m3 = rotor.toM3(b.rotor);
+    b.mt3 = transpose3(b.m3);
+    if (b.shape == .capsule) {
+        const up = rotor.applyPoint(b.rotor, 0.0, 1.0, 0.0);
+        const off = mul3(vec3(up[0], up[1], up[2]), b.segment_half);
+        b.a = sub3(b.center, off);
+        b.b = add3(b.center, off);
+    }
+    var iw: [9]f32 = undefined;
+    var r: u32 = 0;
+    while (r < 3) : (r += 1) {
+        var c: u32 = 0;
+        while (c < 3) : (c += 1) {
+            var sum: f32 = 0.0;
+            var k: u32 = 0;
+            while (k < 3) : (k += 1) {
+                sum += b.m3[r * 3 + k] * b.inv_inertia_body[k * 3 + k] * b.m3[c * 3 + k];
+            }
+            iw[r * 3 + c] = sum;
+        }
+    }
+    b.inv_inertia_world = iw;
+}
+
+fn makeBodyCommon(
+    shape: BodyShape,
+    center: Vec3,
+    half: Vec3,
+    radius: f32,
+    a: Vec3,
+    b: Vec3,
+    r: rotor.Rotor,
+    mass: f32,
+    restitution: f32,
+    friction: f32,
+    segment_half: f32,
+) Body {
+    var body = Body{
+        .shape = shape,
+        .center = center,
+        .half = half,
+        .radius = radius,
+        .segment_half = segment_half,
+        .a = a,
+        .b = b,
+        .rotor = rotor.normalize(r),
+        .inv_rotor = rotor.IDENTITY,
+        .m3 = .{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 },
+        .mt3 = .{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 },
+        .mass = mass,
+        .inv_mass = 1.0 / mass,
+        .vel = zero3(),
+        .ang_vel = zero3(),
+        .pvel = zero3(),
+        .pang_vel = zero3(),
+        .inv_inertia_body = computeInvInertiaBody(shape, half, radius, segment_half, mass),
+        .inv_inertia_world = .{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+        .restitution = restitution,
+        .friction = friction,
+        .grounded = false,
+    };
+    updateBodyDerived(&body);
+    return body;
+}
+
+// ----------------------------- contact manifolds --------------------------
+
+const RawPoint = struct {
+    pos: Vec3,
+    depth: f32,
+    feature: u32,
+};
+
+const RawManifold = struct {
+    normal: Vec3,
+    count: u32,
+    points: [4]RawPoint,
+};
+
+fn rawOne(normal: Vec3, pos: Vec3, depth: f32, feature: u32) RawManifold {
+    var raw = RawManifold{ .normal = normal, .count = 0, .points = undefined };
+    raw.points[0] = .{ .pos = pos, .depth = depth, .feature = feature };
+    raw.count = 1;
+    return raw;
+}
+
+const SphereBoxHit = struct {
+    box_to_sphere: Vec3,
+    pos: Vec3,
+    depth: f32,
+    feature: u32,
+};
+
+fn sphereBoxHit(sc: Vec3, sr: f32, box: Shape) ?SphereBoxHit {
+    @setFloatMode(.strict);
+    const rel = sub3(sc, box.center);
+    const local = m3MulVec(box.mt3, rel);
+    const cx = clampf(local.x, -box.half.x, box.half.x);
+    const cy = clampf(local.y, -box.half.y, box.half.y);
+    const cz = clampf(local.z, -box.half.z, box.half.z);
+    const dx = local.x - cx;
+    const dy = local.y - cy;
+    const dz = local.z - cz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > 0.0) {
+        const dist = @sqrt(d2);
+        if (dist > sr) return null;
+        const ln = vec3(dx / dist, dy / dist, dz / dist);
+        const nw = m3MulVec(box.m3, ln);
+        const pw = add3(box.center, m3MulVec(box.m3, vec3(cx, cy, cz)));
+        return .{ .box_to_sphere = nw, .pos = pw, .depth = sr - dist, .feature = 0 };
+    }
+    var face_d = box.half.x - @abs(local.x);
+    var axis: u32 = 0;
+    var sign: f32 = if (local.x >= 0.0) 1.0 else -1.0;
+    const fy = box.half.y - @abs(local.y);
+    if (fy < face_d) { face_d = fy; axis = 1; sign = if (local.y >= 0.0) 1.0 else -1.0; }
+    const fz = box.half.z - @abs(local.z);
+    if (fz < face_d) { face_d = fz; axis = 2; sign = if (local.z >= 0.0) 1.0 else -1.0; }
+    var ln = zero3();
+    if (axis == 0) ln.x = sign else if (axis == 1) ln.y = sign else ln.z = sign;
+    var pl = local;
+    if (axis == 0) pl.x = sign * box.half.x else if (axis == 1) pl.y = sign * box.half.y else pl.z = sign * box.half.z;
+    const nw = m3MulVec(box.m3, ln);
+    const pw = add3(box.center, m3MulVec(box.m3, pl));
+    return .{ .box_to_sphere = nw, .pos = pw, .depth = face_d + sr, .feature = axis * 2 + (if (sign >= 0.0) @as(u32, 1) else 0) };
+}
+
+fn sphereCapsuleHit(sc: Vec3, sr: f32, cap: Shape) ?SphereBoxHit {
+    @setFloatMode(.strict);
+    const q = closestOnSegment(sc, cap.a, cap.b);
+    const dv = sub3(sc, q);
+    const sum = sr + cap.radius;
     const d2 = dot3(dv, dv);
     if (d2 > sum * sum) return null;
     const dist = @sqrt(d2);
-    if (dist == 0.0) {
-        return .{ .normal = sphereCapsuleFallbackNormal(a, b), .depth = sum };
+    var n_cap_to_sphere = vec3(0.0, 1.0, 0.0);
+    if (dist > 0.0) n_cap_to_sphere = mul3(dv, 1.0 / dist);
+    const depth = sum - dist;
+    const pos = add3(q, mul3(n_cap_to_sphere, cap.radius - depth * 0.5));
+    return .{ .box_to_sphere = n_cap_to_sphere, .pos = pos, .depth = depth, .feature = 0 };
+}
+
+fn sphereSphereRaw(a: Shape, b: Shape) RawManifold {
+    const dv = sub3(b.center, a.center);
+    const sum = a.radius + b.radius;
+    const d2 = dot3(dv, dv);
+    const dist = @sqrt(d2);
+    var n = vec3(0.0, 1.0, 0.0);
+    if (dist > 0.0) n = mul3(dv, 1.0 / dist);
+    const depth = sum - dist;
+    const pos = add3(a.center, mul3(n, a.radius - depth * 0.5));
+    return rawOne(n, pos, depth, 0);
+}
+
+fn sphereBoxRaw(a: Shape, b: Shape) RawManifold {
+    const h = sphereBoxHit(a.center, a.radius, b) orelse return RawManifold{ .normal = vec3(0.0, 1.0, 0.0), .count = 0, .points = undefined };
+    const n = neg3(h.box_to_sphere);
+    if (h.feature == 0) return rawOne(n, h.pos, h.depth, 0);
+    return rawOne(n, h.pos, h.depth, h.feature);
+}
+
+fn boxSphereRaw(a: Shape, b: Shape) RawManifold {
+    const h = sphereBoxHit(b.center, b.radius, a) orelse return RawManifold{ .normal = vec3(0.0, 1.0, 0.0), .count = 0, .points = undefined };
+    return rawOne(h.box_to_sphere, h.pos, h.depth, h.feature);
+}
+
+fn sphereCapsuleRaw(a: Shape, b: Shape) RawManifold {
+    const h = sphereCapsuleHit(a.center, a.radius, b) orelse return RawManifold{ .normal = vec3(0.0, 1.0, 0.0), .count = 0, .points = undefined };
+    return rawOne(neg3(h.box_to_sphere), h.pos, h.depth, 0);
+}
+
+fn capsuleSphereRaw(a: Shape, b: Shape) RawManifold {
+    const h = sphereCapsuleHit(b.center, b.radius, a) orelse return RawManifold{ .normal = vec3(0.0, 1.0, 0.0), .count = 0, .points = undefined };
+    return rawOne(h.box_to_sphere, h.pos, h.depth, 0);
+}
+
+fn supportPoint(box: Shape, dir: Vec3) Vec3 {
+    @setFloatMode(.strict);
+    const ax = boxAxes(box);
+    var p = box.center;
+    var i: u32 = 0;
+    while (i < 3) : (i += 1) {
+        const s: f32 = if (dot3(ax[i], dir) >= 0.0) halfAt(box.half, i) else -halfAt(box.half, i);
+        p = add3(p, mul3(ax[i], s));
     }
-    return .{ .normal = mul3(dv, 1.0 / dist), .depth = sum - dist };
+    return p;
+}
+
+fn clipPolyPlane(poly: *[16]Vec3, count_in: u32, pn: Vec3, limit: f32) u32 {
+    @setFloatMode(.strict);
+    if (count_in == 0) return 0;
+    var out: [16]Vec3 = undefined;
+    var m: u32 = 0;
+    var i: u32 = 0;
+    while (i < count_in) : (i += 1) {
+        const p = poly[i];
+        const q = poly[(i + 1) % count_in];
+        const dp = dot3(p, pn) - limit;
+        const dq = dot3(q, pn) - limit;
+        const inp = dp <= 0.0;
+        const inq = dq <= 0.0;
+        if (inp and inq) {
+            if (m < 16) { out[m] = q; m += 1; }
+        } else if (inp and !inq) {
+            const den = dp - dq;
+            const t = if (den != 0.0) dp / den else 0.0;
+            if (m < 16) { out[m] = add3(p, mul3(sub3(q, p), t)); m += 1; }
+        } else if (!inp and inq) {
+            const den = dp - dq;
+            const t = if (den != 0.0) dp / den else 0.0;
+            if (m < 16) { out[m] = add3(p, mul3(sub3(q, p), t)); m += 1; }
+            if (m < 16) { out[m] = q; m += 1; }
+        }
+    }
+    var j: u32 = 0;
+    while (j < m) : (j += 1) poly[j] = out[j];
+    return m;
+}
+
+fn boxBoxRaw(a: Shape, b: Shape) ?RawManifold {
+    @setFloatMode(.strict);
+    const axesA = boxAxes(a);
+    const axesB = boxAxes(b);
+    var axes: [15]Vec3 = undefined;
+    axes[0] = axesA[0];
+    axes[1] = axesA[1];
+    axes[2] = axesA[2];
+    axes[3] = axesB[0];
+    axes[4] = axesB[1];
+    axes[5] = axesB[2];
+    var ai: u32 = 0;
+    while (ai < 3) : (ai += 1) {
+        var bi: u32 = 0;
+        while (bi < 3) : (bi += 1) {
+            axes[6 + ai * 3 + bi] = cross3(axesA[ai], axesB[bi]);
+        }
+    }
+    const d = sub3(b.center, a.center);
+    var best_ov: f32 = INF;
+    var best_kind: u32 = 0; // 0 face A, 1 face B, 2 cross
+    var best_idx: u32 = 0;
+    var best_axis = vec3(0.0, 1.0, 0.0);
+    var k: u32 = 0;
+    while (k < 15) : (k += 1) {
+        const raw = axes[k];
+        const l2 = dot3(raw, raw);
+        if (l2 < 1e-12) continue;
+        const axis = mul3(raw, 1.0 / @sqrt(l2));
+        const da = dot3(d, axis);
+        const ov = extentAlong(a.half, axesA, axis) + extentAlong(b.half, axesB, axis) - @abs(da);
+        if (ov <= 0.0) return null;
+        // Small tie tolerance: keep the earlier (A-face-first) reference so
+        // nearly aligned faces do not flip reference face/feature each frame.
+        if (ov < best_ov - 1e-4) {
+            best_ov = ov;
+            best_axis = if (da >= 0.0) axis else neg3(axis);
+            if (k < 3) {
+                best_kind = 0;
+                best_idx = k;
+            } else if (k < 6) {
+                best_kind = 1;
+                best_idx = k - 3;
+            } else {
+                best_kind = 2;
+                best_idx = k - 6;
+            }
+        }
+    }
+    const n = best_axis; // unit from A to B
+    if (best_kind == 2) {
+        const pa = supportPoint(a, n);
+        const pb = supportPoint(b, neg3(n));
+        const pos = mul3(add3(pa, pb), 0.5);
+        return rawOne(n, pos, best_ov, 0x100 + best_idx);
+    }
+    const ref_is_a = best_kind == 0;
+    const ref = if (ref_is_a) a else b;
+    const inc = if (ref_is_a) b else a;
+    const ref_axes = if (ref_is_a) axesA else axesB;
+    const inc_axes = if (ref_is_a) axesB else axesA;
+    const ref_n = if (ref_is_a) n else neg3(n);
+    const ref_axis = ref_axes[best_idx];
+    const rsign: f32 = if (dot3(ref_axis, ref_n) >= 0.0) 1.0 else -1.0;
+    const j = (best_idx + 1) % 3;
+    const kk = (best_idx + 2) % 3;
+    const u = ref_axes[j];
+    const v = ref_axes[kk];
+    const eu = halfAt(ref.half, j);
+    const ev = halfAt(ref.half, kk);
+    const fc = add3(ref.center, mul3(ref_axis, rsign * halfAt(ref.half, best_idx)));
+    var poly: [16]Vec3 = undefined;
+    const combos = [4][2]f32{
+        .{ 1.0, 1.0 },
+        .{ -1.0, 1.0 },
+        .{ -1.0, -1.0 },
+        .{ 1.0, -1.0 },
+    };
+    var pi: u32 = 0;
+    while (pi < 4) : (pi += 1) {
+        const c = combos[pi];
+        poly[pi] = add3(fc, add3(mul3(u, eu * c[0]), mul3(v, ev * c[1])));
+    }
+    var pt_count: u32 = 4;
+    // Incident face: most anti-parallel to the reference face normal.
+    var ii: u32 = 0;
+    var max_abs = @abs(dot3(inc_axes[0], ref_n));
+    const d1i = @abs(dot3(inc_axes[1], ref_n));
+    if (d1i > max_abs) { max_abs = d1i; ii = 1; }
+    const d2i = @abs(dot3(inc_axes[2], ref_n));
+    if (d2i > max_abs) { max_abs = d2i; ii = 2; }
+    const inc_axis = inc_axes[ii];
+    const isign: f32 = if (dot3(inc_axis, ref_n) <= 0.0) 1.0 else -1.0;
+    const inc_n = mul3(inc_axis, isign);
+    const iu_idx = (ii + 1) % 3;
+    const iv_idx = (ii + 2) % 3;
+    const iu = inc_axes[iu_idx];
+    const iv = inc_axes[iv_idx];
+    const h1 = halfAt(inc.half, iu_idx);
+    const h2 = halfAt(inc.half, iv_idx);
+    const ic = add3(inc.center, mul3(inc_n, halfAt(inc.half, ii)));
+    pi = 0;
+    while (pi < 4) : (pi += 1) {
+        const c = combos[pi];
+        poly[pi] = add3(ic, add3(mul3(iu, h1 * c[0]), mul3(iv, h2 * c[1])));
+    }
+    pt_count = 4;
+    pt_count = clipPolyPlane(&poly, pt_count, u, dot3(fc, u) + eu);
+    pt_count = clipPolyPlane(&poly, pt_count, neg3(u), -dot3(fc, u) + eu);
+    pt_count = clipPolyPlane(&poly, pt_count, v, dot3(fc, v) + ev);
+    pt_count = clipPolyPlane(&poly, pt_count, neg3(v), -dot3(fc, v) + ev);
+    var raw = RawManifold{ .normal = n, .count = 0, .points = undefined };
+    const ref_feat: u32 = ((if (ref_is_a) best_idx else 3 + best_idx) * 2 + (if (rsign >= 0.0) @as(u32, 1) else 0));
+    pi = 0;
+    while (pi < pt_count) : (pi += 1) {
+        const p = poly[pi];
+        const depth = dot3(sub3(fc, p), ref_n);
+        if (depth > 0.0) {
+            if (raw.count < 4) {
+                raw.points[raw.count] = .{ .pos = p, .depth = depth, .feature = ref_feat * 4 + raw.count };
+                raw.count += 1;
+            } else {
+                var mi: u32 = 0;
+                var md = raw.points[0].depth;
+                var q: u32 = 1;
+                while (q < 4) : (q += 1) {
+                    if (raw.points[q].depth < md) { md = raw.points[q].depth; mi = q; }
+                }
+                if (depth > md) {
+                    raw.points[mi] = .{ .pos = p, .depth = depth, .feature = ref_feat * 4 + mi };
+                }
+            }
+        }
+    }
+    if (raw.count == 0) {
+        const pa = supportPoint(a, n);
+        const pb = supportPoint(b, neg3(n));
+        const pos = mul3(add3(pa, pb), 0.5);
+        return rawOne(n, pos, best_ov, ref_feat * 4);
+    }
+    return raw;
 }
 
 fn pointBoxDist2(p: Vec3, box: Shape) f32 {
@@ -1322,10 +1706,7 @@ fn pointBoxDist2(p: Vec3, box: Shape) f32 {
     return dx * dx + dy * dy + dz * dz;
 }
 
-/// Box-to-capsule contact. The closest segment point to the box is found by a
-/// fixed 32-step ternary search on the convex squared-distance function; the
-/// normal points from the box toward the capsule.
-fn boxCapsuleContact(box: Shape, cap: Shape) ?ContactGeom {
+fn boxCapsuleRaw(box: Shape, cap: Shape) RawManifold {
     @setFloatMode(.strict);
     const ab = sub3(cap.b, cap.a);
     var lo: f32 = 0.0;
@@ -1350,9 +1731,12 @@ fn boxCapsuleContact(box: Shape, cap: Shape) ?ContactGeom {
     const d2 = dx * dx + dy * dy + dz * dz;
     if (d2 > 0.0) {
         const dist = @sqrt(d2);
-        if (dist > cap.radius) return null;
+        if (dist > cap.radius) return RawManifold{ .normal = vec3(0.0, 1.0, 0.0), .count = 0, .points = undefined };
         const ln = vec3(dx / dist, dy / dist, dz / dist);
-        return .{ .normal = m3MulVec(box.m3, ln), .depth = cap.radius - dist };
+        const nw = m3MulVec(box.m3, ln); // box -> capsule
+        const depth = cap.radius - dist;
+        const pos = add3(p, mul3(nw, -(cap.radius - depth * 0.5)));
+        return rawOne(nw, pos, depth, 0);
     }
     var face_d = box.half.x - @abs(local.x);
     var axis: u32 = 0;
@@ -1363,46 +1747,415 @@ fn boxCapsuleContact(box: Shape, cap: Shape) ?ContactGeom {
     if (fz < face_d) { face_d = fz; axis = 2; sign = if (local.z >= 0.0) 1.0 else -1.0; }
     var ln = zero3();
     if (axis == 0) ln.x = sign else if (axis == 1) ln.y = sign else ln.z = sign;
-    return .{ .normal = m3MulVec(box.m3, ln), .depth = face_d + cap.radius };
+    var pl = local;
+    if (axis == 0) pl.x = sign * box.half.x else if (axis == 1) pl.y = sign * box.half.y else pl.z = sign * box.half.z;
+    const nw = m3MulVec(box.m3, ln);
+    const pw = add3(box.center, m3MulVec(box.m3, pl));
+    return rawOne(nw, pw, face_d + cap.radius, 0);
 }
 
-/// Normal always points from B toward A (so A is pushed along +normal).
-fn contactShapes(a: Shape, b: Shape) ?ContactGeom {
+fn capsuleBoxRaw(a: Shape, b: Shape) RawManifold {
+    var r = boxCapsuleRaw(b, a);
+    if (r.count > 0) r.normal = neg3(r.normal);
+    return r;
+}
+
+fn capsuleCapsuleRaw(a: Shape, b: Shape) RawManifold {
+    // A4b adds the capsule-capsule manifold; A4a keeps one deterministic point.
+    @setFloatMode(.strict);
+    const sp = closestSegments(a.a, a.b, b.a, b.b);
+    const dv = sub3(sp.p2, sp.p1);
+    const sum = a.radius + b.radius;
+    const d2 = dot3(dv, dv);
+    const dist = @sqrt(d2);
+    if (dist > sum) return RawManifold{ .normal = vec3(0.0, 1.0, 0.0), .count = 0, .points = undefined };
+    var n = vec3(0.0, 1.0, 0.0);
+    if (dist > 0.0) n = mul3(dv, 1.0 / dist); // A -> B
+    const depth = sum - dist;
+    const pos = add3(sp.p1, mul3(n, a.radius - depth * 0.5));
+    return rawOne(n, pos, depth, 0);
+}
+
+fn rawManifoldForPair(a: Shape, b: Shape) RawManifold {
     @setFloatMode(.strict);
     switch (a.tag) {
         .sphere => switch (b.tag) {
-            .sphere => return sphereSphereContact(a.center, a.radius, b.center, b.radius),
-            .box => return sphereBoxContact(a.center, a.radius, b),
-            .capsule => return sphereCapsuleContact(a.center, a.radius, b),
+            .sphere => return sphereSphereRaw(a, b),
+            .box => return sphereBoxRaw(a, b),
+            .capsule => return sphereCapsuleRaw(a, b),
         },
         .box => switch (b.tag) {
-            .sphere => {
-                const g = sphereBoxContact(b.center, b.radius, a) orelse return null;
-                return .{ .normal = neg3(g.normal), .depth = g.depth };
-            },
-            .box => return boxBoxContact(a, b),
-            .capsule => {
-                const g = boxCapsuleContact(a, b) orelse return null;
-                return .{ .normal = neg3(g.normal), .depth = g.depth };
-            },
+            .sphere => return boxSphereRaw(a, b),
+            .box => return boxBoxRaw(a, b) orelse RawManifold{ .normal = vec3(0.0, 1.0, 0.0), .count = 0, .points = undefined },
+            .capsule => return boxCapsuleRaw(a, b),
         },
         .capsule => switch (b.tag) {
-            .sphere => {
-                const g = sphereCapsuleContact(b.center, b.radius, a) orelse return null;
-                return .{ .normal = neg3(g.normal), .depth = g.depth };
-            },
-            .box => return boxCapsuleContact(b, a),
-            .capsule => return capsuleCapsuleContact(a, b),
+            .sphere => return capsuleSphereRaw(a, b),
+            .box => return capsuleBoxRaw(a, b),
+            .capsule => return capsuleCapsuleRaw(a, b),
         },
     }
 }
 
-fn translateBody(b: *Body, delta: Vec3) void {
-    b.center = add3(b.center, delta);
-    if (b.shape == .capsule) {
-        b.a = add3(b.a, delta);
-        b.b = add3(b.b, delta);
+fn addRawManifold(a_id: u32, b_id: u32, raw: RawManifold, center_a: Vec3, center_b: Vec3) void {
+    @setFloatMode(.strict);
+    if (raw.count == 0 or n_manifolds >= MAX_MANIFOLDS) return;
+    var rcount = raw.count;
+    if (corrupt_manifold and rcount > 1) {
+        sabotage_manifold_landed = true;
+        rcount = 1;
     }
+    var m = Manifold{
+        .a_id = a_id,
+        .b_id = b_id,
+        .normal = raw.normal,
+        .e = 0.0,
+        .mu = 0.0,
+        .t1 = zero3(),
+        .t2 = zero3(),
+        .count = 0,
+        .points = undefined,
+    };
+    var k: u32 = 0;
+    while (k < rcount) : (k += 1) {
+        const rp = raw.points[k];
+        if (rp.depth <= 0.0) continue;
+        var p: ContactPoint = undefined;
+        p.pos = rp.pos;
+        p.rA = sub3(rp.pos, center_a);
+        p.rB = sub3(rp.pos, center_b);
+        p.depth = rp.depth;
+        p.feature = rp.feature;
+        p.inv_kn = 0.0;
+        p.inv_kt1 = 0.0;
+        p.inv_kt2 = 0.0;
+        p.rest_target = 0.0;
+        p.jn = 0.0;
+        p.jt1 = 0.0;
+        p.jt2 = 0.0;
+        p.pjn = 0.0;
+        m.points[m.count] = p;
+        m.count += 1;
+        total_contact_points += 1;
+    }
+    if (m.count > 0) {
+        manifolds[n_manifolds] = m;
+        n_manifolds += 1;
+    }
+}
+
+// ----------------------------- contact building ---------------------------
+
+fn buildContactManifolds() void {
+    @setFloatMode(.strict);
+    n_manifolds = 0;
+    total_contact_points = 0;
+    var i: u32 = 0;
+    while (i < n_bodies) : (i += 1) {
+        const ba = &bodies[i];
+        const sa = shapeOfBody(ba);
+        const abox = shapeAabb(sa);
+        // Body-body partners first in (a id, b id) order: b ids are < STATIC_ID_BASE.
+        var j: u32 = i + 1;
+        while (j < n_bodies) : (j += 1) {
+            const bb = &bodies[j];
+            const sb = shapeOfBody(bb);
+            const bbox = shapeAabb(sb);
+            if (abox.max.x < bbox.min.x - BROAD_EPS or abox.min.x > bbox.max.x + BROAD_EPS or
+                abox.max.y < bbox.min.y - BROAD_EPS or abox.min.y > bbox.max.y + BROAD_EPS or
+                abox.max.z < bbox.min.z - BROAD_EPS or abox.min.z > bbox.max.z + BROAD_EPS) continue;
+            const raw = rawManifoldForPair(sa, sb);
+            addRawManifold(i, j, raw, ba.center, bb.center);
+        }
+        // Static colliders in ascending collider id (encoded ids > every body id).
+        gatherAabb(abox.min, abox.max);
+        var w: u32 = 0;
+        while (w < cand_bits.len) : (w += 1) {
+            var bits = cand_bits[w];
+            while (bits != 0) {
+                const bit = @ctz(bits);
+                bits &= bits - 1;
+                const sid = w * 64 + bit;
+                if (sid >= n_colliders) continue;
+                const cs = shapeOfCollider(&colliders[sid]);
+                const raw = rawManifoldForPair(sa, cs);
+                addRawManifold(i, STATIC_ID_BASE + sid, raw, ba.center, cs.center);
+            }
+        }
+    }
+}
+
+fn tangentBasis(n: Vec3) struct { t1: Vec3, t2: Vec3 } {
+    @setFloatMode(.strict);
+    const ax = @abs(n.x);
+    const ay = @abs(n.y);
+    const az = @abs(n.z);
+    var ref = vec3(1.0, 0.0, 0.0);
+    if (ax <= ay and ax <= az) ref = vec3(1.0, 0.0, 0.0)
+    else if (ay <= az) ref = vec3(0.0, 1.0, 0.0)
+    else ref = vec3(0.0, 0.0, 1.0);
+    var t1 = cross3(n, ref);
+    const l2 = dot3(t1, t1);
+    if (l2 < 1e-12) {
+        t1 = vec3(0.0, 1.0, 0.0);
+    } else {
+        t1 = mul3(t1, 1.0 / @sqrt(l2));
+    }
+    const t2 = cross3(n, t1);
+    return .{ .t1 = t1, .t2 = t2 };
+}
+
+fn bodyAt(id: u32) ?*Body {
+    if (id < n_bodies) return &bodies[id];
+    return null;
+}
+
+fn pointVelocity(b: *const Body, r: Vec3) Vec3 {
+    return add3(b.vel, cross3(b.ang_vel, r));
+}
+
+fn relativeVelocityAt(a: *Body, b: ?*Body, rA: Vec3, rB: Vec3) Vec3 {
+    var rel = pointVelocity(a, rA);
+    if (b) |bb| rel = sub3(rel, pointVelocity(bb, rB));
+    return rel;
+}
+
+fn pseudoPointVelocity(b: *const Body, r: Vec3) Vec3 {
+    return add3(b.pvel, cross3(b.pang_vel, r));
+}
+
+fn relativePseudoVelocityAt(a: *Body, b: ?*Body, rA: Vec3, rB: Vec3) Vec3 {
+    var rel = pseudoPointVelocity(a, rA);
+    if (b) |bb| rel = sub3(rel, pseudoPointVelocity(bb, rB));
+    return rel;
+}
+
+fn effectiveInvMass(a: *Body, b: ?*Body, rA: Vec3, rB: Vec3, dir: Vec3) f32 {
+    @setFloatMode(.strict);
+    var k = a.inv_mass;
+    if (b) |bb| k += bb.inv_mass;
+    const raxn = cross3(rA, dir);
+    const ia = m3MulVec(a.inv_inertia_world, raxn);
+    k += dot3(cross3(ia, rA), dir);
+    if (b) |bb| {
+        const rbxn = cross3(rB, dir);
+        const ib = m3MulVec(bb.inv_inertia_world, rbxn);
+        k += dot3(cross3(ib, rB), dir);
+    }
+    if (k < 1e-12) return 0.0;
+    return 1.0 / k;
+}
+
+fn applyVelocityImpulsePair(a: *Body, b: ?*Body, rA: Vec3, rB: Vec3, impulse_on_b: Vec3) void {
+    @setFloatMode(.strict);
+    const on_a = neg3(impulse_on_b);
+    a.vel = add3(a.vel, mul3(on_a, a.inv_mass));
+    a.ang_vel = add3(a.ang_vel, m3MulVec(a.inv_inertia_world, cross3(rA, on_a)));
+    if (b) |bb| {
+        bb.vel = add3(bb.vel, mul3(impulse_on_b, bb.inv_mass));
+        bb.ang_vel = add3(bb.ang_vel, m3MulVec(bb.inv_inertia_world, cross3(rB, impulse_on_b)));
+    }
+}
+
+fn applyPseudoImpulsePair(a: *Body, b: ?*Body, rA: Vec3, rB: Vec3, impulse_on_b: Vec3) void {
+    @setFloatMode(.strict);
+    const on_a = neg3(impulse_on_b);
+    a.pvel = add3(a.pvel, mul3(on_a, a.inv_mass));
+    a.pang_vel = add3(a.pang_vel, m3MulVec(a.inv_inertia_world, cross3(rA, on_a)));
+    if (b) |bb| {
+        bb.pvel = add3(bb.pvel, mul3(impulse_on_b, bb.inv_mass));
+        bb.pang_vel = add3(bb.pang_vel, m3MulVec(bb.inv_inertia_world, cross3(rB, impulse_on_b)));
+    }
+}
+
+fn cacheFind(cache: []const CacheEntry, a_id: u32, b_id: u32, feature: u32) ?CacheEntry {
+    var i: u32 = 0;
+    while (i < cache.len) : (i += 1) {
+        if (cache[i].a_id == a_id and cache[i].b_id == b_id and cache[i].feature == feature) return cache[i];
+    }
+    return null;
+}
+
+fn prepareManifolds() void {
+    @setFloatMode(.strict);
+    var mi: u32 = 0;
+    while (mi < n_manifolds) : (mi += 1) {
+        const m = &manifolds[mi];
+        const a = &bodies[m.a_id];
+        const bb = bodyAt(m.b_id);
+        m.e = if (bb) |b| @max(a.restitution, b.restitution) else a.restitution;
+        m.mu = if (bb) |b| @sqrt(a.friction * b.friction) else a.friction;
+        const tb = tangentBasis(m.normal);
+        m.t1 = tb.t1;
+        m.t2 = tb.t2;
+        // Grounded contact marking from the manifold normal (A -> B).
+        if (m.normal.y <= -(1.0 - GROUND_NY_EPS)) body_ground_hit[m.a_id] = true;
+        if (m.b_id < n_bodies and m.normal.y >= 1.0 - GROUND_NY_EPS) body_ground_hit[m.b_id] = true;
+        var pi: u32 = 0;
+        while (pi < m.count) : (pi += 1) {
+            const p = &m.points[pi];
+            p.inv_kn = effectiveInvMass(a, bb, p.rA, p.rB, m.normal);
+            p.inv_kt1 = effectiveInvMass(a, bb, p.rA, p.rB, m.t1);
+            p.inv_kt2 = effectiveInvMass(a, bb, p.rA, p.rB, m.t2);
+            const rel = relativeVelocityAt(a, bb, p.rA, p.rB);
+            const vn0 = dot3(rel, m.normal);
+            var e = m.e;
+            if (corrupt_restitution and e > 0.0 and vn0 > solver_restitution_threshold) {
+                sabotage_restitution_landed = true;
+                e = 0.0;
+            }
+            p.rest_target = if (vn0 > solver_restitution_threshold and e > 0.0) -e * vn0 else 0.0;
+            p.jn = 0.0;
+            p.jt1 = 0.0;
+            p.jt2 = 0.0;
+            p.pjn = 0.0;
+        }
+    }
+}
+
+fn warmStartManifolds() void {
+    @setFloatMode(.strict);
+    var mi: u32 = 0;
+    while (mi < n_manifolds) : (mi += 1) {
+        const m = &manifolds[mi];
+        const a = &bodies[m.a_id];
+        const bb = bodyAt(m.b_id);
+        var pi: u32 = 0;
+        while (pi < m.count) : (pi += 1) {
+            const p = &m.points[pi];
+            if (cacheFind(prev_cache[0..prev_cache_n], m.a_id, m.b_id, p.feature)) |ce| {
+                if (corrupt_warmstart) {
+                    sabotage_warmstart_landed = true;
+                    // Corrupted warm start: drop the cached impulse instead of
+                    // applying it, leaving p.jn/jt at zero.
+                } else {
+                    p.jn = ce.jn;
+                    p.jt1 = ce.jt1;
+                    p.jt2 = ce.jt2;
+                    const j_on_b = add3(add3(mul3(m.normal, p.jn), mul3(m.t1, p.jt1)), mul3(m.t2, p.jt2));
+                    applyVelocityImpulsePair(a, bb, p.rA, p.rB, j_on_b);
+                }
+            }
+        }
+    }
+}
+
+fn solveVelocityIterations() void {
+    @setFloatMode(.strict);
+    var it: u32 = 0;
+    while (it < solver_iterations) : (it += 1) {
+        var mi: u32 = 0;
+        while (mi < n_manifolds) : (mi += 1) {
+            const m = &manifolds[mi];
+            const a = &bodies[m.a_id];
+            const bb = bodyAt(m.b_id);
+            var pi: u32 = 0;
+            while (pi < m.count) : (pi += 1) {
+                const p = &m.points[pi];
+                // Normal constraint.
+                const rel_n = relativeVelocityAt(a, bb, p.rA, p.rB);
+                const vn = dot3(rel_n, m.normal);
+                const djn = (vn - p.rest_target) * p.inv_kn;
+                const new_jn = @max(0.0, p.jn + djn);
+                const apply_jn = new_jn - p.jn;
+                p.jn = new_jn;
+                applyVelocityImpulsePair(a, bb, p.rA, p.rB, mul3(m.normal, apply_jn));
+                // Tangent friction directions.
+                const lim = m.mu * p.jn;
+                const rel_t1 = relativeVelocityAt(a, bb, p.rA, p.rB);
+                const vt1 = dot3(rel_t1, m.t1);
+                const djt1 = vt1 * p.inv_kt1;
+                const new_jt1 = clampf(p.jt1 + djt1, -lim, lim);
+                const apply_jt1 = new_jt1 - p.jt1;
+                p.jt1 = new_jt1;
+                applyVelocityImpulsePair(a, bb, p.rA, p.rB, mul3(m.t1, apply_jt1));
+                const rel_t2 = relativeVelocityAt(a, bb, p.rA, p.rB);
+                const vt2 = dot3(rel_t2, m.t2);
+                const djt2 = vt2 * p.inv_kt2;
+                const new_jt2 = clampf(p.jt2 + djt2, -lim, lim);
+                const apply_jt2 = new_jt2 - p.jt2;
+                p.jt2 = new_jt2;
+                applyVelocityImpulsePair(a, bb, p.rA, p.rB, mul3(m.t2, apply_jt2));
+            }
+        }
+    }
+}
+
+fn buildNextCache() void {
+    @setFloatMode(.strict);
+    next_cache_n = 0;
+    var mi: u32 = 0;
+    while (mi < n_manifolds) : (mi += 1) {
+        const m = &manifolds[mi];
+        var pi: u32 = 0;
+        while (pi < m.count) : (pi += 1) {
+            if (next_cache_n >= MAX_CACHE_POINTS) return;
+            const p = &m.points[pi];
+            next_cache[next_cache_n] = .{
+                .a_id = m.a_id,
+                .b_id = m.b_id,
+                .feature = p.feature,
+                .jn = p.jn,
+                .jt1 = p.jt1,
+                .jt2 = p.jt2,
+            };
+            next_cache_n += 1;
+        }
+    }
+}
+
+fn copyNextCacheToPrev() void {
+    var i: u32 = 0;
+    while (i < next_cache_n) : (i += 1) prev_cache[i] = next_cache[i];
+    prev_cache_n = next_cache_n;
+}
+
+fn solvePositionsSplit(sub_dt: f32) void {
+    @setFloatMode(.strict);
+    if (sub_dt <= 0.0) return;
+    var it: u32 = 0;
+    while (it < POS_ITERS) : (it += 1) {
+        var mi: u32 = 0;
+        while (mi < n_manifolds) : (mi += 1) {
+            const m = &manifolds[mi];
+            const a = &bodies[m.a_id];
+            const bb = bodyAt(m.b_id);
+            var pi: u32 = 0;
+            while (pi < m.count) : (pi += 1) {
+                const p = &m.points[pi];
+                const pen = p.depth - solver_slop;
+                if (pen <= 0.0) continue;
+                const bias = POS_BETA * pen / sub_dt;
+                const rel_p = relativePseudoVelocityAt(a, bb, p.rA, p.rB);
+                const pvn = dot3(rel_p, m.normal);
+                const dp = (pvn + bias) * p.inv_kn;
+                const new_pjn = @max(0.0, p.pjn + dp);
+                const apply_dp = new_pjn - p.pjn;
+                p.pjn = new_pjn;
+                applyPseudoImpulsePair(a, bb, p.rA, p.rB, mul3(m.normal, apply_dp));
+            }
+        }
+    }
+    var i: u32 = 0;
+    while (i < n_bodies) : (i += 1) {
+        const b = &bodies[i];
+        b.center = add3(b.center, mul3(b.pvel, sub_dt));
+        integrateRotorBody(b, b.pang_vel, sub_dt);
+        updateBodyDerived(b);
+        b.pvel = zero3();
+        b.pang_vel = zero3();
+    }
+}
+
+// ------------------------------ body helpers ------------------------------
+
+fn integrateRotorBody(b: *Body, omega: Vec3, dt: f32) void {
+    @setFloatMode(.strict);
+    const l2 = dot3(omega, omega);
+    if (l2 <= 0.0) return;
+    const l = @sqrt(l2);
+    const r = rotor.fromAxisAngle(omega.x / l, omega.y / l, omega.z / l, l * dt);
+    b.rotor = rotor.compose(r, b.rotor);
 }
 
 fn bodyMinExtent(b: *const Body) f32 {
@@ -1412,78 +2165,10 @@ fn bodyMinExtent(b: *const Body) f32 {
     };
 }
 
-fn resolvePosition(ia: u32, ib: ?u32, g: ContactGeom) void {
-    @setFloatMode(.strict);
-    const a = &bodies[ia];
-    if (ib) |j| {
-        const b = &bodies[j];
-        const invsum = a.inv_mass + b.inv_mass;
-        if (invsum <= 0.0) return;
-        if (g.normal.y >= 1.0 - GROUND_NY_EPS) body_ground_hit[ia] = true;
-        if (g.normal.y <= -(1.0 - GROUND_NY_EPS)) body_ground_hit[j] = true;
-        translateBody(a, mul3(g.normal, g.depth * (a.inv_mass / invsum)));
-        translateBody(b, mul3(g.normal, -g.depth * (b.inv_mass / invsum)));
-    } else {
-        if (g.normal.y >= 1.0 - GROUND_NY_EPS) body_ground_hit[ia] = true;
-        translateBody(a, mul3(g.normal, g.depth));
-    }
-}
-
-fn applyContactVelocity(ia: u32, ib: ?u32, n: Vec3) void {
-    @setFloatMode(.strict);
-    const a = &bodies[ia];
-    const inv_a = a.inv_mass;
-    var inv_b: f32 = 0.0;
-    var va = a.vel;
-    var vb = zero3();
-    if (ib) |j| {
-        inv_b = bodies[j].inv_mass;
-        vb = bodies[j].vel;
-    }
-    const invsum = inv_a + inv_b;
-    if (invsum <= 0.0) return;
-    const rel = sub3(va, vb);
-    const vn = dot3(rel, n);
-    if (vn < 0.0) {
-        var e: f32 = a.restitution;
-        var mu: f32 = a.friction;
-        if (ib) |j| {
-            e = @max(e, bodies[j].restitution);
-            mu = @sqrt(a.friction * bodies[j].friction);
-        }
-        if (-vn > REST_EPS) {
-            if (corrupt_restitution and e > 0.0) {
-                sabotage_restitution_landed = true;
-                e = 0.0;
-            }
-        } else {
-            e = 0.0;
-        }
-        const jn = -(1.0 + e) * vn / invsum;
-        const pvec = mul3(n, jn);
-        va = add3(va, mul3(pvec, inv_a));
-        if (ib) |j| vb = sub3(vb, mul3(pvec, bodies[j].inv_mass));
-        const rel2 = sub3(va, vb);
-        const vn2 = dot3(rel2, n);
-        const vt = sub3(rel2, mul3(n, vn2));
-        const sp2 = dot3(vt, vt);
-        if (sp2 > 1e-12) {
-            const speed = @sqrt(sp2);
-            const tdir = mul3(vt, 1.0 / speed);
-            var jt = speed / invsum;
-            const lim = mu * jn;
-            if (jt > lim) jt = lim;
-            const fvec = mul3(tdir, -jt);
-            va = add3(va, mul3(fvec, inv_a));
-            if (ib) |j| vb = sub3(vb, mul3(fvec, bodies[j].inv_mass));
-        }
-        a.vel = va;
-        if (ib) |j| bodies[j].vel = vb;
-    }
-}
-
-/// One fixed step: gravity, then substep-clamped sweep and move-and-slide
-/// against static colliders and other bodies. Returns contacts resolved.
+/// One fixed step: gravity, then substep-clamped move, manifold build,
+/// sequential impulse velocity solve (default 10 iterations), split-impulse
+/// position solve (3 iterations, slop 0.005), and grounded update. Returns the
+/// total number of contact points resolved.
 pub fn step(dt: f32) i32 {
     @setFloatMode(.strict);
     if (!finite1(dt) or dt < 0.0) {
@@ -1498,6 +2183,8 @@ pub fn step(dt: f32) i32 {
     while (i < n_bodies) : (i += 1) {
         bodies[i].vel = add3(bodies[i].vel, mul3(body_gravity, dt));
         bodies[i].grounded = false;
+        bodies[i].pvel = zero3();
+        bodies[i].pang_vel = zero3();
         body_ground_hit[i] = false;
     }
     var max_speed: f32 = 0.0;
@@ -1523,58 +2210,26 @@ pub fn step(dt: f32) i32 {
     }
     if (corrupt_sweep) sabotage_sweep_landed = true;
     const sub_dt = dt / @as(f32, @floatFromInt(n_sub));
-    var contacts: i32 = 0;
+    var total_points: i32 = 0;
     var s: u32 = 0;
     while (s < n_sub) : (s += 1) {
         if (!corrupt_sweep) {
             i = 0;
             while (i < n_bodies) : (i += 1) {
-                translateBody(&bodies[i], mul3(bodies[i].vel, sub_dt));
+                const b = &bodies[i];
+                b.center = add3(b.center, mul3(b.vel, sub_dt));
+                integrateRotorBody(b, b.ang_vel, sub_dt);
+                updateBodyDerived(b);
             }
         }
-        i = 0;
-        while (i < n_bodies) : (i += 1) {
-            // Static colliders in ascending id order.
-            const ab = shapeAabb(shapeOfBody(&bodies[i]));
-            gatherAabb(ab.min, ab.max);
-            var w: u32 = 0;
-            while (w < cand_bits.len) : (w += 1) {
-                var bits = cand_bits[w];
-                while (bits != 0) {
-                    const bit = @ctz(bits);
-                    bits &= bits - 1;
-                    const sid = w * 64 + bit;
-                    if (sid >= n_colliders) continue;
-                    const bs = shapeOfBody(&bodies[i]);
-                    const cs = shapeOfCollider(&colliders[sid]);
-                    if (contactShapes(bs, cs)) |g| {
-                        if (g.depth > 0.0) {
-                            resolvePosition(i, null, g);
-                            applyContactVelocity(i, null, g.normal);
-                            contacts += 1;
-                        }
-                    }
-                }
-            }
-            // Other bodies in ascending other id (other id = MAX_COLLIDERS+j).
-            var j: u32 = i + 1;
-            while (j < n_bodies) : (j += 1) {
-                const ai = shapeAabb(shapeOfBody(&bodies[i]));
-                const aj = shapeAabb(shapeOfBody(&bodies[j]));
-                if (ai.max.x < aj.min.x - BROAD_EPS or ai.min.x > aj.max.x + BROAD_EPS or
-                    ai.max.y < aj.min.y - BROAD_EPS or ai.min.y > aj.max.y + BROAD_EPS or
-                    ai.max.z < aj.min.z - BROAD_EPS or ai.min.z > aj.max.z + BROAD_EPS) continue;
-                const bs = shapeOfBody(&bodies[i]);
-                const bsj = shapeOfBody(&bodies[j]);
-                if (contactShapes(bs, bsj)) |g| {
-                    if (g.depth > 0.0) {
-                        resolvePosition(i, j, g);
-                        applyContactVelocity(i, j, g.normal);
-                        contacts += 1;
-                    }
-                }
-            }
-        }
+        buildContactManifolds();
+        prepareManifolds();
+        warmStartManifolds();
+        solveVelocityIterations();
+        buildNextCache();
+        copyNextCacheToPrev();
+        total_points += @intCast(total_contact_points);
+        solvePositionsSplit(sub_dt);
     }
     i = 0;
     while (i < n_bodies) : (i += 1) {
@@ -1585,64 +2240,14 @@ pub fn step(dt: f32) i32 {
         }
     }
     last_status = .ok;
-    return contacts;
+    return total_points;
 }
 
-fn bodyShapeM3(r: rotor.Rotor) [9]f32 {
-    return rotor.toM3(r);
-}
-
-fn makeBodyCommon(
-    shape: BodyShape,
-    center: Vec3,
-    half: Vec3,
-    radius: f32,
-    a: Vec3,
-    b: Vec3,
-    r: rotor.Rotor,
-    inv_mass: f32,
-    restitution: f32,
-    friction: f32,
-) Body {
-    if (shape == .box) {
-        const q = rotor.normalize(r);
-        const inv = rotor.Rotor{ q[0], -q[1], -q[2], -q[3] };
-        const m3 = bodyShapeM3(q);
-        return .{
-            .shape = shape,
-            .center = center,
-            .half = half,
-            .radius = radius,
-            .a = a,
-            .b = b,
-            .rotor = q,
-            .inv_rotor = inv,
-            .m3 = m3,
-            .mt3 = transpose3(m3),
-            .inv_mass = inv_mass,
-            .vel = zero3(),
-            .restitution = restitution,
-            .friction = friction,
-            .grounded = false,
-        };
-    }
-    return .{
-        .shape = shape,
-        .center = center,
-        .half = half,
-        .radius = radius,
-        .a = a,
-        .b = b,
-        .rotor = rotor.IDENTITY,
-        .inv_rotor = rotor.IDENTITY,
-        .m3 = .{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 },
-        .mt3 = .{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 },
-        .inv_mass = inv_mass,
-        .vel = zero3(),
-        .restitution = restitution,
-        .friction = friction,
-        .grounded = false,
-    };
+fn bodyIdOf(id: i32) ?u32 {
+    if (id < 0) return null;
+    const uid: u32 = @intCast(id);
+    if (uid >= n_bodies) return null;
+    return uid;
 }
 
 fn bodyBad() i32 {
@@ -1677,7 +2282,7 @@ pub fn cartAddBodySphere(center: Vec3, radius: f32, mass: f32, restitution: f32,
     if (!finite3(center) or !finite1(radius) or radius <= 0.0 or !validBodyParams(mass, restitution, friction)) return bodyBad();
     if (n_bodies >= body_cap_limit) return bodyFull();
     const id = n_bodies;
-    bodies[id] = makeBodyCommon(.sphere, center, zero3(), radius, zero3(), zero3(), rotor.IDENTITY, 1.0 / mass, restitution, friction);
+    bodies[id] = makeBodyCommon(.sphere, center, zero3(), radius, zero3(), zero3(), rotor.IDENTITY, mass, restitution, friction, 0.0);
     n_bodies += 1;
     last_status = .ok;
     return @intCast(id);
@@ -1690,7 +2295,7 @@ pub fn cartAddBodyBox(center: Vec3, half: Vec3, r: rotor.Rotor, mass: f32, resti
         !validBodyParams(mass, restitution, friction)) return bodyBad();
     if (n_bodies >= body_cap_limit) return bodyFull();
     const id = n_bodies;
-    bodies[id] = makeBodyCommon(.box, center, half, 0.0, zero3(), zero3(), r, 1.0 / mass, restitution, friction);
+    bodies[id] = makeBodyCommon(.box, center, half, 0.0, zero3(), zero3(), r, mass, restitution, friction, 0.0);
     n_bodies += 1;
     last_status = .ok;
     return @intCast(id);
@@ -1702,7 +2307,7 @@ pub fn cartAddBodyAabb(center: Vec3, half: Vec3, mass: f32, restitution: f32, fr
         !validBodyParams(mass, restitution, friction)) return bodyBad();
     if (n_bodies >= body_cap_limit) return bodyFull();
     const id = n_bodies;
-    bodies[id] = makeBodyCommon(.aabb, center, half, 0.0, zero3(), zero3(), rotor.IDENTITY, 1.0 / mass, restitution, friction);
+    bodies[id] = makeBodyCommon(.aabb, center, half, 0.0, zero3(), zero3(), rotor.IDENTITY, mass, restitution, friction, 0.0);
     n_bodies += 1;
     last_status = .ok;
     return @intCast(id);
@@ -1714,17 +2319,14 @@ pub fn cartAddBodyCapsule(a: Vec3, b: Vec3, radius: f32, mass: f32, restitution:
     if (n_bodies >= body_cap_limit) return bodyFull();
     const id = n_bodies;
     const center = mul3(add3(a, b), 0.5);
-    bodies[id] = makeBodyCommon(.capsule, center, zero3(), radius, a, b, rotor.IDENTITY, 1.0 / mass, restitution, friction);
+    const d = sub3(b, a);
+    const len = @sqrt(dot3(d, d));
+    const seg_half = len * 0.5;
+    const q = if (seg_half > 0.0) rotorFromYToDir(mul3(d, 1.0 / len)) else rotor.IDENTITY;
+    bodies[id] = makeBodyCommon(.capsule, center, zero3(), radius, a, b, q, mass, restitution, friction, seg_half);
     n_bodies += 1;
     last_status = .ok;
     return @intCast(id);
-}
-
-fn bodyIdOf(id: i32) ?u32 {
-    if (id < 0) return null;
-    const uid: u32 = @intCast(id);
-    if (uid >= n_bodies) return null;
-    return uid;
 }
 
 pub fn cartSetBodyVel(id: i32, v: Vec3) void {
@@ -1738,6 +2340,20 @@ pub fn cartSetBodyVel(id: i32, v: Vec3) void {
         return;
     }
     bodies[uid].vel = v;
+    last_status = .ok;
+}
+
+pub fn cartSetBodyAngVel(id: i32, w: Vec3) void {
+    @setFloatMode(.strict);
+    const uid = bodyIdOf(id) orelse {
+        cartBad();
+        return;
+    };
+    if (!finite3(w)) {
+        cartBad();
+        return;
+    }
+    bodies[uid].ang_vel = w;
     last_status = .ok;
 }
 
@@ -1757,6 +2373,88 @@ pub fn cartBodyVel(id: i32) ?Vec3 {
     };
     last_status = .ok;
     return bodies[uid].vel;
+}
+
+pub fn cartBodyAngVel(id: i32) ?Vec3 {
+    const uid = bodyIdOf(id) orelse {
+        cartBad();
+        return null;
+    };
+    last_status = .ok;
+    return bodies[uid].ang_vel;
+}
+
+pub fn cartBodyRot(id: i32) ?rotor.Rotor {
+    const uid = bodyIdOf(id) orelse {
+        cartBad();
+        return null;
+    };
+    last_status = .ok;
+    return bodies[uid].rotor;
+}
+
+pub fn cartApplyImpulse(id: i32, impulse: Vec3, point: Vec3) void {
+    @setFloatMode(.strict);
+    const uid = bodyIdOf(id) orelse {
+        cartBad();
+        return;
+    };
+    if (!finite3(impulse) or !finite3(point)) {
+        cartBad();
+        return;
+    }
+    const b = &bodies[uid];
+    const r = sub3(point, b.center);
+    b.vel = add3(b.vel, mul3(impulse, b.inv_mass));
+    b.ang_vel = add3(b.ang_vel, m3MulVec(b.inv_inertia_world, cross3(r, impulse)));
+    last_status = .ok;
+}
+
+pub fn cartApplyTorqueImpulse(id: i32, impulse: Vec3) void {
+    @setFloatMode(.strict);
+    const uid = bodyIdOf(id) orelse {
+        cartBad();
+        return;
+    };
+    if (!finite3(impulse)) {
+        cartBad();
+        return;
+    }
+    const b = &bodies[uid];
+    b.ang_vel = add3(b.ang_vel, m3MulVec(b.inv_inertia_world, impulse));
+    last_status = .ok;
+}
+
+pub fn cartSetSolver(iterations: i32, slop: f32, threshold: f32) i32 {
+    @setFloatMode(.strict);
+    var bad = false;
+    var it: u32 = SOLVER_ITERS_DEFAULT;
+    if (iterations >= 1 and iterations <= @as(i32, @intCast(SOLVER_ITERS_MAX))) {
+        it = @intCast(iterations);
+    } else {
+        bad = true;
+    }
+    var sl: f32 = SOLVER_SLOP_DEFAULT;
+    if (finite1(slop) and slop >= 0.0 and slop <= 0.5) {
+        sl = slop;
+    } else {
+        bad = true;
+    }
+    var th: f32 = REST_EPS_DEFAULT;
+    if (finite1(threshold) and threshold >= 0.0 and threshold <= 1.0) {
+        th = threshold;
+    } else {
+        bad = true;
+    }
+    solver_iterations = it;
+    solver_slop = sl;
+    solver_restitution_threshold = th;
+    if (bad) {
+        cartBad();
+        return 2;
+    }
+    last_status = .ok;
+    return 0;
 }
 
 pub fn cartBodyGrounded(id: i32) i32 {

@@ -1987,7 +1987,7 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
-        OP_PHYS_BODY => {
+        OP_PHYS_BODY if a == 4 => {
             let p = e.popn(1); // dt
             let r = {
                 let v = e.v();
@@ -1995,6 +1995,36 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
                 v
             };
             e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 5 => {
+            let p = e.popn(4);
+            e.w(&format!("call void @lila_phys_set_body_ang_vel(i32 {}, i32 {}, i32 {}, i32 {})", p[3], p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_BODY if a == 6 => {
+            let p = e.popn(3);
+            e.w(&format!("call void @lila_phys_get_body_ang_vel(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_BODY if a == 7 => {
+            let p = e.popn(3);
+            e.w(&format!("call void @lila_phys_get_body_rot(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_BODY if a == 8 => {
+            let p = e.popn(7); // pz, py, px, iz, iy, ix, id
+            e.w(&format!("call void @lila_phys_apply_impulse(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_BODY if a == 9 => {
+            let p = e.popn(4);
+            e.w(&format!("call void @lila_phys_apply_torque_impulse(i32 {}, i32 {}, i32 {}, i32 {})", p[3], p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_BODY if a == 10 => {
+            let p = e.popn(3);
+            e.w(&format!("call void @lila_phys_set_solver(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
             next
         }
         OP_F32_SQRT => {
@@ -2571,6 +2601,12 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare void @lila_phys_get_body_vel(i32, i32, i32)",
     "declare i32 @lila_phys_body_grounded(i32)",
     "declare i32 @lila_phys_step(i32)",
+    "declare void @lila_phys_set_body_ang_vel(i32, i32, i32, i32)",
+    "declare void @lila_phys_get_body_ang_vel(i32, i32, i32)",
+    "declare void @lila_phys_get_body_rot(i32, i32, i32)",
+    "declare void @lila_phys_apply_impulse(i32, i32, i32, i32, i32, i32, i32)",
+    "declare void @lila_phys_apply_torque_impulse(i32, i32, i32, i32)",
+    "declare void @lila_phys_set_solver(i32, i32, i32)",
     "declare i32 @lila_fsm_next(i32, i32, i32)",
     "",
     "declare i32 @lila_ld_garr(i32, i32)",

@@ -2188,3 +2188,43 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   rotational dynamics or torque (A4); no `capsuleCast`; engine frame does not
   auto-step physics; no renderer, 2D solids, `moveAndSlide`, hash or legacy
   golden changes.
+
+## A4a — manifolds, rotation and sequential impulse solver (2026-12-15)
+
+- `runtime/src/phys3d.zig`: dynamic bodies now have angular velocity, body/world
+  inverse inertia (solid sphere `2/5 m r^2`, box from extents, capsule as
+  cylinder + two half-spheres), rotor integration by exact world axis-angle,
+  and `apply_impulse` / torque about the centre of mass. Contact generation
+  produces deterministic manifolds: sphere-sphere, sphere-box, sphere-capsule,
+  box-capsule (32-step ternary search), box-box (15-axis SAT with A-face-first
+  tie tolerance `1e-4`, incident/reference face clipping Sutherland-Hodgman up
+  to 4 points, cross-axis support fallback), capsule-capsule single-point
+  fallback for A4b. Normals are unit A→B; pairs ordered by `(a_id,b_id)` with
+  a body id < other body id < `STATIC_ID_BASE+sid`; contact points fixed order.
+- Solver: 10 velocity iterations (normal then two Coulomb tangents,
+  `|jt| <= mu*jn`, accumulated non-negative normal), 3 split-impulse position
+  iterations with slop `0.005`, `POS_BETA = 1.0`; restitution threshold 0.25;
+  warm-start linear cache keyed by `(a_id,b_id,feature)` (not hash index),
+  cleared by `phys_reset()`. `phys_step(dt)` keeps signature and returns total
+  contact point count across substeps. Solver knob `set_solver(iter,slop,thresh)`
+  valid ranges 1..64 / 0..0.5 / 0..1, bad fields clamp defaults and latch
+  status 2. New `PHYS_BODY` selectors 5..10, aliases `phys_*`/bare; no new
+  top-level opcode, spec/wire registries unchanged.
+- New cart surface: `set_ang_vel`, `get_ang_vel`, `get_rot` (4 cells
+  `(x,y,z,w)`), `apply_impulse`, `apply_torque_impulse`, `set_solver`; all
+  added through parser/checker/codegen/C/LLVM/VM/bridge leaves. `save` now
+  accepts f32 values for raw pins without changing existing cart bytes.
+- Demo `demo/phys3d_spin.lila` + gate `scripts/test_phys3d_spin.sh` +
+  `scripts/check_phys3d_spin_sram.py`: tipping box final up axis nearly +Y and
+  rest pos `(0.2809283137321472, 0.24500000476837158, 3.827375167020364e-06)`;
+  head-on spheres reverse exactly `vx = -3.0 / +3.0` at frame 54; rolling
+  sphere at frame 90 spin `wz = 11.355031967163086`, travel distance
+  `2.9859395027160645`; stack top height `1.234937071800232`; final contact
+  point count 112; API probes impulse vx 0.5, torque wz 5.0, set/get ang vel
+  2.0, get_rot identity; bad solver status 2, valid 0. Interpreter/AOT C/LLVM
+  SRAM+drawq byte-identical, determinism, 2 sabotage teeth land then reject.
+- A3 demo/gate pins updated for the new solver: sphere rest y `0x3EFD70A4`,
+  box rest y `0x3E7AE153`, slider x `0xBFE0FDFA`/y `0x3E7AE14A`, wall contact
+  count 5, apex y `0x3F9FB732`, final contact count 40. A4b (capsule-capsule
+  full manifold + car demo) remains not done.
+

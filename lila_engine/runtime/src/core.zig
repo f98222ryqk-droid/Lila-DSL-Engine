@@ -1621,6 +1621,12 @@ pub const PHYS_OP_GET_POS: i32 = 1;
 pub const PHYS_OP_GET_VEL: i32 = 2;
 pub const PHYS_OP_GROUNDED: i32 = 3;
 pub const PHYS_OP_STEP: i32 = 4;
+pub const PHYS_OP_SET_ANG_VEL: i32 = 5;
+pub const PHYS_OP_GET_ANG_VEL: i32 = 6;
+pub const PHYS_OP_GET_ROT: i32 = 7;
+pub const PHYS_OP_APPLY_IMPULSE: i32 = 8;
+pub const PHYS_OP_APPLY_TORQUE_IMPULSE: i32 = 9;
+pub const PHYS_OP_SET_SOLVER: i32 = 10;
 
 // ---- v20 opcodes: pools (dynamic side tables) ----
 // Appended after v17's 0x65; a file using any of them (or declaring pools,

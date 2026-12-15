@@ -462,6 +462,22 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
                 walk_expr_for_tier1(id, found);
                 walk_expr_for_tier1(off, found);
             }
+            Stmt::PhysSetBodyAngVel { id, wx, wy, wz } => {
+                for e in [id, wx, wy, wz] { walk_expr_for_tier1(e, found); }
+            }
+            Stmt::PhysGetBodyAngVel { id, off, .. } | Stmt::PhysGetBodyRot { id, off, .. } => {
+                walk_expr_for_tier1(id, found);
+                walk_expr_for_tier1(off, found);
+            }
+            Stmt::PhysApplyImpulse { id, ix, iy, iz, px, py, pz } => {
+                for e in [id, ix, iy, iz, px, py, pz] { walk_expr_for_tier1(e, found); }
+            }
+            Stmt::PhysApplyTorqueImpulse { id, tx, ty, tz } => {
+                for e in [id, tx, ty, tz] { walk_expr_for_tier1(e, found); }
+            }
+            Stmt::PhysSetSolver { iterations, slop, threshold } => {
+                for e in [iterations, slop, threshold] { walk_expr_for_tier1(e, found); }
+            }
         }
     }
 }

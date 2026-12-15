@@ -3437,6 +3437,90 @@ impl Parser {
             self.expect(Tok::Semi)?;
             return Ok(Stmt::PhysGetBodyVel { id, out, off });
         }
+        if (self.is_kw("phys_set_body_ang_vel") || self.is_kw("phys_set_ang_vel") || self.is_kw("set_ang_vel")) && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let id = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let wx = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let wy = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let wz = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysSetBodyAngVel { id, wx, wy, wz });
+        }
+        if (self.is_kw("phys_get_body_ang_vel") || self.is_kw("phys_get_ang_vel") || self.is_kw("get_ang_vel")) && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let id = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let out = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let off = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysGetBodyAngVel { id, out, off });
+        }
+        if (self.is_kw("phys_get_rot") || self.is_kw("get_rot")) && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let id = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let out = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let off = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysGetBodyRot { id, out, off });
+        }
+        if (self.is_kw("phys_apply_impulse") || self.is_kw("apply_impulse")) && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let id = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let ix = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let iy = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let iz = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let px = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let py = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let pz = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysApplyImpulse { id, ix, iy, iz, px, py, pz });
+        }
+        if (self.is_kw("phys_apply_torque_impulse") || self.is_kw("apply_torque_impulse")) && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let id = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let tx = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let ty = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let tz = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysApplyTorqueImpulse { id, tx, ty, tz });
+        }
+        if (self.is_kw("phys_set_solver") || self.is_kw("set_solver")) && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let iterations = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let slop = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let threshold = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysSetSolver { iterations, slop, threshold });
+        }
         if self.is_kw("m4qt") && matches!(self.peek_at(1), Tok::LParen) {
             self.pos += 1;
             self.expect(Tok::LParen)?;

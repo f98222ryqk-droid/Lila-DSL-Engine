@@ -1,0 +1,189 @@
+// demo/phys3d_spin.lila — A4a: manifolds, rotation and sequential impulses.
+//
+// Static world:
+//   collider 0: ground box, top at y=0
+//   collider 1: tilted ramp box (22.5 deg around +Z), center (4,2,4.5)
+// Bodies (ids in add order):
+//   0 box tipped 45 deg around Z, dropped at (0,1.5,0), settles flat
+//   1,2 equal spheres r=0.35 mass=1 e=1 head-on at (-3,8,-4)/(3,8,-4), vx=+/-3
+//   3 sphere r=0.35 on the high end of the ramp, rolls down and gains spin
+//   4 impulse-probe sphere far from the world (init-only API pins)
+//   5,6,7 three-box stack at (-4.5, y, 3.5), top box rests at pinned height
+//
+// SRAM slots: tipping rotor/pos/up axis final; head-on collision velocities;
+// rolling snapshot at frame 90 (pos, vel, ang_vel, rotor, travel distance);
+// stack top final pos/vel; init API/solver probes.
+
+game { title: "PHYS3D-SPIN"  width: 320  height: 240  wrap: false }
+
+render #scene {
+  prim glow marker (64);
+}
+
+global {
+  arr fixed[64] raw
+  arr f32[32] fp
+  arr f32[32] fv
+  arr f32[16] fw
+  arr f32[16] fq
+  arr fixed[32] rots
+  frame: u16 = 0
+  head_done: u16 = 0
+  roll_x0: f32 = 0.0f
+  roll_y0: f32 = 0.0f
+  marker_x: fixed = 160.0
+  marker_y: fixed = 100.0
+}
+
+fn init() {
+  quat_aa(rots, 0, 0.0, 0.0, 0.0, ang(0));
+  quat_aa(rots, 4, 0.0, 0.0, 1.0, ang(256));
+  quat_aa(rots, 8, 0.0, 0.0, 1.0, ang(512));
+  phys_reset();
+  phys_gravity(0.0f, -9.8f, 0.0f);
+
+  // solver knob: bad values clamp to defaults and latch status bad (2);
+  // the following valid call restores status ok (0).
+  set_solver(0, 0.005f, 0.25f);
+  save(60, phys_status());
+  set_solver(10, 0.005f, 0.25f);
+  save(61, phys_status());
+
+  phys_add_box(0.0f, -0.5f, 0.0f, 7.0f, 0.5f, 7.0f, rots, 0);
+  phys_add_box(4.0f, 2.0f, 4.5f, 3.5f, 0.15f, 1.5f, rots, 4);
+
+  let b0 = phys_add_body(0.0f, 1.5f, 0.0f, 0.5f, 0.25f, 0.5f, rots, 8, 1.0f, 0.0f, 0.6f);
+  let b1 = phys_add_body(-3.0f, 8.0f, -4.0f, 0.35f, 1.0f, 1.0f, 0.1f);
+  let b2 = phys_add_body(3.0f, 8.0f, -4.0f, 0.35f, 1.0f, 1.0f, 0.1f);
+  phys_set_body_vel(b1, 3.0f, 0.0f, 0.0f);
+  phys_set_body_vel(b2, -3.0f, 0.0f, 0.0f);
+  let b3 = phys_add_body(5.8f, 3.35f, 4.5f, 0.35f, 1.0f, 0.0f, 0.8f);
+  set_ang_vel(b3, 0.0f, 0.0f, 0.0f);
+  phys_get_body_pos(b3, fp, 0);
+  roll_x0 = fp[0];
+  roll_y0 = fp[1];
+
+  let b4 = phys_add_body(25.0f, 10.0f, 25.0f, 0.5f, 2.0f, 0.0f, 0.5f);
+  apply_impulse(b4, 1.0f, 0.0f, 0.0f, 25.0f, 10.0f, 25.0f);
+  phys_get_body_vel(b4, raw, 0);
+  save(40, raw[0]);
+  save(41, raw[1]);
+  save(42, raw[2]);
+  apply_torque_impulse(b4, 0.0f, 0.0f, 1.0f);
+  get_ang_vel(b4, raw, 3);
+  save(43, raw[3]);
+  save(44, raw[4]);
+  save(45, raw[5]);
+  set_ang_vel(b4, 0.0f, 0.0f, 2.0f);
+  get_ang_vel(b4, raw, 6);
+  save(46, raw[6]);
+  save(47, raw[7]);
+  save(48, raw[8]);
+  get_rot(b4, raw, 9);
+  save(49, raw[9]);
+  save(50, raw[10]);
+  save(51, raw[11]);
+  save(52, raw[12]);
+
+  let b5 = phys_add_body(-4.5f, 0.25f, 3.5f, 0.6f, 0.25f, 0.6f, rots, 0, 1.0f, 0.0f, 0.8f);
+  let b6 = phys_add_body(-4.5f, 0.75f, 3.5f, 0.6f, 0.25f, 0.6f, rots, 0, 1.0f, 0.0f, 0.8f);
+  let b7 = phys_add_body(-4.5f, 1.25f, 3.5f, 0.6f, 0.25f, 0.6f, rots, 0, 1.0f, 0.0f, 0.8f);
+  save(53, b7);
+  save(54, phys_status());
+}
+
+fn update() {
+  frame += 1;
+  let c = phys_step(0.016666668f);
+
+  // tipping box: final rotor, rest position, computed up axis (local +Y)
+  get_rot(0, fq, 0);
+  phys_get_body_pos(0, fp, 0);
+  get_rot(0, raw, 0);
+  save(0, raw[0]);
+  save(1, raw[1]);
+  save(2, raw[2]);
+  save(3, raw[3]);
+  phys_get_body_pos(0, raw, 4);
+  save(4, raw[4]);
+  save(5, raw[5]);
+  save(6, raw[6]);
+  let rx = fq[0];
+  let ry = fq[1];
+  let rz = fq[2];
+  let rw = fq[3];
+  let upx = 2.0f * (rx * ry - rw * rz);
+  let upy = 1.0f - 2.0f * (rx * rx + rz * rz);
+  let upz = 2.0f * (ry * rz + rw * rx);
+  save(7, upx);
+  save(8, upy);
+  save(9, upz);
+  save(62, phys_body_grounded(0));
+
+  // head-on spheres: save the first frame sphere 1 has reversed
+  phys_get_body_vel(1, fv, 0);
+  phys_get_body_vel(2, fv, 3);
+  if (head_done == 0) {
+    if (fv[0] < 0.0f) {
+      head_done = 1;
+      phys_get_body_vel(1, raw, 7);
+      save(10, raw[7]);
+      save(11, raw[8]);
+      save(12, raw[9]);
+      phys_get_body_vel(2, raw, 10);
+      save(13, raw[10]);
+      save(14, raw[11]);
+      save(15, raw[12]);
+      save(16, frame);
+    }
+  }
+
+  // rolling sphere snapshot at frame 90
+  phys_get_body_pos(3, fp, 3);
+  phys_get_body_vel(3, fv, 6);
+  get_ang_vel(3, fw, 0);
+  get_rot(3, fq, 4);
+  save(17, c);
+  if (frame == 90) {
+    phys_get_body_pos(3, raw, 13);
+    save(18, raw[13]);
+    save(19, raw[14]);
+    save(20, raw[15]);
+    phys_get_body_vel(3, raw, 16);
+    save(21, raw[16]);
+    save(22, raw[17]);
+    save(23, raw[18]);
+    get_ang_vel(3, raw, 19);
+    save(24, raw[19]);
+    save(25, raw[20]);
+    save(26, raw[21]);
+    get_rot(3, raw, 22);
+    save(27, raw[22]);
+    save(28, raw[23]);
+    save(29, raw[24]);
+    save(30, raw[25]);
+    let dx = fp[3] - roll_x0;
+    let dy = fp[4] - roll_y0;
+    let dist = fsqrt(dx * dx + dy * dy);
+    save(31, dist);
+    save(32, frame);
+  }
+
+  // three-box stack: top box final height and velocity
+  phys_get_body_pos(7, raw, 26);
+  save(33, raw[26]);
+  save(34, raw[27]);
+  save(35, raw[28]);
+  phys_get_body_vel(7, raw, 29);
+  save(36, raw[29]);
+  save(37, raw[30]);
+  save(38, raw[31]);
+  save(63, phys_body_grounded(7));
+
+  marker_x = fixed(160.0f + fp[0] * 20.0f);
+  marker_y = fixed(120.0f - fp[1] * 20.0f);
+}
+
+fn draw() {
+  drawq(#marker, marker_x, marker_y, 0, 8, 0, 0x66DDFFFF);
+}

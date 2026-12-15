@@ -2299,7 +2299,9 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             }
         },
         c.OP_PHYS_BODY => {
-            // a = 0 set_vel, 1 get_pos, 2 get_vel, 3 grounded, 4 step
+            // a = 0 set_vel, 1 get_pos, 2 get_vel, 3 grounded, 4 step,
+            // 5 set_ang_vel, 6 get_ang_vel, 7 get_rot, 8 apply_impulse,
+            // 9 apply_torque_impulse, 10 set_solver
             switch (a) {
                 0 => {
                     const vz = pop();
@@ -2324,10 +2326,53 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                     const id = pop();
                     push(aot_bridge.lila_phys_body_grounded(id));
                 },
-                else => {
+                4 => {
                     const dt = pop();
                     push(aot_bridge.lila_phys_step(dt));
                 },
+                5 => {
+                    const wz = pop();
+                    const wy = pop();
+                    const wx = pop();
+                    const id = pop();
+                    aot_bridge.lila_phys_set_body_ang_vel(id, wx, wy, wz);
+                },
+                6 => {
+                    const off = pop();
+                    const out_arr = pop();
+                    const id = pop();
+                    aot_bridge.lila_phys_get_body_ang_vel(id, out_arr, off);
+                },
+                7 => {
+                    const off = pop();
+                    const out_arr = pop();
+                    const id = pop();
+                    aot_bridge.lila_phys_get_body_rot(id, out_arr, off);
+                },
+                8 => {
+                    const pz = pop();
+                    const py = pop();
+                    const px = pop();
+                    const iz = pop();
+                    const iy = pop();
+                    const ix = pop();
+                    const id = pop();
+                    aot_bridge.lila_phys_apply_impulse(id, ix, iy, iz, px, py, pz);
+                },
+                9 => {
+                    const tz = pop();
+                    const ty = pop();
+                    const tx = pop();
+                    const id = pop();
+                    aot_bridge.lila_phys_apply_torque_impulse(id, tx, ty, tz);
+                },
+                10 => {
+                    const th = pop();
+                    const slop = pop();
+                    const iters = pop();
+                    aot_bridge.lila_phys_set_solver(iters, slop, th);
+                },
+                else => {},
             }
         },
         c.OP_ROTOR_MUL => {

@@ -76,6 +76,10 @@ echo "  phys3d ok (12 tests + 2,500 f64 cases + probe checksum + cart interp/AOT
 ZIG="$ZIG" bash scripts/test_phys3d_bodies.sh >/tmp/phys3d_bodies_verify.log 2>&1 \
   || { tail -20 /tmp/phys3d_bodies_verify.log; die "3D dynamic bodies gate"; }
 echo "  phys3d_bodies ok (pinned rest/apex/contacts, interp+AOT C+LLVM, cap, 2 teeth)"
+# A4a: manifolds, rotation, sequential impulse solver (spin/tipping/stack)
+ZIG="$ZIG" bash scripts/test_phys3d_spin.sh >/tmp/phys3d_spin_verify.log 2>&1 \
+  || { tail -20 /tmp/phys3d_spin_verify.log; die "3D rotation/manifold gate"; }
+echo "  phys3d_spin ok (pinned tip/head-on/rolling/stack, determinism, interp+AOT C+LLVM, 2 teeth)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )

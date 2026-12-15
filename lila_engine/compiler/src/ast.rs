@@ -657,6 +657,12 @@ pub enum Stmt {
     PhysSetBodyVel { id: Expr, vx: Expr, vy: Expr, vz: Expr },
     PhysGetBodyPos { id: Expr, out: String, off: Expr },
     PhysGetBodyVel { id: Expr, out: String, off: Expr },
+    PhysSetBodyAngVel { id: Expr, wx: Expr, wy: Expr, wz: Expr },
+    PhysGetBodyAngVel { id: Expr, out: String, off: Expr },
+    PhysGetBodyRot { id: Expr, out: String, off: Expr },
+    PhysApplyImpulse { id: Expr, ix: Expr, iy: Expr, iz: Expr, px: Expr, py: Expr, pz: Expr },
+    PhysApplyTorqueImpulse { id: Expr, tx: Expr, ty: Expr, tz: Expr },
+    PhysSetSolver { iterations: Expr, slop: Expr, threshold: Expr },
     M4QT {
         m: String,
         moff: Expr,
@@ -1280,6 +1286,22 @@ fn walk_call_names_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a str)) {
         Stmt::PhysGetBodyPos { id, off, .. } | Stmt::PhysGetBodyVel { id, off, .. } => {
             walk_call_names_expr(id, f);
             walk_call_names_expr(off, f);
+        }
+        Stmt::PhysSetBodyAngVel { id, wx, wy, wz } => {
+            for e in [id, wx, wy, wz] { walk_call_names_expr(e, f); }
+        }
+        Stmt::PhysGetBodyAngVel { id, off, .. } | Stmt::PhysGetBodyRot { id, off, .. } => {
+            walk_call_names_expr(id, f);
+            walk_call_names_expr(off, f);
+        }
+        Stmt::PhysApplyImpulse { id, ix, iy, iz, px, py, pz } => {
+            for e in [id, ix, iy, iz, px, py, pz] { walk_call_names_expr(e, f); }
+        }
+        Stmt::PhysApplyTorqueImpulse { id, tx, ty, tz } => {
+            for e in [id, tx, ty, tz] { walk_call_names_expr(e, f); }
+        }
+        Stmt::PhysSetSolver { iterations, slop, threshold } => {
+            for e in [iterations, slop, threshold] { walk_call_names_expr(e, f); }
         }
         Stmt::Draw3DI { nv, ni, x, y, z, yaw, rgba, .. } => {
             for x2 in [nv, ni, x, y, z, yaw, rgba] {

@@ -394,21 +394,26 @@ an `+X` wall with restitution 0.8, slides an AABB with friction 0.5 to rest,
 and drops a ball with restitution 0.6 to capture its first-bounce apex. It
 also probes bad arguments (zero radius).
 
-### A3 gate and pinned numbers
+### A3 gate and pinned numbers (updated for the A4a manifold solver)
+
+The A4a solver below replaces A3's single-point impulse path; the old A3 demo
+and gate still run unchanged, with the exact resting/contact pins updated to
+the new split-impulse / 0.005-slop results above.
 
 `scripts/test_phys3d_bodies.sh` builds the static AOT C and LLVM binaries and
 runs the interpreter, AOT C and LLVM tiers. On the pinned 300-step run:
 
-- sphere rest: `x = -2.0` (`0xC0000000`), `y = 0.5` (`0x3F000000`), grounded
-  = `1`;
-- box rest: `x = -0.5` (`0xBF000000`), `y = 0.25` (`0x3E800000`), grounded = `1`;
-- friction slider rest: `x = -1.7577500343322754` (`0xBFE0FDF4`),
-  `y = 0.25` (`0x3E800000`), grounded = `1`;
+- sphere rest: `x = -2.0` (`0xC0000000`), `y = 0.4950000047683716`
+  (`0x3EFD70A4`), grounded = `1`;
+- box rest: `x = -0.5` (`0xBF000000`), `y = 0.24500016868114471`
+  (`0x3E7AE153`), grounded = `1`;
+- friction slider rest: `x = -1.7577507495880127` (`0xBFE0FDFA`),
+  `y = 0.24500003457069397` (`0x3E7AE14A`), grounded = `1`;
 - wall bounce: first post-impact velocity x = **`-4.0`** (`0xC0800000`),
-  that step's contact count = **`2`**;
-- dropped-ball first-bounce apex: `y = 1.2527782917022705` (`0x3FA05B0A`),
+  that step's contact point count = **`5`**;
+- dropped-ball first-bounce apex: `y = 1.2477781772613525` (`0x3F9FB732`),
   final grounded = `1`;
-- final-step contact count = **`5`**; init status = `0`; fourth body id = `4`;
+- final-step contact point count = **`40`**; init status = `0`; fourth body id = `4`;
   zero-radius bad probe status = `2`;
 - interpreter vs AOT C SRAM (256 B), drawq (49 B) and logs (after the AOT
   install line) are byte-identical; LLVM SRAM/drawq are byte-identical to the
@@ -480,15 +485,186 @@ id. On the pinned run the gate asserts:
 - teeth: `--corrupt-phys-normal` and `--corrupt-phys-order` each print
   `SABOTAGE ... landed` before the gate's SRAM checker rejects the result.
 
-## Not done in this slice
+## Not done in A1–A3 (landed in A4a below / left for A4b)
 
 - No `capsuleCast`.
-- No accumulated impulse solver, contact cache, warm starting, rotational
-  dynamics, or torque/angular velocity (slice A4). Bodies translate only;
-  the box/capsule rotors orient shapes but do not rotate during a step.
+- A1/A2/A3 history predates the A4a manifold solver; the current solver is in
+  the A4a section below.
+- A4b will add capsule–capsule multi-point manifolds and the car demo.
 - No automatic frame integration: the engine frame does not call physics;
   the cart must call `phys_step(dt)`.
 - No renderer, 2D solids layer or `moveAndSlide` changes.
 - The substep clamp is a deterministic anti-tunneling guard at normal
   speeds, not a continuous collision detector; very high speeds hit the
   1,000,000-substep cap.
+
+
+
+## A4a — contact manifolds, sequential impulse solver and rotation
+
+A4a lives entirely under the existing `PHYS_BODY` (`0x75`) selector and the
+existing `PHYS_GRAVITY` / `PHYS_ADD_BODY` opcodes. **No new top-level opcode
+was added**, so existing cart bytes and the spec registry are unchanged.
+
+### Pair rules and contact output (A4a)
+
+Contacts are built in deterministic order: bodies ascending by id; for body
+`i`, body–body partners `j = i+1..n-1` ascending, then static colliders
+ascending by collider id. Encoded ids are the body id for A and either the
+higher body id or `STATIC_ID_BASE + collider_id` (`512 + sid`) for B, so
+`a.id < b.id` always and body–body pairs sort before body–static for the same
+body. Each contact stores a unit normal **from A to B**, positive penetration
+depth, world contact point, and a shape feature id. Manifold points are kept
+in fixed construction order (cap 4); no hash-map iteration reaches any result.
+
+| Pair | Rule | Points |
+|---|---|---|
+| sphere–sphere | centre difference normal; midpoint of overlap | 1 |
+| sphere–box | closest point in the box frame (clamped local); inside sphere uses nearest face; one point on box surface | 1 |
+| sphere–capsule | closest point on capsule segment to sphere centre | 1 |
+| box–box | 15-axis SAT: 3 face axes of A, 3 face axes of B, and 9 edge cross axes; reference face is the minimum-overlap face axis (tie tolerance `1e-4` keeps the earlier A-face-first choice so nearly aligned boxes keep a stable feature). Incident face is the face axis most anti-parallel to the reference normal. The incident quad is clipped against the four reference side planes (Sutherland–Hodgman); depth = `dot(ref_face_center - p, ref_normal)`; >4 points keep the deepest 4. Cross-axis hits produce one support midpoint. | up to 4 |
+| box–capsule | deterministic fixed **32-step ternary search** of segment-to-box squared distance; box closest point normal; one point | 1 |
+| capsule–capsule | closest segment points, single point fallback in A4a | 1 (A4b full manifold) |
+
+### Solver order, iterations and constants
+
+Each `phys_step(dt)` applies gravity once, computes the substep clamp (same
+`0.5 * smallest extent` anti-tunneling rule as A3), then for each substep:
+translate/rotate by velocity, build manifolds, prepare tangents/inverse
+masses/rest targets, warm-start, run **10 velocity iterations** (default),
+save the impulse cache, run **3 split-impulse position iterations**, integrate
+pseudo velocities into position/orientation, and finally update `grounded`.
+Fixed counts only, no time-based early exit.
+
+Contact constants: `SOLVER_ITERS_DEFAULT = 10` (valid 1..64),
+`SOLVER_SLOP_DEFAULT = 0.005`, `REST_EPS_DEFAULT = 0.25`, `POS_ITERS = 3`,
+`POS_BETA = 1.0`. Body–static uses the body's `e`/`mu`; body–body uses
+`e = max(eA,eB)` and `mu = sqrt(muA*muB)`.
+
+Per contact point, each velocity iteration solves in fixed order:
+normal (accumulated non-negative impulse, target `-e*vn0` when initial closing
+`vn0 > restitution_threshold`, else 0), then tangent `t1`, then tangent `t2`
+(accumulated scalar impulses clamped to `|jt| <= mu * jn`). Tangent basis is a
+fixed world-axis cross product chosen from the least-aligned component of the
+normal. Restitution uses the pre-warm-start closing velocity and the threshold
+stored by `set_solver`.
+
+### Rotational dynamics and inertia
+
+Each body stores `rotor` as `[w,x,y,z]`, angular velocity, body-space
+inverse inertia diagonal, and world inverse inertia `R * diag(invI) * R^T`
+(row-major `m3`/`mt3`). A contact impulse `J` on B at arm `rB` changes linear
+velocity by `J * inv_mass` and angular velocity by `invI_world * (rB × J)`
+(and the opposite on A). `apply_impulse(id, ix,iy,iz, px,py,pz)` uses
+`r = p - centre`; `apply_torque_impulse` adds `invI_world * T` directly.
+Orientation integrates a world angular velocity `w` by exact axis-angle
+`q_delta = fromAxisAngle(w/|w|, |w|*dt)` composed on the left, then
+renormalizes; capsule endpoints follow the rotated local +Y axis.
+
+Inertia formulas (half extents `h`, radius `r`, capsule half-length `h`):
+
+- solid sphere: `I = 2/5 * m * r^2` (all axes);
+- box (and AABB): `Ix = m/3*(hy^2 + hz^2)`, `Iy = m/3*(hx^2 + hz^2)`,
+  `Iz = m/3*(hx^2 + hy^2)`;
+- capsule (local Y axis, cylinder + two half-spheres combined): cylinder
+  volume `Vc = pi*r^2*(2h)`, sphere volume `Vs = 4/3*pi*r^3`,
+  `mc = m*Vc/(Vc+Vs)`, `ms = m*Vs/(Vc+Vs)`;
+  `Iy = 1/2*mc*r^2 + 2/5*ms*r^2`, and
+  `Ix = Iz = mc*(r^2/4 + h^2/3) + 2/5*ms*r^2 + ms*h^2`.
+
+### Warm-start cache and positional correction
+
+Accumulated impulses are stored in a linear cache keyed by
+`(a_id, b_id, feature)`, never by hash-map index; lookup is a deterministic
+linear scan. The key is the same encoded pair ids plus the manifold point's
+shape feature (box–box: reference face feature × 4 + point slot; other pairs:
+0). On the next step cached normal/tangent impulses are applied before the 10
+iterations; the solver then continues from those accumulated values.
+`phys_reset()` clears both previous/next cache counts, manifolds, solver
+knobs to defaults and sabotage landed flags. `--corrupt-phys-warmstart` drops
+cached impulses instead of applying them and sets its landed flag;
+`--corrupt-phys-manifold` truncates multi-point manifolds to one point, sets
+its landed flag, and is used as a gate sabotage tooth.
+
+**Positional correction choice: split impulse**, not Baumgarte, with slop
+`0.005`: separate pseudo linear/angular velocities are solved for 3 iterations
+with bias `POS_BETA * max(depth - slop, 0) / sub_dt` (`POS_BETA = 1.0`),
+then integrated into position/orientation; the real velocity is untouched.
+No friction is solved in the position pass.
+
+### `set_solver` and new `PHYS_BODY` selector rows
+
+`set_solver(iterations, slop, restitution_threshold);` writes the live solver
+knobs. Valid ranges are iterations `1..64`, slop `0..0.5` (f32),
+restitution threshold `0..1` (f32); any bad field clamps that field to its
+default (`10`, `0.005`, `0.25`), latches status `bad` (`phys_status() == 2`)
+and the call returns status bad; a valid call sets status ok (`0`). Invalid
+id/vector calls on the other selectors latch `bad` and change nothing.
+`get_rot` returns four raw f32 cells in `(x, y, z, w)` order (matching the
+`quat_aa` / `phys_add_body` box rotor cells); missing ids write `-1.0f` in
+all cells.
+
+| Opcode | Code | Selector | Stack (pop → push) | Language surface | Meaning |
+|---|---|---|---|---|---|
+| `PHYS_BODY` | `0x75` | `5` | 4 → 0 | `set_ang_vel(id,wx,wy,wz);` / `phys_set_body_ang_vel` | overwrite angular velocity (3 raw f32) |
+| `PHYS_BODY` | `0x75` | `6` | 3 → 0 | `get_ang_vel(id,out,off);` / `phys_get_body_ang_vel` | write 3 raw f32 angular-velocity cells |
+| `PHYS_BODY` | `0x75` | `7` | 3 → 0 | `get_rot(id,out,off);` / `phys_get_rot` | write 4 raw f32 rotor cells `(x,y,z,w)` |
+| `PHYS_BODY` | `0x75` | `8` | 7 → 0 | `apply_impulse(id,ix,iy,iz,px,py,pz);` | apply world impulse at world point |
+| `PHYS_BODY` | `0x75` | `9` | 4 → 0 | `apply_torque_impulse(id,tx,ty,tz);` | apply world torque impulse |
+| `PHYS_BODY` | `0x75` | `10` | 3 → 0 | `set_solver(iters,slop,threshold);` / `phys_set_solver` | set solver knobs; bad clamps defaults + status bad |
+
+Existing selectors `0..4` keep their exact stack layouts; `phys_step(dt)` keeps
+its signature and now returns the total positive-depth contact point count
+resolved across the step (sum over substeps).
+
+### Worked A4a cart call
+
+```lila
+global {
+  arr f32[16] rot
+  arr f32[16] vel
+  arr f32[16] ang
+  arr fixed[16] rots
+}
+
+fn init() {
+  quat_aa(rots, 0, 0.0, 0.0, 1.0, ang(256));   // 22.5 deg around Z
+  phys_reset();
+  phys_gravity(0.0f, -9.8f, 0.0f);
+  set_solver(0, 0.005f, 0.25f);                // bad -> status 2, clamps defaults
+  set_solver(10, 0.005f, 0.25f);               // status 0
+  phys_add_box(0.0f, -0.5f, 0.0f, 5.0f, 0.5f, 5.0f, rots, 0);
+  let b = phys_add_body(0.0f, 2.0f, 0.0f, 0.5f, 0.25f, 0.5f, rots, 0, 1.0f, 0.0f, 0.6f);
+  set_ang_vel(b, 0.0f, 0.0f, 0.0f);
+  apply_impulse(b, 0.5f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f);       // torque about centre
+  apply_torque_impulse(b, 0.0f, 0.0f, 0.25f);
+  get_ang_vel(b, ang, 0);                       // 3 raw f32 cells
+  get_rot(b, rot, 0);                           // 4 raw f32 cells (x,y,z,w)
+}
+
+fn update() {
+  let contacts = phys_step(0.016666668f);       // total contact point count
+  phys_get_body_vel(b, vel, 0);
+}
+```
+
+`demo/phys3d_spin.lila` is the pinned A4a demo (300 steps): a box dropped at
+45° tips and settles flat (final rotor, up axis and rest position pinned);
+two equal spheres collide head-on and both reverse exactly (`vx = -3.0` and
+`+3.0`); a sphere rolls down a 22.5° tilted box, gains spin (`wz = 11.355...`)
+and travels `2.9859...`; three boxes stay stacked with top height
+`1.234937...`; init probes exercise `apply_impulse`,
+`apply_torque_impulse`, `set_ang_vel`, `get_ang_vel`, `get_rot` and
+`set_solver` bad/valid status. `scripts/test_phys3d_spin.sh` +
+`scripts/check_phys3d_spin_sram.py` assert exact SRAM bytes for all of
+those values, determinism (same cart twice -> identical SRAM), interpreter vs
+AOT C vs LLVM byte identity (3/3 native fns), and teeth
+`--corrupt-phys-manifold` / `--corrupt-phys-warmstart` each print
+`SABOTAGE phys-manifold landed` / `SABOTAGE phys-warmstart landed` before the
+checker rejects the corrupted SRAM.
+
+Pinned A4a bytes (raw f32 slots): tip `(0x3E8FD5D6, 0x3E7AE148, 0x36806CE7)`,
+tip up `(0xAFCED9B4, 0x3F800000, 0xB075A6A7)`, head-on `vx` slots
+`0xC0400000`/`0x40400000` at frame 54, roll position
+`(0x4044177E, 0x4009DF87, 0x40900000)`, spin z `0x4135AE36`, distance
+`0x403F19A2`, stack height `0x3F9E126B`, final contact point count `112`.
