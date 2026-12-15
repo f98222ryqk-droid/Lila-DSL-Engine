@@ -955,7 +955,30 @@ export fn lila_present_frame(hits_ptr: i32, out_ptr: i32, w: u32, h: u32) i32 {
     const bins_u = present.buildStyleBinsScratch(present_flat[0..], cold, prep, &cam, &st);
     switch (bins_u) {
         .ok => |bins| {
+            // E2: the same world-label extras the runner queues.
+            softshadow.beginExtras();
+            var wi: u32 = 0;
+            while (wi < engine.worldCasterCount()) : (wi += 1) {
+                const wc = engine.worldCasterAt(wi);
+                softshadow.addExtraCasterQ(wc.x, wc.y, wc.z, wc.r);
+            }
             present.frameBinned(hits[0 .. @as(usize, w) * h], cold, prep, &cam, &st, &bins, out[0 .. @as(usize, w) * h * 4]);
+            // E2: the same label-glyph overlay the runner's PPM writer applies.
+            const tw = @min(engine.ui_px_w, w);
+            const th = @min(engine.ui_px_h, h);
+            var yy: u32 = 0;
+            while (yy < th) : (yy += 1) {
+                var xx: u32 = 0;
+                while (xx < tw) : (xx += 1) {
+                    const v = engine.ui_text_px[@as(usize, yy) * engine.ui_px_w + xx];
+                    if (v == 0) continue;
+                    const o = (@as(usize, yy) * w + xx) * 4;
+                    out[o] = @truncate(v >> 16);
+                    out[o + 1] = @truncate(v >> 8);
+                    out[o + 2] = @truncate(v);
+                    out[o + 3] = 255;
+                }
+            }
             return 0;
         },
         .need_flat => return -3,

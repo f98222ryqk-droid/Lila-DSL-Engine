@@ -1402,7 +1402,7 @@ fn lower_stmt_exprs(s: &mut Stmt, t: &StructTable, locals: &HashSet<String>) -> 
             for e in args { lower_expr(e, t, locals)?; }
             Ok(())
         }
-        Stmt::LightRadius(v) | Stmt::ShadowPcss(v) => lower_expr(v, t, locals),
+        Stmt::LightRadius(v) | Stmt::ShadowPcss(v) | Stmt::ShadowCasters(v) => lower_expr(v, t, locals),
         Stmt::AudioLoad { id, off, len, rate, .. } => {
             for e in [id, off, len, rate] { lower_expr(e, t, locals)?; }
             Ok(())

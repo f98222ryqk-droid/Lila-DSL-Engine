@@ -1947,6 +1947,11 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.w(&format!("call void @lila_shadow_pcss(i32 {})", p[0]));
             next
         }
+        OP_SHADOW_CASTERS => {
+            let p = e.popn(1);
+            e.w(&format!("call void @lila_shadow_casters(i32 {})", p[0]));
+            next
+        }
         OP_MESH_TILE => {
             let p = e.popn(3); // repeat, tile, verts
             e.w(&format!("call void @lila_mesh_tile(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
@@ -2688,6 +2693,7 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare void @lila_audio_listener(i32, i32, i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_light_radius(i32)",
     "declare void @lila_shadow_pcss(i32)",
+    "declare void @lila_shadow_casters(i32)",
     "declare void @lila_phys_add_box(i32, i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_phys_add_sphere(i32, i32, i32, i32)",
     "declare void @lila_phys_add_capsule(i32, i32, i32, i32, i32, i32, i32)",

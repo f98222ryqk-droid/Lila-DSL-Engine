@@ -691,3 +691,50 @@ PCSS (`shadow_pcss(1); light_radius(0.10)`).
   included and the same bins on both sides. The cost is real and opt-in
   only; a cheaper version (skip lookup on tiles with no caster marks, cull
   to the map bbox, or 8+8 taps) is proposed but not shipped.
+
+---
+
+## Slice E2 — every caster casts (2026-12-15)
+
+Opt-in (`shadow_casters(1)` / runner `--all-casters`) closes three holes:
+
+1. **Wide casters.** The old `softshadow.addCaster` refused `r > 4`
+   (`runtime/src/softshadow.zig:260`); the default path keeps that 4-unit
+   cap. The opt-in cap is 32 world units; rows past 32 are treated as
+   receivers/planes and skipped. The map now fits the admitted caster bbox
+   (one world padding, minimum 1 texel/world) instead of the fixed 16-world
+   window, so a wide wall, a large mesh and text all share the 256x256 map.
+2. **Mesh casters.** `draw3di` captures its mesh under the opt-in;
+   `drawlist.meshBound` computes the true Q24.8 AABB from the mesh's own
+   vertices (and yaw), `softshadow.meshBoundQ24` / `meshRadiusQ24` provide
+   the bound/radius, and `lila_mosaic.buildFromDrawq` stages it as its true
+   box. The old clamped `rowRadius` 1.1 (`turbo_boot.zig:438`) is forced
+   only by the `--corrupt-mesh-radius` tooth; the default path is unchanged.
+3. **World text.** `engine.drawLabelGlyphs` captures inked glyph blocks
+   only when `!screen_space and cam3Active()`. `label_screen` bit 1 is the
+   screen-space HUD flag and never enters the extras list, so HUD text casts
+   zero shadow pixels. Opt-in carts use the Y-up `projLabelYUp` anchor
+   projection and queue each block center as a small sphere caster; old carts
+   keep `proj3`.
+
+`drawq` token `0xFFFF` marks a receiver row (`OcclRow.receiver`, the reused
+pad byte); `pcssPrepare` skips receivers and queues the world-label extras.
+`SHADOW_CASTERS` is 0xFE in `spec/render_spec.toml`; wire was full, so
+`FUSE0` moved 0xFE -> 0xFF and `FUSE_PAIRS` shrank 2 -> 1 (dropped
+`I2F+PUSH_POOL`, kept `RAND_MAX+I2F`). Shared `lila_shadow_casters` leaf serves
+interp/AOT C/LLVM/wasm; generated files rebuilt by cargo and naga still passes.
+
+`demo/phys3d_casters.lila` (320x240): 10-unit wall at x=-8, indexed mesh slab
+8 x 3 x 1.5 at x=0, world label `HI` at x=8, screen HUD `HUD` at (8,8), each
+caster on its own `0xFFFF` receiver patch. `scripts/test_casters.sh` pins
+frame 30 (PPM FNV `0x2DB1E38320ACDDA6`, state `0x75F53783A37913A3`) and
+measures wall shadow span 79 px row 170 (> old 4-unit limit 53.3 px), mesh
+span 111 px row 176 (8 units = 106.7 px, +/-20%), world-label shadow 98 px,
+HUD removal 50 px all inside its glyph box (0 outside). Interp/AOT C/LLVM/wasm
+frames are byte-identical. Teeth print `SABOTAGE caster-cap landed` and
+`SABOTAGE mesh-radius landed`, then fail pin/facts. Cost (`--casters-bench`,
+5 invocations x 9 interleaved off/on runs; median of the 5 run-medians): off
+median 8,716,655 ns (run medians 8,671,063..9,256,225; all-run spread
+8,598,144..12,244,197), on median 12,875,047 ns (run medians
+12,804,667..13,684,236; all-run spread 12,698,366..21,073,111), delta
++4,158,392 ns (+47.7%) per frame at 320x240; opt-in only.

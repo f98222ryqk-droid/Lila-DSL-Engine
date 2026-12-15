@@ -636,6 +636,7 @@ fn vreg_effect(ctx: &Ctx, op: u8, a: i32, b: i32) -> Option<(u32, u32)> {
         OP_AUDIO_LISTENER => (9, 0),
         OP_LIGHT_RADIUS => (1, 0),
         OP_SHADOW_PCSS => (1, 0),
+        OP_SHADOW_CASTERS => (1, 0),
         OP_PHYS_ADD_BODY => match a {
             0 => (11, 1),
             1 => (7, 1),
@@ -1878,6 +1879,7 @@ fn lower_op(op: u8, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         OP_AUDIO_LISTENER => Some("{ int32_t rz=st->stack[--st->sp], ry=st->stack[--st->sp], rx=st->stack[--st->sp], fz=st->stack[--st->sp], fy=st->stack[--st->sp], fx=st->stack[--st->sp], pz=st->stack[--st->sp], py=st->stack[--st->sp], px=st->stack[--st->sp]; lila_audio_listener(px, py, pz, fx, fy, fz, rx, ry, rz); }"),
         OP_LIGHT_RADIUS => Some("{ int32_t raw=st->stack[--st->sp]; lila_light_radius(raw); }"),
         OP_SHADOW_PCSS => Some("{ int32_t on=st->stack[--st->sp]; lila_shadow_pcss(on); }"),
+        OP_SHADOW_CASTERS => Some("{ int32_t on=st->stack[--st->sp]; lila_shadow_casters(on); }"),
         OP_MESH_TILE => Some("{ int32_t repeat=st->stack[--st->sp], tile=st->stack[--st->sp], verts=st->stack[--st->sp]; lila_mesh_tile(verts, tile, repeat); }"),
         OP_PHYS_ADD_BOX => Some("{ int32_t qoff=st->stack[--st->sp], q=st->stack[--st->sp], hz=st->stack[--st->sp], hy=st->stack[--st->sp], hx=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; lila_phys_add_box(cx, cy, cz, hx, hy, hz, q, qoff); }"),
         OP_PHYS_ADD_SPHERE => Some("{ int32_t r=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; lila_phys_add_sphere(cx, cy, cz, r); }"),
@@ -2363,8 +2365,9 @@ mod tests {
         assert!(lower_op(OP_JMP, 0, 0, 0).is_none(), "JMP is emitter-level");
         assert!(lower_op(OP_RET, 0, 0, 0).is_none(), "RET is emitter-level");
         assert!(lower_op(OP_CALL_FN, 0, 0, 0).is_none(), "CALL_FN is emitter-level");
-        // Sentinel: an unknown opcode falls back to the interpreter.
-        assert!(lower_op(0xFE, 0, 0, 0).is_none(), "unknown opcodes fall back");
+        // Sentinel: the fused range / an unknown opcode falls back.
+        assert!(lower_op(0xFF, 0, 0, 0).is_none(), "fused/unknown opcodes fall back");
+        assert!(lower_op(OP_SHADOW_CASTERS, 0, 0, 0).is_some(), "SHADOW_CASTERS lowers to lila_shadow_casters");
     }
 
     #[test]
@@ -2380,7 +2383,8 @@ mod tests {
         assert!(lower_op(OP_DRAW, 0, 0, 0).is_some(), "DRAW must be lowered");
         assert!(lower_op(OP_SFX, 0, 0, 0).is_some(), "SFX must be lowered");
         assert!(lower_op(OP_VEC4U_ADD, 0, 0, 0).is_some(), "VEC4U_ADD inlines");
-        // Sentinel: an unknown opcode falls back to interpreter.
-        assert!(lower_op(0xFE, 0, 0, 0).is_none(), "unknown opcodes fall back");
+        // Sentinel: the fused range / an unknown opcode falls back.
+        assert!(lower_op(0xFF, 0, 0, 0).is_none(), "fused/unknown opcodes fall back");
+        assert!(lower_op(OP_SHADOW_CASTERS, 0, 0, 0).is_some(), "SHADOW_CASTERS lowers to lila_shadow_casters");
     }
 }

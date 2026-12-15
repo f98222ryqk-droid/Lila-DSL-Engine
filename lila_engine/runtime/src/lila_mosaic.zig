@@ -79,6 +79,8 @@
 
 const std = @import("std");
 const mosaic = @import("mosaic.zig");
+const drawlist = @import("drawlist.zig"); // E2: captured mesh instances
+const softshadow = @import("softshadow.zig"); // E2: the opt-in all-caster flag
 
 // ---------------- the named error codes (ABI-stable) ----------------
 
@@ -330,6 +332,35 @@ pub fn buildFromDrawq() i32 {
                 else => return ERR_BAD_SPEC, // the loader refuses foreign bytes; a host-side configure is loud here too
             }
             drawq_specs[n] = sp;
+            n += 1;
+        }
+    }
+    // E2: the opt-in all-caster path also stages each captured mesh as its
+    // TRUE vertex AABB (a box spec). The analytic pass has no triangle solver,
+    // so the mesh's visible bound and its shadow bound are the same exact
+    // AABB; a rectangular mesh is reproduced exactly, and a non-box mesh is
+    // rendered as its bound (the meshlet path remains the triangle renderer).
+    if (softshadow.allCastersActive() and drawlist.meshDroppedFrame() == 0) {
+        const n_mesh = drawlist.meshCount();
+        const inst = drawlist.meshRawPtr();
+        var mi: u32 = 0;
+        while (mi < n_mesh and n < mosaic.MOSAIC_MAX_PRIMS) : (mi += 1) {
+            const b = drawlist.meshBound(mi) orelse continue;
+            drawq_specs[n] = .{
+                .kind = .box,
+                .cx = @as(f32, @floatFromInt(b.cx)) / 256.0,
+                .cy = @as(f32, @floatFromInt(b.cy)) / 256.0,
+                .cz = @as(f32, @floatFromInt(b.cz)) / 256.0,
+                .qx = 0,
+                .qy = 0,
+                .qz = 0,
+                .qw = 1,
+                .a = @as(f32, @floatFromInt(b.hx)) / 256.0,
+                .b = @as(f32, @floatFromInt(b.hy)) / 256.0,
+                .c = @as(f32, @floatFromInt(b.hz)) / 256.0,
+                .rgba = inst[mi].rgba,
+                .token = 0,
+            };
             n += 1;
         }
     }

@@ -48,6 +48,7 @@ const drawlist = @import("drawlist.zig"); // v32: the textured-mesh instance cap
 const rotor = @import("rotor.zig");       // Mosaic slice 2: the rotor algebra
 const texatlas = @import("texatlas.zig"); // B1 texture atlas bindings
 const texraster = @import("texraster.zig"); // B1 capture / textured raster
+const softshadow = @import("softshadow.zig"); // E2: opt-in all-caster capture
 
 const MAX3D_VERTS: u32 = 768;
 const MAX3D_TRIS: u32 = MAX3D_VERTS / 3;
@@ -882,7 +883,7 @@ pub fn draw3d(arr_id: u32, n_in: i32, mx: i32, my: i32, mz: i32, yaw: i32, rgba:
     // v95 (slice 3a): the plain 3D path can also CAPTURE its instance, so a
     // Mosaic boot can rebuild the scene from the game's own draws. The list
     // lives outside c.mem and is never hashed, so the sim is untouched.
-    if (drawlist.capture_plain) {
+    if (drawlist.capture_plain or softshadow.allCastersActive()) {
         _ = drawlist.appendMesh(@truncate(arr_id), 0, 0, 0, mx, my, mz, yaw, rgba);
     }
 
@@ -1180,7 +1181,31 @@ fn emitClipTriI(
 /// the index buffer. Out-of-range indices DROP the triangle (the same
 /// no-trap contract as every array access).
 pub fn draw3di(v_aid: u32, i_aid: u32, nv_in: i32, ni_in: i32, mx: i32, my: i32, mz: i32, yaw: i32, rgba: u32) void {
+    const pre_drop = c.stream_drop_total;
     draw3diImpl(v_aid, NO_UV_ARR, i_aid, nv_in, ni_in, mx, my, mz, yaw, rgba);
+    // E2: an opt-in cart's untextured indexed meshes join the mesh list too,
+    // so the present path can compute their true vertex bound. Old carts
+    // never enter this branch (the flag is outside c.mem).
+    if (softshadow.allCastersActive()) {
+        // E2: capture the mesh even when every triangle is backface-culled
+        // (a valid solid caster still has a bound); only a mid-draw stream
+        // drop disqualifies it.
+        if (c.stream_drop_total == pre_drop) {
+            _ = drawlist.appendMesh(
+                @intCast(v_aid & 0xFF),
+                @intCast(NO_UV_ARR),
+                @intCast(i_aid & 0xFF),
+                0xFFFF,
+                mx,
+                my,
+                mz,
+                yaw,
+                rgba,
+            );
+        } else if (c.stream_drop_total != pre_drop) {
+            drawlist.missMesh();
+        }
+    }
 }
 
 /// v32: the sentinel uv array id for the untextured pass (an array id can

@@ -1,0 +1,79 @@
+// demo/phys3d_casters.lila — Slice E2: every caster casts.
+//
+// 320x240, static scene, one opt-in frame. Three separate ground patches
+// (drawq token 0xFFFF = receiver, never a caster) carry one caster each:
+//   x=-8  a 10-unit-wide wall cube (half extent 5) — its shadow is wider
+//         than the old 4-unit caster limit, so the old path drew nothing.
+//   x= 0  an indexed mesh slab (half extents 4 / 1.5 / 0.75) drawn through
+//         draw3di — its shadow uses the mesh's own vertex AABB, not 1.1.
+//   x= 8  a world-space label "HI" at z=0 over a patch whose top is z=-1.5;
+//         the label has no label_screen flag, so it is in the world and casts.
+// A screen-space HUD line "HUD" at (8,8) has label_screen: true and must
+// cast zero shadow pixels (it is not in the world).
+//
+// shadow_casters(1) is the opt-in: old carts never emit it and stay
+// byte-identical. shadow_pcss(1) + light_radius(0.10) use the E1 soft path.
+
+game { title: "PHYS3D-CASTERS"  width: 320  height: 240  wrap: false }
+
+render #scene {
+  prim box world (64);
+}
+
+text {
+  #hi: "HI",
+  #hud: "HUD"
+}
+
+entity Tag { x: fixed  y: fixed  vx: fixed  vy: fixed }
+
+global {
+  arr fixed[24] slab_v
+  arr u32[36] slab_i
+  frame: u16 = 0
+}
+
+fn init() {
+  cam3(0.0, 4.0, -12.0, 0, 0);
+  shadow_casters(1);
+  shadow_pcss(1);
+  light_radius(0.10);
+  // mesh slab: x +/-4.0, y +/-1.5, z +/-0.75 (local, Q24.8)
+  slab_v[0] = -4.0;  slab_v[1] = -1.5;  slab_v[2] = -0.75;
+  slab_v[3] =  4.0;  slab_v[4] = -1.5;  slab_v[5] = -0.75;
+  slab_v[6] =  4.0;  slab_v[7] =  1.5;  slab_v[8] = -0.75;
+  slab_v[9] = -4.0;  slab_v[10] = 1.5;  slab_v[11] = -0.75;
+  slab_v[12] = -4.0; slab_v[13] = -1.5; slab_v[14] = 0.75;
+  slab_v[15] =  4.0; slab_v[16] = -1.5; slab_v[17] = 0.75;
+  slab_v[18] =  4.0; slab_v[19] =  1.5; slab_v[20] = 0.75;
+  slab_v[21] = -4.0; slab_v[22] =  1.5; slab_v[23] = 0.75;
+  slab_i[0] = 0; slab_i[1] = 1; slab_i[2] = 2;
+  slab_i[3] = 0; slab_i[4] = 2; slab_i[5] = 3;
+  slab_i[6] = 4; slab_i[7] = 6; slab_i[8] = 5;
+  slab_i[9] = 4; slab_i[10] = 7; slab_i[11] = 6;
+  slab_i[12] = 0; slab_i[13] = 4; slab_i[14] = 5;
+  slab_i[15] = 0; slab_i[16] = 5; slab_i[17] = 1;
+  slab_i[18] = 1; slab_i[19] = 5; slab_i[20] = 6;
+  slab_i[21] = 1; slab_i[22] = 6; slab_i[23] = 2;
+  slab_i[24] = 2; slab_i[25] = 6; slab_i[26] = 7;
+  slab_i[27] = 2; slab_i[28] = 7; slab_i[29] = 3;
+  slab_i[30] = 3; slab_i[31] = 7; slab_i[32] = 4;
+  slab_i[33] = 3; slab_i[34] = 4; slab_i[35] = 0;
+  spawn Tag { x: 8.0, y: 0.0, vx: 0.0, vy: 0.0, label: #hi };
+  spawn Tag { x: 8.0, y: 8.0, vx: 0.0, vy: 0.0, label: #hud, label_screen: true };
+}
+
+fn update() {
+  frame += 1;
+}
+
+fn draw() {
+  // three receiver patches: top faces at z=0, z=0, z=-1.5
+  drawq(#world, -8.0, -5.0, 0.0, 5.0, 0xFFFF, 0x9AA4B0FF);
+  drawq(#world,  0.0, -5.0, 0.0, 5.0, 0xFFFF, 0x9AA4B0FF);
+  drawq(#world,  8.0, -6.5, 0.0, 5.0, 0xFFFF, 0x9AA4B0FF);
+  // wide wall: 10 units across, bottom at y=0
+  drawq(#world, -8.0, 5.0, 0.0, 5.0, 0, 0xD08040FF);
+  // large mesh slab: true AABB 8 x 3 x 1.5, bottom at z=0
+  draw3di(slab_v, 8, slab_i, 36, 0.0, 0.0, 0.75, 0, 0x70B060FF);
+}

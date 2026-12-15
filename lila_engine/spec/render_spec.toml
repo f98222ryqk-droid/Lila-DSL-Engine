@@ -1684,6 +1684,8 @@ tier  = "all"
 # Slice E1 — opt-in PCSS soft shadows. The wire's 0x00..0xFB range is full;
 # 0xFC and 0xFD are taken from the fused-op range (FUSE0 moves 0xFC -> 0xFE
 # and the last two fused pairs are cut, leaving 0xFE..0xFF for 2 pairs).
+# Slice E2 takes 0xFE for SHADOW_CASTERS: FUSE0 moves 0xFE -> 0xFF and
+# I2F+PUSH_POOL is cut, leaving 0xFF for the single RAND_MAX+I2F pair.
 #   LIGHT_RADIUS pops radius (Q24.8 radians raw; fixed literal raw or int);
 #                default 0 = hard shadow. Applied to the present Style's
 #                light_ang and PCSS light radius (module state, outside c.mem).
@@ -1700,6 +1702,16 @@ tier  = "all"
 [[opcode]]
 name  = "SHADOW_PCSS"
 code  = 0xFD
+form  = ["none", "none", "none"]
+tier  = "all"
+
+# Slice E2 — opt-in all-caster shadows. Pops on/off (0/1): lifts the 4-unit
+# caster cap to 32 world units, uses each mesh's true vertex AABB, and lets
+# world-space label glyphs cast (screen-space HUD labels never do). Old carts
+# do not emit it and stay byte-identical.
+[[opcode]]
+name  = "SHADOW_CASTERS"
+code  = 0xFE
 form  = ["none", "none", "none"]
 tier  = "all"
 

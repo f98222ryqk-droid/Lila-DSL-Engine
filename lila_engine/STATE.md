@@ -2635,6 +2635,62 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   needs missing `runtime/src/test_*.zig`; `freeze_goldens.sh --check` no
   manifest; no ALSA on VM. `build/render_gate` path comments restored before commit.
 
+## E2 — every caster casts (2026-12-15)
+
+- Opt-in all-caster path (`shadow_casters(1)` / runner `--all-casters`); old
+  carts emit no new opcode and stay byte-identical (90/90 hashes + 9/9
+  snapshots unchanged). Exact old holes: `runtime/src/softshadow.zig:260`
+  `if (!(r > 0.0) or r > 4.0) return false;`; `runtime/src/turbo_boot.zig:438`
+  `return 1.1;` (mesh/tri row clamp); `turbo_boot.zig:473,542,566`
+  `if (rad > 4.0) continue;` (wide casters skipped); `turbo_boot.zig:537,563`
+  skip `kind == 6` HUD glyphs; E1 had no world-label caster hook at all.
+- New `SHADOW_CASTERS` 0xFE through `spec/render_spec.toml`; wire was full:
+  `FUSE0` moved 0xFE -> 0xFF and `FUSE_PAIRS` cut 2 -> 1 (dropped
+  `I2F+PUSH_POOL`; kept `RAND_MAX+I2F` at 0xFF). Generated files rebuilt by
+  `cargo build`; shared `lila_shadow_casters` leaf in interp/AOT C/LLVM/wasm.
+  Opt-in cap is 32 world units; past 32 is treated as a receiver/plane and
+  skipped. Default cap stays 4.
+- Opt-in map fit: E1 keeps the exact 16-texel/world 16-world side; the
+  all-caster path fits the 256x256 map to the admitted caster bbox (one
+  world padding, minimum 1 texel/world) so a wide wall + mesh + text fit.
+  `drawq` token `0xFFFF` marks a receiver row (`OcclRow.receiver`, the reused
+  pad byte); `pcssPrepare` skips receivers and queues world-label extras.
+- Mesh casters: `drawlist.meshBound` reads the mesh's own Q24.8 vertices and
+  computes the true AABB (`softshadow.meshBoundQ24` / `meshRadiusQ24`);
+  `draw3di` captures under the opt-in even when all triangles are
+  backface-culled. `lila_mosaic.buildFromDrawq` stages the mesh as its true
+  box (Y-up conversion: draw3d Z-up local z -> mosaic Y height, local y ->
+  depth). `--corrupt-mesh-radius` forces the old 1.1 clamp.
+- World text: `engine.drawLabelGlyphs` captures inked glyph blocks only when
+  `!screen_space and cam3Active()`; `label_screen` bit 1 (screen-space HUD)
+  never enters the extras list. Opt-in carts use a Y-up `projLabelYUp` for
+  the label screen anchor (old carts keep `proj3`); glyph block centers map
+  to world points at the label's forward depth and cast as small sphere
+  bounds. Screen HUD casts zero pixels.
+- Demo `demo/phys3d_casters.lila` (320x240): wall cube half extent 5 at
+  x=-8 (10-unit shadow), indexed mesh slab half extents 4/1.5/0.75 at x=0
+  via `draw3di`, world label `HI` at x=8 over its own lower patch, screen
+  HUD `HUD` at (8,8), three `0xFFFF` receiver patches. Frame 30 pin PPM FNV
+  `0x2DB1E38320ACDDA6`, state `0x75F53783A37913A3`. Measured: wall shadow
+  span 79 px row 170 (> old 4-unit limit 53.3 px), mesh span 111 px row 176
+  (expected 8 units = 106.7 px, tolerance 20%), world-label shadow 98 px,
+  HUD removal changed 50 px all inside its glyph box (0 shadow pixels).
+  Teeth: `--corrupt-caster-cap` (clamps >4 back out: wall span 23 px, pin
+  fails) and `--corrupt-mesh-radius` (1.1 clamp: mesh span 79 px, pin fails).
+- Cost (`--casters-bench`, 5 invocations x 9 interleaved off/on runs, 320x240;
+  median of the 5 run-medians): off median 8,716,655 ns (run medians
+  8,671,063..9,256,225; all-run spread 8,598,144..12,244,197), on median
+  12,875,047 ns (run medians 12,804,667..13,684,236; all-run spread
+  12,698,366..21,073,111), delta +4,158,392 ns (+47.7%) per frame. Opt-in
+  only; the default path never enters the fitted map or extras queue.
+- Integration: demo added to `run_diff.sh --all`, `test_wasm_diff.sh`,
+  `verify.sh`; wasm `lila_present_frame` now overlays the label glyph plane
+  like the runner PPM writer. Final gates: cargo test --release PASS; state
+  gate 90/90 + 9/9; fp rules PASS; `render_gate.sh --strict` ALL GREEN
+  (26/26, no assertion edits); hud/hud_text/carhud/audio/audio_spatial PASS;
+  test_softshadow PASS; test_casters PASS; run_diff --all PASS 46 FAIL 0;
+  test_wasm_diff ALL GREEN (31 checks, 21 carts, 630 chain samples + movie).
+
 ## C3 — live HUD on the moving 3D car scene (2026-12-15)
 
 - `demo/phys3d_carhud.lila` (320x240) reuses the A5 car drive scene

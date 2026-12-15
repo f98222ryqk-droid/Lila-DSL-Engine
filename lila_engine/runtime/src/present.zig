@@ -668,8 +668,14 @@ pub const OcclRow = extern struct {
     z1: f32, // the skeleton clamp bounds
     skel: u8, // 1 = capsule/cylinder (the receiver-dependent clamp path)
     glow: u8, // 1 = emission (never occludes; the brute list's guard)
-    pad: [2]u8 = .{ 0, 0 },
+    /// E2: a ground/receiver row (drawq token 0xFFFF) never casts. The byte
+    /// replaces one pad byte, so the row stays 44 B.
+    receiver: u8 = 0,
+    pad: u8 = 0,
 };
+
+/// E2 receiver marker: a drawq row with this token is a ground patch / plane.
+pub const RECEIVER_TOKEN: u16 = 0xFFFF;
 
 comptime {
     if (@sizeOf(OcclRow) != 44) @compileError("OcclRow layout drift");
@@ -727,6 +733,7 @@ pub fn bakeOcclRows(cold: []const mosaic.ColdRow, prep: []const mosaic.Prep, out
             .z1 = cl.z1,
             .skel = 0,
             .glow = @intFromBool(cl.kind == .glow),
+            .receiver = @intFromBool(cl.token == RECEIVER_TOKEN),
         };
         switch (cl.kind) {
             .glow => {},
@@ -867,8 +874,9 @@ fn pcssPrepare(st: *const Style, occl: []const OcclRow) bool {
     @setFloatMode(.strict);
     if (!(st.pcss and st.light_radius_q > 0)) return false;
     softshadow.clear(st.light_dir);
+    softshadow.addExtras();
     for (occl, 0..) |*row, i| {
-        if (row.glow != 0) continue;
+        if (row.glow != 0 or row.receiver != 0) continue;
         var rr = row.r;
         if (row.skel != 0) {
             const half = 0.5 * @abs(row.z1 - row.z0);

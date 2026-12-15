@@ -462,6 +462,10 @@ pub fn main(init: std.process.Init) !void {
     var corrupt_audio_atten = false;
     // Slice E1 soft-shadow opt-in, teeth and cost bench.
     var soft_shadows_flag = false;
+    var all_casters_flag = false;
+    var corrupt_caster_cap = false;
+    var corrupt_mesh_radius = false;
+    var casters_bench = false;
     var corrupt_softshadow_penumbra = false;
     var corrupt_softshadow_blocker = false;
     var softshadow_bench = false;
@@ -917,6 +921,14 @@ pub fn main(init: std.process.Init) !void {
             audio_spatial_bench = true;
         } else if (std.mem.eql(u8, args[i], "--soft-shadows")) {
             soft_shadows_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--all-casters")) {
+            all_casters_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-caster-cap")) {
+            corrupt_caster_cap = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-mesh-radius")) {
+            corrupt_mesh_radius = true;
+        } else if (std.mem.eql(u8, args[i], "--casters-bench")) {
+            casters_bench = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-softshadow-penumbra")) {
             corrupt_softshadow_penumbra = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-softshadow-blocker")) {
@@ -1048,10 +1060,16 @@ pub fn main(init: std.process.Init) !void {
     audio.corrupt_atten_clamp = corrupt_audio_atten;
     audio.disable_occlusion = audio_no_occlusion;
     const softshadow = @import("softshadow.zig");
+    softshadow.runner_casters = all_casters_flag;
     softshadow.sabotage_penumbra = corrupt_softshadow_penumbra;
     softshadow.sabotage_blocker_center = corrupt_softshadow_blocker;
+    softshadow.sabotage_caster_cap = corrupt_caster_cap;
+    softshadow.sabotage_mesh_radius = corrupt_mesh_radius;
     softshadow.landed_penumbra = false;
     softshadow.landed_blocker_center = false;
+    softshadow.landed_caster_cap = false;
+    softshadow.landed_mesh_radius = false;
+    @import("turbo_boot.zig").all_casters = all_casters_flag;
     audio.sabotage_gain_landed = false;
     audio.sabotage_loop_landed = false;
     audio.sabotage_listener_right_landed = false;
@@ -2389,6 +2407,14 @@ pub fn main(init: std.process.Init) !void {
             // per-pixel shadow/AO/glow-light loops walk the tile lists
             // (O(1..tens) per pixel) instead of the whole plane (O(N))
             var bins = present.buildStyleBinsAlloc(arena, cold, prep, &cam, &st) catch |e| return e;
+            // E2: queue the engine's world-space label glyph blocks as extra
+            // casters (screen-space HUD labels never enter this list).
+            softshadow.beginExtras();
+            var wi: u32 = 0;
+            while (wi < engine.worldCasterCount()) : (wi += 1) {
+                const wc = engine.worldCasterAt(wi);
+                softshadow.addExtraCasterQ(wc.x, wc.y, wc.z, wc.r);
+            }
             present.frameBinned(hits, cold, prep, &cam, &st, &bins, rgba);
             // v92 6.16: overlay the SPRITE draw list on the presented frame.
             // v94: NOT for the Mosaic boot — that is the old pass-through route.
@@ -2473,6 +2499,59 @@ pub fn main(init: std.process.Init) !void {
             try dir.writeFile(io, .{ .sub_path = pp, .data = whole });
             std.debug.print("presented {d}x{d} frame -> {s} ({d}B, the v85 tail)\n", .{ gw, gh, pp, whole.len });
 
+            // Slice E2 cost leg: the same built frame with the all-caster
+            // opt-in OFF vs ON (9 interleaved renders each).
+            if (casters_bench) {
+                var st_on = st;
+                st_on.pcss = true;
+                if (st_on.light_radius_q <= 0) st_on.light_radius_q = 26; // 0.10 rad
+                st_on.light_ang = @as(f32, @floatFromInt(st_on.light_radius_q)) / 256.0;
+                const off_buf = arena.alloc(u8, @as(usize, gw) * gh * 4) catch |e| return e;
+                const on_buf = arena.alloc(u8, @as(usize, gw) * gh * 4) catch |e| return e;
+                var off_runs: [9]u64 = undefined;
+                var on_runs: [9]u64 = undefined;
+                const was_all = softshadow.runner_casters;
+                const was_cart = softshadow.cart_casters;
+                var run: usize = 0;
+                while (run < 9) : (run += 1) {
+                    softshadow.runner_casters = false;
+                    softshadow.cart_casters = false;
+                    const t0 = benchNowNs();
+                    present.frameBinned(hits, cold, prep, &cam, &st_on, &bins, off_buf);
+                    off_runs[run] = benchNowNs() -| t0;
+                    softshadow.runner_casters = true;
+                    softshadow.cart_casters = true;
+                    const t1 = benchNowNs();
+                    present.frameBinned(hits, cold, prep, &cam, &st_on, &bins, on_buf);
+                    on_runs[run] = benchNowNs() -| t1;
+                }
+                softshadow.runner_casters = was_all;
+                softshadow.cart_casters = was_cart;
+                var changed: u32 = 0;
+                var pix: usize = 0;
+                while (pix < @as(usize, gw) * gh) : (pix += 1) {
+                    if (off_buf[pix * 4 + 0] != on_buf[pix * 4 + 0] or
+                        off_buf[pix * 4 + 1] != on_buf[pix * 4 + 1] or
+                        off_buf[pix * 4 + 2] != on_buf[pix * 4 + 2])
+                    {
+                        changed += 1;
+                    }
+                }
+                for ([_]*[9]u64{ &off_runs, &on_runs }) |arr| {
+                    var a: usize = 1;
+                    while (a < 9) : (a += 1) {
+                        var b = a;
+                        while (b > 0 and arr[b - 1] > arr[b]) : (b -= 1) {
+                            const tmp = arr[b];
+                            arr[b] = arr[b - 1];
+                            arr[b - 1] = tmp;
+                        }
+                    }
+                }
+                std.debug.print("CASTERSBENCH runs=9 off_median_ns={d} off_min_ns={d} off_max_ns={d} on_median_ns={d} on_min_ns={d} on_max_ns={d} changed_pixels={d} total_pixels={d}\n", .{
+                    off_runs[4], off_runs[0], off_runs[8], on_runs[4], on_runs[0], on_runs[8], changed, @as(usize, gw) * gh,
+                });
+            }
             // Slice E1 cost leg: hard vs soft on the same built frame,
             // 9 interleaved renders each (median + spread reported).
             if (softshadow_bench) {
@@ -2528,6 +2607,8 @@ pub fn main(init: std.process.Init) !void {
     }
     if (corrupt_softshadow_penumbra) std.debug.print("SABOTAGE softshadow-penumbra {s}\n", .{if (softshadow.landed_penumbra) "landed" else "missed"});
     if (corrupt_softshadow_blocker) std.debug.print("SABOTAGE softshadow-blocker {s}\n", .{if (softshadow.landed_blocker_center) "landed" else "missed"});
+    if (corrupt_caster_cap) std.debug.print("SABOTAGE caster-cap {s}\n", .{if (softshadow.landed_caster_cap) "landed" else "missed"});
+    if (corrupt_mesh_radius) std.debug.print("SABOTAGE mesh-radius {s}\n", .{if (softshadow.landed_mesh_radius) "landed" else "missed"});
 
     // Slice C1: time the actual label glyph draw on a static vs dynamic label.
     // 5 independent runs each; print medians (sorted middle) and min/max spread.

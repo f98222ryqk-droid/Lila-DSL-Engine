@@ -222,6 +222,7 @@ void    lila_audio_listener(int32_t px, int32_t py, int32_t pz, int32_t fx, int3
 /* Slice E1: soft-shadow config leaves */
 void    lila_light_radius(int32_t raw_q24_8);
 void    lila_shadow_pcss(int32_t on);
+void    lila_shadow_casters(int32_t on);
 void    lila_phys_add_box(int32_t cx, int32_t cy, int32_t cz, int32_t hx, int32_t hy, int32_t hz, int32_t q, int32_t qoff);
 void    lila_phys_add_sphere(int32_t cx, int32_t cy, int32_t cz, int32_t r);
 void    lila_phys_add_capsule(int32_t ax, int32_t ay, int32_t az, int32_t bx, int32_t by, int32_t bz, int32_t r);

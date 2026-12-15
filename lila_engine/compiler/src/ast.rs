@@ -756,6 +756,7 @@ pub enum Stmt {
     AudioListener(Vec<Expr>),
     LightRadius(Expr),
     ShadowPcss(Expr),
+    ShadowCasters(Expr),
     AudioLoad { id: Expr, src: String, off: Expr, len: Expr, rate: Expr },
     AudioStop(Expr),
     AudioGain(Expr, Expr),
@@ -1366,7 +1367,7 @@ fn walk_call_names_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a str)) {
         Stmt::AudioListener(args) => {
             for a in args { walk_call_names_expr(a, f); }
         }
-        Stmt::LightRadius(v) | Stmt::ShadowPcss(v) => walk_call_names_expr(v, f),
+        Stmt::LightRadius(v) | Stmt::ShadowPcss(v) | Stmt::ShadowCasters(v) => walk_call_names_expr(v, f),
         Stmt::AudioLoad { id, off, len, rate, .. } => {
             for e in [id, off, len, rate] { walk_call_names_expr(e, f); }
         }

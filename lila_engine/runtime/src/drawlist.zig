@@ -69,6 +69,7 @@
 
 const std = @import("std");
 const c = @import("core.zig");
+const softshadow = @import("softshadow.zig"); // E2: the true mesh bound helper
 
 /// One captured draw call. 20 bytes, extern-C layout.
 pub const Instance = extern struct {
@@ -570,6 +571,66 @@ fn ensureMeshBatches() void {
 
 pub fn meshCount() u32 {
     return n_mesh_instances;
+}
+
+/// E2: the true world-space AABB of one captured mesh instance, from its own
+/// vertex array (3 Q24.8 cells per vertex) and its yaw/translation. The
+/// extents are the yaw-rotated local AABB's world extents (exact for yaw 0,
+/// conservative otherwise); the radius is the half-diagonal. The sabotage
+/// lever forces the old 1.1 car-body clamp so the gate can prove the fix.
+pub const MeshBound = struct {
+    cx: i32,
+    cy: i32,
+    cz: i32,
+    hx: i32,
+    hy: i32,
+    hz: i32,
+    r: f32,
+};
+
+pub fn meshBound(idx: u32) ?MeshBound {
+    if (idx >= n_mesh_instances) return null;
+    const mi = mesh_instances[idx];
+    const v_aid: u32 = mi.v_arr;
+    if (v_aid >= c.n_arrs or c.arr_ent[v_aid] != 0xFF) return null;
+    var nv: u32 = c.arr_cap[v_aid] / 3;
+    if (nv > X_MAX3D_VERTS) nv = X_MAX3D_VERTS;
+    if (nv < 3) return null;
+    var cells: [X_MAX3D_VERTS * 3]i32 = undefined;
+    const base = c.arr_base[v_aid];
+    var i: u32 = 0;
+    while (i < nv * 3) : (i += 1) cells[i] = @bitCast(c.rd32(base + i * 4));
+    const b = softshadow.meshBoundQ24(cells[0 .. nv * 3]) orelse return null;
+    if (softshadow.sabotage_mesh_radius) {
+        softshadow.landed_mesh_radius = true;
+        const one_one: i32 = 281; // 1.1 * 256, the old clamp
+        return .{ .cx = b.cx, .cy = b.cy, .cz = b.cz, .hx = one_one, .hy = one_one, .hz = one_one, .r = 1.1 };
+    }
+    const msy = c.sinA(@as(i32, mi.yaw));
+    const mcy = c.cosA(@as(i32, mi.yaw));
+    const asa: i64 = @intCast(@abs(@as(i64, msy)));
+    const aca: i64 = @intCast(@abs(@as(i64, mcy)));
+    const hx: i64 = (aca * @as(i64, b.hx) + asa * @as(i64, b.hy)) >> 8;
+    const hy: i64 = (asa * @as(i64, b.hx) + aca * @as(i64, b.hy)) >> 8;
+    const hz: i64 = b.hz;
+    const cx: i32 = mi.mx +% mul256(b.cx, mcy) -% mul256(b.cy, msy);
+    const cy_depth: i32 = mi.my +% mul256(b.cx, msy) +% mul256(b.cy, mcy);
+    const cz_height: i32 = mi.mz +% b.cz;
+    // draw3d is Z-UP (local z = height, local y = depth); the analytic
+    // Mosaic plane is Y-UP (y = height, z = depth). Swap the two here so the
+    // mesh's visible box and its shadow row agree with the drawq ground.
+    const hxf: f32 = @as(f32, @floatFromInt(hx)) / 256.0;
+    const hyf: f32 = @as(f32, @floatFromInt(hy)) / 256.0;
+    const hzf: f32 = @as(f32, @floatFromInt(hz)) / 256.0;
+    return .{
+        .cx = cx,
+        .cy = cz_height,
+        .cz = cy_depth,
+        .hx = @intCast(hx),
+        .hy = @intCast(hz),
+        .hz = @intCast(hy),
+        .r = @sqrt(hxf * hxf + hyf * hyf + hzf * hzf),
+    };
 }
 
 pub fn meshRawPtr() [*]const MeshInstance {

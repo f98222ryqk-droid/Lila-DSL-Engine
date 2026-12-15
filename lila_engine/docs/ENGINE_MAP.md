@@ -168,7 +168,10 @@ all). Slice E1 took `0xFC`/`0xFD` for `LIGHT_RADIUS`/`SHADOW_PCSS` (stack
 form, tier all, no operands) from the fused-op range: `FUSE0` moved from
 `0xFC` to `0xFE` and `FUSE_PAIRS` shrank from 4 to 2 entries (the last two
 pairs, `I2F+PUSH_S8` and `PUSH_POOL+ADD_F`, were dropped; `0xFE`..`0xFF`
-remain the 2 fused pair ids, wire bytes below `0xFC` unchanged).
+remain the 2 fused pair ids, wire bytes below `0xFC` unchanged). Slice E2
+took `0xFE` for `SHADOW_CASTERS` (stack form, tier all, no operands):
+`FUSE0` moved `0xFE` -> `0xFF` and `FUSE_PAIRS` shrank 2 -> 1 (dropped
+`I2F+PUSH_POOL`, kept `RAND_MAX+I2F` at `0xFF`).
 
 ---
 
@@ -709,6 +712,22 @@ then for each UI entity:
   18,378,620), +3,431,051 ns (+29.9%) over 9 runs at 320x240. Two teeth:
   `--corrupt-softshadow-penumbra` (constant 4-texel penumbra) and
   `--corrupt-softshadow-blocker` (centre-only blocker search).
+- Slice E2 (`demo/phys3d_casters.lila`, `scripts/test_casters.sh` /
+  `scripts/check_casters.py` / `scripts/wasm_casters_frame.mjs`) closes the
+  three caster holes behind `shadow_casters(1)` / `--all-casters`: wide
+  casters use a 32-world-unit cap (default still 4) and a bbox-fitted
+  256x256 map; mesh casters use the mesh's own vertex AABB via
+  `drawlist.meshBound` + `softshadow.meshBoundQ24` (old 1.1 clamp at
+  `turbo_boot.zig:438` is tooth-only); world labels capture glyph blocks in
+  `engine.drawLabelGlyphs` only when `!label_screen`, so screen-space HUD
+  text casts zero pixels. `drawq` token `0xFFFF` marks receiver rows.
+  `SHADOW_CASTERS` 0xFE through spec; `FUSE0` -> 0xFF and `FUSE_PAIRS` 2 -> 1
+  (dropped `I2F+PUSH_POOL`). Pin frame 30 PPM FNV `0x2DB1E38320ACDDA6` /
+  state `0x75F53783A37913A3`. Measured: wall span 79 px (> old 4-unit
+  53.3 px), mesh span 111 px (expected 106.7 +/-20%), world-label shadow
+  98 px, HUD 0 shadow px; cost off median 8,716,655 ns vs on 12,875,047 ns
+  (+4,158,392 ns, +47.7%) over 5 invocations x 9 interleaved runs. Teeth:
+  `--corrupt-caster-cap`, `--corrupt-mesh-radius`.
 - Slice C3 (`demo/phys3d_carhud.lila`, `scripts/test_carhud.sh` /
   `scripts/check_carhud_fb.py`) puts the label system on the moving A5
   car scene: three `label_screen: true` HUD lines (`Speed NNN` from body

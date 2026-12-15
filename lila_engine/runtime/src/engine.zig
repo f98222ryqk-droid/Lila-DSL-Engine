@@ -21,6 +21,7 @@ const bridge = @import("lila_aot_bridge.zig");
 const texatlas = @import("texatlas.zig");
 const texraster = @import("texraster.zig");
 const strings = @import("strings.zig");
+const softshadow = @import("softshadow.zig"); // E2: opt-in world-label casters
 
 // ---------------- optional per-system profiler ----------------
 // Unreal Insights-lite: when prof_on, every scheduled fn and the auto-
@@ -1262,6 +1263,92 @@ pub const UI_PX_MAX = 1024 * 768;
 /// v92 6.18: label glyph pixels (5x7 bitmap font, module state).
 pub var ui_text_px: [UI_PX_MAX]u32 = .{0} ** UI_PX_MAX;
 
+/// Slice E2: world-space label glyph blocks captured for the shadow map.
+/// Screen-space labels (`label_screen`) never enter this list. Q24.8 world
+/// cells; module state outside c.mem (never hashed, never snapshotted).
+pub const WorldCaster = struct { x: i32, y: i32, z: i32, r: i32 };
+pub var world_casters: [2048]WorldCaster = undefined;
+pub var world_caster_n: usize = 0;
+var capture_world: bool = false;
+var capture_yup: bool = false;
+var capture_fwd: i32 = 0;
+
+/// E2 opt-in world-label projection: the analytic Mosaic plane is Y-UP
+/// (y = height, z = depth), so an all-caster cart's world labels use the
+/// same pinhole instead of the legacy Z-UP proj3. Old carts never enter
+/// this branch and keep proj3 byte-for-byte.
+fn projLabelYUp(px: i32, py: i32, pz: i32) c.ProjResult {
+    const camx: i32 = @bitCast(c.rd32(c.ADDR_CAM3_X));
+    const camy: i32 = @bitCast(c.rd32(c.ADDR_CAM3_Y));
+    const camz: i32 = @bitCast(c.rd32(c.ADDR_CAM3_Z));
+    const dx = px -% camx;
+    const dy = py -% camy;
+    const dz = pz -% camz;
+    if (dz < c.PROJ_NEAR) return .{ .sx = 0, .sy = 0, .scale = 0, .ok = false };
+    const focal: i32 = @intCast((c.game_w / 2) << 8);
+    const half_w: i32 = @intCast((c.game_w / 2) << 8);
+    const half_h: i32 = @intCast((c.game_h / 2) << 8);
+    const sx = half_w +% c.divF(c.mulF(dx, focal), dz);
+    const sy = half_h -% c.divF(c.mulF(dy, focal), dz);
+    const scale = c.divF(focal, dz);
+    return .{ .sx = sx, .sy = sy, .scale = scale, .ok = true };
+}
+
+pub fn worldCasterCount() u32 {
+    return @intCast(world_caster_n);
+}
+
+pub fn worldCasterAt(i: u32) WorldCaster {
+    return world_casters[i];
+}
+
+fn recordGlyphCaster(sx: i32, sy: i32, block: i32) void {
+    if (!capture_world or world_caster_n >= world_casters.len) return;
+    if (block <= 0 or capture_fwd <= 0) return;
+    const focal: i32 = @intCast((c.game_w / 2) << 8);
+    if (focal <= 0) return;
+    const half_w: i32 = @intCast((c.game_w / 2) << 8);
+    const half_h: i32 = @intCast((c.game_h / 2) << 8);
+    const sxq = (sx << 8) + 128;
+    const syq = (sy << 8) + 128;
+    const right = c.divF(c.mulF(sxq - half_w, capture_fwd), focal);
+    const up = c.divF(c.mulF(half_h - syq, capture_fwd), focal);
+    const camx: i32 = @bitCast(c.rd32(c.ADDR_CAM3_X));
+    const camy: i32 = @bitCast(c.rd32(c.ADDR_CAM3_Y));
+    const camz: i32 = @bitCast(c.rd32(c.ADDR_CAM3_Z));
+    const world_block = c.divF(c.mulF(capture_fwd, block << 8), focal);
+    const r = @divTrunc(world_block, 2);
+    if (r <= 0) return;
+    if (capture_yup) {
+        // Mosaic Y-UP: x right, y height, z depth (no yaw/pitch).
+        world_casters[world_caster_n] = .{
+            .x = camx +% right,
+            .y = camy +% up,
+            .z = camz +% capture_fwd,
+            .r = r,
+        };
+    } else {
+        // Legacy proj3 is Z-UP; the shadow map is Y-UP. Swap y/z.
+        const yaw: i32 = @bitCast(c.rd32(c.ADDR_CAM3_YAW));
+        const pitch: i32 = @bitCast(c.rd32(c.ADDR_CAM3_PITCH));
+        const syaw = c.sinA(yaw);
+        const cyaw = c.cosA(yaw);
+        const spit = c.sinA(pitch);
+        const cpit = c.cosA(pitch);
+        const fwd0 = c.mulF(capture_fwd, cpit) - c.mulF(up, spit);
+        const dz = c.mulF(up, cpit) + c.mulF(capture_fwd, spit);
+        const dx = c.mulF(right, cyaw) + c.mulF(fwd0, syaw);
+        const dy = -c.mulF(right, syaw) + c.mulF(fwd0, cyaw);
+        world_casters[world_caster_n] = .{
+            .x = camx +% dx,
+            .y = camz +% dz,
+            .z = camy +% dy,
+            .r = r,
+        };
+    }
+    world_caster_n += 1;
+}
+
 /// 5x7 font: each row is 5 low bits, bit 4 = leftmost column.
 /// v95: PUB — the modern plane's glyph arm (turbo_boot's HUD rows) reads
 /// this ONE table. There is no second font.
@@ -1441,6 +1528,7 @@ fn emitGlyphScaled(g: [7]u8, gx: i32, gy: i32, scale_q: i32) void {
                     const y = gy + @as(i32, @intCast(r));
                     if (x >= 0 and x < @as(i32, @intCast(ui_px_w)) and y >= 0 and y < @as(i32, @intCast(ui_px_h))) {
                         ui_text_px[@as(usize, @intCast(y)) * ui_px_w + @as(usize, @intCast(x))] = 0xFFFFFFFF;
+                        recordGlyphCaster(x, y, 1);
                     }
                 }
             }
@@ -1456,6 +1544,7 @@ fn emitGlyphScaled(g: [7]u8, gx: i32, gy: i32, scale_q: i32) void {
                 const x1 = gx + scaleEdgePx(@intCast(col + 1), scale_q);
                 const y0 = gy + scaleEdgePx(@intCast(r), scale_q);
                 const y1 = gy + scaleEdgePx(@intCast(r + 1), scale_q);
+                recordGlyphCaster(@divTrunc(x0 + x1, 2), @divTrunc(y0 + y1, 2), @max(x1 - x0, y1 - y0));
                 var y = y0;
                 while (y < y1) : (y += 1) {
                     if (y < 0 or y >= @as(i32, @intCast(ui_px_h))) continue;
@@ -1476,6 +1565,9 @@ pub fn drawLabelGlyphs(at: usize) bool {
     // Slice C3 cost baseline: --hud-off skips all label glyph work while the
     // scene, layout and state remain identical.
     if (hud_off) return true;
+    capture_world = false;
+    capture_yup = false;
+    defer capture_world = false;
     // Static labels keep the exact baked-text path (positive label encoding);
     // dynamic label_str labels carry -(string_id + 1) and read the OutArena
     // string buffer instead (Slice C1).
@@ -1489,10 +1581,20 @@ pub fn drawLabelGlyphs(at: usize) bool {
     // existing cam3 path when a camera is live. Legacy carts (cam3 all zero)
     // and label_screen labels stay on the raw screen-pixel path.
     if (!screen_space and cam3Active()) {
-        const p = c.proj3(scene_world[at][0], scene_world[at][1], 0);
+        const yup = softshadow.allCastersActive();
+        const p = if (yup)
+            projLabelYUp(scene_world[at][0], scene_world[at][1], 0)
+        else
+            c.proj3(scene_world[at][0], scene_world[at][1], 0);
         if (!p.ok) return true;
         gx = @divTrunc(p.sx, 256);
         gy = @divTrunc(p.sy, 256);
+        const focal: i32 = @intCast((c.game_w / 2) << 8);
+        if (p.scale > 0 and focal > 0) {
+            capture_world = true;
+            capture_yup = yup;
+            capture_fwd = c.divF(focal, p.scale);
+        }
     }
     // Slice C3 tooth: move every screen-space anchor one pixel right.
     if (screen_space and sabotage_carhud_anchor) {
@@ -1619,6 +1721,7 @@ fn fillRectPx(x0: i32, y0: i32, w: i32, h: i32) void {
 fn uiLayoutPass() void {
     clearUiPx();
     @memset(ui_text_px[0 .. ui_px_w * ui_px_h], 0);
+    world_caster_n = 0;
     var t: u32 = 0;
     while (t < c.n_entities) : (t += 1) {
         var idx = ent.nextLive(t, 0);

@@ -175,6 +175,9 @@ pub var mesh_probe: bool = false;
 /// sphere again — ONE row per instance, the pre-slice arm — so every triangle
 /// check must fail by name.
 pub var corrupt_mesh_bound: bool = false;
+/// Slice E2: opt-in all-caster shadow rows (runner --all-casters or the
+/// cart's shadow_casters(1)). Default false keeps every old cart identical.
+pub var all_casters: bool = false;
 
 /// The row token the boot stamps so the probe can find an object's rows.
 /// DEBUG ONLY: the token is the kernel's id word and is never hashed.
@@ -435,7 +438,15 @@ fn rowRadius(r: gen.MqRow) f32 {
         }
         return @max(m, 0.12);
     }
+    if (r.kind == 5 and all_casters and r.r > 0.0) return r.r; // E2: the triangle's own bound
     return 1.1; // a mesh/tri row: its own AABB, clamped to a car body's size
+}
+
+/// E2: a ground/plane row is a receiver, never a caster. The old path used
+/// `rad > 4` for this; the opt-in path keeps that test only for low, wide rows
+/// so a wide wall (high cz) casts.
+fn receiverRow(r: gen.MqRow) bool {
+    return r.cz < 0.6 and rowRadius(r) > 4.0;
 }
 
 /// Fit a light-space ortho frustum to the frame's casters and rasterize each
@@ -470,7 +481,9 @@ pub fn buildKernelShadow(nr: u32) void {
         const r = rows[ri];
         if (r.kind == 4 or r.kind == 6) continue;
         const rad = rowRadius(r);
-        if (rad > 4.0) continue;
+        if (all_casters) {
+            if (receiverRow(r)) continue;
+        } else if (rad > 4.0) continue;
         const cc = [3]f32{ r.cx, r.cy, r.cz };
         const cu = shDot(cc, sh_u);
         const cv = shDot(cc, sh_v);
@@ -539,7 +552,9 @@ fn buildShadowMap(nr: u32) void {
         const rad = rowRadius(r);
         // a road/grass plane is a RECEIVER, never a caster (it would shadow the
         // whole scene under itself): flat (thin y) and wide is the signature
-        if (rad > 4.0) continue;
+        if (all_casters) {
+            if (receiverRow(r)) continue;
+        } else if (rad > 4.0) continue;
         const du = shDot(cc, sh_u);
         const dv = shDot(cc, sh_v);
         if (du - rad < min_u) min_u = du - rad;
@@ -563,7 +578,9 @@ fn buildShadowMap(nr: u32) void {
         if (r.kind == 4 or r.kind == 6) continue;
         const cc = [3]f32{ r.cx, r.cy, r.cz };
         const rad = rowRadius(r);
-        if (rad > 4.0) continue;
+        if (all_casters) {
+            if (receiverRow(r)) continue;
+        } else if (rad > 4.0) continue;
         const cd = shDot(cc, sh_axis);
         const cu = (shDot(cc, sh_u) - sh_min_u) * sh_scale;
         const cv = (shDot(cc, sh_v) - sh_min_v) * sh_scale;

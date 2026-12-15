@@ -5931,3 +5931,62 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   gaps unchanged: `build_engine.sh --test` needs missing
   `runtime/src/test_*.zig`; `freeze_goldens.sh --check` no manifest; no
   ALSA on VM.
+
+## Slice E2 — every caster casts (2026-12-15)
+
+- Additive opt-in (`shadow_casters(1)` / runner `--all-casters`); old carts
+  emit no new opcode and keep 90/90 state hashes + 9/9 snapshots unchanged.
+  Exact old limits: `runtime/src/softshadow.zig:260`
+  `if (!(r > 0.0) or r > 4.0) return false;`; `runtime/src/turbo_boot.zig:438`
+  `return 1.1; // a mesh/tri row: its own AABB, clamped to a car body's size`;
+  `turbo_boot.zig:473,542,566` `if (rad > 4.0) continue;`; `turbo_boot.zig:537,563`
+  skip `r.kind == 4 or r.kind == 6` (ramp, HUD glyph). World labels had no
+  shadow hook before E2.
+- Wire: `SHADOW_CASTERS` 0xFE through `spec/render_spec.toml`; `FUSE0` moved
+  0xFE -> 0xFF, `FUSE_PAIRS` cut 2 -> 1 (dropped `I2F+PUSH_POOL`, kept
+  `RAND_MAX+I2F`). Compiler AST/parser/scope/synth/checker/codegen/opt-arena/
+  tier/collide/C/LLVM arms plus `lila_shadow_casters` bridge/header/VM/
+  wasm wiring; generated files rebuilt by cargo, never hand-edited. Generated
+  WGSL still passes naga; `render_gate.sh --strict` 26/26.
+- Cap/footprint: default 4 world units; opt-in 32 world units (past 32 is a
+  receiver/plane and skipped). Map fit on the opt-in path: 256x256 fixed map,
+  scale = max(1 texel/world, floor((255<<16)/(span+1 world))) so an 8-16
+  world caster group uses the full map instead of the old 16-world window.
+  `MEM_BOUND`/`CASTER_CAP` helpers are Q16.16 i64/int; Zig unit tests pin the
+  exact mesh AABB (4 x 1.5 x 0.75 -> hx=1024, hy=384, hz=192, radius
+  4.337338) and footprint texels (5 units at 16 texels/world = 80; 32 = 512).
+- Mesh: `drawlist.meshBound` reads the mesh's own Q24.8 vertices and yaw;
+  `draw3di` captures under opt-in even if all triangles are backface-culled;
+  `lila_mosaic.buildFromDrawq` appends the true box; draw3d Z-up local z/y
+  swap into Mosaic Y-up height/depth. `--corrupt-mesh-radius` forces 1.1.
+- World text: `drawLabelGlyphs` captures inked glyph blocks only when
+  `!screen_space and cam3Active()`; `label_screen` bit 1 is the screen-space
+  HUD flag and never enters the extras list. Opt-in carts project the label
+  anchor with `projLabelYUp` (same Y-up Mosaic pinhole; old carts keep
+  `proj3`); block centers convert back through the forward depth into world
+  points and queue as sphere casters. HUD changes 0 pixels outside its glyph
+  box. Wasm `lila_present_frame` now overlays `engine.ui_text_px` like the
+  runner PPM writer.
+- Demo `demo/phys3d_casters.lila` (320x240): 10-unit wall cube at x=-8,
+  indexed mesh slab 8 x 3 x 1.5 at x=0, world label `HI` at x=8 over its own
+  lower patch, screen HUD `HUD` at (8,8), three `0xFFFF` receiver patches.
+  Pins frame 30 PPM FNV `0x2DB1E38320ACDDA6`, state `0x75F53783A37913A3`.
+  Measured facts: wall shadow span 79 px row 170 (> old 4-unit 53.3 px),
+  mesh span 111 px row 176 (expected 8 units = 106.7 px +/-20%), world-label
+  shadow 98 px, HUD removal 50 px all inside glyph box (0 outside). Teeth:
+  `--corrupt-caster-cap` prints `SABOTAGE caster-cap landed`, pin fails and
+  wall span 23 px; `--corrupt-mesh-radius` prints `SABOTAGE mesh-radius
+  landed`, pin fails and mesh span 79 px.
+- Cost (`--casters-bench`, 5 invocations x 9 interleaved off/on runs, 320x240;
+  median of the 5 run-medians): off median 8,716,655 ns (run medians
+  8,671,063..9,256,225; all-run spread 8,598,144..12,244,197), on median
+  12,875,047 ns (run medians 12,804,667..13,684,236; all-run spread
+  12,698,366..21,073,111), delta +4,158,392 ns (+47.7%). Opt-in only; the
+  old path never enters the fitted map or extras queue.
+- Integration: `run_diff.sh --all`, `test_wasm_diff.sh`, `verify.sh` include
+  the demo/gate. Gates: cargo test --release PASS; state gate 90/90 + 9/9;
+  fp rules PASS; render_gate --strict 26/26; hud/hud_text/carhud/audio/
+  audio_spatial PASS; test_softshadow PASS; test_casters PASS; run_diff --all
+  PASS 46 FAIL 0; test_wasm_diff ALL GREEN (31 checks, 21 carts, 630 chain
+  samples + movie). Known checkout gaps unchanged: missing
+  `runtime/src/test_*.zig`, `freeze_goldens.sh --check` no manifest, no ALSA.

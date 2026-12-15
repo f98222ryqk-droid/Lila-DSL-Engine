@@ -1,9 +1,18 @@
-//! softshadow.zig — Slice E1: opt-in PCSS soft shadows (fixed point).
+//! softshadow.zig — Slice E1/E2: opt-in PCSS soft shadows (fixed point).
 //!
 //! The default Mosaic present path is untouched: a cart must opt in with the
 //! runner flag `--soft-shadows` or the `shadow_pcss(on)` opcode, and the light
 //! size must be non-zero via the `light_radius(rad)`` opcode (Q24.8 radians,
 //! default 0 = hard shadow, the existing hard path).
+//!
+//! Slice E2 adds the opt-in `shadow_casters(on)` opcode (or `--all-casters`):
+//! every solid caster casts, with a 32-world-unit bound cap (the old 4-unit
+//! skip was E1's receiver/plane guard). The map window then fits the casters
+//! instead of staying fixed at 16 world units, so a wide wall and a large mesh
+//! can share one frame. Ground/receiver rows are marked by the drawq token
+//! 0xFFFF and never cast. World-space label glyphs are queued by the engine
+//! as extra casters; screen-space HUD labels are not queued (the engine's
+//! `label_screen` flag is the discriminator).
 //!
 //! THE MAP (fixed 256x256, 16 texels per world unit, light-space [-8,+8]):
 //!   - light space: axis = -normalize(light_dir) (points INTO the scene);
@@ -67,6 +76,11 @@ pub const FILTER_TAPS: u32 = 16;
 pub const BIAS_Q: i32 = 5243;
 pub const MAX_FILTER_Q: i32 = 20 * 65536;
 pub const MAX_SEARCH_Q: i32 = 12 * 65536;
+/// E2: the old 4-world caster skip is the default (E1 pixels unchanged); the
+/// opt-in `shadow_casters` path raises it to 32 world units. Anything past
+/// the cap is a receiver/plane and is skipped, exactly like the old guard.
+pub const OLD_CASTER_CAP_Q16: i32 = 4 * 65536;
+pub const ALL_CASTER_CAP_Q16: i32 = 32 * 65536;
 
 // ---------------------------------------------------------------------------
 // cart/opcode configuration (module state OUTSIDE c.mem; never hashed)
@@ -79,14 +93,28 @@ pub const MAX_SEARCH_Q: i32 = 12 * 65536;
 pub var cart_pcss: bool = false;
 pub var cart_radius_raw: i32 = 0; // Q24.8 radians
 pub var saw_radius_op: bool = false;
+/// E2 opt-in: the cart opcode and the runner flag are OR-ed. Both live
+/// outside c.mem (never hashed, never snapshotted).
+pub var cart_casters: bool = false;
+pub var runner_casters: bool = false;
+pub var saw_casters_op: bool = false;
+
+pub fn allCastersActive() bool {
+    return cart_casters or runner_casters;
+}
 
 pub fn resetCart() void {
     cart_pcss = false;
     cart_radius_raw = 0;
     saw_radius_op = false;
+    cart_casters = false;
+    saw_casters_op = false;
     landed_penumbra = false;
     landed_blocker_center = false;
+    landed_caster_cap = false;
+    landed_mesh_radius = false;
     lookups = 0;
+    n_extras = 0;
 }
 
 pub fn setLightRadiusRaw(raw: i32) void {
@@ -98,11 +126,21 @@ pub fn setPcss(on: i32) void {
     cart_pcss = on != 0;
 }
 
-/// Runner debug/sabotage levers (teeth of scripts/test_softshadow.sh).
+pub fn setCasters(on: i32) void {
+    cart_casters = on != 0;
+    saw_casters_op = true;
+}
+
+/// Runner debug/sabotage levers (teeth of scripts/test_softshadow.sh and
+/// scripts/test_casters.sh).
 pub var sabotage_penumbra: bool = false;
 pub var sabotage_blocker_center: bool = false;
+pub var sabotage_caster_cap: bool = false;
+pub var sabotage_mesh_radius: bool = false;
 pub var landed_penumbra: bool = false;
 pub var landed_blocker_center: bool = false;
+pub var landed_caster_cap: bool = false;
+pub var landed_mesh_radius: bool = false;
 pub var lookups: u64 = 0;
 
 // ---------------------------------------------------------------------------
@@ -195,6 +233,10 @@ var u_q: [3]i32 = .{ 65536, 0, 0 };
 var v_q: [3]i32 = .{ 0, 65536, 0 };
 var map_cu_q: i64 = 0;
 var map_cv_q: i64 = 0;
+/// E2: the map window is fitted to the casters when `shadow_casters` is on;
+/// the E1 path keeps the exact fixed 16-world window (pixels unchanged).
+var map_half_q: i64 = WORLD_Q;
+var map_scale_q: i64 = SCALE_Q;
 var map_on: bool = false;
 pub var map_casters: u32 = 0;
 pub var map_texels: u32 = 0;
@@ -206,6 +248,95 @@ const Pending = struct {
 };
 var pending: [2048]Pending = undefined;
 var n_pending: usize = 0;
+
+/// E2 extra casters (world-space label glyph blocks), queued by the runner /
+/// wasm host from the engine's text pass. Q24.8 cells; outside c.mem.
+const Extra = struct { c_q: [3]i32, rad_q: i32 };
+var extras: [2048]Extra = undefined;
+var n_extras: usize = 0;
+
+pub fn beginExtras() void {
+    n_extras = 0;
+}
+
+pub fn addExtraCasterQ(cx: i32, cy: i32, cz: i32, r: i32) void {
+    if (n_extras >= extras.len) return;
+    if (r <= 0) return;
+    extras[n_extras] = .{ .c_q = .{ cx, cy, cz }, .rad_q = r };
+    n_extras += 1;
+}
+
+/// The caster cap in Q16.16 world units: 4 (E1 default) or 32 (E2 opt-in).
+pub fn casterCapQ16For(all: bool) i32 {
+    return if (all) ALL_CASTER_CAP_Q16 else OLD_CASTER_CAP_Q16;
+}
+
+pub fn casterCapQ16() i32 {
+    return casterCapQ16For(allCastersActive());
+}
+
+/// The disc footprint in whole texels: rad_q16 * scale_q16 >> 32.
+pub fn footprintTexelsQ16(rad_q16: i32, scale_q16: i32) i32 {
+    if (rad_q16 <= 0 or scale_q16 <= 0) return 0;
+    return @intCast((@as(i64, rad_q16) * @as(i64, scale_q16)) >> 32);
+}
+
+/// Exact Q24.8 AABB bound of a vertex stream (3 cells per vertex). The
+/// extents are integer-exact; the radius is the f32 length of the box
+/// half-diagonal (the same sphere bound the map rasterises).
+pub const MeshBoundQ24 = struct {
+    cx: i32,
+    cy: i32,
+    cz: i32,
+    hx: i32,
+    hy: i32,
+    hz: i32,
+};
+
+pub fn meshBoundQ24(verts: []const i32) ?MeshBoundQ24 {
+    if (verts.len < 9 or verts.len % 3 != 0) return null;
+    var minx: i64 = std.math.maxInt(i64);
+    var miny: i64 = std.math.maxInt(i64);
+    var minz: i64 = std.math.maxInt(i64);
+    var maxx: i64 = std.math.minInt(i64);
+    var maxy: i64 = std.math.minInt(i64);
+    var maxz: i64 = std.math.minInt(i64);
+    var i: usize = 0;
+    while (i + 2 < verts.len) : (i += 3) {
+        const x: i64 = verts[i];
+        const y: i64 = verts[i + 1];
+        const z: i64 = verts[i + 2];
+        minx = @min(minx, x);
+        miny = @min(miny, y);
+        minz = @min(minz, z);
+        maxx = @max(maxx, x);
+        maxy = @max(maxy, y);
+        maxz = @max(maxz, z);
+    }
+    if (maxx <= minx or maxy <= miny or maxz <= minz) return null;
+    return .{
+        .cx = @intCast(@divTrunc(minx + maxx, 2)),
+        .cy = @intCast(@divTrunc(miny + maxy, 2)),
+        .cz = @intCast(@divTrunc(minz + maxz, 2)),
+        .hx = @intCast(@divTrunc(maxx - minx, 2)),
+        .hy = @intCast(@divTrunc(maxy - miny, 2)),
+        .hz = @intCast(@divTrunc(maxz - minz, 2)),
+    };
+}
+
+pub fn meshRadiusQ24(b: MeshBoundQ24) f32 {
+    const hx: f32 = @as(f32, @floatFromInt(b.hx)) / 256.0;
+    const hy: f32 = @as(f32, @floatFromInt(b.hy)) / 256.0;
+    const hz: f32 = @as(f32, @floatFromInt(b.hz)) / 256.0;
+    return @sqrt(hx * hx + hy * hy + hz * hz);
+}
+
+inline fn q24ToQ16(v: i32) i32 {
+    const q: i64 = @as(i64, v) * 256;
+    if (q > 0x7FFFFFF0) return 0x7FFFFFF0;
+    if (q < -0x7FFFFFF0) return -0x7FFFFFF0;
+    return @intCast(q);
+}
 
 /// Start a frame's map: normalise the light, build the fixed basis, clear.
 pub fn clear(light_dir: [3]f32) void {
@@ -246,6 +377,8 @@ pub fn clear(light_dir: [3]f32) void {
     v_q = .{ toQ16(vx), toQ16(vy), toQ16(vz) };
     map_cu_q = 0;
     map_cv_q = 0;
+    map_half_q = WORLD_Q;
+    map_scale_q = SCALE_Q;
     map_on = false;
     map_casters = 0;
     map_texels = 0;
@@ -253,11 +386,19 @@ pub fn clear(light_dir: [3]f32) void {
 }
 
 /// Queue one caster bound sphere. `id` is the prim row index (the receiver
-/// skips its own id in the lookup). Huge rows (receivers/planes, r > 4) and
-/// glow rows are refused. The map window is fitted in finish().
+/// skips its own id in the lookup). Huge rows (receivers/planes, r > the
+/// active cap) and glow rows are refused. The map window is fitted in
+/// finish(). The E1 default cap is 4 world units; `shadow_casters` raises it
+/// to 32 (anything past 32 is a receiver/plane and stays out).
 pub fn addCaster(cx: f32, cy: f32, cz: f32, r: f32, id: u32) bool {
     @setFloatMode(.strict);
-    if (!(r > 0.0) or r > 4.0) return false;
+    if (!(r > 0.0)) return false;
+    const cap: f32 = if (allCastersActive()) 32.0 else 4.0;
+    if (r > cap) return false;
+    if (sabotage_caster_cap and r > 4.0) {
+        landed_caster_cap = true;
+        return false;
+    }
     const rad_q: i32 = toQ16(r);
     if (rad_q <= 0) return false;
     if (n_pending >= pending.len) return false;
@@ -269,6 +410,38 @@ pub fn addCaster(cx: f32, cy: f32, cz: f32, r: f32, id: u32) bool {
     n_pending += 1;
     map_casters += 1;
     return true;
+}
+
+/// Queue a caster whose centre/radius are already Q24.8 (the engine's world
+/// label glyph blocks). Same cap and sabotage laws as addCaster.
+pub fn addCasterQ(cx: i32, cy: i32, cz: i32, r: i32) bool {
+    if (r <= 0) return false;
+    const rad_q = q24ToQ16(r);
+    if (rad_q <= 0 or rad_q > casterCapQ16()) return false;
+    if (sabotage_caster_cap and rad_q > OLD_CASTER_CAP_Q16) {
+        landed_caster_cap = true;
+        return false;
+    }
+    if (n_pending >= pending.len) return false;
+    pending[n_pending] = .{
+        .c_q = .{ q24ToQ16(cx), q24ToQ16(cy), q24ToQ16(cz) },
+        .rad_q = rad_q,
+        .id = 0xFFFF,
+    };
+    n_pending += 1;
+    map_casters += 1;
+    return true;
+}
+
+/// Append the queued world-label casters to the pending list. Called by
+/// present.pcssPrepare after clear(); only the E2 opt-in path admits them.
+pub fn addExtras() void {
+    if (!allCastersActive()) return;
+    var i: usize = 0;
+    while (i < n_extras) : (i += 1) {
+        const e = extras[i];
+        _ = addCasterQ(e.c_q[0], e.c_q[1], e.c_q[2], e.rad_q);
+    }
 }
 
 /// Fit the map window to the queued casters (fixed 16 texels/world scale,
@@ -294,6 +467,17 @@ pub fn finish() bool {
     }
     map_cu_q = @divFloor(min_u + max_u, 2);
     map_cv_q = @divFloor(min_v + max_v, 2);
+    if (allCastersActive()) {
+        const span_u = max_u - min_u;
+        const span_v = max_v - min_v;
+        const span = @max(span_u, span_v);
+        if (span > 0) {
+            // one world unit of padding, at least one texel per world unit
+            const want = @divTrunc(@as(i64, N) * 65536 * 65536, span + 65536);
+            map_scale_q = @min(@as(i64, SCALE_Q), @max(@as(i64, 65536), want));
+            map_half_q = @divTrunc(@as(i64, N) * 65536 * 65536, 2 * map_scale_q);
+        }
+    }
     @memset(map_depth[0..], FAR_DEPTH);
     @memset(map_id[0..], 0);
     map_on = false;
@@ -305,10 +489,10 @@ pub fn finish() bool {
         const v_c: i64 = (dot3(p.c_q, v_q) >> 16) - map_cv_q;
         const d_c: i64 = dot3(p.c_q, axis_q) >> 16;
         const rad_q: i64 = p.rad_q;
-        // texel coordinate (0..N) is ((u_rel + 8) * SCALE)
-        const tx_c: i64 = ((u_c + @as(i64, WORLD_Q)) * @as(i64, SCALE_Q)) >> 16;
-        const ty_c: i64 = ((v_c + @as(i64, WORLD_Q)) * @as(i64, SCALE_Q)) >> 16;
-        const rad_tex: i64 = (rad_q * @as(i64, SCALE_Q)) >> 16;
+        // texel coordinate (0..N) is ((u_rel + half_world) * scale)
+        const tx_c: i64 = ((u_c + map_half_q) * map_scale_q) >> 16;
+        const ty_c: i64 = ((v_c + map_half_q) * map_scale_q) >> 16;
+        const rad_tex: i64 = (rad_q * map_scale_q) >> 16;
         const x0: i32 = @intCast(@max(@as(i64, 0), (tx_c - rad_tex) >> 16));
         const y0: i32 = @intCast(@max(@as(i64, 0), (ty_c - rad_tex) >> 16));
         const x1: i32 = @intCast(@min(@as(i64, N - 1), (tx_c + rad_tex + 65535) >> 16));
@@ -317,14 +501,15 @@ pub fn finish() bool {
         const cd: i64 = d_c - (rad_q >> 1);
         const r2: i64 = rad_q * rad_q;
         const tag: u16 = @intCast(@min(p.id + 1, 65535));
+        const step_q: i64 = @divTrunc(@as(i64, 65536) * 65536, map_scale_q);
         var yy: i32 = y0;
         while (yy <= y1) : (yy += 1) {
-            // texel centre relative world coordinate: -8 + (2*yy+1)/32
-            const wv: i64 = -@as(i64, WORLD_Q) + @as(i64, 2 * yy + 1) * 2048;
+            // texel centre relative world coordinate: -half + (2*i+1)/2 * step
+            const wv: i64 = -map_half_q + @divTrunc(@as(i64, 2 * yy + 1) * step_q, 2);
             const dv: i64 = wv - v_c;
             var xx: i32 = x0;
             while (xx <= x1) : (xx += 1) {
-                const wu: i64 = -@as(i64, WORLD_Q) + @as(i64, 2 * xx + 1) * 2048;
+                const wu: i64 = -map_half_q + @divTrunc(@as(i64, 2 * xx + 1) * step_q, 2);
                 const du: i64 = wu - u_c;
                 if (du * du + dv * dv > r2) continue;
                 const idx: usize = @as(usize, @intCast(yy)) * N + @as(usize, @intCast(xx));
@@ -370,8 +555,8 @@ pub fn lookup(px: f32, py: f32, pz: f32, skip_id: u32, alpha_raw: i32, sx: u32, 
     const u_p: i64 = (dot3(p_q, u_q) >> 16) - map_cu_q;
     const v_p: i64 = (dot3(p_q, v_q) >> 16) - map_cv_q;
     const d_p: i64 = dot3(p_q, axis_q) >> 16;
-    const tx_p: i64 = ((u_p + @as(i64, WORLD_Q)) * @as(i64, SCALE_Q)) >> 16;
-    const ty_p: i64 = ((v_p + @as(i64, WORLD_Q)) * @as(i64, SCALE_Q)) >> 16;
+    const tx_p: i64 = ((u_p + map_half_q) * map_scale_q) >> 16;
+    const ty_p: i64 = ((v_p + map_half_q) * map_scale_q) >> 16;
     const cx: i32 = @intCast(tx_p >> 16);
     const cy: i32 = @intCast(ty_p >> 16);
     if (cx < 0 or cy < 0 or cx >= @as(i32, @intCast(N)) or cy >= @as(i32, @intCast(N))) return 1.0;
@@ -445,4 +630,40 @@ pub fn lookup(px: f32, py: f32, pz: f32, skip_id: u32, alpha_raw: i32, sx: u32, 
         }
     }
     return @as(f32, @floatFromInt(lit)) * (1.0 / 16.0);
+}
+
+// ---------------------------------------------------------------------------
+// Slice E2 unit pins (exact numbers)
+// ---------------------------------------------------------------------------
+
+test "E2 mesh bound: exact Q24.8 AABB from the mesh's own vertices" {
+    // A rectangular slab: x +/-4.0, y +/-1.5, z +/-0.75 (Q24.8 cells).
+    const v = [_]i32{
+        -4 * 256, -3 * 128, -3 * 64,
+        4 * 256,  -3 * 128, -3 * 64,
+        4 * 256,  3 * 128,  -3 * 64,
+        -4 * 256, 3 * 128,  -3 * 64,
+        -4 * 256, -3 * 128, 3 * 64,
+        4 * 256,  -3 * 128, 3 * 64,
+        4 * 256,  3 * 128,  3 * 64,
+        -4 * 256, 3 * 128,  3 * 64,
+    };
+    const b = meshBoundQ24(&v).?;
+    try std.testing.expectEqual(@as(i32, 0), b.cx);
+    try std.testing.expectEqual(@as(i32, 0), b.cy);
+    try std.testing.expectEqual(@as(i32, 0), b.cz);
+    try std.testing.expectEqual(@as(i32, 4 * 256), b.hx);
+    try std.testing.expectEqual(@as(i32, 3 * 128), b.hy);
+    try std.testing.expectEqual(@as(i32, 3 * 64), b.hz);
+    try std.testing.expectApproxEqAbs(@as(f32, 4.337338), meshRadiusQ24(b), 0.00001);
+}
+
+test "E2 caster footprint: 4-unit default cap, 32-unit opt-in cap, exact texels" {
+    try std.testing.expectEqual(@as(i32, 4 * 65536), casterCapQ16For(false));
+    try std.testing.expectEqual(@as(i32, 32 * 65536), casterCapQ16For(true));
+    // 5 world units at 16 texels/world = 80 texels; 32 units = 512 texels.
+    try std.testing.expectEqual(@as(i32, 80), footprintTexelsQ16(5 * 65536, 16 * 65536));
+    try std.testing.expectEqual(@as(i32, 512), footprintTexelsQ16(32 * 65536, 16 * 65536));
+    // the dynamic-fit scale for a 20-world span is 12 texels/world (floor).
+    try std.testing.expectEqual(@as(i32, 12), footprintTexelsQ16(1 * 65536, 12 * 65536));
 }

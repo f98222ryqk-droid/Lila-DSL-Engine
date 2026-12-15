@@ -3729,6 +3729,14 @@ impl Parser {
             self.expect(Tok::Semi)?;
             return Ok(Stmt::ShadowPcss(v));
         }
+        if self.is_kw("shadow_casters") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let v = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::ShadowCasters(v));
+        }
         if self.is_kw("audio_listener") && matches!(self.peek_at(1), Tok::LParen) {
             self.pos += 1;
             self.expect(Tok::LParen)?;

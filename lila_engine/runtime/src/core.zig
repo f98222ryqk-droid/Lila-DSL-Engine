@@ -977,14 +977,14 @@ pub var code_dec_n: u32 = 0;
 //      last hook disarms. dbgStepOne and breakpoints see every pc.
 //   4. hot-swap: decodeCode runs per load with the new cart's stream.
 
-/// Fused-op base. The wire's opcode space ends at 0xFD (Slice C1 string
+/// Fused-op base. The wire's opcode space ends at 0xFE (Slice C1 string
 /// ops F0..F3, Slice D1 audio ops F4..F9, Slice D2 spatial ops FA..FB,
-/// Slice E1 shadow ops FC..FD); 0xFE..0xFF holds the 2 pair ids kept after
-/// E1 (the last two D2 pairs were cut to free FC/FD). A loud comptime guard
-/// pins the wire below FUSE0.
-pub const FUSE0: u8 = 0xFE;
+/// Slice E1 shadow ops FC..FD, Slice E2 SHADOW_CASTERS FE); 0xFF holds the
+/// single pair id kept after E2 (E1 cut two D2 pairs, E2 cuts I2F+PUSH_POOL
+/// to free FE). A loud comptime guard pins the wire below FUSE0.
+pub const FUSE0: u8 = 0xFF;
 comptime {
-    if (OP_SHADOW_PCSS >= FUSE0) @compileError("wire opcode space grew into the fused range");
+    if (OP_SHADOW_CASTERS >= FUSE0) @compileError("wire opcode space grew into the fused range");
 }
 
 /// The 16 measured pairs, coverage-ordered (decode scans the table; a
@@ -994,9 +994,9 @@ comptime {
 pub const FusePair = struct { a: u8, b: u8 };
 pub const FUSE_PAIRS = [_]FusePair{
     .{ .a = OP_RAND_MAX, .b = OP_I2F }, // 8.61% — the noise idiom rand(0..n) in Q24.8
-    .{ .a = OP_I2F, .b = OP_PUSH_POOL }, // 4.51%
     // E1 freed 0xFC/0xFD for LIGHT_RADIUS/SHADOW_PCSS: cut the last two
-    // pairs (I2F+PUSH_S8 4.44%, PUSH_POOL+ADD_F 4.43%).
+    // pairs (I2F+PUSH_S8 4.44%, PUSH_POOL+ADD_F 4.43%). E2 freed 0xFE for
+    // SHADOW_CASTERS: cut I2F+PUSH_POOL (4.51%).
 };
 comptime {
     // fused ops can never appear in the table (the peephole reads raw
@@ -1005,7 +1005,7 @@ comptime {
         if (p.b >= FUSE0) @compileError("fuse table: fused op as second half");
         if (p.a >= FUSE0) @compileError("fuse table: fused op as first half");
     }
-    if (FUSE_PAIRS.len > 2) @compileError("fuse table exceeds the 0xFE..0xFF range");
+    if (FUSE_PAIRS.len > 1) @compileError("fuse table exceeds the 0xFF range");
 }
 
 /// The pair index for (a, b), or null. Comptime-unrolled over the 16-entry
@@ -1901,6 +1901,8 @@ pub const OP_AUDIO_LISTENER: u8 = 0xFB;
 // Slice E1 soft shadows
 pub const OP_LIGHT_RADIUS: u8 = 0xFC;
 pub const OP_SHADOW_PCSS: u8 = 0xFD;
+// Slice E2 all-caster opt-in
+pub const OP_SHADOW_CASTERS: u8 = 0xFE;
 
 /// v54: the family's single-source semantics. Every fn is pure and exact
 /// (deterministic integer math — no rounding, no UB: the divide guards
@@ -2185,6 +2187,7 @@ pub fn opName(op: u8) ?[]const u8 {
         OP_AUDIO_LISTENER => "AUDIO_LISTENER",
         OP_LIGHT_RADIUS => "LIGHT_RADIUS",
         OP_SHADOW_PCSS => "SHADOW_PCSS",
+        OP_SHADOW_CASTERS => "SHADOW_CASTERS",
         OP_NOISE1 => "NOISE1",
         OP_NOISE2 => "NOISE2",
         OP_M_NEXT => "M_NEXT",

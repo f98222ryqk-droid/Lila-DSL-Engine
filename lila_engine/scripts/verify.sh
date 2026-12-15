@@ -124,6 +124,10 @@ echo "  audio_spatial ok (88200-frame WAV pinned, pan flips, attenuation curve, 
 ZIG="$ZIG" bash scripts/test_softshadow.sh >/tmp/softshadow_verify.log 2>&1 \
   || { tail -20 /tmp/softshadow_verify.log; die "soft shadow gate"; }
 echo "  softshadow ok (2 frames pinned, penumbra widths monotonic, hard path match, empty floor beaten, interp+AOT C+LLVM+wasm identical, 2 teeth, cost reported)"
+# E2: every caster casts (wide wall, true mesh bound, world-label text)
+ZIG="$ZIG" bash scripts/test_casters.sh >/tmp/casters_verify.log 2>&1 \
+  || { tail -20 /tmp/casters_verify.log; die "caster gate"; }
+echo "  casters ok (frame 30 pinned, wall span > old 4-unit limit, mesh span matches size, world-label shadow > 0, HUD shadow 0, interp+AOT C+LLVM+wasm identical, 2 teeth, bench reported)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )

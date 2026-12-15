@@ -472,7 +472,6 @@ inline fn stepFast() void {
         // instr's operands (verbatim); di.c/di.extra are the second's
         // (a2, b2) — packed by decodeCode's peephole. Order = FUSE_PAIRS.
         c.FUSE0 + 0 => { hRandMax(); hI2F(); st().pc = next + 1; return; },
-        c.FUSE0 + 1 => { hI2F(); hPushPool(di.c); st().pc = next + 1; return; },
         // E1 cut pairs 2/3 to free 0xFC/0xFD for LIGHT_RADIUS/SHADOW_PCSS.
 
 
@@ -864,6 +863,10 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
         c.OP_SHADOW_PCSS => {
             const on = pop();
             aot_bridge.lila_shadow_pcss(on);
+        },
+        c.OP_SHADOW_CASTERS => {
+            const on = pop();
+            aot_bridge.lila_shadow_casters(on);
         },
         c.OP_PUSH_S8 => hPushS8(a),
         c.OP_PUSH_POOL => hPushPool(a),

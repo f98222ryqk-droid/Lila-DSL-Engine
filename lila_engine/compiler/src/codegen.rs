@@ -1073,6 +1073,11 @@ impl<'a> Gen<'a> {
                 self.instrs.push(Instr::new(OP_SHADOW_PCSS));
                 Ok(())
             }
+            Stmt::ShadowCasters(v) => {
+                self.gen_expr(v, env, f, refs)?;
+                self.instrs.push(Instr::new(OP_SHADOW_CASTERS));
+                Ok(())
+            }
             Stmt::AudioLoad { id, src, off, len, rate } => {
                 let sid = *self.arrs.get(&(GLOBAL_ENT, src.clone()))
                     .ok_or_else(|| crate::diag::internal(&format!("audio source array {} missing", src)))?;

@@ -938,10 +938,10 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             }
             Ok(())
         }
-        Stmt::LightRadius(v) | Stmt::ShadowPcss(v) => {
+        Stmt::LightRadius(v) | Stmt::ShadowPcss(v) | Stmt::ShadowCasters(v) => {
             let vt = expr_type(v, &env.locals, f, r)?;
             if !matches!(vt, VT::Fixed | VT::Int) {
-                return Err(format!("line {}: light_radius/shadow_pcss must be fixed or int, got {:?}", crate::diag::cur_pos(), vt));
+                return Err(format!("line {}: light_radius/shadow_pcss/shadow_casters must be fixed or int, got {:?}", crate::diag::cur_pos(), vt));
             }
             Ok(())
         }

@@ -829,6 +829,10 @@ pub export fn lila_shadow_pcss(on: i32) void {
     @import("softshadow.zig").setPcss(on);
 }
 
+pub export fn lila_shadow_casters(on: i32) void {
+    @import("softshadow.zig").setCasters(on);
+}
+
 pub export fn lila_phys_add_box(cx: i32, cy: i32, cz: i32, hx: i32, hy: i32, hz: i32, q: i32, qoff: i32) void {
     const phys = @import("phys3d.zig");
     const r = physReadRotor(q, qoff) orelse {
