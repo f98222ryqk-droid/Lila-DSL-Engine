@@ -1243,6 +1243,11 @@ pub var ui_w: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
 pub var ui_h: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
 pub var ui_bar: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
 pub var ui_label: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
+/// Slice C2 label presentation flags, per (type, slot): bit0 = kerning,
+/// bit1 = screen-space (skip cam3 projection). 0 keeps legacy labels.
+pub var ui_label_flags: [MAX_TYPES * MAX_ENT]u8 = .{0} ** (MAX_TYPES * MAX_ENT);
+/// Slice C2 label scale in Q24.8 fixed point (256 = 1.0); 0 means 1.0.
+pub var ui_label_scale: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
 /// v92 6.19: collision flags (0/1), per (type, slot).
 pub var ui_solid: [MAX_TYPES * MAX_ENT]u8 = .{0} ** (MAX_TYPES * MAX_ENT);
 pub var ui_slide: [MAX_TYPES * MAX_ENT]u8 = .{0} ** (MAX_TYPES * MAX_ENT);

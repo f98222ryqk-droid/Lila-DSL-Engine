@@ -1,0 +1,48 @@
+// demo/phys3d_hud_text.lila — Slice C2 full font / kerning / scale / screen-space.
+//
+// 320x240. The camera moves every update() from camx 0.0 upward; labels
+// without label_screen project their world anchor through cam3 (existing
+// projection path) while label_screen labels stay fixed in screen pixels
+// with no depth test.
+//   - `Hud Lock`: screen-space HUD line at (10, 8), fixed while the camera
+//     moves for 35 frames.
+//   - `Mixed AV` (kern on) world labels at (-40, 200) and `Mixed AV`
+//     (kern off) at (-40, 100), mixed case; the A-V pair shifts by -1 px
+//     only when label_kern is true.
+//   - `Scale 2x` at 2x and `Scale 3x` at 3x, screen-space at (10, 26) and
+//     (10, 50); integer scales are pixel-exact blocks.
+game { title: "PHYS3D-HUD-TEXT"  width: 320  height: 240  wrap: false }
+
+render #scene { prim glow marker (64); }
+
+entity Tag { x: fixed  y: fixed  vx: fixed  vy: fixed }
+
+sprite #swatch (2) { poly [ 0,0, 4,0, 4,4, 0,4 ] fill: 0xDD8800 }
+
+text {
+  #hud: "Hud Lock",
+  #mixed: "Mixed AV",
+  #s2: "Scale 2x",
+  #s3: "Scale 3x"
+}
+
+global {
+  camx: fixed = 0.0
+}
+
+fn init() {
+  spawn Tag { x: 10.0, y: 8.0, vx: 0.0, vy: 0.0, label: #hud, label_screen: true };
+  spawn Tag { x: -40.0, y: 200.0, vx: 0.0, vy: 0.0, label: #mixed, label_kern: true };
+  spawn Tag { x: -40.0, y: 100.0, vx: 0.0, vy: 0.0, label: #mixed };
+  spawn Tag { x: 10.0, y: 26.0, vx: 0.0, vy: 0.0, label: #s2, label_scale: 2, label_screen: true };
+  spawn Tag { x: 10.0, y: 50.0, vx: 0.0, vy: 0.0, label: #s3, label_scale: 3.0, label_screen: true };
+}
+
+fn update() {
+  camx += 1.0;
+  cam3(camx, 0.0, 20.0, 0, 0);
+}
+
+fn draw() {
+  drawq(#marker, 160, 120, 0, 24, 0, 0x22334440);
+}

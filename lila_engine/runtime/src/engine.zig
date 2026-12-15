@@ -1262,8 +1262,81 @@ pub var ui_text_px: [UI_PX_MAX]u32 = .{0} ** UI_PX_MAX;
 /// 5x7 font: each row is 5 low bits, bit 4 = leftmost column.
 /// v95: PUB — the modern plane's glyph arm (turbo_boot's HUD rows) reads
 /// this ONE table. There is no second font.
+/// Slice C2 gate teeth: runtime switches set by the runner before init.
+pub var sabotage_corrupt_glyph: bool = false;
+pub var sabotage_glyph_landed: bool = false;
+pub var sabotage_scale: bool = false;
+pub var sabotage_scale_landed: bool = false;
+
+/// Small kerning pair table, in pixels at scale 1.
+const KernPair = struct { a: u8, b: u8, px: i32 };
+const KERN_PAIRS = [_]KernPair{
+    .{ .a = 'A', .b = 'V', .px = -1 },
+    .{ .a = 'A', .b = 'W', .px = -1 },
+    .{ .a = 'A', .b = 'Y', .px = -1 },
+    .{ .a = 'L', .b = 'T', .px = -1 },
+    .{ .a = 'L', .b = 'V', .px = -1 },
+    .{ .a = 'L', .b = 'W', .px = -1 },
+    .{ .a = 'L', .b = 'Y', .px = -1 },
+    .{ .a = 'P', .b = 'A', .px = -1 },
+    .{ .a = 'F', .b = 'A', .px = -1 },
+    .{ .a = 'T', .b = 'o', .px = -1 },
+    .{ .a = 'T', .b = 'a', .px = -1 },
+    .{ .a = 'T', .b = 'e', .px = -1 },
+    .{ .a = 'Y', .b = 'o', .px = -1 },
+    .{ .a = 'W', .b = 'a', .px = -1 },
+    .{ .a = 'W', .b = 'o', .px = -1 },
+};
+
+/// Pair kerning in pixels at scale 1 (0 = no kern).
+pub fn kernPairPx(a: u8, b: u8) i32 {
+    for (KERN_PAIRS) |k| {
+        if (k.a == a and k.b == b) return k.px;
+    }
+    return 0;
+}
+
+/// Full printable ASCII 5x7 font: 0x20..0x7E, 95 glyphs x 7 rows = 665 bytes.
+/// Existing A-Z, 0-9, space, `.`, `-`, `:`, `%` shapes are byte-identical.
 pub fn glyph5x7(ch: u8) ?[7]u8 {
+    if (sabotage_corrupt_glyph and ch == 'M') {
+        sabotage_glyph_landed = true;
+        return .{ 0b11111, 0b10001, 0b10101, 0b10001, 0b10101, 0b10001, 0b11111 };
+    }
     return switch (ch) {
+        ' ' => .{ 0, 0, 0, 0, 0, 0, 0 },
+        '!' => .{ 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0, 0b00100 },
+        0x22 => .{ 0b01010, 0b01010, 0b01010, 0, 0, 0, 0 },
+        '#' => .{ 0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010 },
+        '$' => .{ 0b00100, 0b01111, 0b10100, 0b01110, 0b00101, 0b11110, 0b00100 },
+        '%' => .{ 0b11001, 0b11010, 0b00100, 0b01000, 0b10110, 0b00110, 0 },
+        '&' => .{ 0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101 },
+        0x27 => .{ 0b00100, 0b00100, 0b01000, 0, 0, 0, 0 },
+        '(' => .{ 0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010 },
+        ')' => .{ 0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000 },
+        '*' => .{ 0, 0b00100, 0b10101, 0b01110, 0b10101, 0b00100, 0 },
+        '+' => .{ 0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0 },
+        ',' => .{ 0, 0, 0, 0, 0, 0b00100, 0b01000 },
+        '-' => .{ 0, 0, 0, 0b11111, 0, 0, 0 },
+        '.' => .{ 0, 0, 0, 0, 0, 0b01100, 0b01100 },
+        '/' => .{ 0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000 },
+        '0' => .{ 0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110 },
+        '1' => .{ 0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110 },
+        '2' => .{ 0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111 },
+        '3' => .{ 0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110 },
+        '4' => .{ 0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010 },
+        '5' => .{ 0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110 },
+        '6' => .{ 0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110 },
+        '7' => .{ 0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000 },
+        '8' => .{ 0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110 },
+        '9' => .{ 0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100 },
+        ':' => .{ 0, 0b01100, 0b01100, 0, 0b01100, 0b01100, 0 },
+        ';' => .{ 0, 0b00110, 0b00110, 0, 0b00110, 0b00100, 0b01000 },
+        '<' => .{ 0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010 },
+        '=' => .{ 0, 0, 0b11111, 0, 0b11111, 0, 0 },
+        '>' => .{ 0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000 },
+        '?' => .{ 0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100 },
+        '@' => .{ 0b01110, 0b10001, 0b10111, 0b10101, 0b10111, 0b10000, 0b01110 },
         'A' => .{ 0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001 },
         'B' => .{ 0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110 },
         'C' => .{ 0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110 },
@@ -1290,65 +1363,66 @@ pub fn glyph5x7(ch: u8) ?[7]u8 {
         'X' => .{ 0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001 },
         'Y' => .{ 0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100 },
         'Z' => .{ 0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111 },
-        '0' => .{ 0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110 },
-        '1' => .{ 0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110 },
-        '2' => .{ 0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111 },
-        '3' => .{ 0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110 },
-        '4' => .{ 0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010 },
-        '5' => .{ 0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110 },
-        '6' => .{ 0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110 },
-        '7' => .{ 0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000 },
-        '8' => .{ 0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110 },
-        '9' => .{ 0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100 },
-        '.' => .{ 0, 0, 0, 0, 0, 0b01100, 0b01100 },
-        '-' => .{ 0, 0, 0, 0b11111, 0, 0, 0 },
-        ':' => .{ 0, 0b01100, 0b01100, 0, 0b01100, 0b01100, 0 },
-        '%' => .{ 0b11001, 0b11010, 0b00100, 0b01000, 0b10110, 0b00110, 0 },
-        ' ' => .{ 0, 0, 0, 0, 0, 0, 0 },
+        '[' => .{ 0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110 },
+        0x5C => .{ 0b10000, 0b01000, 0b01000, 0b00100, 0b00010, 0b00010, 0b00001 },
+        ']' => .{ 0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110 },
+        '^' => .{ 0b00100, 0b01010, 0b10001, 0, 0, 0, 0 },
+        '_' => .{ 0, 0, 0, 0, 0, 0, 0b11111 },
+        '`' => .{ 0b01000, 0b00100, 0b00010, 0, 0, 0, 0 },
+        'a' => .{ 0, 0, 0b01110, 0b00001, 0b01111, 0b10001, 0b01111 },
+        'b' => .{ 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b11110 },
+        'c' => .{ 0, 0, 0b01110, 0b10000, 0b10000, 0b10000, 0b01110 },
+        'd' => .{ 0b00001, 0b00001, 0b01111, 0b10001, 0b10001, 0b10001, 0b01111 },
+        'e' => .{ 0, 0, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110 },
+        'f' => .{ 0b00110, 0b01001, 0b01000, 0b11100, 0b01000, 0b01000, 0b01000 },
+        'g' => .{ 0, 0b01111, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110 },
+        'h' => .{ 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b10001 },
+        'i' => .{ 0b00100, 0, 0b01100, 0b00100, 0b00100, 0b00100, 0b01110 },
+        'j' => .{ 0b00010, 0, 0b00110, 0b00010, 0b00010, 0b10010, 0b01100 },
+        'k' => .{ 0b10000, 0b10000, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010 },
+        'l' => .{ 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110 },
+        'm' => .{ 0, 0, 0b11010, 0b10101, 0b10101, 0b10101, 0b10101 },
+        'n' => .{ 0, 0, 0b11110, 0b10001, 0b10001, 0b10001, 0b10001 },
+        'o' => .{ 0, 0, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110 },
+        'p' => .{ 0, 0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000 },
+        'q' => .{ 0, 0b01111, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001 },
+        'r' => .{ 0, 0, 0b10110, 0b11001, 0b10000, 0b10000, 0b10000 },
+        's' => .{ 0, 0, 0b01111, 0b10000, 0b01110, 0b00001, 0b11110 },
+        't' => .{ 0b01000, 0b01000, 0b11100, 0b01000, 0b01000, 0b01001, 0b00110 },
+        'u' => .{ 0, 0, 0b10001, 0b10001, 0b10001, 0b10011, 0b01101 },
+        'v' => .{ 0, 0, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100 },
+        'w' => .{ 0, 0, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010 },
+        'x' => .{ 0, 0, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001 },
+        'y' => .{ 0, 0b10001, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110 },
+        'z' => .{ 0, 0, 0b11111, 0b00010, 0b00100, 0b01000, 0b11111 },
+        '{' => .{ 0b00010, 0b00100, 0b00100, 0b01000, 0b00100, 0b00100, 0b00010 },
+        '|' => .{ 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100 },
+        '}' => .{ 0b01000, 0b00100, 0b00100, 0b00010, 0b00100, 0b00100, 0b01000 },
+        '~' => .{ 0, 0, 0b01000, 0b10101, 0b00010, 0, 0 },
         else => null,
     };
 }
 
-/// Draw a label's glyphs into ui_text_px. Returns false when the text has a
-/// character the font does not cover (caller falls back to the swatch).
-pub fn drawLabelGlyphs(at: usize) bool {
-    // Static labels keep the exact baked-text path (positive label encoding);
-    // dynamic label_str labels carry -(string_id + 1) and read the OutArena
-    // string buffer instead (Slice C1).
-    const lbl = c.ui_label[at];
-    var gx: i32 = @divTrunc(scene_world[at][0], 256);
-    const gy: i32 = @divTrunc(scene_world[at][1], 256);
-    if (lbl < 0) {
-        const sid: i32 = -lbl - 1;
-        const len: usize = strings.visibleLen(sid);
-        var k: usize = 0;
-        while (k < len) : (k += 1) {
-            const ch = strings.byteAt(sid, k);
-            const g = glyph5x7(ch) orelse return false;
-            var r: usize = 0;
-            while (r < 7) : (r += 1) {
-                var col: usize = 0;
-                while (col < 5) : (col += 1) {
-                    if (g[r] & (@as(u8, 1) << @intCast(4 - col)) != 0) {
-                        const x = gx + @as(i32, @intCast(col));
-                        const y = gy + @as(i32, @intCast(r));
-                        if (x >= 0 and x < @as(i32, @intCast(ui_px_w)) and y >= 0 and y < @as(i32, @intCast(ui_px_h))) {
-                            ui_text_px[@as(usize, @intCast(y)) * ui_px_w + @as(usize, @intCast(x))] = 0xFFFFFFFF;
-                        }
-                    }
-                }
-            }
-            gx += 6;
-        }
-        return true;
-    }
-    const idx: u32 = @intCast(lbl - 1);
-    const row = c.ADDR_TEXTS + idx * c.TEXT_STRIDE;
-    const len: usize = c.mem[row];
-    var k: usize = 0;
-    while (k < len) : (k += 1) {
-        const ch = c.mem[row + 1 + k];
-        const g = glyph5x7(ch) orelse return false;
+fn cam3Active() bool {
+    const any = c.rd32(c.ADDR_CAM3_X) | c.rd32(c.ADDR_CAM3_Y) | c.rd32(c.ADDR_CAM3_Z) |
+        c.rd32(c.ADDR_CAM3_YAW) | c.rd32(c.ADDR_CAM3_PITCH);
+    return any != 0;
+}
+
+fn labelScaleQ(at: usize) i32 {
+    const raw = c.ui_label_scale[at];
+    const s: i32 = if (raw <= 0) 256 else raw;
+    return @min(s, 4096);
+}
+
+/// Scale a pixel offset by Q24.8 scale; fractional edges use floor.
+fn scaleEdgePx(v: i32, scale_q: i32) i32 {
+    return @intCast(@divFloor(@as(i64, v) * @as(i64, scale_q), 256));
+}
+
+fn emitGlyphScaled(g: [7]u8, gx: i32, gy: i32, scale_q: i32) void {
+    // Scale 1 fast path keeps the legacy per-pixel loop and cost.
+    if (scale_q == 256) {
         var r: usize = 0;
         while (r < 7) : (r += 1) {
             var col: usize = 0;
@@ -1362,7 +1436,73 @@ pub fn drawLabelGlyphs(at: usize) bool {
                 }
             }
         }
-        gx += 6;
+        return;
+    }
+    var r: usize = 0;
+    while (r < 7) : (r += 1) {
+        var col: usize = 0;
+        while (col < 5) : (col += 1) {
+            if (g[r] & (@as(u8, 1) << @intCast(4 - col)) != 0) {
+                const x0 = gx + scaleEdgePx(@intCast(col), scale_q);
+                const x1 = gx + scaleEdgePx(@intCast(col + 1), scale_q);
+                const y0 = gy + scaleEdgePx(@intCast(r), scale_q);
+                const y1 = gy + scaleEdgePx(@intCast(r + 1), scale_q);
+                var y = y0;
+                while (y < y1) : (y += 1) {
+                    if (y < 0 or y >= @as(i32, @intCast(ui_px_h))) continue;
+                    var x = x0;
+                    while (x < x1) : (x += 1) {
+                        if (x < 0 or x >= @as(i32, @intCast(ui_px_w))) continue;
+                        ui_text_px[@as(usize, @intCast(y)) * ui_px_w + @as(usize, @intCast(x))] = 0xFFFFFFFF;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draw a label's glyphs into ui_text_px. Returns false when the text has a
+/// character the font does not cover (caller falls back to the swatch).
+pub fn drawLabelGlyphs(at: usize) bool {
+    // Static labels keep the exact baked-text path (positive label encoding);
+    // dynamic label_str labels carry -(string_id + 1) and read the OutArena
+    // string buffer instead (Slice C1).
+    const lbl = c.ui_label[at];
+    const flags = c.ui_label_flags[at];
+    const kern_on = (flags & 1) != 0;
+    const screen_space = (flags & 2) != 0;
+    var gx: i32 = @divTrunc(scene_world[at][0], 256);
+    var gy: i32 = @divTrunc(scene_world[at][1], 256);
+    // Slice C2: labels without label_screen project their anchor through the
+    // existing cam3 path when a camera is live. Legacy carts (cam3 all zero)
+    // and label_screen labels stay on the raw screen-pixel path.
+    if (!screen_space and cam3Active()) {
+        const p = c.proj3(scene_world[at][0], scene_world[at][1], 0);
+        if (!p.ok) return true;
+        gx = @divTrunc(p.sx, 256);
+        gy = @divTrunc(p.sy, 256);
+    }
+    var scale = labelScaleQ(at);
+    if (sabotage_scale and scale != 256) {
+        sabotage_scale_landed = true;
+        scale += 128;
+    }
+    const adv_base = scaleEdgePx(6, scale);
+    const dyn = lbl < 0;
+    const sid: i32 = if (dyn) -lbl - 1 else 0;
+    const row: u32 = if (!dyn) c.ADDR_TEXTS + @as(u32, @intCast(lbl - 1)) * c.TEXT_STRIDE else 0;
+    const len: usize = if (dyn) strings.visibleLen(sid) else c.mem[row];
+    var k: usize = 0;
+    while (k < len) : (k += 1) {
+        const ch = if (dyn) strings.byteAt(sid, k) else c.mem[row + 1 + k];
+        const g = glyph5x7(ch) orelse return false;
+        emitGlyphScaled(g, gx, gy, scale);
+        var adv = adv_base;
+        if (kern_on and k + 1 < len) {
+            const nch = if (dyn) strings.byteAt(sid, k + 1) else c.mem[row + 1 + k + 1];
+            adv += scaleEdgePx(kernPairPx(ch, nch), scale);
+        }
+        gx += adv;
     }
     return true;
 }
@@ -1377,6 +1517,23 @@ pub fn findLabelEntity(want_dynamic: bool) ?usize {
             const at = @as(usize, t) * c.MAX_ENT + idx;
             const lbl = c.ui_label[at];
             if ((want_dynamic and lbl < 0) or (!want_dynamic and lbl > 0)) return at;
+            idx = ent.nextLive(t, idx + 1);
+        }
+    }
+    return null;
+}
+
+/// Slice C2: find a live label by normalized scale and flags (bench).
+pub fn findLabelForBench(scale_q: i32, want_screen: bool, want_kern: bool) ?usize {
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        var idx = ent.nextLive(t, 0);
+        while (idx != 0xFFFFFFFF) {
+            const at = @as(usize, t) * c.MAX_ENT + idx;
+            if (c.ui_label[at] != 0 and labelScaleQ(at) == scale_q) {
+                const fl = c.ui_label_flags[at];
+                if (((fl & 2) != 0) == want_screen and ((fl & 1) != 0) == want_kern) return at;
+            }
             idx = ent.nextLive(t, idx + 1);
         }
     }

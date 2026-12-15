@@ -5639,3 +5639,51 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   ENGINE_MAP, STATE, WORKLOG. Known checkout blockers unchanged:
   `runtime/src/test_*.zig` missing (build_engine.sh --test) and
   `freeze_goldens.sh --check` reports no manifest.
+
+## C2 — full ASCII font, kerning, label scale, screen-space labels (2026-12-15)
+
+- `runtime/src/engine.zig`: `glyph5x7` extended from 41 to full printable
+  ASCII 0x20..0x7E, 95 glyphs × 7 rows = 665 B (54 new lowercase +
+  punctuation glyphs = 378 B; existing A-Z/0-9/space/`. - : %` shapes
+  byte-identical). Added 15-pair `KERN_PAIRS` table + `kernPairPx`, Q24.8
+  `labelScaleQ`/`scaleEdgePx` (floor rounding for fractional edges;
+  integer scales pixel-exact; cap 16x), scale-1 fast path preserving C1
+  cost/output, cam3 anchor projection for labels without `label_screen`
+  when a camera is live, and `findLabelForBench`. Added sabotage switches
+  `--corrupt-hud-glyph` (corrupts 'M') and `--corrupt-hud-scale`
+  (bumps a scaled label's scale by 0.5) with landed flags. `ui_label_flags`
+  (bit0 kern, bit1 screen) and `ui_label_scale` (Q24.8, 0 => 1.0) live
+  in `core.zig` outside c.mem. No new opcode/spec change was needed for
+  the label flag path; C1 string layout untouched.
+- Compiler: spawn pseudo-tfs `UI_LABEL_KERN_TF=0x3FE7`,
+  `UI_LABEL_SCALE_TF=0x3FE6`, `UI_LABEL_SCREEN_TF=0x3FE5` in codegen
+  (stmt + expr spawn loops, skip lists, int -> Q24.8 via OP_I2F for
+  `label_scale` integer expressions), checker validation in stmt.rs and
+  expr.rs, VM spawn walk expanded to 0x3FE5..0x3FFE. Existing label/str
+  layout and wire bytes below the new pseudo-tfs unchanged.
+- Demo `demo/phys3d_hud_text.lila`: screen-space `Hud Lock` (10,8); world
+  mixed-case `Mixed AV` kern on at (-40,200) and kern off at (-40,100);
+  screen-space `Scale 2x` (`label_scale: 2`) and `Scale 3x` (`3.0`) at
+  (10,26)/(10,50). `update()` moves cam3 camx each frame; frames 10..40
+  span 30 frames of camera motion.
+- Gate `scripts/test_hud_text.sh` + `scripts/check_hud_text_fb.py`: pins
+  frame 10 PPM FNV `0x6A5E7E1D7C2E5A18`, HUDPIN
+  `0xCD240ACC18C41753` ink 1388; frame 40 PPM FNV
+  `0xE6FF7C0555FB0ADD`, HUDPIN `0x05AADBC4E4F27353` ink 1388. Checks
+  95/95 unique ASCII glyphs, decodes all five labels, proves screen HUD
+  white mask still across 30 frames while both world masks move, checks
+  interp/AOT C/LLVM PPM byte-identity and wasm checksum/ink/state
+  identity, teeth `--corrupt-hud-glyph` and `--corrupt-hud-scale` land
+  then reject. Bench `--hud-text-bench` final gate medians of 5 runs ×
+  2000 calls (8-glyph labels): scale1 220.88 ns/call (441,760 ns total,
+  spread 218.31..224.64 ns/call), scale2 736.17 (1,472,341 ns, spread
+  728.06..740.96), scale3 1085.91 (2,171,821 ns, spread
+  1065.45..1100.74), screen 169.71 (339,420 ns, spread 167.64..170.90).
+  C1 `test_hud.sh` unchanged and PASS (bench 340.96/368.84 ns/call).
+  Demo added to run_diff --all, test_wasm_diff and verify; docs STATE,
+  WORKLOG, ENGINE_MAP. Final required gates all pass: cargo test (383
+  lib + 195 bin, 2 ignored), state 90/90+9/9, fp rules, render_gate
+  --strict, test_hud, test_hud_text, run_diff --all PASS 41 FAIL 0,
+  test_wasm_diff ALL GREEN (26 checks, 16 carts, 480 samples + movie).
+  Known blockers unchanged: missing `runtime/src/test_map.zig` etc. and
+  `freeze_goldens.sh --check` no manifest.

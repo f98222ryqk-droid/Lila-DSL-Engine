@@ -625,15 +625,32 @@ then for each UI entity:
 - anchor: one of nine screen anchors, plus a margin.
 - bar: fill `w * bar` pixels and append sprite quads to the draw list.
 - label: draw 5×7 glyphs from the built-in font into `ui_text_px`. A
-  character the font lacks draws a swatch. The font covers A-Z, 0-9, space,
-  `.`, `-`, `:`, `%` (`glyph5x7`, `engine.zig`). Static `label: #atom`
-  stores `atom_handle + 1` (positive) and keeps the baked `ADDR_TEXTS`
-  glyph path bit-identical.
+  character the font lacks draws a swatch. Full printable ASCII 0x20..0x7E
+  is covered (Slice C2): 95 glyphs × 7 rows = 665 bytes (`glyph5x7`,
+  `engine.zig`; the 41 legacy A-Z/0-9/space/`. - : %` shapes are
+  byte-identical, 54 new glyphs = 378 bytes of new rows). Static
+  `label: #atom` stores `atom_handle + 1` (positive) and keeps the baked
+  `ADDR_TEXTS` glyph path bit-identical.
 - `label_str: id` (Slice C1; spawn pseudo-field compiled to
   `UI_LABEL_STR_TF = 0x3FE8`) stores `-(id + 1)` in `c.ui_label`. In
   `drawLabelGlyphs`, negative labels read the OutArena `.strings` row:
   `strings.visibleLen(id)` bytes via `strings.byteAt(id, k)`. The dynamic
   branch is checked before the untouched static branch.
+- `label_kern: true/false` (Slice C2; pseudo-tf `UI_LABEL_KERN_TF =
+  0x3FE7`, `ui_label_flags` bit 0): applies the small `KERN_PAIRS` table
+  (15 pairs, e.g. `A V` -1 px at scale 1) between glyph advances. Default
+  off keeps the legacy 6 px advance and existing label output identical.
+- `label_scale: 2` or `2.0` (Slice C2; pseudo-tf `UI_LABEL_SCALE_TF =
+  0x3FE6`, `ui_label_scale` Q24.8 with 256 = 1.0, 0/absent = 1.0, cap
+  16x): integer scales are pixel-exact blocks and advances; fractional
+  edges, advances and kerning use floor (`@divFloor(v * scale_q, 256)`).
+- `label_screen: true/false` (Slice C2; pseudo-tf `UI_LABEL_SCREEN_TF =
+  0x3FE5`, `ui_label_flags` bit 1): labels with the flag draw at raw screen
+  pixels (no cam3 projection, no depth test). Labels without it project
+  their anchor (pz = 0) through the existing `c.proj3` cam3 path whenever
+  any cam3 register is nonzero; carts with cam3 all zero (including C1)
+  keep the exact legacy path. No new opcode/generated artifact was needed;
+  Slice C2 kept the C1 `.strings` buffer layout untouched.
 - Runtime string ops (`STR_SET` 0xF0, `STR_APPEND` 0xF1, `STR_CLEAR`
   0xF2, `STR_INT` 0xF3) are cart statements `str_set(id, #text);` /
   `str_set(id, arr, off, len);` (same for `str_append`), `str_clear(id);`,

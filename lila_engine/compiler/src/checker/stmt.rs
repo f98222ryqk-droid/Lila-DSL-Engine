@@ -331,6 +331,19 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
                     }
                     continue;
                 }
+                if fname == "label_scale" {
+                    let svt = expr_type(e, &env.locals, f, r)?;
+                    if !matches!(svt, VT::Int | VT::Fixed) {
+                        return Err(format!("line {}: spawn {}: label_scale needs a positive fixed scale", crate::diag::cur_pos(), ent));
+                    }
+                    continue;
+                }
+                if fname == "label_kern" || fname == "label_screen" {
+                    if !matches!(e, Expr::BoolLit(_)) {
+                        return Err(format!("line {}: spawn {}: {} needs true or false", crate::diag::cur_pos(), ent, fname));
+                    }
+                    continue;
+                }
                 if fname == "bar" {
                     let bvt = expr_type(e, &env.locals, f, r)?;
                     if !matches!(bvt, VT::Fixed | VT::Int | VT::F32) {

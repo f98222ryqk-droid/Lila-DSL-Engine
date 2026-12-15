@@ -309,6 +309,10 @@ pub fn main(init: std.process.Init) !void {
     var corrupt_str_int = false;
     var hud_pin = false;
     var hud_bench = false;
+    // Slice C2 text gate knobs: teeth + per-variant draw bench.
+    var corrupt_hud_glyph = false;
+    var corrupt_hud_scale = false;
+    var hud_text_bench = false;
     var tex_profile = false;
     var tex_mip_map_path: ?[]const u8 = null;
     var tex_sample_map_path: ?[]const u8 = null;
@@ -677,10 +681,16 @@ pub fn main(init: std.process.Init) !void {
             corrupt_str_len = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-str-int")) {
             corrupt_str_int = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-hud-glyph")) {
+            corrupt_hud_glyph = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-hud-scale")) {
+            corrupt_hud_scale = true;
         } else if (std.mem.eql(u8, args[i], "--hud-pin")) {
             hud_pin = true;
         } else if (std.mem.eql(u8, args[i], "--hud-bench")) {
             hud_bench = true;
+        } else if (std.mem.eql(u8, args[i], "--hud-text-bench")) {
+            hud_text_bench = true;
         } else if (std.mem.eql(u8, args[i], "--tex-profile")) {
             tex_profile = true;
         } else if (std.mem.eql(u8, args[i], "--tex-mip-map") and i + 1 < args.len) {
@@ -841,6 +851,10 @@ pub fn main(init: std.process.Init) !void {
     const strings = @import("strings.zig");
     strings.corrupt_len = corrupt_str_len;
     strings.corrupt_int = corrupt_str_int;
+    engine.sabotage_corrupt_glyph = corrupt_hud_glyph;
+    engine.sabotage_scale = corrupt_hud_scale;
+    engine.sabotage_glyph_landed = false;
+    engine.sabotage_scale_landed = false;
     const phys = @import("phys3d.zig");
     if (phys_cap_set) {
         const got = phys.setCapForRun(phys_cap);
@@ -1989,6 +2003,8 @@ pub fn main(init: std.process.Init) !void {
     }
     if (corrupt_str_len) std.debug.print("SABOTAGE str-len {s}\n", .{if (strings.sabotage_len_landed) "landed" else "missed"});
     if (corrupt_str_int) std.debug.print("SABOTAGE str-int {s}\n", .{if (strings.sabotage_int_landed) "landed" else "missed"});
+    if (corrupt_hud_glyph) std.debug.print("SABOTAGE hud-glyph {s}\n", .{if (engine.sabotage_glyph_landed) "landed" else "missed"});
+    if (corrupt_hud_scale) std.debug.print("SABOTAGE hud-scale {s}\n", .{if (engine.sabotage_scale_landed) "landed" else "missed"});
     if (hud_pin) {
         std.debug.print("HUDPIN checksum=0x{X:0>16} ink={d} w={d} h={d}\n", .{
             engine.uiTextChecksum(), engine.uiTextInk(), engine.ui_px_w, engine.ui_px_h,
@@ -2182,6 +2198,46 @@ pub fn main(init: std.process.Init) !void {
                 @as(f64, @floatFromInt(dmed)) / fi,
                 @as(f64, @floatFromInt(delta_i)) / fi,
             });
+        }
+    }
+
+    // Slice C2: per-variant label draw cost (5 runs each, median + spread).
+    if (hud_text_bench) {
+        const Variant = struct { name: []const u8, scale: i32, screen: bool, kern: bool };
+        const variants = [_]Variant{
+            .{ .name = "scale1", .scale = 256, .screen = false, .kern = true },
+            .{ .name = "scale2", .scale = 512, .screen = true, .kern = false },
+            .{ .name = "scale3", .scale = 768, .screen = true, .kern = false },
+            .{ .name = "screen", .scale = 256, .screen = true, .kern = false },
+        };
+        const iters: u32 = 2000;
+        for (variants) |v| {
+            const at = engine.findLabelForBench(v.scale, v.screen, v.kern);
+            if (at == null) {
+                std.debug.print("HUDTEXTBENCH label={s} missing\n", .{v.name});
+            } else {
+                var runs: [5]u64 = undefined;
+                var run: usize = 0;
+                while (run < 5) : (run += 1) {
+                    const t0 = benchNowNs();
+                    var k: u32 = 0;
+                    while (k < iters) : (k += 1) _ = engine.drawLabelGlyphs(at.?);
+                    runs[run] = benchNowNs() - t0;
+                }
+                for (runs, 0..) |_, ai| {
+                    var bi = ai;
+                    while (bi > 0 and runs[bi - 1] > runs[bi]) : (bi -= 1) {
+                        const tmp = runs[bi];
+                        runs[bi] = runs[bi - 1];
+                        runs[bi - 1] = tmp;
+                    }
+                }
+                const fi: f64 = @floatFromInt(iters);
+                std.debug.print("HUDTEXTBENCH label={s} iters={d} median_ns={d} min_ns={d} max_ns={d} ns_per_call={d:.2}\n", .{
+                    v.name, iters, runs[2], runs[0], runs[4],
+                    @as(f64, @floatFromInt(runs[2])) / fi,
+                });
+            }
         }
     }
 

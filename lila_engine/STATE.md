@@ -80,9 +80,11 @@ callbacks). Every piece is covered by a gate script and the two hash goldens.
   code, STREAM is a hash input, and no snapshot-byte gate exists yet.
 - **One area per cart.** Overlapping areas share one inside latch; the handle
   has no type field, so a callback cannot tell entity types apart.
-- **Label text is static.** It is a text atom baked into the cart; the frame
-  number cannot change at runtime. `label_scale` is not implemented.
-- **Font covers A-Z, 0-9, space and `. - : %`.** Other glyphs draw a swatch.
+- **Label text, font, kerning and scale (Slice C1+C2).** Dynamic strings
+  via `label_str` (C1); full printable ASCII 0x20..0x7E font (95 glyphs ×
+  7 bytes = 665 B; existing 41 shapes unchanged); opt-in kerning
+  (`label_kern`), Q24.8 `label_scale`, and `label_screen` (C2). Bytes
+  outside 0x20..0x7E still draw the fallback swatch.
 - **PPM sprites are flat colour**, axis-aligned, and ignore rotation.
 - **Solids list is flat, max 1024** (256 before v97), rebuilt every frame;
   no spatial grid. Over the cap is a named refusal (exit 5), not a drop.
@@ -2507,3 +2509,61 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   unchanged (no re-record); existing B1/B2/B3 gates unchanged. Missing
   `runtime/src/test_*.zig` and goldens manifest blockers still prevent
   `build_engine.sh --test` and `freeze_goldens.sh --check`.
+
+## C2 — full ASCII font, kerning, label scale, screen-space labels (2026-12-15)
+
+- `engine.glyph5x7` now covers printable ASCII 0x20..0x7E: 95 glyphs × 7
+  rows = 665 B (41 existing A-Z/0-9/space/`. - : %` shapes byte-identical;
+  54 new lowercase/punctuation glyphs = 378 B of new rows). Unknown bytes
+  still return null and draw the fallback swatch. No second font.
+- Kerning: `KERN_PAIRS` is a 15-pair table (`A V`, `A W`, `A Y`, `L T`,
+  `L V`, `L W`, `L Y`, `P A`, `F A`, `T o/a/e`, `Y o`, `W a/o`, all -1 px
+  at scale 1). Explicit spawn flag `label_kern: true` -> pseudo-tf
+  `UI_LABEL_KERN_TF = 0x3FE7` -> `ui_label_flags` bit 0. Default off keeps
+  the old 6 px advance and the C1 pins bit-identical.
+- Scale: spawn `label_scale` (integer or fixed, e.g. `2` or `2.0`) ->
+  pseudo-tf `UI_LABEL_SCALE_TF = 0x3FE6` -> `ui_label_scale` in Q24.8
+  (256 = 1.0; 0/absent defaults to 1.0; capped at 16x). Integer scales are
+  pixel-exact blocks and advances; non-integer glyph edges, advance and
+  kerning use floor (`@divFloor(v * scale_q, 256)`). Old carts default to
+  scale 1. No depth test is involved; labels write the `ui_text_px` overlay.
+- Screen-space: spawn flag `label_screen: true` -> pseudo-tf
+  `UI_LABEL_SCREEN_TF = 0x3FE5` -> `ui_label_flags` bit 1. Labels without
+  the flag project their anchor (pz = 0) through the existing `c.proj3`
+  cam3 path when any cam3 register is nonzero; `label_screen` bypasses
+  projection and uses raw screen pixels. Carts with cam3 all zero (C1
+  included) stay on the exact legacy screen-pixel path. No new opcode was
+  needed, so `spec/render_spec.toml` and generated artifacts are untouched.
+- Demo `demo/phys3d_hud_text.lila` (320x240): screen-space `Hud Lock` at
+  (10,8); world-projected mixed-case `Mixed AV` with `label_kern: true` at
+  (-40,200) and the same text with kern off at (-40,100); screen-space
+  `Scale 2x` (integer `label_scale: 2`) and `Scale 3x` (fixed `3.0`) at
+  (10,26)/(10,50); `update()` moves cam3 from camx 1..40 so the HUD stays
+  fixed across 30+ frames while world labels move.
+- Gate `scripts/test_hud_text.sh` + `scripts/check_hud_text_fb.py`:
+  pins two frames (10 and 40): frame 10 PPM FNV `0x6A5E7E1D7C2E5A18`,
+  HUDPIN `0xCD240ACC18C41753` ink 1388; frame 40 PPM FNV
+  `0xE6FF7C0555FB0ADD`, HUDPIN `0x05AADBC4E4F27353` ink 1388. Checks
+  95/95 unique ASCII glyph shapes, decodes all five labels, proves the
+  screen-space HUD mask is identical across 30 frames while both world
+  label masks move, and checks interp/AOT C/LLVM PPM identity (3/3 native
+  fns), wasm glyph checksum/ink/state identity, and two teeth:
+  `--corrupt-hud-glyph` and `--corrupt-hud-scale` print `SABOTAGE ...
+  landed` first then the checker rejects.
+- Bench `--hud-text-bench`, final gate run, median of 5 runs × 2000 calls
+  (all 8-glyph labels): scale 1 world/kern 220.88 ns/call (median total
+  441,760 ns; spread 436,620..449,270 ns => 218.31..224.64 ns/call);
+  scale 2 736.17 ns/call (1,472,341 ns; 1,456,110..1,481,911 ns =>
+  728.06..740.96); scale 3 1085.91 ns/call (2,171,821 ns;
+  2,130,901..2,201,481 ns => 1065.45..1100.74); screen-space scale 1
+  169.71 ns/call (339,420 ns; 335,280..341,791 ns => 167.64..170.90).
+  C1 `test_hud.sh` still passes unchanged (C1 bench 340.96/368.84 ns/call
+  on the scale-1 fast path). Demo added to run_diff --all,
+  test_wasm_diff and verify.
+- Final gates: cargo test 383 lib + 195 bin pass (2 ignored); state gate
+  90/90 + 9/9; fp rules PASS; render_gate --strict ALL GREEN; test_hud
+  PASS unchanged; test_hud_text PASS; run_diff --all PASS 41 FAIL 0;
+  test_wasm_diff ALL GREEN (26 checks, 16 carts, 480 chain samples + movie).
+  Known checkout gaps unchanged: `build_engine.sh --test` needs missing
+  `runtime/src/test_*.zig`; `freeze_goldens.sh --check` reports no
+  manifest. `build/render_gate` path comments restored before commit.
