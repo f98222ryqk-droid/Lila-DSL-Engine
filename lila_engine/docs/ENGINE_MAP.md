@@ -11,6 +11,7 @@ Where to look next:
 - Gameplay directives (`spawn` keys) in detail: [ENGINE_NOTES.md](ENGINE_NOTES.md).
   That file is not repeated here.
 - Language reference: [LANGUAGE.md](LANGUAGE.md). Wire spec: [SPEC.md](SPEC.md).
+- Render performance run (turbo_rush Mosaic, R1–R10): [RENDER_PERF.md](RENDER_PERF.md).
 
 Paths are relative to the repository root, `lila_engine/`.
 

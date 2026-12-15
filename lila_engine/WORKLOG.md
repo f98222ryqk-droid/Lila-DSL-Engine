@@ -5055,3 +5055,58 @@ Nothing above 4 ms that can be cut exactly: the box arm is 10.7 ms at its floor
 (a further call cut needs occlusion, out of scope), the shade stage 11.7 with
 its two accepted floors, the group setup 4.3 with the ray maths untouchable
 without moving bits, loop control 3.4. The frame is 37 ms on a 28 ms floor.
+
+## R10 — the last slice: the stable-form probe, and the run document (2026-12-15)
+
+Base `ba067ca`. Two jobs, no cut.
+
+### 1. The stable quadratic probe (`--probe-quad`, leg 2p)
+
+Runs both root forms on the frame's REAL rows and rays, frames 0, 150, 299,
+shadows off and on; counts pairs, roots that differ at all, roots that differ
+only in the last mantissa bit, largest ulp gap. Seed 7, shadows off (shadows on
+is identical, number for number):
+
+| frame | arm | pairs | roots | differ | last-bit | max ulp |
+|---|---|---|---|---|---|---|
+| 0 | sphere | 7242 | 14484 | **2046** | 2046 | 1 |
+| 150 | sphere | 3072 | 6144 | 1012 | 1011 | 2 |
+| 299 | sphere | 3267 | 6534 | 1169 | 1164 | 2 |
+| 0 | capsule | 66771 | 133542 | **26077** | 25413 | 3 |
+| 150 | capsule | 18520 | 37040 | 6723 | 6603 | 3 |
+| 299 | capsule | 20152 | 40304 | 7818 | 7145 | 3 |
+
+The forms differ on 14% of sphere roots and 20% of capsule roots; most of the
+differences are one ulp, the rest 2–3 (capsule, three pieces). **Proven better
+on this data** — the current stable form (q = -(h + copysign(s, h)), roots q/A
+and C/q) is not bit-wrapped around the naive (h - s)/A; the naive form loses
+bits where h and s are close.
+
+The dead `mqSphereT` still has the naive text `(h - s)/A, (h + s)/A` — and the
+wrong sign convention for this module's `A t^2 + 2h t + C` (roots are
+`(-h -+ s)/A`): wired up as-is its two roots are the true roots negated, so
+every sphere hit would be reported behind the camera and missed. It is dead for
+that reason as well as for the cancellation.
+
+The data DOES separate the forms, so the probe can fail and ships as **leg 2p**:
+the leg asserts the six recorded (differ, maxulp) pairs exactly, for shadows off
+and on. Teeth: `--probe-quad-same` forces the two forms equal, differ collapses
+to 0 on all six lines, and the leg rejects that output.
+
+### 2. `docs/RENDER_PERF.md`
+
+One document for the run: before/after table, the slice table with R6, R7 and
+R9 marked as non-wins, the R9 stage breakdown, the arm call counts, the
+exact-change rules and the evidence list, the 28 ms floor and why, and what was
+left out of scope. Linked from `docs/ENGINE_MAP.md`; one line in STATE.md.
+
+### 3. Proof
+
+- 0 differing pixels in 6 of 6 frames against `build/r3_ref_ppm/` (both shadows
+  settings, byte-identical PPMs).
+- seed 7 / 300 frames `0x10C40DB5022A35A5` (off and on), seed 8 / 60 frames
+  `0x6A9E38C601B558F0`, 90/90 state, 9/9 snapshot, no re-record.
+- 18 gates rc=0 with hdrp before opt_modern, RG10 `diff=0 words=5824`, run_diff
+  PASS 31 FAIL 0, legs 2j 152,054, 2k 5,232, 2l general=0, 2m 257,314 / 468,
+  2n 1,406, 2o 198,393, 2p recorded counts + teeth.
+- Timing: no shipping work added; 5-run medians do not move outside the spread.

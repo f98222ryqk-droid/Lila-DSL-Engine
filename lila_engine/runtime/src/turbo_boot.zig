@@ -2630,6 +2630,130 @@ fn buildBloomTiles(bsx: []const f32, bsy: []const f32, w: u32, h: u32) void {
     }
 }
 
+// ---------------- R10: the stable-quadratic probe (measurement only) -------
+// Runs both root forms on the frame's REAL rows and rays:
+//   stable : q = -(h + copysign(sqrt(disc), h)), roots q/A and C/q
+//   naive  : roots (h - s)/A and (h + s)/A   (the cancellation form; it is what
+//            the dead mqSphereT still uses)
+// Counts pairs, roots that differ in any bit, roots that differ only in the last
+// mantissa bit, and the largest ulp gap. Never in the shipping path.
+pub var probe_quad: bool = false;
+pub var probe_quad_same: bool = false;
+var nr_pq: u32 = 0;
+var pq_cam: [3]f32 = .{ 0, 0, 0 };
+var pq_fwd: [3]f32 = .{ 0, 0, 1 };
+var pq_right: [3]f32 = .{ 1, 0, 0 };
+var pq_up: [3]f32 = .{ 0, 1, 0 };
+var pq_tan_hw: f32 = 1;
+var pq_tan_hh: f32 = 0.5625;
+var pq_w: u32 = 0;
+var pq_h: u32 = 0;
+
+fn pqUlp(a: f32, b: f32) u32 {
+    const ia: i32 = @bitCast(a);
+    const ib: i32 = @bitCast(b);
+    const oa: i64 = if (ia < 0) @as(i64, 0x80000000) - @as(i64, ia) else @as(i64, 0x80000000) + @as(i64, ia);
+    const ob: i64 = if (ib < 0) @as(i64, 0x80000000) - @as(i64, ib) else @as(i64, 0x80000000) + @as(i64, ib);
+    const d = oa - ob;
+    return @intCast(if (d < 0) -d else d);
+}
+
+const PqCount = struct { pairs: u64 = 0, roots: u64 = 0, differ: u64 = 0, lastbit: u64 = 0, maxulp: u32 = 0, nohit: u64 = 0 };
+
+fn pqCompare(cnt: *PqCount, A: f32, h: f32, C: f32) void {
+    if (A == 0.0) return;
+    const disc = h * h - A * C;
+    if (disc < 0.0) return;
+    const s = @sqrt(disc);
+    // stable
+    const q = -(h + std.math.copysign(s, h));
+    if (q == 0.0) return;
+    var st0 = q / A;
+    var st1 = C / q;
+    if (st0 > st1) { const t = st0; st0 = st1; st1 = t; }
+    // naive, same equation (A t^2 + 2h t + C): roots (-h -+ s)/A
+    var nv0 = (-h - s) / A;
+    var nv1 = (-h + s) / A;
+    if (nv0 > nv1) { const t = nv0; nv0 = nv1; nv1 = t; }
+    if (probe_quad_same) { nv0 = st0; nv1 = st1; } // teeth: force the two forms equal
+    cnt.pairs += 1;
+    const sa = [2]f32{ st0, st1 };
+    const na = [2]f32{ nv0, nv1 };
+    var k: usize = 0;
+    while (k < 2) : (k += 1) {
+        cnt.roots += 1;
+        if (@as(u32, @bitCast(sa[k])) != @as(u32, @bitCast(na[k]))) {
+            cnt.differ += 1;
+            const d = pqUlp(sa[k], na[k]);
+            if (d == 1) cnt.lastbit += 1;
+            if (d > cnt.maxulp) cnt.maxulp = d;
+        }
+    }
+}
+
+pub fn probeQuadFrame() void {
+    var sph = PqCount{};
+    var cap = PqCount{};
+    var rsph: u32 = 0;
+    var rcap: u32 = 0;
+    var ri: u32 = 0;
+    while (ri < nr_pq) : (ri += 1) {
+        const cl = rows[ri];
+        if (cl.kind != 0 and cl.kind != 4) continue;
+        if (cl.kind == 0) rsph += 1 else rcap += 1;
+        var y: u32 = 0;
+        while (y < pq_h) : (y += 1) {
+            const v = (1.0 - 2.0 * (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(pq_h))) * pq_tan_hh;
+            var x: u32 = 0;
+            while (x < pq_w) : (x += 1) {
+                const u = (2.0 * (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(pq_w)) - 1.0) * pq_tan_hw;
+                var d = [3]f32{
+                    pq_fwd[0] + pq_right[0] * u + pq_up[0] * v,
+                    pq_fwd[1] + pq_right[1] * u + pq_up[1] * v,
+                    pq_fwd[2] + pq_right[2] * u + pq_up[2] * v,
+                };
+                const len = @sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                d[0] /= len;
+                d[1] /= len;
+                d[2] /= len;
+                if (cl.kind == 0) {
+                    const lx = pq_cam[0] - cl.cx;
+                    const ly = pq_cam[1] - cl.cy;
+                    const lz = pq_cam[2] - cl.cz;
+                    const k = 1.0 / (cl.r * cl.r);
+                    const A = k * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                    const h = k * (lx * d[0] + ly * d[1] + lz * d[2]);
+                    const C = k * (lx * lx + ly * ly + lz * lz) - 1.0;
+                    pqCompare(&sph, A, h, C);
+                } else {
+                    const nx = pq_cam[0] - cl.cx;
+                    const ny = pq_cam[1] - cl.cy;
+                    const nz = pq_cam[2] - cl.cz;
+                    const cc = 1.0 - 2.0 * (cl.qz * cl.qz);
+                    const ss = 2.0 * (cl.qz * cl.qw);
+                    const lx = nx * cc + ny * ss;
+                    const ly = -nx * ss + ny * cc;
+                    const lz = nz;
+                    const ldx = d[0] * cc + d[1] * ss;
+                    const ldy = -d[0] * ss + d[1] * cc;
+                    const ldz = d[2];
+                    const kv = 1.0 / (cl.r * cl.r);
+                    // the cylinder piece
+                    pqCompare(&cap, kv * (ldx * ldx + ldy * ldy), kv * (lx * ldx + ly * ldy), kv * (lx * lx + ly * ly) - 1.0);
+                    // the two cap spheres
+                    const Ad = kv * (ldx * ldx + ldy * ldy + ldz * ldz);
+                    const oz0 = lz - cl.p0;
+                    pqCompare(&cap, Ad, kv * (lx * ldx + ly * ldy + oz0 * ldz), kv * (lx * lx + ly * ly + oz0 * oz0) - 1.0);
+                    const oz1 = lz - cl.p1;
+                    pqCompare(&cap, Ad, kv * (lx * ldx + ly * ldy + oz1 * ldz), kv * (lx * lx + ly * ly + oz1 * oz1) - 1.0);
+                }
+            }
+        }
+    }
+    std.debug.print("QUAD f={d} shadows={} sphere_rows={d} pairs={d} roots={d} differ={d} lastbit={d} maxulp={d}\n", .{ cur_frame, shadows, rsph, sph.pairs, sph.roots, sph.differ, sph.lastbit, sph.maxulp });
+    std.debug.print("QUAD f={d} shadows={} capsule_rows={d} pairs={d} roots={d} differ={d} lastbit={d} maxulp={d}\n", .{ cur_frame, shadows, rcap, cap.pairs, cap.roots, cap.differ, cap.lastbit, cap.maxulp });
+}
+
 pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     // R1: one clock pair a frame for the TOTAL. Off unless the runner asked, so
     // the shipping path runs no clock at all.
@@ -2698,6 +2822,17 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     }
 
     var words: [gen.MQ_OUT_WORDS]u32 = undefined;
+    if (probe_quad) {
+        pq_cam = cam;
+        pq_fwd = fwd;
+        pq_right = right;
+        pq_up = up;
+        pq_tan_hw = tan_hw;
+        pq_tan_hh = tan_hh;
+        pq_w = w;
+        pq_h = h;
+        nr_pq = nr;
+    }
     // R5: which bloom points can reach which 32x32 tile
     const r9_t0: u64 = if (bench_on) eng.nowNs() else 0;
     buildBloomTiles(bsx[0..nbl], bsy[0..nbl], w, h);

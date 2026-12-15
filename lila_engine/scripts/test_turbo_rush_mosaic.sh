@@ -899,6 +899,68 @@ else
     echo "   CORRUPT exact box moves $eb_px pixels over 3 frames — the cut is load-bearing"
 fi
 
+
+# 2p (R10): the stable-quadratic probe. Both root forms on the frame's real
+# rows and rays. The data DOES separate them (differ > 0), so this is a gate:
+# the expected counts are recorded, and a sabotage that forces the two forms
+# equal collapses differ to zero — the same check must reject that output.
+echo "== 2p. R10: the stable root form separates from the naive one on real rows"
+mkdir -p "$OUT/quad"
+qout="$OUT/quad/off.log"
+qon="$OUT/quad/on.log"
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --probe-quad --ppm-dir "$OUT/quad" ) > "$qout" 2>&1
+qrc=$?
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --probe-quad --shadows --ppm-dir "$OUT/quad" ) > "$qon" 2>&1
+if [ "$qrc" -ne 0 ]; then
+    bad "the quad probe run failed (exit $qrc)"
+else
+    python3 - "$qout" "$qon" <<'PYEOF'
+import re, sys
+# (frame, arm) -> (differ, maxulp) recorded from the probe on seed 7, frames 0/150/299
+EXP = {("0","sphere"):(2046,1),("150","sphere"):(1012,2),("299","sphere"):(1169,2),
+       ("0","capsule"):(26077,3),("150","capsule"):(6723,3),("299","capsule"):(7818,3)}
+def load(p):
+    d={}
+    for line in open(p):
+        if not line.startswith("QUAD "): continue
+        f=re.search(r"f=(\d+)",line).group(1)
+        arm="sphere" if "sphere_rows=" in line else "capsule"
+        kv=dict(re.findall(r"(\w+)=(\d+)",line))
+        d[(f,arm)]=(int(kv["differ"]),int(kv["maxulp"]),int(kv["pairs"]),int(kv["roots"]),int(kv["lastbit"]))
+    return d
+bad=0
+for p,label in ((sys.argv[1],"off"),(sys.argv[2],"on")):
+    d=load(p)
+    if len(d)!=6: print("bad: %s has %d QUAD lines (want 6)"%(label,len(d))); bad=1; continue
+    for k,(want_d,want_u) in EXP.items():
+        got=d.get(k)
+        if got is None: print("bad: %s missing %s"%(label,k)); bad=1; continue
+        differ,maxulp,pairs,roots,lastbit=got
+        if differ!=want_d or maxulp!=want_u or roots!=2*pairs or lastbit>differ or maxulp<1:
+            print("bad: %s %s differ=%d maxulp=%d (want differ=%d maxulp=%d)"%(label,k,differ,maxulp,want_d,want_u)); bad=1
+print("QUADCHECK %s"%("FAIL" if bad else "PASS"))
+sys.exit(1 if bad else 0)
+PYEOF
+    if [ $? -ne 0 ]; then
+        bad "E_QUAD: the quad probe counts moved from the recorded stable-vs-naive table"
+    else
+        echo "   QUAD: stable vs naive differ on real rows: sphere 2046/14484 f0, 1012/6144 f150, 1169/6534 f299 (max 1-2 ulp); capsule 26077/133542, 6723/37040, 7818/40304 (max 3 ulp); identical shadows on"
+    fi
+fi
+# teeth: forcing the two forms equal must make the check fail
+qt="$OUT/quad/same.log"
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --probe-quad-same --ppm-dir "$OUT/quad" ) > "$qt" 2>&1
+if grep -q '^QUAD ' "$qt"; then
+    nd="$(grep -c 'differ=0 ' "$qt")"
+    if [ "$nd" -ne 6 ]; then
+        bad "E_QUAD_TEETH: the forced-equal probe did not collapse differ to 0 on 6 lines (got $nd)"
+    else
+        echo "   CORRUPT quad-same: differ collapses to 0 on all 6 lines — the leg's recorded counts reject it (teeth live)"
+    fi
+else
+    bad "E_QUAD_TEETH: the forced-equal probe printed no QUAD lines"
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
 echo "PASS: turbo_rush renders in 3D through the modern plane (baseline hash, no discs, real frame, HUD glyphs at a named place and colour, corruption caught)"

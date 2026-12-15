@@ -526,6 +526,15 @@ pub fn main(init: std.process.Init) !void {
             // R8 bench lever: the winner pick loop after the kernel call leaves
             @import("turbo_boot.zig").bench_skip_winner = true;
             std.debug.print("DIAG: winner loop skipped (--bench-skip-winner; the picture is not the cart's)\n", .{});
+        } else if (std.mem.eql(u8, args[i], "--probe-quad")) {
+            // R10 measurement: both quadratic root forms on the frame's real
+            // rows and rays. Counts only; it never touches a pixel.
+            @import("turbo_boot.zig").probe_quad = true;
+        } else if (std.mem.eql(u8, args[i], "--probe-quad-same")) {
+            // teeth for leg 2p: forces the two root forms equal, so the counts
+            // must collapse to zero and the leg's criterion must reject it.
+            @import("turbo_boot.zig").probe_quad = true;
+            @import("turbo_boot.zig").probe_quad_same = true;
         } else if (std.mem.eql(u8, args[i], "--bench-render")) {
             bench_render = true;
             @import("turbo_boot.zig").bench_on = true;
@@ -1405,6 +1414,7 @@ pub fn main(init: std.process.Init) !void {
             const rgba0 = arena.alloc(u8, @as(usize, gw0) * gh0 * 4) catch return error.OutOfMemory;
             @import("turbo_boot.zig").cur_frame = 0;
             _ = turbo_boot.renderFrame(arena, gw0, gh0, rgba0) catch 0;
+            if (@import("turbo_boot.zig").probe_quad) @import("turbo_boot.zig").probeQuadFrame();
         }
 
         // pull exactly one frame of audio (--no-audio: silence, and the audio
@@ -1440,6 +1450,7 @@ pub fn main(init: std.process.Init) !void {
                 @import("turbo_boot.zig").cur_frame = frame;
                 @import("turbo_boot.zig").cur_frame = frame;
                 const np = turbo_boot.renderFrame(arena, gw, gh, rgba) catch 0;
+                if (@import("turbo_boot.zig").probe_quad) @import("turbo_boot.zig").probeQuadFrame();
                 // R3: the winning row of every pixel, so a pixel that moved can
                 // be traced to the row that won it before and after (with
                 // --dbg-rows, which fills dbg_ids)

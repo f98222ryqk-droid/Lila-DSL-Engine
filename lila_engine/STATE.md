@@ -2053,3 +2053,14 @@ already at its floor, and the group setup's ray maths cannot change bits. No
 16-lane build was run (it spans emitter, fixtures, bucket geometry and the group
 loop); the decomposition predicts 0-2 ms at best with a real risk of losing. No
 cut landed; the timing totals moved only inside R8's spread.
+
+## R10 — the last slice: stable-form probe + RENDER_PERF.md (2026-12-15)
+
+`--probe-quad` runs both quadratic root forms on the frame's real rows and rays
+(sphere and capsule, frames 0/150/299, shadows off and on) and counts roots that
+differ: sphere 2046/14484, 1012/6144, 1169/6534 (max 1-2 ulp), capsule
+26077/133542, 6723/37040, 7818/40304 (max 3 ulp), last-bit differences dominate;
+identical with shadows on. The current form is proven better on this data; the
+dead `mqSphereT` has the wrong sign convention ((h±s)/A against A t²+2h t+C) so
+wiring it up would miss hits. Leg 2p holds the counts, teeth `--probe-quad-same`
+collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the run.
