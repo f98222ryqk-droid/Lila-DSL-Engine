@@ -2040,3 +2040,16 @@ medians) — a −40.3 ms win, 38x the previous slice's spread. `--corrupt-exact
 kernels_per_group < 12. Floor if every box call were free: ~28 ms total (group
 setup 5.25, mesh 2.5, shade 11.7, runner ~7.8). 0 pixels vs build/r3_ref_ppm, all
 hashes unmoved, 18 gates green.
+
+## R9 — the rest of the frame, measured (2026-12-15)
+
+Instrumented the parts of renderFrame outside the timed stages: the "7.8 ms of
+runner work" was never the runner. It is group setup 4.4 ms (8 sqrts + 24 divides
++ lane array inits, 175 ns a group) and loop control 3.4 ms (bucket merge, row
+loop). Per-frame builds total 0.26 ms (buckets 0.19, blobGrid 0.04, rowScreen
+0.013, bloomTiles 0.001), rows 0.06 ms, the bench's own pairs < 0.01 ms. Nothing
+here is worth a 4 ms cut: the only item above the bar is the box arm at 10.7 ms,
+already at its floor, and the group setup's ray maths cannot change bits. No
+16-lane build was run (it spans emitter, fixtures, bucket geometry and the group
+loop); the decomposition predicts 0-2 ms at best with a real risk of losing. No
+cut landed; the timing totals moved only inside R8's spread.

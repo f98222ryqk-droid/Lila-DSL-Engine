@@ -4937,3 +4937,121 @@ The kernel stage is now ~18 ms of a ~38 ms frame: group setup 5.25, box arm
 targets, in size order, are the shade stage's tone map (2.3 ms, closed), the
 box arm's per-group hoists (~2 ms, below the bar), and the mesh arm (2.5 ms).
 Nothing left on the box arm is worth a slice on its own.
+
+## R9 — what is left outside the box arm: measured, nothing cut (2026-12-15)
+
+Base `097b37d`. The brief said: measure first, cut second, and if nothing here
+is worth 4 ms, say so and stop. **Nothing here is worth 4 ms.** This slice lands
+the instrumentation and the numbers.
+
+### 1. The runner's 7.8 ms: it was never the runner
+
+New per-frame clock pairs (one each, so they cost ~0.6 us a frame) around the
+parts of `renderFrame` that sit outside the timed stages, plus a 1-in-16 sample
+of the group setup (a pair a group would be 115 ns against a 213 ns setup and
+would measure itself). Two runs, 300 frames, seed 7:
+
+| part | ms a frame |
+|---|---|
+| total | 37.16 |
+| tile loops (all groups) | 36.87 |
+| -- kernel stage | 17.61 |
+| -- shade stage | 11.46 |
+| -- **group setup** (sampled) | **4.40** |
+| -- loop control (bucket merge, row loop) | 3.40 |
+| buildGroupBuckets | 0.19 |
+| buildBlobGrid | 0.04 |
+| buildRowScreen | 0.013 |
+| buildBloomTiles | 0.001 |
+| buildRows (mesh 0.020, hud 0.003) | 0.034 |
+| the bench's own bookkeeping | < 0.01 |
+
+37.16 = 17.61 + 11.46 + 4.40 + 3.40 + 0.26 + 0.06, to the hundredth. So the
+"7.8 ms of runner work" was two things inside the frame loop that no stage was
+timing: **the group setup, 4.3 ms**, and **the loop's own control, 3.4 ms**. The
+per-frame builds total 0.26 ms, the row build 0.06 ms, and the bench's own clock
+pairs are under 10 us a frame. There is no hidden upload or present in here:
+`renderFrame` is the whole of the total.
+
+### 2. The group setup: 175 ns for eight rays
+
+Measured 170.8 / 179.1 ns a group (1-in-16 sample, pair included; the amortised
+pair cost is ~7 ns, so ~170 ns of real work). What it is:
+
+- **the eight rays**: for each lane `u = (2*(x+0.5)/w - 1)*tan_hw` (once a
+  group, the 8 lanes share `v`), `d = fwd + right*u + up*v`, `len = sqrt(d.d)`,
+  `d /= len` — **8 sqrts and 24 divides a group**. At ~3.5 GHz that is ~135 ns
+  of the 170. The ray maths cannot change expression without changing bits, so
+  there is nothing exact to take out of it.
+- **the lane arrays**: `bt/bv/bid/bn/bc/bk/bri` are initialised (8 x 7 stores)
+  and `pixs` is built (8 x 2 stores) — ~35 ns. Both are written before the row
+  loop and read by the winner pick; dropping them would need the kernel to
+  return "no hit" differently, which is a signature change.
+
+Group setup cost per pixel: 4.3 ms / 196,608 = 22 ns a pixel.
+
+### 3. The width question
+
+**I did not build a 16-lane shape.** That is an emitter change (MQ_LANES), a
+regeneration of all 8 fixtures, a change to the bucket geometry (groups would be
+16 columns wide, not 8) and to the runner's group loop, and it could not be
+measured and reverted inside this slice. What the decomposition says about it:
+
+- **group setup** (4.3 ms): 16 rays a group, half the groups -> the same work
+  per pixel, no gain;
+- **box arm** (10.7 ms over 147,964 calls, 72 ns a call): half the calls, 2x the
+  vector work in each. On a machine without 512-bit vectors `@Vector(16, f32)` is
+  two 256-bit registers, so the vector work and the stores are unchanged and only
+  the per-call overhead (~a third of the 72 ns) halves — about **2 ms** at best.
+  AND a 16-column group is a coarser cull box: it accepts more rows, which pushes
+  the other way;
+- **stores**: 7 words a lane is 56 stores a call now, 112 a call at 16 lanes,
+  with half the calls — unchanged.
+
+So the honest estimate is 0-2 ms, inside the noise, with a real risk of losing.
+No width change is shipped and there are no numbers to claim.
+
+### 4. What could still be cut, and why not
+
+| item | ms | why not |
+|---|---|---|
+| box arm | 10.7 | at its floor per R8: a further call cut needs occlusion (out of scope) or a coarser group grid |
+| shade stage | 11.7 | loop 4.19 and tone map 2.29 are accepted floors; the blob is 3 ms after R7 |
+| group setup | 4.3 | the ray maths is 8 sqrts + 24 divides and cannot change bits |
+| loop control | 3.4 | bucket merge and row loop; below the 4 ms bar |
+| builds + rows | 0.3 | below the bar |
+
+37.16 ms on the clock against the 28 ms floor leaves 9 ms, and 10.7 of that is
+the box arm, which is the only item above 4 ms — and it is already at its floor.
+**Stop here.**
+
+### 5. Proof
+
+Instrumentation only, so the picture cannot move, and it does not:
+
+- 0 differing pixels in 6 of 6 frames against `build/r3_ref_ppm/`.
+- seed 7 / 300 frames `0x10C40DB5022A35A5` both ways, seed 8 / 60 frames
+  `0x6A9E38C601B558F0`, 90/90 state, 9/9 snapshot, no re-record.
+- 18 gates rc=0, RG10 `diff=0 words=5824`, run_diff PASS 31 FAIL 0, all legs
+  (2j, 2k, 2l, 2m, 2n, 2o) holding.
+
+### 6. Timing, 5 runs, min/median/max
+
+| | R8 | R9 |
+|---|---|---|
+| kernel, off | 17.87 / 18.01 / 18.45 | 17.84 / 18.23 / 18.71 |
+| shade, off | 11.29 / 11.71 / 11.96 | 11.42 / 11.82 / 12.11 |
+| total, off | 36.66 / 37.40 / 38.02 | 37.44 / 38.34 / 39.21 |
+| total, on | 38.19 / 38.85 / 43.96 | 40.64 / 41.15 / 45.97 |
+
+No change was expected and none is claimed: the only code change is
+instrumentation, which costs the sampled clock pairs (~0.2 ms a frame). The
+totals sit inside R8's own spread (1.36 ms off, 5.77 ms on). This slice is a
+measurement, not a win, and the log says so.
+
+### 7. What is left after R9
+
+Nothing above 4 ms that can be cut exactly: the box arm is 10.7 ms at its floor
+(a further call cut needs occlusion, out of scope), the shade stage 11.7 with
+its two accepted floors, the group setup 4.3 with the ray maths untouchable
+without moving bits, loop control 3.4. The frame is 37 ms on a 28 ms floor.

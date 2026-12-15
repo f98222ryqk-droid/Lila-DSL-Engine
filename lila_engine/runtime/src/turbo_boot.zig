@@ -359,6 +359,23 @@ pub fn printBench() void {
     std.debug.print("BENCH box paths ident_rotor={d} general={d} (kernel calls over the run)\n", .{ bench_box_fast, bench_box_gen });
     const bpx: f64 = @floatFromInt(@max(bench_blob_px, 1));
     std.debug.print("BENCH blob grid global={d} cell_entries={d}\n", .{ blob_nglob, blob_entries });
+    {
+        const rnf: f64 = @floatFromInt(@max(bench_frames, 1));
+        const gn: f64 = @floatFromInt(@max(r9_gs_n, 1));
+        const gsf: f64 = @floatFromInt(@max(bench_groups, 1));
+        std.debug.print("BENCH r9 bloomTiles={d:.4} rowScreen={d:.4} buckets={d:.4} blobGrid={d:.4} tileLoops={d:.4} (ms a frame)\n", .{
+            @as(f64, @floatFromInt(r9_ns[0])) / 1e6 / rnf,
+            @as(f64, @floatFromInt(r9_ns[1])) / 1e6 / rnf,
+            @as(f64, @floatFromInt(r9_ns[2])) / 1e6 / rnf,
+            @as(f64, @floatFromInt(r9_ns[3])) / 1e6 / rnf,
+            @as(f64, @floatFromInt(r9_ns[4])) / 1e6 / rnf,
+        });
+        std.debug.print("BENCH r9 groupSetup ns_per_group={d:.1} (1 in 16 sampled, includes the clock pair) ms_per_frame={d:.3} groups={d}\n", .{
+            @as(f64, @floatFromInt(r9_gs_ns)) / gn,
+            (@as(f64, @floatFromInt(r9_gs_ns)) / gn) * gsf / 1e6 / rnf,
+            bench_groups,
+        });
+    }
     std.debug.print("BENCH blob grid bodies={d:.1} ground_px={d} candidates={d} per_px={d:.2} (the walk before the grid tested every body: {d:.1} a pixel)\n", .{
         @as(f64, @floatFromInt(bench_blob_nb)) / @as(f64, @floatFromInt(@max(bench_blob_frames, 1))),
         bench_blob_px,
@@ -685,6 +702,14 @@ var bench_blob_cand: u64 = 0;
 var bench_blob_px: u64 = 0;
 var bench_blob_nb: u64 = 0;
 var bench_blob_frames: u64 = 0;
+// R9: the parts of a frame that are OUTSIDE the timed stages. One clock pair a
+// frame each; the group setup is sampled one group in 16 (a pair a group would
+// be 115 ns against a 213 ns setup and would measure itself).
+var r9_ns: [5]u64 = .{0} ** 5; // bloomTiles+positions, rowScreen, buckets, blobGrid, tileLoops
+var r9_gs_ns: u64 = 0;
+var r9_gs_n: u64 = 0;
+var r9_gcount: u64 = 0;
+
 
 const MAX_TILES: usize = 4096;
 var btile_n: [MAX_TILES]u8 = undefined;
@@ -2674,14 +2699,23 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
 
     var words: [gen.MQ_OUT_WORDS]u32 = undefined;
     // R5: which bloom points can reach which 32x32 tile
+    const r9_t0: u64 = if (bench_on) eng.nowNs() else 0;
     buildBloomTiles(bsx[0..nbl], bsy[0..nbl], w, h);
+    if (bench_on) r9_ns[0] +%= eng.nowNs() -| r9_t0;
     // R7: which bodies can reach which 8-unit XZ cell
+    const r9_t3: u64 = if (bench_on) eng.nowNs() else 0;
     buildBlobGrid(nb);
+    if (bench_on) r9_ns[3] +%= eng.nowNs() -| r9_t3;
     // R1b: the frame's per-row screen boxes (one a row, not one a group)
+    const r9_t1: u64 = if (bench_on) eng.nowNs() else 0;
     buildRowScreen(nr, cam, fwd, right, up, tan_hw, tan_hh, w, h);
+    if (bench_on) r9_ns[1] +%= eng.nowNs() -| r9_t1;
     // R4: and the per-group lists of rows those boxes can reach
     const ngx: u32 = (w + 7) / 8;
+    const r9_t2: u64 = if (bench_on) eng.nowNs() else 0;
     buildGroupBuckets(nr, ngx, h);
+    if (bench_on) r9_ns[2] +%= eng.nowNs() -| r9_t2;
+    const r9_tl: u64 = if (bench_on) eng.nowNs() else 0;
     var tx: u32 = 0;
     const ntx = (w + 31) / 32;
     const nty = (h + 31) / 32;
@@ -2697,6 +2731,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                 while (lx < 32) : (lx += 8) {
                     const x0 = tx * 32 + lx;
                     if (x0 >= w) break;
+                    const r9_s0: u64 = if (bench_on and (r9_gcount & 15) == 0) eng.nowNs() else 0;
                     var dirs: [gen.MQ_LANES][3]f32 = undefined;
                     // R2: the same eight rays in lane order, built once a
                     // group instead of once a row inside the kernel
@@ -2748,6 +2783,13 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                     while (l2 < gen.MQ_LANES) : (l2 += 1) {
                         const xx = @min(x0 + @as(u32, @intCast(l2)), w - 1);
                         pixs[l2] = .{ @as(f32, @floatFromInt(xx)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+                    }
+                    if (bench_on) {
+                        if ((r9_gcount & 15) == 0) {
+                            r9_gs_ns +%= eng.nowNs() -| r9_s0;
+                            r9_gs_n += 1;
+                        }
+                        r9_gcount += 1;
                     }
                     const t_k = bclock();
                     if (bench_on) bench_groups += 1;
@@ -2942,6 +2984,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
             }
         }
     }
+    if (bench_on) r9_ns[4] +%= eng.nowNs() -| r9_tl;
     if (dbg) {
         // the road rows' real extent, and the screen point of each centre
         var gi: u32 = 0;
