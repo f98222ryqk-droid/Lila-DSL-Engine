@@ -6058,3 +6058,33 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   GREEN (31 checks, 21 carts, 630 chain samples + movie). Known checkout
   gaps unchanged: missing `runtime/src/test_*.zig`, `freeze_goldens.sh
   --check` no manifest, no ALSA on VM.
+
+## Wrap-up — run documentation for 2026-12-15 (2026-12-15)
+
+- Docs only; no engine code, golden, gate assertion or opcode changed.
+  New area docs: `docs/PHYSICS.md` (feature A), `docs/TEXTURES.md` (B),
+  `docs/TEXT.md` (C), `docs/AUDIO.md` (D), `docs/LIGHTING.md` (E + F).
+  Each states what the area does, its opcode table with hex values and
+  operands, its real limits/clamps with the code source, its demo carts and
+  its gate scripts.
+- New run report `docs/RUN_2026-12-15.md`: features A-F with commit hashes,
+  additions, demos, gates, measured numbers (medians and spreads exactly as
+  recorded in this WORKLOG and the slice docs) and the known gaps: missing
+  `runtime/src/test_*.zig` blocks `build_engine.sh --test`,
+  `freeze_goldens.sh --check` has no manifest, the VM has no ALSA device
+  (live audio falls back to WAV), the car has no joints, capsule-on-capsule
+  rolling resistance is absent, and the wire has one free fused pair left
+  (`FUSE0 = 0xFF`, `FUSE_PAIRS` one entry).
+- Top-level updates: `STATE.md` gained a "Run 2026-12-15 — what exists now"
+  section; `docs/ENGINE_MAP.md` gained doc links, the complete opcode
+  table rows (all 0x00..0xFE bytes assigned, `FUSE0 = 0xFF`, one fused
+  pair), the `.atlas` OutArena details and outside-sim-memory entries for
+  audio, softshadow and texture/atlas state; `docs/MOSAIC.md` E1 note now
+  points to F1 for the shipped exact optimisation; `README.md` gained
+  "What the engine can do now (2026-12-15)".
+- Final standard gates on the docs tree: `cargo test --release` 383 lib +
+  195 bin passed, 0 failed, 2 ignored; `test_state_gate.sh` 90/90 hashes +
+  9/9 snapshots (no re-record); `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN 26/26 (no assertion edits);
+  `run_diff.sh --all` PASS 46 FAIL 0. Generated `build/render_gate` output
+  restored before the docs commit.

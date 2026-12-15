@@ -12,6 +12,11 @@ Where to look next:
   That file is not repeated here.
 - Language reference: [LANGUAGE.md](LANGUAGE.md). Wire spec: [SPEC.md](SPEC.md).
 - Render performance run (turbo_rush Mosaic, R1–R10): [RENDER_PERF.md](RENDER_PERF.md).
+- Feature run 2026-12-15 report: [RUN_2026-12-15.md](RUN_2026-12-15.md).
+- New feature area docs: [PHYSICS.md](PHYSICS.md), [TEXTURES.md](TEXTURES.md),
+  [TEXT.md](TEXT.md), [AUDIO.md](AUDIO.md), [LIGHTING.md](LIGHTING.md).
+  The physics and texture detail also lives in [PHYS3D.md](PHYS3D.md) and
+  [TEXTURE.md](TEXTURE.md).
 
 Paths are relative to the repository root, `lila_engine/`.
 
@@ -157,21 +162,23 @@ To change or add an opcode: edit the spec, run `cargo build` in
 `runtime/src/vm.zig` dispatch arm and, when the tier needs it, the AOT arm
 in `compiler/src/opt/cbackend.rs`. The generated gates name a missing arm.
 
-The wire space runs `0x00`..`0xFD`. Codes `0x75`, `0x9B`..`0x9F` and
-`0xE6`..`0xEF` are unused. Slice C1 added `STR_SET`/`STR_APPEND`/
-`STR_CLEAR`/`STR_INT` at `0xF0`..`0xF3` (stack form, tier all, no
-operands, so the loader default decodes them unchanged). Slice D1 took
-`0xF4`..`0xF9` for `AUDIO_RESET`/`AUDIO_LOAD`/`AUDIO_PLAY`/`AUDIO_STOP`/
-`AUDIO_GAIN`/`AUDIO_MIX` (same stack form, tier all). Slice D2 took
-`0xFA`/`0xFB` for `AUDIO_PLAY_AT`/`AUDIO_LISTENER` (same stack form, tier
-all). Slice E1 took `0xFC`/`0xFD` for `LIGHT_RADIUS`/`SHADOW_PCSS` (stack
-form, tier all, no operands) from the fused-op range: `FUSE0` moved from
-`0xFC` to `0xFE` and `FUSE_PAIRS` shrank from 4 to 2 entries (the last two
-pairs, `I2F+PUSH_S8` and `PUSH_POOL+ADD_F`, were dropped; `0xFE`..`0xFF`
-remain the 2 fused pair ids, wire bytes below `0xFC` unchanged). Slice E2
-took `0xFE` for `SHADOW_CASTERS` (stack form, tier all, no operands):
-`FUSE0` moved `0xFE` -> `0xFF` and `FUSE_PAIRS` shrank 2 -> 1 (dropped
-`I2F+PUSH_POOL`, kept `RAND_MAX+I2F` at `0xFF`).
+The wire opcode bytes run `0x00`..`0xFE` and all 255 bytes are assigned; the
+fused-pair cache starts at `FUSE0 = 0xFF` (§4). `0x75` is `PHYS_BODY`
+(u8 selector); `0x9B`..`0x9D` are `PHYS_HIT`, `PHYS_RAY_HIT`, `PHYS_STATUS`;
+`0x9E`/`0x9F` are `PHYS_GRAVITY`/`PHYS_ADD_BODY`; `0xEA`..`0xEF` are
+`PHYS_RESET`, `PHYS_ADD_BOX`, `PHYS_ADD_SPHERE`, `PHYS_ADD_CAPSULE`,
+`PHYS_OVERLAP`, `PHYS_RAY`. Slice C1 added `STR_SET`/`STR_APPEND`/
+`STR_CLEAR`/`STR_INT` at `0xF0`..`0xF3` (stack form, tier all). Slice D1
+took `0xF4`..`0xF9` for `AUDIO_RESET`/`AUDIO_LOAD`/`AUDIO_PLAY`/
+`AUDIO_STOP`/`AUDIO_GAIN`/`AUDIO_MIX`. Slice D2 took `0xFA`/`0xFB` for
+`AUDIO_PLAY_AT`/`AUDIO_LISTENER`. Slice E1 took `0xFC`/`0xFD` for
+`LIGHT_RADIUS`/`SHADOW_PCSS`; Slice E2 took `0xFE` for `SHADOW_CASTERS`.
+`FUSE0` moved to `0xFF` and `FUSE_PAIRS` has one entry left
+(`RAND_MAX+I2F`).
+B1 texture ops reuse existing never-emitted bytes: `MESH_TILE` `0x00` and
+`TEX_SET` `0x7E`. Feature F added no opcode. Per-area detail:
+[PHYSICS.md](PHYSICS.md), [TEXTURES.md](TEXTURES.md), [TEXT.md](TEXT.md),
+[AUDIO.md](AUDIO.md), [LIGHTING.md](LIGHTING.md).
 
 ---
 
@@ -305,9 +312,9 @@ Public entry points: `resetVm` `:174`, `call_fn` `:246`, `run` `:251`,
 
 ### The decode cache and fused pairs
 
-`decodeCode` (`core.zig:1030`) copies every slot verbatim, then runs a
-peephole over 4 measured opcode pairs (`FUSE_PAIRS`, `core.zig:993`,
-`FUSE0 = 0xFC` at `core.zig:983`, lookup `fuseIndex` `:1019`). The first op
+`decodeCode` (`core.zig`) copies every slot verbatim, then runs a
+peephole over 1 measured opcode pair (`FUSE_PAIRS` has one entry,
+`FUSE0 = 0xFF`, lookup `fuseIndex`; see `core.zig`). The first op
 of a pair becomes `FUSE0 + k`; the second slot keeps its verbatim decode, so
 a jump into the middle of a pair still lands on valid code. Fused ops exist
 only in the cache. The wire bytes, the disassembler and the AOT backends
@@ -329,7 +336,11 @@ All arms are in `dispatch` unless noted.
 | Draw | `DRAW` `:2200`, `DRAW_TEXT` `:2215`, `DRAW3D` `:2063`, `DRAWQ` `:2079` |
 | Audio | `SFX` `:1698`, `MUSIC` `:1699`, `STOP_MUSIC` `:1700` |
 | Query and physics | `SPATSCAN` `:1724`, `SWEPT` `:1804`, `RAY` `:1233`, `ASTAR` `:1252`, `DIST` `:1787` |
-| 3D collision world | `PHYS_RESET` `:2191`, `PHYS_ADD_BOX` `:2192`, `PHYS_ADD_SPHERE` `:2203`, `PHYS_ADD_CAPSULE` `:2210`, `PHYS_OVERLAP` `:2220`, `PHYS_HIT` `:2227`, `PHYS_RAY` `:2233`, `PHYS_RAY_HIT` `:2243`, `PHYS_STATUS` `:2248` |
+| 3D collision world and bodies | `PHYS_RESET` 0xEA .. `PHYS_RAY` 0xEF, `PHYS_HIT` 0x9B, `PHYS_RAY_HIT` 0x9C, `PHYS_STATUS` 0x9D, `PHYS_GRAVITY` 0x9E, `PHYS_ADD_BODY` 0x9F, `PHYS_BODY` 0x75 (`runtime/src/vm.zig`, module `runtime/src/phys3d.zig`; [PHYSICS.md](PHYSICS.md)) |
+| Textured meshes | `MESH_TILE` 0x00, `TEX_SET` 0x7E (`runtime/src/vm.zig` → `lila_mesh_tile` / `lila_tex_set`; module `runtime/src/texatlas.zig` + `texraster.zig`; [TEXTURES.md](TEXTURES.md)) |
+| Runtime text | `STR_SET` 0xF0 .. `STR_INT` 0xF3 (`runtime/src/strings.zig`; [TEXT.md](TEXT.md)) |
+| Integer and spatial audio | `AUDIO_RESET` 0xF4 .. `AUDIO_MIX` 0xF9, `AUDIO_PLAY_AT` 0xFA, `AUDIO_LISTENER` 0xFB (`runtime/src/audio.zig`; [AUDIO.md](AUDIO.md)) |
+| Opt-in lighting | `LIGHT_RADIUS` 0xFC, `SHADOW_PCSS` 0xFD, `SHADOW_CASTERS` 0xFE (`runtime/src/softshadow.zig`, `present.zig`; [LIGHTING.md](LIGHTING.md)) |
 | 3D math | `CAM3` `:2037`, `PROJ3` `:2050`, `Q_MUL` `:2109`, `M4_MUL` `:2130`, `SKIN3` `:2140` |
 | Misc | `FSM_NEXT` `:1903`, `SEL` `:1929`, `SAVE` `:1716`, `KEY_EDGE` `:2347`, `NOISE1` `:1276` |
 
@@ -475,7 +486,9 @@ Both are *views*, not carves. No byte moves.
   C1, `runtime/src/strings.zig`) holds 64 strings × 49 bytes = 3,136 bytes
   (`0xC40`): each row is `[len u8][48 ASCII bytes]`, row id `s` at offset
   `s * 49`; `out_arena.SECTION_COUNT` is 8 and `engine.init` resets the
-  section to zero without touching hashed state.
+  section to zero without touching hashed state. The `.atlas` section holds
+  the B1/B2/B3 texture atlas: 512 × 512 RGBA8 (1,048,576 bytes at level 0)
+  plus 7 mip levels, 1,398,080 bytes total ([TEXTURES.md](TEXTURES.md)).
 
 `STATE.md` records why the carve is deferred: the hashed spans are split by
 code, the stream is a hash input, and no snapshot-byte gate exists yet.
@@ -491,7 +504,10 @@ back:
 - The sprite and mesh draw lists (`runtime/src/drawlist.zig`).
 - The present tail's style bins and temporal tile cache (`runtime/src/present.zig`).
 - The standalone spatial grid (`runtime/src/spatial_grid.zig`).
-- The 3D collision world (`runtime/src/phys3d.zig`; see [PHYS3D.md](PHYS3D.md)).
+- The 3D collision world (`runtime/src/phys3d.zig`; see [PHYS3D.md](PHYS3D.md) and [PHYSICS.md](PHYSICS.md)).
+- The D1/D2 audio mixer and spatial state (`runtime/src/audio.zig`; see [AUDIO.md](AUDIO.md)).
+- The PCSS shadow map and cart lighting flags (`runtime/src/softshadow.zig`; see [LIGHTING.md](LIGHTING.md)).
+- The texture atlas, mip chain and texture capture list (`runtime/src/texatlas.zig`, `runtime/src/texraster.zig`; see [TEXTURES.md](TEXTURES.md)).
 - Wide dispatch tables, locale texts and reflection names (`core.zig`).
 - The runtime string buffer (`runtime/src/strings.zig`, OutArena section
   `.strings`, 3,136 bytes; Slice C1).

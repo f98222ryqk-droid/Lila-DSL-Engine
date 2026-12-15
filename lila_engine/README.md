@@ -13,6 +13,32 @@ compiler/  (Rust)            DSL front/back-end -> .libyte bytecode
 runtime/   (Zig)             VM + Mosaic graphics (GPU-only) + audio, native + wasm
 ```
 
+## What the engine can do now (2026-12-15)
+
+The run ending at commit `8c8edc0` added six opt-in areas. Old carts emit no
+new opcode and behave exactly as before; state hashes and snapshots are
+unchanged (90/90 and 9/9).
+
+- **3D physics:** 4096 static colliders, 512 dynamic bodies, box/sphere/
+  capsule shapes, exact overlap and ray queries, 15-axis SAT box–box
+  manifolds, capsule manifolds, sequential impulse solver and a driveable car
+  demo. See [docs/PHYSICS.md](docs/PHYSICS.md) and [docs/PHYS3D.md](docs/PHYS3D.md).
+- **Textured meshes:** 512 × 512 RGBA8 atlas with 16 tiles and mips, 5-cell
+  mesh rows `[x,y,z,u,v]`, perspective UVs and nearest, bilinear, trilinear
+  and per-triangle LOD filters. See [docs/TEXTURES.md](docs/TEXTURES.md) and
+  [docs/TEXTURE.md](docs/TEXTURE.md).
+- **Dynamic text and HUD:** 64 runtime strings (48 bytes each), a 95-glyph
+  ASCII font, kerning, label scale and screen-space labels. See
+  [docs/TEXT.md](docs/TEXT.md).
+- **Audio mixing:** deterministic integer mixer with 8 samples, 32 voices,
+  pan/ramp/loop, spatial attenuation and physics-ray occlusion. See
+  [docs/AUDIO.md](docs/AUDIO.md).
+- **Soft shadows:** opt-in PCSS soft shadows and all-caster shadows for wide
+  boxes, meshes and world labels. Exact optimisation makes soft shadows cost
+  the same as hard shadows. See [docs/LIGHTING.md](docs/LIGHTING.md).
+- **Run report:** commits, demos, gates, measured numbers and known gaps are
+  in [docs/RUN_2026-12-15.md](docs/RUN_2026-12-15.md).
+
 ## What each half is
 
 ### `docs/` — the DSL definition

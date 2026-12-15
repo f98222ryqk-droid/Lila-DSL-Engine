@@ -1,5 +1,53 @@
 # Morning Summary — 2026-12-13
 
+## Run 2026-12-15 — what exists now (after F1 `8c8edc0`)
+
+Six opt-in feature areas now sit beside the original engine. Old carts emit
+no new opcode and keep the same output, state hashes and snapshots.
+
+- **3D physics (feature A).** `runtime/src/phys3d.zig`: 4096 static colliders,
+  512 dynamic bodies, exact queries and a sequential impulse solver, 15-axis
+  SAT box-box manifolds, capsule manifolds, and the A5 driveable car. Ops
+  `PHYS_RESET` 0xEA..`PHYS_RAY` 0xEF, `PHYS_HIT` 0x9B..`PHYS_ADD_BODY` 0x9F
+  and `PHYS_BODY` 0x75 (selectors 0..10). Demos `demo/phys3d*.lila`; gates
+  `test_phys3d.sh`, `test_phys3d_bodies.sh`, `test_phys3d_spin.sh`,
+  `test_phys3d_capsules.sh`, `test_phys3d_car.sh`. See [docs/PHYSICS.md](docs/PHYSICS.md).
+- **Textured meshes (feature B).** `runtime/src/texatlas.zig` and
+  `texraster.zig`: 512 × 512 RGBA8 atlas (16 tiles of 128 × 128, 8 mip
+  levels, 1,398,080 bytes in OutArena `.atlas`), 5-cell mesh rows
+  `[x,y,z,u,v]`, perspective UVs and filters 0 nearest, 1 bilinear,
+  2 trilinear, 3 per-triangle LOD. Ops `MESH_TILE` 0x00, `TEX_SET` 0x7E.
+  Demo `demo/phys3d_scene.lila`; gates `test_textured.sh`,
+  `test_textured_mips.sh`, `test_scene.sh`. See [docs/TEXTURES.md](docs/TEXTURES.md).
+- **Dynamic text and HUD (feature C).** `runtime/src/strings.zig`: 64 strings
+  × 49 bytes (max 48 bytes each) in OutArena `.strings`; ops `STR_SET` 0xF0,
+  `STR_APPEND` 0xF1, `STR_CLEAR` 0xF2, `STR_INT` 0xF3; `label_str` and the
+  95-glyph 5×7 ASCII font, `label_kern` 0x3FE7, `label_scale` 0x3FE6 (cap
+  16×), `label_screen` 0x3FE5, `UI_LABEL_STR_TF` 0x3FE8. Demos
+  `demo/phys3d_hud.lila`, `phys3d_hud_text.lila`, `phys3d_carhud.lila`; gates
+  `test_hud.sh`, `test_hud_text.sh`, `test_carhud.sh`. See [docs/TEXT.md](docs/TEXT.md).
+- **Audio (feature D).** `runtime/src/audio.zig`: 8 samples × 8,192 bytes,
+  32 voices, Q32.32 phase, Q8.8 gain, linear pan, 64-sample ramp, 44.1 kHz
+  stereo capture; ops `AUDIO_RESET` 0xF4..`AUDIO_MIX` 0xF9, plus spatial
+  `AUDIO_PLAY_AT` 0xFA and `AUDIO_LISTENER` 0xFB with physics-ray occlusion.
+  Demos `demo/audio_mixer.lila`, `audio_spatial.lila`; gates `test_audio.sh`,
+  `test_audio_spatial.sh`. See [docs/AUDIO.md](docs/AUDIO.md).
+- **Lighting (features E and F).** `runtime/src/softshadow.zig`: opt-in PCSS
+  soft shadows (`LIGHT_RADIUS` 0xFC, `SHADOW_PCSS` 0xFD) and all-caster
+  shadows (`SHADOW_CASTERS` 0xFE) for wide boxes, meshes and world labels.
+  F1 cuts the cost with exact tile marks, screen bbox culling and tap reuse;
+  soft shadows now cost the same as hard shadows and pixels stay exact.
+  Demos `demo/phys3d_softshadow.lila`, `phys3d_casters.lila`; gates
+  `test_softshadow.sh`, `test_casters.sh`. See [docs/LIGHTING.md](docs/LIGHTING.md).
+- **Run report and docs.** [docs/RUN_2026-12-15.md](docs/RUN_2026-12-15.md) lists
+  every commit, demo, gate, measured number and known gap for features A to F.
+- **Goldens unchanged.** State gate 90/90 hashes, 9/9 snapshots, no re-record.
+  Latest commit: `8c8edc0`. Build note: the state goldens use a `mem_mb=2`
+  runner config; a plain default build (`MEM_MB=8`) fails them. Unchanged
+  checkout gaps: `build_engine.sh --test` cannot run because
+  `runtime/src/test_*.zig` files are missing; `freeze_goldens.sh --check`
+  reports no manifest; this VM has no ALSA device.
+
 ## Where the engine is now
 
 At 21:50 the tree was a VM with a fixed memory layout and a state-hash gate.

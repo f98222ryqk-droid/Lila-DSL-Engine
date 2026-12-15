@@ -689,8 +689,8 @@ PCSS (`shadow_pcss(1); light_radius(0.10)`).
   11,980,136..18,378,620), delta +3,431,051 ns (+29.9%) per frame at
   320x240. The benchmark times `present.frameBinned` with PCSS map prep
   included and the same bins on both sides. The cost is real and opt-in
-  only; a cheaper version (skip lookup on tiles with no caster marks, cull
-  to the map bbox, or 8+8 taps) is proposed but not shipped.
+only; the exact cheaper version is shipped as Slice F1 below (tile marks,
+map/screen bbox cull and exact tap reuse; no tap-count change).
 
 ---
 
