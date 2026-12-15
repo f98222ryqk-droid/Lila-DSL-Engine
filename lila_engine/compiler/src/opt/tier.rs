@@ -449,6 +449,7 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
             Stmt::AudioListener(args) => {
                 for e in args { walk_expr_for_tier1(e, found); }
             }
+            Stmt::LightRadius(v) | Stmt::ShadowPcss(v) => walk_expr_for_tier1(v, found),
             Stmt::AudioLoad { id, off, len, rate, .. } => {
                 for e in [id, off, len, rate] { walk_expr_for_tier1(e, found); }
             }

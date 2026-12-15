@@ -120,6 +120,10 @@ echo "  audio ok (44100-frame stereo WAV pinned, RMS/pan/loop/ramp facts, interp
 ZIG="$ZIG" bash scripts/test_audio_spatial.sh >/tmp/audio_spatial_verify.log 2>&1 \
   || { tail -20 /tmp/audio_spatial_verify.log; die "spatial audio gate"; }
 echo "  audio_spatial ok (88200-frame WAV pinned, pan flips, attenuation curve, occlusion, interp+AOT C+LLVM+wasm byte-identical, 2 teeth, positional-vs-plain cost reported)"
+# E1: opt-in PCSS soft shadows (penumbra grows with blocker height)
+ZIG="$ZIG" bash scripts/test_softshadow.sh >/tmp/softshadow_verify.log 2>&1 \
+  || { tail -20 /tmp/softshadow_verify.log; die "soft shadow gate"; }
+echo "  softshadow ok (2 frames pinned, penumbra widths monotonic, hard path match, empty floor beaten, interp+AOT C+LLVM+wasm identical, 2 teeth, cost reported)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )

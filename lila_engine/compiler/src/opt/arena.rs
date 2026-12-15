@@ -294,6 +294,10 @@ fn walk_stmts(
                 writes.insert("audio:mixer".to_string());
                 for e in [id, off, len, rate] { walk_expr(e, ctx, params, reads); }
             }
+            Stmt::LightRadius(e) | Stmt::ShadowPcss(e) => {
+                writes.insert("gfx:softshadow".to_string());
+                walk_expr(e, ctx, params, reads);
+            }
             Stmt::StrSet(id, src) | Stmt::StrAppend(id, src) => {
                 writes.insert("str:buffer".to_string());
                 walk_expr(id, ctx, params, reads);
@@ -871,6 +875,7 @@ impl<'a> RwAnalyzer<'a> {
             | Stmt::StrSet(..) | Stmt::StrAppend(..) | Stmt::StrClear(_) | Stmt::StrInt(..)
             | Stmt::AudioReset | Stmt::AudioListener(..) | Stmt::AudioLoad { .. } | Stmt::AudioStop(..)
             | Stmt::AudioGain(..) | Stmt::AudioMix(..)
+            | Stmt::LightRadius(..) | Stmt::ShadowPcss(..)
             | Stmt::PhysReset | Stmt::PhysAddBox { .. } | Stmt::PhysAddSphere { .. }
             | Stmt::PhysAddCapsule { .. } | Stmt::PhysHit { .. } | Stmt::PhysRayHit { .. }
             | Stmt::PhysGravity { .. } | Stmt::PhysSetBodyVel { .. }

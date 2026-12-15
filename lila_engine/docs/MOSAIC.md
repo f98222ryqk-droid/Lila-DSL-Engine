@@ -603,3 +603,91 @@ and this seed never draws it (`c.y > 180`); the ramps never reach the draw
 list either. The dash pixel check that was to prove the arm failed to separate
 the plate from the bound sphere (its top face is a sliver at eye height and the
 horizon fog is white), so it is not in the gate.
+
+---
+
+## Slice E1 — opt-in PCSS soft shadows (2026-12-15)
+
+The Mosaic display tail (`runtime/src/present.zig`) now has an opt-in
+percentage-closer soft-shadow (PCSS) path in `runtime/src/softshadow.zig`.
+It is additive: old carts set neither opcode and keep the legacy
+`Style.light_ang = 0.075` closed-form path and all 90 state hashes / 9
+snapshots unchanged. Two cart opcodes come from `spec/render_spec.toml`
+(generated artifacts rebuilt, never hand-edited):
+
+- `LIGHT_RADIUS` 0xFC pops radius in Q24.8 radians raw; default 0 means a
+  hard shadow. An explicit 0 uses the exact `light_ang -> 0+` limit branch
+  of the existing closed-form shadow law (added in `lightVisCRow` /
+  `shadowAoCRow`), so a hard frame is byte-identical to the non-PCSS hard
+  path.
+- `SHADOW_PCSS` 0xFD pops on/off (0/1); the runner `--soft-shadows` flag is
+  the other opt-in. The 0x00..0xFB wire range was full, so 0xFC/0xFD were
+  taken from the fused-op range: `FUSE0` moved 0xFC -> 0xFE and
+  `FUSE_PAIRS` shrank 4 -> 2 (the last two pairs `I2F+PUSH_S8` and
+  `PUSH_POOL+ADD_F` were cut; bytes below 0xFC are unchanged). Shared
+  `lila_light_radius` / `lila_shadow_pcss` leaves serve interp/AOT C/LLVM/
+  wasm. Generated WGSL still passes naga in `render_gate.sh --strict`.
+
+### Map and lookup (exact counts, kernel, rounding)
+
+- Map: fixed 256x256, 16 texels per world unit (16-world side, window
+  centred on the admitted caster bounding box in light space). Light space
+  basis: `axis = -normalize(light_dir)`, orthonormal `u = normalize(cross(
+  axis, up))`, `v = cross(axis, u)`. All map/lookup maths is Q16.16 integer
+  (`toQ16` truncates toward zero after `x*65536`, NaN -> 0; `roundQ16`
+  rounds nearest half-away-from-zero; map coords floor by `>>16`).
+- Casters: bounded spheres `r <= 4` (glow never casts; planes/large
+  receivers skipped), projected as a disc in `(u,v)` with depth
+  `center.axis - radius/2` (nearest depth wins, ties keep lower id; the
+  map stores the prim id tag and the receiver skips its own id).
+- Receiver depth: `pd = dot(p, axis) - 5243` (0.08 world bias, Q16.16).
+- Blocker search: **16 taps** — `PATTERN[0] = (0,0)` plus 15 Vogel-disc
+  points quantised to Q8.8, fixed seed phase 0x5EED1234; per pixel the
+  pattern is rotated by `rot = hash(x,y,0x5EED1234) & 3` quarter turns
+  (integer hash, deterministic across tiers). Search radius
+  `search_tex = clamp(alpha_rad * 32, 1, 12)` texels Q16.16. Tap offset =
+  `center + roundQ16(offset_q8 * search_q >> 8)` texels, nearest texel;
+  outside / empty / same receiver id = lit. A tap is a blocker iff
+  `map_depth < pd` (strict); blocker depth is the arithmetic floor
+  `@divFloor(sum, count)` (i64). No blocker -> visibility 1.
+- Penumbra estimate: `pen_tex = clamp(((pd - bd) * alpha_q16) >> 12, 0,
+  20 texels)` Q16.16; the radius grows with blocker distance (the >>12
+  combines the Q16.16 divide and the 16 texels/world scale).
+- Filtered compare: **16 taps** (same seeded Vogel pattern and rotation)
+  inside `pen_tex`: offset = `center + roundQ16(offset_q8 * pen_q >> 8)`,
+  nearest texel; outside / empty / same receiver id or `pd <= depth` is
+  lit, otherwise shadowed. Visibility = `lit_count / 16` (equal weights).
+
+### Demo, gate and measured numbers
+
+`demo/phys3d_softshadow.lila` (320x240): ground plane plus three boxes at
+heights 0.9 / 1.9 / 2.9 above the ground, z staggered 10.86 / 10.16 / 9.45
+so all three ground shadows cross row 176 at x~100/161/213. Frames 1..60
+render hard (`shadow_pcss(0); light_radius(0.0)`), frames 61..120 render
+PCSS (`shadow_pcss(1); light_radius(0.10)`).
+
+`scripts/test_softshadow.sh` + `scripts/check_softshadow.py` +
+`scripts/wasm_softshadow_frame.mjs` pin frame 60 (PPM FNV
+`0x63C61823219785D0`, state `0xFA7E7C2885BE1431`) and frame 120 (PPM FNV
+`0x5152D4428408E7B3`, state `0xB565DFFAF1F36B29`), and assert:
+
+- row 176 left transition width (10%..85% of local shadow depth): hard
+  0.77 / 0.75 / 0.75 px (low/mid/high blockers) vs soft 2.34 < 5.39 < 7.71
+  px — strictly monotonic with blocker height;
+- hard frame byte-identical to the existing non-PCSS hard path (forced
+  `--soft-shadows` with radius 0 fallback);
+- soft-vs-hard changed 1,136 / 76,800 pixels (472 > 2 LSB shadow, 664 at
+  1 LSB AO-bin tail), above the empty-scene (ground-only) control floor of
+  0 changed pixels (empty hard == empty soft);
+- interp / AOT C / LLVM PPMs byte-identical, and wasm present-tail FNV and
+  abi state equal native (`lila_present_frame`);
+- teeth `--corrupt-softshadow-penumbra` (constant 4-texel penumbra) and
+  `--corrupt-softshadow-blocker` (centre-only 1-tap blocker search) print
+  `SABOTAGE softshadow-penumbra|blocker landed` then fail the checker;
+- cost leg `--softshadow-bench`, 9 interleaved runs: hard median 11,467,826
+  ns (spread 8,013,835..14,112,657), soft median 14,898,877 ns (spread
+  11,980,136..18,378,620), delta +3,431,051 ns (+29.9%) per frame at
+  320x240. The benchmark times `present.frameBinned` with PCSS map prep
+  included and the same bins on both sides. The cost is real and opt-in
+  only; a cheaper version (skip lookup on tiles with no caster marks, cull
+  to the map bbox, or 8+8 taps) is proposed but not shipped.

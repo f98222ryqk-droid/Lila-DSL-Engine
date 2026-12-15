@@ -473,8 +473,7 @@ inline fn stepFast() void {
         // (a2, b2) — packed by decodeCode's peephole. Order = FUSE_PAIRS.
         c.FUSE0 + 0 => { hRandMax(); hI2F(); st().pc = next + 1; return; },
         c.FUSE0 + 1 => { hI2F(); hPushPool(di.c); st().pc = next + 1; return; },
-        c.FUSE0 + 2 => { hI2F(); hPushS8(di.c); st().pc = next + 1; return; },
-        c.FUSE0 + 3 => { hPushPool(di.a); hAdd(); st().pc = next + 1; return; },
+        // E1 cut pairs 2/3 to free 0xFC/0xFD for LIGHT_RADIUS/SHADOW_PCSS.
 
 
         // dispatch owns st().pc completely: its fall-through tail stores
@@ -857,6 +856,14 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const py = pop();
             const px = pop();
             aot_bridge.lila_audio_listener(px, py, pz, fx, fy, fz, rx, ry, rz);
+        },
+        c.OP_LIGHT_RADIUS => {
+            const raw = pop();
+            aot_bridge.lila_light_radius(raw);
+        },
+        c.OP_SHADOW_PCSS => {
+            const on = pop();
+            aot_bridge.lila_shadow_pcss(on);
         },
         c.OP_PUSH_S8 => hPushS8(a),
         c.OP_PUSH_POOL => hPushPool(a),

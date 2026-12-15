@@ -1681,6 +1681,29 @@ form  = ["none", "none", "none"]
 tier  = "all"
 
 # -----------------------------------------------------------------------------
+# Slice E1 — opt-in PCSS soft shadows. The wire's 0x00..0xFB range is full;
+# 0xFC and 0xFD are taken from the fused-op range (FUSE0 moves 0xFC -> 0xFE
+# and the last two fused pairs are cut, leaving 0xFE..0xFF for 2 pairs).
+#   LIGHT_RADIUS pops radius (Q24.8 radians raw; fixed literal raw or int);
+#                default 0 = hard shadow. Applied to the present Style's
+#                light_ang and PCSS light radius (module state, outside c.mem).
+#   SHADOW_PCSS  pops on/off (0/1): opt-in PCSS flag for the cart (the runner
+#                --soft-shadows flag is the other opt-in). Old carts do not
+#                emit either opcode and stay byte-identical.
+# -----------------------------------------------------------------------------
+[[opcode]]
+name  = "LIGHT_RADIUS"
+code  = 0xFC
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "SHADOW_PCSS"
+code  = 0xFD
+form  = ["none", "none", "none"]
+tier  = "all"
+
+# -----------------------------------------------------------------------------
 # [[primitive]] — the render primitive vocabulary (`render #n { prim <kind>
 # <slot> (<cap>); }`). `id` is the ABI-8 wire byte: it MUST equal the
 # discriminant of mosaic.zig's `Kind` member named by `zig_kind` — the Zig

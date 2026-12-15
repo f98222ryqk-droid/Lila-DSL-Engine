@@ -938,6 +938,13 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             }
             Ok(())
         }
+        Stmt::LightRadius(v) | Stmt::ShadowPcss(v) => {
+            let vt = expr_type(v, &env.locals, f, r)?;
+            if !matches!(vt, VT::Fixed | VT::Int) {
+                return Err(format!("line {}: light_radius/shadow_pcss must be fixed or int, got {:?}", crate::diag::cur_pos(), vt));
+            }
+            Ok(())
+        }
         Stmt::AudioLoad { id, src, off, len, rate } => {
             check_num_arg(id, env, f, r, "audio_load id")?;
             if !r.arr_index.contains_key(&(GLOBAL_ENT, src.clone())) {

@@ -820,6 +820,15 @@ pub export fn lila_audio_listener(px: i32, py: i32, pz: i32, fx: i32, fy: i32, f
     @import("audio.zig").d2SetListener(px, py, pz, fx, fy, fz, rx, ry, rz);
 }
 
+/// Slice E1: soft-shadow config leaves (module state outside c.mem).
+pub export fn lila_light_radius(raw: i32) void {
+    @import("softshadow.zig").setLightRadiusRaw(raw);
+}
+
+pub export fn lila_shadow_pcss(on: i32) void {
+    @import("softshadow.zig").setPcss(on);
+}
+
 pub export fn lila_phys_add_box(cx: i32, cy: i32, cz: i32, hx: i32, hy: i32, hz: i32, q: i32, qoff: i32) void {
     const phys = @import("phys3d.zig");
     const r = physReadRotor(q, qoff) orelse {

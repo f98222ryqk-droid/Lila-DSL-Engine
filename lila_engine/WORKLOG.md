@@ -5854,3 +5854,80 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   test_wasm_diff ALL GREEN (29 checks, 19 carts, 570 chain samples + movie).
   Known gaps unchanged: missing `runtime/src/test_*.zig` and
   `freeze_goldens.sh --check` no manifest.
+
+## Slice E1 — opt-in PCSS soft shadows (2026-12-15)
+
+- Additive only. New module `runtime/src/softshadow.zig` (fixed-point
+  PCSS map/lookup, module state outside `c.mem`) plus `present.Style`
+  fields `pcss=false`, `light_radius_q=0` and dispatch in
+  `frame`/`frameBinned`/`frameFused`/`presentPixelFused`. Old carts emit
+  neither opcode and keep `light_ang=0.075`/legacy pixels bit-identical;
+  `light_radius(0)` takes the exact `light_ang==0` limit branch of the
+  existing closed-form hard shadow law. No mesh arm / physics solver /
+  text / texture / audio code changed.
+- Opcodes through `spec/render_spec.toml` (generated files rebuilt, never
+  hand-edited): `LIGHT_RADIUS` 0xFC (Q24.8 radians raw; default 0 = hard)
+  and `SHADOW_PCSS` 0xFD (on/off). Wire space nearly full: moved `FUSE0`
+  0xFC -> 0xFE and cut `FUSE_PAIRS` 4 -> 2 (dropped `I2F+PUSH_S8` and
+  `PUSH_POOL+ADD_F`); bytes below 0xFC unchanged. Compiler AST/parser/
+  scope/synth/checker/codegen/opt-arena/tier/collide arms, AOT C/LLVM
+  emitters, bridge leaves `lila_light_radius` / `lila_shadow_pcss`,
+  header declarations and VM dispatch added; wasm gets
+  `lila_present_frame` for the present-tail frame. Runner flags
+  `--soft-shadows`, `--softshadow-bench`,
+  `--corrupt-softshadow-penumbra`, `--corrupt-softshadow-blocker`.
+- PCSS map/lookup exact: fixed 256x256 map, 16 texels/world, window
+  centred on admitted caster bbox; Q16.16 i64/i32 arithmetic (f32 -> Q16
+  trunc toward zero after *65536, NaN -> 0; `roundQ16` nearest half away
+  from zero; map coords floor `>>16`). Casters are sphere bounds (`r <= 4`;
+  glow excluded); disc raster writes nearest depth
+  `center.axis - radius/2` (ties lower id; map tag skips receiver id).
+  Receiver `pd = dot(p,axis) - 5243` (0.08 bias). Blocker search: 16 taps
+  (centre + 15 fixed-seed Vogel points Q8.8, seed phase 0x5EED1234,
+  per-pixel quarter-turn rotation from integer hash) inside
+  `search_tex = clamp(alpha_rad*32, 1, 12)` texels, offsets
+  `roundQ16(off_q8*search_q >> 8)` nearest texel; blocker iff
+  `map_depth < pd`; outside/empty/same id lit; blocker depth = floor
+  `@divFloor(sum,count)`; no blocker => vis 1. Penumbra
+  `pen_tex = clamp(((pd-bd)*alpha_q16)>>12, 0, 20 texels)` (width grows
+  with blocker distance). Filter: 16 taps same pattern inside `pen_tex`,
+  `roundQ16(off_q8*pen_q >> 8)` nearest texel; lit if outside/empty/same
+  id or `pd <= depth`; visibility = `lit_count/16`. Deterministic across
+  interp/AOT C/LLVM/wasm.
+- Demo `demo/phys3d_softshadow.lila` (320x240): ground plane + boxes at
+  heights 0.9 / 1.9 / 2.9 above ground, z staggered 10.86 / 10.16 / 9.45
+  so their ground shadows all cross scanline row 176 at x~100/161/213;
+  frames 1..60 hard (`shadow_pcss(0); light_radius(0.0)`), frames 61..120
+  PCSS (`shadow_pcss(1); light_radius(0.10)` Q24.8 raw 26).
+- Gate `scripts/test_softshadow.sh` + `scripts/check_softshadow.py` +
+  `scripts/wasm_softshadow_frame.mjs` pins frame 60 PPM FNV
+  `0x63C61823219785D0` state `0xFA7E7C2885BE1431` and frame 120 PPM FNV
+  `0x5152D4428408E7B3` state `0xB565DFFAF1F36B29`. Measured facts:
+  row 176 left transition width (10%..85% depth) hard low/mid/high
+  0.77/0.75/0.75 px; soft 2.34 < 5.39 < 7.71 px (strictly monotonic);
+  hard frame byte-identical to forced `--soft-shadows` radius-0 fallback;
+  soft-vs-hard changed 1,136/76,800 px (472 > 2 LSB shadow, 664 at 1 LSB
+  AO-bin tail) > empty-scene control floor 0 (empty hard == empty soft);
+  interp/AOT C/LLVM PPM byte-identical and wasm present-tail FNV/state
+  equal native. Teeth print `SABOTAGE softshadow-penumbra|blocker landed`
+  then checker rejects: penumbra constant-4-texel tooth fails width fact
+  (no lit->dark crossing) and pin; blocker centre-only 1-tap tooth fails
+  changed-pixel fact (903 total / 239 >2 LSB) and pin.
+- Measured cost (`--softshadow-bench`, 9 interleaved runs, final gate):
+  hard median 11,467,826 ns (spread 8,013,835..14,112,657 ns), soft median
+  14,898,877 ns (11,980,136..18,378,620 ns), delta +3,431,051 ns (+29.9%)
+  per frame at 320x240; times `present.frameBinned` with PCSS map prep
+  included and the same bins on both sides (bin build outside). Cost is
+  opt-in only; not hidden: a cheaper version is proposed (skip lookup on
+  tiles with no caster marks, cull to map bbox, or 8+8 taps) but not
+  shipped because this slice keeps exact 16+16 taps as specified.
+- Final gates: cargo test --release PASS; state gate 90/90 + 9/9
+  unchanged (no re-record); fp rules PASS; render_gate --strict ALL GREEN
+  (26/26 mosaic analytic legs, no text assertion edited;
+  build/render_gate path comments restored); test_hud/test_hud_text/
+  test_carhud/test_audio/test_audio_spatial PASS unchanged;
+  test_softshadow PASS; run_diff --all PASS 45 FAIL 0; test_wasm_diff ALL
+  GREEN (30 checks, 20 carts, 600 chain samples + movie). Known checkout
+  gaps unchanged: `build_engine.sh --test` needs missing
+  `runtime/src/test_*.zig`; `freeze_goldens.sh --check` no manifest; no
+  ALSA on VM.

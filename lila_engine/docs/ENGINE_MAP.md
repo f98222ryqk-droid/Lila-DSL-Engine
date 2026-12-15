@@ -157,17 +157,18 @@ To change or add an opcode: edit the spec, run `cargo build` in
 `runtime/src/vm.zig` dispatch arm and, when the tier needs it, the AOT arm
 in `compiler/src/opt/cbackend.rs`. The generated gates name a missing arm.
 
-The wire space runs `0x00`..`0xFB`. Codes `0x75`, `0x9B`..`0x9F` and
+The wire space runs `0x00`..`0xFD`. Codes `0x75`, `0x9B`..`0x9F` and
 `0xE6`..`0xEF` are unused. Slice C1 added `STR_SET`/`STR_APPEND`/
 `STR_CLEAR`/`STR_INT` at `0xF0`..`0xF3` (stack form, tier all, no
 operands, so the loader default decodes them unchanged). Slice D1 took
 `0xF4`..`0xF9` for `AUDIO_RESET`/`AUDIO_LOAD`/`AUDIO_PLAY`/`AUDIO_STOP`/
 `AUDIO_GAIN`/`AUDIO_MIX` (same stack form, tier all). Slice D2 took
 `0xFA`/`0xFB` for `AUDIO_PLAY_AT`/`AUDIO_LISTENER` (same stack form, tier
-all). `0xFC`..`0xFF` belong to the interpreter's private fused pair ops
-and never appear in a cart: `FUSE0` moved from `0xFA` to `0xFC` and
-`FUSE_PAIRS` shrank from 6 to 4 entries (the last two pairs were dropped;
-wire bytes below `0xFC` are unchanged).
+all). Slice E1 took `0xFC`/`0xFD` for `LIGHT_RADIUS`/`SHADOW_PCSS` (stack
+form, tier all, no operands) from the fused-op range: `FUSE0` moved from
+`0xFC` to `0xFE` and `FUSE_PAIRS` shrank from 4 to 2 entries (the last two
+pairs, `I2F+PUSH_S8` and `PUSH_POOL+ADD_F`, were dropped; `0xFE`..`0xFF`
+remain the 2 fused pair ids, wire bytes below `0xFC` unchanged).
 
 ---
 
@@ -687,6 +688,27 @@ then for each UI entity:
   state `0x7B844D212082482B`; balance flips at frames 32 and 70/71, curve
   error 0, occluded quieter 119/119; positional vs plain cost +25.3 us/s
   (~+2.8%, medians 925.9 vs 900.6 us/s over 9 runs).
+- Slice E1 (`demo/phys3d_softshadow.lila`, `scripts/test_softshadow.sh` /
+  `scripts/check_softshadow.py` / `scripts/wasm_softshadow_frame.mjs`) adds
+  opt-in PCSS soft shadows in `runtime/src/softshadow.zig` (fixed-point
+  shadow map + 16-tap blocker search + varying-radius 16-tap filtered
+  compare) and the Mosaic display tail (`present.Style.pcss`,
+  `light_radius_q`; unchanged default `pcss=false`, `light_ang=0.075`).
+  `LIGHT_RADIUS` 0xFC sets the light radius in Q24.8 radians (0 = hard
+  shadow via the existing closed-form `light_ang==0` limit); `SHADOW_PCSS`
+  0xFD opts in (runner `--soft-shadows` is the other opt-in). All opcodes
+  go through `spec/render_spec.toml` with shared `lila_light_radius` /
+  `lila_shadow_pcss` bridge leaves in interp/AOT C/LLVM/wasm;
+  `lila_present_frame` exports the wasm present tail. Pins: frame 60 PPM
+  FNV `0x63C61823219785D0` / state `0xFA7E7C2885BE1431`; frame 120 FNV
+  `0x5152D4428408E7B3` / state `0xB565DFFAF1F36B29`. Measured: row 176
+  penumbra transition widths hard 0.77/0.75/0.75 px vs soft 2.34 < 5.39 <
+  7.71 px (low/mid/high); soft-vs-hard changed 1,136 px (472 > 2 LSB, 664
+  at 1 LSB bin tail), empty-scene floor 0; cost hard median 11,467,826 ns
+  (spread 8,013,835..14,112,657) vs soft 14,898,877 ns (11,980,136..
+  18,378,620), +3,431,051 ns (+29.9%) over 9 runs at 320x240. Two teeth:
+  `--corrupt-softshadow-penumbra` (constant 4-texel penumbra) and
+  `--corrupt-softshadow-blocker` (centre-only blocker search).
 - Slice C3 (`demo/phys3d_carhud.lila`, `scripts/test_carhud.sh` /
   `scripts/check_carhud_fb.py`) puts the label system on the moving A5
   car scene: three `label_screen: true` HUD lines (`Speed NNN` from body

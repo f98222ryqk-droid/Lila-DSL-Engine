@@ -49,6 +49,8 @@ const pak = @import("pak.zig"); // v49: the .lilapak plane (P26.1)
 const drawlist = @import("drawlist.zig"); // v37: the P25 GPU instance feed
 const mplane = @import("lila_mosaic.zig"); // v74: the MOSAIC analytic feed (ABI 8 twins)
 const mosaic = @import("mosaic.zig"); // v74: the ABI-stable row types the twins serve
+const present = @import("present.zig"); // E1: the present tail (the same frame the runner's --ppm writes)
+const softshadow = @import("softshadow.zig"); // E1: the cart's PCSS/light-radius config
 
 var blob_store: [256 * 1024]u8 = undefined;
 /// v37: one instance's expansion scratch (the engine-provided host buffer —
@@ -890,6 +892,74 @@ export fn lila_mosaic_error_name(code: i32, out: i32, cap: u32) i32 {
     const o_off: usize = @intCast(@as(u32, @bitCast(out)));
     const dst = @as([*]u8, @ptrFromInt(o_off))[0..cap];
     return mplane.errorName(code, dst);
+}
+
+// ---------------- Slice E1: present-tail frame in the wasm tier ----------------
+// Render the last frame's Mosaic plane through the SAME present.frameBinned
+// law the runner's --ppm uses, into host linear memory. The caller provides
+// two linear buffers: `hits` (w*h*40 B; scratch, overwritten) and `out_rgba`
+// (w*h*4 B; the framebuffer, same RGBA bytes the runner converts to P6).
+// Returns 0 on success, or a negative named code:
+//   -1 no mosaic frame; -2 bad dimensions; -3 bins flat overflow.
+var present_flat: [16384]u16 align(4) = undefined;
+
+export fn lila_present_frame(hits_ptr: i32, out_ptr: i32, w: u32, h: u32) i32 {
+    if (w == 0 or h == 0) return -2;
+    const cold_p = mplane.coldPtr() orelse return -1;
+    const prep_p = mplane.prepPtr() orelse return -1;
+    const n = mplane.count();
+    const cold = cold_p[0..n];
+    const prep = prep_p[0..n];
+    const hits_off: usize = @intCast(@as(u32, @bitCast(hits_ptr)));
+    const hits: [*]mosaic.Hit = @ptrCast(@alignCast(@as([*]u8, @ptrFromInt(hits_off))));
+    const out_off: usize = @intCast(@as(u32, @bitCast(out_ptr)));
+    const out: []u8 = @as([*]u8, @ptrFromInt(out_off))[0 .. @as(usize, w) * h * 4];
+    @memset(hits[0 .. @as(usize, w) * h], .{});
+    var tx0: u32 = 0;
+    var ty0: u32 = 0;
+    mplane.tiles(&tx0, &ty0);
+    var ty: u32 = 0;
+    while (ty < ty0) : (ty += 1) {
+        var tx: u32 = 0;
+        while (tx < tx0) : (tx += 1) {
+            var tile: [1024]mosaic.Hit = undefined;
+            const rows = mplane.renderTile(tx, ty, &tile, 1024, null);
+            if (rows > 0) {
+                const px0 = tx * 32;
+                const py0 = ty * 32;
+                const npx = @min(@as(u32, 32), w - px0);
+                const npy = @min(@as(u32, 32), h - py0);
+                var r: u32 = 0;
+                while (r < npy) : (r += 1) {
+                    var cc: u32 = 0;
+                    while (cc < npx) : (cc += 1) {
+                        hits[(py0 + r) * w + (px0 + cc)] = tile[r * npx + cc];
+                    }
+                }
+            }
+        }
+    }
+    const cam = mosaic.Camera{ .w = w, .h = h, .ut = 1.0, .vt = @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(w)) };
+    var st = present.defaults();
+    const eff_pcss = softshadow.cart_pcss;
+    if (eff_pcss or softshadow.saw_radius_op) {
+        st.pcss = eff_pcss;
+        if (softshadow.saw_radius_op) {
+            st.light_radius_q = softshadow.cart_radius_raw;
+            st.light_ang = @as(f32, @floatFromInt(softshadow.cart_radius_raw)) / 256.0;
+        } else {
+            st.light_radius_q = 0;
+            st.light_ang = 0.0;
+        }
+    }
+    const bins_u = present.buildStyleBinsScratch(present_flat[0..], cold, prep, &cam, &st);
+    switch (bins_u) {
+        .ok => |bins| {
+            present.frameBinned(hits[0 .. @as(usize, w) * h], cold, prep, &cam, &st, &bins, out[0 .. @as(usize, w) * h * 4]);
+            return 0;
+        },
+        .need_flat => return -3,
+    }
 }
 
 // ---------------- v37: the atlas-surface pin (engine-side) ----------------

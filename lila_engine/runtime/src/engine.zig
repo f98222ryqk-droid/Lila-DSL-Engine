@@ -85,6 +85,7 @@ pub fn init(blob: []const u8) i32 {
     c.cart_hash = c.fnv1a64(blob);
     bridge.imageChanged(c.cart_hash);
     @import("phys3d.zig").reset();
+    @import("softshadow.zig").resetCart();
     vm.resetVm();
     render.streamReset();
     // (v78: the analytic plane's wipe rides INSIDE loader.load — the ring
@@ -828,6 +829,7 @@ pub fn hotSwap(blob: []const u8) bool {
     // schema changed: full re-init — a cart start begins with an empty
     // 3D collision world (same contract as engine.init)
     @import("phys3d.zig").reset();
+    @import("softshadow.zig").resetCart();
     rememberSchema();
     var i: u32 = 0;
     while (i < c.n_fns) : (i += 1) {

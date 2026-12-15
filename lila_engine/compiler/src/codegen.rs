@@ -1062,6 +1062,17 @@ impl<'a> Gen<'a> {
                 self.instrs.push(Instr::new(OP_AUDIO_LISTENER));
                 Ok(())
             }
+            Stmt::LightRadius(v) => {
+                // E1: raw Q24.8 radians cell (fixed literal 0.25 = 64).
+                self.gen_expr(v, env, f, refs)?;
+                self.instrs.push(Instr::new(OP_LIGHT_RADIUS));
+                Ok(())
+            }
+            Stmt::ShadowPcss(v) => {
+                self.gen_expr(v, env, f, refs)?;
+                self.instrs.push(Instr::new(OP_SHADOW_PCSS));
+                Ok(())
+            }
             Stmt::AudioLoad { id, src, off, len, rate } => {
                 let sid = *self.arrs.get(&(GLOBAL_ENT, src.clone()))
                     .ok_or_else(|| crate::diag::internal(&format!("audio source array {} missing", src)))?;

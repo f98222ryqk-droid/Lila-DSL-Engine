@@ -58,6 +58,7 @@
 
 const std = @import("std");
 const mosaic = @import("mosaic.zig");
+const softshadow = @import("softshadow.zig");
 
 pub const PRESENT_VERSION: u32 = 1;
 
@@ -107,6 +108,13 @@ pub const Style = struct {
     // the penumbra width knob (0.05 rad ~ 3 degrees, a soft sun)
     shadows: bool = true,
     light_ang: f32 = 0.075,
+    // Slice E1 — opt-in PCSS soft shadows (default OFF: old carts and old
+    // pixels are untouched). `pcss` is the runner/opcode opt-in flag; the
+    // light size is Q24.8 radians raw (0 = hard shadow, the existing hard
+    // branch of the closed-form law). Only the runner/opcode config sets
+    // these; the PCSS lookup itself is fixed-point in softshadow.zig.
+    pcss: bool = false,
+    light_radius_q: i32 = 0,
 
     // glow-as-light: the additive glow prims ALSO contribute a local
     // diffuse fill (inverse-square-softened, the receiver's albedo as
@@ -852,6 +860,25 @@ fn bakeWalkRowsNow(cold: []const mosaic.ColdRow, prep: []const mosaic.Prep, du: 
 /// to the all-prim walk for every admitted candidate; the brute path
 /// passes the identity list). The list's members are the ONLY rows
 /// touched: O(len(cand)) instead of O(n_prims).
+/// Slice E1: build the opt-in PCSS map from the baked occluder rows.
+/// Returns false when PCSS is off/radius 0 or no caster entered the map;
+/// the caller then runs the exact legacy path (unchanged bits).
+fn pcssPrepare(st: *const Style, occl: []const OcclRow) bool {
+    @setFloatMode(.strict);
+    if (!(st.pcss and st.light_radius_q > 0)) return false;
+    softshadow.clear(st.light_dir);
+    for (occl, 0..) |*row, i| {
+        if (row.glow != 0) continue;
+        var rr = row.r;
+        if (row.skel != 0) {
+            const half = 0.5 * @abs(row.z1 - row.z0);
+            rr = @sqrt(row.r * row.r + half * half);
+        }
+        _ = softshadow.addCaster(row.cx, row.cy, row.cz, rr, @intCast(i));
+    }
+    return softshadow.finish();
+}
+
 fn lightVisC(
     cold: []const mosaic.ColdRow,
     prep: []const mosaic.Prep,
@@ -904,13 +931,25 @@ fn lightVisCRow(
         const w2 = wx * wx + wy * wy + wz * wz;
         const ip2 = w2 - tca * tca;
         const beta = sph[3] / tca;
-        const reach = beta + light_ang;
-        if (ip2 > reach * reach * tca * tca) continue; // outside light+penumbra
-        const ip = @sqrt(@max(ip2, 0.0));
-        const gamma = ip / tca;
-        var occ = (light_ang + beta - gamma) / two_a;
-        occ = @min(@max(occ, 0.0), 1.0);
-        vis *= 1.0 - occ;
+        if (light_ang > 0.0) {
+            const reach = beta + light_ang;
+            if (ip2 > reach * reach * tca * tca) continue; // outside light+penumbra
+            const ip = @sqrt(@max(ip2, 0.0));
+            const gamma = ip / tca;
+            var occ = (light_ang + beta - gamma) / two_a;
+            occ = @min(@max(occ, 0.0), 1.0);
+            vis *= 1.0 - occ;
+        } else if (light_ang == 0.0) {
+            // E1 hard shadow: the exact light_ang -> 0+ limit of the same
+            // law (beta > gamma -> occ 1, else 0); old carts never hit this
+            // branch because their default light_ang is 0.075.
+            if (ip2 > beta * beta * tca * tca) continue;
+            const ip = @sqrt(@max(ip2, 0.0));
+            const gamma = ip / tca;
+            if (beta > gamma) vis = 0.0;
+        } else {
+            continue;
+        }
     }
     return vis;
 }
@@ -1136,6 +1175,7 @@ pub fn frame(
     }
     const occl_rows: []const OcclRow = if (rows_ok) walk_occl[0..n_ids] else &[_]OcclRow{};
     const light_rows: []const LightRow = if (rows_ok) walk_light[0..n_ids] else &[_]LightRow{};
+    const pcss_on = pcssPrepare(st, occl_rows);
 
     var y: u32 = 0;
     while (y < h) : (y += 1) {
@@ -1183,7 +1223,11 @@ pub fn frame(
                 var fill = [3]f32{ 0, 0, 0 };
                 var ao: f32 = 0.0;
                 if (st.shadows and full_prep) {
-                    vis = if (occl_rows.len > 0) lightVisCRow(cold, prep, occl_rows, cand, hp.id, rx, ry, rz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.light_ang) else lightVisC(cold, prep, cand, hp.id, rx, ry, rz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.light_ang);
+                    if (pcss_on) {
+                        vis = softshadow.lookup(rx, ry, rz, hp.id, st.light_radius_q, x, y);
+                    } else {
+                        vis = if (occl_rows.len > 0) lightVisCRow(cold, prep, occl_rows, cand, hp.id, rx, ry, rz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.light_ang) else lightVisC(cold, prep, cand, hp.id, rx, ry, rz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.light_ang);
+                    }
                 }
                 if (st.glow_light > 0.0 and full_prep) {
                     fill = if (light_rows.len > 0) glowFillCRow(cold, prep, light_rows, cand, rx, ry, rz, st.glow_light) else glowFillC(cold, prep, cand, rx, ry, rz, st.glow_light);
@@ -1940,6 +1984,7 @@ pub fn frameBinned(
     }
     const occl_rows: []const OcclRow = if (rows_ok) walk_occl[0..n_rows] else &[_]OcclRow{};
     const light_rows: []const LightRow = if (rows_ok) walk_light[0..n_rows] else &[_]LightRow{};
+    const pcss_on = pcssPrepare(st, occl_rows);
 
     // the tile-blocked walk (the lists fetch ONCE per tile; the pixels
     // are pure functions of the Hit plane, so the order is free)
@@ -1996,7 +2041,11 @@ pub fn frameBinned(
                         var fill = [3]f32{ 0, 0, 0 };
                         var ao: f32 = 0.0;
                         if (st.shadows and full_prep) {
-                            vis = if (occl_rows.len > 0) lightVisCRow(cold, prep, occl_rows, ccand, hp.id, rx, ry, rz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.light_ang) else lightVisC(cold, prep, ccand, hp.id, rx, ry, rz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.light_ang);
+                            if (pcss_on) {
+                                vis = softshadow.lookup(rx, ry, rz, hp.id, st.light_radius_q, x, y);
+                            } else {
+                                vis = if (occl_rows.len > 0) lightVisCRow(cold, prep, occl_rows, ccand, hp.id, rx, ry, rz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.light_ang) else lightVisC(cold, prep, ccand, hp.id, rx, ry, rz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.light_ang);
+                            }
                         }
                         if (st.glow_light > 0.0 and full_prep) {
                             fill = if (light_rows.len > 0) glowFillCRow(cold, prep, light_rows, lcand, rx, ry, rz, st.glow_light) else glowFillC(cold, prep, lcand, rx, ry, rz, st.glow_light);
@@ -3121,13 +3170,21 @@ fn shadowAoCRow(
             if (tca > 0.02) {
                 const ip2 = d2 - tca * tca;
                 const beta = sph[3] / tca;
-                const reach = beta + light_ang;
-                if (ip2 <= reach * reach * tca * tca) {
-                    const ip = @sqrt(@max(ip2, 0.0));
-                    const gamma = ip / tca;
-                    var occ = (light_ang + beta - gamma) / two_a;
-                    occ = @min(@max(occ, 0.0), 1.0);
-                    vis *= 1.0 - occ;
+                if (light_ang > 0.0) {
+                    const reach = beta + light_ang;
+                    if (ip2 <= reach * reach * tca * tca) {
+                        const ip = @sqrt(@max(ip2, 0.0));
+                        const gamma = ip / tca;
+                        var occ = (light_ang + beta - gamma) / two_a;
+                        occ = @min(@max(occ, 0.0), 1.0);
+                        vis *= 1.0 - occ;
+                    }
+                } else if (light_ang == 0.0) {
+                    if (ip2 <= beta * beta * tca * tca) {
+                        const ip = @sqrt(@max(ip2, 0.0));
+                        const gamma = ip / tca;
+                        if (beta > gamma) vis = 0.0;
+                    }
                 }
             }
         }
@@ -4046,6 +4103,7 @@ fn frameFusedCore(
     }
     const occl_rows: []const OcclRow = if (rows_ok) walk_occl[0..n_rows] else &[_]OcclRow{};
     const light_rows: []const LightRow = if (rows_ok) walk_light[0..n_rows] else &[_]LightRow{};
+    _ = pcssPrepare(st, occl_rows);
 
     // ---- T5: the overlay's frame section (after the bins' bytes) ----
     const frame_off = styleBinsScratchBytes(64, 64);
@@ -4326,25 +4384,28 @@ fn presentPixelFused(
         const rx = hp.t * u;
         const ry = hp.t * v;
         const rz = hp.t;
+        const pcss_active = st.pcss and st.light_radius_q > 0;
+        const closed_shadows = st.shadows and !pcss_active;
         if (!ao_decimated) {
             dbg_shadow_calls +%= 1;
-            const sa = if (occl_rows.len > 0) shadowAoCRow(cold, prep, occl_rows, ccand, hp.id, rx, ry, rz, hp.nx, hp.ny, hp.nz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.shadows, st.light_ang, st.ao_strength) else shadowAoC(cold, prep, ccand, hp.id, rx, ry, rz, hp.nx, hp.ny, hp.nz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.shadows, st.light_ang, st.ao_strength);
-            if (st.shadows) vis = sa.vis;
+            const sa = if (occl_rows.len > 0) shadowAoCRow(cold, prep, occl_rows, ccand, hp.id, rx, ry, rz, hp.nx, hp.ny, hp.nz, st.light_dir[0], st.light_dir[1], st.light_dir[2], closed_shadows, st.light_ang, st.ao_strength) else shadowAoC(cold, prep, ccand, hp.id, rx, ry, rz, hp.nx, hp.ny, hp.nz, st.light_dir[0], st.light_dir[1], st.light_dir[2], closed_shadows, st.light_ang, st.ao_strength);
+            if (closed_shadows) vis = sa.vis;
             if (st.ao_strength > 0.0) ao = sa.ao;
         } else {
             const bidx = (wy / ao_edge) * (32 / ao_edge) + (wx / ao_edge);
             if (decim_flags[bidx] == 0) {
                 dbg_shadow_calls +%= 1;
-                const sa = if (occl_rows.len > 0) shadowAoCRow(cold, prep, occl_rows, ccand, hp.id, rx, ry, rz, hp.nx, hp.ny, hp.nz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.shadows, st.light_ang, st.ao_strength) else shadowAoC(cold, prep, ccand, hp.id, rx, ry, rz, hp.nx, hp.ny, hp.nz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.shadows, st.light_ang, st.ao_strength);
+                const sa = if (occl_rows.len > 0) shadowAoCRow(cold, prep, occl_rows, ccand, hp.id, rx, ry, rz, hp.nx, hp.ny, hp.nz, st.light_dir[0], st.light_dir[1], st.light_dir[2], closed_shadows, st.light_ang, st.ao_strength) else shadowAoC(cold, prep, ccand, hp.id, rx, ry, rz, hp.nx, hp.ny, hp.nz, st.light_dir[0], st.light_dir[1], st.light_dir[2], closed_shadows, st.light_ang, st.ao_strength);
                 decim_shadow[bidx] = .{ .vis = sa.vis, .ao = sa.ao };
                 decim_flags[bidx] = 1;
-                if (st.shadows) vis = sa.vis;
+                if (closed_shadows) vis = sa.vis;
                 if (st.ao_strength > 0.0) ao = sa.ao;
             } else {
-                if (st.shadows) vis = decim_shadow[bidx].vis;
+                if (closed_shadows) vis = decim_shadow[bidx].vis;
                 if (st.ao_strength > 0.0) ao = decim_shadow[bidx].ao;
             }
         }
+        if (pcss_active) vis = softshadow.lookup(rx, ry, rz, hp.id, st.light_radius_q, x, y);
     }
 
     // the glow kernel (F4) — fill + in-scatter + veil in ONE walk,

@@ -150,6 +150,7 @@ if [ "${1:-}" = "--all" ]; then
         demo/phys3d_mips.lila demo/phys3d_scene.lila demo/phys3d_hud.lila
     demo/phys3d_hud_text.lila
     demo/phys3d_carhud.lila
+    demo/phys3d_softshadow.lila
     demo/audio_mixer.lila
     demo/audio_spatial.lila
   )

@@ -460,6 +460,11 @@ pub fn main(init: std.process.Init) !void {
     var corrupt_audio_loop = false;
     var corrupt_audio_listener_right = false;
     var corrupt_audio_atten = false;
+    // Slice E1 soft-shadow opt-in, teeth and cost bench.
+    var soft_shadows_flag = false;
+    var corrupt_softshadow_penumbra = false;
+    var corrupt_softshadow_blocker = false;
+    var softshadow_bench = false;
     var audio_no_occlusion = false;
     // Slice D2 live playback: --play-audio opens the default ALSA output and
     // streams the mix in 512-frame blocks while the cart runs. Failure to
@@ -910,6 +915,14 @@ pub fn main(init: std.process.Init) !void {
             audio_bench = true;
         } else if (std.mem.eql(u8, args[i], "--audio-spatial-bench")) {
             audio_spatial_bench = true;
+        } else if (std.mem.eql(u8, args[i], "--soft-shadows")) {
+            soft_shadows_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-softshadow-penumbra")) {
+            corrupt_softshadow_penumbra = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-softshadow-blocker")) {
+            corrupt_softshadow_blocker = true;
+        } else if (std.mem.eql(u8, args[i], "--softshadow-bench")) {
+            softshadow_bench = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-audio-gain")) {
             corrupt_audio_gain = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-audio-loop")) {
@@ -1034,6 +1047,11 @@ pub fn main(init: std.process.Init) !void {
     audio.corrupt_listener_right = corrupt_audio_listener_right;
     audio.corrupt_atten_clamp = corrupt_audio_atten;
     audio.disable_occlusion = audio_no_occlusion;
+    const softshadow = @import("softshadow.zig");
+    softshadow.sabotage_penumbra = corrupt_softshadow_penumbra;
+    softshadow.sabotage_blocker_center = corrupt_softshadow_blocker;
+    softshadow.landed_penumbra = false;
+    softshadow.landed_blocker_center = false;
     audio.sabotage_gain_landed = false;
     audio.sabotage_loop_landed = false;
     audio.sabotage_listener_right_landed = false;
@@ -2352,7 +2370,21 @@ pub fn main(init: std.process.Init) !void {
             }
             const rgba = arena.alloc(u8, gw * gh * 4) catch |e| return e;
             const cam = q.Camera{ .w = gw, .h = gh, .ut = 1.0, .vt = @as(f32, @floatFromInt(gh)) / @as(f32, @floatFromInt(gw)) };
-            const st = present.defaults();
+            var st = present.defaults();
+            // Slice E1: apply the opt-in flag/opcode config. An old cart that
+            // never touched either (and no --soft-shadows flag) leaves Style
+            // at its exact legacy defaults (light_ang 0.075, pcss off).
+            const eff_pcss = soft_shadows_flag or softshadow.cart_pcss;
+            if (eff_pcss or softshadow.saw_radius_op) {
+                st.pcss = eff_pcss;
+                if (softshadow.saw_radius_op) {
+                    st.light_radius_q = softshadow.cart_radius_raw;
+                    st.light_ang = @as(f32, @floatFromInt(softshadow.cart_radius_raw)) / 256.0;
+                } else {
+                    st.light_radius_q = 0;
+                    st.light_ang = 0.0; // default light size 0 = hard shadow
+                }
+            }
             // v87 SPATIAL: the style bins (the caster/light CSR) — the
             // per-pixel shadow/AO/glow-light loops walk the tile lists
             // (O(1..tens) per pixel) instead of the whole plane (O(N))
@@ -2440,10 +2472,62 @@ pub fn main(init: std.process.Init) !void {
             const whole = std.mem.concat(arena, u8, &.{ ppm_hdr, rgb }) catch |e| return e;
             try dir.writeFile(io, .{ .sub_path = pp, .data = whole });
             std.debug.print("presented {d}x{d} frame -> {s} ({d}B, the v85 tail)\n", .{ gw, gh, pp, whole.len });
+
+            // Slice E1 cost leg: hard vs soft on the same built frame,
+            // 9 interleaved renders each (median + spread reported).
+            if (softshadow_bench) {
+                var st_hard = st;
+                st_hard.pcss = false;
+                st_hard.light_radius_q = 0;
+                st_hard.light_ang = 0.0;
+                var st_soft = st;
+                st_soft.pcss = true;
+                if (st_soft.light_radius_q <= 0) st_soft.light_radius_q = 64; // 0.25 rad fallback
+                st_soft.light_ang = @as(f32, @floatFromInt(st_soft.light_radius_q)) / 256.0;
+                const hard_buf = arena.alloc(u8, @as(usize, gw) * gh * 4) catch |e| return e;
+                const soft_buf = arena.alloc(u8, @as(usize, gw) * gh * 4) catch |e| return e;
+                var hard_runs: [9]u64 = undefined;
+                var soft_runs: [9]u64 = undefined;
+                var run: usize = 0;
+                while (run < 9) : (run += 1) {
+                    const t0 = benchNowNs();
+                    present.frameBinned(hits, cold, prep, &cam, &st_hard, &bins, hard_buf);
+                    hard_runs[run] = benchNowNs() -| t0;
+                    const t1 = benchNowNs();
+                    present.frameBinned(hits, cold, prep, &cam, &st_soft, &bins, soft_buf);
+                    soft_runs[run] = benchNowNs() -| t1;
+                }
+                var changed: u32 = 0;
+                var pix: usize = 0;
+                while (pix < @as(usize, gw) * gh) : (pix += 1) {
+                    if (hard_buf[pix * 4 + 0] != soft_buf[pix * 4 + 0] or
+                        hard_buf[pix * 4 + 1] != soft_buf[pix * 4 + 1] or
+                        hard_buf[pix * 4 + 2] != soft_buf[pix * 4 + 2])
+                    {
+                        changed += 1;
+                    }
+                }
+                for ([_]*[9]u64{ &hard_runs, &soft_runs }) |arr| {
+                    var a: usize = 1;
+                    while (a < 9) : (a += 1) {
+                        var b = a;
+                        while (b > 0 and arr[b - 1] > arr[b]) : (b -= 1) {
+                            const tmp = arr[b];
+                            arr[b] = arr[b - 1];
+                            arr[b - 1] = tmp;
+                        }
+                    }
+                }
+                std.debug.print("SOFTSHADOWBENCH runs=9 hard_median_ns={d} hard_min_ns={d} hard_max_ns={d} soft_median_ns={d} soft_min_ns={d} soft_max_ns={d} changed_pixels={d} total_pixels={d} radius_raw={d}\n", .{
+                    hard_runs[4], hard_runs[0], hard_runs[8], soft_runs[4], soft_runs[0], soft_runs[8], changed, @as(usize, gw) * gh, st_soft.light_radius_q,
+                });
+            }
         } else {
             std.debug.print("--ppm: no analytic plane in this cart (nothing presented)\n", .{});
         }
     }
+    if (corrupt_softshadow_penumbra) std.debug.print("SABOTAGE softshadow-penumbra {s}\n", .{if (softshadow.landed_penumbra) "landed" else "missed"});
+    if (corrupt_softshadow_blocker) std.debug.print("SABOTAGE softshadow-blocker {s}\n", .{if (softshadow.landed_blocker_center) "landed" else "missed"});
 
     // Slice C1: time the actual label glyph draw on a static vs dynamic label.
     // 5 independent runs each; print medians (sorted middle) and min/max spread.

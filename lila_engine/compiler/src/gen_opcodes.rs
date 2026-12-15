@@ -17,13 +17,13 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xa552c7172ba5c86e — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x92cdd52a19d7aa94 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 // THE WIRE VOCABULARY: the OP_* constants, the operand forms (sig)
 // and the disasm mnemonics — one row per [[opcode]] block in the
 // manifest. codegen.rs glob-re-exports this module, so the constants
-// are `codegen::OP_*` exactly as before (252 of them — v81).
+// are `codegen::OP_*` exactly as before (254 of them — v81).
 //
 // Adding an opcode: ONE [[opcode]] block in spec/render_spec.toml + the
 // arms (the math body — the codegen emit arm, the vm.zig interpreter
@@ -288,6 +288,8 @@ pub const OP_AUDIO_GAIN: u8 = 0xF8; // [spec/render_spec.toml:1648]
 pub const OP_AUDIO_MIX: u8 = 0xF9; // [spec/render_spec.toml:1654]
 pub const OP_AUDIO_PLAY_AT: u8 = 0xFA; // [spec/render_spec.toml:1671]
 pub const OP_AUDIO_LISTENER: u8 = 0xFB; // [spec/render_spec.toml:1677]
+pub const OP_LIGHT_RADIUS: u8 = 0xFC; // [spec/render_spec.toml:1694]
+pub const OP_SHADOW_PCSS: u8 = 0xFD; // [spec/render_spec.toml:1700]
 
 // ---------------------------------------------------------------------------
 // The operand kinds (was: codegen.rs's OpK) — the wire's immediate shapes
@@ -575,6 +577,8 @@ pub fn sig(op: u8) -> (OpK, OpK, OpK) {
         OP_AUDIO_MIX => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1654]
         OP_AUDIO_PLAY_AT => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1671]
         OP_AUDIO_LISTENER => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1677]
+        OP_LIGHT_RADIUS => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1694]
+        OP_SHADOW_PCSS => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1700]
         _ => (OpK::None, OpK::None, OpK::None), // unknown byte: no operands
     }
 }
@@ -839,6 +843,8 @@ pub fn opname(op: u8) -> &'static str {
         OP_AUDIO_MIX => "AUDIO_MIX", // [spec/render_spec.toml:1654]
         OP_AUDIO_PLAY_AT => "AUDIO_PLAY_AT", // [spec/render_spec.toml:1671]
         OP_AUDIO_LISTENER => "AUDIO_LISTENER", // [spec/render_spec.toml:1677]
+        OP_LIGHT_RADIUS => "LIGHT_RADIUS", // [spec/render_spec.toml:1694]
+        OP_SHADOW_PCSS => "SHADOW_PCSS", // [spec/render_spec.toml:1700]
         _ => "???",
     }
 }

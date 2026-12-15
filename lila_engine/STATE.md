@@ -2566,7 +2566,74 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   test_wasm_diff ALL GREEN (26 checks, 16 carts, 480 chain samples + movie).
   Known checkout gaps unchanged: `build_engine.sh --test` needs missing
   `runtime/src/test_*.zig`; `freeze_goldens.sh --check` reports no
-  manifest. `build/render_gate` path comments restored before commit.
+  manifest.
+
+## E1 — opt-in PCSS soft shadows (2026-12-15)
+
+- New fixed-point module `runtime/src/softshadow.zig` (all map/lookup maths
+  Q16.16 i64/i32; module state outside `c.mem`). Fixed 256x256 light-space
+  shadow map, 16 texels/world (16-world side, window centred on the admitted
+  caster bbox), sphere-bound casters with `r <= 4` (glow never casts; nearest
+  depth `center.axis - radius/2` wins, ties keep lower id; receiver id
+  skipped). No default-path change: old carts emit no opcode and keep the
+  legacy `Style.light_ang=0.075` closed-form path bit-for-bit.
+- Opt-in via `spec/render_spec.toml`: `LIGHT_RADIUS` 0xFC (Q24.8 radians raw;
+  default 0 = hard shadow via the existing closed-form `light_ang==0`
+  limit) and `SHADOW_PCSS` 0xFD (0/1; runner `--soft-shadows` is the other
+  opt-in). Wire space was nearly full: `FUSE0` moved 0xFC -> 0xFE and
+  `FUSE_PAIRS` cut 4 -> 2 (dropped `I2F+PUSH_S8` and `PUSH_POOL+ADD_F`);
+  generated files rebuilt by `cargo build`. Shared `lila_light_radius` /
+  `lila_shadow_pcss` leaves in interp/AOT C/LLVM/wasm; runner applies the
+  cart config to `present.Style.pcss` / `light_radius_q`.
+- PCSS lookup exact counts/kernel/rounding: receiver depth
+  `pd = dot(p,axis) Q16.16 - 5243` (0.08 world bias). Blocker search: 16
+  taps (centre + 15 fixed-seed Vogel-disc points, Q8.8, seed 0x5EED1234,
+  per-pixel quarter-turn rotation from an integer hash) inside
+  `search_tex = clamp(alpha_rad*32,1,12)` texels; offset
+  `roundQ16(off_q8 * search_q >> 8)` nearest texel; blocker iff
+  `map_depth < pd`; outside/empty/same id is lit; blocker depth is the
+  arithmetic floor `floor(sum/count)`; no blocker => vis 1. Penumbra
+  `pen_tex = clamp(((pd-bd)*alpha_q16)>>12, 0, 20 texels)` (grows with
+  blocker distance). Filtered compare: 16 taps (same pattern) inside
+  `pen_tex`, `roundQ16(off_q8 * pen_q >> 8)` nearest texel, lit if
+  outside/empty/same id or `pd <= depth`; visibility = `lit_count/16`.
+  `toQ16` truncates toward zero after x*65536 (NaN -> 0); `roundQ16` is
+  nearest half-away-from-zero; map coords floor `>>16`.
+- Demo `demo/phys3d_softshadow.lila` (320x240): ground plane + three boxes
+  at heights 0.9 / 1.9 / 2.9 above ground (z staggered 10.86 / 10.16 / 9.45
+  so all three ground shadows cross row 176 at x~100/161/213); frames 1..60
+  hard (`shadow_pcss(0); light_radius(0.0)`), 61..120 soft
+  (`shadow_pcss(1); light_radius(0.10)`).
+- Gate `scripts/test_softshadow.sh` + `scripts/check_softshadow.py` +
+  `scripts/wasm_softshadow_frame.mjs`: frame 60 PPM FNV
+  `0x63C61823219785D0` state `0xFA7E7C2885BE1431`; frame 120 PPM FNV
+  `0x5152D4428408E7B3` state `0xB565DFFAF1F36B29`. Measured facts: row 176
+  left transition width (10%..85% depth) hard low/mid/high
+  0.77/0.75/0.75 px; soft 2.34 < 5.39 < 7.71 px (monotonic); hard frame
+  byte-identical to forced `--soft-shadows` radius-0 fallback; soft-vs-hard
+  changed 1,136/76,800 pixels (472 > 2 LSB shadow, 664 at 1 LSB bin tail)
+  vs empty-scene control floor 0 (empty hard == empty soft);
+  interp/AOT C/LLVM PPMs byte-identical and wasm FNV/state equal native.
+  Teeth: `--corrupt-softshadow-penumbra` (constant 4-texel radius) and
+  `--corrupt-softshadow-blocker` (1-tap centre search) print `SABOTAGE
+  softshadow-penumbra|blocker landed` then checker rejects (pin and facts).
+- Measured cost (`--softshadow-bench`, 9 interleaved runs, final gate):
+  hard median 11,467,826 ns (spread 8,013,835..14,112,657 ns), soft median
+  14,898,877 ns (11,980,136..18,378,620 ns), delta +3,431,051 ns (+29.9%)
+  per frame at 320x240 (times `present.frameBinned` with PCSS map prep
+  included and the same bins for both; bin build is outside). Cost is real
+  and opt-in only; cheaper version not shipped: skip lookup on tiles with
+  no caster marks, cull lookup to the map bbox, or drop to 8+8 taps.
+- Integration: demo added to `run_diff.sh --all`, `test_wasm_diff.sh`,
+  `verify.sh`. Final gates: cargo test --release PASS; state gate 90/90 +
+  9/9 unchanged; fp rules PASS; `render_gate.sh --strict` ALL GREEN (26/26
+  mosaic analytic, no test assertions edited; build/render_gate path
+  comments restored); test_hud/test_hud_text/test_carhud/test_audio/
+  test_audio_spatial PASS unchanged; test_softshadow PASS; run_diff --all
+  PASS 45 FAIL 0; test_wasm_diff ALL GREEN (30 checks, 20 carts, 600 chain
+  samples + movie). Known checkout gaps unchanged: `build_engine.sh --test`
+  needs missing `runtime/src/test_*.zig`; `freeze_goldens.sh --check` no
+  manifest; no ALSA on VM. `build/render_gate` path comments restored before commit.
 
 ## C3 — live HUD on the moving 3D car scene (2026-12-15)
 

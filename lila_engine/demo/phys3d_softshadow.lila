@@ -1,0 +1,48 @@
+// demo/phys3d_softshadow.lila — Slice E1: opt-in PCSS soft shadows.
+//
+// 320x240, static scene: a ground plane and three uniform boxes at different
+// heights above it (0.9, 1.9 and 2.9 world units), lit by one wide light.
+// The same scene renders twice in one run so the two are directly
+// comparable:
+//   frames  1..60   hard light: shadow_pcss(0), light_radius(0.0)
+//                   (light size 0 = the existing hard shadow path)
+//   frames 61..120  PCSS:       shadow_pcss(1), light_radius(0.10 rad)
+// `--frames 60` pins the hard frame; `--frames 120` pins the soft frame.
+// The three boxes sit at different heights and are staggered in z so the
+// light throws all three ground shadows onto the same screen row (~176),
+// with separate x centres (~100/161/213). One horizontal scanline (row 176)
+// crosses all three penumbras and measures their transition widths
+// (low -> medium -> high blocker height gives a wider transition).
+
+game { title: "PHYS3D-SOFTSHADOW"  width: 320  height: 240  wrap: false }
+
+render #scene {
+  prim box world (64);
+}
+
+global {
+  frame: u16 = 0
+}
+
+fn init() {
+  cam3(0.0, 4.0, 0.0, 0, 0);
+  shadow_pcss(0);
+  light_radius(0.0);
+}
+
+fn update() {
+  frame += 1;
+  if (frame == 61) {
+    shadow_pcss(1);
+    light_radius(0.10);
+  }
+}
+
+fn draw() {
+  // ground: cube half extent 20.5, top face at y=0
+  drawq(#world, 0.0, -20.5, 20.0, 20.5, 0, 0x9AA4B0FF);
+  // three boxes at heights 0.9 / 1.9 / 2.9 above the ground plane
+  drawq(#world, -4.5, 0.9, 10.86, 0.35, 0, 0xD08040FF);
+  drawq(#world, -1.5, 1.9, 10.16, 0.35, 0, 0x70B060FF);
+  drawq(#world, 1.5, 2.9, 9.45, 0.35, 0, 0xC06090FF);
+}
