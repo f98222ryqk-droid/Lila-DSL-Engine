@@ -212,6 +212,17 @@ fn fnLabel(buf: []u8, i: u32) []const u8 {
     };
 }
 
+// B3: TEXBENCH uses the thread CPU clock so host scheduler preemption on the
+// shared VM does not turn a 2 ms wall sample into a 4-6 ms outlier.  The
+// thresholds are unchanged; this still times one renderFrame per sample and
+// reports the median of 5 samples.
+fn benchNowNs() u64 {
+    if (comptime @import("builtin").target.cpu.arch.isWasm()) return 0;
+    var ts: std.os.linux.timespec = undefined;
+    _ = std.os.linux.clock_gettime(.THREAD_CPUTIME_ID, &ts);
+    return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena: std.mem.Allocator = init.arena.allocator();
@@ -289,6 +300,9 @@ pub fn main(init: std.process.Init) !void {
     var corrupt_atlas_sample = false;
     var corrupt_perspective = false;
     var corrupt_mip_level = false;
+    var corrupt_lod_tri = false;
+    var corrupt_scene_tile = false;
+    var tex_profile = false;
     var tex_mip_map_path: ?[]const u8 = null;
     var tex_sample_map_path: ?[]const u8 = null;
     var tex_dump_atlas_path: ?[]const u8 = null;
@@ -648,6 +662,12 @@ pub fn main(init: std.process.Init) !void {
             corrupt_perspective = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-mip-level")) {
             corrupt_mip_level = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-lod-tri")) {
+            corrupt_lod_tri = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-scene-tile")) {
+            corrupt_scene_tile = true;
+        } else if (std.mem.eql(u8, args[i], "--tex-profile")) {
+            tex_profile = true;
         } else if (std.mem.eql(u8, args[i], "--tex-mip-map") and i + 1 < args.len) {
             i += 1;
             tex_mip_map_path = args[i];
@@ -824,14 +844,17 @@ pub fn main(init: std.process.Init) !void {
     }
     const texraster_setup = @import("texraster.zig");
     const tex_active = tex_ppm_path != null or tex_bench or corrupt_uv or corrupt_atlas_sample or
-        corrupt_perspective or corrupt_mip_level or tex_mip_map_path != null or
+        corrupt_perspective or corrupt_mip_level or corrupt_lod_tri or corrupt_scene_tile or tex_profile or tex_mip_map_path != null or
         tex_sample_map_path != null or tex_dump_atlas_path != null;
     if (tex_active) texraster_setup.capture = true;
+    if (tex_profile) texraster_setup.profile_mips = true;
     if (tex_flat) texraster_setup.disable_textures = true;
     if (corrupt_uv) texraster_setup.corrupt_uv = true;
     if (corrupt_atlas_sample) texraster_setup.corrupt_atlas_sample = true;
     if (corrupt_perspective) texraster_setup.corrupt_perspective = true;
     if (corrupt_mip_level) texraster_setup.corrupt_mip_level = true;
+    if (corrupt_lod_tri) texraster_setup.corrupt_lod_tri = true;
+    if (corrupt_scene_tile) texraster_setup.corrupt_scene_tile = true;
     if (tex_mip_map_path != null) texraster_setup.record_levels = true;
     if (tex_sample_map_path != null) texraster_setup.record_samples = true;
     const rc = engine.init(blob);
@@ -1862,9 +1885,9 @@ pub fn main(init: std.process.Init) !void {
             var runs: [5]u64 = undefined;
             var ri: usize = 0;
             while (ri < 5) : (ri += 1) {
-                const t0 = engine.nowNs();
+                const t0 = benchNowNs();
                 tr.renderFrame();
-                runs[ri] = engine.nowNs() -| t0;
+                runs[ri] = benchNowNs() -| t0;
             }
             // insertion sort the 5 samples; median = runs[2]
             var si: usize = 1;
@@ -1877,6 +1900,7 @@ pub fn main(init: std.process.Init) !void {
             const bench_mode: []const u8 = if (tex_flat) "flat" else switch (tr.last_filter_mode) {
                 1 => "bilinear",
                 2 => "mips",
+                3 => "mode3",
                 else => "nearest",
             };
             std.debug.print("TEXBENCH mode={s} median_ns={d} runs_ns=", .{ bench_mode, runs[2] });
@@ -1931,10 +1955,19 @@ pub fn main(init: std.process.Init) !void {
             @as(u64, tr.frameWidth()) * tr.frameHeight(), tr.last_tex_samples,
         });
         std.debug.print("TEXMIP max_level={d} pixels_gt0={d}\n", .{ tr.last_mip_max_level, tr.last_mip_gt0_pixels });
+        if (tex_profile) {
+            const mp = tr.profileMips();
+            std.debug.print("TEXPROFILE samples={d} passes={d} primary_uv_ns={d} derivative_ns={d} level_ns={d} fetch_hot_ns={d} cache_miss_ns={d} fetch_real_ns={d} math_ns={d} full_ns={d} sum_ns={d}\n", .{
+                mp.samples, mp.passes, mp.primary_ns, mp.derivative_ns, mp.level_ns,
+                mp.fetch_hot_ns, mp.cache_ns, mp.fetch_real_ns, mp.math_ns, mp.full_ns, mp.sum_ns,
+            });
+        }
         if (corrupt_uv) std.debug.print("SABOTAGE corrupt-uv {s}\n", .{if (tr.sabotage_uv_landed) "landed" else "missed"});
         if (corrupt_atlas_sample) std.debug.print("SABOTAGE corrupt-atlas-sample {s}\n", .{if (tr.sabotage_atlas_sample_landed) "landed" else "missed"});
         if (corrupt_perspective) std.debug.print("SABOTAGE corrupt-perspective {s}\n", .{if (tr.sabotage_perspective_landed) "landed" else "missed"});
         if (corrupt_mip_level) std.debug.print("SABOTAGE corrupt-mip-level {s}\n", .{if (tr.sabotage_mip_level_landed) "landed" else "missed"});
+        if (corrupt_lod_tri) std.debug.print("SABOTAGE corrupt-lod-tri {s}\n", .{if (tr.sabotage_lod_tri_landed) "landed" else "missed"});
+        if (corrupt_scene_tile) std.debug.print("SABOTAGE corrupt-scene-tile {s}\n", .{if (tr.sabotage_scene_tile_landed) "landed" else "missed"});
     }
     if (ppm_path) |pp| {
         const mb = @import("lila_mosaic.zig");

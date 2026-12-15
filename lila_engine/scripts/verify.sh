@@ -96,6 +96,10 @@ echo "  textured ok (pinned framebuffer checksum, checker probes, plain-mesh equ
 ZIG="$ZIG" bash scripts/test_textured_mips.sh >/tmp/textured_mips_verify.log 2>&1 \
   || { tail -20 /tmp/textured_mips_verify.log; die "textured mips gate"; }
 echo "  textured_mips ok (B1 pin unchanged, 3 B2 pins, 20/20 f64 perspective probes, exact box-average mips + far level>0, interp+AOT C+LLVM+wasm, 2 teeth)"
+# B3: textured scene, per-triangle mip mode 3, perf leg, 2 teeth
+ZIG="$ZIG" bash scripts/test_scene.sh >/tmp/scene_verify.log 2>&1 \
+  || { tail -20 /tmp/scene_verify.log; die "textured scene gate"; }
+echo "  scene ok (3 pins, mode3 interp+AOT C+LLVM+wasm identical, <1.5ms over flat and >=2x vs mode2, 2 teeth)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )

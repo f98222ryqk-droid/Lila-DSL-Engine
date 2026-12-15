@@ -2412,3 +2412,43 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   `test_wasm_diff.sh` ALL GREEN (23 checks, 13 carts, 390 no-input samples +
   movie arm); one commit; fast-forward push to `main`; freshness gates rerun
   after commit.
+
+## B3 — mip profiling, mode 3, textured scene (2026-12-15)
+
+- `--tex-profile` replay profiler measured B2 mips at 15,500 samples: primary
+  UV 684,586 ns, derivatives 1,298,605, level 1,284,219, fetch hot 449,789,
+  cache miss 3,699, fetch real 453,488, math 409,820, full 863,308, sum
+  4,130,718 ns/frame (derivative + level dominate; atlas fits L2 on B2 demo;
+  a wider 5-tile 51,403-sample scene measured 1,072,862 ns cache miss).
+- Kept optimisations (deltas above spread): exact x86_64 128/64 `divq` fast
+  path for perspective division; fast exact isqrt initial guess; triangle
+  coefficient precompute + scanline/pixel i128 stepping for exact
+  perspective D/U/V; mode-3 prepared level view + u32 channel blend +
+  single-pointer texel reads + bitmask wrap. Dropped paired-division
+  wrapper + per-triangle mode-3 counter localization (delta <= spread).
+- Filter mode 3: one mip level per rectangle/triangle chosen once at setup
+  from triangle screen-space UV gradients via `lodQ8 >> 8`, clamped 0..7;
+  one bilinear fetch at that level per pixel, no per-pixel derivative, no
+  second level, no blend. Mode 2 stays trilinear; modes 0/1 pixels remain
+  unchanged (B1 pin unchanged).
+- `demo/phys3d_scene.lila`: 320x240, 9 draws, 120 tris, 32,628 tex samples;
+  checker ground, two wall tiles, four rotated boxes, A5 car chassis, one
+  untextured teal panel, camera inside looking down the scene. Pins:
+  nearest (frames 15) `0xD301317AA0053E97`, bilinear (frames 30)
+  `0x024D2F5B35827F8A`, mode 3 (frames 60) `0x4EA5221FC61275D5`; mode 2 at
+  frames 45 `0xD4C7186D7D3F9EF2`.
+- Scene perf median of 5 with thread CPU clock (32,628 samples, 5 one-frame
+  samples): flat 1,002,080 ns (spread 999,381..1,006,530); nearest
+  1,659,531; bilinear 2,223,942; mode 2 4,874,392; mode 3 2,173,861 (spread
+  2,164,361..2,185,141). Mode 3 is 1,171,781 ns over flat (<1.5 ms) and
+  2.24x faster than mode 2. Final gate run: flat 1,169,680; mode 3 2,034,310
+  (+864,630 ns); mode 2 4,570,392 (2.25x). One earlier test_scene run failed
+  the over-flat leg (1,594,560 ns) because single-frame monotonic wall
+  samples were preempted on the shared VM; root cause fixed by timing with
+  CLOCK_THREAD_CPUTIME_ID (thresholds unchanged).
+- Gate `scripts/test_scene.sh` + `scripts/check_scene_fb.py`: 3 pins,
+  interpreter/AOT C/LLVM/wasm byte-identical for mode 3, unloosened perf leg,
+  teeth `--corrupt-lod-tri` and `--corrupt-scene-tile` land then reject.
+  B1 gate PASS; B2 gate PASS; B3 gate PASS; state gate 90/90 + 9/9; render
+  gate `--strict` green; full AOT/wasm diffs include scene cart. Docs
+  TEXTURE.md, ENGINE_MAP, STATE, WORKLOG; no golden moved.

@@ -20,6 +20,7 @@
 //! outside c.mem and never enters the hashed simulation image.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const c = @import("core.zig");
 const texatlas = @import("texatlas.zig");
 
@@ -64,18 +65,45 @@ pub var corrupt_uv: bool = false;
 pub var corrupt_atlas_sample: bool = false;
 pub var corrupt_perspective: bool = false;
 pub var corrupt_mip_level: bool = false;
+pub var corrupt_lod_tri: bool = false;
+pub var corrupt_scene_tile: bool = false;
 pub var record_levels: bool = false;
 pub var record_samples: bool = false;
+pub var profile_mips: bool = false;
 
 pub var sabotage_uv_landed: bool = false;
 pub var sabotage_atlas_sample_landed: bool = false;
 pub var sabotage_perspective_landed: bool = false;
 pub var sabotage_mip_level_landed: bool = false;
+pub var sabotage_lod_tri_landed: bool = false;
+pub var sabotage_scene_tile_landed: bool = false;
 
 var fb: []u8 = &[_]u8{};
 var zb: []i64 = &[_]i64{};
 var levmap: []u8 = &[_]u8{};
 var smap: []u32 = &[_]u32{};
+
+// B3 profiling: replay the real mode-2 per-pixel inputs for each stage. Only
+// populated when the runner --tex-profile flag is on; normal gates never
+// allocate or touch this.
+const MAX_PROF: usize = 76800;
+const ProfSample = struct {
+    r0: i64, r1: i64, r2: i64,
+    f0: i64, f1: i64, f2: i64,
+    tu0: i64, tu1: i64, tu2: i64,
+    tv0: i64, tv1: i64, tv2: i64,
+    dr0dx: i64, dr1dx: i64, dr2dx: i64,
+    dr0dy: i64, dr1dy: i64, dr2dy: i64,
+    uq: i64, vq: i64,
+    dux: i64, dvx: i64, duy: i64, dvy: i64,
+    lod: u32,
+    tile: u16,
+    repeat: bool,
+};
+var prof_samples: []ProfSample = &[_]ProfSample{};
+var prof_n: usize = 0;
+pub var prof_sink: u64 = 0;
+
 var last_w: u32 = 0;
 var last_h: u32 = 0;
 pub var last_checksum: u64 = 0;
@@ -96,10 +124,13 @@ var sv: [MAXV]i64 = undefined;
 /// flat toggle) are configured before engine.init and survive this call.
 pub fn reset() void {
     n_draws = 0;
+    prof_n = 0;
     sabotage_uv_landed = false;
     sabotage_atlas_sample_landed = false;
     sabotage_perspective_landed = false;
     sabotage_mip_level_landed = false;
+    sabotage_lod_tri_landed = false;
+    sabotage_scene_tile_landed = false;
     last_checksum = 0;
     last_draws = 0;
     last_tris = 0;
@@ -227,6 +258,42 @@ fn clipCount(nv_in: u32, cap_cells: u32, stride_bytes: u32) u32 {
 
 const PerspUV = struct { u: i64, v: i64, ok: bool };
 
+/// Exact 128-bit / 64-bit unsigned division on x86_64 (dividend hi:lo in
+/// rdx:rax, divisor in a register; caller guarantees hi < d so the quotient
+/// fits in 64 bits). Same integer quotient as the portable i128 fallback.
+fn udiv128by64(hi: u64, lo: u64, d: u64) u64 {
+    var q: u64 = undefined;
+    var r: u64 = undefined;
+    asm volatile ("divq %[d]"
+        : [q] "={rax}" (q),
+          [r] "={rdx}" (r),
+        : [lo] "{rax}" (lo),
+          [hi] "{rdx}" (hi),
+          [d] "r" (d),
+    );
+    return q;
+}
+
+/// Exact truncating signed division used by perspUV. On x86_64 the common
+/// path is one 64-bit hardware div when the divisor fits u64 and the quotient
+/// fits u64; all other inputs fall back to @divTrunc(i128, i128), so the
+/// result is bit-identical to the B2 formula on every target.
+fn divTruncExact(num: i128, den: i128) i128 {
+    if (comptime builtin.target.cpu.arch == .x86_64) {
+        if (den > 0 and den <= std.math.maxInt(u64) and num != std.math.minInt(i128)) {
+            const neg = num < 0;
+            const unum: u128 = @intCast(if (neg) -num else num);
+            const d: u64 = @intCast(den);
+            const hi: u64 = @intCast(unum >> 64);
+            if (hi < d) {
+                const q: u64 = udiv128by64(hi, @truncate(unum), d);
+                return if (neg) -@as(i128, q) else @as(i128, q);
+            }
+        }
+    }
+    return @divTrunc(num, den);
+}
+
 fn clampUv(x: i128) i64 {
     const lim: i128 = 1 << 30;
     if (x > lim) return @intCast(lim);
@@ -265,8 +332,8 @@ fn perspUV(
     const rr2: i128 = r2;
     const dnum: i128 = rr0 * w1w2 + rr1 * w2w0 + rr2 * w0w1;
     if (dnum <= 0) return .{ .u = 0, .v = 0, .ok = false };
-    const uq = @divTrunc(rr0 * @as(i128, tu0) * w1w2 + rr1 * @as(i128, tu1) * w2w0 + rr2 * @as(i128, tu2) * w0w1, dnum);
-    const vq = @divTrunc(rr0 * @as(i128, tv0) * w1w2 + rr1 * @as(i128, tv1) * w2w0 + rr2 * @as(i128, tv2) * w0w1, dnum);
+    const uq = divTruncExact(rr0 * @as(i128, tu0) * w1w2 + rr1 * @as(i128, tu1) * w2w0 + rr2 * @as(i128, tu2) * w0w1, dnum);
+    const vq = divTruncExact(rr0 * @as(i128, tv0) * w1w2 + rr1 * @as(i128, tv1) * w2w0 + rr2 * @as(i128, tv2) * w0w1, dnum);
     return .{ .u = clampUv(uq), .v = clampUv(vq), .ok = true };
 }
 
@@ -438,6 +505,57 @@ fn rasterTri(d: Draw, w: u32, h: u32, iw: i64, ih: i64, ia: u32, ib: u32, ic: u3
     const tv2: i64 = sv[ic];
     const textured = d.tile >= 0 and !disable_textures;
 
+    // B3 mode 3: one mip level per triangle, chosen once here from the
+    // triangle's affine UV-to-pixel scale.  Reuse texatlas.lodQ8 on the
+    // triangle's screen-space UV gradients and take the integer level
+    // (clamped 0..7); no per-pixel derivative or second-level blend.
+    var tri_level: u32 = 0;
+    if (textured and d.filter == 3) {
+        const px0: i64 = @as(i64, sx[ia]);
+        const py0: i64 = @as(i64, sy[ia]);
+        const e1x: i64 = @as(i64, sx[ib]) - px0;
+        const e1y: i64 = @as(i64, sy[ib]) - py0;
+        const e2x: i64 = @as(i64, sx[ic]) - px0;
+        const e2y: i64 = @as(i64, sy[ic]) - py0;
+        const det: i64 = e1x * e2y - e1y * e2x;
+        if (det != 0) {
+            const du1: i128 = @as(i128, tu1 - tu0);
+            const du2: i128 = @as(i128, tu2 - tu0);
+            const dv1: i128 = @as(i128, tv1 - tv0);
+            const dv2: i128 = @as(i128, tv2 - tv0);
+            const ddet: i128 = det;
+            var dux: i128 = @divTrunc(du1 * e2y - du2 * e1y, ddet);
+            var duy: i128 = @divTrunc(du2 * e1x - du1 * e2x, ddet);
+            var dvx: i128 = @divTrunc(dv1 * e2y - dv2 * e1y, ddet);
+            var dvy: i128 = @divTrunc(dv2 * e1x - dv1 * e2x, ddet);
+            const lim: i128 = 1 << 20;
+            dux = @min(@max(dux, -lim), lim);
+            duy = @min(@max(duy, -lim), lim);
+            dvx = @min(@max(dvx, -lim), lim);
+            dvy = @min(@max(dvy, -lim), lim);
+            tri_level = @min(texatlas.lodQ8(@intCast(dux), @intCast(dvx), @intCast(duy), @intCast(dvy)) >> 8, 7);
+            if (corrupt_lod_tri) {
+                if (tri_level > 0) {
+                    sabotage_lod_tri_landed = true;
+                    tri_level = 0;
+                }
+            }
+        }
+    }
+
+    // Per-triangle setup for mode 3: resolve the tile/level once (level is
+    // fixed for the whole triangle).  If corrupt_scene_tile is active the
+    // sabotaged tile is prepared instead; the in-loop flag still records
+    // `landed` on the first textured pixel.
+    var bil_view: ?texatlas.BilinearView = null;
+    if (textured and d.filter == 3) {
+        const view_tile: u32 = if (corrupt_scene_tile)
+            (@as(u32, @intCast(d.tile)) ^ 1)
+        else
+            @as(u32, @intCast(d.tile));
+        bil_view = texatlas.prepareBilinear(view_tile, tri_level, d.repeat);
+    }
+
     // Screen-space edge-function steps per pixel step (cx or cy += 2).
     const dr0dx: i64 = 2 * sign * (y1 - y2);
     const dr0dy: i64 = 2 * sign * (x2 - x1);
@@ -446,94 +564,340 @@ fn rasterTri(d: Draw, w: u32, h: u32, iw: i64, ih: i64, ia: u32, ib: u32, ic: u3
     const dr2dx: i64 = 2 * sign * (y0 - y1);
     const dr2dy: i64 = 2 * sign * (x1 - x0);
 
+    // B3 exact perspective UV precompute. The formula's denominator and
+    // numerators are linear in the edge weights r0,r1,r2:
+    //   D = r0*f1*f2 + r1*f2*f0 + r2*f0*f1
+    //   U = r0*tu0*f1*f2 + ...   V likewise
+    // So precompute the coefficient vectors once per triangle, initialize
+    // D/U/V once per scanline and step them by constant additions per pixel.
+    // This removes all per-pixel i128 multiplies while producing the exact
+    // same integer numerator and denominator (hence the exact same truncated
+    // quotient as perspUV) for modes 0..3.
+    const use_persp = textured and d.persp and !corrupt_perspective;
+    var pc0: i128 = 0;
+    var pc1: i128 = 0;
+    var pc2: i128 = 0;
+    var pu0: i128 = 0;
+    var pu1: i128 = 0;
+    var pu2: i128 = 0;
+    var pv0: i128 = 0;
+    var pv1: i128 = 0;
+    var pv2: i128 = 0;
+    var stepDdx: i128 = 0;
+    var stepUdx: i128 = 0;
+    var stepVdx: i128 = 0;
+    var stepDdy: i128 = 0;
+    var stepUdy: i128 = 0;
+    var stepVdy: i128 = 0;
+    if (use_persp) {
+        pc0 = @as(i128, f1) * @as(i128, f2);
+        pc1 = @as(i128, f2) * @as(i128, f0);
+        pc2 = @as(i128, f0) * @as(i128, f1);
+        pu0 = pc0 * @as(i128, tu0);
+        pu1 = pc1 * @as(i128, tu1);
+        pu2 = pc2 * @as(i128, tu2);
+        pv0 = pc0 * @as(i128, tv0);
+        pv1 = pc1 * @as(i128, tv1);
+        pv2 = pc2 * @as(i128, tv2);
+        stepDdx = @as(i128, dr0dx) * pc0 + @as(i128, dr1dx) * pc1 + @as(i128, dr2dx) * pc2;
+        stepUdx = @as(i128, dr0dx) * pu0 + @as(i128, dr1dx) * pu1 + @as(i128, dr2dx) * pu2;
+        stepVdx = @as(i128, dr0dx) * pv0 + @as(i128, dr1dx) * pv1 + @as(i128, dr2dx) * pv2;
+        stepDdy = @as(i128, dr0dy) * pc0 + @as(i128, dr1dy) * pc1 + @as(i128, dr2dy) * pc2;
+        stepUdy = @as(i128, dr0dy) * pu0 + @as(i128, dr1dy) * pu1 + @as(i128, dr2dy) * pu2;
+        stepVdy = @as(i128, dr0dy) * pv0 + @as(i128, dr1dy) * pv1 + @as(i128, dr2dy) * pv2;
+    }
+
     var py: i64 = miny;
     while (py <= maxy) : (py += 1) {
         const cy: i64 = py * 2 + 1;
+        var curD: i128 = 0;
+        var curU: i128 = 0;
+        var curV: i128 = 0;
+        if (use_persp) {
+            const cx0: i64 = minx * 2 + 1;
+            const rr0: i64 = ((x1 - cx0) * (y2 - cy) - (y1 - cy) * (x2 - cx0)) * sign;
+            const rr1: i64 = ((x2 - cx0) * (y0 - cy) - (y2 - cy) * (x0 - cx0)) * sign;
+            const rr2: i64 = ((x0 - cx0) * (y1 - cy) - (y0 - cy) * (x1 - cx0)) * sign;
+            curD = @as(i128, rr0) * pc0 + @as(i128, rr1) * pc1 + @as(i128, rr2) * pc2;
+            curU = @as(i128, rr0) * pu0 + @as(i128, rr1) * pu1 + @as(i128, rr2) * pu2;
+            curV = @as(i128, rr0) * pv0 + @as(i128, rr1) * pv1 + @as(i128, rr2) * pv2;
+        }
         var px: i64 = minx;
         while (px <= maxx) : (px += 1) {
             const cx: i64 = px * 2 + 1;
             const r0: i64 = ((x1 - cx) * (y2 - cy) - (y1 - cy) * (x2 - cx)) * sign;
-            if (r0 < 0) continue;
             const r1: i64 = ((x2 - cx) * (y0 - cy) - (y2 - cy) * (x0 - cx)) * sign;
-            if (r1 < 0) continue;
             const r2: i64 = ((x0 - cx) * (y1 - cy) - (y0 - cy) * (x1 - cx)) * sign;
-            if (r2 < 0) continue;
-
-            const z: i64 = @divTrunc(r0 * f0 + r1 * f1 + r2 * f2, den);
-            const idx: usize = @as(usize, @intCast(py)) * @as(usize, @intCast(iw)) + @as(usize, @intCast(px));
-            if (z >= zb[idx]) continue;
-            zb[idx] = z;
-
-            var col: u32 = d.rgba;
-            if (textured) {
-                var uq: i64 = 0;
-                var vq: i64 = 0;
-                if (d.persp and !corrupt_perspective) {
-                    const uv = perspUV(r0, r1, r2, f0, f1, f2, tu0, tu1, tu2, tv0, tv1, tv2);
-                    if (uv.ok) {
-                        uq = uv.u;
-                        vq = uv.v;
-                    } else {
-                        uq = @divTrunc(r0 * tu0 + r1 * tu1 + r2 * tu2, den);
-                        vq = @divTrunc(r0 * tv0 + r1 * tv1 + r2 * tv2, den);
-                    }
-                } else {
-                    if (d.persp and corrupt_perspective) sabotage_perspective_landed = true;
-                    // B1 legacy linear screen-space interpolation (also the
-                    // corrupt-perspective sabotage path).
-                    uq = @divTrunc(r0 * tu0 + r1 * tu1 + r2 * tu2, den);
-                    vq = @divTrunc(r0 * tv0 + r1 * tv1 + r2 * tv2, den);
-                }
-                if (corrupt_uv) {
-                    uq += 64;
-                    sabotage_uv_landed = true;
-                }
-                if (record_samples and smap.len > idx) {
-                    const tix = texatlas.nearestTexel(uq, vq, d.repeat, texatlas.TILE);
-                    smap[idx] = (@as(u32, @intCast(d.tile)) << 16) | (tix.x << 8) | tix.y;
-                }
-                if (d.filter == 2) {
-                    // Screen-space UV derivatives from the neighbouring pixel
-                    // centres using the same perspective formula (not an
-                    // analytic guess). Only the level choice costs extra.
-                    var ur = uq;
-                    var vr = vq;
-                    const uvr = perspUV(r0 + dr0dx, r1 + dr1dx, r2 + dr2dx, f0, f1, f2, tu0, tu1, tu2, tv0, tv1, tv2);
-                    if (uvr.ok) {
-                        ur = uvr.u;
-                        vr = uvr.v;
-                    }
-                    var ud = uq;
-                    var vd = vq;
-                    const uvd = perspUV(r0 + dr0dy, r1 + dr1dy, r2 + dr2dy, f0, f1, f2, tu0, tu1, tu2, tv0, tv1, tv2);
-                    if (uvd.ok) {
-                        ud = uvd.u;
-                        vd = uvd.v;
-                    }
-                    var lod_q8: i32 = @intCast(texatlas.lodQ8(ur - uq, vr - vq, ud - uq, vd - vq));
-                    if (corrupt_mip_level) {
-                        if (lod_q8 > 0) {
-                            sabotage_mip_level_landed = true;
-                            lod_q8 = 0;
+            if (r0 >= 0 and r1 >= 0 and r2 >= 0) {
+                const z: i64 = @divTrunc(r0 * f0 + r1 * f1 + r2 * f2, den);
+                const idx: usize = @as(usize, @intCast(py)) * @as(usize, @intCast(iw)) + @as(usize, @intCast(px));
+                if (z < zb[idx]) {
+                    zb[idx] = z;
+                    var col: u32 = d.rgba;
+                    if (textured) {
+                        var uq: i64 = 0;
+                        var vq: i64 = 0;
+                        if (use_persp) {
+                            if (curD > 0) {
+                                uq = clampUv(divTruncExact(curU, curD));
+                                vq = clampUv(divTruncExact(curV, curD));
+                            } else {
+                                uq = @divTrunc(r0 * tu0 + r1 * tu1 + r2 * tu2, den);
+                                vq = @divTrunc(r0 * tv0 + r1 * tv1 + r2 * tv2, den);
+                            }
+                        } else {
+                            if (d.persp and corrupt_perspective) sabotage_perspective_landed = true;
+                            // B1 legacy linear screen-space interpolation (also the
+                            // corrupt-perspective sabotage path).
+                            uq = @divTrunc(r0 * tu0 + r1 * tu1 + r2 * tu2, den);
+                            vq = @divTrunc(r0 * tv0 + r1 * tv1 + r2 * tv2, den);
                         }
+                        if (corrupt_uv) {
+                            uq += 64;
+                            sabotage_uv_landed = true;
+                        }
+                        if (record_samples and smap.len > idx) {
+                            const tix = texatlas.nearestTexel(uq, vq, d.repeat, texatlas.TILE);
+                            smap[idx] = (@as(u32, @intCast(d.tile)) << 16) | (tix.x << 8) | tix.y;
+                        }
+                        if (d.filter == 3) {
+                            if (tri_level > last_mip_max_level) last_mip_max_level = tri_level;
+                            if (tri_level > 0) last_mip_gt0_pixels += 1;
+                            if (record_levels and levmap.len > idx) levmap[idx] = @intCast(@min(tri_level, 255));
+                            if (corrupt_scene_tile) sabotage_scene_tile_landed = true;
+                            if (bil_view) |bv| {
+                                col = texatlas.sampleBilinearView(bv, uq, vq);
+                            } else {
+                                var tsel: u32 = @intCast(d.tile);
+                                if (corrupt_scene_tile) tsel ^= 1;
+                                col = texatlas.sampleBilinear(tsel, uq, vq, d.repeat, tri_level);
+                            }
+                        } else if (d.filter == 2) {
+                            // Screen-space UV derivatives from the neighbouring
+                            // pixel centres using the same perspective formula.
+                            var ur = uq;
+                            var vr = vq;
+                            var ud = uq;
+                            var vd = vq;
+                            if (use_persp) {
+                                const drD = curD + stepDdx;
+                                if (drD > 0) {
+                                    ur = clampUv(divTruncExact(curU + stepUdx, drD));
+                                    vr = clampUv(divTruncExact(curV + stepVdx, drD));
+                                }
+                                const ddD = curD + stepDdy;
+                                if (ddD > 0) {
+                                    ud = clampUv(divTruncExact(curU + stepUdy, ddD));
+                                    vd = clampUv(divTruncExact(curV + stepVdy, ddD));
+                                }
+                            } else {
+                                const uvr = perspUV(r0 + dr0dx, r1 + dr1dx, r2 + dr2dx, f0, f1, f2, tu0, tu1, tu2, tv0, tv1, tv2);
+                                if (uvr.ok) {
+                                    ur = uvr.u;
+                                    vr = uvr.v;
+                                }
+                                const uvd = perspUV(r0 + dr0dy, r1 + dr1dy, r2 + dr2dy, f0, f1, f2, tu0, tu1, tu2, tv0, tv1, tv2);
+                                if (uvd.ok) {
+                                    ud = uvd.u;
+                                    vd = uvd.v;
+                                }
+                            }
+                            var lod_q8: i32 = @intCast(texatlas.lodQ8(ur - uq, vr - vq, ud - uq, vd - vq));
+                            if (corrupt_mip_level) {
+                                if (lod_q8 > 0) {
+                                    sabotage_mip_level_landed = true;
+                                    lod_q8 = 0;
+                                }
+                            }
+                            if (profile_mips and prof_n < MAX_PROF) {
+                                if (prof_samples.len < MAX_PROF) {
+                                    prof_samples = std.heap.page_allocator.alloc(ProfSample, MAX_PROF) catch &[_]ProfSample{};
+                                }
+                                if (prof_samples.len >= MAX_PROF) {
+                                    prof_samples[prof_n] = .{
+                                        .r0 = r0, .r1 = r1, .r2 = r2,
+                                        .f0 = f0, .f1 = f1, .f2 = f2,
+                                        .tu0 = tu0, .tu1 = tu1, .tu2 = tu2,
+                                        .tv0 = tv0, .tv1 = tv1, .tv2 = tv2,
+                                        .dr0dx = dr0dx, .dr1dx = dr1dx, .dr2dx = dr2dx,
+                                        .dr0dy = dr0dy, .dr1dy = dr1dy, .dr2dy = dr2dy,
+                                        .uq = uq, .vq = vq,
+                                        .dux = ur - uq, .dvx = vr - vq,
+                                        .duy = ud - uq, .dvy = vd - vq,
+                                        .lod = @intCast(lod_q8),
+                                        .tile = @intCast(d.tile),
+                                        .repeat = d.repeat,
+                                    };
+                                    prof_n += 1;
+                                }
+                            }
+                            const base_level: u32 = @intCast(lod_q8 >> 8);
+                            if (base_level > last_mip_max_level) last_mip_max_level = base_level;
+                            if (base_level > 0) last_mip_gt0_pixels += 1;
+                            if (record_levels and levmap.len > idx) levmap[idx] = @intCast(@min(base_level, 255));
+                            col = texatlas.sampleTrilinear(@intCast(d.tile), uq, vq, d.repeat, lod_q8);
+                        } else if (d.filter == 1) {
+                            var tsel: u32 = @intCast(d.tile);
+                            if (corrupt_scene_tile) {
+                                tsel ^= 1;
+                                sabotage_scene_tile_landed = true;
+                            }
+                            col = texatlas.sampleBilinear(tsel, uq, vq, d.repeat, 0);
+                        } else {
+                            var tsel: u32 = @intCast(d.tile);
+                            if (corrupt_scene_tile) {
+                                tsel ^= 1;
+                                sabotage_scene_tile_landed = true;
+                            }
+                            col = texatlas.sampleNearest(tsel, uq, vq, d.repeat);
+                        }
+                        if (corrupt_atlas_sample) {
+                            col ^= 0xFF000000;
+                            sabotage_atlas_sample_landed = true;
+                        }
+                        last_tex_samples += 1;
                     }
-                    const base_level: u32 = @intCast(lod_q8 >> 8);
-                    if (base_level > last_mip_max_level) last_mip_max_level = base_level;
-                    if (base_level > 0) last_mip_gt0_pixels += 1;
-                    if (record_levels and levmap.len > idx) levmap[idx] = @intCast(@min(base_level, 255));
-                    col = texatlas.sampleTrilinear(@intCast(d.tile), uq, vq, d.repeat, lod_q8);
-                } else if (d.filter == 1) {
-                    col = texatlas.sampleBilinear(@intCast(d.tile), uq, vq, d.repeat, 0);
-                } else {
-                    col = texatlas.sampleNearest(@intCast(d.tile), uq, vq, d.repeat);
+                    writeFlatPixel(idx, col);
                 }
-                if (corrupt_atlas_sample) {
-                    col ^= 0xFF000000;
-                    sabotage_atlas_sample_landed = true;
-                }
-                last_tex_samples += 1;
             }
-            writeFlatPixel(idx, col);
+            if (use_persp) {
+                curD += stepDdx;
+                curU += stepUdx;
+                curV += stepVdx;
+            }
         }
     }
+}
+
+// ---------------- B3 mips path profiling (--tex-profile) -------------------
+//
+// Replays the actual mode-2 per-pixel inputs captured during the frame. Each
+// stage runs the same integer code the rasterizer runs, 20 times over the
+// captured sample list, and reports the average nanoseconds for one frame.
+// fetch_hot uses mask 63 (every atlas load hits the first L1 line); the same
+// load instruction stream with the real addresses (mask all ones) gives
+// fetch_real; cache_ns = fetch_real - fetch_hot is the measured atlas cache
+// miss cost. math_ns = full_ns - fetch_real_ns is the blend arithmetic.
+fn clockNs() u64 {
+    if (comptime builtin.target.cpu.arch.isWasm()) return 0;
+    var ts: std.os.linux.timespec = undefined;
+    _ = std.os.linux.clock_gettime(.MONOTONIC, &ts);
+    return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
+}
+
+pub const MipsProfile = struct {
+    samples: u64 = 0,
+    passes: u32 = 0,
+    primary_ns: u64 = 0,
+    derivative_ns: u64 = 0,
+    level_ns: u64 = 0,
+    fetch_hot_ns: u64 = 0,
+    cache_ns: i64 = 0,
+    fetch_real_ns: u64 = 0,
+    math_ns: u64 = 0,
+    full_ns: u64 = 0,
+    sum_ns: u64 = 0,
+};
+
+pub fn profileMips() MipsProfile {
+    var out = MipsProfile{};
+    const n = prof_n;
+    if (n == 0 or builtin.target.cpu.arch.isWasm()) return out;
+    const passes: u32 = 20;
+    out.samples = @intCast(n);
+    out.passes = passes;
+    const real_mask: u32 = 0xFFFFFFFF;
+    const hot_mask: u32 = 63;
+
+    // Warm code and atlas pages once without collecting.
+    var wi: usize = 0;
+    while (wi < n) : (wi += 1) {
+        const s = &prof_samples[wi];
+        const uv = perspUV(s.r0, s.r1, s.r2, s.f0, s.f1, s.f2, s.tu0, s.tu1, s.tu2, s.tv0, s.tv1, s.tv2);
+        prof_sink +%= @bitCast(uv.u ^ uv.v);
+        prof_sink +%= texatlas.sampleTrilinearMasked(s.tile, s.uq, s.vq, s.repeat, @intCast(s.lod), real_mask);
+    }
+
+    // 1. Primary perspective UV (shared setup for every B2/B3 textured pixel).
+    var t0 = clockNs();
+    var p: u32 = 0;
+    while (p < passes) : (p += 1) {
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            const s = &prof_samples[i];
+            const uv = perspUV(s.r0, s.r1, s.r2, s.f0, s.f1, s.f2, s.tu0, s.tu1, s.tu2, s.tv0, s.tv1, s.tv2);
+            prof_sink +%= @bitCast(uv.u ^ uv.v ^ @as(i64, @intFromBool(uv.ok)));
+        }
+    }
+    out.primary_ns = (clockNs() - t0) / passes;
+
+    // 2. Per-pixel UV derivative: the two neighbour perspective-UV calls.
+    t0 = clockNs();
+    p = 0;
+    while (p < passes) : (p += 1) {
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            const s = &prof_samples[i];
+            const ur = perspUV(s.r0 + s.dr0dx, s.r1 + s.dr1dx, s.r2 + s.dr2dx, s.f0, s.f1, s.f2, s.tu0, s.tu1, s.tu2, s.tv0, s.tv1, s.tv2);
+            const ud = perspUV(s.r0 + s.dr0dy, s.r1 + s.dr1dy, s.r2 + s.dr2dy, s.f0, s.f1, s.f2, s.tu0, s.tu1, s.tu2, s.tv0, s.tv1, s.tv2);
+            prof_sink +%= @bitCast(ur.u ^ ur.v ^ ud.u ^ ud.v ^ @as(i64, @intFromBool(ur.ok and ud.ok)));
+        }
+    }
+    out.derivative_ns = (clockNs() - t0) / passes;
+
+    // 3. Level choice: integer sqrt + 8-bit log2 (lodQ8).
+    t0 = clockNs();
+    p = 0;
+    while (p < passes) : (p += 1) {
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            const s = &prof_samples[i];
+            prof_sink +%= texatlas.lodQ8(s.dux, s.dvx, s.duy, s.dvy);
+        }
+    }
+    out.level_ns = (clockNs() - t0) / passes;
+
+    // 4a. Two-level atlas fetch with hot (mask 63) addresses.
+    t0 = clockNs();
+    p = 0;
+    while (p < passes) : (p += 1) {
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            const s = &prof_samples[i];
+            prof_sink +%= texatlas.profileFetchOnly(s.tile, s.uq, s.vq, s.repeat, @intCast(s.lod), hot_mask);
+        }
+    }
+    out.fetch_hot_ns = (clockNs() - t0) / passes;
+
+    // 4b. Two-level atlas fetch with the real addresses.
+    t0 = clockNs();
+    p = 0;
+    while (p < passes) : (p += 1) {
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            const s = &prof_samples[i];
+            prof_sink +%= texatlas.profileFetchOnly(s.tile, s.uq, s.vq, s.repeat, @intCast(s.lod), real_mask);
+        }
+    }
+    out.fetch_real_ns = (clockNs() - t0) / passes;
+    out.cache_ns = if (out.fetch_real_ns >= out.fetch_hot_ns)
+        @intCast(out.fetch_real_ns - out.fetch_hot_ns)
+    else
+        -@as(i64, @intCast(out.fetch_hot_ns - out.fetch_real_ns));
+
+    // 5. Full trilinear sample (fetch + coordinate math + blend math).
+    t0 = clockNs();
+    p = 0;
+    while (p < passes) : (p += 1) {
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            const s = &prof_samples[i];
+            prof_sink +%= texatlas.sampleTrilinearMasked(s.tile, s.uq, s.vq, s.repeat, @intCast(s.lod), real_mask);
+        }
+    }
+    out.full_ns = (clockNs() - t0) / passes;
+
+    out.math_ns = if (out.full_ns >= out.fetch_real_ns) out.full_ns - out.fetch_real_ns else 0;
+    out.sum_ns = out.primary_ns + out.derivative_ns + out.level_ns + out.full_ns;
+    return out;
 }

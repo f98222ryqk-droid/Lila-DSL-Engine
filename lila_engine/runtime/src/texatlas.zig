@@ -122,7 +122,13 @@ fn byteAt(off: u32) u8 {
     return p[0];
 }
 
-fn readColorAt(off: u32) u32 {
+inline fn readColorAt(off: u32) u32 {
+    // Native atlas: one pointer check and four contiguous byte loads per
+    // texel (the same bytes readColorAt used to assemble through byteAt).
+    if (atlas_ptr) |p| {
+        return (@as(u32, p[off]) << 24) | (@as(u32, p[off + 1]) << 16) |
+            (@as(u32, p[off + 2]) << 8) | @as(u32, p[off + 3]);
+    }
     return (@as(u32, byteAt(off)) << 24) | (@as(u32, byteAt(off + 1)) << 16) |
         (@as(u32, byteAt(off + 2)) << 8) | @as(u32, byteAt(off + 3));
 }
@@ -163,8 +169,8 @@ fn buildMips(tile: u32) void {
 /// Bind a mesh material to an atlas tile.
 /// flags layout (the `repeat` stack value of MESH_TILE):
 ///   bit 0      repeat (0 clamp, 1 wrap)
-///   bits 1..2  filter mode 0 nearest, 1 bilinear, 2 trilinear (B2 only)
-///   bit 3      B2 perspective-correct path + filter bits enabled
+///   bits 1..2  filter mode 0 nearest, 1 bilinear, 2 trilinear, 3 per-triangle mip level (B2/B3)
+///   bit 3      B2/B3 perspective-correct path + filter bits enabled
 /// A legacy 3-argument mesh_tile call pushes only 0/1 (bit 3 clear): it
 /// keeps B1's exact linear-UV nearest behaviour so old carts do not change.
 /// tile outside 0..15 (e.g. -1) removes the binding.
@@ -184,7 +190,7 @@ pub fn bindMaterial(verts: i32, tile: i32, flags: i32) void {
     if ((flags & 8) != 0) {
         bind_persp[id] = true;
         const fm: i32 = (flags >> 1) & 3;
-        bind_filter[id] = @intCast(@min(@max(fm, 0), 2));
+        bind_filter[id] = @intCast(@min(@max(fm, 0), 3));
     } else {
         bind_persp[id] = false;
         bind_filter[id] = 0;
@@ -293,8 +299,8 @@ pub fn sample(tile: u32, u_q: i64, v_q: i64, repeat: bool) u32 {
     return sampleNearest(tile, u_q, v_q, repeat);
 }
 
-fn wrapOrClamp1(u_q: i64, repeat: bool) i64 {
-    if (repeat) return @mod(u_q, 256);
+inline fn wrapOrClamp1(u_q: i64, repeat: bool) i64 {
+    if (repeat) return @as(i64, @intCast(@as(u64, @bitCast(u_q)) & 255));
     return @min(@max(u_q, 0), 255);
 }
 
@@ -326,28 +332,92 @@ pub fn sampleBilinear(tile: u32, u_q: i64, v_q: i64, repeat: bool, level_in: u32
     if (y0 >= dim) y0 = dim - 1;
     const x1: i64 = if (repeat) (x0 + 1) & (dim - 1) else @min(x0 + 1, dim - 1);
     const y1: i64 = if (repeat) (y0 + 1) & (dim - 1) else @min(y0 + 1, dim - 1);
-    const fx: i64 = x_q16 & 0xFFFF;
-    const fy: i64 = y_q16 & 0xFFFF;
-    const w0: i64 = 65536 - fx;
-    const w1: i64 = fx;
+    const fx: u32 = @intCast(x_q16 & 0xFFFF);
+    const fy: u32 = @intCast(y_q16 & 0xFFFF);
+    const w0: u32 = 65536 - fx;
+    const w1: u32 = fx;
 
     const base: u32 = levelOffset(tile, level);
     const o00: u32 = base + @as(u32, @intCast(y0 * dim + x0)) * 4;
     const o10: u32 = base + @as(u32, @intCast(y0 * dim + x1)) * 4;
     const o01: u32 = base + @as(u32, @intCast(y1 * dim + x0)) * 4;
     const o11: u32 = base + @as(u32, @intCast(y1 * dim + x1)) * 4;
+    const p00: u32 = readColorAt(o00);
+    const p10: u32 = readColorAt(o10);
+    const p01: u32 = readColorAt(o01);
+    const p11: u32 = readColorAt(o11);
 
     var out: u32 = 0;
-    var ch: u32 = 0;
-    while (ch < 4) : (ch += 1) {
-        const c00: i64 = byteAt(o00 + ch);
-        const c10: i64 = byteAt(o10 + ch);
-        const c01: i64 = byteAt(o01 + ch);
-        const c11: i64 = byteAt(o11 + ch);
-        const top: i64 = (c00 * w0 + c10 * w1 + 32768) >> 16;
-        const bot: i64 = (c01 * w0 + c11 * w1 + 32768) >> 16;
-        const val: i64 = (top * (65536 - fy) + bot * fy + 32768) >> 16;
-        out = (out << 8) | @as(u32, @intCast(@min(@max(val, 0), 255)));
+    inline for ([4]u5{ 24, 16, 8, 0 }) |shift| {
+        const c00: u32 = (p00 >> shift) & 0xFF;
+        const c10: u32 = (p10 >> shift) & 0xFF;
+        const c01: u32 = (p01 >> shift) & 0xFF;
+        const c11: u32 = (p11 >> shift) & 0xFF;
+        const top: u32 = (c00 * w0 + c10 * w1 + 32768) >> 16;
+        const bot: u32 = (c01 * w0 + c11 * w1 + 32768) >> 16;
+        const val: u32 = (top * (65536 - fy) + bot * fy + 32768) >> 16;
+        out = (out << 8) | @min(val, 255);
+    }
+    return out;
+}
+
+pub const BilinearView = struct {
+    base: u32,
+    dim: i64,
+    repeat: bool,
+};
+
+/// Per-triangle setup for B3 mode 3: resolve the tile/level base and width
+/// once, so each pixel only does the coordinate math, four texel loads and
+/// the integer blend of sampleBilinear. Exact same values as sampleBilinear.
+pub fn prepareBilinear(tile: u32, level_in: u32, repeat: bool) ?BilinearView {
+    ensure();
+    if (tile >= MAX_TILES) return null;
+    const level: u32 = @min(level_in, LEVELS - 1);
+    return .{
+        .base = levelOffset(tile, level),
+        .dim = @intCast(levelDim(level)),
+        .repeat = repeat,
+    };
+}
+
+pub inline fn sampleBilinearView(v: BilinearView, u_q: i64, v_q: i64) u32 {
+    const dim = v.dim;
+    const repeat = v.repeat;
+    const uu = wrapOrClamp1(u_q, repeat);
+    const vv = wrapOrClamp1(v_q, repeat);
+    const x_q16: i64 = uu * dim * 256;
+    const y_q16: i64 = vv * dim * 256;
+    var x0: i64 = x_q16 >> 16;
+    var y0: i64 = y_q16 >> 16;
+    if (x0 >= dim) x0 = dim - 1;
+    if (y0 >= dim) y0 = dim - 1;
+    const x1: i64 = if (repeat) (x0 + 1) & (dim - 1) else @min(x0 + 1, dim - 1);
+    const y1: i64 = if (repeat) (y0 + 1) & (dim - 1) else @min(y0 + 1, dim - 1);
+    const fx: u32 = @intCast(x_q16 & 0xFFFF);
+    const fy: u32 = @intCast(y_q16 & 0xFFFF);
+    const w0: u32 = 65536 - fx;
+    const w1: u32 = fx;
+
+    const o00: u32 = v.base + @as(u32, @intCast(y0 * dim + x0)) * 4;
+    const o10: u32 = v.base + @as(u32, @intCast(y0 * dim + x1)) * 4;
+    const o01: u32 = v.base + @as(u32, @intCast(y1 * dim + x0)) * 4;
+    const o11: u32 = v.base + @as(u32, @intCast(y1 * dim + x1)) * 4;
+    const p00: u32 = readColorAt(o00);
+    const p10: u32 = readColorAt(o10);
+    const p01: u32 = readColorAt(o01);
+    const p11: u32 = readColorAt(o11);
+
+    var out: u32 = 0;
+    inline for ([4]u5{ 24, 16, 8, 0 }) |shift| {
+        const c00: u32 = (p00 >> shift) & 0xFF;
+        const c10: u32 = (p10 >> shift) & 0xFF;
+        const c01: u32 = (p01 >> shift) & 0xFF;
+        const c11: u32 = (p11 >> shift) & 0xFF;
+        const top: u32 = (c00 * w0 + c10 * w1 + 32768) >> 16;
+        const bot: u32 = (c01 * w0 + c11 * w1 + 32768) >> 16;
+        const val: u32 = (top * (65536 - fy) + bot * fy + 32768) >> 16;
+        out = (out << 8) | @min(val, 255);
     }
     return out;
 }
@@ -377,10 +447,127 @@ pub fn sampleTrilinear(tile: u32, u_q: i64, v_q: i64, repeat: bool, lod_q8: i32)
     return out;
 }
 
+/// Profiling copy of sampleBilinear: identical Q16 coordinate math and blend
+/// math, but every atlas byte load is masked with `mask`.  mask=0xFFFFFFFF is
+/// the untouched address; mask=63 forces every load into the first 64 bytes
+/// (one L1 line) so the timed difference against the real addresses measures
+/// the atlas cache-miss cost for the exact same instruction stream.
+pub fn sampleBilinearMasked(tile: u32, u_q: i64, v_q: i64, repeat: bool, level_in: u32, mask: u32) u32 {
+    ensure();
+    if (tile >= MAX_TILES) return 0xFF0000FF;
+    const level: u32 = @min(level_in, LEVELS - 1);
+    const dim: i64 = @intCast(levelDim(level));
+    const uu = wrapOrClamp1(u_q, repeat);
+    const vv = wrapOrClamp1(v_q, repeat);
+    const x_q16: i64 = uu * dim * 256;
+    const y_q16: i64 = vv * dim * 256;
+    var x0: i64 = x_q16 >> 16;
+    var y0: i64 = y_q16 >> 16;
+    if (x0 >= dim) x0 = dim - 1;
+    if (y0 >= dim) y0 = dim - 1;
+    const x1: i64 = if (repeat) (x0 + 1) & (dim - 1) else @min(x0 + 1, dim - 1);
+    const y1: i64 = if (repeat) (y0 + 1) & (dim - 1) else @min(y0 + 1, dim - 1);
+    const fx: i64 = x_q16 & 0xFFFF;
+    const fy: i64 = y_q16 & 0xFFFF;
+    const w0: i64 = 65536 - fx;
+    const w1: i64 = fx;
+
+    const base: u32 = levelOffset(tile, level);
+    const o00: u32 = base + @as(u32, @intCast(y0 * dim + x0)) * 4;
+    const o10: u32 = base + @as(u32, @intCast(y0 * dim + x1)) * 4;
+    const o01: u32 = base + @as(u32, @intCast(y1 * dim + x0)) * 4;
+    const o11: u32 = base + @as(u32, @intCast(y1 * dim + x1)) * 4;
+
+    var out: u32 = 0;
+    var ch: u32 = 0;
+    while (ch < 4) : (ch += 1) {
+        const c00: i64 = byteAt((o00 + ch) & mask);
+        const c10: i64 = byteAt((o10 + ch) & mask);
+        const c01: i64 = byteAt((o01 + ch) & mask);
+        const c11: i64 = byteAt((o11 + ch) & mask);
+        const top: i64 = (c00 * w0 + c10 * w1 + 32768) >> 16;
+        const bot: i64 = (c01 * w0 + c11 * w1 + 32768) >> 16;
+        const val: i64 = (top * (65536 - fy) + bot * fy + 32768) >> 16;
+        out = (out << 8) | @as(u32, @intCast(@min(@max(val, 0), 255)));
+    }
+    return out;
+}
+
+pub fn sampleTrilinearMasked(tile: u32, u_q: i64, v_q: i64, repeat: bool, lod_q8: i32, mask: u32) u32 {
+    ensure();
+    if (tile >= MAX_TILES) return 0xFF0000FF;
+    const lod: i32 = @min(@max(lod_q8, 0), @as(i32, 7 * 256));
+    const l0: u32 = @intCast(@divTrunc(lod, 256));
+    const frac: i64 = @intCast(@mod(lod, 256));
+    const c0 = sampleBilinearMasked(tile, u_q, v_q, repeat, l0, mask);
+    if (frac == 0 or l0 >= LEVELS - 1) return c0;
+    const c1 = sampleBilinearMasked(tile, u_q, v_q, repeat, l0 + 1, mask);
+    var out: u32 = 0;
+    var shift: u5 = 24;
+    var k: u32 = 0;
+    while (k < 4) : (k += 1) {
+        const a: i64 = @intCast((c0 >> shift) & 0xFF);
+        const b: i64 = @intCast((c1 >> shift) & 0xFF);
+        const val: i64 = (a * (256 - frac) + b * frac + 128) >> 8;
+        out = (out << 8) | @as(u32, @intCast(@min(@max(val, 0), 255)));
+        if (shift != 0) shift -= 8;
+    }
+    return out;
+}
+
+/// Profiling helper: execute the coordinate/address integer math and all
+/// atlas byte loads of sampleTrilinear, but not the bilinear/trilinear blend
+/// arithmetic. Returns a checksum of the loaded bytes and weights so the
+/// compiler must keep both the address math and the loads. mask has the same
+/// meaning as in sampleBilinearMasked.
+pub fn profileFetchOnly(tile: u32, u_q: i64, v_q: i64, repeat: bool, lod_q8: i32, mask: u32) u64 {
+    ensure();
+    if (tile >= MAX_TILES) return 0;
+    const lod: i32 = @min(@max(lod_q8, 0), @as(i32, 7 * 256));
+    const l0: u32 = @intCast(@divTrunc(lod, 256));
+    const frac: u32 = @intCast(@mod(lod, 256));
+    var sum: u64 = 0;
+    var lev: u32 = 0;
+    const nlev: u32 = if (frac != 0 and l0 < LEVELS - 1) 2 else 1;
+    while (lev < nlev) : (lev += 1) {
+        const level: u32 = @min(l0 + lev, LEVELS - 1);
+        const dim: i64 = @intCast(levelDim(level));
+        const uu = wrapOrClamp1(u_q, repeat);
+        const vv = wrapOrClamp1(v_q, repeat);
+        const x_q16: i64 = uu * dim * 256;
+        const y_q16: i64 = vv * dim * 256;
+        var x0: i64 = x_q16 >> 16;
+        var y0: i64 = y_q16 >> 16;
+        if (x0 >= dim) x0 = dim - 1;
+        if (y0 >= dim) y0 = dim - 1;
+        const x1: i64 = if (repeat) (x0 + 1) & (dim - 1) else @min(x0 + 1, dim - 1);
+        const y1: i64 = if (repeat) (y0 + 1) & (dim - 1) else @min(y0 + 1, dim - 1);
+        const fx: u64 = @intCast(x_q16 & 0xFFFF);
+        const fy: u64 = @intCast(y_q16 & 0xFFFF);
+        const base: u32 = levelOffset(tile, level);
+        const o00: u32 = base + @as(u32, @intCast(y0 * dim + x0)) * 4;
+        const o10: u32 = base + @as(u32, @intCast(y0 * dim + x1)) * 4;
+        const o01: u32 = base + @as(u32, @intCast(y1 * dim + x0)) * 4;
+        const o11: u32 = base + @as(u32, @intCast(y1 * dim + x1)) * 4;
+        var ch: u32 = 0;
+        while (ch < 4) : (ch += 1) {
+            sum +%= byteAt((o00 + ch) & mask);
+            sum +%= byteAt((o10 + ch) & mask);
+            sum +%= byteAt((o01 + ch) & mask);
+            sum +%= byteAt((o11 + ch) & mask);
+        }
+        sum +%= fx +% fy;
+    }
+    return sum;
+}
+
 fn isqrt(n: u64) u64 {
     if (n == 0) return 0;
-    var x: u64 = n;
-    var y: u64 = (x + 1) / 2;
+    // Start from 2^ceil(bits/2): within [1, 2) of sqrt(n), so Newton
+    // converges in 1..5 64-bit divisions instead of ~27 from n/2.
+    const bits: u32 = 64 - @as(u32, @clz(n));
+    var x: u64 = @as(u64, 1) << @intCast((bits + 1) / 2);
+    var y: u64 = (x + n / x) / 2;
     while (y < x) {
         x = y;
         y = (x + n / x) / 2;

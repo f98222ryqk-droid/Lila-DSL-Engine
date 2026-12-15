@@ -5568,3 +5568,41 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   flat 626,521 ns; nearest 1,284,740 ns; bilinear 1,611,070 ns; mips
   4,425,452 ns (mips heavy, ~3.80 ms over flat vs B1 +0.45 ms; reported
   honestly). Docs TEXTURE.md, ENGINE_MAP, STATE, WORKLOG; no golden moved.
+
+## B3 — mip cost profile, mode 3, textured scene (2026-12-15)
+
+- Profiled B2 mips path with `--tex-profile` (captured per-pixel inputs,
+  20 replay passes, masked-fetch cache ablation) on `demo/phys3d_mips.lila`:
+  primary UV 684,586 ns; derivative 1,298,605; level 1,284,219; fetch hot
+  449,789; cache miss 3,699; fetch real 453,488; math 409,820; full
+  863,308; sum 4,130,718 ns/frame. Hot: derivatives + level choice; atlas
+  fits L2 on the B2 demo. Wider pre-opt 5-tile scene profile measured
+  cache miss 1,072,862 ns.
+- Optimisations kept after A/B against spread: exact x86_64 128/64 `divq`
+  perspective division fallback-compatible; fast exact isqrt initial guess
+  (level 1.05-1.30 ms -> 475-519 us, B2 mips median 4.23-4.51 -> 3.70-3.79
+  ms); exact triangle perspective coefficient precompute + i128 stepping
+  (51,403-sample scene nearest -1.04 ms, bilinear -4.45 ms, mips -3.91 ms);
+  mode-3 prepared level view + u32 channel blend + single pointer-check
+  reads + bitmask wrap (-0.26..0.28 ms on final mode3). Dropped paired
+  division wrapper + localized stats (delta <= spread).
+- Added filter mode 3: per-triangle `tri_level = lodQ8 >> 8` clamped 0..7
+  from affine screen-space UV gradients at setup; one bilinear fetch per
+  pixel, no derivative/second level/blend. Mode 2 unchanged; modes 0/1
+  pixels unchanged.
+- Demo `demo/phys3d_scene.lila`: checker ground, red/blue wall tiles,
+  four rotated green checker boxes, A5 car textured chassis, untextured
+  teal panel, camera inside; frames 1..15 nearest, 16..30 bilinear, 31..45
+  mode2, 46..60 mode3. Pins nearest 0xD301317AA0053E97, bilinear
+  0x024D2F5B35827F8A, mode3 0x4EA5221FC61275D5.
+- Gate `scripts/test_scene.sh` + `scripts/check_scene_fb.py`: pins,
+  mode3 interp/AOT C/LLVM/wasm identity, perf leg (<1.5 ms over flat and
+  >=2x vs mode2), teeth `--corrupt-lod-tri` and `--corrupt-scene-tile`.
+  Root cause logged for one failed B3 gate run: mode3 median 2,599,951 ns
+  vs flat 1,005,391 (delta 1,594,560 ns > 1.5 ms) with runs spikes
+  4,052,912/4,146,092; single-frame monotonic wall samples were preempted
+  on the shared VM, not a code regression. Changed TEXBENCH sampling to
+  CLOCK_THREAD_CPUTIME_ID (still median of 5 one-frame samples; thresholds
+  unchanged). Final gate pass: flat 1,169,680, mode3 2,034,310 (+864,630 ns),
+  mode2 4,570,392 (2.25x). Demo added to run_diff/test_wasm_diff and verify.
+  Docs TEXTURE, ENGINE_MAP, STATE.

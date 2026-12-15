@@ -560,7 +560,7 @@ hot swap.
 the sprite draw list and the label glyph plane, converts RGBA to RGB and
 writes `P6\n<w> <h>\n255\n` plus the bytes.
 
-### B1/B2 textured meshes (atlas, mips + software rasterizer)
+### B1/B2/B3 textured meshes (atlas, mips, mode 3 + software rasterizer)
 
 `runtime/src/texatlas.zig` owns one RGBA8 512 x 512 atlas (16 tiles of
 128 x 128, 1 MiB at level 0) plus fixed mip levels 1..7 (64..1 per side) in
@@ -570,7 +570,8 @@ nearest-scales raw RGBA u32 cells from a global array and rebuilds that
 tile's 2 x 2 box-average mip chain `(a+b+c+d+2)>>2`, `mesh_tile` binds a
 vertex buffer to a tile (`repeat` off by default). B2 adds an optional
 fourth `mesh_tile` argument (filter `0` nearest / `1` bilinear / `2`
-trilinear) packed into the existing `MESH_TILE` opcode's repeat stack slot:
+trilinear / `3` per-triangle mip level + one bilinear fetch) packed into
+the existing `MESH_TILE` opcode's repeat stack slot:
 `(repeat&1) | ((filter&3)<<1) | 8`; legacy 3-argument bytecode stays
 byte-identical and linear-UV nearest.
 
@@ -583,13 +584,25 @@ the same pixel. B2 bindings interpolate perspective-correct UVs via i128
 `u/w`, `v/w`, `1/w` with the existing per-vertex depth `w`; filter 1 is a
 Q16 bilinear sample of level 0; filter 2 chooses a mip level `[0,7]` from
 screen-space UV derivatives of neighbouring pixel centres and blends two
-bilinear level samples (`+128>>8`). `--tex-ppm`, `--tex-flat`,
-`--tex-bench`, `--tex-sample-map`, `--tex-mip-map`, `--tex-dump-atlas`,
-`--corrupt-uv`, `--corrupt-atlas-sample`, `--corrupt-perspective` and
-`--corrupt-mip-level` live in `runner.zig`. `engine.init` calls
+bilinear level samples (`+128>>8`); filter 3 computes one mip level per
+triangle at setup from affine screen-space UV gradients (`lodQ8 >> 8`,
+clamp 0..7) and does one bilinear fetch per pixel (prepared level view,
+u32 channel blend, no derivative/second level/blend). B3 precomputes the
+exact perspective D/U/V coefficients once per triangle and steps them per
+scanline/pixel (same integer quotients, B2 pins unchanged), with the exact
+x86_64 128/64 `divq` fast path and a layout-only fast isqrt initial guess.
+`--tex-ppm`, `--tex-flat`, `--tex-bench` (modes nearest/bilinear/mips/mode3/
+flat), `--tex-sample-map`, `--tex-mip-map`, `--tex-dump-atlas`,
+`--tex-profile`, `--corrupt-uv`, `--corrupt-atlas-sample`,
+`--corrupt-perspective`, `--corrupt-mip-level`, `--corrupt-lod-tri` and
+`--corrupt-scene-tile` live in `runner.zig`. `engine.init` calls
 `texatlas.reset` / `texraster.reset`; `engine.frame` calls
-`texraster.beginFrame` (cheap clear of the capture list when off). See
-`docs/TEXTURE.md` for layout, mip offsets, opcodes, rounding, level rule,
+`texraster.beginFrame` (cheap clear of the capture list when off).
+`demo/phys3d_scene.lila` + `scripts/test_scene.sh` /
+`check_scene_fb.py` pin nearest/bilinear/mode 3, enforce mode-3 byte
+identity across interp/AOT C/LLVM/wasm, the <1.5 ms over flat + >=2x vs
+mode-2 perf leg, and the two mode-3 teeth. See `docs/TEXTURE.md` for layout,
+mip offsets, opcodes, rounding, level rules, cost breakdown, optimisations,
 worked call, gates and perf numbers.
 
 ### UI pixels and text

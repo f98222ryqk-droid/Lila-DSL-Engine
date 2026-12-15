@@ -1,4 +1,4 @@
-# Textured 3D meshes (B1 + B2)
+# Textured 3D meshes (B1 + B2 + B3)
 
 `runtime/src/texatlas.zig` owns the RGBA8 texture atlas and its mip chain
 outside `c.mem`, in the OutArena section `.atlas`. `runtime/src/texraster.zig`
@@ -9,7 +9,12 @@ through the legacy render stream with byte-identical output.
 B1 is the nearest-neighbour texture path (`mesh_tile(verts, tile, repeat)`,
 three arguments). B2 adds perspective-correct UVs, bilinear filtering (mode
 1) and a trilinear mip path (mode 2) through the extended
-`mesh_tile(verts, tile, repeat, filter)` call. The optional fourth argument
+`mesh_tile(verts, tile, repeat, filter)` call. B3 adds filter mode **3**: one
+mip level per triangle chosen once at triangle setup from the triangle's
+UV-to-pixel scale, followed by one bilinear fetch per pixel (no per-pixel
+derivative, no second level, no level blend), plus `demo/phys3d_scene.lila`
+and the `scripts/test_scene.sh` gate. Mode 2 stays trilinear; modes 0 and 1
+keep their exact B2 pixels. The optional fourth argument
 is packed into the existing `MESH_TILE` opcode byte's stack slot; no new
 opcode byte is taken. A legacy three-argument call emits byte-for-byte the
 B1 bytecode and keeps B1's exact linear-UV nearest output, so the B1 demo
@@ -87,8 +92,8 @@ flags = (repeat & 1) | ((filter & 3) << 1) | 8
 ```
 
   - bit 0: repeat (`0` clamp, `1` wrap)
-  - bits 1..2: filter mode (`0` nearest, `1` bilinear, `2` trilinear mips;
-    values above 2 clamp to 2)
+  - bits 1..2: filter mode (`0` nearest, `1` bilinear, `2` trilinear mips,
+    `3` per-triangle mip level + one bilinear fetch; values above 3 clamp to 3)
   - bit 3: B2 mode bit. Clear on every legacy 3-argument call (the only
     values a legacy call pushes are 0/1), in which case the runtime keeps
     B1's linear-UV nearest path even if higher bits were present.
@@ -98,7 +103,7 @@ flags = (repeat & 1) | ((filter & 3) << 1) | 8
 
 ## Sampling rules
 
-### Perspective-correct UV (B2 path, filter 0/1/2)
+### Perspective-correct UV (B2/B3 path, filter 0/1/2/3)
 
 The rasterizer already carries per-vertex view depth `w_i` as the Q24.8
 forward/depth value `f_i = sf[vertex]`. For a pixel the screen-space edge
@@ -126,6 +131,14 @@ u = (r0*tu0 + r1*tu1 + r2*tu2) / den
 v = (r0*tv0 + r1*tv1 + r2*tv2) / den
 ```
 
+B3 keeps the exact same integer formula and truncated quotients for modes
+0..3, but precomputes the coefficient vectors once per triangle
+(`f1*f2`, `f2*f0`, `f0*f1` and their UV products), initializes the
+denominator/numerators once per scanline and steps them by constant i128
+additions per pixel (`dr/dx`, `dr/dy` edge steps). The per-pixel i128
+multiplies disappear; the two divisions use the exact x86_64 128/64 `divq`
+fast path (`divTruncExact`, with portable i128 `@divTrunc` fallback) and
+produce bit-identical results to the B2 formula (B2 pins are unchanged).
 Sampling happens after the depth test passes, at the same pixel and depth
 as flat-colour draws.
 
@@ -135,7 +148,8 @@ as flat-colour draws.
 |---:|---|---|
 | 0 | nearest (default) | level 0 nearest texel |
 | 1 | bilinear | level 0 bilinear in Q16 integer math |
-| 2 | mips / trilinear | derivative level `L` + `L+1`, bilinear in each, Q8 blend |
+| 2 | mips / trilinear | per-pixel derivative level `L` + `L+1`, bilinear in each, Q8 blend |
+| 3 | per-triangle mip | one triangle-level chosen at setup, one bilinear fetch at that level |
 
 On B2 bindings (4-argument material call), mode 0 is nearest sampling of the
 perspective-correct UV; on legacy 3-argument bindings mode is always 0 and
@@ -201,6 +215,28 @@ nothing per pixel; the only per-pixel mip cost is this derivative/level
 choice and the two bilinear level fetches in mode 2. The `--tex-mip-map`
 debug output records the chosen base level `L` per pixel for the gate.
 
+### Per-triangle level rule (mode 3)
+
+Mode 3 computes the level **once per triangle, before the pixel loop**. It
+solves the triangle's affine screen-space UV gradients over the projected
+vertex positions (`sx[i]`, `sy[i]`, Q24.8 vertex UVs): with edge vectors
+`e1 = p1-p0`, `e2 = p2-p0`, `det = e1x*e2y - e1y*e2x` and UV deltas
+`du1/du2`, `dv1/dv2`,
+
+```
+dux = (du1*e2y - du2*e1y) / det     duy = (du2*e1x - du1*e2x) / det
+dvx = (dv1*e2y - dv2*e1y) / det     dvy = (dv2*e1x - dv1*e2x) / det
+```
+
+(clamped to +/-2^20), then passes `(dux,dvx,duy,dvy)` to the same
+`texatlas.lodQ8` and takes `tri_level = min(lodQ8 >> 8, 7)`. Each pixel then
+calls only one bilinear fetch (`sampleBilinear` at `tri_level`; B3 resolves
+the tile/level base, width and repeat once per triangle in a prepared view
+and uses a u32 channel blend, single pointer check texel reads and bitmask
+wrap), with no per-pixel derivative, no second level and no level blend.
+Mode 3 `--tex-mip-map` records `tri_level` per pixel; `TEXMIP` reports the
+max triangle level and pixel count above level 0.
+
 ## Demo and pins
 
 `demo/phys3d_mips.lila` (60 frames, `320 x 240`, 2 draws, 4 triangles):
@@ -232,6 +268,26 @@ B2 gate probe: far floor pixel `(160,35)` samples mip level 6 (> 0); near
 floor pixel `(160,122)` samples level 0. At B2 frames 60 the flat
 (`--tex-flat`) checksum is `0xBFB471DB4CDAF155`.
 
+### B3 scene `demo/phys3d_scene.lila`
+
+The scene (`320 x 240`, 60 frames, 9 draws, 120 triangles, 32,628 tex
+samples) is a room seen from inside looking down its length: checker ground
+plane (tile 0), red side walls and blue end walls (two different wall tiles
+1 and 2), four rotated green checker boxes (tile 3, one box mesh drawn four
+times at yaws 110/260/410/690), the A5 car chassis (car mesh, textured
+tile 7), and one untextured solid teal panel (plain 3-cell row drawn with
+colour `0x22CC88FF`) on the right foreground for comparison. Frame ranges
+switch the same scene through the modes: 1..15 nearest, 16..30 bilinear,
+31..45 mode 2 (speed comparison), 46..60 mode 3. `--frames 15`, `--frames
+30` and `--frames 60` pin the three framebuffers; `--frames 45` supplies
+mode 2 for the perf leg.
+
+| Frame | Mode | Checksum | Mip stats |
+|---|---|---|---|
+| scene frames 15 | nearest, perspective | `0xD301317AA0053E97` | max level 0, gt0 0 |
+| scene frames 30 | bilinear | `0x024D2F5B35827F8A` | max level 0, gt0 0 |
+| scene frames 60 | mode 3 | `0x4EA5221FC61275D5` | max level 7, gt0 28,365 |
+
 ## Runner flags and gate
 
 - `--tex-ppm FILE`: rasterize the last captured frame and write P6 PPM; prints
@@ -239,8 +295,14 @@ floor pixel `(160,122)` samples level 0. At B2 frames 60 the flat
   tex_samples=...` plus `TEXMIP max_level=... pixels_gt0=...`.
 - `--tex-flat`: render the same captures with textures disabled (flat
   material colour) for the non-textured equivalence check.
-- `--tex-bench`: warm up once, then time 5 `renderFrame` calls; prints
-  `TEXBENCH mode=nearest|bilinear|mips|flat median_ns=... runs_ns=...`.
+- `--tex-bench`: warm up once, then time 5 `renderFrame` calls (one frame per
+  sample, median of the 5) using the thread CPU clock
+  (`CLOCK_THREAD_CPUTIME_ID`) so shared-VM scheduler preemption does not
+  corrupt a 2 ms wall sample; prints
+  `TEXBENCH mode=nearest|bilinear|mips|mode3|flat median_ns=... runs_ns=...`.
+  Thresholds are unchanged; the switch from monotonic wall clock was made
+  after `test_scene.sh` saw one 1,594,560 ns over-flat outlier on the shared
+  VM (root cause: host preemption spikes, not code regression).
 - `--tex-mip-map FILE`: write one byte per pixel with the mode-2 base mip
   level (0..7), `0xFF` where no mip sample happened.
 - `--tex-sample-map FILE`: write one little-endian u32 per pixel:
@@ -257,6 +319,19 @@ floor pixel `(160,122)` samples level 0. At B2 frames 60 the flat
 - `--corrupt-mip-level`: B2 tooth; forces every mode-2 level choice to 0
   when a level > 0 was chosen, sets the landed flag and prints
   `SABOTAGE corrupt-mip-level landed|missed`.
+- `--corrupt-lod-tri`: B3 tooth; forces any mode-3 triangle level > 0 to 0,
+  sets the landed flag and prints `SABOTAGE corrupt-lod-tri landed|missed`.
+- `--corrupt-scene-tile`: B3 tooth; XORs the sampled tile index with 1 on
+  textured scene draws, sets the landed flag and prints
+  `SABOTAGE corrupt-scene-tile landed|missed`.
+- `--tex-profile`: capture the scene's mode-2 per-pixel inputs and replay
+the original B2 stage kernels 20 times (warmup + passes) with a native
+monotonic clock; prints `TEXPROFILE samples=... passes=20 primary_uv_ns=...
+derivative_ns=... level_ns=... fetch_hot_ns=... cache_miss_ns=...
+fetch_real_ns=... math_ns=... full_ns=... sum_ns=...`. It is the
+measurement instrument for the cost split below (the B2 stage replay uses
+the original `perspUV`/masked-fetch kernels; the optimised raster path is
+measured with `--tex-bench`).
 
 B1 gate `scripts/test_textured.sh` + `scripts/check_textured_fb.py` remains
 unchanged and still passes the old pin. B2 gate
@@ -282,7 +357,25 @@ checks:
 6. Sabotage teeth: `--corrupt-perspective` and `--corrupt-mip-level` print
    `landed` first, then the gate rejects the corrupted framebuffer.
 
-## Performance (measured, no optimisation yet)
+B3 gate `scripts/test_scene.sh` + `scripts/check_scene_fb.py` checks:
+
+1. Three scene pins above with geometry/sample stats and mode-3 mip stats.
+2. Mode 3 interpreter / AOT C / LLVM framebuffers byte-identical, and wasm
+   (`scripts/wasm_tex_frame.mjs`, 60 frames) checksum/FNV equal
+   `0x4EA5221FC61275D5` with 307,200 RGBA bytes.
+3. Perf leg on mode 3 only: median of 5 render passes must be under
+   1.5 ms over flat **and** mode 2 / mode 3 >= 2x (the checker refuses
+   otherwise; the leg is not loosened).
+4. Sabotage teeth `--corrupt-lod-tri` and `--corrupt-scene-tile` print
+   `landed` first, then the checker rejects the corrupted framebuffer.
+
+## Performance (B2 baseline profile + B3 optimisation)
+
+The B1/B2 baseline tables below and the per-change A/B deltas above were
+recorded with the pre-B3 monotonic-clock `engine.nowNs` benchmark; compare
+each delta within its own method. The final B3 scene table uses the
+thread-CPU clock described under `--tex-bench` (same 5 samples, one
+renderFrame each).
 
 B1 baseline (frozen `demo/phys3d_textured.lila`, 60 frames, 32,015 tex
 samples, `--tex-bench` median of 5 internal render passes):
@@ -294,8 +387,8 @@ samples, `--tex-bench` median of 5 internal render passes):
 
 B1 texture sampling adds **449,691 ns (~0.45 ms, ~56% over flat)**.
 
-B2 (`demo/phys3d_mips.lila`, 15,500 tex samples; same 2-quad geometry for
-all rows; `--tex-bench` median of 5 render passes):
+B2 baseline before B3 optimisation (`demo/phys3d_mips.lila`, 15,500 tex
+samples; same 2-quad geometry for all rows; `--tex-bench` median of 5):
 
 | B2 mode | median ns | runs ns | delta over B2 flat |
 |---|---:|---|---:|
@@ -304,14 +397,71 @@ all rows; `--tex-bench` median of 5 render passes):
 | bilinear (mode 1) | 1,611,070 | 1,601,831, 1,602,141, 1,611,070, 1,612,161, 1,633,830 | +984,549 ns (~0.98 ms) |
 | mips (mode 2, trilinear) | 4,425,452 | 4,076,051, 4,253,432, 4,425,452, 4,426,972, 4,680,072 | +3,798,931 ns (~3.80 ms) |
 
-Costs relative to B1's +0.45 ms texture premium: B2's perspective nearest
-adds ~0.66 ms over B2 flat (~1.46x B1's +0.45 ms); bilinear adds ~0.98 ms
-(~2.19x); mips adds ~3.80 ms (~8.4x) and is **heavy** (~2.7x nearest,
-~2.75x bilinear; the three perspective-UV evaluations per pixel for the
-derivative level choice plus two bilinear level fetches dominate). The B2
-demo also has different geometry/sample count from B1, so these are
-whole-frame medians, not per-sample comparisons. No optimisation is done in
-this slice; the cost is reported honestly.
+### Measured B2 mips cost split (before B3 changes)
+
+`--tex-profile` on the B2 mips frame (`demo/phys3d_mips.lila`, 15,500
+samples, 20 replay passes, average ns for one frame). Each stage is timed
+by replaying the captured per-pixel inputs with the real stage code; fetch
+hot/real uses the same load stream with atlas offsets masked to one 64-byte
+line (`mask=63`) versus real offsets, so cache miss = fetch_real - fetch_hot
+and blend math = full - fetch_real. All values are measured, not estimated:
+
+| Stage | ns / frame | share of sum |
+|---|---:|---:|
+| per-pixel perspective UV (primary) | 684,586 | 16.6% |
+| UV derivatives (two neighbour perspective evals) | 1,298,605 | 31.4% |
+| level choice (`lodQ8` + isqrt/log2) | 1,284,219 | 31.1% |
+| fetch hot (coord math + atlas byte loads) | 449,789 | 10.9% |
+| atlas cache misses (real - hot) | 3,699 | 0.1% |
+| fetch real (hot + miss) | 453,488 | 11.0% |
+| blend/math (`full - fetch_real`) | 409,820 | 9.9% |
+| full trilinear fetch+blend | 863,308 | 20.9% |
+| **sum (primary + derivative + level + fetch_real + math)** | **4,130,718** | **100%** |
+
+The B2 demo atlas working set (~85 KiB) fits in L2, so measured cache misses
+are only 3.7 us. On the earlier wider 5-tile 51,403-sample scene, the same
+mask ablation measured cache misses of 1,072,862 ns (fetch hot 1,986,805 ns
+vs real 3,059,667 ns); the final 32,628-sample scene profile measured
+cache_miss_ns = -40,965 ns (noise around zero, within spread). The dominant
+measured B2 costs are therefore UV derivative evaluations and the integer
+level choice, not texture cache misses or blending.
+
+### B3 optimisation changes and measured deltas
+
+Baseline B2 mips median was 4,425,452 ns (spread 4,076,051..4,680,072).
+Changes kept (each delta larger than the within-run spread unless noted):
+
+| Change | Where | Measured delta |
+|---|---|---:|
+| Exact x86_64 128/64 `divq` fast path for perspective division (portable i128 fallback) | `texraster.zig` `divTruncExact` | Final scene mode 3 A/B: fast 2,056,571/2,051,451 ns vs portable fallback 2,117,381/2,294,131 ns (quiet pair ~2.05-2.08 ms vs 2.16-2.23 ms; delta ~0.08-0.16 ms > spread ~0.03 ms). Earlier B2 stage profile primary 684,586 -> ~529-537k ns, derivative 1,298,605 -> ~1,080k ns (before the coefficient precompute). |
+| Fast exact isqrt initial guess `1 << ((bits+1)/2)` (1..5 Newton steps instead of ~27) | `texatlas.zig` `isqrt` | B2 mips median 4.23-4.51 ms -> 3.70-3.79 ms; profile level stage 1.05-1.30 ms -> 475-519 us (delta > spread); level choice no longer dominates. |
+| Precompute perspective UV coefficients once per triangle and step D/U/V per scanline/pixel by i128 additions (exact same integer numerator/denominator) | `texraster.zig` `rasterTri` | Same pre-B3 51,403-sample scene: nearest 3,261,382 -> 2,221,741 ns (-1,039,641); bilinear 7,792,943 -> 3,340,121 ns (-4,452,822); mips 11,384,904 -> 7,477,253 ns (-3,907,651); deltas far above spread. |
+| Mode-3 prepared level view + u32 channel blend + single pointer-check texel reads + bitmask wrap | `texatlas.zig` (`BilinearView`, `sampleBilinearView`, `readColorAt`, `wrapOrClamp1`) | Final scene mode 3 A/B, 5 pairs: with fast sampler 2.03-2.05 ms (runs spread ~20-50 us) vs without 2.31 ms (spread ~20-50 us); delta ~0.26-0.28 ms > spread. |
+
+Dropped (delta not above spread): paired division wrapper + per-triangle localization
+of `last_tex_samples`/mip stats in `rasterTri`: A/B on final scene mode 3 gave
+2.047-2.097 ms with vs 2.069-2.106 ms without (delta <= spread ~30-100 us), so
+it was reverted; `texraster.zig` keeps the original two `divTruncExact` calls
+and per-pixel/textured-sample bookkeeping.
+
+### B3 final scene performance (`demo/phys3d_scene.lila`)
+
+`--tex-bench` median of 5 render passes, same scene geometry, 32,628 tex
+samples; frame ranges select the mode as listed above:
+
+| Mode | median ns | runs ns (spread min..max) | delta over flat |
+|---|---:|---|---:|
+| flat (`--tex-flat`, frames 60) | 1,002,080 | 999,381, 1,001,010, 1,002,080, 1,003,231, 1,006,530 (999,381..1,006,530) | — |
+| nearest (frames 15) | 1,659,531 | 1,635,631, 1,637,680, 1,659,531, 1,665,021, 1,715,721 (1,635,631..1,715,721) | +657,451 ns |
+| bilinear (frames 30) | 2,223,942 | 2,213,771, 2,219,141, 2,223,942, 2,231,111, 2,395,471 (2,213,771..2,395,471) | +1,221,862 ns |
+| mode 2 trilinear (frames 45) | 4,874,392 | 4,865,072, 4,868,703, 4,874,392, 4,885,212, 4,911,993 (4,865,072..4,911,993) | +3,872,312 ns |
+| mode 3 (frames 60) | 2,173,861 | 2,164,361, 2,170,411, 2,173,861, 2,182,131, 2,185,141 (2,164,361..2,185,141) | +1,171,781 ns |
+
+Perf leg (checked by `scripts/test_scene.sh` with `scripts/check_scene_fb.py`):
+**mode 3 is 1,171,781 ns (~1.17 ms) over flat < 1.5 ms**, and **mode 2 /
+mode 3 = 2.24x >= 2x**. In the final gate run on the same build the numbers
+were flat 1,169,680, mode 3 2,034,310 (+864,630 ns), mode 2 4,570,392
+(2.25x); the thresholds are never loosened and a real miss fails the gate.
 
 ## Worked call
 
@@ -333,8 +483,9 @@ fn init() {
   tex_set(1, tile_src, 0, 2, 2);
   // B1 legacy: nearest, linear UV (byte-identical to B1):
   mesh_tile(quad_v, 1, 0);
-  // B2: last argument selects 0 nearest, 1 bilinear, 2 trilinear mips;
-  // 4-argument form also enables perspective-correct UVs.
+  // B2/B3: last argument selects 0 nearest, 1 bilinear, 2 trilinear mips,
+  // 3 per-triangle mip level + one bilinear fetch; 4-argument form also
+  // enables perspective-correct UVs.
   mesh_tile(quad_v, 1, 0, 1);
 }
 fn draw() {
