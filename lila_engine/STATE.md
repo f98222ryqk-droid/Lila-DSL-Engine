@@ -2360,3 +2360,55 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
 - Perf (`--tex-bench`, median of 5 render passes): textured 1,246,451 ns vs
   flat 796,760 ns (+449,691 ns, ~56%, no optimization yet).
 - No state golden re-record; existing gates unchanged.
+
+
+## B2 — perspective-correct textured meshes + bilinear + mips (2026-12-15)
+
+- `runtime/src/texatlas.zig`: atlas expanded to 1,398,080 bytes with fixed
+  mip level bases `[0, 1048576, 1310720, 1376256, 1392640, 1396736, 1397760,
+  1398016]`, dims `128,64,32,16,8,4,2,1`, tile stride `tile*dim*dim*4` (L0
+  stays `t*65536`). `TEX_SET` fills a tile and rebuilds levels 1..7 as exact
+  `(a+b+c+d+2)>>2` 2x2 box averages; default checker tiles also get mips.
+  Added bilinear Q16 sampling (two separable `(sum+32768)>>16` stages) and
+  trilinear `(cL*(256-frac)+cL1*frac+128)>>8`; level rule `lodQ8` uses
+  neighbouring-pixel UV derivatives in Q8 (clamped deltas), `rho_q8 =
+  isqrt(s2*16384)`, integer log2 with 8 fractional bits, clamp `[0,1792]`.
+- `runtime/src/texraster.zig`: B1 3-argument `mesh_tile` keeps exact linear
+  UV nearest path; optional 4th `mesh_tile` argument packs flags
+  `(repeat&1)|((filter&3)<<1)|8` into the existing `MESH_TILE` slot (no new
+  opcode byte), enabling i128 perspective `u/w,v/w,1/w` division with
+  existing per-vertex depth `w`. Modes 0/1/2 sample nearest / bilinear L0 /
+  trilinear L+L+1. Added stats (`last_mip_max_level`,
+  `last_mip_gt0_pixels`), sample/mip-map recording, and sabotage switches
+  `--corrupt-perspective` (uses linear UV, lands) and `--corrupt-mip-level`
+  (forces lod 0 when lod>0, lands).
+- Compiler (`ast/parser/scope/checker/codegen/opt/tier/arena`): optional 4th
+  `mesh_tile` arg; 3-arg calls compile byte-identically. Demo
+  `demo/phys3d_mips.lila` (320x240, shallow floor checker tile 0, 45-degree
+  wall, known 4x4 tile 8 via `tex_set`; frames 1..20 nearest, 21..40
+  bilinear, 41..60 mips). Runner adds `--tex-mip-map`, `--tex-sample-map`,
+  `--tex-dump-atlas`, `TEXMIP` line, `TEXBENCH mode=nearest|bilinear|mips`;
+  wasm adds additive `lila_tex_capture/render/checksum/fb_ptr/fb_len`.
+- Pins: B1 nearest `0xF4223339A90502C7` unchanged; B2 nearest frames 20
+  `0x4D95010B06D39825`, bilinear frames 40 `0xF073635D867B985D`, mips
+  frames 60 `0x7AE7FA6E519C9DD5` (320x240, 2 draws, 4 tris, 15,500 samples;
+  mips max level 7, gt0 14,660; far probe (160,35) level 6, near
+  (160,122) level 0). New gate `scripts/test_textured_mips.sh` +
+  `scripts/check_textured_mips_fb.py` + `scripts/wasm_tex_frame.mjs`: B1 pin,
+  3 B2 pins, 20/20 tilted-floor probes equal f64 reference texel index,
+  tile 8 exact box-average chain + far level>0, interp/AOT C/LLVM/wasm
+  byte-identical, `--corrupt-perspective` and `--corrupt-mip-level` land
+  then rejected. Added to `verify.sh`, `run_diff.sh`, `test_wasm_diff.sh`;
+  docs `docs/TEXTURE.md`, ENGINE_MAP, STATE, WORKLOG.
+- Perf (`--tex-bench`, median of 5): B2 flat 626,521 ns; nearest 1,284,740
+  (+658,219 ns), bilinear 1,611,070 (+984,549 ns), mips 4,425,452
+  (+3,798,931 ns) — bilinear ~2.19x and mips ~8.4x B1's +0.45 ms premium;
+  mips is heavy (~2.7x nearest), reported honestly, no optimization.
+- No state golden re-record; existing gates unchanged. Proof run: cargo test
+  383 lib + 195 bin passed (2 ignored); state gate 90/90 + 9/9; fp rules PASS;
+  `render_gate.sh --strict` ALL GREEN; phys3d, phys3d_bodies, phys3d_spin,
+  phys3d_capsules and phys3d_car gates PASS; B1 `test_textured.sh` PASS; B2
+  `test_textured_mips.sh` PASS; `run_diff.sh --all` PASS 38 FAIL 0;
+  `test_wasm_diff.sh` ALL GREEN (23 checks, 13 carts, 390 no-input samples +
+  movie arm); one commit; fast-forward push to `main`; freshness gates rerun
+  after commit.

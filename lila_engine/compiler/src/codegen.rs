@@ -1055,12 +1055,34 @@ impl<'a> Gen<'a> {
                 self.instrs.push(Instr::new(OP_TEX_SET));
                 Ok(())
             }
-            Stmt::MeshTile { verts, tile, repeat } => {
+            Stmt::MeshTile { verts, tile, repeat, filter } => {
                 let vid = *self.arrs.get(&(GLOBAL_ENT, verts.clone()))
                     .ok_or_else(|| crate::diag::internal(&format!("mesh_tile array {} missing", verts)))?;
                 self.push_const(vid as i32);
                 self.gen_expr(tile, env, f, refs)?;
-                self.gen_expr(repeat, env, f, refs)?;
+                match filter {
+                    None => {
+                        // Legacy 3-argument form: byte-for-byte the B1 emit.
+                        self.gen_expr(repeat, env, f, refs)?;
+                    }
+                    Some(fe) => {
+                        // 4-argument B2 form packed into the same MESH_TILE
+                        // opcode's repeat stack slot:
+                        //   flags = (repeat & 1) | ((filter & 3) << 1) | 8
+                        // bit 3 marks the B2 perspective-correct path.
+                        self.gen_expr(repeat, env, f, refs)?;
+                        self.push_const(1);
+                        self.instrs.push(Instr::new(OP_AND_I));
+                        self.gen_expr(fe, env, f, refs)?;
+                        self.push_const(3);
+                        self.instrs.push(Instr::new(OP_AND_I));
+                        self.push_const(1);
+                        self.instrs.push(Instr::new(OP_SHL));
+                        self.push_const(8);
+                        self.instrs.push(Instr::new(OP_OR_I));
+                        self.instrs.push(Instr::new(OP_OR_I));
+                    }
+                }
                 self.instrs.push(Instr::new(OP_MESH_TILE));
                 Ok(())
             }

@@ -704,9 +704,10 @@ impl<'a> Walker<'a> {
                 *src = resolve_name(self.sc, &self.cur, src, Some(Reg::Garr), line)?;
                 for x in [tile, off, w, h].iter_mut() { self.walk_expr(x, line)?; }
             }
-            Stmt::MeshTile { verts, tile, repeat } => {
+            Stmt::MeshTile { verts, tile, repeat, filter } => {
                 *verts = resolve_name(self.sc, &self.cur, verts, Some(Reg::Garr), line)?;
                 for x in [tile, repeat].iter_mut() { self.walk_expr(x, line)?; }
+                if let Some(fe) = filter { self.walk_expr(fe, line)?; }
             }
             Stmt::PhysReset => {}
             Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, q, qoff } => {

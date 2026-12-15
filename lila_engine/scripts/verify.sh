@@ -92,6 +92,10 @@ echo "  phys3d_car ok (pinned five positions/knocked/speed, ramp+step+wall check
 ZIG="$ZIG" bash scripts/test_textured.sh >/tmp/textured_verify.log 2>&1 \
   || { tail -20 /tmp/textured_verify.log; die "textured 3D meshes gate"; }
 echo "  textured ok (pinned framebuffer checksum, checker probes, plain-mesh equivalence, interp+AOT C+LLVM, 2 teeth)"
+# B2: perspective-correct UV, bilinear, mips (pins, probes, mip chain, wasm, teeth)
+ZIG="$ZIG" bash scripts/test_textured_mips.sh >/tmp/textured_mips_verify.log 2>&1 \
+  || { tail -20 /tmp/textured_mips_verify.log; die "textured mips gate"; }
+echo "  textured_mips ok (B1 pin unchanged, 3 B2 pins, 20/20 f64 perspective probes, exact box-average mips + far level>0, interp+AOT C+LLVM+wasm, 2 teeth)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )

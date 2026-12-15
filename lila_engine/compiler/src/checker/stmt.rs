@@ -1009,7 +1009,7 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             check_phys_int(h, env, f, r, "tex_set height")?;
             Ok(())
         }
-        Stmt::MeshTile { verts, tile, repeat } => {
+        Stmt::MeshTile { verts, tile, repeat, filter } => {
             let vid = r.arr_index.get(&(GLOBAL_ENT, verts.clone())).copied()
                 .ok_or_else(|| format!("line {}: mesh_tile vertex buffer '{}' is not a global array", crate::diag::cur_pos(), verts))?;
             if r.arrays[vid].elem_ty != Ty::Fixed {
@@ -1017,6 +1017,9 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             }
             check_phys_int(tile, env, f, r, "mesh_tile tile")?;
             check_phys_int(repeat, env, f, r, "mesh_tile repeat")?;
+            if let Some(fe) = filter {
+                check_phys_int(fe, env, f, r, "mesh_tile filter")?;
+            }
             Ok(())
         }
         Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {

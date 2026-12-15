@@ -5535,3 +5535,36 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   `--corrupt-atlas-sample` land then reject. Perf median: textured
   1,246,451 ns vs flat 796,760 ns (+449,691 ns, ~56%). Docs TEXTURE.md,
   ENGINE_MAP, STATE, WORKLOG; no existing pins moved.
+
+
+## B2 — perspective-correct UV, bilinear, mips (2026-12-15)
+
+- `texatlas.zig`: expanded atlas to 1,398,080 bytes with fixed level bases
+  `[0, 1048576, 1310720, 1376256, 1392640, 1396736, 1397760, 1398016]`
+  and dims 128..1; each `TEX_SET` tile gets deterministic 2x2 box-average
+  mips `(a+b+c+d+2)>>2` in levels 1..7, default checker too. Added Q16
+  bilinear (`(sum+32768)>>16` two-stage), Q8 trilinear blend
+  (`+128>>8`), and `lodQ8` screen-space derivative level rule using
+  neighboring pixel centres, integer sqrt + 8-bit log2, clamp `[0,1792]`.
+- `texraster.zig`: added 4-arg/optional-filter bindings (flags packed
+  `(repeat&1)|((filter&3)<<1)|8` in existing `MESH_TILE` stack slot; no new
+  opcode); 3-arg legacy path stays linear-UV nearest and B1 bytes. B2 path
+  uses i128 perspective `u/w,v/w,1/w` with existing vertex depth `w`,
+  modes 0 nearest / 1 bilinear L0 / 2 trilinear two levels. Added sample
+  and mip maps, stats, `--corrupt-perspective` (linear fallback lands) and
+  `--corrupt-mip-level` (force level 0 lands).
+- Compiler extended optional 4th `mesh_tile` arg across AST/parser/scope/
+  checker/codegen/opt. Demo `demo/phys3d_mips.lila`: shallow long floor
+  checker tile 0, 45-degree checker wall, known 4x4 tile 8; frames 1..20
+  nearest, 21..40 bilinear, 41..60 mips.
+- Pins: B1 `0xF4223339A90502C7` unchanged; B2 nearest
+  `0x4D95010B06D39825` (frame 20), bilinear `0xF073635D867B985D` (40),
+  mips `0x7AE7FA6E519C9DD5` (60); 320x240, 2 draws, 4 tris, 15,500
+  samples; mips max level 7, gt0 14,660. Gate
+  `scripts/test_textured_mips.sh` + `scripts/check_textured_mips_fb.py` +
+  `scripts/wasm_tex_frame.mjs`: 20/20 perspective probes = f64 reference,
+  exact tile-8 box averages, far level>0, interp/AOT C/LLVM/wasm
+  byte-identical, both sabotage teeth land then reject. Perf median of 5:
+  flat 626,521 ns; nearest 1,284,740 ns; bilinear 1,611,070 ns; mips
+  4,425,452 ns (mips heavy, ~3.80 ms over flat vs B1 +0.45 ms; reported
+  honestly). Docs TEXTURE.md, ENGINE_MAP, STATE, WORKLOG; no golden moved.

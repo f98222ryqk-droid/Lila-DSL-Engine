@@ -435,9 +435,10 @@ fn walk_stmts(
                 writes.insert("tex:atlas".to_string());
                 for e in [tile, off, w, h] { walk_expr(e, ctx, params, reads); }
             }
-            Stmt::MeshTile { tile, repeat, .. } => {
+            Stmt::MeshTile { tile, repeat, filter, .. } => {
                 writes.insert("tex:atlas".to_string());
                 for e in [tile, repeat] { walk_expr(e, ctx, params, reads); }
+                if let Some(fe) = filter { walk_expr(fe, ctx, params, reads); }
             }
             Stmt::PhysReset => {}
             Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, qoff, .. } => {

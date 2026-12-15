@@ -3326,9 +3326,15 @@ impl Parser {
             let tile = self.parse_expr()?;
             self.expect(Tok::Comma)?;
             let repeat = self.parse_expr()?;
+            let filter = if matches!(self.peek(), Tok::Comma) {
+                self.expect(Tok::Comma)?;
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
             self.expect(Tok::RParen)?;
             self.expect(Tok::Semi)?;
-            return Ok(Stmt::MeshTile { verts, tile, repeat });
+            return Ok(Stmt::MeshTile { verts, tile, repeat, filter });
         }
         // A2: the 3D collision world statements
         if self.is_kw("phys_reset") && matches!(self.peek_at(1), Tok::LParen) {

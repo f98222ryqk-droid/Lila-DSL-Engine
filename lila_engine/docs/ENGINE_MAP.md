@@ -560,24 +560,37 @@ hot swap.
 the sprite draw list and the label glyph plane, converts RGBA to RGB and
 writes `P6\n<w> <h>\n255\n` plus the bytes.
 
-### B1 textured meshes (atlas + software rasterizer)
+### B1/B2 textured meshes (atlas, mips + software rasterizer)
 
 `runtime/src/texatlas.zig` owns one RGBA8 512 x 512 atlas (16 tiles of
-128 x 128, 1 MiB) in the OutArena section `.atlas` (`layout.Section.atlas`,
-outside `c.mem`). Tile 0 is the default 4 x 4 two-grey checker; `tex_set`
-nearest-scales raw RGBA u32 cells from a global array, `mesh_tile` binds a
-vertex buffer to a tile (`repeat` off by default).
+128 x 128, 1 MiB at level 0) plus fixed mip levels 1..7 (64..1 per side) in
+the OutArena section `.atlas` (`layout.Section.atlas`, outside `c.mem`; total
+1,398,080 bytes). Tile 0 is the default 4 x 4 two-grey checker; `tex_set`
+nearest-scales raw RGBA u32 cells from a global array and rebuilds that
+tile's 2 x 2 box-average mip chain `(a+b+c+d+2)>>2`, `mesh_tile` binds a
+vertex buffer to a tile (`repeat` off by default). B2 adds an optional
+fourth `mesh_tile` argument (filter `0` nearest / `1` bilinear / `2`
+trilinear) packed into the existing `MESH_TILE` opcode's repeat stack slot:
+`(repeat&1) | ((filter&3)<<1) | 8`; legacy 3-argument bytecode stays
+byte-identical and linear-UV nearest.
 
 `render3d.draw3d` / `draw3diImpl` read a bound array as a 5-cell row
 `[x,y,z,u,v]` (Q24.8 UVs, 20-byte stride); unbound arrays stay 3-cell
-stride 12. `runtime/src/texraster.zig` captures draw calls when a runner B1
-flag is active and rasterizes them in deterministic Q24.8 integer math:
-depth test first, then the flat colour or nearest atlas sample at the same
-pixel. `--tex-ppm`, `--tex-flat`, `--tex-bench`, `--corrupt-uv` and
-`--corrupt-atlas-sample` live in `runner.zig`. `engine.init` calls
+stride 12. `runtime/src/texraster.zig` captures draw calls when a runner
+texture flag is active and rasterizes them in deterministic fixed-point
+integer math: depth test first, then flat colour or the texture sample at
+the same pixel. B2 bindings interpolate perspective-correct UVs via i128
+`u/w`, `v/w`, `1/w` with the existing per-vertex depth `w`; filter 1 is a
+Q16 bilinear sample of level 0; filter 2 chooses a mip level `[0,7]` from
+screen-space UV derivatives of neighbouring pixel centres and blends two
+bilinear level samples (`+128>>8`). `--tex-ppm`, `--tex-flat`,
+`--tex-bench`, `--tex-sample-map`, `--tex-mip-map`, `--tex-dump-atlas`,
+`--corrupt-uv`, `--corrupt-atlas-sample`, `--corrupt-perspective` and
+`--corrupt-mip-level` live in `runner.zig`. `engine.init` calls
 `texatlas.reset` / `texraster.reset`; `engine.frame` calls
 `texraster.beginFrame` (cheap clear of the capture list when off). See
-`docs/TEXTURE.md` for layout, opcodes, worked call, gate and perf numbers.
+`docs/TEXTURE.md` for layout, mip offsets, opcodes, rounding, level rule,
+worked call, gates and perf numbers.
 
 ### UI pixels and text
 

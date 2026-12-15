@@ -1286,3 +1286,26 @@ test "v74 wasm mosaic installs are hash-blind (the texmap red line, mosaic surfa
     try std.testing.expectEqual(@as(i32, 0), lila_mosaic_count());
     mplane.reset();
 }
+
+// ---------------- B2 texture rasterizer export surface -------------------
+// Additive wasm exports used by the B2 textured gate to render the captured
+// frame in the wasm tier and compare its RGBA framebuffer bytes with native.
+export fn lila_tex_capture(on: u32) void {
+    @import("texraster.zig").capture = on != 0;
+}
+
+export fn lila_tex_render() void {
+    @import("texraster.zig").renderFrame();
+}
+
+export fn lila_tex_checksum() u64 {
+    return @import("texraster.zig").last_checksum;
+}
+
+export fn lila_tex_fb_ptr() i32 {
+    return @intCast(@intFromPtr(@import("texraster.zig").fbSlice().ptr));
+}
+
+export fn lila_tex_fb_len() i32 {
+    return @intCast(@import("texraster.zig").fbSlice().len);
+}

@@ -441,8 +441,9 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
             Stmt::TexSet { tile, off, w, h, .. } => {
                 for x in [tile, off, w, h] { walk_expr_for_tier1(x, found); }
             }
-            Stmt::MeshTile { tile, repeat, .. } => {
+            Stmt::MeshTile { tile, repeat, filter, .. } => {
                 for x in [tile, repeat] { walk_expr_for_tier1(x, found); }
+                if let Some(fe) = filter { walk_expr_for_tier1(fe, found); }
             }
             Stmt::PhysReset => {}
             Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, qoff, .. } => {

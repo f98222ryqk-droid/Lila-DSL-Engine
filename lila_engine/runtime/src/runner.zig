@@ -279,14 +279,19 @@ pub fn main(init: std.process.Init) !void {
     // fill, the filmic ACES + Bayer dither): the game's own drawq plane
     // -> the bridge's tiles -> present.frame -> P6. THE SCREENSHOT.
     var ppm_path: ?[]const u8 = null;
-    // B1 textured-mesh gate knobs: --tex-ppm FILE renders the last captured
-    // frame through the B1 texture rasterizer; --tex-flat disables sampling;
-    // --tex-bench times 5 renders; the two corrupt switches are teeth.
+    // B1/B2 textured-mesh gate knobs: --tex-ppm FILE renders the last captured
+    // frame through the texture rasterizer; --tex-flat disables sampling;
+    // --tex-bench times 5 renders; the corrupt switches are teeth.
     var tex_ppm_path: ?[]const u8 = null;
     var tex_flat = false;
     var tex_bench = false;
     var corrupt_uv = false;
     var corrupt_atlas_sample = false;
+    var corrupt_perspective = false;
+    var corrupt_mip_level = false;
+    var tex_mip_map_path: ?[]const u8 = null;
+    var tex_sample_map_path: ?[]const u8 = null;
+    var tex_dump_atlas_path: ?[]const u8 = null;
     // v93 slice 8: --stream-hash prints a digest of the LAST frame's draw
     // stream (count + FNV-1a over the 14-byte verts). It is the PICTURE
     // summary the alpha gate compares: two runs with the same flag must give
@@ -639,6 +644,19 @@ pub fn main(init: std.process.Init) !void {
             corrupt_uv = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-atlas-sample")) {
             corrupt_atlas_sample = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-perspective")) {
+            corrupt_perspective = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-mip-level")) {
+            corrupt_mip_level = true;
+        } else if (std.mem.eql(u8, args[i], "--tex-mip-map") and i + 1 < args.len) {
+            i += 1;
+            tex_mip_map_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--tex-sample-map") and i + 1 < args.len) {
+            i += 1;
+            tex_sample_map_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--tex-dump-atlas") and i + 1 < args.len) {
+            i += 1;
+            tex_dump_atlas_path = args[i];
         } else if (std.mem.eql(u8, args[i], "--profile")) {
             profile = true;
         } else if (std.mem.eql(u8, args[i], "--zbuffer")) {
@@ -805,11 +823,17 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("DIAG: phys body capacity = {d} (--phys-body-cap)\n", .{got});
     }
     const texraster_setup = @import("texraster.zig");
-    const tex_active = tex_ppm_path != null or tex_bench or corrupt_uv or corrupt_atlas_sample;
+    const tex_active = tex_ppm_path != null or tex_bench or corrupt_uv or corrupt_atlas_sample or
+        corrupt_perspective or corrupt_mip_level or tex_mip_map_path != null or
+        tex_sample_map_path != null or tex_dump_atlas_path != null;
     if (tex_active) texraster_setup.capture = true;
     if (tex_flat) texraster_setup.disable_textures = true;
     if (corrupt_uv) texraster_setup.corrupt_uv = true;
     if (corrupt_atlas_sample) texraster_setup.corrupt_atlas_sample = true;
+    if (corrupt_perspective) texraster_setup.corrupt_perspective = true;
+    if (corrupt_mip_level) texraster_setup.corrupt_mip_level = true;
+    if (tex_mip_map_path != null) texraster_setup.record_levels = true;
+    if (tex_sample_map_path != null) texraster_setup.record_samples = true;
     const rc = engine.init(blob);
     // v69: --decode-unfused swaps the fused pre-decode for the verbatim one
     // (same cache, same bytes, peephole off — the debugger's decode).
@@ -1850,7 +1874,12 @@ pub fn main(init: std.process.Init) !void {
                 while (sj > 0 and runs[sj - 1] > v) : (sj -= 1) runs[sj] = runs[sj - 1];
                 runs[sj] = v;
             }
-            std.debug.print("TEXBENCH mode={s} median_ns={d} runs_ns=", .{ if (tex_flat) "flat" else "textured", runs[2] });
+            const bench_mode: []const u8 = if (tex_flat) "flat" else switch (tr.last_filter_mode) {
+                1 => "bilinear",
+                2 => "mips",
+                else => "nearest",
+            };
+            std.debug.print("TEXBENCH mode={s} median_ns={d} runs_ns=", .{ bench_mode, runs[2] });
             var rk: usize = 0;
             while (rk < 5) : (rk += 1) std.debug.print("{d}{s}", .{ runs[rk], if (rk == 4) "\n" else "," });
         }
@@ -1873,12 +1902,39 @@ pub fn main(init: std.process.Init) !void {
                 std.debug.print("texppm {d}x{d} -> {s} ({d}B)\n", .{ w, h, pp, whole.len });
             }
         }
+        const frame_np: usize = @as(usize, tr.frameWidth()) * tr.frameHeight();
+        if (tex_mip_map_path) |mp| {
+            const lm = tr.levelMap();
+            if (lm.len >= frame_np and frame_np > 0) {
+                try dir.writeFile(io, .{ .sub_path = mp, .data = lm[0..frame_np] });
+            }
+        }
+        if (tex_sample_map_path) |sp| {
+            const sm = tr.sampleMap();
+            if (sm.len >= frame_np and frame_np > 0) {
+                const mbuf = arena.alloc(u8, frame_np * 4) catch return error.OutOfMemory;
+                var si: usize = 0;
+                while (si < frame_np) : (si += 1) {
+                    std.mem.writeInt(u32, mbuf[si * 4 ..][0..4], sm[si], .little);
+                }
+                try dir.writeFile(io, .{ .sub_path = sp, .data = mbuf });
+            }
+        }
+        if (tex_dump_atlas_path) |ap| {
+            const ta = @import("texatlas.zig");
+            const abuf = arena.alloc(u8, ta.ATLAS_BYTES) catch return error.OutOfMemory;
+            const n = ta.dumpBytes(abuf);
+            try dir.writeFile(io, .{ .sub_path = ap, .data = abuf[0..n] });
+        }
         std.debug.print("TEXFRAME checksum=0x{X:0>16} w={d} h={d} draws={d} tris={d} pixels={d} tex_samples={d}\n", .{
             tr.last_checksum, tr.frameWidth(), tr.frameHeight(), tr.last_draws, tr.last_tris,
             @as(u64, tr.frameWidth()) * tr.frameHeight(), tr.last_tex_samples,
         });
+        std.debug.print("TEXMIP max_level={d} pixels_gt0={d}\n", .{ tr.last_mip_max_level, tr.last_mip_gt0_pixels });
         if (corrupt_uv) std.debug.print("SABOTAGE corrupt-uv {s}\n", .{if (tr.sabotage_uv_landed) "landed" else "missed"});
         if (corrupt_atlas_sample) std.debug.print("SABOTAGE corrupt-atlas-sample {s}\n", .{if (tr.sabotage_atlas_sample_landed) "landed" else "missed"});
+        if (corrupt_perspective) std.debug.print("SABOTAGE corrupt-perspective {s}\n", .{if (tr.sabotage_perspective_landed) "landed" else "missed"});
+        if (corrupt_mip_level) std.debug.print("SABOTAGE corrupt-mip-level {s}\n", .{if (tr.sabotage_mip_level_landed) "landed" else "missed"});
     }
     if (ppm_path) |pp| {
         const mb = @import("lila_mosaic.zig");

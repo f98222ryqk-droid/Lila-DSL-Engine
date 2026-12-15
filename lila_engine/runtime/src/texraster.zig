@@ -1,17 +1,23 @@
-//! B1 software texture rasterizer / capture for the textured 3D mesh gate.
+//! B1/B2 software texture rasterizer / capture for the textured 3D mesh gate.
 //!
 //! The legacy render stream stays untouched: when no material is bound to a
 //! tile the old pipeline runs byte-identically. When the runner enables the
 //! B1 capture path, draw3d/draw3di/draw3dit also append a snapshot of the
 //! draw call; renderFrame() rasterizes those snapshots into an RGBA8
 //! framebuffer with a depth buffer. Only after the depth test passes does
-//! the shader branch: bound materials sample the atlas (nearest neighbour,
-//! fixed-point interpolated UV), unbound draws write the flat material
-//! colour at exactly the same pixel with the same depth value.
+//! the shader branch: bound materials sample the atlas, unbound draws write
+//! the flat material colour at exactly the same pixel with the same depth.
 //!
-//! All math is deterministic integer fixed point (Q24.8), so interpreter,
-//! AOT C, LLVM and wasm agree byte-for-byte. Module state is outside c.mem
-//! and never enters the hashed simulation image.
+//! B1 compatibility: a legacy 3-argument mesh_tile binding has persp=false
+//! and filter=0, so it keeps B1's exact linear-UV nearest framebuffer.
+//! B2 bindings (4-argument mesh_tile) set persp=true: UVs are interpolated
+//! perspective-correctly (u/w, v/w, 1/w with per-vertex view depth w), then
+//! sampled nearest (filter 0), bilinear Q16 (filter 1) or trilinear with
+//! mip levels from screen-space UV derivatives (filter 2).
+//!
+//! All math is deterministic integer fixed point (Q24.8 / Q16), so
+//! interpreter, AOT C, LLVM and wasm agree byte-for-byte. Module state is
+//! outside c.mem and never enters the hashed simulation image.
 
 const std = @import("std");
 const c = @import("core.zig");
@@ -37,6 +43,8 @@ const Draw = struct {
     rgba: u32,
     tile: i16,
     repeat: bool,
+    filter: u8,
+    persp: bool,
     stride: u32,
     camx: i32,
     camy: i32,
@@ -54,18 +62,29 @@ pub var capture: bool = false;
 pub var disable_textures: bool = false;
 pub var corrupt_uv: bool = false;
 pub var corrupt_atlas_sample: bool = false;
+pub var corrupt_perspective: bool = false;
+pub var corrupt_mip_level: bool = false;
+pub var record_levels: bool = false;
+pub var record_samples: bool = false;
 
 pub var sabotage_uv_landed: bool = false;
 pub var sabotage_atlas_sample_landed: bool = false;
+pub var sabotage_perspective_landed: bool = false;
+pub var sabotage_mip_level_landed: bool = false;
 
 var fb: []u8 = &[_]u8{};
 var zb: []i64 = &[_]i64{};
+var levmap: []u8 = &[_]u8{};
+var smap: []u32 = &[_]u32{};
 var last_w: u32 = 0;
 var last_h: u32 = 0;
 pub var last_checksum: u64 = 0;
 pub var last_draws: u32 = 0;
 pub var last_tris: u32 = 0;
 pub var last_tex_samples: u64 = 0;
+pub var last_mip_max_level: u32 = 0;
+pub var last_mip_gt0_pixels: u64 = 0;
+pub var last_filter_mode: u32 = 0;
 
 var sx: [MAXV]i32 = undefined;
 var sy: [MAXV]i32 = undefined;
@@ -79,10 +98,15 @@ pub fn reset() void {
     n_draws = 0;
     sabotage_uv_landed = false;
     sabotage_atlas_sample_landed = false;
+    sabotage_perspective_landed = false;
+    sabotage_mip_level_landed = false;
     last_checksum = 0;
     last_draws = 0;
     last_tris = 0;
     last_tex_samples = 0;
+    last_mip_max_level = 0;
+    last_mip_gt0_pixels = 0;
+    last_filter_mode = 0;
 }
 
 pub fn beginFrame() void {
@@ -124,6 +148,8 @@ fn snapshotDraw(
         .rgba = rgba,
         .tile = if (bound) texatlas.tileOf(v_aid) else -1,
         .repeat = if (bound) texatlas.repeatOf(v_aid) else false,
+        .filter = if (bound) texatlas.filterOf(v_aid) else 0,
+        .persp = if (bound) texatlas.perspectiveOf(v_aid) else false,
         .stride = if (bound) 5 else 3,
         .camx = @bitCast(c.rd32(c.ADDR_CAM3_X)),
         .camy = @bitCast(c.rd32(c.ADDR_CAM3_Y)),
@@ -147,6 +173,12 @@ pub fn recordIndexed(v_aid: u32, i_aid: u32, u_aid: u32, nv: u32, ni: u32, mx: i
 pub fn fbSlice() []const u8 {
     return fb;
 }
+pub fn levelMap() []const u8 {
+    return levmap;
+}
+pub fn sampleMap() []const u32 {
+    return smap;
+}
 pub fn frameWidth() u32 {
     return last_w;
 }
@@ -163,6 +195,16 @@ fn ensureBuffers(w: u32, h: u32) bool {
         if (zb.len > 0) std.heap.page_allocator.free(zb);
         fb = a;
         zb = b;
+    }
+    if (record_levels and levmap.len < need_px) {
+        const a = std.heap.page_allocator.alloc(u8, need_px) catch return false;
+        if (levmap.len > 0) std.heap.page_allocator.free(levmap);
+        levmap = a;
+    }
+    if (record_samples and smap.len < need_px) {
+        const a = std.heap.page_allocator.alloc(u32, need_px) catch return false;
+        if (smap.len > 0) std.heap.page_allocator.free(smap);
+        smap = a;
     }
     return true;
 }
@@ -183,6 +225,51 @@ fn clipCount(nv_in: u32, cap_cells: u32, stride_bytes: u32) u32 {
     return nv;
 }
 
+const PerspUV = struct { u: i64, v: i64, ok: bool };
+
+fn clampUv(x: i128) i64 {
+    const lim: i128 = 1 << 30;
+    if (x > lim) return @intCast(lim);
+    if (x < -lim) return @intCast(-lim);
+    return @intCast(x);
+}
+
+/// Perspective-correct UV at edge-function weights (r0,r1,r2) with vertex
+/// view depths (f0,f1,f2) and vertex UVs (tu*, tv*) in Q24.8:
+///   d = r0*f1*f2 + r1*f2*f0 + r2*f0*f1
+///   u = (r0*u0*f1*f2 + r1*u1*f2*f0 + r2*u2*f0*f1) / d
+///   v = (r0*v0*f1*f2 + r1*v1*f2*f0 + r2*v2*f0*f1) / d
+/// Truncating division, exact i128 integer math (no float).
+fn perspUV(
+    r0: i64,
+    r1: i64,
+    r2: i64,
+    f0: i64,
+    f1: i64,
+    f2: i64,
+    tu0: i64,
+    tu1: i64,
+    tu2: i64,
+    tv0: i64,
+    tv1: i64,
+    tv2: i64,
+) PerspUV {
+    const p0: i128 = f0;
+    const p1: i128 = f1;
+    const p2: i128 = f2;
+    const w1w2: i128 = p1 * p2;
+    const w2w0: i128 = p2 * p0;
+    const w0w1: i128 = p0 * p1;
+    const rr0: i128 = r0;
+    const rr1: i128 = r1;
+    const rr2: i128 = r2;
+    const dnum: i128 = rr0 * w1w2 + rr1 * w2w0 + rr2 * w0w1;
+    if (dnum <= 0) return .{ .u = 0, .v = 0, .ok = false };
+    const uq = @divTrunc(rr0 * @as(i128, tu0) * w1w2 + rr1 * @as(i128, tu1) * w2w0 + rr2 * @as(i128, tu2) * w0w1, dnum);
+    const vq = @divTrunc(rr0 * @as(i128, tv0) * w1w2 + rr1 * @as(i128, tv1) * w2w0 + rr2 * @as(i128, tv2) * w0w1, dnum);
+    return .{ .u = clampUv(uq), .v = clampUv(vq), .ok = true };
+}
+
 /// Rasterize the last captured frame into the module RGBA framebuffer.
 pub fn renderFrame() void {
     const w: u32 = c.game_w;
@@ -192,11 +279,16 @@ pub fn renderFrame() void {
     last_draws = if (capture) n_draws else 0;
     last_tris = 0;
     last_tex_samples = 0;
+    last_mip_max_level = 0;
+    last_mip_gt0_pixels = 0;
+    last_filter_mode = 0;
     last_checksum = 0;
     if (w == 0 or h == 0) return;
     if (!ensureBuffers(w, h)) return;
     const np: usize = @as(usize, w) * h;
     @memset(fb[0 .. np * 4], 0);
+    if (record_levels and levmap.len >= np) @memset(levmap[0..np], 0xFF);
+    if (record_samples and smap.len >= np) @memset(smap[0..np], 0xFFFFFFFF);
     var pi: usize = 0;
     while (pi < np) : (pi += 1) {
         fb[pi * 4 + 0] = BG_R;
@@ -217,6 +309,9 @@ pub fn renderFrame() void {
         const d = draws[di];
         if (d.v_aid >= c.n_arrs) continue;
         if (c.arr_ent[d.v_aid] != 0xFF) continue;
+        if (d.tile >= 0 and !disable_textures) {
+            if (@as(u32, d.filter) > last_filter_mode) last_filter_mode = d.filter;
+        }
         const stride_bytes: u32 = d.stride * 4;
         var nv = clipCount(d.nv, c.arr_cap[d.v_aid], stride_bytes);
         if (d.kind == 0) {
@@ -270,8 +365,8 @@ pub fn renderFrame() void {
             } else {
                 const sxf = half_w +% c.divF(mul256(right, half_w), fwd);
                 const syf = half_h -% c.divF(mul256(up, half_w), fwd);
-                sx[vi] = sxf >> 8;
-                sy[vi] = syf >> 8;
+                sx[vi] = @intCast(sxf >> 8);
+                sy[vi] = @intCast(syf >> 8);
             }
         }
 
@@ -343,6 +438,14 @@ fn rasterTri(d: Draw, w: u32, h: u32, iw: i64, ih: i64, ia: u32, ib: u32, ic: u3
     const tv2: i64 = sv[ic];
     const textured = d.tile >= 0 and !disable_textures;
 
+    // Screen-space edge-function steps per pixel step (cx or cy += 2).
+    const dr0dx: i64 = 2 * sign * (y1 - y2);
+    const dr0dy: i64 = 2 * sign * (x2 - x1);
+    const dr1dx: i64 = 2 * sign * (y2 - y0);
+    const dr1dy: i64 = 2 * sign * (x0 - x2);
+    const dr2dx: i64 = 2 * sign * (y0 - y1);
+    const dr2dy: i64 = 2 * sign * (x1 - x0);
+
     var py: i64 = miny;
     while (py <= maxy) : (py += 1) {
         const cy: i64 = py * 2 + 1;
@@ -363,13 +466,67 @@ fn rasterTri(d: Draw, w: u32, h: u32, iw: i64, ih: i64, ia: u32, ib: u32, ic: u3
 
             var col: u32 = d.rgba;
             if (textured) {
-                var uq: i64 = @divTrunc(r0 * tu0 + r1 * tu1 + r2 * tu2, den);
-                const vq: i64 = @divTrunc(r0 * tv0 + r1 * tv1 + r2 * tv2, den);
+                var uq: i64 = 0;
+                var vq: i64 = 0;
+                if (d.persp and !corrupt_perspective) {
+                    const uv = perspUV(r0, r1, r2, f0, f1, f2, tu0, tu1, tu2, tv0, tv1, tv2);
+                    if (uv.ok) {
+                        uq = uv.u;
+                        vq = uv.v;
+                    } else {
+                        uq = @divTrunc(r0 * tu0 + r1 * tu1 + r2 * tu2, den);
+                        vq = @divTrunc(r0 * tv0 + r1 * tv1 + r2 * tv2, den);
+                    }
+                } else {
+                    if (d.persp and corrupt_perspective) sabotage_perspective_landed = true;
+                    // B1 legacy linear screen-space interpolation (also the
+                    // corrupt-perspective sabotage path).
+                    uq = @divTrunc(r0 * tu0 + r1 * tu1 + r2 * tu2, den);
+                    vq = @divTrunc(r0 * tv0 + r1 * tv1 + r2 * tv2, den);
+                }
                 if (corrupt_uv) {
                     uq += 64;
                     sabotage_uv_landed = true;
                 }
-                col = texatlas.sample(@intCast(d.tile), uq, vq, d.repeat);
+                if (record_samples and smap.len > idx) {
+                    const tix = texatlas.nearestTexel(uq, vq, d.repeat, texatlas.TILE);
+                    smap[idx] = (@as(u32, @intCast(d.tile)) << 16) | (tix.x << 8) | tix.y;
+                }
+                if (d.filter == 2) {
+                    // Screen-space UV derivatives from the neighbouring pixel
+                    // centres using the same perspective formula (not an
+                    // analytic guess). Only the level choice costs extra.
+                    var ur = uq;
+                    var vr = vq;
+                    const uvr = perspUV(r0 + dr0dx, r1 + dr1dx, r2 + dr2dx, f0, f1, f2, tu0, tu1, tu2, tv0, tv1, tv2);
+                    if (uvr.ok) {
+                        ur = uvr.u;
+                        vr = uvr.v;
+                    }
+                    var ud = uq;
+                    var vd = vq;
+                    const uvd = perspUV(r0 + dr0dy, r1 + dr1dy, r2 + dr2dy, f0, f1, f2, tu0, tu1, tu2, tv0, tv1, tv2);
+                    if (uvd.ok) {
+                        ud = uvd.u;
+                        vd = uvd.v;
+                    }
+                    var lod_q8: i32 = @intCast(texatlas.lodQ8(ur - uq, vr - vq, ud - uq, vd - vq));
+                    if (corrupt_mip_level) {
+                        if (lod_q8 > 0) {
+                            sabotage_mip_level_landed = true;
+                            lod_q8 = 0;
+                        }
+                    }
+                    const base_level: u32 = @intCast(lod_q8 >> 8);
+                    if (base_level > last_mip_max_level) last_mip_max_level = base_level;
+                    if (base_level > 0) last_mip_gt0_pixels += 1;
+                    if (record_levels and levmap.len > idx) levmap[idx] = @intCast(@min(base_level, 255));
+                    col = texatlas.sampleTrilinear(@intCast(d.tile), uq, vq, d.repeat, lod_q8);
+                } else if (d.filter == 1) {
+                    col = texatlas.sampleBilinear(@intCast(d.tile), uq, vq, d.repeat, 0);
+                } else {
+                    col = texatlas.sampleNearest(@intCast(d.tile), uq, vq, d.repeat);
+                }
                 if (corrupt_atlas_sample) {
                     col ^= 0xFF000000;
                     sabotage_atlas_sample_landed = true;

@@ -147,6 +147,7 @@ if [ "${1:-}" = "--all" ]; then
     demo/phys3d_capsules.lila
     demo/phys3d_car.lila
     demo/phys3d_textured.lila
+    demo/phys3d_mips.lila
   )
   for c in "${CARTS[@]}"; do
     # LOUD miss (v48.1 hygiene): a listed cart absent from the tree used to
