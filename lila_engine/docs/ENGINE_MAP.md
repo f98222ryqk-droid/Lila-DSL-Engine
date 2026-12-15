@@ -474,6 +474,7 @@ back:
 - The sprite and mesh draw lists (`runtime/src/drawlist.zig`).
 - The present tail's style bins and temporal tile cache (`runtime/src/present.zig`).
 - The standalone spatial grid (`runtime/src/spatial_grid.zig`).
+- The 3D collision world (`runtime/src/phys3d.zig`; see [PHYS3D.md](PHYS3D.md)).
 - Wide dispatch tables, locale texts and reflection names (`core.zig`).
 - The asset plane, the texture map, the pak plane
   (`asset.zig`, `texmap.zig`, `pak.zig`).
@@ -574,7 +575,12 @@ then for each UI entity:
 
 ## 8. The gameplay layer
 
-All of it lives in `runtime/src/engine.zig` and runs inside `frame()`.
+All of the 2D gameplay layer below lives in `runtime/src/engine.zig` and runs
+inside `frame()`. A separate **3D collision world** now exists beside the 2D
+solids layer: `runtime/src/phys3d.zig` (4096 colliders of three kinds, a
+4-unit XZ grid, exact `overlapSphere` and `rayCast`). It is module state
+outside `c.mem`, and nothing in the frame calls it yet. See
+[PHYS3D.md](PHYS3D.md).
 
 - **Solids** — `buildSolids` `:824`. Scans every live entity with a solid
   cell and stores `{x, y, w, h, rise}` in pixels. The list is flat, holds at
@@ -1146,6 +1152,7 @@ Run them from the repository root. Prerequisites:
 | Scene draw | `scripts/test_scene_draw.sh` | Sprite, text and number draws all use the child's world position (frame 33, x = 22656). | L R P |
 | Scene tree | `scripts/test_scene_tree.sh` | child world = parent world + local, for 2 children, 3 parented spawns in a row, and a 3-level chain. | L R P |
 | Spatial grid | `scripts/test_spatial_grid.sh` | Grid determinism, border cases, 1000 brute-force cases, a 50k rebuild. | Z |
+| 3D physics (A1) | `scripts/test_phys3d.sh` | The 3D collision world: 12 tests (hard cases, overflow, determinism, AABBs, 2,500 f64 random cases), the fixed-world probe checksum, and the runner `--phys-probe` flag. | Z R |
 | State | `scripts/test_state_gate.sh` | 90 sampled state hashes (3 carts × 300 frames) and 9 snapshot hashes match the goldens. `--bless` rewrites them. | L R P |
 | UI layout | `scripts/test_ui_layout.sh` | vbox/hbox stacking, named anchors, bar fill pixels, the PPM shows sprites, bars and children, a bad anchor is rejected. | L R P |
 
@@ -1214,6 +1221,7 @@ Every line below was run.
 runtime/runner game.libyte --frames 3                  # run 3 frames
 runtime/runner game.libyte --frames 3 --ppm shot.ppm   # write the last frame as P6
 runtime/runner game.libyte --frames 1 --probe          # print the gate probe lines
+runtime/runner --phys-probe                           # A1: the fixed 3D collision world probe
 runtime/runner game.libyte --record movie.lir          # record inputs and the hash chain
 runtime/runner game.libyte --replay movie.lir          # replay and verify
 runtime/runner game.libyte --snapshot s.bin@100 --load s.bin

@@ -2064,3 +2064,32 @@ identical with shadows on. The current form is proven better on this data; the
 dead `mqSphereT` has the wrong sign convention ((h±s)/A against A t²+2h t+C) so
 wiring it up would miss hits. Leg 2p holds the counts, teeth `--probe-quad-same`
 collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the run.
+
+
+## A1 — 3D collision world (2026-12-15)
+
+- Added `runtime/src/phys3d.zig` (module statics outside `c.mem`, not called
+  by the frame yet): 4096 colliders of three kinds (oriented box with rotor32
+  and cached matrices, sphere, capsule), each with its AABB stored beside it.
+- Uniform 4-unit XZ grid (128x128 over [-256, 256)) with a large-collider
+  fallback; candidates gathered and visited in ascending id order. Exact f32
+  queries: `overlapSphere` (sorted ids, loud OutTooSmall) and `rayCast`
+  (stable Kahan quadratic for spheres/capsules, slab test in the box frame,
+  inside t=0 normal toward the ray, parallel slab, tangent, lowest-id tie,
+  maxDist bound). `capsuleCast` is not in this slice.
+- Overflow is loud: collider 4097 returns `error.WorldFull`, latches
+  `last_status=.full`, increments `overflow_events`, and is not added.
+- Tests `runtime/src/test_phys3d.zig` (12 tests): named hard cases, overflow,
+  determinism, AABBs, and 2,500 random queries against a separate f64
+  reference (1,000 overlaps + 1,500 rays; box/sphere/capsule hits all
+  non-zero, 0 ambiguous). Runner probe `--phys-probe` and standalone probe
+  print pinned counts and checksum `0xC728233DBA8D54FC`.
+- Gate `scripts/test_phys3d.sh`: PASS (sabotage probe landed 3/3 and exited 3;
+  checker rejected a wrong log; 12 tests; 2,500 f64 cases; runner output
+  byte-identical to the built probe). Docs: `docs/PHYS3D.md`, linked from
+  `docs/ENGINE_MAP.md` (section 8 states the 3D world beside the 2D solids
+  layer).
+- Proof: cargo 383+195 = 578 passed, 0 failed, 2 ignored; state 90/90 + 9/9;
+  fp PASS; render_gate --strict ALL GREEN; hdrp PASS (0 of 900,000 bytes);
+  opt_modern PASS (RG10 0/5,824); run_diff PASS 31 FAIL 0; 18-gate set green
+  with hdrp before opt_modern. No renderer, cart, VM or 2D gameplay changes.

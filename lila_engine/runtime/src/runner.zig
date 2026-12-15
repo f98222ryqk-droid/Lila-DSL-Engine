@@ -288,6 +288,7 @@ pub fn main(init: std.process.Init) !void {
     // path; the old pass-through is a named refusal, never a fallback.
     var boot_opt: ?[]const u8 = null;
     var shade_probe_flag: bool = false;
+    var phys_probe_flag: bool = false;
     var row_probe_after_flag: bool = false;
     var seed: u64 = 0;
     var state_hash_flag = false;
@@ -377,6 +378,10 @@ pub fn main(init: std.process.Init) !void {
             dump_drawq_path = args[i];
         } else if (std.mem.eql(u8, args[i], "--shade-probe")) {
             shade_probe_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--phys-probe")) {
+            // A1: build the small fixed 3D collision world, run the queries,
+            // print counts + checksum. Never enters the frame or c.mem.
+            phys_probe_flag = true;
         } else if (std.mem.eql(u8, args[i], "--stream-hash")) {
             stream_hash_flag = true;
         } else if (std.mem.eql(u8, args[i], "--boot") and i + 1 < args.len) {
@@ -633,6 +638,10 @@ pub fn main(init: std.process.Init) !void {
     const turbo_boot = @import("turbo_boot.zig");
     const turbo_cart = turbo_boot.isTurboCart(in_path);
     var mosaic_boot = turbo_cart; // no flag = Mosaic for this cart
+    if (phys_probe_flag) {
+        @import("phys3d.zig").runProbe();
+        std.process.exit(0);
+    }
     if (shade_probe_flag) {
         const worst = @import("turbo_boot.zig").shadeProbe();
         std.debug.print("SHADE probe worst={d}\n", .{worst});

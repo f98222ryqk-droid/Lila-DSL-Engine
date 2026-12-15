@@ -1,0 +1,850 @@
+//! A1 — the 3D collision world.
+//!
+//! This module is a self-contained collision world with three collider kinds
+//! (oriented box, sphere, capsule), a uniform 4-unit XZ grid broadphase and
+//! two exact queries (`overlapSphere` and `rayCast`). It is ADDITIVE: every
+//! byte of state lives in module statics OUTSIDE `c.mem`, so no state hash,
+//! snapshot or legacy cart can see it. Nothing in `engine.frame()` calls it.
+//!
+//! FLOAT POLICY: f32 everywhere under `@setFloatMode(.strict)` (Zig's default
+//! IEEE mode), no allocation, no hashed memory. The quadratic solver is the
+//! stable Kahan pairing proved by the R10 probe:
+//!
+//!     q = -(h + copysign(sqrt(disc), h));  roots q/A and C/q
+//!
+//! DETERMINISM: every query visits candidate ids in ascending order (a 64-word
+//! candidate bitset iterated with `@ctz`), and the ray cast's tie-break keeps
+//! the lowest id on equal t. The output bytes are reproducible.
+//!
+//! CAPACITY / OVERFLOW: the world holds at most `MAX_COLLIDERS` = 4096
+//! colliders. The call that would add number 4097 returns `error.WorldFull`
+//! and latches `last_status = .full` (and `overflow_events`); the collider is
+//! NOT added. There is no silent drop.
+
+const std = @import("std");
+const rotor = @import("rotor.zig");
+
+pub const MAX_COLLIDERS: u32 = 4096;
+
+/// Uniform broadphase grid: 4 world units a cell, 128x128 cells over
+/// [-256, 256) in X and Z (the render blob grid's own 4-unit XZ layout).
+/// A collider that crosses the grid edge or spans more than 4x4 cells goes to
+/// the always-tested `large_ids` list, so the broadphase is a conservative
+/// superset of the exact answer and never loses a collider.
+pub const CELL_SIZE: f32 = 4.0;
+pub const GRID_DIM: u32 = 128;
+const GRID_MIN: f32 = -256.0;
+const GRID_MAX: f32 = 256.0;
+const GRID_BIAS: i32 = 64;
+const GRID_MAX_SPAN: u32 = 4;
+const GRID_CELLS: u32 = GRID_DIM * GRID_DIM;
+const GRID_REFS_CAP: u32 = MAX_COLLIDERS * GRID_MAX_SPAN * GRID_MAX_SPAN;
+const BROAD_EPS: f32 = 1e-3;
+
+const INF: f32 = std.math.inf(f32);
+
+pub const Vec3 = struct {
+    x: f32,
+    y: f32,
+    z: f32,
+};
+
+pub inline fn vec3(x: f32, y: f32, z: f32) Vec3 {
+    return .{ .x = x, .y = y, .z = z };
+}
+
+fn zero3() Vec3 {
+    return .{ .x = 0.0, .y = 0.0, .z = 0.0 };
+}
+
+fn add3(a: Vec3, b: Vec3) Vec3 {
+    return .{ .x = a.x + b.x, .y = a.y + b.y, .z = a.z + b.z };
+}
+
+fn sub3(a: Vec3, b: Vec3) Vec3 {
+    return .{ .x = a.x - b.x, .y = a.y - b.y, .z = a.z - b.z };
+}
+
+fn mul3(a: Vec3, s: f32) Vec3 {
+    return .{ .x = a.x * s, .y = a.y * s, .z = a.z * s };
+}
+
+fn dot3(a: Vec3, b: Vec3) f32 {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+fn unit3(v: Vec3) Vec3 {
+    @setFloatMode(.strict);
+    const l2 = dot3(v, v);
+    if (l2 == 0.0) return zero3();
+    const inv = 1.0 / @sqrt(l2);
+    return mul3(v, inv);
+}
+
+pub const Kind = enum(u8) {
+    box = 0,
+    sphere = 1,
+    capsule = 2,
+};
+
+/// One collider. All three kinds share the record. For a box `rotor` is the
+/// rotor32 (s, xy, yz, zx), `inv_rotor` its inverse, and `m3`/`mt3` are the
+/// cached row-major rotation and its transpose built at add time. The AABB
+/// is stored beside every collider and is what the grid is built from.
+pub const Collider = struct {
+    kind: Kind,
+    center: Vec3,
+    half: Vec3,
+    radius: f32,
+    a: Vec3,
+    b: Vec3,
+    rotor: rotor.Rotor,
+    inv_rotor: rotor.Rotor,
+    m3: [9]f32,
+    mt3: [9]f32,
+    aabb_min: Vec3,
+    aabb_max: Vec3,
+};
+
+pub const Status = enum {
+    ok,
+    full,
+};
+
+pub const AddError = error{WorldFull};
+
+pub const QueryError = error{OutTooSmall};
+
+var colliders: [MAX_COLLIDERS]Collider = undefined;
+var n_colliders: u32 = 0;
+
+/// The loud overflow status a caller can read after an add/reset.
+pub var last_status: Status = .ok;
+/// Number of refused adds since the last reset (never a silent drop).
+pub var overflow_events: u32 = 0;
+
+// ---- broadphase statics (outside c.mem) -----------------------------------
+var grid_dirty: bool = true;
+var grid_counts: [GRID_CELLS]u32 = undefined;
+var grid_offsets: [GRID_CELLS + 1]u32 = undefined;
+var grid_items: [GRID_REFS_CAP]u32 = undefined;
+var large_ids: [MAX_COLLIDERS]u32 = undefined;
+var large_n: u32 = 0;
+var cand_bits: [MAX_COLLIDERS / 64]u64 = [_]u64{0} ** (MAX_COLLIDERS / 64);
+
+pub fn reset() void {
+    @setFloatMode(.strict);
+    n_colliders = 0;
+    large_n = 0;
+    grid_dirty = true;
+    last_status = .ok;
+    overflow_events = 0;
+}
+
+pub fn count() u32 {
+    return n_colliders;
+}
+
+pub fn countKind(kind: Kind) u32 {
+    var k: u32 = 0;
+    var i: u32 = 0;
+    while (i < n_colliders) : (i += 1) {
+        if (colliders[i].kind == kind) k += 1;
+    }
+    return k;
+}
+
+/// Read-only view of one collider (a copy; writers are reset and add only).
+pub fn get(id: u32) ?Collider {
+    if (id >= n_colliders) return null;
+    return colliders[id];
+}
+
+fn transpose3(m: [9]f32) [9]f32 {
+    return .{
+        m[0], m[3], m[6],
+        m[1], m[4], m[7],
+        m[2], m[5], m[8],
+    };
+}
+
+pub fn addBox(center: Vec3, half: Vec3, r: rotor.Rotor) AddError!u32 {
+    @setFloatMode(.strict);
+    if (n_colliders >= MAX_COLLIDERS) {
+        last_status = .full;
+        overflow_events += 1;
+        return error.WorldFull;
+    }
+    const q = rotor.normalize(r);
+    const inv = rotor.Rotor{ q[0], -q[1], -q[2], -q[3] };
+    const m3 = rotor.toM3(q);
+    const mt3 = transpose3(m3);
+    const ex = @abs(m3[0]) * half.x + @abs(m3[1]) * half.y + @abs(m3[2]) * half.z;
+    const ey = @abs(m3[3]) * half.x + @abs(m3[4]) * half.y + @abs(m3[5]) * half.z;
+    const ez = @abs(m3[6]) * half.x + @abs(m3[7]) * half.y + @abs(m3[8]) * half.z;
+    const id = n_colliders;
+    colliders[id] = .{
+        .kind = .box,
+        .center = center,
+        .half = half,
+        .radius = 0.0,
+        .a = zero3(),
+        .b = zero3(),
+        .rotor = q,
+        .inv_rotor = inv,
+        .m3 = m3,
+        .mt3 = mt3,
+        .aabb_min = .{ .x = center.x - ex, .y = center.y - ey, .z = center.z - ez },
+        .aabb_max = .{ .x = center.x + ex, .y = center.y + ey, .z = center.z + ez },
+    };
+    n_colliders += 1;
+    grid_dirty = true;
+    last_status = .ok;
+    return id;
+}
+
+pub fn addSphere(center: Vec3, radius: f32) AddError!u32 {
+    @setFloatMode(.strict);
+    if (n_colliders >= MAX_COLLIDERS) {
+        last_status = .full;
+        overflow_events += 1;
+        return error.WorldFull;
+    }
+    const id = n_colliders;
+    colliders[id] = .{
+        .kind = .sphere,
+        .center = center,
+        .half = zero3(),
+        .radius = radius,
+        .a = zero3(),
+        .b = zero3(),
+        .rotor = rotor.IDENTITY,
+        .inv_rotor = rotor.IDENTITY,
+        .m3 = .{ 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+        .mt3 = .{ 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+        .aabb_min = .{ .x = center.x - radius, .y = center.y - radius, .z = center.z - radius },
+        .aabb_max = .{ .x = center.x + radius, .y = center.y + radius, .z = center.z + radius },
+    };
+    n_colliders += 1;
+    grid_dirty = true;
+    last_status = .ok;
+    return id;
+}
+
+pub fn addCapsule(a: Vec3, b: Vec3, radius: f32) AddError!u32 {
+    @setFloatMode(.strict);
+    if (n_colliders >= MAX_COLLIDERS) {
+        last_status = .full;
+        overflow_events += 1;
+        return error.WorldFull;
+    }
+    const id = n_colliders;
+    colliders[id] = .{
+        .kind = .capsule,
+        .center = zero3(),
+        .half = zero3(),
+        .radius = radius,
+        .a = a,
+        .b = b,
+        .rotor = rotor.IDENTITY,
+        .inv_rotor = rotor.IDENTITY,
+        .m3 = .{ 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+        .mt3 = .{ 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+        .aabb_min = .{
+            .x = @min(a.x, b.x) - radius,
+            .y = @min(a.y, b.y) - radius,
+            .z = @min(a.z, b.z) - radius,
+        },
+        .aabb_max = .{
+            .x = @max(a.x, b.x) + radius,
+            .y = @max(a.y, b.y) + radius,
+            .z = @max(a.z, b.z) + radius,
+        },
+    };
+    n_colliders += 1;
+    grid_dirty = true;
+    last_status = .ok;
+    return id;
+}
+
+// ---------------------------- broadphase -----------------------------------
+
+const CellRange = struct {
+    x0: u32,
+    x1: u32,
+    z0: u32,
+    z1: u32,
+};
+
+fn cellCoord(v: f32) i32 {
+    return @intFromFloat(@floor(v / CELL_SIZE));
+}
+
+/// The grid cell range of a collider, or null when it belongs in the
+/// always-tested large list (outside the grid or spanning more than 4 cells
+/// in either X or Z).
+fn colliderCells(c: *const Collider) ?CellRange {
+    @setFloatMode(.strict);
+    if (c.aabb_min.x < GRID_MIN or c.aabb_max.x >= GRID_MAX or
+        c.aabb_min.z < GRID_MIN or c.aabb_max.z >= GRID_MAX) return null;
+    const gx0: i32 = cellCoord(c.aabb_min.x) + GRID_BIAS;
+    const gx1: i32 = cellCoord(c.aabb_max.x) + GRID_BIAS;
+    const gz0: i32 = cellCoord(c.aabb_min.z) + GRID_BIAS;
+    const gz1: i32 = cellCoord(c.aabb_max.z) + GRID_BIAS;
+    if (gx0 < 0 or gx1 < 0 or gx0 >= @as(i32, GRID_DIM) or gx1 >= @as(i32, GRID_DIM)) return null;
+    if (gz0 < 0 or gz1 < 0 or gz0 >= @as(i32, GRID_DIM) or gz1 >= @as(i32, GRID_DIM)) return null;
+    const sx: u32 = @intCast(gx1 - gx0 + 1);
+    const sz: u32 = @intCast(gz1 - gz0 + 1);
+    if (sx > GRID_MAX_SPAN or sz > GRID_MAX_SPAN) return null;
+    return .{
+        .x0 = @intCast(gx0),
+        .x1 = @intCast(gx1),
+        .z0 = @intCast(gz0),
+        .z1 = @intCast(gz1),
+    };
+}
+
+fn ensureGrid() void {
+    @setFloatMode(.strict);
+    if (!grid_dirty) return;
+    @memset(grid_counts[0..], 0);
+    large_n = 0;
+    var id: u32 = 0;
+    while (id < n_colliders) : (id += 1) {
+        if (colliderCells(&colliders[id])) |r| {
+            var z: u32 = r.z0;
+            while (z <= r.z1) : (z += 1) {
+                var x: u32 = r.x0;
+                while (x <= r.x1) : (x += 1) {
+                    grid_counts[z * GRID_DIM + x] += 1;
+                }
+            }
+        } else {
+            large_ids[large_n] = id;
+            large_n += 1;
+        }
+    }
+    var total: u32 = 0;
+    var cell: u32 = 0;
+    while (cell < GRID_CELLS) : (cell += 1) {
+        grid_offsets[cell] = total;
+        total += grid_counts[cell];
+        grid_counts[cell] = grid_offsets[cell];
+    }
+    grid_offsets[GRID_CELLS] = total;
+    // ids ascend in the fill pass, so every cell list is in ascending id order
+    id = 0;
+    while (id < n_colliders) : (id += 1) {
+        if (colliderCells(&colliders[id])) |r| {
+            var z: u32 = r.z0;
+            while (z <= r.z1) : (z += 1) {
+                var x: u32 = r.x0;
+                while (x <= r.x1) : (x += 1) {
+                    const ci = z * GRID_DIM + x;
+                    const at = grid_counts[ci];
+                    grid_items[at] = id;
+                    grid_counts[ci] = at + 1;
+                }
+            }
+        }
+    }
+    grid_dirty = false;
+}
+
+fn clearCandidates() void {
+    @memset(cand_bits[0..], 0);
+}
+
+inline fn markCandidate(id: u32) void {
+    cand_bits[id >> 6] |= @as(u64, 1) << @intCast(id & 63);
+}
+
+/// Mark every collider whose grid cells (or large entry) can touch the
+/// supplied world AABB. Conservative: the query box is expanded by BROAD_EPS
+/// so a boundary touch is never lost to rounding.
+fn gatherAabb(min: Vec3, max: Vec3) void {
+    @setFloatMode(.strict);
+    clearCandidates();
+    ensureGrid();
+    var i: u32 = 0;
+    while (i < large_n) : (i += 1) markCandidate(large_ids[i]);
+
+    const qminx = min.x - BROAD_EPS;
+    const qmaxx = max.x + BROAD_EPS;
+    const qminz = min.z - BROAD_EPS;
+    const qmaxz = max.z + BROAD_EPS;
+    if (qmaxx < GRID_MIN or qminx >= GRID_MAX or qmaxz < GRID_MIN or qminz >= GRID_MAX) return;
+
+    const cminx = if (qminx < GRID_MIN) GRID_MIN else qminx;
+    const cmaxx = if (qmaxx >= GRID_MAX) GRID_MAX - 1e-3 else qmaxx;
+    const cminz = if (qminz < GRID_MIN) GRID_MIN else qminz;
+    const cmaxz = if (qmaxz >= GRID_MAX) GRID_MAX - 1e-3 else qmaxz;
+    const gx0: i32 = cellCoord(cminx) + GRID_BIAS;
+    const gx1: i32 = cellCoord(cmaxx) + GRID_BIAS;
+    const gz0: i32 = cellCoord(cminz) + GRID_BIAS;
+    const gz1: i32 = cellCoord(cmaxz) + GRID_BIAS;
+    const x0: u32 = @intCast(@max(@as(i32, 0), @min(@as(i32, @intCast(GRID_DIM - 1)), gx0)));
+    const x1: u32 = @intCast(@max(@as(i32, 0), @min(@as(i32, @intCast(GRID_DIM - 1)), gx1)));
+    const z0: u32 = @intCast(@max(@as(i32, 0), @min(@as(i32, @intCast(GRID_DIM - 1)), gz0)));
+    const z1: u32 = @intCast(@max(@as(i32, 0), @min(@as(i32, @intCast(GRID_DIM - 1)), gz1)));
+    var z: u32 = z0;
+    while (z <= z1) : (z += 1) {
+        var x: u32 = x0;
+        while (x <= x1) : (x += 1) {
+            const ci = z * GRID_DIM + x;
+            var k = grid_offsets[ci];
+            const end = grid_offsets[ci + 1];
+            while (k < end) : (k += 1) markCandidate(grid_items[k]);
+        }
+    }
+}
+
+/// Rebuild and report the broadphase counts (used by the probe and docs).
+pub const GridStats = struct {
+    cells: u32,
+    refs: u32,
+    large: u32,
+};
+
+pub fn gridStats() GridStats {
+    ensureGrid();
+    var occupied: u32 = 0;
+    var refs: u32 = 0;
+    var ci: u32 = 0;
+    while (ci < GRID_CELLS) : (ci += 1) {
+        const n = grid_offsets[ci + 1] - grid_offsets[ci];
+        if (n != 0) {
+            occupied += 1;
+            refs += n;
+        }
+    }
+    return .{ .cells = occupied, .refs = refs, .large = large_n };
+}
+
+// ----------------------------- exact tests ---------------------------------
+
+const Interval = struct {
+    lo: f32,
+    hi: f32,
+};
+
+/// Solve A t^2 + 2 h t + C <= 0 with the stable Kahan pairing. Returns the
+/// closed interval between the roots, or null when there is no real root.
+fn quadInterval(A: f32, h: f32, C: f32) ?Interval {
+    @setFloatMode(.strict);
+    if (A == 0.0) {
+        if (C <= 0.0) return .{ .lo = -INF, .hi = INF };
+        return null;
+    }
+    const disc = h * h - A * C;
+    if (disc < 0.0) return null;
+    const s = @sqrt(disc);
+    const q = -(h + std.math.copysign(s, h));
+    if (q == 0.0) return .{ .lo = 0.0, .hi = 0.0 };
+    const t1 = q / A;
+    const t2 = C / q;
+    return .{ .lo = @min(t1, t2), .hi = @max(t1, t2) };
+}
+
+fn sphereInterval(o: Vec3, d: Vec3, A: f32, center: Vec3, radius: f32) ?Interval {
+    @setFloatMode(.strict);
+    const oc = sub3(o, center);
+    const h = dot3(oc, d);
+    const C = dot3(oc, oc) - radius * radius;
+    return quadInterval(A, h, C);
+}
+
+fn distSqPointSegment(p: Vec3, a: Vec3, b: Vec3) f32 {
+    @setFloatMode(.strict);
+    const ab = sub3(b, a);
+    const len2 = dot3(ab, ab);
+    var t: f32 = 0.0;
+    if (len2 != 0.0) {
+        t = dot3(sub3(p, a), ab) / len2;
+        t = @max(@as(f32, 0.0), @min(@as(f32, 1.0), t));
+    }
+    const q = add3(a, mul3(ab, t));
+    const dv = sub3(p, q);
+    return dot3(dv, dv);
+}
+
+fn overlapOne(c: *const Collider, center: Vec3, radius: f32) bool {
+    @setFloatMode(.strict);
+    switch (c.kind) {
+        .sphere => {
+            const dv = sub3(center, c.center);
+            const rr = radius + c.radius;
+            return dot3(dv, dv) <= rr * rr;
+        },
+        .capsule => {
+            const rr = radius + c.radius;
+            return distSqPointSegment(center, c.a, c.b) <= rr * rr;
+        },
+        .box => {
+            const rel = sub3(center, c.center);
+            const lx = c.mt3[0] * rel.x + c.mt3[1] * rel.y + c.mt3[2] * rel.z;
+            const ly = c.mt3[3] * rel.x + c.mt3[4] * rel.y + c.mt3[5] * rel.z;
+            const lz = c.mt3[6] * rel.x + c.mt3[7] * rel.y + c.mt3[8] * rel.z;
+            const dx = lx - @max(-c.half.x, @min(c.half.x, lx));
+            const dy = ly - @max(-c.half.y, @min(c.half.y, ly));
+            const dz = lz - @max(-c.half.z, @min(c.half.z, lz));
+            return dx * dx + dy * dy + dz * dz <= radius * radius;
+        },
+    }
+}
+
+/// Every collider that touches the closed sphere, sorted by collider id.
+/// `error.OutTooSmall` is loud (the output buffer is fixed and never drops a
+/// hit silently).
+pub fn overlapSphere(center: Vec3, radius: f32, out: []u32) QueryError!u32 {
+    @setFloatMode(.strict);
+    if (radius < 0.0) return 0;
+    const qmin = vec3(center.x - radius, center.y - radius, center.z - radius);
+    const qmax = vec3(center.x + radius, center.y + radius, center.z + radius);
+    gatherAabb(qmin, qmax);
+    var n: u32 = 0;
+    var w: u32 = 0;
+    while (w < cand_bits.len) : (w += 1) {
+        var bits = cand_bits[w];
+        while (bits != 0) {
+            const b = @ctz(bits);
+            bits &= bits - 1;
+            const id = w * 64 + b;
+            if (id < n_colliders and overlapOne(&colliders[id], center, radius)) {
+                if (n >= out.len) return error.OutTooSmall;
+                out[n] = id;
+                n += 1;
+            }
+        }
+    }
+    return n;
+}
+
+pub const RayHit = struct {
+    t: f32,
+    id: u32,
+    point: Vec3,
+    normal: Vec3,
+};
+
+const LocalHit = struct { t: f32, normal: Vec3 };
+
+fn rayBoxHit(c: *const Collider, origin: Vec3, dir: Vec3) ?LocalHit {
+    @setFloatMode(.strict);
+    const rel = sub3(origin, c.center);
+    const lo = [3]f32{
+        c.mt3[0] * rel.x + c.mt3[1] * rel.y + c.mt3[2] * rel.z,
+        c.mt3[3] * rel.x + c.mt3[4] * rel.y + c.mt3[5] * rel.z,
+        c.mt3[6] * rel.x + c.mt3[7] * rel.y + c.mt3[8] * rel.z,
+    };
+    const ld = [3]f32{
+        c.mt3[0] * dir.x + c.mt3[1] * dir.y + c.mt3[2] * dir.z,
+        c.mt3[3] * dir.x + c.mt3[4] * dir.y + c.mt3[5] * dir.z,
+        c.mt3[6] * dir.x + c.mt3[7] * dir.y + c.mt3[8] * dir.z,
+    };
+    const hh = [3]f32{ c.half.x, c.half.y, c.half.z };
+
+    // Origin inside (or on) the box: t = 0, normal toward the ray.
+    if (@abs(lo[0]) <= hh[0] and @abs(lo[1]) <= hh[1] and @abs(lo[2]) <= hh[2]) {
+        return .{ .t = 0.0, .normal = mul3(unit3(dir), -1.0) };
+    }
+
+    var tmin: f32 = -INF;
+    var tmax: f32 = INF;
+    var hit_axis: u32 = 0;
+    var hit_sign: f32 = -1.0;
+    var axis: u32 = 0;
+    while (axis < 3) : (axis += 1) {
+        const o = lo[axis];
+        const d = ld[axis];
+        const h = hh[axis];
+        if (d == 0.0) {
+            // Exact parallel to this slab: inside it or miss, no constraint.
+            if (o < -h or o > h) return null;
+        } else {
+            var t1 = (-h - o) / d;
+            var t2 = (h - o) / d;
+            if (t1 > t2) {
+                const tmp = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > tmin) {
+                tmin = t1;
+                hit_axis = axis;
+                hit_sign = if (d > 0.0) -1.0 else 1.0;
+            }
+            if (t2 < tmax) tmax = t2;
+        }
+        if (tmin > tmax) return null;
+    }
+    if (tmin < 0.0) return null;
+    // local face normal is hit_sign * e_hit_axis; world = R * local = the
+    // column hit_axis of the cached row-major rotation, scaled by hit_sign.
+    const n = Vec3{
+        .x = hit_sign * c.m3[hit_axis],
+        .y = hit_sign * c.m3[3 + hit_axis],
+        .z = hit_sign * c.m3[6 + hit_axis],
+    };
+    return .{ .t = tmin, .normal = n };
+}
+
+fn raySphereHit(c: *const Collider, origin: Vec3, dir: Vec3, A: f32) ?LocalHit {
+    @setFloatMode(.strict);
+    const oc = sub3(origin, c.center);
+    const h = dot3(oc, dir);
+    const C = dot3(oc, oc) - c.radius * c.radius;
+    if (C <= 0.0) {
+        return .{ .t = 0.0, .normal = mul3(unit3(dir), -1.0) };
+    }
+    const disc = h * h - A * C;
+    if (disc < 0.0) return null;
+    const s = @sqrt(disc);
+    const q = -(h + std.math.copysign(s, h));
+    if (q == 0.0) return null;
+    const t1 = q / A;
+    const t2 = C / q;
+    const t = @min(t1, t2);
+    if (t < 0.0) return null;
+    const p = add3(origin, mul3(dir, t));
+    return .{ .t = t, .normal = unit3(sub3(p, c.center)) };
+}
+
+fn clipInterval(iv: Interval, maxDist: f32) ?Interval {
+    @setFloatMode(.strict);
+    const lo = @max(iv.lo, 0.0);
+    const hi = @min(iv.hi, maxDist);
+    if (lo > hi) return null;
+    return .{ .lo = lo, .hi = hi };
+}
+
+fn rayCapsuleHit(c: *const Collider, origin: Vec3, dir: Vec3, A: f32, maxDist: f32) ?LocalHit {
+    @setFloatMode(.strict);
+    const r2 = c.radius * c.radius;
+    if (distSqPointSegment(origin, c.a, c.b) <= r2) {
+        return .{ .t = 0.0, .normal = mul3(unit3(dir), -1.0) };
+    }
+    const ab = sub3(c.b, c.a);
+    const len2 = dot3(ab, ab);
+    if (len2 == 0.0) {
+        if (sphereInterval(origin, dir, A, c.a, c.radius)) |iv| {
+            if (clipInterval(iv, maxDist)) |cl| {
+                const t = cl.lo;
+                const p = add3(origin, mul3(dir, t));
+                return .{ .t = t, .normal = unit3(sub3(p, c.a)) };
+            }
+        }
+        return null;
+    }
+
+    var have = false;
+    var best_t: f32 = INF;
+    var best_normal: Vec3 = zero3();
+
+    // 1. the cylinder side, clipped to the axial slab [0, 1]
+    {
+        const oa = sub3(origin, c.a);
+        const s0 = dot3(oa, ab) / len2;
+        const sd = dot3(dir, ab) / len2;
+        const op = sub3(oa, mul3(ab, s0));
+        const dp = sub3(dir, mul3(ab, sd));
+        const Ap = dot3(dp, dp);
+        const hp = dot3(op, dp);
+        const Cp = dot3(op, op) - r2;
+        if (quadInterval(Ap, hp, Cp)) |iv0| {
+            var iv = iv0;
+            if (sd == 0.0) {
+                if (s0 < 0.0 or s0 > 1.0) {
+                    iv.lo = 1.0;
+                    iv.hi = -1.0;
+                }
+            } else {
+                var ta = (0.0 - s0) / sd;
+                var tb = (1.0 - s0) / sd;
+                if (ta > tb) {
+                    const tmp = ta;
+                    ta = tb;
+                    tb = tmp;
+                }
+                iv.lo = @max(iv.lo, ta);
+                iv.hi = @min(iv.hi, tb);
+            }
+            if (iv.lo <= iv.hi) {
+                if (clipInterval(iv, maxDist)) |cl| {
+                    const t = cl.lo;
+                    const p = add3(origin, mul3(dir, t));
+                    const s = dot3(sub3(p, c.a), ab) / len2;
+                    const radial = sub3(p, add3(c.a, mul3(ab, s)));
+                    best_t = t;
+                    best_normal = unit3(radial);
+                    have = true;
+                }
+            }
+        }
+    }
+
+    // 2. the two full end spheres (the cap union)
+    const cap_centers = [2]Vec3{ c.a, c.b };
+    for (cap_centers) |cc| {
+        if (sphereInterval(origin, dir, A, cc, c.radius)) |iv| {
+            if (clipInterval(iv, maxDist)) |cl| {
+                const t = cl.lo;
+                if (!have or t < best_t) {
+                    const p = add3(origin, mul3(dir, t));
+                    best_t = t;
+                    best_normal = unit3(sub3(p, cc));
+                    have = true;
+                }
+            }
+        }
+    }
+    if (!have) return null;
+    return .{ .t = best_t, .normal = best_normal };
+}
+
+/// Nearest hit on a ray. `t` is the multiplier of `dir` (pass a unit `dir`
+/// to make `t` a world distance) and `maxDist` is a bound on `t`. A tie on
+/// equal t keeps the lowest collider id. A ray that starts inside a box or
+/// sphere returns t = 0 with the normal toward the ray (`-unit(dir)`).
+pub fn rayCast(origin: Vec3, dir: Vec3, maxDist: f32) ?RayHit {
+    @setFloatMode(.strict);
+    if (maxDist < 0.0) return null;
+    const A = dot3(dir, dir);
+    if (A == 0.0) return null;
+
+    const end = add3(origin, mul3(dir, maxDist));
+    const qmin = vec3(@min(origin.x, end.x), @min(origin.y, end.y), @min(origin.z, end.z));
+    const qmax = vec3(@max(origin.x, end.x), @max(origin.y, end.y), @max(origin.z, end.z));
+    gatherAabb(qmin, qmax);
+
+    var have = false;
+    var best: RayHit = .{ .t = 0.0, .id = 0, .point = zero3(), .normal = zero3() };
+    var w: u32 = 0;
+    while (w < cand_bits.len) : (w += 1) {
+        var bits = cand_bits[w];
+        while (bits != 0) {
+            const b = @ctz(bits);
+            bits &= bits - 1;
+            const id = w * 64 + b;
+            if (id >= n_colliders) continue;
+            const c = &colliders[id];
+            const local = switch (c.kind) {
+                .box => rayBoxHit(c, origin, dir),
+                .sphere => raySphereHit(c, origin, dir, A),
+                .capsule => rayCapsuleHit(c, origin, dir, A, maxDist),
+            };
+            if (local) |h| {
+                if (h.t < 0.0 or h.t > maxDist) continue;
+                // ids ascend; strict "<" keeps the lowest id on an equal t
+                if (!have or h.t < best.t) {
+                    have = true;
+                    best = .{
+                        .t = h.t,
+                        .id = id,
+                        .point = add3(origin, mul3(dir, h.t)),
+                        .normal = h.normal,
+                    };
+                }
+            }
+        }
+    }
+    if (!have) return null;
+    return best;
+}
+
+// --------------------------------- probe -----------------------------------
+
+/// Run the small fixed world probe. The runner's `--phys-probe` calls this
+/// and the gate script asserts every printed number and the checksum.
+pub fn runProbe() void {
+    @setFloatMode(.strict);
+    reset();
+    const q45 = rotor.fromAxisAngle(0.0, 0.0, 1.0, 0.7853981633974483);
+    _ = addBox(vec3(0.0, 0.0, 5.0), vec3(1.0, 0.5, 0.75), q45) catch unreachable;
+    _ = addBox(vec3(6.0, 0.0, 5.0), vec3(1.0, 1.0, 1.0), rotor.IDENTITY) catch unreachable;
+    _ = addSphere(vec3(3.0, 0.0, 5.0), 1.0) catch unreachable;
+    _ = addSphere(vec3(0.0, 4.0, 5.0), 0.5) catch unreachable;
+    _ = addCapsule(vec3(-3.0, -1.0, 5.0), vec3(-3.0, 1.0, 5.0), 0.5) catch unreachable;
+    _ = addCapsule(vec3(9.0, -2.0, 5.0), vec3(12.0, -2.0, 5.0), 0.75) catch unreachable;
+
+    const boxes = countKind(.box);
+    const spheres = countKind(.sphere);
+    const capsules = countKind(.capsule);
+    const gs = gridStats();
+    std.debug.print("PHYS world colliders={d} boxes={d} spheres={d} capsules={d} cells={d} refs={d} large={d}\n", .{
+        count(), boxes, spheres, capsules, gs.cells, gs.refs, gs.large,
+    });
+
+    var checksum: u64 = 1469598103934665603;
+    const mix = struct {
+        fn u64v(h: *u64, v: u64) void {
+            h.* ^= v;
+            h.* *%= 1099511628211;
+        }
+        fn f32v(h: *u64, v: f32) void {
+            u64v(h, @as(u64, @as(u32, @bitCast(v))));
+        }
+    };
+
+    var ids: [MAX_COLLIDERS]u32 = undefined;
+    const n_ov = overlapSphere(vec3(0.0, 0.0, 5.0), 2.5, ids[0..]) catch unreachable;
+    std.debug.print("PHYS overlap centre=(0,0,5) radius=2.5 count={d} ids=", .{n_ov});
+    mix.u64v(&checksum, n_ov);
+    var k: u32 = 0;
+    while (k < n_ov) : (k += 1) {
+        if (k != 0) std.debug.print(",", .{});
+        std.debug.print("{d}", .{ids[k]});
+        mix.u64v(&checksum, ids[k]);
+    }
+    std.debug.print("\n", .{});
+
+    // ray through the rotated box: along +z through its centre
+    const hit_box = rayCast(vec3(0.0, 0.0, -5.0), vec3(0.0, 0.0, 1.0), 30.0);
+    if (hit_box) |h| {
+        std.debug.print("PHYS ray box t={d:.4} id={d} n=({d:.4},{d:.4},{d:.4})\n", .{ h.t, h.id, h.normal.x, h.normal.y, h.normal.z });
+        mix.f32v(&checksum, h.t);
+        mix.u64v(&checksum, h.id);
+        mix.f32v(&checksum, h.point.x);
+        mix.f32v(&checksum, h.point.y);
+        mix.f32v(&checksum, h.point.z);
+        mix.f32v(&checksum, h.normal.x);
+        mix.f32v(&checksum, h.normal.y);
+        mix.f32v(&checksum, h.normal.z);
+    } else {
+        std.debug.print("PHYS ray box MISS\n", .{});
+        mix.u64v(&checksum, 0xFFFFFFFF);
+    }
+
+    // ray at the sphere (from the front along +z? sphere is at (3,0,5))
+    const hit_sphere = rayCast(vec3(3.0, 0.0, -5.0), vec3(0.0, 0.0, 1.0), 30.0);
+    if (hit_sphere) |h| {
+        std.debug.print("PHYS ray sphere t={d:.4} id={d}\n", .{ h.t, h.id });
+        mix.f32v(&checksum, h.t);
+        mix.u64v(&checksum, h.id);
+    } else {
+        std.debug.print("PHYS ray sphere MISS\n", .{});
+        mix.u64v(&checksum, 0xFFFFFFFF);
+    }
+
+    // ray at the capsule's end cap (a vertical capsule at x=-3, y in [-1,1])
+    const hit_cap = rayCast(vec3(-3.0, 4.0, 5.0), vec3(0.0, -1.0, 0.0), 30.0);
+    if (hit_cap) |h| {
+        std.debug.print("PHYS ray capsule t={d:.4} id={d}\n", .{ h.t, h.id });
+        mix.f32v(&checksum, h.t);
+        mix.u64v(&checksum, h.id);
+    } else {
+        std.debug.print("PHYS ray capsule MISS\n", .{});
+        mix.u64v(&checksum, 0xFFFFFFFF);
+    }
+
+    // miss and maxDist refusal
+    const miss = rayCast(vec3(0.0, -10.0, 5.0), vec3(0.0, -1.0, 0.0), 30.0);
+    std.debug.print("PHYS ray miss hit={d}\n", .{@intFromBool(miss != null)});
+    mix.u64v(&checksum, @intFromBool(miss != null));
+
+    const short = rayCast(vec3(3.0, 0.0, -5.0), vec3(0.0, 0.0, 1.0), 5.0);
+    std.debug.print("PHYS ray short hit={d}\n", .{@intFromBool(short != null)});
+    mix.u64v(&checksum, @intFromBool(short != null));
+
+    std.debug.print("PHYS checksum=0x{X:0>16}\n", .{checksum});
+}

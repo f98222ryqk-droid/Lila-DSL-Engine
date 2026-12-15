@@ -5110,3 +5110,78 @@ left out of scope. Linked from `docs/ENGINE_MAP.md`; one line in STATE.md.
   PASS 31 FAIL 0, legs 2j 152,054, 2k 5,232, 2l general=0, 2m 257,314 / 468,
   2n 1,406, 2o 198,393, 2p recorded counts + teeth.
 - Timing: no shipping work added; 5-run medians do not move outside the spread.
+
+
+## A1 — the 3D collision world (2026-12-15)
+
+New additive module `runtime/src/phys3d.zig`: a fixed 4096-collider world with
+three kinds — oriented box (centre, half extents, rotor32, inverse rotor and
+cached 3x3 + transpose), sphere (centre, radius), capsule (end points a/b,
+radius). Every collider stores its world AABB beside it. Reset and add are the
+only writers; all state is module statics outside `c.mem`, and nothing in the
+frame calls the module yet.
+
+Broadphase: a uniform 4-unit XZ grid (128x128 over [-256, 256)), rebuilt lazily
+when dirty. Colliders outside the grid or spanning >4x4 cells go to the
+always-tested large list. Queries gather candidates through one conservative
+AABB path, mark them in a 64-word bitset, and iterate ids ascending.
+
+Queries are exact f32 under `@setFloatMode(.strict)`, no allocation:
+- `overlapSphere(center, radius, out)` returns touching colliders sorted by id;
+  a too-small output slice is `error.OutTooSmall` (no silent drop).
+- `rayCast(origin, dir, maxDist)` returns the nearest `{t, id, point, normal}`;
+  equal-t ties keep the lowest id. Oriented boxes use the exact slab test in
+  the box frame (explicit parallel-slab path); spheres and capsules use the
+  stable Kahan pairing `q = -(h + copysign(sqrt(disc), h))`, roots `q/A` and
+  `C/q`, with capsule caps solved as two full spheres around the clipped
+  cylinder side. Origin inside a box/sphere returns t=0 with normal
+  `-unit(dir)`; tangent (disc=0) hits are accepted; >maxDist misses.
+- `capsuleCast` is NOT in this slice.
+
+Capacity overflow is loud: collider 4097 returns `error.WorldFull`, latches
+`last_status = .full`, increments `overflow_events`, and is not added.
+
+Tests: `runtime/src/test_phys3d.zig`, 12 tests. Named hard cases: rotated box
+edge, tangent sphere, origin inside box (and sphere), capsule end cap, parallel
+slab, equal-t tie, collider outside maxDist, empty cell. Overflow test (4096
+accepted, 4097 refused, not added). Determinism (identical id order and f32
+bits). AABB storage. Seeded random worlds: 2,500 query cases (1,000 overlaps +
+1,500 rays) against a separately written f64 reference; hit_box=150,
+hit_sphere=121, hit_capsule=229, overlaps=478 hits, rays=500 hits,
+ambiguous_overlap=0, ambiguous_ray=0.
+
+Probe: standalone `runtime/src/probe_phys3d.zig` and runner `--phys-probe`
+build a fixed 6-collider world (2 boxes, 2 spheres, 2 capsules), print the
+counts and query lines, and print `PHYS checksum=0xC728233DBA8D54FC`. The gate
+`scripts/test_phys3d.sh` builds both the test and the probe, asserts the pinned
+counts/checksum and that the runner output is byte-identical. Sabotage probe
+`runtime/src/probe_phys3d_bad.zig` implements three wrong queries (AABB-only
+rotated-box ray, highest-id tie-break, ignoring maxDist): each must land
+(change the result) before it is caught; exit 3 when all three are caught, and
+the gate's own checker rejects a log carrying the wrong t/checksum. Added the
+gate to `scripts/verify.sh` (not hash-pinned). Docs: `docs/PHYS3D.md`; linked
+from `docs/ENGINE_MAP.md` section 6, section 8 notes the 3D world beside the 2D
+solids layer, section 10 gate row and section 11 runner flag.
+
+Proof:
+- `cargo test --release`: 383 lib passed + 195 bin passed = 578 passed,
+  0 failed, 2 ignored.
+- `scripts/test_state_gate.sh`: 90/90 hashes + 9/9 snapshots (no re-record;
+  legacy carts byte-identical).
+- `scripts/test_fp_rules.sh`: PASS. `scripts/render_gate.sh --strict`: ALL
+  GREEN. `scripts/test_mosaic_hdrp.sh`: PASS (10 frames diffs=0, 300,000 WGSL
+  vectors, 900,000 bytes diff=0). `scripts/test_opt_render_modern.sh`: PASS
+  (RG10 0 of 5,824 words, RG1 4,096 rays diffs=0, corruption caught).
+- The 18-gate set rc=0 with hdrp before opt_modern (state, fp, render_gate,
+  rotors/meshlets, culling, sat, hdrp, opt_modern, turbo_rush_mosaic,
+  layout, spatial_grid, move_slide, scene_tree, scene_draw, ui_layout, anim,
+  auto_render, front_ts).
+- `scripts/run_diff.sh --all`: PASS 31, FAIL 0.
+- `scripts/test_phys3d.sh`: PASS (corruption landed, 12 tests, 2,500 f64
+  cases, probe checksum, runner flag).
+
+Not done: `capsuleCast`; no frame integration, VM opcodes or cart-format
+changes (A2); no renderer or 2D solids-layer edits. Environment restored for
+this session: Zig 0.16.0 at `$HOME/.local/zig/zig`, Rust at `$HOME/.cargo/bin`,
+Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
+`build/wgsl_tools/node_modules/webgpu` for the hdrp WGSL leg.
