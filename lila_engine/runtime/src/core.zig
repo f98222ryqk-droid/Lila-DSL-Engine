@@ -1444,7 +1444,7 @@ pub fn distF(x1: i32, y1: i32, x2: i32, y2: i32) i32 {
 
 // ---------------- opcodes ----------------
 
-pub const OP_NOP: u8 = 0x00;
+pub const OP_MESH_TILE: u8 = 0x00;
 pub const OP_PUSH_S8: u8 = 0x01;
 pub const OP_PUSH_POOL: u8 = 0x02;
 pub const OP_LD_LOCAL: u8 = 0x03;
@@ -1603,6 +1603,7 @@ pub const OP_PHYS_ADD_BOX: u8 = 0xEB;
 pub const OP_PHYS_ADD_SPHERE: u8 = 0xEC;
 pub const OP_PHYS_ADD_CAPSULE: u8 = 0xED;
 pub const OP_PHYS_OVERLAP: u8 = 0xEE;
+pub const OP_TEX_SET: u8 = 0x7E;
 pub const OP_PHYS_RAY: u8 = 0xEF;
 pub const OP_PHYS_HIT: u8 = 0x9B;
 pub const OP_PHYS_RAY_HIT: u8 = 0x9C;
@@ -2003,7 +2004,7 @@ pub fn u2i64(v: i32) u64 {
 /// via the comptime count check below.
 pub fn opName(op: u8) ?[]const u8 {
     return switch (op) {
-        OP_NOP => "NOP",
+        OP_MESH_TILE => "MESH_TILE",
         OP_PUSH_S8 => "PUSH_S8",
         OP_PUSH_POOL => "PUSH_POOL",
         OP_LD_LOCAL => "LD_LOCAL",
@@ -2132,6 +2133,7 @@ pub fn opName(op: u8) ?[]const u8 {
         OP_PHYS_RAY => "PHYS_RAY",
         OP_PHYS_HIT => "PHYS_HIT",
         OP_PHYS_RAY_HIT => "PHYS_RAY_HIT",
+        OP_TEX_SET => "TEX_SET",
         OP_PHYS_STATUS => "PHYS_STATUS",
         OP_PHYS_GRAVITY => "PHYS_GRAVITY",
         OP_PHYS_ADD_BODY => "PHYS_ADD_BODY",

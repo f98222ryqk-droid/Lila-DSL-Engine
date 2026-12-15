@@ -279,6 +279,14 @@ pub fn main(init: std.process.Init) !void {
     // fill, the filmic ACES + Bayer dither): the game's own drawq plane
     // -> the bridge's tiles -> present.frame -> P6. THE SCREENSHOT.
     var ppm_path: ?[]const u8 = null;
+    // B1 textured-mesh gate knobs: --tex-ppm FILE renders the last captured
+    // frame through the B1 texture rasterizer; --tex-flat disables sampling;
+    // --tex-bench times 5 renders; the two corrupt switches are teeth.
+    var tex_ppm_path: ?[]const u8 = null;
+    var tex_flat = false;
+    var tex_bench = false;
+    var corrupt_uv = false;
+    var corrupt_atlas_sample = false;
     // v93 slice 8: --stream-hash prints a digest of the LAST frame's draw
     // stream (count + FNV-1a over the 14-byte verts). It is the PICTURE
     // summary the alpha gate compares: two runs with the same flag must give
@@ -620,6 +628,17 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--ppm") and i + 1 < args.len) {
             i += 1;
             ppm_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--tex-ppm") and i + 1 < args.len) {
+            i += 1;
+            tex_ppm_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--tex-flat")) {
+            tex_flat = true;
+        } else if (std.mem.eql(u8, args[i], "--tex-bench")) {
+            tex_bench = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-uv")) {
+            corrupt_uv = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-atlas-sample")) {
+            corrupt_atlas_sample = true;
         } else if (std.mem.eql(u8, args[i], "--profile")) {
             profile = true;
         } else if (std.mem.eql(u8, args[i], "--zbuffer")) {
@@ -785,6 +804,12 @@ pub fn main(init: std.process.Init) !void {
         const got = phys.setBodyCapForRun(phys_body_cap);
         std.debug.print("DIAG: phys body capacity = {d} (--phys-body-cap)\n", .{got});
     }
+    const texraster_setup = @import("texraster.zig");
+    const tex_active = tex_ppm_path != null or tex_bench or corrupt_uv or corrupt_atlas_sample;
+    if (tex_active) texraster_setup.capture = true;
+    if (tex_flat) texraster_setup.disable_textures = true;
+    if (corrupt_uv) texraster_setup.corrupt_uv = true;
+    if (corrupt_atlas_sample) texraster_setup.corrupt_atlas_sample = true;
     const rc = engine.init(blob);
     // v69: --decode-unfused swaps the fused pre-decode for the verbatim one
     // (same cache, same bytes, peephole off — the debugger's decode).
@@ -1805,6 +1830,55 @@ pub fn main(init: std.process.Init) !void {
             }
         }
         std.debug.print("stream: verts={d} hash=0x{X}\n", .{ n, h });
+    }
+    if (tex_active) {
+        const tr = @import("texraster.zig");
+        tr.renderFrame();
+        if (tex_bench) {
+            var runs: [5]u64 = undefined;
+            var ri: usize = 0;
+            while (ri < 5) : (ri += 1) {
+                const t0 = engine.nowNs();
+                tr.renderFrame();
+                runs[ri] = engine.nowNs() -| t0;
+            }
+            // insertion sort the 5 samples; median = runs[2]
+            var si: usize = 1;
+            while (si < 5) : (si += 1) {
+                const v = runs[si];
+                var sj: usize = si;
+                while (sj > 0 and runs[sj - 1] > v) : (sj -= 1) runs[sj] = runs[sj - 1];
+                runs[sj] = v;
+            }
+            std.debug.print("TEXBENCH mode={s} median_ns={d} runs_ns=", .{ if (tex_flat) "flat" else "textured", runs[2] });
+            var rk: usize = 0;
+            while (rk < 5) : (rk += 1) std.debug.print("{d}{s}", .{ runs[rk], if (rk == 4) "\n" else "," });
+        }
+        if (tex_ppm_path) |pp| {
+            const w = tr.frameWidth();
+            const h = tr.frameHeight();
+            const src = tr.fbSlice();
+            if (w > 0 and h > 0 and src.len >= @as(usize, w) * h * 4) {
+                const tex_hdr = std.fmt.allocPrint(arena, "P6\n{d} {d}\n255\n", .{ w, h }) catch return error.OutOfMemory;
+                const whole = arena.alloc(u8, tex_hdr.len + @as(usize, w) * h * 3) catch return error.OutOfMemory;
+                @memcpy(whole[0..tex_hdr.len], tex_hdr);
+                const npx: usize = @as(usize, w) * h;
+                var p: usize = 0;
+                while (p < npx) : (p += 1) {
+                    whole[tex_hdr.len + p * 3 + 0] = src[p * 4 + 0];
+                    whole[tex_hdr.len + p * 3 + 1] = src[p * 4 + 1];
+                    whole[tex_hdr.len + p * 3 + 2] = src[p * 4 + 2];
+                }
+                try dir.writeFile(io, .{ .sub_path = pp, .data = whole });
+                std.debug.print("texppm {d}x{d} -> {s} ({d}B)\n", .{ w, h, pp, whole.len });
+            }
+        }
+        std.debug.print("TEXFRAME checksum=0x{X:0>16} w={d} h={d} draws={d} tris={d} pixels={d} tex_samples={d}\n", .{
+            tr.last_checksum, tr.frameWidth(), tr.frameHeight(), tr.last_draws, tr.last_tris,
+            @as(u64, tr.frameWidth()) * tr.frameHeight(), tr.last_tex_samples,
+        });
+        if (corrupt_uv) std.debug.print("SABOTAGE corrupt-uv {s}\n", .{if (tr.sabotage_uv_landed) "landed" else "missed"});
+        if (corrupt_atlas_sample) std.debug.print("SABOTAGE corrupt-atlas-sample {s}\n", .{if (tr.sabotage_atlas_sample_landed) "landed" else "missed"});
     }
     if (ppm_path) |pp| {
         const mb = @import("lila_mosaic.zig");

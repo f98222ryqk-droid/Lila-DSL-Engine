@@ -1,0 +1,605 @@
+// demo/phys3d_textured.lila — B1: textured 3D meshes (ground + boxes + A5 car).
+//
+// Scene:
+//   - ground quad: 5-cell vertices [x,y,z,u,v], bound to default atlas tile 0
+//     (4x4 two-grey checker, no pixel data loaded)
+//   - two boxes: six face vertex buffers, each bound to a different tile 1..6
+//     filled via tex_set from RGBA cells in tile_src
+//   - A5 car chassis: 24-vertex 5-cell mesh bound to tile 7, translated from
+//     the live A5 physics chassis position (body 0) each frame
+//   - plain untextured quad: 3-cell array, never bound, flat green
+// Runs the A5 60Hz physics world for 60 frames; the gate pins the B1
+// rasterized last-frame checksum and pixel probes.
+game { title: "PHYS3D-TEXTURED"  width: 320  height: 240  wrap: false }
+render #scene { prim glow marker (64); }
+global {
+  arr fixed[64] raw
+  arr u32[4] tile_src
+  arr fixed[20] ground_v
+  arr u32[6] ground_i
+  arr fixed[20] face0
+  arr fixed[20] face1
+  arr fixed[20] face2
+  arr fixed[20] face3
+  arr fixed[20] face4
+  arr fixed[20] face5
+  arr u32[6] face_i
+  arr fixed[120] car_v
+  arr u32[36] car_i
+  arr fixed[12] plain_v
+  arr u32[6] plain_i
+  arr f32[16] fp
+  arr f32[16] fq
+  arr f32[24] wp
+  arr f32[24] wv
+  arr f32[24] wa
+  arr f32[40] ip
+  arr f32[24] ib
+  arr f32[16] rots
+  arr f32[16] mnt
+  frame: u16 = 0
+  knocked: u16 = 0
+  moved: u16 = 0
+  contacts: s16 = 0
+  miny: f32 = 100.0f
+  maxy: f32 = 0.0f
+  marker_x: fixed = 160.0
+  marker_y: fixed = 120.0
+}
+
+fn init() {
+  quat_aa(rots, 0, 0.0, 0.0, 0.0, ang(0));
+  quat_aa(rots, 4, 1.0, 0.0, 0.0, ang(3982));
+  phys_reset();
+  phys_gravity(0.0f, -9.8f, 0.0f);
+  phys_add_box(0.0f, -0.5f, 0.0f, 40.0f, 0.5f, 40.0f, rots, 0);
+  phys_add_box(0.0f, 0.283f, -8.5f, 2.5f, 0.10f, 2.2f, rots, 4);
+  phys_add_box(0.0f, 0.4f, -5.8f, 3.5f, 0.4f, 0.6f, rots, 0);
+  phys_add_box(0.0f, 1.5f, 4.2f, 8.0f, 1.5f, 0.3f, rots, 0);
+  mnt[0] = 1.30f;  mnt[1] = -0.15f; mnt[2] = 1.25f;
+  mnt[3] = -1.30f; mnt[4] = -0.15f; mnt[5] = 1.25f;
+  mnt[6] = 1.30f;  mnt[7] = -0.15f; mnt[8] = -1.25f;
+  mnt[9] = -1.30f; mnt[10] = -0.15f; mnt[11] = -1.25f;
+  let ch = phys_add_body(0.0f, 0.70f, -15.0f, 0.9f, 0.25f, 1.8f, rots, 0, 1200.0f, 0.0f, 0.6f);
+  let w1 = phys_add_body(1.30f, 0.35f, -13.75f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w2 = phys_add_body(-1.30f, 0.35f, -13.75f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w3 = phys_add_body(1.30f, 0.35f, -16.25f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w4 = phys_add_body(-1.30f, 0.35f, -16.25f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let x0 = phys_add_body(0.45f, 0.30f, -12.7f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x1 = phys_add_body(-0.45f, 0.30f, -12.7f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x2 = phys_add_body(0.45f, 0.30f, -12.1f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x3 = phys_add_body(-0.45f, 0.30f, -12.1f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x4 = phys_add_body(0.45f, 0.30f, -11.5f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x5 = phys_add_body(-0.45f, 0.30f, -11.5f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  for (k: 0..6) {
+    phys_get_body_pos(5 + k, ib, k * 3);
+  }
+  ground_v[0] = -600.0;
+  ground_v[1] = -600.0;
+  ground_v[2] = 0.0;
+  ground_v[3] = 0.0;
+  ground_v[4] = 0.0;
+  ground_v[5] = 600.0;
+  ground_v[6] = -600.0;
+  ground_v[7] = 0.0;
+  ground_v[8] = 1.0;
+  ground_v[9] = 0.0;
+  ground_v[10] = 600.0;
+  ground_v[11] = 600.0;
+  ground_v[12] = 0.0;
+  ground_v[13] = 1.0;
+  ground_v[14] = 1.0;
+  ground_v[15] = -600.0;
+  ground_v[16] = 600.0;
+  ground_v[17] = 0.0;
+  ground_v[18] = 0.0;
+  ground_v[19] = 1.0;
+  ground_i[0] = 0;
+  ground_i[1] = 1;
+  ground_i[2] = 2;
+  ground_i[3] = 0;
+  ground_i[4] = 2;
+  ground_i[5] = 3;
+  face0[0] = -100.0;
+  face0[1] = -100.0;
+  face0[2] = 0.0;
+  face0[3] = 0.0;
+  face0[4] = 0.0;
+  face0[5] = 100.0;
+  face0[6] = -100.0;
+  face0[7] = 0.0;
+  face0[8] = 1.0;
+  face0[9] = 0.0;
+  face0[10] = 100.0;
+  face0[11] = -100.0;
+  face0[12] = 200.0;
+  face0[13] = 1.0;
+  face0[14] = 1.0;
+  face0[15] = -100.0;
+  face0[16] = -100.0;
+  face0[17] = 200.0;
+  face0[18] = 0.0;
+  face0[19] = 1.0;
+  face1[0] = 100.0;
+  face1[1] = 100.0;
+  face1[2] = 0.0;
+  face1[3] = 0.0;
+  face1[4] = 0.0;
+  face1[5] = -100.0;
+  face1[6] = 100.0;
+  face1[7] = 0.0;
+  face1[8] = 1.0;
+  face1[9] = 0.0;
+  face1[10] = -100.0;
+  face1[11] = 100.0;
+  face1[12] = 200.0;
+  face1[13] = 1.0;
+  face1[14] = 1.0;
+  face1[15] = 100.0;
+  face1[16] = 100.0;
+  face1[17] = 200.0;
+  face1[18] = 0.0;
+  face1[19] = 1.0;
+  face2[0] = -100.0;
+  face2[1] = 100.0;
+  face2[2] = 0.0;
+  face2[3] = 0.0;
+  face2[4] = 0.0;
+  face2[5] = -100.0;
+  face2[6] = -100.0;
+  face2[7] = 0.0;
+  face2[8] = 1.0;
+  face2[9] = 0.0;
+  face2[10] = -100.0;
+  face2[11] = -100.0;
+  face2[12] = 200.0;
+  face2[13] = 1.0;
+  face2[14] = 1.0;
+  face2[15] = -100.0;
+  face2[16] = 100.0;
+  face2[17] = 200.0;
+  face2[18] = 0.0;
+  face2[19] = 1.0;
+  face3[0] = 100.0;
+  face3[1] = -100.0;
+  face3[2] = 0.0;
+  face3[3] = 0.0;
+  face3[4] = 0.0;
+  face3[5] = 100.0;
+  face3[6] = 100.0;
+  face3[7] = 0.0;
+  face3[8] = 1.0;
+  face3[9] = 0.0;
+  face3[10] = 100.0;
+  face3[11] = 100.0;
+  face3[12] = 200.0;
+  face3[13] = 1.0;
+  face3[14] = 1.0;
+  face3[15] = 100.0;
+  face3[16] = -100.0;
+  face3[17] = 200.0;
+  face3[18] = 0.0;
+  face3[19] = 1.0;
+  face4[0] = -100.0;
+  face4[1] = -100.0;
+  face4[2] = 200.0;
+  face4[3] = 0.0;
+  face4[4] = 0.0;
+  face4[5] = 100.0;
+  face4[6] = -100.0;
+  face4[7] = 200.0;
+  face4[8] = 1.0;
+  face4[9] = 0.0;
+  face4[10] = 100.0;
+  face4[11] = 100.0;
+  face4[12] = 200.0;
+  face4[13] = 1.0;
+  face4[14] = 1.0;
+  face4[15] = -100.0;
+  face4[16] = 100.0;
+  face4[17] = 200.0;
+  face4[18] = 0.0;
+  face4[19] = 1.0;
+  face5[0] = -100.0;
+  face5[1] = 100.0;
+  face5[2] = 0.0;
+  face5[3] = 0.0;
+  face5[4] = 0.0;
+  face5[5] = 100.0;
+  face5[6] = 100.0;
+  face5[7] = 0.0;
+  face5[8] = 1.0;
+  face5[9] = 0.0;
+  face5[10] = 100.0;
+  face5[11] = -100.0;
+  face5[12] = 0.0;
+  face5[13] = 1.0;
+  face5[14] = 1.0;
+  face5[15] = -100.0;
+  face5[16] = -100.0;
+  face5[17] = 0.0;
+  face5[18] = 0.0;
+  face5[19] = 1.0;
+  face_i[0] = 0;
+  face_i[1] = 1;
+  face_i[2] = 2;
+  face_i[3] = 0;
+  face_i[4] = 2;
+  face_i[5] = 3;
+  car_v[0] = -43.0;
+  car_v[1] = -86.0;
+  car_v[2] = -12.0;
+  car_v[3] = 0.0;
+  car_v[4] = 0.0;
+  car_v[5] = 43.0;
+  car_v[6] = -86.0;
+  car_v[7] = -12.0;
+  car_v[8] = 1.0;
+  car_v[9] = 0.0;
+  car_v[10] = 43.0;
+  car_v[11] = -86.0;
+  car_v[12] = 12.0;
+  car_v[13] = 1.0;
+  car_v[14] = 1.0;
+  car_v[15] = -43.0;
+  car_v[16] = -86.0;
+  car_v[17] = 12.0;
+  car_v[18] = 0.0;
+  car_v[19] = 1.0;
+  car_v[20] = 43.0;
+  car_v[21] = 86.0;
+  car_v[22] = -12.0;
+  car_v[23] = 0.0;
+  car_v[24] = 0.0;
+  car_v[25] = -43.0;
+  car_v[26] = 86.0;
+  car_v[27] = -12.0;
+  car_v[28] = 1.0;
+  car_v[29] = 0.0;
+  car_v[30] = -43.0;
+  car_v[31] = 86.0;
+  car_v[32] = 12.0;
+  car_v[33] = 1.0;
+  car_v[34] = 1.0;
+  car_v[35] = 43.0;
+  car_v[36] = 86.0;
+  car_v[37] = 12.0;
+  car_v[38] = 0.0;
+  car_v[39] = 1.0;
+  car_v[40] = -43.0;
+  car_v[41] = 86.0;
+  car_v[42] = -12.0;
+  car_v[43] = 0.0;
+  car_v[44] = 0.0;
+  car_v[45] = -43.0;
+  car_v[46] = -86.0;
+  car_v[47] = -12.0;
+  car_v[48] = 1.0;
+  car_v[49] = 0.0;
+  car_v[50] = -43.0;
+  car_v[51] = -86.0;
+  car_v[52] = 12.0;
+  car_v[53] = 1.0;
+  car_v[54] = 1.0;
+  car_v[55] = -43.0;
+  car_v[56] = 86.0;
+  car_v[57] = 12.0;
+  car_v[58] = 0.0;
+  car_v[59] = 1.0;
+  car_v[60] = 43.0;
+  car_v[61] = -86.0;
+  car_v[62] = -12.0;
+  car_v[63] = 0.0;
+  car_v[64] = 0.0;
+  car_v[65] = 43.0;
+  car_v[66] = 86.0;
+  car_v[67] = -12.0;
+  car_v[68] = 1.0;
+  car_v[69] = 0.0;
+  car_v[70] = 43.0;
+  car_v[71] = 86.0;
+  car_v[72] = 12.0;
+  car_v[73] = 1.0;
+  car_v[74] = 1.0;
+  car_v[75] = 43.0;
+  car_v[76] = -86.0;
+  car_v[77] = 12.0;
+  car_v[78] = 0.0;
+  car_v[79] = 1.0;
+  car_v[80] = -43.0;
+  car_v[81] = -86.0;
+  car_v[82] = 12.0;
+  car_v[83] = 0.0;
+  car_v[84] = 0.0;
+  car_v[85] = 43.0;
+  car_v[86] = -86.0;
+  car_v[87] = 12.0;
+  car_v[88] = 1.0;
+  car_v[89] = 0.0;
+  car_v[90] = 43.0;
+  car_v[91] = 86.0;
+  car_v[92] = 12.0;
+  car_v[93] = 1.0;
+  car_v[94] = 1.0;
+  car_v[95] = -43.0;
+  car_v[96] = 86.0;
+  car_v[97] = 12.0;
+  car_v[98] = 0.0;
+  car_v[99] = 1.0;
+  car_v[100] = -43.0;
+  car_v[101] = 86.0;
+  car_v[102] = -12.0;
+  car_v[103] = 0.0;
+  car_v[104] = 0.0;
+  car_v[105] = 43.0;
+  car_v[106] = 86.0;
+  car_v[107] = -12.0;
+  car_v[108] = 1.0;
+  car_v[109] = 0.0;
+  car_v[110] = 43.0;
+  car_v[111] = -86.0;
+  car_v[112] = -12.0;
+  car_v[113] = 1.0;
+  car_v[114] = 1.0;
+  car_v[115] = -43.0;
+  car_v[116] = -86.0;
+  car_v[117] = -12.0;
+  car_v[118] = 0.0;
+  car_v[119] = 1.0;
+  car_i[0] = 0;
+  car_i[1] = 1;
+  car_i[2] = 2;
+  car_i[3] = 0;
+  car_i[4] = 2;
+  car_i[5] = 3;
+  car_i[6] = 4;
+  car_i[7] = 5;
+  car_i[8] = 6;
+  car_i[9] = 4;
+  car_i[10] = 6;
+  car_i[11] = 7;
+  car_i[12] = 8;
+  car_i[13] = 9;
+  car_i[14] = 10;
+  car_i[15] = 8;
+  car_i[16] = 10;
+  car_i[17] = 11;
+  car_i[18] = 12;
+  car_i[19] = 13;
+  car_i[20] = 14;
+  car_i[21] = 12;
+  car_i[22] = 14;
+  car_i[23] = 15;
+  car_i[24] = 16;
+  car_i[25] = 17;
+  car_i[26] = 18;
+  car_i[27] = 16;
+  car_i[28] = 18;
+  car_i[29] = 19;
+  car_i[30] = 20;
+  car_i[31] = 21;
+  car_i[32] = 22;
+  car_i[33] = 20;
+  car_i[34] = 22;
+  car_i[35] = 23;
+  plain_v[0] = 60.0;
+  plain_v[1] = -430.0;
+  plain_v[2] = 15.0;
+  plain_v[3] = 130.0;
+  plain_v[4] = -430.0;
+  plain_v[5] = 15.0;
+  plain_v[6] = 130.0;
+  plain_v[7] = -430.0;
+  plain_v[8] = 85.0;
+  plain_v[9] = 60.0;
+  plain_v[10] = -430.0;
+  plain_v[11] = 85.0;
+  plain_i[0] = 0;
+  plain_i[1] = 1;
+  plain_i[2] = 2;
+  plain_i[3] = 0;
+  plain_i[4] = 2;
+  plain_i[5] = 3;
+
+  // ---- B1 scene setup: atlas tiles + material bindings ----
+  mesh_tile(ground_v, 0, 0);
+  mesh_tile(face0, 1, 0);
+  mesh_tile(face1, 2, 0);
+  mesh_tile(face2, 3, 0);
+  mesh_tile(face3, 4, 0);
+  mesh_tile(face4, 5, 0);
+  mesh_tile(face5, 6, 0);
+  mesh_tile(car_v, 7, 0);
+  // tile 1 red checker
+  tile_src[0] = 0xFF3030FF; tile_src[1] = 0x901010FF;
+  tile_src[2] = 0x901010FF; tile_src[3] = 0xFF3030FF;
+  tex_set(1, tile_src, 0, 2, 2);
+  // tile 2 green checker
+  tile_src[0] = 0x30FF30FF; tile_src[1] = 0x109010FF;
+  tile_src[2] = 0x109010FF; tile_src[3] = 0x30FF30FF;
+  tex_set(2, tile_src, 0, 2, 2);
+  // tile 3 blue checker
+  tile_src[0] = 0x3030FFFF; tile_src[1] = 0x101090FF;
+  tile_src[2] = 0x101090FF; tile_src[3] = 0x3030FFFF;
+  tex_set(3, tile_src, 0, 2, 2);
+  // tile 4 yellow checker
+  tile_src[0] = 0xFFFF30FF; tile_src[1] = 0x909010FF;
+  tile_src[2] = 0x909010FF; tile_src[3] = 0xFFFF30FF;
+  tex_set(4, tile_src, 0, 2, 2);
+  // tile 5 magenta checker
+  tile_src[0] = 0xFF30FFFF; tile_src[1] = 0x901090FF;
+  tile_src[2] = 0x901090FF; tile_src[3] = 0xFF30FFFF;
+  tex_set(5, tile_src, 0, 2, 2);
+  // tile 6 cyan checker
+  tile_src[0] = 0x30FFFFFF; tile_src[1] = 0x109090FF;
+  tile_src[2] = 0x109090FF; tile_src[3] = 0x30FFFFFF;
+  tex_set(6, tile_src, 0, 2, 2);
+  // tile 7 steel checker for the A5 car chassis
+  tile_src[0] = 0xCCDDFFFF; tile_src[1] = 0x486078FF;
+  tile_src[2] = 0x486078FF; tile_src[3] = 0xCCDDFFFF;
+  tex_set(7, tile_src, 0, 2, 2);
+
+  // Touch SRAM once at init (slot 20 holds the final frame at frame 300) so
+  // the battery-dirty flag is set before frame 0; the dual-pass AOT diff
+  // harness resets SRAM bytes but keeps module scalars across passes.
+  save(20, frame);
+}
+
+fn wheel(i: u8) {
+  let id = 1 + i;
+  phys_get_body_pos(id, wp, 0);
+  phys_get_body_vel(id, wv, 0);
+  let ux = mnt[i * 3]; let uy = mnt[i * 3 + 1]; let uz = mnt[i * 3 + 2];
+  let qx = fq[0]; let qy = fq[1]; let qz = fq[2]; let qw = fq[3];
+  let tx = 2.0f * (qy * uz - qz * uy);
+  let ty = 2.0f * (qz * ux - qx * uz);
+  let tz = 2.0f * (qx * uy - qy * ux);
+  let rx = ux + qw * tx + (qy * tz - qz * ty);
+  let ry = uy + qw * ty + (qz * tx - qx * tz);
+  let rz = uz + qw * tz + (qx * ty - qy * tx);
+  let mx = fp[0] + rx; let my = fp[1] + ry; let mz = fp[2] + rz;
+  let mvx = fp[3] + fp[7] * rz - fp[8] * ry;
+  let mvy = fp[4] + fp[8] * rx - fp[6] * rz;
+  let mvz = fp[5] + fp[6] * ry - fp[7] * rx;
+  let d = phys_ray(mx, my, mz, 0.0f, -1.0f, 0.0f, 0.6f);
+  let f = 0.0f;
+  if (d >= 0.0f) {
+    let comp = 0.55f - d;
+    if (comp < 0.0f) { comp = 0.0f; }
+    f = 80000.0f * comp + 4500.0f * (wv[1] - mvy);
+  }
+  if (f < 0.0f) { f = 0.0f; }
+  if (f > 14000.0f) { f = 14000.0f; }
+  let j = f * 0.016666668f;
+  if (j > 0.0f) {
+    apply_impulse(0, 0.0f, j, 0.0f, mx, my, mz);
+    apply_impulse(id, 0.0f, -j, 0.0f, wp[0], wp[1], wp[2]);
+  }
+  let ax = 25.0f * ((mvx + 12.0f * (mx - wp[0])) - wv[0]) * 0.5f;
+  let az = 25.0f * ((mvz + 12.0f * (mz - wp[2])) - wv[2]) * 0.5f;
+  apply_impulse(id, ax, 0.0f, az, wp[0], wp[1], wp[2]);
+  apply_impulse(0, -ax, 0.0f, -az, mx, my, mz);
+}
+
+fn control() {
+  let cwy = fp[7];
+  if (frame <= 120) {
+    apply_torque_impulse(3, 18.0f, 0.0f, 0.0f);
+    apply_torque_impulse(4, 18.0f, 0.0f, 0.0f);
+  } else if (frame <= 170) {
+    get_ang_vel(1, wa, 0);
+    set_ang_vel(1, wa[0], 4.0f, wa[2]);
+    get_ang_vel(2, wa, 3);
+    set_ang_vel(2, wa[3], 4.0f, wa[5]);
+    apply_torque_impulse(0, 0.0f, 600.0f * (1.0f - cwy), 0.0f);
+    let fx = 2.0f * (fq[3] * fq[1] + fq[2] * fq[0]);
+    let fz = 1.0f - 2.0f * (fq[0] * fq[0] + fq[1] * fq[1]);
+    let sp = fsqrt(fp[3] * fp[3] + fp[5] * fp[5]);
+    apply_impulse(0, 1200.0f * 0.5f * (sp * fx - fp[3]), 0.0f, 1200.0f * 0.5f * (sp * fz - fp[5]), fp[0], fp[1], fp[2]);
+  } else if (frame <= 240) {
+    get_ang_vel(1, wa, 0);
+    set_ang_vel(1, wa[0], 0.0f, wa[2]);
+    get_ang_vel(2, wa, 3);
+    set_ang_vel(2, wa[3], 0.0f, wa[5]);
+    apply_torque_impulse(0, 0.0f, -600.0f * cwy, 0.0f);
+  } else if (frame <= 300) {
+    get_ang_vel(1, wa, 0);
+    set_ang_vel(1, 0.0f, 0.0f, 0.0f);
+    get_ang_vel(2, wa, 0);
+    set_ang_vel(2, 0.0f, 0.0f, 0.0f);
+    get_ang_vel(3, wa, 0);
+    set_ang_vel(3, 0.0f, 0.0f, 0.0f);
+    get_ang_vel(4, wa, 0);
+    set_ang_vel(4, 0.0f, 0.0f, 0.0f);
+    apply_torque_impulse(0, 0.0f, -600.0f * cwy, 0.0f);
+  }
+}
+
+fn snap() {
+  if (frame == 60) {
+    save(0, fp[0]); save(1, fp[1]); save(2, fp[2]);
+  }
+  if (frame == 120) {
+    save(3, fp[0]); save(4, fp[1]); save(5, fp[2]);
+    let sp = fsqrt(fp[3] * fp[3] + fp[4] * fp[4] + fp[5] * fp[5]);
+    save(16, sp);
+  }
+  if (frame == 180) {
+    save(6, fp[0]); save(7, fp[1]); save(8, fp[2]);
+  }
+  if (frame == 240) {
+    save(9, fp[0]); save(10, fp[1]); save(11, fp[2]);
+  }
+  if (frame == 300) {
+    save(12, fp[0]); save(13, fp[1]); save(14, fp[2]);
+    save(17, miny); save(18, maxy);
+    for (b: 0..11) {
+      phys_get_body_pos(b, ip, b * 3);
+      save(21 + b * 3, ip[b * 3]);
+      save(22 + b * 3, ip[b * 3 + 1]);
+      save(23 + b * 3, ip[b * 3 + 2]);
+    }
+    knocked = 0;
+    moved = 0;
+    for (k: 0..6) {
+      get_rot(5 + k, fq, 8);
+      save(54 + k, fq[11]);
+      if (fabs(fq[11]) < 0.9914449f) { knocked += 1; }
+      let dx = ip[(5 + k) * 3] - ib[k * 3];
+      let dy = ip[(5 + k) * 3 + 1] - ib[k * 3 + 1];
+      let dz = ip[(5 + k) * 3 + 2] - ib[k * 3 + 2];
+      if (dx * dx + dy * dy + dz * dz > 0.01f) { moved += 1; }
+    }
+    save(15, knocked);
+    save(19, moved);
+    save(20, frame);
+    save(60, contacts);
+    phys_get_body_vel(0, fp, 3);
+    save(61, fp[3]); save(62, fp[4]); save(63, fp[5]);
+  }
+}
+
+fn update() {
+  frame += 1;
+  phys_get_body_pos(0, fp, 0);
+  phys_get_body_vel(0, fp, 3);
+  get_ang_vel(0, fp, 6);
+  get_rot(0, fq, 0);
+  for (i: 0..4) {
+    call wheel(i);
+  }
+  call control();
+  let c = phys_step(0.016666668f);
+  contacts = c;
+  phys_get_body_pos(0, fp, 0);
+  if (fp[1] < miny) { miny = fp[1]; }
+  if (fp[1] > maxy) { maxy = fp[1]; }
+  call snap();
+  marker_x = fixed(160.0f + fp[0] * 8.0f);
+  marker_y = fixed(120.0f - fp[1] * 8.0f);
+}
+fn draw() {
+  cam3(0.0, -900.0, 280.0, 0, -300);
+  // ground quad: default checker tile 0
+  draw3di(ground_v, 4, ground_i, 6, 0.0, 0.0, 0.0, 0, 0xFFFFFFFF);
+  // two boxes: each face buffer has its own tile 1..6
+  let bx = -240.0;
+  let by = 60.0;
+  draw3di(face0, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  draw3di(face1, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  draw3di(face2, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  draw3di(face3, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  draw3di(face4, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  draw3di(face5, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  bx = 240.0;
+  draw3di(face0, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  draw3di(face1, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  draw3di(face2, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  draw3di(face3, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  draw3di(face4, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  draw3di(face5, 4, face_i, 6, bx, by, 0.0, 0, 0xFFFFFFFF);
+  // A5 car chassis: body 0 mapped from physics (x, y-up, z) to render Z-up
+  draw3di(car_v, 24, car_i, 36, fixed(fp[0] * 48.0f), fixed(fp[2] * 48.0f), fixed(fp[1] * 48.0f), 0, 0xFFFFFFFF);
+  // plain untextured mesh in the same scene
+  draw3di(plain_v, 4, plain_i, 6, 0.0, 0.0, 0.0, 0, 0x00FF88FF);
+}

@@ -2327,3 +2327,36 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   cart touches SRAM at init via `save(20, frame)` (final slot 20 = 300,
   pins unchanged). Freshness gates rerun after commit.
 
+
+## B1 — textured 3D meshes (2026-12-15)
+
+- `runtime/src/texatlas.zig`: 512x512 RGBA8 atlas (1 MiB) in OutArena section
+  `.atlas`, 16 tiles of 128x128; tile 0 (all tiles initially) is a 4x4
+  two-grey checker (208/64); `tex_set` nearest-scales raw RGBA u32 cells from
+  a global array; `mesh_tile` binds a mesh vertex buffer to a tile with
+  repeat off by default. Module state is outside `c.mem`.
+- Mesh rows: bound material arrays use additive 5-cell rows `[x,y,z,u,v]`
+  (UV Q24.8 fixed, stride 20); unbound arrays keep 3-cell stride 12 and
+  byte-identical output. `render3d.draw3d`/`draw3diImpl` walk the bound
+  stride; `runtime/src/texraster.zig` captures draws and rasterizes with
+  depth test first and nearest atlas sampling after it (integer Q24.8
+  barycentric interpolation, clamp/wrap, no filtering/mips). Wasm shares the
+  same runtime; legacy 48-byte `MeshInstance` ABI is untouched.
+- Opcodes (spec regen + C/LLVM/interpreter/wasm): `TEX_SET` 0x7E (reclaimed
+  reserved SIGNAL) and `MESH_TILE` 0x00 (reclaimed never-emitted NOP), both
+  stack-form tier all with bridge leaves `lila_tex_set`, `lila_mesh_tile`.
+  Statements: `tex_set(tile, src, off, w, h);` and
+  `mesh_tile(verts, tile, repeat);`.
+- Demo `demo/phys3d_textured.lila` (A5 car physics 60 frames): ground quad
+  default checker tile 0, two 6-face boxes with tiles 1..6 from `tex_set`,
+  textured A5 car chassis tile 7, plain untextured green quad. Gate
+  `scripts/test_textured.sh` + `scripts/check_textured_fb.py` pins
+  checksum `0xF4223339A90502C7` (320x240, 15 draws, 40 tris, 32,015 tex
+  samples), checker/tile/car probes, plain-mesh pixel equality under
+  `--tex-flat` (checksum `0xAD8CCC1153BF1A31`), interpreter/AOT C/LLVM
+  byte-identical, with `--corrupt-uv` and `--corrupt-atlas-sample` printing
+  landed then rejected. Added to `verify.sh`, `run_diff.sh`,
+  `test_wasm_diff.sh`; docs `docs/TEXTURE.md` + ENGINE_MAP render section.
+- Perf (`--tex-bench`, median of 5 render passes): textured 1,246,451 ns vs
+  flat 796,760 ns (+449,691 ns, ~56%, no optimization yet).
+- No state golden re-record; existing gates unchanged.

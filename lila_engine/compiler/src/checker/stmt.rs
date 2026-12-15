@@ -80,7 +80,8 @@ fn has_banned_draw_stmt(s: &Stmt) -> bool {
         | Stmt::QPush(..) | Stmt::SPush(..)
         | Stmt::AFill(..) | Stmt::ACopy(..) | Stmt::AShuf(..)
         | Stmt::QuatAA { .. } | Stmt::QMul { .. } | Stmt::M4QT { .. }
-        | Stmt::M4Mul { .. } | Stmt::SkinV { .. } | Stmt::M4Look { .. } => true,
+        | Stmt::M4Mul { .. } | Stmt::SkinV { .. } | Stmt::M4Look { .. }
+        | Stmt::TexSet { .. } | Stmt::MeshTile { .. } => true,
         // v31 hygiene: the collide scans (solo + merged) are mutating engine
         // services — unreachable in draw fns by construction (lower_collides
         // only emits into update()), but the ban is defense in depth.
@@ -997,6 +998,25 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             }
             check_phys_f32(slop, env, f, r, "set_solver slop")?;
             check_phys_f32(threshold, env, f, r, "set_solver restitution_threshold")?;
+            Ok(())
+        }
+        Stmt::TexSet { tile, src, off, w, h } => {
+            check_phys_int(tile, env, f, r, "tex_set tile")?;
+            let sid = r.arr_index.get(&(GLOBAL_ENT, src.clone())).copied()
+                .ok_or_else(|| format!("line {}: tex_set source '{}' is not a global array", crate::diag::cur_pos(), src))?;
+            check_arr_off(off, sid, 1, "tex_set source", src, env, f, r)?;
+            check_phys_int(w, env, f, r, "tex_set width")?;
+            check_phys_int(h, env, f, r, "tex_set height")?;
+            Ok(())
+        }
+        Stmt::MeshTile { verts, tile, repeat } => {
+            let vid = r.arr_index.get(&(GLOBAL_ENT, verts.clone())).copied()
+                .ok_or_else(|| format!("line {}: mesh_tile vertex buffer '{}' is not a global array", crate::diag::cur_pos(), verts))?;
+            if r.arrays[vid].elem_ty != Ty::Fixed {
+                return Err(format!("line {}: mesh_tile vertex buffer '{}' must be arr fixed", crate::diag::cur_pos(), verts));
+            }
+            check_phys_int(tile, env, f, r, "mesh_tile tile")?;
+            check_phys_int(repeat, env, f, r, "mesh_tile repeat")?;
             Ok(())
         }
         Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {

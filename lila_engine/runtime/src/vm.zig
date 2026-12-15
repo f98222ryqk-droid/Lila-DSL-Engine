@@ -776,7 +776,20 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
     // arm) into a loud trap — the safe-mode panics the doctrine demands.
     if (op >= c.FUSE0) @panic("fused op reached dispatch (decoder bug)");
     switch (op) {
-        c.OP_NOP => {},
+        c.OP_MESH_TILE => {
+            const repeat = pop();
+            const tile = pop();
+            const verts = pop();
+            aot_bridge.lila_mesh_tile(verts, tile, repeat);
+        },
+        c.OP_TEX_SET => {
+            const h = pop();
+            const w = pop();
+            const off = pop();
+            const src = pop();
+            const tile = pop();
+            aot_bridge.lila_tex_set(tile, src, off, w, h);
+        },
         c.OP_PUSH_S8 => hPushS8(a),
         c.OP_PUSH_POOL => hPushPool(a),
         c.OP_LD_LOCAL => hLdLocal(a),

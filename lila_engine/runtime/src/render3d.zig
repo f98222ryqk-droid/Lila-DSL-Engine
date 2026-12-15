@@ -46,6 +46,8 @@ const c = @import("core.zig");
 const render = @import("render.zig");
 const drawlist = @import("drawlist.zig"); // v32: the textured-mesh instance capture
 const rotor = @import("rotor.zig");       // Mosaic slice 2: the rotor algebra
+const texatlas = @import("texatlas.zig"); // B1 texture atlas bindings
+const texraster = @import("texraster.zig"); // B1 capture / textured raster
 
 const MAX3D_VERTS: u32 = 768;
 const MAX3D_TRIS: u32 = MAX3D_VERTS / 3;
@@ -444,6 +446,13 @@ fn sortTris(n_tris: u32) void {
 
 inline fn mul256(a: i32, b: i32) i32 {
     return @intCast((@as(i64, a) * @as(i64, b)) >> 8);
+}
+
+/// B1: Q24.8 fixed UV cell -> stream u16 slot (0..65535).
+inline fn uvFixedTo16(uf: i32) u16 {
+    if (uf <= 0) return 0;
+    if (uf >= 256) return 65535;
+    return @intCast(@as(u32, @intCast(uf)) * 256);
 }
 
 // ---- bench_mosaic A/B hooks (not on any game path) ----
@@ -858,14 +867,17 @@ fn edgeBand(sb: *render.StreamBatch, x0: i32, y0: i32, x1: i32, y1: i32, rgba: u
 pub fn draw3d(arr_id: u32, n_in: i32, mx: i32, my: i32, mz: i32, yaw: i32, rgba: u32) void {
     if (arr_id >= c.n_arrs or c.arr_ent[arr_id] != 0xFF) return;
     const cap_cells: u32 = c.arr_cap[arr_id];
-    // n counts VERTICES; the array holds 3 cells per vertex. Clamp to both
-    // the per-call budget and the array capacity, floored to whole tris.
+    // n counts VERTICES; the row stride is 5 cells when a material tile is
+    // bound (x,y,z,u,v) or 3 cells when unbound. Clamp to both the per-call
+    // budget and the array capacity, floored to whole tris.
     var n: u32 = @bitCast(n_in);
-    const max_by_cells: u32 = cap_cells / 3;
+    const stride_cells: u32 = texatlas.strideCells(arr_id);
+    const max_by_cells: u32 = cap_cells / stride_cells;
     if (n > MAX3D_VERTS) n = MAX3D_VERTS;
     if (n > max_by_cells) n = max_by_cells;
     n -= n % 3;
     if (n < 3) return;
+    texraster.record3d(arr_id, n, mx, my, mz, yaw, rgba);
 
     // v95 (slice 3a): the plain 3D path can also CAPTURE its instance, so a
     // Mosaic boot can rebuild the scene from the game's own draws. The list
@@ -894,14 +906,25 @@ pub fn draw3d(arr_id: u32, n_in: i32, mx: i32, my: i32, mz: i32, yaw: i32, rgba:
 
     // ---- model -> view -> project (per vertex, native hot loop) ----
     var vi: u32 = 0;
+    const row_bytes: u32 = stride_cells * 4;
+    const bound: bool = stride_cells == 5;
     while (vi < n) : (vi += 1) {
-        const lx: i32 = @bitCast(c.rd32(base + vi * 12));
-        const ly: i32 = @bitCast(c.rd32(base + vi * 12 + 4));
-        const lz: i32 = @bitCast(c.rd32(base + vi * 12 + 8));
-        // v32: draw3d has no UV plane — zero the slot so a stale draw3dit's
-        // scratch cannot leak into this call's near-clip interpolation
-        vu16[vi] = 0;
-        vv16[vi] = 0;
+        const vb = base + vi * row_bytes;
+        const lx: i32 = @bitCast(c.rd32(vb));
+        const ly: i32 = @bitCast(c.rd32(vb + 4));
+        const lz: i32 = @bitCast(c.rd32(vb + 8));
+        // v32: draw3d has no UV plane unless the B1 material binding uses
+        // the 5-cell row. Bound UV cells are Q24.8 fixed; map to the u16
+        // stream slots (0..65535) for the near-clip interpolant.
+        if (bound) {
+            const uf: i32 = @bitCast(c.rd32(vb + 12));
+            const vf: i32 = @bitCast(c.rd32(vb + 16));
+            vu16[vi] = uvFixedTo16(uf);
+            vv16[vi] = uvFixedTo16(vf);
+        } else {
+            vu16[vi] = 0;
+            vv16[vi] = 0;
+        }
         // model yaw around Z + translate to world
         const wx = mul256(lx, mcy) -% mul256(ly, msy) +% mx;
         const wy = mul256(lx, msy) +% mul256(ly, mcy) +% my;
@@ -1207,7 +1230,10 @@ fn draw3diImpl(v_aid: u32, u_aid: u32, i_aid: u32, nv_in: i32, ni_in: i32, mx: i
     if (v_aid >= c.n_arrs or i_aid >= c.n_arrs) return;
     if (c.arr_ent[v_aid] != 0xFF or c.arr_ent[i_aid] != 0xFF) return;
     var nv: u32 = @bitCast(nv_in);
-    const max_by_cells: u32 = c.arr_cap[v_aid] / 3;
+    const stride_cells: u32 = texatlas.strideCells(v_aid);
+    const row_bytes: u32 = stride_cells * 4;
+    const bound: bool = stride_cells == 5;
+    const max_by_cells: u32 = c.arr_cap[v_aid] / stride_cells;
     if (nv > MAX3D_VERTS) nv = MAX3D_VERTS;
     if (nv > max_by_cells) nv = max_by_cells;
     // v32: the uv plane needs 2 cells per unique vertex; a short plane
@@ -1224,6 +1250,7 @@ fn draw3diImpl(v_aid: u32, u_aid: u32, i_aid: u32, nv_in: i32, ni_in: i32, mx: i
     if (ni > c.arr_cap[i_aid]) ni = c.arr_cap[i_aid];
     ni -= ni % 3;
     if (ni < 3) return;
+    texraster.recordIndexed(v_aid, i_aid, u_aid, nv, ni, mx, my, mz, yaw, rgba);
 
     // camera + model trig once per call — identical convention to draw3d
     const msy = c.sinA(yaw);
@@ -1244,15 +1271,22 @@ fn draw3diImpl(v_aid: u32, u_aid: u32, i_aid: u32, nv_in: i32, ni_in: i32, mx: i
     // ---- model -> view -> project per UNIQUE vertex (native hot loop) ----
     var vi: u32 = 0;
     while (vi < nv) : (vi += 1) {
-        const lx: i32 = @bitCast(c.rd32(vbase + vi * 12));
-        const ly: i32 = @bitCast(c.rd32(vbase + vi * 12 + 4));
-        const lz: i32 = @bitCast(c.rd32(vbase + vi * 12 + 8));
+        const vb = vbase + vi * row_bytes;
+        const lx: i32 = @bitCast(c.rd32(vb));
+        const ly: i32 = @bitCast(c.rd32(vb + 4));
+        const lz: i32 = @bitCast(c.rd32(vb + 8));
         // v32: the uv plane (masked 0..65535; zeros for the untextured
         // pass — the scratch is ALWAYS written, so no stale draw3dit can
-        // leak into a later draw3di's clip interpolation)
+        // leak into a later draw3di's clip interpolation). B1: a bound
+        // material uses trailing Q24.8 u,v cells in the 5-cell row.
         if (has_uv) {
             vu16[vi] = @truncate(@as(u32, @bitCast(c.rd32(uvbase + vi * 8))));
             vv16[vi] = @truncate(@as(u32, @bitCast(c.rd32(uvbase + vi * 8 + 4))));
+        } else if (bound) {
+            const uf: i32 = @bitCast(c.rd32(vb + 12));
+            const vf: i32 = @bitCast(c.rd32(vb + 16));
+            vu16[vi] = uvFixedTo16(uf);
+            vv16[vi] = uvFixedTo16(vf);
         } else {
             vu16[vi] = 0;
             vv16[vi] = 0;

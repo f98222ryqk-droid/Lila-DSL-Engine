@@ -1863,6 +1863,16 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.w("call void @lila_phys_reset()");
             next
         }
+        OP_TEX_SET => {
+            let p = e.popn(5); // h, w, off, src, tile
+            e.w(&format!("call void @lila_tex_set(i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[4], p[3], p[2], p[1], p[0]));
+            next
+        }
+        OP_MESH_TILE => {
+            let p = e.popn(3); // repeat, tile, verts
+            e.w(&format!("call void @lila_mesh_tile(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
+            next
+        }
         OP_PHYS_ADD_BOX => {
             let p = e.popn(8); // qoff, q, hz, hy, hx, cz, cy, cx
             e.w(&format!("call void @lila_phys_add_box(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
@@ -2583,6 +2593,8 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare void @lila_m4_look(i32, i32, i32, i32, i32, i32, i32, i32)",
     "",
     "declare void @lila_phys_reset()",
+    "declare void @lila_tex_set(i32, i32, i32, i32, i32)",
+    "declare void @lila_mesh_tile(i32, i32, i32)",
     "declare void @lila_phys_add_box(i32, i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_phys_add_sphere(i32, i32, i32, i32)",
     "declare void @lila_phys_add_capsule(i32, i32, i32, i32, i32, i32, i32)",

@@ -761,6 +761,15 @@ pub export fn lila_phys_reset() void {
     @import("phys3d.zig").reset();
 }
 
+/// B1 texture atlas leaves (shared by interpreter, AOT C and LLVM).
+pub export fn lila_tex_set(tile: i32, src: i32, off: i32, w: i32, h: i32) void {
+    @import("texatlas.zig").setTile(tile, src, off, w, h);
+}
+
+pub export fn lila_mesh_tile(verts: i32, tile: i32, repeat: i32) void {
+    @import("texatlas.zig").bindMaterial(verts, tile, repeat);
+}
+
 pub export fn lila_phys_add_box(cx: i32, cy: i32, cz: i32, hx: i32, hy: i32, hz: i32, q: i32, qoff: i32) void {
     const phys = @import("phys3d.zig");
     const r = physReadRotor(q, qoff) orelse {

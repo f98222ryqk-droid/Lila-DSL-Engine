@@ -700,6 +700,14 @@ impl<'a> Walker<'a> {
                 self.walk_block(catch_body)?;
                 self.locals.pop();
             }
+            Stmt::TexSet { tile, src, off, w, h } => {
+                *src = resolve_name(self.sc, &self.cur, src, Some(Reg::Garr), line)?;
+                for x in [tile, off, w, h].iter_mut() { self.walk_expr(x, line)?; }
+            }
+            Stmt::MeshTile { verts, tile, repeat } => {
+                *verts = resolve_name(self.sc, &self.cur, verts, Some(Reg::Garr), line)?;
+                for x in [tile, repeat].iter_mut() { self.walk_expr(x, line)?; }
+            }
             Stmt::PhysReset => {}
             Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, q, qoff } => {
                 *q = resolve_name(self.sc, &self.cur, q, Some(Reg::Garr), line)?;

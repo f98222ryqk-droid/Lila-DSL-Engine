@@ -621,6 +621,8 @@ fn vreg_effect(ctx: &Ctx, op: u8, a: i32, b: i32) -> Option<(u32, u32)> {
         OP_PHYS_RAY_HIT => (2, 0),
         OP_PHYS_STATUS => (0, 1),
         OP_PHYS_GRAVITY => (3, 0),
+        OP_TEX_SET => (5, 0),
+        OP_MESH_TILE => (3, 0),
         OP_PHYS_ADD_BODY => match a {
             0 => (11, 1),
             1 => (7, 1),
@@ -1848,6 +1850,8 @@ fn lower_op(op: u8, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         // Stack order is source order; both AOT tiers and the interpreter
         // call the same lila_phys_* leaves (bit-identical by construction).
         OP_PHYS_RESET => Some("{ lila_phys_reset(); }"),
+        OP_TEX_SET => Some("{ int32_t h=st->stack[--st->sp], w=st->stack[--st->sp], off=st->stack[--st->sp], src=st->stack[--st->sp], tile=st->stack[--st->sp]; lila_tex_set(tile, src, off, w, h); }"),
+        OP_MESH_TILE => Some("{ int32_t repeat=st->stack[--st->sp], tile=st->stack[--st->sp], verts=st->stack[--st->sp]; lila_mesh_tile(verts, tile, repeat); }"),
         OP_PHYS_ADD_BOX => Some("{ int32_t qoff=st->stack[--st->sp], q=st->stack[--st->sp], hz=st->stack[--st->sp], hy=st->stack[--st->sp], hx=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; lila_phys_add_box(cx, cy, cz, hx, hy, hz, q, qoff); }"),
         OP_PHYS_ADD_SPHERE => Some("{ int32_t r=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; lila_phys_add_sphere(cx, cy, cz, r); }"),
         OP_PHYS_ADD_CAPSULE => Some("{ int32_t r=st->stack[--st->sp], bz=st->stack[--st->sp], by=st->stack[--st->sp], bx=st->stack[--st->sp], az=st->stack[--st->sp], ay=st->stack[--st->sp], ax=st->stack[--st->sp]; lila_phys_add_capsule(ax, ay, az, bx, by, bz, r); }"),

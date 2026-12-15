@@ -663,6 +663,10 @@ pub enum Stmt {
     PhysApplyImpulse { id: Expr, ix: Expr, iy: Expr, iz: Expr, px: Expr, py: Expr, pz: Expr },
     PhysApplyTorqueImpulse { id: Expr, tx: Expr, ty: Expr, tz: Expr },
     PhysSetSolver { iterations: Expr, slop: Expr, threshold: Expr },
+    /// B1 texture atlas: set a 128x128 tile from global RGBA cells.
+    TexSet { tile: Expr, src: String, off: Expr, w: Expr, h: Expr },
+    /// B1 material binding: point a mesh vertex array at an atlas tile.
+    MeshTile { verts: String, tile: Expr, repeat: Expr },
     M4QT {
         m: String,
         moff: Expr,
@@ -1302,6 +1306,12 @@ fn walk_call_names_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a str)) {
         }
         Stmt::PhysSetSolver { iterations, slop, threshold } => {
             for e in [iterations, slop, threshold] { walk_call_names_expr(e, f); }
+        }
+        Stmt::TexSet { tile, off, w, h, .. } => {
+            for e in [tile, off, w, h] { walk_call_names_expr(e, f); }
+        }
+        Stmt::MeshTile { tile, repeat, .. } => {
+            for e in [tile, repeat] { walk_call_names_expr(e, f); }
         }
         Stmt::Draw3DI { nv, ni, x, y, z, yaw, rgba, .. } => {
             for x2 in [nv, ni, x, y, z, yaw, rgba] {

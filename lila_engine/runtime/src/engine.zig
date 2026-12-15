@@ -18,6 +18,8 @@ const overlay = @import("overlay.zig");
 // (The bridge imports core/vm/entity/render/audio — never engine — so
 // this edge cannot cycle.)
 const bridge = @import("lila_aot_bridge.zig");
+const texatlas = @import("texatlas.zig");
+const texraster = @import("texraster.zig");
 
 // ---------------- optional per-system profiler ----------------
 // Unreal Insights-lite: when prof_on, every scheduled fn and the auto-
@@ -71,6 +73,8 @@ pub fn init(blob: []const u8) i32 {
     // host pointers are host business, but no buffer may keep mirroring a
     // schema that no longer exists).
     overlay.reset();
+    texatlas.reset();
+    texraster.reset();
     const rc = loader.load(blob);
     if (rc != c.ERR_OK) return rc;
     // v26.5: stamp the pairing hash + retire a stale AOT table. Same-image
@@ -111,6 +115,7 @@ pub fn frame() void {
         c.wr32(c.ADDR_INPUT_PREV, inp);
     }
     render.streamReset();
+    texraster.beginFrame();
     drawq_plane.beginFrame(); // v78: the analytic plane is a per-frame sibling of the stream
     // engine background layer — behind all game draws. The v17 STARFIELD
     // knob compiles it out entirely for day scenes (a sunlit sky where a

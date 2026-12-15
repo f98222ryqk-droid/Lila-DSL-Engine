@@ -68,15 +68,15 @@
 # codegen emit arm, the interpreter arm (vm.zig), and, when tier says
 # so, the backend arms. The generator stamps the constant, the sig row,
 # the mnemonic, the registries and the gates; the coverage gates name
-# any arm you forgot. 0x7E (SIGNAL) is the one RESERVED slot — kept so
-# the numbering stays fixed; never emitted, no Zig const.
+# any arm you forgot. B1 texture opcodes reclaim the two never-emitted
+# bytes (0x00 NOP and reserved 0x7E SIGNAL); no other byte is free.
 # ---------------------------------------------------------------------------
 
 [[opcode]]
-name  = "NOP"
+name  = "MESH_TILE"
 code  = 0x00
 form  = ["none", "none", "none"]
-tier  = "bridge"
+tier  = "all"
 
 [[opcode]]
 name  = "PUSH_S8"
@@ -868,13 +868,19 @@ form  = ["u8", "u8", "none"]
 tier  = "c"
 
 [[opcode]]
-name  = "SIGNAL"
+name  = "TEX_SET"
 code  = 0x7E
 form  = ["none", "none", "none"]
-tier  = "bridge"
-reserved = true    # RESERVED — signals compile to CALL_FN chains; the slot
-                   # is kept so the numbering stays fixed (never emitted,
-                   # no Zig const — the cross-pins skip it)
+tier  = "all"
+
+# -----------------------------------------------------------------------------
+# B1 textured 3D meshes: two stack-form opcodes reclaim the never-emitted
+# NOP (0x00 -> MESH_TILE) and reserved SIGNAL (0x7E -> TEX_SET) bytes.
+# TEX_SET pops (tile, src_arr, off, w, h) and fills a 128x128 atlas tile from
+# w*h raw RGBA u32 cells in the global array. MESH_TILE pops (verts, tile,
+# repeat) and binds that global vertex array to the atlas tile (repeat=0
+# clamps UV to [0,1), 1 wraps). See docs/TEXTURE.md.
+# -----------------------------------------------------------------------------
 
 [[opcode]]
 name  = "PSORT"

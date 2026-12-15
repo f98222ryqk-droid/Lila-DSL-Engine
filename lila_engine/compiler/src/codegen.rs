@@ -1044,6 +1044,26 @@ impl<'a> Gen<'a> {
                 self.instrs.push(Instr::new(OP_PHYS_RESET));
                 Ok(())
             }
+            Stmt::TexSet { tile, src, off, w, h } => {
+                let sid = *self.arrs.get(&(GLOBAL_ENT, src.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("tex_set source array {} missing", src)))?;
+                self.gen_expr(tile, env, f, refs)?;
+                self.push_const(sid as i32);
+                self.gen_expr(off, env, f, refs)?;
+                self.gen_expr(w, env, f, refs)?;
+                self.gen_expr(h, env, f, refs)?;
+                self.instrs.push(Instr::new(OP_TEX_SET));
+                Ok(())
+            }
+            Stmt::MeshTile { verts, tile, repeat } => {
+                let vid = *self.arrs.get(&(GLOBAL_ENT, verts.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("mesh_tile array {} missing", verts)))?;
+                self.push_const(vid as i32);
+                self.gen_expr(tile, env, f, refs)?;
+                self.gen_expr(repeat, env, f, refs)?;
+                self.instrs.push(Instr::new(OP_MESH_TILE));
+                Ok(())
+            }
             Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, q, qoff } => {
                 let qid = *self.arrs.get(&(GLOBAL_ENT, q.clone()))
                     .ok_or_else(|| crate::diag::internal(&format!("phys_add_box rotor array {} missing", q)))?;

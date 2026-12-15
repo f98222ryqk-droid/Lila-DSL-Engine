@@ -5512,3 +5512,26 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   `0xBDE36B8276090C5B`). Rebuilt `runtime/runner`, `web/lila.wasm`,
   `runtime/wasm.wasm`; freshness gates rerun after commit.
 
+
+## B1 — textured 3D meshes (2026-12-15)
+
+- Added additive 5-cell mesh rows `[x,y,z,u,v]` (Q24.8 UVs, stride 20) for
+  arrays bound with `mesh_tile`; unbound 3-cell rows stay byte-identical.
+  `render3d.draw3d`/`draw3diImpl` walk the bound stride; software capture
+  rasterizer `texraster.zig` depth-tests then writes flat colour or nearest
+  atlas sample; wasm shares the runtime modules; legacy MeshInstance ABI
+  unchanged.
+- Added OutArena section `.atlas` (layout/out_arena SECTION_COUNT 7) and
+  `texatlas.zig`: 512x512 RGBA8 (1 MiB), 16 128x128 tiles, default 4x4
+  two-grey checker (tile 0, all initial); `tex_set` fills from raw RGBA u32
+  global cells; `mesh_tile` binds tile and repeat (off default).
+- Reclaimed wire bytes `0x00 NOP -> MESH_TILE` and `0x7E SIGNAL -> TEX_SET`
+  in spec/render_spec.toml (both never emitted before); regenerated gen
+  files; added compiler AST/parser/checker/codegen/scope/arena/tier/C/LLVM
+  arms, core constants/opName, VM dispatch, bridge leaves and runtime header.
+- Demo `demo/phys3d_textured.lila` + gate `scripts/test_textured.sh` +
+  checker: checksum `0xF4223339A90502C7`; probes; `--tex-flat` equivalence;
+  AOT C/LLVM byte-identical; teeth `--corrupt-uv` and
+  `--corrupt-atlas-sample` land then reject. Perf median: textured
+  1,246,451 ns vs flat 796,760 ns (+449,691 ns, ~56%). Docs TEXTURE.md,
+  ENGINE_MAP, STATE, WORKLOG; no existing pins moved.

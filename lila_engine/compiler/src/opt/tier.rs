@@ -438,6 +438,12 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
             Stmt::SpatScan(..) => {}
             // v31 merged pass: same compile-time-id-only shape
             Stmt::SpatScanMerged(..) => {}
+            Stmt::TexSet { tile, off, w, h, .. } => {
+                for x in [tile, off, w, h] { walk_expr_for_tier1(x, found); }
+            }
+            Stmt::MeshTile { tile, repeat, .. } => {
+                for x in [tile, repeat] { walk_expr_for_tier1(x, found); }
+            }
             Stmt::PhysReset => {}
             Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, qoff, .. } => {
                 for x in [cx, cy, cz, hx, hy, hz, qoff] { walk_expr_for_tier1(x, found); }

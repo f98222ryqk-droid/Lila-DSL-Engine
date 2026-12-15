@@ -431,6 +431,14 @@ fn walk_stmts(
             }
             // A2 collision world statements: world state is module state
             // outside c.mem; the hit outputs write a global array.
+            Stmt::TexSet { tile, off, w, h, .. } => {
+                writes.insert("tex:atlas".to_string());
+                for e in [tile, off, w, h] { walk_expr(e, ctx, params, reads); }
+            }
+            Stmt::MeshTile { tile, repeat, .. } => {
+                writes.insert("tex:atlas".to_string());
+                for e in [tile, repeat] { walk_expr(e, ctx, params, reads); }
+            }
             Stmt::PhysReset => {}
             Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, qoff, .. } => {
                 writes.insert("phys:world".to_string());
@@ -837,6 +845,7 @@ impl<'a> RwAnalyzer<'a> {
             | Stmt::PhysSetBodyAngVel { .. } | Stmt::PhysGetBodyAngVel { .. }
             | Stmt::PhysGetBodyRot { .. } | Stmt::PhysApplyImpulse { .. }
             | Stmt::PhysApplyTorqueImpulse { .. } | Stmt::PhysSetSolver { .. }
+            | Stmt::TexSet { .. } | Stmt::MeshTile { .. }
             // v20 coroutines: lowered away pre-check — if one ever reaches
             // here it writes entity state (st/wt), so conservatively impure
             | Stmt::State(..) | Stmt::Wait(_) | Stmt::GotoState(_)

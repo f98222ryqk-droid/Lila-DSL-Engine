@@ -3301,6 +3301,35 @@ impl Parser {
                 Stmt::RotorNrm { d, doff, q, qoff, x, y, z }
             });
         }
+        // B1 texture atlas statements
+        if self.is_kw("tex_set") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let tile = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let src = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let off = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let w = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let h = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::TexSet { tile, src, off, w, h });
+        }
+        if self.is_kw("mesh_tile") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let verts = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let tile = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let repeat = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::MeshTile { verts, tile, repeat });
+        }
         // A2: the 3D collision world statements
         if self.is_kw("phys_reset") && matches!(self.peek_at(1), Tok::LParen) {
             self.pos += 1;

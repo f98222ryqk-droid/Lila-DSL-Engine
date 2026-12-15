@@ -560,6 +560,25 @@ hot swap.
 the sprite draw list and the label glyph plane, converts RGBA to RGB and
 writes `P6\n<w> <h>\n255\n` plus the bytes.
 
+### B1 textured meshes (atlas + software rasterizer)
+
+`runtime/src/texatlas.zig` owns one RGBA8 512 x 512 atlas (16 tiles of
+128 x 128, 1 MiB) in the OutArena section `.atlas` (`layout.Section.atlas`,
+outside `c.mem`). Tile 0 is the default 4 x 4 two-grey checker; `tex_set`
+nearest-scales raw RGBA u32 cells from a global array, `mesh_tile` binds a
+vertex buffer to a tile (`repeat` off by default).
+
+`render3d.draw3d` / `draw3diImpl` read a bound array as a 5-cell row
+`[x,y,z,u,v]` (Q24.8 UVs, 20-byte stride); unbound arrays stay 3-cell
+stride 12. `runtime/src/texraster.zig` captures draw calls when a runner B1
+flag is active and rasterizes them in deterministic Q24.8 integer math:
+depth test first, then the flat colour or nearest atlas sample at the same
+pixel. `--tex-ppm`, `--tex-flat`, `--tex-bench`, `--corrupt-uv` and
+`--corrupt-atlas-sample` live in `runner.zig`. `engine.init` calls
+`texatlas.reset` / `texraster.reset`; `engine.frame` calls
+`texraster.beginFrame` (cheap clear of the capture list when off). See
+`docs/TEXTURE.md` for layout, opcodes, worked call, gate and perf numbers.
+
 ### UI pixels and text
 
 `engine.uiLayoutPass` (`engine.zig:1182`) clears `ui_px` and `ui_text_px`,
