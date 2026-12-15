@@ -859,6 +859,46 @@ else
     echo "   CORRUPT blob grid moves $bg_px pixels over 3 frames — the grid is load-bearing"
 fi
 
+# ---- 2o. R8: the exact box screen box ---------------------------------
+# A box row's screen box is now the box's own eight corners, not its
+# circumsphere (a 400 x 60 road slab has a 202-unit sphere, so it was tested in
+# every group). The kernel calls per group must fall well below the 26.7 the
+# sphere bound gave, and the teeth (half extents, boxes exact) must move pixels.
+echo "== 2o. R8: the exact box screen box prunes, and its teeth are live"
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --frames 300 --seed 7 --bench-render ) > "$OUT/exactbox.log" 2>&1
+eb_rc=$?
+eb_kpg="$(grep -o 'kernels_per_group=[0-9.]*' "$OUT/exactbox.log" | head -1 | cut -d= -f2)"
+if [ "$eb_rc" -ne 0 ]; then
+    bad "the exact-box count run failed (exit $eb_rc)"
+elif [ -z "$eb_kpg" ]; then
+    bad "E_EXACT_BOX: the run printed no kernels_per_group"
+else
+    eb_ok="$(python3 -c "print(1 if float('$eb_kpg') < 12.0 else 0)" 2>/dev/null)"
+    if [ "${eb_ok:-0}" != "1" ]; then
+        bad "E_EXACT_BOX: $eb_kpg kernel calls a group — the corner box prunes too little"
+    else
+        echo "   EXACT BOX: $eb_kpg kernel calls a group (the sphere bound gave 26.7)"
+    fi
+fi
+cull_run "$OUT/r8_box_bad" "$OUT/r8_box_bad.log" --corrupt-exact-box
+rc_eb=$?
+if ! grep -q "CORRUPT exact box" "$OUT/r8_box_bad.log"; then
+    bad "the exact-box teeth run did not assert its own sabotage line"
+fi
+eb_px=0
+for ff in 0000 0150 0299; do
+    line="$(python3 "$OUT/ppmdiff.py" "$OUT/r8_box_bad/turbo_f$ff.ppm" "$OUT/cull_off_off/turbo_f$ff.ppm" 2>/dev/null)"
+    n="$(echo "$line" | grep -oE 'px=[0-9]+' | cut -d= -f2)"
+    eb_px=$((eb_px + ${n:-0}))
+done
+if [ "$rc_eb" -ne 0 ]; then
+    bad "the exact-box teeth run failed for the wrong reason (exit $rc_eb)"
+elif [ "$eb_px" -eq 0 ]; then
+    bad "E_EXACT_BOX_TEETH: halving every box screen box moved 0 pixels — the cut proves nothing"
+else
+    echo "   CORRUPT exact box moves $eb_px pixels over 3 frames — the cut is load-bearing"
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
 echo "PASS: turbo_rush renders in 3D through the modern plane (baseline hash, no discs, real frame, HUD glyphs at a named place and colour, corruption caught)"

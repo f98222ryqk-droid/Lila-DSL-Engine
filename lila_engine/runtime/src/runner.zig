@@ -511,6 +511,10 @@ pub fn main(init: std.process.Init) !void {
             // R5 teeth: box rows carry a real rotor and no identity bit, so the
             // general arm runs and the picture must move
             @import("turbo_boot.zig").corrupt_ident_rotor = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-exact-box")) {
+            // R8 teeth: the box screen box is built from half extents, so rows
+            // are culled that can paint and the picture must move
+            @import("turbo_boot.zig").corrupt_exact_box = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-blob-grid")) {
             // R7 teeth: every blob footprint loses one cell each side, so a body
             // is missing from a cell its blob reaches and pixels must move
@@ -518,6 +522,10 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--corrupt-bloom-tiles")) {
             // R5 teeth: half the bloom points never enter a tile
             @import("turbo_boot.zig").corrupt_bloom_tiles = true;
+        } else if (std.mem.eql(u8, args[i], "--bench-skip-winner")) {
+            // R8 bench lever: the winner pick loop after the kernel call leaves
+            @import("turbo_boot.zig").bench_skip_winner = true;
+            std.debug.print("DIAG: winner loop skipped (--bench-skip-winner; the picture is not the cart's)\n", .{});
         } else if (std.mem.eql(u8, args[i], "--bench-render")) {
             bench_render = true;
             @import("turbo_boot.zig").bench_on = true;

@@ -4797,3 +4797,143 @@ The blob is ~3 ms of a ~12 ms shade stage of a ~70 ms frame. Cutting the global
 list or the fallback further would chase ~1 ms, which the brief says to stop
 doing. The next real target is the box arm's 620,178 calls at ~59 ns each (about
 37 ms), and the per-group setup around them. Occlusion stays untouched.
+
+## R8 — the box arm: the exact box screen box (2026-12-15)
+
+Base `4c6e6b5`. **This is a real win.** Box calls a frame fell 620,178 -> 147,964
+and the kernel stage 52.67 -> 18.58 ms (one run, same session): 4.2x fewer
+calls, and the total 73.83 -> 38.48. 0 pixels moved.
+
+### 1. The per-call split, measured first
+
+New lever `--bench-skip-winner` skips the winner pick loop after the kernel
+call, so the box arm's 37 ms splits into the call and the loop around it (300
+frames, seed 7, one run each):
+
+| | kernel stage |
+|---|---|
+| full | 52.67 ms |
+| winner loop skipped | 48.75 ms -> the loop is **3.9 ms** |
+| box rows skipped (`--bench-skip-arm 2`) | 9.69 ms -> the box arm is **43.0 ms** |
+| box rows AND winner loop skipped | 9.95 ms |
+
+So the box arm is **39.1 ms of kernel call** and 3.9 ms of winner loop — 63 ns
+and 6 ns a call. The winner loop was NOT the bulk: 92% of lanes miss and leave
+at the first compare. The 63 ns is the call itself: three slab divides, the cone
+rsqrt, the slab maths, and 7 words per lane of stores (56 u32). At ~3.5 GHz
+that is ~220 cycles, which is what three vector divides (~42), one rsqrt (~10),
+~30 vector ops and 56 stores add up to. The vector is doing real work; the
+answer was not to trim the call.
+
+### 2. The cut: a box's screen box is the box, not its sphere
+
+`buildRowScreen` (R1) projected each row's bounding SPHERE. For a box that
+radius is `sqrt(hx^2+hy^2+hz^2)`: the road slab (400 x 60 x 1) has a 202-unit
+sphere, so its screen box covered the frame and the row was tested in **every**
+group — about 20 road rows x 24,576 groups. The other 600 rows were small and
+already tight.
+
+Now a BOX row's screen box comes from its eight corners:
+
+- each corner is `centre + m^T (s * h)` with m the row's own rotor matrix (the
+  identity for every current box, so the corners are `centre +- h`), projected
+  as the renderer's own ray coordinates `u = rx/fz`, `v = ux/fz`;
+- a projective map keeps a convex set convex while it stays in front of the eye,
+  so the min/max of u and v over the eight corners is the box's EXACT screen
+  extent — a superset of nothing, and tight;
+- the same 2-pixel pad and the same `(0.5 + 0.5u/tan_hw) * w` mapping as before;
+- a box with any corner behind the eye falls back to the sphere bound and its
+  guards, so the near-plane case is unchanged;
+- the exact screen-box test in the group loop is untouched, the buckets and the
+  tie-break order are untouched. Only the box became tighter, so the accepted
+  set is a SUBSET of the previous one, and every row it drops provably cannot
+  paint the group.
+
+Result on the real frame: **620,178 -> 147,964 box calls a frame**, 26.7 -> 7.5
+kernel calls a group, culled pairs 2.40e9 -> 5.35e9 over 300 frames.
+
+### 3. Per-call cost after the cut, and the floor
+
+Fitting the kernel stage against the call count (52.67 ms at 656,778 calls,
+18.58 ms at 184,564, same 24,576 groups): **72 ns a call** and 213 ns a group
+for the eight-ray setup. At 147,964 box calls that is ~10.7 ms of box arm, 2.5
+ms of mesh, ~0.2 ms of the rest, and 5.25 ms of group setup.
+
+| component | ms a frame |
+|---|---|
+| group setup (8 rays a group) | 5.25 |
+| box arm (147,964 calls) | 10.7 |
+| mesh arm (34,090 calls) | 2.5 |
+| everything else in the kernel | 0.2 |
+| shade stage | 12.1 |
+| runner's own frame work (outside the stages) | ~7.8 |
+
+**The floor if every box call were free is ~28 ms of total** (38.5 − 10.7): the
+shade stage is 12.1 of it, the eight-ray group setup 5.25, the mesh 2.5 and the
+runner 7.8. The scene "needs" 147,964 box calls a frame only because that is
+how many (row, group) pairs the box really touches; a further call cut has to
+come from the group resolution or from occlusion, and occlusion is out of
+scope by agreement. The arm is no longer worth a slice on its own.
+
+Not done, and why:
+
+- **shared per-group quantities** (item 3): `1/d` per axis in `boxTraceVec`
+  and the cone's `rsqrt(|d|^2)` are the same for every row in a group while
+  the rotor is the identity, so they could be hoisted per group. At 147,964
+  calls that is ~2 ms, below the 4 ms bar, and it would change the kernel
+  signature across the emitter and 8 fixtures. Recorded, not landed.
+- **lane width** (item 4): I did not build a 4-lane or 16-lane shape. The arm
+  is 10.7 ms now, so the whole upside is bounded by that, and a width change is
+  an emitter change plus a regeneration of all 8 fixtures. No numbers, so no
+  change shipped.
+
+### 4. Teeth and proof
+
+`--corrupt-exact-box` builds every box screen box from HALF extents, with the
+boxes and the arm left exact. Rows that can paint a group go missing from it;
+the run must print its own sabotage line first, and it moves **198,393 pixels**
+over 3 frames (10,325 / 91,936 / 96,132). Gate leg 2o asserts both the teeth and
+the call count (`kernels_per_group < 12`, against 26.7 before).
+
+- 0 differing pixels in 6 of 6 frames against `build/r3_ref_ppm/`.
+- seed 7 / 300 frames `0x10C40DB5022A35A5` both ways, seed 8 / 60 frames
+  `0x6A9E38C601B558F0`, 90/90 state, 9/9 snapshot, no re-record.
+- 18 gates rc=0, hdrp before opt_modern on a clean tree, RG10 `diff=0
+  words=5824`, run_diff PASS 31 FAIL 0, legs 2j, 2k, 2l, 2m, 2n and 2o.
+
+Two older teeth numbers moved with the cut, and the reason is the cut itself:
+`--corrupt-cull` (leg 2j) now moves **152,054** pixels, not 9,930, and
+`--corrupt-bucket` (leg 2k) moves **5,232**, not 814. Both legs halve or shrink
+the row SCREEN BOX; the screen boxes are now the exact box corners instead of
+the circumsphere, so the same sabotage removes far more rows and moves far more
+pixels. The legs assert "moved > 0", not the number; the numbers going up means
+the teeth are stronger, not weaker. Leg 2l (general=0), 2m (257,314 rotor / 468
+bloom), 2n (blob grid, 1,406) and the new 2o (198,393) are unchanged or new.
+
+### 5. Timing, 5 runs, min/median/max
+
+| | R7 | R8 | win, median |
+|---|---|---|---|
+| kernel, off | 54.75 / 55.36 / 55.47 | **17.87 / 18.01 / 18.45** | **−37.35 ms** |
+| shade, off | 13.23 / 13.33 / 13.58 | 11.29 / 11.71 / 11.96 | −1.62 ms |
+| total, off | 76.91 / 77.73 / 77.97 | **36.66 / 37.40 / 38.02** | **−40.33 ms** |
+| kernel, on | 53.17 / 55.30 / 58.98 | 19.43 / 19.84 / 22.30 | −35.46 ms |
+| shade, on | 12.37 / 12.76 / 13.56 | 11.17 / 11.33 / 12.96 | −1.43 ms |
+| total, on | 74.09 / 76.98 / 81.88 | **38.19 / 38.85 / 43.96** | **−38.13 ms** |
+
+R7's spread on the shadow-off total was 1.06 ms (77.97 − 76.91). The R8 median
+moved **−40.33 ms**: 38 times the previous slice's spread, and four times the
+10 ms bar. The R8 spread itself is 1.36 ms. The shade stage fell 1.6 ms as a
+side effect (fewer calls mean fewer winner writes, and the bloom/blob work is
+the same).
+
+Calls a frame: box 147,964 (was 620,178), mesh 34,090, sphere 1,281, capsule
+868, text 361 — **184,564 in total, from 656,778**.
+
+### 6. What is left
+
+The kernel stage is now ~18 ms of a ~38 ms frame: group setup 5.25, box arm
+10.7, mesh 2.5. Shade is 12.1 and the runner's own frame work ~7.8. The next
+targets, in size order, are the shade stage's tone map (2.3 ms, closed), the
+box arm's per-group hoists (~2 ms, below the bar), and the mesh arm (2.5 ms).
+Nothing left on the box arm is worth a slice on its own.

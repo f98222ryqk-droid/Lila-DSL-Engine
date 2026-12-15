@@ -2025,3 +2025,18 @@ Timing: kernel 55.36, shade 13.33, total 77.73 off / 76.98 on against R5's 52.34
 / 14.20 / 75.07 and 78.23. The total moved +2.66 ms, inside R5's 3.14 ms spread:
 not a win by the new rule, and the log says so. 18 gates green, 0 pixels vs
 build/r3_ref_ppm, all hashes unmoved.
+
+## R8 — the exact box screen box (2026-12-15)
+
+The box arm's per-call split was measured first: 39.1 ms of kernel call (63 ns a
+call) and 3.9 ms of winner loop, so the call was the cost, not the loop. The cut
+is at the cull: a BOX row's screen box now comes from its eight corners (centre +
+m^T(s*h), exact under the projective map while in front of the eye) instead of
+its circumsphere. A 400x60 road slab has a 202-unit sphere that covered the whole
+frame; its exact footprint does not. Box calls a frame 620,178 -> 147,964 (26.7
+-> 7.5 kernel calls a group), kernel 55.36 -> 18.01, total 77.73 -> 37.40 (5-run
+medians) — a −40.3 ms win, 38x the previous slice's spread. `--corrupt-exact-box`
+(half extents) moves 198,393 pixels; leg 2o asserts teeth and
+kernels_per_group < 12. Floor if every box call were free: ~28 ms total (group
+setup 5.25, mesh 2.5, shade 11.7, runner ~7.8). 0 pixels vs build/r3_ref_ppm, all
+hashes unmoved, 18 gates green.

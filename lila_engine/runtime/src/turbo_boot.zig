@@ -292,6 +292,10 @@ pub var bench_skip_arm: i32 = -1;
 /// 1 bloom scan, 2 shadeHit, 3 fog, 4 tone map and transfer, 5 the ground blob,
 /// 6 the GGX rim. -1 keeps everything. The picture is WRONG with this on.
 pub var bench_skip_shade: i32 = -1;
+/// R8 bench lever: skip the winner pick loop after the kernel call, so the box
+/// arm's cost splits into the call itself and the loop around it. The picture
+/// is WRONG with this on.
+pub var bench_skip_winner: bool = false;
 /// R5: box calls that took the identity-rotor path and calls that did not.
 var bench_box_fast: u64 = 0;
 var bench_box_gen: u64 = 0;
@@ -657,6 +661,10 @@ fn albTab(v: u8) f32 {
 /// footprint is rounded outward) and it is built in body order, so the walk
 /// tests the same bodies in the same order — which matters, because `sh` is
 /// accumulated with `*=`, and a product is order-dependent.
+/// R8 teeth: half the box extents in the corner screen box, with the arm and the
+/// boxes left exact. Rows that can paint a group go missing from it, so pixels
+/// must move.
+pub var corrupt_exact_box: bool = false;
 const BLOB_CELL: f32 = 4.0;
 const BLOB_N: u32 = 128; // 128 x 128 cells of 4 units = +-256
 const BLOB_O: f32 = 256.0;
@@ -2184,21 +2192,89 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
         const dy = r.cy - cam[1];
         const dz = r.cz - cam[2];
         const fz = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
-        // R1b-2: the whole bound is behind the eye. Every lane ray is
-        // `(fwd + right*u + up*v)` normalized, so its dot with fwd is 1/len > 0
-        // and a hit at t > 0 has a POSITIVE depth; a bound whose deepest point
-        // (fz + rb) is behind the camera plane cannot be hit by any of them.
-        if (fz + rb < 0.0) {
-            row_dead[i] = true;
-            if (bench_on) bench_dead_behind += 1;
-            continue;
+        // R8: a BOX row's screen box is the box itself, not its circumsphere.
+        // The road slab is 400 x 60 x 1: its sphere is 202 units wide, so its
+        // screen box covered the frame and the row was tested in EVERY group.
+        // The box's image is the convex hull of its eight projected corners
+        // (a projective map keeps a convex set convex while it stays in front
+        // of the eye), so the min/max over the corners is EXACT, and the call
+        // is skipped for every group the box really misses. A row with a
+        // corner behind the eye falls back to the sphere bound below.
+        var uxu0: f32 = undefined;
+        var uxu1: f32 = undefined;
+        var uyu0: f32 = undefined;
+        var uyu1: f32 = undefined;
+        var exact_box = false;
+        if (r.kind == 2 and r.p0 > 0.0 and r.p1 > 0.0 and r.p2 > 0.0) {
+            const bscale: f32 = if (corrupt_exact_box) 0.5 else 1.0;
+            const bhx = bscale / r.p0;
+            const bhy = bscale / r.p1;
+            const bhz = bscale / r.p2;
+            if (corrupt_exact_box and !corrupt_r5_printed) {
+                std.debug.print("CORRUPT exact box: every box screen box is built from half extents\n", .{});
+                corrupt_r5_printed = true;
+            }
+            const m = gen.mqRotorMatrix(r.qx, r.qy, r.qz, r.qw);
+            var cu0: f32 = 1e30;
+            var cu1: f32 = -1e30;
+            var cv0: f32 = 1e30;
+            var cv1: f32 = -1e30;
+            var ok = true;
+            var ci: u32 = 0;
+            while (ci < 8) : (ci += 1) {
+                const sx: f32 = if ((ci & 1) != 0) 1.0 else -1.0;
+                const sy: f32 = if ((ci & 2) != 0) 1.0 else -1.0;
+                const sz: f32 = if ((ci & 4) != 0) 1.0 else -1.0;
+                // the corner in world space: centre + m^T (s * h), since m maps
+                // world to the body frame
+                const wx = m[0] * sx * bhx + m[3] * sy * bhy + m[6] * sz * bhz;
+                const wy = m[1] * sx * bhx + m[4] * sy * bhy + m[7] * sz * bhz;
+                const wz = m[2] * sx * bhx + m[5] * sy * bhy + m[8] * sz * bhz;
+                const qx2 = dx + wx;
+                const qy2 = dy + wy;
+                const qz2 = dz + wz;
+                const cf = qx2 * fwd[0] + qy2 * fwd[1] + qz2 * fwd[2];
+                if (!(cf > 0.0)) {
+                    ok = false;
+                    break;
+                }
+                const cr = qx2 * right[0] + qy2 * right[1] + qz2 * right[2];
+                const cu = qx2 * up[0] + qy2 * up[1] + qz2 * up[2];
+                const tu = cr / cf;
+                const tv = cu / cf;
+                cu0 = @min(cu0, tu);
+                cu1 = @max(cu1, tu);
+                cv0 = @min(cv0, tv);
+                cv1 = @max(cv1, tv);
+            }
+            if (ok and cu1 >= cu0 and cv1 >= cv0) {
+                uxu0 = cu0;
+                uxu1 = cu1;
+                uyu0 = cv0;
+                uyu1 = cv1;
+                exact_box = true;
+            }
+            if (ok and !exact_box) {
+                // a non-finite corner (a huge extent): fall back
+                exact_box = false;
+            }
         }
-        if (!(fz > rb * 1.05)) {
-            if (bench_on) bench_skip_fz += 1;
-            continue; // the projected radius blows up here
-        }
-        const rx = dx * right[0] + dy * right[1] + dz * right[2];
-        const ux = dx * up[0] + dy * up[1] + dz * up[2];
+        if (!exact_box) {
+            // R1b-2: the whole bound is behind the eye. Every lane ray is
+            // `(fwd + right*u + up*v)` normalized, so its dot with fwd is 1/len > 0
+            // and a hit at t > 0 has a POSITIVE depth; a bound whose deepest point
+            // (fz + rb) is behind the camera plane cannot be hit by any of them.
+            if (fz + rb < 0.0) {
+                row_dead[i] = true;
+                if (bench_on) bench_dead_behind += 1;
+                continue;
+            }
+            if (!(fz > rb * 1.05)) {
+                if (bench_on) bench_skip_fz += 1;
+                continue; // the projected radius blows up here
+            }
+            const rx = dx * right[0] + dy * right[1] + dz * right[2];
+            const ux = dx * up[0] + dy * up[1] + dz * up[2];
         // The EXACT screen extent of the bound, in the renderer's own ray
         // coordinates. A lane's ray is (fwd + right*u + up*v), so its column is
         // fixed by u alone. For a point Q inside the bound write Q = centre + w
@@ -2213,18 +2289,19 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
         // interval is the min/max over all four combinations. (Taking the two
         // corners alone inverted the interval for every row whose centre sits
         // off to one side — measured: 53,650 pixels at frame 150.)
-        const ua = (rx - rb) / (fz + rb);
-        const ub = (rx - rb) / (fz - rb);
-        const uc = (rx + rb) / (fz + rb);
-        const ud = (rx + rb) / (fz - rb);
-        const uxu0 = @min(@min(ua, ub), @min(uc, ud));
-        const uxu1 = @max(@max(ua, ub), @max(uc, ud));
-        const va = (ux - rb) / (fz + rb);
-        const vb = (ux - rb) / (fz - rb);
-        const vc = (ux + rb) / (fz + rb);
-        const vd = (ux + rb) / (fz - rb);
-        const uyu0 = @min(@min(va, vb), @min(vc, vd));
-        const uyu1 = @max(@max(va, vb), @max(vc, vd));
+            const ua = (rx - rb) / (fz + rb);
+            const ub = (rx - rb) / (fz - rb);
+            const uc = (rx + rb) / (fz + rb);
+            const ud = (rx + rb) / (fz - rb);
+            uxu0 = @min(@min(ua, ub), @min(uc, ud));
+            uxu1 = @max(@max(ua, ub), @max(uc, ud));
+            const va = (ux - rb) / (fz + rb);
+            const vb = (ux - rb) / (fz - rb);
+            const vc = (ux + rb) / (fz + rb);
+            const vd = (ux + rb) / (fz - rb);
+            uyu0 = @min(@min(va, vb), @min(vc, vd));
+            uyu1 = @max(@max(va, vb), @max(vc, vd));
+        }
         const k: f32 = if (corrupt_cull) 0.5 else 1.0;
         row_bx0[i] = (0.5 + 0.5 * uxu0 / tan_hw) * wf - 2.0;
         row_bx1[i] = (0.5 + 0.5 * uxu1 / tan_hw) * wf + 2.0;
@@ -2734,7 +2811,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                             }
                         }
                         l2 = 0;
-                        while (l2 < gen.MQ_LANES) : (l2 += 1) {
+                        while (bench_skip_winner == false and l2 < gen.MQ_LANES) : (l2 += 1) {
                             const o = @as(usize, l2) * gen.MQ_WORDS_PER_LANE;
                             const t: f32 = @bitCast(words[o + 0]);
                             const id = words[o + 1];
