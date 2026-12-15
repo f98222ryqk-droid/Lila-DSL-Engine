@@ -1,0 +1,106 @@
+// demo/phys3d.lila — A2: a cart driving the 3D collision world.
+//
+// init builds a four-collider world (ground box, rotated wall box, sphere,
+// capsule). Every update casts one forward ray and one sphere overlap, reads
+// the first hit and the last ray hit, and derives the marker position and
+// colour from the hit. The SRAM slots carry raw f32 result bits and the Q24.8
+// distance for the gate; the draw() call is a drawq marker on the hit.
+//
+// Rots is four Q24.8 cells per rotor in quat_aa order (x,y,z,w):
+//   offset 0 = identity, offset 4 = 45 degrees about +Y.
+game { title: "PHYS3D"  width: 320  height: 240  wrap: false }
+
+render #scene {
+  prim glow marker (64);
+}
+
+global {
+  arr fixed[32] rots
+  arr f32[16] rh
+  arr f32[16] oh
+  arr fixed[32] raw
+  marker_x: fixed = 160.0
+  marker_y: fixed = 100.0
+  hit_id: s16 = -1
+  ov_count: u16 = 0
+}
+
+fn init() {
+  quat_aa(rots, 0, 0.0, 0.0, 0.0, ang(0));
+  quat_aa(rots, 4, 0.0, 1.0, 0.0, ang(512));
+
+  phys_reset();
+  phys_add_box(0.0f, -0.5f, 0.0f, 4.0f, 0.5f, 4.0f, rots, 0);
+  phys_add_box(0.0f, 1.0f, 3.0f, 1.0f, 1.0f, 0.25f, rots, 4);
+  phys_add_sphere(1.5f, 1.0f, 2.0f, 0.75f);
+  phys_add_capsule(-1.5f, 0.5f, 2.0f, -1.5f, 2.0f, 2.0f, 0.5f);
+  save(20, phys_status());
+
+  // ray-miss probe: +Y from above the ground plane hits nothing
+  let miss = phys_ray(0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 10.0f);
+  save(21, fixed(miss));
+  phys_ray_hit(raw, 8);
+  save(22, raw[8]);
+
+  // bad-argument probe: a zero-radius sphere is refused (status 2), and is
+  // not added to the world
+  phys_add_sphere(0.0f, 0.0f, 0.0f, 0.0f);
+  save(23, phys_status());
+}
+
+fn update() {
+  let n = phys_overlap(-0.5f, 1.0f, 2.0f, 2.0f);
+  ov_count = n;
+  phys_hit(raw, 0, 0);
+  phys_hit(raw, 16, 3);
+  if (n > 0) { phys_hit(oh, 0, 0); }
+
+  let dist = phys_ray(0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 20.0f);
+  phys_ray_hit(raw, 8);
+  phys_ray_hit(rh, 0);
+
+  if (dist < 0.0f) {
+    marker_x = 160.0;
+    marker_y = 40.0;
+    hit_id = -1;
+  } else {
+    marker_x = fixed(120.0f + rh[1] * 16.0f + rh[4] * 8.0f);
+    marker_y = fixed(100.0f + rh[2] * 16.0f + rh[5] * 8.0f);
+    hit_id = int(rh[0]);
+  }
+
+  // raw bits for the gate (f32 cells read through an int array)
+  save(0, raw[8]);   // ray hit id
+  save(1, raw[9]);   // point.x
+  save(2, raw[10]);  // point.y
+  save(3, raw[11]);  // point.z == distance (origin z=0, dir=+z)
+  save(4, raw[12]);  // normal.x
+  save(5, raw[13]);  // normal.y
+  save(6, raw[14]);  // normal.z
+  save(7, raw[0]);   // overlap hit 0 id
+  save(8, raw[1]);   // overlap hit 0 aabb min x
+  save(9, raw[2]);   // min y
+  save(10, raw[3]);  // min z
+  save(11, raw[4]);  // max x
+  save(12, raw[5]);  // max y
+  save(13, raw[6]);  // max z
+  save(14, fixed(dist));
+  save(15, ov_count);
+  save(17, raw[16]); // overlap hit 3 id
+}
+
+fn draw() {
+  let col = 0xFFFFFFFF;
+  if (hit_id == 0) {
+    col = 0x66DD66FF;
+  } else if (hit_id == 1) {
+    col = 0xFF6666FF;
+  } else if (hit_id == 2) {
+    col = 0x66AAFFFF;
+  } else if (hit_id == 3) {
+    col = 0xFFDD66FF;
+  } else {
+    col = 0x888888FF;
+  }
+  drawq(#marker, marker_x, marker_y, 0, 8, 0, col);
+}

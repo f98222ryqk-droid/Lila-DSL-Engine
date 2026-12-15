@@ -1094,6 +1094,37 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Fixed)
         }
+        // A2: 3D collision world expression queries
+        "phys_overlap" => {
+            if args.len() != 4 {
+                return Err(format!("line {}: phys_overlap(cx, cy, cz, r) takes four args", crate::diag::cur_pos()));
+            }
+            for (i, a) in args.iter().enumerate() {
+                let vt = expr_type(a, env, f, r)?;
+                if vt != VT::F32 {
+                    return Err(format!("line {}: phys_overlap arg {} must be f32, got {:?} (use an f-suffixed literal or f32(x))", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            Ok(VT::Int)
+        }
+        "phys_ray" => {
+            if args.len() != 7 {
+                return Err(format!("line {}: phys_ray(ox, oy, oz, dx, dy, dz, maxd) takes seven args", crate::diag::cur_pos()));
+            }
+            for (i, a) in args.iter().enumerate() {
+                let vt = expr_type(a, env, f, r)?;
+                if vt != VT::F32 {
+                    return Err(format!("line {}: phys_ray arg {} must be f32, got {:?} (use an f-suffixed literal or f32(x))", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            Ok(VT::F32)
+        }
+        "phys_status" => {
+            if !args.is_empty() {
+                return Err(format!("line {}: phys_status() takes no args", crate::diag::cur_pos()));
+            }
+            Ok(VT::Int)
+        }
         // v8 OPTIMIZER subsystem 3: swept Minkowski interval test —
         // swept_hit(ax, ay, avx, avy, bx, by, hw, hh) -> bool. Compiled to a
         // SINGLE branchless opcode (OP_SWEPT); the exact per-axis 1D solve is

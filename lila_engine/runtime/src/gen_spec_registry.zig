@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x08926e254d165a8d — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xdd6293a71d6d3568 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 const std = @import("std");
@@ -28,26 +28,26 @@ const core = @import("core.zig"); // the interpreter-side OP_* constants (the cr
 /// FNV-1a over the spec's canonical form — the SAME constant as
 /// compiler/src/gen_spec_registry.rs (gen_spec_gates.rs reads this file
 /// off disk and compares; render_gate.sh step 0 greps both).
-pub const SPEC_HASH: u64 = 0x8926e254d165a8d;
-pub const SPEC_HASH_HEX: []const u8 = "08926e254d165a8d";
+pub const SPEC_HASH: u64 = 0xdd6293a71d6d3568;
+pub const SPEC_HASH_HEX: []const u8 = "dd6293a71d6d3568";
 
 pub const TokenSemantics = enum {
-    // `ignored` — first used by [spec/render_spec.toml:1486] sphere
+    // `ignored` — first used by [spec/render_spec.toml:1550] sphere
     ignored,
-    // `half_length_q8` — first used by [spec/render_spec.toml:1506] capsule
+    // `half_length_q8` — first used by [spec/render_spec.toml:1570] capsule
     half_length_q8,
 };
 
 pub const BinStrategy = enum {
-    // `exact_conic` — [spec/render_spec.toml:1486] sphere
+    // `exact_conic` — [spec/render_spec.toml:1550] sphere
     exact_conic,
-    // `sphere_exact` — [spec/render_spec.toml:1496] glow
+    // `sphere_exact` — [spec/render_spec.toml:1560] glow
     sphere_exact,
-    // `capsule_union` — [spec/render_spec.toml:1506] capsule
+    // `capsule_union` — [spec/render_spec.toml:1570] capsule
     capsule_union,
-    // `box_hull` — [spec/render_spec.toml:1516] box
+    // `box_hull` — [spec/render_spec.toml:1580] box
     box_hull,
-    // `screen_rect` — [spec/render_spec.toml:1546] glyph
+    // `screen_rect` — [spec/render_spec.toml:1610] glyph
     screen_rect,
 };
 
@@ -70,30 +70,30 @@ pub const PrimSpec = struct {
 
 /// the primitive vocabulary, in spec order (7 primitives)
 pub const prims = [7]PrimSpec{
-    // [spec/render_spec.toml:1486] primitive sphere (wire 0)
+    // [spec/render_spec.toml:1550] primitive sphere (wire 0)
     // the ellipsoid kind under the a == b == c archetype contract
-    .{ .name = "sphere", .wire = 0, .zig_kind = "ellipsoid", .zig_solver = "mosaic.solveQuad", .wgsl_solver = "solve_quad", .bin = .exact_conic, .token = .ignored, .analytic = true, .spec_line = 1486 },
-    // [spec/render_spec.toml:1496] primitive glow (wire 7)
+    .{ .name = "sphere", .wire = 0, .zig_kind = "ellipsoid", .zig_solver = "mosaic.solveQuad", .wgsl_solver = "solve_quad", .bin = .exact_conic, .token = .ignored, .analytic = true, .spec_line = 1550 },
+    // [spec/render_spec.toml:1560] primitive glow (wire 7)
     // the emission field — deliberately unoccluded (starfield doctrine)
-    .{ .name = "glow", .wire = 7, .zig_kind = "glow", .zig_solver = "mosaic.renderTileCore", .wgsl_solver = "glow_sums", .bin = .sphere_exact, .token = .ignored, .analytic = true, .spec_line = 1496 },
-    // [spec/render_spec.toml:1506] primitive capsule (wire 8)
+    .{ .name = "glow", .wire = 7, .zig_kind = "glow", .zig_solver = "mosaic.renderTileCore", .wgsl_solver = "glow_sums", .bin = .sphere_exact, .token = .ignored, .analytic = true, .spec_line = 1560 },
+    // [spec/render_spec.toml:1570] primitive capsule (wire 8)
     // the spherocylinder — characters/lasers (wave 2)
-    .{ .name = "capsule", .wire = 8, .zig_kind = "capsule", .zig_solver = "mosaic.capsuleTraceVec", .wgsl_solver = "capsule_union", .bin = .capsule_union, .token = .half_length_q8, .analytic = true, .spec_line = 1506 },
-    // [spec/render_spec.toml:1516] primitive box (wire 5)
+    .{ .name = "capsule", .wire = 8, .zig_kind = "capsule", .zig_solver = "mosaic.capsuleTraceVec", .wgsl_solver = "capsule_union", .bin = .capsule_union, .token = .half_length_q8, .analytic = true, .spec_line = 1570 },
+    // [spec/render_spec.toml:1580] primitive box (wire 5)
     // the oriented architectural primitive — walls/floors (wave 2)
-    .{ .name = "box", .wire = 5, .zig_kind = "box", .zig_solver = "mosaic.boxTraceVec", .wgsl_solver = "box_slabs", .bin = .box_hull, .token = .ignored, .analytic = true, .spec_line = 1516 },
-    // [spec/render_spec.toml:1526] primitive cylinder (wire 1)
+    .{ .name = "box", .wire = 5, .zig_kind = "box", .zig_solver = "mosaic.boxTraceVec", .wgsl_solver = "box_slabs", .bin = .box_hull, .token = .ignored, .analytic = true, .spec_line = 1580 },
+    // [spec/render_spec.toml:1590] primitive cylinder (wire 1)
     // the analytic cylinder under the r == a == b archetype contract
-    .{ .name = "cylinder", .wire = 1, .zig_kind = "cylinder", .zig_solver = "mosaic.tracePrim", .wgsl_solver = "cylinder_quad", .bin = .exact_conic, .token = .ignored, .analytic = true, .spec_line = 1526 },
-    // [spec/render_spec.toml:1546] primitive glyph (wire 10)
+    .{ .name = "cylinder", .wire = 1, .zig_kind = "cylinder", .zig_solver = "mosaic.tracePrim", .wgsl_solver = "cylinder_quad", .bin = .exact_conic, .token = .ignored, .analytic = true, .spec_line = 1590 },
+    // [spec/render_spec.toml:1610] primitive glyph (wire 10)
     // a screen-space 5x7 glyph cell drawn by the modern plane's text arm
-    .{ .name = "glyph", .wire = 10, .zig_kind = "text", .zig_solver = "mqArmText", .wgsl_solver = "text_cell", .bin = .screen_rect, .token = .ignored, .analytic = false, .spec_line = 1546 },
-    // [spec/render_spec.toml:1557] primitive mesh (wire 9)
+    .{ .name = "glyph", .wire = 10, .zig_kind = "text", .zig_solver = "mqArmText", .wgsl_solver = "text_cell", .bin = .screen_rect, .token = .ignored, .analytic = false, .spec_line = 1610 },
+    // [spec/render_spec.toml:1621] primitive mesh (wire 9)
     // a mesh archetype drawn through the meshlet path (no analytic solve)
-    .{ .name = "mesh", .wire = 9, .zig_kind = "mesh", .zig_solver = "render3d.draw3d", .wgsl_solver = "mesh_surface", .bin = .box_hull, .token = .ignored, .analytic = false, .spec_line = 1557 },
+    .{ .name = "mesh", .wire = 9, .zig_kind = "mesh", .zig_solver = "render3d.draw3d", .wgsl_solver = "mesh_surface", .bin = .box_hull, .token = .ignored, .analytic = false, .spec_line = 1621 },
 };
 
-/// the drawq row's packed size (spec/render_spec.toml:1574)
+/// the drawq row's packed size (spec/render_spec.toml:1638)
 pub const DRAWQ_ROW_BYTES: u32 = 64;
 /// the row alignment: every row starts on this boundary
 pub const DRAWQ_ROW_ALIGN: u32 = 64;
@@ -103,20 +103,20 @@ pub const DrawqKindSpec = struct { name: []const u8, id: u8, prim: []const u8, s
 
 /// the six row kinds, in spec order (7 kinds)
 pub const drawq_kinds = [7]DrawqKindSpec{
-    // [spec/render_spec.toml:1587] drawq_kind sphere
-    .{ .name = "sphere", .id = 0, .prim = "sphere", .spec_line = 1587 },
-    // [spec/render_spec.toml:1593] drawq_kind glow
-    .{ .name = "glow", .id = 1, .prim = "glow", .spec_line = 1593 },
-    // [spec/render_spec.toml:1599] drawq_kind box
-    .{ .name = "box", .id = 2, .prim = "box", .spec_line = 1599 },
-    // [spec/render_spec.toml:1605] drawq_kind cylinder
-    .{ .name = "cylinder", .id = 3, .prim = "cylinder", .spec_line = 1605 },
-    // [spec/render_spec.toml:1611] drawq_kind capsule
-    .{ .name = "capsule", .id = 4, .prim = "capsule", .spec_line = 1611 },
-    // [spec/render_spec.toml:1617] drawq_kind mesh
-    .{ .name = "mesh", .id = 5, .prim = "mesh", .spec_line = 1617 },
-    // [spec/render_spec.toml:1623] drawq_kind glyph
-    .{ .name = "glyph", .id = 6, .prim = "glyph", .spec_line = 1623 },
+    // [spec/render_spec.toml:1651] drawq_kind sphere
+    .{ .name = "sphere", .id = 0, .prim = "sphere", .spec_line = 1651 },
+    // [spec/render_spec.toml:1657] drawq_kind glow
+    .{ .name = "glow", .id = 1, .prim = "glow", .spec_line = 1657 },
+    // [spec/render_spec.toml:1663] drawq_kind box
+    .{ .name = "box", .id = 2, .prim = "box", .spec_line = 1663 },
+    // [spec/render_spec.toml:1669] drawq_kind cylinder
+    .{ .name = "cylinder", .id = 3, .prim = "cylinder", .spec_line = 1669 },
+    // [spec/render_spec.toml:1675] drawq_kind capsule
+    .{ .name = "capsule", .id = 4, .prim = "capsule", .spec_line = 1675 },
+    // [spec/render_spec.toml:1681] drawq_kind mesh
+    .{ .name = "mesh", .id = 5, .prim = "mesh", .spec_line = 1681 },
+    // [spec/render_spec.toml:1687] drawq_kind glyph
+    .{ .name = "glyph", .id = 6, .prim = "glyph", .spec_line = 1687 },
 };
 
 /// look up a row kind's wire id by name
@@ -136,37 +136,37 @@ pub const IrTypeSpec = struct { name: []const u8, lila: []const u8, storage: []c
 
 /// every declared IR type spelling, in spec order (2 types)
 pub const ir_types = [2]IrTypeSpec{
-    // [spec/render_spec.toml:1637] ir_type sector_f32
-    .{ .name = "sector_f32", .lila = "sector_f32", .storage = "f32", .spec_line = 1637 },
-    // [spec/render_spec.toml:1643] ir_type rotor32
-    .{ .name = "rotor32", .lila = "rotor", .storage = "f32x4", .spec_line = 1643 },
+    // [spec/render_spec.toml:1701] ir_type sector_f32
+    .{ .name = "sector_f32", .lila = "sector_f32", .storage = "f32", .spec_line = 1701 },
+    // [spec/render_spec.toml:1707] ir_type rotor32
+    .{ .name = "rotor32", .lila = "rotor", .storage = "f32x4", .spec_line = 1707 },
 };
 
-/// the front-end's f32 position spelling (spec/render_spec.toml:1637)
+/// the front-end's f32 position spelling (spec/render_spec.toml:1701)
 pub const sector_f32_spelling = "sector_f32";
 /// the scalar width behind that spelling
 pub const sector_f32_storage = "f32";
 
-/// [spec/render_spec.toml:1654] meshlet_row m10 — EXACTLY 10 bytes
+/// [spec/render_spec.toml:1718] meshlet_row m10 — EXACTLY 10 bytes
 pub const meshlet_row_bytes: usize = 10;
 pub const meshlet_row_align: usize = 1;
 pub const meshlet_row_fields = [_][]const u8{ "id u16", "vert_first u16", "vert_count u8", "tri_count u8", "center q2 i8[3]", "radius q2 u8" };
 
-/// [spec/render_spec.toml:1690] octahedral normal16 — the 2 B normal codec
+/// [spec/render_spec.toml:1754] octahedral normal16 — the 2 B normal codec
 pub const octahedral_normal_bytes: usize = 2;
 pub const octahedral_max_microdeg: u64 = 776000;
 
-/// [spec/render_spec.toml:1672] sat_table sat32 — one summed-area cell
+/// [spec/render_spec.toml:1736] sat_table sat32 — one summed-area cell
 pub const sat_cell_bytes: usize = 4;
 
 /// one [[fast_math]] row: variant, fixed step count, error bound (ppb)
 pub const FastMathSpec = struct { name: []const u8, steps: u32, max_rel_err_ppb: u64, spec_line: u32 };
 
 pub const fast_math = [2]FastMathSpec{
-    // [spec/render_spec.toml:1678] fast_math rsqrt_cheap
-    .{ .name = "rsqrt_cheap", .steps = 2, .max_rel_err_ppb = 5000, .spec_line = 1678 },
-    // [spec/render_spec.toml:1684] fast_math rsqrt_refined
-    .{ .name = "rsqrt_refined", .steps = 3, .max_rel_err_ppb = 200, .spec_line = 1684 },
+    // [spec/render_spec.toml:1742] fast_math rsqrt_cheap
+    .{ .name = "rsqrt_cheap", .steps = 2, .max_rel_err_ppb = 5000, .spec_line = 1742 },
+    // [spec/render_spec.toml:1748] fast_math rsqrt_refined
+    .{ .name = "rsqrt_refined", .steps = 3, .max_rel_err_ppb = 200, .spec_line = 1748 },
 };
 
 /// the bound for a named variant (null: not declared)
@@ -175,7 +175,7 @@ pub fn fastMathBoundPpb(n: []const u8) ?u64 {
     return null;
 }
 
-/// [spec/render_spec.toml:1666] epilogue hdrp_single_pass — exposure,tonemap,grade,dither,transfer
+/// [spec/render_spec.toml:1730] epilogue hdrp_single_pass — exposure,tonemap,grade,dither,transfer
 pub const epilogue_order: []const u8 = "exposure,tonemap,grade,dither,transfer";
 pub const epilogue_default_on: bool = false;
 
@@ -220,21 +220,21 @@ pub const StyleNodeSpec = struct {
 
 /// the style node set, in spec order (5 nodes)
 pub const style_nodes = [5]StyleNodeSpec{
-    // [spec/render_spec.toml:1712] style_node light
+    // [spec/render_spec.toml:1776] style_node light
     // flat = no shaping; cel = the multi-band toon step (thresholds squared-form, sign-guarded)
-    .{ .name = "light", .dsl_field = "light", .kernel = true, .spec_line = 1712 },
-    // [spec/render_spec.toml:1725] style_node sun
+    .{ .name = "light", .dsl_field = "light", .kernel = true, .spec_line = 1776 },
+    // [spec/render_spec.toml:1789] style_node sun
     // the integer direction, f64-normalized, rounded once at emission (S7)
-    .{ .name = "sun", .dsl_field = "sun", .kernel = true, .spec_line = 1725 },
-    // [spec/render_spec.toml:1734] style_node ramp
+    .{ .name = "sun", .dsl_field = "sun", .kernel = true, .spec_line = 1789 },
+    // [spec/render_spec.toml:1798] style_node ramp
     // the piecewise-linear curve baked to three per-channel LUTs (S8)
-    .{ .name = "ramp", .dsl_field = "ramp", .kernel = true, .spec_line = 1734 },
-    // [spec/render_spec.toml:1740] style_node fog
+    .{ .name = "ramp", .dsl_field = "ramp", .kernel = true, .spec_line = 1798 },
+    // [spec/render_spec.toml:1804] style_node fog
     // the depth blend — surface law, the no-winner branch stays unfogged
-    .{ .name = "fog", .dsl_field = "fog", .kernel = true, .spec_line = 1740 },
-    // [spec/render_spec.toml:1750] style_node quantize
+    .{ .name = "fog", .dsl_field = "fog", .kernel = true, .spec_line = 1804 },
+    // [spec/render_spec.toml:1814] style_node quantize
     // the output posterize — gr..gb only, alpha is coverage (never quantized)
-    .{ .name = "quantize", .dsl_field = "quantize", .kernel = true, .spec_line = 1750 },
+    .{ .name = "quantize", .dsl_field = "quantize", .kernel = true, .spec_line = 1814 },
 };
 
 pub const OpcodeSpec = struct {
@@ -248,8 +248,8 @@ pub const OpcodeSpec = struct {
     spec_line: u32,
 };
 
-/// the opcode set, in spec order (228 opcodes — v81: the full table)
-pub const opcodes = [228]OpcodeSpec{
+/// the opcode set, in spec order (237 opcodes — v81: the full table)
+pub const opcodes = [237]OpcodeSpec{
     // [spec/render_spec.toml:75] opcode NOP (0x00)
     .{ .name = "NOP", .code = 0, .tier = "bridge", .reserved = false, .wire_min_ver = 0, .spec_line = 75 },
     // [spec/render_spec.toml:81] opcode PUSH_S8 (0x01)
@@ -706,6 +706,24 @@ pub const opcodes = [228]OpcodeSpec{
     .{ .name = "F642U64", .code = 228, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1455 },
     // [spec/render_spec.toml:1461] opcode DRAWQ (0xE5)
     .{ .name = "DRAWQ", .code = 229, .tier = "all", .reserved = false, .wire_min_ver = 18, .spec_line = 1461 },
+    // [spec/render_spec.toml:1482] opcode PHYS_RESET (0xEA)
+    .{ .name = "PHYS_RESET", .code = 234, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1482 },
+    // [spec/render_spec.toml:1488] opcode PHYS_ADD_BOX (0xEB)
+    .{ .name = "PHYS_ADD_BOX", .code = 235, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1488 },
+    // [spec/render_spec.toml:1494] opcode PHYS_ADD_SPHERE (0xEC)
+    .{ .name = "PHYS_ADD_SPHERE", .code = 236, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1494 },
+    // [spec/render_spec.toml:1500] opcode PHYS_ADD_CAPSULE (0xED)
+    .{ .name = "PHYS_ADD_CAPSULE", .code = 237, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1500 },
+    // [spec/render_spec.toml:1506] opcode PHYS_OVERLAP (0xEE)
+    .{ .name = "PHYS_OVERLAP", .code = 238, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1506 },
+    // [spec/render_spec.toml:1512] opcode PHYS_RAY (0xEF)
+    .{ .name = "PHYS_RAY", .code = 239, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1512 },
+    // [spec/render_spec.toml:1518] opcode PHYS_HIT (0x9B)
+    .{ .name = "PHYS_HIT", .code = 155, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1518 },
+    // [spec/render_spec.toml:1524] opcode PHYS_RAY_HIT (0x9C)
+    .{ .name = "PHYS_RAY_HIT", .code = 156, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1524 },
+    // [spec/render_spec.toml:1530] opcode PHYS_STATUS (0x9D)
+    .{ .name = "PHYS_STATUS", .code = 157, .tier = "all", .reserved = false, .wire_min_ver = 0, .spec_line = 1530 },
 };
 
 /// look up an opcode by wire byte (the gates' consumer)

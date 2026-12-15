@@ -68,10 +68,10 @@ step "engine test suites (38)"
   | grep -E "TESTS FAILED|^all engine tests passed" \
   | grep -q "all engine tests passed" || die "engine test suites"
 echo "  38 suites ok (incl. the v32 mesh + fassoc ordering + v72 mosaic analytic closed-form + v74 mosaic ABI bridge + v29 texmap + spatial + v36 wasm-knob + v49 pack + v54 i64 + v55 tbl + v56 loc + v63 rig banks)"
-# A1: the 3D collision world (module outside c.mem; it does not touch the frame)
+# A1/A2: the 3D collision world (module outside c.mem; driven by cart opcodes)
 ZIG="$ZIG" bash scripts/test_phys3d.sh >/tmp/phys3d_verify.log 2>&1 \
   || { tail -20 /tmp/phys3d_verify.log; die "3D collision world gate"; }
-echo "  phys3d ok (12 tests + 2,500 f64 cases + probe checksum + corruption caught)"
+echo "  phys3d ok (12 tests + 2,500 f64 cases + probe checksum + cart interp/AOT + teeth)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )

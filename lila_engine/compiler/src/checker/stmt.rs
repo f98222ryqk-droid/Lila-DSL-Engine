@@ -904,6 +904,41 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
         Stmt::RotorNrm { d, doff, q, qoff, x, y, z } => {
             check_rotor_apply(d, doff, q, qoff, x, y, z, "rotor_nrm", env, f, r)
         }
+        Stmt::PhysReset => Ok(()),
+        Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, q, qoff } => {
+            for (e, w) in [(cx, "cx"), (cy, "cy"), (cz, "cz"), (hx, "hx"), (hy, "hy"), (hz, "hz")] {
+                check_phys_f32(e, env, f, r, &format!("phys_add_box {}", w))?;
+            }
+            let qid = r.arr_index.get(&(GLOBAL_ENT, q.clone())).copied()
+                .ok_or_else(|| format!("line {}: phys_add_box rotor '{}' is not a global array", crate::diag::cur_pos(), q))?;
+            check_arr_off(qoff, qid, 4, "phys_add_box rotor", q, env, f, r)?;
+            Ok(())
+        }
+        Stmt::PhysAddSphere { cx, cy, cz, r: rad } => {
+            for (e, w) in [(cx, "cx"), (cy, "cy"), (cz, "cz"), (rad, "r")] {
+                check_phys_f32(e, env, f, &r, &format!("phys_add_sphere {}", w))?;
+            }
+            Ok(())
+        }
+        Stmt::PhysAddCapsule { ax, ay, az, bx, by, bz, r: rad } => {
+            for (e, w) in [(ax, "ax"), (ay, "ay"), (az, "az"), (bx, "bx"), (by, "by"), (bz, "bz"), (rad, "r")] {
+                check_phys_f32(e, env, f, &r, &format!("phys_add_capsule {}", w))?;
+            }
+            Ok(())
+        }
+        Stmt::PhysHit { out, off, index } => {
+            let oid = r.arr_index.get(&(GLOBAL_ENT, out.clone())).copied()
+                .ok_or_else(|| format!("line {}: phys_hit output '{}' is not a global array", crate::diag::cur_pos(), out))?;
+            check_arr_off(off, oid, 7, "phys_hit output", out, env, f, r)?;
+            check_phys_int(index, env, f, r, "phys_hit index")?;
+            Ok(())
+        }
+        Stmt::PhysRayHit { out, off } => {
+            let oid = r.arr_index.get(&(GLOBAL_ENT, out.clone())).copied()
+                .ok_or_else(|| format!("line {}: phys_ray_hit output '{}' is not a global array", crate::diag::cur_pos(), out))?;
+            check_arr_off(off, oid, 7, "phys_ray_hit output", out, env, f, r)?;
+            Ok(())
+        }
         Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
             if is_draw_fn(f) {
                 return Err(format!("line {}: m4qt is not allowed in draw fns (it writes rig state)", crate::diag::cur_pos()));
@@ -1254,6 +1289,28 @@ pub(crate) fn check_num_arg(e: &Expr, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs, 
         VT::Fixed | VT::Int => Ok(()),
         _ => Err(format!("line {}: {} must be fixed or int, got {:?}", crate::diag::cur_pos(), what, vt)),
     }
+}
+
+pub(crate) fn check_phys_f32(e: &Expr, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs, what: &str) -> Result<(), String> {
+    let vt = expr_type(e, &env.locals, f, r)?;
+    if vt == VT::F32 { Ok(()) } else {
+        Err(format!("line {}: {} must be f32, got {:?} (use an f-suffixed literal or f32(x))", crate::diag::cur_pos(), what, vt))
+    }
+}
+
+pub(crate) fn check_phys_int(e: &Expr, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs, what: &str) -> Result<(), String> {
+    let vt = expr_type(e, &env.locals, f, r)?;
+    if vt == VT::Int { Ok(()) } else {
+        Err(format!("line {}: {} must be int, got {:?}", crate::diag::cur_pos(), what, vt))
+    }
+}
+
+/// A2 PHYS_HIT / PHYS_RAY_HIT output check for a global array, used by the
+/// statement and expression checker paths.
+pub(crate) fn check_phys_out(out: &str, off: &Expr, what: &str, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> Result<(), String> {
+    let oid = r.arr_index.get(&(GLOBAL_ENT, out.to_string())).copied()
+        .ok_or_else(|| format!("line {}: {} output '{}' is not a global array", crate::diag::cur_pos(), what, out))?;
+    check_arr_off(off, oid, 7, &format!("{} output", what), out, env, f, r)
 }
 
 // ---- v12 ARTICULATION helpers (mat4/quat over global arrays) ----

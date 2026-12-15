@@ -289,6 +289,13 @@ pub fn main(init: std.process.Init) !void {
     var boot_opt: ?[]const u8 = null;
     var shade_probe_flag: bool = false;
     var phys_probe_flag: bool = false;
+    // A2 physics gate knobs: --phys-cap N shrinks the world (1..=4096);
+    // --corrupt-phys-normal / --corrupt-phys-order are the gate's sabotage
+    // switches. The runner prints SABOTAGE <name> landed|missed after the run.
+    var phys_cap: u32 = 0;
+    var phys_cap_set = false;
+    var corrupt_phys_normal = false;
+    var corrupt_phys_order = false;
     var row_probe_after_flag: bool = false;
     var seed: u64 = 0;
     var state_hash_flag = false;
@@ -335,6 +342,14 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--net2") and i + 1 < args.len) {
             i += 1;
             net2_frames = std.fmt.parseInt(u32, args[i], 10) catch 300;
+        } else if (std.mem.eql(u8, args[i], "--phys-cap") and i + 1 < args.len) {
+            i += 1;
+            phys_cap = std.fmt.parseInt(u32, args[i], 10) catch 0;
+            phys_cap_set = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-phys-normal")) {
+            corrupt_phys_normal = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-phys-order")) {
+            corrupt_phys_order = true;
         } else if (std.mem.eql(u8, args[i], "--probe")) {
             probe_flag = true;
         } else if (std.mem.eql(u8, args[i], "--watch")) {
@@ -718,6 +733,16 @@ pub fn main(init: std.process.Init) !void {
     // v93 slice 2c: reserve the OutArena STREAM overflow (address space only;
     // a cart that never passes MAX_VERTS touches no byte of it).
     @import("render.zig").reserveOverflow();
+    // A2: install the physics capacity/sabotage knobs before cart init runs
+    // (engine.init resets the world but keeps the capacity and corruption
+    // switches; the reset clears the per-run landed flags).
+    const phys = @import("phys3d.zig");
+    if (phys_cap_set) {
+        const got = phys.setCapForRun(phys_cap);
+        std.debug.print("DIAG: phys capacity = {d} (--phys-cap)\n", .{got});
+    }
+    phys.corrupt_ray_normal = corrupt_phys_normal;
+    phys.corrupt_overlap_order = corrupt_phys_order;
     const rc = engine.init(blob);
     // v69: --decode-unfused swaps the fused pre-decode for the verbatim one
     // (same cache, same bytes, peephole off — the debugger's decode).
@@ -1931,6 +1956,14 @@ pub fn main(init: std.process.Init) !void {
     }
     if (c.dead_parent_total > 0) {
         std.debug.print("DIAG: {d} spawns had a dead parent (the child was kept as a root — parent handle is not live at spawn time)\n", .{c.dead_parent_total});
+    }
+    if (corrupt_phys_normal or corrupt_phys_order) {
+        if (corrupt_phys_normal) {
+            std.debug.print("SABOTAGE phys-normal {s}\n", .{if (phys.sabotage_normal_landed) "landed" else "missed"});
+        }
+        if (corrupt_phys_order) {
+            std.debug.print("SABOTAGE phys-order {s}\n", .{if (phys.sabotage_order_landed) "landed" else "missed"});
+        }
     }
     if (c.stream_drop_total == 0 and c.spawn_denied_total == 0) {
         std.debug.print("budgets clean: 0 verts dropped, 0 spawns denied\n", .{});

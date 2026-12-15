@@ -5185,3 +5185,55 @@ changes (A2); no renderer or 2D solids-layer edits. Environment restored for
 this session: Zig 0.16.0 at `$HOME/.local/zig/zig`, Rust at `$HOME/.cargo/bin`,
 Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
 `build/wgsl_tools/node_modules/webgpu` for the hdrp WGSL leg.
+
+## A2 — cart opcodes for the 3D world (2026-12-15)
+
+- Nine new opcodes added only through `spec/render_spec.toml` and a fresh
+  `cargo build --release`: `PHYS_RESET` 0xEA, `PHYS_ADD_BOX` 0xEB,
+  `PHYS_ADD_SPHERE` 0xEC, `PHYS_ADD_CAPSULE` 0xED, `PHYS_OVERLAP` 0xEE,
+  `PHYS_HIT` 0x9B, `PHYS_RAY` 0xEF, `PHYS_RAY_HIT` 0x9C, `PHYS_STATUS` 0x9D.
+  Chose stack arguments (widest op pushes 8 cells) over packed arrays: the VM
+  is a stack machine and existing wide ops already carry 6–8 cells directly.
+- Added `phys_reset();`, `phys_add_box(...)`, `phys_add_sphere(...)`,
+  `phys_add_capsule(...)`, `phys_hit(...)`, `phys_ray_hit(...)` statements
+  and `phys_overlap(...)`, `phys_ray(...)`, `phys_status()` builtins in the
+  compiler (AST/parser/checker/codegen/scope/arena/tier/collide_class) and
+  the C, LLVM and wasm tiers through shared `lila_phys_*` bridge leaves.
+- Exact semantics: world empty at cart start and cleared by reset; ids issued
+  in add order from 0; overlap list sorted by id; ray direction normalized so
+  distance is world distance; miss is exactly -1.0f; normal is unit outward
+  (inside hit: t=0, normal -unit(dir)); rotation argument is four Q24.8
+  cells (x,y,z,w) in a global array, produced with `quat_aa`; capacity 4096
+  (runner `--phys-cap N` for tests) refuses loudly with status 1 (`full`);
+  bad arguments latch status 2 (`bad`) and change nothing; reads write seven
+  raw f32 cells (`id+AABB` / `id+point+normal`), miss/out-of-range id -1.0f.
+  `engine.init` and schema-changing hot-swap reset the world.
+- Demo `demo/phys3d.lila`: init builds ground box id 0, 45-degree wall box id 1,
+  sphere id 2, capsule id 3; each frame runs one sphere overlap and one
+  forward ray, draws a drawq marker at the hit with colour from hit id, and
+  saves pinned raw bits + miss/status probes to SRAM. Runner and static AOT C
+  binary both run it.
+- Gate `scripts/test_phys3d.sh` grew the cart leg: interpreter vs AOT C
+  bit-identical SRAM (256 B), drawq (49 B), and logs; pinned ray id=1,
+  distance bits 0x40297EC5 = 2.648362398147583 (Q24.8 678), normal
+  (-0.7032331824302673, -0.0, -0.7109591960906982); overlap count=4 ids
+  0,1,2,3 with ground AABB (-4,-1,-4)..(4,0,4); ray miss -1.0f; `--phys-cap
+  3` gives status 1 and count 3; zero-radius sphere gives status 2; corruption
+  teeth `--corrupt-phys-normal` and `--corrupt-phys-order` each report landed
+  first and are rejected by `scripts/check_phys3d_sram.py`.
+- Docs: `docs/PHYS3D.md` opcode table, argument counts, value conventions,
+  rotor production, semantics, worked cart call; `docs/ENGINE_MAP.md` opcode
+  families physics row, section 8 cart-drives-world note, gate row; worked
+  example and demo/gate numbers. Rebuilt `runtime/runner`, `web/lila.wasm`,
+  `runtime/wasm.wasm`.
+- Proof: `scripts/test_phys3d.sh` PASS; `scripts/run_diff.sh --all` PASS 32
+  FAIL 0 (31 existing + `demo/phys3d.lila`, C:OK LLVM:OK);
+  `scripts/test_wasm_diff.sh` ALL GREEN (17 checks, 7 carts, 210 chain samples,
+  phys3d 30/30 end 0x20BCEA1D3B99470E); cargo 383 lib + 195 bin = 578 passed,
+  0 failed, 2 ignored; state 90/90 + 9/9; fp PASS; render_gate --strict ALL
+  GREEN; hdrp PASS (10 frames diffs=0, 300,000 WGSL vectors, 0 differing
+  bytes); opt_modern PASS (RG10 0/5,824, RG1 4,096 rays diffs=0); 18-gate
+  set rc=0 with hdrp before opt_modern.
+- Not done: swept movement, bodies, frame integration (A3); no `capsuleCast`;
+  no renderer, 2D solids layer, `moveAndSlide`, hash, or legacy golden
+  changes.

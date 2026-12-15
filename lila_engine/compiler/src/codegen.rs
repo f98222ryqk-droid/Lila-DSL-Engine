@@ -1040,6 +1040,52 @@ impl<'a> Gen<'a> {
             Stmt::RotorNrm { d, doff, q, qoff, x, y, z } => {
                 self.gen_rotor_apply(d, doff, q, qoff, x, y, z, OP_ROTOR_NRM, "rotor_nrm", env, f, refs)
             }
+            Stmt::PhysReset => {
+                self.instrs.push(Instr::new(OP_PHYS_RESET));
+                Ok(())
+            }
+            Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, q, qoff } => {
+                let qid = *self.arrs.get(&(GLOBAL_ENT, q.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("phys_add_box rotor array {} missing", q)))?;
+                for e in [cx, cy, cz, hx, hy, hz] {
+                    self.gen_expr(e, env, f, refs)?;
+                }
+                self.push_const(qid as i32);
+                self.gen_expr(qoff, env, f, refs)?;
+                self.instrs.push(Instr::new(OP_PHYS_ADD_BOX));
+                Ok(())
+            }
+            Stmt::PhysAddSphere { cx, cy, cz, r } => {
+                for e in [cx, cy, cz, r] {
+                    self.gen_expr(e, env, f, refs)?;
+                }
+                self.instrs.push(Instr::new(OP_PHYS_ADD_SPHERE));
+                Ok(())
+            }
+            Stmt::PhysAddCapsule { ax, ay, az, bx, by, bz, r } => {
+                for e in [ax, ay, az, bx, by, bz, r] {
+                    self.gen_expr(e, env, f, refs)?;
+                }
+                self.instrs.push(Instr::new(OP_PHYS_ADD_CAPSULE));
+                Ok(())
+            }
+            Stmt::PhysHit { out, off, index } => {
+                let oid = *self.arrs.get(&(GLOBAL_ENT, out.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("phys_hit output array {} missing", out)))?;
+                self.push_const(oid as i32);
+                self.gen_expr(off, env, f, refs)?;
+                self.gen_expr(index, env, f, refs)?;
+                self.instrs.push(Instr::new(OP_PHYS_HIT));
+                Ok(())
+            }
+            Stmt::PhysRayHit { out, off } => {
+                let oid = *self.arrs.get(&(GLOBAL_ENT, out.clone()))
+                    .ok_or_else(|| crate::diag::internal(&format!("phys_ray_hit output array {} missing", out)))?;
+                self.push_const(oid as i32);
+                self.gen_expr(off, env, f, refs)?;
+                self.instrs.push(Instr::new(OP_PHYS_RAY_HIT));
+                Ok(())
+            }
             Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
                 let mid = *self.arrs.get(&(GLOBAL_ENT, m.clone()))
                     .ok_or_else(|| crate::diag::internal(&format!("m4qt array {} missing", m)))?;
@@ -2495,6 +2541,21 @@ impl<'a> Gen<'a> {
                         else if t == VT::F64 { self.instrs.push(Instr::new(OP_F642I)); }
                         // v54: the low 32 bits (wrap convention)
                         else if matches!(t, VT::I64 | VT::U64) { self.instrs.push(Instr::new(OP_I642I)); }
+                        Ok(VT::Int)
+                    }
+                    // A2: 3D collision world expression queries
+                    "phys_overlap" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::new(OP_PHYS_OVERLAP));
+                        Ok(VT::Int)
+                    }
+                    "phys_ray" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::new(OP_PHYS_RAY));
+                        Ok(VT::F32)
+                    }
+                    "phys_status" => {
+                        self.instrs.push(Instr::new(OP_PHYS_STATUS));
                         Ok(VT::Int)
                     }
                     // v93: the front's fused multiply-add — ONE opcode,

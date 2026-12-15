@@ -360,6 +360,8 @@ fn scan_stmts(prog: &Program, touch: &TouchNames, stmts: &[Stmt], env: &Env, o: 
             | Stmt::QuatAA { .. } | Stmt::QMul { .. } | Stmt::M4QT { .. }
             | Stmt::RotorMul { .. } | Stmt::RotorPt { .. } | Stmt::RotorNrm { .. }
             | Stmt::M4Mul { .. } | Stmt::SkinV { .. } | Stmt::M4Look { .. }
+            | Stmt::PhysReset | Stmt::PhysAddBox { .. } | Stmt::PhysAddSphere { .. }
+            | Stmt::PhysAddCapsule { .. } | Stmt::PhysHit { .. } | Stmt::PhysRayHit { .. }
             | Stmt::Emit(_) | Stmt::MapPut(..) | Stmt::MapDel(..) | Stmt::PSort(..)
             | Stmt::QPush(..) | Stmt::SPush(..) | Stmt::AFill(..) | Stmt::ACopy(..)
             | Stmt::AShuf(..) | Stmt::PoolPush(..) | Stmt::PoolRemove(_)

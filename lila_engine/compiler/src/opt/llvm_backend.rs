@@ -1857,6 +1857,66 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
+        // A2: the 3D collision world, through the same bridge leaves as the
+        // interpreter and the C backend.
+        OP_PHYS_RESET => {
+            e.w("call void @lila_phys_reset()");
+            next
+        }
+        OP_PHYS_ADD_BOX => {
+            let p = e.popn(8); // qoff, q, hz, hy, hx, cz, cy, cx
+            e.w(&format!("call void @lila_phys_add_box(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_ADD_SPHERE => {
+            let p = e.popn(4); // r, cz, cy, cx
+            e.w(&format!("call void @lila_phys_add_sphere(i32 {}, i32 {}, i32 {}, i32 {})", p[3], p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_ADD_CAPSULE => {
+            let p = e.popn(7); // r, bz, by, bx, az, ay, ax
+            e.w(&format!("call void @lila_phys_add_capsule(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_OVERLAP => {
+            let p = e.popn(4); // r, cz, cy, cx
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_overlap(i32 {}, i32 {}, i32 {}, i32 {})", v, p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_HIT => {
+            let p = e.popn(3); // index, off, out_arr
+            e.w(&format!("call void @lila_phys_hit(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
+            next
+        }
+        OP_PHYS_RAY => {
+            let p = e.popn(7); // maxd, dz, dy, dx, oz, oy, ox
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_ray(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", v, p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_RAY_HIT => {
+            let p = e.popn(2); // off, out_arr
+            e.w(&format!("call void @lila_phys_ray_hit(i32 {}, i32 {})", p[1], p[0]));
+            next
+        }
+        OP_PHYS_STATUS => {
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_status()", v));
+                v
+            };
+            e.push(&r);
+            next
+        }
         OP_F32_SQRT => {
             let av = e.pop();
             let r = {
@@ -2411,6 +2471,16 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare void @lila_m4_mul(i32, i32, i32, i32, i32, i32)",
     "declare void @lila_skin3(i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_m4_look(i32, i32, i32, i32, i32, i32, i32, i32)",
+    "",
+    "declare void @lila_phys_reset()",
+    "declare void @lila_phys_add_box(i32, i32, i32, i32, i32, i32, i32, i32)",
+    "declare void @lila_phys_add_sphere(i32, i32, i32, i32)",
+    "declare void @lila_phys_add_capsule(i32, i32, i32, i32, i32, i32, i32)",
+    "declare i32 @lila_phys_overlap(i32, i32, i32, i32)",
+    "declare void @lila_phys_hit(i32, i32, i32)",
+    "declare i32 @lila_phys_ray(i32, i32, i32, i32, i32, i32, i32)",
+    "declare void @lila_phys_ray_hit(i32, i32)",
+    "declare i32 @lila_phys_status()",
     "declare i32 @lila_fsm_next(i32, i32, i32)",
     "",
     "declare i32 @lila_ld_garr(i32, i32)",

@@ -438,6 +438,20 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
             Stmt::SpatScan(..) => {}
             // v31 merged pass: same compile-time-id-only shape
             Stmt::SpatScanMerged(..) => {}
+            Stmt::PhysReset => {}
+            Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, qoff, .. } => {
+                for x in [cx, cy, cz, hx, hy, hz, qoff] { walk_expr_for_tier1(x, found); }
+            }
+            Stmt::PhysAddSphere { cx, cy, cz, r } => {
+                for x in [cx, cy, cz, r] { walk_expr_for_tier1(x, found); }
+            }
+            Stmt::PhysAddCapsule { ax, ay, az, bx, by, bz, r } => {
+                for x in [ax, ay, az, bx, by, bz, r] { walk_expr_for_tier1(x, found); }
+            }
+            Stmt::PhysHit { off, index, .. } => {
+                for x in [off, index] { walk_expr_for_tier1(x, found); }
+            }
+            Stmt::PhysRayHit { off, .. } => { walk_expr_for_tier1(off, found); }
         }
     }
 }

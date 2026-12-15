@@ -1597,6 +1597,17 @@ pub const OP_ROTOR_MUL: u8 = 0xE7;
 pub const OP_ROTOR_PT: u8 = 0xE8;
 pub const OP_ROTOR_NRM: u8 = 0xE9;
 
+// ---- A2: 3D collision world opcodes (mirror compiler/src/gen_opcodes.rs) ----
+pub const OP_PHYS_RESET: u8 = 0xEA;
+pub const OP_PHYS_ADD_BOX: u8 = 0xEB;
+pub const OP_PHYS_ADD_SPHERE: u8 = 0xEC;
+pub const OP_PHYS_ADD_CAPSULE: u8 = 0xED;
+pub const OP_PHYS_OVERLAP: u8 = 0xEE;
+pub const OP_PHYS_RAY: u8 = 0xEF;
+pub const OP_PHYS_HIT: u8 = 0x9B;
+pub const OP_PHYS_RAY_HIT: u8 = 0x9C;
+pub const OP_PHYS_STATUS: u8 = 0x9D;
+
 // ---- v20 opcodes: pools (dynamic side tables) ----
 // Appended after v17's 0x65; a file using any of them (or declaring pools,
 // or a memory tier) carries a v5 header. Pre-v20 runtimes reject v5 loudly.
@@ -2093,6 +2104,15 @@ pub fn opName(op: u8) ?[]const u8 {
         OP_ROTOR_MUL => "ROTOR_MUL",
         OP_ROTOR_PT => "ROTOR_PT",
         OP_ROTOR_NRM => "ROTOR_NRM",
+        OP_PHYS_RESET => "PHYS_RESET",
+        OP_PHYS_ADD_BOX => "PHYS_ADD_BOX",
+        OP_PHYS_ADD_SPHERE => "PHYS_ADD_SPHERE",
+        OP_PHYS_ADD_CAPSULE => "PHYS_ADD_CAPSULE",
+        OP_PHYS_OVERLAP => "PHYS_OVERLAP",
+        OP_PHYS_RAY => "PHYS_RAY",
+        OP_PHYS_HIT => "PHYS_HIT",
+        OP_PHYS_RAY_HIT => "PHYS_RAY_HIT",
+        OP_PHYS_STATUS => "PHYS_STATUS",
         OP_PL_PUSH => "PL_PUSH",
         OP_PL_REM => "PL_REM",
         OP_PL_LEN => "PL_LEN",

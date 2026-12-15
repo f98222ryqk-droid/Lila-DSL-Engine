@@ -197,6 +197,20 @@ int32_t lila_swept(int32_t hw, int32_t hh, int32_t ax, int32_t ay, int32_t avx, 
  * [0, 65535]; rgba is a u32 bit pattern in an int32_t cell. */
 void    lila_drawq(int32_t slot, int32_t x, int32_t y, int32_t z, int32_t r, int32_t tok, int32_t rgba);
 
+/* A2: the 3D collision world leaves. f32 args are raw IEEE bit patterns in
+ * int32_t cells; a rotor is a global array id + offset over four Q24.8 cells
+ * (x,y,z,w). Output arrays receive seven f32 cells (miss/out-of-range = -1.0
+ * in cell 0). status: 0 ok, 1 full, 2 bad argument. */
+void    lila_phys_reset(void);
+void    lila_phys_add_box(int32_t cx, int32_t cy, int32_t cz, int32_t hx, int32_t hy, int32_t hz, int32_t q, int32_t qoff);
+void    lila_phys_add_sphere(int32_t cx, int32_t cy, int32_t cz, int32_t r);
+void    lila_phys_add_capsule(int32_t ax, int32_t ay, int32_t az, int32_t bx, int32_t by, int32_t bz, int32_t r);
+int32_t lila_phys_overlap(int32_t cx, int32_t cy, int32_t cz, int32_t r);
+void    lila_phys_hit(int32_t out_arr, int32_t off, int32_t index);
+int32_t lila_phys_ray(int32_t ox, int32_t oy, int32_t oz, int32_t dx, int32_t dy, int32_t dz, int32_t maxd);
+void    lila_phys_ray_hit(int32_t out_arr, int32_t off);
+int32_t lila_phys_status(void);
+
 /* v11 ARRAYS (raw plane cells; the interpreter's mask/mod indexing lives in
  * these bridge calls — identical soft-land semantics). The 64-bit forms move
  * an f64 array element as one u64 (hi<<32|lo); the emitters pick the form by

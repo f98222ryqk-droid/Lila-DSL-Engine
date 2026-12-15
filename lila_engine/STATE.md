@@ -2093,3 +2093,38 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   fp PASS; render_gate --strict ALL GREEN; hdrp PASS (0 of 900,000 bytes);
   opt_modern PASS (RG10 0/5,824); run_diff PASS 31 FAIL 0; 18-gate set green
   with hdrp before opt_modern. No renderer, cart, VM or 2D gameplay changes.
+
+## A2 — cart opcodes for the 3D collision world (2026-12-15)
+
+- `spec/render_spec.toml` now defines nine PHYS opcodes (regenerated compiler
+  and runtime tables): `PHYS_RESET` 0xEA, `PHYS_ADD_BOX` 0xEB,
+  `PHYS_ADD_SPHERE` 0xEC, `PHYS_ADD_CAPSULE` 0xED, `PHYS_OVERLAP` 0xEE,
+  `PHYS_HIT` 0x9B, `PHYS_RAY` 0xEF, `PHYS_RAY_HIT` 0x9C, `PHYS_STATUS` 0x9D.
+  All use stack arguments (0–8 cells, no packed arrays); compiler surfaces
+  are `phys_reset`/`phys_add_*`/`phys_hit`/`phys_ray_hit` statements and
+  `phys_overlap`/`phys_ray`/`phys_status` builtins. Interpreter, AOT C, LLVM
+  and wasm all call the same `lila_phys_*` bridge leaves.
+- Exact cart semantics in `docs/PHYS3D.md`: empty at start/reset; ids in add
+  order from 0; overlap sorted by id; normalized ray direction with miss
+  exactly -1.0f; unit outward normal (inside t=0, normal -unit(dir)); rotor32
+  argument is four Q24.8 cells (x,y,z,w) from a global array, produced with
+  `quat_aa`; reads write seven f32 cells (`id+AABB` or `id+point+normal`);
+  capacity 4096 refuses with status 1 (`full`), bad arguments latch status 2
+  (`bad`), nothing silently dropped. `engine.init` and schema-changing
+  hot-swap reset the world. Test hooks: `--phys-cap N`,
+  `--corrupt-phys-normal`, `--corrupt-phys-order`.
+- Demo `demo/phys3d.lila` builds ground box, 45-degree wall box, sphere and
+  capsule in init; each frame runs one overlap + one ray and draws a marker
+  from the hit. Gate `scripts/test_phys3d.sh` cart leg asserts interpreter vs
+  AOT C byte-identical SRAM (256 B), drawq (49 B) and logs, pinned hit id 1,
+  distance 2.648362398147583 (0x40297EC5 / Q24.8 678), normal
+  (-0.7032331824302673, -0.0, -0.7109591960906982), overlap count 4 with
+  ground AABB, miss -1.0f, `--phys-cap 3` status 1/count 3, bad-arg status 2,
+  and normal/order corruption teeth report landed before rejection.
+- Proof: phys3d gate PASS; run_diff --all PASS 32 FAIL 0 (31 existing +
+  `demo/phys3d.lila`, C:OK LLVM:OK); wasm diff ALL GREEN (phys3d 30/30 end
+  0x20BCEA1D3B99470E, 17 checks, 7 carts, 210 samples); cargo 383+195=578
+  passed, 0 failed, 2 ignored; state 90/90 + 9/9; fp PASS; render_gate
+  --strict ALL GREEN; hdrp PASS (0 of 900,000 bytes); opt_modern PASS
+  (RG10 0/5,824); 18-gate set rc=0 with hdrp before opt_modern. No renderer,
+  2D solids, `moveAndSlide`, hash or legacy golden changes.

@@ -3301,6 +3301,92 @@ impl Parser {
                 Stmt::RotorNrm { d, doff, q, qoff, x, y, z }
             });
         }
+        // A2: the 3D collision world statements
+        if self.is_kw("phys_reset") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysReset);
+        }
+        if self.is_kw("phys_add_box") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let cx = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let cy = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let cz = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let hx = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let hy = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let hz = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let q = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let qoff = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, q, qoff });
+        }
+        if self.is_kw("phys_add_sphere") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let cx = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let cy = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let cz = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let r = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysAddSphere { cx, cy, cz, r });
+        }
+        if self.is_kw("phys_add_capsule") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let ax = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let ay = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let az = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let bx = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let by = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let bz = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let r = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysAddCapsule { ax, ay, az, bx, by, bz, r });
+        }
+        if self.is_kw("phys_hit") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let out = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let off = self.parse_expr()?;
+            self.expect(Tok::Comma)?;
+            let index = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysHit { out, off, index });
+        }
+        if self.is_kw("phys_ray_hit") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let out = self.parse_arr_ref()?;
+            self.expect(Tok::Comma)?;
+            let off = self.parse_expr()?;
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::PhysRayHit { out, off });
+        }
         if self.is_kw("m4qt") && matches!(self.peek_at(1), Tok::LParen) {
             self.pos += 1;
             self.expect(Tok::LParen)?;

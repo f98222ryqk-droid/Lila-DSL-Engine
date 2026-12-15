@@ -700,6 +700,25 @@ impl<'a> Walker<'a> {
                 self.walk_block(catch_body)?;
                 self.locals.pop();
             }
+            Stmt::PhysReset => {}
+            Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, q, qoff } => {
+                *q = resolve_name(self.sc, &self.cur, q, Some(Reg::Garr), line)?;
+                for x in [cx, cy, cz, hx, hy, hz, qoff].iter_mut() { self.walk_expr(x, line)?; }
+            }
+            Stmt::PhysAddSphere { cx, cy, cz, r } => {
+                for x in [cx, cy, cz, r].iter_mut() { self.walk_expr(x, line)?; }
+            }
+            Stmt::PhysAddCapsule { ax, ay, az, bx, by, bz, r } => {
+                for x in [ax, ay, az, bx, by, bz, r].iter_mut() { self.walk_expr(x, line)?; }
+            }
+            Stmt::PhysHit { out, off, index } => {
+                *out = resolve_name(self.sc, &self.cur, out, Some(Reg::Garr), line)?;
+                for x in [off, index].iter_mut() { self.walk_expr(x, line)?; }
+            }
+            Stmt::PhysRayHit { out, off } => {
+                *out = resolve_name(self.sc, &self.cur, out, Some(Reg::Garr), line)?;
+                self.walk_expr(off, line)?;
+            }
             Stmt::Break | Stmt::Continue
             | Stmt::Sfx(_) | Stmt::Music(_) | Stmt::StopMusic | Stmt::Shake(_)
             | Stmt::Goto(_) | Stmt::Emit(_) | Stmt::MusicVol(_) | Stmt::FsmStep(_) => {}

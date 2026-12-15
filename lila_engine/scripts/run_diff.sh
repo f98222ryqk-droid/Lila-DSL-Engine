@@ -141,6 +141,7 @@ if [ "${1:-}" = "--all" ]; then
     demo/forge_morph/morph_blend.lila
     demo/forge_multi/multi_sel.lila
     demo/forge_morphclip/morphclip.lila
+    demo/phys3d.lila
   )
   for c in "${CARTS[@]}"; do
     # LOUD miss (v48.1 hygiene): a listed cart absent from the tree used to

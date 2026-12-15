@@ -610,6 +610,16 @@ fn vreg_effect(ctx: &Ctx, op: u8, a: i32, b: i32) -> Option<(u32, u32)> {
         OP_DRAW_NUM | OP_DRAW_NUMZ => (4, 0),
         // v78 STAGED-B: drawq pops six (x, y, z, r, tok, rgba), pushes none
         OP_DRAWQ => (6, 0),
+        // A2 collision world opcodes (stack arity pinned)
+        OP_PHYS_RESET => (0, 0),
+        OP_PHYS_ADD_BOX => (8, 0),
+        OP_PHYS_ADD_SPHERE => (4, 0),
+        OP_PHYS_ADD_CAPSULE => (7, 0),
+        OP_PHYS_OVERLAP => (4, 1),
+        OP_PHYS_RAY => (7, 1),
+        OP_PHYS_HIT => (3, 0),
+        OP_PHYS_RAY_HIT => (2, 0),
+        OP_PHYS_STATUS => (0, 1),
         OP_CAMERA => (2, 0),
         // ---- v23.11: SEL_W with a baked 2/4-cell width is modelable
         // (exactly the widths codegen emits; any other width — even a
@@ -1814,6 +1824,19 @@ fn lower_op(op: u8, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         // archetype slot; the leaf owns the /256 fixed->f32 law and the
         // u16 token clamp).
         OP_DRAWQ => Some("{ uint32_t rgba=(uint32_t)st->stack[--st->sp]; int32_t tok=st->stack[--st->sp], r=st->stack[--st->sp], z=st->stack[--st->sp], y=st->stack[--st->sp], x=st->stack[--st->sp]; lila_drawq(a, x, y, z, r, tok, (int32_t)rgba); }"),
+
+        // ---- A2: the 3D collision world ----
+        // Stack order is source order; both AOT tiers and the interpreter
+        // call the same lila_phys_* leaves (bit-identical by construction).
+        OP_PHYS_RESET => Some("{ lila_phys_reset(); }"),
+        OP_PHYS_ADD_BOX => Some("{ int32_t qoff=st->stack[--st->sp], q=st->stack[--st->sp], hz=st->stack[--st->sp], hy=st->stack[--st->sp], hx=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; lila_phys_add_box(cx, cy, cz, hx, hy, hz, q, qoff); }"),
+        OP_PHYS_ADD_SPHERE => Some("{ int32_t r=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; lila_phys_add_sphere(cx, cy, cz, r); }"),
+        OP_PHYS_ADD_CAPSULE => Some("{ int32_t r=st->stack[--st->sp], bz=st->stack[--st->sp], by=st->stack[--st->sp], bx=st->stack[--st->sp], az=st->stack[--st->sp], ay=st->stack[--st->sp], ax=st->stack[--st->sp]; lila_phys_add_capsule(ax, ay, az, bx, by, bz, r); }"),
+        OP_PHYS_OVERLAP => Some("{ int32_t r=st->stack[--st->sp], cz=st->stack[--st->sp], cy=st->stack[--st->sp], cx=st->stack[--st->sp]; st->stack[st->sp++] = lila_phys_overlap(cx, cy, cz, r); }"),
+        OP_PHYS_HIT => Some("{ int32_t index=st->stack[--st->sp], off=st->stack[--st->sp], out_arr=st->stack[--st->sp]; lila_phys_hit(out_arr, off, index); }"),
+        OP_PHYS_RAY => Some("{ int32_t maxd=st->stack[--st->sp], dz=st->stack[--st->sp], dy=st->stack[--st->sp], dx=st->stack[--st->sp], oz=st->stack[--st->sp], oy=st->stack[--st->sp], ox=st->stack[--st->sp]; st->stack[st->sp++] = lila_phys_ray(ox, oy, oz, dx, dy, dz, maxd); }"),
+        OP_PHYS_RAY_HIT => Some("{ int32_t off=st->stack[--st->sp], out_arr=st->stack[--st->sp]; lila_phys_ray_hit(out_arr, off); }"),
+        OP_PHYS_STATUS => Some("{ st->stack[st->sp++] = lila_phys_status(); }"),
 
         // ---- Dispatch tables / RET_V ----
         // (CALL_TBL touches the call graph + runs a callee: interpreter

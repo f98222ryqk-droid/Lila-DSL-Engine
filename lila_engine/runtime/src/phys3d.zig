@@ -109,6 +109,7 @@ pub const Collider = struct {
 pub const Status = enum {
     ok,
     full,
+    bad,
 };
 
 pub const AddError = error{WorldFull};
@@ -122,6 +123,35 @@ var n_colliders: u32 = 0;
 pub var last_status: Status = .ok;
 /// Number of refused adds since the last reset (never a silent drop).
 pub var overflow_events: u32 = 0;
+
+/// A2: cart-visible capacity override. The runner may SHRINK the world for a
+/// small-capacity test (1..=MAX_COLLIDERS); it can never grow past the fixed
+/// array. reset() keeps this value, engine.init sets it back to 4096.
+var cap_limit: u32 = MAX_COLLIDERS;
+
+pub fn setCapForRun(n: u32) u32 {
+    cap_limit = if (n == 0) 1 else if (n > MAX_COLLIDERS) MAX_COLLIDERS else n;
+    return cap_limit;
+}
+
+pub fn capacity() u32 {
+    return cap_limit;
+}
+
+/// A2 cart-query state, all OUTSIDE c.mem (no hash/snapshot sees it).
+pub const CART_MISS_F32: f32 = -1.0;
+pub const CART_ID_NONE: f32 = -1.0;
+pub var cart_overlap_ids: [MAX_COLLIDERS]u32 = undefined;
+pub var cart_overlap_n: u32 = 0;
+pub var cart_last_ray_valid: bool = false;
+pub var cart_last_ray: RayHit = .{ .t = 0.0, .id = 0, .point = .{ .x = 0, .y = 0, .z = 0 }, .normal = .{ .x = 0, .y = 0, .z = 0 } };
+pub var bad_events: u32 = 0;
+
+/// A2 sabotage switches for the gate's corruption probes (runner flags).
+pub var corrupt_ray_normal: bool = false;
+pub var corrupt_overlap_order: bool = false;
+pub var sabotage_normal_landed: bool = false;
+pub var sabotage_order_landed: bool = false;
 
 // ---- broadphase statics (outside c.mem) -----------------------------------
 var grid_dirty: bool = true;
@@ -139,6 +169,11 @@ pub fn reset() void {
     grid_dirty = true;
     last_status = .ok;
     overflow_events = 0;
+    bad_events = 0;
+    cart_overlap_n = 0;
+    cart_last_ray_valid = false;
+    sabotage_normal_landed = false;
+    sabotage_order_landed = false;
 }
 
 pub fn count() u32 {
@@ -170,7 +205,7 @@ fn transpose3(m: [9]f32) [9]f32 {
 
 pub fn addBox(center: Vec3, half: Vec3, r: rotor.Rotor) AddError!u32 {
     @setFloatMode(.strict);
-    if (n_colliders >= MAX_COLLIDERS) {
+    if (n_colliders >= cap_limit) {
         last_status = .full;
         overflow_events += 1;
         return error.WorldFull;
@@ -205,7 +240,7 @@ pub fn addBox(center: Vec3, half: Vec3, r: rotor.Rotor) AddError!u32 {
 
 pub fn addSphere(center: Vec3, radius: f32) AddError!u32 {
     @setFloatMode(.strict);
-    if (n_colliders >= MAX_COLLIDERS) {
+    if (n_colliders >= cap_limit) {
         last_status = .full;
         overflow_events += 1;
         return error.WorldFull;
@@ -233,7 +268,7 @@ pub fn addSphere(center: Vec3, radius: f32) AddError!u32 {
 
 pub fn addCapsule(a: Vec3, b: Vec3, radius: f32) AddError!u32 {
     @setFloatMode(.strict);
-    if (n_colliders >= MAX_COLLIDERS) {
+    if (n_colliders >= cap_limit) {
         last_status = .full;
         overflow_events += 1;
         return error.WorldFull;
@@ -750,6 +785,162 @@ pub fn rayCast(origin: Vec3, dir: Vec3, maxDist: f32) ?RayHit {
     }
     if (!have) return null;
     return best;
+}
+
+// ----------------------------- A2 cart API --------------------------------
+// The nine PHYS_* opcodes reach these functions through the bridge leaves in
+// lila_aot_bridge.zig. Every function validates its arguments and latches
+// `last_status = .bad` on a refusal; a refused add never changes the world.
+
+fn finite1(v: f32) bool {
+    return std.math.isFinite(v);
+}
+
+fn finite3(v: Vec3) bool {
+    return finite1(v.x) and finite1(v.y) and finite1(v.z);
+}
+
+fn cartBad() void {
+    last_status = .bad;
+    bad_events += 1;
+}
+
+pub fn markBad() void {
+    cartBad();
+}
+
+pub fn cartAddBox(center: Vec3, half: Vec3, r: rotor.Rotor) void {
+    @setFloatMode(.strict);
+    if (!finite3(center) or !finite3(half) or half.x <= 0.0 or half.y <= 0.0 or half.z <= 0.0 or
+        !finite1(r[0]) or !finite1(r[1]) or !finite1(r[2]) or !finite1(r[3]))
+    {
+        cartBad();
+        return;
+    }
+    _ = addBox(center, half, r) catch {};
+}
+
+pub fn cartAddSphere(center: Vec3, radius: f32) void {
+    @setFloatMode(.strict);
+    if (!finite3(center) or !finite1(radius) or radius <= 0.0) {
+        cartBad();
+        return;
+    }
+    _ = addSphere(center, radius) catch {};
+}
+
+pub fn cartAddCapsule(a: Vec3, b: Vec3, radius: f32) void {
+    @setFloatMode(.strict);
+    if (!finite3(a) or !finite3(b) or !finite1(radius) or radius <= 0.0) {
+        cartBad();
+        return;
+    }
+    _ = addCapsule(a, b, radius) catch {};
+}
+
+/// Runs the overlap query, keeps the sorted-by-id hit list for PHYS_HIT and
+/// returns the hit count. A bad argument clears the list, latches .bad and
+/// returns 0.
+pub fn cartOverlap(center: Vec3, radius: f32) i32 {
+    @setFloatMode(.strict);
+    if (!finite3(center) or !finite1(radius) or radius < 0.0) {
+        cart_overlap_n = 0;
+        cartBad();
+        return 0;
+    }
+    const n = overlapSphere(center, radius, cart_overlap_ids[0..]) catch {
+        cart_overlap_n = 0;
+        cartBad();
+        return 0;
+    };
+    if (corrupt_overlap_order and n >= 2) {
+        var i: u32 = 0;
+        while (i < n / 2) : (i += 1) {
+            const tmp = cart_overlap_ids[i];
+            cart_overlap_ids[i] = cart_overlap_ids[n - 1 - i];
+            cart_overlap_ids[n - 1 - i] = tmp;
+        }
+        sabotage_order_landed = true;
+    }
+    cart_overlap_n = n;
+    last_status = .ok;
+    return @intCast(n);
+}
+
+pub const CartHit = struct {
+    id: u32,
+    aabb_min: Vec3,
+    aabb_max: Vec3,
+};
+
+/// Hit index in the last overlap list, or null for an out-of-range index
+/// (latches .bad).
+pub fn cartHit(index: i32) ?CartHit {
+    @setFloatMode(.strict);
+    if (index < 0 or @as(u32, @intCast(index)) >= cart_overlap_n) {
+        cartBad();
+        return null;
+    }
+    const id = cart_overlap_ids[@intCast(index)];
+    const c = get(id) orelse {
+        cartBad();
+        return null;
+    };
+    last_status = .ok;
+    return .{ .id = id, .aabb_min = c.aabb_min, .aabb_max = c.aabb_max };
+}
+
+/// Casts a ray; the direction is normalized so the returned distance is a
+/// world distance. Miss = CART_MISS_F32 (-1.0), a value no real hit (>= 0)
+/// can take. The last-hit state is cleared on a miss or a bad argument.
+pub fn cartRay(origin: Vec3, dir: Vec3, maxDist: f32) f32 {
+    @setFloatMode(.strict);
+    cart_last_ray_valid = false;
+    if (!finite3(origin) or !finite3(dir) or !finite1(maxDist) or maxDist < 0.0) {
+        cartBad();
+        return CART_MISS_F32;
+    }
+    const l2 = dot3(dir, dir);
+    if (!finite1(l2) or l2 <= 0.0) {
+        cartBad();
+        return CART_MISS_F32;
+    }
+    const d = mul3(dir, 1.0 / @sqrt(l2));
+    const hit = rayCast(origin, d, maxDist) orelse {
+        last_status = .ok;
+        return CART_MISS_F32;
+    };
+    var normal = hit.normal;
+    if (corrupt_ray_normal) {
+        normal = mul3(normal, -1.0);
+        sabotage_normal_landed = true;
+    }
+    cart_last_ray = .{ .t = hit.t, .id = hit.id, .point = hit.point, .normal = normal };
+    cart_last_ray_valid = true;
+    last_status = .ok;
+    return hit.t;
+}
+
+pub const CartRayHit = struct {
+    id: u32,
+    point: Vec3,
+    normal: Vec3,
+};
+
+/// The last ray hit, or null after a miss / bad argument / reset.
+pub fn cartRayHit() ?CartRayHit {
+    if (!cart_last_ray_valid) return null;
+    return .{ .id = cart_last_ray.id, .point = cart_last_ray.point, .normal = cart_last_ray.normal };
+}
+
+/// 0 = ok, 1 = full (capacity refusal), 2 = bad argument. Does not clear the
+/// latched status.
+pub fn cartStatus() i32 {
+    return switch (last_status) {
+        .ok => 0,
+        .full => 1,
+        .bad => 2,
+    };
 }
 
 // --------------------------------- probe -----------------------------------

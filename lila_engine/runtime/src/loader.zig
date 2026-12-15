@@ -934,6 +934,16 @@ fn loadInner(blob: []const u8) i32 {
         const OP_ROTOR_MUL: u8 = 0xE7;     // (None, None, None) — stack args only
         const OP_ROTOR_PT: u8 = 0xE8;      // (None, None, None)
         const OP_ROTOR_NRM: u8 = 0xE9;     // (None, None, None)
+        // A2 collision world opcodes (stack args only)
+        const OP_PHYS_RESET: u8 = 0xEA;
+        const OP_PHYS_ADD_BOX: u8 = 0xEB;
+        const OP_PHYS_ADD_SPHERE: u8 = 0xEC;
+        const OP_PHYS_ADD_CAPSULE: u8 = 0xED;
+        const OP_PHYS_OVERLAP: u8 = 0xEE;
+        const OP_PHYS_RAY: u8 = 0xEF;
+        const OP_PHYS_HIT: u8 = 0x9B;
+        const OP_PHYS_RAY_HIT: u8 = 0x9C;
+        const OP_PHYS_STATUS: u8 = 0x9D;
         // v17 expression language (mirror compiler codegen.sig)
         const OP_RET_V: u8 = 0x60;         // (None, None, None)
         const OP_RET_GET: u8 = 0x61;       // (None, None, None)
@@ -1091,6 +1101,8 @@ fn loadInner(blob: []const u8) i32 {
             OP_DUP, OP_CAM3, OP_PROJ3, OP_PROJ_X, OP_PROJ_Y, OP_PROJ_OK => {},
             OP_QUAT_AA, OP_Q_MUL, OP_M4_QT, OP_M4_MUL, OP_SKIN3 => {},
             OP_ROTOR_MUL, OP_ROTOR_PT, OP_ROTOR_NRM => {},
+            OP_PHYS_RESET, OP_PHYS_ADD_BOX, OP_PHYS_ADD_SPHERE, OP_PHYS_ADD_CAPSULE,
+            OP_PHYS_OVERLAP, OP_PHYS_RAY, OP_PHYS_HIT, OP_PHYS_RAY_HIT, OP_PHYS_STATUS => {},
             // v17
             OP_RET_V, OP_RET_GET, OP_ITER_POP, OP_M4_LOOK => {},
             OP_KEY_EDGE => {

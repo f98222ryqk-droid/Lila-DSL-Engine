@@ -715,6 +715,116 @@ pub export fn lila_drawq(pslot: i32, x: i32, y: i32, z: i32, r: i32, tok: i32, r
     });
 }
 
+// ---- A2: the 3D collision world opcodes ------------------------------------
+// The VM (runtime/src/vm.zig), the C backend, the LLVM backend and the wasm
+// twin all call these leaves. Arguments arrive as raw VM i32 cells: f32
+// arguments are IEEE bit patterns, a rotor is (global array id, offset) over
+// four Q24.8 cells in quat_aa order (x,y,z,w). Output arrays hold seven f32
+// cells; a miss/out-of-range sentinel id is -1.0.
+
+inline fn physF32(v: i32) f32 {
+    return @bitCast(v);
+}
+
+inline fn physCellAddr(id: u32, idx: i32) u32 {
+    return c.arr_base[id] + c.arrIndex(id, idx) * 4;
+}
+
+fn physReadRotor(aid_raw: i32, off: i32) ?[4]f32 {
+    const id: u32 = @as(u32, @bitCast(aid_raw)) & 0xFF;
+    if (id >= c.n_arrs or c.arr_ent[id] != 0xFF) return null;
+    var cell: [4]f32 = undefined;
+    var k: i32 = 0;
+    while (k < 4) : (k += 1) {
+        const raw: i32 = @bitCast(c.rd32(physCellAddr(id, off +% k)));
+        const f = @as(f32, @floatFromInt(raw)) / 256.0;
+        if (!std.math.isFinite(f)) return null;
+        cell[@intCast(k)] = f;
+    }
+    // cart cells are (x,y,z,w); phys3d's rotor.Rotor is (w,x,y,z)
+    return .{ cell[3], cell[0], cell[1], cell[2] };
+}
+
+fn physWrite7(out_arr: i32, off: i32, vals: [7]f32) void {
+    const id: u32 = @as(u32, @bitCast(out_arr)) & 0xFF;
+    if (id >= c.n_arrs or c.arr_ent[id] != 0xFF) {
+        @import("phys3d.zig").markBad();
+        return;
+    }
+    var k: i32 = 0;
+    while (k < 7) : (k += 1) {
+        c.wr32(physCellAddr(id, off +% k), @bitCast(vals[@intCast(k)]));
+    }
+}
+
+pub export fn lila_phys_reset() void {
+    @import("phys3d.zig").reset();
+}
+
+pub export fn lila_phys_add_box(cx: i32, cy: i32, cz: i32, hx: i32, hy: i32, hz: i32, q: i32, qoff: i32) void {
+    const phys = @import("phys3d.zig");
+    const r = physReadRotor(q, qoff) orelse {
+        phys.markBad();
+        return;
+    };
+    phys.cartAddBox(phys.vec3(physF32(cx), physF32(cy), physF32(cz)), phys.vec3(physF32(hx), physF32(hy), physF32(hz)), r);
+}
+
+pub export fn lila_phys_add_sphere(cx: i32, cy: i32, cz: i32, r: i32) void {
+    @import("phys3d.zig").cartAddSphere(.{ .x = physF32(cx), .y = physF32(cy), .z = physF32(cz) }, physF32(r));
+}
+
+pub export fn lila_phys_add_capsule(ax: i32, ay: i32, az: i32, bx: i32, by: i32, bz: i32, r: i32) void {
+    @import("phys3d.zig").cartAddCapsule(
+        .{ .x = physF32(ax), .y = physF32(ay), .z = physF32(az) },
+        .{ .x = physF32(bx), .y = physF32(by), .z = physF32(bz) },
+        physF32(r),
+    );
+}
+
+pub export fn lila_phys_overlap(cx: i32, cy: i32, cz: i32, r: i32) i32 {
+    return @import("phys3d.zig").cartOverlap(.{ .x = physF32(cx), .y = physF32(cy), .z = physF32(cz) }, physF32(r));
+}
+
+pub export fn lila_phys_hit(out_arr: i32, off: i32, index: i32) void {
+    const phys = @import("phys3d.zig");
+    if (phys.cartHit(index)) |h| {
+        physWrite7(out_arr, off, .{
+            @floatFromInt(h.id),
+            h.aabb_min.x, h.aabb_min.y, h.aabb_min.z,
+            h.aabb_max.x, h.aabb_max.y, h.aabb_max.z,
+        });
+    } else {
+        physWrite7(out_arr, off, .{ phys.CART_ID_NONE, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 });
+    }
+}
+
+pub export fn lila_phys_ray(ox: i32, oy: i32, oz: i32, dx: i32, dy: i32, dz: i32, maxd: i32) i32 {
+    const t = @import("phys3d.zig").cartRay(
+        .{ .x = physF32(ox), .y = physF32(oy), .z = physF32(oz) },
+        .{ .x = physF32(dx), .y = physF32(dy), .z = physF32(dz) },
+        physF32(maxd),
+    );
+    return @bitCast(t);
+}
+
+pub export fn lila_phys_ray_hit(out_arr: i32, off: i32) void {
+    const phys = @import("phys3d.zig");
+    if (phys.cartRayHit()) |h| {
+        physWrite7(out_arr, off, .{
+            @floatFromInt(h.id),
+            h.point.x, h.point.y, h.point.z,
+            h.normal.x, h.normal.y, h.normal.z,
+        });
+    } else {
+        physWrite7(out_arr, off, .{ phys.CART_ID_NONE, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 });
+    }
+}
+
+pub export fn lila_phys_status() i32 {
+    return @import("phys3d.zig").cartStatus();
+}
+
 // ---- v11 ARRAYS (the interpreter's exact mask/mod indexing) -----------------
 // v23.5: element addressing scales by c.arr_wide[id] (1 cell, or 2 for f64
 // arrays). The 64-bit helpers below move the (lo, hi) pair as ONE u64 —

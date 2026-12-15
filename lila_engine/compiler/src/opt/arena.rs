@@ -429,6 +429,29 @@ fn walk_stmts(
                 reads.insert(format!("arr:{}", q));
                 for e in [doff, qoff, x, y, z] { walk_expr(e, ctx, params, reads); }
             }
+            // A2 collision world statements: world state is module state
+            // outside c.mem; the hit outputs write a global array.
+            Stmt::PhysReset => {}
+            Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, qoff, .. } => {
+                writes.insert("phys:world".to_string());
+                for e in [cx, cy, cz, hx, hy, hz, qoff] { walk_expr(e, ctx, params, reads); }
+            }
+            Stmt::PhysAddSphere { cx, cy, cz, r } => {
+                writes.insert("phys:world".to_string());
+                for e in [cx, cy, cz, r] { walk_expr(e, ctx, params, reads); }
+            }
+            Stmt::PhysAddCapsule { ax, ay, az, bx, by, bz, r } => {
+                writes.insert("phys:world".to_string());
+                for e in [ax, ay, az, bx, by, bz, r] { walk_expr(e, ctx, params, reads); }
+            }
+            Stmt::PhysHit { out, off, index } => {
+                writes.insert(format!("arr:{}", out));
+                for e in [off, index] { walk_expr(e, ctx, params, reads); }
+            }
+            Stmt::PhysRayHit { out, off } => {
+                writes.insert(format!("arr:{}", out));
+                walk_expr(off, ctx, params, reads);
+            }
             Stmt::M4QT { m, moff, q, qoff, tx, ty, tz } => {
                 writes.insert(format!("arr:{}", m));
                 reads.insert(format!("arr:{}", q));
@@ -773,6 +796,10 @@ impl<'a> RwAnalyzer<'a> {
             | Stmt::RotorMul { .. } | Stmt::RotorPt { .. } | Stmt::RotorNrm { .. }
             | Stmt::M4Mul { .. } | Stmt::SkinV { .. } | Stmt::Draw3DI { .. }
             | Stmt::Draw3DIT { .. }
+            // A2 collision world: module state outside c.mem — impure for
+            // parallel grouping exactly like the other engine services
+            | Stmt::PhysReset | Stmt::PhysAddBox { .. } | Stmt::PhysAddSphere { .. }
+            | Stmt::PhysAddCapsule { .. } | Stmt::PhysHit { .. } | Stmt::PhysRayHit { .. }
             // v20 coroutines: lowered away pre-check — if one ever reaches
             // here it writes entity state (st/wt), so conservatively impure
             | Stmt::State(..) | Stmt::Wait(_) | Stmt::GotoState(_)

@@ -631,6 +631,28 @@ pub enum Stmt {
         y: Expr,
         z: Expr,
     },
+    /// A2 3D collision world statements. Scalars are f32 expressions; arrays
+    /// are global array names resolved by the checker.
+    PhysReset,
+    PhysAddBox {
+        cx: Expr, cy: Expr, cz: Expr,
+        hx: Expr, hy: Expr, hz: Expr,
+        q: String, qoff: Expr,
+    },
+    PhysAddSphere {
+        cx: Expr, cy: Expr, cz: Expr, r: Expr,
+    },
+    PhysAddCapsule {
+        ax: Expr, ay: Expr, az: Expr,
+        bx: Expr, by: Expr, bz: Expr,
+        r: Expr,
+    },
+    PhysHit {
+        out: String, off: Expr, index: Expr,
+    },
+    PhysRayHit {
+        out: String, off: Expr,
+    },
     M4QT {
         m: String,
         moff: Expr,
@@ -1229,6 +1251,22 @@ fn walk_call_names_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a str)) {
                 walk_call_names_expr(x2, f);
             }
         }
+        Stmt::PhysReset => {}
+        Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, qoff, .. } => {
+            for e in [cx, cy, cz, hx, hy, hz, qoff] {
+                walk_call_names_expr(e, f);
+            }
+        }
+        Stmt::PhysAddSphere { cx, cy, cz, r } => {
+            for e in [cx, cy, cz, r] { walk_call_names_expr(e, f); }
+        }
+        Stmt::PhysAddCapsule { ax, ay, az, bx, by, bz, r } => {
+            for e in [ax, ay, az, bx, by, bz, r] { walk_call_names_expr(e, f); }
+        }
+        Stmt::PhysHit { off, index, .. } => {
+            for e in [off, index] { walk_call_names_expr(e, f); }
+        }
+        Stmt::PhysRayHit { off, .. } => walk_call_names_expr(off, f),
         Stmt::Draw3DI { nv, ni, x, y, z, yaw, rgba, .. } => {
             for x2 in [nv, ni, x, y, z, yaw, rgba] {
                 walk_call_names_expr(x2, f);

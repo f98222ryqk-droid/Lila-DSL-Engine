@@ -2187,6 +2187,65 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const did: u32 = @bitCast(pop());
             render3d.qMul(did, doff, aid, aoff, bid, boff);
         },
+        // ---- A2: the 3D collision world (all through the one bridge leaf) ----
+        c.OP_PHYS_RESET => aot_bridge.lila_phys_reset(),
+        c.OP_PHYS_ADD_BOX => {
+            const qoff = pop();
+            const qid = pop();
+            const hz = pop();
+            const hy = pop();
+            const hx = pop();
+            const cz = pop();
+            const cy = pop();
+            const cx = pop();
+            aot_bridge.lila_phys_add_box(cx, cy, cz, hx, hy, hz, qid, qoff);
+        },
+        c.OP_PHYS_ADD_SPHERE => {
+            const r = pop();
+            const cz = pop();
+            const cy = pop();
+            const cx = pop();
+            aot_bridge.lila_phys_add_sphere(cx, cy, cz, r);
+        },
+        c.OP_PHYS_ADD_CAPSULE => {
+            const r = pop();
+            const bz = pop();
+            const by = pop();
+            const bx = pop();
+            const az = pop();
+            const ay = pop();
+            const ax = pop();
+            aot_bridge.lila_phys_add_capsule(ax, ay, az, bx, by, bz, r);
+        },
+        c.OP_PHYS_OVERLAP => {
+            const r = pop();
+            const cz = pop();
+            const cy = pop();
+            const cx = pop();
+            push(aot_bridge.lila_phys_overlap(cx, cy, cz, r));
+        },
+        c.OP_PHYS_HIT => {
+            const index = pop();
+            const off = pop();
+            const out_arr = pop();
+            aot_bridge.lila_phys_hit(out_arr, off, index);
+        },
+        c.OP_PHYS_RAY => {
+            const maxd = pop();
+            const dz = pop();
+            const dy = pop();
+            const dx = pop();
+            const oz = pop();
+            const oy = pop();
+            const ox = pop();
+            push(aot_bridge.lila_phys_ray(ox, oy, oz, dx, dy, dz, maxd));
+        },
+        c.OP_PHYS_RAY_HIT => {
+            const off = pop();
+            const out_arr = pop();
+            aot_bridge.lila_phys_ray_hit(out_arr, off);
+        },
+        c.OP_PHYS_STATUS => push(aot_bridge.lila_phys_status()),
         c.OP_ROTOR_MUL => {
             // stack: d_aid, doff, a_aid, aoff, b_aid, boff
             const boff = pop();
