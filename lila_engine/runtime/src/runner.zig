@@ -300,6 +300,8 @@ pub fn main(init: std.process.Init) !void {
     var corrupt_phys_sweep = false;
     var corrupt_phys_manifold = false;
     var corrupt_phys_warmstart = false;
+    var corrupt_phys_capsule_normal = false;
+    var corrupt_phys_capsule_order = false;
     var phys_body_cap: u32 = 0;
     var phys_body_cap_set = false;
     var row_probe_after_flag: bool = false;
@@ -364,6 +366,10 @@ pub fn main(init: std.process.Init) !void {
             corrupt_phys_manifold = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-phys-warmstart")) {
             corrupt_phys_warmstart = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-phys-capsule-normal")) {
+            corrupt_phys_capsule_normal = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-phys-capsule-order")) {
+            corrupt_phys_capsule_order = true;
         } else if (std.mem.eql(u8, args[i], "--phys-body-cap") and i + 1 < args.len) {
             i += 1;
             phys_body_cap = std.fmt.parseInt(u32, args[i], 10) catch 0;
@@ -765,6 +771,8 @@ pub fn main(init: std.process.Init) !void {
     phys.corrupt_sweep = corrupt_phys_sweep;
     phys.corrupt_manifold = corrupt_phys_manifold;
     phys.corrupt_warmstart = corrupt_phys_warmstart;
+    phys.corrupt_capsule_normal = corrupt_phys_capsule_normal;
+    phys.corrupt_capsule_order = corrupt_phys_capsule_order;
     if (phys_body_cap_set) {
         const got = phys.setBodyCapForRun(phys_body_cap);
         std.debug.print("DIAG: phys body capacity = {d} (--phys-body-cap)\n", .{got});
@@ -1983,7 +1991,7 @@ pub fn main(init: std.process.Init) !void {
     if (c.dead_parent_total > 0) {
         std.debug.print("DIAG: {d} spawns had a dead parent (the child was kept as a root — parent handle is not live at spawn time)\n", .{c.dead_parent_total});
     }
-    if (corrupt_phys_normal or corrupt_phys_order or corrupt_phys_restitution or corrupt_phys_sweep or corrupt_phys_manifold or corrupt_phys_warmstart) {
+    if (corrupt_phys_normal or corrupt_phys_order or corrupt_phys_restitution or corrupt_phys_sweep or corrupt_phys_manifold or corrupt_phys_warmstart or corrupt_phys_capsule_normal or corrupt_phys_capsule_order) {
         if (corrupt_phys_normal) {
             std.debug.print("SABOTAGE phys-normal {s}\n", .{if (phys.sabotage_normal_landed) "landed" else "missed"});
         }
@@ -2001,6 +2009,12 @@ pub fn main(init: std.process.Init) !void {
         }
         if (corrupt_phys_warmstart) {
             std.debug.print("SABOTAGE phys-warmstart {s}\n", .{if (phys.sabotage_warmstart_landed) "landed" else "missed"});
+        }
+        if (corrupt_phys_capsule_normal) {
+            std.debug.print("SABOTAGE phys-capsule-normal {s}\n", .{if (phys.sabotage_capsule_normal_landed) "landed" else "missed"});
+        }
+        if (corrupt_phys_capsule_order) {
+            std.debug.print("SABOTAGE phys-capsule-order {s}\n", .{if (phys.sabotage_capsule_order_landed) "landed" else "missed"});
         }
     }
     if (c.stream_drop_total == 0 and c.spawn_denied_total == 0) {

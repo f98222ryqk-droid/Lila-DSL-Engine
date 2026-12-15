@@ -443,7 +443,7 @@ the status and both counters.
 | Item | Where |
 |---|---|
 | Module | `runtime/src/phys3d.zig` |
-| Tests | `runtime/src/test_phys3d.zig` (12 A1 tests) |
+| Tests | `runtime/src/test_phys3d.zig` (12 A1 tests); `runtime/src/test_phys3d_capsules.zig` (5 A4b capsule cases) |
 | Probe entry | `runtime/src/probe_phys3d.zig` |
 | Sabotage probe | `runtime/src/probe_phys3d_bad.zig` |
 | Runner probe | `runtime/runner --phys-probe` |
@@ -490,7 +490,7 @@ id. On the pinned run the gate asserts:
 - No `capsuleCast`.
 - A1/A2/A3 history predates the A4a manifold solver; the current solver is in
   the A4a section below.
-- A4b will add capsule–capsule multi-point manifolds and the car demo.
+- A4b added capsule–capsule multi-point manifolds (section below); the car demo is planned for A5.
 - No automatic frame integration: the engine frame does not call physics;
   the cart must call `phys_step(dt)`.
 - No renderer, 2D solids layer or `moveAndSlide` changes.
@@ -523,8 +523,8 @@ in fixed construction order (cap 4); no hash-map iteration reaches any result.
 | sphere–box | closest point in the box frame (clamped local); inside sphere uses nearest face; one point on box surface | 1 |
 | sphere–capsule | closest point on capsule segment to sphere centre | 1 |
 | box–box | 15-axis SAT: 3 face axes of A, 3 face axes of B, and 9 edge cross axes; reference face is the minimum-overlap face axis (tie tolerance `1e-4` keeps the earlier A-face-first choice so nearly aligned boxes keep a stable feature). Incident face is the face axis most anti-parallel to the reference normal. The incident quad is clipped against the four reference side planes (Sutherland–Hodgman); depth = `dot(ref_face_center - p, ref_normal)`; >4 points keep the deepest 4. Cross-axis hits produce one support midpoint. | up to 4 |
-| box–capsule | deterministic fixed **32-step ternary search** of segment-to-box squared distance; box closest point normal; one point | 1 |
-| capsule–capsule | closest segment points, single point fallback in A4a | 1 (A4b full manifold) |
+| box–capsule | deterministic fixed **32-step ternary search** of segment-to-box squared distance, plus both capsule-end projections and segment/box-plane crossings (edge contacts); candidates must agree with the main box normal (`dot >= 0.95`); up to 4 deepest | up to 4 |
+| capsule–capsule | closest segment pair normal plus endpoint projections onto the other axis (`dot >= 0.95`), duplicates merged, up to 4 deepest | up to 4 |
 
 ### Solver order, iterations and constants
 
@@ -668,3 +668,106 @@ tip up `(0xAFCED9B4, 0x3F800000, 0xB075A6A7)`, head-on `vx` slots
 `0xC0400000`/`0x40400000` at frame 54, roll position
 `(0x4044177E, 0x4009DF87, 0x40900000)`, spin z `0x4135AE36`, distance
 `0x403F19A2`, stack height `0x3F9E126B`, final contact point count `112`.
+
+## A4b — full capsule–capsule manifold and capsule demos
+
+A4b remains entirely inside `runtime/src/phys3d.zig` and the existing
+`PHYS_BODY` / `PHYS_ADD_BODY` / `PHYS_ADD_CAPSULE` opcodes. **No new top-level
+opcode, selector, spec byte or state hash changed.** The solver, iteration
+counts (10 velocity, 3 position), slop (`0.005`), `POS_BETA` and restitution
+threshold (`0.25`) are unchanged from A4a.
+
+### Capsule–capsule manifold algorithm
+
+For capsules A and B (core segments `a.a-a.b` and `b.a-b.b`, radii `rA`, `rB`,
+`R = rA + rB`):
+
+1. `closestSegments` finds the closest axis pair `(pA, pB)`. If
+   `|pB - pA| > R`, there is no manifold.
+2. The main normal is `n = normalize(pB - pA)` (A→B). The main contact is
+   `pA + n * (rA - depth/2)` with `depth = R - |pB - pA|`, feature `0`.
+3. Each endpoint of A is projected onto B's segment; if its distance to B's
+   axis is `<= R`, its local normal agrees with `n` (`dot >= 0.95`) and its
+   depth is positive, it adds a contact at
+   `e + ne * (rA - depth/2)`, features `1`, `2`. Each endpoint of B is
+   projected onto A's segment the same way, features `3`, `4`.
+4. Candidates within `1e-4` of an earlier candidate merge (the earlier point
+   and its feature stay). If more than 4 remain, the shallowest points are
+   dropped one at a time (strict `<` keeps the earlier point on ties),
+   preserving deterministic order. No hash-map iteration is used.
+5. Both box–capsule and capsule–capsule generate all contact points in a
+   fixed order. Capsule–capsule order is main (feature 0), A ends (1,2), B
+   ends (3,4). Box–capsule order is exact capsule ends (1,2), segment/box
+   slab-plane crossings (3..8), then the ternary closest point (0); exact
+   end/edge points are added first so dedupe keeps them over the slightly
+   offset ternary point. Box–capsule adds each plane crossing so an
+   overhanging capsule gets the box-edge contact under its span, not only an
+   end contact.
+
+All normals are unit A→B. Every normal and contact coordinate passes through
+`canonF32`: a zero component is written as `+0.0`, never `-0.0`. Non-finite
+or near-zero candidate normals are rejected; the fallback normal is always
+unit and finite.
+
+### Degenerate capsule cases and fallback rules
+
+| Case | Rule |
+|---|---|
+| Parallel overlapping capsules | closest-segment separation gives the normal; endpoint projections of both segments give the overlap strip ends (typically 2 points: the two ends of the overlap). Both endpoints of a longer capsule beyond the other segment fail the `dot >= 0.95` guard and drop. |
+| One axis exactly perpendicular | interior closest pair gives one point at the crossing; endpoints outside `R` do not project. |
+| Segments cross in the middle (distance 0) | `pB - pA` has no direction. If `cross(dirA, dirB)` is non-zero, use its canonical unit sign (first non-zero component positive) as the normal; if the axes are parallel or coincident, use the canonical unit perpendicular to the first non-zero axis (least-aligned world reference axis). If both segments are zero-length, fall back to `(0,1,0)`. Depth is `R`; one main point at the crossing; endpoint projections whose normals disagree are dropped. |
+| Capsule resting with axis parallel to ground | box–capsule adds both capsule-end projections and box-plane edge crossings; a horizontal capsule gets two support contacts (ends, or end + box edge) instead of one end-only point. A horizontal capsule on a horizontal capsule uses the parallel overlap strip. |
+| Capsule fully inside the other's radius band / deep overlap | `depth = R - dist` stays positive; each endpoint whose projection distance is `<= R` and whose local normal is within the `0.95` dot guard adds a contact (coincident axes reuse the fallback perpendicular normal). No NaN, no zero normal, no `-0.0`; cap 4 keeping deepest. |
+| Zero-length segment (sphere-like capsule) | treated as a point segment; `segDir` returns zero and the fallback normal chain runs; `closestOnSegment` returns the endpoint. |
+
+The five degenerate cases are covered by `zig test runtime/src/test_phys3d_capsules.zig`
+in the A4b gate: parallel strips (`count=2`), perpendicular (`count=1`),
+cross-in-middle fallback (`count=1`), contained in the radius band (`count=2`)
+and box–capsule resting parallel to the ground (`count=2`). Each test asserts
+finite values, a unit normal, positive depths, no negative zero, exact point
+order/count and bit-identical repeat calls.
+
+### A4b demo, gate and pins
+
+`demo/phys3d_capsules.lila` (360 steps) uses static capsule colliders as the
+supporting capsules lying on the ground (a dynamic cylinder on another
+cylinder has zero rolling resistance, so a crossed/parallel pair would roll
+forever on any solver residual). Dynamic capsules settle on them:
+
+- body 0 (crossed upper capsule along Z over the static X capsule at
+  `(-5, 0.25, -5)`): rests at `(-5.0, 0.7450000047683716, -5.0)` with rotor
+  `(x,y,z,w) = (0.7071067690849304, 0, 0, 0.7071068286895752)` bits
+  `(0x3F3504F3, 0, 0, 0x3F3504F4)`, grounded `1`, velocity `0`.
+- body 1 (flat upper capsule along X dropped onto the parallel static capsule
+  at `(0, 0.25, 0)`): rests at
+  `(2.2786451836509514e-08, 0.7449973821640015, 0.0)` bits
+  `(0x32C3BBF0, 0x3F3EB826, 0)`, rotor
+  `(0, 0, -0.7071049213409424, 0.7071086764335632)` bits
+  `(0, 0, 0xBF3504D4, 0x3F350513)`, grounded `1`; its rest height is
+  `0.7449973821640015`.
+- body 2 (capsule overhanging the platform edge `x = 4.6`, centre `4.75`):
+  tips off the edge and lands at
+  `(5.958345413208008, 0.24499739706516266, 3.0)` bits
+  `(0x40BEAAC4, 0x3E7AE099, 0x40400000)`, rotor
+  `(-9.428064551286752e-09, 1.141104899460288e-08,
+  -0.7071049213409424, -0.707108736038208)` bits
+  `(0xB221F911, 0x32440A53, 0xBF3504D4, 0xBF350514)`, grounded `1`.
+- final `phys_step` contact point count is **5** (1 crossed + 2 flat + 2 ground
+  for the tipped capsule); final velocities are `0` / `+3.7e-9` (flat vx) /
+  `+3.0e-9` (tip vz); the frame-300 rest snapshot matches the final positions
+  within `1e-4`, proving no jitter between frames 300 and 360.
+
+`scripts/test_phys3d_capsules.sh` + `scripts/check_phys3d_capsules_sram.py`
+run the 5-case Zig suite, build interpreter/AOT C and LLVM (3/3 native fns),
+assert exact pinned bytes, determinism (same cart twice -> identical SRAM),
+byte-identical SRAM/drawq/logs across tiers, and the two sabotage teeth
+`--corrupt-phys-capsule-normal` / `--corrupt-phys-capsule-order`. Each tooth
+prints `SABOTAGE phys-capsule-normal landed` or
+`SABOTAGE phys-capsule-order landed` first, then the checker rejects the
+mutated SRAM (normal flips the contact normal; order reverses manifold points
+when count > 1). Both flags are reset by `phys_reset()` alongside the other
+sabotage flags.
+
+Existing A3/A4a demos contain no capsules, so no existing pin moved in A4b.
+No hash was re-recorded; the state gate remains 90/90 and 9/9.
+

@@ -598,7 +598,15 @@ position iterations with 0.005 slop, rotational inertia/angular velocity,
 a warm-start cache keyed by `(a id,b id,feature)`, and new `PHYS_BODY`
 selectors 5..10 (`set_ang_vel`, `get_ang_vel`, `get_rot`,
 `apply_impulse`, `apply_torque_impulse`, `set_solver`) with no new top-level
-opcode. Capsule-capsule remains a single-point fallback until A4b.
+opcode. A4b replaces the capsule-capsule single-point fallback with a
+multi-point manifold: closest segment pair normal plus endpoint projections
+onto the other axis (dot-agreement 0.95, duplicate merge, cap 4 deepest),
+canonical fallback normals for crossing/parallel/zero-length cases with no
+NaN, zero normal or `-0.0`; box-capsule also adds end and slab-plane edge
+crossing contacts so horizontal/overhanging capsules rest and tip correctly.
+Solver, iteration counts, slop and restitution threshold are unchanged. The
+capsule demo/gate pins crossed/flat/tipping rest states and 5 final contact
+points with two capsule sabotage teeth; no new opcode or hash re-record.
 See [PHYS3D.md](PHYS3D.md).
 
 - **Solids** — `buildSolids` `:824`. Scans every live entity with a solid
@@ -1174,6 +1182,7 @@ Run them from the repository root. Prerequisites:
 | 3D physics (A1/A2) | `scripts/test_phys3d.sh` | The 3D collision world: 12 Zig tests (hard cases, overflow, determinism, AABBs, 2,500 f64 random cases), the fixed-world probe checksum, the `--phys-probe` flag, and the A2 cart leg (interpreter vs AOT C bit-identical SRAM/drawq, exact hit ids/distances/normals/AABBs, ray miss, capacity refusal, bad-arg status, corruption teeth). | Z R P |
 | 3D bodies (A3) | `scripts/test_phys3d_bodies.sh` | Dynamic bodies: pinned rest heights/positions, grounded flags, final/wall contact counts, wall bounce vx, first-bounce apex; interpreter, AOT C and LLVM byte-identical SRAM/drawq; `--phys-body-cap 3` refusal; restitution/sweep corruption teeth land before rejection. | Z R P |
 | 3D spin/manifolds (A4a) | `scripts/test_phys3d_spin.sh` | Contact manifolds + rotational sequential impulse solver: pinned tipping box rotor/up axis/rest position, head-on reversal, rolling sphere spin/travel, three-box stack height, solver/API pins; determinism; interpreter/AOT C/LLVM byte-identical SRAM/drawq; `--corrupt-phys-manifold` and `--corrupt-phys-warmstart` teeth land before rejection. | Z R P |
+| 3D capsule manifolds (A4b) | `scripts/test_phys3d_capsules.sh` | Capsule–capsule multi-point manifold + 5 degenerate-case Zig tests: pinned crossed/flat/tipping capsule rest positions, rotors, rest height, grounded flags and 5 contact points; no-jitter frame-300 snapshot; determinism; interpreter/AOT C/LLVM byte-identical SRAM/drawq; `--corrupt-phys-capsule-normal` and `--corrupt-phys-capsule-order` teeth land before rejection. | Z R P |
 | State | `scripts/test_state_gate.sh` | 90 sampled state hashes (3 carts × 300 frames) and 9 snapshot hashes match the goldens. `--bless` rewrites them. | L R P |
 | UI layout | `scripts/test_ui_layout.sh` | vbox/hbox stacking, named anchors, bar fill pixels, the PPM shows sprites, bars and children, a bad anchor is rejected. | L R P |
 

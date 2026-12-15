@@ -5377,3 +5377,74 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   freshness gates rerun after commit. A4b (capsule-capsule full manifold and
   car demo) not done; no new top-level opcode or hash re-record.
 
+## A4b — full capsule–capsule manifold and capsule demos (2026-12-15)
+
+- `runtime/src/phys3d.zig`: replaced the single-point capsule–capsule
+  fallback. Closest segment pair gives the A→B unit normal and main contact
+  (feature 0); each endpoint of A projected onto B's segment adds a contact
+  when within `R` and its local normal agrees (`dot >= 0.95`), features 1,2;
+  each endpoint of B projected onto A adds features 3,4 (same guard). Points
+  within `1e-4` merge keeping the earlier candidate; more than 4 keeps the
+  deepest 4 in fixed order. No hash-map iteration reaches any result.
+- Degenerate fallbacks: crossing-in-middle (distance 0) uses canonical unit
+  `cross(axisA,axisB)` (first non-zero component positive); parallel/coincident
+  axes use canonical perpendicular to first non-zero axis via least-aligned
+  world reference; zero-length segments fall back to `+Y`. Every normal and
+  contact coordinate canonicalizes zero to `+0.0` (no `-0.0`), rejects
+  non-finite/near-zero normals, never returns a zero normal or NaN.
+- Box–capsule also extended for the required ground-parallel capsule case and
+  the platform-edge tip demo: exact capsule-end projections (features 1,2),
+  segment/box slab-plane crossings (features 3..8), then ternary closest point
+  (feature 0), same 0.95 normal guard, duplicate merge and 4-point cap. Exact
+  ends are added before the ternary point so flat capsules keep symmetric
+  support points.
+- Solver, iteration counts (10 velocity, 3 split-impulse position), slop
+  `0.005`, `POS_BETA = 1.0` and restitution threshold `0.25` are unchanged.
+  No new opcode/selector, no state hash re-record. Runner flags
+  `--corrupt-phys-capsule-normal` / `--corrupt-phys-capsule-order` set landed
+  flags (`SABOTAGE phys-capsule-normal landed` /
+  `SABOTAGE phys-capsule-order landed`); normal flips the contact normal;
+  order reverses points when count > 1; both reset in `phys_reset()`.
+- Tests: new `runtime/src/test_phys3d_capsules.zig` (5 standalone Zig tests,
+  kept separate so A1's `test_phys3d.zig` stays 12/12): parallel strips
+  `count=2`, exact perpendicular `count=1`, cross-in-middle fallback
+  `count=1`, contained in radius band `count=2`, box–capsule resting parallel
+  to ground `count=2`. Each asserts finite values, unit normal, positive
+  depths, no negative zero, exact counts/positions/features and bit-identical
+  repeat calls. Public test hooks `capsuleCapsuleManifoldForTest` /
+  `boxCapsuleManifoldForTest` expose only the manifold fields.
+- Demo `demo/phys3d_capsules.lila` (360 frames) + gate
+  `scripts/test_phys3d_capsules.sh` + `scripts/check_phys3d_capsules_sram.py`:
+  static capsule colliders lie on the ground (a dynamic cylinder on another
+  cylinder has zero rolling resistance, so a crossed/parallel pair would roll
+  forever on any solver residual); dynamic capsules settle on them. Pins:
+  crossed upper body0 rest `(-5.0, 0.7450000047683716, -5.0)`, rotor bits
+  `(0x3F3504F3, 0, 0, 0x3F3504F4)`, grounded 1, vel 0; flat upper body1 rest
+  `(2.2786451836509514e-08, 0.7449973821640015, 0.0)` bits
+  `(0x32C3BBF0, 0x3F3EB826, 0)`, rotor bits
+  `(0, 0, 0xBF3504D4, 0x3F350513)`, grounded 1, vx `0x31800000` (3.725e-9);
+  platform-edge capsule body2 rest `(5.958345413208008, 0.24499739706516266,
+  3.0)` bits `(0x40BEAAC4, 0x3E7AE099, 0x40400000)`, rotor bits
+  `(0xB221F911, 0x32440A53, 0xBF3504D4, 0xBF350514)`, grounded 1, vz
+  `0x314F8632` (3.020e-9); final contact point count 5; frame-300 snapshot
+  positions match final within 1e-4. Interpreter/AOT C/LLVM SRAM/drawq/logs
+  byte-identical; determinism same-cart-twice identical SRAM; teeth
+  `--corrupt-phys-capsule-normal` (fails slot1 crossed rest y
+  `0xc2dcb96c`) and `--corrupt-phys-capsule-order` (fails slot8 flat rest x
+  `0xb24fa273`) print landed first then checker rejects.
+- Added cart/gate to `run_diff.sh`, `test_wasm_diff.sh`, `verify.sh`.
+  Existing A3/A4a pins did not move (no capsules in those demos). Added
+  capsule manifold/reset fallback/demo sections to `docs/PHYS3D.md`; updated
+  `STATE.md`, `docs/ENGINE_MAP.md`.
+- Proof run: `cargo test --release` 383 lib + 195 bin = 578 passed, 0 failed,
+  2 ignored; `test_state_gate.sh` 90/90 + 9/9; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `test_phys3d.sh` PASS (12 tests);
+  `test_phys3d_bodies.sh` PASS; `test_phys3d_spin.sh` PASS;
+  `test_phys3d_capsules.sh` PASS (5 capsule cases, interp+AOT C+LLVM,
+  determinism, 2 teeth); `run_diff.sh --all` PASS 35 FAIL 0;
+  `test_wasm_diff.sh` ALL GREEN (20 checks, 10 carts, 300 no-input samples;
+  `phys3d_capsules` 30/30 end `0xB2E4C793B0A6D118`). Rebuilt
+  `runtime/runner`, `web/lila.wasm`, `runtime/wasm.wasm`; freshness gates
+  rerun after commit. A5 (car demo) not done; no new top-level opcode or hash
+  re-record.
+

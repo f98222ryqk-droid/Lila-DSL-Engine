@@ -2228,3 +2228,50 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   count 5, apex y `0x3F9FB732`, final contact count 40. A4b (capsule-capsule
   full manifold + car demo) remains not done.
 
+## A4b — full capsule–capsule manifold and capsule demos (2026-12-15)
+
+- `runtime/src/phys3d.zig`: replaced the single-point capsule–capsule
+  fallback. The manifold finds the closest segment pair, uses its separation
+  as the A→B unit normal, and adds up to four endpoint projections onto the
+  other axis. Candidates with local normal `dot < 0.95` are dropped; duplicates
+  within `1e-4` merge; more than four keeps the deepest four in fixed order.
+  Fallback normal rules cover crossing-in-middle (canonical unit cross of the
+  axes, positive first non-zero component), parallel/coincident axes
+  (canonical perpendicular to the first non-zero axis), and zero-length
+  segments (`+Y`). Normals and contact positions canonicalize zero to `+0.0`
+  (no `-0.0`), no NaN, never a zero normal.
+- Box–capsule gained capsule-end projections and segment/box-plane crossing
+  candidates (fixed features `0..8`, up to 4) so a capsule resting with its
+  axis parallel to the ground gets two support contacts and a capsule
+  overhanging a box edge gets the edge contact under its span. It uses the
+  same 0.95 normal-agreement and duplicate/cap rules.
+- Solver, iteration counts (10 velocity, 3 split-impulse position), slop
+  `0.005`, `POS_BETA = 1.0` and restitution threshold `0.25` are unchanged.
+  New sabotage flags `--corrupt-phys-capsule-normal` and
+  `--corrupt-phys-capsule-order` (flip normal / reverse points when count > 1)
+  print `SABOTAGE phys-capsule-normal landed` /
+  `SABOTAGE phys-capsule-order landed`; reset clears them. No new top-level
+  opcode or selector, no state hash re-record.
+- `zig test runtime/src/test_phys3d_capsules.zig`: 5 capsule manifold tests — parallel
+  strips (2 points), exact perpendicular (1), cross-in-middle fallback (1),
+  contained in radius band (2), box–capsule resting parallel to ground (2);
+  each checks finite values, unit normal, positive depth, no negative zero,
+  exact counts/features and bit-identical repeat calls.
+- Demo `demo/phys3d_capsules.lila` + gate `scripts/test_phys3d_capsules.sh` +
+  `scripts/check_phys3d_capsules_sram.py`: static capsule colliders lie on
+  the ground (dynamic cylinder-on-cylinder has zero rolling resistance); the
+  dynamic upper capsules settle without jitter. Crossed capsule rests at
+  `(-5.0, 0.7450000047683716, -5.0)`, rotor bits
+  `(0x3F3504F3, 0, 0, 0x3F3504F4)`, grounded 1; flat capsule rests at
+  `(2.2786451836509514e-08, 0.7449973821640015, 0.0)`, rotor bits
+  `(0, 0, 0xBF3504D4, 0x3F350513)`, grounded 1 (rest height
+  `0.7449973821640015`); platform-edge capsule lands at
+  `(5.958345413208008, 0.24499739706516266, 3.0)`, rotor bits
+  `(0xB221F911, 0x32440A53, 0xBF3504D4, 0xBF350514)`, grounded 1. Final contact
+  count 5; velocities 0 / `+3.7e-9` (flat vx) / `+3.0e-9` (tip vz); frame-300
+  snapshot matches final within `1e-4`.
+  Interpreter/AOT C/LLVM SRAM/drawq/logs byte-identical, determinism, and
+  both capsule teeth land then are rejected by the checker.
+- Existing A3/A4a demos contain no capsules, so no existing pin moved.
+  A5 (car demo) remains not done.
+

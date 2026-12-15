@@ -80,6 +80,10 @@ echo "  phys3d_bodies ok (pinned rest/apex/contacts, interp+AOT C+LLVM, cap, 2 t
 ZIG="$ZIG" bash scripts/test_phys3d_spin.sh >/tmp/phys3d_spin_verify.log 2>&1 \
   || { tail -20 /tmp/phys3d_spin_verify.log; die "3D rotation/manifold gate"; }
 echo "  phys3d_spin ok (pinned tip/head-on/rolling/stack, determinism, interp+AOT C+LLVM, 2 teeth)"
+# A4b: capsule-capsule multi-point manifolds (crossed/flat/tipping)
+ZIG="$ZIG" bash scripts/test_phys3d_capsules.sh >/tmp/phys3d_capsules_verify.log 2>&1 \
+  || { tail -20 /tmp/phys3d_capsules_verify.log; die "3D capsule manifold gate"; }
+echo "  phys3d_capsules ok (5 capsule suite cases, pinned crossed/flat/tip rest, determinism, interp+AOT C+LLVM, 2 teeth)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )

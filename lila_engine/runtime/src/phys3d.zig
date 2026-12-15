@@ -180,6 +180,8 @@ pub fn reset() void {
     sabotage_sweep_landed = false;
     sabotage_manifold_landed = false;
     sabotage_warmstart_landed = false;
+    sabotage_capsule_normal_landed = false;
+    sabotage_capsule_order_landed = false;
     prev_cache_n = 0;
     next_cache_n = 0;
     n_manifolds = 0;
@@ -1068,10 +1070,14 @@ pub var corrupt_restitution: bool = false;
 pub var corrupt_sweep: bool = false;
 pub var corrupt_manifold: bool = false;
 pub var corrupt_warmstart: bool = false;
+pub var corrupt_capsule_normal: bool = false;
+pub var corrupt_capsule_order: bool = false;
 pub var sabotage_restitution_landed: bool = false;
 pub var sabotage_sweep_landed: bool = false;
 pub var sabotage_manifold_landed: bool = false;
 pub var sabotage_warmstart_landed: bool = false;
+pub var sabotage_capsule_normal_landed: bool = false;
+pub var sabotage_capsule_order_landed: bool = false;
 
 pub fn clearBodyCaches() void {
     prev_cache_n = 0;
@@ -1420,6 +1426,123 @@ fn rawOne(normal: Vec3, pos: Vec3, depth: f32, feature: u32) RawManifold {
     return raw;
 }
 
+// --- A4b multi-point capsule manifold helpers ------------------------------
+
+const RAW_DUP_EPS2: f32 = 1e-8;
+const CAPSULE_ENDPOINT_DOT_MIN: f32 = 0.95;
+
+const RawCandidate = struct {
+    pos: Vec3,
+    depth: f32,
+    feature: u32,
+};
+
+fn canonF32(v: f32) f32 {
+    @setFloatMode(.strict);
+    if (v == 0.0) return 0.0;
+    return v;
+}
+
+fn canonVec3(v: Vec3) Vec3 {
+    @setFloatMode(.strict);
+    return vec3(canonF32(v.x), canonF32(v.y), canonF32(v.z));
+}
+
+fn rawEmpty() RawManifold {
+    return RawManifold{ .normal = vec3(0.0, 1.0, 0.0), .count = 0, .points = undefined };
+}
+
+fn unitPreserve(v: Vec3, fallback: Vec3) Vec3 {
+    @setFloatMode(.strict);
+    const l2 = dot3(v, v);
+    if (!(l2 > 1e-24) or !std.math.isFinite(l2)) return canonVec3(fallback);
+    const inv = 1.0 / @sqrt(l2);
+    const u = canonVec3(mul3(v, inv));
+    if (!std.math.isFinite(u.x) or !std.math.isFinite(u.y) or !std.math.isFinite(u.z)) return canonVec3(fallback);
+    return u;
+}
+
+fn canonicalSignUnit(v: Vec3, fallback: Vec3) Vec3 {
+    @setFloatMode(.strict);
+    var u = unitPreserve(v, fallback);
+    if (u.x < 0.0 or (u.x == 0.0 and (u.y < 0.0 or (u.y == 0.0 and u.z < 0.0)))) {
+        u = canonVec3(neg3(u));
+    }
+    return u;
+}
+
+fn segDir(s: Shape) Vec3 {
+    @setFloatMode(.strict);
+    const d = sub3(s.b, s.a);
+    const l2 = dot3(d, d);
+    if (!(l2 > 1e-12)) return zero3();
+    return mul3(d, 1.0 / @sqrt(l2));
+}
+
+fn perpDecider(axis: Vec3, fallback: Vec3) Vec3 {
+    @setFloatMode(.strict);
+    const ax = @abs(axis.x);
+    const ay = @abs(axis.y);
+    const az = @abs(axis.z);
+    var ref = vec3(1.0, 0.0, 0.0);
+    if (ax <= ay and ax <= az) ref = vec3(1.0, 0.0, 0.0)
+    else if (ay <= az) ref = vec3(0.0, 1.0, 0.0)
+    else ref = vec3(0.0, 0.0, 1.0);
+    const c3 = cross3(axis, ref);
+    if (!(dot3(c3, c3) > 1e-12)) return canonVec3(fallback);
+    return canonicalSignUnit(c3, fallback);
+}
+
+fn addRawCandidate(list: *[10]RawCandidate, cand_n: *u32, pos: Vec3, depth: f32, feature: u32) void {
+    @setFloatMode(.strict);
+    if (!(depth > 0.0) or !std.math.isFinite(depth)) return;
+    const p = canonVec3(pos);
+    if (!std.math.isFinite(p.x) or !std.math.isFinite(p.y) or !std.math.isFinite(p.z)) return;
+    var i: u32 = 0;
+    while (i < cand_n.*) : (i += 1) {
+        const dv = sub3(p, list[i].pos);
+        if (dot3(dv, dv) <= RAW_DUP_EPS2) return;
+    }
+    if (cand_n.* >= 10) return;
+    list[cand_n.*] = .{ .pos = p, .depth = depth, .feature = feature };
+    cand_n.* += 1;
+}
+
+fn finishRawManifold(normal_in: Vec3, list: *[10]RawCandidate, count_in: u32) RawManifold {
+    @setFloatMode(.strict);
+    var raw = RawManifold{ .normal = canonVec3(normal_in), .count = 0, .points = undefined };
+    var cn = count_in;
+    while (cn > 4) {
+        var mi: u32 = 0;
+        var md = list[0].depth;
+        var i: u32 = 1;
+        while (i < cn) : (i += 1) {
+            if (list[i].depth < md) { md = list[i].depth; mi = i; }
+        }
+        var j: u32 = mi;
+        while (j + 1 < cn) : (j += 1) list[j] = list[j + 1];
+        cn -= 1;
+    }
+    var i: u32 = 0;
+    while (i < cn) : (i += 1) {
+        raw.points[i] = .{ .pos = list[i].pos, .depth = list[i].depth, .feature = list[i].feature };
+    }
+    raw.count = cn;
+    return raw;
+}
+
+fn capsuleCapsuleNormal(a: Shape, b: Shape, dv: Vec3, d2: f32) Vec3 {
+    @setFloatMode(.strict);
+    if (d2 > 1e-12) return unitPreserve(dv, vec3(0.0, 1.0, 0.0));
+    const da = segDir(a);
+    const db = segDir(b);
+    const c3 = cross3(da, db);
+    if (dot3(c3, c3) > 1e-12) return canonicalSignUnit(c3, vec3(0.0, 1.0, 0.0));
+    if (dot3(da, da) > 0.5) return perpDecider(da, vec3(0.0, 1.0, 0.0));
+    if (dot3(db, db) > 0.5) return perpDecider(db, vec3(0.0, 1.0, 0.0));
+    return vec3(0.0, 1.0, 0.0);
+}
+
 const SphereBoxHit = struct {
     box_to_sphere: Vec3,
     pos: Vec3,
@@ -1706,6 +1829,48 @@ fn pointBoxDist2(p: Vec3, box: Shape) f32 {
     return dx * dx + dy * dy + dz * dz;
 }
 
+const BoxCapPointHit = struct {
+    normal: Vec3, // box -> capsule
+    pos: Vec3,
+    depth: f32,
+};
+
+fn boxCapsulePointHit(box: Shape, p: Vec3, radius: f32) ?BoxCapPointHit {
+    @setFloatMode(.strict);
+    const local = m3MulVec(box.mt3, sub3(p, box.center));
+    const cx = clampf(local.x, -box.half.x, box.half.x);
+    const cy = clampf(local.y, -box.half.y, box.half.y);
+    const cz = clampf(local.z, -box.half.z, box.half.z);
+    const dx = local.x - cx;
+    const dy = local.y - cy;
+    const dz = local.z - cz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > 0.0) {
+        const dist = @sqrt(d2);
+        if (dist > radius) return null;
+        const depth = radius - dist;
+        if (!(depth > 0.0)) return null;
+        const ln = vec3(dx / dist, dy / dist, dz / dist);
+        const nw = canonVec3(m3MulVec(box.m3, ln));
+        const pos = canonVec3(add3(p, mul3(nw, -(radius - depth * 0.5))));
+        return .{ .normal = nw, .pos = pos, .depth = depth };
+    }
+    var face_d = box.half.x - @abs(local.x);
+    var axis: u32 = 0;
+    var sign: f32 = if (local.x >= 0.0) 1.0 else -1.0;
+    const fy = box.half.y - @abs(local.y);
+    if (fy < face_d) { face_d = fy; axis = 1; sign = if (local.y >= 0.0) 1.0 else -1.0; }
+    const fz = box.half.z - @abs(local.z);
+    if (fz < face_d) { face_d = fz; axis = 2; sign = if (local.z >= 0.0) 1.0 else -1.0; }
+    var ln = zero3();
+    if (axis == 0) ln.x = sign else if (axis == 1) ln.y = sign else ln.z = sign;
+    var pl = local;
+    if (axis == 0) pl.x = sign * box.half.x else if (axis == 1) pl.y = sign * box.half.y else pl.z = sign * box.half.z;
+    const nw = canonVec3(m3MulVec(box.m3, ln));
+    const pw = canonVec3(add3(box.center, m3MulVec(box.m3, pl)));
+    return .{ .normal = nw, .pos = pw, .depth = face_d + radius };
+}
+
 fn boxCapsuleRaw(box: Shape, cap: Shape) RawManifold {
     @setFloatMode(.strict);
     const ab = sub3(cap.b, cap.a);
@@ -1721,59 +1886,151 @@ fn boxCapsuleRaw(box: Shape, cap: Shape) RawManifold {
     }
     const t = (lo + hi) * 0.5;
     const p = add3(cap.a, mul3(ab, t));
-    const local = m3MulVec(box.mt3, sub3(p, box.center));
-    const cx = clampf(local.x, -box.half.x, box.half.x);
-    const cy = clampf(local.y, -box.half.y, box.half.y);
-    const cz = clampf(local.z, -box.half.z, box.half.z);
-    const dx = local.x - cx;
-    const dy = local.y - cy;
-    const dz = local.z - cz;
-    const d2 = dx * dx + dy * dy + dz * dz;
-    if (d2 > 0.0) {
-        const dist = @sqrt(d2);
-        if (dist > cap.radius) return RawManifold{ .normal = vec3(0.0, 1.0, 0.0), .count = 0, .points = undefined };
-        const ln = vec3(dx / dist, dy / dist, dz / dist);
-        const nw = m3MulVec(box.m3, ln); // box -> capsule
-        const depth = cap.radius - dist;
-        const pos = add3(p, mul3(nw, -(cap.radius - depth * 0.5)));
-        return rawOne(nw, pos, depth, 0);
+    var cands: [10]RawCandidate = undefined;
+    var cand_n: u32 = 0;
+    const main_hit = boxCapsulePointHit(box, p, cap.radius);
+    var normal = vec3(0.0, 1.0, 0.0);
+    var have_normal = false;
+    if (main_hit) |h| {
+        normal = h.normal;
+        have_normal = true;
     }
-    var face_d = box.half.x - @abs(local.x);
-    var axis: u32 = 0;
-    var sign: f32 = if (local.x >= 0.0) 1.0 else -1.0;
-    const fy = box.half.y - @abs(local.y);
-    if (fy < face_d) { face_d = fy; axis = 1; sign = if (local.y >= 0.0) 1.0 else -1.0; }
-    const fz = box.half.z - @abs(local.z);
-    if (fz < face_d) { face_d = fz; axis = 2; sign = if (local.z >= 0.0) 1.0 else -1.0; }
-    var ln = zero3();
-    if (axis == 0) ln.x = sign else if (axis == 1) ln.y = sign else ln.z = sign;
-    var pl = local;
-    if (axis == 0) pl.x = sign * box.half.x else if (axis == 1) pl.y = sign * box.half.y else pl.z = sign * box.half.z;
-    const nw = m3MulVec(box.m3, ln);
-    const pw = add3(box.center, m3MulVec(box.m3, pl));
-    return rawOne(nw, pw, face_d + cap.radius, 0);
+    // Exact endpoint projections come first so a flat capsule's two support
+    // points are the exact segment ends (the ternary main point can differ
+    // from an end by a a few last bits and break left/right symmetry).
+    const ends = [2]Vec3{ cap.a, cap.b };
+    var ei: u32 = 0;
+    while (ei < 2) : (ei += 1) {
+        const h = boxCapsulePointHit(box, ends[ei], cap.radius) orelse continue;
+        if (have_normal) {
+            if (dot3(h.normal, normal) < CAPSULE_ENDPOINT_DOT_MIN) continue;
+        } else {
+            normal = h.normal;
+            have_normal = true;
+        }
+        addRawCandidate(&cands, &cand_n, h.pos, h.depth, 1 + ei);
+    }
+    // Segment/box-plane crossings: where the capsule segment crosses a box
+    // slab boundary (for example, a horizontal capsule overhanging a box
+    // edge), add the contact projected there. Without this a flat capsule
+    // gets contacts only at its ends and misses the box edge under its span.
+    const la = m3MulVec(box.mt3, sub3(cap.a, box.center));
+    const lb = m3MulVec(box.mt3, sub3(cap.b, box.center));
+    var axis_i: u32 = 0;
+    while (axis_i < 3) : (axis_i += 1) {
+        const al: f32 = if (axis_i == 0) la.x else if (axis_i == 1) la.y else la.z;
+        const bl: f32 = if (axis_i == 0) lb.x else if (axis_i == 1) lb.y else lb.z;
+        const den = bl - al;
+        if (@abs(den) > 1e-9) {
+            const hl = halfAt(box.half, axis_i);
+            var si: u32 = 0;
+            while (si < 2) : (si += 1) {
+                const plane: f32 = if (si == 0) -hl else hl;
+                const tc = (plane - al) / den;
+                if (tc > 0.0 and tc < 1.0) {
+                    const pc = add3(cap.a, mul3(ab, tc));
+                    if (boxCapsulePointHit(box, pc, cap.radius)) |h| {
+                        if (have_normal) {
+                            if (dot3(h.normal, normal) < CAPSULE_ENDPOINT_DOT_MIN) continue;
+                        } else {
+                            normal = h.normal;
+                            have_normal = true;
+                        }
+                        addRawCandidate(&cands, &cand_n, h.pos, h.depth, 3 + axis_i * 2 + si);
+                    }
+                }
+            }
+        }
+    }
+    // Main closest point is last: exact endpoint/edge candidates win dedupe.
+    if (main_hit) |h| addRawCandidate(&cands, &cand_n, h.pos, h.depth, 0);
+    if (cand_n == 0) return rawEmpty();
+    return finishRawManifold(normal, &cands, cand_n);
 }
 
 fn capsuleBoxRaw(a: Shape, b: Shape) RawManifold {
     var r = boxCapsuleRaw(b, a);
-    if (r.count > 0) r.normal = neg3(r.normal);
+    if (r.count > 0) r.normal = canonVec3(neg3(r.normal));
     return r;
 }
 
 fn capsuleCapsuleRaw(a: Shape, b: Shape) RawManifold {
-    // A4b adds the capsule-capsule manifold; A4a keeps one deterministic point.
+    // A4b: closest segment pair plus endpoint projections onto the other
+    // axis. All candidates share one A -> B normal; endpoint normals that
+    // deviate from it by more than the threshold are corner noise and drop.
     @setFloatMode(.strict);
     const sp = closestSegments(a.a, a.b, b.a, b.b);
     const dv = sub3(sp.p2, sp.p1);
     const sum = a.radius + b.radius;
     const d2 = dot3(dv, dv);
+    if (d2 > sum * sum) return rawEmpty();
     const dist = @sqrt(d2);
-    if (dist > sum) return RawManifold{ .normal = vec3(0.0, 1.0, 0.0), .count = 0, .points = undefined };
-    var n = vec3(0.0, 1.0, 0.0);
-    if (dist > 0.0) n = mul3(dv, 1.0 / dist); // A -> B
-    const depth = sum - dist;
-    const pos = add3(sp.p1, mul3(n, a.radius - depth * 0.5));
-    return rawOne(n, pos, depth, 0);
+    const n = capsuleCapsuleNormal(a, b, dv, d2); // A -> B, unit, no -0
+    var cands: [10]RawCandidate = undefined;
+    var cand_n: u32 = 0;
+    const main_depth = sum - dist;
+    if (main_depth > 0.0) {
+        const main_pos = add3(sp.p1, mul3(n, a.radius - main_depth * 0.5));
+        addRawCandidate(&cands, &cand_n, main_pos, main_depth, 0);
+    }
+    // Endpoint spheres of A projected onto B's segment (A -> B normal).
+    const a_ends = [2]Vec3{ a.a, a.b };
+    var ai: u32 = 0;
+    while (ai < 2) : (ai += 1) {
+        const e = a_ends[ai];
+        const q = closestOnSegment(e, b.a, b.b);
+        const dvec = sub3(q, e);
+        const dd2 = dot3(dvec, dvec);
+        if (dd2 > sum * sum) continue;
+        var ne = n;
+        var de = sum;
+        if (dd2 > 1e-12) {
+            const dl = @sqrt(dd2);
+            ne = unitPreserve(dvec, n);
+            de = sum - dl;
+        }
+        if (!(de > 0.0) or dot3(ne, n) < CAPSULE_ENDPOINT_DOT_MIN) continue;
+        const pos = add3(e, mul3(ne, a.radius - de * 0.5));
+        addRawCandidate(&cands, &cand_n, pos, de, 1 + ai);
+    }
+    // Endpoint spheres of B projected onto A's segment (A -> B normal).
+    const b_ends = [2]Vec3{ b.a, b.b };
+    var bi: u32 = 0;
+    while (bi < 2) : (bi += 1) {
+        const e = b_ends[bi];
+        const q = closestOnSegment(e, a.a, a.b);
+        const dvec = sub3(e, q);
+        const dd2 = dot3(dvec, dvec);
+        if (dd2 > sum * sum) continue;
+        var ne = n;
+        var de = sum;
+        if (dd2 > 1e-12) {
+            const dl = @sqrt(dd2);
+            ne = unitPreserve(dvec, n);
+            de = sum - dl;
+        }
+        if (!(de > 0.0) or dot3(ne, n) < CAPSULE_ENDPOINT_DOT_MIN) continue;
+        const pos = add3(q, mul3(ne, a.radius - de * 0.5));
+        addRawCandidate(&cands, &cand_n, pos, de, 3 + bi);
+    }
+    if (cand_n == 0) return rawEmpty();
+    var raw = finishRawManifold(n, &cands, cand_n);
+    if (corrupt_capsule_normal) {
+        sabotage_capsule_normal_landed = true;
+        raw.normal = canonVec3(neg3(raw.normal));
+    }
+    if (corrupt_capsule_order and raw.count > 1) {
+        sabotage_capsule_order_landed = true;
+        var l: u32 = 0;
+        var r: u32 = raw.count - 1;
+        while (l < r) : (l += 1) {
+            const tmp = raw.points[l];
+            raw.points[l] = raw.points[r];
+            raw.points[r] = tmp;
+            r -= 1;
+        }
+    }
+    return raw;
 }
 
 fn rawManifoldForPair(a: Shape, b: Shape) RawManifold {
@@ -2565,4 +2822,81 @@ pub fn runProbe() void {
     mix.u64v(&checksum, @intFromBool(short != null));
 
     std.debug.print("PHYS checksum=0x{X:0>16}\n", .{checksum});
+}
+
+// ------------------------- A4b manifold test hooks -------------------------
+
+pub const TestManifold = struct {
+    normal: Vec3,
+    count: u32,
+    pos: [4]Vec3,
+    depth: [4]f32,
+    feature: [4]u32,
+};
+
+const TEST_I3: [9]f32 = .{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
+
+fn packTestManifold(raw: RawManifold) TestManifold {
+    var out = TestManifold{
+        .normal = raw.normal,
+        .count = raw.count,
+        .pos = .{ zero3(), zero3(), zero3(), zero3() },
+        .depth = .{ 0.0, 0.0, 0.0, 0.0 },
+        .feature = .{ 0, 0, 0, 0 },
+    };
+    var i: u32 = 0;
+    while (i < raw.count and i < 4) : (i += 1) {
+        out.pos[i] = raw.points[i].pos;
+        out.depth[i] = raw.points[i].depth;
+        out.feature[i] = raw.points[i].feature;
+    }
+    return out;
+}
+
+pub fn capsuleCapsuleManifoldForTest(a0: Vec3, a1: Vec3, r_a: f32, b0: Vec3, b1: Vec3, r_b: f32) TestManifold {
+    const sa = Shape{
+        .tag = .capsule,
+        .center = mul3(add3(a0, a1), 0.5),
+        .half = zero3(),
+        .radius = r_a,
+        .a = a0,
+        .b = a1,
+        .m3 = TEST_I3,
+        .mt3 = TEST_I3,
+    };
+    const sb = Shape{
+        .tag = .capsule,
+        .center = mul3(add3(b0, b1), 0.5),
+        .half = zero3(),
+        .radius = r_b,
+        .a = b0,
+        .b = b1,
+        .m3 = TEST_I3,
+        .mt3 = TEST_I3,
+    };
+    return packTestManifold(capsuleCapsuleRaw(sa, sb));
+}
+
+pub fn boxCapsuleManifoldForTest(center: Vec3, half: Vec3, a: Vec3, b: Vec3, radius: f32) TestManifold {
+    const box = Shape{
+        .tag = .box,
+        .center = center,
+        .half = half,
+        .radius = 0.0,
+        .a = zero3(),
+        .b = zero3(),
+        .m3 = TEST_I3,
+        .mt3 = TEST_I3,
+    };
+    const cap = Shape{
+        .tag = .capsule,
+        .center = mul3(add3(a, b), 0.5),
+        .half = zero3(),
+        .radius = radius,
+        .a = a,
+        .b = b,
+        .m3 = TEST_I3,
+        .mt3 = TEST_I3,
+    };
+    return packTestManifold(boxCapsuleRaw(box, cap));
 }

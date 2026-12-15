@@ -1,0 +1,147 @@
+// demo/phys3d_capsules.lila — A4b: multi-point capsule–capsule manifolds.
+//
+// Static world:
+//   collider 0: ground box, top at y=0, x/z in [-10,10]
+//   collider 1: platform box, top at y=1.0, x [3.8,4.6], z [2.2,3.8]
+//   collider 2: support capsule on the ground at (-5,-5), axis X, r=0.25
+//   collider 3: support capsule on the ground at (0,0), axis X, r=0.25
+// The support capsules are static colliders: a dynamic cylinder on another
+// cylinder has no rolling resistance, so a crossed pair would roll forever on
+// any solver residual. Dynamic capsules settle on them across the full
+// capsule–capsule manifold.
+//
+// Bodies (ids in add order):
+//   0 crossed upper capsule: lies along Z and drops across collider 2.
+//   1 flat upper capsule: lies along X and drops flat onto collider 3.
+//   2 tipping capsule: lies along X near the platform's right edge at
+//       (4.75, 3.0); its centre is beyond the edge, so it tips off and lands.
+//
+// SRAM slots:
+//   0..6   body 0 final pos, rotor (x,y,z,w)
+//   7      body 0 grounded
+//   8..14  body 1 final pos, rotor
+//   15     body 1 grounded
+//   16..22 body 2 final pos, rotor
+//   23     body 2 grounded
+//   24     final contact point count (phys_step return)
+//   25     final frame (360)
+//   26..34 final linear velocities of bodies 0,1,2
+//   35..43 frame-300 snapshot positions of bodies 0,1,2
+//   44     snapshot frame (300)
+
+game { title: "PHYS3D-CAPSULES"  width: 320  height: 240  wrap: false }
+
+render #scene {
+  prim glow marker (64);
+}
+
+global {
+  arr fixed[64] raw
+  arr f32[16] fp
+  arr fixed[16] rots
+  frame: u16 = 0
+  marker_x: fixed = 160.0
+  marker_y: fixed = 120.0
+}
+
+fn init() {
+  quat_aa(rots, 0, 0.0, 0.0, 0.0, ang(0));
+  phys_reset();
+  phys_gravity(0.0f, -9.8f, 0.0f);
+
+  phys_add_box(0.0f, -0.5f, 0.0f, 10.0f, 0.5f, 10.0f, rots, 0);
+  phys_add_box(4.2f, 0.5f, 3.0f, 0.4f, 0.5f, 0.8f, rots, 0);
+  phys_add_capsule(-5.5f, 0.25f, -5.0f, -4.5f, 0.25f, -5.0f, 0.25f);
+  phys_add_capsule(-0.5f, 0.25f, 0.0f, 0.5f, 0.25f, 0.0f, 0.25f);
+
+  // 0: crossed upper capsule along Z over static support at (-5,-5)
+  let b0 = phys_add_body(-5.0f, 1.0f, -5.5f, -5.0f, 1.0f, -4.5f, 0.25f, 1.0f, 0.0f, 0.8f);
+  // 1: flat upper capsule along X over static support at (0,0)
+  let b1 = phys_add_body(-0.5f, 1.0f, 0.0f, 0.5f, 1.0f, 0.0f, 0.25f, 1.0f, 0.0f, 0.8f);
+  // 2: capsule overhanging the platform's right edge x=4.6
+  let b2 = phys_add_body(4.25f, 1.30f, 3.0f, 5.25f, 1.30f, 3.0f, 0.25f, 1.0f, 0.0f, 0.8f);
+
+  save(60, b2);
+}
+
+fn update() {
+  frame += 1;
+  let c = phys_step(0.016666668f);
+  save(24, c);
+  save(25, frame);
+
+  // body 0: crossed upper capsule
+  phys_get_body_pos(0, raw, 0);
+  get_rot(0, raw, 3);
+  save(0, raw[0]);
+  save(1, raw[1]);
+  save(2, raw[2]);
+  save(3, raw[3]);
+  save(4, raw[4]);
+  save(5, raw[5]);
+  save(6, raw[6]);
+  save(7, phys_body_grounded(0));
+
+  // body 1: flat upper capsule
+  phys_get_body_pos(1, raw, 8);
+  get_rot(1, raw, 11);
+  save(8, raw[8]);
+  save(9, raw[9]);
+  save(10, raw[10]);
+  save(11, raw[11]);
+  save(12, raw[12]);
+  save(13, raw[13]);
+  save(14, raw[14]);
+  save(15, phys_body_grounded(1));
+
+  // body 2: tipping capsule
+  phys_get_body_pos(2, raw, 16);
+  get_rot(2, raw, 19);
+  save(16, raw[16]);
+  save(17, raw[17]);
+  save(18, raw[18]);
+  save(19, raw[19]);
+  save(20, raw[20]);
+  save(21, raw[21]);
+  save(22, raw[22]);
+  save(23, phys_body_grounded(2));
+
+  // final linear velocities
+  phys_get_body_vel(0, raw, 26);
+  phys_get_body_vel(1, raw, 29);
+  phys_get_body_vel(2, raw, 32);
+  save(26, raw[26]);
+  save(27, raw[27]);
+  save(28, raw[28]);
+  save(29, raw[29]);
+  save(30, raw[30]);
+  save(31, raw[31]);
+  save(32, raw[32]);
+  save(33, raw[33]);
+  save(34, raw[34]);
+
+  // frame-300 snapshot positions: rest without jitter check
+  if (frame == 300) {
+    phys_get_body_pos(0, raw, 35);
+    phys_get_body_pos(1, raw, 38);
+    phys_get_body_pos(2, raw, 41);
+    save(35, raw[35]);
+    save(36, raw[36]);
+    save(37, raw[37]);
+    save(38, raw[38]);
+    save(39, raw[39]);
+    save(40, raw[40]);
+    save(41, raw[41]);
+    save(42, raw[42]);
+    save(43, raw[43]);
+    save(44, frame);
+  }
+
+  phys_get_body_pos(1, fp, 0);
+  marker_x = fixed(160.0f + fp[0] * 20.0f);
+  marker_y = fixed(120.0f - fp[1] * 20.0f);
+}
+
+fn draw() {
+  drawq(#marker, marker_x, marker_y, 0, 8, 0, 0x66DDFFFF);
+}
