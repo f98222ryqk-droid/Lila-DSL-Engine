@@ -511,6 +511,10 @@ pub fn main(init: std.process.Init) !void {
             // R5 teeth: box rows carry a real rotor and no identity bit, so the
             // general arm runs and the picture must move
             @import("turbo_boot.zig").corrupt_ident_rotor = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-blob-grid")) {
+            // R7 teeth: every blob footprint loses one cell each side, so a body
+            // is missing from a cell its blob reaches and pixels must move
+            @import("turbo_boot.zig").corrupt_blob_grid = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-bloom-tiles")) {
             // R5 teeth: half the bloom points never enter a tile
             @import("turbo_boot.zig").corrupt_bloom_tiles = true;

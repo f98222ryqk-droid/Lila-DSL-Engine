@@ -353,6 +353,15 @@ pub fn printBench() void {
     });
     std.debug.print("BENCH skips kind={d} rb={d} fz={d} dead_point={d} dead_behind={d} dead_pairs={d} (rows over the run)\n", .{ bench_skip_kind, bench_skip_rb, bench_skip_fz, bench_dead_point, bench_dead_behind, bench_dead });
     std.debug.print("BENCH box paths ident_rotor={d} general={d} (kernel calls over the run)\n", .{ bench_box_fast, bench_box_gen });
+    const bpx: f64 = @floatFromInt(@max(bench_blob_px, 1));
+    std.debug.print("BENCH blob grid global={d} cell_entries={d}\n", .{ blob_nglob, blob_entries });
+    std.debug.print("BENCH blob grid bodies={d:.1} ground_px={d} candidates={d} per_px={d:.2} (the walk before the grid tested every body: {d:.1} a pixel)\n", .{
+        @as(f64, @floatFromInt(bench_blob_nb)) / @as(f64, @floatFromInt(@max(bench_blob_frames, 1))),
+        bench_blob_px,
+        bench_blob_cand,
+        @as(f64, @floatFromInt(bench_blob_cand)) / bpx,
+        @as(f64, @floatFromInt(bench_blob_nb)) / @as(f64, @floatFromInt(@max(bench_blob_frames, 1))),
+    });
     std.debug.print("BENCH kinds sphere={d} glow={d} box={d} capsule={d} mesh={d} text={d} (kernel calls over the run)\n", .{ bench_kind_calls[0], bench_kind_calls[1], bench_kind_calls[2], bench_kind_calls[4], bench_kind_calls[5], bench_kind_calls[6] });
     if (bench_mesh_calls > 0) {
         const mm = @as(f64, @floatFromInt(bench_mesh_ns)) / 1e6;
@@ -639,6 +648,36 @@ fn albTab(v: u8) f32 {
 /// bloom enters at most four tiles. The tile list is therefore a SUPERSET of
 /// the blooms that can contribute, built in point order, so the accumulation
 /// sees the same points in the same order.
+/// R7: the ground blob's grid. The blob walk tested every body for every ground
+/// pixel; a body's blob is an ellipse around its centre, so only the bodies in
+/// the pixel's own XZ cell (plus the ones too big for a cell) can contribute.
+/// The cell is 8 units and the grid covers +-256 around the origin; a body whose
+/// footprint spans more than 4 cells, or falls outside the grid, goes in the
+/// global list, so the structure cannot blow up. The list is a SUPERSET (the
+/// footprint is rounded outward) and it is built in body order, so the walk
+/// tests the same bodies in the same order — which matters, because `sh` is
+/// accumulated with `*=`, and a product is order-dependent.
+const BLOB_CELL: f32 = 4.0;
+const BLOB_N: u32 = 128; // 128 x 128 cells of 4 units = +-256
+const BLOB_O: f32 = 256.0;
+const BLOB_MAXSPAN: u32 = 4;
+const BLOB_MAXENT: usize = 16384;
+var blob_count: [BLOB_N * BLOB_N]u32 = undefined;
+var blob_cursor: [BLOB_N * BLOB_N]u32 = undefined;
+var blob_start: [BLOB_N * BLOB_N + 1]u32 = undefined;
+var blink_rows: [BLOB_MAXENT]u16 = undefined;
+var blob_global: [MAX_BODIES]u16 = undefined;
+var blob_nglob: u32 = 0;
+var blob_entries: u32 = 0;
+/// false until a frame builds the grid: every other caller (the probe and the
+/// gate's own shade tests) takes the full walk, exactly as before.
+var blob_ok: bool = false;
+pub var corrupt_blob_grid: bool = false;
+var bench_blob_cand: u64 = 0;
+var bench_blob_px: u64 = 0;
+var bench_blob_nb: u64 = 0;
+var bench_blob_frames: u64 = 0;
+
 const MAX_TILES: usize = 4096;
 var btile_n: [MAX_TILES]u8 = undefined;
 var btile_ids: [MAX_TILES * MAX_BLOOM]u8 = undefined;
@@ -1483,8 +1522,44 @@ fn shadeHit(
         // instead of twice a body
         const px = view[0] * dist;
         const pz = view[2] * dist;
-        var bi: usize = 0;
-        while (bi < nb) : (bi += 1) {
+        // R7: which bodies can reach this point. Without a grid (a probe, the
+        // gate's shade tests) every body is a candidate, as before.
+        var full = true;
+        var ai: u32 = 0;
+        var aend: u32 = 0;
+        var gi: u32 = 0;
+        var gend: u32 = 0;
+        if (blob_ok) {
+            const gxf = (px + BLOB_O) / BLOB_CELL;
+            const gzf = (pz + BLOB_O) / BLOB_CELL;
+            const ng: f32 = @floatFromInt(BLOB_N);
+            if (gxf >= 0.0 and gzf >= 0.0 and gxf < ng and gzf < ng) {
+                const cell: usize = @as(usize, @intFromFloat(gzf)) * BLOB_N + @as(usize, @intFromFloat(gxf));
+                full = false;
+                ai = blob_start[cell];
+                aend = blob_start[cell + 1];
+                gend = blob_nglob;
+            }
+        }
+        var tested: u32 = 0;
+        while (true) {
+            var bi: u32 = undefined;
+            if (full) {
+                if (tested >= nb) break;
+                bi = tested;
+            } else {
+                if (ai >= aend and gi >= gend) break;
+                // the cell list and the global list are both in body order, so
+                // merging them by index keeps the original order
+                if (gi >= gend or (ai < aend and blink_rows[ai] < blob_global[gi])) {
+                    bi = blink_rows[ai];
+                    ai += 1;
+                } else {
+                    bi = blob_global[gi];
+                    gi += 1;
+                }
+            }
+            tested += 1;
             const bd = &bodies[bi];
             const ex = px - bd.cx;
             const ez = pz - bd.cz;
@@ -1501,6 +1576,10 @@ fn shadeHit(
                 const f = 1.0 - d2;
                 sh *= 1.0 - 0.62 * f * f;
             }
+        }
+        if (bench_on) {
+            bench_blob_cand += tested;
+            bench_blob_px += 1;
         }
         r *= sh;
         g *= sh;
@@ -2301,6 +2380,108 @@ fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
     }
 }
 
+const BlobRect = struct { x0: u16, x1: u16, z0: u16, z1: u16, mode: u8 }; // 0 skip, 1 cells, 2 global
+var blob_rect: [MAX_BODIES]BlobRect = undefined;
+
+fn buildBlobGrid(nbodies: usize) void {
+    blob_ok = false;
+    if (nbodies == 0) return;
+    const ncells: usize = BLOB_N * BLOB_N;
+    const ng: f32 = @floatFromInt(BLOB_N);
+    if (corrupt_blob_grid and !corrupt_r5_printed) {
+        std.debug.print("CORRUPT blob grid: every footprint loses one cell on each side\n", .{});
+        corrupt_r5_printed = true;
+    }
+    // 1. the footprint of every body, rounded OUTWARD to a cell rect
+    var bi: usize = 0;
+    while (bi < nbodies) : (bi += 1) {
+        const bd = bodies[bi];
+        const rxx = bd.rx * 1.55;
+        const rzz = bd.rz * 1.55;
+        const x0f = (bd.cx - rxx + BLOB_O) / BLOB_CELL;
+        const x1f = (bd.cx + rxx + BLOB_O) / BLOB_CELL;
+        const z0f = (bd.cz - rzz + BLOB_O) / BLOB_CELL;
+        const z1f = (bd.cz + rzz + BLOB_O) / BLOB_CELL;
+        if (!(x1f >= 0.0) or !(z1f >= 0.0) or !(x0f < ng) or !(z0f < ng)) {
+            blob_rect[bi] = .{ .x0 = 0, .x1 = 0, .z0 = 0, .z1 = 0, .mode = 0 }; // reaches no cell
+            continue;
+        }
+        const spanmax: f32 = @floatFromInt(BLOB_MAXSPAN);
+        if (x1f - x0f > spanmax or z1f - z0f > spanmax) {
+            blob_rect[bi] = .{ .x0 = 0, .x1 = 0, .z0 = 0, .z1 = 0, .mode = 2 }; // too big for a cell
+            continue;
+        }
+        var x0: u32 = @intFromFloat(@max(0.0, @floor(x0f)));
+        var x1: u32 = @intFromFloat(@min(ng - 1.0, @floor(x1f)));
+        var z0: u32 = @intFromFloat(@max(0.0, @floor(z0f)));
+        var z1: u32 = @intFromFloat(@min(ng - 1.0, @floor(z1f)));
+        if (corrupt_blob_grid) {
+            // the teeth: one cell off each side, so a body near a cell edge is
+            // missing from a cell its blob reaches
+            if (x1 - x0 <= 1 or z1 - z0 <= 1) {
+                blob_rect[bi] = .{ .x0 = 0, .x1 = 0, .z0 = 0, .z1 = 0, .mode = 0 };
+                continue;
+            }
+            x0 += 1;
+            x1 -= 1;
+            z0 += 1;
+            z1 -= 1;
+        }
+        blob_rect[bi] = .{ .x0 = @intCast(x0), .x1 = @intCast(x1), .z0 = @intCast(z0), .z1 = @intCast(z1), .mode = 1 };
+    }
+    // 2. count, then prefix sum, then fill (body order keeps every list ordered)
+    @memset(blob_count[0..ncells], 0);
+    var total: u32 = 0;
+    bi = 0;
+    while (bi < nbodies) : (bi += 1) {
+        const rc = blob_rect[bi];
+        if (rc.mode != 1) continue;
+        var gz: u32 = rc.z0;
+        while (gz <= rc.z1) : (gz += 1) {
+            var gx: u32 = rc.x0;
+            while (gx <= rc.x1) : (gx += 1) {
+                blob_count[@as(usize, gz) * BLOB_N + gx] += 1;
+                total += 1;
+            }
+        }
+    }
+    var acc: u32 = 0;
+    var g: usize = 0;
+    while (g < ncells) : (g += 1) {
+        blob_start[g] = acc;
+        acc += blob_count[g];
+    }
+    blob_start[ncells] = acc;
+    if (total > BLOB_MAXENT) return; // too many cells to hold: every pixel walks all
+    @memcpy(blob_cursor[0..ncells], blob_start[0..ncells]);
+    blob_nglob = 0;
+    bi = 0;
+    while (bi < nbodies) : (bi += 1) {
+        const rc = blob_rect[bi];
+        if (rc.mode == 2) {
+            blob_global[blob_nglob] = @intCast(bi);
+            blob_nglob += 1;
+            continue;
+        }
+        if (rc.mode != 1) continue;
+        var gz: u32 = rc.z0;
+        while (gz <= rc.z1) : (gz += 1) {
+            var gx: u32 = rc.x0;
+            while (gx <= rc.x1) : (gx += 1) {
+                const cell = @as(usize, gz) * BLOB_N + gx;
+                blink_rows[blob_cursor[cell]] = @intCast(bi);
+                blob_cursor[cell] += 1;
+            }
+        }
+    }
+    blob_ok = true;
+    blob_entries = total;
+    if (bench_on) {
+        bench_blob_nb += nbodies;
+        bench_blob_frames += 1;
+    }
+}
+
 fn buildBloomTiles(bsx: []const f32, bsy: []const f32, w: u32, h: u32) void {
     const ntx: u32 = (w + 31) / 32;
     const nty: u32 = (h + 31) / 32;
@@ -2417,6 +2598,8 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     var words: [gen.MQ_OUT_WORDS]u32 = undefined;
     // R5: which bloom points can reach which 32x32 tile
     buildBloomTiles(bsx[0..nbl], bsy[0..nbl], w, h);
+    // R7: which bodies can reach which 8-unit XZ cell
+    buildBlobGrid(nb);
     // R1b: the frame's per-row screen boxes (one a row, not one a group)
     buildRowScreen(nr, cam, fwd, right, up, tan_hw, tan_hh, w, h);
     // R4: and the per-group lists of rows those boxes can reach
@@ -2577,6 +2760,15 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         const x = x0 + @as(u32, @intCast(l2));
                         if (x >= w) break;
                         const o = (@as(usize, y) * w + x) * 4;
+                        // R7 lever: the lane loop and its store ALONE, so the
+                        // rest of the lane body can be priced by difference
+                        if (bench_skip_shade == 7) {
+                            out[o + 0] = 0;
+                            out[o + 1] = 0;
+                            out[o + 2] = 0;
+                            out[o + 3] = 255;
+                            continue;
+                        }
                         // bloom: a bright core plus a soft falloff, screen space
                         var br: f32 = 0;
                         var bg: f32 = 0;
@@ -2630,7 +2822,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                             const col = bc[l2];
                             // R5: the three divides are table reads of the SAME
                             // division, built once a frame
-                            const alb = [3]f32{
+                            const alb = if (bench_skip_shade == 8) [3]f32{ 0.5, 0.5, 0.5 } else [3]f32{
                                 albTab(@truncate(col >> 24)),
                                 albTab(@truncate(col >> 16)),
                                 albTab(@truncate(col >> 8)),

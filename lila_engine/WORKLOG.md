@@ -4685,3 +4685,115 @@ resolve.
 - The box arm is still 620,178 calls a frame at ~59 ns each; the rotor maths is
   gone, and what remains is the slab test and the lane store.
 - Occlusion stays untouched, as agreed.
+
+## R7 — the ground blob's grid, and what the shade remainder really is (2026-12-15)
+
+Base `f78e651`. The brief's own rule applies from here: a slice is a win only
+when the median moves by more than the previous slice's spread (9.99 ms total).
+**This slice does not reach that bar.** It lands an exact structure and a
+measurement, and says so plainly.
+
+### 1. The ground blob: a grid over XZ
+
+The walk tested all 67.5 bodies for every ground pixel. Now `buildBlobGrid`
+runs once a frame, before the tile loops, and writes every body's blob
+footprint into the 4-unit XZ cells it touches (128x128 over +-256):
+
+- the footprint is `cx +- rx*1.55`, `cz +- rz*1.55`, rounded **outward** to cell
+  bounds, so the cell set is a **superset** of the bodies that can reach a pixel
+  in it;
+- a body whose footprint spans more than 4 cells, or falls outside the grid
+  entirely, goes into a **global list** (4 bodies on the turbo_rush frames);
+  a body that reaches no cell is dropped from the grid, and every pixel outside
+  the grid falls back to the full walk — both keep the result exact;
+- the per-body test (`|ex| > |rxx|` then `d2 < 1.0`) is **unchanged**;
+- every list is built in body order and the per-pixel walk **merges** the cell
+  list and the global list by body id, so the candidates are tested in exactly
+  the order the full walk used. That matters: `sh` is accumulated with `*=`, and
+  a product is order-dependent, so the order is kept rather than argued about.
+- `blob_ok` is false until a frame builds the grid, so the probe and the gate's
+  own shade tests still take the full walk.
+
+**Candidate count, measured on the real frame** (300 frames, seed 7):
+
+| | a ground pixel |
+|---|---|
+| before (full walk) | 67.5 bodies |
+| after, 8-unit cells | 19.9 |
+| **after, 4-unit cells (shipped)** | **14.80** |
+
+global list 4 bodies, 190 cell entries, 106,079 ground pixels a frame
+(31,823,595 over the run), 1,569,487 candidates a frame. That is **4.6x fewer
+bodies tested**, and it is printed by the renderer every bench run
+(`BENCH blob grid ...`).
+
+Teeth: `--corrupt-blob-grid` shrinks every footprint by one cell each side, so a
+body is missing from a cell its blob reaches. The run must print its own
+sabotage line first; it moves **1,406 pixels** over 3 frames
+(438 / 428 / 540). Gate leg 2n asserts both the candidate ratio (per-pixel
+candidates must be under half the body count) and the teeth.
+
+### 2. What the 3.81 ms remainder was
+
+The brief asked for a statement-by-statement account before cutting. Two new
+levers answer it — `--bench-skip-shade 7` runs the lane loop and its store ALONE
+(zero shading), `--bench-skip-shade 8` swaps the albedo for a constant — plus the
+R5 levers. One run each, 300 frames, baseline 12.30 ms (8-unit cells):
+
+| statement group | ms a frame | how |
+|---|---|---|
+| the lane loop and its store, alone | **4.19** | skip 7 |
+| shadeHit (the whole call) | 4.47 | skip 2 |
+| -- the ground blob inside it | 3.38 | skip 5 |
+| -- the rest of shadeHit (sun, ndl, GGX) | 1.09 | by difference |
+| tone map + transfer | 2.29 | R5 skip 4 (not touched) |
+| fog | 0.25 | R5 skip 3 |
+| bloom | 0.03 | R5 skip 1 |
+| albedo (the `/255` table) | **0.04** | skip 8 |
+
+So the "3.81 ms pixel-loop remainder" was **the loop's own overhead**: 4.19 ms
+for 196,608 lanes at 21.3 ns a lane, with nothing shaded at all. It is the cost
+of the loop, the pixel index and the four stores. As the brief says, that is
+left alone. The albedo is 0.04 ms — the R5 table made it free. The only cut
+statement left in the remainder is the sky line, which is two multiplies and a
+subtract per sky pixel.
+
+Nothing else in the shade stage was cut: the tone map (2.29 ms, three divides and
+three sqrts a pixel) cannot move without changing bits, and the shadow tap and
+light maths were out of bounds this slice.
+
+### 3. Proof
+
+- 0 differing pixels in 6 of 6 frames against `build/r3_ref_ppm/`.
+- seed 7 / 300 frames `0x10C40DB5022A35A5` both ways, seed 8 / 60 frames
+  `0x6A9E38C601B558F0`, 90/90 state, 9/9 snapshot, no re-record.
+- 18 gates rc=0, hdrp before opt_modern on a clean tree, RG10 `diff=0
+  words=5824`, run_diff PASS 31 FAIL 0, legs 2j 9,930 / 2k 814 / 2l general=0 /
+  2m 257,314 and 468, and the new 2n.
+
+### 4. Timing, 5 runs, min/median/max
+
+| | R5 | R7 | change, median |
+|---|---|---|---|
+| kernel, off | 50.82 / 52.34 / 56.41 | 54.75 / 55.36 / 55.47 | +3.0 ms |
+| shade, off | 13.87 / 14.20 / 15.65 | 13.23 / 13.33 / 13.58 | **−0.87 ms** |
+| total, off | 73.04 / 75.07 / 81.37 | 76.91 / 77.73 / 77.97 | +2.66 ms |
+| total, on | 70.78 / 78.23 / 79.04 | 74.09 / 76.98 / 81.88 | −1.25 ms |
+
+R5's own spread on the shadow-off total was 3.14 ms (81.37 − 73.04). R7's median
+moved +2.66 ms on that row — inside the spread, and in the wrong direction; the
+kernel row drifted up 3.0 ms with no kernel change at all, which is the machine,
+not the code. The shade stage, where the cut actually is, moved **−0.87 ms**
+(14.20 -> 13.33), also inside its own spread (13.87–15.65 in R5).
+
+So by the new rule this slice is **not a win**: the median did not move by more
+than the previous slice's spread. What it lands is the structure (exact, 4.6x
+fewer bodies tested), the candidate count printed every bench run, the teeth,
+and the answer to what the 3.81 ms remainder was (the loop itself, 4.19 ms).
+
+### 5. What is left
+
+The blob is ~3 ms of a ~12 ms shade stage of a ~70 ms frame. Cutting the global
+list or the fallback further would chase ~1 ms, which the brief says to stop
+doing. The next real target is the box arm's 620,178 calls at ~59 ns each (about
+37 ms), and the per-group setup around them. Occlusion stays untouched.

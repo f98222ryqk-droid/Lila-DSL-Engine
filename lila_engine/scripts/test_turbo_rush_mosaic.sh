@@ -817,6 +817,48 @@ for t in rotor bloom; do
     fi
 done
 
+# ---- 2n. R7: the ground blob's grid -------------------------------------
+# The blob walk tested every body for every ground pixel. The renderer now
+# counts the candidates it really tests, and the count must be a small fraction
+# of the body count — a grid that pruned nothing would be a story, not a cut.
+# The teeth shrink every footprint by one cell each side and must move pixels.
+echo "== 2n. R7: the blob grid prunes, and its teeth are live"
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --frames 60 --seed 7 --bench-render ) > "$OUT/blobgrid.log" 2>&1
+bg_rc=$?
+bg_line="$(grep -o 'bodies=[0-9.]* ground_px=[0-9]* candidates=[0-9]* per_px=[0-9.]*' "$OUT/blobgrid.log" | head -1)"
+bg_bodies="$(echo "$bg_line" | grep -oE 'bodies=[0-9.]+' | cut -d= -f2)"
+bg_per="$(echo "$bg_line" | grep -oE 'per_px=[0-9.]+' | cut -d= -f2)"
+if [ "$bg_rc" -ne 0 ]; then
+    bad "the blob-grid count run failed (exit $bg_rc)"
+elif [ -z "$bg_line" ]; then
+    bad "E_BLOB_GRID: the run printed no candidate count"
+else
+    bg_pruned="$(python3 -c "b=$bg_bodies; p=$bg_per; print(1 if (p > 0 and p < b * 0.5) else 0)" 2>/dev/null)"
+    if [ "${bg_pruned:-0}" != "1" ]; then
+        bad "E_BLOB_GRID: per-pixel candidates $bg_per against $bg_bodies bodies — the grid prunes less than half"
+    else
+        echo "   BLOB GRID: $bg_per candidates a ground pixel against $bg_bodies bodies before the grid"
+    fi
+fi
+cull_run "$OUT/r7_blob_bad" "$OUT/r7_blob_bad.log" --corrupt-blob-grid
+rc_bg=$?
+if ! grep -q "CORRUPT blob grid" "$OUT/r7_blob_bad.log"; then
+    bad "the blob-grid teeth run did not assert its own sabotage line"
+fi
+bg_px=0
+for ff in 0000 0150 0299; do
+    line="$(python3 "$OUT/ppmdiff.py" "$OUT/r7_blob_bad/turbo_f$ff.ppm" "$OUT/cull_off_off/turbo_f$ff.ppm" 2>/dev/null)"
+    n="$(echo "$line" | grep -oE 'px=[0-9]+' | cut -d= -f2)"
+    bg_px=$((bg_px + ${n:-0}))
+done
+if [ "$rc_bg" -ne 0 ]; then
+    bad "the blob-grid teeth run failed for the wrong reason (exit $rc_bg)"
+elif [ "$bg_px" -eq 0 ]; then
+    bad "E_BLOB_TEETH: shrinking every blob footprint moved 0 pixels — the grid proves nothing"
+else
+    echo "   CORRUPT blob grid moves $bg_px pixels over 3 frames — the grid is load-bearing"
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
 echo "PASS: turbo_rush renders in 3D through the modern plane (baseline hash, no discs, real frame, HUD glyphs at a named place and colour, corruption caught)"

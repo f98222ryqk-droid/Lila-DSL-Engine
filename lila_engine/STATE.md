@@ -2009,3 +2009,19 @@ by the new `--bench-skip-shade`: shadeHit 6.53 ms (4.06 of it the ground blob),
 tone map 2.29, fog 0.25, bloom 0.03, loop remainder 3.81. Kernel 59.34 -> 52.34,
 shade 17.21 -> 14.20, total 85.27 -> 75.07 (medians, 5 runs). The floor is
 9.99 ms, so this is a ~7-8 ms slice at the edge of it, not a clear win.
+
+## R7 — the ground blob's grid, and the shade remainder measured (2026-12-15)
+
+The blob walk tested all 67.5 bodies for every ground pixel; `buildBlobGrid` now
+writes each body's blob footprint into 4-unit XZ cells once a frame (128x128 over
++-256, outward rounded, bodies spanning over 4 cells or outside the grid in a
+4-entry global list), the cell and global lists merge in body order so the
+`sh *=` product sees the same order, and pixels outside the grid fall back to the
+full walk. Candidates a ground pixel: 67.5 -> 14.80 (4.6x fewer); `--corrupt-blob-grid`
+moves 1,406 pixels and leg 2n asserts both the ratio and the teeth. The 3.81 ms
+shade remainder was measured to be the lane loop and its store alone: 4.19 ms for
+196,608 lanes (21.3 ns each), with the albedo now 0.04 ms, so it is left alone.
+Timing: kernel 55.36, shade 13.33, total 77.73 off / 76.98 on against R5's 52.34
+/ 14.20 / 75.07 and 78.23. The total moved +2.66 ms, inside R5's 3.14 ms spread:
+not a win by the new rule, and the log says so. 18 gates green, 0 pixels vs
+build/r3_ref_ppm, all hashes unmoved.
