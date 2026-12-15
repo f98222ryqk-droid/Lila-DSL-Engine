@@ -6116,3 +6116,66 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   `run_diff.sh --all` PASS 46 FAIL 0; `test_wasm_diff.sh` ALL GREEN (630
   chain samples + movie); `test_sim_carve.sh` PASS; `test_out_arena.sh` PASS.
   No opcode or wire change.
+
+## v1.0 S2 — close the engine gaps (2026-12-15)
+
+**Piece 1 — 2-byte escape prefix: BLOCKED, left out.** Read the real opcode
+table in `spec/render_spec.toml`: 256 `[[opcode]]` blocks cover 255 unique
+bytes, all `0x00`..`0xFE` assigned; `0xFE` is `SHADOW_CASTERS` and `0xFF` is
+reserved for `FUSE0`. There is no free opcode byte, so per the rule no byte
+was stolen and no spec/compiler/runtime/VM change was made. One free opcode
+byte is needed before `OP_EXT` can land.
+
+**Piece 2a — capsule rolling damping.** `runtime/src/phys3d.zig` adds
+`CAPSULE_ROLL_DAMPING = 8.0` (1/s) and `applyCapsuleRollingDamping(sub_dt)`,
+called after the velocity solve for dynamic bodies in capsule-capsule
+manifolds: `w *= 1 / (1 + 8.0 * sub_dt)`. `phys_reset()` clears the new
+sabotage latch. Runner flag `--corrupt-phys-capsule-roll` skips the damping
+and prints `SABOTAGE phys-capsule-roll landed`. New demo
+`demo/phys3d_capsule_roll.lila` + `scripts/check_phys3d_capsule_roll.py` +
+`scripts/test_phys3d_capsule_roll.sh` PASS: `w0 = 4.000 rad/s` ->
+`|w| = 0.00003` at frame 180, stop frame 36; sabotage leg `|w| = 4.00609`,
+stop 0, checker rejects. Existing `test_phys3d_capsules.sh` pins updated for
+the damped rest values; no state hash re-record. New `test_physics.zig`
+pins the coefficient and one-substep decay `4 / (1 + 8/60) = 3.5294118`.
+
+**Piece 2b — wheel visual link.** `demo/phys3d.lila` adds a chassis body +
+four wheel bodies after the static world (slots 0..23 unchanged) and
+`carstep()`: suspension ray contact + chassis forward speed advance each
+wheel spin (`spin += (fwd / 0.35) * dt`), front wheels take steering `0.35`
+rad for frames 1..20 then `0`, and `draw()` emits four wheel marker rows
+using the spin phase and steering. Car physics unchanged; `phys3d_car.lila`
+and `phys3d_carhud.lila` untouched. New `scripts/check_phys3d_wheels.py` +
+`scripts/test_phys3d_wheels.sh` PASS: frame 10 `dist = 0.0338 m`,
+`fwd = 0.5931 m/s`, `contacts = 4`, `steer = 0.350 rad`, all four spins
+`0.0967 rad` (`= dist / 0.35`); frame 40 `dist = 1.0364 m`,
+`fwd = 3.2679 m/s`, `steer = 0.0`, spins `2.9612 rad`. Sabotage zeroes the
+spin update, lands `SABOTAGE wheel-link landed`, and is rejected. Existing
+`test_phys3d.sh` AOT function count updated 3/3 -> 4/4; all SRAM pins pass.
+
+**Piece 3 — runtime unit suites.** `scripts/build_engine.sh --test` restored
+to run the existing suites (the historical `test_map`..`lila_opt` names point
+at files removed with their old subjects) and now runs 33 suites with 261
+tests, exit 0. New exact-value suites: `test_physics.zig` (rolling damping),
+`test_layout_carve.zig` (SimArena carve/alignment/full error),
+`test_textures.zig` (atlas geometry, checker sampling, TEX_SET, texmap),
+`test_strings.zig` (putInt, array source, 48-byte clamp, sabotage),
+`test_audio.zig` (constants, distance/pan/atten, resampler, attack),
+`test_shadows.zig` (Q16, caps, footprint, mesh bound, cart latches).
+Existing suites cover physics, layout carve, audio mixer/spatial, etc.
+Wasm inline tests stay out because `test_v23_fixture.libyte` is retired;
+`test_wasm_diff.sh` covers the wasm tier instead.
+
+**Goldens:** no state or snapshot hash re-recorded (`test_state_gate.sh`
+90/90 + 9/9). `goldens_v23.14.sha256` updated to 124 entries for the
+deliberate `demo/phys3d.lila` change and new `demo/phys3d_capsule_roll.lila`;
+`freeze_goldens.sh --check` clean.
+
+**Gates:** `cargo test --release` 383 lib + 195 bin = 578 passed, 0 failed,
+2 ignored; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+`test_state_gate.sh` PASS 90/90 + 9/9; `freeze_goldens.sh --check` 124 files
+verified; `run_diff.sh --all` PASS 46 FAIL 0; `test_wasm_diff.sh` ALL GREEN
+(31 checks, 21 carts, 630 samples + movie); `build_engine.sh --test` exit 0
+(33 suites / 261 tests); `test_phys3d_capsule_roll.sh`,
+`test_phys3d_wheels.sh`, `test_phys3d_capsules.sh`, `test_phys3d.sh` PASS
+including all sabotage teeth.

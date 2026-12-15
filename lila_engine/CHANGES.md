@@ -7487,3 +7487,14 @@ hash chain 600/600 MATCH — image-identical to the no-tables run.
 - Forge with tables (table_f64, Gate C): hash chain 600/600 MATCH,
   2 active tables, 1800 probe hits / 0 misses / 128 spot-checks / 0
   mismatches.
+
+### 2026-12-15 — v1.0 S2 deliberate golden-corpus change
+
+`demo/phys3d.lila` gained the S2 wheel visual link (a `carstep()` helper, four
+wheel bodies after the static world, and four wheel marker rows in `draw()`).
+This is a deliberate cart change, and `demo/phys3d_capsule_roll.lila` is a new
+demo cart, so `goldens_v23.14.sha256` was updated by
+`scripts/freeze_goldens.sh --update` (124 files: the changed `demo/phys3d.lila`
+line and the new demo entry). No state hash and no snapshot hash was
+re-recorded: `test_state_gate.sh` remains 90/90 + 9/9 and
+`runtime/state_golden.txt` / `runtime/snapshot_golden.txt` are unchanged.

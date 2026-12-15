@@ -19,11 +19,24 @@ global {
   arr f32[16] rh
   arr f32[16] oh
   arr fixed[32] raw
+  arr f32[16] fp
+  arr f32[16] fq
+  arr f32[24] mnt
+  arr f32[24] wp
+  arr f32[24] wv
+  arr f32[16] spin
+  arr f32[8] st
+  frame: u16 = 0
+  travel: f32 = 0.0f
+  contacts: u16 = 0
   marker_x: fixed = 160.0
   marker_y: fixed = 100.0
   hit_id: s16 = -1
   ov_count: u16 = 0
 }
+
+// S2 wheel visual link: the visual spin uses the ray suspension contact and
+// chassis forward velocity; front wheels take the scripted steering angle.
 
 fn init() {
   quat_aa(rots, 0, 0.0, 0.0, 0.0, ang(0));
@@ -46,6 +59,23 @@ fn init() {
   // not added to the world
   phys_add_sphere(0.0f, 0.0f, 0.0f, 0.0f);
   save(23, phys_status());
+
+  // S2: car body + four wheel bodies (dynamic bodies do not change the
+  // static query pins above; they exist for the visual spin/steer link).
+  phys_gravity(0.0f, -9.8f, 0.0f);
+  quat_aa(rots, 8, 0.0, 0.0, 0.0, ang(0));
+  mnt[0] = 1.30f;  mnt[1] = -0.15f; mnt[2] = 1.25f;
+  mnt[3] = -1.30f; mnt[4] = -0.15f; mnt[5] = 1.25f;
+  mnt[6] = 1.30f;  mnt[7] = -0.15f; mnt[8] = -1.25f;
+  mnt[9] = -1.30f; mnt[10] = -0.15f; mnt[11] = -1.25f;
+  let c0 = phys_add_body(0.0f, 0.70f, -2.0f, 0.9f, 0.25f, 1.8f, rots, 8, 1200.0f, 0.0f, 0.6f);
+  let w0 = phys_add_body(1.30f, 0.35f, -0.75f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w1 = phys_add_body(-1.30f, 0.35f, -0.75f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w2 = phys_add_body(1.30f, 0.35f, -3.25f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w3 = phys_add_body(-1.30f, 0.35f, -3.25f, 0.35f, 25.0f, 0.0f, 1.4f);
+  save(24, 0.0f); save(25, 0.0f); save(26, 0.0f); save(27, 0.0f);
+  save(28, 0.0f); save(29, 0.0f); save(30, 0.0f);
+  save(31, 0); save(32, 0.0f);
 }
 
 fn update() {
@@ -87,6 +117,68 @@ fn update() {
   save(14, fixed(dist));
   save(15, ov_count);
   save(17, raw[16]); // overlap hit 3 id
+  call carstep();
+}
+
+// S2 wheel visual link: spin uses ray suspension contact and chassis forward
+// velocity; front wheels take the steering angle (0.35 rad frames 1..20).
+fn carstep() {
+  frame += 1;
+  if (frame <= 40) {
+    apply_torque_impulse(3, 18.0f, 0.0f, 0.0f);
+    apply_torque_impulse(4, 18.0f, 0.0f, 0.0f);
+  }
+  phys_get_body_pos(0, fp, 0);
+  phys_get_body_vel(0, fp, 3);
+  get_rot(0, fq, 0);
+  if (frame <= 20) { st[0] = 0.35f; } else { st[0] = 0.0f; }
+  st[1] = st[0];
+  let dt = 0.016666668f;
+  let fwx = 2.0f * (fq[3] * fq[1] + fq[2] * fq[0]);
+  let fwz = 1.0f - 2.0f * (fq[0] * fq[0] + fq[1] * fq[1]);
+  let fwd = fp[3] * fwx + fp[5] * fwz;
+  travel = travel + fwd * dt;
+  contacts = 0;
+  for (i: 0..4) {
+    let id = 1 + i;
+    phys_get_body_pos(id, wp, i * 3);
+    phys_get_body_vel(id, wv, i * 3);
+    let ux = mnt[i * 3]; let uy = mnt[i * 3 + 1]; let uz = mnt[i * 3 + 2];
+    let tx = 2.0f * (fq[1] * uz - fq[2] * uy);
+    let ty = 2.0f * (fq[2] * ux - fq[0] * uz);
+    let tz = 2.0f * (fq[0] * uy - fq[1] * ux);
+    let rx = ux + fq[3] * tx + (fq[1] * tz - fq[2] * ty);
+    let ry = uy + fq[3] * ty + (fq[2] * tx - fq[0] * tz);
+    let rz = uz + fq[3] * tz + (fq[0] * ty - fq[1] * tx);
+    let mx = fp[0] + rx; let my = fp[1] + ry; let mz = fp[2] + rz;
+    let mvx = fp[3] + fp[7] * rz - fp[8] * ry;
+    let mvy = fp[4] + fp[8] * rx - fp[6] * rz;
+    let mvz = fp[5] + fp[6] * ry - fp[7] * rx;
+    let d = phys_ray(mx, my, mz, 0.0f, -1.0f, 0.0f, 0.6f);
+    let f = 0.0f;
+    if (d >= 0.0f) {
+      contacts += 1;
+      spin[i] = spin[i] + (fwd / 0.35f) * dt;
+      f = 80000.0f * (0.55f - d) + 4500.0f * (wv[i * 3 + 1] - mvy);
+    }
+    if (f < 0.0f) { f = 0.0f; }
+    if (f > 14000.0f) { f = 14000.0f; }
+    let j = f * dt;
+    if (j > 0.0f) {
+      apply_impulse(0, 0.0f, j, 0.0f, mx, my, mz);
+      apply_impulse(id, 0.0f, -j, 0.0f, wp[i * 3], wp[i * 3 + 1], wp[i * 3 + 2]);
+    }
+    let ax = 25.0f * ((mvx + 12.0f * (mx - wp[i * 3])) - wv[i * 3]) * 0.5f;
+    let az = 25.0f * ((mvz + 12.0f * (mz - wp[i * 3 + 2])) - wv[i * 3 + 2]) * 0.5f;
+    apply_impulse(id, ax, 0.0f, az, wp[i * 3], wp[i * 3 + 1], wp[i * 3 + 2]);
+    apply_impulse(0, -ax, 0.0f, -az, mx, my, mz);
+  }
+  let c = phys_step(dt);
+  save(24, spin[0]); save(25, spin[1]); save(26, spin[2]); save(27, spin[3]);
+  save(28, st[0]); save(29, st[1]);
+  save(30, travel); save(31, contacts); save(32, fwd);
+  save(33, fp[0]); save(34, fp[1]); save(35, fp[2]);
+  save(36, fp[3]); save(37, fp[5]);
 }
 
 fn draw() {
@@ -103,4 +195,12 @@ fn draw() {
     col = 0x888888FF;
   }
   drawq(#marker, marker_x, marker_y, 0, 8, 0, col);
+  // S2 wheel visuals: spoke orbit follows spin; front wheels add steering.
+  for (j: 0..4) {
+    let a = int(spin[j] * 20.0f);
+    if (j < 2) { a = a + int(st[0] * 100.0f); }
+    let wx = fixed(160.0f + wp[j * 3] * 20.0f) + sin(ang(a)) * 4.0;
+    let wy = fixed(120.0f + wp[j * 3 + 2] * 20.0f) + cos(ang(a)) * 4.0;
+    drawq(#marker, wx, wy, 0, 6, 0, 0x202020FF);
+  }
 }

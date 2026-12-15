@@ -184,6 +184,7 @@ pub fn reset() void {
     sabotage_capsule_order_landed = false;
     sabotage_suspension_landed = false;
     sabotage_throttle_landed = false;
+    sabotage_capsule_roll_landed = false;
     prev_cache_n = 0;
     next_cache_n = 0;
     n_manifolds = 0;
@@ -988,6 +989,10 @@ const SAFETY_FRAC: f32 = 0.5;
 const MAX_MANIFOLDS: u32 = 2048;
 const MAX_CACHE_POINTS: u32 = 8192;
 const PI_F32: f32 = 3.14159265358979323846;
+/// v1.0 S2 — rolling friction damping between two touching capsules.
+/// Applied once per substep to a capsule body with a capsule-capsule contact:
+/// w *= 1 / (1 + CAPSULE_ROLL_DAMPING * sub_dt). Units: 1/s.
+pub const CAPSULE_ROLL_DAMPING: f32 = 8.0;
 
 pub const BodyShape = enum(u8) {
     sphere = 0,
@@ -1046,6 +1051,7 @@ const Manifold = struct {
     t1: Vec3,
     t2: Vec3,
     count: u32,
+    capsule_pair: bool,
     points: [4]ContactPoint,
 };
 
@@ -1066,6 +1072,7 @@ var body_ground_hit: [MAX_BODIES]bool = undefined;
 var manifolds: [MAX_MANIFOLDS]Manifold = undefined;
 var n_manifolds: u32 = 0;
 var total_contact_points: u32 = 0;
+var capsule_touched: [MAX_BODIES]bool = undefined;
 var prev_cache: [MAX_CACHE_POINTS]CacheEntry = undefined;
 var prev_cache_n: u32 = 0;
 var next_cache: [MAX_CACHE_POINTS]CacheEntry = undefined;
@@ -1081,6 +1088,7 @@ pub var corrupt_capsule_normal: bool = false;
 pub var corrupt_capsule_order: bool = false;
 pub var corrupt_suspension: bool = false;
 pub var corrupt_throttle: bool = false;
+pub var corrupt_capsule_roll: bool = false;
 pub var sabotage_restitution_landed: bool = false;
 pub var sabotage_sweep_landed: bool = false;
 pub var sabotage_manifold_landed: bool = false;
@@ -1089,6 +1097,7 @@ pub var sabotage_capsule_normal_landed: bool = false;
 pub var sabotage_capsule_order_landed: bool = false;
 pub var sabotage_suspension_landed: bool = false;
 pub var sabotage_throttle_landed: bool = false;
+pub var sabotage_capsule_roll_landed: bool = false;
 
 pub fn clearBodyCaches() void {
     prev_cache_n = 0;
@@ -2065,7 +2074,7 @@ fn rawManifoldForPair(a: Shape, b: Shape) RawManifold {
     }
 }
 
-fn addRawManifold(a_id: u32, b_id: u32, raw: RawManifold, center_a: Vec3, center_b: Vec3) void {
+fn addRawManifold(a_id: u32, b_id: u32, raw: RawManifold, center_a: Vec3, center_b: Vec3, capsule_pair: bool) void {
     @setFloatMode(.strict);
     if (raw.count == 0 or n_manifolds >= MAX_MANIFOLDS) return;
     var rcount = raw.count;
@@ -2082,6 +2091,7 @@ fn addRawManifold(a_id: u32, b_id: u32, raw: RawManifold, center_a: Vec3, center
         .t1 = zero3(),
         .t2 = zero3(),
         .count = 0,
+        .capsule_pair = capsule_pair,
         .points = undefined,
     };
     var k: u32 = 0;
@@ -2133,7 +2143,7 @@ fn buildContactManifolds() void {
                 abox.max.y < bbox.min.y - BROAD_EPS or abox.min.y > bbox.max.y + BROAD_EPS or
                 abox.max.z < bbox.min.z - BROAD_EPS or abox.min.z > bbox.max.z + BROAD_EPS) continue;
             const raw = rawManifoldForPair(sa, sb);
-            addRawManifold(i, j, raw, ba.center, bb.center);
+            addRawManifold(i, j, raw, ba.center, bb.center, sa.tag == .capsule and sb.tag == .capsule);
         }
         // Static colliders in ascending collider id (encoded ids > every body id).
         gatherAabb(abox.min, abox.max);
@@ -2147,7 +2157,7 @@ fn buildContactManifolds() void {
                 if (sid >= n_colliders) continue;
                 const cs = shapeOfCollider(&colliders[sid]);
                 const raw = rawManifoldForPair(sa, cs);
-                addRawManifold(i, STATIC_ID_BASE + sid, raw, ba.center, cs.center);
+                addRawManifold(i, STATIC_ID_BASE + sid, raw, ba.center, cs.center, sa.tag == .capsule and cs.tag == .capsule);
             }
         }
     }
@@ -2304,6 +2314,32 @@ fn warmStartManifolds() void {
                     applyVelocityImpulsePair(a, bb, p.rA, p.rB, j_on_b);
                 }
             }
+        }
+    }
+}
+
+/// v1.0 S2 — capsule-on-capsule rolling resistance. A touching capsule body
+/// loses angular velocity by the documented coefficient once per substep;
+/// sabotage skips the damping and records that it landed.
+fn applyCapsuleRollingDamping(sub_dt: f32) void {
+    @setFloatMode(.strict);
+    var mi: u32 = 0;
+    while (mi < n_manifolds) : (mi += 1) {
+        const m = &manifolds[mi];
+        if (!m.capsule_pair) continue;
+        if (m.a_id < n_bodies) capsule_touched[m.a_id] = true;
+        if (m.b_id < n_bodies) capsule_touched[m.b_id] = true;
+    }
+    if (corrupt_capsule_roll) {
+        sabotage_capsule_roll_landed = true;
+        return;
+    }
+    const scale: f32 = 1.0 / (1.0 + CAPSULE_ROLL_DAMPING * sub_dt);
+    var i: u32 = 0;
+    while (i < n_bodies) : (i += 1) {
+        if (capsule_touched[i]) {
+            bodies[i].ang_vel = mul3(bodies[i].ang_vel, scale);
+            capsule_touched[i] = false;
         }
     }
 }
@@ -2494,6 +2530,7 @@ pub fn step(dt: f32) i32 {
         prepareManifolds();
         warmStartManifolds();
         solveVelocityIterations();
+        applyCapsuleRollingDamping(sub_dt);
         buildNextCache();
         copyNextCacheToPrev();
         total_points += @intCast(total_contact_points);

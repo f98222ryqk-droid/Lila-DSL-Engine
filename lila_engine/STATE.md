@@ -53,11 +53,23 @@ no new opcode and keep the same output, state hashes and snapshots.
   (seed 8/300f `0xCE43C07261F3EAB0`). Gates: carve layout + write
   invariance + sabotage CODE/EXTRA/STREAM all green; run_diff 46/0;
   wasm_diff ALL GREEN 630 samples; cargo test --release 578 passed.
+- **v1.0 S2 — engine gaps (2026-12-15).** Opcode table has no free byte
+  (all `0x00`..`0xFE` assigned; `0xFF` is `FUSE0`), so `OP_EXT` was left out
+  as instructed; a free byte is needed before a 2-byte prefix can land.
+  Capsule-capsule rolling damping added with `CAPSULE_ROLL_DAMPING = 8.0` /s
+  (`w *= 1/(1+8*sub_dt)` after the velocity solve): measured `w0=4.000` ->
+  `|w|=0.00003` at frame 180, stop frame 36; sabotage `|w|=4.00609`,
+  stop 0, rejected. `demo/phys3d.lila` links wheel visuals to ray contact
+  and chassis velocity: frame 10 `spin=0.0967 rad` (all 4 = `dist/0.35`),
+  `steer=0.350 rad`; frame 40 `spin=2.9612 rad`, `steer=0`; sabotage
+  rejected. Runtime unit suites restored: `build_engine.sh --test` runs 33
+  suites / 261 tests and exits 0, with new exact-value suites for physics,
+  layout carve, textures, strings, audio and shadows. No state hash or
+  golden re-record; car physics unchanged.
 - **Goldens.** State gate 90/90 hashes, 9/9 snapshots, frozen after S1.
   Build note: the state goldens use a `mem_mb=2` runner config; a plain
-  default build (`MEM_MB=8`) fails them. Unchanged checkout gaps:
-  `build_engine.sh --test` cannot run because most `runtime/src/test_*.zig`
-  files are missing; this VM has no ALSA device.
+  default build (`MEM_MB=8`) fails them. `build_engine.sh --test` now runs
+  and exits 0; this VM has no ALSA device.
 
 ## Where the engine is now
 
@@ -133,8 +145,10 @@ callbacks). Every piece is covered by a gate script and the two hash goldens.
   arguments; 502 refuses. 511/512/513 cannot print correct arguments until the
   hash stops covering CODE (the parked `2d` move) — a wider stack only moves
   the same corruption further away.
-- **Runtime engine test suites** (`test_map` and friends) are absent from the
-  zip, so Zig unit tests cannot run.
+- **Runtime engine test suites** (old `test_map` and friends) are absent from
+  the zip. v1.0 S2 restored `build_engine.sh --test` over the existing suites
+  plus new exact-value suites; it runs 33 suites / 261 tests, exit 0. The
+  retired historical names were removed from the list.
 - **SimArena and OutArena moves** were deferred until v1.0 S1; the carve is
   now done (see the top section).
 - **One area per cart.** Overlapping areas share one inside latch; the handle

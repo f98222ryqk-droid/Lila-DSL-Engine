@@ -174,7 +174,10 @@ took `0xF4`..`0xF9` for `AUDIO_RESET`/`AUDIO_LOAD`/`AUDIO_PLAY`/
 `AUDIO_PLAY_AT`/`AUDIO_LISTENER`. Slice E1 took `0xFC`/`0xFD` for
 `LIGHT_RADIUS`/`SHADOW_PCSS`; Slice E2 took `0xFE` for `SHADOW_CASTERS`.
 `FUSE0` moved to `0xFF` and `FUSE_PAIRS` has one entry left
-(`RAND_MAX+I2F`).
+(`RAND_MAX+I2F`). S2 checked the table for a 2-byte escape prefix: all 255
+wire bytes `0x00`..`0xFE` are assigned and `0xFF` is reserved for `FUSE0`,
+so there is no free byte. `OP_EXT` was not added; a free opcode byte must be
+freed before a 2-byte prefix can land.
 B1 texture ops reuse existing never-emitted bytes: `MESH_TILE` `0x00` and
 `TEX_SET` `0x7E`. Feature F added no opcode. Per-area detail:
 [PHYSICS.md](PHYSICS.md), [TEXTURES.md](TEXTURES.md), [TEXT.md](TEXT.md),
@@ -1409,6 +1412,9 @@ Run them from the repository root. Prerequisites:
 | 3D spin/manifolds (A4a) | `scripts/test_phys3d_spin.sh` | Contact manifolds + rotational sequential impulse solver: pinned tipping box rotor/up axis/rest position, head-on reversal, rolling sphere spin/travel, three-box stack height, solver/API pins; determinism; interpreter/AOT C/LLVM byte-identical SRAM/drawq; `--corrupt-phys-manifold` and `--corrupt-phys-warmstart` teeth land before rejection. | Z R P |
 | 3D capsule manifolds (A4b) | `scripts/test_phys3d_capsules.sh` | Capsule–capsule multi-point manifold + 5 degenerate-case Zig tests: pinned crossed/flat/tipping capsule rest positions, rotors, rest height, grounded flags and 5 contact points; no-jitter frame-300 snapshot; determinism; interpreter/AOT C/LLVM byte-identical SRAM/drawq; `--corrupt-phys-capsule-normal` and `--corrupt-phys-capsule-order` teeth land before rejection. | Z R P |
 | 3D car (A5) | `scripts/test_phys3d_car.sh` | Driveable car in a box world: chassis + four sphere wheels, ray suspension, rear torque drive, front yaw steering, scripted ramp/step/turn/brake; pinned five chassis positions, knocked-over 6, speed120 7.652, min/max chassis y, six boxes moved, no body in wall; determinism; interpreter/AOT C/LLVM byte-identical SRAM/drawq; suspension and throttle teeth land before rejection. | Z R P |
+| Capsule rolling damping (S2) | `scripts/test_phys3d_capsule_roll.sh` | `CAPSULE_ROLL_DAMPING = 8.0` /s applied to capsule-capsule contact bodies: w0=4.000 rad/s -> |w|=0.00003 at frame 180, stop frame 36; interpreter/AOT C/LLVM byte-identical; `--corrupt-phys-capsule-roll` lands, `|w|=4.00609`, stop=0 and is rejected. New unit suite `test_physics.zig`. | Z R P |
+| Wheel visual link (S2) | `scripts/test_phys3d_wheels.sh` | `demo/phys3d.lila` `carstep()` links wheel spin to ray contact + chassis forward speed (`spin += (fwd/0.35)*dt`) and front steering angle; frame 10 spin 0.0967 rad (all 4 = dist/0.35), steer 0.350 rad; frame 40 spin 2.9612 rad, steer 0; sabotage zeroes spin, lands and is rejected; interpreter/AOT C/LLVM byte-identical. | Z R P |
+| Runtime unit suites (S2) | `scripts/build_engine.sh --test` | Restored suite list: 33 suites, 261 tests, exit 0; covers physics (`test_physics`, `test_phys3d*`), layout carve (`test_layout_carve`, `test_out_arena`, `test_sim_dynamic`), textures (`test_textures`), strings (`test_strings`), audio (`test_audio`, `test_audio_mixer`, `test_audio_spatial`) and shadows (`test_shadows`). Wasm inline tests stay out (retired fixture); `test_wasm_diff.sh` covers the wasm tier. | Z |
 | State | `scripts/test_state_gate.sh` | 90 sampled state hashes (3 carts × 300 frames) and 9 snapshot hashes match the goldens. `--bless` rewrites them. | L R P |
 | UI layout | `scripts/test_ui_layout.sh` | vbox/hbox stacking, named anchors, bar fill pixels, the PPM shows sprites, bars and children, a bad anchor is rejected. | L R P |
 
@@ -1945,3 +1951,31 @@ measured with `--dbg-rows --dump-rowids`, 0 pixels have no box winner). Hashes
 did not move. Kernel calls a frame fell 2,347,499 → 656,778 and the frame
 239.01 → 117.58 ms, because the cull can now reject a box that does not cover
 the group — it could not while every box was 40,000 wide.
+
+## v1.0 S2 — rolling damping, wheel visuals, runtime suites (2026-12-15)
+
+- Opcode escape: checked `spec/render_spec.toml` (256 `[[opcode]]` blocks,
+  255 unique bytes `0x00`..`0xFE`; `0xFE = SHADOW_CASTERS`, `0xFF = FUSE0`).
+  No free byte exists, so `OP_EXT` is left out and the spec/compiler/runtime
+  opcode tables are unchanged. Old carts and goldens keep identical output.
+- Physics: `CAPSULE_ROLL_DAMPING = 8.0` /s angular damping in
+  `phys3d.applyCapsuleRollingDamping`, called after the velocity solve for
+  capsule-capsule manifolds; `--corrupt-phys-capsule-roll` sabotage and
+  `phys_reset()` latch clear. Gate `test_phys3d_capsule_roll.sh` measures
+  `w0=4.000` -> `|w|=0.00003` at frame 180, stop frame 36; sabotage
+  `|w|=4.00609`, stop 0, rejected. Existing `test_phys3d_capsules.sh` pins
+  updated for the damped rest values; no state hash re-record.
+- Vehicle visuals: `demo/phys3d.lila` adds a chassis + four wheel bodies and
+  `carstep()` (ray suspension contact, forward speed, rear torque, front
+  steering) plus four wheel marker rows in `draw()`. Gate
+  `test_phys3d_wheels.sh` pins frame 10 `spin=0.0967 rad` (all wheels equal
+  `dist/0.35`, `dist=0.0338 m`, `fwd=0.5931 m/s`, `contacts=4`,
+  `steer=0.350 rad`) and frame 40 `spin=2.9612 rad`, `dist=1.0364 m`,
+  `fwd=3.2679 m/s`, `steer=0`; sabotage zeroes spin, lands and is rejected.
+  `test_phys3d.sh` AOT function count updated 3/3 -> 4/4; car carts untouched.
+- Unit suites: `scripts/build_engine.sh --test` restored to the existing
+  suites (the historical `test_map`..`lila_opt` files no longer exist with
+  their subjects) and now runs 33 suites / 261 tests, exit 0. New real
+  exact-value suites: `test_physics.zig`, `test_layout_carve.zig`,
+  `test_textures.zig`, `test_strings.zig`, `test_audio.zig`,
+  `test_shadows.zig`.

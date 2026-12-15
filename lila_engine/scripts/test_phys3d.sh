@@ -180,7 +180,7 @@ else
         ( cd "$OUT/a" && "$GAME" "$CART" --noauto --no-audio --frames "$FRAMES" --sram sram.bin --dump-drawq drawq.bin --aot > run.log 2>&1 )
         rc=$?
         [ "$rc" -eq 0 ] || bad "AOT demo run exited $rc"
-        grep -q '^aot: 3/3 fns run as native code' "$OUT/a/run.log" || bad "AOT tier did not install 3/3 native fns"
+        grep -q '^aot: 4/4 fns run as native code' "$OUT/a/run.log" || bad "AOT tier did not install 3/3 native fns"
 
         if check_sram "$OUT/i/sram.bin" normal > "$OUT/i/check.txt"; then
             echo "   interpreter: $(cat "$OUT/i/check.txt")"

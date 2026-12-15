@@ -1,0 +1,55 @@
+// demo/phys3d_capsule_roll.lila — S2 capsule-on-capsule rolling friction.
+//
+// A dynamic capsule lies along a static capsule (both r=0.25). The dynamic
+// capsule starts with angular velocity wx=4 rad/s and friction 0, so only the
+// capsule-pair rolling damping term can slow it. SRAM:
+//   0  |w| at the current frame (f32)
+//   1  stop frame (first frame with |w| < 0.05 rad/s; 0 if never)
+//   2  phys_step contact count
+//   3..5 final body position (f32)
+//   6  initial |w| (4.0f)
+game { title: "PHYS3D-CAPSULE-ROLL"  width: 320  height: 240  wrap: false }
+render #scene { prim glow marker (64); }
+global {
+  arr fixed[64] raw
+  arr f32[16] fp
+  frame: u16 = 0
+  stop_frame: u16 = 0
+  contacts: s16 = 0
+  marker_x: fixed = 160.0
+  marker_y: fixed = 120.0
+}
+
+fn init() {
+  phys_reset();
+  phys_gravity(0.0f, -9.8f, 0.0f);
+  // static support capsule along X, radius 0.25, top y = 0.50
+  phys_add_capsule(-1.0f, 0.25f, 0.0f, 1.0f, 0.25f, 0.0f, 0.25f);
+  // dynamic parallel capsule along X, friction 0 (rolling damping only)
+  let b = phys_add_body(-0.5f, 0.75f, 0.0f, 0.5f, 0.75f, 0.0f, 0.25f, 1.0f, 0.0f, 0.0f);
+  set_ang_vel(0, 4.0f, 0.0f, 0.0f);
+  save(6, 4.0f);
+  save(1, 0);
+}
+
+fn update() {
+  frame += 1;
+  let c = phys_step(0.016666668f);
+  contacts = c;
+  get_ang_vel(0, fp, 0);
+  let w = fsqrt(fp[0] * fp[0] + fp[1] * fp[1] + fp[2] * fp[2]);
+  if (stop_frame == 0) {
+    if (w < 0.05f) { stop_frame = frame; }
+  }
+  save(0, w);
+  save(1, stop_frame);
+  save(2, contacts);
+  phys_get_body_pos(0, fp, 4);
+  save(3, fp[4]);
+  save(4, fp[5]);
+  save(5, fp[6]);
+  marker_x = fixed(160.0f + fp[4] * 20.0f);
+  marker_y = fixed(120.0f - fp[6] * 20.0f);
+}
+
+fn draw() { drawq(#marker, marker_x, marker_y, 0, 8, 0, 0x66DDFFFF); }

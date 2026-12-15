@@ -95,15 +95,57 @@ Sources: `runtime/src/phys3d.zig` constants and `spec/render_spec.toml`.
 | A4a manifolds, rotation, solver | `demo/phys3d_spin.lila` | `scripts/test_phys3d_spin.sh` (+ `check_phys3d_spin_sram.py`) |
 | A4b capsule manifolds | `demo/phys3d_capsules.lila` | `scripts/test_phys3d_capsules.sh` (+ `check_phys3d_capsules_sram.py`) |
 | A5 driveable car | `demo/phys3d_car.lila` | `scripts/test_phys3d_car.sh` (+ `check_phys3d_car_sram.py`) |
+| A4b capsule rolling damping (S2) | `demo/phys3d_capsule_roll.lila` | `scripts/test_phys3d_capsule_roll.sh` (+ `check_phys3d_capsule_roll.py`) |
+| S2 wheel visual link | `demo/phys3d.lila` | `scripts/test_phys3d_wheels.sh` (+ `check_phys3d_wheels.py`) |
 
 The gates check interpreter, AOT C and LLVM bytes, sabotage teeth and pinned
 values. A1 has 12 Zig tests and 2,500 f64 reference cases; A4b has 5 capsule
 cases.
 
+## Capsule rolling damping (S2)
+
+A dynamic capsule body that touches another capsule loses angular velocity
+once per substep, after the velocity solve. The documented coefficient is
+`CAPSULE_ROLL_DAMPING = 8.0` (1/s):
+
+    w *= 1 / (1 + 8.0 * sub_dt)
+
+Only bodies in a capsule-capsule manifold are damped. The damping is an
+angular-velocity term in the existing solver, so frictionless capsule
+contacts no longer roll forever. The runner sabotage flag
+`--corrupt-phys-capsule-roll` skips the term and prints
+`SABOTAGE phys-capsule-roll landed`; `phys_reset()` clears the latch.
+
+Measured by `scripts/test_phys3d_capsule_roll.sh`: `w0 = 4.000 rad/s`,
+`|w| = 0.00003` at frame 180, stop frame `36` (band 20..40). Sabotage leg:
+no damping, `|w| = 4.00609` at frame 180, `stop = 0`; the checker rejects
+it. Gate covers interpreter/AOT C/LLVM byte-identical carts and the
+`test_physics.zig` unit pins.
+
+## Wheel visual link (S2)
+
+`demo/phys3d.lila` adds a dynamic chassis and four wheel bodies after the
+static world (static query slots 0..23 are unchanged). Its `carstep()`
+computes suspension ray contact and chassis forward speed, then advances
+each wheel spin with `spin[i] += (fwd / 0.35) * dt` while the ray touches.
+The front wheels take the scripted steering angle (`0.35` rad for frames
+1..20, then `0`). `draw()` draws the four wheel markers with the spin phase
+and the front steering angle, so the visuals follow the same state.
+
+The car physics behaviour is unchanged: `demo/phys3d_car.lila` and
+`phys3d_carhud.lila` are untouched. Measured by
+`scripts/test_phys3d_wheels.sh`: frame 10 `dist = 0.0338 m`, `fwd = 0.5931
+m/s`, `contacts = 4`, `steer = 0.350 rad`, all wheel spins `0.0967 rad`
+(`= dist / 0.35`); frame 40 `dist = 1.0364 m`, `fwd = 3.2679 m/s`,
+`steer = 0.0`, spins `2.9612 rad`. Sabotage leg zeroes the spin update,
+lands `SABOTAGE wheel-link landed`, and the checker rejects spins 0 at
+distance 0.0338 m.
+
 ## Known gaps
 
 - `capsuleCast` is not implemented.
-- A dynamic capsule on another capsule has no rolling resistance.
+- The S2 wheel visuals are still marker rows in `demo/phys3d.lila`; A5's
+  car cart keeps its existing rendering.
 - The car has no joints. A5 uses spring/damper rays and paired impulses to
   hold the sphere wheels under their mounts.
 - The engine frame does not step physics automatically. The cart calls

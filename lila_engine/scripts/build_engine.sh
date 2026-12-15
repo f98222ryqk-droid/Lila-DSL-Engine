@@ -124,11 +124,15 @@ run_tests() {
   # v70: test_awf retired WITH its subject (the corridor-frontier march) and
   # test_mosaic_analytic takes the slot — the closed-form analytic layer that replaced
   # it (differential oracle + geometry + determinism + bins gates).
-  # v74: test_mosaic_abi joins — the HOST-ABI bridge gate (the analytic feed
-  # through lila_c's ABI 8 exports vs direct module calls, byte-parity over
-  # build/frame/bins/oracle/probes + the error contract + the hash-blind red
-  # line + the cart-load wipe).
-  for t in test_map test_lut_canary test_v7 test_v11 test_v12 test_v17 test_v20 test_v21 test_v22 test_v23 test_v231 test_g03 test_v24plane test_merkle test_dream test_f32 test_i64 test_tbl test_loc test_states test_agg_sig test_mosaic_analytic test_mosaic_abi test_spatial test_pullbatch test_v26 test_v27drawlist test_v29texmap test_v32draw3dit test_pak test_rig softfloat test_ffast test_fassoc test_predecode test_loader hostopt lila_opt wasm test_audio_mixer test_audio_spatial; do
+  # v1.0 S2: the historical suite names above (test_v7 ... lila_opt) pointed
+  # at files that were removed with their old subjects. The list is restored to
+  # the suites that exist now and covers the modules that had no unit suite:
+  # physics (test_physics/test_phys3d*), layout carve (test_layout_carve/
+  # test_sim_dynamic/test_out_arena), textures (test_textures), strings
+  # (test_strings), audio (test_audio/test_audio_mixer/test_audio_spatial) and
+  # shadows (test_shadows). wasm inline tests need the retired fixture; the
+  # wasm tier is covered by test_wasm_diff.sh instead.
+  for t in test_layout test_layout_carve test_out_arena test_sim_dynamic test_physics test_phys3d test_phys3d_capsules test_textures test_strings test_audio test_audio_mixer test_audio_spatial test_shadows hostopt test_mosaic_analytic test_mosaic_octa_meshlet test_culling test_drawq_arena test_ffast_ops test_fma_diff test_fmath_trig test_gen_handles test_line_edge test_present test_render_gen test_render_v2 test_rotor test_rsqrt test_sat test_sector_math test_shade_v8 test_state test_vm_interp_audio; do
     echo "== $t =="
     # -lc: zig 0.16 demands an explicit libc opt-in when a suite's transitive
     # imports touch std.c (v17+ engine suites do); the pure-core suites are
