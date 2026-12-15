@@ -1,6 +1,6 @@
 {
   "emitter": "v89",
-  "cart": "/workspace/chats/09f994363958fd194c3a4579/lila_engine/build/render_gate/mat_edit.lila",
+  "cart": "build/render_gate/mat_edit.lila",
   "render": "scene",
   "manifest_hash": "795014c617673a9f",
   "kinds": [

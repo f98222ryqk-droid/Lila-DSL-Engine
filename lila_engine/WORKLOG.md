@@ -4556,3 +4556,132 @@ exact cut is inside the per-call cost (the rotor matrix is recomputed for every
 call although turbo_rush's box rows all carry the identity rotor), and after
 that the only remaining lever is occlusion, which the R4 brief says to leave
 alone unless the nearest-hit result can be proven byte-identical.
+
+## R5 — the box arm's identity rotor, and the shade stage (2026-12-15)
+
+Base `303b289`. Two jobs, one commit. The honest headline first: this slice is
+**at the noise floor**, not clearly above it. The combined total moves 10.2 ms
+(shadow off) and 8.1 ms (shadow on) against a measured floor of 9.99 ms.
+
+### 1. Job one: the rotor fast path
+
+Every box row turbo_rush writes carries the identity rotor, and the arm built
+the nine-entry matrix for every call anyway. Now:
+
+- the row builder sets **bit 1 of `flags`** when the rotor it wrote is exactly
+  (0, 0, 0, 1). Bit 0 is the emissive hint, so the identity rotor takes bit 1;
+- the test is a **bit test** (`(cl.flags & MQ_FLAG_IDENT_ROTOR) == 0`), never a
+  float compare — a `-0.0` or a NaN can never be mistaken for the identity;
+- on the fast path the arm does **no rotor maths at all**: the body frame is the
+  world frame, so the world origin offset and the three world ray components go
+  straight into the slab test;
+- the general path is **kept and unchanged** for a rotated box, and it is the
+  `else` of one branch.
+
+Why it cannot move a bit: with the identity matrix every entry is exactly 1 or
+0, so `1*x + 0*y + 0*z` is `x` for every finite x. The only theoretical gap is a
+`-0.0` input, where `-0.0 + 0.0` is `+0.0`; a sign on a zero cannot change a
+comparison or a hit test, and the 0-pixel proof and the RG10 parity (below)
+confirm it on real data.
+
+Proof it is the path taken, from the renderer itself on the real frame:
+
+```
+BENCH box paths ident_rotor=186053291 general=0   (300 frames = 620,178 a frame)
+```
+
+Zero box calls fell back to the general path. Gate leg 2l asserts exactly that
+(`general=0`, and the fast count must be more than 1,000), so a future scene that
+quietly rotates every box turns the leg red instead of hiding in the noise.
+
+Teeth (leg 2m): `--corrupt-ident-rotor` writes a real 0.5 rad rotor into every
+box row and clears the identity bit. The general path must then run and the
+picture must move: **257,314 pixels** over 3 frames (72,313 / 91,032 / 93,969).
+If the general path had been deleted, the boxes would draw unrotated and this
+leg would see nothing. The sabotage line is asserted before the pixels.
+
+### 2. Job two: the shade stage
+
+Re-baselined first, 5 runs of the R4 binary: **16.78 / 17.21 / 17.25** (shadow
+off) and 16.33 / 16.78 / 17.47 (on). 17.50 was one run; 17.21 is the number.
+
+The split, by the new `--bench-skip-shade N` lever (one run each, 300 frames,
+baseline 12.913 ms in the same session):
+
+| part | ms a frame | share | how measured |
+|---|---|---|---|
+| shadeHit, whole | 6.53 | 50.6% | skip 2 |
+| -- of which the ground blob | 4.06 | 31.4% | skip 5 |
+| -- of which GGX + rim | ~0.00 | 0% | skip 6 read −0.35 = noise |
+| -- of which the rest (sun, ndl, albedo muls) | ~2.4 | 19% | by difference |
+| tone map + transfer | 2.29 | 17.7% | skip 4 |
+| fog blend | 0.25 | 1.9% | skip 3 |
+| bloom scan | 0.03 | 0.2% | skip 1 |
+| pixel-loop remainder (albedo, sky, stores) | 3.81 | 29.5% | closed by subtraction |
+
+What a clock pair a part could not do: these parts are not stages, they are
+statements inside one lane loop, so a clock pair a statement would cost 122 ns
+against a lane's 525 and would measure itself. Skip testing measures the same
+thing without the pair, at the price of a wrong picture — which is why the lever
+lives behind a bench flag.
+
+The four exact cuts:
+
+1. **The unit sun, hoisted.** `shadeHit` computed `sqrt(SUN.SUN)` and three
+   divides for EVERY hit pixel, for a constant. `sunDir()` now runs those same
+   f32 ops once (strict float mode) and every caller reads the same bits.
+2. **`/255.0` tabulated.** The albedo conversion ran three divides a pixel.
+   `albTab()` builds the 256 entries once with the same f32 division, so a table
+   read cannot differ from the divide it replaces.
+3. **Bloom, one list a tile.** The bloom scan ran its eight points for every
+   pixel (1.57M iterations a frame). A bloom's test is `d2 < 25`, so it can only
+   reach a pixel within five of its centre, and it enters at most four 32x32
+   tiles. The tile list is a superset built in point order, the exact `d2 < 25`
+   test still runs, and the accumulation sees the same points in the same order.
+   The scan is now 0.03 ms — it was the single biggest line in the loop.
+4. **The ground blob, pruned.** The hit point is formed once, not twice a body,
+   and a body whose blob rect cannot contain the point is skipped: `|ex| >
+   |rxx|` means `|dx| > 1`, so `d2 > 1` and the branch would do nothing. Same
+   divisions, same `d2`, for every body that can contribute.
+
+Teeth (leg 2m): `--corrupt-bloom-tiles` drops half the bloom points from the
+tile lists; the glow must vanish: **468 pixels** over 3 frames, sabotage line
+asserted first.
+
+### 3. Proof
+
+- 0 differing pixels in 6 of 6 frames against `build/r3_ref_ppm/`.
+- seed 7 / 300 frames `0x10C40DB5022A35A5` both ways, seed 8 / 60 frames
+  `0x6A9E38C601B558F0`, 90/90 state, 9/9 snapshot, no re-record.
+- 18 gates rc=0, hdrp before opt_modern on a clean tree, RG10 `diff=0
+  words=5824` (both teeth at 50), run_diff PASS 31 FAIL 0, leg 2j 0 pixels and
+  its teeth still 9,930, leg 2k teeth still 814, legs 2l and 2m as above.
+
+### 4. Timing, 5 runs, min/median/max
+
+| | R4 | R5 | win, median |
+|---|---|---|---|
+| kernel, off | 57.63 / 59.34 / 59.87 | 50.82 / 52.34 / 56.41 | −7.0 ms |
+| shade, off | 16.78 / 17.21 / 17.25 | 13.87 / 14.20 / 15.65 | −3.0 ms |
+| total, off | 82.82 / 85.27 / 85.96 | 73.04 / 75.07 / 81.37 | **−10.2 ms** |
+| kernel, on | 59.14 / 60.72 / 62.93 | 49.81 / 55.26 / 55.52 | −5.5 ms |
+| shade, on | 16.33 / 16.78 / 17.47 | 12.96 / 14.30 / 14.51 | −2.5 ms |
+| total, on | 83.89 / 86.30 / 89.53 | 70.78 / 78.23 / 79.04 | **−8.1 ms** |
+
+**Against the floor (9.99 ms total, 7.37 kernel): the shadow-off total passes it
+by 0.2 ms, the kernel win is at it, and the shadow-on total is inside it.** So:
+one real cut (the rotor path, ~7 ms of kernel), one smaller real cut (the shade
+stage, ~3 ms), and a combined result that is only just measurable. Do not sell
+this slice as a 10 ms win; it is a 7-8 ms slice that the machine can barely
+resolve.
+
+### 5. What is left
+
+- The ground blob is now the biggest single item in shade: **4.06 ms**, a walk
+  over every body for every ground pixel. It needs a spatial structure (a grid
+  or a sorted list) — exact, but a slice of its own.
+- The tone map and transfer are 2.29 ms, three divides and three sqrts a pixel.
+  Neither can become a multiply without moving bits.
+- The box arm is still 620,178 calls a frame at ~59 ns each; the rotor maths is
+  gone, and what remains is the slab test and the lane store.
+- Occlusion stays untouched, as agreed.

@@ -1,6 +1,6 @@
 {
   "emitter": "v89",
-  "cart": "/workspace/chats/09f994363958fd194c3a4579/lila_engine/demo/render_sphere_split.lila",
+  "cart": "demo/render_sphere_split.lila",
   "render": "scene",
   "manifest_hash": "39b118d4eea62070",
   "kinds": [

@@ -1,7 +1,7 @@
 // ============================================================================
 // generated_renderer.wgsl — opt::render v89 synthesis (the COMPACT mirror)
 // ============================================================================
-// cart     : /workspace/chats/09f994363958fd194c3a4579/lila_engine/demo/render_sphere_plain.lila
+// cart     : demo/render_sphere_plain.lila
 // manifest : #scene  hash 3b645b757f06923b
 // kinds    : sphere+glow (sphere/glow — the compact per-archetype rows)
 // style    : none (gr..ga = the additive glow accumulation)
@@ -26,7 +26,7 @@
 // GPU storage: 24 B/sphere + 20 B/glow vs the generic 140 B/prim (the
 // 5.8x bandwidth cut — the rows ARE the whole resident state).
 //
-// GENERATED FILE — regenerate with: lilac render /workspace/chats/09f994363958fd194c3a4579/lila_engine/demo/render_sphere_plain.lila -o <dir>
+// GENERATED FILE — regenerate with: lilac render demo/render_sphere_plain.lila -o <dir>
 // ============================================================================
 
 struct Cam {
@@ -282,9 +282,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ============================================================================
 // The same 64 B drawq rows, the same eight lanes, the same six words per
 // lane as the Zig kernel. One case per invocation:
-//   cases: 48 u32 — row f32 words 0..4, rgba 4, token|kind<<24 at 5,
+//   cases: 64 u32 — row f32 words 0..4, rgba 4, token|kind<<24 at 5,
 //          quat 6..10, p0..p2 at 10..13, camera 16..19,
-//          eight dirs f32 at 20..44 (dx, dy, dz per lane)
+//          eight dirs f32 at 20..44 (dx, dy, dz per lane),
+//          eight lane pixels f32 at 44..52 (px) and 52..60 (py) — v95,
+//          the TEXT arm's input
 //   outs : 48 u32 — per lane: t bits | id | n bits x3 | colour word
 //   sphere -> translate (kind 0)
 //   glow -> translate (kind 1)
@@ -292,10 +294,14 @@ const MQ_LANES: u32 = 8u;
 const MQ_NEAR: f32 = 0.5;
 const MQ_FAR: f32 = 50.0;
 const MQ_MESH_STEP: f32 = 0.25;
+const MQ_TEXT_T: f32 = 0.25;
 
 @group(0) @binding(0) var<storage, read> cases: array<u32>;
 @group(0) @binding(1) var<storage, read_write> outs: array<u32>;
 @group(0) @binding(2) var<uniform> params: vec4<u32>;
+// Q19: the shared sun shadow — 4096 depth words (f32 bitcast) over a 64x64
+// grid, then the 16 frustum words the Zig twin's setShadow reads
+@group(0) @binding(3) var<storage, read> shmap: array<u32>;
 
 struct MqQuad {
     has: bool,
@@ -478,12 +484,55 @@ fn mqArmGlow(cx: f32, cy: f32, cz: f32, r: f32, camx: f32, camy: f32, camz: f32,
     return a;
 }
 
+/// Q19: 4-tap PCF, the same law as the Zig twin's mqShadowVis — same
+/// operations in the same order (mul/add, no fma: WGSL has no bit-stable fma).
+fn mqShadowVis(p: vec3<f32>) -> f32 {
+    // Q21a: the twin spells the width out — one copy, `sb`. The frustum words
+    // sit right after the depth map, so every offset below is relative to it.
+    let sb = 256u * 256u;
+    if (bitcast<f32>(shmap[sb + 3u]) == 0.0) {
+        return 1.0;
+    }
+    let minu = bitcast<f32>(shmap[sb + 0u]);
+    let minv = bitcast<f32>(shmap[sb + 1u]);
+    let scale = bitcast<f32>(shmap[sb + 2u]);
+    let ax = vec3<f32>(bitcast<f32>(shmap[sb + 4u]), bitcast<f32>(shmap[sb + 5u]), bitcast<f32>(shmap[sb + 6u]));
+    let uh = vec3<f32>(bitcast<f32>(shmap[sb + 7u]), bitcast<f32>(shmap[sb + 8u]), bitcast<f32>(shmap[sb + 9u]));
+    let vh = vec3<f32>(bitcast<f32>(shmap[sb + 10u]), bitcast<f32>(shmap[sb + 11u]), bitcast<f32>(shmap[sb + 12u]));
+    let bias = bitcast<f32>(shmap[sb + 13u]);
+    let uu = (p.x * uh.x + p.y * uh.y + p.z * uh.z - minu) * scale;
+    let vv = (p.x * vh.x + p.y * vh.y + p.z * vh.z - minv) * scale;
+    let pd = p.x * ax.x + p.y * ax.y + p.z * ax.z - bias;
+    // Q21a: same guard, same order as the Zig twin. `!(a < n)` is true for
+    // NaN, so a non-finite point bails to lit instead of converting.
+    let sn = f32(256u);
+    if (!(uu >= 0.0) || !(uu < sn) || !(vv >= 0.0) || !(vv < sn)) { return 1.0; }
+    let x0 = i32(floor(uu - 0.5));
+    let y0 = i32(floor(vv - 0.5));
+    var lit: u32 = 0u;
+    for (var i: i32 = 0; i < 2; i = i + 1) {
+        for (var j: i32 = 0; j < 2; j = j + 1) {
+            let x = x0 + j;
+            let y = y0 + i;
+            if (x < 0 || y < 0 || x >= 256 || y >= 256) {
+                lit = lit + 1u;
+            } else {
+                let d = bitcast<f32>(shmap[u32(y) * 256u + u32(x)]);
+                if (pd <= d) {
+                    lit = lit + 1u;
+                }
+            }
+        }
+    }
+    return f32(lit) / 4.0;
+}
+
 @compute @workgroup_size(1)
 fn mq_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let c = gid.x;
     let n = params.x;
     if (c >= n) { return; }
-    let base = c * 48u;
+    let base = c * 64u;
     let cx = bitcast<f32>(cases[base + 0u]);
     let cy = bitcast<f32>(cases[base + 1u]);
     let cz = bitcast<f32>(cases[base + 2u]);
@@ -503,7 +552,9 @@ fn mq_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let nx0 = mqOctaDecodeX(i32(cases[base + 13u] << 16u) >> 16u);
     let ny0 = mqOctaDecodeX(i32(cases[base + 13u]) >> 16u);
     var n3 = mqOctaFix(nx0, ny0);
-    if (!(qx == 0.0 && qy == 0.0 && qz == 0.0)) {
+    // a MESH row has no rotor (its q fields are the second edge): the face
+    // normal is already world space, exactly as the Zig twin's identity test
+    if (!(kind == 5u || (qx == 0.0 && qy == 0.0 && qz == 0.0))) {
         let m = mqRotorMatrix(qx, qy, qz, qw);
         n3 = m * n3;
     }
@@ -519,12 +570,18 @@ fn mq_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // every miss lands on the ONE finite sentinel (the arm's solver may
         // return -inf; the Zig twin normalizes the same way)
         t = select(-3.0e38, t, t > -3.0e38);
-        let o = base + lane * 6u;
+        let o = c * 56u + lane * 7u;
         outs[o + 0u] = bitcast<u32>(t);
         outs[o + 1u] = token;
         outs[o + 2u] = bitcast<u32>(n3.x);
         outs[o + 3u] = bitcast<u32>(n3.y);
         outs[o + 4u] = bitcast<u32>(n3.z);
         outs[o + 5u] = aux;
+        // Q19: the shadow visibility for this lane's hit (1.0 on a miss)
+        var vis: f32 = 1.0;
+        if (t != -3.0e38) {
+            vis = mqShadowVis(vec3<f32>(bitcast<f32>(cases[base + 16u]) + dx * t, bitcast<f32>(cases[base + 17u]) + dy * t, bitcast<f32>(cases[base + 18u]) + dz * t));
+        }
+        outs[o + 6u] = bitcast<u32>(vis);
     }
 }

@@ -764,6 +764,59 @@ else
     echo "   CORRUPT bucket rects move $bkt_px pixels over 3 frames — a row missing from a bucket is visible to this check"
 fi
 
+# ---- 2l. R5: the box arm's identity-rotor fast path ---------------------
+# Every box row turbo_rush writes carries the identity rotor, so the arm can
+# skip the nine-entry matrix. The count comes from the renderer itself, on real
+# frame data: the fast path must carry every box call, and NOT ONE may fall
+# back to the general path (if it did, the fast path would be idle and the win
+# would be a story).
+echo "== 2l. R5: every box call takes the identity-rotor path"
+( cd "$ROOT" && "$RUNNER" "$CART" --boot mosaic --frames 60 --seed 7 --bench-render ) > "$OUT/boxpaths.log" 2>&1
+bp_rc=$?
+bp_line="$(grep -o 'box paths ident_rotor=[0-9]* general=[0-9]*' "$OUT/boxpaths.log" | head -1)"
+bp_ident="$(echo "$bp_line" | grep -oE 'ident_rotor=[0-9]+' | cut -d= -f2)"
+bp_gen="$(echo "$bp_line" | grep -oE 'general=[0-9]+' | cut -d= -f2)"
+if [ "$bp_rc" -ne 0 ]; then
+    bad "the box-path run failed (exit $bp_rc)"
+elif [ -z "$bp_line" ]; then
+    bad "E_BOX_PATHS: the run printed no box-path count"
+elif [ "${bp_gen:-x}" != "0" ]; then
+    bad "E_BOX_PATHS: ${bp_gen:-?} box calls fell back to the general rotor path on real frame data"
+elif [ "${bp_ident:-0}" -lt 1000 ]; then
+    bad "E_BOX_PATHS: only ${bp_ident:-0} identity-rotor box calls — the fast path proves nothing"
+else
+    echo "   BOX PATHS: $bp_ident box calls on the identity path, $bp_gen on the general path"
+fi
+
+# ---- 2m. R5: both cuts are load-bearing -------------------------------
+# The rotor teeth write a REAL 0.5 rad rotor into every box row and clear the
+# identity bit: the general path must run and the picture must move (if the
+# general path had been deleted, the boxes would draw unrotated and this would
+# see nothing). The bloom teeth drop half the bloom points from the tile lists:
+# their glow must vanish. Each run must first ASSERT its own sabotage line.
+echo "== 2m. R5: the rotor general path and the bloom tiles are both live"
+for t in rotor bloom; do
+    if [ "$t" = "rotor" ]; then fl=--corrupt-ident-rotor; pat="CORRUPT ident rotor"; else fl=--corrupt-bloom-tiles; pat="CORRUPT bloom tiles"; fi
+    cull_run "$OUT/r5_${t}_bad" "$OUT/r5_${t}_bad.log" $fl
+    rc_t=$?
+    if ! grep -q "$pat" "$OUT/r5_${t}_bad.log"; then
+        bad "the $t teeth run did not assert its own sabotage line"
+    fi
+    t_px=0
+    for ff in 0000 0150 0299; do
+        line="$(python3 "$OUT/ppmdiff.py" "$OUT/r5_${t}_bad/turbo_f$ff.ppm" "$OUT/cull_off_off/turbo_f$ff.ppm" 2>/dev/null)"
+        n="$(echo "$line" | grep -oE 'px=[0-9]+' | cut -d= -f2)"
+        t_px=$((t_px + ${n:-0}))
+    done
+    if [ "$rc_t" -ne 0 ]; then
+        bad "the $t teeth run failed for the wrong reason (exit $rc_t)"
+    elif [ "$t_px" -eq 0 ]; then
+        bad "E_R5_TEETH: the $t corruption moved 0 pixels — that cut proves nothing"
+    else
+        echo "   CORRUPT $t moves $t_px pixels over 3 frames — that cut is load-bearing"
+    fi
+done
+
 echo
 if [ "$fail" -eq 0 ]; then
 echo "PASS: turbo_rush renders in 3D through the modern plane (baseline hash, no discs, real frame, HUD glyphs at a named place and colour, corruption caught)"

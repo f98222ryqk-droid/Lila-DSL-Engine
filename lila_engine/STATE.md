@@ -1993,3 +1993,19 @@ order so the tie-break is unchanged. Kernel 94.58 -> 59.34 ms, total 120.79 ->
 85.27 (medians, 5 runs); the win is ~35 ms against a measured 9.99 ms noise
 floor. `--corrupt-bucket` is the new teeth (814 pixels), 0 pixels against
 `build/r3_ref_ppm`, all hashes unmoved, 18 gates green.
+
+## R5 — the identity-rotor fast path and the shade stage (2026-12-15)
+
+Every box row turbo_rush writes carries the identity rotor, so the row builder
+now sets bit 1 of `flags` and the box arm skips the nine-entry matrix entirely on
+that bit (a bit test, never a float compare). The general path stays for a
+rotated box. The renderer counts both paths: `ident_rotor=186053291 general=0`
+over 300 frames, so every one of the 620,178 box calls a frame takes the fast
+path; leg 2l asserts it and `--corrupt-ident-rotor` (257,314 pixels) proves the
+general path still matters. The shade stage lost four exact pieces: the unit sun
+hoisted out of `shadeHit`, `/255.0` tabulated, bloom reduced to a per-tile list
+(the scan is now 0.03 ms), and the ground blob pruned by a rect test. Shade split
+by the new `--bench-skip-shade`: shadeHit 6.53 ms (4.06 of it the ground blob),
+tone map 2.29, fog 0.25, bloom 0.03, loop remainder 3.81. Kernel 59.34 -> 52.34,
+shade 17.21 -> 14.20, total 85.27 -> 75.07 (medians, 5 runs). The floor is
+9.99 ms, so this is a ~7-8 ms slice at the edge of it, not a clear win.

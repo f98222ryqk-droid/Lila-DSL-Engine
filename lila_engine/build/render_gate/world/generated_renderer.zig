@@ -1,7 +1,7 @@
 //! ============================================================================
 //! generated_renderer.zig — opt::render v89 synthesis
 //! ============================================================================
-//! cart      : /workspace/chats/09f994363958fd194c3a4579/lila_engine/demo/render_world.lila
+//! cart      : demo/render_world.lila
 //! manifest  : #scene  hash aacecd4e5d6d06e8
 //! kinds     : sphere+capsule+box+glow (a kind byte outside the declared set is a BadSpec at
 //!             build — the manifest IS the contract, RG5)
@@ -39,7 +39,7 @@
 //!
 //! THE STYLE PLANE: gr..ga carry the FUSED final color (style(winner) + additive glow) — different bits BY DESIGN, pinned by RG3's independent reference.
 //!
-//! GENERATED FILE — do not edit. Regenerate: lilac render /workspace/chats/09f994363958fd194c3a4579/lila_engine/demo/render_world.lila -o <dir>
+//! GENERATED FILE — do not edit. Regenerate: lilac render demo/render_world.lila -o <dir>
 //! Gate: runtime/src/test_render_gen.zig via scripts/render_gate.sh
 const std = @import("std");
 
@@ -2624,8 +2624,9 @@ pub const RENDER_SCRATCH_FIXED: u32 = 83336;
 // 64 B, kind byte at 22, identity quat at 24..40, four param words at
 // 40..56. One specialized arm per declared kind; the transform is folded
 // per arm ({translate} = no rotation term, {yaw} = the 2x2 heading form,
-// {rotor3d} = the full unit-rotor sandwich). A 4x4 exists only where an
-// arm needs it: no arm of this manifest needs one
+// {rotor3d} = the full unit-rotor sandwich). The MESH arm reads one
+// TRIANGLE per row in world space and needs no transform at all; its bound
+// radius only feeds the cone reject.
 //
 // The kernel is 8 rays in flight (Zig @Vector(8, f32)); the WGSL twin below
 // runs the same 8 lanes one by one. Both write 6 u32 per lane, so the two
@@ -2637,17 +2638,20 @@ pub const MQ_NEAR: f32 = 0.5;
 pub const MQ_FAR: f32 = 50.0;
 pub const MQ_MISS: f32 = -3.0e38; // the tree's finite miss marker (WGSL cannot spell -inf in a constant)
 pub const MQ_MESH_STEP: f32 = 0.25;
+/// v95: a text cell's hit depth. It is positive (the caller's winner law is
+/// `t > 0`) and in FRONT of MQ_NEAR, so the HUD wins over every world row.
+pub const MQ_TEXT_T: f32 = 0.25;
 
 /// The transform each arm specializes to (derived from the kind's own
 /// symmetry, render_analyze::transform_class_for).
 pub const MqTransform = enum(u8) { translate = 0, yaw = 1, rotor3d = 2 };
 
-pub const MqArm = struct { kind: u8, name: []const u8, transform: MqTransform, matrix: bool };
+pub const MqArm = struct { kind: u8, name: []const u8, transform: MqTransform };
 pub const MQ_ARMS = [_]MqArm{
-    .{ .kind = 0, .name = "sphere", .transform = .translate, .matrix = false },
-    .{ .kind = 1, .name = "glow", .transform = .translate, .matrix = false },
-    .{ .kind = 4, .name = "capsule", .transform = .yaw, .matrix = false },
-    .{ .kind = 2, .name = "box", .transform = .rotor3d, .matrix = false },
+    .{ .kind = 0, .name = "sphere", .transform = .translate },
+    .{ .kind = 1, .name = "glow", .transform = .translate },
+    .{ .kind = 4, .name = "capsule", .transform = .yaw },
+    .{ .kind = 2, .name = "box", .transform = .rotor3d },
 };
 
 /// The 64-byte row (the spec's [[drawq_row]] row64, byte for byte).
@@ -2724,6 +2728,19 @@ pub fn mqFastRsqrtFma(x: VF8) VF8 {
     const three: VF8 = @splat(1.5);
     y = y * (three + half * x * y * y);
     y = y * (three + half * x * y * y);
+    return y;
+}
+
+/// 1/sqrt(x) for ONE scalar: the same bit estimate and the same two Newton
+/// steps as mqFastRsqrtFma, so a value hoisted out of the eight lanes is
+/// bit-identical to the lane-wise one it replaces.
+inline fn mqFastRsqrt1(x: f32) f32 {
+    @setFloatMode(.strict);
+    var i: u32 = @bitCast(x);
+    i = 0x5f3759df - (i >> 1);
+    var y: f32 = @bitCast(i);
+    y = y * (1.5 + (-0.5) * x * y * y);
+    y = y * (1.5 + (-0.5) * x * y * y);
     return y;
 }
 
@@ -2806,18 +2823,21 @@ pub fn mqConeAlive(cx: f32, cy: f32, cz: f32, r: f32, cam: [3]f32, dx: VF8, dy: 
     const lz = cz - cam[2];
     const d2 = lx * lx + ly * ly + lz * lz;
     if (!(d2 > 0.0)) return @splat(true);
-    const inv_d = mqFastRsqrtFma(mq8(d2));
+    // inv_d, cos_t and the inside test do not depend on the ray: one scalar
+    // pass for the eight lanes (mqFastRsqrt1 is the same estimate and the
+    // same two Newton steps as the lane-wise mqFastRsqrtFma)
+    const inv_d = mqFastRsqrt1(d2);
     // cos(phi) = dot(dir, centre - cam) / (|dir| * d) — the ray is NOT
     // assumed normalized (the pixel rays are |1 dirs, but the kernel takes
     // any direction)
     const inv_r = mqFastRsqrtFma(dx * dx + dy * dy + dz * dz);
-    const cos_phi = (dx * mq8(lx) + dy * mq8(ly) + dz * mq8(lz)) * inv_d * inv_r;
+    const cos_phi = (dx * mq8(lx) + dy * mq8(ly) + dz * mq8(lz)) * mq8(inv_d) * inv_r;
     // the tangent cone, in the CONSERVATIVE no-sqrt form: a ray that hits
     // the bound has cos(phi) >= sqrt(1 - (r/d)^2) >= 1 - r/d, so testing
     // against 1 - r/d can only KEEP rays (never cull a hit), and it uses
     // mqFastRsqrtFma directly
-    const cos_t = mq8(1.0) - mq8(r) * inv_d;
-    const inside = mq8(r * r) >= mq8(d2); // camera inside the bound
+    const cos_t = mq8(1.0 - r * inv_d);
+    const inside: VB8 = @splat(r * r >= d2); // camera inside the bound
     return (cos_phi >= cos_t) | inside;
 }
 
@@ -2834,9 +2854,122 @@ pub fn mqSphereT(A: VF8, h: VF8, C: VF8) VF8 {
     return @select(f32, win, t, mq8(MQ_MISS));
 }
 
-/// One lane's packed result: 6 words (t bits, id, n bits x3, colour word).
-pub const MQ_WORDS_PER_LANE: usize = 6;
+/// One lane's packed result: 7 words (t bits, id, n bits x3, colour word,
+/// vis bits — Q19: the sun's shadow visibility from the shared 64x64 map).
+pub const MQ_WORDS_PER_LANE: usize = 7;
 pub const MQ_OUT_WORDS: usize = MQ_LANES * MQ_WORDS_PER_LANE;
+pub const MQ_SHADOW_N: u32 = 256;
+pub const MQ_SHADOW_BASE: u32 = MQ_SHADOW_N * MQ_SHADOW_N;
+pub const MQ_SHADOW_WORDS: u32 = MQ_SHADOW_BASE + 16;
+pub var sh_on: bool = false;
+var sh_words: [MQ_SHADOW_WORDS]u32 = [_]u32{0} ** MQ_SHADOW_WORDS;
+
+/// Upload the shared map: 4096 depth words (f32 bitcast), then 16 frustum
+/// words — min_u, min_v, scale, on, axis(3), u(3), v(3), bias, texel, pad.
+pub fn setShadow(src: []const u32) void {
+    const n = @min(src.len, MQ_SHADOW_WORDS);
+    for (&sh_words, 0..) |*w, i| w.* = if (i < n) src[i] else 0;
+    sh_on = n == MQ_SHADOW_WORDS and sh_words[MQ_SHADOW_BASE + 3] != 0;
+    sh_pre = mqShadowPreRead();
+}
+
+/// The map's frustum words, read once. They are the same for every lane of
+/// every row in a frame, so a row that hits eight lanes does not re-read
+/// them eight times.
+pub const MqShadowPre = struct {
+    minu: f32,
+    minv: f32,
+    scale: f32,
+    axx: f32,
+    axy: f32,
+    axz: f32,
+    uhx: f32,
+    uhy: f32,
+    uhz: f32,
+    vhx: f32,
+    vhy: f32,
+    vhz: f32,
+    bias: f32,
+};
+
+fn mqShadowPreRead() MqShadowPre {
+    return .{
+        .minu = @bitCast(sh_words[MQ_SHADOW_BASE + 0]),
+        .minv = @bitCast(sh_words[MQ_SHADOW_BASE + 1]),
+        .scale = @bitCast(sh_words[MQ_SHADOW_BASE + 2]),
+        .axx = @bitCast(sh_words[MQ_SHADOW_BASE + 4]),
+        .axy = @bitCast(sh_words[MQ_SHADOW_BASE + 5]),
+        .axz = @bitCast(sh_words[MQ_SHADOW_BASE + 6]),
+        .uhx = @bitCast(sh_words[MQ_SHADOW_BASE + 7]),
+        .uhy = @bitCast(sh_words[MQ_SHADOW_BASE + 8]),
+        .uhz = @bitCast(sh_words[MQ_SHADOW_BASE + 9]),
+        .vhx = @bitCast(sh_words[MQ_SHADOW_BASE + 10]),
+        .vhy = @bitCast(sh_words[MQ_SHADOW_BASE + 11]),
+        .vhz = @bitCast(sh_words[MQ_SHADOW_BASE + 12]),
+        .bias = @bitCast(sh_words[MQ_SHADOW_BASE + 13]),
+    };
+}
+
+/// The decoded frustum words. They change only when a map is uploaded, so the
+/// kernel reads this 52-byte struct instead of thirteen words of a 256 KB map
+/// on every call.
+var sh_pre: MqShadowPre = .{
+    .minu = 0.0,
+    .minv = 0.0,
+    .scale = 0.0,
+    .axx = 0.0,
+    .axy = 0.0,
+    .axz = 0.0,
+    .uhx = 0.0,
+    .uhy = 0.0,
+    .uhz = 0.0,
+    .vhx = 0.0,
+    .vhy = 0.0,
+    .vhz = 0.0,
+    .bias = 0.0,
+};
+
+pub fn mqShadowPre() MqShadowPre {
+    return sh_pre;
+}
+
+/// Q19: 4-tap PCF, the CPU plane's law (mul/add only, no fma — the WGSL twin
+/// has no bit-stable fma, so both twins must use the same operations).
+pub fn mqShadowVis(px: f32, py: f32, pz: f32) f32 {
+    return mqShadowVisPre(mqShadowPre(), px, py, pz);
+}
+
+/// The same lookup with the frustum words already in hand.
+pub fn mqShadowVisPre(p: MqShadowPre, px: f32, py: f32, pz: f32) f32 {
+    if (!sh_on) return 1.0;
+    const uu = (px * p.uhx + py * p.uhy + pz * p.uhz - p.minu) * p.scale;
+    const vv = (px * p.vhx + py * p.vhy + pz * p.vhz - p.minv) * p.scale;
+    const pd = px * p.axx + py * p.axy + pz * p.axz - p.bias;
+    // Q21a: a point outside the map is LIT. Test the f32 range BEFORE the
+    // float-to-int, which traps on inf/NaN. `!(a >= 0)` also rejects NaN.
+    const sn: f32 = @floatFromInt(MQ_SHADOW_N);
+    const sn_i: i32 = @intCast(MQ_SHADOW_N);
+    if (!(uu >= 0.0) or !(uu < sn) or !(vv >= 0.0) or !(vv < sn)) return 1.0;
+    const x0: i32 = @intFromFloat(@floor(uu - 0.5));
+    const y0: i32 = @intFromFloat(@floor(vv - 0.5));
+    var lit: u32 = 0;
+    var i: i32 = 0;
+    while (i < 2) : (i += 1) {
+        var j: i32 = 0;
+        while (j < 2) : (j += 1) {
+            const x = x0 + j;
+            const y = y0 + i;
+            if (x < 0 or y < 0 or x >= sn_i or y >= sn_i) {
+                lit += 1;
+            } else {
+                const d: f32 = @bitCast(sh_words[@as(usize, @intCast(y)) * @as(usize, MQ_SHADOW_N) + @as(usize, @intCast(x))]);
+                if (pd <= d) lit += 1;
+            }
+        }
+    }
+    return @as(f32, @floatFromInt(lit)) / 4.0;
+}
+
 
 // ---------------- the arms (one per declared kind) ----------------
 
@@ -2846,13 +2979,14 @@ pub const MQ_OUT_WORDS: usize = MQ_LANES * MQ_WORDS_PER_LANE;
 /// ellipsoid trace by construction; RG1 re-checks it from traceWorld.
 fn mqArmSphere(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
     @setFloatMode(.strict);
-    const lx = mq8(cam[0] - cl.cx);
-    const ly = mq8(cam[1] - cl.cy);
-    const lz = mq8(cam[2] - cl.cz);
-    const k = mq8(1.0 / (cl.r * cl.r));
-    const A = k * (dx * dx + dy * dy + dz * dz);
-    const h = k * (lx * dx + ly * dy + lz * dz);
-    const C = k * (lx * lx + ly * ly + lz * lz) - mq8(1.0);
+    const lx = cam[0] - cl.cx;
+    const ly = cam[1] - cl.cy;
+    const lz = cam[2] - cl.cz;
+    const k = 1.0 / (cl.r * cl.r);
+    const A = mq8(k) * (dx * dx + dy * dy + dz * dz);
+    const h = mq8(k) * (mq8(lx) * dx + mq8(ly) * dy + mq8(lz) * dz);
+    // |cam - centre|^2 is scalar, so C is the same in all eight lanes
+    const C = mq8(k * (lx * lx + ly * ly + lz * lz) - 1.0);
     const t = solidTraceVecSphere(A, h, C);
     const alive = mqConeAlive(cl.cx, cl.cy, cl.cz, cl.r, cam, dx, dy, dz);
     return @select(f32, alive, t, mq8(MQ_MISS));
@@ -2884,18 +3018,19 @@ fn mqArmCapsule(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
     const nx = cam[0] - cl.cx;
     const ny = cam[1] - cl.cy;
     const nz = cam[2] - cl.cz;
-    const c = mq8(1.0 - 2.0 * (cl.qz * cl.qz));
-    const s = mq8(2.0 * (cl.qz * cl.qw));
+    const c = 1.0 - 2.0 * (cl.qz * cl.qz);
+    const s = 2.0 * (cl.qz * cl.qw);
     // the prep matrix's own convention (r0y = +sin, r1x = -sin): the
     // transpose of the textbook yaw, so the arm rotates the ray to the
-    // SAME local frame the legacy prep did
-    const lx = mq8(nx) * c + mq8(ny) * s;
-    const ly = -mq8(nx) * s + mq8(ny) * c;
-    const lz = mq8(nz);
-    const ldx = dx * c + dy * s;
-    const ldy = -dx * s + dy * c;
+    // SAME local frame the legacy prep did. The local ORIGIN does not depend
+    // on the ray, so it is one scalar pass for the eight lanes.
+    const lx = nx * c + ny * s;
+    const ly = -nx * s + ny * c;
+    const lz = nz;
+    const ldx = dx * mq8(c) + dy * mq8(s);
+    const ldy = -dx * mq8(s) + dy * mq8(c);
     const ldz = dz;
-    const t = capsuleTraceVec(1.0 / (cl.r * cl.r), cl.p0, cl.p1, lx, ly, lz, ldx, ldy, ldz);
+    const t = capsuleTraceVec(1.0 / (cl.r * cl.r), cl.p0, cl.p1, mq8(lx), mq8(ly), mq8(lz), ldx, ldy, ldz);
     // the capsule's bound is its own: the far end's far pole
     // (max|z| + r) — the row's r is the body radius, not the extent
     const bound = @max(@abs(cl.p0), @abs(cl.p1)) + cl.r;
@@ -2903,30 +3038,54 @@ fn mqArmCapsule(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
     return @select(f32, alive, t, mq8(MQ_MISS));
 }
 
+/// R5: bit 1 of a row's flags marks a rotor that is EXACTLY (0, 0, 0, 1).
+/// Bit 0 is the emissive hint (see the row's own note), so the identity rotor
+/// takes the next bit. It is set when the row is written and tested as a bit:
+/// no float compare, so a -0.0 or a NaN can never be mistaken for the identity.
+pub const MQ_FLAG_IDENT_ROTOR: u8 = 2;
+
 /// BOX — three distinct axes, so the arm is `rotor3d`: the unit rotor's
 /// nine matrix entries (the prep law, verbatim) rotate the ray into the
 /// body frame; the solve is the module's 3-slab box arm (no roots at all).
+///
+/// R5: a row whose rotor is the identity needs NO matrix. The nine-entry
+/// product is then the identity to the last bit — `1*x + 0*y + 0*z` is `x` for
+/// every finite x — so the body frame IS the world frame and this arm passes
+/// the world ray straight through. The general path stays for a rotated box:
+/// a later scene will have one, and the flag says which path to take.
 fn mqArmBox(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
     @setFloatMode(.strict);
-    const m = mqRotorMatrix(cl.qx, cl.qy, cl.qz, cl.qw);
     const nx = cam[0] - cl.cx;
     const ny = cam[1] - cl.cy;
     const nz = cam[2] - cl.cz;
-    const lx = mq8(m[0]) * mq8(nx) + mq8(m[1]) * mq8(ny) + mq8(m[2]) * mq8(nz);
-    const ly = mq8(m[3]) * mq8(nx) + mq8(m[4]) * mq8(ny) + mq8(m[5]) * mq8(nz);
-    const lz = mq8(m[6]) * mq8(nx) + mq8(m[7]) * mq8(ny) + mq8(m[8]) * mq8(nz);
-    const ldx = mq8(m[0]) * dx + mq8(m[1]) * dy + mq8(m[2]) * dz;
-    const ldy = mq8(m[3]) * dx + mq8(m[4]) * dy + mq8(m[5]) * dz;
-    const ldz = mq8(m[6]) * dx + mq8(m[7]) * dy + mq8(m[8]) * dz;
-    const t = boxTraceVec(cl.p0, cl.p1, cl.p2, lx, ly, lz, ldx, ldy, ldz);
+    var lx: f32 = nx;
+    var ly: f32 = ny;
+    var lz: f32 = nz;
+    var ldx: VF8 = dx;
+    var ldy: VF8 = dy;
+    var ldz: VF8 = dz;
+    if ((cl.flags & MQ_FLAG_IDENT_ROTOR) == 0) {
+        const m = mqRotorMatrix(cl.qx, cl.qy, cl.qz, cl.qw);
+        // the local ORIGIN does not depend on the ray: one scalar pass for the
+        // eight lanes, then three splats
+        lx = m[0] * nx + m[1] * ny + m[2] * nz;
+        ly = m[3] * nx + m[4] * ny + m[5] * nz;
+        lz = m[6] * nx + m[7] * ny + m[8] * nz;
+        ldx = mq8(m[0]) * dx + mq8(m[1]) * dy + mq8(m[2]) * dz;
+        ldy = mq8(m[3]) * dx + mq8(m[4]) * dy + mq8(m[5]) * dz;
+        ldz = mq8(m[6]) * dx + mq8(m[7]) * dy + mq8(m[8]) * dz;
+    }
+    const t = boxTraceVec(cl.p0, cl.p1, cl.p2, mq8(lx), mq8(ly), mq8(lz), ldx, ldy, ldz);
     const alive = mqConeAlive(cl.cx, cl.cy, cl.cz, cl.r, cam, dx, dy, dz);
     return @select(f32, alive, t, mq8(MQ_MISS));
 }
 
 /// THE KERNEL — one row, eight rays, six words per lane. `dirs` are world
-/// directions (the caller's pixel rays). `out` is MQ_OUT_WORDS u32: for
-/// each lane, t bits | id | nx bits | ny bits | nz bits | colour word.
-pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[MQ_OUT_WORDS]u32) void {
+/// directions (the caller's pixel rays); `pix` are those same lanes' screen
+/// pixel centres (x, y), which the TEXT arm tests the glyph cell against.
+/// `out` is MQ_OUT_WORDS u32: for each lane, t bits | id | nx bits | ny bits
+/// | nz bits | colour word.
+pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, pix: [MQ_LANES][2]f32, out: *[MQ_OUT_WORDS]u32) void {
     @setFloatMode(.strict);
     var dxs: [MQ_LANES]f32 = undefined;
     var dys: [MQ_LANES]f32 = undefined;
@@ -2937,9 +3096,19 @@ pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[M
         dys[l] = dirs[l][1];
         dzs[l] = dirs[l][2];
     }
-    const dxv: VF8 = dxs;
-    const dyv: VF8 = dys;
-    const dzv: VF8 = dzs;
+    mqKernel8SoA(cl, cam, dxs, dys, dzs, pix, out);
+}
+
+/// The same kernel with the eight rays already in lane order. The paint loop
+/// builds those three vectors once a lane group, so the transpose above is
+/// not repeated for every row of the group.
+pub fn mqKernel8SoA(cl: *const MqRow, cam: [3]f32, dxv: VF8, dyv: VF8, dzv: VF8, pix: [MQ_LANES][2]f32, out: *[MQ_OUT_WORDS]u32) void {
+    @setFloatMode(.strict);
+    _ = pix; // this cart declares no glyph arm
+
+    const dx_a: [MQ_LANES]f32 = dxv;
+    const dy_a: [MQ_LANES]f32 = dyv;
+    const dz_a: [MQ_LANES]f32 = dzv;
 
     var t: VF8 = mq8(MQ_MISS);
     // the colour word is PER LANE: a solid arm splats its row colour, the
@@ -2975,33 +3144,43 @@ pub fn mqKernel8(cl: *const MqRow, cam: [3]f32, dirs: [MQ_LANES][3]f32, out: *[M
     const code_x: i16 = @bitCast(@as(u16, @intCast(@as(u32, @bitCast(cl.p3)) & 0xFFFF)));
     const code_y: i16 = @bitCast(@as(u16, @intCast((@as(u32, @bitCast(cl.p3)) >> 16) & 0xFFFF)));
     const nrm = mqOctaDecode(code_x, code_y);
-    const identity = cl.qx == 0.0 and cl.qy == 0.0 and cl.qz == 0.0;
-    var nx: VF8 = mq8(nrm[0]);
-    var ny: VF8 = mq8(nrm[1]);
-    var nz: VF8 = mq8(nrm[2]);
+    // a MESH row has no rotor: its q fields are the triangle's second edge, so
+    // the face normal in p3 is already world space (rotating it would be the bug)
+    const identity = @as(u8, cl.kind) == 5 or (cl.qx == 0.0 and cl.qy == 0.0 and cl.qz == 0.0);
+    // the normal is the same in all eight lanes, so the rotation is one
+    // scalar pass and three splats, not nine vector products
+    var nx_s = nrm[0];
+    var ny_s = nrm[1];
+    var nz_s = nrm[2];
     if (!identity) {
         const m = mqRotorMatrix(cl.qx, cl.qy, cl.qz, cl.qw);
-        const vx = mq8(nrm[0]);
-        const vy = mq8(nrm[1]);
-        const vz = mq8(nrm[2]);
-        nx = mq8(m[0]) * vx + mq8(m[1]) * vy + mq8(m[2]) * vz;
-        ny = mq8(m[3]) * vx + mq8(m[4]) * vy + mq8(m[5]) * vz;
-        nz = mq8(m[6]) * vx + mq8(m[7]) * vy + mq8(m[8]) * vz;
+        const vx = nrm[0];
+        const vy = nrm[1];
+        const vz = nrm[2];
+        nx_s = m[0] * vx + m[1] * vy + m[2] * vz;
+        ny_s = m[3] * vx + m[4] * vy + m[5] * vz;
+        nz_s = m[6] * vx + m[7] * vy + m[8] * vz;
     }
+    const nx: VF8 = mq8(nx_s);
+    const ny: VF8 = mq8(ny_s);
+    const nz: VF8 = mq8(nz_s);
 
-    const t_a: [MQ_LANES]f32 = t;
-    const nx_a: [MQ_LANES]f32 = nx;
-    const ny_a: [MQ_LANES]f32 = ny;
-    const nz_a: [MQ_LANES]f32 = nz;
-    const aux_a: [MQ_LANES]u32 = aux_v;
-    var lane: usize = 0;
-    while (lane < MQ_LANES) : (lane += 1) {
+    // the map's frustum words are the same for all eight lanes of this row:
+    // read them once, not once a lane
+    const shp = mqShadowPre();
+    // an inline lane loop keeps the eight lanes in registers: a runtime index
+    // into a vector forces the whole vector to memory first
+    inline for (0..MQ_LANES) |lane| {
         const b = lane * MQ_WORDS_PER_LANE;
-        out[b + 0] = @bitCast(t_a[lane]);
+        out[b + 0] = @bitCast(t[lane]);
         out[b + 1] = @as(u32, cl.token);
-        out[b + 2] = @bitCast(nx_a[lane]);
-        out[b + 3] = @bitCast(ny_a[lane]);
-        out[b + 4] = @bitCast(nz_a[lane]);
-        out[b + 5] = aux_a[lane];
+        out[b + 2] = @bitCast(nx[lane]);
+        out[b + 3] = @bitCast(ny[lane]);
+        out[b + 4] = @bitCast(nz[lane]);
+        out[b + 5] = aux_v[lane];
+        // Q19: the sun's shadow — this lane's hit point, 1.0 on a miss
+        const hit = t[lane];
+        const vis: f32 = if (hit == MQ_MISS) 1.0 else mqShadowVisPre(shp, cam[0] + dx_a[lane] * hit, cam[1] + dy_a[lane] * hit, cam[2] + dz_a[lane] * hit);
+        out[b + 6] = @bitCast(vis);
     }
 }

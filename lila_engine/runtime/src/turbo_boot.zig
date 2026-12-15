@@ -288,6 +288,13 @@ pub var bench_skip_mesh: bool = false;
 /// of the kernel stage can be measured by difference (the same method R2 used
 /// for the mesh). -1 keeps every row. The picture is WRONG with this on.
 pub var bench_skip_arm: i32 = -1;
+/// R5 bench lever: split the shade stage by dropping one of its parts a pixel:
+/// 1 bloom scan, 2 shadeHit, 3 fog, 4 tone map and transfer, 5 the ground blob,
+/// 6 the GGX rim. -1 keeps everything. The picture is WRONG with this on.
+pub var bench_skip_shade: i32 = -1;
+/// R5: box calls that took the identity-rotor path and calls that did not.
+var bench_box_fast: u64 = 0;
+var bench_box_gen: u64 = 0;
 var bench_groups: u64 = 0;
 var bench_cull_rows: u64 = 0; // rows a frame the box test could vouch for
 var bench_culled: u64 = 0; // (row, lane group) pairs the cull skipped
@@ -345,6 +352,7 @@ pub fn printBench() void {
         bench_culled, @as(f64, @floatFromInt(bench_cull_rows)) / nf,
     });
     std.debug.print("BENCH skips kind={d} rb={d} fz={d} dead_point={d} dead_behind={d} dead_pairs={d} (rows over the run)\n", .{ bench_skip_kind, bench_skip_rb, bench_skip_fz, bench_dead_point, bench_dead_behind, bench_dead });
+    std.debug.print("BENCH box paths ident_rotor={d} general={d} (kernel calls over the run)\n", .{ bench_box_fast, bench_box_gen });
     std.debug.print("BENCH kinds sphere={d} glow={d} box={d} capsule={d} mesh={d} text={d} (kernel calls over the run)\n", .{ bench_kind_calls[0], bench_kind_calls[1], bench_kind_calls[2], bench_kind_calls[4], bench_kind_calls[5], bench_kind_calls[6] });
     if (bench_mesh_calls > 0) {
         const mm = @as(f64, @floatFromInt(bench_mesh_ns)) / 1e6;
@@ -593,6 +601,49 @@ var aabb: [AABB_CACHE][6]f32 = undefined;
 var aabb_ok: [AABB_CACHE]bool = [_]bool{false} ** AABB_CACHE;
 
 const Body = struct { cx: f32, cz: f32, rx: f32, rz: f32, y: f32 };
+
+// ---------------- R5: the shade stage, made cheaper without moving a bit ----
+/// The unit sun. It was computed INSIDE shadeHit, so every hit pixel paid one
+/// sqrt and three divides for a value that never changes. The same f32 ops run
+/// once here, so every caller gets exactly the bits it used to get.
+var sun_dir_cache: [3]f32 = undefined;
+var sun_dir_ready: bool = false;
+fn sunDir() [3]f32 {
+    @setFloatMode(.strict);
+    if (!sun_dir_ready) {
+        const sl = @sqrt(SUN[0] * SUN[0] + SUN[1] * SUN[1] + SUN[2] * SUN[2]);
+        sun_dir_cache = .{ SUN[0] / sl, SUN[1] / sl, SUN[2] / sl };
+        sun_dir_ready = true;
+    }
+    return sun_dir_cache;
+}
+
+/// `channel / 255.0`, the operation the shade loop ran three times a pixel,
+/// tabulated once with the SAME f32 division so a table read cannot differ from
+/// the divide it replaces.
+var alb_tab: [256]f32 = undefined;
+var alb_tab_ready: bool = false;
+fn albTab(v: u8) f32 {
+    @setFloatMode(.strict);
+    if (!alb_tab_ready) {
+        var i: usize = 0;
+        while (i < 256) : (i += 1) alb_tab[i] = @as(f32, @floatFromInt(i)) / 255.0;
+        alb_tab_ready = true;
+    }
+    return alb_tab[v];
+}
+
+/// R5: which bloom points can reach a 32x32 tile. The bloom scan used to run
+/// its eight points for EVERY pixel (1.57M iterations a frame); a bloom's test
+/// is `d2 < 25`, so it can only touch a pixel within five of its centre, and a
+/// bloom enters at most four tiles. The tile list is therefore a SUPERSET of
+/// the blooms that can contribute, built in point order, so the accumulation
+/// sees the same points in the same order.
+const MAX_TILES: usize = 4096;
+var btile_n: [MAX_TILES]u8 = undefined;
+var btile_ids: [MAX_TILES * MAX_BLOOM]u8 = undefined;
+var btile_ntx: u32 = 0;
+var btile_off: bool = true;
 var bodies: [MAX_BODIES]Body = undefined;
 var nb: usize = 0;
 
@@ -955,6 +1006,16 @@ fn buildRows() u32 {
         const bbc = (mi.rgba >> 8) & 0xFF;
         const grey = (@max(rr, @max(gg, bbc)) - @min(rr, @min(gg, bbc))) < 24;
 
+        // R5: the rotor this row really carries. The builder writes the
+        // identity, so the arm's fast path is valid; the teeth writes a real
+        // 0.5 rad z rotor and clears the flag, to prove the general path still
+        // runs and still matters.
+        const rqz: f32 = if (corrupt_ident_rotor) @sin(0.25) else 0.0;
+        const rqw: f32 = if (corrupt_ident_rotor) @cos(0.25) else 1.0;
+        if (corrupt_ident_rotor and !corrupt_r5_printed) {
+            std.debug.print("CORRUPT ident rotor: every box row now carries a 0.5 rad z rotor and no identity bit\n", .{});
+            corrupt_r5_printed = true;
+        }
         var row = gen.MqRow{
             .cx = cx,
             .cy = cy,
@@ -963,11 +1024,14 @@ fn buildRows() u32 {
             .rgba = mi.rgba,
             .token = 1,
             .kind = 2,
-            .flags = 0,
+            // R5: this row's rotor is the identity, so the box arm can skip the
+            // nine-entry matrix (bit test, never a float compare). A rotated
+            // box writes 0 here and takes the general path.
+            .flags = if (corrupt_ident_rotor) 0 else gen.MQ_FLAG_IDENT_ROTOR,
             .qx = 0,
             .qy = 0,
-            .qz = 0,
-            .qw = 1,
+            .qz = rqz,
+            .qw = rqw,
             // THE RECIPROCAL CONVENTION, exactly one law a kind:
             //   a BOX row stores 1/h  (h = the half extent) because the box
             //     arm's slab test is |local * k| <= 1 — a LINEAR law, so k
@@ -1401,9 +1465,7 @@ fn shadeHit(
     vis_in: f32,
 ) [3]f32 {
     @setFloatMode(.strict);
-    const sun = [3]f32{ SUN[0], SUN[1], SUN[2] };
-    const sl = @sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
-    const l = [3]f32{ sun[0] / sl, sun[1] / sl, sun[2] / sl };
+    const l = sunDir(); // R5: one sqrt and three divides a FRAME, not a pixel
     const ndl = @max(0.0, n[0] * l[0] + n[1] * l[1] + n[2] * l[2]);
     // Q18: the sun's direct term wears the visibility (default 1 = off). The
     // hit is p = view * dist in the plane's camera-relative world space, the
@@ -1415,13 +1477,25 @@ fn shadeHit(
     var b = alb[2] * litk;
 
     // the ground blob: a soft ellipse under each body, darker at the contact
-    if (ground and !corrupt_shading) {
+    if (ground and !corrupt_shading and bench_skip_shade != 5) {
         var sh: f32 = 1.0;
+        // R5: the hit point does not depend on the body, so it is formed once
+        // instead of twice a body
+        const px = view[0] * dist;
+        const pz = view[2] * dist;
         var bi: usize = 0;
         while (bi < nb) : (bi += 1) {
             const bd = &bodies[bi];
-            const dx = (view[0] * dist - bd.cx) / (bd.rx * 1.55);
-            const dz = (view[2] * dist - bd.cz) / (bd.rz * 1.55);
+            const ex = px - bd.cx;
+            const ez = pz - bd.cz;
+            const rxx = bd.rx * 1.55;
+            const rzz = bd.rz * 1.55;
+            // R5: a body whose blob cannot reach this point cannot contribute:
+            // |ex| > |rxx| means |dx| > 1, so d2 > 1 and the branch below would
+            // do nothing. Two compares instead of two divides for most bodies.
+            if (@abs(ex) > @abs(rxx) or @abs(ez) > @abs(rzz)) continue;
+            const dx = ex / rxx;
+            const dz = ez / rzz;
             const d2 = dx * dx + dz * dz;
             if (d2 < 1.0) {
                 const f = 1.0 - d2;
@@ -1434,7 +1508,7 @@ fn shadeHit(
     }
 
     // GGX + Schlick rim on the shiny bodies
-    if (rough > 0.0) {
+    if (rough > 0.0 and bench_skip_shade != 6) {
         const a = rough * rough;
         const a2 = a * a;
         const ndv = @max(0.02, -(n[0] * view[0] + n[1] * view[1] + n[2] * view[2]));
@@ -1953,6 +2027,14 @@ pub var corrupt_cull: bool = false;
 /// CAN paint a group are missing from its bucket. The boxes stay exact, so this
 /// corrupts the bucket alone — the leg that proves the bucket is load-bearing.
 pub var corrupt_bucket: bool = false;
+/// R5 teeth: write a REAL rotor into every box row and clear the identity bit.
+/// The box must then be solved rotated (the general path), so the picture must
+/// move. If the general path had been deleted, the boxes would draw unrotated
+/// and this leg would see no change — which is exactly what it checks.
+pub var corrupt_ident_rotor: bool = false;
+/// R5 teeth: half the bloom points never enter a tile, so their glow is gone.
+pub var corrupt_bloom_tiles: bool = false;
+var corrupt_r5_printed: bool = false;
 var row_cull: [MAX_ROWS]bool = [_]bool{false} ** MAX_ROWS;
 var row_dead: [MAX_ROWS]bool = [_]bool{false} ** MAX_ROWS;
 var row_bx0: [MAX_ROWS]f32 = undefined;
@@ -2219,6 +2301,52 @@ fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
     }
 }
 
+fn buildBloomTiles(bsx: []const f32, bsy: []const f32, w: u32, h: u32) void {
+    const ntx: u32 = (w + 31) / 32;
+    const nty: u32 = (h + 31) / 32;
+    btile_ntx = ntx;
+    const ntiles: usize = @as(usize, ntx) * @as(usize, nty);
+    if (ntiles > MAX_TILES) {
+        btile_off = true; // a frame this big keeps the full per-pixel scan
+        return;
+    }
+    btile_off = false;
+    @memset(btile_n[0..ntiles], 0);
+    if (corrupt_bloom_tiles and !corrupt_r5_printed) {
+        std.debug.print("CORRUPT bloom tiles: half the bloom points never enter a tile\n", .{});
+        corrupt_r5_printed = true;
+    }
+    var q: usize = 0;
+    while (q < bsx.len) : (q += 1) {
+        if (corrupt_bloom_tiles and (q % 2) == 1) continue; // the teeth
+        const sx = bsx[q];
+        const sy = bsy[q];
+        if (!(sx >= 0.0) or !(sy >= 0.0)) continue; // the sentinel: behind the eye
+        // a contributing pixel is within five of the centre (d2 < 25)
+        const tx0f = @max(0.0, @floor((sx - 5.0) / 32.0));
+        const tx1f = @min(@as(f32, @floatFromInt(ntx)), @floor((sx + 5.0) / 32.0) + 1.0);
+        const ty0f = @max(0.0, @floor((sy - 5.0) / 32.0));
+        const ty1f = @min(@as(f32, @floatFromInt(nty)), @floor((sy + 5.0) / 32.0) + 1.0);
+        if (!(tx1f > tx0f) or !(ty1f > ty0f)) continue;
+        const tx0: u32 = @intFromFloat(tx0f);
+        const tx1: u32 = @intFromFloat(tx1f);
+        const ty0: u32 = @intFromFloat(ty0f);
+        const ty1: u32 = @intFromFloat(ty1f);
+        var ty = ty0;
+        while (ty < ty1) : (ty += 1) {
+            var tx = tx0;
+            while (tx < tx1) : (tx += 1) {
+                const t = @as(usize, ty) * ntx + tx;
+                const n = btile_n[t];
+                if (n < MAX_BLOOM) {
+                    btile_ids[t * MAX_BLOOM + n] = @intCast(q);
+                    btile_n[t] = n + 1;
+                }
+            }
+        }
+    }
+}
+
 pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     // R1: one clock pair a frame for the TOTAL. Off unless the runner asked, so
     // the shipping path runs no clock at all.
@@ -2287,6 +2415,8 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     }
 
     var words: [gen.MQ_OUT_WORDS]u32 = undefined;
+    // R5: which bloom points can reach which 32x32 tile
+    buildBloomTiles(bsx[0..nbl], bsy[0..nbl], w, h);
     // R1b: the frame's per-row screen boxes (one a row, not one a group)
     buildRowScreen(nr, cam, fwd, right, up, tan_hw, tan_hh, w, h);
     // R4: and the per-group lists of rows those boxes can reach
@@ -2415,6 +2545,10 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         if (bench_on) {
                             bench_kernel_calls += 1;
                             if (kk < 8) bench_kind_calls[kk] += 1;
+                            // R5: which box path this call took
+                            if (kk == 2) {
+                                if ((rows[ri].flags & gen.MQ_FLAG_IDENT_ROTOR) != 0) bench_box_fast += 1 else bench_box_gen += 1;
+                            }
                         }
                         l2 = 0;
                         while (l2 < gen.MQ_LANES) : (l2 += 1) {
@@ -2447,8 +2581,12 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         var br: f32 = 0;
                         var bg: f32 = 0;
                         var bb: f32 = 0;
-                        var q: usize = 0;
-                        while (q < nbl) : (q += 1) {
+                        // R5: only the blooms this pixel's tile can reach
+                        const btx: usize = @as(usize, y / 32) * btile_ntx + (x / 32);
+                        const bcnt: usize = if (bench_skip_shade == 1) 0 else if (btile_off) nbl else btile_n[btx];
+                        var qi: usize = 0;
+                        while (qi < bcnt) : (qi += 1) {
+                            const q: usize = if (btile_off) qi else btile_ids[btx * MAX_BLOOM + qi];
                             if (bsx[q] < 0) continue;
                             const dxp = @as(f32, @floatFromInt(x)) - bsx[q];
                             const dyp = @as(f32, @floatFromInt(y)) - bsy[q];
@@ -2490,10 +2628,12 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                                 ramp_hits += 1;
                             }
                             const col = bc[l2];
+                            // R5: the three divides are table reads of the SAME
+                            // division, built once a frame
                             const alb = [3]f32{
-                                @as(f32, @floatFromInt((col >> 24) & 0xFF)) / 255.0,
-                                @as(f32, @floatFromInt((col >> 16) & 0xFF)) / 255.0,
-                                @as(f32, @floatFromInt((col >> 8) & 0xFF)) / 255.0,
+                                albTab(@truncate(col >> 24)),
+                                albTab(@truncate(col >> 16)),
+                                albTab(@truncate(col >> 8)),
                             };
                             // the ground carries the blob shadows; bodies with
                             // a big flat AABB are shadow receivers too
@@ -2503,17 +2643,29 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                                 0 => 0.30, // sphere (coin / light)
                                 else => 0.0,
                             };
-                            const sh = shadeHit(alb, bn[l2], dirs[l2], bt[l2], is_ground, shiny, bv[l2]);
-                            // fog, then bloom, then the tone map and transfer
-                            var f = (bt[l2] - 130.0) / (470.0 - 130.0);
-                            f = @min(@max(f, 0.0), 1.0);
-                            br += sh[0] + (SKY[0] - sh[0]) * f;
-                            bg += sh[1] + (SKY[1] - sh[1]) * f;
-                            bb += sh[2] + (SKY[2] - sh[2]) * f;
+                            const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], dirs[l2], bt[l2], is_ground, shiny, bv[l2]);
+                            if (bench_skip_shade != 3) {
+                                // fog, then bloom, then the tone map and transfer
+                                var f = (bt[l2] - 130.0) / (470.0 - 130.0);
+                                f = @min(@max(f, 0.0), 1.0);
+                                br += sh[0] + (SKY[0] - sh[0]) * f;
+                                bg += sh[1] + (SKY[1] - sh[1]) * f;
+                                bb += sh[2] + (SKY[2] - sh[2]) * f;
+                            } else {
+                                br += sh[0];
+                                bg += sh[1];
+                                bb += sh[2];
+                            }
                         }
-                        out[o + 0] = transferByte(aces(br));
-                        out[o + 1] = transferByte(aces(bg));
-                        out[o + 2] = transferByte(aces(bb));
+                        if (bench_skip_shade == 4) {
+                            out[o + 0] = @truncate(@as(u32, @intFromFloat(@min(@max(br * 255.0, 0.0), 255.0))));
+                            out[o + 1] = @truncate(@as(u32, @intFromFloat(@min(@max(bg * 255.0, 0.0), 255.0))));
+                            out[o + 2] = @truncate(@as(u32, @intFromFloat(@min(@max(bb * 255.0, 0.0), 255.0))));
+                        } else {
+                            out[o + 0] = transferByte(aces(br));
+                            out[o + 1] = transferByte(aces(bg));
+                            out[o + 2] = transferByte(aces(bb));
+                        }
                         out[o + 3] = 255;
                     }
                     bstage(B_SHADE, t_s);

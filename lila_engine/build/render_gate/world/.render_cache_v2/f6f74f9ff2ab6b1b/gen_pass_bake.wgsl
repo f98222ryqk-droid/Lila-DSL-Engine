@@ -1,5 +1,5 @@
 // gen_pass_bake.wgsl — opt::render v2 synthesis (v83), rule-derived kernel
-// AUTO-GENERATED from /workspace/chats/09f994363958fd194c3a4579/lila_engine/build/render_gate/world_struct.lila's ::world/::entities/::lighting blocks — DO NOT EDIT.
+// AUTO-GENERATED from /workspace/chats/b6378d8d31f32875442c0c58/lila_engine/build/render_gate/world_struct.lila's ::world/::entities/::lighting blocks — DO NOT EDIT.
 // Structural hash f6f74f9ff2ab6b1b: gameplay/level edits reuse this artifact (the <50 ms loop).
 // D2 PASS 0: the load-time bake of the static partition — 2048 rows
 // (terrain) into the compressed visibility/albedo atlas. Runs at LOAD,

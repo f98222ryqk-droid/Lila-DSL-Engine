@@ -2501,23 +2501,43 @@ fn mqArmCapsule(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
     return @select(f32, alive, t, mq8(MQ_MISS));
 }
 
+/// R5: bit 1 of a row's flags marks a rotor that is EXACTLY (0, 0, 0, 1).
+/// Bit 0 is the emissive hint (see the row's own note), so the identity rotor
+/// takes the next bit. It is set when the row is written and tested as a bit:
+/// no float compare, so a -0.0 or a NaN can never be mistaken for the identity.
+pub const MQ_FLAG_IDENT_ROTOR: u8 = 2;
+
 /// BOX — three distinct axes, so the arm is `rotor3d`: the unit rotor's
 /// nine matrix entries (the prep law, verbatim) rotate the ray into the
 /// body frame; the solve is the module's 3-slab box arm (no roots at all).
+///
+/// R5: a row whose rotor is the identity needs NO matrix. The nine-entry
+/// product is then the identity to the last bit — `1*x + 0*y + 0*z` is `x` for
+/// every finite x — so the body frame IS the world frame and this arm passes
+/// the world ray straight through. The general path stays for a rotated box:
+/// a later scene will have one, and the flag says which path to take.
 fn mqArmBox(cl: *const MqRow, cam: [3]f32, dx: VF8, dy: VF8, dz: VF8) VF8 {
     @setFloatMode(.strict);
-    const m = mqRotorMatrix(cl.qx, cl.qy, cl.qz, cl.qw);
     const nx = cam[0] - cl.cx;
     const ny = cam[1] - cl.cy;
     const nz = cam[2] - cl.cz;
-    // the local ORIGIN does not depend on the ray: one scalar pass for the
-    // eight lanes, then three splats
-    const lx = m[0] * nx + m[1] * ny + m[2] * nz;
-    const ly = m[3] * nx + m[4] * ny + m[5] * nz;
-    const lz = m[6] * nx + m[7] * ny + m[8] * nz;
-    const ldx = mq8(m[0]) * dx + mq8(m[1]) * dy + mq8(m[2]) * dz;
-    const ldy = mq8(m[3]) * dx + mq8(m[4]) * dy + mq8(m[5]) * dz;
-    const ldz = mq8(m[6]) * dx + mq8(m[7]) * dy + mq8(m[8]) * dz;
+    var lx: f32 = nx;
+    var ly: f32 = ny;
+    var lz: f32 = nz;
+    var ldx: VF8 = dx;
+    var ldy: VF8 = dy;
+    var ldz: VF8 = dz;
+    if ((cl.flags & MQ_FLAG_IDENT_ROTOR) == 0) {
+        const m = mqRotorMatrix(cl.qx, cl.qy, cl.qz, cl.qw);
+        // the local ORIGIN does not depend on the ray: one scalar pass for the
+        // eight lanes, then three splats
+        lx = m[0] * nx + m[1] * ny + m[2] * nz;
+        ly = m[3] * nx + m[4] * ny + m[5] * nz;
+        lz = m[6] * nx + m[7] * ny + m[8] * nz;
+        ldx = mq8(m[0]) * dx + mq8(m[1]) * dy + mq8(m[2]) * dz;
+        ldy = mq8(m[3]) * dx + mq8(m[4]) * dy + mq8(m[5]) * dz;
+        ldz = mq8(m[6]) * dx + mq8(m[7]) * dy + mq8(m[8]) * dz;
+    }
     const t = boxTraceVec(cl.p0, cl.p1, cl.p2, mq8(lx), mq8(ly), mq8(lz), ldx, ldy, ldz);
     const alive = mqConeAlive(cl.cx, cl.cy, cl.cz, cl.r, cam, dx, dy, dz);
     return @select(f32, alive, t, mq8(MQ_MISS));
