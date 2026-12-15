@@ -313,6 +313,11 @@ pub fn main(init: std.process.Init) !void {
     var corrupt_hud_glyph = false;
     var corrupt_hud_scale = false;
     var hud_text_bench = false;
+    // Slice C3 carhud gate knobs: HUD-off cost baseline + two teeth.
+    var hud_off = false;
+    var corrupt_carhud_speed = false;
+    var corrupt_carhud_anchor = false;
+    var carhud_bench = false;
     var tex_profile = false;
     var tex_mip_map_path: ?[]const u8 = null;
     var tex_sample_map_path: ?[]const u8 = null;
@@ -685,6 +690,14 @@ pub fn main(init: std.process.Init) !void {
             corrupt_hud_glyph = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-hud-scale")) {
             corrupt_hud_scale = true;
+        } else if (std.mem.eql(u8, args[i], "--hud-off")) {
+            hud_off = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-carhud-speed")) {
+            corrupt_carhud_speed = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-carhud-anchor")) {
+            corrupt_carhud_anchor = true;
+        } else if (std.mem.eql(u8, args[i], "--carhud-bench")) {
+            carhud_bench = true;
         } else if (std.mem.eql(u8, args[i], "--hud-pin")) {
             hud_pin = true;
         } else if (std.mem.eql(u8, args[i], "--hud-bench")) {
@@ -855,6 +868,11 @@ pub fn main(init: std.process.Init) !void {
     engine.sabotage_scale = corrupt_hud_scale;
     engine.sabotage_glyph_landed = false;
     engine.sabotage_scale_landed = false;
+    engine.hud_off = hud_off;
+    engine.sabotage_carhud_speed = corrupt_carhud_speed;
+    engine.sabotage_carhud_anchor = corrupt_carhud_anchor;
+    engine.sabotage_carhud_speed_landed = false;
+    engine.sabotage_carhud_anchor_landed = false;
     const phys = @import("phys3d.zig");
     if (phys_cap_set) {
         const got = phys.setCapForRun(phys_cap);
@@ -1519,6 +1537,60 @@ pub fn main(init: std.process.Init) !void {
         bench_rgba = arena.alloc(u8, @as(usize, c.game_w) * @as(usize, c.game_h) * 4) catch return error.OutOfMemory;
     }
 
+    // Slice C3: full-frame HUD cost leg. Same cart, same frames, HUD on vs
+    // HUD off, 5 independent runs each (thread CPU clock, median + spread).
+    // engine.init resets the cart between runs; a final re-init leaves the
+    // normal run's state untouched.
+    if (carhud_bench and start_frame == 0) {
+        var runs_on: [5]u64 = undefined;
+        var runs_off: [5]u64 = undefined;
+        var run: usize = 0;
+        while (run < 10) : (run += 1) {
+            const off = (run % 2) == 1;
+            engine.hud_off = off;
+            const brc = engine.init(blob);
+            if (brc != 0) {
+                std.debug.print("carhud-bench: re-init failed rc={d}\n", .{brc});
+                std.process.exit(1);
+                return;
+            }
+            engine.rememberSchema();
+            const t0 = benchNowNs();
+            var bf: u32 = 0;
+            while (bf < frames) : (bf += 1) {
+                c.wr32(c.ADDR_INPUT, 0);
+                engine.frame();
+            }
+            const dt = benchNowNs() - t0;
+            if (off) runs_off[run / 2] = dt else runs_on[run / 2] = dt;
+        }
+        for (0..2) |which| {
+            const runs = if (which == 0) &runs_on else &runs_off;
+            for (runs, 0..) |_, ai| {
+                var bi = ai;
+                while (bi > 0 and runs[bi - 1] > runs[bi]) : (bi -= 1) {
+                    const tmp = runs[bi];
+                    runs[bi] = runs[bi - 1];
+                    runs[bi - 1] = tmp;
+                }
+            }
+            const fi: f64 = @floatFromInt(@max(frames, 1));
+            std.debug.print("CARHUDBENCH hud={s} frames={d} runs=5 median_ns={d} min_ns={d} max_ns={d} per_frame_ns={d:.1}\n", .{
+                if (which == 0) "on" else "off",
+                frames, runs[2], runs[0], runs[4],
+                @as(f64, @floatFromInt(runs[2])) / fi,
+            });
+        }
+        engine.hud_off = false;
+        const rrc = engine.init(blob);
+        if (rrc != 0) {
+            std.debug.print("carhud-bench: final re-init failed rc={d}\n", .{rrc});
+            std.process.exit(1);
+            return;
+        }
+        engine.rememberSchema();
+    }
+
     var frame: u32 = start_frame;
     while (frame < frames) : (frame += 1) {
         if (@import("turbo_boot.zig").census and frame % 300 == 0) @import("turbo_boot.zig").printCensus(frame);
@@ -2005,6 +2077,8 @@ pub fn main(init: std.process.Init) !void {
     if (corrupt_str_int) std.debug.print("SABOTAGE str-int {s}\n", .{if (strings.sabotage_int_landed) "landed" else "missed"});
     if (corrupt_hud_glyph) std.debug.print("SABOTAGE hud-glyph {s}\n", .{if (engine.sabotage_glyph_landed) "landed" else "missed"});
     if (corrupt_hud_scale) std.debug.print("SABOTAGE hud-scale {s}\n", .{if (engine.sabotage_scale_landed) "landed" else "missed"});
+    if (corrupt_carhud_speed) std.debug.print("SABOTAGE carhud-speed {s}\n", .{if (engine.sabotage_carhud_speed_landed) "landed" else "missed"});
+    if (corrupt_carhud_anchor) std.debug.print("SABOTAGE carhud-anchor {s}\n", .{if (engine.sabotage_carhud_anchor_landed) "landed" else "missed"});
     if (hud_pin) {
         std.debug.print("HUDPIN checksum=0x{X:0>16} ink={d} w={d} h={d}\n", .{
             engine.uiTextChecksum(), engine.uiTextInk(), engine.ui_px_w, engine.ui_px_h,

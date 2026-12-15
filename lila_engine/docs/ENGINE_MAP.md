@@ -651,6 +651,19 @@ then for each UI entity:
   any cam3 register is nonzero; carts with cam3 all zero (including C1)
   keep the exact legacy path. No new opcode/generated artifact was needed;
   Slice C2 kept the C1 `.strings` buffer layout untouched.
+- Slice C3 (`demo/phys3d_carhud.lila`, `scripts/test_carhud.sh` /
+  `scripts/check_carhud_fb.py`) puts the label system on the moving A5
+  car scene: three `label_screen: true` HUD lines (`Speed NNN` from body
+  velocity, live `Frame NNN`, conditional 2x `Over Limit` above 20 km/h)
+  stay fixed while one world-projected `Box` label moves with the scene;
+  pins frames 60/120/300 and proves interp/AOT C/LLVM/wasm identity plus
+  two teeth (`--corrupt-carhud-speed`, `--corrupt-carhud-anchor`). Cost
+  leg `--carhud-bench` compares `--hud-off` vs HUD on (5 runs, median +
+  spread) on the car and flat scenes. Native-only hooks in `engine.zig` /
+  `runner.zig` (`--hud-off`, the two C3 corrupt flags); no opcode, string
+  layout or scene-solver change. Measured HUD delta on the car scene is
+  at parity with the flat scene (~30-31 ms / 300 frames, dominated by
+  the glyph plane clear/work, not the 3D scene).
 - Runtime string ops (`STR_SET` 0xF0, `STR_APPEND` 0xF1, `STR_CLEAR`
   0xF2, `STR_INT` 0xF3) are cart statements `str_set(id, #text);` /
   `str_set(id, arr, off, len);` (same for `str_append`), `str_clear(id);`,

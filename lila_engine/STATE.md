@@ -2567,3 +2567,65 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   Known checkout gaps unchanged: `build_engine.sh --test` needs missing
   `runtime/src/test_*.zig`; `freeze_goldens.sh --check` reports no
   manifest. `build/render_gate` path comments restored before commit.
+
+## C3 — live HUD on the moving 3D car scene (2026-12-15)
+
+- `demo/phys3d_carhud.lila` (320x240) reuses the A5 car drive scene
+  (`demo/phys3d_car.lila`): chassis, four wheels, box world and fixed
+  follow camera. Three screen-space (`label_screen: true`) HUD labels sit
+  at (8,6), (8,20) and (8,40): line 1 is mixed-case `Speed` + live km/h
+  integer from chassis body velocity each frame via `str_clear` /
+  `str_set` / `str_int` / `str_append`; line 2 is a live `Frame NNN`
+  counter; line 3 is the 2x-scaled warning `Over Limit` drawn only while
+  `speed_kmh > 20` (spawned/killed `Warn` entity). One world-space `Box`
+  label at the green sign box (projected via `cam3`) moves with the
+  camera parallax so screen-space and world-space behavior are visibly
+  different. No opcode, spec artifact, string layout, physics solver or
+  mesh arm changed; the analytic drawq scene uses the demo's cam3 mapping.
+- Runtime C3 hooks only (`runtime/src/engine.zig`, `runtime/src/runner.zig`):
+  `hud_off` skips `uiLayoutPass` (`--hud-off`), `sabotage_carhud_speed`
+  freezes dynamic string id 0 to `Speed 000` (`--corrupt-carhud-speed`),
+  `sabotage_carhud_anchor` shifts every screen-space label +1 px
+  (`--corrupt-carhud-anchor`) with `SABOTAGE carhud-speed|carhud-anchor
+  landed` first; `--carhud-bench` interleaves 5 HUD-on / 5 HUD-off runs
+  of `--frames` frames, re-inits between runs and prints median/min/max
+  (thread CPU clock). Native runner rebuilt; wasm output is unchanged
+  (new native-only hooks optimize away in wasm; normal path identical).
+- Gate `scripts/test_carhud.sh` + `scripts/check_carhud_fb.py` pins
+  frames 60/120/300 (60 low 17 km/h, 120 high 27 km/h, 300 low 1 km/h):
+  - frame 60: PPM FNV `0x8C06FAD37FD4DC3D`, HUDPIN `0xA72A7CB68600FB9F`
+    (ink 273), state `0x9B37AB4B9C3CF509`; decodes `Speed 017`,
+    `Frame 060`, warning absent, world `Box`@(160,137).
+  - frame 120: PPM FNV `0x2CC08FDF61B0AEB4`, HUDPIN `0x9BCA46D481ED1607`
+    (ink 679), state `0x87835F922F187C06`; decodes `Speed 027`,
+    `Frame 120`, warning present `Over Limit` 2x box (8,40)-(125,53),
+    world `Box`@(160,150).
+  - frame 300: PPM FNV `0xFB823165BEFE1AAD`, HUDPIN `0x708F21A7BD5888A3`
+    (ink 280), state `0x8E948B2850FAA0B0`; decodes `Speed 001`,
+    `Frame 300`, warning absent, world `Box`@(99,161).
+  Speed integers match chassis velocity saved to SRAM at that frame;
+  the HUD prefix pixel mask is identical across all three frames while
+  the world label moves (160,137) -> (160,150) -> (99,161) (65.6 px).
+  Interp/AOT C/LLVM PPM+SRAM are byte-identical (6/6 native fns), and
+  wasm HUD checksum/ink/state match native at all three frames. Teeth
+  `--corrupt-carhud-speed` and `--corrupt-carhud-anchor` print
+  `SABOTAGE ... landed` then the checker rejects.
+- Cost leg (`--carhud-bench`, 300 frames, median of 5 runs with spread;
+  final gate run): car scene HUD on 48,134,554 ns (47,490,444..63,505,073),
+  HUD off 17,943,709 ns (17,843,918..20,427,741), delta 30,190,845 ns
+  (100,636 ns/frame); flat scene (`demo/phys3d_hud_text.lila`) on
+  32,506,207 ns (30,458,305..59,824,421), off 1,517,740 ns
+  (1,475,451..4,413,052), delta 30,988,467 ns (103,295 ns/frame). HUD
+  delta over flat scene = -797,622 ns (-2,659 ns/frame), i.e. parity
+  within run-to-run spread: cost is the glyph plane clear/work, not the
+  3D scene. Demo added to `scripts/run_diff.sh --all`,
+  `scripts/test_wasm_diff.sh` and `scripts/verify.sh` (modeled on C2).
+- Final gates: cargo test 383 lib + 195 bin pass (2 ignored); state gate
+  90/90 + 9/9 unchanged (no re-record); fp rules PASS; `render_gate.sh
+  --strict` ALL GREEN (build/render_gate path comments restored before
+  commit); `test_hud.sh` PASS unchanged; `test_hud_text.sh` PASS
+  unchanged; `test_carhud.sh` PASS; `run_diff.sh --all` PASS 42 FAIL 0;
+  `test_wasm_diff.sh` ALL GREEN (27 checks, 17 carts, 510 no-input chain
+  samples + movie arm). Known checkout gaps unchanged:
+  `build_engine.sh --test` needs missing `runtime/src/test_*.zig`;
+  `freeze_goldens.sh --check` reports no manifest.

@@ -5687,3 +5687,42 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   test_wasm_diff ALL GREEN (26 checks, 16 carts, 480 samples + movie).
   Known blockers unchanged: missing `runtime/src/test_map.zig` etc. and
   `freeze_goldens.sh --check` no manifest.
+
+## C3 — live HUD on the moving 3D car scene (2026-12-15)
+
+- `demo/phys3d_carhud.lila` (320x240): A5 car scene (chassis, 4 wheels,
+  box world, follow cam) plus screen-space HUD labels at (8,6)/(8,20)/
+  (8,40): `Speed NNN` from chassis body velocity each frame via string
+  buffer ops, live `Frame NNN`, and conditional 2x `Over Limit` warning
+  above 20 km/h (spawn/kill `Warn`). One world-projected `Box` label on
+  the green sign box. Init touches SRAM slot 20 (like phys3d_car) so the
+  dual-pass AOT harness invalidates its SRAM hash page at frame 0.
+- Runtime hooks only: `engine.hud_off` + `--hud-off` skips
+  `uiLayoutPass`; `--corrupt-carhud-speed` freezes dynamic string 0 to
+  `Speed 000`; `--corrupt-carhud-anchor` shifts screen labels +1 px; both
+  teeth print `SABOTAGE ... landed`. `--carhud-bench` interleaves 5
+  on/5 off runs of `--frames` frames with re-init and thread-CPU timing.
+  No opcode, spec artifact, string layout, physics or mesh changes.
+- Gate `scripts/test_carhud.sh` + `scripts/check_carhud_fb.py`: pins
+  frames 60/120/300 — PPM FNV `0x8C06FAD37FD4DC3D` /
+  `0x2CC08FDF61B0AEB4` / `0xFB823165BEFE1AAD`; HUDPIN
+  `0xA72A7CB68600FB9F` ink 273 / `0x9BCA46D481ED1607` ink 679 /
+  `0x708F21A7BD5888A3` ink 280; state `0x9B37AB4B9C3CF509` /
+  `0x87835F922F187C06` / `0x8E948B2850FAA0B0`. Decodes `Speed 017/027/
+  001`, `Frame 060/120/300`, warning absent/present(2x `Over Limit`
+  (8,40)-(125,53))/absent, world `Box`@(160,137)/(160,150)/(99,161).
+  Speed matches SRAM physics velocity; HUD prefix mask fixed while world
+  label moves 65.6 px. Interp/AOT C/LLVM PPM+SRAM byte-identical (6/6
+  native fns); wasm HUD/ink/state equal native; both teeth land then
+  reject. Bench final gate medians of 5 runs (300 frames): car on
+  48,134,554 ns (spread 47,490,444..63,505,073), off 17,943,709 ns
+  (17,843,918..20,427,741), delta 30,190,845 ns; flat on 32,506,207 ns
+  (30,458,305..59,824,421), off 1,517,740 ns (1,475,451..4,413,052),
+  delta 30,988,467 ns; delta over flat -797,622 ns (parity within spread).
+  Demo added to run_diff --all, test_wasm_diff, verify; docs STATE,
+  WORKLOG, ENGINE_MAP. Final gates: cargo test 383 lib + 195 bin (2
+  ignored); state 90/90 + 9/9; fp rules PASS; render_gate --strict ALL
+  GREEN; test_hud PASS; test_hud_text PASS; test_carhud PASS; run_diff
+  --all PASS 42 FAIL 0; test_wasm_diff ALL GREEN (27 checks, 17 carts,
+  510 samples + movie). Known gaps unchanged: missing `runtime/src/test_*.zig`
+  and `freeze_goldens.sh --check` no manifest.

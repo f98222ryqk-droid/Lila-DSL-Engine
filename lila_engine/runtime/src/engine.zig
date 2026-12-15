@@ -240,7 +240,8 @@ pub fn frame() void {
     // position + its own) lands in `scene_world`, a static plane OUTSIDE
     // c.mem — never hashed, never snapshotted.
     sceneWorldPass();
-    uiLayoutPass();
+    // Slice C3: --hud-off skips the whole UI/text pass (cost baseline).
+    if (!hud_off) uiLayoutPass();
 
     i = 0;
     while (i < c.n_fns) : (i += 1) {
@@ -1267,6 +1268,12 @@ pub var sabotage_corrupt_glyph: bool = false;
 pub var sabotage_glyph_landed: bool = false;
 pub var sabotage_scale: bool = false;
 pub var sabotage_scale_landed: bool = false;
+/// Slice C3 carhud gate knobs: HUD-off cost baseline + two teeth.
+pub var hud_off: bool = false;
+pub var sabotage_carhud_speed: bool = false;
+pub var sabotage_carhud_speed_landed: bool = false;
+pub var sabotage_carhud_anchor: bool = false;
+pub var sabotage_carhud_anchor_landed: bool = false;
 
 /// Small kerning pair table, in pixels at scale 1.
 const KernPair = struct { a: u8, b: u8, px: i32 };
@@ -1464,6 +1471,9 @@ fn emitGlyphScaled(g: [7]u8, gx: i32, gy: i32, scale_q: i32) void {
 /// Draw a label's glyphs into ui_text_px. Returns false when the text has a
 /// character the font does not cover (caller falls back to the swatch).
 pub fn drawLabelGlyphs(at: usize) bool {
+    // Slice C3 cost baseline: --hud-off skips all label glyph work while the
+    // scene, layout and state remain identical.
+    if (hud_off) return true;
     // Static labels keep the exact baked-text path (positive label encoding);
     // dynamic label_str labels carry -(string_id + 1) and read the OutArena
     // string buffer instead (Slice C1).
@@ -1482,6 +1492,11 @@ pub fn drawLabelGlyphs(at: usize) bool {
         gx = @divTrunc(p.sx, 256);
         gy = @divTrunc(p.sy, 256);
     }
+    // Slice C3 tooth: move every screen-space anchor one pixel right.
+    if (screen_space and sabotage_carhud_anchor) {
+        sabotage_carhud_anchor_landed = true;
+        gx += 1;
+    }
     var scale = labelScaleQ(at);
     if (sabotage_scale and scale != 256) {
         sabotage_scale_landed = true;
@@ -1490,16 +1505,23 @@ pub fn drawLabelGlyphs(at: usize) bool {
     const adv_base = scaleEdgePx(6, scale);
     const dyn = lbl < 0;
     const sid: i32 = if (dyn) -lbl - 1 else 0;
+    // Slice C3 tooth: freeze dynamic string 0 ("Speed ...") to a constant.
+    const FROZEN_SPEED = "Speed 000";
+    var freeze_speed = false;
+    if (sabotage_carhud_speed and dyn and sid == 0) {
+        sabotage_carhud_speed_landed = true;
+        freeze_speed = true;
+    }
     const row: u32 = if (!dyn) c.ADDR_TEXTS + @as(u32, @intCast(lbl - 1)) * c.TEXT_STRIDE else 0;
-    const len: usize = if (dyn) strings.visibleLen(sid) else c.mem[row];
+    const len: usize = if (freeze_speed) FROZEN_SPEED.len else if (dyn) strings.visibleLen(sid) else c.mem[row];
     var k: usize = 0;
     while (k < len) : (k += 1) {
-        const ch = if (dyn) strings.byteAt(sid, k) else c.mem[row + 1 + k];
+        const ch = if (freeze_speed) FROZEN_SPEED[k] else if (dyn) strings.byteAt(sid, k) else c.mem[row + 1 + k];
         const g = glyph5x7(ch) orelse return false;
         emitGlyphScaled(g, gx, gy, scale);
         var adv = adv_base;
         if (kern_on and k + 1 < len) {
-            const nch = if (dyn) strings.byteAt(sid, k + 1) else c.mem[row + 1 + k + 1];
+            const nch = if (freeze_speed) FROZEN_SPEED[k + 1] else if (dyn) strings.byteAt(sid, k + 1) else c.mem[row + 1 + k + 1];
             adv += scaleEdgePx(kernPairPx(ch, nch), scale);
         }
         gx += adv;

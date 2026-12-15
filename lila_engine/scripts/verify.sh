@@ -108,6 +108,10 @@ echo "  hud ok (2 frames pinned, static+live+extra labels decoded, interp+AOT C+
 ZIG="$ZIG" bash scripts/test_hud_text.sh >/tmp/hud_text_verify.log 2>&1 \
   || { tail -20 /tmp/hud_text_verify.log; die "HUD text gate"; }
 echo "  hud_text ok (full 95-glyph font, kerning on/off, 2x/3x scale, screen-space HUD still, interp+AOT C+LLVM+wasm identical, 2 teeth, bench reported)"
+# C3: live HUD on the moving 3D car scene
+ZIG="$ZIG" bash scripts/test_carhud.sh >/tmp/carhud_verify.log 2>&1 \
+  || { tail -20 /tmp/carhud_verify.log; die "car HUD gate"; }
+echo "  carhud ok (3 frames pinned, speed matches physics, 2x warning conditional, screen HUD fixed while world label moves, interp+AOT C+LLVM+wasm identical, 2 teeth, cost reported)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )
