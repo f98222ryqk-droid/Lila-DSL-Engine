@@ -141,12 +141,13 @@ def check_bench(log_path):
     txt = open(log_path, "r", errors="replace").read()
     m = re.search(
         r"CASTERSBENCH runs=(\d+) off_median_ns=(\d+) off_min_ns=(\d+) off_max_ns=(\d+) "
-        r"on_median_ns=(\d+) on_min_ns=(\d+) on_max_ns=(\d+) changed_pixels=(\d+) total_pixels=(\d+)",
+        r"on_median_ns=(\d+) on_min_ns=(\d+) on_max_ns=(\d+) changed_pixels=(\d+) total_pixels=(\d+) "
+        r"tile_skips=(\d+) bbox_skips=(\d+) tap_reuse=(\d+)",
         txt,
     )
     if not m:
         raise SystemExit("FAIL: CASTERSBENCH line missing")
-    runs, om, omin, omax, nm, nmin, nmax, changed, total = map(int, m.groups())
+    runs, om, omin, omax, nm, nmin, nmax, changed, total, tile_skips, bbox_skips, tap_reuse = map(int, m.groups())
     if runs < 5:
         raise SystemExit(f"FAIL: CASTERSBENCH runs={runs} < 5")
     if not (omin <= om <= omax and nmin <= nm <= nmax):
@@ -155,9 +156,14 @@ def check_bench(log_path):
         raise SystemExit("FAIL: CASTERSBENCH non-positive median")
     if changed <= 0 or total != WIDTH * HEIGHT:
         raise SystemExit(f"FAIL: CASTERSBENCH changed={changed} total={total}")
+    if tile_skips <= 0:
+        raise SystemExit("FAIL: CASTERSBENCH tile_skips=0 (per-tile caster mask did not fire)")
+    if tap_reuse <= 0:
+        raise SystemExit("FAIL: CASTERSBENCH tap_reuse=0 (blocker tap reuse did not fire)")
     print(
         f"PASS bench runs={runs} off_median_ns={om} ({omin}..{omax}) "
-        f"on_median_ns={nm} ({nmin}..{nmax}) changed_pixels={changed}/{total}"
+        f"on_median_ns={nm} ({nmin}..{nmax}) changed_pixels={changed}/{total} "
+        f"tile_skips={tile_skips} bbox_skips={bbox_skips} tap_reuse={tap_reuse}"
     )
 
 

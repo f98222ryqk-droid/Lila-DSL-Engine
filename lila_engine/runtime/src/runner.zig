@@ -468,6 +468,9 @@ pub fn main(init: std.process.Init) !void {
     var casters_bench = false;
     var corrupt_softshadow_penumbra = false;
     var corrupt_softshadow_blocker = false;
+    var corrupt_tile_cull = false;
+    var corrupt_bbox_cull = false;
+    var corrupt_tap_reuse = false;
     var softshadow_bench = false;
     var audio_no_occlusion = false;
     // Slice D2 live playback: --play-audio opens the default ALSA output and
@@ -933,6 +936,12 @@ pub fn main(init: std.process.Init) !void {
             corrupt_softshadow_penumbra = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-softshadow-blocker")) {
             corrupt_softshadow_blocker = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-tile-cull")) {
+            corrupt_tile_cull = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-bbox-cull")) {
+            corrupt_bbox_cull = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-tap-reuse")) {
+            corrupt_tap_reuse = true;
         } else if (std.mem.eql(u8, args[i], "--softshadow-bench")) {
             softshadow_bench = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-audio-gain")) {
@@ -1065,10 +1074,16 @@ pub fn main(init: std.process.Init) !void {
     softshadow.sabotage_blocker_center = corrupt_softshadow_blocker;
     softshadow.sabotage_caster_cap = corrupt_caster_cap;
     softshadow.sabotage_mesh_radius = corrupt_mesh_radius;
+    softshadow.sabotage_tile_cull = corrupt_tile_cull;
+    softshadow.sabotage_bbox_cull = corrupt_bbox_cull;
+    softshadow.sabotage_tap_reuse = corrupt_tap_reuse;
     softshadow.landed_penumbra = false;
     softshadow.landed_blocker_center = false;
     softshadow.landed_caster_cap = false;
     softshadow.landed_mesh_radius = false;
+    softshadow.landed_tile_cull = false;
+    softshadow.landed_bbox_cull = false;
+    softshadow.landed_tap_reuse = false;
     @import("turbo_boot.zig").all_casters = all_casters_flag;
     audio.sabotage_gain_landed = false;
     audio.sabotage_loop_landed = false;
@@ -2548,8 +2563,8 @@ pub fn main(init: std.process.Init) !void {
                         }
                     }
                 }
-                std.debug.print("CASTERSBENCH runs=9 off_median_ns={d} off_min_ns={d} off_max_ns={d} on_median_ns={d} on_min_ns={d} on_max_ns={d} changed_pixels={d} total_pixels={d}\n", .{
-                    off_runs[4], off_runs[0], off_runs[8], on_runs[4], on_runs[0], on_runs[8], changed, @as(usize, gw) * gh,
+                std.debug.print("CASTERSBENCH runs=9 off_median_ns={d} off_min_ns={d} off_max_ns={d} on_median_ns={d} on_min_ns={d} on_max_ns={d} changed_pixels={d} total_pixels={d} tile_skips={d} bbox_skips={d} tap_reuse={d}\n", .{
+                    off_runs[4], off_runs[0], off_runs[8], on_runs[4], on_runs[0], on_runs[8], changed, @as(usize, gw) * gh, softshadow.tile_cull_skips, softshadow.bbox_cull_skips, softshadow.tap_reuse_uses,
                 });
             }
             // Slice E1 cost leg: hard vs soft on the same built frame,
@@ -2597,8 +2612,8 @@ pub fn main(init: std.process.Init) !void {
                         }
                     }
                 }
-                std.debug.print("SOFTSHADOWBENCH runs=9 hard_median_ns={d} hard_min_ns={d} hard_max_ns={d} soft_median_ns={d} soft_min_ns={d} soft_max_ns={d} changed_pixels={d} total_pixels={d} radius_raw={d}\n", .{
-                    hard_runs[4], hard_runs[0], hard_runs[8], soft_runs[4], soft_runs[0], soft_runs[8], changed, @as(usize, gw) * gh, st_soft.light_radius_q,
+                std.debug.print("SOFTSHADOWBENCH runs=9 hard_median_ns={d} hard_min_ns={d} hard_max_ns={d} soft_median_ns={d} soft_min_ns={d} soft_max_ns={d} changed_pixels={d} total_pixels={d} radius_raw={d} tile_skips={d} bbox_skips={d} tap_reuse={d}\n", .{
+                    hard_runs[4], hard_runs[0], hard_runs[8], soft_runs[4], soft_runs[0], soft_runs[8], changed, @as(usize, gw) * gh, st_soft.light_radius_q, softshadow.tile_cull_skips, softshadow.bbox_cull_skips, softshadow.tap_reuse_uses,
                 });
             }
         } else {
@@ -2609,6 +2624,9 @@ pub fn main(init: std.process.Init) !void {
     if (corrupt_softshadow_blocker) std.debug.print("SABOTAGE softshadow-blocker {s}\n", .{if (softshadow.landed_blocker_center) "landed" else "missed"});
     if (corrupt_caster_cap) std.debug.print("SABOTAGE caster-cap {s}\n", .{if (softshadow.landed_caster_cap) "landed" else "missed"});
     if (corrupt_mesh_radius) std.debug.print("SABOTAGE mesh-radius {s}\n", .{if (softshadow.landed_mesh_radius) "landed" else "missed"});
+    if (corrupt_tile_cull) std.debug.print("SABOTAGE tile-cull {s}\n", .{if (softshadow.landed_tile_cull) "landed" else "missed"});
+    if (corrupt_bbox_cull) std.debug.print("SABOTAGE bbox-cull {s}\n", .{if (softshadow.landed_bbox_cull) "landed" else "missed"});
+    if (corrupt_tap_reuse) std.debug.print("SABOTAGE tap-reuse {s}\n", .{if (softshadow.landed_tap_reuse) "landed" else "missed"});
 
     // Slice C1: time the actual label glyph draw on a static vs dynamic label.
     // 5 independent runs each; print medians (sorted middle) and min/max spread.

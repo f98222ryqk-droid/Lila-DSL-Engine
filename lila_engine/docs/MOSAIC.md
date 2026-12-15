@@ -738,3 +738,65 @@ median 8,716,655 ns (run medians 8,671,063..9,256,225; all-run spread
 8,598,144..12,244,197), on median 12,875,047 ns (run medians
 12,804,667..13,684,236; all-run spread 12,698,366..21,073,111), delta
 +4,158,392 ns (+47.7%) per frame at 320x240; opt-in only.
+
+---
+
+## Slice F1 — exact PCSS cost cut (2026-12-15)
+
+No new opcode, no wire change, no tap-count change (default 16+16 stays),
+no change to any pinned pixel. Three exact optimisations in
+`runtime/src/softshadow.zig` + `runtime/src/present.zig`:
+
+1. **Per-tile caster marks.** The 256x256 light-space map is split into
+   16x16 tiles of 16x16 texels. `finish()` sets `tile_base` whenever a caster
+   writes a texel, then dilates it 3x3 into `tile_any`. The max blocker search
+   offset is 12 texels, so a receiver in an unmarked tile cannot sample a
+   caster texel with any of the 16 taps; `lookup` returns 1.0 immediately
+   (the blocker search would find zero blockers and return 1.0).
+2. **Screen bounding-box cull.** `setScreenBounds` projects the caster
+   shadow volume: occupied map texel bbox expanded by 20 texels (12 search
+   reach + 8 padding), depth along the light axis at or past the nearest
+   caster depth minus 0.25, camera z > 0. With axis.z > 0 the prism image is
+   the convex hull of the 4 base-rectangle corners and the light-axis
+   vanishing point, plus a 3-pixel margin. `present.frameBinned` skips whole
+   32x32 pixel blocks outside that bbox; `lookup` also checks the bbox per
+   pixel for partial blocks.
+3. **Exact tap reuse.** The frame's `alpha_raw` is fixed, so the 4 x 16
+   rotated, scaled, rounded blocker-search offsets are computed once when
+   alpha changes (`ensureSearchTable`) and reused by every lookup, with
+   compile-time `ROT_PATTERN` arrays shared by blocker and filter loops.
+   The literal per-tile blocker-depth estimate reuse was dropped: the filter
+   compare uses receiver `pd` (not `bd`), and `bd` is already computed once
+   per pixel; across neighbours `pd` and the blocker set differ, so sharing
+   it would not be bit-exact. No 8+8 mode was added (16+16 unchanged).
+
+Pinned CPU (`taskset -c 0`), 5 invocations x 9 interleaved runs at 320x240;
+median of the 5 run-medians (range of run medians, all-run spread):
+- Soft demo `--softshadow-bench`: baseline hard median 7,688,314 ns
+  (7,609,584..7,925,424; all-run 7,543,544..10,637,155), soft median
+  9,927,505 ns (9,594,855..10,080,865; all-run 9,534,305..14,626,548),
+  delta +2,239,191 ns (+29.1%). After trick 1: soft median 9,024,014 ns
+  (-903,491 ns, -9.1%; tile_skips=205,090/9 runs). After trick 2: soft
+  median 8,462,274 ns (bbox_skips=284,480/9 runs; -561,740 ns, -6.2%). After
+  trick 3: soft median 8,254,825 ns (8,070,275..11,254,925; all-run
+  7,915,993..14,162,657; tap_reuse=58,530/9 runs; -207,449 ns, -2.5%), hard
+  median 8,320,484 ns, delta -65,659 ns (-0.8% — soft at parity with hard).
+- Casters bench `--casters-bench`: baseline off median 8,644,084 ns
+  (8,611,285..8,833,915; all-run 8,565,635..9,135,515), on median 12,762,027
+  ns (12,717,896..13,146,277; all-run 12,625,407..13,444,417), delta
+  +4,117,943 ns (+47.6%). Trick 1 on median 13,314,597 ns (tile_skips=10,450;
+  small on this scene because casters fill the fitted map); trick 2 flat
+  (bbox_skips=0: the single-light caster bbox spans this screen); trick 3 on
+  median 11,231,946 ns (11,176,866..12,833,947; all-run 10,972,275..18,244,909;
+  tap_reuse=440,140) vs off median 8,657,165 ns (8,617,424..10,638,636;
+  all-run 8,532,815..13,650,907), delta +2,574,781 ns (+29.7%). On median
+  improvement vs baseline -1,530,081 ns (-12.0%); delta improvement
+  -1,543,162 ns (-37.5%).
+
+All pins unchanged: E1 frame 60 PPM FNV `0x63C61823219785D0`, frame 120
+`0x5152D4428408E7B3`; E2 frame 30 PPM FNV `0x2DB1E38320ACDDA6`, state
+`0x75F53783A37913A3`; interp/AOT C/LLVM/wasm identical. Three new sabotage
+legs in `scripts/test_softshadow.sh`: `--corrupt-tile-cull`,
+`--corrupt-bbox-cull`, `--corrupt-tap-reuse` print `SABOTAGE ... landed`,
+keep the exact pinned frame, and fail the bench check on their zeroed
+counter (tile_skips=0 / bbox_skips=0 / tap_reuse=0).

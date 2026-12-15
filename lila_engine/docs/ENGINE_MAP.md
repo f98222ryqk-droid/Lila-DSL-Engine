@@ -728,6 +728,24 @@ then for each UI entity:
   98 px, HUD 0 shadow px; cost off median 8,716,655 ns vs on 12,875,047 ns
   (+4,158,392 ns, +47.7%) over 5 invocations x 9 interleaved runs. Teeth:
   `--corrupt-caster-cap`, `--corrupt-mesh-radius`.
+- Slice F1 keeps output exact and cuts the PCSS cost: (1) 16x16-tile
+  caster mask over the 256x256 map (dilated 3x3 for the 12-texel search
+  reach; unmarked tiles return 1.0 without taps), (2) screen bbox of the
+  caster shadow volume (expanded texel bbox + start depth -> 4 base corners
+  + light-axis vanishing point, 3-px margin) skipping whole 32x32 blocks
+  outside in `frameBinned`, (3) exact precomputed 4x16 blocker-search tap
+  offsets (recomputed only on alpha change) and comptime `ROT_PATTERN`.
+  Literal per-tile blocker-depth reuse was dropped (filter compares receiver
+  `pd`; `bd` is already per-pixel); no 8+8 mode, no opcode/wire change.
+  Pins unchanged (E1 60/120 PPM FNV `0x63C61823219785D0` /
+  `0x5152D4428408E7B3`; E2 frame 30 PPM FNV `0x2DB1E38320ACDDA6`, state
+  `0x75F53783A37913A3`). Pinned CPU0 5x9-run medians: soft demo soft
+  9,927,505 -> 9,024,014 (tile) -> 8,462,274 (bbox) -> 8,254,825 ns
+  (reuse; hard 8,320,484, delta -65,659 ns vs +2,239,191 baseline);
+  casters on 12,762,027 -> 11,231,946 ns (delta +2,574,781 ns vs
+  +4,117,943 baseline). New teeth `--corrupt-tile-cull`,
+  `--corrupt-bbox-cull`, `--corrupt-tap-reuse` print `SABOTAGE ... landed`,
+  keep pins, and fail the bench counter check.
 - Slice C3 (`demo/phys3d_carhud.lila`, `scripts/test_carhud.sh` /
   `scripts/check_carhud_fb.py`) puts the label system on the moving A5
   car scene: three `label_screen: true` HUD lines (`Speed NNN` from body

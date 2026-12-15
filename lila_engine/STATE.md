@@ -2875,8 +2875,55 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   state gate 90/90 + 9/9 unchanged; fp rules PASS; render_gate --strict ALL
   GREEN (build/render_gate restored); test_hud/test_hud_text/test_carhud
   PASS unchanged; test_audio PASS unchanged (D1 SHA still
-  `19894067...a3d0`); test_audio_spatial PASS; run_diff --all PASS 44 FAIL
+  `19894067...a3d0`);   test_audio_spatial PASS; run_diff --all PASS 44 FAIL
   0; test_wasm_diff ALL GREEN (29 checks, 19 carts, 570 chain samples +
   movie). Known checkout gaps unchanged: `build_engine.sh --test` needs
   missing `runtime/src/test_*.zig`; `freeze_goldens.sh --check` reports no
   manifest.
+
+## F1 — exact PCSS cost cut (2026-12-15)
+
+- No new opcode, no wire change, no tap-count change (default 16+16),
+  no golden re-record. `runtime/src/softshadow.zig` + `present.zig` add:
+  (1) 16x16-tile caster mask over the 256x256 map (16x16-texel tiles,
+  3x3 dilated so max 12-texel blocker search cannot cross an empty tile;
+  lookup returns 1.0), (2) screen bbox of the caster shadow volume
+  (occupied texel bbox +20 texels, depth >= min caster depth -0.25, prism
+  base corners + light-axis vanishing point, 3-px margin), skipping whole
+  32x32 blocks outside it in `frameBinned` and checking per pixel in
+  `lookup`, (3) exact reuse of frame-constant blocker-search tap offsets
+  (precomputed 4x16 table on alpha change; compile-time `ROT_PATTERN`).
+  Literal trick 3 per-tile blocker-depth reuse was dropped: filter compare
+  uses receiver `pd`, and `bd` is computed once per pixel; sharing across
+  neighbours is not bit-exact. No 8+8 mode added.
+- Counters in bench lines: `tile_skips`, `bbox_skips`, `tap_reuse`. New
+  sabotage flags `--corrupt-tile-cull`, `--corrupt-bbox-cull`,
+  `--corrupt-tap-reuse` each print `SABOTAGE ... landed`, keep the exact
+  pinned frame, and fail the bench checker on the zeroed counter. Existing
+  E1/E2 teeth still land.
+- Pins unchanged: E1 frame 60 PPM FNV `0x63C61823219785D0`, frame 120
+  `0x5152D4428408E7B3`; E2 frame 30 PPM FNV `0x2DB1E38320ACDDA6`, state
+  `0x75F53783A37913A3`; interp/AOT C/LLVM/wasm byte-identical; state gate
+  90/90 + 9/9 unchanged.
+- Cost (pinned CPU0, 5 invocations x 9 interleaved runs, 320x240; median
+  of 5 run-medians, range, all-run spread): soft demo baseline hard
+  7,688,314 ns (7,609,584..7,925,424; all-run 7,543,544..10,637,155), soft
+  9,927,505 ns (9,594,855..10,080,865; all-run 9,534,305..14,626,548),
+  delta +2,239,191 ns (+29.1%). Trick 1 soft median 9,024,014 ns
+  (-903,491 ns); trick 2 8,462,274 ns (-561,740 ns; bbox_skips=284,480/9
+  runs); trick 3 final soft 8,254,825 ns (8,070,275..11,254,925; all-run
+  7,915,993..14,162,657; tap_reuse=58,530/9), hard 8,320,484 ns, delta
+  -65,659 ns (-0.8%). Casters baseline off 8,644,084 ns (8,611,285..8,833,915;
+  all-run 8,565,635..9,135,515), on 12,762,027 ns (12,717,896..13,146,277;
+  all-run 12,625,407..13,444,417), delta +4,117,943 ns (+47.6%). Final on
+  11,231,946 ns (11,176,866..12,833,947; all-run 10,972,275..18,244,909),
+  off 8,657,165 ns (8,617,424..10,638,636; all-run 8,532,815..13,650,907),
+  delta +2,574,781 ns (+29.7%); on median -1,530,081 ns (-12.0%) vs
+  baseline and below previous E2 published all-run lower bound 12,698,366 ns.
+- Gates: cargo test --release PASS; state gate 90/90 + 9/9; fp rules PASS;
+  render_gate --strict ALL GREEN (26/26, no assertion edits);
+  test_softshadow PASS (3 new F1 teeth); test_casters PASS; hud/hud_text/
+  carhud/audio/audio_spatial PASS; run_diff --all PASS 46 FAIL 0;
+  test_wasm_diff ALL GREEN (31 checks, 21 carts, 630 chain samples + movie).
+  Known checkout gaps unchanged: missing `runtime/src/test_*.zig`,
+  `freeze_goldens.sh --check` no manifest, no ALSA on VM.

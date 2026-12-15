@@ -15,7 +15,12 @@ Pins demo/phys3d_softshadow.lila (320x240) at frames 60 (hard, radius 0) and
       more than the same-scene empty control (ground only, no casters).
   bench <run.log>
       Parses SOFTSHADOWBENCH (>=5 interleaved runs, median + min/max spread),
-      checks spread ordering, positive soft delta, and pixel counts.
+      checks spread ordering, pixel counts, and that all three F1
+      optimisations actually fired (tile_skips, bbox_skips, tap_reuse > 0).
+      F1 makes soft shadows cheap enough that the soft median can be equal to
+      or below the hard median, so no positive-delta assertion is made. A
+      sabotage run that disables one trick prints SABOTAGE ... landed and
+      fails here on its zeroed counter.
   wasm <native.ppm> <wasm.txt> <native.log>
       Compares the wasm present-tail frame FNV/state against the native PPM
       and state-hash-abi line.
@@ -187,7 +192,8 @@ def check_bench(log_path):
     m = re.search(
         r"SOFTSHADOWBENCH runs=(\d+) hard_median_ns=(\d+) hard_min_ns=(\d+) "
         r"hard_max_ns=(\d+) soft_median_ns=(\d+) soft_min_ns=(\d+) "
-        r"soft_max_ns=(\d+) changed_pixels=(\d+) total_pixels=(\d+) radius_raw=(\d+)",
+        r"soft_max_ns=(\d+) changed_pixels=(\d+) total_pixels=(\d+) radius_raw=(\d+) "
+        r"tile_skips=(\d+) bbox_skips=(\d+) tap_reuse=(\d+)",
         txt,
     )
     if not m:
@@ -196,6 +202,7 @@ def check_bench(log_path):
     hm, hlo, hhi = int(m.group(2)), int(m.group(3)), int(m.group(4))
     sm, slo, shi = int(m.group(5)), int(m.group(6)), int(m.group(7))
     changed, total, rad = int(m.group(8)), int(m.group(9)), int(m.group(10))
+    tile_skips, bbox_skips, tap_reuse = int(m.group(11)), int(m.group(12)), int(m.group(13))
     if runs < 5:
         raise SystemExit(f"FAIL: bench runs={runs}, need >=5")
     for tag, med, lo, hi in (("hard", hm, hlo, hhi), ("soft", sm, slo, shi)):
@@ -207,13 +214,18 @@ def check_bench(log_path):
         raise SystemExit(f"FAIL: bench total_pixels={total}, expected {WIDTH*HEIGHT}")
     if changed != PINNED_CHANGED_GT2:
         raise SystemExit(f"FAIL: bench changed_pixels={changed}, expected {PINNED_CHANGED_GT2}")
-    if sm <= hm:
-        raise SystemExit(f"FAIL: soft median {sm}ns <= hard median {hm}ns")
+    if tile_skips <= 0:
+        raise SystemExit("FAIL: bench tile_skips=0 (per-tile caster mask did not fire)")
+    if bbox_skips <= 0:
+        raise SystemExit("FAIL: bench bbox_skips=0 (screen bbox cull did not fire)")
+    if tap_reuse <= 0:
+        raise SystemExit("FAIL: bench tap_reuse=0 (blocker tap reuse did not fire)")
     delta = sm - hm
     print(
         f"OK: bench {runs} interleaved runs: hard median={hm}ns spread={hlo}..{hhi}ns; "
-        f"soft median={sm}ns spread={slo}..{shi}ns; delta=+{delta}ns "
-        f"(+{100.0*delta/hm:.1f}%); shadow changed_pixels={changed}"
+        f"soft median={sm}ns spread={slo}..{shi}ns; delta={delta:+d}ns "
+        f"({100.0*delta/hm:+.1f}%); shadow changed_pixels={changed}; "
+        f"tile_skips={tile_skips} bbox_skips={bbox_skips} tap_reuse={tap_reuse}"
     )
 
 

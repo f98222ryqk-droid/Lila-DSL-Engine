@@ -5990,3 +5990,71 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   PASS 46 FAIL 0; test_wasm_diff ALL GREEN (31 checks, 21 carts, 630 chain
   samples + movie). Known checkout gaps unchanged: missing
   `runtime/src/test_*.zig`, `freeze_goldens.sh --check` no manifest, no ALSA.
+
+## Slice F1 — exact PCSS cost cut (2026-12-15)
+
+- No new opcode / wire change (`SHADOW_CASTERS` 0xFE and `FUSE0` 0xFF
+  untouched); no golden re-record; default 16+16 tap path byte-identical
+  (no 8+8 selector added).
+- Trick 1 in `runtime/src/softshadow.zig`: 16x16-tile caster occupancy mask
+  over the 256x256 map (16x16-texel tiles). `finish()` marks `tile_base` on
+  accepted raster writes, dilates 3x3 into `tile_any` (max blocker search
+  offset is 12 texels, so an unmarked tile cannot see a caster texel and
+  its lookup would find zero blockers => 1.0). `lookup` returns 1.0 before
+  the search for unmarked tiles; counter `tile_cull_skips`.
+- Trick 2 in `softshadow.setScreenBounds` + `present.frameBinned`: project
+  the caster shadow volume. Occupied map texel bbox expanded by 20 texels
+  (12 search reach + 8 padding), depth along light axis >= nearest caster
+  depth - 0.25, camera z > 0. With axis.z > 0 the image is the convex hull
+  of the 4 base-rectangle corners and the light-axis vanishing point;
+  add 3 px margin. Whole 32x32 screen blocks outside are skipped; `lookup`
+  checks the bbox per pixel for partial blocks; counter `bbox_cull_skips`.
+  E2 single-light bbox spans its screen (bbox_skips=0), E1 soft demo skips
+  284,480 pixel-visits/9 runs (~41%).
+- Trick 3: literal per-tile blocker-depth reuse was DROPPED because the
+  filtered compare uses receiver `pd`, not `bd`; `bd` is computed once per
+  pixel already, and `pd`/blocker set vary per pixel so sharing across
+  neighbours is not provably bit-exact. Exact reuse kept instead: when
+  `alpha_raw` changes, `ensureSearchTable` precomputes the 4 x 16 rotated,
+  scaled, rounded blocker-search offsets once per frame (same integer
+  expressions as the original per-tap derivation); compile-time
+  `ROT_PATTERN` supplies both blocker and filter rotations. Counter
+  `tap_reuse_uses`.
+- Sabotage legs in `scripts/test_softshadow.sh`: `--corrupt-tile-cull`,
+  `--corrupt-bbox-cull`, `--corrupt-tap-reuse`; each prints `SABOTAGE
+  ... landed`, keeps the exact pinned frame (output-neutral), and the
+  checker rejects the disabled-trick bench (`tile_skips=0`, `bbox_skips=0`,
+  `tap_reuse=0`). Bench lines now carry the three counters; checkers parse
+  and require them (`bbox_skips` required only in softshadow, E2 is 0).
+- Pins unchanged: E1 60/120 PPM FNV `0x63C61823219785D0` /
+  `0x5152D4428408E7B3`; E2 frame 30 PPM FNV `0x2DB1E38320ACDDA6`, state
+  `0x75F53783A37913A3`; interp/AOT C/LLVM/wasm identical; state gate
+  90/90 + 9/9 unchanged.
+- Cost measured with `taskset -c 0`, 5 invocations x 9 interleaved runs at
+  320x240; median of 5 run-medians (range; all-run spread):
+  soft demo baseline (E2 commit runner) hard 7,688,314 (7,609,584..7,925,424;
+  7,543,544..10,637,155), soft 9,927,505 (9,594,855..10,080,865;
+  9,534,305..14,626,548), delta +2,239,191 (+29.1%). After trick 1 soft
+  9,024,014 (8,507,215..10,707,955; 8,287,254..15,709,748; tile_skips=
+  205,090/9), -903,491 ns (-9.1%). After trick 2 soft 8,462,274
+  (8,266,004..9,163,734; 8,206,864..12,880,616; bbox_skips=284,480/9),
+  -561,740 ns (-6.2%). Final after trick 3 soft 8,254,825
+  (8,070,275..11,254,925; 7,915,993..14,162,657; tap_reuse=58,530/9), hard
+  8,320,484 (7,764,244..9,621,805; 7,704,784..13,971,327), delta -65,659 ns
+  (-0.8%). Casters baseline off 8,644,084 (8,611,285..8,833,915;
+  8,565,635..9,135,515), on 12,762,027 (12,717,896..13,146,277;
+  12,625,407..13,444,417), delta +4,117,943 (+47.6%). Trick 1 on 13,314,597
+  (tile_skips=10,450/9); trick 2 flat on 13,425,667 (bbox_skips=0); final
+  off 8,657,165 (8,617,424..10,638,636; 8,532,815..13,650,907), on
+  11,231,946 (11,176,866..12,833,947; 10,972,275..18,244,909), delta
+  +2,574,781 (+29.7%); on median -1,530,081 ns (-12.0%) vs baseline, delta
+  -1,543,162 ns (-37.5%), and below previous E2 published all-run lower
+  bound 12,698,366 ns.
+- Final gates: cargo test --release PASS; state gate 90/90 + 9/9; fp rules
+  PASS; render_gate --strict ALL GREEN 26/26 (no assertion edits);
+  test_softshadow PASS (all 5 teeth landed: penumbra, blocker, tile-cull,
+  bbox-cull, tap-reuse); test_casters PASS; hud/hud_text/carhud/audio/
+  audio_spatial PASS; run_diff --all PASS 46 FAIL 0; test_wasm_diff ALL
+  GREEN (31 checks, 21 carts, 630 chain samples + movie). Known checkout
+  gaps unchanged: missing `runtime/src/test_*.zig`, `freeze_goldens.sh
+  --check` no manifest, no ALSA on VM.

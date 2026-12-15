@@ -1993,6 +1993,7 @@ pub fn frameBinned(
     const occl_rows: []const OcclRow = if (rows_ok) walk_occl[0..n_rows] else &[_]OcclRow{};
     const light_rows: []const LightRow = if (rows_ok) walk_light[0..n_rows] else &[_]LightRow{};
     const pcss_on = pcssPrepare(st, occl_rows);
+    if (pcss_on) _ = softshadow.setScreenBounds(cam.w, cam.h, cam.ut, cam.vt);
 
     // the tile-blocked walk (the lists fetch ONCE per tile; the pixels
     // are pure functions of the Hit plane, so the order is free)
@@ -2008,6 +2009,7 @@ pub fn frameBinned(
             const npx = @min(mosaic.MOSAIC_TILE, w - px0);
             const ccand = bins.casterList(tx, ty);
             const lcand = bins.lightList(tx, ty);
+            const pcss_tile_call = pcss_on and !softshadow.cullBlock(px0, py0, px0 + npx - 1, py0 + npy - 1, @as(u64, npx) * npy);
             var py: u32 = 0;
             while (py < npy) : (py += 1) {
                 const y = py0 + py;
@@ -2050,7 +2052,7 @@ pub fn frameBinned(
                         var ao: f32 = 0.0;
                         if (st.shadows and full_prep) {
                             if (pcss_on) {
-                                vis = softshadow.lookup(rx, ry, rz, hp.id, st.light_radius_q, x, y);
+                                if (pcss_tile_call) vis = softshadow.lookup(rx, ry, rz, hp.id, st.light_radius_q, x, y);
                             } else {
                                 vis = if (occl_rows.len > 0) lightVisCRow(cold, prep, occl_rows, ccand, hp.id, rx, ry, rz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.light_ang) else lightVisC(cold, prep, ccand, hp.id, rx, ry, rz, st.light_dir[0], st.light_dir[1], st.light_dir[2], st.light_ang);
                             }

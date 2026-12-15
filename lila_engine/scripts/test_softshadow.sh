@@ -14,10 +14,15 @@
 #      (ground-only) scene control: empty hard == empty soft (0 changed).
 #   5. Interpreter, AOT C, LLVM and wasm present-tail frames are byte-identical
 #      (PPM cmp; wasm FNV/state from scripts/wasm_softshadow_frame.mjs).
-#   6. Two anti-vacuous teeth print "SABOTAGE ... landed" FIRST, then the
-#      checker rejects the corrupted frame:
+#   6. Five anti-vacuous teeth print "SABOTAGE ... landed" FIRST, then the
+#      checker rejects the run:
 #        --corrupt-softshadow-penumbra  (force the penumbra estimate constant)
 #        --corrupt-softshadow-blocker   (blocker search = centre texel only)
+#        --corrupt-tile-cull            (disable F1 per-tile caster mask)
+#        --corrupt-bbox-cull            (disable F1 screen bbox block cull)
+#        --corrupt-tap-reuse            (disable F1 precomputed search taps)
+#      The three F1 teeth keep the pinned pixels but zero their bench counter;
+#      the checker rejects the disabled-trick bench on that zeroed counter.
 #   7. --softshadow-bench reports 9 interleaved hard/soft runs (>=5) with
 #      medians and min/max spread + changed pixel count; the checker parses it.
 #
@@ -69,7 +74,7 @@ if [ "$fail" -ne 0 ]; then
     exit 1
 fi
 
-mkdir -p "$OUT/i" "$OUT/a" "$OUT/llvm" "$OUT/wasm" "$OUT/tooth_pen" "$OUT/tooth_blk" "$OUT/bench"
+mkdir -p "$OUT/i" "$OUT/a" "$OUT/llvm" "$OUT/wasm" "$OUT/tooth_pen" "$OUT/tooth_blk" "$OUT/tooth_tile" "$OUT/tooth_bbox" "$OUT/tooth_tap" "$OUT/bench"
 
 echo "== 2. interpreter: hard (60) / soft (120) pinned frames + bench"
 ( cd "$OUT/i" && "$RUNNER" "$OUT/soft.libyte" --noauto --no-audio --frames 60 \
@@ -164,8 +169,35 @@ tooth() {
 tooth penumbra --corrupt-softshadow-penumbra tooth_pen
 tooth blocker --corrupt-softshadow-blocker tooth_blk
 
+echo "== 7. F1 exact-optimisation sabotage teeth (SABOTAGE ... landed first, pixels still pinned, bench counter check rejects)"
+tooth_opt() {
+    name="$1"; label="$2"; flag="$3"; dir="$OUT/$4"
+    ( cd "$dir" && "$RUNNER" "$OUT/soft.libyte" --noauto --no-audio --frames 120 \
+        --ppm corrupted.ppm --softshadow-bench --state-hash-abi "$flag" > run.log 2>&1 )
+    rc=$?
+    [ "$rc" -eq 0 ] || bad "$name tooth run exited $rc"
+    if grep -q "^SABOTAGE $label landed$" "$dir/run.log"; then
+        echo "   $(grep "^SABOTAGE $label" "$dir/run.log")"
+        if check pin 120 "$dir/corrupted.ppm" "$dir/run.log" > "$dir/pin.txt" 2>&1; then
+            echo "   $label: disabled trick still renders the exact pinned frame (optimisation is output-neutral)"
+        else
+            bad "$label tooth changed the pinned pixels: $(cat "$dir/pin.txt")"
+        fi
+        if check bench "$dir/run.log" > "$dir/check.txt" 2>&1; then
+            bad "$name tooth survived the bench cull-counter check"
+        else
+            echo "   $label: checker rejected disabled-trick bench: $(cat "$dir/check.txt")"
+        fi
+    else
+        bad "$label sabotage did not land (no SABOTAGE $label landed)"
+    fi
+}
+tooth_opt tile-cull tile-cull --corrupt-tile-cull tooth_tile
+tooth_opt bbox-cull bbox-cull --corrupt-bbox-cull tooth_bbox
+tooth_opt tap-reuse tap-reuse --corrupt-tap-reuse tooth_tap
+
 if [ "$fail" -eq 0 ]; then
-    echo "PASS: Slice E1 soft shadows (2 frames pinned, penumbra widths monotonic, hard path match, empty floor beaten, interp/AOT C/LLVM/wasm identical, 2 teeth landed, bench reported)"
+    echo "PASS: Slice E1 soft shadows (2 frames pinned, penumbra widths monotonic, hard path match, empty floor beaten, interp/AOT C/LLVM/wasm identical, 2 corruption + 3 F1 optimisation teeth landed, bench reported)"
     exit 0
 fi
 echo "FAILED: Slice E1 soft-shadow gate"
