@@ -15,8 +15,25 @@
 
 const std = @import("std");
 const c = @import("core.zig");
+const layout = @import("layout.zig");
 const vm = @import("vm.zig");
 const drawlist = @import("drawlist.zig");
+
+/// v1.0 S1: the ONLY hashed simulation boundary is SimArena[0..sim_used].
+/// CODE/EXTRA/STREAM live in the OutArena and are never touched by the hash.
+fn activePages() u32 {
+    const used = layout.simUsed();
+    const n = (used + c.HASH_PAGE - 1) >> c.HASH_PAGE_SHIFT;
+    return @max(@as(u32, 1), @min(c.HASH_PAGES, n));
+}
+fn activeL1() u32 {
+    return (activePages() + c.HASH_GROUP - 1) / c.HASH_GROUP;
+}
+fn pageBytes(p: u32, used: u32) usize {
+    const start = p << c.HASH_PAGE_SHIFT;
+    if (start >= used) return 0;
+    return @min(c.HASH_PAGE, used - start);
+}
 
 pub const SNAP_MAGIC: u32 = 0x3153414C; // "LSA1"
 pub const SNAP_VERSION: u32 = 1;
@@ -131,8 +148,9 @@ pub fn stateHash(frame: u32) u64 {
     settlePages();
     var h = std.hash.Wyhash.init(0x6C696C61); // "lila"
     h.update(std.mem.asBytes(&frame));
+    const l1 = activeL1();
     var g: u32 = 0;
-    while (g < c.HASH_L1) : (g += 1) h.update(std.mem.asBytes(&c.l1_hash[g]));
+    while (g < l1) : (g += 1) h.update(std.mem.asBytes(&c.l1_hash[g]));
     const s = readScalars();
     h.update(std.mem.asBytes(&s));
     return h.final();
@@ -146,40 +164,47 @@ const L1_SEED: u32 = 0x6C6D314C; // "lm1L" — L1 level
 /// implicitly (settling is idempotent — a second call is a no-op scan).
 pub fn settlePages() void {
     if (!c.hash_ready) c.invalidateHashAll(); // module-start garbage
+    const used = layout.simUsed();
+    const pages = activePages();
 
-    // count dirty pages first: the "nearly everything" case takes the
-    // single-streaming-pass fallback (one Wyhash over 2MB ≈ the legacy
-    // cost; rehashing 8000+ pages individually would pay per-page setup
-    // 8000 times and land SLOWER than v24).
-    const n_dirty = c.dirtyPageCount();
-    const fallback = n_dirty > (c.HASH_PAGES * 3) / 4;
+    // count ACTIVE dirty pages first: the "nearly everything" case takes the
+    // single-streaming-pass fallback (never worse than v24).
+    var n_dirty: u32 = 0;
+    var p: u32 = 0;
+    while (p < pages) : (p += 1) {
+        if (c.page_dirty[p] != 0) n_dirty += 1;
+    }
+    const fallback = n_dirty > (pages * 3) / 4;
 
     if (fallback) {
-        var p: u32 = 0;
-        while (p < c.HASH_PAGES) : (p += 1) {
+        p = 0;
+        while (p < pages) : (p += 1) {
             var ph = std.hash.Wyhash.init(PAGE_SEED);
-            ph.update(c.mem[p << c.HASH_PAGE_SHIFT ..][0..c.HASH_PAGE]);
+            const start = p << c.HASH_PAGE_SHIFT;
+            ph.update(c.mem[start..][0..pageBytes(p, used)]);
             c.page_hash[p] = ph.final();
         }
         @memset(&c.page_dirty, 0);
         @memset(&c.l1_dirty, 1);
     } else {
-        var p: u32 = 0;
-        while (p < c.HASH_PAGES) : (p += 1) {
+        p = 0;
+        while (p < pages) : (p += 1) {
             if (c.page_dirty[p] == 0) continue;
             c.page_dirty[p] = 0;
             var ph = std.hash.Wyhash.init(PAGE_SEED);
-            ph.update(c.mem[p << c.HASH_PAGE_SHIFT ..][0..c.HASH_PAGE]);
+            const start = p << c.HASH_PAGE_SHIFT;
+            ph.update(c.mem[start..][0..pageBytes(p, used)]);
             c.page_hash[p] = ph.final();
             c.l1_dirty[p / c.HASH_GROUP] = 1;
         }
     }
+    const l1 = activeL1();
     var g: u32 = 0;
-    while (g < c.HASH_L1) : (g += 1) {
+    while (g < l1) : (g += 1) {
         if (c.l1_dirty[g] == 0) continue;
         c.l1_dirty[g] = 0;
         var lh = std.hash.Wyhash.init(L1_SEED);
-        const n = @min(c.HASH_GROUP, c.HASH_PAGES - g * c.HASH_GROUP);
+        const n = @min(c.HASH_GROUP, pages - g * c.HASH_GROUP);
         lh.update(std.mem.sliceAsBytes(c.page_hash[g * c.HASH_GROUP ..][0..n]));
         c.l1_hash[g] = lh.final();
     }
@@ -193,7 +218,8 @@ pub fn settlePages() void {
 pub fn stateHashLegacy(frame: u32) u64 {
     var h = std.hash.Wyhash.init(0x6C696C61); // "lila"
     h.update(std.mem.asBytes(&frame));
-    h.update(c.mem[0..]);
+    const used = layout.simUsed();
+    h.update(c.mem[0..used]);
     const s = readScalars();
     h.update(std.mem.asBytes(&s));
     return h.final();

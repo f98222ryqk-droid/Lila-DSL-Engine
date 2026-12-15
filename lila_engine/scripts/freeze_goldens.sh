@@ -28,7 +28,8 @@ MODE="write"
 collect() {
   ( cd "$ROOT" && \
     { ls runtime/src/*.lila runtime/src/*.libyte demo/*.lila demo/*.libyte \
-        demo/*.lilamanifest demo/*.lilaforge 2>/dev/null; } | sort )
+        demo/*.lilamanifest demo/*.lilaforge \
+        runtime/state_golden.txt runtime/snapshot_golden.txt 2>/dev/null; } | sort )
 }
 
 if [ "$MODE" = "write" ] && [ -f "$MANIFEST" ]; then

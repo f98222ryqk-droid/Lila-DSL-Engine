@@ -17,21 +17,12 @@ const render = @import("render.zig");
 /// `idx` is an INSTRUCTION INDEX (the VM's pc is an index, not a byte
 /// address: the dispatcher computes `next = st().pc + 1`).
 fn putInstr(idx: u32, op: u8, a: i32) void {
-    const pc = c.instrAddr(idx);
-    c.mem[pc] = op;
-    c.mem[pc + 1] = 0;
-    c.mem[pc + 2] = 0;
-    c.mem[pc + 3] = 0;
-    const ua: u32 = @bitCast(a);
-    var k: u32 = 0;
-    while (k < 4) : (k += 1) {
-        c.mem[pc + 4 + k] = @truncate(ua >> @intCast(8 * k));
-        c.mem[pc + 12 + k] = 0; // c operand
-    }
-    c.mem[pc + 16] = 0;
-    c.mem[pc + 17] = 0;
-    c.mem[pc + 18] = 0;
-    c.mem[pc + 19] = 0;
+    const oa = @import("out_arena.zig");
+    oa.ensure(.code, @as(usize, c.MAX_INSTR) * c.INSTR_SIZE) catch unreachable;
+    var ins = [_]u8{0} ** c.INSTR_SIZE;
+    ins[0] = op;
+    std.mem.writeInt(i32, ins[4..8], a, .little);
+    oa.put(.code, @as(usize, idx) * c.INSTR_SIZE, &ins) catch unreachable;
 }
 
 fn putFn(fi: u32, start: u32, len: u32) void {

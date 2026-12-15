@@ -6088,3 +6088,31 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   `render_gate.sh --strict` ALL GREEN 26/26 (no assertion edits);
   `run_diff.sh --all` PASS 46 FAIL 0. Generated `build/render_gate` output
   restored before the docs commit.
+
+## v1.0 S1 — SimArena carve (2026-12-15)
+
+- `CODE`, `EXTRA`, `STREAM` moved out of hashed `c.mem` into `OutArena`
+  (sections with base 0 in `c.mem`); `layout.sim_used` (default `MEM_SIZE`,
+  loader publishes live pool/dict top, min `ADDR_POOLPLANE`) is the one
+  hashed boundary in native and WASM. Compacted map: `parent_ids` `0xAC000`,
+  `TF_BASE` `0xB0000`, audio `0xE0000`, garr `0xEA000`, earr `0x10A000`,
+  pools `0x14A000`, limit `0x200000`. `render.zig` STREAM offsets are now
+  `[0]=count`, vertex `i` at `4+i*14`; wasm stream allocation is contiguous.
+- Re-blessed with `test_state_gate.sh --bless`: 90 state hashes + 9 snapshots.
+  `freeze_goldens.sh` now seals `runtime/state_golden.txt` and
+  `runtime/snapshot_golden.txt`; manifest `goldens_v23.14.sha256` has 123
+  files, `--check` clean (zero drift).
+- New seed hashes (turbo_rush, `--boot mosaic`): seed 7 / 300f
+  `0xAAF953EBBD308F23` (60f `0x68DC78332CF37846`); seed 8 / 60f
+  `0x38CC5CA6D155B6DC` (300f `0xCE43C07261F3EAB0`).
+- Added `runtime/src/test_sim_carve.zig` and `scripts/test_sim_carve.sh`:
+  layout, carve write invariance for CODE/EXTRA/STREAM (`stateHash` and
+  `stateHashLegacy`), state gate, and sabotage legs for each section. Each
+  sabotage build printed `SABOTAGE <SEC> inside hashed span — landed` and
+  made `test_state_gate.sh` fail as required.
+- Gates green: `cargo test --release` 383 lib + 195 bin, 0 failed, 2 ignored;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `test_state_gate.sh` PASS 90 + 9; `freeze_goldens.sh --check` clean;
+  `run_diff.sh --all` PASS 46 FAIL 0; `test_wasm_diff.sh` ALL GREEN (630
+  chain samples + movie); `test_sim_carve.sh` PASS; `test_out_arena.sh` PASS.
+  No opcode or wire change.

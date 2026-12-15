@@ -20,9 +20,9 @@ test "legacyDefault reproduces the current map base for base" {
     try std.testing.expectEqual(c.ADDR_GLOBALS, t.globals.base);
     try std.testing.expectEqual(c.GLOBALS_BYTES, t.globals.len);
     try std.testing.expectEqual(c.ADDR_META, t.entities.base);
-    try std.testing.expectEqual(c.ADDR_CODE, t.code.base);
-    try std.testing.expectEqual(c.ADDR_EXTRA, t.extra.base);
-    try std.testing.expectEqual(c.ADDR_STREAM, t.stream.base);
+    try std.testing.expectEqual(@as(u32, 0), t.code.base);
+    try std.testing.expectEqual(@as(u32, 0), t.extra.base);
+    try std.testing.expectEqual(@as(u32, 0), t.stream.base);
     try std.testing.expectEqual(c.ADDR_GARR, t.arrays.base);
     try std.testing.expectEqual(c.ADDR_POOLPLANE, t.pools.base);
     try std.testing.expectEqual(c.ADDR_AUDIO, t.audio_triggers.base);
@@ -74,8 +74,14 @@ test "the SimArena/OutArena views cover only in-image spans" {
     try std.testing.expect(sim.used() > 0);
     const out = layout.OutArena.from(&t);
     try std.testing.expect(out.budget() > 0);
-    // the views must not overlap each other: STREAM is NOT sim state
-    try std.testing.expect(!t.stream.overlaps(sim.globals));
+    // v1.0 S1: CODE/EXTRA/STREAM are out-of-image (OutArena, base 0);
+    // the single hashed SimArena span is [0, sim_used).
+    try std.testing.expectEqual(@as(u32, 0), t.code.base);
+    try std.testing.expectEqual(@as(u32, 0), t.extra.base);
+    try std.testing.expectEqual(@as(u32, 0), t.stream.base);
+    const hr = sim.hashRegion();
+    try std.testing.expectEqual(@as(u32, 0), hr.base);
+    try std.testing.expectEqual(layout.simUsed(), hr.len);
 }
 
 test "the signature is pinned to a literal" {
@@ -127,9 +133,9 @@ test "the OutArena has five named sections, all reachable through the table" {
     // reserved sections start empty (out_arena.zig fills their length).
     const t = layout.LayoutTable.legacyDefault();
     const oa = layout.OutArena.from(&t);
-    try std.testing.expectEqual(c.ADDR_CODE, oa.region(.code).base);
-    try std.testing.expectEqual(c.ADDR_EXTRA, oa.region(.extra).base);
-    try std.testing.expectEqual(c.ADDR_STREAM, oa.region(.stream).base);
+    try std.testing.expectEqual(@as(u32, 0), oa.region(.code).base);
+    try std.testing.expectEqual(@as(u32, 0), oa.region(.extra).base);
+    try std.testing.expectEqual(@as(u32, 0), oa.region(.stream).base);
     try std.testing.expectEqual(@as(u32, 0), oa.region(.spatial_grid).len);
     try std.testing.expectEqual(@as(u32, 0), oa.region(.transients).len);
     try std.testing.expect(oa.budget() > 0);

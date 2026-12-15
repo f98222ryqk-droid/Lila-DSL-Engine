@@ -140,7 +140,10 @@ export fn lila_bridge_frame_sync() void {
 }
 
 export fn lila_code_ptr() [*]const LilaInstr {
-    return @ptrCast(@alignCast(&c.mem[@import("layout.zig").addr(.code)]));
+    // v1.0 S1: CODE lives in the OutArena. Native mmap mode is one
+    // contiguous mapping, which is the AOT tier's contract.
+    const p = @import("out_arena.zig").ptr(.code, 0) catch return @as([*]const LilaInstr, @ptrFromInt(@alignOf(LilaInstr)));
+    return @ptrCast(@alignCast(p));
 }
 
 export fn lila_pool_ptr() [*]const i32 {

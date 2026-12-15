@@ -38,6 +38,8 @@ const tables = @import("tables.zig");
 const overlay = @import("overlay.zig");
 const pak = @import("pak.zig"); // v49: the .lilapak plane (P26.1: region manifests + FGM1's runtime consumer)
 const asset = @import("asset.zig"); // v24: the no-hash content plane (P24 plane split)
+const out_arena = @import("out_arena.zig");
+var stream_empty: [1]u8 = .{0};
 const mplane = @import("lila_mosaic.zig"); // v74: the MOSAIC analytic feed (ABI 8)
 const mosaic = @import("mosaic.zig"); // v74: the ABI-stable row types the feed serves
 
@@ -401,10 +403,10 @@ pub export fn lila_write32(addr: u32, v: i32) void {
 /// screen-space pixels. Rasterized by the runner/wasm host; a Unity or
 /// Unreal host can turn the same records into quads/meshes instead.
 pub export fn lila_stream_ptr() [*]const u8 {
-    return c.mem[@import("layout.zig").addr(.stream) + 4 ..].ptr;
+    return out_arena.ptr(.stream, 4) catch @as([*]const u8, @ptrCast(&stream_empty));
 }
 pub export fn lila_stream_count() i32 {
-    return @intCast(c.rd32(@import("layout.zig").addr(.stream)));
+    return @intCast(out_arena.readU32(.stream, 0));
 }
 
 // ---------------- v17.2 host services (hostopt.zig) ----------------

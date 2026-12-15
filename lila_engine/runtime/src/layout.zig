@@ -21,6 +21,7 @@
 const std = @import("std");
 const cfg = @import("engine_config.zig");
 const c = @import("core.zig");
+const out_arena = @import("out_arena.zig");
 
 pub const Region = struct {
     base: u32,
@@ -148,12 +149,14 @@ pub const LayoutTable = struct {
             .earr = .{ .base = c.ADDR_EARR, .len = c.EARR_BYTES },
             .pools = .{ .base = c.ADDR_POOLPLANE, .len = c.MEM_SIZE - c.ADDR_POOLPLANE },
             .audio_triggers = .{ .base = c.ADDR_AUDIO, .len = c.AUDIO_BYTES },
-            .code = .{ .base = c.ADDR_CODE, .len = c.MAX_INSTR * c.INSTR_SIZE },
-            .extra = .{ .base = c.ADDR_EXTRA, .len = c.EXTRA_BYTES },
-            .stream = .{ .base = c.ADDR_STREAM, .len = 4 + c.MAX_VERTS * 14 },
+            // v1.0 S1: CODE/EXTRA/STREAM live in the OutArena (base 0 = not in
+            // c.mem). Their live reserved length is read from out_arena.
+            .code = .{ .base = 0, .len = c.MAX_INSTR * c.INSTR_SIZE },
+            .extra = .{ .base = 0, .len = c.EXTRA_BYTES },
+            .stream = .{ .base = 0, .len = 4 + c.MAX_VERTS * 14 },
             .parent_ids = .{
-                .base = c.ADDR_COLDGEN + c.MAX_TYPES * c.MAX_ENT * 2,
-                .len = c.MAX_TYPES * c.MAX_ENT * 2,
+                .base = c.ADDR_PARENT_IDS,
+                .len = c.PARENT_IDS_BYTES,
             },
             .drawq = .{ .base = 0, .len = 0 },
             .atlas = .{ .base = 0, .len = 0 },
@@ -161,11 +164,12 @@ pub const LayoutTable = struct {
         };
     }
 
-    /// The named regions, in address order (for overlap proofs).
-    pub fn regions(self: *const LayoutTable) [9]Region {
+    /// The in-image named regions, in address order (for overlap proofs).
+    /// v1.0 S1: CODE/EXTRA/STREAM are OutArena sections (not in c.mem).
+    pub fn regions(self: *const LayoutTable) [6]Region {
         return .{
-            self.globals, self.entities, self.parent_ids, self.code, self.extra,
-            self.stream, self.audio_triggers, self.arrays, self.pools,
+            self.globals, self.entities, self.parent_ids,
+            self.audio_triggers, self.arrays, self.pools,
         };
     }
 
@@ -233,7 +237,7 @@ pub var current: LayoutTable = LayoutTable.legacyDefault();
 // are SIZES, not read sites: the bases they start from come from `addr()` at
 // run time, so a moved region still backs up the same span.
 pub const PAGE0_BYTES: u32 = c.ADDR_META;
-pub const ENTITY_BACKUP_LEN: u32 = c.ADDR_CODE - c.ADDR_META;
+pub const ENTITY_BACKUP_LEN: u32 = c.TF_BASE - c.ADDR_META;
 pub const DATA_TAIL_LEN: u32 = c.MEM_SIZE - c.ADDR_GARR;
 
 /// v92 PHASE 6.2 — the parent_ids cell format.
@@ -271,9 +275,9 @@ pub fn addr(id: RegionId) u32 {
         .arrays => current.arrays.base,
         .pools => current.pools.base,
         .audio_triggers => current.audio_triggers.base,
-        .code => current.code.base,
-        .extra => current.extra.base,
-        .stream => current.stream.base,
+        .code => 0,
+        .extra => 0,
+        .stream => 0,
         .meta => current.meta.base,
         .dense => current.dense.base,
         .cold => current.cold.base,
@@ -293,18 +297,33 @@ pub fn len(id: RegionId) u32 {
         .arrays => current.arrays.len,
         .pools => current.pools.len,
         .audio_triggers => current.audio_triggers.len,
-        .code => current.code.len,
-        .extra => current.extra.len,
-        .stream => current.stream.len,
+        .code => if (outLen(.code) > 0) outLen(.code) else current.code.len,
+        .extra => if (outLen(.extra) > 0) outLen(.extra) else current.extra.len,
+        .stream => if (outLen(.stream) > 0) outLen(.stream) else current.stream.len,
         .meta => current.meta.len,
         .dense => current.dense.len,
         .cold => current.cold.len,
         .coldgen => current.coldgen.len,
         .garr => current.garr.len,
         .earr => current.earr.len,
-        .spatial_grid => current.spatial_grid.len,
-        .transients => current.transients.len,
+        .spatial_grid => outLen(.spatial_grid),
+        .transients => outLen(.transients),
     };
+}
+
+fn outLen(s: out_arena.Section) u32 {
+    const n = out_arena.reservedBytes(s);
+    return @intCast(@min(n, std.math.maxInt(u32)));
+}
+
+/// v1.0 S1 — the SimArena hash boundary: bytes [0, sim_used) of c.mem.
+/// The loader publishes the live end of the pool/dict plane after each load.
+pub var sim_used: u32 = c.MEM_SIZE;
+pub fn setSimUsed(u: u32) void {
+    sim_used = @max(c.ADDR_POOLPLANE, @min(u, c.MEM_SIZE));
+}
+pub fn simUsed() u32 {
+    return sim_used;
 }
 
 /// Publish the legacy table. The loader calls this on every successful load;
@@ -360,6 +379,12 @@ pub const SimArena = struct {
         };
     }
 
+    /// v1.0 S1: the single hashed span is [0, sim_used) of c.mem.
+    pub fn hashRegion(self: SimArena) Region {
+        _ = self;
+        return .{ .base = 0, .len = simUsed() };
+    }
+
     /// Bytes in the simulation spans (sum, not span — the map is not one run).
     pub fn used(self: SimArena) u32 {
         return self.globals.len +| self.entities.len +| self.arrays.len +|
@@ -382,7 +407,7 @@ pub const SimArena = struct {
 /// Base and length live in `LayoutTable`; every access asks the table
 /// (`addr()` / `len()`), never a constant. Used bytes are reported by the
 /// section owner (see `usedOf`), because only it knows the live cursor.
-pub const Section = enum { code, extra, stream, spatial_grid, transients, drawq, atlas, strings };
+pub const Section = out_arena.Section;
 
 pub const OutArena = struct {
     code: Region,
@@ -434,10 +459,10 @@ comptime {
     if (t.entities.base != c.ADDR_META) @compileError("layout: entity base drifted");
     if (t.entities.end() != c.ADDR_COLDGEN + c.MAX_TYPES * c.MAX_ENT * 2)
         @compileError("layout: entity region end drifted");
-    if (t.code.base != c.ADDR_CODE) @compileError("layout: code base drifted");
+    if (t.code.base != 0) @compileError("layout: code must not live in c.mem");
     if (t.code.len != c.MAX_INSTR * c.INSTR_SIZE) @compileError("layout: code length drifted");
-    if (t.extra.base != c.ADDR_EXTRA) @compileError("layout: extra base drifted");
-    if (t.stream.base != c.ADDR_STREAM) @compileError("layout: stream base drifted");
+    if (t.extra.base != 0) @compileError("layout: extra must not live in c.mem");
+    if (t.stream.base != 0) @compileError("layout: stream must not live in c.mem");
     if (t.arrays.base != c.ADDR_GARR) @compileError("layout: array plane base drifted");
     if (t.pools.base != c.ADDR_POOLPLANE) @compileError("layout: pool plane base drifted");
     if (t.audio_triggers.base != c.ADDR_AUDIO) @compileError("layout: audio base drifted");
@@ -456,9 +481,8 @@ comptime {
     if (!t.aligned()) @compileError("layout: legacy map is not 64-byte aligned");
     // v93 slice 2: the OutArena sections are the same spans, five names.
     const oa = OutArena.from(&t);
-    if (oa.code.base != c.ADDR_CODE) @compileError("layout: OutArena CODE drifted");
-    if (oa.extra.base != c.ADDR_EXTRA) @compileError("layout: OutArena EXTRA drifted");
-    if (oa.stream.base != c.ADDR_STREAM) @compileError("layout: OutArena STREAM drifted");
+    if (oa.code.base != 0 or oa.extra.base != 0 or oa.stream.base != 0)
+        @compileError("layout: OutArena CODE/EXTRA/STREAM must not live in c.mem");
     if (oa.spatial_grid.len != 0 or oa.transients.len != 0)
         @compileError("layout: the reserved OutArena sections must start empty");
 }

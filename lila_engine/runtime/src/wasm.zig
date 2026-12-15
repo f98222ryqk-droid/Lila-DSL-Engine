@@ -207,7 +207,8 @@ export fn lila_mem_ptr() i32 {
 /// offset, forcing JS hosts to add the base by hand; no JS host shipped,
 /// so this is the correct time to make it consistent).
 export fn lila_stream_ptr() i32 {
-    return @intCast(@import("layout.zig").addr(.stream) + 4 + @intFromPtr(&c.mem));
+    const p = @import("out_arena.zig").ptr(.stream, 4) catch return 0;
+    return @intCast(@intFromPtr(p));
 }
 
 // v24: the ASSET plane (P24 plane split). LINEAR addresses, like the rest
@@ -225,7 +226,7 @@ export fn lila_asset_len() i32 {
 }
 
 export fn lila_stream_count() i32 {
-    return @intCast(c.rd32(@import("layout.zig").addr(.stream)));
+    return @intCast(@import("out_arena.zig").readU32(.stream, 0));
 }
 
 /// Fill `len` i16 PCM samples at `dst` (a wasm-memory address).
@@ -1092,7 +1093,7 @@ test "v37 wasm sprite manifest + draw-list surface: expand parity with the strea
         // what the C twin returns for the same frame)
         const stream = lila_stream_count();
         try std.testing.expect(stream > 0);
-        const sv = @as([*]const u8, @ptrFromInt(@import("layout.zig").addr(.stream) + 4 + @intFromPtr(&c.mem)));
+        const sv: [*]const u8 = @ptrCast(@import("render.zig").vertBytes(0).?);
         var buf: [c.MAX_SPR_VERTS * 14]u8 = undefined;
         var i: u32 = 0;
         while (i < dc) : (i += 1) {

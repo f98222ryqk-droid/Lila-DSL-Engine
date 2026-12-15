@@ -105,8 +105,10 @@ inline fn tmFindOrInsert(tok: u32, counts_budget: *bool) u16 {
 /// Rebuild the batch table if the frame advanced. O(verts + distinct)
 /// counting sort over the stream; the stream itself is never touched
 /// (read-only).
+const out_arena = @import("out_arena.zig");
+
 fn rebuildBatches() void {
-    const n = c.rd32(@import("layout.zig").addr(.stream));
+    const n = out_arena.readU32(.stream, 0);
     n_batches = 0;
     if (n == 0 or n > c.MAX_VERTS) return;
     if (!tm_seeded) {
@@ -114,13 +116,11 @@ fn rebuildBatches() void {
         tm_seeded = true;
     }
 
-    const src_base = @import("layout.zig").addr(.stream) + 4;
-
     // pass 1: count tokens in first-appearance order
     var i: u32 = 0;
     var budget_ok = true;
     while (i < n) : (i += 1) {
-        const tok: u32 = c.rd16(src_base + i * 14 + 12);
+        const tok: u32 = out_arena.readU16(.stream, 4 + @as(usize, i) * 14 + 12);
         const bi = tmFindOrInsert(tok, &budget_ok);
         if (bi != 0xFFFF) batches[bi].count += 1;
         if (!budget_ok) break;
@@ -143,11 +143,11 @@ fn rebuildBatches() void {
     // pass 2: stable scatter (verts of one token keep draw order)
     i = 0;
     while (i < n) : (i += 1) {
-        const s = src_base + i * 14;
-        const tok: u32 = c.rd16(s + 12);
+        const s = 4 + @as(usize, i) * 14;
+        const tok: u32 = out_arena.readU16(.stream, s + 12);
         const bi = tmLookup(tok);
-        const dst = tm_cursor[bi] * 14;
-        @memcpy(sorted_verts[dst..][0..14], c.mem[s..][0..14]);
+        const dst = @as(usize, tm_cursor[bi]) * 14;
+        out_arena.get(.stream, s, sorted_verts[dst .. dst + 14]) catch {};
         tm_cursor[bi] += 1;
     }
     tmClear();
@@ -781,10 +781,9 @@ fn legacyRebuildBatches(
     out_n_batches.* = 0;
     if (n == 0 or n > c.MAX_VERTS) return;
     @memset(tok_counts, 0);
-    const src_base = @import("layout.zig").addr(.stream) + 4;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const tok = c.rd16(src_base + i * 14 + 12);
+        const tok = out_arena.readU16(.stream, 4 + @as(usize, i) * 14 + 12);
         tok_counts[tok] += 1;
         if (tok_counts[tok] == 1) {
             if (out_n_batches.* >= MAX_BATCHES) {
@@ -806,27 +805,27 @@ fn legacyRebuildBatches(
     }
     i = 0;
     while (i < n) : (i += 1) {
-        const s = src_base + i * 14;
-        const tok = c.rd16(s + 12);
-        const dst = tok_cursor[tok] * 14;
-        var k: u32 = 0;
-        while (k < 14) : (k += 1) out_sorted[dst + k] = c.mem[s + k];
+        const s = 4 + @as(usize, i) * 14;
+        const tok = out_arena.readU16(.stream, s + 12);
+        const dst = @as(usize, tok_cursor[tok]) * 14;
+        out_arena.get(.stream, s, out_sorted[dst .. dst + 14]) catch {};
         tok_cursor[tok] += 1;
     }
 }
 
 fn expectLegacyEquivalence(n_verts: u32, token_of: *const fn (u32) u32) !void {
-    c.wr32(@import("layout.zig").addr(.stream), n_verts);
-    defer c.wr32(@import("layout.zig").addr(.stream), 0);
+    out_arena.ensure(.stream, 4 + @as(usize, n_verts) * 14) catch unreachable;
+    out_arena.writeU32(.stream, 0, n_verts) catch unreachable;
+    defer out_arena.writeU32(.stream, 0, 0) catch unreachable;
     var i: u32 = 0;
     while (i < n_verts) : (i += 1) {
-        const base = @import("layout.zig").addr(.stream) + 4 + i * 14;
-        c.wr16(base, @truncate(i));
-        c.wr16(base + 2, @truncate(i >> 3));
-        c.wr16(base + 4, @truncate(i *% 7));
-        c.wr16(base + 6, @truncate(i *% 11));
-        c.wr32(base + 8, 0x01020304 ^ i);
-        c.wr16(base + 12, @truncate(token_of(i)));
+        const base = 4 + @as(usize, i) * 14;
+        out_arena.writeU16(.stream, base, @truncate(i)) catch unreachable;
+        out_arena.writeU16(.stream, base + 2, @truncate(i >> 3)) catch unreachable;
+        out_arena.writeU16(.stream, base + 4, @truncate(i *% 7)) catch unreachable;
+        out_arena.writeU16(.stream, base + 6, @truncate(i *% 11)) catch unreachable;
+        out_arena.writeU32(.stream, base + 8, 0x01020304 ^ i) catch unreachable;
+        out_arena.writeU16(.stream, base + 12, @truncate(token_of(i))) catch unreachable;
     }
     // legacy pass
     var legacy_counts: [65536]u32 = undefined;

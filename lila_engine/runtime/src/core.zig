@@ -120,17 +120,17 @@ pub const COLD_TYPE_STRIDE: u32 = MAX_ENT * 16;
 // cold side-table gens: MAX_TYPES * MAX_ENT * 2
 pub const ADDR_COLDGEN: u32 = ADDR_COLD + MAX_TYPES * COLD_TYPE_STRIDE;
 
-// decoded instructions: MAX_INSTR * 20B
-pub const ADDR_CODE: u32 = alignUp(ADDR_COLDGEN + MAX_TYPES * MAX_ENT * 2, 0x10000);
+// v1.0 S1: CODE and EXTRA moved permanently out of c.mem into the OutArena
+// (out_arena.zig). The map compacts: TF_BASE follows parent_ids directly.
 pub const MAX_INSTR: u32 = cfg.MAX_INSTR;
 pub const INSTR_SIZE: u32 = 20; // op u8, pad[3], a,b,c i32, extra_off u32
-
 // spawn tf-list pool: worst case 1 u16 per instruction
-pub const ADDR_EXTRA: u32 = ADDR_CODE + MAX_INSTR * INSTR_SIZE;
 pub const EXTRA_BYTES: u32 = MAX_INSTR * 2;
 
 // typed-field registry: MAX_TF * 16B
-pub const TF_BASE: u32 = ADDR_EXTRA + EXTRA_BYTES;
+pub const ADDR_PARENT_IDS: u32 = ADDR_COLDGEN + MAX_TYPES * MAX_ENT * 2;
+pub const PARENT_IDS_BYTES: u32 = MAX_TYPES * MAX_ENT * 2;
+pub const TF_BASE: u32 = ADDR_PARENT_IDS + PARENT_IDS_BYTES;
 pub const MAX_TF: u32 = 512;
 pub const TF_SIZE: u32 = 16;
 
@@ -293,14 +293,13 @@ pub const ADDR_TEXTS: u32 = alignUp(ADDR_ANIM + MAX_ANIMS * ANIM_STRIDE, 0x1000)
 pub const MAX_TEXTS: u32 = cfg.MAX_TEXTS;
 pub const TEXT_STRIDE: u32 = 64;
 
-// vertex stream: u32 count + MAX_VERTS * 14B (legacy anchor: 1 MB)
-pub const ADDR_STREAM: u32 = @max(0x100000, alignUp(ADDR_TEXTS + MAX_TEXTS * TEXT_STRIDE, 0x10000));
+// vertex stream: v1.0 S1 moved permanently to the OutArena (STREAM section).
 pub const MAX_VERTS: u32 = cfg.MAX_VERTS;
 /// v27: draw-list instance budget (drawlist.zig — the P25 GPU feed)
 pub const MAX_INSTANCES: u32 = cfg.MAX_INSTANCES;
 
-// audio subsystem state (legacy anchor: 1.5 MB)
-pub const ADDR_AUDIO: u32 = @max(0x180000, alignUp(ADDR_STREAM + 4 + MAX_VERTS * 14, 0x10000));
+// audio subsystem state (follows the mapped regions; no legacy floor)
+pub const ADDR_AUDIO: u32 = alignUp(ADDR_TEXTS + MAX_TEXTS * TEXT_STRIDE, 0x10000);
 pub const AUDIO_BYTES: u32 = 0x8000;
 
 // v7: battery-backed SRAM — 64 raw 32-bit save slots. Survives engine
@@ -887,21 +886,26 @@ pub inline fn maxLive(t: u32) u32 {
     return @min(v, MAX_ENT);
 }
 
-// decoded instruction access
+// decoded instruction access — CODE lives in the OutArena (out_arena.zig).
+const out_arena = @import("out_arena.zig");
 pub inline fn iOp(i: u32) u8 {
-    return rd8(ADDR_CODE + i * INSTR_SIZE);
+    return out_arena.readByte(.code, @as(usize, i) * INSTR_SIZE);
 }
 pub inline fn iA(i: u32) i32 {
-    return @bitCast(rd32(ADDR_CODE + i * INSTR_SIZE + 4));
+    return @bitCast(out_arena.readU32(.code, @as(usize, i) * INSTR_SIZE + 4));
 }
 pub inline fn iB(i: u32) i32 {
-    return @bitCast(rd32(ADDR_CODE + i * INSTR_SIZE + 8));
+    return @bitCast(out_arena.readU32(.code, @as(usize, i) * INSTR_SIZE + 8));
 }
 pub inline fn iC(i: u32) i32 {
-    return @bitCast(rd32(ADDR_CODE + i * INSTR_SIZE + 12));
+    return @bitCast(out_arena.readU32(.code, @as(usize, i) * INSTR_SIZE + 12));
 }
 pub inline fn iExtra(i: u32) u32 {
-    return rd32(ADDR_CODE + i * INSTR_SIZE + 16);
+    return out_arena.readU32(.code, @as(usize, i) * INSTR_SIZE + 16);
+}
+/// EXTRA operand words (the OutArena extra section, offset in bytes).
+pub inline fn extraU16(off: u32) u16 {
+    return out_arena.readU16(.extra, off);
 }
 
 // ---------------- v23.9: pre-decoded instruction cache ----------------
@@ -1028,13 +1032,13 @@ pub fn decodeCode(fuse: bool) void {
     const n = @min(instr_count, MAX_INSTR);
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const base = ADDR_CODE + i * INSTR_SIZE;
+        const base = @as(usize, i) * INSTR_SIZE;
         code_dec[i] = .{
-            .op = rd8(base),
-            .a = @bitCast(rd32(base + 4)),
-            .b = @bitCast(rd32(base + 8)),
-            .c = @bitCast(rd32(base + 12)),
-            .extra = rd32(base + 16),
+            .op = out_arena.readByte(.code, base),
+            .a = @bitCast(out_arena.readU32(.code, base + 4)),
+            .b = @bitCast(out_arena.readU32(.code, base + 8)),
+            .c = @bitCast(out_arena.readU32(.code, base + 12)),
+            .extra = out_arena.readU32(.code, base + 16),
         };
     }
     code_dec_n = n;
@@ -1071,11 +1075,10 @@ pub inline fn fnParams(i: u32) u8 {
 pub inline fn fnLocals(i: u32) u8 {
     return rd8(ADDR_FNS + i * FN_SIZE + 3);
 }
-/// v93 slice 8: address arithmetic for hand-built code images. The region
-/// constants stay inside this module (the layout/OutArena/SimArena guards
-/// forbid raw region constants anywhere else, tests included).
+/// v93 slice 8: offset arithmetic for hand-built code images. v1.0 S1:
+/// CODE is an OutArena section, so this is an offset into `.code`.
 pub inline fn instrAddr(idx: u32) u32 {
-    return ADDR_CODE + idx * INSTR_SIZE;
+    return idx * INSTR_SIZE;
 }
 pub inline fn fnDescAddr(fi: u32) u32 {
     return ADDR_FNS + fi * FN_SIZE;

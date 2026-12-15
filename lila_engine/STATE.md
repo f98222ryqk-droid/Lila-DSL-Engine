@@ -41,12 +41,23 @@ no new opcode and keep the same output, state hashes and snapshots.
   `test_softshadow.sh`, `test_casters.sh`. See [docs/LIGHTING.md](docs/LIGHTING.md).
 - **Run report and docs.** [docs/RUN_2026-12-15.md](docs/RUN_2026-12-15.md) lists
   every commit, demo, gate, measured number and known gap for features A to F.
-- **Goldens unchanged.** State gate 90/90 hashes, 9/9 snapshots, no re-record.
-  Latest commit: `8c8edc0`. Build note: the state goldens use a `mem_mb=2`
-  runner config; a plain default build (`MEM_MB=8`) fails them. Unchanged
-  checkout gaps: `build_engine.sh --test` cannot run because
-  `runtime/src/test_*.zig` files are missing; `freeze_goldens.sh --check`
-  reports no manifest; this VM has no ALSA device.
+- **v1.0 S1 — SimArena carve (2026-12-15).** `CODE`, `EXTRA` and `STREAM`
+  now live permanently in `OutArena` (sections with `base = 0` in `c.mem`);
+  `SimArena[0..sim_used]` is the only hashed simulation span in native and
+  WASM. The map was compacted: `parent_ids` `0xAC000`, `TF_BASE` `0xB0000`,
+  audio `0xE0000`, garr `0xEA000`, earr `0x10A000`, pools `0x14A000`,
+  limit `0x200000`; the loader publishes the live pool/dict plane top as
+  `sim_used`. The S1 re-bless recorded 90 new state hashes + 9 snapshots
+  and wrote `goldens_v23.14.sha256` (123 files verified, zero drift).
+  Seed 7/300f `0xAAF953EBBD308F23`; seed 8/60f `0x38CC5CA6D155B6DC`
+  (seed 8/300f `0xCE43C07261F3EAB0`). Gates: carve layout + write
+  invariance + sabotage CODE/EXTRA/STREAM all green; run_diff 46/0;
+  wasm_diff ALL GREEN 630 samples; cargo test --release 578 passed.
+- **Goldens.** State gate 90/90 hashes, 9/9 snapshots, frozen after S1.
+  Build note: the state goldens use a `mem_mb=2` runner config; a plain
+  default build (`MEM_MB=8`) fails them. Unchanged checkout gaps:
+  `build_engine.sh --test` cannot run because most `runtime/src/test_*.zig`
+  files are missing; this VM has no ALSA device.
 
 ## Where the engine is now
 
@@ -124,8 +135,8 @@ callbacks). Every piece is covered by a gate script and the two hash goldens.
   the same corruption further away.
 - **Runtime engine test suites** (`test_map` and friends) are absent from the
   zip, so Zig unit tests cannot run.
-- **SimArena and OutArena moves** are deferred: the hashed spans are split by
-  code, STREAM is a hash input, and no snapshot-byte gate exists yet.
+- **SimArena and OutArena moves** were deferred until v1.0 S1; the carve is
+  now done (see the top section).
 - **One area per cart.** Overlapping areas share one inside latch; the handle
   has no type field, so a callback cannot tell entity types apart.
 - **Label text, font, kerning and scale (Slice C1+C2).** Dynamic strings

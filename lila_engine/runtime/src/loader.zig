@@ -9,6 +9,13 @@ const asset = @import("asset.zig"); // v24: the no-hash content plane (P24 plane
 const texmap = @import("texmap.zig"); // v29: sprite->atlas-rect host plane — cleared per load (ids are cart-local)
 const pak = @import("pak.zig"); // v49: the .lilapak plane — cleared per load (the manifest pins the cart)
 const drawq_plane = @import("drawq_plane.zig"); // v78 Staged-B: the analytic draw plane — rings configured per load
+const layout = @import("layout.zig");
+const out_arena = @import("out_arena.zig");
+
+/// v1.0 S1: EXTRA operand words live in the OutArena, not c.mem.
+fn exWr16(off: u32, v: u16) void {
+    out_arena.writeU16(.extra, off, v) catch unreachable; // capacity pre-checked
+}
 
 /// scratch for entropy-coded text payloads (MAX_TEXTS x (1 + TEXT_STRIDE))
 var text_buf: [4608]u8 = undefined;
@@ -116,6 +123,12 @@ fn loadInner(blob: []const u8) i32 {
     c.n_tfs = 0; c.n_entities = 0; c.n_fns = 0; c.n_tables = 0; c.n_scenes = 0;
     c.n_sprites = 0; c.n_tracks = 0; c.n_sfx = 0; c.n_anims = 0; c.n_texts = 0;
     c.n_keys = 0; c.pool_len = 0; c.instr_count = 0;
+    // v1.0 S1: CODE/EXTRA/STREAM live in the OutArena; reserve and reset the
+    // simulation hash boundary to the fixed map end before parsing.
+    out_arena.ensure(.code, @as(usize, c.MAX_INSTR) * c.INSTR_SIZE) catch return c.ERR_LIMIT_OUT_ARENA;
+    out_arena.ensure(.extra, c.EXTRA_BYTES) catch return c.ERR_LIMIT_OUT_ARENA;
+    out_arena.ensure(.stream, 4 + @as(usize, c.MAX_VERTS) * 14) catch return c.ERR_LIMIT_OUT_ARENA;
+    layout.setSimUsed(c.ADDR_POOLPLANE);
     // v29: a fresh cart invalidates the texture mapping plane — sprite ids
     // are cart-local; a stale rect would map the new cart's sprites onto
     // the old atlas silently. Hosts re-install from the new manifest.
@@ -1184,12 +1197,12 @@ fn loadInner(blob: []const u8) i32 {
             },
         }
 
-        // write decoded instruction
-        const base = @import("layout.zig").addr(.code) + ii * c.INSTR_SIZE;
-        c.mem[base] = op;
-        c.wr32(base + 4, @bitCast(a));
-        c.wr32(base + 8, @bitCast(bb));
-        c.wr32(base + 12, @bitCast(cc));
+        // write decoded instruction (v1.0 S1: CODE is an OutArena section)
+        var ins = [_]u8{0} ** c.INSTR_SIZE;
+        ins[0] = op;
+        std.mem.writeInt(i32, ins[4..8], a, .little);
+        std.mem.writeInt(i32, ins[8..12], bb, .little);
+        std.mem.writeInt(i32, ins[12..16], cc, .little);
         // v17: the game uses input edge detection -> engine.frame() must
         // maintain the press/release registers (legacy games stay untouched)
         if (op == OP_KEY_EDGE) c.uses_edges = true;
@@ -1218,26 +1231,26 @@ fn loadInner(blob: []const u8) i32 {
                     2
                 else
                     1;
-                c.wr16(@import("layout.zig").addr(.extra) + (extra_off + wrote) * 2, @intCast(tf));
+                exWr16((extra_off + wrote) * 2, @intCast(tf));
                 wrote += 1;
                 cells_left -|= w;
             }
-            c.wr32(base + 16, extra_off);
+            std.mem.writeInt(u32, ins[16..20], extra_off, .little);
             extra_off += wrote;
         } else if (op == OP_COLLIDE_MASK) {
             if (extra_off + 2 > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
-            c.wr16(ex, @intCast(rdU(code_bytes, &bitpos, 16)));     // x_tf
-            c.wr16(ex + 2, @intCast(rdU(code_bytes, &bitpos, 16))); // y_tf
-            c.wr32(base + 16, extra_off);
+            const ex = extra_off * 2;
+            exWr16(ex, @intCast(rdU(code_bytes, &bitpos, 16)));     // x_tf
+            exWr16(ex + 2, @intCast(rdU(code_bytes, &bitpos, 16))); // y_tf
+            std.mem.writeInt(u32, ins[16..20], extra_off, .little);
             extra_off += 2;
         } else if (op == OP_DIST_NEAR) {
             // v17: nearest-entity query carries its position typed fields
             if (extra_off + 2 > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
-            c.wr16(ex, @intCast(rdU(code_bytes, &bitpos, 16)));     // x_tf
-            c.wr16(ex + 2, @intCast(rdU(code_bytes, &bitpos, 16))); // y_tf
-            c.wr32(base + 16, extra_off);
+            const ex = extra_off * 2;
+            exWr16(ex, @intCast(rdU(code_bytes, &bitpos, 16)));     // x_tf
+            exWr16(ex + 2, @intCast(rdU(code_bytes, &bitpos, 16))); // y_tf
+            std.mem.writeInt(u32, ins[16..20], extra_off, .little);
             extra_off += 2;
         } else if (op == OP_PL_PUSH) {
             // v20: pool push carries its field index list (local field ids).
@@ -1245,28 +1258,28 @@ fn loadInner(blob: []const u8) i32 {
             // fields carry two). Legacy files encoded the count in b.
             const n: u32 = if (ver >= 7) @intCast(cc) else @intCast(bb);
             if (extra_off + n > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
+            const ex = extra_off * 2;
             var j: u32 = 0;
             while (j < n) : (j += 1) {
-                c.wr16(ex + j * 2, @intCast(rdU(code_bytes, &bitpos, 16)));
+                exWr16(ex + j * 2, @intCast(rdU(code_bytes, &bitpos, 16)));
             }
-            c.wr32(base + 16, extra_off);
+            std.mem.writeInt(u32, ins[16..20], extra_off, .little);
             extra_off += n;
         } else if (op == OP_AGG) {
             if (extra_off + 1 > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
-            c.wr16(ex, @intCast(rdU(code_bytes, &bitpos, 16)));
-            c.wr32(base + 16, extra_off);
+            const ex = extra_off * 2;
+            exWr16(ex, @intCast(rdU(code_bytes, &bitpos, 16)));
+            std.mem.writeInt(u32, ins[16..20], extra_off, .little);
             extra_off += 1;
         } else if (op == OP_SPATSCAN) {
             // v24: [rad_lo, rad_hi, enter_fn, exit_fn, ax_tf, ay_tf, bx_tf, by_tf]
             if (extra_off + 8 > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
+            const ex = extra_off * 2;
             var j: u32 = 0;
             while (j < 8) : (j += 1) {
-                c.wr16(ex + j * 2, @intCast(rdU(code_bytes, &bitpos, 16)));
+                exWr16(ex + j * 2, @intCast(rdU(code_bytes, &bitpos, 16)));
             }
-            c.wr32(base + 16, extra_off);
+            std.mem.writeInt(u32, ins[16..20], extra_off, .little);
             extra_off += 8;
         } else if (op == OP_SPATSCAN_MERGED) {
             // v31: [rad_lo, rad_hi, ax_tf, ay_tf, then per row
@@ -1274,16 +1287,17 @@ fn loadInner(blob: []const u8) i32 {
             // count rides operand b (1..=15 — the compiler caps runs)
             const n: u32 = @as(u32, @intCast(bb)) * 6 + 4;
             if (n < 4 or n > 15 * 6 + 4 or extra_off + n > c.EXTRA_BYTES / 2) return c.ERR_LIMIT_EXTRA;
-            const ex = @import("layout.zig").addr(.extra) + extra_off * 2;
+            const ex = extra_off * 2;
             var j: u32 = 0;
             while (j < n) : (j += 1) {
-                c.wr16(ex + j * 2, @intCast(rdU(code_bytes, &bitpos, 16)));
+                exWr16(ex + j * 2, @intCast(rdU(code_bytes, &bitpos, 16)));
             }
-            c.wr32(base + 16, extra_off);
+            std.mem.writeInt(u32, ins[16..20], extra_off, .little);
             extra_off += n;
         } else {
-            c.wr32(base + 16, 0);
+            std.mem.writeInt(u32, ins[16..20], 0, .little);
         }
+        out_arena.put(.code, @as(usize, ii) * c.INSTR_SIZE, &ins) catch return c.ERR_LIMIT_EXTRA;
     }
     c.instr_count = n_instr;
     // v93 slice 2: the EXTRA section's live cursor, for `map_print`'s
@@ -1471,6 +1485,17 @@ fn loadInner(blob: []const u8) i32 {
             while (s < cap) : (s += 1) c.wr32(c.dictKey(k, s), c.DICT_EMPTY);
         }
         c.n_dicts = n;
+    }
+
+    // v1.0 S1: publish the live SimArena boundary — the exact end of the
+    // pool/dict planes (never past the arrays, never the whole image).
+    {
+        var top: u32 = layout.addr(.pools);
+        var sk: u32 = 0;
+        while (sk < c.n_pools) : (sk += 1) top +%= c.poolPlaneBytes(sk);
+        sk = 0;
+        while (sk < c.n_dicts) : (sk += 1) top +%= c.dictPlaneBytes(sk);
+        layout.setSimUsed(top);
     }
 
     // v20 trailer: names (flags bit 5) — reflection labels for hosts.
@@ -1672,7 +1697,7 @@ fn loadInner(blob: []const u8) i32 {
     // the snapshot bytes are unchanged (scripts/test_state_gate.sh proves
     // it against the golden). A failed load never reaches here, so the
     // previous cartridge's table survives a rollback.
-    @import("layout.zig").installLegacy();
+    layout.installLegacy();
     return c.ERR_OK;
 }
 

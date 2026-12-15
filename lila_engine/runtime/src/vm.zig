@@ -1006,7 +1006,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             if (handle != NO_IDX) {
                 ent.applyDefaults(t, handle);
                 // extra tf list at extra.base + extra_off*2
-                const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
+                const ex: u32 = c.iExtra(st().pc) * 2;
                 // v23.1: the stack payload is per-CELL (b = total cells —
                 // a 64-bit field consumes TWO, lo then hi) while the tf
                 // list is per-FIELD. The walk consumes 1 or 2 cells per
@@ -1020,7 +1020,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                 // same soft-land philosophy).
                 const base: u32 = st().sp -| n;
                 while (cells < n) : (k += 1) {
-                    const tf = c.rd16(ex + k * 2);
+                    const tf = c.extraU16(ex + k * 2);
                     if (tf == PARENT_TF) {
                         parent_handle = @bitCast(st().stack[base + cells]);
                         saw_parent = true;
@@ -1331,8 +1331,8 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             // sum 0, min 0x7FFFFFFF, max -2147483648 (sentinel convention).
             const t: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const mode: u32 = @as(u32, @bitCast(b)) & 0xFF;
-            const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
-            const tf = c.rd16(ex);
+            const ex: u32 = c.iExtra(st().pc) * 2;
+            const tf = c.extraU16(ex);
             var acc: i64 = switch (mode) {
                 1 => 0x7FFFFFFF, // min sentinel
                 2 => -2147483648, // max sentinel
@@ -1526,7 +1526,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                     c.pool_denied_total += 1;
                     st().sp -|= n;
                 } else {
-                    const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
+                    const ex: u32 = c.iExtra(st().pc) * 2;
                     const nf = @as(u32, c.pool_nfields[t]);
                     // v23.7 M4 (fused push+init): the ALL-LISTED fast path —
                     // when the init list names every field, the defaults
@@ -1540,7 +1540,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                     var j: u32 = 0;
                     if (nf_listed != nf) {
                         while (j < nf_listed) : (j += 1) {
-                            const pf = c.rd16(ex + j * 2);
+                            const pf = c.extraU16(ex + j * 2);
                             if (pf < 16) listed |= @as(u32, 1) << @intCast(pf & 15);
                         }
                         // v23.7 Gate 1: width-aware defaults — a vec4fixed
@@ -1570,7 +1570,7 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
                     var off: u32 = 0;
                     j = 0;
                     while (j < nf_listed) : (j += 1) {
-                        const pf = c.rd16(ex + j * 2);
+                        const pf = c.extraU16(ex + j * 2);
                         // pf is a raw u16 from the cart's extra plane: the
                         // compiler only ever lists fields below the pool's
                         // schema count, but a crafted cart can list anything.
@@ -1890,16 +1890,16 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             // v24: the whole merged enter/exit edge scan as one deterministic
             // host service (see spatial.zig). No stack effect; all operands
             // and the 8 extra words ride in the instruction stream.
-            const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
-            const rad_lo: i32 = @as(i32, c.rd16(ex));
-            const rad_hi: i32 = @as(i32, c.rd16(ex + 2));
+            const ex: u32 = c.iExtra(st().pc) * 2;
+            const rad_lo: i32 = @as(i32, c.extraU16(ex));
+            const rad_hi: i32 = @as(i32, c.extraU16(ex + 2));
             const radius_raw: i32 = rad_lo | (rad_hi << 16);
-            const enter_fn: i32 = @as(i32, c.rd16(ex + 4));
-            const exit_fn: i32 = @as(i32, c.rd16(ex + 6));
-            const ax_tf = c.rd16(ex + 8);
-            const ay_tf = c.rd16(ex + 10);
-            const bx_tf = c.rd16(ex + 12);
-            const by_tf = c.rd16(ex + 14);
+            const enter_fn: i32 = @as(i32, c.extraU16(ex + 4));
+            const exit_fn: i32 = @as(i32, c.extraU16(ex + 6));
+            const ax_tf = c.extraU16(ex + 8);
+            const ay_tf = c.extraU16(ex + 10);
+            const bx_tf = c.extraU16(ex + 12);
+            const by_tf = c.extraU16(ex + 14);
             const a_type: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const b_type: u32 = @as(u32, @bitCast(b)) & 0xFF;
             const touch_tf: u32 = @as(u32, @bitCast(cc)) & 0xFFFF;
@@ -1917,25 +1917,25 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             // bx_tf, by_tf)]; the row count rides operand b (1..=15).
             const n_rows: u32 = @as(u32, @bitCast(b)) & 0xFF;
             if (n_rows >= 1 and n_rows <= spatial.MAX_MERGED_ROWS) {
-                const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
-                const rad_lo: i32 = @as(i32, c.rd16(ex));
-                const rad_hi: i32 = @as(i32, c.rd16(ex + 2));
+                const ex: u32 = c.iExtra(st().pc) * 2;
+                const rad_lo: i32 = @as(i32, c.extraU16(ex));
+                const rad_hi: i32 = @as(i32, c.extraU16(ex + 2));
                 const radius_raw: i32 = rad_lo | (rad_hi << 16);
-                const ax_tf = c.rd16(ex + 4);
-                const ay_tf = c.rd16(ex + 6);
+                const ax_tf = c.extraU16(ex + 4);
+                const ay_tf = c.extraU16(ex + 6);
                 var rows: [spatial.MAX_MERGED_ROWS]spatial.MRow = undefined;
                 var ri: u32 = 0;
                 while (ri < n_rows) : (ri += 1) {
                     const ro = ex + 8 + ri * 12;
-                    const e16 = c.rd16(ro + 4);
-                    const x16 = c.rd16(ro + 6);
+                    const e16 = c.extraU16(ro + 4);
+                    const x16 = c.extraU16(ro + 6);
                     rows[ri] = .{
-                        .b_type = @as(u32, c.rd16(ro)),
-                        .touch_tf = @as(u32, c.rd16(ro + 2)),
+                        .b_type = @as(u32, c.extraU16(ro)),
+                        .touch_tf = @as(u32, c.extraU16(ro + 2)),
                         .enter_fn = if (e16 == 0xFFFF) -1 else @as(i32, e16),
                         .exit_fn = if (x16 == 0xFFFF) -1 else @as(i32, x16),
-                        .bx_tf = c.rd16(ro + 8),
-                        .by_tf = c.rd16(ro + 10),
+                        .bx_tf = c.extraU16(ro + 8),
+                        .by_tf = c.extraU16(ro + 10),
                     };
                 }
                 const a_type: u32 = @as(u32, @bitCast(a)) & 0xFF;
@@ -2004,9 +2004,9 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const base: u32 = ((au >> 8) & 0xFF) * 32;
             const hw: i32 = @bitCast(c.rd32(c.ADDR_POOL + (@as(u32, @bitCast(b)) & 0xFFFF) * 4));
             const hh: i32 = @bitCast(c.rd32(c.ADDR_POOL + (@as(u32, @bitCast(cc)) & 0xFFFF) * 4));
-            const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
-            const x_tf: u32 = c.rd16(ex);
-            const y_tf: u32 = c.rd16(ex + 2);
+            const ex: u32 = c.iExtra(st().pc) * 2;
+            const x_tf: u32 = c.extraU16(ex);
+            const y_tf: u32 = c.extraU16(ex + 2);
             var mask: u32 = 0;
             const top = @min(base + 32, c.maxLive(t));
             var idx: u32 = base;
@@ -2761,9 +2761,9 @@ pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
             const y = pop();
             const x = pop();
             const t: u32 = @as(u32, @bitCast(a)) & 0xFF;
-            const ex = @import("layout.zig").addr(.extra) + c.iExtra(st().pc) * 2;
-            const x_tf: u32 = c.rd16(ex);
-            const y_tf: u32 = c.rd16(ex + 2);
+            const ex: u32 = c.iExtra(st().pc) * 2;
+            const x_tf: u32 = c.extraU16(ex);
+            const y_tf: u32 = c.extraU16(ex + 2);
             var best_d2: i64 = -1; // no live entity seen yet
             var idx = ent.nextLive(t, 0);
             while (idx != 0xFFFFFFFF) {

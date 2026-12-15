@@ -20,9 +20,6 @@ pub fn main(init: std.process.Init) void {
         .{ .name = "cold", .r = t.cold },
         .{ .name = "coldgen", .r = t.coldgen },
         .{ .name = "parent_ids", .r = t.parent_ids },
-        .{ .name = "code", .r = t.code },
-        .{ .name = "extra", .r = t.extra },
-        .{ .name = "stream", .r = t.stream },
         .{ .name = "audio", .r = t.audio_triggers },
         .{ .name = "garr", .r = t.garr },
         .{ .name = "earr", .r = t.earr },
@@ -38,7 +35,7 @@ pub fn main(init: std.process.Init) void {
     // v93 slice 2: the OutArena, section by section, with used bytes.
     const oa = layout.OutArena.from(&t);
     const oa_mod = @import("out_arena.zig");
-    const sv = c.rd32(layout.addr(.stream));
+    const sv = oa_mod.readU32(.stream, 0);
     std.debug.print("\nOutArena (not simulation state):\n", .{});
     std.debug.print("  {s:<14} {s:>9} {s:>9} {s:>10} {s:>10}\n", .{ "section", "base", "end", "bytes", "used" });
     const oa_rows = [_]struct { name: []const u8, r: layout.Region, used: u32 }{

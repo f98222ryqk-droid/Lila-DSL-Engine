@@ -2071,7 +2071,7 @@ pub fn main(init: std.process.Init) !void {
         // stream + sim state; pixels are a GPU host's job)
         if (frame == 0 or frame == 90 or frame == 300 or frame == frames - 1) {
             std.debug.print("  frame {d}: stream={d} verts player={d} enemy={d} bullet={d} score={d}\n", .{
-                frame, c.rd32(@import("layout.zig").addr(.stream)), ent.count(0), ent.count(2), ent.count(1),
+                frame, @import("render.zig").streamCount(), ent.count(0), ent.count(2), ent.count(1),
                 ent.globalLoad(tfScore),
             });
         }

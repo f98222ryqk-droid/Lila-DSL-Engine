@@ -16,30 +16,30 @@ pub const SR: u32 = 44100;
 pub const BLOCK: u32 = 248; // samples per half-block (124B nibbles)
 pub const HALF_BYTES: u32 = 128; // 4B header + 124B nibbles
 
-// memory layout inside ADDR_AUDIO (0x180000)
-const A_PLAYING: u32 = 0x180000;
-const A_TRACK: u32 = 0x180004;
-const A_STEP_SAMPLES: u32 = 0x180008; // total samples per tracker step
+// memory layout inside ADDR_AUDIO (v1.0 S1: relative to the mapped base)
+const A_PLAYING: u32 = c.ADDR_AUDIO;
+const A_TRACK: u32 = c.ADDR_AUDIO + 0x004;
+const A_STEP_SAMPLES: u32 = c.ADDR_AUDIO + 0x008; // total samples per tracker step
 // tracker voices: 4 × { step_idx u8, note_vol u16, phase u32, left u32, freq_step u32, noise u32 } = 20B
-const A_TVOICES: u32 = 0x180010;
+const A_TVOICES: u32 = c.ADDR_AUDIO + 0x010;
 const TVOICE_SIZE: u32 = 24;
 // sfx voices: 4 × { active u8, wave u8, vol u8, pad, freq i32, sweep i32, decay i32, age i32, phase u32, noise u32 } = 36B
-const A_SVOICES: u32 = 0x180080;
+const A_SVOICES: u32 = c.ADDR_AUDIO + 0x080;
 const SVOICE_SIZE: u32 = 40;
-// mix staging (after sfx voices end at 0x180120)
-const A_MIX: u32 = 0x180140; // i16[248]
+// mix staging (after sfx voices end at +0x120)
+const A_MIX: u32 = c.ADDR_AUDIO + 0x140; // i16[248]
 // ADPCM ring: 256B
-const A_RING: u32 = 0x180400;
-const A_RING_FLAGS: u32 = 0x180500; // u32: bit0 half0 has data, bit1 half1
-// decode staging + output fifo (A_DEC spans 0x180520..0x180710)
-const A_DEC: u32 = 0x180520; // i16[248] decoded half
-const A_DEC_LEN: u32 = 0x180720; // u32 samples available in A_DEC
-const A_DEC_POS: u32 = 0x180724; // u32 consumed
+const A_RING: u32 = c.ADDR_AUDIO + 0x400;
+const A_RING_FLAGS: u32 = c.ADDR_AUDIO + 0x500; // u32: bit0 half0 has data, bit1 half1
+// decode staging + output fifo (A_DEC spans +0x520..+0x710)
+const A_DEC: u32 = c.ADDR_AUDIO + 0x520; // i16[248] decoded half
+const A_DEC_LEN: u32 = c.ADDR_AUDIO + 0x720; // u32 samples available in A_DEC
+const A_DEC_POS: u32 = c.ADDR_AUDIO + 0x724; // u32 consumed
 // write half cursor
-const A_HALF: u32 = 0x180728; // u32 next half to fill (0/1)
+const A_HALF: u32 = c.ADDR_AUDIO + 0x728; // u32 next half to fill (0/1)
 // v7: master music volume 0..16 (16 = unity — identical to v6 mixing);
 // written by OP_MUSIC_VOL, read per tracker sample
-const A_MVOL: u32 = 0x18072C;
+const A_MVOL: u32 = c.ADDR_AUDIO + 0x72C;
 
 // v8 OPTIMIZER subsystem 4: fitted-voice state (FM / additive trig-spline).
 // One pool of 4 slots, parallel to the legacy sfx voices; triggerSfx picks a
@@ -47,7 +47,7 @@ const A_MVOL: u32 = 0x18072C;
 // mirrors opt::audio::synth_reference EXACTLY (same 4096-entry Q15 LUT,
 // same wrapping u32 phase accumulators, same 1/16-quantized linear envelope)
 // so the build-time residual measures what the player actually hears.
-const A_FVOICES: u32 = 0x180800;
+const A_FVOICES: u32 = c.ADDR_AUDIO + 0x800;
 const FVOICE_SIZE: u32 = 80;
 // per fitted voice:
 //   fv+0 active u8, fv+1 kind u8 (4 FM, 5 ADD), fv+2 npart u8
