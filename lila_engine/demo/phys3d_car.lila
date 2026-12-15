@@ -1,0 +1,254 @@
+// demo/phys3d_car.lila — A5: the driveable car in a box world.
+//
+// Static world (collider ids in add order):
+//   0 ground box: top y=0, x/z in [-40,40]
+//   1 ramp box: 10 deg around -X, center (0, 0.283, -8.5), half (2.5,0.10,2.2);
+//     its top rises from y~0 at z=-10.67 to y~0.763 at z=-6.33
+//   2 step box: 0.8-unit high step, center (0,0.4,-5.8), half (3.5,0.4,0.6);
+//     top y=0.8, z in [-6.4,-5.2], meeting the ramp's high end
+//   3 wall box: center (0,1.5,4.2), half (8,1.5,0.3); the car stops in front
+//
+// Dynamic bodies:
+//   0 chassis: rotor box 1.8 x 0.5 x 3.6 (half 0.9,0.25,1.8), mass 1200,
+//     friction 0.6, starts at (0, 0.70, -15), forward +Z, left +X
+//   1..4 wheels: spheres radius 0.35, mass 25, friction 1.4, restitution 0
+//     FL (+1.30, +1.25), FR (-1.30, +1.25), RL (+1.30, -1.25), RR (-1.30,-1.25)
+//     local offsets from chassis center; wheel centers start at y=0.35
+//   5..10 six loose boxes: 0.5 x 0.6 x 0.5 (half .25,.30,.25), mass 4,
+//     restitution 0.1, friction 0.7, two columns x=+/-0.45 at z=-12.7,-12.1,
+//     -11.5 (a field in the straight before the ramp); the car plows through
+//     all six and knocks every one over.
+//
+// Suspension (one downward phys_ray per wheel from the chassis mount, maxd 0.6):
+//   mount local = wheel local x/z, y=-0.15; world mount rotates with chassis
+//   d = ray distance to static surface (miss -> zero force)
+//   compression = clamp(0.55 - d, 0, inf)        (rest length L0=0.55)
+//   F = clamp(80000 * compression + 4500 * (wheel_vy - mount_vy), 0, 14000)
+//   impulse J = F * dt applied upward on chassis at mount and downward on
+//   wheel at wheel center (apply_impulse on both).
+// Horizontal mount alignment (needed because the engine has no joint
+// constraints; sphere wheels are otherwise free sideways): pairwise
+//   Jx = 25 * (mount_vx + 12 * (mount_x - wheel_x) - wheel_vx) * 0.5
+//   (same for Z), applied to the wheel and opposite on the chassis at mount.
+// The alignment impulse transfers the wheel's ground traction/drive to the
+// chassis; it is an apply_impulse pair, not a new opcode.
+//
+// Scripted input (no wall clock; fixed 1/60 s steps):
+//   frames 1..120:   throttle  -- apply_torque_impulse +18 Nms about +X on
+//                                 both rear wheels (3,4) every frame
+//   frames 121..170: left turn -- set_ang_vel front wheels 1,2 to yaw wy=4
+//                                 rad/s (rolling wx/wz preserved), chassis yaw
+//                                 assist torque impulse 600*(1 - wy), plus a
+//                                 horizontal grip impulse rotating chassis
+//                                 velocity toward chassis forward. Sphere yaw
+//                                 spin gives no lateral force (the bottom
+//                                 contact is on the vertical spin axis), so
+//                                 the yaw assist + grip make the turn physical.
+//   frames 171..240: straight -- front yaw set back to 0, chassis yaw damping
+//                                 -600*wy; no throttle
+//   frames 241..300: brake    -- all four wheel angular velocities set to 0
+//                                 each frame, chassis yaw damping -600*wy
+// Drive torque and brake are the only longitudinal inputs; no new opcodes.
+//
+// SRAM slots (64 x 32-bit):
+//   0..14   chassis positions at frames 60, 120, 180, 240, 300 (x,y,z each)
+//   15      knocked-over count (box rotor angle > 15 deg = |w| < cos 7.5 deg)
+//   16      chassis speed at frame 120 (f32 magnitude of velocity)
+//   17,18   minimum and maximum chassis y over all 300 sampled states
+//   19      moved-box count (6 expected)
+//   20      final frame (300)
+//   21..53  final positions of bodies 0..10 (chassis, 4 wheels, 6 boxes)
+//   54..59  final rotor w of boxes 5..10
+//   60      final phys_step contact point count
+//   61..63  final chassis velocity (x,y,z)
+
+game { title: "PHYS3D-CAR"  width: 320  height: 240  wrap: false }
+render #scene { prim glow marker (64); }
+global {
+  arr fixed[64] raw
+  arr f32[16] fp
+  arr f32[16] fq
+  arr f32[24] wp
+  arr f32[24] wv
+  arr f32[24] wa
+  arr f32[40] ip
+  arr f32[24] ib
+  arr f32[16] rots
+  arr f32[16] mnt
+  frame: u16 = 0
+  knocked: u16 = 0
+  moved: u16 = 0
+  contacts: s16 = 0
+  miny: f32 = 100.0f
+  maxy: f32 = 0.0f
+  marker_x: fixed = 160.0
+  marker_y: fixed = 120.0
+}
+
+fn init() {
+  quat_aa(rots, 0, 0.0, 0.0, 0.0, ang(0));
+  quat_aa(rots, 4, 1.0, 0.0, 0.0, ang(3982));
+  phys_reset();
+  phys_gravity(0.0f, -9.8f, 0.0f);
+  phys_add_box(0.0f, -0.5f, 0.0f, 40.0f, 0.5f, 40.0f, rots, 0);
+  phys_add_box(0.0f, 0.283f, -8.5f, 2.5f, 0.10f, 2.2f, rots, 4);
+  phys_add_box(0.0f, 0.4f, -5.8f, 3.5f, 0.4f, 0.6f, rots, 0);
+  phys_add_box(0.0f, 1.5f, 4.2f, 8.0f, 1.5f, 0.3f, rots, 0);
+  mnt[0] = 1.30f;  mnt[1] = -0.15f; mnt[2] = 1.25f;
+  mnt[3] = -1.30f; mnt[4] = -0.15f; mnt[5] = 1.25f;
+  mnt[6] = 1.30f;  mnt[7] = -0.15f; mnt[8] = -1.25f;
+  mnt[9] = -1.30f; mnt[10] = -0.15f; mnt[11] = -1.25f;
+  let ch = phys_add_body(0.0f, 0.70f, -15.0f, 0.9f, 0.25f, 1.8f, rots, 0, 1200.0f, 0.0f, 0.6f);
+  let w1 = phys_add_body(1.30f, 0.35f, -13.75f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w2 = phys_add_body(-1.30f, 0.35f, -13.75f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w3 = phys_add_body(1.30f, 0.35f, -16.25f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let w4 = phys_add_body(-1.30f, 0.35f, -16.25f, 0.35f, 25.0f, 0.0f, 1.4f);
+  let x0 = phys_add_body(0.45f, 0.30f, -12.7f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x1 = phys_add_body(-0.45f, 0.30f, -12.7f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x2 = phys_add_body(0.45f, 0.30f, -12.1f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x3 = phys_add_body(-0.45f, 0.30f, -12.1f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x4 = phys_add_body(0.45f, 0.30f, -11.5f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  let x5 = phys_add_body(-0.45f, 0.30f, -11.5f, 0.25f, 0.30f, 0.25f, rots, 0, 4.0f, 0.1f, 0.7f);
+  for (k: 0..6) {
+    phys_get_body_pos(5 + k, ib, k * 3);
+  }
+  // Touch SRAM once at init (slot 20 holds the final frame at frame 300) so
+  // the battery-dirty flag is set before frame 0; the dual-pass AOT diff
+  // harness resets SRAM bytes but keeps module scalars across passes.
+  save(20, frame);
+}
+
+fn wheel(i: u8) {
+  let id = 1 + i;
+  phys_get_body_pos(id, wp, 0);
+  phys_get_body_vel(id, wv, 0);
+  let ux = mnt[i * 3]; let uy = mnt[i * 3 + 1]; let uz = mnt[i * 3 + 2];
+  let qx = fq[0]; let qy = fq[1]; let qz = fq[2]; let qw = fq[3];
+  let tx = 2.0f * (qy * uz - qz * uy);
+  let ty = 2.0f * (qz * ux - qx * uz);
+  let tz = 2.0f * (qx * uy - qy * ux);
+  let rx = ux + qw * tx + (qy * tz - qz * ty);
+  let ry = uy + qw * ty + (qz * tx - qx * tz);
+  let rz = uz + qw * tz + (qx * ty - qy * tx);
+  let mx = fp[0] + rx; let my = fp[1] + ry; let mz = fp[2] + rz;
+  let mvx = fp[3] + fp[7] * rz - fp[8] * ry;
+  let mvy = fp[4] + fp[8] * rx - fp[6] * rz;
+  let mvz = fp[5] + fp[6] * ry - fp[7] * rx;
+  let d = phys_ray(mx, my, mz, 0.0f, -1.0f, 0.0f, 0.6f);
+  let f = 0.0f;
+  if (d >= 0.0f) {
+    let comp = 0.55f - d;
+    if (comp < 0.0f) { comp = 0.0f; }
+    f = 80000.0f * comp + 4500.0f * (wv[1] - mvy);
+  }
+  if (f < 0.0f) { f = 0.0f; }
+  if (f > 14000.0f) { f = 14000.0f; }
+  let j = f * 0.016666668f;
+  if (j > 0.0f) {
+    apply_impulse(0, 0.0f, j, 0.0f, mx, my, mz);
+    apply_impulse(id, 0.0f, -j, 0.0f, wp[0], wp[1], wp[2]);
+  }
+  let ax = 25.0f * ((mvx + 12.0f * (mx - wp[0])) - wv[0]) * 0.5f;
+  let az = 25.0f * ((mvz + 12.0f * (mz - wp[2])) - wv[2]) * 0.5f;
+  apply_impulse(id, ax, 0.0f, az, wp[0], wp[1], wp[2]);
+  apply_impulse(0, -ax, 0.0f, -az, mx, my, mz);
+}
+
+fn control() {
+  let cwy = fp[7];
+  if (frame <= 120) {
+    apply_torque_impulse(3, 18.0f, 0.0f, 0.0f);
+    apply_torque_impulse(4, 18.0f, 0.0f, 0.0f);
+  } else if (frame <= 170) {
+    get_ang_vel(1, wa, 0);
+    set_ang_vel(1, wa[0], 4.0f, wa[2]);
+    get_ang_vel(2, wa, 3);
+    set_ang_vel(2, wa[3], 4.0f, wa[5]);
+    apply_torque_impulse(0, 0.0f, 600.0f * (1.0f - cwy), 0.0f);
+    let fx = 2.0f * (fq[3] * fq[1] + fq[2] * fq[0]);
+    let fz = 1.0f - 2.0f * (fq[0] * fq[0] + fq[1] * fq[1]);
+    let sp = fsqrt(fp[3] * fp[3] + fp[5] * fp[5]);
+    apply_impulse(0, 1200.0f * 0.5f * (sp * fx - fp[3]), 0.0f, 1200.0f * 0.5f * (sp * fz - fp[5]), fp[0], fp[1], fp[2]);
+  } else if (frame <= 240) {
+    get_ang_vel(1, wa, 0);
+    set_ang_vel(1, wa[0], 0.0f, wa[2]);
+    get_ang_vel(2, wa, 3);
+    set_ang_vel(2, wa[3], 0.0f, wa[5]);
+    apply_torque_impulse(0, 0.0f, -600.0f * cwy, 0.0f);
+  } else if (frame <= 300) {
+    get_ang_vel(1, wa, 0);
+    set_ang_vel(1, 0.0f, 0.0f, 0.0f);
+    get_ang_vel(2, wa, 0);
+    set_ang_vel(2, 0.0f, 0.0f, 0.0f);
+    get_ang_vel(3, wa, 0);
+    set_ang_vel(3, 0.0f, 0.0f, 0.0f);
+    get_ang_vel(4, wa, 0);
+    set_ang_vel(4, 0.0f, 0.0f, 0.0f);
+    apply_torque_impulse(0, 0.0f, -600.0f * cwy, 0.0f);
+  }
+}
+
+fn snap() {
+  if (frame == 60) {
+    save(0, fp[0]); save(1, fp[1]); save(2, fp[2]);
+  }
+  if (frame == 120) {
+    save(3, fp[0]); save(4, fp[1]); save(5, fp[2]);
+    let sp = fsqrt(fp[3] * fp[3] + fp[4] * fp[4] + fp[5] * fp[5]);
+    save(16, sp);
+  }
+  if (frame == 180) {
+    save(6, fp[0]); save(7, fp[1]); save(8, fp[2]);
+  }
+  if (frame == 240) {
+    save(9, fp[0]); save(10, fp[1]); save(11, fp[2]);
+  }
+  if (frame == 300) {
+    save(12, fp[0]); save(13, fp[1]); save(14, fp[2]);
+    save(17, miny); save(18, maxy);
+    for (b: 0..11) {
+      phys_get_body_pos(b, ip, b * 3);
+      save(21 + b * 3, ip[b * 3]);
+      save(22 + b * 3, ip[b * 3 + 1]);
+      save(23 + b * 3, ip[b * 3 + 2]);
+    }
+    knocked = 0;
+    moved = 0;
+    for (k: 0..6) {
+      get_rot(5 + k, fq, 8);
+      save(54 + k, fq[11]);
+      if (fabs(fq[11]) < 0.9914449f) { knocked += 1; }
+      let dx = ip[(5 + k) * 3] - ib[k * 3];
+      let dy = ip[(5 + k) * 3 + 1] - ib[k * 3 + 1];
+      let dz = ip[(5 + k) * 3 + 2] - ib[k * 3 + 2];
+      if (dx * dx + dy * dy + dz * dz > 0.01f) { moved += 1; }
+    }
+    save(15, knocked);
+    save(19, moved);
+    save(20, frame);
+    save(60, contacts);
+    phys_get_body_vel(0, fp, 3);
+    save(61, fp[3]); save(62, fp[4]); save(63, fp[5]);
+  }
+}
+
+fn update() {
+  frame += 1;
+  phys_get_body_pos(0, fp, 0);
+  phys_get_body_vel(0, fp, 3);
+  get_ang_vel(0, fp, 6);
+  get_rot(0, fq, 0);
+  for (i: 0..4) {
+    call wheel(i);
+  }
+  call control();
+  let c = phys_step(0.016666668f);
+  contacts = c;
+  phys_get_body_pos(0, fp, 0);
+  if (fp[1] < miny) { miny = fp[1]; }
+  if (fp[1] > maxy) { maxy = fp[1]; }
+  call snap();
+  marker_x = fixed(160.0f + fp[0] * 8.0f);
+  marker_y = fixed(120.0f - fp[1] * 8.0f);
+}
+fn draw() { drawq(#marker, marker_x, marker_y, 0, 8, 0, 0x66DDFFFF); }

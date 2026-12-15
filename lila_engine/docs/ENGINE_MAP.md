@@ -607,6 +607,12 @@ crossing contacts so horizontal/overhanging capsules rest and tip correctly.
 Solver, iteration counts, slop and restitution threshold are unchanged. The
 capsule demo/gate pins crossed/flat/tipping rest states and 5 final contact
 points with two capsule sabotage teeth; no new opcode or hash re-record.
+A5 adds the car cart (`demo/phys3d_car.lila`): chassis box, four sphere
+wheels, four downward suspension rays with spring/damper impulses
+(`K=80000`, `C=4500`, clamp `14000`), horizontal mount impulses, rear-wheel
+torque drive, front-wheel yaw steering with chassis assist, scripted
+ramp/step/box/wall world, pinned positions/knockdown/speed, and
+suspension/throttle sabotage flags. No new opcode or hash re-record.
 See [PHYS3D.md](PHYS3D.md).
 
 - **Solids** — `buildSolids` `:824`. Scans every live entity with a solid
@@ -1183,6 +1189,7 @@ Run them from the repository root. Prerequisites:
 | 3D bodies (A3) | `scripts/test_phys3d_bodies.sh` | Dynamic bodies: pinned rest heights/positions, grounded flags, final/wall contact counts, wall bounce vx, first-bounce apex; interpreter, AOT C and LLVM byte-identical SRAM/drawq; `--phys-body-cap 3` refusal; restitution/sweep corruption teeth land before rejection. | Z R P |
 | 3D spin/manifolds (A4a) | `scripts/test_phys3d_spin.sh` | Contact manifolds + rotational sequential impulse solver: pinned tipping box rotor/up axis/rest position, head-on reversal, rolling sphere spin/travel, three-box stack height, solver/API pins; determinism; interpreter/AOT C/LLVM byte-identical SRAM/drawq; `--corrupt-phys-manifold` and `--corrupt-phys-warmstart` teeth land before rejection. | Z R P |
 | 3D capsule manifolds (A4b) | `scripts/test_phys3d_capsules.sh` | Capsule–capsule multi-point manifold + 5 degenerate-case Zig tests: pinned crossed/flat/tipping capsule rest positions, rotors, rest height, grounded flags and 5 contact points; no-jitter frame-300 snapshot; determinism; interpreter/AOT C/LLVM byte-identical SRAM/drawq; `--corrupt-phys-capsule-normal` and `--corrupt-phys-capsule-order` teeth land before rejection. | Z R P |
+| 3D car (A5) | `scripts/test_phys3d_car.sh` | Driveable car in a box world: chassis + four sphere wheels, ray suspension, rear torque drive, front yaw steering, scripted ramp/step/turn/brake; pinned five chassis positions, knocked-over 6, speed120 7.652, min/max chassis y, six boxes moved, no body in wall; determinism; interpreter/AOT C/LLVM byte-identical SRAM/drawq; suspension and throttle teeth land before rejection. | Z R P |
 | State | `scripts/test_state_gate.sh` | 90 sampled state hashes (3 carts × 300 frames) and 9 snapshot hashes match the goldens. `--bless` rewrites them. | L R P |
 | UI layout | `scripts/test_ui_layout.sh` | vbox/hbox stacking, named anchors, bar fill pixels, the PPM shows sprites, bars and children, a bad anchor is rejected. | L R P |
 

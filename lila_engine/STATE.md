@@ -2275,3 +2275,55 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
 - Existing A3/A4a demos contain no capsules, so no existing pin moved.
   A5 (car demo) remains not done.
 
+## A5 — driveable car in a box world (2026-12-15)
+
+- `demo/phys3d_car.lila`: chassis body 0 rotor box half `(0.9,0.25,1.8)`
+  mass 1200; wheels bodies 1..4 **spheres** radius 0.35 mass 25 friction 1.4
+  (FL/FR/RL/RR); six loose boxes bodies 5..10. Static ground box, 10-degree
+  ramp box, 0.8-unit step box meeting the ramp top, and wall box
+  `x[-8,8], y[0,3], z[3.9,4.5]`. One downward `phys_ray` per wheel from the
+  chassis mount, max length 0.6; `K=80000 N/m`, damper `C=4500 Ns/m`,
+  `L0=0.55`, force clamp `0..14000 N`, impulse `F*dt` applied with
+  `apply_impulse` up on chassis at mount and down on wheel at centre. A
+  horizontal `apply_impulse` mount-alignment pair (KP 12, gain 0.5) keeps the
+  free sphere wheels under their mounts and transfers traction. Drive:
+  `apply_torque_impulse +18 Nms` about `+X` on rear wheels frames 1..120.
+  Steering: `set_ang_vel` yaw 4 rad/s on front wheels frames 121..170, plus
+  chassis yaw assist torque `600*(1-wy)` and horizontal grip impulse because
+  sphere yaw spin gives no lateral ground force; straight 171..240; brake
+  241..300 sets wheel angular velocities to 0 with yaw damping. No new
+  opcode or selector.
+- Runner/physics sabotage flags: `--corrupt-phys-suspension` scales the
+  `phys_ray` distance to `0.25*t` and sets `sabotage_suspension_landed`;
+  `--corrupt-phys-throttle` drops `apply_torque_impulse` and sets
+  `sabotage_throttle_landed`; reset clears both landed flags; runner prints
+  `SABOTAGE phys-suspension landed|missed` and
+  `SABOTAGE phys-throttle landed|missed`.
+- Pins (`scripts/check_phys3d_car_sram.py`): chassis f60 `(-0.00038984519778750837,
+  0.6689789295196533, -12.572413444519043)` bits `(0xB9CC6423,0x3F2B4234,0xC149289B)`;
+  f120 `(-0.03924143314361572, 1.4591060876846313, -6.299816131591797)` bits
+  `(0xBD20BBA0,0x3FBAC3FD,0xC0C99818)`; f180 `(1.2913347482681274,
+  0.6825664043426514, -1.4124987125396729)` bits `(0x3FA54A75,0x3F2EBCAC,0xBFB4CCC2)`;
+  f240 `(2.9875807762145996, 0.6632406115531921, 0.633898913860321)` bits
+  `(0x403F3486,0x3F29CA23,0x3F224733)`; f300 `(3.857125997543335,
+  0.6632499694824219, 1.6699327230453491)` bits `(0x4076DB27,0x3F29CAC0,0x3FD5C05B)`;
+  knocked-over 6, moved 6, speed120 `7.65222692489624` (`0x40F4DF0B`), min y
+  `0.6566494107246399` (`0x3F281A2D`), max y `1.5363632440567017`
+  (`0x3FC4A78D`), final contacts 27, final chassis velocity
+  `(0.3484269082546234, 9.238719940185547e-07, 0.4113241136074066)`.
+  All six boxes moved; no body ends inside the wall; chassis y never below
+  ground. Gate `scripts/test_phys3d_car.sh` passes pinned bytes, determinism,
+  interpreter/AOT C/LLVM byte identity (6/6 fns), and both teeth
+  (`--corrupt-phys-suspension` fails f60 x with `0x3b4a7e96`;
+  `--corrupt-phys-throttle` fails f60 x with `0x00000000`).
+- Docs: `docs/PHYS3D.md` A5 car section (chassis, wheels, suspension maths,
+  constants, input script, pins); `docs/ENGINE_MAP.md` physics + gate table;
+  `WORKLOG.md` A5 entry. No hash re-record; existing A1–A4b outputs/pins stay.- Proof run: cargo test 383 lib + 195 bin passed (2 ignored); state gate
+  90/90 + 9/9; fp PASS; render gate `--strict` ALL GREEN; phys3d,
+  phys3d_bodies, phys3d_spin, phys3d_capsules and phys3d_car gates PASS;
+  `run_diff.sh --all` PASS 36 FAIL 0; `test_wasm_diff.sh` ALL GREEN (21
+  checks, 11 carts, 330 samples; `phys3d_car` 30/30 end
+  `0xBDE36B8276090C5B`). Dual-pass harness keeps the `sram_dirty` scalar;
+  cart touches SRAM at init via `save(20, frame)` (final slot 20 = 300,
+  pins unchanged). Freshness gates rerun after commit.
+

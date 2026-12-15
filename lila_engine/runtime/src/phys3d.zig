@@ -182,6 +182,8 @@ pub fn reset() void {
     sabotage_warmstart_landed = false;
     sabotage_capsule_normal_landed = false;
     sabotage_capsule_order_landed = false;
+    sabotage_suspension_landed = false;
+    sabotage_throttle_landed = false;
     prev_cache_n = 0;
     next_cache_n = 0;
     n_manifolds = 0;
@@ -930,10 +932,15 @@ pub fn cartRay(origin: Vec3, dir: Vec3, maxDist: f32) f32 {
         normal = mul3(normal, -1.0);
         sabotage_normal_landed = true;
     }
-    cart_last_ray = .{ .t = hit.t, .id = hit.id, .point = hit.point, .normal = normal };
+    var t_out = hit.t;
+    if (corrupt_suspension) {
+        sabotage_suspension_landed = true;
+        t_out = hit.t * 0.25;
+    }
+    cart_last_ray = .{ .t = t_out, .id = hit.id, .point = add3(origin, mul3(d, t_out)), .normal = normal };
     cart_last_ray_valid = true;
     last_status = .ok;
-    return hit.t;
+    return t_out;
 }
 
 pub const CartRayHit = struct {
@@ -1072,12 +1079,16 @@ pub var corrupt_manifold: bool = false;
 pub var corrupt_warmstart: bool = false;
 pub var corrupt_capsule_normal: bool = false;
 pub var corrupt_capsule_order: bool = false;
+pub var corrupt_suspension: bool = false;
+pub var corrupt_throttle: bool = false;
 pub var sabotage_restitution_landed: bool = false;
 pub var sabotage_sweep_landed: bool = false;
 pub var sabotage_manifold_landed: bool = false;
 pub var sabotage_warmstart_landed: bool = false;
 pub var sabotage_capsule_normal_landed: bool = false;
 pub var sabotage_capsule_order_landed: bool = false;
+pub var sabotage_suspension_landed: bool = false;
+pub var sabotage_throttle_landed: bool = false;
 
 pub fn clearBodyCaches() void {
     prev_cache_n = 0;
@@ -2675,6 +2686,11 @@ pub fn cartApplyTorqueImpulse(id: i32, impulse: Vec3) void {
     };
     if (!finite3(impulse)) {
         cartBad();
+        return;
+    }
+    if (corrupt_throttle) {
+        sabotage_throttle_landed = true;
+        last_status = .ok;
         return;
     }
     const b = &bodies[uid];

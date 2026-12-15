@@ -451,6 +451,8 @@ the status and both counters.
 | Gate (A1/A2) | `scripts/test_phys3d.sh` + `scripts/check_phys3d_sram.py` |
 | Dynamic-body demo (A3) | `demo/phys3d_bodies.lila` |
 | Dynamic-body gate / checker | `scripts/test_phys3d_bodies.sh` + `scripts/check_phys3d_bodies_sram.py` |
+| Car demo (A5) | `demo/phys3d_car.lila` |
+| Car gate / checker | `scripts/test_phys3d_car.sh` + `scripts/check_phys3d_car_sram.py` |
 
 The Zig suite checks every query against a separately written plain f64
 reference over 20 seeded random worlds — **2,500 cases** (1,000 overlap
@@ -490,7 +492,7 @@ id. On the pinned run the gate asserts:
 - No `capsuleCast`.
 - A1/A2/A3 history predates the A4a manifold solver; the current solver is in
   the A4a section below.
-- A4b added capsule–capsule multi-point manifolds (section below); the car demo is planned for A5.
+- A4b added capsule–capsule multi-point manifolds (section below); the car demo is delivered in A5 below.
 - No automatic frame integration: the engine frame does not call physics;
   the cart must call `phys_step(dt)`.
 - No renderer, 2D solids layer or `moveAndSlide` changes.
@@ -770,4 +772,113 @@ sabotage flags.
 
 Existing A3/A4a demos contain no capsules, so no existing pin moved in A4b.
 No hash was re-recorded; the state gate remains 90/90 and 9/9.
+
+## A5 — the driveable car in a box world
+
+A5 builds a car entirely in `demo/phys3d_car.lila` from the existing
+`PHYS_BODY` / `PHYS_ADD_BODY` / `PHYS_RAY` / `PHYS_ADD_BOX` opcodes. **No new
+top-level opcode or `PHYS_BODY` selector was added**; spec bytes, cart hashes
+and existing pins are unchanged. The runner gains two sabotage flags
+(`--corrupt-phys-suspension`, `--corrupt-phys-throttle`) for the gate teeth.
+
+### Car design and suspension maths
+
+- **Chassis:** body 0, a rotor box with half extents `(0.9, 0.25, 1.8)` (about
+  `1.8 x 0.5 x 3.6`), mass `1200`, restitution `0`, friction `0.6`. Forward
+  is local `+Z`, up is `+Y`, left is `+X` in the right-handed frame. Starts at
+  `(0, 0.70, -15.0)`.
+- **Wheels:** bodies 1..4, **spheres** radius `0.35`, mass `25`, restitution
+  `0`, friction `1.4` (FL at local `(+1.30, -0.15, +1.25)`, FR
+  `(-1.30, -0.15, +1.25)`, RL `(+1.30, -0.15, -1.25)`, RR
+  `(-1.30, -0.15, -1.25)`). Wheels are spheres on purpose: A4b logged that a
+  dynamic cylinder on a cylinder has no rolling resistance; a sphere needs no
+  rolling resistance and rolls on the ground contact path directly.
+- **Suspension:** one downward `phys_ray(mount, (0,-1,0), maxd=0.6)` per wheel
+  every frame. The mount is the local offset rotated by the chassis rotor;
+  the ray sees static colliders only, so it returns the distance `d` from the
+  mount to the ground/ramp/step surface.
+  - rest length `L0 = 0.55`; `compression = max(L0 - d, 0)` (ray miss -> zero
+    force);
+  - spring constant `K = 80000 N/m`; damper constant `C = 4500 Ns/m`;
+    force clamp `0 <= F <= 14000 N`;
+  - damper uses the vertical relative velocity along the wheel axis:
+    `F = clamp(K*compression + C*(wheel_vy - mount_vy), 0, 14000)`;
+  - impulse `J = F * (1/60)` applied **upward on the chassis at the mount**
+    and **downward on the wheel at its centre** with `apply_impulse` on both
+    bodies. Vertical contact of the wheels is resolved by the normal solver
+    against the ground/ramp/step boxes.
+- **Horizontal mount alignment:** the engine has no joint constraint, so a
+  pure vertical spring leaves sphere wheels free sideways. A pairwise
+  `apply_impulse` keeps each wheel under its mount and transfers traction:
+  `Jx = 25 * (mount_vx + 12*(mount_x - wheel_x) - wheel_vx) * 0.5` (same for
+  Z), applied to the wheel and opposite on the chassis at the mount. This is
+  a normal `apply_impulse` pair, not a new opcode; without it torque on a free
+  wheel cannot push the chassis.
+- **Drive:** frames 1..120, `apply_torque_impulse` of `+18 Nms` about `+X` on
+  both rear wheels (bodies 3, 4) every frame. Rolling without slip has
+  `omega_x = v / r`, so `+X` torque drives `+Z`.
+- **Steering:** frames 121..170, `set_ang_vel` on the front wheels (bodies
+  1, 2) with yaw `wy = 4 rad/s` (rolling `wx`, `wz` preserved). A sphere's
+  bottom contact lies on its vertical spin axis, so pure yaw spin produces no
+  ground force; the cart therefore also applies a chassis yaw assist torque
+  impulse `600*(1 - wy) Nms` about `+Y` and a horizontal grip impulse
+  `1200 * 0.5 * (speed*forward - v_horizontal)` at the chassis centre. These
+  make the orientation change turn the trajectory (documented deviation
+  required by the sphere-wheel choice). Frames 171..240 set front-wheel yaw
+  to `0` and damp chassis yaw with `-600*wy`; frames 241..300 set all four
+  wheel angular velocities to `0` each frame and keep the yaw damper.
+- **Input script:** fixed 1/60 s steps, no wall clock and no real-time input:
+  frames 1..120 throttle; 121..170 left turn; 171..240 straight; 241..300
+  brake.
+
+### World and demo pins
+
+`demo/phys3d_car.lila` (300 steps) creates static colliders: ground box
+top `y=0` (`[-40,40]` in X/Z), ramp box rotated `-10 deg` about X (top rises
+from `~0` at `z=-10.67` to `~0.763` at `z=-6.33`), a `0.8`-unit high step box
+top `y=0.8` (`z in [-6.4,-5.2]`) meeting the ramp, and a wall box
+`x[-8,8], y[0,3], z[3.9,4.5]`. Six loose boxes (`0.5 x 0.6 x 0.5`, mass 4,
+restitution 0.1, friction 0.7) sit in two columns at `x = +/-0.45`, `z =
+-12.7, -12.1, -11.5`; the car hits all six before the ramp and knocks all six
+over (`rotor |w| < cos(7.5 deg)` means >15 degrees from identity).
+
+Pinned SRAM bytes (`scripts/check_phys3d_car_sram.py`):
+
+| Item | Value | Raw bits |
+|---|---|---|
+| chassis frame 60 | `(-0.00038984519778750837, 0.6689789295196533, -12.572413444519043)` | `(0xB9CC6423, 0x3F2B4234, 0xC149289B)` |
+| chassis frame 120 | `(-0.03924143314361572, 1.4591060876846313, -6.299816131591797)` | `(0xBD20BBA0, 0x3FBAC3FD, 0xC0C99818)` |
+| chassis frame 180 | `(1.2913347482681274, 0.6825664043426514, -1.4124987125396729)` | `(0x3FA54A75, 0x3F2EBCAC, 0xBFB4CCC2)` |
+| chassis frame 240 | `(2.9875807762145996, 0.6632406115531921, 0.633898913860321)` | `(0x403F3486, 0x3F29CA23, 0x3F224733)` |
+| chassis frame 300 | `(3.857125997543335, 0.6632499694824219, 1.6699327230453491)` | `(0x4076DB27, 0x3F29CAC0, 0x3FD5C05B)` |
+| knocked-over boxes | `6` | slot 15 = `0x00000006` |
+| chassis speed frame 120 | `7.65222692489624` m/s | slot 16 = `0x40F4DF0B` |
+| min chassis y | `0.6566494107246399` | slot 17 = `0x3F281A2D` |
+| max chassis y | `1.5363632440567017` | slot 18 = `0x3FC4A78D` |
+| moved boxes | `6` | slot 19 = `0x00000006` |
+| final frame | `300` | slot 20 = `0x0000012C` |
+
+Final positions of all 11 bodies are saved in slots 21..53, box rotor `w` in
+slots 54..59, final contact count is `27` in slot 60, and final chassis
+velocity is `(0.3484269082546234, 9.238719940185547e-07, 0.4113241136074066)`
+in slots 61..63. The checker asserts the chassis `y` never goes below the
+ground surface at any sampled frame (`min_y >= 0.0`, and every saved frame
+position has `y > 0`), asserts every one of the six loose boxes moved (and
+names the box if one did not), and asserts no body's conservative AABB ends
+inside the wall box.
+
+`scripts/test_phys3d_car.sh` builds interpreter/AOT C and LLVM (6/6 native
+fns), asserts exact pins, determinism (same cart twice -> identical SRAM),
+byte-identical SRAM/drawq/logs across tiers, and the two teeth:
+`--corrupt-phys-suspension` scales the `phys_ray` distance to `0.25*t` and
+sets its landed flag; `--corrupt-phys-throttle` drops `apply_torque_impulse`
+and sets its landed flag. Each prints `SABOTAGE phys-suspension landed` /
+`SABOTAGE phys-throttle landed` before the checker rejects the SRAM
+(`f60 chassis x` differs in both cases). Exactly one new gate is added to
+`verify.sh`; the car cart joins `run_diff.sh` and `test_wasm_diff.sh`.
+
+The cart also writes slot 20 at init (`save(20, frame)`, frame 0; later
+overwritten with 300 at frame 300) so the battery-dirty scalar is set from
+frame 0 on both passes of the dual-pass AOT diff harness; final pins are
+unchanged.
 

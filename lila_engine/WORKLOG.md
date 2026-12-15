@@ -5448,3 +5448,67 @@ Playwright Chromium with the `chrome-linux -> chrome-linux64` symlink and
   rerun after commit. A5 (car demo) not done; no new top-level opcode or hash
   re-record.
 
+## A5 — driveable car in a box world (2026-12-15)
+
+- Added `demo/phys3d_car.lila` built only from existing opcodes/selectors:
+  chassis body 0 box half `(0.9,0.25,1.8)` mass 1200; wheels bodies 1..4
+  spheres r=0.35 mass 25 friction 1.4 (no capsules); loose boxes bodies 5..10
+  half `.25,.30,.25` mass 4. Static ground, 10-degree ramp box, 0.8-unit step
+  box meeting the ramp, wall box `x[-8,8],y[0,3],z[3.9,4.5]`. Suspension:
+  one downward `phys_ray` from each chassis mount (length 0.6), spring
+  `K=80000 N/m`, damper `C=4500 Ns/m`, rest length 0.55, force clamp
+  `0..14000 N`, impulse `F*dt` via `apply_impulse` on chassis at mount and
+  wheel at centre. Horizontal mount alignment `apply_impulse` pair (KP 12,
+  gain 0.5) keeps free sphere wheels under mounts and transfers traction;
+  documented as a required deviation since the engine has no joints.
+  Drive `apply_torque_impulse +18 Nms` about +X on rear wheels frames 1..120;
+  steering `set_ang_vel` yaw 4 rad/s on front wheels 121..170 plus chassis
+  yaw assist torque `600*(1-wy)` and horizontal grip impulse (sphere yaw spin
+  produces no lateral contact force); straight 171..240; brake 241..300 zeros
+  wheel angular velocities with yaw damping.
+- Sabotage flags: `--corrupt-phys-suspension` scales `phys_ray` distance to
+  `0.25*t` and sets landed; `--corrupt-phys-throttle` drops
+  `apply_torque_impulse` and sets landed; reset clears both; runner prints
+  `SABOTAGE phys-suspension landed|missed` and `SABOTAGE phys-throttle
+  landed|missed`.
+- Pins: chassis f60 `(-0.00038984519778750837,0.6689789295196533,-12.572413444519043)`
+  bits `(0xB9CC6423,0x3F2B4234,0xC149289B)`; f120
+  `(-0.03924143314361572,1.4591060876846313,-6.299816131591797)` bits
+  `(0xBD20BBA0,0x3FBAC3FD,0xC0C99818)`; f180
+  `(1.2913347482681274,0.6825664043426514,-1.4124987125396729)` bits
+  `(0x3FA54A75,0x3F2EBCAC,0xBFB4CCC2)`; f240
+  `(2.9875807762145996,0.6632406115531921,0.633898913860321)` bits
+  `(0x403F3486,0x3F29CA23,0x3F224733)`; f300
+  `(3.857125997543335,0.6632499694824219,1.6699327230453491)` bits
+  `(0x4076DB27,0x3F29CAC0,0x3FD5C05B)`; knocked-over 6, moved 6, speed120
+  `7.65222692489624` (`0x40F4DF0B`), min y `0.6566494107246399`
+  (`0x3F281A2D`), max y `1.5363632440567017` (`0x3FC4A78D`), contacts 27,
+  final chassis velocity `(0.3484269082546234,9.238719940185547e-07,0.4113241136074066)`.
+  Gate `scripts/test_phys3d_car.sh` + `scripts/check_phys3d_car_sram.py`
+  pass pins, determinism, interpreter/AOT C/LLVM byte identity (6/6 fns), all
+  six boxes moved loud check, wall-clear check, min-y ground check, and teeth:
+  suspension corrupt fails f60 x `0x3b4a7e96`, throttle corrupt fails f60 x
+  `0x00000000`, each after `SABOTAGE ... landed`. Added to `verify.sh`,
+  `run_diff.sh`, `test_wasm_diff.sh`. Docs updated: `docs/PHYS3D.md` A5
+  section, `STATE.md`, `docs/ENGINE_MAP.md`. No hash re-record; existing
+  A1-A4b pins unchanged.
+
+- Root-cause note: the first `run_diff.sh --all` run failed on `phys3d_car`
+  only at frames 0..59: the shared dual-pass AOT harness `reset_sram()`
+  clears the 256-byte SRAM but not the module scalar `sram_dirty`; the cart
+  first called `save()` at frame 60, so pass 2 started with `sram_dirty=1`
+  while pass 1 had 0 (state hash covers scalars). Fixed in the cart by
+  `save(20, frame)` at init (slot 20 is overwritten with frame 300 at the
+  end; final SRAM pins unchanged). Single-cart and full `run_diff --all`
+  then pass.
+- Proof run: `cargo test --release` 383 lib + 195 bin = 578 passed, 0 failed,
+  2 ignored; `test_state_gate.sh` 90/90 + 9/9; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `test_phys3d.sh` PASS (12 tests);
+  `test_phys3d_bodies.sh` PASS; `test_phys3d_spin.sh` PASS;
+  `test_phys3d_capsules.sh` PASS; `test_phys3d_car.sh` PASS (pins, 6 boxes,
+  wall clear, determinism, interp/AOT C/LLVM 6/6 fns, 2 teeth);
+  `run_diff.sh --all` PASS 36 FAIL 0; `test_wasm_diff.sh` ALL GREEN
+  (21 checks, 11 carts, 330 no-input chain samples; `phys3d_car` 30/30 end
+  `0xBDE36B8276090C5B`). Rebuilt `runtime/runner`, `web/lila.wasm`,
+  `runtime/wasm.wasm`; freshness gates rerun after commit.
+

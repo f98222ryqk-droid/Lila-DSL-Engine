@@ -84,6 +84,10 @@ echo "  phys3d_spin ok (pinned tip/head-on/rolling/stack, determinism, interp+AO
 ZIG="$ZIG" bash scripts/test_phys3d_capsules.sh >/tmp/phys3d_capsules_verify.log 2>&1 \
   || { tail -20 /tmp/phys3d_capsules_verify.log; die "3D capsule manifold gate"; }
 echo "  phys3d_capsules ok (5 capsule suite cases, pinned crossed/flat/tip rest, determinism, interp+AOT C+LLVM, 2 teeth)"
+# A5: the driveable car in a box world (ramp/step/turn/brake/boxes/wall)
+ZIG="$ZIG" bash scripts/test_phys3d_car.sh >/tmp/phys3d_car_verify.log 2>&1 \
+  || { tail -20 /tmp/phys3d_car_verify.log; die "3D car gate"; }
+echo "  phys3d_car ok (pinned five positions/knocked/speed, ramp+step+wall checks, determinism, interp+AOT C+LLVM, 2 teeth)"
 
 step "AOT bit-identity gate (600 frames, C + LLVM)"
 OUT=$( cd "$ROOT" && bash scripts/run_diff.sh --all 2>&1 | tail -3 )
