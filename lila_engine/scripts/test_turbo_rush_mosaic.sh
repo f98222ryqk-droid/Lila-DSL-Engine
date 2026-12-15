@@ -736,6 +736,34 @@ else
     echo "   CORRUPT halved boxes move $bad_px pixels over 3 frames — a wrongly skipped row is visible to this check"
 fi
 
+# ---- 2k. R4: the per-group row buckets ---------------------------------
+# The group loop no longer walks all 736 rows: the frame builds, once, the list
+# of rows each group can reach, and the group walks only that list. The bucket
+# is a SUPERSET (the exact screen-box test still runs on every entry), so the
+# picture cannot move — and the teeth prove the bucket is load-bearing: with
+# --corrupt-bucket every rect loses one group on each side, the boxes stay
+# exact, and rows that CAN paint are missing from the bucket. The pictures must
+# move, or the identity arm above proves nothing about this cut.
+echo "== 2k. R4: the group buckets are pixel-identical, and their teeth are live"
+cull_run "$OUT/bucket_bad" "$OUT/bucket_bad.log" --corrupt-bucket
+rc_bkt=$?
+if ! grep -q "CORRUPT bucket" "$OUT/bucket_bad.log"; then
+    bad "the corrupt bucket run did not assert its own sabotage line"
+fi
+bkt_px=0
+for ff in 0000 0150 0299; do
+    line="$(python3 "$OUT/ppmdiff.py" "$OUT/bucket_bad/turbo_f$ff.ppm" "$OUT/cull_off_off/turbo_f$ff.ppm" 2>/dev/null)"
+    n="$(echo "$line" | grep -oE 'px=[0-9]+' | cut -d= -f2)"
+    bkt_px=$((bkt_px + ${n:-0}))
+done
+if [ "$rc_bkt" -ne 0 ]; then
+    bad "the corrupt bucket run failed for the wrong reason (exit $rc_bkt)"
+elif [ "$bkt_px" -eq 0 ]; then
+    bad "E_BUCKET_TEETH: shrinking every group rect moved 0 pixels — the bucket is not load-bearing"
+else
+    echo "   CORRUPT bucket rects move $bkt_px pixels over 3 frames — a row missing from a bucket is visible to this check"
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
 echo "PASS: turbo_rush renders in 3D through the modern plane (baseline hash, no discs, real frame, HUD glyphs at a named place and colour, corruption caught)"

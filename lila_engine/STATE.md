@@ -1980,3 +1980,16 @@ unstable form left is the dead `mqSphereT` (zero callers) — flagged, not wired
 What landed: the reciprocal convention is now written at every reader — a sphere
 row stores `1/r^2` (quadratic law), a box row stores `1/h` (linear slab law).
 0 differing pixels against `build/r3_ref_ppm/`, all hashes unmoved, 18 gates.
+
+## R4 — the per-group row buckets (2026-12-15)
+
+The kernel's 92 ms was not all arms: the paint loop walked all 736 rows for each
+of the 24,576 groups (18.1M screen-box tests a frame) and that walk cost ~38.5 ms
+— more than the mesh arm. By arm: box 49.1 ms, mesh 5.6 ms, sphere/capsule/glyph
+~0.2 ms, walk ~38.5 ms. The frame now builds one row list a group
+(`buildGroupBuckets`), rounded outward as a superset, and the group walks only
+that list; the exact screen-box test still runs, and rows are appended in row
+order so the tie-break is unchanged. Kernel 94.58 -> 59.34 ms, total 120.79 ->
+85.27 (medians, 5 runs); the win is ~35 ms against a measured 9.99 ms noise
+floor. `--corrupt-bucket` is the new teeth (814 pixels), 0 pixels against
+`build/r3_ref_ppm`, all hashes unmoved, 18 gates green.

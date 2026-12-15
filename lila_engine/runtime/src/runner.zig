@@ -503,6 +503,10 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--corrupt-cull")) {
             // R1b teeth: the row boxes are halved, so the picture must move
             @import("turbo_boot.zig").corrupt_cull = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-bucket")) {
+            // R4 teeth: the group buckets lose one group on each side, so rows
+            // that can paint are never tested. The picture must move.
+            @import("turbo_boot.zig").corrupt_bucket = true;
         } else if (std.mem.eql(u8, args[i], "--bench-render")) {
             bench_render = true;
             @import("turbo_boot.zig").bench_on = true;
@@ -516,6 +520,14 @@ pub fn main(init: std.process.Init) !void {
             // is WRONG with this on; it is a measurement, not a mode.
             @import("turbo_boot.zig").bench_skip_mesh = true;
             std.debug.print("DIAG: mesh rows skipped in the paint loop (--bench-skip-mesh; the picture is not the cart's)\n", .{});
+        } else if (std.mem.eql(u8, args[i], "--bench-skip-arm") and i + 1 < args.len) {
+            // R4 bench lever: one row kind leaves the paint loop, so that arm's
+            // share of the kernel stage is the difference against a full run.
+            // The picture is WRONG with this on; it is a measurement.
+            i += 1;
+            const k = std.fmt.parseInt(i32, args[i], 10) catch -1;
+            @import("turbo_boot.zig").bench_skip_arm = k;
+            std.debug.print("DIAG: kind {d} rows skipped in the paint loop (--bench-skip-arm; the picture is not the cart's)\n", .{k});
         } else if (std.mem.eql(u8, args[i], "--ppm-dir") and i + 1 < args.len) {
             i += 1;
             ppm_dir = args[i];

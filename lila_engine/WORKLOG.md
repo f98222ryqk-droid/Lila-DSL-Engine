@@ -4441,3 +4441,118 @@ The shadow-off median is 3 ms above R3's and the shadow-on median is 1.6 ms
 below it, with a spread of 4.9 and 7.8 ms inside each run. The machine code is
 the same (comments only), so the difference is noise: R3's 92.07 sits inside
 this run's own 90.18-95.08. Kernel calls a frame are unchanged at 656,778.
+
+## R4 — kernel traffic: the per-group row buckets (2026-12-15)
+
+Base `47882e8`. The kernel is 78% of a 118 ms frame and the box arm is 94% of
+the kernel calls. This slice had to move real time, and it does: **61.5 ms
+kernel against 94.7, 88.1 ms total against 120.5**, a 33 ms cut that is three
+times the machine's own noise floor.
+
+### 1. The noise floor, measured first (5 runs, nothing changed)
+
+| stage | min | median | max | spread |
+|---|---|---|---|---|
+| kernel | 89.99 | 94.58 | 97.36 | **7.37 ms** |
+| total | 114.56 | 120.79 | 124.55 | **9.99 ms** |
+
+So a claim under ~10 ms of total is not a result, and R6's 3 ms was correctly
+called noise. Everything below is stated against this.
+
+### 2. Where the 92 ms goes, by arm (skip testing, 300 frames, one run each)
+
+The lever is new: `--bench-skip-arm N` drops one row kind from the paint loop,
+so the arm's share is the difference from a full run (the same method R2 used
+for the mesh; the picture is wrong with it on, it is a measurement).
+
+| arm | calls a frame | ms a frame | note |
+|---|---|---|---|
+| box | 620,178 | **49.1** | 94.4% of all calls |
+| mesh | 34,090 | **5.6** | |
+| sphere | 1,281 | ~0.0 | below the noise of one run |
+| capsule | 868 | ~0.1 | not separated (it is inside the residual) |
+| glyph | 361 | ~0.0 | 361 calls cannot cost 1.5 ms; the 1.5 ms reading is noise |
+| **residual** | — | **~38.5** | the group overhead, NOT an arm |
+
+The residual was the finding. 94.74 − 49.09 − 5.57 − 0.15 = 39.9 ms, and the
+only work there is the per-group walk of the row list: **736 rows x 24,576
+groups = 18.1M screen-box tests a frame**, of which 92% are rejected
+(culled_pairs 2.40e9 over 300 frames). That walk cost more than the mesh arm.
+
+### 3. The cut: one row list a group, built once a frame
+
+`buildGroupBuckets` (turbo_boot.zig) runs after `buildRowScreen` and writes, for
+every group, the list of rows whose screen box can reach it. The group loop then
+walks only that list (656,778 entries a frame) instead of all 736 rows.
+
+Why this cannot move a pixel:
+
+- the rect is rounded **outward** (`gx0 = ceil((bx0-8)/8)`, `gx1 = floor(bx1/8)+1`,
+  and the same in y), so the bucket is a **superset** of the rows the exact test
+  accepts;
+- the exact screen-box test still runs on every entry, so the accept set is
+  unchanged;
+- rows are appended in row order (two passes: count, then fill), so each bucket
+  is in row order and the winner law (strict `<`, first-listed wins ties) sees
+  the same order it always did;
+- rows with no box (a glyph row, or one the guards could not bound) go in an
+  "always" list that is **merged** with the bucket by row id, so their position
+  in the order is unchanged too;
+- if the frame is too big, or the bucket would not fit, every row becomes an
+  always-row — which is exactly the pre-R4 walk. The fallback is the old code
+  path with the same body.
+
+Diagnostic kept honest: `culled_pairs` now reports the pairs the bucket removed
+before the exact test ran (2.40e9 over 300 frames, the same number as before —
+the same work is gone, just earlier).
+
+### 4. The anti-vacuous leg, for the bucket itself
+
+`--corrupt-bucket` shrinks every group rect by one group on each side, with the
+screen boxes left EXACT. So the only thing wrong is the bucket. The leg,
+`test_turbo_rush_mosaic.sh` 2k:
+
+- the run prints `CORRUPT bucket f=N every group rect shrunk by one group`, and
+  the leg fails if that line is absent (the sabotage is asserted, not assumed);
+- the picture must move, and it does: **814 pixels over 3 frames**;
+- if it moved 0, the leg fails with `E_BUCKET_TEETH`.
+
+Leg 2j still holds too: 0 pixels against `--no-cull` in both shadow states, and
+the halved-box teeth still move **9,930**.
+
+### 5. Proof of the picture
+
+- 0 differing pixels in 6 of 6 frames against `build/r3_ref_ppm/` (0/150/299,
+  shadows off and on).
+- seed 7 / 300 frames `0x10C40DB5022A35A5` both ways, seed 8 / 60 frames
+  `0x6A9E38C601B558F0`, 90/90 state, 9/9 snapshot, no re-record.
+- 18 gates rc=0, hdrp before opt_modern on a clean tree, RG10 `diff=0
+  words=5824` (both teeth at 50), run_diff PASS 31 FAIL 0.
+
+### 6. Timing, 5 runs, min/median/max
+
+| | R3 (5 runs) | R4 (5 runs) | win, median |
+|---|---|---|---|
+| kernel, shadow off | 89.99 / 94.58 / 97.36 | **57.63 / 59.34 / 59.87** | **−35.2 ms** |
+| total, shadow off | 114.56 / 120.79 / 124.55 | **82.82 / 85.27 / 85.96** | **−35.5 ms** |
+| kernel, shadow on | 88.09 / 90.34 / 95.87 | **59.14 / 60.72 / 62.93** | **−29.6 ms** |
+| total, shadow on | 111.63 / 114.62 / 121.73 | **83.89 / 86.30 / 89.53** | **−28.3 ms** |
+
+(R3's shadow-on rows are the 5-run figures from the R6 bench. Against R3's
+recorded 3-run numbers, 91.90 / 116.73, the shadow-on win is −31.2 / −30.4 ms.)
+
+The smallest win, on the minimum of the shadow-on total, is 27.7 ms — still
+more than twice the 9.99 ms noise floor. This is a real result, not noise.
+
+Calls a frame: box 620,178, mesh 34,090, sphere 1,281, capsule 868, glyph 361 —
+**656,778 in total, unchanged**. This cut removes traffic between the cull and
+the kernel; it does not change the kernel's work.
+
+### 7. What is left
+
+The kernel is now ~61 ms of an 88 ms frame. With the walk gone, the box arm's
+49.1 ms is the largest single block, and it is 620,178 calls x ~79 ns. The next
+exact cut is inside the per-call cost (the rotor matrix is recomputed for every
+call although turbo_rush's box rows all carry the identity rotor), and after
+that the only remaining lever is occlusion, which the R4 brief says to leave
+alone unless the nearest-hit result can be proven byte-identical.

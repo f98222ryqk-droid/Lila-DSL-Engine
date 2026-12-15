@@ -284,6 +284,10 @@ pub var bench_mesh_time: bool = false;
 /// R2 bench lever: drop the mesh rows from the paint loop, so the kernel stage
 /// can be measured with and without them. The picture is WRONG with this on.
 pub var bench_skip_mesh: bool = false;
+/// R4 bench lever: drop ONE row kind from the paint loop, so each arm's share
+/// of the kernel stage can be measured by difference (the same method R2 used
+/// for the mesh). -1 keeps every row. The picture is WRONG with this on.
+pub var bench_skip_arm: i32 = -1;
 var bench_groups: u64 = 0;
 var bench_cull_rows: u64 = 0; // rows a frame the box test could vouch for
 var bench_culled: u64 = 0; // (row, lane group) pairs the cull skipped
@@ -1945,6 +1949,10 @@ fn rowColourProbe(nr: u32) void {
 /// the teeth: the picture must move, or the identity arm proves nothing.
 pub var cull_off: bool = false;
 pub var corrupt_cull: bool = false;
+/// R4 teeth: shrink every group rect by one group on each side, so rows that
+/// CAN paint a group are missing from its bucket. The boxes stay exact, so this
+/// corrupts the bucket alone — the leg that proves the bucket is load-bearing.
+pub var corrupt_bucket: bool = false;
 var row_cull: [MAX_ROWS]bool = [_]bool{false} ** MAX_ROWS;
 var row_dead: [MAX_ROWS]bool = [_]bool{false} ** MAX_ROWS;
 var row_bx0: [MAX_ROWS]f32 = undefined;
@@ -2075,6 +2083,142 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
     }
 }
 
+// R4: THE PER-GROUP ROW BUCKETS. The paint loop used to walk all 736 rows for
+// every one of the 24,576 groups (18.1M tests a frame) and reject 92% of them
+// with the screen box. That walk was ~30 ms of the kernel stage — more than the
+// mesh arm. So the frame now builds, once, the list of rows each group can
+// possibly paint, and the group walks only that list.
+//
+// The bucket is a SUPERSET: a row goes into every group whose pixel rect its
+// screen box touches, rounded OUTWARD, and the group loop still runs the exact
+// screen-box test on every entry. So the bucket can only add work, never change
+// a result — the picture is identical by construction, not by luck. Rows are
+// appended in row order, so each bucket is in row order and the winner law
+// (strict <, first-listed wins ties) sees the same order it always did.
+//
+// A row with no screen box (a glyph row, or one the guards could not bound) is
+// "always" tested, as before: it goes in a second list that the group loop
+// merges with the bucket by row id.
+const MAX_GROUPS: usize = 65536;
+const MAX_BUCKET: usize = 900_000;
+var bucket_count: [MAX_GROUPS]u32 = undefined;
+var bucket_cursor: [MAX_GROUPS]u32 = undefined;
+var bucket_start: [MAX_GROUPS + 1]u32 = undefined;
+var bucket_rows: [MAX_BUCKET]u16 = undefined;
+var always_rows: [MAX_ROWS]u16 = undefined;
+var n_always: u32 = 0;
+var bucket_ngx: u32 = 0;
+
+const GroupRect = struct { gx0: u32, gx1: u32, gy0: u32, gy1: u32, any: bool };
+
+/// The groups a row's screen box touches, rounded OUTWARD (so a superset).
+/// Group gx covers pixels [8gx, 8gx+8); the exact test keeps a row when
+/// bx1 >= 8gx and bx0 <= 8gx+8, which is gx >= (bx0-8)/8 and gx <= bx1/8.
+fn rowGroupRect(i: u32, ngx: u32, h: u32) GroupRect {
+    const bx0 = row_bx0[i];
+    const bx1 = row_bx1[i];
+    const by0 = row_by0[i];
+    const by1 = row_by1[i];
+    const ngxf: f32 = @floatFromInt(ngx);
+    const hf: f32 = @floatFromInt(h);
+    // a non-finite or fully off-screen box touches nothing (the `!(x >= 0)`
+    // form also catches NaN)
+    if (!(bx1 >= 0.0) or !(bx0 <= ngxf * 8.0) or !(by1 >= 0.0) or !(by0 <= hf))
+        return .{ .gx0 = 0, .gx1 = 0, .gy0 = 0, .gy1 = 0, .any = false };
+    const gx0f = @max(0.0, @min(ngxf, @ceil((bx0 - 8.0) / 8.0)));
+    const gx1f = @max(0.0, @min(ngxf, @floor(bx1 / 8.0) + 1.0));
+    const gy0f = @max(0.0, @min(hf, @ceil(by0 - 1.0)));
+    const gy1f = @max(0.0, @min(hf, @floor(by1) + 1.0));
+    const gx0: u32 = @intFromFloat(gx0f);
+    const gx1: u32 = @intFromFloat(gx1f);
+    const gy0: u32 = @intFromFloat(gy0f);
+    const gy1: u32 = @intFromFloat(gy1f);
+    if (gx0 >= gx1 or gy0 >= gy1)
+        return .{ .gx0 = 0, .gx1 = 0, .gy0 = 0, .gy1 = 0, .any = false };
+    if (corrupt_bucket) {
+        // the teeth: one group off each side, so a row that can paint the
+        // group is not in its bucket
+        if (gx1 - gx0 <= 2 or gy1 - gy0 <= 2)
+            return .{ .gx0 = 0, .gx1 = 0, .gy0 = 0, .gy1 = 0, .any = false };
+        return .{ .gx0 = gx0 + 1, .gx1 = gx1 - 1, .gy0 = gy0 + 1, .gy1 = gy1 - 1, .any = true };
+    }
+    return .{ .gx0 = gx0, .gx1 = gx1, .gy0 = gy0, .gy1 = gy1, .any = true };
+}
+
+fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
+    const ngroups: usize = @as(usize, ngx) * @as(usize, h);
+    if (corrupt_bucket) std.debug.print("CORRUPT bucket f={d} every group rect shrunk by one group\n", .{cur_frame});
+    n_always = 0;
+    bucket_ngx = ngx;
+    if (ngroups > MAX_GROUPS) {
+        // too big a frame for the buckets: every row is "always" tested, which
+        // is exactly the pre-R4 behaviour
+        var i: u32 = 0;
+        while (i < nr) : (i += 1) {
+            if (row_dead[i]) continue;
+            always_rows[n_always] = @intCast(i);
+            n_always += 1;
+        }
+        @memset(bucket_start[0 .. ngroups + 1], 0);
+        return;
+    }
+    @memset(bucket_count[0..ngroups], 0);
+    var i: u32 = 0;
+    while (i < nr) : (i += 1) {
+        if (row_dead[i]) continue;
+        if (!row_cull[i]) {
+            always_rows[n_always] = @intCast(i);
+            n_always += 1;
+            continue;
+        }
+        const rc = rowGroupRect(i, ngx, h);
+        if (!rc.any) continue;
+        var gy = rc.gy0;
+        while (gy < rc.gy1) : (gy += 1) {
+            var gx = rc.gx0;
+            while (gx < rc.gx1) : (gx += 1) bucket_count[@as(usize, gy) * ngx + gx] += 1;
+        }
+    }
+    var acc: u32 = 0;
+    var g: usize = 0;
+    while (g < ngroups) : (g += 1) {
+        bucket_start[g] = acc;
+        acc += bucket_count[g];
+    }
+    bucket_start[ngroups] = acc;
+    if (acc > MAX_BUCKET) {
+        // the bucket would not fit: fall back to testing every row everywhere
+        n_always = 0;
+        i = 0;
+        while (i < nr) : (i += 1) {
+            if (row_dead[i]) continue;
+            always_rows[n_always] = @intCast(i);
+            n_always += 1;
+        }
+        @memset(bucket_start[0 .. ngroups + 1], 0);
+        return;
+    }
+    // the diagnostic the old per-group walk reported: the (row, group) pairs
+    // the bucket removed before the exact test ever ran
+    if (bench_on) bench_culled +%= @as(u64, nr) * ngroups - acc - @as(u64, n_always) * ngroups;
+    @memcpy(bucket_cursor[0..ngroups], bucket_start[0..ngroups]);
+    i = 0;
+    while (i < nr) : (i += 1) {
+        if (row_dead[i] or !row_cull[i]) continue;
+        const rc = rowGroupRect(i, ngx, h);
+        if (!rc.any) continue;
+        var gy = rc.gy0;
+        while (gy < rc.gy1) : (gy += 1) {
+            var gx = rc.gx0;
+            while (gx < rc.gx1) : (gx += 1) {
+                const gi = @as(usize, gy) * ngx + gx;
+                bucket_rows[bucket_cursor[gi]] = @intCast(i);
+                bucket_cursor[gi] += 1;
+            }
+        }
+    }
+}
+
 pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     // R1: one clock pair a frame for the TOTAL. Off unless the runner asked, so
     // the shipping path runs no clock at all.
@@ -2145,6 +2289,9 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     var words: [gen.MQ_OUT_WORDS]u32 = undefined;
     // R1b: the frame's per-row screen boxes (one a row, not one a group)
     buildRowScreen(nr, cam, fwd, right, up, tan_hw, tan_hh, w, h);
+    // R4: and the per-group lists of rows those boxes can reach
+    const ngx: u32 = (w + 7) / 8;
+    buildGroupBuckets(nr, ngx, h);
     var tx: u32 = 0;
     const ntx = (w + 31) / 32;
     const nty = (h + 31) / 32;
@@ -2219,8 +2366,22 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                     const xhi: f32 = @as(f32, @floatFromInt(@min(x0 + @as(u32, gen.MQ_LANES - 1), w - 1))) + 1.0;
                     const ylo: f32 = @floatFromInt(y);
                     const yhi: f32 = ylo + 1.0;
-                    var ri: u32 = 0;
-                    while (ri < nr) : (ri += 1) {
+                    // R4: only the rows this group's bucket holds, merged with
+                    // the always-tested rows by row id so the order (and so
+                    // the tie-break) is the one the full walk gave
+                    const gidx: usize = @as(usize, y) * ngx + x0 / 8;
+                    var acur: u32 = 0;
+                    var bcur: u32 = bucket_start[gidx];
+                    const bendx: u32 = bucket_start[gidx + 1];
+                    while (acur < n_always or bcur < bendx) {
+                        var ri: u32 = undefined;
+                        if (bcur >= bendx or (acur < n_always and always_rows[acur] < bucket_rows[bcur])) {
+                            ri = always_rows[acur];
+                            acur += 1;
+                        } else {
+                            ri = bucket_rows[bcur];
+                            bcur += 1;
+                        }
                         if (row_dead[ri]) {
                             if (bench_on) bench_dead += 1;
                             continue;
@@ -2243,6 +2404,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                                 @as(f32, @floatFromInt(y)) >= ghy) continue; // zig fmt: keep
                         }
                         if (bench_skip_mesh and rows[ri].kind == 5) continue;
+                        if (bench_skip_arm >= 0 and @as(i32, rows[ri].kind) == bench_skip_arm) continue;
                         const kk = rows[ri].kind;
                         const t_m = if (bench_mesh_time and kk == 5) bclock() else 0;
                         gen.mqKernel8SoA(&rows[ri], cam, dxv, dyv, dzv, pixs, &words);
