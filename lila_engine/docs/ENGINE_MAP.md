@@ -1656,3 +1656,27 @@ solve, so it went back byte for byte rather than have its assertion edited.
 Kernel 275.22 → 213.76 ms/frame, total 303.21 → 239.01 with zero pixels moved.
 Binary `nm` shows `mqKernel8SoA` as its own symbol, so this is not an inlining
 coincidence.
+
+### R3 — the box width bug: the row builder wrote the sphere's law
+
+A box row's `p0..p2` are the reciprocals of its HALF extents, and the box arm's
+slab test is `|local * k| <= 1` (`boxTraceVec`), so `k = 1/h`. The generated
+table builder says the same: `k0 = 1.0 / p.a` for a box, and `prepFrame` reads
+`hx = 1.0 / k0` back. The hand-written row builder in `turbo_boot.zig` wrote
+`1.0 / (hx * hx)` — the SPHERE's quadratic law, which is right for a sphere
+(the sphere arm solves `k*|l|^2 - 1 = 0`) and squares a box: with `k = 1/h^2`
+the slab test bounds `|local| <= h^2`, so a 400x60x1 road slab was solved
+40,000 x 894 x 0.25 and painted the whole screen.
+
+`turbo_boot.zig:963-965` now writes `1.0 / hx` (and y, z). The four readers
+that had encoded the squared convention — `rowRadius`, the row colour probe and
+the ROADEXT/ROADPX probe — take `1/p` for a box, which is the same number they
+computed before, so their rows, widths and screen points did not move. The R1
+cull's box bound now equals the row's own `r`.
+
+This is a deliberate, visible change: 46,617 to 72,785 pixels move a frame, all
+of them on a box's footprint (every one has a box as the winner on one side;
+measured with `--dbg-rows --dump-rowids`, 0 pixels have no box winner). Hashes
+did not move. Kernel calls a frame fell 2,347,499 → 656,778 and the frame
+239.01 → 117.58 ms, because the cull can now reject a box that does not cover
+the group — it could not while every box was 40,000 wide.

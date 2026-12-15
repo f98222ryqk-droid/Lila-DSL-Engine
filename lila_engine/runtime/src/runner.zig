@@ -304,6 +304,7 @@ pub fn main(init: std.process.Init) !void {
     // Measurement only: it writes no PPM and no hashed byte (see
     // turbo_boot.printBench).
     var bench_render = false;
+    var dump_rowids = false; // R3: write the winning row of every pixel
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--frames") and i + 1 < args.len) {
@@ -404,6 +405,10 @@ pub fn main(init: std.process.Init) !void {
             @import("turbo_boot.zig").dump_near = true;
         } else if (std.mem.eql(u8, args[i], "--dbg-rows")) {
             @import("turbo_boot.zig").dbg = true;
+        } else if (std.mem.eql(u8, args[i], "--dump-rowids")) {
+            // R3: the winning row of every pixel, a file pair a frame (works
+            // with --dbg-rows, which fills the ids)
+            dump_rowids = true;
         } else if (std.mem.eql(u8, args[i], "--probe-pixel") and i + 1 < args.len) {
             i += 1;
             // "x@y"
@@ -1396,6 +1401,20 @@ pub fn main(init: std.process.Init) !void {
                 @import("turbo_boot.zig").cur_frame = frame;
                 @import("turbo_boot.zig").cur_frame = frame;
                 const np = turbo_boot.renderFrame(arena, gw, gh, rgba) catch 0;
+                // R3: the winning row of every pixel, so a pixel that moved can
+                // be traced to the row that won it before and after (with
+                // --dbg-rows, which fills dbg_ids)
+                if (dump_rowids) {
+                    dir.createDirPath(io, "build/rowids") catch {};
+                    const idpath = std.fmt.allocPrint(arena, "build/rowids/ids_f{d:0>4}.bin", .{frame}) catch return error.OutOfMemory;
+                    try dir.writeFile(io, .{ .sub_path = idpath, .data = std.mem.sliceAsBytes(@import("turbo_boot.zig").dbg_ids[0..]) });
+                    const nr0 = @min(turbo_boot.last_rows, 4096);
+                    var kb: [4096]u8 = undefined;
+                    var ri: usize = 0;
+                    while (ri < nr0) : (ri += 1) kb[ri] = turbo_boot.rowKind(ri);
+                    const kpath = std.fmt.allocPrint(arena, "build/rowids/kinds_f{d:0>4}.bin", .{frame}) catch return error.OutOfMemory;
+                    try dir.writeFile(io, .{ .sub_path = kpath, .data = kb[0..nr0] });
+                }
                 if (probe_pixel_on and c.game_w > 0 and c.game_h > 0) {
                     turbo_boot.cur_frame = frame;
                     turbo_boot.probePixelAt(probe_pixel_at & 0xFFFF, probe_pixel_at >> 16, gw, gh);

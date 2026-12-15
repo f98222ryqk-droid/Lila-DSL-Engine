@@ -4220,3 +4220,123 @@ timed: at 90 ns a call they are 0.2 ms a frame together. The WASM tier. The
 `mqArmBox` `h^2` width bug is untouched, as asked — it is still the largest
 single lever (2.31M box calls a frame solve a box `1/p` wide, not `h^2`), but
 it moves pixels and is Sanad's call.
+
+## R3 — the box width: a deliberate visible change (2026-12-15)
+
+Base `9b61aa6`. **This slice changes the picture on purpose.** Sanad approved
+the fix of the `mqArmBox` width bug, and a box was being solved `h^2` wide
+instead of `h`, so no box was ever the size the cart asked for. The
+identical-output rule is waived for this slice only; every hash must still
+hold, and every other gate must still pass.
+
+### 1. The root cause: the ROW BUILDER, not the arm
+
+`runtime/src/turbo_boot.zig:963-965` wrote the box row's three reciprocals as
+
+    .p0 = 1.0 / (hx * hx),   .p1 = 1.0 / (hy * hy),   .p2 = 1.0 / (hz * hz),
+
+where `hx, hy, hz` are the instance's HALF extents. The box arm's slab test
+(`runtime/src/turbo_rush_render.zig`, `boxTraceVec`: `const d = ldx * vsplat(k0)`,
+`const o = lx * vsplat(k0)`, then `(o >= -one) & (o <= one)`) tests
+`|local * k| <= 1`, so it needs `k = 1/h`, not `1/h^2`. The arm is right and the
+table builder agrees with it: the generated `buildTable` writes, for a box,
+`k0 = 1.0 / p.a` with `rb = sqrt(a^2 + b^2 + c^2)`
+(`turbo_rush_render.zig:222-227`, the comment says "BOX: reciprocal half
+extents"), and `prepFrame` reads `hx = 1.0 / cl.k0` back as the half extent. The
+row builder had copied the SPHERE's quadratic law (still correct at
+`turbo_boot.zig:1028`, `1/(maxe*maxe)`, because the sphere arm solves a
+quadratic) onto the box, where the slab law is linear. One side was wrong: the
+builder. With `k = 1/h^2` the slab test bounds `|local| <= 1/k = h^2`: row 55 at
+frame 150 is a 400x60x1 road slab and was solved 40,000 x 894 x 0.25.
+
+### 2. The change
+
+- `turbo_boot.zig:963-965`: `1.0 / hx`, `1.0 / hy`, `1.0 / hz`.
+- Four readers that had encoded the same squared convention and now take `1/p`
+  for a box, so their own numbers do not move: `rowRadius` (the caster radius,
+  kinds 0/2/3), the row colour probe (`hx = 1.0 / r.p0`), and the ROADEXT/ROADPX
+  probe. For a box, `1/p` after this change equals `1/sqrt(p)` before it —
+  exactly `h` — so the probes report the same widths, the same rows and the same
+  screen points (leg 2d still samples (246,185), (259,185), (272,185)).
+- The R1 cull's box bound (`sqrt((1/p0)^2 + ...)`) now equals the row's own `r`,
+  which is `sqrt(hx^2 + hy^2 + hz^2)`: the bound and the solve finally agree.
+- Nothing else moved. The mesh arm is untouched, no gate text was edited, no
+  gate was re-pinned.
+
+### 3. The effect: pixels, and which rows they came from
+
+Against `9b61aa6`'s pictures, frames 0/150/299, 196,608 pixels each:
+
+| shadows | f0000 | f0150 | f0299 |
+|---|---|---|---|
+| off | **63,986** | **66,976** | **46,617** |
+| on | **72,785** | **69,494** | **49,987** |
+
+The footprint proof uses the winner of every pixel, dumped on both sides
+(`--dbg-rows --dump-rowids`; the dump lever is inert, proven: with it the old
+code reproduces `9b61aa6` pixel for pixel, 0 of 6 frames). Shadows off:
+
+| frame | differing | box -> non-box | non-box -> box | box -> box | same winner, colour moved | neither winner a box |
+|---|---|---|---|---|---|---|
+| f0000 | 63,986 | 49,625 | 2,622 | 11,739 | 0 | **0** |
+| f0150 | 66,976 | 2,060 | 1,107 | 63,809 | 226 | **0** |
+| f0299 | 46,617 | 3,280 | 1,151 | 42,186 | 334 | **0** |
+
+Every differing pixel has a box row winning it on one side or the other, so
+every one is inside a box's footprint in one of the two frames. The 226 and 334
+pixels in the "same winner" column are not an exception: the winning row did not
+change, but its hit distance did, because the box's surface moved to where it
+belongs, and the fog term is a function of distance. Those pixels are on that
+box's own surface.
+
+### 4. The picture
+
+Before and after, frame 150, in the repo: `build/r3_png/f0150_before.png` and
+`build/r3_png/f0150_after.png` (also f0000 and f0299). The change is not
+subtle: in the before frame the road fills the whole lower screen as one grey
+sheet 40,000 units wide and the field is invisible behind it; after it the road
+is the 8.76-wide ribbon the cart asks for, the green field is on both sides, and
+the salmon slab is its true size.
+
+### 5. The new reference baseline
+
+`build/r3_ref_ppm/off/turbo_f{0000,0150,0299}.ppm` and
+`build/r3_ref_ppm/on/...` (shadows off and on), seed 7, 300 frames. These are
+the pictures every later slice in this run is compared against. The
+`9b61aa6` reference (`build/r2_ppm4/`) is superseded and must not be used again.
+
+### 6. What held
+
+- Seed 7 / 300 frames `0x10C40DB5022A35A5`, shadows off and on: **unmoved**.
+  Seed 8 / 60 frames `0x6A9E38C601B558F0`: unmoved. Boxes are pixels, not state.
+- 90/90 state hashes and 9/9 snapshot hashes: unmoved (`test_state_gate.sh`).
+- RG10 `diff=0 words=5824`, both teeth at `diff=50`.
+- 18 gates rc=0, hdrp before opt_modern, run_diff PASS 31 FAIL 0.
+- Leg 2j still 0 pixels against `--no-cull` in both shadow states, and its teeth
+  now move **9,930** pixels instead of 6,621: halving a box that is its true
+  size actually shrinks it, where halving a 40,000-wide one changed nothing.
+- Leg 2i's pinned shadow pixel (208,237) is still row 764, kind 0, vis 0.00.
+
+### 7. What it cost, and what it saved
+
+It saved a lot, because the R1 cull could not work while every box was huge: a
+40,000-wide slab really did cover every lane group, so no row was ever
+rejected. Now a box covers only its own footprint, and the cull drops the rest.
+
+| | R2 (`9b61aa6`) | R3 | change |
+|---|---|---|---|
+| kernel calls a frame | 2,347,499 | **656,778** | -72.0% |
+| kernel, shadow off (ms/frame) | 213.76 | **92.07** | -56.9% |
+| total, shadow off | 239.01 | **117.58** | -50.8% |
+| kernel, shadow on | 246.32 | **91.90** | -62.7% |
+| total, shadow on | 272.82 | **116.73** | -57.2% |
+
+Min/median/max, shadow off: kernel 91.77 / 92.07 / 93.28, total
+117.21 / 117.58 / 118.83; shadow on: kernel 90.06 / 91.90 / 92.45, total
+114.44 / 116.73 / 117.81. The base commit of this run started at 1,355.92
+ms/frame; it is now 117.58.
+
+### 8. Not done
+
+Nothing was done to the mesh arm or to any gate. The `h^2` bug is gone; the
+render is now the geometry the cart declares.

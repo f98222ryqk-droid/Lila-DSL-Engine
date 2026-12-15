@@ -1948,3 +1948,20 @@ Measured, and it contradicts the brief: the mesh arm is 34,090 calls (1.5%) and
 left alone because it is not worth 2.7 ms — and because `test_opt_render_modern`
 pins its text as the triangle solve, which a scalar `qvec` would rewrite. I put
 the arm back byte for byte rather than change the gate.
+
+## R3 — the box width (2026-12-15) — DELIBERATE PIXEL CHANGE
+
+Root cause: `turbo_boot.zig:963-965` wrote a box row's `p` as `1/h^2` (the
+sphere's quadratic law) while `mqArmBox`'s slab test is `|local * k| <= 1` and
+needs `k = 1/h`. The builder was wrong; the arm and the generated table builder
+(`k0 = 1/p.a`) agree with each other. Fixed to `1/h`, plus four probe readers
+switched to `1/p` so their numbers did not move.
+
+46,617–72,785 pixels a frame move, all of them on a box's footprint (0 differing
+pixels have no box winner). Every hash holds: seed 7 `0x10C40DB5022A35A5` both
+ways, seed 8 `0x6A9E38C601B558F0`, 90/90 + 9/9, RG10 0 of 5,824, 18 gates.
+Kernel calls a frame 2,347,499 → 656,778; total 239.01 → 117.58 ms (shadow on
+272.82 → 116.73).
+
+**The render reference is now `build/r3_ref_ppm/` (seed 7, frames 0/150/299,
+shadows off and on). `build/r2_ppm4/` from `9b61aa6` is SUPERSEDED.**
