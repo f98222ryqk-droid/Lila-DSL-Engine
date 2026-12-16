@@ -1,6 +1,8 @@
 # Morning Summary — 2026-12-13
 
-## Run 2026-12-15 — what exists now (after F1 `8c8edc0`)
+**Project version: 1.0.0** — released 2026-12-15.
+
+## Run 2026-12-15 — what exists now (v1.0.0, after S3 `b7cb038`)
 
 Six opt-in feature areas now sit beside the original engine. Old carts emit
 no new opcode and keep the same output, state hashes and snapshots.
@@ -84,6 +86,11 @@ no new opcode and keep the same output, state hashes and snapshots.
   47.094..60.581), on 60.995 ms/frame (59.931..62.582, all-run
   55.679..67.858), added **+8.472 ms/frame** for textures+shadows+audio+HUD.
   No new opcode, no golden or old-gate assertion edited.
+- **v1.0.0 release hygiene (2026-12-15).** MIT licence (Sanad Issa),
+  `CHANGELOG.md`, `.gitattributes`, and version 1.0.0 in the compiler
+  manifest, README and this file. No engine, spec, opcode, cart, state or
+  snapshot change. S1 `e718134`, S2 `a60dc00`, S3 `b7cb038`, S4 release
+  commit.
 - **Goldens.** State gate 90/90 hashes, 9/9 snapshots, frozen after S1.
   Build note: the state goldens use a `mem_mb=2` runner config; a plain
   default build (`MEM_MB=8`) fails them. `build_engine.sh --test` now runs

@@ -6239,3 +6239,31 @@ including all sabotage teeth.
   run_diff --all PASS 46 FAIL 0; test_wasm_diff ALL GREEN (31 checks, 21
   carts, 630 chain samples + movie); build_engine.sh --test 34/34 PASS;
   test_turbo_rush_mosaic.sh PASS.
+
+## v1.0 S4 — release hygiene (2026-12-15)
+
+- Added `LICENSE` (MIT, `Copyright (c) 2026 Sanad Issa`), `CHANGELOG.md`
+  (1.0.0 entry dated 2026-12-15) and `.gitattributes` (vendored compiler
+  crates; generated renderer/spec/host-ABI output, built carts/wasm/runner,
+  preview, goldens and audio dump).
+- Set the project version to 1.0.0 in `compiler/Cargo.toml` (old 0.1.0),
+  `compiler/Cargo.lock` (old 0.1.0), the wgpu example host manifest and lock
+  (old 0.1.0), the `README.md` heading and `STATE.md`. No `VERSION` file
+  exists.
+- README quick start now gives the exact build, run and preview commands.
+  All were run in this slice: `cd compiler && cargo build --release`;
+  `bash scripts/build_engine.sh mem_mb=2`; the runner command with
+  `--boot mosaic --seed 7 --frames 300 --no-audio --ppm-dir build/turbo`;
+  and `./scripts/test_turbo_rush_mosaic.sh` (PASS, preview 512x384 16,808 B,
+  sha256 `1fc45f1d...`).
+- Stale legacy mosaic pin: the pre-S3 script was replaced by the S3 gate in
+  `b7cb038`; no `0x10C40DB5022A35A5` assertion remains in
+  `scripts/test_turbo_rush_mosaic.sh`. The current gate pins
+  `0x0B6BC0DFAF30037E` and passed. No other assertion was edited.
+- Gates: `cargo test --release` 383 lib + 195 bin = 578 passed, 0 failed,
+  2 ignored; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN
+  (26/26); `test_state_gate.sh` 90/90 + 9/9; `freeze_goldens.sh --check`
+  124 files zero drift; `run_diff.sh --all` PASS 46 FAIL 0;
+  `test_wasm_diff.sh` ALL GREEN (31 checks, 21 carts, 630 chain samples +
+  movie); `build_engine.sh --test` 34/34 PASS; S3 gate PASS. No state or
+  snapshot hash was re-recorded; no engine, spec, opcode or cart change.

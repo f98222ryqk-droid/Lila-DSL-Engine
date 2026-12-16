@@ -1,0 +1,34 @@
+# Third-party crates checked in for offline builds.
+compiler/vendor/** linguist-vendored
+
+# Generated renderer output and fixture carts committed for the render gate.
+build/render_gate/**/generated_renderer.* linguist-generated
+build/render_gate/**/gen_* linguist-generated
+build/render_gate/**/render_manifest.json linguist-generated
+build/render_gate/**/render_plan.json linguist-generated
+build/render_gate/**/lila_gpu_abi.h linguist-generated
+build/render_gate/**/.render_cache*/** linguist-generated
+build/render_gate/**/*.libyte linguist-generated
+
+# Generated build output and fixtures committed for reproducible gates.
+build/turbo/preview.png linguist-generated
+build/q19b/parity_first_diff.txt linguist-generated
+web/*.wasm linguist-generated
+runtime/runner linguist-generated
+runtime/wasm.wasm linguist-generated
+runtime/state_golden.txt linguist-generated
+runtime/snapshot_golden.txt linguist-generated
+goldens_v23.14.sha256 linguist-generated
+game.wav linguist-generated
+**/*.libyte linguist-generated
+
+# Generated source stamped from spec/render_spec.toml or the build profile.
+compiler/src/gen_opcodes.rs linguist-generated
+compiler/src/gen_spec_gates.rs linguist-generated
+compiler/src/gen_spec_registry.rs linguist-generated
+runtime/src/gen_spec_registry.zig linguist-generated
+runtime/src/gen_host_abi.zig linguist-generated
+runtime/src/engine_config.zig linguist-generated
+
+# Generated browser bundle for the Turbo Rush demo.
+turbo_rush/transpiler.bundle.js linguist-generated

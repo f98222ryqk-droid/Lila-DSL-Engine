@@ -1,6 +1,6 @@
 [package]
 name = "lila_wgpu_host"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "LILA v28: the P25 wgpu headless bootstrap host — consumes the v27 draw-list instance feed through a real GPU API (lavapipe/Vulkan in the sandbox) and proves the feed renders, deterministically."
 

@@ -1,4 +1,4 @@
-# LILA ENGINE — Source Bundle (Engine + DSL)
+# LILA ENGINE v1.0.0 — Source Bundle (Engine + DSL)
 
 The complete engine: the **LILA DSL** and its two implementations.
 **No games included** — this is the tool and the machine, not content.
@@ -13,11 +13,29 @@ compiler/  (Rust)            DSL front/back-end -> .libyte bytecode
 runtime/   (Zig)             VM + Mosaic graphics (GPU-only) + audio, native + wasm
 ```
 
-## What the engine can do now (2026-12-15)
+## Quick start (v1.0.0)
 
-The run ending at commit `8c8edc0` added six opt-in areas. Old carts emit no
-new opcode and behave exactly as before; state hashes and snapshots are
-unchanged (90/90 and 9/9).
+Build the compiler and runtime, then run the S3 cart:
+
+```sh
+cd compiler && cargo build --release
+cd ..
+bash scripts/build_engine.sh mem_mb=2
+./runtime/runner turbo_rush/turbo_rush_s3.libyte --boot mosaic --seed 7 --frames 300 --no-audio --ppm-dir build/turbo
+```
+
+`build/turbo/preview.png` is written by the S3 gate. The gate renders frame
+150 and converts the PPM to PNG:
+
+```sh
+./scripts/test_turbo_rush_mosaic.sh
+```
+
+## What the engine can do now (v1.0.0, 2026-12-15)
+
+The v1.0.0 release (2026-12-15) includes six opt-in areas and the S1-S4
+release slices. Old carts emit no new opcode and behave exactly as before;
+state hashes and snapshots are unchanged (90/90 and 9/9).
 
 - **3D physics:** 4096 static colliders, 512 dynamic bodies, box/sphere/
   capsule shapes, exact overlap and ray queries, 15-axis SAT box–box
