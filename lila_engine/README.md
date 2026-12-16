@@ -1,7 +1,9 @@
 # LILA ENGINE v1.0.0 — Source Bundle (Engine + DSL)
 
 The complete engine: the **LILA DSL** and its two implementations.
-**No games included** — this is the tool and the machine, not content.
+**No games included** — this is the tool and the machine, not content,
+except the opt-in S3 Turbo Rush demo cart and its static browser page in
+`web/turbo_rush.html`.
 
 ```
 LILA source (.lila)          The DSL — one file, declarations + fns
@@ -30,6 +32,38 @@ bash scripts/build_engine.sh mem_mb=2
 ```sh
 ./scripts/test_turbo_rush_mosaic.sh
 ```
+
+## Web demo (v1.0.0)
+
+`web/turbo_rush.html` runs `turbo_rush_s3.libyte` on the current v1.0.0
+wasm engine. It is a static file set: `turbo_rush.html`, `lila.wasm` and
+`turbo_rush_s3.libyte` sit in `web/` with no build step. Start a local server
+from `lila_engine/` and open the page:
+
+```sh
+python3 -m http.server 8005 --directory web
+```
+
+Open `http://127.0.0.1:8005/turbo_rush.html`.
+
+The page boots `web/lila.wasm` with `lila_init`, sets the cart into the same
+draw-capture mode as the native runner, and calls `lila_frame` plus
+`lila_turbo_frame` each tick. The wasm draws the whole 3D scene and the cart's
+live glyph HUD on the 512x384 canvas; page text below the canvas reads the
+cart's SRAM values (frame, speed, score, combo, distance, coins).
+
+- **Controls:** A or ← steer left; D or → steer right; W, Space or ↑ boost;
+  X or Enter start/restart; P pause.
+- **Fixed frame for screenshots:** open
+  `http://127.0.0.1:8005/turbo_rush.html?auto=1&seed=7&frame=150` to run the
+  native runner's seed-7 autopilot and freeze at frame 150.
+- **Preview:** `build/turbo/web_preview.png` (512x384, 23,141 B, sha256
+  `1a3358407bd49147d9619b8788fff953435efb5c9349fe4e4ef20a250f7db367`) is a
+  headless Chromium screenshot of that frame; its pixels match the native
+  frame-150 PPM (`ade6e304...`) exactly (0 differing pixels).
+- **Gate:** `./scripts/test_web_turbo.sh` checks the assets, wasm load,
+  native pixel and state-hash parity, car red pixels, live HUD ink, geometry
+  sanity, determinism and an old `1/h²` sabotage leg.
 
 ## What the engine can do now (v1.0.0, 2026-12-15)
 

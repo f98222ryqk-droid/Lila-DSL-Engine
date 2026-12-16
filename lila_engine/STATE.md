@@ -91,6 +91,20 @@ no new opcode and keep the same output, state hashes and snapshots.
   manifest, README and this file. No engine, spec, opcode, cart, state or
   snapshot change. S1 `e718134`, S2 `a60dc00`, S3 `b7cb038`, S4 release
   commit.
+- **v1.0.0 web Turbo Rush demo (2026-12-16).** `web/turbo_rush.html` +
+  `web/turbo_rush_s3.libyte` boots `web/lila.wasm` through two additive wasm
+  exports, `lila_turbo_capture` and `lila_turbo_frame` (handwritten
+  `runtime/src/wasm.zig`; no new opcode, no spec, cart or state change). The
+  renderer is the same `turbo_boot.zig` path the native runner uses;
+  `dbgPrint`/`dbgExit` compile-time wrappers keep diagnostics native-only so
+  the freestanding wasm build compiles. Frame 150 seed 7 matches native byte
+  for byte (PPM sha256 `ade6e304...`, state hash `0x4A529B660BDE761B` with
+  `--no-audio`, 851 rows both). Browser screenshot `build/turbo/web_preview.png`
+  512x384 23,141 B sha256
+  `1a3358407bd49147d9619b8788fff953435efb5c9349fe4e4ef20a250f7db367`, 0
+  pixels differ from native PPM. Gate `scripts/test_web_turbo.sh` PASS:
+  assets, native pixel+hash parity, car red pixels, live HUD ink, geometry
+  sanity, determinism and `SABOTAGE old-1/h2 landed` caught.
 - **Goldens.** State gate 90/90 hashes, 9/9 snapshots, frozen after S1.
   Build note: the state goldens use a `mem_mb=2` runner config; a plain
   default build (`MEM_MB=8`) fails them. `build_engine.sh --test` now runs

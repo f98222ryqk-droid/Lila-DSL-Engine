@@ -895,6 +895,33 @@ export fn lila_mosaic_error_name(code: i32, out: i32, cap: u32) i32 {
     return mplane.errorName(code, dst);
 }
 
+// ---------------- Turbo Rush browser host (v1.0.0 web demo) ----------------
+// Two additive exports so web/turbo_rush.html can boot the current engine and
+// draw the S3 Turbo Rush frame through the same turbo_boot path the native
+// runner uses. Nothing here touches the VM, state hash or generated renderer.
+//
+//   lila_turbo_capture(on): turn on draw3d instance capture (isTurboCart's
+//       dl.capture_plain) BEFORE the frames run; 1 = on, 0 = off.
+//   lila_turbo_frame(out_ptr, w, h): render the LAST frame's Turbo Rush picture
+//       into the linear RGBA buffer at out_ptr (w*h*4 bytes). Returns the row
+//       count (0 = empty), or -2 on bad dimensions. cur_frame follows the
+//       native runner's 0-based frame index (ADDR_FRAME is post-increment).
+
+export fn lila_turbo_capture(on: i32) void {
+    @import("drawlist.zig").capture_plain = on != 0;
+}
+
+export fn lila_turbo_frame(out_ptr: i32, w: u32, h: u32) i32 {
+    if (w == 0 or h == 0) return -2;
+    const off: usize = @intCast(@as(u32, @bitCast(out_ptr)));
+    const out: []u8 = @as([*]u8, @ptrFromInt(off))[0 .. @as(usize, w) * h * 4];
+    const turbo_boot = @import("turbo_boot.zig");
+    const f = c.rd32(c.ADDR_FRAME);
+    turbo_boot.cur_frame = if (f > 0) f - 1 else 0;
+    const nr = turbo_boot.renderFrame(undefined, w, h, out) catch return -1;
+    return @intCast(nr);
+}
+
 // ---------------- Slice E1: present-tail frame in the wasm tier ----------------
 // Render the last frame's Mosaic plane through the SAME present.frameBinned
 // law the runner's --ppm uses, into host linear memory. The caller provides

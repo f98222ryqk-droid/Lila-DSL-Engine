@@ -6267,3 +6267,69 @@ including all sabotage teeth.
   `test_wasm_diff.sh` ALL GREEN (31 checks, 21 carts, 630 chain samples +
   movie); `build_engine.sh --test` 34/34 PASS; S3 gate PASS. No state or
   snapshot hash was re-recorded; no engine, spec, opcode or cart change.
+
+## v1.0.0 web Turbo Rush demo (2026-12-16)
+
+- Added `web/turbo_rush.html` + `web/turbo_rush_s3.libyte` (exact copy of
+  `turbo_rush/turbo_rush_s3.libyte`). The page is static: it fetches
+  `web/lila.wasm` and the cart, boots with `lila_init`, and draws frames to a
+  512x384 canvas. Controls follow the cart's key block (`#left, #right,
+  #boost, #fire, #pause`): A/←, D/→, W/Space/↑, X/Enter, P (one-frame pulse).
+  HUD: the cart's own glyph HUD is drawn on the canvas by `turbo_boot`; page
+  text below reads SRAM (frame, spd, score, combo, dist, coins).
+- Engine: two additive wasm exports in `runtime/src/wasm.zig`:
+  `lila_turbo_capture(on)` sets `drawlist.capture_plain` (the native runner's
+  `isTurboCart` switch) before frames, and `lila_turbo_frame(out_ptr, w, h)`
+  calls `turbo_boot.renderFrame` with `cur_frame = ADDR_FRAME - 1` (the
+  runner's 0-based frame index). No new opcode; no `spec/render_spec.toml`,
+  compiler, cart, renderer, state or golden change. `turbo_boot.zig` gained
+  `dbgPrint`/`dbgExit` compile-time wrappers: native diagnostics and probe
+  exits are unchanged (same messages/exits), while the wasm32-freestanding
+  build no longer pulls `std.Io.Threaded` / `std.process` (the first build
+  failed on `getrandom`/`IOV_MAX`/`exit` from `std.debug.print` and
+  `std.process.exit` inside the renderer).
+- Rebuilt `runtime/runner`, `web/lila.wasm`, `runtime/wasm.wasm` with
+  `bash scripts/build_engine.sh mem_mb=2` (exit 0).
+- Native parity: `scripts/web_turbo_frame.mjs` runs the browser wasm for 151
+  frames with the runner's seed-7 autopilot + first-8-frame seed mix and no
+  audio. Frame 150: rows 851 (native 851), state hash
+  `0x4A529B660BDE761B` (native `--state-hash-abi` identical), PPM sha256
+  `ade6e30475afd77f8c3e4b4bb94a55991a88446bc38819c486aae1ba61d8e016`
+  (native identical, the S3 pin); RGB FNV `0x10DE551623422965`.
+- Headless browser: installed Playwright 1.66.0 + Chromium headless shell in
+  `$HOME/.cache/ms-playwright`, and fetched Ubuntu 24.04 runtime libs + DejaVu
+  fonts into a temp sysroot (downloaded debs via `apt-get download`, no root)
+  with a temp `fontconfig` file. Opened
+  `http://127.0.0.1:8017/turbo_rush.html?auto=1&seed=7&frame=150` (server
+  `python3 -m http.server --bind 127.0.0.1 --directory web`). Page reported
+  ready: frame 150, 851 rows, stateHash `4A529B660BDE761B`, HUD text
+  `frame 150 SPD 137 SCORE 00072 COMBO x2 DIST 00045 COINS 3`; canvas readback
+  FNV `0x10DE551623422965`; no page/console errors. Saved element screenshot
+  `build/turbo/web_preview.png` 512x384 PNG 23,141 B sha256
+  `1a3358407bd49147d9619b8788fff953435efb5c9349fe4e4ef20a250f7db367`;
+  decoded pixels differ from native f150 PPM by 0 (worst channel delta 0).
+  Interactive smoke (no params) pressed X: frame 5 -> 40, score 0 -> 20,
+  spd 76, dist 9, coins 1.
+- Gate `scripts/test_web_turbo.sh`: PASS. Assets/page references/cart copy,
+  wasm exports, native pixel+hash parity, row parity, pins, not blank, car
+  red pixels present (`lower_red=6583 body_red=5657`), live HUD ink
+  (`hud_white=498`), geometry sanity (top_sky 78,484; lower_grey 48,512;
+  lower_green 44,313), determinism x2. Sabotage: temp runtime copy rebuilt
+  with `1.0/(h*h)` prints `SABOTAGE old-1/h2 landed`; geometry check fails
+  (grey 68,336 > 60,000, green 5,038 < 25,000, red 23,755 > 12,000) ->
+  `CORRUPT old-1/h2: landed, geometry check fails`.
+- Existing gates after the wasm/runner rebuild: `cargo test --release`
+  383 lib + 195 bin = 578 passed, 0 failed, 2 ignored; `test_fp_rules.sh`
+  PASS; `render_gate.sh --strict` ALL GREEN 26/26; `test_state_gate.sh`
+  90/90 + 9/9; `freeze_goldens.sh --check` 124 files zero drift;
+  `run_diff.sh --all` PASS 46 FAIL 0; `test_wasm_diff.sh` ALL GREEN
+  (31 checks, 21 carts, 630 chain samples + movie); `build_engine.sh
+  --test` 34/34 PASS; `test_turbo_rush_mosaic.sh` PASS (including all four
+  S3 sabotage legs and the S3 preview pin unchanged); `test_web_turbo.sh`
+  PASS. No state or snapshot hash moved; old carts untouched.
+- Also fixed `scripts/wasm_abi_test.mjs` to re-create its `DataView` after
+  `lila_init` (memory grow detached the old view; the same failure happened
+  with the pre-change HEAD blob, so it was not caused by the new exports).
+  `scripts/test_wasm_fresh.sh` then passes after the commit (fresh wasm
+  sha256 `76ba51c7b63665c499b771c5cef2b9f8cc50711e5c3819ec3d96b658fc322552`
+  equals both committed twins; ABI 241/0).

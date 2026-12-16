@@ -27,7 +27,24 @@
 //! is refused by name (`legacyRemoved`).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const c = @import("core.zig");
+
+// The browser host (wasm32-freestanding) imports this renderer, but it has no
+// stderr and no process exit. Keep every diagnostic and probe exit exactly as
+// it was on native targets; on wasm they are compile-time no-ops/traps so the
+// freestanding build does not pull in std.Io.Threaded or std.process.
+const is_wasm = builtin.os.tag == .freestanding;
+fn dbgPrint(comptime fmt: []const u8, args: anytype) void {
+    if (comptime !is_wasm) std.debug.print(fmt, args);
+}
+fn dbgExit(code: u8) noreturn {
+    if (comptime is_wasm) {
+        @trap();
+    } else {
+        std.process.exit(code);
+    }
+}
 const dl = @import("drawlist.zig");
 const gen = @import("turbo_rush_render.zig");
 // v95: the HUD's glyph table is the ENGINE's one 5x7 font (engine.zig's
@@ -41,11 +58,11 @@ pub const BOOT_LINE = "boot: Mosaic modern plane — turbo_rush (3D rows + analy
 
 /// The named refusal for the removed route. Never a silent fallback.
 pub fn legacyRemoved() noreturn {
-    std.debug.print(
+    dbgPrint(
         "E_LEGACY_PATH_REMOVED: turbo_rush boots through Mosaic only; the old pass-through renderer was removed\n",
         .{},
     );
-    std.process.exit(2);
+    dbgExit(2);
 }
 
 pub fn isTurboCart(path: []const u8) bool {
@@ -143,11 +160,11 @@ pub fn trafficInstances() u32 {
 /// own declaration order (t5 = Ramp, t6 = Coin).
 pub fn printCensus(f: u32) void {
     var tt: u32 = 0;
-    std.debug.print("CENSUS f={d}", .{f});
+    dbgPrint("CENSUS f={d}", .{f});
     while (tt < c.n_entities) : (tt += 1) {
-        std.debug.print(" t{d}={d}", .{ tt, ent.count(tt) });
+        dbgPrint(" t{d}={d}", .{ tt, ent.count(tt) });
     }
-    std.debug.print("\n", .{});
+    dbgPrint("\n", .{});
 }
 /// breaks the GGX denominator (the shading law must catch it)
 pub var corrupt_shading: bool = false;
@@ -361,53 +378,53 @@ pub fn printBench() void {
     for (bench_ns, 0..) |ns, si| {
         const ms_total = @as(f64, @floatFromInt(ns)) / 1e6;
         const calls: f64 = @floatFromInt(@max(bench_calls[si], 1));
-        std.debug.print("BENCH stage={s} frames={d} total_ms={d:.3} ms_per_frame={d:.4} calls={d} ns_per_call={d:.1}\n", .{
+        dbgPrint("BENCH stage={s} frames={d} total_ms={d:.3} ms_per_frame={d:.4} calls={d} ns_per_call={d:.1}\n", .{
             names[si], bench_frames, ms_total, ms_total / nf, bench_calls[si],
             @as(f64, @floatFromInt(ns)) / calls,
         });
     }
     const tot_ms = @as(f64, @floatFromInt(bench_total_ns)) / 1e6;
-    std.debug.print("BENCH stage=total frames={d} total_ms={d:.3} ms_per_frame={d:.4} calls={d} ns_per_call={d:.1}\n", .{
+    dbgPrint("BENCH stage=total frames={d} total_ms={d:.3} ms_per_frame={d:.4} calls={d} ns_per_call={d:.1}\n", .{
         bench_frames, tot_ms, tot_ms / nf, bench_frames,
         @as(f64, @floatFromInt(bench_total_ns)) / nf,
     });
-    std.debug.print("BENCH kernel_calls={d} lane_groups={d} clock_pair_ns={d:.1} kernels_per_group={d:.1} culled_pairs={d} cullable_rows_per_frame={d:.1}\n", .{
+    dbgPrint("BENCH kernel_calls={d} lane_groups={d} clock_pair_ns={d:.1} kernels_per_group={d:.1} culled_pairs={d} cullable_rows_per_frame={d:.1}\n", .{
         bench_kernel_calls, bench_groups, @as(f64, @floatFromInt(pair_ns_total)) / 1000.0,
         @as(f64, @floatFromInt(bench_kernel_calls)) / @as(f64, @floatFromInt(@max(bench_groups, 1))),
         bench_culled, @as(f64, @floatFromInt(bench_cull_rows)) / nf,
     });
-    std.debug.print("BENCH skips kind={d} rb={d} fz={d} dead_point={d} dead_behind={d} dead_pairs={d} (rows over the run)\n", .{ bench_skip_kind, bench_skip_rb, bench_skip_fz, bench_dead_point, bench_dead_behind, bench_dead });
-    std.debug.print("BENCH box paths ident_rotor={d} general={d} (kernel calls over the run)\n", .{ bench_box_fast, bench_box_gen });
+    dbgPrint("BENCH skips kind={d} rb={d} fz={d} dead_point={d} dead_behind={d} dead_pairs={d} (rows over the run)\n", .{ bench_skip_kind, bench_skip_rb, bench_skip_fz, bench_dead_point, bench_dead_behind, bench_dead });
+    dbgPrint("BENCH box paths ident_rotor={d} general={d} (kernel calls over the run)\n", .{ bench_box_fast, bench_box_gen });
     const bpx: f64 = @floatFromInt(@max(bench_blob_px, 1));
-    std.debug.print("BENCH blob grid global={d} cell_entries={d}\n", .{ blob_nglob, blob_entries });
+    dbgPrint("BENCH blob grid global={d} cell_entries={d}\n", .{ blob_nglob, blob_entries });
     {
         const rnf: f64 = @floatFromInt(@max(bench_frames, 1));
         const gn: f64 = @floatFromInt(@max(r9_gs_n, 1));
         const gsf: f64 = @floatFromInt(@max(bench_groups, 1));
-        std.debug.print("BENCH r9 bloomTiles={d:.4} rowScreen={d:.4} buckets={d:.4} blobGrid={d:.4} tileLoops={d:.4} (ms a frame)\n", .{
+        dbgPrint("BENCH r9 bloomTiles={d:.4} rowScreen={d:.4} buckets={d:.4} blobGrid={d:.4} tileLoops={d:.4} (ms a frame)\n", .{
             @as(f64, @floatFromInt(r9_ns[0])) / 1e6 / rnf,
             @as(f64, @floatFromInt(r9_ns[1])) / 1e6 / rnf,
             @as(f64, @floatFromInt(r9_ns[2])) / 1e6 / rnf,
             @as(f64, @floatFromInt(r9_ns[3])) / 1e6 / rnf,
             @as(f64, @floatFromInt(r9_ns[4])) / 1e6 / rnf,
         });
-        std.debug.print("BENCH r9 groupSetup ns_per_group={d:.1} (1 in 16 sampled, includes the clock pair) ms_per_frame={d:.3} groups={d}\n", .{
+        dbgPrint("BENCH r9 groupSetup ns_per_group={d:.1} (1 in 16 sampled, includes the clock pair) ms_per_frame={d:.3} groups={d}\n", .{
             @as(f64, @floatFromInt(r9_gs_ns)) / gn,
             (@as(f64, @floatFromInt(r9_gs_ns)) / gn) * gsf / 1e6 / rnf,
             bench_groups,
         });
     }
-    std.debug.print("BENCH blob grid bodies={d:.1} ground_px={d} candidates={d} per_px={d:.2} (the walk before the grid tested every body: {d:.1} a pixel)\n", .{
+    dbgPrint("BENCH blob grid bodies={d:.1} ground_px={d} candidates={d} per_px={d:.2} (the walk before the grid tested every body: {d:.1} a pixel)\n", .{
         @as(f64, @floatFromInt(bench_blob_nb)) / @as(f64, @floatFromInt(@max(bench_blob_frames, 1))),
         bench_blob_px,
         bench_blob_cand,
         @as(f64, @floatFromInt(bench_blob_cand)) / bpx,
         @as(f64, @floatFromInt(bench_blob_nb)) / @as(f64, @floatFromInt(@max(bench_blob_frames, 1))),
     });
-    std.debug.print("BENCH kinds sphere={d} glow={d} box={d} capsule={d} mesh={d} text={d} (kernel calls over the run)\n", .{ bench_kind_calls[0], bench_kind_calls[1], bench_kind_calls[2], bench_kind_calls[4], bench_kind_calls[5], bench_kind_calls[6] });
+    dbgPrint("BENCH kinds sphere={d} glow={d} box={d} capsule={d} mesh={d} text={d} (kernel calls over the run)\n", .{ bench_kind_calls[0], bench_kind_calls[1], bench_kind_calls[2], bench_kind_calls[4], bench_kind_calls[5], bench_kind_calls[6] });
     if (bench_mesh_calls > 0) {
         const mm = @as(f64, @floatFromInt(bench_mesh_ns)) / 1e6;
-        std.debug.print("BENCH mesh_arm calls={d} total_ms={d:.3} ms_per_frame={d:.4} ns_per_call={d:.1} (includes one clock pair a call)\n", .{
+        dbgPrint("BENCH mesh_arm calls={d} total_ms={d:.3} ms_per_frame={d:.4} ns_per_call={d:.1} (includes one clock pair a call)\n", .{
             bench_mesh_calls, mm, mm / nf, @as(f64, @floatFromInt(bench_mesh_ns)) / @as(f64, @floatFromInt(bench_mesh_calls)),
         });
     }
@@ -977,17 +994,17 @@ fn dumpMeshVerts(mi: dl.MeshInstance, frame: u32) void {
     const nv: u32 = @as(u32, c.arr_cap[mi.v_arr]) / 3;
     const ibase = c.arr_base[mi.i_arr];
     const ni: u32 = c.arr_cap[mi.i_arr];
-    std.debug.print("MVERT f={d} v_arr={d} i_arr={d} nv={d} nidx={d} ntri={d}\n", .{ frame, mi.v_arr, mi.i_arr, nv, ni, ni / 3 });
+    dbgPrint("MVERT f={d} v_arr={d} i_arr={d} nv={d} nidx={d} ntri={d}\n", .{ frame, mi.v_arr, mi.i_arr, nv, ni, ni / 3 });
     var k: u32 = 0;
     while (k < nv and k < 200) : (k += 1) {
         const x = q88(@bitCast(c.rd32(vbase + k * 12)));
         const y = q88(@bitCast(c.rd32(vbase + k * 12 + 4)));
         const z = q88(@bitCast(c.rd32(vbase + k * 12 + 8)));
-        std.debug.print("MV v{d}={d:.4},{d:.4},{d:.4}\n", .{ k, x, y, z });
+        dbgPrint("MV v{d}={d:.4},{d:.4},{d:.4}\n", .{ k, x, y, z });
     }
     k = 0;
     while (k < ni and k < 24) : (k += 1) {
-        std.debug.print("MI i{d}={d}\n", .{ k, c.rd32(ibase + k * 4) });
+        dbgPrint("MI i{d}={d}\n", .{ k, c.rd32(ibase + k * 4) });
     }
 }
 
@@ -1123,16 +1140,16 @@ fn buildRows() u32 {
         const mi = inst[i];
         // Q13 lever: the coin's rows never reach the list (the probe must fail)
         if (corrupt_coin and mi.rgba == 0xFFC93CFF) {
-            std.debug.print("CORRUPT coin rows suppressed f={d} i={d}\n", .{ cur_frame, i });
+            dbgPrint("CORRUPT coin rows suppressed f={d} i={d}\n", .{ cur_frame, i });
             continue;
         }
         // Q12 lever: the ramp's rows never reach the list (the probe must fail)
         if (corrupt_car and is_car_shape(mi)) {
-            std.debug.print("CORRUPT car rows suppressed f={d} i={d}\n", .{ cur_frame, i });
+            dbgPrint("CORRUPT car rows suppressed f={d} i={d}\n", .{ cur_frame, i });
             continue;
         }
         if (corrupt_ramp and mi.rgba == 0xFF9F1CFF) {
-            std.debug.print("CORRUPT ramp rows suppressed f={d} i={d}\n", .{ cur_frame, i });
+            dbgPrint("CORRUPT ramp rows suppressed f={d} i={d}\n", .{ cur_frame, i });
             continue;
         }
         const bb = meshAabbOf(mi.v_arr) orelse continue;
@@ -1170,7 +1187,7 @@ fn buildRows() u32 {
         const rqz: f32 = if (corrupt_ident_rotor) @sin(0.25) else 0.0;
         const rqw: f32 = if (corrupt_ident_rotor) @cos(0.25) else 1.0;
         if (corrupt_ident_rotor and !corrupt_r5_printed) {
-            std.debug.print("CORRUPT ident rotor: every box row now carries a 0.5 rad z rotor and no identity bit\n", .{});
+            dbgPrint("CORRUPT ident rotor: every box row now carries a 0.5 rad z rotor and no identity bit\n", .{});
             corrupt_r5_printed = true;
         }
         var row = gen.MqRow{
@@ -1239,7 +1256,7 @@ fn buildRows() u32 {
                 // asks for (12 triangles, yaw t*41) was never on screen. The
                 // size window keeps the 0xFFC93CFF sparks (maxe 0.1) out.
                 tag = TOK_COIN;
-                if (coin_box) std.debug.print("CORRUPT coin box arm f={d} i={d}\n", .{ cur_frame, i });
+                if (coin_box) dbgPrint("CORRUPT coin box arm f={d} i={d}\n", .{ cur_frame, i });
             } else if (!corrupt_mesh_bound and is_car) {
                 tag = TOK_TRAFFIC; // the traffic body
             }
@@ -1312,7 +1329,7 @@ fn buildRows() u32 {
         if (dump_near) {
             const dd = distCam(cx, cy, cz);
             if (dd < 1.6 or dd < row.r) {
-                std.debug.print("NEAR f={d} i={d} arm={d} arr={d} c=({d:.2},{d:.2},{d:.2}) h=({d:.2},{d:.2},{d:.2}) r={d:.2} d={d:.2} rgba=0x{X:0>8}\n", .{
+                dbgPrint("NEAR f={d} i={d} arm={d} arr={d} c=({d:.2},{d:.2},{d:.2}) h=({d:.2},{d:.2},{d:.2}) r={d:.2} d={d:.2} rgba=0x{X:0>8}\n", .{
                     cur_frame, i, row.kind, mi.v_arr, cx, cy, cz, hx, hy, hz, row.r, dd, mi.rgba,
                 });
             }
@@ -1341,13 +1358,13 @@ fn buildRows() u32 {
             // the cart draws unindexed: three vertices per triangle
             const nv: u32 = if (mi.v_arr < c.n_arrs) @as(u32, c.arr_cap[mi.v_arr]) / 3 else 0;
             tri_total += ntri;
-            std.debug.print("MESH1 f={d} i={d} v_arr={d} i_arr={d} v={d} tri={d} arm={d} rows={d} rgba=0x{X:0>8} c=({d:.2},{d:.2},{d:.2}) h=({d:.2},{d:.2},{d:.2})\n", .{
+            dbgPrint("MESH1 f={d} i={d} v_arr={d} i_arr={d} v={d} tri={d} arm={d} rows={d} rgba=0x{X:0>8} c=({d:.2},{d:.2},{d:.2}) h=({d:.2},{d:.2},{d:.2})\n", .{
                 cur_frame, i, mi.v_arr, mi.i_arr, nv, ntri, row.kind, nr - nr0, mi.rgba, cx, cy, cz, hx, hy, hz,
             });
         }
     }
     if (dbg_mesh1) {
-        std.debug.print("MESH1 TOTAL inst={d} rows={d} tris={d} box={d} capsule={d} sphere={d} mesh={d}\n", .{
+        dbgPrint("MESH1 TOTAL inst={d} rows={d} tris={d} box={d} capsule={d} sphere={d} mesh={d}\n", .{
             n, nr, tri_total, last_box, last_capsule, last_sphere, last_mesh,
         });
     }
@@ -1497,7 +1514,7 @@ fn meshProbe(
         prgba = r0.rgba;
     }
     if (pick == 0xFFFFFFFF) {
-        std.debug.print("MPROBE obj=dash f={d} rows=0 face=hidden\n", .{cur_frame});
+        dbgPrint("MPROBE obj=dash f={d} rows=0 face=hidden\n", .{cur_frame});
         return;
     }
     // the span of that dash
@@ -1554,7 +1571,7 @@ fn meshProbe(
         const x: u32 = @intFromFloat(q[0]);
         const y: u32 = @intFromFloat(q[1]);
         if (x < 2 or y < 2 or x + 2 >= w or y + 2 >= h) {
-            std.debug.print("MPROBE obj=dash f={d} rows={d} scr=out\n", .{ cur_frame, e0 - s0 });
+            dbgPrint("MPROBE obj=dash f={d} rows={d} scr=out\n", .{ cur_frame, e0 - s0 });
             return;
         }
         const o = (@as(usize, y) * w + x) * 4;
@@ -1585,7 +1602,7 @@ fn meshProbe(
             }
         }
     }
-    std.debug.print("MPROBE obj=dash f={d} rows={d} scr=({d},{d}) c={d},{d},{d} want={d},{d},{d} d={d} w={d} h={d} box=({d:.0},{d:.0})-({d:.0},{d:.0}) corners={d}\n", .{
+    dbgPrint("MPROBE obj=dash f={d} rows={d} scr=({d},{d}) c={d},{d},{d} want={d},{d},{d} d={d} w={d} h={d} box=({d:.0},{d:.0})-({d:.0},{d:.0}) corners={d}\n", .{
         cur_frame, e0 - s0, cxy[0], cxy[1], pcol[0], pcol[1], pcol[2], want[0], want[1], want[2], dmax, rw, rh, minx, miny, maxx, maxy, close,
     });
 }
@@ -1753,7 +1770,7 @@ fn expectByte(alb: f64, ndl: f64) u8 {
 pub fn probePixelAt(px: u32, py: u32, w: u32, h: u32) void {
     const nr = buildRows();
     if (nr == 0) {
-        std.debug.print("PIXEL scr=({d},{d}) no rows\n", .{ px, py });
+        dbgPrint("PIXEL scr=({d},{d}) no rows\n", .{ px, py });
         return;
     }
     const mi = dl.meshRawPtr()[0];
@@ -1804,15 +1821,15 @@ pub fn probePixelAt(px: u32, py: u32, w: u32, h: u32) void {
     const p = [3]f32{ sh_cam[0] + d[0] * best_t, sh_cam[1] + d[1] * best_t, sh_cam[2] + d[2] * best_t };
     const vis = shadowVis(p);
     if (best_row == 0xFFFFFFFF) {
-        std.debug.print("PIXEL f={d} scr=({d},{d}) miss (sky)\n", .{ cur_frame, px, py });
+        dbgPrint("PIXEL f={d} scr=({d},{d}) miss (sky)\n", .{ cur_frame, px, py });
         return;
     }
-    std.debug.print("PIXEL f={d} scr=({d},{d}) row={d} kind={d} rgba=0x{X:0>8} t={d:.2} w=({d:.2},{d:.2},{d:.2}) ndl={d:.3} vis={d:.2}\n", .{
+    dbgPrint("PIXEL f={d} scr=({d},{d}) row={d} kind={d} rgba=0x{X:0>8} t={d:.2} w=({d:.2},{d:.2},{d:.2}) ndl={d:.3} vis={d:.2}\n", .{
         cur_frame, px, py, best_row, rows[best_row].kind, rows[best_row].rgba, best_t, p[0], p[1], p[2], ndl, vis,
     });
     // Q20: the kernel's hit is cam + dir*t; the CPU shade point is view*dist.
     // Both are printed so the two spaces can be compared before any wiring.
-    std.debug.print("KPT scr=({d},{d}) cam=({d:.3},{d:.3},{d:.3}) view_dist=({d:.3},{d:.3},{d:.3}) kernel=({d:.3},{d:.3},{d:.3}) delta=({d:.3},{d:.3},{d:.3})\n", .{
+    dbgPrint("KPT scr=({d},{d}) cam=({d:.3},{d:.3},{d:.3}) view_dist=({d:.3},{d:.3},{d:.3}) kernel=({d:.3},{d:.3},{d:.3}) delta=({d:.3},{d:.3},{d:.3})\n", .{
         px, py, cam[0], cam[1], cam[2], p[0], p[1], p[2], cam[0] + p[0], cam[1] + p[1], cam[2] + p[2], cam[0] + p[0] - p[0], cam[1] + p[1] - p[1], cam[2] + p[2] - p[2],
     });
 }
@@ -1843,7 +1860,7 @@ pub fn shadeProbe() u32 {
         const d: u32 = if (act_flat[ch] > exp_flat[ch]) act_flat[ch] - exp_flat[ch] else exp_flat[ch] - act_flat[ch];
         if (d > worst) worst = d;
     }
-    std.debug.print("SHADE law expected={d},{d},{d} actual={d},{d},{d} worst={d}\n", .{
+    dbgPrint("SHADE law expected={d},{d},{d} actual={d},{d},{d} worst={d}\n", .{
         exp_flat[0], exp_flat[1], exp_flat[2], act_flat[0], act_flat[1], act_flat[2], worst,
     });
 
@@ -1879,7 +1896,7 @@ pub fn shadeProbe() u32 {
         const d: u32 = if (act_spec[ch] > exp_spec[ch]) act_spec[ch] - exp_spec[ch] else exp_spec[ch] - act_spec[ch];
         if (d > spec_worst) spec_worst = d;
     }
-    std.debug.print("SHADE spec expected={d},{d},{d} actual={d},{d},{d} worst={d}\n", .{
+    dbgPrint("SHADE spec expected={d},{d},{d} actual={d},{d},{d} worst={d}\n", .{
         exp_spec[0], exp_spec[1], exp_spec[2], act_spec[0], act_spec[1], act_spec[2], spec_worst,
     });
     // 3. the ground blob: the contact point must be darker than a far point
@@ -1896,7 +1913,7 @@ pub fn shadeProbe() u32 {
     const cn = transferByte(aces(near[0]));
     const cf = transferByte(aces(far[0]));
     const darker: u32 = if (cf > cn) cf - cn else 0;
-    std.debug.print("SHADE shadow contact={d} away={d} darker={d}\n", .{ cn, cf, darker });
+    dbgPrint("SHADE shadow contact={d} away={d} darker={d}\n", .{ cn, cf, darker });
 
     const all = @max(@max(worst, spec_worst), 40 - @min(40, darker));
     law_worst = all;
@@ -1956,7 +1973,7 @@ fn probeRow(tag: []const u8, rgba: u32, rough: f32) u32 {
         const d: u32 = if (act[ch] > exp[ch]) act[ch] - exp[ch] else exp[ch] - act[ch];
         if (d > worst) worst = d;
     }
-    std.debug.print("ROWPROBE row={s} rgba=0x{X:0>8} expected={d},{d},{d} actual={d},{d},{d} worst={d}\n", .{
+    dbgPrint("ROWPROBE row={s} rgba=0x{X:0>8} expected={d},{d},{d} actual={d},{d},{d} worst={d}\n", .{
         tag, rgba, exp[0], exp[1], exp[2], act[0], act[1], act[2], worst,
     });
     return worst;
@@ -2018,9 +2035,9 @@ fn rampProbe(
     }
     if (rows_count == 0) {
         if (probe_rgba == 0) {
-            std.debug.print("{s}_ABSENT: 0 draw-list rows with token {d} at frame {d} (any colour)\n", .{ probe_err, probe_token, cur_frame });
+            dbgPrint("{s}_ABSENT: 0 draw-list rows with token {d} at frame {d} (any colour)\n", .{ probe_err, probe_token, cur_frame });
         } else {
-            std.debug.print("{s}_ABSENT: 0 draw-list rows of the colour 0x{X:0>8} at frame {d} (corrupt_ramp={})\n", .{ probe_err, probe_rgba, cur_frame, corrupt_ramp });
+            dbgPrint("{s}_ABSENT: 0 draw-list rows of the colour 0x{X:0>8} at frame {d} (corrupt_ramp={})\n", .{ probe_err, probe_rgba, cur_frame, corrupt_ramp });
         }
         ramp_rc = 1;
         return;
@@ -2031,17 +2048,17 @@ fn rampProbe(
     if (probe_token != 0) {
         const coins = if (probe_token == TOK_COIN) coinInstances() else trafficInstances();
         const per: u32 = if (coins == 0) 0 else rows_count / coins;
-        std.debug.print("{s}SHAPE items={d} rows={d} per={d} want={d} total={d} of {d}\n", .{ probe_name, coins, rows_count, per, probe_per, nr, MAX_ROWS });
+        dbgPrint("{s}SHAPE items={d} rows={d} per={d} want={d} total={d} of {d}\n", .{ probe_name, coins, rows_count, per, probe_per, nr, MAX_ROWS });
         if (probe_per == 0) {
             // the car leg counts; its bodies come in more than one piece
         } else if (coins == 0 or rows_count != coins * probe_per) {
-            std.debug.print("{s}_SHAPE: {d} rows for {d} items = {d} rows each, not {d}\n", .{ probe_err, rows_count, coins, per, probe_per });
+            dbgPrint("{s}_SHAPE: {d} rows for {d} items = {d} rows each, not {d}\n", .{ probe_err, rows_count, coins, per, probe_per });
             ramp_rc = 4;
             return;
         }
     }
     if (ramp_hits == 0) {
-        std.debug.print("{s}_NO_PIXELS: {d} rows of that colour, but not one pixel of the frame is theirs at frame {d}\n", .{ probe_err, rows_count, cur_frame });
+        dbgPrint("{s}_NO_PIXELS: {d} rows of that colour, but not one pixel of the frame is theirs at frame {d}\n", .{ probe_err, rows_count, cur_frame });
         ramp_rc = 2;
         return;
     }
@@ -2134,11 +2151,11 @@ fn rampProbe(
             want = wv;
         }
     }
-    std.debug.print("{s} rows={d} pixels={d} row={d} scr=({d},{d}) d={d:.1} got={d},{d},{d} want={d},{d},{d} worst={d} tol=2\n", .{
+    dbgPrint("{s} rows={d} pixels={d} row={d} scr=({d},{d}) d={d:.1} got={d},{d},{d} want={d},{d},{d} worst={d} tol=2\n", .{
         probe_name, rows_count, ramp_hits, brow, bx, by, best_t, got[0], got[1], got[2], want[0], want[1], want[2], best_worst,
     });
     if (best_worst > 2) {
-        std.debug.print("{s}_COLOUR: the {s}'s own pixel is {d} codes off the frame's law (bar 2)\n", .{ probe_err, probe_name, best_worst });
+        dbgPrint("{s}_COLOUR: the {s}'s own pixel is {d} codes off the frame's law (bar 2)\n", .{ probe_err, probe_name, best_worst });
         ramp_rc = 3;
         return;
     }
@@ -2194,12 +2211,12 @@ fn rowColourProbe(nr: u32) void {
             if (w0 > worst) worst = w0;
         }
     }
-    std.debug.print("ROWPROBE rows={d} worst={d}\n", .{ found, worst });
+    dbgPrint("ROWPROBE rows={d} worst={d}\n", .{ found, worst });
     if (found < 3) {
-        std.debug.print("E_ROW_PROBE_SHORT: only {d} of 3 colour rows found after frame 0 (need road, grass, car) — the probe measured nothing\n", .{found});
-        std.process.exit(3);
+        dbgPrint("E_ROW_PROBE_SHORT: only {d} of 3 colour rows found after frame 0 (need road, grass, car) — the probe measured nothing\n", .{found});
+        dbgExit(3);
     }
-    std.process.exit(0);
+    dbgExit(0);
 }
 
 /// One frame through the MODERN plane. `out` is w*h*4 RGBA.
@@ -2279,7 +2296,7 @@ fn rowBoundRadius(r: gen.MqRow) f32 {
 fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, tan_hw: f32, tan_hh: f32, w: u32, h: u32) void {
     const wf: f32 = @floatFromInt(w);
     const hf: f32 = @floatFromInt(h);
-    if (corrupt_cull) std.debug.print("CORRUPT cull f={d} every row box halved\n", .{cur_frame});
+    if (corrupt_cull) dbgPrint("CORRUPT cull f={d} every row box halved\n", .{cur_frame});
     var i: u32 = 0;
     while (i < nr) : (i += 1) {
         row_cull[i] = false;
@@ -2326,7 +2343,7 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
             const bhy = bscale / r.p1;
             const bhz = bscale / r.p2;
             if (corrupt_exact_box and !corrupt_r5_printed) {
-                std.debug.print("CORRUPT exact box: every box screen box is built from half extents\n", .{});
+                dbgPrint("CORRUPT exact box: every box screen box is built from half extents\n", .{});
                 corrupt_r5_printed = true;
             }
             const m = gen.mqRotorMatrix(r.qx, r.qy, r.qz, r.qw);
@@ -2500,7 +2517,7 @@ fn rowGroupRect(i: u32, ngx: u32, h: u32) GroupRect {
 
 fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
     const ngroups: usize = @as(usize, ngx) * @as(usize, h);
-    if (corrupt_bucket) std.debug.print("CORRUPT bucket f={d} every group rect shrunk by one group\n", .{cur_frame});
+    if (corrupt_bucket) dbgPrint("CORRUPT bucket f={d} every group rect shrunk by one group\n", .{cur_frame});
     n_always = 0;
     bucket_ngx = ngx;
     if (ngroups > MAX_GROUPS) {
@@ -2581,7 +2598,7 @@ fn buildBlobGrid(nbodies: usize) void {
     const ncells: usize = BLOB_N * BLOB_N;
     const ng: f32 = @floatFromInt(BLOB_N);
     if (corrupt_blob_grid and !corrupt_r5_printed) {
-        std.debug.print("CORRUPT blob grid: every footprint loses one cell on each side\n", .{});
+        dbgPrint("CORRUPT blob grid: every footprint loses one cell on each side\n", .{});
         corrupt_r5_printed = true;
     }
     // 1. the footprint of every body, rounded OUTWARD to a cell rect
@@ -2686,7 +2703,7 @@ fn buildBloomTiles(bsx: []const f32, bsy: []const f32, w: u32, h: u32) void {
     btile_off = false;
     @memset(btile_n[0..ntiles], 0);
     if (corrupt_bloom_tiles and !corrupt_r5_printed) {
-        std.debug.print("CORRUPT bloom tiles: half the bloom points never enter a tile\n", .{});
+        dbgPrint("CORRUPT bloom tiles: half the bloom points never enter a tile\n", .{});
         corrupt_r5_printed = true;
     }
     var q: usize = 0;
@@ -2840,8 +2857,8 @@ pub fn probeQuadFrame() void {
             }
         }
     }
-    std.debug.print("QUAD f={d} shadows={} sphere_rows={d} pairs={d} roots={d} differ={d} lastbit={d} maxulp={d}\n", .{ cur_frame, shadows, rsph, sph.pairs, sph.roots, sph.differ, sph.lastbit, sph.maxulp });
-    std.debug.print("QUAD f={d} shadows={} capsule_rows={d} pairs={d} roots={d} differ={d} lastbit={d} maxulp={d}\n", .{ cur_frame, shadows, rcap, cap.pairs, cap.roots, cap.differ, cap.lastbit, cap.maxulp });
+    dbgPrint("QUAD f={d} shadows={} sphere_rows={d} pairs={d} roots={d} differ={d} lastbit={d} maxulp={d}\n", .{ cur_frame, shadows, rsph, sph.pairs, sph.roots, sph.differ, sph.lastbit, sph.maxulp });
+    dbgPrint("QUAD f={d} shadows={} capsule_rows={d} pairs={d} roots={d} differ={d} lastbit={d} maxulp={d}\n", .{ cur_frame, shadows, rcap, cap.pairs, cap.roots, cap.differ, cap.lastbit, cap.maxulp });
 }
 
 pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
@@ -2866,7 +2883,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
         if (!s3_no_shadows and !s3_sab_shadow) shadows = true;
     }
     if (dump_near) {
-        std.debug.print("NEARCAM f={d} cam=({d:.2},{d:.2},{d:.2}) n={d}\n", .{ cur_frame, cam_pos[0], cam_pos[1], cam_pos[2], dl.meshCount() });
+        dbgPrint("NEARCAM f={d} cam=({d:.2},{d:.2},{d:.2}) n={d}\n", .{ cur_frame, cam_pos[0], cam_pos[1], cam_pos[2], dl.meshCount() });
     }
     ramp_hits = 0;
     const t_rows = bclock();
@@ -3267,7 +3284,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
             const hx0 = 1.0 / r0.p0;
             const hz0 = 1.0 / r0.p2;
             if (hx0 > 10.0 or hz0 > 3.0 or r0.cz > 0.5) continue; // the road ribbon
-            if (printed == 0) std.debug.print("ROADEXT f={d} grey={} x=[{d:.2},{d:.2}] y=[{d:.2},{d:.2}] z=[{d:.2},{d:.2}]\n", .{
+            if (printed == 0) dbgPrint("ROADEXT f={d} grey={} x=[{d:.2},{d:.2}] y=[{d:.2},{d:.2}] z=[{d:.2},{d:.2}]\n", .{
                 cur_frame, r0.cz > 0.2, r0.cx - hx0, r0.cx + hx0, r0.cy - 1.0 / r0.p1, r0.cy + 1.0 / r0.p1, r0.cz - hz0, r0.cz + hz0,
             });
             printed += 1;
@@ -3291,7 +3308,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                         // row would be 1/sqrt(p) — see the builder's note)
                         break :blk if (rr.kind == 2 and rr.p0 > 0 and 1.0 / rr.p0 < 10.0 and rr.cz < 0.5) "ROAD" else "OTHER";
                     } else "MISS";
-                    std.debug.print("ROADPT f={d} i={d} scr=({d},{d}) t={d:.2} win={s} rgba=0x{X:0>8}\n", .{ cur_frame, gi, ix, iy, fz, tag, if (id2 != 0xFFFFFFFF and id2 < nr) rows[id2].rgba else 0 });
+                    dbgPrint("ROADPT f={d} i={d} scr=({d},{d}) t={d:.2} win={s} rgba=0x{X:0>8}\n", .{ cur_frame, gi, ix, iy, fz, tag, if (id2 != 0xFFFFFFFF and id2 < nr) rows[id2].rgba else 0 });
                 }
             }
             // THE ROAD PIXEL CHECK's points: 0.3, 0.5 and 0.7 of THIS row's
@@ -3339,7 +3356,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                             const d3: u32 = if (got[ch3] > want[ch3]) got[ch3] - want[ch3] else want[ch3] - got[ch3];
                             if (d3 > worst3) worst3 = d3;
                         }
-                        std.debug.print("ROADPX f={d} i={d} frac={d:.2} scr=({d},{d}) got={d},{d},{d} want={d},{d},{d} d={d} win={d}\n", .{
+                        dbgPrint("ROADPX f={d} i={d} frac={d:.2} scr=({d},{d}) got={d},{d},{d} want={d},{d},{d} d={d} win={d}\n", .{
                             cur_frame, gi, fracs[k], ix, iy, got[0], got[1], got[2], want[0], want[1], want[2], worst3, id2,
                         });
                     }
@@ -3352,7 +3369,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     if (ramp_probe and cur_frame == ramp_probe_frame) rampProbe(cam, fwd, right, up, tan_hw, tan_hh, w, h, out, nr);
     if (row_probe_after and cur_frame == 0) rowColourProbe(nr);
     if (dbg) {
-        std.debug.print("HUDG f={d} rows={d} glyphs={d} spdK={d} corrupt={} cell=({d},{d}) scale={d}\n", .{
+        dbgPrint("HUDG f={d} rows={d} glyphs={d} spdK={d} corrupt={} cell=({d},{d}) scale={d}\n", .{
             cur_frame, hud_rows, hud_glyphs, hudSpeed(), corrupt_glyph, @as(u32, 6), @as(u32, 6), @as(u32, 2),
         });
     }
@@ -3389,7 +3406,7 @@ fn overlayS3Hud(w: u32, h: u32, out: []u8) void {
 }
 
 pub fn printS3() void {
-    std.debug.print("S3 features=textures,shadows,audio,hud tex_samples={d} tex_tiles=0x{X} hud_ink={d} shadow_pcss={} light_radius_raw={d} shadow_casters={d}\n", .{
+    dbgPrint("S3 features=textures,shadows,audio,hud tex_samples={d} tex_tiles=0x{X} hud_ink={d} shadow_pcss={} light_radius_raw={d} shadow_casters={d}\n", .{
         s3_tex_samples, s3_tex_tiles, s3_hud_ink, softshadow.cart_pcss, softshadow.cart_radius_raw, shadow_casters,
     });
 }

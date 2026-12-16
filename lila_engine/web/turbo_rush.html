@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turbo Rush — LILA ENGINE v1.0.0 (Web)</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    margin: 0; min-height: 100%; background: #05080c; color: #9ad;
+    font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    user-select: none; touch-action: manipulation;
+  }
+  main { padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  h1 { margin: 0; font-size: 15px; font-weight: 600; color: #9cf; letter-spacing: .04em; }
+  canvas#screen {
+    width: 512px; height: 384px; display: block;
+    image-rendering: pixelated; background: #000;
+  }
+  #hud {
+    width: 512px; display: flex; gap: 14px; flex-wrap: wrap; justify-content: center;
+    color: #567; letter-spacing: .04em; white-space: nowrap;
+  }
+  #hud b { color: #9cf; font-weight: 600; }
+  #controls { color: #678; max-width: 512px; text-align: center; }
+  #status { color: #456; max-width: 512px; text-align: center; }
+  #banner {
+    max-width: 512px; padding: 8px 12px; display: none;
+    background: #300; color: #f88; border: 1px solid #a55;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>TURBO RUSH — LILA ENGINE v1.0.0</h1>
+  <canvas id="screen" width="512" height="384"></canvas>
+  <div id="hud">
+    <span>frame <b id="hud-frame">0</b></span>
+    <span>SPD <b id="hud-spd">000</b></span>
+    <span>SCORE <b id="hud-score">00000</b></span>
+    <span>COMBO <b id="hud-combo">x1</b></span>
+    <span>DIST <b id="hud-dist">00000</b></span>
+    <span>COINS <b id="hud-coins">0</b></span>
+  </div>
+  <div id="controls">A / ← steer left · D / → steer right · W / Space / ↑ boost · X / Enter start · P pause</div>
+  <div id="status">booting…</div>
+  <div id="banner"></div>
+</main>
+<script>
+(() => {
+"use strict";
+
+const KEYMAP = {
+  ArrowLeft: 1 << 0, KeyA: 1 << 0,
+  ArrowRight: 1 << 1, KeyD: 1 << 1,
+  ArrowUp: 1 << 2, KeyW: 1 << 2, Space: 1 << 2,
+  KeyX: 1 << 3, Enter: 1 << 3,
+  KeyP: 1 << 4, // one-frame pulse: the cart toggles pause on key(#pause)
+};
+const ERR_NAMES = {
+  0: "ok", [-1]: "bad magic", [-2]: "bad version", [-3]: "blob too big",
+  [-4]: "truncated", [-5]: "bad huffman", [-6]: "bad header",
+  [-7]: "LIMIT entities", [-8]: "LIMIT fns", [-9]: "LIMIT tables",
+  [-10]: "LIMIT scenes", [-11]: "LIMIT texts", [-12]: "LIMIT sprites",
+  [-13]: "LIMIT sprite verts", [-14]: "LIMIT music", [-15]: "LIMIT sfx",
+  [-16]: "LIMIT anims", [-17]: "LIMIT typed fields", [-18]: "LIMIT pool",
+  [-19]: "LIMIT instrs", [-20]: "LIMIT spawn tf-list", [-21]: "LIMIT entity types",
+};
+
+const q = new URLSearchParams(location.search);
+const auto = q.get("auto") === "1" || q.has("frame");
+const seed = q.has("seed") ? (Number(q.get("seed")) >>> 0) : (auto ? 7 : 0);
+const targetFrame = q.has("frame") ? Math.max(0, Math.floor(Number(q.get("frame")))) : null;
+
+const cv = document.getElementById("screen");
+const ctx = cv.getContext("2d");
+const banner = document.getElementById("banner");
+const statusEl = document.getElementById("status");
+const hudEls = {
+  frame: document.getElementById("hud-frame"),
+  spd: document.getElementById("hud-spd"),
+  score: document.getElementById("hud-score"),
+  combo: document.getElementById("hud-combo"),
+  dist: document.getElementById("hud-dist"),
+  coins: document.getElementById("hud-coins"),
+};
+
+function fail(msg) {
+  banner.style.display = "block";
+  banner.textContent = msg;
+  statusEl.textContent = msg;
+  throw new Error(msg);
+}
+
+// ---------------------------------------------------------------- input
+let held = 0, pulse = 0;
+addEventListener("keydown", (e) => {
+  const bit = KEYMAP[e.code];
+  if (!bit) return;
+  e.preventDefault();
+  if (bit === (1 << 4)) pulse |= bit;
+  else held |= bit;
+});
+addEventListener("keyup", (e) => {
+  const bit = KEYMAP[e.code];
+  if (!bit) return;
+  e.preventDefault();
+  if (bit !== (1 << 4)) held &= ~bit;
+});
+addEventListener("blur", () => { held = 0; pulse = 0; });
+
+// ---------------------------------------------------------------- runner schedule
+// Same order as runtime/src/runner.zig autopilot(frame) plus the seed mix the
+// runner applies during the first 8 frames of a --boot mosaic run. Used only
+// when the page is opened with ?auto=1 or ?frame=N (for screenshots and the
+// web gate); normal play uses the keyboard mask.
+const SEED_MUL = 0x9E3779B97F4A7C15n;
+function seedMix(s) {
+  return Number((BigInt(s) * SEED_MUL) & 0xFFFFFFFFn) >>> 0;
+}
+function autopilot(frame) {
+  let m = 0;
+  const phase = frame % 600;
+  if (phase < 240) m |= 1 << 2;
+  if (Math.floor(frame / 45) % 2 === 0) m |= 1 << 0;
+  if (Math.floor(frame / 67) % 3 === 0) m |= 1 << 1;
+  if (phase > 60 && (frame % 9) < 5) m |= 1 << 3;
+  return m >>> 0;
+}
+const mix = seed === 0 ? 0 : seedMix(seed);
+function autoMask(frame) {
+  let m = autopilot(frame);
+  if (seed !== 0 && frame < 8) m = (m ^ mix) >>> 0;
+  return m;
+}
+
+// ---------------------------------------------------------------- boot
+let ex = null, w = 512, h = 384, outPtr = 0;
+let framesRun = 0, lastRows = 0;
+let started = false;
+
+async function fetchBytes(name) {
+  const r = await fetch(name);
+  if (!r.ok) fail(`cannot fetch ${name}: HTTP ${r.status}`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+function stepFrame(mask) {
+  ex.lila_input_set(mask >>> 0);
+  ex.lila_frame();
+}
+
+function render() {
+  lastRows = ex.lila_turbo_frame(outPtr, w, h);
+  if (lastRows < 0) fail(`lila_turbo_frame failed: ${lastRows}`);
+  const data = new Uint8ClampedArray(ex.memory.buffer, outPtr, w * h * 4);
+  ctx.putImageData(new ImageData(data, w, h), 0, 0);
+}
+
+function readHud() {
+  const dv = new DataView(ex.memory.buffer);
+  const counter = dv.getUint32(ex.lila_mem_ptr() + 0x04, true); // ADDR_FRAME, post-increment
+  const frame = counter > 0 ? counter - 1 : 0;
+  const sram = new DataView(ex.memory.buffer, ex.lila_sram_ptr(), 20);
+  const score = Math.floor(sram.getUint32(0, true) / 256);
+  const spd = Math.floor(sram.getUint32(4, true) / 256);
+  const dist = Math.floor(sram.getUint32(8, true) / 256);
+  const combo = sram.getUint32(12, true);
+  const coins = sram.getUint32(16, true);
+  return { frame, spd, score, dist, combo, coins };
+}
+
+function updateHud() {
+  const v = readHud();
+  hudEls.frame.textContent = String(v.frame);
+  hudEls.spd.textContent = String(v.spd).padStart(3, "0");
+  hudEls.score.textContent = String(v.score).padStart(5, "0");
+  hudEls.combo.textContent = "x" + v.combo;
+  hudEls.dist.textContent = String(v.dist).padStart(5, "0");
+  hudEls.coins.textContent = String(v.coins);
+  publish(false);
+  return v;
+}
+
+function stateHashHex() {
+  return BigInt.asUintN(64, BigInt(ex.lila_state_hash())).toString(16).toUpperCase().padStart(16, "0");
+}
+
+function publish(ready) {
+  if (!ex) return;
+  const v = readHud();
+  window.__LILA_DEMO__ = {
+    ready,
+    frame: v.frame,
+    framesRun,
+    width: w,
+    height: h,
+    rows: lastRows,
+    stateHash: stateHashHex(),
+    hud: v,
+    auto,
+    seed,
+    targetFrame,
+  };
+}
+
+function drawFrame() {
+  render();
+  updateHud();
+}
+
+async function boot() {
+  window.__LILA_DEMO__ = { ready: false, auto, seed, targetFrame };
+  const wasmBytes = await fetchBytes(q.get("wasm") || "lila.wasm");
+  const cartBytes = await fetchBytes(q.get("cart") || "turbo_rush_s3.libyte");
+  const mod = await WebAssembly.instantiate(wasmBytes, {});
+  ex = mod.instance.exports;
+  for (const need of [
+    "memory", "lila_init", "lila_frame", "lila_input_set",
+    "lila_blob_ptr", "lila_mem_ptr", "lila_screen_w", "lila_screen_h",
+    "lila_sram_ptr", "lila_state_hash", "lila_version",
+    "lila_turbo_capture", "lila_turbo_frame",
+  ]) {
+    if (!(need in ex)) fail(`wasm is missing export "${need}" — rebuild the engine`);
+  }
+  if (cartBytes.length > 256 * 1024) fail(`cart is ${cartBytes.length} bytes (limit 262144)`);
+  const blobPtr = ex.lila_blob_ptr();
+  new Uint8Array(ex.memory.buffer, blobPtr, cartBytes.length).set(cartBytes);
+  const rc = ex.lila_init(blobPtr, cartBytes.length);
+  if (rc !== 0) fail(`lila_init failed: rc=${rc} (${ERR_NAMES[rc] || "error"})`);
+
+  w = ex.lila_screen_w();
+  h = ex.lila_screen_h();
+  if (!(w > 0 && h > 0)) fail(`bad game screen ${w}x${h}`);
+  cv.width = w;
+  cv.height = h;
+
+  // Same switch the native runner's turbo cart boot makes: capture plain
+  // draw3d instances into the mesh list before any frame runs.
+  ex.lila_turbo_capture(1);
+
+  // Host framebuffer at the end of linear memory (the lila_present_frame pattern).
+  const oldPages = ex.memory.grow(Math.ceil((w * h * 4) / 65536));
+  outPtr = oldPages * 65536;
+
+  statusEl.textContent =
+    `wasm ABI ${ex.lila_version()} · ${w}x${h} · ${auto ? `auto seed ${seed}` : "keyboard input"}`;
+
+  if (targetFrame !== null && Number.isFinite(targetFrame)) {
+    for (let f = 0; f <= targetFrame; f++) {
+      stepFrame(auto ? autoMask(f) : 0);
+      framesRun = f + 1;
+    }
+    drawFrame();
+    statusEl.textContent += ` · frozen at frame ${targetFrame}`;
+    publish(true);
+    return;
+  }
+
+  // Show frame 0 immediately, then run at 60 Hz.
+  stepFrame(auto ? autoMask(0) : 0);
+  framesRun = 1;
+  drawFrame();
+  publish(true);
+  requestAnimationFrame(loop);
+}
+
+let lastT = 0, acc = 0;
+const TICK = 1 / 60;
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (lastT === 0) lastT = t;
+  acc += Math.min((t - lastT) / 1000, 5 * TICK);
+  lastT = t;
+  let steps = 0;
+  while (acc >= TICK && steps < 5) {
+    let mask;
+    if (auto) {
+      mask = autoMask(framesRun);
+    } else {
+      mask = (held | pulse) >>> 0;
+      pulse = 0;
+    }
+    stepFrame(mask);
+    framesRun++;
+    acc -= TICK;
+    steps++;
+  }
+  if (steps === 5) acc = 0;
+  if (steps > 0) {
+    drawFrame();
+    publish(true);
+  }
+}
+
+boot().catch((e) => { if (banner.style.display !== "block") fail(String(e)); });
+})();
+</script>
+</body>
+</html>

@@ -49,7 +49,7 @@ execSync(`${JSON.stringify(LILAC)} build ${JSON.stringify(CART)} -o ${JSON.strin
 // ---- instantiate ----
 const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM), {});
 const ex = instance.exports;
-const dv = new DataView(ex.memory.buffer);
+let dv = new DataView(ex.memory.buffer);
 
 const rc = ex.lila_init(ex.lila_blob_ptr(),
   // copy the cart into the staging buffer first: lila_init reads ptr/len
@@ -58,6 +58,8 @@ const rc = ex.lila_init(ex.lila_blob_ptr(),
            new Uint8Array(ex.memory.buffer, p, b.length).set(b);
            return b.length; })());
 eq(rc, 0, "lila_init(rc)");
+// lila_init can grow linear memory (detaching the old buffer); re-view it.
+dv = new DataView(ex.memory.buffer);
 
 // ---- the Grain schema, exactly as demo/diff_vec4.lila declares it ----
 const T = 0, K = 1, M = 2, HUE = 3;          // field ids (declared order)

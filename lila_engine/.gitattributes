@@ -12,6 +12,7 @@ build/render_gate/**/*.libyte linguist-generated
 
 # Generated build output and fixtures committed for reproducible gates.
 build/turbo/preview.png linguist-generated
+build/turbo/web_preview.png linguist-generated
 build/q19b/parity_first_diff.txt linguist-generated
 web/*.wasm linguist-generated
 runtime/runner linguist-generated
