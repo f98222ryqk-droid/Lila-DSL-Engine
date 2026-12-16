@@ -389,6 +389,14 @@ pub fn main(init: std.process.Init) !void {
     // the page asks lila_audio_fill) can only equal a runner that never pulls.
     // Default OFF: every existing gate and hash keeps the pull.
     var no_audio = false;
+    var s3_no_textures = false;
+    var s3_no_shadows = false;
+    var s3_no_hud = false;
+    var s3_off_audio = false;
+    var s3_sab_tex = false;
+    var s3_sab_shadow = false;
+    var s3_sab_hud = false;
+    var s3_sab_audio = false;
     var load_path: ?[]const u8 = null;
     var profile = false;
     // v23.10 whole-game AOT: install the linked-in compiled fn table after
@@ -919,6 +927,28 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--mine-out") and i + 1 < args.len) {
             i += 1;
             mine_out_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--s3-off-textures")) {
+            s3_no_textures = true;
+        } else if (std.mem.eql(u8, args[i], "--s3-off-shadows")) {
+            s3_no_shadows = true;
+        } else if (std.mem.eql(u8, args[i], "--s3-off-hud")) {
+            s3_no_hud = true;
+        } else if (std.mem.eql(u8, args[i], "--s3-off-audio")) {
+            s3_off_audio = true;
+        } else if (std.mem.eql(u8, args[i], "--s3-off-all")) {
+            s3_no_textures = true;
+            s3_no_shadows = true;
+            s3_no_hud = true;
+            s3_off_audio = true;
+            hud_off = true;
+        } else if (std.mem.eql(u8, args[i], "--s3-sabotage-tex")) {
+            s3_sab_tex = true;
+        } else if (std.mem.eql(u8, args[i], "--s3-sabotage-shadow")) {
+            s3_sab_shadow = true;
+        } else if (std.mem.eql(u8, args[i], "--s3-sabotage-hud")) {
+            s3_sab_hud = true;
+        } else if (std.mem.eql(u8, args[i], "--s3-sabotage-audio")) {
+            s3_sab_audio = true;
         } else if (std.mem.eql(u8, args[i], "--mix-wav")) {
             mix_wav = true;
         } else if (std.mem.eql(u8, args[i], "--audio-bench")) {
@@ -1088,6 +1118,20 @@ pub fn main(init: std.process.Init) !void {
     softshadow.landed_bbox_cull = false;
     softshadow.landed_tap_reuse = false;
     @import("turbo_boot.zig").all_casters = all_casters_flag;
+    {
+        const tb3 = @import("turbo_boot.zig");
+        tb3.s3_no_textures = s3_no_textures;
+        tb3.s3_no_shadows = s3_no_shadows;
+        tb3.s3_no_hud = s3_no_hud;
+        tb3.s3_sab_tex = s3_sab_tex;
+        tb3.s3_sab_shadow = s3_sab_shadow;
+        tb3.s3_sab_hud = s3_sab_hud;
+        tb3.s3_tex_landed = false;
+        tb3.s3_shadow_landed = false;
+        tb3.s3_hud_landed = false;
+    }
+    if (s3_sab_audio) audio.corrupt_gain = true;
+    if (s3_off_audio) audio.bench_off = true;
     audio.sabotage_gain_landed = false;
     audio.sabotage_loop_landed = false;
     audio.sabotage_listener_right_landed = false;
@@ -2355,6 +2399,14 @@ pub fn main(init: std.process.Init) !void {
     if (corrupt_hud_scale) std.debug.print("SABOTAGE hud-scale {s}\n", .{if (engine.sabotage_scale_landed) "landed" else "missed"});
     if (corrupt_carhud_speed) std.debug.print("SABOTAGE carhud-speed {s}\n", .{if (engine.sabotage_carhud_speed_landed) "landed" else "missed"});
     if (corrupt_carhud_anchor) std.debug.print("SABOTAGE carhud-anchor {s}\n", .{if (engine.sabotage_carhud_anchor_landed) "landed" else "missed"});
+    {
+        const tb3 = @import("turbo_boot.zig");
+        if (s3_sab_tex) std.debug.print("SABOTAGE s3-textures {s}\n", .{if (tb3.s3_tex_landed) "landed" else "missed"});
+        if (s3_sab_shadow) std.debug.print("SABOTAGE s3-shadows {s}\n", .{if (tb3.s3_shadow_landed) "landed" else "missed"});
+        if (s3_sab_hud) std.debug.print("SABOTAGE s3-hud {s}\n", .{if (tb3.s3_hud_landed) "landed" else "missed"});
+        if (s3_sab_audio) std.debug.print("SABOTAGE s3-audio {s}\n", .{if (audio.sabotage_gain_landed) "landed" else "missed"});
+        if (tb3.s3_seen) tb3.printS3();
+    }
     if (hud_pin) {
         std.debug.print("HUDPIN checksum=0x{X:0>16} ink={d} w={d} h={d}\n", .{
             engine.uiTextChecksum(), engine.uiTextInk(), engine.ui_px_w, engine.ui_px_h,

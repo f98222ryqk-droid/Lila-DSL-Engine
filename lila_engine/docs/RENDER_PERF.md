@@ -122,3 +122,20 @@ why the run stops here: no exact cut above 4 ms is left.
 `scripts/test_turbo_rush_mosaic.sh` (legs 2j–2p) and the 18-gate runner is
 `build/r1_gates.sh`. The bench is `scripts/render_bench.sh`
 (`RUNS=5 FRAMES=300`).
+
+
+## 8. Slice S3 — full-feature turbo_rush cart cost (2026-12-15)
+
+New opt-in `turbo_rush/turbo_rush_s3.libyte` adds textures (8 atlas tiles),
+soft 8-tap PCSS shadows, 3D audio voices, and the live glyph HUD on top of
+the same 512x384 Mosaic scene. Measured with `--bench-render --timings
+--no-audio`, seed 7, 60 rendered frames, 5 batches x 9 interleaved runs
+(total = `BENCH stage=total` + `turbo total` ms/frame):
+
+| scene | runs | median ms/frame | batch-median range | all-run spread |
+|---|---:|---:|---:|---:|
+| `--s3-off-all` (features off) | 23 | **52.523** | 51.356..53.944 | 47.094..60.581 |
+| S3 features on | 22 | **60.995** | 59.931..62.582 | 55.679..67.858 |
+
+Added cost of textures + shadows + audio + HUD: **+8.472 ms/frame**
+(+16.1%). Gate: `scripts/test_turbo_rush_mosaic.sh` (see its S3 section).

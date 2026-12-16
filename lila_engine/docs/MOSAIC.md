@@ -800,3 +800,16 @@ legs in `scripts/test_softshadow.sh`: `--corrupt-tile-cull`,
 `--corrupt-bbox-cull`, `--corrupt-tap-reuse` print `SABOTAGE ... landed`,
 keep the exact pinned frame, and fail the bench check on their zeroed
 counter (tile_skips=0 / bbox_skips=0 / tap_reuse=0).
+
+
+## Slice S3 — turbo_rush full feature cart (2026-12-15)
+
+`turbo_rush/turbo_rush_s3.libyte` (new opt-in cart; old `turbo_rush_sim`
+untouched) exercises `TEX_SET`/`MESH_TILE` textures, `SHADOW_CASTERS`/
+`SHADOW_PCSS`/`LIGHT_RADIUS` soft shadows, `AUDIO_*` spatial voices, and
+the 95-glyph HUD in one 300-frame scene. Gate `scripts/test_turbo_rush_mosaic.sh`
+pins seed 7/300f state hash `0x0B6BC0DFAF30037E`, preview
+`build/turbo/preview.png`, frame-150 PPM sha256, audio WAV sha256, HUD-vs-SRAM
+values at f150/f299, texture/shadow pixel diffs, and four sabotage legs.
+Cost: +8.472 ms/frame for the four features (52.523 -> 60.995 ms/frame
+median, 5 batches x 9 interleaved runs, 60 rendered frames).

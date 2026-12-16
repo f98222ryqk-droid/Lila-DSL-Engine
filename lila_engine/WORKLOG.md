@@ -6179,3 +6179,63 @@ verified; `run_diff.sh --all` PASS 46 FAIL 0; `test_wasm_diff.sh` ALL GREEN
 (33 suites / 261 tests); `test_phys3d_capsule_roll.sh`,
 `test_phys3d_wheels.sh`, `test_phys3d_capsules.sh`, `test_phys3d.sh` PASS
 including all sabotage teeth.
+
+
+## v1.0 S3 — turbo_rush full feature cart (2026-12-15)
+
+- Added opt-in `turbo_rush/turbo_rush_s3.lila` + `.libyte` (old
+  `turbo_rush_sim` untouched) using: textures (`TEX_SET` 0x7E,
+  `MESH_TILE` 0x00; tiles 0..7 = asphalt/lane/car/truck/ramp/grass/
+  metal/traffic, bilinear + ground log2 LOD), soft shadows
+  (`SHADOW_CASTERS` 0xFE, `SHADOW_PCSS` 0xFD, `LIGHT_RADIUS` 0xFC=0.10,
+  8-tap S3 lookup, near 90-unit casters, moving mask), 3D audio
+  (`AUDIO_RESET` 0xF4, `AUDIO_LOAD` 0xF5, `AUDIO_STOP` 0xF7, `AUDIO_GAIN`
+  0xF8, `AUDIO_MIX` 0xF9, `AUDIO_PLAY_AT` 0xFA, `AUDIO_LISTENER` 0xFB;
+  engine hum/boost whoosh/coin chimes/traffic occlusion), and live HUD
+  (`STR_CLEAR` 0xF2, `STR_SET` 0xF0, `STR_INT` 0xF3; `label_str` 0x3FE8 +
+  `label_screen` 0x3FE5 on Tag entities over the 95-glyph font plane).
+- `runtime/src/turbo_boot.zig` S3 path is guarded by `s3Active()` =
+  `softshadow.cart_casters and cart_pcss`; old cart rows, shading and HUD are
+  byte-identical. New runner flags `--s3-off-textures|shadows|hud|audio|all`
+  and `--s3-sabotage-tex|shadow|hud|audio`; `audio.bench_off` skips `d1Mix`
+  for the off-audio timing leg. No new opcode; no wire/spec change; no old
+  gate assertion or golden edited.
+- Root cause / stale legacy gate: running the pre-S3
+  `scripts/test_turbo_rush_mosaic.sh` on the base tree already failed its
+  old hash pin (`0x10C40DB5022A35A5`) because the S1 authorized re-bless
+  moved the old cart hash to `0xBDB1BBBA13ECF0BC` (docs S1 seed hashes
+  `0xAAF9...` also no longer match the shipped binary). The S3 gate was
+  written for the new opt-in cart; old `turbo_rush_sim` is still covered by
+  state/run_diff/wasm gates. One self-inflicted S3 gate failure was an
+  unbound shell `PIN_HASH` (fixed by defining it); first clean S3 run then
+  passed.
+- Pins/facts: seed 7/300f `0x0B6BC0DFAF30037E` (twice), seed 8/300f
+  `0x8C7659DD0472C8BE`; preview `build/turbo/preview.png` 512x384 16,808 B
+  sha256 `1fc45f1d096b4636599546be219d7fff35a37c4bc574ab0650bf1dcd5476a06a`;
+  f150 PPM sha256
+  `ade6e30475afd77f8c3e4b4bb94a55991a88446bc38819c486aae1ba61d8e016`;
+  audio WAV sha256
+  `c602059cc014b36855282ef9b5bc251824f584bda8ae212915e0e4045354c1d9`
+  (88,200 frames, 352,844 B; nonzero 88,199, peak 19,776, stereo delta
+  8,278,691; off-audio hash `991cd2a5...` differs).
+- Gate checks: texture diff 83,245 px (road 40,000) vs off-textures;
+  shadow diff f150 29,792 px (road 23,436), f299 36,805 px (road 22,216),
+  centroid moved 58.0 px; HUD f150 `SPD 137|SCORE 00072|COMBO x2|DIST 00045`
+  vs SRAM (137/72/45, combo 2, coins 3), f299
+  `SPD 098|SCORE 00174|COMBO x2|DIST 00133` vs SRAM (98/174/133, combo 2,
+  coins 3); HUD off diff 498 px bbox (8,8)-(72,56).
+- Sabotage legs: `SABOTAGE s3-textures landed`, `s3-shadows landed`,
+  `s3-hud landed`, `s3-audio landed`; each made its corresponding check
+  exit nonzero (`CORRUPT ... check fails`).
+- Cost (5 batches x 9 interleaved runs, 60 rendered frames, seed 7,
+  `--bench-render --timings --no-audio`; total = BENCH stage=total +
+  turbo total ms/frame): off median 52.5228 ms/frame (batch medians
+  51.3562..53.9438; all-run 47.0936..60.5807, n=23); on median 60.9946
+  ms/frame (batch medians 59.9306..62.5816; all-run 55.6789..67.8580,
+  n=22); added +8.4718 ms/frame.
+- Final gates: cargo test --release 383 lib + 195 bin (578, 0 failed, 2
+  ignored); test_fp_rules PASS; test_state_gate 90/90 + 9/9; freeze_goldens
+  --check 124 files zero drift; render_gate --strict ALL GREEN 26/26;
+  run_diff --all PASS 46 FAIL 0; test_wasm_diff ALL GREEN (31 checks, 21
+  carts, 630 chain samples + movie); build_engine.sh --test 34/34 PASS;
+  test_turbo_rush_mosaic.sh PASS.

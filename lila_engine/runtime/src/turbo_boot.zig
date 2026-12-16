@@ -34,6 +34,8 @@ const gen = @import("turbo_rush_render.zig");
 // glyph5x7) — this module holds no font of its own.
 const eng = @import("engine.zig");
 const ent = @import("entity.zig");
+const softshadow = @import("softshadow.zig");
+const texatlas = @import("texatlas.zig");
 
 pub const BOOT_LINE = "boot: Mosaic modern plane — turbo_rush (3D rows + analytic shading, no discs)";
 
@@ -234,6 +236,22 @@ const SUN = [3]f32{ 0.41, -0.5, 0.74 };
 // 159,210,158; coin 225,217,149; ramp 226,208,96; car bodies; dash) hold only
 // with the flag OFF. That is why the default is off.
 pub var shadows: bool = false;
+
+// ---- Slice S3: opt-in full feature set (cart opcodes shadow_casters+shadow_pcss).
+pub var s3_no_textures: bool = false;
+pub var s3_no_shadows: bool = false;
+pub var s3_no_hud: bool = false;
+pub var s3_sab_tex: bool = false;
+pub var s3_sab_shadow: bool = false;
+pub var s3_sab_hud: bool = false;
+pub var s3_seen: bool = false;
+pub var s3_tex_landed: bool = false;
+pub var s3_shadow_landed: bool = false;
+pub var s3_hud_landed: bool = false;
+pub var s3_tex_samples: u64 = 0;
+pub var s3_tex_tiles: u32 = 0;
+pub var s3_hud_ink: u64 = 0;
+var s3_frame: bool = false;
 /// Q20 diagnostic: the camera this frame's rows were built for.
 pub var sh_cam: [3]f32 = .{ 0.0, 0.0, 0.0 };
 /// The gate's lever: the visibility term is forced to 1 (the map behaves as if
@@ -550,6 +568,10 @@ fn buildShadowMap(nr: u32) void {
         if (r.kind == 4 or r.kind == 6) continue; // ramp, HUD glyph: no cast
         const cc = [3]f32{ r.cx, r.cy, r.cz };
         const rad = rowRadius(r);
+        if (s3_frame) {
+            const ddx = r.cx - sh_cam[0]; const ddy = r.cy - sh_cam[1]; const ddz = r.cz - sh_cam[2];
+            if (ddx * ddx + ddy * ddy + ddz * ddz > 90.0 * 90.0) continue;
+        }
         // a road/grass plane is a RECEIVER, never a caster (it would shadow the
         // whole scene under itself): flat (thin y) and wide is the signature
         if (all_casters) {
@@ -578,6 +600,10 @@ fn buildShadowMap(nr: u32) void {
         if (r.kind == 4 or r.kind == 6) continue;
         const cc = [3]f32{ r.cx, r.cy, r.cz };
         const rad = rowRadius(r);
+        if (s3_frame) {
+            const ddx = r.cx - sh_cam[0]; const ddy = r.cy - sh_cam[1]; const ddz = r.cz - sh_cam[2];
+            if (ddx * ddx + ddy * ddy + ddz * ddz > 90.0 * 90.0) continue;
+        }
         if (all_casters) {
             if (receiverRow(r)) continue;
         } else if (rad > 4.0) continue;
@@ -615,6 +641,32 @@ fn buildShadowMap(nr: u32) void {
 
 /// 4-tap PCF against the map. p is the hit position in the plane's own
 /// (camera-relative) world space. 1 = fully lit, 0 = in shadow.
+fn shadowVisS3(p: [3]f32, radius_raw: i32) f32 {
+    if (!sh_ready) return 1.0;
+    const alpha = @as(f32, @floatFromInt(radius_raw)) / 256.0;
+    const rt = @min(@max(alpha * 40.0, 0.75), 12.0);
+    const u = (shDot(p, sh_u) - sh_min_u) * sh_scale;
+    const v = (shDot(p, sh_v) - sh_min_v) * sh_scale;
+    const pd = shDot(p, sh_axis) - SHADOW_BIAS;
+    const offs = [8][2]f32{
+        .{ 1.0, 0.0 }, .{ -1.0, 0.0 }, .{ 0.0, 1.0 }, .{ 0.0, -1.0 },
+        .{ 0.7071, 0.7071 }, .{ -0.7071, 0.7071 }, .{ 0.7071, -0.7071 }, .{ -0.7071, -0.7071 },
+    };
+    var lit: u32 = 0;
+    for (offs, 0..) |o, k| {
+        const rr = if (k < 4) rt else rt * 0.62;
+        const fx: i32 = @intFromFloat(@floor(u + o[0] * rr));
+        const fy: i32 = @intFromFloat(@floor(v + o[1] * rr));
+        if (fx < 0 or fy < 0 or fx >= @as(i32, @intCast(SHADOW_N)) or fy >= @as(i32, @intCast(SHADOW_N))) {
+            lit += 1;
+            continue;
+        }
+        const idx: usize = @as(usize, @intCast(fy)) * SHADOW_N + @as(usize, @intCast(fx));
+        if (pd <= sh_depth[idx]) lit += 1;
+    }
+    return @as(f32, @floatFromInt(lit)) / 8.0;
+}
+
 fn shadowVis(p: [3]f32) f32 {
     if (corrupt_shadow) return 1.0; // the teeth
     if (!sh_ready) return 1.0;
@@ -1020,6 +1072,22 @@ fn hudSpeed() i32 {
 }
 
 /// The HUD: the frame number and the speed, top left, two lines.
+fn s3Active() bool {
+    return softshadow.cart_casters and softshadow.cart_pcss;
+}
+
+fn s3TileFor(rgba: u32, ground: bool) u8 {
+    if (ground and rgba == 0x4A4F5CFF) return 0;
+    if (rgba == 0xF8F8F0FF or rgba == 0xF6F6EFFF) return 1;
+    if (rgba == 0xFF4B3EFF or rgba == 0xE06050FF or rgba == 0x29364EFF) return 2;
+    if (rgba == 0x2A2E38FF or rgba == 0xE8ECF2FF or rgba == 0x4A5568FF or rgba == 0x8C98A8FF) return 3;
+    if (rgba == 0xFF9F1CFF) return 4;
+    if (ground) return 5;
+    if (rgba == 0x20242EFF or rgba == 0x202020FF) return 6;
+    if (rgba == 0xFF8A3DFF or rgba == 0x4DA8FFFF or rgba == 0xB78BFFFF or rgba == 0x57D9A3FF or rgba == 0xF96BA8FF or rgba == 0xFFD23FFF) return 7;
+    return 255;
+}
+
 fn buildHudRows(nr0: u32) u32 {
     var nr = nr0;
     hud_glyphs = 0;
@@ -1258,6 +1326,11 @@ fn buildRows() u32 {
             rows[nr] = row;
             nr += 1;
         }
+        if (s3_frame) {
+            const tile_sel = s3TileFor(mi.rgba, is_ground);
+            var rk: u32 = nr0;
+            while (rk < nr) : (rk += 1) rows[rk]._reserved[0] = tile_sel;
+        }
         if (dbg_mesh_verts >= 0 and @as(u32, @intCast(dbg_mesh_verts)) == i) {
             dumpMeshVerts(mi, cur_frame);
         }
@@ -1282,7 +1355,7 @@ fn buildRows() u32 {
     // inked glyph, solved by the modern plane's glyph arm.
     const nr_world = nr;
     const t_hud = bclock();
-    nr = buildHudRows(nr);
+    if (!s3_frame) nr = buildHudRows(nr);
     bstage(B_HUD, t_hud);
     hud_rows = nr - nr_world;
     return nr;
@@ -2785,6 +2858,13 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
         const ci0 = dl.meshRawPtr()[0];
         cam_pos = .{ q88(ci0.camx), q88(ci0.camy), q88(ci0.camz) };
     }
+    s3_frame = s3Active();
+    if (s3_frame) {
+        s3_seen = true;
+        sh_cam = cam_pos;
+        all_casters = all_casters or softshadow.allCastersActive();
+        if (!s3_no_shadows and !s3_sab_shadow) shadows = true;
+    }
     if (dump_near) {
         std.debug.print("NEARCAM f={d} cam=({d:.2},{d:.2},{d:.2}) n={d}\n", .{ cur_frame, cam_pos[0], cam_pos[1], cam_pos[2], dl.meshCount() });
     }
@@ -3093,11 +3173,48 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                             const col = bc[l2];
                             // R5: the three divides are table reads of the SAME
                             // division, built once a frame
-                            const alb = if (bench_skip_shade == 8) [3]f32{ 0.5, 0.5, 0.5 } else [3]f32{
+                            var alb = if (bench_skip_shade == 8) [3]f32{ 0.5, 0.5, 0.5 } else [3]f32{
                                 albTab(@truncate(col >> 24)),
                                 albTab(@truncate(col >> 16)),
                                 albTab(@truncate(col >> 8)),
                             };
+                            var vis_use = bv[l2];
+                            const hp = [3]f32{
+                                sh_cam[0] + dirs[l2][0] * bt[l2],
+                                sh_cam[1] + dirs[l2][1] * bt[l2],
+                                sh_cam[2] + dirs[l2][2] * bt[l2],
+                            };
+                            if (s3_frame) {
+                                const tile_sel = rows[bri[l2]]._reserved[0];
+                                if (s3_sab_tex and tile_sel < 8) s3_tex_landed = true;
+                                if (tile_sel < 8 and !s3_no_textures and !s3_sab_tex) {
+                                    const ground_tile = tile_sel == 0 or tile_sel == 1 or tile_sel == 5;
+                                    const uv_scale: f32 = if (ground_tile) 64.0 else 128.0;
+                                    const uq: i64 = @intFromFloat(hp[0] * uv_scale);
+                                    const vcoord: f32 = if (ground_tile) hp[1] else hp[2] + hp[1] * 0.5;
+                                    const vq: i64 = @intFromFloat(vcoord * uv_scale);
+                                    var level: u32 = 0;
+                                    if (ground_tile) {
+                                        const lod = @log2(@max(bt[l2] * 0.06, 1.0));
+                                        level = @intFromFloat(@min(@max(lod, 0.0), 7.0));
+                                    }
+                                    const smp = texatlas.sampleBilinear(@intCast(tile_sel), uq, vq, true, level);
+                                    alb = .{
+                                        albTab(@truncate(smp >> 24)),
+                                        albTab(@truncate(smp >> 16)),
+                                        albTab(@truncate(smp >> 8)),
+                                    };
+                                    s3_tex_samples += 1;
+                                    s3_tex_tiles |= @as(u32, 1) << @intCast(tile_sel);
+                                }
+                                if (s3_no_shadows or s3_sab_shadow or corrupt_shadow) {
+                                    if (s3_sab_shadow) s3_shadow_landed = true;
+                                    vis_use = 1.0;
+                                } else if (shadows and sh_ready) {
+                                    const soft = shadowVisS3(hp, softshadow.cart_radius_raw);
+                                    vis_use = @min(bv[l2], soft);
+                                }
+                            }
                             // the ground carries the blob shadows; bodies with
                             // a big flat AABB are shadow receivers too
                             const is_ground = bn[l2][2] > 0.7 and bt[l2] > 3.0;
@@ -3106,7 +3223,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                                 0 => 0.30, // sphere (coin / light)
                                 else => 0.0,
                             };
-                            const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], dirs[l2], bt[l2], is_ground, shiny, bv[l2]);
+                            const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], dirs[l2], bt[l2], is_ground, shiny, vis_use);
                             if (bench_skip_shade != 3) {
                                 // fog, then bloom, then the tone map and transfer
                                 var f = (bt[l2] - 130.0) / (470.0 - 130.0);
@@ -3240,6 +3357,10 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
         });
     }
     drawHud(w, h, out);
+    if (s3_frame) {
+        if (s3_sab_hud) s3_hud_landed = true;
+        if (!s3_no_hud and !s3_sab_hud) overlayS3Hud(w, h, out);
+    }
     return nr;
 }
 
@@ -3252,6 +3373,27 @@ pub fn rowKind(i: usize) u8 {
 /// The HUD as geometry (the modern plane draws no text): a speed bar at the
 /// bottom left, a coin count as small boxes at the top right, and a thin
 /// border. Screen space, drawn last, outside the state hash.
+fn overlayS3Hud(w: u32, h: u32, out: []u8) void {
+    const tw = @min(eng.ui_px_w, w);
+    const th = @min(eng.ui_px_h, h);
+    var yy: u32 = 0;
+    while (yy < th) : (yy += 1) {
+        var xx: u32 = 0;
+        while (xx < tw) : (xx += 1) {
+            if (eng.ui_text_px[@as(usize, yy) * eng.ui_px_w + xx] != 0) {
+                setPx(w, h, out, xx, yy, 255, 255, 255);
+                if (yy < 96 and xx < 256) s3_hud_ink += 1;
+            }
+        }
+    }
+}
+
+pub fn printS3() void {
+    std.debug.print("S3 features=textures,shadows,audio,hud tex_samples={d} tex_tiles=0x{X} hud_ink={d} shadow_pcss={} light_radius_raw={d} shadow_casters={d}\n", .{
+        s3_tex_samples, s3_tex_tiles, s3_hud_ink, softshadow.cart_pcss, softshadow.cart_radius_raw, shadow_casters,
+    });
+}
+
 fn drawHud(w: u32, h: u32, out: []u8) void {
     const bar_w: u32 = w / 3;
     const bar_h: u32 = @max(6, h / 48);

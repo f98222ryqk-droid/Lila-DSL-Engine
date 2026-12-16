@@ -988,8 +988,10 @@ fn d1VoiceFactor(pan: i32, left: bool) i64 {
 /// Spatial attenuation, pan and occlusion are computed ONCE per active
 /// positional voice per mix block (one d1Mix call = one engine frame's
 /// AUDIO_MIX block), not per sample.
+pub var bench_off: bool = false;
 pub fn d1Mix(frames: i32) void {
     if (frames <= 0) return;
+    if (bench_off) return;
     var n: u32 = @intCast(frames);
     if (d2_frames >= D2_CAP) return;
     if (n > D2_CAP - d2_frames) n = D2_CAP - d2_frames;

@@ -66,6 +66,24 @@ no new opcode and keep the same output, state hashes and snapshots.
   suites / 261 tests and exits 0, with new exact-value suites for physics,
   layout carve, textures, strings, audio and shadows. No state hash or
   golden re-record; car physics unchanged.
+- **v1.0 S3 — turbo_rush full feature cart (2026-12-15).** New opt-in cart
+  `turbo_rush/turbo_rush_s3.lila` + `.libyte` (old `turbo_rush_sim` untouched):
+  textured asphalt/lane/car/truck/ramp/grass/metal/traffic tiles (all 8 S3
+  tiles used), soft 8-tap PCSS shadows on the moving player/traffic/ramps,
+  deterministic 3D audio (engine hum, boost whoosh, coin chimes, passing
+  traffic with occlusion), and live screen-space glyph HUD (speed, score,
+  combo, distance from real cart state). Seed 7/300f state hash
+  `0x0B6BC0DFAF30037E`; seed 8/300f `0x8C7659DD0472C8BE`. Preview
+  `build/turbo/preview.png` 512x384 sha256
+  `1fc45f1d096b4636599546be219d7fff35a37c4bc574ab0650bf1dcd5476a06a`;
+  frame-150 PPM sha256 `ade6e30475afd77f8c3e4b4bb94a55991a88446bc38819c486aae1ba61d8e016`.
+  Gate `scripts/test_turbo_rush_mosaic.sh` PASS (determinism, preview/PPM
+  pin, HUD vs SRAM at f150/f299, audio WAV pin, texture/shadow pixel diffs,
+  four S3 sabotage legs). Cost (5 batches x 9 interleaved runs, 60 rendered
+  frames): off median 52.523 ms/frame (batch medians 51.356..53.944, all-run
+  47.094..60.581), on 60.995 ms/frame (59.931..62.582, all-run
+  55.679..67.858), added **+8.472 ms/frame** for textures+shadows+audio+HUD.
+  No new opcode, no golden or old-gate assertion edited.
 - **Goldens.** State gate 90/90 hashes, 9/9 snapshots, frozen after S1.
   Build note: the state goldens use a `mem_mb=2` runner config; a plain
   default build (`MEM_MB=8`) fails them. `build_engine.sh --test` now runs
