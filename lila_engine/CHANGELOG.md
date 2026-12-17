@@ -6,6 +6,16 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 30): wasm box-fast rows whose eye is above
+  one face with the eye inside the other two slabs use a one-division
+  top-face trace (same strict top-entry math, FAR/limit checks, and
+  full-trace fallback in a 0.001 boundary band). Covers about 74% of
+  box-fast row calls. Final built wasm measured 13.299 -> 13.047 ms in
+  separate processes over 41 pairs (pair-delta -0.257, 29/41 faster).
+  Hull padding, span caching, far-plane hull clipping and dead cone
+  removal were neutral or worse and rejected. Native path unchanged;
+  recheck neutral. FNV and rows unchanged; state hashes, all gates and
+  PPM proofs green.
 - Performance (part 2 slice 29): wasm box rows build the convex hull of
   their projected clipped box points; group bucket construction narrows
   each box row's x span per pixel row from the hull before adding it to

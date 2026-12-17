@@ -7352,3 +7352,40 @@ including all sabotage teeth.
   186030, ident 153443, bucket 7257, bloom 0).
 - Next: wasm ~13.8 ms; box lane trace still largest; test further
   structural box cuts and recheck native when load is quiet.
+
+## 2026-12-17 — Sanad part 2, slice 30: box top-face fast trace
+
+- Kept: wasm box-fast rows identify an axis where the eye is above the
+  top face (clearance > 0.6 > near 0.5) and inside both other slabs,
+  store normalized eye coords and axis, and use a one-division
+  top-face trace: same strict multiply/reciprocal ops for the top entry,
+  same FAR/limit checks, hit point membership on the other two slabs
+  with a 0.001 boundary band falling back to `localBoxTraceScalar`.
+  Covers 3 rows a frame, ~74% of box-fast row calls, ~2.86M lanes over
+  15 frames with 0.27% fallbacks. FNV `0AF8F6D5832CCADD`, rows 863.
+- Final built wasm: separate-process p10 41 pairs old 13.299 ms
+  (p10-p90 13.006-14.828) -> new 13.047 (12.755-15.791), move -0.252,
+  pair-delta -0.257, 29/41 faster (d quartiles -3.971, -0.579, -0.257,
+  +0.015, +3.012). Wasm sha256
+  `0eea0eb559ae6bcc5e5b7536c506d82ffa58a99c390c00cdf26b5faa359dd859`.
+- Trials: first y-up version matched 0 rows (Turbo Rush uses Z up);
+  corrected any-axis top2 -0.094 (14/21); abs membership plus outside
+  axis branch top3 -0.187 (29/41); final top3b -0.257. Rejected: PAD
+  4->2 +0.015 (10/21), 4->1 +0.017 (10/21); count-pass hull span scratch
+  cache pair-delta -0.037 (13/21, move +0.157); far-plane hull clip
+  +0.082 (7/21); dead wasm cone block +0.003 (10/21). Hull span lanes
+  kept 3,782,160 of 3,856,920 (98.06%), so no per-lane hull mask.
+- Native recheck (slice 29 -> slice 30 runner, 13 pairs, 60 frames,
+  start load 0.44 rising to 1.24): native lane path unchanged. Single
+  total 23.8124 -> 22.6748 (move -1.1376, pair-delta -0.7557, 9/13;
+  shade -0.3663 8/13, kernel -0.0688 9/13, shadow -0.0102 9/13), noisy
+  inside spread; multi 7.4485 -> 7.5649 (move +0.1164, pair-delta
+  -0.0081, 7/13; shade +0.0441 6/13, kernel -0.0415 8/13), neutral.
+- Gates: cargo 383 + 195 pass (2 ignored), state 90/90 + 9/9, fp PASS,
+  out_arena PASS, render_gate --strict ALL GREEN, mosaic PASS, regen
+  PASS, wasm_diff ALL GREEN (31 checks, 21 carts, 630 samples + movie),
+  wasm_fresh after commit. PPM base frames 0/30/59 match slice 29;
+  corrupt frame-59 diffs unchanged (shading 67039, blob 42374, shadow
+  186030, ident 153443, bucket 7257, bloom 0).
+- Next: wasm ~13.05 ms; thin rails and remaining box rows; further box
+  or bucket cuts, native recheck when load is quiet.

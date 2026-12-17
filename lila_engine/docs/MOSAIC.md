@@ -1590,3 +1590,36 @@ Native paired recheck (13 pairs, 60 frames, load 0.35 at start rising to
 8/13, neutral in spread); multi 7.5240 -> 7.4118 (move -0.1122,
 pair-delta -0.0882, 7/13, neutral). PPM frames 0/30/59 and all six
 corrupt proof PPMs match slice 28; all gates green.
+
+## Part 2 slice 30 — box top-face fast trace (2026-12-17)
+
+Box-fast identity-rotor rows now look at frame setup for an axis where
+the eye is above the box top face by more than 0.6 world units (above
+the 0.5 near plane) and lies inside both other slabs. The row stores
+that axis and its normalized eye coordinates. The wasm box lane loop
+then computes the top-face entry on that axis with one division, using
+the same strict multiply/reciprocal order as the vertical slab block,
+the same FAR and limit checks, and tests the hit point against the
+other two slabs. A point inside by 0.001 returns the top entry; one
+outside by 0.001 returns miss; the thin boundary band falls back to the
+full scalar slab trace so rounding at the edges stays exact. In Turbo
+Rush this covers the three large road slabs, about 74% of box-fast row
+calls, with 0.27% fallback lanes.
+
+Rejected trials: hull padding 4->2 px and 4->1 px (pair-delta +0.015
+and +0.017, 10/21 each); caching count-pass hull spans in `bucket_rows`
+scratch (-0.037, 13/21, move +0.157); far-plane hull clipping (+0.082,
+7/21); removing the dead wasm cone rsqrt block (+0.003, 10/21). A
+per-lane hull mask was not built because hull-span buckets keep 98.06%
+of lanes (3,782,160 of 3,856,920 over 15 frames). The first top-face
+attempt assumed world Y is up (Turbo Rush uses Z up) and matched 0 rows.
+
+Paired wasm A/B final built (512x384 frame 59): separate-process p10 41
+pairs 13.299 ms (p10-p90 13.006-14.828) -> 13.047 ms (12.755-15.791),
+move -0.252 ms, pair-delta -0.257, 29/41 faster. FNV
+`0AF8F6D5832CCADD` and rows 863 match; state hashes 90/90 + 9/9 pass.
+Native paired recheck (13 pairs, 60 frames, load 0.44 rising to 1.24):
+native lane path unchanged; single 23.8124 -> 22.6748 (pair-delta
+-0.7557, 9/13, noisy inside spread); multi 7.4485 -> 7.5649 (pair-delta
+-0.0081, 7/13, neutral). PPM frames 0/30/59 and all six corrupt proof
+PPMs match slice 29; all gates green.

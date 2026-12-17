@@ -1127,6 +1127,11 @@ var rows: [MAX_ROWS]gen.MqRow = undefined;
 var row_box_nrm: [MAX_ROWS][3]f32 = undefined;
 var row_boxfast: [MAX_ROWS]bool = undefined;
 var row_bnx: [MAX_ROWS]f32 = undefined;
+var row_topfast: [MAX_ROWS]bool = undefined;
+var row_topaxis: [MAX_ROWS]u8 = undefined;
+var row_top_ox: [MAX_ROWS]f32 = undefined;
+var row_top_oy: [MAX_ROWS]f32 = undefined;
+var row_top_oz: [MAX_ROWS]f32 = undefined;
 var row_bny: [MAX_ROWS]f32 = undefined;
 var row_bnz: [MAX_ROWS]f32 = undefined;
 var row_cone_early: [MAX_ROWS]bool = undefined;
@@ -3913,6 +3918,34 @@ inline fn localBoxTraceVec(
     return @select(f32, overlap & (~behind) & (entry | exit), t, NEG_INF);
 }
 
+inline fn localBoxTraceTopFast(
+    kv: f32,
+    ov: f32,
+    ks0: f32,
+    os0: f32,
+    ks1: f32,
+    os1: f32,
+    dv: f32,
+    d0: f32,
+    d1: f32,
+    limit: f32,
+) f32 {
+    @setFloatMode(.strict);
+    const FAR: f32 = gen.MOSAIC_S_FAR;
+    const dd = dv * kv;
+    if (!(dd < 0.0)) return 0.0;
+    const rcp = 1.0 / dd;
+    const tb = (1.0 - ov) * rcp;
+    if (tb > FAR or tb >= limit) return 0.0;
+    const p0 = os0 + (d0 * ks0) * tb;
+    const p1 = os1 + (d1 * ks1) * tb;
+    const m0 = @abs(p0);
+    const m1 = @abs(p1);
+    if (m0 < 0.999 and m1 < 0.999) return tb;
+    if (m0 > 1.001 or m1 > 1.001) return 0.0;
+    return -1.0;
+}
+
 /// Scalar twin of localBoxTraceVec for wasm, where the 8-lane vector spills
 /// on the non-SIMD target. Same strict operations and order per lane.
 inline fn localBoxTraceScalar(
@@ -4298,14 +4331,61 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 const nrm = row_box_nrm[ri];
                 const take_winner = !bench_skip_winner and !corrupt_no_hits;
                 var lane: usize = 0;
-                while (lane < gen.MQ_LANES) : (lane += 1) {
-                    const lim = bt[lane];
-                    const t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane], lim);
-                    if (t0 > 0.0 and take_winner and (t0 < lim or (t0 == lim and ri < bri[lane]))) {
-                        bt[lane] = t0;
-                        bn[lane] = nrm;
-                        bri[lane] = ri;
-                        box_pending[lane] = true;
+                if (row_topfast[ri]) {
+                    const k0 = cl.p0;
+                    const k1 = cl.p1;
+                    const k2 = cl.p2;
+                    const ox = row_top_ox[ri];
+                    const oy = row_top_oy[ri];
+                    const oz = row_top_oz[ri];
+                    const ax = row_topaxis[ri];
+                    if (ax == 2) {
+                        while (lane < gen.MQ_LANES) : (lane += 1) {
+                            const lim = bt[lane];
+                            var t0 = localBoxTraceTopFast(k2, oz, k0, ox, k1, oy, dzs[lane], dxs[lane], dys[lane], lim);
+                            if (t0 < 0.0) t0 = localBoxTraceScalar(k0, k1, k2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane], lim);
+                            if (t0 > 0.0 and take_winner and (t0 < lim or (t0 == lim and ri < bri[lane]))) {
+                                bt[lane] = t0;
+                                bn[lane] = nrm;
+                                bri[lane] = ri;
+                                box_pending[lane] = true;
+                            }
+                        }
+                    } else if (ax == 1) {
+                        while (lane < gen.MQ_LANES) : (lane += 1) {
+                            const lim = bt[lane];
+                            var t0 = localBoxTraceTopFast(k1, oy, k0, ox, k2, oz, dys[lane], dxs[lane], dzs[lane], lim);
+                            if (t0 < 0.0) t0 = localBoxTraceScalar(k0, k1, k2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane], lim);
+                            if (t0 > 0.0 and take_winner and (t0 < lim or (t0 == lim and ri < bri[lane]))) {
+                                bt[lane] = t0;
+                                bn[lane] = nrm;
+                                bri[lane] = ri;
+                                box_pending[lane] = true;
+                            }
+                        }
+                    } else {
+                        while (lane < gen.MQ_LANES) : (lane += 1) {
+                            const lim = bt[lane];
+                            var t0 = localBoxTraceTopFast(k0, ox, k1, oy, k2, oz, dxs[lane], dys[lane], dzs[lane], lim);
+                            if (t0 < 0.0) t0 = localBoxTraceScalar(k0, k1, k2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane], lim);
+                            if (t0 > 0.0 and take_winner and (t0 < lim or (t0 == lim and ri < bri[lane]))) {
+                                bt[lane] = t0;
+                                bn[lane] = nrm;
+                                bri[lane] = ri;
+                                box_pending[lane] = true;
+                            }
+                        }
+                    }
+                } else {
+                    while (lane < gen.MQ_LANES) : (lane += 1) {
+                        const lim = bt[lane];
+                        const t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane], lim);
+                        if (t0 > 0.0 and take_winner and (t0 < lim or (t0 == lim and ri < bri[lane]))) {
+                            bt[lane] = t0;
+                            bn[lane] = nrm;
+                            bri[lane] = ri;
+                            box_pending[lane] = true;
+                        }
                     }
                 }
                 continue;
@@ -5161,6 +5241,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
             const r = &rows[ri_n];
             const is_bf = r.kind == 2 and (r.flags & gen.MQ_FLAG_IDENT_ROTOR) != 0 and r.qx == 0.0 and r.qy == 0.0 and r.qz == 0.0;
             row_boxfast[ri_n] = is_bf;
+            if (comptime is_wasm) row_topfast[ri_n] = false;
             if (is_bf) {
                 row_bnx[ri_n] = cam_pos[0] - r.cx;
                 row_bny[ri_n] = cam_pos[1] - r.cy;
@@ -5171,6 +5252,32 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                 const lx = r.cx - cam_pos[0];
                 const ly = r.cy - cam_pos[1];
                 const lz = r.cz - cam_pos[2];
+                if (comptime is_wasm) {
+                    if (r.p0 > 0.0 and r.p1 > 0.0 and r.p2 > 0.0) {
+                        const ox = row_bnx[ri_n] * r.p0;
+                        const oy = row_bny[ri_n] * r.p1;
+                        const oz = row_bnz[ri_n] * r.p2;
+                        var axis: i32 = -1;
+                        var clear: f32 = 0.0;
+                        if (ox > 1.0 and oy > -1.0 and oy < 1.0 and oz > -1.0 and oz < 1.0) {
+                            axis = 0;
+                            clear = (ox - 1.0) / r.p0;
+                        } else if (oy > 1.0 and ox > -1.0 and ox < 1.0 and oz > -1.0 and oz < 1.0) {
+                            axis = 1;
+                            clear = (oy - 1.0) / r.p1;
+                        } else if (oz > 1.0 and ox > -1.0 and ox < 1.0 and oy > -1.0 and oy < 1.0) {
+                            axis = 2;
+                            clear = (oz - 1.0) / r.p2;
+                        }
+                        if (axis >= 0 and clear > 0.6) {
+                            row_topfast[ri_n] = true;
+                            row_topaxis[ri_n] = @intCast(axis);
+                            row_top_ox[ri_n] = ox;
+                            row_top_oy[ri_n] = oy;
+                            row_top_oz[ri_n] = oz;
+                        }
+                    }
+                }
                 const d2 = lx * lx + ly * ly + lz * lz;
                 if (!(d2 > 0.0) or r.r * r.r >= d2) {
                     row_cone_early[ri_n] = true;

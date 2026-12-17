@@ -2,6 +2,66 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 30 (box top-face fast trace)
+
+- **Kept: vertical top-face fast path for wall-aligned box rows (wasm).**
+  In the per-frame box row setup, each box-fast row looks for an axis
+  where the eye is above the box top face with more than 0.6 world units
+  of clearance (above the 0.5 near plane) and inside both other slabs.
+  For such a row it stores that axis and the eye's normalized local
+  coordinates (`ox/oy/oz`). The wasm box lane loop then calls
+  `localBoxTraceTopFast`: it computes the top entry with the same strict
+  multiply and reciprocal operations as the vertical slab block, applies
+  the same FAR and limit checks, and checks the hit point was inside the
+  other two slabs at the top entry. Inside by 0.001 returns that entry;
+  outside by 0.001 returns 0; the thin boundary band falls back to the
+  full `localBoxTraceScalar`. The top-entry value and the two slab
+  checks are exact, and the fallback keeps boundary rounding identical.
+  FNV `0AF8F6D5832CCADD`, rows 863.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  Separate-process p10, 41 pairs: old 13.299 ms (p10-p90 13.006-14.828)
+  -> new 13.047 ms (12.755-15.791), move -0.252 ms, pair-delta -0.257,
+  **29/41 faster** (d quartiles -3.971, -0.579, -0.257, +0.015,
+  +3.012 ms). Wasm sha256
+  `0eea0eb559ae6bcc5e5b7536c506d82ffa58a99c390c00cdf26b5faa359dd859`.
+  Instrumented count over 15 wasm frames: 3 eligible rows a frame,
+  358,050 fast calls, 2,864,400 fast lanes, 7,770 boundary fallbacks
+  (0.27% of fast lanes); eligible rows cover about 74% of box-fast row
+  calls (23,870 of 32,141 a frame).
+- **Trials and rejected work.** First top-face attempt assumed world Y is
+  up, while Turbo Rush uses world Z up; it matched 0 rows. The corrected
+  any-axis version (top2) gave pair-delta -0.094 (14/21); absolute-value
+  membership checks and moving the axis branch outside the lane loop
+  (top3) reached -0.187 (29/41), then the native-comptime guard version
+  measured -0.257. Rejected neutral or worse: hull padding 4->2 px
+  +0.015 (10/21) and 4->1 px +0.017 (10/21); caching hull spans from the
+  count pass in `bucket_rows` scratch -0.037 (13/21, move +0.157);
+  far-plane hull clipping +0.082 (7/21; few horizon rows and more hull
+  points); removing the dead wasm cone rsqrt block +0.003 (10/21).
+  Lane boundary count (hull span) kept 3,782,160 of 3,856,920 lanes
+  (98.06%), so a per-lane hull mask was not built.
+- **Native paired recheck (slice 29 runner -> slice 30 runner, 13 pairs,
+  60 frames, start load 0.44 rising to 1.24).** Native lane path is
+  unchanged (top-face code is comptime wasm only). Single total 23.8124
+  (p10-p90 21.8652-25.7816) -> 22.6748 (21.4640-24.8720), move -1.1376,
+  pair-delta -0.7557, 9/13 (shade -0.3663 8/13, kernel -0.0688 9/13,
+  shadow -0.0102 9/13), noisy inside the spread. Multi total 7.4485
+  (7.2155-7.9135) -> 7.5649 (6.6696-8.6294), move +0.1164, pair-delta
+  -0.0081, 7/13 (shade +0.0441 6/13, kernel -0.0415 8/13), neutral.
+- **Proof and gates.** cargo 383 + 195 pass (2 ignored), state 90/90 +
+  9/9, fp rules PASS, out_arena PASS, render_gate --strict ALL GREEN,
+  S3 mosaic PASS, regenerate check PASS, wasm_diff ALL GREEN (31
+  checks, 21 carts, 630 samples + movie), wasm_fresh after commit. PPM
+  frames 0, 30, 59 byte-identical to slice 29; corrupt frame-59 byte
+  diffs unchanged: shading 67039, blob 42374, shadow 186030, ident
+  153443, bucket 7257, bloom 0. Mesh arm source, pins and gate text
+  untouched.
+- **Next.** Wasm median is about 13.05 ms per frame in separate
+  processes (p10 about 12.76 ms), down from 13.30 ms. The three large
+  road slabs now use the top-face trace; thin side rails and other box
+  rows remain. Next test structural cuts for the remaining box rows or
+  the bucket build, and recheck native when load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 29 (projected box hull in row buckets)
 
 - **Kept: projected box hull row buckets (wasm).**
