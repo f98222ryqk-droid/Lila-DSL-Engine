@@ -971,3 +971,25 @@ function. Native keeps the vector path. Paired wasm A/B (5 alternating pairs,
 runs: total 19.5182 -> 19.5450 ms (spread 2.684 -> 2.594), shade 9.0133 ->
 8.9901, kernel 4.8132 -> 4.8199, calls unchanged. PPM frame 59 and all six
 corrupt proof PPMs match slice 7; all gates stay green.
+
+
+## Part 2 slice 9 — wasm scalar box fast path + hot inline (2026-12-17)
+
+Wasm ablations on the 47.9 ms frame: removing the fast box arm dropped
+total from 46.3 to 8.7 ms (the arm accounts for 37.5 ms including the hit
+shade it triggers); removing the nonempty shade block dropped it to
+31.9 ms. The identity-rotor box trace/winner path was the largest wasm
+stage. Added a wasm-only scalar fast path (`localBoxTraceScalar`, same
+strict slab operations and order, dead-lane cone test, scalar ray arrays)
+and forced `inline` on `sunDir`, `albTab`, `aces` and `transferByte`.
+Scalar shadow taps (+0.55 ms), unchecked shadow pointers (native +0.80 ms
+pair delta) and raw row pointers (native +1.26 ms) were rejected on
+measurement.
+
+Paired wasm A/B (7 alternating pairs, 512x384 frame 59, Node): 46.085 ms
+(p10-p90 45.462-46.398) -> 41.583 ms (40.839-41.963), move -4.503 ms
+(-9.8%), pair-delta median -4.435, 7/7 faster. FNV `0AF8F6D5832CCADD`
+and rows 863 match. Native single-thread 9 alternating runs: total
+22.4125 -> 22.1709 ms (pair delta -0.240, 6/9), shade 10.4464 -> 10.0825
+(pair delta -0.243, 6/9), kernel 5.4534 -> 5.5720 (noise). PPM frame 59
+and all six corrupt proof PPMs match slice 8; all gates green.

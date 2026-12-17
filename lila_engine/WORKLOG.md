@@ -6670,3 +6670,29 @@ including all sabotage teeth.
   wasm_fresh (after commit) all green.
 - Next: remaining wasm box kernel and winner/shade work (about 47.9 ms
   Node); native single shade 9.0, kernel 4.8 ms.
+
+
+## 2026-12-17 — Sanad part 2, slice 9: wasm scalar box fast path + hot inline
+
+- Wasm ablation profile of the 47.9 ms frame: base 46.3 ms; no fast box
+  arm 8.7 ms (box arm 37.5 ms including hit shade); no nonempty shade
+  31.9 ms (shade ~14.5 ms). Box trace/winner was the largest wasm stage.
+- Kept: wasm-only scalar identity-box fast path (`localBoxTraceScalar`,
+  same strict slabs/order, skips dead lanes via cone test), and `inline`
+  on hot helpers sunDir, albTab, aces, transferByte.
+- Rejected: scalar shadow taps (+0.55 pair delta 0/7); unchecked
+  shadow-depth pointers native +0.80 (3/9) and row pointers +1.26 (2/7).
+- Wasm paired A/B (7 alternating pairs, 512x384 frame 59, Node): old
+  46.085 ms (p10-p90 45.462-46.398) -> new 41.583 ms (40.839-41.963),
+  move -4.503 (-9.8%), pair-delta -4.435, 7/7 faster; FNV
+  `0AF8F6D5832CCADD`, rows 863 both.
+- Native 9 alternating single-thread runs (noisy): total 22.4125 (spread
+  6.764) -> 22.1709 (5.799), pair delta -0.240, 6/9; shade 10.4464 ->
+  10.0825, pair delta -0.243, 6/9; kernel 5.4534 -> 5.5720, pair delta
+  +0.162, 3/9 (noise). Calls unchanged.
+- Proof: PPM frame 59 and six corrupt PPMs byte-identical to slice 8;
+  diffs 0/30/59 shading 2612/3835/67039, blob 74/1689/42374, shadow
+  175557/174261/186030, ident 216918/218258/153443, bucket 7425/7419/7257,
+  bloom 362/366/0. Gates all green including wasm_fresh after commit.
+- Next: more exact scalar box kernel/winner and shade bloom/tone on wasm.
+

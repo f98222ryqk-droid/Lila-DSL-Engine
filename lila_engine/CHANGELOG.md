@@ -6,6 +6,11 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 9): add a wasm-only scalar identity-box fast
+  path with dead-lane cone culling, and inline the hot sun/alb/ACES/transfer
+  helpers. Web wasm `lila_turbo_frame` dropped from 46.085 to 41.583 ms
+  (-4.50 ms, 7/7 pairs, same FNV and rows); native single shade improved
+  modestly (-0.24 ms pair delta, 6/9 runs); all gates and proofs green.
 - Performance (part 2 slice 8): add a wasm-only scalar ACES tone and
   transfer path (native keeps the vector path). Web wasm `lila_turbo_frame`
   dropped from 51.422 to 47.942 ms (-3.48 ms, 5/5 pairs, same FNV and rows);

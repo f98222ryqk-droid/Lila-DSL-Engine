@@ -2,6 +2,51 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 9 (wasm scalar box fast path + hot inline)
+
+- **Wasm profile on the 47.9 ms frame (temporary build ablations).** Base
+  total 46.3 ms. Skipping the fast box arm dropped it to 8.7 ms (box arm
+  37.5 ms, including the hit shade it triggers); skipping the nonempty
+  shade block dropped it to 31.9 ms (shade ~14.5 ms). The box trace and
+  winner path was the largest wasm stage on wasm itself.
+- **Kept: wasm-only scalar box fast path.** Added `localBoxTraceScalar`
+  (same strict slab operations and order) and a wasm-only per-lane loop
+  in the identity-rotor fast box branch. It skips dead lanes with the
+  cone test, uses scalar ray arrays, and keeps the same winner updates.
+  Also marked hot small helpers `inline`: `sunDir`, `albTab`, `aces`,
+  `transferByte`.
+- **Wasm result (paired A/B, 512x384 frame 59, Node, same cart, 7
+  alternating pairs).** Old wasm total **46.085 ms** (median; p10-p90
+  45.462-46.398) -> new **41.583 ms** (p10-p90 40.839-41.963), move
+  **-4.503 ms (-9.8%)**, pair-delta median -4.435, all 7 pairs faster.
+  Output FNV `0AF8F6D5832CCADD`, rows=863, identical. The wasm binary grew
+  to 771899 bytes.
+- **Rejected on measurement.** Wasm scalar shadow taps: +0.55 ms pair
+  delta (0/7 faster), reverted. Unchecked shadow-depth pointers saved
+  nothing native in one run and regressed in a 9-pair run (+0.80 ms pair
+  delta, 3/9 faster), reverted. Raw row pointers in the group loop
+  regressed native (+1.26 ms pair delta, 2/7 faster), reverted.
+- **Native result (9 alternating single-thread runs, 60 frames, seed 7,
+  `--bench-render`, noisy machine).** Total 22.4125 ms (spread 6.764) ->
+  22.1709 ms (spread 5.799), pair delta -0.240, 6/9 faster; shade
+  10.4464 (spread 2.815) -> 10.0825 (spread 2.563), pair delta -0.243,
+  6/9 faster; kernel 5.4534 (spread 1.301) -> 5.5720 (spread 1.580),
+  pair delta +0.162, 3/9 faster (noise). The forced inline helpers gave
+  the small native shade gain; calls unchanged.
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 and all six corrupt proof PPMs are
+  byte-identical to slice 8; diffs at frames 0/30/59 unchanged: shading
+  2612/3835/67039, blob 74/1689/42374, shadow 175557/174261/186030, ident
+  216918/218258/153443, bucket 7425/7419/7257, bloom 362/366/0. Mesh
+  arm, pins and gate text untouched.
+- **Next.** Web wasm is about 41.6 ms per frame in Node. The box arm is
+  still the largest stage; next try more exact scalar work in the box
+  kernel/winner and the shade bloom/tone path on wasm. Native single is
+  around 22 ms on the noisy machine (shade ~10.1, kernel ~5.6).
+
 ## Run 2026-12-17 — Sanad part 2, slice 8 (wasm scalar tone on non-SIMD)
 
 - **Target rejects.** The wasm SIMD build flag gave the largest steady-state

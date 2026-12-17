@@ -1067,7 +1067,7 @@ const Body = struct { cx: f32, cz: f32, rx: f32, rz: f32, y: f32 };
 /// once here, so every caller gets exactly the bits it used to get.
 var sun_dir_cache: [3]f32 = undefined;
 var sun_dir_ready: bool = false;
-fn sunDir() [3]f32 {
+inline fn sunDir() [3]f32 {
     @setFloatMode(.strict);
     if (!sun_dir_ready) {
         const sl = @sqrt(SUN[0] * SUN[0] + SUN[1] * SUN[1] + SUN[2] * SUN[2]);
@@ -1082,7 +1082,7 @@ fn sunDir() [3]f32 {
 /// the divide it replaces.
 var alb_tab: [256]f32 = undefined;
 var alb_tab_ready: bool = false;
-fn albTab(v: u8) f32 {
+inline fn albTab(v: u8) f32 {
     @setFloatMode(.strict);
     if (!alb_tab_ready) {
         var i: usize = 0;
@@ -1984,7 +1984,7 @@ fn meshProbe(
 }
 
 /// ACES, one rational per channel (the tree's fit).
-fn aces(x_in: f32) f32 {
+inline fn aces(x_in: f32) f32 {
     const x = @max(x_in, 0.0);
     const num = x * (2.51 * x + 0.03);
     const den = x * (2.43 * x + 0.59) + 0.14;
@@ -1992,7 +1992,7 @@ fn aces(x_in: f32) f32 {
 }
 
 /// The display transfer: gamma 2.0, then the nearest code (ties up).
-fn transferByte(x: f32) u8 {
+inline fn transferByte(x: f32) u8 {
     const c01 = @min(@max(x, 0.0), 1.0);
     return @intFromFloat(@floor(@sqrt(c01) * 255.0 + 0.5));
 }
@@ -3581,6 +3581,74 @@ inline fn localBoxTraceVec(
     return @select(f32, overlap & (~behind) & (entry | exit), t, NEG_INF);
 }
 
+/// Scalar twin of localBoxTraceVec for wasm, where the 8-lane vector spills
+/// on the non-SIMD target. Same strict operations and order per lane.
+inline fn localBoxTraceScalar(
+    k0: f32,
+    k1: f32,
+    k2: f32,
+    lx: f32,
+    ly: f32,
+    lz: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+) f32 {
+    @setFloatMode(.strict);
+    const NEG_INF = -std.math.inf(f32);
+    const POS_INF = std.math.inf(f32);
+    const NEAR: f32 = gen.MOSAIC_S_NEAR;
+    const FAR: f32 = gen.MOSAIC_S_FAR;
+    var miss = false;
+    var lo = NEG_INF;
+    var hi = POS_INF;
+    {
+        const ox = lx * k0;
+        const d = dx * k0;
+        if (d != 0.0) {
+            const rcp = 1.0 / d;
+            const ta = (-1.0 - ox) * rcp;
+            const tb = (1.0 - ox) * rcp;
+            lo = @max(lo, @min(ta, tb));
+            hi = @min(hi, @max(ta, tb));
+        } else if (!(ox >= -1.0 and ox <= 1.0)) {
+            miss = true;
+        }
+    }
+    {
+        const oy = ly * k1;
+        const d = dy * k1;
+        if (d != 0.0) {
+            const rcp = 1.0 / d;
+            const ta = (-1.0 - oy) * rcp;
+            const tb = (1.0 - oy) * rcp;
+            lo = @max(lo, @min(ta, tb));
+            hi = @min(hi, @max(ta, tb));
+        } else if (!(oy >= -1.0 and oy <= 1.0)) {
+            miss = true;
+        }
+    }
+    {
+        const oz = lz * k2;
+        const d = dz * k2;
+        if (d != 0.0) {
+            const rcp = 1.0 / d;
+            const ta = (-1.0 - oz) * rcp;
+            const tb = (1.0 - oz) * rcp;
+            lo = @max(lo, @min(ta, tb));
+            hi = @min(hi, @max(ta, tb));
+        } else if (!(oz >= -1.0 and oz <= 1.0)) {
+            miss = true;
+        }
+    }
+    const overlap = (lo <= hi) and !miss;
+    const behind = hi <= NEAR;
+    const entry = (!behind) and (lo > NEAR) and (lo <= FAR);
+    const exit = (!behind) and (!entry) and (hi <= FAR);
+    const t = if (lo > NEAR) lo else hi;
+    return if (overlap and !behind and (entry or exit)) t else NEG_INF;
+}
+
 fn prepareColumns(fwd: [3]f32, right: [3]f32, tan_hw: f32, w: u32) void {
     col_pre_full = false;
     if (w > MAX_COL_PRE) return;
@@ -3833,6 +3901,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     var bcur: u32 = bucket_start[gidx];
     const bendx: u32 = bucket_start[gidx + 1];
     var cone_inv_r: BoxVF8 = undefined;
+    var cone_inv_ra: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
     var cone_inv_r_ok: bool = false;
     while (acur < n_always or bcur < bendx) {
         var ri: u32 = undefined;
@@ -3879,7 +3948,41 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             const nz = cam[2] - cl.cz;
             if (!cone_inv_r_ok) {
                 cone_inv_r = gen.mqFastRsqrtFma(dxv * dxv + dyv * dyv + dzv * dzv);
+                cone_inv_ra = cone_inv_r;
                 cone_inv_r_ok = true;
+            }
+            if (comptime builtin.cpu.arch.isWasm()) {
+                const cearly = row_cone_early[ri];
+                const clx = row_cone_lx[ri];
+                const cly = row_cone_ly[ri];
+                const clz = row_cone_lz[ri];
+                const cinv = row_cone_invd[ri];
+                const ccost = row_cone_cost[ri];
+                const nrm = row_box_nrm[ri];
+                const token: u32 = @as(u32, cl.token);
+                const take_winner = !bench_skip_winner and !corrupt_no_hits;
+                var any_hit = false;
+                var lane: usize = 0;
+                while (lane < gen.MQ_LANES) : (lane += 1) {
+                    if (!cearly) {
+                        const cos_phi = ((dxs[lane] * clx + dys[lane] * cly) + dzs[lane] * clz) * cinv * cone_inv_ra[lane];
+                        if (!(cos_phi >= ccost)) continue;
+                    }
+                    const t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane]);
+                    if (!(t0 > gen.MQ_MISS)) continue;
+                    if (take_winner and t0 > 0.0 and t0 < bt[lane]) {
+                        bt[lane] = t0;
+                        bid[lane] = token;
+                        bn[lane] = nrm;
+                        bc[lane] = cl.rgba;
+                        bk[lane] = kk;
+                        bri[lane] = ri;
+                        box_pending[lane] = true;
+                        any_hit = true;
+                    }
+                }
+                if (take_winner and !any_hit) continue;
+                continue;
             }
             const alive = localConeAliveFast(ri, dxv, dyv, dzv, cone_inv_r);
             if (!@reduce(.Or, alive)) continue;
