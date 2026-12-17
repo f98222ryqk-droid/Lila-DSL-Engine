@@ -2,6 +2,59 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 21 (lane shading and soft shadow cuts)
+
+- **Kept: four exact cuts in the lane shading loop and soft shadow
+  query.** (1) Lazy albedo: compute the row-colour albedo only after the
+  texture path, so textured hit pixels skip three `albTab` lookups and
+  their table loads. (2) Soft shadow interior path on wasm: convert the
+  unique x/y tap coordinates once (5 x and 5 y instead of 8 x and 8 y)
+  and reuse the row offsets for the eight depth loads. (3) Texture fast
+  blend for `sampleBilinearRepeatFastRGB`: unroll the three colour
+  channels and drop the redundant `@min(val, 255)` (val is at most 255
+  by construction); the generic and mesh sampling paths keep their old
+  blend. (4) Shadow visibility returns and the wasm box shadow query use
+  `* 0.25` and `* 0.125` instead of `/ 4.0` and `/ 8.0` for the 0..8 lit
+  counts, which is exact power-of-two scaling. FNV
+  `0AF8F6D5832CCADD`, rows 863; state 90/90 + 9/9 pass, so output is
+  bit-identical.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  Separate-process p10, 21 pairs: old 29.565 ms (p10-p90
+  27.007-32.774) -> new 27.661 ms (26.665-30.247), move -1.904 ms,
+  pair-delta -0.934, **14/21 faster**. Separate-process p10, 41 pairs:
+  old 27.635 (27.006-29.043) -> new 27.102 (26.584-28.400), move -0.533,
+  pair-delta -0.402, **27/41 faster**. In-process 101 pairs (very noisy
+  load): old 36.411 (27.649-46.520) -> new 35.160 (26.948-46.309), move
+  -1.251, pair-delta -0.222, 51/101.
+- **Rejected experiments.** Precompute row slab bounds/offsets `preab`:
+  in-process -2.037 (75/101) but process p10 41 pairs +0.222 pair-delta
+  (15/41 faster), reject. Mark rows beyond FAR dead `fardead`: +0.644
+  (32/101). Per-call lane range from the row screen box `lanebounds`:
+  in-process -0.568, process 21 pairs +0.819 (5/21), reject. Precompute
+  lane ranges in row setup `rowcols`: process +0.207 (7/21). Scalar ray
+  setup for wasm `scalar_rays`: +2.123 (18/101). Compact the box winner
+  loop `comp`: +0.170 (43/101). Guard wasm cone rsqrt `nocone`: +0.239.
+  Drop `lo > FAR` `nofar`: +1.337. Precomputed inverse directions
+  `invdir`: same frame-59 FNV but process +0.545 pair-delta (5/21).
+  `fastconst` removing sunDir/albTab ready branches: -0.114 (55/101),
+  neutral. `texunroll` +0.327 (44/101); `texuv` -0.225 (51/101).
+- **Native paired once (slice 20 runner -> slice 21 runner, 13 pairs,
+  60 frames).** Single total 21.7594 (20.9550-24.4487) -> 21.7138
+  (20.8335-24.1758), move -0.0456, pair-delta +0.3547, 6/13; multi
+  total 7.8108 (6.9225-9.5346) -> 7.7777 (7.0926-8.0549), move -0.0331,
+  pair-delta -0.2421, 7/13. Native is neutral within load noise.
+- **Proof and gates.** cargo 578 pass 2 ignored, state 90/90 + 9/9, fp
+  rules PASS, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 byte-identical to slice 20; corrupt
+  diffs shading 67039, blob 42374, shadow 186030, ident 153443, bucket
+  7257, bloom 0. Mesh arm source, pins and gate text untouched.
+- **Next.** Web wasm is about 27.1 ms per frame in Node (process median).
+  The box trace is still the largest part and the lane shading loop is
+  now lower. Next test the remaining ground blob shading and texture
+  coordinate work, and box trace setup; recheck native when load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 20 (signed slab branch in wasm box trace)
 
 - **Kept: sign-branch slab test in `localBoxTraceScalar` on wasm.** Each

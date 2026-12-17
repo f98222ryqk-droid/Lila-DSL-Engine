@@ -396,6 +396,20 @@ inline fn blendRepeat4Raw(p00: u32, p10: u32, p01: u32, p11: u32, fx: u32, fy: u
 inline fn blendRepeat3Raw(p00: u32, p10: u32, p01: u32, p11: u32, fx: u32, fy: u32, w0: u32) u32 {
     return blendRawScalar(p00, p10, p01, p11, fx, fy, w0, false);
 }
+inline fn blendRepeat3FastRaw(p00: u32, p10: u32, p01: u32, p11: u32, fx: u32, fy: u32, w0: u32) u32 {
+    var out: u32 = 0;
+    inline for ([3]u5{ 16, 8, 0 }) |shift| {
+        const c00: u32 = (p00 >> shift) & 0xFF;
+        const c10: u32 = (p10 >> shift) & 0xFF;
+        const c01: u32 = (p01 >> shift) & 0xFF;
+        const c11: u32 = (p11 >> shift) & 0xFF;
+        const top: u32 = (c00 * w0 + c10 * fx + 32768) >> 16;
+        const bot: u32 = (c01 * w0 + c11 * fx + 32768) >> 16;
+        const val: u32 = (top * (65536 - fy) + bot * fy + 32768) >> 16;
+        out = (out << 8) | val;
+    }
+    return @byteSwap(out);
+}
 
 pub inline fn sampleBilinearRepeat(tile: u32, u_q: i64, v_q: i64, level_in: u32) u32 {
     return sampleBilinearRepeatImpl(tile, u_q, v_q, level_in, true, false);
@@ -446,6 +460,7 @@ inline fn sampleBilinearRepeatImpl(tile: u32, u_q: i64, v_q: i64, level_in: u32,
     const p01: u32 = @as(*align(1) const u32, @ptrCast(p + o01)).*;
     const p11: u32 = @as(*align(1) const u32, @ptrCast(p + o11)).*;
     if (with_alpha) return blendRepeat4Raw(p00, p10, p01, p11, fx, fy, w0);
+    if (fast) return blendRepeat3FastRaw(p00, p10, p01, p11, fx, fy, w0);
     return blendRepeat3Raw(p00, p10, p01, p11, fx, fy, w0);
 }
 

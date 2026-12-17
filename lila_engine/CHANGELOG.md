@@ -6,6 +6,13 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 21): lane shading and soft shadow cuts.
+  Lazy albedo, unique tap-coordinate conversions in the wasm soft shadow
+  query, unrolled fast texture blend, and exact power-of-two visibility
+  scaling. Final built wasm measured 27.635 -> 27.102 ms in separate
+  processes over 41 pairs (pair-delta -0.402, 27/41; 21-pair run -0.934,
+  14/21); same FNV and rows; state hashes pass; all gates and proofs
+  green.
 - Performance (part 2 slice 20): sign-branch slab test in the wasm box
   trace. Final built wasm measured 31.670 -> 25.834 ms in-process
   (pair-delta -6.025, 200/201) and 32.917 -> 26.092 ms in separate

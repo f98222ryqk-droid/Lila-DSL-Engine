@@ -615,7 +615,7 @@ inline fn localKernelShadowVis(px: f32, py: f32, pz: f32) f32 {
             }
         }
     }
-    return @as(f32, @floatFromInt(lit)) / 4.0;
+    return @as(f32, @floatFromInt(lit)) * 0.25;
 }
 
 inline fn localFastRsqrt1(x: f32) f32 {
@@ -973,16 +973,34 @@ inline fn shadowVisS3(p: [3]f32) f32 {
         const ux0 = u - diag;
         const vy1 = v + diag;
         const vy0 = v - diag;
-        const xs = [8]f32{ upx, umx, u, u, ux1, ux0, ux1, ux0 };
-        const ys = [8]f32{ v, v, upy, umy, vy1, vy1, vy0, vy0 };
         if (umx >= 0.0 and upx < sn and umy >= 0.0 and upy < sn) {
-            inline for (0..8) |k| {
-                const ix: i32 = @intFromFloat(xs[k]);
-                const iy: i32 = @intFromFloat(ys[k]);
-                const idx: usize = @intCast(iy * SHADOW_N + ix);
-                lit += @intFromBool(pd <= sh_depth[idx]);
-            }
+            const sN: i32 = SHADOW_N;
+            const i_upx: i32 = @intFromFloat(upx);
+            const i_umx: i32 = @intFromFloat(umx);
+            const i_u: i32 = @intFromFloat(u);
+            const i_v: i32 = @intFromFloat(v);
+            const i_upy: i32 = @intFromFloat(upy);
+            const i_umy: i32 = @intFromFloat(umy);
+            const i_ux1: i32 = @intFromFloat(ux1);
+            const i_ux0: i32 = @intFromFloat(ux0);
+            const i_vy1: i32 = @intFromFloat(vy1);
+            const i_vy0: i32 = @intFromFloat(vy0);
+            const rv: i32 = i_v * sN;
+            const rvy1: i32 = i_vy1 * sN;
+            const rvy0: i32 = i_vy0 * sN;
+            const rupy: i32 = i_upy * sN;
+            const rumy: i32 = i_umy * sN;
+            lit += @intFromBool(pd <= sh_depth[@intCast(rv + i_upx)]);
+            lit += @intFromBool(pd <= sh_depth[@intCast(rv + i_umx)]);
+            lit += @intFromBool(pd <= sh_depth[@intCast(rupy + i_u)]);
+            lit += @intFromBool(pd <= sh_depth[@intCast(rumy + i_u)]);
+            lit += @intFromBool(pd <= sh_depth[@intCast(rvy1 + i_ux1)]);
+            lit += @intFromBool(pd <= sh_depth[@intCast(rvy1 + i_ux0)]);
+            lit += @intFromBool(pd <= sh_depth[@intCast(rvy0 + i_ux1)]);
+            lit += @intFromBool(pd <= sh_depth[@intCast(rvy0 + i_ux0)]);
         } else {
+            const xs = [8]f32{ upx, umx, u, u, ux1, ux0, ux1, ux0 };
+            const ys = [8]f32{ v, v, upy, umy, vy1, vy1, vy0, vy0 };
             inline for (0..8) |kk| {
                 const ix: i32 = @intFromFloat(@floor(xs[kk]));
                 const iy: i32 = @intFromFloat(@floor(ys[kk]));
@@ -1044,7 +1062,7 @@ inline fn shadowVisS3(p: [3]f32) f32 {
             _ = offs;
         }
     }
-    return @as(f32, @floatFromInt(lit)) / 8.0;
+    return @as(f32, @floatFromInt(lit)) * 0.125;
 }
 
 fn shadowVis(p: [3]f32) f32 {
@@ -1071,7 +1089,7 @@ fn shadowVis(p: [3]f32) f32 {
             if (pd <= sh_depth[idx]) lit += 1;
         }
     }
-    return @as(f32, @floatFromInt(lit)) / 4.0;
+    return @as(f32, @floatFromInt(lit)) * 0.25;
 }
 const SKY = [3]f32{ 0.62, 0.86, 0.97 };
 
@@ -4115,7 +4133,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                         if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 1]))) lit += 1;
                         if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 256]))) lit += 1;
                         if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 257]))) lit += 1;
-                        bv[l2] = @as(f32, @floatFromInt(lit)) / 4.0;
+                        bv[l2] = @as(f32, @floatFromInt(lit)) * 0.25;
                     } else if (!(uu >= 0.0) or !(uu < 256.0) or !(vv >= 0.0) or !(vv < 256.0)) {
                         bv[l2] = 1.0;
                     } else {
@@ -4169,7 +4187,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                     if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 1]))) lit += 1;
                     if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 256]))) lit += 1;
                     if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 257]))) lit += 1;
-                    bv[l2] = @as(f32, @floatFromInt(lit)) / 4.0;
+                    bv[l2] = @as(f32, @floatFromInt(lit)) * 0.25;
                 } else if (!(uu >= 0.0) or !(uu < 256.0) or !(vv >= 0.0) or !(vv < 256.0)) {
                     bv[l2] = 1.0;
                 } else {
@@ -4321,13 +4339,8 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             }
             const row_hit = &rows[bri[l2]];
             const col = row_hit.rgba;
-            // R5: the three divides are table reads of the SAME
-            // division, built once a frame
-            var alb = if (bench_skip_shade == 8) [3]f32{ 0.5, 0.5, 0.5 } else [3]f32{
-                albTab(@truncate(col >> 24)),
-                albTab(@truncate(col >> 16)),
-                albTab(@truncate(col >> 8)),
-            };
+            var alb: [3]f32 = undefined;
+            var alb_set = false;
             const vdir = [3]f32{ dxs[l2], dys[l2], dzs[l2] };
             var vis_use = bv[l2];
             const hp = [3]f32{
@@ -4362,6 +4375,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                         albTab(@truncate(smp >> 16)),
                         albTab(@truncate(smp >> 8)),
                     };
+                    alb_set = true;
                     ctx.s3_tex_samples += 1;
                     ctx.s3_tex_tiles |= @as(u32, 1) << @intCast(tile_sel);
                 }
@@ -4376,6 +4390,13 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                         vis_use = @min(bv[l2], soft);
                     }
                 }
+            }
+            if (!alb_set) {
+                alb = if (bench_skip_shade == 8) [3]f32{ 0.5, 0.5, 0.5 } else [3]f32{
+                    albTab(@truncate(col >> 24)),
+                    albTab(@truncate(col >> 16)),
+                    albTab(@truncate(col >> 8)),
+                };
             }
             // the ground carries the blob shadows; bodies with
             // a big flat AABB are shadow receivers too

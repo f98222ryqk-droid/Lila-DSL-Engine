@@ -7020,3 +7020,32 @@ including all sabotage teeth.
   all green including wasm_fresh after commit.
 - Next: lane shading loop (soft shadow query, texture sample, ground
   blob), then remaining box trace work.
+
+## 2026-12-17 — Sanad part 2, slice 21: lane shading and soft shadow cuts
+
+- Kept: lazy albedo (skip row-colour table lookups when texture
+  overwrites it); soft shadow interior on wasm converts 5 x and 5 y tap
+  coords once and reuses row offsets for 8 depth loads; fast texture
+  blend unrolls 3 channels and drops redundant @min(val,255) (fast path
+  only); shadow visibility and wasm box shadow query use *0.25 / *0.125
+  instead of /4.0 /8.0. FNV `0AF8F6D5832CCADD`, rows 863; state hashes
+  90/90 + 9/9 pass.
+- Rejected: preab -2.037 in-process but process 41 +0.222 (15/41);
+  fardead +0.644 (32/101); lanebounds process 21 +0.819 (5/21); rowcols
+  process +0.207 (7/21); scalar_rays +2.123 (18/101); comp +0.170
+  (43/101); nocone +0.239; nofar +1.337; invdir process +0.545 (5/21);
+  fastconst -0.114 (55/101) neutral; texunroll +0.327 (44/101); texuv
+  -0.225 (51/101).
+- Wasm final built (512x384 frame 59): process p10 21 pairs old 29.565
+  (p10-p90 27.007-32.774) -> new 27.661 (26.665-30.247), move -1.904,
+  pair-delta -0.934, 14/21 faster. Process p10 41 pairs old 27.635
+  (27.006-29.043) -> new 27.102 (26.584-28.400), move -0.533, pair-delta
+  -0.402, 27/41 faster. In-process 101 (very noisy): 36.411 -> 35.160,
+  pair-delta -0.222, 51/101.
+- Native paired once (13 pairs, 60 frames): single total 21.7594 ->
+  21.7138 (-0.0456, pair-delta +0.3547, 6/13); multi total 7.8108 ->
+  7.7777 (-0.0331, pair-delta -0.2421, 7/13). Neutral in noise.
+- Proof: PPM frame 59 identical to slice 20; corrupt diffs shading 67039,
+  blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0. Gates
+  all green including wasm_fresh after commit.
+- Next: ground blob shading, texture coordinate work, box trace setup.

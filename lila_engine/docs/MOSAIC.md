@@ -1277,3 +1277,34 @@ single total 22.4173 -> 22.1568 (-0.2605, pair-delta -0.2342, 8/13);
 multi total 6.4943 -> 6.5018 (+0.0075, pair-delta +0.0554, 5/13) —
 neutral within load noise. PPM frame 59 and all six corrupt proof PPMs
 match slice 19; all gates green.
+
+## Part 2 slice 21 — lane shading and soft shadow cuts (2026-12-17)
+
+Four exact reductions kept. Lazy albedo computes the row-colour albedo
+only when the texture path does not overwrite it. The wasm soft shadow
+interior path converts the 5 unique x and 5 unique y tap coordinates
+once and reuses row offsets for the eight depth loads. The fast texture
+blend for `sampleBilinearRepeatFastRGB` unrolls the three colour
+channels and drops the redundant `@min(val, 255)` (the value is at most
+255 by construction); generic and mesh sampling paths keep their old
+blend. Shadow visibility returns and the wasm box shadow query use
+`* 0.25` / `* 0.125` for the 0..8 lit counts instead of `/ 4.0` /
+`/ 8.0` (exact power-of-two scaling).
+
+Rejected: `preab` (in-process -2.037 but process 41 +0.222, 15/41);
+`fardead` +0.644; `lanebounds` process 21 +0.819 (5/21); `rowcols`
+process +0.207 (7/21); `scalar_rays` +2.123; `comp` +0.170; `nocone`
++0.239; `nofar` +1.337; `invdir` process +0.545 (5/21); `fastconst`
+neutral; `texunroll` +0.327; `texuv` -0.225.
+
+Paired wasm A/B final built (512x384 frame 59): separate-process p10
+21 pairs 29.565 ms (p10-p90 27.007-32.774) -> 27.661 ms (26.665-30.247),
+move -1.904 ms, pair-delta -0.934, 14/21 faster; 41 pairs 27.635 ms
+(27.006-29.043) -> 27.102 ms (26.584-28.400), move -0.533 ms, pair-delta
+-0.402, 27/41 faster. In-process 101 pairs under noisy load 36.411 ->
+35.160 ms, pair-delta -0.222, 51/101. FNV `0AF8F6D5832CCADD` and rows
+863 match; state hashes 90/90 + 9/9 pass. Native paired once (13 pairs,
+60 frames): single total 21.7594 -> 21.7138 (-0.0456, pair-delta
++0.3547, 6/13); multi total 7.8108 -> 7.7777 (-0.0331, pair-delta
+-0.2421, 7/13) — neutral within load noise. PPM frame 59 and all six
+corrupt proof PPMs match slice 20; all gates green.
