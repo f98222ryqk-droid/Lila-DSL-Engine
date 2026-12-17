@@ -373,40 +373,32 @@ pub fn sampleBilinear(tile: u32, u_q: i64, v_q: i64, repeat: bool, level_in: u32
 /// and same integer blend as sampleBilinear(tile, u_q, v_q, true, level),
 /// with 32-bit math and one atlas pointer instead of four optional reads.
 // The atlas is stored R,G,B,A in memory; a little-endian u32 load has R in
-// its low byte. The weights are multiples of 256, so dividing them out makes
-// the whole blend fit in u16 lanes: c*w sums to at most 255*256 = 65280,
-// plus 128 is still below 65536. Blend raw words with 4-lane u16 math and
-// swap once on the result instead of swapping all four inputs.
-const V4u16 = @Vector(4, u16);
-inline fn rawBytes4(p: u32) V4u16 {
-    return .{ @truncate(p & 0xFF), @truncate((p >> 8) & 0xFF), @truncate((p >> 16) & 0xFF), @truncate(p >> 24) };
+// its low byte. Blend raw words and swap once on the result instead of
+// swapping all four inputs.
+inline fn blendRawScalar(p00: u32, p10: u32, p01: u32, p11: u32, fx: u32, fy: u32, w0: u32, comptime with_alpha: bool) u32 {
+    var out: u32 = 0;
+    const shifts: [4]u5 = if (with_alpha) .{ 24, 16, 8, 0 } else .{ 16, 8, 0, 0 };
+    const n: usize = if (with_alpha) 4 else 3;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        const shift = shifts[i];
+        const c00: u32 = (p00 >> shift) & 0xFF;
+        const c10: u32 = (p10 >> shift) & 0xFF;
+        const c01: u32 = (p01 >> shift) & 0xFF;
+        const c11: u32 = (p11 >> shift) & 0xFF;
+        const top: u32 = (c00 * w0 + c10 * fx + 32768) >> 16;
+        const bot: u32 = (c01 * w0 + c11 * fx + 32768) >> 16;
+        const val: u32 = (top * (65536 - fy) + bot * fy + 32768) >> 16;
+        out = (out << 8) | @min(val, 255);
+    }
+    return @byteSwap(out);
 }
-inline fn blendRawVec(p00: u32, p10: u32, p01: u32, p11: u32, fx: u32, fy: u32, w0: u32, comptime with_alpha: bool) u32 {
-    const w8: u16 = @intCast(w0 >> 8);
-    const fx8: u16 = @intCast(fx >> 8);
-    const fy8: u16 = @intCast(fy >> 8);
-    const v00 = rawBytes4(p00);
-    const v10 = rawBytes4(p10);
-    const v01 = rawBytes4(p01);
-    const v11 = rawBytes4(p11);
-    const sh8: @Vector(4, u4) = @splat(8);
-    const top = (v00 * @as(V4u16, @splat(w8)) + v10 * @as(V4u16, @splat(fx8)) + @as(V4u16, @splat(128))) >> sh8;
-    const bot = (v01 * @as(V4u16, @splat(w8)) + v11 * @as(V4u16, @splat(fx8)) + @as(V4u16, @splat(128))) >> sh8;
-    const wy: u16 = 256 - fy8;
-    const val = (top * @as(V4u16, @splat(wy)) + bot * @as(V4u16, @splat(fy8)) + @as(V4u16, @splat(128))) >> sh8;
-    const r: u32 = val[0];
-    const g: u32 = val[1];
-    const b: u32 = val[2];
-    const a: u32 = if (with_alpha) val[3] else 0;
-    return @byteSwap(r | (g << 8) | (b << 16) | (a << 24));
-}
-
 inline fn blendRepeat4Raw(p00: u32, p10: u32, p01: u32, p11: u32, fx: u32, fy: u32, w0: u32) u32 {
-    return blendRawVec(p00, p10, p01, p11, fx, fy, w0, true);
+    return blendRawScalar(p00, p10, p01, p11, fx, fy, w0, true);
 }
 
 inline fn blendRepeat3Raw(p00: u32, p10: u32, p01: u32, p11: u32, fx: u32, fy: u32, w0: u32) u32 {
-    return blendRawVec(p00, p10, p01, p11, fx, fy, w0, false);
+    return blendRawScalar(p00, p10, p01, p11, fx, fy, w0, false);
 }
 
 pub inline fn sampleBilinearRepeat(tile: u32, u_q: i64, v_q: i64, level_in: u32) u32 {
