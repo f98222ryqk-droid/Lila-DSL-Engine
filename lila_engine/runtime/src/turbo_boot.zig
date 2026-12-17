@@ -2353,11 +2353,16 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
                 corrupt_r5_printed = true;
             }
             const m = gen.mqRotorMatrix(r.qx, r.qy, r.qz, r.qw);
-            var cu0: f32 = 1e30;
-            var cu1: f32 = -1e30;
-            var cv0: f32 = 1e30;
-            var cv1: f32 = -1e30;
-            var ok = true;
+            // The kernel discards every hit at t <= MOSAIC_S_NEAR, and a screen
+            // ray's dot with fwd is at least 1/sqrt(1+tan_hw^2+tan_hh^2).
+            // Any point that can paint therefore has cf > this clip plane.
+            // Clip the box to cf >= clip and project the clipped polytope.
+            const min_dot = 1.0 / @sqrt(1.0 + tan_hw * tan_hw + tan_hh * tan_hh);
+            const cf_clip = gen.MOSAIC_S_NEAR * min_dot * 0.5;
+            var cfs: [8]f32 = undefined;
+            var crs: [8]f32 = undefined;
+            var cus: [8]f32 = undefined;
+            var max_cf: f32 = -1e30;
             var ci: u32 = 0;
             while (ci < 8) : (ci += 1) {
                 const sx: f32 = if ((ci & 1) != 0) 1.0 else -1.0;
@@ -2372,29 +2377,65 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
                 const qy2 = dy + wy;
                 const qz2 = dz + wz;
                 const cf = qx2 * fwd[0] + qy2 * fwd[1] + qz2 * fwd[2];
-                if (!(cf > 0.0)) {
+                cfs[ci] = cf;
+                crs[ci] = qx2 * right[0] + qy2 * right[1] + qz2 * right[2];
+                cus[ci] = qx2 * up[0] + qy2 * up[1] + qz2 * up[2];
+                max_cf = @max(max_cf, cf);
+            }
+            if (!(max_cf > cf_clip)) {
+                // no point of the box is in front of the near clip plane
+                row_dead[i] = true;
+                if (bench_on) bench_dead_behind += 1;
+                continue;
+            }
+            var cu0: f32 = 1e30;
+            var cu1: f32 = -1e30;
+            var cv0: f32 = 1e30;
+            var cv1: f32 = -1e30;
+            var ok = true;
+            ci = 0;
+            while (ci < 8) : (ci += 1) {
+                if (cfs[ci] >= cf_clip) {
+                    const tu = crs[ci] / cfs[ci];
+                    const tv = cus[ci] / cfs[ci];
+                    cu0 = @min(cu0, tu);
+                    cu1 = @max(cu1, tu);
+                    cv0 = @min(cv0, tv);
+                    cv1 = @max(cv1, tv);
+                }
+            }
+            const edges = [12][2]u3{
+                .{ 0, 1 }, .{ 2, 3 }, .{ 4, 5 }, .{ 6, 7 },
+                .{ 0, 2 }, .{ 1, 3 }, .{ 4, 6 }, .{ 5, 7 },
+                .{ 0, 4 }, .{ 1, 5 }, .{ 2, 6 }, .{ 3, 7 },
+            };
+            for (edges) |e| {
+                const a = e[0];
+                const b = e[1];
+                const fa = cfs[a] - cf_clip;
+                const fb = cfs[b] - cf_clip;
+                if ((fa >= 0.0) == (fb >= 0.0)) continue;
+                const t = fa / (fa - fb);
+                const cf = cf_clip;
+                const cr = crs[a] + (crs[b] - crs[a]) * t;
+                const cu = cus[a] + (cus[b] - cus[a]) * t;
+                const tu = cr / cf;
+                const tv = cu / cf;
+                if (!(tu == tu) or !(tv == tv)) {
                     ok = false;
                     break;
                 }
-                const cr = qx2 * right[0] + qy2 * right[1] + qz2 * right[2];
-                const cu = qx2 * up[0] + qy2 * up[1] + qz2 * up[2];
-                const tu = cr / cf;
-                const tv = cu / cf;
                 cu0 = @min(cu0, tu);
                 cu1 = @max(cu1, tu);
                 cv0 = @min(cv0, tv);
                 cv1 = @max(cv1, tv);
             }
-            if (ok and cu1 >= cu0 and cv1 >= cv0) {
+            if (ok and cu1 >= cu0 and cv1 >= cv0 and cu0 > -1e30 and cu1 < 1e30 and cv0 > -1e30 and cv1 < 1e30) {
                 uxu0 = cu0;
                 uxu1 = cu1;
                 uyu0 = cv0;
                 uyu1 = cv1;
                 exact_box = true;
-            }
-            if (ok and !exact_box) {
-                // a non-finite corner (a huge extent): fall back
-                exact_box = false;
             }
         }
         if (!exact_box) {

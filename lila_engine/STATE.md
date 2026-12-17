@@ -2,6 +2,37 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 2 (box near-plane cull)
+
+- **Target.** After slice 1, 15 box rows failed the near-plane sphere guard
+  and went into `always_rows`, so every group called them: 376k box kernel
+  calls/frame and 10.06 ms kernel stage. Nine of those 15 boxes were wholly
+  behind the eye; six crossed the near plane.
+- **Change.** `buildRowScreen` now clips every positive-extent box to the
+  kernel's valid depth plane (`cf >= 0.5 * NEAR * min ray dot fwd`) in
+  camera space, projects the clipped box corners and edge crossings, and
+  marks a box with no front vertex dead. Boxes with all corners in front keep
+  the same exact bounds; partially-front boxes get exact clipped bounds. The
+  existing `--corrupt-exact-box`, `--corrupt-cull`, `--corrupt-bucket`, and
+  `--corrupt-ident-rotor` levers still move pixels.
+- **Result (same 5-run command).** Total median **12.3659 ms/frame**
+  (12.3124..14.9457; spread 2.63 ms), down **7.86 ms (−38.9%, 1.64×)** from
+  this turn's 20.2233 ms baseline (spread 1.69 ms). Kernel median 3.0645 ms,
+  shade median 5.6120 ms; box kernel calls fell from 22,558,120 to 3,080,560
+  over 60 frames.
+- **Proof.** S3 gate PASS with the same seed7/seed8 state hashes, frame-150
+  PPM sha256, audio sha256, and four sabotage legs landed/caught. Manual
+  cull check on frames 0/30/59: base vs `--no-cull` = 0 differing pixels in
+  all three; `--corrupt-cull` moves 79,231/79,208/68,738 px,
+  `--corrupt-bucket` 2,475/2,473/2,419, `--corrupt-exact-box`
+  77,537/78,456/64,946, `--corrupt-ident-rotor` 72,467/72,937/51,178.
+- **Gates.** `cargo test --release`: 578 passed, 0 failed; state gate
+  90/90 + 9/9; fp rules PASS; render gate ALL GREEN; S3 gate PASS;
+  `regenerate_turbo_render.sh --check` PASS.
+- **Next target.** Shade stage is now largest (5.61 ms wall): ground blob
+  loop and tone map. Group setup is ~1.3 ms; fixed build/shadow costs total
+  under 0.5 ms.
+
 ## Run 2026-12-17 — Sanad part 2, slice 1 (scanline-parallel turbo_rush render)
 
 - **Target.** `turbo_rush_s3` frame cost was 59.2584 ms/frame median

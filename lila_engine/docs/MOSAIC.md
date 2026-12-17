@@ -834,3 +834,11 @@ rows so results are order-independent. `texatlas.ensure()` runs before
 spawning. 5-run median on `turbo_rush_s3` (60 rendered frames, seed 7,
 no audio): 59.2584 -> 19.9082 ms/frame (2.98x); all pinned hashes, PPM
 sha256, audio sha256 and sabotage legs unchanged/green.
+
+## Part 2 slice 2 — box near-plane clip cull (2026-12-17)
+
+Box rows are now clipped to the kernel's near depth plane before projection;
+an all-behind box is marked dead instead of being tested in every group, and
+a box crossing the plane gets exact clipped screen bounds. 5-run median on
+`turbo_rush_s3`: 20.2233 -> 12.3659 ms/frame; box calls 22.56M -> 3.08M.
+`--no-cull` matches exactly; all four corrupt levers move pixels.

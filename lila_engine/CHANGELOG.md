@@ -6,6 +6,10 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 2): turbo_rush box rows now use exact
+  near-plane-clipped box screen bounds instead of falling into the
+  always-test list. Box kernel calls drop 7.3x and the 5-run median falls
+  from 20.22 to 12.37 ms/frame; state, pixel and audio pins are unchanged.
 - Performance (part 2 slice 1): `turbo_rush_s3` renders independent
   scanlines in parallel on native (atomic work queue, capped at available
   CPUs, `--threads 1`/`LILA_NO_THREADS` opt-out; wasm stays sequential).

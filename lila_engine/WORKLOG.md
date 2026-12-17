@@ -6452,3 +6452,38 @@ including all sabotage teeth.
   `scripts/build_engine.sh`.
 - Next candidate: single-thread kernel/box arm remains the biggest stage;
   parallelizing setup/builds or a tighter exact box cull is the next slice.
+
+
+## 2026-12-17 — Sanad part 2, slice 2: box near-plane cull
+
+- Baseline at start of turn (5 runs, 60 rendered frames, seed 7, no audio,
+  `--bench-render`): total median **20.2233 ms/frame** (20.1726..21.8581,
+  spread 1.6855); kernel median 10.0562, shade median 6.5865. The cull audit
+  showed 15 box rows landing in `always_rows`: all had positive extent but
+  failed the sphere-bound near-plane test. Nine were wholly behind the eye
+  (fz negative, e.g. ground tiles at y>=86 while the intro camera at
+  y=2.48 faces -y) and six crossed the near plane; each ran in all 24,576
+  groups, giving 22,558,120 box kernel calls over 60 frames.
+- Change: box rows are clipped to the kernel's valid near plane
+  (`cf >= MOSAIC_S_NEAR * min_ray_dot_fwd * 0.5`) in camera space, and the
+  clipped polytope (front corners plus 12 edge crossings) is projected to
+  screen. A box with no front vertex becomes `row_dead`. Fully-front boxes
+  keep the existing exact bounds; corrupted extents still shrink bounds and
+  move pixels. No generator or WGSL change.
+- Result (5 runs, same command): total median **12.3659 ms/frame**
+  (12.3124..14.9457, spread 2.6333), **-7.8574 ms / -38.9% / 1.64x**;
+  kernel median 3.0645, shade median 5.6120. Box kernel calls over the run
+  fell from 22,558,120 to 3,080,560 (51k/frame); `fz` skips fell from 15 to
+  0 rows/frame and dead_behind rose by the 9 hidden rows/frame.
+- Anti-vacuous cull proof (frames 0/30/59, PPM diff): base vs `--no-cull`
+  0/0/0; `--corrupt-cull` 79,231/79,208/68,738; `--corrupt-bucket`
+  2,475/2,473/2,419; `--corrupt-exact-box` 77,537/78,456/64,946;
+  `--corrupt-ident-rotor` 72,467/72,937/51,178. Each corrupt run printed its
+  CORRUPT line.
+- Gates: `build_engine.sh` rebuilt runner and wasm; `cargo test --release`
+  383+195=578 pass; state gate 90/90+9/9; fp rules PASS; render gate ALL
+  GREEN; S3 gate PASS with seed7 `0x0B6BC0DFAF30037E` twice, seed8
+  `0x8C7659DD0472C8BE`, all four S3 sabotage legs landed and failed;
+  `regenerate_turbo_render.sh --check` PASS (2659 lines).
+- Next: shade stage now 5.61 ms; target ground blob loop / vectorising lane
+  shade and the group ray setup.
