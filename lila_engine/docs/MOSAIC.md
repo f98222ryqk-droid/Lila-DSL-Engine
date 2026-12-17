@@ -1249,3 +1249,31 @@ down. FNV `0AF8F6D5832CCADD` and rows 863 match. Native paired once
 pair-delta -0.4799, 9/13); multi total 7.3621 -> 7.2458 (-0.1163,
 pair-delta -0.0937, 8/13). PPM frame 59 and all six corrupt proof PPMs
 match slice 18; all gates green.
+
+## Part 2 slice 20 — sign-branch slab test in wasm box trace (2026-12-17)
+
+Each axis of the scalar slab test now branches on the sign of the
+projected axis direction. Positive direction updates the slab ordered
+one way, negative the other, and the zero direction case is checked in
+the last branch. This removes the separate zero test and min/max swaps
+per axis while keeping the x, z, y order and early exits. Output is
+bit-identical.
+
+Rejected: compile out the unused wasm cone rsqrt setup `nocone` +0.239
+pair-delta (35/101); drop the `lo > FAR` check `nofar` +1.337 (28/101);
+`signed_nofar` similar to `signed` in-process (-5.652, 98/101) but nofar
+alone regressed; lane glyph guard `frame_has_text` +0.653 (22/101); lane
+dbg hoist -0.074 (52/101) neutral.
+
+Paired wasm A/B final built (in-process 201 pairs, 512x384 frame 59):
+31.670 ms (p10-p90 31.024-34.871) -> 25.834 ms (25.185-28.081), move
+-5.836 ms, pair-delta -6.025, 200/201 faster. Separate-process p10:
+21 pairs 32.657 ms (30.730-34.237) -> 27.627 ms (25.481-28.259), move
+-5.029, pair-delta -5.765, 21/21 faster; 41 pairs 32.917 ms
+(31.289-35.327) -> 26.092 ms (25.578-28.874), move -6.826, pair-delta
+-6.095, 40/41 faster. FNV `0AF8F6D5832CCADD` and rows 863 match; state
+hashes 90/90 + 9/9 pass. Native paired once (13 pairs, 60 frames):
+single total 22.4173 -> 22.1568 (-0.2605, pair-delta -0.2342, 8/13);
+multi total 6.4943 -> 6.5018 (+0.0075, pair-delta +0.0554, 5/13) —
+neutral within load noise. PPM frame 59 and all six corrupt proof PPMs
+match slice 19; all gates green.

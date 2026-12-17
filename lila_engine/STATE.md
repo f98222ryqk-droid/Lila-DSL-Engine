@@ -2,6 +2,57 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 20 (signed slab branch in wasm box trace)
+
+- **Kept: sign-branch slab test in `localBoxTraceScalar` on wasm.** Each
+  axis now branches on the sign of the projected direction (`dd > 0`,
+  `dd < 0`, else zero case inside-slab check). Positive `dd` updates
+  `lo = max(lo, ta); hi = min(hi, tb)`; negative `dd` updates
+  `lo = max(lo, tb); hi = min(hi, ta)`. This removes the separate zero
+  test and the min/max swaps per axis. Axis order stays x, z, y with
+  early exit between axes. Same strict f32 operations and return value.
+  FNV `0AF8F6D5832CCADD`, rows 863; state hashes 90/90 + 9/9 pass, so
+  output is bit-identical across the gate's 300-frame, three-cart set.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  In-process alternating 201 pairs: old **31.670 ms** (p10-p90
+  31.024-34.871) -> new **25.834 ms** (25.185-28.081), move **-5.836 ms**,
+  pair-delta median **-6.025**, **200/201 pairs faster**. Separate-process
+  p10, 21 pairs: old 32.657 (30.730-34.237) -> new 27.627
+  (25.481-28.259), move -5.029, pair-delta -5.765, **21/21 faster**.
+  Separate-process p10, 41 pairs: old 32.917 (31.289-35.327) -> new 26.092
+  (25.578-28.874), move -6.826, pair-delta -6.095, **40/41 faster**.
+- **Rejected experiments.** Compile out the unused wasm cone rsqrt setup
+  (`nocone`): +0.239 median pair-delta (35/101). Drop the `lo > FAR`
+  early check (`nofar`): +1.337 (28/101). `signed_nofar` was similar to
+  `signed` in-process (-5.652, 98/101) but `nofar` alone regressed, so
+  it was not kept. Lane shading cuts: guard the glyph branch with
+  `frame_has_text` +0.653 (22/101); hoist the `dbg` write flag -0.074
+  (52/101), neutral. Lane bloom wrap was not kept (compile issue, no
+  measurement). Trace axis-skip and row_tmin were already rejected in
+  slice 19.
+- **Native paired once (slice 19 runner -> slice 20 runner, 13 pairs,
+  60 frames).** The wasm scalar trace is not the native path; the runner
+  was rebuilt and load was higher during this run. Single total 22.4173
+  (p10-p90 20.5924-24.0558) -> 22.1568 (19.1190-23.3174), move -0.2605,
+  pair-delta -0.2342, 8/13; kernel 5.3527 -> 5.2160 (-0.1367, pair-delta
+  -0.1038, 7/13); shade 10.2796 -> 10.2633 (-0.0163, pair-delta -0.0777,
+  7/13). Multi total 6.4943 (6.3476-6.8027) -> 6.5018 (6.3951-6.9110),
+  move +0.0075, pair-delta +0.0554, 5/13; kernel 1.4182 -> 1.4457
+  (+0.0275, pair-delta +0.0177, 5/13); shade 2.9401 -> 2.9285 (-0.0116,
+  pair-delta +0.0059, 5/13). Native is neutral within noise.
+- **Proof and gates.** cargo 578 pass 2 ignored, state 90/90 + 9/9, fp
+  rules PASS, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 byte-identical to slice 19; corrupt
+  diffs shading 67039, blob 42374, shadow 186030, ident 153443, bucket
+  7257, bloom 0. Mesh arm, pins and gate text untouched.
+- **Next.** Web wasm is about 26 ms per frame in Node (process median).
+  The box trace is still the largest part; the lane shading loop (soft
+  shadow query, texture sample, ground blob) is now a larger share.
+  Next cut the soft shadow query or the lane shading loop, and recheck
+  native when load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 19 (drop bid array, skip row cull test)
 
 - **Kept: remove the `bid` lane array and the row-cull bounds test on wasm.**

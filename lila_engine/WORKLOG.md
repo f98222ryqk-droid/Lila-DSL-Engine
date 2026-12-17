@@ -6992,3 +6992,31 @@ including all sabotage teeth.
   67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
   Gates all green including wasm_fresh after commit.
 - Next: remaining box trace loop or lane shading loop cuts.
+
+## 2026-12-17 — Sanad part 2, slice 20: sign-branch slab test in wasm box trace
+
+- Kept: `localBoxTraceScalar` branches on the sign of each projected
+  axis direction (`dd > 0`, `dd < 0`, zero inside-slab check) and does
+  the ordered slab update for the sign (`lo=max(lo,ta), hi=min(hi,tb)`
+  for positive; swapped for negative). Removes the separate zero test
+  and min/max swaps per axis. Axis order remains x, z, y with early
+  exits. FNV `0AF8F6D5832CCADD`, rows 863; state hashes 90/90 + 9/9 pass.
+- Rejected: wasm cone rsqrt guard `nocone` +0.239 (35/101); drop
+  `lo > FAR` `nofar` +1.337 (28/101); `signed_nofar` similar in-process
+  (-5.652, 98/101) but nofar alone regressed; lane glyph guard
+  `frame_has_text` +0.653 (22/101); lane dbg hoist -0.074 (52/101)
+  neutral.
+- Wasm final built (512x384 frame 59): in-process 201 pairs old 31.670
+  (p10-p90 31.024-34.871) -> new 25.834 (25.185-28.081), move -5.836,
+  pair-delta -6.025, 200/201 faster. Process p10 21 pairs 32.657
+  (30.730-34.237) -> 27.627 (25.481-28.259), move -5.029, pair-delta
+  -5.765, 21/21 faster. Process p10 41 pairs 32.917 (31.289-35.327) ->
+  26.092 (25.578-28.874), move -6.826, pair-delta -6.095, 40/41 faster.
+- Native paired once (13 pairs, 60 frames): single total 22.4173 ->
+  22.1568 (-0.2605, pair-delta -0.2342, 8/13); multi total 6.4943 ->
+  6.5018 (+0.0075, pair-delta +0.0554, 5/13). Load noisy; neutral.
+- Proof: PPM frame 59 identical to slice 19; corrupt diffs shading 67039,
+  blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0. Gates
+  all green including wasm_fresh after commit.
+- Next: lane shading loop (soft shadow query, texture sample, ground
+  blob), then remaining box trace work.

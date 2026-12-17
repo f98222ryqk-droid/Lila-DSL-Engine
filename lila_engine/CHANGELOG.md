@@ -6,6 +6,12 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 20): sign-branch slab test in the wasm box
+  trace. Final built wasm measured 31.670 -> 25.834 ms in-process
+  (pair-delta -6.025, 200/201) and 32.917 -> 26.092 ms in separate
+  processes over 41 pairs (pair-delta -6.095, 40/41; 21-pair run -5.765,
+  21/21); same FNV and rows; state hashes pass; all gates and proofs
+  green.
 - Performance (part 2 slice 19): drop the `bid` lane array (use the hit
   distance as the sentinel) and skip the redundant row-cull bounds test
   on wasm. Final built wasm measured 34.911 -> 34.137 ms in-process

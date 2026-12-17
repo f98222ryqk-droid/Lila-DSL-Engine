@@ -3635,43 +3635,61 @@ inline fn localBoxTraceScalar(
     var lo = NEG_INF;
     var hi = POS_INF;
     {
-        const ox = lx * k0;
-        const ddx = dx * k0;
-        if (ddx != 0.0) {
-            const rcp = 1.0 / ddx;
-            const ta = (-1.0 - ox) * rcp;
-            const tb = (1.0 - ox) * rcp;
-            lo = @max(lo, @min(ta, tb));
-            hi = @min(hi, @max(ta, tb));
-        } else if (!(ox >= -1.0 and ox <= 1.0)) {
+        const o = lx * k0;
+        const dd = dx * k0;
+        if (dd > 0.0) {
+            const rcp = 1.0 / dd;
+            const ta = (-1.0 - o) * rcp;
+            const tb = (1.0 - o) * rcp;
+            lo = @max(lo, ta);
+            hi = @min(hi, tb);
+        } else if (dd < 0.0) {
+            const rcp = 1.0 / dd;
+            const ta = (-1.0 - o) * rcp;
+            const tb = (1.0 - o) * rcp;
+            lo = @max(lo, tb);
+            hi = @min(hi, ta);
+        } else if (!(o >= -1.0 and o <= 1.0)) {
             return 0.0;
         }
         if (!(lo <= hi) or hi <= NEAR or lo > FAR) return 0.0;
     }
     {
-        const oz = lz * k2;
-        const ddz = dz * k2;
-        if (ddz != 0.0) {
-            const rcp = 1.0 / ddz;
-            const ta = (-1.0 - oz) * rcp;
-            const tb = (1.0 - oz) * rcp;
-            lo = @max(lo, @min(ta, tb));
-            hi = @min(hi, @max(ta, tb));
-        } else if (!(oz >= -1.0 and oz <= 1.0)) {
+        const o = lz * k2;
+        const dd = dz * k2;
+        if (dd > 0.0) {
+            const rcp = 1.0 / dd;
+            const ta = (-1.0 - o) * rcp;
+            const tb = (1.0 - o) * rcp;
+            lo = @max(lo, ta);
+            hi = @min(hi, tb);
+        } else if (dd < 0.0) {
+            const rcp = 1.0 / dd;
+            const ta = (-1.0 - o) * rcp;
+            const tb = (1.0 - o) * rcp;
+            lo = @max(lo, tb);
+            hi = @min(hi, ta);
+        } else if (!(o >= -1.0 and o <= 1.0)) {
             return 0.0;
         }
         if (!(lo <= hi) or hi <= NEAR or lo > FAR) return 0.0;
     }
     {
-        const oy = ly * k1;
-        const ddy = dy * k1;
-        if (ddy != 0.0) {
-            const rcp = 1.0 / ddy;
-            const ta = (-1.0 - oy) * rcp;
-            const tb = (1.0 - oy) * rcp;
-            lo = @max(lo, @min(ta, tb));
-            hi = @min(hi, @max(ta, tb));
-        } else if (!(oy >= -1.0 and oy <= 1.0)) {
+        const o = ly * k1;
+        const dd = dy * k1;
+        if (dd > 0.0) {
+            const rcp = 1.0 / dd;
+            const ta = (-1.0 - o) * rcp;
+            const tb = (1.0 - o) * rcp;
+            lo = @max(lo, ta);
+            hi = @min(hi, tb);
+        } else if (dd < 0.0) {
+            const rcp = 1.0 / dd;
+            const ta = (-1.0 - o) * rcp;
+            const tb = (1.0 - o) * rcp;
+            lo = @max(lo, tb);
+            hi = @min(hi, ta);
+        } else if (!(o >= -1.0 and o <= 1.0)) {
             return 0.0;
         }
         if (!(lo <= hi) or hi <= NEAR or lo > FAR) return 0.0;
