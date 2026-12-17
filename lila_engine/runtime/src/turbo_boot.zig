@@ -2021,6 +2021,22 @@ fn meshProbe(
     });
 }
 
+/// Float max/min for the hot wasm path: strict @max/@min lower to a slow
+/// NaN-aware helper on wasm, while the operands here are finite and ordered
+/// compares give the same result. Native keeps the hardware @max/@min.
+inline fn wmax(a: f32, b: f32) f32 {
+    if (comptime builtin.cpu.arch.isWasm()) {
+        return if (b > a) b else a;
+    }
+    return @max(a, b);
+}
+inline fn wmin(a: f32, b: f32) f32 {
+    if (comptime builtin.cpu.arch.isWasm()) {
+        return if (b < a) b else a;
+    }
+    return @min(a, b);
+}
+
 /// ACES, one rational per channel (the tree's fit).
 inline fn aces(x_in: f32) f32 {
     const x = @max(x_in, 0.0);
@@ -2038,7 +2054,7 @@ inline fn toneByte(x_in: f32) u8 {
     const x = x_in;
     const num = x * (2.51 * x + 0.03);
     const den = x * (2.43 * x + 0.59) + 0.14;
-    const a = @min(num / den, 1.0);
+    const a = wmin(num / den, 1.0);
     return @intFromFloat(@sqrt(a) * 255.0 + 0.5);
 }
 
@@ -2103,7 +2119,7 @@ inline fn shadeHit(
 ) [3]f32 {
     @setFloatMode(.strict);
     const l = sunDir(); // R5: one sqrt and three divides a FRAME, not a pixel
-    const ndl = @max(0.0, n[0] * l[0] + n[1] * l[1] + n[2] * l[2]);
+    const ndl = wmax(0.0, n[0] * l[0] + n[1] * l[1] + n[2] * l[2]);
     // Q18: the sun's direct term wears the visibility (default 1 = off). The
     // hit is p = view * dist in the plane's camera-relative world space, the
     // same point the ground blob uses.
@@ -2247,13 +2263,13 @@ inline fn shadeHit(
     if (rough > 0.0 and bench_skip_shade != 6) {
         const a = rough * rough;
         const a2 = a * a;
-        const ndv = @max(0.02, -(n[0] * view[0] + n[1] * view[1] + n[2] * view[2]));
+        const ndv = wmax(0.02, -(n[0] * view[0] + n[1] * view[1] + n[2] * view[2]));
         var h = [3]f32{ l[0] + view[0], l[1] + view[1], l[2] + view[2] };
         const hl = @sqrt(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
         h[0] /= hl;
         h[1] /= hl;
         h[2] /= hl;
-        const ndh = @max(0.0, n[0] * h[0] + n[1] * h[1] + n[2] * h[2]);
+        const ndh = wmax(0.0, n[0] * h[0] + n[1] * h[1] + n[2] * h[2]);
         const t = ndh * ndh * (a2 - 1.0) + 1.0;
         var den = 3.14159265 * t * t;
         if (corrupt_shading) den = den * 1e6; // the gate's broken denominator
@@ -2263,7 +2279,7 @@ inline fn shadeHit(
         r += spec * alb[0] * 2.2;
         g += spec * alb[1] * 2.2;
         b += spec * alb[2] * 2.2;
-        const rim = @min(1.0, 0.65 * (1.0 - ndv) * (1.0 - ndv) * (1.0 - ndv));
+        const rim = wmin(1.0, 0.65 * (1.0 - ndv) * (1.0 - ndv) * (1.0 - ndv));
         r += rim * 0.45;
         g += rim * 0.5;
         b += rim * 0.6;
@@ -3644,6 +3660,7 @@ inline fn localBoxTraceScalar(
     dx: f32,
     dy: f32,
     dz: f32,
+    limit: f32,
 ) f32 {
     @setFloatMode(.strict);
     const NEG_INF = -std.math.inf(f32);
@@ -3657,20 +3674,16 @@ inline fn localBoxTraceScalar(
         const dd = dx * k0;
         if (dd > 0.0) {
             const rcp = 1.0 / dd;
-            const ta = (-1.0 - o) * rcp;
-            const tb = (1.0 - o) * rcp;
-            lo = @max(lo, ta);
-            hi = @min(hi, tb);
+            lo = (-1.0 - o) * rcp;
+            hi = (1.0 - o) * rcp;
         } else if (dd < 0.0) {
             const rcp = 1.0 / dd;
-            const ta = (-1.0 - o) * rcp;
-            const tb = (1.0 - o) * rcp;
-            lo = @max(lo, tb);
-            hi = @min(hi, ta);
+            lo = (1.0 - o) * rcp;
+            hi = (-1.0 - o) * rcp;
         } else if (!(o >= -1.0 and o <= 1.0)) {
             return 0.0;
         }
-        if (!(lo <= hi) or hi <= NEAR or lo > FAR) return 0.0;
+        if (hi <= NEAR or lo > FAR or lo >= limit) return 0.0;
     }
     {
         const o = lz * k2;
@@ -3679,18 +3692,18 @@ inline fn localBoxTraceScalar(
             const rcp = 1.0 / dd;
             const ta = (-1.0 - o) * rcp;
             const tb = (1.0 - o) * rcp;
-            lo = @max(lo, ta);
-            hi = @min(hi, tb);
+            if (ta > lo) lo = ta;
+            if (tb < hi) hi = tb;
         } else if (dd < 0.0) {
             const rcp = 1.0 / dd;
             const ta = (-1.0 - o) * rcp;
             const tb = (1.0 - o) * rcp;
-            lo = @max(lo, tb);
-            hi = @min(hi, ta);
+            if (tb > lo) lo = tb;
+            if (ta < hi) hi = ta;
         } else if (!(o >= -1.0 and o <= 1.0)) {
             return 0.0;
         }
-        if (!(lo <= hi) or hi <= NEAR or lo > FAR) return 0.0;
+        if (!(lo <= hi) or hi <= NEAR or lo > FAR or lo >= limit) return 0.0;
     }
     {
         const o = ly * k1;
@@ -3699,18 +3712,18 @@ inline fn localBoxTraceScalar(
             const rcp = 1.0 / dd;
             const ta = (-1.0 - o) * rcp;
             const tb = (1.0 - o) * rcp;
-            lo = @max(lo, ta);
-            hi = @min(hi, tb);
+            if (ta > lo) lo = ta;
+            if (tb < hi) hi = tb;
         } else if (dd < 0.0) {
             const rcp = 1.0 / dd;
             const ta = (-1.0 - o) * rcp;
             const tb = (1.0 - o) * rcp;
-            lo = @max(lo, tb);
-            hi = @min(hi, ta);
+            if (tb > lo) lo = tb;
+            if (ta < hi) hi = ta;
         } else if (!(o >= -1.0 and o <= 1.0)) {
             return 0.0;
         }
-        if (!(lo <= hi) or hi <= NEAR or lo > FAR) return 0.0;
+        if (!(lo <= hi) or hi <= NEAR or lo > FAR or lo >= limit) return 0.0;
     }
     if (lo > NEAR) return lo;
     return if (hi <= FAR) hi else NEG_INF;
@@ -4021,7 +4034,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 const take_winner = !bench_skip_winner and !corrupt_no_hits;
                 var lane: usize = 0;
                 while (lane < gen.MQ_LANES) : (lane += 1) {
-                    const t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane]);
+                    const t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane], bt[lane]);
                     if (t0 > 0.0 and take_winner and t0 < bt[lane]) {
                         bt[lane] = t0;
                         bn[lane] = nrm;
@@ -4359,7 +4372,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                     const vq: i64 = @intFromFloat(vcoord * uv_scale);
                     var level: u32 = 0;
                     if (ground_tile) {
-                        const xlod = @max(bt[l2] * 0.06, 1.0);
+                        const xlod = wmax(bt[l2] * 0.06, 1.0);
                         if (xlod < 128.0) {
                             const bits: u32 = @bitCast(xlod);
                             // floor(log2(x)) is the unbiased exponent for
@@ -4387,7 +4400,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                         vis_use = 0.0;
                     } else {
                         const soft = shadowVisS3(hp);
-                        vis_use = @min(bv[l2], soft);
+                        vis_use = wmin(bv[l2], soft);
                     }
                 }
             }
@@ -4414,7 +4427,8 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                     bb += sh[2];
                 } else {
                     var f: f32 = (bt[l2] - 130.0) / (470.0 - 130.0);
-                    f = @min(@max(f, 0.0), 1.0);
+                    f = wmax(f, 0.0);
+                    f = wmin(f, 1.0);
                     br += sh[0] + (SKY[0] - sh[0]) * f;
                     bg += sh[1] + (SKY[1] - sh[1]) * f;
                     bb += sh[2] + (SKY[2] - sh[2]) * f;

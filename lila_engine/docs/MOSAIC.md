@@ -1424,3 +1424,39 @@ pass. Native paired once (13 pairs, 60 frames): single total 22.6876 ->
 shade dmed -0.5375, 7/13); multi 8.1657 -> 8.5463 (+0.3806, pair-delta
 +0.4357, 5/13) under load noise. PPM frames 0/30/59 and all six corrupt
 proof PPMs match slice 23; all gates green.
+
+## Part 2 slice 25 — box slab and wasm min/max cuts (2026-12-17)
+
+Exact cuts in the wasm box trace and hot clamps. The first scalar slab
+axis assigns `lo` and `hi` directly from its two roots instead of
+clamping `-inf`/`+inf`, and its `lo <= hi` test is dropped because
+rounded bounds keep that axis ordered. The trace takes the lane's
+current `bt[lane]` as a limit and returns after any axis when
+`lo >= limit`, since every possible final hit would be at or beyond the
+current winner. The remaining scalar slab updates use ordered compare
+branches on wasm instead of strict `@max`/`@min`; the native vector
+trace keeps `@max`/`@min`. `wmax`/`wmin` helpers use ordered compares on
+wasm and keep `@max`/`@min` on native for `ndl`, `ndv`, `ndh`, rim,
+ground-texture LOD, soft visibility min, fog clamp and the `toneByte`
+upper clamp.
+
+Rejected: boxpre +1.206 in-process; boxpre_o process +0.156 (10/21)
+after -0.863 in-process; boxcull +0.006 (20/41); boxorder +0.014
+(19/41); boxstore +0.117 (18/41); boxlate +2.075 (12/101); wasmcone
+neutral/worse; shadowlocal +0.227 (14/41); blobaxis +0.259; blobdirect
++0.718; blobsh +1.687; blobunion process +0.378 (2/21) after -0.308
+in-process; blobhead16 +0.236 and 524 KiB larger; blobhead16z +0.067
+(43/101); texrow inconsistent (-0.277 then +0.845); texlod2 process
++0.078 (9/21); texbytes +0.229 (21/101); texlevel +0.323 (29/101).
+
+Paired wasm A/B final built (512x384 frame 59): separate-process p10 41
+pairs 24.281 ms (p10-p90 23.178-27.778) -> 15.653 ms (15.232-17.202),
+move -8.628 ms, pair-delta -8.380, 41/41 faster; 21 pairs 23.500 ms
+(23.272-24.242) -> 15.342 ms (15.214-15.837), pair-delta -8.164, 21/21
+faster. In-process 101 pairs 31.679 ms (24.249-46.870) -> 18.990 ms
+(15.848-30.316), pair-delta -10.983, 95/101. FNV
+`0AF8F6D5832CCADD` and rows 863 match; state hashes 90/90 + 9/9 pass.
+Native paired recheck (13 pairs, 60 frames): single total 20.6061 ->
+20.7599 (pair-delta +0.2965, 6/13) neutral; multi 7.2515 -> 7.2341
+(pair-delta -0.2717, 8/13 faster; shade -0.1735, 9/13). PPM frames
+0/30/59 and all six corrupt proof PPMs match slice 24; all gates green.

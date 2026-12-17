@@ -7143,3 +7143,41 @@ including all sabotage teeth.
   bloom 0). All gates green; wasm_fresh after commit.
 - Next: box trace+winner ~9.8 ms is the largest block; then shading
   remainder, texture, soft shadow, blob. Recheck native multi when quiet.
+
+## 2026-12-17 — Sanad part 2, slice 25: box slab and wasm min/max cuts
+
+- Kept: direct first-axis `lo`/`hi` assignment without `@max`/`@min` and
+  without the redundant `lo <= hi` test; early exit when `lo >= bt[lane]`;
+  ordered compare branches for the remaining scalar box slab updates;
+  `wmax`/`wmin` helpers using ordered compares on wasm and `@max`/`@min`
+  on native for `ndl`, `ndv`, `ndh`, specular rim, ground LOD, soft
+  visibility min, fog clamp and `toneByte` upper clamp. FNV
+  `0AF8F6D5832CCADD`, rows 863.
+- Final built wasm: separate-process p10 41 pairs old 24.281 ms
+  (p10-p90 23.178-27.778) -> new 15.653 (15.232-17.202), move -8.628,
+  pair-delta -8.380, 41/41 faster. 21 pairs final old 23.500
+  (23.272-24.242) -> new 15.342 (15.214-15.837), move -8.158, pair-delta
+  -8.164, 21/21 faster. In-process 101 pairs old 31.679 (24.249-46.870)
+  -> new 18.990 (15.848-30.316), pair-delta -10.983, 95/101 faster.
+- Intermediate process checks: box-first+limit 23.441 -> 20.936 ms
+  (-2.580 pair-delta, 21/21); plus slab branch updates 23.442 -> 16.956 ms
+  (-6.409, 21/21); plus shade/tone clamps 23.512 -> 15.348 ms (-8.042,
+  21/21).
+- Rejected: boxpre +1.206 (12 locals); boxpre_o -0.863 in-process but
+  process +0.156 (10/21); boxcull +0.006 (20/41); boxorder +0.014
+  (19/41); boxstore +0.117 (18/41); boxlate +2.075 (12/101); wasmcone
+  neutral/worse; shadowlocal +0.227 (14/41); blobaxis +0.259; blobdirect
+  +0.718; blobsh +1.687; blobunion -0.308 in-process but process +0.378
+  (2/21); blobhead16 module +524 KiB +0.236; blobhead16z +0.067 (43/101);
+  texrow -0.277 (26/41) then +0.845 (5/101); texlod2 process +0.078
+  (9/21); texbytes +0.229 (21/101); texlevel +0.323 (29/101).
+- Native paired recheck (13 pairs, 60 frames): single total 20.6061 ->
+  20.7599 (pair-delta +0.2965, 6/13) neutral; multi total 7.2515 -> 7.2341
+  (pair-delta -0.2717, 8/13 faster; shade -0.1735, 9/13). Native keeps
+  `@max`/`@min`; native vector box trace untouched. PPM frames 0/30/59
+  identical to slice 24; corrupt byte diffs unchanged (shading 67039,
+  blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0). All
+  gates green including wasm_fresh after commit.
+- Next: new balance at about 15.6 ms/frame (wasm 24.3); box lane trace
+  still largest; test exact setup/shading cuts and recheck soft shadow,
+  texture and blob paths. Recheck native when quiet.

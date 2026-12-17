@@ -2,6 +2,82 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 25 (box slab and wasm min/max cuts)
+
+- **Kept: exact box slab cuts plus wasm ordered-compare min/max.**
+  (1) In `localBoxTraceScalar` (wasm box lane trace), the first axis now
+  assigns `lo`/`hi` directly from the two slab roots instead of clamping
+  `-inf`/`+inf` with `@max`/`@min`, and its `lo <= hi` test is dropped
+  (monotone rounded bounds keep the first axis ordered).
+  (2) The scalar trace takes the lane's current best distance `bt[lane]`
+  and exits after any axis when `lo >= limit`; any final hit would then be
+  at or beyond the current winner, so the strict `<` winner law is
+  unchanged.
+  (3) On wasm, strict `@max`/`@min` in the box slab updates are replaced
+  by ordered compare branches (`if (ta > lo) lo = ta` and the matching
+  `hi` update); the operators are finite here, and the native vector trace
+  is untouched.
+  (4) `wmax`/`wmin` helpers use the same ordered compare on wasm and
+  `@max`/`@min` on native. They replace the hot shade and tone clamps:
+  `ndl`, `ndv`, `ndh`, specular rim, ground-texture LOD, soft-shadow
+  visibility min, fog clamp and the `toneByte` upper clamp. Native code
+  keeps its hardware `@max`/`@min` path.
+  FNV `0AF8F6D5832CCADD`, rows 863.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  Separate-process p10, 41 pairs: old 24.281 ms (p10-p90 23.178-27.778)
+  -> new 15.653 ms (15.232-17.202), move -8.628 ms, pair-delta -8.380,
+  **41/41 faster**. Separate-process p10, 21 pairs on the final binary:
+  old 23.500 ms (23.272-24.242) -> new 15.342 ms (15.214-15.837), move
+  -8.158 ms, pair-delta -8.164, 21/21 faster. In-process 101 pairs:
+  old 31.679 ms (p10-p90 24.249-46.870) -> new 18.990 ms
+  (15.848-30.316), pair-delta -10.983, 95/101 faster.
+  Intermediate checks on the same cart: box-first-axis direct assignment
+  plus winner limit alone moved 23.441 -> 20.936 ms (pair-delta -2.580,
+  21/21 faster); adding compare branches in all three slab axes moved
+  23.442 -> 16.956 ms (pair-delta -6.409, 21/21 faster); adding the
+  shade/tone clamps moved 23.512 -> 15.348 ms (pair-delta -8.042,
+  21/21 faster).
+- **Native paired recheck (slice 24 runner -> slice 25 runner, 13 pairs,
+  60 frames).** Single total 20.6061 ms (p10-p90 19.6605-22.9991) ->
+  20.7599 (19.8033-21.6558), move +0.1538, pair-delta +0.2965, 6/13 —
+  neutral in load noise. Multi total 7.2515 (6.8900-8.5024) -> 7.2341
+  (6.8372-7.8204), move -0.0174, pair-delta -0.2717, **8/13 faster**
+  (shade pair-delta -0.1735, 9/13). Native keeps `@max`/`@min`; the
+  native vector box trace is untouched.
+- **Rejected experiments.** `boxpre` (hoist origin and edge terms into
+  12 live locals) +1.206 in-process; `boxpre_o` (hoist origin only)
+  -0.863 in-process (88/101) but process 21 pairs +0.156 (10/21), reject;
+  `boxcull` (screen cull on wasm) +0.006 (20/41); `boxorder` (boxfast
+  before glyph check) +0.014 (19/41); `boxstore` (defer normal stores)
+  +0.117 (18/41); `boxlate` (drop early checks after x/z) +2.075 (12/101);
+  `wasmcone` (remove dead cone setup) neutral/worse (+0.410 in-process).
+  `shadowlocal` (direct `sh_rt` taps instead of offset arrays) +0.227
+  (14/41). Blob: `blobaxis` (drop axis reject) +0.259; `blobdirect`
+  (drop both rejects) +0.718; `blobsh` (skip multiply when sh=1) +1.687;
+  `blobunion` -0.308 in-process (71/101) but process +0.378 (2/21),
+  reject; `blobhead16` 512 KiB nonzero init bloated the module by 524 KiB
+  (+0.236); `blobhead16z` (zero-based u16 head) +0.067 (43/101) neutral.
+  Texture: `texrow` -0.277 (26/41) then +0.845 (5/101); `texlod2`
+  (branchless LOD clamp) -0.100 in-process but process +0.078 (9/21);
+  `texbytes` (byte loads) +0.229 (21/101); `texlevel` (drop level clamp)
+  +0.323 (29/101). No blob, texture or shadow-query cut held in the
+  process check.
+- **Proof and gates.** cargo 383 + 195 pass (2 ignored), state 90/90 +
+  9/9, fp rules PASS, out_arena PASS, build_engine, render_gate --strict
+  ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff ALL GREEN
+  (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL GREEN after
+  commit. PPM frames 0, 30, 59 byte-identical to slice 24; corrupt byte
+  diffs shading 67039, blob 42374, shadow 186030, ident 153443, bucket
+  7257, bloom 0. Wasm sha256
+  `b518de58fc2b441a306d9c418d6c370205e1e0aa6879ce598265fde92d228b1e`.
+  Mesh arm source, pins and gate text untouched.
+- **Next.** Web wasm medians are now about 15.6 ms per frame in separate
+  processes (p10 about 15.2 ms), down from about 24.3 ms. The box lane
+  trace is still the largest block; next test exact setup and shading
+  cuts, more box scalar structure that keeps the same operations, and
+  recheck the soft shadow query and texture/blob paths after this new
+  balance. Recheck native when load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 24 (interval tone cache, shadow/setup cleanup, box lane update)
 
 - **Kept: four exact cuts that hold in the process check.**

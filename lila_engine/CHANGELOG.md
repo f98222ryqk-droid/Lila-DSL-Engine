@@ -6,6 +6,15 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 25): wasm box slab trace now assigns the
+  first axis bounds directly, exits early when `lo` reaches the current
+  lane winner, and uses ordered compare branches instead of strict
+  `@max`/`@min`; wasm shade/tone clamps use `wmax`/`wmin` ordered
+  compares while native keeps `@max`/`@min`. Final built wasm measured
+  24.281 -> 15.653 ms in separate processes over 41 pairs (pair-delta
+  -8.380, 41/41 faster); 21 pairs 23.500 -> 15.342 ms (pair-delta
+  -8.164, 21/21 faster). FNV and rows unchanged; state hashes, all gates
+  and PPM proofs green.
 - Performance (part 2 slice 24): interval tone reuse on wasm with
   precomputed exact tone byte bounds (replaces the slice 23 exact-bit
   table), precomputed soft shadow diagonal and removed redundant ready
