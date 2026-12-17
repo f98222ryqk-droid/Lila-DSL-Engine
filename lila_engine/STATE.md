@@ -2,6 +2,45 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 8 (wasm scalar tone on non-SIMD)
+
+- **Target rejects.** The wasm SIMD build flag gave the largest steady-state
+  wasm win (about 10 ms, 5/5 pairs), but `scripts/test_wasm_fresh.sh`
+  hardcodes the non-SIMD ReleaseSmall command; gate text edits are forbidden,
+  so the flag and build-script change were dropped. Native box winner
+  simplification moved wasm -0.44 ms (5/5) but native single shade +0.24 ms
+  and was reverted. Scalar box trace, full scalar box path, and wasm scalar
+  ray setup showed no repeatable win and were dropped.
+- **Found the remaining wasm shade cost.** The wasm target has no SIMD, so
+  the `Vec4f` ACES tone and transfer helpers in the lane pass, bloom helper,
+  and sky paths were scalarized with spill overhead. Added a wasm-only
+  scalar tone/transfer path (`comptime` `is_wasm` branch) with the same ACES
+  formula and transfer function. Native keeps the vector path unchanged.
+- **Wasm result (5 alternating paired calls, `lila_turbo_frame` 512x384,
+  frame 59, Node, same cart).** Old wasm total **51.422 ms** (spread 0.109)
+  -> new **47.942 ms** (spread 0.102), move **-3.480 ms (-6.8%)**,
+  pair-delta median -3.483, all 5 pairs faster. Output FNV
+  `0AF8F6D5832CCADD`, rows=863, identical old and new.
+- **Native result (5 alternating runs, 60 frames, seed 7, `--threads 1`,
+  `--bench-render`).** Total 19.5182 ms (spread 2.684) -> 19.5450 ms
+  (spread 2.594), move +0.027; shade 9.0133 (spread 1.289) -> 8.9901
+  (spread 1.197), move -0.023; kernel 4.8132 (spread 0.643) -> 4.8199
+  (spread 0.629), move +0.007. Counts unchanged (kernel calls 776760,
+  shade calls 1474560). No native change within noise.
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS (sabotage shadow/HUD/audio caught),
+  regenerate check PASS, wasm_diff ALL GREEN (31 checks, 21 carts, 630
+  samples + movie), wasm_fresh ALL GREEN after commit. PPM frame 59
+  identical; six corrupt PPM diffs at frames 0/30/59: shading
+  2612/3835/67039, blob 74/1689/42374, shadow 175557/174261/186030,
+  ident 216918/218258/153443, bucket 7425/7419/7257, bloom 362/366/0.
+  Mesh arm, pins and gate text untouched.
+- **Next.** Web wasm is about 47.9 ms per frame in Node. The box kernel
+  and winner/shade work still dominate wasm; the next target is reducing
+  exact box trace and shade work on wasm without changing output. Native
+  single stays around 19.5 ms (shade 9.0, kernel 4.8).
+
 ## Run 2026-12-17 — Sanad part 2, slice 7 (wasm atlas fast path)
 
 - **Native shade and ray setup targets rejected on measurement.** A

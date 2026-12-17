@@ -3628,8 +3628,14 @@ fn renderEmptySkyGroup(ctx: *RenderCtx, x0: u32, y: u32) void {
         }
     }
     if (!bloom_reach) {
-        const skyv: Vec4f = .{ SKY[0] * skyk, SKY[1] * skyk, SKY[2] * skyk, 0.0 };
-        const sb = transferVec4(acesVec4(skyv));
+        var sb: [3]u8 = undefined;
+        if (comptime builtin.cpu.arch.isWasm()) {
+            sb = .{ transferByte(aces(SKY[0] * skyk)), transferByte(aces(SKY[1] * skyk)), transferByte(aces(SKY[2] * skyk)) };
+        } else {
+            const skyv: Vec4f = .{ SKY[0] * skyk, SKY[1] * skyk, SKY[2] * skyk, 0.0 };
+            const sv = transferVec4(acesVec4(skyv));
+            sb = .{ sv[0], sv[1], sv[2] };
+        }
         var ls: usize = 0;
         while (ls < gen.MQ_LANES) : (ls += 1) {
             const x = x0 + @as(u32, @intCast(ls));
@@ -3677,6 +3683,19 @@ fn renderEmptySkyGroup(ctx: *RenderCtx, x0: u32, y: u32) void {
         tone_g[l2] = bg;
         tone_b[l2] = bb;
     }
+    if (comptime builtin.cpu.arch.isWasm()) {
+        var ws: usize = 0;
+        while (ws < gen.MQ_LANES) : (ws += 1) {
+            const x = x0 + @as(u32, @intCast(ws));
+            if (x < w) {
+                const o = (@as(usize, y) * w + x) * 4;
+                out[o + 0] = transferByte(aces(tone_r[ws]));
+                out[o + 1] = transferByte(aces(tone_g[ws]));
+                out[o + 2] = transferByte(aces(tone_b[ws]));
+                out[o + 3] = 255;
+            }
+        }
+    } else {
     var lv: usize = 0;
     while (lv < gen.MQ_LANES) : (lv += 4) {
         const rv: Vec4f = .{ tone_r[lv], tone_r[lv + 1], tone_r[lv + 2], tone_r[lv + 3] };
@@ -3695,6 +3714,7 @@ fn renderEmptySkyGroup(ctx: *RenderCtx, x0: u32, y: u32) void {
                 out[o + 3] = 255;
             }
         }
+    }
     }
 }
 
@@ -4041,8 +4061,14 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         }
     }
     if (sky_only) {
-        const skyv: Vec4f = .{ SKY[0] * skyk, SKY[1] * skyk, SKY[2] * skyk, 0.0 };
-        const sb = transferVec4(acesVec4(skyv));
+        var sb: [3]u8 = undefined;
+        if (comptime builtin.cpu.arch.isWasm()) {
+            sb = .{ transferByte(aces(SKY[0] * skyk)), transferByte(aces(SKY[1] * skyk)), transferByte(aces(SKY[2] * skyk)) };
+        } else {
+            const skyv: Vec4f = .{ SKY[0] * skyk, SKY[1] * skyk, SKY[2] * skyk, 0.0 };
+            const sv = transferVec4(acesVec4(skyv));
+            sb = .{ sv[0], sv[1], sv[2] };
+        }
         l2 = 0;
         while (l2 < gen.MQ_LANES) : (l2 += 1) {
             const x = x0 + @as(u32, @intCast(l2));
@@ -4214,6 +4240,25 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             need_tone[l2] = true;
         }
     }
+    if (comptime builtin.cpu.arch.isWasm()) {
+        var wi: usize = 0;
+        while (wi < gen.MQ_LANES) : (wi += 1) {
+            if (!need_tone[wi]) continue;
+            if (bench_skip_shade != 3 and has_hit[wi]) {
+                var f: f32 = (hit_dist[wi] - 130.0) / (470.0 - 130.0);
+                f = @min(@max(f, 0.0), 1.0);
+                tone_r[wi] += hit_r[wi] + (SKY[0] - hit_r[wi]) * f;
+                tone_g[wi] += hit_g[wi] + (SKY[1] - hit_g[wi]) * f;
+                tone_b[wi] += hit_b[wi] + (SKY[2] - hit_b[wi]) * f;
+            }
+            const x = x0 + @as(u32, @intCast(wi));
+            const o = (@as(usize, y) * w + x) * 4;
+            out[o + 0] = transferByte(aces(tone_r[wi]));
+            out[o + 1] = transferByte(aces(tone_g[wi]));
+            out[o + 2] = transferByte(aces(tone_b[wi]));
+            out[o + 3] = 255;
+        }
+    } else {
     // 4 lanes at a time: fog, then the same ACES + transfer operations, one
     // channel across four pixels per vector.
     var lv: usize = 0;
@@ -4253,6 +4298,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 out[o + 3] = 255;
             }
         }
+    }
     }
     stageAdd(ctx, B_SHADE, t_s);
 }

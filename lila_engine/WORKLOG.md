@@ -6644,3 +6644,29 @@ including all sabotage teeth.
   diffs unchanged.
 - Next: remaining wasm shade/kernel (49 ms Node), then native shade 9.5
   and kernel 5.1 ms.
+
+
+## 2026-12-17 — Sanad part 2, slice 8: wasm scalar tone on non-SIMD
+
+- Rejected on measurement: wasm SIMD build flag (about -10 ms steady 5/5
+  pairs, but `test_wasm_fresh.sh` hardcodes the non-SIMD command and gate
+  text edits are forbidden); native box winner simplification (wasm -0.44
+  5/5 but native single shade +0.24); scalar box trace and full scalar box
+  path (no win); wasm scalar ray setup (no repeatable win). All dropped.
+- Kept: wasm-only scalar ACES tone/transfer in the lane pass, bloom helper
+  and sky paths; non-SIMD wasm was scalarizing `Vec4f` helpers with spill
+  overhead. Native vector path unchanged.
+- Wasm paired A/B (5 alternating pairs, 512x384, frame 59, Node): old
+  51.422 ms (spread 0.109) -> new 47.942 ms (spread 0.102), move -3.480
+  (-6.8%), pair-delta -3.483, 5/5 faster; FNV `0AF8F6D5832CCADD`, rows 863
+  both. Native 5 alternating single-thread runs (60 frames, seed 7): total
+  19.5182 (spread 2.684) -> 19.5450 (2.594); shade 9.0133 (1.289) -> 8.9901
+  (1.197); kernel 4.8132 (0.643) -> 4.8199 (0.629); calls unchanged.
+- Proof: PPM frame 59 identical; corrupt PPM diffs 0/30/59 shading
+  2612/3835/67039, blob 74/1689/42374, shadow 175557/174261/186030, ident
+  216918/218258/153443, bucket 7425/7419/7257, bloom 362/366/0; all corrupt
+  PPMs byte-identical to slice 7 proof. Gates: cargo 578 pass/2 ignored,
+  state 90/90+9/9, fp, out_arena, render strict, S3, regen, wasm_diff,
+  wasm_fresh (after commit) all green.
+- Next: remaining wasm box kernel and winner/shade work (about 47.9 ms
+  Node); native single shade 9.0, kernel 4.8 ms.

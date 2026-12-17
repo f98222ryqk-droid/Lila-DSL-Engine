@@ -950,3 +950,24 @@ frame 59, Node): 113.644 -> 49.174 ms (-64.47 ms, 5/5 pairs faster;
 confirmation 112.541 -> 48.724). Output FNV `0AF8F6D5832CCADD` and rows
 863 match old and new wasm. Native timing is unchanged within noise. All
 gates, including `test_out_arena.sh`, stay green.
+
+
+## Part 2 slice 8 — wasm scalar tone on non-SIMD (2026-12-17)
+
+The wasm SIMD build flag measured about 10 ms faster steady-state (5/5
+pairs), but the wasm freshness gate hardcodes the non-SIMD ReleaseSmall
+command and gate text edits are forbidden, so the flag was dropped. Native
+box winner simplification was also dropped (wasm -0.44 ms 5/5 but native
+single shade +0.24 ms); scalar box trace and wasm scalar ray setup showed no
+repeatable win and were dropped.
+
+Kept: a wasm-only scalar ACES tone and transfer path in the lane pass, bloom
+helper and sky paths. With no wasm SIMD, the `Vec4f` helpers were scalarized
+with spill overhead; the scalar path uses the same ACES formula and transfer
+function. Native keeps the vector path. Paired wasm A/B (5 alternating pairs,
+512x384, frame 59, Node): 51.422 ms (spread 0.109) -> 47.942 ms (spread
+0.102), move -3.480 ms (-6.8%), pair-delta median -3.483, 5/5 faster; FNV
+`0AF8F6D5832CCADD` and rows 863 match. Native single-thread 5 alternating
+runs: total 19.5182 -> 19.5450 ms (spread 2.684 -> 2.594), shade 9.0133 ->
+8.9901, kernel 4.8132 -> 4.8199, calls unchanged. PPM frame 59 and all six
+corrupt proof PPMs match slice 7; all gates stay green.

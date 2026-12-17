@@ -6,6 +6,11 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 8): add a wasm-only scalar ACES tone and
+  transfer path (native keeps the vector path). Web wasm `lila_turbo_frame`
+  dropped from 51.422 to 47.942 ms (-3.48 ms, 5/5 pairs, same FNV and rows);
+  native single-thread unchanged within spread; all gates and sabotage PPM
+  proofs green.
 - Performance (part 2 slice 7): make the texture atlas one contiguous
   block on wasm and always use the raw-pointer fast RGB sampler. Web wasm
   `lila_turbo_frame` dropped from 113.644 to 49.174 ms (-64.47 ms, 5/5
