@@ -2,6 +2,44 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 13 (scalar shadow slow loop + box shadow scan)
+
+- **Kept: two wasm cuts.** (1) In `shadowVisS3`, the wasm tap coordinates
+  (`xs`/`ys`) are computed once before the map-bounds branch; the slow
+  border branch reuses them instead of reloading `sh_offx`/`sh_offy`, and
+  its eight taps are unrolled with `inline for`. (2) The wasm box kernel
+  shadow query no longer runs the `any_box` pre-scan over all eight lanes;
+  it always scans the eight lanes once and applies the query only to
+  `box_pending` lanes.
+- **Wasm result (separate alternating Node processes, 21 pairs, 15 calls
+  per process median, 512x384 frame 59, same cart).** Old wasm total
+  **37.640 ms** (p10-p90 36.595-46.894) -> new **37.409 ms** (p10-p90
+  36.542-40.598), move **-0.231 ms**, pair-delta median **-1.160**,
+  **14/21 pairs faster**. An earlier 21-pair run gave 39.864 (36.986-
+  45.408) -> 38.793 (36.798-45.557), move -1.070, pair-delta -1.471,
+  12/21 faster. In-process two-module runs were unstable on this noisy
+  machine, so the separate-process method is the reported one. Output FNV
+  `0AF8F6D5832CCADD`, rows 863, identical old and new.
+- **Rejected on measurement.** Row-level slab precompute
+  (`localBoxTraceScalarPre`): +0.305 pair-delta (10/51); moving the
+  normal load into the winner: +0.109 (17/51); fusing the box shadow
+  query into the shade loop: +0.073 (22/51), with `hp` reuse +0.589
+  (10/51); texture level-0 specialisation: neutral 0.000 (12/25); direct
+  `rt` axis offsets: +1.736 (7/51); removing box `bn` stores: +0.517
+  (5/25); slab-array precompute: +1.568 (5/25).
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 and six corrupt proof PPMs are
+  byte-identical to slice 12; frame-59 corrupt diffs shading 67039, blob
+  42374, shadow 186030, ident 153443, bucket 7257, bloom 0 (bloom caught
+  at earlier frames). Mesh arm, pins and gate text untouched.
+- **Next.** Web wasm is about 37-38 ms per frame in Node. The box arm and
+  the shade lane loop are still the main cost; next look for one
+  structural cut in the box winner lane loop and the texture sample path,
+  and recheck native if load allows.
+
 ## Run 2026-12-17 — Sanad part 2, slice 12 (box winner rows + shadow offsets + sun cache)
 
 - **Kept: six wasm-effect cuts.** (1) The wasm scalar box branch no longer

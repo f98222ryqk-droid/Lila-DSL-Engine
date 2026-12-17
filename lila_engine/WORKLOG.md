@@ -6768,3 +6768,25 @@ including all sabotage teeth.
   Gates all green including wasm_fresh after commit.
 - Next: box shadow query, texture sample arithmetic, scalar shadow slow
   path.
+
+## 2026-12-17 — Sanad part 2, slice 13: scalar shadow slow loop + box shadow scan
+
+- Kept: compute wasm `shadowVisS3` tap coordinates once before the bounds
+  branch, reuse them in the slow border path and unroll its eight taps
+  with `inline for`; remove the wasm `any_box` pre-scan before the box
+  kernel shadow query (always scan the eight lanes once).
+- Rejected: row-level slab precompute (+0.305 pair-delta, 10/51); normal
+  load in winner (+0.109, 17/51); box shadow query fused into shade
+  (+0.073, 22/51) and with `hp` reuse (+0.589, 10/51); texture level-0
+  specialisation (neutral 0.000, 12/25); direct `rt` axis offsets
+  (+1.736, 7/51); removing box `bn` stores (+0.517, 5/25); slab-array
+  precompute (+1.568, 5/25).
+- Wasm paired A/B (separate alternating Node processes, 21 pairs): old
+  37.640 ms (p10-p90 36.595-46.894) -> new 37.409 ms (36.542-40.598),
+  move -0.231, pair-delta -1.160, 14/21 faster; earlier 21-pair run
+  39.864 -> 38.793 (-1.070, pair-delta -1.471, 12/21). FNV
+  `0AF8F6D5832CCADD`, rows 863 both.
+- Proof: PPM frame 59 byte-identical to slice 12; corrupt diffs shading
+  67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
+  Gates all green including wasm_fresh after commit.
+- Next: structural cut in the box winner lane loop and texture sample path.

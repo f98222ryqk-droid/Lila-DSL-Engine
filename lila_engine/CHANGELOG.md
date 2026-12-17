@@ -6,6 +6,11 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 13): reuse the computed wasm shadow tap
+  coordinates in the slow border loop and unroll its eight taps; remove
+  the wasm `any_box` pre-scan before the box kernel shadow query. Web wasm
+  `lila_turbo_frame` measured 37.640 -> 37.409 ms (pair-delta -1.160,
+  14/21 process pairs, same FNV and rows); all gates and proofs green.
 - Performance (part 2 slice 12): remove the wasm box winner `bc`/`bk`
   stores and read the row in the shade loop, precompute glyph screen rects,
   compute shadow fast tap offsets from `rt`/`rtd`, precompute the sun

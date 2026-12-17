@@ -961,25 +961,21 @@ inline fn shadowVisS3(p: [3]f32) f32 {
     const u = (shDot(p, sh_u) - sh_min_u) * sh_scale;
     const v = (shDot(p, sh_v) - sh_min_v) * sh_scale;
     const pd = shDot(p, sh_axis) - SHADOW_BIAS;
-    const offs = [8][2]f32{
-        .{ 1.0, 0.0 }, .{ -1.0, 0.0 }, .{ 0.0, 1.0 }, .{ 0.0, -1.0 },
-        .{ 0.7071, 0.7071 }, .{ -0.7071, 0.7071 }, .{ 0.7071, -0.7071 }, .{ -0.7071, -0.7071 },
-    };
     var lit: u32 = 0;
     const sn: f32 = @floatFromInt(SHADOW_N);
     const upx = u + sh_offx[0];
     const umx = u + sh_offx[1];
     const upy = v + sh_offy[2];
     const umy = v + sh_offy[3];
-    if (umx >= 0.0 and upx < sn and umy >= 0.0 and upy < sn) {
-        if (comptime builtin.cpu.arch.isWasm()) {
-            const diag = 0.7071 * rtd;
-            const ux1 = u + diag;
-            const ux0 = u - diag;
-            const vy1 = v + diag;
-            const vy0 = v - diag;
-            const xs = [8]f32{ upx, umx, u, u, ux1, ux0, ux1, ux0 };
-            const ys = [8]f32{ v, v, upy, umy, vy1, vy1, vy0, vy0 };
+    if (comptime builtin.cpu.arch.isWasm()) {
+        const diag = 0.7071 * rtd;
+        const ux1 = u + diag;
+        const ux0 = u - diag;
+        const vy1 = v + diag;
+        const vy0 = v - diag;
+        const xs = [8]f32{ upx, umx, u, u, ux1, ux0, ux1, ux0 };
+        const ys = [8]f32{ v, v, upy, umy, vy1, vy1, vy0, vy0 };
+        if (umx >= 0.0 and upx < sn and umy >= 0.0 and upy < sn) {
             inline for (0..8) |k| {
                 const ix: i32 = @intFromFloat(xs[k]);
                 const iy: i32 = @intFromFloat(ys[k]);
@@ -987,31 +983,9 @@ inline fn shadowVisS3(p: [3]f32) f32 {
                 lit += @intFromBool(pd <= sh_depth[idx]);
             }
         } else {
-        // every tap is inside the map: no per-tap bounds branch, and the
-        // 8 tap coordinates, truncations and indices are done in one vector
-        // (all coordinates are non-negative, so truncation is the floor).
-        const V8f = @Vector(8, f32);
-        const V8i = @Vector(8, i32);
-        const V8u = @Vector(8, u32);
-        const xs: V8f = @as(V8f, @splat(u)) + @as(V8f, sh_offx);
-        const ys: V8f = @as(V8f, @splat(v)) + @as(V8f, sh_offy);
-        const ixs: V8i = @intFromFloat(xs);
-        const iys: V8i = @intFromFloat(ys);
-        const rows_v: V8i = iys * @as(V8i, @splat(SHADOW_N));
-        const idxv: V8u = @as(V8u, @bitCast(rows_v)) + @as(V8u, @bitCast(ixs));
-        var litv: V8u = @splat(0);
-        inline for (0..8) |k| {
-            const idx: usize = idxv[k];
-            litv[k] = @intFromBool(pd <= sh_depth[idx]);
-        }
-        lit = @reduce(.Add, litv);
-        }
-    } else {
-        if (comptime builtin.cpu.arch.isWasm()) {
-            var k: usize = 0;
-            while (k < 8) : (k += 1) {
-                const ix: i32 = @intFromFloat(@floor(u + sh_offx[k]));
-                const iy: i32 = @intFromFloat(@floor(v + sh_offy[k]));
+            inline for (0..8) |kk| {
+                const ix: i32 = @intFromFloat(@floor(xs[kk]));
+                const iy: i32 = @intFromFloat(@floor(ys[kk]));
                 const inb = ix >= 0 and ix < SHADOW_N and iy >= 0 and iy < SHADOW_N;
                 const cx: i32 = @max(@min(ix, SHADOW_N - 1), 0);
                 const cy: i32 = @max(@min(iy, SHADOW_N - 1), 0);
@@ -1019,30 +993,55 @@ inline fn shadowVisS3(p: [3]f32) f32 {
                 const l: u32 = @intFromBool(pd <= sh_depth[idx]);
                 lit += if (inb) l else 1;
             }
-        } else {
-        const V8f = @Vector(8, f32);
-        const V8i = @Vector(8, i32);
-        const V8u = @Vector(8, u32);
-        const V8b = @Vector(8, bool);
-        const xs: V8f = @as(V8f, @splat(u)) + @as(V8f, sh_offx);
-        const ys: V8f = @as(V8f, @splat(v)) + @as(V8f, sh_offy);
-        const ixs: V8i = @intFromFloat(@floor(xs));
-        const iys: V8i = @intFromFloat(@floor(ys));
-        const lo: V8i = @splat(0);
-        const hi: V8i = @splat(SHADOW_N);
-        const inb: V8b = (ixs >= lo) & (ixs < hi) & (iys >= lo) & (iys < hi);
-        const cxs: V8i = @max(@min(ixs, hi - @as(V8i, @splat(1))), lo);
-        const cys: V8i = @max(@min(iys, hi - @as(V8i, @splat(1))), lo);
-        const rows_v: V8i = cys * @as(V8i, @splat(SHADOW_N));
-        const idxv: V8u = @as(V8u, @bitCast(rows_v)) + @as(V8u, @bitCast(cxs));
-        var litv: V8u = @splat(0);
-        inline for (0..8) |k| {
-            const idx: usize = idxv[k];
-            const l: u32 = @intFromBool(pd <= sh_depth[idx]);
-            litv[k] = if (inb[k]) l else 1;
         }
-        lit = @reduce(.Add, litv);
-        _ = offs;
+    } else {
+        const offs = [8][2]f32{
+            .{ 1.0, 0.0 }, .{ -1.0, 0.0 }, .{ 0.0, 1.0 }, .{ 0.0, -1.0 },
+            .{ 0.7071, 0.7071 }, .{ -0.7071, 0.7071 }, .{ 0.7071, -0.7071 }, .{ -0.7071, -0.7071 },
+        };
+        if (umx >= 0.0 and upx < sn and umy >= 0.0 and upy < sn) {
+            // every tap is inside the map: no per-tap bounds branch, and the
+            // 8 tap coordinates, truncations and indices are done in one vector
+            // (all coordinates are non-negative, so truncation is the floor).
+            const V8f = @Vector(8, f32);
+            const V8i = @Vector(8, i32);
+            const V8u = @Vector(8, u32);
+            const xs: V8f = @as(V8f, @splat(u)) + @as(V8f, sh_offx);
+            const ys: V8f = @as(V8f, @splat(v)) + @as(V8f, sh_offy);
+            const ixs: V8i = @intFromFloat(xs);
+            const iys: V8i = @intFromFloat(ys);
+            const rows_v: V8i = iys * @as(V8i, @splat(SHADOW_N));
+            const idxv: V8u = @as(V8u, @bitCast(rows_v)) + @as(V8u, @bitCast(ixs));
+            var litv: V8u = @splat(0);
+            inline for (0..8) |k| {
+                const idx: usize = idxv[k];
+                litv[k] = @intFromBool(pd <= sh_depth[idx]);
+            }
+            lit = @reduce(.Add, litv);
+        } else {
+            const V8f = @Vector(8, f32);
+            const V8i = @Vector(8, i32);
+            const V8u = @Vector(8, u32);
+            const V8b = @Vector(8, bool);
+            const xs: V8f = @as(V8f, @splat(u)) + @as(V8f, sh_offx);
+            const ys: V8f = @as(V8f, @splat(v)) + @as(V8f, sh_offy);
+            const ixs: V8i = @intFromFloat(@floor(xs));
+            const iys: V8i = @intFromFloat(@floor(ys));
+            const lo: V8i = @splat(0);
+            const hi: V8i = @splat(SHADOW_N);
+            const inb: V8b = (ixs >= lo) & (ixs < hi) & (iys >= lo) & (iys < hi);
+            const cxs: V8i = @max(@min(ixs, hi - @as(V8i, @splat(1))), lo);
+            const cys: V8i = @max(@min(iys, hi - @as(V8i, @splat(1))), lo);
+            const rows_v: V8i = cys * @as(V8i, @splat(SHADOW_N));
+            const idxv: V8u = @as(V8u, @bitCast(rows_v)) + @as(V8u, @bitCast(cxs));
+            var litv: V8u = @splat(0);
+            inline for (0..8) |k| {
+                const idx: usize = idxv[k];
+                const l: u32 = @intFromBool(pd <= sh_depth[idx]);
+                litv[k] = if (inb[k]) l else 1;
+            }
+            lit = @reduce(.Add, litv);
+            _ = offs;
         }
     }
     return @as(f32, @floatFromInt(lit)) / 8.0;
@@ -4088,9 +4087,12 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         btv = .{ bt[0], bt[1], bt[2], bt[3], bt[4], bt[5], bt[6], bt[7] };
     }
     if (!corrupt_shadow) {
-        var any_box = false;
-        inline for (0..gen.MQ_LANES) |ln| {
-            if (box_pending[ln] and bt[ln] < 1e29) any_box = true;
+        var any_box = true;
+        if (comptime !builtin.cpu.arch.isWasm()) {
+            any_box = false;
+            inline for (0..gen.MQ_LANES) |ln| {
+                if (box_pending[ln] and bt[ln] < 1e29) any_box = true;
+            }
         }
         if (any_box) {
         if (comptime builtin.cpu.arch.isWasm()) {

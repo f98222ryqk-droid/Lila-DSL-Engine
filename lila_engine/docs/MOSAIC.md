@@ -1058,3 +1058,23 @@ pairs, 60 frames): single-thread total 21.7871 -> 21.3319 ms (-0.455,
 5.4654 -> 5.0760 single and 1.5610 -> 1.3338 multi; shade 9.9463 ->
 10.0259 single and 3.0072 -> 2.7934 multi. PPM frame 59 and all six
 corrupt proof PPMs match slice 11; all gates green.
+
+
+## Part 2 slice 13 — scalar shadow slow loop + box shadow scan (2026-12-17)
+
+Two wasm cuts kept: `shadowVisS3` computes its tap coordinates (`xs`/`ys`)
+once before the bounds branch, the slow border path reuses them instead
+of reloading `sh_offx`/`sh_offy`, and its eight taps are unrolled with
+`inline for`; the box kernel shadow query drops the `any_box` pre-scan
+on wasm and scans the eight lanes once. Row-level slab precompute,
+moving the normal load into the winner, fusing the box shadow query into
+the shade loop (with or without `hp` reuse), texture level-0
+specialisation, direct `rt` axis offsets, removing box `bn` stores and
+slab-array precompute were all rejected on measurement.
+
+Paired wasm A/B (separate alternating Node processes, 21 pairs, 512x384
+frame 59): 37.640 ms (p10-p90 36.595-46.894) -> 37.409 ms
+(36.542-40.598), move -0.231 ms, pair-delta median -1.160, 14/21 faster;
+an earlier 21-pair run gave 39.864 -> 38.793 ms (-1.070, pair-delta
+-1.471, 12/21). FNV `0AF8F6D5832CCADD` and rows 863 match. PPM frame 59
+and all six corrupt proof PPMs match slice 12; all gates green.
