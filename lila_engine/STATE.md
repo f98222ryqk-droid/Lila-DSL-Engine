@@ -2,6 +2,46 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 17 (remove box cone test on wasm)
+
+- **Kept: remove the per-lane cone test pass from the wasm box fast lane
+  loop.** Every lane now runs `localBoxTraceScalar` directly. The slab
+  test rejects misses and returns 0, so the result is unchanged. The
+  row cone precompute stays in place for the native vector path. This
+  removes the whole branch, multiply chain and skip check from the box
+  lane loop.
+- **Rejected on measurement:** also skip the per-frame row cone setup
+  and lazy rsqrt for wasm (`nocone2`): in-process +0.469 (87/201);
+  process p10 11 pairs +0.527 (3/11).
+- **Wasm result (in-process alternating two-module pairs, 201 pairs,
+  512x384 frame 59, same cart).** Old wasm total **41.300 ms** (p10-p90
+  35.589-55.501) -> new **40.449 ms** (34.942-51.429), move **-0.851 ms**,
+  pair-delta median **-0.664**, **144/201 pairs faster**. Separate-process
+  p10 21 pairs: old **37.673 ms** (36.297-41.334) -> new **37.232 ms**
+  (35.488-40.746), move **-0.441**, pair-delta **-0.511**, **13/21
+  faster**. Output FNV `0AF8F6D5832CCADD`, rows 863, identical old and new.
+- **Native paired once (slice 16 runner -> slice 17 runner, 13
+  alternating pairs, 60 frames).** The source cut is wasm-only, so the
+  native code path is the same; load was noisy. Single-thread total
+  19.8958 (p10-p90 18.8209-22.4435) -> 19.5089 (18.6436-21.3524), move
+  -0.3869, pair-delta -0.1126, 8/13; shade 9.1695 -> 9.0152 (-0.1543,
+  pair-delta -0.0532, 9/13); kernel 4.8141 -> 4.7255 (-0.0886, pair-delta
+  -0.0375, 8/13). Multi-thread total 5.9182 (5.3990-6.8038) -> 5.8790
+  (5.4288-6.9033), move -0.0392, pair-delta +0.2073, 5/13; kernel 1.3225
+  -> 1.3071 (-0.0154, pair-delta +0.0207, 4/13); shade 2.6619 -> 2.6371
+  (-0.0248, pair-delta +0.0964, 5/13).
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 byte-identical to slice 16; frame-59
+  corrupt diffs shading 67039, blob 42374, shadow 186030, ident 153443,
+  bucket 7257, bloom 0. Mesh arm, pins and gate text untouched.
+- **Next.** Web wasm is about 37.2 ms per frame in Node (process p10).
+  The box arm and lane loop are still the main cost. Next look for
+  structural cuts in the box winner trace or the remaining shade lane
+  work, and recheck native when load allows.
+
 ## Run 2026-12-17 — Sanad part 2, slice 16 (near fog bypass)
 
 - **Kept: one structural cut in the wasm shade lane loop.** Hits with

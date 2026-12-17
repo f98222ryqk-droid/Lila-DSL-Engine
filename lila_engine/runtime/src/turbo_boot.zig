@@ -3983,22 +3983,12 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 cone_inv_r_ok = true;
             }
             if (comptime builtin.cpu.arch.isWasm()) {
-                const cearly = row_cone_early[ri];
-                const clx = row_cone_lx[ri];
-                const cly = row_cone_ly[ri];
-                const clz = row_cone_lz[ri];
-                const cinv = row_cone_invd[ri];
-                const ccost = row_cone_cost[ri];
                 const nrm = row_box_nrm[ri];
                 const token: u32 = @as(u32, cl.token);
                 const take_winner = !bench_skip_winner and !corrupt_no_hits;
                 var any_hit = false;
                 var lane: usize = 0;
                 while (lane < gen.MQ_LANES) : (lane += 1) {
-                    if (!cearly) {
-                        const cos_phi = ((dxs[lane] * clx + dys[lane] * cly) + dzs[lane] * clz) * cinv * cone_inv_ra[lane];
-                        if (!(cos_phi >= ccost)) continue;
-                    }
                     const t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane]);
                     if (!(t0 > 0.0)) continue;
                     if (take_winner and t0 < bt[lane]) {

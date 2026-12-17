@@ -6896,3 +6896,30 @@ including all sabotage teeth.
   67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
   Gates all green including wasm_fresh after commit.
 - Next: structural cuts in the box winner trace or remaining shade lane work.
+
+## 2026-12-17 — Sanad part 2, slice 17: remove box cone test on wasm
+
+- Kept: remove the per-lane cone test pass from the wasm box fast lane
+  loop. Every lane runs `localBoxTraceScalar` directly; the slab test
+  rejects misses and returns 0, so output is unchanged. The row cone
+  precompute stays for the native vector path.
+- Rejected: also skip per-frame row cone setup and lazy rsqrt for wasm:
+  in-process +0.469 (87/201), process p10 11 pairs +0.527 (3/11).
+- Wasm paired A/B (in-process alternating two-module pairs, 201 pairs,
+  512x384 frame 59): old 41.300 ms (p10-p90 35.589-55.501) -> new
+  40.449 ms (34.942-51.429), move -0.851, pair-delta -0.664, 144/201
+  faster. Separate-process p10 21 pairs: old 37.673 (36.297-41.334) ->
+  new 37.232 (35.488-40.746), move -0.441, pair-delta -0.511, 13/21
+  faster. FNV `0AF8F6D5832CCADD`, rows 863 both.
+- Native paired once (slice 16 runner -> slice 17 runner, 13 alternating
+  pairs, 60 frames): cut is wasm-only, native code path unchanged; single
+  total 19.8958 -> 19.5089 (-0.3869, pair-delta -0.1126, 8/13), shade
+  9.1695 -> 9.0152 (-0.1543, pair-delta -0.0532, 9/13), kernel 4.8141 ->
+  4.7255 (-0.0886, pair-delta -0.0375, 8/13); multi total 5.9182 ->
+  5.8790 (-0.0392, pair-delta +0.2073, 5/13), kernel 1.3225 -> 1.3071
+  (-0.0154, pair-delta +0.0207, 4/13), shade 2.6619 -> 2.6371 (-0.0248,
+  pair-delta +0.0964, 5/13). Load stayed noisy.
+- Proof: PPM frame 59 byte-identical to slice 16; corrupt diffs shading
+  67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
+  Gates all green including wasm_fresh after commit.
+- Next: structural cuts in the box winner trace or remaining shade lane work.

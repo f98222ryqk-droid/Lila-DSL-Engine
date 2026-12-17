@@ -6,6 +6,13 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 17): remove the per-lane cone test pass from
+  the wasm box fast lane loop; every lane runs the slab trace directly.
+  Web wasm `lila_turbo_frame` measured 41.300 -> 40.449 ms in-process
+  (pair-delta -0.664, 144/201) and 37.673 -> 37.232 ms in separate
+  processes (pair-delta -0.511, 13/21, same FNV and rows); native code
+  path unchanged, single/multi totals within noisy spread; all gates and
+  proofs green.
 - Performance (part 2 slice 16): skip the fog divide, clamp and lerp for
   wasm hits with `bt <= 130`, where the fog factor is exactly zero. Web
   wasm `lila_turbo_frame` measured 44.728 -> 42.887 ms in-process

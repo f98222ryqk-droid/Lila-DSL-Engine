@@ -1170,3 +1170,25 @@ is wasm-only so native code is unchanged): single total 21.7588 ->
 22.2968 (+0.538, pair-delta +0.094, 6/13); multi total 6.9164 -> 6.7860
 (-0.130, pair-delta -0.179, 8/13); load was noisy. PPM frame 59 and all
 six corrupt proof PPMs match slice 15; all gates green.
+
+## Part 2 slice 17 — remove box cone test on wasm (2026-12-17)
+
+One structural cut kept: remove the per-lane cone test pass from the
+wasm box fast lane loop. Every lane runs `localBoxTraceScalar` directly;
+the slab test rejects misses and returns 0, so output is unchanged. The
+row cone precompute stays in place for the native vector path.
+
+Rejected on measurement: also skip per-frame row cone setup and lazy
+rsqrt for wasm (in-process +0.469, 87/201; process p10 11 pairs +0.527,
+3/11).
+
+Paired wasm A/B (in-process alternating two-module pairs, 201 pairs,
+512x384 frame 59): 41.300 ms (p10-p90 35.589-55.501) -> 40.449 ms
+(34.942-51.429), move -0.851 ms, pair-delta -0.664, 144/201 faster.
+Separate-process p10 21 pairs: 37.673 ms (36.297-41.334) -> 37.232 ms
+(35.488-40.746), move -0.441 ms, pair-delta -0.511, 13/21 faster. FNV
+`0AF8F6D5832CCADD` and rows 863 match. Native paired once (13 pairs, cut
+is wasm-only so native code path is unchanged): single total 19.8958 ->
+19.5089 (-0.3869, pair-delta -0.1126, 8/13); multi total 5.9182 ->
+5.8790 (-0.0392, pair-delta +0.2073, 5/13); load was noisy. PPM frame 59
+and all six corrupt proof PPMs match slice 16; all gates green.
