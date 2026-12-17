@@ -3747,22 +3747,19 @@ fn renderEmptySkyGroup(ctx: *RenderCtx, x0: u32, y: u32) void {
         br += SKY[0] * skyk;
         bg += SKY[1] * skyk;
         bb += SKY[2] * skyk;
-        tone_r[l2] = br;
-        tone_g[l2] = bg;
-        tone_b[l2] = bb;
+        if (comptime builtin.cpu.arch.isWasm()) {
+            const o = (@as(usize, y) * w + x) * 4;
+            out[o + 0] = transferByte(aces(br));
+            out[o + 1] = transferByte(aces(bg));
+            out[o + 2] = transferByte(aces(bb));
+            out[o + 3] = 255;
+        } else {
+            tone_r[l2] = br;
+            tone_g[l2] = bg;
+            tone_b[l2] = bb;
+        }
     }
     if (comptime builtin.cpu.arch.isWasm()) {
-        var ws: usize = 0;
-        while (ws < gen.MQ_LANES) : (ws += 1) {
-            const x = x0 + @as(u32, @intCast(ws));
-            if (x < w) {
-                const o = (@as(usize, y) * w + x) * 4;
-                out[o + 0] = transferByte(aces(tone_r[ws]));
-                out[o + 1] = transferByte(aces(tone_g[ws]));
-                out[o + 2] = transferByte(aces(tone_b[ws]));
-                out[o + 3] = 255;
-            }
-        }
     } else {
     var lv: usize = 0;
     while (lv < gen.MQ_LANES) : (lv += 4) {
@@ -4055,6 +4052,37 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             if (box_pending[ln] and bt[ln] < 1e29) any_box = true;
         }
         if (any_box) {
+        if (comptime builtin.cpu.arch.isWasm()) {
+            l2 = 0;
+            while (l2 < gen.MQ_LANES) : (l2 += 1) {
+                if (box_pending[l2] and bt[l2] < 1e29) {
+                    const hit = bt[l2];
+                    const px = cam[0] + dxs[l2] * hit;
+                    const py = cam[1] + dys[l2] * hit;
+                    const pz = cam[2] + dzs[l2] * hit;
+                    const uu = ((px * sh_u[0] + py * sh_u[1]) + pz * sh_u[2] - ks_minu) * ks_scale;
+                    const vv = ((px * sh_v[0] + py * sh_v[1]) + pz * sh_v[2] - ks_minv) * ks_scale;
+                    const pd = (px * sh_axis[0] + py * sh_axis[1]) + pz * sh_axis[2] - 0.08;
+                    if (uu >= 0.5 and uu < 255.5 and vv >= 0.5 and vv < 255.5) {
+                        const kx0: i32 = @intFromFloat(uu - 0.5);
+                        const ky0: i32 = @intFromFloat(vv - 0.5);
+                        const ix: usize = @intCast(kx0);
+                        const iy: usize = @intCast(ky0);
+                        const row0 = iy * 256 + ix;
+                        var lit: u32 = 0;
+                        if (pd <= @as(f32, @bitCast(gen_sh_words[row0]))) lit += 1;
+                        if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 1]))) lit += 1;
+                        if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 256]))) lit += 1;
+                        if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 257]))) lit += 1;
+                        bv[l2] = @as(f32, @floatFromInt(lit)) / 4.0;
+                    } else if (!(uu >= 0.0) or !(uu < 256.0) or !(vv >= 0.0) or !(vv < 256.0)) {
+                        bv[l2] = 1.0;
+                    } else {
+                        bv[l2] = localKernelShadowVis(px, py, pz);
+                    }
+                }
+            }
+        } else {
         // Vectorise the shared part of the kernel shadow query for all 8
         // lanes: position, map coordinates, projection and the interior tap
         // offsets. Border lanes keep the exact scalar leaf.
@@ -4108,6 +4136,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                     bv[l2] = localKernelShadowVis(cam[0] + dxs[l2] * hit, cam[1] + dys[l2] * hit, cam[2] + dzs[l2] * hit);
                 }
             }
+        }
         }
         }
     } else {
@@ -4313,7 +4342,13 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 else => 0.0,
             };
             const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], vdir, bt[l2], is_ground, shiny, vis_use, &ctx.blob_bench);
-            if (bench_skip_shade == 3) {
+            if (builtin.cpu.arch.isWasm() and bench_skip_shade == -1) {
+                var f: f32 = (bt[l2] - 130.0) / (470.0 - 130.0);
+                f = @min(@max(f, 0.0), 1.0);
+                br += sh[0] + (SKY[0] - sh[0]) * f;
+                bg += sh[1] + (SKY[1] - sh[1]) * f;
+                bb += sh[2] + (SKY[2] - sh[2]) * f;
+            } else if (bench_skip_shade == 3) {
                 br += sh[0];
                 bg += sh[1];
                 bb += sh[2];
@@ -4337,13 +4372,21 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             out[o + 2] = @truncate(@as(u32, @intFromFloat(@min(@max(bb * 255.0, 0.0), 255.0))));
             out[o + 3] = 255;
         } else {
-            tone_r[l2] = br;
-            tone_g[l2] = bg;
-            tone_b[l2] = bb;
-            need_tone[l2] = true;
+            if (builtin.cpu.arch.isWasm() and bench_skip_shade == -1) {
+                out[o + 0] = transferByte(aces(br));
+                out[o + 1] = transferByte(aces(bg));
+                out[o + 2] = transferByte(aces(bb));
+                out[o + 3] = 255;
+            } else {
+                tone_r[l2] = br;
+                tone_g[l2] = bg;
+                tone_b[l2] = bb;
+                need_tone[l2] = true;
+            }
         }
     }
     if (comptime builtin.cpu.arch.isWasm()) {
+        if (bench_skip_shade != -1) {
         var wi: usize = 0;
         while (wi < gen.MQ_LANES) : (wi += 1) {
             if (!need_tone[wi]) continue;
@@ -4360,6 +4403,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             out[o + 1] = transferByte(aces(tone_g[wi]));
             out[o + 2] = transferByte(aces(tone_b[wi]));
             out[o + 3] = 255;
+        }
         }
     } else {
     // 4 lanes at a time: fog, then the same ACES + transfer operations, one

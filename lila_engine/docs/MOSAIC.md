@@ -993,3 +993,23 @@ and rows 863 match. Native single-thread 9 alternating runs: total
 22.4125 -> 22.1709 ms (pair delta -0.240, 6/9), shade 10.4464 -> 10.0825
 (pair delta -0.243, 6/9), kernel 5.4534 -> 5.5720 (noise). PPM frame 59
 and all six corrupt proof PPMs match slice 8; all gates green.
+
+
+## Part 2 slice 10 — wasm scalar shade + fused tone (2026-12-17)
+
+Three wasm-only exact changes: the kernel shadow query precompute in the
+box fast branch now runs scalar per active lane (same strict operation
+order); the main lane loop on wasm writes fog + ACES + transfer directly
+when `bench_skip_shade == -1`, skipping the second tone pass and its
+arrays; and the empty-sky-group bloom loop writes tone directly instead of
+a second pass. Row sky cache, deferred winner stores, early slab exits and
+scalar ray setup all rejected on measurement.
+
+Paired wasm A/B (13 alternating pairs, 512x384 frame 59, Node): 42.259 ms
+(p10-p90 41.189-48.419) -> 40.979 ms (39.762-46.724), move -1.280 ms
+(-3.0%), pair-delta median -1.437, 12/13 faster. FNV
+`0AF8F6D5832CCADD` and rows 863 match. Native inline rerun: total 20.8591
+-> 21.8413 ms (+0.321, 3/9), shade 9.4832 -> 9.9782 (+0.129, 3/9), kernel
+5.1433 -> 5.6056 (+0.166, 0/9); identical-binary control bias was -0.691
+ms (4/7), so the native gain is not confirmed. PPM frame 59 and all six
+corrupt proof PPMs match slice 9; all gates green.

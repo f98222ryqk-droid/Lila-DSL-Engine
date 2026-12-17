@@ -6,6 +6,12 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 10): scalarise the wasm kernel shadow
+  precompute and fuse fog, ACES and transfer writes into the main lane
+  loop and empty-sky bloom loop. Web wasm `lila_turbo_frame` dropped from
+  42.259 to 40.979 ms (-1.28 ms, 12/13 pairs, same FNV and rows); native
+  inline gain not confirmed on the noisy machine; all gates and proofs
+  green.
 - Performance (part 2 slice 9): add a wasm-only scalar identity-box fast
   path with dead-lane cone culling, and inline the hot sun/alb/ACES/transfer
   helpers. Web wasm `lila_turbo_frame` dropped from 46.085 to 41.583 ms

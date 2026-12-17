@@ -6696,3 +6696,25 @@ including all sabotage teeth.
   bloom 362/366/0. Gates all green including wasm_fresh after commit.
 - Next: more exact scalar box kernel/winner and shade bloom/tone on wasm.
 
+
+## 2026-12-17 — Sanad part 2, slice 10: wasm scalar shade + fused tone
+
+- Kept wasm-only: scalar kernel shadow precompute in the box fast branch;
+  fused fog/ACES/transfer write in the main lane loop when
+  bench_skip_shade == -1; fused tone write in the empty-sky bloom loop.
+- Rejected wasm: row sky cache (-0.09 pair delta, 4/7), deferred box winner
+  stores (+0.24, 3/7), early slab exits (+0.50, 0/7), scalar ray setup
+  (+0.64, 2/7), undefined init (same binary).
+- Wasm paired A/B (13 alternating pairs, 512x384 frame 59): old 42.259 ms
+  (p10-p90 41.189-48.419) -> new 40.979 ms (39.762-46.724), move -1.280
+  (-3.0%), pair-delta -1.437, 12/13 faster; FNV `0AF8F6D5832CCADD`, rows
+  863 both.
+- Native inline rerun (9 pairs, bursty): total 20.8591 -> 21.8413 (+0.321,
+  3/9), shade 9.4832 -> 9.9782 (+0.129, 3/9), kernel 5.1433 -> 5.6056
+  (+0.166, 0/9). Identical-binary control bias -0.691 (4/7), so native
+  inline gain not confirmed; native code unchanged in slice 10.
+- Proof: PPM frame 59 and six corrupt PPMs byte-identical to slice 9.
+  Gates all green including wasm_fresh after commit.
+- Next: wasm scalar box trace arithmetic/cull and shade texture/shadow
+  loops; recheck native inline when load is stable.
+

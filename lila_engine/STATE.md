@@ -2,6 +2,47 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 10 (wasm scalar shade + fused tone)
+
+- **Kept: three wasm-only exact changes.** (1) Scalarise the kernel shadow
+  query precompute (position, map coordinates, projection) in the fast
+  box branch instead of building 8-lane vectors; same strict order. (2)
+  Fuse the fog + ACES + transfer write into the main lane loop on wasm
+  when `bench_skip_shade == -1`, so the second tone pass and its arrays
+  are skipped. (3) Fuse the same write into the empty-sky-group bloom
+  loop, removing its second tone pass.
+- **Wasm result (13 alternating paired calls, 512x384 frame 59, Node,
+  same cart).** Old wasm total **42.259 ms** (p10-p90 41.189-48.419) ->
+  new **40.979 ms** (p10-p90 39.762-46.724), move **-1.280 ms (-3.0%)**,
+  pair-delta median -1.437, 12/13 pairs faster. Output FNV
+  `0AF8F6D5832CCADD`, rows 863, identical old and new.
+- **Rejected on measurement (wasm).** Row sky-colour cache: pair delta
+  -0.09 (4/7); deferred box winner stores: +0.24 (3/7); early slab
+  exits: +0.50 (0/7); scalar ray setup: +0.64 (2/7); undefined local
+  init made no code change. All dropped.
+- **Native inline rerun (quiet load window, still bursty).** 9
+  alternating single-thread runs slice 8 -> slice 9 runner: total
+  20.8591 (spread 4.442) -> 21.8413 (spread 5.554), pair delta +0.321,
+  3/9 faster; shade 9.4832 -> 9.9782 (pair delta +0.129, 3/9); kernel
+  5.1433 -> 5.6056 (pair delta +0.166, 0/9). An identical-binary control
+  run showed a -0.691 ms total pair-delta bias (4/7), larger than these
+  differences, so the inline helper gain on native is **not confirmed**.
+  Slice 10 native code path is unchanged (wasm-only `comptime` branches).
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 and six corrupt proof PPMs are
+  byte-identical to slice 9; diffs at frames 0/30/59 shading
+  2612/3835/67039, blob 74/1689/42374, shadow 175557/174261/186030, ident
+  216918/218258/153443, bucket 7425/7419/7257, bloom 362/366/0. Mesh arm,
+  pins and gate text untouched.
+- **Next.** Web wasm is about 41.0 ms per frame in Node. Box trace/winner
+  still holds most of it; next look at scalar box trace arithmetic/cull
+  work and shade texture/shadow loops on wasm. Native single is about
+  20.9 ms on the quieter baseline runs; recheck the inline change when
+  the machine load is stable.
+
 ## Run 2026-12-17 — Sanad part 2, slice 9 (wasm scalar box fast path + hot inline)
 
 - **Wasm profile on the 47.9 ms frame (temporary build ablations).** Base
