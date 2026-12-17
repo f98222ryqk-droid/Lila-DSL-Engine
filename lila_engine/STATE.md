@@ -2,6 +2,57 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 14 (blob entry layout + packed links)
+
+- **Kept: one structural cut in the largest measured sub-stage.** The blob
+  shadow cell list now stores each node's eight body fields in one
+  `BlobBody` struct (`blob_ent`) instead of eight parallel arrays, and
+  packs the body row and next-node link into one `u32` (`blink_pack`).
+  One node step loads one 32-byte entry and one link word instead of
+  eight field arrays plus two link arrays. Output and body order are
+  unchanged.
+- **Rejected on measurement.** Removing the box `bid` array with a `bri`
+  sentinel: +0.706 pair-delta (4/51); replacing `box_pending` with a
+  `bv = -1` sentinel: +0.716 (14/51); texture 64-bit paired texel loads:
+  +0.312 (11/51), separate-process p10 +3.183 (2/7); box lane range from
+  `row_bx0/bx1`: +1.354 (11/51); fusing the box shadow query into the
+  shade loop: separate-process p10 +0.666 (2/11), despite a noisy
+  in-process run at -0.784 (129/201).
+- **Profile of the current wasm build (skip-variant separate-process p10,
+  7 pairs).** Box arm is still about 31 ms of the 37 ms frame; the lane
+  loop body is about 14 ms, shadows about 3.6 ms, mesh about 0.8 ms.
+  Inside the box arm, blob shadows cost about 2.1 ms (no_blob -2.102,
+  7/7), texture sampling about 1.2 ms (no_tex -1.179, 6/7), and fog about
+  1.0 ms (no_fog -0.965, 7/7); box shadow query (+0.298), soft shadow
+  (-0.145) and GGX (+0.184) are inside the noise on this machine.
+- **Wasm result (in-process alternating two-module pairs, 201 pairs,
+  512x384 frame 59, same cart).** Old wasm total **41.282 ms** (p10-p90
+  37.335-53.365) -> new **39.130 ms** (36.092-52.472), move **-2.152 ms**,
+  pair-delta median **-1.329**, **153/201 pairs faster**. Separate-process
+  runs were noisy and mixed: p10 15 pairs old 36.978 (35.638-40.357) ->
+  new 38.366 (35.418-38.932), move +1.388, pair-delta -0.210, 9/15;
+  median 7 pairs old 38.047 (36.138-38.840) -> new 36.709
+  (35.839-40.616), move -1.338, pair-delta +0.452, 3/7. Output FNV
+  `0AF8F6D5832CCADD`, rows 863, identical old and new.
+- **Native paired once (slice 13 runner -> slice 14 runner, 13
+  alternating pairs, 60 frames).** Single-thread total 22.0846
+  (p10-p90 19.7727-24.4229) -> 21.8592 (19.6754-24.5468), move -0.225,
+  pair-delta -0.330, 8/13; kernel 5.6082 -> 5.2874 (-0.321, pair-delta
+  -0.433, 11/13); shade 10.0059 -> 10.0211 (+0.015, 7/13). Multi-thread
+  total 7.6044 (7.0327-8.1680) -> 7.4360 (6.7816-8.1460), move -0.168,
+  pair-delta -0.062, 8/13; kernel 1.6157 -> 1.5660 (-0.050, 8/13).
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 byte-identical to slice 13; frame-59
+  corrupt diffs shading 67039, blob 42374, shadow 186030, ident 153443,
+  bucket 7257, bloom 0. Mesh arm, pins and gate text untouched.
+- **Next.** Web wasm is about 39 ms per frame in Node. The box arm and
+  lane loop are still the main cost; next look for a structural cut in
+  the shade lane loop or the remaining box arm work, and recheck native
+  if load allows.
+
 ## Run 2026-12-17 — Sanad part 2, slice 13 (scalar shadow slow loop + box shadow scan)
 
 - **Kept: two wasm cuts.** (1) In `shadowVisS3`, the wasm tap coordinates

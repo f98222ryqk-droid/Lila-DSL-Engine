@@ -1152,8 +1152,9 @@ const BLOB_EMPTY: u16 = 0xFFFF;
 var blob_cell_packed: [BLOB_N * BLOB_N]u32 = [_]u32{0} ** (BLOB_N * BLOB_N);
 var blob_cell_tail: [BLOB_N * BLOB_N]u16 = undefined;
 var cur_blob_gen: u32 = 1;
-var blink_rows: [BLOB_MAXENT]u16 = undefined;
-var blink_next: [BLOB_MAXENT]u16 = undefined;
+// One packed node link: low 16 bits are the body row, high 16 bits the next
+// node. One load gives both, instead of two arrays per node step.
+var blink_pack: [BLOB_MAXENT]u32 = undefined;
 var blob_global: [MAX_BODIES]u16 = undefined;
 var blob_nglob: u32 = 0;
 var blob_entries: u32 = 0;
@@ -1177,15 +1178,9 @@ const BlobBody = struct {
 };
 var blob_bodies: [MAX_BODIES]BlobBody = undefined;
 // Per-entry copies of the body fields: the cell-list walk reads them in
-// node order without a second random lookup through blink_rows/blob_bodies.
-var blob_ent_cx: [BLOB_MAXENT]f32 = undefined;
-var blob_ent_cz: [BLOB_MAXENT]f32 = undefined;
-var blob_ent_rxx: [BLOB_MAXENT]f32 = undefined;
-var blob_ent_rzz: [BLOB_MAXENT]f32 = undefined;
-var blob_ent_arxx: [BLOB_MAXENT]f32 = undefined;
-var blob_ent_arzz: [BLOB_MAXENT]f32 = undefined;
-var blob_ent_irxx: [BLOB_MAXENT]f32 = undefined;
-var blob_ent_irzz: [BLOB_MAXENT]f32 = undefined;
+// node order without a second random lookup through blink_pack/blob_bodies.
+// One struct per node keeps all eight fields in one 32-byte block.
+var blob_ent: [BLOB_MAXENT]BlobBody = undefined;
 /// false until a frame builds the grid: every other caller (the probe and the
 /// gate's own shade tests) takes the full walk, exactly as before.
 var blob_ok: bool = false;
@@ -2156,25 +2151,27 @@ inline fn shadeHit(
             }
         } else if (blob_nglob == 0) {
             while (node != BLOB_EMPTY) {
-                const next = blink_next[node];
+                const pk = blink_pack[node];
+                const next: u16 = @intCast(pk >> 16);
+                const be = &blob_ent[node];
                 tested += 1;
-                const ex = px - blob_ent_cx[node];
-                const ez = pz - blob_ent_cz[node];
-                if (@abs(ex) > blob_ent_arxx[node] or @abs(ez) > blob_ent_arzz[node]) {
+                const ex = px - be.cx;
+                const ez = pz - be.cz;
+                if (@abs(ex) > be.arxx or @abs(ez) > be.arzz) {
                     node = next;
                     continue;
                 }
                 // a conservative reject before the exact divides: margin 1e-3
                 // is far above f32 rounding, so a real hit always reaches the
                 // exact d2 test and the same float operations.
-                const adx = @abs(ex) * blob_ent_irxx[node];
-                const adz = @abs(ez) * blob_ent_irzz[node];
+                const adx = @abs(ex) * be.irxx;
+                const adz = @abs(ez) * be.irzz;
                 if (adx * adx + adz * adz > 1.001) {
                     node = next;
                     continue;
                 }
-                const dx = ex / blob_ent_rxx[node];
-                const dz = ez / blob_ent_rzz[node];
+                const dx = ex / be.rxx;
+                const dz = ez / be.rzz;
                 const d2 = dx * dx + dz * dz;
                 if (d2 < 1.0) {
                     const f = 1.0 - d2;
@@ -2185,9 +2182,10 @@ inline fn shadeHit(
         } else {
             while (node != BLOB_EMPTY or gi < gend) {
                 var bi: u32 = undefined;
-                if (gi >= gend or (node != BLOB_EMPTY and blink_rows[node] < blob_global[gi])) {
-                    bi = blink_rows[node];
-                    node = blink_next[node];
+                if (node != BLOB_EMPTY and (gi >= gend or @as(u32, blink_pack[node] & 0xFFFF) < blob_global[gi])) {
+                    const pk = blink_pack[node];
+                    bi = pk & 0xFFFF;
+                    node = @intCast(pk >> 16);
                 } else {
                     bi = blob_global[gi];
                     gi += 1;
@@ -3266,21 +3264,14 @@ fn buildBlobGrid(nbodies: usize) void {
                 if (entry >= BLOB_MAXENT) return; // too many cells to hold: every pixel walks all
                 const cell = @as(usize, gz) * BLOB_N + gx;
                 const node: u16 = @intCast(entry);
-                blink_rows[entry] = @intCast(bi);
-                blink_next[entry] = BLOB_EMPTY;
-                blob_ent_cx[entry] = bb.cx;
-                blob_ent_cz[entry] = bb.cz;
-                blob_ent_rxx[entry] = bb.rxx;
-                blob_ent_rzz[entry] = bb.rzz;
-                blob_ent_arxx[entry] = bb.arxx;
-                blob_ent_arzz[entry] = bb.arzz;
-                blob_ent_irxx[entry] = bb.irxx;
-                blob_ent_irzz[entry] = bb.irzz;
+                blink_pack[entry] = @as(u32, @intCast(bi)) | (@as(u32, BLOB_EMPTY) << 16);
+                blob_ent[entry] = bb;
                 if ((blob_cell_packed[cell] >> 16) != bgen) {
                     blob_cell_packed[cell] = (bgen << 16) | @as(u32, node);
                     blob_cell_tail[cell] = node;
                 } else {
-                    blink_next[blob_cell_tail[cell]] = node;
+                    const tail = blob_cell_tail[cell];
+                    blink_pack[tail] = (blink_pack[tail] & 0xFFFF) | (@as(u32, node) << 16);
                     blob_cell_tail[cell] = node;
                 }
                 entry += 1;

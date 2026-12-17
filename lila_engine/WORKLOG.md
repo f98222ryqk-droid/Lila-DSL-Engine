@@ -6790,3 +6790,41 @@ including all sabotage teeth.
   67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
   Gates all green including wasm_fresh after commit.
 - Next: structural cut in the box winner lane loop and texture sample path.
+
+## 2026-12-17 — Sanad part 2, slice 14: blob entry layout + packed links
+
+- Kept: one structural cut in the largest measured sub-stage. Blob shadow
+  cell entries now use one `BlobBody` struct array (`blob_ent`) instead of
+  eight parallel field arrays, and one packed `u32` link (`blink_pack`)
+  holds the body row and next node. One node step reads one 32-byte entry
+  and one link word; body order and output are unchanged.
+- Rejected: removing box `bid` with a `bri` sentinel (+0.706 pair-delta,
+  4/51); `bv = -1` sentinel for `box_pending` (+0.716, 14/51); texture
+  64-bit paired texel loads (+0.312, 11/51; separate-process p10 +3.183,
+  2/7); box lane range from `row_bx0/bx1` (+1.354, 11/51); fusing the box
+  shadow query into shade (separate-process p10 +0.666, 2/11, despite a
+  noisy in-process -0.784, 129/201).
+- Profile of slice 13 wasm (skip-variant separate-process p10, 7 pairs):
+  box arm about 31 ms of 37 ms; lane loop body about 14 ms; shadows about
+  3.6 ms; mesh about 0.8 ms. Inside the box arm: blob shadows about
+  2.1 ms (no_blob -2.102, 7/7), texture about 1.2 ms (no_tex -1.179,
+  6/7), fog about 1.0 ms (no_fog -0.965, 7/7); box query (+0.298), soft
+  shadow (-0.145) and GGX (+0.184) are inside the noise.
+- Wasm paired A/B (in-process alternating two-module pairs, 201 pairs,
+  512x384 frame 59): old 41.282 ms (p10-p90 37.335-53.365) -> new
+  39.130 ms (36.092-52.472), move -2.152, pair-delta -1.329, 153/201
+  faster. Separate-process runs were noisy and mixed: p10 15 pairs old
+  36.978 (35.638-40.357) -> new 38.366 (35.418-38.932), move +1.388,
+  pair-delta -0.210, 9/15; median 7 pairs old 38.047 (36.138-38.840) ->
+  new 36.709 (35.839-40.616), move -1.338, pair-delta +0.452, 3/7. FNV
+  `0AF8F6D5832CCADD`, rows 863 both.
+- Native paired once (slice 13 runner -> slice 14 runner, 13 alternating
+  pairs, 60 frames): single total 22.0846 -> 21.8592 (-0.225, pair-delta
+  -0.330, 8/13), kernel 5.6082 -> 5.2874 (-0.321, pair-delta -0.433,
+  11/13), shade 10.0059 -> 10.0211 (+0.015, 7/13); multi total 7.6044 ->
+  7.4360 (-0.168, pair-delta -0.062, 8/13), kernel 1.6157 -> 1.5660
+  (-0.050, 8/13).
+- Proof: PPM frame 59 byte-identical to slice 13; corrupt diffs shading
+  67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
+  Gates all green including wasm_fresh after commit.
+- Next: structural cut in the shade lane loop or remaining box arm work.

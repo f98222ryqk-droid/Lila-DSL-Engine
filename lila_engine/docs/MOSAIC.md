@@ -1078,3 +1078,38 @@ frame 59): 37.640 ms (p10-p90 36.595-46.894) -> 37.409 ms
 an earlier 21-pair run gave 39.864 -> 38.793 ms (-1.070, pair-delta
 -1.471, 12/21). FNV `0AF8F6D5832CCADD` and rows 863 match. PPM frame 59
 and all six corrupt proof PPMs match slice 12; all gates green.
+
+## Part 2 slice 14 — blob entry layout + packed links (2026-12-17)
+
+One structural cut kept in the largest measured sub-stage: blob shadow
+cell entries now store all eight body fields in one `BlobBody` struct
+array (`blob_ent`) instead of eight parallel arrays, and the body row and
+next node share one `u32` link (`blink_pack`). One node step reads one
+32-byte entry and one link word; body order and output are unchanged.
+
+Rejected on measurement: removing the box `bid` array with a `bri`
+sentinel (+0.706 pair-delta, 4/51); replacing `box_pending` with a
+`bv = -1` sentinel (+0.716, 14/51); texture 64-bit paired texel loads
+(+0.312, 11/51; separate-process p10 +3.183, 2/7); box lane range from
+`row_bx0/bx1` (+1.354, 11/51); fusing the box shadow query into the shade
+loop (separate-process p10 +0.666, 2/11, despite a noisy in-process
+-0.784, 129/201).
+
+Profile of slice 13 wasm (skip-variant separate-process p10, 7 pairs):
+box arm about 31 ms of 37 ms; lane loop body about 14 ms; shadows about
+3.6 ms; mesh about 0.8 ms. Inside the box arm: blob shadows about 2.1 ms
+(no_blob -2.102, 7/7), texture about 1.2 ms (no_tex -1.179, 6/7), fog
+about 1.0 ms (no_fog -0.965, 7/7); box query (+0.298), soft shadow
+(-0.145) and GGX (+0.184) are inside the noise.
+
+Paired wasm A/B (in-process alternating two-module pairs, 201 pairs,
+512x384 frame 59): 41.282 ms (p10-p90 37.335-53.365) -> 39.130 ms
+(36.092-52.472), move -2.152 ms, pair-delta median -1.329, 153/201
+faster. Separate-process runs were noisy and mixed: p10 15 pairs
+36.978 -> 38.366 (move +1.388, pair-delta -0.210, 9/15); median 7 pairs
+38.047 -> 36.709 (move -1.338, pair-delta +0.452, 3/7). FNV
+`0AF8F6D5832CCADD` and rows 863 match. Native paired once (13 pairs):
+single total 22.0846 -> 21.8592 (-0.225, pair-delta -0.330, 8/13),
+kernel 5.6082 -> 5.2874 (-0.321, 11/13); multi total 7.6044 -> 7.4360
+(-0.168, pair-delta -0.062, 8/13). PPM frame 59 and all six corrupt
+proof PPMs match slice 13; all gates green.

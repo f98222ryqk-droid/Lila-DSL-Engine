@@ -6,6 +6,12 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 14): pack blob shadow cell entries into one
+  `BlobBody` struct array and pack the body row plus next link into one
+  `u32`, so each node step reads one entry block and one link word. Web
+  wasm `lila_turbo_frame` measured 41.282 -> 39.130 ms (pair-delta -1.329,
+  153/201 in-process pairs, same FNV and rows); native single total
+  -0.225 ms, multi total -0.168 ms; all gates and proofs green.
 - Performance (part 2 slice 13): reuse the computed wasm shadow tap
   coordinates in the slow border loop and unroll its eight taps; remove
   the wasm `any_box` pre-scan before the box kernel shadow query. Web wasm
