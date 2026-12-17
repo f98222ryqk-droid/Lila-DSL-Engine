@@ -6,6 +6,13 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 16): skip the fog divide, clamp and lerp for
+  wasm hits with `bt <= 130`, where the fog factor is exactly zero. Web
+  wasm `lila_turbo_frame` measured 44.728 -> 42.887 ms in-process
+  (pair-delta -0.688, 120/201) and 36.768 -> 35.941 ms in separate
+  processes (pair-delta -0.782, 16/21, same FNV and rows); native code
+  unchanged, single/multi total within noisy spread; all gates and proofs
+  green.
 - Performance (part 2 slice 15): skip the blob shadow union-box bounds
   test when the frame has no global blob bodies; the cell grid bounds
   check alone is exact. Web wasm `lila_turbo_frame` measured 40.618 ->

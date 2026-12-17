@@ -4381,11 +4381,17 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             };
             const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], vdir, bt[l2], is_ground, shiny, vis_use, &ctx.blob_bench);
             if (builtin.cpu.arch.isWasm() and bench_skip_shade == -1) {
-                var f: f32 = (bt[l2] - 130.0) / (470.0 - 130.0);
-                f = @min(@max(f, 0.0), 1.0);
-                br += sh[0] + (SKY[0] - sh[0]) * f;
-                bg += sh[1] + (SKY[1] - sh[1]) * f;
-                bb += sh[2] + (SKY[2] - sh[2]) * f;
+                if (bt[l2] <= 130.0) {
+                    br += sh[0];
+                    bg += sh[1];
+                    bb += sh[2];
+                } else {
+                    var f: f32 = (bt[l2] - 130.0) / (470.0 - 130.0);
+                    f = @min(@max(f, 0.0), 1.0);
+                    br += sh[0] + (SKY[0] - sh[0]) * f;
+                    bg += sh[1] + (SKY[1] - sh[1]) * f;
+                    bb += sh[2] + (SKY[2] - sh[2]) * f;
+                }
             } else if (bench_skip_shade == 3) {
                 br += sh[0];
                 bg += sh[1];

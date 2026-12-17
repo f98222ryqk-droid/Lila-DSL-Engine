@@ -1142,3 +1142,31 @@ match. Native paired once (13 pairs): single total 23.3915 -> 23.5617
 pair-delta -0.246, 7/13); multi total 8.0632 -> 8.1330 (+0.070,
 pair-delta +0.172, 6/13). PPM frame 59 and all six corrupt proof PPMs
 match slice 14; all gates green.
+
+## Part 2 slice 16 — near fog bypass (2026-12-17)
+
+One structural cut kept in the wasm shade lane loop: hits with `bt <= 130`
+have fog factor exactly 0, so the fog divide, clamp and lerp are skipped
+and the shaded colour is added directly. Mid and far hits keep the exact
+original fog expression. Output is unchanged.
+
+Rejected on measurement: remove the group row-cull check when the bucket
+is active (in-process -0.311, 105/201; process p10 +0.447, 4/11); split
+the box lane loop on `cearly` (+1.685, 80/201); precompute box slab
+offsets per row (+1.128, 74/201); texture fast sampler with no
+atlas-null check (in-process -1.042, 123/201; process p10 -0.195, 8/15,
+median +0.008); blob grid-only fast path (+0.022, 100/201); far fog
+branch with clamp removal (in-process -0.834, 120/201; process p10
+-0.498, 7/11, median +0.115); packed RGBA store (in-process -0.296,
+124/201; process p10 +0.135, 5/11).
+
+Paired wasm A/B (in-process alternating two-module pairs, 201 pairs,
+512x384 frame 59): 44.728 ms (p10-p90 37.528-56.377) -> 42.887 ms
+(36.756-56.223), move -1.841 ms, pair-delta -0.688, 120/201 faster.
+Separate-process p10 21 pairs: 36.768 ms (35.735-43.418) -> 35.941 ms
+(35.444-37.604), move -0.827 ms, pair-delta -0.782, 16/21 faster. FNV
+`0AF8F6D5832CCADD` and rows 863 match. Native paired once (13 pairs, cut
+is wasm-only so native code is unchanged): single total 21.7588 ->
+22.2968 (+0.538, pair-delta +0.094, 6/13); multi total 6.9164 -> 6.7860
+(-0.130, pair-delta -0.179, 8/13); load was noisy. PPM frame 59 and all
+six corrupt proof PPMs match slice 15; all gates green.

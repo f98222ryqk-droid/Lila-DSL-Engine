@@ -6862,3 +6862,37 @@ including all sabotage teeth.
   67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
   Gates all green including wasm_fresh after commit.
 - Next: structural cuts in the box winner trace or remaining shade lane work.
+
+## 2026-12-17 — Sanad part 2, slice 16: near fog bypass
+
+- Kept: one structural cut in the wasm shade lane loop. Hits with
+  `bt <= 130` have fog factor exactly 0, so the fog divide, clamp and
+  lerp are skipped and the shaded colour is added directly. Mid and far
+  hits keep the exact original fog expression. Output is unchanged.
+- Rejected: remove the group row-cull check when the bucket is active
+  (in-process -0.311, 105/201; process p10 +0.447, 4/11); split the box
+  lane loop on `cearly` (+1.685, 80/201); precompute box slab offsets per
+  row (+1.128, 74/201); texture fast sampler with no atlas-null check
+  (in-process -1.042, 123/201; process p10 -0.195, 8/15, median +0.008);
+  blob grid-only fast path (+0.022, 100/201); far fog branch with clamp
+  removal (in-process -0.834, 120/201; process p10 -0.498, 7/11, median
+  +0.115); packed RGBA store (in-process -0.296, 124/201; process p10
+  +0.135, 5/11).
+- Wasm paired A/B (in-process alternating two-module pairs, 201 pairs,
+  512x384 frame 59): old 44.728 ms (p10-p90 37.528-56.377) -> new
+  42.887 ms (36.756-56.223), move -1.841, pair-delta -0.688, 120/201
+  faster. Separate-process p10 21 pairs: old 36.768 (35.735-43.418) ->
+  new 35.941 (35.444-37.604), move -0.827, pair-delta -0.782, 16/21
+  faster. FNV `0AF8F6D5832CCADD`, rows 863 both.
+- Native paired once (slice 15 runner -> slice 16 runner, 13 alternating
+  pairs, 60 frames): cut is wasm-only, native code unchanged; single total
+  21.7588 -> 22.2968 (+0.538, pair-delta +0.094, 6/13), shade 9.9233 ->
+  10.2116 (+0.288, pair-delta +0.238, 6/13), kernel 5.2426 -> 5.3688
+  (+0.126, pair-delta -0.040, 8/13); multi total 6.9164 -> 6.7860
+  (-0.130, pair-delta -0.179, 8/13), kernel 1.5207 -> 1.4937 (-0.027,
+  pair-delta -0.055, 8/13), shade 3.0573 -> 3.0554 (-0.002, pair-delta
+  -0.083, 8/13). Load stayed noisy.
+- Proof: PPM frame 59 byte-identical to slice 15; corrupt diffs shading
+  67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
+  Gates all green including wasm_fresh after commit.
+- Next: structural cuts in the box winner trace or remaining shade lane work.

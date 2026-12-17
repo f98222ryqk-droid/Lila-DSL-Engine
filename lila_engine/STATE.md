@@ -2,6 +2,51 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 16 (near fog bypass)
+
+- **Kept: one structural cut in the wasm shade lane loop.** Hits with
+  `bt <= 130` have fog factor exactly 0, so the fog divide, clamp and
+  lerp are skipped and the shaded colour is added directly. Mid and far
+  hits keep the exact original fog expression. Output is unchanged.
+- **Rejected on measurement (in-process, then process check where shown).**
+  Remove the group row-cull check when the bucket is active: in-process
+  -0.311 (105/201), process p10 +0.447 (4/11); split the box lane loop on
+  `cearly`: +1.685 (80/201); precompute box slab offsets per row: +1.128
+  (74/201); texture fast sampler with no atlas-null check: in-process
+  -1.042 (123/201), process p10 -0.195 (8/15), median +0.008; blob
+  grid-only fast path: +0.022 (100/201); far fog branch with clamp
+  removal: in-process -0.834 (120/201), process p10 -0.498 (7/11), median
+  +0.115; packed RGBA store: in-process -0.296 (124/201), process p10
+  +0.135 (5/11).
+- **Wasm result (in-process alternating two-module pairs, 201 pairs,
+  512x384 frame 59, same cart).** Old wasm total **44.728 ms** (p10-p90
+  37.528-56.377) -> new **42.887 ms** (36.756-56.223), move **-1.841 ms**,
+  pair-delta median **-0.688**, **120/201 pairs faster**. Separate-process
+  p10 21 pairs: old **36.768 ms** (35.735-43.418) -> new **35.941 ms**
+  (35.444-37.604), move **-0.827**, pair-delta **-0.782**, **16/21
+  faster**. Output FNV `0AF8F6D5832CCADD`, rows 863, identical old and new.
+- **Native paired once (slice 15 runner -> slice 16 runner, 13
+  alternating pairs, 60 frames).** The cut is wasm-only, so native code
+  is unchanged; load was noisy. Single-thread total 21.7588
+  (p10-p90 19.7558-23.7999) -> 22.2968 (20.4625-23.5251), move +0.538,
+  pair-delta +0.094, 6/13; shade 9.9233 -> 10.2116 (+0.288, pair-delta
+  +0.238, 6/13); kernel 5.2426 -> 5.3688 (+0.126, pair-delta -0.040,
+  8/13). Multi-thread total 6.9164 (5.5668-7.6974) -> 6.7860
+  (5.5470-7.6395), move -0.130, pair-delta -0.179, 8/13; kernel 1.5207
+  -> 1.4937 (-0.027, pair-delta -0.055, 8/13); shade 3.0573 -> 3.0554
+  (-0.002, pair-delta -0.083, 8/13).
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 byte-identical to slice 15; frame-59
+  corrupt diffs shading 67039, blob 42374, shadow 186030, ident 153443,
+  bucket 7257, bloom 0. Mesh arm, pins and gate text untouched.
+- **Next.** Web wasm is about 35.9-42.9 ms per frame in Node. The box arm
+  and lane loop are still the main cost; next look for structural cuts in
+  the box winner trace or the remaining shade lane work, and recheck
+  native when load allows.
+
 ## Run 2026-12-17 — Sanad part 2, slice 15 (blob shadow union box skip)
 
 - **Kept: one structural cut in the blob shadow stage.** When the frame has
