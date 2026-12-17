@@ -2,6 +2,44 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 1 slice C (test & asset harness)
+
+- **C — real cause found.** The harness was not missing from git:
+  `git ls-files` tracks all 36 `runtime/src/test_*.zig` (including
+  `test_render_gen.zig`), `demo/forge_multirig/multirig.bin` (1184 B, sha256
+  `b1e61fa1…e4f5ec`), 11 `*_fixture*` runtime files and the four run_diff
+  fixture sources. A clean `git archive HEAD lila_engine` contains all of
+  them; `.gitattributes` has no `export-ignore` and `.gitignore` excludes
+  none of them. The failures came from the old hand-filtered source zip
+  (its `ZIP_CONTENTS.md` explicitly listed the fixture/golden farm as
+  excluded), not from a tree/path or ignore bug. `ZIP_CONTENTS.md` now
+  states that the harness must ship and gives the `git archive` command;
+  no tracked harness file needed restoring.
+- **Hard rule.** Added `scripts/preflight_harness.sh`: requires every one
+  of the 36 named suites, render-gate files (`test_render_gen.zig`,
+  `test_present.zig`, `test_render_v2.zig`, `test_mosaic_analytic.zig`),
+  run_diff fixture sources, `multirig.bin` size+sha, no orphan
+  `test_*.zig`, and `freeze_goldens.sh --check` zero drift. It is called
+  at the start of `scripts/build_engine.sh`, `scripts/render_gate.sh` and
+  `scripts/run_diff.sh`, so a missing/corrupt harness file exits non-zero
+  before any work (never a silent skip).
+- **Harness gate.** New `scripts/test_harness_gate.sh` passes: preflight
+  green; clean archive export has 36 suites + required files and passes
+  preflight; `scripts/test_forge_fixture.sh` green on `multirig.bin`;
+  three sabotage legs in temp exports print `SABOTAGE ... landed` and make
+  preflight fail while naming the file (`missing-test_render_gen`,
+  `missing-multirig-bin`, `corrupt-multirig-bin`); all three gate hooks
+  present.
+- **Gates.** `cargo test --release`: 383+195 = 578 passed, 0 failed, 2
+  ignored. `test_state_gate.sh`: 90/90 + 9/9. `test_fp_rules.sh`: PASS.
+  `render_gate.sh --strict`: ALL GREEN (26/26; path-comment fixtures
+  restored). `build_engine.sh --test`: all 33 suite entries (32 `test_*.zig` + `hostopt`) passed, exit 0.
+  `test_harness_gate.sh`: PASS. `freeze_goldens.sh --check`: 124 files,
+  zero drift. Historical scripts `render_demo_e2e.sh` and `v63_negtest.sh`
+  still name retired suites (`test_render_demo.zig`, `test_rig.zig`) and
+  `profile_map_math.py` cites `test_map.zig`; not active gates and not
+  restored without Sanad's call.
+
 ## Run 2026-12-17 — Sanad part 1 slice B (0xFE two-byte opcode escape)
 
 - **B — opcode space expanded.** The wire byte `0xFE` is now the two-byte

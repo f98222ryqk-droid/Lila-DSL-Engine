@@ -33,6 +33,9 @@ RUNTIME="$ROOT/runtime"
 CFG="$RUNTIME/src/engine_config.zig"
 ZIG="${ZIG:-$HOME/.local/zig/zig}"
 
+# Slice C hard rule: no build/test runs with a missing harness file.
+bash "$ROOT/scripts/preflight_harness.sh" || exit 2
+
 # ---------------- profiles ----------------
 # v26.3: load_profile/apply_override/write_config/KNOBS moved verbatim to
 # scripts/engine_profiles.sh (single source of truth — build_game.sh grew

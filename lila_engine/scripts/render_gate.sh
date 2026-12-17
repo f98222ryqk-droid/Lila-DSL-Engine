@@ -27,6 +27,9 @@ elif [ -x /home/z/my-project/.toolchains/zig-x86_64-linux-0.16.0/zig ]; then ZIG
 else ZIG="$HOME/.local/zig/zig"; fi
 if [ ! -x "$LILAC" ]; then echo "lilac not built: (cd compiler && cargo build --release)" >&2; exit 2; fi
 
+# Slice C hard rule: a missing render/test suite is a loud failure, never a SKIP.
+bash "$ROOT/scripts/preflight_harness.sh" || exit 2
+
 OUT="$ROOT/build/render_gate"
 rm -rf "$OUT"; mkdir -p "$OUT"
 

@@ -18,6 +18,8 @@
 # Usage: scripts/run_diff.sh <cart.lila> [frames]   (or --all for the corpus)
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Slice C hard rule: listed fixtures/suites must exist before the corpus runs.
+bash "$ROOT/scripts/preflight_harness.sh" || exit 2
 # The engine sources the bridge is built from. A gate that must prove a
 # runtime leg can point this at a PATCHED copy (test_spawn_stack.sh does).
 RT="${LILA_RUNTIME_SRC:-$ROOT/runtime/src}"

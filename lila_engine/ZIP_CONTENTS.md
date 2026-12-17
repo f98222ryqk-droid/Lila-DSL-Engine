@@ -59,13 +59,32 @@ VERIFY A BUILD IN 60 SECONDS
   # 4. play something:  cd web && python3 -m http.server
      open http://localhost:8000/editor.html  (Ctrl+O demo/demo.lila, F5=run)
 
+WHAT MUST SHIP: TEST & ASSET HARNESS
+------------------------------------
+  A source export is not complete without the harness. These files are
+  tracked and must be present (git archive includes them; there is no
+  export-ignore in .gitattributes and .gitignore excludes no test or bin):
+    runtime/src/test_*.zig            36 suites (32 in build_engine.sh --test
+                                      plus test_epilogue, test_hw_intrinsics,
+                                      test_sim_carve, test_spatial_grid in
+                                      their own gates)
+    runtime/src/test_render_gen.zig   render_gate.sh step 4
+    runtime/src/test_present.zig, test_render_v2.zig, test_mosaic_analytic.zig
+    demo/forge_multirig/multirig.bin  1184 B, sha256
+                                      b1e61fa15895bc3d764cecec6a6f3f8f36c48e700179220a1add124293e4f5ec
+    runtime/src/test_v23_fixture.lila, demo/test_f32_fixture.lila,
+    demo/test_states_fixture.lila, demo/test_v20_fixture.lila
+    goldens_v23.14.sha256 + the 124 files it verifies
+  scripts/preflight_harness.sh enforces all of this and is called by
+  scripts/build_engine.sh, scripts/render_gate.sh and scripts/run_diff.sh.
+  A missing or corrupt harness file fails the gate loudly; it is never a
+  silent skip. Make source zips with:
+    git archive HEAD lila_engine > lila_engine-src.tar
+
 EXCLUDED FROM THIS ZIP (all regenerable, by design)
---------------------------------------------------
+---------------------------------------------------
   build outputs: compiler/target/, the native runner binary, runtime
   object files (wasm.wasm.o etc.), audio dumps, zig caches
-  the fixture/golden farm: baked fixture carts + goldens + their
-  generators (scripts/gen_*.py, runtime gen_*.zig) — regenerate with
-  the tools above
   turbo_rush_baseline/ — an earlier snapshot kept in the work tree for
   comparison; not part of the engine
   History: CHANGES.md documents every version to v90.

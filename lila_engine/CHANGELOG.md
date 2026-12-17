@@ -15,6 +15,12 @@ All notable changes to LILA Engine are recorded here.
   sub-opcode (`0xFE00..0xFEFF`, 256 slots); `SHADOW_CASTERS` moved to
   `0xFE00` via the spec, `0xFF` stays `FUSE0`, hot single-byte ops are
   unchanged. Extended carts are wire v20; old carts stay byte-identical.
+- Test & asset harness enforced: `scripts/preflight_harness.sh` checks all
+  36 test suites, render gate files, run_diff fixture sources,
+  `demo/forge_multirig/multirig.bin` (1184 B pinned sha256) and the golden
+  manifest; it runs at the start of `build_engine.sh`, `render_gate.sh`
+  and `run_diff.sh`, so missing files fail loudly. `ZIP_CONTENTS.md` now
+  documents the required harness and `git archive` export.
 
 ## [1.0.0] - 2026-12-15
 

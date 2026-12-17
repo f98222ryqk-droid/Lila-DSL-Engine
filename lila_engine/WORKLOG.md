@@ -6390,3 +6390,30 @@ including all sabotage teeth.
   new test_ext_opcode.sh PASS with sabotage ext-prefix-single-byte landed and
   gate check failed. test_casters gate has a pre-existing stale state pin
   (0x75F... vs 0x4030... also produced by the pre-B runner/cart); left as is.
+
+## 2026-12-17 — Sanad part 1, slice C: test & asset harness
+
+- Audit at origin/main 9b8d802: all `runtime/src/test_*.zig` (36),
+  `runtime/src/test_render_gen.zig`, `demo/forge_multirig/multirig.bin`
+  and fixture sources are tracked. `git archive HEAD lila_engine` exports
+  36 suites + 11 `*_fixture*` files + multirig.bin; no `export-ignore`
+  attribute; `.gitignore` only ignores build outputs/archives/env. Root
+  cause of the reported missing-file failures was the legacy hand-filtered
+  source zip (old ZIP_CONTENTS explicitly excluded the fixture/golden
+  farm), not the repo/export path. Updated ZIP_CONTENTS.md to list the
+  required harness and `git archive HEAD lila_engine`.
+- Added `scripts/preflight_harness.sh` (required 36 suites, gate-owned
+  suites + scripts, render files, run_diff fixture sources, multirig.bin
+  1184 B + pinned sha256, orphan detection, golden manifest check).
+  Hooked it into build_engine.sh (after ZIG), render_gate.sh (after LILAC
+  check) and run_diff.sh (after ROOT). Added `scripts/test_harness_gate.sh`:
+  working-tree preflight, clean archive export preflight, test_forge_fixture,
+  three sabotage legs with SABOTAGE lines and named failures, hook greps.
+- `build_engine.sh --test`: all 33 loop entries (32 test suites + hostopt)
+  passed, exit 0 (ran before and after the preflight hook).
+- Gates: cargo test --release 383+195=578 pass; state 90/90 + 9/9; fp
+  rules PASS; render_gate --strict ALL GREEN (26/26); test_harness_gate
+  PASS; test_forge_fixture PASS; freeze_goldens --check 124 zero drift.
+- Retired-suite references remain in old scripts (render_demo_e2e:
+  test_render_demo; v63_negtest: test_rig; profile_map_math comment:
+  test_map); not part of active gates; left untouched pending Sanad.
