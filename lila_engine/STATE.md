@@ -2,6 +2,19 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, wrap-up (final report)
+
+- Final run report: `docs/PERF_RUN_2026-12-17.md`.
+- Final code head `da1d739` (slice 31). Final wasm 12.994 ms process p10
+  (p10-p90 12.720-14.146), down from 113.644 ms (cut 100.650 ms, 8.75x).
+  Final native measured on slice 31 runner: single 21.4659 ms
+  (p10-p90 20.9810-23.9838), multi 7.0189 ms (p10-p90 6.6908-7.3754).
+- Final gate set on `da1d739`: cargo 383 + 195 pass (2 ignored), state
+  90/90 + 9/9, fp rules PASS, out_arena PASS, render_gate --strict ALL
+  GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff ALL GREEN
+  (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL GREEN
+  (7 checks). FNV `0AF8F6D5832CCADD`, rows 863.
+
 ## Run 2026-12-17 — Sanad part 2, slice 31 (box top-side fast trace)
 
 - **Kept: one-division top/side fast path for remaining wasm box-fast rows.**

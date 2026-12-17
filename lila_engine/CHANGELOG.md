@@ -6,6 +6,12 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 wrap-up): final run report added at
+  `docs/PERF_RUN_2026-12-17.md` with every slice measurement, rejected
+  experiments, output proof and final gate results. Final wasm 12.994 ms
+  (113.644 -> 12.994, cut 100.650 ms, 8.75x); final native single
+  21.4659 ms and multi 7.0189 ms. Final code head `da1d739`; all gates
+  green including wasm_fresh.
 - Performance (part 2 slice 31): wasm box-fast rows with the eye outside
   the vertical Z face (above or below, clearance > 0.6), inside one side
   slab and outside the other use a top/side fast trace: one division for

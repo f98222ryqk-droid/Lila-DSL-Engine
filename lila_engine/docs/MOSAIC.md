@@ -1653,3 +1653,10 @@ native lane path unchanged; single 21.4324 -> 21.4659 (pair-delta
 +1.1447, 3/13, noisy inside spread); multi 6.8206 -> 7.0189 (pair-delta
 +0.2110, 5/13, noisy inside spread); neutral. PPM frames 0/30/59 and
 all six corrupt proof PPMs match slice 30; all gates green.
+
+## Run report — 2026-12-17
+
+The final Sanad part 2 run report is `docs/PERF_RUN_2026-12-17.md`.
+It records run start/end, all 31 slice commits, measured wasm and native
+numbers, rejected experiments, final wasm sha256/FNV/rows, output proof
+and final gate results on final code head `da1d739`.

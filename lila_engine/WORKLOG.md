@@ -7428,3 +7428,17 @@ including all sabotage teeth.
 - Next: wasm ~12.99 ms; all 7 box-fast rows now use a one-division
   primary-face trace; test remaining box/shade cuts or bucket build, and
   recheck native when load is quiet.
+
+## 2026-12-17 — Sanad part 2 wrap-up: final run report
+
+Final report written at `docs/PERF_RUN_2026-12-17.md` with run start
+2026-12-17 04:47:59 UTC and end 2026-12-17 19:15:43 UTC, the 31-slice
+table, rejected experiments, final wasm/native numbers, output proof and
+final gate results. Final code head `da1d739`; final wasm 12.994 ms
+(113.644 -> 12.994, cut 100.650 ms, 8.75x); final native single 21.4659
+(20.9810-23.9838) and multi 7.0189 (6.6908-7.3754). Full gate set green
+on `da1d739`: cargo 383 + 195 pass (2 ignored), state 90/90 + 9/9, fp
+PASS, out_arena PASS, render_gate --strict ALL GREEN, S3 mosaic PASS,
+regen PASS, wasm_diff ALL GREEN (31 checks, 21 carts, 630 samples +
+movie), wasm_fresh ALL GREEN (7 checks). FNV `0AF8F6D5832CCADD`, rows
+863. Mesh arm, pins and gate text untouched.
