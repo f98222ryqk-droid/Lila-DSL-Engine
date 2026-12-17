@@ -932,6 +932,7 @@ fn shadowWorkersJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
 /// 4-tap PCF against the map. p is the hit position in the plane's own
 /// (camera-relative) world space. 1 = fully lit, 0 = in shadow.
 var sh_rt: f32 = 0.75;
+var sh_diag: f32 = 0.0;
 // Precomputed 8-tap coordinate offsets for the current sh_rt, built once per
 // frame so the per-hit query does no multiply per tap.
 var sh_offx: [8]f32 = .{0.0} ** 8;
@@ -940,6 +941,7 @@ inline fn shadowUpdateOffsets() void {
     @setFloatMode(.strict);
     const rt = sh_rt;
     const rtd = rt * 0.62;
+    sh_diag = 0.7071 * rtd;
     const offs = [8][2]f32{
         .{ 1.0, 0.0 }, .{ -1.0, 0.0 }, .{ 0.0, 1.0 }, .{ 0.0, -1.0 },
         .{ 0.7071, 0.7071 }, .{ -0.7071, 0.7071 }, .{ 0.7071, -0.7071 }, .{ -0.7071, -0.7071 },
@@ -955,9 +957,6 @@ inline fn shadowUpdateOffsets() void {
     sh_offy = oy;
 }
 inline fn shadowVisS3(p: [3]f32) f32 {
-    if (!sh_ready) return 1.0;
-    const rt = sh_rt;
-    const rtd = rt * 0.62;
     const u = (shDot(p, sh_u) - sh_min_u) * sh_scale;
     const v = (shDot(p, sh_v) - sh_min_v) * sh_scale;
     const pd = shDot(p, sh_axis) - SHADOW_BIAS;
@@ -968,7 +967,7 @@ inline fn shadowVisS3(p: [3]f32) f32 {
     const upy = v + sh_offy[2];
     const umy = v + sh_offy[3];
     if (comptime builtin.cpu.arch.isWasm()) {
-        const diag = 0.7071 * rtd;
+        const diag = sh_diag;
         const ux1 = u + diag;
         const ux0 = u - diag;
         const vy1 = v + diag;
@@ -1117,29 +1116,22 @@ var sun_dir_cache: [3]f32 = .{
     @bitCast(@as(u32, 0xbf0240db)),
     @bitCast(@as(u32, 0x3f40c663)),
 };
-var sun_dir_ready: bool = true;
 inline fn sunDir() [3]f32 {
     @setFloatMode(.strict);
-    if (!sun_dir_ready) {
-        const sl = @sqrt(SUN[0] * SUN[0] + SUN[1] * SUN[1] + SUN[2] * SUN[2]);
-        sun_dir_cache = .{ SUN[0] / sl, SUN[1] / sl, SUN[2] / sl };
-        sun_dir_ready = true;
-    }
     return sun_dir_cache;
 }
 
 /// `channel / 255.0`, the operation the shade loop ran three times a pixel,
 /// tabulated once with the SAME f32 division so a table read cannot differ from
 /// the divide it replaces.
-var alb_tab: [256]f32 = undefined;
-var alb_tab_ready: bool = false;
+const alb_tab: [256]f32 = blk: {
+    var t: [256]f32 = undefined;
+    var i: u32 = 0;
+    while (i < 256) : (i += 1) t[i] = @as(f32, @floatFromInt(i)) / 255.0;
+    break :blk t;
+};
 inline fn albTab(v: u8) f32 {
     @setFloatMode(.strict);
-    if (!alb_tab_ready) {
-        var i: usize = 0;
-        while (i < 256) : (i += 1) alb_tab[i] = @as(f32, @floatFromInt(i)) / 255.0;
-        alb_tab_ready = true;
-    }
     return alb_tab[v];
 }
 
@@ -4027,20 +4019,16 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             if (comptime builtin.cpu.arch.isWasm()) {
                 const nrm = row_box_nrm[ri];
                 const take_winner = !bench_skip_winner and !corrupt_no_hits;
-                var any_hit = false;
                 var lane: usize = 0;
                 while (lane < gen.MQ_LANES) : (lane += 1) {
                     const t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane]);
-                    if (!(t0 > 0.0)) continue;
-                    if (take_winner and t0 < bt[lane]) {
+                    if (t0 > 0.0 and take_winner and t0 < bt[lane]) {
                         bt[lane] = t0;
                         bn[lane] = nrm;
                         bri[lane] = ri;
                         box_pending[lane] = true;
-                        any_hit = true;
                     }
                 }
-                if (take_winner and !any_hit) continue;
                 continue;
             }
             const alive = localConeAliveFast(ri, dxv, dyv, dzv, cone_inv_r);
@@ -4459,17 +4447,27 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 const rb: u32 = @bitCast(br);
                 const gb: u32 = @bitCast(bg);
                 const bb2: u32 = @bitCast(bb);
-                const idx: usize = (rb ^ (rb >> 8) ^ (gb << 3) ^ (gb >> 13) ^ (bb2 << 7) ^ (bb2 >> 17)) & 255;
-                const e = &tone_cache[idx];
                 var pix4: u32 = undefined;
-                if (e.out != 0 and e.r == rb and e.g == gb and e.b == bb2) {
-                    pix4 = e.out;
+                if (rb >= tc_lo0 and rb < tc_hi0 and gb >= tc_lo1 and gb < tc_hi1 and bb2 >= tc_lo2 and bb2 < tc_hi2) {
+                    pix4 = tc_pix;
                 } else {
                     const rr = toneByte(br);
                     const gg = toneByte(bg);
                     const b2 = toneByte(bb);
                     pix4 = @as(u32, rr) | (@as(u32, gg) << 8) | (@as(u32, b2) << 16) | 0xFF000000;
-                    e.* = .{ .r = rb, .g = gb, .b = bb2, .out = pix4 };
+                    if (rb < 0x447A0000 and gb < 0x447A0000 and bb2 < 0x447A0000) {
+                        tc_lo0 = tone_lo[rr];
+                        tc_hi0 = tone_hi[rr];
+                        tc_lo1 = tone_lo[gg];
+                        tc_hi1 = tone_hi[gg];
+                        tc_lo2 = tone_lo[b2];
+                        tc_hi2 = tone_hi[b2];
+                        tc_pix = pix4;
+                    } else {
+                        tc_hi0 = 0;
+                        tc_hi1 = 0;
+                        tc_hi2 = 0;
+                    }
                 }
                 @as(*align(1) u32, @ptrCast(out + o)).* = pix4;
             } else {
@@ -4546,8 +4544,35 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
 }
 
 var scan_sky: [3]u8 = .{ 0, 0, 0 };
-const ToneEnt = struct { r: u32, g: u32, b: u32, out: u32 };
-var tone_cache: [256]ToneEnt = [_]ToneEnt{.{ .r = 0, .g = 0, .b = 0, .out = 0 }} ** 256;
+var tone_lo: [256]u32 = undefined;
+var tone_hi: [256]u32 = undefined;
+var tone_bounds_ready: bool = false;
+var tc_lo0: u32 = 0;
+var tc_hi0: u32 = 0;
+var tc_lo1: u32 = 0;
+var tc_hi1: u32 = 0;
+var tc_lo2: u32 = 0;
+var tc_hi2: u32 = 0;
+var tc_pix: u32 = 0;
+fn initToneBounds() void {
+    @setFloatMode(.strict);
+    const hi_lim: u32 = 0x447A0000;
+    tone_lo[0] = 0;
+    var k: u32 = 1;
+    while (k <= 255) : (k += 1) {
+        var lo: u32 = 0;
+        var hi: u32 = hi_lim;
+        while (lo < hi) {
+            const mid = lo + ((hi - lo) >> 1);
+            const y = toneByte(@as(f32, @bitCast(mid)));
+            if (@as(u32, y) >= k) hi = mid else lo = mid + 1;
+        }
+        tone_lo[k] = lo;
+    }
+    var b: u32 = 0;
+    while (b < 255) : (b += 1) tone_hi[b] = tone_lo[b + 1];
+    tone_hi[255] = hi_lim;
+}
 fn renderScanline(ctx: *RenderCtx, y: u32) void {
     if (comptime builtin.cpu.arch.isWasm()) {
         const skyk = 1.15 - 0.25 * (@as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(ctx.h)));
@@ -4789,6 +4814,10 @@ fn renderPixels(
     prepareColumns(fwd, right, tan_hw, w);
     if (comptime is_wasm) {
         var ctxs: [1]RenderCtx = .{makeRenderCtx(cam, fwd, right, up, tan_hw, tan_hh, w, h, ngx, out, bsx, bsy)};
+        if (!tone_bounds_ready) {
+            initToneBounds();
+            tone_bounds_ready = true;
+        }
         var y: u32 = 0;
         while (y < h) : (y += 1) renderScanline(&ctxs[0], y);
         mergeRenderCtx(ctxs[0..1], 1);

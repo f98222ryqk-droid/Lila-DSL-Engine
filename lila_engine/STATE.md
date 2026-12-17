@@ -2,6 +2,85 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 24 (interval tone cache, shadow/setup cleanup, box lane update)
+
+- **Kept: four exact cuts that hold in the process check.**
+  (1) Interval tone reuse on wasm replaces the slice 23 exact-bit table.
+  Once per process `initToneBounds` finds the exact f32 bit boundary of
+  each tone byte for inputs in `[0, 1000)` by binary search on `toneByte`
+  (monotone), into `tone_lo`/`tone_hi`. The last output pixel keeps its
+  three input bit intervals and packed RGBA bytes. A pixel whose three
+  fogged/bloomed inputs lie in those intervals reuses the packed bytes
+  with one aligned u32 store; a miss runs `toneByte` and updates the
+  intervals. Out-of-range, negative or NaN inputs fall back to direct
+  `toneByte` and clear the interval. Exact by construction; no per-frame
+  reset.
+  (2) Soft shadow diagonal: `shadowUpdateOffsets` stores
+  `sh_diag = 0.7071 * (sh_rt * 0.62)` once per frame, so the wasm
+  `shadowVisS3` no longer repeats two multiplies per hit; the redundant
+  `sh_ready` test inside `shadowVisS3` is removed (its only caller is
+  guarded by `shadow_on = shadows and sh_ready`).
+  (3) Setup cleanup: `sunDir` returns the already-fixed cache directly
+  (the ready flag was always true; dead init branch removed); `alb_tab`
+  is a comptime table, removing the per-channel readiness branch and
+  lazy init from `albTab`.
+  (4) Wasm box lane update: remove the `any_hit` local and the separate
+  `continue`; one condition `t0 > 0.0 and take_winner and t0 < bt[lane]`
+  updates the winner. FNV `0AF8F6D5832CCADD`, rows 863.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  Separate-process p10, 41 pairs run A: old 24.385 ms (p10-p90
+  23.971-25.052) -> new 24.063 (23.613-25.815), move -0.321 ms,
+  pair-delta -0.294, **29/41 faster**. Run B, 41 pairs: old 24.262
+  (23.976-25.061) -> new 23.881 (23.532-24.632), move -0.381 ms,
+  pair-delta -0.384, **32/41 faster**. In-process 101 pairs: old 25.170
+  (24.320-38.204) -> new 25.198 (23.755-32.847), pair-delta -0.489,
+  62/101 faster.
+- **Profile shares (temporary builds, output changed, not shipped,
+  process 21-pair p10 deltas from base).** Skip box rows -17.1 ms;
+  box trace+winner loop alone (box hits discarded) -9.8 ms above the
+  no-box frame; skip `shadeHit` -2.5 ms; skip texture sampling -1.8 ms;
+  skip soft shadow query -1.64 ms; skip blob block -1.58 ms; skip all
+  frame setup after first call -0.34 ms; skip bloom -0.12 ms neutral.
+- **Rejected experiments.** Texture sample cache texcache +3.05
+  in-process; blob cell cache blobcell +0.234 (39/101); row-relative
+  box origin rowrel +0.620; blobcell+rowrel weak; box screen lane range
+  boxlane +0.111 (47/101); boxnz unsafe/weak; per-channel tone cache
+  tonec3 +0.035; comptime runner flags wasmclean -0.44 in-process but
+  combined with boxlane+zyx +1.80, reject; tone cache sizes 512 process
+  +0.112 (18/41), 1024 -0.416 in-process, 2048 -0.419 in-process;
+  per-channel interval cache toneint +0.884 in-process; per-channel
+  partial miss tonecombo2 neutral (50/101); per-group local interval
+  tclocal +0.617; box unroll 2 +1.19, 4 +1.82; cone lane test boxcone
+  +2.29; axis orders zyx process +1.85 (1/21), xyz +2.04, yzx +3.39;
+  box slab origin reject boxreject +1.29; branchless slabs boxbl +0.224;
+  sphere depth skip boxsphere +0.351; blob grid coarsening N=256/128/64/32
+  neutral/worse; blob bitmap blobbit +1.82; block bitmaps blk8/4/16
+  +1.85/+0.72/+0.40; blob head compact blobhead -0.038 neutral (51/101);
+  outlined blob fn blobfn +0.89; texture i32 coords tex32 process +0.393
+  (8/21); difference-blend texture neutral (53/101); soft shadow border
+  outline ssbound weak (-0.20 in-process) and combo3 worse than combo2;
+  boxu1 alone process -0.059 (12/21) neutral, kept only inside combo.
+- **Native paired once (slice 23 runner -> slice 24 runner, 13 pairs,
+  60 frames).** Single total 22.6876 (21.2576-24.5971) -> 21.5244
+  (20.5017-23.3574), move -1.1632, pair-delta -1.4612, **8/13 faster**
+  (kernel 5.6326 -> 5.1071, -0.5255, pair-delta -0.4809, 10/13; shade
+  10.3100 -> 10.0684, -0.2416, pair-delta -0.5375, 7/13; shadow
+  neutral). Multi total 8.1657 -> 8.5463 (+0.3806, pair-delta +0.4357,
+  5/13) under load noise; recheck native when quiet.
+- **Proof and gates.** cargo 383 + 195 pass (2 ignored), state 90/90 +
+  9/9, fp rules PASS, out_arena PASS, build_engine, render_gate --strict
+  ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff ALL GREEN
+  (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL GREEN after
+  commit. PPM frames 0, 30, 59 byte-identical to slice 23; corrupt byte
+  diffs shading 67039, blob 42374, shadow 186030, ident 153443, bucket
+  7257, bloom 0. Mesh arm source, pins and gate text untouched.
+- **Next.** Web wasm is now about 24.0 ms per frame in process medians
+  (p10 about 23.6 ms). Box trace plus winner loop is about 9.8 ms, the
+  largest single block; shading remainder ~2.5 ms, texture ~1.8 ms,
+  soft shadow ~1.64 ms, blob ~1.58 ms. Next test exact box trace/bucket
+  reduction that keeps trace order, or a cheaper exact texture/blob
+  contribution path; recheck native multi when load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 23 (tone cache, dead-row check, box-fast flag)
 
 - **Kept: three exact cuts that hold strongly in the process check.**

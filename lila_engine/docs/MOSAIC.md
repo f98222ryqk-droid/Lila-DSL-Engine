@@ -1383,3 +1383,44 @@ pass. Native paired once (13 pairs, 60 frames): single total 24.2876 ->
 pair-delta +0.8437, 4/13) in load noise (shadow rose with no shadow
 source change), recheck quiet. PPM frame 59 and all six corrupt proof
 PPMs match slice 22; all gates green.
+
+## Part 2 slice 24 — interval tone reuse, shadow/setup cleanup, box lane update (2026-12-17)
+
+Four exact cuts kept. The wasm tone path replaces the slice 23 exact-bit
+table with an interval cache: once per process `initToneBounds` finds
+the exact f32 bit boundary of each tone byte in `[0, 1000)` by binary
+search on monotone `toneByte`, into `tone_lo`/`tone_hi`. The last output
+pixel keeps the three input bit intervals and packed RGBA bytes; a pixel
+whose fogged/bloomed RGB inputs lie in those intervals reuses the packed
+bytes with one u32 store, otherwise `toneByte` runs and the intervals
+update. Inputs outside `[0, 1000)`, negative or NaN bypass the cache.
+`shadowUpdateOffsets` stores `sh_diag = 0.7071 * (sh_rt * 0.62)` once per
+frame for the wasm soft shadow query; the redundant `sh_ready` test is
+removed from `shadowVisS3` (caller is guarded by `shadow_on`). `sunDir`
+returns its fixed cache without the always-true ready branch and
+`alb_tab` is a comptime table. The wasm box lane loop drops `any_hit`
+and uses one `t0 > 0.0 and take_winner and t0 < bt[lane]` condition.
+
+Rejected: texcache +3.05 in-process; blobcell +0.234; rowrel +0.620;
+boxlane +0.111; tonec3 +0.035; wasmclean weak/combo +1.80; tone cache
+512 process +0.112 (18/41); toneint +0.884; tclocal +0.617; box unroll
+2/4 +1.19/+1.82; boxcone +2.29; axis orders zyx process +1.85 (1/21),
+xyz +2.04, yzx +3.39; boxreject +1.29; boxbl +0.224; boxsphere +0.351;
+blob grid N 256/128/64/32 neutral/worse; blobbit +1.82; blk8/4/16 worse;
+blobhead neutral; blobfn +0.89; tex32 process +0.393 (8/21); texblend
+neutral; ssbound weak. Profiles: box rows -17.1 ms, trace+winner alone
+-9.8 ms above no-box, shadeHit -2.5 ms, texture -1.8 ms, soft shadow
+-1.64 ms, blob -1.58 ms, setup -0.34 ms.
+
+Paired wasm A/B final built (512x384 frame 59): separate-process p10 41
+pairs run A 24.385 ms (p10-p90 23.971-25.052) -> 24.063 ms
+(23.613-25.815), move -0.321 ms, pair-delta -0.294, 29/41 faster; run B
+24.262 ms (23.976-25.061) -> 23.881 ms (23.532-24.632), move -0.381 ms,
+pair-delta -0.384, 32/41 faster. In-process 101 pairs 25.170
+(24.320-38.204) -> 25.198 (23.755-32.847), pair-delta -0.489, 62/101.
+FNV `0AF8F6D5832CCADD` and rows 863 match; state hashes 90/90 + 9/9
+pass. Native paired once (13 pairs, 60 frames): single total 22.6876 ->
+21.5244 (-1.1632, pair-delta -1.4612, 8/13; kernel dmed -0.4809, 10/13;
+shade dmed -0.5375, 7/13); multi 8.1657 -> 8.5463 (+0.3806, pair-delta
++0.4357, 5/13) under load noise. PPM frames 0/30/59 and all six corrupt
+proof PPMs match slice 23; all gates green.

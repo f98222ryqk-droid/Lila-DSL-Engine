@@ -7104,3 +7104,42 @@ including all sabotage teeth.
   unchanged (shading 67039, blob 42374, shadow 186030, ident 153443,
   bucket 7257, bloom 0). All gates green including wasm_fresh.
 - Next: more box scalar/setup cuts, soft shadow query, blob and texture.
+
+## 2026-12-17 — Sanad part 2, slice 24: interval tone reuse, shadow/setup cleanup, box lane update
+
+- Kept exact cuts: interval tone cache on wasm (exact byte bit bounds
+  `tone_lo`/`tone_hi` precomputed once by binary search on monotone
+  `toneByte`, last pixel's three input intervals + packed bytes reused
+  with fallback for out-of-range/negative/NaN); precompute soft shadow
+  diagonal `sh_diag = 0.7071 * (rt*0.62)` once per frame and remove the
+  redundant `sh_ready` test in `shadowVisS3`; `sunDir` returns its fixed
+  cache directly and `alb_tab` is comptime; wasm box lane update drops
+  `any_hit` and uses one condition. FNV `0AF8F6D5832CCADD`, rows 863.
+- Final built wasm: separate-process p10 41 pairs run A old 24.385 ms
+  (p10-p90 23.971-25.052) -> new 24.063 (23.613-25.815), move -0.321,
+  pair-delta -0.294, 29/41 faster; run B old 24.262 (23.976-25.061) ->
+  new 23.881 (23.532-24.632), move -0.381, pair-delta -0.384, 32/41
+  faster. In-process 101 pairs old 25.170 (24.320-38.204) -> new 25.198
+  (23.755-32.847), pair-delta -0.489, 62/101 faster.
+- Profiles (temporary, output changed): skip box rows -17.1; trace+winner
+  only -9.8 above no-box frame; skip shadeHit -2.5; skip texture -1.8;
+  skip soft shadow query -1.64; skip blob -1.58; skip setup after first
+  -0.34; skip bloom neutral.
+- Rejected: texcache +3.05; blobcell +0.234; rowrel +0.620; boxlane
+  +0.111; tonec3 +0.035; wasmclean -0.44 in-process but combo +1.80;
+  tone cache 512 process +0.112 (18/41); toneint +0.884; tonecombo2
+  neutral; tclocal +0.617; unroll 2/4 +1.19/+1.82; boxcone +2.29;
+  axis zyx process +1.85 (1/21), xyz +2.04, yzx +3.39; boxreject +1.29;
+  boxbl +0.224; boxsphere +0.351; blob grid N 256/128/64/32 neutral or
+  worse; blobbit +1.82; blk8/4/16 +1.85/+0.72/+0.40; blobhead -0.038
+  neutral; blobfn +0.89; tex32 process +0.393 (8/21); texblend neutral;
+  ssbound weak, combo3 worse; boxu1 alone process -0.059 (12/21).
+- Native paired once (13 pairs, 60 frames): single total 22.6876 ->
+  21.5244 (-1.1632, pair-delta -1.4612, 8/13; kernel 5.6326 -> 5.1071,
+  dmed -0.4809, 10/13; shade 10.3100 -> 10.0684, dmed -0.5375, 7/13);
+  multi 8.1657 -> 8.5463 (+0.3806, dmed +0.4357, 5/13) in load noise.
+  PPM frames 0/30/59 identical to slice 23; corrupt byte diffs unchanged
+  (shading 67039, blob 42374, shadow 186030, ident 153443, bucket 7257,
+  bloom 0). All gates green; wasm_fresh after commit.
+- Next: box trace+winner ~9.8 ms is the largest block; then shading
+  remainder, texture, soft shadow, blob. Recheck native multi when quiet.

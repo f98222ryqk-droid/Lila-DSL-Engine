@@ -6,6 +6,16 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 24): interval tone reuse on wasm with
+  precomputed exact tone byte bounds (replaces the slice 23 exact-bit
+  table), precomputed soft shadow diagonal and removed redundant ready
+  check, fixed sun direction and comptime albedo table, and simplified
+  the wasm box lane winner update. Final built wasm measured
+  24.385 -> 24.063 ms in separate processes over 41 pairs (pair-delta
+  -0.294, 29/41 faster) and 24.262 -> 23.881 ms in a second 41-pair run
+  (pair-delta -0.384, 32/41 faster); in-process pair-delta -0.489
+  (62/101). Same FNV and rows; state hashes pass; all gates and proofs
+  green.
 - Performance (part 2 slice 23): 256-entry exact-bit tone cache on
   wasm, removal of the always-false dead-row check in the group loop,
   and a precomputed box-fast row flag. Final built wasm measured
