@@ -2,6 +2,60 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 29 (projected box hull in row buckets)
+
+- **Kept: projected box hull row buckets (wasm).**
+  `buildRowScreen` already projects every clipped box corner and edge
+  crossing to get the exact u/v screen box. For box-fast rows on wasm it
+  now also collects those projected points, maps them to pixel
+  coordinates, builds the 2D convex hull (monotone chain, at most 16
+  vertices, pool of 128 hulls per frame with a row -> pool index) and
+  stores the hull vertices. `buildGroupBuckets` then walks each live box
+  row's pixel rows and uses the hull's horizontal span on that row (y
+  slab padded 4 px) to narrow the x group range before adding the row to
+  the bucket lists. Groups the projected box cannot reach no longer get
+  that row in their bucket, so `renderGroup` never tests it there. The
+  hull contains every projected box point and the 4 px padding is far
+  above f32 rounding, so every group whose pixels can hit the box stays
+  in the bucket. FNV `0AF8F6D5832CCADD`, rows 863.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  Separate-process p10, 41 pairs: old 14.348 ms (p10-p90 14.143-14.677)
+  -> new 13.781 ms (13.632-14.531), move -0.567 ms, pair-delta -0.572,
+  **37/41 faster** (d quartiles -1.389, -0.726, -0.572, -0.424,
+  +3.027 ms). Wasm sha256
+  `6fa61eef2919acf4dea32cda5d21428304c6830596a929c24e61e4a81de8ddbe`.
+- **Rejected and en route.** `lr1` per-row integer lane-range trim in
+  the wasm box-fast lane loop: FNV same, but process 21 pairs old 14.408
+  -> new 14.587, move +0.179, pair-delta +0.243, 3/21 faster. Native
+  instrumented count showed why: lane trim kept 23,384,903 of
+  23,565,016 lanes (about 0.76% saved); box-fast calls are dominated by
+  full-width slabs. A per-group convex hull halfplane test (`hull1`)
+  skipped 41.6% of box-fast (row, group) calls over 15 wasm frames
+  (343,215 of 825,330), but 4.76 edge checks per call cost more than the
+  skipped traces: process 21 pairs old 14.300 -> new 14.439, move +0.139,
+  pair-delta +0.065, 8/21 faster. Moving the hull to per-row bucket
+  spans removed the per-group test and gave the kept win.
+- **Native paired recheck (slice 28 runner -> slice 29 runner, 13 pairs,
+  60 frames, start load 0.35 rising to 1.38).** Single total 21.2194 ms
+  (p10-p90 19.0905-25.2297) -> 21.5328 (18.5563-24.5195), move +0.3134,
+  pair-delta -0.3966, 8/13 (shade -0.1441 8/13, kernel -0.1473 9/13,
+  shadow -0.0102 9/13), neutral inside the spread. Multi total 7.5240
+  (6.4350-8.0173) -> 7.4118 (6.4256-8.2944), move -0.1122, pair-delta
+  -0.0882, 7/13 (shade +0.0733 6/13, kernel +0.0394 6/13), neutral.
+- **Proof and gates.** cargo 383 + 195 pass (2 ignored), state 90/90 +
+  9/9, fp rules PASS, out_arena PASS, render_gate --strict ALL GREEN,
+  S3 mosaic PASS, regenerate check PASS, wasm_diff ALL GREEN (31
+  checks, 21 carts, 630 samples + movie), wasm_fresh after commit. PPM
+  frames 0, 30, 59 byte-identical to slice 28; corrupt frame-59 byte
+  diffs unchanged: shading 67039, blob 42374, shadow 186030, ident
+  153443, bucket 7257, bloom 0. Mesh arm source, pins and gate text
+  untouched.
+- **Next.** Wasm median is about 13.8 ms per frame in separate processes
+  (p10 about 13.6 ms), down from 14.35 ms. Box lane trace is still the
+  largest block; bucket lists now carry only groups the projected box
+  can reach. Next test further structural cuts in box lane tracing or
+  the remaining row/group work, and recheck native when load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 28 (soft-shadow early-out, group counters, blob node advance)
 
 - **Kept: three exact cuts in soft shadow, group counters and the blob

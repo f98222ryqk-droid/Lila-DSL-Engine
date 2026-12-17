@@ -6,6 +6,15 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 29): wasm box rows build the convex hull of
+  their projected clipped box points; group bucket construction narrows
+  each box row's x span per pixel row from the hull before adding it to
+  bucket lists, so groups the projected box cannot reach never test the
+  row. Final built wasm measured 14.348 -> 13.781 ms in separate
+  processes over 41 pairs (pair-delta -0.572, 37/41 faster). Per-row
+  lane-range trim and a per-group hull test were rejected. Native quiet
+  recheck was neutral on single and multi. FNV and rows unchanged; state
+  hashes, all gates and PPM proofs green.
 - Performance (part 2 slice 28): early return 1.0 in `shadowVisS3` when
   all eight soft-shadow taps lie beyond one side of the map, group-local
   hit/texture/sabotage counters flushed once per 8-pixel group, and a

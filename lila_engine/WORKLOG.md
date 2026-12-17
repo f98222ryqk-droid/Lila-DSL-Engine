@@ -7314,3 +7314,41 @@ including all sabotage teeth.
   186030, ident 153443, bucket 7257, bloom 0).
 - Next: wasm ~14.2 ms; box lane trace still largest; next test structural
   box reduction and recheck native single/multi when load is quiet.
+
+## 2026-12-17 — Sanad part 2, slice 29: projected box hull row buckets
+
+- Kept: on wasm, box-fast rows collect the already-projected clipped box
+  points in `buildRowScreen`, build the 2D convex hull (monotone chain,
+  <=16 vertices, pool of 128 hulls per frame, row -> pool index), and
+  `buildGroupBuckets` narrows each box row's x group span on every pixel
+  row from the hull's horizontal span (4 px padding) before filling the
+  bucket lists. No per-group hull test; groups away from the projected
+  box never get the row in their bucket. Output exact: hull contains all
+  projected box points; 4 px padding covers f32 rounding. FNV
+  `0AF8F6D5832CCADD`, rows 863.
+- Final built wasm: separate-process p10 41 pairs old 14.348 ms
+  (p10-p90 14.143-14.677) -> new 13.781 (13.632-14.531), move -0.567,
+  pair-delta -0.572, 37/41 faster (d quartiles -1.389, -0.726, -0.572,
+  -0.424, +3.027). Wasm sha256
+  `6fa61eef2919acf4dea32cda5d21428304c6830596a929c24e61e4a81de8ddbe`.
+- Rejected: `lr1` per-row lane-range trim FNV same but process 21 move
+  +0.179, pair-delta +0.243, 3/21; native count showed lane trim saved
+  only ~0.76% of lanes (23,384,903 kept of 23,565,016). Per-group hull
+  halfplane test `hull1` skipped 41.6% of box-fast row-group calls
+  (343,215 of 825,330 over 15 frames) but cost 4.76 edge checks per
+  call: process 21 move +0.139, pair-delta +0.065, 8/21; replaced with
+  bucket row spans.
+- Native recheck (slice 28 -> slice 29 runner, 13 pairs, 60 frames,
+  load 0.35 at start rising to 1.38): single total 21.2194 -> 21.5328
+  (move +0.3134, pair-delta -0.3966, 8/13; shade -0.1441 8/13, kernel
+  -0.1473 9/13, shadow -0.0102 9/13), neutral inside spread; multi
+  7.5240 -> 7.4118 (move -0.1122, pair-delta -0.0882, 7/13; shade
+  +0.0733 6/13, kernel +0.0394 6/13), neutral.
+- Gates: cargo 383 + 195 pass (2 ignored), state 90/90 + 9/9, fp PASS,
+  out_arena PASS, render_gate --strict ALL GREEN, mosaic PASS, regen
+  PASS, wasm_diff ALL GREEN (31 checks, 21 carts, 630 samples + movie),
+  wasm_fresh after commit. PPM base frames 0/30/59 match slice 28;
+  corrupt frame-59 diffs unchanged (shading 67039, blob 42374, shadow
+  186030, ident 153443, bucket 7257, bloom 0).
+- Next: wasm ~13.8 ms; box lane trace still largest; test further
+  structural box cuts and recheck native when load is quiet.

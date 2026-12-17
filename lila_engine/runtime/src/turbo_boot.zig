@@ -2856,6 +2856,14 @@ var corrupt_r5_printed: bool = false;
 var row_cull: [MAX_ROWS]bool = [_]bool{false} ** MAX_ROWS;
 var row_dead: [MAX_ROWS]bool = [_]bool{false} ** MAX_ROWS;
 var row_bx0: [MAX_ROWS]f32 = undefined;
+const HULL_PAD: f32 = 4.0;
+const HULL_MAX_V: usize = 16;
+const HULL_POOL: usize = 128;
+var row_hull_idx: [MAX_ROWS]i16 = [_]i16{-1} ** MAX_ROWS;
+var hull_count: usize = 0;
+var hull_nedge: [HULL_POOL]u8 = [_]u8{0} ** HULL_POOL;
+var hull_vx: [HULL_POOL][HULL_MAX_V]f32 = undefined;
+var hull_vy: [HULL_POOL][HULL_MAX_V]f32 = undefined;
 var row_bx1: [MAX_ROWS]f32 = undefined;
 var row_by0: [MAX_ROWS]f32 = undefined;
 var row_by1: [MAX_ROWS]f32 = undefined;
@@ -2895,6 +2903,10 @@ fn rowBoundRadius(r: gen.MqRow) f32 {
 fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, tan_hw: f32, tan_hh: f32, w: u32, h: u32) void {
     const wf: f32 = @floatFromInt(w);
     const hf: f32 = @floatFromInt(h);
+    if (comptime is_wasm) {
+        @memset(row_hull_idx[0..nr], -1);
+        hull_count = 0;
+    }
     if (corrupt_cull) dbgPrint("CORRUPT cull f={d} every row box halved\n", .{cur_frame});
     var i: u32 = 0;
     while (i < nr) : (i += 1) {
@@ -2995,6 +3007,8 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
             var cv0: f32 = 1e30;
             var cv1: f32 = -1e30;
             var ok = true;
+            var pts: [20][2]f32 = undefined;
+            var pn: usize = 0;
             ci = 0;
             while (ci < 8) : (ci += 1) {
                 if (cfs[ci] >= cf_clip) {
@@ -3004,6 +3018,8 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
                     cu1 = wmax(cu1, tu);
                     cv0 = wmin(cv0, tv);
                     cv1 = wmax(cv1, tv);
+                    pts[pn] = .{ tu, tv };
+                    pn += 1;
                 }
             }
             const edges = [12][2]u3{
@@ -3027,6 +3043,8 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
                     ok = false;
                     break;
                 }
+                pts[pn] = .{ tu, tv };
+                pn += 1;
                 cu0 = wmin(cu0, tu);
                 cu1 = wmax(cu1, tu);
                 cv0 = wmin(cv0, tv);
@@ -3038,6 +3056,9 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
                 uyu0 = cv0;
                 uyu1 = cv1;
                 exact_box = true;
+                if (comptime is_wasm) {
+                    if (row_boxfast[i]) buildRowHull(i, pts[0..pn], tan_hw, tan_hh, wf, hf);
+                }
             }
         }
         if (!exact_box) {
@@ -3100,6 +3121,128 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
         row_cull[i] = true;
         if (bench_on) bench_cull_rows += 1;
     }
+}
+
+
+fn buildRowHull(i: u32, pts: []const [2]f32, tan_hw: f32, tan_hh: f32, wf: f32, hf: f32) void {
+    if (hull_count >= HULL_POOL) return;
+    var sx: [20]f32 = undefined;
+    var sy: [20]f32 = undefined;
+    var n: usize = 0;
+    for (pts) |pt| {
+        const px = (0.5 + 0.5 * pt[0] / tan_hw) * wf;
+        const py = (0.5 - 0.5 * pt[1] / tan_hh) * hf;
+        if (!(px == px) or !(py == py) or px < -1e6 or px > 1e6 or py < -1e6 or py > 1e6) return;
+        sx[n] = px;
+        sy[n] = py;
+        n += 1;
+    }
+    if (n < 3) return;
+    var a: usize = 1;
+    while (a < n) : (a += 1) {
+        const x = sx[a];
+        const y = sy[a];
+        var b = a;
+        while (b > 0 and (sx[b - 1] > x or (sx[b - 1] == x and sy[b - 1] > y))) : (b -= 1) {
+            sx[b] = sx[b - 1];
+            sy[b] = sy[b - 1];
+        }
+        sx[b] = x;
+        sy[b] = y;
+    }
+    var m: usize = 0;
+    var j: usize = 0;
+    while (j < n) : (j += 1) {
+        if (m == 0 or sx[j] != sx[m - 1] or sy[j] != sy[m - 1]) {
+            sx[m] = sx[j];
+            sy[m] = sy[j];
+            m += 1;
+        }
+    }
+    if (m < 3) return;
+    var hx: [40]f32 = undefined;
+    var hy: [40]f32 = undefined;
+    var k: usize = 0;
+    j = 0;
+    while (j < m) : (j += 1) {
+        while (k >= 2) {
+            const cr = (hx[k - 1] - hx[k - 2]) * (sy[j] - hy[k - 2]) - (hy[k - 1] - hy[k - 2]) * (sx[j] - hx[k - 2]);
+            if (cr > 0.0) break;
+            k -= 1;
+        }
+        hx[k] = sx[j];
+        hy[k] = sy[j];
+        k += 1;
+    }
+    const t = k + 1;
+    var idx: usize = m - 1;
+    while (idx > 0) : (idx -= 1) {
+        const px = sx[idx - 1];
+        const py = sy[idx - 1];
+        while (k >= t) {
+            const cr = (hx[k - 1] - hx[k - 2]) * (py - hy[k - 2]) - (hy[k - 1] - hy[k - 2]) * (px - hx[k - 2]);
+            if (cr > 0.0) break;
+            k -= 1;
+        }
+        hx[k] = px;
+        hy[k] = py;
+        k += 1;
+    }
+    if (k < 4) return;
+    const hv = k - 1;
+    if (hv < 3 or hv > HULL_MAX_V) return;
+    const slot = hull_count;
+    hull_count += 1;
+    row_hull_idx[i] = @intCast(slot);
+    hull_nedge[slot] = @intCast(hv);
+    var e: usize = 0;
+    while (e < hv) : (e += 1) {
+        hull_vx[slot][e] = hx[e];
+        hull_vy[slot][e] = hy[e];
+    }
+}
+
+const GySpan = struct { gx0: u32, gx1: u32, any: bool };
+fn hullRowSpan(hidx: usize, gy: u32, ngx: u32) GySpan {
+    const y0: f32 = @as(f32, @floatFromInt(gy)) - HULL_PAD;
+    const y1: f32 = @as(f32, @floatFromInt(gy)) + 1.0 + HULL_PAD;
+    var xmin: f32 = 1e30;
+    var xmax: f32 = -1e30;
+    const hv: usize = hull_nedge[hidx];
+    var e: usize = 0;
+    while (e < hv) : (e += 1) {
+        const ax = hull_vx[hidx][e];
+        const ay = hull_vy[hidx][e];
+        const b2 = if (e + 1 == hv) 0 else e + 1;
+        const bx = hull_vx[hidx][b2];
+        const by = hull_vy[hidx][b2];
+        if (ay >= y0 and ay <= y1) {
+            if (ax < xmin) xmin = ax;
+            if (ax > xmax) xmax = ax;
+        }
+        if ((ay < y0) != (by < y0)) {
+            const tt = (y0 - ay) / (by - ay);
+            const xx = ax + (bx - ax) * tt;
+            if (xx < xmin) xmin = xx;
+            if (xx > xmax) xmax = xx;
+        }
+        if ((ay < y1) != (by < y1)) {
+            const tt = (y1 - ay) / (by - ay);
+            const xx = ax + (bx - ax) * tt;
+            if (xx < xmin) xmin = xx;
+            if (xx > xmax) xmax = xx;
+        }
+    }
+    if (!(xmax >= xmin)) return .{ .gx0 = 0, .gx1 = 0, .any = false };
+    const ngxf: f32 = @floatFromInt(ngx);
+    const xlo = xmin - HULL_PAD;
+    const xhi = xmax + HULL_PAD;
+    const gx0f = wmax(0.0, wmin(ngxf, @ceil((xlo - 8.0) / 8.0)));
+    const gx1f = wmax(0.0, wmin(ngxf, @floor(xhi / 8.0) + 1.0));
+    const gx0: u32 = @intFromFloat(gx0f);
+    const gx1: u32 = @intFromFloat(gx1f);
+    if (gx0 >= gx1) return .{ .gx0 = 0, .gx1 = 0, .any = false };
+    return .{ .gx0 = gx0, .gx1 = gx1, .any = true };
 }
 
 // R4: THE PER-GROUP ROW BUCKETS. The paint loop used to walk all 736 rows for
@@ -3228,10 +3371,20 @@ fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
         const rc = rowGroupRect(i, ngx, h);
         row_group_rect[i] = rc;
         if (!rc.any) continue;
+        const hi16 = if (comptime is_wasm) row_hull_idx[i] else -1;
         var gy = rc.gy0;
         while (gy < rc.gy1) : (gy += 1) {
-            var gx = rc.gx0;
-            while (gx < rc.gx1) : (gx += 1) bucket_count[@as(usize, gy) * ngx + gx] += 1;
+            var gx0 = rc.gx0;
+            var gx1 = rc.gx1;
+            if (hi16 >= 0) {
+                const sp = hullRowSpan(@intCast(hi16), gy, ngx);
+                if (!sp.any) continue;
+                if (sp.gx0 > gx0) gx0 = sp.gx0;
+                if (sp.gx1 < gx1) gx1 = sp.gx1;
+                if (gx0 >= gx1) continue;
+            }
+            var gx = gx0;
+            while (gx < gx1) : (gx += 1) bucket_count[@as(usize, gy) * ngx + gx] += 1;
         }
     }
     var acc: u32 = 0;
@@ -3264,10 +3417,20 @@ fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
         if (row_dead[i] or !row_cull[i]) continue;
         const rc = row_group_rect[i];
         if (!rc.any) continue;
+        const hi16 = if (comptime is_wasm) row_hull_idx[i] else -1;
         var gy = rc.gy0;
         while (gy < rc.gy1) : (gy += 1) {
-            var gx = rc.gx0;
-            while (gx < rc.gx1) : (gx += 1) {
+            var gx0 = rc.gx0;
+            var gx1 = rc.gx1;
+            if (hi16 >= 0) {
+                const sp = hullRowSpan(@intCast(hi16), gy, ngx);
+                if (!sp.any) continue;
+                if (sp.gx0 > gx0) gx0 = sp.gx0;
+                if (sp.gx1 < gx1) gx1 = sp.gx1;
+                if (gx0 >= gx1) continue;
+            }
+            var gx = gx0;
+            while (gx < gx1) : (gx += 1) {
                 const gi = @as(usize, gy) * ngx + gx;
                 bucket_rows[bucket_cursor[gi]] = @intCast(i);
                 bucket_cursor[gi] += 1;

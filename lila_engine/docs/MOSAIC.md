@@ -1557,3 +1557,36 @@ neutral in spread); multi 7.0934 -> 6.9044 (move -0.1890, pair-delta
 -0.2411, 9/13; shade -0.2292, 11/13). An earlier loaded run was neutral
 (6/13 each). PPM frames 0/30/59 and all six corrupt proof PPMs match
 slice 27; all gates green.
+
+## Part 2 slice 29 — projected box hull row buckets (2026-12-17)
+
+The exact box screen box in `buildRowScreen` already projects all clipped
+box corners and edge crossings to get the u/v min/max. On wasm, box-fast
+rows now collect those projected points, map them to pixel coordinates,
+build the convex hull with a monotone chain (at most 16 vertices, pool of
+128 hulls per frame, one index per row) and keep the hull vertices.
+`buildGroupBuckets` walks each live hull row's pixel rows and intersects
+the row box's AABB group range with the hull's horizontal span on that
+row (y slab padded 4 px, x groups expanded by 4 px), filling only those
+groups. Groups the projected box misses never carry the row in their
+bucket, so `renderGroup` does no hull or row work for them. The hull is
+a superset of the projected box and the padding is far above f32
+rounding, so output is identical.
+
+Rejected: `lr1` per-row lane-range trim (FNV same, process 21 move +0.179,
+pair-delta +0.243, 3/21; native count saved only 0.76% of lanes because
+box fast calls are dominated by full-width slabs); `hull1` per-group
+convex hull halfplane test (skipped 41.6% of box-fast row-group calls,
+343,215 of 825,330 over 15 frames, but 4.76 edge checks per call; process
+21 move +0.139, pair-delta +0.065, 8/21). Moving the hull into per-row
+bucket spans removed the per-group test.
+
+Paired wasm A/B final built (512x384 frame 59): separate-process p10 41
+pairs 14.348 ms (p10-p90 14.143-14.677) -> 13.781 ms (13.632-14.531),
+move -0.567 ms, pair-delta -0.572, 37/41 faster. FNV
+`0AF8F6D5832CCADD` and rows 863 match; state hashes 90/90 + 9/9 pass.
+Native paired recheck (13 pairs, 60 frames, load 0.35 at start rising to
+1.38): single 21.2194 -> 21.5328 (move +0.3134, pair-delta -0.3966,
+8/13, neutral in spread); multi 7.5240 -> 7.4118 (move -0.1122,
+pair-delta -0.0882, 7/13, neutral). PPM frames 0/30/59 and all six
+corrupt proof PPMs match slice 28; all gates green.
