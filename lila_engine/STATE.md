@@ -2,6 +2,58 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 18 (box trace early exit and axis order)
+
+- **Quick profile of the box arm, 512x384 frame 59, in-process 81 paired
+  pairs (load noisy).** Full frame 34.3 ms. Skip the box fast branch
+  (`nobox`) 7.35 ms, so the box arm is about 27.0 ms. Skip the hit shading
+  body for box hits (`boxsky`, keep trace and shadow query) saves 5.6 ms,
+  so trace, winner update and box shadow query are about 22 ms. Skip the
+  box shadow query and soft shadow saves about 1.0 ms; skip soft only
+  about 1.7 ms (both in the same run, so box shadow is roughly 1-2 ms).
+  Skip the row-cull box check saves about 0.8 ms in-process (earlier
+  process p10 4/11, rejected). Skip the lazy cone rsqrt on wasm: +0.2 ms.
+  Skip glyph rows: no change (S3 has `frame_has_text == false`). The
+  largest part is the box slab trace.
+- **Kept: axis order x, z, y and early exit between axes in
+  `localBoxTraceScalar`.** After each axis, return a miss when the slab
+  interval is empty, fully before near or fully beyond far. Same strict
+  float operations per axis; min/max order does not change the final
+  result bits. Cuts the last axis divide on most misses. Output FNV
+  `0AF8F6D5832CCADD`, rows 863, identical old and new.
+- **Other trace and range variants rejected.** Original order with early
+  exits (`xyz`): -1.021 (78/81). `zxy`: -2.239 (77/81), smaller than kept
+  xzy. `yzx`: +0.135 (35/81). `zyx`: +1.067 (3/81). Trace only lanes in
+  the row screen box (`lanerange`, output identical): +0.728 (9/201).
+- **Wasm result (in-process alternating two-module pairs, 201 pairs,
+  512x384 frame 59, same cart).** Old wasm total **38.147 ms** (p10-p90
+  34.655-43.017) -> new **34.023 ms** (31.130-38.329), move **-4.125 ms**,
+  pair-delta median **-3.845**, **193/201 pairs faster**. Separate-process
+  p10 21 pairs: old **36.744 ms** (34.078-38.251) -> new **32.473 ms**
+  (31.144-34.324), move **-4.271**, pair-delta **-3.730**, **20/21
+  faster**.
+- **Native paired once (slice 17 runner -> slice 18 runner, 13
+  alternating pairs, 60 frames).** The cut is wasm-only; native uses the
+  vector trace and its code path is unchanged. Single-thread total
+  20.7330 (p10-p90 19.0305-20.8778) -> 20.3978 (18.8275-20.9451), move
+  -0.3352, pair-delta -0.3784, 9/13; kernel 5.0345 -> 4.9249 (-0.1096,
+  pair-delta -0.1104, 10/13); shade 9.5086 -> 9.3854 (-0.1232, pair-delta
+  -0.2018, 8/13). Multi-thread total 6.0622 (5.5124-7.1147) -> 6.1824
+  (5.5420-7.1358), move +0.1202, pair-delta +0.0735, 6/13; kernel 1.3568
+  -> 1.3473 (-0.0095, pair-delta +0.0008, 6/13); shade 2.7219 -> 2.7362
+  (+0.0143, pair-delta +0.0062, 6/13). Load was noisy.
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 byte-identical to slice 17; frame-59
+  corrupt diffs shading 67039, blob 42374, shadow 186030, ident 153443,
+  bucket 7257, bloom 0. Mesh arm, pins and gate text untouched.
+- **Next.** Web wasm is about 32.5 ms per frame in Node (process p10).
+  The box trace is still the largest part. Next look for more cuts in
+  the box trace loop or row/group setup, and recheck native when load
+  allows.
+
 ## Run 2026-12-17 — Sanad part 2, slice 17 (remove box cone test on wasm)
 
 - **Kept: remove the per-lane cone test pass from the wasm box fast lane

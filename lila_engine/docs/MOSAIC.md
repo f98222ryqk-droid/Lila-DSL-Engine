@@ -1192,3 +1192,30 @@ is wasm-only so native code path is unchanged): single total 19.8958 ->
 19.5089 (-0.3869, pair-delta -0.1126, 8/13); multi total 5.9182 ->
 5.8790 (-0.0392, pair-delta +0.2073, 5/13); load was noisy. PPM frame 59
 and all six corrupt proof PPMs match slice 16; all gates green.
+
+## Part 2 slice 18 — box trace early exit and axis order (2026-12-17)
+
+Profile of the box arm (in-process 81 pairs, 512x384 frame 59, noisy
+load): full frame 34.3 ms; skip box fast branch 7.35 ms, so box arm is
+about 27.0 ms; skip box hit shading body while keeping trace and shadow
+query saves 5.6 ms, so trace, winner update and box shadow query are
+about 22 ms. Box shadow query plus soft shadow is roughly 1-2 ms. The
+box slab trace is the largest part.
+
+Kept: axis order x, z, y and early exit between axes in
+`localBoxTraceScalar` when the interval is empty, fully before near or
+fully beyond far. Same strict float operations per axis; output is
+identical. Other variants rejected: early exit x, y, z -1.021 (78/81);
+z, x, y -2.239 (77/81); y, z, x +0.135 (35/81); z, y, x +1.067 (3/81);
+lane range in row screen box +0.728 (9/201).
+
+Paired wasm A/B (in-process 201 pairs): 38.147 ms (p10-p90 34.655-43.017)
+-> 34.023 ms (31.130-38.329), move -4.125 ms, pair-delta -3.845, 193/201
+faster. Separate-process p10 21 pairs: 36.744 ms (34.078-38.251) ->
+32.473 ms (31.144-34.324), move -4.271 ms, pair-delta -3.730, 20/21
+faster. FNV `0AF8F6D5832CCADD` and rows 863 match. Native paired once
+(13 pairs, cut is wasm-only; native uses the vector trace): single total
+20.7330 -> 20.3978 (-0.3352, pair-delta -0.3784, 9/13); multi total
+6.0622 -> 6.1824 (+0.1202, pair-delta +0.0735, 6/13); load was noisy.
+PPM frame 59 and all six corrupt proof PPMs match slice 17; all gates
+green.

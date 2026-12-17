@@ -6,6 +6,13 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 18): reorder the wasm box slab trace axes to
+  x, z, y and return early between axes when the interval is empty or out
+  of range. Web wasm `lila_turbo_frame` measured 38.147 -> 34.023 ms
+  in-process (pair-delta -3.845, 193/201) and 36.744 -> 32.473 ms in
+  separate processes (pair-delta -3.730, 20/21, same FNV and rows);
+  native code path unchanged, single/multi totals within noisy spread;
+  all gates and proofs green.
 - Performance (part 2 slice 17): remove the per-lane cone test pass from
   the wasm box fast lane loop; every lane runs the slab trace directly.
   Web wasm `lila_turbo_frame` measured 41.300 -> 40.449 ms in-process

@@ -6923,3 +6923,37 @@ including all sabotage teeth.
   67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
   Gates all green including wasm_fresh after commit.
 - Next: structural cuts in the box winner trace or remaining shade lane work.
+
+## 2026-12-17 — Sanad part 2, slice 18: box trace early exit and axis order
+
+- Profile of the box arm (in-process 81 pairs, frame 59, load noisy):
+  full frame 34.3 ms; skip box fast branch 7.35 ms (box arm about 27.0
+  ms); skip box hit shading body while keeping trace and shadow query
+  saves 5.6 ms (trace+winner+box shadow about 22 ms). Skip box shadow
+  query+soft about 1.0 ms; skip soft only about 1.7 ms (same run; box
+  shadow roughly 1-2 ms). Skip row-cull box check about 0.8 ms in-process
+  (earlier process rejected). Lazy cone rsqrt skip +0.2 ms. Glyph rows
+  no-op in S3 (`frame_has_text == false`). Box slab trace is largest.
+- Kept: axis order x, z, y and early exit between axes in
+  `localBoxTraceScalar` when interval empty, before near or beyond far.
+  Same strict float ops; output FNV `0AF8F6D5832CCADD`, rows 863 match.
+- Rejected trace variants: early exit x, y, z -1.021 (78/81); z, x, y
+  -2.239 (77/81); y, z, x +0.135 (35/81); z, y, x +1.067 (3/81); lane
+  range in row screen box +0.728 (9/201).
+- Wasm paired A/B (in-process 201 pairs, 512x384 frame 59): old 38.147
+  ms (p10-p90 34.655-43.017) -> new 34.023 ms (31.130-38.329), move
+  -4.125, pair-delta -3.845, 193/201 faster. Separate-process p10 21
+  pairs: old 36.744 (34.078-38.251) -> new 32.473 (31.144-34.324), move
+  -4.271, pair-delta -3.730, 20/21 faster.
+- Native paired once (slice 17 runner -> slice 18 runner, 13 alternating
+  pairs, 60 frames): cut is wasm-only, native vector path unchanged.
+  Single total 20.7330 -> 20.3978 (-0.3352, pair-delta -0.3784, 9/13),
+  shade 9.5086 -> 9.3854 (-0.1232, pair-delta -0.2018, 8/13), kernel
+  5.0345 -> 4.9249 (-0.1096, pair-delta -0.1104, 10/13). Multi total
+  6.0622 -> 6.1824 (+0.1202, pair-delta +0.0735, 6/13), kernel 1.3568 ->
+  1.3473 (-0.0095, pair-delta +0.0008, 6/13), shade 2.7219 -> 2.7362
+  (+0.0143, pair-delta +0.0062, 6/13). Load noisy.
+- Proof: PPM frame 59 byte-identical to slice 17; corrupt diffs shading
+  67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
+  Gates all green including wasm_fresh after commit.
+- Next: more cuts in box trace loop or row/group setup.

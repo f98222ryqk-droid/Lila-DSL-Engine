@@ -3636,9 +3636,9 @@ inline fn localBoxTraceScalar(
     var hi = POS_INF;
     {
         const ox = lx * k0;
-        const d = dx * k0;
-        if (d != 0.0) {
-            const rcp = 1.0 / d;
+        const ddx = dx * k0;
+        if (ddx != 0.0) {
+            const rcp = 1.0 / ddx;
             const ta = (-1.0 - ox) * rcp;
             const tb = (1.0 - ox) * rcp;
             lo = @max(lo, @min(ta, tb));
@@ -3646,25 +3646,13 @@ inline fn localBoxTraceScalar(
         } else if (!(ox >= -1.0 and ox <= 1.0)) {
             return 0.0;
         }
-    }
-    {
-        const oy = ly * k1;
-        const d = dy * k1;
-        if (d != 0.0) {
-            const rcp = 1.0 / d;
-            const ta = (-1.0 - oy) * rcp;
-            const tb = (1.0 - oy) * rcp;
-            lo = @max(lo, @min(ta, tb));
-            hi = @min(hi, @max(ta, tb));
-        } else if (!(oy >= -1.0 and oy <= 1.0)) {
-            return 0.0;
-        }
+        if (!(lo <= hi) or hi <= NEAR or lo > FAR) return 0.0;
     }
     {
         const oz = lz * k2;
-        const d = dz * k2;
-        if (d != 0.0) {
-            const rcp = 1.0 / d;
+        const ddz = dz * k2;
+        if (ddz != 0.0) {
+            const rcp = 1.0 / ddz;
             const ta = (-1.0 - oz) * rcp;
             const tb = (1.0 - oz) * rcp;
             lo = @max(lo, @min(ta, tb));
@@ -3672,6 +3660,21 @@ inline fn localBoxTraceScalar(
         } else if (!(oz >= -1.0 and oz <= 1.0)) {
             return 0.0;
         }
+        if (!(lo <= hi) or hi <= NEAR or lo > FAR) return 0.0;
+    }
+    {
+        const oy = ly * k1;
+        const ddy = dy * k1;
+        if (ddy != 0.0) {
+            const rcp = 1.0 / ddy;
+            const ta = (-1.0 - oy) * rcp;
+            const tb = (1.0 - oy) * rcp;
+            lo = @max(lo, @min(ta, tb));
+            hi = @min(hi, @max(ta, tb));
+        } else if (!(oy >= -1.0 and oy <= 1.0)) {
+            return 0.0;
+        }
+        if (!(lo <= hi) or hi <= NEAR or lo > FAR) return 0.0;
     }
     if (!(lo <= hi) or hi <= NEAR) return 0.0;
     const t = if (lo > NEAR) lo else hi;
