@@ -1095,6 +1095,7 @@ const SKY = [3]f32{ 0.62, 0.86, 0.97 };
 
 var rows: [MAX_ROWS]gen.MqRow = undefined;
 var row_box_nrm: [MAX_ROWS][3]f32 = undefined;
+var row_boxfast: [MAX_ROWS]bool = undefined;
 var row_cone_early: [MAX_ROWS]bool = undefined;
 var row_cone_lx: [MAX_ROWS]f32 = undefined;
 var row_cone_ly: [MAX_ROWS]f32 = undefined;
@@ -3985,10 +3986,6 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             ri = bucket_rows[bcur];
             bcur += 1;
         }
-        if (row_dead[ri]) {
-            if (bench_on) ctx.bench_dead += 1;
-            continue;
-        }
         if (comptime !builtin.cpu.arch.isWasm()) {
             if (row_cull[ri] and (row_bx1[ri] < xlo or row_bx0[ri] > xhi or row_by1[ri] < ylo or row_by0[ri] > yhi)) {
                 if (bench_on) ctx.bench_culled += 1;
@@ -4012,7 +4009,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         if (bench_skip_mesh and rows[ri].kind == 5) continue;
         if (bench_skip_arm >= 0 and @as(i32, rows[ri].kind) == bench_skip_arm) continue;
         const kk = rows[ri].kind;
-        if (kk == 2 and (rows[ri].flags & gen.MQ_FLAG_IDENT_ROTOR) != 0 and rows[ri].qx == 0.0 and rows[ri].qy == 0.0 and rows[ri].qz == 0.0) {
+        if (row_boxfast[ri]) {
             if (bench_on) {
                 ctx.bench_kernel_calls += 1;
                 if (kk < 8) ctx.bench_kind_calls[kk] += 1;
@@ -4459,10 +4456,22 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             out[o + 3] = 255;
         } else {
             if (builtin.cpu.arch.isWasm() and bench_skip_shade == -1) {
-                out[o + 0] = toneByte(br);
-                out[o + 1] = toneByte(bg);
-                out[o + 2] = toneByte(bb);
-                out[o + 3] = 255;
+                const rb: u32 = @bitCast(br);
+                const gb: u32 = @bitCast(bg);
+                const bb2: u32 = @bitCast(bb);
+                const idx: usize = (rb ^ (rb >> 8) ^ (gb << 3) ^ (gb >> 13) ^ (bb2 << 7) ^ (bb2 >> 17)) & 255;
+                const e = &tone_cache[idx];
+                var pix4: u32 = undefined;
+                if (e.out != 0 and e.r == rb and e.g == gb and e.b == bb2) {
+                    pix4 = e.out;
+                } else {
+                    const rr = toneByte(br);
+                    const gg = toneByte(bg);
+                    const b2 = toneByte(bb);
+                    pix4 = @as(u32, rr) | (@as(u32, gg) << 8) | (@as(u32, b2) << 16) | 0xFF000000;
+                    e.* = .{ .r = rb, .g = gb, .b = bb2, .out = pix4 };
+                }
+                @as(*align(1) u32, @ptrCast(out + o)).* = pix4;
             } else {
                 tone_r[l2] = br;
                 tone_g[l2] = bg;
@@ -4537,6 +4546,8 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
 }
 
 var scan_sky: [3]u8 = .{ 0, 0, 0 };
+const ToneEnt = struct { r: u32, g: u32, b: u32, out: u32 };
+var tone_cache: [256]ToneEnt = [_]ToneEnt{.{ .r = 0, .g = 0, .b = 0, .out = 0 }} ** 256;
 fn renderScanline(ctx: *RenderCtx, y: u32) void {
     if (comptime builtin.cpu.arch.isWasm()) {
         const skyk = 1.15 - 0.25 * (@as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(ctx.h)));
@@ -4826,7 +4837,9 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
         var ri_n: u32 = 0;
         while (ri_n < nr) : (ri_n += 1) {
             const r = &rows[ri_n];
-            if (r.kind == 2 and (r.flags & gen.MQ_FLAG_IDENT_ROTOR) != 0 and r.qx == 0.0 and r.qy == 0.0 and r.qz == 0.0) {
+            const is_bf = r.kind == 2 and (r.flags & gen.MQ_FLAG_IDENT_ROTOR) != 0 and r.qx == 0.0 and r.qy == 0.0 and r.qz == 0.0;
+            row_boxfast[ri_n] = is_bf;
+            if (is_bf) {
                 const code_x: i16 = @bitCast(@as(u16, @intCast(@as(u32, @bitCast(r.p3)) & 0xFFFF)));
                 const code_y: i16 = @bitCast(@as(u16, @intCast((@as(u32, @bitCast(r.p3)) >> 16) & 0xFFFF)));
                 row_box_nrm[ri_n] = gen.mqOctaDecode(code_x, code_y);

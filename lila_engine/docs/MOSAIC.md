@@ -1347,3 +1347,39 @@ pass. Native paired once (13 pairs, 60 frames): single total 23.6380 ->
 9.6217 (+0.9816, pair-delta +0.3157, 5/13) under high load (main native
 tone path unchanged). PPM frame 59 and all six corrupt proof PPMs match
 slice 21; all gates green.
+
+## Part 2 slice 23 — tone cache, dead-row check, box-fast flag (2026-12-17)
+
+Three exact cuts kept. On wasm, a 256-entry direct-mapped tone cache
+(`ToneEnt` in linear memory) keys on the exact bit patterns of the
+fogged/bloomed RGB floats and stores packed RGBA bytes (`out == 0` is
+the sentinel; valid entries have alpha `0xFF`). A hit writes one aligned
+u32 store; a miss runs `toneByte` and saves the entry. `toneByte` is a
+pure function of the input floats, so an exact-bit hit returns the same
+bytes and the table needs no reset. Hash:
+`(rb ^ (rb >> 8) ^ (gb << 3) ^ (gb >> 13) ^ (bb << 7) ^ (bb >> 17)) & 255`.
+The `row_dead[ri]` check in `renderGroup` is removed: every path of
+`buildGroupBuckets` already excludes `row_dead` rows from both
+`always_rows` and `bucket_rows`. `row_boxfast[ri]` is precomputed once
+per row in the frame setup loop from `kind == 2`, the ident-rotor flag
+and zero rotation; the group loop tests one bool instead of repeating
+those checks per row-group visit.
+
+Rejected: one-entry previous-pixel tone cache -1.137 (76/101); dm64
+-0.661 (82/101); dm256 simple hash -1.532 (75/101); dm1024 -1.547
+(68/101); shared tone helper for empty-sky bloom plus packed sky stores
++0.597 vs kept set (34/101); no new soft shadow cut held.
+
+Paired wasm A/B final built (512x384 frame 59): separate-process p10
+21 pairs 26.240 ms (p10-p90 25.175-26.956) -> 24.293 ms (24.070-24.658),
+move -1.947 ms, pair-delta -2.009, 20/21 faster; 41 pairs 26.245 ms
+(25.274-27.632) -> 24.520 ms (24.017-25.144), move -1.726 ms, pair-delta
+-1.780, 41/41 faster. In-process 101 pairs 27.375 (26.563-35.816) ->
+25.555 (24.719-35.880), move -1.819 ms, pair-delta -1.817, 82/101.
+FNV `0AF8F6D5832CCADD` and rows 863 match; state hashes 90/90 + 9/9
+pass. Native paired once (13 pairs, 60 frames): single total 24.2876 ->
+23.6984 (-0.5892, pair-delta -0.8979, 10/13; kernel dmed -0.4325,
+10/13; shade dmed -0.3749, 10/13); multi 9.5631 -> 10.1003 (+0.5372,
+pair-delta +0.8437, 4/13) in load noise (shadow rose with no shadow
+source change), recheck quiet. PPM frame 59 and all six corrupt proof
+PPMs match slice 22; all gates green.

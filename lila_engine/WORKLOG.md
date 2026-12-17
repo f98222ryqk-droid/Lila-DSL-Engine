@@ -7078,3 +7078,29 @@ including all sabotage teeth.
   diffs unchanged (shading 67039, blob 42374, shadow 186030, ident
   153443, bucket 7257, bloom 0). All gates green including wasm_fresh.
 - Next: tone reuse on hit lanes, box trace scalar/setup, shadow query.
+
+## 2026-12-17 — Sanad part 2, slice 23: tone cache, dead-row check, box-fast flag
+
+- Kept exact cuts: 256-entry direct-mapped wasm tone cache keyed on exact
+  RGB float bits with packed u32 RGBA store; remove `row_dead[ri]` check
+  in `renderGroup` (buckets already exclude dead rows); precompute
+  `row_boxfast[ri]` once per row in the frame setup loop. FNV
+  `0AF8F6D5832CCADD`, rows 863.
+- Final built wasm: process p10 21 pairs old 26.240 ms (p10-p90
+  25.175-26.956) -> new 24.293 (24.070-24.658), move -1.947, pair-delta
+  -2.009, 20/21 faster. Process p10 41 pairs old 26.245 (25.274-27.632)
+  -> new 24.520 (24.017-25.144), move -1.726, pair-delta -1.780, 41/41
+  faster. In-process 101 pairs old 27.375 (26.563-35.816) -> new 25.555
+  (24.719-35.880), move -1.819, pair-delta -1.817, 82/101.
+- Rejected: one-entry tone cache -1.137 (76/101); dm64 -0.661 (82/101);
+  dm256 simple hash -1.532 (75/101); dm1024 -1.547 (68/101); tone helper
+  + packed sky stores vs kept set +0.597 (34/101); no soft shadow cut
+  held.
+- Native paired once (13 pairs, 60 frames): single total 24.2876 ->
+  23.6984 (-0.5892, pair-delta -0.8979, 10/13); kernel 5.7227 -> 5.4775
+  (dmed -0.4325, 10/13); shade 11.0935 -> 10.9428 (dmed -0.3749, 10/13).
+  Multi 9.5631 -> 10.1003 (+0.5372, pair-delta +0.8437, 4/13) in load
+  noise; recheck quiet. PPM frame 59 identical to slice 22; corrupt diffs
+  unchanged (shading 67039, blob 42374, shadow 186030, ident 153443,
+  bucket 7257, bloom 0). All gates green including wasm_fresh.
+- Next: more box scalar/setup cuts, soft shadow query, blob and texture.

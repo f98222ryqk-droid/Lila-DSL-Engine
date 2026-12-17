@@ -2,6 +2,59 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 23 (tone cache, dead-row check, box-fast flag)
+
+- **Kept: three exact cuts that hold strongly in the process check.**
+  (1) Direct-mapped tone cache on wasm: a 256-entry `ToneEnt` table in
+  linear memory keys on the exact bit patterns of the fogged/bloomed RGB
+  floats and stores the packed RGBA bytes (`out == 0` is the sentinel;
+  a valid entry has alpha `0xFF`). On a hit it writes one aligned u32
+  store; on a miss it runs `toneByte` and saves the entry. `toneByte` is
+  a pure function of the input floats, so an exact-bit hit returns the
+  same bytes; the table needs no per-frame reset. Hash index:
+  `(rb ^ (rb >> 8) ^ (gb << 3) ^ (gb >> 13) ^ (bb << 7) ^ (bb >> 17)) & 255`.
+  (2) Remove the `row_dead[ri]` check in `renderGroup`: every path of
+  `buildGroupBuckets` already skips `row_dead` rows when filling both
+  `always_rows` and `bucket_rows`, so the check was always false.
+  (3) Precompute `row_boxfast[ri]` once per row in the frame setup loop
+  from `kind == 2`, the ident-rotor flag and zero rotation; the group
+  loop then tests one bool instead of repeating those checks for every
+  row-group visit. FNV `0AF8F6D5832CCADD`, rows 863.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  Separate-process p10, 21 pairs: old 26.240 ms (p10-p90 25.175-26.956)
+  -> new 24.293 ms (24.070-24.658), move -1.947 ms, pair-delta -2.009,
+  **20/21 faster**. Separate-process p10, 41 pairs: old 26.245
+  (25.274-27.632) -> new 24.520 (24.017-25.144), move -1.726 ms,
+  pair-delta -1.780, **41/41 faster**. In-process 101 pairs: old 27.375
+  (26.563-35.816) -> new 25.555 (24.719-35.880), move -1.819 ms,
+  pair-delta -1.817, 82/101 faster.
+- **Rejected experiments.** One-entry previous-pixel tone cache:
+  in-process -1.137 pair-delta (76/101), smaller than the direct-mapped
+  cache. Direct-mapped 64 entries: -0.661 (82/101); simple-hash 256:
+  -1.532 (75/101); 1024 entries: -1.547 (68/101); the kept 256-entry
+  full hash was strongest. Shared tone helper for the empty-sky bloom
+  path plus packed sky stores: compared with the kept set in-process
+  +0.597 pair-delta (34/101 faster), reject. Soft shadow query: no new
+  exact cut held; the earlier diagonal reuse was already rejected.
+- **Native paired once (slice 22 runner -> slice 23 runner, 13 pairs,
+  60 frames).** Single total 24.2876 (23.5185-27.2187) -> 23.6984
+  (22.2180-24.9369), move -0.5892, pair-delta -0.8979, **10/13 faster**
+  (kernel 5.7227 -> 5.4775, pair-delta -0.4325, 10/13; shade 11.0935 ->
+  10.9428, pair-delta -0.3749, 10/13). Multi total 9.5631 -> 10.1003
+  (+0.5372, pair-delta +0.8437, 4/13) under load noise; shadow rose
+  +0.227 with no shadow source change, so recheck native when quiet.
+- **Proof and gates.** cargo 578 pass 2 ignored, state 90/90 + 9/9, fp
+  rules PASS, out_arena PASS, build_engine, render_gate --strict ALL
+  GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff ALL GREEN
+  (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL GREEN after
+  commit. PPM frame 59 byte-identical to slice 22; corrupt diffs shading
+  67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
+  Mesh arm source, pins and gate text untouched.
+- **Next.** Web wasm is now about 24.5 ms per frame in process medians.
+  The box row path is still the largest part; next test more box scalar
+  and setup cuts, soft shadow query cuts and ground blob/texture work.
+  Recheck native when load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 22 (sky tone cache, fused tone byte, box tail)
 
 - **Kept: three exact cuts whose final wasm holds in the process check.**
