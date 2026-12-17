@@ -1032,3 +1032,29 @@ Paired wasm A/B (25 alternating pairs, 512x384 frame 59, Node): 43.303 ms
 gave 44.628 -> 40.891 ms (-3.738, 24/25). FNV `0AF8F6D5832CCADD` and rows
 863 match. PPM frame 59 and all six corrupt proof PPMs match slice 10; all
 gates green. Native timing was not measured this slice.
+
+
+## Part 2 slice 12 — box winner rows + shadow offsets + sun cache (2026-12-17)
+
+Six exact cuts kept: the wasm scalar box branch drops its `bc`/`bk`
+winner stores and the shade loop reads `rows[bri[l2]]` through one row
+pointer; glyph rows precompute their screen rects in `buildRowScreen` and
+the row cull reuses them; `shadowVisS3` wasm fast taps compute the eight
+offsets from `rt`/`rtd` instead of loading the offset arrays; the sun
+direction cache starts with the exact f32 direction and ready=true; and
+`s3_frame` plus `shadows and sh_ready` are hoisted before the lane loop.
+A row-box-fast bool array (+1.845, 1/25), removing the `sh_ready` guard in
+`shadowVisS3` (+0.433 dmed, 8/25) and a sky/glyph branch merge (identical
+binary) were rejected.
+
+Paired wasm A/B (25 alternating pairs, 512x384 frame 59, Node): 39.978 ms
+(p10-p90 39.550-48.601) -> 39.029 ms (38.235-47.751), move -0.949 ms
+(-2.4%), pair-delta median -1.289, 22/25 faster; an earlier quiet run gave
+38.575 -> 37.093 ms (-1.482, 23/25), and an earlier combined run gave
+40.946 -> 37.649 ms (-3.297, 20/25). FNV `0AF8F6D5832CCADD` and rows 863
+match. Native paired once against the slice 9 runner (13 alternating
+pairs, 60 frames): single-thread total 21.7871 -> 21.3319 ms (-0.455,
+9/13), multi-thread total 6.8472 -> 6.2302 ms (-0.617, 9/13); kernel
+5.4654 -> 5.0760 single and 1.5610 -> 1.3338 multi; shade 9.9463 ->
+10.0259 single and 3.0072 -> 2.7934 multi. PPM frame 59 and all six
+corrupt proof PPMs match slice 11; all gates green.

@@ -6,6 +6,13 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 12): remove the wasm box winner `bc`/`bk`
+  stores and read the row in the shade loop, precompute glyph screen rects,
+  compute shadow fast tap offsets from `rt`/`rtd`, precompute the sun
+  direction cache, and hoist the S3/shadow flags. Web wasm
+  `lila_turbo_frame` dropped from 39.978 to 39.029 ms (-0.95 ms, 22/25
+  pairs, same FNV and rows); native paired once: single total -0.455 ms,
+  multi total -0.617 ms; all gates and proofs green.
 - Performance (part 2 slice 11): bucket glyph rows by their exact cell
   rect, add the `n_always == 0` row pick, scalarise wasm shadow taps,
   simplify the scalar box trace test, and drop redundant tone clamps.

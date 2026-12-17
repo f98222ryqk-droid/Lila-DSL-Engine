@@ -2,6 +2,50 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 12 (box winner rows + shadow offsets + sun cache)
+
+- **Kept: six wasm-effect cuts.** (1) The wasm scalar box branch no longer
+  stores `bc`/`bk`; the shade loop reads `rows[bri[l2]].rgba` and `.kind`
+  through one row pointer. (2) Glyph rows precompute their screen rects
+  (`row_bx0/bx1/by0/by1`) in `buildRowScreen`, and the row cull reuses them
+  instead of loading `cx/cy/cz` and multiplying. (3) `shadowVisS3` wasm
+  fast taps compute the eight offsets from `rt`/`rtd` instead of loading
+  `sh_offx`/`sh_offy` arrays. (4) `sun_dir_cache` starts with the exact
+  f32 sun direction and `sun_dir_ready = true`, so the lazy-init branch
+  folds away. (5) `s3_frame` and `shadows and sh_ready` are hoisted to
+  locals before the lane loop.
+- **Wasm result (25 alternating paired calls, 512x384 frame 59, Node,
+  same cart).** Old wasm total **39.978 ms** (p10-p90 39.550-48.601) ->
+  new **39.029 ms** (p10-p90 38.235-47.751), move **-0.949 ms (-2.4%)**,
+  pair-delta median -1.289, **22/25 pairs faster**. An earlier 25-pair run
+  in a quieter window gave 38.575 -> 37.093 ms (-1.482, 23/25); an earlier
+  combined run gave 40.946 -> 37.649 ms (-3.297, 20/25). Output FNV
+  `0AF8F6D5832CCADD`, rows 863, identical old and new.
+- **Rejected on measurement (wasm).** Row-box-fast bool array: +1.845
+  (1/25); removing the `sh_ready` guard inside `shadowVisS3`: +0.433
+  dmed (8/25); merging the sky/glyph branches produced an identical
+  binary (compiler already did it).
+- **Native paired measurement once (slice 9 runner -> slice 12 runner,
+  13 alternating pairs, 60 frames, 4 CPUs).** Single-thread total
+  21.7871 (p10-p90 20.0177-23.1919) -> 21.3319 (19.2158-23.1981), move
+  -0.455, pair-delta -0.281, 9/13; kernel 5.4654 -> 5.0760 (-0.389,
+  11/13); shade 9.9463 -> 10.0259 (+0.080, 6/13). Multi-thread total
+  6.8472 (6.1310-7.2485) -> 6.2302 (5.8891-7.3336), move -0.617,
+  pair-delta -0.452, 9/13; kernel 1.5610 -> 1.3338 (-0.227, 11/13);
+  shade 3.0072 -> 2.7934 (-0.214, 9/13). Machine timing stayed bursty.
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 and six corrupt proof PPMs are
+  byte-identical to slice 11; frame-59 corrupt diffs shading 67039, blob
+  42374, shadow 186030, ident 153443, bucket 7257, bloom 0 (bloom caught
+  at frames 0/30). Mesh arm, pins and gate text untouched.
+- **Next.** Web wasm is about 39 ms per frame in Node. The lane loop and
+  box winner trace are still the largest stages; next look at box shadow
+  query and texture sample arithmetic, and the remaining scalar shadow
+  slow path.
+
 ## Run 2026-12-17 — Sanad part 2, slice 11 (glyph bucketing + scalar shadow/tone)
 
 - **Kept: glyph rows in the group buckets.** Glyph rows (kind 6) used to be

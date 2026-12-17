@@ -6741,3 +6741,30 @@ including all sabotage teeth.
 - Next: scalar box trace arithmetic and remaining wasm shade texture/shadow
   loops; recheck native when load is stable.
 
+
+## 2026-12-17 — Sanad part 2, slice 12: box winner rows + shadow offsets + sun cache
+
+- Kept: drop wasm box `bc`/`bk` stores and read `rows[bri[l2]]` in the
+  shade loop; precompute glyph screen rects in `buildRowScreen` and reuse
+  them in the row cull; compute `shadowVisS3` wasm fast offsets from
+  `rt`/`rtd` instead of `sh_offx`/`sh_offy` arrays; precompute exact
+  `sun_dir_cache` + `sun_dir_ready = true`; hoist `s3_frame` and
+  `shadows and sh_ready` before the lane loop.
+- Rejected: row-box-fast bool array (+1.845, 1/25); removing `sh_ready`
+  guard in `shadowVisS3` (+0.433 dmed, 8/25); sky/glyph branch merge gave
+  identical binary.
+- Wasm paired A/B (25 alternating pairs, 512x384 frame 59): old 39.978 ms
+  (p10-p90 39.550-48.601) -> new 39.029 ms (38.235-47.751), move -0.949
+  (-2.4%), pair-delta -1.289, 22/25 faster; earlier quiet run 38.575 ->
+  37.093 (-1.482, 23/25); earlier combined run 40.946 -> 37.649 (-3.297,
+  20/25). FNV `0AF8F6D5832CCADD`, rows 863 both.
+- Native paired once (slice 9 -> slice 12, 13 alternating pairs, 60
+  frames): single total 21.7871 -> 21.3319 (-0.455, 9/13), kernel 5.4654
+  -> 5.0760 (-0.389, 11/13), shade 9.9463 -> 10.0259 (+0.080, 6/13);
+  multi total 6.8472 -> 6.2302 (-0.617, 9/13), kernel 1.5610 -> 1.3338
+  (-0.227, 11/13), shade 3.0072 -> 2.7934 (-0.214, 9/13).
+- Proof: PPM frame 59 byte-identical to slice 11; corrupt diffs shading
+  67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
+  Gates all green including wasm_fresh after commit.
+- Next: box shadow query, texture sample arithmetic, scalar shadow slow
+  path.

@@ -973,9 +973,16 @@ inline fn shadowVisS3(p: [3]f32) f32 {
     const umy = v + sh_offy[3];
     if (umx >= 0.0 and upx < sn and umy >= 0.0 and upy < sn) {
         if (comptime builtin.cpu.arch.isWasm()) {
+            const diag = 0.7071 * rtd;
+            const ux1 = u + diag;
+            const ux0 = u - diag;
+            const vy1 = v + diag;
+            const vy0 = v - diag;
+            const xs = [8]f32{ upx, umx, u, u, ux1, ux0, ux1, ux0 };
+            const ys = [8]f32{ v, v, upy, umy, vy1, vy1, vy0, vy0 };
             inline for (0..8) |k| {
-                const ix: i32 = @intFromFloat(u + sh_offx[k]);
-                const iy: i32 = @intFromFloat(v + sh_offy[k]);
+                const ix: i32 = @intFromFloat(xs[k]);
+                const iy: i32 = @intFromFloat(ys[k]);
                 const idx: usize = @intCast(iy * SHADOW_N + ix);
                 lit += @intFromBool(pd <= sh_depth[idx]);
             }
@@ -1036,7 +1043,6 @@ inline fn shadowVisS3(p: [3]f32) f32 {
         }
         lit = @reduce(.Add, litv);
         _ = offs;
-        _ = rtd;
         }
     }
     return @as(f32, @floatFromInt(lit)) / 8.0;
@@ -1088,8 +1094,12 @@ const Body = struct { cx: f32, cz: f32, rx: f32, rz: f32, y: f32 };
 /// The unit sun. It was computed INSIDE shadeHit, so every hit pixel paid one
 /// sqrt and three divides for a value that never changes. The same f32 ops run
 /// once here, so every caller gets exactly the bits it used to get.
-var sun_dir_cache: [3]f32 = undefined;
-var sun_dir_ready: bool = false;
+var sun_dir_cache: [3]f32 = .{
+    @bitCast(@as(u32, 0x3ed59d90)),
+    @bitCast(@as(u32, 0xbf0240db)),
+    @bitCast(@as(u32, 0x3f40c663)),
+};
+var sun_dir_ready: bool = true;
 inline fn sunDir() [3]f32 {
     @setFloatMode(.strict);
     if (!sun_dir_ready) {
@@ -2797,11 +2807,11 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
         if (r.kind == 6) {
             if (bench_on) bench_skip_kind += 1;
             const gs = r.cz;
+            row_bx0[i] = r.cx;
+            row_bx1[i] = r.cx + 5.0 * gs;
+            row_by0[i] = r.cy;
+            row_by1[i] = r.cy + 7.0 * gs;
             if (gs > 0.0 and gs < 1e6) {
-                row_bx0[i] = r.cx;
-                row_bx1[i] = r.cx + 5.0 * gs;
-                row_by0[i] = r.cy;
-                row_by1[i] = r.cy + 7.0 * gs;
                 row_cull[i] = true;
                 if (bench_on) bench_cull_rows += 1;
             }
@@ -3953,13 +3963,14 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         // so the call is skipped there (the same result, no
         // wasted work on the 15 HUD rows of every group)
         if (rows[ri].kind == 6) {
-            const gs = rows[ri].cz;
-            const ghx = rows[ri].cx + 5.0 * gs;
-            const ghy = rows[ri].cy + 7.0 * gs;
+            const ghx = row_bx1[ri];
+            const ghy = row_by1[ri];
+            const gcx = row_bx0[ri];
+            const gcy = row_by0[ri];
             const lane_hi: u32 = @min(x0 + @as(u32, gen.MQ_LANES - 1), w - 1);
             if (@as(f32, @floatFromInt(x0)) >= ghx or
-                @as(f32, @floatFromInt(lane_hi)) + 1.0 <= rows[ri].cx or
-                @as(f32, @floatFromInt(y)) + 1.0 <= rows[ri].cy or
+                @as(f32, @floatFromInt(lane_hi)) + 1.0 <= gcx or
+                @as(f32, @floatFromInt(y)) + 1.0 <= gcy or
                 @as(f32, @floatFromInt(y)) >= ghy) continue; // zig fmt: keep
         }
         if (bench_skip_mesh and rows[ri].kind == 5) continue;
@@ -4003,8 +4014,6 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                         bt[lane] = t0;
                         bid[lane] = token;
                         bn[lane] = nrm;
-                        bc[lane] = cl.rgba;
-                        bk[lane] = kk;
                         bri[lane] = ri;
                         box_pending[lane] = true;
                         any_hit = true;
@@ -4246,6 +4255,8 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         stageAdd(ctx, B_SHADE, t_s);
         return;
     }
+    const s3f = s3_frame;
+    const shadow_on = shadows and sh_ready;
     l2 = 0;
     while (l2 < gen.MQ_LANES) : (l2 += 1) {
         const x = x0 + @as(u32, @intCast(l2));
@@ -4288,8 +4299,8 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         // v95: a GLYPH hit is the HUD's colour, exactly —
         // no shading, no fog, no tone map (a HUD is not a lit
         // surface, and the gate names the exact bytes).
-        if (bid[l2] != 0xFFFFFFFF and bk[l2] == 6) {
-            const gcol = bc[l2];
+        if (bid[l2] != 0xFFFFFFFF and rows[bri[l2]].kind == 6) {
+            const gcol = rows[bri[l2]].rgba;
             out[o + 0] = @truncate(gcol >> 24);
             out[o + 1] = @truncate(gcol >> 16);
             out[o + 2] = @truncate(gcol >> 8);
@@ -4308,7 +4319,8 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 ramp_hrow[ramp_hits] = bri[l2];
                 ramp_hits += 1;
             }
-            const col = bc[l2];
+            const row_hit = &rows[bri[l2]];
+            const col = row_hit.rgba;
             // R5: the three divides are table reads of the SAME
             // division, built once a frame
             var alb = if (bench_skip_shade == 8) [3]f32{ 0.5, 0.5, 0.5 } else [3]f32{
@@ -4323,8 +4335,8 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 sh_cam[1] + vdir[1] * bt[l2],
                 sh_cam[2] + vdir[2] * bt[l2],
             };
-            if (s3_frame) {
-                const tile_sel = rows[bri[l2]]._reserved[0];
+            if (s3f) {
+                const tile_sel = row_hit._reserved[0];
                 if (s3_sab_tex and tile_sel < 8) ctx.s3_tex_landed = true;
                 if (tile_sel < 8 and !s3_no_textures and !s3_sab_tex) {
                     const ground_tile = tile_sel == 0 or tile_sel == 1 or tile_sel == 5;
@@ -4356,7 +4368,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 if (s3_no_shadows or s3_sab_shadow or corrupt_shadow) {
                     if (s3_sab_shadow) ctx.s3_shadow_landed = true;
                     vis_use = 1.0;
-                } else if (shadows and sh_ready) {
+                } else if (shadow_on) {
                     if (bv[l2] <= 0.0) {
                         vis_use = 0.0;
                     } else {
@@ -4368,7 +4380,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             // the ground carries the blob shadows; bodies with
             // a big flat AABB are shadow receivers too
             const is_ground = bn[l2][2] > 0.7 and bt[l2] > 3.0;
-            const shiny: f32 = switch (bk[l2]) {
+            const shiny: f32 = switch (row_hit.kind) {
                 5 => 0.42, // mesh (car body)
                 0 => 0.30, // sphere (coin / light)
                 else => 0.0,
