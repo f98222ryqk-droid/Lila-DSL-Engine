@@ -1113,3 +1113,32 @@ single total 22.0846 -> 21.8592 (-0.225, pair-delta -0.330, 8/13),
 kernel 5.6082 -> 5.2874 (-0.321, 11/13); multi total 7.6044 -> 7.4360
 (-0.168, pair-delta -0.062, 8/13). PPM frame 59 and all six corrupt
 proof PPMs match slice 13; all gates green.
+
+## Part 2 slice 15 — blob shadow union box skip (2026-12-17)
+
+One structural cut kept in the blob shadow stage: when the frame has no
+global blob bodies (`blob_nglob == 0`), the per-ground-pixel union box
+bounds test is skipped; every body is in the cell grid, so the grid bounds
+check alone is exact. Output and body order are unchanged.
+
+Rejected on measurement: box row minimum distance per lane (+0.707
+pair-delta, 60/201); row-level minimum distance (+2.473, 40/201); box
+trace early exit after each axis (+1.745, 33/201); bloom loop inversion
+into a per-point lane pass (in-process -0.871, 150/201; separate-process
+p10 -0.149, 8/15; combined with blob union +0.889, 25/201); tighter bloom
+lane range (+3.765, 47/201); local counter aggregation (+0.494, 69/201);
+removing the `sunDir` branch (+0.036, 97/201); i32 texture sampler
+(+0.647, 58/201); bloom sky fast tone (+0.048, 90/201); packed RGBA
+store (-0.296, 124/201) and fog near/far branches (-0.374 to -0.457)
+were below noise and not kept.
+
+Paired wasm A/B (in-process alternating two-module pairs, 201 pairs,
+512x384 frame 59): 40.618 ms (p10-p90 38.559-57.907) -> 38.567 ms
+(37.232-54.167), move -2.051 ms, pair-delta median -1.588, 154/201
+faster. Separate-process p10 15 pairs: 38.161 -> 37.694 ms (move
+-0.467, pair-delta -0.336, 8/15). FNV `0AF8F6D5832CCADD` and rows 863
+match. Native paired once (13 pairs): single total 23.3915 -> 23.5617
+(+0.170, pair-delta -0.008, 7/13), shade 10.8922 -> 10.7658 (-0.126,
+pair-delta -0.246, 7/13); multi total 8.0632 -> 8.1330 (+0.070,
+pair-delta +0.172, 6/13). PPM frame 59 and all six corrupt proof PPMs
+match slice 14; all gates green.

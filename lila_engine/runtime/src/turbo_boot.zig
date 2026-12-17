@@ -2110,7 +2110,8 @@ inline fn shadeHit(
         var gi: u32 = 0;
         var gend: u32 = 0;
         if (blob_ok) {
-            if (px < blob_minx or px > blob_maxx or pz < blob_minz or pz > blob_maxz) {
+            const in_union = blob_nglob == 0 or !(px < blob_minx or px > blob_maxx or pz < blob_minz or pz > blob_maxz);
+            if (!in_union) {
                 skip_all = true;
                 full = false;
             } else {

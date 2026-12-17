@@ -6,6 +6,12 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 15): skip the blob shadow union-box bounds
+  test when the frame has no global blob bodies; the cell grid bounds
+  check alone is exact. Web wasm `lila_turbo_frame` measured 40.618 ->
+  38.567 ms (pair-delta -1.588, 154/201 in-process pairs, same FNV and
+  rows); separate-process p10 38.161 -> 37.694 ms; native single/multi
+  total stayed within spread; all gates and proofs green.
 - Performance (part 2 slice 14): pack blob shadow cell entries into one
   `BlobBody` struct array and pack the body row plus next link into one
   `u32`, so each node step reads one entry block and one link word. Web
