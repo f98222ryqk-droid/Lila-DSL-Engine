@@ -6,6 +6,11 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 3): identity-rotor box kernel fast path,
+  inlined soft-shadow taps, vectorized lane setup/tone map, fast texture
+  repeat sampling/LOD, tighter blob grid and cached group buckets. Paired
+  same-load median 13.92 -> 10.79 ms/frame (-22.5%); single-thread 39.40 ->
+  27.97 ms (-29.0%); all state, pixel, audio and sabotage pins unchanged.
 - Performance (part 2 slice 2): turbo_rush box rows now use exact
   near-plane-clipped box screen bounds instead of falling into the
   always-test list. Box kernel calls drop 7.3x and the 5-run median falls

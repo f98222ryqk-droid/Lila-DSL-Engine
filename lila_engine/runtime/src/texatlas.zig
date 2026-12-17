@@ -361,6 +361,50 @@ pub fn sampleBilinear(tile: u32, u_q: i64, v_q: i64, repeat: bool, level_in: u32
     return out;
 }
 
+/// Fast path for repeat sampling on the native atlas: same coordinate rule
+/// and same integer blend as sampleBilinear(tile, u_q, v_q, true, level),
+/// with 32-bit math and one atlas pointer instead of four optional reads.
+pub inline fn sampleBilinearRepeat(tile: u32, u_q: i64, v_q: i64, level_in: u32) u32 {
+    ensure();
+    if (tile >= MAX_TILES) return 0xFF0000FF;
+    if (atlas_ptr == null) return sampleBilinear(tile, u_q, v_q, true, level_in);
+    const p = atlas_ptr.?;
+    const level: u32 = @min(level_in, LEVELS - 1);
+    const dim: u32 = TILE >> @intCast(level);
+    const uu: u32 = @intCast(@as(u64, @bitCast(u_q)) & 255);
+    const vv: u32 = @intCast(@as(u64, @bitCast(v_q)) & 255);
+    const up: u32 = uu * dim;
+    const vp: u32 = vv * dim;
+    const x0: u32 = up >> 8;
+    const y0: u32 = vp >> 8;
+    const x1: u32 = (x0 + 1) & (dim - 1);
+    const y1: u32 = (y0 + 1) & (dim - 1);
+    const fx: u32 = (up & 255) << 8;
+    const fy: u32 = (vp & 255) << 8;
+    const w0: u32 = 65536 - fx;
+    const base: u32 = LEVEL_BASE[level] + tile * (dim * dim * 4);
+    const o00: u32 = base + (y0 * dim + x0) * 4;
+    const o10: u32 = base + (y0 * dim + x1) * 4;
+    const o01: u32 = base + (y1 * dim + x0) * 4;
+    const o11: u32 = base + (y1 * dim + x1) * 4;
+    const p00: u32 = @byteSwap(@as(*align(1) const u32, @ptrCast(p + o00)).*);
+    const p10: u32 = @byteSwap(@as(*align(1) const u32, @ptrCast(p + o10)).*);
+    const p01: u32 = @byteSwap(@as(*align(1) const u32, @ptrCast(p + o01)).*);
+    const p11: u32 = @byteSwap(@as(*align(1) const u32, @ptrCast(p + o11)).*);
+    var out: u32 = 0;
+    inline for ([4]u5{ 24, 16, 8, 0 }) |shift| {
+        const c00: u32 = (p00 >> shift) & 0xFF;
+        const c10: u32 = (p10 >> shift) & 0xFF;
+        const c01: u32 = (p01 >> shift) & 0xFF;
+        const c11: u32 = (p11 >> shift) & 0xFF;
+        const top: u32 = (c00 * w0 + c10 * fx + 32768) >> 16;
+        const bot: u32 = (c01 * w0 + c11 * fx + 32768) >> 16;
+        const val: u32 = (top * (65536 - fy) + bot * fy + 32768) >> 16;
+        out = (out << 8) | @min(val, 255);
+    }
+    return out;
+}
+
 pub const BilinearView = struct {
     base: u32,
     dim: i64,

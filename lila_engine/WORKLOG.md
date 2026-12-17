@@ -6487,3 +6487,37 @@ including all sabotage teeth.
   `regenerate_turbo_render.sh --check` PASS (2659 lines).
 - Next: shade stage now 5.61 ms; target ground blob loop / vectorising lane
   shade and the group ray setup.
+
+
+## 2026-12-17 — Sanad part 2, slice 3: kernel box fast path, shade/bloom, setup
+
+- Baseline binary = slice 2 commit `2b218ad`; paired same-load 5 alternating
+  runs (60 frames, seed 7, `--no-audio --bench-render`): total median
+  **13.9214 ms** (13.6375..18.0682, spread 4.4307), kernel 3.6061, shade
+  6.5109. Unpaired slice 2 result was 12.3659 ms (spread 2.6333).
+- Change: identity-rotor box rows use a local vector slab kernel
+  (`localBoxTraceVec`, scalar origin, fast rsqrt/cone-alive guard, deferred
+  local kernel shadow visibility) instead of the generated box arm;
+  `shadowVisS3` inlined/unrolled with an interior no-bounds path; per-column
+  ray precompute + vector8 normalization; texture sampling uses a native
+  32-bit repeat fast path, byte-swapped u32 texel loads and a bit-exponent
+  LOD fast path; vector4 ACES/transfer; frame-fitted 256x256 2-unit blob
+  grid with union-bbox reject and conservative pre-divide reject; cached
+  per-row group rects; `@memset` kernel shadow clear; inline `shadeHit`.
+  A parallel banded shadow build was tested and rejected: spawn overhead
+  made shadow 0.74 ms vs 0.35 ms sequential. Group setup is inside workers.
+- Result (same paired A/B): new total median **10.7858 ms**
+  (9.7351..11.7705, spread 2.0354), kernel 2.2836, shade 4.5524;
+  delta **-3.1356 ms (-22.5%)** > slice 2 spread. Unpaired final 5-run
+  sample: 11.9355 ms (10.2795..12.4444, spread 2.1649). Single-thread
+  (`--threads 1`, 3 paired runs) 39.4034 -> 27.9680 ms (-29.0%, 1.41x).
+- Proof: S3 gate PASS (seed7 `0x0B6BC0DFAF30037E` twice, seed8
+  `0x8C7659DD0472C8BE`, preview/audio pins, four sabotage legs landed and
+  caught). Final PPM diffs frames 0/30/59: shading 1920/2138/25322, blob
+  grid 412/917/15339, shadow 58519/58087/62010, ident rotor
+  72467/72937/51178, bucket 2475/2473/2419, bloom tiles 122/123/0.
+- Gates: `build_engine.sh` rebuilt runner + wasm; cargo test 578 pass (2
+  ignored); state 90/90+9/9; fp PASS; render_gate --strict ALL GREEN; S3
+  gate PASS; regenerate check PASS (2659 lines).
+- Next: persistent worker pool to parallelize fixed setup (~0.65 ms) and
+  further shade/kernel cuts (texture, shadow taps, 4-lane tone map).

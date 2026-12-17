@@ -2,6 +2,55 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 3 (kernel + shade + fixed setup)
+
+- **Target.** After slice 2, kernel 3.61 ms wall and shade 6.51 ms wall
+  (paired same-load baseline); single-thread total 39.40 ms. Fixed setup
+  (shadow build 0.34 ms, buckets 0.19 ms, blob grid 0.15 ms) runs outside
+  the render workers.
+- **Change.** Kernel box rows with an identity rotor use a local vector
+  slab solve with scalar origin, fast rsqrt/cone-alive guard and deferred
+  local kernel shadow visibility (no generated box call); `shadowVisS3` is
+  inlined and unrolled with a no-bounds interior path; column rays are
+  precomputed and 8-lane normalized; lane pixel setup skips non-text
+  frames; ACES/transfer use vector4; texture LOD uses a bit-exponent fast
+  path and `sampleBilinearRepeat` has a 32-bit repeat fast path with
+  unaligned byte-swapped texel loads. Blob grid is frame-fitted with a
+  256x256 2-unit grid, union-bbox reject, conservative pre-divide reject,
+  compact `BlobBody`; group rects are cached for the bucket pass; kernel
+  shadow map clear uses `@memset`. Group setup runs inside the parallel
+  render workers. A parallel shadow-map build split into bands was measured
+  and dropped: thread spawn cost made shadow 0.74 ms vs 0.35 ms sequential.
+- **Result (paired A/B, 5 alternating runs each, 60 frames, seed 7,
+  `--no-audio --bench-render`).** Baseline `2b218ad`: total median
+  **13.9214 ms** (13.6375..18.0682, spread 4.4307), kernel 3.6061, shade
+  6.5109. New: total median **10.7858 ms** (9.7351..11.7705, spread
+  2.0354), kernel 2.2836, shade 4.5524. Delta **-3.1356 ms (-22.5%)**,
+  larger than slice 2's 2.6333 ms spread. Unpaired final 5-run sample under
+  heavier load: median 11.9355 ms (10.2795..12.4444, spread 2.1649) vs
+  slice 2's 12.3659 ms; paired A/B is the load-controlled comparison.
+  Single-thread (`--threads 1`, 3 paired runs): baseline 39.4034 ms
+  (37.7295..39.8140, spread 2.0845) -> new 27.9680 ms
+  (27.2176..29.1815, spread 1.9639), **-11.4354 ms (-29.0%, 1.41x)**;
+  kernel 11.4082 -> 7.4245, shade 19.3637 -> 12.4479.
+- **Proof.** S3 gate PASS: seed7 `0x0B6BC0DFAF30037E` twice, seed8
+  `0x8C7659DD0472C8BE`, preview and audio pins unchanged; four S3 sabotage
+  legs printed `landed` and failed their check. Final PPM diff on frames
+  0/30/59 vs base, all CORRUPT lines present: `--corrupt-shading`
+  1920/2138/25322 px, `--corrupt-blob-grid` 412/917/15339,
+  `--corrupt-shadow` 58519/58087/62010, `--corrupt-ident-rotor`
+  72467/72937/51178, `--corrupt-bucket` 2475/2473/2419,
+  `--corrupt-bloom-tiles` 122/123/0.
+- **Gates.** `build_engine.sh` rebuilt `runtime/runner`, `runtime/wasm.wasm`,
+  `web/lila.wasm`; `cargo test --release` 383+195 = 578 passed, 0 failed,
+  2 ignored; state gate 90/90 + 9/9; fp rules PASS; `render_gate.sh
+  --strict` ALL GREEN; S3 gate PASS; `regenerate_turbo_render.sh --check`
+  PASS (2659 lines). No generator/WGSL/pin edits.
+- **Next target.** Shade is now largest (4.55 ms wall) and kernel 2.28 ms.
+  Fixed costs total ~0.65 ms/frame; parallelizing them needs a persistent
+  worker pool (per-frame spawn costs more than the 0.34 ms shadow build
+  saves). Then vectorized 4-lane tone/shade and texture/shadow inner cuts.
+
 ## Run 2026-12-17 — Sanad part 2, slice 2 (box near-plane cull)
 
 - **Target.** After slice 1, 15 box rows failed the near-plane sphere guard

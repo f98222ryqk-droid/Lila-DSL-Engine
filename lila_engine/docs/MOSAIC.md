@@ -842,3 +842,25 @@ an all-behind box is marked dead instead of being tested in every group, and
 a box crossing the plane gets exact clipped screen bounds. 5-run median on
 `turbo_rush_s3`: 20.2233 -> 12.3659 ms/frame; box calls 22.56M -> 3.08M.
 `--no-cull` matches exactly; all four corrupt levers move pixels.
+
+## Part 2 slice 3 — kernel fast path, shade/bloom, fixed setup (2026-12-17)
+
+Identity-rotor box rows now use a local vector slab solve (`localBoxTraceVec`
+with scalar origin, fast rsqrt/cone-alive guard and deferred local shadow
+visibility) instead of the generated box call. `shadowVisS3` is inlined and
+unrolled with a bounds-free interior path. Column rays are precomputed and
+normalized 8 lanes at a time; ACES/transfer are vector4; texture sampling has
+a native 32-bit repeat path with byte-swapped loads and a bit-exponent LOD
+fast path; the ground blob grid is frame-fitted at 256x256 2-unit cells with
+union-bbox and pre-divide rejects; group rects are cached for buckets; the
+kernel shadow clear uses `@memset`. Parallel banded shadow build was measured
+slower (0.74 vs 0.35 ms, thread spawn dominates) and not kept; group setup
+runs inside the parallel render workers.
+
+Paired same-load A/B (5 alternating runs, 60 frames, seed 7): total median
+13.9214 -> 10.7858 ms/frame, spread 4.4307 -> 2.0354, delta -3.1356 ms
+(-22.5%), larger than slice 2's 2.6333 ms spread. Kernel 3.6061 -> 2.2836 ms,
+shade 6.5109 -> 4.5524 ms. Single-thread: 39.4034 -> 27.9680 ms (-29.0%).
+Unpaired final 5-run sample: 11.9355 ms (spread 2.1649). S3 state hashes,
+preview/audio pins, four S3 sabotage legs and six corrupt PPM diff legs
+remain green/changing.

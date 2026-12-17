@@ -503,10 +503,13 @@ fn receiverRow(r: gen.MqRow) bool {
 // 299, seed 7: (208,237) on 129,137,152 off 141,149,165 = 12 codes against the
 // CPU's 27, and 12,077 differing pixels against the CPU's 14,312.
 var gen_sh_words: [65552]u32 = [_]u32{0} ** 65552;
-pub fn buildKernelShadow(nr: u32) void {
+pub var ks_minu: f32 = 0.0;
+var ks_minv: f32 = 0.0;
+var ks_scale: f32 = 1.0;
+var ks_on: bool = false;
+fn buildKernelShadow(nr: u32) void {
     const far_bits: u32 = @bitCast(@as(f32, 1.0e9));
-    var i: usize = 0;
-    while (i < 65536) : (i += 1) gen_sh_words[i] = far_bits;
+    @memset(gen_sh_words[0..65536], far_bits);
     const half: f32 = 32.0;
     const min_u: f32 = shDot(sh_cam, sh_u) - half;
     const min_v: f32 = shDot(sh_cam, sh_v) - half;
@@ -560,7 +563,79 @@ pub fn buildKernelShadow(nr: u32) void {
     gen_sh_words[65536 + 13] = @bitCast(@as(f32, 0.08));
     gen_sh_words[65536 + 14] = @bitCast(1.0 / scale);
     gen_sh_words[65536 + 15] = 0;
+    ks_minu = min_u;
+    ks_minv = min_v;
+    ks_scale = scale;
+    ks_on = true;
     gen.setShadow(&gen_sh_words);
+}
+
+/// gen.mqShadowVisPre, reading the same map words and frustum values, with
+/// the 2x2 interior case free of per-tap bounds branches.
+inline fn localKernelShadowVis(px: f32, py: f32, pz: f32) f32 {
+    @setFloatMode(.strict);
+    if (!ks_on) return 1.0;
+    const uu = (px * sh_u[0] + py * sh_u[1] + pz * sh_u[2] - ks_minu) * ks_scale;
+    const vv = (px * sh_v[0] + py * sh_v[1] + pz * sh_v[2] - ks_minv) * ks_scale;
+    const pd = px * sh_axis[0] + py * sh_axis[1] + pz * sh_axis[2] - 0.08;
+    const sn: f32 = 256.0;
+    if (!(uu >= 0.0) or !(uu < sn) or !(vv >= 0.0) or !(vv < sn)) return 1.0;
+    const x0: i32 = @intFromFloat(@floor(uu - 0.5));
+    const y0: i32 = @intFromFloat(@floor(vv - 0.5));
+    var lit: u32 = 0;
+    if (x0 >= 0 and x0 < 255 and y0 >= 0 and y0 < 255) {
+        const ix: usize = @intCast(x0);
+        const iy: usize = @intCast(y0);
+        const row0 = iy * 256 + ix;
+        const d00: f32 = @bitCast(gen_sh_words[row0]);
+        const d10: f32 = @bitCast(gen_sh_words[row0 + 1]);
+        const d01: f32 = @bitCast(gen_sh_words[row0 + 256]);
+        const d11: f32 = @bitCast(gen_sh_words[row0 + 257]);
+        if (pd <= d00) lit += 1;
+        if (pd <= d10) lit += 1;
+        if (pd <= d01) lit += 1;
+        if (pd <= d11) lit += 1;
+    } else {
+        var i: i32 = 0;
+        while (i < 2) : (i += 1) {
+            var j: i32 = 0;
+            while (j < 2) : (j += 1) {
+                const x = x0 + j;
+                const y = y0 + i;
+                if (x < 0 or y < 0 or x >= 256 or y >= 256) {
+                    lit += 1;
+                } else {
+                    const d: f32 = @bitCast(gen_sh_words[@as(usize, @intCast(y)) * 256 + @as(usize, @intCast(x))]);
+                    if (pd <= d) lit += 1;
+                }
+            }
+        }
+    }
+    return @as(f32, @floatFromInt(lit)) / 4.0;
+}
+
+inline fn localFastRsqrt1(x: f32) f32 {
+    @setFloatMode(.strict);
+    var i: u32 = @bitCast(x);
+    i = 0x5f3759df - (i >> 1);
+    var y: f32 = @bitCast(i);
+    y = y * (1.5 + (-0.5) * x * y * y);
+    y = y * (1.5 + (-0.5) * x * y * y);
+    return y;
+}
+inline fn localConeAliveFast(cx: f32, cy: f32, cz: f32, r: f32, cam: [3]f32, dx: BoxVF8, dy: BoxVF8, dz: BoxVF8) gen.VB8 {
+    @setFloatMode(.strict);
+    const lx = cx - cam[0];
+    const ly = cy - cam[1];
+    const lz = cz - cam[2];
+    const d2 = lx * lx + ly * ly + lz * lz;
+    if (!(d2 > 0.0)) return @splat(true);
+    if (r * r >= d2) return @splat(true);
+    const inv_d = localFastRsqrt1(d2);
+    const inv_r = gen.mqFastRsqrtFma(dx * dx + dy * dy + dz * dz);
+    const cos_phi = (dx * boxVf(lx) + dy * boxVf(ly) + dz * boxVf(lz)) * boxVf(inv_d) * inv_r;
+    const cos_t = boxVf(1.0 - r * inv_d);
+    return cos_phi >= cos_t;
 }
 
 fn buildShadowMap(nr: u32) void {
@@ -658,7 +733,7 @@ fn buildShadowMap(nr: u32) void {
 
 /// 4-tap PCF against the map. p is the hit position in the plane's own
 /// (camera-relative) world space. 1 = fully lit, 0 = in shadow.
-fn shadowVisS3(p: [3]f32, radius_raw: i32) f32 {
+inline fn shadowVisS3(p: [3]f32, radius_raw: i32) f32 {
     if (!sh_ready) return 1.0;
     const alpha = @as(f32, @floatFromInt(radius_raw)) / 256.0;
     const rt = @min(@max(alpha * 40.0, 0.75), 12.0);
@@ -670,16 +745,28 @@ fn shadowVisS3(p: [3]f32, radius_raw: i32) f32 {
         .{ 0.7071, 0.7071 }, .{ -0.7071, 0.7071 }, .{ 0.7071, -0.7071 }, .{ -0.7071, -0.7071 },
     };
     var lit: u32 = 0;
-    for (offs, 0..) |o, k| {
-        const rr = if (k < 4) rt else rt * 0.62;
-        const fx: i32 = @intFromFloat(@floor(u + o[0] * rr));
-        const fy: i32 = @intFromFloat(@floor(v + o[1] * rr));
-        if (fx < 0 or fy < 0 or fx >= @as(i32, @intCast(SHADOW_N)) or fy >= @as(i32, @intCast(SHADOW_N))) {
-            lit += 1;
-            continue;
+    const sn: f32 = @floatFromInt(SHADOW_N);
+    if (u - rt >= 0.0 and u + rt < sn and v - rt >= 0.0 and v + rt < sn) {
+        // every tap is inside the map: no per-tap bounds branch
+        inline for (offs, 0..) |o, k| {
+            const rr = if (k < 4) rt else rt * 0.62;
+            const fx: i32 = @intFromFloat(@floor(u + o[0] * rr));
+            const fy: i32 = @intFromFloat(@floor(v + o[1] * rr));
+            const idx: usize = @as(usize, @intCast(fy)) * SHADOW_N + @as(usize, @intCast(fx));
+            if (pd <= sh_depth[idx]) lit += 1;
         }
-        const idx: usize = @as(usize, @intCast(fy)) * SHADOW_N + @as(usize, @intCast(fx));
-        if (pd <= sh_depth[idx]) lit += 1;
+    } else {
+        inline for (offs, 0..) |o, k| {
+            const rr = if (k < 4) rt else rt * 0.62;
+            const fx: i32 = @intFromFloat(@floor(u + o[0] * rr));
+            const fy: i32 = @intFromFloat(@floor(v + o[1] * rr));
+            if (fx < 0 or fy < 0 or fx >= @as(i32, @intCast(SHADOW_N)) or fy >= @as(i32, @intCast(SHADOW_N))) {
+                lit += 1;
+            } else {
+                const idx: usize = @as(usize, @intCast(fy)) * SHADOW_N + @as(usize, @intCast(fx));
+                if (pd <= sh_depth[idx]) lit += 1;
+            }
+        }
     }
     return @as(f32, @floatFromInt(lit)) / 8.0;
 }
@@ -713,6 +800,7 @@ fn shadowVis(p: [3]f32) f32 {
 const SKY = [3]f32{ 0.62, 0.86, 0.97 };
 
 var rows: [MAX_ROWS]gen.MqRow = undefined;
+var frame_has_text: bool = false;
 var aabb: [AABB_CACHE][6]f32 = undefined;
 var aabb_ok: [AABB_CACHE]bool = [_]bool{false} ** AABB_CACHE;
 
@@ -768,10 +856,8 @@ fn albTab(v: u8) f32 {
 /// boxes left exact. Rows that can paint a group go missing from it, so pixels
 /// must move.
 pub var corrupt_exact_box: bool = false;
-const BLOB_CELL: f32 = 4.0;
-const BLOB_N: u32 = 128; // 128 x 128 cells of 4 units = +-256
-const BLOB_O: f32 = 256.0;
-const BLOB_MAXSPAN: u32 = 4;
+const BLOB_CELL: f32 = 2.0;
+const BLOB_N: u32 = 256; // 256 x 256 cells of 2 units = 512 units a side
 const BLOB_MAXENT: usize = 16384;
 var blob_count: [BLOB_N * BLOB_N]u32 = undefined;
 var blob_cursor: [BLOB_N * BLOB_N]u32 = undefined;
@@ -780,6 +866,25 @@ var blink_rows: [BLOB_MAXENT]u16 = undefined;
 var blob_global: [MAX_BODIES]u16 = undefined;
 var blob_nglob: u32 = 0;
 var blob_entries: u32 = 0;
+// A frame-fitted grid: the origin is the centre of the bodies' union box
+// minus half a grid, so the whole track population fits near the centre.
+var blob_ox: f32 = -256.0;
+var blob_oz: f32 = -256.0;
+var blob_minx: f32 = 0.0;
+var blob_maxx: f32 = 0.0;
+var blob_minz: f32 = 0.0;
+var blob_maxz: f32 = 0.0;
+const BlobBody = struct {
+    cx: f32,
+    cz: f32,
+    rxx: f32,
+    rzz: f32,
+    arxx: f32,
+    arzz: f32,
+    irxx: f32,
+    irzz: f32,
+};
+var blob_bodies: [MAX_BODIES]BlobBody = undefined;
 /// false until a frame builds the grid: every other caller (the probe and the
 /// gate's own shade tests) takes the full walk, exactly as before.
 var blob_ok: bool = false;
@@ -1127,6 +1232,7 @@ fn buildRows() u32 {
     if (n == 0) return 0;
     const inst = dl.meshRawPtr();
     var nr: u32 = 0;
+    frame_has_text = false;
     nb = 0;
     nbl = 0;
     last_box = 0;
@@ -1375,6 +1481,7 @@ fn buildRows() u32 {
     if (!s3_frame) nr = buildHudRows(nr);
     bstage(B_HUD, t_hud);
     hud_rows = nr - nr_world;
+    frame_has_text = hud_rows > 0;
     return nr;
 }
 
@@ -1621,6 +1728,26 @@ fn transferByte(x: f32) u8 {
     return @intFromFloat(@floor(@sqrt(c01) * 255.0 + 0.5));
 }
 
+const Vec4f = @Vector(4, f32);
+inline fn aces3(x_in: [3]f32) [3]f32 {
+    @setFloatMode(.strict);
+    const xv: Vec4f = .{ x_in[0], x_in[1], x_in[2], 0.0 };
+    const zero: Vec4f = @splat(0.0);
+    const one: Vec4f = @splat(1.0);
+    const x = @max(xv, zero);
+    const num = x * (@as(Vec4f, @splat(2.51)) * x + @as(Vec4f, @splat(0.03)));
+    const den = x * (@as(Vec4f, @splat(2.43)) * x + @as(Vec4f, @splat(0.59))) + @as(Vec4f, @splat(0.14));
+    const r = @min(@max(num / den, zero), one);
+    return .{ r[0], r[1], r[2] };
+}
+inline fn transferBytes3(x: Vec4f) [3]u8 {
+    @setFloatMode(.strict);
+    const c01 = @min(@max(x, @as(Vec4f, @splat(0.0))), @as(Vec4f, @splat(1.0)));
+    const v = @floor(@sqrt(c01) * @as(Vec4f, @splat(255.0)) + @as(Vec4f, @splat(0.5)));
+    const iv: @Vector(4, u32) = @intFromFloat(v);
+    return .{ @truncate(iv[0]), @truncate(iv[1]), @truncate(iv[2]) };
+}
+
 /// 1/sqrt via the emitted fast reciprocal square root (one bit estimate plus
 /// two Newton steps) — the same lanes the modern kernel uses.
 fn rsqrtFast(x: f32) f32 {
@@ -1631,7 +1758,7 @@ fn rsqrtFast(x: f32) f32 {
 
 /// The full shading law for one hit. Returns the final ACES colour, before
 /// the transfer. `rough` > 0 turns the specular on (car bodies, coins).
-fn shadeHit(
+inline fn shadeHit(
     alb: [3]f32,
     n: [3]f32,
     view: [3]f32,
@@ -1666,32 +1793,54 @@ fn shadeHit(
         // R7: which bodies can reach this point. Without a grid (a probe, the
         // gate's shade tests) every body is a candidate, as before.
         var full = true;
+        var skip_all = false;
         var ai: u32 = 0;
         var aend: u32 = 0;
         var gi: u32 = 0;
         var gend: u32 = 0;
         if (blob_ok) {
-            const gxf = (px + BLOB_O) / BLOB_CELL;
-            const gzf = (pz + BLOB_O) / BLOB_CELL;
-            const ng: f32 = @floatFromInt(BLOB_N);
-            if (gxf >= 0.0 and gzf >= 0.0 and gxf < ng and gzf < ng) {
-                const cell: usize = @as(usize, @intFromFloat(gzf)) * BLOB_N + @as(usize, @intFromFloat(gxf));
+            if (px < blob_minx or px > blob_maxx or pz < blob_minz or pz > blob_maxz) {
+                skip_all = true;
                 full = false;
-                ai = blob_start[cell];
-                aend = blob_start[cell + 1];
+            } else {
+                const gxf = (px - blob_ox) / BLOB_CELL;
+                const gzf = (pz - blob_oz) / BLOB_CELL;
+                const ng: f32 = @floatFromInt(BLOB_N);
+                full = false;
+                if (gxf >= 0.0 and gzf >= 0.0 and gxf < ng and gzf < ng) {
+                    const cell: usize = @as(usize, @intFromFloat(gzf)) * BLOB_N + @as(usize, @intFromFloat(gxf));
+                    ai = blob_start[cell];
+                    aend = blob_start[cell + 1];
+                }
+                // Outside the grid (but inside the union box) only the global
+                // bodies can reach: bodies with a cell footprint lie wholly
+                // inside the grid, so they cannot touch a point outside it.
                 gend = blob_nglob;
             }
         }
         var tested: u32 = 0;
-        while (true) {
-            var bi: u32 = undefined;
-            if (full) {
-                if (tested >= nb) break;
-                bi = tested;
-            } else {
-                if (ai >= aend and gi >= gend) break;
-                // the cell list and the global list are both in body order, so
-                // merging them by index keeps the original order
+        if (skip_all) {
+            // no body's support contains this point: sh stays 1.0
+        } else if (full) {
+            while (tested < nb) : (tested += 1) {
+                const bi = tested;
+                const bb = &bodies[bi];
+                const ex = px - bb.cx;
+                const ez = pz - bb.cz;
+                const rxx = bb.rx * 1.55;
+                const rzz = bb.rz * 1.55;
+                if (@abs(ex) > @abs(rxx) or @abs(ez) > @abs(rzz)) continue;
+                const dx = ex / rxx;
+                const dz = ez / rzz;
+                const d2 = dx * dx + dz * dz;
+                if (d2 < 1.0) {
+                    const f = 1.0 - d2;
+                    sh *= 1.0 - 0.62 * f * f;
+                }
+            }
+        } else {
+            while (ai < aend or gi < gend) {
+                var bi: u32 = undefined;
                 if (gi >= gend or (ai < aend and blink_rows[ai] < blob_global[gi])) {
                     bi = blink_rows[ai];
                     ai += 1;
@@ -1699,23 +1848,24 @@ fn shadeHit(
                     bi = blob_global[gi];
                     gi += 1;
                 }
-            }
-            tested += 1;
-            const bd = &bodies[bi];
-            const ex = px - bd.cx;
-            const ez = pz - bd.cz;
-            const rxx = bd.rx * 1.55;
-            const rzz = bd.rz * 1.55;
-            // R5: a body whose blob cannot reach this point cannot contribute:
-            // |ex| > |rxx| means |dx| > 1, so d2 > 1 and the branch below would
-            // do nothing. Two compares instead of two divides for most bodies.
-            if (@abs(ex) > @abs(rxx) or @abs(ez) > @abs(rzz)) continue;
-            const dx = ex / rxx;
-            const dz = ez / rzz;
-            const d2 = dx * dx + dz * dz;
-            if (d2 < 1.0) {
-                const f = 1.0 - d2;
-                sh *= 1.0 - 0.62 * f * f;
+                tested += 1;
+                const bb = &blob_bodies[bi];
+                const ex = px - bb.cx;
+                const ez = pz - bb.cz;
+                if (@abs(ex) > bb.arxx or @abs(ez) > bb.arzz) continue;
+                // a conservative reject before the exact divides: margin 1e-3
+                // is far above f32 rounding, so a real hit always reaches the
+                // exact d2 test and the same float operations.
+                const adx = @abs(ex) * bb.irxx;
+                const adz = @abs(ez) * bb.irzz;
+                if (adx * adx + adz * adz > 1.001) continue;
+                const dx = ex / bb.rxx;
+                const dz = ez / bb.rzz;
+                const d2 = dx * dx + dz * dz;
+                if (d2 < 1.0) {
+                    const f = 1.0 - d2;
+                    sh *= 1.0 - 0.62 * f * f;
+                }
             }
         }
         if (bench_on) {
@@ -2527,6 +2677,7 @@ var n_always: u32 = 0;
 var bucket_ngx: u32 = 0;
 
 const GroupRect = struct { gx0: u32, gx1: u32, gy0: u32, gy1: u32, any: bool };
+var row_group_rect: [MAX_ROWS]GroupRect = undefined;
 
 /// The groups a row's screen box touches, rounded OUTWARD (so a superset).
 /// Group gx covers pixels [8gx, 8gx+8); the exact test keeps a row when
@@ -2589,6 +2740,7 @@ fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
             continue;
         }
         const rc = rowGroupRect(i, ngx, h);
+        row_group_rect[i] = rc;
         if (!rc.any) continue;
         var gy = rc.gy0;
         while (gy < rc.gy1) : (gy += 1) {
@@ -2622,7 +2774,7 @@ fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
     i = 0;
     while (i < nr) : (i += 1) {
         if (row_dead[i] or !row_cull[i]) continue;
-        const rc = rowGroupRect(i, ngx, h);
+        const rc = row_group_rect[i];
         if (!rc.any) continue;
         var gy = rc.gy0;
         while (gy < rc.gy1) : (gy += 1) {
@@ -2648,29 +2800,65 @@ fn buildBlobGrid(nbodies: usize) void {
         dbgPrint("CORRUPT blob grid: every footprint loses one cell on each side\n", .{});
         corrupt_r5_printed = true;
     }
-    // 1. the footprint of every body, rounded OUTWARD to a cell rect
+    // 0. the union box of every body's expanded footprint (an exact reject:
+    // a point outside it is outside every body's support)
+    var ux0: f32 = 1e30;
+    var ux1: f32 = -1e30;
+    var uz0: f32 = 1e30;
+    var uz1: f32 = -1e30;
     var bi: usize = 0;
     while (bi < nbodies) : (bi += 1) {
         const bd = bodies[bi];
         const rxx = bd.rx * 1.55;
         const rzz = bd.rz * 1.55;
-        const x0f = (bd.cx - rxx + BLOB_O) / BLOB_CELL;
-        const x1f = (bd.cx + rxx + BLOB_O) / BLOB_CELL;
-        const z0f = (bd.cz - rzz + BLOB_O) / BLOB_CELL;
-        const z1f = (bd.cz + rzz + BLOB_O) / BLOB_CELL;
-        if (!(x1f >= 0.0) or !(z1f >= 0.0) or !(x0f < ng) or !(z0f < ng)) {
-            blob_rect[bi] = .{ .x0 = 0, .x1 = 0, .z0 = 0, .z1 = 0, .mode = 0 }; // reaches no cell
+        blob_bodies[bi] = .{
+            .cx = bd.cx,
+            .cz = bd.cz,
+            .rxx = rxx,
+            .rzz = rzz,
+            .arxx = @abs(rxx),
+            .arzz = @abs(rzz),
+            .irxx = 1.0 / rxx,
+            .irzz = 1.0 / rzz,
+        };
+        const ax = bd.cx - rxx;
+        const bx = bd.cx + rxx;
+        const az = bd.cz - rzz;
+        const bz = bd.cz + rzz;
+        if (ax < ux0) ux0 = ax;
+        if (bx > ux1) ux1 = bx;
+        if (az < uz0) uz0 = az;
+        if (bz > uz1) uz1 = bz;
+    }
+    blob_minx = ux0;
+    blob_maxx = ux1;
+    blob_minz = uz0;
+    blob_maxz = uz1;
+    const midx = 0.5 * (ux0 + ux1);
+    const midz = 0.5 * (uz0 + uz1);
+    blob_ox = midx - 0.5 * @as(f32, @floatFromInt(BLOB_N)) * BLOB_CELL;
+    blob_oz = midz - 0.5 * @as(f32, @floatFromInt(BLOB_N)) * BLOB_CELL;
+    // 1. the footprint of every body, rounded OUTWARD to a cell rect. A body
+    // that does not fit wholly inside the grid (or is too wide) goes global.
+    bi = 0;
+    while (bi < nbodies) : (bi += 1) {
+        const bb = blob_bodies[bi];
+        const x0f = (bb.cx - bb.rxx - blob_ox) / BLOB_CELL;
+        const x1f = (bb.cx + bb.rxx - blob_ox) / BLOB_CELL;
+        const z0f = (bb.cz - bb.rzz - blob_oz) / BLOB_CELL;
+        const z1f = (bb.cz + bb.rzz - blob_oz) / BLOB_CELL;
+        if (x0f < 0.0 or z0f < 0.0 or x1f >= ng or z1f >= ng) {
+            blob_rect[bi] = .{ .x0 = 0, .x1 = 0, .z0 = 0, .z1 = 0, .mode = 2 };
             continue;
         }
-        const spanmax: f32 = @floatFromInt(BLOB_MAXSPAN);
-        if (x1f - x0f > spanmax or z1f - z0f > spanmax) {
-            blob_rect[bi] = .{ .x0 = 0, .x1 = 0, .z0 = 0, .z1 = 0, .mode = 2 }; // too big for a cell
+        var x0: u32 = @intFromFloat(@floor(x0f));
+        var x1: u32 = @intFromFloat(@floor(x1f));
+        var z0: u32 = @intFromFloat(@floor(z0f));
+        var z1: u32 = @intFromFloat(@floor(z1f));
+        if (x1 < x0 or z1 < z0) {
+            blob_rect[bi] = .{ .x0 = 0, .x1 = 0, .z0 = 0, .z1 = 0, .mode = 0 };
             continue;
         }
-        var x0: u32 = @intFromFloat(@max(0.0, @floor(x0f)));
-        var x1: u32 = @intFromFloat(@min(ng - 1.0, @floor(x1f)));
-        var z0: u32 = @intFromFloat(@max(0.0, @floor(z0f)));
-        var z1: u32 = @intFromFloat(@min(ng - 1.0, @floor(z1f)));
         if (corrupt_blob_grid) {
             // the teeth: one cell off each side, so a body near a cell edge is
             // missing from a cell its blob reaches
@@ -2988,47 +3176,158 @@ fn makeRenderCtx(
     };
 }
 
-fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
+const MAX_COL_PRE: usize = 4096;
+var col_bx: [MAX_COL_PRE]f32 align(32) = undefined;
+var col_by: [MAX_COL_PRE]f32 align(32) = undefined;
+var col_bz: [MAX_COL_PRE]f32 align(32) = undefined;
+var col_px: [MAX_COL_PRE]f32 = undefined;
+var col_pre_full: bool = false;
+
+const BoxVF8 = gen.VF8;
+inline fn boxVf(x: f32) BoxVF8 {
+    return @splat(x);
+}
+/// The identity-rotor box slab solve, bit-for-bit the emitter's boxTraceVec.
+inline fn localBoxTraceVec(
+    k0: f32,
+    k1: f32,
+    k2: f32,
+    lx: f32,
+    ly: f32,
+    lz: f32,
+    ldx: BoxVF8,
+    ldy: BoxVF8,
+    ldz: BoxVF8,
+) BoxVF8 {
+    @setFloatMode(.strict);
+    const NEG_INF = boxVf(-std.math.inf(f32));
+    const POS_INF = boxVf(std.math.inf(f32));
+    const NEAR = boxVf(gen.MOSAIC_S_NEAR);
+    const FAR = boxVf(gen.MOSAIC_S_FAR);
+    const zero = boxVf(0.0);
+    const one = boxVf(1.0);
+    var miss: gen.VB8 = @splat(false);
+    var lo = NEG_INF;
+    var hi = POS_INF;
+    {
+        const ox = lx * k0;
+        const d = ldx * boxVf(k0);
+        const din = d == zero;
+        const oin = ox >= -1.0 and ox <= 1.0;
+        miss = miss | (din & @as(gen.VB8, @splat(!oin)));
+        const rcp = one / d;
+        const ta = @select(f32, din, NEG_INF, boxVf(-1.0 - ox) * rcp);
+        const tb = @select(f32, din, POS_INF, boxVf(1.0 - ox) * rcp);
+        lo = @max(lo, @min(ta, tb));
+        hi = @min(hi, @max(ta, tb));
+    }
+    {
+        const oy = ly * k1;
+        const d = ldy * boxVf(k1);
+        const din = d == zero;
+        const oin = oy >= -1.0 and oy <= 1.0;
+        miss = miss | (din & @as(gen.VB8, @splat(!oin)));
+        const rcp = one / d;
+        const ta = @select(f32, din, NEG_INF, boxVf(-1.0 - oy) * rcp);
+        const tb = @select(f32, din, POS_INF, boxVf(1.0 - oy) * rcp);
+        lo = @max(lo, @min(ta, tb));
+        hi = @min(hi, @max(ta, tb));
+    }
+    {
+        const oz = lz * k2;
+        const d = ldz * boxVf(k2);
+        const din = d == zero;
+        const oin = oz >= -1.0 and oz <= 1.0;
+        miss = miss | (din & @as(gen.VB8, @splat(!oin)));
+        const rcp = one / d;
+        const ta = @select(f32, din, NEG_INF, boxVf(-1.0 - oz) * rcp);
+        const tb = @select(f32, din, POS_INF, boxVf(1.0 - oz) * rcp);
+        lo = @max(lo, @min(ta, tb));
+        hi = @min(hi, @max(ta, tb));
+    }
+    const overlap = (lo <= hi) & (~miss);
+    const behind = hi <= NEAR;
+    const entry = (~behind) & (lo > NEAR) & (lo <= FAR);
+    const exit = (~behind) & (~entry) & (hi <= FAR);
+    const t = @select(f32, lo > NEAR, lo, hi);
+    return @select(f32, overlap & (~behind) & (entry | exit), t, NEG_INF);
+}
+
+fn prepareColumns(fwd: [3]f32, right: [3]f32, tan_hw: f32, w: u32) void {
+    col_pre_full = false;
+    if (w > MAX_COL_PRE) return;
+    const wf: f32 = @floatFromInt(w);
+    const wpad: u32 = (w + 7) & ~@as(u32, 7);
+    var x: u32 = 0;
+    while (x < wpad) : (x += 1) {
+        const xx = @min(x, w - 1);
+        const xf: f32 = @floatFromInt(xx);
+        const u = (2.0 * (xf + 0.5) / wf - 1.0) * tan_hw;
+        col_bx[x] = fwd[0] + right[0] * u;
+        col_by[x] = fwd[1] + right[1] * u;
+        col_bz[x] = fwd[2] + right[2] * u;
+        col_px[x] = xf + 0.5;
+    }
+    col_pre_full = true;
+}
+
+fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     const cam = ctx.cam;
     const fwd = ctx.fwd;
     const right = ctx.right;
-    const up = ctx.up;
     const tan_hw = ctx.tan_hw;
     const w = ctx.w;
     const h = ctx.h;
     const ngx = ctx.ngx;
-    const out = ctx.out;
+    const out = ctx.out.ptr;
     const bsx = ctx.bsx;
     const bsy = ctx.bsy;
     var words: [gen.MQ_OUT_WORDS]u32 = undefined;
     const r9_s0: u64 = if (bench_on and (ctx.r9_gcount & 15) == 0) eng.nowNs() else 0;
-    var dirs: [gen.MQ_LANES][3]f32 = undefined;
     // R2: the same eight rays in lane order, built once a
     // group instead of once a row inside the kernel
     var dxs: [gen.MQ_LANES]f32 = undefined;
     var dys: [gen.MQ_LANES]f32 = undefined;
     var dzs: [gen.MQ_LANES]f32 = undefined;
-    var lane: usize = 0;
-    while (lane < gen.MQ_LANES) : (lane += 1) {
-        const x = @min(x0 + @as(u32, @intCast(lane)), w - 1);
-        const u = (2.0 * (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(w)) - 1.0) * tan_hw;
-        var d = [3]f32{
-            fwd[0] + right[0] * u + up[0] * v,
-            fwd[1] + right[1] * u + up[1] * v,
-            fwd[2] + right[2] * u + up[2] * v,
-        };
-        const len = @sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-        d[0] /= len;
-        d[1] /= len;
-        d[2] /= len;
-        dirs[lane] = d;
-        dxs[lane] = d[0];
-        dys[lane] = d[1];
-        dzs[lane] = d[2];
+    var dxv: gen.VF8 = undefined;
+    var dyv: gen.VF8 = undefined;
+    var dzv: gen.VF8 = undefined;
+    if (col_pre_full) {
+        const bxv: gen.VF8 = @as(*align(32) const gen.VF8, @alignCast(@ptrCast(&col_bx[x0]))).*;
+        const byv: gen.VF8 = @as(*align(32) const gen.VF8, @alignCast(@ptrCast(&col_by[x0]))).*;
+        const bzv: gen.VF8 = @as(*align(32) const gen.VF8, @alignCast(@ptrCast(&col_bz[x0]))).*;
+        dxv = bxv + @as(gen.VF8, @splat(upv[0]));
+        dyv = byv + @as(gen.VF8, @splat(upv[1]));
+        dzv = bzv + @as(gen.VF8, @splat(upv[2]));
+        const lenv = @sqrt((dxv * dxv + dyv * dyv) + dzv * dzv);
+        dxv = dxv / lenv;
+        dyv = dyv / lenv;
+        dzv = dzv / lenv;
+        dxs = dxv;
+        dys = dyv;
+        dzs = dzv;
+    } else {
+        var lane: usize = 0;
+        while (lane < gen.MQ_LANES) : (lane += 1) {
+            const x = @min(x0 + @as(u32, @intCast(lane)), w - 1);
+            const u = (2.0 * (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(w)) - 1.0) * tan_hw;
+            var d: [3]f32 = .{
+                fwd[0] + right[0] * u + upv[0],
+                fwd[1] + right[1] * u + upv[1],
+                fwd[2] + right[2] * u + upv[2],
+            };
+            const len = @sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            d[0] /= len;
+            d[1] /= len;
+            d[2] /= len;
+            dxs[lane] = d[0];
+            dys[lane] = d[1];
+            dzs[lane] = d[2];
+        }
+        dxv = dxs;
+        dyv = dys;
+        dzv = dzs;
     }
-    const dxv: gen.VF8 = dxs;
-    const dyv: gen.VF8 = dys;
-    const dzv: gen.VF8 = dzs;
     var bt: [gen.MQ_LANES]f32 = undefined;
     var bv: [gen.MQ_LANES]f32 = undefined;
     var bid: [gen.MQ_LANES]u32 = undefined;
@@ -3036,23 +3335,24 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
     var bc: [gen.MQ_LANES]u32 = undefined;
     var bk: [gen.MQ_LANES]u8 = undefined;
     var bri: [gen.MQ_LANES]u32 = undefined;
+    var box_pending: [gen.MQ_LANES]bool = undefined;
     var l2: usize = 0;
     while (l2 < gen.MQ_LANES) : (l2 += 1) {
         bt[l2] = 1e30;
-        bv[l2] = 1.0;
         bid[l2] = 0xFFFFFFFF;
-        bn[l2] = .{ 0, 0, 1 };
-        bc[l2] = 0xFF000000;
-        bk[l2] = 0;
         bri[l2] = 0xFFFFFFFF;
+        box_pending[l2] = false;
     }
     // v95: the lanes' own pixel centres — the TEXT arm
     // tests the glyph cell against these, not the ray.
     var pixs: [gen.MQ_LANES][2]f32 = undefined;
-    l2 = 0;
-    while (l2 < gen.MQ_LANES) : (l2 += 1) {
-        const xx = @min(x0 + @as(u32, @intCast(l2)), w - 1);
-        pixs[l2] = .{ @as(f32, @floatFromInt(xx)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+    if (frame_has_text) {
+        const yc = @as(f32, @floatFromInt(y)) + 0.5;
+        l2 = 0;
+        while (l2 < gen.MQ_LANES) : (l2 += 1) {
+            const xx = @min(x0 + @as(u32, @intCast(l2)), w - 1);
+            pixs[l2] = .{ if (col_pre_full) col_px[xx] else @as(f32, @floatFromInt(xx)) + 0.5, yc };
+        }
     }
     if (bench_on) {
         if ((ctx.r9_gcount & 15) == 0) {
@@ -3108,6 +3408,43 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
         if (bench_skip_mesh and rows[ri].kind == 5) continue;
         if (bench_skip_arm >= 0 and @as(i32, rows[ri].kind) == bench_skip_arm) continue;
         const kk = rows[ri].kind;
+        if (kk == 2 and (rows[ri].flags & gen.MQ_FLAG_IDENT_ROTOR) != 0 and rows[ri].qx == 0.0 and rows[ri].qy == 0.0 and rows[ri].qz == 0.0) {
+            if (bench_on) {
+                ctx.bench_kernel_calls += 1;
+                if (kk < 8) ctx.bench_kind_calls[kk] += 1;
+                ctx.bench_box_fast += 1;
+            }
+            const cl = &rows[ri];
+            const nx = cam[0] - cl.cx;
+            const ny = cam[1] - cl.cy;
+            const nz = cam[2] - cl.cz;
+            const t0 = localBoxTraceVec(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxv, dyv, dzv);
+            const alive = localConeAliveFast(cl.cx, cl.cy, cl.cz, cl.r, cam, dxv, dyv, dzv);
+            var tv = @select(f32, alive, t0, boxVf(gen.MQ_MISS));
+            tv = @select(f32, tv > boxVf(gen.MQ_MISS), tv, boxVf(gen.MQ_MISS));
+            const code_x: i16 = @bitCast(@as(u16, @intCast(@as(u32, @bitCast(cl.p3)) & 0xFFFF)));
+            const code_y: i16 = @bitCast(@as(u16, @intCast((@as(u32, @bitCast(cl.p3)) >> 16) & 0xFFFF)));
+            const nrm = gen.mqOctaDecode(code_x, code_y);
+            const nxv = boxVf(nrm[0]);
+            const nyv = boxVf(nrm[1]);
+            const nzv = boxVf(nrm[2]);
+            const token: u32 = @as(u32, cl.token);
+            if (!bench_skip_winner and !corrupt_no_hits) {
+                inline for (0..gen.MQ_LANES) |lane| {
+                    const t = tv[lane];
+                    if (t > 0.0 and t < bt[lane]) {
+                        bt[lane] = t;
+                        bid[lane] = token;
+                        bn[lane] = .{ nxv[lane], nyv[lane], nzv[lane] };
+                        bc[lane] = cl.rgba;
+                        bk[lane] = kk;
+                        bri[lane] = ri;
+                        box_pending[lane] = true;
+                    }
+                }
+            }
+            continue;
+        }
         const t_m = if (bench_mesh_time and kk == 5) bclock() else 0;
         gen.mqKernel8SoA(&rows[ri], cam, dxv, dyv, dzv, pixs, &words);
         if (bench_mesh_time and kk == 5) {
@@ -3136,14 +3473,33 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
                 bc[l2] = words[o + 5];
                 bk[l2] = kk;
                 bri[l2] = ri;
+                box_pending[l2] = false;
                 // The gate's lever now breaks the KERNEL's vis: with
                 // the flag on, the map behaves as if it were clear.
                 bv[l2] = if (corrupt_shadow) 1.0 else @as(f32, @bitCast(words[o + 6]));
             }
         }
     }
+    if (!corrupt_shadow) {
+        l2 = 0;
+        while (l2 < gen.MQ_LANES) : (l2 += 1) {
+            if (box_pending[l2] and bt[l2] < 1e29) {
+                const hit = bt[l2];
+                bv[l2] = localKernelShadowVis(cam[0] + dxs[l2] * hit, cam[1] + dys[l2] * hit, cam[2] + dzs[l2] * hit);
+            }
+        }
+    } else {
+        l2 = 0;
+        while (l2 < gen.MQ_LANES) : (l2 += 1) {
+            if (box_pending[l2]) bv[l2] = 1.0;
+        }
+    }
     stageAdd(ctx, B_KERNEL, t_k);
     const t_s = bclock();
+    const btx: usize = @as(usize, y / 32) * btile_ntx + x0 / 32;
+    const bcnt: usize = if (bench_skip_shade == 1) 0 else if (btile_off) nbl else btile_n[btx];
+    const bbase: usize = btx * MAX_BLOOM;
+    const skyk: f32 = 1.15 - 0.25 * (@as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(h)));
     l2 = 0;
     while (l2 < gen.MQ_LANES) : (l2 += 1) {
         const x = x0 + @as(u32, @intCast(l2));
@@ -3162,12 +3518,11 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
         var br: f32 = 0;
         var bg: f32 = 0;
         var bb: f32 = 0;
-        // R5: only the blooms this pixel's tile can reach
-        const btx: usize = @as(usize, y / 32) * btile_ntx + (x / 32);
-        const bcnt: usize = if (bench_skip_shade == 1) 0 else if (btile_off) nbl else btile_n[btx];
+        // R5: only the blooms this pixel's tile can reach (the group lies
+        // wholly inside one 32-pixel tile, so its tile and list are hoisted)
         var qi: usize = 0;
         while (qi < bcnt) : (qi += 1) {
-            const q: usize = if (btile_off) qi else btile_ids[btx * MAX_BLOOM + qi];
+            const q: usize = if (btile_off) qi else btile_ids[bbase + qi];
             if (bsx[q] < 0) continue;
             const dxp = @as(f32, @floatFromInt(x)) - bsx[q];
             const dyp = @as(f32, @floatFromInt(y)) - bsy[q];
@@ -3196,10 +3551,9 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
             continue;
         }
         if (bid[l2] == 0xFFFFFFFF) {
-            const vv = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(h));
-            br += SKY[0] * (1.15 - 0.25 * vv);
-            bg += SKY[1] * (1.15 - 0.25 * vv);
-            bb += SKY[2] * (1.15 - 0.25 * vv);
+            br += SKY[0] * skyk;
+            bg += SKY[1] * skyk;
+            bb += SKY[2] * skyk;
         } else {
             ctx.last_hits += 1;
             if (ramp_probe and ramp_hits < ramp_hx.len and (probe_rgba == 0 or rows[bri[l2]].rgba == probe_rgba) and (probe_token == 0 or rows[bri[l2]].token == probe_token)) {
@@ -3216,11 +3570,12 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
                 albTab(@truncate(col >> 16)),
                 albTab(@truncate(col >> 8)),
             };
+            const vdir = [3]f32{ dxs[l2], dys[l2], dzs[l2] };
             var vis_use = bv[l2];
             const hp = [3]f32{
-                sh_cam[0] + dirs[l2][0] * bt[l2],
-                sh_cam[1] + dirs[l2][1] * bt[l2],
-                sh_cam[2] + dirs[l2][2] * bt[l2],
+                sh_cam[0] + vdir[0] * bt[l2],
+                sh_cam[1] + vdir[1] * bt[l2],
+                sh_cam[2] + vdir[2] * bt[l2],
             };
             if (s3_frame) {
                 const tile_sel = rows[bri[l2]]._reserved[0];
@@ -3233,10 +3588,21 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
                     const vq: i64 = @intFromFloat(vcoord * uv_scale);
                     var level: u32 = 0;
                     if (ground_tile) {
-                        const lod = @log2(@max(bt[l2] * 0.06, 1.0));
-                        level = @intFromFloat(@min(@max(lod, 0.0), 7.0));
+                        const xlod = @max(bt[l2] * 0.06, 1.0);
+                        if (xlod < 128.0) {
+                            const bits: u32 = @bitCast(xlod);
+                            const mant = bits & 0x7FFFFF;
+                            if (mant >= 1024 and mant <= 0x7FFFFF - 1024) {
+                                level = (bits >> 23) - 127;
+                            } else {
+                                const lod = @log2(xlod);
+                                level = @intFromFloat(@min(@max(lod, 0.0), 7.0));
+                            }
+                        } else {
+                            level = 7;
+                        }
                     }
-                    const smp = texatlas.sampleBilinear(@intCast(tile_sel), uq, vq, true, level);
+                    const smp = texatlas.sampleBilinearRepeat(@intCast(tile_sel), uq, vq, level);
                     alb = .{
                         albTab(@truncate(smp >> 24)),
                         albTab(@truncate(smp >> 16)),
@@ -3261,7 +3627,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
                 0 => 0.30, // sphere (coin / light)
                 else => 0.0,
             };
-            const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], dirs[l2], bt[l2], is_ground, shiny, vis_use, &ctx.blob_bench);
+            const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], vdir, bt[l2], is_ground, shiny, vis_use, &ctx.blob_bench);
             if (bench_skip_shade != 3) {
                 // fog, then bloom, then the tone map and transfer
                 var f = (bt[l2] - 130.0) / (470.0 - 130.0);
@@ -3280,9 +3646,11 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
             out[o + 1] = @truncate(@as(u32, @intFromFloat(@min(@max(bg * 255.0, 0.0), 255.0))));
             out[o + 2] = @truncate(@as(u32, @intFromFloat(@min(@max(bb * 255.0, 0.0), 255.0))));
         } else {
-            out[o + 0] = transferByte(aces(br));
-            out[o + 1] = transferByte(aces(bg));
-            out[o + 2] = transferByte(aces(bb));
+            const tm = aces3(.{ br, bg, bb });
+            const hdr = transferBytes3(.{ tm[0], tm[1], tm[2], 0.0 });
+            out[o + 0] = hdr[0];
+            out[o + 1] = hdr[1];
+            out[o + 2] = hdr[2];
         }
         out[o + 3] = 255;
     }
@@ -3291,8 +3659,9 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
 
 fn renderScanline(ctx: *RenderCtx, y: u32) void {
     const v = (1.0 - 2.0 * (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(ctx.h))) * ctx.tan_hh;
+    const upv = [3]f32{ ctx.up[0] * v, ctx.up[1] * v, ctx.up[2] * v };
     var x0: u32 = 0;
-    while (x0 < ctx.w) : (x0 += 8) renderGroup(ctx, x0, y, v);
+    while (x0 < ctx.w) : (x0 += 8) renderGroup(ctx, x0, y, upv);
 }
 
 const MAX_RENDER_THREADS: usize = 8;
@@ -3400,6 +3769,7 @@ fn renderPixels(
     // texatlas.ensure() builds the shared mip chain once; every worker then
     // only reads it.
     if (s3_frame and !s3_no_textures and !s3_sab_tex) texatlas.ensure();
+    prepareColumns(fwd, right, tan_hw, w);
     if (comptime is_wasm) {
         var ctxs: [1]RenderCtx = .{makeRenderCtx(cam, fwd, right, up, tan_hw, tan_hh, w, h, ngx, out, bsx, bsy)};
         var y: u32 = 0;
