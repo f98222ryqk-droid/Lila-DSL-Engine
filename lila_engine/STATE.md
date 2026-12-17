@@ -2,6 +2,50 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 6 (empty-group fast path) + slice 5 cleanup
+
+- **Slice 5 cleanup.** Quiet paired A/B of the slice 5 steps dropped the
+  16-bit vector texture blend (`7c4573f`): multi shade 3.562 -> 3.654 ms
+  (+0.254 pair median), single shade +0.072 ms (neutral). Kept the exact
+  scalar raw-word blend with the fast RGB leaf. The soft-shadow precompute
+  step measured a single-thread win (total 26.163 -> 25.398, pair delta
+  -1.429) and the sky fast path measured shade -0.585 single, so both stay.
+  The slice 5 quiet rerun against slice 4 was still noisy; no clear total
+  win was claimed for slice 5.
+- **Slice 6 target.** Fixed setup and group setup: about 3.45 ms single
+  and 1.27 ms aggregate; most of that cost was ray construction and array
+  setup even for groups whose row bucket is empty.
+- **Slice 6 change.** `renderEmptySkyGroup`: a group with an empty row
+  bucket and no always-tested rows cannot hit any row. Skip ray setup,
+  array init and the kernel completely; shade bloom plus sky directly,
+  and when no bloom point can reach the group, tone-map RGB once and store
+  it for all lanes. Added an `any_box` guard before the batched kernel
+  shadow query. Removed the slice 5 vector texture blend loser (`7c4573f`).
+- **Slice 6 result (quiet paired A/B, 5 alternating runs, 60 frames, seed
+  7, `--no-audio --bench-render`).** Multi total baseline `ef508df`:
+  **8.1368 ms** (spread 0.3523) -> new **6.5085 ms** (spread 2.6320),
+  move **-1.6283 ms**, pair-delta median -1.5495, all 5 pairs faster.
+  Kernel 1.9704 -> 1.4154, shade 3.2549 -> 2.8404, shadow 0.3793 ->
+  0.3347. Single-thread total 24.8167 ms (spread 2.7356) -> **20.9649 ms**
+  (spread 2.3977), move **-3.8518 ms (-15.5%)**, pair-delta median -4.0350,
+  all 5 pairs faster; kernel 6.8760 -> 5.1739, shade 10.0868 -> 9.6218,
+  shadow 0.3029 -> 0.3043. An 8-pair confirmation gave multi 8.5794 ->
+  7.9535 (pair delta -0.8342, 7/8 faster) and single 23.8498 -> 22.1897
+  (-3.372, 7/8 faster).
+- **Proof.** State hashes seed 7 `0xE7F857E50E12E8EC`, seed 8
+  `0xF714938A9222249C`; PPM frame 59 identical seed 7/8. Corrupt PPM
+  diffs frames 0/30/59 unchanged: shading 1920/2138/25322, blob grid
+  74/729/15276, shadow 58519/58087/62010, ident rotor 72467/72937/51178,
+  bucket 2475/2473/2419, bloom tiles 122/123/0. All gates green:
+  build_engine (wasm + runner), cargo 383+195 = 578 pass (2 ignored),
+  state 90/90 + 9/9, fp PASS, render_gate --strict ALL GREEN, S3 gate
+  PASS, regenerate check PASS. Mesh arm untouched; no pins or gate text
+  changed.
+- **Next.** Empty-group skip cut lane groups from 1,474,560 to 776,760
+  over the run. Remaining single-thread cost is shade 9.62 ms and kernel
+  5.17 ms; target shade's remaining tone/texture/soft-shadow work and the
+  non-empty group ray setup next.
+
 ## Run 2026-12-17 — Sanad part 2, slice 4 (shade vectors, pool, single-thread) + slice 5
 
 - **Slice 5 target.** After slice 4 `95317fe`: direct/GGX branch-light path,

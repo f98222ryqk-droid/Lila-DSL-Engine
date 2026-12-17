@@ -914,3 +914,24 @@ Paired final A/B (12 multi pairs, 8 single pairs): total median 8.5045 ->
 median move 0.66 ms is below slice 4's 0.8360 ms quiet spread: this slice
 is marginal by the stated rule. All state hashes, PPM frame 59, gates and
 six corrupt PPM diff legs remain green/changing.
+
+
+## Part 2 slice 6 — empty-group skip, slice 5 cleanup (2026-12-17)
+
+Slice 5 quiet step A/B dropped the 16-bit vector texture blend (multi
+shade +0.25 ms, single neutral); the scalar raw-word blend with the fast
+RGB leaf remains (`7c4573f`). For groups whose row bucket is empty and
+whose always list is empty, `renderEmptySkyGroup` now skips ray setup,
+array init and the kernel completely and shades bloom plus sky directly;
+when no bloom point can reach the group, one RGB vector tone map is
+stored for all eight lanes. A kernel `any_box` guard skips the batched
+kernel shadow query when no box hit is pending. Lane groups over the run
+fall from 1,474,560 to 776,760.
+
+Quiet paired A/B (5 alternating runs, 60 frames, seed 7) vs `ef508df`:
+multi total 8.1368 -> 6.5085 ms/frame (move -1.6283, pair delta -1.5495,
+all 5 faster; kernel 1.9704 -> 1.4154, shade 3.2549 -> 2.8404); single
+24.8167 -> 20.9649 ms (move -3.8518, pair delta -4.0350, all 5 faster;
+kernel 6.8760 -> 5.1739, shade 10.0868 -> 9.6218). An 8-pair check also
+favoured the new binary on 7/8 pairs. All gates, hashes, PPM pins and six
+corrupt PPM diff legs remain green/changing.

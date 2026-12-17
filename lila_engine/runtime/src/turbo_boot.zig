@@ -3599,6 +3599,105 @@ fn prepareColumns(fwd: [3]f32, right: [3]f32, tan_hw: f32, w: u32) void {
     col_pre_full = true;
 }
 
+/// A group whose bucket is empty and that has no always-tested rows cannot
+/// hit any row. Its picture is the sky plus tile bloom, so build no rays and
+/// run no kernel: shade the bloom and tone-map the sky directly.
+fn renderEmptySkyGroup(ctx: *RenderCtx, x0: u32, y: u32) void {
+    const w = ctx.w;
+    const h = ctx.h;
+    const out = ctx.out.ptr;
+    const btx: usize = @as(usize, y / 32) * btile_ntx + x0 / 32;
+    const bcnt: usize = if (btile_off) nbl else btile_n[btx];
+    const bbase: usize = btx * MAX_BLOOM;
+    const skyk: f32 = 1.15 - 0.25 * (@as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(h)));
+    var bloom_reach = false;
+    if (bcnt != 0) {
+        const xlo_f: f32 = @floatFromInt(x0);
+        const xhi_f: f32 = @floatFromInt(@min(x0 + @as(u32, gen.MQ_LANES - 1), w - 1));
+        const yf: f32 = @floatFromInt(y);
+        var qj: usize = 0;
+        while (qj < bcnt) : (qj += 1) {
+            const q: usize = if (btile_off) qj else btile_ids[bbase + qj];
+            const bx = ctx.bsx[q];
+            if (bx < 0) continue;
+            const by = ctx.bsy[q];
+            if (bx >= xlo_f - 5.0 and bx <= xhi_f + 5.0 and by >= yf - 5.0 and by <= yf + 5.0) {
+                bloom_reach = true;
+                break;
+            }
+        }
+    }
+    if (!bloom_reach) {
+        const skyv: Vec4f = .{ SKY[0] * skyk, SKY[1] * skyk, SKY[2] * skyk, 0.0 };
+        const sb = transferVec4(acesVec4(skyv));
+        var ls: usize = 0;
+        while (ls < gen.MQ_LANES) : (ls += 1) {
+            const x = x0 + @as(u32, @intCast(ls));
+            if (x >= w) break;
+            const o = (@as(usize, y) * w + x) * 4;
+            out[o + 0] = sb[0];
+            out[o + 1] = sb[1];
+            out[o + 2] = sb[2];
+            out[o + 3] = 255;
+        }
+        return;
+    }
+    var tone_r: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
+    var tone_g: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
+    var tone_b: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
+    var l2: usize = 0;
+    while (l2 < gen.MQ_LANES) : (l2 += 1) {
+        const x = x0 + @as(u32, @intCast(l2));
+        if (x >= w) break;
+        var br: f32 = 0;
+        var bg: f32 = 0;
+        var bb: f32 = 0;
+        var qi: usize = 0;
+        while (qi < bcnt) : (qi += 1) {
+            const q: usize = if (btile_off) qi else btile_ids[bbase + qi];
+            if (ctx.bsx[q] < 0) continue;
+            const dxp = @as(f32, @floatFromInt(x)) - ctx.bsx[q];
+            const dyp = @as(f32, @floatFromInt(y)) - ctx.bsy[q];
+            const d2 = dxp * dxp + dyp * dyp;
+            if (d2 < 25.0) {
+                const core = 1.0 - @sqrt(d2) / 5.0;
+                if (core > 0) {
+                    const f = core * core * core * 1.1 + core * 0.28;
+                    const pt = bloom[q];
+                    br += pt.r * f;
+                    bg += pt.g * f;
+                    bb += pt.b * f;
+                }
+            }
+        }
+        br += SKY[0] * skyk;
+        bg += SKY[1] * skyk;
+        bb += SKY[2] * skyk;
+        tone_r[l2] = br;
+        tone_g[l2] = bg;
+        tone_b[l2] = bb;
+    }
+    var lv: usize = 0;
+    while (lv < gen.MQ_LANES) : (lv += 4) {
+        const rv: Vec4f = .{ tone_r[lv], tone_r[lv + 1], tone_r[lv + 2], tone_r[lv + 3] };
+        const gv: Vec4f = .{ tone_g[lv], tone_g[lv + 1], tone_g[lv + 2], tone_g[lv + 3] };
+        const bv4: Vec4f = .{ tone_b[lv], tone_b[lv + 1], tone_b[lv + 2], tone_b[lv + 3] };
+        const hr = transferVec4(acesVec4(rv));
+        const hg = transferVec4(acesVec4(gv));
+        const hb = transferVec4(acesVec4(bv4));
+        inline for (0..4) |k| {
+            const x = x0 + @as(u32, @intCast(lv + k));
+            if (x < w) {
+                const o = (@as(usize, y) * w + x) * 4;
+                out[o + 0] = hr[k];
+                out[o + 1] = hg[k];
+                out[o + 2] = hb[k];
+                out[o + 3] = 255;
+            }
+        }
+    }
+}
+
 fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     const cam = ctx.cam;
     const fwd = ctx.fwd;
@@ -3610,6 +3709,17 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     const out = ctx.out.ptr;
     const bsx = ctx.bsx;
     const bsy = ctx.bsy;
+    // A group with an empty bucket and no always rows cannot hit a row.
+    // Skip ray setup and the kernel entirely; shade only the sky and bloom.
+    if (bench_skip_shade == -1 and !dbg) {
+        const egidx: usize = @as(usize, y) * ngx + x0 / 8;
+        if (bucket_start[egidx] == bucket_start[egidx + 1] and n_always == 0) {
+            const t_sky = bclock();
+            renderEmptySkyGroup(ctx, x0, y);
+            stageAdd(ctx, B_SHADE, t_sky);
+            return;
+        }
+    }
     var words: [gen.MQ_OUT_WORDS]u32 = undefined;
     const r9_s0: u64 = if (bench_on and (ctx.r9_gcount & 15) == 0) eng.nowNs() else 0;
     // R2: the same eight rays in lane order, built once a
@@ -3817,6 +3927,11 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         btv = .{ bt[0], bt[1], bt[2], bt[3], bt[4], bt[5], bt[6], bt[7] };
     }
     if (!corrupt_shadow) {
+        var any_box = false;
+        inline for (0..gen.MQ_LANES) |ln| {
+            if (box_pending[ln] and bt[ln] < 1e29) any_box = true;
+        }
+        if (any_box) {
         // Vectorise the shared part of the kernel shadow query for all 8
         // lanes: position, map coordinates, projection and the interior tap
         // offsets. Border lanes keep the exact scalar leaf.
@@ -3870,6 +3985,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                     bv[l2] = localKernelShadowVis(cam[0] + dxs[l2] * hit, cam[1] + dys[l2] * hit, cam[2] + dzs[l2] * hit);
                 }
             }
+        }
         }
     } else {
         l2 = 0;

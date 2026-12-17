@@ -6592,3 +6592,34 @@ including all sabotage teeth.
   (group setup ~3.45 ms single / 1.27 ms aggregate); target the serial
   row/bucket setup and group ray setup next, or revert marginal slice 5
   pieces if a quiet paired run says they do not pay.
+
+
+## 2026-12-17 — Sanad part 2, slice 6: empty-group skip + slice 5 cleanup
+
+- Slice 5 quiet step A/B: dropped the 16-bit vector texture blend in
+  commit `7c4573f` (multi shade 3.562 -> 3.654, +0.254 pair median; single
+  shade +0.072, neutral), kept the scalar raw-word blend with fast RGB
+  leaf. Soft-shadow precompute measured single total 26.163 -> 25.398
+  (pair delta -1.429) and the sky fast path shade -0.585 single, so both
+  stay.
+- Slice 6: `renderEmptySkyGroup` skips rays, array init and the kernel for
+  groups whose bucket is empty and `n_always == 0`; shades bloom and sky
+  directly, using one RGB vector tone map per group when no bloom can
+  reach it. Added `any_box` guard before the batched kernel shadow query.
+  Lane groups over the run fell from 1,474,560 to 776,760.
+- Quiet paired A/B (5 alternating runs, 60 frames, seed 7) vs `ef508df`:
+  multi total 8.1368 (spread 0.3523) -> 6.5085 (spread 2.6320), move
+  -1.6283, pair delta -1.5495, all 5 faster; kernel 1.9704 -> 1.4154,
+  shade 3.2549 -> 2.8404, shadow 0.3793 -> 0.3347. Single total 24.8167
+  (spread 2.7356) -> 20.9649 (spread 2.3977), move -3.8518, pair delta
+  -4.0350, all 5 faster; kernel 6.8760 -> 5.1739, shade 10.0868 -> 9.6218,
+  shadow 0.3029 -> 0.3043. 8-pair confirmation: multi 8.5794 -> 7.9535
+  (-0.8342, 7/8), single 23.8498 -> 22.1897 (-3.372, 7/8).
+- Proof: hashes seed7 `0xE7F857E50E12E8EC`, seed8 `0xF714938A9222249C`;
+  PPM frame59 identical; corrupt PPM diffs 0/30/59: shading
+  1920/2138/25322, blob 74/729/15276, shadow 58519/58087/62010, ident
+  72467/72937/51178, bucket 2475/2473/2419, bloom 122/123/0. Gates:
+  build_engine, cargo 578 pass/2 ignored, state 90/90+9/9, fp, render
+  strict, S3, regen all PASS.
+- Next: remaining single shade 9.62 ms and kernel 5.17 ms; target shade
+  tone/texture/soft-shadow and non-empty group ray setup.

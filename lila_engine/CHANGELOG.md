@@ -6,6 +6,13 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 6): empty-bucket groups skip ray setup, array
+  init and the kernel, and shade sky plus bloom directly with a one-vector
+  tone map when no bloom reaches the group; guarded the batched kernel
+  shadow query with any_box. Quiet paired medians 8.1368 -> 6.5085 ms
+  multi (-1.63 ms) and 24.8167 -> 20.9649 ms single (-3.85 ms); slice 5's
+  vector texture blend loser was dropped in 7c4573f. All state, pixel and
+  sabotage pins unchanged.
 - Performance (part 2 slice 5): exact texture raw-word vector blend, fast
   RGB leaf and exponent-only LOD; vector precomputed soft-shadow and batch
   kernel-shadow queries; packed blob cell stamp with per-entry arrays;
