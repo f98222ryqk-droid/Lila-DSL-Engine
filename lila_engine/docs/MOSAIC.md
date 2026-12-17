@@ -887,3 +887,30 @@ paired session: 9.8368 (spread 0.3037) -> 7.8941 (spread 0.8360), shadow
 3.4135, -6.4%); shade 13.5196 -> 11.4146 (-15.6%). Parallel and
 single-thread state hashes match on seeds 7 and 8. All gates, S3 pins and
 six corrupt PPM diff legs remain green/changing.
+
+
+## Part 2 slice 5 — texture, soft shadow, sky fast path (2026-12-17)
+
+Texture repeat sampling keeps raw little-endian words, blends in four
+u16 lanes with one final byte swap, skips the alpha blend on the RGB-only
+path, bypasses the ready/tile checks at the shade call site, and derives
+ground LOD from the float exponent plus a level-base table. `shadowVisS3`
+precomputes its eight tap offsets once per frame and builds interior and
+border tap indices in 8-lane vectors; the kernel shadow query batches its
+8-lane coordinates and uses truncation instead of floor in the interior.
+Blob cell stamps pack generation and head into one u32 and each node uses
+per-entry SoA fields. A pure-sky group with no reachable bloom is tone
+mapped once (RGB packed in one vector4) and stored eight times. Native
+shadow workers still overlap bloom/blob/row-screen/bucket setup; wasm and
+`--threads 1` keep the sequential paths. Rejected after measurement:
+new direct/GGX branch-light path (skip-6 inside noise; earlier 4-lane
+direct/GGX regressed single-thread shade), sequential shadow combine pass
+(shadow stage 0.3151 -> 0.3193 ms single), and extra bucket-shift overlap
+(no separate total win).
+
+Paired final A/B (12 multi pairs, 8 single pairs): total median 8.5045 ->
+7.8420 ms/frame multi (spread 2.5072 -> 2.0006; paired-delta median
+-0.0557), single 25.3931 -> 25.4038 ms (spread 3.9324 -> 6.5620). The
+median move 0.66 ms is below slice 4's 0.8360 ms quiet spread: this slice
+is marginal by the stated rule. All state hashes, PPM frame 59, gates and
+six corrupt PPM diff legs remain green/changing.

@@ -2,7 +2,48 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
-## Run 2026-12-17 — Sanad part 2, slice 4 (shade vectors, pool, single-thread) + 5
+## Run 2026-12-17 — Sanad part 2, slice 4 (shade vectors, pool, single-thread) + slice 5
+
+- **Slice 5 target.** After slice 4 `95317fe`: direct/GGX branch-light path,
+  sequential shadow build for wasm/single, fixed bucket/shadow setup overlap.
+- **Slice 5 change.** Kept bit-identical micro-cuts in both hot paths:
+  per-row cone/normal precompute and lazy `cone_inv_r`; scalar rsqrt helper;
+  `shadowVisS3` precomputed per-frame tap offsets, vector interior and vector
+  border index path; texture raw-word blend with 16-bit vector lanes,
+  RGB-only repeat sample, fast unchecked RGB leaf and exponent-only ground
+  LOD; per-entry blob SoA plus packed generation/head cell stamp; kernel
+  box hit mask and batch kernel shadow query; sky-only group fast path
+  (one RGB tone-map per group, including a conservative bloom-reach test);
+  literal group array init; overlap of shadow workers with bloom/blob/row
+  screen/bucket setup; hoisted shadow loop values.
+- **Rejected on measurement.** Direct/GGX branch-light as a new path:
+  skip-6 measurement is inside noise and the earlier full vector form slowed
+  single-thread shade (10.47 -> 11.34 ms); the existing rough>0 branch stays.
+  Sequential shadow build rewrite: the loop hoists are bit-identical but the
+  single-thread shadow stage moved only 0.3151 -> 0.3193 ms (within spread),
+  so no combine-pass rewrite was kept. Extra overlap: shadow stage span now
+  includes overlapped bucket setup (0.2335 -> 0.3609 ms multi) and total wall
+  did not show a separate win.
+- **Slice 5 measurement.** Final paired alternating-order runs (60 frames,
+  seed 7, `--no-audio --bench-render`; 12 multi pairs, 8 single pairs):
+  multi total base median **8.5045 ms** (spread 2.5072) -> new **7.8420 ms**
+  (spread 2.0006), median move -0.6625 ms, paired-delta median -0.0557 ms;
+  kernel 2.0041 -> 1.9387, shade 3.3766 -> 3.1400. Single total 25.3931
+  (spread 3.9324) -> 25.4038 (spread 6.5620), paired-delta median -0.0807;
+  shade 10.4259 -> 10.3204, kernel 7.1223 -> 7.0238. Direct same-session A/B
+  of the sky-fast-path step gave single total 26.047 -> 24.503 ms and shade
+  10.430 -> 9.843 ms (median pair delta -1.482 / -0.534 ms). The final
+  total move does **not** beat slice 4's quiet spread 0.8360 ms; report this
+  as marginal, not an accepted win.
+- **Proof.** State hashes seed 7 `0xE7F857E50E12E8EC`, seed 8
+  `0xF714938A9222249C` (no-audio, parallel = single); PPM frame 59 identical
+  for seeds 7 and 8. Corrupt PPM diffs vs base on frames 0/30/59:
+  shading 1920/2138/25322, blob grid 74/729/15276, shadow
+  58519/58087/62010, ident rotor 72467/72937/51178, bucket 2475/2473/2419,
+  bloom tiles 122/123/0. All gates green: build_engine (wasm + runner),
+  cargo test 383+195 = 578 pass (2 ignored), state 90/90 + 9/9, fp PASS,
+  render_gate --strict ALL GREEN, S3 gate PASS, regenerate check PASS.
+  Mesh arm untouched; no pins or gate text changed.
 
 - **Target.** Slice 3 `dfadfff`: total 10.79 ms paired (shade 4.55 ms),
   single-thread 27.97 ms. Attack shade with 4-lane vector tone/fog and

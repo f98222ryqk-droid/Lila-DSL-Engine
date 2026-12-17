@@ -6,6 +6,13 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 5): exact texture raw-word vector blend, fast
+  RGB leaf and exponent-only LOD; vector precomputed soft-shadow and batch
+  kernel-shadow queries; packed blob cell stamp with per-entry arrays;
+  sky-only group fast path; shadow worker overlap with fixed setup. Final
+  paired medians 8.5045 -> 7.8420 ms multi (move 0.66 ms, below slice 4's
+  0.836 ms quiet spread, so marginal) and 25.3931 -> 25.4038 ms single;
+  all state, pixel and sabotage pins unchanged.
 - Performance (part 2 slice 4): 4-lane vector ACES/transfer and fog,
   shadow soft-tap skip at zero visibility, shift-only texture repeat
   sampling, linked-list blob grid with ellipse/cell reject, cached identity

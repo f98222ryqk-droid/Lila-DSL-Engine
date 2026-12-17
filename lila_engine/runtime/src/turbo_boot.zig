@@ -530,17 +530,18 @@ fn buildKernelShadow(nr: u32) void {
         const x1: i32 = @intFromFloat(@ceil((cu + rad - min_u) * scale));
         const y0: i32 = @intFromFloat(@floor((cv - rad - min_v) * scale));
         const y1: i32 = @intFromFloat(@ceil((cv + rad - min_v) * scale));
+        const rad2 = rad * rad;
         var y: i32 = y0;
         while (y <= y1) : (y += 1) {
             if (y < 0 or y >= 256) continue;
+            const wv = min_v + (@as(f32, @floatFromInt(y)) + 0.5) / scale;
             var x: i32 = x0;
             while (x <= x1) : (x += 1) {
                 if (x < 0 or x >= 256) continue;
                 const wu = min_u + (@as(f32, @floatFromInt(x)) + 0.5) / scale;
-                const wv = min_v + (@as(f32, @floatFromInt(y)) + 0.5) / scale;
                 const du = wu - cu;
                 const dv = wv - cv;
-                if (du * du + dv * dv > rad * rad) continue;
+                if (du * du + dv * dv > rad2) continue;
                 const idx: usize = @as(usize, @intCast(y)) * 256 + @as(usize, @intCast(x));
                 const cur: f32 = @bitCast(gen_sh_words[idx]);
                 if (cd < cur) gen_sh_words[idx] = @bitCast(cd);
@@ -580,10 +581,11 @@ inline fn localKernelShadowVis(px: f32, py: f32, pz: f32) f32 {
     const pd = px * sh_axis[0] + py * sh_axis[1] + pz * sh_axis[2] - 0.08;
     const sn: f32 = 256.0;
     if (!(uu >= 0.0) or !(uu < sn) or !(vv >= 0.0) or !(vv < sn)) return 1.0;
-    const x0: i32 = @intFromFloat(@floor(uu - 0.5));
-    const y0: i32 = @intFromFloat(@floor(vv - 0.5));
     var lit: u32 = 0;
-    if (x0 >= 0 and x0 < 255 and y0 >= 0 and y0 < 255) {
+    if (uu >= 0.5 and uu < 255.5 and vv >= 0.5 and vv < 255.5) {
+        // uu-0.5 is non-negative and below 255, so truncation equals the floor.
+        const x0: i32 = @intFromFloat(uu - 0.5);
+        const y0: i32 = @intFromFloat(vv - 0.5);
         const ix: usize = @intCast(x0);
         const iy: usize = @intCast(y0);
         const row0 = iy * 256 + ix;
@@ -596,6 +598,8 @@ inline fn localKernelShadowVis(px: f32, py: f32, pz: f32) f32 {
         if (pd <= d01) lit += 1;
         if (pd <= d11) lit += 1;
     } else {
+        const x0: i32 = @intFromFloat(@floor(uu - 0.5));
+        const y0: i32 = @intFromFloat(@floor(vv - 0.5));
         var i: i32 = 0;
         while (i < 2) : (i += 1) {
             var j: i32 = 0;
@@ -623,19 +627,11 @@ inline fn localFastRsqrt1(x: f32) f32 {
     y = y * (1.5 + (-0.5) * x * y * y);
     return y;
 }
-inline fn localConeAliveFast(cx: f32, cy: f32, cz: f32, r: f32, cam: [3]f32, dx: BoxVF8, dy: BoxVF8, dz: BoxVF8) gen.VB8 {
+inline fn localConeAliveFast(row: u32, dx: BoxVF8, dy: BoxVF8, dz: BoxVF8, inv_r: BoxVF8) gen.VB8 {
     @setFloatMode(.strict);
-    const lx = cx - cam[0];
-    const ly = cy - cam[1];
-    const lz = cz - cam[2];
-    const d2 = lx * lx + ly * ly + lz * lz;
-    if (!(d2 > 0.0)) return @splat(true);
-    if (r * r >= d2) return @splat(true);
-    const inv_d = localFastRsqrt1(d2);
-    const inv_r = gen.mqFastRsqrtFma(dx * dx + dy * dy + dz * dz);
-    const cos_phi = (dx * boxVf(lx) + dy * boxVf(ly) + dz * boxVf(lz)) * boxVf(inv_d) * inv_r;
-    const cos_t = boxVf(1.0 - r * inv_d);
-    return cos_phi >= cos_t;
+    if (row_cone_early[row]) return @splat(true);
+    const cos_phi = (dx * boxVf(row_cone_lx[row]) + dy * boxVf(row_cone_ly[row]) + dz * boxVf(row_cone_lz[row])) * boxVf(row_cone_invd[row]) * inv_r;
+    return cos_phi >= boxVf(row_cone_cost[row]);
 }
 
 fn buildShadowMap(nr: u32) void {
@@ -707,6 +703,7 @@ fn buildShadowMap(nr: u32) void {
         const x1: i32 = @intFromFloat(@ceil(cu + ru));
         const y0: i32 = @intFromFloat(@floor(cv - ru));
         const y1: i32 = @intFromFloat(@ceil(cv + ru));
+        const rr = ru * ru;
         var y = y0;
         while (y <= y1) : (y += 1) {
             if (y < 0 or y >= @as(i32, @intCast(SHADOW_N))) continue;
@@ -716,7 +713,6 @@ fn buildShadowMap(nr: u32) void {
                 const fx = @as(f32, @floatFromInt(x)) + 0.5 - cu;
                 const fy = @as(f32, @floatFromInt(y)) + 0.5 - cv;
                 const d2 = fx * fx + fy * fy;
-                const rr = ru * ru;
                 if (d2 > rr) continue;
                 const inner = @sqrt(@max(rr - d2, 0.0)) / sh_scale;
                 const d = cd - inner; // the surface nearest the sun
@@ -773,6 +769,7 @@ fn shadowPoolJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
             const x1: i32 = @intFromFloat(@ceil(cu + ru));
             const ry0: i32 = @intFromFloat(@floor(cv - ru));
             const ry1: i32 = @intFromFloat(@ceil(cv + ru));
+            const rr = ru * ru;
             var y: i32 = @max(ry0, @as(i32, @intCast(y0)));
             const yend: i32 = @min(ry1, @as(i32, @intCast(y1)) - 1);
             while (y <= yend) : (y += 1) {
@@ -783,7 +780,6 @@ fn shadowPoolJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
                     const fx = @as(f32, @floatFromInt(x)) + 0.5 - cu;
                     const fy = @as(f32, @floatFromInt(y)) + 0.5 - cv;
                     const d2 = fx * fx + fy * fy;
-                    const rr = ru * ru;
                     if (d2 > rr) continue;
                     const inner = @sqrt(@max(rr - d2, 0.0)) / sp_map_scale;
                     const d = cd - inner;
@@ -815,17 +811,18 @@ fn shadowPoolJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
         const x1: i32 = @intFromFloat(@ceil((cu + rad - sp_ks_minu) * sp_ks_scale));
         const ry0: i32 = @intFromFloat(@floor((cv - rad - sp_ks_minv) * sp_ks_scale));
         const ry1: i32 = @intFromFloat(@ceil((cv + rad - sp_ks_minv) * sp_ks_scale));
+        const rad2 = rad * rad;
         var y: i32 = @max(ry0, @as(i32, @intCast(y0)));
         const yend: i32 = @min(ry1, @as(i32, @intCast(y1)) - 1);
         while (y <= yend) : (y += 1) {
+            const wv = sp_ks_minv + (@as(f32, @floatFromInt(y)) + 0.5) / sp_ks_scale;
             var x: i32 = x0;
             while (x <= x1) : (x += 1) {
                 if (x < 0 or x >= 256) continue;
                 const wu = sp_ks_minu + (@as(f32, @floatFromInt(x)) + 0.5) / sp_ks_scale;
-                const wv = sp_ks_minv + (@as(f32, @floatFromInt(y)) + 0.5) / sp_ks_scale;
                 const du = wu - cu;
                 const dv = wv - cv;
-                if (du * du + dv * dv > rad * rad) continue;
+                if (du * du + dv * dv > rad2) continue;
                 const idx: usize = @as(usize, @intCast(y)) * 256 + @as(usize, @intCast(x));
                 const cur: f32 = @bitCast(gen_sh_words[idx]);
                 if (cd < cur) gen_sh_words[idx] = @bitCast(cd);
@@ -834,11 +831,11 @@ fn shadowPoolJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
     }
 }
 
-fn buildShadowsPar(nr: u32) void {
+fn prepareShadowsPar(nr: u32) bool {
     shadow_casters = 0;
     shadow_texels = 0;
     sh_ready = false;
-    if (nr == 0) return;
+    if (nr == 0) return false;
     const l = shNorm([3]f32{ SUN[0], SUN[1], SUN[2] });
     sh_axis = .{ -l[0], -l[1], -l[2] };
     const helper: [3]f32 = if (@abs(sh_axis[1]) < 0.9) .{ 0, 1, 0 } else .{ 1, 0, 0 };
@@ -885,10 +882,13 @@ fn buildShadowsPar(nr: u32) void {
     sp_ks_minv = shDot(sh_cam, sh_v) - half;
     sp_ks_scale = 255.0 / (half * 2.0);
     sp_nr = nr;
-    const nrun = poolRun(null, shadowPoolJob, renderThreadCount());
+    return map_ok;
+}
+
+fn finishShadowsPar(map_ok: bool, nrun: u32) void {
     var sum: u32 = 0;
     var k: usize = 0;
-    while (k < nrun) : (k += 1) sum += sp_texels[k];
+    while (k < nrun and k < MAX_RENDER_THREADS) : (k += 1) sum += sp_texels[k];
     shadow_texels = sum;
     if (map_ok) {
         sh_min_u = sp_map_minu;
@@ -919,12 +919,45 @@ fn buildShadowsPar(nr: u32) void {
     gen.setShadow(&gen_sh_words);
 }
 
+fn buildShadowsPar(nr: u32) void {
+    const map_ok = prepareShadowsPar(nr);
+    const nrun = poolRun(null, shadowPoolJob, renderThreadCount());
+    finishShadowsPar(map_ok, nrun);
+}
+
+fn shadowWorkersJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
+    shadowPoolJob(null, worker - 1, nworkers);
+}
+
 /// 4-tap PCF against the map. p is the hit position in the plane's own
 /// (camera-relative) world space. 1 = fully lit, 0 = in shadow.
 var sh_rt: f32 = 0.75;
+// Precomputed 8-tap coordinate offsets for the current sh_rt, built once per
+// frame so the per-hit query does no multiply per tap.
+var sh_offx: @Vector(8, f32) = @splat(0.0);
+var sh_offy: @Vector(8, f32) = @splat(0.0);
+inline fn shadowUpdateOffsets() void {
+    @setFloatMode(.strict);
+    const rt = sh_rt;
+    const rtd = rt * 0.62;
+    const offs = [8][2]f32{
+        .{ 1.0, 0.0 }, .{ -1.0, 0.0 }, .{ 0.0, 1.0 }, .{ 0.0, -1.0 },
+        .{ 0.7071, 0.7071 }, .{ -0.7071, 0.7071 }, .{ 0.7071, -0.7071 }, .{ -0.7071, -0.7071 },
+    };
+    var ox: [8]f32 = undefined;
+    var oy: [8]f32 = undefined;
+    inline for (offs, 0..) |o, k| {
+        const rr = if (k < 4) rt else rtd;
+        ox[k] = o[0] * rr;
+        oy[k] = o[1] * rr;
+    }
+    sh_offx = ox;
+    sh_offy = oy;
+}
 inline fn shadowVisS3(p: [3]f32) f32 {
     if (!sh_ready) return 1.0;
     const rt = sh_rt;
+    const rtd = rt * 0.62;
     const u = (shDot(p, sh_u) - sh_min_u) * sh_scale;
     const v = (shDot(p, sh_v) - sh_min_v) * sh_scale;
     const pd = shDot(p, sh_axis) - SHADOW_BIAS;
@@ -934,27 +967,54 @@ inline fn shadowVisS3(p: [3]f32) f32 {
     };
     var lit: u32 = 0;
     const sn: f32 = @floatFromInt(SHADOW_N);
-    if (u - rt >= 0.0 and u + rt < sn and v - rt >= 0.0 and v + rt < sn) {
-        // every tap is inside the map: no per-tap bounds branch
-        inline for (offs, 0..) |o, k| {
-            const rr = if (k < 4) rt else rt * 0.62;
-            const fx: i32 = @intFromFloat(@floor(u + o[0] * rr));
-            const fy: i32 = @intFromFloat(@floor(v + o[1] * rr));
-            const idx: usize = @as(usize, @intCast(fy)) * SHADOW_N + @as(usize, @intCast(fx));
-            if (pd <= sh_depth[idx]) lit += 1;
+    const upx = u + sh_offx[0];
+    const umx = u + sh_offx[1];
+    const upy = v + sh_offy[2];
+    const umy = v + sh_offy[3];
+    if (umx >= 0.0 and upx < sn and umy >= 0.0 and upy < sn) {
+        // every tap is inside the map: no per-tap bounds branch, and the
+        // 8 tap coordinates, truncations and indices are done in one vector
+        // (all coordinates are non-negative, so truncation is the floor).
+        const V8f = @Vector(8, f32);
+        const V8i = @Vector(8, i32);
+        const V8u = @Vector(8, u32);
+        const xs: V8f = @as(V8f, @splat(u)) + sh_offx;
+        const ys: V8f = @as(V8f, @splat(v)) + sh_offy;
+        const ixs: V8i = @intFromFloat(xs);
+        const iys: V8i = @intFromFloat(ys);
+        const rows_v: V8i = iys * @as(V8i, @splat(SHADOW_N));
+        const idxv: V8u = @as(V8u, @bitCast(rows_v)) + @as(V8u, @bitCast(ixs));
+        var litv: V8u = @splat(0);
+        inline for (0..8) |k| {
+            const idx: usize = idxv[k];
+            litv[k] = @intFromBool(pd <= sh_depth[idx]);
         }
+        lit = @reduce(.Add, litv);
     } else {
-        inline for (offs, 0..) |o, k| {
-            const rr = if (k < 4) rt else rt * 0.62;
-            const fx: i32 = @intFromFloat(@floor(u + o[0] * rr));
-            const fy: i32 = @intFromFloat(@floor(v + o[1] * rr));
-            if (fx < 0 or fy < 0 or fx >= @as(i32, @intCast(SHADOW_N)) or fy >= @as(i32, @intCast(SHADOW_N))) {
-                lit += 1;
-            } else {
-                const idx: usize = @as(usize, @intCast(fy)) * SHADOW_N + @as(usize, @intCast(fx));
-                if (pd <= sh_depth[idx]) lit += 1;
-            }
+        const V8f = @Vector(8, f32);
+        const V8i = @Vector(8, i32);
+        const V8u = @Vector(8, u32);
+        const V8b = @Vector(8, bool);
+        const xs: V8f = @as(V8f, @splat(u)) + sh_offx;
+        const ys: V8f = @as(V8f, @splat(v)) + sh_offy;
+        const ixs: V8i = @intFromFloat(@floor(xs));
+        const iys: V8i = @intFromFloat(@floor(ys));
+        const lo: V8i = @splat(0);
+        const hi: V8i = @splat(SHADOW_N);
+        const inb: V8b = (ixs >= lo) & (ixs < hi) & (iys >= lo) & (iys < hi);
+        const cxs: V8i = @max(@min(ixs, hi - @as(V8i, @splat(1))), lo);
+        const cys: V8i = @max(@min(iys, hi - @as(V8i, @splat(1))), lo);
+        const rows_v: V8i = cys * @as(V8i, @splat(SHADOW_N));
+        const idxv: V8u = @as(V8u, @bitCast(rows_v)) + @as(V8u, @bitCast(cxs));
+        var litv: V8u = @splat(0);
+        inline for (0..8) |k| {
+            const idx: usize = idxv[k];
+            const l: u32 = @intFromBool(pd <= sh_depth[idx]);
+            litv[k] = if (inb[k]) l else 1;
         }
+        lit = @reduce(.Add, litv);
+        _ = offs;
+        _ = rtd;
     }
     return @as(f32, @floatFromInt(lit)) / 8.0;
 }
@@ -989,6 +1049,12 @@ const SKY = [3]f32{ 0.62, 0.86, 0.97 };
 
 var rows: [MAX_ROWS]gen.MqRow = undefined;
 var row_box_nrm: [MAX_ROWS][3]f32 = undefined;
+var row_cone_early: [MAX_ROWS]bool = undefined;
+var row_cone_lx: [MAX_ROWS]f32 = undefined;
+var row_cone_ly: [MAX_ROWS]f32 = undefined;
+var row_cone_lz: [MAX_ROWS]f32 = undefined;
+var row_cone_invd: [MAX_ROWS]f32 = undefined;
+var row_cone_cost: [MAX_ROWS]f32 = undefined;
 var frame_has_text: bool = false;
 var aabb: [AABB_CACHE][6]f32 = undefined;
 var aabb_ok: [AABB_CACHE]bool = [_]bool{false} ** AABB_CACHE;
@@ -1049,10 +1115,11 @@ const BLOB_CELL: f32 = 1.0;
 const BLOB_N: u32 = 512; // 512 x 512 cells of 1 unit = 512 units a side
 const BLOB_MAXENT: usize = 60000;
 const BLOB_EMPTY: u16 = 0xFFFF;
-var blob_cell_gen: [BLOB_N * BLOB_N]u32 = [_]u32{0} ** (BLOB_N * BLOB_N);
-var blob_cell_head: [BLOB_N * BLOB_N]u16 = undefined;
+// Packed cell stamp: high 16 bits are the generation, low 16 bits the head
+// node. One load per pixel instead of two, and half the cache footprint.
+var blob_cell_packed: [BLOB_N * BLOB_N]u32 = [_]u32{0} ** (BLOB_N * BLOB_N);
 var blob_cell_tail: [BLOB_N * BLOB_N]u16 = undefined;
-var cur_blob_gen: u32 = 0;
+var cur_blob_gen: u32 = 1;
 var blink_rows: [BLOB_MAXENT]u16 = undefined;
 var blink_next: [BLOB_MAXENT]u16 = undefined;
 var blob_global: [MAX_BODIES]u16 = undefined;
@@ -1077,6 +1144,16 @@ const BlobBody = struct {
     irzz: f32,
 };
 var blob_bodies: [MAX_BODIES]BlobBody = undefined;
+// Per-entry copies of the body fields: the cell-list walk reads them in
+// node order without a second random lookup through blink_rows/blob_bodies.
+var blob_ent_cx: [BLOB_MAXENT]f32 = undefined;
+var blob_ent_cz: [BLOB_MAXENT]f32 = undefined;
+var blob_ent_rxx: [BLOB_MAXENT]f32 = undefined;
+var blob_ent_rzz: [BLOB_MAXENT]f32 = undefined;
+var blob_ent_arxx: [BLOB_MAXENT]f32 = undefined;
+var blob_ent_arzz: [BLOB_MAXENT]f32 = undefined;
+var blob_ent_irxx: [BLOB_MAXENT]f32 = undefined;
+var blob_ent_irzz: [BLOB_MAXENT]f32 = undefined;
 /// false until a frame builds the grid: every other caller (the probe and the
 /// gate's own shade tests) takes the full walk, exactly as before.
 var blob_ok: bool = false;
@@ -1961,9 +2038,7 @@ inline fn transferVec4(x: Vec4f) @Vector(4, u8) {
 /// 1/sqrt via the emitted fast reciprocal square root (one bit estimate plus
 /// two Newton steps) — the same lanes the modern kernel uses.
 fn rsqrtFast(x: f32) f32 {
-    const v: gen.VF8 = @splat(@max(x, 1e-12));
-    const r = gen.mqFastRsqrtFma(v);
-    return r[0];
+    return localFastRsqrt1(@max(x, 1e-12));
 }
 
 /// The full shading law for one hit. Returns the final ACES colour, before
@@ -2012,13 +2087,14 @@ inline fn shadeHit(
                 skip_all = true;
                 full = false;
             } else {
-                const gxf = (px - blob_ox) / BLOB_CELL;
-                const gzf = (pz - blob_oz) / BLOB_CELL;
+                const gxf = px - blob_ox;
+                const gzf = pz - blob_oz;
                 const ng: f32 = @floatFromInt(BLOB_N);
                 full = false;
                 if (gxf >= 0.0 and gzf >= 0.0 and gxf < ng and gzf < ng) {
                     const cell: usize = @as(usize, @intFromFloat(gzf)) * BLOB_N + @as(usize, @intFromFloat(gxf));
-                    if (blob_cell_gen[cell] == cur_blob_gen) node = blob_cell_head[cell];
+                    const packed_cell = blob_cell_packed[cell];
+                    if ((packed_cell >> 16) == cur_blob_gen) node = @intCast(packed_cell & 0xFFFF);
                 }
                 // Outside the grid (but inside the union box) only the global
                 // bodies can reach: bodies with a cell footprint lie wholly
@@ -2048,26 +2124,31 @@ inline fn shadeHit(
             }
         } else if (blob_nglob == 0) {
             while (node != BLOB_EMPTY) {
-                const bi = blink_rows[node];
-                node = blink_next[node];
+                const next = blink_next[node];
                 tested += 1;
-                const bb = &blob_bodies[bi];
-                const ex = px - bb.cx;
-                const ez = pz - bb.cz;
-                if (@abs(ex) > bb.arxx or @abs(ez) > bb.arzz) continue;
+                const ex = px - blob_ent_cx[node];
+                const ez = pz - blob_ent_cz[node];
+                if (@abs(ex) > blob_ent_arxx[node] or @abs(ez) > blob_ent_arzz[node]) {
+                    node = next;
+                    continue;
+                }
                 // a conservative reject before the exact divides: margin 1e-3
                 // is far above f32 rounding, so a real hit always reaches the
                 // exact d2 test and the same float operations.
-                const adx = @abs(ex) * bb.irxx;
-                const adz = @abs(ez) * bb.irzz;
-                if (adx * adx + adz * adz > 1.001) continue;
-                const dx = ex / bb.rxx;
-                const dz = ez / bb.rzz;
+                const adx = @abs(ex) * blob_ent_irxx[node];
+                const adz = @abs(ez) * blob_ent_irzz[node];
+                if (adx * adx + adz * adz > 1.001) {
+                    node = next;
+                    continue;
+                }
+                const dx = ex / blob_ent_rxx[node];
+                const dz = ez / blob_ent_rzz[node];
                 const d2 = dx * dx + dz * dz;
                 if (d2 < 1.0) {
                     const f = 1.0 - d2;
                     sh *= 1.0 - 0.62 * f * f;
                 }
+                node = next;
             }
         } else {
             while (node != BLOB_EMPTY or gi < gend) {
@@ -3107,11 +3188,11 @@ fn buildBlobGrid(nbodies: usize) void {
     // empty cells free to detect, so the frame only touches the cells a body
     // covers instead of clearing and prefixing the whole 256x256 grid.
     cur_blob_gen +%= 1;
-    if (cur_blob_gen == 0) {
-        @memset(&blob_cell_gen, 0);
+    if (cur_blob_gen >= 65536) {
+        @memset(&blob_cell_packed, 0);
         cur_blob_gen = 1;
     }
-    const bgen = cur_blob_gen;
+    const bgen: u32 = cur_blob_gen;
     blob_nglob = 0;
     var entry: u32 = 0;
     bi = 0;
@@ -3146,9 +3227,16 @@ fn buildBlobGrid(nbodies: usize) void {
                 const node: u16 = @intCast(entry);
                 blink_rows[entry] = @intCast(bi);
                 blink_next[entry] = BLOB_EMPTY;
-                if (blob_cell_gen[cell] != bgen) {
-                    blob_cell_gen[cell] = bgen;
-                    blob_cell_head[cell] = node;
+                blob_ent_cx[entry] = bb.cx;
+                blob_ent_cz[entry] = bb.cz;
+                blob_ent_rxx[entry] = bb.rxx;
+                blob_ent_rzz[entry] = bb.rzz;
+                blob_ent_arxx[entry] = bb.arxx;
+                blob_ent_arzz[entry] = bb.arzz;
+                blob_ent_irxx[entry] = bb.irxx;
+                blob_ent_irzz[entry] = bb.irzz;
+                if ((blob_cell_packed[cell] >> 16) != bgen) {
+                    blob_cell_packed[cell] = (bgen << 16) | @as(u32, node);
                     blob_cell_tail[cell] = node;
                 } else {
                     blink_next[blob_cell_tail[cell]] = node;
@@ -3576,13 +3664,12 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     var bk: [gen.MQ_LANES]u8 = undefined;
     var bri: [gen.MQ_LANES]u32 = undefined;
     var box_pending: [gen.MQ_LANES]bool = undefined;
+    bt = @as([gen.MQ_LANES]f32, @splat(1e30));
+    bid = @as([gen.MQ_LANES]u32, @splat(0xFFFFFFFF));
+    bri = @as([gen.MQ_LANES]u32, @splat(0xFFFFFFFF));
+    box_pending = @as([gen.MQ_LANES]bool, @splat(false));
     var l2: usize = 0;
-    while (l2 < gen.MQ_LANES) : (l2 += 1) {
-        bt[l2] = 1e30;
-        bid[l2] = 0xFFFFFFFF;
-        bri[l2] = 0xFFFFFFFF;
-        box_pending[l2] = false;
-    }
+    var btv: BoxVF8 = @splat(1e30);
     // v95: the lanes' own pixel centres — the TEXT arm
     // tests the glyph cell against these, not the ray.
     var pixs: [gen.MQ_LANES][2]f32 = undefined;
@@ -3615,6 +3702,8 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     var acur: u32 = 0;
     var bcur: u32 = bucket_start[gidx];
     const bendx: u32 = bucket_start[gidx + 1];
+    var cone_inv_r: BoxVF8 = undefined;
+    var cone_inv_r_ok: bool = false;
     while (acur < n_always or bcur < bendx) {
         var ri: u32 = undefined;
         if (bcur >= bendx or (acur < n_always and always_rows[acur] < bucket_rows[bcur])) {
@@ -3658,8 +3747,13 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             const nx = cam[0] - cl.cx;
             const ny = cam[1] - cl.cy;
             const nz = cam[2] - cl.cz;
+            if (!cone_inv_r_ok) {
+                cone_inv_r = gen.mqFastRsqrtFma(dxv * dxv + dyv * dyv + dzv * dzv);
+                cone_inv_r_ok = true;
+            }
+            const alive = localConeAliveFast(ri, dxv, dyv, dzv, cone_inv_r);
+            if (!@reduce(.Or, alive)) continue;
             const t0 = localBoxTraceVec(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxv, dyv, dzv);
-            const alive = localConeAliveFast(cl.cx, cl.cy, cl.cz, cl.r, cam, dxv, dyv, dzv);
             var tv = @select(f32, alive, t0, boxVf(gen.MQ_MISS));
             tv = @select(f32, tv > boxVf(gen.MQ_MISS), tv, boxVf(gen.MQ_MISS));
             const nrm = row_box_nrm[ri];
@@ -3668,9 +3762,11 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             const nzv = boxVf(nrm[2]);
             const token: u32 = @as(u32, cl.token);
             if (!bench_skip_winner and !corrupt_no_hits) {
+                const hitmask = (tv > boxVf(0.0)) & (tv < btv);
+                if (!@reduce(.Or, hitmask)) continue;
                 inline for (0..gen.MQ_LANES) |lane| {
-                    const t = tv[lane];
-                    if (t > 0.0 and t < bt[lane]) {
+                    if (hitmask[lane]) {
+                        const t = tv[lane];
                         bt[lane] = t;
                         bid[lane] = token;
                         bn[lane] = .{ nxv[lane], nyv[lane], nzv[lane] };
@@ -3680,6 +3776,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                         box_pending[lane] = true;
                     }
                 }
+                btv = @select(f32, hitmask, tv, btv);
             }
             continue;
         }
@@ -3717,13 +3814,61 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 bv[l2] = if (corrupt_shadow) 1.0 else @as(f32, @bitCast(words[o + 6]));
             }
         }
+        btv = .{ bt[0], bt[1], bt[2], bt[3], bt[4], bt[5], bt[6], bt[7] };
     }
     if (!corrupt_shadow) {
+        // Vectorise the shared part of the kernel shadow query for all 8
+        // lanes: position, map coordinates, projection and the interior tap
+        // offsets. Border lanes keep the exact scalar leaf.
+        const U0: BoxVF8 = boxVf(sh_u[0]);
+        const U1: BoxVF8 = boxVf(sh_u[1]);
+        const U2: BoxVF8 = boxVf(sh_u[2]);
+        const V0: BoxVF8 = boxVf(sh_v[0]);
+        const V1: BoxVF8 = boxVf(sh_v[1]);
+        const V2: BoxVF8 = boxVf(sh_v[2]);
+        const A0: BoxVF8 = boxVf(sh_axis[0]);
+        const A1: BoxVF8 = boxVf(sh_axis[1]);
+        const A2: BoxVF8 = boxVf(sh_axis[2]);
+        const cu: BoxVF8 = boxVf(cam[0]);
+        const cv: BoxVF8 = boxVf(cam[1]);
+        const cw: BoxVF8 = boxVf(cam[2]);
+        var hitv: BoxVF8 = undefined;
+        inline for (0..gen.MQ_LANES) |ln| {
+            hitv[ln] = if (box_pending[ln] and bt[ln] < 1e29) bt[ln] else 0.0;
+        }
+        const pxv = cu + dxv * hitv;
+        const pyv = cv + dyv * hitv;
+        const pzv = cw + dzv * hitv;
+        const uuv = (pxv * U0 + pyv * U1 + pzv * U2 - boxVf(ks_minu)) * boxVf(ks_scale);
+        const vvv = (pxv * V0 + pyv * V1 + pzv * V2 - boxVf(ks_minv)) * boxVf(ks_scale);
+        const pdv = pxv * A0 + pyv * A1 + pzv * A2 - boxVf(0.08);
+        const uua: [gen.MQ_LANES]f32 = uuv;
+        const vva: [gen.MQ_LANES]f32 = vvv;
+        const pda: [gen.MQ_LANES]f32 = pdv;
         l2 = 0;
         while (l2 < gen.MQ_LANES) : (l2 += 1) {
             if (box_pending[l2] and bt[l2] < 1e29) {
-                const hit = bt[l2];
-                bv[l2] = localKernelShadowVis(cam[0] + dxs[l2] * hit, cam[1] + dys[l2] * hit, cam[2] + dzs[l2] * hit);
+                const uu = uua[l2];
+                const vv = vva[l2];
+                const pd = pda[l2];
+                if (uu >= 0.5 and uu < 255.5 and vv >= 0.5 and vv < 255.5) {
+                    const kx0: i32 = @intFromFloat(uu - 0.5);
+                    const ky0: i32 = @intFromFloat(vv - 0.5);
+                    const ix: usize = @intCast(kx0);
+                    const iy: usize = @intCast(ky0);
+                    const row0 = iy * 256 + ix;
+                    var lit: u32 = 0;
+                    if (pd <= @as(f32, @bitCast(gen_sh_words[row0]))) lit += 1;
+                    if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 1]))) lit += 1;
+                    if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 256]))) lit += 1;
+                    if (pd <= @as(f32, @bitCast(gen_sh_words[row0 + 257]))) lit += 1;
+                    bv[l2] = @as(f32, @floatFromInt(lit)) / 4.0;
+                } else if (!(uu >= 0.0) or !(uu < 256.0) or !(vv >= 0.0) or !(vv < 256.0)) {
+                    bv[l2] = 1.0;
+                } else {
+                    const hit = bt[l2];
+                    bv[l2] = localKernelShadowVis(cam[0] + dxs[l2] * hit, cam[1] + dys[l2] * hit, cam[2] + dzs[l2] * hit);
+                }
             }
         }
     } else {
@@ -3747,6 +3892,54 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     var hit_b: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
     var hit_dist: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
     var has_hit: [gen.MQ_LANES]bool = .{false} ** gen.MQ_LANES;
+    // Fast path: a whole group of pure sky with no bloom in its tile has one
+    // colour for all lanes. Tone map it once (RGB packed in one vector) and
+    // store it eight times instead of running the lane loop and tone block.
+    var sky_only = bench_skip_shade == -1 and !dbg;
+    const lane_xhi: f32 = @floatFromInt(@min(x0 + @as(u32, gen.MQ_LANES - 1), w - 1));
+    const yf: f32 = @floatFromInt(y);
+    if (sky_only and bcnt != 0) {
+        const xlo_f: f32 = @floatFromInt(x0);
+        var qj: usize = 0;
+        while (qj < bcnt) : (qj += 1) {
+            const q: usize = if (btile_off) qj else btile_ids[bbase + qj];
+            const bx = bsx[q];
+            if (bx < 0) continue;
+            const by = bsy[q];
+            // conservative: outside this expanded box no lane can be within
+            // 5 pixels, so this bloom point contributes zero to the group.
+            if (bx >= xlo_f - 5.0 and bx <= lane_xhi + 5.0 and by >= yf - 5.0 and by <= yf + 5.0) {
+                sky_only = false;
+                break;
+            }
+        }
+    }
+    if (sky_only) {
+        l2 = 0;
+        while (l2 < gen.MQ_LANES) : (l2 += 1) {
+            if (x0 + @as(u32, @intCast(l2)) >= w) break;
+            if (bid[l2] != 0xFFFFFFFF) {
+                sky_only = false;
+                break;
+            }
+        }
+    }
+    if (sky_only) {
+        const skyv: Vec4f = .{ SKY[0] * skyk, SKY[1] * skyk, SKY[2] * skyk, 0.0 };
+        const sb = transferVec4(acesVec4(skyv));
+        l2 = 0;
+        while (l2 < gen.MQ_LANES) : (l2 += 1) {
+            const x = x0 + @as(u32, @intCast(l2));
+            if (x >= w) break;
+            const o = (@as(usize, y) * w + x) * 4;
+            out[o + 0] = sb[0];
+            out[o + 1] = sb[1];
+            out[o + 2] = sb[2];
+            out[o + 3] = 255;
+        }
+        stageAdd(ctx, B_SHADE, t_s);
+        return;
+    }
     l2 = 0;
     while (l2 < gen.MQ_LANES) : (l2 += 1) {
         const x = x0 + @as(u32, @intCast(l2));
@@ -3838,18 +4031,14 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                         const xlod = @max(bt[l2] * 0.06, 1.0);
                         if (xlod < 128.0) {
                             const bits: u32 = @bitCast(xlod);
-                            const mant = bits & 0x7FFFFF;
-                            if (mant >= 1024 and mant <= 0x7FFFFF - 1024) {
-                                level = (bits >> 23) - 127;
-                            } else {
-                                const lod = @log2(xlod);
-                                level = @intFromFloat(@min(@max(lod, 0.0), 7.0));
-                            }
+                            // floor(log2(x)) is the unbiased exponent for
+                            // every positive normal float in [1, 128).
+                            level = (bits >> 23) - 127;
                         } else {
                             level = 7;
                         }
                     }
-                    const smp = texatlas.sampleBilinearRepeat(@intCast(tile_sel), uq, vq, level);
+                    const smp = texatlas.sampleBilinearRepeatFastRGB(@intCast(tile_sel), uq, vq, level);
                     alb = .{
                         albTab(@truncate(smp >> 24)),
                         albTab(@truncate(smp >> 16)),
@@ -3972,6 +4161,8 @@ var pool_epoch = std.atomic.Value(u32).init(0);
 var pool_done = std.atomic.Value(u32).init(0);
 var pool_fn: ?PoolJob = null;
 var pool_ctx: ?*anyopaque = null;
+var pool_job_n: u32 = 0;
+var pool_active: u32 = 0;
 
 inline fn poolFutexWait(addr: *std.atomic.Value(u32), expected: u32) void {
     const linux = std.os.linux;
@@ -3996,22 +4187,16 @@ fn poolWorker(idx: u32) void {
         seen = cur;
         const fnp = pool_fn.?;
         const ctx = pool_ctx;
-        const ntot = pool_n;
+        const ntot = pool_job_n;
         fnp(ctx, idx, ntot);
         const prev = pool_done.fetchAdd(1, .acq_rel);
-        if (prev + 1 == pool_n - 1) poolFutexWakeAll(&pool_done);
+        if (prev + 1 == pool_active) poolFutexWakeAll(&pool_done);
     }
 }
 
-fn poolRun(ctx: ?*anyopaque, fnp: PoolJob, want: u32) u32 {
-    if (comptime is_wasm) {
-        fnp(ctx, 0, 1);
-        return 1;
-    }
-    if (want <= 1) {
-        fnp(ctx, 0, 1);
-        return 1;
-    }
+fn poolEnsure(want: u32) u32 {
+    if (comptime is_wasm) return 1;
+    if (want <= 1) return 1;
     if (!pool_inited) {
         pool_inited = true;
         var spawned: u32 = 0;
@@ -4024,13 +4209,27 @@ fn poolRun(ctx: ?*anyopaque, fnp: PoolJob, want: u32) u32 {
         }
         pool_n = spawned + 1;
     }
-    if (pool_n != want) {
+    return pool_n;
+}
+
+fn poolRun(ctx: ?*anyopaque, fnp: PoolJob, want: u32) u32 {
+    if (comptime is_wasm) {
+        fnp(ctx, 0, 1);
+        return 1;
+    }
+    if (want <= 1) {
+        fnp(ctx, 0, 1);
+        return 1;
+    }
+    if (poolEnsure(want) != want) {
         fnp(ctx, 0, 1);
         return 1;
     }
     pool_done.store(0, .release);
     pool_fn = fnp;
     pool_ctx = ctx;
+    pool_job_n = want;
+    pool_active = want - 1;
     _ = pool_epoch.fetchAdd(1, .acq_rel);
     poolFutexWakeAll(&pool_epoch);
     fnp(ctx, 0, want);
@@ -4041,6 +4240,31 @@ fn poolRun(ctx: ?*anyopaque, fnp: PoolJob, want: u32) u32 {
         poolFutexWait(&pool_done, d);
     }
     return want;
+}
+
+/// Start a pool job on the spawned workers only, leaving the main thread free
+/// to do other work until poolWaitWorkers().
+fn poolStartWorkers(fnp: PoolJob, ctx: ?*anyopaque) u32 {
+    if (comptime is_wasm) return 0;
+    const pn = poolEnsure(renderThreadCount());
+    if (pn < 2) return 0;
+    pool_done.store(0, .release);
+    pool_fn = fnp;
+    pool_ctx = ctx;
+    pool_job_n = pn - 1;
+    pool_active = pn - 1;
+    _ = pool_epoch.fetchAdd(1, .acq_rel);
+    poolFutexWakeAll(&pool_epoch);
+    return pn - 1;
+}
+
+fn poolWaitWorkers() void {
+    const target = pool_active;
+    while (true) {
+        const d = pool_done.load(.acquire);
+        if (d >= target) break;
+        poolFutexWait(&pool_done, d);
+    }
 }
 
 const RenderQueue = struct {
@@ -4177,6 +4401,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
         s3_seen = true;
         const alpha = @as(f32, @floatFromInt(softshadow.cart_radius_raw)) / 256.0;
         sh_rt = @min(@max(alpha * 40.0, 0.75), 12.0);
+        shadowUpdateOffsets();
         sh_cam = cam_pos;
         all_casters = all_casters or softshadow.allCastersActive();
         if (!s3_no_shadows and !s3_sab_shadow) shadows = true;
@@ -4201,23 +4426,24 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                 const code_x: i16 = @bitCast(@as(u16, @intCast(@as(u32, @bitCast(r.p3)) & 0xFFFF)));
                 const code_y: i16 = @bitCast(@as(u16, @intCast((@as(u32, @bitCast(r.p3)) >> 16) & 0xFFFF)));
                 row_box_nrm[ri_n] = gen.mqOctaDecode(code_x, code_y);
+                const lx = r.cx - cam_pos[0];
+                const ly = r.cy - cam_pos[1];
+                const lz = r.cz - cam_pos[2];
+                const d2 = lx * lx + ly * ly + lz * lz;
+                if (!(d2 > 0.0) or r.r * r.r >= d2) {
+                    row_cone_early[ri_n] = true;
+                } else {
+                    row_cone_early[ri_n] = false;
+                    const inv_d = localFastRsqrt1(d2);
+                    row_cone_lx[ri_n] = lx;
+                    row_cone_ly[ri_n] = ly;
+                    row_cone_lz[ri_n] = lz;
+                    row_cone_invd[ri_n] = inv_d;
+                    row_cone_cost[ri_n] = 1.0 - r.r * inv_d;
+                }
             }
         }
     }
-    if (shadows) {
-        const t_sh = bclock();
-        if (comptime is_wasm) {
-            buildShadowMap(nr);
-            buildKernelShadow(nr);
-        } else if (renderThreadCount() > 1) {
-            buildShadowsPar(nr);
-        } else {
-            buildShadowMap(nr);
-            buildKernelShadow(nr);
-        }
-        bstage(B_SHADOW, t_sh);
-    }
-
     const inst = dl.meshRawPtr();
     const mi = inst[0];
     const cam = [3]f32{ q88(mi.camx), q88(mi.camy), q88(mi.camz) };
@@ -4232,6 +4458,29 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     const aspect = @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(w));
     const tan_hw: f32 = 1.0;
     const tan_hh: f32 = tan_hw * aspect;
+
+    var sh_t0: u64 = 0;
+    var shadow_async: u32 = 0;
+    var shadow_map_ok = false;
+    if (shadows) {
+        sh_t0 = bclock();
+        if (comptime is_wasm) {
+            buildShadowMap(nr);
+            buildKernelShadow(nr);
+            bstage(B_SHADOW, sh_t0);
+        } else if (renderThreadCount() > 1) {
+            shadow_map_ok = prepareShadowsPar(nr);
+            shadow_async = poolStartWorkers(shadowWorkersJob, null);
+            if (shadow_async == 0) {
+                buildShadowsPar(nr);
+                bstage(B_SHADOW, sh_t0);
+            }
+        } else {
+            buildShadowMap(nr);
+            buildKernelShadow(nr);
+            bstage(B_SHADOW, sh_t0);
+        }
+    }
 
     // the bloom points in screen space, once per frame
     var bsx: [MAX_BLOOM]f32 = undefined;
@@ -4282,6 +4531,13 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     const r9_t2: u64 = if (bench_on) eng.nowNs() else 0;
     buildGroupBuckets(nr, ngx, h);
     if (bench_on) r9_ns[2] +%= eng.nowNs() -| r9_t2;
+    if (comptime !is_wasm) {
+        if (shadow_async != 0) {
+            poolWaitWorkers();
+            finishShadowsPar(shadow_map_ok, shadow_async);
+            bstage(B_SHADOW, sh_t0);
+        }
+    }
     const r9_tl: u64 = if (bench_on) eng.nowNs() else 0;
     renderPixels(cam, fwd, right, up, tan_hw, tan_hh, w, h, ngx, out, bsx[0..MAX_BLOOM], bsy[0..MAX_BLOOM]);
     if (bench_on) r9_ns[4] +%= eng.nowNs() -| r9_tl;

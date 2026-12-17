@@ -56,6 +56,7 @@ var bind_filter: [MAX_ARRAYS]u8 = [_]u8{0} ** MAX_ARRAYS;
 var bind_persp: [MAX_ARRAYS]bool = [_]bool{false} ** MAX_ARRAYS;
 var ready: bool = false;
 var atlas_ptr: ?[*]u8 = null;
+var level_base_tab: [MAX_TILES * LEVELS]u32 = [_]u32{0} ** (MAX_TILES * LEVELS);
 
 fn slabMode() bool {
     return builtin.target.cpu.arch.isWasm();
@@ -92,6 +93,13 @@ pub fn ensure() void {
     }
     atlas_ptr = if (slabMode()) null else (out_arena.ptr(.atlas, 0) catch null);
     initChecker();
+    var tt: u32 = 0;
+    while (tt < MAX_TILES) : (tt += 1) {
+        var ll: u32 = 0;
+        while (ll < LEVELS) : (ll += 1) {
+            level_base_tab[tt * LEVELS + ll] = levelOffset(tt, ll);
+        }
+    }
     ready = true;
 }
 
@@ -364,24 +372,63 @@ pub fn sampleBilinear(tile: u32, u_q: i64, v_q: i64, repeat: bool, level_in: u32
 /// Fast path for repeat sampling on the native atlas: same coordinate rule
 /// and same integer blend as sampleBilinear(tile, u_q, v_q, true, level),
 /// with 32-bit math and one atlas pointer instead of four optional reads.
-inline fn blendRepeat4(p00: u32, p10: u32, p01: u32, p11: u32, fx: u32, fy: u32, w0: u32) u32 {
-    var out: u32 = 0;
-    inline for ([4]u5{ 24, 16, 8, 0 }) |shift| {
-        const c00: u32 = (p00 >> shift) & 0xFF;
-        const c10: u32 = (p10 >> shift) & 0xFF;
-        const c01: u32 = (p01 >> shift) & 0xFF;
-        const c11: u32 = (p11 >> shift) & 0xFF;
-        const top: u32 = (c00 * w0 + c10 * fx + 32768) >> 16;
-        const bot: u32 = (c01 * w0 + c11 * fx + 32768) >> 16;
-        const val: u32 = (top * (65536 - fy) + bot * fy + 32768) >> 16;
-        out = (out << 8) | @min(val, 255);
-    }
-    return out;
+// The atlas is stored R,G,B,A in memory; a little-endian u32 load has R in
+// its low byte. The weights are multiples of 256, so dividing them out makes
+// the whole blend fit in u16 lanes: c*w sums to at most 255*256 = 65280,
+// plus 128 is still below 65536. Blend raw words with 4-lane u16 math and
+// swap once on the result instead of swapping all four inputs.
+const V4u16 = @Vector(4, u16);
+inline fn rawBytes4(p: u32) V4u16 {
+    return .{ @truncate(p & 0xFF), @truncate((p >> 8) & 0xFF), @truncate((p >> 16) & 0xFF), @truncate(p >> 24) };
+}
+inline fn blendRawVec(p00: u32, p10: u32, p01: u32, p11: u32, fx: u32, fy: u32, w0: u32, comptime with_alpha: bool) u32 {
+    const w8: u16 = @intCast(w0 >> 8);
+    const fx8: u16 = @intCast(fx >> 8);
+    const fy8: u16 = @intCast(fy >> 8);
+    const v00 = rawBytes4(p00);
+    const v10 = rawBytes4(p10);
+    const v01 = rawBytes4(p01);
+    const v11 = rawBytes4(p11);
+    const sh8: @Vector(4, u4) = @splat(8);
+    const top = (v00 * @as(V4u16, @splat(w8)) + v10 * @as(V4u16, @splat(fx8)) + @as(V4u16, @splat(128))) >> sh8;
+    const bot = (v01 * @as(V4u16, @splat(w8)) + v11 * @as(V4u16, @splat(fx8)) + @as(V4u16, @splat(128))) >> sh8;
+    const wy: u16 = 256 - fy8;
+    const val = (top * @as(V4u16, @splat(wy)) + bot * @as(V4u16, @splat(fy8)) + @as(V4u16, @splat(128))) >> sh8;
+    const r: u32 = val[0];
+    const g: u32 = val[1];
+    const b: u32 = val[2];
+    const a: u32 = if (with_alpha) val[3] else 0;
+    return @byteSwap(r | (g << 8) | (b << 16) | (a << 24));
+}
+
+inline fn blendRepeat4Raw(p00: u32, p10: u32, p01: u32, p11: u32, fx: u32, fy: u32, w0: u32) u32 {
+    return blendRawVec(p00, p10, p01, p11, fx, fy, w0, true);
+}
+
+inline fn blendRepeat3Raw(p00: u32, p10: u32, p01: u32, p11: u32, fx: u32, fy: u32, w0: u32) u32 {
+    return blendRawVec(p00, p10, p01, p11, fx, fy, w0, false);
 }
 
 pub inline fn sampleBilinearRepeat(tile: u32, u_q: i64, v_q: i64, level_in: u32) u32 {
-    if (!ready) ensure();
-    if (tile >= MAX_TILES) return 0xFF0000FF;
+    return sampleBilinearRepeatImpl(tile, u_q, v_q, level_in, true, false);
+}
+
+/// Colour-only repeat sample: the shade path reads no alpha, so the low byte
+/// is zero and the alpha blend is skipped.
+pub inline fn sampleBilinearRepeatRGB(tile: u32, u_q: i64, v_q: i64, level_in: u32) u32 {
+    return sampleBilinearRepeatImpl(tile, u_q, v_q, level_in, false, false);
+}
+
+/// The caller has already ensured the atlas and checked tile < 8.
+pub inline fn sampleBilinearRepeatFastRGB(tile: u32, u_q: i64, v_q: i64, level_in: u32) u32 {
+    return sampleBilinearRepeatImpl(tile, u_q, v_q, level_in, false, true);
+}
+
+inline fn sampleBilinearRepeatImpl(tile: u32, u_q: i64, v_q: i64, level_in: u32, comptime with_alpha: bool, comptime fast: bool) u32 {
+    if (!fast) {
+        if (!ready) ensure();
+        if (tile >= MAX_TILES) return 0xFF0000FF;
+    }
     if (atlas_ptr == null) return sampleBilinear(tile, u_q, v_q, true, level_in);
     const p = atlas_ptr.?;
     const level: u32 = @min(level_in, LEVELS - 1);
@@ -399,18 +446,19 @@ pub inline fn sampleBilinearRepeat(tile: u32, u_q: i64, v_q: i64, level_in: u32)
     const fx: u32 = (up & 255) << 8;
     const fy: u32 = (vp & 255) << 8;
     const w0: u32 = 65536 - fx;
-    const base: u32 = LEVEL_BASE[level] + (tile << @intCast(16 - 2 * level));
+    const base: u32 = level_base_tab[tile * LEVELS + level];
     const y0s: u32 = y0 << sh;
     const y1s: u32 = y1 << sh;
     const o00: u32 = base + ((y0s + x0) << 2);
     const o10: u32 = base + ((y0s + x1) << 2);
     const o01: u32 = base + ((y1s + x0) << 2);
     const o11: u32 = base + ((y1s + x1) << 2);
-    const p00: u32 = @byteSwap(@as(*align(1) const u32, @ptrCast(p + o00)).*);
-    const p10: u32 = @byteSwap(@as(*align(1) const u32, @ptrCast(p + o10)).*);
-    const p01: u32 = @byteSwap(@as(*align(1) const u32, @ptrCast(p + o01)).*);
-    const p11: u32 = @byteSwap(@as(*align(1) const u32, @ptrCast(p + o11)).*);
-    return blendRepeat4(p00, p10, p01, p11, fx, fy, w0);
+    const p00: u32 = @as(*align(1) const u32, @ptrCast(p + o00)).*;
+    const p10: u32 = @as(*align(1) const u32, @ptrCast(p + o10)).*;
+    const p01: u32 = @as(*align(1) const u32, @ptrCast(p + o01)).*;
+    const p11: u32 = @as(*align(1) const u32, @ptrCast(p + o11)).*;
+    if (with_alpha) return blendRepeat4Raw(p00, p10, p01, p11, fx, fy, w0);
+    return blendRepeat3Raw(p00, p10, p01, p11, fx, fy, w0);
 }
 
 pub const BilinearView = struct {

@@ -6556,3 +6556,39 @@ including all sabotage teeth.
 - Next: remaining shade 3.99 ms wall / 11.41 ms single; target direct/GGX
   on a branch-light path, sequential shadow build for wasm/single and
   fixed bucket/shadow setup overlap.
+
+
+## 2026-12-17 — Sanad part 2, slice 5: texture, soft shadow, sky fast path
+
+- Baseline binary = slice 4 commit `95317fe`. Changes: exact texture
+  raw-word vector blend with RGB-only repeat sample, unchecked fast leaf and
+  exponent-only ground LOD/base table; `shadowVisS3` precomputed tap offsets
+  plus vector interior/border coordinates; kernel shadow batch vector
+  coordinates and interior truncation without floor; blob SoA per-entry
+  arrays and packed generation/head cell stamp; per-row cone precompute and
+  lazy `cone_inv_r`; sky-only group fast path (one vector RGB tone-map,
+  conservative bloom-reach reject); literal group array init; shadow worker
+  overlap with fixed setup and loop hoists; wasm build guard for pool wait.
+- Rejected: direct/GGX branch-light path (skip-6 cost inside noise; earlier
+  4-lane direct/GGX regressed single-thread 10.47 -> 11.34 ms); sequential
+  shadow combine-pass rewrite (stage 0.3151 -> 0.3193 single, within spread);
+  extra bucket/shadow overlap (stage span grew to 0.3609 multi, no separate
+  total win).
+- Final paired A/B (12 multi pairs, 8 single pairs, alternating order, 60
+  frames, seed 7): multi total 8.5045 (2.5072 spread) -> 7.8420 (2.0006),
+  move -0.6625, pair delta -0.0557; kernel 2.0041 -> 1.9387, shade
+  3.3766 -> 3.1400, shadow 0.2335 -> 0.3609. Single total 25.3931 (3.9324)
+  -> 25.4038 (6.5620), pair delta -0.0807; shade 10.4259 -> 10.3204,
+  kernel 7.1223 -> 7.0238, shadow 0.3151 -> 0.3193. Direct step A/B for the
+  sky fast path: single total 26.047 -> 24.503, shade 10.430 -> 9.843.
+  The final total move is below slice 4's 0.8360 ms quiet spread: marginal.
+- Proof: no-audio hashes seed7 `0xE7F857E50E12E8EC`, seed8
+  `0xF714938A9222249C`; PPM frame59 identical seed7/8; corrupt PPM diffs
+  frames 0/30/59: shading 1920/2138/25322, blob 74/729/15276, shadow
+  58519/58087/62010, ident 72467/72937/51178, bucket 2475/2473/2419,
+  bloom 122/123/0. Gates: build_engine, cargo 578 pass/2 ignored, state
+  90/90+9/9, fp, render strict, S3, regen all PASS.
+- Next: multi total is now bounded by fixed setup and per-group setup
+  (group setup ~3.45 ms single / 1.27 ms aggregate); target the serial
+  row/bucket setup and group ray setup next, or revert marginal slice 5
+  pieces if a quiet paired run says they do not pay.
