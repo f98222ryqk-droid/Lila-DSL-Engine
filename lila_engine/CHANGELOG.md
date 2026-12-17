@@ -6,6 +6,16 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 27): fast mip-7 (1x1) texture shortcut in
+  the bilinear repeat sampler, const sun direction table, `shadeHit`
+  shadow flag argument, zero-global blob grid fast path, and tighter
+  conservative blob ellipse/footprint margin (1.0001, still safe
+  against f32 rounding). Final built wasm measured 14.443 -> 14.269 ms
+  in separate processes over 41 pairs (pair-delta -0.228, 30/41
+  faster); native quiet recheck also faster (single pair-delta -0.335,
+  multi -0.785, 11/13 each). Per-channel and two-entry tone cache
+  variants stayed neutral and were dropped. FNV and rows unchanged;
+  state hashes, all gates and PPM proofs green.
 - Performance (part 2 slice 26): per-frame shadow row cache shared by
   the shadow map, parallel prep and native shadow pool job; removed
   duplicate row-radius/light-space work and the redundant shadow

@@ -434,6 +434,13 @@ inline fn sampleBilinearRepeatImpl(tile: u32, u_q: i64, v_q: i64, level_in: u32,
     if (atlas_ptr == null) return sampleBilinear(tile, u_q, v_q, true, level_in);
     const p = atlas_ptr.?;
     const level: u32 = @min(level_in, LEVELS - 1);
+    if (fast and level == 7) {
+        // dim = 1: all four texels are the same word, and the integer blend
+        // returns that word's RGB in the high three bytes (alpha zero).
+        const base7: u32 = level_base_tab[tile * LEVELS + 7];
+        const p0: u32 = @as(*align(1) const u32, @ptrCast(p + base7)).*;
+        return @byteSwap(p0 & 0x00FFFFFF);
+    }
     const uu: u32 = @intCast(@as(u64, @bitCast(u_q)) & 255);
     const vv: u32 = @intCast(@as(u64, @bitCast(v_q)) & 255);
     // dim = 128 >> level is a power of two: the texel coordinates and the

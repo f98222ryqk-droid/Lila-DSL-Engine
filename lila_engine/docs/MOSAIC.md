@@ -1497,3 +1497,34 @@ Native paired recheck (13 pairs, 60 frames): single total 22.9776 ->
 22.6343 (pair-delta -0.1908, 7/13); multi 7.5173 -> 7.7536 (pair-delta
 +0.2042, 5/13), both neutral. PPM frames 0/30/59 and all six corrupt
 proof PPMs match slice 25; all gates green.
+
+## Part 2 slice 27 — mip-7 texture, blob fast path, shading flags (2026-12-17)
+
+Exact cuts in texture sampling, shading and the ground blob. The fast
+bilinear repeat sampler returns the single word's RGB directly when the
+mip level is 7 (1x1, all four texels identical), skipping coordinate
+math, four loads and the integer blend while producing the same bytes.
+`sun_dir_cache` is const, `shadeHit` receives the group-local shadow
+flag, the ground blob has a fast path for no global bodies, and the
+conservative ellipse/footprint margin tightens from 1.001 to 1.0001
+(still safe with f32 rounding).
+
+Tone-cache trials stayed neutral: per-channel intervals process pair-delta
++0.053 (9/21); combined fast plus per-channel +0.072 (8/21); local state
+hoist +0.103 in-process; two-entry RGB cache +0.056 (10/21). Other
+rejected: forward-depth sort +0.273; general winner hoist +1.671;
+corrupt flag param +0.120; trace check reorder neutral; limit-mode trace
+split +0.097 vs cB; packed blob node +0.048; row tmin skip -0.022;
+compact shadow caster list +0.103; row k0/1/2 hoist -0.117; box-surface
+sort key -0.096. Profiling with fixed tone cost: shadeHit 2.68 ms (blob
+1.14), soft shadow 1.49 ms, box post-shadow 0.27 ms, texture about zero.
+
+Paired wasm A/B final built (512x384 frame 59): separate-process p10 41
+pairs 14.443 ms (p10-p90 14.101-15.224) -> 14.269 ms (13.889-15.127),
+move -0.173 ms, pair-delta -0.228, 30/41 faster. FNV
+`0AF8F6D5832CCADD` and rows 863 match; state hashes 90/90 + 9/9 pass.
+Native paired recheck (13 pairs, 60 frames, quiet load 0.38): single
+total 20.0521 -> 19.5953 (move -0.4568, pair-delta -0.3353, 11/13
+faster); multi 7.9414 -> 7.1402 (move -0.8012, pair-delta -0.7853,
+11/13 faster); an earlier loaded run was neutral in spread. PPM frames
+0/30/59 and all six corrupt proof PPMs match slice 26; all gates green.

@@ -1142,7 +1142,7 @@ const Body = struct { cx: f32, cz: f32, rx: f32, rz: f32, y: f32 };
 /// The unit sun. It was computed INSIDE shadeHit, so every hit pixel paid one
 /// sqrt and three divides for a value that never changes. The same f32 ops run
 /// once here, so every caller gets exactly the bits it used to get.
-var sun_dir_cache: [3]f32 = .{
+const sun_dir_cache: [3]f32 = .{
     @bitCast(@as(u32, 0x3ed59d90)),
     @bitCast(@as(u32, 0xbf0240db)),
     @bitCast(@as(u32, 0x3f40c663)),
@@ -2146,6 +2146,7 @@ inline fn shadeHit(
     /// casts the ray, so its answer paints; the CPU PCF stays only for callers
     /// with no kernel word (1.0 = lit).
     vis_in: f32,
+    sh_on: bool,
     blob_bench: ?*BlobBench,
 ) [3]f32 {
     @setFloatMode(.strict);
@@ -2154,7 +2155,7 @@ inline fn shadeHit(
     // Q18: the sun's direct term wears the visibility (default 1 = off). The
     // hit is p = view * dist in the plane's camera-relative world space, the
     // same point the ground blob uses.
-    const vis: f32 = if (shadows) vis_in else 1.0;
+    const vis: f32 = if (sh_on) vis_in else 1.0;
     const litk = 0.34 + 0.66 * ndl * vis;
     var r = alb[0] * litk;
     var g = alb[1] * litk;
@@ -2167,6 +2168,44 @@ inline fn shadeHit(
         // instead of twice a body
         const px = view[0] * dist;
         const pz = view[2] * dist;
+        var tested: u32 = 0;
+        if (blob_ok and blob_nglob == 0) {
+            const gxf = px - blob_ox;
+            const gzf = pz - blob_oz;
+            const ng: f32 = @floatFromInt(BLOB_N);
+            var node0: u32 = BLOB_EMPTY;
+            if (gxf >= 0.0 and gzf >= 0.0 and gxf < ng and gzf < ng) {
+                const cell: usize = @as(usize, @intFromFloat(gzf)) * BLOB_N + @as(usize, @intFromFloat(gxf));
+                const packed_cell = blob_cell_packed[cell];
+                if ((packed_cell >> 16) == cur_blob_gen) node0 = @intCast(packed_cell & 0xFFFF);
+            }
+            while (node0 != BLOB_EMPTY) {
+                const pk = blink_pack[node0];
+                const next: u16 = @intCast(pk >> 16);
+                const be = &blob_ent[node0];
+                tested += 1;
+                const ex = px - be.cx;
+                const ez = pz - be.cz;
+                if (@abs(ex) > be.arxx or @abs(ez) > be.arzz) {
+                    node0 = next;
+                    continue;
+                }
+                const adx = @abs(ex) * be.irxx;
+                const adz = @abs(ez) * be.irzz;
+                if (adx * adx + adz * adz > 1.0001) {
+                    node0 = next;
+                    continue;
+                }
+                const dx = ex / be.rxx;
+                const dz = ez / be.rzz;
+                const d2 = dx * dx + dz * dz;
+                if (d2 < 1.0) {
+                    const f = 1.0 - d2;
+                    sh *= 1.0 - 0.62 * f * f;
+                }
+                node0 = next;
+            }
+        } else {
         // R7: which bodies can reach this point. Without a grid (a probe, the
         // gate's shade tests) every body is a candidate, as before.
         var full = true;
@@ -2195,7 +2234,6 @@ inline fn shadeHit(
                 gend = blob_nglob;
             }
         }
-        var tested: u32 = 0;
         if (skip_all) {
             // no body's support contains this point: sh stays 1.0
         } else if (full) {
@@ -2232,7 +2270,7 @@ inline fn shadeHit(
                 // exact d2 test and the same float operations.
                 const adx = @abs(ex) * be.irxx;
                 const adz = @abs(ez) * be.irzz;
-                if (adx * adx + adz * adz > 1.001) {
+                if (adx * adx + adz * adz > 1.0001) {
                     node = next;
                     continue;
                 }
@@ -2266,7 +2304,7 @@ inline fn shadeHit(
                 // exact d2 test and the same float operations.
                 const adx = @abs(ex) * bb.irxx;
                 const adz = @abs(ez) * bb.irzz;
-                if (adx * adx + adz * adz > 1.001) continue;
+                if (adx * adx + adz * adz > 1.0001) continue;
                 const dx = ex / bb.rxx;
                 const dz = ez / bb.rzz;
                 const d2 = dx * dx + dz * dz;
@@ -2275,6 +2313,7 @@ inline fn shadeHit(
                     sh *= 1.0 - 0.62 * f * f;
                 }
             }
+        }
         }
         if (bench_on) {
             if (blob_bench) |bb| {
@@ -2413,7 +2452,7 @@ pub fn shadeProbe() u32 {
     const ndl: f64 = @max(0.0, lz);
 
     // 1. the flat floor
-    const got = shadeHit(alb, n, view, 40.0, false, 0.0, 1.0, null); // n is +z (up)
+    const got = shadeHit(alb, n, view, 40.0, false, 0.0, 1.0, shadows, null); // n is +z (up)
     var worst: u32 = 0;
     var exp_flat: [3]u8 = undefined;
     var act_flat: [3]u8 = undefined;
@@ -2429,7 +2468,7 @@ pub fn shadeProbe() u32 {
     });
 
     // 2. the shiny panel: the GGX term and the Schlick rim, in f64
-    const got2 = shadeHit(alb, n, view, 12.0, false, 0.42, 1.0, null);
+    const got2 = shadeHit(alb, n, view, 12.0, false, 0.42, 1.0, shadows, null);
     const ndv: f64 = 1.0; // n . -view, clamped
     const a2 = (0.42 * 0.42) * (0.42 * 0.42);
     var hh = [3]f64{ 0.41 / @as(f64, sl), 0.5 / @as(f64, sl), 0.74 / @as(f64, sl) - 1.0 }; // L + view
@@ -2469,9 +2508,9 @@ pub fn shadeProbe() u32 {
     bodies[0] = .{ .cx = 0.0, .cz = -40.0, .rx = 0.6, .rz = 1.4, .y = 0.0 };
     nb = 1;
     const down = [3]f32{ 0.0, 0.0, -1.0 }; // straight down in a Z-up world
-    const near = shadeHit(alb, n, down, 40.0, true, 0.0, 1.0, null);
+    const near = shadeHit(alb, n, down, 40.0, true, 0.0, 1.0, shadows, null);
     bodies[0].cz = 400.0;
-    const far = shadeHit(alb, n, down, 40.0, true, 0.0, 1.0, null);
+    const far = shadeHit(alb, n, down, 40.0, true, 0.0, 1.0, shadows, null);
     nb = saved_nb;
     bodies[0] = saved0;
     const cn = toneByte(near[0]);
@@ -2524,7 +2563,7 @@ fn probeRow(tag: []const u8, rgba: u32, rough: f32) u32 {
     };
     const n = [3]f32{ 0.0, 0.0, 1.0 };
     const view = [3]f32{ 0.0, 0.0, -1.0 };
-    const got = shadeHit(alb, n, view, 40.0, false, rough, 1.0, null);
+    const got = shadeHit(alb, n, view, 40.0, false, rough, 1.0, shadows, null);
     const sl: f64 = @sqrt(0.41 * 0.41 + 0.5 * 0.5 + 0.74 * 0.74);
     const ndl: f64 = @max(0.0, 0.74 / sl);
     var worst: u32 = 0;
@@ -2673,7 +2712,7 @@ fn rampProbe(
             @as(f32, @floatFromInt((r0.rgba >> 8) & 0xFF)) / 255.0,
         };
         const ground = n[2] > 0.7 and t > 3.0;
-        const sh = shadeHit(alb, n, d, t, ground, 0.42, 1.0, null);
+        const sh = shadeHit(alb, n, d, t, ground, 0.42, 1.0, shadows, null);
         var f = (t - 130.0) / (470.0 - 130.0);
         f = @min(@max(f, 0.0), 1.0);
         var br = sh[0] + (SKY[0] - sh[0]) * f;
@@ -3353,7 +3392,7 @@ fn buildBlobGrid(nbodies: usize) void {
             const dzmin: f32 = if (bb.cz < z0f) z0f - bb.cz else if (bb.cz > z1f) bb.cz - z1f else 0.0;
             const adz = @abs(dzmin) * bb.irzz;
             const adz2 = adz * adz;
-            if (adz2 > 1.001) continue;
+            if (adz2 > 1.0001) continue;
             var gx: u32 = rc.x0;
             while (gx <= rc.x1) : (gx += 1) {
                 const x0f: f32 = blob_ox + @as(f32, @floatFromInt(gx)) * BLOB_CELL;
@@ -3362,7 +3401,7 @@ fn buildBlobGrid(nbodies: usize) void {
                 const adx = @abs(dxmin) * bb.irxx;
                 // conservative cell/ellipse reject (same margin as the shade
                 // precheck): a cell this far outside cannot hold a hit
-                if (adx * adx + adz2 > 1.001) continue;
+                if (adx * adx + adz2 > 1.0001) continue;
                 if (entry >= BLOB_MAXENT) return; // too many cells to hold: every pixel walks all
                 const cell = @as(usize, gz) * BLOB_N + gx;
                 const node: u16 = @intCast(entry);
@@ -4346,6 +4385,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         return;
     }
     const s3f = s3_frame;
+    const sh_apply = shadows;
     const shadow_on = shadows and sh_ready;
     const y_f_pix: f32 = @floatFromInt(y);
     l2 = 0;
@@ -4489,7 +4529,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 0 => 0.30, // sphere (coin / light)
                 else => 0.0,
             };
-            const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], vdir, bt[l2], is_ground, shiny, vis_use, &ctx.blob_bench);
+            const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], vdir, bt[l2], is_ground, shiny, vis_use, sh_apply, &ctx.blob_bench);
             if (builtin.cpu.arch.isWasm() and bench_skip_shade == -1) {
                 if (bt[l2] <= 130.0) {
                     br += sh[0];

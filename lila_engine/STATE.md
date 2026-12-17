@@ -2,6 +2,77 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 27 (mip-7 texture, blob fast path, shading flags)
+
+- **Kept: mip-7 texture shortcut, shadow-flag argument, zero-global
+  blob fast path and tighter conservative blob margin.**
+  (1) `sampleBilinearRepeatImpl` has a fast-path shortcut for level 7
+  (the 1x1 mip): all four texels are the same word, so it returns that
+  word's RGB directly without coordinate math, four loads or the
+  three-channel integer blend. The integer blend of one repeated word
+  gives the same bytes, so output is unchanged.
+  (2) `sun_dir_cache` is a `const` table, and `shadeHit` takes the
+  `sh_on` flag from the group-local `sh_apply = shadows` instead of
+  reading the mutable global on every hit.
+  (3) The ground blob has a dedicated fast path for `blob_ok` with
+  `blob_nglob == 0` (no global bodies): it skips the union-box/global
+  bookkeeping and walks the cell list in the same body order.
+  (4) The conservative ellipse precheck margin is tightened from 1.001
+  to 1.0001 in the blob shade loops and the blob grid footprint test.
+  The remaining margin is still far above f32 rounding, so rejected
+  candidates are still outside the exact ellipse and grid entries stay
+  a superset; output is identical.
+  FNV `0AF8F6D5832CCADD`, rows 863.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  Separate-process p10, 41 pairs: old 14.443 ms (p10-p90 14.101-15.224)
+  -> new 14.269 ms (13.889-15.127), move -0.173 ms, pair-delta -0.228,
+  **30/41 faster** (d quartiles -3.084, -0.507, -0.228, +0.007,
+  +2.587 ms). Earlier combined check (no blob fast path/margin) 41 pairs
+  old 14.526 (14.229-15.332) -> 14.314 (14.084-15.084), move -0.212,
+  pair-delta -0.127, 29/41; previous cB run 41 pairs 14.809 -> 14.606,
+  pair-delta -0.214, 30/41.
+- **Native paired recheck (slice 26 runner -> slice 27 runner, 13 pairs,
+  60 frames, quiet load 0.38).** Single total 20.0521 ms (p10-p90
+  19.5477-21.6141) -> 19.5953 (19.2718-20.4796), move -0.4568,
+  pair-delta -0.3353, **11/13 faster** (kernel -0.1589, 11/13; shade
+  -0.2020, 10/13; shadow -0.0076, 9/13). Multi total 7.9414 (7.2607-
+  8.4289) -> 7.1402 (6.6277-7.6383), move -0.8012, pair-delta -0.7853,
+  **11/13 faster** (shade -0.2227, 10/13; kernel -0.1124, 9/13; shadow
+  -0.0352, 8/13). An earlier run at load 0.85-1.08 was neutral in
+  spread (single +0.9250, 6/13; multi -0.2421, 7/13).
+- **Tone-cache experiments (all kept identical FNV).** Per-channel
+  interval cache: process 21 pairs move -0.065, pair-delta +0.053, 9/21
+  (in-process 0.000); combined fast path plus per-channel miss (first
+  had an alpha-byte bug, fixed): process +0.028, pair-delta +0.072, 8/21;
+  group-local cache state hoist: in-process +0.103, 9/21; two-entry RGB
+  cache: process +0.033, pair-delta +0.056, 10/21 (in-process +0.058,
+  4/21). All neutral; forcing cache miss still costs +0.910 in-process.
+- **Other rejected experiments.** Forward-depth sort key +0.273
+  in-process; general winner corrupt/cur hoist +1.671; dead wasm cone
+  guard -0.032; corrupt flag parameter +0.120; trace check reorder
+  process -0.006; limit-mode trace split vs cB +0.097 (12/41); packed
+  blob node struct +0.048; row bounding-sphere tmin skip -0.022 (13/21);
+  compact shadow caster list +0.103; row k0/k1/k2 hoist -0.117 (13/21);
+  btv wasm store removal -0.034; box-surface sort key -0.096 (14/21,
+  in-process +0.130); late mip-7 check process -0.217 (16/21) vs early
+  mip-7; all rejected or folded into the final candidate.
+- **Proof and gates.** cargo 383 + 195 pass (2 ignored), state 90/90 +
+  9/9, fp rules PASS, out_arena PASS, render_gate --strict ALL GREEN,
+  S3 mosaic PASS, regenerate check PASS, wasm_diff ALL GREEN (31
+  checks, 21 carts, 630 samples + movie), wasm_fresh after commit.
+  PPM frames 0, 30, 59 byte-identical to slice 26; corrupt frame-59
+  byte diffs unchanged: shading 67039, blob 42374, shadow 186030, ident
+  153443, bucket 7257, bloom 0. Wasm sha256
+  `993c74ef1b92d6ff03e0c4f7d93f0080999dc264170ff91647549f66212214c7`.
+  Mesh arm source, pins and gate text untouched.
+- **Next.** Web wasm medians are about 14.3 ms per frame in separate
+  processes (p10 about 13.9 ms), down from 14.8 ms. True component costs
+  with the tone cache disabled for profiling: shadeHit 2.68 ms (ground
+  blob 1.14), soft shadow 1.49 ms, box post-shadow query 0.27 ms,
+  texture sample about zero at this balance. Box lane trace is still
+  the largest block; test exact box-lane and soft-shadow cuts, and
+  recheck native single/multi when load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 26 (shadow row cache, near rows, setup cuts)
 
 - **Kept: shadow row cache and build-loop cuts, wasm near-to-far row

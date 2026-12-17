@@ -7233,3 +7233,47 @@ including all sabotage teeth.
 - Next: wasm ~14.8 ms; keep exact box/shading cuts, test a wider or
   per-channel tone cache (cache hit path worth ~0.9 ms), recheck native
   single/multi when quiet.
+
+## 2026-12-17 — Sanad part 2, slice 27: mip-7 texture, blob fast path, shading flags
+
+- Kept: fast level-7 (1x1 mip) path in `sampleBilinearRepeatImpl`
+  (single word RGB, exact same bytes); `sun_dir_cache` const; `shadeHit`
+  receives group-local `sh_on`; blob grid fast path for `blob_ok` and
+  `blob_nglob == 0`; blob conservative ellipse/footprint margin 1.001
+  -> 1.0001 (safe margin above f32 rounding, exact output). FNV
+  `0AF8F6D5832CCADD`, rows 863.
+- Final built wasm: separate-process p10 41 pairs old 14.443 ms
+  (p10-p90 14.101-15.224) -> new 14.269 (13.889-15.127), move -0.173,
+  pair-delta -0.228, 30/41 faster (d quartiles -3.084, -0.507, -0.228,
+  +0.007, +2.587). Earlier combos: cA 41 pairs 14.526 -> 14.314
+  (pair-delta -0.127, 29/41); cB first run 14.809 -> 14.606
+  (pair-delta -0.214, 30/41).
+- Tone cache trials (FNV identical): per-channel intervals process 21
+  move -0.065, pair-delta +0.053, 9/21 (in-process 0.000); combined fast
+  + per-channel (after alpha fix) +0.028/+0.072, 8/21; local state hoist
+  in-process +0.103 9/21; two-entry RGB cache +0.033/+0.056, 10/21
+  (in-process +0.058 4/21). All neutral; forcing miss costs +0.910.
+- Other rejected: forward-depth sort +0.273 in-process; general winner
+  corrupt/cur hoist +1.671; dead wasm cone guard -0.032; corrupt param
+  +0.120; trace check reorder -0.006 process; limit-mode trace split vs
+  cB +0.097 (12/41); packed blob node +0.048; row tmin skip -0.022
+  (13/21); compact shadow caster list +0.103; row k0/1/2 hoist -0.117
+  (13/21); btv store removal -0.034; box-surface sort key -0.096
+  (14/21, in-process +0.130).
+- Native recheck (slice 26 -> slice 27 runner, 13 pairs, 60 frames):
+  quiet load 0.38 single 20.0521 -> 19.5953 (move -0.4568, pair-delta
+  -0.3353, 11/13; kernel -0.1589 11/13, shade -0.2020 10/13); multi
+  7.9414 -> 7.1402 (move -0.8012, pair-delta -0.7853, 11/13; shade
+  -0.2227 10/13, kernel -0.1124 9/13). Earlier load 0.85-1.08 run was
+  neutral (single +0.9250 6/13, multi -0.2421 7/13). Profiling with
+  fixed tone cost: shadeHit 2.68 ms (blob 1.14), soft shadow 1.49 ms,
+  box post-shadow 0.27 ms, texture ~0.
+- Gates: cargo 383 + 195 pass (2 ignored), state 90/90 + 9/9, fp PASS,
+  out_arena PASS, render_gate --strict ALL GREEN, mosaic PASS, regen
+  PASS, wasm_diff ALL GREEN (31 checks, 21 carts, 630 samples + movie),
+  wasm_fresh after commit. PPM base frames 0/30/59 match slice 26;
+  corrupt frame-59 diffs unchanged (shading 67039, blob 42374, shadow
+  186030, ident 153443, bucket 7257, bloom 0). Wasm sha256
+  `993c74ef1b92d6ff03e0c4f7d93f0080999dc264170ff91647549f66212214c7`.
+- Next: wasm ~14.3 ms; box lane trace still largest; test exact box
+  and soft-shadow cuts, recheck native when quiet.
