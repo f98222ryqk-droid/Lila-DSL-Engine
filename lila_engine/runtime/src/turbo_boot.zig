@@ -471,7 +471,7 @@ fn rowRadius(r: gen.MqRow) f32 {
                 if (hx > m and hx < 40.0) m = hx;
             }
         }
-        return @max(m, 0.12);
+        return wmax(m, 0.12);
     }
     if (r.kind == 5 and all_casters and r.r > 0.0) return r.r; // E2: the triangle's own bound
     return 1.1; // a mesh/tri row: its own AABB, clamped to a car body's size
@@ -482,6 +482,37 @@ fn rowRadius(r: gen.MqRow) f32 {
 /// so a wide wall (high cz) casts.
 fn receiverRow(r: gen.MqRow) bool {
     return r.cz < 0.6 and rowRadius(r) > 4.0;
+}
+
+// Per-frame shadow inputs: each row's radius, light-space coordinates and the
+// 90-unit camera test. The light basis is fixed for the frame, so every pass
+// and every worker reads the same values instead of repeating the dots and
+// the radius sqrt/divides.
+var row_rad_cache: [MAX_ROWS]f32 = undefined;
+var row_su_cache: [MAX_ROWS]f32 = undefined;
+var row_sv_cache: [MAX_ROWS]f32 = undefined;
+var row_sd_cache: [MAX_ROWS]f32 = undefined;
+var row_in90_cache: [MAX_ROWS]bool = undefined;
+fn fillShadowCache(nr: u32) void {
+    @setFloatMode(.strict);
+    const l = shNorm([3]f32{ SUN[0], SUN[1], SUN[2] });
+    sh_axis = .{ -l[0], -l[1], -l[2] };
+    const helper: [3]f32 = if (@abs(sh_axis[1]) < 0.9) .{ 0, 1, 0 } else .{ 1, 0, 0 };
+    sh_u = shNorm(shCross(helper, sh_axis));
+    sh_v = shCross(sh_axis, sh_u);
+    var ri: u32 = 0;
+    while (ri < nr) : (ri += 1) {
+        const r = rows[ri];
+        const cc = [3]f32{ r.cx, r.cy, r.cz };
+        row_rad_cache[ri] = rowRadius(r);
+        row_su_cache[ri] = shDot(cc, sh_u);
+        row_sv_cache[ri] = shDot(cc, sh_v);
+        row_sd_cache[ri] = shDot(cc, sh_axis);
+        if (s3_frame) {
+            const ddx = r.cx - sh_cam[0]; const ddy = r.cy - sh_cam[1]; const ddz = r.cz - sh_cam[2];
+            row_in90_cache[ri] = !(ddx * ddx + ddy * ddy + ddz * ddz > 90.0 * 90.0);
+        } else row_in90_cache[ri] = true;
+    }
 }
 
 /// Fit a light-space ortho frustum to the frame's casters and rasterize each
@@ -514,35 +545,47 @@ fn buildKernelShadow(nr: u32) void {
     const min_u: f32 = shDot(sh_cam, sh_u) - half;
     const min_v: f32 = shDot(sh_cam, sh_v) - half;
     const scale: f32 = 255.0 / (half * 2.0);
+    var kwu: [256]f32 = undefined;
+    var kwv: [256]f32 = undefined;
+    {
+        var ti: u32 = 0;
+        while (ti < 256) : (ti += 1) {
+            const tf: f32 = @floatFromInt(ti);
+            kwu[ti] = min_u + (tf + 0.5) / scale;
+            kwv[ti] = min_v + (tf + 0.5) / scale;
+        }
+    }
     var ri: u32 = 0;
     while (ri < nr) : (ri += 1) {
         const r = rows[ri];
         if (r.kind == 4 or r.kind == 6) continue;
-        const rad = rowRadius(r);
+        const rad = row_rad_cache[ri];
         if (all_casters) {
-            if (receiverRow(r)) continue;
+            if (r.cz < 0.6 and rad > 4.0) continue;
         } else if (rad > 4.0) continue;
-        const cc = [3]f32{ r.cx, r.cy, r.cz };
-        const cu = shDot(cc, sh_u);
-        const cv = shDot(cc, sh_v);
-        const cd = shDot(cc, sh_axis) - rad * 0.5;
+        const cu = row_su_cache[ri];
+        const cv = row_sv_cache[ri];
+        const cd = row_sd_cache[ri] - rad * 0.5;
         const x0: i32 = @intFromFloat(@floor((cu - rad - min_u) * scale));
         const x1: i32 = @intFromFloat(@ceil((cu + rad - min_u) * scale));
         const y0: i32 = @intFromFloat(@floor((cv - rad - min_v) * scale));
         const y1: i32 = @intFromFloat(@ceil((cv + rad - min_v) * scale));
         const rad2 = rad * rad;
-        var y: i32 = y0;
-        while (y <= y1) : (y += 1) {
-            if (y < 0 or y >= 256) continue;
-            const wv = min_v + (@as(f32, @floatFromInt(y)) + 0.5) / scale;
-            var x: i32 = x0;
-            while (x <= x1) : (x += 1) {
-                if (x < 0 or x >= 256) continue;
-                const wu = min_u + (@as(f32, @floatFromInt(x)) + 0.5) / scale;
-                const du = wu - cu;
-                const dv = wv - cv;
-                if (du * du + dv * dv > rad2) continue;
-                const idx: usize = @as(usize, @intCast(y)) * 256 + @as(usize, @intCast(x));
+        const ys: i32 = if (y0 < 0) 0 else y0;
+        const ye: i32 = if (y1 > 255) 255 else y1;
+        const xs: i32 = if (x0 < 0) 0 else x0;
+        const xe: i32 = if (x1 > 255) 255 else x1;
+        var y: i32 = ys;
+        while (y <= ye) : (y += 1) {
+            const wv = kwv[@intCast(y)];
+            const dv = wv - cv;
+            const dv2 = dv * dv;
+            const rowi: usize = @as(usize, @intCast(y)) * 256;
+            var x: i32 = xs;
+            while (x <= xe) : (x += 1) {
+                const du = kwu[@intCast(x)] - cu;
+                if (du * du + dv2 > rad2) continue;
+                const idx: usize = rowi + @as(usize, @intCast(x));
                 const cur: f32 = @bitCast(gen_sh_words[idx]);
                 if (cd < cur) gen_sh_words[idx] = @bitCast(cd);
             }
@@ -639,11 +682,7 @@ fn buildShadowMap(nr: u32) void {
     shadow_texels = 0;
     sh_ready = false;
     if (nr == 0) return;
-    const l = shNorm([3]f32{ SUN[0], SUN[1], SUN[2] });
-    sh_axis = .{ -l[0], -l[1], -l[2] }; // the sun's view direction
-    const helper: [3]f32 = if (@abs(sh_axis[1]) < 0.9) .{ 0, 1, 0 } else .{ 1, 0, 0 };
-    sh_u = shNorm(shCross(helper, sh_axis));
-    sh_v = shCross(sh_axis, sh_u);
+    fillShadowCache(nr);
 
     // 1. the casters' extent in light space
     var min_u: f32 = 1e30;
@@ -654,19 +693,15 @@ fn buildShadowMap(nr: u32) void {
     while (ri < nr) : (ri += 1) {
         const r = rows[ri];
         if (r.kind == 4 or r.kind == 6) continue; // ramp, HUD glyph: no cast
-        const cc = [3]f32{ r.cx, r.cy, r.cz };
-        const rad = rowRadius(r);
-        if (s3_frame) {
-            const ddx = r.cx - sh_cam[0]; const ddy = r.cy - sh_cam[1]; const ddz = r.cz - sh_cam[2];
-            if (ddx * ddx + ddy * ddy + ddz * ddz > 90.0 * 90.0) continue;
-        }
+        if (s3_frame and !row_in90_cache[ri]) continue;
+        const rad = row_rad_cache[ri];
         // a road/grass plane is a RECEIVER, never a caster (it would shadow the
         // whole scene under itself): flat (thin y) and wide is the signature
         if (all_casters) {
-            if (receiverRow(r)) continue;
+            if (r.cz < 0.6 and rad > 4.0) continue;
         } else if (rad > 4.0) continue;
-        const du = shDot(cc, sh_u);
-        const dv = shDot(cc, sh_v);
+        const du = row_su_cache[ri];
+        const dv = row_sv_cache[ri];
         if (du - rad < min_u) min_u = du - rad;
         if (du + rad > max_u) max_u = du + rad;
         if (dv - rad < min_v) min_v = dv - rad;
@@ -674,7 +709,7 @@ fn buildShadowMap(nr: u32) void {
         shadow_casters += 1;
     }
     if (shadow_casters == 0) return;
-    const span = @max(max_u - min_u, max_v - min_v);
+    const span = wmax(max_u - min_u, max_v - min_v);
     if (!(span > 0.01)) return;
     sh_min_u = min_u;
     sh_min_v = min_v;
@@ -686,37 +721,37 @@ fn buildShadowMap(nr: u32) void {
     while (ri < nr) : (ri += 1) {
         const r = rows[ri];
         if (r.kind == 4 or r.kind == 6) continue;
-        const cc = [3]f32{ r.cx, r.cy, r.cz };
-        const rad = rowRadius(r);
-        if (s3_frame) {
-            const ddx = r.cx - sh_cam[0]; const ddy = r.cy - sh_cam[1]; const ddz = r.cz - sh_cam[2];
-            if (ddx * ddx + ddy * ddy + ddz * ddz > 90.0 * 90.0) continue;
-        }
+        if (s3_frame and !row_in90_cache[ri]) continue;
+        const rad = row_rad_cache[ri];
         if (all_casters) {
-            if (receiverRow(r)) continue;
+            if (r.cz < 0.6 and rad > 4.0) continue;
         } else if (rad > 4.0) continue;
-        const cd = shDot(cc, sh_axis);
-        const cu = (shDot(cc, sh_u) - sh_min_u) * sh_scale;
-        const cv = (shDot(cc, sh_v) - sh_min_v) * sh_scale;
+        const cd = row_sd_cache[ri];
+        const cu = (row_su_cache[ri] - sh_min_u) * sh_scale;
+        const cv = (row_sv_cache[ri] - sh_min_v) * sh_scale;
         const ru = rad * sh_scale;
         const x0: i32 = @intFromFloat(@floor(cu - ru));
         const x1: i32 = @intFromFloat(@ceil(cu + ru));
         const y0: i32 = @intFromFloat(@floor(cv - ru));
         const y1: i32 = @intFromFloat(@ceil(cv + ru));
         const rr = ru * ru;
-        var y = y0;
-        while (y <= y1) : (y += 1) {
-            if (y < 0 or y >= @as(i32, @intCast(SHADOW_N))) continue;
-            var x = x0;
-            while (x <= x1) : (x += 1) {
-                if (x < 0 or x >= @as(i32, @intCast(SHADOW_N))) continue;
+        const ys: i32 = if (y0 < 0) 0 else y0;
+        const ye: i32 = if (y1 > @as(i32, @intCast(SHADOW_N))) @as(i32, @intCast(SHADOW_N - 1)) else y1;
+        const xs: i32 = if (x0 < 0) 0 else x0;
+        const xe: i32 = if (x1 > @as(i32, @intCast(SHADOW_N))) @as(i32, @intCast(SHADOW_N - 1)) else x1;
+        var y = ys;
+        while (y <= ye) : (y += 1) {
+            const fy = @as(f32, @floatFromInt(y)) + 0.5 - cv;
+            const fy2 = fy * fy;
+            const rowi: usize = @as(usize, @intCast(y)) * SHADOW_N;
+            var x = xs;
+            while (x <= xe) : (x += 1) {
                 const fx = @as(f32, @floatFromInt(x)) + 0.5 - cu;
-                const fy = @as(f32, @floatFromInt(y)) + 0.5 - cv;
-                const d2 = fx * fx + fy * fy;
+                const d2 = fx * fx + fy2;
                 if (d2 > rr) continue;
-                const inner = @sqrt(@max(rr - d2, 0.0)) / sh_scale;
+                const inner = @sqrt(rr - d2) / sh_scale;
                 const d = cd - inner; // the surface nearest the sun
-                const idx: usize = @as(usize, @intCast(y)) * SHADOW_N + @as(usize, @intCast(x));
+                const idx: usize = rowi + @as(usize, @intCast(x));
                 if (d < sh_depth[idx]) {
                     sh_depth[idx] = d;
                     shadow_texels += 1;
@@ -752,18 +787,14 @@ fn shadowPoolJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
         while (ri < nr) : (ri += 1) {
             const r = rows[ri];
             if (r.kind == 4 or r.kind == 6) continue;
-            const cc = [3]f32{ r.cx, r.cy, r.cz };
-            const rad = rowRadius(r);
-            if (s3_frame) {
-                const ddx = r.cx - sh_cam[0]; const ddy = r.cy - sh_cam[1]; const ddz = r.cz - sh_cam[2];
-                if (ddx * ddx + ddy * ddy + ddz * ddz > 90.0 * 90.0) continue;
-            }
+            if (s3_frame and !row_in90_cache[ri]) continue;
+            const rad = row_rad_cache[ri];
             if (all_casters) {
-                if (receiverRow(r)) continue;
+                if (r.cz < 0.6 and rad > 4.0) continue;
             } else if (rad > 4.0) continue;
-            const cd = shDot(cc, sh_axis);
-            const cu = (shDot(cc, sh_u) - sp_map_minu) * sp_map_scale;
-            const cv = (shDot(cc, sh_v) - sp_map_minv) * sp_map_scale;
+            const cd = row_sd_cache[ri];
+            const cu = (row_su_cache[ri] - sp_map_minu) * sp_map_scale;
+            const cv = (row_sv_cache[ri] - sp_map_minv) * sp_map_scale;
             const ru = rad * sp_map_scale;
             const x0: i32 = @intFromFloat(@floor(cu - ru));
             const x1: i32 = @intFromFloat(@ceil(cu + ru));
@@ -772,18 +803,21 @@ fn shadowPoolJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
             const rr = ru * ru;
             var y: i32 = @max(ry0, @as(i32, @intCast(y0)));
             const yend: i32 = @min(ry1, @as(i32, @intCast(y1)) - 1);
+            const xs: i32 = if (x0 < 0) 0 else x0;
+            const xe: i32 = if (x1 > @as(i32, @intCast(SHADOW_N))) @as(i32, @intCast(SHADOW_N - 1)) else x1;
             while (y <= yend) : (y += 1) {
                 const yr = @as(usize, @intCast(y));
-                var x: i32 = x0;
-                while (x <= x1) : (x += 1) {
-                    if (x < 0 or x >= @as(i32, @intCast(SHADOW_N))) continue;
+                const fy = @as(f32, @floatFromInt(y)) + 0.5 - cv;
+                const fy2 = fy * fy;
+                const rowi: usize = yr * SHADOW_N;
+                var x: i32 = xs;
+                while (x <= xe) : (x += 1) {
                     const fx = @as(f32, @floatFromInt(x)) + 0.5 - cu;
-                    const fy = @as(f32, @floatFromInt(y)) + 0.5 - cv;
-                    const d2 = fx * fx + fy * fy;
+                    const d2 = fx * fx + fy2;
                     if (d2 > rr) continue;
-                    const inner = @sqrt(@max(rr - d2, 0.0)) / sp_map_scale;
+                    const inner = @sqrt(rr - d2) / sp_map_scale;
                     const d = cd - inner;
-                    const idx: usize = yr * SHADOW_N + @as(usize, @intCast(x));
+                    const idx: usize = rowi + @as(usize, @intCast(x));
                     if (d < sh_depth[idx]) {
                         sh_depth[idx] = d;
                         tex += 1;
@@ -799,14 +833,13 @@ fn shadowPoolJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
     while (ri < nr) : (ri += 1) {
         const r = rows[ri];
         if (r.kind == 4 or r.kind == 6) continue;
-        const rad = rowRadius(r);
+        const rad = row_rad_cache[ri];
         if (all_casters) {
-            if (receiverRow(r)) continue;
+            if (r.cz < 0.6 and rad > 4.0) continue;
         } else if (rad > 4.0) continue;
-        const cc = [3]f32{ r.cx, r.cy, r.cz };
-        const cu = shDot(cc, sh_u);
-        const cv = shDot(cc, sh_v);
-        const cd = shDot(cc, sh_axis) - rad * 0.5;
+        const cu = row_su_cache[ri];
+        const cv = row_sv_cache[ri];
+        const cd = row_sd_cache[ri] - rad * 0.5;
         const x0: i32 = @intFromFloat(@floor((cu - rad - sp_ks_minu) * sp_ks_scale));
         const x1: i32 = @intFromFloat(@ceil((cu + rad - sp_ks_minu) * sp_ks_scale));
         const ry0: i32 = @intFromFloat(@floor((cv - rad - sp_ks_minv) * sp_ks_scale));
@@ -814,16 +847,19 @@ fn shadowPoolJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
         const rad2 = rad * rad;
         var y: i32 = @max(ry0, @as(i32, @intCast(y0)));
         const yend: i32 = @min(ry1, @as(i32, @intCast(y1)) - 1);
+        const xs: i32 = if (x0 < 0) 0 else x0;
+        const xe: i32 = if (x1 > 255) 255 else x1;
         while (y <= yend) : (y += 1) {
             const wv = sp_ks_minv + (@as(f32, @floatFromInt(y)) + 0.5) / sp_ks_scale;
-            var x: i32 = x0;
-            while (x <= x1) : (x += 1) {
-                if (x < 0 or x >= 256) continue;
+            const dv = wv - cv;
+            const dv2 = dv * dv;
+            const rowi: usize = @as(usize, @intCast(y)) * 256;
+            var x: i32 = xs;
+            while (x <= xe) : (x += 1) {
                 const wu = sp_ks_minu + (@as(f32, @floatFromInt(x)) + 0.5) / sp_ks_scale;
                 const du = wu - cu;
-                const dv = wv - cv;
-                if (du * du + dv * dv > rad2) continue;
-                const idx: usize = @as(usize, @intCast(y)) * 256 + @as(usize, @intCast(x));
+                if (du * du + dv2 > rad2) continue;
+                const idx: usize = rowi + @as(usize, @intCast(x));
                 const cur: f32 = @bitCast(gen_sh_words[idx]);
                 if (cd < cur) gen_sh_words[idx] = @bitCast(cd);
             }
@@ -836,11 +872,7 @@ fn prepareShadowsPar(nr: u32) bool {
     shadow_texels = 0;
     sh_ready = false;
     if (nr == 0) return false;
-    const l = shNorm([3]f32{ SUN[0], SUN[1], SUN[2] });
-    sh_axis = .{ -l[0], -l[1], -l[2] };
-    const helper: [3]f32 = if (@abs(sh_axis[1]) < 0.9) .{ 0, 1, 0 } else .{ 1, 0, 0 };
-    sh_u = shNorm(shCross(helper, sh_axis));
-    sh_v = shCross(sh_axis, sh_u);
+    fillShadowCache(nr);
     var min_u: f32 = 1e30;
     var max_u: f32 = -1e30;
     var min_v: f32 = 1e30;
@@ -849,17 +881,13 @@ fn prepareShadowsPar(nr: u32) bool {
     while (ri < nr) : (ri += 1) {
         const r = rows[ri];
         if (r.kind == 4 or r.kind == 6) continue;
-        const cc = [3]f32{ r.cx, r.cy, r.cz };
-        const rad = rowRadius(r);
-        if (s3_frame) {
-            const ddx = r.cx - sh_cam[0]; const ddy = r.cy - sh_cam[1]; const ddz = r.cz - sh_cam[2];
-            if (ddx * ddx + ddy * ddy + ddz * ddz > 90.0 * 90.0) continue;
-        }
+        if (s3_frame and !row_in90_cache[ri]) continue;
+        const rad = row_rad_cache[ri];
         if (all_casters) {
-            if (receiverRow(r)) continue;
+            if (r.cz < 0.6 and rad > 4.0) continue;
         } else if (rad > 4.0) continue;
-        const du = shDot(cc, sh_u);
-        const dv = shDot(cc, sh_v);
+        const du = row_su_cache[ri];
+        const dv = row_sv_cache[ri];
         if (du - rad < min_u) min_u = du - rad;
         if (du + rad > max_u) max_u = du + rad;
         if (dv - rad < min_v) min_v = dv - rad;
@@ -868,7 +896,7 @@ fn prepareShadowsPar(nr: u32) bool {
     }
     var map_ok = false;
     if (shadow_casters != 0) {
-        const span = @max(max_u - min_u, max_v - min_v);
+        const span = wmax(max_u - min_u, max_v - min_v);
         if (span > 0.01) {
             sp_map_minu = min_u;
             sp_map_minv = min_v;
@@ -1095,6 +1123,9 @@ const SKY = [3]f32{ 0.62, 0.86, 0.97 };
 var rows: [MAX_ROWS]gen.MqRow = undefined;
 var row_box_nrm: [MAX_ROWS][3]f32 = undefined;
 var row_boxfast: [MAX_ROWS]bool = undefined;
+var row_bnx: [MAX_ROWS]f32 = undefined;
+var row_bny: [MAX_ROWS]f32 = undefined;
+var row_bnz: [MAX_ROWS]f32 = undefined;
 var row_cone_early: [MAX_ROWS]bool = undefined;
 var row_cone_lx: [MAX_ROWS]f32 = undefined;
 var row_cone_ly: [MAX_ROWS]f32 = undefined;
@@ -2099,7 +2130,7 @@ inline fn transferVec4(x: Vec4f) @Vector(4, u8) {
 /// 1/sqrt via the emitted fast reciprocal square root (one bit estimate plus
 /// two Newton steps) — the same lanes the modern kernel uses.
 fn rsqrtFast(x: f32) f32 {
-    return localFastRsqrt1(@max(x, 1e-12));
+    return localFastRsqrt1(wmax(x, 1e-12));
 }
 
 /// The full shading law for one hit. Returns the final ACES colour, before
@@ -2916,7 +2947,7 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
                 cfs[ci] = cf;
                 crs[ci] = qx2 * right[0] + qy2 * right[1] + qz2 * right[2];
                 cus[ci] = qx2 * up[0] + qy2 * up[1] + qz2 * up[2];
-                max_cf = @max(max_cf, cf);
+                max_cf = wmax(max_cf, cf);
             }
             if (!(max_cf > cf_clip)) {
                 // no point of the box is in front of the near clip plane
@@ -2934,10 +2965,10 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
                 if (cfs[ci] >= cf_clip) {
                     const tu = crs[ci] / cfs[ci];
                     const tv = cus[ci] / cfs[ci];
-                    cu0 = @min(cu0, tu);
-                    cu1 = @max(cu1, tu);
-                    cv0 = @min(cv0, tv);
-                    cv1 = @max(cv1, tv);
+                    cu0 = wmin(cu0, tu);
+                    cu1 = wmax(cu1, tu);
+                    cv0 = wmin(cv0, tv);
+                    cv1 = wmax(cv1, tv);
                 }
             }
             const edges = [12][2]u3{
@@ -2961,10 +2992,10 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
                     ok = false;
                     break;
                 }
-                cu0 = @min(cu0, tu);
-                cu1 = @max(cu1, tu);
-                cv0 = @min(cv0, tv);
-                cv1 = @max(cv1, tv);
+                cu0 = wmin(cu0, tu);
+                cu1 = wmax(cu1, tu);
+                cv0 = wmin(cv0, tv);
+                cv1 = wmax(cv1, tv);
             }
             if (ok and cu1 >= cu0 and cv1 >= cv0 and cu0 > -1e30 and cu1 < 1e30 and cv0 > -1e30 and cv1 < 1e30) {
                 uxu0 = cu0;
@@ -3008,14 +3039,14 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
             const ub = (rx - rb) / (fz - rb);
             const uc = (rx + rb) / (fz + rb);
             const ud = (rx + rb) / (fz - rb);
-            uxu0 = @min(@min(ua, ub), @min(uc, ud));
-            uxu1 = @max(@max(ua, ub), @max(uc, ud));
+            uxu0 = wmin(wmin(ua, ub), wmin(uc, ud));
+            uxu1 = wmax(wmax(ua, ub), wmax(uc, ud));
             const va = (ux - rb) / (fz + rb);
             const vb = (ux - rb) / (fz - rb);
             const vc = (ux + rb) / (fz + rb);
             const vd = (ux + rb) / (fz - rb);
-            uyu0 = @min(@min(va, vb), @min(vc, vd));
-            uyu1 = @max(@max(va, vb), @max(vc, vd));
+            uyu0 = wmin(wmin(va, vb), wmin(vc, vd));
+            uyu1 = wmax(wmax(va, vb), wmax(vc, vd));
         }
         const k: f32 = if (corrupt_cull) 0.5 else 1.0;
         row_bx0[i] = (0.5 + 0.5 * uxu0 / tan_hw) * wf - 2.0;
@@ -3061,6 +3092,38 @@ var bucket_rows: [MAX_BUCKET]u16 = undefined;
 var always_rows: [MAX_ROWS]u16 = undefined;
 var n_always: u32 = 0;
 var bucket_ngx: u32 = 0;
+var row_order: [MAX_ROWS]u16 = undefined;
+var row_rank: [MAX_ROWS]u16 = undefined;
+var row_sort_key: [MAX_ROWS]f32 = undefined;
+fn buildRowOrder(nr: u32) void {
+    var i: u32 = 0;
+    while (i < nr) : (i += 1) {
+        row_order[i] = @intCast(i);
+        const r = rows[i];
+        const dx = r.cx - cam_pos[0];
+        const dy = r.cy - cam_pos[1];
+        const dz = r.cz - cam_pos[2];
+        row_sort_key[i] = dx * dx + dy * dy + dz * dz;
+    }
+    if (comptime is_wasm) {
+        var gap: u32 = nr / 2;
+        while (gap > 0) : (gap /= 2) {
+            var ii: u32 = gap;
+            while (ii < nr) : (ii += 1) {
+                const v = row_order[ii];
+                const kv = row_sort_key[v];
+                var j: u32 = ii;
+                while (j >= gap and row_sort_key[row_order[j - gap]] > kv) {
+                    row_order[j] = row_order[j - gap];
+                    j -= gap;
+                }
+                row_order[j] = v;
+            }
+        }
+    }
+    i = 0;
+    while (i < nr) : (i += 1) row_rank[row_order[i]] = @intCast(i);
+}
 
 const GroupRect = struct { gx0: u32, gx1: u32, gy0: u32, gy1: u32, any: bool };
 var row_group_rect: [MAX_ROWS]GroupRect = undefined;
@@ -3079,10 +3142,10 @@ fn rowGroupRect(i: u32, ngx: u32, h: u32) GroupRect {
     // form also catches NaN)
     if (!(bx1 >= 0.0) or !(bx0 <= ngxf * 8.0) or !(by1 >= 0.0) or !(by0 <= hf))
         return .{ .gx0 = 0, .gx1 = 0, .gy0 = 0, .gy1 = 0, .any = false };
-    const gx0f = @max(0.0, @min(ngxf, @ceil((bx0 - 8.0) / 8.0)));
-    const gx1f = @max(0.0, @min(ngxf, @floor(bx1 / 8.0) + 1.0));
-    const gy0f = @max(0.0, @min(hf, @ceil(by0 - 1.0)));
-    const gy1f = @max(0.0, @min(hf, @floor(by1) + 1.0));
+    const gx0f = wmax(0.0, wmin(ngxf, @ceil((bx0 - 8.0) / 8.0)));
+    const gx1f = wmax(0.0, wmin(ngxf, @floor(bx1 / 8.0) + 1.0));
+    const gy0f = wmax(0.0, wmin(hf, @ceil(by0 - 1.0)));
+    const gy1f = wmax(0.0, wmin(hf, @floor(by1) + 1.0));
     const gx0: u32 = @intFromFloat(gx0f);
     const gx1: u32 = @intFromFloat(gx1f);
     const gy0: u32 = @intFromFloat(gy0f);
@@ -3107,8 +3170,9 @@ fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
     if (ngroups > MAX_GROUPS) {
         // too big a frame for the buckets: every row is "always" tested, which
         // is exactly the pre-R4 behaviour
-        var i: u32 = 0;
-        while (i < nr) : (i += 1) {
+        var oii: u32 = 0;
+        while (oii < nr) : (oii += 1) {
+            const i = row_order[oii];
             if (row_dead[i]) continue;
             always_rows[n_always] = @intCast(i);
             n_always += 1;
@@ -3117,8 +3181,9 @@ fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
         return;
     }
     @memset(bucket_count[0..ngroups], 0);
-    var i: u32 = 0;
-    while (i < nr) : (i += 1) {
+    var oi: u32 = 0;
+    while (oi < nr) : (oi += 1) {
+        const i = row_order[oi];
         if (row_dead[i]) continue;
         if (!row_cull[i]) {
             always_rows[n_always] = @intCast(i);
@@ -3144,8 +3209,9 @@ fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
     if (acc > MAX_BUCKET) {
         // the bucket would not fit: fall back to testing every row everywhere
         n_always = 0;
-        i = 0;
-        while (i < nr) : (i += 1) {
+        oi = 0;
+        while (oi < nr) : (oi += 1) {
+            const i = row_order[oi];
             if (row_dead[i]) continue;
             always_rows[n_always] = @intCast(i);
             n_always += 1;
@@ -3157,8 +3223,9 @@ fn buildGroupBuckets(nr: u32, ngx: u32, h: u32) void {
     // the bucket removed before the exact test ever ran
     if (bench_on) bench_culled +%= @as(u64, nr) * ngroups - acc - @as(u64, n_always) * ngroups;
     @memcpy(bucket_cursor[0..ngroups], bucket_start[0..ngroups]);
-    i = 0;
-    while (i < nr) : (i += 1) {
+    oi = 0;
+    while (oi < nr) : (oi += 1) {
+        const i = row_order[oi];
         if (row_dead[i] or !row_cull[i]) continue;
         const rc = row_group_rect[i];
         if (!rc.any) continue;
@@ -3343,10 +3410,10 @@ fn buildBloomTiles(bsx: []const f32, bsy: []const f32, w: u32, h: u32) void {
         const sy = bsy[q];
         if (!(sx >= 0.0) or !(sy >= 0.0)) continue; // the sentinel: behind the eye
         // a contributing pixel is within five of the centre (d2 < 25)
-        const tx0f = @max(0.0, @floor((sx - 5.0) / 32.0));
-        const tx1f = @min(@as(f32, @floatFromInt(ntx)), @floor((sx + 5.0) / 32.0) + 1.0);
-        const ty0f = @max(0.0, @floor((sy - 5.0) / 32.0));
-        const ty1f = @min(@as(f32, @floatFromInt(nty)), @floor((sy + 5.0) / 32.0) + 1.0);
+        const tx0f = wmax(0.0, @floor((sx - 5.0) / 32.0));
+        const tx1f = wmin(@as(f32, @floatFromInt(ntx)), @floor((sx + 5.0) / 32.0) + 1.0);
+        const ty0f = wmax(0.0, @floor((sy - 5.0) / 32.0));
+        const ty1f = wmin(@as(f32, @floatFromInt(nty)), @floor((sy + 5.0) / 32.0) + 1.0);
         if (!(tx1f > tx0f) or !(ty1f > ty0f)) continue;
         const tx0: u32 = @intFromFloat(tx0f);
         const tx1: u32 = @intFromFloat(tx1f);
@@ -3984,7 +4051,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         if (no_always) {
             ri = bucket_rows[bcur];
             bcur += 1;
-        } else if (bcur >= bendx or (acur < n_always and always_rows[acur] < bucket_rows[bcur])) {
+        } else if (bcur >= bendx or (acur < n_always and row_rank[always_rows[acur]] < row_rank[bucket_rows[bcur]])) {
             ri = always_rows[acur];
             acur += 1;
         } else {
@@ -4021,9 +4088,9 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 ctx.bench_box_fast += 1;
             }
             const cl = &rows[ri];
-            const nx = cam[0] - cl.cx;
-            const ny = cam[1] - cl.cy;
-            const nz = cam[2] - cl.cz;
+            const nx = row_bnx[ri];
+            const ny = row_bny[ri];
+            const nz = row_bnz[ri];
             if (!cone_inv_r_ok) {
                 cone_inv_r = gen.mqFastRsqrtFma(dxv * dxv + dyv * dyv + dzv * dzv);
                 cone_inv_ra = cone_inv_r;
@@ -4034,8 +4101,9 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 const take_winner = !bench_skip_winner and !corrupt_no_hits;
                 var lane: usize = 0;
                 while (lane < gen.MQ_LANES) : (lane += 1) {
-                    const t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane], bt[lane]);
-                    if (t0 > 0.0 and take_winner and t0 < bt[lane]) {
+                    const lim = bt[lane];
+                    const t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane], lim);
+                    if (t0 > 0.0 and take_winner and (t0 < lim or (t0 == lim and ri < bri[lane]))) {
                         bt[lane] = t0;
                         bn[lane] = nrm;
                         bri[lane] = ri;
@@ -4092,7 +4160,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             const id = words[o + 1];
             if (id == 0xFFFFFFFF) continue;
             if (corrupt_no_hits) continue;
-            if (t > 0.0 and t < bt[l2]) {
+            if (t > 0.0 and (t < bt[l2] or (t == bt[l2] and ri < bri[l2]))) {
                 bt[l2] = t;
                 bn[l2] = .{ @bitCast(words[o + 2]), @bitCast(words[o + 3]), @bitCast(words[o + 4]) };
                 bc[l2] = words[o + 5];
@@ -4279,6 +4347,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     }
     const s3f = s3_frame;
     const shadow_on = shadows and sh_ready;
+    const y_f_pix: f32 = @floatFromInt(y);
     l2 = 0;
     while (l2 < gen.MQ_LANES) : (l2 += 1) {
         const x = x0 + @as(u32, @intCast(l2));
@@ -4297,14 +4366,15 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         var br: f32 = 0;
         var bg: f32 = 0;
         var bb: f32 = 0;
+        const xf_pix: f32 = @floatFromInt(x);
         // R5: only the blooms this pixel's tile can reach (the group lies
         // wholly inside one 32-pixel tile, so its tile and list are hoisted)
         var qi: usize = 0;
         while (qi < bcnt) : (qi += 1) {
             const q: usize = if (btile_off) qi else btile_ids[bbase + qi];
             if (bsx[q] < 0) continue;
-            const dxp = @as(f32, @floatFromInt(x)) - bsx[q];
-            const dyp = @as(f32, @floatFromInt(y)) - bsy[q];
+            const dxp = xf_pix - bsx[q];
+            const dyp = y_f_pix - bsy[q];
             const d2 = dxp * dxp + dyp * dyp;
             if (d2 < 25.0) {
                 const core = 1.0 - @sqrt(d2) / 5.0;
@@ -4883,6 +4953,9 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
             const is_bf = r.kind == 2 and (r.flags & gen.MQ_FLAG_IDENT_ROTOR) != 0 and r.qx == 0.0 and r.qy == 0.0 and r.qz == 0.0;
             row_boxfast[ri_n] = is_bf;
             if (is_bf) {
+                row_bnx[ri_n] = cam_pos[0] - r.cx;
+                row_bny[ri_n] = cam_pos[1] - r.cy;
+                row_bnz[ri_n] = cam_pos[2] - r.cz;
                 const code_x: i16 = @bitCast(@as(u16, @intCast(@as(u32, @bitCast(r.p3)) & 0xFFFF)));
                 const code_y: i16 = @bitCast(@as(u16, @intCast((@as(u32, @bitCast(r.p3)) >> 16) & 0xFFFF)));
                 row_box_nrm[ri_n] = gen.mqOctaDecode(code_x, code_y);
@@ -4989,6 +5062,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     // R4: and the per-group lists of rows those boxes can reach
     const ngx: u32 = (w + 7) / 8;
     const r9_t2: u64 = if (bench_on) eng.nowNs() else 0;
+    buildRowOrder(nr);
     buildGroupBuckets(nr, ngx, h);
     if (bench_on) r9_ns[2] +%= eng.nowNs() -| r9_t2;
     if (comptime !is_wasm) {

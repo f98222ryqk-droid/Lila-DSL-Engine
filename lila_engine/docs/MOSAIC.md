@@ -1460,3 +1460,40 @@ Native paired recheck (13 pairs, 60 frames): single total 20.6061 ->
 20.7599 (pair-delta +0.2965, 6/13) neutral; multi 7.2515 -> 7.2341
 (pair-delta -0.2717, 8/13 faster; shade -0.1735, 9/13). PPM frames
 0/30/59 and all six corrupt proof PPMs match slice 24; all gates green.
+
+## Part 2 slice 26 — shadow row cache, near rows, setup cuts (2026-12-17)
+
+Per-frame shadow cache and wasm near-to-far rows. `fillShadowCache`
+stores each row's radius, light-space `u`/`v`/depth and inside-90 flag
+once; `buildShadowMap`, `prepareShadowsPar` and native `shadowPoolJob`
+share it. The double `rowRadius` call in receiver checks, the redundant
+shadow kernel sqrt, duplicate build-loop clamp math, and repeated
+`fy`/`fy2`, `dv`/`dv2`, row-index and kernel `kwu`/`kwv` work are gone.
+Setup caches row normals, uses `wmax`/`wmin` and `rsqrtFast`, and
+hoists bloom `xf`/`yf` casts. On wasm, `buildRowOrder` shell-sorts
+active rows by row-center camera distance squared; bucket build and
+fallback walk `row_order`, merge compares `row_rank`, and both wasm
+winner loops add a row-id tie check so exact depth ties keep the lowest
+row id. Native keeps identity row order.
+
+Rejected: cone-alive skip +0.967; lane screen-box filter +0.230;
+slab away reject noisy; y-axis-first + away +0.693; linear texture
+blend +0.031; unroll boxfast 8 +0.653; row origin precompute +0.011;
+incremental scalar process +0.204 (4/21); row bounding-sphere tmin
+process +0.143 (8/21); ternary slab min/max process +0.193 (6/21);
+miss sentinel process +0.210 (4/21); shadow query local hoist process
++0.141 (5/21); two-u64 shadow taps neutral; coverage mask process
++0.068 (8/21); branchless shadow sum u1 wrap FNV mismatch, fixed cast
+neutral; surface-distance sort key process -0.301 (17/21) less gain;
+any_box skip, comptime-out bench flags, active-only row sort, texture
+address shift and group s3 flag hoist all neutral. Profiling: forcing
+tone cache miss costs +0.910 in-process with identical FNV.
+
+Paired wasm A/B final built (512x384 frame 59): separate-process p10 41
+pairs 15.287 ms (p10-p90 14.949-15.824) -> 14.782 ms (14.273-15.076),
+move -0.505 ms, pair-delta -0.678, 41/41 faster. FNV
+`0AF8F6D5832CCADD` and rows 863 match; state hashes 90/90 + 9/9 pass.
+Native paired recheck (13 pairs, 60 frames): single total 22.9776 ->
+22.6343 (pair-delta -0.1908, 7/13); multi 7.5173 -> 7.7536 (pair-delta
++0.2042, 5/13), both neutral. PPM frames 0/30/59 and all six corrupt
+proof PPMs match slice 25; all gates green.

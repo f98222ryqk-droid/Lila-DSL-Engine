@@ -2,6 +2,79 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 26 (shadow row cache, near rows, setup cuts)
+
+- **Kept: shadow row cache and build-loop cuts, wasm near-to-far row
+  order, and exact setup/shading hoists.**
+  (1) `fillShadowCache` stores each row's radius, light-space u/v/depth
+  and inside-90 flag once per frame; `buildShadowMap`,
+  `prepareShadowsPar` and native `shadowPoolJob` read that cache instead
+  of recomputing row radius and light-space coordinates. The double
+  `rowRadius` in receiver checks is gone, the redundant
+  `@sqrt(@max(rr - d2, 0))` is removed, kernel shadow `kwu`/`kwv` are
+  table-driven, clamp bounds and `fy`/`fy2`, `dv`/`dv2`, row index are
+  hoisted, and the shadow build loops use cached values. Setup `wmax`/
+  `wmin`, `rsqrtFast`, precomputed `row_bnx`/`row_bny`/`row_bnz` and
+  hoisted bloom `xf`/`yf` casts complete the setup cuts.
+  (2) On wasm, `buildRowOrder` shell-sorts active rows by row-center
+  camera distance squared (near rows first). Bucket build and the
+  `always_rows` fallback walk `row_order`; group merge compares
+  `row_rank`. The wasm box-fast and general winner loops add an exact
+  row-id tie check (`t == limit and ri < bri[lane]`, `t == bt and ri <
+  bri[lane]`) so equal-depth hits keep the original lowest row id.
+  Native row order stays identity; the tie check is inert there.
+  FNV `0AF8F6D5832CCADD`, rows 863.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  Separate-process p10, 41 pairs: old 15.287 ms (p10-p90 14.949-15.824)
+  -> new 14.782 ms (14.273-15.076), move -0.505 ms, pair-delta -0.678,
+  **41/41 faster** (d quartiles -4.337, -0.789, -0.678, -0.435,
+  -0.118 ms). Intermediate checks: per-frame shadow cache + setup cuts
+  21 pairs old 15.472 (15.156-15.916) -> 15.144 (14.946-15.807),
+  pair-delta -0.327, 16/21; build-loop hoists c9 vs c1 in-process 31
+  pairs pair-delta -0.793, 29/31; near-row sort e14 vs c9 process 21
+  pairs old 15.049 (14.878-15.229) -> 14.593 (14.453-15.421), move
+  -0.456, pair-delta -0.371, 14/21 (in-process +0.027).
+- **Native paired recheck (slice 25 runner -> slice 26 runner, 13 pairs,
+  60 frames, load average 0.44/0.62/0.58).** Single total 22.9776 ms
+  (p10-p90 20.9212-25.1092) -> 22.6343 (21.1679-25.1100), move -0.3433,
+  pair-delta -0.1908, 7/13; multi total 7.5173 (6.7070-8.7330) ->
+  7.7536 (7.1116-8.5065), move +0.2363, pair-delta +0.2042, 5/13.
+  Both are neutral inside the paired spread.
+- **Rejected experiments.** Cone-alive skip +0.967 in-process (0/31);
+  lane screen-box filter +0.230 (3/31); slab away reject -0.081 noisy
+  and y-axis-first + away +0.693; linear texture blend rewrite +0.031;
+  unroll boxfast 8 lanes +0.653 (3/31); precompute row origin terms
+  +0.011; incremental scalar checks process +0.204 (4/21); row bounding
+  sphere `tmin` skip process +0.143 (8/21); ternary slab min/max process
+  +0.193 (6/21); miss sentinel single compare process +0.210 (4/21);
+  hoist box shadow query globals/locals process +0.141 (5/21); two-u64
+  box shadow taps process -0.074 (12/21) neutral; coverage bitmask for
+  empty box-shadow taps process +0.068 (8/21); branchless shadow sum
+  had a u1 wrap FNV mismatch, and the fixed `u32` cast matched FNV but
+  measured +0.009 (10/21) neutral. Surface-distance sort key vs center
+  sort process -0.301 (17/21) less gain; `any_box` lane-skip +0.016
+  (10/21); comptime-out bench flags +0.001 (10/21); active-only row
+  sort +0.101 (8/21); shifted texture address math +0.008; group-level
+  s3 flag hoist +0.016. Profiling only: forcing tone cache miss costs
+  +0.910 in-process with identical FNV, so the interval cache is worth
+  about 0.9 ms at this balance.
+- **Proof and gates.** cargo 383 + 195 pass (2 ignored), state 90/90 +
+  9/9, fp rules PASS, out_arena PASS, render_gate --strict ALL GREEN,
+  S3 mosaic PASS, regenerate check PASS, wasm_diff ALL GREEN (31
+  checks, 21 carts, 630 samples + movie), wasm_fresh after commit.
+  PPM frames 0, 30, 59 byte-identical to slice 25; corrupt frame-59
+  byte diffs: shading 67039, blob 42374, shadow 186030, ident 153443,
+  bucket 7257, bloom 0 (frames 0/30: shading 2612/3835, blob 74/1689,
+  shadow 175557/174261, ident 216918/218258, bucket 7425/7419, bloom
+  362/366). Wasm sha256
+  `419b5eedd89d22d2c8a011fb8c991241df5e49110387f6716b12b2a78b648450`.
+  Mesh arm source, pins and gate text untouched.
+- **Next.** Web wasm medians are now about 14.8 ms per frame in separate
+  processes (p10 about 14.3 ms), down from 15.6 ms. Keep testing exact
+  box-lane trace/shading cuts at this balance, try a wider or per-channel
+  tone cache (its hit path still saves about 0.9 ms), and recheck
+  native single/multi when load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 25 (box slab and wasm min/max cuts)
 
 - **Kept: exact box slab cuts plus wasm ordered-compare min/max.**

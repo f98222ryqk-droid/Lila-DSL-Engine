@@ -7181,3 +7181,55 @@ including all sabotage teeth.
 - Next: new balance at about 15.6 ms/frame (wasm 24.3); box lane trace
   still largest; test exact setup/shading cuts and recheck soft shadow,
   texture and blob paths. Recheck native when quiet.
+
+## 2026-12-17 — Sanad part 2, slice 26: shadow row cache, near rows, setup cuts
+
+- Kept: per-frame `fillShadowCache` (radius, light-space u/v/depth and
+  inside-90 flag) shared by `buildShadowMap`, `prepareShadowsPar` and
+  native `shadowPoolJob`; removed duplicate `rowRadius` and redundant
+  shadow kernel sqrt; `kwu`/`kwv` kernel tables; hoisted shadow build
+  clamps and `fy`/`fy2`, `dv`/`dv2`, row index; cached row basis
+  `row_bnx`/`row_bny`/`row_bnz`; setup `wmax`/`wmin`, `rsqrtFast` and
+  bloom `xf`/`yf` casts. Wasm-only near-to-far row order: shell sort of
+  active rows by row-center camera distance squared, bucket build and
+  fallback follow `row_order`, group merge uses `row_rank`, and boxfast
+  plus general winner loops compare row id on exact depth ties. Native
+  order stays identity. FNV `0AF8F6D5832CCADD`, rows 863.
+- Final built wasm: separate-process p10 41 pairs old 15.287 ms
+  (p10-p90 14.949-15.824) -> new 14.782 (14.273-15.076), move -0.505,
+  pair-delta -0.678, 41/41 faster (d quartiles -4.337, -0.789, -0.678,
+  -0.435, -0.118). Intermediate: shadow cache/setup 21 pairs old 15.472
+  (15.156-15.916) -> 15.144 (14.946-15.807), pair-delta -0.327, 16/21;
+  build-loop hoists 31 in-process pairs pair-delta -0.793, 29/31;
+  near-row sort 21 pairs old 15.049 (14.878-15.229) -> 14.593
+  (14.453-15.421), move -0.456, pair-delta -0.371, 14/21.
+- Rejected: cone-alive skip +0.967 in-process (0/31); lane screen-box
+  filter +0.230 (3/31); slab away reject -0.081 noisy; y-axis-first +
+  away +0.693; linear texture blend +0.031; unroll boxfast 8 +0.653
+  (3/31); precompute row origin terms +0.011; incremental scalar process
+  +0.204 (4/21); row bounding-sphere tmin process +0.143 (8/21);
+  ternary slab min/max process +0.193 (6/21); miss sentinel process
+  +0.210 (4/21); hoist box shadow query locals process +0.141 (5/21);
+  two-u64 shadow taps process -0.074 (12/21) neutral; shadow coverage
+  mask process +0.068 (8/21); branchless sum u1-wrap FNV mismatch, fixed
+  u32 cast FNV matched but process +0.009 (10/21); surface-distance sort
+  key process -0.301 (17/21) less gain; any_box lane-skip +0.016
+  (10/21); comptime-out bench flags +0.001 (10/21); active-only row
+  sort +0.101 (8/21); texture address shift rewrite +0.008; group s3
+  flag hoist +0.016. Forcing tone cache miss costs +0.910 in-process
+  with identical FNV (profiling only).
+- Native paired recheck (13 pairs, 60 frames, load 0.44/0.62/0.58):
+  single total 22.9776 -> 22.6343 (pair-delta -0.1908, 7/13; kernel
+  +0.1583 dmed, 5/13); multi total 7.5173 -> 7.7536 (pair-delta +0.2042,
+  5/13). Neutral inside spread.
+- Proof and gates: cargo 383 + 195 pass (2 ignored), state 90/90 + 9/9,
+  fp PASS, out_arena PASS, render_gate --strict ALL GREEN, mosaic PASS,
+  regenerate check PASS, wasm_diff ALL GREEN (31 checks, 21 carts, 630
+  samples + movie), wasm_fresh after commit. PPM frames 0/30/59
+  byte-identical to slice 25; corrupt frame-59 byte diffs shading 67039,
+  blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0 (frames
+  0/30 as recorded in STATE). Wasm sha256
+  `419b5eedd89d22d2c8a011fb8c991241df5e49110387f6716b12b2a78b648450`.
+- Next: wasm ~14.8 ms; keep exact box/shading cuts, test a wider or
+  per-channel tone cache (cache hit path worth ~0.9 ms), recheck native
+  single/multi when quiet.

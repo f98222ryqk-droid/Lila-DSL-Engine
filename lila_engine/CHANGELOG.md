@@ -6,6 +6,15 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 26): per-frame shadow row cache shared by
+  the shadow map, parallel prep and native shadow pool job; removed
+  duplicate row-radius/light-space work and the redundant shadow
+  kernel sqrt; hoisted build-loop clamps and terms; cached setup basis
+  and bloom casts; wasm-only near-to-far row order (distance-squared
+  shell sort) with exact row-id tie checks in both winner loops. Final
+  built wasm measured 15.287 -> 14.782 ms in separate processes over 41
+  pairs (pair-delta -0.678, 41/41 faster). FNV and rows unchanged;
+  state hashes, all gates and PPM proofs green.
 - Performance (part 2 slice 25): wasm box slab trace now assigns the
   first axis bounds directly, exits early when `lo` reaches the current
   lane winner, and uses ordered compare branches instead of strict
