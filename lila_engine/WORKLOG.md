@@ -7389,3 +7389,42 @@ including all sabotage teeth.
   186030, ident 153443, bucket 7257, bloom 0).
 - Next: wasm ~13.05 ms; thin rails and remaining box rows; further box
   or bucket cuts, native recheck when load is quiet.
+
+## 2026-12-17 — Sanad part 2, slice 31: box top-side fast trace
+
+- Kept: wasm box-fast rows not covered by topfast now check for an eye
+  outside the vertical Z face (above or below, clearance > 0.6) with one
+  of X/Y inside its slab and the other outside. Row setup stores
+  transformed face parameters and the inside axis. `localBoxTraceTopSide`
+  computes the vertical face entry with one division (same strict ops,
+  FAR/limit checks), returns it when the point is inside the other two
+  slabs by 0.001, otherwise computes the side entry with a second
+  division and checks the vertical/inside slabs; outside by 0.001 returns
+  0 and the boundary band falls back to `localBoxTraceScalar`. Covers the
+  4 remaining box-fast rows (player car row 851, row 318, two side rails):
+  124,065 calls over 15 wasm frames (8,271 a frame), all non-top box-fast
+  calls. FNV `0AF8F6D5832CCADD`, rows 863.
+- Final built wasm: separate-process p10 41 pairs old 13.096 ms
+  (p10-p90 12.890-14.097) -> new 12.994 (12.720-14.146), move -0.102,
+  pair-delta -0.080, 29/41 faster (d quartiles -3.595, -0.246, -0.080,
+  +0.075, +3.107). Wasm sha256
+  `3c3027f0a1f3a68c323d82052810ad226190320a60b5fad243f1ba0342620cb8`.
+- Trials: deferring the side-direction check to the side branch
+  (`topside2a`) measured pair-delta +0.191 against topside1 (7/21),
+  rejected. No shade-path cut kept.
+- Native recheck (slice 30 -> slice 31 runner, 13 pairs, 60 frames, start
+  load 0.44 rising to 1.20): native lane path unchanged. Single total
+  21.4324 -> 21.4659 (move +0.0335, pair-delta +1.1447, 3/13; shadow
+  +0.0200 5/13, kernel +0.2319 2/13, shade +0.5037 4/13), noisy inside
+  spread; multi 6.8206 -> 7.0189 (move +0.1983, pair-delta +0.2110, 5/13;
+  shadow +0.0100 6/13, kernel +0.0891 4/13, shade +0.0504 5/13), noisy
+  inside spread; neutral.
+- Gates: cargo 383 + 195 pass (2 ignored), state 90/90 + 9/9, fp PASS,
+  out_arena PASS, render_gate --strict ALL GREEN, mosaic PASS, regen
+  PASS, wasm_diff ALL GREEN (31 checks, 21 carts, 630 samples + movie),
+  wasm_fresh after commit. PPM base frames 0/30/59 match slice 30;
+  corrupt frame-59 diffs unchanged (shading 67039, blob 42374, shadow
+  186030, ident 153443, bucket 7257, bloom 0).
+- Next: wasm ~12.99 ms; all 7 box-fast rows now use a one-division
+  primary-face trace; test remaining box/shade cuts or bucket build, and
+  recheck native when load is quiet.

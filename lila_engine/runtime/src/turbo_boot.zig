@@ -1132,6 +1132,14 @@ var row_topaxis: [MAX_ROWS]u8 = undefined;
 var row_top_ox: [MAX_ROWS]f32 = undefined;
 var row_top_oy: [MAX_ROWS]f32 = undefined;
 var row_top_oz: [MAX_ROWS]f32 = undefined;
+var row_topside: [MAX_ROWS]bool = undefined;
+var row_ts_iaxis: [MAX_ROWS]u8 = undefined;
+var row_ts_kv: [MAX_ROWS]f32 = undefined;
+var row_ts_ov: [MAX_ROWS]f32 = undefined;
+var row_ts_ki: [MAX_ROWS]f32 = undefined;
+var row_ts_oi: [MAX_ROWS]f32 = undefined;
+var row_ts_ks: [MAX_ROWS]f32 = undefined;
+var row_ts_os: [MAX_ROWS]f32 = undefined;
 var row_bny: [MAX_ROWS]f32 = undefined;
 var row_bnz: [MAX_ROWS]f32 = undefined;
 var row_cone_early: [MAX_ROWS]bool = undefined;
@@ -3918,6 +3926,45 @@ inline fn localBoxTraceVec(
     return @select(f32, overlap & (~behind) & (entry | exit), t, NEG_INF);
 }
 
+inline fn localBoxTraceTopSide(
+    kv: f32,
+    ov: f32,
+    ki: f32,
+    oi: f32,
+    ks: f32,
+    os: f32,
+    dv: f32,
+    di: f32,
+    ds: f32,
+    limit: f32,
+) f32 {
+    @setFloatMode(.strict);
+    const FAR: f32 = gen.MOSAIC_S_FAR;
+    const Dv = dv * kv;
+    if (!(Dv < 0.0)) return 0.0;
+    const Ds = ds * ks;
+    if (!(Ds < 0.0)) return 0.0;
+    const rcpv = 1.0 / Dv;
+    const tv = (1.0 - ov) * rcpv;
+    if (tv > FAR or tv >= limit) return 0.0;
+    const Di = di * ki;
+    const ps = os + Ds * tv;
+    const pi = oi + Di * tv;
+    if (@abs(ps) < 0.999 and @abs(pi) < 0.999) return tv;
+    if (ps < -1.001) return 0.0;
+    if (@abs(pi) > 1.001) return 0.0;
+    if (ps > 1.001) {
+        const rcps = 1.0 / Ds;
+        const ts = (1.0 - os) * rcps;
+        if (ts > FAR or ts >= limit) return 0.0;
+        const pvs = ov + Dv * ts;
+        const pis = oi + Di * ts;
+        if (@abs(pvs) < 0.999 and @abs(pis) < 0.999) return ts;
+        if (@abs(pvs) > 1.001 or @abs(pis) > 1.001) return 0.0;
+    }
+    return -1.0;
+}
+
 inline fn localBoxTraceTopFast(
     kv: f32,
     ov: f32,
@@ -4368,6 +4415,38 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                             const lim = bt[lane];
                             var t0 = localBoxTraceTopFast(k0, ox, k1, oy, k2, oz, dxs[lane], dys[lane], dzs[lane], lim);
                             if (t0 < 0.0) t0 = localBoxTraceScalar(k0, k1, k2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane], lim);
+                            if (t0 > 0.0 and take_winner and (t0 < lim or (t0 == lim and ri < bri[lane]))) {
+                                bt[lane] = t0;
+                                bn[lane] = nrm;
+                                bri[lane] = ri;
+                                box_pending[lane] = true;
+                            }
+                        }
+                    }
+                } else if (row_topside[ri]) {
+                    const kv = row_ts_kv[ri];
+                    const ov = row_ts_ov[ri];
+                    const ki = row_ts_ki[ri];
+                    const oi = row_ts_oi[ri];
+                    const ks = row_ts_ks[ri];
+                    const osv = row_ts_os[ri];
+                    if (row_ts_iaxis[ri] == 0) {
+                        while (lane < gen.MQ_LANES) : (lane += 1) {
+                            const lim = bt[lane];
+                            var t0 = localBoxTraceTopSide(kv, ov, ki, oi, ks, osv, dzs[lane], dxs[lane], dys[lane], lim);
+                            if (t0 < 0.0) t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane], lim);
+                            if (t0 > 0.0 and take_winner and (t0 < lim or (t0 == lim and ri < bri[lane]))) {
+                                bt[lane] = t0;
+                                bn[lane] = nrm;
+                                bri[lane] = ri;
+                                box_pending[lane] = true;
+                            }
+                        }
+                    } else {
+                        while (lane < gen.MQ_LANES) : (lane += 1) {
+                            const lim = bt[lane];
+                            var t0 = localBoxTraceTopSide(kv, ov, ki, oi, ks, osv, dzs[lane], dys[lane], dxs[lane], lim);
+                            if (t0 < 0.0) t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane], lim);
                             if (t0 > 0.0 and take_winner and (t0 < lim or (t0 == lim and ri < bri[lane]))) {
                                 bt[lane] = t0;
                                 bn[lane] = nrm;
@@ -5241,7 +5320,10 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
             const r = &rows[ri_n];
             const is_bf = r.kind == 2 and (r.flags & gen.MQ_FLAG_IDENT_ROTOR) != 0 and r.qx == 0.0 and r.qy == 0.0 and r.qz == 0.0;
             row_boxfast[ri_n] = is_bf;
-            if (comptime is_wasm) row_topfast[ri_n] = false;
+            if (comptime is_wasm) {
+                row_topfast[ri_n] = false;
+                row_topside[ri_n] = false;
+            }
             if (is_bf) {
                 row_bnx[ri_n] = cam_pos[0] - r.cx;
                 row_bny[ri_n] = cam_pos[1] - r.cy;
@@ -5275,6 +5357,32 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
                             row_top_ox[ri_n] = ox;
                             row_top_oy[ri_n] = oy;
                             row_top_oz[ri_n] = oz;
+                        } else if (r.p2 > 0.0) {
+                            const az = @abs(oz);
+                            if (az > 1.0 and (az - 1.0) / r.p2 > 0.6) {
+                                const signv: f32 = if (oz > 0.0) 1.0 else -1.0;
+                                if (ox > -1.0 and ox < 1.0 and (oy > 1.0 or oy < -1.0)) {
+                                    const signs: f32 = if (oy > 0.0) 1.0 else -1.0;
+                                    row_topside[ri_n] = true;
+                                    row_ts_iaxis[ri_n] = 0;
+                                    row_ts_kv[ri_n] = signv * r.p2;
+                                    row_ts_ov[ri_n] = az;
+                                    row_ts_ki[ri_n] = r.p0;
+                                    row_ts_oi[ri_n] = ox;
+                                    row_ts_ks[ri_n] = signs * r.p1;
+                                    row_ts_os[ri_n] = @abs(oy);
+                                } else if (oy > -1.0 and oy < 1.0 and (ox > 1.0 or ox < -1.0)) {
+                                    const signs: f32 = if (ox > 0.0) 1.0 else -1.0;
+                                    row_topside[ri_n] = true;
+                                    row_ts_iaxis[ri_n] = 1;
+                                    row_ts_kv[ri_n] = signv * r.p2;
+                                    row_ts_ov[ri_n] = az;
+                                    row_ts_ki[ri_n] = r.p1;
+                                    row_ts_oi[ri_n] = oy;
+                                    row_ts_ks[ri_n] = signs * r.p0;
+                                    row_ts_os[ri_n] = @abs(ox);
+                                }
+                            }
                         }
                     }
                 }

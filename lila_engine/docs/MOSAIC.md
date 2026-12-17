@@ -1623,3 +1623,33 @@ native lane path unchanged; single 23.8124 -> 22.6748 (pair-delta
 -0.7557, 9/13, noisy inside spread); multi 7.4485 -> 7.5649 (pair-delta
 -0.0081, 7/13, neutral). PPM frames 0/30/59 and all six corrupt proof
 PPMs match slice 29; all gates green.
+
+## Part 2 slice 31 — box top-side fast trace (2026-12-17)
+
+Box-fast identity-rotor rows not covered by the top-face path now check
+for an eye outside the vertical Z face (above or below, clearance > 0.6)
+with one of X/Y inside its slab and the other outside. Row setup stores
+the transformed vertical and side face parameters and the inside axis.
+`localBoxTraceTopSide` computes the vertical face entry with one division
+using the same strict multiply/reciprocal order, FAR and limit checks,
+and tests the hit point against the other two slabs. Inside by 0.001
+returns that entry; if the point is before the side face, a second
+division computes the side entry and checks the vertical and inside
+slabs; outside by 0.001 returns miss; the boundary band falls back to
+`localBoxTraceScalar`. In Turbo Rush this covers the 4 remaining
+box-fast rows (player car row 851, row 318, two side rails), 124,065
+calls over 15 wasm frames (8,271 a frame), all non-top box-fast calls.
+
+Rejected: deferring the side-direction check to the side branch
+(`topside2a`) measured pair-delta +0.191 against topside1 (7/21). No
+shade-path cut was kept.
+
+Paired wasm A/B final built (512x384 frame 59): separate-process p10 41
+pairs 13.096 ms (p10-p90 12.890-14.097) -> 12.994 ms (12.720-14.146),
+move -0.102 ms, pair-delta -0.080, 29/41 faster. FNV
+`0AF8F6D5832CCADD` and rows 863 match; state hashes 90/90 + 9/9 pass.
+Native paired recheck (13 pairs, 60 frames, load 0.44 rising to 1.20):
+native lane path unchanged; single 21.4324 -> 21.4659 (pair-delta
++1.1447, 3/13, noisy inside spread); multi 6.8206 -> 7.0189 (pair-delta
++0.2110, 5/13, noisy inside spread); neutral. PPM frames 0/30/59 and
+all six corrupt proof PPMs match slice 30; all gates green.

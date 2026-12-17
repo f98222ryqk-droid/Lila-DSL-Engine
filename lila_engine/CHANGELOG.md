@@ -6,6 +6,17 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 31): wasm box-fast rows with the eye outside
+  the vertical Z face (above or below, clearance > 0.6), inside one side
+  slab and outside the other use a top/side fast trace: one division for
+  the vertical face entry, a second division only for the side entry when
+  needed, same strict math and FAR/limit checks, and full-trace fallback
+  in a 0.001 boundary band. Covers the 4 remaining box-fast rows (all
+  non-top box-fast calls). Final built wasm measured 13.096 -> 12.994 ms
+  in separate processes over 41 pairs (pair-delta -0.080, 29/41 faster).
+  Deferring the side-direction check was worse and rejected. Native path
+  unchanged; recheck noisy/neutral. FNV and rows unchanged; state hashes,
+  all gates and PPM proofs green.
 - Performance (part 2 slice 30): wasm box-fast rows whose eye is above
   one face with the eye inside the other two slabs use a one-division
   top-face trace (same strict top-entry math, FAR/limit checks, and

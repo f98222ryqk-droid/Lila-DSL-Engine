@@ -2,6 +2,55 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 31 (box top-side fast trace)
+
+- **Kept: one-division top/side fast path for remaining wasm box-fast rows.**
+  In per-frame box row setup, wasm box-fast rows that are not topfast now
+  check for an eye outside the vertical Z face (above or below, clearance
+  > 0.6) with one of X/Y inside its slab and the other outside. It stores
+  transformed face parameters for the vertical face and the outside side
+  face plus the inside axis. The wasm lane loop calls
+  `localBoxTraceTopSide`: it computes the vertical face entry with one
+  division using the same strict ops and FAR/limit checks; if the point is
+  inside the other two slabs by 0.001 it returns that entry. If it is
+  before the side face, it computes the side entry with a second division
+  and checks the vertical and inside slabs; outside by 0.001 returns 0;
+  the boundary band falls back to `localBoxTraceScalar`. Covers the 4
+  remaining box-fast rows (player car row 851, row 318, two side rails):
+  124,065 calls over 15 wasm frames (8,271 a frame), all non-top box-fast
+  calls. FNV `0AF8F6D5832CCADD`, rows 863.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  Separate-process p10, 41 pairs: old 13.096 ms (p10-p90 12.890-14.097)
+  -> new 12.994 ms (12.720-14.146), move -0.102 ms, pair-delta -0.080,
+  **29/41 faster** (d quartiles -3.595, -0.246, -0.080, +0.075,
+  +3.107 ms). Wasm sha256
+  `3c3027f0a1f3a68c323d82052810ad226190320a60b5fad243f1ba0342620cb8`.
+- **Trials and rejected work.** Deferring the side-direction check to the
+  side branch (`topside2a`) measured pair-delta +0.191 against topside1
+  (7/21 faster), rejected. No shade-path cut was kept in this slice.
+- **Native paired recheck (slice 30 runner -> slice 31 runner, 13 pairs,
+  60 frames, start load 0.44 rising to 1.20).** Native lane path is
+  unchanged (top-side code is comptime wasm only). Single total 21.4324
+  (p10-p90 19.6809-23.2141) -> 21.4659 (20.9810-23.9838), move +0.0335,
+  pair-delta +1.1447, 3/13 (shadow +0.0200 5/13, kernel +0.2319 2/13,
+  shade +0.5037 4/13), noisy inside the spread. Multi total 6.8206
+  (6.4519-7.6485) -> 7.0189 (6.6908-7.3754), move +0.1983, pair-delta
+  +0.2110, 5/13 (shadow +0.0100 6/13, kernel +0.0891 4/13, shade +0.0504
+  5/13), noisy inside the spread; neutral.
+- **Proof and gates.** cargo 383 + 195 pass (2 ignored), state 90/90 +
+  9/9, fp rules PASS, out_arena PASS, render_gate --strict ALL GREEN,
+  S3 mosaic PASS, regenerate check PASS, wasm_diff ALL GREEN (31
+  checks, 21 carts, 630 samples + movie), wasm_fresh after commit. PPM
+  frames 0, 30, 59 byte-identical to slice 30; corrupt frame-59 byte
+  diffs unchanged: shading 67039, blob 42374, shadow 186030, ident
+  153443, bucket 7257, bloom 0. Mesh arm source, pins and gate text
+  untouched.
+- **Next.** Wasm median is about 12.99 ms per frame in separate
+  processes (p10 about 12.72 ms), down from 13.10 ms. All 7 box-fast rows
+  in Turbo Rush now use a one-division primary-face trace. Next test
+  remaining box/shade cuts or the bucket build, and recheck native when
+  load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 30 (box top-face fast trace)
 
 - **Kept: vertical top-face fast path for wall-aligned box rows (wasm).**
