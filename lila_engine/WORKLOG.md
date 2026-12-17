@@ -7049,3 +7049,32 @@ including all sabotage teeth.
   blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0. Gates
   all green including wasm_fresh after commit.
 - Next: ground blob shading, texture coordinate work, box trace setup.
+
+## 2026-12-17 — Sanad part 2, slice 22: sky tone cache, fused tone byte, box tail
+
+- Kept exact cuts: `scan_sky` once per scanline in `renderScanline`;
+  sky lanes with zero bloom, bloom-free empty-sky groups and whole-sky
+  groups reuse it. Fused scalar `toneByte` drops the redundant clamp
+  and `max(x,0)` (inputs nonnegative by construction), same float ops.
+  Box scalar tail uses the y-axis early-check guarantees and returns
+  `lo` / `hi` / `NEG_INF` directly. FNV `0AF8F6D5832CCADD`, rows 863.
+- Final built wasm: process p10 21 pairs old 27.036 ms (p10-p90
+  26.421-27.748) -> new 26.013 (25.237-26.828), move -1.024, pair-delta
+  -0.885, 19/21 faster. Process p10 41 pairs old 26.660
+  (26.300-27.498) -> new 25.664 (24.999-26.457), move -0.997, pair-delta
+  -0.982, 37/41 faster. In-process 101 pairs old 26.983 (26.589-28.770)
+  -> new 25.310 (24.970-26.872), move -1.674, pair-delta -1.604, 92/101.
+- Rejected: blobfast +0.426 in-process; blobhot process +0.037 (10/21),
+  blobhotB +0.205 (6/21); unionall +0.955; rowshade +0.386; tex32
+  +0.045 neutral; texassume -0.014 neutral; shadowdiag +0.194;
+  unrollbox +3.470 (7/101); axis orders xyz +0.945, yxz +1.641,
+  yzx +2.015, zxy -0.018 neutral, zyx +1.353; skytone2 alone process
+  +0.076 (10/21). Profile builds (not shipped): box path ~19.3 ms,
+  tone ~8.0, shadow ~3.56, texture ~2.09, blob ~1.52 ms.
+- Native paired once (13 pairs, 60 frames): single total 23.6380 ->
+  23.6292 (-0.0088, pair-delta -0.0585, 8/13) neutral; multi 8.6401 ->
+  9.6217 (+0.9816, pair-delta +0.3157, 5/13) under high load; native
+  main tone path unchanged. PPM frame 59 identical to slice 21; corrupt
+  diffs unchanged (shading 67039, blob 42374, shadow 186030, ident
+  153443, bucket 7257, bloom 0). All gates green including wasm_fresh.
+- Next: tone reuse on hit lanes, box trace scalar/setup, shadow query.

@@ -2,6 +2,68 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 22 (sky tone cache, fused tone byte, box tail)
+
+- **Kept: three exact cuts whose final wasm holds in the process check.**
+  (1) Sky tone cache on wasm: `renderScanline` computes `scan_sky` (three
+  ACES+transfer bytes from `skyk`) once per row. A sky lane with zero
+  bloom, a bloom-free empty-sky group, and a whole-sky group reuse those
+  bytes instead of running the tone map again per pixel or per group.
+  (2) Fused scalar `toneByte`: ACES + transfer in one inline function.
+  It drops the second clamp (the ACES result is already in [0, 1]) and
+  the `max(x, 0)` guard, because shading, fog and bloom inputs are
+  nonnegative by construction. All other float ops and their order are
+  the same. The native vector tone path is unchanged. (3) Box tail:
+  after the y-axis early check has `lo <= hi`, `hi > NEAR` and
+  `lo <= FAR`, `localBoxTraceScalar` returns `lo` if `lo > NEAR`, else
+  `hi` if `hi <= FAR`, else `NEG_INF`. This removes the duplicate final
+  check and select. FNV `0AF8F6D5832CCADD`, rows 863.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  Separate-process p10, 21 pairs: old 27.036 ms (p10-p90 26.421-27.748)
+  -> new 26.013 ms (25.237-26.828), move -1.024 ms, pair-delta -0.885,
+  **19/21 faster**. Separate-process p10, 41 pairs: old 26.660
+  (26.300-27.498) -> new 25.664 (24.999-26.457), move -0.997 ms,
+  pair-delta -0.982, **37/41 faster (90%)**. In-process 101 pairs: old
+  26.983 (26.589-28.770) -> new 25.310 (24.970-26.872), move -1.674 ms,
+  pair-delta -1.604, 92/101 faster.
+- **Profile shares (temporary builds, output changed, not shipped).**
+  Skipping the box row path cut 19.3 ms; skipping tone cut 8.0 ms;
+  skipping the soft shadow map and query cut 3.56 ms; skipping texture
+  cut 2.09 ms; skipping the ground blob cut 1.52 ms (in-process 41-pair
+  medians under load).
+- **Rejected experiments.** Blob specialization for `blob_nglob == 0`:
+  in-process +0.426 pair-delta, reject. Blob body data from
+  `blob_bodies[bi]` instead of `blob_ent[node]`: in-process -0.309
+  (60/101) but process 21 pairs +0.037 pair-delta (10/21), reject. Union
+  check always: +0.955, reject. Row precompute of tile/ground/shiny and
+  wasm cone skip: +0.386, reject. Texture i32 coordinates `tex32`:
+  +0.045 (48/101), neutral. `texassume` no null/min: -0.014 (52/101),
+  neutral. `shadowdiag` reuse `sh_offx[4]` for diagonal: +0.194, reject.
+  `unrollbox` inline unroll 8 box lanes: +3.470 (7/101), reject.
+  Axis orders on the scalar trace: xyz +0.945, yxz +1.641, yzx +2.015,
+  zxy -0.018 neutral, zyx +1.353; xzy stays. `skytone2` alone process
+  21 pairs +0.076 (10/21) neutral; the combined sky + fused tone + tail
+  cut holds strongly.
+- **Native paired once (slice 21 runner -> slice 22 runner, 13 pairs,
+  60 frames).** Single total 23.6380 (21.0885-27.5879) -> 23.6292
+  (21.4282-27.4387), move -0.0088, pair-delta -0.0585, 8/13, neutral.
+  Multi total 8.6401 -> 9.6217 (+0.9816, pair-delta +0.3157, 5/13 slower)
+  under high load; the native main tone path is unchanged, so this is
+  load noise. Recheck native when quiet.
+- **Proof and gates.** cargo 578 pass 2 ignored, state 90/90 + 9/9, fp
+  rules PASS, out_arena PASS, build_engine, render_gate --strict ALL
+  GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff ALL GREEN
+  (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL GREEN after
+  commit. PPM frame 59 byte-identical to slice 21; corrupt diffs shading
+  67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
+  Mesh arm source, pins and gate text untouched.
+- **Next.** Web wasm is now about 25.7 ms per frame in separate-process
+  medians. The box row path is still the largest part (~19 ms together
+  with its hits and shading); tone is the next measured share (~8 ms),
+  then soft shadow (~3.6 ms), texture (~2.1 ms) and blob (~1.5 ms). Next
+  look for tone reuse on hit lanes, box trace scalar/setup work beyond
+  the tail cut, and shadow query cuts. Recheck native when load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 21 (lane shading and soft shadow cuts)
 
 - **Kept: four exact cuts in the lane shading loop and soft shadow

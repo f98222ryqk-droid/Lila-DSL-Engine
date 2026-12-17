@@ -1308,3 +1308,42 @@ move -1.904 ms, pair-delta -0.934, 14/21 faster; 41 pairs 27.635 ms
 +0.3547, 6/13); multi total 7.8108 -> 7.7777 (-0.0331, pair-delta
 -0.2421, 7/13) — neutral within load noise. PPM frame 59 and all six
 corrupt proof PPMs match slice 20; all gates green.
+
+## Part 2 slice 22 — sky tone cache, fused tone byte, box tail (2026-12-17)
+
+Three exact cuts kept. On wasm, `renderScanline` computes `scan_sky`
+(three ACES+transfer bytes from `skyk`) once per row. A sky lane with
+zero bloom, a bloom-free empty-sky group, and a whole-sky group reuse it
+instead of running the tone map per pixel or per group. The scalar
+`toneByte` fuses ACES and transfer (calls that used to be
+`transferByte(aces(x))`). It drops the redundant second clamp (ACES
+already yields [0, 1]) and the `max(x, 0)` guard, because shading, fog
+and bloom inputs are nonnegative by construction; all other float ops
+and their order are the same, and the native vector tone path is
+unchanged. In `localBoxTraceScalar`, the y-axis early check already
+guarantees `lo <= hi`, `hi > NEAR` and `lo <= FAR`, so the tail returns
+`lo` if `lo > NEAR`, else `hi` if `hi <= FAR`, else `NEG_INF`, removing
+the duplicate final test and select.
+
+Rejected: blobfast (`blob_nglob == 0` specialization) +0.426
+in-process; blobhot (body data from `blob_bodies[bi]`) process 21 pairs
++0.037 (10/21), blobhotB +0.205 (6/21); union check always +0.955;
+rowshade +0.386; tex32 +0.045 neutral; texassume -0.014 neutral;
+shadowdiag +0.194; unrollbox +3.470 (7/101); box axis orders xyz +0.945,
+yxz +1.641, yzx +2.015, zxy -0.018 neutral, zyx +1.353; skytone alone
+process +0.076 (10/21). Profile builds (output changed, not shipped):
+box path ~19.3 ms, tone ~8.0 ms, shadow ~3.56 ms, texture ~2.09 ms,
+blob ~1.52 ms.
+
+Paired wasm A/B final built (512x384 frame 59): separate-process p10
+21 pairs 27.036 ms (p10-p90 26.421-27.748) -> 26.013 ms (25.237-26.828),
+move -1.024 ms, pair-delta -0.885, 19/21 faster; 41 pairs 26.660 ms
+(26.300-27.498) -> 25.664 ms (24.999-26.457), move -0.997 ms, pair-delta
+-0.982, 37/41 faster (90%). In-process 101 pairs 26.983 (26.589-28.770)
+-> 25.310 (24.970-26.872), move -1.674 ms, pair-delta -1.604, 92/101.
+FNV `0AF8F6D5832CCADD` and rows 863 match; state hashes 90/90 + 9/9
+pass. Native paired once (13 pairs, 60 frames): single total 23.6380 ->
+23.6292 (-0.0088, pair-delta -0.0585, 8/13) neutral; multi 8.6401 ->
+9.6217 (+0.9816, pair-delta +0.3157, 5/13) under high load (main native
+tone path unchanged). PPM frame 59 and all six corrupt proof PPMs match
+slice 21; all gates green.

@@ -6,6 +6,11 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 22): scanline sky tone cache on wasm,
+  fused scalar tone byte, and a shorter box trace scalar tail. Final
+  built wasm measured 26.660 -> 25.664 ms in separate processes over
+  41 pairs (pair-delta -0.982, 37/41 faster; 21 pairs -0.885, 19/21).
+  Same FNV and rows; state hashes pass; all gates and proofs green.
 - Performance (part 2 slice 21): lane shading and soft shadow cuts.
   Lazy albedo, unique tap-coordinate conversions in the wasm soft shadow
   query, unrolled fast texture blend, and exact power-of-two visibility

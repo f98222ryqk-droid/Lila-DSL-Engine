@@ -2041,6 +2041,13 @@ inline fn transferByte(x: f32) u8 {
     const c01 = @min(@max(x, 0.0), 1.0);
     return @intFromFloat(@sqrt(c01) * 255.0 + 0.5);
 }
+inline fn toneByte(x_in: f32) u8 {
+    const x = x_in;
+    const num = x * (2.51 * x + 0.03);
+    const den = x * (2.43 * x + 0.59) + 0.14;
+    const a = @min(num / den, 1.0);
+    return @intFromFloat(@sqrt(a) * 255.0 + 0.5);
+}
 
 const Vec4f = @Vector(4, f32);
 inline fn aces3(x_in: [3]f32) [3]f32 {
@@ -2373,7 +2380,7 @@ pub fn shadeProbe() u32 {
     var ch: usize = 0;
     while (ch < 3) : (ch += 1) {
         exp_flat[ch] = expectByte(@as(f64, alb[ch]), ndl);
-        act_flat[ch] = transferByte(aces(got[ch]));
+        act_flat[ch] = toneByte(got[ch]);
         const d: u32 = if (act_flat[ch] > exp_flat[ch]) act_flat[ch] - exp_flat[ch] else exp_flat[ch] - act_flat[ch];
         if (d > worst) worst = d;
     }
@@ -2409,7 +2416,7 @@ pub fn shadeProbe() u32 {
         const deno = x * (2.43 * x + 0.59) + 0.14;
         const tm = @min(@max(num / deno, 0.0), 1.0);
         exp_spec[ch] = @intFromFloat(@floor(@sqrt(tm) * 255.0 + 0.5));
-        act_spec[ch] = transferByte(aces(got2[ch]));
+        act_spec[ch] = toneByte(got2[ch]);
         const d: u32 = if (act_spec[ch] > exp_spec[ch]) act_spec[ch] - exp_spec[ch] else exp_spec[ch] - act_spec[ch];
         if (d > spec_worst) spec_worst = d;
     }
@@ -2427,8 +2434,8 @@ pub fn shadeProbe() u32 {
     const far = shadeHit(alb, n, down, 40.0, true, 0.0, 1.0, null);
     nb = saved_nb;
     bodies[0] = saved0;
-    const cn = transferByte(aces(near[0]));
-    const cf = transferByte(aces(far[0]));
+    const cn = toneByte(near[0]);
+    const cf = toneByte(far[0]);
     const darker: u32 = if (cf > cn) cf - cn else 0;
     dbgPrint("SHADE shadow contact={d} away={d} darker={d}\n", .{ cn, cf, darker });
 
@@ -2486,7 +2493,7 @@ fn probeRow(tag: []const u8, rgba: u32, rough: f32) u32 {
     var ch: usize = 0;
     while (ch < 3) : (ch += 1) {
         exp[ch] = expectByte(@as(f64, alb[ch]), ndl);
-        act[ch] = transferByte(aces(got[ch]));
+        act[ch] = toneByte(got[ch]);
         const d: u32 = if (act[ch] > exp[ch]) act[ch] - exp[ch] else exp[ch] - act[ch];
         if (d > worst) worst = d;
     }
@@ -2649,7 +2656,7 @@ fn rampProbe(
                 }
             }
         }
-        const wv = [3]u8{ transferByte(aces(br)), transferByte(aces(bg)), transferByte(aces(bb)) };
+        const wv = [3]u8{ toneByte(br), toneByte(bg), toneByte(bb) };
         const o = (@as(usize, y) * w + x) * 4;
         const g0 = [3]u8{ out[o], out[o + 1], out[o + 2] };
         var worst: u32 = 0;
@@ -3712,9 +3719,8 @@ inline fn localBoxTraceScalar(
         }
         if (!(lo <= hi) or hi <= NEAR or lo > FAR) return 0.0;
     }
-    if (!(lo <= hi) or hi <= NEAR) return 0.0;
-    const t = if (lo > NEAR) lo else hi;
-    return if (t <= FAR) t else NEG_INF;
+    if (lo > NEAR) return lo;
+    return if (hi <= FAR) hi else NEG_INF;
 }
 
 fn prepareColumns(fwd: [3]f32, right: [3]f32, tan_hw: f32, w: u32) void {
@@ -3766,7 +3772,7 @@ fn renderEmptySkyGroup(ctx: *RenderCtx, x0: u32, y: u32) void {
     if (!bloom_reach) {
         var sb: [3]u8 = undefined;
         if (comptime builtin.cpu.arch.isWasm()) {
-            sb = .{ transferByte(aces(SKY[0] * skyk)), transferByte(aces(SKY[1] * skyk)), transferByte(aces(SKY[2] * skyk)) };
+            sb = scan_sky;
         } else {
             const skyv: Vec4f = .{ SKY[0] * skyk, SKY[1] * skyk, SKY[2] * skyk, 0.0 };
             const sv = transferVec4(acesVec4(skyv));
@@ -3817,9 +3823,9 @@ fn renderEmptySkyGroup(ctx: *RenderCtx, x0: u32, y: u32) void {
         bb += SKY[2] * skyk;
         if (comptime builtin.cpu.arch.isWasm()) {
             const o = (@as(usize, y) * w + x) * 4;
-            out[o + 0] = transferByte(aces(br));
-            out[o + 1] = transferByte(aces(bg));
-            out[o + 2] = transferByte(aces(bb));
+            out[o + 0] = toneByte(br);
+            out[o + 1] = toneByte(bg);
+            out[o + 2] = toneByte(bb);
             out[o + 3] = 255;
         } else {
             tone_r[l2] = br;
@@ -4254,7 +4260,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     if (sky_only) {
         var sb: [3]u8 = undefined;
         if (comptime builtin.cpu.arch.isWasm()) {
-            sb = .{ transferByte(aces(SKY[0] * skyk)), transferByte(aces(SKY[1] * skyk)), transferByte(aces(SKY[2] * skyk)) };
+            sb = scan_sky;
         } else {
             const skyv: Vec4f = .{ SKY[0] * skyk, SKY[1] * skyk, SKY[2] * skyk, 0.0 };
             const sv = transferVec4(acesVec4(skyv));
@@ -4326,6 +4332,15 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             continue;
         }
         if (bt[l2] >= 1e29) {
+            if (comptime builtin.cpu.arch.isWasm()) {
+                if (br == 0.0 and bg == 0.0 and bb == 0.0) {
+                    out[o + 0] = scan_sky[0];
+                    out[o + 1] = scan_sky[1];
+                    out[o + 2] = scan_sky[2];
+                    out[o + 3] = 255;
+                    continue;
+                }
+            }
             br += SKY[0] * skyk;
             bg += SKY[1] * skyk;
             bb += SKY[2] * skyk;
@@ -4444,9 +4459,9 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             out[o + 3] = 255;
         } else {
             if (builtin.cpu.arch.isWasm() and bench_skip_shade == -1) {
-                out[o + 0] = transferByte(aces(br));
-                out[o + 1] = transferByte(aces(bg));
-                out[o + 2] = transferByte(aces(bb));
+                out[o + 0] = toneByte(br);
+                out[o + 1] = toneByte(bg);
+                out[o + 2] = toneByte(bb);
                 out[o + 3] = 255;
             } else {
                 tone_r[l2] = br;
@@ -4470,9 +4485,9 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             }
             const x = x0 + @as(u32, @intCast(wi));
             const o = (@as(usize, y) * w + x) * 4;
-            out[o + 0] = transferByte(aces(tone_r[wi]));
-            out[o + 1] = transferByte(aces(tone_g[wi]));
-            out[o + 2] = transferByte(aces(tone_b[wi]));
+            out[o + 0] = toneByte(tone_r[wi]);
+            out[o + 1] = toneByte(tone_g[wi]);
+            out[o + 2] = toneByte(tone_b[wi]);
             out[o + 3] = 255;
         }
         }
@@ -4521,7 +4536,16 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     stageAdd(ctx, B_SHADE, t_s);
 }
 
+var scan_sky: [3]u8 = .{ 0, 0, 0 };
 fn renderScanline(ctx: *RenderCtx, y: u32) void {
+    if (comptime builtin.cpu.arch.isWasm()) {
+        const skyk = 1.15 - 0.25 * (@as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(ctx.h)));
+        scan_sky = .{
+            toneByte(SKY[0] * skyk),
+            toneByte(SKY[1] * skyk),
+            toneByte(SKY[2] * skyk),
+        };
+    }
     const v = (1.0 - 2.0 * (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(ctx.h))) * ctx.tan_hh;
     const upv = [3]f32{ ctx.up[0] * v, ctx.up[1] * v, ctx.up[2] * v };
     var x0: u32 = 0;
