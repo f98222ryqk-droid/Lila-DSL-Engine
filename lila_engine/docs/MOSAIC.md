@@ -864,3 +864,26 @@ shade 6.5109 -> 4.5524 ms. Single-thread: 39.4034 -> 27.9680 ms (-29.0%).
 Unpaired final 5-run sample: 11.9355 ms (spread 2.1649). S3 state hashes,
 preview/audio pins, four S3 sabotage legs and six corrupt PPM diff legs
 remain green/changing.
+
+## Part 2 slice 4 — shade vectors, persistent pool, single-thread cuts (2026-12-17)
+
+Tone mapping/transfer and fog run 4 lanes at a time; `shadowVisS3` hoists
+its frame constants and skips the soft taps when kernel visibility is zero;
+texture repeat sampling uses shift-only coordinates and one `blendRepeat4`.
+The blob grid is now generation-stamped per-cell linked lists (1-unit cells,
+512x512, 60000 entries) with body-ordered global merge and a conservative
+ellipse/cell reject before the exact divides. Identity-rotor box normals are
+cached per row (`row_box_nrm`). The persistent futex pool runs render jobs
+and both shadow-map band builds behind one barrier on native multi-thread
+frames; wasm and `--threads 1` compile to the sequential path. Rejected:
+shadow offset precompute, shared-floor shadowVis, 4-lane direct/GGX (slower
+single-thread), lazy cone `inv_r` plus RGB-only blend.
+
+Paired alternating-order A/B (5 runs, 60 frames, seed 7): total median
+14.4358 -> 10.8853 ms/frame (spread 4.7610 -> 3.0346, delta -3.5505 ms,
+-24.6%); kernel 2.9571 -> 2.5607, shade 5.2382 -> 3.9941. A quieter adjacent
+paired session: 9.8368 (spread 0.3037) -> 7.8941 (spread 0.8360), shadow
+0.3196 -> 0.1981. Single-thread 29.7982 -> 27.8785 ms (spread 5.5166 ->
+3.4135, -6.4%); shade 13.5196 -> 11.4146 (-15.6%). Parallel and
+single-thread state hashes match on seeds 7 and 8. All gates, S3 pins and
+six corrupt PPM diff legs remain green/changing.

@@ -6521,3 +6521,38 @@ including all sabotage teeth.
   gate PASS; regenerate check PASS (2659 lines).
 - Next: persistent worker pool to parallelize fixed setup (~0.65 ms) and
   further shade/kernel cuts (texture, shadow taps, 4-lane tone map).
+
+
+## 2026-12-17 — Sanad part 2, slice 4: shade vectors, pool, single-thread cuts
+
+- Baseline binary = slice 3 commit `dfadfff`; paired alternating-order 5
+  runs (60 frames, seed 7, `--no-audio --bench-render`): total median
+  **14.4358 ms** (11.4749..16.2359, spread 4.7610), kernel 2.9571, shade
+  5.2382, shadow 0.3431. New total median **10.8853 ms**
+  (9.5764..12.6110, spread 3.0346), kernel 2.5607, shade 3.9941, shadow
+  0.3479; delta **-3.5505 ms (-24.6%)** > slice 3 spread 2.0354. A quieter
+  adjacent paired session gave 9.8368 (spread 0.3037) -> 7.8941 (spread
+  0.8360), shadow 0.3196 -> 0.1981. Single-thread 29.7982 -> 27.8785 ms
+  (spread 5.5166 -> 3.4135, -6.4%); shade 13.5196 -> 11.4146 (-15.6%).
+- Change: 4-lane vector ACES/transfer and fog; `shadowVisS3` hoisted axis
+  reads + zero-visibility soft-tap skip; texture shift sampling with
+  `blendRepeat4` and inline ready check; generation-stamped per-cell blob
+  linked lists (cell 1.0, N=512, max entries 60000) with body order and
+  ellipse/cell pre-divide reject; per-row identity box normals
+  `row_box_nrm`; persistent futex worker pool for render jobs and parallel
+  banded shadow build through one barrier (wasm/single sequential).
+  Rejected after measurement: shadow offsets precompute, shared-floor
+  shadowVis, 4-lane direct/GGX (single-thread shade 10.47 -> 11.34 ms),
+  lazy cone `inv_r` + RGB-only blend.
+- Proof: S3 gate PASS (seed 7 `0x0B6BC0DFAF30037E` twice, seed 8
+  `0x8C7659DD0472C8BE`, preview/audio pins, four sabotage legs landed and
+  caught); parallel and single-thread hashes identical on seeds 7 and 8;
+  final PPM diffs frames 0/30/59: shading 1920/2138/25322, blob grid
+  74/729/15276, shadow 58519/58087/62010, ident rotor 72467/72937/51178,
+  bucket 2475/2473/2419, bloom tiles 122/123/0, all CORRUPT lines present.
+- Gates: `build_engine.sh` rebuilt runner + wasm; cargo test 578 pass (2
+  ignored); state 90/90+9/9; fp PASS; render_gate --strict ALL GREEN; S3
+  gate PASS; regenerate check PASS (2659 lines).
+- Next: remaining shade 3.99 ms wall / 11.41 ms single; target direct/GGX
+  on a branch-light path, sequential shadow build for wasm/single and
+  fixed bucket/shadow setup overlap.

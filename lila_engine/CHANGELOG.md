@@ -6,6 +6,13 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 4): 4-lane vector ACES/transfer and fog,
+  shadow soft-tap skip at zero visibility, shift-only texture repeat
+  sampling, linked-list blob grid with ellipse/cell reject, cached identity
+  box row normals, and a persistent futex worker pool for render and
+  parallel shadow-map bands. Paired same-load median 14.44 -> 10.89 ms/frame
+  (-24.6%); single-thread 29.80 -> 27.88 ms (-6.4%); all state, pixel, audio
+  and sabotage pins unchanged.
 - Performance (part 2 slice 3): identity-rotor box kernel fast path,
   inlined soft-shadow taps, vectorized lane setup/tone map, fast texture
   repeat sampling/LOD, tighter blob grid and cached group buckets. Paired

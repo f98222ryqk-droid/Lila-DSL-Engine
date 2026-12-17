@@ -731,12 +731,200 @@ fn buildShadowMap(nr: u32) void {
     sh_ready = true;
 }
 
+// Parallel shadow build on the persistent worker pool: both maps are split
+// into horizontal bands. Each texel belongs to exactly one band, and the
+// caster loop inside a band keeps the sequential row order, so the maps and
+// the shadow_texels count are bit-identical to the sequential path.
+var sp_nr: u32 = 0;
+var sp_map_ok: bool = false;
+var sp_map_minu: f32 = 0.0;
+var sp_map_minv: f32 = 0.0;
+var sp_map_scale: f32 = 1.0;
+var sp_ks_minu: f32 = 0.0;
+var sp_ks_minv: f32 = 0.0;
+var sp_ks_scale: f32 = 1.0;
+var sp_texels: [MAX_RENDER_THREADS]u32 = .{0} ** MAX_RENDER_THREADS;
+
+fn shadowPoolJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
+    const y0: u32 = @intCast(@as(u64, SHADOW_N) * worker / nworkers);
+    const y1: u32 = @intCast(@as(u64, SHADOW_N) * (worker + 1) / nworkers);
+    const nr = sp_nr;
+    var tex: u32 = 0;
+    if (sp_map_ok) {
+        @memset(sh_depth[@as(usize, y0) * SHADOW_N .. @as(usize, y1) * SHADOW_N], SHADOW_FAR);
+        var ri: u32 = 0;
+        while (ri < nr) : (ri += 1) {
+            const r = rows[ri];
+            if (r.kind == 4 or r.kind == 6) continue;
+            const cc = [3]f32{ r.cx, r.cy, r.cz };
+            const rad = rowRadius(r);
+            if (s3_frame) {
+                const ddx = r.cx - sh_cam[0]; const ddy = r.cy - sh_cam[1]; const ddz = r.cz - sh_cam[2];
+                if (ddx * ddx + ddy * ddy + ddz * ddz > 90.0 * 90.0) continue;
+            }
+            if (all_casters) {
+                if (receiverRow(r)) continue;
+            } else if (rad > 4.0) continue;
+            const cd = shDot(cc, sh_axis);
+            const cu = (shDot(cc, sh_u) - sp_map_minu) * sp_map_scale;
+            const cv = (shDot(cc, sh_v) - sp_map_minv) * sp_map_scale;
+            const ru = rad * sp_map_scale;
+            const x0: i32 = @intFromFloat(@floor(cu - ru));
+            const x1: i32 = @intFromFloat(@ceil(cu + ru));
+            const ry0: i32 = @intFromFloat(@floor(cv - ru));
+            const ry1: i32 = @intFromFloat(@ceil(cv + ru));
+            var y: i32 = @max(ry0, @as(i32, @intCast(y0)));
+            const yend: i32 = @min(ry1, @as(i32, @intCast(y1)) - 1);
+            while (y <= yend) : (y += 1) {
+                const yr = @as(usize, @intCast(y));
+                var x: i32 = x0;
+                while (x <= x1) : (x += 1) {
+                    if (x < 0 or x >= @as(i32, @intCast(SHADOW_N))) continue;
+                    const fx = @as(f32, @floatFromInt(x)) + 0.5 - cu;
+                    const fy = @as(f32, @floatFromInt(y)) + 0.5 - cv;
+                    const d2 = fx * fx + fy * fy;
+                    const rr = ru * ru;
+                    if (d2 > rr) continue;
+                    const inner = @sqrt(@max(rr - d2, 0.0)) / sp_map_scale;
+                    const d = cd - inner;
+                    const idx: usize = yr * SHADOW_N + @as(usize, @intCast(x));
+                    if (d < sh_depth[idx]) {
+                        sh_depth[idx] = d;
+                        tex += 1;
+                    }
+                }
+            }
+        }
+    }
+    sp_texels[worker] = tex;
+    const far_bits: u32 = @bitCast(@as(f32, 1.0e9));
+    @memset(gen_sh_words[@as(usize, y0) * 256 .. @as(usize, y1) * 256], far_bits);
+    var ri: u32 = 0;
+    while (ri < nr) : (ri += 1) {
+        const r = rows[ri];
+        if (r.kind == 4 or r.kind == 6) continue;
+        const rad = rowRadius(r);
+        if (all_casters) {
+            if (receiverRow(r)) continue;
+        } else if (rad > 4.0) continue;
+        const cc = [3]f32{ r.cx, r.cy, r.cz };
+        const cu = shDot(cc, sh_u);
+        const cv = shDot(cc, sh_v);
+        const cd = shDot(cc, sh_axis) - rad * 0.5;
+        const x0: i32 = @intFromFloat(@floor((cu - rad - sp_ks_minu) * sp_ks_scale));
+        const x1: i32 = @intFromFloat(@ceil((cu + rad - sp_ks_minu) * sp_ks_scale));
+        const ry0: i32 = @intFromFloat(@floor((cv - rad - sp_ks_minv) * sp_ks_scale));
+        const ry1: i32 = @intFromFloat(@ceil((cv + rad - sp_ks_minv) * sp_ks_scale));
+        var y: i32 = @max(ry0, @as(i32, @intCast(y0)));
+        const yend: i32 = @min(ry1, @as(i32, @intCast(y1)) - 1);
+        while (y <= yend) : (y += 1) {
+            var x: i32 = x0;
+            while (x <= x1) : (x += 1) {
+                if (x < 0 or x >= 256) continue;
+                const wu = sp_ks_minu + (@as(f32, @floatFromInt(x)) + 0.5) / sp_ks_scale;
+                const wv = sp_ks_minv + (@as(f32, @floatFromInt(y)) + 0.5) / sp_ks_scale;
+                const du = wu - cu;
+                const dv = wv - cv;
+                if (du * du + dv * dv > rad * rad) continue;
+                const idx: usize = @as(usize, @intCast(y)) * 256 + @as(usize, @intCast(x));
+                const cur: f32 = @bitCast(gen_sh_words[idx]);
+                if (cd < cur) gen_sh_words[idx] = @bitCast(cd);
+            }
+        }
+    }
+}
+
+fn buildShadowsPar(nr: u32) void {
+    shadow_casters = 0;
+    shadow_texels = 0;
+    sh_ready = false;
+    if (nr == 0) return;
+    const l = shNorm([3]f32{ SUN[0], SUN[1], SUN[2] });
+    sh_axis = .{ -l[0], -l[1], -l[2] };
+    const helper: [3]f32 = if (@abs(sh_axis[1]) < 0.9) .{ 0, 1, 0 } else .{ 1, 0, 0 };
+    sh_u = shNorm(shCross(helper, sh_axis));
+    sh_v = shCross(sh_axis, sh_u);
+    var min_u: f32 = 1e30;
+    var max_u: f32 = -1e30;
+    var min_v: f32 = 1e30;
+    var max_v: f32 = -1e30;
+    var ri: u32 = 0;
+    while (ri < nr) : (ri += 1) {
+        const r = rows[ri];
+        if (r.kind == 4 or r.kind == 6) continue;
+        const cc = [3]f32{ r.cx, r.cy, r.cz };
+        const rad = rowRadius(r);
+        if (s3_frame) {
+            const ddx = r.cx - sh_cam[0]; const ddy = r.cy - sh_cam[1]; const ddz = r.cz - sh_cam[2];
+            if (ddx * ddx + ddy * ddy + ddz * ddz > 90.0 * 90.0) continue;
+        }
+        if (all_casters) {
+            if (receiverRow(r)) continue;
+        } else if (rad > 4.0) continue;
+        const du = shDot(cc, sh_u);
+        const dv = shDot(cc, sh_v);
+        if (du - rad < min_u) min_u = du - rad;
+        if (du + rad > max_u) max_u = du + rad;
+        if (dv - rad < min_v) min_v = dv - rad;
+        if (dv + rad > max_v) max_v = dv + rad;
+        shadow_casters += 1;
+    }
+    var map_ok = false;
+    if (shadow_casters != 0) {
+        const span = @max(max_u - min_u, max_v - min_v);
+        if (span > 0.01) {
+            sp_map_minu = min_u;
+            sp_map_minv = min_v;
+            sp_map_scale = @as(f32, @floatFromInt(SHADOW_N - 1)) / span;
+            map_ok = true;
+        }
+    }
+    sp_map_ok = map_ok;
+    const half: f32 = 32.0;
+    sp_ks_minu = shDot(sh_cam, sh_u) - half;
+    sp_ks_minv = shDot(sh_cam, sh_v) - half;
+    sp_ks_scale = 255.0 / (half * 2.0);
+    sp_nr = nr;
+    const nrun = poolRun(null, shadowPoolJob, renderThreadCount());
+    var sum: u32 = 0;
+    var k: usize = 0;
+    while (k < nrun) : (k += 1) sum += sp_texels[k];
+    shadow_texels = sum;
+    if (map_ok) {
+        sh_min_u = sp_map_minu;
+        sh_min_v = sp_map_minv;
+        sh_scale = sp_map_scale;
+        sh_ready = true;
+    }
+    gen_sh_words[65536 + 0] = @bitCast(sp_ks_minu);
+    gen_sh_words[65536 + 1] = @bitCast(sp_ks_minv);
+    gen_sh_words[65536 + 2] = @bitCast(sp_ks_scale);
+    gen_sh_words[65536 + 3] = @bitCast(@as(f32, 1.0));
+    gen_sh_words[65536 + 4] = @bitCast(sh_axis[0]);
+    gen_sh_words[65536 + 5] = @bitCast(sh_axis[1]);
+    gen_sh_words[65536 + 6] = @bitCast(sh_axis[2]);
+    gen_sh_words[65536 + 7] = @bitCast(sh_u[0]);
+    gen_sh_words[65536 + 8] = @bitCast(sh_u[1]);
+    gen_sh_words[65536 + 9] = @bitCast(sh_u[2]);
+    gen_sh_words[65536 + 10] = @bitCast(sh_v[0]);
+    gen_sh_words[65536 + 11] = @bitCast(sh_v[1]);
+    gen_sh_words[65536 + 12] = @bitCast(sh_v[2]);
+    gen_sh_words[65536 + 13] = @bitCast(@as(f32, 0.08));
+    gen_sh_words[65536 + 14] = @bitCast(1.0 / sp_ks_scale);
+    gen_sh_words[65536 + 15] = 0;
+    ks_minu = sp_ks_minu;
+    ks_minv = sp_ks_minv;
+    ks_scale = sp_ks_scale;
+    ks_on = true;
+    gen.setShadow(&gen_sh_words);
+}
+
 /// 4-tap PCF against the map. p is the hit position in the plane's own
 /// (camera-relative) world space. 1 = fully lit, 0 = in shadow.
-inline fn shadowVisS3(p: [3]f32, radius_raw: i32) f32 {
+var sh_rt: f32 = 0.75;
+inline fn shadowVisS3(p: [3]f32) f32 {
     if (!sh_ready) return 1.0;
-    const alpha = @as(f32, @floatFromInt(radius_raw)) / 256.0;
-    const rt = @min(@max(alpha * 40.0, 0.75), 12.0);
+    const rt = sh_rt;
     const u = (shDot(p, sh_u) - sh_min_u) * sh_scale;
     const v = (shDot(p, sh_v) - sh_min_v) * sh_scale;
     const pd = shDot(p, sh_axis) - SHADOW_BIAS;
@@ -800,6 +988,7 @@ fn shadowVis(p: [3]f32) f32 {
 const SKY = [3]f32{ 0.62, 0.86, 0.97 };
 
 var rows: [MAX_ROWS]gen.MqRow = undefined;
+var row_box_nrm: [MAX_ROWS][3]f32 = undefined;
 var frame_has_text: bool = false;
 var aabb: [AABB_CACHE][6]f32 = undefined;
 var aabb_ok: [AABB_CACHE]bool = [_]bool{false} ** AABB_CACHE;
@@ -856,13 +1045,16 @@ fn albTab(v: u8) f32 {
 /// boxes left exact. Rows that can paint a group go missing from it, so pixels
 /// must move.
 pub var corrupt_exact_box: bool = false;
-const BLOB_CELL: f32 = 2.0;
-const BLOB_N: u32 = 256; // 256 x 256 cells of 2 units = 512 units a side
-const BLOB_MAXENT: usize = 16384;
-var blob_count: [BLOB_N * BLOB_N]u32 = undefined;
-var blob_cursor: [BLOB_N * BLOB_N]u32 = undefined;
-var blob_start: [BLOB_N * BLOB_N + 1]u32 = undefined;
+const BLOB_CELL: f32 = 1.0;
+const BLOB_N: u32 = 512; // 512 x 512 cells of 1 unit = 512 units a side
+const BLOB_MAXENT: usize = 60000;
+const BLOB_EMPTY: u16 = 0xFFFF;
+var blob_cell_gen: [BLOB_N * BLOB_N]u32 = [_]u32{0} ** (BLOB_N * BLOB_N);
+var blob_cell_head: [BLOB_N * BLOB_N]u16 = undefined;
+var blob_cell_tail: [BLOB_N * BLOB_N]u16 = undefined;
+var cur_blob_gen: u32 = 0;
 var blink_rows: [BLOB_MAXENT]u16 = undefined;
+var blink_next: [BLOB_MAXENT]u16 = undefined;
 var blob_global: [MAX_BODIES]u16 = undefined;
 var blob_nglob: u32 = 0;
 var blob_entries: u32 = 0;
@@ -1748,6 +1940,24 @@ inline fn transferBytes3(x: Vec4f) [3]u8 {
     return .{ @truncate(iv[0]), @truncate(iv[1]), @truncate(iv[2]) };
 }
 
+inline fn acesVec4(xv: Vec4f) Vec4f {
+    @setFloatMode(.strict);
+    const zero: Vec4f = @splat(0.0);
+    const one: Vec4f = @splat(1.0);
+    const x = @max(xv, zero);
+    const num = x * (@as(Vec4f, @splat(2.51)) * x + @as(Vec4f, @splat(0.03)));
+    const den = x * (@as(Vec4f, @splat(2.43)) * x + @as(Vec4f, @splat(0.59))) + @as(Vec4f, @splat(0.14));
+    return @min(@max(num / den, zero), one);
+}
+
+inline fn transferVec4(x: Vec4f) @Vector(4, u8) {
+    @setFloatMode(.strict);
+    const c01 = @min(@max(x, @as(Vec4f, @splat(0.0))), @as(Vec4f, @splat(1.0)));
+    const v = @floor(@sqrt(c01) * @as(Vec4f, @splat(255.0)) + @as(Vec4f, @splat(0.5)));
+    const iv: @Vector(4, u32) = @intFromFloat(v);
+    return @truncate(iv);
+}
+
 /// 1/sqrt via the emitted fast reciprocal square root (one bit estimate plus
 /// two Newton steps) — the same lanes the modern kernel uses.
 fn rsqrtFast(x: f32) f32 {
@@ -1794,8 +2004,7 @@ inline fn shadeHit(
         // gate's shade tests) every body is a candidate, as before.
         var full = true;
         var skip_all = false;
-        var ai: u32 = 0;
-        var aend: u32 = 0;
+        var node: u32 = BLOB_EMPTY;
         var gi: u32 = 0;
         var gend: u32 = 0;
         if (blob_ok) {
@@ -1809,8 +2018,7 @@ inline fn shadeHit(
                 full = false;
                 if (gxf >= 0.0 and gzf >= 0.0 and gxf < ng and gzf < ng) {
                     const cell: usize = @as(usize, @intFromFloat(gzf)) * BLOB_N + @as(usize, @intFromFloat(gxf));
-                    ai = blob_start[cell];
-                    aend = blob_start[cell + 1];
+                    if (blob_cell_gen[cell] == cur_blob_gen) node = blob_cell_head[cell];
                 }
                 // Outside the grid (but inside the union box) only the global
                 // bodies can reach: bodies with a cell footprint lie wholly
@@ -1838,12 +2046,35 @@ inline fn shadeHit(
                     sh *= 1.0 - 0.62 * f * f;
                 }
             }
+        } else if (blob_nglob == 0) {
+            while (node != BLOB_EMPTY) {
+                const bi = blink_rows[node];
+                node = blink_next[node];
+                tested += 1;
+                const bb = &blob_bodies[bi];
+                const ex = px - bb.cx;
+                const ez = pz - bb.cz;
+                if (@abs(ex) > bb.arxx or @abs(ez) > bb.arzz) continue;
+                // a conservative reject before the exact divides: margin 1e-3
+                // is far above f32 rounding, so a real hit always reaches the
+                // exact d2 test and the same float operations.
+                const adx = @abs(ex) * bb.irxx;
+                const adz = @abs(ez) * bb.irzz;
+                if (adx * adx + adz * adz > 1.001) continue;
+                const dx = ex / bb.rxx;
+                const dz = ez / bb.rzz;
+                const d2 = dx * dx + dz * dz;
+                if (d2 < 1.0) {
+                    const f = 1.0 - d2;
+                    sh *= 1.0 - 0.62 * f * f;
+                }
+            }
         } else {
-            while (ai < aend or gi < gend) {
+            while (node != BLOB_EMPTY or gi < gend) {
                 var bi: u32 = undefined;
-                if (gi >= gend or (ai < aend and blink_rows[ai] < blob_global[gi])) {
-                    bi = blink_rows[ai];
-                    ai += 1;
+                if (gi >= gend or (node != BLOB_EMPTY and blink_rows[node] < blob_global[gi])) {
+                    bi = blink_rows[node];
+                    node = blink_next[node];
                 } else {
                     bi = blob_global[gi];
                     gi += 1;
@@ -2794,7 +3025,6 @@ var blob_rect: [MAX_BODIES]BlobRect = undefined;
 fn buildBlobGrid(nbodies: usize) void {
     blob_ok = false;
     if (nbodies == 0) return;
-    const ncells: usize = BLOB_N * BLOB_N;
     const ng: f32 = @floatFromInt(BLOB_N);
     if (corrupt_blob_grid and !corrupt_r5_printed) {
         dbgPrint("CORRUPT blob grid: every footprint loses one cell on each side\n", .{});
@@ -2873,32 +3103,17 @@ fn buildBlobGrid(nbodies: usize) void {
         }
         blob_rect[bi] = .{ .x0 = @intCast(x0), .x1 = @intCast(x1), .z0 = @intCast(z0), .z1 = @intCast(z1), .mode = 1 };
     }
-    // 2. count, then prefix sum, then fill (body order keeps every list ordered)
-    @memset(blob_count[0..ncells], 0);
-    var total: u32 = 0;
-    bi = 0;
-    while (bi < nbodies) : (bi += 1) {
-        const rc = blob_rect[bi];
-        if (rc.mode != 1) continue;
-        var gz: u32 = rc.z0;
-        while (gz <= rc.z1) : (gz += 1) {
-            var gx: u32 = rc.x0;
-            while (gx <= rc.x1) : (gx += 1) {
-                blob_count[@as(usize, gz) * BLOB_N + gx] += 1;
-                total += 1;
-            }
-        }
+    // 2. per-cell linked lists built in body order. Generation stamps make
+    // empty cells free to detect, so the frame only touches the cells a body
+    // covers instead of clearing and prefixing the whole 256x256 grid.
+    cur_blob_gen +%= 1;
+    if (cur_blob_gen == 0) {
+        @memset(&blob_cell_gen, 0);
+        cur_blob_gen = 1;
     }
-    var acc: u32 = 0;
-    var g: usize = 0;
-    while (g < ncells) : (g += 1) {
-        blob_start[g] = acc;
-        acc += blob_count[g];
-    }
-    blob_start[ncells] = acc;
-    if (total > BLOB_MAXENT) return; // too many cells to hold: every pixel walks all
-    @memcpy(blob_cursor[0..ncells], blob_start[0..ncells]);
+    const bgen = cur_blob_gen;
     blob_nglob = 0;
+    var entry: u32 = 0;
     bi = 0;
     while (bi < nbodies) : (bi += 1) {
         const rc = blob_rect[bi];
@@ -2908,18 +3123,43 @@ fn buildBlobGrid(nbodies: usize) void {
             continue;
         }
         if (rc.mode != 1) continue;
+        const bb = blob_bodies[bi];
         var gz: u32 = rc.z0;
         while (gz <= rc.z1) : (gz += 1) {
+            const z0f: f32 = blob_oz + @as(f32, @floatFromInt(gz)) * BLOB_CELL;
+            const z1f: f32 = z0f + BLOB_CELL;
+            const dzmin: f32 = if (bb.cz < z0f) z0f - bb.cz else if (bb.cz > z1f) bb.cz - z1f else 0.0;
+            const adz = @abs(dzmin) * bb.irzz;
+            const adz2 = adz * adz;
+            if (adz2 > 1.001) continue;
             var gx: u32 = rc.x0;
             while (gx <= rc.x1) : (gx += 1) {
+                const x0f: f32 = blob_ox + @as(f32, @floatFromInt(gx)) * BLOB_CELL;
+                const x1f: f32 = x0f + BLOB_CELL;
+                const dxmin: f32 = if (bb.cx < x0f) x0f - bb.cx else if (bb.cx > x1f) bb.cx - x1f else 0.0;
+                const adx = @abs(dxmin) * bb.irxx;
+                // conservative cell/ellipse reject (same margin as the shade
+                // precheck): a cell this far outside cannot hold a hit
+                if (adx * adx + adz2 > 1.001) continue;
+                if (entry >= BLOB_MAXENT) return; // too many cells to hold: every pixel walks all
                 const cell = @as(usize, gz) * BLOB_N + gx;
-                blink_rows[blob_cursor[cell]] = @intCast(bi);
-                blob_cursor[cell] += 1;
+                const node: u16 = @intCast(entry);
+                blink_rows[entry] = @intCast(bi);
+                blink_next[entry] = BLOB_EMPTY;
+                if (blob_cell_gen[cell] != bgen) {
+                    blob_cell_gen[cell] = bgen;
+                    blob_cell_head[cell] = node;
+                    blob_cell_tail[cell] = node;
+                } else {
+                    blink_next[blob_cell_tail[cell]] = node;
+                    blob_cell_tail[cell] = node;
+                }
+                entry += 1;
             }
         }
     }
     blob_ok = true;
-    blob_entries = total;
+    blob_entries = entry;
     if (bench_on) {
         bench_blob_nb += nbodies;
         bench_blob_frames += 1;
@@ -3422,9 +3662,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             const alive = localConeAliveFast(cl.cx, cl.cy, cl.cz, cl.r, cam, dxv, dyv, dzv);
             var tv = @select(f32, alive, t0, boxVf(gen.MQ_MISS));
             tv = @select(f32, tv > boxVf(gen.MQ_MISS), tv, boxVf(gen.MQ_MISS));
-            const code_x: i16 = @bitCast(@as(u16, @intCast(@as(u32, @bitCast(cl.p3)) & 0xFFFF)));
-            const code_y: i16 = @bitCast(@as(u16, @intCast((@as(u32, @bitCast(cl.p3)) >> 16) & 0xFFFF)));
-            const nrm = gen.mqOctaDecode(code_x, code_y);
+            const nrm = row_box_nrm[ri];
             const nxv = boxVf(nrm[0]);
             const nyv = boxVf(nrm[1]);
             const nzv = boxVf(nrm[2]);
@@ -3500,6 +3738,15 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     const bcnt: usize = if (bench_skip_shade == 1) 0 else if (btile_off) nbl else btile_n[btx];
     const bbase: usize = btx * MAX_BLOOM;
     const skyk: f32 = 1.15 - 0.25 * (@as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(h)));
+    var tone_r: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
+    var tone_g: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
+    var tone_b: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
+    var need_tone: [gen.MQ_LANES]bool = .{false} ** gen.MQ_LANES;
+    var hit_r: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
+    var hit_g: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
+    var hit_b: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
+    var hit_dist: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
+    var has_hit: [gen.MQ_LANES]bool = .{false} ** gen.MQ_LANES;
     l2 = 0;
     while (l2 < gen.MQ_LANES) : (l2 += 1) {
         const x = x0 + @as(u32, @intCast(l2));
@@ -3615,8 +3862,12 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                     if (s3_sab_shadow) ctx.s3_shadow_landed = true;
                     vis_use = 1.0;
                 } else if (shadows and sh_ready) {
-                    const soft = shadowVisS3(hp, softshadow.cart_radius_raw);
-                    vis_use = @min(bv[l2], soft);
+                    if (bv[l2] <= 0.0) {
+                        vis_use = 0.0;
+                    } else {
+                        const soft = shadowVisS3(hp);
+                        vis_use = @min(bv[l2], soft);
+                    }
                 }
             }
             // the ground carries the blob shadows; bodies with
@@ -3628,31 +3879,75 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 else => 0.0,
             };
             const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], vdir, bt[l2], is_ground, shiny, vis_use, &ctx.blob_bench);
-            if (bench_skip_shade != 3) {
-                // fog, then bloom, then the tone map and transfer
+            if (bench_skip_shade == 3) {
+                br += sh[0];
+                bg += sh[1];
+                bb += sh[2];
+            } else if (bench_skip_shade == 4) {
                 var f = (bt[l2] - 130.0) / (470.0 - 130.0);
                 f = @min(@max(f, 0.0), 1.0);
                 br += sh[0] + (SKY[0] - sh[0]) * f;
                 bg += sh[1] + (SKY[1] - sh[1]) * f;
                 bb += sh[2] + (SKY[2] - sh[2]) * f;
             } else {
-                br += sh[0];
-                bg += sh[1];
-                bb += sh[2];
+                hit_r[l2] = sh[0];
+                hit_g[l2] = sh[1];
+                hit_b[l2] = sh[2];
+                hit_dist[l2] = bt[l2];
+                has_hit[l2] = true;
             }
         }
         if (bench_skip_shade == 4) {
             out[o + 0] = @truncate(@as(u32, @intFromFloat(@min(@max(br * 255.0, 0.0), 255.0))));
             out[o + 1] = @truncate(@as(u32, @intFromFloat(@min(@max(bg * 255.0, 0.0), 255.0))));
             out[o + 2] = @truncate(@as(u32, @intFromFloat(@min(@max(bb * 255.0, 0.0), 255.0))));
+            out[o + 3] = 255;
         } else {
-            const tm = aces3(.{ br, bg, bb });
-            const hdr = transferBytes3(.{ tm[0], tm[1], tm[2], 0.0 });
-            out[o + 0] = hdr[0];
-            out[o + 1] = hdr[1];
-            out[o + 2] = hdr[2];
+            tone_r[l2] = br;
+            tone_g[l2] = bg;
+            tone_b[l2] = bb;
+            need_tone[l2] = true;
         }
-        out[o + 3] = 255;
+    }
+    // 4 lanes at a time: fog, then the same ACES + transfer operations, one
+    // channel across four pixels per vector.
+    var lv: usize = 0;
+    while (lv < gen.MQ_LANES) : (lv += 4) {
+        if (bench_skip_shade != 3) {
+            const distv: Vec4f = .{ hit_dist[lv], hit_dist[lv + 1], hit_dist[lv + 2], hit_dist[lv + 3] };
+            const zero4: Vec4f = @splat(0.0);
+            const one4: Vec4f = @splat(1.0);
+            const fv = @min(@max((distv - @as(Vec4f, @splat(130.0))) / @as(Vec4f, @splat(470.0 - 130.0)), zero4), one4);
+            const shr: Vec4f = .{ hit_r[lv], hit_r[lv + 1], hit_r[lv + 2], hit_r[lv + 3] };
+            const shg: Vec4f = .{ hit_g[lv], hit_g[lv + 1], hit_g[lv + 2], hit_g[lv + 3] };
+            const shb: Vec4f = .{ hit_b[lv], hit_b[lv + 1], hit_b[lv + 2], hit_b[lv + 3] };
+            const fr = shr + (@as(Vec4f, @splat(SKY[0])) - shr) * fv;
+            const fg = shg + (@as(Vec4f, @splat(SKY[1])) - shg) * fv;
+            const fb = shb + (@as(Vec4f, @splat(SKY[2])) - shb) * fv;
+            inline for (0..4) |k| {
+                if (has_hit[lv + k]) {
+                    tone_r[lv + k] += fr[k];
+                    tone_g[lv + k] += fg[k];
+                    tone_b[lv + k] += fb[k];
+                }
+            }
+        }
+        const rv: Vec4f = .{ tone_r[lv], tone_r[lv + 1], tone_r[lv + 2], tone_r[lv + 3] };
+        const gv: Vec4f = .{ tone_g[lv], tone_g[lv + 1], tone_g[lv + 2], tone_g[lv + 3] };
+        const bv4: Vec4f = .{ tone_b[lv], tone_b[lv + 1], tone_b[lv + 2], tone_b[lv + 3] };
+        const hr = transferVec4(acesVec4(rv));
+        const hg = transferVec4(acesVec4(gv));
+        const hb = transferVec4(acesVec4(bv4));
+        inline for (0..4) |k| {
+            if (need_tone[lv + k]) {
+                const x = x0 + @as(u32, @intCast(lv + k));
+                const o = (@as(usize, y) * w + x) * 4;
+                out[o + 0] = hr[k];
+                out[o + 1] = hg[k];
+                out[o + 2] = hb[k];
+                out[o + 3] = 255;
+            }
+        }
     }
     stageAdd(ctx, B_SHADE, t_s);
 }
@@ -3666,9 +3961,101 @@ fn renderScanline(ctx: *RenderCtx, y: u32) void {
 
 const MAX_RENDER_THREADS: usize = 8;
 
+// A small persistent worker pool: native frames reuse the same threads for
+// shadow build and render instead of spawning them every frame. wasm and
+// --threads 1 never start it. Jobs are barriers: the main thread runs worker
+// 0, then waits for every other worker to finish the same generation.
+const PoolJob = *const fn (?*anyopaque, u32, u32) void;
+var pool_inited: bool = false;
+var pool_n: u32 = 0;
+var pool_epoch = std.atomic.Value(u32).init(0);
+var pool_done = std.atomic.Value(u32).init(0);
+var pool_fn: ?PoolJob = null;
+var pool_ctx: ?*anyopaque = null;
+
+inline fn poolFutexWait(addr: *std.atomic.Value(u32), expected: u32) void {
+    const linux = std.os.linux;
+    const op = linux.FUTEX_OP{ .cmd = .WAIT, .private = true };
+    _ = linux.futex_4arg(addr, op, expected, null);
+}
+
+inline fn poolFutexWakeAll(addr: *std.atomic.Value(u32)) void {
+    const linux = std.os.linux;
+    const op = linux.FUTEX_OP{ .cmd = .WAKE, .private = true };
+    _ = linux.futex_3arg(addr, op, 128);
+}
+
+fn poolWorker(idx: u32) void {
+    var seen: u32 = 0;
+    while (true) {
+        const cur = pool_epoch.load(.acquire);
+        if (cur == seen) {
+            poolFutexWait(&pool_epoch, cur);
+            continue;
+        }
+        seen = cur;
+        const fnp = pool_fn.?;
+        const ctx = pool_ctx;
+        const ntot = pool_n;
+        fnp(ctx, idx, ntot);
+        const prev = pool_done.fetchAdd(1, .acq_rel);
+        if (prev + 1 == pool_n - 1) poolFutexWakeAll(&pool_done);
+    }
+}
+
+fn poolRun(ctx: ?*anyopaque, fnp: PoolJob, want: u32) u32 {
+    if (comptime is_wasm) {
+        fnp(ctx, 0, 1);
+        return 1;
+    }
+    if (want <= 1) {
+        fnp(ctx, 0, 1);
+        return 1;
+    }
+    if (!pool_inited) {
+        pool_inited = true;
+        var spawned: u32 = 0;
+        var i: u32 = 1;
+        while (i < want) : (i += 1) {
+            if (std.Thread.spawn(.{}, poolWorker, .{i})) |th| {
+                th.detach();
+                spawned += 1;
+            } else |_| break;
+        }
+        pool_n = spawned + 1;
+    }
+    if (pool_n != want) {
+        fnp(ctx, 0, 1);
+        return 1;
+    }
+    pool_done.store(0, .release);
+    pool_fn = fnp;
+    pool_ctx = ctx;
+    _ = pool_epoch.fetchAdd(1, .acq_rel);
+    poolFutexWakeAll(&pool_epoch);
+    fnp(ctx, 0, want);
+    const target = want - 1;
+    while (true) {
+        const d = pool_done.load(.acquire);
+        if (d >= target) break;
+        poolFutexWait(&pool_done, d);
+    }
+    return want;
+}
+
 const RenderQueue = struct {
     next: std.atomic.Value(u32),
 };
+
+const RenderPoolCtx = struct {
+    q: *RenderQueue,
+    ctxs: [*]RenderCtx,
+};
+
+fn renderPoolJob(raw: ?*anyopaque, worker: u32, _: u32) void {
+    const rc: *RenderPoolCtx = @ptrCast(@alignCast(raw.?));
+    renderWorker(rc.q, &rc.ctxs[worker]);
+}
 
 fn renderWorker(q: *RenderQueue, ctx: *RenderCtx) void {
     while (true) {
@@ -3738,18 +4125,9 @@ fn renderPixelsNative(
     var i: usize = 0;
     while (i < nctx) : (i += 1) ctxs[i] = base;
     var q = RenderQueue{ .next = std.atomic.Value(u32).init(0) };
-    var handles: [MAX_RENDER_THREADS - 1]std.Thread = undefined;
-    var spawned: usize = 0;
-    i = 1;
-    while (i < nctx) : (i += 1) {
-        if (std.Thread.spawn(.{}, renderWorker, .{ &q, &ctxs[i] })) |th| {
-            handles[spawned] = th;
-            spawned += 1;
-        } else |_| break;
-    }
-    renderWorker(&q, &ctxs[0]);
-    for (handles[0..spawned]) |th| th.join();
-    mergeRenderCtx(ctxs[0 .. 1 + spawned], @intCast(1 + spawned));
+    var rq = RenderPoolCtx{ .q = &q, .ctxs = ctxs[0..].ptr };
+    const nrun = poolRun(&rq, renderPoolJob, @intCast(nctx));
+    mergeRenderCtx(ctxs[0..@intCast(nrun)], nrun);
 }
 
 fn renderPixels(
@@ -3797,6 +4175,8 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     s3_frame = s3Active();
     if (s3_frame) {
         s3_seen = true;
+        const alpha = @as(f32, @floatFromInt(softshadow.cart_radius_raw)) / 256.0;
+        sh_rt = @min(@max(alpha * 40.0, 0.75), 12.0);
         sh_cam = cam_pos;
         all_casters = all_casters or softshadow.allCastersActive();
         if (!s3_no_shadows and !s3_sab_shadow) shadows = true;
@@ -3811,10 +4191,30 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     last_rows = nr;
     last_hits = 0;
     if (nr == 0) return 0;
+    // identity-rotor box normals are constant for the frame: decode once
+    // a row instead of once a (row, group) call in the kernel loop
+    {
+        var ri_n: u32 = 0;
+        while (ri_n < nr) : (ri_n += 1) {
+            const r = &rows[ri_n];
+            if (r.kind == 2 and (r.flags & gen.MQ_FLAG_IDENT_ROTOR) != 0 and r.qx == 0.0 and r.qy == 0.0 and r.qz == 0.0) {
+                const code_x: i16 = @bitCast(@as(u16, @intCast(@as(u32, @bitCast(r.p3)) & 0xFFFF)));
+                const code_y: i16 = @bitCast(@as(u16, @intCast((@as(u32, @bitCast(r.p3)) >> 16) & 0xFFFF)));
+                row_box_nrm[ri_n] = gen.mqOctaDecode(code_x, code_y);
+            }
+        }
+    }
     if (shadows) {
         const t_sh = bclock();
-        buildShadowMap(nr);
-        buildKernelShadow(nr);
+        if (comptime is_wasm) {
+            buildShadowMap(nr);
+            buildKernelShadow(nr);
+        } else if (renderThreadCount() > 1) {
+            buildShadowsPar(nr);
+        } else {
+            buildShadowMap(nr);
+            buildKernelShadow(nr);
+        }
         bstage(B_SHADOW, t_sh);
     }
 

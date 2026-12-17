@@ -2,6 +2,59 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 4 (shade vectors, pool, single-thread) + 5
+
+- **Target.** Slice 3 `dfadfff`: total 10.79 ms paired (shade 4.55 ms),
+  single-thread 27.97 ms. Attack shade with 4-lane vector tone/fog and
+  texture/shadow inner cuts, add a persistent worker pool for fixed setup
+  where it measures as a win, and push the single-thread/wasm path.
+- **Change.** 4-lane vector ACES/transfer and fog in the shade post loop;
+  `shadowVisS3` hoisted axis reads and skips soft taps when the kernel
+  visibility is already zero; texture repeat sampling uses shift-only
+  coordinate math, shared `blendRepeat4` and an inline ready check. Blob
+  grid switches from prefix-sum arrays to generation-stamped per-cell
+  linked lists (`BLOB_CELL=1.0`, `BLOB_N=512`, `BLOB_MAXENT=60000`,
+  `BLOB_EMPTY`) with exact body order, layout-of-arrays body data and a
+  conservative ellipse/cell reject before the exact divides. Identity-rotor
+  box normals are decoded once per row into `row_box_nrm` instead of every
+  kernel call. A persistent futex worker pool replaces per-frame thread
+  spawns: render jobs reuse the pool, and native multi-thread frames build
+  both shadow maps in bands through one pool barrier (wasm/threads=1 keep
+  the sequential path). Rejected after measurement: shadow offsets
+  precompute (slower single), shared-floor shadowVis rewrite (slower
+  both), 4-lane vector direct/GGX shading (slower single-thread shade
+  10.47 -> 11.34 ms), lazy cone `inv_r` + RGB-only texture blend (no
+  verified win).
+- **Result (paired A/B, 5 alternating-order runs each, 60 frames, seed 7,
+  `--no-audio --bench-render`).** Baseline `dfadfff`: total median
+  **14.4358 ms** (11.4749..16.2359, spread 4.7610), kernel 2.9571, shade
+  5.2382, shadow 0.3431. New: total median **10.8853 ms**
+  (9.5764..12.6110, spread 3.0346), kernel 2.5607, shade 3.9941, shadow
+  0.3479. Delta **-3.5505 ms (-24.6%)**, larger than slice 3's 2.0354 ms
+  spread. A quieter adjacent paired session gave 9.8368 (spread 0.3037) ->
+  7.8941 (spread 0.8360), -1.9427 ms, with shadow 0.3196 -> 0.1981 ms.
+  Single-thread (`--threads 1`, 5 paired runs): baseline 29.7982 ms
+  (28.3151..33.8317, spread 5.5166) -> new 27.8785 ms
+  (26.3752..29.7887, spread 3.4135), **-1.9197 ms (-6.4%)**; kernel
+  7.6871 -> 7.4973, shade 13.5196 -> 11.4146 (-15.6%). Parallel and
+  single-thread runs produce identical state hashes on seeds 7 and 8.
+- **Proof.** S3 gate PASS: seed7 `0x0B6BC0DFAF30037E` twice, seed8
+  `0x8C7659DD0472C8BE`, preview and audio pins unchanged; four S3 sabotage
+  legs landed and caught. Final PPM diff vs base on frames 0/30/59, all
+  CORRUPT lines present: shading 1920/2138/25322 px, blob grid
+  74/729/15276, shadow 58519/58087/62010, ident rotor 72467/72937/51178,
+  bucket 2475/2473/2419, bloom tiles 122/123/0.
+- **Gates.** `build_engine.sh` rebuilt `runtime/runner`, `runtime/wasm.wasm`,
+  `web/lila.wasm` (wasm compiles the pool path out); `cargo test --release`
+  383+195 = 578 passed, 0 failed, 2 ignored; `test_state_gate.sh` 90/90 +
+  9/9; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `test_turbo_rush_mosaic.sh` PASS; `regenerate_turbo_render.sh --check`
+  PASS (2659 lines). Mesh arm untouched; no pins or gates re-recorded.
+- **Next:** shade is now 3.99 ms wall (11.41 ms single); target remaining
+  shade direct/GGX on a branch-light path that does not pessimize single
+  thread, sequential shadow build for wasm/single (0.37 ms), and fixed
+  bucket/shadow setup overlap.
+
 ## Run 2026-12-17 — Sanad part 2, slice 3 (kernel + shade + fixed setup)
 
 - **Target.** After slice 2, kernel 3.61 ms wall and shade 6.51 ms wall
