@@ -6623,3 +6623,24 @@ including all sabotage teeth.
   strict, S3, regen all PASS.
 - Next: remaining single shade 9.62 ms and kernel 5.17 ms; target shade
   tone/texture/soft-shadow and non-empty group ray setup.
+
+
+## 2026-12-17 — Sanad part 2, slice 7: web atlas fast path
+
+- Native target attempts rejected on measurement: row sky table (single
+  total 21.43 -> 21.36, multi shade +0.28), bucket prefilter and unrolled
+  texture blend regressed; all dropped. Native ray setup unchanged.
+- Web single-thread cause: OutArena `.atlas` was a 64 KiB slab chain on
+  wasm; `atlas_ptr` was null and every texture sample walked slabs per
+  texel. Allocate `.atlas` contiguous on wasm (like `.stream`) and set
+  `atlas_ptr` on all targets; fast RGB sampler now runs on wasm.
+- Wasm paired A/B (5 alternating pairs, 512x384, 60 frames): old 113.644
+  ms (spread 0.330) -> new 49.174 ms (spread 0.246), move -64.470 (-56.7%),
+  pair-delta -64.489, 5/5 faster. Confirm run 112.541 -> 48.724 ms
+  (-63.817, 5/5). FNV both `0AF8F6D5832CCADD`, rows 863.
+- Native paired: single 20.622 -> 20.667 (+0.045 noise); multi 6.0078 ->
+  5.7681 (pair-delta -0.020 mixed). All gates green including
+  test_out_arena; state/fp/cargo/render/S3/regen green; PPM and six corrupt
+  diffs unchanged.
+- Next: remaining wasm shade/kernel (49 ms Node), then native shade 9.5
+  and kernel 5.1 ms.

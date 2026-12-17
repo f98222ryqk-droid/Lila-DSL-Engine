@@ -58,10 +58,6 @@ var ready: bool = false;
 var atlas_ptr: ?[*]u8 = null;
 var level_base_tab: [MAX_TILES * LEVELS]u32 = [_]u32{0} ** (MAX_TILES * LEVELS);
 
-fn slabMode() bool {
-    return builtin.target.cpu.arch.isWasm();
-}
-
 /// Reset the atlas bindings for a new cartridge. The atlas bytes are
 /// (re)initialized lazily by ensure() only when a cart uses a texture.
 pub fn reset() void {
@@ -91,7 +87,7 @@ pub fn ensure() void {
     if (out_arena.reservedBytes(.atlas) < ATLAS_BYTES) {
         out_arena.reserve(.atlas, ATLAS_BYTES) catch return;
     }
-    atlas_ptr = if (slabMode()) null else (out_arena.ptr(.atlas, 0) catch null);
+    atlas_ptr = out_arena.ptr(.atlas, 0) catch null;
     initChecker();
     var tt: u32 = 0;
     while (tt < MAX_TILES) : (tt += 1) {

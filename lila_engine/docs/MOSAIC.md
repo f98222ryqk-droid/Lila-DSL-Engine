@@ -935,3 +935,18 @@ all 5 faster; kernel 1.9704 -> 1.4154, shade 3.2549 -> 2.8404); single
 kernel 6.8760 -> 5.1739, shade 10.0868 -> 9.6218). An 8-pair check also
 favoured the new binary on 7/8 pairs. All gates, hashes, PPM pins and six
 corrupt PPM diff legs remain green/changing.
+
+
+## Part 2 slice 7 — web atlas fast path (2026-12-17)
+
+Native shade attempts (row sky tone table, bucket prefilter, unrolled
+texture blend) showed no repeatable win and were dropped. The real web
+single-thread cost was the atlas: on wasm each OutArena section was a
+chain of 64 KiB slabs, so `atlas_ptr` stayed null and each texel byte
+walked the slab chain. The `.atlas` section is now contiguous on wasm
+(like `.stream`), and `atlas_ptr` is published on every target so the raw
+fast RGB sampler runs on wasm. Paired A/B on `lila_turbo_frame` (512x384,
+frame 59, Node): 113.644 -> 49.174 ms (-64.47 ms, 5/5 pairs faster;
+confirmation 112.541 -> 48.724). Output FNV `0AF8F6D5832CCADD` and rows
+863 match old and new wasm. Native timing is unchanged within noise. All
+gates, including `test_out_arena.sh`, stay green.

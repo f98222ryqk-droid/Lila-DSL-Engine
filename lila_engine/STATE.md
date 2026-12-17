@@ -2,6 +2,43 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 7 (wasm atlas fast path)
+
+- **Native shade and ray setup targets rejected on measurement.** A
+  per-row sky table, a bucket prefilter and an unrolled texture blend gave
+  no repeatable native win (row table single 21.43 -> 21.36 ms, multi
+  shade +0.28 ms; prefilter and blend unroll regressed), so all three were
+  dropped. Native ray setup was not changed.
+- **Found the real web single-thread shade cost.** On wasm every OutArena
+  section was a chain of 64 KiB slabs, so the atlas was not contiguous.
+  `texatlas.ensure()` kept `atlas_ptr` null on wasm and every texture
+  sample fell back to the generic path, walking the slab chain for every
+  texel byte. Fixed by allocating `.atlas` as one contiguous block on
+  wasm (like `.stream`) and always publishing `atlas_ptr`; the fast RGB
+  sampler now uses raw texel loads on the web path. Exact same pixels.
+- **Wasm result (5 alternating paired calls, `lila_turbo_frame` 512x384
+  after 60 frames, Node, same cart).** Old wasm total **113.644 ms**
+  (spread 0.330) -> new **49.174 ms** (spread 0.246), move **-64.470 ms
+  (-56.7%)**, pair-delta median -64.489, all 5 pairs faster. A second
+  session: 112.541 -> 48.724 ms, move -63.817, 5/5 faster. Output FNV
+  `0AF8F6D5832CCADD`, rows=863, identical in old and new wasm.
+- **Native result.** Native code path does not change: single total
+  20.622 -> 20.667 ms (move +0.045, noise), pair-delta +0.045; multi
+  total 6.0078 -> 5.7681 ms (pair-delta -0.020, mixed), shade 2.6793 ->
+  2.6019 (pair-delta -0.042). No native regression.
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, build_engine (wasm + runner), render_gate --strict ALL GREEN,
+  S3 mosaic PASS, regenerate check PASS, and `test_out_arena.sh` PASS
+  (slabs test still green; wasm atlas for atlas). PPM frame 59 identical.
+  Corrupt PPM diffs frames 0/30/59 unchanged: shading 1920/2138/25322,
+  blob 74/729/15276, shadow 58519/58087/62010, ident 72467/72937/51178,
+  bucket 2475/2473/2419, bloom 122/123/0. Mesh arm, pins and gate text
+  untouched.
+- **Next.** Web path still spends about 49 ms per frame in Node wasm.
+  Look at the remaining wasm shade and kernel paths: shadow map loops,
+  tone/transfer, and the box/shadow kernel. Native single remains around
+  20.7 ms; its shade is 9.5 ms and kernel 5.1 ms.
+
 ## Run 2026-12-17 — Sanad part 2, slice 6 (empty-group fast path) + slice 5 cleanup
 
 - **Slice 5 cleanup.** Quiet paired A/B of the slice 5 steps dropped the

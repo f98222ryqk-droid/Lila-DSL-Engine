@@ -55,14 +55,19 @@ fn slabMode() bool {
     return builtin.target.cpu.arch.isWasm();
 }
 
+/// Sections that must be one contiguous block on wasm: STREAM (exported to
+/// hosts as a pointer) and ATLAS (the shade path reads its texels through a
+/// raw pointer on every sample; a slab walk per sample is too slow).
+fn contigOnWasm(s: Section) bool {
+    return s == .stream or (slabMode() and s == .atlas);
+}
+
 /// Reserve `bytes` for a section (rounded up to a slab in slab mode).
 /// Native: one mmap. Wasm: `bytes` worth of slabs, committed now.
 pub fn reserve(s: Section, bytes: usize) Error!void {
     const a = &arenas[index(s)];
     if (bytes > a.cap) return Error.OutArenaCap;
-    if (s == .stream) {
-        // STREAM is exported to hosts as a raw pointer (lila_stream_ptr) and
-        // must stay contiguous in linear memory — one growing allocation.
+    if (contigOnWasm(s)) {
         return ensureContig(s, bytes);
     }
     if (slabMode()) {
@@ -119,7 +124,7 @@ fn ensureContig(s: Section, bytes: usize) Error!void {
 pub fn ensure(s: Section, bytes: usize) Error!void {
     const a = &arenas[index(s)];
     if (bytes > a.cap) return Error.OutArenaCap;
-    if (s == .stream) return ensureContig(s, bytes);
+    if (contigOnWasm(s)) return ensureContig(s, bytes);
     if (slabMode()) {
         if (a.len >= bytes) return;
         return commit(s, bytes);

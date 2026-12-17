@@ -6,6 +6,10 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 7): make the texture atlas one contiguous
+  block on wasm and always use the raw-pointer fast RGB sampler. Web wasm
+  `lila_turbo_frame` dropped from 113.644 to 49.174 ms (-64.47 ms, 5/5
+  pairs, same FNV and rows); native timing unchanged, all gates green.
 - Performance (part 2 slice 6): empty-bucket groups skip ray setup, array
   init and the kernel, and shade sky plus bloom directly with a one-vector
   tone map when no bloom reaches the group; guarded the batched kernel
