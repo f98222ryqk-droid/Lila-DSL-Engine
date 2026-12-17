@@ -2,6 +2,34 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 1 (scanline-parallel turbo_rush render)
+
+- **Target.** `turbo_rush_s3` frame cost was 59.2584 ms/frame median
+  (5 unpinned runs, 57.9924..61.4298, spread 3.44 ms; 60 rendered
+  frames, seed 7, `--bench-render --no-audio`).
+  Skipping box rows (`--bench-skip-arm 2`) cut the frame to 21.74 ms, so
+  the 374,616 box kernel calls/frame were the main cost.
+- **Change.** Extracted the 8-pixel lane-group body into `renderGroup` /
+  `renderScanline`; native frames now sort independent scanlines across
+  worker threads with an atomic cursor (main thread works too), capped at 8
+  CPUs and honouring `--threads 1` / `LILA_NO_THREADS`. Per-worker counters
+  merge deterministically; `texatlas.ensure()` runs before workers start;
+  wasm stays single-thread sequential. All gates re-run green.
+- **Result (same command, 5 runs).** Total median **19.9082 ms/frame**
+  (18.1043..22.3322; spread 4.23 ms), down **39.35 ms (−66.4%, 2.98×)**;
+  kernel median 9.7236 ms, shade median 6.4058 ms. S3 gate PASS with every
+  pinned hash and all four sabotage legs landed/caught (seed7 state
+  `0x0B6BC0DFAF30037E` twice; f150 PPM sha `ade6e304…8e016`; audio sha
+  `c602059c…1c1d9`).
+- **Gates.** `cargo test --release`: 383+195 = 578 passed, 0 failed, 2
+  ignored. `test_state_gate.sh`: 90/90 + 9/9. `test_fp_rules.sh`: PASS.
+  `render_gate.sh --strict`: ALL GREEN (26/26). `test_turbo_rush_mosaic.sh`:
+  PASS. `regenerate_turbo_render.sh --check`: PASS.
+- **Next target.** Kernel is still the largest stage (9.72 ms); single-thread
+  box arm math and setup (~32.5 ms CPU) remain, and shade/bloom (~17.9 ms
+  CPU) can be vectorised or split further. Parallelising build/setup/shadow
+  or tiling work by rows are candidate next slices.
+
 ## Run 2026-12-17 — Sanad part 1 slice C (test & asset harness)
 
 - **C — real cause found.** The harness was not missing from git:

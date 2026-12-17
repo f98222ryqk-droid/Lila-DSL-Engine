@@ -6417,3 +6417,38 @@ including all sabotage teeth.
 - Retired-suite references remain in old scripts (render_demo_e2e:
   test_render_demo; v63_negtest: test_rig; profile_map_math comment:
   test_map); not part of active gates; left untouched pending Sanad.
+
+
+## 2026-12-17 — Sanad part 2, slice 1: scanline-parallel turbo_rush render
+
+- Baseline, 5 unpinned runs, 60 rendered frames, seed 7, `--no-audio
+  --bench-render`: total median **59.2584 ms/frame** (57.9924..61.4298,
+  spread 3.4374); kernel median 32.5529, shade median 17.9195, shadow
+  0.35, rows 0.04. `--bench-skip-arm 2` gave total 21.7395 ms in one probe,
+  confirming the 374,616 box calls/frame dominate the kernel.
+- Change: moved the per-lane-group paint body into `renderGroup` and the
+  row loop into `renderScanline`; native frames now claim independent
+  scanlines through an atomic cursor across worker threads (main thread
+  steals too), capped at 8 CPUs, disabled by `--threads 1`,
+  `LILA_NO_THREADS`, probe/debug modes or wasm. `texatlas.ensure()` is
+  called before workers start. Each worker owns its counters; they merge
+  in thread order after join (`last_hits`, texture samples/tiles/flags,
+  bench timings averaged over active workers, blob counters passed to
+  `shadeHit`); pixels are disjoint so the image is order-independent.
+  `SHA`/PPM/state hashes are unchanged.
+- After, same 5-run command: total median **19.9082 ms/frame**
+  (18.1043..22.3322, spread 4.2279), kernel median 9.7236, shade median
+  6.4058. Delta **-39.3502 ms (-66.4%, 2.98x)**; median move is 11.4x the
+  baseline spread. The sandbox reports 4 online CPUs; `getCpuCount` picks
+  the available count (2 cores would use 2 threads).
+- Gates: S3 gate PASS; seed7 300f hashes equal twice and match
+  `0x0B6BC0DFAF30037E`; preview PPM sha256 `ade6e304...` matches; audio
+  sha256 matches; all four sabotage legs (`s3-textures`, `s3-shadows`,
+  `s3-hud`, `s3-audio`) printed `landed` and failed their own check under
+  the parallel path. `cargo test --release` 383+195=578 pass; state gate
+  90/90 + 9/9; fp rules PASS; `render_gate.sh --strict` ALL GREEN;
+  `regenerate_turbo_render.sh --check` PASS. Built artifacts
+  (`runtime/runner`, `runtime/wasm.wasm`, `web/lila.wasm`) rebuilt with
+  `scripts/build_engine.sh`.
+- Next candidate: single-thread kernel/box arm remains the biggest stage;
+  parallelizing setup/builds or a tighter exact box cull is the next slice.

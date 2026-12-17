@@ -6,6 +6,11 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 1): `turbo_rush_s3` renders independent
+  scanlines in parallel on native (atomic work queue, capped at available
+  CPUs, `--threads 1`/`LILA_NO_THREADS` opt-out; wasm stays sequential).
+  Output is bit-identical. Measured 5-run median 59.26 -> 19.91 ms/frame
+  (2.98x) with all state, pixel and audio pins unchanged.
 - SimArena carve complete: the v93 bump/transient scratch moved from the
   pool tail of `c.mem` to OutArena `.transients`; `code`, `extra`, `stream`,
   `spatial_grid` and `transients` are permanently outside the hashed 2 MB

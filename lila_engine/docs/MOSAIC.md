@@ -822,3 +822,15 @@ pins seed 7/300f state hash `0x0B6BC0DFAF30037E`, preview
 values at f150/f299, texture/shadow pixel diffs, and four sabotage legs.
 Cost: +8.472 ms/frame for the four features (52.523 -> 60.995 ms/frame
 median, 5 batches x 9 interleaved runs, 60 rendered frames).
+
+## Part 2 slice 1 — scanline-parallel turbo_rush render (2026-12-17)
+
+The modern `turbo_rush` runner now renders independent scanlines in
+parallel on native builds (`renderGroup` / `renderScanline`; atomic cursor,
+main thread participates, capped at available CPUs, honours `--threads 1`
+and `LILA_NO_THREADS`; wasm path stays sequential). Each worker keeps
+private telemetry, merged in fixed order after join; pixels write disjoint
+rows so results are order-independent. `texatlas.ensure()` runs before
+spawning. 5-run median on `turbo_rush_s3` (60 rendered frames, seed 7,
+no audio): 59.2584 -> 19.9082 ms/frame (2.98x); all pinned hashes, PPM
+sha256, audio sha256 and sabotage legs unchanged/green.

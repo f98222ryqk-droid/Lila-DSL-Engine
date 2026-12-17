@@ -1642,6 +1642,7 @@ fn shadeHit(
     /// casts the ray, so its answer paints; the CPU PCF stays only for callers
     /// with no kernel word (1.0 = lit).
     vis_in: f32,
+    blob_bench: ?*BlobBench,
 ) [3]f32 {
     @setFloatMode(.strict);
     const l = sunDir(); // R5: one sqrt and three divides a FRAME, not a pixel
@@ -1718,8 +1719,13 @@ fn shadeHit(
             }
         }
         if (bench_on) {
-            bench_blob_cand += tested;
-            bench_blob_px += 1;
+            if (blob_bench) |bb| {
+                bb.cand += tested;
+                bb.px += 1;
+            } else {
+                bench_blob_cand += tested;
+                bench_blob_px += 1;
+            }
         }
         r *= sh;
         g *= sh;
@@ -1849,7 +1855,7 @@ pub fn shadeProbe() u32 {
     const ndl: f64 = @max(0.0, lz);
 
     // 1. the flat floor
-    const got = shadeHit(alb, n, view, 40.0, false, 0.0, 1.0); // n is +z (up)
+    const got = shadeHit(alb, n, view, 40.0, false, 0.0, 1.0, null); // n is +z (up)
     var worst: u32 = 0;
     var exp_flat: [3]u8 = undefined;
     var act_flat: [3]u8 = undefined;
@@ -1865,7 +1871,7 @@ pub fn shadeProbe() u32 {
     });
 
     // 2. the shiny panel: the GGX term and the Schlick rim, in f64
-    const got2 = shadeHit(alb, n, view, 12.0, false, 0.42, 1.0);
+    const got2 = shadeHit(alb, n, view, 12.0, false, 0.42, 1.0, null);
     const ndv: f64 = 1.0; // n . -view, clamped
     const a2 = (0.42 * 0.42) * (0.42 * 0.42);
     var hh = [3]f64{ 0.41 / @as(f64, sl), 0.5 / @as(f64, sl), 0.74 / @as(f64, sl) - 1.0 }; // L + view
@@ -1905,9 +1911,9 @@ pub fn shadeProbe() u32 {
     bodies[0] = .{ .cx = 0.0, .cz = -40.0, .rx = 0.6, .rz = 1.4, .y = 0.0 };
     nb = 1;
     const down = [3]f32{ 0.0, 0.0, -1.0 }; // straight down in a Z-up world
-    const near = shadeHit(alb, n, down, 40.0, true, 0.0, 1.0);
+    const near = shadeHit(alb, n, down, 40.0, true, 0.0, 1.0, null);
     bodies[0].cz = 400.0;
-    const far = shadeHit(alb, n, down, 40.0, true, 0.0, 1.0);
+    const far = shadeHit(alb, n, down, 40.0, true, 0.0, 1.0, null);
     nb = saved_nb;
     bodies[0] = saved0;
     const cn = transferByte(aces(near[0]));
@@ -1960,7 +1966,7 @@ fn probeRow(tag: []const u8, rgba: u32, rough: f32) u32 {
     };
     const n = [3]f32{ 0.0, 0.0, 1.0 };
     const view = [3]f32{ 0.0, 0.0, -1.0 };
-    const got = shadeHit(alb, n, view, 40.0, false, rough, 1.0);
+    const got = shadeHit(alb, n, view, 40.0, false, rough, 1.0, null);
     const sl: f64 = @sqrt(0.41 * 0.41 + 0.5 * 0.5 + 0.74 * 0.74);
     const ndl: f64 = @max(0.0, 0.74 / sl);
     var worst: u32 = 0;
@@ -2109,7 +2115,7 @@ fn rampProbe(
             @as(f32, @floatFromInt((r0.rgba >> 8) & 0xFF)) / 255.0,
         };
         const ground = n[2] > 0.7 and t > 3.0;
-        const sh = shadeHit(alb, n, d, t, ground, 0.42, 1.0);
+        const sh = shadeHit(alb, n, d, t, ground, 0.42, 1.0, null);
         var f = (t - 130.0) / (470.0 - 130.0);
         f = @min(@max(f, 0.0), 1.0);
         var br = sh[0] + (SKY[0] - sh[0]) * f;
@@ -2861,6 +2867,508 @@ pub fn probeQuadFrame() void {
     dbgPrint("QUAD f={d} shadows={} capsule_rows={d} pairs={d} roots={d} differ={d} lastbit={d} maxulp={d}\n", .{ cur_frame, shadows, rcap, cap.pairs, cap.roots, cap.differ, cap.lastbit, cap.maxulp });
 }
 
+/// A worker's own render counters and shared frame parameters. Pixels are
+/// independent, and every counter is merged after the workers join, so the
+/// image and the telemetry are the same whatever order the scanlines land in.
+const BlobBench = struct {
+    cand: u64 = 0,
+    px: u64 = 0,
+};
+
+const RenderCtx = struct {
+    cam: [3]f32,
+    fwd: [3]f32,
+    right: [3]f32,
+    up: [3]f32,
+    tan_hw: f32,
+    tan_hh: f32,
+    w: u32,
+    h: u32,
+    ngx: u32,
+    out: []u8,
+    bsx: []const f32,
+    bsy: []const f32,
+    bench_ns: [B_N]u64 = .{0} ** B_N,
+    bench_calls: [B_N]u64 = .{0} ** B_N,
+    bench_kernel_calls: u64 = 0,
+    bench_kind_calls: [8]u64 = .{0} ** 8,
+    bench_groups: u64 = 0,
+    bench_box_fast: u64 = 0,
+    bench_box_gen: u64 = 0,
+    bench_dead: u64 = 0,
+    bench_culled: u64 = 0,
+    bench_mesh_ns: u64 = 0,
+    bench_mesh_calls: u64 = 0,
+    blob_bench: BlobBench = .{},
+    r9_gs_ns: u64 = 0,
+    r9_gs_n: u64 = 0,
+    r9_gcount: u64 = 0,
+    last_hits: u32 = 0,
+    s3_tex_samples: u64 = 0,
+    s3_tex_tiles: u32 = 0,
+    s3_tex_landed: bool = false,
+    s3_shadow_landed: bool = false,
+};
+
+inline fn stageAdd(ctx: *RenderCtx, stage: usize, t0: u64) void {
+    if (bench_on) {
+        ctx.bench_ns[stage] +%= eng.nowNs() -| t0;
+        ctx.bench_calls[stage] +%= 1;
+    }
+}
+
+fn makeRenderCtx(
+    cam: [3]f32,
+    fwd: [3]f32,
+    right: [3]f32,
+    up: [3]f32,
+    tan_hw: f32,
+    tan_hh: f32,
+    w: u32,
+    h: u32,
+    ngx: u32,
+    out: []u8,
+    bsx: []const f32,
+    bsy: []const f32,
+) RenderCtx {
+    return .{
+        .cam = cam,
+        .fwd = fwd,
+        .right = right,
+        .up = up,
+        .tan_hw = tan_hw,
+        .tan_hh = tan_hh,
+        .w = w,
+        .h = h,
+        .ngx = ngx,
+        .out = out,
+        .bsx = bsx,
+        .bsy = bsy,
+    };
+}
+
+fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, v: f32) void {
+    const cam = ctx.cam;
+    const fwd = ctx.fwd;
+    const right = ctx.right;
+    const up = ctx.up;
+    const tan_hw = ctx.tan_hw;
+    const w = ctx.w;
+    const h = ctx.h;
+    const ngx = ctx.ngx;
+    const out = ctx.out;
+    const bsx = ctx.bsx;
+    const bsy = ctx.bsy;
+    var words: [gen.MQ_OUT_WORDS]u32 = undefined;
+    const r9_s0: u64 = if (bench_on and (ctx.r9_gcount & 15) == 0) eng.nowNs() else 0;
+    var dirs: [gen.MQ_LANES][3]f32 = undefined;
+    // R2: the same eight rays in lane order, built once a
+    // group instead of once a row inside the kernel
+    var dxs: [gen.MQ_LANES]f32 = undefined;
+    var dys: [gen.MQ_LANES]f32 = undefined;
+    var dzs: [gen.MQ_LANES]f32 = undefined;
+    var lane: usize = 0;
+    while (lane < gen.MQ_LANES) : (lane += 1) {
+        const x = @min(x0 + @as(u32, @intCast(lane)), w - 1);
+        const u = (2.0 * (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(w)) - 1.0) * tan_hw;
+        var d = [3]f32{
+            fwd[0] + right[0] * u + up[0] * v,
+            fwd[1] + right[1] * u + up[1] * v,
+            fwd[2] + right[2] * u + up[2] * v,
+        };
+        const len = @sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        d[0] /= len;
+        d[1] /= len;
+        d[2] /= len;
+        dirs[lane] = d;
+        dxs[lane] = d[0];
+        dys[lane] = d[1];
+        dzs[lane] = d[2];
+    }
+    const dxv: gen.VF8 = dxs;
+    const dyv: gen.VF8 = dys;
+    const dzv: gen.VF8 = dzs;
+    var bt: [gen.MQ_LANES]f32 = undefined;
+    var bv: [gen.MQ_LANES]f32 = undefined;
+    var bid: [gen.MQ_LANES]u32 = undefined;
+    var bn: [gen.MQ_LANES][3]f32 = undefined;
+    var bc: [gen.MQ_LANES]u32 = undefined;
+    var bk: [gen.MQ_LANES]u8 = undefined;
+    var bri: [gen.MQ_LANES]u32 = undefined;
+    var l2: usize = 0;
+    while (l2 < gen.MQ_LANES) : (l2 += 1) {
+        bt[l2] = 1e30;
+        bv[l2] = 1.0;
+        bid[l2] = 0xFFFFFFFF;
+        bn[l2] = .{ 0, 0, 1 };
+        bc[l2] = 0xFF000000;
+        bk[l2] = 0;
+        bri[l2] = 0xFFFFFFFF;
+    }
+    // v95: the lanes' own pixel centres — the TEXT arm
+    // tests the glyph cell against these, not the ray.
+    var pixs: [gen.MQ_LANES][2]f32 = undefined;
+    l2 = 0;
+    while (l2 < gen.MQ_LANES) : (l2 += 1) {
+        const xx = @min(x0 + @as(u32, @intCast(l2)), w - 1);
+        pixs[l2] = .{ @as(f32, @floatFromInt(xx)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+    }
+    if (bench_on) {
+        if ((ctx.r9_gcount & 15) == 0) {
+            ctx.r9_gs_ns +%= eng.nowNs() -| r9_s0;
+            ctx.r9_gs_n += 1;
+        }
+        ctx.r9_gcount += 1;
+    }
+    const t_k = bclock();
+    if (bench_on) ctx.bench_groups += 1;
+    // R1b: this group's eight columns and its one pixel row
+    const xlo: f32 = @floatFromInt(x0);
+    const xhi: f32 = @as(f32, @floatFromInt(@min(x0 + @as(u32, gen.MQ_LANES - 1), w - 1))) + 1.0;
+    const ylo: f32 = @floatFromInt(y);
+    const yhi: f32 = ylo + 1.0;
+    // R4: only the rows this group's bucket holds, merged with
+    // the always-tested rows by row id so the order (and so
+    // the tie-break) is the one the full walk gave
+    const gidx: usize = @as(usize, y) * ngx + x0 / 8;
+    var acur: u32 = 0;
+    var bcur: u32 = bucket_start[gidx];
+    const bendx: u32 = bucket_start[gidx + 1];
+    while (acur < n_always or bcur < bendx) {
+        var ri: u32 = undefined;
+        if (bcur >= bendx or (acur < n_always and always_rows[acur] < bucket_rows[bcur])) {
+            ri = always_rows[acur];
+            acur += 1;
+        } else {
+            ri = bucket_rows[bcur];
+            bcur += 1;
+        }
+        if (row_dead[ri]) {
+            if (bench_on) ctx.bench_dead += 1;
+            continue;
+        }
+        if (row_cull[ri] and (row_bx1[ri] < xlo or row_bx0[ri] > xhi or row_by1[ri] < ylo or row_by0[ri] > yhi)) {
+            if (bench_on) ctx.bench_culled += 1;
+            continue;
+        }
+        // a glyph row misses every lane outside its cell rect,
+        // so the call is skipped there (the same result, no
+        // wasted work on the 15 HUD rows of every group)
+        if (rows[ri].kind == 6) {
+            const gs = rows[ri].cz;
+            const ghx = rows[ri].cx + 5.0 * gs;
+            const ghy = rows[ri].cy + 7.0 * gs;
+            const lane_hi: u32 = @min(x0 + @as(u32, gen.MQ_LANES - 1), w - 1);
+            if (@as(f32, @floatFromInt(x0)) >= ghx or
+                @as(f32, @floatFromInt(lane_hi)) + 1.0 <= rows[ri].cx or
+                @as(f32, @floatFromInt(y)) + 1.0 <= rows[ri].cy or
+                @as(f32, @floatFromInt(y)) >= ghy) continue; // zig fmt: keep
+        }
+        if (bench_skip_mesh and rows[ri].kind == 5) continue;
+        if (bench_skip_arm >= 0 and @as(i32, rows[ri].kind) == bench_skip_arm) continue;
+        const kk = rows[ri].kind;
+        const t_m = if (bench_mesh_time and kk == 5) bclock() else 0;
+        gen.mqKernel8SoA(&rows[ri], cam, dxv, dyv, dzv, pixs, &words);
+        if (bench_mesh_time and kk == 5) {
+            ctx.bench_mesh_ns +%= eng.nowNs() -| t_m;
+            ctx.bench_mesh_calls += 1;
+        }
+        if (bench_on) {
+            ctx.bench_kernel_calls += 1;
+            if (kk < 8) ctx.bench_kind_calls[kk] += 1;
+            // R5: which box path this call took
+            if (kk == 2) {
+                if ((rows[ri].flags & gen.MQ_FLAG_IDENT_ROTOR) != 0) ctx.bench_box_fast += 1 else ctx.bench_box_gen += 1;
+            }
+        }
+        l2 = 0;
+        while (bench_skip_winner == false and l2 < gen.MQ_LANES) : (l2 += 1) {
+            const o = @as(usize, l2) * gen.MQ_WORDS_PER_LANE;
+            const t: f32 = @bitCast(words[o + 0]);
+            const id = words[o + 1];
+            if (id == 0xFFFFFFFF) continue;
+            if (corrupt_no_hits) continue;
+            if (t > 0.0 and t < bt[l2]) {
+                bt[l2] = t;
+                bid[l2] = id;
+                bn[l2] = .{ @bitCast(words[o + 2]), @bitCast(words[o + 3]), @bitCast(words[o + 4]) };
+                bc[l2] = words[o + 5];
+                bk[l2] = kk;
+                bri[l2] = ri;
+                // The gate's lever now breaks the KERNEL's vis: with
+                // the flag on, the map behaves as if it were clear.
+                bv[l2] = if (corrupt_shadow) 1.0 else @as(f32, @bitCast(words[o + 6]));
+            }
+        }
+    }
+    stageAdd(ctx, B_KERNEL, t_k);
+    const t_s = bclock();
+    l2 = 0;
+    while (l2 < gen.MQ_LANES) : (l2 += 1) {
+        const x = x0 + @as(u32, @intCast(l2));
+        if (x >= w) break;
+        const o = (@as(usize, y) * w + x) * 4;
+        // R7 lever: the lane loop and its store ALONE, so the
+        // rest of the lane body can be priced by difference
+        if (bench_skip_shade == 7) {
+            out[o + 0] = 0;
+            out[o + 1] = 0;
+            out[o + 2] = 0;
+            out[o + 3] = 255;
+            continue;
+        }
+        // bloom: a bright core plus a soft falloff, screen space
+        var br: f32 = 0;
+        var bg: f32 = 0;
+        var bb: f32 = 0;
+        // R5: only the blooms this pixel's tile can reach
+        const btx: usize = @as(usize, y / 32) * btile_ntx + (x / 32);
+        const bcnt: usize = if (bench_skip_shade == 1) 0 else if (btile_off) nbl else btile_n[btx];
+        var qi: usize = 0;
+        while (qi < bcnt) : (qi += 1) {
+            const q: usize = if (btile_off) qi else btile_ids[btx * MAX_BLOOM + qi];
+            if (bsx[q] < 0) continue;
+            const dxp = @as(f32, @floatFromInt(x)) - bsx[q];
+            const dyp = @as(f32, @floatFromInt(y)) - bsy[q];
+            const d2 = dxp * dxp + dyp * dyp;
+            if (d2 < 25.0) {
+                const core = 1.0 - @sqrt(d2) / 5.0;
+                if (core > 0) {
+                    const f = core * core * core * 1.1 + core * 0.28;
+                    const pt = bloom[q];
+                    br += pt.r * f;
+                    bg += pt.g * f;
+                    bb += pt.b * f;
+                }
+            }
+        }
+        if (dbg and x < 512 and y < 384) dbg_ids[@as(usize, y) * 512 + x] = bri[l2];
+        // v95: a GLYPH hit is the HUD's colour, exactly —
+        // no shading, no fog, no tone map (a HUD is not a lit
+        // surface, and the gate names the exact bytes).
+        if (bid[l2] != 0xFFFFFFFF and bk[l2] == 6) {
+            const gcol = bc[l2];
+            out[o + 0] = @truncate(gcol >> 24);
+            out[o + 1] = @truncate(gcol >> 16);
+            out[o + 2] = @truncate(gcol >> 8);
+            out[o + 3] = 255;
+            continue;
+        }
+        if (bid[l2] == 0xFFFFFFFF) {
+            const vv = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(h));
+            br += SKY[0] * (1.15 - 0.25 * vv);
+            bg += SKY[1] * (1.15 - 0.25 * vv);
+            bb += SKY[2] * (1.15 - 0.25 * vv);
+        } else {
+            ctx.last_hits += 1;
+            if (ramp_probe and ramp_hits < ramp_hx.len and (probe_rgba == 0 or rows[bri[l2]].rgba == probe_rgba) and (probe_token == 0 or rows[bri[l2]].token == probe_token)) {
+                ramp_hx[ramp_hits] = x;
+                ramp_hy[ramp_hits] = y;
+                ramp_hrow[ramp_hits] = bri[l2];
+                ramp_hits += 1;
+            }
+            const col = bc[l2];
+            // R5: the three divides are table reads of the SAME
+            // division, built once a frame
+            var alb = if (bench_skip_shade == 8) [3]f32{ 0.5, 0.5, 0.5 } else [3]f32{
+                albTab(@truncate(col >> 24)),
+                albTab(@truncate(col >> 16)),
+                albTab(@truncate(col >> 8)),
+            };
+            var vis_use = bv[l2];
+            const hp = [3]f32{
+                sh_cam[0] + dirs[l2][0] * bt[l2],
+                sh_cam[1] + dirs[l2][1] * bt[l2],
+                sh_cam[2] + dirs[l2][2] * bt[l2],
+            };
+            if (s3_frame) {
+                const tile_sel = rows[bri[l2]]._reserved[0];
+                if (s3_sab_tex and tile_sel < 8) ctx.s3_tex_landed = true;
+                if (tile_sel < 8 and !s3_no_textures and !s3_sab_tex) {
+                    const ground_tile = tile_sel == 0 or tile_sel == 1 or tile_sel == 5;
+                    const uv_scale: f32 = if (ground_tile) 64.0 else 128.0;
+                    const uq: i64 = @intFromFloat(hp[0] * uv_scale);
+                    const vcoord: f32 = if (ground_tile) hp[1] else hp[2] + hp[1] * 0.5;
+                    const vq: i64 = @intFromFloat(vcoord * uv_scale);
+                    var level: u32 = 0;
+                    if (ground_tile) {
+                        const lod = @log2(@max(bt[l2] * 0.06, 1.0));
+                        level = @intFromFloat(@min(@max(lod, 0.0), 7.0));
+                    }
+                    const smp = texatlas.sampleBilinear(@intCast(tile_sel), uq, vq, true, level);
+                    alb = .{
+                        albTab(@truncate(smp >> 24)),
+                        albTab(@truncate(smp >> 16)),
+                        albTab(@truncate(smp >> 8)),
+                    };
+                    ctx.s3_tex_samples += 1;
+                    ctx.s3_tex_tiles |= @as(u32, 1) << @intCast(tile_sel);
+                }
+                if (s3_no_shadows or s3_sab_shadow or corrupt_shadow) {
+                    if (s3_sab_shadow) ctx.s3_shadow_landed = true;
+                    vis_use = 1.0;
+                } else if (shadows and sh_ready) {
+                    const soft = shadowVisS3(hp, softshadow.cart_radius_raw);
+                    vis_use = @min(bv[l2], soft);
+                }
+            }
+            // the ground carries the blob shadows; bodies with
+            // a big flat AABB are shadow receivers too
+            const is_ground = bn[l2][2] > 0.7 and bt[l2] > 3.0;
+            const shiny: f32 = switch (bk[l2]) {
+                5 => 0.42, // mesh (car body)
+                0 => 0.30, // sphere (coin / light)
+                else => 0.0,
+            };
+            const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], dirs[l2], bt[l2], is_ground, shiny, vis_use, &ctx.blob_bench);
+            if (bench_skip_shade != 3) {
+                // fog, then bloom, then the tone map and transfer
+                var f = (bt[l2] - 130.0) / (470.0 - 130.0);
+                f = @min(@max(f, 0.0), 1.0);
+                br += sh[0] + (SKY[0] - sh[0]) * f;
+                bg += sh[1] + (SKY[1] - sh[1]) * f;
+                bb += sh[2] + (SKY[2] - sh[2]) * f;
+            } else {
+                br += sh[0];
+                bg += sh[1];
+                bb += sh[2];
+            }
+        }
+        if (bench_skip_shade == 4) {
+            out[o + 0] = @truncate(@as(u32, @intFromFloat(@min(@max(br * 255.0, 0.0), 255.0))));
+            out[o + 1] = @truncate(@as(u32, @intFromFloat(@min(@max(bg * 255.0, 0.0), 255.0))));
+            out[o + 2] = @truncate(@as(u32, @intFromFloat(@min(@max(bb * 255.0, 0.0), 255.0))));
+        } else {
+            out[o + 0] = transferByte(aces(br));
+            out[o + 1] = transferByte(aces(bg));
+            out[o + 2] = transferByte(aces(bb));
+        }
+        out[o + 3] = 255;
+    }
+    stageAdd(ctx, B_SHADE, t_s);
+}
+
+fn renderScanline(ctx: *RenderCtx, y: u32) void {
+    const v = (1.0 - 2.0 * (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(ctx.h))) * ctx.tan_hh;
+    var x0: u32 = 0;
+    while (x0 < ctx.w) : (x0 += 8) renderGroup(ctx, x0, y, v);
+}
+
+const MAX_RENDER_THREADS: usize = 8;
+
+const RenderQueue = struct {
+    next: std.atomic.Value(u32),
+};
+
+fn renderWorker(q: *RenderQueue, ctx: *RenderCtx) void {
+    while (true) {
+        const y = q.next.fetchAdd(1, .monotonic);
+        if (y >= ctx.h) break;
+        renderScanline(ctx, y);
+    }
+}
+
+fn mergeRenderCtx(ctxs: []RenderCtx, n_active: u32) void {
+    const div: u64 = @intCast(@max(n_active, 1));
+    for (ctxs) |*cc| {
+        last_hits += cc.last_hits;
+        s3_tex_samples += cc.s3_tex_samples;
+        s3_tex_tiles |= cc.s3_tex_tiles;
+        if (cc.s3_tex_landed) s3_tex_landed = true;
+        if (cc.s3_shadow_landed) s3_shadow_landed = true;
+        if (bench_on) {
+            for ([2]usize{ B_KERNEL, B_SHADE }) |st| {
+                bench_ns[st] +%= cc.bench_ns[st] / div;
+                bench_calls[st] +%= cc.bench_calls[st];
+            }
+            bench_kernel_calls += cc.bench_kernel_calls;
+            for (0..8) |k| bench_kind_calls[k] += cc.bench_kind_calls[k];
+            bench_groups += cc.bench_groups;
+            bench_box_fast += cc.bench_box_fast;
+            bench_box_gen += cc.bench_box_gen;
+            bench_dead += cc.bench_dead;
+            bench_culled += cc.bench_culled;
+            bench_mesh_ns +%= cc.bench_mesh_ns / div;
+            bench_mesh_calls += cc.bench_mesh_calls;
+            bench_blob_cand += cc.blob_bench.cand;
+            bench_blob_px += cc.blob_bench.px;
+            r9_gs_ns +%= cc.r9_gs_ns / div;
+            r9_gs_n += cc.r9_gs_n;
+            r9_gcount += cc.r9_gcount;
+        }
+    }
+}
+
+fn renderThreadCount() u32 {
+    if (comptime is_wasm) return 1;
+    if (!eng.threads_enabled) return 1;
+    if (ramp_probe or dbg or mesh_probe or row_probe_after or probe_quad or dump_near) return 1;
+    if (std.c.getenv("LILA_NO_THREADS") != null) return 1;
+    const cpus = std.Thread.getCpuCount() catch 1;
+    return @intCast(@max(1, @min(cpus, MAX_RENDER_THREADS)));
+}
+
+fn renderPixelsNative(
+    cam: [3]f32,
+    fwd: [3]f32,
+    right: [3]f32,
+    up: [3]f32,
+    tan_hw: f32,
+    tan_hh: f32,
+    w: u32,
+    h: u32,
+    ngx: u32,
+    out: []u8,
+    bsx: []const f32,
+    bsy: []const f32,
+) void {
+    const nctx: usize = @intCast(renderThreadCount());
+    const base = makeRenderCtx(cam, fwd, right, up, tan_hw, tan_hh, w, h, ngx, out, bsx, bsy);
+    var ctxs: [MAX_RENDER_THREADS]RenderCtx = undefined;
+    var i: usize = 0;
+    while (i < nctx) : (i += 1) ctxs[i] = base;
+    var q = RenderQueue{ .next = std.atomic.Value(u32).init(0) };
+    var handles: [MAX_RENDER_THREADS - 1]std.Thread = undefined;
+    var spawned: usize = 0;
+    i = 1;
+    while (i < nctx) : (i += 1) {
+        if (std.Thread.spawn(.{}, renderWorker, .{ &q, &ctxs[i] })) |th| {
+            handles[spawned] = th;
+            spawned += 1;
+        } else |_| break;
+    }
+    renderWorker(&q, &ctxs[0]);
+    for (handles[0..spawned]) |th| th.join();
+    mergeRenderCtx(ctxs[0 .. 1 + spawned], @intCast(1 + spawned));
+}
+
+fn renderPixels(
+    cam: [3]f32,
+    fwd: [3]f32,
+    right: [3]f32,
+    up: [3]f32,
+    tan_hw: f32,
+    tan_hh: f32,
+    w: u32,
+    h: u32,
+    ngx: u32,
+    out: []u8,
+    bsx: []const f32,
+    bsy: []const f32,
+) void {
+    // texatlas.ensure() builds the shared mip chain once; every worker then
+    // only reads it.
+    if (s3_frame and !s3_no_textures and !s3_sab_tex) texatlas.ensure();
+    if (comptime is_wasm) {
+        var ctxs: [1]RenderCtx = .{makeRenderCtx(cam, fwd, right, up, tan_hw, tan_hh, w, h, ngx, out, bsx, bsy)};
+        var y: u32 = 0;
+        while (y < h) : (y += 1) renderScanline(&ctxs[0], y);
+        mergeRenderCtx(ctxs[0..1], 1);
+        return;
+    }
+    renderPixelsNative(cam, fwd, right, up, tan_hw, tan_hh, w, h, ngx, out, bsx, bsy);
+}
+
 pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     // R1: one clock pair a frame for the TOTAL. Off unless the runner asked, so
     // the shipping path runs no clock at all.
@@ -2935,7 +3443,6 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
         }
     }
 
-    var words: [gen.MQ_OUT_WORDS]u32 = undefined;
     if (probe_quad) {
         pq_cam = cam;
         pq_fwd = fwd;
@@ -2965,311 +3472,7 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     buildGroupBuckets(nr, ngx, h);
     if (bench_on) r9_ns[2] +%= eng.nowNs() -| r9_t2;
     const r9_tl: u64 = if (bench_on) eng.nowNs() else 0;
-    var tx: u32 = 0;
-    const ntx = (w + 31) / 32;
-    const nty = (h + 31) / 32;
-    while (tx < ntx) : (tx += 1) {
-        var ty: u32 = 0;
-        while (ty < nty) : (ty += 1) {
-            var ly: u32 = 0;
-            while (ly < 32) : (ly += 1) {
-                const y = ty * 32 + ly;
-                if (y >= h) break;
-                const v = (1.0 - 2.0 * (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(h))) * tan_hh;
-                var lx: u32 = 0;
-                while (lx < 32) : (lx += 8) {
-                    const x0 = tx * 32 + lx;
-                    if (x0 >= w) break;
-                    const r9_s0: u64 = if (bench_on and (r9_gcount & 15) == 0) eng.nowNs() else 0;
-                    var dirs: [gen.MQ_LANES][3]f32 = undefined;
-                    // R2: the same eight rays in lane order, built once a
-                    // group instead of once a row inside the kernel
-                    var dxs: [gen.MQ_LANES]f32 = undefined;
-                    var dys: [gen.MQ_LANES]f32 = undefined;
-                    var dzs: [gen.MQ_LANES]f32 = undefined;
-                    var lane: usize = 0;
-                    while (lane < gen.MQ_LANES) : (lane += 1) {
-                        const x = @min(x0 + @as(u32, @intCast(lane)), w - 1);
-                        const u = (2.0 * (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(w)) - 1.0) * tan_hw;
-                        var d = [3]f32{
-                            fwd[0] + right[0] * u + up[0] * v,
-                            fwd[1] + right[1] * u + up[1] * v,
-                            fwd[2] + right[2] * u + up[2] * v,
-                        };
-                        const len = @sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-                        d[0] /= len;
-                        d[1] /= len;
-                        d[2] /= len;
-                        dirs[lane] = d;
-                        dxs[lane] = d[0];
-                        dys[lane] = d[1];
-                        dzs[lane] = d[2];
-                    }
-                    const dxv: gen.VF8 = dxs;
-                    const dyv: gen.VF8 = dys;
-                    const dzv: gen.VF8 = dzs;
-                    var bt: [gen.MQ_LANES]f32 = undefined;
-                    var bv: [gen.MQ_LANES]f32 = undefined;
-                    var bid: [gen.MQ_LANES]u32 = undefined;
-                    var bn: [gen.MQ_LANES][3]f32 = undefined;
-                    var bc: [gen.MQ_LANES]u32 = undefined;
-                    var bk: [gen.MQ_LANES]u8 = undefined;
-                    var bri: [gen.MQ_LANES]u32 = undefined;
-                    var l2: usize = 0;
-                    while (l2 < gen.MQ_LANES) : (l2 += 1) {
-                        bt[l2] = 1e30;
-                        bv[l2] = 1.0;
-                        bid[l2] = 0xFFFFFFFF;
-                        bn[l2] = .{ 0, 0, 1 };
-                        bc[l2] = 0xFF000000;
-                        bk[l2] = 0;
-                        bri[l2] = 0xFFFFFFFF;
-                    }
-                    // v95: the lanes' own pixel centres — the TEXT arm
-                    // tests the glyph cell against these, not the ray.
-                    var pixs: [gen.MQ_LANES][2]f32 = undefined;
-                    l2 = 0;
-                    while (l2 < gen.MQ_LANES) : (l2 += 1) {
-                        const xx = @min(x0 + @as(u32, @intCast(l2)), w - 1);
-                        pixs[l2] = .{ @as(f32, @floatFromInt(xx)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
-                    }
-                    if (bench_on) {
-                        if ((r9_gcount & 15) == 0) {
-                            r9_gs_ns +%= eng.nowNs() -| r9_s0;
-                            r9_gs_n += 1;
-                        }
-                        r9_gcount += 1;
-                    }
-                    const t_k = bclock();
-                    if (bench_on) bench_groups += 1;
-                    // R1b: this group's eight columns and its one pixel row
-                    const xlo: f32 = @floatFromInt(x0);
-                    const xhi: f32 = @as(f32, @floatFromInt(@min(x0 + @as(u32, gen.MQ_LANES - 1), w - 1))) + 1.0;
-                    const ylo: f32 = @floatFromInt(y);
-                    const yhi: f32 = ylo + 1.0;
-                    // R4: only the rows this group's bucket holds, merged with
-                    // the always-tested rows by row id so the order (and so
-                    // the tie-break) is the one the full walk gave
-                    const gidx: usize = @as(usize, y) * ngx + x0 / 8;
-                    var acur: u32 = 0;
-                    var bcur: u32 = bucket_start[gidx];
-                    const bendx: u32 = bucket_start[gidx + 1];
-                    while (acur < n_always or bcur < bendx) {
-                        var ri: u32 = undefined;
-                        if (bcur >= bendx or (acur < n_always and always_rows[acur] < bucket_rows[bcur])) {
-                            ri = always_rows[acur];
-                            acur += 1;
-                        } else {
-                            ri = bucket_rows[bcur];
-                            bcur += 1;
-                        }
-                        if (row_dead[ri]) {
-                            if (bench_on) bench_dead += 1;
-                            continue;
-                        }
-                        if (row_cull[ri] and (row_bx1[ri] < xlo or row_bx0[ri] > xhi or row_by1[ri] < ylo or row_by0[ri] > yhi)) {
-                            if (bench_on) bench_culled += 1;
-                            continue;
-                        }
-                        // a glyph row misses every lane outside its cell rect,
-                        // so the call is skipped there (the same result, no
-                        // wasted work on the 15 HUD rows of every group)
-                        if (rows[ri].kind == 6) {
-                            const gs = rows[ri].cz;
-                            const ghx = rows[ri].cx + 5.0 * gs;
-                            const ghy = rows[ri].cy + 7.0 * gs;
-                            const lane_hi: u32 = @min(x0 + @as(u32, gen.MQ_LANES - 1), w - 1);
-                            if (@as(f32, @floatFromInt(x0)) >= ghx or
-                                @as(f32, @floatFromInt(lane_hi)) + 1.0 <= rows[ri].cx or
-                                @as(f32, @floatFromInt(y)) + 1.0 <= rows[ri].cy or
-                                @as(f32, @floatFromInt(y)) >= ghy) continue; // zig fmt: keep
-                        }
-                        if (bench_skip_mesh and rows[ri].kind == 5) continue;
-                        if (bench_skip_arm >= 0 and @as(i32, rows[ri].kind) == bench_skip_arm) continue;
-                        const kk = rows[ri].kind;
-                        const t_m = if (bench_mesh_time and kk == 5) bclock() else 0;
-                        gen.mqKernel8SoA(&rows[ri], cam, dxv, dyv, dzv, pixs, &words);
-                        if (bench_mesh_time and kk == 5) {
-                            bench_mesh_ns +%= eng.nowNs() -| t_m;
-                            bench_mesh_calls += 1;
-                        }
-                        if (bench_on) {
-                            bench_kernel_calls += 1;
-                            if (kk < 8) bench_kind_calls[kk] += 1;
-                            // R5: which box path this call took
-                            if (kk == 2) {
-                                if ((rows[ri].flags & gen.MQ_FLAG_IDENT_ROTOR) != 0) bench_box_fast += 1 else bench_box_gen += 1;
-                            }
-                        }
-                        l2 = 0;
-                        while (bench_skip_winner == false and l2 < gen.MQ_LANES) : (l2 += 1) {
-                            const o = @as(usize, l2) * gen.MQ_WORDS_PER_LANE;
-                            const t: f32 = @bitCast(words[o + 0]);
-                            const id = words[o + 1];
-                            if (id == 0xFFFFFFFF) continue;
-                            if (corrupt_no_hits) continue;
-                            if (t > 0.0 and t < bt[l2]) {
-                                bt[l2] = t;
-                                bid[l2] = id;
-                                bn[l2] = .{ @bitCast(words[o + 2]), @bitCast(words[o + 3]), @bitCast(words[o + 4]) };
-                                bc[l2] = words[o + 5];
-                                bk[l2] = kk;
-                                bri[l2] = ri;
-                                // The gate's lever now breaks the KERNEL's vis: with
-                                // the flag on, the map behaves as if it were clear.
-                                bv[l2] = if (corrupt_shadow) 1.0 else @as(f32, @bitCast(words[o + 6]));
-                            }
-                        }
-                    }
-                    bstage(B_KERNEL, t_k);
-                    const t_s = bclock();
-                    l2 = 0;
-                    while (l2 < gen.MQ_LANES) : (l2 += 1) {
-                        const x = x0 + @as(u32, @intCast(l2));
-                        if (x >= w) break;
-                        const o = (@as(usize, y) * w + x) * 4;
-                        // R7 lever: the lane loop and its store ALONE, so the
-                        // rest of the lane body can be priced by difference
-                        if (bench_skip_shade == 7) {
-                            out[o + 0] = 0;
-                            out[o + 1] = 0;
-                            out[o + 2] = 0;
-                            out[o + 3] = 255;
-                            continue;
-                        }
-                        // bloom: a bright core plus a soft falloff, screen space
-                        var br: f32 = 0;
-                        var bg: f32 = 0;
-                        var bb: f32 = 0;
-                        // R5: only the blooms this pixel's tile can reach
-                        const btx: usize = @as(usize, y / 32) * btile_ntx + (x / 32);
-                        const bcnt: usize = if (bench_skip_shade == 1) 0 else if (btile_off) nbl else btile_n[btx];
-                        var qi: usize = 0;
-                        while (qi < bcnt) : (qi += 1) {
-                            const q: usize = if (btile_off) qi else btile_ids[btx * MAX_BLOOM + qi];
-                            if (bsx[q] < 0) continue;
-                            const dxp = @as(f32, @floatFromInt(x)) - bsx[q];
-                            const dyp = @as(f32, @floatFromInt(y)) - bsy[q];
-                            const d2 = dxp * dxp + dyp * dyp;
-                            if (d2 < 25.0) {
-                                const core = 1.0 - @sqrt(d2) / 5.0;
-                                if (core > 0) {
-                                    const f = core * core * core * 1.1 + core * 0.28;
-                                    const pt = bloom[q];
-                                    br += pt.r * f;
-                                    bg += pt.g * f;
-                                    bb += pt.b * f;
-                                }
-                            }
-                        }
-                        if (dbg and x < 512 and y < 384) dbg_ids[@as(usize, y) * 512 + x] = bri[l2];
-                        // v95: a GLYPH hit is the HUD's colour, exactly —
-                        // no shading, no fog, no tone map (a HUD is not a lit
-                        // surface, and the gate names the exact bytes).
-                        if (bid[l2] != 0xFFFFFFFF and bk[l2] == 6) {
-                            const gcol = bc[l2];
-                            out[o + 0] = @truncate(gcol >> 24);
-                            out[o + 1] = @truncate(gcol >> 16);
-                            out[o + 2] = @truncate(gcol >> 8);
-                            out[o + 3] = 255;
-                            continue;
-                        }
-                        if (bid[l2] == 0xFFFFFFFF) {
-                            const vv = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(h));
-                            br += SKY[0] * (1.15 - 0.25 * vv);
-                            bg += SKY[1] * (1.15 - 0.25 * vv);
-                            bb += SKY[2] * (1.15 - 0.25 * vv);
-                        } else {
-                            last_hits += 1;
-                            if (ramp_probe and ramp_hits < ramp_hx.len and (probe_rgba == 0 or rows[bri[l2]].rgba == probe_rgba) and (probe_token == 0 or rows[bri[l2]].token == probe_token)) {
-                                ramp_hx[ramp_hits] = x;
-                                ramp_hy[ramp_hits] = y;
-                                ramp_hrow[ramp_hits] = bri[l2];
-                                ramp_hits += 1;
-                            }
-                            const col = bc[l2];
-                            // R5: the three divides are table reads of the SAME
-                            // division, built once a frame
-                            var alb = if (bench_skip_shade == 8) [3]f32{ 0.5, 0.5, 0.5 } else [3]f32{
-                                albTab(@truncate(col >> 24)),
-                                albTab(@truncate(col >> 16)),
-                                albTab(@truncate(col >> 8)),
-                            };
-                            var vis_use = bv[l2];
-                            const hp = [3]f32{
-                                sh_cam[0] + dirs[l2][0] * bt[l2],
-                                sh_cam[1] + dirs[l2][1] * bt[l2],
-                                sh_cam[2] + dirs[l2][2] * bt[l2],
-                            };
-                            if (s3_frame) {
-                                const tile_sel = rows[bri[l2]]._reserved[0];
-                                if (s3_sab_tex and tile_sel < 8) s3_tex_landed = true;
-                                if (tile_sel < 8 and !s3_no_textures and !s3_sab_tex) {
-                                    const ground_tile = tile_sel == 0 or tile_sel == 1 or tile_sel == 5;
-                                    const uv_scale: f32 = if (ground_tile) 64.0 else 128.0;
-                                    const uq: i64 = @intFromFloat(hp[0] * uv_scale);
-                                    const vcoord: f32 = if (ground_tile) hp[1] else hp[2] + hp[1] * 0.5;
-                                    const vq: i64 = @intFromFloat(vcoord * uv_scale);
-                                    var level: u32 = 0;
-                                    if (ground_tile) {
-                                        const lod = @log2(@max(bt[l2] * 0.06, 1.0));
-                                        level = @intFromFloat(@min(@max(lod, 0.0), 7.0));
-                                    }
-                                    const smp = texatlas.sampleBilinear(@intCast(tile_sel), uq, vq, true, level);
-                                    alb = .{
-                                        albTab(@truncate(smp >> 24)),
-                                        albTab(@truncate(smp >> 16)),
-                                        albTab(@truncate(smp >> 8)),
-                                    };
-                                    s3_tex_samples += 1;
-                                    s3_tex_tiles |= @as(u32, 1) << @intCast(tile_sel);
-                                }
-                                if (s3_no_shadows or s3_sab_shadow or corrupt_shadow) {
-                                    if (s3_sab_shadow) s3_shadow_landed = true;
-                                    vis_use = 1.0;
-                                } else if (shadows and sh_ready) {
-                                    const soft = shadowVisS3(hp, softshadow.cart_radius_raw);
-                                    vis_use = @min(bv[l2], soft);
-                                }
-                            }
-                            // the ground carries the blob shadows; bodies with
-                            // a big flat AABB are shadow receivers too
-                            const is_ground = bn[l2][2] > 0.7 and bt[l2] > 3.0;
-                            const shiny: f32 = switch (bk[l2]) {
-                                5 => 0.42, // mesh (car body)
-                                0 => 0.30, // sphere (coin / light)
-                                else => 0.0,
-                            };
-                            const sh = if (bench_skip_shade == 2) alb else shadeHit(alb, bn[l2], dirs[l2], bt[l2], is_ground, shiny, vis_use);
-                            if (bench_skip_shade != 3) {
-                                // fog, then bloom, then the tone map and transfer
-                                var f = (bt[l2] - 130.0) / (470.0 - 130.0);
-                                f = @min(@max(f, 0.0), 1.0);
-                                br += sh[0] + (SKY[0] - sh[0]) * f;
-                                bg += sh[1] + (SKY[1] - sh[1]) * f;
-                                bb += sh[2] + (SKY[2] - sh[2]) * f;
-                            } else {
-                                br += sh[0];
-                                bg += sh[1];
-                                bb += sh[2];
-                            }
-                        }
-                        if (bench_skip_shade == 4) {
-                            out[o + 0] = @truncate(@as(u32, @intFromFloat(@min(@max(br * 255.0, 0.0), 255.0))));
-                            out[o + 1] = @truncate(@as(u32, @intFromFloat(@min(@max(bg * 255.0, 0.0), 255.0))));
-                            out[o + 2] = @truncate(@as(u32, @intFromFloat(@min(@max(bb * 255.0, 0.0), 255.0))));
-                        } else {
-                            out[o + 0] = transferByte(aces(br));
-                            out[o + 1] = transferByte(aces(bg));
-                            out[o + 2] = transferByte(aces(bb));
-                        }
-                        out[o + 3] = 255;
-                    }
-                    bstage(B_SHADE, t_s);
-                }
-            }
-        }
-    }
+    renderPixels(cam, fwd, right, up, tan_hw, tan_hh, w, h, ngx, out, bsx[0..MAX_BLOOM], bsy[0..MAX_BLOOM]);
     if (bench_on) r9_ns[4] +%= eng.nowNs() -| r9_tl;
     if (dbg) {
         // the road rows' real extent, and the screen point of each centre

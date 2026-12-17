@@ -85,7 +85,7 @@ pub fn levelOffset(tile: u32, level: u32) u32 {
     return LEVEL_BASE[level] + tile * levelBytes(level);
 }
 
-fn ensure() void {
+pub fn ensure() void {
     if (ready) return;
     if (out_arena.reservedBytes(.atlas) < ATLAS_BYTES) {
         out_arena.reserve(.atlas, ATLAS_BYTES) catch return;
