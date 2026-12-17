@@ -3885,14 +3885,12 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     }
     var bt: [gen.MQ_LANES]f32 = undefined;
     var bv: [gen.MQ_LANES]f32 = undefined;
-    var bid: [gen.MQ_LANES]u32 = undefined;
     var bn: [gen.MQ_LANES][3]f32 = undefined;
     var bc: [gen.MQ_LANES]u32 = undefined;
     var bk: [gen.MQ_LANES]u8 = undefined;
     var bri: [gen.MQ_LANES]u32 = undefined;
     var box_pending: [gen.MQ_LANES]bool = undefined;
     bt = @as([gen.MQ_LANES]f32, @splat(1e30));
-    bid = @as([gen.MQ_LANES]u32, @splat(0xFFFFFFFF));
     bri = @as([gen.MQ_LANES]u32, @splat(0xFFFFFFFF));
     box_pending = @as([gen.MQ_LANES]bool, @splat(false));
     var l2: usize = 0;
@@ -3949,9 +3947,11 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             if (bench_on) ctx.bench_dead += 1;
             continue;
         }
-        if (row_cull[ri] and (row_bx1[ri] < xlo or row_bx0[ri] > xhi or row_by1[ri] < ylo or row_by0[ri] > yhi)) {
-            if (bench_on) ctx.bench_culled += 1;
-            continue;
+        if (comptime !builtin.cpu.arch.isWasm()) {
+            if (row_cull[ri] and (row_bx1[ri] < xlo or row_bx0[ri] > xhi or row_by1[ri] < ylo or row_by0[ri] > yhi)) {
+                if (bench_on) ctx.bench_culled += 1;
+                continue;
+            }
         }
         // a glyph row misses every lane outside its cell rect,
         // so the call is skipped there (the same result, no
@@ -3987,7 +3987,6 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             }
             if (comptime builtin.cpu.arch.isWasm()) {
                 const nrm = row_box_nrm[ri];
-                const token: u32 = @as(u32, cl.token);
                 const take_winner = !bench_skip_winner and !corrupt_no_hits;
                 var any_hit = false;
                 var lane: usize = 0;
@@ -3996,7 +3995,6 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                     if (!(t0 > 0.0)) continue;
                     if (take_winner and t0 < bt[lane]) {
                         bt[lane] = t0;
-                        bid[lane] = token;
                         bn[lane] = nrm;
                         bri[lane] = ri;
                         box_pending[lane] = true;
@@ -4015,7 +4013,6 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             const nxv = boxVf(nrm[0]);
             const nyv = boxVf(nrm[1]);
             const nzv = boxVf(nrm[2]);
-            const token: u32 = @as(u32, cl.token);
             if (!bench_skip_winner and !corrupt_no_hits) {
                 const hitmask = (tv > boxVf(0.0)) & (tv < btv);
                 if (!@reduce(.Or, hitmask)) continue;
@@ -4023,7 +4020,6 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                     if (hitmask[lane]) {
                         const t = tv[lane];
                         bt[lane] = t;
-                        bid[lane] = token;
                         bn[lane] = .{ nxv[lane], nyv[lane], nzv[lane] };
                         bc[lane] = cl.rgba;
                         bk[lane] = kk;
@@ -4058,7 +4054,6 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             if (corrupt_no_hits) continue;
             if (t > 0.0 and t < bt[l2]) {
                 bt[l2] = t;
-                bid[l2] = id;
                 bn[l2] = .{ @bitCast(words[o + 2]), @bitCast(words[o + 3]), @bitCast(words[o + 4]) };
                 bc[l2] = words[o + 5];
                 bk[l2] = kk;
@@ -4214,7 +4209,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         l2 = 0;
         while (l2 < gen.MQ_LANES) : (l2 += 1) {
             if (x0 + @as(u32, @intCast(l2)) >= w) break;
-            if (bid[l2] != 0xFFFFFFFF) {
+            if (bt[l2] < 1e29) {
                 sky_only = false;
                 break;
             }
@@ -4286,7 +4281,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
         // v95: a GLYPH hit is the HUD's colour, exactly —
         // no shading, no fog, no tone map (a HUD is not a lit
         // surface, and the gate names the exact bytes).
-        if (bid[l2] != 0xFFFFFFFF and rows[bri[l2]].kind == 6) {
+        if (bt[l2] < 1e29 and rows[bri[l2]].kind == 6) {
             const gcol = rows[bri[l2]].rgba;
             out[o + 0] = @truncate(gcol >> 24);
             out[o + 1] = @truncate(gcol >> 16);
@@ -4294,7 +4289,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             out[o + 3] = 255;
             continue;
         }
-        if (bid[l2] == 0xFFFFFFFF) {
+        if (bt[l2] >= 1e29) {
             br += SKY[0] * skyk;
             bg += SKY[1] * skyk;
             bb += SKY[2] * skyk;

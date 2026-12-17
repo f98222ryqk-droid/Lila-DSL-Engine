@@ -2,6 +2,63 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 19 (drop bid array, skip row cull test)
+
+- **Kept: remove the `bid` lane array and the row-cull bounds test on wasm.**
+  Hit state now uses `bt[lane] < 1e29` as the sentinel (the distance starts
+  at 1e30 and every hit is <= FAR), so the per-hit token store, the array
+  clear and all `bid` reads are gone. The token local in the box branches
+  is removed with it. On wasm the per-row `row_cull` screen-box test is
+  skipped; the bucket already holds a superset of row/group pairs and the
+  slab trace or kernel rejects misses, so output is unchanged. Native
+  keeps the row-cull test and its bench counter. Output FNV
+  `0AF8F6D5832CCADD`, rows 863, identical old and new.
+- **Other trace and setup variants rejected.** Trace check simplifications:
+  drop `lo > FAR` early check -0.512 median pair-delta (52/81); use
+  `lo > hi` -0.170 (66/81); drop first early check +0.871 (31/81); drop
+  final duplicate +0.169 (39/81); combined +0.543 (27/81). Precompute
+  row offsets `ox/oy/oz` +0.076 (36/81); precompute offsets plus slab
+  ends -0.005 (41/81); invert the zero-direction branch +0.082 (28/81);
+  8-lane inline unroll +2.656 (15/101). `box_pending` sentinel via `bv`
+  changed output FNV (stale `bv` when a box hit overwrote a general hit).
+  Slab axis-skip mask for rows whose slab contains the camera-to-FAR
+  segment: -0.176 (64/101), small. Per-row AABB distance lower bound
+  (`row_tmin`) skipping lanes with `row_tmin >= bt[lane]`: alone
+  in-process -1.210 (92/101), process p10 21 pairs -0.427 (14/21); when
+  combined with the kept cut, in-process -0.033 (107/201), process
+  -0.135 (12/21), so it was left out. Removing wasm bench/corrupt runtime
+  branches (`cleanwasm`) was neutral (-0.004).
+- **Wasm result (final built wasm, in-process alternating two-module
+  pairs, 201 pairs, 512x384 frame 59, same cart).** Old wasm total
+  **34.911 ms** (p10-p90 32.440-42.989) -> new **34.137 ms**
+  (31.979-44.276), move **-0.774 ms**, pair-delta median **-0.695**,
+  **132/201 pairs faster**. Separate-process p10: 21 pairs old 33.494
+  (32.288-35.911) -> new 32.986 (31.523-36.452), move -0.508, pair-delta
+  -1.135, 15/21 faster; 41 pairs old 33.299 (32.361-34.482) -> new 32.901
+  (32.208-34.429), move -0.398, pair-delta -0.081, 22/41 faster. Load was
+  noisy; both process runs moved the median down.
+- **Native paired once (slice 18 runner -> slice 19 runner, 13
+  alternating pairs, 60 frames).** Only the `bid` removal changes native
+  source; the row-cull skip is wasm-only. Single-thread total 20.5106
+  (p10-p90 19.5083-21.9925) -> 20.0859 (19.4627-22.2314), move -0.4247,
+  pair-delta -0.4799, 9/13; shade 9.5228 -> 9.3597 (-0.1631, pair-delta
+  -0.1469, 8/13); kernel 4.9513 -> 4.7753 (-0.1760, pair-delta -0.1538,
+  9/13). Multi-thread total 7.3621 (6.9095-7.6765) -> 7.2458
+  (6.8948-7.5965), move -0.1163, pair-delta -0.0937, 8/13; kernel 1.5237
+  -> 1.5275 (+0.0038, pair-delta +0.0128, 6/13); shade 3.1677 -> 3.1474
+  (-0.0203, pair-delta -0.1249, 9/13).
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 byte-identical to slice 18; frame-59
+  corrupt diffs shading 67039, blob 42374, shadow 186030, ident 153443,
+  bucket 7257, bloom 0. Mesh arm, pins and gate text untouched.
+- **Next.** Web wasm is about 32.9 ms per frame in Node (process median).
+  The box trace loop is still the largest part. Next look for cuts in the
+  remaining slab work or the lane shading loop, and recheck native when
+  load allows.
+
 ## Run 2026-12-17 — Sanad part 2, slice 18 (box trace early exit and axis order)
 
 - **Quick profile of the box arm, 512x384 frame 59, in-process 81 paired

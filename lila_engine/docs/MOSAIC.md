@@ -1219,3 +1219,33 @@ faster. FNV `0AF8F6D5832CCADD` and rows 863 match. Native paired once
 6.0622 -> 6.1824 (+0.1202, pair-delta +0.0735, 6/13); load was noisy.
 PPM frame 59 and all six corrupt proof PPMs match slice 17; all gates
 green.
+
+## Part 2 slice 19 — drop bid array, skip row cull test (2026-12-17)
+
+Two structural cuts kept. First, remove the `bid` lane array: the hit
+distance `bt[lane] < 1e29` is the hit sentinel (bt starts at 1e30 and
+every hit is <= FAR), so the token store, clear and reads are gone.
+Second, on wasm skip the per-row `row_cull` screen-box test (the bucket
+rows are a superset and the trace or kernel rejects misses; native keeps
+the test and its bench counter). Output is identical.
+
+Rejected: trace check simplifications (`nofar` -0.512 52/81, `gt` -0.170
+66/81, `noxexit` +0.871, `nodup` +0.169, combined +0.543); precompute
+row offsets +0.076; offsets plus ends -0.005; invert zero branch +0.082;
+8-lane unroll +2.656; axis skip mask -0.176; `box_pending` sentinel
+changed FNV; `row_tmin` lane skip alone -1.210 (92/101), process -0.427
+(14/21), but combined with kept cut -0.033 (107/201), process -0.135
+(12/21); clean wasm bench branches -0.004.
+
+Paired wasm A/B final built (in-process 201 pairs, 512x384 frame 59):
+34.911 ms (p10-p90 32.440-42.989) -> 34.137 ms (31.979-44.276), move
+-0.774 ms, pair-delta -0.695, 132/201 faster. Separate-process p10:
+21 pairs 33.494 ms (32.288-35.911) -> 32.986 ms (31.523-36.452), move
+-0.508, pair-delta -1.135, 15/21 faster; 41 pairs 33.299 ms
+(32.361-34.482) -> 32.901 ms (32.208-34.429), move -0.398, pair-delta
+-0.081, 22/41 faster. Load was noisy; both process runs moved the median
+down. FNV `0AF8F6D5832CCADD` and rows 863 match. Native paired once
+(13 pairs, 60 frames): single total 20.5106 -> 20.0859 (-0.4247,
+pair-delta -0.4799, 9/13); multi total 7.3621 -> 7.2458 (-0.1163,
+pair-delta -0.0937, 8/13). PPM frame 59 and all six corrupt proof PPMs
+match slice 18; all gates green.

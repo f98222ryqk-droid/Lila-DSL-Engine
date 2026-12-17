@@ -6,6 +6,12 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 19): drop the `bid` lane array (use the hit
+  distance as the sentinel) and skip the redundant row-cull bounds test
+  on wasm. Final built wasm measured 34.911 -> 34.137 ms in-process
+  (pair-delta -0.695, 132/201) and 33.299 -> 32.901 ms in separate
+  processes over 41 pairs (pair-delta -0.081, 22/41; 21-pair run -1.135,
+  15/21); same FNV and rows; all gates and proofs green.
 - Performance (part 2 slice 18): reorder the wasm box slab trace axes to
   x, z, y and return early between axes when the interval is empty or out
   of range. Web wasm `lila_turbo_frame` measured 38.147 -> 34.023 ms

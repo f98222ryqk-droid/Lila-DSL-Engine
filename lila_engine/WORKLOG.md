@@ -6957,3 +6957,38 @@ including all sabotage teeth.
   67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
   Gates all green including wasm_fresh after commit.
 - Next: more cuts in box trace loop or row/group setup.
+
+## 2026-12-17 — Sanad part 2, slice 19: drop bid array, skip row cull test
+
+- Kept: remove the `bid` lane array. Hit state uses `bt[lane] < 1e29`
+  as the sentinel (bt starts at 1e30 and hits are <= FAR); the token
+  store, clear and reads are gone. On wasm also skip the per-row
+  `row_cull` screen-box test; bucket rows are a superset and trace or
+  kernel rejects misses. Native keeps row_cull and its bench counter.
+  FNV `0AF8F6D5832CCADD`, rows 863 match.
+- Rejected: trace check simplifications (`nofar` -0.512 52/81, `gt`
+  -0.170 66/81, `noxexit` +0.871 31/81, `nodup` +0.169 39/81, combined
+  +0.543 27/81); precompute row offsets +0.076 (36/81); offsets plus
+  ends -0.005 (41/81); invert zero branch +0.082 (28/81); 8-lane inline
+  unroll +2.656 (15/101); axis skip mask -0.176 (64/101); `box_pending`
+  sentinel changed FNV; `row_tmin` lane skip alone -1.210 (92/101),
+  process -0.427 (14/21), but combined with kept cut -0.033 (107/201),
+  process -0.135 (12/21); clean wasm bench branches -0.004.
+- Wasm A/B final built (in-process 201 pairs, 512x384 frame 59): old
+  34.911 ms (p10-p90 32.440-42.989) -> new 34.137 ms (31.979-44.276),
+  move -0.774, pair-delta -0.695, 132/201 faster. Separate-process p10:
+  21 pairs 33.494 (32.288-35.911) -> 32.986 (31.523-36.452), move -0.508,
+  pair-delta -1.135, 15/21 faster; 41 pairs 33.299 (32.361-34.482) ->
+  32.901 (32.208-34.429), move -0.398, pair-delta -0.081, 22/41 faster.
+  Load noisy; both process runs moved the median down.
+- Native paired once (slice 18 -> slice 19 runner, 13 pairs, 60 frames):
+  single total 20.5106 -> 20.0859 (-0.4247, pair-delta -0.4799, 9/13),
+  shade 9.5228 -> 9.3597 (-0.1631, pair-delta -0.1469, 8/13), kernel
+  4.9513 -> 4.7753 (-0.1760, pair-delta -0.1538, 9/13); multi total
+  7.3621 -> 7.2458 (-0.1163, pair-delta -0.0937, 8/13), kernel 1.5237 ->
+  1.5275 (+0.0038, pair-delta +0.0128, 6/13), shade 3.1677 -> 3.1474
+  (-0.0203, pair-delta -0.1249, 9/13).
+- Proof: PPM frame 59 byte-identical to slice 18; corrupt diffs shading
+  67039, blob 42374, shadow 186030, ident 153443, bucket 7257, bloom 0.
+  Gates all green including wasm_fresh after commit.
+- Next: remaining box trace loop or lane shading loop cuts.
