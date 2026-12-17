@@ -987,13 +987,16 @@ inline fn shadowUpdateOffsets() void {
 inline fn shadowVisS3(p: [3]f32) f32 {
     const u = (shDot(p, sh_u) - sh_min_u) * sh_scale;
     const v = (shDot(p, sh_v) - sh_min_v) * sh_scale;
-    const pd = shDot(p, sh_axis) - SHADOW_BIAS;
     var lit: u32 = 0;
     const sn: f32 = @floatFromInt(SHADOW_N);
     const upx = u + sh_offx[0];
     const umx = u + sh_offx[1];
     const upy = v + sh_offy[2];
     const umy = v + sh_offy[3];
+    // Every tap lies beyond one side of the map: all are clamped-out and lit,
+    // so the query is exactly 1.0 before any tap index work.
+    if (upx < 0.0 or umx >= sn or upy < 0.0 or umy >= sn) return 1.0;
+    const pd = shDot(p, sh_axis) - SHADOW_BIAS;
     if (comptime builtin.cpu.arch.isWasm()) {
         const diag = sh_diag;
         const ux1 = u + diag;
@@ -2181,21 +2184,15 @@ inline fn shadeHit(
             }
             while (node0 != BLOB_EMPTY) {
                 const pk = blink_pack[node0];
-                const next: u16 = @intCast(pk >> 16);
                 const be = &blob_ent[node0];
+                node0 = @intCast(pk >> 16);
                 tested += 1;
                 const ex = px - be.cx;
                 const ez = pz - be.cz;
-                if (@abs(ex) > be.arxx or @abs(ez) > be.arzz) {
-                    node0 = next;
-                    continue;
-                }
+                if (@abs(ex) > be.arxx or @abs(ez) > be.arzz) continue;
                 const adx = @abs(ex) * be.irxx;
                 const adz = @abs(ez) * be.irzz;
-                if (adx * adx + adz * adz > 1.0001) {
-                    node0 = next;
-                    continue;
-                }
+                if (adx * adx + adz * adz > 1.0001) continue;
                 const dx = ex / be.rxx;
                 const dz = ez / be.rzz;
                 const d2 = dx * dx + dz * dz;
@@ -2203,7 +2200,6 @@ inline fn shadeHit(
                     const f = 1.0 - d2;
                     sh *= 1.0 - 0.62 * f * f;
                 }
-                node0 = next;
             }
         } else {
         // R7: which bodies can reach this point. Without a grid (a probe, the
@@ -4388,6 +4384,11 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     const sh_apply = shadows;
     const shadow_on = shadows and sh_ready;
     const y_f_pix: f32 = @floatFromInt(y);
+    var grp_hits: u32 = 0;
+    var grp_tex_samples: u64 = 0;
+    var grp_tex_tiles: u32 = 0;
+    var grp_tex_landed = false;
+    var grp_shadow_landed = false;
     l2 = 0;
     while (l2 < gen.MQ_LANES) : (l2 += 1) {
         const x = x0 + @as(u32, @intCast(l2));
@@ -4453,7 +4454,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             bg += SKY[1] * skyk;
             bb += SKY[2] * skyk;
         } else {
-            ctx.last_hits += 1;
+            grp_hits += 1;
             if (ramp_probe and ramp_hits < ramp_hx.len and (probe_rgba == 0 or rows[bri[l2]].rgba == probe_rgba) and (probe_token == 0 or rows[bri[l2]].token == probe_token)) {
                 ramp_hx[ramp_hits] = x;
                 ramp_hy[ramp_hits] = y;
@@ -4473,7 +4474,7 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             };
             if (s3f) {
                 const tile_sel = row_hit._reserved[0];
-                if (s3_sab_tex and tile_sel < 8) ctx.s3_tex_landed = true;
+                if (s3_sab_tex and tile_sel < 8) grp_tex_landed = true;
                 if (tile_sel < 8 and !s3_no_textures and !s3_sab_tex) {
                     const ground_tile = tile_sel == 0 or tile_sel == 1 or tile_sel == 5;
                     const uv_scale: f32 = if (ground_tile) 64.0 else 128.0;
@@ -4499,11 +4500,11 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                         albTab(@truncate(smp >> 8)),
                     };
                     alb_set = true;
-                    ctx.s3_tex_samples += 1;
-                    ctx.s3_tex_tiles |= @as(u32, 1) << @intCast(tile_sel);
+                    grp_tex_samples += 1;
+                    grp_tex_tiles |= @as(u32, 1) << @intCast(tile_sel);
                 }
                 if (s3_no_shadows or s3_sab_shadow or corrupt_shadow) {
-                    if (s3_sab_shadow) ctx.s3_shadow_landed = true;
+                    if (s3_sab_shadow) grp_shadow_landed = true;
                     vis_use = 1.0;
                 } else if (shadow_on) {
                     if (bv[l2] <= 0.0) {
@@ -4602,6 +4603,11 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
             }
         }
     }
+    ctx.last_hits += grp_hits;
+    ctx.s3_tex_samples += grp_tex_samples;
+    ctx.s3_tex_tiles |= grp_tex_tiles;
+    if (grp_tex_landed) ctx.s3_tex_landed = true;
+    if (grp_shadow_landed) ctx.s3_shadow_landed = true;
     if (comptime builtin.cpu.arch.isWasm()) {
         if (bench_skip_shade != -1) {
         var wi: usize = 0;

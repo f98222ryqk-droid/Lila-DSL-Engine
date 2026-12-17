@@ -6,6 +6,14 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 28): early return 1.0 in `shadowVisS3` when
+  all eight soft-shadow taps lie beyond one side of the map, group-local
+  hit/texture/sabotage counters flushed once per 8-pixel group, and a
+  single-advance ground blob node walk without duplicate next stores.
+  Final built wasm measured 14.455 -> 14.216 ms in separate processes
+  over 41 pairs (pair-delta -0.246, 36/41 faster). Native quiet recheck
+  was neutral on single and faster on multi (pair-delta -0.241, 9/13).
+  FNV and rows unchanged; state hashes, all gates and PPM proofs green.
 - Performance (part 2 slice 27): fast mip-7 (1x1) texture shortcut in
   the bilinear repeat sampler, const sun direction table, `shadeHit`
   shadow flag argument, zero-global blob grid fast path, and tighter

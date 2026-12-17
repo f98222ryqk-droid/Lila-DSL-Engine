@@ -2,6 +2,69 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 28 (soft-shadow early-out, group counters, blob node advance)
+
+- **Kept: three exact cuts in soft shadow, group counters and the blob
+  walk.**
+  (1) In `shadowVisS3`, when the whole 8-tap footprint lies beyond one
+  side of the soft-shadow map (`upx < 0` or `umx >= 256` or `upy < 0`
+  or `umy >= 256`), every tap would clamp-out and count as lit, so the
+  query returns exactly 1.0 before the depth dot, diagonal offsets, tap
+  conversions and loads. Far pixels outside the fitted shadow map do no
+  tap work.
+  (2) `renderGroup` accumulates hit count, texture samples, texture tile
+  mask and the two S3 sabotage landing flags in group locals, then adds
+  them to `ctx` once per 8-pixel group instead of a read-modify-write on
+  every hit. The totals and flags are unchanged.
+  (3) The ground blob fast walk advances `node0` once, before the tests,
+  and drops the `next` temporary plus the duplicate `node0 = next` on
+  each reject. Body order, products and output bits are unchanged.
+  FNV `0AF8F6D5832CCADD`, rows 863.
+- **Wasm result (final built wasm, 512x384 frame 59, same cart).**
+  Separate-process p10, 41 pairs: old 14.455 ms (p10-p90 14.326-14.881)
+  -> new 14.216 ms (14.059-14.455), move -0.239 ms, pair-delta -0.246,
+  **36/41 faster** (d quartiles -1.620, -0.492, -0.246, -0.106,
+  +5.817 ms). Intermediate 21-pair checks against slice 27: soft-shadow
+  early-out -0.209 (18/21); adding group counters against that -0.155
+  (15/21); blob node advance against that -0.156 (15/21). Wasm sha256
+  `7ee9cbc5f383ef8adb277230f1cbece84df62fe7dba66fafcc46825691ccf19f`.
+- **Native paired recheck (slice 27 runner -> slice 28 runner, 13 pairs,
+  60 frames, load 0.36-0.41 at start, rising to 1.18 after).** Single
+  total 21.1800 ms (p10-p90 19.1580-22.8647) -> 20.4199 (19.6040-23.5269),
+  move -0.7601, pair-delta +0.0920, 6/13 (shade -0.1230, 10/13; kernel
+  +0.0856, 5/13; shadow -0.0090, 8/13), neutral inside the overlap.
+  Multi total 7.0934 (6.4522-7.7459) -> 6.9044 (6.3548-7.3778), move
+  -0.1890, pair-delta -0.2411, 9/13 (shade -0.2292, 11/13; kernel
+  +0.0159, 5/13; shadow +0.0060, 6/13). An earlier loaded run (0.75-1.10)
+  was +0.3609 single and +0.1623 multi, 6/13 each.
+- **Rejected box-lane and soft-shadow trials.** Branchless slab sign
+  select: process 21 +0.450 (0/21); branchless plus dropping near/far
+  early checks +0.331 (4/21); axis orders yzx +0.456 (4/21), yxz +0.728
+  (3/21), zyx vs soft-shadow cut -0.064 (12/21, neutral); first-axis
+  entry-before-exit split +0.177 (7/21); deferred box normal stores
+  -0.003 (11/21); take-winner hoist neutral (+0.167 vs ss1, -0.035 vs
+  combined); kernel post-shadow u/v early check neutral (-0.058, 11/21);
+  soft-shadow boundary 5-axis index reuse +0.043 (7/21) and lazy load
+  +0.186 (6/21); u-axis early check before v dot neutral (+0.036);
+  minimum-depth front early return neutral (-0.011); hoisting hit
+  distance/normal and `bv` neutral (+0.046 vs combined); group flag
+  hoists neutral (-0.045); `sunDir` literal returns neutral (-0.083).
+  Blob trials: cached `blob_fast` global +0.109 (8/21); abs hoist in the
+  small combo neutral.
+- **Proof and gates.** cargo 383 + 195 pass (2 ignored), state 90/90 +
+  9/9, fp rules PASS, out_arena PASS, render_gate --strict ALL GREEN,
+  S3 mosaic PASS, regenerate check PASS, wasm_diff ALL GREEN (31
+  checks, 21 carts, 630 samples + movie), wasm_fresh after commit. PPM
+  frames 0, 30, 59 byte-identical to slice 27; corrupt frame-59 byte
+  diffs unchanged: shading 67039, blob 42374, shadow 186030, ident
+  153443, bucket 7257, bloom 0. Mesh arm source, pins and gate text
+  untouched.
+- **Next.** Web wasm medians are about 14.2 ms per frame in separate
+  processes (p10 about 14.1 ms), down from 14.3 ms. Soft shadow far-out
+  and blob node overhead are cut; box lane trace is still the largest
+  block. Next test structural reductions in box row tracing or lane
+  distribution, and recheck native single/multi when load is quiet.
+
 ## Run 2026-12-17 — Sanad part 2, slice 27 (mip-7 texture, blob fast path, shading flags)
 
 - **Kept: mip-7 texture shortcut, shadow-flag argument, zero-global

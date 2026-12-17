@@ -7277,3 +7277,40 @@ including all sabotage teeth.
   `993c74ef1b92d6ff03e0c4f7d93f0080999dc264170ff91647549f66212214c7`.
 - Next: wasm ~14.3 ms; box lane trace still largest; test exact box
   and soft-shadow cuts, recheck native when quiet.
+
+## 2026-12-17 — Sanad part 2, slice 28: soft-shadow early-out, group counters, blob node advance
+
+- Kept: (1) `shadowVisS3` returns 1.0 when the 8-tap footprint is wholly
+  outside the soft map on one side (all taps clamp-out and count lit);
+  (2) group-local hit/texture/tile/sabotage counters flushed to ctx once
+  per 8-pixel group; (3) blob fast walk advances node0 before tests and
+  drops the duplicate next stores. FNV `0AF8F6D5832CCADD`, rows 863.
+- Final built wasm: separate-process p10 41 pairs old 14.455 ms
+  (p10-p90 14.326-14.881) -> new 14.216 (14.059-14.455), move -0.239,
+  pair-delta -0.246, 36/41 faster (d quartiles -1.620, -0.492, -0.246,
+  -0.106, +5.817). Intermediate 21-pair checks: soft-shadow early-out
+  -0.209 (18/21); +group counters vs that -0.155 (15/21); +blob node
+  advance vs that -0.156 (15/21). Wasm sha256
+  `7ee9cbc5f383ef8adb277230f1cbece84df62fe7dba66fafcc46825691ccf19f`.
+- Rejected: branchless slab +0.450 (0/21) and branchless minus near/far
+  checks +0.331 (4/21); axis orders yzx +0.456, yxz +0.728, zyx vs ss1
+  -0.064 (neutral); first-axis entry split +0.177; deferred box normals
+  -0.003; take-winner hoist neutral; post-box shadow u/v check -0.058
+  (neutral); soft-shadow boundary 5-axis reuse +0.043 and lazy load
+  +0.186; u-before-v early check +0.036 neutral; min-depth front return
+  -0.011 neutral; hit locals hoist +0.046 vs combined; flag hoists -0.045;
+  sunDir literals -0.083; blob_fast cached flag +0.109; abs hoist neutral.
+- Native recheck (slice 27 -> slice 28 runner, 13 pairs, 60 frames):
+  quiet start load 0.36-0.41 single 21.1800 -> 20.4199 (move -0.7601,
+  pair-delta +0.0920, 6/13; shade -0.1230 10/13, kernel +0.0856 5/13),
+  multi 7.0934 -> 6.9044 (move -0.1890, pair-delta -0.2411, 9/13;
+  shade -0.2292 11/13, kernel +0.0159 5/13). Earlier loaded run
+  (0.75-1.10) neutral: single +0.3609, multi +0.1623, 6/13 each.
+- Gates: cargo 383 + 195 pass (2 ignored), state 90/90 + 9/9, fp PASS,
+  out_arena PASS, render_gate --strict ALL GREEN, mosaic PASS, regen
+  PASS, wasm_diff ALL GREEN (31 checks, 21 carts, 630 samples + movie),
+  wasm_fresh after commit. PPM base frames 0/30/59 match slice 27;
+  corrupt frame-59 diffs unchanged (shading 67039, blob 42374, shadow
+  186030, ident 153443, bucket 7257, bloom 0).
+- Next: wasm ~14.2 ms; box lane trace still largest; next test structural
+  box reduction and recheck native single/multi when load is quiet.

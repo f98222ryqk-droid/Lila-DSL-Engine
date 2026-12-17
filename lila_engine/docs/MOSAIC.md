@@ -1528,3 +1528,32 @@ total 20.0521 -> 19.5953 (move -0.4568, pair-delta -0.3353, 11/13
 faster); multi 7.9414 -> 7.1402 (move -0.8012, pair-delta -0.7853,
 11/13 faster); an earlier loaded run was neutral in spread. PPM frames
 0/30/59 and all six corrupt proof PPMs match slice 26; all gates green.
+
+## Part 2 slice 28 — soft-shadow early-out, group counters, blob node advance (2026-12-17)
+
+Three exact cuts. `shadowVisS3` returns 1.0 when the whole 8-tap
+footprint falls beyond one side of the soft-shadow map: all taps would
+clamp-out and count lit, so the query skips the depth dot, diagonal
+offsets, tap conversions and loads. `renderGroup` accumulates hit,
+texture sample, tile mask and S3 sabotage flags in group locals and
+flushes them to `ctx` once per 8-pixel group. The ground blob fast walk
+advances its node before the tests and drops duplicate next stores.
+
+Rejected box/shading trials: branchless slab sign select +0.450;
+y-axis-first orders +0.456 and +0.728; z-first neutral; first-axis
+entry split +0.177; deferred normals neutral; take-winner hoist
+neutral; post-shadow u/v check neutral; boundary tap reuse +0.043 and
+lazy load +0.186; u-before-v check neutral; min-depth front return
+neutral; hit locals hoist neutral; flag hoists neutral; sunDir literals
+neutral; blob cached fast flag +0.109; abs hoist neutral.
+
+Paired wasm A/B final built (512x384 frame 59): separate-process p10 41
+pairs 14.455 ms (p10-p90 14.326-14.881) -> 14.216 ms (14.059-14.455),
+move -0.239 ms, pair-delta -0.246, 36/41 faster. FNV
+`0AF8F6D5832CCADD` and rows 863 match; state hashes 90/90 + 9/9 pass.
+Native paired recheck (13 pairs, 60 frames, quiet start load 0.36-0.41):
+single 21.1800 -> 20.4199 (move -0.7601, pair-delta +0.0920, 6/13,
+neutral in spread); multi 7.0934 -> 6.9044 (move -0.1890, pair-delta
+-0.2411, 9/13; shade -0.2292, 11/13). An earlier loaded run was neutral
+(6/13 each). PPM frames 0/30/59 and all six corrupt proof PPMs match
+slice 27; all gates green.
