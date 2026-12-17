@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # scripts/test_sim_carve.sh — v1.0 release slice S1 gate.
 #
-# Proves the SimArena carve (CODE/EXTRA/STREAM permanently in OutArena):
+# Proves the SimArena carve (CODE/EXTRA/STREAM/SPATIAL_GRID/TRANSIENTS
+# permanently in OutArena):
 #   1. the layout suite passes (in-image regions + out-of-image sections)
-#   2. the carve suite passes: writes to CODE/EXTRA/STREAM never move
+#   2. the carve suite passes: writes to all five sections never move
 #      stateHash / stateHashLegacy; only SimArena[0..sim_used) is hashed
 #   3. the state gate passes against the re-blessed goldens
-#   4. sabotage legs: patching a temporary runtime copy so CODE, EXTRA or
-#      STREAM is folded into the hashed span prints "SABOTAGE ... landed"
-#      and makes scripts/test_state_gate.sh FAIL (proves the carve is real)
+#   4. sabotage legs: patching a temporary runtime copy so any of CODE,
+#      EXTRA, STREAM, SPATIAL_GRID or TRANSIENTS is folded into the hashed
+#      span prints "SABOTAGE ... landed" and makes scripts/test_state_gate.sh
+#      FAIL (proves the carve is real)
 #
 # Usage: scripts/test_sim_carve.sh
 set -uo pipefail
@@ -55,9 +57,9 @@ else
     bad "state gate"; tail -8 "$OUT/state.log"
 fi
 
-echo "== 4. sabotage legs: leave CODE / EXTRA / STREAM inside the hashed span"
+echo "== 4. sabotage legs: leave CODE/EXTRA/STREAM/SPATIAL_GRID/TRANSIENTS inside the hashed span"
 
-for sec in code extra stream; do
+for sec in code extra stream spatial_grid transients; do
     SEC="$(echo "$sec" | tr a-z A-Z)"
     dir="$OUT/sab_$sec"
     rm -rf "$dir"; mkdir -p "$dir"
@@ -86,9 +88,20 @@ open(tt_path, "w").write(t.replace(old, new, 1))
 l = open(ld_path).read()
 old2 = """    layout.installLegacy();
     return c.ERR_OK;"""
-new2 = """    std.debug.print("SABOTAGE %s inside hashed span — landed\\n", .{});
+# code/extra/stream are already reserved by load; the two zero-length
+# sections need a reserve + marker so the sabotage fold reads defined bytes
+seed = ""
+if sec in ("spatial_grid", "transients"):
+    seed = """    {
+        const oa = @import("out_arena.zig");
+        oa.ensure(.%s, 64) catch {};
+        const pat = [_]u8{ 0x5A, 0xA5, 0x55, 0xAA } ** 16;
+        oa.put(.%s, 0, &pat) catch {};
+    }
+""" % (sec, sec)
+new2 = """    %sstd.debug.print("SABOTAGE %s inside hashed span — landed\\n", .{});
     layout.installLegacy();
-    return c.ERR_OK;""" % SEC
+    return c.ERR_OK;""" % (seed, SEC)
 if old2 not in l:
     sys.exit("could not patch loader.zig")
 open(ld_path, "w").write(l.replace(old2, new2, 1))
@@ -118,4 +131,4 @@ echo
 if [ "$fail" -ne 0 ]; then
     echo "FAIL: SimArena carve gate"; exit 1
 fi
-echo "PASS: SimArena carve — layout, write invariance, goldens, sabotage CODE/EXTRA/STREAM all green"
+echo "PASS: SimArena carve — layout, write invariance, goldens, sabotage CODE/EXTRA/STREAM/SPATIAL_GRID/TRANSIENTS all green"

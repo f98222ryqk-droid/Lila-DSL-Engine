@@ -478,23 +478,35 @@ ZIG=$HOME/.local/zig/zig scripts/dump_regions.sh
 
 ### SimArena and OutArena
 
-Both are *views*, not carves. No byte moves.
+These are carves, not just views. `runtime/src/out_arena.zig` owns the real
+storage for every OutArena section: one `mmap` per section on native, and a
+chain of 64 KiB slabs in linear memory on wasm. Nothing in the OutArena is
+inside `c.mem`, so no golden hash or snapshot covers it.
 
-- `SimArena` (`layout.zig:231`) — the hashed simulation spans: globals,
-  entities, arrays, pools, audio triggers. `from(table)` and `used()` are
-  bookkeeping. The byte-moving carve is not done.
+- `SimArena` (`layout.zig`) — the hashed simulation boundary
+  `c.mem[0..layout.simUsed())`: globals, entities, arrays, pools, audio
+  triggers. Only that prefix is hashed by `stateHash` / `stateHashLegacy`
+  and captured by snapshots.
 - `OutArena` (`layout.zig`) — transient output spans: code, extra, stream,
   spatial_grid, transients, drawq, atlas and strings (eight sections in
-  `Section`). `budget()` sums all of them. The `.strings` section (Slice
-  C1, `runtime/src/strings.zig`) holds 64 strings × 49 bytes = 3,136 bytes
-  (`0xC40`): each row is `[len u8][48 ASCII bytes]`, row id `s` at offset
-  `s * 49`; `out_arena.SECTION_COUNT` is 8 and `engine.init` resets the
-  section to zero without touching hashed state. The `.atlas` section holds
-  the B1/B2/B3 texture atlas: 512 × 512 RGBA8 (1,048,576 bytes at level 0)
-  plus 7 mip levels, 1,398,080 bytes total ([TEXTURES.md](TEXTURES.md)).
-
-`STATE.md` records why the carve is deferred: the hashed spans are split by
-code, the stream is a hash input, and no snapshot-byte gate exists yet.
+  `Section`). `budget()` sums all of them. `layout.addr(section)` returns 0
+  for every out-of-image section; `layout.len(section)` reports the live
+  reserved bytes from `out_arena.reservedBytes()`. The `.strings` section
+  (Slice C1, `runtime/src/strings.zig`) holds 64 strings × 49 bytes = 3,136
+  bytes (`0xC40`): each row is `[len u8][48 ASCII bytes]`, row id `s` at
+  offset `s * 49`; `out_arena.SECTION_COUNT` is 8 and `engine.init` resets
+  the section to zero without touching hashed state. The `.atlas` section
+  holds the B1/B2/B3 texture atlas: 512 × 512 RGBA8 (1,048,576 bytes at
+  level 0) plus 7 mip levels, 1,398,080 bytes total
+  ([TEXTURES.md](TEXTURES.md)).
+- The SimArena v93 bump/transient scratch (`runtime/src/sim_arena.zig`) is
+  an offset carve over the OutArena `.transients` section (`carve()`,
+  `bytes()`, `resetTransients()`), never over `c.mem`. The `spatial_grid`
+  section is likewise outside `c.mem`.
+- `scripts/test_sim_carve.sh` proves the boundary: layout pins, write
+  invariance for code/extra/stream/spatial_grid/transients, the 90+9 state
+  gate, and five sabotage legs that fold each section back into the hash and
+  require the gate to fail.
 
 ### What lives outside the sim memory
 

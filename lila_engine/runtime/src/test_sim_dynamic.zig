@@ -38,10 +38,10 @@ test "transients reset to the exact bytes and the cursor rewinds" {
     sa.init();
     const before = sa.cursor;
     const span = try sa.carve(256, 64);
-    @memset(c.mem[span.base .. span.base + span.len], 0xAB);
+    @memset(sa.spanBytes(span), 0xAB);
     sa.resetTransients();
     try std.testing.expectEqual(before, sa.cursor);
-    for (c.mem[span.base .. span.base + span.len]) |b| try std.testing.expectEqual(@as(u8, 0), b);
+    for (sa.spanBytes(span)) |b| try std.testing.expectEqual(@as(u8, 0), b);
 }
 
 test "the 4 KiB dirty root equals a full recompute" {

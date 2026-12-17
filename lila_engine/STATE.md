@@ -2,6 +2,32 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 1 slice A (SimArena/OutArena carve complete)
+
+- **A — 2 MB hash-narrowing move finished.** `runtime/src/sim_arena.zig` no
+  longer carves its v93 bump/transient scratch from the unused pool tail of
+  `c.mem`. `carve()` now reserves and zeroes spans in OutArena
+  `.transients` (`spanBytes()` exposes the slice), and `resetTransients()`
+  zeroes those OutArena offsets. All five sections named for the carve —
+  `code`, `extra`, `stream`, `spatial_grid`, `transients` — are OutArena
+  only (`layout.addr == 0`, never hashed/snapshotted). `test_sim_carve.zig`
+  and `test_sim_dynamic.zig` were updated to the new storage and the carve
+  gate now exercises all five sections with a sabotage leg each
+  (`SABOTAGE CODE|EXTRA|STREAM|SPATIAL_GRID|TRANSIENTS ... landed` and the
+  state gate fails). `docs/ENGINE_MAP.md` and `layout.zig` comments now
+  describe carves, not views.
+- **Goldens.** `scripts/test_state_gate.sh --bless` re-recorded 90 state +
+  9 snapshot hashes with zero byte change (the motion never fed hashed
+  bytes; values stay seed 7/300f `0xAAF953EBBD308F23`, seed 8/60f
+  `0x38CC5CA6D155B6DC`). `scripts/freeze_goldens.sh --check` verifies 124
+  files with zero drift against `goldens_v23.14.sha256`.
+- **Gates.** `cargo test --release`: 383 lib + 195 bin = 578 passed, 0
+  failed, 2 ignored. `scripts/test_state_gate.sh`: 90/90 + 9/9.
+  `scripts/test_fp_rules.sh`: PASS. `scripts/render_gate.sh --strict`:
+  ALL GREEN. `scripts/test_sim_carve.sh`: PASS (46-test carve suite + 5
+  sabotage legs). `scripts/test_sim_arena_dynamic.sh`: PASS (6 own tests,
+  458 windows, goldens 90/90 + 9/9).
+
 ## Run 2026-12-15 — what exists now (v1.0.0, after S3 `b7cb038`)
 
 Six opt-in feature areas now sit beside the original engine. Old carts emit

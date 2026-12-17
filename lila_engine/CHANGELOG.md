@@ -2,6 +2,16 @@
 
 All notable changes to LILA Engine are recorded here.
 
+## [Unreleased] - 2026-12-17
+
+### Changed
+
+- SimArena carve complete: the v93 bump/transient scratch moved from the
+  pool tail of `c.mem` to OutArena `.transients`; `code`, `extra`, `stream`,
+  `spatial_grid` and `transients` are permanently outside the hashed 2 MB
+  image. Carve gate covers all five with sabotage legs. Goldens re-blessed
+  with zero hash change; `freeze_goldens.sh --check` verifies the manifest.
+
 ## [1.0.0] - 2026-12-15
 
 ### Added

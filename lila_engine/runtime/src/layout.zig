@@ -358,10 +358,10 @@ pub fn swapTo(t: LayoutTable) i32 {
     return c.ERR_OK;
 }
 
-/// Bookkeeping view of the hashed simulation spans, in the order they are
-/// HASHED (not the order they are laid out — CODE sits between the cold
-/// planes and GARR). Sizes only; the byte-moving carve is deliberately not
-/// here yet (see WORKLOG.md: it needs the suite matrix to prove the hash).
+/// View of the hashed simulation spans, in the order they are HASHED (not
+/// the order they are laid out). Only `c.mem[0..simUsed)` is hashed; CODE,
+/// EXTRA, STREAM, SPATIAL_GRID and TRANSIENTS are carved into the OutArena
+/// outside `c.mem` (see `out_arena.zig` and `sim_arena.zig`).
 pub const SimArena = struct {
     globals: Region,
     entities: Region,

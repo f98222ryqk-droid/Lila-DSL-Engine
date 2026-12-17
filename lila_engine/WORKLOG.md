@@ -6333,3 +6333,29 @@ including all sabotage teeth.
   `scripts/test_wasm_fresh.sh` then passes after the commit (fresh wasm
   sha256 `76ba51c7b63665c499b771c5cef2b9f8cc50711e5c3819ec3d96b658fc322552`
   equals both committed twins; ABI 241/0).
+
+## 2026-12-17 — Sanad part 1, slice A: finish the OutArena carve
+
+- Scope: move the remaining `sim_arena.zig` v93 bump/transient scratch out
+  of the hashed `c.mem` image into the existing OutArena `.transients`
+  section. CODE/EXTRA/STREAM were already in OutArena since S1 (`e718134`);
+  SPATIAL_GRID/TRANSIENTS existed as zero-length sections but had no owner.
+- Changed `sim_arena.init()` to offset 0..CAP_BYTES over `.transients`;
+  `carve()` now calls `out_arena.ensure(.transients, end)`, zeroes the new
+  span, returns offsets; added `spanBytes(span)`; `resetTransients()` zeroes
+  OutArena bytes and no longer calls `invalidateHashRange`. `map_print`
+  reports `limit=8388608`, unchanged fields.
+- Extended `test_sim_carve.zig` to all five sections (layout addr=0, len>0
+  after reserve, cold-hash and legacy-hash invariance) and updated
+  `test_sim_dynamic.zig` writes to `spanBytes`. `scripts/test_sim_carve.sh`
+  sabotages all five sections: loader ensures + seeds spatial_grid/transients
+  so the fold reads defined bytes, prints `SABOTAGE ... landed`, and the
+  state gate must fail. Result: PASS, all 5 legs landed and failed the gate.
+- `scripts/test_state_gate.sh --bless` rewrote no bytes (90/90 + 9/9 still
+  match); `freeze_goldens.sh --check` verifies 124 files, zero drift.
+- `docs/ENGINE_MAP.md` SimArena/OutArena section updated from "views, not
+  carves" to the actual carve prose; stale `layout.zig` comment fixed.
+- Gates: `cargo test --release` 383+195=578 passed, 0 failed, 2 ignored;
+  `test_state_gate.sh` 90/90 + 9/9; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN (regenerated path-comment fixtures
+  restored); `test_sim_carve.sh` PASS; `test_sim_arena_dynamic.sh` PASS.

@@ -1,28 +1,29 @@
-//! v93 slice 3 — dynamic SimArena carve + the frame-history ring.
+//! v93 slice 3 / v1.0 S1 — dynamic SimArena carve + the frame-history ring.
 //!
-//! THE CARVE. A monotonic bump allocator over the UNUSED TAIL of the pool
-//! span (`layout.addr(.pools) + c.pool_len` to the end of the image). A span
-//! is handed out at a frame boundary; the cursor only ever grows, so two
-//! spans can never overlap. Running out returns `core.ERR_SIM_ARENA_FULL`
-//! (-35) — never a crash, never a write past the end.
+//! THE CARVE. A monotonic bump allocator over the OutArena `.transients`
+//! section (`out_arena.Section.transients`), which lives OUTSIDE `c.mem` on
+//! both native (mmap) and wasm (slabs). A span is handed out at a frame
+//! boundary; the cursor only ever grows, so two spans can never overlap.
+//! Running out returns `Error.SimArenaFull` (`core.ERR_SIM_ARENA_FULL`, -35)
+//! — never a crash, never a write past the end. The arena is never part of
+//! the hashed 2 MB SimArena image, so a scratch write cannot move stateHash.
 //!
 //! TRANSIENTS. Spans allocated between `beginFrame` and `endFrame` are
 //! called transient: `resetTransients` ZEROES them and rewinds the cursor.
-//! That matters because the pool span is HASHED state — leaving a scratch
-//! value in it would move the state hash between two otherwise identical
-//! frames. Zeroing restores the exact bytes the arena had before the carve.
+//! Zeroing keeps the scratch bytes deterministic for the next frame. Fresh
+//! carves are zeroed on hand-out, so a span is always defined memory.
 //!
 //! THE RING. A fixed 64-entry ring of frame records (frame id, root, byte
 //! count). Lookup inside the window returns the record; outside it returns
 //! `error.OutsideWindow`. No list grows at runtime.
 
 const std = @import("std");
-const c = @import("core.zig");
-const layout = @import("layout.zig");
+const out_arena = @import("out_arena.zig");
 
 pub const Error = error{SimArenaFull};
 
 pub const Carve = struct {
+    /// Byte offset relative to the start of OutArena `.transients`.
     base: u32,
     len: u32,
 
@@ -31,39 +32,47 @@ pub const Carve = struct {
     }
 };
 
-pub var cursor: u32 = 0; // next free byte (absolute address)
+pub var cursor: u32 = 0; // next free byte (offset into .transients)
 pub var limit: u32 = 0; // one past the last byte the arena owns
 pub var frame_start: u32 = 0; // cursor at the last beginFrame
 pub var carves: u32 = 0;
 pub var transient_now: u32 = 0;
 pub var transient_max: u32 = 0;
 
-/// The arena lives in the unused tail of the pool span. `c.pool_len` is the
-/// loader's pool cursor, so everything past it is unreferenced today.
+/// The arena is the whole OutArena `.transients` section. `init()` resets
+/// the bump state; the backing memory is reserved lazily by `carve()`.
 pub fn init() void {
-    const base = layout.addr(.pools) + c.pool_len;
-    cursor = std.mem.alignForward(u32, base, 64);
-    limit = layout.addr(.pools) + layout.len(.pools);
-    frame_start = cursor;
+    cursor = 0;
+    limit = @intCast(out_arena.CAP_BYTES);
+    frame_start = 0;
     carves = 0;
     transient_now = 0;
     transient_max = 0;
 }
 
+/// The backing slice for a previously carved span.
+pub fn spanBytes(span: Carve) []u8 {
+    const p = out_arena.ptr(.transients, span.base) catch unreachable;
+    return p[0..span.len];
+}
+
 /// Allocate `bytes` (rounded up to `align`, 64 by default). Monotonic: the
 /// returned span starts at or after every earlier span's end.
-pub fn carve(bytes: u32, alignment: u32) Error!Carve {
+pub fn carve(bytes_in: u32, alignment: u32) Error!Carve {
     if (limit == 0) init();
-    const a = if (alignment == 0) 64 else alignment;
-    const base = std.mem.alignForward(u32, cursor, a);
-    const end = base +| bytes;
+    const alignment_eff = if (alignment == 0) 64 else alignment;
+    const base = std.mem.alignForward(u32, cursor, alignment_eff);
+    const end = base +| bytes_in;
     if (end > limit or end < base) return Error.SimArenaFull;
+    out_arena.ensure(.transients, end) catch return Error.SimArenaFull;
+    const p = out_arena.ptr(.transients, base) catch return Error.SimArenaFull;
+    @memset(p[0..bytes_in], 0);
     cursor = end;
     carves += 1;
     const live = cursor - frame_start;
     if (live > transient_now) transient_now = live;
     if (transient_now > transient_max) transient_max = transient_now;
-    return .{ .base = base, .len = bytes };
+    return .{ .base = base, .len = bytes_in };
 }
 
 pub fn beginFrame() void {
@@ -74,8 +83,8 @@ pub fn beginFrame() void {
 /// End a frame: zero every transient byte and rewind the cursor.
 pub fn resetTransients() void {
     if (cursor > frame_start) {
-        @memset(c.mem[frame_start..cursor], 0);
-        c.invalidateHashRange(frame_start, cursor - frame_start);
+        const p = out_arena.ptr(.transients, frame_start) catch unreachable;
+        @memset(p[0 .. cursor - frame_start], 0);
     }
     cursor = frame_start;
     transient_now = 0;
@@ -89,7 +98,7 @@ pub fn free() u32 {
     return limit -| cursor;
 }
 
-// ---------------- SimHistory: the frame-record ring ----------------
+// ---------------- SimHistory: the frame-record ring ---------------- //
 
 pub const RING: u32 = 64;
 

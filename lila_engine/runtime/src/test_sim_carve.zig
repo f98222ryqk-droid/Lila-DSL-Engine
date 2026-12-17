@@ -1,10 +1,11 @@
 //! v1.0 release slice S1 — SimArena carve suite.
 //!
 //! Proves:
-//!   1. CODE/EXTRA/STREAM are not in c.mem (layout addresses are 0) and live
-//!      in the OutArena after a load.
-//!   2. A write to CODE, EXTRA or STREAM never moves stateHash /
-//!      stateHashLegacy, even after invalidateHashAll (a cold recompute).
+//!   1. CODE/EXTRA/STREAM/SPATIAL_GRID/TRANSIENTS are not in c.mem (layout
+//!      addresses are 0) and live in the OutArena after a load/reserve.
+//!   2. A write to CODE, EXTRA, STREAM, SPATIAL_GRID or TRANSIENTS never
+//!      moves stateHash / stateHashLegacy, even after invalidateHashAll (a
+//!      cold recompute).
 //!   3. Only SimArena[0..sim_used) is hashed: a write inside moves the hash,
 //!      a write at/after sim_used does not.
 //!
@@ -22,6 +23,17 @@ fn coldHash(frame: u32) u64 {
     return tt.stateHash(frame);
 }
 
+fn layoutId(s: out_arena.Section) layout.RegionId {
+    return switch (s) {
+        .code => .code,
+        .extra => .extra,
+        .stream => .stream,
+        .spatial_grid => .spatial_grid,
+        .transients => .transients,
+        else => unreachable,
+    };
+}
+
 var cart_buf: [1 << 20]u8 = undefined;
 fn loadCart() []const u8 {
     const p = std.c.getenv("LILA_CARVE_CART") orelse @panic("LILA_CARVE_CART not set");
@@ -37,31 +49,44 @@ fn loadCart() []const u8 {
     return cart_buf[0..total];
 }
 
-test "CODE/EXTRA/STREAM live in OutArena, not c.mem" {
+test "CODE/EXTRA/STREAM/SPATIAL_GRID/TRANSIENTS live in OutArena, not c.mem" {
     const blob = loadCart();
     try std.testing.expectEqual(@as(i32, c.ERR_OK), engine.init(blob));
 
-    try std.testing.expectEqual(@as(u32, 0), layout.addr(.code));
-    try std.testing.expectEqual(@as(u32, 0), layout.addr(.extra));
-    try std.testing.expectEqual(@as(u32, 0), layout.addr(.stream));
+    const secs = [_]out_arena.Section{ .code, .extra, .stream, .spatial_grid, .transients };
+    for (secs) |s| {
+        try std.testing.expectEqual(@as(u32, 0), layout.addr(layoutId(s)));
+    }
     try std.testing.expect(layout.len(.code) > 0);
     try std.testing.expect(layout.len(.extra) > 0);
     try std.testing.expect(layout.len(.stream) > 0);
     try std.testing.expect(out_arena.reservedBytes(.code) > 0);
     try std.testing.expect(out_arena.reservedBytes(.extra) > 0);
     try std.testing.expect(out_arena.reservedBytes(.stream) > 0);
+    // the two zero-length sections reserve on first use and stay outside c.mem
+    for ([_]out_arena.Section{ .spatial_grid, .transients }) |s| {
+        out_arena.ensure(s, 64) catch unreachable;
+        try std.testing.expectEqual(@as(u32, 0), layout.addr(layoutId(s)));
+        try std.testing.expect(layout.len(layoutId(s)) > 0);
+        try std.testing.expect(out_arena.reservedBytes(s) > 0);
+        _ = out_arena.ptr(s, 63) catch unreachable;
+    }
     try std.testing.expect(layout.simUsed() > 0);
     try std.testing.expect(layout.simUsed() < c.MEM_SIZE);
 }
 
-test "writes to CODE, EXTRA and STREAM never move the state hash" {
+test "writes to CODE/EXTRA/STREAM/SPATIAL_GRID/TRANSIENTS never move the state hash" {
     const blob = loadCart();
     try std.testing.expectEqual(@as(i32, c.ERR_OK), engine.init(blob));
     const h0 = coldHash(0);
     try std.testing.expectEqual(h0, coldHash(0));
 
-    const secs = [_]out_arena.Section{ .code, .extra, .stream };
+    const marker = [_]u8{ 0xAA, 0x55, 0xC3, 0x3C };
+    const secs = [_]out_arena.Section{ .code, .extra, .stream, .spatial_grid, .transients };
     for (secs) |s| {
+        out_arena.ensure(s, 64) catch unreachable;
+        out_arena.put(s, 0, &marker) catch unreachable;
+        try std.testing.expectEqual(h0, coldHash(0));
         var old: [4]u8 = undefined;
         out_arena.get(s, 0, &old) catch unreachable;
         var flip = old;
