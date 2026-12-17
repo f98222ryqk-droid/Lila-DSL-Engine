@@ -756,12 +756,12 @@ inline fn hJnz(next: u32, a: i32) u32 {
 /// cover.branch() sites, and jump-relative targets off it. Handlers that
 /// jump set st().pc themselves and return early; all others fall through to
 /// `st().pc = next` at the end.
-pub fn dispatch(op: u8, a: i32, b: i32, cc: i32, next: u32) void {
+pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
     comptime @setEvalBranchQuota(10000); // the opcode switch grew past the 1000 default
     // v69: fused ops live ONLY in code_dec (stepFast owns them). One
     // cheap compare turns a would-be silent no-op (the legacy `else => {}`
     // arm) into a loud trap — the safe-mode panics the doctrine demands.
-    if (op >= c.FUSE0) @panic("fused op reached dispatch (decoder bug)");
+    if (op >= c.FUSE0 and op < c.OP_EXT_BASE) @panic("fused op reached dispatch (decoder bug)");
     switch (op) {
         c.OP_MESH_TILE => {
             const repeat = pop();

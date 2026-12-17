@@ -16,11 +16,11 @@ const render = @import("render.zig");
 
 /// `idx` is an INSTRUCTION INDEX (the VM's pc is an index, not a byte
 /// address: the dispatcher computes `next = st().pc + 1`).
-fn putInstr(idx: u32, op: u8, a: i32) void {
+fn putInstr(idx: u32, op: u16, a: i32) void {
     const oa = @import("out_arena.zig");
     oa.ensure(.code, @as(usize, c.MAX_INSTR) * c.INSTR_SIZE) catch unreachable;
     var ins = [_]u8{0} ** c.INSTR_SIZE;
-    ins[0] = op;
+    std.mem.writeInt(u16, ins[0..2], op, .little);
     std.mem.writeInt(i32, ins[4..8], a, .little);
     oa.put(.code, @as(usize, idx) * c.INSTR_SIZE, &ins) catch unreachable;
 }

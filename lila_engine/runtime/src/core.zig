@@ -123,7 +123,7 @@ pub const ADDR_COLDGEN: u32 = ADDR_COLD + MAX_TYPES * COLD_TYPE_STRIDE;
 // v1.0 S1: CODE and EXTRA moved permanently out of c.mem into the OutArena
 // (out_arena.zig). The map compacts: TF_BASE follows parent_ids directly.
 pub const MAX_INSTR: u32 = cfg.MAX_INSTR;
-pub const INSTR_SIZE: u32 = 20; // op u8, pad[3], a,b,c i32, extra_off u32
+pub const INSTR_SIZE: u32 = 20; // op u16, pad u16, a,b,c i32, extra_off u32
 // spawn tf-list pool: worst case 1 u16 per instruction
 pub const EXTRA_BYTES: u32 = MAX_INSTR * 2;
 
@@ -888,8 +888,8 @@ pub inline fn maxLive(t: u32) u32 {
 
 // decoded instruction access — CODE lives in the OutArena (out_arena.zig).
 const out_arena = @import("out_arena.zig");
-pub inline fn iOp(i: u32) u8 {
-    return out_arena.readByte(.code, @as(usize, i) * INSTR_SIZE);
+pub inline fn iOp(i: u32) u16 {
+    return out_arena.readU16(.code, @as(usize, i) * INSTR_SIZE);
 }
 pub inline fn iA(i: u32) i32 {
     return @bitCast(out_arena.readU32(.code, @as(usize, i) * INSTR_SIZE + 4));
@@ -926,9 +926,8 @@ pub inline fn extraU16(off: u32) u16 {
 // op/a/b/c/extra are copied verbatim, so dispatch() and every handler
 // behave bit-identically on both paths.
 pub const DecodedInstr = extern struct {
-    op: u8,
-    _pad: u8 = 0,
-    _pad2: u16 = 0,
+    op: u16,
+    _pad: u16 = 0,
     a: i32,
     b: i32,
     c: i32,
@@ -981,21 +980,26 @@ pub var code_dec_n: u32 = 0;
 //      last hook disarms. dbgStepOne and breakpoints see every pc.
 //   4. hot-swap: decodeCode runs per load with the new cart's stream.
 
-/// Fused-op base. The wire's opcode space ends at 0xFE (Slice C1 string
-/// ops F0..F3, Slice D1 audio ops F4..F9, Slice D2 spatial ops FA..FB,
-/// Slice E1 shadow ops FC..FD, Slice E2 SHADOW_CASTERS FE); 0xFF holds the
-/// single pair id kept after E2 (E1 cut two D2 pairs, E2 cuts I2F+PUSH_POOL
-/// to free FE). A loud comptime guard pins the wire below FUSE0.
-pub const FUSE0: u8 = 0xFF;
+/// 0xFE on the wire is the two-byte escape prefix: symbol 0xFE followed by
+/// one raw u8 sub-opcode. Logical extended ops are 0xFE00 | sub, opening
+/// 0xFE00..0xFEFF while the hot 0x00..0x7F instructions stay single-byte.
+pub const OP_EXT: u16 = 0xFE;
+pub const OP_EXT_BASE: u16 = 0xFE00;
+/// Fused-op base. 0xFF is the fused-only range (FUSE0 + pair id), never a
+/// wire byte. A loud comptime guard pins single-byte ops below OP_EXT and
+/// extended ops inside the escape namespace.
+pub const FUSE0: u16 = 0xFF;
 comptime {
-    if (OP_SHADOW_CASTERS >= FUSE0) @compileError("wire opcode space grew into the fused range");
+    if (OP_EXT + 1 != FUSE0) @compileError("escape prefix must sit directly below FUSE0");
+    if (OP_SHADOW_CASTERS < OP_EXT_BASE or OP_SHADOW_CASTERS > OP_EXT_BASE + 255)
+        @compileError("extended opcode outside the 0xFE00..0xFEFF escape space");
 }
 
 /// The 16 measured pairs, coverage-ordered (decode scans the table; a
 /// given op can open at most one pair, so order only affects which pair
 /// wins when two share a first op — impossible by construction here, but
 /// the invariant is asserted at comptime anyway).
-pub const FusePair = struct { a: u8, b: u8 };
+pub const FusePair = struct { a: u16, b: u16 };
 pub const FUSE_PAIRS = [_]FusePair{
     .{ .a = OP_RAND_MAX, .b = OP_I2F }, // 8.61% — the noise idiom rand(0..n) in Q24.8
     // E1 freed 0xFC/0xFD for LIGHT_RADIUS/SHADOW_PCSS: cut the last two
@@ -1004,17 +1008,17 @@ pub const FUSE_PAIRS = [_]FusePair{
 };
 comptime {
     // fused ops can never appear in the table (the peephole reads raw
-    // decodes only), and the table must fit 0xFA..0xFF.
+    // decodes only); both halves must be single-byte ops (< 0xFE).
     for (FUSE_PAIRS) |p| {
-        if (p.b >= FUSE0) @compileError("fuse table: fused op as second half");
-        if (p.a >= FUSE0) @compileError("fuse table: fused op as first half");
+        if (p.b >= OP_EXT) @compileError("fuse table: fused op as second half");
+        if (p.a >= OP_EXT) @compileError("fuse table: fused op as first half");
     }
     if (FUSE_PAIRS.len > 1) @compileError("fuse table exceeds the 0xFF range");
 }
 
 /// The pair index for (a, b), or null. Comptime-unrolled over the 16-entry
 /// table (decode-time only — once per load, never per step).
-pub inline fn fuseIndex(a: u8, b: u8) ?u8 {
+pub inline fn fuseIndex(a: u16, b: u16) ?u8 {
     inline for (0..FUSE_PAIRS.len) |k| {
         if (a == FUSE_PAIRS[k].a and b == FUSE_PAIRS[k].b) return @intCast(k);
     }
@@ -1034,7 +1038,7 @@ pub fn decodeCode(fuse: bool) void {
     while (i < n) : (i += 1) {
         const base = @as(usize, i) * INSTR_SIZE;
         code_dec[i] = .{
-            .op = out_arena.readByte(.code, base),
+            .op = out_arena.readU16(.code, base),
             .a = @bitCast(out_arena.readU32(.code, base + 4)),
             .b = @bitCast(out_arena.readU32(.code, base + 8)),
             .c = @bitCast(out_arena.readU32(.code, base + 12)),
@@ -1055,7 +1059,7 @@ pub fn decodeCode(fuse: bool) void {
     i = 0;
     while (i + 1 < n) : (i += 1) {
         const k = fuseIndex(code_dec[i].op, code_dec[i + 1].op) orelse continue;
-        code_dec[i].op = FUSE0 + k;
+        code_dec[i].op = FUSE0 + @as(u16, k);
         code_dec[i].c = code_dec[i + 1].a;
         code_dec[i].extra = @bitCast(code_dec[i + 1].b);
         i += 1; // consume i+1; the loop increment resumes the scan at i+2
@@ -1442,148 +1446,148 @@ pub fn distF(x1: i32, y1: i32, x2: i32, y2: i32) i32 {
 
 // ---------------- opcodes ----------------
 
-pub const OP_MESH_TILE: u8 = 0x00;
-pub const OP_PUSH_S8: u8 = 0x01;
-pub const OP_PUSH_POOL: u8 = 0x02;
-pub const OP_LD_LOCAL: u8 = 0x03;
-pub const OP_ST_LOCAL: u8 = 0x04;
-pub const OP_LD_GLBL: u8 = 0x05;
-pub const OP_ST_GLBL: u8 = 0x06;
-pub const OP_LD_ENT: u8 = 0x07;
-pub const OP_ST_ENT: u8 = 0x08;
-pub const OP_ADD_F: u8 = 0x09;
-pub const OP_SUB_F: u8 = 0x0A;
-pub const OP_MUL_F: u8 = 0x0B;
-pub const OP_DIV_F: u8 = 0x0C;
-pub const OP_ADD_I: u8 = 0x0D;
-pub const OP_SUB_I: u8 = 0x0E;
-pub const OP_MUL_I: u8 = 0x0F;
-pub const OP_DIV_I: u8 = 0x10;
-pub const OP_MOD_I: u8 = 0x11;
-pub const OP_AND_I: u8 = 0x12;
-pub const OP_OR_I: u8 = 0x13;
-pub const OP_XOR_I: u8 = 0x14;
-pub const OP_SHL: u8 = 0x15;
-pub const OP_SHR: u8 = 0x16;
-pub const OP_AND_B: u8 = 0x17;
-pub const OP_OR_B: u8 = 0x18;
-pub const OP_NOT_B: u8 = 0x19;
-pub const OP_NEG: u8 = 0x1A;
-pub const OP_EQ_F: u8 = 0x1B;
-pub const OP_NE_F: u8 = 0x1C;
-pub const OP_LT_F: u8 = 0x1D;
-pub const OP_GT_F: u8 = 0x1E;
-pub const OP_LE_F: u8 = 0x1F;
-pub const OP_GE_F: u8 = 0x20;
-pub const OP_EQ_I: u8 = 0x21;
-pub const OP_NE_I: u8 = 0x22;
-pub const OP_LT_I: u8 = 0x23;
-pub const OP_GT_I: u8 = 0x24;
-pub const OP_LE_I: u8 = 0x25;
-pub const OP_GE_I: u8 = 0x26;
-pub const OP_SIN: u8 = 0x27;
-pub const OP_COS: u8 = 0x28;
-pub const OP_RAND_MAX: u8 = 0x29;
-pub const OP_ANIM: u8 = 0x2A;
-pub const OP_KEY: u8 = 0x2B;
-pub const OP_JMP: u8 = 0x2C;
-pub const OP_JZ: u8 = 0x2D;
-pub const OP_JNZ: u8 = 0x2E;
-pub const OP_FOR_BGN: u8 = 0x2F;
-pub const OP_FOR_ADV: u8 = 0x30;
-pub const OP_SPAWN: u8 = 0x31;
-pub const OP_KILL: u8 = 0x32;
-pub const OP_SFX: u8 = 0x33;
-pub const OP_MUSIC: u8 = 0x34;
-pub const OP_STOP_MUSIC: u8 = 0x35;
-pub const OP_GOTO: u8 = 0x36;
-pub const OP_DRAW: u8 = 0x37;
-pub const OP_DRAW_TEXT: u8 = 0x38;
-pub const OP_DRAW_NUM: u8 = 0x39;
-pub const OP_CALL_TBL: u8 = 0x3A;
-pub const OP_COUNT: u8 = 0x3B;
-pub const OP_RET: u8 = 0x3C;
-pub const OP_CALL_FN: u8 = 0x3D;
-pub const OP_I2F: u8 = 0x3E;
-pub const OP_F2I: u8 = 0x3F;
-pub const OP_SHAKE: u8 = 0x40;
+pub const OP_MESH_TILE: u16 = 0x00;
+pub const OP_PUSH_S8: u16 = 0x01;
+pub const OP_PUSH_POOL: u16 = 0x02;
+pub const OP_LD_LOCAL: u16 = 0x03;
+pub const OP_ST_LOCAL: u16 = 0x04;
+pub const OP_LD_GLBL: u16 = 0x05;
+pub const OP_ST_GLBL: u16 = 0x06;
+pub const OP_LD_ENT: u16 = 0x07;
+pub const OP_ST_ENT: u16 = 0x08;
+pub const OP_ADD_F: u16 = 0x09;
+pub const OP_SUB_F: u16 = 0x0A;
+pub const OP_MUL_F: u16 = 0x0B;
+pub const OP_DIV_F: u16 = 0x0C;
+pub const OP_ADD_I: u16 = 0x0D;
+pub const OP_SUB_I: u16 = 0x0E;
+pub const OP_MUL_I: u16 = 0x0F;
+pub const OP_DIV_I: u16 = 0x10;
+pub const OP_MOD_I: u16 = 0x11;
+pub const OP_AND_I: u16 = 0x12;
+pub const OP_OR_I: u16 = 0x13;
+pub const OP_XOR_I: u16 = 0x14;
+pub const OP_SHL: u16 = 0x15;
+pub const OP_SHR: u16 = 0x16;
+pub const OP_AND_B: u16 = 0x17;
+pub const OP_OR_B: u16 = 0x18;
+pub const OP_NOT_B: u16 = 0x19;
+pub const OP_NEG: u16 = 0x1A;
+pub const OP_EQ_F: u16 = 0x1B;
+pub const OP_NE_F: u16 = 0x1C;
+pub const OP_LT_F: u16 = 0x1D;
+pub const OP_GT_F: u16 = 0x1E;
+pub const OP_LE_F: u16 = 0x1F;
+pub const OP_GE_F: u16 = 0x20;
+pub const OP_EQ_I: u16 = 0x21;
+pub const OP_NE_I: u16 = 0x22;
+pub const OP_LT_I: u16 = 0x23;
+pub const OP_GT_I: u16 = 0x24;
+pub const OP_LE_I: u16 = 0x25;
+pub const OP_GE_I: u16 = 0x26;
+pub const OP_SIN: u16 = 0x27;
+pub const OP_COS: u16 = 0x28;
+pub const OP_RAND_MAX: u16 = 0x29;
+pub const OP_ANIM: u16 = 0x2A;
+pub const OP_KEY: u16 = 0x2B;
+pub const OP_JMP: u16 = 0x2C;
+pub const OP_JZ: u16 = 0x2D;
+pub const OP_JNZ: u16 = 0x2E;
+pub const OP_FOR_BGN: u16 = 0x2F;
+pub const OP_FOR_ADV: u16 = 0x30;
+pub const OP_SPAWN: u16 = 0x31;
+pub const OP_KILL: u16 = 0x32;
+pub const OP_SFX: u16 = 0x33;
+pub const OP_MUSIC: u16 = 0x34;
+pub const OP_STOP_MUSIC: u16 = 0x35;
+pub const OP_GOTO: u16 = 0x36;
+pub const OP_DRAW: u16 = 0x37;
+pub const OP_DRAW_TEXT: u16 = 0x38;
+pub const OP_DRAW_NUM: u16 = 0x39;
+pub const OP_CALL_TBL: u16 = 0x3A;
+pub const OP_COUNT: u16 = 0x3B;
+pub const OP_RET: u16 = 0x3C;
+pub const OP_CALL_FN: u16 = 0x3D;
+pub const OP_I2F: u16 = 0x3E;
+pub const OP_F2I: u16 = 0x3F;
+pub const OP_SHAKE: u16 = 0x40;
 
 // ---- v7 opcodes: camera / persistence / aim math / music volume ----
-pub const OP_CAMERA: u8 = 0x41;    // pops y, x (fixed) -> clamped camera center
-pub const OP_MUSIC_VOL: u8 = 0x42; // u8 master music volume 0..16
-pub const OP_SAVE: u8 = 0x43;      // pops v, ix -> SRAM slot (ix & 63)
-pub const OP_SAVED: u8 = 0x44;     // pops ix -> pushes slot value (raw i32)
-pub const OP_DIST: u8 = 0x45;     // pops y2 x2 y1 x1 -> pushes Q24.8 distance
-pub const OP_ATAN2: u8 = 0x46;    // pops dx, dy -> pushes screen-convention ang
-pub const OP_CAM_X: u8 = 0x47;    // pushes camera center x (fixed)
-pub const OP_CAM_Y: u8 = 0x48;    // pushes camera center y (fixed)
+pub const OP_CAMERA: u16 = 0x41;    // pops y, x (fixed) -> clamped camera center
+pub const OP_MUSIC_VOL: u16 = 0x42; // u8 master music volume 0..16
+pub const OP_SAVE: u16 = 0x43;      // pops v, ix -> SRAM slot (ix & 63)
+pub const OP_SAVED: u16 = 0x44;     // pops ix -> pushes slot value (raw i32)
+pub const OP_DIST: u16 = 0x45;     // pops y2 x2 y1 x1 -> pushes Q24.8 distance
+pub const OP_ATAN2: u16 = 0x46;    // pops dx, dy -> pushes screen-convention ang
+pub const OP_CAM_X: u16 = 0x47;    // pushes camera center x (fixed)
+pub const OP_CAM_Y: u16 = 0x48;    // pushes camera center y (fixed)
 
 // ---- v8 opcodes: optimizer-baked physics / AI (the compiler emits these;
 // user code never writes them directly) ----
-pub const OP_SWEPT: u8 = 0x49;         // pops hh hw by bx avy avx ay ax -> bool swept Minkowski interval
-pub const OP_COLLIDE_MASK: u8 = 0x4A;  // pops cy cx -> u32 live-slot bitmask (Galois 32 lanes); a=type, b/c=pool hw/hh, extra=[x_tf,y_tf]
-pub const OP_FOR_MASK_BGN: u8 = 0x4B;  // pops mask -> iterate set slots (a=local slot, b=type, c=exit rel)
-pub const OP_FOR_MASK_ADV: u8 = 0x4C;  // advance ctz scan (a=body rel)
-pub const OP_FSM_NEXT: u8 = 0x4D;      // pops s, em -> next = T[s*span + em] (bit-plane transition; a=table)
-pub const OP_SEL: u8 = 0x4E;           // pops else, then, cond -> branchless conditional move
+pub const OP_SWEPT: u16 = 0x49;         // pops hh hw by bx avy avx ay ax -> bool swept Minkowski interval
+pub const OP_COLLIDE_MASK: u16 = 0x4A;  // pops cy cx -> u32 live-slot bitmask (Galois 32 lanes); a=type, b/c=pool hw/hh, extra=[x_tf,y_tf]
+pub const OP_FOR_MASK_BGN: u16 = 0x4B;  // pops mask -> iterate set slots (a=local slot, b=type, c=exit rel)
+pub const OP_FOR_MASK_ADV: u16 = 0x4C;  // advance ctz scan (a=body rel)
+pub const OP_FSM_NEXT: u16 = 0x4D;      // pops s, em -> next = T[s*span + em] (bit-plane transition; a=table)
+pub const OP_SEL: u16 = 0x4E;           // pops else, then, cond -> branchless conditional move
 
 // ---- v11 opcodes: arrays + 3D ----
-pub const OP_LD_GARR: u8 = 0x4F;       // a=arr id; pops idx -> pushes elem (global)
-pub const OP_ST_GARR: u8 = 0x50;       // a=arr id; pops val, idx -> store (mask|mod bounds)
-pub const OP_LD_EARR: u8 = 0x51;       // a=slot, b=arr id; pops idx -> pushes elem
-pub const OP_ST_EARR: u8 = 0x52;       // a=slot, b=arr id; pops val, idx -> store
-pub const OP_DUP: u8 = 0x53;           // duplicate top of stack
-pub const OP_CAM3: u8 = 0x54;          // pops pitch, yaw, z, y, x -> cam3 registers
-pub const OP_PROJ3: u8 = 0x55;         // pops z, y, x -> scale (+ stash x/y/ok)
-pub const OP_PROJ_X: u8 = 0x56;        // pushes stashed screen x
-pub const OP_PROJ_Y: u8 = 0x57;        // pushes stashed screen y
-pub const OP_PROJ_OK: u8 = 0x58;       // pushes stashed ok flag
-pub const OP_DRAW3D: u8 = 0x59;        // a=arr id; pops rgba, yaw, z, y, x, n -> mesh pass
+pub const OP_LD_GARR: u16 = 0x4F;       // a=arr id; pops idx -> pushes elem (global)
+pub const OP_ST_GARR: u16 = 0x50;       // a=arr id; pops val, idx -> store (mask|mod bounds)
+pub const OP_LD_EARR: u16 = 0x51;       // a=slot, b=arr id; pops idx -> pushes elem
+pub const OP_ST_EARR: u16 = 0x52;       // a=slot, b=arr id; pops val, idx -> store
+pub const OP_DUP: u16 = 0x53;           // duplicate top of stack
+pub const OP_CAM3: u16 = 0x54;          // pops pitch, yaw, z, y, x -> cam3 registers
+pub const OP_PROJ3: u16 = 0x55;         // pops z, y, x -> scale (+ stash x/y/ok)
+pub const OP_PROJ_X: u16 = 0x56;        // pushes stashed screen x
+pub const OP_PROJ_Y: u16 = 0x57;        // pushes stashed screen y
+pub const OP_PROJ_OK: u16 = 0x58;       // pushes stashed ok flag
+pub const OP_DRAW3D: u16 = 0x59;        // a=arr id; pops rgba, yaw, z, y, x, n -> mesh pass
 
 // ---- v12 opcodes: articulated 3D (mat4/quat over arrays + indexed meshes) ----
-pub const OP_QUAT_AA: u8 = 0x5A;       // pops ang, az, ay, ax, off, q_aid -> q[off..+3] = axis-angle quat
-pub const OP_Q_MUL: u8 = 0x5B;         // pops boff,b_aid,aoff,a_aid,doff,d_aid -> d = a*b (Hamilton)
-pub const OP_M4_QT: u8 = 0x5C;         // pops tz,ty,tx,q_off,q_aid,m_off,m_aid -> M = T(t)*R(q)
-pub const OP_M4_MUL: u8 = 0x5D;        // pops boff,b_aid,aoff,a_aid,doff,d_aid -> D = A*B (alias-safe)
-pub const OP_SKIN3: u8 = 0x5E;         // pops z,y,x,m_off,m_aid,v_off,v_aid -> verts[voff..+2] = M*(x,y,z,1)
-pub const OP_DRAW3DI: u8 = 0x5F;       // a=vert arr, b=idx arr; pops rgba, yaw, z, y, x, ni, nv -> indexed mesh pass
+pub const OP_QUAT_AA: u16 = 0x5A;       // pops ang, az, ay, ax, off, q_aid -> q[off..+3] = axis-angle quat
+pub const OP_Q_MUL: u16 = 0x5B;         // pops boff,b_aid,aoff,a_aid,doff,d_aid -> d = a*b (Hamilton)
+pub const OP_M4_QT: u16 = 0x5C;         // pops tz,ty,tx,q_off,q_aid,m_off,m_aid -> M = T(t)*R(q)
+pub const OP_M4_MUL: u16 = 0x5D;        // pops boff,b_aid,aoff,a_aid,doff,d_aid -> D = A*B (alias-safe)
+pub const OP_SKIN3: u16 = 0x5E;         // pops z,y,x,m_off,m_aid,v_off,v_aid -> verts[voff..+2] = M*(x,y,z,1)
+pub const OP_DRAW3DI: u16 = 0x5F;       // a=vert arr, b=idx arr; pops rgba, yaw, z, y, x, ni, nv -> indexed mesh pass
 
 // ---- v17 opcodes: expression language + engine services ----
 // Appended after v16's 0x5F; a file using any of them carries a v4 header
 // (pre-v17 runtimes reject the version loudly instead of misdecoding).
-pub const OP_RET_V: u8 = 0x60;      // pops v -> threadlocal ret register, then pops the frame
-pub const OP_RET_GET: u8 = 0x61;    // pushes the threadlocal ret register (read right after a call)
-pub const OP_ITER_POP: u8 = 0x62;   // pops one entity-iterator (break out of a for-loop)
-pub const OP_KEY_EDGE: u8 = 0x63;   // a=key bit 0..31, b=0 pressed | 1 released -> bool
-pub const OP_DIST_NEAR: u8 = 0x64;  // a=type, extra=[x_tf,y_tf]; pops y, x -> nearest Q24.8 dist (0x7FFFFFFF if none)
-pub const OP_M4_LOOK: u8 = 0x65;    // pops tz,ty,tx,ez,ey,ex,m_off,m_aid -> M = aim (eye->target, +Z up)
+pub const OP_RET_V: u16 = 0x60;      // pops v -> threadlocal ret register, then pops the frame
+pub const OP_RET_GET: u16 = 0x61;    // pushes the threadlocal ret register (read right after a call)
+pub const OP_ITER_POP: u16 = 0x62;   // pops one entity-iterator (break out of a for-loop)
+pub const OP_KEY_EDGE: u16 = 0x63;   // a=key bit 0..31, b=0 pressed | 1 released -> bool
+pub const OP_DIST_NEAR: u16 = 0x64;  // a=type, extra=[x_tf,y_tf]; pops y, x -> nearest Q24.8 dist (0x7FFFFFFF if none)
+pub const OP_M4_LOOK: u16 = 0x65;    // pops tz,ty,tx,ez,ey,ex,m_off,m_aid -> M = aim (eye->target, +Z up)
 
 // ---- v20 opcodes: f32 — software IEEE binary32 (deterministic float) ----
 // Pure stack ops: operands and results are raw f32 bit patterns; the
 // runtime decodes through softfloat.zig (correctly-rounded pure integer
 // math — bit-exact on every platform, no libm, no FPU, no FTZ flags).
-pub const OP_F32_ADD: u8 = 0x66;
-pub const OP_F32_SUB: u8 = 0x67;
-pub const OP_F32_MUL: u8 = 0x68;
-pub const OP_F32_DIV: u8 = 0x69;
-pub const OP_F32_SQRT: u8 = 0x6A;
-pub const OP_F32_EQ: u8 = 0x6B;
-pub const OP_F32_NE: u8 = 0x6C;
-pub const OP_F32_LT: u8 = 0x6D;
-pub const OP_F32_GT: u8 = 0x6E;
-pub const OP_F32_LE: u8 = 0x6F;
-pub const OP_F32_GE: u8 = 0x70;
-pub const OP_I2F32: u8 = 0x71;   // int -> f32 (correctly rounded)
-pub const OP_F322I: u8 = 0x72;   // f32 -> int (truncate toward zero; NaN->0; saturate)
-pub const OP_FIX2F32: u8 = 0x73; // Q24.8 -> f32 (value / 256)
-pub const OP_F322FIX: u8 = 0x74; // f32 -> Q24.8 (round(x*256) ties-to-even; saturate)
+pub const OP_F32_ADD: u16 = 0x66;
+pub const OP_F32_SUB: u16 = 0x67;
+pub const OP_F32_MUL: u16 = 0x68;
+pub const OP_F32_DIV: u16 = 0x69;
+pub const OP_F32_SQRT: u16 = 0x6A;
+pub const OP_F32_EQ: u16 = 0x6B;
+pub const OP_F32_NE: u16 = 0x6C;
+pub const OP_F32_LT: u16 = 0x6D;
+pub const OP_F32_GT: u16 = 0x6E;
+pub const OP_F32_LE: u16 = 0x6F;
+pub const OP_F32_GE: u16 = 0x70;
+pub const OP_I2F32: u16 = 0x71;   // int -> f32 (correctly rounded)
+pub const OP_F322I: u16 = 0x72;   // f32 -> int (truncate toward zero; NaN->0; saturate)
+pub const OP_FIX2F32: u16 = 0x73; // Q24.8 -> f32 (value / 256)
+pub const OP_F322FIX: u16 = 0x74; // f32 -> Q24.8 (round(x*256) ties-to-even; saturate)
 
 // ---- v93 slice 6: the fused multiply-add ----
 // Pops z, y, x and pushes fl(x*y + z) with ONE rounding step. This is the
 // only place a fused result is produced; the exact path (two-step) is what
 // OP_F32_MUL followed by OP_F32_ADD still does. Emitted only by the
 // Auto-FMA pass (off by default) — see WORKLOG.md, slice 6.
-pub const OP_FMA_F32: u8 = 0xE6;
+pub const OP_FMA_F32: u16 = 0xE6;
 
 // ---- Mosaic slice 2: rotors -------------------------------------------------
 // A rotor is a UNIT QUATERNION in four Q24.8 cells (x,y,z,w) — the same cell
@@ -1591,25 +1595,25 @@ pub const OP_FMA_F32: u8 = 0xE6;
 // ROTOR_MUL composes two rotors and RENORMALISES the product in the one op,
 // so a long composition chain stays a rotation without a drift step;
 // ROTOR_PT/ROTOR_NRM apply the rotor to a point/normal and write three cells.
-pub const OP_ROTOR_MUL: u8 = 0xE7;
-pub const OP_ROTOR_PT: u8 = 0xE8;
-pub const OP_ROTOR_NRM: u8 = 0xE9;
+pub const OP_ROTOR_MUL: u16 = 0xE7;
+pub const OP_ROTOR_PT: u16 = 0xE8;
+pub const OP_ROTOR_NRM: u16 = 0xE9;
 
 // ---- A2: 3D collision world opcodes (mirror compiler/src/gen_opcodes.rs) ----
-pub const OP_PHYS_RESET: u8 = 0xEA;
-pub const OP_PHYS_ADD_BOX: u8 = 0xEB;
-pub const OP_PHYS_ADD_SPHERE: u8 = 0xEC;
-pub const OP_PHYS_ADD_CAPSULE: u8 = 0xED;
-pub const OP_PHYS_OVERLAP: u8 = 0xEE;
-pub const OP_TEX_SET: u8 = 0x7E;
-pub const OP_PHYS_RAY: u8 = 0xEF;
-pub const OP_PHYS_HIT: u8 = 0x9B;
-pub const OP_PHYS_RAY_HIT: u8 = 0x9C;
-pub const OP_PHYS_STATUS: u8 = 0x9D;
+pub const OP_PHYS_RESET: u16 = 0xEA;
+pub const OP_PHYS_ADD_BOX: u16 = 0xEB;
+pub const OP_PHYS_ADD_SPHERE: u16 = 0xEC;
+pub const OP_PHYS_ADD_CAPSULE: u16 = 0xED;
+pub const OP_PHYS_OVERLAP: u16 = 0xEE;
+pub const OP_TEX_SET: u16 = 0x7E;
+pub const OP_PHYS_RAY: u16 = 0xEF;
+pub const OP_PHYS_HIT: u16 = 0x9B;
+pub const OP_PHYS_RAY_HIT: u16 = 0x9C;
+pub const OP_PHYS_STATUS: u16 = 0x9D;
 // A3 dynamic bodies: 3 wire bytes (0xF0..0xFF is the fused-op range).
-pub const OP_PHYS_GRAVITY: u8 = 0x9E;
-pub const OP_PHYS_ADD_BODY: u8 = 0x9F;
-pub const OP_PHYS_BODY: u8 = 0x75;
+pub const OP_PHYS_GRAVITY: u16 = 0x9E;
+pub const OP_PHYS_ADD_BODY: u16 = 0x9F;
+pub const OP_PHYS_BODY: u16 = 0x75;
 // Selectors in the u8 `a` operand.
 pub const PHYS_BODY_SHAPE_BOX: i32 = 0;
 pub const PHYS_BODY_SHAPE_SPHERE: i32 = 1;
@@ -1630,52 +1634,52 @@ pub const PHYS_OP_SET_SOLVER: i32 = 10;
 // ---- v20 opcodes: pools (dynamic side tables) ----
 // Appended after v17's 0x65; a file using any of them (or declaring pools,
 // or a memory tier) carries a v5 header. Pre-v20 runtimes reject v5 loudly.
-pub const OP_PL_PUSH: u8 = 0x76;    // a=pool, b=n, extra=[field idx]; pops n values -> append row (defaults fill)
-pub const OP_PL_REM: u8 = 0x77;    // a=slot, b=pool; gen-checked swap-remove (stale = no-op)
-pub const OP_PL_LEN: u8 = 0x78;    // a=pool -> live row count (int)
-pub const OP_PL_LD: u8 = 0x79;      // a=slot, b=pfield(pool*16+f) -> cell value (stale reads 0)
-pub const OP_PL_LD64: u8 = 0xBC;     // v23.6: a=slot, b=pfield -> (lo, hi) f64 pair (stale reads +0.0)
-pub const OP_PL_ST64: u8 = 0xBD;     // v23.6: a=slot, b=pfield; pops (lo, hi) -> two-cell store
-pub const OP_SEL_W: u8 = 0xBE;       // v23.7: a=cells (2=f64, 4=vec4fixed); pops else(N), then(N), cond -> N-cell branchless select
-pub const OP_PL_ST: u8 = 0x7A;      // a=slot, b=pfield; pops value -> cell store (stale no-op)
-pub const OP_PL_FOR_BGN: u8 = 0x7B; // a=pool, b=slot, c=exit rel; iterates 0..count in push order
-pub const OP_PL_FOR_ADV: u8 = 0x7C; // a=body rel (the FOR_BGN's bgn+1)
-pub const OP_AGG: u8 = 0x7D;      // a=type, b=mode 0=sum/1=min/2=max, extra=[tf]; engine-side live scan -> value
+pub const OP_PL_PUSH: u16 = 0x76;    // a=pool, b=n, extra=[field idx]; pops n values -> append row (defaults fill)
+pub const OP_PL_REM: u16 = 0x77;    // a=slot, b=pool; gen-checked swap-remove (stale = no-op)
+pub const OP_PL_LEN: u16 = 0x78;    // a=pool -> live row count (int)
+pub const OP_PL_LD: u16 = 0x79;      // a=slot, b=pfield(pool*16+f) -> cell value (stale reads 0)
+pub const OP_PL_LD64: u16 = 0xBC;     // v23.6: a=slot, b=pfield -> (lo, hi) f64 pair (stale reads +0.0)
+pub const OP_PL_ST64: u16 = 0xBD;     // v23.6: a=slot, b=pfield; pops (lo, hi) -> two-cell store
+pub const OP_SEL_W: u16 = 0xBE;       // v23.7: a=cells (2=f64, 4=vec4fixed); pops else(N), then(N), cond -> N-cell branchless select
+pub const OP_PL_ST: u16 = 0x7A;      // a=slot, b=pfield; pops value -> cell store (stale no-op)
+pub const OP_PL_FOR_BGN: u16 = 0x7B; // a=pool, b=slot, c=exit rel; iterates 0..count in push order
+pub const OP_PL_FOR_ADV: u16 = 0x7C; // a=body rel (the FOR_BGN's bgn+1)
+pub const OP_AGG: u16 = 0x7D;      // a=type, b=mode 0=sum/1=min/2=max, extra=[tf]; engine-side live scan -> value
 // 0x7E: RESERVED (signals compile to CALL_FN chains — nothing to execute)
 
 // ---- v21 opcodes: engine fundamentals (C++/C# game-dev parity, round 2) ----
 // Same v5 contract as pools: any file that emits one of these carries the
 // v5 header, so pre-v20 runtimes reject it by version, never by misdecode.
-pub const OP_PSORT: u8 = 0x7F;    // a=pool, b=pfield, c=dir — stable radix sort of live rows by key
-pub const OP_M_PUT: u8 = 0x80;    // a=dict; pops val, key -> insert/overwrite (splitmix + linear probe)
-pub const OP_M_GET: u8 = 0x81;    // a=dict; pops key -> value (0 if absent)
-pub const OP_M_DEL: u8 = 0x82;    // a=dict; pops key -> backward-shift delete
-pub const OP_M_LEN: u8 = 0x83;    // a=dict -> live entry count
-pub const OP_RAY: u8 = 0x84;     // a=grid arr; pops maxd, ang, y, x -> Q24.8 dist (0x7FFFFFFF miss)
-pub const OP_RAY_X: u8 = 0x85;   // pushes last ray hit cell x (int)
-pub const OP_RAY_Y: u8 = 0x86;   // pushes last ray hit cell y (int)
-pub const OP_ASTAR: u8 = 0x87;    // a=grid arr, b=path arr; pops ty tx sy sx -> waypoint count
-pub const OP_FRAME: u8 = 0x88;    // pushes the 60Hz frame counter (page-0 read)
-pub const OP_DRAW_NUMZ: u8 = 0x89; // a=digits; pops rgba, y, x, val -> zero-padded integer draw
+pub const OP_PSORT: u16 = 0x7F;    // a=pool, b=pfield, c=dir — stable radix sort of live rows by key
+pub const OP_M_PUT: u16 = 0x80;    // a=dict; pops val, key -> insert/overwrite (splitmix + linear probe)
+pub const OP_M_GET: u16 = 0x81;    // a=dict; pops key -> value (0 if absent)
+pub const OP_M_DEL: u16 = 0x82;    // a=dict; pops key -> backward-shift delete
+pub const OP_M_LEN: u16 = 0x83;    // a=dict -> live entry count
+pub const OP_RAY: u16 = 0x84;     // a=grid arr; pops maxd, ang, y, x -> Q24.8 dist (0x7FFFFFFF miss)
+pub const OP_RAY_X: u16 = 0x85;   // pushes last ray hit cell x (int)
+pub const OP_RAY_Y: u16 = 0x86;   // pushes last ray hit cell y (int)
+pub const OP_ASTAR: u16 = 0x87;    // a=grid arr, b=path arr; pops ty tx sy sx -> waypoint count
+pub const OP_FRAME: u16 = 0x88;    // pushes the 60Hz frame counter (page-0 read)
+pub const OP_DRAW_NUMZ: u16 = 0x89; // a=digits; pops rgba, y, x, val -> zero-padded integer draw
 
 // ---------------- v22: deterministic collections (C++/C# parity round 3) ----------------
-pub const OP_NOISE1: u8 = 0x8A;   // pops t (fixed) -> Q24.8 lattice noise in [0,1)
-pub const OP_NOISE2: u8 = 0x8B;   // pops y, x (fixed) -> Q24.8 lattice noise in [0,1)
-pub const OP_M_NEXT: u8 = 0x8C;  // a=dict; pops cursor -> next key or -1 (stashes val + cursor)
-pub const OP_M_NEXT_V: u8 = 0x8D; // pushes the last mnext entry's value
-pub const OP_M_NEXT_C: u8 = 0x8E; // pushes the next mnext cursor (0xFFFFFFFF at end)
-pub const OP_QPUSH: u8 = 0x8F;   // a=arr; pops val -> FIFO ring append (full: drop)
-pub const OP_QPOP: u8 = 0x90;    // a=arr -> oldest entry (0 when empty)
-pub const OP_QLEN: u8 = 0x91;    // a=arr -> entry count
-pub const OP_SPUSH: u8 = 0x92;   // a=arr; pops val -> LIFO append (full: drop)
-pub const OP_SPOP: u8 = 0x93;    // a=arr -> newest entry (0 when empty)
-pub const OP_SLEN: u8 = 0x94;    // a=arr -> entry count
-pub const OP_SPEEK: u8 = 0x95;   // a=arr -> top entry without popping (0 when empty)
-pub const OP_AFILL: u8 = 0x96;   // a=arr; pops val -> fill the whole array
-pub const OP_ACOPY: u8 = 0x97;   // a=dst, b=src; pops n -> copy first n cells (clamped)
-pub const OP_ASHUF: u8 = 0x98;   // a=arr; pops n -> Fisher-Yates via the LCG chain
-pub const OP_AFIND: u8 = 0x99;   // a=arr; pops val -> first index or -1
-pub const OP_ACOUNT: u8 = 0x9A;  // a=arr; pops val -> match count
+pub const OP_NOISE1: u16 = 0x8A;   // pops t (fixed) -> Q24.8 lattice noise in [0,1)
+pub const OP_NOISE2: u16 = 0x8B;   // pops y, x (fixed) -> Q24.8 lattice noise in [0,1)
+pub const OP_M_NEXT: u16 = 0x8C;  // a=dict; pops cursor -> next key or -1 (stashes val + cursor)
+pub const OP_M_NEXT_V: u16 = 0x8D; // pushes the last mnext entry's value
+pub const OP_M_NEXT_C: u16 = 0x8E; // pushes the next mnext cursor (0xFFFFFFFF at end)
+pub const OP_QPUSH: u16 = 0x8F;   // a=arr; pops val -> FIFO ring append (full: drop)
+pub const OP_QPOP: u16 = 0x90;    // a=arr -> oldest entry (0 when empty)
+pub const OP_QLEN: u16 = 0x91;    // a=arr -> entry count
+pub const OP_SPUSH: u16 = 0x92;   // a=arr; pops val -> LIFO append (full: drop)
+pub const OP_SPOP: u16 = 0x93;    // a=arr -> newest entry (0 when empty)
+pub const OP_SLEN: u16 = 0x94;    // a=arr -> entry count
+pub const OP_SPEEK: u16 = 0x95;   // a=arr -> top entry without popping (0 when empty)
+pub const OP_AFILL: u16 = 0x96;   // a=arr; pops val -> fill the whole array
+pub const OP_ACOPY: u16 = 0x97;   // a=dst, b=src; pops n -> copy first n cells (clamped)
+pub const OP_ASHUF: u16 = 0x98;   // a=arr; pops n -> Fisher-Yates via the LCG chain
+pub const OP_AFIND: u16 = 0x99;   // a=arr; pops val -> first index or -1
+pub const OP_ACOUNT: u16 = 0x9A;  // a=arr; pops val -> match count
 
 // v22: mnext result stash — two free page-0 u32s in the 0x1C..0x4C gap
 // (v17 wrote only 0x10-0x18; shake/cam start at 0x50). The value of the
@@ -1777,37 +1781,37 @@ pub const FN_TABLE: u8 = 7;
 // ---------------- v23.1: f64 compute, vec4, try/catch, drop ----------------
 // (0xA0..0xB0 were reserved by the v23 tiered roadmap for f64; 0xB1..0xB7
 // for vec4. The runtime implements them as of v23.1. 0xB8.. is new here.)
-pub const OP_F64_ADD: u8 = 0xA0;
-pub const OP_F64_SUB: u8 = 0xA1;
-pub const OP_F64_MUL: u8 = 0xA2;
-pub const OP_F64_DIV: u8 = 0xA3;
-pub const OP_F64_SQRT: u8 = 0xA4;
-pub const OP_F64_EQ: u8 = 0xA5;
-pub const OP_F64_NE: u8 = 0xA6;
-pub const OP_F64_LT: u8 = 0xA7;
-pub const OP_F64_GT: u8 = 0xA8;
-pub const OP_F64_LE: u8 = 0xA9;
-pub const OP_F64_GE: u8 = 0xAA;
-pub const OP_I2F64: u8 = 0xAB;
-pub const OP_F642I: u8 = 0xAC;
-pub const OP_FIX2F64: u8 = 0xAD;
-pub const OP_F642FIX: u8 = 0xAE;
-pub const OP_F322F64: u8 = 0xAF;
-pub const OP_F642F32: u8 = 0xB0;
-pub const OP_VEC4F_ADD: u8 = 0xB1;
-pub const OP_VEC4F_SUB: u8 = 0xB2;
-pub const OP_VEC4F_MUL: u8 = 0xB3;
-pub const OP_VEC4F_DOT: u8 = 0xB4;
-pub const OP_VEC4F_DIV: u8 = 0xBF; // v23.7 (wire v9): lane-wise Q24.8 divide — divF contract per lane (0 divisor soft-lands to 0)
+pub const OP_F64_ADD: u16 = 0xA0;
+pub const OP_F64_SUB: u16 = 0xA1;
+pub const OP_F64_MUL: u16 = 0xA2;
+pub const OP_F64_DIV: u16 = 0xA3;
+pub const OP_F64_SQRT: u16 = 0xA4;
+pub const OP_F64_EQ: u16 = 0xA5;
+pub const OP_F64_NE: u16 = 0xA6;
+pub const OP_F64_LT: u16 = 0xA7;
+pub const OP_F64_GT: u16 = 0xA8;
+pub const OP_F64_LE: u16 = 0xA9;
+pub const OP_F64_GE: u16 = 0xAA;
+pub const OP_I2F64: u16 = 0xAB;
+pub const OP_F642I: u16 = 0xAC;
+pub const OP_FIX2F64: u16 = 0xAD;
+pub const OP_F642FIX: u16 = 0xAE;
+pub const OP_F322F64: u16 = 0xAF;
+pub const OP_F642F32: u16 = 0xB0;
+pub const OP_VEC4F_ADD: u16 = 0xB1;
+pub const OP_VEC4F_SUB: u16 = 0xB2;
+pub const OP_VEC4F_MUL: u16 = 0xB3;
+pub const OP_VEC4F_DOT: u16 = 0xB4;
+pub const OP_VEC4F_DIV: u16 = 0xBF; // v23.7 (wire v9): lane-wise Q24.8 divide — divF contract per lane (0 divisor soft-lands to 0)
 // v23.7 Gate 1 (wire v10): whole-vector pool field access (schema fw 4).
-pub const OP_PL_LD4: u8 = 0xC0;    // a=slot, b=pfield -> four lane cells x,y,z,w (stale handle reads 0,0,0,0)
-pub const OP_PL_ST4: u8 = 0xC1;    // a=slot, b=pfield; pops four (top = w) -> whole-vector store
+pub const OP_PL_LD4: u16 = 0xC0;    // a=slot, b=pfield -> four lane cells x,y,z,w (stale handle reads 0,0,0,0)
+pub const OP_PL_ST4: u16 = 0xC1;    // a=slot, b=pfield; pops four (top = w) -> whole-vector store
 /// v24 SPATIAL COLLIDE SCAN: a=A_type, b=B_type, c=touch_tf; extra words at
 /// ADDR_EXTRA+extra*2: [rad_lo, rad_hi, enter_fn(0xFFFF=none), exit_fn,
 /// ax_tf, ay_tf, bx_tf, by_tf]. One deterministic host service performs the
 /// merged enter/exit edge scan (see spatial.zig) — the O(n^2) synthesized
 /// pair loop collapses to a uniform-grid broadphase at P24 scale.
-pub const OP_SPATSCAN: u8 = 0xC2;
+pub const OP_SPATSCAN: u16 = 0xC2;
 /// v31 MERGED COLLIDE PASS: a=A_type, b=row count (1..=15), c=0 reserved;
 /// extra words: [rad_lo, rad_hi, ax_tf, ay_tf, then per row (b_type,
 /// touch_tf, enter_fn, exit_fn, bx_tf, by_tf)] — 4 + 6*b words. One
@@ -1817,7 +1821,7 @@ pub const OP_SPATSCAN: u8 = 0xC2;
 /// Pure/Add) and the B-position-write-freedom that makes the tight true-r
 /// window sound. v12 wire floor (see loader.zig); OP_SPATSCAN keeps the
 /// exact legacy semantics for everything the proof rejects.
-pub const OP_SPATSCAN_MERGED: u8 = 0xC4;
+pub const OP_SPATSCAN_MERGED: u16 = 0xC4;
 /// v32 TEXTURED INDEXED MESH PASS: a=vert arr, b=idx arr, c=uv arr;
 /// pops rgba, tex, yaw, z, y, x, ni, nv -> render3d.draw3dit. draw3di's
 /// pipeline with per-vertex UVs (2 int cells per vertex, 0..65535
@@ -1828,21 +1832,21 @@ pub const OP_SPATSCAN_MERGED: u8 = 0xC4;
 /// atlas rect) captured for the draw-list GPU feed. v13 wire floor (see
 /// loader.zig): a pre-v13 loader would decode the 3-operand shape
 /// operand-free and desync the stream SILENTLY (the SEL_W hazard class).
-pub const OP_DRAW3DIT: u8 = 0xC5;
+pub const OP_DRAW3DIT: u16 = 0xC5;
 /// v24 PLANE SPLIT (P24): read one u32 word from the ASSET plane (asset.zig)
 /// by word index. Operand-free — pops the i32 index, pushes the u32 word.
 /// The plane is load-time constant content OUTSIDE c.mem: never hashed,
 /// never snapshotted, never rolled back (the spatial-grid doctrine extended
 /// to bulk assets). Reads past the loaded extent soft-land to 0, so the op
 /// is PURE and hoistable. v11 wire floor (see loader.zig).
-pub const OP_AREAD: u8 = 0xC3;
-pub const OP_VEC4U_ADD: u8 = 0xB5;
-pub const OP_VEC4U_PACK: u8 = 0xB6;
-pub const OP_VEC4U_UNPACK: u8 = 0xB7;
-pub const OP_TRY: u8 = 0xB8;      // a=rel offset to catch, b=catch-var slot
-pub const OP_TRY_END: u8 = 0xB9;  // normal end of try body: drop handler
-pub const OP_THROW: u8 = 0xBA;    // pops error value, unwinds to handler
-pub const OP_DROP: u8 = 0xBB;     // pops and discards one cell
+pub const OP_AREAD: u16 = 0xC3;
+pub const OP_VEC4U_ADD: u16 = 0xB5;
+pub const OP_VEC4U_PACK: u16 = 0xB6;
+pub const OP_VEC4U_UNPACK: u16 = 0xB7;
+pub const OP_TRY: u16 = 0xB8;      // a=rel offset to catch, b=catch-var slot
+pub const OP_TRY_END: u16 = 0xB9;  // normal end of try body: drop handler
+pub const OP_THROW: u16 = 0xBA;    // pops error value, unwinds to handler
+pub const OP_DROP: u16 = 0xBB;     // pops and discards one cell
 
 // ---------------- v54 (P26.4 rung 2): the i64/u64 opcode family ----------------
 // The 64-bit integer scalars — pure no-operand stack ops on the two-cell
@@ -1853,59 +1857,59 @@ pub const OP_DROP: u8 = 0xBB;     // pops and discards one cell
 // applied to exact integer math). Contracts mirror the 32-bit DIV_I/MOD_I
 // law: y == 0 -> 0; i64::MIN / -1 -> i64::MIN (the wrap); i64::MIN % -1
 // -> 0; shift counts mask & 63. Compares: signed (i64) vs unsigned (u64).
-pub const OP_I64_ADD: u8 = 0xC6;
-pub const OP_I64_SUB: u8 = 0xC7;
-pub const OP_I64_MUL: u8 = 0xC8;
-pub const OP_I64_DIV_S: u8 = 0xC9;
-pub const OP_I64_DIV_U: u8 = 0xCA;
-pub const OP_I64_MOD_S: u8 = 0xCB;
-pub const OP_I64_MOD_U: u8 = 0xCC;
-pub const OP_I64_NEG: u8 = 0xCD;
-pub const OP_I64_SHL: u8 = 0xCE;
-pub const OP_I64_SHR_S: u8 = 0xCF;
-pub const OP_I64_SHR_U: u8 = 0xD0;
-pub const OP_I64_AND: u8 = 0xD1;
-pub const OP_I64_OR: u8 = 0xD2;
-pub const OP_I64_XOR: u8 = 0xD3;
-pub const OP_I64_EQ: u8 = 0xD4;
-pub const OP_I64_NE: u8 = 0xD5;
-pub const OP_I64_LT_S: u8 = 0xD6;
-pub const OP_I64_LT_U: u8 = 0xD7;
-pub const OP_I64_GT_S: u8 = 0xD8;
-pub const OP_I64_GT_U: u8 = 0xD9;
-pub const OP_I64_LE_S: u8 = 0xDA;
-pub const OP_I64_LE_U: u8 = 0xDB;
-pub const OP_I64_GE_S: u8 = 0xDC;
-pub const OP_I64_GE_U: u8 = 0xDD;
-pub const OP_I2I64: u8 = 0xDE;   // i32 -> i64 sign-extend
-pub const OP_I642I: u8 = 0xDF;   // i64 -> i32 (low cell, wrap)
-pub const OP_U2I64: u8 = 0xE0;   // i32 -> u64 zero-extend
-pub const OP_F642I64: u8 = 0xE1; // f64 -> i64 (trunc toward zero, NaN->0, saturate)
-pub const OP_I642F64: u8 = 0xE2; // i64 -> f64 (exact <= 2^53, RNE beyond)
-pub const OP_U642F64: u8 = 0xE3; // u64 -> f64 (RNE)
-pub const OP_F642U64: u8 = 0xE4; // f64 -> u64 (trunc toward zero, NaN->0, saturate [0, MAX])
+pub const OP_I64_ADD: u16 = 0xC6;
+pub const OP_I64_SUB: u16 = 0xC7;
+pub const OP_I64_MUL: u16 = 0xC8;
+pub const OP_I64_DIV_S: u16 = 0xC9;
+pub const OP_I64_DIV_U: u16 = 0xCA;
+pub const OP_I64_MOD_S: u16 = 0xCB;
+pub const OP_I64_MOD_U: u16 = 0xCC;
+pub const OP_I64_NEG: u16 = 0xCD;
+pub const OP_I64_SHL: u16 = 0xCE;
+pub const OP_I64_SHR_S: u16 = 0xCF;
+pub const OP_I64_SHR_U: u16 = 0xD0;
+pub const OP_I64_AND: u16 = 0xD1;
+pub const OP_I64_OR: u16 = 0xD2;
+pub const OP_I64_XOR: u16 = 0xD3;
+pub const OP_I64_EQ: u16 = 0xD4;
+pub const OP_I64_NE: u16 = 0xD5;
+pub const OP_I64_LT_S: u16 = 0xD6;
+pub const OP_I64_LT_U: u16 = 0xD7;
+pub const OP_I64_GT_S: u16 = 0xD8;
+pub const OP_I64_GT_U: u16 = 0xD9;
+pub const OP_I64_LE_S: u16 = 0xDA;
+pub const OP_I64_LE_U: u16 = 0xDB;
+pub const OP_I64_GE_S: u16 = 0xDC;
+pub const OP_I64_GE_U: u16 = 0xDD;
+pub const OP_I2I64: u16 = 0xDE;   // i32 -> i64 sign-extend
+pub const OP_I642I: u16 = 0xDF;   // i64 -> i32 (low cell, wrap)
+pub const OP_U2I64: u16 = 0xE0;   // i32 -> u64 zero-extend
+pub const OP_F642I64: u16 = 0xE1; // f64 -> i64 (trunc toward zero, NaN->0, saturate)
+pub const OP_I642F64: u16 = 0xE2; // i64 -> f64 (exact <= 2^53, RNE beyond)
+pub const OP_U642F64: u16 = 0xE3; // u64 -> f64 (RNE)
+pub const OP_F642U64: u16 = 0xE4; // f64 -> u64 (trunc toward zero, NaN->0, saturate [0, MAX])
 // v78 OPT_RENDER Staged-B: the analytic draw plane (docs/OPT_RENDER.md
 // section 8) — a = archetype slot; pops rgba, r, z, y, x; appends one packed
 // 24 B row to the per-archetype ring outside c.mem.
-pub const OP_DRAWQ: u8 = 0xE5;
+pub const OP_DRAWQ: u16 = 0xE5;
 // Slice C1 runtime string buffer opcodes (stack-form, no wire operands).
-pub const OP_STR_SET: u8 = 0xF0;
-pub const OP_STR_APPEND: u8 = 0xF1;
-pub const OP_STR_CLEAR: u8 = 0xF2;
-pub const OP_STR_INT: u8 = 0xF3;
-pub const OP_AUDIO_RESET: u8 = 0xF4;
-pub const OP_AUDIO_LOAD: u8 = 0xF5;
-pub const OP_AUDIO_PLAY: u8 = 0xF6;
-pub const OP_AUDIO_STOP: u8 = 0xF7;
-pub const OP_AUDIO_GAIN: u8 = 0xF8;
-pub const OP_AUDIO_MIX: u8 = 0xF9;
-pub const OP_AUDIO_PLAY_AT: u8 = 0xFA;
-pub const OP_AUDIO_LISTENER: u8 = 0xFB;
+pub const OP_STR_SET: u16 = 0xF0;
+pub const OP_STR_APPEND: u16 = 0xF1;
+pub const OP_STR_CLEAR: u16 = 0xF2;
+pub const OP_STR_INT: u16 = 0xF3;
+pub const OP_AUDIO_RESET: u16 = 0xF4;
+pub const OP_AUDIO_LOAD: u16 = 0xF5;
+pub const OP_AUDIO_PLAY: u16 = 0xF6;
+pub const OP_AUDIO_STOP: u16 = 0xF7;
+pub const OP_AUDIO_GAIN: u16 = 0xF8;
+pub const OP_AUDIO_MIX: u16 = 0xF9;
+pub const OP_AUDIO_PLAY_AT: u16 = 0xFA;
+pub const OP_AUDIO_LISTENER: u16 = 0xFB;
 // Slice E1 soft shadows
-pub const OP_LIGHT_RADIUS: u8 = 0xFC;
-pub const OP_SHADOW_PCSS: u8 = 0xFD;
+pub const OP_LIGHT_RADIUS: u16 = 0xFC;
+pub const OP_SHADOW_PCSS: u16 = 0xFD;
 // Slice E2 all-caster opt-in
-pub const OP_SHADOW_CASTERS: u8 = 0xFE;
+pub const OP_SHADOW_CASTERS: u16 = 0xFE00; // extended: 0xFE prefix + sub-op 0x00
 
 /// v54: the family's single-source semantics. Every fn is pure and exact
 /// (deterministic integer math — no rounding, no UB: the divide guards
@@ -2018,7 +2022,7 @@ pub fn u2i64(v: i32) u64 {
 /// EXPERIMENT-adjacent (v23.9): dynamic-opcode histogram names.
 /// Generated mechanically from the OP_* constants above — keep in sync
 /// via the comptime count check below.
-pub fn opName(op: u8) ?[]const u8 {
+pub fn opName(op: u16) ?[]const u8 {
     return switch (op) {
         OP_MESH_TILE => "MESH_TILE",
         OP_PUSH_S8 => "PUSH_S8",

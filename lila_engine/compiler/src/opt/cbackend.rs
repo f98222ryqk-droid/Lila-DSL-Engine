@@ -487,7 +487,7 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
 #[derive(Clone, Copy, PartialEq)]
 enum VFlow { Next, Jump(u32), Branch(u32), Return }
 
-fn vreg_flow(op: u8, a: i32, c: i32) -> VFlow {
+fn vreg_flow(op: u16, a: i32, c: i32) -> VFlow {
     use crate::codegen::*;
     match op {
         OP_JMP => VFlow::Jump(a as u32),
@@ -503,7 +503,7 @@ fn vreg_flow(op: u8, a: i32, c: i32) -> VFlow {
 /// to the memory-stack emitter. Effects for snippet ops are DERIVED FROM THE
 /// SNIPPET STRING (counting "--st->sp" / "st->sp++" / constant "st->sp-=K"),
 /// so the scan can never disagree with the code it governs.
-fn vreg_effect(ctx: &Ctx, op: u8, a: i32, b: i32) -> Option<(u32, u32)> {
+fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
     use crate::codegen::*;
     let pair = match op {
         OP_PUSH_S8 | OP_PUSH_POOL => (0, 1),
@@ -684,7 +684,7 @@ fn vreg_effect(ctx: &Ctx, op: u8, a: i32, b: i32) -> Option<(u32, u32)> {
 /// ops must carry an EXPLICIT vreg_effect entry + a vreg arm; without one
 /// the whole fn falls back to the straight-line memory-stack emitter,
 /// which is always correct because it keeps the whole stack in memory.
-fn snippet_effect(op: u8, a: i32, b: i32) -> Option<(u32, u32)> {
+fn snippet_effect(op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
     let s = lower_op(op, a, b, 0)?;
     {
         let mut guard: &str = &s;
@@ -1460,7 +1460,7 @@ fn emit_fn_vreg(
 
 /// Control-flow/machinery opcodes the emitter lowers ITSELF (gotos,
 /// returns, bridge loop/call helpers) — counted as lowered.
-fn is_cf(op: u8) -> bool {
+fn is_cf(op: u16) -> bool {
     use crate::codegen::*;
     matches!(op, OP_JMP | OP_JZ | OP_JNZ | OP_RET | OP_RET_V | OP_RET_GET
         | OP_CALL_FN | OP_FOR_BGN | OP_FOR_ADV | OP_FOR_MASK_BGN | OP_FOR_MASK_ADV
@@ -1513,7 +1513,7 @@ fn tf_is_vec4(ctx: &Ctx, tf: i32) -> bool {
 ///   sqrt:                     pop a-pair, push r-pair
 ///   widen (I2F64/FIX2F64/F322F64): pop one cell, push a pair
 ///   narrow (F642I/F642FIX/F642F32): pop a pair, push one cell
-fn f64_snip(op: u8, decl: &str) -> String {
+fn f64_snip(op: u16, decl: &str) -> String {
     use crate::codegen::*;
     // read a (lo, hi) pair into `al/ah` (first operand) — call sites order
     // the pops so the second operand lands in `bl/bh`.
@@ -1595,7 +1595,7 @@ fn f64_snip(op: u8, decl: &str) -> String {
 /// f64_snip (pairs popped hi-first, pushed lo-first, bridge helpers do
 /// the math). All contracts live in core.zig; the C calls the same code
 /// the interpreter runs.
-fn i64_snip(op: u8, decl: &str) -> String {
+fn i64_snip(op: u16, decl: &str) -> String {
     use crate::codegen::*;
     let pop_pair = |al: &str, ah: &str| -> String {
         format!("{ah}=(uint32_t)st->stack[--st->sp], {al}=(uint32_t)st->stack[--st->sp]")
@@ -1691,7 +1691,7 @@ fn i64_snip(op: u8, decl: &str) -> String {
 
 /// Lower a single opcode to a C statement. Returns None if the opcode
 /// is not yet lowered (falls back to interpreter call).
-fn lower_op(op: u8, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
+fn lower_op(op: u16, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
     use crate::codegen::*;
     match op {
         // ---- Stack + constants ----
@@ -2236,7 +2236,7 @@ mod tests {
         let ctx = minimal_ctx(vec![FnInfo {
             name: "fam".to_string(), params: vec![], body: vec![],
             kind: FnKind::Helper, entity: None, ret: None, line: 1, draw_ok: false, ns: None }]);
-        let mk = |op: u8, a: i32, b: i32, c: i32| Instr { op, a, b, c, extra: vec![] };
+        let mk = |op: u16, a: i32, b: i32, c: i32| Instr { op, a, b, c, extra: vec![] };
         // one fn per family probe (separate so a failure names its family)
         let probe = |name: &str, body: Vec<Instr>| -> String {
             let mut ctx = minimal_ctx(vec![FnInfo {

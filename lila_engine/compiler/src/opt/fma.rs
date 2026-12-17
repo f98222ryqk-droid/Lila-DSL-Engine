@@ -67,7 +67,7 @@ fn const_of(ins: &Instr, pool: &[i32]) -> Option<u32> {
 /// Ops that can move control flow. Used only to protect a window from being a
 /// jump target: every one of them adds its (already-resolved) target and its
 /// own index to the protected set.
-fn is_control_flow(op: u8) -> bool {
+fn is_control_flow(op: u16) -> bool {
     matches!(
         op,
         0x2C | 0x2D | 0x2E | 0x2F | 0x30 | 0x3C | 0x3D | 0x4B | 0x4C | 0x7B | 0x7C
@@ -77,7 +77,7 @@ fn is_control_flow(op: u8) -> bool {
 
 /// Relative-offset ops whose target is `idx + rel` (and, defensively,
 /// `idx + rel + 1`).
-fn jump_rel(op: u8) -> bool {
+fn jump_rel(op: u16) -> bool {
     matches!(op, 0x2C | 0x2D | 0x2E | 0x2F | 0x30 | 0x4B | 0x4C | 0x7B | 0x7C | 0xB8)
 }
 
@@ -170,7 +170,7 @@ mod tests {
         Instr { op: OP_PUSH_S8, a: v, b: 0, c: 0, extra: Vec::new() }
     }
 
-    fn op(op: u8) -> Instr {
+    fn op(op: u16) -> Instr {
         Instr { op, a: 0, b: 0, c: 0, extra: Vec::new() }
     }
 

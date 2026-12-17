@@ -455,8 +455,13 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
         match e.section {
             "opcode" => {
                 let code = e.int_field("code").unwrap();
-                if !(0..=255).contains(&code) {
-                    return Err(format!("spec/render_spec.toml:{}: opcode '{}' code {} outside 0..=255", e.line, e.name(), code));
+                // Logical opcode namespace: 0x00..=0xFD are single-byte
+                // wire ops; 0xFE is the escape prefix and 0xFF is FUSE0.
+                // Extended ops live at 0xFE00..=0xFEFF (wire: 0xFE + sub).
+                let single = (0..=0xFD).contains(&code);
+                let extended = (0xFE00..=0xFEFF).contains(&code);
+                if !single && !extended {
+                    return Err(format!("spec/render_spec.toml:{}: opcode '{}' code {} is not a legal wire opcode (0x00..=0xFD single-byte, 0xFE00..=0xFEFF extended; 0xFE is the escape prefix, 0xFF is FUSE0)", e.line, e.name(), code));
                 }
                 if let Some(t) = e.str_field("tier") {
                     if !TIERS.contains(&t) {
@@ -748,7 +753,7 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
     for (i, (c, line, n)) in codes.iter().enumerate() {
         if let Some((_, prev_line, prev_name)) = codes[..i].iter().find(|(p, _, _)| p == c) {
             return Err(format!(
-                "spec/render_spec.toml:{}: opcode '{}' code 0x{:02X} already claimed by '{}' (line {})",
+                "spec/render_spec.toml:{}: opcode '{}' code 0x{:04X} already claimed by '{}' (line {})",
                 line, n, c, prev_name, prev_line
             ));
         }
@@ -958,9 +963,14 @@ fn emit_opcodes_rs(entries: &[Entry], hash: u64) -> String {
     o.push_str("// ---------------------------------------------------------------------------\n");
     o.push_str("// The OP_* constants — the wire bytes (was: codegen.rs's 223-line block)\n");
     o.push_str("// ---------------------------------------------------------------------------\n\n");
+    o.push_str("/// 0xFE wire byte is the two-byte escape prefix (OP_EXT + u8 sub-op);\n");
+    o.push_str("/// extended logical bytes live at OP_EXT_BASE | sub (0xFE00..=0xFEFF).\n");
+    o.push_str("pub const OP_EXT: u16 = 0xFE;\n");
+    o.push_str("pub const OP_EXT_BASE: u16 = 0xFE00;\n\n");
     for oc in &opcodes {
         let code = oc.int_field("code").unwrap();
-        let _ = writeln!(o, "pub const OP_{}: u8 = {:#04X}; // [spec/render_spec.toml:{}]", oc.name(), code, oc.line);
+        let cs = if code <= 0xFF { format!("{:#04X}", code) } else { format!("{:#06X}", code) };
+        let _ = writeln!(o, "pub const OP_{}: u16 = {}; // [spec/render_spec.toml:{}]", oc.name(), cs, oc.line);
     }
     o.push('\n');
 
@@ -990,7 +1000,7 @@ fn emit_opcodes_rs(entries: &[Entry], hash: u64) -> String {
     o.push_str("// semantics are IDENTICAL: one arm per spec entry, the same (a,b,c)\n");
     o.push_str("// kinds, the same all-None default for unknown bytes.\n");
     o.push_str("// ---------------------------------------------------------------------------\n\n");
-    o.push_str("pub fn sig(op: u8) -> (OpK, OpK, OpK) {\n");
+    o.push_str("pub fn sig(op: u16) -> (OpK, OpK, OpK) {\n");
     o.push_str("    match op {\n");
     for oc in &opcodes {
         let form = effective_form(oc);
@@ -1015,7 +1025,7 @@ fn emit_opcodes_rs(entries: &[Entry], hash: u64) -> String {
     o.push_str("// The six legacy short forms ride the spec's `disasm` key; every other\n");
     o.push_str("// mnemonic is the const name; unknown bytes stay \"???\".\n");
     o.push_str("// ---------------------------------------------------------------------------\n\n");
-    o.push_str("pub fn opname(op: u8) -> &'static str {\n");
+    o.push_str("pub fn opname(op: u16) -> &'static str {\n");
     o.push_str("    match op {\n");
     for oc in &opcodes {
         let _ = writeln!(
@@ -1369,7 +1379,7 @@ fn emit_rust_registry(entries: &[Entry], hash: u64) -> String {
     o.push_str("    pub name: &'static str,\n");
     o.push_str("    /// codegen.rs's OP_* constant (gen_opcodes.rs — glob-re-exported);\n");
     o.push_str("    /// gen_spec_gates cross-pins every entry\n");
-    o.push_str("    pub code: u8,\n");
+    o.push_str("    pub code: u16,\n");
     o.push_str("    /// the AOT posture: \"all\" | \"c\" | \"llvm\" | \"bridge\" (both backends\n");
     o.push_str("    /// fall back to the bridge snippet for bridge-tier ops)\n");
     o.push_str("    pub tier: &'static str,\n");
@@ -1399,7 +1409,7 @@ fn emit_rust_registry(entries: &[Entry], hash: u64) -> String {
             None => "&[]".to_string(),
         };
         let form = format!("&[{}]", effective_form(oc).iter().map(|x| format!("\"{}\"", x)).collect::<Vec<_>>().join(", "));
-        let _ = writeln!(o, "    // [spec/render_spec.toml:{}] opcode {} (0x{:02X})", oc.line, oc.name(), oc.int_field("code").unwrap());
+        let _ = writeln!(o, "    // [spec/render_spec.toml:{}] opcode {} (0x{:04X})", oc.line, oc.name(), oc.int_field("code").unwrap());
         let _ = writeln!(
             o,
             "    OpcodeSpec {{ name: \"{}\", code: {}, tier: \"{}\", disasm: \"{}\", form: {}, reserved: {}, wire_min_ver: {}, stack_pop: {}, stack_push: {}, aot_strategy: \"{}\", zig_handler: \"{}\", spec_line: {} }},",
@@ -1648,7 +1658,7 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
     // opcode routing mirror
     o.push_str("pub const OpcodeSpec = struct {\n");
     o.push_str("    name: []const u8,\n");
-    o.push_str("    code: u8,\n");
+    o.push_str("    code: u16,\n");
     o.push_str("    /// the AOT posture: \"all\" | \"c\" | \"llvm\" | \"bridge\"\n");
     o.push_str("    tier: []const u8,\n");
     o.push_str("    /// a reserved slot (never emitted, no core.zig OP_* const)\n");
@@ -1659,7 +1669,7 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
     let _ = writeln!(o, "/// the opcode set, in spec order ({} opcodes — v81: the full table)", opcodes.len());
     let _ = writeln!(o, "pub const opcodes = [{}]OpcodeSpec{{", opcodes.len());
     for oc in &opcodes {
-        let _ = writeln!(o, "    // [spec/render_spec.toml:{}] opcode {} (0x{:02X})", oc.line, oc.name(), oc.int_field("code").unwrap());
+        let _ = writeln!(o, "    // [spec/render_spec.toml:{}] opcode {} (0x{:04X})", oc.line, oc.name(), oc.int_field("code").unwrap());
         let _ = writeln!(
             o,
             "    .{{ .name = \"{}\", .code = {}, .tier = \"{}\", .reserved = {}, .wire_min_ver = {}, .spec_line = {} }},",
@@ -1673,7 +1683,7 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
     }
     o.push_str("};\n\n");
     o.push_str("/// look up an opcode by wire byte (the gates' consumer)\n");
-    o.push_str("pub fn opByCode(c: u8) ?*const OpcodeSpec {\n");
+    o.push_str("pub fn opByCode(c: u16) ?*const OpcodeSpec {\n");
     o.push_str("    for (&opcodes) |*oc| {\n");
     o.push_str("        if (oc.code == c) return oc;\n");
     o.push_str("    }\n");

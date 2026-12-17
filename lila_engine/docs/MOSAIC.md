@@ -25,6 +25,15 @@
 | rotor apply to a point | `ROTOR_PT` | `0xE8` | `runtime/src/rotor.zig`, `draw_rotor_octa.zig` | `test_mosaic_rotors_meshlets.sh` |
 | rotor apply to a normal | `ROTOR_NRM` | `0xE9` | `runtime/src/rotor.zig`, `draw_rotor_octa.zig` | `test_mosaic_rotors_meshlets.sh` |
 
+**Opcode escape (`0xFE`).** Wire byte `0xFE` (`OP_EXT`) is a two-byte
+prefix: the next raw 8 bits are a sub-opcode, giving logical opcodes
+`0xFE00..0xFEFF` (`OP_EXT_BASE | sub`, 256 slots). `0xFF` remains
+`FUSE0` (fused-only, never on the wire); the hottest 128 instructions
+`0x00..0x7F` and all other single-byte ops `0x00..0xFD` keep their exact
+wire bytes. Carts using any extended opcode are wire v20. `SHADOW_CASTERS`
+is the first extended opcode (`0xFE00`, sub `0x00`), declared in
+`spec/render_spec.toml`; proven by `scripts/test_ext_opcode.sh`.
+
 ## Spec tables
 
 All rows are declared in `spec/render_spec.toml`; `cargo build` emits them

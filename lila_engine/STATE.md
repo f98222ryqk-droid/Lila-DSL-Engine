@@ -2,6 +2,42 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 1 slice B (0xFE two-byte opcode escape)
+
+- **B — opcode space expanded.** The wire byte `0xFE` is now the two-byte
+  escape prefix: `OP_EXT` (`0xFE`) followed by one raw u8 sub-opcode. Logical
+  extended opcodes are `OP_EXT_BASE | sub` (`0xFE00..0xFEFF`, 256 slots).
+  `0xFF` stays `FUSE0`; single-byte ops `0x00..0xFD` (the hot 128
+  `0x00..0x7F` included) are unchanged on the wire and in dispatch.
+  `SHADOW_CASTERS` moved to `0xFE00` through `spec/render_spec.toml` + a
+  rebuild; generated files were not hand-edited.
+- **Wire/runtime changes.** `libyte.rs` emits symbol `0xFE` + sub byte for
+  extended ops and stamps extended carts v20; `disasm.rs` decodes the
+  prefix; `loader.zig` accepts v20, requires v20 for the escape, validates
+  the sub-opcode, stores decoded `op` as u16, and allows a v20 cart without
+  the drawq trailer (v18/v19 still require bit 9). `core.zig`/`vm.zig` use
+  `u16` opcodes (`DecodedInstr` stays 20 B: `op u16, pad u16`), and the AOT
+  mirror (`lila_aot_bridge.zig` / `lila_aot_runtime.h`) matches. Cached
+  `turbo_rush_s3.libyte` and its `web/` copy rebuilt as v20; wasm/runner
+  rebuilt.
+- **Compatibility.** All 111 non-caster demos/carts compile byte-identically
+  to pre-B with the old compiler; `demo/micro.lila` pinned sha256
+  `fe924fb5…3d45f`. Old carts not using 0xFE remain wire-identical; the two
+  caster carts (`phys3d_casters`, `turbo_rush_s3`) moved to v20.
+- **Gates.** `cargo test --release` 383+195 = 578 passed, 0 failed, 2
+  ignored. `scripts/test_state_gate.sh` 90/90 + 9/9 (goldens unchanged).
+  `scripts/test_fp_rules.sh` PASS. `scripts/render_gate.sh --strict` ALL
+  GREEN (26/26, regenerated path-comment fixtures restored).
+  `scripts/test_turbo_rush_mosaic.sh` PASS (four teeth landed).
+  `scripts/test_ext_opcode.sh` PASS (generated pins, old cart byte-identity,
+  v20 casters disasm/runtime PPM pin `0x2DB1E38320ACDDA6`, committed cart
+  matches fresh build, sabotage `ext-prefix-single-byte` landed and failed
+  the check).
+- **Pre-existing mismatch noted.** `scripts/test_casters.sh`'s abi state pin
+  `0x75F53783A37913A3` fails (got `0x4030EAC043C6F570`) already with the
+  pre-B archived runner + pre-B casters cart; all pixel/AOT/wasm/facts
+  checks pass. Left untouched pending Sanad's call on the stale pin.
+
 ## Run 2026-12-17 — Sanad part 1 slice A (SimArena/OutArena carve complete)
 
 - **A — 2 MB hash-narrowing move finished.** `runtime/src/sim_arena.zig` no

@@ -222,7 +222,7 @@ fn loadInner(blob: []const u8) i32 {
     // rejects the header loudly instead of parsing the cart with the
     // variants silently missing (every locale-1+ draw would strand on the
     // default string — the same silent-data-loss class, one domain down).
-    if (ver != 1 and ver != 2 and ver != 3 and ver != 4 and ver != 5 and ver != 6 and ver != 7 and ver != 8 and ver != 9 and ver != 10 and ver != 11 and ver != 12 and ver != 13 and ver != 14 and ver != 15 and ver != 16 and ver != 18 and ver != 19) return c.ERR_VERSION;
+    if (ver != 1 and ver != 2 and ver != 3 and ver != 4 and ver != 5 and ver != 6 and ver != 7 and ver != 8 and ver != 9 and ver != 10 and ver != 11 and ver != 12 and ver != 13 and ver != 14 and ver != 15 and ver != 16 and ver != 18 and ver != 19 and ver != 20) return c.ERR_VERSION;
     // v79: ver 17 is REFUSED ON SIGHT — the retired v78 5-pop drawq arity.
     // A v17 cart would MISEXECUTE on this runtime (five pops against the
     // leaf's six: the stack desyncs and every row after the first lands
@@ -258,7 +258,9 @@ fn loadInner(blob: []const u8) i32 {
     // tampered-up bit misparses entity-schema bytes as the slot table —
     // one law, three fires (the v55/v56 pattern).
     if ((flags & 512 != 0) and ver < 17) return c.ERR_BAD_HEADER;
-    if ((flags & 512 == 0) and ver >= 18) return c.ERR_BAD_HEADER;
+    // v20 (extended opcode escape) may omit the drawq trailer; v18/v19 are
+    // drawq-only wires and still require bit 9.
+    if ((flags & 512 == 0) and (ver == 18 or ver == 19)) return c.ERR_BAD_HEADER;
     c.game_w = r.u16r();
     c.game_h = r.u16r();
     c.game_wrap = (flags & 1) != 0;
@@ -889,7 +891,16 @@ fn loadInner(blob: []const u8) i32 {
         const oplen: u8 = @intCast(entry & 0xFF);
         if (oplen == 0) return c.ERR_HUFF;
         bitpos += oplen;
-        const op: u8 = @intCast(entry >> 8);
+        const sym: u8 = @intCast(entry >> 8);
+        if (sym == 0xFF) return c.ERR_BAD_HEADER; // fused marker is never on the wire
+        var op: u16 = sym;
+        if (sym == c.OP_EXT) {
+            // v20: 0xFE escape prefix + raw 8-bit sub-opcode
+            if (ver < 20) return c.ERR_BAD_HEADER;
+            const sub: u16 = @intCast(rdU(code_bytes, &bitpos, 8));
+            op = c.OP_EXT_BASE | (sub & 0xFF);
+            if (c.opName(op) == null) return c.ERR_BAD_HEADER;
+        }
 
         // v54 (P26.4 rung 2): the i64/u64 family (0xC6..0xE4) rides v14+
         // only. The opcodes are no-operand (the default arm would decode
@@ -902,121 +913,121 @@ fn loadInner(blob: []const u8) i32 {
         var bb: i32 = 0;
         var cc: i32 = 0;
         // operand signatures (mirror compiler codegen.sig)
-        const OP_PUSH_S8: u8 = 0x01;
-        const OP_PUSH_POOL: u8 = 0x02;
-        const OP_LD_LOCAL: u8 = 0x03; const OP_ST_LOCAL: u8 = 0x04;
-        const OP_KILL: u8 = 0x32;
-        const OP_LD_GLBL: u8 = 0x05; const OP_ST_GLBL: u8 = 0x06;
-        const OP_LD_ENT: u8 = 0x07; const OP_ST_ENT: u8 = 0x08;
-        const OP_JMP: u8 = 0x2C; const OP_JZ: u8 = 0x2D; const OP_JNZ: u8 = 0x2E;
-        const OP_FOR_BGN: u8 = 0x2F; const OP_FOR_ADV: u8 = 0x30;
-        const OP_SPAWN: u8 = 0x31;
-        const OP_TRY: u8 = 0xB8; // v23.1: (S16, U8, None) — catch rel + slot
-        const OP_CALL_FN: u8 = 0x3D; const OP_CALL_TBL: u8 = 0x3A;
-        const OP_COUNT: u8 = 0x3B;
-        const OP_SHAKE: u8 = 0x40;
-        const OP_MUSIC_VOL: u8 = 0x42; // v7: u8 master volume operand
+        const OP_PUSH_S8: u16 = 0x01;
+        const OP_PUSH_POOL: u16 = 0x02;
+        const OP_LD_LOCAL: u16 = 0x03; const OP_ST_LOCAL: u16 = 0x04;
+        const OP_KILL: u16 = 0x32;
+        const OP_LD_GLBL: u16 = 0x05; const OP_ST_GLBL: u16 = 0x06;
+        const OP_LD_ENT: u16 = 0x07; const OP_ST_ENT: u16 = 0x08;
+        const OP_JMP: u16 = 0x2C; const OP_JZ: u16 = 0x2D; const OP_JNZ: u16 = 0x2E;
+        const OP_FOR_BGN: u16 = 0x2F; const OP_FOR_ADV: u16 = 0x30;
+        const OP_SPAWN: u16 = 0x31;
+        const OP_TRY: u16 = 0xB8; // v23.1: (S16, U8, None) — catch rel + slot
+        const OP_CALL_FN: u16 = 0x3D; const OP_CALL_TBL: u16 = 0x3A;
+        const OP_COUNT: u16 = 0x3B;
+        const OP_SHAKE: u16 = 0x40;
+        const OP_MUSIC_VOL: u16 = 0x42; // v7: u8 master volume operand
         // v8 optimizer opcodes (mirror compiler codegen.sig)
-        const OP_SWEPT: u8 = 0x49;         // (None, None, None)
-        const OP_COLLIDE_MASK: u8 = 0x4A;  // (U8, PoolU16, PoolU16) + extra
-        const OP_FOR_MASK_BGN: u8 = 0x4B;  // (U8, U8, S16)
-        const OP_FOR_MASK_ADV: u8 = 0x4C;  // (S16, None, None)
-        const OP_FSM_NEXT: u8 = 0x4D;      // (U16, None, None)
-        const OP_SEL: u8 = 0x4E;           // (None, None, None) — branchless cond-move
-        const OP_SEL_W: u8 = 0xBE;         // v23.7: (U8, None, None) — a = cells per value
+        const OP_SWEPT: u16 = 0x49;         // (None, None, None)
+        const OP_COLLIDE_MASK: u16 = 0x4A;  // (U8, PoolU16, PoolU16) + extra
+        const OP_FOR_MASK_BGN: u16 = 0x4B;  // (U8, U8, S16)
+        const OP_FOR_MASK_ADV: u16 = 0x4C;  // (S16, None, None)
+        const OP_FSM_NEXT: u16 = 0x4D;      // (U16, None, None)
+        const OP_SEL: u16 = 0x4E;           // (None, None, None) — branchless cond-move
+        const OP_SEL_W: u16 = 0xBE;         // v23.7: (U8, None, None) — a = cells per value
         // v11 arrays + 3D (mirror compiler codegen.sig)
-        const OP_LD_GARR: u8 = 0x4F;       // (U8, None, None)
-        const OP_ST_GARR: u8 = 0x50;       // (U8, None, None)
-        const OP_LD_EARR: u8 = 0x51;       // (U8, U8, None)
-        const OP_ST_EARR: u8 = 0x52;       // (U8, U8, None)
-        const OP_DUP: u8 = 0x53;           // (None, None, None)
-        const OP_CAM3: u8 = 0x54;          // (None, None, None)
-        const OP_PROJ3: u8 = 0x55;         // (None, None, None)
-        const OP_PROJ_X: u8 = 0x56;        // (None, None, None)
-        const OP_PROJ_Y: u8 = 0x57;        // (None, None, None)
-        const OP_PROJ_OK: u8 = 0x58;       // (None, None, None)
-        const OP_DRAW3D: u8 = 0x59;        // (U8, None, None)
+        const OP_LD_GARR: u16 = 0x4F;       // (U8, None, None)
+        const OP_ST_GARR: u16 = 0x50;       // (U8, None, None)
+        const OP_LD_EARR: u16 = 0x51;       // (U8, U8, None)
+        const OP_ST_EARR: u16 = 0x52;       // (U8, U8, None)
+        const OP_DUP: u16 = 0x53;           // (None, None, None)
+        const OP_CAM3: u16 = 0x54;          // (None, None, None)
+        const OP_PROJ3: u16 = 0x55;         // (None, None, None)
+        const OP_PROJ_X: u16 = 0x56;        // (None, None, None)
+        const OP_PROJ_Y: u16 = 0x57;        // (None, None, None)
+        const OP_PROJ_OK: u16 = 0x58;       // (None, None, None)
+        const OP_DRAW3D: u16 = 0x59;        // (U8, None, None)
         // v12 articulation (mirror compiler codegen.sig)
-        const OP_QUAT_AA: u8 = 0x5A;       // (None, None, None) — stack args only
-        const OP_Q_MUL: u8 = 0x5B;         // (None, None, None)
-        const OP_M4_QT: u8 = 0x5C;         // (None, None, None)
-        const OP_M4_MUL: u8 = 0x5D;        // (None, None, None)
-        const OP_SKIN3: u8 = 0x5E;         // (None, None, None)
-        const OP_DRAW3DI: u8 = 0x5F;       // (U8, U8, None) — vert + idx arr ids
+        const OP_QUAT_AA: u16 = 0x5A;       // (None, None, None) — stack args only
+        const OP_Q_MUL: u16 = 0x5B;         // (None, None, None)
+        const OP_M4_QT: u16 = 0x5C;         // (None, None, None)
+        const OP_M4_MUL: u16 = 0x5D;        // (None, None, None)
+        const OP_SKIN3: u16 = 0x5E;         // (None, None, None)
+        const OP_DRAW3DI: u16 = 0x5F;       // (U8, U8, None) — vert + idx arr ids
         // Mosaic slice 2 rotors (mirror compiler codegen.sig)
-        const OP_ROTOR_MUL: u8 = 0xE7;     // (None, None, None) — stack args only
-        const OP_ROTOR_PT: u8 = 0xE8;      // (None, None, None)
-        const OP_ROTOR_NRM: u8 = 0xE9;     // (None, None, None)
+        const OP_ROTOR_MUL: u16 = 0xE7;     // (None, None, None) — stack args only
+        const OP_ROTOR_PT: u16 = 0xE8;      // (None, None, None)
+        const OP_ROTOR_NRM: u16 = 0xE9;     // (None, None, None)
         // A2 collision world opcodes (stack args only)
-        const OP_PHYS_RESET: u8 = 0xEA;
-        const OP_PHYS_ADD_BOX: u8 = 0xEB;
-        const OP_PHYS_ADD_SPHERE: u8 = 0xEC;
-        const OP_PHYS_ADD_CAPSULE: u8 = 0xED;
-        const OP_PHYS_OVERLAP: u8 = 0xEE;
-        const OP_PHYS_RAY: u8 = 0xEF;
-        const OP_PHYS_HIT: u8 = 0x9B;
-        const OP_PHYS_RAY_HIT: u8 = 0x9C;
-        const OP_PHYS_STATUS: u8 = 0x9D;
-        const OP_PHYS_GRAVITY: u8 = 0x9E;
-        const OP_PHYS_ADD_BODY: u8 = 0x9F;
-        const OP_PHYS_BODY: u8 = 0x75;
+        const OP_PHYS_RESET: u16 = 0xEA;
+        const OP_PHYS_ADD_BOX: u16 = 0xEB;
+        const OP_PHYS_ADD_SPHERE: u16 = 0xEC;
+        const OP_PHYS_ADD_CAPSULE: u16 = 0xED;
+        const OP_PHYS_OVERLAP: u16 = 0xEE;
+        const OP_PHYS_RAY: u16 = 0xEF;
+        const OP_PHYS_HIT: u16 = 0x9B;
+        const OP_PHYS_RAY_HIT: u16 = 0x9C;
+        const OP_PHYS_STATUS: u16 = 0x9D;
+        const OP_PHYS_GRAVITY: u16 = 0x9E;
+        const OP_PHYS_ADD_BODY: u16 = 0x9F;
+        const OP_PHYS_BODY: u16 = 0x75;
         // v17 expression language (mirror compiler codegen.sig)
-        const OP_RET_V: u8 = 0x60;         // (None, None, None)
-        const OP_RET_GET: u8 = 0x61;       // (None, None, None)
-        const OP_ITER_POP: u8 = 0x62;      // (None, None, None)
-        const OP_KEY_EDGE: u8 = 0x63;      // (U8, U8, None)
-        const OP_DIST_NEAR: u8 = 0x64;     // (U8, None, None) + extra [x_tf, y_tf]
-        const OP_M4_LOOK: u8 = 0x65;       // (None, None, None) - stack args only
+        const OP_RET_V: u16 = 0x60;         // (None, None, None)
+        const OP_RET_GET: u16 = 0x61;       // (None, None, None)
+        const OP_ITER_POP: u16 = 0x62;      // (None, None, None)
+        const OP_KEY_EDGE: u16 = 0x63;      // (U8, U8, None)
+        const OP_DIST_NEAR: u16 = 0x64;     // (U8, None, None) + extra [x_tf, y_tf]
+        const OP_M4_LOOK: u16 = 0x65;       // (None, None, None) - stack args only
         // v20 pools (mirror compiler codegen.sig)
-        const OP_PL_PUSH: u8 = 0x76;      // (U8, U8, U8) + extra field idx list; b=cells, c=list len (v23.6)
-        const OP_PL_REM: u8 = 0x77;      // (U8, U8, None)
-        const OP_PL_LEN: u8 = 0x78;      // (U8, None, None)
-        const OP_PL_LD: u8 = 0x79;        // (U8, U16, None)
-        const OP_PL_ST: u8 = 0x7A;        // (U8, U16, None)
-        const OP_PL_LD64: u8 = 0xBC;      // v23.6 (U8, U16, None)
-        const OP_PL_ST64: u8 = 0xBD;      // v23.6 (U8, U16, None)
-        const OP_PL_LD4: u8 = 0xC0;       // v23.7 Gate 1 (U8, U16, None) — four lane cells
-        const OP_PL_ST4: u8 = 0xC1;       // v23.7 Gate 1 (U8, U16, None)
-        const OP_PL_FOR_BGN: u8 = 0x7B;  // (U8, U8, S16)
-        const OP_PL_FOR_ADV: u8 = 0x7C;  // (S16, None, None)
-        const OP_AGG: u8 = 0x7D;      // (U8, U8, None) + extra [tf]
+        const OP_PL_PUSH: u16 = 0x76;      // (U8, U8, U8) + extra field idx list; b=cells, c=list len (v23.6)
+        const OP_PL_REM: u16 = 0x77;      // (U8, U8, None)
+        const OP_PL_LEN: u16 = 0x78;      // (U8, None, None)
+        const OP_PL_LD: u16 = 0x79;        // (U8, U16, None)
+        const OP_PL_ST: u16 = 0x7A;        // (U8, U16, None)
+        const OP_PL_LD64: u16 = 0xBC;      // v23.6 (U8, U16, None)
+        const OP_PL_ST64: u16 = 0xBD;      // v23.6 (U8, U16, None)
+        const OP_PL_LD4: u16 = 0xC0;       // v23.7 Gate 1 (U8, U16, None) — four lane cells
+        const OP_PL_ST4: u16 = 0xC1;       // v23.7 Gate 1 (U8, U16, None)
+        const OP_PL_FOR_BGN: u16 = 0x7B;  // (U8, U8, S16)
+        const OP_PL_FOR_ADV: u16 = 0x7C;  // (S16, None, None)
+        const OP_AGG: u16 = 0x7D;      // (U8, U8, None) + extra [tf]
         // v24 spatial collide scan (mirror compiler codegen.sig)
-        const OP_SPATSCAN: u8 = 0xC2;  // (U8, U8, U16) + extra [rad_lo, rad_hi, enter_fn, exit_fn, ax_tf, ay_tf, bx_tf, by_tf]
-        const OP_SPATSCAN_MERGED: u8 = 0xC4; // (U8, U8, U16) + extra [rad_lo, rad_hi, ax_tf, ay_tf, (b_type, touch_tf, enter_fn, exit_fn, bx_tf, by_tf) x b] — v31
-        const OP_DRAW3DIT: u8 = 0xC5;      // (U8, U8, U8) — a=vert arr, b=idx arr, c=uv arr; pops rgba, tex, yaw, z, y, x, ni, nv — v32
-        const OP_AREAD: u8 = 0xC3;     // (None, None, None) — v24 asset-plane word read (v11 floor)
+        const OP_SPATSCAN: u16 = 0xC2;  // (U8, U8, U16) + extra [rad_lo, rad_hi, enter_fn, exit_fn, ax_tf, ay_tf, bx_tf, by_tf]
+        const OP_SPATSCAN_MERGED: u16 = 0xC4; // (U8, U8, U16) + extra [rad_lo, rad_hi, ax_tf, ay_tf, (b_type, touch_tf, enter_fn, exit_fn, bx_tf, by_tf) x b] — v31
+        const OP_DRAW3DIT: u16 = 0xC5;      // (U8, U8, U8) — a=vert arr, b=idx arr, c=uv arr; pops rgba, tex, yaw, z, y, x, ni, nv — v32
+        const OP_AREAD: u16 = 0xC3;     // (None, None, None) — v24 asset-plane word read (v11 floor)
         // v21 engine fundamentals (mirror compiler codegen.sig)
-        const OP_PSORT: u8 = 0x7F;     // (U8, U16, U8)
-        const OP_M_PUT: u8 = 0x80;     // (U8, None, None)
-        const OP_M_GET: u8 = 0x81;     // (U8, None, None)
-        const OP_M_DEL: u8 = 0x82;     // (U8, None, None)
-        const OP_M_LEN: u8 = 0x83;     // (U8, None, None)
-        const OP_RAY: u8 = 0x84;      // (U8, None, None)
-        const OP_RAY_X: u8 = 0x85;    // (None, None, None)
-        const OP_RAY_Y: u8 = 0x86;    // (None, None, None)
-        const OP_ASTAR: u8 = 0x87;    // (U8, U8, None)
-        const OP_FRAME: u8 = 0x88;    // (None, None, None)
-        const OP_DRAW_NUMZ: u8 = 0x89; // (U8, None, None)
+        const OP_PSORT: u16 = 0x7F;     // (U8, U16, U8)
+        const OP_M_PUT: u16 = 0x80;     // (U8, None, None)
+        const OP_M_GET: u16 = 0x81;     // (U8, None, None)
+        const OP_M_DEL: u16 = 0x82;     // (U8, None, None)
+        const OP_M_LEN: u16 = 0x83;     // (U8, None, None)
+        const OP_RAY: u16 = 0x84;      // (U8, None, None)
+        const OP_RAY_X: u16 = 0x85;    // (None, None, None)
+        const OP_RAY_Y: u16 = 0x86;    // (None, None, None)
+        const OP_ASTAR: u16 = 0x87;    // (U8, U8, None)
+        const OP_FRAME: u16 = 0x88;    // (None, None, None)
+        const OP_DRAW_NUMZ: u16 = 0x89; // (U8, None, None)
         // v22: deterministic collections (mirror compiler codegen.sig)
-        const OP_NOISE1: u8 = 0x8A;   // (None, None, None)
-        const OP_NOISE2: u8 = 0x8B;   // (None, None, None)
-        const OP_M_NEXT: u8 = 0x8C;  // (U8, None, None)
-        const OP_M_NEXT_V: u8 = 0x8D; // (None, None, None)
-        const OP_M_NEXT_C: u8 = 0x8E; // (None, None, None)
-        const OP_QPUSH: u8 = 0x8F;   // (U8, None, None)
-        const OP_QPOP: u8 = 0x90;    // (U8, None, None)
-        const OP_QLEN: u8 = 0x91;    // (U8, None, None)
-        const OP_SPUSH: u8 = 0x92;   // (U8, None, None)
-        const OP_SPOP: u8 = 0x93;    // (U8, None, None)
-        const OP_SLEN: u8 = 0x94;    // (U8, None, None)
-        const OP_SPEEK: u8 = 0x95;   // (U8, None, None)
-        const OP_AFILL: u8 = 0x96;   // (U8, None, None)
-        const OP_ACOPY: u8 = 0x97;   // (U8, U8, None)
-        const OP_ASHUF: u8 = 0x98;   // (U8, None, None)
-        const OP_AFIND: u8 = 0x99;   // (U8, None, None)
-        const OP_ACOUNT: u8 = 0x9A;  // (U8, None, None)
-        const OP_DRAWQ: u8 = 0xE5; // v78 STAGED-B: (U8, None, None) — a = the archetype slot
-        const domops = [_]u8{ 0x33, 0x34, 0x36, 0x37, 0x38, 0x2A, 0x2B }; // SFX MUSIC GOTO DRAW DRAW_TEXT ANIM KEY
+        const OP_NOISE1: u16 = 0x8A;   // (None, None, None)
+        const OP_NOISE2: u16 = 0x8B;   // (None, None, None)
+        const OP_M_NEXT: u16 = 0x8C;  // (U8, None, None)
+        const OP_M_NEXT_V: u16 = 0x8D; // (None, None, None)
+        const OP_M_NEXT_C: u16 = 0x8E; // (None, None, None)
+        const OP_QPUSH: u16 = 0x8F;   // (U8, None, None)
+        const OP_QPOP: u16 = 0x90;    // (U8, None, None)
+        const OP_QLEN: u16 = 0x91;    // (U8, None, None)
+        const OP_SPUSH: u16 = 0x92;   // (U8, None, None)
+        const OP_SPOP: u16 = 0x93;    // (U8, None, None)
+        const OP_SLEN: u16 = 0x94;    // (U8, None, None)
+        const OP_SPEEK: u16 = 0x95;   // (U8, None, None)
+        const OP_AFILL: u16 = 0x96;   // (U8, None, None)
+        const OP_ACOPY: u16 = 0x97;   // (U8, U8, None)
+        const OP_ASHUF: u16 = 0x98;   // (U8, None, None)
+        const OP_AFIND: u16 = 0x99;   // (U8, None, None)
+        const OP_ACOUNT: u16 = 0x9A;  // (U8, None, None)
+        const OP_DRAWQ: u16 = 0xE5; // v78 STAGED-B: (U8, None, None) — a = the archetype slot
+        const domops = [_]u16{ 0x33, 0x34, 0x36, 0x37, 0x38, 0x2A, 0x2B }; // SFX MUSIC GOTO DRAW DRAW_TEXT ANIM KEY
 
         switch (op) {
             OP_PUSH_S8 => a = rdS(code_bytes, &bitpos, 8),
@@ -1191,7 +1202,7 @@ fn loadInner(blob: []const u8) i32 {
                 a = @bitCast(rdU(code_bytes, &bitpos, 8));
             },
             else => {
-                if (std.mem.indexOfScalar(u8, &domops, op) != null) {
+                if (std.mem.indexOfScalar(u16, &domops, op) != null) {
                     a = @bitCast(rdU(code_bytes, &bitpos, 16));
                 }
             },
@@ -1199,7 +1210,7 @@ fn loadInner(blob: []const u8) i32 {
 
         // write decoded instruction (v1.0 S1: CODE is an OutArena section)
         var ins = [_]u8{0} ** c.INSTR_SIZE;
-        ins[0] = op;
+        std.mem.writeInt(u16, ins[0..2], op, .little);
         std.mem.writeInt(i32, ins[4..8], a, .little);
         std.mem.writeInt(i32, ins[8..12], bb, .little);
         std.mem.writeInt(i32, ins[12..16], cc, .little);

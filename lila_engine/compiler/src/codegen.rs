@@ -58,7 +58,7 @@ pub use crate::gen_opcodes::*;
 
 #[derive(Debug, Clone)]
 pub struct Instr {
-    pub op: u8,
+    pub op: u16,
     pub a: i32,
     pub b: i32,
     pub c: i32,
@@ -66,10 +66,10 @@ pub struct Instr {
 }
 
 impl Instr {
-    fn new(op: u8) -> Instr { Instr { op, a: 0, b: 0, c: 0, extra: Vec::new() } }
-    fn a(op: u8, a: i32) -> Instr { Instr { op, a, b: 0, c: 0, extra: Vec::new() } }
-    fn ab(op: u8, a: i32, b: i32) -> Instr { Instr { op, a, b, c: 0, extra: Vec::new() } }
-    fn abc(op: u8, a: i32, b: i32, c: i32) -> Instr { Instr { op, a, b, c, extra: Vec::new() } }
+    fn new(op: u16) -> Instr { Instr { op, a: 0, b: 0, c: 0, extra: Vec::new() } }
+    fn a(op: u16, a: i32) -> Instr { Instr { op, a, b: 0, c: 0, extra: Vec::new() } }
+    fn ab(op: u16, a: i32, b: i32) -> Instr { Instr { op, a, b, c: 0, extra: Vec::new() } }
+    fn abc(op: u16, a: i32, b: i32, c: i32) -> Instr { Instr { op, a, b, c, extra: Vec::new() } }
 }
 
 pub struct FnCode {
@@ -251,7 +251,7 @@ impl<'a> Gen<'a> {
     /// shape both ops declare) and emits the one op.
     fn gen_rotor_apply(&mut self, d: &str, doff: &crate::ast::Expr, q: &str, qoff: &crate::ast::Expr,
                        x: &crate::ast::Expr, y: &crate::ast::Expr, z: &crate::ast::Expr,
-                       op: u8, what: &str, env: &mut crate::codegen::Env, f: &FnInfo,
+                       op: u16, what: &str, env: &mut crate::codegen::Env, f: &FnInfo,
                        refs: &crate::checker::CtxRefs) -> Result<(), String> {
         let did = *self.arrs.get(&(GLOBAL_ENT, d.to_string()))
             .ok_or_else(|| crate::diag::internal(&format!("{} array {} missing", what, d)))?;
@@ -3610,7 +3610,7 @@ impl<'a> Gen<'a> {
                             temps[i] = self.temp_local(env);
                             self.instrs.push(Instr::a(OP_ST_LOCAL, temps[i] as i32));
                         }
-                        let lt = |g: &mut Gen, op: u8| g.instrs.push(Instr::new(op));
+                        let lt = |g: &mut Gen, op: u16| g.instrs.push(Instr::new(op));
                         let (lt_f, gt_f) = (OP_LT_F, OP_GT_F);
                         let (lt_i, gt_i) = (OP_LT_I, OP_GT_I);
                         // m = v < lo ? lo : v

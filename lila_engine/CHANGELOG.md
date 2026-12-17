@@ -11,6 +11,10 @@ All notable changes to LILA Engine are recorded here.
   `spatial_grid` and `transients` are permanently outside the hashed 2 MB
   image. Carve gate covers all five with sabotage legs. Goldens re-blessed
   with zero hash change; `freeze_goldens.sh --check` verifies the manifest.
+- Two-byte opcode escape: wire `0xFE` is `OP_EXT` followed by an 8-bit
+  sub-opcode (`0xFE00..0xFEFF`, 256 slots); `SHADOW_CASTERS` moved to
+  `0xFE00` via the spec, `0xFF` stays `FUSE0`, hot single-byte ops are
+  unchanged. Extended carts are wire v20; old carts stay byte-identical.
 
 ## [1.0.0] - 2026-12-15
 

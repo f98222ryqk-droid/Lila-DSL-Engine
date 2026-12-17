@@ -1709,9 +1709,11 @@ tier  = "all"
 # caster cap to 32 world units, uses each mesh's true vertex AABB, and lets
 # world-space label glyphs cast (screen-space HUD labels never do). Old carts
 # do not emit it and stay byte-identical.
+# 0xFE is the two-byte escape prefix (OP_EXT + u8 sub-opcode); extended ids
+# are 0xFE00..0xFEFF. 0xFF stays FUSE0; 0x00..0xFD stay single-byte.
 [[opcode]]
 name  = "SHADOW_CASTERS"
-code  = 0xFE
+code  = 0xFE00
 form  = ["none", "none", "none"]
 tier  = "all"
 

@@ -50,8 +50,8 @@ typedef struct {
  * The AOT C reads `lila_code[pc].op/a/b/c` exactly like the interpreter.
  */
 typedef struct {
-    uint8_t  op;
-    uint8_t  _pad[3];
+    uint16_t op;
+    uint16_t _pad;
     int32_t  a;
     int32_t  b;
     int32_t  c;

@@ -65,11 +65,11 @@ const drawq_plane = @import("drawq_plane.zig"); // v78 Staged-B: the analytic dr
 // ABI MIRRORS — must stay structurally identical to lila_aot_runtime.h
 // ============================================================================
 
-/// One decoded instruction (core.zig INSTR_SIZE layout: op u8, pad[3],
+/// One decoded instruction (core.zig INSTR_SIZE layout: op u16, pad u16,
 /// a/b/c i32, extra_off u32 — 20 bytes).
 pub const LilaInstr = extern struct {
-    op: u8,
-    _pad: [3]u8 = .{ 0, 0, 0 },
+    op: u16,
+    _pad: u16 = 0,
     a: i32,
     b: i32,
     c: i32,

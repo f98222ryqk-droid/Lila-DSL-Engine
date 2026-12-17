@@ -434,10 +434,16 @@ pub fn disasm(bytes: &[u8]) -> Result<String, String> {
         let (sym, len) = decode_table[peek as usize];
         if len == 0 { return Err(format!("instr {}: bad huffman code (peek={:#x})", i, peek)); }
         for _ in 0..len { br.read_bit()?; }
-        let (ka, kb, kc) = codegen::sig(sym);
+        // 0xFE is the two-byte escape prefix: raw u8 sub-opcode follows.
+        let op: u16 = if sym == 0xFE {
+            0xFE00 | (br.read_u(8)? as u16)
+        } else {
+            sym as u16
+        };
+        let (ka, kb, kc) = codegen::sig(op);
         // v23.6: OP_PL_PUSH's third operand (listed-field count) rides v7+
         // files only — legacy files keep the (U8, U8, None) shape.
-        let kc = if sym == codegen::OP_PL_PUSH && ver < 7 { codegen::OpK::None } else { kc };
+        let kc = if op == codegen::OP_PL_PUSH && ver < 7 { codegen::OpK::None } else { kc };
         // read_k is total: every operand kind yields a value (None -> 0),
         // so the pre-init below only exists to keep the borrow checker
         // happy — restructured as direct assignment, no dead initializers
@@ -455,7 +461,7 @@ pub fn disasm(bytes: &[u8]) -> Result<String, String> {
         let bv: i64 = read_k(&mut br, kb)?;
         let cv: i64 = read_k(&mut br, kc)?;
         let mut extra = String::new();
-        if sym == codegen::OP_SPAWN {
+        if op == codegen::OP_SPAWN {
             // v23.1: b = STACK CELLS; the tf list is per-FIELD (64-bit
             // fields consume two cells, vec4fixed four). Walk the same way
             // the loader/VM does — v23.7 part 5: the walk gains the tag-7
@@ -481,13 +487,13 @@ pub fn disasm(bytes: &[u8]) -> Result<String, String> {
             }
             extra = format!(" tfs={:?} cells={}", walk, bv);
         }
-        if sym == codegen::OP_COLLIDE_MASK {
+        if op == codegen::OP_COLLIDE_MASK {
             let xt = br.read_u(16)?;
             let yt = br.read_u(16)?;
             extra = format!(" xy_tf={}/{}", xt, yt);
         }
         // v17: nearest-entity query carries its position typed fields too
-        if sym == codegen::OP_DIST_NEAR {
+        if op == codegen::OP_DIST_NEAR {
             let xt = br.read_u(16)?;
             let yt = br.read_u(16)?;
             extra = format!(" xy_tf={}/{}", xt, yt);
@@ -495,7 +501,7 @@ pub fn disasm(bytes: &[u8]) -> Result<String, String> {
         // v20: pool push carries its field index list; v23.6: the list
         // length rides c (b counts cells — f64 fields carry two). Legacy
         // carts (<= v23.5) encoded the count in b — fall back for them.
-        if sym == codegen::OP_PL_PUSH {
+        if op == codegen::OP_PL_PUSH {
             let n = if cv == 0 { bv as usize } else { cv as usize };
             let mut fs = Vec::new();
             for _ in 0..n { fs.push(br.read_u(16)?); }
@@ -505,7 +511,7 @@ pub fn disasm(bytes: &[u8]) -> Result<String, String> {
         // FIXED (v31): this arm did not exist — the width-walk never
         // consumed the extras, so disassembling ANY spatial cart desynced
         // silently after the first collide op.
-        if sym == codegen::OP_SPATSCAN {
+        if op == codegen::OP_SPATSCAN {
             let mut xs = Vec::new();
             for _ in 0..8 { xs.push(br.read_u(16)?); }
             let (rad_lo, rad_hi, enter, exit) = (xs[0], xs[1], xs[2], xs[3]);
@@ -518,7 +524,7 @@ pub fn disasm(bytes: &[u8]) -> Result<String, String> {
         }
         // v31: the merged same-A pass carries 4 + 6*count extra words
         // (count rides operand b).
-        if sym == codegen::OP_SPATSCAN_MERGED {
+        if op == codegen::OP_SPATSCAN_MERGED {
             let n = bv as usize;
             let mut xs = Vec::new();
             for _ in 0..4 + 6 * n { xs.push(br.read_u(16)?); }
@@ -533,7 +539,7 @@ pub fn disasm(bytes: &[u8]) -> Result<String, String> {
             extra = format!(" r={} ax={} ay={} rows=[{}]", rad, xs[2], xs[3], rows.join(", "));
         }
         // resolve pool consts
-        let aval = if sym == codegen::OP_PUSH_POOL && (av as usize) < pool.len() {
+        let aval = if op == codegen::OP_PUSH_POOL && (av as usize) < pool.len() {
             format!("{} (pool)", pool[av as usize])
         } else { format!("{}", av) };
         let fi = fn_of(i);
@@ -542,10 +548,10 @@ pub fn disasm(bytes: &[u8]) -> Result<String, String> {
             out.push_str(&format!("  fn[{}] {}:\n", fi, FN_KINDS[fns[fi].0 as usize]));
             prev_fn = fi;
         }
-        out.push_str(&format!("    {:4} {} {}, {}, {}{}{}\n", i, opname(sym), aval, bv, cv, extra,
-            if matches!(sym, codegen::OP_JMP | codegen::OP_JZ | codegen::OP_JNZ | codegen::OP_FOR_ADV | codegen::OP_FOR_MASK_ADV | codegen::OP_PL_FOR_ADV) {
+        out.push_str(&format!("    {:4} {} {}, {}, {}{}{}\n", i, opname(op), aval, bv, cv, extra,
+            if matches!(op, codegen::OP_JMP | codegen::OP_JZ | codegen::OP_JNZ | codegen::OP_FOR_ADV | codegen::OP_FOR_MASK_ADV | codegen::OP_PL_FOR_ADV) {
                 format!("  ; -> {}", (i as i64 + 1 + av))
-            } else if matches!(sym, codegen::OP_FOR_BGN | codegen::OP_FOR_MASK_BGN) { format!("  ; exit -> {}", (i as i64 + 1 + cv)) } else { String::new() }
+            } else if matches!(op, codegen::OP_FOR_BGN | codegen::OP_FOR_MASK_BGN) { format!("  ; exit -> {}", (i as i64 + 1 + cv)) } else { String::new() }
         ));
     }
 

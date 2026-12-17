@@ -6359,3 +6359,34 @@ including all sabotage teeth.
   `test_state_gate.sh` 90/90 + 9/9; `test_fp_rules.sh` PASS;
   `render_gate.sh --strict` ALL GREEN (regenerated path-comment fixtures
   restored); `test_sim_carve.sh` PASS; `test_sim_arena_dynamic.sh` PASS.
+
+## 2026-12-17 — Sanad part 1, slice B: 0xFE escape opcode space
+
+- Spec: `spec/render_spec.toml` SHADOW_CASTERS code 0xFE -> 0xFE00, with
+  comment naming 0xFE as escape prefix and 0xFF as FUSE0. `compiler/build.rs`
+  validates logical codes 0x00..=0xFD or 0xFE00..=0xFEFF (0xFE/0xFF refused),
+  emits `OP_EXT: u16 = 0xFE`, `OP_EXT_BASE: u16 = 0xFE00`, `OP_*: u16`,
+  `sig/opname(op: u16)`, registry `code: u16`, `opByCode(c: u16)`. Rebuilt
+  via cargo build — generated gen_opcodes/gen_spec_registry/gen_spec_gates/
+  gen_gates/gen_host_abi regenerated, no hand edits.
+- Compiler: `Instr.op`, sig helpers and backend op parameters u16;
+  libyte stamps v20 when any instr >= OP_EXT_BASE, Huffman symbol is 0xFE and
+  emission writes the raw 8-bit sub-op after the symbol; disasm reads 0xFE +
+  sub and decodes as 0xFE00|sub.
+- Runtime: core.zig OP_* constants u16, OP_EXT/OP_EXT_BASE added, FUSE0 u16
+  0xFF, DecodedInstr op u16 + pad u16 (20 B), iOp reads u16, fuse guards pin
+  pairs < OP_EXT; vm dispatch op u16 and fused-only guard `< OP_EXT_BASE`;
+  loader allows v20, decodes 0xFE prefix (ver >= 20, known sub-op via
+  opName), stores op u16 in ins[0..2], allows v20 without drawq bit 9
+  (v18/v19 still require it), local operand constants u16; AOT mirror header
+  and Zig struct op u16/pad u16; test fixtures updated (putInstr u16,
+  fma opcode expect u16).
+- Carts: rebuilt turbo_rush_s3 (v20, 33490 B) and copied to web; casters
+  cart built by gates is v20. Comparison with old compiler over 116
+  demo/turbo carts: 111 byte-identical, only the 2 shadow-caster carts
+  differ (expected), 3 skipped both-errors.
+- Gates: cargo test --release 383+195=578 passed; state gate 90/90 + 9/9;
+  fp rules PASS; render_gate --strict ALL GREEN; test_turbo_rush_mosaic PASS;
+  new test_ext_opcode.sh PASS with sabotage ext-prefix-single-byte landed and
+  gate check failed. test_casters gate has a pre-existing stale state pin
+  (0x75F... vs 0x4030... also produced by the pre-B runner/cart); left as is.

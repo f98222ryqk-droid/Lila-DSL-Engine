@@ -57,7 +57,7 @@ fn threadedOne(xb: u32, yb: u32, zb: u32) u32 {
 }
 
 test "fma: OP_FMA_F32 is 0xE6" {
-    try std.testing.expectEqual(@as(u8, 0xE6), c.OP_FMA_F32);
+    try std.testing.expectEqual(@as(u16, 0xE6), c.OP_FMA_F32);
     std.debug.print("fma: opcode 0x{X}\n", .{c.OP_FMA_F32});
 }
 

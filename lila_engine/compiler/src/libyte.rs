@@ -88,6 +88,12 @@ pub fn emitted_version(ctx: &Ctx, fsm_tables: &[Vec<u8>], has_parallel: bool, co
     // ZERO-BYTES law survives: declarations without a call stay on the
     // pre-v78 format (the version is the CODE's property).
     if let Some(code) = code {
+        // v1.0 B: the 0xFE escape prefix (OP_EXT + u8 sub) opens the
+        // 0xFE00..=0xFEFF logical opcode space. Any extended opcode makes
+        // the cart wire v20; pre-v20 carts keep their exact bytes/version.
+        if code.instrs.iter().any(|i| i.op >= crate::codegen::OP_EXT_BASE) {
+            return 20;
+        }
         // v93 render slice: a drawq with an EXPLICIT row kind rides the
         // high bits of the slot byte (k+1, 0 = the 6-arg form). Any such
         // site makes the cart v19: the trailer gains a row-abi byte and
@@ -741,7 +747,8 @@ pub fn emit(ctx: &Ctx, code: &Code, fsm_tables: &[Vec<u8>], par_groups: &[Vec<u1
 
     // ---- huffman table ----
     let mut freqs = [0u32; 256];
-    for ins in &code.instrs { freqs[ins.op as usize] += 1; }
+    let wire_sym = |op: u16| -> u8 { if op >= crate::codegen::OP_EXT_BASE { 0xFE } else { op as u8 } };
+    for ins in &code.instrs { freqs[wire_sym(ins.op) as usize] += 1; }
     let table = huffman::build(&freqs);
     let codes = huffman::canonical_codes(&table);
     let nsyms = table.lens.iter().filter(|&&l| l > 0).count();
@@ -757,13 +764,19 @@ pub fn emit(ctx: &Ctx, code: &Code, fsm_tables: &[Vec<u8>], par_groups: &[Vec<u1
     let mut bw = BitWriter::new();
     let mut uncompressed = 0usize;
     for (i, ins) in code.instrs.iter().enumerate() {
-        let (code_val, len) = codes[ins.op as usize];
+        let sym = wire_sym(ins.op);
+        let (code_val, len) = codes[sym as usize];
         if len == 0 {
-            // opcode never in freq (shouldn't happen) — give it 8 bits escape
-            bw.write_u(ins.op as u32, 8);
+            // symbol never in freq (shouldn't happen) — give it 8 bits escape
+            bw.write_u(sym as u32, 8);
             uncompressed += 1;
         } else {
             bw.write_code(code_val, len);
+            uncompressed += 1;
+        }
+        if sym == 0xFE {
+            // extended opcode: prefix 0xFE + raw 8-bit sub-opcode
+            bw.write_u((ins.op & 0xFF) as u32, 8);
             uncompressed += 1;
         }
         let (ka, kb, kc) = codegen::sig(ins.op);
