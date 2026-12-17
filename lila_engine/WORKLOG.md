@@ -6718,3 +6718,26 @@ including all sabotage teeth.
 - Next: wasm scalar box trace arithmetic/cull and shade texture/shadow
   loops; recheck native inline when load is stable.
 
+
+## 2026-12-17 — Sanad part 2, slice 11: glyph bucketing + scalar shadow/tone
+
+- Kept: glyph rows get their exact cell rect as a screen box and enter the
+  row buckets (exact glyph test still runs, row order preserved); n_always
+  fast row pick; scalar wasm shadowVisS3 taps with unrolled fast path;
+  localBoxTraceScalar simplified final test and zero-axis early return;
+  transferByte drops redundant floor; aces drops redundant max 0.
+- Rejected: per-lane row bbox cull (+2.70, 0/13), removing any_hit (+0.42
+  to +1.44, 1-3/13), removing row_dead (+0.42, 0/13), branchless slab
+  (+1.32, 0/13), slow shadow unroll (+0.62, 4/13), lane field hoist
+  (+0.71, 0/13 quiet), texture blend unroll (+0.09, 3/13), skip row_cull
+  when n_always==0 (+1.44, 4/25), local group counters (neutral +0.02,
+  11/25); several hoists gave identical binaries.
+- Wasm paired A/B (25 alternating pairs, 512x384 frame 59): old 43.303 ms
+  (p10-p90 39.759-58.119) -> new 40.754 ms (37.357-55.697), move -2.549
+  (-5.9%), pair-delta -2.861, 22/25 faster; earlier run 44.628 -> 40.891
+  (-3.738, 24/25). FNV `0AF8F6D5832CCADD`, rows 863 both.
+- Proof: PPM frame 59 and six corrupt PPMs byte-identical to slice 10.
+  Gates all green including wasm_fresh after commit.
+- Next: scalar box trace arithmetic and remaining wasm shade texture/shadow
+  loops; recheck native when load is stable.
+

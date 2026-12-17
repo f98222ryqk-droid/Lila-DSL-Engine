@@ -6,6 +6,11 @@ All notable changes to LILA Engine are recorded here.
 
 ### Changed
 
+- Performance (part 2 slice 11): bucket glyph rows by their exact cell
+  rect, add the `n_always == 0` row pick, scalarise wasm shadow taps,
+  simplify the scalar box trace test, and drop redundant tone clamps.
+  Web wasm `lila_turbo_frame` dropped from 43.303 to 40.754 ms (-2.55 ms,
+  22/25 pairs, same FNV and rows); all gates and proofs green.
 - Performance (part 2 slice 10): scalarise the wasm kernel shadow
   precompute and fuse fog, ACES and transfer writes into the main lane
   loop and empty-sky bloom loop. Web wasm `lila_turbo_frame` dropped from

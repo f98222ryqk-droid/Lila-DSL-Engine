@@ -2,6 +2,44 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-17 — Sanad part 2, slice 11 (glyph bucketing + scalar shadow/tone)
+
+- **Kept: glyph rows in the group buckets.** Glyph rows (kind 6) used to be
+  always-tested in every group (15 HUD rows x 24,576 groups). They now get
+  their exact cell rect as a screen box and go into the same row buckets;
+  the exact glyph cell test still runs, and row order is unchanged. Also
+  added the `n_always == 0` fast row pick, scalar wasm shadow taps in
+  `shadowVisS3` (unrolled fast path, scalar slow path, offset arrays),
+  simplified `localBoxTraceScalar` final test and zero-axis early return,
+  and removed redundant `@floor` in `transferByte` and `@max(...,0)` in
+  `aces` (both inputs are non-negative).
+- **Wasm result (25 alternating paired calls, 512x384 frame 59, Node,
+  same cart).** Old wasm total **43.303 ms** (p10-p90 39.759-58.119) ->
+  new **40.754 ms** (p10-p90 37.357-55.697), move **-2.549 ms (-5.9%)**,
+  pair-delta median -2.861, **22/25 pairs faster**. An earlier 25-pair run
+  gave 44.628 -> 40.891 ms (-3.738, 24/25). Output FNV
+  `0AF8F6D5832CCADD`, rows 863, identical old and new.
+- **Rejected on measurement (wasm).** Per-lane row bbox cull: +2.70 (0/13);
+  removing `any_hit`: +0.42 to +1.44 (1-3/13); removing `row_dead` check:
+  +0.42 (0/13); branchless slab: +1.32 (0/13); slow shadow unroll: +0.62
+  (4/13); lane field hoist: +0.71 (0/13 quiet rerun); texture blend
+  unroll: +0.09 (3/13); skipping `row_cull` when `n_always == 0`: +1.44
+  (4/25); local group counters: neutral +0.02 (11/25). Several hoists
+  produced identical binaries (compiler already did them).
+- **Proof and gates.** State 90/90 + 9/9, fp rules PASS, cargo 578 pass
+  2 ignored, out_arena PASS, build_engine (wasm + runner), render_gate
+  --strict ALL GREEN, S3 mosaic PASS, regenerate check PASS, wasm_diff
+  ALL GREEN (31 checks, 21 carts, 630 samples + movie), wasm_fresh ALL
+  GREEN after commit. PPM frame 59 and six corrupt proof PPMs are
+  byte-identical to slice 10; diffs at frames 0/30/59 shading
+  2612/3835/67039, blob 74/1689/42374, shadow 175557/174261/186030, ident
+  216918/218258/153443, bucket 7425/7419/7257, bloom 362/366/0. Mesh arm,
+  pins and gate text untouched. Native timing not measured this slice.
+- **Next.** Web wasm is about 40.8 ms per frame in Node. Box trace/winner
+  still holds most of it; next look at scalar box trace arithmetic and
+  the remaining shade texture/shadow loops. Recheck native when load is
+  stable.
+
 ## Run 2026-12-17 — Sanad part 2, slice 10 (wasm scalar shade + fused tone)
 
 - **Kept: three wasm-only exact changes.** (1) Scalarise the kernel shadow

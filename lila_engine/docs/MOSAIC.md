@@ -1013,3 +1013,22 @@ Paired wasm A/B (13 alternating pairs, 512x384 frame 59, Node): 42.259 ms
 5.1433 -> 5.6056 (+0.166, 0/9); identical-binary control bias was -0.691
 ms (4/7), so the native gain is not confirmed. PPM frame 59 and all six
 corrupt proof PPMs match slice 9; all gates green.
+
+
+## Part 2 slice 11 — glyph bucketing + scalar shadow/tone (2026-12-17)
+
+Glyph rows (kind 6) now get their exact cell rect as a screen box and enter
+the per-group row buckets instead of being always-tested in every group;
+the exact glyph cell test still runs and row order is unchanged. Also added
+the `n_always == 0` fast row pick, scalar wasm shadow taps in
+`shadowVisS3` (unrolled fast path, scalar slow path, offset arrays), a
+simplified `localBoxTraceScalar` final test with zero-axis early return,
+and removed redundant `@floor` in `transferByte` and `@max(...,0)` in
+`aces`.
+
+Paired wasm A/B (25 alternating pairs, 512x384 frame 59, Node): 43.303 ms
+(p10-p90 39.759-58.119) -> 40.754 ms (37.357-55.697), move -2.549 ms
+(-5.9%), pair-delta median -2.861, 22/25 faster; an earlier 25-pair run
+gave 44.628 -> 40.891 ms (-3.738, 24/25). FNV `0AF8F6D5832CCADD` and rows
+863 match. PPM frame 59 and all six corrupt proof PPMs match slice 10; all
+gates green. Native timing was not measured this slice.

@@ -934,8 +934,8 @@ fn shadowWorkersJob(_: ?*anyopaque, worker: u32, nworkers: u32) void {
 var sh_rt: f32 = 0.75;
 // Precomputed 8-tap coordinate offsets for the current sh_rt, built once per
 // frame so the per-hit query does no multiply per tap.
-var sh_offx: @Vector(8, f32) = @splat(0.0);
-var sh_offy: @Vector(8, f32) = @splat(0.0);
+var sh_offx: [8]f32 = .{0.0} ** 8;
+var sh_offy: [8]f32 = .{0.0} ** 8;
 inline fn shadowUpdateOffsets() void {
     @setFloatMode(.strict);
     const rt = sh_rt;
@@ -972,14 +972,22 @@ inline fn shadowVisS3(p: [3]f32) f32 {
     const upy = v + sh_offy[2];
     const umy = v + sh_offy[3];
     if (umx >= 0.0 and upx < sn and umy >= 0.0 and upy < sn) {
+        if (comptime builtin.cpu.arch.isWasm()) {
+            inline for (0..8) |k| {
+                const ix: i32 = @intFromFloat(u + sh_offx[k]);
+                const iy: i32 = @intFromFloat(v + sh_offy[k]);
+                const idx: usize = @intCast(iy * SHADOW_N + ix);
+                lit += @intFromBool(pd <= sh_depth[idx]);
+            }
+        } else {
         // every tap is inside the map: no per-tap bounds branch, and the
         // 8 tap coordinates, truncations and indices are done in one vector
         // (all coordinates are non-negative, so truncation is the floor).
         const V8f = @Vector(8, f32);
         const V8i = @Vector(8, i32);
         const V8u = @Vector(8, u32);
-        const xs: V8f = @as(V8f, @splat(u)) + sh_offx;
-        const ys: V8f = @as(V8f, @splat(v)) + sh_offy;
+        const xs: V8f = @as(V8f, @splat(u)) + @as(V8f, sh_offx);
+        const ys: V8f = @as(V8f, @splat(v)) + @as(V8f, sh_offy);
         const ixs: V8i = @intFromFloat(xs);
         const iys: V8i = @intFromFloat(ys);
         const rows_v: V8i = iys * @as(V8i, @splat(SHADOW_N));
@@ -990,13 +998,27 @@ inline fn shadowVisS3(p: [3]f32) f32 {
             litv[k] = @intFromBool(pd <= sh_depth[idx]);
         }
         lit = @reduce(.Add, litv);
+        }
     } else {
+        if (comptime builtin.cpu.arch.isWasm()) {
+            var k: usize = 0;
+            while (k < 8) : (k += 1) {
+                const ix: i32 = @intFromFloat(@floor(u + sh_offx[k]));
+                const iy: i32 = @intFromFloat(@floor(v + sh_offy[k]));
+                const inb = ix >= 0 and ix < SHADOW_N and iy >= 0 and iy < SHADOW_N;
+                const cx: i32 = @max(@min(ix, SHADOW_N - 1), 0);
+                const cy: i32 = @max(@min(iy, SHADOW_N - 1), 0);
+                const idx: usize = @intCast(cy * SHADOW_N + cx);
+                const l: u32 = @intFromBool(pd <= sh_depth[idx]);
+                lit += if (inb) l else 1;
+            }
+        } else {
         const V8f = @Vector(8, f32);
         const V8i = @Vector(8, i32);
         const V8u = @Vector(8, u32);
         const V8b = @Vector(8, bool);
-        const xs: V8f = @as(V8f, @splat(u)) + sh_offx;
-        const ys: V8f = @as(V8f, @splat(v)) + sh_offy;
+        const xs: V8f = @as(V8f, @splat(u)) + @as(V8f, sh_offx);
+        const ys: V8f = @as(V8f, @splat(v)) + @as(V8f, sh_offy);
         const ixs: V8i = @intFromFloat(@floor(xs));
         const iys: V8i = @intFromFloat(@floor(ys));
         const lo: V8i = @splat(0);
@@ -1015,6 +1037,7 @@ inline fn shadowVisS3(p: [3]f32) f32 {
         lit = @reduce(.Add, litv);
         _ = offs;
         _ = rtd;
+        }
     }
     return @as(f32, @floatFromInt(lit)) / 8.0;
 }
@@ -1988,13 +2011,13 @@ inline fn aces(x_in: f32) f32 {
     const x = @max(x_in, 0.0);
     const num = x * (2.51 * x + 0.03);
     const den = x * (2.43 * x + 0.59) + 0.14;
-    return @min(@max(num / den, 0.0), 1.0);
+    return @min(num / den, 1.0);
 }
 
 /// The display transfer: gamma 2.0, then the nearest code (ties up).
 inline fn transferByte(x: f32) u8 {
     const c01 = @min(@max(x, 0.0), 1.0);
-    return @intFromFloat(@floor(@sqrt(c01) * 255.0 + 0.5));
+    return @intFromFloat(@sqrt(c01) * 255.0 + 0.5);
 }
 
 const Vec4f = @Vector(4, f32);
@@ -2773,6 +2796,15 @@ fn buildRowScreen(nr: u32, cam: [3]f32, fwd: [3]f32, right: [3]f32, up: [3]f32, 
         const r = rows[i];
         if (r.kind == 6) {
             if (bench_on) bench_skip_kind += 1;
+            const gs = r.cz;
+            if (gs > 0.0 and gs < 1e6) {
+                row_bx0[i] = r.cx;
+                row_bx1[i] = r.cx + 5.0 * gs;
+                row_by0[i] = r.cy;
+                row_by1[i] = r.cy + 7.0 * gs;
+                row_cull[i] = true;
+                if (bench_on) bench_cull_rows += 1;
+            }
             continue; // the glyph cell test is exact and cheaper
         }
         const rb = rowBoundRadius(r);
@@ -3599,7 +3631,6 @@ inline fn localBoxTraceScalar(
     const POS_INF = std.math.inf(f32);
     const NEAR: f32 = gen.MOSAIC_S_NEAR;
     const FAR: f32 = gen.MOSAIC_S_FAR;
-    var miss = false;
     var lo = NEG_INF;
     var hi = POS_INF;
     {
@@ -3612,7 +3643,7 @@ inline fn localBoxTraceScalar(
             lo = @max(lo, @min(ta, tb));
             hi = @min(hi, @max(ta, tb));
         } else if (!(ox >= -1.0 and ox <= 1.0)) {
-            miss = true;
+            return 0.0;
         }
     }
     {
@@ -3625,7 +3656,7 @@ inline fn localBoxTraceScalar(
             lo = @max(lo, @min(ta, tb));
             hi = @min(hi, @max(ta, tb));
         } else if (!(oy >= -1.0 and oy <= 1.0)) {
-            miss = true;
+            return 0.0;
         }
     }
     {
@@ -3638,15 +3669,12 @@ inline fn localBoxTraceScalar(
             lo = @max(lo, @min(ta, tb));
             hi = @min(hi, @max(ta, tb));
         } else if (!(oz >= -1.0 and oz <= 1.0)) {
-            miss = true;
+            return 0.0;
         }
     }
-    const overlap = (lo <= hi) and !miss;
-    const behind = hi <= NEAR;
-    const entry = (!behind) and (lo > NEAR) and (lo <= FAR);
-    const exit = (!behind) and (!entry) and (hi <= FAR);
+    if (!(lo <= hi) or hi <= NEAR) return 0.0;
     const t = if (lo > NEAR) lo else hi;
-    return if (overlap and !behind and (entry or exit)) t else NEG_INF;
+    return if (t <= FAR) t else NEG_INF;
 }
 
 fn prepareColumns(fwd: [3]f32, right: [3]f32, tan_hw: f32, w: u32) void {
@@ -3897,12 +3925,16 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
     var acur: u32 = 0;
     var bcur: u32 = bucket_start[gidx];
     const bendx: u32 = bucket_start[gidx + 1];
+    const no_always = n_always == 0;
     var cone_inv_r: BoxVF8 = undefined;
     var cone_inv_ra: [gen.MQ_LANES]f32 = .{0.0} ** gen.MQ_LANES;
     var cone_inv_r_ok: bool = false;
     while (acur < n_always or bcur < bendx) {
         var ri: u32 = undefined;
-        if (bcur >= bendx or (acur < n_always and always_rows[acur] < bucket_rows[bcur])) {
+        if (no_always) {
+            ri = bucket_rows[bcur];
+            bcur += 1;
+        } else if (bcur >= bendx or (acur < n_always and always_rows[acur] < bucket_rows[bcur])) {
             ri = always_rows[acur];
             acur += 1;
         } else {
@@ -3966,8 +3998,8 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                         if (!(cos_phi >= ccost)) continue;
                     }
                     const t0 = localBoxTraceScalar(cl.p0, cl.p1, cl.p2, nx, ny, nz, dxs[lane], dys[lane], dzs[lane]);
-                    if (!(t0 > gen.MQ_MISS)) continue;
-                    if (take_winner and t0 > 0.0 and t0 < bt[lane]) {
+                    if (!(t0 > 0.0)) continue;
+                    if (take_winner and t0 < bt[lane]) {
                         bt[lane] = t0;
                         bid[lane] = token;
                         bn[lane] = nrm;
