@@ -576,3 +576,198 @@ pub fn ftrunc(x: f32) f32 {
     const r = @trunc(x);
     return sfFrom(picku(sfNan(r) != 0, QNAN32, sfBits(r)));
 }
+
+// ===========================================================================
+// Slice 2 — zero-libm FMA polynomials for liblila_sim (sin/cos/atan2/exp/pow).
+//
+// Every operation is an f32 add/sub/mul/div or the single correctly-rounded
+// fma leaf above. No @sin/@cos/@exp/@log/@round/@sqrt and no std.math
+// library call: the same bits on the Zig VM, C/LLVM AOT (via the bridge) and
+// WASM. Canonical NaN out (0x7FC00000). Inputs are __f32 bit patterns.
+// ===========================================================================
+
+const S2_PI: f32 = 3.14159265358979323846;
+const S2_PI_2: f32 = 1.57079632679489661923;
+const S2_PI_4: f32 = 0.78539816339744830962;
+const S2_INV_PI_2: f32 = 0.63661977236758134308;
+const S2_INV_TWO_PI: f32 = 0.15915494309189535;
+const S2_LN2: f32 = 0.69314718055994530942;
+const S2_INV_LN2: f32 = 1.44269504088896340736;
+// 2*pi Cody-Waite split (hi has 12 trailing mantissa zeros so k*hi is
+// exact in f32 for |k| <= 4096).
+const S2_TWO_PI_HI: f32 = 6.283203125;
+const S2_TWO_PI_LO: f32 = -1.7818063497543335e-05;
+const S2_TWO_PI_LOLO: f32 = 2.430837753308879e-10;
+const S2_PI_2_HI: f32 = 1.57080078125;
+const S2_PI_2_LO: f32 = -4.454454938240815e-06;
+
+inline fn s2Finite(x: f32) bool {
+    return (sfBits(x) & 0x7F80_0000) != 0x7F80_0000;
+}
+
+inline fn s2Round(x: f32) f32 {
+    // nearest integer, ties away from zero — pure f32 + integer conversion
+    const u = if (x >= 0.0) x + 0.5 else x - 0.5;
+    return @floatFromInt(@as(i32, @intFromFloat(u)));
+}
+
+const S2Reduced = struct { r: f32, q: i32 };
+
+inline fn fmaF(x: f32, y: f32, z: f32) f32 {
+    return toF(fma(fromF(x), fromF(y), fromF(z)));
+}
+
+inline fn s2Reduce(x: f32) S2Reduced {
+    const k = s2Round(x * S2_INV_TWO_PI);
+    var r = fmaF(-k, S2_TWO_PI_HI, x);
+    r = fmaF(-k, S2_TWO_PI_LO, r);
+    r = fmaF(-k, S2_TWO_PI_LOLO, r);
+    const qf = s2Round(r * S2_INV_PI_2);
+    r = fmaF(-qf, S2_PI_2_HI, r);
+    r = fmaF(-qf, S2_PI_2_LO, r);
+    const qi: i32 = @intFromFloat(qf);
+    return .{ .r = r, .q = @mod(qi, 4) };
+}
+
+inline fn s2SinPoly(r: f32) f32 {
+    const r2 = r * r;
+    var p = fmaF(r2, 2.7557319e-6, -1.9841270e-4);
+    p = fmaF(r2, p, 8.3333338e-3);
+    p = fmaF(r2, p, -1.6666667e-1);
+    return fmaF(r * r2, p, r);
+}
+
+inline fn s2CosPoly(r: f32) f32 {
+    const r2 = r * r;
+    var p = fmaF(r2, -2.7557319e-7, 2.4801588e-5);
+    p = fmaF(r2, p, -1.3888889e-3);
+    p = fmaF(r2, p, 4.1666668e-2);
+    p = fmaF(r2, p, -0.5);
+    return fmaF(r2, p, 1.0);
+}
+
+pub fn sin32(bits: F32) F32 {
+    const x = toF(bits);
+    if (!s2Finite(x)) return NAN_CANON;
+    const rd = s2Reduce(x);
+    const s = s2SinPoly(rd.r);
+    const r: f32 = switch (rd.q) {
+        0 => s,
+        1 => s2CosPoly(rd.r),
+        2 => -s,
+        else => -s2CosPoly(rd.r),
+    };
+    return canon32(r);
+}
+
+pub fn cos32(bits: F32) F32 {
+    const x = toF(bits);
+    if (!s2Finite(x)) return NAN_CANON;
+    const rd = s2Reduce(x);
+    const s = s2SinPoly(rd.r);
+    const r: f32 = switch (rd.q) {
+        0 => s2CosPoly(rd.r),
+        1 => -s,
+        2 => -s2CosPoly(rd.r),
+        else => s,
+    };
+    return canon32(r);
+}
+
+inline fn s2AtanPoly(t: f32) f32 {
+    const t2 = t * t;
+    // atan(t) = t * (1 - t2*(1/3 - t2*(1/5 - t2*(1/7 - t2*(1/9 - t2/11)))))
+    var p = fmaF(-t2, 0.11111111, 0.14285715);
+    p = fmaF(-t2, p, 0.2);
+    p = fmaF(-t2, p, 0.33333334);
+    return fmaF(-(t * t2), p, t);
+}
+
+pub fn atan2_32(ybits: F32, xbits: F32) F32 {
+    const y = toF(ybits);
+    const x = toF(xbits);
+    if (!s2Finite(x) or !s2Finite(y)) return NAN_CANON;
+    if (x == 0.0 and y == 0.0) return 0;
+    if (x == 0.0) return canon32(if (y > 0.0) S2_PI_2 else -S2_PI_2);
+    const ax = fabs32(x);
+    const ay = fabs32(y);
+    const swap = ay > ax;
+    const t = if (swap) ax / ay else ay / ax;
+    var a: f32 = undefined;
+    if (t > 0.41421356) {
+        const u = (t - 1.0) / (t + 1.0);
+        a = fmaF(1.0, S2_PI_4, s2AtanPoly(u));
+    } else {
+        a = s2AtanPoly(t);
+    }
+    if (swap) a = S2_PI_2 - a;
+    if (x < 0.0) a = S2_PI - a;
+    if (y < 0.0) a = -a;
+    return canon32(a);
+}
+
+pub fn exp32(bits: F32) F32 {
+    const x = toF(bits);
+    if (!s2Finite(x)) {
+        if (x > 0.0) return INF_POS;
+        if (x < 0.0) return 0;
+        return NAN_CANON;
+    }
+    if (x > 88.0) return INF_POS;
+    if (x < -88.0) return 0;
+    const kf = s2Round(x * S2_INV_LN2);
+    const k: i32 = @intFromFloat(kf);
+    const r = fmaF(-kf, S2_LN2, x);
+    var p = fmaF(r, 8.3333338e-3, 4.1666668e-2);
+    p = fmaF(r, p, 0.16666667);
+    p = fmaF(r, p, 0.5);
+    p = fmaF(r, p, 1.0);
+    p = fmaF(r, p, 1.0);
+    if (k < -126) return 0;
+    const eb: u32 = @intCast(k + 127);
+    const scale: f32 = @bitCast(eb << 23);
+    return canon32(p * scale);
+}
+
+inline fn s2LogPos(x: f32) f32 {
+    const bx: u32 = sfBits(x);
+    var k: i32 = @as(i32, @intCast((bx >> 23) & 0xFF)) - 127;
+    var m: f32 = @bitCast((bx & 0x007F_FFFF) | 0x3F80_0000);
+    if (m > 1.41421356) {
+        m *= 0.5;
+        k += 1;
+    }
+    const t = (m - 1.0) / (m + 1.0);
+    const t2 = t * t;
+    var s = fmaF(t2, 0.22222222, 0.28571429);
+    s = fmaF(t2, s, 0.4);
+    s = fmaF(t2, s, 0.66666667);
+    s = fmaF(t2, s, 2.0);
+    const series = t * s;
+    const kf: f32 = @floatFromInt(k);
+    return fmaF(kf, S2_LN2, series);
+}
+
+pub fn pow32(xbits: F32, ybits: F32) F32 {
+    const x = toF(xbits);
+    const y = toF(ybits);
+    if (!s2Finite(x) or !s2Finite(y)) return NAN_CANON;
+    if (y == 0.0) return 0x3F800000; // 1.0
+    if (x == 1.0) return 0x3F800000;
+    if (x == 0.0) return if (y > 0.0) 0 else INF_POS;
+    var neg = false;
+    var ax = x;
+    if (x < 0.0) {
+        const yr = s2Round(y);
+        if (yr != y) return NAN_CANON; // non-integer exponent of a negative base
+        neg = (@mod(@as(i32, @intFromFloat(yr)), 2) != 0);
+        ax = -x;
+    }
+    const l = s2LogPos(ax);
+    const e = exp32(mul(fromF(y), fromF(l)));
+    if (neg) {
+        const ebits: u32 = e;
+        return canon32(@bitCast(ebits ^ 0x8000_0000));
+    }
+    return canon32(toF(e));
+}

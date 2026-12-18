@@ -132,9 +132,9 @@ mod tests {
 
     #[test]
     fn law_failures_never_reach_the_pipeline() {
-        let bad = "function update() { let r = Math.random(); }";
+        let bad = "function update() { let r = localStorage.getItem(\"x\"); }";
         let err = compile_host_text(HostLang::TypeScript, "game.ts", bad).expect_err("blocked");
-        assert!(err.contains("Math.random"), "{}", err);
+        assert!(err.contains("law-2/numbers"), "{}", err);
         assert!(err.contains("--> game.ts:1"), "{}", err);
     }
 

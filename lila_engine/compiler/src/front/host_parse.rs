@@ -721,8 +721,18 @@ impl P {
                 Tok::Punct(";") => {
                     self.bump();
                 }
-                // C# / TS header noise we skip silently
-                Tok::Ident(k) if k == "using" || k == "import" => {
+                // C# / TS header noise we skip silently (an import clause
+                // has `{ ... } from "...";`, so consume through its `;`)
+                Tok::Ident(k) if k == "import" => {
+                    while !matches!(self.peek(), Tok::Eof) {
+                        let done = self.at_punct(";");
+                        self.bump();
+                        if done {
+                            break;
+                        }
+                    }
+                }
+                Tok::Ident(k) if k == "using" => {
                     self.skip_stmt();
                 }
                 Tok::Ident(k) if k == "export" => {
@@ -2708,6 +2718,13 @@ impl P {
             }
             _ => {}
         }
+        // Slice 2: Date.now() / performance.now() are intercepted into the
+        // fixed tick clock in convert_method_call; let the root through so
+        // the dotted call reaches it. Any other use is rejected loudly there.
+        if self.lang == HostLang::TypeScript && (id == "Date" || id == "performance") {
+            self.bump();
+            return Ok(FExpr { span: sp, kind: FExprKind::Ident(id) });
+        }
         // blocked host roots — ANY use is a LAW-2 rejection
         if let Some((why, hint)) = math_map::blocked_root(self.lang, &id) {
             self.bump();
@@ -2746,52 +2763,60 @@ impl P {
         match recv_name.as_str() {
             "__blocked" => Ok(self.dummy_expr(sp)), // root already reported
             "Lila" | "lila" => self.convert_lila_expr_call(name, args, sp),
+            "liblila_sim" | "LilaSim" => {
+                let lower = name.to_ascii_lowercase();
+                let mapped = match lower.as_str() {
+                    "seed" => "sim_seed",
+                    "random" => "sim_random",
+                    "rngu32" => "sim_rng_u32",
+                    "dt" => "sim_dt",
+                    "elapsed" => "sim_elapsed",
+                    "nowms" => "sim_now_ms",
+                    "sin" => "sim_sin",
+                    "cos" => "sim_cos",
+                    "atan2" => "sim_atan2",
+                    "exp" => "sim_exp",
+                    "pow" => "sim_pow",
+                    "gridcircle" => "sim_grid_circle",
+                    "gridbox" => "sim_grid_box",
+                    "astar" => "astar",
+                    _ => "",
+                };
+                if mapped.is_empty() {
+                    self.vi(sp, DiagCode::FrontSyntax, &format!("liblila_sim.{} is not a deterministic simulation API", name),
+                        "use seed/random/rngU32/dt/elapsed/nowMs/sin/cos/atan2/exp/pow/gridCircle/gridBox/astar");
+                    return Ok(self.dummy_expr(sp));
+                }
+                Ok(FExpr { span: sp, kind: FExprKind::Call { name: mapped.into(), args } })
+            }
+            "Date" | "date" | "performance" => {
+                if name == "now" && args.is_empty() {
+                    return Ok(FExpr { span: sp, kind: FExprKind::Call { name: "sim_now_ms".into(), args: Vec::new() } });
+                }
+                self.vi(
+                    sp,
+                    DiagCode::Law2Numbers,
+                    &format!("{}.{} is not intercepted — only Date.now()/performance.now() map to the fixed tick clock", recv_name, name),
+                    "schedule from the fixed 60 Hz clock (Date.now/performance.now), never a host clock",
+                );
+                Ok(self.dummy_expr(sp))
+            }
             "Math" | "math" => {
                 let lower = name.to_ascii_lowercase();
-                // sqrt/sin/cos/atan2/hypot keep their names here: the
-                // retype pass picks the f32 or the legacy fixed spelling
-                // from the operand types (THE NUMBER RULE).
-                // pow with a small whole-number exponent -> repeated multiply
-                if lower == "pow" {
-                    let mut it = args.into_iter();
-                    let base = it.next();
-                    let exp = it.next();
-                    let extra = it.next();
-                    if extra.is_none() {
-                        if let (Some(b), Some(e)) = (base, exp) {
-                            if let FExprKind::Lit(Lit { text, kind: LitKind::Int }) = &e.kind {
-                                if let Ok(n) = text.parse::<u32>() {
-                                    if n == 0 {
-                                        return Ok(FExpr {
-                                            span: sp,
-                                            kind: FExprKind::Lit(Lit { text: "1.0".into(), kind: LitKind::Fix }),
-                                        });
-                                    }
-                                    if (1..=8).contains(&n) {
-                                        let mut acc = b.clone();
-                                        for _ in 1..n {
-                                            acc = FExpr {
-                                                span: sp,
-                                                kind: FExprKind::Binary {
-                                                    op: BOp::Mul,
-                                                    lhs: Box::new(acc),
-                                                    rhs: Box::new(b.clone()),
-                                                },
-                                            };
-                                        }
-                                        return Ok(acc);
-                                    }
-                                }
-                            }
-                        }
+                // Slice 2: Math.random routes to liblila_sim SplitMix64.
+                if lower == "random" {
+                    if !args.is_empty() {
+                        self.vi(sp, DiagCode::FrontSyntax, "Math.random takes no arguments", "call Math.random() with no arguments");
                     }
-                    self.vi(
-                        sp,
-                        DiagCode::Law2Numbers,
-                        "Math.pow needs a whole-number exponent known at compile time (0..8)",
-                        "write the product out — `x * x` for the square, `x * x * x` for the cube; the optimizer folds it",
-                    );
-                    return Ok(self.dummy_expr(sp));
+                    return Ok(FExpr { span: sp, kind: FExprKind::Call { name: "sim_random".into(), args: Vec::new() } });
+                }
+                // Slice 2: Math.pow routes to the deterministic FMA polynomial.
+                if lower == "pow" {
+                    if args.len() != 2 {
+                        self.vi(sp, DiagCode::FrontSyntax, "Math.pow(base, exp) takes two arguments", "pass both operands: Math.pow(x, y)");
+                        return Ok(self.dummy_expr(sp));
+                    }
+                    return Ok(FExpr { span: sp, kind: FExprKind::Call { name: "pow".into(), args } });
                 }
                 // min/max in LILA are binary: fold three or more arguments
                 if (lower == "min" || lower == "max") && args.len() >= 2 {
@@ -4976,16 +5001,22 @@ mod tests {
             other => panic!("expected let, got {:?}", other),
         }
         match &body[1].kind {
-            FStmtKind::Let { expr, .. } => assert_eq!(crate::front::emit_lila::emit_expr(expr), "2 * 2 * 2"),
+            FStmtKind::Let { expr, .. } => assert_eq!(crate::front::emit_lila::emit_expr(expr), "__f32pow(f32(2), f32(3))"),
             other => panic!("expected let, got {:?}", other),
         }
-        // a runtime exponent is a named rejection with a fix
-        let err = parse_err(
+        // a runtime exponent routes to the deterministic FMA polynomial too
+        let mut ir = parse_ok(
             HostLang::TypeScript,
             "function update() { let n = 2; let b = Math.pow(2, n); }",
         );
-        assert!(err.contains("law-2/numbers"), "{}", err);
-        assert!(err.contains("x * x"), "{}", err);
+        crate::front::laws::apply(&mut ir).expect("laws");
+        match &ir.fns[0].body[1].kind {
+            FStmtKind::Let { expr, .. } => {
+                let s = crate::front::emit_lila::emit_expr(expr);
+                assert!(s.contains("__f32pow") || s.contains("sim_pow"), "{}", s);
+            }
+            other => panic!("expected let, got {:?}", other),
+        }
     }
 
     #[test]
@@ -5036,13 +5067,24 @@ mod tests {
     }
 
     #[test]
-    fn law2_blocks_nondeterministic_apis() {
-        let err = parse_err(HostLang::TypeScript, "function update() { let t = Date.now(); }");
-        assert!(err.contains("law-2/numbers"), "{}", err);
-        assert!(err.contains("wall-clock"), "{}", err);
-
-        let err = parse_err(HostLang::TypeScript, "function update() { let r = Math.random(); }");
-        assert!(err.contains("Math.random"), "{}", err);
+    fn law2_blocks_nondeterministic_apis_and_intercepts_ts_clock_rng() {
+        // Slice 2: Date.now/performance.now/Math.random route to liblila_sim.
+        let ir = parse_ok(
+            HostLang::TypeScript,
+            "function update() { let t = Date.now(); let r = Math.random(); let p = performance.now(); }",
+        );
+        let names: Vec<String> = ir.fns[0]
+            .body
+            .iter()
+            .filter_map(|s| match &s.kind {
+                FStmtKind::Let { expr, .. } => match &expr.kind {
+                    FExprKind::Call { name, .. } => Some(name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, vec!["sim_now_ms", "sim_random", "sim_now_ms"]);
 
         let err = parse_err(
             HostLang::CSharp,

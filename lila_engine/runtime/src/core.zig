@@ -1687,6 +1687,11 @@ pub const OP_ACOUNT: u16 = 0x9A;  // a=arr; pops val -> match count
 // capture them with the standard page-0 memcpy — free.
 pub const ADDR_MN_VAL: u32 = 0x001C;
 pub const ADDR_MN_CUR: u32 = 0x0020;
+// Slice 2 — SplitMix64 state for the deterministic simulation bridge. Page 0
+// so the state hash, snapshot and rollback cover it for free. Old carts
+// leave these bytes zero (the generator self-seeds with TEST_SEED on first use).
+pub const ADDR_SIM_RNG_LO: u32 = 0x0028;
+pub const ADDR_SIM_RNG_HI: u32 = 0x002C;
 
 // v21: ray hit-cell stash — the ONE free page-0 u32 before GLOBALS (0x80).
 // Packed u16: (x << 16) | y. Written by OP_RAY, read by rayx()/rayy().
@@ -1910,6 +1915,17 @@ pub const OP_LIGHT_RADIUS: u16 = 0xFC;
 pub const OP_SHADOW_PCSS: u16 = 0xFD;
 // Slice E2 all-caster opt-in
 pub const OP_SHADOW_CASTERS: u16 = 0xFE00; // extended: 0xFE prefix + sub-op 0x00
+// Slice 2 — deterministic simulation bridge opcodes (0xFE escape space)
+pub const OP_SIM_SEED: u16 = 0xFE01;
+pub const OP_SIM_RANDOM: u16 = 0xFE02;
+pub const OP_SIM_RNG_U32: u16 = 0xFE03;
+pub const OP_SIM_CLOCK: u16 = 0xFE04;
+pub const OP_SIM_MATH: u16 = 0xFE05;
+pub const OP_SIM_GRID: u16 = 0xFE06;
+comptime {
+    if (OP_SIM_SEED < OP_EXT_BASE or OP_SIM_GRID > OP_EXT_BASE + 255)
+        @compileError("sim bridge opcode outside the 0xFE00..0xFEFF escape space");
+}
 
 /// v54: the family's single-source semantics. Every fn is pure and exact
 /// (deterministic integer math — no rounding, no UB: the divide guards
@@ -2195,6 +2211,12 @@ pub fn opName(op: u16) ?[]const u8 {
         OP_LIGHT_RADIUS => "LIGHT_RADIUS",
         OP_SHADOW_PCSS => "SHADOW_PCSS",
         OP_SHADOW_CASTERS => "SHADOW_CASTERS",
+        OP_SIM_SEED => "SIM_SEED",
+        OP_SIM_RANDOM => "SIM_RANDOM",
+        OP_SIM_RNG_U32 => "SIM_RNG_U32",
+        OP_SIM_CLOCK => "SIM_CLOCK",
+        OP_SIM_MATH => "SIM_MATH",
+        OP_SIM_GRID => "SIM_GRID",
         OP_NOISE1 => "NOISE1",
         OP_NOISE2 => "NOISE2",
         OP_M_NEXT => "M_NEXT",

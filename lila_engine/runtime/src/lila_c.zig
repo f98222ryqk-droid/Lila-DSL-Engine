@@ -305,19 +305,21 @@ pub export fn lila_cart_hash() u64 {
 
 /// Byte size of an LSA1 save-state image (44 + MEM_SIZE).
 pub export fn lila_snapshot_size() usize {
-    return 44 + @as(usize, c.MEM_SIZE);
+    return tt.imageSize();
 }
 
 /// Serialize the ENTIRE engine state (a 2MB memcpy) into dst as an LSA1
 /// image — the "save anywhere, instantly" primitive. Returns 0 on success,
 /// -1 if the buffer is too small.
 pub export fn lila_snapshot_save(dst: [*]u8, len: usize) i32 {
-    if (len < 44 + @as(usize, c.MEM_SIZE)) return -1;
+    const extra = tt.extraSize();
+    const need = 44 + @as(usize, c.MEM_SIZE) + extra;
+    if (len < need) return -1;
     // v26.2: this IS a capture — the moment an LSA1 base (and thus a
     // potential delta base) is born. Arm the opt-in tracking epoch so a
     // subsequent lila_delta_save AGAINST THIS IMAGE takes the tracked path.
     tt.armDeltaTracking(c.rd32(c.ADDR_FRAME));
-    const out = dst[0 .. 44 + c.MEM_SIZE];
+    const out = dst[0..need];
     @memset(out[0..44], 0);
     std.mem.writeInt(u32, out[0..4], tt.SNAP_MAGIC, .little);
     std.mem.writeInt(u32, out[4..8], tt.SNAP_VERSION, .little);
@@ -327,7 +329,10 @@ pub export fn lila_snapshot_save(dst: [*]u8, len: usize) i32 {
     std.mem.writeInt(u32, out[24..28], c.spawn_denied_total, .little);
     std.mem.writeInt(u32, out[28..32], c.stream_drop_total, .little);
     std.mem.writeInt(u32, out[32..36], c.sram_dirty, .little);
-    @memcpy(out[44..], c.mem[0..]);
+    @memcpy(out[44 .. 44 + c.MEM_SIZE], c.mem[0..]);
+    if (extra != 0) {
+        if (tt.writeExtra(out[44 + c.MEM_SIZE ..]) != extra) return -1;
+    }
     return 0;
 }
 

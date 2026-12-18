@@ -60,9 +60,12 @@ static void run_pass(int install_aot, uint32_t frames, unsigned long long *hashe
     } else {
         lila_aot_uninstall();
     }
+    int zero_input = getenv("LILA_DIFF_ZERO_INPUT") != NULL;
     for (uint32_t f = 0; f < frames; f++) {
-        /* deterministic input pattern: a triangle wave on bit0+bit1 */
-        uint32_t mask = ((f / 7) % 2 ? 1u : 0u) | ((f / 13) % 2 ? 2u : 0u) | 4u;
+        /* deterministic input pattern: a triangle wave on bit0+bit1
+         * (or all-zero input for runner/WASM cross-tier parity gates) */
+        uint32_t mask = zero_input ? 0u
+            : (((f / 7) % 2 ? 1u : 0u) | ((f / 13) % 2 ? 2u : 0u) | 4u);
         lila_input_set(mask);
         lila_frame();
         hashes[f] = lila_state_hash(f);
@@ -112,6 +115,7 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr, "[pass1 run...]\n");
     run_pass(0, frames, h1);
+    uint64_t abi1 = lila_state_hash(frames);
     fprintf(stderr, "[pass1 done]\n");
     printf("interp: frame hashes 0..%u recorded (first %016llx)\n", frames - 1, h1[0]);
 
@@ -125,8 +129,11 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr, "[pass2 run...]\n");
     run_pass(1, frames, h2);
+    uint64_t abi2 = lila_state_hash(frames);
     fprintf(stderr, "[pass2 done]\n");
     printf("aot:    frame hashes 0..%u recorded (first %016llx)\n", frames - 1, h2[0]);
+    printf("FINAL abi interp=%016llx aot=%016llx\n", (unsigned long long)abi1, (unsigned long long)abi2);
+    if (abi1 != abi2) failures++;
 
     /* ---- compare ---- */
     for (uint32_t f = 0; f < frames; f++) {

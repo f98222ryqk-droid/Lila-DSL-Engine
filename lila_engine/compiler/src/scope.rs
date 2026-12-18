@@ -94,6 +94,11 @@ const BUILTIN_CALLS: &[&str] = &[
     "damp", "saved", "savedf", "dist", "atan2", "rad", "swept_hit", "proj3", "projx",
     "projy", "projok", "alen", "min", "max", "abs", "clamp", "lerp",
     "key_pressed", "key_released", "dist_nearest",
+    "sim_seed", "sim_random", "sim_rng_u32", "sim_dt", "sim_elapsed", "sim_now_ms",
+    "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
+    "sim_grid_circle", "sim_grid_box",
+    "phys_overlap", "phys_ray", "phys_status", "phys_add_body", "phys_step",
+    "phys_body_grounded",
 ];
 
 /// Engine-readable register names — a member with one of these names would

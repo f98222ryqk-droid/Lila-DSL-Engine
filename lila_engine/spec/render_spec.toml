@@ -1717,6 +1717,45 @@ code  = 0xFE00
 form  = ["none", "none", "none"]
 tier  = "all"
 
+# Slice 2 — liblila_sim deterministic simulation bridge. All extended
+# opcodes live above SHADOW_CASTERS in the 0xFE00 escape space, tier
+# "bridge" so AOT routes them through the interpreter's real VM dispatch.
+[[opcode]]
+name  = "SIM_SEED"
+code  = 0xFE01
+form  = ["none", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "SIM_RANDOM"
+code  = 0xFE02
+form  = ["none", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "SIM_RNG_U32"
+code  = 0xFE03
+form  = ["none", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "SIM_CLOCK"
+code  = 0xFE04
+form  = ["u8", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "SIM_MATH"
+code  = 0xFE05
+form  = ["u8", "none", "none"]
+tier  = "bridge"
+
+[[opcode]]
+name  = "SIM_GRID"
+code  = 0xFE06
+form  = ["u8", "u8", "u8"]
+tier  = "bridge"
+
 # -----------------------------------------------------------------------------
 # [[primitive]] — the render primitive vocabulary (`render #n { prim <kind>
 # <slot> (<cap>); }`). `id` is the ABI-8 wire byte: it MUST equal the

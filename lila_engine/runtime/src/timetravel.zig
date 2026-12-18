@@ -18,6 +18,7 @@ const c = @import("core.zig");
 const layout = @import("layout.zig");
 const vm = @import("vm.zig");
 const drawlist = @import("drawlist.zig");
+const phys3d = @import("phys3d.zig");
 
 /// v1.0 S1: the ONLY hashed simulation boundary is SimArena[0..sim_used].
 /// CODE/EXTRA/STREAM live in the OutArena and are never touched by the hash.
@@ -234,7 +235,8 @@ pub fn stateHashLegacy(frame: u32) u64 {
 /// same value the C/wasm ABIs bake): a file saved by cartridge X loads
 /// only while X (or an identical-schema hot-swap) is the live cartridge.
 pub fn serialize(alloc: std.mem.Allocator, snap: Snapshot) ![]u8 {
-    const out = try alloc.alloc(u8, 44 + c.MEM_SIZE);
+    const extra_n = phys3d.snapshotSize();
+    const out = try alloc.alloc(u8, 44 + c.MEM_SIZE + extra_n);
     @memset(out[0..44], 0);
     std.mem.writeInt(u32, out[0..4], SNAP_MAGIC, .little);
     std.mem.writeInt(u32, out[4..8], SNAP_VERSION, .little);
@@ -245,7 +247,10 @@ pub fn serialize(alloc: std.mem.Allocator, snap: Snapshot) ![]u8 {
     std.mem.writeInt(u32, out[24..28], s.spawn_denied_total, .little);
     std.mem.writeInt(u32, out[28..32], s.stream_drop_total, .little);
     std.mem.writeInt(u32, out[32..36], s.sram_dirty, .little);
-    @memcpy(out[44..], snap.mem[0..]);
+    @memcpy(out[44 .. 44 + c.MEM_SIZE], snap.mem[0..]);
+    if (extra_n != 0) {
+        if (phys3d.writeSnapshot(out[44 + c.MEM_SIZE ..]) != extra_n) return error.BadSize;
+    }
     return out;
 }
 
@@ -329,10 +334,29 @@ pub fn parseAndRestore(image: []const u8) DeserError!u32 {
     @memcpy(c.mem[0..], image[44 .. 44 + mem_size]);
     c.invalidateHashAll(); // v25: bulk memcpy is invisible to write tracking
     writeScalars(s);
+    const base_len = 44 + mem_size;
+    if (image.len > base_len) {
+        if (!phys3d.restoreSnapshot(image[base_len..])) return DeserError.BadSize;
+    }
     vm.resetVm();
     drawlist.invalidate(); // v27: same restore contract as Snapshot.restore
     @import("present.zig").clearTileHashes(); // v88 T1: same rewind law
     return frame;
+}
+
+/// Slice 2: current LSA1 image size (header + memory + optional physics trailer).
+pub fn imageSize() usize {
+    return 44 + @as(usize, c.MEM_SIZE) + phys3d.snapshotSize();
+}
+
+/// Current size of the optional physics trailer (0 for non-physics carts).
+pub fn extraSize() usize {
+    return phys3d.snapshotSize();
+}
+
+/// Write the optional physics trailer after the 44 + MEM_SIZE image bytes.
+pub fn writeExtra(dst: []u8) usize {
+    return phys3d.writeSnapshot(dst);
 }
 
 /// Load any LSA image the migration chain can bring home. The fast path

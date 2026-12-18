@@ -1223,6 +1223,73 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Int)
         }
+        // Slice 2: liblila_sim deterministic bridge.
+        "sim_seed" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: sim_seed(seed) takes one int arg", crate::diag::cur_pos()));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            if vt != VT::Int {
+                return Err(format!("line {}: sim_seed seed must be int, got {:?}", crate::diag::cur_pos(), vt));
+            }
+            Ok(VT::Int)
+        }
+        "sim_random" | "sim_rng_u32" | "sim_dt" | "sim_elapsed" | "sim_now_ms" => {
+            if !args.is_empty() {
+                return Err(format!("line {}: {}() takes no args", crate::diag::cur_pos(), name));
+            }
+            Ok(if name == "sim_random" || name == "sim_dt" || name == "sim_elapsed" || name == "sim_now_ms" { VT::F32 } else { VT::Int })
+        }
+        "sim_sin" | "sim_cos" | "sim_exp" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: {}(x) takes one f32 arg", crate::diag::cur_pos(), name));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            if vt != VT::F32 {
+                return Err(format!("line {}: {} arg must be f32, got {:?}", crate::diag::cur_pos(), name, vt));
+            }
+            Ok(VT::F32)
+        }
+        "sim_atan2" | "sim_pow" => {
+            if args.len() != 2 {
+                return Err(format!("line {}: {}(a, b) takes two f32 args", crate::diag::cur_pos(), name));
+            }
+            for a in args {
+                let vt = expr_type(a, env, f, r)?;
+                if vt != VT::F32 {
+                    return Err(format!("line {}: {} args must be f32, got {:?}", crate::diag::cur_pos(), name, vt));
+                }
+            }
+            Ok(VT::F32)
+        }
+        "sim_grid_circle" | "sim_grid_box" => {
+            let want = if name == "sim_grid_circle" { 6 } else { 7 };
+            if args.len() != want {
+                return Err(format!("line {}: {} takes {} args", crate::diag::cur_pos(), name, want));
+            }
+            let arr_pos = if name == "sim_grid_circle" { [0usize, 5] } else { [0usize, 6] };
+            for ai in arr_pos {
+                match &args[ai] {
+                    Expr::Ident(g) => {
+                        if r.arr_index.get(&(crate::checker::GLOBAL_ENT, g.clone())).is_none_or(|&i| r.arrays[i].ent != crate::checker::GLOBAL_ENT) {
+                            return Err(format!("line {}: {} array '{}' is not a global array", crate::diag::cur_pos(), name, g));
+                        }
+                    }
+                    _ => return Err(format!("line {}: {} array arg must be a global array name", crate::diag::cur_pos(), name)),
+                }
+            }
+            let cvt = expr_type(&args[1], env, f, r)?;
+            if cvt != VT::Int {
+                return Err(format!("line {}: {} count must be int, got {:?}", crate::diag::cur_pos(), name, cvt));
+            }
+            for i in 2..want - 1 {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if !matches!(vt, VT::Fixed | VT::Int) {
+                    return Err(format!("line {}: {} coordinate arg {} must be fixed or int, got {:?}", crate::diag::cur_pos(), name, i + 1, vt));
+                }
+            }
+            Ok(VT::Int)
+        }
         // v8 OPTIMIZER subsystem 3: swept Minkowski interval test —
         // swept_hit(ax, ay, avx, avy, bx, by, hw, hh) -> bool. Compiled to a
         // SINGLE branchless opcode (OP_SWEPT); the exact per-axis 1D solve is

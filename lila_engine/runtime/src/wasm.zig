@@ -361,7 +361,7 @@ export fn lila_pool_cell_write(p: i32, f: i32, row: i32, lane: i32, v: i32) i32 
 
 /// Exact LSA1 image size (44-byte header + the whole flat memory).
 export fn lila_snapshot_size() i32 {
-    return @intCast(44 + @as(usize, c.MEM_SIZE));
+    return @intCast(tt.imageSize());
 }
 
 /// Serialize the ENTIRE engine state into the host buffer at LINEAR address
@@ -370,7 +370,8 @@ export fn lila_snapshot_size() i32 {
 /// corruption). Any other wild pointer is the wasm trap's business, exactly
 /// like every other host-buffer export.
 export fn lila_snapshot_save(dst: i32, len: i32) i32 {
-    const need: usize = 44 + @as(usize, c.MEM_SIZE);
+    const extra = tt.extraSize();
+    const need: usize = 44 + @as(usize, c.MEM_SIZE) + extra;
     if (len < 0 or @as(usize, @intCast(len)) < need) return -1;
     const base: usize = @intFromPtr(&c.mem);
     const off: usize = @intCast(@as(u32, @bitCast(dst)));
@@ -385,7 +386,10 @@ export fn lila_snapshot_save(dst: i32, len: i32) i32 {
     std.mem.writeInt(u32, out[24..28], @intCast(c.spawn_denied_total & 0xFFFFFFFF), .little);
     std.mem.writeInt(u32, out[28..32], @intCast(c.stream_drop_total & 0xFFFFFFFF), .little);
     std.mem.writeInt(u32, out[32..36], c.sram_dirty, .little);
-    @memcpy(out[44..], c.mem[0..]);
+    @memcpy(out[44 .. 44 + c.MEM_SIZE], c.mem[0..]);
+    if (extra != 0) {
+        if (tt.writeExtra(out[44 + c.MEM_SIZE ..]) != extra) return -1;
+    }
     return 0;
 }
 
@@ -394,12 +398,13 @@ export fn lila_snapshot_save(dst: i32, len: i32) i32 {
 /// image overlapping the engine window it restores over). lila_last_error
 /// carries the G0.3 rejection code (ERR_SNAP_*).
 export fn lila_snapshot_load(src: i32, len: i32) i32 {
-    const need: usize = 44 + @as(usize, c.MEM_SIZE);
-    if (len < 0 or @as(usize, @intCast(len)) < need) return -1;
+    const min_need: usize = 44 + @as(usize, c.MEM_SIZE);
+    if (len < 0 or @as(usize, @intCast(len)) < min_need) return -1;
+    const image_len: usize = @intCast(len);
     const base: usize = @intFromPtr(&c.mem);
     const off: usize = @intCast(@as(u32, @bitCast(src)));
-    if (off + need > base and off < base + c.mem.len) return -1;
-    const image = @as([*]const u8, @ptrFromInt(off))[0..need];
+    if (off + image_len > base and off < base + c.mem.len) return -1;
+    const image = @as([*]const u8, @ptrFromInt(off))[0..image_len];
     c.last_error = 0;
     const f = tt.deserializeInto(image) catch |e| {
         c.last_error = switch (e) {

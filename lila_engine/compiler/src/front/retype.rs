@@ -35,9 +35,11 @@ pub fn helper_body(name: &str) -> Option<&'static str> {
         "__f32lerp" => "fn __f32lerp(a: f32, b: f32, t: f32) { return fma(b - a, t, a); }",
         "__f32fma" => "fn __f32fma(a: f32, b: f32, c: f32) { return fma(a, b, c); }",
         "__f32hypot" => "fn __f32hypot(a: f32, b: f32) { return fsqrt(a * a + b * b); }",
-        "__f32sin" => "fn __f32sin(x: f32) { return f32(sin(ang(fixed(x)))); }",
-        "__f32cos" => "fn __f32cos(x: f32) { return f32(cos(ang(fixed(x)))); }",
-        "__f32atan2" => "fn __f32atan2(y: f32, x: f32) { return f32(rad(atan2(fixed(y), fixed(x)))); }",
+        "__f32sin" => "fn __f32sin(x: f32) { return sim_sin(x); }",
+        "__f32cos" => "fn __f32cos(x: f32) { return sim_cos(x); }",
+        "__f32atan2" => "fn __f32atan2(y: f32, x: f32) { return sim_atan2(y, x); }",
+        "__f32exp" => "fn __f32exp(x: f32) { return sim_exp(x); }",
+        "__f32pow" => "fn __f32pow(x: f32, y: f32) { return sim_pow(x, y); }",
         _ => return None,
     })
 }
@@ -143,7 +145,10 @@ impl<'a> W<'a> {
                 "f32" | "sector_f32" | "fabs" | "fsqrt" | "fma" => Some(FieldTy::F32),
                 "__f32min" | "__f32max" | "__f32floor" | "__f32ceil" | "__f32trunc" | "__f32round"
                 | "__f32sign" | "__f32clamp" | "__f32lerp" | "__f32fma" | "__f32hypot"
-                | "__f32sin" | "__f32cos" | "__f32atan2" => Some(FieldTy::F32),
+                | "__f32sin" | "__f32cos" | "__f32atan2" | "__f32exp" | "__f32pow"
+                | "sim_random" | "sim_dt" | "sim_elapsed" | "sim_now_ms"
+                | "sim_sin" | "sim_cos" | "sim_atan2" | "sim_exp" | "sim_pow" => Some(FieldTy::F32),
+                "sim_seed" | "sim_rng_u32" | "sim_grid_circle" | "sim_grid_box" => Some(FieldTy::U(16)),
                 "fixed" | "sin" | "cos" | "atan2" | "abs" | "min" | "max" | "floor" | "ceil"
                 | "round" | "sign" | "smoothstep" | "sat" | "rad" | "ang" | "dist" | "anim"
                 | "sum" | "fmin" | "fmax" => Some(FieldTy::Fixed),
@@ -336,6 +341,36 @@ impl<'a> W<'a> {
             "sqrt" => {
                 let x = self.cast(a.remove(0), FieldTy::F32);
                 call(sp, "fsqrt", vec![x])
+            }
+            "exp" => {
+                let x = self.cast(a.remove(0), FieldTy::F32);
+                self.helper("__f32exp", vec![x], sp)
+            }
+            "pow" => {
+                if a.len() != 2 {
+                    return call(sp, name, a);
+                }
+                let x = self.cast(a.remove(0), FieldTy::F32);
+                let y = self.cast(a.remove(0), FieldTy::F32);
+                self.helper("__f32pow", vec![x, y], sp)
+            }
+            "sim_seed" if !a.is_empty() => {
+                let x = a.remove(0);
+                let x = if self.ty_of(&x) == Some(FieldTy::F32) { call(sp, "int", vec![x]) } else { x };
+                call(sp, "sim_seed", vec![x])
+            }
+            "sim_grid_circle" | "sim_grid_box" if a.len() == if name == "sim_grid_circle" { 6 } else { 7 } => {
+                let out_idx = if name == "sim_grid_circle" { 5 } else { 6 };
+                for i in 1..out_idx {
+                    if i == 1 {
+                        let x = a[i].clone();
+                        if self.ty_of(&x) == Some(FieldTy::F32) { a[i] = call(sp, "int", vec![x]); }
+                    } else {
+                        let x = a[i].clone();
+                        a[i] = self.cast(x, FieldTy::Fixed);
+                    }
+                }
+                call(sp, name, a)
             }
 
             "hypot" => {

@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x751fb85082a16260 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x9ac5266a55d5c57f — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 // SYNTHESIZED GATE HARNESS (R3): one test family per feature block —
 // boundary probes derived from the spec's own numeric limits, driven
@@ -329,6 +329,12 @@ fn opcodes_pin_codegen_constants() {
             "LIGHT_RADIUS" => crate::codegen::OP_LIGHT_RADIUS, // [spec/render_spec.toml:1696]
             "SHADOW_PCSS" => crate::codegen::OP_SHADOW_PCSS, // [spec/render_spec.toml:1702]
             "SHADOW_CASTERS" => crate::codegen::OP_SHADOW_CASTERS, // [spec/render_spec.toml:1714]
+            "SIM_SEED" => crate::codegen::OP_SIM_SEED, // [spec/render_spec.toml:1723]
+            "SIM_RANDOM" => crate::codegen::OP_SIM_RANDOM, // [spec/render_spec.toml:1729]
+            "SIM_RNG_U32" => crate::codegen::OP_SIM_RNG_U32, // [spec/render_spec.toml:1735]
+            "SIM_CLOCK" => crate::codegen::OP_SIM_CLOCK, // [spec/render_spec.toml:1741]
+            "SIM_MATH" => crate::codegen::OP_SIM_MATH, // [spec/render_spec.toml:1747]
+            "SIM_GRID" => crate::codegen::OP_SIM_GRID, // [spec/render_spec.toml:1753]
             _ => panic!("{} has no codegen::OP_* constant — the spec and codegen.rs drifted (regenerate + rewire)", spec.name),
         };
         assert_eq!(
@@ -502,7 +508,7 @@ fn host_intrinsics_pin_the_zig_registry() {
 // [[style_node]] gates — boundary probes through the REAL parser
 // (auto-derived from the spec's numeric limits + the explicit probe lists)
 // ---------------------------------------------------------------------------
-/// [spec/render_spec.toml:1960] style_node light — the declared limits ARE the parser's
+/// [spec/render_spec.toml:1999] style_node light — the declared limits ARE the parser's
 #[test]
 fn style_node_light_probes() {
     // max_bands = 8: 8 ascending bands parse, 9 refuse
@@ -512,25 +518,25 @@ fn style_node_light_probes() {
     assert_refused("light: bogus 0.5;", "spec probe_refused", "cel");
 }
 
-/// [spec/render_spec.toml:1973] style_node sun — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2012] style_node sun — the declared limits ARE the parser's
 #[test]
 fn style_node_sun_probes() {
     assert_refused("sun: 0 0 0;", "spec probe_refused", "sun");
 }
 
-/// [spec/render_spec.toml:1982] style_node ramp — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2021] style_node ramp — the declared limits ARE the parser's
 #[test]
 fn style_node_ramp_probes() {
 }
 
-/// [spec/render_spec.toml:1988] style_node fog — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2027] style_node fog — the declared limits ARE the parser's
 #[test]
 fn style_node_fog_probes() {
     assert_refused("fog: 0x8090A8 6.0 5.0;", "spec probe_refused", "fog");
     assert_refused("fog: 0x8090A8 -1.0 5.0;", "spec probe_refused", "fog");
 }
 
-/// [spec/render_spec.toml:1998] style_node quantize — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2037] style_node quantize — the declared limits ARE the parser's
 #[test]
 fn style_node_quantize_probes() {
     // levels 2..=256: both edges parse, both neighbors refuse
@@ -548,7 +554,7 @@ fn style_node_quantize_probes() {
 fn spec_shape_matches_the_manifest() {
     assert_eq!(PRIM_COUNT, 7);
     assert_eq!(STYLE_NODE_COUNT, 5);
-    assert_eq!(OPCODE_COUNT, 255);
+    assert_eq!(OPCODE_COUNT, 261);
     assert_eq!(SPEC_FILE, "spec/render_spec.toml");
 }
 

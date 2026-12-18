@@ -7478,3 +7478,43 @@ movie), wasm_fresh ALL GREEN (7 checks). FNV `0AF8F6D5832CCADD`, rows
   195 bin, 2 ignored); state gate 90/90 + 9/9 snapshots match golden; fp
   rules PASS; render_gate --strict ALL GREEN.
 - Repo still has no `turbo-rush.ts` (Slice 6 note).
+
+## 2026-12-18 — Sanad part 3, slice 2: liblila_sim deterministic bridge
+
+- Added `runtime/shims/liblila_sim.ts` typed surface and native ABI bindings:
+  six extended opcodes (`SIM_SEED`, `SIM_RANDOM`, `SIM_RNG_U32`, `SIM_CLOCK`,
+  `SIM_MATH`, `SIM_GRID` at 0xFE01..0xFE06, tier "bridge") generated through
+  `spec/render_spec.toml`; SplitMix64 state in page-0 hashed state at
+  `ADDR_SIM_RNG_LO/HI` (0x28/0x2C); fixed 60 Hz clock; zero-libm FMA
+  polynomials in `runtime/src/ffast.zig`; spatial-grid circle/box queries;
+  deterministic A*; 3D physics/car bridge (`phys_*` statements/builtins);
+  move_and_slide/solid spawn fields; physics snapshot trailer after
+  44+MEM_SIZE when active.
+- Frontend automatically routes `Math.random` -> sim_random, `Date.now` /
+  `performance.now` -> sim_now_ms, and `Math.sin/cos/atan2/exp/pow` ->
+  sim_* FMA math; other host clock/storage APIs stay law-2 rejects.
+- LILA-SSA lowerer covers arrays (`arr_load`/`arr_store`), spawn special
+  fields, spatial grid/A*, and phys statements/builtins via `Native`
+  instructions; Slice 1 compatibility kept (existing 4-fn/10-block/50-inst
+  proof module unchanged; 14/14 lila_ssa unit tests pass).
+- Gate `scripts/test_shim_sim.sh`: PASS 19 FAIL 0 — SSA bin+json verified
+  (9 fns, 15 blocks, 773 insts) with mutated native op rejected
+  (E_SSA_UNKNOWN_BUILTIN); 360-frame 3-tier parity Zig VM = WASM = C AOT =
+  LLVM AOT end hash `0x49DD8909759AC503` (36/36 samples every 10), 4 KiB
+  Merkle root tree==full `FB1060E22F2F0682` (458 windows >= 300); WASM and
+  native C ABI rollback save@0 -> step60 -> load -> step60 == step60
+  `0x8889FA159887C0E4`, step61 `0x71F49C068FCD8472` differs; snapshot
+  2,098,540 bytes with 1,344-byte physics trailer; snapshot corruption
+  sabotage lands and breaks parity on both tiers; WASM input corruption
+  moves hash `0x49DD... -> 0x96AD...`; timing median of 5 runs with spread:
+  runner 85.33 ms (56.08..142.69), node WASM 141.46 ms (127.11..186.02).
+  Runner side effects isolated to $OUT (no game.wav drift).
+- `scripts/lila_aot_diff.c`: optional `LILA_DIFF_ZERO_INPUT=1` and `FINAL
+  abi` line enable direct cross-tier AOT final-hash comparison; default
+  behavior unchanged.
+- Standing gates: cargo test --release 592 passed / 0 failed (397 lib +
+  195 bin, 2 ignored); state gate 90/90 + 9/9 snapshots match golden; fp
+  rules PASS; render_gate --strict ALL GREEN (build/render_gate restored);
+  test_lila_ssa_abi.sh PASS 30 FAIL 0; test_front_ts.sh PASS; temp
+  `demo/front/_tmp_*.ts` removed; `game.wav` restored.
+- Repo still has no `turbo-rush.ts` (Slice 6 note).

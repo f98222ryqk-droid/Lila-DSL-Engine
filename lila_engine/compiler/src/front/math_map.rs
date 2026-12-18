@@ -67,14 +67,9 @@ pub fn map_math_member(member: &str) -> Option<MathOutcome> {
         "clamp" => MathOutcome::Map("clamp"),
         "lerp" => MathOutcome::Map("lerp"),
         "fma" => MathOutcome::Map("fma"),
-        "pow" => MathOutcome::Block {
-            why: "Math.Pow is outside the deterministic LUT vocabulary",
-            hint: "use repeated multiplication (x*x, x*x*x) — the optimizer folds it",
-        },
-        "random" => MathOutcome::Block {
-            why: "Math.random is a host RNG — non-deterministic by construction",
-            hint: "use Lila.rand() — the engine's seeded, snapshot/rewind-safe LCG register",
-        },
+        "pow" => MathOutcome::Map("pow"),
+        "random" => MathOutcome::Map("random"),
+        "exp" => MathOutcome::Map("exp"),
         // v86: sign joins the deterministic curve vocabulary (sat/sign/
         // smoothstep/powi/remap — see docs/LANGUAGE.md "math fn")
         "sign" => MathOutcome::Map("sign"),
@@ -87,7 +82,7 @@ pub fn map_math_member(member: &str) -> Option<MathOutcome> {
         // the direction (x, y) under `vx = sin(rot), vy = -cos(rot)`. It is
         // NOT a radian number; `ang(number)` converts a radian fixed.
         "atan2" => MathOutcome::Map("atan2"),
-        "atan" | "tan" | "asin" | "acos" | "log" | "log2" | "log10" | "exp" | "cbrt"
+        "atan" | "tan" | "asin" | "acos" | "log" | "log2" | "log10" | "cbrt"
         | "ieeeremainder" => MathOutcome::Block {
             why: "this Math member is outside the deterministic LUT vocabulary",
             hint: "the LUT set is sin/cos/abs/min/max/floor/ceil/round + the v86 curves (sign/smoothstep/sat) — precompute anything richer into a global table or a `math fn`",
@@ -102,8 +97,7 @@ pub fn map_math_member(member: &str) -> Option<MathOutcome> {
 pub fn blocked_root(lang: HostLang, ident: &str) -> Option<(&'static str, &'static str)> {
     let table: &[(&str, &str, &str)] = match lang {
         HostLang::TypeScript => &[
-            ("Date", "wall-clock time — deterministic replay is impossible", "schedule from the frame counter `t` (a global you own)"),
-            ("performance", "host timing — non-deterministic", "measure with the frame counter"),
+            ("Intl", "locale/host formatting — non-deterministic", "text is a compile-time atom"),
             ("console", "console I/O is a side effect outside the hash chain", "surface state through draw_text / draw_num instead"),
             ("fetch", "network I/O — non-deterministic", "assets are compiled in by forge; gameplay is deterministic"),
             ("localStorage", "storage I/O — outside the snapshot chain", "use save(ix, value) — the engine's SRAM slots"),
@@ -164,8 +158,8 @@ mod tests {
     }
 
     #[test]
-    fn pow_and_random_are_blocked_with_guidance() {
-        for m in ["Pow", "Random", "random", "Log", "Tan"] {
+    fn blocked_math_members_keep_guidance() {
+        for m in ["Log", "Tan", "Cbrt"] {
             match map_math_member(m) {
                 Some(MathOutcome::Block { why, hint }) => {
                     assert!(!why.is_empty());
@@ -183,8 +177,8 @@ mod tests {
 
     #[test]
     fn blocked_roots_cover_both_languages() {
-        let (why, _) = blocked_root(HostLang::TypeScript, "Date").expect("Date");
-        assert!(why.contains("wall-clock"));
+        let (why, _) = blocked_root(HostLang::TypeScript, "process").expect("process");
+        assert!(!why.is_empty());
         assert!(blocked_root(HostLang::TypeScript, "localStorage").is_some());
         assert!(blocked_root(HostLang::TypeScript, "setTimeout").is_some());
         assert!(blocked_root(HostLang::CSharp, "DateTime").is_some());

@@ -2548,6 +2548,143 @@ pub fn step(dt: f32) i32 {
     return total_points;
 }
 
+// ===========================================================================
+// Slice 2 — rollback trailer for module statics outside c.mem.
+//
+// Only non-empty worlds carry a trailer: a cart that never touches physics
+// keeps the exact legacy 44 + MEM_SIZE snapshot bytes (state-gate goldens).
+// The trailer is intentionally complete for the active world: colliders,
+// bodies, gravity, solver parameters, the warm-start cache and the scalar
+// status/telemetry fields that feed cart queries.
+// ===========================================================================
+
+const SNAP_MAGIC: u32 = 0x32594850; // "PHY2"
+const SNAP_SCALARS: usize = 15 * 4;
+
+fn snapActive() bool {
+    return n_colliders != 0 or n_bodies != 0 or prev_cache_n != 0 or cart_overlap_n != 0 or cart_last_ray_valid;
+}
+
+fn snapScalarsSize() usize {
+    return SNAP_SCALARS;
+}
+
+pub fn snapshotSize() usize {
+    if (!snapActive()) return 0;
+    const head: usize = 4 * 4; // magic, n_colliders, n_bodies, prev_cache_n
+    return head + snapScalarsSize() +
+        @as(usize, n_colliders) * @sizeOf(Collider) +
+        @as(usize, n_bodies) * @sizeOf(Body) +
+        @as(usize, prev_cache_n) * @sizeOf(CacheEntry);
+}
+
+fn putU32(dst: []u8, off: *usize, v: u32) void {
+    std.mem.writeInt(u32, dst[off.*..][0..4], v, .little);
+    off.* += 4;
+}
+
+fn putF32(dst: []u8, off: *usize, v: f32) void {
+    putU32(dst, off, @bitCast(v));
+}
+
+fn getU32(src: []const u8, off: *usize) u32 {
+    const v = std.mem.readInt(u32, src[off.*..][0..4], .little);
+    off.* += 4;
+    return v;
+}
+
+fn getF32(src: []const u8, off: *usize) f32 {
+    return @bitCast(getU32(src, off));
+}
+
+pub fn writeSnapshot(dst: []u8) usize {
+    const need = snapshotSize();
+    if (need == 0 or dst.len < need) return 0;
+    var o: usize = 0;
+    putU32(dst, &o, SNAP_MAGIC);
+    putU32(dst, &o, n_colliders);
+    putU32(dst, &o, n_bodies);
+    putU32(dst, &o, prev_cache_n);
+    putF32(dst, &o, body_gravity.x);
+    putF32(dst, &o, body_gravity.y);
+    putF32(dst, &o, body_gravity.z);
+    putU32(dst, &o, solver_iterations);
+    putF32(dst, &o, solver_slop);
+    putF32(dst, &o, solver_restitution_threshold);
+    putU32(dst, &o, @intFromEnum(last_status));
+    putU32(dst, &o, cap_limit);
+    putU32(dst, &o, body_cap_limit);
+    putU32(dst, &o, overflow_events);
+    putU32(dst, &o, bad_events);
+    putU32(dst, &o, cart_overlap_n);
+    putU32(dst, &o, @intFromBool(cart_last_ray_valid));
+    putU32(dst, &o, @intCast(n_manifolds));
+    putU32(dst, &o, total_contact_points);
+    const cb = std.mem.sliceAsBytes(colliders[0..n_colliders]);
+    @memcpy(dst[o .. o + cb.len], cb);
+    o += cb.len;
+    const bb = std.mem.sliceAsBytes(bodies[0..n_bodies]);
+    @memcpy(dst[o .. o + bb.len], bb);
+    o += bb.len;
+    const pb = std.mem.sliceAsBytes(prev_cache[0..prev_cache_n]);
+    @memcpy(dst[o .. o + pb.len], pb);
+    o += pb.len;
+    return o;
+}
+
+pub fn restoreSnapshot(src: []const u8) bool {
+    if (src.len < 16 + snapScalarsSize()) return false;
+    var o: usize = 0;
+    if (getU32(src, &o) != SNAP_MAGIC) return false;
+    const nc = getU32(src, &o);
+    const nb = getU32(src, &o);
+    const pc = getU32(src, &o);
+    if (nc > MAX_COLLIDERS or nb > MAX_BODIES or pc > MAX_CACHE_POINTS) return false;
+    const need = 16 + snapScalarsSize() +
+        @as(usize, nc) * @sizeOf(Collider) +
+        @as(usize, nb) * @sizeOf(Body) +
+        @as(usize, pc) * @sizeOf(CacheEntry);
+    if (src.len != need) return false;
+    body_gravity = .{ .x = getF32(src, &o), .y = getF32(src, &o), .z = getF32(src, &o) };
+    solver_iterations = getU32(src, &o);
+    solver_slop = getF32(src, &o);
+    solver_restitution_threshold = getF32(src, &o);
+    const st = getU32(src, &o);
+    last_status = if (st <= 2) @enumFromInt(st) else .bad;
+    cap_limit = getU32(src, &o);
+    body_cap_limit = getU32(src, &o);
+    overflow_events = getU32(src, &o);
+    bad_events = getU32(src, &o);
+    cart_overlap_n = getU32(src, &o);
+    cart_last_ray_valid = getU32(src, &o) != 0;
+    n_manifolds = getU32(src, &o);
+    total_contact_points = getU32(src, &o);
+    n_colliders = nc;
+    n_bodies = nb;
+    prev_cache_n = pc;
+    next_cache_n = 0;
+    const cb_len = @as(usize, nc) * @sizeOf(Collider);
+    if (cb_len != 0) {
+        const dstb = std.mem.sliceAsBytes(colliders[0..nc]);
+        @memcpy(dstb, src[o .. o + cb_len]);
+        o += cb_len;
+    }
+    const bb_len = @as(usize, nb) * @sizeOf(Body);
+    if (bb_len != 0) {
+        const dstb = std.mem.sliceAsBytes(bodies[0..nb]);
+        @memcpy(dstb, src[o .. o + bb_len]);
+        o += bb_len;
+    }
+    const pb_len = @as(usize, pc) * @sizeOf(CacheEntry);
+    if (pb_len != 0) {
+        const dstb = std.mem.sliceAsBytes(prev_cache[0..pc]);
+        @memcpy(dstb, src[o .. o + pb_len]);
+        o += pb_len;
+    }
+    grid_dirty = true;
+    return true;
+}
+
 fn bodyIdOf(id: i32) ?u32 {
     if (id < 0) return null;
     const uid: u32 = @intCast(id);

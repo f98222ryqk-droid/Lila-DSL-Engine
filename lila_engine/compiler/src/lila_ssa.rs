@@ -333,6 +333,9 @@ pub enum InstKind {
     ArenaLoad { handle: Reg, off: u32 },
     ArenaStore { handle: Reg, off: u32, val: Reg },
     Phi { incoming: Vec<(u32, Reg)> },
+    /// Slice 2: explicit native bridge op with array/field references and
+    /// scalar register arguments (array load/store, sim grid/astar, phys).
+    Native { op: String, refs: Vec<u32>, args: Vec<Reg> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -444,6 +447,9 @@ const BUILTINS: &[&str] = &[
     "fsqrt", "fabs", "fmin", "fmax", "lerp", "clamp", "atan2", "hypot",
     "rad", "ang", "key", "rand", "anim", "count", "plen", "pfull",
     "f32", "fixed", "int", "sector_f32", "fma",
+    "sim_seed", "sim_random", "sim_rng_u32", "sim_dt", "sim_elapsed",
+    "sim_now_ms", "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
+    "phys_step",
 ];
 
 /// Static verifier — see the module docs for the exact checks.
@@ -1079,6 +1085,74 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                             }
                         }
                     }
+                    InstKind::Native { op, refs, args } => {
+                        let fixed_arity = match op.as_str() {
+                            "arr_load" => Some((1usize, 1usize)),
+                            "arr_store" => Some((1, 2)),
+                            "spawn_field" => Some((1, 2)),
+                            "sim_grid_circle" => Some((2, 4)),
+                            "sim_grid_box" => Some((2, 5)),
+                            "astar" => Some((2, 6)),
+                            "phys_add_box" => Some((1, 7)),
+                            "phys_add_sphere" => Some((0, 4)),
+                            "phys_add_capsule" => Some((0, 7)),
+                            "phys_hit" => Some((1, 2)),
+                            "phys_ray_hit" => Some((1, 1)),
+                            "phys_gravity" => Some((0, 3)),
+                            "phys_set_body_vel" => Some((0, 4)),
+                            "phys_get_body_pos" | "phys_get_body_vel" | "phys_get_body_ang_vel" | "phys_get_body_rot" => Some((1, 2)),
+                            "phys_set_body_ang_vel" => Some((0, 4)),
+                            "phys_apply_impulse" => Some((0, 7)),
+                            "phys_apply_torque_impulse" => Some((0, 4)),
+                            "phys_set_solver" => Some((0, 3)),
+                            "phys_reset" => Some((0, 0)),
+                            _ => None,
+                        };
+                        let arity_ok = if op == "phys_add_body" {
+                            (refs.is_empty() && matches!(args.len(), 7 | 9 | 10)) || (refs.len() == 1 && args.len() == 10)
+                        } else if let Some((nr, na)) = fixed_arity {
+                            refs.len() == nr && args.len() == na
+                        } else {
+                            false
+                        };
+                        if fixed_arity.is_none() && op != "phys_add_body" {
+                            push(err(E_UNKNOWN_BUILTIN, format!("unknown native SSA op '{}'", op)));
+                        } else if !arity_ok {
+                            push(err(E_TYPE, format!("native op '{}' has {} refs and {} args (wrong arity)", op, refs.len(), args.len())));
+                        }
+                        for rf in refs {
+                            if *rf > 4096 {
+                                push(err(E_BOUNDS, format!("native op '{}' ref {} exceeds bounded table span", op, rf)));
+                            }
+                        }
+                        let ret_ok = match op.as_str() {
+                            "arr_load" => inst.ty.is_scalar() && inst.ty != SsaTy::Handle,
+                            "sim_grid_circle" | "sim_grid_box" | "astar" | "phys_add_body" => inst.ty == SsaTy::I32,
+                            _ => inst.ty == SsaTy::Void,
+                        };
+                        if !ret_ok {
+                            push(err(E_TYPE, format!("native op '{}' defines {}, which does not match its result type", op, inst.ty.name())));
+                        }
+                        for (ai, r) in args.iter().enumerate() {
+                            check_use(*r, &mut push);
+                            if let Some(t) = ty_of(*r, &mut push) {
+                                let want_handle = op == "spawn_field" && ai == 0;
+                                let ok = if want_handle {
+                                    t == SsaTy::Handle
+                                } else {
+                                    t.is_scalar() && t != SsaTy::Handle
+                                };
+                                if !ok {
+                                    push(err(E_TYPE, format!("native op '{}' arg {} (%{}) has illegal type {}", op, ai, r, t.name())));
+                                }
+                                if matches!(inst.kind, InstKind::Native { .. }) && (op == "arr_load" || op == "arr_store") && ai == 0 {
+                                    if !matches!(t, SsaTy::I32 | SsaTy::U32) {
+                                        push(err(E_TYPE, format!("native op '{}' index %{} has type {}, want i32/u32", op, r, t.name())));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     InstKind::Phi { incoming } => {
                         // Type unification across incoming operands.
                         let mut seen_ty: Option<SsaTy> = None;
@@ -1289,6 +1363,13 @@ pub fn encode_binary(m: &Module) -> Vec<u8> {
                         b.push(22); put_u32(&mut b, incoming.len() as u32);
                         for (p, r) in incoming { put_u32(&mut b, *p); put_u32(&mut b, *r); }
                     }
+                    InstKind::Native { op, refs, args } => {
+                        b.push(23); put_str(&mut b, op);
+                        put_u32(&mut b, refs.len() as u32);
+                        for rf in refs { put_u32(&mut b, *rf); }
+                        put_u32(&mut b, args.len() as u32);
+                        for a in args { put_u32(&mut b, *a); }
+                    }
                 }
             }
             match &bl.term {
@@ -1427,6 +1508,18 @@ pub fn decode_binary(bytes: &[u8]) -> Result<Module, Diag> {
                         for _ in 0..n { incoming.push((r.u32()?, r.u32()?)); }
                         InstKind::Phi { incoming }
                     }
+                    23 => {
+                        let opname = r.string()?;
+                        let nr = r.u32()?;
+                        if nr > 4096 { return Err(Diag::new(E_FORMAT, "native ref count exceeds bound")); }
+                        let mut refs = Vec::with_capacity(nr as usize);
+                        for _ in 0..nr { refs.push(r.u32()?); }
+                        let na = r.u32()?;
+                        if na > 4096 { return Err(Diag::new(E_FORMAT, "native arg count exceeds bound")); }
+                        let mut args = Vec::with_capacity(na as usize);
+                        for _ in 0..na { args.push(r.u32()?); }
+                        InstKind::Native { op: opname, refs, args }
+                    }
                     _ => return Err(Diag::new(E_FORMAT, format!("unknown instruction opcode tag {}", op))),
                 };
                 insts.push(Inst { dst, ty, kind });
@@ -1550,6 +1643,13 @@ pub fn encode_json(m: &Module) -> String {
                             if j > 0 { s.push(','); }
                             s.push_str(&format!("[{},{}]", p, r));
                         }
+                        s.push(']');
+                    }
+                    InstKind::Native { op, refs, args } => {
+                        s.push_str(&format!("\"op\":\"native\",\"name\":{},\"refs\":[", jstr(op)));
+                        for (j, rf) in refs.iter().enumerate() { if j > 0 { s.push(','); } s.push_str(&rf.to_string()); }
+                        s.push_str("],\"args\":[");
+                        for (j, a) in args.iter().enumerate() { if j > 0 { s.push(','); } s.push_str(&a.to_string()); }
                         s.push(']');
                     }
                 }
@@ -1854,6 +1954,12 @@ pub fn decode_json(text: &str) -> Result<Module, Diag> {
                         }
                         InstKind::Phi { incoming }
                     }
+                    "native" => {
+                        let opname = ij.req("name")?.as_str()?.to_string();
+                        let mut refs = Vec::new();
+                        for x in ij.req("refs")?.as_arr()? { refs.push(x.as_u32()?); }
+                        InstKind::Native { op: opname, refs, args: jregs(ij.req("args")?)? }
+                    }
                     other => return Err(Diag::new(E_FORMAT, format!("unknown instruction op '{}'", other))),
                 };
                 insts.push(Inst { dst, ty, kind });
@@ -1893,6 +1999,7 @@ struct EntityInfo {
 struct Sym {
     tf_types: Vec<SsaTy>,
     globals: HashMap<String, (u32, SsaTy)>,
+    garrs: HashMap<String, (u32, SsaTy)>,
     entities: Vec<EntityInfo>,
     ent_index: HashMap<String, usize>,
     fns: Vec<FnSig>,
@@ -1934,6 +2041,9 @@ fn builtin_ret_ty(name: &str, args: &[SsaTy]) -> Result<SsaTy, String> {
             let any_f32 = args.iter().any(|t| *t == SsaTy::F32);
             if any_f32 { SsaTy::F32 } else { SsaTy::Q32_32 }
         }
+        "sim_seed" | "sim_rng_u32" | "phys_step" => SsaTy::I32,
+        "sim_random" | "sim_dt" | "sim_elapsed" | "sim_now_ms" | "sim_sin" | "sim_cos"
+        | "sim_atan2" | "sim_exp" | "sim_pow" => SsaTy::F32,
         other => return Err(format!("LILA-SSA lower: unknown builtin '{}'", other)),
     })
 }
@@ -1943,7 +2053,27 @@ const BUILTIN_NAMES: &[&str] = &[
     "fsqrt", "fabs", "fmin", "fmax", "lerp", "clamp", "atan2", "hypot",
     "rad", "ang", "key", "rand", "anim", "count", "plen", "pfull",
     "f32", "fixed", "int", "sector_f32", "fma",
+    "sim_seed", "sim_random", "sim_rng_u32", "sim_dt", "sim_elapsed",
+    "sim_now_ms", "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
+    "phys_step",
 ];
+
+fn array_ref(sym: &Sym, e: &Expr) -> Result<(u32, SsaTy), String> {
+    match e {
+        Expr::Ident(n) => sym.garrs.get(n).copied().ok_or_else(|| format!("LILA-SSA lower: '{}' is not a global array", n)),
+        _ => Err("LILA-SSA lower: expected a global array name".to_string()),
+    }
+}
+
+fn special_spawn_field(name: &str) -> Option<u32> {
+    match name {
+        "size_w" => Some(0),
+        "size_h" => Some(1),
+        "move_and_slide" => Some(2),
+        "solid" => Some(3),
+        _ => None,
+    }
+}
 
 fn expr_ty(
     sym: &Sym,
@@ -2002,7 +2132,47 @@ fn expr_ty(
                 unify_num(ta, tb).ok_or_else(|| format!("LILA-SSA lower: ternary arms {} and {} do not unify", ta.name(), tb.name()))?
             }
         }
+        Expr::Index(base, idx) => {
+            let (_, et) = array_ref(sym, base)?;
+            let it = expr_ty(sym, idx, locals)?;
+            if !matches!(it, SsaTy::I32 | SsaTy::U32) {
+                return Err(format!("LILA-SSA lower: array index has type {}, want int", it.name()));
+            }
+            et
+        }
         Expr::Call(name, args) => {
+            match name.as_str() {
+                "astar" => {
+                    if args.len() != 8 { return Err("LILA-SSA lower: astar takes 8 args".to_string()); }
+                    array_ref(sym, &args[0])?; array_ref(sym, &args[3])?;
+                    for i in [1usize, 2, 4, 5, 6, 7] { let _ = expr_ty(sym, &args[i], locals)?; }
+                    return Ok(SsaTy::I32);
+                }
+                "sim_grid_circle" => {
+                    if args.len() != 6 { return Err("LILA-SSA lower: sim_grid_circle takes 6 args".to_string()); }
+                    array_ref(sym, &args[0])?; array_ref(sym, &args[5])?;
+                    for i in 1..5 { let _ = expr_ty(sym, &args[i], locals)?; }
+                    return Ok(SsaTy::I32);
+                }
+                "sim_grid_box" => {
+                    if args.len() != 7 { return Err("LILA-SSA lower: sim_grid_box takes 7 args".to_string()); }
+                    array_ref(sym, &args[0])?; array_ref(sym, &args[6])?;
+                    for i in 1..6 { let _ = expr_ty(sym, &args[i], locals)?; }
+                    return Ok(SsaTy::I32);
+                }
+                "phys_add_body" => {
+                    let skip = if args.len() == 11 { array_ref(sym, &args[6])?; Some(6usize) } else { None };
+                    if !matches!(args.len(), 7 | 9 | 10 | 11) {
+                        return Err(format!("LILA-SSA lower: phys_add_body takes 7, 9, 10 or 11 args, got {}", args.len()));
+                    }
+                    for (i, a) in args.iter().enumerate() {
+                        if Some(i) == skip { continue; }
+                        let _ = expr_ty(sym, a, locals)?;
+                    }
+                    return Ok(SsaTy::I32);
+                }
+                _ => {}
+            }
             let ats: Result<Vec<SsaTy>, String> = args.iter().map(|a| expr_ty(sym, a, locals)).collect();
             let ats = ats?;
             if fn_index_has(sym, name) {
@@ -2059,6 +2229,7 @@ pub fn lower_program(prog: &ast::Program, _atom_names: &[String]) -> Result<Modu
     let mut sym = Sym {
         tf_types: Vec::new(),
         globals: HashMap::new(),
+        garrs: HashMap::new(),
         entities: Vec::new(),
         ent_index: HashMap::new(),
         fns: Vec::new(),
@@ -2071,6 +2242,10 @@ pub fn lower_program(prog: &ast::Program, _atom_names: &[String]) -> Result<Modu
         let tf = sym.tf_types.len() as u32;
         sym.tf_types.push(ty);
         sym.globals.insert(g.name.clone(), (tf, ty));
+    }
+    for (ai, a) in prog.garrs.iter().enumerate() {
+        let et = ty_of_ast(&a.elem)?;
+        sym.garrs.insert(a.name.clone(), (ai as u32, et));
     }
     // Entities + their fields.
     for (ei, e) in prog.entities.iter().enumerate() {
@@ -2248,6 +2423,18 @@ struct Lower<'a> {
 }
 
 impl<'a> Lower<'a> {
+    fn arr_id(&self, name: &str) -> Result<u32, String> {
+        self.sym.garrs.get(name).map(|(id, _)| *id).ok_or_else(|| format!("LILA-SSA lower: '{}' is not a global array", name))
+    }
+
+    fn native_arg(&self, b: &mut Builder, env: &Env, e: &Expr) -> Result<u32, String> {
+        let (r, t, _) = self.expr(b, env, e)?;
+        if !t.is_scalar() || t == SsaTy::Handle {
+            return Err(format!("LILA-SSA lower: native argument has illegal type {}", t.name()));
+        }
+        Ok(r)
+    }
+
     fn cast_to(&self, b: &mut Builder, reg: u32, from: SsaTy, to: SsaTy) -> Result<u32, String> {
         if from == to { return Ok(reg); }
         if !from.is_scalar() || !to.is_scalar() || from == SsaTy::Handle || to == SsaTy::Handle || from == SsaTy::Bool || to == SsaTy::Bool {
@@ -2363,6 +2550,15 @@ impl<'a> Lower<'a> {
                     Err(format!("LILA-SSA lower: unknown identifier '{}'", n))
                 }
             }
+            Expr::Index(base, idx) => {
+                let (aid, ety) = array_ref(self.sym, base)?;
+                let (ir, it, _) = self.expr(b, env, idx)?;
+                if !matches!(it, SsaTy::I32 | SsaTy::U32) {
+                    return Err(format!("LILA-SSA lower: array index has type {}, want int", it.name()));
+                }
+                let r = b.emit(ety, InstKind::Native { op: "arr_load".into(), refs: vec![aid], args: vec![ir] })?;
+                Ok((r, ety, None))
+            }
             Expr::Field(base, name) => {
                 let var = match &**base {
                     Expr::Ident(n) => env.vars.get(n),
@@ -2470,6 +2666,55 @@ impl<'a> Lower<'a> {
                     }
                     let dst = b.emit(sig.ret, InstKind::Call { fn_idx: fi as u32, args: regs })?;
                     return Ok((dst, sig.ret, None));
+                }
+                match name.as_str() {
+                    "astar" => {
+                        if args.len() != 8 { return Err("LILA-SSA lower: astar takes 8 args".to_string()); }
+                        let (g, _) = array_ref(self.sym, &args[0])?;
+                        let (p, _) = array_ref(self.sym, &args[3])?;
+                        let mut regs = Vec::new();
+                        for i in [1usize, 2, 4, 5, 6, 7] { regs.push(self.native_arg(b, env, &args[i])?); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "astar".into(), refs: vec![g, p], args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "sim_grid_circle" => {
+                        if args.len() != 6 { return Err("LILA-SSA lower: sim_grid_circle takes 6 args".to_string()); }
+                        let (pos, _) = array_ref(self.sym, &args[0])?;
+                        let (out, _) = array_ref(self.sym, &args[5])?;
+                        let mut regs = Vec::new();
+                        for i in 1..5 { regs.push(self.native_arg(b, env, &args[i])?); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "sim_grid_circle".into(), refs: vec![pos, out], args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "sim_grid_box" => {
+                        if args.len() != 7 { return Err("LILA-SSA lower: sim_grid_box takes 7 args".to_string()); }
+                        let (pos, _) = array_ref(self.sym, &args[0])?;
+                        let (out, _) = array_ref(self.sym, &args[6])?;
+                        let mut regs = Vec::new();
+                        for i in 1..6 { regs.push(self.native_arg(b, env, &args[i])?); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "sim_grid_box".into(), refs: vec![pos, out], args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "phys_add_body" => {
+                        if !matches!(args.len(), 7 | 9 | 10 | 11) {
+                            return Err(format!("LILA-SSA lower: phys_add_body takes 7, 9, 10 or 11 args, got {}", args.len()));
+                        }
+                        let mut refs = Vec::new();
+                        let mut skip: Option<usize> = None;
+                        if args.len() == 11 {
+                            let (qa, _) = array_ref(self.sym, &args[6])?;
+                            refs.push(qa);
+                            skip = Some(6);
+                        }
+                        let mut regs = Vec::new();
+                        for (i, a) in args.iter().enumerate() {
+                            if Some(i) == skip { continue; }
+                            regs.push(self.native_arg(b, env, a)?);
+                        }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "phys_add_body".into(), refs, args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    _ => {}
                 }
                 if !BUILTIN_NAMES.contains(&name.as_str()) {
                     return Err(format!("LILA-SSA lower: unknown function/builtin '{}'", name));
@@ -2584,6 +2829,25 @@ impl<'a> Lower<'a> {
                         } else {
                             Err(format!("LILA-SSA lower: assignment to unknown '{}'", name))
                         }
+                    }
+                    Expr::Index(base, idx) => {
+                        let (aid, ety) = array_ref(self.sym, base)?;
+                        let (ir, it, _) = self.expr(b, env, idx)?;
+                        if !matches!(it, SsaTy::I32 | SsaTy::U32) {
+                            return Err(format!("LILA-SSA lower: array index has type {}, want int", it.name()));
+                        }
+                        let ir = if it == SsaTy::I32 { ir } else { self.coerce_to(b, ir, it, SsaTy::I32)? };
+                        let mut val = (rhs_reg, rhs_ty);
+                        if !matches!(op, AssignOp::Set) {
+                            let old = b.emit(ety, InstKind::Native { op: "arr_load".into(), refs: vec![aid], args: vec![ir] })?;
+                            let bop = assign_binop(*op)?;
+                            let res = self.arith(b, bop, (old, ety), val)?;
+                            val = res;
+                        }
+                        let r = self.coerce_to(b, val.0, val.1, ety)?;
+                        let r = if ety == SsaTy::F32 { b.emit(SsaTy::F32, InstKind::CanonF32 { src: r })? } else { r };
+                        b.emit(SsaTy::Void, InstKind::Native { op: "arr_store".into(), refs: vec![aid], args: vec![ir, r] })?;
+                        Ok(true)
                     }
                     Expr::Field(base, fname) => {
                         let var = match &**base {
@@ -2789,15 +3053,115 @@ impl<'a> Lower<'a> {
                     .ok_or_else(|| format!("LILA-SSA lower: spawn of unknown entity '{}'", tyname))?;
                 let h = b.emit(SsaTy::Handle, InstKind::Spawn { entity: ei as u32 })?;
                 for (fname, fe) in fields {
-                    let (tf, fty) = *self.sym.entities[ei]
-                        .by_name
-                        .get(fname)
-                        .ok_or_else(|| format!("LILA-SSA lower: entity '{}' has no field '{}'", tyname, fname))?;
                     let (r, t, _) = self.expr(b, env, fe)?;
-                    let r = self.coerce_to(b, r, t, fty)?;
-                    let r = if fty == SsaTy::F32 { b.emit(SsaTy::F32, InstKind::CanonF32 { src: r })? } else { r };
-                    b.emit(SsaTy::Void, InstKind::FieldStore { tf, handle: h, val: r })?;
+                    if let Some((tf, fty)) = self.sym.entities[ei].by_name.get(fname).copied() {
+                        let r = self.coerce_to(b, r, t, fty)?;
+                        let r = if fty == SsaTy::F32 { b.emit(SsaTy::F32, InstKind::CanonF32 { src: r })? } else { r };
+                        b.emit(SsaTy::Void, InstKind::FieldStore { tf, handle: h, val: r })?;
+                    } else if let Some(code) = special_spawn_field(fname) {
+                        if !t.is_scalar() || t == SsaTy::Handle {
+                            return Err(format!("LILA-SSA lower: spawn field '{}' has illegal type {}", fname, t.name()));
+                        }
+                        let r = if t == SsaTy::F32 { b.emit(SsaTy::F32, InstKind::CanonF32 { src: r })? } else { r };
+                        b.emit(SsaTy::Void, InstKind::Native { op: "spawn_field".into(), refs: vec![code], args: vec![h, r] })?;
+                    } else {
+                        return Err(format!("LILA-SSA lower: entity '{}' has no field '{}'", tyname, fname));
+                    }
                 }
+                Ok(true)
+            }
+            Stmt::PhysReset => {
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_reset".into(), refs: vec![], args: vec![] })?;
+                Ok(true)
+            }
+            Stmt::PhysAddBox { cx, cy, cz, hx, hy, hz, q, qoff } => {
+                let aid = self.arr_id(q)?;
+                let args = vec![
+                    self.native_arg(b, env, cx)?, self.native_arg(b, env, cy)?, self.native_arg(b, env, cz)?,
+                    self.native_arg(b, env, hx)?, self.native_arg(b, env, hy)?, self.native_arg(b, env, hz)?,
+                    self.native_arg(b, env, qoff)?,
+                ];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_add_box".into(), refs: vec![aid], args })?;
+                Ok(true)
+            }
+            Stmt::PhysAddSphere { cx, cy, cz, r } => {
+                let args = vec![self.native_arg(b, env, cx)?, self.native_arg(b, env, cy)?, self.native_arg(b, env, cz)?, self.native_arg(b, env, r)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_add_sphere".into(), refs: vec![], args })?;
+                Ok(true)
+            }
+            Stmt::PhysAddCapsule { ax, ay, az, bx, by, bz, r } => {
+                let args = vec![
+                    self.native_arg(b, env, ax)?, self.native_arg(b, env, ay)?, self.native_arg(b, env, az)?,
+                    self.native_arg(b, env, bx)?, self.native_arg(b, env, by)?, self.native_arg(b, env, bz)?,
+                    self.native_arg(b, env, r)?,
+                ];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_add_capsule".into(), refs: vec![], args })?;
+                Ok(true)
+            }
+            Stmt::PhysHit { out, off, index } => {
+                let aid = self.arr_id(out)?;
+                let args = vec![self.native_arg(b, env, off)?, self.native_arg(b, env, index)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_hit".into(), refs: vec![aid], args })?;
+                Ok(true)
+            }
+            Stmt::PhysRayHit { out, off } => {
+                let aid = self.arr_id(out)?;
+                let args = vec![self.native_arg(b, env, off)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_ray_hit".into(), refs: vec![aid], args })?;
+                Ok(true)
+            }
+            Stmt::PhysGravity { x, y, z } => {
+                let args = vec![self.native_arg(b, env, x)?, self.native_arg(b, env, y)?, self.native_arg(b, env, z)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_gravity".into(), refs: vec![], args })?;
+                Ok(true)
+            }
+            Stmt::PhysSetBodyVel { id, vx, vy, vz } => {
+                let args = vec![self.native_arg(b, env, id)?, self.native_arg(b, env, vx)?, self.native_arg(b, env, vy)?, self.native_arg(b, env, vz)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_set_body_vel".into(), refs: vec![], args })?;
+                Ok(true)
+            }
+            Stmt::PhysGetBodyPos { id, out, off } => {
+                let aid = self.arr_id(out)?;
+                let args = vec![self.native_arg(b, env, id)?, self.native_arg(b, env, off)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_get_body_pos".into(), refs: vec![aid], args })?;
+                Ok(true)
+            }
+            Stmt::PhysGetBodyVel { id, out, off } => {
+                let aid = self.arr_id(out)?;
+                let args = vec![self.native_arg(b, env, id)?, self.native_arg(b, env, off)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_get_body_vel".into(), refs: vec![aid], args })?;
+                Ok(true)
+            }
+            Stmt::PhysSetBodyAngVel { id, wx, wy, wz } => {
+                let args = vec![self.native_arg(b, env, id)?, self.native_arg(b, env, wx)?, self.native_arg(b, env, wy)?, self.native_arg(b, env, wz)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_set_body_ang_vel".into(), refs: vec![], args })?;
+                Ok(true)
+            }
+            Stmt::PhysGetBodyAngVel { id, out, off } => {
+                let aid = self.arr_id(out)?;
+                let args = vec![self.native_arg(b, env, id)?, self.native_arg(b, env, off)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_get_body_ang_vel".into(), refs: vec![aid], args })?;
+                Ok(true)
+            }
+            Stmt::PhysGetBodyRot { id, out, off } => {
+                let aid = self.arr_id(out)?;
+                let args = vec![self.native_arg(b, env, id)?, self.native_arg(b, env, off)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_get_body_rot".into(), refs: vec![aid], args })?;
+                Ok(true)
+            }
+            Stmt::PhysApplyImpulse { id, ix, iy, iz, px, py, pz } => {
+                let args = vec![self.native_arg(b, env, id)?, self.native_arg(b, env, ix)?, self.native_arg(b, env, iy)?, self.native_arg(b, env, iz)?, self.native_arg(b, env, px)?, self.native_arg(b, env, py)?, self.native_arg(b, env, pz)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_apply_impulse".into(), refs: vec![], args })?;
+                Ok(true)
+            }
+            Stmt::PhysApplyTorqueImpulse { id, tx, ty, tz } => {
+                let args = vec![self.native_arg(b, env, id)?, self.native_arg(b, env, tx)?, self.native_arg(b, env, ty)?, self.native_arg(b, env, tz)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_apply_torque_impulse".into(), refs: vec![], args })?;
+                Ok(true)
+            }
+            Stmt::PhysSetSolver { iterations, slop, threshold } => {
+                let args = vec![self.native_arg(b, env, iterations)?, self.native_arg(b, env, slop)?, self.native_arg(b, env, threshold)?];
+                b.emit(SsaTy::Void, InstKind::Native { op: "phys_set_solver".into(), refs: vec![], args })?;
                 Ok(true)
             }
             Stmt::Kill(e) => {

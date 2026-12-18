@@ -17,7 +17,8 @@ const audio_queue = @import("audio_queue.zig"); // v93 slice 8: audio v2 one-way
 const vm21 = @import("vm21.zig");
 const vm22 = @import("vm22.zig");
 const cover = @import("cover.zig");
-const aot_bridge = @import("lila_aot_bridge.zig"); // v78 Staged-B: the one lila_drawq leaf (tier-identical plane)
+const aot_bridge = @import("lila_aot_bridge.zig");
+const sim_shim = @import("sim_shim.zig"); // v78 Staged-B: the one lila_drawq leaf (tier-identical plane)
 
 
 // v23.2: pub — the AOT bridge comptime-asserts its C-side LilaState mirror
@@ -867,6 +868,46 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
         c.OP_SHADOW_CASTERS => {
             const on = pop();
             aot_bridge.lila_shadow_casters(on);
+        },
+        // ---------------- Slice 2: liblila_sim deterministic bridge ----------------
+        c.OP_SIM_SEED => {
+            const s = pop();
+            push(sim_shim.seed(s));
+        },
+        c.OP_SIM_RANDOM => {
+            const r = sim_shim.randomF32();
+            push(@bitCast(r));
+        },
+        c.OP_SIM_RNG_U32 => push(sim_shim.rngU32()),
+        c.OP_SIM_CLOCK => {
+            const sel: u32 = @as(u32, @bitCast(a)) & 0xFF;
+            const r = sim_shim.clock(sel);
+            push(@bitCast(r));
+        },
+        c.OP_SIM_MATH => {
+            const sel: u32 = @as(u32, @bitCast(a)) & 0xFF;
+            const bb = if (sel == 2 or sel == 4) pop() else 0;
+            const aa = pop();
+            push(sim_shim.math(sel, aa, bb));
+        },
+        c.OP_SIM_GRID => {
+            const pos_id: u32 = @as(u32, @bitCast(a)) & 0xFF;
+            const out_id: u32 = @as(u32, @bitCast(b)) & 0xFF;
+            const kind: u32 = @as(u32, @bitCast(cc)) & 0xFF;
+            var args = [5]i32{ 0, 0, 0, 0, 0 };
+            if (kind == 0) {
+                args[3] = pop();
+                args[2] = pop();
+                args[1] = pop();
+                args[0] = pop();
+            } else {
+                args[4] = pop();
+                args[3] = pop();
+                args[2] = pop();
+                args[1] = pop();
+                args[0] = pop();
+            }
+            push(sim_shim.grid(pos_id, out_id, kind, args, if (kind == 0) 4 else 5));
         },
         c.OP_PUSH_S8 => hPushS8(a),
         c.OP_PUSH_POOL => hPushPool(a),

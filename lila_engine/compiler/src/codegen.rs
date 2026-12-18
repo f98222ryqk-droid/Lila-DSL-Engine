@@ -3497,6 +3497,67 @@ impl<'a> Gen<'a> {
                         self.instrs.push(Instr::new(OP_SHR));
                         Ok(VT::Fixed)
                     }
+                    // ---------------- Slice 2: liblila_sim bridge ----------------
+                    "sim_seed" => {
+                        let vt = self.gen_expr(&args[0], env, f, refs)?;
+                        if vt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                        self.instrs.push(Instr::new(OP_SIM_SEED));
+                        Ok(VT::Int)
+                    }
+                    "sim_random" => {
+                        self.instrs.push(Instr::new(OP_SIM_RANDOM));
+                        Ok(VT::F32)
+                    }
+                    "sim_rng_u32" => {
+                        self.instrs.push(Instr::new(OP_SIM_RNG_U32));
+                        Ok(VT::Int)
+                    }
+                    "sim_dt" => {
+                        self.instrs.push(Instr::a(OP_SIM_CLOCK, 0));
+                        Ok(VT::F32)
+                    }
+                    "sim_elapsed" => {
+                        self.instrs.push(Instr::a(OP_SIM_CLOCK, 1));
+                        Ok(VT::F32)
+                    }
+                    "sim_now_ms" => {
+                        self.instrs.push(Instr::a(OP_SIM_CLOCK, 2));
+                        Ok(VT::F32)
+                    }
+                    "sim_sin" | "sim_cos" | "sim_exp" => {
+                        self.gen_expr(&args[0], env, f, refs)?;
+                        let sel = if name == "sim_sin" { 0 } else if name == "sim_cos" { 1 } else { 3 };
+                        self.instrs.push(Instr::a(OP_SIM_MATH, sel));
+                        Ok(VT::F32)
+                    }
+                    "sim_atan2" | "sim_pow" => {
+                        self.gen_expr(&args[0], env, f, refs)?;
+                        self.gen_expr(&args[1], env, f, refs)?;
+                        let sel = if name == "sim_atan2" { 2 } else { 4 };
+                        self.instrs.push(Instr::a(OP_SIM_MATH, sel));
+                        Ok(VT::F32)
+                    }
+                    "sim_grid_circle" | "sim_grid_box" => {
+                        let circle = name == "sim_grid_circle";
+                        let pid = match &args[0] {
+                            Expr::Ident(g) => *self.arrs.get(&(GLOBAL_ENT, g.clone()))
+                                .ok_or_else(|| crate::diag::internal(&format!("{} pos array {}", name, g)))?,
+                            _ => return Err("internal: sim_grid pos array".into()),
+                        };
+                        let oi = if circle { 5 } else { 6 };
+                        let oid = match &args[oi] {
+                            Expr::Ident(g) => *self.arrs.get(&(GLOBAL_ENT, g.clone()))
+                                .ok_or_else(|| crate::diag::internal(&format!("{} out array {}", name, g)))?,
+                            _ => return Err("internal: sim_grid out array".into()),
+                        };
+                        let cvt = self.gen_expr(&args[1], env, f, refs)?;
+                        if cvt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
+                        for a in &args[2..oi] {
+                            self.gen_num_fixed(a, env, f, refs)?;
+                        }
+                        self.instrs.push(Instr::abc(OP_SIM_GRID, pid as i32, oid as i32, if circle { 0 } else { 1 }));
+                        Ok(VT::Int)
+                    }
                     // v8 OPTIMIZER subsystem 3: swept Minkowski interval test
                     // (stack: ax ay avx avy bx by hw hh -> bool). ONE opcode,
                     // the whole continuous 1D inequality solve per axis.

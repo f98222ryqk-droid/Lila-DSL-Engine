@@ -4753,3 +4753,26 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   test_wasm_diff ALL GREEN (31 checks, 21 carts, 630 chain samples + movie).
   Known checkout gaps unchanged: missing `runtime/src/test_*.zig`,
   `freeze_goldens.sh --check` no manifest, no ALSA on VM.
+
+## Slice 2 — liblila_sim deterministic simulation, physics & math bridge (2026-12-18)
+
+- Added `runtime/shims/liblila_sim.ts` + `runtime/src/sim_shim.zig` + six
+  extended SIM_* opcodes (0xFE01..0xFE06, tier "bridge", generated via
+  `spec/render_spec.toml`) exposing SplitMix64 RNG, fixed 60 Hz clock,
+  zero-libm FMA math, SpatialGrid queries, deterministic A*, 3D rigid-body
+  physics and move_and_slide. Frontend intercepts `Math.random`, `Date.now`,
+  `performance.now`, `Math.sin/cos/atan2/exp/pow` into the bridge. Physics
+  state is covered by an optional snapshot trailer after 44+MEM_SIZE.
+- LILA-SSA lowerer supports arrays, spawn special fields, spatial/A* and
+  phys statements/builtins (`Native` instructions); Slice 1 proof module
+  and 14 lila_ssa unit tests unchanged.
+- Gate `scripts/test_shim_sim.sh` PASS 19 FAIL 0: 360-frame 3-tier parity
+  end hash `0x49DD8909759AC503` (Zig VM = WASM = C AOT = LLVM AOT), 36/36
+  chain samples, 4 KiB Merkle root tree==full `FB1060E22F2F0682`
+  (458 windows), rollback parity `0x8889FA159887C0E4` on WASM + native C
+  ABI (snapshot 2,098,540 bytes, 1,344-byte physics trailer; step 61
+  differs), sabotage legs land on SSA/input/snapshot, timing median of 5
+  with spread (runner 85.33 ms; WASM 141.46 ms).
+- Standing gates: cargo test --release 592 passed / 0 failed; state gate
+  90/90 + 9/9; fp rules PASS; render_gate --strict ALL GREEN;
+  test_lila_ssa_abi PASS 30 FAIL 0; test_front_ts PASS.

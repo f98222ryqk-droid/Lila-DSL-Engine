@@ -6,6 +6,20 @@ All notable changes to LILA Engine are recorded here.
 
 ### Added
 
+- LILA-SSA Slice 2 (Sanad part 3): `liblila_sim` deterministic bridge —
+  `runtime/shims/liblila_sim.ts`, `runtime/src/sim_shim.zig`, and six
+  generated extended opcodes (0xFE01..0xFE06, tier "bridge") for SplitMix64
+  RNG, fixed 60 Hz clock, zero-libm FMA math, SpatialGrid queries, A*,
+  3D rigid-body/car physics and move_and_slide. Host `Math.random`,
+  `Date.now`, `performance.now`, `Math.sin/cos/atan2/exp/pow` route to the
+  bridge; physics snapshot trailer extends LSA1 images only when active.
+  LILA-SSA lowering covers arrays, special spawn fields, spatial/A* and
+  phys statements/builtins via `Native` instructions. Gate
+  `scripts/test_shim_sim.sh` PASS 19 FAIL 0: 360-frame Zig VM / C AOT /
+  LLVM AOT / WASM end hash `0x49DD8909759AC503`, Merkle root
+  `FB1060E22F2F0682` (458 windows), WASM+native rollback parity
+  `0x8889FA159887C0E4` (physics trailer 1,344 B), sabotage legs landed,
+  timing median of 5 with spread.
 - LILA-SSA Slice 1 (Sanad part 3): `compiler/src/lila_ssa.rs` — canonical
   versioned binary (`LSSA` v1) + JSON (`"format":"LILA-SSA"`) typed SSA
   interchange IR (typed registers, `f32`/`q32_32`, `f32_fma` ->

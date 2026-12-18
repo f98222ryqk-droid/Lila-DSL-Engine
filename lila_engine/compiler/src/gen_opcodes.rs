@@ -17,13 +17,13 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x751fb85082a16260 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x9ac5266a55d5c57f — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 // THE WIRE VOCABULARY: the OP_* constants, the operand forms (sig)
 // and the disasm mnemonics — one row per [[opcode]] block in the
 // manifest. codegen.rs glob-re-exports this module, so the constants
-// are `codegen::OP_*` exactly as before (255 of them — v81).
+// are `codegen::OP_*` exactly as before (261 of them — v81).
 //
 // Adding an opcode: ONE [[opcode]] block in spec/render_spec.toml + the
 // arms (the math body — the codegen emit arm, the vm.zig interpreter
@@ -296,6 +296,12 @@ pub const OP_AUDIO_LISTENER: u16 = 0xFB; // [spec/render_spec.toml:1677]
 pub const OP_LIGHT_RADIUS: u16 = 0xFC; // [spec/render_spec.toml:1696]
 pub const OP_SHADOW_PCSS: u16 = 0xFD; // [spec/render_spec.toml:1702]
 pub const OP_SHADOW_CASTERS: u16 = 0xFE00; // [spec/render_spec.toml:1714]
+pub const OP_SIM_SEED: u16 = 0xFE01; // [spec/render_spec.toml:1723]
+pub const OP_SIM_RANDOM: u16 = 0xFE02; // [spec/render_spec.toml:1729]
+pub const OP_SIM_RNG_U32: u16 = 0xFE03; // [spec/render_spec.toml:1735]
+pub const OP_SIM_CLOCK: u16 = 0xFE04; // [spec/render_spec.toml:1741]
+pub const OP_SIM_MATH: u16 = 0xFE05; // [spec/render_spec.toml:1747]
+pub const OP_SIM_GRID: u16 = 0xFE06; // [spec/render_spec.toml:1753]
 
 // ---------------------------------------------------------------------------
 // The operand kinds (was: codegen.rs's OpK) — the wire's immediate shapes
@@ -586,6 +592,12 @@ pub fn sig(op: u16) -> (OpK, OpK, OpK) {
         OP_LIGHT_RADIUS => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1696]
         OP_SHADOW_PCSS => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1702]
         OP_SHADOW_CASTERS => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1714]
+        OP_SIM_SEED => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1723]
+        OP_SIM_RANDOM => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1729]
+        OP_SIM_RNG_U32 => (OpK::None, OpK::None, OpK::None), // [spec/render_spec.toml:1735]
+        OP_SIM_CLOCK => (OpK::U8, OpK::None, OpK::None), // [spec/render_spec.toml:1741]
+        OP_SIM_MATH => (OpK::U8, OpK::None, OpK::None), // [spec/render_spec.toml:1747]
+        OP_SIM_GRID => (OpK::U8, OpK::U8, OpK::U8), // [spec/render_spec.toml:1753]
         _ => (OpK::None, OpK::None, OpK::None), // unknown byte: no operands
     }
 }
@@ -853,6 +865,12 @@ pub fn opname(op: u16) -> &'static str {
         OP_LIGHT_RADIUS => "LIGHT_RADIUS", // [spec/render_spec.toml:1696]
         OP_SHADOW_PCSS => "SHADOW_PCSS", // [spec/render_spec.toml:1702]
         OP_SHADOW_CASTERS => "SHADOW_CASTERS", // [spec/render_spec.toml:1714]
+        OP_SIM_SEED => "SIM_SEED", // [spec/render_spec.toml:1723]
+        OP_SIM_RANDOM => "SIM_RANDOM", // [spec/render_spec.toml:1729]
+        OP_SIM_RNG_U32 => "SIM_RNG_U32", // [spec/render_spec.toml:1735]
+        OP_SIM_CLOCK => "SIM_CLOCK", // [spec/render_spec.toml:1741]
+        OP_SIM_MATH => "SIM_MATH", // [spec/render_spec.toml:1747]
+        OP_SIM_GRID => "SIM_GRID", // [spec/render_spec.toml:1753]
         _ => "???",
     }
 }

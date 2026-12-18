@@ -259,6 +259,12 @@ fn lila_statement_builtin(name: &str) -> bool {
         "sfx" | "music" | "stop_music" | "music_vol" | "shake" | "camera" | "save" | "goto"
             | "cam3" | "draw3d" | "draw3di" | "draw3dit" | "quat_aa" | "qmul" | "m4qt"
             | "m4mul" | "skinv" | "clear" | "sound_off"
+            | "phys_reset" | "phys_add_box" | "phys_add_sphere" | "phys_add_capsule"
+            | "phys_hit" | "phys_ray_hit" | "phys_gravity" | "phys_set_body_vel"
+            | "phys_get_body_pos" | "phys_get_body_vel" | "phys_set_body_ang_vel"
+            | "phys_set_ang_vel" | "phys_get_body_ang_vel" | "phys_get_body_rot"
+            | "phys_get_rot" | "phys_get_ang_vel"
+            | "phys_apply_impulse" | "phys_apply_torque_impulse" | "phys_set_solver"
     )
 }
 
