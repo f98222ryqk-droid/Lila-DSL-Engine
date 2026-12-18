@@ -1,0 +1,38 @@
+// demo/ssa/cart.lila — the .lila half of the LILA-SSA proof pair (Slice 1).
+// Same program as demo/ssa/cart.ts after the TypeScript front lowers it:
+// both inputs must produce identical LILA-SSA bytes, identical .libyte bytes
+// and identical AOT output.
+game { title: "SSA PAIR"  width: 64  height: 64  wrap: false }
+global {
+  count: f32 = 0
+}
+entity Dot {
+  x: f32 = 8
+  y: f32 = 8
+  vx: f32 = 0.5
+  ttl: f32 = 90
+}
+render #scene {
+  prim glow dots (16);
+  style: #main;
+  max_prims: 16;
+}
+fn init() {
+  spawn Dot { x: sector_f32(8)  y: sector_f32(8) };
+}
+fn update() {
+  count = count + f32(1);
+  if (count > f32(10)) {
+    count = f32(0);
+  }
+}
+fn update(e: Dot) {
+  e.x = e.x + e.vx;
+  e.ttl = e.ttl - f32(1);
+  if (e.ttl <= f32(0)) {
+    kill(e);
+  }
+}
+fn draw(e: Dot) {
+  drawq(#dots, fixed(sector_f32(e.x)), fixed(sector_f32(e.y)), fixed(sector_f32(0)), 1, 0, 0xFFFFFFFF);
+}

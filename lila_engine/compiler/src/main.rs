@@ -122,6 +122,104 @@ fn main() {
         std::process::exit(2);
     }
     match args[1].as_str() {
+        "ssa" => {
+            // Slice 1: canonical LILA-SSA interchange + static verifier.
+            //   lilac ssa <input.lila|.ts> [--format bin|json] [--out FILE]
+            //   lilac ssa --verify <file.ssa|file.json>
+            if args.len() < 3 {
+                eprintln!("usage: lilac ssa <input> [--format bin|json] [--out FILE]");
+                eprintln!("       lilac ssa --verify <file>");
+                std::process::exit(2);
+            }
+            if args[2] == "--verify" {
+                let path = match args.get(3) {
+                    Some(p) => p,
+                    None => {
+                        eprintln!("usage: lilac ssa --verify <file>");
+                        std::process::exit(2);
+                    }
+                };
+                let bytes = match std::fs::read(path) {
+                    Ok(b) => b,
+                    Err(e) => { eprintln!("error: cannot read '{}': {}", path, e); std::process::exit(1); }
+                };
+                let decoded = if bytes.starts_with(b"LSSA") {
+                    lila_ssa::decode_binary(&bytes)
+                } else {
+                    match std::str::from_utf8(&bytes) {
+                        Ok(t) => lila_ssa::decode_json(t),
+                        Err(_) => Err(lila_ssa::Diag::new(lila_ssa::E_FORMAT, "input is neither LSSA binary nor UTF-8 JSON")),
+                    }
+                };
+                match decoded {
+                    Err(d) => {
+                        eprintln!("{}", d.render());
+                        std::process::exit(1);
+                    }
+                    Ok(m) => match lila_ssa::verify(&m) {
+                        Ok(r) => {
+                            println!("ssa: verified (version {}, {} fns, {} blocks, {} insts, {} regs, {} phis)",
+                                m.version, r.functions, r.blocks, r.insts, r.regs, r.phis);
+                        }
+                        Err(ds) => {
+                            for d in ds { eprintln!("{}", d.render()); }
+                            std::process::exit(1);
+                        }
+                    },
+                }
+                return;
+            }
+            let in_path = &args[2];
+            let fmt = match flag_value(&args, "--format") {
+                Ok(Some(f)) => f,
+                Ok(None) => "bin".to_string(),
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(2); }
+            };
+            let out_path = match flag_value(&args, "--out") {
+                Ok(v) => v,
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(2); }
+            };
+            let source = match front::load_source(std::path::Path::new(in_path)) {
+                Ok(s) => s,
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            };
+            let (prog, atoms) = match front::lower::parse_lowered(&source) {
+                Ok(v) => v,
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            };
+            let module = match lila_ssa::lower_program(&prog, &atoms) {
+                Ok(m) => m,
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            };
+            match lila_ssa::verify(&module) {
+                Ok(r) => {
+                    println!("ssa: {} -> verified (version {}, {} fns, {} blocks, {} insts, {} regs, {} phis)",
+                        in_path, module.version, r.functions, r.blocks, r.insts, r.regs, r.phis);
+                }
+                Err(ds) => {
+                    for d in ds { eprintln!("{}", d.render()); }
+                    std::process::exit(1);
+                }
+            }
+            let bytes: Vec<u8> = match fmt.as_str() {
+                "bin" => lila_ssa::encode_binary(&module),
+                "json" => lila_ssa::encode_json(&module).into_bytes(),
+                other => {
+                    eprintln!("error: unknown --format '{}' (want bin or json)", other);
+                    std::process::exit(2);
+                }
+            };
+            match out_path {
+                Some(p) => match std::fs::write(&p, &bytes) {
+                    Ok(()) => println!("  wrote: {} ({} bytes, {})", p, bytes.len(), fmt),
+                    Err(e) => { eprintln!("error: cannot write '{}': {}", p, e); std::process::exit(1); }
+                },
+                None => {
+                    use std::io::Write;
+                    let _ = std::io::stdout().write_all(&bytes);
+                }
+            }
+        }
         "front" => {
             // v84 FRONTEND VERB — `lilac front <input.ts|.cs> [--emit-lila [out]]`
             // Runs the host adapter + the 4 mapping laws, prints the report,

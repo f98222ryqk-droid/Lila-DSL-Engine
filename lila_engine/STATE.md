@@ -2,6 +2,46 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-18 — Sanad part 3, slice 1 (LILA-SSA + verifier + SimArena handles)
+
+- **`compiler/src/lila_ssa.rs`**: canonical LILA-SSA IR. Typed SSA registers
+  (`void`, `f32`, `q32_32`, `i32`, `u32`, `u64`, `bool`, generational
+  `handle`), `f32_bin` + `f32_fma` (OP_FMA_F32) and `canon_f32` store
+  discipline, versioned binary (`LSSA` v1) and canonical JSON
+  (`"format":"LILA-SSA"`) interchange with lossless round-trip, mechanical
+  `.lila`/`.ts` lowering from `ast::Program` (`lower_program`), and
+  `lila_ssa::verify()` static verifier with named `E_SSA_*` diagnostics
+  (version, format, block/unreachable, dup reg, undef, dominance, type,
+  uninit/Phi completeness, canon_f32, handle type/bounds, bounds, arena,
+  stack, phi order, unknown builtin). `lilac ssa <input> [--format bin|json]
+  [--out FILE]` and `lilac ssa --verify <file>`.
+- **Proof pair** `demo/ssa/cart.ts` + `demo/ssa/cart.lila`: both lower to the
+  same SSA binary `9e2cb545...` / JSON `1ebb5069...` / `.libyte`
+  `bc2a8027...` / AOT `lila_aot.c` `3bfbbb2c...` / `lila_aot.ll`
+  `8c147553...`.
+- **`runtime/src/sim_arena.zig`**: bounded generational `u32` handle table
+  (`(gen<<16)|idx`, 4096 slots, 64 KiB max alloc, lowest-free-slot
+  deterministic first-fit, zeroing free + gen bump, fixed-size snapshot
+  incl. 1 MiB handle payload region, O(1) restore). `test_sim_dynamic.zig`
+  adds 10,000 alloc/free cycles (live=0, gen advances to 10000), stale /
+  bounds / table-full rejections, save->step 60->load->step 60 parity
+  (digest `d83102cbd1774633`, 61 steps differs).
+- **Gate** `scripts/test_lila_ssa_abi.sh`: PASS 30 FAIL 0. 14/14 `lila_ssa`
+  unit tests; 16/16 `E_SSA_*` negative modules rejected; 27/27
+  `zig test src/test_sim_dynamic.zig`; 3-tier parity over 360 frames
+  (Zig VM = WASM end hash `8C1EF94A7989FD14`, 36/36 samples; 4 KiB Merkle
+  root tree==full `11C7C759866E5EED`, 458 windows; C+LLVM AOT `C:OK
+  LLVM:OK`); WASM cart rollback 60-step parity `623204DADDCC27F3`
+  (61-step `69BE6FD7337B7DF6`); sabotage legs all landed and failed as
+  required.
+- **Standing gates**: cargo test --release 592 passed / 0 failed (397 lib
+  incl. 14 new + 195 bin, 2 ignored); state gate 90/90 hashes + 9/9
+  snapshot hashes match golden (no re-record); fp rules PASS; render_gate
+  --strict ALL GREEN.
+- **Note for Sanad**: the repo still has no `turbo-rush.ts` (only
+  `demo/turbo_rush_scene.lila`, `web/turbo_rush.html`, `demo/front/*.ts`);
+  matters for Slice 6.
+
 ## Run 2026-12-17 — Sanad part 2, wrap-up (final report)
 
 - Final run report: `docs/PERF_RUN_2026-12-17.md`.

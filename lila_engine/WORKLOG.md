@@ -7442,3 +7442,39 @@ PASS, out_arena PASS, render_gate --strict ALL GREEN, S3 mosaic PASS,
 regen PASS, wasm_diff ALL GREEN (31 checks, 21 carts, 630 samples +
 movie), wasm_fresh ALL GREEN (7 checks). FNV `0AF8F6D5832CCADD`, rows
 863. Mesh arm, pins and gate text untouched.
+
+## 2026-12-18 — Sanad part 3, slice 1: LILA-SSA + verifier + SimArena handles
+
+- Added `compiler/src/lila_ssa.rs`: canonical LILA-SSA IR with versioned
+  binary (`LSSA` v1) and JSON (`"format":"LILA-SSA"`) interchange,
+  mechanical `ast::Program` lowering (`.lila` and `.ts`), and
+  `lila_ssa::verify()` with named `E_SSA_*` codes (version, format,
+  block/unreachable, dup reg, undef, dominance, type, uninit/Phi
+  completeness, canon_f32, handle type/bounds, bounds, arena, stack, phi
+  order, unknown builtin). Added `lilac ssa` CLI (`--format bin|json`,
+  `--out`, `--verify`).
+- Added proof pair `demo/ssa/cart.ts` / `demo/ssa/cart.lila`. Both lower to
+  identical SSA binary `9e2cb5450cb8db8e1a9582290583e67059ada9a4cfbbdbf07c657e2d2a3747a3`,
+  JSON `1ebb5069ef9c621fbbb04e64740aeaad6fd247ad1b1a7d884b850937491816ad`,
+  `.libyte` `bc2a8027235614c90aaac41285913a751471895b8837663dbbe35de3d880194d`,
+  AOT `lila_aot.c` `3bfbbb2c...`, `lila_aot.h` `b8eecf75...`, LLVM
+  `lila_aot.ll` `8c147553...`. 14/14 `lila_ssa` unit tests pass.
+- Added bounded generational `u32` handle table to `runtime/src/sim_arena.zig`
+  (4096 slots, 16/16 gen index split, 64 KiB max alloc, deterministic
+  lowest-free-slot first-fit, zero-on-alloc/free, gen bump on free,
+  fixed-size snapshot incl. 1 MiB payload region, O(1) restore). Added
+  tests in `runtime/src/test_sim_dynamic.zig`: 10,000 cycles live=0 gen0
+  advances, stale/bounds/table-full rejections, save->step 60->load->step
+  60 parity (digest d83102cbd1774633; 61 step differs); 27/27 tests pass.
+- Added gate `scripts/test_lila_ssa_abi.sh`: PASS 30 FAIL 0. 16/16 named
+  `E_SSA_*` negative modules rejected (all mutations decoded + differ from
+  base); corrupted `.lila` moves SSA+libyte hashes; binary version and
+  truncation corruption rejected; handle rollback sabotage fails the gate;
+  3-tier 360-frame parity Zig VM = WASM end hash `8C1EF94A7989FD14` (36/36
+  samples), 4 KiB Merkle root tree==full `11C7C759866E5EED` (458 windows),
+  C+LLVM AOT `C:OK LLVM:OK`, WASM cart rollback 60-step parity
+  `623204DADDCC27F3` (61-step differs).
+- Standing gates: cargo test --release 592 passed / 0 failed (397 lib +
+  195 bin, 2 ignored); state gate 90/90 + 9/9 snapshots match golden; fp
+  rules PASS; render_gate --strict ALL GREEN.
+- Repo still has no `turbo-rush.ts` (Slice 6 note).

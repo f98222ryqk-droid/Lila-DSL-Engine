@@ -4,6 +4,28 @@ All notable changes to LILA Engine are recorded here.
 
 ## [Unreleased] - 2026-12-17
 
+### Added
+
+- LILA-SSA Slice 1 (Sanad part 3): `compiler/src/lila_ssa.rs` — canonical
+  versioned binary (`LSSA` v1) + JSON (`"format":"LILA-SSA"`) typed SSA
+  interchange IR (typed registers, `f32`/`q32_32`, `f32_fma` ->
+  OP_FMA_F32, `canon_f32` store discipline, generational `u32` handles),
+  mechanical `.lila`/`.ts` lowering, and `lila_ssa::verify()` static
+  verifier with named `E_SSA_*` diagnostics (dominance, types, Phi
+  completeness, canonF32 stores, bounded arena/stack/handles). New CLI
+  verb `lilac ssa` (`--format bin|json`, `--out`, `--verify`).
+- Slice 1 SimArena ABI: bounded generational `u32` handle table in
+  `runtime/src/sim_arena.zig` (16-bit index / 16-bit generation, 4096
+  slots, 64 KiB max allocation, zeroing free, fixed-size O(1)
+  snapshot/restore) with 10,000-cycle + rollback parity tests in
+  `runtime/src/test_sim_dynamic.zig`.
+- Gate `scripts/test_lila_ssa_abi.sh`: identical `.lila`/`.ts` SSA +
+  `.libyte` + AOT C/header/LLVM hashes, 16 named `E_SSA_*` rejections,
+  10,000-cycle handle alloc/free + rollback parity, 360-frame 3-tier
+  (Zig VM / C+LLVM AOT / WASM) state-hash + 4 KiB Merkle root parity,
+  WASM cart rollback parity and anti-vacuous sabotage legs (PASS 30
+  FAIL 0).
+
 ### Changed
 
 - Performance (part 2 wrap-up): final run report added at
