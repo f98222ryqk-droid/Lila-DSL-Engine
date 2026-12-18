@@ -132,24 +132,49 @@ expect_reject() { # name, marker in the message, source
     echo "ok   reject $name"
 }
 
-expect_reject closure "captures" \
-    'function update() { let k = 2; const f = (x: number) => x * k; }'
 expect_reject host_object "no method" \
     'function update() { let o = 1.0; o.step(); }'
-expect_reject new_in_function "Lila.spawn" \
-    'class B { x: number = 0; } function update() { let b = new B(); }'
 expect_reject string_value "textSource" \
     'const label = "SCORE";'
 expect_reject template_value "template literal" \
     'function update() { let s = `hi ${1}`; }'
-expect_reject switch_fallthrough "falls through" \
-    'function update() { let d = 1; switch (d) { case 1: d += 1; case 2: d += 2; break; } }'
 expect_reject destructure_rest "rest element" \
     'function update() { const p = { x: 1.0, y: 2.0 }; const { x, ...rest } = p; }'
 expect_reject default_nonliteral "must be a literal" \
     'function f(a: number = foo()) { return a; } function update() { let x = f(); }'
 expect_reject default_not_trailing "required parameter follows" \
     'function f(a: number = 2, b: number) { return a + b; } function update() { let x = f(1, 2); }'
+
+# ---- Slice 3: general TS lowering accepts closures, new in functions and
+# switch fallthrough, and proves it lowered them through the verified SSA path.
+accepts=0
+expect_general_accept() { # name, source
+    local name="$1" src="$2"
+    local f="$TMP/$name.ts" out
+    printf '%s\n' "$src" >"$f"
+    if ! out="$("$LILAC" front "$f" --emit-lila 2>&1)"; then
+        echo "FAIL accept $name — front rejected it"
+        echo "$out" | sed 's/^/    /'
+        fail=$((fail + 1)); return
+    fi
+    if ! echo "$out" | grep -q "general TS LILA"; then
+        echo "FAIL accept $name — not routed through general TS lowering"
+        echo "$out" | sed 's/^/    /'
+        fail=$((fail + 1)); return
+    fi
+    if ! "$LILAC" build "$f" >/dev/null 2>&1; then
+        echo "FAIL accept $name — build failed"
+        fail=$((fail + 1)); return
+    fi
+    accepts=$((accepts + 1))
+    echo "ok   accept $name"
+}
+expect_general_accept closure \
+    'function update() { let k = 2; const f = (x: number) => x * k; }'
+expect_general_accept new_in_function \
+    'class B { x: number = 0; } function update() { let b = new B(); }'
+expect_general_accept switch_fallthrough \
+    'function update() { let d = 1; switch (d) { case 1: d += 1; case 2: d += 2; break; } }'
 
 # ---- a WARNING is not an error: recursion over a local array ----------------
 # The local-array lowering never allocates (the cells are cart state), so a fn
@@ -303,4 +328,4 @@ if [ "$fail" -ne 0 ]; then
     echo "FAIL: $fail of $n examples / $rejects rejections did not behave"
     exit 1
 fi
-echo "PASS: all $n TypeScript examples build to .libyte; $wired atan2 wiring; $json json format; $rejects rejections stay loud; $warns warning checked; $inc_json include-order checks; $wavfit_ok wavfit-silence checks"
+echo "PASS: all $n TypeScript examples build to .libyte; $wired atan2 wiring; $json json format; $rejects rejections stay loud; $accepts general-TS accepts; $warns warning checked; $inc_json include-order checks; $wavfit_ok wavfit-silence checks"

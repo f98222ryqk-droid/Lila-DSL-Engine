@@ -4776,3 +4776,56 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
 - Standing gates: cargo test --release 592 passed / 0 failed; state gate
   90/90 + 9/9; fp rules PASS; render_gate --strict ALL GREEN;
   test_lila_ssa_abi PASS 30 FAIL 0; test_front_ts PASS.
+
+## Slice 3 — general TS/JS lowering to verified LILA-SSA (2026-12-18)
+
+- Added `compiler/src/front/ts_general.rs`: mechanical general-TS front end
+  (parser + AST + lowerer weaving hidden `__mem`/`__ssa_regs`/`__heap`/
+  `__ssa_fp` globals) covering classes/inheritance (fields, constructors,
+  `extends`, `super`, overrides, virtual dispatch), closures/upvalues
+  (counters, nested functions, mutating captures), `Float32Array`/
+  `Uint16Array`/`Uint8Array` with bounds-checked loads/stores and wrap
+  semantics, `switch` fallthrough/default, `for-of`, `for-in`, `do-while`,
+  labeled `break`/`continue`, early loop returns, and arrays/pools with
+  push/pop/grow. Unsupported constructs fail loudly with named errors; the
+  legacy `Lila.*` paths are untouched.
+- Added an `ObjArr` element type plus a local type-refinement pass for empty
+  array literals (`[]` + `push`/`for-of`/`pop`/index), fixed method names
+  such as `get` and function-type parameters (`(x: number) => number`).
+- `compiler/src/codegen.rs`: `gen_ssa` consumes the verified LILA-SSA
+  `Module` directly (verified before lowering); adds local-slot register
+  allocation for non-overlapping live intervals (params in locals, spills
+  through `__ssa_regs` based on `__ssa_fp`, base saved/restored in slot 31),
+  phi-edge copy elision/scratch fallback, flat CFG block dispatch, and
+  reachable-helper pruning. `compiler/src/lib.rs` routes the hidden marker
+  pair through `lila_ssa::lower_program` -> `verify` -> `gen_ssa`; legacy
+  carts keep the byte-identical old path. `lila_ssa.rs` collects local `let`
+  types before return-type inference.
+- Routing: `front::load_source` validates legacy-emitted LILA and falls back
+  to general lowering when it does not check (legacy errors stay loud for
+  unsupported syntax); `LILAC_FORCE_GENERAL_TS=1` forces general lowering for
+  conformance/fuzz; `lilac front`, `lilac ssa`, `lilac build`, `aot` and
+  `aot-llvm` all consume the general path.
+- Tests: 76 `demo/ts_completeness/case_*.ts` conformance programs (classes
+  14, closures 14, typed arrays 13, control flow 24, arrays/expressions 11)
+  plus `demo/ts_completeness/long_diff.ts` (360-frame differential cart);
+  `scripts/test_front_ts.sh` updated so closure/new-in-function/switch
+  fallthrough are accepted while the remaining rejects stay loud.
+- New gate `scripts/test_ts_completeness.sh`: PASS conformance 76/76,
+  deterministic fuzz 250/250 on all tiers (Zig VM + C AOT + LLVM AOT + WASM,
+  lower + SSA verify + matching expected score + matching state hashes +
+  zero crashes + VM stack last=0), 360-frame long cart end hash
+  `34DDCD4E950CF633` (4/4 tiers equal), 4 KiB Merkle root
+  `DF1E240444FD9EA5` over 458 windows (tree==full), WASM save@0 ->
+  step60 -> load -> step60 parity `EDD07D2805616F70` (61-step
+  `5D1C6E1436F08CA0` differs), sabotage 5/5 (input mutation landed and
+  caught by expectation check; SSA op mutation landed and rejected with
+  `E_SSA_FORMAT` for classes, closures, typed arrays, control flow and
+  arrays/pools), timing median of 5 runs: 32.6 ms (min 30.8, max 36.3,
+  spread 5.5 ms / 16.9%) over 16-case lower+verify+codegen workload.
+- Standing gates: cargo test --release 397 lib + 195 bin passed (2 ignored)
+  0 failed (592 passed); state gate 90/90 hashes + 9/9 snapshots match
+  golden; fp rules PASS; render_gate --strict ALL GREEN; test_lila_ssa_abi
+  PASS 30 FAIL 0; test_front_ts PASS (6 rejections loud, 3 general-TS
+  accepts); test_shim_sim PASS 19 FAIL 0. Render cache and `game.wav`
+  restored; temp files removed.

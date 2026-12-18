@@ -239,6 +239,59 @@ fn main() {
                     .or(Some(String::new())), // empty = stdout
                 None => None,
             };
+            // Slice 3: general TS lowering path for programs the legacy
+            // subset front cannot represent (classes/new inside functions,
+            // closures, typed arrays, fallthrough switch, do/for-in/labels).
+            if in_path.ends_with(".ts") {
+                if let Ok(ts_text) = std::fs::read_to_string(in_path) {
+                    {
+                        let force_general = std::env::var("LILAC_FORCE_GENERAL_TS").is_ok();
+                        let legacy_ok = if force_general { false } else {
+                            match front::compile_host_file(std::path::Path::new(in_path)) {
+                                Ok(ir) => {
+                                    let (legacy_text, _) = front::emit_lila::emit(&ir);
+                                    compile_source(&front::general_source(in_path, &ts_text, &legacy_text), None, None, None, None).is_ok()
+                                }
+                                Err(_) => false,
+                            }
+                        };
+                        if !legacy_ok {
+                            match front::ts_general::compile_general_ts(in_path, &ts_text) {
+                                Ok(lila) => {
+                                    let nlines = lila.lines().count();
+                                    println!("front: {} -> general TS LILA ({} lines)", in_path, nlines);
+                                    match emit_out {
+                                        Some(dest) if dest.is_empty() => {
+                                            println!("---- emit-lila ({} lines) ----", nlines);
+                                            print!("{}", lila);
+                                        }
+                                        Some(dest) => {
+                                            if let Err(e) = std::fs::write(&dest, &lila) {
+                                                eprintln!("error: cannot write '{}': {}", dest, e);
+                                                std::process::exit(1);
+                                            }
+                                            println!("  emitted: {} ({} lines)", dest, nlines);
+                                        }
+                                        None => {}
+                                    }
+                                    let source = front::general_source(in_path, &ts_text, &lila);
+                                    if let Err(e) = compile_source(&source, None, None, None, None) {
+                                        eprintln!("error[front/lowered]: the emitted LILA does not compile:\n{}", e);
+                                        std::process::exit(1);
+                                    }
+                                    println!("  lowered: the emitted LILA compiles (parser + checker + SSA verifier + codegen)");
+                                    std::process::exit(0);
+                                }
+                                Err(e) => {
+                                    if std::env::var("LILAC_GENERAL_DEBUG").is_ok() {
+                                        eprintln!("general-ts error: {}", e);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             match front::compile_host_file(std::path::Path::new(in_path)) {
                 Ok(ir) => {
                     let (text, map) = front::emit_lila::emit(&ir);

@@ -4153,3 +4153,508 @@ pub fn dce(code: &mut Code) -> usize {
     code.fns = new_fns;
     total_before - code.instrs.len()
 }
+
+// ============================================================================
+// Slice 3: SSA Module -> bytecode.  Consumes the VERIFIED lila_ssa::Module
+// directly.  SSA registers live in the hidden global array `__ssa_regs`; the
+// current frame base is saved in local slot 31 and the global `__ssa_fp` is
+// the running stack pointer into that array.  Calls advance `__ssa_fp` by
+// the callee's frame size and restore it to the saved base on return, so
+// recursion and calls cannot clobber caller registers.
+// ============================================================================
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SsaLoc { Local(u8), Array(u32) }
+
+struct SsaGen<'a> {
+    ctx: &'a Ctx,
+    arr_regs: i32,
+    tf_fp: i32,
+    instrs: Vec<Instr>,
+    pool: Vec<i32>,
+    pool_map: HashMap<i32, u16>,
+    locs: Vec<SsaLoc>,
+}
+
+impl<'a> SsaGen<'a> {
+    fn push_const(&mut self, v: i32) {
+        if (-128..=127).contains(&v) {
+            self.instrs.push(Instr::a(OP_PUSH_S8, v));
+        } else {
+            let pi = if let Some(&i) = self.pool_map.get(&v) {
+                i
+            } else {
+                let i = self.pool.len() as u16;
+                self.pool.push(v);
+                self.pool_map.insert(v, i);
+                i
+            };
+            self.instrs.push(Instr::a(OP_PUSH_POOL, pi as i32));
+        }
+    }
+    fn push_f32(&mut self, bits: u32) {
+        self.push_const(bits as i32);
+    }
+    fn arr_addr(&mut self, r: u32) {
+        self.instrs.push(Instr::a(OP_LD_LOCAL, 31));
+        self.push_const(r as i32);
+        self.instrs.push(Instr::new(OP_ADD_I));
+    }
+    fn loc_of(&self, r: u32) -> SsaLoc {
+        self.locs.get(r as usize).copied().unwrap_or(SsaLoc::Array(r))
+    }
+    fn reg_load(&mut self, r: u32) {
+        match self.loc_of(r) {
+            SsaLoc::Local(slot) => { self.instrs.push(Instr::a(OP_LD_LOCAL, slot as i32)); }
+            SsaLoc::Array(idx) => {
+                self.arr_addr(idx);
+                self.instrs.push(Instr::a(OP_LD_GARR, self.arr_regs));
+            }
+        }
+    }
+    fn reg_store_begin(&mut self, r: u32) {
+        if let SsaLoc::Array(idx) = self.loc_of(r) {
+            self.arr_addr(idx);
+        }
+    }
+    fn reg_store_end(&mut self, r: u32) {
+        match self.loc_of(r) {
+            SsaLoc::Local(slot) => { self.instrs.push(Instr::a(OP_ST_LOCAL, slot as i32)); }
+            SsaLoc::Array(_) => { self.instrs.push(Instr::a(OP_ST_GARR, self.arr_regs)); }
+        }
+    }
+    fn emit_phi_edge(&mut self, blocks: &std::collections::HashMap<u32, &crate::lila_ssa::Block>,
+                     from: u32, to: u32, phi_base: u32) -> Result<(), String> {
+        let tb = blocks.get(&to).ok_or_else(|| format!("ssa codegen: missing block {}", to))?;
+        let mut copies: Vec<(u32, Option<u32>)> = Vec::new();
+        for inst in &tb.insts {
+            if let crate::lila_ssa::InstKind::Phi { incoming } = &inst.kind {
+                let mut src = None;
+                for (pb, sr) in incoming {
+                    if *pb == from { src = Some(*sr); break; }
+                }
+                let dst = inst.dst;
+                match src {
+                    Some(r) if self.loc_of(r) == self.loc_of(dst) => continue,
+                    _ => copies.push((dst, src)),
+                }
+            } else {
+                break;
+            }
+        }
+        if copies.is_empty() { return Ok(()); }
+        // Check whether any source location collides with a destination location.
+        let mut conflict = false;
+        for (_, src) in &copies {
+            if let Some(sr) = src {
+                let sl = self.loc_of(*sr);
+                if copies.iter().any(|(d, _)| self.loc_of(*d) == sl) { conflict = true; break; }
+            }
+        }
+        if !conflict {
+            for (dst, src) in &copies {
+                self.reg_store_begin(*dst);
+                match src {
+                    Some(r) => self.reg_load(*r),
+                    None => { self.push_const(0); }
+                }
+                self.reg_store_end(*dst);
+            }
+            return Ok(());
+        }
+        // save sources into the frame's scratch area first (parallel copy)
+        for (j, (_, src)) in copies.iter().enumerate() {
+            self.arr_addr(phi_base + j as u32);
+            match src {
+                Some(r) => self.reg_load(*r),
+                None => { self.push_const(0); }
+            }
+            self.instrs.push(Instr::a(OP_ST_GARR, self.arr_regs));
+        }
+        for (j, (dst, _)) in copies.iter().enumerate() {
+            self.reg_store_begin(*dst);
+            self.arr_addr(phi_base + j as u32);
+            self.instrs.push(Instr::a(OP_LD_GARR, self.arr_regs));
+            self.reg_store_end(*dst);
+        }
+        Ok(())
+    }
+}
+
+fn ssa_inst_uses(inst: &crate::lila_ssa::Inst, out: &mut Vec<u32>) {
+    use crate::lila_ssa::InstKind;
+    match &inst.kind {
+        InstKind::F32Bin { lhs, rhs, .. } => { out.push(*lhs); out.push(*rhs); }
+        InstKind::F32Fma { a, b, c } => { out.push(*a); out.push(*b); out.push(*c); }
+        InstKind::CanonF32 { src } => out.push(*src),
+        InstKind::IntBin { lhs, rhs, .. } => { out.push(*lhs); out.push(*rhs); }
+        InstKind::Cmp { lhs, rhs, .. } => { out.push(*lhs); out.push(*rhs); }
+        InstKind::BoolBin { lhs, rhs, .. } => { out.push(*lhs); out.push(*rhs); }
+        InstKind::Cast { src } => out.push(*src),
+        InstKind::GlobalStore { val, .. } => out.push(*val),
+        InstKind::Call { args, .. } => for a in args { out.push(*a); },
+        InstKind::Builtin { args, .. } => for a in args { out.push(*a); },
+        InstKind::Native { args, .. } => for a in args { out.push(*a); },
+        InstKind::Phi { incoming } => for (_, r) in incoming { out.push(*r); },
+        _ => {}
+    }
+}
+
+pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, String> {
+    if module.functions.len() != ctx.fns.len() {
+        return Err(format!("ssa codegen: module has {} fns, ctx has {}", module.functions.len(), ctx.fns.len()));
+    }
+    let arr_regs = ctx.arrays.iter().position(|a| a.ent == GLOBAL_ENT && a.name == "__ssa_regs")
+        .ok_or_else(|| "ssa codegen: hidden global array __ssa_regs missing".to_string())? as i32;
+    let tf_fp = ctx.typed_fields.iter().position(|t| {
+        t.ent == GLOBAL_ENT && ctx.globals.get(t.field as usize).map(|g| g.name.as_str()) == Some("__ssa_fp")
+    }).ok_or_else(|| "ssa codegen: hidden global __ssa_fp missing".to_string())? as i32;
+
+    let mut g = SsaGen { ctx, arr_regs, tf_fp, instrs: Vec::new(), pool: Vec::new(), pool_map: HashMap::new(), locs: Vec::new() };
+    let mut fns_meta = Vec::new();
+    use crate::lila_ssa::{InstKind, Term, SsaTy, F32Op, IntOp, CmpOp, ConstVal};
+
+    for (fi, f) in module.functions.iter().enumerate() {
+        let start = g.instrs.len() as u32;
+        if f.params.len() > 30 {
+            return Err(format!("ssa codegen: fn '{}' has {} params (max 30)", f.name, f.params.len()));
+        }
+        let mut reg_ty: Vec<SsaTy> = vec![SsaTy::Void; 1];
+        let mut reg_count = f.params.len() as u32;
+        let mut max_phi = 0u32;
+        for b in &f.blocks {
+            let mut phis = 0u32;
+            for inst in &b.insts {
+                reg_count = reg_count.max(inst.dst + 1);
+                if (inst.dst as usize) >= reg_ty.len() { reg_ty.resize(inst.dst as usize + 1, SsaTy::Void); }
+                reg_ty[inst.dst as usize] = inst.ty;
+                if matches!(inst.kind, InstKind::Phi { .. }) { phis += 1; }
+            }
+            max_phi = max_phi.max(phis);
+            match &b.term {
+                Term::CondBr { cond, .. } => reg_count = reg_count.max(*cond + 1),
+                Term::Ret(Some(r)) => reg_count = reg_count.max(*r + 1),
+                _ => {}
+            }
+        }
+        for (i, p) in f.params.iter().enumerate() {
+            if i >= reg_ty.len() { reg_ty.resize(i + 1, SsaTy::Void); }
+            reg_ty[i] = p.ty;
+        }
+        let phi_base = reg_count;
+        let frame_size = reg_count + max_phi.max(1) + 2;
+        if frame_size > 15000 {
+            return Err(format!("ssa codegen: fn '{}' frame {} exceeds register array", f.name, frame_size));
+        }
+
+        // Allocate up to 31-nparams VM local slots to SSA registers with
+        // non-overlapping linear live intervals; spill the rest to __ssa_regs.
+        let mut blocks: std::collections::HashMap<u32, &crate::lila_ssa::Block> = std::collections::HashMap::new();
+        for b in &f.blocks { blocks.insert(b.id, b); }
+        let mut def_pos: Vec<Option<u32>> = vec![None; reg_count as usize];
+        let mut last_use: Vec<Option<u32>> = vec![None; reg_count as usize];
+        let mut pos = 0u32;
+        for (i, _) in f.params.iter().enumerate() {
+            if i < def_pos.len() { def_pos[i] = Some(0); }
+        }
+        for b in &f.blocks {
+            for inst in &b.insts {
+                if matches!(inst.kind, InstKind::Phi { .. }) {
+                    let di = inst.dst as usize;
+                    if di < def_pos.len() && def_pos[di].map_or(true, |p| pos < p) { def_pos[di] = Some(pos); }
+                    pos += 1;
+                } else {
+                    let mut uses: Vec<u32> = Vec::new();
+                    ssa_inst_uses(inst, &mut uses);
+                    for u in uses {
+                        let ui = u as usize;
+                        if ui < last_use.len() && last_use[ui].map_or(true, |p| pos > p) { last_use[ui] = Some(pos); }
+                    }
+                    let di = inst.dst as usize;
+                    if di < def_pos.len() && def_pos[di].map_or(true, |p| pos < p) { def_pos[di] = Some(pos); }
+                    pos += 1;
+                }
+            }
+            match &b.term {
+                Term::CondBr { cond, .. } => {
+                    let ui = *cond as usize;
+                    if ui < last_use.len() && last_use[ui].map_or(true, |p| pos > p) { last_use[ui] = Some(pos); }
+                }
+                Term::Ret(Some(r)) => {
+                    let ui = *r as usize;
+                    if ui < last_use.len() && last_use[ui].map_or(true, |p| pos > p) { last_use[ui] = Some(pos); }
+                }
+                _ => {}
+            }
+            let succs: Vec<u32> = match &b.term {
+                Term::Br(t) => vec![*t],
+                Term::CondBr { then_bb, else_bb, .. } => vec![*then_bb, *else_bb],
+                _ => Vec::new(),
+            };
+            for succ in succs {
+                if let Some(tb) = blocks.get(&succ) {
+                    for inst in &tb.insts {
+                        if let InstKind::Phi { incoming } = &inst.kind {
+                            for (pb, sr) in incoming {
+                                if *pb == b.id {
+                                    let ui = *sr as usize;
+                                    if ui < last_use.len() && last_use[ui].map_or(true, |p| pos > p) { last_use[ui] = Some(pos); }
+                                }
+                            }
+                        } else { break; }
+                    }
+                }
+            }
+            pos += 1;
+        }
+        let nparams = f.params.len() as u32;
+        let mut locs: Vec<SsaLoc> = vec![SsaLoc::Array(0); reg_count as usize];
+        for r in 0..reg_count { locs[r as usize] = SsaLoc::Array(r); }
+        for i in 0..f.params.len() {
+            locs[i] = SsaLoc::Local(i as u8);
+        }
+        let mut order: Vec<(u32, u32, u32)> = Vec::new();
+        for r in nparams..reg_count {
+            let st = def_pos[r as usize].unwrap_or(0);
+            let en = last_use[r as usize].unwrap_or(st).max(st);
+            order.push((st, en, r));
+        }
+        order.sort_by_key(|x| (x.0, x.1, x.2));
+        let max_local = 31u8;
+        let mut busy_until: Vec<Option<u32>> = vec![None; 32];
+        for s in 0..(nparams as usize) { busy_until[s] = Some(u32::MAX); }
+        busy_until[31] = Some(u32::MAX);
+        for (st, en, r) in order {
+            let mut chosen: Option<u8> = None;
+            let mut s = nparams as usize;
+            while s < max_local as usize {
+                if busy_until[s].map_or(true, |b| b < st) {
+                    chosen = Some(s as u8);
+                    busy_until[s] = Some(en);
+                    break;
+                }
+                s += 1;
+            }
+            if let Some(slot) = chosen {
+                locs[r as usize] = SsaLoc::Local(slot);
+            }
+        }
+        g.locs = locs;
+
+        // ---- prologue: base = __ssa_fp; __ssa_fp = base + frame_size ----
+        // Parameters arrive in locals 0..n-1 and are mapped to those slots
+        // directly, so no parameter copies are needed.
+        g.instrs.push(Instr::a(OP_LD_GLBL, tf_fp));
+        g.instrs.push(Instr::a(OP_ST_LOCAL, 31));
+        g.instrs.push(Instr::a(OP_LD_LOCAL, 31));
+        g.push_const(frame_size as i32);
+        g.instrs.push(Instr::new(OP_ADD_I));
+        g.instrs.push(Instr::a(OP_ST_GLBL, tf_fp));
+
+        let mut block_start: std::collections::HashMap<u32, i32> = std::collections::HashMap::new();
+        // patches: (instr index, target block id)
+        let mut patches: Vec<(usize, u32)> = Vec::new();
+
+        for b in &f.blocks {
+            block_start.insert(b.id, g.instrs.len() as i32);
+            for inst in &b.insts {
+                if matches!(inst.kind, InstKind::Phi { .. }) { continue; }
+                let dst_void = inst.ty == SsaTy::Void;
+                match &inst.kind {
+                    InstKind::Const(cv) => {
+                        if dst_void { continue; }
+                        g.reg_store_begin(inst.dst);
+                        let raw: i32 = match cv {
+                            ConstVal::F32(bits) => *bits as i32,
+                            ConstVal::I32(v) => *v,
+                            ConstVal::U32(v) => *v as i32,
+                            ConstVal::Bool(v) => if *v { 1 } else { 0 },
+                            ConstVal::Handle(h) => *h as i32,
+                            ConstVal::U64(v) => *v as i32,
+                            ConstVal::Q32_32(v) => {
+                                // Q32.32 values are only produced from fixed literals;
+                                // the VM fixed bridge is Q24.8, so keep the low raw cell.
+                                (*v >> 24) as i32
+                            }
+                        };
+                        g.push_const(raw);
+                        g.reg_store_end(inst.dst);
+                    }
+                    InstKind::F32Bin { op, lhs, rhs } => {
+                        g.reg_store_begin(inst.dst);
+                        g.reg_load(*lhs);
+                        g.reg_load(*rhs);
+                        let opin = match op {
+                            F32Op::Add => OP_F32_ADD,
+                            F32Op::Sub => OP_F32_SUB,
+                            F32Op::Mul => OP_F32_MUL,
+                            F32Op::Div => OP_F32_DIV,
+                        };
+                        g.instrs.push(Instr::new(opin));
+                        g.reg_store_end(inst.dst);
+                    }
+                    InstKind::F32Fma { a, b, c } => {
+                        g.reg_store_begin(inst.dst);
+                        g.reg_load(*a); g.reg_load(*b); g.reg_load(*c);
+                        g.instrs.push(Instr::new(OP_FMA_F32));
+                        g.reg_store_end(inst.dst);
+                    }
+                    InstKind::CanonF32 { src } => {
+                        g.reg_store_begin(inst.dst);
+                        g.reg_load(*src);
+                        g.reg_store_end(inst.dst);
+                    }
+                    InstKind::IntBin { op, lhs, rhs } => {
+                        g.reg_store_begin(inst.dst);
+                        g.reg_load(*lhs); g.reg_load(*rhs);
+                        let opin = match op {
+                            IntOp::Add => OP_ADD_I, IntOp::Sub => OP_SUB_I, IntOp::Mul => OP_MUL_I,
+                            IntOp::Div => OP_DIV_I, IntOp::Mod => OP_MOD_I, IntOp::And => OP_AND_I,
+                            IntOp::Or => OP_OR_I, IntOp::Xor => OP_XOR_I, IntOp::Shl => OP_SHL,
+                            IntOp::Shr => OP_SHR,
+                        };
+                        g.instrs.push(Instr::new(opin));
+                        g.reg_store_end(inst.dst);
+                    }
+                    InstKind::Cmp { op, lhs, rhs } => {
+                        g.reg_store_begin(inst.dst);
+                        g.reg_load(*lhs); g.reg_load(*rhs);
+                        let lt = reg_ty.get(*lhs as usize).copied().unwrap_or(SsaTy::F32);
+                        let is_f = matches!(lt, SsaTy::F32 | SsaTy::Q32_32);
+                        let opin = match (is_f, op) {
+                            (true, CmpOp::Eq) => OP_F32_EQ, (true, CmpOp::Ne) => OP_F32_NE,
+                            (true, CmpOp::Lt) => OP_F32_LT, (true, CmpOp::Gt) => OP_F32_GT,
+                            (true, CmpOp::Le) => OP_F32_LE, (true, CmpOp::Ge) => OP_F32_GE,
+                            (false, CmpOp::Eq) => OP_EQ_I, (false, CmpOp::Ne) => OP_NE_I,
+                            (false, CmpOp::Lt) => OP_LT_I, (false, CmpOp::Gt) => OP_GT_I,
+                            (false, CmpOp::Le) => OP_LE_I, (false, CmpOp::Ge) => OP_GE_I,
+                        };
+                        g.instrs.push(Instr::new(opin));
+                        g.reg_store_end(inst.dst);
+                    }
+                    InstKind::BoolBin { op, lhs, rhs } => {
+                        g.reg_store_begin(inst.dst);
+                        g.reg_load(*lhs); g.reg_load(*rhs);
+                        match op {
+                            crate::lila_ssa::BoolOp::And => g.instrs.push(Instr::new(OP_AND_B)),
+                            crate::lila_ssa::BoolOp::Or => g.instrs.push(Instr::new(OP_OR_B)),
+                            crate::lila_ssa::BoolOp::Xor => g.instrs.push(Instr::new(OP_NE_I)),
+                        }
+                        g.reg_store_end(inst.dst);
+                    }
+                    InstKind::Cast { src } => {
+                        g.reg_store_begin(inst.dst);
+                        g.reg_load(*src);
+                        let st = reg_ty.get(*src as usize).copied().unwrap_or(SsaTy::F32);
+                        let opin = match (st, inst.ty) {
+                            (SsaTy::F32, SsaTy::I32 | SsaTy::U32) => Some(OP_F322I),
+                            (SsaTy::I32 | SsaTy::U32, SsaTy::F32) => Some(OP_I2F32),
+                            (SsaTy::Q32_32, SsaTy::F32) => Some(OP_FIX2F32),
+                            (SsaTy::F32, SsaTy::Q32_32) => Some(OP_F322FIX),
+                            _ => None,
+                        };
+                        if let Some(op) = opin { g.instrs.push(Instr::new(op)); }
+                        g.reg_store_end(inst.dst);
+                    }
+                    InstKind::GlobalLoad { tf } => {
+                        g.reg_store_begin(inst.dst);
+                        g.instrs.push(Instr::a(OP_LD_GLBL, *tf as i32));
+                        g.reg_store_end(inst.dst);
+                    }
+                    InstKind::GlobalStore { tf, val } => {
+                        g.reg_load(*val);
+                        g.instrs.push(Instr::a(OP_ST_GLBL, *tf as i32));
+                    }
+                    InstKind::Call { fn_idx, args } => {
+                        if !dst_void { g.reg_store_begin(inst.dst); }
+                        for a in args { g.reg_load(*a); }
+                        g.instrs.push(Instr::ab(OP_CALL_FN, *fn_idx as i32, args.len() as i32));
+                        if !dst_void {
+                            g.instrs.push(Instr::new(OP_RET_GET));
+                            g.reg_store_end(inst.dst);
+                        }
+                    }
+                    InstKind::Builtin { name, args } => {
+                        let op = match name.as_str() {
+                            "fsqrt" | "sqrt" => OP_F32_SQRT,
+                            "fma" if args.len() == 3 => OP_FMA_F32,
+                            _ => return Err(format!("ssa codegen: builtin '{}' not lowered for module fn '{}'", name, f.name)),
+                        };
+                        if !dst_void { g.reg_store_begin(inst.dst); }
+                        for a in args { g.reg_load(*a); }
+                        g.instrs.push(Instr::new(op));
+                        if !dst_void { g.reg_store_end(inst.dst); }
+                    }
+                    InstKind::Native { op, refs, args } => {
+                        match op.as_str() {
+                            "arr_load" if refs.len() == 1 && args.len() == 1 => {
+                                if !dst_void { g.reg_store_begin(inst.dst); }
+                                g.reg_load(args[0]);
+                                g.instrs.push(Instr::a(OP_LD_GARR, refs[0] as i32));
+                                if !dst_void { g.reg_store_end(inst.dst); }
+                            }
+                            "arr_store" if refs.len() == 1 && args.len() == 2 => {
+                                g.reg_load(args[0]);
+                                g.reg_load(args[1]);
+                                g.instrs.push(Instr::a(OP_ST_GARR, refs[0] as i32));
+                            }
+                            _ => return Err(format!("ssa codegen: native '{}' not lowered for module fn '{}'", op, f.name)),
+                        }
+                    }
+                    other => return Err(format!("ssa codegen: instruction {:?} not lowered for module fn '{}'", other, f.name)),
+                }
+            }
+            match &b.term {
+                Term::Br(t) => {
+                    g.emit_phi_edge(&blocks, b.id, *t, phi_base)?;
+                    let ji = g.instrs.len();
+                    g.instrs.push(Instr::a(OP_JMP, 0));
+                    patches.push((ji, *t));
+                }
+                Term::CondBr { cond, then_bb, else_bb } => {
+                    g.reg_load(*cond);
+                    let jz = g.instrs.len();
+                    g.instrs.push(Instr::a(OP_JZ, 0));
+                    g.emit_phi_edge(&blocks, b.id, *then_bb, phi_base)?;
+                    let jt = g.instrs.len();
+                    g.instrs.push(Instr::a(OP_JMP, 0));
+                    patches.push((jt, *then_bb));
+                    let else_entry = g.instrs.len() as i32;
+                    g.instrs[jz].a = else_entry;
+                    g.emit_phi_edge(&blocks, b.id, *else_bb, phi_base)?;
+                    let je = g.instrs.len();
+                    g.instrs.push(Instr::a(OP_JMP, 0));
+                    patches.push((je, *else_bb));
+                }
+                Term::Ret(opt) => {
+                    if let Some(r) = opt {
+                        g.reg_load(*r);
+                        g.instrs.push(Instr::a(OP_LD_LOCAL, 31));
+                        g.instrs.push(Instr::a(OP_ST_GLBL, tf_fp));
+                        g.instrs.push(Instr::new(OP_RET_V));
+                    } else {
+                        g.instrs.push(Instr::a(OP_LD_LOCAL, 31));
+                        g.instrs.push(Instr::a(OP_ST_GLBL, tf_fp));
+                        g.instrs.push(Instr::new(OP_RET));
+                    }
+                }
+            }
+        }
+        // resolve intra-fn block jumps (absolute indices; libyte makes them relative)
+        for (idx, target) in patches {
+            let tgt = *block_start.get(&target)
+                .ok_or_else(|| format!("ssa codegen: fn '{}' jump to missing block {}", f.name, target))?;
+            g.instrs[idx].a = tgt;
+        }
+        fns_meta.push(FnCode {
+            kind: ctx.fns[fi].kind,
+            entity: ctx.fns[fi].entity.map(|e| e as u8).unwrap_or(0xFF),
+            nparams: f.params.len() as u8,
+            nlocals: 32,
+            start,
+            len: (g.instrs.len() as u32) - start,
+        });
+    }
+    let mut code = Code { instrs: g.instrs, pool: g.pool, fns: fns_meta };
+    dce(&mut code);
+    Ok(code)
+}

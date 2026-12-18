@@ -51,6 +51,7 @@ pub mod lower;
 pub mod mangle;
 pub mod math_map;
 pub mod retype;
+pub mod ts_general;
 
 pub use ir::{HostLang, LilaFrontIr};
 
@@ -78,15 +79,54 @@ pub fn compile_host_file(path: &std::path::Path) -> Result<LilaFrontIr, String> 
 /// rest of the pipeline already consumes (with the host line map, so
 /// checker errors land on the host file).
 pub fn load_source(path: &std::path::Path) -> Result<crate::include::Source, String> {
-    if HostLang::from_path(&path.to_string_lossy()).is_some() {
-        let ir = compile_host_file(path)?;
-        // warnings do not stop the build: they name a risk and its fix
-        if !ir.warns.is_empty() {
-            eprint!("{}", ir::render_warnings(&ir.files, &ir.warns));
+    let pstr = path.to_string_lossy().to_string();
+    if let Some(lang) = HostLang::from_path(&pstr) {
+        let force_general = lang == HostLang::TypeScript
+            && std::env::var("LILAC_FORCE_GENERAL_TS").is_ok();
+        if force_general {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read '{}': {}", pstr, e))?;
+            if let Ok(lila) = ts_general::compile_general_ts(&pstr, &text) {
+                return Ok(general_source(&pstr, &text, &lila));
+            }
         }
-        Ok(lower::to_source(&ir))
+        match compile_host_file(path) {
+            Ok(ir) => {
+                if !ir.warns.is_empty() {
+                    eprint!("{}", ir::render_warnings(&ir.files, &ir.warns));
+                }
+                let legacy_src = lower::to_source(&ir);
+                if lang == HostLang::TypeScript && crate::validate_lila_text(&legacy_src.text).is_err() {
+                    let text = std::fs::read_to_string(path)
+                        .map_err(|e| format!("cannot read '{}': {}", pstr, e))?;
+                    if let Ok(lila) = ts_general::compile_general_ts(&pstr, &text) {
+                        return Ok(general_source(&pstr, &text, &lila));
+                    }
+                }
+                Ok(legacy_src)
+            }
+            Err(old_err) => {
+                if lang == HostLang::TypeScript {
+                    let text = std::fs::read_to_string(path)
+                        .map_err(|e| format!("cannot read '{}': {}", pstr, e))?;
+                    if let Ok(lila) = ts_general::compile_general_ts(&pstr, &text) {
+                        return Ok(general_source(&pstr, &text, &lila));
+                    }
+                }
+                Err(old_err)
+            }
+        }
     } else {
         crate::include::load(path).map_err(|e| e.to_string())
+    }
+}
+
+pub fn general_source(path: &str, ts_text: &str, lila: &str) -> crate::include::Source {
+    let lines = lila.lines().count() + 1;
+    crate::include::Source {
+        text: lila.to_string(),
+        files: vec![crate::include::FileSrc { path: path.to_string(), text: ts_text.to_string() }],
+        line_map: vec![(0, 1); lines],
     }
 }
 

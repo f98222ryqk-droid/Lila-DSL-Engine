@@ -6,6 +6,20 @@ All notable changes to LILA Engine are recorded here.
 
 ### Added
 
+- LILA-SSA Slice 3 (Sanad part 3): general TS/JS lowering —
+  `compiler/src/front/ts_general.rs` mechanically lowers classes/inheritance/
+  virtual dispatch, closures with upvalues, `Float32Array`/`Uint16Array`/
+  `Uint8Array` (bounds-checked), `switch` fallthrough/default, `for-of`,
+  `for-in`, `do-while`, labeled break/continue, early returns and arrays/
+  pools into bounded LILA and verified LILA-SSA; unsupported constructs fail
+  loudly. `codegen::gen_ssa` now consumes the verified `Module` directly
+  (local-slot register allocation, phi copy optimization, flat CFG dispatch,
+  helper pruning); legacy carts keep byte-identical old codegen. 76
+  conformance TS cases + 250 deterministic differential fuzz programs + a
+  360-frame 3-tier cart (`hash 34DDCD4E950CF633`, Merkle root
+  `DF1E240444FD9EA5`, 458 windows, rollback `EDD07D2805616F70`), 5/5
+  sabotage legs and timing median of 5 with spread in new gate
+  `scripts/test_ts_completeness.sh` (PASS).
 - LILA-SSA Slice 2 (Sanad part 3): `liblila_sim` deterministic bridge —
   `runtime/shims/liblila_sim.ts`, `runtime/src/sim_shim.zig`, and six
   generated extended opcodes (0xFE01..0xFE06, tier "bridge") for SplitMix64

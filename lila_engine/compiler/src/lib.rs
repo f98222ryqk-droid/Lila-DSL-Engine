@@ -453,6 +453,24 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     h
 }
 
+/// Lightweight front validation used by the TS fallback: parse + check the
+/// emitted LILA without codegen, so a legacy-subset program whose lowered
+/// LILA fails the checker can still fall through to the general TS lowering.
+pub fn validate_lila_text(src: &str) -> Result<(), String> {
+    let (toks, atom_names) = lexer::Lexer::new(src).tokenize()?;
+    let mut p = parser::Parser::new(toks, atom_names);
+    let mut prog = p.parse_program()?;
+    drain_parse_errors(&p)?;
+    let atom_names = std::mem::take(&mut p.atom_names);
+    let _ = scope::expand(&mut prog)?;
+    let _ = synth::expand(&mut prog, &atom_names, ".")?;
+    let _ = states::expand(&mut prog)?;
+    let _ = gameplay::expand(&mut prog)?;
+    let fitted: std::collections::HashMap<u16, opt::audio::FittedSfx> = std::collections::HashMap::new();
+    let _ = checker::check(&prog, atom_names, &fitted)?;
+    Ok(())
+}
+
 pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base_dir: Option<&str>, bridges: Option<&str>, aot: Option<(&str, &str)>) -> Result<(Vec<u8>, BuildReport), String> {
     let src: &str = &source.text;
     let (toks, atom_names) = lexer::Lexer::new(src).tokenize()?;
@@ -536,7 +554,7 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
         }
     }
 
-    let mut ctx = checker::check(&prog, atom_names, &fitted_audio)?;
+    let mut ctx = checker::check(&prog, atom_names.clone(), &fitted_audio)?;
 
     // v24 PLANE SPLIT: drain the build verb's --embed-asset bytes into the
     // post-check Ctx (empty for every other call site — see EMBED_ASSET).
@@ -558,7 +576,21 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     report.audio = audio_rows;
     report.synth = synth_rows;
 
-    let mut code = codegen::gen(&ctx)?;
+    // Slice 3: general TS lowering emits the hidden `__ssa_fp` /
+    // `__ssa_regs` pair and is compiled straight from the VERIFIED
+    // LILA-SSA Module; legacy carts (no marker) keep the byte-identical
+    // old codegen path so state goldens and historical bytes do not move.
+    let use_ssa = prog.globals.iter().any(|g| g.name == "__ssa_fp")
+        && ctx.arrays.iter().any(|a| a.name == "__ssa_regs");
+    let mut code = if use_ssa {
+        let module = lila_ssa::lower_program(&prog, &atom_names)?;
+        lila_ssa::verify(&module).map_err(|ds| {
+            ds.iter().map(|d| d.render()).collect::<Vec<_>>().join("\n")
+        })?;
+        codegen::gen_ssa(&ctx, &module)?
+    } else {
+        codegen::gen(&ctx)?
+    };
 
     // ---- v93 slice 6: AUTO-FMA (opt-in per build) ----
     // Off by default: with LILA_AUTO_FMA unset this block does not run and

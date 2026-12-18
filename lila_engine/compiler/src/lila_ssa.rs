@@ -2197,6 +2197,35 @@ fn fn_index_has(sym: &Sym, name: &str) -> bool {
     sym.fn_index.contains_key(name)
 }
 
+/// Slice 3: collect `let` bindings from a body (iterating to a fixpoint so a
+/// let may mention an earlier let). The return-type inference pass needs the
+/// local table to type `return local;`; previously only params existed there.
+fn collect_let_tys(
+    sym: &Sym,
+    stmts: &[Stmt],
+    locals: &mut HashMap<String, (SsaTy, Option<usize>)>,
+) {
+    for s in stmts {
+        match s {
+            Stmt::At { inner, .. } => collect_let_tys(sym, std::slice::from_ref(&**inner), locals),
+            Stmt::Let(name, e) => {
+                if !locals.contains_key(name) {
+                    if let Ok(t) = expr_ty(sym, e, locals) {
+                        locals.insert(name.clone(), (t, None));
+                    }
+                }
+            }
+            Stmt::If(_, a, b) => { collect_let_tys(sym, a, locals); collect_let_tys(sym, b, locals); }
+            Stmt::While(_, b) | Stmt::For(_, _, b) | Stmt::ForNum(_, _, _, b) => collect_let_tys(sym, b, locals),
+            Stmt::Switch(_, arms, dflt) => {
+                for (_, b) in arms { collect_let_tys(sym, b, locals); }
+                if let Some(d) = dflt { collect_let_tys(sym, d, locals); }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn collect_return_tys(
     sym: &Sym,
     stmts: &[Stmt],
@@ -2289,6 +2318,11 @@ pub fn lower_program(prog: &ast::Program, _atom_names: &[String]) -> Result<Modu
             let mut locals: HashMap<String, (SsaTy, Option<usize>)> = HashMap::new();
             for (pn, t, en) in &sym.fns[fi].params {
                 locals.insert(pn.clone(), (*t, *en));
+            }
+            for _ in 0..8 {
+                let before = locals.len();
+                collect_let_tys(&sym, &f.body, &mut locals);
+                if locals.len() == before { break; }
             }
             let mut rts = Vec::new();
             collect_return_tys(&sym, &f.body, &locals, &mut rts)?;

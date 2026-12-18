@@ -7518,3 +7518,60 @@ movie), wasm_fresh ALL GREEN (7 checks). FNV `0AF8F6D5832CCADD`, rows
   test_lila_ssa_abi.sh PASS 30 FAIL 0; test_front_ts.sh PASS; temp
   `demo/front/_tmp_*.ts` removed; `game.wav` restored.
 - Repo still has no `turbo-rush.ts` (Slice 6 note).
+
+## Slice 3 — general TS/JS lowering to verified LILA-SSA (2026-12-18)
+
+- `compiler/src/front/ts_general.rs` (new, ~3.2k lines): TS lexer/parser
+  subset + typed AST + mechanical LILA emitter. Classes/inheritance
+  (default field init, constructors, chained `super`, method overrides and
+  virtual dispatch via class ids), closures (boxed env arrays, upvalue
+  reads/writes, nested closures/functions, arrows capturing `this`),
+  typed arrays (`Float32Array`, `Uint16Array`, `Uint8Array`; hidden bounded
+  global heap `__heap`/`__mem`; bounds-checked get/set with modulo wrap for
+  u16/u8), control flow (`switch` with fallthrough/default including middle
+  default, `for-of` arrays/typed arrays, `for-in` indices/fields, `do-while`,
+  labeled break/continue, early returns), arrays (`push`/`pop`/grow/length)
+  and pools. `Ty::ObjArr` + post-scan fixpoint refinement for empty arrays
+  (`const a=[]; a.push(new Item(...)); for (const it of a) ...`), method
+  names like `get`, and function-type parameter annotations
+  `(x: number) => number`.
+- `compiler/src/codegen.rs`: appended `SsaGen`/`gen_ssa` consuming the
+  verified LILA-SSA `Module` directly: constructor local-slot allocation for
+  SSA regs with non-overlapping intervals (params in locals 0..n-1, slot 31
+  holds `__ssa_fp` base, spills in `__ssa_regs`), prologue/epilogue frame
+  pointer save/restore, phi-edge copies with self-copy skip/direct/scratch
+  fallback, flat independent CFG block dispatch inside one `while (__pc>=0)`
+  loop, and reachable `__js_*` helper pruning (fixed 5-char prefix scan).
+- `compiler/src/lib.rs`: hidden marker (`__ssa_fp` global + `__ssa_regs`
+  array) routes to `lila_ssa::lower_program` -> `lila_ssa::verify` ->
+  `codegen::gen_ssa`; legacy carts stay on old codegen/bytes.
+  `validate_lila_text` parse/check/expand helper lets `front::load_source`
+  fall back to general lowering when legacy-emitted LILA fails the checker;
+  `LILAC_FORCE_GENERAL_TS=1` forces the general path for gates. `lila_ssa.rs`
+  adds `collect_let_tys` before return-type inference. `main.rs` routes
+  `lilac front` through general fallback and prints general errors loudly.
+- `demo/ts_completeness/`: 76 `case_*.ts` conformance programs (header
+  `// expect: <number>`) spanning classes 14, closures 14, typed arrays 13,
+  control flow 24, arrays/expressions 11; expectations corrected against
+  verified semantics; plus `long_diff.ts` 360-frame cart (heap allocated
+  once in init, update mutates counter/array/typed array/scalars).
+- `scripts/test_front_ts.sh`: closure, new-in-function and switch
+  fallthrough moved from reject to accept (general path emits LILA + builds);
+  host object/string/template/destructure/default-arg rejections stay loud.
+- New gate `scripts/test_ts_completeness.sh` (PASS): conformance 76/76
+  across Zig VM / C AOT / LLVM AOT / WASM with expected scores and matching
+  state hashes; 250 deterministic generated fuzz programs all lower, SSA
+  verify, run on all tiers, match expected score and hash, 0 crashes, stack
+  last=0; long cart 360 frames hash `34DDCD4E950CF633` all 4 tiers, 4 KiB
+  Merkle tree==full `DF1E240444FD9EA5` over 458 windows, stack last=0,
+  WASM rollback 60a==60b `EDD07D2805616F70`, 61 `5D1C6E1436F08CA0` differs
+  and equals VM60; sabotage 5/5 feature groups (classes, closures, typed
+  arrays, control flow, arrays/pools) with mutated TS source landing and
+  failing expectation check, plus mutated SSA op landing and rejected by
+  `lilac ssa --verify` (`E_SSA_FORMAT`); timing workload 16 cases x 5 runs
+  median 32.6 ms, min 30.8 ms, max 36.3 ms, spread 5.5 ms (16.9%).
+- Standing gates: cargo test --release 592 passed / 0 failed (397 lib + 195
+  bin, 2 ignored); state gate 90/90 + 9/9 snapshots match golden; fp rules
+  PASS; render_gate --strict ALL GREEN (build/render_gate restored);
+  test_lila_ssa_abi.sh PASS 30 FAIL 0; test_front_ts.sh PASS;
+  test_shim_sim.sh PASS 19 FAIL 0; `game.wav` restored; temp files removed.
