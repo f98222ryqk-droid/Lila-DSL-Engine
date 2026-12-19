@@ -30,7 +30,7 @@ const std = @import("std");
 const c = @import("core.zig");
 const ff = @import("ffast.zig");
 const epilogue = @import("display_epilogue.zig");
-const font = @import("font5x7.zig");
+const hal = @import("lila_hal.zig");
 
 pub const AUX_CAP: u32 = 11264;
 pub const MAGIC: f32 = 209.0;
@@ -790,8 +790,8 @@ fn renderAudio(sid: u32) void {
 fn beginFrame(sid: u32) void {
     const cur = c.rd32(c.ADDR_INPUT);
     const prev = rdb(sid, HDR + H_INPUT_PREV);
-    const down = cur & 0xFFFF;
-    const pressed = (cur ^ prev) & cur & 0xFFFF;
+    const down: u32 = hal.inputDown(cur);
+    const pressed: u32 = hal.inputPressed(cur, prev);
     wrd(sid, HDR + H_INPUT_CUR, cur);
     wrd(sid, HDR + H_INPUT_PREV, cur);
     wrd(sid, HDR + H_KEY_DOWN, down);
@@ -905,7 +905,7 @@ pub fn exec(sel: u8, sid: u32, cc: u8, args: []const i32) i32 {
                 const cw = progBase(sid, cc, @intCast(base + 1 + @as(i32, @intCast(k))));
                 const ch_i: i32 = @intFromFloat(@round(cw));
                 if (ch_i < 32 or ch_i > 126) continue;
-                const glyph = font.glyph5x7(@intCast(ch_i)) orelse continue;
+                const glyph = hal.glyphRows(@intCast(ch_i)) orelse continue;
                 var row: u32 = 0;
                 while (row < 7) : (row += 1) {
                     var colm: u32 = 0;

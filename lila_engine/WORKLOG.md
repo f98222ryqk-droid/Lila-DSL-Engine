@@ -8288,3 +8288,120 @@ toggles, and a per-frame computed-property cache (`cpropUncached` split).
 - Known compatibility note: f32-exact literals in `(2^24, 2^31)` retain the
   legacy lowering to keep Turbo hashes identical; `40_bitpack_header.js` uses
   `1 << 28` for bit 28.
+
+## Overnight Slice 5 — clean liblila_hal + second transpiled game (2026-12-19)
+
+### Part A — liblila_hal
+- Added `runtime/src/lila_hal.zig`: 15 public entry points — `lila_hal_init`,
+  `version`, `submit_meshlets`, `submit_analytic`, `submit_hud_glyphs`,
+  `submit_2d_quads`, `present_rgba`, `play_spatial_voice`, `pull_audio`,
+  `read_input`, `step_tick`, `state_hash`, `snapshot_size`, `snapshot_save`,
+  `snapshot_load`. Integer-only Q8.8 rasterizer (64x48 RGBA), shared 5x7
+  glyphs, 256-command presentation queue, 16 spatial voices over a 4096-entry
+  Q15 sine LUT at 44.1 kHz, LSA1 snapshot wrappers and Merkle state hash.
+- ABI: 15 `[[host_intrinsic]]` rows (`group = "hal"`, `public = true`) added
+  to `spec/render_spec.toml`; `cargo build --release` regenerated
+  `compiler/src/gen_*.rs`, `runtime/src/gen_*.zig`, and `hosting/include/lila.h`
+  gained 15 declarations. `runtime/src/lila_c.zig` and `runtime/src/wasm.zig`
+  export all 15 names (C and WASM linear-memory ABI). `docs/LILA_HAL.md`
+  documents every call, record layout (meshlet 28 B, HUD glyph 20 B, 2D quad
+  20 B), queues, hash/snapshot/audio guarantees, dom layering, host loop.
+- Layering: `runtime/src/dom_2d.zig` now uses shared pure helpers from
+  `lila_hal.zig` (`glyphRows`, `inputDown`, `inputPressed`, blend/fixed-pixel
+  conventions); DOM selectors and ABI unchanged. Its size pin in
+  `scripts/test_ssa_ctx_opt.sh` moved 49300 -> 49316 B (legitimate source
+  growth); DOM state/audio/PPM hashes stayed byte-identical.
+
+### Part A — liblila_sim bridge
+- Added `runtime/src/astar_core.zig` (shared deterministic 8-way A*);
+  `vm21.astar` refactored to call `astar_core.solve` with unchanged behavior.
+- `runtime/src/dom_js.zig`: new `liblila_sim` global object with
+  `gridCircle(positions,cx,cz,r)`,
+  `gridBox(positions,minx,minz,maxx,maxz)` and
+  `astar(grid,w,h,sx,sy,tx,ty)`; `spatial_grid.Grid` for grid queries and
+  threadlocal aligned buffers (`sim_grid_buf align(8)`, fixed earlier runtime
+  alignment panic).
+- **Root cause found while verifying standing gates**: allocating
+  `liblila_sim` in `wr_globals_init` changed Turbo heap layout and state
+  hashes (seed 7 `0xDD9222C50D9DCDD4`, seed 8 `0xFE65900A073181AE`, rollback
+  `0x622930B5EEF541FE` / `0xC7544AC27378BEA5`). Fixed by resolving
+  `liblila_sim` lazily in `globalExtra` and caching it as a heap property;
+  quick custom-profile runner restored golden seed 7 `0xDB342CDA8A7A521B` and
+  seed 8 `0xFB0F6724AA8A5746`, and Turbo `.libyte` stayed 489,539 B.
+
+### Part B — KESTREL RUN
+- `demo/front/ts_kestrel_run.ts`: 445 lines, 2D top-down lane shooter using
+  `Map`, `Set`, closures, pooled particles/bullets/enemies, Canvas2D
+  gradients/rects/arcs/roundRect/text, WebAudio oscillator/gain graph,
+  `liblila_dom_input`, and `liblila_sim.gridCircle`/`gridBox`/`astar`.
+- `scripts/js_front.mjs`: general DOM shim lowering for
+  `liblila_dom_canvas`/`audio`/`input` to raw `dom_canvas_*`/`dom_audio_*`/
+  `dom_input_*` intrinsics, literal fillText string program table, int-return
+  casts, hidden arrays (`__dom_state`, `__dom_prog`, `__dom_aux`, sized
+  `__dom_ro`/`__sk`) emitted only when the shim is used; non-shim carts keep
+  old output. `scripts/wasm_dom_aux.mjs` honors `LILA_WASM`.
+- Transpile: 11 functions, 142 static strings, 263 ro words, LILA 89,836 B;
+  `.libyte` 33,435 B / 25,452 instrs, sha256 `b6fa03f48a52217f`.
+
+### Part C — gate `scripts/test_second_transpiled_game.sh`
+- **PASS 46 FAIL 0** (final source, lazy runtime; gate cleans up
+  `engine_config.zig` and writes no tracked `game.wav`). Baseline 300f end
+  hash `0x4E0E3B187CB7B778`, audio hash `4959E1A406694920`, `js: error=0
+  frames_presented=300`; Merkle root `0xA6026F0D9EAC74A0` windows=906
+  (tree == full), WASM/C-AOT/LLVM-AOT bit-identical, 10/10 chain samples,
+  11/11 aux fields equal; SSA verifier + anti-vacuous wrong-op sabotage
+  `E_SSA_UNKNOWN_BUILTIN`. HAL rollback 4,194,348 B: WASM and native C
+  `save0_step60=0x578C2D522C2D0AD9`, `step61=0xEA62CE59C6554087`, presentation
+  pixel hash `597867C950BC7935`, audio hash `D8EFDB7F59AB7F46` (735 samples,
+  peak 32766); C/WASM identical; snapshot byte-flip sabotage caught. Visual:
+  300 frames, clusters min 24 / max 45 / avg 35.4, blank=0 white=0,
+  animated_changes=299. WAV 441,044 B / 220,500 samples, RMS 0.344085, peak
+  0.590698, FNV `4959E1A406694920`, 4-tier identical. Source sabotage
+  `fireCool 9 -> 41` landed and moved end hash to `0x39B62CDB48B25DA6` /
+  audio FNV `E2F714DFFC0F7B99`; visual and WAV sabotage legs landed and were
+  rejected. Timing median of 5: runner 579.89 ms (529.68..657.24, spread
+  127.57), node 813.22 ms (784.97..869.06, spread 84.09).
+- Removed a stray duplicate WAV runner command in the gate that wrote
+  `lila_engine/game.wav` from repo root; the remaining run uses `$OUT/zig_wav`
+  and tracked `game.wav` stays untouched.
+
+### Standing gate sweep (final source)
+- `cargo test --release`: 401 lib + 195 bin pass, 0 fail, 2 ignored.
+- `test_state_gate.sh`: 90/90 hashes + 9/9 snapshot hashes.
+- `test_fp_rules.sh`: PASS. `render_gate.sh --strict`: ALL GREEN (124
+  goldens zero drift).
+- `test_lila_ssa_abi.sh`: PASS 30 FAIL 0 (Merkle `0x11C7C759866E5EED`
+  windows=458; rollback 60 `0x623204DADDCC27F3`, step61
+  `0x69BE6FD7337B7DF6`).
+- `test_shim_sim.sh`: PASS 19 FAIL 0 (Merkle `0xFB1060E22F2F0682`, end hash
+  `0x49DD8909759AC503`, rollback `0x8889FA159887C0E4` /
+  `0x71F49C068FCD8472`, timing 64.35 ms / 135.07 ms).
+- `test_ts_completeness.sh`: PASS (76/76, fuzz 500/500, long
+  `D86E7741E7923FBB`, Merkle `BB9DBA3ADAD9842E`, rollback
+  `31F28BAAD5E95471` / `0CAB47B430DBE8CD`, sabotage 5/5, timing median
+  96.0 ms).
+- `test_shim_webgl.sh`: PASS 26 FAIL 0 (state `0x5DB326E74B8FB33B`,
+  Merkle `0xB0F912B80E69A2B2`, RG10 `0xCA070120` 0-diff).
+- `test_shim_2d_audio.sh`: PASS 35 FAIL 0 (state `0xBE3F076B310B0511`, WAV
+  529,244 B FNV `1278BE90ADBCB27B`, rollback `0xCC31AC41425E5158` /
+  `0xF54BC9394A842D0C`, RG10 `0xD7857CE8` 0-diff).
+- `test_wasm_diff.sh`: ALL GREEN (31 checks, 21 carts, 630 samples, movie
+  arm).
+- `test_ssa_ctx_opt.sh`: PASS 35 FAIL 0. ReleaseFast bench after 1492.64 ms
+  (1439.29..1569.37, spread 130.07) vs before 1759.39 ms
+  (1735.05..1824.72, spread 89.68) = 1.1787x / 17.87%; 2D/audio 76.76 ms /
+  0.2132 ms per frame; TS subgate 76/76 + 500 fuzz + timing 96.0 ms;
+  internal Turbo subgate PASS 40 FAIL 0 (seeds 7/8 four-tier, rollback,
+  pixels/RG10).
+- `test_second_transpiled_game.sh`: PASS 46 FAIL 0.
+- `test_turbo_rush_full.sh`: PASS 40 FAIL 0 (run as the standing Turbo
+  subgate inside `test_ssa_ctx_opt.sh`, and again inside
+  `test_ts_realworld.sh`; golden seed7 `0xDB342CDA8A7A521B`, seed8
+  `0xFB0F6724AA8A5746`, rollback `0xFE2CEDB0389895A5` /
+  `0x4CCEB308ED97C6AE`, all four tiers identical).
+- `test_ts_realworld.sh`: PASS; bridge 44,725 ms; realworld 60/60 FAIL 0 in
+  12.7 s; fuzz 500/500 FAIL 0 in 141.0 s; Turbo 1386.6 s
+  `gate=ok hashes=unchanged`; sabotage 1/1 (`>>> 0` wrong lowering landed and
+  failed expectation); named-error 2/2 (`E_TS_TRY`, `E_TS_OBJECT_LITERAL`);
+  timing workload=10_programs runs=5 median=684.3 ms min=657.5 ms max=805.2
+  ms spread=147.7 ms (21.6%).

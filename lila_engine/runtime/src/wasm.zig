@@ -1474,3 +1474,58 @@ export fn lila_audio_sample_bytes() i32 {
 export fn lila_audio_state_bytes() i32 {
     return @intCast(audio.d1VoiceBytes());
 }
+
+// ---------------- Slice 5: liblila_hal WASM ABI ----------------
+const hal = @import("lila_hal.zig");
+fn halPtr(off: i32) [*]u8 {
+    const u: u32 = @bitCast(off);
+    return @ptrFromInt(@as(usize, u));
+}
+export fn lila_hal_init(ptr: [*]const u8, len: u32) i32 {
+    return hal.init(ptr[0..len]);
+}
+export fn lila_hal_version() i32 {
+    return hal.version();
+}
+export fn lila_hal_submit_meshlets(off: i32, count: u32) i32 {
+    return hal.submit_meshlets(halPtr(off)[0 .. @as(usize, count) * 28], count);
+}
+export fn lila_hal_submit_analytic(kind: i32, a: i32, b: i32, cc: i32, d: i32, rgba: u32) i32 {
+    return hal.submit_analytic(kind, a, b, cc, d, rgba);
+}
+export fn lila_hal_submit_hud_glyphs(off: i32, count: u32) i32 {
+    return hal.submit_hud_glyphs(halPtr(off)[0 .. @as(usize, count) * 20], count);
+}
+export fn lila_hal_submit_2d_quads(off: i32, count: u32) i32 {
+    return hal.submit_2d_quads(halPtr(off)[0 .. @as(usize, count) * 20], count);
+}
+export fn lila_hal_present_rgba(off: i32, out_len: u32) i32 {
+    return hal.present_rgba(halPtr(off)[0..@as(usize, out_len)]);
+}
+export fn lila_hal_play_spatial_voice(src_x: i32, src_z: i32, listen_x: i32, listen_z: i32, gain_q8: i32, wave: i32, freq_hz: i32, duration_ms: i32) i32 {
+    return hal.play_spatial_voice(src_x, src_z, listen_x, listen_z, gain_q8, wave, freq_hz, duration_ms);
+}
+export fn lila_hal_pull_audio(off: i32, samples: u32) i32 {
+    const p: [*]i16 = @ptrCast(@alignCast(halPtr(off)));
+    return hal.pull_audio(p[0..@as(usize, samples)]);
+}
+export fn lila_hal_read_input() u32 {
+    return hal.read_input();
+}
+export fn lila_hal_step_tick() i32 {
+    return hal.step_tick();
+}
+export fn lila_hal_state_hash(frame: u32) u64 {
+    return hal.state_hash(frame);
+}
+export fn lila_hal_snapshot_size() i32 {
+    return @intCast(hal.snapshot_size());
+}
+export fn lila_hal_snapshot_save(off: i32, len: i32) i32 {
+    if (len < 0) return -1;
+    return hal.snapshot_save(halPtr(off)[0..@as(usize, @intCast(len))]);
+}
+export fn lila_hal_snapshot_load(off: i32, len: i32) i32 {
+    if (len < 0) return -1;
+    return hal.snapshot_load(halPtr(off)[0..@as(usize, @intCast(len))]);
+}

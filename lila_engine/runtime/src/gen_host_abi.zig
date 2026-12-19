@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x1ddc08e7fdd2c0cc — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xb12c75e56ff1cfa7 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 // THE HOST ABI REGISTRY: every [[host_intrinsic]] row — the `lila_*`
@@ -32,7 +32,7 @@
 // Adding a host intrinsic: ONE [[host_intrinsic]] block in
 // spec/render_spec.toml + the `pub export fn` body in lila_c.zig (the
 // math). This registry, the pins and the mirror gates stamp out
-// automatically on `cargo build`. (188 intrinsics.)
+// automatically on `cargo build`. (203 intrinsics.)
 
 
 const std = @import("std");
@@ -435,13 +435,43 @@ pub const HOST_INTRINSICS = [_]HostIntrinsic{
     .{ .name = "lila_aot_installed", .zig = "fn () callconv(.c) u32", .module = "lila_aot_bridge", .public = true, .cs = false, .group = "aot_install_guarded", .doc = "the installed table length (0 = none)", .line = 3387 },
     // [spec/render_spec.toml:3396] lila_aot_uninstall — aot_install_guarded
     .{ .name = "lila_aot_uninstall", .zig = "fn () callconv(.c) void", .module = "lila_aot_bridge", .public = true, .cs = false, .group = "aot_install_guarded", .doc = "drop the AOT table (the interpreter owns everything again)", .line = 3396 },
+    // [spec/render_spec.toml:3405] lila_hal_init — hal
+    .{ .name = "lila_hal_init", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Load a cartridge blob and reset liblila_hal presentation/audio state. 0 = ok, else loader error code.", .line = 3405 },
+    // [spec/render_spec.toml:3412] lila_hal_version — hal
+    .{ .name = "lila_hal_version", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "liblila_hal ABI version (1).", .line = 3412 },
+    // [spec/render_spec.toml:3419] lila_hal_submit_meshlets — hal
+    .{ .name = "lila_hal_submit_meshlets", .zig = "fn ([*]const u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Queue count packed 28-byte meshlet records (6 x i32 Q8.8 triangle vertices + u32 RGBA8888). Returns total queued commands or -1.", .line = 3419 },
+    // [spec/render_spec.toml:3426] lila_hal_submit_analytic — hal
+    .{ .name = "lila_hal_submit_analytic", .zig = "fn (i32, i32, i32, i32, i32, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Queue one analytic primitive: kind 0 box (x0,y0,x1,y1 Q8.8) or kind 1 circle (cx,cy,r Q8.8), plus RGBA8888. Returns queue index or -1.", .line = 3426 },
+    // [spec/render_spec.toml:3433] lila_hal_submit_hud_glyphs — hal
+    .{ .name = "lila_hal_submit_hud_glyphs", .zig = "fn ([*]const u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Queue count packed 20-byte HUD glyph records (i32 x,y Q8.8; u32 codepoint; u32 scale; u32 RGBA8888). Returns total queued commands or -1.", .line = 3433 },
+    // [spec/render_spec.toml:3440] lila_hal_submit_2d_quads — hal
+    .{ .name = "lila_hal_submit_2d_quads", .zig = "fn ([*]const u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Queue count packed 20-byte axis-aligned quad records (i32 x,y,w,h Q8.8; u32 RGBA8888). Returns total queued commands or -1.", .line = 3440 },
+    // [spec/render_spec.toml:3447] lila_hal_present_rgba — hal
+    .{ .name = "lila_hal_present_rgba", .zig = "fn ([*]u8, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Rasterize queued submissions into out as 64x48 RGBA8888 (12288 bytes). Returns 12288 or -1 when out_len is too small.", .line = 3447 },
+    // [spec/render_spec.toml:3454] lila_hal_play_spatial_voice — hal
+    .{ .name = "lila_hal_play_spatial_voice", .zig = "fn (i32, i32, i32, i32, i32, i32, i32, i32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Queue a deterministic spatial voice at Q8.8 (src_x,src_z) heard from Q8.8 (listen_x,listen_z), gain_q8 0..256, wave 0..3, freq_hz, duration_ms. Returns voice slot or -1.", .line = 3454 },
+    // [spec/render_spec.toml:3461] lila_hal_pull_audio — hal
+    .{ .name = "lila_hal_pull_audio", .zig = "fn ([*]i16, u32) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Generate samples of mono 16-bit PCM from the spatial voice table. Returns samples written.", .line = 3461 },
+    // [spec/render_spec.toml:3468] lila_hal_read_input — hal
+    .{ .name = "lila_hal_read_input", .zig = "fn () callconv(.c) u32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Current deterministic input word (low 16 bits key mask, touch fields above).", .line = 3468 },
+    // [spec/render_spec.toml:3475] lila_hal_step_tick — hal
+    .{ .name = "lila_hal_step_tick", .zig = "fn () callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Clear presentation queues and advance one fixed 60 Hz engine tick. Returns the new frame counter.", .line = 3475 },
+    // [spec/render_spec.toml:3482] lila_hal_state_hash — hal
+    .{ .name = "lila_hal_state_hash", .zig = "fn (u32) callconv(.c) u64", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Incremental Merkle state hash after the f-th frame (same definition as lila_state_hash).", .line = 3482 },
+    // [spec/render_spec.toml:3489] lila_hal_snapshot_size — hal
+    .{ .name = "lila_hal_snapshot_size", .zig = "fn () callconv(.c) usize", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "LSA1 snapshot image size (44 + flat memory + physics trailer).", .line = 3489 },
+    // [spec/render_spec.toml:3496] lila_hal_snapshot_save — hal
+    .{ .name = "lila_hal_snapshot_save", .zig = "fn ([*]u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Serialize the full LSA1 engine state into dst. 0 = ok, -1 = buffer too small.", .line = 3496 },
+    // [spec/render_spec.toml:3503] lila_hal_snapshot_load — hal
+    .{ .name = "lila_hal_snapshot_load", .zig = "fn ([*]const u8, usize) callconv(.c) i32", .module = "lila_c", .public = true, .cs = false, .group = "hal", .doc = "Restore an LSA1 image; clears HAL queues. Returns stored frame number (>=0) or -1.", .line = 3503 },
 };
 
 pub const HOST_ABI_COUNT: usize = HOST_INTRINSICS.len;
 /// FNV-1a over the [[host_intrinsic]] canonical rows (SPEC_HASH's sibling;
 /// pinned by the Rust gate and render_gate.sh step 0).
-pub const HOST_ABI_HASH: u64 = 0xc4a00617b9b6fdb8;
-pub const SPEC_HASH: u64 = 0x1ddc08e7fdd2c0cc;
+pub const HOST_ABI_HASH: u64 = 0x55f077ac7f0fc1a3;
+pub const SPEC_HASH: u64 = 0xb12c75e56ff1cfa7;
 
 // ---------------------------------------------------------------------------
 // SPEC-9 — the signature pins: an export that drifts from the manifest
@@ -1012,6 +1042,51 @@ comptime {
     // [spec/render_spec.toml:3396] lila_aot_uninstall
     if (!std.mem.eql(u8, @typeName(@TypeOf(lila_aot_bridge.lila_aot_uninstall)), "fn () callconv(.c) void"))
         @compileError("host ABI drift [spec/render_spec.toml:3396]: lila_aot_uninstall is '" ++ @typeName(@TypeOf(lila_aot_bridge.lila_aot_uninstall)) ++ "' in lila_aot_bridge.zig but the manifest pins 'fn () callconv(.c) void'");
+    // [spec/render_spec.toml:3405] lila_hal_init
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_init)), "fn ([*]const u8, usize) callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3405]: lila_hal_init is '" ++ @typeName(@TypeOf(lila_c.lila_hal_init)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
+    // [spec/render_spec.toml:3412] lila_hal_version
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_version)), "fn () callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3412]: lila_hal_version is '" ++ @typeName(@TypeOf(lila_c.lila_hal_version)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:3419] lila_hal_submit_meshlets
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_submit_meshlets)), "fn ([*]const u8, u32) callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3419]: lila_hal_submit_meshlets is '" ++ @typeName(@TypeOf(lila_c.lila_hal_submit_meshlets)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:3426] lila_hal_submit_analytic
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_submit_analytic)), "fn (i32, i32, i32, i32, i32, u32) callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3426]: lila_hal_submit_analytic is '" ++ @typeName(@TypeOf(lila_c.lila_hal_submit_analytic)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32, i32, i32, i32, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:3433] lila_hal_submit_hud_glyphs
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_submit_hud_glyphs)), "fn ([*]const u8, u32) callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3433]: lila_hal_submit_hud_glyphs is '" ++ @typeName(@TypeOf(lila_c.lila_hal_submit_hud_glyphs)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:3440] lila_hal_submit_2d_quads
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_submit_2d_quads)), "fn ([*]const u8, u32) callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3440]: lila_hal_submit_2d_quads is '" ++ @typeName(@TypeOf(lila_c.lila_hal_submit_2d_quads)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:3447] lila_hal_present_rgba
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_present_rgba)), "fn ([*]u8, u32) callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3447]: lila_hal_present_rgba is '" ++ @typeName(@TypeOf(lila_c.lila_hal_present_rgba)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]u8, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:3454] lila_hal_play_spatial_voice
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_play_spatial_voice)), "fn (i32, i32, i32, i32, i32, i32, i32, i32) callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3454]: lila_hal_play_spatial_voice is '" ++ @typeName(@TypeOf(lila_c.lila_hal_play_spatial_voice)) ++ "' in lila_c.zig but the manifest pins 'fn (i32, i32, i32, i32, i32, i32, i32, i32) callconv(.c) i32'");
+    // [spec/render_spec.toml:3461] lila_hal_pull_audio
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_pull_audio)), "fn ([*]i16, u32) callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3461]: lila_hal_pull_audio is '" ++ @typeName(@TypeOf(lila_c.lila_hal_pull_audio)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]i16, u32) callconv(.c) i32'");
+    // [spec/render_spec.toml:3468] lila_hal_read_input
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_read_input)), "fn () callconv(.c) u32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3468]: lila_hal_read_input is '" ++ @typeName(@TypeOf(lila_c.lila_hal_read_input)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) u32'");
+    // [spec/render_spec.toml:3475] lila_hal_step_tick
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_step_tick)), "fn () callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3475]: lila_hal_step_tick is '" ++ @typeName(@TypeOf(lila_c.lila_hal_step_tick)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) i32'");
+    // [spec/render_spec.toml:3482] lila_hal_state_hash
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_state_hash)), "fn (u32) callconv(.c) u64"))
+        @compileError("host ABI drift [spec/render_spec.toml:3482]: lila_hal_state_hash is '" ++ @typeName(@TypeOf(lila_c.lila_hal_state_hash)) ++ "' in lila_c.zig but the manifest pins 'fn (u32) callconv(.c) u64'");
+    // [spec/render_spec.toml:3489] lila_hal_snapshot_size
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_snapshot_size)), "fn () callconv(.c) usize"))
+        @compileError("host ABI drift [spec/render_spec.toml:3489]: lila_hal_snapshot_size is '" ++ @typeName(@TypeOf(lila_c.lila_hal_snapshot_size)) ++ "' in lila_c.zig but the manifest pins 'fn () callconv(.c) usize'");
+    // [spec/render_spec.toml:3496] lila_hal_snapshot_save
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_snapshot_save)), "fn ([*]u8, usize) callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3496]: lila_hal_snapshot_save is '" ++ @typeName(@TypeOf(lila_c.lila_hal_snapshot_save)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]u8, usize) callconv(.c) i32'");
+    // [spec/render_spec.toml:3503] lila_hal_snapshot_load
+    if (!std.mem.eql(u8, @typeName(@TypeOf(lila_c.lila_hal_snapshot_load)), "fn ([*]const u8, usize) callconv(.c) i32"))
+        @compileError("host ABI drift [spec/render_spec.toml:3503]: lila_hal_snapshot_load is '" ++ @typeName(@TypeOf(lila_c.lila_hal_snapshot_load)) ++ "' in lila_c.zig but the manifest pins 'fn ([*]const u8, usize) callconv(.c) i32'");
 }
 
 // ---------------------------------------------------------------------------

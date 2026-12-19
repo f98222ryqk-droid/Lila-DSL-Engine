@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x1ddc08e7fdd2c0cc — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xb12c75e56ff1cfa7 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 const std = @import("std");
@@ -28,8 +28,8 @@ const core = @import("core.zig"); // the interpreter-side OP_* constants (the cr
 /// FNV-1a over the spec's canonical form — the SAME constant as
 /// compiler/src/gen_spec_registry.rs (gen_spec_gates.rs reads this file
 /// off disk and compares; render_gate.sh step 0 greps both).
-pub const SPEC_HASH: u64 = 0x1ddc08e7fdd2c0cc;
-pub const SPEC_HASH_HEX: []const u8 = "1ddc08e7fdd2c0cc";
+pub const SPEC_HASH: u64 = 0xb12c75e56ff1cfa7;
+pub const SPEC_HASH_HEX: []const u8 = "b12c75e56ff1cfa7";
 
 pub const TokenSemantics = enum {
     // `ignored` — first used by [spec/render_spec.toml:1782] sphere

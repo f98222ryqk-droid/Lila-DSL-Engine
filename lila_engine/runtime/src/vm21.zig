@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const c = @import("core.zig");
+const astar_core = @import("astar_core.zig");
 
 // ---------------------------------------------------------------------------
 // PSORT — stable LSD radix sort of a pool's live rows by a key field
@@ -321,23 +322,8 @@ pub fn ray(gid: u32, gw: i32, gh: i32, x: i32, y: i32, ang: i32, maxd: i32) i32 
 // ASTAR — deterministic 8-way grid planner (the NavMesh analog)
 // ---------------------------------------------------------------------------
 
-// Engine-owned scratch (write-before-read within one OP_ASTAR execution).
-const N: u32 = c.MAX_ASTAR_NODES;
-threadlocal var as_g: [N]i32 = undefined; // cost from start (10 = straight, 14 = diagonal)
-threadlocal var as_from: [N]u16 = undefined; // came-from node (0xFFFF = none)
-threadlocal var as_closed: [N]u8 = undefined;
-threadlocal var as_heapf: [N]i32 = undefined; // binary min-heap keys
-threadlocal var as_heapn: [N]u16 = undefined; // ... and payloads
-threadlocal var as_path: [N]u16 = undefined; // reconstruction stack
-
-const ASTAR_INF: i32 = 0x7FFFFFFF;
-
-fn heur(dx: u32, dy: u32) i32 {
-    // octile distance in cost units: 14*min + 10*(max-min)
-    const mx: u32 = @max(dx, dy);
-    const mn: u32 = @min(dx, dy);
-    return @intCast(10 * mx + 4 * mn);
-}
+threadlocal var as_solid: [astar_core.N]u8 = undefined;
+threadlocal var as_path: [astar_core.N]u16 = undefined;
 
 /// Plan from (sx, sy) to (tx, ty) through global array `gid` (gw x gh tiles,
 /// nonzero = solid), writing (x, y) int cell pairs START-ADJACENT FIRST into
@@ -346,111 +332,26 @@ fn heur(dx: u32, dy: u32) i32 {
 /// capacity (in pairs) truncates to fit (documented soft-land).
 pub fn astar(gid: u32, pid: u32, gw: i32, gh: i32, sx: i32, sy: i32, tx: i32, ty: i32) i32 {
     if (gid >= c.n_arrs or pid >= c.n_arrs or gw <= 0 or gh <= 0) return -3;
-    if (@as(u64, @intCast(gw)) * @as(u64, @intCast(gh)) > N) return -2;
+    if (@as(u64, @intCast(gw)) * @as(u64, @intCast(gh)) > astar_core.N) return -2;
     if (sx < 0 or sy < 0 or sx >= gw or sy >= gh) return -3;
-    // v23.1: the target check was garbled (`tx >= gh and tx >= gw` — AND
-    // instead of OR, gh compared against tx); it only worked by accident for
-    // square grids and was immediately re-checked correctly below. One
-    // correct check now.
     if (tx < 0 or ty < 0 or tx >= gw or ty >= gh) return -3;
-    const start: u32 = @intCast(sy * gw + sx);
-    const target: u32 = @intCast(ty * gw + tx);
-    const grid = c.arr_base[gid];
-    if (c.rd32(grid + target * 4) != 0) return -1; // target is solid
-    if (start == target) return 0;
     const ncells: u32 = @intCast(gw * gh);
-    // init scratch
-    @memset(as_g[0..ncells], ASTAR_INF);
-    @memset(as_closed[0..ncells], 0);
-    @memset(as_from[0..ncells], 0xFFFF);
-    var heap_len: u32 = 0;
-    // push start
-    as_g[start] = 0;
-    as_heapf[0] = heur(@abs(sx - tx), @abs(sy - ty));
-    as_heapn[0] = @intCast(start);
-    heap_len = 1;
-    while (heap_len > 0) {
-        // pop min by (f, node) lexicographic — the deterministic tie-break
-        // sift the root down
-        const n0 = as_heapn[0];
-        heap_len -= 1;
-        if (heap_len > 0) {
-            as_heapf[0] = as_heapf[heap_len];
-            as_heapn[0] = as_heapn[heap_len];
-            var k: u32 = 0;
-            while (true) {
-                const l = 2 * k + 1;
-                const r = l + 1;
-                var m = k;
-                if (l < heap_len and (as_heapf[l] < as_heapf[m] or
-                    (as_heapf[l] == as_heapf[m] and as_heapn[l] < as_heapn[m]))) m = l;
-                if (r < heap_len and (as_heapf[r] < as_heapf[m] or
-                    (as_heapf[r] == as_heapf[m] and as_heapn[r] < as_heapn[m]))) m = r;
-                if (m == k) break;
-                const tf = as_heapf[k]; const tn = as_heapn[k];
-                as_heapf[k] = as_heapf[m]; as_heapn[k] = as_heapn[m];
-                as_heapf[m] = tf; as_heapn[m] = tn;
-                k = m;
-            }
-        }
-        if (as_closed[n0] != 0) continue;
-        as_closed[n0] = 1;
-        if (n0 == target) break;
-        const nx: i32 = @rem(@as(i32, @intCast(n0)), gw);
-        const ny: i32 = @divTrunc(@as(i32, @intCast(n0)), gw);
-        var dy: i32 = -1;
-        while (dy <= 1) : (dy += 1) {
-            var dx: i32 = -1;
-            while (dx <= 1) : (dx += 1) {
-                if (dx == 0 and dy == 0) continue;
-                const ax = nx + dx;
-                const ay = ny + dy;
-                if (ax < 0 or ay < 0 or ax >= gw or ay >= gh) continue;
-                const nb: u32 = @intCast(ay * gw + ax);
-                if (c.rd32(grid + nb * 4) != 0) continue; // solid
-                const step_cost: i32 = if (dx != 0 and dy != 0) 14 else 10;
-                const ng = as_g[n0] + step_cost;
-                if (ng < as_g[nb]) {
-                    as_g[nb] = ng;
-                    as_from[nb] = n0;
-                    // push (ng + h(nb), nb)
-                    if (heap_len < N) {
-                        var k: u32 = heap_len;
-                        as_heapf[k] = ng + heur(@abs(ax - tx), @abs(ay - ty));
-                        as_heapn[k] = @intCast(nb);
-                        heap_len += 1;
-                        while (k > 0) {
-                            const p = (k - 1) / 2;
-                            if (as_heapf[p] < as_heapf[k] or
-                                (as_heapf[p] == as_heapf[k] and as_heapn[p] < as_heapn[k])) break;
-                            const tf = as_heapf[k]; const tn = as_heapn[k];
-                            as_heapf[k] = as_heapf[p]; as_heapn[k] = as_heapn[p];
-                            as_heapf[p] = tf; as_heapn[p] = tn;
-                            k = p;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if (as_from[target] == 0xFFFF or as_closed[target] == 0) return -1;
-    // reconstruct: walk came-from backwards, then emit start-adjacent first
-    var len: u32 = 0;
-    var cur: u32 = target;
-    while (cur != start and len < N) : (len += 1) {
-        as_path[len] = @intCast(cur);
-        cur = as_from[cur];
-    }
-    // the path array holds (x, y) int pairs; cap by its declared capacity
-    const cap_pairs: u32 = @as(u32, c.arr_cap[pid]) / 2;
-    const out: u32 = if (len < cap_pairs) len else cap_pairs;
+    const grid = c.arr_base[gid];
+    if (c.rd32(grid + @as(u32, @intCast(ty * gw + tx)) * 4) != 0) return -1;
     var k: u32 = 0;
-    while (k < out) : (k += 1) {
-        const node: u32 = as_path[len - 1 - k]; // reverse: start-adjacent first
+    while (k < ncells) : (k += 1) as_solid[k] = if (c.rd32(grid + k * 4) != 0) 1 else 0;
+    const cap_pairs: u32 = @as(u32, c.arr_cap[pid]) / 2;
+    const out: i32 = astar_core.solve(gw, gh, sx, sy, tx, ty, as_solid[0..ncells], as_path[0..cap_pairs]);
+    if (out <= 0) return out;
+    const n: u32 = @intCast(out);
+    var j: u32 = 0;
+    while (j < n) : (j += 1) {
+        const node: u32 = as_path[j];
         const x: i32 = @rem(@as(i32, @intCast(node)), gw);
         const y: i32 = @divTrunc(@as(i32, @intCast(node)), gw);
-        c.wr32(c.garrElem(pid, k * 2), @bitCast(x));
-        c.wr32(c.garrElem(pid, k * 2 + 1), @bitCast(y));
+        c.wr32(c.garrElem(pid, j * 2), @bitCast(x));
+        c.wr32(c.garrElem(pid, j * 2 + 1), @bitCast(y));
     }
-    return @intCast(out);
+    return out;
 }
+

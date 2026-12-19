@@ -1132,6 +1132,32 @@ int32_t  lila_last_error(void);    /* loader rc of the last load attempt */
 int32_t  lila_stream_dropped(void);/* cumulative budget drops */
 int32_t  lila_spawn_denied(void);  /* cumulative pool-full denials */
 
+/* ---------------- Slice 5: liblila_hal clean game/host ABI ----------------
+ * 15 core calls: lifecycle/version, deterministic tick/input/hash/snapshots,
+ * deterministic presentation (meshlets, analytic prims, HUD glyphs, 2D quads,
+ * 64x48 RGBA present) and deterministic spatial audio. Full contract in
+ * docs/LILA_HAL.md. WASM twins use the same names; pointer arguments become
+ * linear-memory offsets for submit_*, present_rgba, pull_audio, snapshot_*. */
+LILA_API int32_t  lila_hal_init(const uint8_t *blob, uintptr_t len);
+LILA_API int32_t  lila_hal_version(void);
+LILA_API int32_t  lila_hal_submit_meshlets(const uint8_t *records, uint32_t count);
+LILA_API int32_t  lila_hal_submit_analytic(int32_t kind, int32_t a, int32_t b,
+                                           int32_t c, int32_t d, uint32_t rgba);
+LILA_API int32_t  lila_hal_submit_hud_glyphs(const uint8_t *records, uint32_t count);
+LILA_API int32_t  lila_hal_submit_2d_quads(const uint8_t *records, uint32_t count);
+LILA_API int32_t  lila_hal_present_rgba(uint8_t *out, uint32_t out_len);
+LILA_API int32_t  lila_hal_play_spatial_voice(int32_t src_x, int32_t src_z,
+                                              int32_t listen_x, int32_t listen_z,
+                                              int32_t gain_q8, int32_t wave,
+                                              int32_t freq_hz, int32_t duration_ms);
+LILA_API int32_t  lila_hal_pull_audio(int16_t *dst, uint32_t samples);
+LILA_API uint32_t lila_hal_read_input(void);
+LILA_API int32_t  lila_hal_step_tick(void);
+LILA_API uint64_t lila_hal_state_hash(uint32_t frame);
+LILA_API uintptr_t lila_hal_snapshot_size(void);
+LILA_API int32_t  lila_hal_snapshot_save(uint8_t *dst, uintptr_t len);
+LILA_API int32_t  lila_hal_snapshot_load(const uint8_t *src, uintptr_t len);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

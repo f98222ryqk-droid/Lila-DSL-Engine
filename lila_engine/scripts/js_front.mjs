@@ -128,6 +128,43 @@ const TRUE_EXPR = () => J(0, 11, '0.0f', '0.0f');
 const FALSE_EXPR = () => J(0, 9, '0.0f', '1.0f');
 const NULL_EXPR = () => J(24, STR_ID('null'));
 
+// Slice 5: liblila_dom/lib sim shim lowering state (only emitted when used).
+let domShimUsed = false;
+const domProgWords = [];
+const SHIM_OBJS = new Set(['liblila_dom_canvas', 'liblila_dom_audio', 'liblila_dom_input']);
+const SHIM_METHODS = {
+  liblila_dom_canvas: {
+    clear: ['dom_canvas_clear', 4, 0], setFill: ['dom_canvas_set_fill', 4, 0],
+    setStroke: ['dom_canvas_set_stroke', 4, 0], fillRect: ['dom_canvas_fill_rect', 4, 0],
+    strokeRect: ['dom_canvas_stroke_rect', 4, 0], fillText: ['dom_canvas_fill_text', 3, 0],
+    arc: ['dom_canvas_arc', 5, 0], roundRect: ['dom_canvas_round_rect', 5, 0],
+    createLinearGradient: ['dom_canvas_create_linear_gradient', 4, 1],
+    createRadialGradient: ['dom_canvas_create_radial_gradient', 6, 1],
+    addColorStop: ['dom_canvas_add_color_stop', 6, 0],
+    setFillGradient: ['dom_canvas_set_fill_gradient', 1, 0],
+    save: ['dom_canvas_save', 0, 0], restore: ['dom_canvas_restore', 0, 0],
+    translate: ['dom_canvas_translate', 2, 0], scale: ['dom_canvas_scale', 2, 0],
+    rotate: ['dom_canvas_rotate', 1, 0], present: ['dom_canvas_present', 0, 0],
+  },
+  liblila_dom_audio: {
+    createGain: ['dom_audio_create_gain', 0, 1], createOscillator: ['dom_audio_create_oscillator', 0, 1],
+    createBufferSource: ['dom_audio_create_buffer_source', 0, 1],
+    setGain: ['dom_audio_set_gain', 2, 0], setFrequency: ['dom_audio_set_frequency', 2, 0],
+    setWaveform: ['dom_audio_set_waveform', 2, 0], connect: ['dom_audio_connect', 2, 0],
+    start: ['dom_audio_start', 2, 0], stop: ['dom_audio_stop', 2, 0],
+    destination: ['dom_audio_destination', 0, 1], render: ['dom_audio_render', 0, 0],
+  },
+  liblila_dom_input: {
+    beginFrame: ['dom_input_begin_frame', 0, 0], keyDown: ['dom_input_key_down', 1, 1],
+    keyPressed: ['dom_input_key_pressed', 1, 1], touchActive: ['dom_input_touch_active', 0, 1],
+    touchPhase: ['dom_input_touch_phase', 0, 1], touchX: ['dom_input_touch_x', 0, 2],
+    touchY: ['dom_input_touch_y', 0, 2],
+    requestAnimationFrame: ['dom_input_request_animation_frame', 0, 1],
+    nowMs: ['dom_input_now_ms', 0, 2],
+  },
+};
+const SHIM_KEYS = { left: 0, right: 1, up: 2, down: 3, fire: 4, action: 4, jump: 5, a: 6, b: 7, start: 8, enter: 8, select: 9, shift: 9 };
+
 // Exact JS integer literals outside f32's exact range are rebuilt with
 // bitwise shifts/ors so the runtime receives an exact boxed integer.
 function jsNumLit(n) {
@@ -1947,7 +1984,59 @@ class Gen {
     out.push('}');
     return name === 'forEach' ? UNDEF() : this.scratch(res);
   }
+  tryLowerDomShimCall(node, ctx, out) {
+    const c = node.callee;
+    if (!c || c.type !== 'MemberExpression' || c.computed) return null;
+    if (!c.object || c.object.type !== 'Identifier') return null;
+    const objName = c.object.name;
+    if (!SHIM_OBJS.has(objName)) return null;
+    if (resolveBinding(ctx.scope, objName)) return null;
+    const mname = c.property && c.property.name;
+    const spec = SHIM_METHODS[objName][mname];
+    if (!spec) dieNode('line ' + node.loc.start.line + ': unsupported ' + objName + '.' + mname);
+    const [fnName, arity, ret] = spec;
+    if (node.arguments.some(a => a.type === 'SpreadElement')) dieNode('line ' + node.loc.start.line + ': spread in ' + objName + '.' + mname + ' is not supported');
+    if (node.arguments.length !== arity) dieNode('line ' + node.loc.start.line + ': ' + objName + '.' + mname + ' takes ' + arity + ' args');
+    domShimUsed = true;
+    const args = [];
+    let fillBase = null;
+    for (let i = 0; i < node.arguments.length; i++) {
+      const a = node.arguments[i];
+      if (objName === 'liblila_dom_input' && (mname === 'keyDown' || mname === 'keyPressed')) {
+        if (a.type !== 'Literal' || typeof a.value !== 'string') dieNode(objName + '.' + mname + ' needs a string literal key');
+        const k = SHIM_KEYS[a.value.toLowerCase()];
+        if (k === undefined) dieNode(objName + '.' + mname + ' unknown key ' + a.value);
+        args.push(String(k) + '.0');
+        continue;
+      }
+      if (objName === 'liblila_dom_canvas' && mname === 'fillText' && i === 0) {
+        if (a.type !== 'Literal' || typeof a.value !== 'string') dieNode('liblila_dom_canvas.fillText needs a string literal text');
+        const bytes = Array.from(Buffer.from(a.value, 'utf8'));
+        const base = domProgWords.length;
+        domProgWords.push(bytes.length, ...bytes);
+        fillBase = String(base) + '.0';
+        continue;
+      }
+      const aOut = [];
+      const ae = this.expr(a, ctx, aOut);
+      for (const st of aOut) out.push(st);
+      args.push(ae);
+    }
+    if (fillBase !== null) args.push(fillBase);
+    if (ret === 0) {
+      const t = this.allocTemp(ctx);
+      out.push(`${this.scratch(t)} = 0.0f;`);
+      out.push(`call ${fnName}(${args.join(', ')});`);
+      return this.scratch(t);
+    }
+    const t = this.allocTemp(ctx);
+    const callExpr = `${fnName}(${args.join(', ')})`;
+    out.push(`${this.scratch(t)} = ${ret === 1 ? 'f32(' + callExpr + ')' : callExpr};`);
+    return this.scratch(t);
+  }
   emitCall(node, ctx, out) {
+    const domShim = this.tryLowerDomShimCall(node, ctx, out);
+    if (domShim !== null) return domShim;
     const itMul = this.tryLowerIterMethod(node, ctx, out);
     if (itMul !== null) return itMul;
     let fnVal = null, thisVal = UNDEF();
@@ -2693,7 +2782,9 @@ if (process.env.JS_FRONT_DEBUG) {
   console.error('js_front debug: words=' + roWords.length + ' strings=' + strList.length + '/' + strBytes + 'B shaderWords=' + shWords + ' elements=' + domData.elements.length + ' cssRules=' + domData.supportedRules.length);
   console.error('largest: ' + big.join(' | '));
 }
-if (roWords.length > 16384) dieNode(`static data table needs ${roWords.length} words; capacity is 16384 (E_JS_RO_OVERFLOW)`);
+const roCap = domShimUsed ? Math.max(64, Math.ceil(roWords.length / 64) * 64) : 16384;
+const domProgCap = domShimUsed ? Math.max(64, Math.ceil(domProgWords.length / 64) * 64) : 0;
+if (roWords.length > roCap) dieNode(`static data table needs ${roWords.length} words; capacity is ${roCap} (E_JS_RO_OVERFLOW)`);
 
 // Build ro init assignments. Use signed decimal for words with high bit set.
 const roInitLines = [];
@@ -2730,13 +2821,16 @@ chunkLines('dom', domInitLines, 192);
 let envInit = `g_env = ${J(8)};\n`;
 for (let i = 0; i < topSlots; i++) envInit += CS(9, 'g_env', UNDEF()) + '\n';
 
-const initFn = `fn init() {\nlet base = int(__sp);\n__sp = base + ${initFrame};\n${chunkCalls}${shInit}${envInit}${initBody}__sp = base;\n}\n`;
+const domProgInit = domShimUsed ? domProgWords.map((w, i) => `__dom_prog[${i}] = ${w}.0;\n`).join('') : '';
+const initFn = `fn init() {\nlet base = int(__sp);\n__sp = base + ${initFrame};\n${chunkCalls}${shInit}${domProgInit}${envInit}${initBody}__sp = base;\n}\n`;
 
 const updateFn = `fn update() {\ncall ${J(42)};\nlet more = 1.0f;\nwhile (more != 0.0f) {\nif (${J(44)} != 0.0f) {\nlet cb = ${J(45)};\nlet th = ${J(46)};\nlet ac = ${J(47)};\nlet rr = __js_call(cb, th, ac);\ncall ${J(21, 'ac')};\n} else { more = 0.0f; }\n}\ncall ${J(43)};\n}\nfn draw() { }\n`;
 
 let out = '';
 out += `game { title: ${escLilaString(page.title || 'LILA JS')}  width: ${gameW}  height: ${gameH}  wrap: false }\n\n`;
-out += `global {\n  arr u32[16384] __dom_ro\n  arr f32[12288] __sk\n  __sp: u16 = 0\n  g_env: f32 = 0.0f\n}\n\n`;
+out += `global {\n  arr u32[${roCap}] __dom_ro\n  arr f32[${domShimUsed ? 1024 : 12288}] __sk\n  __sp: u16 = 0\n  g_env: f32 = 0.0f\n`;
+if (domShimUsed) out += `  arr fixed[16384] __dom_state\n  arr fixed[${domProgCap}] __dom_prog\n  arr fixed[11264] __dom_aux\n`;
+out += `}\n\n`;
 out += fnText + '\n';
 out += chunkFns + '\n';
 out += callFn + '\n';

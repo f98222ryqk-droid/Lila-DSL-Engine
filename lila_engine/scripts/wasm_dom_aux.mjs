@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 const ROOT = path.resolve(new URL("..", import.meta.url).pathname);
-const WASM = path.join(ROOT, "web/lila.wasm");
+const WASM = process.env.LILA_WASM || path.join(ROOT, "web/lila.wasm");
 const args = process.argv.slice(2);
 let wavPath = null;
 const positional = [];

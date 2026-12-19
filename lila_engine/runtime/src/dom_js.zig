@@ -7,6 +7,8 @@ const ff = @import("ffast.zig");
 const gl = @import("dom_gl.zig");
 const font = @import("font5x7.zig");
 const layout = @import("layout.zig");
+const sgrid = @import("spatial_grid.zig");
+const astar_core = @import("astar_core.zig");
 
 pub const BASE: u32 = c.ADDR_POOLPLANE;
 pub const CELLS: u32 = c.POOLPLANE_BYTES / 4;
@@ -719,6 +721,18 @@ fn globalExtra(key_h: u32) u32 {
     if (keyIs(key_h, "innerWidth")) return fb(512.0);
     if (keyIs(key_h, "innerHeight")) return fb(384.0);
     if (keyIs(key_h, "devicePixelRatio")) return fb(1.0);
+    // Slice 5: liblila_sim resolves lazily so carts that never use it keep the
+    // exact startup heap layout and golden state hashes. The cached property
+    // lives in the heap, so snapshots restore it with the rest of the state.
+    if (keyIs(key_h, "liblila_sim")) {
+        const g = rd(H_GLOBALS);
+        const simo = newPlain();
+        setPropC(simo, "gridCircle", mkB(@intFromEnum(B.sim_grid_circle)));
+        setPropC(simo, "gridBox", mkB(@intFromEnum(B.sim_grid_box)));
+        setPropC(simo, "astar", mkB(@intFromEnum(B.sim_astar)));
+        setPropC(g, "liblila_sim", simo);
+        return simo;
+    }
     return V_UNDEF;
 }
 
@@ -762,6 +776,7 @@ const B = enum(u32) {
     obj_keys, obj_values, obj_assign, obj_entries, object_toString, array_from,
     re_test, re_exec, number_isFinite, number_isNaN, number_toFixed, number_toString, string_fromCharCode,
     math_imul, math_clz32, math_fround, math_trunc,
+    sim_grid_circle, sim_grid_box, sim_astar,
 };
 
 fn builtinForString(k: u32) u32 {
@@ -3096,11 +3111,85 @@ fn makeRegexp(pat: u32, flags: u32) u32 {
     return h;
 }
 
+const SIM_GRID_MAX: u32 = 512;
+threadlocal var sim_grid_buf: [sgrid.Grid.requiredBytes(SIM_GRID_MAX)]u8 align(8) = undefined;
+threadlocal var sim_grid_pos: [SIM_GRID_MAX][2]i32 = undefined;
+threadlocal var sim_grid_ids: [SIM_GRID_MAX]u32 = undefined;
+threadlocal var sim_astar_solid: [astar_core.N]u8 = undefined;
+threadlocal var sim_astar_path: [astar_core.N]u16 = undefined;
+
+fn simReadPositions(arr: u32) u32 {
+    if (kindOf(arr) != K_ARR) return 0;
+    const len = arrLen(arr);
+    const n: u32 = @min(len / 2, SIM_GRID_MAX);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        sim_grid_pos[i][0] = toI32(arrGet(arr, i * 2));
+        sim_grid_pos[i][1] = toI32(arrGet(arr, i * 2 + 1));
+    }
+    return n;
+}
+fn simIdsArray(n: u32) u32 {
+    const r = newArrayCap(if (n == 0) 4 else n);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) _ = arrPush(r, fb(@floatFromInt(sim_grid_ids[i])));
+    return r;
+}
+fn simGridQuery(id: B, argc: u32) u32 {
+    if (argc < 3) return newArray();
+    const n = simReadPositions(argAt(argc, 0));
+    var g = sgrid.Grid.init(sim_grid_buf[0..sgrid.Grid.requiredBytes(SIM_GRID_MAX)], SIM_GRID_MAX);
+    g.rebuild(sim_grid_pos[0..n], n);
+    var qn: u32 = 0;
+    if (id == .sim_grid_circle) {
+        if (argc < 4) return newArray();
+        qn = g.queryCircle(toI32(argAt(argc, 1)), toI32(argAt(argc, 2)), toI32(argAt(argc, 3)), sim_grid_ids[0..]);
+    } else {
+        if (argc < 5) return newArray();
+        qn = g.queryBox(toI32(argAt(argc, 1)), toI32(argAt(argc, 2)), toI32(argAt(argc, 3)), toI32(argAt(argc, 4)), sim_grid_ids[0..]);
+    }
+    return simIdsArray(qn);
+}
+fn simAstar(argc: u32) u32 {
+    const res = newArray();
+    if (argc < 7) return res;
+    const grid = argAt(argc, 0);
+    const gw = toI32(argAt(argc, 1));
+    const gh = toI32(argAt(argc, 2));
+    const sx = toI32(argAt(argc, 3));
+    const sy = toI32(argAt(argc, 4));
+    const tx = toI32(argAt(argc, 5));
+    const ty = toI32(argAt(argc, 6));
+    if (gw <= 0 or gh <= 0) return res;
+    const cells_u64 = @as(u64, @intCast(gw)) * @as(u64, @intCast(gh));
+    if (cells_u64 > astar_core.N) return res;
+    const ncells: u32 = @intCast(cells_u64);
+    if (kindOf(grid) != K_ARR and kindOf(grid) != K_TYPED) return res;
+    const glen: u32 = if (kindOf(grid) == K_ARR) arrLen(grid) else field(grid, 2);
+    var k: u32 = 0;
+    while (k < ncells) : (k += 1) {
+        const v = if (k < glen) (if (kindOf(grid) == K_ARR) arrGet(grid, k) else typedGet(grid, k)) else fb(0.0);
+        sim_astar_solid[k] = if (toI32(v) != 0) 1 else 0;
+    }
+    const out = astar_core.solve(gw, gh, sx, sy, tx, ty, sim_astar_solid[0..ncells], sim_astar_path[0..]);
+    if (out <= 0) return res;
+    const n: u32 = @intCast(out);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const node: u32 = sim_astar_path[i];
+        _ = arrPush(res, fb(@floatFromInt(@rem(@as(i32, @intCast(node)), gw))));
+        _ = arrPush(res, fb(@floatFromInt(@divTrunc(@as(i32, @intCast(node)), gw))));
+    }
+    return res;
+}
+
 fn callBuiltin(id: B, thisv: u32, argc: u32) u32 {
     const a0 = argAt(argc, 0);
     const a1 = argAt(argc, 1);
     switch (id) {
         .noop, .console_noop => return V_UNDEF,
+        .sim_grid_circle, .sim_grid_box => return simGridQuery(id, argc),
+        .sim_astar => return simAstar(argc),
         .math_abs, .math_floor, .math_ceil, .math_round, .math_min, .math_max, .math_sin, .math_cos,
         .math_tan, .math_sqrt, .math_hypot, .math_exp, .math_log, .math_pow, .math_atan2,
         .math_sign, .math_random, .math_imul, .math_clz32, .math_fround, .math_trunc => return biMath(id, argc),

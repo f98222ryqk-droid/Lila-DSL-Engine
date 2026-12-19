@@ -303,7 +303,7 @@ fi
 # 2D/audio cart: 2D-quad-only dom_2d drops the unused meshlet path; 360-frame
 # state, audio and all 360 PPMs stay byte-identical to the pre-specialization run.
 d2_sz=$(wc -c < runtime/src/dom_2d.zig)
-if [ "$d2_sz" = 49300 ] && ! grep -v '^[[:space:]]*//' runtime/src/dom_2d.zig | grep -q -E 'meshlet|out_arena'; then
+if [ "$d2_sz" = 49316 ] && ! grep -v '^[[:space:]]*//' runtime/src/dom_2d.zig | grep -q -E 'meshlet|out_arena'; then
     ok "2D/audio kernel dom_2d.zig: 49870 -> ${d2_sz} B, meshlet/out_arena paths dropped"
 else
     bad "dom_2d.zig specialization drifted: size=$d2_sz (expected 49300) or meshlet refs present"

@@ -1515,3 +1515,52 @@ pub export fn lila_step() i32 {
     const vm = @import("vm.zig");
     return vm.dbgStepOne();
 }
+
+// ---------------- Slice 5: liblila_hal C ABI ----------------
+const hal = @import("lila_hal.zig");
+
+pub export fn lila_hal_init(ptr: [*]const u8, len: usize) i32 {
+    return hal.init(ptr[0..len]);
+}
+pub export fn lila_hal_version() i32 {
+    return hal.version();
+}
+pub export fn lila_hal_submit_meshlets(ptr: [*]const u8, count: u32) i32 {
+    return hal.submit_meshlets(ptr[0 .. @as(usize, count) * 28], count);
+}
+pub export fn lila_hal_submit_analytic(kind: i32, a: i32, b: i32, cc: i32, d: i32, rgba: u32) i32 {
+    return hal.submit_analytic(kind, a, b, cc, d, rgba);
+}
+pub export fn lila_hal_submit_hud_glyphs(ptr: [*]const u8, count: u32) i32 {
+    return hal.submit_hud_glyphs(ptr[0 .. @as(usize, count) * 20], count);
+}
+pub export fn lila_hal_submit_2d_quads(ptr: [*]const u8, count: u32) i32 {
+    return hal.submit_2d_quads(ptr[0 .. @as(usize, count) * 20], count);
+}
+pub export fn lila_hal_present_rgba(out: [*]u8, out_len: u32) i32 {
+    return hal.present_rgba(out[0..@as(usize, out_len)]);
+}
+pub export fn lila_hal_play_spatial_voice(src_x: i32, src_z: i32, listen_x: i32, listen_z: i32, gain_q8: i32, wave: i32, freq_hz: i32, duration_ms: i32) i32 {
+    return hal.play_spatial_voice(src_x, src_z, listen_x, listen_z, gain_q8, wave, freq_hz, duration_ms);
+}
+pub export fn lila_hal_pull_audio(dst: [*]i16, samples: u32) i32 {
+    return hal.pull_audio(dst[0..@as(usize, samples)]);
+}
+pub export fn lila_hal_read_input() u32 {
+    return hal.read_input();
+}
+pub export fn lila_hal_step_tick() i32 {
+    return hal.step_tick();
+}
+pub export fn lila_hal_state_hash(frame: u32) u64 {
+    return hal.state_hash(frame);
+}
+pub export fn lila_hal_snapshot_size() usize {
+    return hal.snapshot_size();
+}
+pub export fn lila_hal_snapshot_save(dst: [*]u8, len: usize) i32 {
+    return hal.snapshot_save(dst[0..len]);
+}
+pub export fn lila_hal_snapshot_load(src: [*]const u8, len: usize) i32 {
+    return hal.snapshot_load(src[0..len]);
+}

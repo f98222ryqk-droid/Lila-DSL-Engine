@@ -2,6 +2,53 @@
 
 All notable changes to LILA Engine are recorded here.
 
+## [Unreleased] - 2026-12-19 (Slice 5)
+
+### Added
+
+- `liblila_hal`: 15 entry points in `runtime/src/lila_hal.zig` with matching
+  C (`hosting/include/lila.h`, `runtime/src/lila_c.zig`) and WASM
+  (`runtime/src/wasm.zig`) exports, declared in `spec/render_spec.toml`
+  (`group = "hal"`, `public = true`, regenerated ABI files via `cargo build`):
+  `init`, `version`, `submit_meshlets`, `submit_analytic`,
+  `submit_hud_glyphs`, `submit_2d_quads`, `present_rgba`,
+  `play_spatial_voice`, `pull_audio`, `read_input`, `step_tick`,
+  `state_hash`, `snapshot_size`, `snapshot_save`, `snapshot_load`.
+  `docs/LILA_HAL.md` documents every call, record layout, guarantees and a
+  minimal host loop. Integer-only rasterizer/audio, 256-command presentation
+  queue, 16 spatial voices, rollback snapshots.
+- `liblila_dom` (`runtime/src/dom_2d.zig`) stays layered on shared pure
+  helpers from `lila_hal.zig` (`glyphRows`, `inputDown`, `inputPressed`,
+  blend/fixed-pixel conventions); DOM selectors and ABI unchanged.
+- `liblila_sim` bridge for JS carts (`runtime/src/dom_js.zig` +
+  `runtime/src/astar_core.zig`, also used by `vm21.astar`): lazy global
+  `liblila_sim` with `gridCircle`, `gridBox` and `astar` backed by
+  `spatial_grid.Grid` and deterministic 8-way A*; lazy global resolution
+  keeps the startup heap layout and golden Turbo state hashes identical.
+- Second transpiled game `demo/front/ts_kestrel_run.ts`: 445-line top-down
+  lane shooter KESTREL RUN using `Map`, `Set`, closures, pooled particles,
+  Canvas2D drawing, WebAudio oscillator/gain graph, `liblila_dom_input` and
+  `liblila_sim.gridCircle`/`gridBox`/`astar`. General `scripts/js_front.mjs`
+  DOM shim lowering emits raw `dom_canvas_*`/`dom_audio_*`/`dom_input_*`
+  intrinsics and hidden arrays only when the shim is used; non-shim carts
+  keep byte-identical output.
+- Gate `scripts/test_second_transpiled_game.sh`: 300 frames, 4-tier
+  bit-exact hashes, 4 KiB Merkle root, rollback parity on WASM + native C,
+  HAL presentation/audio parity, >=4 colour clusters with no blank/white
+  frames, deterministic 4-tier WAV, anti-vacuous sabotage legs, and
+  median-of-5 timing with spread. Result: **PASS 46 FAIL 0**.
+
+### Changed
+
+- `scripts/test_ssa_ctx_opt.sh` `dom_2d.zig` size pin updated 49300 -> 49316
+  bytes after layering on `liblila_hal`; 2D/audio state, audio and 360-PPM
+  hashes remain byte-identical.
+- `scripts/wasm_dom_aux.mjs` honors `LILA_WASM` for alternate engine builds.
+- Rebuilt tracked default `runtime/runner`, `runtime/wasm.wasm` and
+  `web/lila.wasm` from the updated runtime.
+
+---
+
 ## [Unreleased] - 2026-12-19 (Slice 4)
 
 ### Added

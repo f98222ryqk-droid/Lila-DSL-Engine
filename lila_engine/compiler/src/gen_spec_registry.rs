@@ -17,22 +17,22 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x1ddc08e7fdd2c0cc — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xb12c75e56ff1cfa7 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 /// FNV-1a over the spec's canonical form (comments/layout excluded).
 /// Cross-pinned: gen_spec_gates.rs reads the Zig registry's copy off disk
 /// and compares; render_gate.sh step 0 greps both files. Drift anywhere
 /// fails a gate, never a rendered pixel.
-pub const SPEC_HASH: u64 = 0x1ddc08e7fdd2c0cc;
-pub const SPEC_HASH_HEX: &str = "1ddc08e7fdd2c0cc";
+pub const SPEC_HASH: u64 = 0xb12c75e56ff1cfa7;
+pub const SPEC_HASH_HEX: &str = "b12c75e56ff1cfa7";
 pub const SPEC_FILE: &str = "spec/render_spec.toml";
 pub const PRIM_COUNT: usize = 7;
 pub const STYLE_NODE_COUNT: usize = 5;
 pub const OPCODE_COUNT: usize = 262;
-pub const HOST_ABI_COUNT: usize = 188;
-pub const HOST_ABI_HASH: u64 = 0xc4a00617b9b6fdb8;
-pub const HOST_ABI_HASH_HEX: &str = "c4a00617b9b6fdb8";
+pub const HOST_ABI_COUNT: usize = 203;
+pub const HOST_ABI_HASH: u64 = 0x55f077ac7f0fc1a3;
+pub const HOST_ABI_HASH_HEX: &str = "55f077ac7f0fc1a3";
 
 /// Every [[host_intrinsic]] name, spec order. gen_spec_gates.rs pins the
 /// COMMITTED Zig registry against this list — one side can never rot.
@@ -413,6 +413,36 @@ pub const HOST_INTRINSIC_NAMES: &[&str] = &[
     "lila_aot_installed",
     // [spec/render_spec.toml:3396] lila_aot_uninstall
     "lila_aot_uninstall",
+    // [spec/render_spec.toml:3405] lila_hal_init
+    "lila_hal_init",
+    // [spec/render_spec.toml:3412] lila_hal_version
+    "lila_hal_version",
+    // [spec/render_spec.toml:3419] lila_hal_submit_meshlets
+    "lila_hal_submit_meshlets",
+    // [spec/render_spec.toml:3426] lila_hal_submit_analytic
+    "lila_hal_submit_analytic",
+    // [spec/render_spec.toml:3433] lila_hal_submit_hud_glyphs
+    "lila_hal_submit_hud_glyphs",
+    // [spec/render_spec.toml:3440] lila_hal_submit_2d_quads
+    "lila_hal_submit_2d_quads",
+    // [spec/render_spec.toml:3447] lila_hal_present_rgba
+    "lila_hal_present_rgba",
+    // [spec/render_spec.toml:3454] lila_hal_play_spatial_voice
+    "lila_hal_play_spatial_voice",
+    // [spec/render_spec.toml:3461] lila_hal_pull_audio
+    "lila_hal_pull_audio",
+    // [spec/render_spec.toml:3468] lila_hal_read_input
+    "lila_hal_read_input",
+    // [spec/render_spec.toml:3475] lila_hal_step_tick
+    "lila_hal_step_tick",
+    // [spec/render_spec.toml:3482] lila_hal_state_hash
+    "lila_hal_state_hash",
+    // [spec/render_spec.toml:3489] lila_hal_snapshot_size
+    "lila_hal_snapshot_size",
+    // [spec/render_spec.toml:3496] lila_hal_snapshot_save
+    "lila_hal_snapshot_save",
+    // [spec/render_spec.toml:3503] lila_hal_snapshot_load
+    "lila_hal_snapshot_load",
 ];
 // ---------------------------------------------------------------------------
 // [[primitive]] — the render primitive vocabulary (the ONLY definition:

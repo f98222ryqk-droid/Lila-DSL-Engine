@@ -3400,3 +3400,109 @@ module = "lila_aot_bridge"
 public = true
 group  = "aot_install_guarded"
 doc    = "drop the AOT table (the interpreter owns everything again)"
+
+# ---------------- Slice 5: liblila_hal clean game/host ABI ----------------
+[[host_intrinsic]]
+name   = "lila_hal_init"
+zig    = "fn ([*]const u8, usize) callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "Load a cartridge blob and reset liblila_hal presentation/audio state. 0 = ok, else loader error code."
+
+[[host_intrinsic]]
+name   = "lila_hal_version"
+zig    = "fn () callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "liblila_hal ABI version (1)."
+
+[[host_intrinsic]]
+name   = "lila_hal_submit_meshlets"
+zig    = "fn ([*]const u8, u32) callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "Queue count packed 28-byte meshlet records (6 x i32 Q8.8 triangle vertices + u32 RGBA8888). Returns total queued commands or -1."
+
+[[host_intrinsic]]
+name   = "lila_hal_submit_analytic"
+zig    = "fn (i32, i32, i32, i32, i32, u32) callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "Queue one analytic primitive: kind 0 box (x0,y0,x1,y1 Q8.8) or kind 1 circle (cx,cy,r Q8.8), plus RGBA8888. Returns queue index or -1."
+
+[[host_intrinsic]]
+name   = "lila_hal_submit_hud_glyphs"
+zig    = "fn ([*]const u8, u32) callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "Queue count packed 20-byte HUD glyph records (i32 x,y Q8.8; u32 codepoint; u32 scale; u32 RGBA8888). Returns total queued commands or -1."
+
+[[host_intrinsic]]
+name   = "lila_hal_submit_2d_quads"
+zig    = "fn ([*]const u8, u32) callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "Queue count packed 20-byte axis-aligned quad records (i32 x,y,w,h Q8.8; u32 RGBA8888). Returns total queued commands or -1."
+
+[[host_intrinsic]]
+name   = "lila_hal_present_rgba"
+zig    = "fn ([*]u8, u32) callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "Rasterize queued submissions into out as 64x48 RGBA8888 (12288 bytes). Returns 12288 or -1 when out_len is too small."
+
+[[host_intrinsic]]
+name   = "lila_hal_play_spatial_voice"
+zig    = "fn (i32, i32, i32, i32, i32, i32, i32, i32) callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "Queue a deterministic spatial voice at Q8.8 (src_x,src_z) heard from Q8.8 (listen_x,listen_z), gain_q8 0..256, wave 0..3, freq_hz, duration_ms. Returns voice slot or -1."
+
+[[host_intrinsic]]
+name   = "lila_hal_pull_audio"
+zig    = "fn ([*]i16, u32) callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "Generate samples of mono 16-bit PCM from the spatial voice table. Returns samples written."
+
+[[host_intrinsic]]
+name   = "lila_hal_read_input"
+zig    = "fn () callconv(.c) u32"
+public = true
+group  = "hal"
+doc    = "Current deterministic input word (low 16 bits key mask, touch fields above)."
+
+[[host_intrinsic]]
+name   = "lila_hal_step_tick"
+zig    = "fn () callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "Clear presentation queues and advance one fixed 60 Hz engine tick. Returns the new frame counter."
+
+[[host_intrinsic]]
+name   = "lila_hal_state_hash"
+zig    = "fn (u32) callconv(.c) u64"
+public = true
+group  = "hal"
+doc    = "Incremental Merkle state hash after the f-th frame (same definition as lila_state_hash)."
+
+[[host_intrinsic]]
+name   = "lila_hal_snapshot_size"
+zig    = "fn () callconv(.c) usize"
+public = true
+group  = "hal"
+doc    = "LSA1 snapshot image size (44 + flat memory + physics trailer)."
+
+[[host_intrinsic]]
+name   = "lila_hal_snapshot_save"
+zig    = "fn ([*]u8, usize) callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "Serialize the full LSA1 engine state into dst. 0 = ok, -1 = buffer too small."
+
+[[host_intrinsic]]
+name   = "lila_hal_snapshot_load"
+zig    = "fn ([*]const u8, usize) callconv(.c) i32"
+public = true
+group  = "hal"
+doc    = "Restore an LSA1 image; clears HAL queues. Returns stored frame number (>=0) or -1."
