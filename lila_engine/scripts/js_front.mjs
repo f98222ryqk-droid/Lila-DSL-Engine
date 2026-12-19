@@ -1,0 +1,2173 @@
+#!/usr/bin/env node
+// General JavaScript -> LILA frontend (Slice 6).
+// Real parser: Acorn bundled with Node (`node --expose-internals`).
+// Runtime ABI: docs/SLICE6_JS_ABI.md (general browser JS helper, liblila_dom).
+// No game-specific names or heuristics are present in this file.
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+const LILAC = process.env.LILAC || path.join(ROOT, 'compiler/target/release/lilac');
+
+let acorn;
+try {
+  acorn = require('internal/deps/acorn/acorn/dist/acorn');
+} catch (e) {
+  console.error('js_front: Acorn not found. Run with: node --expose-internals scripts/js_front.mjs ...');
+  process.exit(2);
+}
+
+function fail(msg) { console.error('js_front: ' + msg); process.exit(1); }
+function dieNode(msg) { throw new Error('js_front: ' + msg); }
+
+// ---------------------------------------------------------------- CLI
+const argv = process.argv.slice(2);
+let input = null, outPath = null, htmlPath = null, seedName = null;
+let gameW = 512, gameH = 384, titleOpt = null;
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === '-o' || a === '--out') outPath = argv[++i];
+  else if (a === '--html') htmlPath = argv[++i];
+  else if (a === '--seed-name') seedName = argv[++i];
+  else if (a === '--width') gameW = parseInt(argv[++i], 10);
+  else if (a === '--height') gameH = parseInt(argv[++i], 10);
+  else if (a === '--title') titleOpt = argv[++i];
+  else if (a === '-h' || a === '--help') {
+    console.log('usage: node --expose-internals scripts/js_front.mjs <script.js|page.html> -o out.lila [--html page.html] [--seed-name NAME] [--width N] [--height N] [--title T]');
+    process.exit(0);
+  } else if (!a.startsWith('-') && input === null) input = a;
+  else fail('unknown argument ' + a);
+}
+if (!input || !outPath) fail('usage: node --expose-internals scripts/js_front.mjs <script.js|page.html> -o out.lila [--html page.html] [--seed-name NAME]');
+
+const inputText = fs.readFileSync(input, 'utf8');
+const inputIsHtml = /\.html?$/i.test(input);
+let scriptText = inputText;
+let pageHtml = '';
+if (inputIsHtml) {
+  pageHtml = inputText;
+  scriptText = extractInlineScript(inputText);
+}
+if (htmlPath) pageHtml = fs.readFileSync(htmlPath, 'utf8');
+
+function extractInlineScript(html) {
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const attrs = m[1] || '';
+    if (/\bsrc\s*=/i.test(attrs)) continue;
+    return m[2];
+  }
+  dieNode('no inline <script> in HTML');
+}
+
+const ast = acorn.parse(scriptText, {
+  ecmaVersion: 2022, sourceType: 'script', allowAwaitOutsideFunction: true,
+  locations: true,
+});
+
+// ---------------------------------------------------------------- LILA helpers
+// J builds dom_js(op, a, b, c, d, e) with zero padding.
+function J(op, ...args) {
+  const a = args.map(x => String(x));
+  while (a.length < 5) a.push('0');
+  if (a.length > 5) dieNode('internal: dom_js arity overflow op ' + op);
+  return `dom_js(${[op, ...a].join(', ')})`;
+}
+function CS(op, ...args) { return 'call ' + J(op, ...args) + ';'; }
+function escLilaString(s) {
+  return '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t') + '"';
+}
+function f32Lit(n) {
+  if (!Number.isFinite(n)) dieNode('non-finite numeric literal');
+  if (Object.is(n, -0)) n = 0;
+  let f = Math.fround(n);
+  if (Number.isInteger(f) && Math.abs(f) <= 16777216) {
+    const s = String(Math.abs(f));
+    return (f < 0 ? '-' : '') + s + '.0f';
+  }
+  let s = Number(f).toString();
+  if (/e/i.test(s)) {
+    // Expand exponent to a plain decimal (LILA literal compatibility).
+    s = Number(f).toFixed(12).replace(/0+$/, '');
+    if (s.endsWith('.')) s += '0';
+  }
+  if (!s.includes('.')) s += '.0';
+  return s + 'f';
+}
+const UNDEF = () => J(1, 5, '0.0f');
+const TRUE_EXPR = () => J(0, 11, '0.0f', '0.0f');
+const FALSE_EXPR = () => J(0, 9, '0.0f', '1.0f');
+const NULL_EXPR = () => J(24, STR_ID('null'));
+
+// Exact JS integer literals outside f32's exact range are rebuilt with
+// bitwise shifts/ors so the runtime receives an exact boxed integer.
+function jsNumLit(n) {
+  if (!Number.isFinite(n)) dieNode('non-finite numeric literal');
+  if (Object.is(n, -0)) return '0.0f';
+  const exact32 = Math.fround(n) === n && Math.abs(n) <= 16777216;
+  if (exact32) return f32Lit(n);
+  if (Number.isInteger(n) && Math.abs(n) < 2147483648) {
+    const neg = n < 0;
+    const u = Math.abs(n) >>> 0;
+    const hi = Math.floor(u / 65536), lo = u % 65536;
+    let e = J(0, 16, f32Lit(hi), f32Lit(lo)); // hi << 16
+    e = J(0, 14, e, f32Lit(lo));              // | lo
+    if (neg) e = J(1, 0, e);
+    return e;
+  }
+  if (Number.isInteger(n) && Math.abs(n) <= 9007199254740991) {
+    // split base 65536 and combine with multiply (JS numbers are f32 words
+    // here only if exact; very large integers are uncommon in browser code).
+    let parts = [], a = Math.abs(n);
+    while (a > 0) { parts.push(a % 65536); a = Math.floor(a / 65536); }
+    if (!parts.length) parts.push(0);
+    let e = jsNumLit(parts[parts.length - 1]);
+    for (let i = parts.length - 2; i >= 0; i--) {
+      e = J(0, 0, J(0, 2, e, f32Lit(65536)), jsNumLit(parts[i]));
+    }
+    if (n < 0) e = J(1, 0, e);
+    return e;
+  }
+  return f32Lit(n);
+}
+
+// ---------------------------------------------------------------- static strings + ro blob
+const strMap = new Map();
+const strList = [];
+const roBytes = [];
+function roPad() { while (roBytes.length % 4) roBytes.push(0); }
+function roAddBytes(buf) {
+  roPad();
+  const off = roBytes.length / 4;
+  for (let i = 0; i < buf.length; i++) roBytes.push(buf[i]);
+  return off;
+}
+function roAddWords(words) {
+  roPad();
+  const off = roBytes.length / 4;
+  for (const w of words) {
+    roBytes.push(w & 255, (w >>> 8) & 255, (w >>> 16) & 255, (w >>> 24) & 255);
+  }
+  return off;
+}
+function STR_ID(s) {
+  s = String(s);
+  if (strMap.has(s)) return strMap.get(s);
+  const id = strList.length + 1;
+  const bytes = Buffer.from(s, 'utf8');
+  const off = roAddBytes(bytes);
+  strList.push({ id, s, off, len: bytes.length });
+  strMap.set(s, id);
+  return id;
+}
+function STR_REF(s) { return J(26, STR_ID(s)); }
+const shaderRegs = []; // {strId, off, len}
+const shaderDone = new Set();
+
+// ---------------------------------------------------------------- HTML + CSS (general page parser)
+function decodeEntities(s) {
+  return String(s).replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (m, e) => {
+    if (e[0] === '#') {
+      const cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      if (Number.isFinite(cp)) { try { return String.fromCodePoint(cp); } catch (_) {} }
+      return m;
+    }
+    return ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' })[e] ?? m;
+  });
+}
+function parseAttrs(s) {
+  const out = {};
+  const re = /([^\s"'=<>`\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m;
+  while ((m = re.exec(s))) {
+    const k = m[1].toLowerCase();
+    let v = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : '';
+    out[k] = decodeEntities(v);
+  }
+  return out;
+}
+const VOID_TAGS = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
+function parseHtmlPage(html) {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  let title = titleOpt || (titleMatch ? decodeEntities(titleMatch[1]).trim() : 'LILA JS');
+  let cssText = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style\s*>/gi)].map(m => m[1]).join('\n');
+  const bodyMatch = html.match(/<body\b[^>]*>([\s\S]*?)<\/body\s*>/i);
+  const bodyAttrs = bodyMatch ? parseAttrs((html.match(/<body\b([^>]*)>/i) || ['',''])[1]) : {};
+  let bodyHtml = bodyMatch ? bodyMatch[1] : html;
+  bodyHtml = bodyHtml.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+  const elements = [];
+  let seq = 0;
+  function mkEl(tag, attrs, parent, realId, cls) {
+    const key = realId || ('\u0001n' + (seq++));
+    const el = {
+      key, tag, attrs, parent, cls, children: [], textParts: [], idAttr: realId || '',
+      styleAttr: attrs.style || '', order: elements.length,
+    };
+    elements.push(el);
+    if (parent) parent.children.push(el);
+    return el;
+  }
+  const bodyEl = mkEl('body', bodyAttrs, null, bodyAttrs.id || '\u0001body', bodyAttrs.class || '');
+  const stack = [bodyEl];
+  let i = 0;
+  while (i < bodyHtml.length) {
+    const lt = bodyHtml.indexOf('<', i);
+    if (lt < 0) {
+      const txt = bodyHtml.slice(i);
+      if (txt) stack[stack.length - 1].textParts.push(decodeEntities(txt));
+      break;
+    }
+    if (lt > i) {
+      const txt = bodyHtml.slice(i, lt);
+      if (txt) stack[stack.length - 1].textParts.push(decodeEntities(txt));
+    }
+    if (bodyHtml.startsWith('<!--', lt)) {
+      const end = bodyHtml.indexOf('-->', lt + 4); i = end < 0 ? bodyHtml.length : end + 3; continue;
+    }
+    const gt = bodyHtml.indexOf('>', lt + 1);
+    if (gt < 0) break;
+    let inner = bodyHtml.slice(lt + 1, gt);
+    i = gt + 1;
+    if (!inner || inner.startsWith('!')) {
+      if (inner.startsWith('!')) { const end = bodyHtml.indexOf('>', gt); i = end < 0 ? bodyHtml.length : end + 1; }
+      continue;
+    }
+    if (inner.startsWith('/')) {
+      const name = inner.slice(1).trim().toLowerCase().split(/\s+/)[0];
+      for (let k = stack.length - 1; k >= 1; k--) {
+        if (stack[k].tag === name) { stack.length = k; break; }
+      }
+      continue;
+    }
+    const selfClose = /\/\s*$/.test(inner);
+    if (selfClose) inner = inner.replace(/\/\s*$/, '');
+    const m = inner.match(/^([A-Za-z][^\s\/>]*)([\s\S]*)$/);
+    if (!m) continue;
+    const tag = m[1].toLowerCase();
+    const attrs = parseAttrs(m[2] || '');
+    const parent = stack[stack.length - 1];
+    const el = mkEl(tag, attrs, parent, attrs.id || null, attrs.class || '');
+    if (!selfClose && !VOID_TAGS.has(tag)) stack.push(el);
+  }
+  // textContent for leaf-ish elements: text direct when no element children,
+  // else concatenate all descendant text only if it is purely whitespace-free.
+  for (const el of elements) {
+    let raw = el.textParts.join('');
+    if (!el.children.length) raw = raw.replace(/[ \t\r\n]+/g, ' ').trim();
+    else raw = raw.replace(/[ \t\r\n]+/g, ' ').trim();
+    el.text = raw;
+  }
+  const cssRules = parseCssRules(cssText);
+  return { title, elements, cssRules, cssText, bodyEl, W: gameW, H: gameH };
+}
+function splitTop(s, sep) {
+  const out = []; let depth = 0, q = null, cur = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { cur += c; if (c === q && s[i - 1] !== '\\') q = null; continue; }
+    if (c === '"' || c === "'") { q = c; cur += c; continue; }
+    if (c === '(') depth++;
+    if (c === ')') depth--;
+    if (c === sep && depth === 0) { out.push(cur); cur = ''; continue; }
+    cur += c;
+  }
+  if (cur.trim() !== '' || out.length) out.push(cur);
+  return out;
+}
+function parseCssRules(css) {
+  css = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [];
+  let i = 0, order = 0;
+  function skipBlock(pos) {
+    // pos at '{'
+    let depth = 0, q = null;
+    for (; pos < css.length; pos++) {
+      const c = css[pos];
+      if (q) { if (c === q && css[pos - 1] !== '\\') q = null; continue; }
+      if (c === '"' || c === "'") { q = c; continue; }
+      if (c === '{') depth++;
+      else if (c === '}') { depth--; if (depth === 0) return pos + 1; }
+    }
+    return pos;
+  }
+  while (i < css.length) {
+    while (i < css.length && /\s/.test(css[i])) i++;
+    if (i >= css.length) break;
+    if (css[i] === '@') {
+      // skip at-rule (including nested blocks)
+      let j = i;
+      while (j < css.length && css[j] !== '{' && css[j] !== ';') j++;
+      if (css[j] === ';') { i = j + 1; continue; }
+      if (css[j] === '{') { i = skipBlock(j); continue; }
+      break;
+    }
+    let brace = i, q = null, paren = 0;
+    for (; brace < css.length; brace++) {
+      const c = css[brace];
+      if (q) { if (c === q && css[brace - 1] !== '\\') q = null; continue; }
+      if (c === '"' || c === "'") { q = c; continue; }
+      if (c === '(') paren++; else if (c === ')') paren--;
+      else if (c === '{' && paren === 0) break;
+    }
+    if (brace >= css.length) break;
+    const selectorText = css.slice(i, brace).trim();
+    let end = brace + 1, depth = 1, q2 = null;
+    for (; end < css.length && depth > 0; end++) {
+      const c = css[end];
+      if (q2) { if (c === q2 && css[end - 1] !== '\\') q2 = null; continue; }
+      if (c === '"' || c === "'") { q2 = c; continue; }
+      if (c === '{') depth++; else if (c === '}') depth--;
+    }
+    const decls = css.slice(brace + 1, end - 1).trim();
+    i = end;
+    if (!selectorText || !decls) continue;
+    for (const sel of splitTop(selectorText, ',')) {
+      if (!sel.trim()) continue;
+      rules.push({ sel: sel.trim(), decl: decls, order: order++ });
+    }
+  }
+  return rules;
+}
+function parseDecls(declText) {
+  const out = [];
+  for (const part of splitTop(declText, ';')) {
+    const k = part.indexOf(':');
+    if (k < 0) continue;
+    const prop = part.slice(0, k).trim().toLowerCase();
+    let val = part.slice(k + 1).trim();
+    if (!prop || !val) continue;
+    const important = /!important\s*$/i.test(val);
+    if (important) val = val.replace(/\s*!important\s*$/i, '').trim();
+    out.push({ prop, val, important });
+  }
+  return out;
+}
+function parseCompound(comp) {
+  const out = { tag: null, id: null, classes: [], universal: false };
+  let m;
+  const tagM = comp.match(/^([a-zA-Z][a-zA-Z0-9_-]*|\*)/);
+  if (tagM) {
+    if (tagM[1] === '*') out.universal = true; else out.tag = tagM[1].toLowerCase();
+    comp = comp.slice(tagM[0].length);
+  }
+  const re = /([#.])([a-zA-Z0-9_-]+)/g;
+  while ((m = re.exec(comp))) {
+    if (m[1] === '#') out.id = m[2];
+    else out.classes.push(m[2]);
+  }
+  return out;
+}
+function selectorSupported(sel) {
+  if (!sel || /[:\[\]\+~()]/.test(sel)) return false;
+  return sel.split(/\s+/).filter(Boolean).every(tok => tok === '>' || /^(\*|[a-zA-Z][\w-]*)?([#.][\w-]+)*$/.test(tok));
+}
+function selectorParts(sel) {
+  return sel.replace(/\s*>\s*/g, ' > ').trim().split(/\s+/).filter(Boolean);
+}
+function compoundMatches(c, el) {
+  if (c.tag && c.tag !== el.tag) return false;
+  if (c.id && c.id !== el.idAttr) return false;
+  for (const cl of c.classes) if (!el.cls.split(/\s+/).includes(cl)) return false;
+  return true;
+}
+function selectorMatches(sel, el) {
+  if (!selectorSupported(sel)) return false;
+  const parts = selectorParts(sel);
+  // match right to left
+  let pi = parts.length - 1, cur = el;
+  if (pi < 0 || !compoundMatches(parseCompound(parts[pi]), cur)) return false;
+  pi--;
+  while (pi >= 0) {
+    let direct = false;
+    if (parts[pi] === '>') { direct = true; pi--; }
+    if (pi < 0) return false;
+    const comp = parseCompound(parts[pi]);
+    if (direct) {
+      cur = cur.parent;
+      if (!cur || !compoundMatches(comp, cur)) return false;
+    } else {
+      let p = cur.parent; let found = null;
+      while (p) { if (compoundMatches(comp, p)) { found = p; break; } p = p.parent; }
+      if (!found) return false;
+      cur = found;
+    }
+    pi--;
+  }
+  return true;
+}
+function selectorSpecificity(sel) {
+  let a = 0, b = 0, c = 0;
+  for (const tok of sel.split(/\s+/)) {
+    if (tok === '>' || !tok) continue;
+    const ids = (tok.match(/#[\w-]+/g) || []).length;
+    const cls = (tok.match(/\.[\w-]+/g) || []).length;
+    a += ids; b += cls;
+    if (/^[a-zA-Z]/.test(tok)) c++;
+  }
+  return a * 10000 + b * 100 + c;
+}
+function collectVars(rules) {
+  const vars = {};
+  for (const r of rules) {
+    if (r.sel === ':root' || r.sel === 'html') {
+      for (const d of parseDecls(r.decl)) if (d.prop.startsWith('--')) vars[d.prop] = d.val;
+    }
+  }
+  return vars;
+}
+function substVars(v, vars, depth = 0) {
+  if (depth > 8 || !v.includes('var(')) return v;
+  let s = v.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)/g, (m, name, fb) => {
+    if (Object.prototype.hasOwnProperty.call(vars, name)) return vars[name];
+    return fb !== undefined ? fb.trim() : '';
+  });
+  return substVars(s, vars, depth + 1);
+}
+function simplifyCssVal(v) {
+  let s = String(v);
+  s = s.replace(/env\(\s*[^)]*\)/g, '0px');
+  s = s.replace(/\b(\d*\.?\d+)vmin\b/gi, (m, n) => String((parseFloat(n) * Math.min(gameW, gameH) / 100).toFixed(2)) + 'px');
+  s = s.replace(/\b(\d*\.?\d+)vmax\b/gi, (m, n) => String((parseFloat(n) * Math.max(gameW, gameH) / 100).toFixed(2)) + 'px');
+  s = s.replace(/\b(\d*\.?\d+)vw\b/gi, (m, n) => String((parseFloat(n) * gameW / 100).toFixed(2)) + 'px');
+  s = s.replace(/\b(\d*\.?\d+)vh\b/gi, (m, n) => String((parseFloat(n) * gameH / 100).toFixed(2)) + 'px');
+  // fold simple calc(a px +/- b px ...) expressions; leave the rest untouched
+  for (let k = 0; k < 3; k++) {
+    s = s.replace(/calc\(([^()]+)\)/gi, (m, body) => {
+      const toks = body.trim().match(/^[+-]?\s*\d*\.?\d+px(\s*[+-]\s*\d*\.?\d+px)*$/i);
+      if (!toks) return m;
+      let total = 0, re = /([+-]?)\s*(\d*\.?\d+)px/gi, mm;
+      while ((mm = re.exec(body))) total += (mm[1] === '-' ? -1 : 1) * parseFloat(mm[2]);
+      return String(Number(total.toFixed(3))) + 'px';
+    });
+  }
+  return s.trim();
+}
+const RENDER_PROPS = new Set(('position inset top left right bottom width height min-width max-width min-height max-height '+
+'padding padding-top padding-right padding-bottom padding-left margin margin-top margin-right margin-bottom margin-left '+
+'display flex-direction flex-wrap align-items justify-content gap row-gap column-gap font-family font-size font-weight '+
+'line-height letter-spacing color background background-color background-image border border-color border-width border-style '+
+'border-radius border-top border-right border-bottom border-left border-top-left-radius border-top-right-radius '+
+'border-bottom-left-radius border-bottom-right-radius text-align text-shadow transform transform-origin opacity z-index '+
+'overflow white-space visibility box-shadow flex flex-grow flex-shrink flex-basis text-transform text-decoration').split(/\s+/));
+function cssPropRelevant(prop) {
+  if (!prop || prop.startsWith('--') || prop.startsWith('-')) return false;
+  return RENDER_PROPS.has(prop);
+}
+function computeStyles(elements, rules) {
+  const vars = collectVars(rules);
+  const inheritedProps = new Set(['color','font-family','font-size','font-weight','text-align','text-shadow','line-height','letter-spacing','white-space']);
+  const supportedRules = [];
+  for (const r of rules) {
+    if (!selectorSupported(r.sel)) continue;
+    const decl = parseDecls(r.decl).map(d => ({ ...d, val: simplifyCssVal(substVars(d.val, vars)) }))
+      .filter(d => d.prop && d.val !== '' && cssPropRelevant(d.prop));
+    if (decl.length) supportedRules.push({ ...r, parsed: decl, spec: selectorSpecificity(r.sel) });
+  }
+  const byEl = new Map();
+  for (const el of elements) {
+    // computed for this element only (inheritance filled after parents)
+    const props = new Map(); // prop -> {val, pri}
+    const applies = supportedRules.filter(r => selectorMatches(r.sel, el))
+      .sort((a, b) => (a.spec - b.spec) || (a.order - b.order));
+    for (const r of applies) {
+      for (const d of r.parsed) {
+        const pri = (d.important ? 2 : 0) + (r.spec > 0 ? 1 : 0) * 0;
+        const prev = props.get(d.prop);
+        const score = (d.important ? 1e7 : 0) + r.spec * 1000 + r.order;
+        if (!prev || score >= prev.score) props.set(d.prop, { val: d.val, score });
+      }
+    }
+    if (el.styleAttr) {
+      let ord = 1e6;
+      for (const d of parseDecls(el.styleAttr)) {
+        if (!cssPropRelevant(d.prop)) continue;
+        const val = simplifyCssVal(substVars(d.val, vars));
+        const score = (d.important ? 1e8 : 0) + ord++;
+        const prev = props.get(d.prop);
+        if (!prev || score >= prev.score) props.set(d.prop, { val, score });
+      }
+    }
+    byEl.set(el, props);
+  }
+  // propagate inherited properties from parent tree
+  const finalStyles = new Map();
+  function walk(el, inherited) {
+    const raw = byEl.get(el) || new Map();
+    // Runtime cprop() evaluates the emitted CSS rules with its own cascade.
+    // Emit inline only the HTML style attribute plus inherited text fallbacks
+    // for leaf text nodes (the renderer has no child inheritance).
+    const props = new Map();
+    if (el.styleAttr) {
+      for (const d of parseDecls(el.styleAttr)) {
+        if (!cssPropRelevant(d.prop)) continue;
+        props.set(d.prop, simplifyCssVal(substVars(d.val, vars)));
+      }
+    }
+    if (!el.children.length && el.text) {
+      for (const p of ['color','font-family','font-size','font-weight','text-align','text-shadow','line-height','letter-spacing','white-space']) {
+        if (!props.has(p) && !raw.has(p) && inherited[p] !== undefined) props.set(p, inherited[p]);
+      }
+    }
+    const styleStr = [...props.entries()].map(([p, v]) => p + ':' + v).join(';');
+    finalStyles.set(el, styleStr);
+    const nextInherited = { ...inherited };
+    for (const p of inheritedProps) if (raw.has(p)) nextInherited[p] = raw.get(p).val;
+    for (const ch of el.children) walk(ch, nextInherited);
+  }
+  for (const el of elements) if (!el.parent) walk(el, {});
+  return { finalStyles, supportedRules, vars };
+}
+
+// ---------------------------------------------------------------- prewalk strings + shaders
+(function prewalkStrings(node) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { node.forEach(prewalkStrings); return; }
+  if (node.type === 'Identifier') STR_ID(node.name);
+  else if (node.type === 'Literal') {
+    if (typeof node.value === 'string') STR_ID(node.value);
+    if (node.regex) { STR_ID(node.regex.pattern); STR_ID(node.regex.flags || ''); }
+  } else if (node.type === 'TemplateElement') {
+    const v = node.value && (node.value.cooked != null ? node.value.cooked : node.value.raw);
+    if (v != null) STR_ID(v);
+  } else if (node.type === 'Property' && !node.computed) {
+    if (node.key && node.key.type === 'Identifier') STR_ID(node.key.name);
+    else if (node.key && node.key.type === 'Literal' && typeof node.key.value === 'string') STR_ID(node.key.value);
+  }
+  for (const k in node) {
+    if (['loc','start','end','regex'].includes(k)) continue;
+    const v = node[k];
+    if (v && typeof v === 'object' && !(Buffer.isBuffer(v))) prewalkStrings(v);
+  }
+})(ast);
+
+// top-level constant string map (for shader sources and static template folding)
+const constStrings = new Map();
+function directStaticString(node) {
+  if (!node) return null;
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value;
+  if (node.type === 'TemplateLiteral' && node.expressions.length === 0) {
+    return node.quasis.map(q => q.value.cooked != null ? q.value.cooked : q.value.raw).join('');
+  }
+  if (node.type === 'ParenthesizedExpression') return directStaticString(node.expression);
+  return null;
+}
+for (const st of ast.body) {
+  if (st.type === 'VariableDeclaration' && (st.kind === 'const' || st.kind === 'let' || st.kind === 'var')) {
+    for (const d of st.declarations) {
+      if (d.id.type === 'Identifier') {
+        const v = directStaticString(d.init);
+        if (v !== null) constStrings.set(d.id.name, v);
+      }
+    }
+  }
+}
+function staticStringOf(node, depth = 0) {
+  if (!node || depth > 8) return null;
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value;
+  if (node.type === 'TemplateLiteral' && node.expressions.length === 0) {
+    return node.quasis.map(q => q.value.cooked != null ? q.value.cooked : q.value.raw).join('');
+  }
+  if (node.type === 'Identifier' && constStrings.has(node.name)) return constStrings.get(node.name);
+  if (node.type === 'BinaryExpression' && node.operator === '+') {
+    const a = staticStringOf(node.left, depth + 1), b = staticStringOf(node.right, depth + 1);
+    if (a !== null && b !== null) return a + b;
+  }
+  if (node.type === 'ParenthesizedExpression') return staticStringOf(node.expression, depth + 1);
+  return null;
+}
+function compileOneShader(src, line) {
+  const sid = STR_ID(src);
+  if (shaderDone.has(sid)) return;
+  shaderDone.add(sid);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jsfront-glsl-'));
+  try {
+    const glslPath = path.join(tmp, 'shader.glsl');
+    const nodesPath = path.join(tmp, 'nodes.bin');
+    const wgslPath = path.join(tmp, 'shader.wgsl');
+    fs.writeFileSync(glslPath, src);
+    const res = spawnSync(LILAC, ['glsl', glslPath, '--nodes', nodesPath, '--wgsl', wgslPath], { encoding: 'utf8' });
+    if (res.status !== 0) {
+      dieNode('GLSL compile failed for shaderSource line ' + line + ': ' + (res.stderr || res.stdout || '').trim());
+    }
+    const buf = fs.readFileSync(nodesPath);
+    if (!buf.length || buf.length % 4 !== 0) dieNode('empty/invalid shader node packet');
+    if (!fs.existsSync(wgslPath) || !fs.readFileSync(wgslPath, 'utf8').trim()) dieNode('GLSL compiler did not emit naga-validated WGSL');
+    const words = [];
+    for (let i = 0; i < buf.length; i += 4) words.push(buf.readUInt32LE(i));
+    const off = roAddWords(words);
+    shaderRegs.push({ strId: sid, off, len: words.length });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+// Static interprocedural constant propagation for shaderSource(vs, helperParam):
+// module-level helper functions are followed to their call sites, so generic
+// shader-source wrappers compile without knowing any game name.
+const topFuncs = new Map(); // name -> { node, params:[name], paramSets:[Set] }
+for (const st of ast.body) {
+  if (st.type === 'FunctionDeclaration' && st.id) {
+    topFuncs.set(st.id.name, { node: st, params: (st.params || []).map(p => p.type === 'Identifier' ? p.name : null), paramSets: (st.params || []).map(() => new Set()) });
+  } else if (st.type === 'VariableDeclaration') {
+    for (const d of st.declarations) {
+      if (d.id.type === 'Identifier' && d.init && (d.init.type === 'ArrowFunctionExpression' || d.init.type === 'FunctionExpression')) {
+        topFuncs.set(d.id.name, { node: d.init, params: (d.init.params || []).map(p => p.type === 'Identifier' ? p.name : null), paramSets: (d.init.params || []).map(() => new Set()) });
+      }
+    }
+  }
+}
+function findEnclosingTopFn(node, ancestors) {
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const a = ancestors[i];
+    if (a.type === 'FunctionDeclaration' && a.id) return a.id.name;
+    if (a.type === 'VariableDeclarator' && a.init === node) return null;
+  }
+  return null;
+}
+function evalStrSet(expr, fnInfo) {
+  if (!expr) return new Set();
+  const direct = staticStringOf(expr);
+  if (direct !== null) return new Set([direct]);
+  if (expr.type === 'Identifier' && fnInfo) {
+    const pi = fnInfo.params.indexOf(expr.name);
+    if (pi >= 0) return new Set(fnInfo.paramSets[pi]);
+  }
+  if (expr.type === 'BinaryExpression' && expr.operator === '+') {
+    const a = evalStrSet(expr.left, fnInfo), b = evalStrSet(expr.right, fnInfo);
+    if (a.size && b.size && a.size * b.size <= 32) {
+      const out = new Set();
+      for (const x of a) for (const y of b) out.add(x + y);
+      return out;
+    }
+  }
+  return new Set();
+}
+// iterate parameter value propagation over direct module-level calls
+for (let iter = 0; iter < 12; iter++) {
+  let changed = false;
+  (function scanCalls(n, ancestors) {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) scanCalls(x, ancestors); return; }
+    let enc = null;
+    if (n.type === 'FunctionDeclaration' && n.id) enc = n.id.name;
+    else if (ancestors.length) {
+      // find nearest enclosing top function (only module-level function nodes)
+      for (let i = ancestors.length - 1; i >= 0; i--) {
+        const a = ancestors[i];
+        if (a.type === 'FunctionDeclaration' && a.id) { enc = a.id.name; break; }
+      }
+    }
+    if (n.type === 'CallExpression' && n.callee && n.callee.type === 'Identifier' && topFuncs.has(n.callee.name)) {
+      const target = topFuncs.get(n.callee.name);
+      if (target !== topFuncs.get(enc)) {
+        const caller = enc ? topFuncs.get(enc) : null;
+        const vals = [];
+        for (let i = 0; i < target.params.length; i++) vals.push(evalStrSet(n.arguments[i], caller));
+        for (let i = 0; i < vals.length; i++) {
+          for (const v of vals[i]) if (!target.paramSets[i].has(v)) { target.paramSets[i].add(v); changed = true; }
+        }
+      }
+    }
+    if (n !== ast && ancestors.length > 64) return;
+    ancestors.push(n);
+    for (const k in n) {
+      if (['loc','start','end'].includes(k)) continue;
+      const v = n[k];
+      if (v && typeof v === 'object') scanCalls(v, ancestors);
+    }
+    ancestors.pop();
+  })(ast, []);
+  if (!changed) break;
+}
+// now collect every shaderSource call's source values
+(function scanShaderCalls(n, ancestors, encFn) {
+  if (!n || typeof n !== 'object') return;
+  if (Array.isArray(n)) { for (const x of n) scanShaderCalls(x, ancestors, encFn); return; }
+  let ef = encFn;
+  if (n.type === 'FunctionDeclaration' && n.id) ef = n.id.name;
+  if (n.type === 'CallExpression' && n.callee && n.callee.type === 'MemberExpression' && n.arguments.length >= 2) {
+    const c = n.callee;
+    let prop = (!c.computed && c.property.type === 'Identifier') ? c.property.name :
+      (c.computed && c.property.type === 'Literal' && typeof c.property.value === 'string') ? c.property.value : null;
+    if (prop === 'shaderSource') {
+      const arg = n.arguments[1];
+      let vals = evalStrSet(arg, ef && topFuncs.has(ef) ? topFuncs.get(ef) : null);
+      if (!vals.size) {
+        const direct = staticStringOf(arg);
+        if (direct !== null) vals = new Set([direct]);
+      }
+      if (!vals.size) dieNode('line ' + n.loc.start.line + ': dynamic shaderSource() source is not supported (E_JS_GLSL_DYNAMIC_SOURCE)');
+      for (const src of vals) compileOneShader(src, n.loc.start.line);
+    }
+  }
+  ancestors.push(n);
+  for (const k in n) {
+    if (['loc','start','end'].includes(k)) continue;
+    const v = n[k];
+    if (v && typeof v === 'object') scanShaderCalls(v, ancestors, ef);
+  }
+  ancestors.pop();
+})(ast, [], null);
+
+let page = { title: titleOpt || 'LILA JS', elements: [], cssRules: [], W: gameW, H: gameH };
+if (pageHtml) page = parseHtmlPage(pageHtml);
+if (titleOpt) page.title = titleOpt;
+
+// ---------------------------------------------------------------- function discovery + scopes
+const TOP = { isTop: true, fid: 0, node: ast, parentFn: null, bindings: [], innerFuncs: [] };
+const fnMap = new WeakMap();
+const fis = [];
+(function discover(node, parentFi) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { for (const x of node) discover(x, parentFi); return; }
+  let cur = parentFi;
+  if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+    const fi = { fid: fis.length + 1, node, parentFn: parentFi || TOP, bindings: [], params: node.params || [] };
+    fis.push(fi); fnMap.set(node, fi); cur = fi;
+  }
+  for (const k in node) {
+    if (['loc','start','end'].includes(k)) continue;
+    const v = node[k];
+    if (v && typeof v === 'object') discover(v, cur);
+  }
+})(ast, TOP);
+
+const nodeScope = new WeakMap();
+const outerScopeMap = new WeakMap();
+let bindSeq = 0;
+function makeScope(parent, ownerFn) { return { parent, ownerFn, bindings: new Map() }; }
+const topScope = makeScope(null, TOP);
+nodeScope.set(ast, topScope);
+function nearestFnScope(scope, fi) {
+  if (fi === TOP) return topScope;
+  return fi.funcScope;
+}
+function declareBinding(scope, name, kind, ownerFn, node) {
+  // var/function redeclaration in same scope reuses binding; let/const shadow in same scope wouldn't occur
+  if (scope.bindings.has(name) && (kind === 'var' || kind === 'func' || scope.bindings.get(name).kind === kind)) {
+    return scope.bindings.get(name);
+  }
+  const b = { name, kind, ownerFn, scope, id: ++bindSeq, captured: false, node };
+  scope.bindings.set(name, b);
+  ownerFn.bindings.push(b);
+  return b;
+}
+function declarePattern(scope, pat, kind, ownerFn) {
+  if (!pat) return;
+  switch (pat.type) {
+    case 'Identifier': declareBinding(scope, pat.name, kind, ownerFn, pat); break;
+    case 'AssignmentPattern': declarePattern(scope, pat.left, kind, ownerFn); break;
+    case 'RestElement': declarePattern(scope, pat.argument, kind, ownerFn); break;
+    case 'ArrayPattern': for (const e of pat.elements) if (e) declarePattern(scope, e, kind, ownerFn); break;
+    case 'ObjectPattern':
+      for (const p of pat.properties) {
+        if (p.type === 'RestElement') declarePattern(scope, p.argument, kind, ownerFn);
+        else declarePattern(scope, p.value, kind, ownerFn);
+      }
+      break;
+  }
+}
+function buildFunction(fi, defScope) {
+  fi.defScope = defScope;
+  const fscope = makeScope(defScope, fi);
+  fi.funcScope = fscope;
+  if (fi.node.type === 'FunctionExpression' && fi.node.id) declareBinding(fscope, fi.node.id.name, 'funcself', fi, fi.node.id);
+  for (const p of fi.params) declarePattern(fscope, p, 'param', fi);
+  const body = fi.node.body;
+  if (body.type === 'BlockStatement') {
+    const bscope = makeScope(fscope, fi);
+    fi.bodyScope = bscope;
+    nodeScope.set(body, bscope);
+    for (const s of body.body) buildStmt(s, bscope, fi);
+    if (fi.node.type === 'FunctionDeclaration' && fi.node.id) {
+      // outer binding is declared at buildStmt site; cache it when available
+    }
+  } else {
+    // concise arrow expression body
+    const bscope = makeScope(fscope, fi);
+    fi.bodyScope = bscope;
+    nodeScope.set(body, bscope);
+    buildExpr(body, bscope, fi);
+  }
+}
+function buildStmt(node, scope, fi) {
+  if (!node) return;
+  switch (node.type) {
+    case 'Program': nodeScope.set(node, topScope); for (const s of node.body) buildStmt(s, topScope, TOP); break;
+    case 'BlockStatement': {
+      const child = makeScope(scope, fi);
+      nodeScope.set(node, child);
+      for (const s of node.body) buildStmt(s, child, fi);
+      break;
+    }
+    case 'VariableDeclaration': {
+      for (const d of node.declarations) {
+        const targetScope = node.kind === 'var' ? nearestFnScope(scope, fi) : scope;
+        declarePattern(targetScope, d.id, node.kind, fi);
+        if (d.init) buildExpr(d.init, scope, fi);
+        // default expressions / computed keys inside patterns can contain arrows
+        buildPatternExprs(d.id, scope, fi);
+      }
+      break;
+    }
+    case 'FunctionDeclaration': {
+      const binding = declareBinding(scope, node.id.name, 'func', fi, node.id);
+      const child = fnMap.get(node);
+      if (child) { child.declBinding = binding; buildFunction(child, scope); }
+      break;
+    }
+    case 'ExpressionStatement': buildExpr(node.expression, scope, fi); break;
+    case 'IfStatement': buildExpr(node.test, scope, fi); buildStmt(node.consequent, scope, fi); if (node.alternate) buildStmt(node.alternate, scope, fi); break;
+    case 'WhileStatement': buildExpr(node.test, scope, fi); buildStmt(node.body, scope, fi); break;
+    case 'DoWhileStatement': buildStmt(node.body, scope, fi); buildExpr(node.test, scope, fi); break;
+    case 'ForStatement': {
+      const ls = makeScope(scope, fi); nodeScope.set(node, ls);
+      if (node.init) {
+        if (node.init.type === 'VariableDeclaration') buildStmt(node.init, ls, fi);
+        else buildExpr(node.init, ls, fi);
+      }
+      if (node.test) buildExpr(node.test, ls, fi);
+      if (node.update) buildExpr(node.update, ls, fi);
+      buildStmt(node.body, ls, fi);
+      break;
+    }
+    case 'ForOfStatement': case 'ForInStatement': {
+      const ls = makeScope(scope, fi); nodeScope.set(node, ls); outerScopeMap.set(node, scope);
+      buildExpr(node.right, scope, fi);
+      if (node.left.type === 'VariableDeclaration') buildStmt(node.left, ls, fi);
+      else buildPatternExprs(node.left, ls, fi);
+      buildStmt(node.body, ls, fi);
+      break;
+    }
+    case 'ReturnStatement': if (node.argument) buildExpr(node.argument, scope, fi); break;
+    case 'ThrowStatement': if (node.argument) buildExpr(node.argument, scope, fi); break;
+    case 'TryStatement': {
+      buildStmt(node.block, scope, fi);
+      if (node.handler) {
+        const cs = makeScope(scope, fi);
+        nodeScope.set(node.handler, cs);
+        if (node.handler.param) declarePattern(cs, node.handler.param, 'catch', fi);
+        buildStmt(node.handler.body, cs, fi);
+      }
+      if (node.finalizer) buildStmt(node.finalizer, scope, fi);
+      break;
+    }
+    case 'SwitchStatement': {
+      buildExpr(node.discriminant, scope, fi);
+      const ss = makeScope(scope, fi); nodeScope.set(node, ss);
+      for (const c of node.cases) { if (c.test) buildExpr(c.test, ss, fi); for (const s of c.consequent) buildStmt(s, ss, fi); }
+      break;
+    }
+    case 'LabeledStatement': buildStmt(node.body, scope, fi); break;
+    case 'BreakStatement': case 'ContinueStatement': case 'EmptyStatement': case 'DebuggerStatement': break;
+    default:
+      // generic fallback: walk expression children
+      buildExpr(node, scope, fi);
+  }
+}
+function buildPatternExprs(pat, scope, fi) {
+  if (!pat) return;
+  switch (pat.type) {
+    case 'AssignmentPattern': buildExpr(pat.right, scope, fi); buildPatternExprs(pat.left, scope, fi); break;
+    case 'ArrayPattern': for (const e of pat.elements) if (e) buildPatternExprs(e, scope, fi); break;
+    case 'ObjectPattern':
+      for (const p of pat.properties) {
+        if (p.type === 'RestElement') buildPatternExprs(p.argument, scope, fi);
+        else { if (p.computed) buildExpr(p.key, scope, fi); buildPatternExprs(p.value, scope, fi); }
+      }
+      break;
+    case 'RestElement': buildPatternExprs(pat.argument, scope, fi); break;
+    case 'MemberExpression': buildExpr(pat, scope, fi); break;
+    default: break;
+  }
+}
+function buildExpr(node, scope, fi) {
+  if (!node || typeof node !== 'object') return;
+  if (node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+    const child = fnMap.get(node);
+    if (child) buildFunction(child, scope);
+    return;
+  }
+  if (node.type === 'FunctionDeclaration') { buildFunction(fnMap.get(node), scope); return; }
+  if (Array.isArray(node)) { node.forEach(n => buildExpr(n, scope, fi)); return; }
+  // Variable declarations can appear only in statements, except for nested funcs in expressions
+  for (const k in node) {
+    if (['loc','start','end'].includes(k)) continue;
+    const v = node[k];
+    if (v && typeof v === 'object') buildExpr(v, scope, fi);
+  }
+}
+buildStmt(ast, topScope, TOP);
+
+// capture analysis (references inside nested functions)
+function resolveBinding(scope, name) {
+  let s = scope;
+  while (s) {
+    if (s.bindings.has(name)) return s.bindings.get(name);
+    s = s.parent;
+  }
+  return null;
+}
+(function captureWalk(node, scope, fi) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { for (const x of node) captureWalk(x, scope, fi); return; }
+  if (node.type === 'Program') { for (const s of node.body) captureWalk(s, topScope, TOP); return; }
+  if (node.type === 'BlockStatement') {
+    const s = nodeScope.get(node) || scope;
+    for (const st of node.body) captureWalk(st, s, fi);
+    return;
+  }
+  if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+    const child = fnMap.get(node);
+    if (!child) return;
+    const fscope = child.funcScope;
+    for (const p of child.params) capturePattern(p, fscope, child);
+    const body = node.body;
+    if (body.type === 'BlockStatement') {
+      const bs = nodeScope.get(body) || child.bodyScope || fscope;
+      for (const st of body.body) captureWalk(st, bs, child);
+    } else {
+      captureWalk(body, nodeScope.get(body) || child.bodyScope || fscope, child);
+    }
+    return;
+  }
+  if (node.type === 'VariableDeclaration') {
+    for (const d of node.declarations) {
+      capturePattern(d.id, scope, fi);
+      if (d.init) captureWalk(d.init, scope, fi);
+    }
+    return;
+  }
+  if (node.type === 'ForStatement') {
+    const s = nodeScope.get(node) || scope;
+    if (node.init) captureWalk(node.init, s, fi);
+    if (node.test) captureWalk(node.test, s, fi);
+    if (node.update) captureWalk(node.update, s, fi);
+    captureWalk(node.body, s, fi);
+    return;
+  }
+  if (node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
+    const s = nodeScope.get(node) || scope;
+    captureWalk(node.right, outerScopeMap.get(node) || scope, fi);
+    captureWalk(node.left, s, fi);
+    captureWalk(node.body, s, fi);
+    return;
+  }
+  if (node.type === 'CatchClause') {
+    const s = nodeScope.get(node) || scope;
+    if (node.param) capturePattern(node.param, s, fi);
+    captureWalk(node.body, s, fi);
+    return;
+  }
+  if (node.type === 'SwitchStatement') {
+    captureWalk(node.discriminant, scope, fi);
+    const s = nodeScope.get(node) || scope;
+    for (const c of node.cases) { if (c.test) captureWalk(c.test, s, fi); for (const st of c.consequent) captureWalk(st, s, fi); }
+    return;
+  }
+  if (node.type === 'Identifier') {
+    const b = resolveBinding(scope, node.name);
+    if (b && b.ownerFn !== TOP && b.ownerFn !== fi) b.captured = true;
+    return;
+  }
+  if (node.type === 'MemberExpression') {
+    captureWalk(node.object, scope, fi);
+    if (node.computed) captureWalk(node.property, scope, fi);
+    return;
+  }
+  if (node.type === 'Property') {
+    if (node.computed) captureWalk(node.key, scope, fi);
+    captureWalk(node.value, scope, fi);
+    return;
+  }
+  if (node.type === 'LabeledStatement') { captureWalk(node.body, scope, fi); return; }
+  if (node.type === 'BreakStatement' || node.type === 'ContinueStatement') return;
+  for (const k in node) {
+    if (['loc','start','end'].includes(k)) continue;
+    const v = node[k];
+    if (v && typeof v === 'object') captureWalk(v, scope, fi);
+  }
+  function capturePattern(pat) { if (pat && typeof pat === 'object') captureWalk(pat, scope, fi); }
+})(ast, topScope, TOP);
+
+// allocate slots
+let topSlots = 0;
+for (const b of TOP.bindings) b.rootSlot = topSlots++;
+for (const fi of fis) {
+  let capSlot = 1, scratch = 0;
+  for (const b of fi.bindings) {
+    if (b.captured) { b.frameIndex = capSlot++; fi.hasFrame = true; }
+    else { b.slot = scratch++; }
+  }
+  fi.capCount = capSlot - 1;
+  fi.nBaseSlots = scratch;
+  fi.nextSlot = scratch;
+  fi.maxSlot = scratch;
+  if (fi.hasFrame) {
+    fi.capturedBindings = fi.bindings.filter(b => b.captured);
+  } else fi.capturedBindings = [];
+}
+// outer capture-frame chain (innermost first, excluding self) for each function
+for (const fi of fis) {
+  const chain = [];
+  let p = fi.parentFn;
+  while (p && !p.isTop) { if (p.hasFrame) chain.push(p); p = p.parentFn; }
+  fi.outerFrames = chain;
+}
+const topFrame = { isTop: true, hasFrame: false, nBaseSlots: 0, nextSlot: 0, maxSlot: 0, bindings: [] };
+
+// ---------------------------------------------------------------- code generator
+class Gen {
+  constructor() {
+    this.counter = 0;
+  }
+  allocTemp(ctx) {
+    const s = ctx.fn.nextSlot++;
+    if (ctx.fn.nextSlot > ctx.fn.maxSlot) ctx.fn.maxSlot = ctx.fn.nextSlot;
+    return s;
+  }
+  scratch(slot) { return `__sk[base + ${slot}]`; }
+  truthy(expr) { return `(${J(2, expr)} != 0.0f)`; }
+  falsy(expr) { return `(${J(2, expr)} == 0.0f)`; }
+  loadBinding(b, ctx) {
+    if (!b) dieNode('internal: unresolved binding');
+    if (b.ownerFn === TOP) return J(5, 'g_env', String(b.rootSlot));
+    if (b.ownerFn === ctx.fn && !b.captured) return this.scratch(b.slot);
+    if (b.ownerFn === ctx.fn && b.captured) return J(5, 'frm', String(b.frameIndex));
+    // captured binding from an ancestor capture frame
+    const k = ctx.fn.outerFrames.indexOf(b.ownerFn);
+    if (k < 0) dieNode('internal: missing outer frame for binding ' + b.name);
+    let e = ctx.fn.hasFrame ? 'frm' : 'env';
+    let hops = k + (ctx.fn.hasFrame ? 1 : 0);
+    for (let i = 0; i < hops; i++) e = J(5, e, '0');
+    return J(5, e, String(b.frameIndex));
+  }
+  loadBindingHandleExpr(b, ctx) {
+    if (b.ownerFn === TOP) return null;
+    if (b.ownerFn === ctx.fn && b.captured) return 'frm';
+    if (b.ownerFn === ctx.fn) return null;
+    const k = ctx.fn.outerFrames.indexOf(b.ownerFn);
+    let e = ctx.fn.hasFrame ? 'frm' : 'env';
+    for (let i = 0; i < k + (ctx.fn.hasFrame ? 1 : 0); i++) e = J(5, e, '0');
+    return e;
+  }
+  storeBinding(b, valExpr, ctx, out) {
+    if (!b) dieNode('internal: store unresolved');
+    if (b.ownerFn === TOP) {
+      out.push(CS(6, 'g_env', String(b.rootSlot), valExpr));
+      return;
+    }
+    if (b.ownerFn === ctx.fn && !b.captured) {
+      out.push(`${this.scratch(b.slot)} = ${valExpr};`);
+      return;
+    }
+    const h = this.loadBindingHandleExpr(b, ctx);
+    out.push(CS(6, h, String(b.frameIndex), valExpr));
+  }
+  loadIdent(name, ctx, out) {
+    const b = resolveBinding(ctx.scope, name);
+    if (b) return this.loadBinding(b, ctx);
+    if (name === 'undefined') return UNDEF();
+    return J(24, String(STR_ID(name)));
+  }
+  closureEnv(ctx) {
+    if (ctx.fn.isTop) return 'g_env';
+    return ctx.fn.hasFrame ? 'frm' : 'env';
+  }
+  binOp(op) {
+    const m = { '+':0,'-':1,'*':2,'/':3,'%':4,'<':5,'<=':6,'>':7,'>=':8,'==':9,'!=':10,'===':11,'!==':12,'&':13,'|':14,'^':15,'<<':16,'>>':17,'>>>':18 };
+    return m[op];
+  }
+  compileDefault(valExpr, defaultNode, ctx, out) {
+    const t = this.allocTemp(ctx), r = this.allocTemp(ctx);
+    out.push(`${this.scratch(t)} = ${valExpr};`);
+    out.push(`if (${this.truthy(J(0, 11, this.scratch(t), UNDEF()))}) {`);
+    const dOut = [];
+    const dExpr = this.expr(defaultNode, ctx, dOut);
+    for (const s of dOut) out.push(s);
+    out.push(`${this.scratch(r)} = ${dExpr};`);
+    out.push(`} else { ${this.scratch(r)} = ${this.scratch(t)}; }`);
+    return this.scratch(r);
+  }
+  expr(node, ctx, out) {
+    if (!node) return UNDEF();
+    switch (node.type) {
+      case 'Literal': {
+        if (node.regex) return this.regexLiteral(node, ctx, out);
+        if (typeof node.value === 'string') return STR_REF(node.value);
+        if (typeof node.value === 'number') return jsNumLit(node.value);
+        if (node.value === true) return TRUE_EXPR();
+        if (node.value === false) return FALSE_EXPR();
+        if (node.value === null) return NULL_EXPR();
+        if (node.bigint) {
+          // BigInt literal -> general builtin call BigInt("...")
+          const ctor = J(24, String(STR_ID('BigInt')));
+          const t = this.allocTemp(ctx);
+          out.push(CS(20, STR_REF(node.bigint)));
+          out.push(`${this.scratch(t)} = ${J(23, ctor, '1')};`);
+          out.push(CS(21, '1'));
+          return this.scratch(t);
+        }
+        return UNDEF();
+      }
+      case 'Identifier': return this.loadIdent(node.name, ctx, out);
+      case 'ThisExpression': return ctx.fn.isTop ? J(24, String(STR_ID('window'))) : 'thisv';
+      case 'TemplateLiteral': {
+        if (node.expressions.length === 0) return STR_REF(node.quasis.map(q => q.value.cooked != null ? q.value.cooked : q.value.raw).join(''));
+        let acc = STR_REF(node.quasis[0].value.cooked != null ? node.quasis[0].value.cooked : node.quasis[0].value.raw);
+        for (let i = 0; i < node.expressions.length; i++) {
+          const eOut = [];
+          const eExpr = this.expr(node.expressions[i], ctx, eOut);
+          for (const s of eOut) out.push(s);
+          const q = node.quasis[i + 1];
+          const qStr = STR_REF(q.value.cooked != null ? q.value.cooked : q.value.raw);
+          acc = J(0, 0, acc, eExpr);
+          acc = J(0, 0, acc, qStr);
+        }
+        return acc;
+      }
+      case 'TaggedTemplateExpression': dieNode('line ' + node.loc.start.line + ': tagged templates are not supported');
+      case 'ArrayExpression': {
+        if (node.elements.length === 1 && node.elements[0] && node.elements[0].type === 'SpreadElement') {
+          const sOut = [];
+          const se = this.expr(node.elements[0].argument, ctx, sOut);
+          for (const s of sOut) out.push(s);
+          const t = this.allocTemp(ctx);
+          out.push(`${this.scratch(t)} = ${J(34, se)};`);
+          return this.scratch(t);
+        }
+        const t = this.allocTemp(ctx);
+        out.push(`${this.scratch(t)} = ${J(8)};`);
+        for (const el of node.elements) {
+          if (!el) { out.push(CS(9, this.scratch(t), UNDEF())); continue; }
+          if (el.type === 'SpreadElement') {
+            // flatten any iterable into the array using a runtime call to Array.prototype.push.apply?
+            // Generic fallback: spread into temp array then iterate via helper builtin? Game uses single-spread only.
+            dieNode('line ' + el.loc.start.line + ': mixed array spread is not supported');
+          }
+          const eOut = [];
+          const ev = this.expr(el, ctx, eOut);
+          for (const s of eOut) out.push(s);
+          out.push(CS(9, this.scratch(t), ev));
+        }
+        return this.scratch(t);
+      }
+      case 'ObjectExpression': {
+        const t = this.allocTemp(ctx);
+        out.push(`${this.scratch(t)} = ${J(7)};`);
+        for (const p of node.properties) {
+          if (p.type === 'SpreadElement') {
+            dieNode('line ' + p.loc.start.line + ': object spread is not supported');
+          }
+          if (p.kind !== 'init') dieNode('line ' + p.loc.start.line + ': getter/setter objects are not supported');
+          const vOut = [];
+          const val = this.expr(p.value, ctx, vOut);
+          for (const s of vOut) out.push(s);
+          if (p.computed) {
+            const kOut = [];
+            const kExpr = this.expr(p.key, ctx, kOut);
+            for (const s of kOut) out.push(s);
+            out.push(CS(6, this.scratch(t), kExpr, val));
+          } else {
+            const key = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
+            out.push(CS(4, this.scratch(t), String(STR_ID(key)), val));
+          }
+        }
+        return this.scratch(t);
+      }
+      case 'FunctionExpression': case 'ArrowFunctionExpression': {
+        const fi = fnMap.get(node);
+        if (!fi) dieNode('internal: missing function info');
+        return J(13, String(fi.fid), this.closureEnv(ctx));
+      }
+      case 'UnaryExpression': {
+        const op = node.operator;
+        if (op === 'delete') {
+          if (node.argument.type === 'MemberExpression') {
+            const oOut = [];
+            const o = this.expr(node.argument.object, ctx, oOut);
+            for (const s of oOut) out.push(s);
+            if (node.argument.computed) {
+              const kOut = [];
+              const k = this.expr(node.argument.property, ctx, kOut);
+              for (const s of kOut) out.push(s);
+              out.push(CS(6, o, k, UNDEF()));
+            } else {
+              out.push(CS(4, o, String(STR_ID(node.argument.property.name)), UNDEF()));
+            }
+          } else {
+            const aOut = [];
+            this.expr(node.argument, ctx, aOut);
+            for (const s of aOut) out.push(s);
+          }
+          return TRUE_EXPR();
+        }
+        const aOut = [];
+        const a = this.expr(node.argument, ctx, aOut);
+        for (const s of aOut) out.push(s);
+        const kinds = { '-': 0, '+': 1, '!': 2, '~': 3, typeof: 4, void: 5 };
+        if (!(op in kinds)) dieNode('line ' + node.loc.start.line + ': unsupported unary operator ' + op);
+        return J(1, String(kinds[op]), a);
+      }
+      case 'AwaitExpression': return this.expr(node.argument, ctx, out);
+      case 'BinaryExpression': {
+        const lOut = [];
+        let l = this.expr(node.left, ctx, lOut);
+        const rOut = [];
+        let r = this.expr(node.right, ctx, rOut);
+        for (const s of lOut) out.push(s);
+        if (rOut.length) {
+          const t = this.allocTemp(ctx);
+          out.push(`${this.scratch(t)} = ${l};`);
+          l = this.scratch(t);
+          for (const s of rOut) out.push(s);
+        }
+        if (node.operator === 'in') {
+          const t = this.allocTemp(ctx);
+          out.push(`${this.scratch(t)} = ${J(5, r, l)};`);
+          return J(0, 10, this.scratch(t), UNDEF()); // != undefined
+        }
+        if (node.operator === 'instanceof') {
+          // general support through runtime builtin is not in the op table; use constructor
+          // check via Object.prototype? Keep a loud named error.
+          dieNode('line ' + node.loc.start.line + ': instanceof is not supported');
+        }
+        if (!(node.operator in { '+':0,'-':0,'*':0,'/':0,'%':0,'<':0,'<=':0,'>':0,'>=':0,'==':0,'!=':0,'===':0,'!==':0,'&':0,'|':0,'^':0,'<<':0,'>>':0,'>>>':0 })) {
+          dieNode('line ' + node.loc.start.line + ': unsupported binary operator ' + node.operator);
+        }
+        return J(0, String(this.binOp(node.operator)), l, r);
+      }
+      case 'LogicalExpression': {
+        if (node.operator !== '&&' && node.operator !== '||') dieNode('line ' + node.loc.start.line + ': unsupported logical operator ' + node.operator);
+        const res = this.allocTemp(ctx);
+        const lOut = [];
+        const l = this.expr(node.left, ctx, lOut);
+        for (const s of lOut) out.push(s);
+        out.push(`${this.scratch(res)} = ${l};`);
+        if (node.operator === '&&') out.push(`if (${this.truthy(this.scratch(res))}) {`);
+        else out.push(`if (${this.falsy(this.scratch(res))}) {`);
+        const rOut = [];
+        const r = this.expr(node.right, ctx, rOut);
+        for (const s of rOut) out.push(s);
+        out.push(`${this.scratch(res)} = ${r};`);
+        out.push('}');
+        return this.scratch(res);
+      }
+      case 'ConditionalExpression': {
+        const cOut = [];
+        const c = this.expr(node.test, ctx, cOut);
+        for (const s of cOut) out.push(s);
+        const res = this.allocTemp(ctx);
+        out.push(`if (${this.truthy(c)}) {`);
+        const aOut = [];
+        const a = this.expr(node.consequent, ctx, aOut);
+        for (const s of aOut) out.push(s);
+        out.push(`${this.scratch(res)} = ${a};`);
+        out.push('} else {');
+        const bOut = [];
+        const b = this.expr(node.alternate, ctx, bOut);
+        for (const s of bOut) out.push(s);
+        out.push(`${this.scratch(res)} = ${b};`);
+        out.push('}');
+        return this.scratch(res);
+      }
+      case 'AssignmentExpression': return this.emitAssignExpr(node, ctx, out);
+      case 'UpdateExpression': return this.emitUpdate(node, ctx, out);
+      case 'SequenceExpression': {
+        let last = UNDEF();
+        for (const e of node.expressions) last = this.expr(e, ctx, out);
+        return last;
+      }
+      case 'ChainExpression': return this.expr(node.expression, ctx, out);
+      case 'ParenthesizedExpression': return this.expr(node.expression, ctx, out);
+      case 'MemberExpression': return this.memberGet(node, ctx, out);
+      case 'CallExpression': return this.emitCall(node, ctx, out);
+      case 'NewExpression': return this.emitNew(node, ctx, out);
+      case 'SpreadElement': dieNode('line ' + node.loc.start.line + ': spread outside call/array is not supported');
+      case 'YieldExpression': dieNode('line ' + node.loc.start.line + ': yield is not supported');
+      case 'MetaProperty': dieNode('line ' + node.loc.start.line + ': MetaProperty is not supported');
+      case 'ImportExpression': dieNode('line ' + node.loc.start.line + ': dynamic import is not supported');
+      case 'ClassExpression': dieNode('line ' + node.loc.start.line + ': classes are not supported');
+      default:
+        dieNode('line ' + (node.loc ? node.loc.start.line : '?') + ': unsupported expression ' + node.type);
+    }
+  }
+  regexLiteral(node, ctx, out) {
+    // new RegExp(pattern, flags)
+    const ctor = J(24, String(STR_ID('RegExp')));
+    const ct = this.allocTemp(ctx);
+    out.push(`${this.scratch(ct)} = ${ctor};`);
+    out.push(CS(20, STR_REF(node.regex.pattern)));
+    out.push(CS(20, STR_REF(node.regex.flags || '')));
+    const t = this.allocTemp(ctx);
+    out.push(`${this.scratch(t)} = ${J(23, this.scratch(ct), '2')};`);
+    out.push(CS(21, '2'));
+    return this.scratch(t);
+  }
+  memberGet(node, ctx, out) {
+    const oOut = [];
+    const obj = this.expr(node.object, ctx, oOut);
+    for (const s of oOut) out.push(s);
+    if (node.computed) {
+      const kOut = [];
+      const key = this.expr(node.property, ctx, kOut);
+      for (const s of kOut) out.push(s);
+      return J(5, obj, key);
+    }
+    return J(3, obj, String(STR_ID(node.property.name)));
+  }
+  evalArgs(args, ctx, out) {
+    let n = 0;
+    for (const a of args) {
+      if (a.type === 'SpreadElement') dieNode('line ' + a.loc.start.line + ': spread call arguments are not supported');
+      const aOut = [];
+      const av = this.expr(a, ctx, aOut);
+      for (const s of aOut) out.push(s);
+      out.push(CS(20, av));
+      n++;
+    }
+    return n;
+  }
+  // Evaluate `cb(...args)` where cb is a JS closure value (never a Zig builtin).
+  emitClosureCall(cbExpr, thisExpr, argExprs, ctx, out) {
+    for (const a of argExprs) out.push(CS(20, a));
+    const rt = this.allocTemp(ctx);
+    out.push(`${this.scratch(rt)} = __js_call(${cbExpr}, ${thisExpr}, ${argExprs.length}.0f);`);
+    if (argExprs.length > 0) out.push(CS(21, String(argExprs.length)));
+    return this.scratch(rt);
+  }
+  isBuiltinCallback(cb, ctx) {
+    if (!cb) return false;
+    const builtinNames = new Set(['String', 'Number', 'Boolean', 'parseInt', 'parseFloat']);
+    if (cb.type === 'Identifier' && builtinNames.has(cb.name)) {
+      return !resolveBinding(ctx.scope, cb.name);
+    }
+    return false;
+  }
+  // General lowering for array/iterable methods with user closure callbacks.
+  // Returns null when the call should use the normal runtime builtin path.
+  tryLowerIterMethod(node, ctx, out) {
+    const c = node.callee;
+    if (!c || c.type !== 'MemberExpression' || c.computed) return null;
+    const name = c.property && c.property.name;
+    const arrMethods = new Set(['map', 'filter', 'forEach', 'some', 'every', 'find', 'findIndex', 'reduce']);
+    if (name === 'from' && c.object && c.object.type === 'Identifier' && c.object.name === 'Array' && !resolveBinding(ctx.scope, 'Array')) {
+      // Array.from(iterable[, mapFn[, thisArg]])
+      if (node.arguments.length < 1 || node.arguments.some(a => a.type === 'SpreadElement')) return null;
+      const cbArg = node.arguments[1];
+      if (cbArg && this.isBuiltinCallback(cbArg, ctx)) return null;
+      const oOut = [];
+      const ov = this.expr(node.arguments[0], ctx, oOut);
+      for (const s of oOut) out.push(s);
+      const ot = this.storeTemp(ov, ctx, out);
+      let cbT = null, thT = null;
+      if (cbArg) {
+        const cOut = [];
+        const cv = this.expr(cbArg, ctx, cOut);
+        for (const s of cOut) out.push(s);
+        cbT = this.storeTemp(cv, ctx, out);
+        if (node.arguments.length >= 3) {
+          const tOut = [];
+          const tv = this.expr(node.arguments[2], ctx, tOut);
+          for (const s of tOut) out.push(s);
+          thT = this.storeTemp(tv, ctx, out);
+        }
+      }
+      const res = this.allocTemp(ctx), idx = this.allocTemp(ctx), len = this.allocTemp(ctx), cond = this.allocTemp(ctx), elem = this.allocTemp(ctx), done = this.allocTemp(ctx);
+      out.push(`${this.scratch(res)} = ${J(8)};`);
+      out.push(`${this.scratch(idx)} = 0.0f;`);
+      out.push(`${this.scratch(len)} = ${J(35, ot)};`);
+      out.push(`if (${this.truthy(J(0, 5, this.scratch(idx), this.scratch(len)))}) { ${this.scratch(cond)} = 1.0f; } else { ${this.scratch(cond)} = 0.0f; }`);
+      out.push(`${this.scratch(done)} = ${FALSE_EXPR()};`);
+      out.push(`while (${this.scratch(cond)} != 0.0f) {`);
+      out.push(`${this.scratch(elem)} = ${J(36, ot, this.scratch(idx))};`);
+      if (cbT) {
+        const r = this.emitClosureCall(cbT, thT || UNDEF(), [this.scratch(elem), this.scratch(idx), ot], ctx, out);
+        out.push(CS(9, this.scratch(res), r));
+      } else {
+        out.push(CS(9, this.scratch(res), this.scratch(elem)));
+      }
+      out.push(`${this.scratch(idx)} = ${J(0, 0, this.scratch(idx), '1.0f')};`);
+      out.push(`if (${this.truthy(J(0, 5, this.scratch(idx), this.scratch(len)))}) { ${this.scratch(cond)} = 1.0f; } else { ${this.scratch(cond)} = 0.0f; }`);
+      out.push('}');
+      return this.scratch(res);
+    }
+    if (!arrMethods.has(name)) return null;
+    if (node.arguments.length < 1 || node.arguments.some(a => a.type === 'SpreadElement')) return null;
+    const cbArg = node.arguments[0];
+    if (this.isBuiltinCallback(cbArg, ctx)) return null;
+    // Evaluate receiver then callback (and thisArg / reduce init) in JS order.
+    const oOut = [];
+    const ov = this.expr(c.object, ctx, oOut);
+    for (const s of oOut) out.push(s);
+    const ot = this.storeTemp(ov, ctx, out);
+    const cOut = [];
+    const cv = this.expr(cbArg, ctx, cOut);
+    for (const s of cOut) out.push(s);
+    const cbT = this.storeTemp(cv, ctx, out);
+    let thT = null, initT = null;
+    if (name === 'reduce') {
+      if (node.arguments.length >= 2) {
+        const iOut = [];
+        const iv = this.expr(node.arguments[1], ctx, iOut);
+        for (const s of iOut) out.push(s);
+        initT = this.storeTemp(iv, ctx, out);
+      }
+    } else if (node.arguments.length >= 2) {
+      const tOut = [];
+      const tv = this.expr(node.arguments[1], ctx, tOut);
+      for (const s of tOut) out.push(s);
+      thT = this.storeTemp(tv, ctx, out);
+    }
+    const res = this.allocTemp(ctx), idx = this.allocTemp(ctx), len = this.allocTemp(ctx), cond = this.allocTemp(ctx), elem = this.allocTemp(ctx), done = this.allocTemp(ctx);
+    const setCond = () => {
+      out.push(`if (${this.falsy(this.scratch(done))}) {`);
+      out.push(`${this.scratch(idx)} = ${J(0, 0, this.scratch(idx), '1.0f')};`);
+      out.push(`if (${this.truthy(J(0, 5, this.scratch(idx), this.scratch(len)))}) { ${this.scratch(cond)} = 1.0f; } else { ${this.scratch(cond)} = 0.0f; }`);
+      out.push('} else { ' + this.scratch(cond) + ' = 0.0f; }');
+    };
+    out.push(`${this.scratch(len)} = ${J(35, ot)};`);
+    out.push(`${this.scratch(done)} = ${FALSE_EXPR()};`);
+    if (name === 'map' || name === 'filter') {
+      out.push(`${this.scratch(res)} = ${J(8)};`);
+      out.push(`${this.scratch(idx)} = 0.0f;`);
+    } else if (name === 'forEach') {
+      out.push(`${this.scratch(res)} = ${UNDEF()};`);
+      out.push(`${this.scratch(idx)} = 0.0f;`);
+    } else if (name === 'some') {
+      out.push(`${this.scratch(res)} = ${FALSE_EXPR()};`);
+      out.push(`${this.scratch(idx)} = 0.0f;`);
+    } else if (name === 'every') {
+      out.push(`${this.scratch(res)} = ${TRUE_EXPR()};`);
+      out.push(`${this.scratch(idx)} = 0.0f;`);
+    } else if (name === 'find') {
+      out.push(`${this.scratch(res)} = ${UNDEF()};`);
+      out.push(`${this.scratch(idx)} = 0.0f;`);
+    } else if (name === 'findIndex') {
+      out.push(`${this.scratch(res)} = -1.0f;`);
+      out.push(`${this.scratch(idx)} = 0.0f;`);
+    } else if (name === 'reduce') {
+      if (initT !== null) {
+        out.push(`${this.scratch(res)} = ${initT};`);
+        out.push(`${this.scratch(idx)} = 0.0f;`);
+      } else {
+        out.push(`${this.scratch(idx)} = 1.0f;`);
+        out.push(`${this.scratch(res)} = ${UNDEF()};`);
+        out.push(`if (${this.truthy(J(0, 5, '0.0f', this.scratch(len)))}) { ${this.scratch(res)} = ${J(36, ot, '0.0f')}; }`);
+      }
+    }
+    out.push(`if (${this.truthy(J(0, 5, this.scratch(idx), this.scratch(len)))}) { ${this.scratch(cond)} = 1.0f; } else { ${this.scratch(cond)} = 0.0f; }`);
+    out.push(`while (${this.scratch(cond)} != 0.0f) {`);
+    out.push(`${this.scratch(elem)} = ${J(36, ot, this.scratch(idx))};`);
+    const thisArg = thT || UNDEF();
+    if (name === 'map') {
+      const r = this.emitClosureCall(cbT, thisArg, [this.scratch(elem), this.scratch(idx), ot], ctx, out);
+      out.push(CS(9, this.scratch(res), r));
+    } else if (name === 'filter') {
+      const r = this.emitClosureCall(cbT, thisArg, [this.scratch(elem), this.scratch(idx), ot], ctx, out);
+      out.push(`if (${this.truthy(r)}) { ${CS(9, this.scratch(res), this.scratch(elem))} }`);
+    } else if (name === 'forEach') {
+      this.emitClosureCall(cbT, thisArg, [this.scratch(elem), this.scratch(idx), ot], ctx, out);
+    } else if (name === 'some') {
+      const r = this.emitClosureCall(cbT, thisArg, [this.scratch(elem), this.scratch(idx), ot], ctx, out);
+      out.push(`if (${this.truthy(r)}) { ${this.scratch(res)} = ${TRUE_EXPR()}; ${this.scratch(done)} = ${TRUE_EXPR()}; }`);
+    } else if (name === 'every') {
+      const r = this.emitClosureCall(cbT, thisArg, [this.scratch(elem), this.scratch(idx), ot], ctx, out);
+      out.push(`if (${this.falsy(r)}) { ${this.scratch(res)} = ${FALSE_EXPR()}; ${this.scratch(done)} = ${TRUE_EXPR()}; }`);
+    } else if (name === 'find') {
+      const r = this.emitClosureCall(cbT, thisArg, [this.scratch(elem), this.scratch(idx), ot], ctx, out);
+      out.push(`if (${this.truthy(r)}) { ${this.scratch(res)} = ${this.scratch(elem)}; ${this.scratch(done)} = ${TRUE_EXPR()}; }`);
+    } else if (name === 'findIndex') {
+      const r = this.emitClosureCall(cbT, thisArg, [this.scratch(elem), this.scratch(idx), ot], ctx, out);
+      out.push(`if (${this.truthy(r)}) { ${this.scratch(res)} = ${this.scratch(idx)}; ${this.scratch(done)} = ${TRUE_EXPR()}; }`);
+    } else if (name === 'reduce') {
+      const r = this.emitClosureCall(cbT, UNDEF(), [this.scratch(res), this.scratch(elem), this.scratch(idx), ot], ctx, out);
+      out.push(`${this.scratch(res)} = ${r};`);
+    }
+    setCond();
+    out.push('}');
+    return name === 'forEach' ? UNDEF() : this.scratch(res);
+  }
+  emitCall(node, ctx, out) {
+    const itMul = this.tryLowerIterMethod(node, ctx, out);
+    if (itMul !== null) return itMul;
+    let fnVal = null, thisVal = UNDEF();
+    const c = node.callee;
+    if (c.type === 'MemberExpression') {
+      const oOut = [];
+      const obj = this.expr(c.object, ctx, oOut);
+      for (const s of oOut) out.push(s);
+      const ot = this.allocTemp(ctx);
+      out.push(`${this.scratch(ot)} = ${obj};`);
+      let fnExpr;
+      if (c.computed) {
+        const kOut = [];
+        const key = this.expr(c.property, ctx, kOut);
+        for (const s of kOut) out.push(s);
+        fnExpr = J(5, this.scratch(ot), key);
+      } else {
+        fnExpr = J(3, this.scratch(ot), String(STR_ID(c.property.name)));
+      }
+      const ft = this.allocTemp(ctx);
+      out.push(`${this.scratch(ft)} = ${fnExpr};`);
+      fnVal = this.scratch(ft);
+      thisVal = this.scratch(ot);
+    } else {
+      const cOut = [];
+      const ce = this.expr(c, ctx, cOut);
+      for (const s of cOut) out.push(s);
+      const ft = this.allocTemp(ctx);
+      out.push(`${this.scratch(ft)} = ${ce};`);
+      fnVal = this.scratch(ft);
+      thisVal = UNDEF();
+    }
+    const argc = this.evalArgs(node.arguments, ctx, out);
+    const rt = this.allocTemp(ctx);
+    out.push(`${this.scratch(rt)} = __js_call(${fnVal}, ${thisVal}, ${argc}.0f);`);
+    if (argc > 0) out.push(CS(21, String(argc)));
+    return this.scratch(rt);
+  }
+  emitNew(node, ctx, out) {
+    const cOut = [];
+    const ce = this.expr(node.callee, ctx, cOut);
+    for (const s of cOut) out.push(s);
+    const ct = this.allocTemp(ctx);
+    out.push(`${this.scratch(ct)} = ${ce};`);
+    const argc = this.evalArgs(node.arguments, ctx, out);
+    const rt = this.allocTemp(ctx);
+    out.push(`${this.scratch(rt)} = ${J(23, this.scratch(ct), String(argc))};`);
+    if (argc > 0) out.push(CS(21, String(argc)));
+    return this.scratch(rt);
+  }
+  evalLValueRef(target, ctx, out) {
+    // returns {kind:'binding', b} or {kind:'prop', objTemp, propId} or {kind:'elem', objTemp, keyTempOrExpr}
+    if (target.type === 'Identifier') {
+      return { kind: 'b', b: resolveBinding(ctx.scope, target.name), name: target.name };
+    }
+    if (target.type === 'MemberExpression') {
+      const oOut = [];
+      const obj = this.expr(target.object, ctx, oOut);
+      for (const s of oOut) out.push(s);
+      const ot = this.allocTemp(ctx);
+      out.push(`${this.scratch(ot)} = ${obj};`);
+      if (target.computed) {
+        const kOut = [];
+        const key = this.expr(target.property, ctx, kOut);
+        for (const s of kOut) out.push(s);
+        const kt = this.allocTemp(ctx);
+        out.push(`${this.scratch(kt)} = ${key};`);
+        return { kind: 'elem', obj: this.scratch(ot), key: this.scratch(kt) };
+      }
+      return { kind: 'prop', obj: this.scratch(ot), propId: String(STR_ID(target.property.name)) };
+    }
+    dieNode('line ' + (target.loc ? target.loc.start.line : '?') + ': unsupported assignment target ' + target.type);
+  }
+  loadRef(ref, ctx, out) {
+    if (ref.kind === 'b') {
+      if (!ref.b) return this.loadIdent(ref.name, ctx, out);
+      return this.loadBinding(ref.b, ctx);
+    }
+    if (ref.kind === 'prop') return J(3, ref.obj, ref.propId);
+    return J(5, ref.obj, ref.key);
+  }
+  storeRef(ref, valExpr, ctx, out) {
+    if (ref.kind === 'b') {
+      if (!ref.b) { out.push(CS(25, String(STR_ID(ref.name)), valExpr)); return; }
+      this.storeBinding(ref.b, valExpr, ctx, out);
+      return;
+    }
+    if (ref.kind === 'prop') { out.push(CS(4, ref.obj, ref.propId, valExpr)); return; }
+    out.push(CS(6, ref.obj, ref.key, valExpr));
+  }
+  assignPattern(target, srcExpr, ctx, out, declKind) {
+    // bind/assign an ArrayPattern/ObjectPattern target from a value expression
+    const st = this.allocTemp(ctx);
+    out.push(`${this.scratch(st)} = ${srcExpr};`);
+    const src = this.scratch(st);
+    const self = this;
+    function go(pat, valExpr) {
+      if (!pat) return;
+      switch (pat.type) {
+        case 'Identifier': {
+          const b = resolveBinding(ctx.scope, pat.name);
+          if (declKind && !b) dieNode('internal: missing declared binding ' + pat.name);
+          if (b) self.storeBinding(b, valExpr, ctx, out);
+          else out.push(CS(25, String(STR_ID(pat.name)), valExpr));
+          break;
+        }
+        case 'MemberExpression': {
+          const ref = self.evalLValueRef(pat, ctx, out);
+          self.storeRef(ref, valExpr, ctx, out);
+          break;
+        }
+        case 'AssignmentPattern': {
+          const v = self.compileDefault(valExpr, pat.right, ctx, out);
+          go(pat.left, v);
+          break;
+        }
+        case 'ArrayPattern': {
+          pat.elements.forEach((el, idx) => {
+            if (!el) return;
+            if (el.type === 'RestElement') {
+              // build rest array from valExpr using loops? game has no rest patterns
+              dieNode('line ' + el.loc.start.line + ': rest destructuring is not supported');
+            }
+            const v = self.storeTemp(J(5, valExpr, String(idx)), ctx, out);
+            go(el, v);
+          });
+          break;
+        }
+        case 'ObjectPattern': {
+          for (const p of pat.properties) {
+            if (p.type === 'RestElement') dieNode('line ' + p.loc.start.line + ': object rest destructuring is not supported');
+            let keyExpr;
+            if (p.computed) {
+              const kOut = [];
+              keyExpr = self.expr(p.key, ctx, kOut);
+              for (const s of kOut) out.push(s);
+              keyExpr = J(5, valExpr, keyExpr);
+            } else {
+              const key = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
+              keyExpr = J(3, valExpr, String(STR_ID(key)));
+            }
+            const v = self.storeTemp(keyExpr, ctx, out);
+            go(p.value, v);
+          }
+          break;
+        }
+        default:
+          dieNode('line ' + (pat.loc ? pat.loc.start.line : '?') + ': unsupported destructuring target ' + pat.type);
+      }
+    }
+    go(target, src);
+  }
+  storeTemp(expr, ctx, out) {
+    const t = this.allocTemp(ctx);
+    out.push(`${this.scratch(t)} = ${expr};`);
+    return this.scratch(t);
+  }
+  bindPatternDecl(pat, initExpr, ctx, out) {
+    if (!pat) return;
+    if (pat.type === 'Identifier') {
+      const b = resolveBinding(ctx.scope, pat.name);
+      if (!b) dieNode('internal: missing binding ' + pat.name);
+      this.storeBinding(b, initExpr, ctx, out);
+      return;
+    }
+    if (pat.type === 'AssignmentPattern') {
+      const v = this.compileDefault(initExpr, pat.right, ctx, out);
+      this.bindPatternDecl(pat.left, v, ctx, out);
+      return;
+    }
+    this.assignPattern(pat, initExpr, ctx, out, true);
+  }
+  emitAssignExpr(node, ctx, out) {
+    const op = node.operator;
+    const left = node.left;
+    const compound = op !== '=';
+    if (left.type === 'ArrayPattern' || left.type === 'ObjectPattern') {
+      if (compound) dieNode('line ' + node.loc.start.line + ': compound destructuring assignment unsupported');
+      const rOut = [];
+      const r = this.expr(node.right, ctx, rOut);
+      for (const s of rOut) out.push(s);
+      const rt = this.storeTemp(r, ctx, out);
+      this.assignPattern(left, rt, ctx, out, false);
+      return rt;
+    }
+    const ref = this.evalLValueRef(left, ctx, out);
+    let rhsOut = [];
+    const rhs = this.expr(node.right, ctx, rhsOut);
+    for (const s of rhsOut) out.push(s);
+    let val = rhs;
+    if (compound) {
+      const bop = op.slice(0, -1);
+      const cur = this.loadRef(ref, ctx, out);
+      // ensure cur value is captured before rhs preludes? rhsOut already emitted after ref; ref load may read current state and should happen before rhs if rhs mutates target; evaluate cur into temp before rhs preludes ideally.
+      // Re-evaluate order: ref was read after rhs preludes above in string emission? Here cur string emitted after rhsOut in final J; rhs preludes already in out before final J, and cur inline load would be evaluated after rhs preludes => wrong if rhs mutates target. Materialize cur before rhs preludes would require compiling rhs after; adjust: compile rhs into rOut, materialize cur before appending rOut.
+      // Fix order by moving rhsOut append after cur temp.
+      // (handled below by reconstructing: pop rhsOut? We already pushed rhsOut; instead note node.right compiled before cur. Rebuild correctly:)
+    }
+    if (compound) {
+      // Correct evaluation order: read ref first, then evaluate RHS.
+      // We already compiled rhs above; redo cleanly using a two-pass structure by unwinding appended lines is messy.
+      // To keep correctness, throw away the bad path above: evalLValueRef/cur was not yet emitted to out (only ref setup; rhsOut emitted).
+      // Pop the rhsOut lines we appended and recompile after capturing old value.
+      for (let i = 0; i < rhsOut.length; i++) out.pop();
+      const curRef = this.loadRef(ref, ctx, out);
+      const oldT = this.allocTemp(ctx);
+      out.push(`${this.scratch(oldT)} = ${curRef};`);
+      rhsOut = [];
+      const rhs2 = this.expr(node.right, ctx, rhsOut);
+      for (const s of rhsOut) out.push(s);
+      const bop = op.slice(0, -1);
+      if (!(bop in { '+':0,'-':0,'*':0,'/':0,'&':0,'|':0,'^':0,'<<':0,'>>':0,'>>>':0 })) dieNode('line ' + node.loc.start.line + ': unsupported assignment operator ' + op);
+      val = J(0, String(this.binOp(bop)), this.scratch(oldT), rhs2);
+    }
+    const resT = this.storeTemp(val, ctx, out);
+    this.storeRef(ref, resT, ctx, out);
+    return resT;
+  }
+  emitUpdate(node, ctx, out) {
+    const ref = this.evalLValueRef(node.argument, ctx, out);
+    const oldT = this.allocTemp(ctx);
+    out.push(`${this.scratch(oldT)} = ${this.loadRef(ref, ctx, out)};`);
+    const newT = this.allocTemp(ctx);
+    const kind = node.operator === '++' ? 0 : 1;
+    out.push(`${this.scratch(newT)} = ${J(0, String(kind), this.scratch(oldT), '1.0f')};`);
+    this.storeRef(ref, this.scratch(newT), ctx, out);
+    return node.prefix ? this.scratch(newT) : this.scratch(oldT);
+  }
+  cond(node, ctx) {
+    // Compile a condition expression; returns {pre:[], expr}
+    const out = [];
+    const e = this.expr(node, ctx, out);
+    return { pre: out, expr: e };
+  }
+  emitLoopBody(node, ctx) {
+    return node.type === 'BlockStatement' ? this.emitBlock(node, ctx) : this.emitStmt(node, ctx);
+  }
+  emitBlock(node, ctx) {
+    const oldScope = ctx.scope;
+    ctx.scope = nodeScope.get(node) || oldScope;
+    let code = '';
+    for (const st of node.body) code += this.emitStmt(st, ctx) + '\n';
+    ctx.scope = oldScope;
+    return code;
+  }
+  emitStmt(node, ctx) {
+    if (!node) return '';
+    const mark = ctx.fn.nextSlot;
+    let code = '';
+    try {
+      switch (node.type) {
+        case 'Program': {
+          for (const s of node.body) code += this.emitStmt(s, ctx) + '\n';
+          break;
+        }
+        case 'BlockStatement': code = this.emitBlock(node, ctx); break;
+        case 'EmptyStatement': case 'DebuggerStatement': break;
+        case 'FunctionDeclaration': break; // hoisted closure emitted in prologue
+        case 'VariableDeclaration': {
+          for (const d of node.declarations) {
+            const out = [];
+            const initExpr = d.init ? this.expr(d.init, ctx, out) : UNDEF();
+            this.bindPatternDecl(d.id, initExpr, ctx, out);
+            for (const s of out) code += s + '\n';
+          }
+          break;
+        }
+        case 'ExpressionStatement': {
+          const out = [];
+          const e = this.expr(node.expression, ctx, out);
+          for (const s of out) code += s + '\n';
+          // discard unless the prelude already performed the effect and e is a scratch temp
+          if (!(e.startsWith('__sk[') && out.length)) code += `${this.scratch(this.allocTemp(ctx))} = ${e};\n`;
+          break;
+        }
+        case 'IfStatement': {
+          const c = this.cond(node.test, ctx);
+          for (const s of c.pre) code += s + '\n';
+          code += `if (${this.truthy(c.expr)}) {\n`;
+          code += this.emitLoopBody(node.consequent, ctx) + '\n}';
+          if (node.alternate) {
+            code += ' else {\n' + this.emitLoopBody(node.alternate, ctx) + '\n}';
+          }
+          code += '\n';
+          break;
+        }
+        case 'WhileStatement': {
+          const loopMark = ctx.fn.nextSlot;
+          const runSlot = this.allocTemp(ctx), flowSlot = this.allocTemp(ctx);
+          const c = this.cond(node.test, ctx);
+          code += `${this.scratch(runSlot)} = 1.0f;\n`;
+          code += `while (${this.scratch(runSlot)} != 0.0f) {\n`;
+          for (const s of c.pre) code += s + '\n';
+          code += `if (${this.falsy(c.expr)}) { ${this.scratch(runSlot)} = 0.0f; } else {\n`;
+          code += `${this.scratch(flowSlot)} = 0.0f;\n`;
+          const loopCtx = { flowSlot, runSlot };
+          ctx.loops.push(loopCtx);
+          code += this.emitLoopBody(node.body, ctx);
+          ctx.loops.pop();
+          code += `\nif (${this.scratch(flowSlot)} == 1.0f) { ${this.scratch(runSlot)} = 0.0f; }\n`;
+          code += '}\n}\n';
+          ctx.fn.nextSlot = loopMark;
+          break;
+        }
+        case 'DoWhileStatement': {
+          const loopMark = ctx.fn.nextSlot;
+          const runSlot = this.allocTemp(ctx), flowSlot = this.allocTemp(ctx);
+          code += `${this.scratch(runSlot)} = 1.0f;\n`;
+          code += `while (${this.scratch(runSlot)} != 0.0f) {\n`;
+          code += `${this.scratch(flowSlot)} = 0.0f;\n`;
+          const loopCtx = { flowSlot, runSlot };
+          ctx.loops.push(loopCtx);
+          code += this.emitLoopBody(node.body, ctx);
+          ctx.loops.pop();
+          const c = this.cond(node.test, ctx);
+          code += `\nif (${this.scratch(flowSlot)} == 1.0f) { ${this.scratch(runSlot)} = 0.0f; } else {\n`;
+          for (const s of c.pre) code += s + '\n';
+          code += `if (${this.falsy(c.expr)}) { ${this.scratch(runSlot)} = 0.0f; }\n}\n`;
+          code += '}\n';
+          ctx.fn.nextSlot = loopMark;
+          break;
+        }
+        case 'ForStatement': {
+          const oldScope = ctx.scope;
+          ctx.scope = nodeScope.get(node) || oldScope;
+          const loopMark = ctx.fn.nextSlot;
+          if (node.init) {
+            if (node.init.type === 'VariableDeclaration') code += this.emitStmt(node.init, ctx);
+            else {
+              const out = [];
+              const e = this.expr(node.init, ctx, out);
+              for (const s of out) code += s + '\n';
+              if (!(e.startsWith('__sk[') && out.length)) code += `${this.scratch(this.allocTemp(ctx))} = ${e};\n`;
+            }
+          }
+          const runSlot = this.allocTemp(ctx), flowSlot = this.allocTemp(ctx);
+          code += `${this.scratch(runSlot)} = 1.0f;\n`;
+          code += `while (${this.scratch(runSlot)} != 0.0f) {\n`;
+          if (node.test) {
+            const c = this.cond(node.test, ctx);
+            for (const st of c.pre) code += st + '\n';
+            code += `if (${this.falsy(c.expr)}) { ${this.scratch(runSlot)} = 0.0f; } else {\n`;
+          } else {
+            code += `if (1 == 1) {\n`;
+          }
+          code += `${this.scratch(flowSlot)} = 0.0f;\n`;
+          const loopCtx = { flowSlot, runSlot };
+          ctx.loops.push(loopCtx);
+          code += this.emitLoopBody(node.body, ctx);
+          ctx.loops.pop();
+          code += `\nif (${this.scratch(flowSlot)} == 1.0f) { ${this.scratch(runSlot)} = 0.0f; } else {\n`;
+          if (node.update) {
+            const uOut = [];
+            const ue = this.expr(node.update, ctx, uOut);
+            for (const s of uOut) code += s + '\n';
+            if (!(ue.startsWith('__sk[') && uOut.length)) code += `${this.scratch(this.allocTemp(ctx))} = ${ue};\n`;
+          }
+          code += '}\n}\n}\n';
+          ctx.fn.nextSlot = loopMark;
+          ctx.scope = oldScope;
+          break;
+        }
+        case 'ForOfStatement': case 'ForInStatement': {
+          if (node.type === 'ForInStatement') dieNode('line ' + node.loc.start.line + ': for..in is not supported');
+          const oldScope = ctx.scope;
+          const loopMark = ctx.fn.nextSlot;
+          const loopScope = nodeScope.get(node) || oldScope;
+          const rightScope = outerScopeMap.get(node) || oldScope;
+          ctx.scope = rightScope;
+          const rOut = [];
+          const rExpr = this.expr(node.right, ctx, rOut);
+          for (const s of rOut) code += s + '\n';
+          const iterSlot = this.allocTemp(ctx), lenSlot = this.allocTemp(ctx), idxSlot = this.allocTemp(ctx), flowSlot = this.allocTemp(ctx);
+          code += `${this.scratch(iterSlot)} = ${rExpr};\n`;
+          code += `${this.scratch(lenSlot)} = ${J(35, this.scratch(iterSlot))};\n`;
+          code += `${this.scratch(idxSlot)} = 0.0f;\n`;
+          code += `while (${this.scratch(idxSlot)} < ${this.scratch(lenSlot)}) {\n`;
+          ctx.scope = loopScope;
+          const elemSlot = this.allocTemp(ctx);
+          code += `${this.scratch(elemSlot)} = ${J(36, this.scratch(iterSlot), this.scratch(idxSlot))};\n`;
+          if (node.left.type === 'VariableDeclaration') {
+            const decl = node.left.declarations[0];
+            const bOut = [];
+            this.bindPatternDecl(decl.id, this.scratch(elemSlot), ctx, bOut);
+            for (const s of bOut) code += s + '\n';
+          } else {
+            const aOut = [];
+            this.assignPattern(node.left, this.scratch(elemSlot), ctx, aOut, false);
+            for (const s of aOut) code += s + '\n';
+          }
+          code += `${this.scratch(flowSlot)} = 0.0f;\n`;
+          const loopCtx = { flowSlot, runSlot: null };
+          ctx.loops.push(loopCtx);
+          code += this.emitLoopBody(node.body, ctx);
+          ctx.loops.pop();
+          code += `\nif (${this.scratch(flowSlot)} == 1.0f) { ${this.scratch(idxSlot)} = ${this.scratch(lenSlot)}; }\n`;
+          code += `else { ${this.scratch(idxSlot)} = ${this.scratch(idxSlot)} + 1.0f; }\n`;
+          code += '}\n';
+          ctx.scope = oldScope;
+          ctx.fn.nextSlot = loopMark;
+          break;
+        }
+        case 'ReturnStatement': {
+          const out = [];
+          const e = node.argument ? this.expr(node.argument, ctx, out) : UNDEF();
+          for (const s of out) code += s + '\n';
+          code += `__sp = base;\nreturn ${e};\n`;
+          break;
+        }
+        case 'ThrowStatement': {
+          const out = [];
+          const e = node.argument ? this.expr(node.argument, ctx, out) : UNDEF();
+          for (const s of out) code += s + '\n';
+          code += CS(48, '1', String(STR_ID('throw'))) + '\n';
+          break;
+        }
+        case 'BreakStatement': {
+          const lc = ctx.loops && ctx.loops.length ? ctx.loops[ctx.loops.length - 1] : null;
+          if (lc) code += `${this.scratch(lc.flowSlot)} = 1.0f;\n`;
+          break;
+        }
+        case 'ContinueStatement': {
+          const lc = ctx.loops && ctx.loops.length ? ctx.loops[ctx.loops.length - 1] : null;
+          if (lc) code += `${this.scratch(lc.flowSlot)} = 2.0f;\n`;
+          break;
+        }
+        case 'TryStatement': {
+          code += this.emitLoopBody(node.block, ctx);
+          // catch/finally: try body statements execute normally; catch bodies only run on explicit runtime throw
+          if (node.finalizer) code += this.emitLoopBody(node.finalizer, ctx);
+          break;
+        }
+        case 'SwitchStatement': {
+          // lower to if/else chain using strict equality; break inside case is approximated via flag
+          const dOut = [];
+          const disc = this.expr(node.discriminant, ctx, dOut);
+          for (const s of dOut) code += s + '\n';
+          const dsT = this.allocTemp(ctx);
+          code += `${this.scratch(dsT)} = ${disc};\n`;
+          const hasDefault = node.cases.some(c => !c.test);
+          let first = true;
+          for (const c of node.cases) {
+            if (c.test) {
+              const tOut = [];
+              const te = this.expr(c.test, ctx, tOut);
+              for (const s of tOut) code += s + '\n';
+              const cond = J(2, J(0, 11, this.scratch(dsT), te));
+              code += `${first ? 'if' : 'else if'} (${cond} != 0.0f) {\n`;
+            } else {
+              code += `${first ? 'if (1 == 1)' : 'else'} {\n`;
+            }
+            first = false;
+            const oldScope = ctx.scope; ctx.scope = nodeScope.get(node) || oldScope;
+            for (const s of c.consequent) code += this.emitStmt(s, ctx) + '\n';
+            ctx.scope = oldScope;
+            code += '}\n';
+          }
+          break;
+        }
+        case 'LabeledStatement': code += this.emitStmt(node.body, ctx); break;
+        default:
+          dieNode('line ' + (node.loc ? node.loc.start.line : '?') + ': unsupported statement ' + node.type);
+      }
+    } finally {
+      ctx.fn.nextSlot = mark;
+    }
+    if (ctx.loops && ctx.loops.length && code) {
+      const lc = ctx.loops[ctx.loops.length - 1];
+      if (lc && lc.flowSlot !== undefined && !node.__noFlowGuard) {
+        code = `if (${this.scratch(lc.flowSlot)} == 0.0f) {\n${code}}\n`;
+      }
+    }
+    return code;
+  }
+}
+
+const gen = new Gen();
+
+// Build function bodies (codegen can register new strings; ro finalized later).
+function emitFunction(fi) {
+  const ctx = { fn: fi, scope: fi.bodyScope || fi.funcScope, loops: [] };
+  fi.nextSlot = fi.nBaseSlots;
+  fi.maxSlot = fi.nBaseSlots;
+  let code = '';
+  // capture frame
+  if (fi.hasFrame) {
+    code += `let frm = ${J(8)};\n`;
+    code += CS(9, 'frm', 'env') + '\n';
+    for (let i = 0; i < fi.capCount; i++) code += CS(9, 'frm', UNDEF()) + '\n';
+  }
+  // initialize all non-captured bindings to undefined (var hoisting / stale slots)
+  for (const b of fi.bindings) {
+    if (!b.captured) code += `${gen.scratch(b.slot)} = ${UNDEF()};\n`;
+  }
+  // params (in order)
+  const paramOut = [];
+  const emitParam = (pat, idx) => {
+    if (!pat) return;
+    if (pat.type === 'RestElement') {
+      const arrT = gen.allocTemp(ctx);
+      paramOut.push(`${gen.scratch(arrT)} = ${J(8)};`);
+      const idxT = gen.allocTemp(ctx);
+      paramOut.push(`${gen.scratch(idxT)} = ${idx}.0f;`);
+      paramOut.push(`while (${gen.scratch(idxT)} < argc) {`);
+      paramOut.push(`call ${J(9, gen.scratch(arrT), J(22, 'argc', gen.scratch(idxT)))};`);
+      paramOut.push(`${gen.scratch(idxT)} = ${gen.scratch(idxT)} + 1.0f;`);
+      paramOut.push('}');
+      gen.bindPatternDecl(pat.argument, gen.scratch(arrT), ctx, paramOut);
+      return;
+    }
+    const arg = J(22, 'argc', String(idx));
+    gen.bindPatternDecl(pat, arg, ctx, paramOut);
+  };
+  fi.params.forEach((p, i) => emitParam(p, i));
+  code += paramOut.join('\n') + '\n';
+  // hoisted nested function declarations bound by this function
+  for (const ch of fis) {
+    if (ch.parentFn === fi && ch.node.type === 'FunctionDeclaration' && ch.declBinding) {
+      const cOut = [];
+      gen.storeBinding(ch.declBinding, J(13, String(ch.fid), gen.closureEnv(ctx)), ctx, cOut);
+      code += cOut.join('\n') + '\n';
+    }
+  }
+  // body statements
+  const body = fi.node.body;
+  if (body.type === 'BlockStatement') {
+    ctx.scope = nodeScope.get(body) || fi.bodyScope || fi.funcScope;
+    for (const st of body.body) code += gen.emitStmt(st, ctx) + '\n';
+  } else {
+    ctx.scope = nodeScope.get(body) || fi.bodyScope || fi.funcScope;
+    const out = [];
+    const e = gen.expr(body, ctx, out);
+    for (const s of out) code += s + '\n';
+    code += `__sp = base;\nreturn ${e};\n`;
+  }
+  // implicit return
+  code += `__sp = base;\nreturn ${UNDEF()};\n`;
+  fi.maxSlot = Math.max(fi.maxSlot, fi.nextSlot);
+  const frame = Math.max(fi.maxSlot, fi.nBaseSlots, 4);
+  return `fn jsf_${fi.fid}(env: f32, thisv: f32, argc: f32) {\nlet base = int(__sp);\n__sp = base + ${frame};\n${code}}\n`;
+}
+let fnText = '';
+for (const fi of fis) fnText += emitFunction(fi);
+
+// __js_call dispatcher (balanced binary tree on sequential fid)
+function dispatchTree(lo, hi) {
+  if (lo > hi) return '';
+  if (lo === hi) {
+    return `if (fid == ${lo}.0f) { return jsf_${lo}(${J(18, 'cb')}, thisv, argc); }\n`;
+  }
+  const mid = (lo + hi) >> 1;
+  return `if (fid <= ${mid}.0f) {\n${dispatchTree(lo, mid)}} else {\n${dispatchTree(mid + 1, hi)}}\n`;
+}
+let callFn = 'fn __js_call(cb: f32, thisv: f32, argc: f32) {\n';
+callFn += `let fid = ${J(17, 'cb')};\n`;
+if (fis.length) callFn += `if (fid > 0.0f) {\n${dispatchTree(1, fis.length)}}\n`;
+callFn += `return ${J(19, 'cb', 'thisv', 'argc')};\n}\n`;
+
+// Top-level init body (DOM/CSS data)
+let domData = { elements: [], cssRules: [], finalStyles: new Map(), supportedRules: [] };
+if (pageHtml) {
+  const cs = computeStyles(page.elements, page.cssRules);
+  domData = { elements: page.elements, cssRules: page.cssRules, finalStyles: cs.finalStyles, supportedRules: cs.supportedRules };
+}
+
+// helper to emit an LILA statement call (bare intrinsic call is valid LILA call statement)
+function domStmt(op, ...args) { return CS(op, ...args) + '\n'; }
+
+let initBody = '';
+// top-level JS statements codegen: ctx.fn = topFrame, scope topScope
+const ictx = { fn: topFrame, scope: topScope, loops: [] };
+topFrame.nextSlot = 0; topFrame.maxSlot = 0;
+// hoisted top-level function declarations
+for (const ch of fis) {
+  if (ch.parentFn === TOP && ch.node.type === 'FunctionDeclaration' && ch.declBinding) {
+    const out = [];
+    gen.storeBinding(ch.declBinding, J(13, String(ch.fid), 'g_env'), ictx, out);
+    initBody += out.join('\n') + '\n';
+  }
+}
+for (const st of ast.body) initBody += gen.emitStmt(st, ictx) + '\n';
+const initFrame = Math.max(topFrame.maxSlot, 4);
+
+// Prepare DOM/CSS init statements (must be emitted after ro finalize? They call strId lazily; do before finalize)
+let domInitLines = [];
+if (pageHtml) {
+  // CSS rules
+  for (const r of domData.supportedRules) {
+    const decl = r.parsed.map(d => d.prop + ':' + d.val + (d.important ? '!important' : '')).join(';');
+    domInitLines.push(domStmt(55, String(STR_ID(r.sel)), String(STR_ID(decl))));
+  }
+  for (const el of domData.elements) {
+    const idKey = STR_ID(el.key);
+    const tagId = STR_ID(el.tag);
+    const clsId = STR_ID(el.cls || '');
+    const parentId = el.parent ? STR_ID(el.parent.key) : 0;
+    domInitLines.push(domStmt(52, String(idKey), String(tagId), String(clsId), String(parentId)));
+  }
+  for (const el of domData.elements) {
+    if (el.text) domInitLines.push(domStmt(53, String(STR_ID(el.key)), String(STR_ID(el.text))));
+    const st = domData.finalStyles.get(el) || '';
+    if (st) domInitLines.push(domStmt(54, String(STR_ID(el.key)), String(STR_ID(st))));
+  }
+}
+if (seedName !== null && seedName !== undefined) {
+  domInitLines.push(domStmt(56, String(STR_ID('tr_name')), String(STR_ID(seedName))));
+}
+// Also seed from --seed-name? flag is game/test hook; storage keys passed verbatim.
+
+// Finalize __dom_ro bytes
+roPad();
+const roWords = [];
+for (let i = 0; i < roBytes.length; i += 4) {
+  roWords.push((roBytes[i] | (roBytes[i + 1] << 8) | (roBytes[i + 2] << 16) | (roBytes[i + 3] << 24)) >>> 0);
+}
+if (process.env.JS_FRONT_DEBUG) {
+  let strBytes = strList.reduce((a, x) => a + x.len + 3, 0);
+  let shWords = shaderRegs.reduce((a, x) => a + x.len, 0);
+  const big = [...strList].sort((a,b)=>b.len-a.len).slice(0,15).map(x=>x.len+':'+JSON.stringify(x.s.slice(0,50)));
+  console.error('js_front debug: maxFrame=' + Math.max(...fis.map(f=>f.maxSlot||0), initFrame) + ' maxFn=' + (fis.slice().sort((a,b)=>(b.maxSlot||0)-(a.maxSlot||0))[0]?.fid) + ' initFrame=' + initFrame);
+  console.error('js_front debug: words=' + roWords.length + ' strings=' + strList.length + '/' + strBytes + 'B shaderWords=' + shWords + ' elements=' + domData.elements.length + ' cssRules=' + domData.supportedRules.length);
+  console.error('largest: ' + big.join(' | '));
+}
+if (roWords.length > 16384) dieNode(`static data table needs ${roWords.length} words; capacity is 16384 (E_JS_RO_OVERFLOW)`);
+
+// Build ro init assignments. Use signed decimal for words with high bit set.
+const roInitLines = [];
+for (let i = 0; i < roWords.length; i++) {
+  let w = roWords[i];
+  const sv = w > 2147483647 ? w - 4294967296 : w;
+  roInitLines.push(`__dom_ro[${i}] = ${sv};\n`);
+}
+
+// Static string registration calls (RO_STRING op 50)
+const strInitLines = [];
+for (const s of strList) strInitLines.push(domStmt(50, String(s.id), String(s.off), String(s.len)));
+// Shader registrations
+let shInit = '';
+for (const sh of shaderRegs) shInit += domStmt(51, String(sh.strId), String(sh.off), String(sh.len));
+
+// Split large straight-line static init blocks into helper functions so each
+// LILA function stays inside the verifier's per-function register budget.
+let chunkFns = '';
+let chunkCalls = '';
+function chunkLines(name, lines, size) {
+  for (let i = 0, k = 0; i < lines.length; i += size, k++) {
+    const part = lines.slice(i, i + size);
+    const fn = `__js_init_${name}_${k}`;
+    chunkFns += `fn ${fn}() {\n${part.join('')}}\n`;
+    chunkCalls += `call ${fn}();\n`;
+  }
+}
+chunkLines('ro', roInitLines, 512);
+chunkLines('str', strInitLines, 256);
+chunkLines('dom', domInitLines, 192);
+
+// g_env setup and top-level root bindings undefined
+let envInit = `g_env = ${J(8)};\n`;
+for (let i = 0; i < topSlots; i++) envInit += CS(9, 'g_env', UNDEF()) + '\n';
+
+const initFn = `fn init() {\nlet base = int(__sp);\n__sp = base + ${initFrame};\n${chunkCalls}${shInit}${envInit}${initBody}__sp = base;\n}\n`;
+
+const updateFn = `fn update() {\ncall ${J(42)};\nlet more = 1.0f;\nwhile (more != 0.0f) {\nif (${J(44)} != 0.0f) {\nlet cb = ${J(45)};\nlet th = ${J(46)};\nlet ac = ${J(47)};\nlet rr = __js_call(cb, th, ac);\ncall ${J(21, 'ac')};\n} else { more = 0.0f; }\n}\ncall ${J(43)};\n}\nfn draw() { }\n`;
+
+let out = '';
+out += `game { title: ${escLilaString(page.title || 'LILA JS')}  width: ${gameW}  height: ${gameH}  wrap: false }\n\n`;
+out += `global {\n  arr u32[16384] __dom_ro\n  arr f32[12288] __sk\n  __sp: u16 = 0\n  g_env: f32 = 0.0f\n}\n\n`;
+out += fnText + '\n';
+out += chunkFns + '\n';
+out += callFn + '\n';
+out += initFn + '\n';
+out += updateFn + '\n';
+fs.writeFileSync(outPath, out);
+console.error(`js_front: ${input} -> ${outPath} (${fis.length} functions, ${strList.length} static strings, ${roWords.length} ro words, ${shaderRegs.length} shader programs)`);

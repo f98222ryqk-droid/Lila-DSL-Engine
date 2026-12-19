@@ -79,6 +79,11 @@ pub fn init(blob: []const u8) i32 {
     texatlas.reset();
     texraster.reset();
     strings.reset();
+    // Slice 6: the browser-JS WebGL helper's module-side GPU objects (shaders,
+    // programs, buffers, caps) live OUTSIDE c.mem. A fresh cartridge starts
+    // with an empty GL context, exactly like a fresh page load.
+    @import("dom_gl.zig").reset();
+    @import("dom_js.zig").resetSession();
     const rc = loader.load(blob);
     if (rc != c.ERR_OK) return rc;
     // v26.5: stamp the pairing hash + retire a stale AOT table. Same-image

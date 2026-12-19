@@ -28,9 +28,16 @@ export const SAMPLES = [
   { n: [F(0.5), F(0.75), F(0.25)], p: [F(0.5), F(0.75), F(-0.25)] },
   { n: [F(-0.25), F(0.5), F(0.75)], p: [F(-0.125), F(0.5), F(0.25)] },
 ];
+const TURBO_D = [1.0, 5.0, 10.0, 20.0, 40.0, 60.0, 80.0, 120.0].map(F);
 const UNIFORMS = {
   uColor: [F(0.5), F(0.75), F(0.25)],
   uGain: F(0.5),
+};
+const TURBO_UNIFORMS = {
+  uColor: [F(0.8), F(0.35), F(0.25)],
+  uLight: [F(0.42), F(0.8), F(0.5)],
+  uFogC: [F(0.62), F(0.85), F(0.96)],
+  uFog: [F(20.0), F(120.0)],
 };
 
 function tokenize(s) {
@@ -185,8 +192,9 @@ function evalE(e, env, ctx) {
     case "member": {
       const base = evalE(e.a, env, ctx);
       if (base && base.uniformHolder) {
-        if (!(e.name in UNIFORMS)) throw new Error(`unknown uniform '${e.name}'`);
-        const u = UNIFORMS[e.name];
+        const table = ctx.turbo ? TURBO_UNIFORMS : UNIFORMS;
+        if (!(e.name in table)) throw new Error(`unknown uniform '${e.name}'`);
+        const u = table[e.name];
         return isVec(u) ? u.slice() : u;
       }
       if (!isVec(base)) throw new Error(`swizzle on scalar .${e.name}`);
@@ -261,6 +269,7 @@ function evalE(e, env, ctx) {
 }
 
 const src = fs.readFileSync(wgslPath, "utf8");
+const turbo = /\bvD\b|u\.uFog\b/.test(src);
 const lines = src.split(/\r?\n/);
 const fnLine = lines.find((l) => l.includes("@fragment fn fs_main("));
 if (!fnLine) { console.error("no @fragment fn fs_main in " + wgslPath); process.exit(2); }
@@ -293,7 +302,7 @@ function packRG10(r, g, b) {
 for (let si = 0; si < 8; si++) {
   const env = {};
   env[params[0]] = SAMPLES[si].n.slice();
-  env[params[1]] = SAMPLES[si].p.slice();
+  env[params[1]] = turbo ? TURBO_D[si] : SAMPLES[si].p.slice();
   let ret = null;
   for (const l of bodyLines) {
     if (l.startsWith("let ")) {
@@ -304,11 +313,11 @@ for (let si = 0; si < 8; si++) {
       const name = lhs.split(":")[0].trim();
       const exprSrc = rest.slice(eq + 1).trim().replace(/;$/, "");
       const ast = new P(tokenize(exprSrc)).parse();
-      env[name] = evalE(ast, env, {});
+      env[name] = evalE(ast, env, { turbo });
     } else if (l.startsWith("return ")) {
       const exprSrc = l.slice(7).trim().replace(/;$/, "");
       const ast = new P(tokenize(exprSrc)).parse();
-      ret = evalE(ast, env, {});
+      ret = evalE(ast, env, { turbo });
     }
   }
   if (!Array.isArray(ret) || ret.length !== 4) throw new Error("fs_main did not return vec4");

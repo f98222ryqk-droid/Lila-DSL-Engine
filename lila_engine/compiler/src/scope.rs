@@ -118,6 +118,7 @@ const BUILTIN_CALLS: &[&str] = &[
     "dom_input_begin_frame", "dom_input_key_down", "dom_input_key_pressed",
     "dom_input_touch_active", "dom_input_touch_phase", "dom_input_touch_x",
     "dom_input_touch_y", "dom_input_request_animation_frame", "dom_input_now_ms",
+    "dom_js",
 ];
 
 /// Engine-readable register names — a member with one of these names would

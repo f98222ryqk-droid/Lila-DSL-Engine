@@ -413,6 +413,7 @@ pub fn main(init: std.process.Init) !void {
     var sram_path: ?[]const u8 = null; // v7: persistence file (opt-in keeps traces deterministic)
     var rewind_n: u32 = 0;
     var record_path: ?[]const u8 = null;
+    var hashes_path: ?[]const u8 = null;
     var replay_path: ?[]const u8 = null;
     var patch_path: ?[]const u8 = null;
     // --movie <path>: replay one input mask per frame from a human-readable
@@ -475,6 +476,10 @@ pub fn main(init: std.process.Init) !void {
     // fill, the filmic ACES + Bayer dither): the game's own drawq plane
     // -> the bridge's tiles -> present.frame -> P6. THE SCREENSHOT.
     var ppm_path: ?[]const u8 = null;
+    var js_ppm_path: ?[]const u8 = null;
+    var js_ppm_at: u32 = 150;
+    var js_ppm_sample_list: [32]u32 = undefined;
+    var js_ppm_sample_n: usize = 0;
     // B1/B2 textured-mesh gate knobs: --tex-ppm FILE renders the last captured
     // frame through the texture rasterizer; --tex-flat disables sampling;
     // --tex-bench times 5 renders; the corrupt switches are teeth.
@@ -654,6 +659,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--record") and i + 1 < args.len) {
             i += 1;
             record_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--hashes-out") and i + 1 < args.len) {
+            i += 1;
+            hashes_path = args[i];
         } else if (std.mem.eql(u8, args[i], "--replay") and i + 1 < args.len) {
             i += 1;
             replay_path = args[i];
@@ -878,6 +886,21 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--ppm") and i + 1 < args.len) {
             i += 1;
             ppm_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--js-ppm") and i + 1 < args.len) {
+            i += 1;
+            js_ppm_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--js-ppm-frame") and i + 1 < args.len) {
+            i += 1;
+            js_ppm_at = std.fmt.parseInt(u32, args[i], 10) catch 150;
+        } else if (std.mem.eql(u8, args[i], "--js-ppm-samples") and i + 1 < args.len) {
+            i += 1;
+            var it = std.mem.splitScalar(u8, args[i], ',');
+            while (it.next()) |tok| {
+                if (js_ppm_sample_n >= js_ppm_sample_list.len) break;
+                const v = std.fmt.parseInt(u32, std.mem.trim(u8, tok, " "), 10) catch continue;
+                js_ppm_sample_list[js_ppm_sample_n] = v;
+                js_ppm_sample_n += 1;
+            }
         } else if (std.mem.eql(u8, args[i], "--tex-ppm") and i + 1 < args.len) {
             i += 1;
             tex_ppm_path = args[i];
@@ -1670,9 +1693,12 @@ pub fn main(init: std.process.Init) !void {
     try wav.appendSlice(arena, &hdr);
 
     // time-travel staging: per-frame hashes (record/rewind) + snapshot ring
-    const want_hashes = rewind_n > 0 or record_path != null;
+    const want_hashes = rewind_n > 0 or record_path != null or hashes_path != null;
     var main_hashes: std.ArrayList(u64) = .empty;
     defer main_hashes.deinit(arena);
+    var abi_hashes: std.ArrayList(u64) = .empty;
+    defer abi_hashes.deinit(arena);
+    if (hashes_path != null) try abi_hashes.ensureTotalCapacity(arena, frames);
     var main_inputs: std.ArrayList(u32) = .empty;
     defer main_inputs.deinit(arena);
     if (want_hashes) try main_hashes.ensureTotalCapacity(arena, frames);
@@ -1970,6 +1996,34 @@ pub fn main(init: std.process.Init) !void {
         c.wr32(c.ADDR_INPUT, input_word);
         const frame_t0: u64 = if (timings_flag) engine.nowNs() else 0;
         engine.frame();
+        if (js_ppm_path) |jp| {
+            const single = frame == js_ppm_at;
+            var sample = false;
+            for (js_ppm_sample_list[0..js_ppm_sample_n]) |sf| {
+                if (sf == frame) sample = true;
+            }
+            if (single or sample) {
+                const js = @import("dom_js.zig");
+                if (js.isActive()) {
+                    const jw = js.frameWidth();
+                    const jh = js.frameHeight();
+                    const src = js.frameRGB();
+                    const phdr = std.fmt.allocPrint(arena, "P6\n{d} {d}\n255\n", .{ jw, jh }) catch return error.OutOfMemory;
+                    const whole = arena.alloc(u8, phdr.len + src.len) catch return error.OutOfMemory;
+                    @memcpy(whole[0..phdr.len], phdr);
+                    @memcpy(whole[phdr.len..], src);
+                    if (single) {
+                        try dir.writeFile(io, .{ .sub_path = jp, .data = whole });
+                        std.debug.print("js-ppm frame={d} {d}x{d} -> {s} ({d}B)\n", .{ frame, jw, jh, jp, whole.len });
+                    }
+                    if (sample) {
+                        const sp = std.fmt.allocPrint(arena, "{s}.f{d:0>4}", .{ jp, frame }) catch return error.OutOfMemory;
+                        try dir.writeFile(io, .{ .sub_path = sp, .data = whole });
+                        std.debug.print("js-ppm sample frame={d} {d}x{d} -> {s} ({d}B)\n", .{ frame, jw, jh, sp, whole.len });
+                    }
+                }
+            }
+        }
         const frame_dt: u64 = if (timings_flag) engine.nowNs() -| frame_t0 else 0;
         var live_dead = false;
         if (live_out) |*lv| {
@@ -2033,6 +2087,7 @@ pub fn main(init: std.process.Init) !void {
         if (want_hashes) {
             try main_hashes.append(arena, tt.stateHash(frame));
             try main_inputs.append(arena, c.rd32(c.ADDR_INPUT));
+            if (hashes_path != null) try abi_hashes.append(arena, tt.stateHash(c.rd32(c.ADDR_FRAME)));
         }
         if (ppm_dir) |pdd| {
             if (domStateArray()) |dsid| {
@@ -2478,7 +2533,18 @@ pub fn main(init: std.process.Init) !void {
         });
     }
     if (ppm_path) |pp| {
-        if (domStateArray()) |dsid| {
+        if (@import("dom_js.zig").isActive()) {
+            const js = @import("dom_js.zig");
+            const jw = js.frameWidth();
+            const jh = js.frameHeight();
+            const src = js.frameRGB();
+            const phdr = std.fmt.allocPrint(arena, "P6\n{d} {d}\n255\n", .{ jw, jh }) catch return error.OutOfMemory;
+            const whole = arena.alloc(u8, phdr.len + src.len) catch return error.OutOfMemory;
+            @memcpy(whole[0..phdr.len], phdr);
+            @memcpy(whole[phdr.len..], src);
+            try dir.writeFile(io, .{ .sub_path = pp, .data = whole });
+            std.debug.print("js frame {d}x{d} -> {s} ({d}B)\n", .{ jw, jh, pp, whole.len });
+        } else if (domStateArray()) |dsid| {
             const whole = domFramePpm(arena, dsid) catch |e| return e;
             try dir.writeFile(io, .{ .sub_path = pp, .data = whole });
             std.debug.print("presented 64x48 dom frame -> {s} ({d}B)\n", .{ pp, whole.len });
@@ -2864,6 +2930,12 @@ pub fn main(init: std.process.Init) !void {
         });
     }
 
+    {
+        const js = @import("dom_js.zig");
+        if (js.isActive()) {
+            std.debug.print("js: error={d} heap_bytes={d} frames_presented={d} gl_calls={d} tris={d} polys={d} pix={d}\n", .{ js.errorCode(), js.heapUsed(), js.presentCalls(), js.glDrawCalls(), js.glDbgTris(), js.glDbgPolys(), js.glDbgPix() });
+        }
+    }
     // WAV out
     try dir.writeFile(io, .{ .sub_path = "game.wav", .data = wav.items });
     std.debug.print("wrote game.wav ({d} samples)\n", .{n_sim * SAMPLES_PER_FRAME});
@@ -3049,6 +3121,16 @@ pub fn main(init: std.process.Init) !void {
     // every byte here costs ZERO hash/snapshot/rollback per frame.
     if (asset.n_bytes > 0) {
         std.debug.print("asset plane: {d}KB embedded / {d}MB capacity (never hashed, never snapshotted, never rolled back — reads: asset(i))\n", .{ asset.n_bytes / 1024, asset.PLANE_SIZE / (1024 * 1024) });
+    }
+
+    if (hashes_path) |hp| {
+        var hb: std.ArrayList(u8) = .empty;
+        defer hb.deinit(arena);
+        for (abi_hashes.items) |h| {
+            const line = std.fmt.allocPrint(arena, "{x:0>16}\n", .{h}) catch return error.OutOfMemory;
+            try hb.appendSlice(arena, line);
+        }
+        try dir.writeFile(io, .{ .sub_path = hp, .data = hb.items });
     }
 
     // ---------------- movie record ------------------------------------------

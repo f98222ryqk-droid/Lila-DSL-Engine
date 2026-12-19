@@ -185,7 +185,12 @@ pub fn settlePages() void {
             ph.update(c.mem[start..][0..pageBytes(p, used)]);
             c.page_hash[p] = ph.final();
         }
-        @memset(&c.page_dirty, 0);
+        // Clear only the pages just hashed. Pages above the active heap may
+        // become active later (dynamic SimArena growth); keeping them dirty
+        // guarantees they are hashed on first use instead of inheriting a
+        // stale page_hash from an earlier session.
+        var q: u32 = 0;
+        while (q < pages) : (q += 1) c.page_dirty[q] = 0;
         @memset(&c.l1_dirty, 1);
     } else {
         p = 0;

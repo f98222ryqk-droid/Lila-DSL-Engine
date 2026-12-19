@@ -64,8 +64,8 @@ pub const SSA_FORMAT_NAME: &str = "LILA-SSA";
 pub const MAX_ENTITIES: u32 = 4096;
 pub const MAX_TFS: u32 = 4096;
 pub const MAX_FNS: u32 = 1024;
-pub const MAX_BLOCKS_PER_FN: u32 = 1024;
-pub const MAX_REGS_PER_FN: u32 = 8192;
+pub const MAX_BLOCKS_PER_FN: u32 = 16384;
+pub const MAX_REGS_PER_FN: u32 = 65536;
 pub const MAX_REG_INDEX: u32 = 65535;
 pub const MAX_DRAWQ_SLOTS: u32 = 16;
 
@@ -2117,6 +2117,7 @@ fn dom_sig(name: &str) -> Option<(usize, &'static [usize], u8)> {
         "dom_input_touch_y" => (0, &[], 2),
         "dom_input_request_animation_frame" => (0, &[], 1),
         "dom_input_now_ms" => (0, &[], 2),
+        "dom_js" => (6, &[], 2),
         _ => return None,
     })
 }
@@ -2653,7 +2654,7 @@ impl<'a> Lower<'a> {
         let (arity, arrs, rk) = dom_sig(name).ok_or_else(|| format!("LILA-SSA lower: unknown DOM op '{}'", name))?;
         if args.len() != arity { return Err(format!("LILA-SSA lower: {} takes {} args", name, arity)); }
         let aux = name.starts_with("dom_canvas_") || name.starts_with("dom_audio_") || name.starts_with("dom_input_");
-        let state_name = if aux { "__dom_aux" } else { "__dom_state" };
+        let state_name = if name == "dom_js" { "__dom_ro" } else if aux { "__dom_aux" } else { "__dom_state" };
         let state_id = *self.sym.garrs.get(state_name).map(|x| &x.0)
             .ok_or_else(|| format!("LILA-SSA lower: hidden {} array missing", state_name))?;
         let mut extra: u32 = if aux { 0 } else { *self.sym.garrs.get("__dom_prog").map(|x| &x.0).unwrap_or(&0) };

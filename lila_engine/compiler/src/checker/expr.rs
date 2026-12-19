@@ -467,6 +467,7 @@ fn dom_call_sig(name: &str) -> Option<(usize, &'static [usize], VT)> {
         "dom_input_touch_y" => (0, &[], flt),
         "dom_input_request_animation_frame" => (0, &[], int),
         "dom_input_now_ms" => (0, &[], flt),
+        "dom_js" => (6, &[], flt),
         _ => return None,
     })
 }

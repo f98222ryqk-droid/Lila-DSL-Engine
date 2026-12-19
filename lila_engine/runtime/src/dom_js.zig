@@ -1,0 +1,3869 @@
+//! Slice 6 — liblila_dom browser-JS runtime helper (DOM_OP selector 65).
+//! General opaque-value JS runtime: heap arena in the hashed pool plane,
+//! DOM/CSS overlay, deterministic browser shims, WebGL delegated to dom_gl.
+const std = @import("std");
+const c = @import("core.zig");
+const ff = @import("ffast.zig");
+const gl = @import("dom_gl.zig");
+const font = @import("font5x7.zig");
+const layout = @import("layout.zig");
+
+pub const BASE: u32 = c.ADDR_POOLPLANE;
+pub const CELLS: u32 = c.POOLPLANE_BYTES / 4;
+const MAGIC: u32 = 0x4A534236; // "JS6"
+const HEAP_START: u32 = 8192;
+const MAX_STRS: u32 = 4096;
+const ARGC_BASE: u32 = 96;
+const MAX_ARGC: u32 = 64;
+const STRTAB: u32 = 160;
+const MAX_SHC: u32 = 16;
+const SHREG: u32 = STRTAB + MAX_STRS;
+const MAX_CSS: u32 = 256;
+const CSSREG: u32 = SHREG + MAX_SHC * 3;
+const MAX_DOM: u32 = 256;
+const DOMTAB: u32 = CSSREG + MAX_CSS * 2;
+
+// header cells
+const H_MAGIC = 0;
+const H_BUMP = 1;
+const H_TICK = 2;
+const H_RNG = 3;
+const H_ERR = 4;
+const H_ERRMSG = 5;
+const H_ARGC = 6;
+const H_CUR_CB = 8;
+const H_CUR_THIS = 9;
+const H_CUR_ARGC = 10;
+const H_PREV_IN = 11;
+const H_NOW = 12;
+const H_GLOBALS = 13;
+const H_STORAGE = 14;
+const H_ROOT = 15;
+const H_CSSN = 16;
+const H_STRN = 17;
+const H_SHN = 18;
+const H_RAFC = 19;
+const H_RAFN = 20;
+const H_TIMERS = 21;
+const H_EVENTS = 22;
+const H_DOMN = 23;
+const H_IF_DOC = 24;
+const H_IF_MATH = 25;
+const H_IF_JSON = 26;
+const H_IF_CONSOLE = 27;
+const H_IF_PERF = 28;
+const H_IF_NAV = 29;
+const H_IF_DATASET = 30;
+const H_DOM_ROOT = 31;
+const H_ROSID = 32;
+const H_EMPTY = 33;
+
+// value tags
+const T_MASK: u32 = 0xFFE00000;
+const HEAP_TAG: u32 = 0x7FC00000;
+const BUILTIN_TAG: u32 = 0x7FE00000;
+pub const V_UNDEF: u32 = 0x7FC00001;
+pub const V_NULL: u32 = 0x7FC00002;
+pub const V_TRUE: u32 = 0x7FC00003;
+pub const V_FALSE: u32 = 0x7FC00004;
+const V_NAN: u32 = 0x7FC00000;
+
+const K_OBJ: u32 = 1;
+const K_ARR: u32 = 2;
+const K_STR: u32 = 3;
+const K_TYPED: u32 = 4;
+const K_CLOSURE: u32 = 5;
+const K_ENV: u32 = 6;
+const K_SET: u32 = 7;
+const K_MAP: u32 = 8;
+const K_DOM: u32 = 9;
+const K_STYLE: u32 = 10;
+const K_IFACE: u32 = 11;
+const K_INT: u32 = 12;
+const K_REGEXP: u32 = 13;
+
+inline fn rd(i: u32) u32 { if (i >= CELLS) return 0; return c.rd32(BASE + i * 4); }
+inline fn wr(i: u32, v: u32) void { if (i < CELLS) c.wr32(BASE + i * 4, v); }
+inline fn fb(x: f32) u32 { return @bitCast(x); }
+inline fn bf(x: u32) f32 { return @bitCast(x); }
+fn setErr(code: u32, msg: u32) void {
+    if (rd(H_ERR) == 0) { wr(H_ERR, code); wr(H_ERRMSG, msg); }
+}
+pub fn errorCode() u32 { return rd(H_ERR); }
+
+fn allocCells(n: u32) u32 {
+    const b = rd(H_BUMP);
+    const lim = @min(CELLS, @as(u32, 0x1FFF00));
+    if (b < HEAP_START or b + n >= lim - 8) { setErr(2, 0); return 0; }
+    wr(H_BUMP, b + n);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) wr(b + i, 0);
+    return b;
+}
+fn mkHandle(idx: u32) u32 { return HEAP_TAG | idx; }
+fn isHeap(v: u32) bool {
+    if ((v & T_MASK) != HEAP_TAG) return false;
+    const i = v & 0x1FFFFF;
+    return i >= 16 and i < CELLS;
+}
+fn hIdx(v: u32) u32 { return v & 0x1FFFFF; }
+fn kindOf(v: u32) u32 { if (!isHeap(v)) return 0; return rd(hIdx(v)); }
+fn allocRec(kind: u32, n: u32) u32 {
+    const idx = allocCells(n + 1);
+    if (idx == 0) return V_NULL;
+    wr(idx, kind);
+    return mkHandle(idx);
+}
+inline fn field(v: u32, k: u32) u32 { return rd(hIdx(v) + k); }
+inline fn setField(v: u32, k: u32, x: u32) void { wr(hIdx(v) + k, x); }
+
+fn isBuiltin(v: u32) bool { return (v & T_MASK) == BUILTIN_TAG; }
+fn biId(v: u32) u32 { return v & 0xFFFFF; }
+fn mkB(id: u32) u32 { return BUILTIN_TAG | id; }
+
+fn ensureInit() void {
+    if (rd(H_MAGIC) == MAGIC) return;
+    var i: u32 = 0;
+    while (i < 96) : (i += 1) wr(i, 0);
+    wr(H_MAGIC, MAGIC);
+    wr(H_BUMP, HEAP_START);
+    wr(H_RNG, 0x1234567);
+    wr_globals_init();
+    wr(H_EMPTY, newStrBytes(""));
+}
+fn wr_globals_init() void {
+    const g = newPlain();
+    wr(H_GLOBALS, g);
+    const st = newPlain();
+    wr(H_STORAGE, st);
+    setPropC(st, "getItem", mkB(@intFromEnum(B.ld_get)));
+    setPropC(st, "setItem", mkB(@intFromEnum(B.ld_set)));
+    setPropC(st, "removeItem", mkB(@intFromEnum(B.ld_remove)));
+    setPropC(st, "clear", mkB(@intFromEnum(B.ld_clear)));
+    setPropC(g, "localStorage", st);
+    setPropC(g, "window", g);
+    setPropC(g, "globalThis", g);
+    setPropC(g, "self", g);
+    const doc = newPlain();
+    wr(H_IF_DOC, doc);
+    initDoc(doc);
+    setPropC(g, "document", doc);
+    const m = newPlain();
+    wr(H_IF_MATH, m);
+    initMath(m);
+    setPropC(g, "Math", m);
+    const j = newPlain();
+    wr(H_IF_JSON, j);
+    setPropC(j, "parse", mkB(@intFromEnum(B.json_parse)));
+    setPropC(j, "stringify", mkB(@intFromEnum(B.json_stringify)));
+    setPropC(g, "JSON", j);
+    const con = newPlain();
+    wr(H_IF_CONSOLE, con);
+    setPropC(con, "log", mkB(@intFromEnum(B.console_noop)));
+    setPropC(con, "warn", mkB(@intFromEnum(B.console_noop)));
+    setPropC(con, "error", mkB(@intFromEnum(B.console_noop)));
+    setPropC(g, "console", con);
+    const perf = newPlain();
+    wr(H_IF_PERF, perf);
+    setPropC(perf, "now", mkB(@intFromEnum(B.perf_now)));
+    setPropC(g, "performance", perf);
+    const nav = newPlain();
+    wr(H_IF_NAV, nav);
+    setPropC(nav, "userAgent", newStrBytes("LILA/6"));
+    setPropC(g, "navigator", nav);
+    setPropC(g, "undefined", V_UNDEF);
+    setPropC(g, "null", V_NULL);
+    setPropC(g, "NaN", fb(std.math.nan(f32)));
+    setPropC(g, "Infinity", fb(std.math.inf(f32)));
+    setPropC(g, "innerWidth", fb(512.0));
+    setPropC(g, "innerHeight", fb(384.0));
+    setPropC(g, "devicePixelRatio", fb(1.0));
+    setPropC(g, "parseInt", mkB(@intFromEnum(B.parseInt)));
+    setPropC(g, "parseFloat", mkB(@intFromEnum(B.parseFloat)));
+    setPropC(g, "isFinite", mkB(@intFromEnum(B.isFinite)));
+    setPropC(g, "isNaN", mkB(@intFromEnum(B.isNaN)));
+    setPropC(g, "requestAnimationFrame", mkB(@intFromEnum(B.raf)));
+    setPropC(g, "setTimeout", mkB(@intFromEnum(B.setTimeout)));
+    setPropC(g, "clearTimeout", mkB(@intFromEnum(B.clearTimeout)));
+    setPropC(g, "addEventListener", mkB(@intFromEnum(B.global_add_listener)));
+    setPropC(g, "removeEventListener", mkB(@intFromEnum(B.global_rm_listener)));
+    setPropC(g, "String", mkB(@intFromEnum(B.string_fn)));
+    setPropC(g, "Number", mkB(@intFromEnum(B.number_fn)));
+    setPropC(g, "Boolean", mkB(@intFromEnum(B.boolean_fn)));
+    setPropC(g, "Array", mkB(@intFromEnum(B.array_fn)));
+    setPropC(g, "Object", mkB(@intFromEnum(B.object_fn)));
+    setPropC(g, "RegExp", mkB(@intFromEnum(B.regexp_fn)));
+    setPropC(g, "Set", mkB(@intFromEnum(B.set_fn)));
+    setPropC(g, "Map", mkB(@intFromEnum(B.map_fn)));
+    setPropC(g, "Float32Array", mkB(@intFromEnum(B.f32_fn)));
+    setPropC(g, "Uint32Array", mkB(@intFromEnum(B.u32_fn)));
+    setPropC(g, "Uint16Array", mkB(@intFromEnum(B.u16_fn)));
+    setPropC(g, "Uint8Array", mkB(@intFromEnum(B.u8_fn)));
+    setPropC(g, "AudioContext", mkB(@intFromEnum(B.audio_fn)));
+    setPropC(g, "webkitAudioContext", mkB(@intFromEnum(B.audio_fn)));
+    setPropC(g, "clearRect", mkB(@intFromEnum(B.noop)));
+    wr(H_RAFC, newArray());
+    wr(H_RAFN, newArray());
+    wr(H_TIMERS, newArray());
+    wr(H_EVENTS, newArray());
+    wr(H_DOM_ROOT, V_NULL);
+    wr(H_IF_DATASET, newPlain());
+    // apply host storage seeds
+    var k: u32 = 0;
+    while (k < pending_seed_n) : (k += 1) {
+        const kh = newStrBytes(pending_seed_k[k][0..pending_seed_len[k * 2]]);
+        const vh = newStrBytes(pending_seed_v[k][0..pending_seed_len[k * 2 + 1]]);
+        setProp(st, kh, vh);
+    }
+}
+var pending_seed_k: [8][64]u8 = undefined;
+var pending_seed_v: [8][64]u8 = undefined;
+var pending_seed_len: [16]u8 = [_]u8{0} ** 16;
+var pending_seed_n: u32 = 0;
+pub fn resetSession() void {
+    // A fresh cartridge starts with an empty browser session: host storage
+    // seeds queued for the previous load must not leak into this one.
+    pending_seed_n = 0;
+    dbg_present = 0;
+    dbg_calls = 0;
+    dbg_last_strid = 0;
+    dbg_render_budget = 0;
+}
+
+pub fn seedStorage(key: []const u8, val: []const u8) void {
+    if (rd(H_MAGIC) == MAGIC) {
+        const st = rd(H_STORAGE);
+        setPropRaw(st, newStrBytes(key), newStrBytes(val));
+        return;
+    }
+    if (pending_seed_n >= 8) return;
+    const n = pending_seed_n;
+    const kl = @min(key.len, 64);
+    const vl = @min(val.len, 64);
+    @memcpy(pending_seed_k[n][0..kl], key[0..kl]);
+    @memcpy(pending_seed_v[n][0..vl], val[0..vl]);
+    pending_seed_len[n * 2] = @intCast(kl);
+    pending_seed_len[n * 2 + 1] = @intCast(vl);
+    pending_seed_n += 1;
+}
+
+fn newPlain() u32 {
+    const h = allocRec(K_OBJ, 2);
+    setField(h, 1, 0); // first prop
+    setField(h, 2, 0);
+    return h;
+}
+fn newArrayCap(cap_in: u32) u32 {
+    const cap = if (cap_in < 4) 4 else cap_in;
+    const data = allocCells(cap);
+    const h = allocRec(K_ARR, 4);
+    if (h == V_NULL) return V_NULL;
+    setField(h, 1, 0); // len
+    setField(h, 2, cap);
+    setField(h, 3, data);
+    return h;
+}
+fn newArray() u32 { return newArrayCap(8); }
+
+// ---- strings ----
+fn newStrBytes(bytes: []const u8) u32 {
+    const nw: u32 = @intCast((bytes.len + 3) / 4);
+    const idx = allocCells(@intCast(2 + nw));
+    if (idx == 0) return V_NULL;
+    wr(idx, K_STR);
+    wr(idx + 1, @intCast(bytes.len));
+    var i: u32 = 0;
+    while (i < nw) : (i += 1) {
+        var w: u32 = 0;
+        var j: usize = 0;
+        const base: usize = @as(usize, i) * 4;
+        while (j < 4 and base + j < bytes.len) : (j += 1) w |= @as(u32, bytes[base + j]) << @intCast(j * 8);
+        wr(idx + 2 + i, w);
+    }
+    return mkHandle(idx);
+}
+fn strLen(h: u32) u32 { return rd(hIdx(h) + 1); }
+fn strByte(h: u32, i: u32) u8 {
+    if (i >= strLen(h)) return 0;
+    const w = rd(hIdx(h) + 2 + i / 4);
+    return @intCast((w >> @intCast((i % 4) * 8)) & 0xFF);
+}
+fn strBytesEq(a: u32, b: []const u8) bool {
+    if (kindOf(a) != K_STR) return false;
+    const l = strLen(a);
+    if (l != b.len) return false;
+    var i: usize = 0;
+    while (i < b.len) : (i += 1) if (strByte(a, @intCast(i)) != b[i]) return false;
+    return true;
+}
+fn strEq(a: u32, b: u32) bool {
+    if (kindOf(a) != K_STR or kindOf(b) != K_STR) return false;
+    const l = strLen(a);
+    if (l != strLen(b)) return false;
+    var i: u32 = 0;
+    while (i < l) : (i += 1) if (strByte(a, i) != strByte(b, i)) return false;
+    return true;
+}
+fn keyIs(k: u32, s: []const u8) bool { return strBytesEq(k, s); }
+fn toBuf(v: u32, buf: []u8) []const u8 {
+    if (kindOf(v) == K_STR) {
+        const n = @min(strLen(v), @as(u32, @intCast(buf.len)));
+        var i: u32 = 0;
+        while (i < n) : (i += 1) buf[i] = strByte(v, i);
+        return buf[0..n];
+    }
+    if (v == V_UNDEF) { const s = "undefined"; @memcpy(buf[0..s.len], s); return buf[0..s.len]; }
+    if (v == V_NULL) { const s = "null"; @memcpy(buf[0..s.len], s); return buf[0..s.len]; }
+    if (v == V_TRUE) { const s = "true"; @memcpy(buf[0..s.len], s); return buf[0..s.len]; }
+    if (v == V_FALSE) { const s = "false"; @memcpy(buf[0..s.len], s); return buf[0..s.len]; }
+    if (kindOf(v) == K_INT) {
+        const x = int64Of(v);
+        return std.fmt.bufPrint(buf, "{d}", .{x}) catch "";
+    }
+    const f = numOf(v);
+    if (f == @floor(f) and @abs(f) < 1.0e15) {
+        const iv: i64 = @intFromFloat(f);
+        return std.fmt.bufPrint(buf, "{d}", .{iv}) catch "";
+    }
+    return std.fmt.bufPrint(buf, "{d}", .{f}) catch "";
+}
+fn newStrFromVal(v: u32) u32 {
+    if (kindOf(v) == K_STR) return v;
+    var buf: [64]u8 = undefined;
+    const s = toBuf(v, &buf);
+    return newStrBytes(s);
+}
+fn strEqVal(v: u32, s: []const u8) bool {
+    var buf: [64]u8 = undefined;
+    const b = toBuf(v, &buf);
+    return std.mem.eql(u8, b, s);
+}
+fn newStrConcat(a: u32, b: u32) u32 {
+    const la = strLen(a);
+    const lb = strLen(b);
+    const idx = allocCells(2 + (la + lb + 3) / 4);
+    if (idx == 0) return V_NULL;
+    wr(idx, K_STR);
+    wr(idx + 1, la + lb);
+    var i: u32 = 0;
+    while (i < la) : (i += 1) {
+        const wi = idx + 2 + i / 4;
+        wr(wi, rd(wi) | (@as(u32, strByte(a, i)) << @intCast((i % 4) * 8)));
+    }
+    i = 0;
+    while (i < lb) : (i += 1) {
+        const pos = la + i;
+        const wi = idx + 2 + pos / 4;
+        wr(wi, rd(wi) | (@as(u32, strByte(b, i)) << @intCast((pos % 4) * 8)));
+    }
+    return mkHandle(idx);
+}
+fn staticStr(id: u32) u32 {
+    if (id == 0 or id >= MAX_STRS) return V_UNDEF;
+    return rd(STRTAB + id);
+}
+fn staticStrI(v: i64) u32 {
+    if (v <= 0 or v >= MAX_STRS) return V_UNDEF;
+    return rd(STRTAB + @as(u32, @intCast(v)));
+}
+fn staticStrBytes(id: u32) u32 { return staticStr(id); }
+fn internStatic(id: u32, bytes: []const u8) void {
+    if (id == 0 or id >= MAX_STRS) return;
+    const h = newStrBytes(bytes);
+    wr(STRTAB + id, h);
+    if (id >= rd(H_STRN)) wr(H_STRN, id + 1);
+}
+
+// ---- numbers / ints ----
+fn int64Of(v: u32) i64 {
+    const idx = hIdx(v);
+    return @bitCast((@as(u64, rd(idx + 2)) << 32) | @as(u64, rd(idx + 1)));
+}
+fn mkInt64(x: i64) u32 {
+    if (x > -16777216 and x < 16777216) {
+        const f: f32 = @floatFromInt(x);
+        const back: i64 = @intFromFloat(f);
+        if (back == x) return fb(f);
+    }
+    const idx = allocCells(3);
+    if (idx == 0) return fb(@floatFromInt(x));
+    wr(idx, K_INT);
+    const u: u64 = @bitCast(x);
+    wr(idx + 1, @truncate(u));
+    wr(idx + 2, @truncate(u >> 32));
+    return mkHandle(idx);
+}
+fn numOf(v: u32) f32 {
+    if (v == V_UNDEF) return std.math.nan(f32);
+    if (v == V_NULL) return 0;
+    if (v == V_TRUE) return 1;
+    if (v == V_FALSE) return 0;
+    if (kindOf(v) == K_INT) return @floatFromInt(int64Of(v));
+    if (kindOf(v) == K_STR) {
+        var buf: [64]u8 = undefined;
+        const s = toBuf(v, &buf);
+        if (s.len == 0) return 0;
+        var i: usize = 0;
+        while (i < s.len and (s[i] == ' ' or s[i] == '\t' or s[i] == '\n')) : (i += 1) {}
+        var neg = false;
+        if (i < s.len and (s[i] == '-' or s[i] == '+')) { neg = s[i] == '-'; i += 1; }
+        var acc: f64 = 0;
+        var saw = false;
+        var frac: f64 = 0;
+        var scale: f64 = 1;
+        var infrac = false;
+        while (i < s.len) : (i += 1) {
+            const ch = s[i];
+            if (ch >= '0' and ch <= '9') {
+                saw = true;
+                if (infrac) { frac = frac * 10 + @as(f64, @floatFromInt(ch - '0')); scale *= 10; }
+                else acc = acc * 10 + @as(f64, @floatFromInt(ch - '0'));
+            } else if (ch == '.' and !infrac) { infrac = true; } else break;
+        }
+        if (!saw) return std.math.nan(f32);
+        const r = acc + frac / scale;
+        return @floatCast(@as(f64, if (neg) -r else r));
+    }
+    if (v == V_NAN) return std.math.nan(f32);
+    return bf(v);
+}
+fn truthy(v: u32) bool {
+    if (v == V_UNDEF or v == V_NULL or v == V_FALSE) return false;
+    if (v == V_TRUE) return true;
+    if (kindOf(v) == K_INT) return int64Of(v) != 0;
+    if (kindOf(v) == K_STR) return strLen(v) != 0;
+    if (isHeap(v)) return true;
+    const f = bf(v);
+    return f != 0 and f == f;
+}
+fn toI32(v: u32) i32 {
+    if (kindOf(v) == K_INT) return @truncate(int64Of(v));
+    const f = numOf(v);
+    if (f != f or f == 0) return 0;
+    const t = std.math.trunc(@as(f64, f));
+    const m = @mod(t, 4294967296.0);
+    const u: u32 = @intFromFloat(m);
+    return @bitCast(u);
+}
+fn toU32(v: u32) u32 { return @bitCast(toI32(v)); }
+fn toI64(v: u32) i64 {
+    if (kindOf(v) == K_INT) return int64Of(v);
+    const f = numOf(v);
+    if (f != f) return 0;
+    const t = std.math.trunc(@as(f64, f));
+    if (t >= 9.0e18) return std.math.maxInt(i64);
+    if (t <= -9.0e18) return std.math.minInt(i64);
+    return @intFromFloat(t);
+}
+
+// ---- props ----
+fn findProp(head: u32, key_h: u32) u32 {
+    var p = head;
+    var guard: u32 = 0;
+    while (p != 0 and guard < 4096) : (guard += 1) {
+        if (strEq(rd(p + 1), key_h)) return p;
+        p = rd(p);
+    }
+    return 0;
+}
+fn setPropRaw(h: u32, key_h: u32, val: u32) void {
+    const idx = hIdx(h);
+    const kind = rd(idx);
+    if (kind == K_ARR or kind == K_TYPED or kind == K_OBJ or kind == K_CLOSURE) {
+        const slot: u32 = if (kind == K_ARR) 4 else if (kind == K_TYPED) 4 else 2;
+        var head = rd(idx + slot);
+        const found = findProp(head, key_h);
+        if (found != 0) { wr(found + 2, val); return; }
+        const p = allocCells(3);
+        if (p == 0) return;
+        wr(p, head);
+        wr(p + 1, key_h);
+        wr(p + 2, val);
+        wr(idx + slot, p);
+        _ = &head;
+        return;
+    }
+    if (kind == K_STYLE) {
+        const head = rd(idx + 2);
+        const found = findProp(head, key_h);
+        if (found != 0) { wr(found + 2, val); return; }
+        const p = allocCells(3);
+        if (p == 0) return;
+        wr(p, head); wr(p + 1, key_h); wr(p + 2, val);
+        wr(idx + 2, p);
+        return;
+    }
+    if (kind == K_DOM) {
+        const head = rd(idx + 5);
+        const found = findProp(head, key_h);
+        if (found != 0) { wr(found + 2, val); return; }
+        const p = allocCells(3);
+        if (p == 0) return;
+        wr(p, head); wr(p + 1, key_h); wr(p + 2, val);
+        wr(idx + 5, p);
+        return;
+    }
+}
+fn setPropC(h: u32, name: []const u8, val: u32) void {
+    setPropName(h, name, val);
+}
+fn getPropHead(head: u32, key_h: u32) ?u32 {
+    var p = head;
+    var guard: u32 = 0;
+    while (p != 0 and guard < 4096) : (guard += 1) {
+        if (strEq(rd(p + 1), key_h)) return rd(p + 2);
+        p = rd(p);
+    }
+    return null;
+}
+fn findPropName(head: u32, name: []const u8) u32 {
+    var p = head;
+    var guard: u32 = 0;
+    while (p != 0 and guard < 4096) : (guard += 1) {
+        if (strBytesEq(rd(p + 1), name)) return p;
+        p = rd(p);
+    }
+    return 0;
+}
+fn getPropName(head: u32, name: []const u8) ?u32 {
+    const p = findPropName(head, name);
+    if (p == 0) return null;
+    return rd(p + 2);
+}
+fn setPropName(h: u32, name: []const u8, val: u32) void {
+    const idx = hIdx(h);
+    const kind = rd(idx);
+    const slot: u32 = if (kind == K_ARR or kind == K_TYPED) 4 else if (kind == K_OBJ or kind == K_CLOSURE) 2 else if (kind == K_STYLE) 2 else if (kind == K_DOM) 5 else return;
+    var head = rd(idx + slot);
+    const found = findPropName(head, name);
+    if (found != 0) { wr(found + 2, val); return; }
+    const p = allocCells(3);
+    if (p == 0) return;
+    wr(p, head);
+    wr(p + 1, newStrBytes(name));
+    wr(p + 2, val);
+    wr(idx + slot, p);
+    head = p;
+    _ = &head;
+}
+fn propHead(h: u32) u32 {
+    const idx = hIdx(h);
+    return switch (rd(idx)) {
+        K_ARR, K_TYPED => rd(idx + 4),
+        K_OBJ, K_CLOSURE => rd(idx + 2),
+        K_STYLE => rd(idx + 2),
+        K_DOM => rd(idx + 5),
+        else => 0,
+    };
+}
+fn getPropC(h: u32, name: []const u8) u32 {
+    if (getPropName(propHead(h), name)) |v| return v;
+    return V_UNDEF;
+}
+fn getProp(h: u32, key_h: u32) u32 {
+    if (!isHeap(h)) {
+        if (isBuiltin(h)) {
+            const bid = biId(h);
+            if (bid == @intFromEnum(B.object_fn)) {
+                if (keyIs(key_h, "assign")) return mkB(@intFromEnum(B.obj_assign));
+                if (keyIs(key_h, "keys")) return mkB(@intFromEnum(B.obj_keys));
+                if (keyIs(key_h, "values")) return mkB(@intFromEnum(B.obj_values));
+                if (keyIs(key_h, "entries")) return mkB(@intFromEnum(B.obj_entries));
+                if (keyIs(key_h, "freeze") or keyIs(key_h, "seal")) return mkB(@intFromEnum(B.noop));
+                if (keyIs(key_h, "create")) return mkB(@intFromEnum(B.object_fn));
+                return V_UNDEF;
+            }
+            if (bid == @intFromEnum(B.array_fn)) {
+                if (keyIs(key_h, "isArray")) return mkB(@intFromEnum(B.arr_isArray));
+                if (keyIs(key_h, "from")) return mkB(@intFromEnum(B.arr_from));
+                return V_UNDEF;
+            }
+            if (bid == @intFromEnum(B.string_fn)) {
+                if (keyIs(key_h, "fromCharCode")) return mkB(@intFromEnum(B.string_fromCharCode));
+                return V_UNDEF;
+            }
+            if (bid == @intFromEnum(B.number_fn)) {
+                if (keyIs(key_h, "isFinite")) return mkB(@intFromEnum(B.number_isFinite));
+                if (keyIs(key_h, "isNaN")) return mkB(@intFromEnum(B.number_isNaN));
+                return V_UNDEF;
+            }
+            return V_UNDEF;
+        }
+        if (keyIs(key_h, "toFixed")) return mkB(@intFromEnum(B.number_toFixed));
+        if (keyIs(key_h, "toString")) return mkB(@intFromEnum(B.number_toString));
+        if (keyIs(key_h, "valueOf")) return mkB(@intFromEnum(B.number_toString));
+        if (keyIs(key_h, "isFinite")) return mkB(@intFromEnum(B.number_isFinite));
+        if (keyIs(key_h, "isNaN")) return mkB(@intFromEnum(B.number_isNaN));
+        return V_UNDEF;
+    }
+    const idx = hIdx(h);
+    const k = rd(idx);
+    if (k == K_OBJ) {
+        if (getPropHead(rd(idx + 2), key_h)) |v| return v;
+        if (h == rd(H_GLOBALS)) return globalExtra(key_h);
+        return V_UNDEF;
+    }
+    if (k == K_STR) {
+        if (keyIs(key_h, "length")) return fb(@floatFromInt(strLen(h)));
+        return builtinForString(key_h);
+    }
+    if (k == K_ARR) {
+        if (keyIs(key_h, "length")) return fb(@floatFromInt(rd(idx + 1)));
+        if (getPropHead(rd(idx + 4), key_h)) |v| return v;
+        return builtinForArray(key_h);
+    }
+    if (k == K_TYPED) {
+        if (keyIs(key_h, "length")) return fb(@floatFromInt(rd(idx + 2)));
+        if (getPropHead(rd(idx + 4), key_h)) |v| return v;
+        return builtinForTyped(key_h);
+    }
+    if (k == K_SET) {
+        if (keyIs(key_h, "size")) return fb(@floatFromInt(rd(idx + 1)));
+        return builtinForSet(key_h);
+    }
+    if (k == K_MAP) {
+        if (keyIs(key_h, "size")) return fb(@floatFromInt(rd(idx + 1)));
+        return builtinForMap(key_h);
+    }
+    if (k == K_DOM) return getPropDom(h, key_h);
+    if (k == K_STYLE) {
+        if (getPropHead(rd(idx + 2), key_h)) |v| return v;
+        return builtinForStyle(key_h);
+    }
+    if (k == K_IFACE) {
+        const t = rd(idx + 1);
+        if (t == 1) return builtinForClassList(key_h);
+        return V_UNDEF;
+    }
+    if (k == K_REGEXP) {
+        if (keyIs(key_h, "source")) return rd(idx + 1);
+        if (keyIs(key_h, "flags")) return rd(idx + 2);
+        if (keyIs(key_h, "global")) return if (strBytesEq(rd(idx + 2), "g")) V_TRUE else V_FALSE;
+        if (keyIs(key_h, "test")) return mkB(@intFromEnum(B.re_test));
+        if (keyIs(key_h, "exec")) return mkB(@intFromEnum(B.re_exec));
+        return V_UNDEF;
+    }
+    if (k == K_CLOSURE) {
+        if (keyIs(key_h, "length")) return fb(0);
+        return V_UNDEF;
+    }
+    return V_UNDEF;
+}
+fn setProp(h: u32, key_h: u32, val: u32) void {
+    if (!isHeap(h)) return;
+    const idx = hIdx(h);
+    const k = rd(idx);
+    if (k == K_DOM) {
+        if (keyIs(key_h, "textContent") or keyIs(key_h, "innerText")) { domSetText(h, val); return; }
+        if (keyIs(key_h, "innerHTML")) {
+            if (strBytesEq(val, "")) {
+                const ch = rd(idx + 4);
+                if (kindOf(ch) == K_ARR) setField(ch, 1, 0);
+                setField(h, 6, newStrBytes(""));
+            } else setField(h, 6, newStrFromVal(val));
+            return;
+        }
+        if (keyIs(key_h, "className")) {
+            setPropRaw(h, key_h, newStrFromVal(val));
+            return;
+        }
+    }
+    if (k == K_ARR and keyIs(key_h, "length")) {
+        const n: u32 = @intCast(@max(0, toI32(val)));
+        const cap = rd(idx + 2);
+        if (n > cap) {
+            const nd = allocCells(n + 4);
+            if (nd == 0) return;
+            const od = rd(idx + 3);
+            var i: u32 = 0;
+            while (i < rd(idx + 1)) : (i += 1) wr(nd + i, rd(od + i));
+            setField(h, 3, nd);
+            setField(h, 2, n + 4);
+        }
+        setField(h, 1, n);
+        return;
+    }
+    setPropRaw(h, key_h, val);
+}
+fn globalExtra(key_h: u32) u32 {
+    if (keyIs(key_h, "window") or keyIs(key_h, "globalThis") or keyIs(key_h, "self")) return rd(H_GLOBALS);
+    if (keyIs(key_h, "document")) return rd(H_IF_DOC);
+    if (keyIs(key_h, "innerWidth")) return fb(512.0);
+    if (keyIs(key_h, "innerHeight")) return fb(384.0);
+    if (keyIs(key_h, "devicePixelRatio")) return fb(1.0);
+    return V_UNDEF;
+}
+
+const B = enum(u32) {
+    noop = 1, console_noop, math_abs, math_floor, math_ceil, math_round, math_min, math_max,
+    math_sin, math_cos, math_tan, math_sqrt, math_hypot, math_exp, math_log, math_pow,
+    math_atan2, math_sign, math_random, parseInt, parseFloat, isFinite, isNaN, raf, setTimeout,
+    clearTimeout, global_add_listener, global_rm_listener, string_fn, number_fn, boolean_fn,
+    array_fn, object_fn, regexp_fn, set_fn, map_fn, f32_fn, u32_fn, u16_fn, u8_fn, audio_fn,
+    ld_get, ld_set, ld_remove, ld_clear, json_parse, json_stringify, perf_now,
+    doc_get_by_id, doc_create, doc_query_all, doc_query, doc_create_text, doc_add_listener,
+    doc_rm_listener, envelope, point, roundrect, fill, stroke, fillRect, strokeRect, fillText,
+    beginPath, arc, clearRect2, save, restore, translate, scale, rotate, createLinearGradient,
+    createRadialGradient, addColorStop, measureText,
+    el_append_child, el_append, el_remove, el_prepend, el_add_listener, el_rm_listener, el_click,
+    el_focus, el_select, el_get_context, el_closest, el_query, el_query_all, el_contains,
+    el_set_attr, el_get_attr, el_remove_child, el_insert_before,
+    cl_add, cl_remove, cl_toggle, cl_contains, cl_replace,
+    st_set_property, st_get_property, st_remove_property,
+    str_charAt, str_charCodeAt, str_slice, str_substring, str_substr, str_indexOf, str_lastIndexOf,
+    str_includes, str_startsWith, str_endsWith, str_toLowerCase, str_toUpperCase, str_trim,
+    str_trimStart, str_trimEnd, str_split, str_replace, str_replaceAll, str_concat, str_padStart,
+    str_padEnd, str_repeat, str_at, str_toString, str_match,
+    arr_push, arr_pop, arr_shift, arr_unshift, arr_slice, arr_splice, arr_indexOf, arr_lastIndexOf,
+    arr_includes, arr_join, arr_map, arr_filter, arr_forEach, arr_some, arr_every, arr_find,
+    arr_findIndex, arr_reverse, arr_sort, arr_concat, arr_fill, arr_at, arr_values, arr_reduce,
+    arr_from, arr_isArray,
+    ta_set, ta_subarray, ta_fill, ta_slice,
+    set_add, set_has, set_delete, set_clear, set_forEach, set_values, set_keys, set_entries,
+    map_set, map_get, map_has, map_delete, map_clear, map_forEach, map_values, map_keys, map_entries,
+    ev_prevent, ev_stop,
+    gl_create_shader, gl_shader_source, gl_compile_shader, gl_get_shader_param, gl_get_shader_log,
+    gl_create_program, gl_attach_shader, gl_link_program, gl_get_program_param, gl_get_program_log,
+    gl_use_program, gl_get_attrib_loc, gl_get_uniform_loc, gl_enable_attrib, gl_vertex_attrib,
+    gl_create_buffer, gl_bind_buffer, gl_buffer_data, gl_uniform_mat4, gl_uniform3f, gl_uniform3fv,
+    gl_uniform4fv, gl_uniform2f, gl_uniform1f, gl_uniform1i, gl_clear_color, gl_clear, gl_enable,
+    gl_disable, gl_viewport, gl_draw_elements, gl_draw_arrays, gl_present,
+    au_create_gain, au_create_osc, au_create_biquad, au_create_bufsrc, au_create_buffer, au_resume,
+    au_close, au_connect, au_disconnect, au_start, au_stop, au_set_value, au_linear_ramp,
+    au_exp_ramp, au_set_target, au_get_channel,
+    obj_keys, obj_values, obj_assign, obj_entries, object_toString, array_from,
+    re_test, re_exec, number_isFinite, number_isNaN, number_toFixed, number_toString, string_fromCharCode,
+};
+
+fn builtinForString(k: u32) u32 {
+    const map = .{
+        .{ "charAt", B.str_charAt }, .{ "charCodeAt", B.str_charCodeAt }, .{ "slice", B.str_slice },
+        .{ "substring", B.str_substring }, .{ "substr", B.str_substr }, .{ "indexOf", B.str_indexOf },
+        .{ "lastIndexOf", B.str_lastIndexOf }, .{ "includes", B.str_includes }, .{ "startsWith", B.str_startsWith },
+        .{ "endsWith", B.str_endsWith }, .{ "toLowerCase", B.str_toLowerCase }, .{ "toUpperCase", B.str_toUpperCase },
+        .{ "trim", B.str_trim }, .{ "trimStart", B.str_trimStart }, .{ "trimEnd", B.str_trimEnd },
+        .{ "split", B.str_split }, .{ "replace", B.str_replace }, .{ "replaceAll", B.str_replaceAll },
+        .{ "concat", B.str_concat }, .{ "padStart", B.str_padStart }, .{ "padEnd", B.str_padEnd },
+        .{ "repeat", B.str_repeat }, .{ "at", B.str_at }, .{ "toString", B.str_toString },
+        .{ "valueOf", B.str_toString }, .{ "match", B.str_match },
+    };
+    inline for (map) |e| if (keyIs(k, e[0])) return mkB(@intFromEnum(e[1]));
+    return V_UNDEF;
+}
+fn builtinForArray(k: u32) u32 {
+    const map = .{
+        .{ "push", B.arr_push }, .{ "pop", B.arr_pop }, .{ "shift", B.arr_shift },
+        .{ "unshift", B.arr_unshift }, .{ "slice", B.arr_slice }, .{ "splice", B.arr_splice },
+        .{ "indexOf", B.arr_indexOf }, .{ "lastIndexOf", B.arr_lastIndexOf }, .{ "includes", B.arr_includes },
+        .{ "join", B.arr_join }, .{ "map", B.arr_map }, .{ "filter", B.arr_filter },
+        .{ "forEach", B.arr_forEach }, .{ "some", B.arr_some }, .{ "every", B.arr_every },
+        .{ "find", B.arr_find }, .{ "findIndex", B.arr_findIndex }, .{ "reverse", B.arr_reverse },
+        .{ "sort", B.arr_sort }, .{ "concat", B.arr_concat }, .{ "fill", B.arr_fill },
+        .{ "at", B.arr_at }, .{ "values", B.arr_values }, .{ "reduce", B.arr_reduce },
+        .{ "toString", B.str_toString },
+    };
+    inline for (map) |e| if (keyIs(k, e[0])) return mkB(@intFromEnum(e[1]));
+    if (keyIs(k, "forEach")) return mkB(@intFromEnum(B.arr_forEach));
+    return V_UNDEF;
+}
+fn builtinForTyped(k: u32) u32 {
+    if (keyIs(k, "set")) return mkB(@intFromEnum(B.ta_set));
+    if (keyIs(k, "subarray")) return mkB(@intFromEnum(B.ta_subarray));
+    if (keyIs(k, "fill")) return mkB(@intFromEnum(B.ta_fill));
+    if (keyIs(k, "slice")) return mkB(@intFromEnum(B.ta_slice));
+    if (keyIs(k, "join")) return mkB(@intFromEnum(B.arr_join));
+    if (keyIs(k, "forEach")) return mkB(@intFromEnum(B.arr_forEach));
+    return V_UNDEF;
+}
+fn builtinForSet(k: u32) u32 {
+    const map = .{ .{ "add", B.set_add }, .{ "has", B.set_has }, .{ "delete", B.set_delete }, .{ "clear", B.set_clear }, .{ "forEach", B.set_forEach }, .{ "values", B.set_values }, .{ "keys", B.set_keys }, .{ "entries", B.set_entries } };
+    inline for (map) |e| if (keyIs(k, e[0])) return mkB(@intFromEnum(e[1]));
+    return V_UNDEF;
+}
+fn builtinForMap(k: u32) u32 {
+    const map = .{ .{ "set", B.map_set }, .{ "get", B.map_get }, .{ "has", B.map_has }, .{ "delete", B.map_delete }, .{ "clear", B.map_clear }, .{ "forEach", B.map_forEach }, .{ "values", B.map_values }, .{ "keys", B.map_keys }, .{ "entries", B.map_entries } };
+    inline for (map) |e| if (keyIs(k, e[0])) return mkB(@intFromEnum(e[1]));
+    return V_UNDEF;
+}
+fn builtinForStyle(k: u32) u32 {
+    if (keyIs(k, "setProperty")) return mkB(@intFromEnum(B.st_set_property));
+    if (keyIs(k, "getPropertyValue")) return mkB(@intFromEnum(B.st_get_property));
+    if (keyIs(k, "removeProperty")) return mkB(@intFromEnum(B.st_remove_property));
+    return V_UNDEF;
+}
+fn builtinForClassList(k: u32) u32 {
+    if (keyIs(k, "add")) return mkB(@intFromEnum(B.cl_add));
+    if (keyIs(k, "remove")) return mkB(@intFromEnum(B.cl_remove));
+    if (keyIs(k, "toggle")) return mkB(@intFromEnum(B.cl_toggle));
+    if (keyIs(k, "contains")) return mkB(@intFromEnum(B.cl_contains));
+    if (keyIs(k, "replace")) return mkB(@intFromEnum(B.cl_replace));
+    return V_UNDEF;
+}
+
+// ---- arrays / typed / set / map ----
+fn arrLen(a: u32) u32 { if (kindOf(a) != K_ARR) return 0; return field(a, 1); }
+fn arrGet(a: u32, i: u32) u32 {
+    if (kindOf(a) != K_ARR) return V_UNDEF;
+    if (i >= field(a, 1)) return V_UNDEF;
+    return rd(field(a, 3) + i);
+}
+fn arrSet(a: u32, i: u32, v: u32) void {
+    if (kindOf(a) != K_ARR) return;
+    const len = field(a, 1);
+    if (i >= field(a, 2)) {
+        var cap = field(a, 2);
+        while (cap <= i) cap = cap * 2 + 4;
+        const nd = allocCells(cap);
+        if (nd == 0) return;
+        const od = field(a, 3);
+        var k: u32 = 0;
+        while (k < len) : (k += 1) wr(nd + k, rd(od + k));
+        setField(a, 3, nd);
+        setField(a, 2, cap);
+    }
+    wr(field(a, 3) + i, v);
+    if (i >= len) setField(a, 1, i + 1);
+}
+fn arrPush(a: u32, v: u32) u32 {
+    const len = field(a, 1);
+    arrSet(a, len, v);
+    return fb(@floatFromInt(field(a, 1)));
+}
+fn newEnv(n: u32) u32 {
+    const h = allocRec(K_ENV, 1 + n);
+    if (h == V_NULL) return V_NULL;
+    setField(h, 1, n);
+    return h;
+}
+fn envGet(h: u32, i: u32) u32 {
+    if (kindOf(h) != K_ENV or i >= field(h, 1)) return V_UNDEF;
+    return field(h, 2 + i);
+}
+fn envSet(h: u32, i: u32, v: u32) void {
+    if (kindOf(h) != K_ENV or i >= field(h, 1)) return;
+    setField(h, 2 + i, v);
+}
+fn newSet() u32 {
+    const data = allocCells(8);
+    const h = allocRec(K_SET, 4);
+    if (h == V_NULL) return V_NULL;
+    setField(h, 1, 0); setField(h, 2, 8); setField(h, 3, data); setField(h, 4, 0);
+    return h;
+}
+fn setHas(s: u32, v: u32) bool {
+    const n = field(s, 1);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) if (valEq(rd(field(s, 3) + i), v, true)) return true;
+    return false;
+}
+fn setAdd(s: u32, v: u32) u32 {
+    if (setHas(s, v)) return s;
+    const n = field(s, 1);
+    const cap = field(s, 2);
+    if (n >= cap) {
+        const nd = allocCells(cap * 2 + 4);
+        if (nd == 0) return s;
+        var i: u32 = 0;
+        while (i < n) : (i += 1) wr(nd + i, rd(field(s, 3) + i));
+        setField(s, 3, nd); setField(s, 2, cap * 2 + 4);
+    }
+    wr(field(s, 3) + n, v); setField(s, 1, n + 1);
+    return s;
+}
+fn newMap() u32 {
+    const data = allocCells(16);
+    const h = allocRec(K_MAP, 4);
+    if (h == V_NULL) return V_NULL;
+    setField(h, 1, 0); setField(h, 2, 8); setField(h, 3, data); setField(h, 4, 0);
+    return h;
+}
+fn mapFind(m: u32, k: u32) i32 {
+    const n = field(m, 1);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        if (valEq(rd(field(m, 3) + i * 2), k, true)) return @intCast(i);
+    }
+    return -1;
+}
+fn mapSet(m: u32, k: u32, v: u32) u32 {
+    const fnd = mapFind(m, k);
+    if (fnd >= 0) { wr(field(m, 3) + @as(u32, @intCast(fnd)) * 2 + 1, v); return m; }
+    const n = field(m, 1);
+    const cap = field(m, 2);
+    if (n >= cap) {
+        const nd = allocCells(cap * 4 + 16);
+        if (nd == 0) return m;
+        var i: u32 = 0;
+        while (i < n * 2) : (i += 1) wr(nd + i, rd(field(m, 3) + i));
+        setField(m, 3, nd); setField(m, 2, cap * 2 + 8);
+    }
+    const base = field(m, 3) + n * 2;
+    wr(base, k); wr(base + 1, v); setField(m, 1, n + 1);
+    return m;
+}
+fn newTyped(tkind: u32, len: u32) u32 {
+    const data = allocCells(len + 4);
+    const h = allocRec(K_TYPED, 4);
+    if (h == V_NULL) return V_NULL;
+    setField(h, 1, tkind); setField(h, 2, len); setField(h, 3, data); setField(h, 4, 0);
+    return h;
+}
+fn typedGet(h: u32, i: u32) u32 {
+    if (kindOf(h) != K_TYPED) return V_UNDEF;
+    if (i >= field(h, 2)) return V_UNDEF;
+    const tk = field(h, 1);
+    const raw = rd(field(h, 3) + i);
+    return switch (tk) {
+        0 => fb(@as(f32, @bitCast(raw))),
+        1 => mkInt64(raw),
+        2 => mkInt64(raw & 0xFFFF),
+        else => mkInt64(raw & 0xFF),
+    };
+}
+fn typedSet(h: u32, i: u32, v: u32) void {
+    if (kindOf(h) != K_TYPED) return;
+    if (i >= field(h, 2)) return;
+    const tk = field(h, 1);
+    const d = field(h, 3);
+    switch (tk) {
+        0 => wr(d + i, fb(numOf(v))),
+        1 => wr(d + i, toU32(v)),
+        2 => wr(d + i, toU32(v) & 0xFFFF),
+        else => wr(d + i, toU32(v) & 0xFF),
+    }
+}
+fn valEq(a: u32, b: u32, strict: bool) bool {
+    if (a == b) {
+        if (a == V_NAN) return false;
+        if (a == V_UNDEF or a == V_NULL or a == V_TRUE or a == V_FALSE) return true;
+        if (!isHeap(a)) return !(bf(a) != bf(a));
+        return true;
+    }
+    if (kindOf(a) == K_INT or kindOf(b) == K_INT) return toI64(a) == toI64(b);
+    const ak = kindOf(a); const bk = kindOf(b);
+    if (strict) {
+        if (ak == K_STR and bk == K_STR) return strEq(a, b);
+        if (ak == K_STR or bk == K_STR) return false;
+        if (isHeap(a) or isHeap(b)) return false;
+        if (a == V_NAN or b == V_NAN) return false;
+        return bf(a) == bf(b);
+    }
+    if ((a == V_UNDEF or a == V_NULL) and (b == V_UNDEF or b == V_NULL)) return true;
+    if (ak == K_STR and bk == K_STR) return strEq(a, b);
+    if ((ak == K_STR or bk == K_STR) and (ak == K_OBJ or ak == K_ARR or bk == K_OBJ or bk == K_ARR)) return false;
+    const an = numOf(a); const bn = numOf(b);
+    return an == bn and !(an != an);
+}
+
+fn initMath(m: u32) void {
+    setPropC(m, "PI", fb(std.math.pi));
+    setPropC(m, "SQRT1_2", fb(std.math.sqrt1_2));
+    setPropC(m, "SQRT2", fb(std.math.sqrt2));
+    setPropC(m, "E", fb(std.math.e));
+    const map = .{
+        .{ "abs", B.math_abs }, .{ "floor", B.math_floor }, .{ "ceil", B.math_ceil },
+        .{ "round", B.math_round }, .{ "min", B.math_min }, .{ "max", B.math_max },
+        .{ "sin", B.math_sin }, .{ "cos", B.math_cos }, .{ "tan", B.math_tan },
+        .{ "sqrt", B.math_sqrt }, .{ "hypot", B.math_hypot }, .{ "exp", B.math_exp },
+        .{ "log", B.math_log }, .{ "pow", B.math_pow }, .{ "atan2", B.math_atan2 },
+        .{ "sign", B.math_sign }, .{ "random", B.math_random },
+    };
+    inline for (map) |e| setPropC(m, e[0], mkB(@intFromEnum(e[1])));
+}
+fn initDoc(doc: u32) void {
+    setPropC(doc, "getElementById", mkB(@intFromEnum(B.doc_get_by_id)));
+    setPropC(doc, "createElement", mkB(@intFromEnum(B.doc_create)));
+    setPropC(doc, "createTextNode", mkB(@intFromEnum(B.doc_create_text)));
+    setPropC(doc, "querySelectorAll", mkB(@intFromEnum(B.doc_query_all)));
+    setPropC(doc, "querySelector", mkB(@intFromEnum(B.doc_query)));
+    setPropC(doc, "addEventListener", mkB(@intFromEnum(B.doc_add_listener)));
+    setPropC(doc, "removeEventListener", mkB(@intFromEnum(B.doc_rm_listener)));
+    setPropC(doc, "execCommand", mkB(@intFromEnum(B.noop)));
+    setPropC(doc, "hidden", V_FALSE);
+    setPropC(doc, "body", newPlain());
+}
+
+// ---- DOM elements ----
+fn newDom(tag_h: u32, id_h: u32) u32 {
+    const child = newArray();
+    const h = allocRec(K_DOM, 10);
+    if (h == V_NULL) return V_NULL;
+    setField(h, 1, tag_h);
+    setField(h, 2, id_h);
+    setField(h, 3, V_NULL); // parent
+    setField(h, 4, child);
+    setField(h, 5, 0); // props
+    setField(h, 6, newStrBytes("")); // text
+    setField(h, 7, newStyleObject(h)); // style
+    setField(h, 8, newIface(1, h)); // classList
+    setField(h, 9, newArray()); // listeners pairs
+    return h;
+}
+fn newStyleObject(owner: u32) u32 {
+    const h = allocRec(K_STYLE, 2);
+    if (h == V_NULL) return V_NULL;
+    setField(h, 1, owner);
+    setField(h, 2, 0);
+    return h;
+}
+fn newIface(iface_type: u32, owner: u32) u32 {
+    const h = allocRec(K_IFACE, 2);
+    if (h == V_NULL) return V_NULL;
+    setField(h, 1, iface_type);
+    setField(h, 2, owner);
+    return h;
+}
+fn domTagname(h: u32) u32 {
+    if (kindOf(h) != K_DOM) return newStrBytes("div");
+    return field(h, 1);
+}
+fn domId(h: u32) u32 {
+    if (kindOf(h) != K_DOM) return V_UNDEF;
+    const idh = field(h, 2);
+    if (idh != V_UNDEF and kindOf(idh) == K_STR) return idh;
+    return V_UNDEF;
+}
+fn domSetText(h: u32, v: u32) void {
+    if (kindOf(h) != K_DOM) return;
+    setField(h, 6, newStrFromVal(v));
+}
+fn domText(h: u32) u32 {
+    if (kindOf(h) != K_DOM) return rd(H_EMPTY);
+    const t = field(h, 6);
+    if (kindOf(t) == K_STR) return t;
+    return rd(H_EMPTY);
+}
+fn domClass(h: u32) u32 {
+    if (kindOf(h) != K_DOM) return rd(H_EMPTY);
+    if (getPropName(rd(hIdx(h) + 5), "className")) |v| return if (kindOf(v) == K_STR) v else rd(H_EMPTY);
+    return rd(H_EMPTY);
+}
+fn domHasClass(h: u32, cls: []const u8) bool {
+    if (kindOf(h) != K_DOM) return false;
+    const cv = getPropName(rd(hIdx(h) + 5), "className") orelse return false;
+    var buf: [256]u8 = undefined;
+    const cs = toBuf(cv, &buf);
+    const n = cs.len;
+    var i: usize = 0;
+    while (i < n) {
+        while (i < n and cs[i] == ' ') : (i += 1) {}
+        const st = i;
+        while (i < n and cs[i] != ' ') : (i += 1) {}
+        if (i - st == cls.len and std.mem.eql(u8, cs[st..i], cls)) return true;
+    }
+    return false;
+}
+fn domAddClass(h: u32, cls: []const u8, on: bool) void {
+    if (domHasClass(h, cls) == on) return;
+    const cs = domClass(h);
+    var buf: [512]u8 = undefined;
+    const s = toBuf(cs, &buf);
+    var out: [512]u8 = undefined;
+    var n: usize = 0;
+    if (on) {
+        @memcpy(out[0..s.len], s);
+        n = s.len;
+        if (n > 0) { out[n] = ' '; n += 1; }
+        @memcpy(out[n .. n + cls.len], cls);
+        n += cls.len;
+    } else {
+        var i: usize = 0;
+        while (i < s.len) {
+            while (i < s.len and s[i] == ' ') : (i += 1) {}
+            const st = i;
+            while (i < s.len and s[i] != ' ') : (i += 1) {}
+            const tok = s[st..i];
+            if (tok.len == 0 or std.mem.eql(u8, tok, cls)) continue;
+            if (n > 0) { out[n] = ' '; n += 1; }
+            @memcpy(out[n .. n + tok.len], tok);
+            n += tok.len;
+        }
+    }
+    setPropC(h, "className", newStrBytes(out[0..n]));
+}
+fn getPropDom(h: u32, key_h: u32) u32 {
+    const idx = hIdx(h);
+    if (keyIs(key_h, "textContent") or keyIs(key_h, "innerText") or keyIs(key_h, "innerHTML")) return domText(h);
+    if (keyIs(key_h, "className")) return domClass(h);
+    if (keyIs(key_h, "classList")) return rd(idx + 8);
+    if (keyIs(key_h, "style")) return rd(idx + 7);
+    if (keyIs(key_h, "children")) return rd(idx + 4);
+    if (keyIs(key_h, "parentNode") or keyIs(key_h, "parentElement")) return rd(idx + 3);
+    if (keyIs(key_h, "id")) return field(h, 2);
+    if (keyIs(key_h, "tagName")) return field(h, 1);
+    if (keyIs(key_h, "offsetWidth") or keyIs(key_h, "clientWidth")) return fb(512.0);
+    if (keyIs(key_h, "offsetHeight") or keyIs(key_h, "clientHeight")) return fb(384.0);
+    if (keyIs(key_h, "dataset")) {
+        if (getPropHead(rd(idx + 5), newStrBytes("__dataset"))) |v| return v;
+        const ds = newPlain();
+        setPropRaw(h, newStrBytes("__dataset"), ds);
+        return ds;
+    }
+    if (getPropHead(rd(idx + 5), key_h)) |v| return v;
+    const methods = .{
+        .{ "appendChild", B.el_append_child }, .{ "append", B.el_append }, .{ "remove", B.el_remove },
+        .{ "prepend", B.el_prepend }, .{ "addEventListener", B.el_add_listener },
+        .{ "removeEventListener", B.el_rm_listener }, .{ "click", B.el_click }, .{ "focus", B.el_focus },
+        .{ "select", B.el_select }, .{ "getContext", B.el_get_context }, .{ "closest", B.el_closest },
+        .{ "querySelector", B.el_query }, .{ "querySelectorAll", B.el_query_all }, .{ "contains", B.el_contains },
+        .{ "setAttribute", B.el_set_attr }, .{ "getAttribute", B.el_get_attr }, .{ "removeChild", B.el_remove_child },
+        .{ "insertBefore", B.el_insert_before },
+    };
+    inline for (methods) |e| if (keyIs(key_h, e[0])) return mkB(@intFromEnum(e[1]));
+    if (keyIs(key_h, "value")) {
+        const v = getPropHead(rd(idx + 5), key_h);
+        if (v) |x| return x;
+        return newStrBytes("");
+    }
+    return V_UNDEF;
+}
+fn domAppend(parent: u32, child: u32) void {
+    if (kindOf(parent) != K_DOM or kindOf(child) != K_DOM) return;
+    if (parent == child) return;
+    // A DOM node has one parent: detach from an old parent first, and refuse
+    // an append that would put an ancestor under its descendant (cycle).
+    var cur: u32 = parent;
+    var guard: u32 = 0;
+    while (kindOf(cur) == K_DOM and guard < 1024) : (guard += 1) {
+        if (cur == child) return;
+        cur = field(cur, 3);
+    }
+    const oldp = field(child, 3);
+    if (kindOf(oldp) == K_DOM) {
+        const och = field(oldp, 4);
+        const on = arrLen(och);
+        var i: u32 = 0; var w: u32 = 0;
+        while (i < on) : (i += 1) {
+            const v = arrGet(och, i);
+            if (v != child) { arrSet(och, w, v); w += 1; }
+        }
+        setField(och, 1, w);
+    }
+    const ch = field(parent, 4);
+    _ = arrPush(ch, child);
+    setField(child, 3, parent);
+}
+var dbg_render_budget: u32 = 0;
+fn domRemove(h: u32) void {
+    if (kindOf(h) != K_DOM) return;
+    const p = field(h, 3);
+    if (kindOf(p) == K_DOM) {
+        const ch = field(p, 4);
+        const n = arrLen(ch);
+        var i: u32 = 0;
+        var w: u32 = 0;
+        while (i < n) : (i += 1) {
+            const v = arrGet(ch, i);
+            if (v != h) { arrSet(ch, w, v); w += 1; }
+        }
+        setField(ch, 1, w);
+    }
+    setField(h, 3, V_NULL);
+}
+fn domFindById(id_h: u32) u32 {
+    const n = rd(H_DOMN);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        if (strEq(rd(DOMTAB + i * 2), id_h)) return rd(DOMTAB + i * 2 + 1);
+    }
+    return V_NULL;
+}
+fn domRegisterId(id_h: u32, h: u32) void {
+    const old = domFindById(id_h);
+    if (old != V_NULL) {
+        setField(old, 2, id_h);
+        const n = rd(H_DOMN);
+        var i: u32 = 0;
+        while (i < n) : (i += 1) if (strEq(rd(DOMTAB + i * 2), id_h)) { wr(DOMTAB + i * 2 + 1, h); return; };
+    }
+    const n = rd(H_DOMN);
+    if (n >= MAX_DOM) return;
+    wr(DOMTAB + n * 2, id_h);
+    wr(DOMTAB + n * 2 + 1, h);
+    wr(H_DOMN, n + 1);
+}
+fn domAdd(id_id: u32, tag_id: u32, cls_id: u32, parent_id: u32) u32 {
+    const tag = staticStr(tag_id);
+    const idh = staticStr(id_id);
+    const h = newDom(if (kindOf(tag) == K_STR) tag else newStrBytes("div"), if (kindOf(idh) == K_STR) idh else V_UNDEF);
+    if (kindOf(staticStr(cls_id)) == K_STR) setPropC(h, "className", staticStr(cls_id));
+    if (parent_id != 0) {
+        const ph = domFindById(staticStr(parent_id));
+        if (ph != V_NULL) domAppend(ph, h);
+    }
+    if (id_id != 0) domRegisterId(staticStr(id_id), h);
+    return h;
+}
+fn parseStyleDecl(h: u32, decl: []const u8) void {
+    const st = field(h, 7);
+    var i: usize = 0;
+    while (i < decl.len) {
+        var j = i;
+        while (j < decl.len and decl[j] != ';') : (j += 1) {}
+        const part = decl[i..j];
+        if (std.mem.indexOfScalar(u8, part, ':')) |colon| {
+            const name = std.mem.trim(u8, part[0..colon], " \t\r\n");
+            const val = std.mem.trim(u8, part[colon + 1 ..], " \t\r\n");
+            if (name.len > 0 and val.len > 0) {
+                const kh = newStrBytes(name);
+                const vh = newStrBytes(val);
+                setPropRaw(st, kh, vh);
+            }
+        }
+        i = j + 1;
+    }
+}
+fn setStyleCss(h: u32, css: []const u8) void {
+    parseStyleDecl(h, css);
+}
+
+fn fsin(x: f32) f32 { return @bitCast(ff.sin32(@bitCast(x))); }
+fn fcos(x: f32) f32 { return @bitCast(ff.cos32(@bitCast(x))); }
+fn fexp(x: f32) f32 { return @bitCast(ff.exp32(@bitCast(x))); }
+fn fpow(x: f32, y: f32) f32 { return @bitCast(ff.pow32(@bitCast(x), @bitCast(y))); }
+fn ftrunc(x: f32) f32 { return @floatFromInt(@as(i64, @intFromFloat(x))); }
+fn pushArg(v: u32) void {
+    const n = rd(H_ARGC);
+    if (n < MAX_ARGC) { wr(ARGC_BASE + n, v); wr(H_ARGC, n + 1); }
+}
+fn argAt(argc: u32, idx: u32) u32 {
+    const top = rd(H_ARGC);
+    if (argc > top or idx >= argc) return V_UNDEF;
+    return rd(ARGC_BASE + top - argc + idx);
+}
+fn dropArgs(n: u32) void {
+    const top = rd(H_ARGC);
+    wr(H_ARGC, if (n >= top) 0 else top - n);
+}
+fn callWith(cb: u32, thisv: u32, argc: u32, argv: []const u32) u32 {
+    // used by internal builtins (Array.map etc): push args manually, call a builtin
+    _ = cb; _ = thisv; _ = argc; _ = argv;
+    return V_UNDEF;
+}
+fn valToStrTmp(v: u32, buf: []u8) []const u8 {
+    if (kindOf(v) == K_STR) {
+        const n = @min(strLen(v), @as(u32, @intCast(buf.len)));
+        var i: u32 = 0;
+        while (i < n) : (i += 1) buf[i] = strByte(v, i);
+        return buf[0..n];
+    }
+    return toBuf(v, buf);
+}
+fn parseF32Str(s: []const u8) f32 {
+    const str = std.mem.trim(u8, s, " \t\r\n");
+    if (str.len == 0) return std.math.nan(f32);
+    var i: usize = 0;
+    var neg = false;
+    if (str[i] == '-' or str[i] == '+') { neg = str[i] == '-'; i += 1; }
+    var acc: f64 = 0; var saw = false;
+    while (i < str.len and str[i] >= '0' and str[i] <= '9') : (i += 1) { acc = acc * 10 + @as(f64, @floatFromInt(str[i] - '0')); saw = true; }
+    if (i < str.len and str[i] == '.') {
+        i += 1;
+        var sc: f64 = 0.1;
+        while (i < str.len and str[i] >= '0' and str[i] <= '9') : (i += 1) { acc += @as(f64, @floatFromInt(str[i] - '0')) * sc; sc *= 0.1; saw = true; }
+    }
+    if (!saw) return std.math.nan(f32);
+    return @floatCast(if (neg) -acc else acc);
+}
+fn parseIntStr(v: u32, radix_in: i32) f32 {
+    var buf: [128]u8 = undefined;
+    const s = valToStrTmp(v, &buf);
+    var i: usize = 0;
+    while (i < s.len and (s[i] == ' ' or s[i] == '\t' or s[i] == '\n')) : (i += 1) {}
+    var neg = false;
+    if (i < s.len and (s[i] == '-' or s[i] == '+')) { neg = s[i] == '-'; i += 1; }
+    var radix: u32 = if (radix_in == 0) 10 else @intCast(@max(2, @min(36, radix_in)));
+    if (radix_in == 0 and i + 1 < s.len and s[i] == '0' and (s[i + 1] == 'x' or s[i + 1] == 'X')) { radix = 16; i += 2; }
+    var acc: i64 = 0; var saw = false;
+    while (i < s.len) : (i += 1) {
+        const ch = s[i];
+        var d: i64 = -1;
+        if (ch >= '0' and ch <= '9') d = ch - '0' else if (ch >= 'a' and ch <= 'z') d = ch - 'a' + 10 else if (ch >= 'A' and ch <= 'Z') d = ch - 'A' + 10;
+        if (d < 0 or d >= @as(i64, @intCast(radix))) break;
+        acc = acc * @as(i64, @intCast(radix)) + d; saw = true;
+    }
+    if (!saw) return std.math.nan(f32);
+    return @as(f32, @floatFromInt(if (neg) -acc else acc));
+}
+
+fn biMath(id: B, argc: u32) u32 {
+    switch (id) {
+        .math_abs => return fb(@abs(numOf(argAt(argc, 0)))),
+        .math_floor => return fb(@floor(numOf(argAt(argc, 0)))),
+        .math_ceil => return fb(@ceil(numOf(argAt(argc, 0)))),
+        .math_round => return fb(@floor(numOf(argAt(argc, 0)) + 0.5)),
+        .math_sin => return fb(fsin(numOf(argAt(argc, 0)))),
+        .math_cos => return fb(fcos(numOf(argAt(argc, 0)))),
+        .math_tan => return fb(fsin(numOf(argAt(argc, 0))) / fcos(numOf(argAt(argc, 0)))),
+        .math_sqrt => return fb(@sqrt(numOf(argAt(argc, 0)))),
+        .math_exp => return fb(fexp(numOf(argAt(argc, 0)))),
+        .math_log => return fb(@log(numOf(argAt(argc, 0)))),
+        .math_pow => return fb(fpow(numOf(argAt(argc, 0)), numOf(argAt(argc, 1)))),
+        .math_atan2 => return fb(std.math.atan2(numOf(argAt(argc, 0)), numOf(argAt(argc, 1)))),
+        .math_sign => {
+            const a0 = numOf(argAt(argc, 0));
+            return fb(if (a0 > 0) 1 else if (a0 < 0) -1 else a0);
+        },
+        .math_random => {
+            var x = rd(H_RNG);
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            k_rand_sync(x);
+            return fb(@as(f32, @floatFromInt(x & 0xFFFFFF)) / 16777216.0);
+        },
+        .math_min => {
+            var m = std.math.inf(f32);
+            var i: u32 = 0;
+            while (i < argc) : (i += 1) { const v = numOf(argAt(argc, i)); if (v != v) return fb(v); if (v < m) m = v; }
+            return fb(m);
+        },
+        .math_max => {
+            var m = -std.math.inf(f32);
+            var i: u32 = 0;
+            while (i < argc) : (i += 1) { const v = numOf(argAt(argc, i)); if (v != v) return fb(v); if (v > m) m = v; }
+            return fb(m);
+        },
+        .math_hypot => {
+            var s: f32 = 0;
+            var i: u32 = 0;
+            while (i < argc) : (i += 1) { const v = numOf(argAt(argc, i)); s += v * v; }
+            return fb(@sqrt(s));
+        },
+        else => return V_UNDEF,
+    }
+}
+fn k_rand_sync(x: u32) void { wr(H_RNG, x); }
+
+fn biDoc(id: B, argc: u32) u32 {
+    const doc = rd(H_IF_DOC);
+    switch (id) {
+        .doc_get_by_id => {
+            const idh = newStrFromVal(argAt(argc, 0));
+            const found = domFindById(idh);
+            if (found != V_NULL) return found;
+            const h = newDom(newStrBytes("div"), idh);
+            domRegisterId(idh, h);
+            if (strBytesEq(idh, "c")) { setPropC(h, "width", fb(512.0)); setPropC(h, "height", fb(384.0)); }
+            return h;
+        },
+        .doc_create => {
+            const tag = newStrFromVal(argAt(argc, 0));
+            const h = newDom(tag, V_UNDEF);
+            return h;
+        },
+        .doc_create_text => {
+            const h = newDom(newStrBytes("#text"), V_UNDEF);
+            domSetText(h, argAt(argc, 0));
+            return h;
+        },
+        .doc_query_all => {
+            const res = newArray();
+            const sel = newStrFromVal(argAt(argc, 0));
+            collectQuery(res, sel, false);
+            return res;
+        },
+        .doc_query => {
+            const sel = newStrFromVal(argAt(argc, 0));
+            const res = newArray();
+            collectQuery(res, sel, false);
+            return if (arrLen(res) > 0) arrGet(res, 0) else V_NULL;
+        },
+        .doc_add_listener => return addListener(rd(H_GLOBALS), argc),
+        .doc_rm_listener => return removeListener(rd(H_GLOBALS), argc),
+        .global_add_listener => return addListener(rd(H_GLOBALS), argc),
+        .global_rm_listener => return removeListener(rd(H_GLOBALS), argc),
+        else => {
+            _ = doc;
+            return V_UNDEF;
+        },
+    }
+}
+fn collectQuery(res: u32, sel: u32, _: bool) void {
+    // supports '.class', '#id', 'tag', simple selectors
+    const n = rd(H_DOMN);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const h = rd(DOMTAB + i * 2 + 1);
+        if (matchSimpleSelector(h, sel)) { _ = arrPush(res, h); }
+    }
+}
+fn matchSimpleSelector(h: u32, sel: u32) bool {
+    if (kindOf(h) != K_DOM) return false;
+    var buf: [128]u8 = undefined;
+    const s = valToStrTmp(sel, &buf);
+    if (s.len == 0) return false;
+    if (s[0] == '.') {
+        var cb: [64]u8 = undefined;
+        @memcpy(cb[0 .. @min(63, s.len - 1)], s[1 .. @min(64, s.len)]);
+        return domHasClass(h, cb[0 .. @min(63, s.len - 1)]);
+    }
+    if (s[0] == '#') {
+        const idh = domId(h);
+        if (idh == V_UNDEF) return false;
+        var ab: [64]u8 = undefined;
+        const aid = toBuf(idh, &ab);
+        return std.mem.eql(u8, aid, s[1..]);
+    }
+    var tb: [32]u8 = undefined;
+    const tag = toBuf(field(h, 1), &tb);
+    return std.ascii.eqlIgnoreCase(tag, s);
+}
+
+fn addListener(h: u32, argc: u32) u32 {
+    const typ = newStrFromVal(argAt(argc, 0));
+    const fnv = argAt(argc, 1);
+    if (kindOf(h) == K_DOM) {
+        const la = field(h, 9);
+        _ = arrPush(la, typ); _ = arrPush(la, fnv);
+    } else {
+        // global listeners stored on globals hidden prop
+        var arr: u32 = V_UNDEF;
+        if (getPropName(rd(hIdx(h) + 2), "__listeners")) |x| arr = x else { arr = newArray(); setPropName(h, "__listeners", arr); }
+        _ = arrPush(arr, typ); _ = arrPush(arr, fnv);
+    }
+    return V_UNDEF;
+}
+fn removeListener(h: u32, argc: u32) u32 {
+    const typ = newStrFromVal(argAt(argc, 0));
+    const fnv = argAt(argc, 1);
+    var arr: u32 = V_UNDEF;
+    if (kindOf(h) == K_DOM) arr = field(h, 9) else {
+        if (getPropName(rd(hIdx(h) + 2), "__listeners")) |x| arr = x;
+    }
+    if (kindOf(arr) != K_ARR) return V_UNDEF;
+    const n = arrLen(arr);
+    var i: u32 = 0; var w: u32 = 0;
+    while (i + 1 < n) : (i += 2) {
+        if (strEq(arrGet(arr, i), typ) and arrGet(arr, i + 1) == fnv) continue;
+        arrSet(arr, w, arrGet(arr, i)); arrSet(arr, w + 1, arrGet(arr, i + 1)); w += 2;
+    }
+    setField(arr, 1, w);
+    return V_UNDEF;
+}
+
+fn biEl(h: u32, id: B, argc: u32) u32 {
+    switch (id) {
+        .el_append_child, .el_append, .el_prepend => {
+            var i: u32 = 0;
+            while (i < argc) : (i += 1) { const ch = argAt(argc, i); if (kindOf(ch) == K_DOM) domAppend(h, ch); }
+            return argAt(argc, 0);
+        },
+        .el_remove => { domRemove(h); return V_UNDEF; },
+        .el_add_listener => return addListener(h, argc),
+        .el_rm_listener => return removeListener(h, argc),
+        .el_click => {
+            if (kindOf(h) == K_DOM) {
+                const la = field(h, 9);
+                dispatchOn(h, la, "click", mkEvent("click", h));
+            }
+            return V_UNDEF;
+        },
+        .el_focus, .el_select => return V_UNDEF,
+        .el_get_context => {
+            const kind = newStrFromVal(argAt(argc, 0));
+            if (strBytesEq(kind, "webgl") or strBytesEq(kind, "experimental-webgl")) {
+                const kh = newStrBytes("__glctx");
+                if (getPropHead(rd(hIdx(h) + 5), kh)) |v| return v;
+                const ctx = makeGLContext();
+                setPropRaw(h, kh, ctx);
+                return ctx;
+            }
+            if (strBytesEq(kind, "2d")) {
+                const kh = newStrBytes("__ctx2d");
+                if (getPropHead(rd(hIdx(h) + 5), kh)) |v| return v;
+                const ctx = newPlain();
+                setPropC(ctx, "fillRect", mkB(@intFromEnum(B.fillRect)));
+                setPropC(ctx, "strokeRect", mkB(@intFromEnum(B.strokeRect)));
+                setPropC(ctx, "fillText", mkB(@intFromEnum(B.fillText)));
+                setPropC(ctx, "clearRect", mkB(@intFromEnum(B.clearRect2)));
+                setPropC(ctx, "beginPath", mkB(@intFromEnum(B.beginPath)));
+                setPropC(ctx, "arc", mkB(@intFromEnum(B.arc)));
+                setPropC(ctx, "fill", mkB(@intFromEnum(B.fill)));
+                setPropC(ctx, "stroke", mkB(@intFromEnum(B.stroke)));
+                setPropC(ctx, "save", mkB(@intFromEnum(B.save)));
+                setPropC(ctx, "restore", mkB(@intFromEnum(B.restore)));
+                setPropC(ctx, "translate", mkB(@intFromEnum(B.translate)));
+                setPropC(ctx, "scale", mkB(@intFromEnum(B.scale)));
+                setPropC(ctx, "rotate", mkB(@intFromEnum(B.rotate)));
+                setPropRaw(h, kh, ctx);
+                return ctx;
+            }
+            return V_NULL;
+        },
+        .el_closest => {
+            var key_h = newStrFromVal(argAt(argc, 0));
+            var cur = h;
+            var guard: u32 = 0;
+            while (kindOf(cur) == K_DOM and guard < 64) : (guard += 1) {
+                if (matchSimpleSelector(cur, key_h)) return cur;
+                cur = field(cur, 3);
+            }
+            _ = &key_h;
+            return V_NULL;
+        },
+        .el_query => { const sel = newStrFromVal(argAt(argc, 0)); return queryInside(h, sel, true); },
+        .el_query_all => {
+            const sel = newStrFromVal(argAt(argc, 0));
+            const res = newArray();
+            queryInner(res, h, sel);
+            return res;
+        },
+        .el_contains => {
+            var cur = argAt(argc, 0);
+            var guard: u32 = 0;
+            while (kindOf(cur) == K_DOM and guard < 64) : (guard += 1) {
+                if (cur == h) return V_TRUE;
+                cur = field(cur, 3);
+            }
+            return V_FALSE;
+        },
+        .el_set_attr => {
+            const name = newStrFromVal(argAt(argc, 0));
+            setProp(h, name, newStrFromVal(argAt(argc, 1)));
+            if (strBytesEq(name, "id")) { setField(h, 2, newStrFromVal(argAt(argc, 1))); domRegisterId(field(h, 2), h); }
+            return V_UNDEF;
+        },
+        .el_get_attr => return getProp(h, newStrFromVal(argAt(argc, 0))),
+        .el_remove_child => { const c0 = argAt(argc, 0); if (kindOf(c0) == K_DOM) domRemove(c0); return c0; },
+        .el_insert_before => {
+            const nw = argAt(argc, 0);
+            if (kindOf(nw) == K_DOM and kindOf(h) == K_DOM) domAppend(h, nw);
+            return nw;
+        },
+        else => return V_UNDEF,
+    }
+}
+fn queryInner(res: u32, h: u32, sel: u32) void {
+    if (kindOf(h) != K_DOM) return;
+    const ch = field(h, 4);
+    const n = arrLen(ch);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const c0 = arrGet(ch, i);
+        if (matchSimpleSelector(c0, sel)) { _ = arrPush(res, c0); }
+        queryInner(res, c0, sel);
+    }
+}
+fn queryInside(h: u32, sel: u32, first: bool) u32 {
+    const res = newArray();
+    queryInner(res, h, sel);
+    if (first and arrLen(res) > 0) return arrGet(res, 0);
+    return V_NULL;
+}
+fn biClassList(iface: u32, id: B, argc: u32) u32 {
+    const el = field(iface, 2);
+    var b0: [128]u8 = undefined;
+    const s0 = valToStrTmp(argAt(argc, 0), &b0);
+    switch (id) {
+        .cl_add => { var i: u32 = 0; while (i < argc) : (i += 1) { var b: [128]u8 = undefined; domAddClass(el, valToStrTmp(argAt(argc, i), &b), true); } return V_UNDEF; },
+        .cl_remove => { var i: u32 = 0; while (i < argc) : (i += 1) { var b: [128]u8 = undefined; domAddClass(el, valToStrTmp(argAt(argc, i), &b), false); } return V_UNDEF; },
+        .cl_toggle => {
+            const has = domHasClass(el, s0);
+            const want = if (argc >= 2) truthy(argAt(argc, 1)) else !has;
+            domAddClass(el, s0, want);
+            return if (want) V_TRUE else V_FALSE;
+        },
+        .cl_contains => return if (domHasClass(el, s0)) V_TRUE else V_FALSE,
+        .cl_replace => {
+            var b1: [128]u8 = undefined;
+            const s1 = valToStrTmp(argAt(argc, 1), &b1);
+            if (domHasClass(el, s0)) { domAddClass(el, s0, false); domAddClass(el, s1, true); return V_TRUE; }
+            return V_FALSE;
+        },
+        else => return V_UNDEF,
+    }
+}
+fn biStyle(h: u32, id: B, argc: u32) u32 {
+    var nb: [128]u8 = undefined;
+    const name = valToStrTmp(argAt(argc, 0), &nb);
+    const kh = newStrBytes(name);
+    switch (id) {
+        .st_set_property => {
+            var vb: [256]u8 = undefined;
+            const val = valToStrTmp(argAt(argc, 1), &vb);
+            setPropRaw(h, kh, newStrBytes(val));
+            return V_UNDEF;
+        },
+        .st_get_property => {
+            if (getPropHead(rd(hIdx(h) + 2), kh)) |v| return v;
+            return newStrBytes("");
+        },
+        .st_remove_property => return V_UNDEF,
+        else => return V_UNDEF,
+    }
+}
+
+fn callBuiltinValue(fnv: u32, thisv: u32, argc: u32) u32 {
+    if (!isBuiltin(fnv)) {
+        setErr(3, 0); return V_UNDEF;
+    }
+    return callBuiltin(@enumFromInt(biId(fnv)), thisv, argc);
+}
+
+fn biStr(s: u32, id: B, argc: u32) u32 {
+    const a0 = argAt(argc, 0);
+    const a1 = argAt(argc, 1);
+    const n: i32 = @intCast(strLen(s));
+    switch (id) {
+        .str_toString => return s,
+        .str_charAt => {
+            const i = toI32(a0);
+            if (i < 0 or i >= n) return newStrBytes("");
+            var b = [1]u8{strByte(s, @intCast(i))};
+            return newStrBytes(b[0..1]);
+        },
+        .str_charCodeAt => {
+            const i = toI32(a0);
+            if (i < 0 or i >= n) return fb(std.math.nan(f32));
+            return fb(@floatFromInt(strByte(s, @intCast(i))));
+        },
+        .str_slice => {
+            var st = toI32(a0); var en = if (argc >= 2) toI32(a1) else n;
+            if (st < 0) st += n; if (en < 0) en += n;
+            if (st < 0) st = 0; if (en > n) en = n;
+            if (en <= st) return newStrBytes("");
+            var buf: [512]u8 = undefined;
+            const len = @min(@as(usize, @intCast(en - st)), buf.len);
+            var i: usize = 0;
+            while (i < len) : (i += 1) buf[i] = strByte(s, @intCast(st + @as(i32, @intCast(i))));
+            return newStrBytes(buf[0..len]);
+        },
+        .str_substring => {
+            var st = toI32(a0); var en = if (argc >= 2) toI32(a1) else n;
+            if (st > en) { const t = st; st = en; en = t; }
+            if (st < 0) st = 0; if (en > n) en = n;
+            if (en <= st) return newStrBytes("");
+            return biStr(s, .str_slice, argc);
+        },
+        .str_substr => {
+            var st = toI32(a0); if (st < 0) st += n; if (st < 0) st = 0;
+            var len = if (argc >= 2) toI32(a1) else n - st;
+            if (len < 0) len = 0; if (st + len > n) len = n - st;
+            var buf: [512]u8 = undefined;
+            const ln = @min(@as(usize, @intCast(len)), buf.len);
+            var i: usize = 0;
+            while (i < ln) : (i += 1) buf[i] = strByte(s, @intCast(st + @as(i32, @intCast(i))));
+            return newStrBytes(buf[0..ln]);
+        },
+        .str_indexOf => {
+            var sb: [128]u8 = undefined;
+            const needle = valToStrTmp(a0, &sb);
+            var start: i32 = if (argc >= 2) toI32(a1) else 0;
+            if (start < 0) start = 0;
+            if (needle.len == 0) return fb(@floatFromInt(@min(start, n)));
+            var i: i32 = start;
+            while (i + @as(i32, @intCast(needle.len)) <= n) : (i += 1) {
+                var ok = true;
+                var j: usize = 0;
+                while (j < needle.len) : (j += 1) if (strByte(s, @intCast(i + @as(i32, @intCast(j)))) != needle[j]) { ok = false; break; };
+                if (ok) return fb(@floatFromInt(i));
+            }
+            return fb(-1);
+        },
+        .str_includes => {
+            const r = biStr(s, .str_indexOf, argc);
+            return if (numOf(r) >= 0) V_TRUE else V_FALSE;
+        },
+        .str_startsWith => {
+            var sb: [128]u8 = undefined;
+            const p = valToStrTmp(a0, &sb);
+            if (p.len > strLen(s)) return V_FALSE;
+            var i: usize = 0;
+            while (i < p.len) : (i += 1) if (strByte(s, @intCast(i)) != p[i]) return V_FALSE;
+            return V_TRUE;
+        },
+        .str_endsWith => {
+            var sb: [128]u8 = undefined;
+            const p = valToStrTmp(a0, &sb);
+            if (p.len > strLen(s)) return V_FALSE;
+            const off = strLen(s) - @as(u32, @intCast(p.len));
+            var i: usize = 0;
+            while (i < p.len) : (i += 1) if (strByte(s, off + @as(u32, @intCast(i))) != p[i]) return V_FALSE;
+            return V_TRUE;
+        },
+        .str_toLowerCase, .str_toUpperCase, .str_trim, .str_trimStart, .str_trimEnd => {
+            var buf: [512]u8 = undefined;
+            const src = toBuf(s, &buf);
+            var st: usize = 0; var en: usize = src.len;
+            if (id == .str_trim or id == .str_trimStart) { while (st < en and (src[st] == ' ' or src[st] == '\t' or src[st] == '\n' or src[st] == '\r')) : (st += 1) {} }
+            if (id == .str_trim or id == .str_trimEnd) { while (en > st and (src[en - 1] == ' ' or src[en - 1] == '\t' or src[en - 1] == '\n' or src[en - 1] == '\r')) : (en -= 1) {} }
+            var out: [512]u8 = undefined;
+            var i: usize = st;
+            while (i < en) : (i += 1) {
+                var ch = src[i];
+                if (id == .str_toLowerCase and ch >= 'A' and ch <= 'Z') ch += 32;
+                if (id == .str_toUpperCase and ch >= 'a' and ch <= 'z') ch -= 32;
+                out[i - st] = ch;
+            }
+            return newStrBytes(out[0 .. en - st]);
+        },
+        .str_split => {
+            const res = newArray();
+            var sb: [64]u8 = undefined;
+            const sep = valToStrTmp(a0, &sb);
+            var buf: [512]u8 = undefined;
+            const src = toBuf(s, &buf);
+            if (sep.len == 0) {
+                var i: usize = 0;
+                while (i < src.len) : (i += 1) { _ = arrPush(res, newStrBytes(src[i .. i + 1])); }
+                return res;
+            }
+            var st: usize = 0;
+            while (st <= src.len) {
+                if (std.mem.indexOfPos(u8, src, st, sep)) |pos| {
+                    _ = arrPush(res, newStrBytes(src[st..pos]));
+                    st = pos + sep.len;
+                } else { _ = arrPush(res, newStrBytes(src[st..])); break; }
+            }
+            return res;
+        },
+        .str_concat => {
+            var out = s;
+            var i: u32 = 0;
+            while (i < argc) : (i += 1) out = newStrConcat(out, newStrFromVal(argAt(argc, i)));
+            return out;
+        },
+        .str_repeat => {
+            var buf: [512]u8 = undefined;
+            const src = toBuf(s, &buf);
+            const times = @max(0, toI32(a0));
+            var out: [512]u8 = undefined;
+            var nout: usize = 0;
+            var t: i32 = 0;
+            while (t < times and nout + src.len <= out.len) : (t += 1) { @memcpy(out[nout .. nout + src.len], src); nout += src.len; }
+            return newStrBytes(out[0..nout]);
+        },
+        .str_at => {
+            var i = toI32(a0);
+            if (i < 0) i += n;
+            if (i < 0 or i >= n) return V_UNDEF;
+            const b = [1]u8{strByte(s, @intCast(i))};
+            return newStrBytes(b[0..1]);
+        },
+        .str_replace, .str_replaceAll => {
+            var sb: [64]u8 = undefined;
+            var rb: [64]u8 = undefined;
+            var srcb: [512]u8 = undefined;
+            const src = toBuf(s, &srcb);
+            const search_v = a0;
+            const rep = valToStrTmp(a1, &rb);
+            var out: [512]u8 = undefined;
+            var nout: usize = 0;
+            if (kindOf(search_v) == K_REGEXP) {
+                const pat = rd(hIdx(search_v) + 1);
+                var pb: [64]u8 = undefined;
+                const ps = toBuf(pat, &pb);
+                if (std.mem.eql(u8, ps, "\\s+")) {
+                    // collapse whitespace runs (general \s+ regex)
+                    var i: usize = 0;
+                    while (i < src.len) {
+                        const w = src[i] == ' ' or src[i] == '\t' or src[i] == '\n' or src[i] == '\r';
+                        if (w) {
+                            while (i < src.len and (src[i] == ' ' or src[i] == '\t' or src[i] == '\n' or src[i] == '\r')) : (i += 1) {}
+                            if (nout + rep.len <= out.len) { @memcpy(out[nout .. nout + rep.len], rep); nout += rep.len; }
+                        } else if (nout < out.len) { out[nout] = src[i]; nout += 1; i += 1; }
+                    }
+                    return newStrBytes(out[0..nout]);
+                }
+                return s;
+            }
+            const search = valToStrTmp(search_v, &sb);
+            if (search.len == 0) return s;
+            var pos: usize = 0;
+            while (pos <= src.len) {
+                if (std.mem.indexOfPos(u8, src, pos, search)) |at| {
+                    const seg = src[pos..at];
+                    if (nout + seg.len <= out.len) { @memcpy(out[nout .. nout + seg.len], seg); nout += seg.len; }
+                    if (nout + rep.len <= out.len) { @memcpy(out[nout .. nout + rep.len], rep); nout += rep.len; }
+                    pos = at + search.len;
+                    if (id == .str_replace) {
+                        const rest = src[pos..];
+                        if (nout + rest.len <= out.len) { @memcpy(out[nout .. nout + rest.len], rest); nout += rest.len; }
+                        pos = src.len + 1;
+                        break;
+                    }
+                } else {
+                    const rest = src[pos..];
+                    if (nout + rest.len <= out.len) { @memcpy(out[nout .. nout + rest.len], rest); nout += rest.len; }
+                    break;
+                }
+            }
+            return newStrBytes(out[0..nout]);
+        },
+        .str_padStart, .str_padEnd => {
+            const target = @max(0, toI32(a0));
+            var pb: [16]u8 = undefined;
+            const pad = if (argc >= 2) valToStrTmp(a1, &pb) else " ";
+            const cur = strLen(s);
+            if (@as(i32, @intCast(cur)) >= target or pad.len == 0) return s;
+            var out: [256]u8 = undefined;
+            const need: usize = @intCast(@as(i32, @intCast(target)) - @as(i32, @intCast(cur)));
+            const fill_len = @min(need, out.len - cur);
+            var i: usize = 0;
+            while (i < fill_len) : (i += 1) out[i] = pad[i % pad.len];
+            var sb: [64]u8 = undefined;
+            const sv = toBuf(s, &sb);
+            if (id == .str_padStart) { @memcpy(out[fill_len .. fill_len + sv.len], sv); }
+            else { @memcpy(out[0..sv.len], sv); var j: usize = 0; while (j < fill_len) : (j += 1) out[sv.len + j] = pad[j % pad.len]; }
+            return newStrBytes(out[0 .. sv.len + fill_len]);
+        },
+        .str_match => {
+            var rb: [64]u8 = undefined;
+            const pat = if (kindOf(a0) == K_REGEXP) toBuf(rd(hIdx(a0) + 1), &rb) else valToStrTmp(a0, &rb);
+            if (std.mem.eql(u8, pat, "\\s+") or std.mem.eql(u8, pat, "^\\s*$")) {
+                var sb: [128]u8 = undefined;
+                const src = toBuf(s, &sb);
+                var allws = true;
+                for (src) |ch| if (ch != ' ' and ch != '\t' and ch != '\n' and ch != '\r') { allws = false; break; };
+                if (allws) { const res = newArray(); _ = arrPush(res, newStrBytes(src)); return res; }
+                return V_NULL;
+            }
+            return V_NULL;
+        },
+        else => return V_UNDEF,
+    }
+}
+
+fn biArr(a: u32, id: B, argc: u32) u32 {
+    const n = arrLen(a);
+    const a0 = argAt(argc, 0);
+    switch (id) {
+        .arr_push => { var i: u32 = 0; while (i < argc) : (i += 1) _ = arrPush(a, argAt(argc, i)); return fb(@floatFromInt(arrLen(a))); },
+        .arr_pop => {
+            if (n == 0) return V_UNDEF;
+            const v = arrGet(a, n - 1); setField(a, 1, n - 1); return v;
+        },
+        .arr_shift => {
+            if (n == 0) return V_UNDEF;
+            const v = arrGet(a, 0);
+            var i: u32 = 1; while (i < n) : (i += 1) arrSet(a, i - 1, arrGet(a, i));
+            setField(a, 1, n - 1); return v;
+        },
+        .arr_unshift => {
+            var k: u32 = argc; while (k > 0) : (k -= 1) {
+                const v = argAt(argc, k - 1);
+                const cap = field(a, 2);
+                if (n + 1 > cap) { const nd = allocCells(cap * 2 + 4); if (nd == 0) return V_NULL; var i: u32 = 0; while (i < n) : (i += 1) wr(nd + i + 1, rd(field(a, 3) + i)); setField(a, 3, nd); setField(a, 2, cap * 2 + 4); }
+                else { var i: u32 = n; while (i > 0) : (i -= 1) wr(field(a, 3) + i, rd(field(a, 3) + i - 1)); }
+                wr(field(a, 3), v); setField(a, 1, arrLen(a) + 1);
+            }
+            return fb(@floatFromInt(arrLen(a)));
+        },
+        .arr_slice => {
+            var st = toI32(a0); var en = if (argc >= 2) toI32(argAt(argc, 1)) else @as(i32, @intCast(n));
+            const ni: i32 = @intCast(n);
+            if (st < 0) st += ni; if (en < 0) en += ni;
+            if (st < 0) st = 0; if (en > ni) en = ni;
+            const res = newArrayCap(@max(@as(u32, 4), @as(u32, @intCast(@max(0, en - st)))));
+            var i = st;
+            while (i < en) : (i += 1) _ = arrPush(res, arrGet(a, @intCast(i)));
+            return res;
+        },
+        .arr_splice => {
+            const st0 = toI32(a0); const st: u32 = @intCast(@min(@max(0, if (st0 < 0) st0 + @as(i32, @intCast(n)) else st0), @as(i32, @intCast(n))));
+            const del: u32 = if (argc >= 2) @intCast(@min(@max(0, toI32(argAt(argc, 1))), @as(i32, @intCast(n - st)))) else n - st;
+            const rem = newArray();
+            var i: u32 = st; while (i < st + del) : (i += 1) _ = arrPush(rem, arrGet(a, i));
+            const ins = if (argc > 2) argc - 2 else 0;
+            const newlen = n - del + ins;
+            const cap = field(a, 2);
+            var nd = field(a, 3);
+            if (newlen > cap) { nd = allocCells(newlen + 8); if (nd == 0) return rem; const od = field(a, 3); var k: u32 = 0; while (k < st) : (k += 1) wr(nd + k, rd(od + k)); setField(a, 3, nd); setField(a, 2, newlen + 8); }
+            var k: u32 = n;
+            while (k > st + del) : (k -= 1) wr(nd + k - del + ins - 1, rd(nd + k - 1));
+            k = 0; while (k < ins) : (k += 1) wr(nd + st + k, argAt(argc, k + 2));
+            setField(a, 1, newlen);
+            return rem;
+        },
+        .arr_indexOf, .arr_lastIndexOf => {
+            if (id == .arr_indexOf) {
+                var i: u32 = if (argc >= 2) @intCast(@max(0, toI32(argAt(argc, 1)))) else 0;
+                while (i < n) : (i += 1) if (valEq(arrGet(a, i), a0, true)) return fb(@floatFromInt(i));
+            } else {
+                var i: i32 = if (argc >= 2) toI32(argAt(argc, 1)) else @as(i32, @intCast(n)) - 1;
+                if (i >= @as(i32, @intCast(n))) i = @as(i32, @intCast(n)) - 1;
+                while (i >= 0) : (i -= 1) if (valEq(arrGet(a, @intCast(i)), a0, true)) return fb(@floatFromInt(i));
+            }
+            return fb(-1);
+        },
+        .arr_includes => {
+            const r = biArr(a, .arr_indexOf, argc);
+            return if (numOf(r) >= 0) V_TRUE else V_FALSE;
+        },
+        .arr_join => {
+            var sb: [16]u8 = undefined;
+            const sep = if (argc >= 1 and a0 != V_UNDEF) valToStrTmp(a0, &sb) else ",";
+            var out: [1024]u8 = undefined;
+            var len: usize = 0;
+            var i: u32 = 0;
+            while (i < n) : (i += 1) {
+                var eb: [64]u8 = undefined;
+                const es = valToStrTmp(arrGet(a, i), &eb);
+                if (len + es.len + sep.len <= out.len) { @memcpy(out[len .. len + es.len], es); len += es.len; }
+                if (i + 1 < n and len + sep.len <= out.len) { @memcpy(out[len .. len + sep.len], sep); len += sep.len; }
+            }
+            return newStrBytes(out[0..len]);
+        },
+        .arr_forEach, .arr_map, .arr_filter, .arr_some, .arr_every, .arr_find, .arr_findIndex, .arr_reduce => {
+            if (!isBuiltin(a0)) { setErr(3, 0); return V_UNDEF; }
+            const res = if (id == .arr_map or id == .arr_filter) newArray() else V_UNDEF;
+            var i: u32 = 0;
+            while (i < n) : (i += 1) {
+                pushArg(arrGet(a, i)); pushArg(fb(@floatFromInt(i))); pushArg(a);
+                const r = callBuiltinValue(a0, V_UNDEF, 3);
+                dropArgs(3);
+                switch (id) {
+                    .arr_forEach => {},
+                    .arr_map => _ = arrPush(res, r),
+                    .arr_filter => if (truthy(r)) { _ = arrPush(res, arrGet(a, i)); },
+                    .arr_some => if (truthy(r)) return V_TRUE,
+                    .arr_every => if (!truthy(r)) return V_FALSE,
+                    .arr_find => if (truthy(r)) return arrGet(a, i),
+                    .arr_findIndex => if (truthy(r)) return fb(@floatFromInt(i)),
+                    else => {},
+                }
+            }
+            return switch (id) {
+                .arr_forEach => V_UNDEF, .arr_map, .arr_filter => res,
+                .arr_some => V_FALSE, .arr_every => V_TRUE, .arr_find => V_UNDEF, .arr_findIndex => fb(-1), else => V_UNDEF,
+            };
+        },
+        .arr_reverse => {
+            var i: u32 = 0;
+            while (i < n / 2) : (i += 1) { const x = arrGet(a, i); arrSet(a, i, arrGet(a, n - 1 - i)); arrSet(a, n - 1 - i, x); }
+            return a;
+        },
+        .arr_sort => {
+            var i: u32 = 1;
+            while (i < n) : (i += 1) {
+                const x = arrGet(a, i); var j = i;
+                while (j > 0) : (j -= 1) {
+                    var b0: [64]u8 = undefined; var b1: [64]u8 = undefined;
+                    const s0 = valToStrTmp(arrGet(a, j - 1), &b0);
+                    const s1 = valToStrTmp(x, &b1);
+                    const cmp: i32 = if (argc >= 1 and isBuiltin(a0)) blk: { pushArg(arrGet(a, j - 1)); pushArg(x); const r = callBuiltinValue(a0, V_UNDEF, 2); dropArgs(2); break :blk toI32(r); } else if (std.mem.order(u8, s0, s1) == .gt) 1 else -1;
+                    if (cmp <= 0) break;
+                    arrSet(a, j, arrGet(a, j - 1));
+                }
+                arrSet(a, j, x);
+            }
+            return a;
+        },
+        .arr_concat => {
+            const res = newArray();
+            var i: u32 = 0; while (i < n) : (i += 1) _ = arrPush(res, arrGet(a, i));
+            var k: u32 = 0; while (k < argc) : (k += 1) {
+                const v = argAt(argc, k);
+                if (kindOf(v) == K_ARR) { var j: u32 = 0; while (j < arrLen(v)) : (j += 1) _ = arrPush(res, arrGet(v, j)); }
+                else _ = arrPush(res, v);
+            }
+            return res;
+        },
+        .arr_fill => {
+            var i: u32 = 0; while (i < n) : (i += 1) arrSet(a, i, a0); return a;
+        },
+        .arr_at => {
+            var i = toI32(a0); if (i < 0) i += @as(i32, @intCast(n));
+            if (i < 0 or i >= @as(i32, @intCast(n))) return V_UNDEF;
+            return arrGet(a, @intCast(i));
+        },
+        .arr_values => {
+            const res = newArray(); var i: u32 = 0; while (i < n) : (i += 1) _ = arrPush(res, arrGet(a, i)); return res;
+        },
+        else => return V_UNDEF,
+    }
+}
+
+fn biTyped(h: u32, id: B, argc: u32) u32 {
+    const n = field(h, 2);
+    const a0 = argAt(argc, 0);
+    switch (id) {
+        .ta_set => {
+            if (kindOf(a0) == K_TYPED or kindOf(a0) == K_ARR) {
+                const off: u32 = if (argc >= 2) @intCast(@max(0, toI32(argAt(argc, 1)))) else 0;
+                const srcn: u32 = if (kindOf(a0) == K_TYPED) field(a0, 2) else arrLen(a0);
+                var i: u32 = 0;
+                while (i < srcn and off + i < n) : (i += 1) {
+                    const v = if (kindOf(a0) == K_TYPED) typedGet(a0, i) else arrGet(a0, i);
+                    typedSet(h, off + i, v);
+                }
+            }
+            return V_UNDEF;
+        },
+        .ta_fill => { var i: u32 = 0; while (i < n) : (i += 1) typedSet(h, i, a0); return h; },
+        .ta_slice => {
+            const res = newTyped(field(h, 1), n);
+            var i: u32 = 0; while (i < n) : (i += 1) typedSet(res, i, typedGet(h, i));
+            return res;
+        },
+        .ta_subarray => return h,
+        else => return V_UNDEF,
+    }
+}
+fn biSet(s: u32, id: B, argc: u32) u32 {
+    const a0 = argAt(argc, 0);
+    switch (id) {
+        .set_add => { _ = setAdd(s, a0); return s; },
+        .set_has => return if (setHas(s, a0)) V_TRUE else V_FALSE,
+        .set_delete => {
+            const n = field(s, 1);
+            var i: u32 = 0; var w: u32 = 0; var found = false;
+            while (i < n) : (i += 1) {
+                const v = rd(field(s, 3) + i);
+                if (valEq(v, a0, true)) { found = true; continue; }
+                wr(field(s, 3) + w, v); w += 1;
+            }
+            setField(s, 1, w);
+            return if (found) V_TRUE else V_FALSE;
+        },
+        .set_clear => { setField(s, 1, 0); return V_UNDEF; },
+        .set_values, .set_keys => {
+            const res = newArray();
+            var i: u32 = 0; while (i < field(s, 1)) : (i += 1) _ = arrPush(res, rd(field(s, 3) + i));
+            return res;
+        },
+        .set_entries => {
+            const res = newArray();
+            var i: u32 = 0; while (i < field(s, 1)) : (i += 1) { const pair = newArray(); _ = arrPush(pair, rd(field(s, 3) + i)); _ = arrPush(pair, rd(field(s, 3) + i)); _ = arrPush(res, pair); }
+            return res;
+        },
+        .set_forEach => {
+            if (!isBuiltin(a0)) { setErr(3, 0); return V_UNDEF; }
+            var i: u32 = 0;
+            while (i < field(s, 1)) : (i += 1) {
+                const v = rd(field(s, 3) + i);
+                pushArg(v); pushArg(v); pushArg(s);
+                _ = callBuiltinValue(a0, V_UNDEF, 3);
+                dropArgs(3);
+            }
+            return V_UNDEF;
+        },
+        else => return V_UNDEF,
+    }
+}
+fn biMap(m: u32, id: B, argc: u32) u32 {
+    const a0 = argAt(argc, 0);
+    switch (id) {
+        .map_set => { _ = mapSet(m, a0, argAt(argc, 1)); return m; },
+        .map_get => { const i = mapFind(m, a0); if (i < 0) return V_UNDEF; return rd(field(m, 3) + @as(u32, @intCast(i)) * 2 + 1); },
+        .map_has => return if (mapFind(m, a0) >= 0) V_TRUE else V_FALSE,
+        .map_delete => {
+            const n = field(m, 1);
+            var i: u32 = 0; var w: u32 = 0; var found = false;
+            while (i < n) : (i += 1) {
+                const k = rd(field(m, 3) + i * 2);
+                if (valEq(k, a0, true)) { found = true; continue; }
+                wr(field(m, 3) + w * 2, k); wr(field(m, 3) + w * 2 + 1, rd(field(m, 3) + i * 2 + 1)); w += 1;
+            }
+            setField(m, 1, w);
+            return if (found) V_TRUE else V_FALSE;
+        },
+        .map_clear => { setField(m, 1, 0); return V_UNDEF; },
+        .map_values => {
+            const res = newArray(); var i: u32 = 0; while (i < field(m, 1)) : (i += 1) _ = arrPush(res, rd(field(m, 3) + i * 2 + 1)); return res;
+        },
+        .map_keys => {
+            const res = newArray(); var i: u32 = 0; while (i < field(m, 1)) : (i += 1) _ = arrPush(res, rd(field(m, 3) + i * 2)); return res;
+        },
+        .map_entries => {
+            const res = newArray(); var i: u32 = 0; while (i < field(m, 1)) : (i += 1) { const pair = newArray(); _ = arrPush(pair, rd(field(m, 3) + i * 2)); _ = arrPush(pair, rd(field(m, 3) + i * 2 + 1)); _ = arrPush(res, pair); } return res;
+        },
+        .map_forEach => {
+            if (!isBuiltin(a0)) { setErr(3, 0); return V_UNDEF; }
+            var i: u32 = 0;
+            while (i < field(m, 1)) : (i += 1) {
+                pushArg(rd(field(m, 3) + i * 2 + 1)); pushArg(rd(field(m, 3) + i * 2)); pushArg(m);
+                _ = callBuiltinValue(a0, V_UNDEF, 3); dropArgs(3);
+            }
+            return V_UNDEF;
+        },
+        else => return V_UNDEF,
+    }
+}
+
+// ---- events / work queue ----
+fn mkEvent(typ: []const u8, target: u32) u32 {
+    const e = newPlain();
+    setPropC(e, "type", newStrBytes(typ));
+    setPropC(e, "target", target);
+    setPropC(e, "currentTarget", target);
+    setPropC(e, "repeat", V_FALSE);
+    setPropC(e, "key", newStrBytes(""));
+    setPropC(e, "pointerId", fb(1.0));
+    setPropC(e, "clientX", fb(0.0));
+    setPropC(e, "clientY", fb(0.0));
+    setPropC(e, "preventDefault", mkB(@intFromEnum(B.ev_prevent)));
+    setPropC(e, "stopPropagation", mkB(@intFromEnum(B.ev_stop)));
+    return e;
+}
+fn pushWork(cb: u32, thisv: u32, argc: u32, argv: []const u32) void {
+    const item = newPlain();
+    setPropC(item, "cb", cb);
+    setPropC(item, "this", thisv);
+    const a = newArrayCap(@max(4, argc));
+    var i: u32 = 0;
+    while (i < argc) : (i += 1) _ = arrPush(a, argv[i]);
+    setPropC(item, "args", a);
+    _ = arrPush(rd(H_EVENTS), item);
+}
+fn dispatchOn(h: u32, la: u32, typ: []const u8, ev: u32) void {
+    if (kindOf(la) != K_ARR) return;
+    const n = arrLen(la);
+    var i: u32 = 0;
+    while (i + 1 < n) : (i += 2) {
+        if (strBytesEq(arrGet(la, i), typ)) {
+            const argv = [1]u32{ev};
+            pushWork(arrGet(la, i + 1), h, 1, &argv);
+        }
+    }
+}
+fn keyNameForBit(bit: u5) []const u8 {
+    return switch (bit) {
+        0 => "ArrowLeft", 1 => "ArrowRight", 2 => "ArrowUp", 3 => "ArrowDown",
+        4 => " ", 5 => "w", 6 => "a", 7 => "b", 8 => "Enter", 9 => "Escape",
+        else => "",
+    };
+}
+fn frameBegin() void {
+    const tick = rd(H_TICK) + 1;
+    wr(H_TICK, tick);
+    const now: f32 = @as(f32, @floatFromInt(tick)) * (1000.0 / 60.0);
+    wr(H_NOW, fb(now));
+    const cur_in = c.rd32(c.ADDR_INPUT);
+    if (tick == 1) wr(H_RNG, 0x9E3779B9 ^ cur_in);
+    const prev_in = rd(H_PREV_IN);
+    const diff = cur_in ^ prev_in;
+    const g = rd(H_GLOBALS);
+    var la: u32 = V_UNDEF;
+    if (getPropName(rd(hIdx(g) + 2), "__listeners")) |x| la = x;
+    var bit: u5 = 0;
+    while (bit < 10) : (bit += 1) {
+        const mask: u32 = @as(u32, 1) << bit;
+        if ((diff & mask) != 0) {
+            const down = (cur_in & mask) != 0;
+            const ev = mkEvent(if (down) "keydown" else "keyup", V_UNDEF);
+            setPropC(ev, "key", newStrBytes(keyNameForBit(bit)));
+            if (kindOf(la) == K_ARR) {
+                const n = arrLen(la);
+                var i: u32 = 0;
+                while (i + 1 < n) : (i += 2) {
+                    if (strBytesEq(arrGet(la, i), if (down) "keydown" else "keyup")) {
+                        const argv = [1]u32{ev};
+                        pushWork(arrGet(la, i + 1), g, 1, &argv);
+                    }
+                }
+            }
+        }
+    }
+    wr(H_PREV_IN, cur_in);
+    // snapshot rAF next -> current, enqueue callbacks with timestamp
+    const raf_c = rd(H_RAFC); const raf_n = rd(H_RAFN);
+    const rn = arrLen(raf_n);
+    var i: u32 = 0;
+    while (i < rn) : (i += 1) {
+        const fnv = arrGet(raf_n, i);
+        const argv = [1]u32{fb(now)};
+        pushWork(fnv, V_UNDEF, 1, &argv);
+    }
+    setField(raf_n, 1, 0);
+    _ = raf_c;
+}
+fn pumpReady() bool {
+    const q = rd(H_EVENTS);
+    if (arrLen(q) > 0) {
+        const item = arrGet(q, 0);
+        // shift
+        const n = arrLen(q);
+        var i: u32 = 1; while (i < n) : (i += 1) arrSet(q, i - 1, arrGet(q, i));
+        setField(q, 1, n - 1);
+        const cb = getPropC(item, "cb");
+        const thisv = getPropC(item, "this");
+        const args = getPropC(item, "args");
+        wr(H_CUR_CB, cb); wr(H_CUR_THIS, thisv);
+        const argc = arrLen(args);
+        wr(H_CUR_ARGC, fb(@floatFromInt(argc)));
+        wr(H_ARGC, 0);
+        var k: u32 = 0; while (k < argc) : (k += 1) pushArg(arrGet(args, k));
+        return true;
+    }
+    // due timers
+    const timers = rd(H_TIMERS);
+    const tn = arrLen(timers);
+    const tick = rd(H_TICK);
+    var ii: u32 = 0;
+    while (ii < tn) : (ii += 1) {
+        const it = arrGet(timers, ii);
+        if (getPropC(it, "done") == V_TRUE) continue;
+        const due = toU32(getPropC(it, "due"));
+        if (due <= tick) {
+            setPropC(it, "done", V_TRUE);
+            const fnv = getPropC(it, "cb");
+            wr(H_CUR_CB, fnv); wr(H_CUR_THIS, V_UNDEF); wr(H_CUR_ARGC, fb(0.0)); wr(H_ARGC, 0);
+            return true;
+        }
+    }
+    return false;
+}
+fn frameEnd() void {
+    gl.present();
+    compositeOverlay();
+    dbg_present +%= 1;
+    const top = c.ADDR_POOLPLANE + rd(H_BUMP) * 4 + 64;
+    layout.setSimUsed(@min(top, c.MEM_SIZE));
+}
+
+// ---- GL context ----
+fn makeGLContext() u32 {
+    const ctx = newPlain();
+    const methods = .{
+        .{ "createShader", B.gl_create_shader }, .{ "shaderSource", B.gl_shader_source }, .{ "compileShader", B.gl_compile_shader },
+        .{ "getShaderParameter", B.gl_get_shader_param }, .{ "getShaderInfoLog", B.gl_get_shader_log },
+        .{ "createProgram", B.gl_create_program }, .{ "attachShader", B.gl_attach_shader }, .{ "linkProgram", B.gl_link_program },
+        .{ "getProgramParameter", B.gl_get_program_param }, .{ "getProgramInfoLog", B.gl_get_program_log },
+        .{ "useProgram", B.gl_use_program }, .{ "getAttribLocation", B.gl_get_attrib_loc }, .{ "getUniformLocation", B.gl_get_uniform_loc },
+        .{ "enableVertexAttribArray", B.gl_enable_attrib }, .{ "vertexAttribPointer", B.gl_vertex_attrib },
+        .{ "createBuffer", B.gl_create_buffer }, .{ "bindBuffer", B.gl_bind_buffer }, .{ "bufferData", B.gl_buffer_data },
+        .{ "uniformMatrix4fv", B.gl_uniform_mat4 }, .{ "uniform3f", B.gl_uniform3f }, .{ "uniform3fv", B.gl_uniform3fv },
+        .{ "uniform4fv", B.gl_uniform4fv }, .{ "uniform2f", B.gl_uniform2f }, .{ "uniform1f", B.gl_uniform1f }, .{ "uniform1i", B.gl_uniform1i },
+        .{ "clearColor", B.gl_clear_color }, .{ "clear", B.gl_clear }, .{ "enable", B.gl_enable }, .{ "disable", B.gl_disable },
+        .{ "viewport", B.gl_viewport }, .{ "drawElements", B.gl_draw_elements }, .{ "drawArrays", B.gl_draw_arrays },
+        .{ "present", B.gl_present },
+    };
+    inline for (methods) |e| setPropC(ctx, e[0], mkB(@intFromEnum(e[1])));
+    setPropC(ctx, "ARRAY_BUFFER", fb(34962.0)); setPropC(ctx, "ELEMENT_ARRAY_BUFFER", fb(34963.0));
+    setPropC(ctx, "STATIC_DRAW", fb(35044.0)); setPropC(ctx, "DYNAMIC_DRAW", fb(35048.0));
+    setPropC(ctx, "FLOAT", fb(5126.0)); setPropC(ctx, "UNSIGNED_SHORT", fb(5123.0)); setPropC(ctx, "UNSIGNED_BYTE", fb(5121.0));
+    setPropC(ctx, "UNSIGNED_INT", fb(5125.0)); setPropC(ctx, "TRIANGLES", fb(4.0)); setPropC(ctx, "TRIANGLE_STRIP", fb(5.0));
+    setPropC(ctx, "LINK_STATUS", fb(35714.0)); setPropC(ctx, "COMPILE_STATUS", fb(35713.0));
+    setPropC(ctx, "DEPTH_TEST", fb(2929.0)); setPropC(ctx, "CULL_FACE", fb(2884.0)); setPropC(ctx, "BLEND", fb(3042.0));
+    setPropC(ctx, "DEPTH_BUFFER_BIT", fb(256.0)); setPropC(ctx, "COLOR_BUFFER_BIT", fb(16384.0));
+    setPropC(ctx, "VERTEX_SHADER", fb(35633.0)); setPropC(ctx, "FRAGMENT_SHADER", fb(35632.0));
+    return ctx;
+}
+
+fn roWord(i: u32) u32 {
+    const sid = rd(H_ROSID) & 0xFF;
+    if (sid >= c.MAX_ARRS or i >= @as(u32, c.arr_cap[sid])) return 0;
+    if (sid >= c.n_arrs) return 0;
+    return c.rd32(c.garrElem(sid, i));
+}
+fn roBytes(off: u32, len: u32, out: []u8) usize {
+    const n = @min(len, @as(u32, @intCast(out.len)));
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const w = roWord(off + i / 4);
+        out[i] = @intCast((w >> @intCast((i % 4) * 8)) & 0xFF);
+    }
+    return n;
+}
+fn roStrBytes(off: u32, len: u32, out: []u8) usize {
+    if (len == 0) return 0;
+    const w0 = roWord(off);
+    // tolerate Q24.8 per-cell byte packing as well as packed raw bytes
+    if ((w0 & 0xFF) == 0 and ((w0 >> 8) & 0xFF) != 0) {
+        const n = @min(len, @as(u32, @intCast(out.len)));
+        var i: u32 = 0;
+        while (i < n) : (i += 1) out[i] = @intCast((roWord(off + i) >> 8) & 0xFF);
+        return n;
+    }
+    return roBytes(off, len, out);
+}
+fn readF32Array(v: u32, out: []f32) usize {
+    if (kindOf(v) == K_TYPED and field(v, 1) == 0) {
+        const n = @min(field(v, 2), @as(u32, @intCast(out.len)));
+        var i: u32 = 0; while (i < n) : (i += 1) out[i] = @bitCast(rd(field(v, 3) + i));
+        return n;
+    }
+    if (kindOf(v) == K_ARR) {
+        const n = @min(arrLen(v), @as(u32, @intCast(out.len)));
+        var i: u32 = 0; while (i < n) : (i += 1) out[i] = numOf(arrGet(v, i));
+        return n;
+    }
+    return 0;
+}
+fn readU16Array(v: u32, out: []u16) usize {
+    if (kindOf(v) == K_TYPED) {
+        const tk = field(v, 1);
+        const n = @min(field(v, 2), @as(u32, @intCast(out.len)));
+        var i: u32 = 0; while (i < n) : (i += 1) out[i] = @intCast(toU32(typedGet(v, i)) & 0xFFFF);
+        _ = tk;
+        return n;
+    }
+    if (kindOf(v) == K_ARR) {
+        const n = @min(arrLen(v), @as(u32, @intCast(out.len)));
+        var i: u32 = 0; while (i < n) : (i += 1) out[i] = @intCast(toU32(arrGet(v, i)) & 0xFFFF);
+        return n;
+    }
+    return 0;
+}
+var gl_fbuf: [32768]f32 = undefined;
+var gl_ibuf: [32768]u16 = undefined;
+var gl_sbuf: [4096]f32 = undefined;
+fn biGL(ctx: u32, id: B, argc: u32) u32 {
+    _ = ctx;
+    const a0 = argAt(argc, 0); const a1 = argAt(argc, 1);
+    const n0 = toI32(a0);
+    switch (id) {
+        .gl_create_shader => return fb(@floatFromInt(gl.createShader(toI32(a0)))),
+        .gl_shader_source => {
+            const sh = toI32(a0);
+            if (kindOf(a1) != K_STR) { setErr(4, 0); return V_UNDEF; }
+            const nsh = rd(H_SHN);
+            var i: u32 = 0;
+            while (i < nsh) : (i += 1) {
+                const st = rd(SHREG + i * 3);
+                const off = rd(SHREG + i * 3 + 1);
+                const len = rd(SHREG + i * 3 + 2);
+                if (kindOf(st) == K_STR and strEq(st, a1)) {
+                    var k: u32 = 0; const n = @min(len, 4096);
+                    const r0 = roWord(off);
+                    const fixmode = (r0 != 0x40E00000);
+                    while (k < n) : (k += 1) {
+                        const w = roWord(off + k);
+                        gl_sbuf[k] = if (fixmode) @bitCast(ff.fromFix(@bitCast(w))) else @bitCast(w);
+                    }
+                    const ok = gl.shaderSourceF32(sh, gl_sbuf[0..n]);
+                    if (!ok) setErr(5, 0);
+                    return V_UNDEF;
+                }
+            }
+            setErr(4, 0);
+            return V_UNDEF;
+        },
+        .gl_compile_shader => { _ = gl.compileShader(toI32(a0)); return V_UNDEF; },
+        .gl_get_shader_param => {
+            const r = gl.getShaderParameter(toI32(a0), toI32(a1));
+            return if (r != 0) V_TRUE else V_FALSE;
+        },
+        .gl_get_shader_log => return newStrBytes(gl.getShaderInfoLog(toI32(a0))),
+        .gl_create_program => return fb(@floatFromInt(gl.createProgram())),
+        .gl_attach_shader => { _ = gl.attachShader(toI32(a0), toI32(a1)); return V_UNDEF; },
+        .gl_link_program => { _ = gl.linkProgram(toI32(a0)); return V_UNDEF; },
+        .gl_get_program_param => {
+            const r = gl.getProgramParameter(toI32(a0), toI32(a1));
+            return if (r != 0) V_TRUE else V_FALSE;
+        },
+        .gl_get_program_log => return newStrBytes(gl.getProgramInfoLog(toI32(a0))),
+        .gl_use_program => { gl.useProgram(toI32(a0)); return V_UNDEF; },
+        .gl_get_attrib_loc => {
+            var nb: [128]u8 = undefined;
+            const s = valToStrTmp(a1, &nb);
+            return fb(@floatFromInt(gl.getAttribLocation(toI32(a0), s)));
+        },
+        .gl_get_uniform_loc => {
+            var nb: [128]u8 = undefined;
+            const s = valToStrTmp(a1, &nb);
+            return fb(@floatFromInt(gl.getUniformLocation(toI32(a0), s)));
+        },
+        .gl_enable_attrib => { gl.enableVertexAttribArray(n0); return V_UNDEF; },
+        .gl_vertex_attrib => {
+            gl.vertexAttribPointer(toI32(a0), toI32(a1), toI32(argAt(argc, 2)), toI32(argAt(argc, 3)), toI32(argAt(argc, 4)), toI32(argAt(argc, 5)));
+            return V_UNDEF;
+        },
+        .gl_create_buffer => return fb(@floatFromInt(gl.createBuffer())),
+        .gl_bind_buffer => { gl.bindBuffer(n0, toI32(a1)); return V_UNDEF; },
+        .gl_buffer_data => {
+            const arr = argAt(argc, 1);
+            if (kindOf(arr) == K_TYPED and field(arr, 1) == 0) {
+                const n = readF32Array(arr, &gl_fbuf);
+                if (!gl.bufferDataF32(n0, gl_fbuf[0..n])) setErr(6, 0);
+            } else {
+                const n = readU16Array(arr, &gl_ibuf);
+                if (!gl.bufferDataU16(n0, gl_ibuf[0..n])) setErr(6, 0);
+            }
+            return V_UNDEF;
+        },
+        .gl_uniform_mat4 => {
+            const loc = n0; const arr = argAt(argc, 2);
+            const n = readF32Array(arr, &gl_fbuf);
+            if (n >= 16) gl.uniformMatrix4fv(loc, gl_fbuf[0..16]);
+            return V_UNDEF;
+        },
+        .gl_uniform3f => { gl.uniform3f(n0, numOf(a1), numOf(argAt(argc, 2)), numOf(argAt(argc, 3))); return V_UNDEF; },
+        .gl_uniform3fv => { const n = readF32Array(a1, &gl_fbuf); if (n >= 3) gl.uniform3fv(n0, gl_fbuf[0..3]); return V_UNDEF; },
+        .gl_uniform4fv => {
+            const n = readF32Array(a1, &gl_fbuf);
+            if (n >= 16) gl.uniform4fv(n0, gl_fbuf[0..16]) else if (n >= 4) gl.uniform4fv(n0, gl_fbuf[0..4]);
+            return V_UNDEF;
+        },
+        .gl_uniform2f => { gl.uniform2f(n0, numOf(a1), numOf(argAt(argc, 2))); return V_UNDEF; },
+        .gl_uniform1f => { gl.uniform1f(n0, numOf(a1)); return V_UNDEF; },
+        .gl_uniform1i => { gl.uniform1i(n0, toI32(a1)); return V_UNDEF; },
+        .gl_clear_color => { gl.clearColor(numOf(a0), numOf(a1), numOf(argAt(argc, 2)), numOf(argAt(argc, 3))); return V_UNDEF; },
+        .gl_clear => { gl.clear(toI32(a0)); return V_UNDEF; },
+        .gl_enable => { gl.enable(n0); return V_UNDEF; },
+        .gl_disable => { gl.disable(n0); return V_UNDEF; },
+        .gl_viewport => {
+            const w = toI32(argAt(argc, 2)); const h = toI32(argAt(argc, 3));
+            if (w > 0 and h > 0) gl.setViewport(n0, toI32(a1), w, h);
+            return V_UNDEF;
+        },
+        .gl_draw_elements => {
+            gl.drawElements(n0, toI32(a1), toI32(argAt(argc, 2)), toI32(argAt(argc, 3)));
+            return V_UNDEF;
+        },
+        .gl_draw_arrays => { gl.drawArrays(n0, toI32(a1), toI32(argAt(argc, 2))); return V_UNDEF; },
+        .gl_present => { gl.present(); return V_UNDEF; },
+        else => return V_UNDEF,
+    }
+}
+fn makeAudioParam(v: f32) u32 {
+    const p = newPlain();
+    setPropC(p, "value", fb(v));
+    setPropC(p, "setValueAtTime", mkB(@intFromEnum(B.au_set_value)));
+    setPropC(p, "linearRampToValueAtTime", mkB(@intFromEnum(B.au_linear_ramp)));
+    setPropC(p, "exponentialRampToValueAtTime", mkB(@intFromEnum(B.au_exp_ramp)));
+    setPropC(p, "setTargetAtTime", mkB(@intFromEnum(B.au_set_target)));
+    return p;
+}
+fn makeAudioNode(kind: u32) u32 {
+    const n = newPlain();
+    setPropC(n, "__node", fb(@floatFromInt(kind)));
+    setPropC(n, "type", newStrBytes("sine"));
+    setPropC(n, "frequency", makeAudioParam(0));
+    setPropC(n, "gain", makeAudioParam(1));
+    setPropC(n, "Q", makeAudioParam(1));
+    setPropC(n, "detune", makeAudioParam(0));
+    setPropC(n, "connect", mkB(@intFromEnum(B.au_connect)));
+    setPropC(n, "disconnect", mkB(@intFromEnum(B.au_disconnect)));
+    setPropC(n, "start", mkB(@intFromEnum(B.au_start)));
+    setPropC(n, "stop", mkB(@intFromEnum(B.au_stop)));
+    setPropC(n, "buffer", V_NULL);
+    setPropC(n, "loop", V_FALSE);
+    return n;
+}
+fn makeAudioCtx() u32 {
+    const a = newPlain();
+    const dest = newPlain();
+    setPropC(dest, "maxChannelCount", fb(2.0));
+    setPropC(a, "destination", dest);
+    setPropC(a, "currentTime", fb(0.0));
+    setPropC(a, "sampleRate", fb(44100.0));
+    setPropC(a, "state", newStrBytes("suspended"));
+    setPropC(a, "createGain", mkB(@intFromEnum(B.au_create_gain)));
+    setPropC(a, "createOscillator", mkB(@intFromEnum(B.au_create_osc)));
+    setPropC(a, "createBiquadFilter", mkB(@intFromEnum(B.au_create_biquad)));
+    setPropC(a, "createBufferSource", mkB(@intFromEnum(B.au_create_bufsrc)));
+    setPropC(a, "createBuffer", mkB(@intFromEnum(B.au_create_buffer)));
+    setPropC(a, "resume", mkB(@intFromEnum(B.au_resume)));
+    setPropC(a, "close", mkB(@intFromEnum(B.au_close)));
+    return a;
+}
+fn biAudio(ctx: u32, id: B, argc: u32) u32 {
+    const a0 = argAt(argc, 0);
+    switch (id) {
+        .au_create_gain => return makeAudioNode(1),
+        .au_create_osc => return makeAudioNode(2),
+        .au_create_biquad => return makeAudioNode(3),
+        .au_create_bufsrc => return makeAudioNode(4),
+        .au_create_buffer => {
+            const b = newPlain();
+            setPropC(b, "length", a2(argc));
+            setPropC(b, "sampleRate", fb(44100.0));
+            setPropC(b, "numberOfChannels", fb(1.0));
+            setPropC(b, "getChannelData", mkB(@intFromEnum(B.au_get_channel)));
+            return b;
+        },
+        .au_resume => { setPropC(ctx, "state", newStrBytes("running")); return V_UNDEF; },
+        .au_close => { setPropC(ctx, "state", newStrBytes("closed")); return V_UNDEF; },
+        .au_connect, .au_disconnect, .au_start, .au_stop => return V_UNDEF,
+        .au_set_value, .au_linear_ramp, .au_exp_ramp, .au_set_target => return V_UNDEF,
+        .au_get_channel => {
+            const len = @max(1, toI32(a0));
+            return newTyped(0, @intCast(len));
+        },
+        else => return V_UNDEF,
+    }
+}
+fn a2(argc: u32) u32 { return argAt(argc, 1); }
+
+fn copyProps(dst: u32, src: u32) void {
+    if (kindOf(src) != K_OBJ) return;
+    var p = rd(hIdx(src) + 2);
+    var guard: u32 = 0;
+    while (p != 0 and guard < 512) : (guard += 1) {
+        setPropRaw(dst, rd(p + 1), rd(p + 2));
+        p = rd(p);
+    }
+}
+fn makeRegexp(pat: u32, flags: u32) u32 {
+    const h = allocRec(K_REGEXP, 2);
+    if (h == V_NULL) return V_NULL;
+    setField(h, 1, newStrFromVal(pat));
+    setField(h, 2, if (flags == V_UNDEF) newStrBytes("") else newStrFromVal(flags));
+    return h;
+}
+
+fn callBuiltin(id: B, thisv: u32, argc: u32) u32 {
+    const a0 = argAt(argc, 0);
+    const a1 = argAt(argc, 1);
+    switch (id) {
+        .noop, .console_noop => return V_UNDEF,
+        .math_abs, .math_floor, .math_ceil, .math_round, .math_min, .math_max, .math_sin, .math_cos,
+        .math_tan, .math_sqrt, .math_hypot, .math_exp, .math_log, .math_pow, .math_atan2,
+        .math_sign, .math_random => return biMath(id, argc),
+        .parseInt => return fb(parseIntStr(a0, if (argc >= 2) toI32(a1) else 0)),
+        .parseFloat => {
+            var b: [64]u8 = undefined;
+            return fb(parseF32Str(valToStrTmp(a0, &b)));
+        },
+        .isFinite => { const f = numOf(a0); return if (f == f and @abs(f) < std.math.inf(f32)) V_TRUE else V_FALSE; },
+        .isNaN => { const f = numOf(a0); return if (f != f) V_TRUE else V_FALSE; },
+        .number_isFinite => { const f = numOf(a0); return if (kindOf(a0) != K_STR and a0 != V_UNDEF and f == f and @abs(f) < std.math.inf(f32)) V_TRUE else V_FALSE; },
+        .number_isNaN => { const f = numOf(a0); return if (kindOf(a0) == 0 and f != f) V_TRUE else V_FALSE; },
+        .raf => {
+            if (argc >= 1) _ = arrPush(rd(H_RAFN), a0);
+            return fb(1.0);
+        },
+        .setTimeout => {
+            const it = newPlain();
+            setPropC(it, "cb", a0);
+            setPropC(it, "done", V_FALSE);
+            const ms = numOf(a1);
+            const ticks: u32 = @intFromFloat(@max(0.0, std.math.ceil(ms * 60.0 / 1000.0)));
+            setPropC(it, "due", fb(@floatFromInt(rd(H_TICK) + ticks)));
+            _ = arrPush(rd(H_TIMERS), it);
+            return fb(1.0);
+        },
+        .clearTimeout => return V_UNDEF,
+        .global_add_listener, .global_rm_listener, .doc_add_listener, .doc_rm_listener => return biDoc(id, argc),
+        .string_fn => return if (argc > 0) newStrFromVal(a0) else newStrBytes(""),
+        .number_fn => return fb(if (argc > 0) numOf(a0) else 0.0),
+        .boolean_fn => return if (argc > 0 and truthy(a0)) V_TRUE else V_FALSE,
+        .array_fn => {
+            const r = newArray();
+            if (argc == 1 and kindOf(a0) == K_INT) {} else { var i: u32 = 0; while (i < argc) : (i += 1) _ = arrPush(r, argAt(argc, i)); }
+            return r;
+        },
+        .object_fn => return if (argc > 0 and (kindOf(a0) == K_OBJ or kindOf(a0) == K_ARR or kindOf(a0) == K_DOM)) a0 else newPlain(),
+        .regexp_fn => return makeRegexp(if (argc > 0) a0 else newStrBytes(""), if (argc > 1) a1 else V_UNDEF),
+        .set_fn => {
+            const s = newSet();
+            if (argc > 0 and kindOf(a0) == K_ARR) { var i: u32 = 0; while (i < arrLen(a0)) : (i += 1) _ = setAdd(s, arrGet(a0, i)); }
+            return s;
+        },
+        .map_fn => {
+            const m = newMap();
+            if (argc > 0 and kindOf(a0) == K_ARR) {
+                var i: u32 = 0;
+                while (i < arrLen(a0)) : (i += 1) {
+                    const pair = arrGet(a0, i);
+                    if (kindOf(pair) == K_ARR and arrLen(pair) >= 2) _ = mapSet(m, arrGet(pair, 0), arrGet(pair, 1));
+                }
+            }
+            return m;
+        },
+        .f32_fn, .u32_fn, .u16_fn, .u8_fn => {
+            const tk: u32 = if (id == .f32_fn) 0 else if (id == .u32_fn) 1 else if (id == .u16_fn) 2 else 3;
+            var len: u32 = 0;
+            if (argc >= 1 and kindOf(a0) == K_ARR) len = arrLen(a0)
+            else if (argc >= 1 and kindOf(a0) == K_TYPED) len = field(a0, 2)
+            else if (argc >= 1) len = @intCast(@max(0, toI32(a0)));
+            const h = newTyped(tk, len);
+            if (argc >= 1 and kindOf(a0) == K_ARR) { var i: u32 = 0; while (i < len) : (i += 1) typedSet(h, i, arrGet(a0, i)); }
+            else if (argc >= 1 and kindOf(a0) == K_TYPED) { var i: u32 = 0; while (i < len) : (i += 1) typedSet(h, i, typedGet(a0, i)); }
+            return h;
+        },
+        .audio_fn => return makeAudioCtx(),
+        .ld_get => {
+            const st = rd(H_STORAGE);
+            if (getPropHead(rd(hIdx(st) + 2), newStrFromVal(a0))) |v| return v;
+            return V_NULL;
+        },
+        .ld_set => { setPropRaw(rd(H_STORAGE), newStrFromVal(a0), newStrFromVal(a1)); return V_UNDEF; },
+        .ld_remove => {
+            const st = rd(H_STORAGE);
+            const kh = newStrFromVal(a0);
+            var p = rd(hIdx(st) + 2); var prev: u32 = 0;
+            var guard: u32 = 0;
+            while (p != 0 and guard < 256) : (guard += 1) {
+                if (strEq(rd(p + 1), kh)) {
+                    if (prev == 0) setField(st, 2, rd(p)) else wr(prev, rd(p));
+                    return V_UNDEF;
+                }
+                prev = p; p = rd(p);
+            }
+            return V_UNDEF;
+        },
+        .ld_clear => { setField(rd(H_STORAGE), 2, 0); return V_UNDEF; },
+        .json_parse => return V_UNDEF,
+        .json_stringify => {
+            var b: [64]u8 = undefined;
+            return newStrBytes(valToStrTmp(a0, &b));
+        },
+        .perf_now => return rd(H_NOW),
+        .doc_get_by_id, .doc_create, .doc_create_text, .doc_query_all, .doc_query => return biDoc(id, argc),
+        .el_append_child, .el_append, .el_remove, .el_prepend, .el_add_listener, .el_rm_listener,
+        .el_click, .el_focus, .el_select, .el_get_context, .el_closest, .el_query, .el_query_all,
+        .el_contains, .el_set_attr, .el_get_attr, .el_remove_child, .el_insert_before => return biEl(thisv, id, argc),
+        .cl_add, .cl_remove, .cl_toggle, .cl_contains, .cl_replace => return biClassList(thisv, id, argc),
+        .st_set_property, .st_get_property, .st_remove_property => return biStyle(thisv, id, argc),
+        .str_charAt, .str_charCodeAt, .str_slice, .str_substring, .str_substr, .str_indexOf, .str_lastIndexOf,
+        .str_includes, .str_startsWith, .str_endsWith, .str_toLowerCase, .str_toUpperCase, .str_trim,
+        .str_trimStart, .str_trimEnd, .str_split, .str_replace, .str_replaceAll, .str_concat, .str_padStart,
+        .str_padEnd, .str_repeat, .str_at, .str_toString, .str_match => return biStr(newStrFromVal(thisv), id, argc),
+        .number_toFixed => {
+            const f = numOf(thisv);
+            const d: u32 = @intCast(@min(@max(0, toI32(a0)), 8));
+            var scale: f32 = 1; var k: u32 = 0; while (k < d) : (k += 1) scale *= 10;
+            const iv: i64 = @intFromFloat(@floor(f * scale + 0.5));
+            var buf: [32]u8 = undefined;
+            if (d == 0) return newStrBytes(std.fmt.bufPrint(&buf, "{d}", .{iv}) catch "0");
+            const neg = iv < 0; const av: u64 = @intCast(if (neg) -iv else iv);
+            var pow: u64 = 1; k = 0; while (k < d) : (k += 1) pow *= 10;
+            const whole = av / pow; const frac = av % pow;
+            var out: [40]u8 = undefined; var on: usize = 0;
+            if (neg) { out[on] = '-'; on += 1; }
+            var wb: [24]u8 = undefined;
+            const ws = std.fmt.bufPrint(&wb, "{d}", .{whole}) catch "0";
+            @memcpy(out[on .. on + ws.len], ws); on += ws.len;
+            out[on] = '.'; on += 1;
+            var fb2: [24]u8 = undefined;
+            const fs2 = std.fmt.bufPrint(&fb2, "{d}", .{frac}) catch "0";
+            var z: usize = 0; while (z + fs2.len < d) : (z += 1) { out[on] = '0'; on += 1; }
+            @memcpy(out[on .. on + fs2.len], fs2); on += fs2.len;
+            return newStrBytes(out[0..on]);
+        },
+        .number_toString => return newStrFromVal(thisv),
+        .string_fromCharCode => {
+            var b: [1]u8 = .{@intCast(toU32(a0) & 0xFF)};
+            return newStrBytes(b[0..1]);
+        },
+        .arr_push, .arr_pop, .arr_shift, .arr_unshift, .arr_slice, .arr_splice, .arr_indexOf,
+        .arr_lastIndexOf, .arr_includes, .arr_join, .arr_map, .arr_filter, .arr_forEach, .arr_some,
+        .arr_every, .arr_find, .arr_findIndex, .arr_reverse, .arr_sort, .arr_concat, .arr_fill,
+        .arr_at, .arr_values, .arr_reduce => {
+            if (kindOf(thisv) == K_TYPED) {
+                if (id == .arr_join) {
+                    // typed array join: build temporary array view
+                    const tmp = newArray();
+                    var i: u32 = 0; while (i < field(thisv, 2)) : (i += 1) _ = arrPush(tmp, typedGet(thisv, i));
+                    return biArr(tmp, id, argc);
+                }
+                if (id == .arr_forEach) {
+                    if (!isBuiltin(a0)) { setErr(3, 0); return V_UNDEF; }
+                    var i: u32 = 0;
+                    while (i < field(thisv, 2)) : (i += 1) { pushArg(typedGet(thisv, i)); pushArg(fb(@floatFromInt(i))); pushArg(thisv); _ = callBuiltinValue(a0, V_UNDEF, 3); dropArgs(3); }
+                    return V_UNDEF;
+                }
+            }
+            return biArr(thisv, id, argc);
+        },
+        .ta_set, .ta_subarray, .ta_fill, .ta_slice => return biTyped(thisv, id, argc),
+        .set_add, .set_has, .set_delete, .set_clear, .set_forEach, .set_values, .set_keys, .set_entries => return biSet(thisv, id, argc),
+        .map_set, .map_get, .map_has, .map_delete, .map_clear, .map_forEach, .map_values, .map_keys, .map_entries => return biMap(thisv, id, argc),
+        .ev_prevent, .ev_stop => return V_UNDEF,
+        .gl_create_shader, .gl_shader_source, .gl_compile_shader, .gl_get_shader_param, .gl_get_shader_log,
+        .gl_create_program, .gl_attach_shader, .gl_link_program, .gl_get_program_param, .gl_get_program_log,
+        .gl_use_program, .gl_get_attrib_loc, .gl_get_uniform_loc, .gl_enable_attrib, .gl_vertex_attrib,
+        .gl_create_buffer, .gl_bind_buffer, .gl_buffer_data, .gl_uniform_mat4, .gl_uniform3f, .gl_uniform3fv,
+        .gl_uniform4fv, .gl_uniform2f, .gl_uniform1f, .gl_uniform1i, .gl_clear_color, .gl_clear, .gl_enable,
+        .gl_disable, .gl_viewport, .gl_draw_elements, .gl_draw_arrays, .gl_present => return biGL(thisv, id, argc),
+        .au_create_gain, .au_create_osc, .au_create_biquad, .au_create_bufsrc, .au_create_buffer, .au_resume,
+        .au_close, .au_connect, .au_disconnect, .au_start, .au_stop, .au_set_value, .au_linear_ramp,
+        .au_exp_ramp, .au_set_target, .au_get_channel => {
+            if (id == .au_set_value or id == .au_linear_ramp or id == .au_exp_ramp or id == .au_set_target) {
+                if (kindOf(thisv) == K_OBJ or kindOf(thisv) == K_IFACE) setPropC(thisv, "value", fb(numOf(a0)));
+                return V_UNDEF;
+            }
+            return biAudio(thisv, id, argc);
+        },
+        .envelope, .point, .roundrect, .fill, .stroke, .fillRect, .strokeRect, .fillText, .beginPath,
+        .arc, .clearRect2, .save, .restore, .translate, .scale, .rotate, .createLinearGradient,
+        .createRadialGradient, .addColorStop, .measureText => return V_UNDEF,
+        .obj_keys => {
+            const r = newArray();
+            if (kindOf(a0) == K_OBJ) { var p = rd(hIdx(a0) + 2); var g: u32 = 0; while (p != 0 and g < 512) : (g += 1) { _ = arrPush(r, rd(p + 1)); p = rd(p); } }
+            return r;
+        },
+        .obj_values => {
+            const r = newArray();
+            if (kindOf(a0) == K_OBJ) { var p = rd(hIdx(a0) + 2); var g: u32 = 0; while (p != 0 and g < 512) : (g += 1) { _ = arrPush(r, rd(p + 2)); p = rd(p); } }
+            return r;
+        },
+        .obj_entries => {
+            const r = newArray();
+            if (kindOf(a0) == K_OBJ) { var p = rd(hIdx(a0) + 2); var g: u32 = 0; while (p != 0 and g < 512) : (g += 1) { const pair = newArray(); _ = arrPush(pair, rd(p + 1)); _ = arrPush(pair, rd(p + 2)); _ = arrPush(r, pair); p = rd(p); } }
+            return r;
+        },
+        .obj_assign => {
+            var dst = a0;
+            if (kindOf(dst) != K_OBJ) { dst = newPlain(); }
+            var i: u32 = 1; while (i < argc) : (i += 1) copyProps(dst, argAt(argc, i));
+            return dst;
+        },
+        .object_toString => return newStrBytes("[object Object]"),
+        .arr_from => {
+            const r = newArray();
+            if (kindOf(a0) == K_ARR) { var i: u32 = 0; while (i < arrLen(a0)) : (i += 1) _ = arrPush(r, arrGet(a0, i)); }
+            else if (kindOf(a0) == K_TYPED) { var i: u32 = 0; while (i < field(a0, 2)) : (i += 1) _ = arrPush(r, typedGet(a0, i)); }
+            else if (kindOf(a0) == K_DOM) { const ch = field(a0, 4); var i: u32 = 0; while (i < arrLen(ch)) : (i += 1) _ = arrPush(r, arrGet(ch, i)); }
+            else if (kindOf(a0) == K_SET) { var i: u32 = 0; while (i < field(a0, 1)) : (i += 1) _ = arrPush(r, rd(field(a0, 3) + i)); }
+            else if (kindOf(a0) == K_OBJ) { const lv = getPropC(a0, "length"); const n = @max(0, toI32(lv)); var i: u32 = 0; while (i < @as(u32, @intCast(n))) : (i += 1) _ = arrPush(r, getProp(a0, fb(@floatFromInt(i)))); }
+            return r;
+        },
+        .arr_isArray => return if (kindOf(a0) == K_ARR) V_TRUE else V_FALSE,
+        .re_test => {
+            if (kindOf(thisv) != K_REGEXP) return V_FALSE;
+            var pb: [64]u8 = undefined;
+            const pat = toBuf(field(thisv, 1), &pb);
+            var sb: [128]u8 = undefined;
+            const s = valToStrTmp(a0, &sb);
+            if (std.mem.eql(u8, pat, "^\\s*$")) {
+                for (s) |ch| if (ch != ' ' and ch != '\t' and ch != '\n' and ch != '\r') return V_FALSE;
+                return V_TRUE;
+            }
+            if (std.mem.eql(u8, pat, "\\s+")) return if (std.mem.indexOfAny(u8, s, " \t\n\r") != null) V_TRUE else V_FALSE;
+            return if (std.mem.indexOf(u8, s, pat) != null) V_TRUE else V_FALSE;
+        },
+        .re_exec => return V_NULL,
+        else => return V_UNDEF,
+    }
+}
+
+// ---- DOM / CSS overlay renderer ----
+var frame_buf: [512 * 384 * 3]u8 = undefined;
+var dbg_present: u32 = 0;
+pub fn frameRGB() []const u8 { return frame_buf[0..]; }
+pub fn frameWidth() u32 { return 512; }
+pub fn frameHeight() u32 { return 384; }
+pub fn isActive() bool { return rd(H_MAGIC) == MAGIC; }
+pub fn heapUsed() u32 { return rd(H_BUMP) * 4; }
+pub fn presentCalls() u32 { return dbg_present; }
+pub fn glDrawCalls() u32 { return gl.drawCallCount(); }
+pub fn glDbgTris() u32 { return gl.dbgTris(); }
+pub fn glDbgPolys() u32 { return gl.dbgPolys(); }
+pub fn glDbgPix() u32 { return gl.dbgPix(); }
+
+fn selSpecificity(part: []const u8) u64 {
+    var spec: u64 = 0;
+    var i: usize = 0;
+    while (i < part.len) {
+        const ch = part[i];
+        if (ch == '#') {
+            spec += 10000; i += 1;
+            while (i < part.len and part[i] != ' ' and part[i] != '.' and part[i] != '#' and part[i] != '>' and part[i] != ':') : (i += 1) {}
+        } else if (ch == '.') {
+            spec += 100; i += 1;
+            while (i < part.len and part[i] != ' ' and part[i] != '.' and part[i] != '#' and part[i] != '>' and part[i] != ':') : (i += 1) {}
+        } else if (ch == ' ' or ch == '>' or ch == '+' or ch == '~') {
+            i += 1;
+        } else if (ch == ':') {
+            while (i < part.len and part[i] != ' ') : (i += 1) {}
+        } else {
+            spec += 1;
+            while (i < part.len and part[i] != ' ' and part[i] != '.' and part[i] != '#' and part[i] != '>' and part[i] != ':') : (i += 1) {}
+        }
+    }
+    return spec;
+}
+fn selectorScore(el: u32, sel_h: u32) u64 {
+    if (kindOf(el) != K_DOM) return 0;
+    var sb: [256]u8 = undefined;
+    const s = toBuf(sel_h, &sb);
+    var best: u64 = 0;
+    var si: usize = 0;
+    while (si < s.len) {
+        var se = si;
+        while (se < s.len and s[se] != ',') : (se += 1) {}
+        const part = std.mem.trim(u8, s[si..se], " \t\r\n");
+        if (part.len > 0 and matchSelectorPart(el, part)) {
+            const sp = selSpecificity(part);
+            if (sp > best) best = sp;
+        }
+        si = se + 1;
+    }
+    return best;
+}
+fn cprop(el: u32, name: []const u8, out: []u8) []const u8 {
+    var best: [256]u8 = undefined;
+    var have: usize = 0;
+    var best_score: u64 = 0;
+    if (kindOf(el) == K_DOM) {
+        const st = field(el, 7);
+        if (kindOf(st) == K_STYLE) {
+            if (getPropName(rd(hIdx(st) + 2), name)) |v| {
+                var b: [256]u8 = undefined;
+                const s = valToStrTmp(v, &b);
+                const n = @min(s.len, best.len);
+                @memcpy(best[0..n], s[0..n]);
+                have = n;
+                best_score = 1 << 32;
+            }
+        }
+    }
+    const n = rd(H_CSSN);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const sel = rd(CSSREG + i * 2);
+        const decl = rd(CSSREG + i * 2 + 1);
+        const spec = selectorScore(el, sel);
+        if (spec == 0) continue;
+        var sb: [512]u8 = undefined;
+        const ds = toBuf(decl, &sb);
+        var p: usize = 0;
+        while (p < ds.len) {
+            var q = p;
+            while (q < ds.len and ds[q] != ';') : (q += 1) {}
+            const part = ds[p..q];
+            if (std.mem.indexOfScalar(u8, part, ':')) |colon| {
+                const pn = std.mem.trim(u8, part[0..colon], " \t\r\n");
+                var pv = std.mem.trim(u8, part[colon + 1 ..], " \t\r\n");
+                const important = std.mem.endsWith(u8, pv, "!important");
+                if (important) pv = std.mem.trim(u8, pv[0 .. pv.len - 10], " \t");
+                if (std.mem.eql(u8, pn, name)) {
+                    const score = (if (important) @as(u64, 1) << 40 else 0) + spec * 1000 + i;
+                    if (have == 0 or score >= best_score) {
+                        const m = @min(pv.len, best.len);
+                        @memcpy(best[0..m], pv[0..m]);
+                        have = m;
+                        best_score = score;
+                    }
+                }
+            }
+            p = q + 1;
+        }
+    }
+    const m = @min(have, out.len);
+    @memcpy(out[0..m], best[0..m]);
+    return out[0..m];
+}
+fn selectorMatches(el: u32, sel_h: u32) bool { return selectorScore(el, sel_h) > 0; }
+fn matchSelectorPart(el: u32, part: []const u8) bool {
+    var toks: [8][]const u8 = undefined;
+    var nt: usize = 0;
+    var i: usize = 0;
+    while (i < part.len and nt < 8) {
+        while (i < part.len and (part[i] == ' ' or part[i] == '>' or part[i] == '+' or part[i] == '~')) : (i += 1) {}
+        if (i >= part.len) break;
+        if (part[i] == ':') {
+            while (i < part.len and part[i] != ' ') : (i += 1) {}
+            continue;
+        }
+        const st = i;
+        while (i < part.len and part[i] != ' ' and part[i] != '>' and part[i] != ':') : (i += 1) {}
+        toks[nt] = part[st..i]; nt += 1;
+        if (i < part.len and part[i] == ':') { while (i < part.len and part[i] != ' ') : (i += 1) {} }
+    }
+    if (nt == 0) return false;
+    if (!tokenMatches(el, toks[nt - 1])) return false;
+    var ti: usize = nt - 1;
+    var cur = field(el, 3);
+    var guard: u32 = 0;
+    while (ti > 0 and guard < 32) : (guard += 1) {
+        if (kindOf(cur) != K_DOM) return false;
+        if (tokenMatches(cur, toks[ti - 1])) { ti -= 1; }
+        cur = field(cur, 3);
+    }
+    return ti == 0;
+}
+fn tokenMatches(el: u32, tok: []const u8) bool {
+    if (kindOf(el) != K_DOM or tok.len == 0) return false;
+    if (tok[0] == '#') {
+        const idh = domId(el);
+        if (idh == V_UNDEF) return false;
+        var b: [64]u8 = undefined;
+        return std.mem.eql(u8, toBuf(idh, &b), tok[1..]);
+    }
+    if (tok[0] == '.') {
+        var k: usize = 1;
+        while (k < tok.len) {
+            var e = k;
+            while (e < tok.len and tok[e] != '.') : (e += 1) {}
+            if (!domHasClass(el, tok[k..e])) return false;
+            k = e + 1;
+        }
+        return true;
+    }
+    if (tok[0] == '*') return true;
+    var tb: [32]u8 = undefined;
+    return std.ascii.eqlIgnoreCase(toBuf(field(el, 1), &tb), tok);
+}
+fn cssVar(val: []const u8, out: []u8) []const u8 {
+    const s = std.mem.trim(u8, val, " \t\r\n");
+    if (!std.mem.startsWith(u8, s, "var(")) return s;
+    const inner = s[4 .. s.len - 1];
+    const comma = std.mem.indexOfScalar(u8, inner, ',');
+    const name = std.mem.trim(u8, if (comma) |cm| inner[0..cm] else inner, " \t");
+    const n = rd(H_CSSN);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        var sb: [512]u8 = undefined;
+        const ds = toBuf(rd(CSSREG + i * 2 + 1), &sb);
+        var p: usize = 0;
+        while (p < ds.len) {
+            var q = p; while (q < ds.len and ds[q] != ';') : (q += 1) {}
+            const part = ds[p..q];
+            if (std.mem.indexOfScalar(u8, part, ':')) |colon| {
+                const pn = std.mem.trim(u8, part[0..colon], " \t");
+                if (std.mem.eql(u8, pn, name)) {
+                    const pv = std.mem.trim(u8, part[colon + 1 ..], " \t\r\n");
+                    const m = @min(pv.len, out.len);
+                    @memcpy(out[0..m], pv[0..m]);
+                    return out[0..m];
+                }
+            }
+            p = q + 1;
+        }
+    }
+    if (comma) |cm| {
+        const fb_ = std.mem.trim(u8, inner[cm + 1 ..], " \t");
+        const m = @min(fb_.len, out.len); @memcpy(out[0..m], fb_[0..m]); return out[0..m];
+    }
+    return "";
+}
+fn parseHex2(s: u8, ok: *bool) u8 {
+    ok.* = true;
+    if (s >= '0' and s <= '9') return s - '0';
+    if (s >= 'a' and s <= 'f') return s - 'a' + 10;
+    if (s >= 'A' and s <= 'F') return s - 'A' + 10;
+    ok.* = false; return 0;
+}
+fn parseColor(raw: []const u8) [4]u8 {
+    var vb: [128]u8 = undefined;
+    var s = cssVar(raw, &vb);
+    s = std.mem.trim(u8, s, " \t\r\n");
+    if (s.len == 0 or std.mem.eql(u8, s, "none") or std.mem.eql(u8, s, "transparent")) return .{ 0, 0, 0, 0 };
+    if (std.mem.startsWith(u8, s, "rgba(") or std.mem.startsWith(u8, s, "rgb(")) {
+        var nums: [4]f32 = .{ 0, 0, 0, 1 };
+        var k: usize = 0; var i: usize = 4;
+        while (i < s.len and k < 4) {
+            while (i < s.len and (s[i] < '0' or s[i] > '9') and s[i] != '.') : (i += 1) {}
+            const st = i;
+            while (i < s.len and ((s[i] >= '0' and s[i] <= '9') or s[i] == '.')) : (i += 1) {}
+            if (i > st) { nums[k] = parseF32Str(s[st..i]); k += 1; } else break;
+        }
+        const isrgba = std.mem.startsWith(u8, s, "rgba(");
+        return .{ @intFromFloat(@min(255, @max(0, nums[0]))), @intFromFloat(@min(255, @max(0, nums[1]))), @intFromFloat(@min(255, @max(0, nums[2]))), @intFromFloat(@min(1, @max(0, if (isrgba) nums[3] else 1.0)) * 255.0) };
+    }
+    if (s.len >= 2 and s[0] == '#') {
+        var ok = false;
+        if (s.len >= 7) {
+            const r = parseHex2(s[1], &ok) * 16 + parseHex2(s[2], &ok);
+            const g = parseHex2(s[3], &ok) * 16 + parseHex2(s[4], &ok);
+            const b = parseHex2(s[5], &ok) * 16 + parseHex2(s[6], &ok);
+            return .{ r, g, b, 255 };
+        }
+        if (s.len >= 4) {
+            const r = parseHex2(s[1], &ok) * 17; const g = parseHex2(s[2], &ok) * 17; const b = parseHex2(s[3], &ok) * 17;
+            return .{ r, g, b, 255 };
+        }
+    }
+    if (std.mem.eql(u8, s, "white")) return .{ 255, 255, 255, 255 };
+    if (std.mem.eql(u8, s, "black")) return .{ 0, 0, 0, 255 };
+    if (std.mem.eql(u8, s, "red")) return .{ 255, 0, 0, 255 };
+    if (std.mem.eql(u8, s, "yellow")) return .{ 255, 220, 0, 255 };
+    if (std.mem.eql(u8, s, "navy")) return .{ 23, 48, 107, 255 };
+    if (std.mem.startsWith(u8, s, "conic-gradient(") or std.mem.startsWith(u8, s, "radial-gradient(") or std.mem.startsWith(u8, s, "linear-gradient(")) {
+        return .{ 0, 0, 0, 0 };
+    }
+    return .{ 255, 255, 255, 255 };
+}
+fn parseLen(raw: []const u8, base: f32, fsz: f32) f32 {
+    var vb: [128]u8 = undefined;
+    const s0 = cssVar(raw, &vb);
+    const s = std.mem.trim(u8, s0, " \t\r\n");
+    if (s.len == 0) return 0;
+    var i: usize = 0;
+    while (i < s.len and !((s[i] >= '0' and s[i] <= '9') or s[i] == '-' or s[i] == '.')) : (i += 1) {}
+    const st = i;
+    if (i < s.len and s[i] == '-') i += 1;
+    while (i < s.len and ((s[i] >= '0' and s[i] <= '9') or s[i] == '.')) : (i += 1) {}
+    if (i == st) return 0;
+    const num = parseF32Str(s[st..i]);
+    if (i < s.len and s[i] == '%') return num * base / 100.0;
+    if (std.mem.startsWith(u8, s[i..], "vmin")) return num * 384.0 / 100.0;
+    if (std.mem.startsWith(u8, s[i..], "vmax")) return num * 512.0 / 100.0;
+    if (std.mem.startsWith(u8, s[i..], "vh")) return num * 384.0 / 100.0;
+    if (std.mem.startsWith(u8, s[i..], "vw")) return num * 512.0 / 100.0;
+    if (std.mem.startsWith(u8, s[i..], "em")) return num * fsz;
+    return num;
+}
+fn box4(raw: []const u8, base: f32, fsz: f32) [4]f32 {
+    const out: [4]f32 = .{ 0, 0, 0, 0 };
+    var vals: [4]f32 = .{ 0, 0, 0, 0 };
+    var n: usize = 0; var i: usize = 0;
+    var vb: [128]u8 = undefined;
+    const s0 = cssVar(raw, &vb);
+    const s = std.mem.trim(u8, s0, " \t\r\n");
+    while (i < s.len and n < 4) {
+        while (i < s.len and (s[i] == ' ' or s[i] == '\t')) : (i += 1) {}
+        if (i >= s.len) break;
+        const st = i;
+        var pd: i32 = 0;
+        while (i < s.len) : (i += 1) {
+            if (s[i] == '(') pd += 1 else if (s[i] == ')') pd -= 1 else if ((s[i] == ' ' or s[i] == '\t') and pd <= 0) break;
+        }
+        if (i > st) { vals[n] = parseLen(s[st..i], base, fsz); n += 1; }
+    }
+    if (n == 0) return out;
+    if (n == 1) return .{ vals[0], vals[0], vals[0], vals[0] };
+    if (n == 2) return .{ vals[0], vals[1], vals[0], vals[1] };
+    if (n == 3) return .{ vals[0], vals[1], vals[2], vals[1] };
+    return vals;
+}
+fn paintRadialGrad(x: f32, y: f32, w: f32, h: f32, raw: []const u8) void {
+    var stops_col: [4][4]u8 = undefined;
+    var stops_pos: [4]f32 = .{ 0, 0, 0, 0 };
+    var ns: usize = 0;
+    var cx_rel: f32 = 0.5;
+    var cy_rel: f32 = 0.5;
+    if (std.mem.indexOf(u8, raw, " at ")) |at| {
+        var j = at + 4;
+        while (j < raw.len and (raw[j] == ' ' or raw[j] == '\t')) : (j += 1) {}
+        // parse first % (cx)
+        var st = j;
+        while (j < raw.len and ((raw[j] >= '0' and raw[j] <= '9') or raw[j] == '.')) : (j += 1) {}
+        if (j > st and j < raw.len and raw[j] == '%') {
+            cx_rel = parseF32Str(raw[st..j]) / 100.0;
+            j += 1;
+        }
+        while (j < raw.len and (raw[j] == ' ' or raw[j] == '\t' or raw[j] == '%')) : (j += 1) {}
+        st = j;
+        while (j < raw.len and ((raw[j] >= '0' and raw[j] <= '9') or raw[j] == '.')) : (j += 1) {}
+        if (j > st and j < raw.len and raw[j] == '%') cy_rel = parseF32Str(raw[st..j]) / 100.0;
+    }
+    // find color stops in the gradient args
+    var k: usize = 0;
+    while (k + 3 < raw.len and ns < 4) {
+        var clen: usize = 0;
+        var cstart: usize = 0;
+        if (std.mem.startsWith(u8, raw[k..], "rgba(")) { cstart = k; clen = 5; var e = k + 5; while (e < raw.len and raw[e] != ')') : (e += 1) {} if (e < raw.len) clen = e + 1 - k; }
+        else if (std.mem.startsWith(u8, raw[k..], "rgb(")) { cstart = k; clen = 4; var e = k + 4; while (e < raw.len and raw[e] != ')') : (e += 1) {} if (e < raw.len) clen = e + 1 - k; }
+        else if (raw[k] == '#' and k + 4 < raw.len) { cstart = k; clen = if (raw[k + 1] != ' ' and k + 7 < raw.len and ((raw[k+2]>='0' and raw[k+2]<='9') or (raw[k+2]>='a' and raw[k+2]<='f') or (raw[k+2]>='A' and raw[k+2]<='F'))) 7 else 4; }
+        else if (std.mem.startsWith(u8, raw[k..], "transparent")) { cstart = k; clen = 11; }
+        if (clen > 0) {
+            const col = if (clen == 11 and std.mem.startsWith(u8, raw[k..], "transparent")) [4]u8{ 0, 0, 0, 0 } else parseColor(raw[cstart .. cstart + clen]);
+            var e2 = k + clen;
+            var pos: f32 = @as(f32, @floatFromInt(ns)) * 100.0 / 3.0;
+            while (e2 < raw.len and (raw[e2] == ' ' or raw[e2] == '\t')) : (e2 += 1) {}
+            const pst = e2;
+            while (e2 < raw.len and ((raw[e2] >= '0' and raw[e2] <= '9') or raw[e2] == '.')) : (e2 += 1) {}
+            if (e2 > pst and e2 < raw.len and raw[e2] == '%') pos = parseF32Str(raw[pst..e2]);
+            stops_col[ns] = col;
+            stops_pos[ns] = pos / 100.0;
+            ns += 1;
+            k = e2;
+        } else k += 1;
+    }
+    if (ns == 0 or w <= 0 or h <= 0) return;
+    const x0: i32 = @intFromFloat(x);
+    const y0: i32 = @intFromFloat(y);
+    const x1: i32 = @intFromFloat(x + w);
+    const y1: i32 = @intFromFloat(y + h);
+    const cxp = x + w * cx_rel;
+    const cyp = y + h * cy_rel;
+    const rxp = w * 0.5;
+    const ryp = h * 0.5;
+    var py: i32 = @max(0, y0);
+    while (py < @min(384, y1)) : (py += 1) {
+        var px: i32 = @max(0, x0);
+        while (px < @min(512, x1)) : (px += 1) {
+            const dx = (@as(f32, @floatFromInt(px)) + 0.5 - cxp) / @max(rxp, 1.0);
+            const dy = (@as(f32, @floatFromInt(py)) + 0.5 - cyp) / @max(ryp, 1.0);
+            const d = @sqrt(dx * dx + dy * dy);
+            var c0 = stops_col[0];
+            var a0 = stops_pos[0];
+            if (d <= a0) {
+                blendPx(px, py, c0);
+                continue;
+            }
+            var si: usize = 1;
+            while (si < ns) : (si += 1) {
+                if (d <= stops_pos[si] or si + 1 == ns) {
+                    const a1 = stops_pos[si];
+                    const t: f32 = if (a1 > a0) @min(1.0, @max(0.0, (d - a0) / (a1 - a0))) else 1.0;
+                    const c1 = stops_col[si];
+                    const cc: [4]u8 = .{
+                        @intFromFloat(@as(f32, @floatFromInt(c0[0])) + (@as(f32, @floatFromInt(c1[0])) - @as(f32, @floatFromInt(c0[0]))) * t),
+                        @intFromFloat(@as(f32, @floatFromInt(c0[1])) + (@as(f32, @floatFromInt(c1[1])) - @as(f32, @floatFromInt(c0[1]))) * t),
+                        @intFromFloat(@as(f32, @floatFromInt(c0[2])) + (@as(f32, @floatFromInt(c1[2])) - @as(f32, @floatFromInt(c0[2]))) * t),
+                        @intFromFloat(@as(f32, @floatFromInt(c0[3])) + (@as(f32, @floatFromInt(c1[3])) - @as(f32, @floatFromInt(c0[3]))) * t),
+                    };
+                    blendPx(px, py, cc);
+                    break;
+                }
+                c0 = stops_col[si];
+                a0 = stops_pos[si];
+            }
+        }
+    }
+}
+fn blendPx(x: i32, y: i32, col: [4]u8) void {
+    if (x < 0 or y < 0 or x >= 512 or y >= 384) return;
+    const a: u32 = col[3];
+    if (a == 0) return;
+    const o = (@as(usize, @intCast(y)) * 512 + @as(usize, @intCast(x))) * 3;
+    if (a == 255) { frame_buf[o] = col[0]; frame_buf[o + 1] = col[1]; frame_buf[o + 2] = col[2]; return; }
+    frame_buf[o] = @intCast((@as(u32, frame_buf[o]) * (255 - a) + @as(u32, col[0]) * a) / 255);
+    frame_buf[o + 1] = @intCast((@as(u32, frame_buf[o + 1]) * (255 - a) + @as(u32, col[1]) * a) / 255);
+    frame_buf[o + 2] = @intCast((@as(u32, frame_buf[o + 2]) * (255 - a) + @as(u32, col[2]) * a) / 255);
+}
+fn fillRectPx(x0: i32, y0: i32, w: i32, h: i32, col: [4]u8) void {
+    if (w <= 0 or h <= 0) return;
+    const xa: i64 = @max(@as(i64, x0), 0);
+    const ya: i64 = @max(@as(i64, y0), 0);
+    const xb: i64 = @min(@as(i64, x0) + w, 512);
+    const yb: i64 = @min(@as(i64, y0) + h, 384);
+    if (xa >= xb or ya >= yb) return;
+    var y: i32 = @intCast(ya); while (y < @as(i32, @intCast(yb))) : (y += 1) {
+        var x: i32 = @intCast(xa); while (x < @as(i32, @intCast(xb))) : (x += 1) blendPx(x, y, col);
+    }
+}
+fn roundRectPx(x0: i32, y0: i32, w: i32, h: i32, r0: i32, col: [4]u8) void {
+    if (w <= 0 or h <= 0) return;
+    const r = @min(r0, @divTrunc(@min(w, h), 2));
+    if (r <= 1) { fillRectPx(x0, y0, w, h, col); return; }
+    const xs: i32 = @max(0, @max(x0, -x0) - @max(x0, 0) - @max(-x0, 0));
+    _ = xs;
+    var y: i32 = @max(0, -y0); const yend: i32 = @min(h, 384 - y0);
+    while (y < yend) : (y += 1) {
+        var x: i32 = @max(0, -x0); const xend: i32 = @min(w, 512 - x0);
+        while (x < xend) : (x += 1) {
+            const dx: i32 = if (x < r) r - x else if (x >= w - r) x - (w - r - 1) else 0;
+            const dy: i32 = if (y < r) r - y else if (y >= h - r) y - (h - r - 1) else 0;
+            if (dx * dx + dy * dy <= r * r) blendPx(x0 + x, y0 + y, col);
+        }
+    }
+}
+fn strokeRoundRect(x0: i32, y0: i32, w: i32, h: i32, r0: i32, bq: i32, col: [4]u8) void {
+    if (w <= 0 or h <= 0 or bq <= 0) return;
+    const ro = @min(r0, @divTrunc(@min(w, h), 2));
+    const iw = w - bq * 2;
+    const ih = h - bq * 2;
+    const ri = @max(0, @min(ro - bq, @divTrunc(@min(iw, ih), 2)));
+    var y: i32 = @max(0, -y0); const yend: i32 = @min(h, 384 - y0);
+    while (y < yend) : (y += 1) {
+        var x: i32 = @max(0, -x0); const xend: i32 = @min(w, 512 - x0);
+        while (x < xend) : (x += 1) {
+            var ino = true;
+            if (ro > 0) {
+                const dxo: i32 = if (x < ro) ro - x - 1 else if (x >= w - ro) x - (w - ro) else 0;
+                const dyo: i32 = if (y < ro) ro - y - 1 else if (y >= h - ro) y - (h - ro) else 0;
+                if (dxo * dxo + dyo * dyo > ro * ro) ino = false;
+            }
+            if (!ino) continue;
+            var ini = false;
+            const ix = x - bq; const iy = y - bq;
+            if (ix >= 0 and iy >= 0 and ix < iw and iy < ih) {
+                ini = true;
+                if (ri > 0) {
+                    const dxi: i32 = if (ix < ri) ri - ix - 1 else if (ix >= iw - ri) ix - (iw - ri) else 0;
+                    const dyi: i32 = if (iy < ri) ri - iy - 1 else if (iy >= ih - ri) iy - (ih - ri) else 0;
+                    if (dxi * dxi + dyi * dyi > ri * ri) ini = false;
+                }
+            }
+            if (!ini) blendPx(x0 + x, y0 + y, col);
+        }
+    }
+}
+fn drawHeart(cx: i32, cy: i32, sz: i32, col: [4]u8) void {
+    const r: f32 = @max(2.0, @as(f32, @floatFromInt(sz)) * 0.5);
+    const r2: f32 = r * r;
+    var dy: i32 = -@as(i32, @intFromFloat(r)); while (dy <= @as(i32, @intFromFloat(r))) : (dy += 1) {
+        var dx: i32 = -@as(i32, @intFromFloat(r)); while (dx <= @as(i32, @intFromFloat(r))) : (dx += 1) {
+            const fx = @as(f32, @floatFromInt(dx));
+            const fy = @as(f32, @floatFromInt(dy));
+            const lx = fx + r * 0.34; const ly = fy + r * 0.24;
+            const rx = fx - r * 0.34;
+            const cr = r * 0.40;
+            const in_l = lx * lx + ly * ly <= cr * cr;
+            const in_r = rx * rx + ly * ly <= cr * cr;
+            const tri_w = (r * 0.95 - fy) * 0.62;
+            const in_t = fy >= -r * 0.30 and fy <= r * 0.95 and @abs(fx) <= tri_w;
+            if (in_l or in_r or in_t) blendPx(cx + dx, cy + dy, col);
+        }
+    }
+    _ = &r2;
+}
+
+fn drawGlyphs(x0: i32, y0: i32, txt: []const u8, scale: i32, col: [4]u8, maxw: i32) void {
+    var cx = x0;
+    var i: usize = 0;
+    while (i < txt.len) {
+        if (i + 2 < txt.len and txt[i] == 0xE2 and txt[i + 1] == 0x9D and txt[i + 2] == 0xA4) {
+            drawHeart(cx + @divTrunc(5 * scale, 2), y0 + 4 * scale, 7 * scale, .{ 230, 57, 70, col[3] });
+            cx += 9 * scale;
+            i += 3;
+            if (i + 2 < txt.len and txt[i] == 0xEF and txt[i + 1] == 0xB8 and txt[i + 2] == 0x8F) i += 3;
+            if (cx - x0 > maxw) return;
+            continue;
+        }
+        const ch = txt[i];
+        if (ch < 128) if (font.glyph5x7(ch)) |g| {
+            var gy: usize = 0;
+            while (gy < 7) : (gy += 1) {
+                var gx: usize = 0;
+                while (gx < 5) : (gx += 1) {
+                    if ((g[gy] >> @intCast(4 - gx)) & 1 != 0) {
+                        var sy: i32 = 0; while (sy < scale) : (sy += 1) {
+                            var sx: i32 = 0; while (sx < scale) : (sx += 1) blendPx(cx + @as(i32, @intCast(gx)) * scale + sx, y0 + @as(i32, @intCast(gy)) * scale + sy, col);
+                        }
+                    }
+                }
+            }
+        };
+        cx += 6 * scale;
+        if (cx - x0 > maxw) return;
+        i += 1;
+    }
+}
+fn textWidth(txt: []const u8, scale: i32) i32 {
+    var w: i32 = 0; var i: usize = 0;
+    while (i < txt.len) {
+        if (i + 2 < txt.len and txt[i] == 0xE2 and txt[i + 1] == 0x9D and txt[i + 2] == 0xA4) {
+            w += 9 * scale; i += 3;
+            if (i + 2 < txt.len and txt[i] == 0xEF and txt[i + 1] == 0xB8 and txt[i + 2] == 0x8F) i += 3;
+        } else { w += 6 * scale; i += 1; }
+    }
+    return w;
+}
+fn parseBorderColor(raw: []const u8) [4]u8 {
+    const s = std.mem.trim(u8, raw, " \t\r\n");
+    var i: usize = 0;
+    while (i < s.len) {
+        while (i < s.len and (s[i] == ' ' or s[i] == '\t')) : (i += 1) {}
+        if (i >= s.len) break;
+        const st = i;
+        if (std.mem.startsWith(u8, s[i..], "var(")) {
+            var pd: i32 = 0;
+            while (i < s.len) : (i += 1) {
+                if (s[i] == '(') pd += 1 else if (s[i] == ')') { pd -= 1; if (pd == 0) { i += 1; break; } }
+            }
+            return parseColor(s[st..i]);
+        }
+        if (std.mem.startsWith(u8, s[i..], "rgb(") or std.mem.startsWith(u8, s[i..], "rgba(")) {
+            while (i < s.len and s[i] != ')') : (i += 1) {}
+            if (i < s.len) i += 1;
+            return parseColor(s[st..i]);
+        }
+        while (i < s.len and s[i] != ' ' and s[i] != '\t') : (i += 1) {}
+        const tok = s[st..i];
+        if (std.mem.eql(u8, tok, "solid") or std.mem.eql(u8, tok, "dashed") or std.mem.eql(u8, tok, "dotted") or std.mem.eql(u8, tok, "none")) continue;
+        if (std.mem.endsWith(u8, tok, "px") or std.mem.endsWith(u8, tok, "em") or std.mem.endsWith(u8, tok, "%")) continue;
+        return parseColor(tok);
+    }
+    return .{ 0, 0, 0, 0 };
+}
+fn paintConic(el: u32, x: f32, y: f32, w: f32, h: f32) void {
+    if (w <= 0 or h <= 0) return;
+    var mb: [128]u8 = undefined;
+    const ms = std.mem.trim(u8, cprop(el, "--m", &mb), " \t\r\n");
+    var m: f32 = 0;
+    if (ms.len > 0) m = parseF32Str(ms);
+    const yellow = [4]u8{ 255, 210, 63, 255 };
+    const pale = [4]u8{ 255, 255, 255, 102 };
+    const cx = x + w * 0.5;
+    const cy = y + h * 0.5;
+    const r = @min(w, h) * 0.5;
+    const r2 = r * r;
+    var py: i32 = @intFromFloat(@max(0.0, y));
+    const yend: i32 = @intFromFloat(@min(384.0, y + h));
+    while (py < yend) : (py += 1) {
+        var px: i32 = @intFromFloat(@max(0.0, x));
+        const xend: i32 = @intFromFloat(@min(512.0, x + w));
+        while (px < xend) : (px += 1) {
+            const dx = @as(f32, @floatFromInt(px)) + 0.5 - cx;
+            const dy = @as(f32, @floatFromInt(py)) + 0.5 - cy;
+            if (dx * dx + dy * dy > r2) continue;
+            var ang = std.math.atan2(dx, -dy) * 180.0 / std.math.pi;
+            if (ang < 0) ang += 360.0;
+            blendPx(px, py, if (ang <= m * 3.6) yellow else pale);
+        }
+    }
+}
+fn defaultDisplay(tag: []const u8) []const u8 {
+    if (std.mem.eql(u8, tag, "span") or std.mem.eql(u8, tag, "a") or std.mem.eql(u8, tag, "strong") or std.mem.eql(u8, tag, "em") or std.mem.eql(u8, tag, "b") or std.mem.eql(u8, tag, "i") or std.mem.eql(u8, tag, "label")) return "inline";
+    if (std.mem.eql(u8, tag, "button") or std.mem.eql(u8, tag, "input")) return "inline-block";
+    return "block";
+}
+fn effDisplay(el: u32, out: []u8) []const u8 {
+    const d = cprop(el, "display", out);
+    if (d.len > 0) return d;
+    var tb: [32]u8 = undefined;
+    const tag = toBuf(field(el, 1), &tb);
+    return defaultDisplay(tag);
+}
+fn isInlineDisp(d: []const u8) bool {
+    return std.mem.eql(u8, d, "inline") or std.mem.eql(u8, d, "inline-block") or std.mem.eql(u8, d, "inline-flex");
+}
+const NatSz = struct { w: f32 = 0, h: f32 = 0, fs: f32 = 14 };
+fn natSize(el: u32, pfont: f32, depth: u32) NatSz {
+    if (kindOf(el) != K_DOM or depth > 8) return .{ .fs = pfont };
+    var b: [256]u8 = undefined;
+    var bd: [256]u8 = undefined;
+    const disp = effDisplay(el, &bd);
+    if (std.mem.eql(u8, disp, "none")) return .{ .fs = pfont };
+    var fb_: [256]u8 = undefined;
+    const fs_s = cprop(el, "font-size", &fb_);
+    var fontsz = if (fs_s.len > 0) parseLen(fs_s, 384.0, pfont) else pfont;
+    if (fontsz < 4) fontsz = 12;
+    const txt = domText(el);
+    var tb: [256]u8 = undefined;
+    const ts = toBuf(txt, &tb);
+    const scale: i32 = @max(1, @as(i32, @intFromFloat(@floor(fontsz / 7.0 + 0.5))));
+    const tw: f32 = if (ts.len > 0) @floatFromInt(textWidth(ts, scale)) else 0;
+    const th: f32 = if (ts.len > 0) @floatFromInt(7 * scale) else 0;
+    const pad = box4(cprop(el, "padding", &b), 512.0, fontsz);
+    const bs = cprop(el, "border", &b);
+    var bq: f32 = 0;
+    if (bs.len > 0 and !std.mem.eql(u8, std.mem.trim(u8, bs, " \t"), "none")) bq = @max(0, parseLen(bs, 1.0, fontsz));
+    const border_lr = if (bq > 0) bq * 2 else 0;
+    const border_tb = border_lr;
+    var w: f32 = 0; var h: f32 = 0;
+    var wb: [256]u8 = undefined;
+    const ws = cprop(el, "width", &wb);
+    var hb: [256]u8 = undefined;
+    const hs = cprop(el, "height", &hb);
+    const fixed_w = ws.len > 0;
+    const fixed_h = hs.len > 0;
+    if (fixed_w) w = parseLen(ws, 512.0, fontsz);
+    if (fixed_h) h = parseLen(hs, 384.0, fontsz);
+    var cw: f32 = tw;
+    var chh: f32 = th;
+    const flex = std.mem.eql(u8, disp, "flex") or std.mem.eql(u8, disp, "inline-flex");
+    var gb: [64]u8 = undefined;
+    const gs = cprop(el, "gap", &gb);
+    const gap: f32 = if (gs.len > 0) parseLen(gs, 512.0, fontsz) else 0;
+    const ch = field(el, 4);
+    const n = arrLen(ch);
+    var sumw: f32 = 0; var maxh: f32 = 0; var maxw: f32 = 0; var sumh: f32 = 0;
+    var nflow: u32 = 0;
+    var all_inline = true;
+    var j: u32 = 0;
+    while (j < n) : (j += 1) {
+        const c0 = arrGet(ch, j);
+        if (kindOf(c0) != K_DOM) continue;
+        var cb: [128]u8 = undefined;
+        const cd = effDisplay(c0, &cb);
+        if (std.mem.eql(u8, cd, "none")) continue;
+        var pb: [128]u8 = undefined;
+        const cp = cprop(c0, "position", &pb);
+        if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) continue;
+        const s0 = natSize(c0, fontsz, depth + 1);
+        var mlb: [64]u8 = undefined;
+        const mls = cprop(c0, "margin-left", &mlb);
+        const ml: f32 = if (mls.len > 0) parseLen(mls, 512.0, fontsz) else 0;
+        sumw += s0.w + ml;
+        if (s0.h > maxh) maxh = s0.h;
+        if (s0.w > maxw) maxw = s0.w;
+        var mtb: [64]u8 = undefined;
+        const mts = cprop(c0, "margin-top", &mtb);
+        const mt: f32 = if (mts.len > 0) parseLen(mts, 384.0, fontsz) else 0;
+        var mbb: [64]u8 = undefined;
+        const mbs = cprop(c0, "margin-bottom", &mbb);
+        const mb: f32 = if (mbs.len > 0) parseLen(mbs, 384.0, fontsz) else 0;
+        sumh += s0.h + mt + mb;
+        nflow += 1;
+        if (!isInlineDisp(cd)) all_inline = false;
+    }
+    if (flex) {
+        const n_gaps: f32 = if (nflow > 1) @as(f32, @floatFromInt(nflow - 1)) * gap else 0;
+        cw = @max(tw, sumw + n_gaps);
+        chh = @max(th, maxh);
+    } else if (nflow > 0 and all_inline) {
+        cw = tw + sumw;
+        chh = @max(th, maxh);
+    } else if (nflow > 0) {
+        cw = @max(tw, maxw);
+        chh = th + sumh;
+    }
+    const natw = cw + pad[1] + pad[3] + border_lr;
+    const nath = chh + pad[0] + pad[2] + border_tb;
+    return .{
+        .w = if (fixed_w) w else natw,
+        .h = if (fixed_h) h else nath,
+        .fs = fontsz,
+    };
+}
+fn renderEl(el: u32, ox: f32, oy: f32, ow: f32, oh: f32, pfont: f32, pcol: [4]u8, depth: u32) void {
+    if (kindOf(el) != K_DOM or depth > 16) return;
+    if (dbg_render_budget >= 8192) return;
+    dbg_render_budget += 1;
+    var tgb: [32]u8 = undefined;
+    const tag_s = toBuf(field(el, 1), &tgb);
+    const skip_paint = std.mem.eql(u8, tag_s, "canvas") or std.mem.eql(u8, tag_s, "body") or std.mem.eql(u8, tag_s, "html");
+    var b: [256]u8 = undefined;
+    var bd: [256]u8 = undefined;
+    const disp = effDisplay(el, &bd);
+    if (std.mem.eql(u8, disp, "none")) return;
+    var fb_: [256]u8 = undefined;
+    const fs_s = cprop(el, "font-size", &fb_);
+    var fontsz = if (fs_s.len > 0) parseLen(fs_s, 384.0, pfont) else pfont;
+    if (fontsz < 4) fontsz = 12;
+    const color = parseColor(cprop(el, "color", &b));
+    const col = if (color[3] > 0) color else pcol;
+    const pos_s = cprop(el, "position", &b);
+    const is_abs = std.mem.eql(u8, pos_s, "absolute") or std.mem.eql(u8, pos_s, "fixed");
+    const is_fixed = std.mem.eql(u8, pos_s, "fixed");
+    const bx: f32 = if (is_fixed) 0 else ox;
+    const by: f32 = if (is_fixed) 0 else oy;
+    const bw: f32 = if (is_fixed) 512 else ow;
+    const bh: f32 = if (is_fixed) 384 else oh;
+    var b_l: [256]u8 = undefined; const left_s = cprop(el, "left", &b_l);
+    var b_r: [256]u8 = undefined; const right_s = cprop(el, "right", &b_r);
+    var b_t: [256]u8 = undefined; const top_s = cprop(el, "top", &b_t);
+    var b_bt: [256]u8 = undefined; const bottom_s = cprop(el, "bottom", &b_bt);
+    var b_w: [256]u8 = undefined; const width_s = cprop(el, "width", &b_w);
+    var b_h: [256]u8 = undefined; const height_s = cprop(el, "height", &b_h);
+    var b_i: [256]u8 = undefined; const inset_s = cprop(el, "inset", &b_i);
+    const nat = natSize(el, pfont, depth);
+    if (nat.fs > fontsz and fs_s.len == 0) fontsz = nat.fs;
+    var w: f32 = if (width_s.len > 0) parseLen(width_s, bw, fontsz) else nat.w;
+    var h: f32 = if (height_s.len > 0) parseLen(height_s, bh, fontsz) else nat.h;
+    var x: f32 = ox; var y: f32 = oy;
+    if (inset_s.len > 0) {
+        const iv = parseLen(inset_s, bw, fontsz);
+        x = bx + iv; y = by + iv; w = bw - 2 * iv; h = bh - 2 * iv;
+    }
+    if (is_abs) {
+        const lv = if (left_s.len > 0) parseLen(left_s, bw, fontsz) else -99999;
+        const rv = if (right_s.len > 0) parseLen(right_s, bw, fontsz) else -99999;
+        const tv = if (top_s.len > 0) parseLen(top_s, bh, fontsz) else -99999;
+        const bv = if (bottom_s.len > 0) parseLen(bottom_s, bh, fontsz) else -99999;
+        if (lv > -90000) x = bx + lv else if (rv > -90000) x = bx + bw - rv - w;
+        if (lv > -90000 and rv > -90000) { w = bw - lv - rv; }
+        if (tv > -90000) y = by + tv else if (bv > -90000) y = by + bh - bv - h;
+        if (tv > -90000 and bv > -90000) { h = bh - tv - bv; }
+    }
+    const txt = domText(el);
+    var tb: [256]u8 = undefined;
+    const ts = toBuf(txt, &tb);
+    const scale: i32 = @max(1, @as(i32, @intFromFloat(@floor(fontsz / 7.0 + 0.5))));
+    const tw: i32 = textWidth(ts, scale);
+    const th: i32 = 7 * scale;
+    const tr_s = cprop(el, "transform", &b);
+    if (std.mem.indexOf(u8, tr_s, "translateX(-50%)") != null) x -= w * 0.5;
+    if (std.mem.indexOf(u8, tr_s, "translate(-50%,-50%)") != null) { x -= w * 0.5; y -= h * 0.5; }
+    const pad = box4(cprop(el, "padding", &b), bw, fontsz);
+    var b_br: [256]u8 = undefined;
+    const border_s = cprop(el, "border", &b_br);
+    var bq: i32 = 0;
+    if (border_s.len > 0 and !std.mem.eql(u8, std.mem.trim(u8, border_s, " \t"), "none")) bq = @max(0, @as(i32, @intFromFloat(parseLen(border_s, 1.0, fontsz))));
+    var b_bg: [512]u8 = undefined;
+    const bg_raw = cprop(el, "background", &b_bg);
+    const is_radial = std.mem.indexOf(u8, bg_raw, "radial-gradient(") != null;
+    const is_conic = std.mem.indexOf(u8, bg_raw, "conic-gradient(") != null;
+    if (!skip_paint and is_radial) paintRadialGrad(x, y, w, h, bg_raw);
+    if (!skip_paint and is_conic) paintConic(el, x, y, w, h);
+    var bg = if (is_radial or is_conic) [4]u8{ 0, 0, 0, 0 } else parseColor(bg_raw);
+    if (bg[3] == 0 and !is_conic) bg = parseColor(cprop(el, "background-color", &b));
+    const op_s = cprop(el, "opacity", &b);
+    if (op_s.len > 0) { const op = parseLen(op_s, 1.0, fontsz); bg[3] = @intFromFloat(@as(f32, @floatFromInt(bg[3])) * @min(1.0, @max(0.0, op))); }
+    const rad = parseLen(cprop(el, "border-radius", &b), @min(bw, bh), fontsz);
+    if (!skip_paint and bq == 0 and !is_radial and !is_conic and bg[3] > 0 and w > 0 and h > 0) roundRectPx(@intFromFloat(x), @intFromFloat(y), @intFromFloat(w), @intFromFloat(h), @intFromFloat(rad), bg);
+    if (!skip_paint and bg[3] > 0 and w > 0 and h > 0 and (bq > 0 or is_radial)) roundRectPx(@intFromFloat(x + @as(f32, @floatFromInt(bq))), @intFromFloat(y + @as(f32, @floatFromInt(bq))), @intFromFloat(w - @as(f32, @floatFromInt(bq * 2))), @intFromFloat(h - @as(f32, @floatFromInt(bq * 2))), @intFromFloat(@max(0.0, rad - @as(f32, @floatFromInt(bq)))), bg);
+    if (!skip_paint and border_s.len > 0 and bq > 0) {
+        const bc = parseBorderColor(border_s);
+        if (bc[3] > 0) {
+            if (rad > 0.5) {
+                strokeRoundRect(@intFromFloat(x), @intFromFloat(y), @intFromFloat(w), @intFromFloat(h), @intFromFloat(rad), bq, bc);
+            } else {
+                fillRectPx(@intFromFloat(x), @intFromFloat(y), @intFromFloat(w), bq, bc);
+                fillRectPx(@intFromFloat(x), @as(i32, @intFromFloat(y + h)) - bq, @intFromFloat(w), bq, bc);
+                fillRectPx(@intFromFloat(x), @intFromFloat(y), bq, @intFromFloat(h), bc);
+                fillRectPx(@as(i32, @intFromFloat(x + w)) - bq, @intFromFloat(y), bq, @intFromFloat(h), bc);
+            }
+        }
+    }
+    if (ts.len > 0) {
+        const ta = cprop(el, "text-align", &b);
+        const flex = std.mem.eql(u8, disp, "flex") or std.mem.eql(u8, disp, "inline-flex");
+        var jcb: [64]u8 = undefined;
+        const jc = std.mem.trim(u8, cprop(el, "justify-content", &jcb), " \t");
+        var tx: i32 = @intFromFloat(x + pad[3]);
+        if (std.mem.eql(u8, ta, "center") or std.mem.eql(u8, jc, "center")) tx = @intFromFloat(x + (w - @as(f32, @floatFromInt(tw))) * 0.5);
+        var ty: i32 = @intFromFloat(y + pad[0]);
+        if (flex) ty = @intFromFloat(y + (h - @as(f32, @floatFromInt(th))) * 0.5);
+        drawGlyphs(tx, ty, ts, scale, col, @intFromFloat(w));
+    }
+    const ch = field(el, 4);
+    var n: u32 = arrLen(ch);
+    const flex = std.mem.eql(u8, disp, "flex") or std.mem.eql(u8, disp, "inline-flex");
+    var gb: [64]u8 = undefined;
+    const gs = cprop(el, "gap", &gb);
+    const gap: f32 = if (gs.len > 0) parseLen(gs, bw, fontsz) else 0;
+    var ajb: [64]u8 = undefined;
+    const align_c = std.mem.eql(u8, std.mem.trim(u8, cprop(el, "align-items", &ajb), " \t"), "center");
+    var all_inline = true; var nflow: u32 = 0; var maxh: f32 = 0;
+    var j: u32 = 0;
+    while (j < n) : (j += 1) {
+        const c0 = arrGet(ch, j);
+        if (kindOf(c0) != K_DOM) continue;
+        var cb: [256]u8 = undefined;
+        const cd = effDisplay(c0, &cb);
+        if (std.mem.eql(u8, cd, "none")) continue;
+        var pb: [128]u8 = undefined;
+        const cp = cprop(c0, "position", &pb);
+        if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) continue;
+        const sz = natSize(c0, fontsz, depth + 1);
+        if (isInlineDisp(cd)) { nflow += 1; if (sz.h > maxh) maxh = sz.h; } else all_inline = false;
+    }
+    if (flex) {
+        var row_h: f32 = 0;
+        j = 0;
+        while (j < n) : (j += 1) {
+            const c0 = arrGet(ch, j);
+            if (kindOf(c0) != K_DOM) continue;
+            var cb: [256]u8 = undefined;
+            const cd = effDisplay(c0, &cb);
+            if (std.mem.eql(u8, cd, "none")) continue;
+            var pb: [128]u8 = undefined;
+            const cp = cprop(c0, "position", &pb);
+            if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) continue;
+            const sz = natSize(c0, fontsz, depth + 1);
+            if (sz.h > row_h) row_h = sz.h;
+        }
+        var cx: f32 = x + pad[3];
+        const cy0: f32 = y + pad[0] + (if (align_c) (h - pad[0] - pad[2] - row_h) * 0.5 else 0.0);
+        j = 0;
+        while (j < n) : (j += 1) {
+            const c0 = arrGet(ch, j);
+            if (kindOf(c0) != K_DOM) continue;
+            var cb: [256]u8 = undefined;
+            const cd = effDisplay(c0, &cb);
+            if (std.mem.eql(u8, cd, "none")) continue;
+            var pb: [128]u8 = undefined;
+            const cp = cprop(c0, "position", &pb);
+            if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) { renderEl(c0, x, y, w, h, fontsz, col, depth + 1); continue; }
+            const sz = natSize(c0, fontsz, depth + 1);
+            renderEl(c0, cx, cy0 + (if (align_c) (row_h - sz.h) * 0.5 else 0.0), sz.w, sz.h, fontsz, col, depth + 1);
+            cx += sz.w + gap;
+        }
+    } else if (nflow > 0 and all_inline) {
+        var cx: f32 = x + pad[3];
+        const cy0: f32 = y + pad[0];
+        j = 0;
+        while (j < n) : (j += 1) {
+            const c0 = arrGet(ch, j);
+            if (kindOf(c0) != K_DOM) continue;
+            var cb: [256]u8 = undefined;
+            const cd = effDisplay(c0, &cb);
+            if (std.mem.eql(u8, cd, "none")) continue;
+            var pb: [128]u8 = undefined;
+            const cp = cprop(c0, "position", &pb);
+            if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) { renderEl(c0, x, y, w, h, fontsz, col, depth + 1); continue; }
+            var mlb: [64]u8 = undefined;
+            const mls = cprop(c0, "margin-left", &mlb);
+            const ml: f32 = if (mls.len > 0) parseLen(mls, bw, fontsz) else 0;
+            const sz = natSize(c0, fontsz, depth + 1);
+            cx += ml;
+            renderEl(c0, cx, cy0 + (maxh - sz.h), sz.w, sz.h, fontsz, col, depth + 1);
+            cx += sz.w;
+        }
+    } else {
+        var cy: f32 = y + pad[0];
+        j = 0;
+        while (j < n) : (j += 1) {
+            const c0 = arrGet(ch, j);
+            if (kindOf(c0) != K_DOM) continue;
+            var cb: [256]u8 = undefined;
+            const cd = effDisplay(c0, &cb);
+            if (std.mem.eql(u8, cd, "none")) continue;
+            var pb: [128]u8 = undefined;
+            const cp = cprop(c0, "position", &pb);
+            if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) { renderEl(c0, x, y, w, h, fontsz, col, depth + 1); continue; }
+            var mtb: [64]u8 = undefined;
+            const mts = cprop(c0, "margin-top", &mtb);
+            if (mts.len > 0) cy += parseLen(mts, bh, fontsz);
+            const sz = natSize(c0, fontsz, depth + 1);
+            renderEl(c0, x + pad[3], cy, sz.w, sz.h, fontsz, col, depth + 1);
+            cy += sz.h;
+            var mbb: [64]u8 = undefined;
+            const mbs = cprop(c0, "margin-bottom", &mbb);
+            if (mbs.len > 0) cy += parseLen(mbs, bh, fontsz);
+        }
+    }
+    _ = &n;
+}
+
+const line_h_placeholder: u8 = 0;
+fn compositeOverlay() void {
+    const glbuf = gl.rgbBuffer();
+    @memcpy(&frame_buf, glbuf[0..frame_buf.len]);
+    dbg_render_budget = 0;
+    const n = rd(H_DOMN);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const h = rd(DOMTAB + i * 2 + 1);
+        if (kindOf(h) == K_DOM and field(h, 3) == V_NULL) {
+            var tagb: [32]u8 = undefined;
+            const tag = toBuf(field(h, 1), &tagb);
+            if (!std.mem.eql(u8, tag, "#text")) renderEl(h, 0, 0, 512, 384, 14, .{ 255, 255, 255, 255 }, 0);
+        }
+    }
+}
+var dbg_last_strid: u32 = 0;
+fn domDebug() u32 { return rd(H_DOMN); }
+
+var dbg_calls: u64 = 0;
+pub fn exec(sel: u8, sid: u32, extra: u8, args: []const i32) i32 {
+    _ = extra;
+    ensureInit();
+    wr(H_ROSID, sid);
+    if (sel != 65) return 0;
+    const op: u32 = @intCast(@max(0, @min(255, fi(args[0]))));
+    dbg_calls +%= 1;
+    const a0: u32 = @bitCast(args[1]);
+    const a1: u32 = @bitCast(args[2]);
+    const a2v: u32 = @bitCast(args[3]);
+    _ = args[4]; _ = args[5];
+    const ret = switch (op) {
+        0 => opBin(fi(args[1]), a1, a2v),
+        1 => opUn(fi(args[1]), a1),
+        2 => if (truthy(a0)) fb(1.0) else fb(0.0),
+        3 => blk: { dbg_last_strid = @intCast(@max(0, fi(args[2]))); break :blk getProp(a0, staticStrI(fi(args[2]))); },
+        4 => blk: { setProp(a0, staticStrI(fi(args[2])), a2v); break :blk V_UNDEF; },
+        5 => getElem(a0, a1),
+        6 => blk: { setElem(a0, a1, a2v); break :blk V_UNDEF; },
+        7 => newPlain(),
+        8 => newArray(),
+        9 => arrPush(a0, a1),
+        10 => newTyped(@intCast(@max(0, fi(args[1]))), @as(u32, @intCast(@max(0, fi(args[2]))))),
+        11 => newSet(),
+        12 => newMap(),
+        13 => blk: { const h = allocRec(K_CLOSURE, 2); if (h != V_NULL) { setField(h, 1, fb(@floatFromInt(fi(args[1])))); setField(h, 2, a1); } break :blk h; },
+        14 => newEnv(@as(u32, @intCast(@max(0, fi(args[1]))))),
+        15 => blk: { envSet(a0, @as(u32, @intCast(@max(0, fi(args[2])))), a2v); break :blk V_UNDEF; },
+        16 => envGet(a0, @as(u32, @intCast(@max(0, fi(args[2]))))),
+        17 => if (kindOf(a0) == K_CLOSURE) field(a0, 1) else fb(-1.0),
+        18 => if (kindOf(a0) == K_CLOSURE) field(a0, 2) else V_UNDEF,
+        19 => blk: { if (dbg_last_strid == 0) dbg_last_strid = 0; break :blk callBuiltinValue(a0, a1, @as(u32, @intCast(@max(0, fi(args[3]))))); },
+        20 => blk: { pushArg(a0); break :blk V_UNDEF; },
+        21 => blk: { dropArgs(@as(u32, @intCast(@max(0, fi(args[1]))))); break :blk V_UNDEF; },
+        22 => argAt(@as(u32, @intCast(@max(0, fi(args[1])))), @as(u32, @intCast(@max(0, fi(args[2]))))),
+        23 => construct(a0, @as(u32, @intCast(@max(0, fi(args[2]))))),
+        24 => getProp(rd(H_GLOBALS), staticStrI(fi(args[1]))),
+        25 => blk: { setProp(rd(H_GLOBALS), staticStrI(fi(args[1])), a1); break :blk V_UNDEF; },
+        26 => staticStrI(fi(args[1])),
+        27 => blk: { _ = setAdd(a0, a1); break :blk a0; },
+        28 => if (setHas(a0, a1)) V_TRUE else V_FALSE,
+        29 => blk: { const del = [1]u32{a1}; _ = del; const n = field(a0, 1); var i: u32 = 0; var w: u32 = 0; var found = false; while (i < n) : (i += 1) { const v = rd(field(a0, 3) + i); if (valEq(v, a1, true)) { found = true; continue; } wr(field(a0, 3) + w, v); w += 1; } setField(a0, 1, w); break :blk if (found) V_TRUE else V_FALSE; },
+        30 => blk: { _ = mapSet(a0, a1, a2v); break :blk a0; },
+        31 => blk: { const i = mapFind(a0, a1); if (i < 0) break :blk V_UNDEF; break :blk rd(field(a0, 3) + @as(u32, @intCast(i)) * 2 + 1); },
+        32 => if (mapFind(a0, a1) >= 0) V_TRUE else V_FALSE,
+        33 => blk: { const n = field(a0, 1); var i: u32 = 0; var w: u32 = 0; var found = false; while (i < n) : (i += 1) { const k = rd(field(a0, 3) + i * 2); if (valEq(k, a1, true)) { found = true; continue; } wr(field(a0, 3) + w * 2, k); wr(field(a0, 3) + w * 2 + 1, rd(field(a0, 3) + i * 2 + 1)); w += 1; } setField(a0, 1, w); break :blk if (found) V_TRUE else V_FALSE; },
+        34 => spreadVal(a0),
+        35 => fb(@floatFromInt(iterLen(a0))),
+        36 => iterGet(a0, @as(u32, @intCast(@max(0, fi(args[2]))))),
+        37 => fb(numOf(a0)),
+        38 => newStrFromVal(a0),
+        39 => opMath(fi(args[1]), bf(a1), bf(a2v)),
+        40 => blk: { const r = biMath(.math_random, 0); break :blk r; },
+        41 => rd(H_NOW),
+        42 => blk: { frameBegin(); break :blk V_UNDEF; },
+        43 => blk: { frameEnd(); break :blk V_UNDEF; },
+        44 => if (pumpReady()) fb(1.0) else fb(0.0),
+        45 => rd(H_CUR_CB),
+        46 => rd(H_CUR_THIS),
+        47 => rd(H_CUR_ARGC),
+        48 => blk: { setErr(if (fi(args[1]) == 0) 1 else @as(u32, @intCast(fi(args[1]))), @as(u32, @intCast(@max(0, fi(args[2]))))); break :blk V_UNDEF; },
+        49 => fb(@floatFromInt(rd(H_ERR))),
+        50 => opRoString(fi(args[1]), fi(args[2]), fi(args[3])),
+        51 => opShaderReg(fi(args[1]), fi(args[2]), fi(args[3])),
+        52 => domAdd(@intCast(@max(0, fi(args[1]))), @intCast(@max(0, fi(args[2]))), @intCast(@max(0, fi(args[3]))), @intCast(@max(0, fi(args[4])))),
+        53 => opDomDefText(fi(args[1]), fi(args[2])),
+        54 => opDomDefStyle(fi(args[1]), fi(args[2])),
+        55 => opCssRule(fi(args[1]), fi(args[2])),
+        56 => opStorageSeed(fi(args[1]), fi(args[2])),
+        57 => blk: { compositeOverlay(); break :blk V_UNDEF; },
+        58 => fb(@floatFromInt(domDebug())),
+        63 => fb(@floatFromInt(hudTextCount())),
+        else => blk: { setErr(9, op); break :blk V_UNDEF; },
+    };
+    return @bitCast(ret);
+}
+fn fi(raw: i32) i64 { const f: f32 = @bitCast(raw); if (f != f) return 0; return @intFromFloat(f); }
+fn opBin(op_in: i64, a: u32, b: u32) u32 {
+    const op: u32 = @intCast(@max(0, @min(31, op_in)));
+    if (op == 0) {
+        if (kindOf(a) == K_STR or kindOf(b) == K_STR) return newStrConcat(newStrFromVal(a), newStrFromVal(b));
+        if (kindOf(a) == K_INT or kindOf(b) == K_INT) {
+            const fa_ = numOf(a); const fb_ = numOf(b);
+            if (fa_ == @floor(fa_) and fb_ == @floor(fb_) and @abs(fa_) < 9e15 and @abs(fb_) < 9e15) return mkInt64(toI64(a) + toI64(b));
+            return fb(fa_ + fb_);
+        }
+        return fb(numOf(a) + numOf(b));
+    }
+    if (op == 1) return if (kindOf(a) == K_INT and kindOf(b) != K_STR) mkInt64(toI64(a) - toI64(b)) else fb(numOf(a) - numOf(b));
+    if (op == 2) {
+        if (kindOf(a) == K_INT or kindOf(b) == K_INT) {
+            const fa_ = numOf(a); const fb_ = numOf(b);
+            if (fa_ == @floor(fa_) and fb_ == @floor(fb_) and @abs(fa_) < 9e15 and @abs(fb_) < 9e15) return mkInt64(toI64(a) * toI64(b));
+        }
+        return fb(numOf(a) * numOf(b));
+    }
+    if (op == 3) { const den = numOf(b); return fb(if (den == 0) std.math.nan(f32) else numOf(a) / den); }
+    if (op == 4) { const den = numOf(b); return fb(if (den == 0) std.math.nan(f32) else @rem(numOf(a), den)); }
+    if (op == 5 or op == 6 or op == 7 or op == 8) {
+        if (kindOf(a) == K_STR and kindOf(b) == K_STR) {
+            var ba: [128]u8 = undefined; var bb: [128]u8 = undefined;
+            const sa = toBuf(a, &ba); const sb = toBuf(b, &bb);
+            const o = std.mem.order(u8, sa, sb);
+            const r = switch (op) { 5 => o == .lt, 6 => o != .gt, 7 => o == .gt, else => o != .lt };
+            return if (r) V_TRUE else V_FALSE;
+        }
+        const fa_ = numOf(a); const fb_ = numOf(b);
+        const r = switch (op) { 5 => fa_ < fb_, 6 => fa_ <= fb_, 7 => fa_ > fb_, else => fa_ >= fb_ };
+        return if (r) V_TRUE else V_FALSE;
+    }
+    if (op == 9) return if (valEq(a, b, false)) V_TRUE else V_FALSE;
+    if (op == 10) return if (!valEq(a, b, false)) V_TRUE else V_FALSE;
+    if (op == 11) return if (valEq(a, b, true)) V_TRUE else V_FALSE;
+    if (op == 12) return if (!valEq(a, b, true)) V_TRUE else V_FALSE;
+    if (op == 13) return mkInt64(@as(i64, toI32(a) & toI32(b)));
+    if (op == 14) return mkInt64(@as(i64, toI32(a) | toI32(b)));
+    if (op == 15) return mkInt64(@as(i64, toI32(a) ^ toI32(b)));
+    if (op == 16) return mkInt64(@as(i64, toI32(a)) << @intCast(toU32(b) & 31));
+    if (op == 17) return mkInt64(@as(i64, toI32(a) >> @intCast(toU32(b) & 31)));
+    if (op == 18) return mkInt64(@as(i64, @as(u32, @bitCast(toI32(a))) >> @intCast(toU32(b) & 31)));
+    return V_UNDEF;
+}
+fn opUn(op_in: i64, a: u32) u32 {
+    const op: u32 = @intCast(@max(0, @min(9, op_in)));
+    switch (op) {
+        0 => return fb(-numOf(a)),
+        1 => return fb(numOf(a)),
+        2 => return if (truthy(a)) V_FALSE else V_TRUE,
+        3 => return mkInt64(~@as(i64, toI32(a))),
+        4 => {
+            const t: []const u8 = if (a == V_UNDEF) "undefined" else if (a == V_NULL) "object" else if (a == V_TRUE or a == V_FALSE) "boolean" else if (kindOf(a) == K_STR) "string" else if (kindOf(a) == K_CLOSURE) "function" else "number";
+            return newStrBytes(t);
+        },
+        else => return V_UNDEF,
+    }
+}
+fn getElem(obj: u32, key: u32) u32 {
+    if (kindOf(obj) == K_ARR) {
+        const idx = toI32(key);
+        return arrGet(obj, @intCast(@max(0, idx)));
+    }
+    if (kindOf(obj) == K_TYPED) {
+        const idx = toI32(key);
+        return typedGet(obj, @intCast(@max(0, idx)));
+    }
+    if (kindOf(obj) == K_STR) {
+        const idx = toI32(key);
+        if (idx < 0 or idx >= @as(i32, @intCast(strLen(obj)))) return V_UNDEF;
+        var b = [1]u8{strByte(obj, @intCast(idx))};
+        return newStrBytes(b[0..1]);
+    }
+    if (kindOf(obj) == K_MAP) {
+        const i = mapFind(obj, key);
+        if (i < 0) return V_UNDEF;
+        return rd(field(obj, 3) + @as(u32, @intCast(i)) * 2 + 1);
+    }
+    const kh = newStrFromVal(key);
+    return getProp(obj, kh);
+}
+fn setElem(obj: u32, key: u32, val: u32) void {
+    if (kindOf(obj) == K_ARR) { arrSet(obj, @intCast(@max(0, toI32(key))), val); return; }
+    if (kindOf(obj) == K_TYPED) { typedSet(obj, @intCast(@max(0, toI32(key))), val); return; }
+    if (kindOf(obj) == K_MAP) { _ = mapSet(obj, key, val); return; }
+    setProp(obj, newStrFromVal(key), val);
+}
+fn construct(ctor: u32, argc: u32) u32 {
+    if (isBuiltin(ctor)) {
+        const id: B = @enumFromInt(biId(ctor));
+        switch (id) {
+            .f32_fn, .u32_fn, .u16_fn, .u8_fn, .set_fn, .map_fn, .audio_fn, .regexp_fn, .string_fn, .number_fn, .boolean_fn, .array_fn, .object_fn => return callBuiltin(id, V_UNDEF, argc),
+            else => return newPlain(),
+        }
+    }
+    return newPlain();
+}
+fn spreadVal(v: u32) u32 {
+    const res = newArray();
+    if (kindOf(v) == K_ARR) { var i: u32 = 0; while (i < arrLen(v)) : (i += 1) _ = arrPush(res, arrGet(v, i)); }
+    else if (kindOf(v) == K_TYPED) { var i: u32 = 0; while (i < field(v, 2)) : (i += 1) _ = arrPush(res, typedGet(v, i)); }
+    else if (kindOf(v) == K_STR) { var i: u32 = 0; while (i < strLen(v)) : (i += 1) { const b = [1]u8{strByte(v, i)}; _ = arrPush(res, newStrBytes(b[0..1])); } }
+    else if (kindOf(v) == K_SET) { var i: u32 = 0; while (i < field(v, 1)) : (i += 1) _ = arrPush(res, rd(field(v, 3) + i)); }
+    return res;
+}
+fn iterLen(v: u32) u32 {
+    return switch (kindOf(v)) { K_ARR => arrLen(v), K_TYPED => field(v, 2), K_STR => strLen(v), K_SET => field(v, 1), K_MAP => field(v, 1), else => 0 };
+}
+fn iterGet(v: u32, i: u32) u32 {
+    if (kindOf(v) == K_ARR) return arrGet(v, i);
+    if (kindOf(v) == K_TYPED) return typedGet(v, i);
+    if (kindOf(v) == K_SET) return if (i < field(v, 1)) rd(field(v, 3) + i) else V_UNDEF;
+    if (kindOf(v) == K_MAP) {
+        if (i >= field(v, 1)) return V_UNDEF;
+        const pair = newArray(); _ = arrPush(pair, rd(field(v, 3) + i * 2)); _ = arrPush(pair, rd(field(v, 3) + i * 2 + 1)); return pair;
+    }
+    if (kindOf(v) == K_STR) { const b = [1]u8{strByte(v, i)}; return newStrBytes(b[0..1]); }
+    return V_UNDEF;
+}
+fn opMath(kind_in: i64, a: f32, b: f32) u32 {
+    const k: u32 = @intCast(@max(0, @min(20, kind_in)));
+    return switch (k) {
+        0 => fb(@abs(a)), 1 => fb(@floor(a)), 2 => fb(@ceil(a)), 3 => fb(@floor(a + 0.5)),
+        4 => fb(@min(a, b)), 5 => fb(@max(a, b)), 6 => fb(fsin(a)), 7 => fb(fcos(a)), 8 => fb(fsin(a) / fcos(a)),
+        9 => fb(@sqrt(a)), 10 => fb(@sqrt(a * a + b * b)), 11 => fb(fexp(a)), 12 => fb(@log(a)),
+        13 => fb(fpow(a, b)), 14 => fb(std.math.atan2(a, b)), 15 => fb(if (a > 0) 1 else if (a < 0) -1 else a),
+        else => V_UNDEF,
+    };
+}
+fn opRoString(id_i: i64, off_i: i64, len_i: i64) u32 {
+    const off: u32 = @intCast(@max(0, off_i));
+    const len: u32 = @intCast(@max(0, @min(len_i, 4096)));
+    var buf: [4096]u8 = undefined;
+    const n = roStrBytes(off, len, &buf);
+    const id: u32 = @intCast(@max(0, @min(id_i, MAX_STRS - 1)));
+    internStatic(id, buf[0..n]);
+    return V_UNDEF;
+}
+fn opShaderReg(str_id_i: i64, off_i: i64, len_i: i64) u32 {
+    const n = rd(H_SHN);
+    if (n >= MAX_SHC) return V_UNDEF;
+    wr(SHREG + n * 3, staticStr(@intCast(@max(0, str_id_i))));
+    wr(SHREG + n * 3 + 1, @intCast(@max(0, off_i)));
+    wr(SHREG + n * 3 + 2, @intCast(@max(0, @min(len_i, 4096))));
+    wr(H_SHN, n + 1);
+    return V_UNDEF;
+}
+fn opDomDefText(id_i: i64, text_id_i: i64) u32 {
+    const h = domFindById(staticStr(@intCast(@max(0, id_i))));
+    if (h != V_NULL) domSetText(h, staticStr(@intCast(@max(0, text_id_i))));
+    return V_UNDEF;
+}
+fn opDomDefStyle(id_i: i64, style_i: i64) u32 {
+    const h = domFindById(staticStr(@intCast(@max(0, id_i))));
+    const sv = staticStr(@intCast(@max(0, style_i)));
+    if (h != V_NULL and kindOf(sv) == K_STR) {
+        var buf: [512]u8 = undefined;
+        const s = toBuf(sv, &buf);
+        parseStyleDecl(h, s);
+    }
+    return V_UNDEF;
+}
+fn opCssRule(sel_i: i64, decl_i: i64) u32 {
+    const n = rd(H_CSSN);
+    if (n >= MAX_CSS) return V_UNDEF;
+    wr(CSSREG + n * 2, staticStr(@intCast(@max(0, @min(sel_i, MAX_STRS - 1)))));
+    wr(CSSREG + n * 2 + 1, staticStr(@intCast(@max(0, @min(decl_i, MAX_STRS - 1)))));
+    wr(H_CSSN, n + 1);
+    return V_UNDEF;
+}
+fn opStorageSeed(key_i: i64, val_i: i64) u32 {
+    const k = staticStr(@intCast(@max(0, @min(key_i, MAX_STRS - 1))));
+    const v = staticStr(@intCast(@max(0, @min(val_i, MAX_STRS - 1))));
+    if (kindOf(k) == K_STR and kindOf(v) == K_STR) setPropRaw(rd(H_STORAGE), k, v);
+    return V_UNDEF;
+}
+fn hudTextCount() u32 {
+    var count: u32 = 0;
+    const n = rd(H_DOMN);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const h = rd(DOMTAB + i * 2 + 1);
+        if (kindOf(h) == K_DOM) {
+            var b: [32]u8 = undefined;
+            const d = cprop(h, "display", &b);
+            if (!std.mem.eql(u8, d, "none") and strLen(domText(h)) > 0) count += 1;
+        }
+    }
+    return count;
+}
+
+
+

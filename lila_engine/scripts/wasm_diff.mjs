@@ -30,19 +30,20 @@ import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = path.resolve(new URL("..", import.meta.url).pathname);
-const WASM = path.join(ROOT, "web/lila.wasm");
+const WASM = process.env.LILA_WASM || path.join(ROOT, "web/lila.wasm");
 
 const argv = process.argv.slice(2);
 const teeth = argv.includes("--teeth");
 // flags that take a value, and the flags that take none
-const VAL = new Set(["--movie", "--dump-mem", "--teeth-movie"]);
-let moviePath = null, dumpMem = null, teethMovie = -1;
+const VAL = new Set(["--movie", "--dump-mem", "--teeth-movie", "--hashes-out"]);
+let moviePath = null, dumpMem = null, teethMovie = -1, hashesOut = null;
 const positional = [];
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === "--movie") moviePath = argv[++i];
   else if (a === "--dump-mem") dumpMem = argv[++i];
   else if (a === "--teeth-movie") teethMovie = parseInt(argv[++i], 10);
+  else if (a === "--hashes-out") hashesOut = argv[++i];
   else if (VAL.has(a)) i++;
   else if (a.startsWith("--")) { /* flag, no value */ }
   else positional.push(a);
@@ -84,6 +85,7 @@ if (moviePath) {
   console.log(`MOVIE ${name} masks=${masks.length} from=${moviePath}`);
 }
 
+const hashLines = [];
 for (let f = 0; f < frames; f++) {
   if (masks.length > 0) {
     if (f === teethMovie && f < masks.length) {
@@ -103,10 +105,12 @@ for (let f = 0; f < frames; f++) {
     console.log(`SABOTAGE input=0x1 at frame ${f} (${name})`);
   }
   ex.lila_frame();
+  if (hashesOut) hashLines.push(hex());
   if ((f + 1) % sample === 0) console.log(`CHAIN ${name} ${f + 1} 0x${hex()}`);
 }
+if (hashesOut) fs.writeFileSync(hashesOut, hashLines.join("\n") + "\n");
 if (dumpMem) {
-  fs.writeFileSync(dumpMem, Buffer.from(new Uint8Array(ex.memory.buffer, eng, 2 * 1024 * 1024)));
+  fs.writeFileSync(dumpMem, Buffer.from(new Uint8Array(ex.memory.buffer, eng, ex.lila_mem_size())));
   console.log(`MEM ${name} ${dumpMem}`);
 }
 console.log(`END ${name} frames=${frames} hash=0x${hex()}`);

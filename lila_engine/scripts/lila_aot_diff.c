@@ -33,6 +33,7 @@ int32_t lila_init(const uint8_t *blob, size_t len);
 void    lila_frame(void);
 void    lila_input_set(uint32_t mask);
 uint64_t lila_state_hash(uint32_t fr);
+uint64_t lila_state_hash_legacy(uint32_t fr);
 uint8_t *lila_sram_ptr(void);   /* 256B battery block — SURVIVES lila_init */
 uintptr_t lila_sram_size(void);
 int32_t lila_loc_set(uint8_t loc); /* v56: the locale pin (env LILA_LOC) */
@@ -89,8 +90,11 @@ static void reset_sram(void) {
 }
 
 static int failures = 0;
+static unsigned long long g_leg[2][4096];
+static int g_pass_no = 0;
 
 static void run_pass(int install_aot, uint32_t frames, unsigned long long *hashes) {
+    int pno = g_pass_no++; if (pno > 1) pno = 1;
     if (install_aot) {
 #ifdef LILA_AOT_LLVM
         lila_aot_init();  /* populate the IR module's dispatch table */
@@ -112,7 +116,8 @@ static void run_pass(int install_aot, uint32_t frames, unsigned long long *hashe
         }
         lila_input_set(mask);
         lila_frame();
-        hashes[f] = lila_state_hash(f);
+        hashes[f] = lila_state_hash(f + 1); // post-frame ABI counter (matches wasm/runner abi)
+        g_leg[pno][f] = lila_state_hash_legacy(f + 1);
     }
 }
 
@@ -164,21 +169,26 @@ int main(int argc, char **argv) {
         printf("movie: %d input masks from %s\n", g_movie_n, movie_env);
     }
     if (getenv("LILA_DIFF_DOM_AUDIO")) g_dom_dump = 1;
+    const char *hashes_env = getenv("LILA_DIFF_HASHES");
 
-    /* ---- pass 1: pure interpreter ---- */
-    fprintf(stderr, "[pass1 init...]\n");
-    reset_sram();
-    if (lila_init(cart, len) != 0) { fprintf(stderr, "lila_init failed\n"); return 2; }
-    if (loc_pin) {
-        int32_t lrc = lila_loc_set(loc_pin);
-        if (lrc != 0) printf("loc pin rejected (rc=%d) — running at locale 0\n", lrc);
+    /* ---- pass 1: pure interpreter (skipped with LILA_DIFF_ONLY_AOT) ---- */
+    const char *only_aot = getenv("LILA_DIFF_ONLY_AOT");
+    uint64_t abi1 = 0;
+    if (!(only_aot && *only_aot)) {
+        fprintf(stderr, "[pass1 init...]\n");
+        reset_sram();
+        if (lila_init(cart, len) != 0) { fprintf(stderr, "lila_init failed\n"); return 2; }
+        if (loc_pin) {
+            int32_t lrc = lila_loc_set(loc_pin);
+            if (lrc != 0) printf("loc pin rejected (rc=%d) — running at locale 0\n", lrc);
+        }
+        fprintf(stderr, "[pass1 run...]\n");
+        run_pass(0, frames, h1);
+        dump_dom_aux("interp");
+        abi1 = lila_state_hash(frames);
+        fprintf(stderr, "[pass1 done]\n");
+        printf("interp: frame hashes 0..%u recorded (first %016llx)\n", frames - 1, h1[0]);
     }
-    fprintf(stderr, "[pass1 run...]\n");
-    run_pass(0, frames, h1);
-    dump_dom_aux("interp");
-    uint64_t abi1 = lila_state_hash(frames);
-    fprintf(stderr, "[pass1 done]\n");
-    printf("interp: frame hashes 0..%u recorded (first %016llx)\n", frames - 1, h1[0]);
 
     /* ---- pass 2: AOT installed ---- */
     fprintf(stderr, "[pass2 init...]\n");
@@ -191,14 +201,36 @@ int main(int argc, char **argv) {
     fprintf(stderr, "[pass2 run...]\n");
     run_pass(1, frames, h2);
     dump_dom_aux("aot");
+    {
+        const char *md = getenv("LILA_DIFF_MEMDUMP");
+        if (md && *md) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s.aot", md);
+            FILE *df = fopen(path, "wb");
+            if (df) { fwrite(lila_mem_ptr(), 1, lila_mem_size(), df); fclose(df); }
+        }
+    }
     uint64_t abi2 = lila_state_hash(frames);
+    {
+        const char *leg = getenv("LILA_DIFF_LEGACY_HASHES");
+        if (leg && *leg) {
+            FILE *lf = fopen(leg, "w");
+            if (lf) { int li = (only_aot && *only_aot) ? 0 : 1; for (uint32_t f = 0; f < frames; f++) fprintf(lf, "%016llx\n", g_leg[li][f]); fclose(lf); }
+        }
+    }
+    if (hashes_env && *hashes_env) {
+        FILE *hf = fopen(hashes_env, "w");
+        if (!hf) { fprintf(stderr, "cannot write hashes %s\n", hashes_env); return 2; }
+        for (uint32_t f = 0; f < frames; f++) fprintf(hf, "%016llx\n", h2[f]);
+        fclose(hf);
+    }
     fprintf(stderr, "[pass2 done]\n");
     printf("aot:    frame hashes 0..%u recorded (first %016llx)\n", frames - 1, h2[0]);
     printf("FINAL abi interp=%016llx aot=%016llx\n", (unsigned long long)abi1, (unsigned long long)abi2);
-    if (abi1 != abi2) failures++;
+    if (!(only_aot && *only_aot) && abi1 != abi2) failures++;
 
     /* ---- compare ---- */
-    for (uint32_t f = 0; f < frames; f++) {
+    for (uint32_t f = 0; !(only_aot && *only_aot) && f < frames; f++) {
         if (h1[f] != h2[f]) {
             printf("FAIL: frame %u hash mismatch interp=%016llx aot=%016llx\n",
                    f, h1[f], h2[f]);

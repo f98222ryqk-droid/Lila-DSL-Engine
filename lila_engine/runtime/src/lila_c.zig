@@ -48,7 +48,7 @@ pub const LILA_ENGINE_VERSION: i32 = 28; // v63: the typed rig views (the RIG1 r
 
 /// Cartridge staging buffer (same pattern as the wasm ABI: init copies the
 /// blob in, then the loader consumes it synchronously).
-var blob_store: [256 * 1024]u8 = undefined;
+var blob_store: [1024 * 1024]u8 = undefined;
 
 // ---------------- identity ----------------
 

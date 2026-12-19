@@ -6,6 +6,34 @@ All notable changes to LILA Engine are recorded here.
 
 ### Added
 
+- LILA-SSA Slice 6: general browser-JS pipeline and `liblila_dom`
+  DOM/WebGL/JS runtime — `scripts/js_front.mjs` (Acorn parser, general
+  HTML/JS -> `.lila`, no game-specific names/heuristics), `runtime/src/dom_js.zig`
+  (DOM/CSS/Canvas2D/WebAudio/WebGL/events/rAF helper behind DOM_OP selector 65,
+  documented in `docs/SLICE6_JS_ABI.md`), `runtime/src/dom_gl.zig` (software
+  WebGL/GLSL node renderer), compiler checker/scope/retype/codegen/LILA-SSA
+  and GLSL subset extensions, general `engine.init` dom resets, 1 MiB blob
+  staging in WASM/C hosts, and the incremental-Merkle dirty-page fix for pages
+  that become active after a dynamic heap growth. Runner `--hashes-out`,
+  `--js-ppm`, `--js-ppm-frame`, `--js-ppm-samples`; `wasm_diff.mjs`
+  `LILA_WASM`/`--hashes-out`/full dump; `lila_aot_diff.c` aligned ABI hashes
+  and movie input; RG10 probe/WGSL evaluator support for the game FS
+  varyings/uniforms. Gate `scripts/test_turbo_rush_mosaic.sh` PASS 31 FAIL 0
+  on the exact unmodified 175236-byte `turbo_rush_source.html` (sha256
+  `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`):
+  300-frame seeds 7 and 8 all 300 chain lines identical across Zig VM, WASM,
+  C AOT, LLVM AOT (seed 7 final `0xFED85A2040BD17E9`, seed 8
+  `0x77528E726D34AF20`), AOT two-pass interp == AOT, 4 KiB Merkle roots
+  `0xB41727FC628492B1`/`0xEB2F3C5B558995AF` tree==full over 1930 windows,
+  rollback step60 `0xE524C3BBC8900FC9` / step61 `0x14132AEF408B3270` on
+  WASM and native C ABI, 21/21 frame-150 512x384 pixel-region checks (actual
+  source sky `#9ED9F5`; spec `#72B6E8` count 0 documented), 11 sampled frames
+  0 blank/white with 72..82 clusters, game FS RG10 0-diff first
+  `0xC94341DB`, WGSL literal and source-colour/sha sabotage legs landed,
+  timing median of 5 runner 1183.77 ms / WASM node 3506.94 ms with spread.
+  Legacy S3 gate preserved as `scripts/test_turbo_rush_mosaic_s3.sh`
+  (HUD font decoder reads shared `font5x7.zig`); `test_lila_ssa_abi.sh`
+  E_SSA_STACK negative case uses register 70000 under the raised 65536 bound.
 - LILA-SSA Slice 5 (Sanad part 3): `liblila_dom` deterministic Canvas 2D,
   WebAudio and Input shims — new `runtime/shims/liblila_dom_2d_audio.ts`
   (`liblila_dom_canvas`/`liblila_dom_audio`/`liblila_dom_input`) and

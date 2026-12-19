@@ -2359,10 +2359,11 @@ impl<'a> Gen<'a> {
             "dom_input_touch_y" => (62, 2),
             "dom_input_request_animation_frame" => (63, 1),
             "dom_input_now_ms" => (64, 2),
+            "dom_js" => (65, 2),
             other => return Err(crate::diag::internal(&format!("unknown DOM intrinsic {}", other))),
         };
         let aux = name.starts_with("dom_canvas_") || name.starts_with("dom_audio_") || name.starts_with("dom_input_");
-        let state_arr = if aux { "__dom_aux" } else { "__dom_state" };
+        let state_arr = if name == "dom_js" { "__dom_ro" } else if aux { "__dom_aux" } else { "__dom_state" };
         let state_id = *self.arrs.get(&(GLOBAL_ENT, state_arr.to_string()))
             .ok_or_else(|| crate::diag::internal(&format!("missing hidden {} array", state_arr)))?;
         let mut extra: i32 = 0;
@@ -2435,6 +2436,9 @@ impl<'a> Gen<'a> {
             }
         }
         self.instrs.push(Instr::abc(OP_DOM_OP, sel as i32, state_id as i32, extra));
+        if !want && ret_kind != 0 {
+            self.instrs.push(Instr::new(OP_DROP));
+        }
         if want && ret_kind == 0 {
             self.push_const(0);
         }

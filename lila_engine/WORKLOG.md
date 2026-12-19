@@ -7690,3 +7690,105 @@ movie), wasm_fresh ALL GREEN (7 checks). FNV `0AF8F6D5832CCADD`, rows
   76/76 + 250/250 + long 360f + sabotage 5/5 (timing median 40.1 ms, spread
   4.4 ms); test_shim_webgl PASS 26 FAIL 0. `game.wav` restored; temp files
   removed; build/render_gate restored.
+
+
+## Slice 6 — general browser-JS front end and DOM/WebGL runtime (2026-12-19)
+
+### General pipeline (no game-specific hacks)
+- `scripts/js_front.mjs`: general Acorn parser + lowering for browser HTML/JS
+  pages. It emits normal `.lila` (not a special cart format) and calls the
+  general `dom_js(op, ...)` intrinsic (DOM_OP selector 65, documented in
+  `docs/SLICE6_JS_ABI.md`). No game names, colours, symbols or AST pattern
+  matches are in the frontend or runtime.
+- `runtime/src/dom_js.zig`: deterministic browser-JS helper (JS value model,
+  objects/arrays/functions, DOM elements/CSS/layout/text, events and input,
+  Canvas 2D, WebAudio nodes, WebGL calls, timers/rAF, localStorage shims).
+  All session state lives in the engine image; `resetSession()` clears
+  per-load host state.
+- `runtime/src/dom_gl.zig`: software WebGL/GLSL node renderer used by the
+  bridge (buffers/attributes/uniforms/draw calls, viewport/depth/cull,
+  texture sampling, node-graph shaders, RG10 framebuffer, vignette/overlay).
+  `reset()` clears host-side GL tables at engine init.
+- Compiler wiring: checker/scope/retype/codegen and LILA-SSA lower the general
+  JS subset; the GLSL subset compiler (`compiler/src/opt/glsl.rs`) compiles
+  the game's VS/FS/FSG to Mosaic nodes and naga-validated WGSL. `lilac build`
+  routes through the LILA-SSA verifier; `lilac ssa --verify` re-checks the
+  saved binary.
+- General runtime fixes found by the whole-page run:
+  - `runtime/src/timetravel.zig`: the incremental Merkle fallback cleared
+    `page_dirty` for every page (including pages above the current active
+    heap). A dynamic pool heap could activate those pages later and reuse a
+    stale `page_hash` from a previous engine init, which made C AOT pass 2
+    differ from pass 1 at sparse frames while memory was identical. The
+    fallback now clears only the pages it just hashed; inactive pages stay
+    dirty until first activation. C AOT two-pass, VM and WASM now match on
+    the full 300-frame chain.
+  - `runtime/src/wasm.zig` and `runtime/src/lila_c.zig`: blob staging buffer
+    raised from 256 KiB to 1 MiB so a 489 KiB cart loads (rc=-3 too-big
+    before).
+  - `runtime/src/engine.zig`: `engine.init` resets `dom_gl` and `dom_js`
+    session state so a second init in one process starts clean.
+  - Harness/tooling alignment: `runner.zig` gained `--hashes-out` (post-frame
+    ABI hashes matching WASM/AOT), `--js-ppm`, `--js-ppm-frame` and
+    `--js-ppm-samples`; `scripts/wasm_diff.mjs` honors `LILA_WASM`,
+    `--hashes-out`, and dumps the full memory; `scripts/lila_aot_diff.c`
+    writes aligned post-frame hashes, reads `LILA_DIFF_MOVIE`, and keeps
+    diagnostic env switches (`LILA_DIFF_ONLY_AOT`, `LILA_DIFF_MEMDUMP`,
+    `LILA_DIFF_LEGACY_HASHES`). `dom_rg10_probe.zig` and
+    `wgsl_frag_rg10.mjs` accept the game FS varying/uniform layout
+    (`vN`, scalar `vD`, `uColor/uLight/uFogC/uFog`) in addition to the
+    Slice 4 parity shader.
+
+### Gate `scripts/test_turbo_rush_mosaic.sh` (legacy S3 gate kept as `test_turbo_rush_mosaic_s3.sh`)
+- Exact unmodified source `demo/turbo_rush/turbo_rush_source.html` (175236 B,
+  sha256 `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`)
+  -> `js_front` `.lila` (1,236,553 B) -> LILA-SSA verified (225 fns, 4693
+  blocks, 219473 insts, 220050 regs, 596 phis) -> `lilac build` `.libyte`
+  (489172 B, 334125 instr code). VS/FS/FSG compile to naga-validated WGSL
+  (1123 / 642 / 4374 B).
+- Four-tier 300-frame chains, seeds 7 and 8, all 300 lines identical across
+  Zig VM, WASM, C AOT and LLVM AOT (0 mismatches):
+  seed 7 first `BE7500DECEE5DCD8`, final `0xFED85A2040BD17E9`;
+  seed 8 first `B27C49C877C9BA41`, final `0x77528E726D34AF20`.
+  Both AOT harness logs prove two-pass `FINAL abi interp == aot`; runner
+  reports `js error=0 frames_presented=300`.
+- 4 KiB SimArena Merkle roots tree == full: seed 7
+  `0xB41727FC628492B1`, seed 8 `0xEB2F3C5B558995AF`, 1930 windows each.
+- Rollback (save at 0, masks supplied): WASM and native C ABI both give
+  step60 `0xE524C3BBC8900FC9` after save->60->load->60 and step61
+  `0x14132AEF408B3270` (differs); snapshot 8,388,652 B.
+- Frame 150 512x384: 21 region checks pass (sky clear actual `#9ED9F5`
+  count 17898, CSS vignette `#86BBDC` 18650, sun 1359; asphalt `#494E5A`
+  rendered from source `#4A4F5C` 26254, dashes 244; grass left/right
+  7503/7428, dark/light 23594/23208; brown trunk 90, leaves 4001/2970;
+  red car 3120, cabin 906, spoiler 172, wheels 68/152, tail-lights 307/296,
+  soft shadow 274; hearts 3x276; SCORE white 320/yellow 1071; speed 850;
+  BOOST yellow 1501/navy 744). Spec note: `#72B6E8` count is 0; the source
+  actually clears `.62,.85,.96` (`#9ED9F5`) with CSS sky `#9FDDF7` and
+  vignette `#86BBDC`; the gate checks the source-derived colours and prints
+  the spec count honestly.
+- Visual sanity: 11 sampled frames (0,30,...,299) at 512x384, blank=0,
+  white=0, clusters 72..82 (avg 78.2), distinct=11.
+- RG10: game FS 8 samples Zig `@Vector(8,f32)` == naga WGSL 0-diff, first
+  word `0xC94341DB`; WGSL literal 0.52->0.26 sha `8a9415d11b20cd7e` ->
+  `1e1b039b372ca5b0` breaks parity.
+- Sabotage legs landed: source copy sha `b331...` -> `95f75b47...` rejected;
+  road colour `#4A4F5C` -> `#FA4F5C` copy builds and runs 151 frames, then
+  pixel check fails (`FAIL: asphalt road count=0`), original sha still
+  pinned.
+- Timing median of 5 (frames=5, idle): runner 1183.77 ms (min 1145.91, max
+  1291.50, spread 145.59); WASM via node 3506.94 ms (min 3411.27, max
+  3658.19, spread 246.92; includes node startup). Samples logged in gate.
+- Gate result: PASS 31 FAIL 0.
+
+### Standing-gate compatibility notes
+- `scripts/test_lila_ssa_abi.sh`: E_SSA_STACK negative module used register
+  9000 against the old 8192 bound; JS-lowered functions raised
+  MAX_REGS_PER_FN to 65536 (MAX_REG_INDEX 65535), so the same negative case
+  now uses 70000 and still requires the verifier to reject out-of-range
+  registers (no assertion removed).
+- `scripts/test_turbo_rush_mosaic_s3.sh` (the preserved legacy S3 gate): its
+  HUD glyph decoder read the font table from `engine.zig`; Slice 5 moved the
+  shared 95-glyph table to `runtime/src/font5x7.zig` (engine delegates).
+  The decoder now reads the shared table; all S3 HUD, texture, shadow, audio
+  assertions and four sabotage legs remain active and PASS.

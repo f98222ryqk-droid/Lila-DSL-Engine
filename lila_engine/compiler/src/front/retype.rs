@@ -143,7 +143,7 @@ impl<'a> W<'a> {
             FExprKind::Ternary { then, els, .. } => join(self.ty_of(then), self.ty_of(els)),
             FExprKind::Call { name, args } => match name.as_str() {
                 n if n.starts_with("dom_") => Some(if matches!(n,
-                    "dom_input_touch_x" | "dom_input_touch_y" | "dom_input_now_ms") {
+                    "dom_input_touch_x" | "dom_input_touch_y" | "dom_input_now_ms" | "dom_js") {
                     FieldTy::F32
                 } else if matches!(n,
                     "dom_create_shader" | "dom_create_program" | "dom_create_buffer"

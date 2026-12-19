@@ -213,7 +213,8 @@ cases.append(("E_SSA_ARENA",
     M([F("f", "void", [], [B(0, [I(1, "handle", "arena_alloc", bytes=65537),
                                   I(2, "f32", "arena_load", handle=1, off=65534)], {"op": "ret"})])]), False))
 cases.append(("E_SSA_STACK",
-    M([F("f", "void", [], [B(0, [I(9000, "i32", "const", kind="i32", val=1)], {"op": "ret"})])]), False))
+    # JS-lowered functions raised MAX_REGS_PER_FN to 65536; 70000 is out of bounds.
+    M([F("f", "void", [], [B(0, [I(70000, "i32", "const", kind="i32", val=1)], {"op": "ret"})])]), False))
 cases.append(("E_SSA_PHI",
     M([F("f", "void", [], [B(0, [I(1, "i32", "const", kind="i32", val=1),
                                   I(2, "i32", "phi", **{"in": []})], {"op": "ret"})])]), False))

@@ -52,7 +52,7 @@ const mosaic = @import("mosaic.zig"); // v74: the ABI-stable row types the twins
 const present = @import("present.zig"); // E1: the present tail (the same frame the runner's --ppm writes)
 const softshadow = @import("softshadow.zig"); // E1: the cart's PCSS/light-radius config
 
-var blob_store: [256 * 1024]u8 = undefined;
+var blob_store: [1024 * 1024]u8 = undefined;
 /// v37: one instance's expansion scratch (the engine-provided host buffer —
 /// the blob_store convention: engine-owned statics with ptr exports, because
 /// the wasm tier has no malloc for hosts to allocate from).

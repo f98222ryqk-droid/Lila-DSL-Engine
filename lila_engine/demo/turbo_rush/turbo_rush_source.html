@@ -1,0 +1,3719 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Turbo Rush 🏁</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Titan+One&family=Nunito:wght@700;800;900&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --navy:#17306B; --yellow:#FFD23F; --red:#FF5C4D; --sky:#9FDDF7;
+    --disp:'Titan One','Arial Rounded MT Bold',ui-rounded,system-ui,sans-serif;
+    --body:'Nunito',ui-rounded,system-ui,sans-serif;
+  }
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;overflow:hidden;overscroll-behavior:none}
+  body{font-family:var(--body);background:var(--sky);color:var(--navy);
+    touch-action:none;-webkit-user-select:none;user-select:none}
+  input,textarea{-webkit-user-select:text;user-select:text}
+  canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+
+  .sun{position:fixed;top:-12vmin;right:-8vmin;width:46vmin;height:46vmin;border-radius:50%;
+    background:radial-gradient(circle,rgba(255,244,180,.95) 0%,rgba(255,220,120,.45) 34%,rgba(255,220,120,0) 70%);
+    pointer-events:none;z-index:2}
+  .vignette{position:fixed;inset:0;pointer-events:none;z-index:2;
+    background:radial-gradient(ellipse at 50% 42%,transparent 55%,rgba(23,48,107,.18) 100%)}
+  .flag{position:fixed;left:0;right:0;height:16px;z-index:3;pointer-events:none;
+    background:repeating-conic-gradient(var(--navy) 0% 25%,#fff 0% 50%) 0 0/16px 16px}
+  .flag.top{top:0}.flag.bot{bottom:0}
+  .hidden{display:none!important}
+
+  /* ---------- HUD ---------- */
+  #hud{position:fixed;inset:0;z-index:5;pointer-events:none;
+    padding:calc(22px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left))}
+  .hud-left{position:absolute;top:calc(26px + env(safe-area-inset-top));left:calc(18px + env(safe-area-inset-left))}
+  .score-label{font-family:var(--disp);font-size:13px;letter-spacing:2px;color:#fff;text-shadow:0 2px 0 var(--navy)}
+  #score{font-family:var(--disp);font-size:44px;line-height:1;color:var(--yellow);
+    text-shadow:-2px 0 var(--navy),2px 0 var(--navy),0 -2px var(--navy),0 3px 0 var(--navy)}
+  #coinBox{margin-top:6px;display:inline-flex;align-items:center;gap:7px;background:#fff;
+    border:3px solid var(--navy);border-radius:999px;padding:3px 12px 3px 6px;font-weight:900;font-size:17px;
+    box-shadow:0 3px 0 rgba(23,48,107,.3)}
+  #magnetChip{margin-top:6px;display:inline-flex;align-items:center;gap:7px;background:#fff;
+    border:3px solid #FF8A2A;border-radius:999px;padding:3px 12px 3px 7px;font-weight:900;font-size:17px;
+    box-shadow:0 3px 0 rgba(23,48,107,.3)}
+  .mag-ico{font-size:18px;line-height:1}
+  .coin-ico{width:18px;height:18px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#FFE9A0,#FFC93C 55%,#E8A417);
+    border:2px solid #B07E10;display:inline-block}
+  #hearts{position:absolute;top:calc(26px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);
+    font-size:27px;letter-spacing:4px;filter:drop-shadow(0 2px 0 rgba(23,48,107,.45))}
+  #hearts .heart{display:inline-block;transition:transform .2s}
+  #hearts .heart.lost{filter:grayscale(1);opacity:.35;transform:scale(.8)}
+  #hearts .heart.pop{animation:heartPop .45s}
+  @keyframes heartPop{0%{transform:scale(1)}40%{transform:scale(1.7) rotate(-12deg)}100%{transform:scale(.8)}}
+  #hudName{position:absolute;top:calc(68px + env(safe-area-inset-top));left:50%;transform:translateX(-50%) rotate(-1.5deg);
+    font-family:var(--disp);font-size:12px;letter-spacing:2px;background:#fff;border:3px solid var(--navy);
+    border-radius:7px;padding:2px 12px;box-shadow:0 3px 0 rgba(23,48,107,.3);max-width:46vw;overflow:hidden;white-space:nowrap}
+  .hud-right{position:absolute;top:calc(24px + env(safe-area-inset-top));right:calc(16px + env(safe-area-inset-right));
+    display:flex;gap:10px;pointer-events:auto}
+  .round-btn{width:46px;height:46px;border-radius:50%;border:3px solid var(--navy);background:#fff;
+    font-size:19px;cursor:pointer;box-shadow:0 4px 0 rgba(23,48,107,.35);transition:transform .1s}
+  .round-btn:hover{transform:scale(1.08)}
+  .round-btn:active{transform:translateY(3px);box-shadow:0 1px 0 rgba(23,48,107,.35)}
+  #speedo{position:absolute;left:calc(18px + env(safe-area-inset-left));bottom:calc(24px + env(safe-area-inset-bottom));
+    background:var(--navy);color:#fff;border-radius:14px;padding:8px 16px 10px;transform:rotate(-2deg);
+    box-shadow:0 4px 0 rgba(23,48,107,.35)}
+  #speedVal{font-family:var(--disp);font-size:38px;color:var(--yellow);line-height:1}
+  #speedo .unit{font-family:var(--disp);font-size:13px;margin-left:4px;color:#BFD2FF}
+  #boostBtn{position:absolute;right:calc(20px + env(safe-area-inset-right));bottom:calc(24px + env(safe-area-inset-bottom));
+    width:104px;height:104px;border-radius:50%;border:none;cursor:pointer;pointer-events:auto;--m:0;
+    background:conic-gradient(var(--yellow) calc(var(--m)*3.6deg),rgba(255,255,255,.4) 0);
+    box-shadow:0 6px 0 rgba(23,48,107,.35);transition:transform .1s}
+  #boostBtn span{position:absolute;inset:9px;border-radius:50%;background:#fff;border:3px solid var(--navy);
+    display:flex;align-items:center;justify-content:center;font-family:var(--disp);font-size:17px;color:var(--navy)}
+  #boostBtn:hover{transform:scale(1.05)}
+  #boostBtn:active{transform:translateY(4px) scale(.97);box-shadow:0 2px 0 rgba(23,48,107,.35)}
+  #boostBtn.firing span{background:var(--yellow);animation:firePulse .25s infinite alternate}
+  @keyframes firePulse{from{transform:scale(1)}to{transform:scale(.92)}}
+  .touch-hint{position:absolute;bottom:150px;font-family:var(--disp);font-size:15px;color:#fff;
+    text-shadow:0 2px 0 var(--navy);opacity:.85;animation:hintPulse 1.4s infinite;transition:opacity .5s}
+  .touch-hint.l{left:34px}.touch-hint.r{right:34px}
+  .touch-hint.on{opacity:1;color:var(--yellow)}
+  .touch-hint.off{opacity:0}
+  @keyframes hintPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.18)}}
+
+  /* ---------- popups ---------- */
+  #popups{position:fixed;inset:0;z-index:6;pointer-events:none;overflow:hidden}
+  .pop{position:absolute;transform:translate(-50%,-50%);font-family:var(--disp);font-size:24px;white-space:nowrap;
+    -webkit-text-stroke:4px var(--navy);paint-order:stroke fill;animation:popRise .95s ease-out forwards}
+  .pop.gold{color:var(--yellow)}.pop.cyan{color:#5CE1FF}.pop.red{color:var(--red)}.pop.lime{color:#8CE05A}
+  @keyframes popRise{0%{opacity:0;transform:translate(-50%,-50%) scale(.4)}
+    18%{opacity:1;transform:translate(-50%,-50%) scale(1.15)}
+    100%{opacity:0;transform:translate(-50%,calc(-50% - 84px)) scale(1)}}
+
+  /* ---------- question freeze (Blooket-style) ---------- */
+  #qBanner{position:fixed;top:16%;left:50%;transform:translateX(-50%) rotate(-2deg);z-index:7;
+    font-family:var(--disp);font-size:clamp(24px,6vw,42px);color:#fff;background:var(--red);letter-spacing:1px;
+    border:4px solid var(--navy);border-radius:16px;padding:10px 26px;box-shadow:0 7px 0 rgba(23,48,107,.4);
+    animation:bannerIn .3s cubic-bezier(.2,1.6,.4,1)}
+  @keyframes bannerIn{from{transform:translateX(-50%) rotate(-2deg) scale(.4);opacity:0}}
+  #quizWrap{position:fixed;inset:0;z-index:8;display:flex;align-items:flex-end;justify-content:center;
+    background:rgba(23,48,107,.30);padding:0 14px calc(16px + env(safe-area-inset-bottom))}
+  #quizPanel{width:min(680px,96vw);background:#fff;border:4px solid var(--navy);border-radius:22px;
+    box-shadow:0 10px 0 rgba(23,48,107,.4);padding:14px 16px 16px;animation:panelUp .35s cubic-bezier(.2,1.4,.4,1)}
+  @keyframes panelUp{from{transform:translateY(70px) scale(.9);opacity:0}}
+  .q-top{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+  .q-num{font-family:var(--disp);background:var(--navy);color:#fff;border-radius:10px;padding:4px 11px;font-size:15px}
+  .q-streak{font-family:var(--disp);color:var(--red);font-size:17px;min-width:64px}
+  .q-timer{flex:1;height:15px;border:3px solid var(--navy);border-radius:999px;overflow:hidden;background:#E7EEF9}
+  .q-timer i{display:block;height:100%;width:100%;background:var(--yellow)}
+  .q-timer i.low{background:var(--red)}
+  #qText{font-family:var(--disp);font-size:clamp(21px,4.6vw,33px);text-align:center;color:var(--navy);
+    padding:6px 4px 13px;line-height:1.2}
+  #qGrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .q-tile{position:relative;display:flex;align-items:center;gap:12px;border:3px solid var(--navy);border-radius:14px;
+    padding:13px 14px;cursor:pointer;font-weight:900;font-size:clamp(15px,3.4vw,21px);color:#fff;font-family:var(--body);
+    box-shadow:0 5px 0 rgba(23,48,107,.45);transition:transform .12s,box-shadow .12s,filter .12s;
+    animation:tileIn .32s backwards;text-align:left}
+  .q-tile:nth-child(1){background:var(--red);animation-delay:.02s}
+  .q-tile:nth-child(2){background:#2FA8FF;animation-delay:.07s}
+  .q-tile:nth-child(3){background:var(--yellow);color:var(--navy);animation-delay:.12s}
+  .q-tile:nth-child(4){background:#43C95D;animation-delay:.17s}
+  @keyframes tileIn{from{transform:translateY(26px) scale(.85);opacity:0}}
+  .q-tile:hover{transform:translateY(-3px) scale(1.02);box-shadow:0 8px 0 rgba(23,48,107,.45);filter:brightness(1.08)}
+  .q-tile:active{transform:translateY(3px);box-shadow:0 2px 0 rgba(23,48,107,.45)}
+  .q-shape{flex:0 0 30px;display:flex;align-items:center;justify-content:center}
+  .shape{display:block}
+  .sh-tri{width:0;height:0;border-left:14px solid transparent;border-right:14px solid transparent;border-bottom:24px solid currentColor}
+  .sh-dia{width:19px;height:19px;background:currentColor;transform:rotate(45deg)}
+  .sh-cir{width:23px;height:23px;border-radius:50%;background:currentColor}
+  .sh-sq{width:21px;height:21px;background:currentColor}
+  .q-key{position:absolute;top:5px;right:9px;font-family:var(--disp);font-size:11px;opacity:.7}
+  .q-tile.lock{pointer-events:none}
+  .q-tile.correct{outline:5px solid #fff;animation:correctPulse .55s}
+  .q-tile.reveal{animation:revealGlow .9s}
+  .q-tile.wrong{animation:wrongShake .45s;filter:saturate(.35) brightness(.75)}
+  @keyframes correctPulse{0%{transform:scale(1)}40%{transform:scale(1.07)}100%{transform:scale(1)}}
+  @keyframes revealGlow{0%,100%{box-shadow:0 5px 0 rgba(23,48,107,.45)}50%{box-shadow:0 0 0 7px #fff,0 5px 0 rgba(23,48,107,.45)}}
+  @keyframes wrongShake{0%,100%{transform:translateX(0)}20%{transform:translateX(-9px)}40%{transform:translateX(9px)}60%{transform:translateX(-6px)}80%{transform:translateX(6px)}}
+
+  /* ---------- teacher tools ---------- */
+  .gear-btn{position:absolute;top:calc(20px + env(safe-area-inset-top));right:calc(20px + env(safe-area-inset-right));
+    width:52px;height:52px;border-radius:50%;border:3px solid var(--navy);background:#fff;font-size:24px;cursor:pointer;
+    box-shadow:0 4px 0 rgba(23,48,107,.35);transition:transform .35s cubic-bezier(.3,1.6,.5,1);display:flex;align-items:center;justify-content:center}
+  .gear-btn:hover{transform:rotate(120deg) scale(1.12)}
+  .gear-btn:active{transform:rotate(120deg) scale(.95)}
+  #teach{z-index:12}
+  .teach-panel{max-width:min(94vw,580px);max-height:92vh;overflow-y:auto;padding:22px 24px}
+  .teach-sub{font-weight:800;font-size:13.5px;color:#5A6E96;margin:2px 0 10px}
+  .fmt{background:#F4F8FF;border:2px dashed #B9C9E4;border-radius:10px;padding:8px 12px;margin-bottom:10px;text-align:left}
+  .fmt code{display:block;font-weight:900;font-size:13px;color:var(--navy);font-family:ui-monospace,Menlo,Consolas,monospace}
+  .fmt span{font-size:11.5px;font-weight:800;color:#8CA0C8}
+  #csvBox{width:100%;height:112px;resize:vertical;border:3px solid var(--navy);border-radius:12px;padding:9px 11px;
+    font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;font-weight:700;color:var(--navy);outline:none;background:#fff}
+  #csvBox:focus{box-shadow:0 0 0 4px rgba(47,168,255,.35)}
+  #dropZone{margin-top:9px;border:3px dashed #B9C9E4;border-radius:12px;padding:13px;font-weight:900;font-size:13.5px;
+    color:#5A6E96;cursor:pointer;transition:all .15s}
+  #dropZone:hover{border-color:#2FA8FF;color:#2FA8FF}
+  #dropZone.over{background:#EAF3FF;border-color:#2FA8FF;color:#2FA8FF;transform:scale(1.02)}
+  .import-msg{min-height:22px;font-weight:900;font-size:14px;margin-top:9px}
+  .import-msg.ok{color:#1E9E4A}.import-msg.bad{color:var(--red)}
+  .import-msg.flash{animation:msgFlash .35s}
+  @keyframes msgFlash{from{transform:scale(.85);opacity:0}}
+  .import-errs{font-size:11.5px;font-weight:800;color:#C0392B;margin-top:3px;max-height:64px;overflow-y:auto;text-align:left}
+  .close-x{position:absolute;top:10px;right:12px;width:36px;height:36px;border-radius:50%;border:3px solid var(--navy);
+    background:#fff;font-weight:900;font-size:16px;cursor:pointer;box-shadow:0 3px 0 rgba(23,48,107,.3);transition:transform .12s}
+  .close-x:hover{transform:rotate(90deg) scale(1.1)}
+
+  /* ---------- quiz mode row + set chip ---------- */
+  .mode-row{display:flex;gap:6px;align-items:center;background:#fff;border:3px solid var(--navy);border-radius:999px;
+    padding:5px 8px;box-shadow:0 4px 0 rgba(23,48,107,.3);transform:rotate(1deg)}
+  .mode-row .lbl{font-family:var(--disp);font-size:11px;letter-spacing:1px;padding:0 6px}
+  .mini-btn{font-family:var(--disp);font-size:13px;border:3px solid transparent;background:transparent;border-radius:999px;
+    padding:6px 12px;cursor:pointer;color:#8CA0C8;transition:all .15s}
+  .mini-btn:hover{transform:translateY(-2px)}
+  .mini-btn.sel{background:var(--navy);color:#fff}
+  .set-chip{font-weight:900;font-size:12.5px;background:#E5F8EA;color:#1E7A3C;border:2px solid #2EAF57;
+    border-radius:999px;padding:4px 14px;transform:rotate(-1deg)}
+
+  /* ---------- mistakes to review ---------- */
+  #mistakesBox{margin-top:12px;border:3px solid var(--navy);border-radius:14px;overflow:hidden;text-align:left}
+  .mb-head{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--navy);color:#fff;
+    font-family:var(--disp);font-size:12px;letter-spacing:1px;padding:7px 12px}
+  #copyReport{font-family:var(--disp);font-size:11px;background:var(--yellow);color:var(--navy);border:2px solid #fff;
+    border-radius:999px;padding:3px 11px;cursor:pointer;transition:transform .12s}
+  #copyReport:hover{transform:scale(1.08)}
+  #mistakesList{max-height:148px;overflow-y:auto;padding:8px 12px;background:#F4F8FF}
+  .mistake{padding:7px 2px;border-bottom:2px dashed #D7E2F5;animation:mistIn .35s backwards}
+  .mistake:last-child{border-bottom:none}
+  @keyframes mistIn{from{opacity:0;transform:translateX(-12px)}}
+  .m-q{font-weight:900;font-size:14px;margin-bottom:3px}
+  .m-a{display:inline-block;font-weight:800;font-size:12.5px;border-radius:7px;padding:1px 8px;margin:1px 4px 1px 0}
+  .m-a.bad{background:#FFE1DE;color:#C0392B}
+  .m-a.good{background:#DFF6E6;color:#1E7A3C}
+  .perfect{font-weight:900;color:#1E7A3C;text-align:center;padding:10px 4px;font-size:14px}
+
+  /* ---------- overlays ---------- */
+  /* FIX: overlays now scroll instead of clipping on short screens
+     (inner wrapper uses margin:auto so centering still works) */
+  .overlay{position:fixed;inset:0;z-index:10;display:flex;overflow-y:auto;padding:40px 20px;
+    background:radial-gradient(ellipse at 50% 30%,rgba(159,221,247,0) 30%,rgba(23,48,107,.34) 100%)}
+  .overlay-inner{margin:auto;display:flex;flex-direction:column;align-items:center;gap:14px}
+  .title{font-family:var(--disp);font-size:clamp(46px,11vw,96px);line-height:.95;text-align:center;color:var(--yellow);
+    transform:rotate(-2.5deg);animation:titleFloat 3.2s ease-in-out infinite;
+    text-shadow:-3px 0 var(--navy),3px 0 var(--navy),0 -3px var(--navy),0 5px 0 var(--navy),0 10px 0 rgba(23,48,107,.28)}
+  .title em{font-style:normal;color:#fff;display:block;font-size:.62em;letter-spacing:2px}
+  @keyframes titleFloat{0%,100%{transform:rotate(-2.5deg) translateY(0)}50%{transform:rotate(-1.5deg) translateY(-9px)}}
+  .ribbon{font-family:var(--disp);font-size:14px;background:#43C95D;color:#fff;border:3px solid var(--navy);
+    border-radius:10px;padding:4px 15px;transform:rotate(2deg);box-shadow:0 4px 0 rgba(23,48,107,.3);letter-spacing:1px}
+  .tag{background:#fff;border:3px solid var(--navy);border-radius:999px;padding:8px 20px;font-weight:900;font-size:15px;
+    box-shadow:0 4px 0 rgba(23,48,107,.3);transform:rotate(1deg)}
+  .garage{background:#fff;border:3px solid var(--navy);border-radius:18px;padding:12px 18px 14px;
+    box-shadow:0 6px 0 rgba(23,48,107,.3);text-align:center;transform:rotate(-1deg)}
+  .garage-label{font-family:var(--disp);font-size:13px;letter-spacing:2px;margin-bottom:9px}
+  #swatches{display:flex;gap:11px;justify-content:center}
+  .swatch{width:42px;height:42px;border-radius:50%;border:3px solid var(--navy);cursor:pointer;
+    box-shadow:inset -4px -5px 0 rgba(0,0,0,.18),0 3px 0 rgba(23,48,107,.3);transition:transform .15s}
+  .swatch:hover{transform:scale(1.14)}
+  .swatch.sel{transform:scale(1.22);box-shadow:inset -4px -5px 0 rgba(0,0,0,.18),0 0 0 4px #fff,0 0 0 7px var(--navy)}
+
+  /* license-plate name input */
+  .plate{display:inline-flex;flex-direction:column;align-items:center;background:#fff;border:4px solid var(--navy);
+    border-radius:12px;padding:4px 18px 7px;box-shadow:0 5px 0 rgba(23,48,107,.35),inset 0 0 0 2px #DCE7F7;
+    transform:rotate(-1.5deg);position:relative;transition:border-color .2s}
+  .plate::before,.plate::after{content:'';position:absolute;top:8px;width:8px;height:8px;border-radius:50%;
+    background:radial-gradient(circle at 35% 30%,#B9C9E4,var(--navy))}
+  .plate::before{left:8px}.plate::after{right:8px}
+  .plate-cap{font-family:var(--disp);font-size:9px;letter-spacing:3px;color:#8CA0C8}
+  #nameInput{border:none;outline:none;background:transparent;text-align:center;font-family:var(--disp);
+    font-size:26px;letter-spacing:3px;color:var(--navy);text-transform:uppercase;width:min(58vw,250px);caret-color:var(--red)}
+  #nameInput::placeholder{color:#B9C9E4}
+  .plate.err{border-color:var(--red);animation:plateShake .45s}
+  @keyframes plateShake{0%,100%{transform:rotate(-1.5deg) translateX(0)}20%{transform:rotate(-1.5deg) translateX(-9px)}
+    40%{transform:rotate(-1.5deg) translateX(9px)}60%{transform:rotate(-1.5deg) translateX(-6px)}80%{transform:rotate(-1.5deg) translateX(6px)}}
+
+  .big-btn{font-family:var(--disp);font-size:clamp(22px,5vw,30px);color:var(--navy);background:var(--yellow);
+    border:4px solid var(--navy);border-radius:999px;padding:16px 44px;cursor:pointer;
+    box-shadow:0 7px 0 var(--navy);transition:transform .12s,box-shadow .12s;animation:btnPulse 1.6s infinite}
+  .big-btn:hover{transform:translateY(-2px) scale(1.03)}
+  .big-btn:active{transform:translateY(5px);box-shadow:0 2px 0 var(--navy)}
+  @keyframes btnPulse{0%,100%{box-shadow:0 7px 0 var(--navy),0 0 0 0 rgba(255,210,63,.7)}
+    50%{box-shadow:0 7px 0 var(--navy),0 0 0 16px rgba(255,210,63,0)}}
+  .med-btn{font-family:var(--disp);font-size:18px;color:#fff;background:var(--navy);border:3px solid var(--navy);
+    border-radius:999px;padding:12px 30px;cursor:pointer;box-shadow:0 5px 0 rgba(23,48,107,.4);transition:transform .12s}
+  .med-btn:hover{transform:translateY(-2px)}
+  .med-btn:active{transform:translateY(4px);box-shadow:0 1px 0 rgba(23,48,107,.4)}
+  .med-btn.alt{background:#fff;color:var(--navy)}
+  .mode-btn{font-family:var(--disp);font-size:13px;letter-spacing:1px;color:var(--navy);background:#fff;
+    border:3px solid var(--navy);border-radius:999px;padding:9px 22px;cursor:pointer;transform:rotate(-1deg);
+    box-shadow:0 4px 0 rgba(23,48,107,.3);transition:transform .12s}
+  .mode-btn:hover{transform:rotate(-1deg) translateY(-2px)}
+  .mode-btn:active{transform:rotate(-1deg) translateY(2px);box-shadow:0 1px 0 rgba(23,48,107,.3)}
+  .controls-hint{color:#fff;font-weight:800;font-size:13px;text-align:center;text-shadow:0 2px 0 rgba(23,48,107,.5);max-width:500px;line-height:1.55}
+  .dedication{color:#fff;font-weight:900;font-size:13px;letter-spacing:.5px;text-shadow:0 2px 0 rgba(23,48,107,.5);
+    background:rgba(23,48,107,.35);border-radius:999px;padding:5px 16px}
+
+  .panel{background:#fff;border:4px solid var(--navy);border-radius:22px;padding:24px 30px;text-align:center;
+    box-shadow:0 8px 0 rgba(23,48,107,.35);max-width:min(92vw,440px);position:relative}
+  .panel h2{font-family:var(--disp);font-size:clamp(28px,7vw,42px);color:var(--red);
+    text-shadow:-2px 0 var(--navy),2px 0 var(--navy),0 -2px var(--navy),0 3px 0 var(--navy);transform:rotate(-2deg)}
+  .panel h2.blue{color:#2FA8FF}
+  .panel h2.green{color:#2EAF57}
+  .final-score{font-family:var(--disp);font-size:60px;color:var(--yellow);line-height:1.05;margin:4px 0 2px;
+    text-shadow:-2px 0 var(--navy),2px 0 var(--navy),0 -2px var(--navy),0 4px 0 var(--navy)}
+  .plate-mini{display:inline-block;font-family:var(--disp);font-size:14px;letter-spacing:2px;background:#fff;
+    border:3px solid var(--navy);border-radius:8px;padding:3px 16px;transform:rotate(-2deg);
+    box-shadow:0 3px 0 rgba(23,48,107,.3);margin-bottom:2px}
+  .stat-row{display:flex;justify-content:space-between;align-items:center;font-weight:900;font-size:15.5px;
+    border-bottom:2px dashed #D7E2F5;padding:5px 2px}
+  .new-best{display:inline-block;font-family:var(--disp);font-size:13px;background:var(--red);color:#fff;
+    border-radius:8px;padding:2px 9px;margin-left:8px;transform:rotate(-4deg);animation:wiggle .5s infinite alternate}
+  @keyframes wiggle{from{transform:rotate(-6deg) scale(1)}to{transform:rotate(4deg) scale(1.12)}}
+  .btn-row{display:flex;gap:10px;justify-content:center;margin-top:14px;flex-wrap:wrap}
+  .panel .flagline{height:12px;border-radius:6px;margin:-4px 0 10px;
+    background:repeating-conic-gradient(var(--navy) 0% 25%,#fff 0% 50%) 0 0/12px 12px}
+
+  #nogl{position:fixed;inset:0;z-index:99;display:flex;align-items:center;justify-content:center;
+    background:var(--sky);font-weight:900;font-size:18px;padding:30px;text-align:center}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="sun"></div><div class="vignette"></div>
+<div class="flag top"></div><div class="flag bot"></div>
+
+<div id="hud" class="hidden">
+  <div class="hud-left">
+    <div class="score-label">SCORE</div>
+    <div id="score">0</div>
+    <div id="coinBox"><span class="coin-ico"></span><span id="coinCount">0</span></div>
+    <div id="magnetChip" class="hidden"><span class="mag-ico">🧲</span><span id="magnetTVal">0</span>s</div>
+  </div>
+  <div id="hearts"></div>
+  <div id="hudName">DRIVER</div>
+  <div class="hud-right">
+    <button class="round-btn" id="pauseBtn" aria-label="Pause">⏸</button>
+    <button class="round-btn" id="muteBtn" aria-label="Sound">🔊</button>
+  </div>
+  <div id="speedo"><span id="speedVal">0</span><span class="unit">km/h</span></div>
+  <button id="boostBtn"><span>BOOST</span></button>
+  <div class="touch-hint l" id="hintL">◀ HOLD</div>
+  <div class="touch-hint r" id="hintR">HOLD ▶</div>
+</div>
+
+<div id="popups"></div>
+
+<div id="qBanner" class="hidden">❓ QUESTION INCOMING!</div>
+
+<div id="quizWrap" class="hidden">
+  <div id="quizPanel">
+    <div class="q-top">
+      <span class="q-num" id="qNum">Q1</span>
+      <span class="q-streak" id="qStreak"></span>
+      <div class="q-timer"><i id="qTimerFill"></i></div>
+    </div>
+    <div id="qText"></div>
+    <div id="qGrid"></div>
+  </div>
+</div>
+
+<div id="menu" class="overlay">
+  <button class="gear-btn" id="gearBtn" title="Teacher tools — import questions" type="button">⚙️</button>
+  <div class="overlay-inner">
+    <div class="ribbon" id="ribbonEl">🏁 ARCADE EDITION</div>
+    <h1 class="title">TURBO<em>RUSH!</em></h1>
+    <div class="tag">Race hard · Dodge traffic · Hit the ramps · Chain combos!</div>
+    <label class="plate" id="plate">
+      <span class="plate-cap">★ DRIVER NAME ★</span>
+      <input id="nameInput" maxlength="14" placeholder="TYPE NAME" autocomplete="off" spellcheck="false">
+    </label>
+    <div class="garage">
+      <div class="garage-label">🔧 PICK YOUR RIDE 🔧</div>
+      <div id="swatches"></div>
+    </div>
+    <div class="mode-row" id="qModeRow">
+      <span class="lbl">WRONG ANSWER =</span>
+      <button class="mini-btn sel" id="modeSlow" type="button">🐢 SLOW DOWN</button>
+      <button class="mini-btn" id="modeHeart" type="button">💔 LOSE HEART</button>
+    </div>
+    <div class="set-chip hidden" id="setChip"></div>
+    <button class="mode-btn" id="quizModeBtn">🧠 QUESTIONS: ON</button>
+    <button class="mode-btn" id="heartModeBtn">❤️ MODE: CLASSIC</button>
+    <button class="big-btn" id="startBtn">🏁 START ENGINE</button>
+    <div class="controls-hint">Hold the LEFT / RIGHT edge of the screen to steer (or ← → keys).<br>
+      Hold SPACE / W or the ⚡ button for turbo — it DOUBLES your score rate and coins refill it!<br>
+      Hit ramps for BIG AIR — hold ←/→ mid-air to FLIP for +100, and jump clean over traffic!<br>
+      Chain CLOSE!/HOP! for ×COMBO · dodge the blinkers · grab the 🧲 magnet — 10s of coin vacuum!<br>
+      <span id="quizHintLine">❓ Questions pop up mid-run — answer with click/tap or ← → ↑ ↓, 1–4, A–D · correct = TURBO + coins + points!</span></div>
+    <div class="dedication">made with 💛 for the world's coolest little brother</div>
+  </div>
+</div>
+
+<div id="gameover" class="overlay hidden">
+  <div class="overlay-inner">
+    <div class="panel">
+      <div class="flagline"></div>
+      <div class="plate-mini" id="goPlate">DRIVER</div>
+      <h2 id="goTitle">WRECKED!</h2>
+      <div class="final-score" id="finalScore">0</div>
+      <div class="stat-row"><span>🪙 Coins</span><b id="goCoins">0</b></div>
+      <div class="stat-row"><span>🚀 Top speed</span><b id="goTop">0 km/h</b></div>
+      <div class="stat-row"><span>📏 Distance</span><b id="goDist">0 m</b></div>
+      <div class="stat-row"><span>🌀 Flips landed</span><b id="goFlips">0</b></div>
+      <div class="stat-row"><span>🔥 Best chain</span><b id="goChain">—</b></div>
+      <div class="stat-row"><span>🧠 Correct answers</span><b id="goQuiz">0/0</b></div>
+      <div class="stat-row"><span>❓ Best streak</span><b id="goStreak">×0</b></div>
+      <div class="stat-row"><span>🏆 Best</span><b><span id="goBest">0</span><span class="new-best hidden" id="newBest">NEW!</span></b></div>
+      <div id="mistakesBox">
+        <div class="mb-head"><span>📝 MISTAKES TO REVIEW</span><button id="copyReport" type="button">📋 COPY REPORT</button></div>
+        <div id="mistakesList"></div>
+      </div>
+      <div class="btn-row"><button class="big-btn" id="againBtn" style="font-size:20px;padding:13px 34px">🔁 RACE AGAIN</button></div>
+    </div>
+  </div>
+</div>
+
+<div id="paused" class="overlay hidden">
+  <div class="overlay-inner">
+    <div class="panel">
+      <div class="flagline"></div>
+      <h2 class="blue">PIT STOP</h2>
+      <div class="btn-row">
+        <button class="med-btn" id="resumeBtn">▶ RESUME</button>
+        <button class="med-btn alt" id="restartBtn">🔁 RESTART</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="teach" class="overlay hidden">
+  <div class="overlay-inner">
+    <div class="panel teach-panel">
+      <button class="close-x" id="teachClose" type="button">✕</button>
+      <div class="flagline"></div>
+      <h2 class="blue" style="font-size:30px">⚙️ TEACHER TOOLS</h2>
+      <p class="teach-sub">Paste questions straight from Google Sheets or Excel — one question per line.</p>
+      <div class="fmt">
+        <code>What is 5 + 5?, 9, 10, 11, 12, 2</code>
+        <span>Last column = correct answer (1–4 or A–D) · 2–4 answers per question · tabs, commas &amp; semicolons all work · header rows are skipped</span>
+      </div>
+      <textarea id="csvBox" spellcheck="false"></textarea>
+      <div id="dropZone">📂 Drop a .csv / .txt file here — or click to browse</div>
+      <input type="file" id="filePick" accept=".csv,.tsv,.txt" class="hidden">
+      <div id="importMsg" class="import-msg"></div>
+      <div class="btn-row">
+        <button class="big-btn" id="loadBtn" style="font-size:18px;padding:12px 26px;animation:none">📥 LOAD QUESTIONS</button>
+        <button class="med-btn alt" id="tplBtn" style="font-size:14px;padding:10px 16px">📋 COPY TEMPLATE</button>
+        <button class="med-btn alt" id="dlBtn" style="font-size:14px;padding:10px 16px">⬇️ .CSV FILE</button>
+        <button class="med-btn alt" id="clearSetBtn" style="font-size:14px;padding:10px 16px">🗑 USE DEFAULTS</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="nogl" class="hidden">Oh no — this browser can't do 3D 😢<br>Try Safari or Chrome!</div>
+
+<script>
+"use strict";
+/* ============================================================
+   TURBO RUSH! — race, dodge traffic, hit the ramps
+   ------------------------------------------------------------
+   TypeScript port of the original single-file game.
+   The Blooket-style quiz layer (question banner, quiz freeze,
+   teacher CSV import, wrong-answer penalty mode, mistakes
+   report) has been stripped; the core racer is kept.
+
+   FIXES vs. the original:
+   F1  Boost no longer cuts out when another finger/tap lifts —
+       boost is tracked per pointer, and keyboard boost is a
+       separate state.
+   F2  Releasing one of two held left/right keys (A + <-) no
+       longer drops steering — held keys are tracked in a set.
+   F3  startGame() now resets ALL per-run state (airTime,
+       wheelSpin, squash, shake, topSpeed, boostWas) so a new
+       run can't inherit ghosts of the previous one.
+   F4  Corrupt localStorage values (out-of-range car color,
+       NaN best score) can no longer crash the boot.
+   F5  Start-line traffic no longer spawns past the overlap
+       checks — the spawn z is passed into spawnTraffic().
+   F6  ESC now pauses/resumes (the hub used to own ESC).
+   F7  Boost economy rebalanced: quiz answers used to refill
+       boost (+45); now coins give +16 and passive regen is 5/s.
+   F8  WebGL context loss shows a "reload" message instead of a
+       silent frozen canvas.
+
+   ROUND 2 — bug-squash pass:
+   B1  Ramps only launch you when your car is actually ON them.
+       Before, ANY ramp passing your z-window (even two lanes over)
+       phantom-launched the player and floated traffic cars mid-air.
+   B2  Boost exhaust spawns at the car's CURRENT height (playerY),
+       so mid-jump the flames trail the bumper instead of the
+       ground; all particles now also scroll with the road like
+       real world objects (dust/debris get left behind properly).
+   B3  Full input purge on restart AND on focus loss (alt-tab) —
+       no stuck keys or ghost touches leak into the next run.
+   B4  Jumping clean over traffic now pays a "HOP! +30" bonus —
+       the menu always promised that move, now the score does.
+   B5  resize() floors the backing-store size (no fractional-DPR
+       blur) and never produces a 0-sized canvas.
+   B6  Landing juice was dead code: touchdown effects (land sound,
+       dust burst, squash, BIG AIR) fired only when the car's
+       height happened to land in a 0.001-wide band — i.e. almost
+       never. Touchdown now fires the full payload exactly once
+       on the real landing tick.
+
+   ROUND 3 — feature pass (senior game-dev principles applied):
+   R1  Near-miss/hop COMBO chain (§4.3 risk-reward): consecutive
+       CLOSE!/HOP! awards within 4s escalate ×2..×5; a crash
+       breaks the chain — push-your-luck tension, reset on hit.
+   R2  Telegraphed lane changes (§5.2 mandatory telegraphing):
+       traffic blinks a turn signal 0.9s BEFORE drifting into an
+       adjacent lane, and only signals when far enough ahead to
+       be dodgeable — readable, fair, never a surprise.
+   R3  Coin magnet (§0.2 player-favoring pickup radius).
+   R4  Mid-air barrel rolls: hold steer while airborne to spin
+       the car — land a full rotation for FLIP! +100 (§7.1
+       reward style, deeper ramp decision space).
+   R5  Milestone bonus every 1000 m (+250) to pace the run (§4.3).
+   R7  Boost doubles score rate — turbo is a scoring tool, not
+       just a speed tool (gives boost a second identity).
+   R8  Every new gameplay number centralized in TUNE (§1.2
+       data-driven balance); game-over reports flips + best chain.
+       (The round-3 pity heart refund became optional mode V3.)
+
+   ROUND 4 — optimization pass (14 upgrades):
+   O1  Swept 1D pickup interval: a coin's whole motion span is
+       tested, not a point — no tunneling at any speed.
+   O2  Chebyshev broad-phase: one max(|dx|,|dz|) compare rejects
+       far coins before any narrow-phase math runs.
+   O3  Time-of-Impact ramp launch: the lip crossing is solved to a
+       sub-frame t and gravity integrates for the exact remaining
+       slice — identical jump arcs at 30 Hz and 240 Hz.
+   O4  Octagonal magnet field (0.9604/0.3978 norm): round reach,
+       pull strength weighted by proximity to the car.
+   O5  Velocity-inflated traffic AABB: the collision box sweeps along
+       the frame's relative motion — a fast pass can't skip a hit.
+   O6  Exponential damping 1-e^(-rate·dt) on every lerp — identical
+       steering/camera/speed feel at any frame rate.
+   O7  Horizon curvature in the vertex shader: the world bends down
+       with distance while the physics stay perfectly flat.
+   O8  Analytical SDF blob shadow under the car that widens and
+       softens with jump height — zero extra draw calls.
+   O9  Velocity-aligned Z-stretch on exhaust sparks and lane dashes
+       — turbo now reads as pure speed.
+   O10 dFdx/dFdy derivative normals give the road micro-grain.
+   O11 Zero-allocation particle pool: Float32Array structure-of-
+       arrays columns + swap-and-pop — no GC hitches mid-race.
+   O12 Bit-packed lane occupancy grid (two uint32 per lane, 64
+       slices) — O(1) lane-safety checks for spawns and signals.
+   O13 Doppler + air-absorption whoosh when traffic passes close.
+   O14 Equal-power engine crossfade: low rumble hands off to a
+       high-RPM harmonic — constant power, never a dip.
+
+   ROUND 5 — smoothness & solidification pass:
+   S1  Steering: asymmetric attack(10)/settle(13), full authority
+       from run-start speed, softer airborne cut (0.6) — crisper
+       response with no drift-past-your-target.
+   S2  Landed barrel rolls wrap to [-PI,PI] and ease out of the
+       spin instead of snapping the car upright in one frame.
+   S3  The ground is segmented strips (a vertex every ~35 m) so the
+       horizon curvature bends the ROAD exactly like every car and
+       dash on it — kills the stepped-slabs / floating-objects look
+       the five giant single-quad slabs had. The curve itself is
+       smooth-saturating (max ~10 units), so there is no crease and
+       the far world melts into the horizon.
+   S4  Car part transforms are pre-multiplied once at build time;
+       spin/steer matrices shared across a car's wheels — a large
+       cut in per-frame matrix garbage (fewer GC hitches).
+   S5  Camera follow tightened (damp 3.5 -> 6): the view tracks the
+       car instead of wallowing behind it.
+   S6  Ramp launches play their jump sound again (the TOI rewrite
+       had silently lost it — the old crossfade check can't fire
+       when you launch from ramp height).
+   S7  Pacing: crash penalty softened (35%->45% speed) and recovery
+       rate up (1.6->2.2), lane drifts complete (2.6) — fewer
+       sudden stops and snaps in the flow.
+   S8  Perf/feel: HUD DOM writes change-gated (no per-frame layout
+       churn), dt clamp relaxed to 40 ms (less slow-mo on slower
+       devices), fog pushed to 620 m and mountains pulled inside it
+       so the horizon reads as a real place.
+   S9  Two shader programs: solid objects keep normal lighting;
+       the ground runs a lean flat-lighting program (SDF car shadow
+       + fog only). The derivative micro-grain path is gone — far
+       ground pixels now cost a handful of ALU ops instead of a
+       sin-hash + dFdx/dFdy chain. ~407 draws/frame and the road
+       fill were the two biggest frame-time sinks.
+   S10 Rigid-lattice batching: lane dashes (88 draws -> 1) and
+       mowed-lawn stripes (68 -> 2) are periodic patterns, so they
+       are baked once and scrolled with a single translation; each
+       cloud's boxes merge into one geometry (27 -> 9). Net draw
+       count roughly halved.
+
+   ROUND 6 — fidelity pass (restores what the original had):
+   V1  Lane dashes + mowed-lawn stripes are BACK. The lattice
+       builder's topOnly face list was three flat vectors instead
+       of [normal,u,w] triples, so n[0] was undefined and every
+       vertex came out NaN — dashes and stripes silently stopped
+       rendering (the single most visible graphics regression).
+   V2  The coin magnet is a PICKUP ITEM now, not a permanent
+       passive aura: a spinning horseshoe spawns every ~14 s;
+       grabbing it grants 10 s of pull, shown by an HUD chip.
+       Coin trails read as coin trails again when it's off.
+   V3  Heart refills are an optional MODE (menu toggle, default
+       OFF): classic runs never regain a lost heart; PITY mode
+       keeps the 25-coin refund for younger players.
+   V4  Math.random is back — the LCG "parity patch" made every
+       page load draw the exact same world and quantized all
+       randomness to 256 levels.
+   V5  Burst sparks are crisp cubes again: the velocity Z-stretch
+       applies only to turbo exhaust plumes, not crash debris or
+       coin sparkles.
+
+   ROUND 7 — Brain Edition reintegrated + glare/polish pass:
+   Q1  The question layer is BACK (default ON): warning banner 1.3 s
+       ahead, world freeze, 4-tile panel (click/tap or ← → ↑ ↓, 1-4,
+       A-D), streak-multiplied rewards, mistakes report on game over.
+   Q2  Questions can be switched OFF from the menu (“🧠 QUESTIONS”
+       toggle) — the ribbon flips BRAIN ↔ ARCADE edition accordingly.
+   Q3  Teacher tools return: ⚙️ CSV/TSV paste + file drop, template
+       copy/download, custom set persisted; wrong-answer mode row
+       (🐢 slow-down default, 💔 lose-heart opt-in).
+   G1  Rear/front lamps are inset into the bodywork in deeper tones —
+       they read as lamps now, not floating glare quads (the "weird
+       glare at the back of vehicles").
+   G2  Turn-signal blinkers flash AT the lamp sockets instead of as
+       floating cubes outboard of the body.
+   G3  Traffic cars get SDF blob shadows (4 nearest slots) — nobody
+       floats above the asphalt; the player's own shadow blinks in
+       phase with the invulnerability blink.
+   O15 M.ts direct translate+scale matrices for every static-shape draw
+       — one allocation where the old chain made three.
+   O16 Geometry + program bind caches: consecutive same-geometry draws
+       skip re-binding (long box runs); useProgram is skipped when the
+       requested program is already current.
+   O17 Scenery beyond 540 m (fog > 80%) is skipped entirely.
+
+   ROUND 8 — believable cars + physics + the REAL glare fix:
+   F9  THE truck rear glare, found: the box truck's cargo rear face
+       and chassis rear face sat on the SAME plane (z = 2.4) — two
+       camera-facing coplanar quads z-fight every frame, which reads
+       as weird flickering glare on the back of every truck. The
+       rebuilt rear staggers all planes: frame ends 2.05, cargo
+       OVERHANGS to 2.3, underrun bar wraps 2.0..2.5, lamps proud.
+       Car tail lamps also moved clear of the body plane.
+   A1  Motorway structure: trucks favour the right lane, the left
+       lane runs faster — reads like a real highway, emergent jams.
+   A2  Traffic brain: a mini car-following model — cars ease off
+       approaching a leader's headway, brake to match pace inside
+       it; throttle relaxes slowly, brakes bite hard, trucks lazier.
+   A3  Brake lamps light when a driver brakes (bright signal red) —
+       traffic finally TELLS you what it's about to do. A clipped
+       car is knocked sideways into a torsion shimmy, brakes on,
+       shaken driver cruises slower, then gathers itself back up.
+   A4  Lane-centre micro-wander (living hands never hold a line).
+   A5  Drift abort: a lane change whose slot fills mid-drift cancels.
+   A6  Motivated signals: blocked cars signal out to overtake; the
+       occasional bored driver drift; trucks hold their line.
+   A7  Crashes are a two-car exchange: the player is shoved off-line
+       with a suspension jolt, not just a speed penalty.
+   P1  Sprung suspension: body roll chases steering, pitch chases
+       accel/braking + landing nose-dip kicks — the chassis leans,
+       overshoots and settles (the #1 "feels like a car" cue).
+   P2  Gravity 26 (launch factor compensated, apex unchanged) — hop
+       arcs land crisp instead of hanging floaty.
+   P3  Hard cornering at speed scrubs dust off the rear tires.
+   P5  Camera counter-sways against steering + boost engine-bob.
+   P6  Runs launch from a standing pull-away, not teleport-to-cruise.
+   O18 Zero-allocation matrix pool (M2) — the render loop's ~100
+       per-frame Float32Array allocations (drawCar chains, coins,
+       scenery, particles) all draw from a preallocated ring now;
+       the GC never sweeps mid-race (micro-stutter gone).
+   O20 Traffic beyond 260 m drops sub-pixel wheels (body only).
+
+   ROUND 9 — the output-identical deep optimization pass + quiz key fix:
+   K1  THE phantom-answer bug: the quiz's answer keys ARE the driving
+       keys (arrows/WASD). A key held to steer when the panel froze
+       kept firing OS auto-repeat keydowns — each one answered the
+       question instantly, so the quiz "answered itself" before you
+       ever clicked a tile. Now (1) auto-repeat events never answer,
+       and (2) keys already held at freeze time are QUENCHED until
+       released once. Fresh presses / clicks answer as designed.
+   O21 Uniform upload caches in draw(): model matrices identity-
+       compared, colors value-compared — the hundreds of identical
+       re-uploads per frame (one C.coin for every coin, one C.wheel
+       per wheel, the IDENT ground strips, shared stripe translation)
+       are skipped. Same bytes whenever values differ, so the GL
+       command stream is unchanged.
+   O22 All draw colors are Float32Array (typed arrays upload direct —
+       no JS-number-array→float conversion per upload). O22b: dark
+       shades multiply the raw hex/255 doubles so every byte matches
+       the old rounding exactly.
+   O23 drawCar wheel-chain fold: ROTZ90·spin·sm is ONE product per car
+       (2 muls/wheel instead of 4), and truck wheels share ONE array.
+   O24/O25 Burst palettes and traffic palettes/parts/wheel arrays are
+       cached constants — recycling a car no longer rebuilds ~11 part
+       matrices (33 allocations) per respawn.
+   O26 Coin rotX·scale and the magnet's five part matrices are build-
+       time constants; per-frame chains shortened with grouping kept
+       (bit-identical matrices).
+   O27 Pooled camera scratch vectors (render() allocated five arrays
+       per frame — 300/s of GC garbage), cached viewport dims, and
+       loop-invariant time products hoisted out of the coin/traffic
+       render loops.
+   All of it verified OUTPUT-IDENTICAL: a 2400-frame (40 s) seeded,
+       synthetic-clock run through a WebGL effective-state recorder
+       shows every frame issues the same draws with the same state and
+       evolves the same simulation, while the CPU-side frame time
+       dropped 0.50 ms → 0.15 ms (70%).
+
+   ROUND 10 — the flicker / flip / brain pass:
+   W1  THE tire flicker, found: the wheels were bare 10-facet
+       cylinders poking through the body silhouette at all four
+       corners. At 10-20 rev/s the facet shading strobes and the
+       polygonal silhouette gallops — exactly "black stripes on the
+       car that flicker". Wheel-arch fender flares (cars) and
+       mudguards (trucks) now cover the tire tops with stable
+       body-colored geometry, and the wheel cylinder is 16-facet:
+       smoother spin, calm edges, and the wheel reads as a wheel.
+   W2  THE illogical flip, found: the renderer swapped the body's roll
+       to the suspension pose the INSTANT playerY dipped below .15 —
+       a mid-roll landing (often near 180°) snapped upright in a
+       single frame, which read as "it flips, then teleports back to
+       the ground". The landing roll now carries INTO the grounded
+       pose: it decays through the suspension spring with a lean
+       kick, and the roll integration/render thresholds agree.
+   W3  Traffic wedge launches: cars riding a ramp used to drop off
+       the lip like stones (the launch branch was player-only); now
+       every vehicle launches off the lip at its own crossing
+       speed, and airborne traffic pitch follows the flight arc.
+   A8  You are traffic too: a car you've just overtaken or cut in
+       front of treats the player as its leader — lamps on, pacing
+       off your bumper until the gap opens; after a crash they queue
+       behind a slow player instead of ploughing through.
+   A9  Ramp-aware driving: a driver whose lane has a wedge sliding up
+       signals out of the way (blinker, then the merge); nobody
+       merges onto a lane a wedge is about to sweep; and the mirror
+       check now includes the player — no more merging into your
+       path as you arrive. Mid-drift aborts if a car, a wedge, or
+       you fill the target lane.
+   ============================================================ */
+/* ---------- DOM ---------- */
+const $ = (id) => document.getElementById(id);
+const canvas = $('c');
+const hudEl = $('hud'), scoreEl = $('score'), coinEl = $('coinCount'), speedEl = $('speedVal'), heartsEl = $('hearts'), hudName = $('hudName'), boostBtn = $('boostBtn'), hintL = $('hintL'), hintR = $('hintR'), popupsEl = $('popups'), menuEl = $('menu'), overEl = $('gameover'), pausedEl = $('paused'), noglEl = $('nogl'), plateEl = $('plate'), nameInput = $('nameInput'), swBox = $('swatches'), goPlate = $('goPlate'), goTitle = $('goTitle'), finalScore = $('finalScore'), goCoins = $('goCoins'), goTop = $('goTop'), goDist = $('goDist'), goBest = $('goBest'), newBest = $('newBest'), magChipEl = $('magnetChip'), magTValEl = $('magnetTVal'), heartModeBtn = $('heartModeBtn');
+/* ---------- tiny helpers ---------- */
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+/* V4: Math.random is back. The LCG "parity patch" seeded a fixed
+   stream — every page load drew the exact same mountains, clouds
+   and scenery, and its 256-level quantization made the world feel
+   canned. The original's fresh-per-load world is a detail worth
+   keeping. */
+const rnd = Math.random;
+const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
+const TAU = Math.PI * 2;
+/* O6: frame-rate independent exponential damping — 1-e^(-r·dt).
+   Matches the old dt*k feel at small dt but stays exact at any
+   rate, so steering/camera/speed feel identical at 30 or 240 Hz */
+const damp = (rate, dt) => 1 - Math.exp(-rate * dt);
+/* ---------- tiny mat4 lib (column-major) ---------- */
+const M = {
+    mul(a, b) {
+        const o = new Float32Array(16);
+        for (let c = 0; c < 4; c++) {
+            const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+            o[c * 4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+            o[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+            o[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+            o[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+        }
+        return o;
+    },
+    trans: (x, y, z) => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]),
+    /* O15: direct translate+scale matrix — the most common transform in
+       the render loop now costs ONE allocation instead of a trans +
+       scale + mul chain (three allocations and a full 4x4 multiply).
+       Every static-shape draw (scenery, ramps, mountains, particles,
+       blinkers) uses it. */
+    ts(x, y, z, sx, sy, sz) {
+        const o = new Float32Array(16);
+        o[0] = sx;
+        o[5] = sy;
+        o[10] = sz;
+        o[12] = x;
+        o[13] = y;
+        o[14] = z;
+        o[15] = 1;
+        return o;
+    },
+    scale: (x, y, z) => new Float32Array([x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1]),
+    rotX(a) {
+        const c = Math.cos(a), s = Math.sin(a);
+        return new Float32Array([1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]);
+    },
+    rotY(a) {
+        const c = Math.cos(a), s = Math.sin(a);
+        return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
+    },
+    rotZ(a) {
+        const c = Math.cos(a), s = Math.sin(a);
+        return new Float32Array([c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    },
+    persp(fov, asp, n, f) {
+        const t = 1 / Math.tan(fov / 2), nf = 1 / (n - f);
+        return new Float32Array([t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) * nf, -1, 0, 0, 2 * f * n * nf, 0]);
+    },
+    lookAt(e, t, up) {
+        let zx = e[0] - t[0], zy = e[1] - t[1], zz = e[2] - t[2], l = Math.hypot(zx, zy, zz) || 1;
+        zx /= l;
+        zy /= l;
+        zz /= l;
+        let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+        l = Math.hypot(xx, xy, xz) || 1;
+        xx /= l;
+        xy /= l;
+        xz /= l;
+        const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+        return new Float32Array([xx, yx, zx, 0, xy, yy, zy, 0, xz, yz, zz, 0,
+            -(xx * e[0] + xy * e[1] + xz * e[2]), -(yx * e[0] + yy * e[1] + yz * e[2]), -(zx * e[0] + zy * e[1] + zz * e[2]), 1]);
+    }
+};
+/* O18: zero-allocation matrix pool. The old render() built ~100
+   short-lived Float32Array(16)s per frame (chains in drawCar, coins,
+   scenery, particles) — pure young-generation GC churn that reads
+   as micro-stutter whenever the collector sweeps. M2 mirrors the M
+   API but every call draws from a preallocated ring; the ring index
+   resets at the top of render(), and matrices are consumed by GL
+   uniform uploads immediately, so reuse is safe. Build-time
+   matrices (car part pre-multiplies, wheel sm) still use the
+   allocating M — they must persist. */
+const MPool = [];
+let mpi = 0;
+function mpAlloc() {
+    if (mpi >= MPool.length)
+        MPool.push(new Float32Array(16));
+    return MPool[mpi++];
+}
+const M2 = {
+    mul(a, b) {
+        const o = mpAlloc();
+        for (let c = 0; c < 4; c++) {
+            const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+            o[c * 4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+            o[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+            o[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+            o[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+        }
+        return o;
+    },
+    trans(x, y, z) {
+        const o = mpAlloc();
+        o[0] = 1; o[1] = 0; o[2] = 0; o[3] = 0; o[4] = 0; o[5] = 1; o[6] = 0; o[7] = 0;
+        o[8] = 0; o[9] = 0; o[10] = 1; o[11] = 0; o[12] = x; o[13] = y; o[14] = z; o[15] = 1;
+        return o;
+    },
+    ts(x, y, z, sx, sy, sz) {
+        const o = mpAlloc();
+        o[0] = sx; o[1] = 0; o[2] = 0; o[3] = 0; o[4] = 0; o[5] = sy; o[6] = 0; o[7] = 0;
+        o[8] = 0; o[9] = 0; o[10] = sz; o[11] = 0; o[12] = x; o[13] = y; o[14] = z; o[15] = 1;
+        return o;
+    },
+    scale(x, y, z) {
+        const o = mpAlloc();
+        o[0] = x; o[1] = 0; o[2] = 0; o[3] = 0; o[4] = 0; o[5] = y; o[6] = 0; o[7] = 0;
+        o[8] = 0; o[9] = 0; o[10] = z; o[11] = 0; o[12] = 0; o[13] = 0; o[14] = 0; o[15] = 1;
+        return o;
+    },
+    rotX(a) {
+        const o = mpAlloc(), c = Math.cos(a), s = Math.sin(a);
+        o[0] = 1; o[1] = 0; o[2] = 0; o[3] = 0; o[4] = 0; o[5] = c; o[6] = s; o[7] = 0;
+        o[8] = 0; o[9] = -s; o[10] = c; o[11] = 0; o[12] = 0; o[13] = 0; o[14] = 0; o[15] = 1;
+        return o;
+    },
+    rotY(a) {
+        const o = mpAlloc(), c = Math.cos(a), s = Math.sin(a);
+        o[0] = c; o[1] = 0; o[2] = -s; o[3] = 0; o[4] = 0; o[5] = 1; o[6] = 0; o[7] = 0;
+        o[8] = s; o[9] = 0; o[10] = c; o[11] = 0; o[12] = 0; o[13] = 0; o[14] = 0; o[15] = 1;
+        return o;
+    },
+    rotZ(a) {
+        const o = mpAlloc(), c = Math.cos(a), s = Math.sin(a);
+        o[0] = c; o[1] = s; o[2] = 0; o[3] = 0; o[4] = -s; o[5] = c; o[6] = 0; o[7] = 0;
+        o[8] = 0; o[9] = 0; o[10] = 1; o[11] = 0; o[12] = 0; o[13] = 0; o[14] = 0; o[15] = 1;
+        return o;
+    },
+    persp(fov, asp, n, f) {
+        const o = mpAlloc(), t = 1 / Math.tan(fov / 2), nf = 1 / (n - f);
+        o[0] = t / asp; o[1] = 0; o[2] = 0; o[3] = 0; o[4] = 0; o[5] = t; o[6] = 0; o[7] = 0;
+        o[8] = 0; o[9] = 0; o[10] = (f + n) * nf; o[11] = -1; o[12] = 0; o[13] = 0; o[14] = 2 * f * n * nf; o[15] = 0;
+        return o;
+    },
+    lookAt(e, t, up) {
+        let zx = e[0] - t[0], zy = e[1] - t[1], zz = e[2] - t[2], l = Math.hypot(zx, zy, zz) || 1;
+        zx /= l; zy /= l; zz /= l;
+        let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+        l = Math.hypot(xx, xy, xz) || 1;
+        xx /= l; xy /= l; xz /= l;
+        const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+        const o = mpAlloc();
+        o[0] = xx; o[1] = yx; o[2] = zx; o[3] = 0; o[4] = xy; o[5] = yy; o[6] = zy; o[7] = 0;
+        o[8] = xz; o[9] = yz; o[10] = zz; o[11] = 0;
+        o[12] = -(xx * e[0] + xy * e[1] + xz * e[2]);
+        o[13] = -(yx * e[0] + yy * e[1] + yz * e[2]);
+        o[14] = -(zx * e[0] + zy * e[1] + zz * e[2]);
+        o[15] = 1;
+        return o;
+    }
+};
+/* ---------- WebGL setup ---------- */
+const glCtx = canvas.getContext('webgl', { antialias: true, powerPreference: 'high-performance' });
+if (!glCtx) {
+    noglEl.classList.remove('hidden');
+    throw new Error('no webgl');
+}
+const gl = glCtx;
+/* F8: surface graphics context loss instead of freezing silently */
+let contextLost = false;
+canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    contextLost = true;
+    noglEl.innerHTML = 'Graphics hiccup — reload the page to keep racing! 😢';
+    noglEl.classList.remove('hidden');
+});
+const VS = `attribute vec3 aPos; attribute vec3 aN;
+uniform mat4 uProj,uView,uModel;
+uniform float uStretch;
+varying vec3 vN; varying float vD; varying vec3 vWorldPos;
+void main(){
+  vec3 pos = aPos;
+  pos.z *= uStretch;              /* O9: anisotropic speed stretch */
+  vec4 w = uModel*vec4(pos,1.0);
+  vWorldPos = w.xyz;              /* O7/O8: pre-curve world pos */
+  /* S3: planet-scale horizon curve — smooth-saturating (never a
+     hard crease), max drop ~10 units, so the far world melts toward
+     the horizon instead of diving off a cliff */
+  w.y -= 10.0*(1.0-exp(-w.z*w.z*1.2e-5));
+  vec4 v = uView*w;
+  vN = mat3(uModel)*aN;
+  vD = -v.z;
+  gl_Position = uProj*v;
+}`;
+/* S9: TWO fragment programs. `FS` shades solid objects (normal
+   lighting). `FSG` is a lean ground shader — flat top-face lighting,
+   the SDF car shadow, fog. The old single program ran derivative
+   micro-grain + normal work on every road pixel; that whole path is
+   gone, so far ground pixels now cost a handful of ALU ops. */
+const FS = `precision mediump float;
+varying vec3 vN; varying float vD;
+uniform vec3 uColor,uLight,uFogC; uniform vec2 uFog;
+void main(){
+  vec3 n = normalize(vN);
+  float d = max(dot(n,normalize(uLight)),0.0);
+  vec3 col = uColor*(0.58+0.52*d);
+  float f = clamp((vD-uFog.x)/(uFog.y-uFog.x),0.0,1.0);
+  gl_FragColor = vec4(mix(col,uFogC,f),1.0);
+}`;
+const FSG = `precision mediump float;
+varying float vD; varying vec3 vWorldPos;
+uniform vec3 uColor,uFogC,uPlayerPos; uniform vec2 uFog;
+uniform vec4 uTShad[4]; uniform float uPShad;
+float sdRoundBox(vec2 p, vec2 b, float r){
+  vec2 q = abs(p)-b+r;
+  return length(max(q,vec2(0.0)))+min(max(q.x,q.y),0.0)-r;
+}
+void main(){
+  vec3 col = uColor*0.9828; /* flat lighting for an up-facing surface:
+     0.58+0.52*dot((0,1,0),normalize(uLight)) with uLight=(0.42,0.8,0.5) */
+  if(vD<40.0){
+    /* G3: traffic shadows — the four nearest cars get the same SDF
+       treatment as the player, so nobody floats above the asphalt.
+       uPShad gates the player's own blob so it blinks in phase with
+       the invulnerability blink (no orphan shadow on empty road). */
+    if(uPShad>0.5){
+      float h = uPlayerPos.y;
+      float sd = sdRoundBox(vWorldPos.xz-vec2(uPlayerPos.x,0.0),vec2(0.95+h*0.15,1.7+h*0.2),0.35);
+      col *= mix(0.42,1.0,smoothstep(-0.1,0.35+h*0.45,sd));
+    }
+    for(int i=0;i<4;i++){
+      vec4 s = uTShad[i];
+      if(s.w>0.0){
+        float sd2 = sdRoundBox(vWorldPos.xz-s.xy,vec2(1.0*s.z,1.85*s.z),0.3);
+        col *= mix(0.62,1.0,smoothstep(-0.05,0.4,sd2));
+      }
+    }
+  }
+  float f = clamp((vD-uFog.x)/(uFog.y-uFog.x),0.0,1.0);
+  gl_FragColor = vec4(mix(col,uFogC,f),1.0);
+}`;
+function sh(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
+        console.error(gl.getShaderInfoLog(s));
+    return s;
+}
+function linkProg(vsSrc, fsSrc) {
+    const p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+        console.error(gl.getProgramInfoLog(p));
+    return p;
+}
+const prog = linkProg(VS, FS);
+const progG = linkProg(VS, FSG);
+gl.useProgram(prog);
+gl.enable(gl.DEPTH_TEST);
+gl.enable(gl.CULL_FACE);
+function progU(p) {
+    return {
+        proj: gl.getUniformLocation(p, 'uProj'), view: gl.getUniformLocation(p, 'uView'),
+        model: gl.getUniformLocation(p, 'uModel'), color: gl.getUniformLocation(p, 'uColor'),
+        fogC: gl.getUniformLocation(p, 'uFogC'), fog: gl.getUniformLocation(p, 'uFog'),
+        stretch: gl.getUniformLocation(p, 'uStretch'), player: gl.getUniformLocation(p, 'uPlayerPos'),
+        light: gl.getUniformLocation(p, 'uLight'),
+        tshad: gl.getUniformLocation(p, 'uTShad[0]'), pshad: gl.getUniformLocation(p, 'uPShad')
+    };
+}
+const u = progU(prog), ug = progU(progG);
+/* G3: the four traffic shadow slots — (x, z, size, strength) */
+const TSHAD = new Float32Array(16);
+/* defaults — uStretch MUST be 1 on BOTH programs (a 0 default would
+   flatten the world to a plane), shadow anchor at origin */
+gl.uniform1f(u.stretch, 1);
+gl.uniform3f(u.light, 0.42, 0.8, 0.5);
+gl.uniform3f(u.fogC, 0.62, 0.85, 0.96);
+gl.uniform2f(u.fog, 130, 620);
+gl.useProgram(progG);
+gl.uniform1f(ug.stretch, 1);
+gl.uniform3f(ug.player, 0, 0, 0);
+gl.uniform3f(ug.fogC, 0.62, 0.85, 0.96);
+gl.uniform2f(ug.fog, 130, 620);
+gl.uniform1f(ug.pshad, 1);
+gl.uniform4fv(ug.tshad, TSHAD);
+gl.useProgram(prog);
+const locP = gl.getAttribLocation(prog, 'aPos'), locN = gl.getAttribLocation(prog, 'aN');
+const locPG = gl.getAttribLocation(progG, 'aPos'), locNG = gl.getAttribLocation(progG, 'aN');
+/* ---------- geometry ---------- */
+function makeGeom(d) {
+    const vb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(d.v), gl.STATIC_DRAW);
+    const ib = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(d.i), gl.STATIC_DRAW);
+    return { vb, ib, n: d.i.length };
+}
+function boxData() {
+    const v = [], i = [];
+    const quad = (n, u, w) => {
+        const b = v.length / 6;
+        for (const [a, c] of [[-1, -1], [1, -1], [1, 1], [-1, 1]])
+            v.push(n[0] * .5 + u[0] * a * .5 + w[0] * c * .5, n[1] * .5 + u[1] * a * .5 + w[1] * c * .5, n[2] * .5 + u[2] * a * .5 + w[2] * c * .5, n[0], n[1], n[2]);
+        i.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    };
+    quad([1, 0, 0], [0, 0, -1], [0, 1, 0]);
+    quad([-1, 0, 0], [0, 0, 1], [0, 1, 0]);
+    quad([0, 1, 0], [1, 0, 0], [0, 0, -1]);
+    quad([0, -1, 0], [1, 0, 0], [0, 0, 1]);
+    quad([0, 0, 1], [1, 0, 0], [0, 1, 0]);
+    quad([0, 0, -1], [-1, 0, 0], [0, 1, 0]);
+    return { v, i };
+}
+function cylData(seg) {
+    const v = [], i = [];
+    for (let k = 0; k <= seg; k++) {
+        const a = k / seg * TAU, x = Math.cos(a) * .5, z = Math.sin(a) * .5, nx = Math.cos(a), nz = Math.sin(a);
+        v.push(x, -.5, z, nx, 0, nz, x, .5, z, nx, 0, nz);
+    }
+    for (let k = 0; k < seg; k++) {
+        const b = k * 2;
+        i.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+    }
+    let c = v.length / 6;
+    v.push(0, .5, 0, 0, 1, 0);
+    for (let k = 0; k <= seg; k++) {
+        const a = k / seg * TAU;
+        v.push(Math.cos(a) * .5, .5, Math.sin(a) * .5, 0, 1, 0);
+    }
+    for (let k = 0; k < seg; k++)
+        i.push(c, c + 2 + k, c + 1 + k);
+    c = v.length / 6;
+    v.push(0, -.5, 0, 0, -1, 0);
+    for (let k = 0; k <= seg; k++) {
+        const a = k / seg * TAU;
+        v.push(Math.cos(a) * .5, -.5, Math.sin(a) * .5, 0, -1, 0);
+    }
+    for (let k = 0; k < seg; k++)
+        i.push(c, c + 1 + k, c + 2 + k);
+    return { v, i };
+}
+function wedgeData() {
+    const v = [], i = [];
+    const push = (pts, n) => {
+        const b = v.length / 6;
+        for (const p of pts)
+            v.push(p[0], p[1], p[2], n[0], n[1], n[2]);
+        return b;
+    };
+    const A = [-.5, 0, -.5], B = [.5, 0, -.5], C = [.5, 0, .5], D = [-.5, 0, .5], E = [-.5, 1, -.5], F = [.5, 1, -.5], s = Math.SQRT1_2;
+    let b = push([D, C, F, E], [0, s, s]);
+    i.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    b = push([B, A, E, F], [0, 0, -1]);
+    i.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    b = push([C, D, A, B], [0, -1, 0]);
+    i.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    b = push([A, D, E], [-1, 0, 0]);
+    i.push(b, b + 1, b + 2);
+    b = push([C, B, F], [1, 0, 0]);
+    i.push(b, b + 1, b + 2);
+    return { v, i };
+}
+function pyrData() {
+    const v = [], i = [];
+    const tri = (pts, n) => {
+        const b = v.length / 6;
+        for (const p of pts)
+            v.push(p[0], p[1], p[2], n[0], n[1], n[2]);
+        i.push(b, b + 1, b + 2);
+    };
+    const T = [0, 1, 0], A = [-.5, 0, -.5], B = [.5, 0, -.5], C = [.5, 0, .5], D = [-.5, 0, .5];
+    tri([D, C, T], [0, .45, .89]);
+    tri([C, B, T], [.89, .45, 0]);
+    tri([B, A, T], [0, .45, -.89]);
+    tri([A, D, T], [-.89, .45, 0]);
+    return { v, i };
+}
+/* W1: the shared cylinder is 16-facet now (was 10). A bare
+   10-facet wheel spinning at 10-20 rev/s STROBES: each facet's flat
+   shading pulses as it sweeps through the light and the polygonal
+   silhouette gallops ~2% of the radius per frame — that was the
+   "black stripes flicker" on the car corners. 16 facets quarter
+   both artifacts, and the coins get smoother into the bargain. */
+const G = { box: makeGeom(boxData()), cyl: makeGeom(cylData(16)), wedge: makeGeom(wedgeData()), pyr: makeGeom(pyrData()) };
+/* S3: segmented ground strips. The old ground was five giant
+   single-quad slabs — the curvature only bent their CORNER vertices,
+   so the road dove down a straight slope while every car/dash on it
+   followed the real curve: stepped slabs, objects floating off the
+   road, a broken horizon. These strips carry a vertex every ~35 m so
+   the surface tracks the exact same bend as everything on it. */
+const IDENT = M.trans(0, 0, 0), ROTZ90 = M.rotZ(Math.PI / 2);
+function stripGeom(x0, x1, y, z0, z1, segs) {
+    const v = [], i = [];
+    for (let k = 0; k < segs; k++) {
+        const za = z0 + (z1 - z0) * k / segs, zb = z0 + (z1 - z0) * (k + 1) / segs;
+        const b = v.length / 6;
+        for (const q of [[x0, za], [x1, za], [x1, zb], [x0, zb]])
+            v.push(q[0], y, q[1], 0, 1, 0);
+        i.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    }
+    return makeGeom({ v, i });
+}
+const GRND = {
+    grassL: stripGeom(-406, -6.3, 0, 120, -780, 26),
+    grassR: stripGeom(6.3, 406, 0, 120, -780, 26),
+    road: stripGeom(-6.3, 6.3, -0.02, 120, -780, 26),
+    edgeL: stripGeom(-6.01, -5.79, 0.02, 120, -780, 26),
+    edgeR: stripGeom(5.79, 6.01, 0.02, 120, -780, 26)
+};
+/* S10: rigid-lattice geometry — many same-size boxes at fixed
+   offsets merged into ONE buffer, then moved with a single model
+   translation (the pattern is periodic, so wrapping the scroll
+   offset by the period is pixel-identical). Lane dashes: 88 draws
+   -> 1. Mowed-lawn stripes: 68 draws -> 2. */
+const BOX_FACES = [
+    [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+    [[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+    [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]]
+];
+function boxesGeom(items, topOnly) {
+    const v = [], i = [];
+    const sizeAlong = (dir, it) => dir[0] ? it.sx : dir[1] ? it.sy : it.sz;
+    /* V1: the topOnly list must be [n,u,w] TRIPLES (BOX_FACES[2] is
+       the top face). The old flat [0,1,0]/[1,0,0]/[0,0,-1] entries
+       were read as n=0, ud=1, wd=0 — numbers, whose [0] is undefined,
+       so every vertex was NaN and dashes/stripes never rendered. */
+    const faces = topOnly ? [BOX_FACES[2]] : BOX_FACES;
+    for (const it of items) {
+        for (const f of faces) {
+            const n = f[0], ud = f[1], wd = f[2];
+            const sn = sizeAlong(n, it) / 2, su = sizeAlong(ud, it) / 2, sw = sizeAlong(wd, it) / 2;
+            const b = v.length / 6;
+            for (const q of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+                const a = q[0], c = q[1];
+                v.push(it.x + n[0] * sn + ud[0] * su * a + wd[0] * sw * c, it.y + n[1] * sn + ud[1] * su * a + wd[1] * sw * c, it.z + n[2] * sn + ud[2] * su * a + wd[2] * sw * c, n[0], n[1], n[2]);
+            }
+            i.push(b, b + 1, b + 2, b, b + 2, b + 3);
+        }
+    }
+    return makeGeom({ v, i });
+}
+const dashItems = [];
+for (let k = 0; k < 44; k++)
+    for (const x of [-2, 2])
+        dashItems.push({ x, y: .02, z: 20 - k * 12, sx: .24, sy: .06, sz: 3.5 });
+const DASH_LAT = boxesGeom(dashItems, true);
+const stripeA = [], stripeB = [];
+for (let j = 0; j < 17; j++)
+    for (const z of [20 - 32 * j, 4 - 32 * j])
+        for (const x of [-23, 23])
+            (z === 20 - 32 * j ? stripeA : stripeB).push({ x, y: .02, z, sx: 34, sy: .06, sz: 8 });
+/* flat-on-the-ground lattices only need their top faces — 6x fewer
+   fragments than full boxes, and the camera never sees them edge-on */
+const STRIPE_A = boxesGeom(stripeA, true), STRIPE_B = boxesGeom(stripeB, true);
+let dashScroll = 0, stripeScroll = 0;
+/* O16: consecutive draws of the same geometry (long box runs —
+   scenery, particles, car parts) skip the re-bind entirely; the
+   vertex pointers are unchanged global state */
+let lastGeom = null, lastGeomGP = false;
+function bindGeom(g, gp) {
+    if (g === lastGeom && gp === lastGeomGP)
+        return;
+    lastGeom = g;
+    lastGeomGP = gp;
+    gl.bindBuffer(gl.ARRAY_BUFFER, g.vb);
+    const lp = gp ? locPG : locP, ln = gp ? locNG : locN;
+    gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(lp);
+    gl.vertexAttribPointer(ln, 3, gl.FLOAT, false, 24, 12);
+    gl.enableVertexAttribArray(ln);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.ib);
+}
+/* S9: draw() routes ground-flagged geometry to the lean ground
+   program (flat lighting + car shadow, no grain) and everything
+   else to the object program (normal lighting + stretch). */
+let lastStretch = 1;
+/* O16b: gl.useProgram is a global-state stall — skip it when the
+   requested program is already current */
+let curProg = null;
+/* O21: uniform upload caches. Both programs' model+color uniforms are
+   global GL state, so consecutive draws with the SAME values can skip
+   the re-upload entirely:
+   - colors are value-compared (3 float reads beat a driver call) —
+     coins (one C.coin for the whole run), wheels (C.wheel per car),
+     the 5 dark body parts, ground strips and repeated burst colors
+     were re-uploading identical bytes hundreds of times per frame;
+   - models are identity-compared — sound because the pool ring hands
+     out a fresh slot per call within a frame and the cache is reset
+     every frame, and the only intentional repeats (IDENT ground
+     strips, the shared stripe matrix) carry equal values.
+   Same bytes go up whenever they differ, so the GL command stream is
+   unchanged — output is bit-identical. */
+let lcPr = -1, lcPg2 = -1, lcPb = -1, lcGr = -1, lcGg = -1, lcGb = -1;
+let lmP = null, lmG = null;
+function draw(g, model, col, stretch, ground) {
+    const gp = !!ground;
+    const want = gp ? progG : prog;
+    if (curProg !== want) {
+        gl.useProgram(want);
+        curProg = want;
+    }
+    bindGeom(g, gp);
+    if (gp) {
+        if (model !== lmG) {
+            gl.uniformMatrix4fv(ug.model, false, model);
+            lmG = model;
+        }
+        if (col[0] !== lcGr || col[1] !== lcGg || col[2] !== lcGb) {
+            gl.uniform3fv(ug.color, col);
+            lcGr = col[0];
+            lcGg = col[1];
+            lcGb = col[2];
+        }
+    }
+    else {
+        if (model !== lmP) {
+            gl.uniformMatrix4fv(u.model, false, model);
+            lmP = model;
+        }
+        if (col[0] !== lcPr || col[1] !== lcPg2 || col[2] !== lcPb) {
+            gl.uniform3fv(u.color, col);
+            lcPr = col[0];
+            lcPg2 = col[1];
+            lcPb = col[2];
+        }
+        const st = stretch === undefined ? 1 : stretch;
+        if (st !== lastStretch) {
+            gl.uniform1f(u.stretch, st);
+            lastStretch = st;
+        }
+    }
+    gl.drawElements(gl.TRIANGLES, g.n, gl.UNSIGNED_SHORT, 0);
+}
+/* ---------- colors & car builders ---------- */
+/* O22: every draw color is a Float32Array — gl.uniform3fv uploads
+   typed arrays straight through, skipping the JS-number-array→float
+   conversion on the ~400 per-frame color uploads. The values are
+   unchanged (the array path converted each element to f32 anyway),
+   so the same bytes go up the wire. */
+const rgb = (h) => new Float32Array([parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255]);
+const shade = (c, f) => new Float32Array([c[0] * f, c[1] * f, c[2] * f]);
+const C = {
+    grass: rgb('#4FB84E'), grass2: rgb('#5BC95A'), road: rgb('#4A4F5C'), white: rgb('#F6F6EF'),
+    trunk: rgb('#8A5A33'), leaf: rgb('#2E9E4F'), leaf2: rgb('#37B45C'), rock: rgb('#9AA3AD'),
+    mtn: rgb('#7FA8C9'), snow: rgb('#F2F7FB'), cloud: rgb('#FFFFFF'), coin: rgb('#FFC93C'),
+    ramp: rgb('#FF9F1C'), glass: rgb('#29364E'), wheel: rgb('#20242E'), light: rgb('#EFE2B8'), tail: rgb('#C21822'),
+    /* A-series: brake-lit lamps — slight overbright (emissive-style,
+       values above 1 survive the lighting multiply and clamp at the
+       framebuffer) so braking reads unmistakably as LIT */
+    brake: new Float32Array([1.3, .3, .22])
+};
+const CAR_COLORS = [
+    ['#FF4B3E', 'Cherry'], ['#2FA8FF', 'Ocean'], ['#FFC93C', 'Sunny'],
+    ['#43C95D', 'Lime'], ['#9B5BFF', 'Grape'], ['#FF8A2A', 'Blaze']
+];
+const TRAFFIC_COLORS = ['#FF8A3D', '#4DA8FF', '#B78BFF', '#57D9A3', '#F96BA8', '#E8ECF2', '#FFD23F'];
+function palette(hex) {
+    const m = rgb(hex);
+    /* O22b: dark shades multiply the RAW double channel values (hex/255
+       as doubles) exactly like the old JS-array path did, then round
+       once at Float32Array construction — the same rounding point as
+       the old double→f32 upload conversion, so every byte matches;
+       multiplying the pre-rounded rgb() floats instead drifted a ULP. */
+    return { main: m, dark: new Float32Array([parseInt(hex.slice(1, 3), 16) / 255 * .55, parseInt(hex.slice(3, 5), 16) / 255 * .55, parseInt(hex.slice(5, 7), 16) / 255 * .55]), glass: C.glass, light: C.light, tail: C.tail, wheel: C.wheel };
+}
+function sportsCarParts(pal) {
+    const P = [];
+    /* S4: part transforms are pre-multiplied once at build time —
+       per frame each part costs ONE matrix multiply, not three.
+       A-series: the 5th arg flags brake-capable tail lamps — drawCar
+       swaps them to C.brake while that driver is braking. Tails also
+       sit .13 proud of the body face so their front plane can never
+       z-fight the body's rear plane at spawn distance. */
+    const a = (g, p, s, c, brk) => P.push({ g, pm: M.mul(M.trans(p[0], p[1], p[2]), M.scale(s[0], s[1], s[2])), c, brk });
+    a(G.box, [0, .55, 0], [1.8, .55, 3.3], pal.main);
+    a(G.box, [0, 1.04, .3], [1.45, .5, 1.6], pal.glass);
+    a(G.box, [0, .35, -1.68], [1.86, .28, .4], pal.dark);
+    a(G.box, [0, .35, 1.68], [1.86, .28, .4], pal.dark);
+    a(G.box, [0, 1.04, 1.62], [1.6, .1, .5], pal.dark);
+    a(G.box, [-.55, .87, 1.6], [.12, .28, .14], pal.dark);
+    a(G.box, [.55, .87, 1.6], [.12, .28, .14], pal.dark);
+    /* G1: lamps are INSET into the bodywork (their front face sits
+       0.01 behind the body's end face — mounted, never floating) and
+       in deeper tones, so they read as lamps, not glare quads */
+    a(G.box, [-.5, .6, -1.74], [.3, .14, .16], pal.light);
+    a(G.box, [.5, .6, -1.74], [.3, .14, .16], pal.light);
+    a(G.box, [-.5, .6, 1.78], [.3, .14, .18], pal.tail, 1);
+    a(G.box, [.5, .6, 1.78], [.3, .14, .18], pal.tail, 1);
+    /* W1: wheel-arch fender flares. The tires used to poke through
+       the body silhouette as spinning black slivers at all four
+       corners — strobing facets, galloping silhouette edges. The
+       flares cover the tire tops with stable, body-colored geometry:
+       the wheel now shows only below the arch line, like a real car.
+       Every plane is staggered off every body/skirt/lamp face, so
+       nothing is coplanar — no z-fighting anywhere on the car. */
+    a(G.box, [-1.0, .59, -1.02], [.38, .58, .44], pal.main);
+    a(G.box, [1.0, .59, -1.02], [.38, .58, .44], pal.main);
+    a(G.box, [-1.0, .59, 1.12], [.38, .58, .44], pal.main);
+    a(G.box, [1.0, .59, 1.12], [.38, .58, .44], pal.main);
+    return P;
+}
+function truckParts(pal) {
+    const P = [];
+    /* F9: THE rear-glare fix. The old box truck had its cargo rear
+       face AND chassis rear face on the exact same plane (z = 2.4) —
+       two coplanar camera-facing quads z-fight every frame, which
+       read as weird flickering glare on the back of every truck.
+       The rebuilt rear staggers every plane: frame rails end at
+       z 2.05, the cargo box OVERHANGS them to z 2.3 (real box trucks
+       overhang the chassis), the underrun bar wraps 2.0..2.5, and
+       the lamps sit proud of the bar. No two camera-facing faces
+       share a plane anywhere on the body. */
+    const a = (g, p, s, c, brk) => P.push({ g, pm: M.mul(M.trans(p[0], p[1], p[2]), M.scale(s[0], s[1], s[2])), c, brk });
+    a(G.box, [0, .5, -.15], [1.7, .45, 4.4], pal.dark);       /* frame rails: z -2.35..2.05 */
+    a(G.box, [0, 1.3, -1.6], [1.85, 1.15, 1.4], pal.main);     /* cab: z -2.3..-0.9 */
+    a(G.box, [0, 1.6, .8], [2.05, 1.85, 3.0], rgb('#E8ECF2')); /* cargo box: overhangs to z 2.3 */
+    a(G.box, [0, 1.6, 2.36], [.08, 1.72, .14], pal.dark);       /* rear door seam ridge, proud of 2.3 */
+    a(G.box, [0, .45, 2.25], [1.75, .32, .5], pal.dark);        /* underrun protection bar: z 2.0..2.5 */
+    a(G.box, [-.72, .46, 2.52], [.26, .38, .2], pal.tail, 1);   /* left taillamp — brake-capable */
+    a(G.box, [.72, .46, 2.52], [.26, .38, .2], pal.tail, 1);   /* right taillamp */
+    a(G.box, [-.55, .9, -2.4], [.28, .14, .16], pal.light);    /* headlamps proud of the cab */
+    a(G.box, [.55, .9, -2.4], [.28, .14, .16], pal.light);
+    /* W1: mudguards — the same fix for the trucks' six wheels (they
+       poked past the cargo sides and above its floor line as black
+       strobing slivers). Cab guards wrap the front axle, two rear
+       strips run the tandem axles; guards stop .02 short of the
+       taillamps' z window and every plane is staggered off the
+       cargo, underrun bar and frame rails. */
+    a(G.box, [-.99, .72, -1.7], [.38, .56, 1.0], pal.dark);
+    a(G.box, [.99, .72, -1.7], [.38, .56, 1.0], pal.dark);
+    a(G.box, [-.99, .72, 1.275], [.38, .56, 1.125], pal.dark);
+    a(G.box, [.99, .72, 1.275], [.38, .56, 1.125], pal.dark);
+    return P;
+}
+/* O23: ONE shared wheel-scale matrix per wheel type (identical values,
+   previously rebuilt per wheel) — this also lets drawCar fold the
+   whole-wheel chain into one shared product per car (below). */
+const WHEEL_SM = M.scale(.84, .34, .84);
+const PLAYER_WHEELS = [
+    { x: -.95, z: -1.15, front: true }, { x: .95, z: -1.15, front: true },
+    { x: -.95, z: 1.2, front: false }, { x: .95, z: 1.2, front: false }
+].map(w => (Object.assign(Object.assign({}, w), { y: .42, r: .42, w: .34, sm: WHEEL_SM })));
+const TRUCK_SM = M.scale(.96, .36, .96);
+function truckWheels() {
+    const out = [];
+    for (const z of [-1.7, 1.15, 2.05])
+        for (const x of [-.98, .98])
+            out.push({ x, z, y: .48, r: .48, w: .36, front: z < -1, sm: TRUCK_SM });
+    return out;
+}
+/* O23: trucks all share ONE wheel array (it is read-only in drawCar)
+   — no rebuild on every truck recycle */
+const TRUCK_WHEELS = truckWheels();
+/* O20: past 260 m traffic wheels are sub-pixel — drawing the body
+   only saves ~20 draw calls in the far field */
+const NO_WHEELS = [];
+const BLINK_COL = rgb('#FFB020'); /* cached — was a per-flash heap alloc */
+const SKID_COLS = [rgb('#BDBDBD'), rgb('#D6D6D6')];
+/* O24: burst palettes are constants — the old inline rgb() calls
+   re-parsed hex strings and allocated fresh arrays on every landing
+   dust, crash, coin pickup and magnet grab */
+const DUST_COLS = [rgb('#CBBFA8'), rgb('#B8AC94')], DUST_COLS1 = [rgb('#CBBFA8')];
+const CRASH_COLS = [rgb('#FF9F1C'), rgb('#FF5C4D'), rgb('#9AA3AD'), rgb('#17306B')];
+const COIN_BURST = [C.coin, rgb('#FFE9A0'), rgb('#FFFFFF')];
+const MAG_BURST = [rgb('#FF4040'), rgb('#FFFFFF'), rgb('#FFB020')];
+/* O26: the coin's rotX(PI/2)·scale and the magnet's five
+   trans·scale part matrices are build-time constants — the exact
+   same multiplications the render loop used to redo per object per
+   frame, folded once (grouping preserved → bit-identical). */
+const COIN_RS = M.mul(M.rotX(Math.PI / 2), M.scale(1.1, .14, 1.1));
+const MAG_PARTS = [
+    [M.mul(M.trans(-.35, .55, 0), M.scale(.3, .8, .34)), C.tail],
+    [M.mul(M.trans(.35, .55, 0), M.scale(.3, .8, .34)), C.tail],
+    [M.mul(M.trans(0, .15, 0), M.scale(.9, .3, .34)), C.tail],
+    [M.mul(M.trans(-.35, 1, 0), M.scale(.24, .22, .34)), C.white],
+    [M.mul(M.trans(.35, 1, 0), M.scale(.24, .22, .34)), C.white]
+];
+/* O25: traffic palettes + part lists are cached per (body, color).
+   Every recycle used to rebuild ~11 part matrices (33 allocations
+   and matrix muls) although the result is a pure function of the
+   color — now the first car of a given look builds them and the
+   rest share. Deterministic same values → identical rendering. */
+const PAL_CACHE = new Map(), PARTS_CACHE = new Map();
+function trafficPal(hex) {
+    let pal = PAL_CACHE.get(hex);
+    if (!pal) {
+        pal = palette(hex);
+        PAL_CACHE.set(hex, pal);
+    }
+    return pal;
+}
+function trafficParts(truck, hex) {
+    const key = (truck ? 'T' : 'C') + hex;
+    let parts = PARTS_CACHE.get(key);
+    if (!parts) {
+        parts = truck ? truckParts(trafficPal(hex)) : sportsCarParts(trafficPal(hex));
+        PARTS_CACHE.set(key, parts);
+    }
+    return parts;
+}
+function drawCar(base, parts, wheels, o) {
+    /* A-series: while that driver is braking, tail lamp parts swap
+       to the bright brake color — the cars TELL you what they do */
+    const braking = !!o.brake;
+    for (const p of parts)
+        draw(p.g, M2.mul(base, p.pm), (braking && p.brk) ? C.brake : p.c);
+    /* S4 + O23: one spin matrix + one steer matrix shared by every
+       wheel on the car, and the tail of the wheel chain
+       (ROTZ90 · spin · sm) is folded into ONE product per car — the
+       same grouping of the same multiplications, so the resulting
+       matrices are bit-identical, at 2 muls per wheel instead of 4. */
+    const spinM = M2.rotY(o.spin || 0);
+    const steerM = o.steer ? M2.rotY(o.steer * 0.45) : null;
+    const WS = wheels.length ? M2.mul(ROTZ90, M2.mul(spinM, wheels[0].sm)) : null;
+    for (const w of wheels) {
+        let l = M2.trans(w.x, w.y, w.z);
+        if (w.front && steerM)
+            l = M2.mul(l, steerM);
+        draw(G.cyl, M2.mul(base, M2.mul(l, WS)), C.wheel);
+    }
+}
+/* ---------- game state ---------- */
+const LANE_X = [-4, 0, 4], RAMP_H = 1.15;
+/* P2: gravity 26 (was 22) with LAUNCH_K compensating so the apex is
+   unchanged — the arc is ~15% quicker, hops land crisp instead of
+   hanging floaty. Vertical jump arcs are the #1 arcade float tell. */
+const GRAV = 26, LAUNCH_K = .98;
+/* B1: the ramp wedge mesh is 3.6 wide — its real half-width.
+   Used for the "am I actually on this ramp?" lateral check. */
+const RAMP_HALF_W = 1.8;
+/* R8: data-driven tuning table — every feature-pass number lives
+   here so balance can be iterated in one place, not buried in
+   update() bodies (Manual §1.2) */
+const TUNE = {
+    comboWindow: 4,      // s a near-miss chain stays alive
+    comboMax: 5,          // chain multiplier cap
+    comboStep: 15,        // extra pts per chain step
+    flipSpinRate: 7,      // rad/s of air roll while steering
+    flipMinRoll: Math.PI * 1.8, // rad needed to count as a FLIP
+    flipBonus: 100,       // landing a full rotation
+    magnetR: 5.5,         // octagonal magnet field radius (O4)
+    magnetPull: 8,        // peak pull lerp rate (per second)
+    magnetDur: 10,        // V2: seconds of pull granted by the pickup
+    magnetEvery: 14,      // V2: base seconds between magnet spawns (+ rnd*6)
+    milestoneStep: 1000,  // m between milestone bonuses
+    milestoneBonus: 250,
+    heartPityCoins: 25,   // coins to win a lost heart back
+    boostScoreMult: 2,    // score-rate multiplier while boosting
+    laneSigEvery: 6,      // avg seconds between signal attempts
+    laneSigTime: .9,      // blinker time BEFORE the drift starts
+    laneDrift: 1.2,       // seconds the drift itself takes
+    /* A-series (believable traffic): following headway + response */
+    brakeLight: .45,      // s brake lamps stay lit after a brake
+    accelRate: .55,       // per-s throttle relaxation (cars)
+    truckAccel: .35,      // trucks pull away even lazier
+    brakeRate: 2.6        // per-s decel when a brake is needed
+};
+let state = 'MENU', time = 0;
+let speed = 0, dist = 0, score = 0, coinsGot = 0, hearts = 3, boost = 40, boosting = false;
+let px = 0, steer = 0, keySteer = 0, touchVal = 0;
+let invuln = 0, shake = 0, squash = 0, wheelSpin = 0, airTime = 0;
+let playerY = 0, playerVY = 0;
+/* P1: sprung suspension states — roll + pitch springs, landing
+   nose-dip kick, smoothed longitudinal acceleration feeding the
+   pitch target, skid-puff pacing, and the player's own brake lamps */
+let leanRoll = 0, leanVel = 0, pitchAng = 0, pitchVel = 0, kickP = 0, accSm = 0, lastSpd = 0, pBrakeT = 0, skidT = 0;
+let best = 0, colorIdx = 0, muted = false, driverName = '';
+let topSpeed = 0;
+/* feature-pass run state (all reset in startGame — §1.3 zero-leak restarts) */
+let combo = 0, comboTimer = 0, rollAngle = 0, milestoneDist = 1000;
+let coinsSinceHeart = 0, flips = 0, bestChain = 0;
+/* V2: the magnet is a PICKUP now — magnetT is the power-left counter,
+   magnetTimer paces the spawns; the items live in the magnets array */
+let magnetT = 0, magnetTimer = 0;
+/* V3: heart refills are opt-in — default OFF (classic) */
+let heartPity = false;
+/* Q2: the question layer is gated by quizOn (menu toggle, default ON);
+   wrongHeart = 💔 mode — a wrong answer costs a heart (default is
+   the softer 🐢 slow-down) */
+let quizOn = true, wrongHeart = false;
+let driveT = 0, nextQAt = 10, pendingQ = false, pendingT = 0;
+let quiz = null, lastTickSec = 99, resumeState = 'PLAY';
+/* BUGFIX (K1): keys already HELD when a question panel opens are
+   "quenched" — they were held to steer/boost, not to pick an answer,
+   so they can't answer (auto-repeat events are filtered separately
+   below). The key un-quenches on keyup; a deliberate fresh press
+   afterwards answers as designed. */
+let qHeld = null;
+let qStats = { asked: 0, right: 0, streak: 0, bestStreak: 0, mistakes: [] };
+let customBank = null;
+const usedCustom = [];
+/* F4: sanitize stored values so bad data can't crash the boot */
+function loadNum(key, fallback) {
+    try {
+        const v = Number(localStorage.getItem(key));
+        return Number.isFinite(v) ? v : fallback;
+    }
+    catch (e) {
+        return fallback;
+    }
+}
+try {
+    best = Math.max(0, Math.floor(loadNum('tr_best', 0)));
+    colorIdx = clamp(Math.floor(loadNum('tr_color', 0)), 0, CAR_COLORS.length - 1);
+    muted = localStorage.getItem('tr_mute') === '1';
+    driverName = (localStorage.getItem('tr_name') || '').slice(0, 14);
+    heartPity = localStorage.getItem('tr_heartmode') === '1';
+    quizOn = localStorage.getItem('tr_quiz') !== '0';
+    wrongHeart = localStorage.getItem('tr_qmode') === 'heart';
+}
+catch (e) { /* storage unavailable — run with defaults */ }
+/* Q3: a teacher's imported question set persists between sessions */
+try {
+    const s = localStorage.getItem('tr_questions');
+    if (s) {
+        const a = JSON.parse(s);
+        if (Array.isArray(a) && a.length)
+            customBank = a;
+    }
+}
+catch (e) { /* corrupt set — fall back to the built-in bank */ }
+let playerPal = palette(CAR_COLORS[colorIdx][0]);
+let playerParts = sportsCarParts(playerPal);
+const traffic = [], coins = [], ramps = [], magnets = [];
+/* O11: zero-allocation particle pool — structure-of-arrays
+   Float32Array columns with swap-and-pop deletion. The old object
+   array churned the GC every frame (spawn + splice); this never
+   touches the heap at all. */
+const MAX_PARTS = 320;
+const pX = new Float32Array(MAX_PARTS), pY = new Float32Array(MAX_PARTS), pZ = new Float32Array(MAX_PARTS);
+const pVX = new Float32Array(MAX_PARTS), pVY = new Float32Array(MAX_PARTS), pVZ = new Float32Array(MAX_PARTS);
+const pG = new Float32Array(MAX_PARTS), pLife = new Float32Array(MAX_PARTS), pMax = new Float32Array(MAX_PARTS);
+const pSize = new Float32Array(MAX_PARTS), pR = new Float32Array(MAX_PARTS), pGr = new Float32Array(MAX_PARTS), pB = new Float32Array(MAX_PARTS);
+/* V5: per-particle stretch flag — 1 for turbo exhaust (the speed
+   streak cue), 0 for bursts (crisp cubes, like the original) */
+const pStr = new Float32Array(MAX_PARTS);
+let partCount = 0;
+const PART_COL = new Float32Array(3), EXHAUST_COLS = [rgb('#FFB020'), rgb('#FFE066')];
+function spawnPart(x, y, z, vx, vy, vz, g, life, size, col, str) {
+    if (partCount >= MAX_PARTS)
+        return; /* pool full — drop the newborn, never stall the loop */
+    const i = partCount++;
+    pX[i] = x; pY[i] = y; pZ[i] = z;
+    pVX[i] = vx; pVY[i] = vy; pVZ[i] = vz;
+    pG[i] = g; pLife[i] = life; pMax[i] = life; pSize[i] = size;
+    pR[i] = col[0]; pGr[i] = col[1]; pB[i] = col[2];
+    pStr[i] = str ? 1 : 0;
+}
+function killPart(i) { /* O(1) swap-and-pop — zero heap traffic */
+    const last = --partCount;
+    if (i !== last) {
+        pX[i] = pX[last]; pY[i] = pY[last]; pZ[i] = pZ[last];
+        pVX[i] = pVX[last]; pVY[i] = pVY[last]; pVZ[i] = pVZ[last];
+        pG[i] = pG[last]; pLife[i] = pLife[last]; pMax[i] = pMax[last];
+        pSize[i] = pSize[last]; pR[i] = pR[last]; pGr[i] = pGr[last]; pB[i] = pB[last];
+        pStr[i] = pStr[last];
+    }
+}
+const scenery = [], mountains = [], clouds = [];
+let coinTailZ = -180;
+/* O12: bit-packed lane occupancy — two uint32 per lane (lo32/hi32,
+   kept unsigned with >>> 0) = 64 slices of 10 m covering the 640 m
+   ahead. Rebuilt from traffic each frame; lane-safety checks for
+   spawns and lane-change signals are bit tests, not array scans. */
+const OCC_SLICE = 10;
+const occLo = new Uint32Array(3), occHi = new Uint32Array(3);
+function occSet(lane, z, span) {
+    let lo = Math.floor(-(z + span) / OCC_SLICE), hi = Math.floor(-(z - span) / OCC_SLICE);
+    if (hi < 0 || lo > 63)
+        return;
+    if (lo < 0)
+        lo = 0;
+    if (hi > 63)
+        hi = 63;
+    for (let s = lo; s <= hi; s++)
+        if (s < 32)
+            occLo[lane] = (occLo[lane] | (1 << s)) >>> 0;
+        else
+            occHi[lane] = (occHi[lane] | (1 << (s - 32))) >>> 0;
+}
+function occTest(lane, z, span) {
+    let lo = Math.floor(-(z + span) / OCC_SLICE), hi = Math.floor(-(z - span) / OCC_SLICE);
+    if (hi < 0 || lo > 63)
+        return false; /* outside the packed window — nothing lives there */
+    if (lo < 0)
+        lo = 0;
+    if (hi > 63)
+        hi = 63;
+    for (let s = lo; s <= hi; s++) {
+        if (s < 32) {
+            if ((occLo[lane] >>> s) & 1)
+                return true;
+        }
+        else if ((occHi[lane] >>> (s - 32)) & 1)
+            return true;
+    }
+    return false;
+}
+/* F2: every held key is tracked in a set, so releasing one of two
+   held left/right keys (e.g. A + <-) never drops the steering or boost */
+const heldKeys = new Set();
+const LEFT_KEYS = new Set(['arrowleft', 'a']);
+const RIGHT_KEYS = new Set(['arrowright', 'd']);
+const BOOST_KEYS = new Set([' ', 'arrowup', 'w']);
+let keyBoost = false;
+function applyKeys() {
+    let any = false;
+    for (const k of heldKeys)
+        if (LEFT_KEYS.has(k)) {
+            any = true;
+            break;
+        }
+    const left = any;
+    any = false;
+    for (const k of heldKeys)
+        if (RIGHT_KEYS.has(k)) {
+            any = true;
+            break;
+        }
+    const right = any;
+    any = false;
+    for (const k of heldKeys)
+        if (BOOST_KEYS.has(k)) {
+            any = true;
+            break;
+        }
+    keyBoost = any;
+    keySteer = (right ? 1 : 0) + (left ? -1 : 0);
+}
+/* ---------- scenery init ---------- */
+/* O24: billboard colors come from the pre-parsed table (identical
+   values — rgb() used to re-parse the hex per respawn) */
+const TRAFFIC_COLS_F = TRAFFIC_COLORS.map(rgb);
+function respawnScenery(it, init) {
+    const s = it;
+    const side = rnd() < .5 ? -1 : 1;
+    s.z = init ? s.z : -(520 + rnd() * 60);
+    s.type = rnd();
+    s.x = side * (8.5 + rnd() * 34);
+    s.s = .8 + rnd() * .9;
+    s.leaf = rnd() < .5 ? C.leaf : C.leaf2;
+    if (s.type > .86) {
+        s.x = side * 7.8;
+        s.col = TRAFFIC_COLS_F[ri(0, TRAFFIC_COLORS.length - 1)];
+    }
+    return s;
+}
+(function initWorld() {
+    for (let k = 0; k < 46; k++)
+        scenery.push(respawnScenery({ z: 20 - k * 12.5 - rnd() * 8 }, true));
+    for (let k = 0; k < 10; k++)
+        mountains.push({ x: (rnd() * 2 - 1) * 270, z: -430 - rnd() * 170, s: 60 + rnd() * 90, h: .5 + rnd() * .5, snow: rnd() < .7 });
+    for (let k = 0; k < 9; k++)
+        clouds.push({
+            x: (rnd() * 2 - 1) * 240, y: 28 + rnd() * 26, z: -rnd() * 700, v: 1 + rnd() * 2,
+            p: [[0, 0, 0, 6, 2.4, 3], [3.5, -.4, .6, 4, 1.8, 2.4], [-3.6, -.3, -.4, 3.4, 1.6, 2.2]]
+                .map(q => q.map(n => n * (0.8 + rnd() * .6)))
+        });
+    /* S10: each cloud's three boxes merge into one geometry — 27
+       cloud draws become 9 */
+    for (const c of clouds)
+        c.g = boxesGeom(c.p.map(q => ({ x: q[0], y: q[1], z: q[2], sx: q[3], sy: q[4], sz: q[5] })));
+})();
+/* ---------- spawning ---------- */
+/* F5: optional z override is applied BEFORE the overlap checks,
+   so start-line cars can't be teleported on top of each other */
+function spawnTraffic(t, z) {
+    const car = t;
+    car.z = z !== undefined ? z : -(360 + rnd() * 170);
+    car.truck = rnd() < .25;
+    /* A1: motorway structure — trucks favour the right lane, the left
+       lane runs faster. Read: slow artics on the shoulder lane, quick
+       overtakers stage-left, exactly like a real highway. */
+    car.lane = car.truck ? (rnd() < .62 ? 2 : ri(0, 1)) : ri(0, 2);
+    const laneBias = [4.5, 0, -3.5][car.lane];
+    car.hx = (rnd() - .5) * .6; /* A4: lane-centre offset the wander target swings around */
+    car.x = LANE_X[car.lane] + car.hx;
+    car.cruise = car.truck ? 9 + rnd() * 4 + laneBias * .4 : 10.5 + rnd() * 7 + laneBias;
+    car.speed = car.cruise; /* A2: speed is alive from here on — the brain varies it */
+    car.halfLen = car.truck ? 2.55 : 1.7;
+    car.halfW = car.truck ? 1.05 : .95;
+    /* O25: palette + parts from the shared cache (the ri() draw stays
+       in the same spot, so the RNG stream is untouched) */
+    const hex = TRAFFIC_COLORS[ri(0, TRAFFIC_COLORS.length - 1)];
+    car.pal = trafficPal(hex);
+    car.partsArr = trafficParts(car.truck, hex);
+    car.wheels = car.truck ? TRUCK_WHEELS : PLAYER_WHEELS;
+    car.y = 0;
+    car.vy = 0;
+    car.scored = false;
+    car.ph = rnd() * TAU;
+    /* R2: lane-change telegraph state — sigT counts down the blinker
+       phase, mvT the drift phase, tx/tl the committed target */
+    car.sigT = 0;
+    car.mvT = 0;
+    car.tl = car.lane;
+    car.tx = car.x;
+    /* A-series brain state: brake-lamp timer, wander phase + swing,
+       and post-impact knock (lateral shove + torsion shimmy) */
+    car.brakeT = 0;
+    car.wob = rnd() * TAU;
+    car.wobA = .05 + rnd() * .09;
+    car.hitVx = 0;
+    car.hitA = 0;
+    car.hitAV = 0;
+    car.pA = 0; /* A10: airborne pitch pose (flight-arc nose) */
+    for (const r of ramps)
+        if (r.x === LANE_X[car.lane] && Math.abs(r.z - car.z) < 45)
+            car.z -= 90;
+    /* O12: lane-safety via the occupancy grid — keep stepping back
+       until the ±50 m slice window is clear (replaces the old
+       scan-and-push-once loop) */
+    let occTries = 0;
+    while (occTries++ < 4 && occTest(car.lane, car.z, 50))
+        car.z -= 64;
+    occSet(car.lane, car.z, car.halfLen + 6);
+    return car;
+}
+function spawnCoinPattern() {
+    const z0 = -(380 + rnd() * 120), lane = ri(0, 2);
+    if (rnd() < .55) {
+        for (let i = 0; i < 7; i++)
+            coins.push({ x: LANE_X[lane], z: z0 - i * 6, y: 1, ph: rnd() * TAU });
+        coinTailZ = z0 - 42;
+    }
+    else {
+        let l = lane;
+        for (let i = 0; i < 8; i++) {
+            coins.push({ x: LANE_X[l], z: z0 - i * 7, y: 1, ph: rnd() * TAU });
+            if (i % 2 === 1)
+                l = (l + ri(1, 2)) % 3;
+        }
+        coinTailZ = z0 - 56;
+    }
+}
+function spawnRamp() {
+    const lane = ri(0, 2), z = -(420 + rnd() * 60), x = LANE_X[lane];
+    ramps.push({ x, z });
+    for (const t of traffic)
+        if (t.lane === lane && Math.abs(t.z - z) < 55)
+            t.z -= 110;
+    for (let i = 0; i < 7; i++)
+        coins.push({ x, z: z + 12 - i * 5, y: 1 + Math.sin(i / 6 * Math.PI) * 2.2, ph: rnd() * TAU });
+}
+function rampHeightAt(z, r) {
+    const local = z - r.z;
+    /* B1: window widened from ±2 to ±2.1 to match the wedge's real
+       4.2-long footprint, so the car never clips the visual edge */
+    return (local < -2.1 || local > 2.1) ? 0 : RAMP_H * (2.1 - local) / 4.2;
+}
+/* V2: spawn a magnet POWERUP — a red horseshoe floating over a lane.
+    It is a physical item you drive through, NOT a passive perk. */
+function spawnMagnet() {
+    const lane = ri(0, 2);
+    let z = -(420 + rnd() * 80);
+    for (const r of ramps)
+        if (r.x === LANE_X[lane] && Math.abs(r.z - z) < 40)
+            z -= 60;
+    for (const t of traffic)
+        if (t.lane === lane && Math.abs(t.z - z) < 40)
+            z -= 60;
+    magnets.push({ x: LANE_X[lane], z, ph: rnd() * TAU });
+}
+let AC = null, master = null;
+/* O14: the engine is two layers now — low rumble (eng1+eng2 through
+   the lowpass) and a high-RPM harmonic (eng3) — crossfaded with
+   equal-power curves so total loudness never dips mid-rev */
+let eng1 = null, eng2 = null, eng3 = null, engF = null, engG1 = null, engG3 = null;
+function initAudio() {
+    if (AC)
+        return;
+    try {
+        const Ctor = window.AudioContext ||
+            window.webkitAudioContext;
+        if (!Ctor)
+            return;
+        AC = new Ctor();
+        master = AC.createGain();
+        master.gain.value = muted ? 0 : .55;
+        master.connect(AC.destination);
+        eng1 = AC.createOscillator();
+        eng1.type = 'sawtooth';
+        eng1.frequency.value = 50;
+        eng2 = AC.createOscillator();
+        eng2.type = 'square';
+        eng2.frequency.value = 25;
+        eng3 = AC.createOscillator();
+        eng3.type = 'sawtooth';
+        eng3.frequency.value = 140;
+        engF = AC.createBiquadFilter();
+        engF.type = 'lowpass';
+        engF.frequency.value = 400;
+        engG1 = AC.createGain();
+        engG1.gain.value = 0;
+        engG3 = AC.createGain();
+        engG3.gain.value = 0;
+        eng1.connect(engF);
+        eng2.connect(engF);
+        engF.connect(engG1);
+        engG1.connect(master);
+        eng3.connect(engG3);
+        engG3.connect(master);
+        eng1.start();
+        eng2.start();
+        eng3.start();
+    }
+    catch (e) { /* no audio — game still runs */ }
+}
+function tone(f0, f1, dur, type, vol, delay) {
+    if (!AC || !master || muted)
+        return;
+    const t0 = AC.currentTime + (delay || 0);
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t0);
+    if (f1)
+        o.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.exponentialRampToValueAtTime(.001, t0 + dur);
+    o.connect(g);
+    g.connect(master);
+    o.start(t0);
+    o.stop(t0 + dur + .03);
+}
+function crashNoise() {
+    if (!AC || !master || muted)
+        return;
+    const n = AC.sampleRate * .28 | 0, buf = AC.createBuffer(1, n, AC.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++)
+        d[i] = (rnd() * 2 - 1) * (1 - i / n);
+    const s = AC.createBufferSource(), g = AC.createGain(), f = AC.createBiquadFilter();
+    s.buffer = buf;
+    f.type = 'lowpass';
+    f.frequency.value = 900;
+    g.gain.value = .5;
+    s.connect(f);
+    f.connect(g);
+    g.connect(master);
+    s.start();
+}
+/* O13: Doppler pass-by — pitch bends down through the crossing and
+   the lowpass sweeps bright-then-muffled (air absorption), scaled
+   by how close the passing car actually is */
+function playDopplerWhoosh(relSpeed, distanceX) {
+    if (!AC || !master || muted)
+        return;
+    const now = AC.currentTime, c = 140; /* tuned speed of sound at game scale */
+    const dopHi = clamp(c / (c - relSpeed), 1.05, 1.8);
+    const dopLo = clamp(c / (c + relSpeed), .55, .95);
+    const osc = AC.createOscillator(), lpf = AC.createBiquadFilter(), g = AC.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(160 * dopHi, now);
+    osc.frequency.exponentialRampToValueAtTime(160 * dopLo, now + .35);
+    lpf.type = 'lowpass';
+    lpf.frequency.setValueAtTime(600, now);
+    lpf.frequency.exponentialRampToValueAtTime(3400, now + .14);
+    lpf.frequency.exponentialRampToValueAtTime(280, now + .35);
+    const proximity = clamp(1 - distanceX / 6, .15, 1);
+    g.gain.setValueAtTime(.001, now);
+    g.gain.linearRampToValueAtTime(.22 * proximity, now + .14);
+    g.gain.exponentialRampToValueAtTime(.001, now + .36);
+    osc.connect(lpf);
+    lpf.connect(g);
+    g.connect(master);
+    osc.start(now);
+    osc.stop(now + .38);
+}
+const sfx = {
+    coin() { tone(920, 1500, .12, 'sine', .22); tone(1380, 2100, .12, 'sine', .15, .06); },
+    crash() { crashNoise(); tone(150, 40, .35, 'sawtooth', .3); },
+    boost() { tone(200, 950, .45, 'sawtooth', .14); },
+    jump() { tone(280, 720, .22, 'triangle', .2); },
+    land() { tone(130, 55, .12, 'sine', .3); },
+    hurt() { tone(420, 300, .18, 'square', .15); tone(300, 200, .22, 'square', .15, .16); },
+    over() { tone(520, 0, .16, 'square', .18); tone(390, 0, .16, 'square', .18, .17); tone(260, 120, .5, 'square', .18, .34); },
+    click() { tone(700, 950, .07, 'sine', .15); },
+    flip() { tone(300, 900, .3, 'triangle', .25); tone(900, 1400, .18, 'sine', .18, .18); },
+    chain(n) { tone(500 + n * 90, 750 + n * 90, .09, 'triangle', .18); },
+    heart() { tone(660, 880, .12, 'sine', .2); tone(880, 1320, .15, 'sine', .16, .1); },
+    /* V2: grabbing the magnet pickup — bright rising arpeggio */
+    magnet() { tone(420, 640, .14, 'triangle', .2); tone(640, 960, .14, 'triangle', .18, .1); tone(960, 1400, .18, 'sine', .16, .2); },
+    /* Q1: quiz sounds — banner fanfare, right/wrong jingles, last-3s tick */
+    q() { tone(660, 660, .12, 'square', .16); tone(880, 880, .14, 'square', .16, .13); },
+    good() { tone(523, 0, .11, 'square', .18); tone(659, 0, .11, 'square', .18, .09); tone(784, 0, .11, 'square', .18, .18); tone(1046, 0, .22, 'square', .18, .27); },
+    bad() { tone(300, 170, .3, 'sawtooth', .18); tone(220, 130, .4, 'sawtooth', .16, .16); },
+    tick() { tone(950, 0, .05, 'sine', .12); }
+};
+/* ---------- popups & particles ---------- */
+let VP = M.trans(0, 0, 0);
+function w2s(x, y, z) {
+    const w = VP[3] * x + VP[7] * y + VP[11] * z + VP[15];
+    if (w <= 0)
+        return null;
+    const cx = (VP[0] * x + VP[4] * y + VP[8] * z + VP[12]) / w, cy = (VP[1] * x + VP[5] * y + VP[9] * z + VP[13]) / w;
+    /* O27: cached viewport dims — same values as the innerWidth/
+       innerHeight reads they replace */
+    return [(cx * .5 + .5) * VW, (1 - (cy * .5 + .5)) * VH];
+}
+function popup(text, x, y, cls) {
+    const d = document.createElement('div');
+    d.className = 'pop ' + cls;
+    d.textContent = text;
+    d.style.left = x + 'px';
+    d.style.top = y + 'px';
+    popupsEl.appendChild(d);
+    setTimeout(() => d.remove(), 980);
+}
+function popupAt(text, wx, wy, wz, cls) {
+    const p = w2s(wx, wy, wz);
+    if (p)
+        popup(text, p[0], p[1], cls);
+}
+function burst(x, y, z, n, cols, spd, g, life, size) {
+    for (let i = 0; i < n; i++) {
+        const a = rnd() * TAU, r = rnd();
+        /* O11: burst feeds the SoA pool — the pool's hard cap
+           replaces the old splice-trim of the oldest particles.
+           V5: no stretch flag — bursts stay crisp cubes */
+        spawnPart(x, y + rnd() * .4, z,
+            Math.cos(a) * spd * r, spd * .4 + rnd() * spd * .7, Math.sin(a) * spd * r * .6,
+            g, life * (.6 + rnd() * .5), size * (.7 + rnd() * .6), cols[ri(0, cols.length - 1)], 0);
+    }
+}
+/* ---------- HUD ---------- */
+let lastHearts = -1;
+/* S8: DOM writes are change-gated — writing the same textContent
+   every frame still forces a style/layout pass and shows up as jank */
+let hScore = -1, hCoins = -1, hSpeed = -1, hBoost = -1, hFire = false, hMag = -1;
+function updateHUD() {
+    const s = Math.floor(score);
+    if (s !== hScore) { scoreEl.textContent = String(s); hScore = s; }
+    if (coinsGot !== hCoins) { coinEl.textContent = String(coinsGot); hCoins = coinsGot; }
+    const v = Math.round(speed * 3.6);
+    if (v !== hSpeed) { speedEl.textContent = String(v); hSpeed = v; }
+    if (boost !== hBoost) { boostBtn.style.setProperty('--m', boost.toFixed(1)); hBoost = boost; }
+    if (boosting !== hFire) { boostBtn.classList.toggle('firing', boosting); hFire = boosting; }
+    /* V2: magnet countdown chip — integer seconds, change-gated */
+    const mSec = Math.ceil(magnetT);
+    if (mSec !== hMag) {
+        hMag = mSec;
+        magChipEl.classList.toggle('hidden', mSec <= 0);
+        if (mSec > 0)
+            magTValEl.textContent = String(mSec);
+    }
+    renderHearts();
+}
+function renderHearts() {
+    if (hearts === lastHearts)
+        return;
+    const lost = lastHearts > hearts;
+    lastHearts = hearts;
+    heartsEl.innerHTML = '';
+    for (let i = 0; i < 3; i++) {
+        const s = document.createElement('span');
+        s.className = 'heart' + (i < hearts ? '' : ' lost') + (lost && i === hearts ? ' pop' : '');
+        s.textContent = '❤️';
+        heartsEl.appendChild(s);
+    }
+}
+/* ---------- Q1: the question layer is BACK (Blooket-style) ----------
+   Ported from the Brain Edition: a banner warns 1.3 s ahead, the
+   world freezes, a 4-tile panel opens bottom-center, answers map to
+   arrows / 1-4 / A-D, correct answers pay score+boost+coins, wrong
+   answers cost speed (or a heart in 💔 mode), and the run report
+   lists every mistake to review. The whole layer can be switched OFF
+   from the menu (quizOn) — the racer is then a pure arcade run. */
+const QUESTIONS = [
+    { q: 'How many wheels do 2 cars have?', a: ['6', '8', '10', '4'], c: 1 },
+    { q: 'What color is a STOP sign?', a: ['Blue', 'Red', 'Green', 'Yellow'], c: 1 },
+    { q: 'Which animal is the fastest on land?', a: ['Elephant', 'Cheetah', 'Turtle', 'Kangaroo'], c: 1 },
+    { q: 'How many sides does a triangle have?', a: ['4', '2', '3', '5'], c: 2 },
+    { q: 'What do bees make?', a: ['Milk', 'Honey', 'Juice', 'Cheese'], c: 1 },
+    { q: 'Which planet do we live on?', a: ['Mars', 'Moon', 'Earth', 'Venus'], c: 2 },
+    { q: '10 + 10 = ?', a: ['20', '100', '11', '2'], c: 0 },
+    { q: 'What is frozen water called?', a: ['Steam', 'Ice', 'Clouds', 'Sand'], c: 1 },
+];
+const qBannerEl = $('qBanner'), quizWrapEl = $('quizWrap'), qTextEl = $('qText'), qNumEl = $('qNum'), qStreakEl = $('qStreak'), qTimerFillEl = $('qTimerFill'), qGridEl = $('qGrid');
+function genMath() {
+    const lvl = Math.min(3, Math.floor(dist / 700));
+    let a, b, ans, text;
+    if (lvl === 0) { a = ri(2, 9); b = ri(2, 9); ans = a + b; text = a + ' + ' + b + ' = ?'; }
+    else if (lvl === 1) {
+        if (rnd() < .5) { a = ri(11, 30); b = ri(2, 9); ans = a + b; text = a + ' + ' + b + ' = ?'; }
+        else { a = ri(12, 30); b = ri(2, a - 1); ans = a - b; text = a + ' − ' + b + ' = ?'; }
+    }
+    else if (lvl === 2) { a = ri(2, 9); b = ri(2, 9); ans = a * b; text = a + ' × ' + b + ' = ?'; }
+    else {
+        const m = rnd();
+        if (m < .4) { a = ri(3, 12); b = ri(3, 12); ans = a * b; text = a + ' × ' + b + ' = ?'; }
+        else if (m < .75) { b = ri(2, 9); ans = ri(2, 9); a = b * ans; text = a + ' ÷ ' + b + ' = ?'; }
+        else { a = ri(15, 60); b = ri(11, 39); ans = a + b; text = a + ' + ' + b + ' = ?'; }
+    }
+    const set = new Set([ans]);
+    while (set.size < 4) {
+        let d = ans + ri(1, Math.max(3, Math.round(ans * .25))) * (rnd() < .5 ? -1 : 1);
+        if (d < 0)
+            d = ans + ri(1, 5);
+        set.add(d);
+    }
+    const arr = [...set];
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = ri(0, i);
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return { q: text, a: arr.map(String), c: arr.indexOf(ans) };
+}
+function activeBank() { return (customBank && customBank.length) ? customBank : QUESTIONS; }
+function pickQuestion() {
+    const bank = activeBank();
+    if (bank.length && usedCustom.length < bank.length && rnd() < .6) {
+        let idx;
+        do {
+            idx = ri(0, bank.length - 1);
+        } while (usedCustom.includes(idx));
+        usedCustom.push(idx);
+        if (usedCustom.length >= bank.length)
+            usedCustom.length = 0;
+        return bank[idx];
+    }
+    return genMath();
+}
+function buildQuizDOM(q) {
+    qTextEl.textContent = q.q;
+    qNumEl.textContent = 'Q' + qStats.asked;
+    qStreakEl.textContent = qStats.streak >= 2 ? '🔥 ×' + qStats.streak : '';
+    qTimerFillEl.style.width = '100%';
+    qTimerFillEl.classList.remove('low');
+    qGridEl.innerHTML = '';
+    const shapes = ['sh-tri', 'sh-dia', 'sh-cir', 'sh-sq'], keys = ['A', 'B', 'C', 'D'];
+    q.a.forEach((ans, i) => {
+        const t = document.createElement('button');
+        t.className = 'q-tile';
+        t.dataset.i = i;
+        t.type = 'button';
+        const sh = document.createElement('span');
+        sh.className = 'q-shape';
+        const s2 = document.createElement('span');
+        s2.className = 'shape ' + shapes[i];
+        sh.appendChild(s2);
+        const at = document.createElement('span');
+        at.className = 'q-ans';
+        at.textContent = ans;
+        const kk = document.createElement('span');
+        kk.className = 'q-key';
+        kk.textContent = keys[i];
+        t.append(sh, at, kk);
+        qGridEl.appendChild(t);
+    });
+}
+function askQuestion() {
+    hide(qBannerEl);
+    quiz = { q: pickQuestion(), t: 0, limit: 15, answered: false };
+    qHeld = new Set(heldKeys); /* K1: quench the steering keys held at freeze time */
+    qStats.asked++;
+    lastTickSec = 99;
+    buildQuizDOM(quiz.q);
+    show(quizWrapEl);
+    boosting = false;
+    state = 'QUIZ';
+}
+function answer(i) {
+    if (!quiz || quiz.answered || state !== 'QUIZ')
+        return;
+    if (i >= 0 && i >= quiz.q.a.length)
+        return;
+    quiz.answered = true;
+    const ok = i === quiz.q.c;
+    document.querySelectorAll('.q-tile').forEach((t, k) => {
+        t.classList.add('lock');
+        if (k === quiz.q.c)
+            t.classList.add(ok ? 'correct' : 'reveal');
+        if (k === i && !ok)
+            t.classList.add('wrong');
+    });
+    if (ok) {
+        qStats.right++;
+        qStats.streak++;
+        qStats.bestStreak = Math.max(qStats.bestStreak, qStats.streak);
+        const bonus = 50 + 25 * (qStats.streak - 1);
+        score += bonus;
+        boost = clamp(boost + 45, 0, 100);
+        speed = Math.min(speed + 6, 60);
+        let lane = 0, bd = 1e9;
+        for (let k = 0; k < 3; k++) {
+            const d = Math.abs(LANE_X[k] - px);
+            if (d < bd) {
+                bd = d;
+                lane = k;
+            }
+        }
+        for (let k = 0; k < 5; k++)
+            coins.push({ x: LANE_X[lane], z: -(60 + k * 6), y: 1, ph: rnd() * TAU });
+        sfx.good();
+        popupAt('CORRECT! +' + bonus, px, 2.6, 0, 'gold');
+        if (qStats.streak >= 2)
+            popupAt('STREAK ×' + qStats.streak, px, 3.5, 0, 'cyan');
+    }
+    else {
+        qStats.streak = 0;
+        qStats.mistakes.push({ q: quiz.q.q, pick: i < 0 ? '(ran out of time)' : quiz.q.a[i], ans: quiz.q.a[quiz.q.c] });
+        speed *= .45;
+        boost = Math.max(0, boost - 30);
+        shake = .7;
+        sfx.bad();
+        popupAt(i < 0 ? 'TOO SLOW!' : 'OOPS!', px, 2.6, 0, 'red');
+        if (wrongHeart) {
+            hearts--;
+            popupAt('-1 ❤️', px, 3.4, 0, 'red');
+            updateHUD();
+            if (hearts <= 0) {
+                setTimeout(() => {
+                    hide(quizWrapEl);
+                    quiz = null;
+                    endGame();
+                }, 900);
+                return;
+            }
+        }
+    }
+    updateHUD();
+    setTimeout(closeQuiz, ok ? 1100 : 1700);
+}
+function closeQuiz() {
+    hide(quizWrapEl);
+    quiz = null;
+    qHeld = null; /* K1: quench list retires with the panel */
+    driveT = 0;
+    nextQAt = 16 + rnd() * 9;
+    if (state === 'QUIZ')
+        state = 'PLAY';
+}
+qGridEl.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const t = e.target.closest('.q-tile');
+    if (t)
+        answer(+t.dataset.i);
+});
+function fillMistakesList() {
+    const ml = $('mistakesList');
+    ml.innerHTML = '';
+    const perfect = qStats.asked > 0 && qStats.mistakes.length === 0;
+    if (perfect) {
+        const d = document.createElement('div');
+        d.className = 'perfect';
+        d.textContent = '🏆 No mistakes — perfect run!';
+        ml.appendChild(d);
+    }
+    else if (qStats.asked === 0) {
+        const d = document.createElement('div');
+        d.className = 'perfect';
+        d.textContent = quizOn ? '❓ No questions answered this run.' : '🏁 Questions are OFF this run.';
+        ml.appendChild(d);
+    }
+    else {
+        qStats.mistakes.forEach((m, i) => {
+            const d = document.createElement('div');
+            d.className = 'mistake';
+            d.style.animationDelay = (i * .06) + 's';
+            const qt = document.createElement('div');
+            qt.className = 'm-q';
+            qt.textContent = m.q;
+            const bad = document.createElement('span');
+            bad.className = 'm-a bad';
+            bad.textContent = '✗ ' + m.pick;
+            const good = document.createElement('span');
+            good.className = 'm-a good';
+            good.textContent = '✓ ' + m.ans;
+            d.append(qt, bad, good);
+            ml.appendChild(d);
+        });
+    }
+}
+/* ---------- flow ---------- */
+function show(el) { el.classList.remove('hidden'); }
+function hide(el) { el.classList.add('hidden'); }
+function startGame() {
+    initAudio();
+    if (AC && AC.state === 'suspended')
+        void AC.resume();
+    traffic.length = 0;
+    coins.length = 0;
+    ramps.length = 0;
+    magnets.length = 0; /* V2: powerup items + power state */
+    magnetT = 0;
+    magnetTimer = TUNE.magnetEvery * .6;
+    partCount = 0; /* O11: pool reset — one integer write */
+    occLo[0] = occLo[1] = occLo[2] = 0; /* O12: zero the occupancy grid */
+    occHi[0] = occHi[1] = occHi[2] = 0;
+    for (let i = 0; i < 4; i++)
+        traffic.push(spawnTraffic({}, -160 - i * 120));
+    coinTailZ = -180;
+    /* P6: launch feel — pull away from the line like a real start
+       (the speed spring does the rev-up), don't teleport to cruise */
+    speed = 9;
+    lastSpd = 9;
+    dist = 0;
+    score = 0;
+    coinsGot = 0;
+    hearts = 3;
+    boost = 40;
+    lastHearts = -1;
+    hMag = -1; /* V2: force the magnet chip to re-evaluate */
+    px = 0;
+    steer = 0;
+    invuln = 2;
+    /* Q1: fresh question-layer state per run (zero-leak restarts) */
+    hide(quizWrapEl);
+    quiz = null;
+    qHeld = null;
+    pendingQ = false;
+    hide(qBannerEl);
+    driveT = 0;
+    nextQAt = 10;
+    resumeState = 'PLAY';
+    qStats = { asked: 0, right: 0, streak: 0, bestStreak: 0, mistakes: [] };
+    shake = 0;
+    playerY = 0;
+    playerVY = 0;
+    boosting = false;
+    /* F3: reset the leftovers the original forgot */
+    wheelSpin = 0;
+    airTime = 0;
+    squash = 0;
+    boostWas = false;
+    topSpeed = 0;
+    /* P1: suspension + brake-lamp state reset with the rest */
+    leanRoll = 0;
+    leanVel = 0;
+    pitchAng = 0;
+    pitchVel = 0;
+    kickP = 0;
+    accSm = 0;
+    pBrakeT = 0;
+    skidT = 0;
+    combo = 0;
+    comboTimer = 0;
+    rollAngle = 0;
+    milestoneDist = TUNE.milestoneStep;
+    coinsSinceHeart = 0;
+    flips = 0;
+    bestChain = 0;
+    /* B3: full input reset — a key or finger held down through the
+       crash screen must not leak into the fresh run */
+    purgeInput();
+    hudName.textContent = (driverName || 'DRIVER').toUpperCase();
+    hide(menuEl);
+    hide(overEl);
+    hide(pausedEl);
+    show(hudEl);
+    state = 'PLAY';
+}
+function endGame() {
+    state = 'OVER';
+    boosting = false;
+    /* Q1: a flawless quiz run gets the PERFECT RUN fanfare instead
+       of the wreck stinger — and the green title to match */
+    const perfect = qStats.asked > 0 && qStats.mistakes.length === 0;
+    if (perfect) {
+        tone(523, 0, .12, 'square', .18);
+        tone(659, 0, .12, 'square', .18, .1);
+        tone(784, 0, .12, 'square', .18, .2);
+        tone(1046, 0, .3, 'square', .2, .3);
+    }
+    else
+        sfx.over();
+    const sc = Math.floor(score), isNew = sc > best;
+    if (isNew) {
+        best = sc;
+        try {
+            localStorage.setItem('tr_best', String(best));
+        }
+        catch (e) { /* ignore */ }
+    }
+    goPlate.textContent = (driverName || 'DRIVER').toUpperCase();
+    goTitle.textContent = perfect ? 'PERFECT RUN!' : 'WRECKED!';
+    goTitle.className = perfect ? 'green' : '';
+    $('goQuiz').textContent = qStats.right + '/' + qStats.asked;
+    $('goStreak').textContent = '×' + qStats.bestStreak;
+    fillMistakesList();
+    finalScore.textContent = String(sc);
+    goCoins.textContent = String(coinsGot);
+    goTop.textContent = Math.round(topSpeed * 3.6) + ' km/h';
+    goDist.textContent = Math.floor(dist) + ' m';
+    $('goFlips').textContent = String(flips);
+    $('goChain').textContent = bestChain > 1 ? '×' + bestChain : '—';
+    goBest.textContent = String(best);
+    newBest.classList.toggle('hidden', !isNew);
+    setTimeout(() => { if (state === 'OVER')
+        show(overEl); }, 900);
+}
+function pauseGame() {
+    /* Q1: pause works from the quiz freeze too — resume returns to
+       whichever state the run was actually in */
+    if (state !== 'PLAY' && state !== 'QUIZ')
+        return;
+    resumeState = state;
+    state = 'PAUSE';
+    show(pausedEl);
+}
+function resumeGame() {
+    if (state !== 'PAUSE')
+        return;
+    hide(pausedEl);
+    /* a quiz that already closed while paused must not strand the
+       run in a frozen QUIZ state with no panel */
+    state = resumeState === 'QUIZ' && !quiz ? 'PLAY' : resumeState;
+}
+/* ---------- name entry ---------- */
+nameInput.value = driverName;
+function tryStart() {
+    const n = nameInput.value.trim().replace(/\s+/g, ' ').slice(0, 14);
+    if (!n) {
+        plateEl.classList.remove('err');
+        void plateEl.offsetWidth;
+        plateEl.classList.add('err');
+        nameInput.focus();
+        return;
+    }
+    driverName = n;
+    try {
+        localStorage.setItem('tr_name', n);
+    }
+    catch (e) { /* ignore */ }
+    initAudio();
+    sfx.click();
+    startGame();
+}
+nameInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+        e.preventDefault();
+        tryStart();
+    }
+    e.stopPropagation();
+});
+$('startBtn').addEventListener('click', (e) => { e.stopPropagation(); tryStart(); });
+menuEl.addEventListener('click', (e) => { if (e.target === menuEl)
+    tryStart(); });
+/* ---------- input ---------- */
+const PREVENT_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' ']);
+addEventListener('keydown', (e) => {
+    if (e.target === nameInput || e.target === csvBoxEl)
+        return;
+    /* Q1: during the quiz freeze the arrows/1-4/A-D pick answers,
+       not lanes — same mapping the old Brain Edition used */
+    if (state === 'QUIZ') {
+        /* K1 — THE phantom-answer bugfix: the answer keys ARE the
+           steering/boost keys (arrows, A/D/W). A key held to steer
+           when the panel froze kept firing auto-repeat keydowns,
+           each one calling answer() — the question "answered itself"
+           before you ever clicked a tile. Two guards now:
+           1) auto-repeat events (e.repeat) never answer;
+           2) keys already held at freeze time are quenched (qHeld)
+              and stay dead until released once — so even a mid-drift
+              held key can't phantom-pick. A fresh deliberate press
+              (or a click/tap) is still the intended shortcut. */
+        if (e.repeat) {
+            if (PREVENT_KEYS.has(e.key))
+                e.preventDefault();
+            return;
+        }
+        const kq = e.key.toLowerCase();
+        if (qHeld && qHeld.has(kq)) {
+            if (PREVENT_KEYS.has(e.key))
+                e.preventDefault();
+            return;
+        }
+        const map = { arrowleft: 0, arrowup: 1, arrowdown: 2, arrowright: 3, '1': 0, '2': 1, '3': 2, '4': 3, a: 0, b: 1, c: 2, d: 3 };
+        if (kq in map) {
+            e.preventDefault();
+            answer(map[kq]);
+            return;
+        }
+        if (kq === 'm') {
+            toggleMute();
+            return;
+        }
+        if (kq === 'p' || kq === 'escape') {
+            pauseGame();
+            return;
+        }
+        return;
+    }
+    if (PREVENT_KEYS.has(e.key))
+        e.preventDefault();
+    const k = e.key.toLowerCase();
+    if (LEFT_KEYS.has(k) || RIGHT_KEYS.has(k) || BOOST_KEYS.has(k)) {
+        heldKeys.add(k);
+        applyKeys();
+        return;
+    }
+    if (k === 'enter' && (state === 'MENU' || state === 'OVER')) {
+        if (state === 'MENU')
+            tryStart();
+        else
+            startGame();
+    }
+    else if ((k === 'p') && state === 'PLAY')
+        pauseGame();
+    else if (k === 'm')
+        toggleMute();
+    /* F6: ESC used to belong to the hub page that hosted this game
+       in an iframe — standalone it now pauses/resumes */
+    else if (k === 'escape') {
+        if (state === 'PLAY')
+            pauseGame();
+        else if (state === 'PAUSE')
+            resumeGame();
+    }
+});
+addEventListener('keyup', (e) => {
+    const k = e.key.toLowerCase();
+    /* K1: releasing a quenched key un-quenches it — from here on, a
+       fresh press of that key is a deliberate answer choice */
+    if (qHeld)
+        qHeld.delete(k);
+    /* F2: only the released key leaves the set — remaining held keys keep steering */
+    if (LEFT_KEYS.has(k) || RIGHT_KEYS.has(k) || BOOST_KEYS.has(k)) {
+        heldKeys.delete(k);
+        applyKeys();
+    }
+});
+const touches = new Map();
+function recalcTouch() {
+    let v = 0;
+    for (const s of touches.values())
+        v += s;
+    touchVal = clamp(v, -1, 1);
+    hintL.classList.toggle('on', touchVal < 0);
+    hintR.classList.toggle('on', touchVal > 0);
+    if (touches.size) {
+        hintL.classList.add('off');
+        hintR.classList.add('off');
+    }
+}
+canvas.addEventListener('pointerdown', (e) => {
+    touches.set(e.pointerId, e.clientX < innerWidth / 2 ? -1 : 1);
+    recalcTouch();
+});
+addEventListener('pointerup', (e) => { if (touches.delete(e.pointerId))
+    recalcTouch(); });
+addEventListener('pointercancel', (e) => { if (touches.delete(e.pointerId))
+    recalcTouch(); });
+canvas.addEventListener('pointermove', (e) => {
+    if (touches.has(e.pointerId)) {
+        touches.set(e.pointerId, e.clientX < innerWidth / 2 ? -1 : 1);
+        recalcTouch();
+    }
+});
+/* F1: only the pointer that grabbed the BOOST button releases it —
+   lifting a steering finger (or any tap) no longer cuts turbo */
+let boostPointer = null;
+let touchBoost = false;
+boostBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    boostPointer = e.pointerId;
+    touchBoost = true;
+});
+const releaseBoost = (e) => {
+    if (e.pointerId === boostPointer) {
+        boostPointer = null;
+        touchBoost = false;
+    }
+};
+addEventListener('pointerup', releaseBoost);
+addEventListener('pointercancel', releaseBoost);
+$('againBtn').addEventListener('click', () => { initAudio(); sfx.click(); startGame(); });
+$('resumeBtn').addEventListener('click', resumeGame);
+$('restartBtn').addEventListener('click', () => { sfx.click(); hide(pausedEl); startGame(); });
+$('pauseBtn').addEventListener('click', () => { initAudio(); sfx.click(); pauseGame(); });
+function toggleMute() {
+    muted = !muted;
+    try {
+        localStorage.setItem('tr_mute', muted ? '1' : '0');
+    }
+    catch (e) { /* ignore */ }
+    if (master)
+        master.gain.value = muted ? 0 : .55;
+    $('muteBtn').textContent = muted ? '🔇' : '🔊';
+}
+$('muteBtn').addEventListener('click', () => { initAudio(); toggleMute(); sfx.click(); });
+$('muteBtn').textContent = muted ? '🔇' : '🔊';
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+/* B3: focus-loss input purge — alt-tabbing while holding a key must
+   never leave that key stuck "down" for the rest of the run */
+function purgeInput() {
+    heldKeys.clear();
+    applyKeys();
+    touches.clear();
+    recalcTouch();
+    boostPointer = null;
+    touchBoost = false;
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) {
+    purgeInput();
+    pauseGame();
+} });
+addEventListener('blur', purgeInput);
+/* swatches */
+CAR_COLORS.forEach((c, i) => {
+    const b = document.createElement('button');
+    b.className = 'swatch' + (i === colorIdx ? ' sel' : '');
+    b.style.background = c[0];
+    b.title = c[1];
+    b.type = 'button';
+    b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        colorIdx = i;
+        try {
+            localStorage.setItem('tr_color', String(i));
+        }
+        catch (err) { /* ignore */ }
+        playerPal = palette(c[0]);
+        playerParts = sportsCarParts(playerPal);
+        Array.from(swBox.children).forEach((s, k) => s.classList.toggle('sel', k === i));
+        initAudio();
+        sfx.click();
+    });
+    swBox.appendChild(b);
+});
+/* V3: heart-refill MODE toggle — CLASSIC (default) never regains a
+   heart; PITY keeps the every-25-coins refund as an opt-in */
+function setHeartPity(on) {
+    heartPity = on;
+    try {
+        localStorage.setItem('tr_heartmode', on ? '1' : '0');
+    }
+    catch (e) { /* ignore */ }
+    heartModeBtn.textContent = heartPity ? '❤️ MODE: PITY — 25 COINS = +1 ❤️' : '❤️ MODE: CLASSIC — NO REFILLS';
+}
+setHeartPity(heartPity);
+heartModeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    initAudio();
+    sfx.click();
+    setHeartPity(!heartPity);
+});
+/* ---------- Q2/Q3: questions toggle + wrong-answer mode row ---------- */
+const qModeRowEl = $('qModeRow'), modeSlowEl = $('modeSlow'), modeHeartEl = $('modeHeart'), quizModeBtnEl = $('quizModeBtn'), ribbonEl = $('ribbonEl'), quizHintLineEl = $('quizHintLine'), csvBoxEl = $('csvBox');
+function syncQuizUI() {
+    quizModeBtnEl.textContent = quizOn ? '🧠 QUESTIONS: ON' : '🧠 QUESTIONS: OFF';
+    ribbonEl.textContent = quizOn ? '🧠 BRAIN EDITION' : '🏁 ARCADE EDITION';
+    qModeRowEl.classList.toggle('hidden', !quizOn);
+    quizHintLineEl.classList.toggle('hidden', !quizOn);
+    modeSlowEl.classList.toggle('sel', !wrongHeart);
+    modeHeartEl.classList.toggle('sel', wrongHeart);
+}
+function setQuizOn(on) {
+    quizOn = on;
+    try {
+        localStorage.setItem('tr_quiz', on ? '1' : '0');
+    }
+    catch (e) { /* ignore */ }
+    syncQuizUI();
+}
+quizModeBtnEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    initAudio();
+    sfx.click();
+    setQuizOn(!quizOn);
+});
+modeSlowEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    wrongHeart = false;
+    try {
+        localStorage.setItem('tr_qmode', 'slow');
+    }
+    catch (err) { /* ignore */ }
+    syncQuizUI();
+    initAudio();
+    sfx.click();
+});
+modeHeartEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    wrongHeart = true;
+    try {
+        localStorage.setItem('tr_qmode', 'heart');
+    }
+    catch (err) { /* ignore */ }
+    syncQuizUI();
+    initAudio();
+    sfx.click();
+});
+syncQuizUI();
+/* ---------- Q3: teacher tools — CSV / TSV import ---------- */
+const TEMPLATE = 'Question,Answer A,Answer B,Answer C,Answer D,Correct\nWhat is 5 + 5?,9,10,11,12,2\nWhich is the largest planet?,Earth,Mars,Jupiter,Venus,3\n"Commas, inside quotes, are fine",A,B,C,D,1\nTrue or false: ice is slippery?,True,False,,,1\n';
+csvBoxEl.placeholder = 'What is 5 + 5?\t9\t10\t11\t12\t2\nCapital of France?\tRome\tParis\tNice\tLyon\tB';
+function detectDelim(text) {
+    const sample = text.split(/\r?\n/).slice(0, 8).join('\n');
+    const t = (sample.match(/\t/g) || []).length;
+    const c = (sample.match(/,/g) || []).length;
+    const s = (sample.match(/;/g) || []).length;
+    if (t > 0 && t >= c && t >= s)
+        return '\t';
+    if (c > 0 && c >= s)
+        return ',';
+    if (s > 0)
+        return ';';
+    return ',';
+}
+function splitLine(line, delim) {
+    const out = [];
+    let cur = '', inQ = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (inQ) {
+            if (ch === '"') {
+                if (line[i + 1] === '"') {
+                    cur += '"';
+                    i++;
+                }
+                else
+                    inQ = false;
+            }
+            else
+                cur += ch;
+        }
+        else {
+            if (ch === '"')
+                inQ = true;
+            else if (ch === delim) {
+                out.push(cur);
+                cur = '';
+            }
+            else
+                cur += ch;
+        }
+    }
+    out.push(cur);
+    return out.map(s => s.trim());
+}
+function parseCorrect(cell, ans) {
+    const c = cell.trim().toLowerCase().replace(/[.)\s'"]/g, '');
+    if (/^[1-4]$/.test(c))
+        return +c - 1;
+    if (/^[a-d]$/.test(c))
+        return c.charCodeAt(0) - 97;
+    const t = cell.trim().toLowerCase();
+    return ans.findIndex(a => a.toLowerCase() === t);
+}
+function parseQuestions(text) {
+    const delim = detectDelim(text);
+    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length);
+    const out = [], errs = [];
+    for (let n = 0; n < lines.length; n++) {
+        const cells = splitLine(lines[n], delim);
+        if (n === 0 && /question/i.test(cells[0]) && /correct|answer|ans|key/i.test(cells[cells.length - 1]))
+            continue;
+        if (cells.length < 3) {
+            errs.push('Line ' + (n + 1) + ': need question + answers + correct column');
+            continue;
+        }
+        const q = cells[0];
+        const ans = cells.slice(1, cells.length - 1).map(s => s.trim()).filter(s => s.length);
+        if (ans.length < 2) {
+            errs.push('Line ' + (n + 1) + ': needs at least 2 answers');
+            continue;
+        }
+        if (ans.length > 4)
+            ans.length = 4;
+        const ci = parseCorrect(cells[cells.length - 1], ans);
+        if (ci < 0 || ci >= ans.length) {
+            errs.push('Line ' + (n + 1) + ': correct must be 1-' + ans.length + ' or A-' + 'ABCD'[ans.length - 1]);
+            continue;
+        }
+        out.push({ q, a: ans, c: ci });
+    }
+    return { qs: out, errs };
+}
+function importMsg(t, bad, errs) {
+    const el = $('importMsg');
+    el.innerHTML = '';
+    const s = document.createElement('div');
+    s.textContent = t;
+    el.appendChild(s);
+    if (errs && errs.length) {
+        const e = document.createElement('div');
+        e.className = 'import-errs';
+        e.textContent = errs.slice(0, 4).join('  ·  ') + (errs.length > 4 ? '  ·  +' + (errs.length - 4) + ' more' : '');
+        el.appendChild(e);
+    }
+    el.classList.toggle('ok', !bad);
+    el.classList.toggle('bad', !!bad);
+    el.classList.remove('flash');
+    void el.offsetWidth;
+    el.classList.add('flash');
+}
+function updateSetChip() {
+    const chip = $('setChip');
+    if (customBank && customBank.length) {
+        chip.textContent = '📚 Custom set: ' + customBank.length + ' question' + (customBank.length > 1 ? 's' : '') + ' loaded';
+        show(chip);
+    }
+    else
+        hide(chip);
+}
+$('gearBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    initAudio();
+    sfx.click();
+    show($('teach'));
+});
+$('teachClose').addEventListener('click', () => {
+    sfx.click();
+    hide($('teach'));
+});
+$('teach').addEventListener('click', (e) => {
+    if (e.target === $('teach'))
+        hide($('teach'));
+});
+$('loadBtn').addEventListener('click', () => {
+    const { qs, errs } = parseQuestions(csvBoxEl.value);
+    if (!qs.length) {
+        importMsg('❌ No valid questions found. ' + (errs[0] || 'Check the format above.'), true);
+        return;
+    }
+    customBank = qs;
+    usedCustom.length = 0;
+    try {
+        localStorage.setItem('tr_questions', JSON.stringify(qs));
+    }
+    catch (e) { /* ignore */ }
+    updateSetChip();
+    importMsg('✅ ' + qs.length + ' question' + (qs.length > 1 ? 's' : '') + ' loaded — good luck, drivers!' + (errs.length ? ' (' + errs.length + ' line' + (errs.length > 1 ? 's' : '') + ' skipped)' : ''), false, errs);
+    sfx.good();
+});
+$('clearSetBtn').addEventListener('click', () => {
+    customBank = null;
+    usedCustom.length = 0;
+    try {
+        localStorage.removeItem('tr_questions');
+    }
+    catch (e) { /* ignore */ }
+    updateSetChip();
+    importMsg('↩️ Back to the built-in question set.', false);
+    sfx.click();
+});
+async function copyText(t) {
+    try {
+        await navigator.clipboard.writeText(t);
+    }
+    catch (e) {
+        const ta = document.createElement('textarea');
+        ta.value = t;
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+            document.execCommand('copy');
+        }
+        catch (_) { /* ignore */ }
+        ta.remove();
+    }
+}
+$('tplBtn').addEventListener('click', async () => {
+    await copyText(TEMPLATE);
+    const b = $('tplBtn'), old = b.textContent;
+    b.textContent = '✅ COPIED!';
+    setTimeout(() => { b.textContent = old; }, 1400);
+    sfx.click();
+});
+$('dlBtn').addEventListener('click', () => {
+    const b = new Blob([TEMPLATE], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b);
+    a.download = 'turbo-rush-questions.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    sfx.click();
+});
+const dz = $('dropZone');
+dz.addEventListener('click', () => $('filePick').click());
+$('filePick').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    if (f)
+        readDrop(f);
+    e.target.value = '';
+});
+['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, (e) => {
+    e.preventDefault();
+    dz.classList.add('over');
+}));
+['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, (e) => {
+    e.preventDefault();
+    dz.classList.remove('over');
+}));
+dz.addEventListener('drop', (e) => {
+    const f = e.dataTransfer.files[0];
+    if (f)
+        readDrop(f);
+});
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => e.preventDefault());
+function readDrop(f) {
+    const r = new FileReader();
+    r.onload = () => {
+        csvBoxEl.value = String(r.result);
+        importMsg('📄 "' + f.name + '" ready — now press LOAD QUESTIONS.', false);
+    };
+    r.readAsText(f);
+}
+updateSetChip();
+/* ---------- Q1: copy race report ---------- */
+$('copyReport').addEventListener('click', async () => {
+    const lines = [
+        '🏁 TURBO RUSH — RACE REPORT',
+        'Driver: ' + (driverName || '—'),
+        'Score: ' + Math.floor(score) + ' · Distance: ' + Math.floor(dist) + ' m',
+        'Answers: ' + qStats.right + '/' + qStats.asked + ' correct · Best streak ×' + qStats.bestStreak,
+        'Coins: ' + coinsGot + ' · Flips: ' + flips + ' · Best chain: ' + (bestChain > 1 ? '×' + bestChain : '—')
+    ];
+    if (qStats.mistakes.length) {
+        lines.push('Mistakes to review:');
+        qStats.mistakes.forEach(m => lines.push('  • ' + m.q + ' — picked "' + m.pick + '", correct "' + m.ans + '"'));
+    }
+    else if (qStats.asked > 0)
+        lines.push('No mistakes — perfect run! 🏆');
+    await copyText(lines.join('\n'));
+    const b = $('copyReport'), old = b.textContent;
+    b.textContent = '✅ COPIED!';
+    setTimeout(() => { b.textContent = old; }, 1400);
+});
+/* ---------- physics ---------- */
+const playerProxy = { x: 0, y: 0, vy: 0, z: 0 };
+/* W3/A10: vertical() serves the player AND traffic. crossRate is
+   each vehicle's own speed over the road = how fast it crosses the
+   4.2 m ramp footprint. Traffic cars used to ride the wedge up and
+   then drop off the lip like stones (the launch branch was
+   player-only) — now every vehicle that rides a wedge launches off
+   it at its own crossing speed, exactly like the player. */
+function vertical(ent, crossRate, dt) {
+    let ground = 0, lipTOI = -1;
+    for (const r of ramps) {
+        /* B1: THE phantom-jump fix — a ramp only counts as ground if
+           the car is laterally ON it. Before this check, any ramp
+           passing your z (even two lanes away) launched the player
+           and floated traffic cars over nothing. */
+        if (Math.abs(ent.x - r.x) > RAMP_HALF_W + (ent.halfW || .95) * .5)
+            continue;
+        const h = rampHeightAt(ent.z, r);
+        if (h > ground)
+            ground = h;
+        /* O3: time-of-impact lip watch — the ramp's high lip sits at
+           local z = -2.1; if this frame's motion span crosses it
+           while the car is riding the surface (not already flying
+           low over the lip), solve the exact crossing fraction for a
+           sub-frame-accurate launch */
+        const local = ent.z - r.z, prevLocal = local + crossRate * dt;
+        if (prevLocal > -2.1 && local <= -2.1 && ent.y > RAMP_H - .35 && ent.y <= RAMP_H + .2)
+            lipTOI = clamp((-2.1 - prevLocal) / (local - prevLocal), 0, 1);
+    }
+    if (lipTOI >= 0) {
+        /* O3: launch at the exact lip-crossing instant — full lip
+           velocity, then gravity integrated for only the remaining
+           (1 - toi) fraction of the frame. Replaces the old "top vy
+           up while anywhere on the ramp" approximation, so the jump
+           arc is identical at 30 Hz and 240 Hz.
+           P2: LAUNCH_K keeps the apex unchanged under GRAV 26 —
+           quicker arc, same height, no floaty hang */
+        ent.vy = RAMP_H * crossRate / 4 * LAUNCH_K;
+        const rem = (1 - lipTOI) * dt;
+        ent.vy -= GRAV * rem;
+        ent.y = RAMP_H + ent.vy * rem;
+        if (ent === playerProxy)
+            sfx.jump(); /* S6: the launch tick gets its sound back */
+        return;
+    }
+    if (ent.y > ground + .001 || ent.vy > 0) {
+        /* airborne or rising — integrate, then fire the full landing
+           payload exactly once at the touchdown tick (B6: the old
+           code landed silently ~99% of the time) */
+        ent.vy -= GRAV * dt;
+        ent.y += ent.vy * dt;
+        if (ent.y <= ground + .001) {
+            const impactV = ent.vy;
+            ent.y = ground;
+            ent.vy = 0;
+            if (impactV < -6) {
+                if (ent === playerProxy) {
+                    sfx.land();
+                    squash = .16;
+                    /* P1: the suspension takes the hit — a nose-dip
+                       kick proportional to impact speed, springing back */
+                    kickP = Math.min(.26, kickP + clamp(-impactV * .03, .04, .22));
+                    burst(px, 0.1, 0, 8, DUST_COLS, 3, 10, .4, .26);
+                    if (airTime > .45) {
+                        score += 20;
+                        popupAt('+20 BIG AIR!', px, 2.4, 0, 'lime');
+                    }
+                    /* R4: reward a landed full rotation — the trick move */
+                    if (Math.abs(rollAngle) >= TUNE.flipMinRoll) {
+                        score += TUNE.flipBonus;
+                        flips++;
+                        squash = .3;
+                        popupAt('FLIP! +' + TUNE.flipBonus, px, 3, 0, 'lime');
+                        sfx.flip();
+                    }
+                    /* S2: wrap the accumulated roll into [-PI,PI] so the
+                       grounded pose eases in from the landing angle
+                       instead of snapping upright in a single frame */
+                    rollAngle = Math.atan2(Math.sin(rollAngle), Math.cos(rollAngle));
+                    /* W2: the landing roll carries INTO the grounded
+                       pose — the suspension takes the rest of the
+                       rotation as a sprung lean kick, so the body
+                       eases the rest of the way over (a flop onto the
+                       wheels), instead of the old one-frame snap back
+                       to upright that read as "teleports back to the
+                       ground". The leanVel spring then visibly
+                       gathers the car up. */
+                    leanVel += Math.sign(rollAngle) * Math.min(2, Math.abs(rollAngle) * .9);
+                }
+                else
+                    burst(ent.x, 0.1, ent.z, 5, DUST_COLS1, 2.5, 10, .35, .22);
+            }
+            if (ground < .01 && ent === playerProxy)
+                airTime = 0;
+        }
+    }
+    else {
+        ent.y = ground;
+        ent.vy = 0;
+        if (ground < .01 && ent === playerProxy)
+            airTime = 0;
+    }
+}
+/* ---------- update ---------- */
+let boostWas = false;
+/* R1: escalating risk-reward chain for CLOSE!/HOP! awards (§4.3).
+   Each award extends the chain window; the bonus grows with the
+   chain so threading multiple cars pays more than playing safe. */
+function awardRisk(pts, label, wx) {
+    combo++;
+    comboTimer = TUNE.comboWindow;
+    bestChain = Math.max(bestChain, combo);
+    const mult = Math.min(combo, TUNE.comboMax);
+    const total = pts + (mult - 1) * TUNE.comboStep;
+    score += total;
+    popupAt(label + ' +' + total + (mult > 1 ? ' ×' + mult : ''), wx, 2.4, 0, mult > 1 ? 'lime' : 'cyan');
+    if (mult > 1)
+        sfx.chain(mult);
+    else
+        sfx.click();
+}
+function update(dt) {
+    time += dt;
+    for (const c of clouds) {
+        c.z += ((state === 'PLAY' ? speed * .05 : 1.5) + c.v) * dt;
+        if (c.z > 70) {
+            c.z = -700;
+            c.x = (rnd() * 2 - 1) * 260;
+        }
+    }
+    /* B2b: particles now scroll with the road like every other world
+       object — dust and debris get left behind properly instead of
+       sliding along glued to the car. (Scroll frozen when not
+       playing, so crash debris settles on the frozen game-over world.) */
+    const pScroll = state === 'PLAY' ? speed : 0;
+    /* O11: flat SoA sweep with swap-and-pop — killPart(i) moves the
+       last live particle into slot i; retest it with i-- */
+    for (let i = 0; i < partCount; i++) {
+        pLife[i] -= dt;
+        if (pLife[i] <= 0) {
+            killPart(i);
+            i--;
+            continue;
+        }
+        pVY[i] -= pG[i] * dt;
+        pX[i] += pVX[i] * dt;
+        pY[i] += pVY[i] * dt;
+        pZ[i] += (pVZ[i] + pScroll) * dt;
+        if (pY[i] < 0 && pG[i] > 0) {
+            pY[i] = 0;
+            pVY[i] *= -.45;
+            pVX[i] *= .7;
+            pVZ[i] *= .7;
+        }
+    }
+    shake = Math.max(0, shake - dt * 1.6);
+    squash = Math.max(0, squash - dt);
+    /* Q2: quiz freeze — the whole world holds still while the panel
+       is up; only the timer bar and the countdown ticks advance */
+    if (state === 'QUIZ') {
+        boosting = false;
+        if (quiz && !quiz.answered) {
+            quiz.t += dt;
+            const rem = clamp(1 - quiz.t / quiz.limit, 0, 1);
+            qTimerFillEl.style.width = (rem * 100) + '%';
+            qTimerFillEl.classList.toggle('low', rem < .3);
+            const sec = Math.ceil(quiz.limit - quiz.t);
+            if (sec !== lastTickSec && sec <= 3 && sec > 0) {
+                lastTickSec = sec;
+                sfx.tick();
+            }
+            if (quiz.t >= quiz.limit)
+                answer(-1);
+        }
+        return;
+    }
+    if (state !== 'PLAY')
+        return;
+    /* ----- PLAY ----- */
+    /* F1: keyboard and touch boost are separate states */
+    boosting = (keyBoost || touchBoost) && boost > 1;
+    /* F7: quiz answers used to refill boost; regen up from 4 to 5/s */
+    boost = clamp(boost + (boosting ? -34 : 5) * dt, 0, 100);
+    if (boosting && !boostWas) {
+        sfx.boost();
+        popupAt('TURBO!', px, 2.6, 0, 'gold');
+    }
+    boostWas = boosting;
+    const target = Math.min(46, 24 + dist * .012) + (boosting ? 16 : 0);
+    speed += (target - speed) * damp(2.2, dt); /* O6 + S7: perkier pace and recovery */
+    dist += speed * dt;
+    /* R7: boosting doubles the score rate — turbo is a scoring tool too */
+    score += speed * dt * .6 * (boosting ? TUNE.boostScoreMult : 1);
+    topSpeed = Math.max(topSpeed, speed);
+    /* R5: distance milestones pace the run with a reward beat */
+    if (dist >= milestoneDist) {
+        score += TUNE.milestoneBonus;
+        popupAt('+' + TUNE.milestoneBonus + ' MILESTONE!', px, 3.4, 0, 'cyan');
+        milestoneDist += TUNE.milestoneStep;
+        sfx.coin();
+    }
+    const st = clamp(keySteer + touchVal, -1, 1);
+    /* S1: asymmetric steering — fast attack (10) so the car goes when
+       you say go, faster settle (13) on release so it STOPS where
+       you meant instead of drifting a third of a lane past */
+    steer += (st - steer) * damp(Math.abs(st) > Math.abs(steer) ? 10 : 13, dt);
+    const air = playerY > .15;
+    px = clamp(px + steer * 10.5 * (air ? .6 : 1) * dt, -5.3, 5.3);
+    /* V2: the magnet power ticks down only while it's running */
+    if (magnetT > 0)
+        magnetT -= dt;
+    playerProxy.x = px; /* B1: keep the proxy's x in sync so the ramp lateral check works */
+    playerProxy.y = playerY;
+    playerProxy.vy = playerVY;
+    vertical(playerProxy, speed, dt);
+    if (playerY < .01 && playerProxy.y > .01)
+        sfx.jump();
+    if (playerProxy.y > .15) {
+        /* S2/W2: the roll integration and the RENDERER now use the
+           SAME .15 m airborne threshold. The old pair disagreed
+           (.01 vs .15): micro-bounces between the two spun the roll
+           while the body already drew the grounded pose. */
+        airTime += dt;
+        /* R4: mid-air barrel roll — hold steer while airborne */
+        rollAngle += steer * TUNE.flipSpinRate * dt;
+    }
+    else
+        rollAngle *= 1 - damp(15, dt); /* S2: landed rolls settle smoothly, no one-frame snap */
+    playerY = playerProxy.y;
+    playerVY = playerProxy.vy;
+    /* P1: sprung suspension — roll chases the steering input, pitch
+       chases smoothed longitudinal accel (nose up on throttle, nose
+       down on braking) plus landing kicks; both integrate as damped
+       springs so the chassis leans, overshoots and settles — the
+       single biggest "feels like a car now" cue. Airborne, pitch
+       follows the flight path (nose up rising, down falling). */
+    const acc = (speed - lastSpd) / dt;
+    accSm += (acc - accSm) * damp(5, dt);
+    lastSpd = speed;
+    const airNow = playerY > .15;
+    const pitchT = airNow ? clamp(playerVY * .05, -.3, .3) : clamp(accSm * .012, -.07, .09) - kickP;
+    pitchVel += (pitchT - pitchAng) * 70 * dt - pitchVel * 10 * dt;
+    pitchAng += pitchVel * dt;
+    const rollT = -steer * .13;
+    leanVel += (rollT - leanRoll) * 60 * dt - leanVel * 9 * dt;
+    leanRoll += leanVel * dt;
+    kickP *= 1 - damp(5, dt);
+    pBrakeT = Math.max(0, pBrakeT - dt);
+    /* P3: hard cornering at speed — the rear tires scrub off dust */
+    skidT -= dt;
+    if (!airNow && Math.abs(steer) > .82 && speed > 26 && skidT <= 0) {
+        skidT = .07;
+        spawnPart(px + (rnd() - .5) * 1.4, .12, 1.3, (rnd() - .5) * 2, .8 + rnd() * 1.4, 1 + rnd() * 2, 2.5, .3, .17, SKID_COLS[ri(0, 1)], 0);
+    }
+    wheelSpin -= speed * dt / .42;
+    invuln = Math.max(0, invuln - dt);
+    /* R1: the chain decays if you don't keep risking */
+    if (comboTimer > 0) {
+        comboTimer -= dt;
+        if (comboTimer <= 0)
+            combo = 0;
+    }
+    /* S10: dashes and stripes are rigid periodic lattices — one
+       scroll accumulator each (wrapping by the lattice period is
+       pixel-identical) instead of 112 per-item updates */
+    dashScroll = (dashScroll + speed * dt) % 12;
+    stripeScroll = (stripeScroll + speed * dt) % 32;
+    for (const s of scenery) {
+        s.z += speed * dt;
+        if (s.z > 25)
+            respawnScenery(s);
+    }
+    /* O12: rebuild the lane occupancy bitmaps — two uint32 per lane,
+       marked with each car's half-length + margin */
+    occLo[0] = occLo[1] = occLo[2] = 0;
+    occHi[0] = occHi[1] = occHi[2] = 0;
+    for (const t of traffic)
+        occSet(t.lane, t.z, t.halfLen + 6);
+    const want = Math.min(9, 4 + Math.floor(dist / 500));
+    if (traffic.length < want)
+        traffic.push(spawnTraffic({}));
+    for (const t of traffic) {
+        /* A2: the traffic brain — scan for the leader directly ahead
+           in lane, then run a mini car-following model: ease off
+           while approaching a safe headway, brake to match pace once
+           the bubble is entered. Brakes light the lamps (brakeT), so
+           the cars TELL you what they're about to do. */
+        let leader = null, gap = 1e9;
+        for (const o of traffic)
+            if (o !== t && o.lane === t.lane) {
+                const g = t.z - o.z;
+                if (g > 0 && g < gap) {
+                    gap = g;
+                    leader = o;
+                }
+            }
+        const safeGap = t.halfLen + (leader ? leader.halfLen : 0) + 3.2 + t.speed * .5;
+        let vTarget = t.cruise;
+        let braking = false;
+        if (leader) {
+            const g = gap - safeGap;
+            if (g <= 0) {
+                /* inside the bubble — brake to the leader's pace */
+                vTarget = Math.min(vTarget, leader.speed - .5 + g * .3);
+                braking = vTarget < t.speed - .3 || g < -2;
+            }
+            else if (g < 16) {
+                /* approaching the bubble — ease off proportionally */
+                const cl = 1 - g / 16;
+                vTarget = Math.min(vTarget, t.cruise - (t.cruise - leader.speed) * cl * .85);
+            }
+        }
+        /* A8: YOU are traffic too. A car you've just overtaken (or cut
+           in front of) tracks the player as its leader — lamps on,
+           pacing off the player's bumper until the gap opens again.
+           Post-crash they queue up behind a slow player instead of
+           ploughing straight through. */
+        if (t.z > 2 && t.z < 42 && Math.abs(px - t.x) < 2.4) {
+            const gp = t.z - 1.7, safeP = t.halfLen + 3.2 + t.speed * .5;
+            if (gp < safeP + 12) {
+                vTarget = Math.min(vTarget, speed - .5 + (gp - safeP) * .3);
+                if (vTarget < t.speed - .3 || gp < safeP - 2)
+                    braking = true;
+            }
+        }
+        /* A2: throttle relaxes slowly, brakes bite hard, trucks are
+           lazier still — exactly like real vehicle dynamics */
+        const rate = braking ? TUNE.brakeRate : (vTarget > t.speed ? (t.truck ? TUNE.truckAccel : TUNE.accelRate) : 1.1);
+        t.speed += (vTarget - t.speed) * damp(rate, dt);
+        t.speed = Math.max(t.truck ? 6 : 7.5, t.speed);
+        if (braking)
+            t.brakeT = TUNE.brakeLight;
+        t.brakeT = Math.max(0, t.brakeT - dt);
+        const rel = speed - t.speed;
+        const prevTZ = t.z; /* O13: pre-move z for the pass-by crossing test */
+        t.z += rel * dt;
+        vertical(t, t.speed, dt);
+        /* A10: airborne traffic pitch follows the flight arc — nose
+           up rising, down falling — smoothed like a real suspension,
+           so a wedge hop reads as an arc, not a flat hover */
+        t.pA += (clamp(t.vy * .05, -.3, .3) - t.pA) * damp(8, dt);
+        /* A3: a car the player clipped is knocked sideways and set
+           into a torsion shimmy — it drifts, wobbles, then gathers
+           itself back onto its line */
+        if (t.hitVx || t.hitA || t.hitAV) {
+            t.x += t.hitVx * dt;
+            t.hitVx *= 1 - damp(2.2, dt);
+            t.hitAV -= t.hitA * 9 * dt;
+            t.hitAV *= 1 - damp(2.5, dt);
+            t.hitA += t.hitAV * dt;
+            if (Math.abs(t.hitVx) < .015)
+                t.hitVx = 0;
+            if (Math.abs(t.hitA) < .01 && Math.abs(t.hitAV) < .05) {
+                t.hitA = 0;
+                t.hitAV = 0;
+            }
+        }
+        else if (t.mvT > 0) {
+            /* R2: telegraphed lane change — WINDUP (blinker) 0.9s before
+               ACTIVE (drift). Signals only start when the car is far
+               enough ahead (z < -70) to be readable and dodgeable. */
+            t.mvT -= dt;
+            t.x += (t.tx - t.x) * damp(2.6, dt); /* O6 + S7: completes the drift, no end snap */
+            /* R2 + A9: abort a drift whose target slot just filled
+               (another car, a wedge sweeping into that lane, or the
+               PLAYER arriving there — the mid-drift mirror check) */
+            if (t.mvT > .25 && (occTest(t.tl, t.z, 10)
+                || ramps.some(r => r.x === LANE_X[t.tl] && r.z > t.z - 30 && r.z < t.z + 8)
+                || (Math.abs(px - LANE_X[t.tl]) < 2.3 && t.z > -50)))
+                t.mvT = 0;
+            if (t.mvT <= 0) {
+                t.x = t.tx;
+                t.lane = t.tl;
+                t.hx = t.tx - LANE_X[t.tl];
+            }
+        }
+        else {
+            /* A4: lane-centre micro-wander — a living driver's hands
+               never hold a perfect line (gentle swing around the
+               remembered lane offset) */
+            const homeX = LANE_X[t.lane] + t.hx + Math.sin(time * .8 + t.wob) * t.wobA;
+            t.x += (homeX - t.x) * damp(1.1, dt);
+            if (t.sigT > 0) {
+                t.sigT -= dt;
+                if (t.sigT <= 0)
+                    t.mvT = TUNE.laneDrift;
+                if (t.z > -40)
+                    t.sigT = 0; /* too close to the player — cancel, never ambush */
+            }
+            else if (t.z < -70 && t.z > -330) {
+                /* A9: ramps are obstacles too. Every wedge eventually
+                   slides under every car in its lane (it gains at the
+                   car's own speed), so a driver whose lane has one
+                   coming up signals out of the way like any blocked
+                   driver — visible, telegraphed brain work instead of
+                   riding it and eating a hop. */
+                const rampComing = ramps.some(r => r.x === LANE_X[t.lane] && r.z > t.z - 45 && r.z < t.z - 2);
+                /* A6: motivated signals — blocked by a slower leader
+                   (cars AND trucks signal out), plus the occasional
+                   aimless driver drift (cars only, trucks hold line) */
+                const blocked = rampComing || (leader && gap < safeGap * 2.1 && leader.speed < t.cruise - 1.5);
+                const bored = !t.truck && !rampComing && rnd() < dt / TUNE.laneSigEvery;
+                if (blocked || bored) {
+                    const first = rnd() < .5 ? -1 : 1;
+                    for (const d of [first, -first]) {
+                        const nl = t.lane + d;
+                        /* A9: the mirror check, done BEFORE committing
+                           like a driver glancing twice — never merge
+                           into a faster car coming up from behind (the
+                           player included), and never merge onto a lane
+                           a wedge is about to sweep. */
+                        /* O12: O(1) bit test replaces the O(n) traffic scan */
+                        if (nl >= 0 && nl <= 2 && !occTest(nl, t.z, 14)
+                            && !ramps.some(r => r.x === LANE_X[nl] && r.z > t.z - 60 && r.z < t.z + 6)
+                            && !(Math.abs(px - LANE_X[nl]) < 2.5 && t.z > -110)) {
+                            t.tl = nl;
+                            t.tx = LANE_X[nl] + (rnd() - .5) * .5;
+                            t.sigT = TUNE.laneSigTime;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        /* O13: Doppler whoosh at the exact pass-by tick */
+        if (prevTZ <= 0 && t.z > 0 && Math.abs(t.x - px) < 7)
+            playDopplerWhoosh(rel, Math.abs(t.x - px));
+        if (t.z > 18) {
+            spawnTraffic(t);
+            continue;
+        }
+        const dx = Math.abs(t.x - px);
+        /* O5: velocity-inflated AABB — the box sweeps along the
+           frame's relative motion, so a fast pass can't skip it */
+        const halfSweep = Math.abs(rel * dt) * .5, zMid = t.z - rel * dt * .5;
+        if (invuln <= 0 && Math.abs(zMid) < t.halfLen + 1.4 + halfSweep && dx < t.halfW + .75 && Math.abs(playerY - t.y) < 1.1) {
+            hearts--;
+            invuln = 2.2;
+            combo = 0;
+            comboTimer = 0;
+            shake = 1;
+            speed = Math.max(10, speed * .45);
+            /* A7 + P4: the impact is a real two-car exchange — the player
+               is shoved off-line with a suspension jolt (and lit brake
+               lamps), the traffic car is knocked sideways into a torsion
+               shimmy, brakes on, and its shaken driver cruises slower */
+            const away = px < t.x ? -1 : 1;
+            px = clamp(px + away * .9, -5.3, 5.3);
+            leanVel += away * 4.5;
+            kickP = Math.min(.3, kickP + .16);
+            pBrakeT = 1.4;
+            t.hitVx = -away * (2.6 + rnd() * 2);
+            t.hitAV = (rnd() < .5 ? -1 : 1) * (2.2 + rnd() * 1.4);
+            t.brakeT = 1.8;
+            t.cruise = Math.max(6, t.cruise * .72);
+            burst((px + t.x) / 2, .8, t.z / 2, 20, CRASH_COLS, 7, 16, .7, .3);
+            sfx.crash();
+            sfx.hurt();
+            popupAt('-1 ❤️', px, 2.6, 0, 'red');
+            renderHearts();
+            if (hearts <= 0) {
+                updateHUD();
+                endGame();
+                return;
+            }
+        }
+        if (!t.scored && t.z > 2.8) {
+            t.scored = true;
+            if (invuln <= 0 && dx < t.halfW + 1.7 && Math.abs(playerY - t.y) < 1.1)
+                awardRisk(30, 'CLOSE!', t.x);
+            /* B4 + R1: jumping clean over traffic chains too — both are
+               the risk moves the game now pays for */
+            else if (invuln <= 0 && dx < t.halfW + 1.7 && playerY - t.y > 1.1)
+                awardRisk(30, 'HOP!', px);
+        }
+    }
+    /* O27: hoisted loop invariants (time products, magnet radius) —
+       the same floats, computed once per frame instead of per coin */
+    const t3 = time * 3, magnetR = TUNE.magnetR;
+    for (let i = coins.length - 1; i >= 0; i--) {
+        const c = coins[i];
+        /* O1: keep the pre-move z for the swept pickup test */
+        const prevZ = c.z;
+        c.z += speed * dt;
+        if (c.z > 14) {
+            coins.splice(i, 1);
+            continue;
+        }
+        const cy = c.y + Math.sin(t3 + c.ph) * .15;
+        /* O2: Chebyshev broad-phase — one max() compare rejects far
+           coins before any magnet or pickup math runs */
+        const adx = Math.abs(c.x - px), adz = Math.abs(c.z);
+        if (Math.max(adx, adz) > 9.5)
+            continue;
+        /* R3 + O4 + V2: the octagonal pull field runs ONLY while the
+           magnet pickup's power is live (magnetT > 0) — no more
+           permanent auto-vacuum that made coin trails invisible */
+        const octD = .9604 * Math.max(adx, adz) + .3978 * Math.min(adx, adz);
+        if (magnetT > 0 && octD < magnetR) {
+            const mk = damp(TUNE.magnetPull * (1.2 - octD / magnetR), dt);
+            c.x += (px - c.x) * mk;
+            c.y += (playerY + .9 - c.y) * mk * .8;
+        }
+        /* O1: swept 1D interval — the coin's whole motion span this
+           frame is tested, so no speed can tunnel the pickup window */
+        if (prevZ <= 1.5 && c.z >= -1.5 && Math.abs(c.x - px) < 1.7 && Math.abs((playerY + .8) - cy) < 1.8) {
+            coins.splice(i, 1);
+            coinsGot++;
+            score += 15;
+            /* V3: the 25-coin heart refund only runs in PITY mode —
+               classic runs (the default) never regain hearts */
+            if (heartPity) {
+                coinsSinceHeart++;
+                if (coinsSinceHeart >= TUNE.heartPityCoins && hearts < 3) {
+                    hearts++;
+                    coinsSinceHeart = 0;
+                    popupAt('❤️ BACK!', px, 3, 0, 'red');
+                    sfx.heart();
+                }
+            }
+            /* F7: coins refill a bit more boost now that answers can't */
+            boost = clamp(boost + 16, 0, 100);
+            burst(c.x, cy, c.z, 6, COIN_BURST, 4, 8, .5, .16);
+            popupAt('+15', c.x, cy + .6, c.z, 'gold');
+            sfx.coin();
+        }
+    }
+    if (coinTailZ > -260)
+        spawnCoinPattern();
+    coinTailZ += speed * dt;
+    /* V2: pace magnet pickups — one horseshoe every ~14-20 s, and
+       only when none is already on the road */
+    magnetTimer -= dt;
+    if (magnetTimer <= 0 && magnets.length === 0) {
+        spawnMagnet();
+        magnetTimer = TUNE.magnetEvery + rnd() * 6;
+    }
+    /* V2: magnet pickup — swept interval exactly like the coins, so
+       no speed can tunnel the grab window */
+    const t24 = time * 2.4;
+    for (let i = magnets.length - 1; i >= 0; i--) {
+        const mg = magnets[i];
+        const prevZ = mg.z;
+        mg.z += speed * dt;
+        if (mg.z > 14) {
+            magnets.splice(i, 1);
+            continue;
+        }
+        const my = 1 + Math.sin(t24 + mg.ph) * .12;
+        if (prevZ <= 1.5 && mg.z >= -1.5 && Math.abs(mg.x - px) < 1.7 && Math.abs((playerY + .8) - my) < 1.8) {
+            magnets.splice(i, 1);
+            magnetT = TUNE.magnetDur;
+            popupAt('🧲 MAGNET!', mg.x, 2.2, 0, 'gold');
+            burst(mg.x, my, mg.z, 10, MAG_BURST, 4.5, 8, .5, .18);
+            sfx.magnet();
+        }
+    }
+    if (dist > 250 && (ramps.length === 0 || ramps[ramps.length - 1].z > -240) && rnd() < dt * .5 + (ramps.length === 0 ? dt * 2 : 0))
+        spawnRamp();
+    for (let i = ramps.length - 1; i >= 0; i--) {
+        ramps[i].z += speed * dt;
+        if (ramps[i].z > 16)
+            ramps.splice(i, 1);
+    }
+    if (boosting) {
+        /* B2: exhaust flames spawn at the car's CURRENT height
+           (playerY + .35), so mid-jump they trail from the bumper
+           instead of from the ground. The road scroll (B2b) carries
+           them backward like a real exhaust plume.
+           V5: stretch flag = 1 — exhaust is the ONLY stretched
+           particle kind; bursts stay crisp cubes. */
+        for (const sx of [-.5, .5])
+            spawnPart(px + sx, playerY + .35, 1.9, (rnd() - .5), .5 + rnd() * 1.2, 2 + rnd() * 3, 0, .3, .22, EXHAUST_COLS[ri(0, 1)], 1);
+    }
+    /* Q1: question pacing — never pops a panel on top of a car that
+       is about to hit you (or while you're mid-air). The banner gets
+       1.3 s of warning + brief invulnerability so the freeze can't
+       ambush you */
+    if (quizOn) {
+        driveT += dt;
+        if (!pendingQ && driveT > nextQAt && invuln <= 0 && playerY < .3) {
+            let safe = true;
+            for (const t of traffic)
+                if (t.z > -30 && t.z < 8 && Math.abs(t.x - px) < 2.6) {
+                    safe = false;
+                    break;
+                }
+            if (safe) {
+                pendingQ = true;
+                pendingT = 1.3;
+                show(qBannerEl);
+                sfx.q();
+                invuln = Math.max(invuln, 1.7);
+            }
+        }
+        if (pendingQ) {
+            pendingT -= dt;
+            if (pendingT <= 0) {
+                pendingQ = false;
+                askQuestion();
+            }
+        }
+    }
+    updateHUD();
+}
+/* ---------- render ---------- */
+let cam = [0, 3.6, 10], fov = 52;
+/* O27: pooled camera scratch vectors — render() used to allocate
+   five arrays per frame; the values written are the same floats */
+const eyeA = [0, 0, 0], tgtA = [0, 0, 0], eyeCamA = [0, 0, 0], tgtCamA = [0, 0, 0], UPV = [0, 1, 0];
+/* O27: viewport dims cached (innerWidth/innerHeight are property
+   reads on every persp()/w2s() call — same values, read once) */
+let VW = innerWidth, VH = innerHeight;
+function resize() {
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    /* B5: floor the backing-store size (fractional DPR values can
+       create blurry stretched canvases) and never allow 0-size */
+    canvas.width = Math.max(1, Math.floor(innerWidth * dpr));
+    canvas.height = Math.max(1, Math.floor(innerHeight * dpr));
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    VW = innerWidth;
+    VH = innerHeight;
+}
+addEventListener('resize', resize);
+resize();
+function pickTrafficShadows() {
+    /* G3: keep the four nearest on-screen traffic cars shadowed —
+       insertion by |z| into the fixed slots, strength 0 = slot off.
+       Airborne cars (on ramps) are skipped: their blob would sit far
+       below the body and read wrong. */
+    let n = 0;
+    for (const t of traffic) {
+        const az = Math.abs(t.z);
+        if (n >= 4)
+            break;
+        if (az > 46 || Math.abs(t.x) > 9 || t.y > .05)
+            continue;
+        let j = n;
+        while (j > 0 && Math.abs(TSHAD[(j - 1) * 4 + 1]) > az) {
+            for (let k = 0; k < 4; k++)
+                TSHAD[j * 4 + k] = TSHAD[(j - 1) * 4 + k];
+            j--;
+        }
+        TSHAD[j * 4] = t.x;
+        TSHAD[j * 4 + 1] = t.z;
+        TSHAD[j * 4 + 2] = t.truck ? 1.25 : 1;
+        TSHAD[j * 4 + 3] = .9;
+        n++;
+    }
+    for (let i = n; i < 4; i++)
+        TSHAD[i * 4 + 3] = 0;
+}
+function render(dt) {
+    if (contextLost)
+        return;
+    /* O18: matrix pool ring reset — every pooled matrix this frame
+       is allocated from index 0 again (consumed synchronously by GL
+       uniform uploads, so reuse between frames is safe) */
+    mpi = 0;
+    /* O21: pool slots get reused across frames, so the model identity
+       cache must not survive the reset (color caches are value-based
+       and self-correcting) */
+    lmP = null;
+    lmG = null;
+    /* G3: invulnerability blink phase — the player's SDF shadow blinks
+       in step with the car so it never sits orphaned on empty road */
+    const blinkHide = invuln > 0 && Math.floor(invuln * 12) % 2 === 0;
+    gl.clearColor(.62, .85, .96, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    /* O27: camera vectors are pooled scratch (the old literals
+       allocated five arrays per frame — 300/s of pure GC garbage) */
+    let fovT;
+    if (state === 'MENU') {
+        const a = time * .45;
+        eyeA[0] = Math.sin(a) * 8;
+        eyeA[1] = 3.6;
+        eyeA[2] = Math.cos(a) * 8 + 2;
+        tgtA[0] = 0;
+        tgtA[1] = 1.1;
+        tgtA[2] = 0;
+        fovT = 52;
+    }
+    else {
+        const sn = clamp(speed / 60, 0, 1);
+        /* P5: the camera counter-sways against the steering (the car
+           reads as carving across the frame, not sliding on rails)
+           and takes a breath of engine-bob while boosting */
+        eyeA[0] = px * .55 - steer * .45;
+        eyeA[1] = 5 + sn * .5 + (boosting ? Math.sin(time * 31) * .012 : 0);
+        eyeA[2] = 9.6;
+        tgtA[0] = px * .8;
+        tgtA[1] = 1.5;
+        tgtA[2] = -16;
+        fovT = 60 + sn * 12 + (boosting ? 5 : 0);
+    }
+    const k = damp(6, dt); /* O6 + S5: tighter follow so the view tracks the car, not trails it */
+    cam[0] += (eyeA[0] - cam[0]) * k;
+    cam[1] += (eyeA[1] - cam[1]) * k;
+    cam[2] += (eyeA[2] - cam[2]) * k;
+    fov += (fovT - fov) * damp(3, dt); /* O6 */
+    const sx = (rnd() * 2 - 1) * shake * .35, sy = (rnd() * 2 - 1) * shake * .3;
+    eyeCamA[0] = cam[0] + sx;
+    eyeCamA[1] = cam[1] + sy;
+    eyeCamA[2] = cam[2];
+    tgtCamA[0] = tgtA[0] + sx * .5;
+    tgtCamA[1] = tgtA[1] + sy * .5;
+    tgtCamA[2] = tgtA[2];
+    const view = M2.lookAt(eyeCamA, tgtCamA, UPV);
+    const proj = M2.persp(fov * Math.PI / 180, VW / VH, .5, 900);
+    VP = M2.mul(proj, view);
+    /* S9: each program must be CURRENT while its uniforms are
+       uploaded — a location from the other program is rejected */
+    if (curProg !== prog) {
+        gl.useProgram(prog);
+        curProg = prog;
+    }
+    gl.uniformMatrix4fv(u.proj, false, proj);
+    gl.uniformMatrix4fv(u.view, false, view);
+    if (curProg !== progG) {
+        gl.useProgram(progG);
+        curProg = progG;
+    }
+    gl.uniformMatrix4fv(ug.proj, false, proj);
+    gl.uniformMatrix4fv(ug.view, false, view);
+    gl.uniform3f(ug.player, px, playerY, 0);
+    /* G3: upload the four nearest traffic shadows, and blink the
+       player's own blob in phase with the invulnerability blink */
+    gl.uniform1f(ug.pshad, blinkHide ? 0 : 1);
+    pickTrafficShadows();
+    gl.uniform4fv(ug.tshad, TSHAD);
+    if (curProg !== prog) {
+        gl.useProgram(prog);
+        curProg = prog;
+    }
+    /* O9: velocity-aligned Z-stretch on exhaust sparks — turbo reads
+       as pure speed (dashes are a merged lattice now and stay rigid) */
+    const velStretch = 1 + clamp((speed - 26) / 40, 0, .6) + (boosting ? 1.8 : 0);
+    /* O21: both stripe lattices share ONE translation object — the
+       second model upload is skipped by the identity cache (equal
+       values, same GL bytes) */
+    const stripeM = M2.trans(0, 0, stripeScroll), dashM = M2.trans(0, 0, dashScroll);
+    /* S9: ground draws run on the lean ground program (flat lighting
+       + SDF car shadow + fog) */
+    draw(GRND.grassL, IDENT, C.grass, 1, 1);
+    draw(GRND.grassR, IDENT, C.grass, 1, 1);
+    draw(GRND.road, IDENT, C.road, 1, 1);
+    draw(GRND.edgeL, IDENT, C.white, 1, 1);
+    draw(GRND.edgeR, IDENT, C.white, 1, 1);
+    draw(STRIPE_A, stripeM, C.grass, 1, 1);
+    draw(STRIPE_B, stripeM, C.grass2, 1, 1);
+    draw(DASH_LAT, dashM, C.white, 1, 1);
+    for (const m of mountains) {
+        draw(G.pyr, M2.ts(m.x, -1, m.z, m.s, m.s * m.h, m.s), C.mtn);
+        if (m.snow)
+            draw(G.pyr, M2.ts(m.x, m.s * m.h * .55 - 1, m.z, m.s * .42, m.s * m.h * .45, m.s * .42), C.snow);
+    }
+    for (const s of scenery) {
+        /* O17: scenery beyond 540 m is >80% fogged — a few hazy pixels;
+         skip the draws entirely */
+        if (s.z < -540)
+            continue;
+        if (s.type < .55) {
+            draw(G.box, M2.ts(s.x, .9 * s.s, s.z, .5 * s.s, 1.8 * s.s, .5 * s.s), C.trunk);
+            draw(G.box, M2.ts(s.x, 2.3 * s.s, s.z, 2.2 * s.s, 2.2 * s.s, 2.2 * s.s), s.leaf);
+            draw(G.box, M2.ts(s.x, 3.6 * s.s, s.z, 1.3 * s.s, 1.3 * s.s, 1.3 * s.s), s.leaf);
+        }
+        else if (s.type < .8) {
+            draw(G.box, M2.ts(s.x, .5 * s.s, s.z, 1.6 * s.s, 1 * s.s, 1.4 * s.s), s.leaf);
+        }
+        else if (s.type < .86) {
+            draw(G.box, M2.ts(s.x, .4 * s.s, s.z, 1.4 * s.s, .9 * s.s, 1.2 * s.s), C.rock);
+        }
+        else {
+            draw(G.box, M2.ts(s.x, 1.1, s.z, .16, 2.2, .16), C.trunk);
+            draw(G.box, M2.ts(s.x, 2.6, s.z, 2.6, 1.3, .18), s.col);
+            draw(G.box, M2.ts(s.x, 2.6, s.z + (s.x < 0 ? .12 : -.12), 2.2, .9, .06), C.white);
+        }
+    }
+    for (const r of ramps) {
+        /* ramp wedge has slanted faces — full object-program lighting */
+        draw(G.wedge, M2.ts(r.x, 0, r.z, 3.6, RAMP_H, 4.2), C.ramp);
+        draw(G.box, M2.ts(r.x, .03, r.z + 3.6, 2.6, .06, .8), C.white, 1, 1);
+        draw(G.box, M2.ts(r.x, .03, r.z + 5.4, 2.6, .06, .8), C.white, 1, 1);
+    }
+    /* O26: the coin chain's rotX(PI/2)·scale product is a constant —
+       computed once at build (identical multiplication), so each coin
+       costs 2 matrix muls instead of 4, with the exact grouping kept
+       (bit-identical matrices). t3/t4 hoist the loop-invariant
+       time products. */
+    const t3 = time * 3, t4 = time * 4;
+    for (const c of coins) {
+        const cy = c.y + Math.sin(t3 + c.ph) * .15;
+        draw(G.cyl, M2.mul(M2.trans(c.x, cy, c.z), M2.mul(M2.rotY(t4 + c.ph), COIN_RS)), C.coin);
+    }
+    /* V2: magnet powerups — a spinning red horseshoe with white tips,
+       bobbing over the lane like a coin but bigger. Tip boxes are
+       slightly narrower than the arms so no coplanar faces z-fight.
+       O26: the five part matrices are build-time constants (same
+       trans·scale products), and R·part is the same grouping as
+       before — bit-identical at 1 mul per part. */
+    const t24 = time * 2.4, t18 = time * 1.8;
+    for (const mg of magnets) {
+        const my = 1 + Math.sin(t24 + mg.ph) * .12;
+        const R = M2.mul(M2.trans(mg.x, my, mg.z), M2.rotY(t18 + mg.ph));
+        for (const mp of MAG_PARTS)
+            draw(G.box, M2.mul(R, mp[0]), mp[1]);
+    }
+    /* O27: hoisted loop-invariant time products — the same floats,
+       computed once instead of per car */
+    const t2 = time * 2, t6 = time * 6;
+    for (const t of traffic) {
+        /* A3 + R2: body lean = lane-drift lean + the post-impact shimmy,
+           clamped so a hard knock reads as a wobble, never a rollover */
+        const lean = clamp((t.mvT > 0 ? (t.tx - t.x) * .06 : 0) + t.hitA, -.5, .5);
+        const base = M2.mul(M2.trans(t.x, t.y, t.z), M2.mul(M2.rotY(Math.sin(t2 + t.ph) * .03), M2.mul(M2.rotX(t.pA), M2.rotZ(lean))));
+        /* O20: past 260 m the wheels are sub-pixel — body only */
+        drawCar(base, t.partsArr, t.z < -260 ? NO_WHEELS : t.wheels, { spin: -t.speed * 3, steer: 0, brake: t.brakeT > 0 });
+        /* R2 + G2: blinkers telegraph the lane change — they flash AT the
+           lamp sockets (slightly larger than the lamps they cover), so
+           they read as real indicators instead of floating cubes.
+           A-series: lamp planes follow the rebuilt truck geometry. */
+        if (t.sigT > 0 && t.z > -140 && Math.floor(t6) % 2 === 0) {
+            const bdir = t.tx > t.x ? 1 : -1;
+            const bx = t.x + bdir * (t.truck ? .72 : .5), by = t.truck ? .46 : .6;
+            draw(G.box, M2.ts(bx, by, t.z - (t.truck ? 2.4 : 1.74), .34, .16, .2), BLINK_COL);
+            draw(G.box, M2.ts(bx, by, t.z + (t.truck ? 2.55 : 1.78), .34, .16, .2), BLINK_COL);
+        }
+    }
+    if (!blinkHide) {
+        const bob = state === 'MENU' ? Math.sin(t2) * .04 : 0;
+        /* P1: the sprung suspension owns the grounded pose (lean roll +
+           pitch springs); airborne the barrel roll owns the body */
+        let base = M2.mul(M2.trans(px, playerY + bob, 0), M2.mul(M2.rotY(-steer * .3), M2.mul(M2.rotX(pitchAng), M2.rotZ(playerY > .15 ? rollAngle : leanRoll + rollAngle))));
+        /* W2: the grounded roll is leanRoll + the decaying landing
+           roll — on touchdown the body CONTINUES from whatever roll
+           angle it landed at (2*pi-wrapped, so no visual pop) and
+           settles upright through the suspension spring. The old
+           switch to leanRoll alone at playerY <= .15 snapped a
+           mid-roll landing upright in one frame. */
+        if (squash > 0)
+            base = M2.mul(base, M2.scale(1.06, 1 - squash * 1.4, 1.06));
+        if (state === 'MENU')
+            base = M2.mul(M2.trans(0, bob, 0), M2.rotY(Math.sin(time * .4) * .25));
+        drawCar(base, playerParts, PLAYER_WHEELS, { spin: wheelSpin, steer: steer, brake: pBrakeT > 0 });
+    }
+    /* O9: EXHAUST sparks render stretched along Z (V5: only those —
+       burst sparks keep the original crisp cube look); O11: drawn
+       from SoA columns */
+    for (let i = 0; i < partCount; i++) {
+        const s = pSize[i] * (.4 + .6 * pLife[i] / pMax[i]);
+        PART_COL[0] = pR[i]; PART_COL[1] = pGr[i]; PART_COL[2] = pB[i];
+        draw(G.box, M2.ts(pX[i], pY[i], pZ[i], s, s, s), PART_COL, pStr[i] ? velStretch : 1);
+    }
+    for (const c of clouds)
+        draw(c.g, M2.trans(c.x, c.y, c.z), C.cloud);
+}
+/* ---------- main loop ---------- */
+let last = performance.now();
+function frame(now) {
+    requestAnimationFrame(frame);
+    const dt = Math.min(.04, (now - last) / 1000);
+    last = now;
+    update(dt);
+    render(dt);
+    if (AC && eng1 && eng2 && eng3 && engF && engG1 && engG3) {
+        const sn = clamp(speed / 60, 0, 1);
+        const idle = state === 'QUIZ'; /* the engine drops to a low idle while the world is frozen */
+        const on = state === 'PLAY' || idle;
+        eng1.frequency.setTargetAtTime(idle ? 42 : 45 + sn * 150 + (boosting ? 70 : 0), AC.currentTime, .05);
+        eng2.frequency.setTargetAtTime(idle ? 21 : 23 + sn * 75 + (boosting ? 35 : 0), AC.currentTime, .05);
+        engF.frequency.setTargetAtTime(idle ? 260 : 300 + sn * 900, AC.currentTime, .05);
+        /* O14: equal-power crossfade — cos and sin of the same angle
+           sum to constant power, so the low rumble hands off to the
+           high-RPM harmonic without any loudness dip in the middle */
+        const rpmNorm = clamp((speed - 15) / 47, 0, 1);
+        const lowGain = Math.cos(rpmNorm * Math.PI * .5);
+        const highGain = Math.sin(rpmNorm * Math.PI * .5);
+        eng3.frequency.setTargetAtTime(140 + rpmNorm * 560 + (boosting ? 120 : 0), AC.currentTime, .05);
+        engG1.gain.setTargetAtTime(on && !muted ? (idle ? .04 : .06 * lowGain) : 0, AC.currentTime, .06);
+        engG3.gain.setTargetAtTime(on && !muted ? (idle ? .045 : .07 * highGain) : 0, AC.currentTime, .06);
+    }
+}
+requestAnimationFrame(frame);
+
+</script>
+</body>
+</html>

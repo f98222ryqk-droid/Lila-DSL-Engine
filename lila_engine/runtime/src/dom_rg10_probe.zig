@@ -20,6 +20,8 @@ const SAMPLES_P = [8][3]f32{
     .{ -0.25, 0.5, 0.25 },  .{ 0.25, -0.5, 0.75 }, .{ 0.75, 0.25, -0.5 }, .{ -0.5, -0.25, 0.5 },
     .{ 0.125, 0.25, 0.5 },  .{ -0.75, 0.125, 0.25 }, .{ 0.5, 0.75, -0.25 }, .{ -0.125, 0.5, 0.25 },
 };
+// Turbo Rush FS mode (arg 3 = "turbo-fs"): vN vec3 + vD scalar, four uniforms.
+const SAMPLES_D = [8]f32{ 1.0, 5.0, 10.0, 20.0, 40.0, 60.0, 80.0, 120.0 };
 
 const Ctx = struct {
     words: []const f32,
@@ -259,6 +261,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: dom_rg10_probe <nodes.bin> <out.bin>\n", .{});
         return error.Usage;
     }
+    const turbo_fs = args.len >= 4 and std.mem.eql(u8, args[3], "turbo-fs");
     const dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
     var buf: [65536]u8 = undefined;
     const raw = dir.readFile(io, args[1], &buf) catch |e| {
@@ -293,14 +296,31 @@ pub fn main(init: std.process.Init) !void {
                 v[0][ci] = pack8(nc);
                 v[1][ci] = pack8(pc);
             }
+            if (turbo_fs) {
+                var ds: [8]f32 = undefined;
+                for (0..8) |si| ds[si] = SAMPLES_D[si];
+                v[1][0] = pack8(ds);
+                v[1][1] = splat(0);
+                v[1][2] = splat(0);
+            }
             break :blk v;
         },
         .uni = blk: {
             var u: [32][4]Vec8 = [_][4]Vec8{[_]Vec8{splat(0)} ** 4} ** 32;
-            const color = [3]f32{ 0.5, 0.75, 0.25 };
-            var ci: usize = 0;
-            while (ci < 3) : (ci += 1) u[0][ci] = splat(color[ci]);
-            u[1][0] = splat(0.5);
+            if (turbo_fs) {
+                const cols = [4][4]f32{
+                    .{ 0.8, 0.35, 0.25, 0.0 }, // uColor
+                    .{ 0.42, 0.8, 0.5, 0.0 }, // uLight
+                    .{ 0.62, 0.85, 0.96, 0.0 }, // uFogC
+                    .{ 20.0, 120.0, 0.0, 0.0 }, // uFog
+                };
+                for (0..4) |sl| for (0..4) |ci| { u[sl][ci] = splat(cols[sl][ci]); };
+            } else {
+                const color = [3]f32{ 0.5, 0.75, 0.25 };
+                var ci: usize = 0;
+                while (ci < 3) : (ci += 1) u[0][ci] = splat(color[ci]);
+                u[1][0] = splat(0.5);
+            }
             break :blk u;
         },
     };

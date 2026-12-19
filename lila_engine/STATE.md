@@ -4958,3 +4958,80 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   PASS 30 FAIL 0; test_front_ts PASS (6 rejections loud, 3 general-TS
   accepts); test_shim_sim PASS 19 FAIL 0. Render cache and `game.wav`
   restored; temp files removed.
+
+
+## Slice 6 — general browser-JS front end and DOM/WebGL runtime (2026-12-19)
+
+- Added the general browser-JS pipeline: `scripts/js_front.mjs` (Acorn parser,
+  general HTML/JS -> normal `.lila`, no game-specific names/heuristics),
+  `runtime/src/dom_js.zig` (DOM/CSS/Canvas2D/WebAudio/WebGL/events/rAF helper
+  through DOM_OP selector 65, contract in `docs/SLICE6_JS_ABI.md`),
+  `runtime/src/dom_gl.zig` (software WebGL/GLSL node renderer), and compiler
+  checker/scope/retype/codegen/LILA-SSA/GLSL wiring. `dom_js.resetSession()`
+  and `dom_gl.reset()` run in `engine.init`; WASM/C blob staging is 1 MiB;
+  `runner.zig` has `--hashes-out`, `--js-ppm`, `--js-ppm-frame`,
+  `--js-ppm-samples`; `wasm_diff.mjs` honors `LILA_WASM`, writes
+  `--hashes-out`, dumps the full memory; `lila_aot_diff.c` aligns post-frame
+  ABI hashes and movie input; RG10 probe/WGSL evaluator support the game FS
+  varyings/uniforms.
+- Fixed an incremental-Merkle bug exposed by dynamic heap growth:
+  `timetravel.zig`'s fallback cleared `page_dirty` for every page (including
+  inactive pages above the current heap), so pages activated later could keep
+  a stale `page_hash` from a previous engine init. The fallback now clears only
+  the pages it hashed; inactive pages stay dirty until activation. This
+  removed the sparse pass-1/pass-2 AOT hash mismatches while memory was
+  already identical.
+- Gate `scripts/test_turbo_rush_mosaic.sh` PASS 31 FAIL 0 (legacy S3 gate kept
+  as `scripts/test_turbo_rush_mosaic_s3.sh`), on the exact unmodified source
+  `demo/turbo_rush/turbo_rush_source.html` (175236 B, sha256
+  `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`):
+  - `js_front` -> `game.lila` 1,236,553 B -> LILA-SSA verified (225 fns, 4693
+    blocks, 219473 insts, 220050 regs, 596 phis) -> `lilac build` `game.libyte`
+    489172 B, 334125 instr code; VS/FS/FSG -> naga-validated WGSL (1123 / 642
+    / 4374 B).
+  - 300 frames, seeds 7 and 8, all 300 chain hashes identical across Zig VM,
+    WASM, C AOT and LLVM AOT (0 mismatches): seed 7 first
+    `BE7500DECEE5DCD8` final `0xFED85A2040BD17E9`; seed 8 first
+    `B27C49C877C9BA41` final `0x77528E726D34AF20`; both AOT harnesses report
+    `FINAL abi interp == aot`; runner `js error=0 frames_presented=300`.
+  - 4 KiB SimArena Merkle roots `tree == full`: seed 7 `0xB41727FC628492B1`,
+    seed 8 `0xEB2F3C5B558995AF`, 1930 windows each.
+  - Rollback save0 -> 60 -> load -> 60 == 60 and step61 differs on both WASM
+    and native C ABI: step60 `0xE524C3BBC8900FC9`, step61
+    `0x14132AEF408B3270`, snapshot 8,388,652 B.
+  - Frame 150 512x384: 21/21 pixel-region checks pass (sky clear actual
+    `#9ED9F5` 17898, CSS vignette `#86BBDC` 18650, sun 1359; asphalt `#494E5A`
+    from source `#4A4F5C` 26254, dashes 244; grass left/right 7503/7428,
+    dark/light 23594/23208; brown trunk 90, leaves 4001/2970; red car 3120,
+    cabin 906, spoiler 172, wheels 68/152, tail-lights 307/296, soft shadow
+    274; hearts 3x276; SCORE white 320/yellow 1071; speed 850; BOOST yellow
+    1501/navy 744). Spec note printed by the gate: `#72B6E8` count 0 — the
+    source clears `.62,.85,.96` and uses CSS sky `#9FDDF7`/vignette `#86BBDC`,
+    so the check uses the source-derived colours honestly, not a fake match.
+  - Visual sanity: 11 sampled 512x384 frames (0,30,...,299), blank=0,
+    white=0, clusters 72..82 (avg 78.2), distinct=11.
+  - RG10 game FS: Zig `@Vector(8,f32)` vs naga WGSL 0-diff, first
+    `0xC94341DB`; WGSL literal 0.52->0.26 sha `8a9415d11b20cd7e` ->
+    `1e1b039b372ca5b0` breaks parity.
+  - Sabotage legs landed: tampered source copy sha `b331...` ->
+    `95f75b47...` rejected; road colour `#4A4F5C` -> `#FA4F5C` copy builds and
+    runs 151 frames then pixel check fails (`FAIL: asphalt road count=0`),
+    original sha stays pinned.
+  - Timing median of 5 (frames=5, idle): runner 1183.77 ms (min 1145.91, max
+    1291.50, spread 145.59); WASM via node 3506.94 ms (min 3411.27, max
+    3658.19, spread 246.92; includes node startup). Samples logged in gate.
+
+- Standing gates: cargo test --release 594 passed / 0 failed (399 lib + 195
+  bin, 2 ignored); state gate 90/90 hashes + 9/9 snapshots golden; fp rules
+  PASS; render_gate --strict ALL GREEN; test_lila_ssa_abi PASS 30 FAIL 0
+  (the E_SSA_STACK negative case now uses register 70000 because JS-lowered
+  functions raised MAX_REGS_PER_FN to 65536; the verifier assertion is
+  unchanged); test_front_ts PASS; test_shim_sim PASS 19 FAIL 0;
+  test_ts_completeness PASS conformance 76/76 + fuzz 250/250 + long 360f
+  `34DDCD4E950CF633` (4/4 tiers, Merkle `DF1E240444FD9EA5`) + sabotage 5/5
+  (timing median 34.0 ms); test_shim_webgl PASS 26 FAIL 0;
+  test_shim_2d_audio PASS 28 FAIL 0; legacy S3 gate
+  `scripts/test_turbo_rush_mosaic_s3.sh` PASS (its HUD font lookup now reads
+  the shared `runtime/src/font5x7.zig` moved in Slice 5; HUD, texture, shadow,
+  audio checks and four sabotage legs still enforced). `game.wav` and
+  `build/render_gate` restored; temporary gate build output removed.
