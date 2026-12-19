@@ -126,6 +126,7 @@ pub const Snapshot = struct {
         // memcpy above did not touch it). RG7 + the replay chain stay
         // bit-identical to rendering every tile from scratch.
         @import("present.zig").clearTileHashes();
+        @import("dom_2d.zig").resetHostAudio();
     }
 };
 

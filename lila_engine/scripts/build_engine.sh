@@ -59,7 +59,7 @@ write_config() { # $1 = profile name  (generator lives in engine_profiles.sh)
 build_all() {
   cd "$RUNTIME"
   echo "== building wasm (ReleaseSmall) =="
-  "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -fno-entry \
+  "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -mcpu=generic+simd128 -fno-entry \
       -rdynamic -O ReleaseSmall
   cp wasm.wasm "$ROOT/web/lila.wasm"
   echo "== building native runner (ReleaseSafe) =="

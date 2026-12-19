@@ -162,7 +162,7 @@ fi
 ) > "$OUT/build_runner.log" 2>&1 &
 P_RUNNER=$!
 (
-    cd "$ROOT/runtime" && "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -fno-entry -rdynamic -O ReleaseSmall -femit-bin="$OUT/lila.wasm"
+    cd "$ROOT/runtime" && "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -mcpu=generic+simd128 -fno-entry -rdynamic -O ReleaseSmall -femit-bin="$OUT/lila.wasm"
 ) > "$OUT/build_wasm.log" 2>&1 &
 P_WASM=$!
 (

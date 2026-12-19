@@ -188,7 +188,7 @@ echo "== web gate: chromium = $(basename "$(dirname "$(dirname "$CHROME")")") ==
 
 # ---- 1. the same-source pair: the wasm module + the native .so ----
 echo "== building lila.wasm + liblila_all.so from the same tree =="
-( cd runtime && "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -fno-entry \
+( cd runtime && "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -mcpu=generic+simd128 -fno-entry \
     -rdynamic -O ReleaseSmall ) > "$WORK/build.log" 2>&1 || { echo "FAIL: wasm build"; cat "$WORK/build.log"; exit 1; }
 cp runtime/wasm.wasm web/lila.wasm
 export LILA_NO_THREADS=1

@@ -338,7 +338,7 @@ if [ -s "$CART" ]; then
     fi
 
     # WASM aux probe (audio hash + input/canvas counters)
-    node scripts/wasm_dom_aux.mjs "$CART" "$FRAMES" "$MOVIE" >"$OUT/wasm_aux.log" 2>&1
+    node scripts/wasm_dom_aux.mjs "$CART" "$FRAMES" "$MOVIE" --wav "$OUT/wav.wasm.wav" >"$OUT/wasm_aux.log" 2>&1
     wxrc=$?
     if [ "$wxrc" -eq 0 ] && grep -q '^WASM_AUX found=1 ' "$OUT/wasm_aux.log"; then
         echo "  WASM_AUX $(grep '^WASM_AUX ' "$OUT/wasm_aux.log" | tail -1)"
@@ -347,7 +347,7 @@ if [ -s "$CART" ]; then
     fi
 
     # C/LLVM AOT with the SAME movie + aux dump
-    LILA_DIFF_MOVIE="$MOVIE" LILA_DIFF_DOM_AUDIO=1 bash scripts/run_diff.sh "$SRC" "$FRAMES" >"$OUT/run_diff.log" 2>&1
+    LILA_DIFF_MOVIE="$MOVIE" LILA_DIFF_DOM_AUDIO=1 LILA_DIFF_WAV_BASE="$OUT/wav" bash scripts/run_diff.sh "$SRC" "$FRAMES" >"$OUT/run_diff.log" 2>&1
     drc=$?
     if [ "$drc" -eq 0 ] && grep -qE 'C:OK.*LLVM:OK' "$OUT/run_diff.log" \
        && grep -qE 'PASS 1.*FAIL 0' "$OUT/run_diff.log"; then
@@ -418,6 +418,135 @@ PY
         fi
     else
         bad "missing tier logs for audio/input parity"
+    fi
+
+    # 3b. WAV output: the WebAudio aux PCM[735] is routed through the engine
+    # audio pull into the runner's game.wav and the WASM/C/LLVM harnesses.
+    echo "  WAV: WebAudio shim PCM -> engine audio pull -> game.wav (4 tiers)"
+    cat > "$OUT/wav_check.py" <<'PY'
+import math, struct, sys
+wav, frames, expected = sys.argv[1], int(sys.argv[2]), sys.argv[3].upper()
+d = open(wav, "rb").read()
+n = frames * 735
+errs = []
+if len(d) < 44:
+    errs.append("short")
+else:
+    riff, riff_sz = d[0:4], struct.unpack_from("<I", d, 4)[0]
+    wavefmt = d[8:16]
+    fmt_sz, fmt, ch, sr, br, align, bits = struct.unpack_from("<IHHIIHH", d, 16)
+    data_tag, data_sz = d[36:40], struct.unpack_from("<I", d, 40)[0]
+    if riff != b"RIFF": errs.append("riff")
+    if wavefmt != b"WAVEfmt ": errs.append("wavefmt")
+    if fmt_sz != 16: errs.append("fmtsize")
+    if fmt != 1: errs.append("format")
+    if ch != 1: errs.append("channels")
+    if sr != 44100: errs.append("rate")
+    if br != 88200: errs.append("byterate")
+    if align != 2: errs.append("align")
+    if bits != 16: errs.append("bits")
+    if data_tag != b"data": errs.append("data")
+    if riff_sz != 36 + n * 2: errs.append("riffsize")
+    if data_sz != n * 2: errs.append("datasize")
+    if len(d) != 44 + n * 2: errs.append("filesize")
+if len(d) == 44 + n * 2:
+    pcm = struct.unpack_from("<%dh" % n, d, 44)
+else:
+    pcm = struct.unpack_from("<%dh" % max(0, (len(d) - 44) // 2), d, 44) if len(d) > 44 else ()
+fnv = 14695981039346656037
+for s in pcm:
+    fnv ^= s & 0xFFFF
+    fnv = (fnv * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+fnv_hex = "%016X" % fnv
+if pcm:
+    rms = math.sqrt(sum(float(x) * x for x in pcm) / len(pcm)) / 32768.0
+    peak_i = max(abs(x) for x in pcm)
+    peak = peak_i / 32768.0
+    nonzero = sum(1 for x in pcm if x != 0)
+else:
+    rms = 0.0; peak_i = 0; peak = 0.0; nonzero = 0
+non_silent = peak > 0.001 and rms > 1e-5 and nonzero > n // 10 and len(pcm) == n
+match = (fnv_hex == expected) and len(pcm) == n
+hdr_ok = len(errs) == 0
+ok = hdr_ok and non_silent and match
+print("WAV_CHECK file=%s frames=%d samples=%d got_samples=%d size=%d rms=%.6f peak=%.6f peak_abs=%d nonzero=%d fnv=%s expected=%s match=%d header=%s sample_count=%s non_silent=%d ok=%d" % (
+    wav.rsplit("/", 1)[-1], frames, n, len(pcm), len(d), rms, peak, peak_i, nonzero, fnv_hex, expected,
+    1 if match else 0, "ok" if hdr_ok else "bad:" + ",".join(errs),
+    "ok" if len(d) == 44 + n * 2 and len(pcm) == n else "bad", 1 if non_silent else 0, 1 if ok else 0))
+sys.exit(0 if ok else 1)
+PY
+    mkdir -p "$OUT/zig_wav"; rm -f "$OUT/zig_wav/game.wav"
+    ( cd "$OUT/zig_wav" && "$RUNNER" "$CART" --noauto --frames "$FRAMES" --movie "$MOVIE" --state-hash-abi ) >"$OUT/zig_wav.log" 2>&1
+    zrc=$?
+    zig_wav_end=$(grep -oE 'state hash \(abi\): 0x[0-9A-F]+' "$OUT/zig_wav.log" | grep -oE '0x[0-9A-F]+' | tail -1)
+    if [ "$zrc" -eq 0 ] && [ -s "$OUT/zig_wav/game.wav" ]; then
+        cp "$OUT/zig_wav/game.wav" "$OUT/wav.zig.wav"
+        if [ -n "$native_end" ] && [ "$zig_wav_end" = "$native_end" ]; then
+            ok "Zig WAV run (audio enabled): $(grep -oE 'wrote game.wav \([0-9]+ samples\)' "$OUT/zig_wav.log" | tail -1); state hash $zig_wav_end == --no-audio baseline"
+        else
+            bad "Zig WAV run end hash $zig_wav_end != baseline $native_end"
+        fi
+    else
+        bad "Zig WAV run failed (rc=$zrc)"; tail -4 "$OUT/zig_wav.log" >&2
+    fi
+    wav_ok=1
+    declare -A wav_fnv=()
+    for tier in zig wasm c ll; do
+        wf="$OUT/wav.$tier.wav"
+        if [ ! -s "$wf" ]; then
+            bad "missing $tier WAV ($wf)"; wav_ok=0; continue
+        fi
+        python3 "$OUT/wav_check.py" "$wf" "$FRAMES" "$base_audio" >"$OUT/wav_$tier.log" 2>&1
+        wrc=$?
+        wout=$(cat "$OUT/wav_$tier.log")
+        if [ "$wrc" -eq 0 ]; then
+            ok "WAV $tier: $wout"
+            wav_fnv[$tier]=$(echo "$wout" | grep -oE 'fnv=[0-9A-F]+' | head -1 | cut -d= -f2)
+        else
+            bad "WAV $tier check failed: $wout"; wav_ok=0
+        fi
+    done
+    if [ "$wav_ok" -eq 1 ] && [ -s "$OUT/wav.wasm.wav" ] && [ -s "$OUT/wav.c.wav" ] && [ -s "$OUT/wav.ll.wav" ]; then
+        if cmp -s "$OUT/wav.zig.wav" "$OUT/wav.wasm.wav" && cmp -s "$OUT/wav.zig.wav" "$OUT/wav.c.wav" && cmp -s "$OUT/wav.zig.wav" "$OUT/wav.ll.wav"; then
+            ok "WAV 4-tier PCM identical: Zig = WASM = C AOT = LLVM AOT ($(stat -c%s "$OUT/wav.zig.wav") B, fnv=${wav_fnv[zig]:-?} == audio_hash=$base_audio)"
+        else
+            bad "WAV 4-tier PCM files differ"
+        fi
+    else
+        bad "WAV 4-tier comparison skipped (missing/failed tier WAV)"
+    fi
+    # WAV sabotage: tamper the audio pull path (+1 LSB per sample) in a temp
+    # copy of runtime/src, rebuild the runner, and assert the 60f WAV check fails.
+    rm -rf "$OUT/sab_runtime"; mkdir -p "$OUT/sab_runtime"; cp -a runtime/src "$OUT/sab_runtime/src"
+    python3 - "$OUT/sab_runtime/src/dom_2d.zig" >"$OUT/sab_wav.log" 2>&1 <<'PY'
+import hashlib, pathlib, sys
+p = pathlib.Path(sys.argv[1]); base = p.read_bytes()
+old = b"const iv: i32 = @intFromFloat(nf * 32768.0);"
+new = b"const iv: i32 = @as(i32, @intFromFloat(nf * 32768.0)) + 1;"
+assert base.count(old) == 1, "pullPcm anchor not unique/found"
+txt = base.replace(old, new, 1); assert txt != base, "sabotage did not change bytes"
+p.write_bytes(txt)
+print("SABOTAGE audio path pullPcm +1 LSB sha=%s -> %s" % (
+    hashlib.sha256(base).hexdigest()[:16], hashlib.sha256(txt).hexdigest()[:16]))
+PY
+    if [ $? -eq 0 ] && ! cmp -s runtime/src/dom_2d.zig "$OUT/sab_runtime/src/dom_2d.zig"; then
+        if "$ZIG" build-exe "$OUT/sab_runtime/src/runner.zig" -O ReleaseSafe -lc -femit-bin="$OUT/sab_runner" >"$OUT/sab_runner_build.log" 2>&1; then
+            mkdir -p "$OUT/sab_wav"; rm -f "$OUT/sab_wav/game.wav"
+            ( cd "$OUT/sab_wav" && "$OUT/sab_runner" "$CART" --noauto --frames 60 --movie "$MOVIE" --state-hash-abi ) >"$OUT/sab_wav_run.log" 2>&1
+            srrc=$?
+            python3 "$OUT/wav_check.py" "$OUT/sab_wav/game.wav" 60 "$base60_audio" >"$OUT/sab_wav_check.log" 2>&1
+            src=$?
+            if [ "$srrc" -eq 0 ] && [ -s "$OUT/sab_wav/game.wav" ] && [ "$src" -ne 0 ] \
+               && grep -q 'match=0' "$OUT/sab_wav_check.log"; then
+                ok "WAV audio-path sabotage landed: $(cat "$OUT/sab_wav.log"); tampered 60f WAV fails check vs base $base60_audio: $(cat "$OUT/sab_wav_check.log")"
+            else
+                bad "WAV audio-path sabotage did not fail the check (run rc=$srrc check rc=$src)"; tail -3 "$OUT/sab_wav_check.log" "$OUT/sab_wav_run.log" >&2
+            fi
+        else
+            bad "sabotaged-runner build failed"; tail -5 "$OUT/sab_runner_build.log" >&2
+        fi
+    else
+        bad "WAV audio-path sabotage did not land"
     fi
 
     # anti-vacuous: corrupt WASM input (bit0) on last frame

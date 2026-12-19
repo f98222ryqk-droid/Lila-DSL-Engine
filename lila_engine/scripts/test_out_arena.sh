@@ -67,7 +67,7 @@ say "   $(grep -m1 'PASS: 9 snapshot hashes' "$OUT/state.log")"
 
 # ---- 6. the wasm target (slab path) builds -----------------------------
 say "== wasm build"
-( cd runtime && "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -fno-entry \
+( cd runtime && "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -mcpu=generic+simd128 -fno-entry \
     -rdynamic -O ReleaseSmall ) >"$OUT/wasm.log" 2>&1 \
     || { bad "wasm build"; tail -5 "$OUT/wasm.log"; }
 [ -f runtime/wasm.wasm ] && say "   wasm: $(stat -c%s runtime/wasm.wasm) bytes"

@@ -4,7 +4,43 @@ All notable changes to LILA Engine are recorded here.
 
 ## [Unreleased] - 2026-12-17
 
+### Fixed
+
+- Display epilogue `/255` colour scaling bug: `pixelCtx`, `runMulti` and
+  `pixel8` in the hand-written `runtime/src/display_epilogue.zig` / `.wgsl`
+  evaluated `clamp01(gr*255+d) / 255`, so clamp01 ran in 0..255 code space,
+  returned at most 1.0, and the final `/255` collapsed every colour to near
+  zero (regression pin before: flat `(16,16,16)`, default `(16,16,16)`).
+  Corrected grouping is `clamp01((gr*255+d) / 255)` (vector and WGSL match);
+  after: flat `(156,200,229)`, default `(148,200,229)`. `spec/render_spec.toml`
+  only declares epilogue order/default, so no generated file or opcode was
+  edited. The WGSL twin now uses residual-refined `div_rn`/`sqrt_rn` because
+  WGSL `/` is only guaranteed to 2.5 ULP and `sqrt` to 2 ULP (the restored
+  full-range values exposed 2 last-ULP byte crossings); byte parity is now
+  0 diff over 900000 bytes and 0 diff over 300000 RG10 words (`first=0xC0000000`),
+  with the new `probe_epilogue_rg10.zig` exercising `pixel8`. Added regression
+  test and `/255` sabotage leg. No state golden changed (90/90 + 9/9).
+- WebAudio shim PCM now reaches engine audio output: the 44100 Hz integer
+  mixer's 735-sample frames recorded in `dom_2d.zig` aux PCM are pulled by
+  `audio.pull` (host statics outside `c.mem`, reset on init and timetravel
+  restore) without changing the legacy audio hash or state. Runner output is
+  a real mono 16-bit `game.wav`; `test_shim_2d_audio.sh` verifies header,
+  sample count, RMS/peak and 4-tier byte identity (360 frames -> 529244 B,
+  264600 samples, RMS 0.367040, peak 0.687500, FNV `1278BE90ADBCB27B` ==
+  `audio_hash`) and asserts a `+1 LSB` `pullPcm` sabotage fails.
+
 ### Added
+
+- WASM `simd128`: enabled `-mcpu=generic+simd128` in `scripts/build_engine.sh`,
+  `scripts/test_wasm_fresh.sh` (approved edit) and the other wasm build/probe
+  scripts; rebuilt tracked `runtime/wasm.wasm` and `web/lila.wasm` (974447 B,
+  sha256 `6c562424...124f2e`). `test_wasm_diff.sh` ALL GREEN (630 samples
+  zero diffs + movie arm), `test_turbo_rush_full.sh` PASS 40 FAIL 0 with
+  unchanged seed 7/8 hashes, Merkle roots, rollback and RG10 0-diff. Web frame
+  time (60 frames, 512x384, median of 5 idle runs with spread): before
+  **14.4240 ms/frame** (13.4980..17.8781, spread 4.3801), after
+  **13.9949 ms/frame** (12.5941..15.7967, spread 3.2026), rows/fnv/state
+  identical (`rows=863 fnv=A50D85A135CDE603 state=F6165DBF096B0082`).
 
 - LILA-SSA Slice 1 full Turbo Rush hardening: new gate
   `scripts/test_turbo_rush_full.sh` (PASS 40 FAIL 0) runs the exact unmodified

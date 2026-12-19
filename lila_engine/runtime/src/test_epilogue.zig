@@ -123,9 +123,9 @@ fn oldOrderPixel(r: f32, g: f32, b: f32, x: u32, y: u32, w: u32, h: u32, st: *co
     const t = [3]f32{ epi.tonemap(v[0]), epi.tonemap(v[1]), epi.tonemap(v[2]) };
     const d = epi.ditherAt(x, y, st);
     return .{
-        epi.quantize(epi.transfer(epi.clamp01(t[0] * 255.0 + d) / 255.0)),
-        epi.quantize(epi.transfer(epi.clamp01(t[1] * 255.0 + d) / 255.0)),
-        epi.quantize(epi.transfer(epi.clamp01(t[2] * 255.0 + d) / 255.0)),
+        epi.quantize(epi.transfer(epi.clamp01((t[0] * 255.0 + d) / 255.0))),
+        epi.quantize(epi.transfer(epi.clamp01((t[1] * 255.0 + d) / 255.0))),
+        epi.quantize(epi.transfer(epi.clamp01((t[2] * 255.0 + d) / 255.0))),
     };
 }
 
@@ -324,6 +324,31 @@ test "one 1920x1080 frame: multi-pass vs single-pass timing" {
         @as(f64, @floatFromInt(median5(compact))) / 1e6,
         n,
     });
+}
+
+test "regression: dither clamp in code space (no /255 collapse)" {
+    var st = epi.Style{};
+    st.exposure = 1.0;
+    st.saturation = 1.0;
+    st.contrast = 1.0;
+    st.vignette = 0.0;
+    st.dither = false;
+    const p = epi.pixel(0.25, 0.5, 1.0, 10, 10, 64, 48, &st);
+    const def = epi.pixel(0.25, 0.5, 1.0, 10, 10, 64, 48, &epi.Style{});
+    std.debug.print("EPI regression flat_out=({d},{d},{d}) default_out=({d},{d},{d})\n", .{ p[0], p[1], p[2], def[0], def[1], def[2] });
+    // The pre-fix /255 formula collapsed every non-zero channel to 16.
+    try std.testing.expect(p[0] != 16 or p[1] != 16 or p[2] != 16);
+    try std.testing.expect(p[0] < p[1] and p[1] < p[2]);
+    try std.testing.expect(p[0] >= 150 and p[0] <= 162);
+    try std.testing.expect(p[1] >= 195 and p[1] <= 207);
+    try std.testing.expect(p[2] >= 222 and p[2] <= 235);
+    // Exact law: clamp in code space [0,255], divide by 255, transfer, quantize.
+    const t = [3]f32{ epi.tonemap(0.25), epi.tonemap(0.5), epi.tonemap(1.0) };
+    const g = epi.gradeCtx(t[0], t[1], t[2], 10, 10, epi.Ctx.init(64, 48), &st);
+    for (0..3) |ch| {
+        const want = epi.quantize(epi.transfer(epi.clamp01((g[ch] * 255.0) / 255.0)));
+        try std.testing.expectEqual(want, p[ch]);
+    }
 }
 
 test "bounds: tonemap ends, monotonicity, range, finiteness" {

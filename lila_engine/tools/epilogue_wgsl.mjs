@@ -32,12 +32,14 @@ function findChromium() {
     names = [];
   }
   for (const n of names) {
-    const d = path.join(cache, n, "chrome-linux");
-    if (fs.existsSync(path.join(d, "libvulkan.so.1")) && fs.existsSync(path.join(d, "vk_swiftshader_icd.json"))) {
-      return d;
+    for (const sub of ["chrome-linux", "chrome-linux64"]) {
+      const d = path.join(cache, n, sub);
+      if (fs.existsSync(path.join(d, "libvulkan.so.1")) && fs.existsSync(path.join(d, "vk_swiftshader_icd.json"))) {
+        return d;
+      }
     }
   }
-  console.error("error: no SwiftShader Vulkan in ~/.cache/ms-playwright/chromium-*/chrome-linux");
+  console.error("error: no SwiftShader Vulkan in ~/.cache/ms-playwright/chromium-*/chrome-linux*")
   console.error("       fix: npx playwright install chromium");
   process.exit(2);
 }
@@ -149,6 +151,34 @@ for (let i = 0; i < n * 3; i++) {
 const info = adapter.info ?? {};
 console.log(`WGSL ran n=${n} adapter=${info.device ?? info.vendor ?? "swiftshader"}`);
 console.log(`WGSL bytes diff=${diff} n=${n * 3} worst=${worst}`);
+
+// RG10 parity: pack the WGSL bytes to 10-bit channels and compare with the
+// Zig 8-lane SIMD probe (build/epilogue_vectors/zig_rg10.bin).
+const q10 = (b) => ((b * 1023 + 127) / 255) | 0;
+const wgslRg = Buffer.alloc(n * 4);
+let firstWord = 0;
+for (let i = 0; i < n; i++) {
+  const w = ((q10(wgsl[i * 3]) & 1023) | ((q10(wgsl[i * 3 + 1]) & 1023) << 10) |
+    ((q10(wgsl[i * 3 + 2]) & 1023) << 20) | (3 << 30)) >>> 0;
+  if (i === 0) firstWord = w;
+  wgslRg.writeUInt32LE(w, i * 4);
+}
+fs.writeFileSync(path.join(dir, "wgsl_rg10.bin"), wgslRg);
+const zigRgPath = path.join(dir, "zig_rg10.bin");
+if (fs.existsSync(zigRgPath)) {
+  const zigRg = fs.readFileSync(zigRgPath);
+  let rgDiff = Math.abs(zigRg.length - wgslRg.length) / 4;
+  let rgWorst = 0;
+  for (let i = 0; i < Math.min(zigRg.length, wgslRg.length); i += 4) {
+    if (zigRg.readUInt32LE(i) !== wgslRg.readUInt32LE(i)) {
+      rgDiff++;
+      rgWorst = 1;
+    }
+  }
+  console.log(`WGSL RG10 diff=${rgDiff} n=${n} first=0x${firstWord.toString(16).toUpperCase()} worst=${rgWorst}`);
+} else {
+  console.log(`WGSL RG10 n=${n} first=0x${firstWord.toString(16).toUpperCase()} zig_missing=1`);
+}
 if (first >= 0) {
   const px = Math.floor(first / 3);
   const ch = first % 3;

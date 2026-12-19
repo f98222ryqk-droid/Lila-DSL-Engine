@@ -2,6 +2,70 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-19 — Slice 2: epilogue `/255` fix, WebAudio shim PCM -> WAV, WASM `simd128`
+
+- **A — display epilogue colour scaling**: fixed clamp/divide grouping in the
+  hand-written runtime epilogue (`runtime/src/display_epilogue.zig` and
+  `runtime/src/display_epilogue.wgsl`; `spec/render_spec.toml` only declares
+  epilogue order/default, no generated file or opcode changed). Buggy
+  `clamp01(gr*255+d) / 255` clamped code-space values to 1 then divided by
+  255; correct `clamp01((gr*255+d) / 255)` (vector `clamp8((r*255+d)/255)`,
+  WGSL same). Regression pin: before `flat_out=(16,16,16)
+  default_out=(16,16,16)`, after `flat_out=(156,200,229)
+  default_out=(148,200,229)`. WGSL residual-refined `div_rn`/`sqrt_rn`
+  (WGSL `/` 2.5 ULP, `sqrt` 2 ULP) gives `WGSL bytes diff=0 n=900000 worst=0`
+  and `WGSL RG10 diff=0 n=300000 first=0xC0000000 worst=0`; RG10 files
+  byte-identical 1,200,000 B sha `542b776f...`. New
+  `runtime/src/probe_epilogue_rg10.zig` exercises `epi.pixel8`. New saved
+  reference `zig.bin` sha `93e1a474...` (in.bin unchanged `8cca8bc...`);
+  `EPI order cut=14575 worst=35`. `test_mosaic_hdrp.sh` PASS (clean timing
+  median of 5: multi 49.070 ms, single 69.146 ms, compact 13.319 ms;
+  `/255` sabotage leg fails exit 1). No state golden changed: state gate still
+  90/90 hashes + 9/9 snapshots.
+- **B — WebAudio shim PCM -> engine audio/WAV**: `dom_2d.zig` module-local
+  host sink (`host_sid`, `host_active`, `pcm_ready`, `pcm_pos`, untouched
+  `c.mem`), `reset`/`resetHostAudio` wired into `engine.init` and
+  `timetravel` restore; `audio.pull` prepends the DOM branch so the runner
+  without `--no-audio` writes `game.wav` with exact i16 from the 735-sample
+  44100 Hz integer mixer while legacy audio hash/state is unchanged
+  (audio-enabled state hash `0xBE3F076B310B0511` == `--no-audio`).
+  `test_shim_2d_audio.sh` PASS 35 FAIL 0: 360 frames / 264600 samples,
+  WAV 529244 B, 44-byte RIFF mono 44100 Hz 16-bit, RMS 0.367040, peak
+  0.687500 (peak_abs 22528), nonzero 264576, FNV
+  `1278BE90ADBCB27B` == `audio_hash`; Zig/WASM/C/LLVM WAVs byte-identical.
+  Sabotage (temp copy `pullPcm +1 LSB`) source sha
+  `b1a81224a62fb886 -> c7f24e977d986565`, 60f WAV FNV
+  `B2D5E691FC1D8C1F -> 21D7D2CF2CB6673F` and check fails.
+- **C — WASM `simd128`**: `-mcpu=generic+simd128` added to
+  `build_engine.sh`, `test_wasm_fresh.sh` and the other wasm build/probe
+  scripts; rebuilt `runtime/wasm.wasm` and `web/lila.wasm` (974447 B, sha256
+  `6c562424e3f60f792bc7e08cc80f8e3c1b960c13c6bfc9a42c8d9fb181124f2e`) and
+  `runtime/runner` (12,753,752 B). `test_wasm_diff.sh` ALL GREEN (31 checks,
+  21 carts, 630 samples 0 diffs; movie arm 7 carts / 84 samples + 2 MB image
+  identical). `test_turbo_rush_full.sh` PASS 40 FAIL 0; hashes unchanged:
+  seed7 last `0xDB342CDA8A7A521B`, seed8 last `0xFB0F6724AA8A5746`, Merkle
+  `0x3BAA1B1A68CB2D13`/`0x362BA3141C236A83`, rollback
+  `0xFE2CEDB0389895A5`/`0x4CCEB308ED97C6AE`, frame150 21/21 + visual 11
+  frames, RG10 `0xC94341DB` 0-diff, Slice 1 subsystems 138 checks, timing
+  runner 1157.78 ms (1149.02..1275.62, spread 126.60), WASM node 3507.26 ms
+  (3247.46..4111.69, spread 864.23), mem_kb=8192.0 heap_kb=785.3.
+- **Web frame time (60 frames, 512x384, median of 5 separate idle runs)**:
+  all rows=863 fnv=A50D85A135CDE603 state=F6165DBF096B0082 identical before
+  and after. Before: samples 17.8781, 16.5056, 13.4980, 13.5734, 14.4240;
+  median **14.4240 ms/frame**, min 13.4980, max 17.8781, spread 4.3801.
+  After: samples 15.7967, 14.1762, 13.9949, 13.5919, 12.5941; median
+  **13.9949 ms/frame**, min 12.5941, max 15.7967, spread 3.2026 (median
+  -0.4291 ms / -2.98% in this sample; spread -1.1775 ms).
+- **Standing gates (2026-12-19)**: `cargo test --release` 594 passed / 0
+  failed (399 lib + 195 bin, 2 ignored); `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh`, `render_gate.sh --strict`, `test_lila_ssa_abi.sh`
+  PASS 30 FAIL 0, `test_shim_sim.sh` PASS 19 FAIL 0,
+  `test_ts_completeness.sh` PASS (76/76 conformance, 250/250 fuzz, 5/5
+  sabotage), `test_shim_webgl.sh` PASS 26 FAIL 0, `test_shim_2d_audio.sh`
+  PASS 35 FAIL 0, `test_mosaic_hdrp.sh` PASS, `test_turbo_rush_full.sh`
+  PASS 40 FAIL 0; `test_wasm_fresh.sh` rerun post-commit. No new opcodes or
+  ABI; no generated WGSL/`spec` change; render gate naga remains green.
+
 ## Run 2026-12-18 — Sanad part 3, slice 5 (liblila_dom: Canvas2D + WebAudio + Input shims)
 
 - **Shims + cart**: new `runtime/shims/liblila_dom_2d_audio.ts` typed surface

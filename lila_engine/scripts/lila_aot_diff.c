@@ -36,6 +36,7 @@ uint64_t lila_state_hash(uint32_t fr);
 uint64_t lila_state_hash_legacy(uint32_t fr);
 uint8_t *lila_sram_ptr(void);   /* 256B battery block — SURVIVES lila_init */
 uintptr_t lila_sram_size(void);
+uintptr_t lila_audio_fill(int16_t *dst, uintptr_t samples);
 int32_t lila_loc_set(uint8_t loc); /* v56: the locale pin (env LILA_LOC) */
 uint8_t *lila_mem_ptr(void);
 size_t   lila_mem_size(void);
@@ -47,6 +48,8 @@ size_t   lila_mem_size(void);
 static uint32_t g_movie[8192];
 static int g_movie_n = 0;
 static int g_dom_dump = 0;
+static const char *g_wav_path = NULL;
+static int16_t g_wav_pcm[4096 * 735];
 static uint32_t mrd32(const uint8_t *b, size_t idx) {
     uint32_t v; memcpy(&v, b + idx * 4, 4); return v;
 }
@@ -116,8 +119,39 @@ static void run_pass(int install_aot, uint32_t frames, unsigned long long *hashe
         }
         lila_input_set(mask);
         lila_frame();
+        if (g_wav_path && install_aot) {
+            if (lila_audio_fill(&g_wav_pcm[(size_t)f * 735], 735) != 735) {
+                fprintf(stderr, "LILA_DIFF_WAV audio fill failed at frame %u\n", f);
+                failures++;
+            }
+        }
         hashes[f] = lila_state_hash(f + 1); // post-frame ABI counter (matches wasm/runner abi)
         g_leg[pno][f] = lila_state_hash_legacy(f + 1);
+    }
+    if (g_wav_path && install_aot) {
+        FILE *wf = fopen(g_wav_path, "wb");
+        if (!wf) {
+            fprintf(stderr, "cannot write wav %s\n", g_wav_path);
+            failures++;
+        } else {
+            uint32_t n_samples = frames * 735u;
+            unsigned char hdr[44];
+            memset(hdr, 0, sizeof(hdr));
+            memcpy(hdr, "RIFF", 4);
+            uint32_t riff = 36u + n_samples * 2u;
+            uint16_t fmt = 1u, ch = 1u, bits = 16u, align = 2u;
+            uint32_t sr = 44100u, br = 88200u, datab = n_samples * 2u, fmtlen = 16u;
+            memcpy(hdr + 4, &riff, 4); memcpy(hdr + 8, "WAVEfmt ", 8);
+            memcpy(hdr + 16, &fmtlen, 4); memcpy(hdr + 20, &fmt, 2);
+            memcpy(hdr + 22, &ch, 2); memcpy(hdr + 24, &sr, 4);
+            memcpy(hdr + 28, &br, 4); memcpy(hdr + 32, &align, 2);
+            memcpy(hdr + 34, &bits, 2); memcpy(hdr + 36, "data", 4);
+            memcpy(hdr + 40, &datab, 4);
+            fwrite(hdr, 1, 44, wf);
+            fwrite(&g_wav_pcm[0], 2, n_samples, wf);
+            fclose(wf);
+            printf("WAV wrote %s samples=%u bytes=%u\n", g_wav_path, n_samples, (unsigned)(44 + n_samples * 2u));
+        }
     }
 }
 
@@ -169,6 +203,8 @@ int main(int argc, char **argv) {
         printf("movie: %d input masks from %s\n", g_movie_n, movie_env);
     }
     if (getenv("LILA_DIFF_DOM_AUDIO")) g_dom_dump = 1;
+    const char *wav_env = getenv("LILA_DIFF_WAV");
+    if (wav_env && *wav_env) g_wav_path = wav_env;
     const char *hashes_env = getenv("LILA_DIFF_HASHES");
 
     /* ---- pass 1: pure interpreter (skipped with LILA_DIFF_ONLY_AOT) ---- */

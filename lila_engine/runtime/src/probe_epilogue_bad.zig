@@ -81,9 +81,9 @@ pub fn main() !void {
         const g = epi.grade(t[0], t[1], t[2], x, y, W, H, &st);
         const d = epi.ditherAt(x, y, &st);
         const bad = [3]u8{
-            epi.quantize(epi.transfer(epi.clamp01(g[0] * 255.0 + d) / 255.0)),
-            epi.quantize(epi.transfer(epi.clamp01(g[1] * 255.0 + d) / 255.0)),
-            epi.quantize(epi.transfer(epi.clamp01(g[2] * 255.0 + d) / 255.0)),
+            epi.quantize(epi.transfer(epi.clamp01((g[0] * 255.0 + d) / 255.0))),
+            epi.quantize(epi.transfer(epi.clamp01((g[1] * 255.0 + d) / 255.0))),
+            epi.quantize(epi.transfer(epi.clamp01((g[2] * 255.0 + d) / 255.0))),
         };
         const ref = [3]u8{ good[i * 3], good[i * 3 + 1], good[i * 3 + 2] };
         const w = byteDiff(bad, ref);
@@ -110,9 +110,9 @@ pub fn main() !void {
         const tt = [3]f32{ epi.tonemap(v[0]), epi.tonemap(v[1]), epi.tonemap(v[2]) };
         const d = epi.ditherAt(x, y, &st);
         const bad4 = [3]u8{
-            epi.quantize(epi.transfer(epi.clamp01(tt[0] * 255.0 + d) / 255.0)),
-            epi.quantize(epi.transfer(epi.clamp01(tt[1] * 255.0 + d) / 255.0)),
-            epi.quantize(epi.transfer(epi.clamp01(tt[2] * 255.0 + d) / 255.0)),
+            epi.quantize(epi.transfer(epi.clamp01((tt[0] * 255.0 + d) / 255.0))),
+            epi.quantize(epi.transfer(epi.clamp01((tt[1] * 255.0 + d) / 255.0))),
+            epi.quantize(epi.transfer(epi.clamp01((tt[2] * 255.0 + d) / 255.0))),
         };
         if (byteDiff(bad4, ref) > 0) grade_diffs += 1;
     }

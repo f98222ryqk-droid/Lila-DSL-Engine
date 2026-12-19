@@ -39,7 +39,7 @@ bad()  { FAIL=$((FAIL+1)); echo "  FAIL $*"; }
 echo "== wasm freshness gate =="
 
 # ---- 0. a fresh build of the current sources (temp path, never the tracked file)
-( cd runtime && "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -fno-entry \
+( cd runtime && "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -mcpu=generic+simd128 -fno-entry \
     -rdynamic -O ReleaseSmall -femit-bin="$OUT/fresh.wasm" ) > "$OUT/build.log" 2>&1
 if [ ! -f "$OUT/fresh.wasm" ]; then
   echo "  FAIL the fresh wasm build failed"; tail -20 "$OUT/build.log"; exit 1

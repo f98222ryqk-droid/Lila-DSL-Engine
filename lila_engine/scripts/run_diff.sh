@@ -87,7 +87,11 @@ build_and_run_c() {
   gcc -O2 -I"$out" -I$ROOT/runtime/src "$SCRIPTS/lila_aot_diff.c" "$out/lila_aot.o" -L"$BASE" -llila_c -llila_aot_bridge -Wl,-rpath,"$BASE" \
     -o "$out/diffbin" 2>"$out/link.log" || { echo "  [C] link FAILED:"; head -5 "$out/link.log"; return 1; }
   local cart_file=$2
-  "$out/diffbin" "$cart_file" "$frames" > "$out/run.log" 2>&1 || { echo "  [C] RUN FAILED:"; tail -4 "$out/run.log"; return 1; }
+  if [ -n "${LILA_DIFF_WAV_BASE:-}" ]; then
+    LILA_DIFF_WAV="${LILA_DIFF_WAV_BASE}.c.wav" "$out/diffbin" "$cart_file" "$frames" > "$out/run.log" 2>&1 || { echo "  [C] RUN FAILED:"; tail -4 "$out/run.log"; return 1; }
+  else
+    "$out/diffbin" "$cart_file" "$frames" > "$out/run.log" 2>&1 || { echo "  [C] RUN FAILED:"; tail -4 "$out/run.log"; return 1; }
+  fi
   grep -q "ALL .* BIT-IDENTICAL" "$out/run.log" || { echo "  [C] HASH MISMATCH:"; tail -4 "$out/run.log"; return 1; }
   return 0
 }
@@ -108,7 +112,11 @@ build_and_run_llvm() {
     "$SCRIPTS/lila_aot_diff.c" "$out/lila_aot.o" -L"$BASE" -llila_c -llila_aot_bridge -Wl,-rpath,"$BASE" \
     -o "$out/diffbin" 2>"$out/link.log" || { echo "  [LLVM] link FAILED:"; head -5 "$out/link.log"; return 1; }
   local cart_file=$2
-  "$out/diffbin" "$cart_file" "$frames" > "$out/run.log" 2>&1 || { echo "  [LLVM] RUN FAILED:"; tail -4 "$out/run.log"; return 1; }
+  if [ -n "${LILA_DIFF_WAV_BASE:-}" ]; then
+    LILA_DIFF_WAV="${LILA_DIFF_WAV_BASE}.ll.wav" "$out/diffbin" "$cart_file" "$frames" > "$out/run.log" 2>&1 || { echo "  [LLVM] RUN FAILED:"; tail -4 "$out/run.log"; return 1; }
+  else
+    "$out/diffbin" "$cart_file" "$frames" > "$out/run.log" 2>&1 || { echo "  [LLVM] RUN FAILED:"; tail -4 "$out/run.log"; return 1; }
+  fi
   grep -q "ALL .* BIT-IDENTICAL" "$out/run.log" || { echo "  [LLVM] HASH MISMATCH:"; tail -4 "$out/run.log"; return 1; }
   return 0
 }

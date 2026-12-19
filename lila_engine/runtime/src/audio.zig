@@ -536,6 +536,11 @@ fn decodeHalf() void {
 
 /// Pull n samples of decoded PCM into dst (i16). Host calls this.
 pub fn pull(dst: []i16) u32 {
+    // Slice 2: when the WebAudio shim is active its integer mix is the
+    // engine output (route the aux PCM[735] frame to the host WAV/mixer).
+    // This path writes only dst and never mutates hashed c.mem state.
+    const dom2 = @import("dom_2d.zig");
+    if (dom2.audioActive()) return dom2.pullPcm(dst);
     var written: u32 = 0;
     while (written < dst.len) {
         if (rdT(A_DEC_LEN) > rdT(A_DEC_POS)) {

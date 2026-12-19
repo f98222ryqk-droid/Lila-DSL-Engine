@@ -5,7 +5,7 @@
 //!   2. tonemap       t = present.tonemap(v)         (THE TREE'S OWN CURVE)
 //!   3. grade         luminance / saturation / contrast / vignette,
 //!                    applied AFTER the tonemap (display-referred)
-//!   4. dither        the 4x4 Bayer value in code space, |d| <= 48/255 LSB
+//!   4. dither        the 4x4 Bayer offset in code space (clamped [0,255] then /255)
 //!   5. transfer      gamma-2.0 display encode (sqrt), then nearest quantize
 //!
 //! Why gamma 2.0 and not sRGB's piecewise pow: the WGSL twin must agree BYTE
@@ -141,9 +141,9 @@ pub fn pixelCtx(r_in: f32, g_in: f32, b_in: f32, x: u32, y: u32, ctx: Ctx, st: *
     const d = ditherAt(x, y, st);
     // 5. transfer + nearest quantize
     const q = [3]f32{
-        clamp01(gr[0] * 255.0 + d) / 255.0,
-        clamp01(gr[1] * 255.0 + d) / 255.0,
-        clamp01(gr[2] * 255.0 + d) / 255.0,
+        clamp01((gr[0] * 255.0 + d) / 255.0),
+        clamp01((gr[1] * 255.0 + d) / 255.0),
+        clamp01((gr[2] * 255.0 + d) / 255.0),
     };
     return .{ quantize(transfer(q[0])), quantize(transfer(q[1])), quantize(transfer(q[2])) };
 }
@@ -205,9 +205,9 @@ pub fn runMulti(linear: []const [3]f32, w: u32, h: u32, st: *const Style, a: []f
         while (x < w) : (x += 1) {
             const i = @as(usize, y) * w + x;
             const d = ditherAt(x, y, st);
-            b[i * 3 + 0] = clamp01(a[i * 3 + 0] * 255.0 + d) / 255.0;
-            b[i * 3 + 1] = clamp01(a[i * 3 + 1] * 255.0 + d) / 255.0;
-            b[i * 3 + 2] = clamp01(a[i * 3 + 2] * 255.0 + d) / 255.0;
+            b[i * 3 + 0] = clamp01((a[i * 3 + 0] * 255.0 + d) / 255.0);
+            b[i * 3 + 1] = clamp01((a[i * 3 + 1] * 255.0 + d) / 255.0);
+            b[i * 3 + 2] = clamp01((a[i * 3 + 2] * 255.0 + d) / 255.0);
         }
     }
     // pass 5 — transfer + quantize: b -> bytes
@@ -316,7 +316,7 @@ inline fn clamp8(v: VF8) VF8 {
 
 /// One run of up to eight pixels of the SAME kind, all at row y, starting at
 /// pixel x0 (x0 + k < w). Returns the bytes in `dst` (8 per channel).
-inline fn pixel8(
+pub inline fn pixel8(
     linear: []const [3]f32,
     w: u32,
     y: u32,
@@ -366,9 +366,9 @@ inline fn pixel8(
     var vd: [8]f32 = undefined;
     inline for (0..8) |k| vd[k] = ditherAt(x0 + @as(u32, @intCast(k)), y, st);
     const d = @as(VF8, vd);
-    const qr = clamp8(r * v8(255.0) + d) / v8(255.0);
-    const qg = clamp8(g * v8(255.0) + d) / v8(255.0);
-    const qb = clamp8(b * v8(255.0) + d) / v8(255.0);
+    const qr = clamp8((r * v8(255.0) + d) / v8(255.0));
+    const qg = clamp8((g * v8(255.0) + d) / v8(255.0));
+    const qb = clamp8((b * v8(255.0) + d) / v8(255.0));
     // transfer (sqrt) + nearest quantize, ties up
     const br = @floor(@sqrt(qr) * v8(255.0) + v8(0.5));
     const bg = @floor(@sqrt(qg) * v8(255.0) + v8(0.5));

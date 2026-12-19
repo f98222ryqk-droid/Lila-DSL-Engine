@@ -130,6 +130,49 @@ const STATE_MAGIC: f32 = 208.0;
 const FNV_OFFSET: u64 = 14695981039346656037;
 const FNV_PRIME: u64 = 1099511628211;
 
+// Host audio sink state. Module-local (OUTSIDE c.mem): never hashed, never
+// snapshotted. The hashed aux PCM[735] cell plane is the source of truth;
+// these only track when the host has consumed the current frame's slice.
+var host_sid: u32 = 0;
+var host_active: bool = false;
+var pcm_ready: bool = false;
+var pcm_pos: u32 = 0;
+
+pub fn reset() void {
+    host_sid = 0;
+    host_active = false;
+    pcm_ready = false;
+    pcm_pos = 0;
+}
+
+pub fn resetHostAudio() void {
+    pcm_ready = false;
+    pcm_pos = 0;
+}
+
+pub fn audioActive() bool {
+    return host_active and host_sid < c.MAX_ARRS;
+}
+
+/// Pull the last rendered WebAudio frame into the host mixer/WAV sink.
+/// Reading the aux PCM cells does not mutate hashed state; frames with no
+/// render() call return silence.
+pub fn pullPcm(dst: []i16) u32 {
+    if (!audioActive()) return 0;
+    var n: u32 = 0;
+    while (n < dst.len) : (n += 1) {
+        if (pcm_ready and pcm_pos < PCM_LEN) {
+            const nf = rdF(host_sid, PCM + pcm_pos);
+            const iv: i32 = @intFromFloat(nf * 32768.0);
+            dst[n] = @intCast(std.math.clamp(iv, -32768, 32767));
+            pcm_pos += 1;
+        } else {
+            dst[n] = 0;
+        }
+    }
+    return n;
+}
+
 inline fn rdb(sid: u32, i: u32) u32 {
     if (i >= AUX_CAP) return 0;
     return c.rd32(c.garrElem(sid, i));
@@ -747,6 +790,8 @@ fn renderAudio(sid: u32) void {
     wrF(sid, HDR + H_AUD_FRAMES, rdF(sid, HDR + H_AUD_FRAMES) + 1.0);
     wrF(sid, HDR + H_AUD_PEAK, peak);
     wrF(sid, HDR + H_AUD_LAST, last);
+    pcm_ready = true;
+    pcm_pos = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -821,6 +866,8 @@ pub fn returnsFloat(sel: u8) bool {
 pub fn exec(sel: u8, sid: u32, cc: u8, args: []const i32) i32 {
     @setFloatMode(.strict);
     initState(sid);
+    host_sid = sid;
+    host_active = true;
     switch (sel) {
         26 => { // clear(r,g,b,a)
             setPaint(sid, C_BG, af(args[0]), af(args[1]), af(args[2]), af(args[3]));

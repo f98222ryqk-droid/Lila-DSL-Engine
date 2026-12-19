@@ -84,6 +84,7 @@ pub fn init(blob: []const u8) i32 {
     // with an empty GL context, exactly like a fresh page load.
     @import("dom_gl.zig").reset();
     @import("dom_js.zig").resetSession();
+    @import("dom_2d.zig").reset();
     const rc = loader.load(blob);
     if (rc != c.ERR_OK) return rc;
     // v26.5: stamp the pairing hash + retire a stale AOT table. Same-image

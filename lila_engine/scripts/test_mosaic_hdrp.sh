@@ -66,6 +66,39 @@ for mode in ctz stride; do
     fi
 done
 
+# the /255 colour-scaling regression: restoring the old clamp-before-divide
+# formula in pixelCtx must make the focused regression test fail loudly.
+cp "$OUT/epi_src.bak" "$SRC"
+python3 - "$SRC" > "$OUT/sab_255.log" 2>&1 <<'PYEOF'
+import hashlib, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+base = s.encode()
+for i in range(3):
+    old = "clamp01((gr[%d] * 255.0 + d) / 255.0)" % i
+    new = "clamp01(gr[%d] * 255.0 + d) / 255.0" % i
+    assert s.count(old) == 1, "fixed formula not unique/found: %s" % old
+    s = s.replace(old, new, 1)
+assert s.encode() != base, "255 sabotage did not change bytes"
+p.write_text(s)
+print("SABOTAGE /255 bug restored in pixelCtx sha=%s -> %s" % (
+    hashlib.sha256(base).hexdigest()[:16], hashlib.sha256(s.encode()).hexdigest()[:16]))
+PYEOF
+if [ $? -eq 0 ]; then
+    ( cd runtime && timeout 180 "$ZIG" test -OReleaseFast src/test_epilogue.zig --test-filter "regression: dither clamp" ) > "$OUT/corrupt_255.log" 2>&1
+    rc=$?
+    cp "$OUT/epi_src.bak" "$SRC"
+    line="$(grep -oE 'EPI regression [^[:cntrl:]]*' "$OUT/corrupt_255.log" | head -1)"
+    if [ "$rc" -eq 0 ]; then
+        bad "/255 regression was NOT detected — the check is vacuous"
+    else
+        echo "   CORRUPT /255 regression -> exit $rc ($(cat "$OUT/sab_255.log"))"
+    fi
+else
+    cp "$OUT/epi_src.bak" "$SRC"
+    bad "/255 sabotage did not land"
+fi
+
 # the narrowed fast-math exclusion: a fake define in a GENERATED registry
 # must still fail the float-rule audit, and removing it must pass again
 REG=runtime/src/gen_spec_registry.zig
@@ -94,6 +127,10 @@ rc=$?
 frames="$(grep -oE 'EPI frames n=[0-9]+ diffs=[0-9]+ px=[0-9]+' "$OUT/epi.log" | head -1)"
 [ -n "$frames" ] && echo "   $frames" || bad "no ten-frame comparison"
 echo "$frames" | grep -q "diffs=0" || bad "single-pass and multi-pass bytes differ on the real frames"
+regp="$(grep -oE 'EPI regression flat_out=\([0-9]+,[0-9]+,[0-9]+\) default_out=\([0-9]+,[0-9]+,[0-9]+\)' "$OUT/epi.log" | head -1)"
+[ -n "$regp" ] && echo "   $regp" || bad "no /255 regression line"
+echo "$regp" | grep -q 'flat_out=(156,200,229) default_out=(148,200,229)' \
+    || bad "/255 colour-scaling regression values moved (want flat (156,200,229), default (148,200,229))"
 order="$(grep -oE 'EPI order cut=[0-9]+ worst=[0-9]+' "$OUT/epi.log" | head -1)"
 [ -n "$order" ] && echo "   $order" || bad "no old-order comparison"
 cmp_line="$(grep -oE 'EPI compact frames n=10 patterns=[0-9]+ diffs=[0-9]+ cover_bad=[0-9]+ px=[0-9]+' "$OUT/epi.log" | head -1)"
@@ -161,6 +198,14 @@ vrc=$?
 [ "$vrc" -eq 0 ] || bad "the epilogue vector emitter failed (see $OUT/vectors.log)"
 grep -oE "VECTORS [^[:cntrl:]]*" "$OUT/vectors.log" | head -1 | sed 's/^/   /'
 
+# RG10 probe over the FIXED epilogue path: Zig 8-lane SIMD (pixel8) vs WGSL.
+rm -f build/epilogue_vectors/zig_rg10.bin build/epilogue_vectors/wgsl_rg10.bin
+( cd runtime && "$ZIG" run -OReleaseFast src/probe_epilogue_rg10.zig ) > "$OUT/rg10_zig.log" 2>&1
+rrc=$?
+[ "$rrc" -eq 0 ] || bad "the epilogue RG10 SIMD probe failed (see $OUT/rg10_zig.log)"
+rg10_zig_line="$(grep -oE 'EPI_RG10 zig [^[:cntrl:]]*' "$OUT/rg10_zig.log" | head -1)"
+[ -n "$rg10_zig_line" ] && echo "   $rg10_zig_line" || bad "no Zig epilogue RG10 line"
+
 node tools/epilogue_wgsl.mjs > "$OUT/wgsl.log" 2>&1
 wrc=$?
 grep -oE "WGSL ran [^[:cntrl:]]*" "$OUT/wgsl.log" | head -1 | sed 's/^/   /'
@@ -173,6 +218,19 @@ else
     echo "$wg" | grep -q "diff=0 " || bad "the WGSL path does not match the Zig bytes"
 fi
 [ "$wrc" -eq 0 ] || bad "the WGSL runner failed (exit $wrc)"
+rg="$(grep -oE 'WGSL RG10 diff=[0-9]+ n=[0-9]+ first=0x[0-9A-F]+ worst=[0-9]+' "$OUT/wgsl.log" | head -1)"
+if [ -z "$rg" ]; then
+    bad "no Zig SIMD vs WGSL RG10 comparison (see $OUT/wgsl.log)"
+else
+    echo "   $rg"
+    echo "$rg" | grep -q "diff=0 " || bad "the fixed epilogue RG10 path differs between Zig SIMD and WGSL"
+fi
+if [ -s build/epilogue_vectors/zig_rg10.bin ] && [ -s build/epilogue_vectors/wgsl_rg10.bin ] \
+   && cmp -s build/epilogue_vectors/zig_rg10.bin build/epilogue_vectors/wgsl_rg10.bin; then
+    echo "   RG10 files byte-identical ($(stat -c%s build/epilogue_vectors/zig_rg10.bin) B)"
+else
+    bad "epilogue RG10 files missing or different"
+fi
 
 # ---- 3. the narrowed float-rule audit, clean -------------------------
 echo "== 3. float rules after the narrowed exclusion"

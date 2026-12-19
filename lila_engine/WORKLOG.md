@@ -7902,3 +7902,132 @@ toggles, and a per-frame computed-property cache (`cpropUncached` split).
 - Cleanup: restored `runtime/src/engine_config.zig` default profile and
   tracked `build/render_gate` files; removed temp gate/build scratch dirs
   (`build/probe`, `build/turbo_rush_full`, `build/turbo_rush_slice6`).
+
+## Slice 2 — epilogue `/255` fix, WebAudio shim PCM -> WAV, WASM `simd128` (2026-12-19)
+
+### A. display_epilogue colour scaling fix
+- Root cause: `runtime/src/display_epilogue.zig` and `.wgsl` are hand-written
+  runtime files, not spec-generated (`spec/render_spec.toml` only declares the
+  `[[epilogue]] hdrp_single_pass` order/default; no generated WGSL, opcode or
+  ABI changed, so neither spec nor `cargo build` was edited). `pixelCtx`,
+  `runMulti` and `pixel8` grouped the clamp as
+  `clamp01(gr * 255.0 + d) / 255.0`: clamp01 saw code-space values 0..255,
+  clamped down to 1.0, and the trailing `/255` then produced ~0..0.0039
+  before gamma encode, so colours collapsed. Fixed grouping to
+  `clamp01((gr * 255.0 + d) / 255.0)` scalar/multi and
+  `clamp8((r * 255.0 + d) / 255.0)` vector; WGSL uses the same grouping.
+- Exact before/after regression (`EPI regression` pin in
+  `runtime/src/test_epilogue.zig`): before fix both paths returned
+  `flat_out=(16,16,16) default_out=(16,16,16)`; after fix
+  `flat_out=(156,200,229) default_out=(148,200,229)`.
+- WGSL parity reason: once the full-range values were restored, the old WGSL
+  twin first differed in 2 bytes near the 201.99998 and 223.99998 quantize
+  thresholds because WGSL only guarantees `/` to 2.5 ULP and `sqrt` to 2 ULP
+  while Zig strict `/` and `@sqrt` are correctly rounded. Added
+  residual-refined `div_rn` / `sqrt_rn` in `display_epilogue.wgsl` built on
+  WGSL's correctly-rounded `+ - *` with Dekker-split TwoProd, TwoSum and a
+  residual step (hardware divide/sqrt only as estimate). Result:
+  `WGSL bytes diff=0 n=900000 worst=0`,
+  `WGSL RG10 diff=0 n=300000 first=0xC0000000 worst=0`, RG10 files
+  byte-identical (1,200,000 B, sha256
+  `542b776ff3112adf125cb86d164720bff06842942672c34679730b41d9532ca9`).
+- Probe/golden updates: new `runtime/src/probe_epilogue_rg10.zig` exercises
+  `epi.pixel8` directly and writes 300000 packed RG10 words
+  (`EPI_RG10 zig n=300000 first=0xC0000000`); `tools/epilogue_wgsl.mjs`
+  reads the RG10 input, writes/compares WGSL RG10 and exits non-zero on diff,
+  and accepts Playwright `chrome-linux64` as well as `chrome-linux`.
+  `build/epilogue_vectors/zig.bin` regenerated sha `93e1a474...` (old
+  `6876fe5b...`; `in.bin` unchanged `8cca8bc2...`);
+  `EPI order cut=14575 worst=35` (old order probe measurement was
+  `cut=1119 worst=16` under the broken scaling). No display frame golden or
+  state golden was re-recorded: `test_epilogue.zig` 28 tests pass,
+  `EPI frames n=10 diffs=0 px=112896`, compact diffs=0 cover_bad=0
+  patterns=40, state gate 90/90 + 9/9 unchanged.
+- Gate/sabotage: `test_mosaic_hdrp.sh` PASS with corruption legs caught,
+  `/255` sabotage leg (old grouping restored in `pixelCtx`) source sha
+  `887685b41489ac6b -> ddc1728edc54bbc5` and gate exits 1, WGSL/RG10
+  0-diff, clean timing median of 5: multi 49.070 ms, single 69.146 ms,
+  compact 13.319 ms (px=2073600, stat=median). Naga validation stays green
+  in `render_gate.sh --strict`.
+
+### B. WebAudio shim PCM into engine audio / WAV
+- `runtime/src/dom_2d.zig` now keeps module-local host sink statics
+  (`host_sid`, `host_active`, `pcm_ready`, `pcm_pos`) outside `c.mem`;
+  `reset()` clears host state from `engine.init`, `resetHostAudio()` clears
+  pending PCM from `timetravel` restore, `exec` records host sid/active and
+  `renderAudio` marks the 735-sample 44100 Hz integer-mixed frame ready.
+  `audio.pull` checks `dom_2d.audioActive()` and returns exact i16 from
+  `pullPcm()` before the legacy mixer; legacy state is untouched, so the
+  deterministic audio hash and state hashes are unchanged (Zig audio-enabled
+  state hash `0xBE3F076B310B0511` == `--no-audio`). Runner without
+  `--no-audio` now writes `game.wav` for a DOM game.
+- Harnesses: `scripts/wasm_dom_aux.mjs --wav` saves/restores the scratch
+  window around `lila_audio_fill(scratchOff, 735)` per frame and writes the
+  44-byte-header mono WAV; `scripts/lila_aot_diff.c` captures AOT pass-2 PCM
+  when `LILA_DIFF_WAV` is set; `scripts/run_diff.sh` honors
+  `LILA_DIFF_WAV_BASE` (`.c.wav` / `.ll.wav`).
+- `test_shim_2d_audio.sh`: PASS 35 FAIL 0 (prior 28 checks + 7 WAV/tier/
+  sabotage checks). 360 frames -> 264600 samples (=360*735), WAV 529244 B,
+  header RIFF/WAVE mono 44100 Hz 16-bit, RMS 0.367040, peak 0.687500
+  (`peak_abs=22528`), nonzero 264576, FNV `1278BE90ADBCB27B` ==
+  `audio_hash`; Zig/WASM/C/LLVM WAVs byte-identical. Existing 4-tier parity,
+  rollback (`0xCC31...`/`0xF54...`, step61 differs), visual 360 frames and
+  RG10 `0xD785...` 0-diff remain green.
+- Sabotage leg: temp copy of `runtime/src` with `pullPcm` patched `+1 LSB`
+  (source sha `b1a81224a62fb886 -> c7f24e977d986565`) builds a separate
+  runner; 60f WAV FNV moved `B2D5E691FC1D8C1F -> 21D7D2CF2CB6673F`,
+  `match=0`, WAV check fails as asserted; tracked sources were not changed.
+
+### C. WASM `simd128`
+- Added `-mcpu=generic+simd128` to wasm builds in
+  `scripts/build_engine.sh`, `scripts/test_wasm_fresh.sh` (Sanad-approved),
+  `scripts/test_turbo_rush_full.sh`, `scripts/test_turbo_rush_mosaic.sh`,
+  `scripts/verify_web.sh`, `scripts/test_web_turbo.sh`,
+  `scripts/test_out_arena.sh`. Rebuilt `runtime/wasm.wasm` and
+  `web/lila.wasm` (both 974447 B, sha256
+  `6c562424e3f60f792bc7e08cc80f8e3c1b960c13c6bfc9a42c8d9fb181124f2e`) and
+  `runtime/runner` (12,753,752 B). Fresh build sha equals both tracked blobs;
+  `test_wasm_fresh.sh` rerun after commit against HEAD.
+- `test_wasm_diff.sh`: ALL GREEN, 31 checks, 21 carts, 630 no-input chain
+  samples with 0 hash diffs, movie arm 7 carts / 84 samples and 2 MB image
+  identical, sabotage legs landed.
+- `test_turbo_rush_full.sh`: PASS 40 FAIL 0; hashes unchanged from Slice 1:
+  seed7 first `5DB580102FB58B3E` last `0xDB342CDA8A7A521B`, seed8 first
+  `2A2D644B438296F7` last `0xFB0F6724AA8A5746`, 4-tier 0 mismatches, Merkle
+  roots `0x3BAA1B1A68CB2D13` / `0x362BA3141C236A83` windows 1930, rollback
+  `0xFE2CEDB0389895A5` step61 `0x4CCEB308ED97C6AE`, frame150 21/21 + visual
+  11 frames, RG10 `0xC94341DB` 0-diff + sabotage, road-colour sabotage
+  caught, Slice 1 subsystems 138 checks passed, timing median runner
+  1157.78 ms (1149.02..1275.62, spread 126.60), WASM node 3507.26 ms
+  (3247.46..4111.69, spread 864.23), `mem_kb=8192.0`, `heap_kb=785.3`.
+- Web frame time (`node bench_probe.mjs web/lila.wasm
+  web/turbo_rush_s3.libyte 60`, 512x384, 5 separate idle runs): all runs
+  `rows=863 fnv=A50D85A135CDE603 state=F6165DBF096B0082` before and after.
+  Before: samples 17.8781, 16.5056, 13.4980, 13.5734, 14.4240 ms/frame;
+  sorted 13.4980, 13.5734, 14.4240, 16.5056, 17.8781; median **14.4240**,
+  min 13.4980, max 17.8781, spread 4.3801. After: samples 15.7967, 14.1762,
+  13.9949, 13.5919, 12.5941; sorted 12.5941, 13.5919, 13.9949, 14.1762,
+  15.7967; median **13.9949**, min 12.5941, max 15.7967, spread 3.2026.
+  Median delta -0.4291 ms (-2.98% in this sample), spread delta -1.1775 ms.
+
+### Standing sweep (2026-12-19)
+- `cargo test --release`: 594 passed / 0 failed (399 lib + 195 bin, 2 ignored).
+- `test_state_gate.sh`: 90/90 hashes golden + 9/9 snapshots golden (no
+  re-record).
+- `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN.
+- `test_lila_ssa_abi.sh` PASS 30 FAIL 0; `test_shim_sim.sh` PASS 19 FAIL 0;
+  `test_ts_completeness.sh` PASS 76/76 conformance, 250/250 fuzz, 5/5
+  sabotage, long 360f hash `34DDCD4E950CF633` tiers 4/4, rollback parity,
+  timing median 40.0 ms (35.2..49.3, spread 14.1 ms / 35.3%);
+  `test_shim_webgl.sh` PASS 26 FAIL 0; `test_shim_2d_audio.sh` PASS 35 FAIL 0;
+  `test_mosaic_hdrp.sh` PASS; `test_turbo_rush_full.sh` PASS 40 FAIL 0.
+  Note: a concurrent `test_shim_sim.sh` run while `test_turbo_rush_full.sh`
+  had its temporary general profile active in `runtime/src/engine_config.zig`
+  compared native AOT/rollback built with that temp profile against prebuilt
+  VM/WASM and failed 3 hash checks; after turbo finished (config restored)
+  the same gate reran clean PASS 19 FAIL 0. Do not overlap source-building
+  gates with the turbo gate's temp profile window.
+- Cleanup: restored tracked `build/render_gate` files and default
+  `runtime/src/engine_config.zig`; removed untracked `build/epilogue_vectors`,
+  `build/hdrp`, `build/turbo_rush_full`, `build/wgsl_tools` and temp scratch;
+  kept new `runtime/src/probe_epilogue_rg10.zig`.

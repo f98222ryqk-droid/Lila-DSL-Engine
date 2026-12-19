@@ -274,7 +274,7 @@ PYEOF
 then
   if [ -z "$ZIG" ]; then
     bad "SABOTAGE old-1/h2 could not build: no zig found"
-  elif ( cd "$SAB" && "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -fno-entry \
+  elif ( cd "$SAB" && "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -mcpu=generic+simd128 -fno-entry \
       -rdynamic -O ReleaseSmall -femit-bin="$SAB/sab.wasm" ) > "$SAB/build.log" 2>&1; then
     echo "SABOTAGE old-1/h2 landed (temp wasm rebuilt with 1.0/(h*h))"
     node "$HARNESS" "$CART" "$FRAMES" --wasm "$SAB/sab.wasm" --seed 7 --out "$SAB/sab_f0150.ppm" > "$SAB/run.log" 2>&1
