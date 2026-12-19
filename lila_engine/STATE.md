@@ -2,6 +2,8 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+The morning report for the 2026-12-18 22:08 CT to 2026-12-19 overnight run, with all five commits, end-of-run gates, open items, and pending Sanad's calls, is in [docs/RUN_2026-12-19_MORNING.md](docs/RUN_2026-12-19_MORNING.md).
+
 ## Run 2026-12-19 — Slice 4: real-world TS/JS transpiler coverage
 
 - **Audit first, no duplicate paths**: proved and pinned what already worked
