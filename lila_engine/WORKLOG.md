@@ -7575,3 +7575,47 @@ movie), wasm_fresh ALL GREEN (7 checks). FNV `0AF8F6D5832CCADD`, rows
   PASS; render_gate --strict ALL GREEN (build/render_gate restored);
   test_lila_ssa_abi.sh PASS 30 FAIL 0; test_front_ts.sh PASS;
   test_shim_sim.sh PASS 19 FAIL 0; `game.wav` restored; temp files removed.
+
+## Slice 4 — liblila_dom WebGL -> Mosaic shim (2026-12-18)
+
+- `compiler/src/opt/glsl.rs`: GLSL subset -> f32 Mosaic node packet +
+  naga-validated WGSL (shared node registry, named `E_GLSL_UNSUPPORTED` /
+  `E_GLSL_TYPE`, 2 unit tests). CLI `lilac glsl` in `main.rs`; `opt/mod.rs`
+  export.
+- `spec/render_spec.toml`: new bridge opcode `DOM_OP` 0xFE07; regenerated
+  `gen_opcodes.rs`, `gen_spec_registry.zig`, `gen_spec_gates.rs`,
+  `gen_gates.zig`, `gen_host_abi.zig` via cargo build.
+- `compiler/src/front/host_parse.rs`: DOM call conversion (`liblila_dom_webgl`
+  calls -> `dom_*`), shader compile at parse time, hidden `__dom_state`
+  16384 / `__dom_prog` 4096 Fixed arrays injected before finalize_arrays.
+  `checker/expr.rs` `dom_call_sig`; `checker/stmt.rs`, `scope.rs`,
+  `front/retype.rs`, `codegen.rs` (`gen_dom_call`, array source typecode bits),
+  `lila_ssa.rs` (`dom_sig`, Native refs len 2 verify/lower, `Expr::Atom` I32).
+- `runtime/src/dom_webgl.zig` + `core.zig` / `loader.zig` / `vm.zig`: DOM_OP
+  dispatch; state machine all WebGL selectors; 64x48 FB/depth/HDR; 10-byte
+  meshlets in OutArena stream; Unit Rotor vertex path; SAT soft shadow map;
+  vector/scalar node eval; bloom + ACES epilogue via display_epilogue
+  components; frame counter increment; display bytes in FB.
+- `runtime/src/runner.zig`: `domStateArray`, `domFramePpm`, `--ppm` and
+  `--ppm-dir` DOM capture (`dom_fNNNN.ppm`).
+- `runtime/shims/liblila_dom_webgl.ts`: typed shim surface.
+  `demo/front/ts_dom_webgl_shim.ts`: 64x48 animated cube WebGL cart.
+- RG10 parity: `scripts/wgsl_frag_rg10.mjs` + `runtime/src/dom_rg10_probe.zig`
+  (`@Vector(8, f32)` 8-lane probe), 0-diff first word 0xCA070120; WGSL literal
+  sabotage 0.125->0.25 breaks parity.
+- New gate `scripts/test_shim_webgl.sh`: PASS 26 FAIL 0. Cart 5787 B; SSA
+  mutation rejected E_SSA_UNKNOWN_BUILTIN; shader source sabotage
+  E_GLSL_UNSUPPORTED; vertex byte sabotage moves 60f hash
+  0x4EA44BFFA084D7B2 -> 0x86237E4540D2C287; 360f end hash
+  0xF1855753891FFF79 across Zig VM/WASM/C/LLVM; chain 12/12; 4 KiB Merkle
+  tree==full 1CB0E584CE4D41C5 windows 458; input teeth
+  0xD08EDF8972049BE4; rollback WASM/native 0x4EA44BFFA084D7B2, step61
+  0xCE34A3E0EF9C498E, snapshot sabotage detected; visual 360/360 PPM
+  64x48 blank=0 white=0 clusters min16 max22 avg20.0 distinct=360; timing
+  runner median 222.75 ms (216.34..231.19), node median 383.48 ms
+  (354.28..461.89) over 5 runs.
+- Standing gates green: cargo test --release 594 passed / 0 failed (399 lib +
+  195 bin, 2 ignored); state gate 90/90 + 9/9 snapshots golden; fp rules PASS;
+  render_gate --strict ALL GREEN; test_lila_ssa_abi PASS 30 FAIL 0;
+  test_front_ts PASS; test_shim_sim PASS 19 FAIL 0; test_ts_completeness PASS
+  76/76 + 250/250 + long 360f + sabotage 5/5. `game.wav` restored.

@@ -355,6 +355,38 @@ fn benchNowNs() u64 {
     return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
 }
 
+fn domStateArray() ?u32 {
+    const dom = @import("dom_webgl.zig");
+    const n = @min(c.n_arrs, c.MAX_ARRS);
+    const mag: u32 = @bitCast(@as(f32, dom.MAGIC));
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        if (c.arr_ent[i] == 0xFF and c.arr_wide[i] == 1 and c.arr_cap[i] == dom.STATE_CAP) {
+            if (c.rd32(c.garrElem(i, dom.HDR + 0)) == mag) return i;
+        }
+    }
+    return null;
+}
+
+fn domFramePpm(arena: std.mem.Allocator, sid: u32) ![]u8 {
+    const dom = @import("dom_webgl.zig");
+    const w: u32 = dom.W;
+    const h: u32 = dom.H;
+    const rgb = try arena.alloc(u8, @as(usize, w) * h * 3);
+    var i: u32 = 0;
+    while (i < w * h) : (i += 1) {
+        var ch: u32 = 0;
+        while (ch < 3) : (ch += 1) {
+            const raw = c.rd32(c.garrElem(sid, i * 4 + ch));
+            const v: f32 = @bitCast(raw);
+            const cl = std.math.clamp(v, 0.0, 255.0);
+            rgb[@as(usize, i) * 3 + ch] = @intFromFloat(@round(cl));
+        }
+    }
+    const hdr = try std.fmt.allocPrint(arena, "P6\n{d} {d}\n255\n", .{ w, h });
+    return std.mem.concat(arena, u8, &.{ hdr, rgb });
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena: std.mem.Allocator = init.arena.allocator();
@@ -1989,6 +2021,14 @@ pub fn main(init: std.process.Init) !void {
             try main_hashes.append(arena, tt.stateHash(frame));
             try main_inputs.append(arena, c.rd32(c.ADDR_INPUT));
         }
+        if (ppm_dir) |pdd| {
+            if (domStateArray()) |dsid| {
+                dir.createDirPath(io, pdd) catch {};
+                const db = domFramePpm(arena, dsid) catch return error.OutOfMemory;
+                const dp = std.fmt.allocPrint(arena, "{s}/dom_f{d:0>4}.ppm", .{ pdd, frame }) catch return error.OutOfMemory;
+                dir.writeFile(io, .{ .sub_path = dp, .data = db }) catch {};
+            }
+        }
         // v94: the three pictures (frame 0, the middle, the last) through the
         // Mosaic plane — never through the old sprite pass-through
         // Q12: the ramp probe needs the LAST frame composed even when no PPM
@@ -2413,6 +2453,11 @@ pub fn main(init: std.process.Init) !void {
         });
     }
     if (ppm_path) |pp| {
+        if (domStateArray()) |dsid| {
+            const whole = domFramePpm(arena, dsid) catch |e| return e;
+            try dir.writeFile(io, .{ .sub_path = pp, .data = whole });
+            std.debug.print("presented 64x48 dom frame -> {s} ({d}B)\n", .{ pp, whole.len });
+        } else {
         const mb = @import("lila_mosaic.zig");
         const present = @import("present.zig");
         const q = @import("mosaic.zig");
@@ -2674,6 +2719,7 @@ pub fn main(init: std.process.Init) !void {
             }
         } else {
             std.debug.print("--ppm: no analytic plane in this cart (nothing presented)\n", .{});
+        }
         }
     }
     if (corrupt_softshadow_penumbra) std.debug.print("SABOTAGE softshadow-penumbra {s}\n", .{if (softshadow.landed_penumbra) "landed" else "missed"});

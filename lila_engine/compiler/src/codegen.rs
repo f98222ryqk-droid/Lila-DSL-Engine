@@ -1417,6 +1417,10 @@ impl<'a> Gen<'a> {
                 Ok(())
             }
             Stmt::CallStmt(name, args) => {
+                if name.starts_with("dom_") {
+                    self.gen_dom_call(name, args, env, f, refs, false)?;
+                    return Ok(());
+                }
                 let fi = *self.fidx.get(name)
                     .ok_or_else(|| format!("unknown fn {}", name))?;
                 let target = &self.ctx.fns[fi];
@@ -2277,6 +2281,100 @@ impl<'a> Gen<'a> {
         Ok((arr_id, elem, ent_var))
     }
 
+    fn dom_arg_f32(&mut self, e: &Expr, env: &mut Env, f: &FnInfo, refs: &CtxRefs) -> Result<(), String> {
+        let vt = self.gen_expr(e, env, f, refs)?;
+        match vt {
+            VT::F32 => {}
+            VT::Fixed => self.instrs.push(Instr::new(OP_FIX2F32)),
+            VT::Int | VT::Bool => self.instrs.push(Instr::new(OP_I2F32)),
+            other => return Err(format!("DOM argument has unsupported type {:?}", other)),
+        }
+        Ok(())
+    }
+
+    fn gen_dom_call(&mut self, name: &str, args: &[Expr], env: &mut Env, f: &FnInfo, refs: &CtxRefs, want: bool) -> Result<VT, String> {
+        let (sel, ret_int): (u8, bool) = match name {
+            "dom_create_shader" => (0, true),
+            "dom_shader_source" => (1, false),
+            "dom_compile_shader" => (2, false),
+            "dom_create_program" => (3, true),
+            "dom_attach_shader" => (4, false),
+            "dom_link_program" => (5, false),
+            "dom_use_program" => (6, false),
+            "dom_get_attrib_location" => (7, true),
+            "dom_get_uniform_location" => (8, true),
+            "dom_enable_vertex_attrib_array" => (9, false),
+            "dom_vertex_attrib_pointer" => (10, false),
+            "dom_uniform_matrix4fv" => (11, false),
+            "dom_uniform3f" => (12, false),
+            "dom_uniform4f" => (13, false),
+            "dom_uniform1f" => (14, false),
+            "dom_uniform1i" => (15, false),
+            "dom_clear_color" => (16, false),
+            "dom_clear" => (17, false),
+            "dom_cap" => (18, false),
+            "dom_viewport" => (19, false),
+            "dom_draw_elements" => (20, false),
+            "dom_draw_arrays" => (21, false),
+            "dom_create_buffer" => (22, true),
+            "dom_bind_buffer" => (23, false),
+            "dom_buffer_data" => (24, false),
+            "dom_present" => (25, false),
+            other => return Err(crate::diag::internal(&format!("unknown DOM intrinsic {}", other))),
+        };
+        let state_id = *self.arrs.get(&(GLOBAL_ENT, "__dom_state".to_string()))
+            .ok_or_else(|| crate::diag::internal("missing hidden __dom_state array"))?;
+        let mut extra: i32 = 0;
+        match name {
+            "dom_shader_source" => {
+                self.dom_arg_f32(&args[0], env, f, refs)?;
+                self.dom_arg_f32(&args[1], env, f, refs)?;
+                extra = *self.arrs.get(&(GLOBAL_ENT, "__dom_prog".to_string()))
+                    .ok_or_else(|| crate::diag::internal("missing hidden __dom_prog array"))? as i32;
+            }
+            "dom_uniform_matrix4fv" => {
+                self.dom_arg_f32(&args[0], env, f, refs)?;
+                self.dom_arg_f32(&args[1], env, f, refs)?;
+                extra = match &args[2] {
+                    Expr::Ident(g) => {
+                        let id = *self.arrs.get(&(GLOBAL_ENT, g.clone()))
+                            .ok_or_else(|| crate::diag::internal(&format!("DOM matrix array {}", g)))?;
+                        let code: i32 = match self.ctx.arrays[id].elem {
+                            VT::F32 => 0, VT::Fixed => 1, _ => 2,
+                        };
+                        (id as i32) | (code << 6)
+                    }
+                    _ => return Err("internal: DOM uniformMatrix4fv array".into()),
+                };
+            }
+            "dom_buffer_data" => {
+                self.dom_arg_f32(&args[0], env, f, refs)?;
+                self.dom_arg_f32(&args[2], env, f, refs)?;
+                extra = match &args[1] {
+                    Expr::Ident(g) => {
+                        let id = *self.arrs.get(&(GLOBAL_ENT, g.clone()))
+                            .ok_or_else(|| crate::diag::internal(&format!("DOM buffer array {}", g)))?;
+                        let code: i32 = match self.ctx.arrays[id].elem {
+                            VT::F32 => 0, VT::Fixed => 1, _ => 2,
+                        };
+                        (id as i32) | (code << 6)
+                    }
+                    _ => return Err("internal: DOM bufferData array".into()),
+                };
+            }
+            _ => {
+                for a in args {
+                    self.dom_arg_f32(a, env, f, refs)?;
+                }
+            }
+        }
+        self.instrs.push(Instr::abc(OP_DOM_OP, sel as i32, state_id as i32, extra));
+        if want && !ret_int {
+            self.push_const(0);
+        }
+        Ok(if ret_int { VT::Int } else { VT::Fixed })
+    }
+
     fn gen_num_fixed(&mut self, e: &Expr, env: &mut Env, f: &FnInfo, refs: &CtxRefs) -> Result<(), String> {
         let vt = self.gen_expr(e, env, f, refs)?;
         if vt == VT::Int {
@@ -2728,6 +2826,9 @@ impl<'a> Gen<'a> {
                 })
             }
             Expr::Call(name, args) => {
+                if name.starts_with("dom_") {
+                    return self.gen_dom_call(name, args, env, f, refs, true);
+                }
                 match name.as_str() {
                     "key" => {
                         if let Expr::Atom(a) = &args[0] {

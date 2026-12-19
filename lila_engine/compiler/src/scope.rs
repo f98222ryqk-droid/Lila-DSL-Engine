@@ -99,6 +99,12 @@ const BUILTIN_CALLS: &[&str] = &[
     "sim_grid_circle", "sim_grid_box",
     "phys_overlap", "phys_ray", "phys_status", "phys_add_body", "phys_step",
     "phys_body_grounded",
+    "dom_create_shader", "dom_shader_source", "dom_compile_shader", "dom_create_program",
+    "dom_attach_shader", "dom_link_program", "dom_use_program", "dom_get_attrib_location",
+    "dom_get_uniform_location", "dom_enable_vertex_attrib_array", "dom_vertex_attrib_pointer",
+    "dom_uniform_matrix4fv", "dom_uniform3f", "dom_uniform4f", "dom_uniform1f", "dom_uniform1i",
+    "dom_clear_color", "dom_clear", "dom_cap", "dom_viewport", "dom_draw_elements",
+    "dom_draw_arrays", "dom_create_buffer", "dom_bind_buffer", "dom_buffer_data", "dom_present",
 ];
 
 /// Engine-readable register names — a member with one of these names would

@@ -478,6 +478,10 @@ struct P {
     fns: Vec<FnIr>,
     rs: RenderWorldSpec,
     viol: Vec<FrontDiag>,
+    /// Slice 4: liblila_dom_webgl lowered shader node programs
+    dom_used: bool,
+    dom_prog_words: Vec<f32>,
+    dom_reg: crate::opt::glsl::SlotRegistry,
 }
 
 pub fn parse_host(lang: HostLang, path: &str, text: &str) -> Result<LilaFrontIr, String> {
@@ -511,8 +515,12 @@ pub fn parse_host(lang: HostLang, path: &str, text: &str) -> Result<LilaFrontIr,
         fns: Vec::new(),
         rs: RenderWorldSpec::default(),
         viol: Vec::new(),
+        dom_used: false,
+        dom_prog_words: Vec::new(),
+        dom_reg: crate::opt::glsl::SlotRegistry::new(),
     };
     p.parse_top()?;
+    p.inject_dom_arrays();
     p.finalize_pools();
     p.finalize_arrays();
     p.finalize_classes()?;
@@ -2421,7 +2429,7 @@ impl P {
                 let name = self.expect_ident()?;
                 if self.at_punct("(") {
                     // method call — Lila.* / Math.* / host object
-                    let strings_ok = matches!(&e.kind, FExprKind::Ident(n) if n == "Lila" || n == "lila");
+                    let strings_ok = matches!(&e.kind, FExprKind::Ident(n) if n == "Lila" || n == "lila" || n == "liblila_dom_webgl" || n == "LilaDom" || n == "LilaWebGL" || n == "lila_dom");
                     let args = self.parse_call_args(strings_ok)?;
                     e = self.convert_method_call(e, &name, args, sp)?;
                 } else {
@@ -2763,6 +2771,7 @@ impl P {
         match recv_name.as_str() {
             "__blocked" => Ok(self.dummy_expr(sp)), // root already reported
             "Lila" | "lila" => self.convert_lila_expr_call(name, args, sp),
+            "liblila_dom_webgl" | "LilaDom" | "LilaWebGL" | "lila_dom" => self.convert_dom_call(name, args, sp),
             "liblila_sim" | "LilaSim" => {
                 let lower = name.to_ascii_lowercase();
                 let mapped = match lower.as_str() {
@@ -2888,6 +2897,130 @@ impl P {
     /// pass through as plain calls — stmt_from_expr converts them; if one
     /// lands in a VALUE position, the .lila checker is the loud backstop
     /// (with host-mapped spans).
+    /// Slice 4: liblila_dom_webgl WebGL shim -> native DOM intrinsics. GLSL
+    /// sources are compiled at compile time (named E_GLSL_* errors); the
+    /// lowered Mosaic node packets become the hidden __dom_prog array.
+    fn convert_dom_call(&mut self, name: &str, mut args: Vec<FExpr>, sp: Span) -> Result<FExpr, String> {
+        let lower = name.to_ascii_lowercase();
+        let int_lit = |v: u32| FExpr {
+            span: sp,
+            kind: FExprKind::Lit(Lit { text: v.to_string(), kind: LitKind::Int }),
+        };
+        let call = |n: &str, a: Vec<FExpr>| FExpr { span: sp, kind: FExprKind::Call { name: n.into(), args: a } };
+        let need = |what: &str, n: usize| -> Result<(), String> {
+            if args.len() != n {
+                Err(format!("liblila_dom_webgl.{}: {} takes {} arg(s), got {}", name, what, n, args.len()))
+            } else { Ok(()) }
+        };
+        match lower.as_str() {
+            "createshader" => { need("createShader", 1)?; Ok(call("dom_create_shader", args)) }
+            "shadersource" => {
+                need("shaderSource", 2)?;
+                let src = match &args[1].kind {
+                    FExprKind::AtomRef(s) => s.clone(),
+                    _ => return Err("E_DOM_UNSUPPORTED: shaderSource(shader, source) needs a string literal GLSL source".into()),
+                };
+                let mut reg = std::mem::take(&mut self.dom_reg);
+                let compiled = crate::opt::glsl::compile_shader(&src, None, &mut reg);
+                self.dom_reg = reg;
+                let compiled = compiled.map_err(|e| format!("error[{}]: {}", e.split(':').next().unwrap_or("E_GLSL"), e))?;
+                let base = self.dom_prog_words.len() as u32;
+                if base + compiled.node_words.len() as u32 > 4000 {
+                    return Err("E_GLSL_UNSUPPORTED: total shader node program exceeds 4000 words".into());
+                }
+                if !self.dom_used {
+                    self.dom_used = true;
+                }
+                self.dom_prog_words.extend_from_slice(&compiled.node_words);
+                Ok(call("dom_shader_source", vec![args[0].clone(), int_lit(base)]))
+            }
+            "compileshader" => { need("compileShader", 1)?; Ok(call("dom_compile_shader", args)) }
+            "createprogram" => { need("createProgram", 0)?; Ok(call("dom_create_program", args)) }
+            "attachshader" => { need("attachShader", 2)?; Ok(call("dom_attach_shader", args)) }
+            "linkprogram" => { need("linkProgram", 1)?; Ok(call("dom_link_program", args)) }
+            "useprogram" => { need("useProgram", 1)?; Ok(call("dom_use_program", args)) }
+            "getattriblocation" => {
+                need("getAttribLocation", 2)?;
+                let an = match &args[1].kind {
+                    FExprKind::AtomRef(s) => s.clone(),
+                    _ => return Err("E_GLSL_UNSUPPORTED: getAttribLocation needs an attribute name string literal".into()),
+                };
+                let slot = self.dom_reg.attr_slot(&an).map_err(|e| e.to_string())?;
+                for i in 0..self.dom_reg.attributes.len() { if self.dom_reg.attributes[i] == an { return Ok(call("dom_get_attrib_location", vec![args[0].clone(), int_lit(i as u32)])); } }
+                Ok(call("dom_get_attrib_location", vec![args[0].clone(), int_lit(slot as u32)]))
+            }
+            "getuniformlocation" => {
+                need("getUniformLocation", 2)?;
+                let un = match &args[1].kind {
+                    FExprKind::AtomRef(s) => s.clone(),
+                    _ => return Err("E_GLSL_UNSUPPORTED: getUniformLocation needs a uniform name string literal".into()),
+                };
+                let slot = self.dom_reg.uniforms.iter().position(|(n, _)| *n == un)
+                    .ok_or_else(|| format!("E_GLSL_UNSUPPORTED: uniform '{}' is not declared in any compiled shader", un))?;
+                Ok(call("dom_get_uniform_location", vec![args[0].clone(), int_lit(slot as u32)]))
+            }
+            "enablevertexattribarray" => { need("enableVertexAttribArray", 1)?; Ok(call("dom_enable_vertex_attrib_array", args)) }
+            "vertexattribpointer" => { need("vertexAttribPointer", 6)?; Ok(call("dom_vertex_attrib_pointer", args)) }
+            "uniformmatrix4fv" => {
+                need("uniformMatrix4fv", 3)?;
+                match &args[2].kind {
+                    FExprKind::Ident(g) if self.arrays.contains_key(g) => {}
+                    _ => return Err("E_DOM_UNSUPPORTED: uniformMatrix4fv needs a global fixed array as its 3rd argument".into()),
+                }
+                Ok(call("dom_uniform_matrix4fv", args))
+            }
+            "uniform3f" => { need("uniform3f", 4)?; Ok(call("dom_uniform3f", args)) }
+            "uniform4f" => { need("uniform4f", 5)?; Ok(call("dom_uniform4f", args)) }
+            "uniform1f" => { need("uniform1f", 2)?; Ok(call("dom_uniform1f", args)) }
+            "uniform1i" => { need("uniform1i", 2)?; Ok(call("dom_uniform1i", args)) }
+            "drawelements" => { need("drawElements", 4)?; Ok(call("dom_draw_elements", args)) }
+            "drawarrays" => { need("drawArrays", 3)?; Ok(call("dom_draw_arrays", args)) }
+            "viewport" => { need("viewport", 4)?; Ok(call("dom_viewport", args)) }
+            "clearcolor" => { need("clearColor", 4)?; Ok(call("dom_clear_color", args)) }
+            "clear" => { need("clear", 1)?; Ok(call("dom_clear", args)) }
+            "enable" => { need("enable", 1)?; args.push(int_lit(1)); Ok(call("dom_cap", args)) }
+            "disable" => { need("disable", 1)?; args.push(int_lit(0)); Ok(call("dom_cap", args)) }
+            "bindbuffer" => { need("bindBuffer", 2)?; Ok(call("dom_bind_buffer", args)) }
+            "createbuffer" => { need("createBuffer", 0)?; Ok(call("dom_create_buffer", args)) }
+            "bufferdata" => {
+                need("bufferData", 3)?;
+                match &args[1].kind {
+                    FExprKind::Ident(g) if self.arrays.contains_key(g) => {}
+                    _ => return Err("E_DOM_UNSUPPORTED: bufferData needs a global fixed array as its 2nd argument".into()),
+                }
+                Ok(call("dom_buffer_data", args))
+            }
+            "present" => { need("present", 0)?; Ok(call("dom_present", args)) }
+            _ => Err(format!("E_DOM_UNSUPPORTED: liblila_dom_webgl.{} is not a supported WebGL call", name)),
+        }
+    }
+
+    fn inject_dom_arrays(&mut self) {
+        if !self.dom_used { return; }
+        let sp = Span::default();
+        let mut st = FieldIr::new("__dom_state", FieldTy::Fixed, sp);
+        st.arr = Some(16384);
+        self.globals.push(st);
+        let mut pr = FieldIr::new("__dom_prog", FieldTy::Fixed, sp);
+        pr.arr = Some(4096);
+        self.globals.push(pr);
+        let st_arr = FExpr { span: sp, kind: FExprKind::Ident("__dom_prog".into()) };
+        for (i, w) in self.dom_prog_words.iter().enumerate() {
+            let target = FExpr {
+                span: sp,
+                kind: FExprKind::Index {
+                    base: Box::new(st_arr.clone()),
+                    idx: Box::new(FExpr { span: sp, kind: FExprKind::Lit(Lit { text: i.to_string(), kind: LitKind::Int }) }),
+                },
+            };
+            let val = FExpr {
+                span: sp,
+                kind: FExprKind::Lit(Lit { text: crate::opt::glsl::lit_f32(*w), kind: LitKind::Fix }),
+            };
+            self.array_inits.push(FStmt { span: sp, kind: FStmtKind::Assign { target, op: AssignKind::Set, expr: val } });
+        }
+    }
+
     fn convert_lila_expr_call(&mut self, name: &str, args: Vec<FExpr>, sp: Span) -> Result<FExpr, String> {
         let lower = name.to_ascii_lowercase();
         match lower.as_str() {

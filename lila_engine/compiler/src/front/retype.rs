@@ -142,6 +142,11 @@ impl<'a> W<'a> {
             },
             FExprKind::Ternary { then, els, .. } => join(self.ty_of(then), self.ty_of(els)),
             FExprKind::Call { name, args } => match name.as_str() {
+                n if n.starts_with("dom_") => Some(if matches!(n,
+                    "dom_create_shader" | "dom_create_program" | "dom_create_buffer"
+                    | "dom_get_attrib_location" | "dom_get_uniform_location") {
+                    FieldTy::U(16)
+                } else { FieldTy::Fixed }),
                 "f32" | "sector_f32" | "fabs" | "fsqrt" | "fma" => Some(FieldTy::F32),
                 "__f32min" | "__f32max" | "__f32floor" | "__f32ceil" | "__f32trunc" | "__f32round"
                 | "__f32sign" | "__f32clamp" | "__f32lerp" | "__f32fma" | "__f32hypot"

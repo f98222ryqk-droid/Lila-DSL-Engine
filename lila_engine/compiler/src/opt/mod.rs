@@ -38,6 +38,7 @@ pub mod physics;
 pub mod fsm;
 pub mod audio;
 pub mod wgsl;
+pub mod glsl;
 pub mod select;
 /// v93 slice 6: Auto-FMA (mul + add/sub -> OP_FMA_F32). OFF by default:
 /// `LILA_AUTO_FMA=1` / `lilac build --auto-fma` turns it on for one build.

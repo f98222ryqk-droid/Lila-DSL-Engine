@@ -19,6 +19,7 @@ const vm22 = @import("vm22.zig");
 const cover = @import("cover.zig");
 const aot_bridge = @import("lila_aot_bridge.zig");
 const sim_shim = @import("sim_shim.zig"); // v78 Staged-B: the one lila_drawq leaf (tier-identical plane)
+const dom_webgl = @import("dom_webgl.zig"); // Slice 4: liblila_dom WebGL->Mosaic bridge
 
 
 // v23.2: pub — the AOT bridge comptime-asserts its C-side LilaState mirror
@@ -908,6 +909,19 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 args[0] = pop();
             }
             push(sim_shim.grid(pos_id, out_id, kind, args, if (kind == 0) 4 else 5));
+        },
+        c.OP_DOM_OP => {
+            const sel: u8 = @truncate(@as(u32, @bitCast(a)) & 0xFF);
+            const sid: u32 = @as(u32, @bitCast(b)) & 0xFF;
+            const extra: u8 = @truncate(@as(u32, @bitCast(cc)) & 0xFF);
+            const n = dom_webgl.argCount(sel);
+            var dargs: [6]i32 = .{ 0, 0, 0, 0, 0, 0 };
+            var di: usize = 0;
+            while (di < n) : (di += 1) {
+                dargs[n - 1 - di] = pop();
+            }
+            const dres = dom_webgl.exec(sel, sid, extra, dargs[0..n]);
+            if (dom_webgl.returnsInt(sel)) push(dres);
         },
         c.OP_PUSH_S8 => hPushS8(a),
         c.OP_PUSH_POOL => hPushPool(a),

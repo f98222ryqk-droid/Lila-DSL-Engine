@@ -1922,8 +1922,10 @@ pub const OP_SIM_RNG_U32: u16 = 0xFE03;
 pub const OP_SIM_CLOCK: u16 = 0xFE04;
 pub const OP_SIM_MATH: u16 = 0xFE05;
 pub const OP_SIM_GRID: u16 = 0xFE06;
+// Slice 4 — liblila_dom WebGL->Mosaic bridge
+pub const OP_DOM_OP: u16 = 0xFE07;
 comptime {
-    if (OP_SIM_SEED < OP_EXT_BASE or OP_SIM_GRID > OP_EXT_BASE + 255)
+    if (OP_SIM_SEED < OP_EXT_BASE or OP_DOM_OP > OP_EXT_BASE + 255)
         @compileError("sim bridge opcode outside the 0xFE00..0xFEFF escape space");
 }
 
@@ -2217,6 +2219,7 @@ pub fn opName(op: u16) ?[]const u8 {
         OP_SIM_CLOCK => "SIM_CLOCK",
         OP_SIM_MATH => "SIM_MATH",
         OP_SIM_GRID => "SIM_GRID",
+        OP_DOM_OP => "DOM_OP",
         OP_NOISE1 => "NOISE1",
         OP_NOISE2 => "NOISE2",
         OP_M_NEXT => "M_NEXT",

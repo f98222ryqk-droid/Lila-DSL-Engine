@@ -596,6 +596,42 @@ fn main() {
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
             }
         }
+        // ---- Slice 4 CLI: GLSL subset -> Mosaic nodes + naga-validated WGSL --
+        "glsl" => {
+            if args.len() < 3 {
+                eprintln!("usage: lilac glsl <shader.glsl> [--stage vertex|fragment] [--wgsl OUT] [--nodes OUT]");
+                std::process::exit(2);
+            }
+            let in_path = &args[2];
+            let src = match std::fs::read_to_string(in_path) {
+                Ok(s) => s,
+                Err(e) => { eprintln!("error: cannot read '{}': {}", in_path, e); std::process::exit(1); }
+            };
+            let stage = match flag_value(&args, "--stage") {
+                Ok(Some(s)) if s == "vertex" => Some(lilac::opt::glsl::Stage::Vertex),
+                Ok(Some(s)) if s == "fragment" => Some(lilac::opt::glsl::Stage::Fragment),
+                Ok(Some(s)) => { eprintln!("error: unknown --stage '{}' (want vertex|fragment)", s); std::process::exit(2); }
+                _ => None,
+            };
+            let c = match lilac::opt::glsl::compile_to_wgsl(&src, stage) {
+                Ok(c) => c,
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            };
+            if let Ok(Some(wp)) = flag_value(&args, "--wgsl") {
+                if let Err(e) = std::fs::write(&wp, c.wgsl.as_bytes()) {
+                    eprintln!("error: cannot write '{}': {}", wp, e); std::process::exit(1);
+                }
+            }
+            if let Ok(Some(np)) = flag_value(&args, "--nodes") {
+                let mut bytes = Vec::with_capacity(c.node_words.len() * 4);
+                for w in &c.node_words { bytes.extend_from_slice(&w.to_le_bytes()); }
+                if let Err(e) = std::fs::write(&np, &bytes) {
+                    eprintln!("error: cannot write '{}': {}", np, e); std::process::exit(1);
+                }
+            }
+            println!("glsl: {} -> {:?} shader, {} node words, WGSL naga-validated ({} bytes)",
+                in_path, c.stage, c.node_words.len(), c.wgsl.len());
+        }
         // ---- SUBSYSTEM 2 CLI: SDF -> branchless WGSL sphere tracers ----
         "shader" => {
             if args.len() < 3 {

@@ -6,6 +6,20 @@ All notable changes to LILA Engine are recorded here.
 
 ### Added
 
+- LILA-SSA Slice 4 (Sanad part 3): `liblila_dom` deterministic WebGL ->
+  Mosaic shim + GLSL subset compiler — `compiler/src/opt/glsl.rs` compiles a
+  GLSL subset to f32 Mosaic nodes and naga-validated WGSL with named
+  `E_GLSL_*` errors (`lilac glsl`); new `DOM_OP` bridge opcode 0xFE07 in
+  `spec/render_spec.toml`; frontend/SSA wiring for `dom_*` calls and hidden
+  `__dom_state`/`__dom_prog` arrays; `runtime/src/dom_webgl.zig` implements
+  buffers/shaders/programs/attribs/uniforms/drawElements/drawArrays,
+  viewport/clear, depth+cull, 10-byte meshlets in OutArena, Unit Rotor vertex
+  path, SAT soft shadows, bloom+ACES epilogue, 64x48 frames; runner PPM
+  capture; typed `liblila_dom_webgl.ts` shim and `ts_dom_webgl_shim.ts` cart;
+  WGSL vs Zig `@Vector(8,f32)` RG10 parity gate `scripts/test_shim_webgl.sh`
+  (PASS 26 FAIL 0; 360-frame 3-tier hash `F1855753891FFF79`, Merkle root
+  `1CB0E584CE4D41C5` over 458 windows, rollback `4EA44BFFA084D7B2`, visual
+  360 frames with >=16 clusters, 0 blank/white, RG10 0-diff and sabotage legs).
 - LILA-SSA Slice 3 (Sanad part 3): general TS/JS lowering —
   `compiler/src/front/ts_general.rs` mechanically lowers classes/inheritance/
   virtual dispatch, closures with upvalues, `Float32Array`/`Uint16Array`/

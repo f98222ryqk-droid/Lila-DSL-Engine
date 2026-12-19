@@ -396,8 +396,67 @@ pub(crate) fn unify_value_types(a: VT, b: VT) -> Result<VT, String> {
     }
 }
 
+fn dom_call_sig(name: &str) -> Option<(usize, &'static [usize], VT)> {
+    let int = VT::Int;
+    let void = VT::Fixed;
+    Some(match name {
+        "dom_create_shader" => (1, &[], int),
+        "dom_shader_source" => (2, &[], void),
+        "dom_compile_shader" => (1, &[], void),
+        "dom_create_program" => (0, &[], int),
+        "dom_attach_shader" => (2, &[], void),
+        "dom_link_program" => (1, &[], void),
+        "dom_use_program" => (1, &[], void),
+        "dom_get_attrib_location" => (2, &[], int),
+        "dom_get_uniform_location" => (2, &[], int),
+        "dom_enable_vertex_attrib_array" => (1, &[], void),
+        "dom_vertex_attrib_pointer" => (6, &[], void),
+        "dom_uniform_matrix4fv" => (3, &[2], void),
+        "dom_uniform3f" => (4, &[], void),
+        "dom_uniform4f" => (5, &[], void),
+        "dom_uniform1f" => (2, &[], void),
+        "dom_uniform1i" => (2, &[], void),
+        "dom_clear_color" => (4, &[], void),
+        "dom_clear" => (1, &[], void),
+        "dom_cap" => (2, &[], void),
+        "dom_viewport" => (4, &[], void),
+        "dom_draw_elements" => (4, &[], void),
+        "dom_draw_arrays" => (3, &[], void),
+        "dom_create_buffer" => (0, &[], int),
+        "dom_bind_buffer" => (2, &[], void),
+        "dom_buffer_data" => (3, &[1], void),
+        "dom_present" => (0, &[], void),
+        _ => return None,
+    })
+}
+
 pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Result<VT, String> {
     match name {
+        _ if name.starts_with("dom_") => {
+            let (arity, arrs, ret) = dom_call_sig(name)
+                .ok_or_else(|| format!("line {}: {} is not a liblila_dom_webgl intrinsic", crate::diag::cur_pos(), name))?;
+            if args.len() != arity {
+                return Err(format!("line {}: {} takes {} arg(s), got {}", crate::diag::cur_pos(), name, arity, args.len()));
+            }
+            for (i, a) in args.iter().enumerate() {
+                if arrs.contains(&i) {
+                    match a {
+                        Expr::Ident(g) => {
+                            if r.arr_index.get(&(GLOBAL_ENT, g.clone())).is_none() {
+                                return Err(format!("line {}: {} arg {} '{}' is not a global array", crate::diag::cur_pos(), name, i + 1, g));
+                            }
+                        }
+                        _ => return Err(format!("line {}: {} arg {} must be a global array name", crate::diag::cur_pos(), name, i + 1)),
+                    }
+                    continue;
+                }
+                let vt = expr_type(a, env, f, r)?;
+                if !matches!(vt, VT::Int | VT::Fixed | VT::F32 | VT::Bool) {
+                    return Err(format!("line {}: {} arg {} must be numeric, got {:?}", crate::diag::cur_pos(), name, i + 1, vt));
+                }
+            }
+            Ok(ret)
+        }
         "key" => {
             if args.len() != 1 || !matches!(args[0], Expr::Atom(_)) {
                 return Err(format!("line {}: key(#atom) takes exactly one atom", crate::diag::cur_pos()));

@@ -1756,6 +1756,15 @@ code  = 0xFE06
 form  = ["u8", "u8", "u8"]
 tier  = "bridge"
 
+# Slice 4 — liblila_dom WebGL->Mosaic bridge. One extended opcode carries a
+# u8 selector (a) plus two u8 immediates (b = DOM state array id, c = extra
+# program/data array id). All numeric arguments ride the VM stack.
+[[opcode]]
+name  = "DOM_OP"
+code  = 0xFE07
+form  = ["u8", "u8", "u8"]
+tier  = "bridge"
+
 # -----------------------------------------------------------------------------
 # [[primitive]] — the render primitive vocabulary (`render #n { prim <kind>
 # <slot> (<cap>); }`). `id` is the ABI-8 wire byte: it MUST equal the

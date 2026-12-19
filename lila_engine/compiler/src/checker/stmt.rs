@@ -1247,6 +1247,10 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             Ok(())
         }
         Stmt::CallStmt(name, args) => {
+            if name.starts_with("dom_") {
+                let _ = super::expr::check_builtin(name, args, &env.locals, f, r)?;
+                return Ok(());
+            }
             let fi = *r.fn_index.get(name)
                 .ok_or_else(|| format!("line {}: call to unknown fn '{}'", crate::diag::cur_pos(), name))?;
             let target = &r.fns[fi];

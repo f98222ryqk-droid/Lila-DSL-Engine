@@ -17,13 +17,13 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x9ac5266a55d5c57f — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x1ddc08e7fdd2c0cc — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 // THE WIRE VOCABULARY: the OP_* constants, the operand forms (sig)
 // and the disasm mnemonics — one row per [[opcode]] block in the
 // manifest. codegen.rs glob-re-exports this module, so the constants
-// are `codegen::OP_*` exactly as before (261 of them — v81).
+// are `codegen::OP_*` exactly as before (262 of them — v81).
 //
 // Adding an opcode: ONE [[opcode]] block in spec/render_spec.toml + the
 // arms (the math body — the codegen emit arm, the vm.zig interpreter
@@ -302,6 +302,7 @@ pub const OP_SIM_RNG_U32: u16 = 0xFE03; // [spec/render_spec.toml:1735]
 pub const OP_SIM_CLOCK: u16 = 0xFE04; // [spec/render_spec.toml:1741]
 pub const OP_SIM_MATH: u16 = 0xFE05; // [spec/render_spec.toml:1747]
 pub const OP_SIM_GRID: u16 = 0xFE06; // [spec/render_spec.toml:1753]
+pub const OP_DOM_OP: u16 = 0xFE07; // [spec/render_spec.toml:1762]
 
 // ---------------------------------------------------------------------------
 // The operand kinds (was: codegen.rs's OpK) — the wire's immediate shapes
@@ -598,6 +599,7 @@ pub fn sig(op: u16) -> (OpK, OpK, OpK) {
         OP_SIM_CLOCK => (OpK::U8, OpK::None, OpK::None), // [spec/render_spec.toml:1741]
         OP_SIM_MATH => (OpK::U8, OpK::None, OpK::None), // [spec/render_spec.toml:1747]
         OP_SIM_GRID => (OpK::U8, OpK::U8, OpK::U8), // [spec/render_spec.toml:1753]
+        OP_DOM_OP => (OpK::U8, OpK::U8, OpK::U8), // [spec/render_spec.toml:1762]
         _ => (OpK::None, OpK::None, OpK::None), // unknown byte: no operands
     }
 }
@@ -871,6 +873,7 @@ pub fn opname(op: u16) -> &'static str {
         OP_SIM_CLOCK => "SIM_CLOCK", // [spec/render_spec.toml:1741]
         OP_SIM_MATH => "SIM_MATH", // [spec/render_spec.toml:1747]
         OP_SIM_GRID => "SIM_GRID", // [spec/render_spec.toml:1753]
+        OP_DOM_OP => "DOM_OP", // [spec/render_spec.toml:1762]
         _ => "???",
     }
 }

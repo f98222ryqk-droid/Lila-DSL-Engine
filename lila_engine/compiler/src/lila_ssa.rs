@@ -1086,6 +1086,28 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         }
                     }
                     InstKind::Native { op, refs, args } => {
+                        if op.starts_with("dom_") {
+                            let (arity, arrs, is_int) = match dom_sig(op) {
+                                Some(x) => x,
+                                None => {
+                                    push(err(E_UNKNOWN_BUILTIN, format!("unknown native SSA op '{}'", op)));
+                                    continue;
+                                }
+                            };
+                            if refs.len() != 2 || args.len() != arity - arrs.len() {
+                                push(err(E_TYPE, format!("native op '{}' has {} refs and {} args (wrong arity)", op, refs.len(), args.len())));
+                            }
+                            for rf in refs {
+                                if *rf > 4096 {
+                                    push(err(E_BOUNDS, format!("native op '{}' ref {} exceeds bounded table span", op, rf)));
+                                }
+                            }
+                            let ret_ok = if is_int { inst.ty == SsaTy::I32 } else { inst.ty == SsaTy::Void };
+                            if !ret_ok {
+                                push(err(E_TYPE, format!("native op '{}' defines {}, which does not match its result type", op, inst.ty.name())));
+                            }
+                            continue;
+                        }
                         let fixed_arity = match op.as_str() {
                             "arr_load" => Some((1usize, 1usize)),
                             "arr_store" => Some((1, 2)),
@@ -2028,6 +2050,38 @@ fn unify_num(a: SsaTy, b: SsaTy) -> Option<SsaTy> {
     Some(SsaTy::I32)
 }
 
+fn dom_sig(name: &str) -> Option<(usize, &'static [usize], bool)> {
+    Some(match name {
+        "dom_create_shader" => (1, &[], true),
+        "dom_shader_source" => (2, &[], false),
+        "dom_compile_shader" => (1, &[], false),
+        "dom_create_program" => (0, &[], true),
+        "dom_attach_shader" => (2, &[], false),
+        "dom_link_program" => (1, &[], false),
+        "dom_use_program" => (1, &[], false),
+        "dom_get_attrib_location" => (2, &[], true),
+        "dom_get_uniform_location" => (2, &[], true),
+        "dom_enable_vertex_attrib_array" => (1, &[], false),
+        "dom_vertex_attrib_pointer" => (6, &[], false),
+        "dom_uniform_matrix4fv" => (3, &[2], false),
+        "dom_uniform3f" => (4, &[], false),
+        "dom_uniform4f" => (5, &[], false),
+        "dom_uniform1f" => (2, &[], false),
+        "dom_uniform1i" => (2, &[], false),
+        "dom_clear_color" => (4, &[], false),
+        "dom_clear" => (1, &[], false),
+        "dom_cap" => (2, &[], false),
+        "dom_viewport" => (4, &[], false),
+        "dom_draw_elements" => (4, &[], false),
+        "dom_draw_arrays" => (3, &[], false),
+        "dom_create_buffer" => (0, &[], true),
+        "dom_bind_buffer" => (2, &[], false),
+        "dom_buffer_data" => (3, &[1], false),
+        "dom_present" => (0, &[], false),
+        _ => return None,
+    })
+}
+
 fn builtin_ret_ty(name: &str, args: &[SsaTy]) -> Result<SsaTy, String> {
     Ok(match name {
         "f32" | "sector_f32" => SsaTy::F32,
@@ -2087,6 +2141,7 @@ fn expr_ty(
         Expr::FixLit(_) => SsaTy::Q32_32,
         Expr::F32Lit(_) => SsaTy::F32,
         Expr::BoolLit(_) => SsaTy::Bool,
+        Expr::Atom(_) => SsaTy::I32,
         Expr::U64Lit(_) => SsaTy::U64,
         Expr::Ident(n) => {
             if let Some((t, _)) = locals.get(n) {
@@ -2172,6 +2227,14 @@ fn expr_ty(
                     return Ok(SsaTy::I32);
                 }
                 _ => {}
+            }
+            if name.starts_with("dom_") {
+                let (arity, arrs, is_int) = dom_sig(name).ok_or_else(|| format!("LILA-SSA lower: unknown DOM op '{}'", name))?;
+                if args.len() != arity { return Err(format!("LILA-SSA lower: {} takes {} args", name, arity)); }
+                for (i, a) in args.iter().enumerate() {
+                    if arrs.contains(&i) { array_ref(sym, a)?; } else { let _ = expr_ty(sym, a, locals)?; }
+                }
+                return Ok(if is_int { SsaTy::I32 } else { SsaTy::Q32_32 });
             }
             let ats: Result<Vec<SsaTy>, String> = args.iter().map(|a| expr_ty(sym, a, locals)).collect();
             let ats = ats?;
@@ -2547,6 +2610,26 @@ impl<'a> Lower<'a> {
         Ok((dst, SsaTy::Bool))
     }
 
+    fn lower_dom_call(&self, b: &mut Builder, env: &Env, name: &str, args: &[Expr]) -> Result<(u32, SsaTy), String> {
+        let (arity, arrs, is_int) = dom_sig(name).ok_or_else(|| format!("LILA-SSA lower: unknown DOM op '{}'", name))?;
+        if args.len() != arity { return Err(format!("LILA-SSA lower: {} takes {} args", name, arity)); }
+        let state_id = *self.sym.garrs.get("__dom_state").map(|x| &x.0)
+            .ok_or_else(|| "LILA-SSA lower: hidden __dom_state array missing".to_string())?;
+        let mut extra: u32 = *self.sym.garrs.get("__dom_prog").map(|x| &x.0).unwrap_or(&0);
+        let mut regs = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            if arrs.contains(&i) {
+                let (id, _) = array_ref(self.sym, a)?;
+                extra = id;
+            } else {
+                regs.push(self.native_arg(b, env, a)?);
+            }
+        }
+        let rty = if is_int { SsaTy::I32 } else { SsaTy::Void };
+        let dst = b.emit(rty, InstKind::Native { op: name.to_string(), refs: vec![state_id, extra], args: regs })?;
+        Ok((dst, rty))
+    }
+
     fn expr(&self, b: &mut Builder, env: &Env, e: &Expr) -> Result<(u32, SsaTy, Option<usize>), String> {
         match e {
             Expr::IntLit(v) => {
@@ -2565,6 +2648,10 @@ impl<'a> Lower<'a> {
             Expr::F32Lit(bits) => {
                 let r = b.emit(SsaTy::F32, InstKind::Const(ConstVal::F32(canon_f32_bits(*bits))))?;
                 Ok((r, SsaTy::F32, None))
+            }
+            Expr::Atom(x) => {
+                let dst = b.emit(SsaTy::I32, InstKind::Const(ConstVal::I32(*x as i32)))?;
+                Ok((dst, SsaTy::I32, None))
             }
             Expr::BoolLit(v) => {
                 let r = b.emit(SsaTy::Bool, InstKind::Const(ConstVal::Bool(*v)))?;
@@ -2700,6 +2787,13 @@ impl<'a> Lower<'a> {
                     }
                     let dst = b.emit(sig.ret, InstKind::Call { fn_idx: fi as u32, args: regs })?;
                     return Ok((dst, sig.ret, None));
+                }
+                if name.starts_with("dom_") {
+                    let (dst, ty) = self.lower_dom_call(b, env, name, args)?;
+                    if ty == SsaTy::Void {
+                        return Err(format!("LILA-SSA lower: void DOM call '{}' used as a value", name));
+                    }
+                    return Ok((dst, ty, None));
                 }
                 match name.as_str() {
                     "astar" => {
@@ -3219,6 +3313,10 @@ impl<'a> Lower<'a> {
                 Ok(true)
             }
             Stmt::CallStmt(name, args) => {
+                if name.starts_with("dom_") {
+                    let _ = self.lower_dom_call(b, env, name, args)?;
+                    return Ok(true);
+                }
                 if name == "kill" {
                     if args.len() != 1 {
                         return Err("LILA-SSA lower: kill() takes 1 arg".to_string());
