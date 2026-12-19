@@ -6,6 +6,29 @@ All notable changes to LILA Engine are recorded here.
 
 ### Added
 
+- LILA-SSA Slice 5 (Sanad part 3): `liblila_dom` deterministic Canvas 2D,
+  WebAudio and Input shims — new `runtime/shims/liblila_dom_2d_audio.ts`
+  (`liblila_dom_canvas`/`liblila_dom_audio`/`liblila_dom_input`) and
+  `runtime/src/dom_2d.zig`: Canvas2D fillRect/strokeRect/fillText/arc/
+  roundRect/linear+radial gradients/colors+alpha/save-restore transforms with
+  2D quads -> meshlet.Row10 OutArena stream -> display_epilogue present to
+  64x48 `__dom_state` FB; shared `font5x7.zig` 95-glyph font (engine glyph5x7
+  delegates); WebAudio gain/oscillator/buffer-source/destination graph with
+  integer synthesis (core.SIN_LUT Q15, wrapping u32 phases, 735 samples/tick,
+  start/stop timing, FNV-1a 64 audio hash) on the audio v2 synth contract;
+  deterministic input beginFrame key/pressed/touch phase + requestAnimationFrame
+  /nowMs; hidden `__dom_aux[11264]` array; DOM_OP selectors 26..64 (no new
+  opcode/ABI) wired through frontend/checker/scope/retype/codegen/LILA-SSA;
+  runner `domaux:` probe; env movie/aux dump in `lila_aot_diff.c`;
+  `scripts/wasm_dom_aux.mjs`; gate cart `ts_dom_2d_audio_shim.ts`; new gate
+  `scripts/test_shim_2d_audio.sh` (PASS 28 FAIL 0; 360-frame 4-tier hash
+  `BE3F076B310B0511`, Merkle root `7EFB079B9BB5832C` windows 458, audio hash
+  `1278BE90ADBCB27B` across tiers, rollback `CC31AC41425E5158`/step61
+  `F54BC9394A842D0C`, visual 360/360 clusters 21..22 glyph_bad=0, RG10
+  0-diff `D7857CE8`, sabotage text/audio/input landed and failed checks,
+  timing median runner 97.90 ms / node 225.98 ms). Preexisting
+  `display_epilogue.pixel` `/255` bug recorded in WORKLOG.md for Slice 7
+  audit (not fixed in Slice 5).
 - LILA-SSA Slice 4 (Sanad part 3): `liblila_dom` deterministic WebGL ->
   Mosaic shim + GLSL subset compiler — `compiler/src/opt/glsl.rs` compiles a
   GLSL subset to f32 Mosaic nodes and naga-validated WGSL with named

@@ -368,6 +368,19 @@ fn domStateArray() ?u32 {
     return null;
 }
 
+fn domAuxArray() ?u32 {
+    const aux = @import("dom_2d.zig");
+    const n = @min(c.n_arrs, c.MAX_ARRS);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        if (c.arr_ent[i] == 0xFF and c.arr_wide[i] == 1 and c.arr_cap[i] == aux.AUX_CAP) {
+            if (c.rd32(c.garrElem(i, 0)) == @as(u32, @bitCast(aux.MAGIC)) and
+                c.rd32(c.garrElem(i, 1)) == @as(u32, @bitCast(aux.MAGIC2))) return i;
+        }
+    }
+    return null;
+}
+
 fn domFramePpm(arena: std.mem.Allocator, sid: u32) ![]u8 {
     const dom = @import("dom_webgl.zig");
     const w: u32 = dom.W;
@@ -2176,6 +2189,18 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("simroot: frame={d} windows={d} tree={X} full={X} legacy={X} tree_eq_full={} legacy_eq={}\n", .{
                 fno, sr.windowCount(), tree, full, legacy, tree == full, tree == legacy,
             });
+        }
+        if (probe_flag and frame == frames - 1) {
+            if (domAuxArray()) |asid| {
+                const aux = @import("dom_2d.zig");
+                const pr = aux.probe(asid);
+                std.debug.print("domaux: audio_hash={X:0>8}{X:0>8} canvas_frame={d} quads={d} grads={d} audio_samples={d} audio_peak={d:.4} polls={d} tick={d} touch_starts={d} touch_moves={d} touch_ends={d} key_down={X} key_press={X} touch_phase={d} touch_x={d:.3} touch_y={d:.3}\n", .{
+                    @as(u32, @truncate(pr.audio_hash >> 32)), @as(u32, @truncate(pr.audio_hash)),
+                    pr.canvas_frame, pr.quads, pr.grad_n, pr.audio_samples, pr.audio_peak,
+                    pr.polls, pr.tick, pr.touch_starts, pr.touch_moves, pr.touch_ends,
+                    pr.key_down, pr.key_press, pr.touch_phase, pr.touch_x, pr.touch_y,
+                });
+            }
         }
         if (probe_flag and frame == frames - 1) {
             const render = @import("render.zig");

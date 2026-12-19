@@ -480,6 +480,8 @@ struct P {
     viol: Vec<FrontDiag>,
     /// Slice 4: liblila_dom_webgl lowered shader node programs
     dom_used: bool,
+    /// Slice 5: liblila_dom Canvas2D/Audio/Input hidden __dom_aux array
+    dom_aux_used: bool,
     dom_prog_words: Vec<f32>,
     dom_reg: crate::opt::glsl::SlotRegistry,
 }
@@ -516,6 +518,7 @@ pub fn parse_host(lang: HostLang, path: &str, text: &str) -> Result<LilaFrontIr,
         rs: RenderWorldSpec::default(),
         viol: Vec::new(),
         dom_used: false,
+        dom_aux_used: false,
         dom_prog_words: Vec::new(),
         dom_reg: crate::opt::glsl::SlotRegistry::new(),
     };
@@ -2429,7 +2432,7 @@ impl P {
                 let name = self.expect_ident()?;
                 if self.at_punct("(") {
                     // method call — Lila.* / Math.* / host object
-                    let strings_ok = matches!(&e.kind, FExprKind::Ident(n) if n == "Lila" || n == "lila" || n == "liblila_dom_webgl" || n == "LilaDom" || n == "LilaWebGL" || n == "lila_dom");
+                    let strings_ok = matches!(&e.kind, FExprKind::Ident(n) if n == "Lila" || n == "lila" || n == "liblila_dom_webgl" || n == "LilaDom" || n == "LilaWebGL" || n == "lila_dom" || n == "liblila_dom_canvas" || n == "LilaCanvas" || n == "liblila_dom_audio" || n == "LilaAudio" || n == "liblila_dom_input" || n == "LilaInput");
                     let args = self.parse_call_args(strings_ok)?;
                     e = self.convert_method_call(e, &name, args, sp)?;
                 } else {
@@ -2772,6 +2775,9 @@ impl P {
             "__blocked" => Ok(self.dummy_expr(sp)), // root already reported
             "Lila" | "lila" => self.convert_lila_expr_call(name, args, sp),
             "liblila_dom_webgl" | "LilaDom" | "LilaWebGL" | "lila_dom" => self.convert_dom_call(name, args, sp),
+            "liblila_dom_canvas" | "LilaCanvas" => self.convert_dom_aux_call("canvas", name, args, sp),
+            "liblila_dom_audio" | "LilaAudio" => self.convert_dom_aux_call("audio", name, args, sp),
+            "liblila_dom_input" | "LilaInput" => self.convert_dom_aux_call("input", name, args, sp),
             "liblila_sim" | "LilaSim" => {
                 let lower = name.to_ascii_lowercase();
                 let mapped = match lower.as_str() {
@@ -3004,6 +3010,11 @@ impl P {
         let mut pr = FieldIr::new("__dom_prog", FieldTy::Fixed, sp);
         pr.arr = Some(4096);
         self.globals.push(pr);
+        if self.dom_aux_used {
+            let mut ax = FieldIr::new("__dom_aux", FieldTy::Fixed, sp);
+            ax.arr = Some(11264);
+            self.globals.push(ax);
+        }
         let st_arr = FExpr { span: sp, kind: FExprKind::Ident("__dom_prog".into()) };
         for (i, w) in self.dom_prog_words.iter().enumerate() {
             let target = FExpr {
@@ -3019,6 +3030,113 @@ impl P {
             };
             self.array_inits.push(FStmt { span: sp, kind: FStmtKind::Assign { target, op: AssignKind::Set, expr: val } });
         }
+    }
+
+    /// Slice 5: liblila_dom Canvas2D/WebAudio/Input shim calls -> native DOM
+    /// intrinsics (DOM_OP selectors 26..64 over the hidden __dom_aux array).
+    fn convert_dom_aux_call(&mut self, kind: &str, name: &str, args: Vec<FExpr>, sp: Span) -> Result<FExpr, String> {
+        let lower = name.to_ascii_lowercase();
+        let int_lit = |v: u32| FExpr {
+            span: sp,
+            kind: FExprKind::Lit(Lit { text: v.to_string(), kind: LitKind::Int }),
+        };
+        let call = |n: &str, a: Vec<FExpr>| FExpr { span: sp, kind: FExprKind::Call { name: n.into(), args: a } };
+        let need = |what: &str, n: usize| -> Result<(), String> {
+            if args.len() != n {
+                Err(format!("liblila_dom_{}.{}: {} takes {} arg(s), got {}", kind, name, what, n, args.len()))
+            } else { Ok(()) }
+        };
+        let key_code = |a: &FExpr| -> Result<u32, String> {
+            let s = match &a.kind {
+                FExprKind::AtomRef(s) => s.to_ascii_lowercase(),
+                _ => return Err(format!("E_DOM_UNSUPPORTED: liblila_dom_input.{} needs a string literal key name", name)),
+            };
+            match s.as_str() {
+                "left" => Ok(0), "right" => Ok(1), "up" => Ok(2), "down" => Ok(3),
+                "fire" | "action" => Ok(4), "jump" => Ok(5), "a" => Ok(6), "b" => Ok(7),
+                "start" | "enter" => Ok(8), "select" | "shift" => Ok(9),
+                _ => Err(format!("E_DOM_UNSUPPORTED: liblila_dom_input.{} unknown key '{}'", name, s)),
+            }
+        };
+        let map: &str = match kind {
+            "canvas" => match lower.as_str() {
+                "clear" => { need("clear", 4)?; "dom_canvas_clear" },
+                "setfill" => { need("setFill", 4)?; "dom_canvas_set_fill" },
+                "setstroke" => { need("setStroke", 4)?; "dom_canvas_set_stroke" },
+                "fillrect" => { need("fillRect", 4)?; "dom_canvas_fill_rect" },
+                "strokerect" => { need("strokeRect", 4)?; "dom_canvas_stroke_rect" },
+                "filltext" => {
+                    need("fillText", 3)?;
+                    let text = match &args[0].kind {
+                        FExprKind::AtomRef(s) => s.clone(),
+                        _ => return Err("E_DOM_UNSUPPORTED: liblila_dom_canvas.fillText(text, x, y) needs a string literal text".into()),
+                    };
+                    let bytes = text.as_bytes();
+                    let base = self.dom_prog_words.len() as u32;
+                    if base + 1 + bytes.len() as u32 > 4000 {
+                        return Err("E_DOM_UNSUPPORTED: total shader/text program exceeds 4000 words".into());
+                    }
+                    self.dom_prog_words.push(bytes.len() as f32);
+                    for b in bytes { self.dom_prog_words.push(*b as f32); }
+                    self.dom_used = true;
+                    self.dom_aux_used = true;
+                    return Ok(call("dom_canvas_fill_text", vec![
+                        args[1].clone(), args[2].clone(), int_lit(base),
+                    ]));
+                }
+                "arc" => { need("arc", 5)?; "dom_canvas_arc" },
+                "roundrect" => { need("roundRect", 5)?; "dom_canvas_round_rect" },
+                "createlineargradient" => { need("createLinearGradient", 4)?; "dom_canvas_create_linear_gradient" },
+                "createradialgradient" => { need("createRadialGradient", 6)?; "dom_canvas_create_radial_gradient" },
+                "addcolorstop" => { need("addColorStop", 6)?; "dom_canvas_add_color_stop" },
+                "setfillgradient" => { need("setFillGradient", 1)?; "dom_canvas_set_fill_gradient" },
+                "save" => { need("save", 0)?; "dom_canvas_save" },
+                "restore" => { need("restore", 0)?; "dom_canvas_restore" },
+                "translate" => { need("translate", 2)?; "dom_canvas_translate" },
+                "scale" => { need("scale", 2)?; "dom_canvas_scale" },
+                "rotate" => { need("rotate", 1)?; "dom_canvas_rotate" },
+                "present" => { need("present", 0)?; "dom_canvas_present" },
+                _ => return Err(format!("E_DOM_UNSUPPORTED: liblila_dom_canvas.{} is not a supported Canvas2D call", name)),
+            },
+            "audio" => match lower.as_str() {
+                "creategain" => { need("createGain", 0)?; "dom_audio_create_gain" },
+                "createoscillator" => { need("createOscillator", 0)?; "dom_audio_create_oscillator" },
+                "createbuffersource" => { need("createBufferSource", 0)?; "dom_audio_create_buffer_source" },
+                "setgain" => { need("setGain", 2)?; "dom_audio_set_gain" },
+                "setfrequency" => { need("setFrequency", 2)?; "dom_audio_set_frequency" },
+                "setwaveform" => { need("setWaveform", 2)?; "dom_audio_set_waveform" },
+                "setbuffer" => {
+                    need("setBuffer", 2)?;
+                    match &args[1].kind {
+                        FExprKind::Ident(g) if self.arrays.contains_key(g) => {}
+                        _ => return Err("E_DOM_UNSUPPORTED: liblila_dom_audio.setBuffer(node, data) needs a global fixed array".into()),
+                    }
+                    "dom_audio_set_buffer"
+                }
+                "connect" => { need("connect", 2)?; "dom_audio_connect" },
+                "start" => { need("start", 2)?; "dom_audio_start" },
+                "stop" => { need("stop", 2)?; "dom_audio_stop" },
+                "destination" => { need("destination", 0)?; "dom_audio_destination" },
+                "render" => { need("render", 0)?; "dom_audio_render" },
+                _ => return Err(format!("E_DOM_UNSUPPORTED: liblila_dom_audio.{} is not a supported WebAudio call", name)),
+            },
+            "input" => match lower.as_str() {
+                "beginframe" => { need("beginFrame", 0)?; "dom_input_begin_frame" },
+                "keydown" => { need("keyDown", 1)?; let k = key_code(&args[0])?; self.dom_used = true; self.dom_aux_used = true; return Ok(call("dom_input_key_down", vec![int_lit(k)])); },
+                "keypressed" => { need("keyPressed", 1)?; let k = key_code(&args[0])?; self.dom_used = true; self.dom_aux_used = true; return Ok(call("dom_input_key_pressed", vec![int_lit(k)])); },
+                "touchactive" => { need("touchActive", 0)?; "dom_input_touch_active" },
+                "touchphase" => { need("touchPhase", 0)?; "dom_input_touch_phase" },
+                "touchx" => { need("touchX", 0)?; "dom_input_touch_x" },
+                "touchy" => { need("touchY", 0)?; "dom_input_touch_y" },
+                "requestanimationframe" => { need("requestAnimationFrame", 0)?; "dom_input_request_animation_frame" },
+                "nowms" => { need("nowMs", 0)?; "dom_input_now_ms" },
+                _ => return Err(format!("E_DOM_UNSUPPORTED: liblila_dom_input.{} is not a supported Input call", name)),
+            },
+            _ => return Err("E_DOM_UNSUPPORTED: unknown DOM aux shim".into()),
+        };
+        self.dom_used = true;
+        self.dom_aux_used = true;
+        Ok(call(map, args))
     }
 
     fn convert_lila_expr_call(&mut self, name: &str, args: Vec<FExpr>, sp: Span) -> Result<FExpr, String> {

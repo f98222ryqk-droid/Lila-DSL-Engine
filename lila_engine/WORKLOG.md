@@ -7619,3 +7619,74 @@ movie), wasm_fresh ALL GREEN (7 checks). FNV `0AF8F6D5832CCADD`, rows
   render_gate --strict ALL GREEN; test_lila_ssa_abi PASS 30 FAIL 0;
   test_front_ts PASS; test_shim_sim PASS 19 FAIL 0; test_ts_completeness PASS
   76/76 + 250/250 + long 360f + sabotage 5/5. `game.wav` restored.
+
+### Known preexisting bug (leave for Slice 7 audit, do not fix in Slice 5)
+
+- `runtime/src/display_epilogue.zig` `pixelCtx()` computes quantize inputs as
+  `clamp01(gr*255 + d)/255` instead of `clamp01(gr + d/255)` (or the
+  documented `floor(v*255 + 0.5)` on `clamp01(gr) + d`): multiplying by 255
+  then clamping to [0,1] collapses almost every channel to 1.0 before
+  quantize. Slice 4 and Slice 5 DOM present paths therefore call the
+  `display_epilogue` components (`tonemap`, `gradeCtx`, `transfer`,
+  `quantize`) directly with the documented quantize input and do not call
+  `epilogue.pixelCtx`. Recorded for the Slice 7 audit; intentionally not
+  fixed here.
+
+## Slice 5 — liblila_dom Canvas2D + WebAudio + Input shims (2026-12-18)
+
+- `runtime/src/dom_2d.zig`: Canvas2D (fillRect/strokeRect/fillText/arc/
+  roundRect/linear+radial gradients/colors+alpha/save-restore transforms)
+  state+matrix stack+quads+gradients in hidden `__dom_aux[11264]` (aux magic
+  209/152/1.0); 2D quads -> 10-byte meshlet.Row10 rows in OutArena.stream ->
+  inverse affine rasterizer (solid/linear/radial/disc/roundRect masks, alpha
+  blend) -> display_epilogue components -> 64x48 `__dom_state` FB cells for
+  runner PPM. Text uses shared `font5x7.zig` extracted from `engine.zig`
+  (95 glyphs, 2x2 pixel quads, 12 px advance; engine glyph5x7 delegates,
+  sabotage hook unchanged). WebAudio graph (16 nodes x40 cells, destination 0;
+  gain/oscillator/buffer source/timing start/stop) + integer mixer (core.SIN_LUT
+  Q15 / integer waveforms, wrapping u32 phases, gain Q8, 735 samples per 60Hz
+  tick at 44.1 kHz, topo propagation, FNV-1a 64 over i16 samples, PCM[735] in
+  aux, aux audio magic 311) using the audio v2 `opt::audio::synth_reference` /
+  `audio.zig` LUT+phase-step contract. Input beginFrame polls c.ADDR_INPUT into
+  aux (key down/pressed masks, touch active/phase 1 start 2 move 3 end/x/y,
+  previous state), requestAnimationFrame/nowMs fixed 60Hz tick.
+- `compiler/src/front/host_parse.rs`: new shim receivers `liblila_dom_canvas` /
+  `liblila_dom_audio` / `liblila_dom_input` (+ LilaCanvas/LilaAudio/LilaInput)
+  via `convert_dom_aux_call`; fillText string bytes appended to `__dom_prog`
+  as [len, byte...]; keyDown/keyPressed name mapping; setBuffer array check;
+  hidden `__dom_aux[11264]` injected only when Slice 5 calls used (fits 128 KiB
+  GARR plane with __dom_state[16384] + __dom_prog[4096] + cart buffer).
+  `checker/expr.rs` `dom_call_sig`, `scope.rs`, `front/retype.rs`,
+  `codegen.rs` `gen_dom_call` selectors 26..64 + return kinds void/int/f32 +
+  aux state id + __dom_state/__dom_prog/buffer-array extras, `lila_ssa.rs`
+  `dom_sig`/verifier/lowering updated (return kinds, hidden `__dom_aux`).
+  No new opcode/ABI and no generated-file hand edits (DOM_OP 0xFE07 reused).
+- `runtime/src/dom_webgl.zig` selectors >=26 dispatch + f32/int return kinds;
+  `runtime/src/vm.zig` pushes value returns; `runner.zig` `domAuxArray` +
+  `domaux:` probe line; `scripts/lila_aot_diff.c` env `LILA_DIFF_MOVIE` and
+  `LILA_DIFF_DOM_AUDIO`; new `scripts/wasm_dom_aux.mjs`; new
+  `runtime/shims/liblila_dom_2d_audio.ts`; new cart
+  `demo/front/ts_dom_2d_audio_shim.ts`; new gate `scripts/test_shim_2d_audio.sh`.
+- Gate `scripts/test_shim_2d_audio.sh`: PASS 28 FAIL 0. Cart 1329 B sha
+  9ccbd212fb431d09; SSA verified (version 1, 2 fns, 26 blocks, 339 insts);
+  mutated `dom_canvas_fill_rect` -> `dom_canvas_disable` rejected
+  E_SSA_UNKNOWN_BUILTIN. Sabotage: text LILA->XILA glyph_bad bad_cells=56;
+  audio waveBuf 0.25->0.75 60f audio hash B2D5E691FC1D8C1F -> B34D42C991BFFC1F;
+  input movie frame200 touch x 32->20 end hash BE3F076B310B0511 ->
+  4139842349ACB30A. 360f end hash 0xBE3F076B310B0511 all 4 tiers; chain 12/12;
+  Merkle 7EFB079B9BB5832C windows 458 tree==full; 4-tier audio hash
+  1278BE90ADBCB27B fields_equal 11/11 audio_samples=264600 peak=0.6875; WASM
+  teeth end hash 0x055A52A2496D7616. Rollback WASM/native
+  0xCC31AC41425E5158 step61 0xF54BC9394A842D0C, snapshot sabotage detected.
+  Visual 360/360 PPM blank=0 white=0 clusters 21..22 avg 21.2 pixel 26..229
+  distinct=216 glyph_bad=0. RG10 gradient WGSL vs Zig @Vector(8,f32) 0-diff
+  first 0xD7857CE8; WGSL literal 0.125->0.25 breaks parity. Timing median of 5:
+  runner 97.90 ms (90.70..125.00, spread 34.31), node 225.98 ms
+  (209.19..251.57, spread 42.38).
+- Standing gates: cargo test --release 594 passed / 0 failed (399 lib + 195
+  bin, 2 ignored); state gate 90/90 + 9/9 snapshots golden; fp rules PASS;
+  render_gate --strict ALL GREEN; test_lila_ssa_abi PASS 30 FAIL 0;
+  test_front_ts PASS; test_shim_sim PASS 19 FAIL 0; test_ts_completeness PASS
+  76/76 + 250/250 + long 360f + sabotage 5/5 (timing median 40.1 ms, spread
+  4.4 ms); test_shim_webgl PASS 26 FAIL 0. `game.wav` restored; temp files
+  removed; build/render_gate restored.

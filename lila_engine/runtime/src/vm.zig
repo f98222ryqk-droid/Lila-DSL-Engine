@@ -921,7 +921,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 dargs[n - 1 - di] = pop();
             }
             const dres = dom_webgl.exec(sel, sid, extra, dargs[0..n]);
-            if (dom_webgl.returnsInt(sel)) push(dres);
+            if (dom_webgl.returnsValue(sel)) push(dres);
         },
         c.OP_PUSH_S8 => hPushS8(a),
         c.OP_PUSH_POOL => hPushPool(a),

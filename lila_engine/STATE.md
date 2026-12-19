@@ -2,6 +2,80 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-18 — Sanad part 3, slice 5 (liblila_dom: Canvas2D + WebAudio + Input shims)
+
+- **Shims + cart**: new `runtime/shims/liblila_dom_2d_audio.ts` typed surface
+  exporting `liblila_dom_canvas`, `liblila_dom_audio`, `liblila_dom_input`;
+  new gate cart `demo/front/ts_dom_2d_audio_shim.ts` (64x48: fillText "LILA"
+  using the engine 95-glyph font, linear/radial gradient fillRect/arc/roundRect,
+  save/restore + translate/rotate/scale square, strokeRect, stroke/alpha colors;
+  WebAudio gain/oscillator/buffer-source/destination graph with delayed start
+  and scheduled stop; keyboard left/right/fire + touch start/move/end input via
+  beginFrame/requestAnimationFrame/nowMs).
+- **Frontend/bridge**: reused existing `DOM_OP` 0xFE07 (no new opcode/ABI; no
+  spec/ABI table change), extended selectors 26..64 in `host_parse.rs`
+  (`convert_dom_aux_call`, compile-time string bytes into `__dom_prog`),
+  `checker/expr.rs` `dom_call_sig`, `scope.rs`, `front/retype.rs`,
+  `codegen.rs` `gen_dom_call` (return kinds void/int/f32, aux state id,
+  `__dom_state`/`__dom_prog`/buffer-array extra encodings), `lila_ssa.rs`
+  `dom_sig`/verifier/lowering (return kinds, hidden `__dom_aux`). New hidden
+  `__dom_aux[11264]` Fixed array injected only when Slice 5 calls are used
+  (size fits the default 128 KiB global-array plane together with
+  `__dom_state[16384]`, `__dom_prog[4096]` and the cart's buffer array;
+  Slice 4 carts keep byte-identical layout).
+- **Runtime** `runtime/src/dom_2d.zig` + shared `runtime/src/font5x7.zig`
+  (font table extracted from `engine.zig`; engine `glyph5x7` delegates, glyph
+  bytes unchanged): Canvas2D state/matrix stack/gradients/quad table in aux
+  (header magic 209/152/1.0; 256 quads x 32 cells; 8 gradients x 32 cells),
+  shapes emitted as 2D quads -> `meshlet.Row10` rows in OutArena `.stream` ->
+  affine inverse rasterizer with solid/linear/radial/disc/roundRect masks and
+  alpha blend -> presented through `display_epilogue` components
+  (`tonemap`/`gradeCtx`/`transfer`/`quantize`, still avoiding the preexisting
+  `epilogue.pixel` `/255` bug recorded below for Slice 7 audit) into the
+  64x48 `__dom_state` FB cells so runner `--ppm`/`--ppm-dir` works.
+  Text is drawn as 2x2 ink-pixel quads from the 95-glyph 5x7 table (12 px
+  advance). WebAudio graph (16 nodes x 40 cells, destination 0) + integer
+  mixer (integer waveforms / `core.SIN_LUT` Q15, wrapping u32 phases, gain
+  Q8, sample-exact start/stop, 735 samples per 60Hz tick at 44.1 kHz, topo
+  propagation, FNV-1a 64 over every i16 sample, last frame PCM in aux
+  `PCM[735]`, aux magic 311) mapped onto the audio v2 synthesis contract
+  (`opt::audio::synth_reference` / `audio.zig` LUT+phase semantics). Input
+  beginFrame polls `c.ADDR_INPUT` into aux (key masks/edges, touch phase
+  1 start/2 move/3 end, previous state), fixed tick + nowMs.
+  `dom_webgl.zig` dispatches selectors >=26 and exposes f32/int return kinds;
+  `vm.zig` pushes DOM f32/int return bits; runner `--probe` prints `domaux:`
+  (audio hash, canvas counters, input counters); `scripts/lila_aot_diff.c`
+  supports env `LILA_DIFF_MOVIE` and `LILA_DIFF_DOM_AUDIO`; new
+  `scripts/wasm_dom_aux.mjs` prints the same aux fields from WASM.
+- **New gate `scripts/test_shim_2d_audio.sh`**: PASS 28 FAIL 0. Cart 1329 B
+  sha256 9ccbd212fb431d09. SSA verified (version 1, 2 fns, 26 blocks, 339
+  insts); mutated `dom_canvas_fill_rect` -> `dom_canvas_disable` rejected
+  `E_SSA_UNKNOWN_BUILTIN`. Sabotage legs landed and broke their gate checks:
+  text `"LILA"->"XILA"` glyph check `bad_cells=56`; audio buffer sample
+  `0.25->0.75` moved 60f audio hash `B2D5E691FC1D8C1F -> B34D42C991BFFC1F`;
+  input movie frame 200 touch x `32->20` moved end hash
+  `0xBE3F076B310B0511 -> 0x4139842349ACB30A`. 360f end hash
+  `0xBE3F076B310B0511` across Zig VM, WASM, C AOT, LLVM AOT; chain 12/12
+  (every 30); 4 KiB Merkle `7EFB079B9BB5832C` tree==full windows 458; audio
+  hash `1278BE90ADBCB27B` equal across all 4 tiers with 11/11 input/canvas
+  fields equal (audio_samples 264600, peak 0.6875); WASM input-teeth end hash
+  `0x055A52A2496D7616`. Rollback WASM + native C ABI save0->60->load->60
+  `0xCC31AC41425E5158`, step61 `0xF54BC9394A842D0C` differs, snapshot byte
+  sabotage detected on both. Visual 360/360 PPM 64x48 blank=0 white=0
+  clusters 21..22 (avg 21.2) pixel 26..229 distinct_frames=216 glyph_bad=0.
+  RG10 canvas-gradient WGSL vs Zig `@Vector(8,f32)` 0-diff first `0xD7857CE8`;
+  WGSL literal 0.125->0.25 breaks parity. Timing 5 runs: runner median
+  97.90 ms (90.70..125.00, spread 34.31), node median 225.98 ms
+  (209.19..251.57, spread 42.38).
+- **Standing gates green**: cargo test --release 594 passed / 0 failed (399
+  lib + 195 bin, 2 ignored); state gate 90/90 + 9/9 snapshots golden; fp rules
+  PASS; render_gate --strict ALL GREEN; test_lila_ssa_abi PASS 30 FAIL 0;
+  test_front_ts PASS; test_shim_sim PASS 19 FAIL 0; test_ts_completeness PASS
+  76/76 + 250/250 + long 360f + sabotage 5/5 + timing median 40.1 ms;
+  test_shim_webgl PASS 26 FAIL 0. `game.wav` restored; temp files removed.
+- **Preexisting bug recorded for Slice 7 audit**: `display_epilogue.pixelCtx`
+  `/255` scaling bug recorded in WORKLOG.md; intentionally not fixed in Slice 5.
+
 ## Run 2026-12-18 — Sanad part 3, slice 4 (liblila_dom: WebGL -> Mosaic shim + GLSL subset)
 
 - **GLSL subset compiler** `compiler/src/opt/glsl.rs`: vertex/fragment subset

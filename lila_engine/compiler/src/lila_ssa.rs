@@ -1087,7 +1087,7 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                     }
                     InstKind::Native { op, refs, args } => {
                         if op.starts_with("dom_") {
-                            let (arity, arrs, is_int) = match dom_sig(op) {
+                            let (arity, arrs, rk) = match dom_sig(op) {
                                 Some(x) => x,
                                 None => {
                                     push(err(E_UNKNOWN_BUILTIN, format!("unknown native SSA op '{}'", op)));
@@ -1102,7 +1102,7 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                                     push(err(E_BOUNDS, format!("native op '{}' ref {} exceeds bounded table span", op, rf)));
                                 }
                             }
-                            let ret_ok = if is_int { inst.ty == SsaTy::I32 } else { inst.ty == SsaTy::Void };
+                            let ret_ok = match rk { 1 => inst.ty == SsaTy::I32, 2 => inst.ty == SsaTy::F32, _ => inst.ty == SsaTy::Void };
                             if !ret_ok {
                                 push(err(E_TYPE, format!("native op '{}' defines {}, which does not match its result type", op, inst.ty.name())));
                             }
@@ -2050,34 +2050,73 @@ fn unify_num(a: SsaTy, b: SsaTy) -> Option<SsaTy> {
     Some(SsaTy::I32)
 }
 
-fn dom_sig(name: &str) -> Option<(usize, &'static [usize], bool)> {
+fn dom_sig(name: &str) -> Option<(usize, &'static [usize], u8)> {
     Some(match name {
-        "dom_create_shader" => (1, &[], true),
-        "dom_shader_source" => (2, &[], false),
-        "dom_compile_shader" => (1, &[], false),
-        "dom_create_program" => (0, &[], true),
-        "dom_attach_shader" => (2, &[], false),
-        "dom_link_program" => (1, &[], false),
-        "dom_use_program" => (1, &[], false),
-        "dom_get_attrib_location" => (2, &[], true),
-        "dom_get_uniform_location" => (2, &[], true),
-        "dom_enable_vertex_attrib_array" => (1, &[], false),
-        "dom_vertex_attrib_pointer" => (6, &[], false),
-        "dom_uniform_matrix4fv" => (3, &[2], false),
-        "dom_uniform3f" => (4, &[], false),
-        "dom_uniform4f" => (5, &[], false),
-        "dom_uniform1f" => (2, &[], false),
-        "dom_uniform1i" => (2, &[], false),
-        "dom_clear_color" => (4, &[], false),
-        "dom_clear" => (1, &[], false),
-        "dom_cap" => (2, &[], false),
-        "dom_viewport" => (4, &[], false),
-        "dom_draw_elements" => (4, &[], false),
-        "dom_draw_arrays" => (3, &[], false),
-        "dom_create_buffer" => (0, &[], true),
-        "dom_bind_buffer" => (2, &[], false),
-        "dom_buffer_data" => (3, &[1], false),
-        "dom_present" => (0, &[], false),
+        "dom_create_shader" => (1, &[], 1),
+        "dom_shader_source" => (2, &[], 0),
+        "dom_compile_shader" => (1, &[], 0),
+        "dom_create_program" => (0, &[], 1),
+        "dom_attach_shader" => (2, &[], 0),
+        "dom_link_program" => (1, &[], 0),
+        "dom_use_program" => (1, &[], 0),
+        "dom_get_attrib_location" => (2, &[], 1),
+        "dom_get_uniform_location" => (2, &[], 1),
+        "dom_enable_vertex_attrib_array" => (1, &[], 0),
+        "dom_vertex_attrib_pointer" => (6, &[], 0),
+        "dom_uniform_matrix4fv" => (3, &[2], 0),
+        "dom_uniform3f" => (4, &[], 0),
+        "dom_uniform4f" => (5, &[], 0),
+        "dom_uniform1f" => (2, &[], 0),
+        "dom_uniform1i" => (2, &[], 0),
+        "dom_clear_color" => (4, &[], 0),
+        "dom_clear" => (1, &[], 0),
+        "dom_cap" => (2, &[], 0),
+        "dom_viewport" => (4, &[], 0),
+        "dom_draw_elements" => (4, &[], 0),
+        "dom_draw_arrays" => (3, &[], 0),
+        "dom_create_buffer" => (0, &[], 1),
+        "dom_bind_buffer" => (2, &[], 0),
+        "dom_buffer_data" => (3, &[1], 0),
+        "dom_present" => (0, &[], 0),
+        "dom_canvas_clear" => (4, &[], 0),
+        "dom_canvas_set_fill" => (4, &[], 0),
+        "dom_canvas_set_stroke" => (4, &[], 0),
+        "dom_canvas_fill_rect" => (4, &[], 0),
+        "dom_canvas_stroke_rect" => (4, &[], 0),
+        "dom_canvas_fill_text" => (3, &[], 0),
+        "dom_canvas_arc" => (5, &[], 0),
+        "dom_canvas_round_rect" => (5, &[], 0),
+        "dom_canvas_create_linear_gradient" => (4, &[], 1),
+        "dom_canvas_create_radial_gradient" => (6, &[], 1),
+        "dom_canvas_add_color_stop" => (6, &[], 0),
+        "dom_canvas_set_fill_gradient" => (1, &[], 0),
+        "dom_canvas_save" => (0, &[], 0),
+        "dom_canvas_restore" => (0, &[], 0),
+        "dom_canvas_translate" => (2, &[], 0),
+        "dom_canvas_scale" => (2, &[], 0),
+        "dom_canvas_rotate" => (1, &[], 0),
+        "dom_canvas_present" => (0, &[], 0),
+        "dom_audio_create_gain" => (0, &[], 1),
+        "dom_audio_create_oscillator" => (0, &[], 1),
+        "dom_audio_create_buffer_source" => (0, &[], 1),
+        "dom_audio_set_gain" => (2, &[], 0),
+        "dom_audio_set_frequency" => (2, &[], 0),
+        "dom_audio_set_waveform" => (2, &[], 0),
+        "dom_audio_set_buffer" => (2, &[1], 0),
+        "dom_audio_connect" => (2, &[], 0),
+        "dom_audio_start" => (2, &[], 0),
+        "dom_audio_stop" => (2, &[], 0),
+        "dom_audio_destination" => (0, &[], 1),
+        "dom_audio_render" => (0, &[], 0),
+        "dom_input_begin_frame" => (0, &[], 0),
+        "dom_input_key_down" => (1, &[], 1),
+        "dom_input_key_pressed" => (1, &[], 1),
+        "dom_input_touch_active" => (0, &[], 1),
+        "dom_input_touch_phase" => (0, &[], 1),
+        "dom_input_touch_x" => (0, &[], 2),
+        "dom_input_touch_y" => (0, &[], 2),
+        "dom_input_request_animation_frame" => (0, &[], 1),
+        "dom_input_now_ms" => (0, &[], 2),
         _ => return None,
     })
 }
@@ -2229,12 +2268,12 @@ fn expr_ty(
                 _ => {}
             }
             if name.starts_with("dom_") {
-                let (arity, arrs, is_int) = dom_sig(name).ok_or_else(|| format!("LILA-SSA lower: unknown DOM op '{}'", name))?;
+                let (arity, arrs, rk) = dom_sig(name).ok_or_else(|| format!("LILA-SSA lower: unknown DOM op '{}'", name))?;
                 if args.len() != arity { return Err(format!("LILA-SSA lower: {} takes {} args", name, arity)); }
                 for (i, a) in args.iter().enumerate() {
                     if arrs.contains(&i) { array_ref(sym, a)?; } else { let _ = expr_ty(sym, a, locals)?; }
                 }
-                return Ok(if is_int { SsaTy::I32 } else { SsaTy::Q32_32 });
+                return Ok(match rk { 1 => SsaTy::I32, 2 => SsaTy::F32, _ => SsaTy::Void });
             }
             let ats: Result<Vec<SsaTy>, String> = args.iter().map(|a| expr_ty(sym, a, locals)).collect();
             let ats = ats?;
@@ -2611,11 +2650,13 @@ impl<'a> Lower<'a> {
     }
 
     fn lower_dom_call(&self, b: &mut Builder, env: &Env, name: &str, args: &[Expr]) -> Result<(u32, SsaTy), String> {
-        let (arity, arrs, is_int) = dom_sig(name).ok_or_else(|| format!("LILA-SSA lower: unknown DOM op '{}'", name))?;
+        let (arity, arrs, rk) = dom_sig(name).ok_or_else(|| format!("LILA-SSA lower: unknown DOM op '{}'", name))?;
         if args.len() != arity { return Err(format!("LILA-SSA lower: {} takes {} args", name, arity)); }
-        let state_id = *self.sym.garrs.get("__dom_state").map(|x| &x.0)
-            .ok_or_else(|| "LILA-SSA lower: hidden __dom_state array missing".to_string())?;
-        let mut extra: u32 = *self.sym.garrs.get("__dom_prog").map(|x| &x.0).unwrap_or(&0);
+        let aux = name.starts_with("dom_canvas_") || name.starts_with("dom_audio_") || name.starts_with("dom_input_");
+        let state_name = if aux { "__dom_aux" } else { "__dom_state" };
+        let state_id = *self.sym.garrs.get(state_name).map(|x| &x.0)
+            .ok_or_else(|| format!("LILA-SSA lower: hidden {} array missing", state_name))?;
+        let mut extra: u32 = if aux { 0 } else { *self.sym.garrs.get("__dom_prog").map(|x| &x.0).unwrap_or(&0) };
         let mut regs = Vec::new();
         for (i, a) in args.iter().enumerate() {
             if arrs.contains(&i) {
@@ -2625,7 +2666,14 @@ impl<'a> Lower<'a> {
                 regs.push(self.native_arg(b, env, a)?);
             }
         }
-        let rty = if is_int { SsaTy::I32 } else { SsaTy::Void };
+        if aux {
+            if name == "dom_canvas_fill_text" {
+                extra = *self.sym.garrs.get("__dom_prog").map(|x| &x.0).unwrap_or(&0);
+            } else if name == "dom_canvas_present" {
+                extra = *self.sym.garrs.get("__dom_state").map(|x| &x.0).unwrap_or(&0);
+            }
+        }
+        let rty = match rk { 1 => SsaTy::I32, 2 => SsaTy::F32, _ => SsaTy::Void };
         let dst = b.emit(rty, InstKind::Native { op: name.to_string(), refs: vec![state_id, extra], args: regs })?;
         Ok((dst, rty))
     }

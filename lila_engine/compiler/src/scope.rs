@@ -105,6 +105,19 @@ const BUILTIN_CALLS: &[&str] = &[
     "dom_uniform_matrix4fv", "dom_uniform3f", "dom_uniform4f", "dom_uniform1f", "dom_uniform1i",
     "dom_clear_color", "dom_clear", "dom_cap", "dom_viewport", "dom_draw_elements",
     "dom_draw_arrays", "dom_create_buffer", "dom_bind_buffer", "dom_buffer_data", "dom_present",
+    "dom_canvas_clear", "dom_canvas_set_fill", "dom_canvas_set_stroke", "dom_canvas_fill_rect",
+    "dom_canvas_stroke_rect", "dom_canvas_fill_text", "dom_canvas_arc", "dom_canvas_round_rect",
+    "dom_canvas_create_linear_gradient", "dom_canvas_create_radial_gradient",
+    "dom_canvas_add_color_stop", "dom_canvas_set_fill_gradient", "dom_canvas_save",
+    "dom_canvas_restore", "dom_canvas_translate", "dom_canvas_scale", "dom_canvas_rotate",
+    "dom_canvas_present",
+    "dom_audio_create_gain", "dom_audio_create_oscillator", "dom_audio_create_buffer_source",
+    "dom_audio_set_gain", "dom_audio_set_frequency", "dom_audio_set_waveform",
+    "dom_audio_set_buffer", "dom_audio_connect", "dom_audio_start", "dom_audio_stop",
+    "dom_audio_destination", "dom_audio_render",
+    "dom_input_begin_frame", "dom_input_key_down", "dom_input_key_pressed",
+    "dom_input_touch_active", "dom_input_touch_phase", "dom_input_touch_x",
+    "dom_input_touch_y", "dom_input_request_animation_frame", "dom_input_now_ms",
 ];
 
 /// Engine-readable register names — a member with one of these names would

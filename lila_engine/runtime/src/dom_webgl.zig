@@ -19,6 +19,7 @@ const meshlet = @import("meshlet.zig");
 const sat = @import("sat.zig");
 const out_arena = @import("out_arena.zig");
 const epilogue = @import("display_epilogue.zig");
+const dom_2d = @import("dom_2d.zig");
 
 pub const W: u32 = 64;
 pub const H: u32 = 48;
@@ -57,6 +58,7 @@ const H_BUF_N = 19;
 const H_PROG_ARR = 20;
 
 pub fn argCount(sel: u8) usize {
+    if (sel >= 26) return dom_2d.argCount(sel);
     return switch (sel) {
         0, 2, 5, 6, 9, 17 => 1,
         1, 4, 7, 8, 11, 14, 15, 18, 23, 24 => 2,
@@ -70,10 +72,20 @@ pub fn argCount(sel: u8) usize {
 }
 
 pub fn returnsInt(sel: u8) bool {
+    if (sel >= 26) return dom_2d.returnsInt(sel);
     return switch (sel) {
         0, 3, 7, 8, 22 => true,
         else => false,
     };
+}
+
+pub fn returnsFloat(sel: u8) bool {
+    if (sel >= 26) return dom_2d.returnsFloat(sel);
+    return false;
+}
+
+pub fn returnsValue(sel: u8) bool {
+    return returnsInt(sel) or returnsFloat(sel);
 }
 
 inline fn af(raw: i32) f32 {
@@ -829,6 +841,7 @@ fn present(sid: u32) void {
 // Dispatch
 // ---------------------------------------------------------------------------
 pub fn exec(sel: u8, sid: u32, cc: u8, args: []const i32) i32 {
+    if (sel >= 26) return dom_2d.exec(sel, sid, cc, args);
     initState(sid);
     switch (sel) {
         0 => { // createShader(type)

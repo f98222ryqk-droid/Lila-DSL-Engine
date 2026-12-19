@@ -143,8 +143,16 @@ impl<'a> W<'a> {
             FExprKind::Ternary { then, els, .. } => join(self.ty_of(then), self.ty_of(els)),
             FExprKind::Call { name, args } => match name.as_str() {
                 n if n.starts_with("dom_") => Some(if matches!(n,
+                    "dom_input_touch_x" | "dom_input_touch_y" | "dom_input_now_ms") {
+                    FieldTy::F32
+                } else if matches!(n,
                     "dom_create_shader" | "dom_create_program" | "dom_create_buffer"
-                    | "dom_get_attrib_location" | "dom_get_uniform_location") {
+                    | "dom_get_attrib_location" | "dom_get_uniform_location"
+                    | "dom_canvas_create_linear_gradient" | "dom_canvas_create_radial_gradient"
+                    | "dom_audio_create_gain" | "dom_audio_create_oscillator"
+                    | "dom_audio_create_buffer_source" | "dom_audio_destination"
+                    | "dom_input_key_down" | "dom_input_key_pressed" | "dom_input_touch_active"
+                    | "dom_input_touch_phase" | "dom_input_request_animation_frame") {
                     FieldTy::U(16)
                 } else { FieldTy::Fixed }),
                 "f32" | "sector_f32" | "fabs" | "fsqrt" | "fma" => Some(FieldTy::F32),

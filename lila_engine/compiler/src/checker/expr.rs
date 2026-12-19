@@ -398,6 +398,7 @@ pub(crate) fn unify_value_types(a: VT, b: VT) -> Result<VT, String> {
 
 fn dom_call_sig(name: &str) -> Option<(usize, &'static [usize], VT)> {
     let int = VT::Int;
+    let flt = VT::F32;
     let void = VT::Fixed;
     Some(match name {
         "dom_create_shader" => (1, &[], int),
@@ -426,6 +427,46 @@ fn dom_call_sig(name: &str) -> Option<(usize, &'static [usize], VT)> {
         "dom_bind_buffer" => (2, &[], void),
         "dom_buffer_data" => (3, &[1], void),
         "dom_present" => (0, &[], void),
+        // Slice 5: Canvas2D / WebAudio / Input selectors 26..64
+        "dom_canvas_clear" => (4, &[], void),
+        "dom_canvas_set_fill" => (4, &[], void),
+        "dom_canvas_set_stroke" => (4, &[], void),
+        "dom_canvas_fill_rect" => (4, &[], void),
+        "dom_canvas_stroke_rect" => (4, &[], void),
+        "dom_canvas_fill_text" => (3, &[], void),
+        "dom_canvas_arc" => (5, &[], void),
+        "dom_canvas_round_rect" => (5, &[], void),
+        "dom_canvas_create_linear_gradient" => (4, &[], int),
+        "dom_canvas_create_radial_gradient" => (6, &[], int),
+        "dom_canvas_add_color_stop" => (6, &[], void),
+        "dom_canvas_set_fill_gradient" => (1, &[], void),
+        "dom_canvas_save" => (0, &[], void),
+        "dom_canvas_restore" => (0, &[], void),
+        "dom_canvas_translate" => (2, &[], void),
+        "dom_canvas_scale" => (2, &[], void),
+        "dom_canvas_rotate" => (1, &[], void),
+        "dom_canvas_present" => (0, &[], void),
+        "dom_audio_create_gain" => (0, &[], int),
+        "dom_audio_create_oscillator" => (0, &[], int),
+        "dom_audio_create_buffer_source" => (0, &[], int),
+        "dom_audio_set_gain" => (2, &[], void),
+        "dom_audio_set_frequency" => (2, &[], void),
+        "dom_audio_set_waveform" => (2, &[], void),
+        "dom_audio_set_buffer" => (2, &[1], void),
+        "dom_audio_connect" => (2, &[], void),
+        "dom_audio_start" => (2, &[], void),
+        "dom_audio_stop" => (2, &[], void),
+        "dom_audio_destination" => (0, &[], int),
+        "dom_audio_render" => (0, &[], void),
+        "dom_input_begin_frame" => (0, &[], void),
+        "dom_input_key_down" => (1, &[], int),
+        "dom_input_key_pressed" => (1, &[], int),
+        "dom_input_touch_active" => (0, &[], int),
+        "dom_input_touch_phase" => (0, &[], int),
+        "dom_input_touch_x" => (0, &[], flt),
+        "dom_input_touch_y" => (0, &[], flt),
+        "dom_input_request_animation_frame" => (0, &[], int),
+        "dom_input_now_ms" => (0, &[], flt),
         _ => return None,
     })
 }
@@ -434,7 +475,7 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
     match name {
         _ if name.starts_with("dom_") => {
             let (arity, arrs, ret) = dom_call_sig(name)
-                .ok_or_else(|| format!("line {}: {} is not a liblila_dom_webgl intrinsic", crate::diag::cur_pos(), name))?;
+                .ok_or_else(|| format!("line {}: {} is not a liblila_dom intrinsic", crate::diag::cur_pos(), name))?;
             if args.len() != arity {
                 return Err(format!("line {}: {} takes {} arg(s), got {}", crate::diag::cur_pos(), name, arity, args.len()));
             }

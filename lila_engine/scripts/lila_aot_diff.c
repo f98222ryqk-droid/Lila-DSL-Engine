@@ -36,6 +36,45 @@ uint64_t lila_state_hash(uint32_t fr);
 uint8_t *lila_sram_ptr(void);   /* 256B battery block — SURVIVES lila_init */
 uintptr_t lila_sram_size(void);
 int32_t lila_loc_set(uint8_t loc); /* v56: the locale pin (env LILA_LOC) */
+uint8_t *lila_mem_ptr(void);
+size_t   lila_mem_size(void);
+
+/* Slice 5: optional input movie (env LILA_DIFF_MOVIE) mirroring runner
+ * --movie / wasm_diff --movie, one hex mask per line; and an env-gated
+ * LILA_DIFF_DOM_AUDIO dump of the hidden __dom_aux state (audio hash +
+ * input/canvas counters) so all four tiers can be compared. */
+static uint32_t g_movie[8192];
+static int g_movie_n = 0;
+static int g_dom_dump = 0;
+static uint32_t mrd32(const uint8_t *b, size_t idx) {
+    uint32_t v; memcpy(&v, b + idx * 4, 4); return v;
+}
+static float mf32(const uint8_t *b, size_t idx) {
+    uint32_t u = mrd32(b, idx); float f; memcpy(&f, &u, 4); return f;
+}
+static void dump_dom_aux(const char *pass) {
+    if (!g_dom_dump) return;
+    const uint8_t *m = (const uint8_t *)lila_mem_ptr();
+    size_t n = lila_mem_size() / 4;
+    uint32_t m1, m2, v1;
+    float f1 = 209.0f, f2 = 152.0f, f3 = 1.0f;
+    memcpy(&m1, &f1, 4); memcpy(&m2, &f2, 4); memcpy(&v1, &f3, 4);
+    int found = 0; size_t base = 0;
+    for (size_t i = 0; i + 32 < n; i++) {
+        if (mrd32(m, i) == m1 && mrd32(m, i + 1) == m2 && mrd32(m, i + 2) == v1) { found = 1; base = i; break; }
+    }
+    if (!found) {
+        printf("DOM_AUDIO pass=%s found=0\n", pass);
+        return;
+    }
+    unsigned long long lo = mrd32(m, base + 24), hi = mrd32(m, base + 25);
+    printf("DOM_AUDIO pass=%s found=1 audio_hash=%08X%08X canvas_frame=%u quads=%u grads=%u polls=%u touch_starts=%u touch_moves=%u touch_ends=%u key_down=%08X key_press=%08X touch_phase=%u\n",
+        pass, (unsigned)hi, (unsigned)lo,
+        (unsigned)mf32(m, base + 3), (unsigned)mf32(m, base + 30), (unsigned)mf32(m, base + 31),
+        (unsigned)mf32(m, base + 12), (unsigned)mf32(m, base + 13), (unsigned)mf32(m, base + 14),
+        (unsigned)mf32(m, base + 15), (unsigned)mrd32(m, base + 7), (unsigned)mrd32(m, base + 8),
+        (unsigned)mf32(m, base + 9));
+}
 
 static void reset_sram(void) {
     /* SRAM is the battery-backed region: engine.init deliberately does NOT
@@ -62,10 +101,15 @@ static void run_pass(int install_aot, uint32_t frames, unsigned long long *hashe
     }
     int zero_input = getenv("LILA_DIFF_ZERO_INPUT") != NULL;
     for (uint32_t f = 0; f < frames; f++) {
-        /* deterministic input pattern: a triangle wave on bit0+bit1
-         * (or all-zero input for runner/WASM cross-tier parity gates) */
-        uint32_t mask = zero_input ? 0u
-            : (((f / 7) % 2 ? 1u : 0u) | ((f / 13) % 2 ? 2u : 0u) | 4u);
+        uint32_t mask;
+        if (g_movie_n > 0) {
+            mask = f < (uint32_t)g_movie_n ? g_movie[f] : 0u;
+        } else {
+            /* deterministic input pattern: a triangle wave on bit0+bit1
+             * (or all-zero input for runner/WASM cross-tier parity gates) */
+            mask = zero_input ? 0u
+                : (((f / 7) % 2 ? 1u : 0u) | ((f / 13) % 2 ? 2u : 0u) | 4u);
+        }
         lila_input_set(mask);
         lila_frame();
         hashes[f] = lila_state_hash(f);
@@ -104,6 +148,22 @@ int main(int argc, char **argv) {
 
     static unsigned long long h1[4096], h2[4096];
     if (frames > 4096) { fprintf(stderr, "cap frames at 4096\n"); return 2; }
+    const char *movie_env = getenv("LILA_DIFF_MOVIE");
+    if (movie_env && *movie_env) {
+        FILE *mf = fopen(movie_env, "rb");
+        if (!mf) { fprintf(stderr, "cannot open movie %s\n", movie_env); return 2; }
+        char line[256];
+        while (fgets(line, sizeof(line), mf) && g_movie_n < 8192) {
+            char *q = line;
+            while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+            if (*q == '#' || *q == 0) continue;
+            if (q[0] == '0' && (q[1] == 'x' || q[1] == 'X')) q += 2;
+            g_movie[g_movie_n++] = (uint32_t)strtoul(q, NULL, 16);
+        }
+        fclose(mf);
+        printf("movie: %d input masks from %s\n", g_movie_n, movie_env);
+    }
+    if (getenv("LILA_DIFF_DOM_AUDIO")) g_dom_dump = 1;
 
     /* ---- pass 1: pure interpreter ---- */
     fprintf(stderr, "[pass1 init...]\n");
@@ -115,6 +175,7 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr, "[pass1 run...]\n");
     run_pass(0, frames, h1);
+    dump_dom_aux("interp");
     uint64_t abi1 = lila_state_hash(frames);
     fprintf(stderr, "[pass1 done]\n");
     printf("interp: frame hashes 0..%u recorded (first %016llx)\n", frames - 1, h1[0]);
@@ -129,6 +190,7 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr, "[pass2 run...]\n");
     run_pass(1, frames, h2);
+    dump_dom_aux("aot");
     uint64_t abi2 = lila_state_hash(frames);
     fprintf(stderr, "[pass2 done]\n");
     printf("aot:    frame hashes 0..%u recorded (first %016llx)\n", frames - 1, h2[0]);

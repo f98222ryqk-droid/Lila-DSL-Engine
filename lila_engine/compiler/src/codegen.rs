@@ -2293,37 +2293,78 @@ impl<'a> Gen<'a> {
     }
 
     fn gen_dom_call(&mut self, name: &str, args: &[Expr], env: &mut Env, f: &FnInfo, refs: &CtxRefs, want: bool) -> Result<VT, String> {
-        let (sel, ret_int): (u8, bool) = match name {
-            "dom_create_shader" => (0, true),
-            "dom_shader_source" => (1, false),
-            "dom_compile_shader" => (2, false),
-            "dom_create_program" => (3, true),
-            "dom_attach_shader" => (4, false),
-            "dom_link_program" => (5, false),
-            "dom_use_program" => (6, false),
-            "dom_get_attrib_location" => (7, true),
-            "dom_get_uniform_location" => (8, true),
-            "dom_enable_vertex_attrib_array" => (9, false),
-            "dom_vertex_attrib_pointer" => (10, false),
-            "dom_uniform_matrix4fv" => (11, false),
-            "dom_uniform3f" => (12, false),
-            "dom_uniform4f" => (13, false),
-            "dom_uniform1f" => (14, false),
-            "dom_uniform1i" => (15, false),
-            "dom_clear_color" => (16, false),
-            "dom_clear" => (17, false),
-            "dom_cap" => (18, false),
-            "dom_viewport" => (19, false),
-            "dom_draw_elements" => (20, false),
-            "dom_draw_arrays" => (21, false),
-            "dom_create_buffer" => (22, true),
-            "dom_bind_buffer" => (23, false),
-            "dom_buffer_data" => (24, false),
-            "dom_present" => (25, false),
+        let (sel, ret_kind): (u8, u8) = match name {
+            "dom_create_shader" => (0, 1),
+            "dom_shader_source" => (1, 0),
+            "dom_compile_shader" => (2, 0),
+            "dom_create_program" => (3, 1),
+            "dom_attach_shader" => (4, 0),
+            "dom_link_program" => (5, 0),
+            "dom_use_program" => (6, 0),
+            "dom_get_attrib_location" => (7, 1),
+            "dom_get_uniform_location" => (8, 1),
+            "dom_enable_vertex_attrib_array" => (9, 0),
+            "dom_vertex_attrib_pointer" => (10, 0),
+            "dom_uniform_matrix4fv" => (11, 0),
+            "dom_uniform3f" => (12, 0),
+            "dom_uniform4f" => (13, 0),
+            "dom_uniform1f" => (14, 0),
+            "dom_uniform1i" => (15, 0),
+            "dom_clear_color" => (16, 0),
+            "dom_clear" => (17, 0),
+            "dom_cap" => (18, 0),
+            "dom_viewport" => (19, 0),
+            "dom_draw_elements" => (20, 0),
+            "dom_draw_arrays" => (21, 0),
+            "dom_create_buffer" => (22, 1),
+            "dom_bind_buffer" => (23, 0),
+            "dom_buffer_data" => (24, 0),
+            "dom_present" => (25, 0),
+            "dom_canvas_clear" => (26, 0),
+            "dom_canvas_set_fill" => (27, 0),
+            "dom_canvas_set_stroke" => (28, 0),
+            "dom_canvas_fill_rect" => (29, 0),
+            "dom_canvas_stroke_rect" => (30, 0),
+            "dom_canvas_fill_text" => (31, 0),
+            "dom_canvas_arc" => (32, 0),
+            "dom_canvas_round_rect" => (33, 0),
+            "dom_canvas_create_linear_gradient" => (34, 1),
+            "dom_canvas_create_radial_gradient" => (35, 1),
+            "dom_canvas_add_color_stop" => (36, 0),
+            "dom_canvas_set_fill_gradient" => (37, 0),
+            "dom_canvas_save" => (38, 0),
+            "dom_canvas_restore" => (39, 0),
+            "dom_canvas_translate" => (40, 0),
+            "dom_canvas_scale" => (41, 0),
+            "dom_canvas_rotate" => (42, 0),
+            "dom_canvas_present" => (43, 0),
+            "dom_audio_create_gain" => (44, 1),
+            "dom_audio_create_oscillator" => (45, 1),
+            "dom_audio_create_buffer_source" => (46, 1),
+            "dom_audio_set_gain" => (47, 0),
+            "dom_audio_set_frequency" => (48, 0),
+            "dom_audio_set_waveform" => (49, 0),
+            "dom_audio_set_buffer" => (50, 0),
+            "dom_audio_connect" => (51, 0),
+            "dom_audio_start" => (52, 0),
+            "dom_audio_stop" => (53, 0),
+            "dom_audio_destination" => (54, 1),
+            "dom_audio_render" => (55, 0),
+            "dom_input_begin_frame" => (56, 0),
+            "dom_input_key_down" => (57, 1),
+            "dom_input_key_pressed" => (58, 1),
+            "dom_input_touch_active" => (59, 1),
+            "dom_input_touch_phase" => (60, 1),
+            "dom_input_touch_x" => (61, 2),
+            "dom_input_touch_y" => (62, 2),
+            "dom_input_request_animation_frame" => (63, 1),
+            "dom_input_now_ms" => (64, 2),
             other => return Err(crate::diag::internal(&format!("unknown DOM intrinsic {}", other))),
         };
-        let state_id = *self.arrs.get(&(GLOBAL_ENT, "__dom_state".to_string()))
-            .ok_or_else(|| crate::diag::internal("missing hidden __dom_state array"))?;
+        let aux = name.starts_with("dom_canvas_") || name.starts_with("dom_audio_") || name.starts_with("dom_input_");
+        let state_arr = if aux { "__dom_aux" } else { "__dom_state" };
+        let state_id = *self.arrs.get(&(GLOBAL_ENT, state_arr.to_string()))
+            .ok_or_else(|| crate::diag::internal(&format!("missing hidden {} array", state_arr)))?;
         let mut extra: i32 = 0;
         match name {
             "dom_shader_source" => {
@@ -2345,6 +2386,31 @@ impl<'a> Gen<'a> {
                         (id as i32) | (code << 6)
                     }
                     _ => return Err("internal: DOM uniformMatrix4fv array".into()),
+                };
+            }
+            "dom_canvas_fill_text" => {
+                for a in args {
+                    self.dom_arg_f32(a, env, f, refs)?;
+                }
+                extra = *self.arrs.get(&(GLOBAL_ENT, "__dom_prog".to_string()))
+                    .ok_or_else(|| crate::diag::internal("missing hidden __dom_prog array"))? as i32;
+            }
+            "dom_canvas_present" => {
+                extra = *self.arrs.get(&(GLOBAL_ENT, "__dom_state".to_string()))
+                    .ok_or_else(|| crate::diag::internal("missing hidden __dom_state array"))? as i32;
+            }
+            "dom_audio_set_buffer" => {
+                self.dom_arg_f32(&args[0], env, f, refs)?;
+                extra = match &args[1] {
+                    Expr::Ident(g) => {
+                        let id = *self.arrs.get(&(GLOBAL_ENT, g.clone()))
+                            .ok_or_else(|| crate::diag::internal(&format!("DOM audio buffer array {}", g)))?;
+                        let code: i32 = match self.ctx.arrays[id].elem {
+                            VT::F32 => 0, VT::Fixed => 1, _ => 2,
+                        };
+                        (id as i32) | (code << 6)
+                    }
+                    _ => return Err("internal: DOM audio setBuffer array".into()),
                 };
             }
             "dom_buffer_data" => {
@@ -2369,10 +2435,10 @@ impl<'a> Gen<'a> {
             }
         }
         self.instrs.push(Instr::abc(OP_DOM_OP, sel as i32, state_id as i32, extra));
-        if want && !ret_int {
+        if want && ret_kind == 0 {
             self.push_const(0);
         }
-        Ok(if ret_int { VT::Int } else { VT::Fixed })
+        Ok(match ret_kind { 1 => VT::Int, 2 => VT::F32, _ => VT::Fixed })
     }
 
     fn gen_num_fixed(&mut self, e: &Expr, env: &mut Env, f: &FnInfo, refs: &CtxRefs) -> Result<(), String> {
