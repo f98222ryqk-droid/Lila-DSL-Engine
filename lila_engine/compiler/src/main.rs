@@ -187,7 +187,7 @@ fn main() {
                 Ok(v) => v,
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
             };
-            let module = match lila_ssa::lower_program(&prog, &atoms) {
+            let mut module = match lila_ssa::lower_program(&prog, &atoms) {
                 Ok(m) => m,
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
             };
@@ -199,6 +199,36 @@ fn main() {
                 Err(ds) => {
                     for d in ds { eprintln!("{}", d.render()); }
                     std::process::exit(1);
+                }
+            }
+            if args.iter().any(|a| a == "--opt") {
+                let meta = opt::ssa_ctx::Meta {
+                    root_fn_indices: opt::ssa_ctx::roots_from_prog(&prog),
+                    render_kinds: opt::ssa_ctx::render_kinds_from_prog(&prog),
+                };
+                let r = match opt::ssa_ctx::optimize(&mut module, &meta, opt::ssa_ctx::Flags::from_env()) {
+                    Ok(r) => r,
+                    Err(e) => { eprintln!("error: ssa opt: {}", e); std::process::exit(1); }
+                };
+                match lila_ssa::verify(&module) {
+                    Ok(v) => {
+                        println!("ssa opt: {}", in_path);
+                        println!("  fns {} -> {} (dead {}), blocks dead {}, insts dead {}",
+                            r.fns_before, r.fns_after, r.dead_fns_removed, r.dead_blocks, r.dead_insts);
+                        println!("  folds {} (f32 {}, int {}, phi {}, branch {}), fma fused {} skipped {} (all-const {})",
+                            r.const_folds, r.f32_folds, r.int_folds, r.phi_folds, r.branch_folds,
+                            r.fma_contracted, r.fma_skipped, r.fma_all_const);
+                        println!("  shim ops {} -> {} (removed {}), shim methods dead {}",
+                            r.shim_ops_before.len(), r.shim_ops_after.len(), r.shim_ops_removed.len(), r.shim_methods_dead.len());
+                        println!("  mosaic kinds [{}] dropped [{}]",
+                            r.mosaic.kinds.join(","), r.mosaic.dropped_paths.join(","));
+                        println!("  post-opt verify: version {}, {} fns, {} blocks, {} insts, {} regs, {} phis",
+                            module.version, v.functions, v.blocks, v.insts, v.regs, v.phis);
+                    }
+                    Err(ds) => {
+                        for d in ds { eprintln!("{}", d.render()); }
+                        std::process::exit(1);
+                    }
                 }
             }
             let bytes: Vec<u8> = match fmt.as_str() {
@@ -665,7 +695,7 @@ fn main() {
         // (nothing emitted — no existing cart's bytes change).
         "render" => {
             if args.len() < 3 {
-                eprintln!("usage: lilac render <input.lila|.ts|.cs> [-o outdir]");
+                eprintln!("usage: lilac render <input.lila|.ts|.cs> [-o outdir] [--modern-only]");
                 eprintln!("       emits generated_renderer.zig/.wgsl + render_manifest.json in outdir (default: .)");
                 std::process::exit(2);
             }
@@ -693,7 +723,9 @@ fn main() {
                 eprintln!("error: {}", e);
                 std::process::exit(1);
             }
-            match opt::render::render_verb(&prog, in_path, &out_dir, &p.atom_names) {
+            let modern_only = args.iter().any(|a| a == "--modern-only")
+                && !matches!(std::env::var("LILA_NO_MOSAIC_SPEC"), Ok(v) if v == "1" || v == "true" || v == "yes");
+            match opt::render::render_verb_opts(&prog, in_path, &out_dir, &p.atom_names, modern_only) {
                 Ok(true) => {}
                 Ok(false) => {}
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }

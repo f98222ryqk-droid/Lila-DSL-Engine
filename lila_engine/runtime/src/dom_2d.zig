@@ -7,9 +7,10 @@
 //!
 //! Canvas 2D: fillRect/strokeRect/fillText/arc/roundRect/linear+radial
 //! gradients/colors+alpha/save-restore transforms. Shapes become 2D quads in
-//! the hidden aux table, are packed as 10-byte meshlet.Row10 rows into
-//! OutArena.stream, rasterized with inverse affine transforms, and presented
-//! through the display_epilogue components into the 64x48 __dom_state FB.
+//! the hidden aux table and are rasterized directly with inverse affine
+//! transforms (2D-quad-only specialization: no meshlet row is packed or
+//! written), then presented through the display_epilogue components into the
+//! 64x48 __dom_state FB.
 //!
 //! WebAudio: gain / oscillator / buffer source / destination node graph with
 //! start/stop sample timing, mapped onto the audio v2 synthesis contract
@@ -28,8 +29,6 @@
 const std = @import("std");
 const c = @import("core.zig");
 const ff = @import("ffast.zig");
-const meshlet = @import("meshlet.zig");
-const out_arena = @import("out_arena.zig");
 const epilogue = @import("display_epilogue.zig");
 const font = @import("font5x7.zig");
 
@@ -454,7 +453,10 @@ fn presentCanvas(sid: u32, dom_sid: u32) void {
         fb_rgb[p * 3 + 2] = bgsc[2];
     }
     const nq: u32 = @intFromFloat(std.math.clamp(rdF(sid, HDR + H_CANVAS_QUADS), 0.0, @as(f32, @floatFromInt(Q_MAX))));
-    if (nq > 0) out_arena.ensure(.stream, @as(usize, nq) * meshlet.ROW_BYTES) catch {};
+    // 2D-quad-only specialization: the canvas path rasterizes the affine
+    // corners directly. The old write-only meshlet.Row10 pack/unpack into
+    // OutArena.stream had no reader (its bound/center check was dead), so
+    // the meshlet path is dropped from this 2D kernel.
     var qi: u32 = 0;
     while (qi < nq) : (qi += 1) {
         const q = QUADS + qi * Q_CELLS;
@@ -468,26 +470,14 @@ fn presentCanvas(sid: u32, dom_sid: u32) void {
         if (!(w > 0.0 and h > 0.0)) continue;
         const det = m[0] * m[3] - m[1] * m[2];
         if (!(det > 1.0e-12 or det < -1.0e-12)) continue;
-        // 2D quad corners through the affine transform -> 10-byte meshlet row in OutArena.stream
+        // 2D quad corners through the affine transform (the only reader is
+        // the direct rasterizer below; no meshlet row is written).
         const corners = [4][3]f32{
             .{ m[4], m[5], 0.0 },
             .{ m[0] * w + m[4], m[1] * w + m[5], 0.0 },
             .{ m[0] * w + m[2] * h + m[4], m[1] * w + m[3] * h + m[5], 0.0 },
             .{ m[2] * h + m[4], m[3] * h + m[5], 0.0 },
         };
-        const row = meshlet.pack(@intCast(qi & 0xFFFF), 0, 4, 2, &corners);
-        var rb: [meshlet.ROW_BYTES]u8 = undefined;
-        @memcpy(&rb, std.mem.asBytes(&row));
-        const off = @as(usize, qi) * meshlet.ROW_BYTES;
-        out_arena.put(.stream, off, &rb) catch {};
-        var back_b: [meshlet.ROW_BYTES]u8 = undefined;
-        out_arena.get(.stream, off, &back_b) catch {};
-        var back: meshlet.Row10 = undefined;
-        @memcpy(std.mem.asBytes(&back), &back_b);
-        const bound = meshlet.unpack(back);
-        const center_ok = meshlet.contains(back, .{ 32.0, 24.0, 0.0 }) or
-            (bound.radius > 0.0 and (bound.center[0] > -bound.radius - 64.0) and (bound.center[0] < bound.radius + 128.0));
-        _ = center_ok;
         // screen AABB from actual corners
         var minx: f32 = corners[0][0];
         var maxx: f32 = corners[0][0];

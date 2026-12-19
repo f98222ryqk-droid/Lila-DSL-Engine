@@ -554,6 +554,67 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
         }
     }
 
+    // ---- SLICE 3: whole-program optimization over VERIFIED LILA-SSA ----
+    // Lower the post-synthesis AST to SSA, verify it, and run the unified
+    // opt::ssa_ctx passes (DFE, cross-block constant folding, strict FMA,
+    // Mosaic primitive inventory).  The reachable function set is applied to
+    // the AST before the checker, so `.lila`/host-TS legacy codegen and the
+    // general-TS SSA codegen all get the same dead-function/shim pruning.
+    // Legacy-syntax carts that the SSA lowerer does not cover yet keep the
+    // pre-slice pipeline byte-for-byte: no optimization runs without the
+    // LILA-SSA verifier before lowering (the state-gate goldens for those
+    // carts pin that bytecode layout, including the loaded FN table).
+    let want_ssa = prog.globals.iter().any(|g| g.name == "__ssa_fp")
+        && prog.garrs.iter().any(|a| a.name == "__ssa_regs");
+    let ssa_flags = opt::ssa_ctx::Flags::from_env();
+    let mut ssa_module: Option<lila_ssa::Module> = None;
+    let mut ssa_ctx_report: Option<opt::ssa_ctx::Report> = None;
+    let mut ast_ctx_report: Option<opt::ssa_ctx::AstReport> = None;
+    match lila_ssa::lower_program(&prog, &atom_names) {
+        Ok(mut module) => {
+            lila_ssa::verify(&module).map_err(|ds| {
+                ds.iter().map(|d| d.render()).collect::<Vec<_>>().join("\n")
+            })?;
+            let meta = opt::ssa_ctx::Meta {
+                root_fn_indices: opt::ssa_ctx::roots_from_prog(&prog),
+                render_kinds: opt::ssa_ctx::render_kinds_from_prog(&prog),
+            };
+            let r = opt::ssa_ctx::optimize(&mut module, &meta, ssa_flags)?;
+            lila_ssa::verify(&module).map_err(|ds| {
+                ds.iter().map(|d| d.render()).collect::<Vec<_>>().join("\n")
+            })?;
+            if ssa_flags.dfe && r.keep_fn_indices.len() != prog.fns.len() {
+                let keep: std::collections::HashSet<usize> =
+                    r.keep_fn_indices.iter().copied().collect();
+                let old = std::mem::take(&mut prog.fns);
+                prog.fns = old
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| keep.contains(i))
+                    .map(|(_, f)| f)
+                    .collect();
+            }
+            if !want_ssa {
+                // Legacy codegen consumes the AST: mirror folding/FMA there.
+                ast_ctx_report = Some(opt::ssa_ctx::optimize_ast(
+                    &mut prog,
+                    None,
+                    opt::ssa_ctx::Flags { dfe: false, ..ssa_flags },
+                ));
+            }
+            ssa_ctx_report = Some(r);
+            ssa_module = Some(module);
+        }
+        Err(e) => {
+            if want_ssa {
+                return Err(e);
+            }
+            // Unsupported legacy syntax: no verified SSA module exists, so no
+            // whole-program pass runs. The legacy codegen path is unchanged.
+            let _ = e;
+        }
+    }
+
     let mut ctx = checker::check(&prog, atom_names.clone(), &fitted_audio)?;
 
     // v24 PLANE SPLIT: drain the build verb's --embed-asset bytes into the
@@ -575,18 +636,23 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
 
     report.audio = audio_rows;
     report.synth = synth_rows;
+    report.ssa_ctx = ssa_ctx_report;
+    report.ast_ctx = ast_ctx_report;
 
     // Slice 3: general TS lowering emits the hidden `__ssa_fp` /
-    // `__ssa_regs` pair and is compiled straight from the VERIFIED
-    // LILA-SSA Module; legacy carts (no marker) keep the byte-identical
-    // old codegen path so state goldens and historical bytes do not move.
-    let use_ssa = prog.globals.iter().any(|g| g.name == "__ssa_fp")
-        && ctx.arrays.iter().any(|a| a.name == "__ssa_regs");
+    // `__ssa_regs` pair and is compiled straight from the VERIFIED,
+    // OPTIMIZED LILA-SSA Module; legacy carts (no marker) use the legacy
+    // codegen on the AST that received the mirrored whole-program passes.
+    let use_ssa = want_ssa && ctx.arrays.iter().any(|a| a.name == "__ssa_regs");
     let mut code = if use_ssa {
-        let module = lila_ssa::lower_program(&prog, &atom_names)?;
-        lila_ssa::verify(&module).map_err(|ds| {
-            ds.iter().map(|d| d.render()).collect::<Vec<_>>().join("\n")
-        })?;
+        let module = ssa_module.take()
+            .ok_or_else(|| "internal: SSA module missing after optimization".to_string())?;
+        if module.functions.len() != ctx.fns.len() {
+            return Err(format!(
+                "ssa-ctx: module/ctx function count drift ({} vs {} after DFE)",
+                module.functions.len(), ctx.fns.len()
+            ));
+        }
         codegen::gen_ssa(&ctx, &module)?
     } else {
         codegen::gen(&ctx)?

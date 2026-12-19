@@ -844,6 +844,29 @@ pub fn mqKernel8SoA(cl: *const MqRow, cam: [3]f32, dxv: VF8, dyv: VF8, dzv: VF8,
         // an unused parameter, so the emitted kernel discards it by name
         pix_discard = if text { "" } else { "    _ = pix; // this cart declares no glyph arm\n" }
     ));
+    prune_zig_paths(s, p)
+}
+
+/// Automatic Mosaic kernel specialization: drop helper paths that only the
+/// dropped primitive arms could call. Soundness: the emitted kernel dispatch
+/// only calls an arm for a kind byte present in `MQ_ARMS` (the manifest is
+/// the contract); an undeclared kind is `unreachable`. Therefore the
+/// meshlet decoder is dead when no `mesh` arm exists, and the mesh arm's
+/// bounding-sphere pick is dead when no sphere/glow arm exists.
+fn prune_zig_paths(mut s: String, p: &ModernPlan) -> String {
+    let strip = |s: &mut String, start: &str, end: &str| {
+        if let (Some(a), Some(b)) = (s.find(start), s.find(end)) {
+            if a < b {
+                s.replace_range(a..b, "");
+            }
+        }
+    };
+    if !p.has("mesh") {
+        strip(&mut s, "/// The spec's 10-byte [[meshlet_row]] m10", "/// The tangent-cone cull:");
+    }
+    if !(p.has("sphere") || p.has("glow")) {
+        strip(&mut s, "/// The near/far entry pick for a bounding-sphere solve (the mesh arm).", "/// One lane's packed result:");
+    }
     s
 }
 

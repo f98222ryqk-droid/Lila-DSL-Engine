@@ -2,6 +2,82 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-19 — Slice 3: united AST+LILA-SSA whole-program optimizer, Mosaic kernel specialization, TS/JS parity
+
+- **Part 1 — dead function + shim method elimination**: new
+  `compiler/src/opt/ssa_ctx.rs` runs over verified LILA-SSA after
+  `lower_program` + verifier (legacy unlowerable `.lila` falls back with no
+  optimization, preserving legacy goldens). Dead-function elimination +
+  unused WebGL/Canvas2D/Audio/DOM shim method/op removal (inventories,
+  forward-call remap fixed). Exact probe `.libyte` sizes (ON vs all flags
+  off): WebGL **1280 -> 715 B**, Canvas2D **1112 -> 550 B**, Audio
+  **1022 -> 595 B**; dead shim methods removed **48 / 61 / 58** and
+  shim ops **43 / 44 / 36**; SSA dead fns **6 -> 2** on all three; native ops
+  **125 -> 79 / 111 -> 63 / 107 -> 69**; all dead families absent.
+  Flags `LILA_NO_SSA_DFE/FOLD/FMA/DCE`, `LILA_NO_MOSAIC_SPEC`.
+- **Part 2 — cross-basic-block folding + strict f32 FMA contraction**:
+  folded SSA constants flow across blocks in verified SSA, with AST mirror
+  kept consistent (fixed `Stmt::While` condition fold from pre-loop values of
+  body-assigned names; Turbo `.libyte` 489,539 B is byte-identical to all-off).
+  Strict `OP_FMA_F32` only where IEEE f32 bit equality is proven (conservative
+  rules). `lilac ssa --opt` reports **Turbo Rush: 225 fns, folds 910 (f32
+  910), fma 0/0, dead insts DCE 935, post-verify 218,684 insts / 571 phis**;
+  **TS conformance 77 files: folds 274, fma 7, skipped 0, errors 0**;
+  `fma_probe` clean 720 B (folds 5, fused 2, skipped 1, FMA_F32 x1) hash
+  `0x0D7F70132B4C8E22`; NO_FOLD 739 B/folds 0/FMA x2; NO_FMA 721 B/FMA x0;
+  NO_DCE 752 B; all-off 743 B; corrupted folded constant moves hash to
+  `0x47894B0C3E8A18ED`.
+- **Part 3 — automatic Mosaic kernel specialization**: `lilac render
+  --modern-only` emits only primitive kinds used by the cart; Turbo kernel
+  Zig **108,853 -> 39,061 B**, WGSL **30,266 -> 19,445 B** (naga-valid,
+  legacy SDF plane dropped); single-kind SDF 18,965 B / mesh 19,474 B /
+  glyph 17,778 B; `regenerate_turbo_render.sh` + shipped
+  `runtime/src/turbo_rush_render.zig` regenerated (39,061 B / 920 lines,
+  `--check` PASS); automatic pruning also drops unused `MqMeshlet` from 8
+  meshless `render_gate` fixtures (-28 lines each, `render_gate --strict`
+  ALL GREEN). Anti-vacuous disabled copy grows back 39,061 -> 108,867 B
+  (equal to full copy). 2D-quad-only `dom_2d.zig` **49,870 -> 49,300 B**
+  (meshlet/out_arena refs gone); 360f 2D/audio cart: state
+  `0x54F8A401CCA0CF5B`, audio `9893C9F6E415216C`, 360-PPM sha256
+  `f852d2eb...49ab`, 0 hash / 0 pixel diffs vs old; ReleaseFast median-of-5
+  360f **63.82 ms** (61.44..72.19, spread 10.75) = **0.1773 ms/frame**.
+  Turbo full-vs-modern-only: seed7 `RGB fnv=0x4669CEDA2956F149` /
+  `state=0x4A529B660BDE761B`; seed8 `fnv=0x1F1678EDA8D5FBB8` /
+  `state=0x61A265642D7B4FBF` (0 pixel diff).
+- **Transpiled TS speedup**: `demo/ssa_ctx/opt_bench.ts` .libyte 1200 B after
+  vs 1275 B before (folds 12, fma 5, dce 19; NO_FOLD 1261, NO_FMA 1201,
+  NO_DCE 1301). Gate ReleaseFast median-of-5: after **1431.18 ms**
+  (1369.06..1897.82, spread 528.77) vs before **1970.18 ms**
+  (1905.35..2172.46, spread 267.12) = **1.3766x / 37.66%** median speedup.
+- **Gate `scripts/test_ssa_ctx_opt.sh`**: **PASS 35 FAIL 0** (full default run,
+  rc 0, 1344 s); includes exact
+  sizes, fold/FMA, speedup, anti-vacuous copies and sabotage, standing TS
+  conformance, 4-runtime 300f seeds 7/8 + rollback. Turbo full subgate:
+  seed7 last `0xDB342CDA8A7A521B`, seed8 `0xFB0F6724AA8A5746` (4 tiers
+  identical, mismatches=0), Merkle `0x3BAA1B1A68CB2D13` /
+  `0x362BA3141C236A83` windows=1930, rollback
+  `0xFE2CEDB0389895A5` / `0x4CCEB308ED97C6AE`, frame150 pixels fails=0,
+  frame150 `fails=0`, visual 11 frames, RG10 `0xC94341DB` 0-diff plus
+  sabotage, Slice 1 subsystem probes 138 checks fails=0, timing runner median
+  **1157.06 ms** (1148.33..1230.53, spread 82.20; 5 frames) and WASM node
+  median **3503.93 ms** (3319.35..3656.25, spread 336.89), memory
+  `mem_kb=8192.0 heap_kb=785.3`.
+- **Standing gates (2026-12-19)**: `cargo test --release` 596 pass (401 lib
+  + 195 bin), 0 fail, 2 ignored; `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `test_lila_ssa_abi.sh` PASS 30 FAIL 0; `test_shim_sim.sh` PASS 19 FAIL 0;
+  `test_ts_completeness.sh` PASS (76/76, fuzz 250/250, long 1, sabotage
+  5/5; 4-tier long_diff hash `D86E7741E7923FBB`, Merkle
+  `BB9DBA3ADAD9842E`, rollback 60=`31F28BAAD5E95471` / 61=`0CAB47B430DBE8CD`,
+  timing median 38.4 ms); `test_shim_webgl.sh` PASS 26 FAIL 0;
+  `test_shim_2d_audio.sh` PASS 35 FAIL 0; `test_wasm_diff.sh` ALL GREEN
+  (31 checks, 21 carts, 630 samples + movie); `test_turbo_rush_full.sh`
+  **PASS 40 FAIL 0**. Rebuilt tracked `runtime/runner` (12,742,960 B)
+  and `runtime/wasm.wasm` = `web/lila.wasm` (974,015 B, sha256
+  `6857880a...e46e`). No new opcodes/ABI; generated WGSL naga-valid; optional
+  `test_opt_render_modern.sh` WGSL parity tool could not run in this VM
+  (missing `build/wgsl_tools/node_modules/webgpu` + no SwiftShader Vulkan).
+
 ## Run 2026-12-19 — Slice 2: epilogue `/255` fix, WebAudio shim PCM -> WAV, WASM `simd128`
 
 - **A — display epilogue colour scaling**: fixed clamp/divide grouping in the

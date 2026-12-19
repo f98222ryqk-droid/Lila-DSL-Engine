@@ -21,7 +21,7 @@ TMP="$ROOT/build/turbo_render_regen"
 
 rm -rf "$TMP"
 mkdir -p "$TMP"
-"$LILAC" render "$SRC" -o "$TMP" > "$TMP/render.log" 2>&1 || { cat "$TMP/render.log"; exit 2; }
+"$LILAC" render "$SRC" --modern-only -o "$TMP" > "$TMP/render.log" 2>&1 || { cat "$TMP/render.log"; exit 2; }
 NEW="$TMP/generated_renderer.zig"
 [ -s "$NEW" ] || { echo "error: the emit produced no .zig" >&2; exit 2; }
 

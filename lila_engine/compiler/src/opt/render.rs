@@ -1269,6 +1269,80 @@ pub fn emit_all(m: &RenderManifest) -> EmitResult {
     }
 }
 
+/// Kind-specialized emission. `modern_only` drops the legacy analytic-SDF
+/// geometry plane: a cart whose render block declares modern primitive kinds
+/// uses the 64 B drawq row kernel (`emit_modern_zig`) exclusively, so the
+/// legacy plane is dead code. The modern WGSL section is self-contained
+/// (bindings + entry point), so it is emitted alone too.
+pub fn emit_specialized(m: &RenderManifest, modern_only: bool) -> EmitResult {
+    if !modern_only {
+        return emit_all(m);
+    }
+    let mp = crate::opt::render_modern::plan_modern(m);
+    let mut zig = String::from(
+        "const std = @import(\"std\");\n\n// Modern-only Mosaic kernel (specialized by emitted primitive kinds).\n// Undeclared kind arms and their helpers are not emitted; the legacy SDF\n// plane is dead because every declared kind has a modern arm.\npub const MOSAIC_S_NEAR: f32 = 0.5;\npub const MOSAIC_S_FAR: f32 = 50.0;\n",
+    );
+    // The modern arms call the same lane-wise vector solvers the legacy plane
+    // defines. Extract ONLY those helpers from the same generated emission
+    // (never hand-copied) and keep only the ones the declared arms can call.
+    if mp.has("sphere") || mp.has("glow") || mp.has("capsule") || mp.has("box") {
+        let full = render_emit::emit_zig(m);
+        if let (Some(a), Some(b)) = (
+            full.find("const VL = 8;"),
+            full.find("// ---------------- the style plane"),
+        ) {
+            let mut helpers = full[a..b].to_string();
+            let mut strip_fn = |s: &mut String, name: &str| {
+                let pat_a = format!("inline fn {name}(");
+                let pat_b = format!("pub fn {name}(");
+                let st_opt = s.find(&pat_a).or_else(|| s.find(&pat_b));
+                if let Some(st) = st_opt {
+                    if let Some(rel) = s[st..].find('{') {
+                        let open = st + rel;
+                        let mut depth = 0i32;
+                        let bytes = s.as_bytes();
+                        let mut i = open;
+                        while i < bytes.len() {
+                            match bytes[i] {
+                                b'{' => depth += 1,
+                                b'}' => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        let mut end = i + 1;
+                                        while end < bytes.len() && bytes[end] != b'\n' { end += 1; }
+                                        if end < bytes.len() { end += 1; }
+                                        s.replace_range(st..end, "");
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                            i += 1;
+                        }
+                    }
+                }
+            };
+            strip_fn(&mut helpers, "zSlabTraceVec");
+            strip_fn(&mut helpers, "solidTraceVec");
+            strip_fn(&mut helpers, "renderTileVec");
+            if !(mp.has("sphere") || mp.has("glow")) {
+                strip_fn(&mut helpers, "solidTraceVecSphere");
+            }
+            if !mp.has("capsule") {
+                strip_fn(&mut helpers, "capsuleTraceVec");
+            }
+            if !mp.has("box") {
+                strip_fn(&mut helpers, "boxTraceVec");
+            }
+            zig.push_str("\n");
+            zig.push_str(&helpers);
+        }
+    }
+    zig.push_str(&crate::opt::render_modern::emit_modern_zig(m, &mp));
+    let wgsl = crate::opt::render_modern::emit_modern_wgsl(m, &mp);
+    EmitResult { zig, wgsl, json: render_emit::emit_manifest_json(m) }
+}
+
 fn write_atomic(path: &str, bytes: &[u8]) -> Result<(), String> {
     if let Some(dir) = std::path::Path::new(path).parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {}", dir.display(), e))?;
@@ -1281,6 +1355,10 @@ fn write_atomic(path: &str, bytes: &[u8]) -> Result<(), String> {
 /// derived-fallback audit only (nothing emitted — no existing cart's bytes
 /// change).
 pub fn render_verb(prog: &Program, cart: &str, out_dir: &str, atom_names: &[String]) -> Result<bool, String> {
+    render_verb_opts(prog, cart, out_dir, atom_names, false)
+}
+
+pub fn render_verb_opts(prog: &Program, cart: &str, out_dir: &str, atom_names: &[String], modern_only: bool) -> Result<bool, String> {
     // v90 AUTO RENDER: no authored block? derive one from the draw calls, so
     // `lilac render` specializes any game with zero manual declarations.
     // the announcement (notice + glow warning) comes from the one shared
@@ -1310,7 +1388,12 @@ pub fn render_verb(prog: &Program, cart: &str, out_dir: &str, atom_names: &[Stri
     let t0 = Instant::now();
     let m = collect(prog, cart, atom_names)?;
     std::fs::create_dir_all(out_dir).map_err(|e| format!("cannot create '{}': {}", out_dir, e))?;
-    let cache_dir = format!("{}/.render_cache/{}", out_dir, m.hash_hex());
+    let cache_dir = format!(
+        "{}/.render_cache/{}{}",
+        out_dir,
+        m.hash_hex(),
+        if modern_only { "_modern_only" } else { "" }
+    );
     let zig_path = format!("{}/generated_renderer.zig", out_dir);
     let wgsl_path = format!("{}/generated_renderer.wgsl", out_dir);
     let json_path = format!("{}/render_manifest.json", out_dir);
@@ -1339,7 +1422,7 @@ pub fn render_verb(prog: &Program, cart: &str, out_dir: &str, atom_names: &[Stri
         return Ok(true);
     }
 
-    let emitted = emit_all(&m);
+    let emitted = emit_specialized(&m, modern_only);
     // a broken shader is a BROKEN BUILD (the `lilac shader` doctrine) — but
     // the rejected artifact stays next to the output so the dev can see it
     if let Err(e) = crate::opt::wgsl::validate_wgsl(&emitted.wgsl, "generated_renderer") {

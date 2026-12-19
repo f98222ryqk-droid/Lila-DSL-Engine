@@ -8031,3 +8031,166 @@ toggles, and a per-frame computed-property cache (`cpropUncached` split).
   `runtime/src/engine_config.zig`; removed untracked `build/epilogue_vectors`,
   `build/hdrp`, `build/turbo_rush_full`, `build/wgsl_tools` and temp scratch;
   kept new `runtime/src/probe_epilogue_rg10.zig`.
+
+## Slice 3 — Unite LILA-AST + ctx whole-program optimization over LILA-SSA (2026-12-19)
+
+### Part 1 — dead function + unused shim-method elimination
+- New `compiler/src/opt/ssa_ctx.rs`: whole-program pass over verified LILA-SSA
+  (and AST mirror) with DFE, unreachable cleanup, cross-block constant folding,
+  strict FMA contraction, DCE, shim + Mosaic inventories. Runs only after
+  `lower_program` + verifier; unlowerable legacy `.lila` falls back with no
+  optimization, preserving legacy goldens. Fixed forward-call DFE remap:
+  `apply_dfe` now assigns compacted indices for all kept functions before
+  rewriting calls (returns `Result<bool,String>`), avoiding `u32::MAX` on
+  forward calls.
+- Flags for anti-vacuous legs: `LILA_NO_SSA_DFE`, `LILA_NO_SSA_FOLD`,
+  `LILA_NO_SSA_FMA`, `LILA_NO_SSA_DCE`, `LILA_NO_MOSAIC_SPEC`,
+  `LILA_SABOTAGE_FOLD`. `lilac ssa --opt` reports every metric.
+- Probe carts in `demo/ssa_ctx/`: `webgl_only_probe.ts`,
+  `canvas2d_only_probe.ts`, `audio_only_probe.ts`. ON vs OFF (all flags off):
+  - WebGL-only: 1280 B -> **715 B** (-565 B, -44.14%); SSA fns 6 -> 2, native
+    ops 125 -> 79, dead audio/canvas/input families all 0 (13/19/9 before);
+    48 dead shim methods, 43 shim ops removed.
+  - Canvas2D-only: 1112 B -> **550 B** (-562 B, -50.54%); SSA fns 6 -> 2,
+    native ops 111 -> 63, dead audio/input/webgl/GL ops absent; 61 dead shim
+    methods, 44 shim ops removed.
+  - Audio-only: 1022 B -> **595 B** (-427 B, -41.78%); SSA fns 6 -> 2,
+    native ops 107 -> 69, dead canvas/input/webgl/GL ops absent; 58 dead shim
+    methods, 36 shim ops removed.
+  - DFE disabled returns exact 1280 / 1112 / 1022 B.
+
+### Part 2 — cross-block folding + strict f32 FMA (bit equality proven)
+- Folds constant f32/int/phi/branch chains across basic blocks using SSA
+  dominance; FMA contracts `a*b+c` only when strict IEEE f32 rounding proves
+  bit equality for the constant/known-exact case; dynamic rule is
+  conservative (`dynamic_fma_sound` rejects unsound corners, e.g.
+  `1.5*x+c` and unknown operands; `-0.0` and NaN are not f32-folded).
+- Turbo Rush LILA-SSA from unmodified `turbo_rush_source.html` (js_front):
+  225 fns -> 225, folds **910** (f32 910, int/phi/branch 0), fma fused 0
+  skipped 0 (all-const 0), dce **935** dead insts, blocks 4693 (0 dead),
+  post-verify 218684 insts / 571 phis. Legacy `.lila` codegen consumes the
+  AST mirror (0 folds after the While-invalidation fix), so the built cart is
+  byte-identical to all-off: **489,539 B** (334,369 instr code); the 910
+  verified-SSA folds are reported by `lilac ssa --opt` and used by the TS/JS
+  SSA path.
+- TS conformance aggregate (76 `demo/ts_completeness/case_*.ts` +
+  `long_diff.ts` = 77 files, general TS SSA path): total folds **274**,
+  fma fused **7**, skipped 0, errors 0.
+- `fma_probe.ts`: clean 720 B, folds 5 (f32 5), fma fused 2 skipped 1
+  (all-const 1), dce 8 dead insts, disasm `FMA_F32` x1; clean 60f state
+  ABI hash `0x0D7F70132B4C8E22`; `LILA_NO_SSA_FOLD=1` 739 B / folds 0 /
+  FMA x2; `LILA_NO_SSA_FMA=1` 721 B / fma 0 / FMA x0; `LILA_NO_SSA_DCE=1`
+  752 B / dce 0; all-off 743 B / FMA x0. `LILA_SABOTAGE_FOLD=1` corrupts a
+  folded constant: 720 B, hash **`0x47894B0C3E8A18ED`** != clean (gate fails
+  the clean hash check on the copy).
+- Transpiled bench `demo/ssa_ctx/opt_bench.ts` (general TS SSA, loop 10000):
+  clean 1200 B; NO_DFE 1200 B (no dead fns); NO_FOLD 1261 B; NO_FMA 1201 B;
+  NO_DCE 1301 B; all-off 1275 B. ReleaseSafe earlier (20000 iterations):
+  ON median 3138.18 ms (3043.62..3301.66, spread 258.04) vs OFF median
+  4206.03 ms (3916.49..4338.61, spread 422.12), ~25% speedup. Gate
+  ReleaseFast runner median-of-5 (60f, 10k loop cart): after median
+  **1431.18 ms** (1369.06..1897.82, spread 528.77; samples 1457.94, 1369.06,
+  1431.18, 1897.82, 1412.63) vs before median **1970.18 ms**
+  (1905.35..2172.46, spread 267.12; samples 2042.27, 2172.46, 1905.35,
+  1970.18, 1935.28): **1.3766x / 37.66% median speedup**.
+
+### Part 3 — automatic Mosaic kernel specialization by emitted primitive kinds
+- `lilac render --modern-only` (env `LILA_NO_MOSAIC_SPEC=1` disables) emits
+  only modern Zig/WGSL for the inferred primitive kinds; legacy SDF plane
+  dropped and only needed legacy vector solver helpers extracted from
+  `render_emit::emit_zig(m)` then unused ones stripped; WGSL modern section
+  self-contained and naga-validated. `render_modern::prune_zig_paths` drops
+  `MqMeshlet`/`mqMeshlet10` when no mesh arm and `mqSphereT` when no
+  sphere/glow arm. `scripts/regenerate_turbo_render.sh` now uses
+  `--modern-only`; shipped `runtime/src/turbo_rush_render.zig` regenerated and
+  `--check` passes.
+- Turbo Rush kernel: full Zig **108,853 B** / 2659 lines / WGSL **30,266 B**
+  -> modern-only Zig **39,061 B** / 920 lines / WGSL **19,445 B** (-69,792 B /
+  -64.12% Zig; -10,821 B WGSL), naga-valid. Disabling specialization in a
+  scene copy restores 108,867 B, exactly equal to the full-off copy at the
+  same relative path (`scene_copy.lila`); original-path full output is
+  108,853 B (14 B path-length header difference).
+- Single-kind manifests `--modern-only`: SDF-only 18,965 B Zig / 12,405 B
+  WGSL (no meshlet/text paths); mesh-only 19,474 B / 11,232 B (meshlet
+  present, no text paths); glyph-only 17,778 B / 10,929 B (no meshlet, text
+  present); all naga-valid.
+- Bit-identical Turbo output: full-renderer wasm vs shipped modern-only
+  `web/lila.wasm` (`web_turbo_frame.mjs web/turbo_rush_s3.libyte 151`):
+  both `rows=851 w=512 h=384 state=0x4A529B660BDE761B
+  fnv=0x4669CEDA2956F149` (0 pixel/state diff). Per-frame timing old full vs
+  new modern-only wasm (150 sim frames then 100 timed frames, median of 5):
+  old median **16.7554 ms/frame** (16.0457..18.4534, spread 2.4077), new
+  median **17.5767 ms/frame** (16.1110..18.4582, spread 2.3472), FNV
+  `0xBFBC60B5CB185F05` identical both (within noise; no speedup claimed).
+- 2D-quad-only specialization: `runtime/src/dom_2d.zig` `presentCanvas`
+  directly rasterizes affine corners; removed write-only `meshlet.Row10`
+  pack/unpack, `out_arena.stream` write, `meshlet`/`out_arena` imports and
+  dead `center_ok`: 49,870 B -> **49,300 B** (-570 B, -1.14%), no meshlet/
+  out_arena refs. 360-frame `demo/front/ts_dom_2d_audio_shim.ts`: state ABI
+  `0x54F8A401CCA0CF5B`, audio hash `9893C9F6E415216C`, all 360 PPMs identical
+  old vs new (combined sha256
+  `f852d2eb7b0dfa217e6efb6f96075f8d4253747439448f4bdfbd6beb5fef49ab`,
+  last PPM prefix `8b1807de1875e0a7`). ReleaseSafe 360f timing (median of 9):
+  before 105.65 ms (95.64..251.18, spread 155.54), after 99.88 ms
+  (94.19..135.93, spread 41.74); high noise, report honestly (0.2935 ->
+  0.2774 ms/frame). Gate ReleaseFast 360f median-of-5 after: **63.82 ms**
+  (61.44..72.19, spread 10.75; samples 66.41, 61.44, 63.82, 62.03, 72.19) =
+  **0.1773 ms/frame**. Automatic pruning also removed the unused `MqMeshlet`
+  helper from the default emitter output of meshless `render_gate` fixtures
+  (8 `runtime/src/render_gen_*_fixture.zig` files regenerated, -28 lines each;
+  `render_gate.sh --strict` ALL GREEN).
+- Tracked runtime artifacts rebuilt via `scripts/build_engine.sh`:
+  `runtime/runner` 12,742,960 B (ReleaseSafe default); `runtime/wasm.wasm` =
+  `web/lila.wasm` 974,015 B sha256
+  `6857880a42ae2cd018c02aa128989d55d1a41a1c235b14500eca97e65407e46e`;
+  tracked `game.wav` restored.
+- New gate `scripts/test_ssa_ctx_opt.sh` (anti-vacuous legs: exact probe sizes,
+  pass-disabled copies, folded-constant sabotage hash, Mosaic-disable full
+  size; ReleaseFast bench median-of-5 with spread; bit-identical Turbo/2D;
+  standing TS completeness + Turbo Rush full 4-runtime 300f seeds 7/8 +
+  rollback gates).
+
+### Gate and standing sweep (2026-12-19)
+- `scripts/test_ssa_ctx_opt.sh` (full default run, `LILA_GATE_TMP=build/ssa_ctx_opt`):
+  **PASS 35 FAIL 0**, rc 0, 1344 s. Subgate invocations unset `LILA_GATE_TMP`
+  so `test_turbo_rush_full.sh` uses its own `build/turbo_rush_full` work dir
+  and cannot delete the outer gate's logs. Gate pieces: exact probe sizes
+  715/550/595 B vs 1280/1112/1022 B; SSA dead families absent; Turbo folds
+  910 / DCE 935; TS conformance 77 files folds 274 / FMA 7; FMA probe sizes
+  and corrupted-fold hash `0x47894B0C3E8A18ED`; ReleaseFast bench median
+  1431.18 ms after vs 1970.18 ms before (1.3766x / 37.66%); Mosaic full
+  108853/30266 B -> modern 39061/19445 B, single-kind 18965/19474/17778 B,
+  disabled copy 108867 B == full copy; Turbo byte-identical outputs seeds
+  7/8; 2D/audio state/audio/PPM identical, ReleaseFast 63.82 ms median
+  (0.1773 ms/frame); standing TS + Turbo subgates below.
+- `cargo test --release`: 401 lib + 195 bin pass, 0 fail, 2 ignored.
+- `test_state_gate.sh`: 90 hashes golden (300f x 3 carts) + 9 snapshots
+  golden (frames 0/100/200); PASS.
+- `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN (124 golden
+  files zero drift, all 5 stages).
+- `test_lila_ssa_abi.sh` PASS 30 FAIL 0; `test_shim_sim.sh` PASS 19 FAIL 0
+  (4 KiB Merkle tree==full `0xFB1060E22F2F0682` windows=458; WASM/C/LLVM
+  end hash `0x49DD8909759AC503`; rollback step60 `0x8889FA159887C0E4`,
+  step61 `0x71F49C068FCD8472`).
+- `test_shim_webgl.sh` PASS 26 FAIL 0; `test_shim_2d_audio.sh` PASS 35 FAIL 0
+  (360f WAV 529244 B FNV `1278BE90ADBCB27B` 4-tier identical; rollback
+  step60 `0xCC31AC41425E5158`, step61 `0xF54BC9394A842D0C`);
+  `test_wasm_diff.sh` ALL GREEN (31 checks, 21 carts, 630 samples, movie arm).
+- `test_ts_completeness.sh` (run by the new gate): PASS conformance=76/76
+  fuzz=250/250 long=1 sabotage=5/5; long_diff 360f hash
+  `D86E7741E7923FBB` tiers 4/4, Merkle `BB9DBA3ADAD9842E` windows=458,
+  rollback 60a=60b=`31F28BAAD5E95471`, step61=`0CAB47B430DBE8CD`, timing
+  median 38.4 ms (34.4..48.6, spread 14.2 ms / 37.0%).
+- `test_turbo_rush_full.sh` (run by the new gate): **PASS 40 FAIL 0**.
+  Exact source sha256 `b331a246...b396`; verified LILA-SSA 225 fns / 4693
+  blocks / 219619 insts; `.libyte` 489,539 B; 4-tier 300f chains seeds 7/8
+  identical mismatches=0: seed7 last `0xDB342CDA8A7A521B`, seed8 last
+  `0xFB0F6724AA8A5746`; Merkle `0x3BAA1B1A68CB2D13` /
+  `0x362BA3141C236A83` (windows=1930); rollback
+  `step60=0xFE2CEDB0389895A5`, `step61=0x4CCEB308ED97C6AE` across WASM +
+  native; frame150 pixels fails=0; visual 11 frames; RG10 `0xC94341DB`
+  0-diff over 8 samples + anti-vacuous WGSL-literal sabotage; tampered road
+  colour pixel check fails; Slice 1 subsystem probes 138 checks fails=0;
+  timing runner 1157.06 ms (1148.33..1230.53, spread 82.20) and WASM node
+  3503.93 ms (3319.35..3656.25, spread 336.89), memory mem_kb=8192.0
+  heap_kb=785.3.

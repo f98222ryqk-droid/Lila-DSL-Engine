@@ -64,6 +64,10 @@ pub mod render_emit;
 /// meshlet bound, the tile clamp and the tangent-cone cull), emitted as a
 /// `@Vector(8, f32)` Zig kernel and its scalar WGSL twin.
 pub mod render_modern;
+/// Slice 3: whole-program AST/ctx optimization over verified LILA-SSA
+/// (dead function/shim elimination, cross-block const folding + FMA
+/// contraction, Mosaic primitive-kind specialization).
+pub mod ssa_ctx;
 
 /// Optimizer build report — printed by `lilac build` so the dev SEES what the
 /// compiler did to their "naive" code (the unoptimized -> elite story).
@@ -105,17 +109,37 @@ pub struct OptReport {
     /// optimization; Tier 1 = basic only. In v23 every fn is Tier 0 because
     /// no Tier-1 types exist yet; the pass is exercised for the day they do.
     pub tier_purity: Option<tier::TierPurityReport>,
+    /// Slice 3: whole-program optimization over verified LILA-SSA.
+    pub ssa_ctx: Option<ssa_ctx::Report>,
+    /// Slice 3: legacy-AST mirror report (fold/FMA/DFE on `.lila` / host TS).
+    pub ast_ctx: Option<ssa_ctx::AstReport>,
 }
 
 impl OptReport {
     pub fn print(&self) {
         if self.narrowed.is_empty() && self.physics.is_empty() && self.fsms.is_empty()
             && self.audio.is_empty() && self.row_bytes_saved.is_empty()
-            && self.synth.is_empty()
+            && self.synth.is_empty() && self.ssa_ctx.is_none() && self.ast_ctx.is_none()
         {
             return; // legacy game: optimizer found nothing to do — silence is golden
         }
         println!("  optimizer:");
+        if let Some(s) = &self.ssa_ctx {
+            println!(
+                "    [3] ssa-ctx: fns {} -> {} ({} dead, {} shim ops removed, {} shim methods at 0 B); folds {} (f32 {}, int {}, phi {}, branch {}), fma fused {} skipped {}; dce {} dead insts, {} dead blocks; mosaic [{}] -> dropped [{}]",
+                s.fns_before, s.fns_after, s.dead_fns_removed, s.shim_ops_removed.len(),
+                s.shim_methods_dead.len(), s.const_folds, s.f32_folds, s.int_folds, s.phi_folds,
+                s.branch_folds, s.fma_contracted, s.fma_skipped, s.dead_insts, s.dead_blocks,
+                s.mosaic.kinds.join(","), s.mosaic.dropped_paths.join(",")
+            );
+        }
+        if let Some(a) = &self.ast_ctx {
+            println!(
+                "    [3] ast-ctx mirror: fns {} -> {} ({} dead), folds {}, propagated {}, fma fused {} skipped {}",
+                a.fns_before, a.fns_after, a.dead_fns_removed, a.folds, a.propagated,
+                a.fma_contracted, a.fma_skipped
+            );
+        }
         if !self.narrowed.is_empty() {
             println!("    [1] bit-width synthesis:");
             for (f, d, w) in &self.narrowed {

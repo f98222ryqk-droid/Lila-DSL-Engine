@@ -6,6 +6,12 @@ All notable changes to LILA Engine are recorded here.
 
 ### Fixed
 
+- AST-mirror constant folding no longer folds loop conditions from pre-loop
+  values of variables assigned in the loop body (`Stmt::While` invalidates
+  body-assigned names before folding the condition), fixing the Turbo Rush
+  `while (more != 0.0f) { ... more = 0.0f; }` miscompile that turned the loop
+  unconditional. The Turbo `.libyte` is byte-identical to the all-off
+  baseline (489,539 B).
 - Display epilogue `/255` colour scaling bug: `pixelCtx`, `runMulti` and
   `pixel8` in the hand-written `runtime/src/display_epilogue.zig` / `.wgsl`
   evaluated `clamp01(gr*255+d) / 255`, so clamp01 ran in 0..255 code space,
@@ -30,6 +36,33 @@ All notable changes to LILA Engine are recorded here.
   `audio_hash`) and asserts a `+1 LSB` `pullPcm` sabotage fails.
 
 ### Added
+
+- Whole-program optimizer `compiler/src/opt/ssa_ctx.rs` over verified LILA-SSA
+  (plus AST mirror): dead-function elimination + unused WebGL/Canvas2D/Audio/
+  DOM shim method removal, cross-basic-block constant folding, strict IEEE
+  f32 FMA contraction (bit-equality proven; conservative dynamic rules), DCE,
+  and shim/Mosaic-kind inventories. Probe `.libyte`: WebGL 1280 -> 715 B,
+  Canvas2D 1112 -> 550 B, Audio 1022 -> 595 B; Turbo Rush 225 fns with 910
+  folds / 935 dead insts; 77 TS conformance files with 274 folds / 7 FMA;
+  `lilac ssa --opt` reports per-pass counts.
+- Automatic Mosaic kernel specialization by emitted primitive kinds
+  (`lilac render --modern-only`, `LILA_NO_MOSAIC_SPEC=1` disables): Turbo
+  kernel Zig 108,853 -> 39,061 B (-64.12%), WGSL 30,266 -> 19,445 B
+  (naga-valid), single-kind kernels SDF 18,965 B / mesh 19,474 B / glyph
+  17,778 B; `regenerate_turbo_render.sh` and shipped
+  `runtime/src/turbo_rush_render.zig` regenerated; 2D-quad-only `dom_2d.zig`
+  49,870 -> 49,300 B. Output bit-identical across old/new renderers
+  (Turbo RGB/state, 2D/audio 360 frames state/audio/PPMs; ReleaseFast
+  2D/audio 0.1773 ms/frame, median 63.82 ms / 360f, spread 10.75). Automatic
+  pruning also removes the unused `MqMeshlet` helper from 8 meshless
+  `render_gate` fixtures (-28 lines each).
+- New gate `scripts/test_ssa_ctx_opt.sh` with exact-size, fold/FMA, speedup
+  (median of 5 with spread; ReleaseFast transpiled bench 1431.18 ms after vs
+  1970.18 ms before = 1.3766x / 37.66%), anti-vacuous disabled-pass copies
+  and corrupted-folded-constant sabotage legs, plus standing four-runtime
+  300-frame seeds 7/8 + rollback and TS conformance gates.
+- Rebuilt tracked `runtime/runner` (12,742,960 B) and `runtime/wasm.wasm` /
+  `web/lila.wasm` (974,015 B, sha256 `6857880a...e46e`).
 
 - WASM `simd128`: enabled `-mcpu=generic+simd128` in `scripts/build_engine.sh`,
   `scripts/test_wasm_fresh.sh` (approved edit) and the other wasm build/probe
