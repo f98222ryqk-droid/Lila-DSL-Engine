@@ -4,7 +4,7 @@
 #  * >=60 conformance TS programs (demo/ts_completeness/case_*.ts) lowered
 #    mechanically, verified as LILA-SSA, and run bit-exactly on all tiers:
 #    Zig VM runner, WASM guest, C AOT and LLVM AOT.
-#  * >=250 deterministic differential fuzz TS programs generated here, each
+#  * >=500 deterministic differential fuzz TS programs generated here, each
 #    lowered, SSA-verified and run on all tiers with a matching expected score,
 #    matching state hashes, no crashes and VM stack returned to base.
 #  * 360-frame canonical cart: 4 KiB Merkle root windows >=250, tree == full,
@@ -15,7 +15,8 @@
 #  * Timing is median of >=5 runs with min/max/spread.
 #
 # Usage: scripts/test_ts_completeness.sh
-# Env: TMPDIR, ZIG, FUZZ_N (default 250), TS_COMPLETENESS_WORKERS (default ncpu)
+# Env: TMPDIR, ZIG, FUZZ_N (default 500), TS_COMPLETENESS_WORKERS (default ncpu)
+#      TS_COMPLETENESS_ONLY_FUZZ=1 runs only the differential fuzz corpus (used by test_ts_realworld.sh)
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 exec python3 - "$ROOT" "$@" <<'PY'
@@ -231,23 +232,26 @@ def check_program(src, name, frames, expected, tiers=True, verify=True):
 # ---------------------------------------------------------------------------
 # Conformance suite
 # ---------------------------------------------------------------------------
+ONLY_FUZZ = os.environ.get("TS_COMPLETENESS_ONLY_FUZZ") == "1"
 conf_files = sorted(CONF_DIR.glob("case_*.ts"))
-if len(conf_files) < 60:
+if len(conf_files) < 60 and not ONLY_FUZZ:
     print(f"FAIL: conformance suite has {len(conf_files)} cases (<60)")
     sys.exit(1)
 conf_jobs = []
-for f in conf_files:
-    txt = f.read_text()
-    m = re.search(r"//\s*expect:\s*([0-9+\-eE.]+)", txt)
-    if not m:
-        print(f"FAIL: {f.name} has no // expect: header")
-        sys.exit(1)
-    conf_jobs.append((f, f.stem, 6, float(m.group(1))))
+if not ONLY_FUZZ:
+    for f in conf_files:
+        txt = f.read_text()
+        m = re.search(r"//\s*expect:\s*([0-9+\-eE.]+)", txt)
+        if not m:
+            print(f"FAIL: {f.name} has no // expect: header")
+            sys.exit(1)
+        conf_jobs.append((f, f.stem, 6, float(m.group(1))))
 
 workers = int(os.environ.get("TS_COMPLETENESS_WORKERS", "0") or 0)
 if workers <= 0:
     workers = max(2, min(8, os.cpu_count() or 4))
-print(f"[conformance] {len(conf_files)} cases, workers={workers}")
+if not ONLY_FUZZ:
+    print(f"[conformance] {len(conf_files)} cases, workers={workers}")
 conf_pass = 0
 conf_fail = []
 with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
@@ -262,11 +266,11 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
             conf_fail.append((nm, str(e)))
 
 # ---------------------------------------------------------------------------
-# Differential fuzz: deterministic 250 generated TS programs
+# Differential fuzz: deterministic 500 generated TS programs
 # ---------------------------------------------------------------------------
-FUZZ_N = int(os.environ.get("FUZZ_N", "250"))
-if FUZZ_N < 250:
-    print(f"FAIL: FUZZ_N={FUZZ_N} (<250 required)")
+FUZZ_N = int(os.environ.get("FUZZ_N", "500"))
+if FUZZ_N < 500:
+    print(f"FAIL: FUZZ_N={FUZZ_N} (<500 required)")
     sys.exit(1)
 rng = random.Random(0x511CE3)
 
@@ -491,6 +495,19 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
             fuzz_pass += 1
         except Exception as e:
             fuzz_fail.append((nm, str(e)))
+
+if ONLY_FUZZ:
+    print(f"[fuzz] PASS {fuzz_pass}/{FUZZ_N} FAIL {len(fuzz_fail)}")
+    for nm, e in fuzz_fail[:30]:
+        print(f"  FAIL {nm}: {e}")
+    ok = not fuzz_fail
+    if ok:
+        print(f"PASS: ts_completeness fuzz_only fuzz={fuzz_pass}/{FUZZ_N}")
+        shutil.rmtree(WORK, ignore_errors=True)
+        sys.exit(0)
+    else:
+        print(f"FAIL: ts_completeness fuzz_only fuzz={fuzz_pass}/{FUZZ_N} work={WORK}")
+        sys.exit(1)
 
 # ---------------------------------------------------------------------------
 # 360-frame canonical 3-tier differential + Merkle + save/load rollback

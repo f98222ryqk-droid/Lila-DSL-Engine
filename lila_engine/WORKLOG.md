@@ -8194,3 +8194,97 @@ toggles, and a per-frame computed-property cache (`cpropUncached` split).
   timing runner 1157.06 ms (1148.33..1230.53, spread 82.20) and WASM node
   3503.93 ms (3319.35..3656.25, spread 336.89), memory mem_kb=8192.0
   heap_kb=785.3.
+
+---
+
+## Overnight Slice 4 — expand real-world TS/JS transpiler coverage (2026-12-19)
+
+### Audit (what already worked, no duplicate paths)
+- Read `STATE.md`, `WORKLOG.md`, `compiler/src/front/ts_general.rs`, and
+  `scripts/js_front.mjs` before editing. The frontend/runtime already handled
+  core strings (`slice/split/trim/indexOf/includes/toUpperCase/toLowerCase`),
+  template literals, `Map`, `Set`, `JSON.parse`/`stringify`, array
+  `map/filter/forEach/reduce/find/some/every/sort`, CSV/TSV parse/build
+  patterns, `Math.hypot`/`Math.sign`, basic `Number`/`String`/`parseInt`/
+  `parseFloat`, and existing array/object destructuring/default parameters.
+  Those paths were reused and pinned by the new 60-program gate.
+
+### Added with general lowering
+- `runtime/src/dom_js.zig`: `Number()` `0x` hex + exponent forms, `parseFloat`
+  exponents, `parseInt` radix 2..36 validation + `0x` radix-16 prefix,
+  `Number.toString(radix)` digit conversion 2..36, lazy `Math.imul`/`clz32`/
+  `fround`/`trunc` (lazy `getProp` preserves startup heap layout and existing
+  state hashes), op48 clear/throw-value and op49 thrown-value raw bits,
+  Map spread iteration. Rebuilt tracked `runtime/runner` and
+  `runtime/wasm.wasm` = `web/lila.wasm`.
+- `scripts/js_front.mjs`: exact integer literals via `>>> 0` (f32-exact band
+  `(2^24, 2^31)` keeps legacy two-op code for Turbo byte-identity), optional
+  chaining `?.` (`ChainExpression` member/call/method optional steps), nullish
+  coalescing `??` (`nullishCond`), nested array/object destructuring with
+  defaults/rest (`objectCopy`), call/new spread arguments and array spread,
+  `sort(comparator)` total-order enforcement, and `try`/`catch`/`finally` +
+  `throw` lowering through op48/op49 with targeted reachability guards
+  (`mayThrowFns`, `tryLowerSet`, `needsExceptionLowering`). Turbo LILA/libyte
+  remain byte-identical (verified against `$TMPDIR/tr_base.*`).
+- `compiler/src/front/ts_general.rs` / `front/mod.rs`: named `E_TS_*` loud
+  errors for unsupported constructs and forced-general path propagation.
+- `docs/SLICE6_JS_ABI.md`: documents op48/49, lazy Math builtins, conversions,
+  sort total-order/stability.
+- `scripts/test_ts_completeness.sh`: `FUZZ_N` default/min 500,
+  `TS_COMPLETENESS_ONLY_FUZZ=1` early exit.
+- `demo/ts_realworld/01..60_*.js` + `scripts/test_ts_realworld.sh`: 60
+  realistic programs covering every requested item, four-tier bit-equal runs,
+  fuzz 500, unchanged Turbo hashes, `>>> 0` wrong-lowering sabotage with
+  landed assertion, named `E_TS_*` errors, and median-of-5 timing with spread.
+
+### Gate and standing sweep (2026-12-19)
+- `scripts/test_ts_realworld.sh`: **PASS**, GATE_RC=0. `[setup]` bridge built
+  in 37631 ms; `[realworld]` 60/60 FAIL 0 in 13.3 s (4 workers, four-tier
+  Zig VM / WASM / C AOT / LLVM AOT identical); `[fuzz]` 500/500 FAIL 0 in
+  107.4 s across 4 runtimes; `[turbo]` PASS 1/1, `scripts/test_turbo_rush_full.sh`
+  1668.0 s `gate=ok hashes=unchanged` (seed7 `0xDB342CDA8A7A521B`, seed8
+  `0xFB0F6724AA8A5746`, rollback `0xFE2CEDB0389895A5` / `0x4CCEB308ED97C6AE`);
+  `[sabotage]` PASS 1/1 (`'>>>':18` -> `'>>>':17` sabotage landed at count 1,
+  wrong lowering built and failed `expect mismatch`); `[named-error]` PASS
+  2/2 (`E_TS_TRY`, `E_TS_OBJECT_LITERAL`); `[timing]` workload=10_programs
+  runs=5 median=573.8 ms min=540.9 ms max=611.5 ms spread=70.6 ms (12.3%).
+- Standing gates (all green after one fix): `cargo test --release` 401 lib
+  + 195 bin pass, 0 fail, 2 ignored; `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN (124 goldens,
+  zero drift); `test_lila_ssa_abi.sh` PASS 30 FAIL 0 (Merkle
+  `0x11C7C759866E5EED` windows=458, rollback 60 `0x623204DADDCC27F3` step61
+  `0x69BE6FD7337B7DF6`); `test_shim_sim.sh` PASS 19 FAIL 0 (Merkle
+  `0xFB1060E22F2F0682`, end hash `0x49DD8909759AC503`, rollback
+  `0x8889FA159887C0E4` / `0x71F49C068FCD8472`); `test_ts_completeness.sh` PASS
+  (76/76, fuzz 500/500, long 4/4 hash `D86E7741E7923FBB`, Merkle
+  `BB9DBA3ADAD9842E` windows=458, rollback `31F28BAAD5E95471` /
+  `0CAB47B430DBE8CD`, sabotage 5/5, timing median 43.7 ms spread 28.9 ms /
+  66.2%); `test_shim_2d_audio.sh` PASS 35 FAIL 0 (360f WAV 529244 B FNV
+  `1278BE90ADBCB27B`, 4-tier PCM identical, rollback
+  `0xCC31AC41425E5158` / `0xF54BC9394A842D0C`, RG10 0-diff `0xD7857CE8`,
+  timing 97.68 ms / 178.90 ms); `test_wasm_diff.sh` ALL GREEN (31 checks, 21
+  carts, 630 samples, movie arm); `test_turbo_rush_full.sh` PASS inside
+  `test_ts_realworld.sh` (1668.0 s, unchanged hashes).
+- `test_shim_webgl.sh` first failed 25/1: our new general-TS fallback
+  returned `E_TS_OBJECT_LITERAL` for the corrupted-shader sabotage, hiding
+  the legacy `E_GLSL_*` diagnostic. Fixed `front/mod.rs` to skip the general
+  fallback when `old_err` is a named `E_GLSL_*` error; rebuilt release
+  `lilac`; resubmitted PASS 26 FAIL 0 (360f state `0x5DB326E74B8FB33B`,
+  Merkle `0xB0F912B80E69A2B2`, RG10 `0xCA070120` 0-diff, timing 249.81 ms /
+  466.84 ms); Turbo `.libyte` after rebuild is byte-identical (489539 B,
+  sha256 `3546ad5e448c8e1c42fe4658eb6504873ce34be9a03978658d7ad15085424ef0`).
+- `test_ssa_ctx_opt.sh` first run failed 34/1: its anti-vacuous DFE-off
+  legacy WebGL probe set `LILAC_FORCE_GENERAL_TS=1`; after strict forced
+  general TS it correctly failed with `E_TS_OBJECT_LITERAL` and no `.libyte`
+  was written (`bytes= expected 1280`). The force flag was intended for
+  general-TS probes only; fixed the script to build that legacy probe without
+  `LILAC_FORCE_GENERAL_TS=1` (assertion still 1280 -> 715 B). Rerun:
+  **PASS 35 FAIL 0**, rc=0. ReleaseFast bench after 1382.36 ms
+  (1321.63..1569.33, spread 247.70) vs before 1716.80 ms
+  (1668.21..1787.60, spread 119.39) = 1.2419x / 24.19% (median of 5);
+  2D/audio 62.71 ms / 0.1742 ms per frame; TS subgate 76/76 + fuzz 500/500
+  + long + sabotage 5/5 (timing 45.5 ms); Turbo subgate PASS 40 FAIL 0
+  (300f seeds 7/8 four-tier, rollback, pixel/RG10).
+- Known compatibility note: f32-exact literals in `(2^24, 2^31)` retain the
+  legacy lowering to keep Turbo hashes identical; `40_bitpack_header.js` uses
+  `1 << 28` for bit 28.

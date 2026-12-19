@@ -71,6 +71,28 @@ const ast = acorn.parse(scriptText, {
   ecmaVersion: 2022, sourceType: 'script', allowAwaitOutsideFunction: true,
   locations: true,
 });
+function containsExceptions(n) {
+  if (!n || typeof n !== 'object') return false;
+  if (Array.isArray(n)) return n.some(containsExceptions);
+  if (n.type === 'TryStatement' || n.type === 'ThrowStatement') return true;
+  for (const k in n) {
+    if (['loc','start','end'].includes(k)) continue;
+    if (containsExceptions(n[k])) return true;
+  }
+  return false;
+}
+function ownHasTry(n) {
+  if (!n || typeof n !== 'object') return false;
+  if (Array.isArray(n)) return n.some(ownHasTry);
+  if (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression') return false;
+  if (n.type === 'TryStatement') return true;
+  for (const k in n) {
+    if (['loc','start','end'].includes(k)) continue;
+    if (ownHasTry(n[k])) return true;
+  }
+  return false;
+}
+const usesExceptions = containsExceptions(ast);
 
 // ---------------------------------------------------------------- LILA helpers
 // J builds dom_js(op, a, b, c, d, e) with zero padding.
@@ -113,13 +135,31 @@ function jsNumLit(n) {
   if (Object.is(n, -0)) return '0.0f';
   const exact32 = Math.fround(n) === n && Math.abs(n) <= 16777216;
   if (exact32) return f32Lit(n);
-  if (Number.isInteger(n) && Math.abs(n) < 2147483648) {
+  if (Number.isInteger(n) && Math.fround(n) === n && Math.abs(n) > 16777216 && Math.abs(n) < 2147483648) {
+    // Keep the legacy two-op lowering for f32-exact literals in this band so
+    // existing DOM carts (for example Turbo Rush's 1e9 thresholds) keep their
+    // compiled code and state hashes byte-identical.
     const neg = n < 0;
     const u = Math.abs(n) >>> 0;
     const hi = Math.floor(u / 65536), lo = u % 65536;
-    let e = J(0, 16, f32Lit(hi), f32Lit(lo)); // hi << 16
-    e = J(0, 14, e, f32Lit(lo));              // | lo
+    let e = J(0, 16, f32Lit(hi), f32Lit(lo));
+    e = J(0, 14, e, f32Lit(lo));
     if (neg) e = J(1, 0, e);
+    return e;
+  }
+  if (Number.isInteger(n) && Math.abs(n) <= 4294967295) {
+    const neg = n < 0;
+    const u = Math.abs(n) >>> 0;
+    const hi = Math.floor(u / 65536), lo = u % 65536;
+    if (!neg && n <= 2147483647) {
+      // Signed int32 range needs no unsigned wrap; keep the two-op form.
+      let e = J(0, 16, f32Lit(hi), '16.0f'); // hi << 16
+      return J(0, 14, e, f32Lit(lo));        // | lo
+    }
+    let e = J(0, 16, f32Lit(hi), '16.0f'); // hi << 16
+    e = J(0, 14, e, f32Lit(lo));           // | lo (signed int32 bit pattern)
+    e = J(0, 18, e, '0.0f');               // >>> 0 (exact unsigned boxed integer)
+    if (neg) e = J(0, 1, '0.0f', e);
     return e;
   }
   if (Number.isInteger(n) && Math.abs(n) <= 9007199254740991) {
@@ -755,7 +795,7 @@ const fis = [];
   if (Array.isArray(node)) { for (const x of node) discover(x, parentFi); return; }
   let cur = parentFi;
   if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
-    const fi = { fid: fis.length + 1, node, parentFn: parentFi || TOP, bindings: [], params: node.params || [] };
+    const fi = { fid: fis.length + 1, node, parentFn: parentFi || TOP, bindings: [], params: node.params || [], hasTry: ownHasTry(node.body) };
     fis.push(fi); fnMap.set(node, fi); cur = fi;
   }
   for (const k in node) {
@@ -764,6 +804,136 @@ const fis = [];
     if (v && typeof v === 'object') discover(v, cur);
   }
 })(ast, TOP);
+
+// ---- targeted exception reachability analysis ----
+// Only try blocks that can receive an explicit throw (directly, through a
+// user function call, or through a callback argument) or that need a
+// finalizer on an abrupt exit are lowered with exception guards/handlers;
+// all other try blocks lower exactly as before. This keeps programs whose
+// try bodies cannot throw (for example storage feature probes) byte-stable.
+const mayThrowFns = new Set();
+const fnNameMap = new Map();
+function addFnName(name, node) {
+  if (!fnNameMap.has(name)) fnNameMap.set(name, new Set());
+  fnNameMap.get(name).add(node);
+}
+(function collectFnNames(node) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { for (const x of node) collectFnNames(x); return; }
+  if (node.type === 'FunctionDeclaration' && node.id) addFnName(node.id.name, node);
+  if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier' && node.init &&
+      (node.init.type === 'FunctionExpression' || node.init.type === 'ArrowFunctionExpression'))
+    addFnName(node.id.name, node.init);
+  if (node.type === 'AssignmentExpression' && node.left && node.left.type === 'Identifier' && node.right &&
+      (node.right.type === 'FunctionExpression' || node.right.type === 'ArrowFunctionExpression'))
+    addFnName(node.left.name, node.right);
+  for (const k in node) {
+    if (['loc','start','end'].includes(k)) continue;
+    const v = node[k];
+    if (v && typeof v === 'object') collectFnNames(v);
+  }
+})(ast);
+function walkOwn(node, cb) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { for (const x of node) walkOwn(x, cb); return; }
+  if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') return;
+  cb(node);
+  for (const k in node) {
+    if (['loc','start','end'].includes(k)) continue;
+    const v = node[k];
+    if (v && typeof v === 'object') walkOwn(v, cb);
+  }
+}
+function refMayThrow(node, throwSet) {
+  if (!node || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(x => refMayThrow(x, throwSet));
+  if (node.type === 'Identifier') {
+    const ns = fnNameMap.get(node.name);
+    if (ns) for (const fn of ns) { const fi = fnMap.get(fn); if (fi && throwSet.has(fi)) return true; }
+    return false;
+  }
+  if (node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+    const fi = fnMap.get(node);
+    return !!(fi && throwSet.has(fi));
+  }
+  for (const k in node) {
+    if (['loc','start','end'].includes(k)) continue;
+    const v = node[k];
+    if (v && typeof v === 'object' && refMayThrow(v, throwSet)) return true;
+  }
+  return false;
+}
+function callMayThrow(node, throwSet) {
+  const callee = node.callee;
+  if (callee) {
+    if (callee.type === 'Identifier') {
+      const ns = fnNameMap.get(callee.name);
+      if (ns) for (const fn of ns) { const fi = fnMap.get(fn); if (fi && throwSet.has(fi)) return true; }
+    } else if (callee.type === 'FunctionExpression' || callee.type === 'ArrowFunctionExpression') {
+      const fi = fnMap.get(callee);
+      if (fi && throwSet.has(fi)) return true;
+    }
+  }
+  for (const a of (node.arguments || [])) {
+    if (refMayThrow(a, throwSet)) return true;
+  }
+  return false;
+}
+for (const fi of fis) {
+  let direct = false;
+  walkOwn(fi.node.body, n => { if (n.type === 'ThrowStatement') direct = true; });
+  if (direct) mayThrowFns.add(fi);
+}
+let mthChanged = true;
+while (mthChanged) {
+  mthChanged = false;
+  for (const fi of fis) {
+    if (mayThrowFns.has(fi)) continue;
+    let hit = false;
+    walkOwn(fi.node.body, n => {
+      if ((n.type === 'CallExpression' || n.type === 'NewExpression') && callMayThrow(n, mayThrowFns)) hit = true;
+    });
+    if (hit) { mayThrowFns.add(fi); mthChanged = true; }
+  }
+}
+const tryLowerSet = new WeakSet();
+const tryAnalysis = new WeakMap();
+function analyzeTry(tnode) {
+  if (tryAnalysis.has(tnode)) return tryAnalysis.get(tnode);
+  tryAnalysis.set(tnode, false);
+  let lower = false, abrupt = false;
+  walkOwn(tnode.block, n => {
+    if (n.type === 'ThrowStatement') lower = true;
+    if ((n.type === 'CallExpression' || n.type === 'NewExpression') && callMayThrow(n, mayThrowFns)) lower = true;
+    if (n.type === 'ReturnStatement' || n.type === 'BreakStatement' || n.type === 'ContinueStatement') abrupt = true;
+    if (n.type === 'TryStatement' && analyzeTry(n)) lower = true;
+  });
+  if (tnode.finalizer && abrupt) lower = true;
+  if (lower) tryLowerSet.add(tnode);
+  tryAnalysis.set(tnode, lower);
+  return lower;
+}
+(function scanTries(node) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { for (const x of node) scanTries(x); return; }
+  if (node.type === 'TryStatement') analyzeTry(node);
+  for (const k in node) {
+    if (['loc','start','end'].includes(k)) continue;
+    const v = node[k];
+    if (v && typeof v === 'object') scanTries(v);
+  }
+})(ast);
+for (const fi of fis) {
+  let hasLoweredTry = false;
+  walkOwn(fi.node.body, n => { if (n.type === 'TryStatement' && tryLowerSet.has(n)) hasLoweredTry = true; });
+  fi.needsExceptionLowering = hasLoweredTry || mayThrowFns.has(fi);
+}
+let topNeedsExceptionLowering = false;
+walkOwn(ast, n => {
+  if (n.type === 'TryStatement' && tryLowerSet.has(n)) topNeedsExceptionLowering = true;
+  if ((n.type === 'CallExpression' || n.type === 'NewExpression') && callMayThrow(n, mayThrowFns)) topNeedsExceptionLowering = true;
+});
+TOP.needsExceptionLowering = topNeedsExceptionLowering;
 
 const nodeScope = new WeakMap();
 const outerScopeMap = new WeakMap();
@@ -1047,7 +1217,7 @@ for (const fi of fis) {
   while (p && !p.isTop) { if (p.hasFrame) chain.push(p); p = p.parentFn; }
   fi.outerFrames = chain;
 }
-const topFrame = { isTop: true, hasFrame: false, nBaseSlots: 0, nextSlot: 0, maxSlot: 0, bindings: [] };
+const topFrame = { isTop: true, hasFrame: false, nBaseSlots: 0, nextSlot: 0, maxSlot: 0, bindings: [], needsExceptionLowering: TOP.needsExceptionLowering };
 
 // ---------------------------------------------------------------- code generator
 class Gen {
@@ -1062,6 +1232,34 @@ class Gen {
   scratch(slot) { return `__sk[base + ${slot}]`; }
   truthy(expr) { return `(${J(2, expr)} != 0.0f)`; }
   falsy(expr) { return `(${J(2, expr)} == 0.0f)`; }
+  needStmtGuards(ctx) { return !!ctx.fn.needsExceptionLowering; }
+  callThrowCheck(ctx) {
+    if (!ctx.fn.needsExceptionLowering || ctx.fn.isTop) return '';
+    const depth = ctx.tryDepth || 0;
+    if (depth > 0) return '';
+    return `if (${J(49)} != 0.0f) { __sp = base; return ${UNDEF()}; }\n`;
+  }
+  pushCallCheck(ctx, out) {
+    const c = this.callThrowCheck(ctx);
+    if (c) out.push(c.trim());
+  }
+  inTry(ctx) { return (ctx.tryDepth || 0) > 0; }
+  emitGuardedCall(ctx, out, rt, callExpr) {
+    if (this.inTry(ctx)) {
+      out.push(`${this.scratch(rt)} = ${UNDEF()};`);
+      out.push(`if (${J(49)} == 0.0f) { ${this.scratch(rt)} = ${callExpr}; }`);
+    } else {
+      out.push(`${this.scratch(rt)} = ${callExpr};`);
+    }
+  }
+  emitGuardedNew(ctx, out, rt, newExpr) {
+    if (this.inTry(ctx)) {
+      out.push(`${this.scratch(rt)} = ${UNDEF()};`);
+      out.push(`if (${J(49)} == 0.0f) { ${this.scratch(rt)} = ${newExpr}; }`);
+    } else {
+      out.push(`${this.scratch(rt)} = ${newExpr};`);
+    }
+  }
   loadBinding(b, ctx) {
     if (!b) dieNode('internal: unresolved binding');
     if (b.ownerFn === TOP) return J(5, 'g_env', String(b.rootSlot));
@@ -1086,16 +1284,17 @@ class Gen {
   }
   storeBinding(b, valExpr, ctx, out) {
     if (!b) dieNode('internal: store unresolved');
+    let storeLine;
     if (b.ownerFn === TOP) {
-      out.push(CS(6, 'g_env', String(b.rootSlot), valExpr));
-      return;
+      storeLine = CS(6, 'g_env', String(b.rootSlot), valExpr);
+    } else if (b.ownerFn === ctx.fn && !b.captured) {
+      storeLine = `${this.scratch(b.slot)} = ${valExpr};`;
+    } else {
+      const h = this.loadBindingHandleExpr(b, ctx);
+      storeLine = CS(6, h, String(b.frameIndex), valExpr);
     }
-    if (b.ownerFn === ctx.fn && !b.captured) {
-      out.push(`${this.scratch(b.slot)} = ${valExpr};`);
-      return;
-    }
-    const h = this.loadBindingHandleExpr(b, ctx);
-    out.push(CS(6, h, String(b.frameIndex), valExpr));
+    if (this.inTry(ctx)) out.push(`if (${J(49)} == 0.0f) { ${storeLine} }`);
+    else out.push(storeLine);
   }
   loadIdent(name, ctx, out) {
     const b = resolveBinding(ctx.scope, name);
@@ -1174,9 +1373,19 @@ class Gen {
         for (const el of node.elements) {
           if (!el) { out.push(CS(9, this.scratch(t), UNDEF())); continue; }
           if (el.type === 'SpreadElement') {
-            // flatten any iterable into the array using a runtime call to Array.prototype.push.apply?
-            // Generic fallback: spread into temp array then iterate via helper builtin? Game uses single-spread only.
-            dieNode('line ' + el.loc.start.line + ': mixed array spread is not supported');
+            const sOut = [];
+            const se = this.expr(el.argument, ctx, sOut);
+            for (const s of sOut) out.push(s);
+            const spT = this.allocTemp(ctx);
+            out.push(`${this.scratch(spT)} = ${J(34, se)};`);
+            const idxT = this.allocTemp(ctx), lenT = this.allocTemp(ctx);
+            out.push(`${this.scratch(idxT)} = 0.0f;`);
+            out.push(`${this.scratch(lenT)} = ${J(35, this.scratch(spT))};`);
+            out.push(`while (${this.scratch(idxT)} < ${this.scratch(lenT)}) {`);
+            out.push(CS(9, this.scratch(t), J(36, this.scratch(spT), this.scratch(idxT))));
+            out.push(`${this.scratch(idxT)} = ${this.scratch(idxT)} + 1.0f;`);
+            out.push('}');
+            continue;
           }
           const eOut = [];
           const ev = this.expr(el, ctx, eOut);
@@ -1271,6 +1480,20 @@ class Gen {
         return J(0, String(this.binOp(node.operator)), l, r);
       }
       case 'LogicalExpression': {
+        if (node.operator === '??') {
+          const res = this.allocTemp(ctx);
+          const lOut = [];
+          const l = this.expr(node.left, ctx, lOut);
+          for (const s of lOut) out.push(s);
+          out.push(`${this.scratch(res)} = ${l};`);
+          out.push(`if (${this.nullishCond(this.scratch(res))}) {`);
+          const rOut = [];
+          const r = this.expr(node.right, ctx, rOut);
+          for (const s of rOut) out.push(s);
+          out.push(`${this.scratch(res)} = ${r};`);
+          out.push('}');
+          return this.scratch(res);
+        }
         if (node.operator !== '&&' && node.operator !== '||') dieNode('line ' + node.loc.start.line + ': unsupported logical operator ' + node.operator);
         const res = this.allocTemp(ctx);
         const lOut = [];
@@ -1311,10 +1534,10 @@ class Gen {
         for (const e of node.expressions) last = this.expr(e, ctx, out);
         return last;
       }
-      case 'ChainExpression': return this.expr(node.expression, ctx, out);
+      case 'ChainExpression': return this.chainExpr(node, ctx, out);
       case 'ParenthesizedExpression': return this.expr(node.expression, ctx, out);
-      case 'MemberExpression': return this.memberGet(node, ctx, out);
-      case 'CallExpression': return this.emitCall(node, ctx, out);
+      case 'MemberExpression': return node.optional ? this.chainExpr(node, ctx, out) : this.memberGet(node, ctx, out);
+      case 'CallExpression': return node.optional ? this.chainExpr(node, ctx, out) : this.emitCall(node, ctx, out);
       case 'NewExpression': return this.emitNew(node, ctx, out);
       case 'SpreadElement': dieNode('line ' + node.loc.start.line + ': spread outside call/array is not supported');
       case 'YieldExpression': dieNode('line ' + node.loc.start.line + ': yield is not supported');
@@ -1349,6 +1572,134 @@ class Gen {
     }
     return J(3, obj, String(STR_ID(node.property.name)));
   }
+  nullishCond(expr) {
+    // JS loose equality makes null and undefined equal; everything else differs.
+    return this.truthy(J(0, 9, expr, UNDEF()));
+  }
+  // Materialize Object.keys(src) and copy own properties into a fresh object,
+  // skipping exclusion key expressions (object rest / spread lowering).
+  objectCopy(srcExpr, exclusions, ctx, out) {
+    const srcT = this.storeTemp(srcExpr, ctx, out);
+    const exTemps = [];
+    for (const ex of exclusions) {
+      if (typeof ex === 'string') exTemps.push(ex);
+      else exTemps.push(this.storeTemp(ex, ctx, out));
+    }
+    const objCtor = this.storeTemp(J(24, String(STR_ID('Object'))), ctx, out);
+    const keysFn = this.storeTemp(J(3, objCtor, String(STR_ID('keys'))), ctx, out);
+    const callT = this.allocTemp(ctx);
+    out.push(CS(20, srcT));
+    out.push(`${this.scratch(callT)} = __js_call(${keysFn}, ${UNDEF()}, 1.0f);`);
+    out.push(CS(21, '1'));
+    const dstT = this.allocTemp(ctx);
+    out.push(`${this.scratch(dstT)} = ${J(7)};`);
+    const idxT = this.allocTemp(ctx), lenT = this.allocTemp(ctx), keyT = this.allocTemp(ctx), skipT = this.allocTemp(ctx);
+    out.push(`${this.scratch(lenT)} = ${J(35, this.scratch(callT))};`);
+    out.push(`${this.scratch(idxT)} = 0.0f;`);
+    out.push(`while (${this.scratch(idxT)} < ${this.scratch(lenT)}) {`);
+    out.push(`${this.scratch(keyT)} = ${J(36, this.scratch(callT), this.scratch(idxT))};`);
+    out.push(`${this.scratch(skipT)} = 0.0f;`);
+    for (const ex of exTemps) out.push(`if (${this.truthy(J(0, 9, this.scratch(keyT), ex))}) { ${this.scratch(skipT)} = 1.0f; }`);
+    out.push(`if (${this.scratch(skipT)} == 0.0f) { ${CS(6, this.scratch(dstT), this.scratch(keyT), J(5, srcT, this.scratch(keyT)))} }`);
+    out.push(`${this.scratch(idxT)} = ${this.scratch(idxT)} + 1.0f;`);
+    out.push('}');
+    return this.scratch(dstT);
+  }
+  // Lower an optional chain element by element, short-circuiting to undefined
+  // when an optional member or call sees null/undefined.
+  chainExpr(node, ctx, out) {
+    function flatten(n, steps) {
+      if (!n) return n;
+      if (n.type === 'ChainExpression') return flatten(n.expression, steps);
+      if (n.type === 'CallExpression') {
+        const callee = n.callee;
+        if (callee && callee.type === 'MemberExpression' && !callee.optional) {
+          const base = flatten(callee.object, steps);
+          steps.push({ kind: 'methodCall', property: callee.property, computed: callee.computed, optionalMember: false, optionalCall: !!n.optional, args: n.arguments });
+          return base;
+        }
+        if (callee && callee.type === 'MemberExpression' && callee.optional) {
+          const base = flatten(callee.object, steps);
+          steps.push({ kind: 'methodCall', property: callee.property, computed: callee.computed, optionalMember: true, optionalCall: !!n.optional, args: n.arguments });
+          return base;
+        }
+        const base = flatten(callee, steps);
+        steps.push({ kind: 'call', optionalCall: !!n.optional, args: n.arguments });
+        return base;
+      }
+      if (n.type === 'MemberExpression') {
+        const base = flatten(n.object, steps);
+        steps.push({ kind: 'member', property: n.property, computed: n.computed, optional: !!n.optional });
+        return base;
+      }
+      return n;
+    }
+    const steps = [];
+    const base = flatten(node, steps);
+    const cur = this.allocTemp(ctx);
+    const baseOut = [];
+    const baseExpr = this.expr(base, ctx, baseOut);
+    for (const s of baseOut) out.push(s);
+    out.push(`${this.scratch(cur)} = ${baseExpr};`);
+    const shortT = this.allocTemp(ctx);
+    out.push(`${this.scratch(shortT)} = 0.0f;`);
+    for (const step of steps) {
+      out.push(`if (${this.scratch(shortT)} == 0.0f) {`);
+      if (step.kind === 'member') {
+        if (step.optional) {
+          out.push(`if (${this.nullishCond(this.scratch(cur))}) { ${this.scratch(shortT)} = 1.0f; } else {`);
+        }
+        let keyExpr;
+        if (step.computed) {
+          const kOut = [];
+          const k = this.expr(step.property, ctx, kOut);
+          for (const s of kOut) out.push(s);
+          keyExpr = k;
+        } else {
+          keyExpr = String(STR_ID(step.property.name));
+        }
+        if (step.computed) out.push(`${this.scratch(cur)} = ${J(5, this.scratch(cur), keyExpr)};`);
+        else out.push(`${this.scratch(cur)} = ${J(3, this.scratch(cur), keyExpr)};`);
+        if (step.optional) out.push('}');
+      } else if (step.kind === 'call') {
+        if (step.optionalCall) {
+          out.push(`if (${this.nullishCond(this.scratch(cur))}) { ${this.scratch(shortT)} = 1.0f; } else {`);
+        }
+        const fnT = this.allocTemp(ctx);
+        out.push(`${this.scratch(fnT)} = ${this.scratch(cur)};`);
+        const r = this.callValue(this.scratch(fnT), UNDEF(), step.args, ctx, out);
+        out.push(`${this.scratch(cur)} = ${r};`);
+        if (step.optionalCall) out.push('}');
+      } else if (step.kind === 'methodCall') {
+        if (step.optionalMember) {
+          out.push(`if (${this.nullishCond(this.scratch(cur))}) { ${this.scratch(shortT)} = 1.0f; } else {`);
+        }
+        const recvT = this.allocTemp(ctx);
+        out.push(`${this.scratch(recvT)} = ${this.scratch(cur)};`);
+        let keyExpr;
+        if (step.computed) {
+          const kOut = [];
+          const k = this.expr(step.property, ctx, kOut);
+          for (const s of kOut) out.push(s);
+          keyExpr = k;
+        } else {
+          keyExpr = String(STR_ID(step.property.name));
+        }
+        const fnT = this.allocTemp(ctx);
+        out.push(`${this.scratch(fnT)} = ${step.computed ? J(5, this.scratch(recvT), keyExpr) : J(3, this.scratch(recvT), keyExpr)};`);
+        if (step.optionalCall) {
+          out.push(`if (${this.nullishCond(this.scratch(fnT))}) { ${this.scratch(shortT)} = 1.0f; } else {`);
+        }
+        const r = this.callValue(this.scratch(fnT), this.scratch(recvT), step.args, ctx, out);
+        out.push(`${this.scratch(cur)} = ${r};`);
+        if (step.optionalCall) out.push('}');
+        if (step.optionalMember) out.push('}');
+      }
+      out.push('}');
+    }
+    out.push(`if (${this.scratch(shortT)} != 0.0f) { ${this.scratch(cur)} = ${UNDEF()}; }`);
+    return this.scratch(cur);
+  }
   evalArgs(args, ctx, out) {
     let n = 0;
     for (const a of args) {
@@ -1361,12 +1712,53 @@ class Gen {
     }
     return n;
   }
+  callValue(fnVal, thisVal, args, ctx, out) {
+    if (!args.some(a => a.type === 'SpreadElement')) {
+      const argc = this.evalArgs(args, ctx, out);
+      const rt = this.allocTemp(ctx);
+      this.emitGuardedCall(ctx, out, rt, `__js_call(${fnVal}, ${thisVal}, ${argc}.0f)`);
+      if (argc > 0) out.push(CS(21, String(argc)));
+      this.pushCallCheck(ctx, out);
+      return this.scratch(rt);
+    }
+    const acT = this.allocTemp(ctx);
+    out.push(`${this.scratch(acT)} = 0.0f;`);
+    for (const a of args) {
+      if (a.type === 'SpreadElement') {
+        const sOut = [];
+        const se = this.expr(a.argument, ctx, sOut);
+        for (const s of sOut) out.push(s);
+        const spT = this.allocTemp(ctx);
+        out.push(`${this.scratch(spT)} = ${J(34, se)};`);
+        const idxT = this.allocTemp(ctx), lenT = this.allocTemp(ctx);
+        out.push(`${this.scratch(idxT)} = 0.0f;`);
+        out.push(`${this.scratch(lenT)} = ${J(35, this.scratch(spT))};`);
+        out.push(`while (${this.scratch(idxT)} < ${this.scratch(lenT)}) {`);
+        out.push(CS(20, J(36, this.scratch(spT), this.scratch(idxT))));
+        out.push(`${this.scratch(acT)} = ${this.scratch(acT)} + 1.0f;`);
+        out.push(`${this.scratch(idxT)} = ${this.scratch(idxT)} + 1.0f;`);
+        out.push('}');
+      } else {
+        const aOut = [];
+        const av = this.expr(a, ctx, aOut);
+        for (const s of aOut) out.push(s);
+        out.push(CS(20, av));
+        out.push(`${this.scratch(acT)} = ${this.scratch(acT)} + 1.0f;`);
+      }
+    }
+    const rt = this.allocTemp(ctx);
+    this.emitGuardedCall(ctx, out, rt, `__js_call(${fnVal}, ${thisVal}, ${this.scratch(acT)})`);
+    out.push(CS(21, this.scratch(acT)));
+    this.pushCallCheck(ctx, out);
+    return this.scratch(rt);
+  }
   // Evaluate `cb(...args)` where cb is a JS closure value (never a Zig builtin).
   emitClosureCall(cbExpr, thisExpr, argExprs, ctx, out) {
     for (const a of argExprs) out.push(CS(20, a));
     const rt = this.allocTemp(ctx);
-    out.push(`${this.scratch(rt)} = __js_call(${cbExpr}, ${thisExpr}, ${argExprs.length}.0f);`);
+    this.emitGuardedCall(ctx, out, rt, `__js_call(${cbExpr}, ${thisExpr}, ${argExprs.length}.0f)`);
     if (argExprs.length > 0) out.push(CS(21, String(argExprs.length)));
+    this.pushCallCheck(ctx, out);
     return this.scratch(rt);
   }
   isBuiltinCallback(cb, ctx) {
@@ -1424,6 +1816,40 @@ class Gen {
       out.push(`if (${this.truthy(J(0, 5, this.scratch(idx), this.scratch(len)))}) { ${this.scratch(cond)} = 1.0f; } else { ${this.scratch(cond)} = 0.0f; }`);
       out.push('}');
       return this.scratch(res);
+    }
+    if (name === 'sort') {
+      if (node.arguments.length < 1 || node.arguments.some(a => a.type === 'SpreadElement')) return null;
+      const cbArg = node.arguments[0];
+      if (this.isBuiltinCallback(cbArg, ctx)) return null;
+      const oOut = [];
+      const ov = this.expr(c.object, ctx, oOut);
+      for (const s of oOut) out.push(s);
+      const ot = this.storeTemp(ov, ctx, out);
+      const cOut = [];
+      const cv = this.expr(cbArg, ctx, cOut);
+      for (const s of cOut) out.push(s);
+      const cbT = this.storeTemp(cv, ctx, out);
+      const nT = this.allocTemp(ctx), iT = this.allocTemp(ctx), jT = this.allocTemp(ctx), xT = this.allocTemp(ctx);
+      const prevT = this.allocTemp(ctx), cmpT = this.allocTemp(ctx), goT = this.allocTemp(ctx);
+      out.push(`${this.scratch(nT)} = ${J(35, ot)};`);
+      out.push(`${this.scratch(iT)} = 1.0f;`);
+      out.push(`while (${this.scratch(iT)} < ${this.scratch(nT)}) {`);
+      out.push(`${this.scratch(xT)} = ${J(36, ot, this.scratch(iT))};`);
+      out.push(`${this.scratch(jT)} = ${this.scratch(iT)};`);
+      out.push(`${this.scratch(goT)} = 0.0f;`);
+      out.push(`while ((${this.scratch(jT)} > 0.0f) && (${this.scratch(goT)} == 0.0f)) {`);
+      out.push(`${this.scratch(prevT)} = ${J(36, ot, J(0, 1, this.scratch(jT), '1.0f'))};`);
+      const r = this.emitClosureCall(cbT, UNDEF(), [this.scratch(prevT), this.scratch(xT)], ctx, out);
+      out.push(`${this.scratch(cmpT)} = ${r};`);
+      const errCode = CS(48, '1', STR_REF('sort comparator'));
+      const badCmp = `${errCode} ${this.scratch(cmpT)} = 0.0f; ${this.scratch(goT)} = 1.0f; ${this.scratch(iT)} = ${this.scratch(nT)};`;
+      out.push(`if (${this.falsy(J(0, 11, J(1, 4, this.scratch(cmpT)), STR_REF('number')))}) { ${badCmp} } else { if (${this.truthy(J(0, 12, this.scratch(cmpT), this.scratch(cmpT)))}) { ${badCmp} } }`);
+      out.push(`if (${this.truthy(J(0, 7, this.scratch(cmpT), '0.0f'))}) { ${CS(6, ot, this.scratch(jT), this.scratch(prevT))} ${this.scratch(jT)} = ${J(0, 1, this.scratch(jT), '1.0f')}; } else { ${this.scratch(goT)} = 1.0f; }`);
+      out.push('}');
+      out.push(CS(6, ot, this.scratch(jT), this.scratch(xT)));
+      out.push(`${this.scratch(iT)} = ${J(0, 0, this.scratch(iT), '1.0f')};`);
+      out.push('}');
+      return ot;
     }
     if (!arrMethods.has(name)) return null;
     if (node.arguments.length < 1 || node.arguments.some(a => a.type === 'SpreadElement')) return null;
@@ -1554,10 +1980,14 @@ class Gen {
       fnVal = this.scratch(ft);
       thisVal = UNDEF();
     }
+    if (node.arguments.some(a => a.type === 'SpreadElement')) {
+      return this.callValue(fnVal, thisVal, node.arguments, ctx, out);
+    }
     const argc = this.evalArgs(node.arguments, ctx, out);
     const rt = this.allocTemp(ctx);
-    out.push(`${this.scratch(rt)} = __js_call(${fnVal}, ${thisVal}, ${argc}.0f);`);
+    this.emitGuardedCall(ctx, out, rt, `__js_call(${fnVal}, ${thisVal}, ${argc}.0f)`);
     if (argc > 0) out.push(CS(21, String(argc)));
+    this.pushCallCheck(ctx, out);
     return this.scratch(rt);
   }
   emitNew(node, ctx, out) {
@@ -1566,9 +1996,39 @@ class Gen {
     for (const s of cOut) out.push(s);
     const ct = this.allocTemp(ctx);
     out.push(`${this.scratch(ct)} = ${ce};`);
+    if (node.arguments.some(a => a.type === 'SpreadElement')) {
+      const acT = this.allocTemp(ctx);
+      out.push(`${this.scratch(acT)} = 0.0f;`);
+      for (const a of node.arguments) {
+        if (a.type === 'SpreadElement') {
+          const sOut = [];
+          const se = this.expr(a.argument, ctx, sOut);
+          for (const s of sOut) out.push(s);
+          const spT = this.allocTemp(ctx), idxT = this.allocTemp(ctx), lenT = this.allocTemp(ctx);
+          out.push(`${this.scratch(spT)} = ${J(34, se)};`);
+          out.push(`${this.scratch(idxT)} = 0.0f;`);
+          out.push(`${this.scratch(lenT)} = ${J(35, this.scratch(spT))};`);
+          out.push(`while (${this.scratch(idxT)} < ${this.scratch(lenT)}) {`);
+          out.push(CS(20, J(36, this.scratch(spT), this.scratch(idxT))));
+          out.push(`${this.scratch(acT)} = ${this.scratch(acT)} + 1.0f;`);
+          out.push(`${this.scratch(idxT)} = ${this.scratch(idxT)} + 1.0f;`);
+          out.push('}');
+        } else {
+          const aOut = [];
+          const av = this.expr(a, ctx, aOut);
+          for (const s of aOut) out.push(s);
+          out.push(CS(20, av));
+          out.push(`${this.scratch(acT)} = ${this.scratch(acT)} + 1.0f;`);
+        }
+      }
+      const rt = this.allocTemp(ctx);
+      this.emitGuardedNew(ctx, out, rt, J(23, this.scratch(ct), this.scratch(acT)));
+      out.push(CS(21, this.scratch(acT)));
+      return this.scratch(rt);
+    }
     const argc = this.evalArgs(node.arguments, ctx, out);
     const rt = this.allocTemp(ctx);
-    out.push(`${this.scratch(rt)} = ${J(23, this.scratch(ct), String(argc))};`);
+    this.emitGuardedNew(ctx, out, rt, J(23, this.scratch(ct), String(argc)));
     if (argc > 0) out.push(CS(21, String(argc)));
     return this.scratch(rt);
   }
@@ -1609,8 +2069,9 @@ class Gen {
       this.storeBinding(ref.b, valExpr, ctx, out);
       return;
     }
-    if (ref.kind === 'prop') { out.push(CS(4, ref.obj, ref.propId, valExpr)); return; }
-    out.push(CS(6, ref.obj, ref.key, valExpr));
+    const line = ref.kind === 'prop' ? CS(4, ref.obj, ref.propId, valExpr) : CS(6, ref.obj, ref.key, valExpr);
+    if (this.inTry(ctx)) out.push(`if (${J(49)} == 0.0f) { ${line} }`);
+    else out.push(line);
   }
   assignPattern(target, srcExpr, ctx, out, declKind) {
     // bind/assign an ArrayPattern/ObjectPattern target from a value expression
@@ -1642,8 +2103,19 @@ class Gen {
           pat.elements.forEach((el, idx) => {
             if (!el) return;
             if (el.type === 'RestElement') {
-              // build rest array from valExpr using loops? game has no rest patterns
-              dieNode('line ' + el.loc.start.line + ': rest destructuring is not supported');
+              const srcT = self.allocTemp(ctx);
+              out.push(`${self.scratch(srcT)} = ${valExpr};`);
+              const restT = self.allocTemp(ctx);
+              out.push(`${self.scratch(restT)} = ${J(8)};`);
+              const idxT = self.allocTemp(ctx), lenT = self.allocTemp(ctx);
+              out.push(`${self.scratch(idxT)} = ${idx}.0f;`);
+              out.push(`${self.scratch(lenT)} = ${J(35, self.scratch(srcT))};`);
+              out.push(`while (${self.scratch(idxT)} < ${self.scratch(lenT)}) {`);
+              out.push(CS(9, self.scratch(restT), J(36, self.scratch(srcT), self.scratch(idxT))));
+              out.push(`${self.scratch(idxT)} = ${self.scratch(idxT)} + 1.0f;`);
+              out.push('}');
+              go(el.argument, self.scratch(restT));
+              return;
             }
             const v = self.storeTemp(J(5, valExpr, String(idx)), ctx, out);
             go(el, v);
@@ -1651,8 +2123,25 @@ class Gen {
           break;
         }
         case 'ObjectPattern': {
+          const exclusions = [];
           for (const p of pat.properties) {
-            if (p.type === 'RestElement') dieNode('line ' + p.loc.start.line + ': object rest destructuring is not supported');
+            if (p.type === 'RestElement') continue;
+            if (p.computed) {
+              const kOut = [];
+              const k = self.expr(p.key, ctx, kOut);
+              for (const s of kOut) out.push(s);
+              exclusions.push(k);
+            } else {
+              const key = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
+              exclusions.push(STR_REF(key));
+            }
+          }
+          for (const p of pat.properties) {
+            if (p.type === 'RestElement') {
+              const restObj = self.objectCopy(valExpr, exclusions, ctx, out);
+              go(p.argument, restObj);
+              continue;
+            }
             let keyExpr;
             if (p.computed) {
               const kOut = [];
@@ -1813,7 +2302,7 @@ class Gen {
           const runSlot = this.allocTemp(ctx), flowSlot = this.allocTemp(ctx);
           const c = this.cond(node.test, ctx);
           code += `${this.scratch(runSlot)} = 1.0f;\n`;
-          code += `while (${this.scratch(runSlot)} != 0.0f) {\n`;
+          code += `while (${this.scratch(runSlot)} != 0.0f${this.needStmtGuards(ctx) ? ` && (${J(49)} == 0.0f)` : ''}) {\n`;
           for (const s of c.pre) code += s + '\n';
           code += `if (${this.falsy(c.expr)}) { ${this.scratch(runSlot)} = 0.0f; } else {\n`;
           code += `${this.scratch(flowSlot)} = 0.0f;\n`;
@@ -1830,7 +2319,7 @@ class Gen {
           const loopMark = ctx.fn.nextSlot;
           const runSlot = this.allocTemp(ctx), flowSlot = this.allocTemp(ctx);
           code += `${this.scratch(runSlot)} = 1.0f;\n`;
-          code += `while (${this.scratch(runSlot)} != 0.0f) {\n`;
+          code += `while (${this.scratch(runSlot)} != 0.0f${this.needStmtGuards(ctx) ? ` && (${J(49)} == 0.0f)` : ''}) {\n`;
           code += `${this.scratch(flowSlot)} = 0.0f;\n`;
           const loopCtx = { flowSlot, runSlot };
           ctx.loops.push(loopCtx);
@@ -1859,7 +2348,7 @@ class Gen {
           }
           const runSlot = this.allocTemp(ctx), flowSlot = this.allocTemp(ctx);
           code += `${this.scratch(runSlot)} = 1.0f;\n`;
-          code += `while (${this.scratch(runSlot)} != 0.0f) {\n`;
+          code += `while (${this.scratch(runSlot)} != 0.0f${this.needStmtGuards(ctx) ? ` && (${J(49)} == 0.0f)` : ''}) {\n`;
           if (node.test) {
             const c = this.cond(node.test, ctx);
             for (const st of c.pre) code += st + '\n';
@@ -1898,7 +2387,7 @@ class Gen {
           code += `${this.scratch(iterSlot)} = ${rExpr};\n`;
           code += `${this.scratch(lenSlot)} = ${J(35, this.scratch(iterSlot))};\n`;
           code += `${this.scratch(idxSlot)} = 0.0f;\n`;
-          code += `while (${this.scratch(idxSlot)} < ${this.scratch(lenSlot)}) {\n`;
+          code += `while (${this.scratch(idxSlot)} < ${this.scratch(lenSlot)}${this.needStmtGuards(ctx) ? ` && (${J(49)} == 0.0f)` : ''}) {\n`;
           ctx.scope = loopScope;
           const elemSlot = this.allocTemp(ctx);
           code += `${this.scratch(elemSlot)} = ${J(36, this.scratch(iterSlot), this.scratch(idxSlot))};\n`;
@@ -1928,14 +2417,37 @@ class Gen {
           const out = [];
           const e = node.argument ? this.expr(node.argument, ctx, out) : UNDEF();
           for (const s of out) code += s + '\n';
-          code += `__sp = base;\nreturn ${e};\n`;
+          const fin = ctx.finallyStack && ctx.finallyStack.length ? ctx.finallyStack : null;
+          if (fin && !ctx.fn.isTop) {
+            // store return value before running finalizers
+            const rvT = this.allocTemp(ctx);
+            code += `${this.scratch(rvT)} = ${e};\n`;
+            const saved = ctx.finallyStack;
+            for (let fi = saved.length - 1; fi >= 0; fi--) {
+              ctx.finallyStack = saved.slice(0, fi);
+              code += this.emitLoopBody(saved[fi], ctx);
+            }
+            ctx.finallyStack = saved;
+            code += `if (${J(49)} == 0.0f) { __sp = base; return ${this.scratch(rvT)}; }\n`;
+          } else if (this.needStmtGuards(ctx) && !ctx.fn.isTop) {
+            code += `if (${J(49)} == 0.0f) { __sp = base; return ${e}; }\n`;
+          } else {
+            code += `__sp = base;\nreturn ${e};\n`;
+          }
           break;
         }
         case 'ThrowStatement': {
           const out = [];
           const e = node.argument ? this.expr(node.argument, ctx, out) : UNDEF();
           for (const s of out) code += s + '\n';
-          code += CS(48, '1', String(STR_ID('throw'))) + '\n';
+          if (ctx.tryDepth > 0 || !ctx.fn.isTop) {
+            code += CS(48, '2', e) + '\n';
+          } else {
+            // Legacy top-level throw encoding (the value is not consumed by a
+            // lowered handler; statement guards stop the remaining script).
+            STR_ID('throw');
+            code += CS(48, '1', String(STR_ID('throw'))) + '\n';
+          }
           break;
         }
         case 'BreakStatement': {
@@ -1949,9 +2461,42 @@ class Gen {
           break;
         }
         case 'TryStatement': {
+          if (!tryLowerSet.has(node)) {
+            code += this.emitLoopBody(node.block, ctx);
+            if (node.finalizer) code += this.emitLoopBody(node.finalizer, ctx);
+            break;
+          }
+          if (!ctx.finallyStack) ctx.finallyStack = [];
+          const pushedFin = !!node.finalizer;
+          if (pushedFin) ctx.finallyStack.push(node.finalizer);
+          ctx.tryDepth = (ctx.tryDepth || 0) + 1;
           code += this.emitLoopBody(node.block, ctx);
-          // catch/finally: try body statements execute normally; catch bodies only run on explicit runtime throw
-          if (node.finalizer) code += this.emitLoopBody(node.finalizer, ctx);
+          ctx.tryDepth -= 1;
+          if (node.handler) {
+            code += `if (${J(49)} != 0.0f) {\n`;
+            const oldScope = ctx.scope;
+            ctx.scope = nodeScope.get(node.handler) || oldScope;
+            const valT = this.allocTemp(ctx);
+            code += `${this.scratch(valT)} = ${J(49, '1')};\n`;
+            code += CS(48, '0') + '\n';
+            const pOut = [];
+            if (node.handler.param) {
+              this.bindPatternDecl(node.handler.param, this.scratch(valT), ctx, pOut);
+            }
+            for (const s of pOut) code += s + '\n';
+            code += this.emitLoopBody(node.handler.body, ctx);
+            ctx.scope = oldScope;
+            code += '}\n';
+          }
+          if (pushedFin) ctx.finallyStack.pop();
+          if (node.finalizer) {
+            const hasT = this.allocTemp(ctx), valT = this.allocTemp(ctx);
+            code += `${this.scratch(hasT)} = ${J(49)};\n`;
+            code += `${this.scratch(valT)} = ${J(49, '1')};\n`;
+            code += CS(48, '0') + '\n';
+            code += this.emitLoopBody(node.finalizer, ctx);
+            code += `if ((${this.scratch(hasT)} != 0.0f) && (${J(49)} == 0.0f)) {\n${CS(48, '2', this.scratch(valT))}\n}\n`;
+          }
           break;
         }
         case 'SwitchStatement': {
@@ -1994,6 +2539,9 @@ class Gen {
         code = `if (${this.scratch(lc.flowSlot)} == 0.0f) {\n${code}}\n`;
       }
     }
+    if (code && this.needStmtGuards(ctx)) {
+      code = `if (${J(49)} == 0.0f) {\n${code}}\n`;
+    }
     return code;
   }
 }
@@ -2002,7 +2550,7 @@ const gen = new Gen();
 
 // Build function bodies (codegen can register new strings; ro finalized later).
 function emitFunction(fi) {
-  const ctx = { fn: fi, scope: fi.bodyScope || fi.funcScope, loops: [] };
+  const ctx = { fn: fi, scope: fi.bodyScope || fi.funcScope, loops: [], tryDepth: 0 };
   fi.nextSlot = fi.nBaseSlots;
   fi.maxSlot = fi.nBaseSlots;
   let code = '';
@@ -2092,7 +2640,7 @@ function domStmt(op, ...args) { return CS(op, ...args) + '\n'; }
 
 let initBody = '';
 // top-level JS statements codegen: ctx.fn = topFrame, scope topScope
-const ictx = { fn: topFrame, scope: topScope, loops: [] };
+const ictx = { fn: topFrame, scope: topScope, loops: [], tryDepth: 0, finallyStack: [] };
 topFrame.nextSlot = 0; topFrame.maxSlot = 0;
 // hoisted top-level function declarations
 for (const ch of fis) {

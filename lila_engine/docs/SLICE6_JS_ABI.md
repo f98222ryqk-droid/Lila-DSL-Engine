@@ -81,8 +81,8 @@ op 50; ID 0 is reserved/empty; IDs start at 1 in first-use order.
 | 45 | PUMP_CB | () | callback value for current pump item |
 | 46 | PUMP_THIS | () | this value for current pump item |
 | 47 | PUMP_ARGC | () | numeric argc for current pump item |
-| 48 | RAISE_ERROR | (code, msg_id) | record a loud runtime error and return undefined |
-| 49 | ERROR_GET | () | return f32 error code (0 = none), for gate diagnostics |
+| 48 | RAISE_ERROR | (code, value) | code 0 clears exception state; code 1 records a loud legacy runtime error (value = static message id); code 2 throws a JS value into the exception slot (`H_ERRMSG`) if no exception is already pending |
+| 49 | ERROR_GET | (which) | returns pending exception code (0 = none) or, with `which = 1`, returns the pending thrown JS value (0 bits if none) |
 | 50 | RO_STRING | (id, word_off, byte_len) | define static string id from packed bytes in `__dom_ro` (4 bytes/cell little-endian) |
 | 51 | SHADER_REG | (str_id, word_off, word_len) | register precompiled GLSL node words in `__dom_ro` keyed by static source string id |
 | 52 | DOM_ADD | (id_id, tag_id, cls_id, parent_id) | define static element (empty id/parent id = none) |
@@ -97,6 +97,28 @@ op 50; ID 0 is reserved/empty; IDs start at 1 in first-use order.
 Values returned by operations that have no meaningful value are `undefined`.
 `dom_js` never panics; bad handles/unsupported constructs set a loud error via
 op 48 and return undefined.
+
+Exception state uses the existing header cells `H_ERR` (code) and `H_ERRMSG`
+(thrown value bits), so no new heap header slot is allocated. `op 48(2, v)`
+stores `v` in `H_ERRMSG` and sets `H_ERR = 2` only when `H_ERR == 0`; the
+frontend lowers `try`/`catch`/`finally` mechanically with statement/call/store
+guards on `ERROR_GET(0)`, binds `catch` from `ERROR_GET(1)` before clearing
+via `op 48(0, 0)`, and runs `finally` on normal, throw, and return paths.
+
+Math additions are resolved lazily from `getProp` on the `Math` object when a
+property is not in the script's heap layout, keeping existing script heap
+hashes unchanged: `Math.imul`, `Math.clz32`, `Math.fround`, `Math.trunc`
+(alongside `Math.hypot`, `Math.sign`, `Math.min/max`, `Math.sqrt`, etc.).
+Number/string conversions cover hex/exponent `Number()`, `parseInt` radix
+2..36 (radix 16 accepts optional `0x`), `parseFloat`, `String()`, and
+`toString(radix)` for radix 2..36 (integer and fractional digits).
+
+Array `sort` with a closure comparator validates that every comparator result
+is a finite number (otherwise it raises a loud error) and uses a stable
+insertion sort with a strict total-order contract: comparator ties preserve
+input order, so there are no engine-dependent tie breaks. The same total-order
+contract applies to deterministic `map`, `filter`, `forEach`, `reduce`,
+`find`/`findIndex`, `some`, and `every` lowering.
 
 ## Builtins (CALL_BUILTIN / CONSTRUCT / GLOBAL_GET)
 

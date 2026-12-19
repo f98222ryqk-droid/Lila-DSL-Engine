@@ -2,6 +2,40 @@
 
 All notable changes to LILA Engine are recorded here.
 
+## [Unreleased] - 2026-12-19 (Slice 4)
+
+### Added
+
+- General JS/TS lowering for real-world code: optional chaining `?.`,
+  nullish coalescing `??`, array/object nested destructuring with defaults
+  and rest, call/new spread and array spread, `sort(comparator)` total-order
+  enforcement, and `try`/`catch`/`finally` + `throw` via op48/op49 exception
+  cells with targeted reachability guards. `Number()` hex/exponent,
+  `parseFloat` exponents, `parseInt` radix validation, `Number.toString(radix)`,
+  and lazy `Math.imul`/`clz32`/`fround`/`trunc`. Unsupported constructs raise
+  named `E_TS_*` errors in `ts_general.rs`.
+- New gate `scripts/test_ts_realworld.sh` with 60 realistic programs under
+  `demo/ts_realworld/`, four-tier equality (Zig VM, WASM, C AOT, LLVM AOT),
+  differential fuzz 500, Turbo Rush pinned hashes, anti-vacuous wrong-lowering
+  sabotage, named-error checks, and median-of-5 timing with spread.
+- `docs/SLICE6_JS_ABI.md` documents op48/op49, lazy Math builtins,
+  conversions, and sort total-order/stability. Rebuilt tracked
+  `runtime/runner` and `runtime/wasm.wasm` = `web/lila.wasm`.
+
+### Changed
+
+- `scripts/test_ts_completeness.sh` default/minimum `FUZZ_N` is 500 (was 250)
+  and supports `TS_COMPLETENESS_ONLY_FUZZ=1` early exit. Turbo Rush `.lila`,
+  `.libyte`, and state hashes stay byte-identical (targeted guards and
+  legacy f32-exact literal band).
+- `scripts/test_ssa_ctx_opt.sh` anti-vacuous DFE-off WebGL probe builds via
+  the legacy path without `LILAC_FORCE_GENERAL_TS=1`; strict forced-general
+  now rejects its object literal with `E_TS_OBJECT_LITERAL`. Assertion
+  (1280 B before vs 715 B after) is unchanged. `front/mod.rs` keeps legacy
+  `E_GLSL_*` diagnostics instead of replacing them with `E_TS_*`.
+
+---
+
 ## [Unreleased] - 2026-12-17
 
 ### Fixed

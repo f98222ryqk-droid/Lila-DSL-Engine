@@ -211,7 +211,7 @@ for spec in "nofold:LILA_NO_SSA_FOLD=1:1261" "nofma:LILA_NO_SSA_FMA=1:1201" "nod
         || bad "anti-vacuous bench $nm disabled: got $got expected $want"
 done
 cp demo/ssa_ctx/webgl_only_probe.ts "$OUT/probe_dfe_off.ts"
-env LILAC_FORCE_GENERAL_TS=1 LILA_NO_SSA_DFE=1 "$LILAC" build "$OUT/probe_dfe_off.ts" -o "$OUT/probe_dfe_off.libyte" > "$OUT/probe_dfe_off.log" 2>&1
+env LILA_NO_SSA_DFE=1 "$LILAC" build "$OUT/probe_dfe_off.ts" -o "$OUT/probe_dfe_off.libyte" > "$OUT/probe_dfe_off.log" 2>&1
 b_dfe=$(wc -c < "$OUT/probe_dfe_off.libyte")
 if [ "$b_dfe" = 1280 ]; then ok "anti-vacuous DFE disabled in a copy: WebGL probe bytes go back 715 -> 1280"
 else bad "anti-vacuous DFE disabled copy bytes=$b_dfe expected 1280"; fi

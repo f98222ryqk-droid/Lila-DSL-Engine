@@ -407,6 +407,19 @@ fn numOf(v: u32) f32 {
         while (i < s.len and (s[i] == ' ' or s[i] == '\t' or s[i] == '\n')) : (i += 1) {}
         var neg = false;
         if (i < s.len and (s[i] == '-' or s[i] == '+')) { neg = s[i] == '-'; i += 1; }
+        if (i + 1 < s.len and s[i] == '0' and (s[i + 1] == 'x' or s[i + 1] == 'X')) {
+            i += 2;
+            var hacc: f64 = 0; var hsaw = false;
+            while (i < s.len) : (i += 1) {
+                const ch = s[i];
+                var d: i64 = -1;
+                if (ch >= '0' and ch <= '9') d = ch - '0' else if (ch >= 'a' and ch <= 'f') d = ch - 'a' + 10 else if (ch >= 'A' and ch <= 'F') d = ch - 'A' + 10;
+                if (d < 0) break;
+                hacc = hacc * 16 + @as(f64, @floatFromInt(d)); hsaw = true;
+            }
+            if (!hsaw) return std.math.nan(f32);
+            return @floatCast(@as(f64, if (neg) -hacc else hacc));
+        }
         var acc: f64 = 0;
         var saw = false;
         var frac: f64 = 0;
@@ -421,7 +434,14 @@ fn numOf(v: u32) f32 {
             } else if (ch == '.' and !infrac) { infrac = true; } else break;
         }
         if (!saw) return std.math.nan(f32);
-        const r = acc + frac / scale;
+        var r = acc + frac / scale;
+        if (i < s.len and (s[i] == 'e' or s[i] == 'E')) {
+            i += 1; var eneg = false;
+            if (i < s.len and (s[i] == '-' or s[i] == '+')) { eneg = s[i] == '-'; i += 1; }
+            var exp: u32 = 0; var esaw = false;
+            while (i < s.len and s[i] >= '0' and s[i] <= '9') : (i += 1) { exp = exp * 10 + (s[i] - '0'); esaw = true; if (exp > 300) exp = 300; }
+            if (esaw) { var k: u32 = 0; while (k < exp) : (k += 1) { if (eneg) r /= 10.0 else r *= 10.0; } }
+        }
         return @floatCast(@as(f64, if (neg) -r else r));
     }
     if (v == V_NAN) return std.math.nan(f32);
@@ -601,6 +621,14 @@ fn getProp(h: u32, key_h: u32) u32 {
     if (k == K_OBJ) {
         if (getPropHead(rd(idx + 2), key_h)) |v| return v;
         if (h == rd(H_GLOBALS)) return globalExtra(key_h);
+        if (h == rd(H_IF_MATH)) {
+            // Slice 4: new standard Math builtins resolve lazily so existing
+            // programs keep their exact startup heap layout and state hashes.
+            if (keyIs(key_h, "imul")) return mkB(@intFromEnum(B.math_imul));
+            if (keyIs(key_h, "clz32")) return mkB(@intFromEnum(B.math_clz32));
+            if (keyIs(key_h, "fround")) return mkB(@intFromEnum(B.math_fround));
+            if (keyIs(key_h, "trunc")) return mkB(@intFromEnum(B.math_trunc));
+        }
         return V_UNDEF;
     }
     if (k == K_STR) {
@@ -733,6 +761,7 @@ const B = enum(u32) {
     au_exp_ramp, au_set_target, au_get_channel,
     obj_keys, obj_values, obj_assign, obj_entries, object_toString, array_from,
     re_test, re_exec, number_isFinite, number_isNaN, number_toFixed, number_toString, string_fromCharCode,
+    math_imul, math_clz32, math_fround, math_trunc,
 };
 
 fn builtinForString(k: u32) u32 {
@@ -1263,7 +1292,53 @@ fn parseF32Str(s: []const u8) f32 {
         while (i < str.len and str[i] >= '0' and str[i] <= '9') : (i += 1) { acc += @as(f64, @floatFromInt(str[i] - '0')) * sc; sc *= 0.1; saw = true; }
     }
     if (!saw) return std.math.nan(f32);
+    if (i < str.len and (str[i] == 'e' or str[i] == 'E')) {
+        i += 1; var eneg = false;
+        if (i < str.len and (str[i] == '-' or str[i] == '+')) { eneg = str[i] == '-'; i += 1; }
+        var exp: u32 = 0; var esaw = false;
+        while (i < str.len and str[i] >= '0' and str[i] <= '9') : (i += 1) { exp = exp * 10 + (str[i] - '0'); esaw = true; if (exp > 300) exp = 300; }
+        if (esaw) { var k: u32 = 0; while (k < exp) : (k += 1) { if (eneg) acc /= 10.0 else acc *= 10.0; } }
+    }
     return @floatCast(if (neg) -acc else acc);
+}
+fn numToRadixStr(v: u32, base: u32) u32 {
+    if (kindOf(v) == K_STR) return v;
+    var f = numOf(v);
+    if (f != f) return newStrBytes("NaN");
+    if (f == 0) return newStrBytes("0");
+    const tab = "0123456789abcdefghijklmnopqrstuvwxyz";
+    var buf: [96]u8 = undefined;
+    var n: usize = 0;
+    var neg = false;
+    if (f < 0) { neg = true; f = -f; }
+    if (f >= 9.0e18) return newStrFromVal(v);
+    const wholef = @floor(f);
+    const frac = f - wholef;
+    var whole: u64 = @intFromFloat(wholef);
+    const b64: u64 = base;
+    var digits: [72]u8 = undefined;
+    var dn: usize = 0;
+    if (whole == 0) { digits[dn] = '0'; dn += 1; }
+    while (whole > 0) : (whole /= b64) {
+        const d: usize = @intCast(whole % b64);
+        digits[dn] = tab[d]; dn += 1;
+    }
+    if (neg) { buf[n] = '-'; n += 1; }
+    var k: usize = dn;
+    while (k > 0) : (k -= 1) { if (n < buf.len) { buf[n] = digits[k - 1]; n += 1; } }
+    if (frac > 0) {
+        if (n < buf.len) { buf[n] = '.'; n += 1; }
+        var fr = frac;
+        var count: usize = 0;
+        while (fr > 0 and count < 8 and n < buf.len) : (count += 1) {
+            fr *= @as(f32, @floatFromInt(base));
+            const d: usize = @intFromFloat(@floor(fr));
+            if (d >= base) break;
+            buf[n] = tab[d]; n += 1;
+            fr -= @floor(fr);
+        }
+    }
+    return newStrBytes(buf[0..n]);
 }
 fn parseIntStr(v: u32, radix_in: i32) f32 {
     var buf: [128]u8 = undefined;
@@ -1272,8 +1347,10 @@ fn parseIntStr(v: u32, radix_in: i32) f32 {
     while (i < s.len and (s[i] == ' ' or s[i] == '\t' or s[i] == '\n')) : (i += 1) {}
     var neg = false;
     if (i < s.len and (s[i] == '-' or s[i] == '+')) { neg = s[i] == '-'; i += 1; }
-    var radix: u32 = if (radix_in == 0) 10 else @intCast(@max(2, @min(36, radix_in)));
+    if (radix_in != 0 and (radix_in < 2 or radix_in > 36)) return std.math.nan(f32);
+    var radix: u32 = if (radix_in == 0) 10 else @intCast(radix_in);
     if (radix_in == 0 and i + 1 < s.len and s[i] == '0' and (s[i + 1] == 'x' or s[i + 1] == 'X')) { radix = 16; i += 2; }
+    else if (radix == 16 and i + 1 < s.len and s[i] == '0' and (s[i + 1] == 'x' or s[i + 1] == 'X')) { i += 2; }
     var acc: i64 = 0; var saw = false;
     while (i < s.len) : (i += 1) {
         const ch = s[i];
@@ -1327,6 +1404,18 @@ fn biMath(id: B, argc: u32) u32 {
             var i: u32 = 0;
             while (i < argc) : (i += 1) { const v = numOf(argAt(argc, i)); s += v * v; }
             return fb(@sqrt(s));
+        },
+        .math_trunc => return fb(@trunc(numOf(argAt(argc, 0)))),
+        .math_fround => return fb(numOf(argAt(argc, 0))),
+        .math_imul => {
+            const ua = toU32(argAt(argc, 0));
+            const ub = toU32(argAt(argc, 1));
+            const p: i32 = @bitCast(ua *% ub);
+            return mkInt64(p);
+        },
+        .math_clz32 => {
+            const u = toU32(argAt(argc, 0));
+            return mkInt64(@as(i64, @intCast(@clz(u))));
         },
         else => return V_UNDEF,
     }
@@ -3014,7 +3103,7 @@ fn callBuiltin(id: B, thisv: u32, argc: u32) u32 {
         .noop, .console_noop => return V_UNDEF,
         .math_abs, .math_floor, .math_ceil, .math_round, .math_min, .math_max, .math_sin, .math_cos,
         .math_tan, .math_sqrt, .math_hypot, .math_exp, .math_log, .math_pow, .math_atan2,
-        .math_sign, .math_random => return biMath(id, argc),
+        .math_sign, .math_random, .math_imul, .math_clz32, .math_fround, .math_trunc => return biMath(id, argc),
         .parseInt => return fb(parseIntStr(a0, if (argc >= 2) toI32(a1) else 0)),
         .parseFloat => {
             var b: [64]u8 = undefined;
@@ -3143,7 +3232,13 @@ fn callBuiltin(id: B, thisv: u32, argc: u32) u32 {
             @memcpy(out[on .. on + fs2.len], fs2); on += fs2.len;
             return newStrBytes(out[0..on]);
         },
-        .number_toString => return newStrFromVal(thisv),
+        .number_toString => {
+            if (argc >= 1 and kindOf(thisv) != K_STR) {
+                const rad = toI32(a0);
+                if (rad >= 2 and rad <= 36) return numToRadixStr(thisv, @intCast(rad));
+            }
+            return newStrFromVal(thisv);
+        },
         .string_fromCharCode => {
             var b: [1]u8 = .{@intCast(toU32(a0) & 0xFF)};
             return newStrBytes(b[0..1]);
@@ -5039,8 +5134,20 @@ pub fn exec(sel: u8, sid: u32, extra: u8, args: []const i32) i32 {
         45 => rd(H_CUR_CB),
         46 => rd(H_CUR_THIS),
         47 => rd(H_CUR_ARGC),
-        48 => blk: { setErr(if (fi(args[1]) == 0) 1 else @as(u32, @intCast(fi(args[1]))), @as(u32, @intCast(@max(0, fi(args[2]))))); break :blk V_UNDEF; },
-        49 => fb(@floatFromInt(rd(H_ERR))),
+        48 => blk: {
+            const code = fi(args[1]);
+            if (code == 0) {
+                // Clear a caught JS exception (Slice 4 exception lowering).
+                if (rd(H_ERR) != 0) { wr(H_ERR, 0); wr(H_ERRMSG, 0); }
+            } else if (code == 2) {
+                // JS throw value: store the opaque value in H_ERRMSG.
+                if (rd(H_ERR) == 0) { wr(H_ERR, 2); wr(H_ERRMSG, a1); }
+            } else {
+                setErr(@as(u32, @intCast(code)), @as(u32, @intCast(@max(0, fi(args[2])))));
+            }
+            break :blk V_UNDEF;
+        },
+        49 => if (fi(args[1]) == 1) rd(H_ERRMSG) else fb(@floatFromInt(rd(H_ERR))),
         50 => opRoString(fi(args[1]), fi(args[2]), fi(args[3])),
         51 => opShaderReg(fi(args[1]), fi(args[2]), fi(args[3])),
         52 => domAdd(@intCast(@max(0, fi(args[1]))), @intCast(@max(0, fi(args[2]))), @intCast(@max(0, fi(args[3]))), @intCast(@max(0, fi(args[4])))),
@@ -5160,6 +5267,7 @@ fn spreadVal(v: u32) u32 {
     else if (kindOf(v) == K_TYPED) { var i: u32 = 0; while (i < field(v, 2)) : (i += 1) _ = arrPush(res, typedGet(v, i)); }
     else if (kindOf(v) == K_STR) { var i: u32 = 0; while (i < strLen(v)) : (i += 1) { const b = [1]u8{strByte(v, i)}; _ = arrPush(res, newStrBytes(b[0..1])); } }
     else if (kindOf(v) == K_SET) { var i: u32 = 0; while (i < field(v, 1)) : (i += 1) _ = arrPush(res, rd(field(v, 3) + i)); }
+    else if (kindOf(v) == K_MAP) { var i: u32 = 0; while (i < field(v, 1)) : (i += 1) { const pair = newArray(); _ = arrPush(pair, rd(field(v, 3) + i * 2)); _ = arrPush(pair, rd(field(v, 3) + i * 2 + 1)); _ = arrPush(res, pair); } }
     return res;
 }
 fn iterLen(v: u32) u32 {

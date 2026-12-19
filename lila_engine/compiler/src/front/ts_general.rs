@@ -137,6 +137,7 @@ impl Parser {
         if self.eat_punct(s) { Ok(()) } else { Err(self.err(&format!("expected '{}' but found {:?}", s, self.cur()))) }
     }
     fn err(&self, msg: &str) -> String { format!("front/general-ts line {}: {}", self.line(), msg) }
+    fn terr(&self, code: &str, msg: &str) -> String { format!("front/general-ts line {}: E_TS_{}: {}", self.line(), code, msg) }
     fn semi(&mut self) { self.eat_punct(";"); }
 
     fn parse_program(&mut self) -> Result<TsProgram, String> {
@@ -272,11 +273,11 @@ impl Parser {
         while !self.is_punct(")") {
             if matches!(self.cur(), Tok::Eof) { return Err(self.err("unterminated parameter list")); }
             self.skip_modifiers();
-            if self.is_punct(".") { return Err(self.err("unsupported TypeScript construct: rest parameters")); }
-            if self.is_punct("{") || self.is_punct("[") { return Err(self.err("unsupported TypeScript construct: destructuring parameters")); }
+            if self.is_punct(".") { return Err(self.terr("REST_PARAM", "unsupported TypeScript construct: rest parameters")); }
+            if self.is_punct("{") || self.is_punct("[") { return Err(self.terr("DESTRUCTURING_PARAM", "unsupported TypeScript construct: destructuring parameters")); }
             let name = self.expect_ident("parameter name")?;
             let ty = if self.eat_punct(":") { self.parse_type_annotation()? } else { None };
-            if self.is_punct("=") { return Err(self.err("unsupported TypeScript construct: default parameter values")); }
+            if self.is_punct("=") { return Err(self.terr("DEFAULT_PARAM", "unsupported TypeScript construct: default parameter values")); }
             out.push(Param { name, ty });
             if !self.eat_punct(",") { break; }
         }
@@ -288,7 +289,7 @@ impl Parser {
         self.eat_ident("class");
         let name = self.expect_ident("class name")?;
         let base = if self.eat_ident("extends") { Some(self.expect_ident("base class name")?) } else { None };
-        if self.is_ident("implements") { return Err(self.err("unsupported TypeScript construct: implements")); }
+        if self.is_ident("implements") { return Err(self.terr("IMPLEMENTS", "unsupported TypeScript construct: implements")); }
         self.expect_punct("{")?;
         let mut fields = Vec::new();
         let mut ctor = None;
@@ -297,7 +298,7 @@ impl Parser {
             if matches!(self.cur(), Tok::Eof) { return Err(self.err("unterminated class body")); }
             if self.eat_punct(";") { continue; }
             self.skip_modifiers();
-            if self.is_ident("static") { return Err(self.err("unsupported TypeScript construct: static class members")); }
+            if self.is_ident("static") { return Err(self.terr("STATIC_MEMBER", "unsupported TypeScript construct: static class members")); }
             if self.is_ident("constructor") && p_is_lparen(self.toks.get(self.pos + 1)) {
                 self.bump();
                 let params = self.parse_params()?;
@@ -308,7 +309,7 @@ impl Parser {
             }
             if (self.is_ident("get") || self.is_ident("set") || self.is_ident("async"))
                 && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_))) {
-                return Err(self.err("unsupported TypeScript construct: getters/setters/async methods"));
+                return Err(self.terr("ACCESSOR", "unsupported TypeScript construct: getters/setters/async methods"));
             }
             let mname = self.expect_ident("member name")?;
             if self.is_punct("(") {
@@ -340,7 +341,7 @@ impl Parser {
         let mut out = Vec::new();
         loop {
             if self.is_punct("{") || self.is_punct("[") {
-                return Err(self.err("unsupported TypeScript construct: destructuring declarations"));
+                return Err(self.terr("DESTRUCTURING_DECL", "unsupported TypeScript construct: destructuring declarations"));
             }
             let name = self.expect_ident("variable name")?;
             let ty = if self.eat_punct(":") { self.parse_type_annotation()? } else { None };
@@ -452,9 +453,9 @@ impl Parser {
             let id = self.next_func_id; self.next_func_id += 1;
             return Ok(Stmt::FuncDecl { id, name, params, body });
         }
-        if self.is_ident("class") { return Err(self.err("unsupported TypeScript construct: nested class declaration")); }
+        if self.is_ident("class") { return Err(self.terr("NESTED_CLASS", "unsupported TypeScript construct: nested class declaration")); }
         for kw in ["throw", "try", "catch", "finally", "with", "debugger"] {
-            if self.is_ident(kw) { return Err(self.err(&format!("unsupported TypeScript construct: '{}'", kw))); }
+            if self.is_ident(kw) { return Err(self.terr(if kw == "throw" { "THROW" } else if kw == "try" || kw == "catch" || kw == "finally" { "TRY" } else { "SYNTAX" }, &format!("unsupported TypeScript construct: '{}'", kw))); }
         }
         if matches!(self.cur(), Tok::Ident(_)) && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Punct(":"))) {
             let label = self.expect_ident("label")?;
@@ -618,7 +619,7 @@ impl Parser {
     fn parse_bin(&mut self, min_prec: u8) -> Result<Expr, String> {
         let mut lhs = self.parse_unary()?;
         loop {
-            if self.is_ident("instanceof") { return Err(self.err("unsupported TypeScript construct: instanceof")); }
+            if self.is_ident("instanceof") { return Err(self.terr("INSTANCEOF", "unsupported TypeScript construct: instanceof")); }
             let Some((op, prec)) = Self::bin_prec(self.cur()) else { break; };
             if prec < min_prec { break; }
             self.bump();
@@ -633,9 +634,9 @@ impl Parser {
         if self.eat_punct("+") { return Ok(Expr::Un(UnOp::Pos, Box::new(self.parse_unary()?))); }
         if self.eat_punct("++") { return Ok(Expr::Update(IncDec::Inc, true, Box::new(self.parse_unary()?))); }
         if self.eat_punct("--") { return Ok(Expr::Update(IncDec::Dec, true, Box::new(self.parse_unary()?))); }
-        if self.eat_punct("~") { return Err(self.err("unsupported TypeScript construct: bitwise not '~'")); }
+        if self.eat_punct("~") { return Err(self.terr("UNARY_OP", "unsupported TypeScript construct: bitwise not '~'")); }
         if self.is_ident("typeof") || self.is_ident("void") || self.is_ident("delete") || self.is_ident("await") {
-            return Err(self.err("unsupported TypeScript construct: unary keyword"));
+            return Err(self.terr("UNARY_OP", "unsupported TypeScript construct: unary keyword"));
         }
         self.parse_postfix()
     }
@@ -691,7 +692,7 @@ impl Parser {
                     "false" => Ok(Expr::Bool(false)),
                     "this" => Ok(Expr::This),
                     "super" => Ok(Expr::Super),
-                    "null" | "undefined" => Err(format!("front/general-ts line {}: unsupported TypeScript construct: {} value", line, name)),
+                    "null" | "undefined" => Err(format!("front/general-ts line {}: E_TS_VALUE: unsupported TypeScript construct: {} value", line, name)),
                     "new" => self.parse_new(),
                     "function" => {
                         let fname = if matches!(self.cur(), Tok::Ident(_)) { Some(self.expect_ident("function name")?) } else { None };
@@ -719,8 +720,8 @@ impl Parser {
                 self.expect_punct("]")?;
                 Ok(Expr::ArrayLit(elems))
             }
-            Tok::Punct("{") => Err(format!("front/general-ts line {}: unsupported TypeScript construct: object literal", line)),
-            other => Err(format!("front/general-ts line {}: unexpected token {:?} in expression", line, other)),
+            Tok::Punct("{") => Err(format!("front/general-ts line {}: E_TS_OBJECT_LITERAL: unsupported TypeScript construct: object literal", line)),
+            other => Err(format!("front/general-ts line {}: E_TS_SYNTAX: unexpected token {:?} in expression", line, other)),
         }
     }
     fn parse_new(&mut self) -> Result<Expr, String> {
@@ -1892,8 +1893,8 @@ impl<'a> FunctionCompiler<'a> {
         match e {
             Expr::Num(v) => Ok(Val::num(flit(*v))),
             Expr::Bool(b) => Ok(Val::boolean(if *b { "true".to_string() } else { "false".to_string() })),
-            Expr::Str(_) => Err("front/general-ts: unsupported TypeScript construct: string values (LILA has no strings)".to_string()),
-            Expr::Template(_) => Err("front/general-ts: unsupported TypeScript construct: template literals".to_string()),
+            Expr::Str(_) => Err("front/general-ts: E_TS_STRING_VALUE: unsupported TypeScript construct: string values (LILA has no strings)".to_string()),
+            Expr::Template(_) => Err("front/general-ts: E_TS_TEMPLATE_LITERAL: unsupported TypeScript construct: template literals".to_string()),
             Expr::This => {
                 let vr = self.resolve_var("this")?;
                 Ok(Val { code: vr.lval, ty: vr.ty, bool_expr: false })
@@ -2038,7 +2039,7 @@ impl<'a> FunctionCompiler<'a> {
                 if let Expr::Ident(m) = &**base {
                     if m == "Math" {
                         if name == "PI" { return Ok(Val::num(flit(std::f64::consts::PI))); }
-                        return Err(format!("front/general-ts: unsupported TypeScript construct: Math.{}", name));
+                        return Err(format!("front/general-ts: E_TS_MATH: unsupported TypeScript construct: Math.{}", name));
                     }
                 }
                 let bv = self.lower_expr(base)?;
@@ -2251,7 +2252,7 @@ impl<'a> FunctionCompiler<'a> {
                         "max" if vals.len() == 2 => format!("__js_max({}, {})", vals[0], vals[1]),
                         "sqrt" if vals.len() == 1 => format!("fsqrt({})", vals[0]),
                         "trunc" if vals.len() == 1 => format!("__js_trunc({})", vals[0]),
-                        _ => return Err(format!("front/general-ts: unsupported TypeScript construct: Math.{}", name)),
+                        _ => return Err(format!("front/general-ts: E_TS_MATH: unsupported TypeScript construct: Math.{}", name)),
                     };
                     let t = self.fresh_temp();
                     self.emit_stmt(format!("{} = {};", t, code));

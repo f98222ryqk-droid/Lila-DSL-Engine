@@ -2,6 +2,66 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-19 — Slice 4: real-world TS/JS transpiler coverage
+
+- **Audit first, no duplicate paths**: proved and pinned what already worked
+  (core string methods `slice/split/trim/indexOf/includes/toUpperCase/
+  toLowerCase`, template literals, `Map`, `Set`, `JSON.parse`/`stringify`,
+  array `map/filter/forEach/reduce/find/some/every/sort`, CSV/TSV parse/build
+  patterns, `Math.hypot`/`Math.sign`, basic `Number`/`String`/`parseInt`/
+  `parseFloat`, existing array/object destructuring and default params) and
+  added only missing general lowering to LILA-SSA.
+- **Strings and conversions** (`runtime/src/dom_js.zig`): `Number()` accepts
+  `0x`/`0X` hex and decimal exponents, `parseFloat` accepts exponents,
+  `parseInt` validates radix 2..36 and `0x` with radix 16, and
+  `Number.prototype.toString(radix)` converts integer/fraction digits for
+  radix 2..36 (legacy output unchanged).
+- **Syntax lowering** (`scripts/js_front.mjs`): optional chaining `?.` and
+  nullish coalescing `??` via `ChainExpression` lowering, array/object nested
+  destructuring with defaults and rest (`RestElement` array slices, object
+  rest via `objectCopy`), call/new spread arguments and array spread,
+  `sort(comparator)` total-order validation, and `try`/`catch`/`finally` +
+  `throw` lowered to runtime op48/op49 exception cells with targeted
+  reachability guards (functions without reachable exceptions keep the exact
+  old code). Unknown unsupported forms raise named `E_TS_*` errors in
+  `compiler/src/front/ts_general.rs` and propagate through `front/mod.rs`
+  (`REST_PARAM`, `DESTRUCTURING_PARAM`, `DEFAULT_PARAM`, `IMPLEMENTS`,
+  `STATIC_MEMBER`, `ACCESSOR`, `DESTRUCTURING_DECL`, `NESTED_CLASS`, `THROW`,
+  `TRY`, `SYNTAX`, `MATH`, ...).
+- **Math and bits**: `>>> 0` and large integer literal lowering are exact;
+  added lazy `Math.imul`, `Math.clz32`, `Math.fround`, `Math.trunc` (lazy
+  lookup preserves existing startup heap layouts and state hashes).
+- **Gate `scripts/test_ts_realworld.sh`**: **PASS** (GATE_RC=0): `realworld` 60/60 FAIL 0 in 13.3 s (Zig VM, WASM, C AOT, LLVM AOT bit-equal); `fuzz` 500/500 FAIL 0 in 107.4 s across all 4 runtimes; `turbo` PASS 1/1 (gate=ok, hashes=unchanged, `test_turbo_rush_full.sh` 1668.0 s; pinned seed7 `0xDB342CDA8A7A521B`, seed8 `0xFB0F6724AA8A5746`, rollback `0xFE2CEDB0389895A5` / `0x4CCEB308ED97C6AE`); `sabotage` PASS 1/1 (`'>>>':18` -> `'>>>':17` landed, wrong lowering built and failed the expectation check); `named-error` PASS 2/2 (`E_TS_TRY`, `E_TS_OBJECT_LITERAL`); `timing` median 573.8 ms, min 540.9 ms, max 611.5 ms, spread 70.6 ms (12.3%), 5 runs of 10 programs; setup bridge 37631 ms.
+- **Standing gates (2026-12-19)**: `cargo test --release` 596 pass
+  (401 lib + 195 bin), 0 fail, 2 ignored; `test_state_gate.sh` 90/90 hashes +
+  9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL
+  GREEN (124 goldens zero drift); `test_lila_ssa_abi.sh` PASS 30 FAIL 0
+  (Merkle `0x11C7C759866E5EED` windows=458; rollback 60
+  `0x623204DADDCC27F3`, step61 `0x69BE6FD7337B7DF6`); `test_shim_sim.sh`
+  PASS 19 FAIL 0 (Merkle `0xFB1060E22F2F0682`; end hash
+  `0x49DD8909759AC503`; rollback `0x8889FA159887C0E4` /
+  `0x71F49C068FCD8472`); `test_ts_completeness.sh` PASS (76/76, fuzz
+  500/500, long 4/4 Merkle `BB9DBA3ADAD9842E`, rollback
+  `31F28BAAD5E95471` / `0CAB47B430DBE8CD`, sabotage 5/5, timing 43.7 ms);
+  `test_shim_webgl.sh` PASS 26 FAIL 0 (after preserving legacy `E_GLSL_*`
+  fallback: 360f state `0x5DB326E74B8FB33B`, Merkle
+  `0xB0F912B80E69A2B2`, RG10 0-diff `0xCA070120`, timing 249.81 ms /
+  466.84 ms); `test_shim_2d_audio.sh` PASS 35 FAIL 0 (WAV 529244 B FNV
+  `1278BE90ADBCB27B`, rollback `0xCC31AC41425E5158` /
+  `0xF54BC9394A842D0C`, RG10 0-diff `0xD7857CE8`, timing 97.68 ms /
+  178.90 ms); `test_wasm_diff.sh` ALL GREEN (31 checks, 21 carts, 630
+  samples + movie); `test_turbo_rush_full.sh` PASS inside the new gate
+  (1668.0 s, unchanged hashes); `test_ssa_ctx_opt.sh` PASS 35 FAIL 0
+  (after building its legacy DFE-off WebGL probe without the general-TS
+  force flag; ReleaseFast bench median 1382.36 ms vs 1716.80 ms = 1.2419x /
+  24.19%, spread 247.70/119.39 ms; 2D/audio 62.71 ms / 0.1742 ms per frame;
+  its TS subgate 76/76 + 500 fuzz; its Turbo subgate PASS 40 FAIL 0).
+- **Compatibility note**: f32-exact integer literals in `(2^24, 2^31)` keep
+  the legacy two-op lowering so Turbo Rush `.libyte` and state hashes remain
+  byte-identical; `40_bitpack_header.js` uses `1 << 28` to cover bit 28.
+
+---
+
 ## Run 2026-12-19 — Slice 3: united AST+LILA-SSA whole-program optimizer, Mosaic kernel specialization, TS/JS parity
 
 - **Part 1 — dead function + shim method elimination**: new

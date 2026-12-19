@@ -86,9 +86,8 @@ pub fn load_source(path: &std::path::Path) -> Result<crate::include::Source, Str
         if force_general {
             let text = std::fs::read_to_string(path)
                 .map_err(|e| format!("cannot read '{}': {}", pstr, e))?;
-            if let Ok(lila) = ts_general::compile_general_ts(&pstr, &text) {
-                return Ok(general_source(&pstr, &text, &lila));
-            }
+            let lila = ts_general::compile_general_ts(&pstr, &text)?;
+            return Ok(general_source(&pstr, &text, &lila));
         }
         match compile_host_file(path) {
             Ok(ir) => {
@@ -106,11 +105,12 @@ pub fn load_source(path: &std::path::Path) -> Result<crate::include::Source, Str
                 Ok(legacy_src)
             }
             Err(old_err) => {
-                if lang == HostLang::TypeScript {
+                if lang == HostLang::TypeScript && !old_err.contains("E_GLSL_") {
                     let text = std::fs::read_to_string(path)
                         .map_err(|e| format!("cannot read '{}': {}", pstr, e))?;
-                    if let Ok(lila) = ts_general::compile_general_ts(&pstr, &text) {
-                        return Ok(general_source(&pstr, &text, &lila));
+                    match ts_general::compile_general_ts(&pstr, &text) {
+                        Ok(lila) => return Ok(general_source(&pstr, &text, &lila)),
+                        Err(g_err) => if g_err.contains("E_TS_") { return Err(g_err); },
                     }
                 }
                 Err(old_err)
