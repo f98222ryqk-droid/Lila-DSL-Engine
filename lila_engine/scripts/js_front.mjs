@@ -367,8 +367,13 @@ function parseCompound(comp) {
   return out;
 }
 function selectorSupported(sel) {
-  if (!sel || /[:\[\]\+~()]/.test(sel)) return false;
-  return sel.split(/\s+/).filter(Boolean).every(tok => tok === '>' || /^(\*|[a-zA-Z][\w-]*)?([#.][\w-]+)*$/.test(tok));
+  if (!sel) return false;
+  // General supported pseudo-classes: :nth-child(n), :first-child, :last-child.
+  // Dynamic interaction pseudo-classes (:hover/:active/:focus/...) and :root
+  // are not part of the static raster model.
+  const stripped = sel.replace(/:(nth-child\([^)]*\)|first-child|last-child)/g, '');
+  if (/[:\[\]\+~()]/.test(stripped)) return false;
+  return stripped.split(/\s+/).filter(Boolean).every(tok => tok === '>' || /^(\*|[a-zA-Z][\w-]*)?([#.][\w-]+)*$/.test(tok));
 }
 function selectorParts(sel) {
   return sel.replace(/\s*>\s*/g, ' > ').trim().split(/\s+/).filter(Boolean);
@@ -410,7 +415,8 @@ function selectorSpecificity(sel) {
     if (tok === '>' || !tok) continue;
     const ids = (tok.match(/#[\w-]+/g) || []).length;
     const cls = (tok.match(/\.[\w-]+/g) || []).length;
-    a += ids; b += cls;
+    const pse = (tok.match(/:(nth-child|first-child|last-child)/g) || []).length;
+    a += ids; b += cls + pse;
     if (/^[a-zA-Z]/.test(tok)) c++;
   }
   return a * 10000 + b * 100 + c;
@@ -449,6 +455,25 @@ function simplifyCssVal(v) {
       return String(Number(total.toFixed(3))) + 'px';
     });
   }
+  // fold clamp()/min()/max() whose arguments are now plain px values
+  for (let k = 0; k < 4; k++) {
+    s = s.replace(/\b(clamp|min|max)\(([^()]*)\)/gi, (m, fn, body) => {
+      const parts = body.split(',').map(x => x.trim());
+      if (parts.length < 2) return m;
+      const nums = [];
+      for (const p of parts) {
+        const mm = p.match(/^([+-]?\d*\.?\d+)(px)?$/i);
+        if (!mm) return m;
+        nums.push(parseFloat(mm[1]));
+      }
+      const f = fn.toLowerCase();
+      let out;
+      if (f === 'clamp') { if (nums.length < 3) return m; out = Math.min(Math.max(nums[0], nums[1]), nums[2]); }
+      else if (f === 'min') out = Math.min(...nums);
+      else out = Math.max(...nums);
+      return String(Number(out.toFixed(3))) + 'px';
+    });
+  }
   return s.trim();
 }
 const RENDER_PROPS = new Set(('position inset top left right bottom width height min-width max-width min-height max-height '+
@@ -456,7 +481,7 @@ const RENDER_PROPS = new Set(('position inset top left right bottom width height
 'display flex-direction flex-wrap align-items justify-content gap row-gap column-gap font-family font-size font-weight '+
 'line-height letter-spacing color background background-color background-image border border-color border-width border-style '+
 'border-radius border-top border-right border-bottom border-left border-top-left-radius border-top-right-radius '+
-'border-bottom-left-radius border-bottom-right-radius text-align text-shadow transform transform-origin opacity z-index '+
+'border-bottom-left-radius border-bottom-right-radius grid-template-columns grid-template-rows align-self align-content text-align text-shadow transform transform-origin opacity z-index '+
 'overflow white-space visibility box-shadow flex flex-grow flex-shrink flex-basis text-transform text-decoration').split(/\s+/));
 function cssPropRelevant(prop) {
   if (!prop || prop.startsWith('--') || prop.startsWith('-')) return false;

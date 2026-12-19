@@ -1378,13 +1378,21 @@ fn biDoc(id: B, argc: u32) u32 {
     }
 }
 fn collectQuery(res: u32, sel: u32, _: bool) void {
-    // supports '.class', '#id', 'tag', simple selectors
+    // '.class', '#id', 'tag' — walk DOM tree roots so dynamic children count
     const n = rd(H_DOMN);
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         const h = rd(DOMTAB + i * 2 + 1);
-        if (matchSimpleSelector(h, sel)) { _ = arrPush(res, h); }
+        if (kindOf(h) == K_DOM and field(h, 3) == V_NULL) collectQueryTree(res, h, sel);
     }
+}
+fn collectQueryTree(res: u32, h: u32, sel: u32) void {
+    if (kindOf(h) != K_DOM) return;
+    if (matchSimpleSelector(h, sel)) { _ = arrPush(res, h); }
+    const ch = field(h, 4);
+    const n = arrLen(ch);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) collectQueryTree(res, arrGet(ch, i), sel);
 }
 fn matchSimpleSelector(h: u32, sel: u32) bool {
     if (kindOf(h) != K_DOM) return false;
@@ -1599,6 +1607,467 @@ fn callBuiltinValue(fnv: u32, thisv: u32, argc: u32) u32 {
     return callBuiltin(@enumFromInt(biId(fnv)), thisv, argc);
 }
 
+
+// ---- general small regex engine (RegExp subset used by shims/pages) ----
+const ReNode = struct {
+    kind: u8 = 0, // 0 empty,1 atom,2 any,3 class,4 esc,5 bol,6 eol,7 seq,8 alt,9 star,10 opt
+    a: i32 = -1,
+    b: i32 = -1,
+    lit: u8 = 0,
+    cls: u16 = 0,
+    cls_len: u16 = 0,
+};
+const ReAst = struct {
+    nodes: [160]ReNode = undefined,
+    n: usize = 0,
+    pat: []const u8 = "",
+    pi: usize = 0,
+    ci: bool = false,
+};
+fn reNew(ast: *ReAst, nd: ReNode) i32 {
+    if (ast.n >= ast.nodes.len) return -1;
+    ast.nodes[ast.n] = nd;
+    const id: i32 = @intCast(ast.n);
+    ast.n += 1;
+    return id;
+}
+fn reParseAtom(ast: *ReAst) i32 {
+    if (ast.pi >= ast.pat.len) return reNew(ast, .{ .kind = 0 });
+    const ch = ast.pat[ast.pi];
+    if (ch == '(') {
+        ast.pi += 1;
+        if (ast.pi + 1 < ast.pat.len and ast.pat[ast.pi] == '?' and ast.pat[ast.pi + 1] == ':') ast.pi += 2;
+        const inner = reParseAlt(ast);
+        if (ast.pi < ast.pat.len and ast.pat[ast.pi] == ')') ast.pi += 1;
+        return inner;
+    }
+    if (ch == '[') {
+        const st = ast.pi + 1;
+        ast.pi += 1;
+        if (ast.pi < ast.pat.len and ast.pat[ast.pi] == '^') ast.pi += 1;
+        if (ast.pi < ast.pat.len and ast.pat[ast.pi] == ']') ast.pi += 1;
+        while (ast.pi < ast.pat.len and ast.pat[ast.pi] != ']') {
+            if (ast.pat[ast.pi] == '\\' and ast.pi + 1 < ast.pat.len) ast.pi += 2
+            else ast.pi += 1;
+        }
+        const en = ast.pi;
+        if (ast.pi < ast.pat.len) ast.pi += 1;
+        return reNew(ast, .{ .kind = 3, .cls = @intCast(st), .cls_len = @intCast(en - st) });
+    }
+    ast.pi += 1;
+    if (ch == '.') return reNew(ast, .{ .kind = 2 });
+    if (ch == '^') return reNew(ast, .{ .kind = 5 });
+    if (ch == '$') return reNew(ast, .{ .kind = 6 });
+    if (ch == '\\') {
+        if (ast.pi >= ast.pat.len) return reNew(ast, .{ .kind = 1, .lit = '\\' });
+        const e = ast.pat[ast.pi];
+        ast.pi += 1;
+        if (e == 's' or e == 'S' or e == 'd' or e == 'D' or e == 'w' or e == 'W') return reNew(ast, .{ .kind = 4, .lit = e });
+        const lit: u8 = if (e == 'n') '\n' else if (e == 'r') '\r' else if (e == 't') '\t' else e;
+        return reNew(ast, .{ .kind = 1, .lit = lit });
+    }
+    return reNew(ast, .{ .kind = 1, .lit = ch });
+}
+fn reParseSeq(ast: *ReAst) i32 {
+    var acc: i32 = -1;
+    while (ast.pi < ast.pat.len) {
+        const ch = ast.pat[ast.pi];
+        if (ch == ')' or ch == '|') break;
+        var atom = reParseAtom(ast);
+        while (ast.pi < ast.pat.len) {
+            const q = ast.pat[ast.pi];
+            if (q == '*') {
+                ast.pi += 1;
+                atom = reNew(ast, .{ .kind = 9, .a = atom });
+            } else if (q == '?') {
+                ast.pi += 1;
+                atom = reNew(ast, .{ .kind = 10, .a = atom });
+            } else if (q == '+') {
+                ast.pi += 1;
+                const star = reNew(ast, .{ .kind = 9, .a = atom });
+                atom = reNew(ast, .{ .kind = 7, .a = atom, .b = star });
+            } else break;
+            if (ast.pi < ast.pat.len and ast.pat[ast.pi] == '?') ast.pi += 1;
+        }
+        if (acc < 0) acc = atom
+        else acc = reNew(ast, .{ .kind = 7, .a = acc, .b = atom });
+    }
+    if (acc < 0) return reNew(ast, .{ .kind = 0 });
+    return acc;
+}
+fn reParseAlt(ast: *ReAst) i32 {
+    var left = reParseSeq(ast);
+    while (ast.pi < ast.pat.len and ast.pat[ast.pi] == '|') {
+        ast.pi += 1;
+        const right = reParseSeq(ast);
+        left = reNew(ast, .{ .kind = 8, .a = left, .b = right });
+    }
+    return left;
+}
+fn reParse(pattern: []const u8, flags: []const u8) ?ReAst {
+    var ast = ReAst{};
+    ast.pat = pattern;
+    ast.ci = std.mem.indexOfScalar(u8, flags, 'i') != null;
+    _ = reParseAlt(&ast);
+    if (ast.n == 0) return null;
+    return ast;
+}
+fn reChEq(a: u8, b: u8, ci: bool) bool {
+    if (a == b) return true;
+    if (!ci) return false;
+    const al = if (a >= 'A' and a <= 'Z') a + 32 else a;
+    const bl = if (b >= 'A' and b <= 'Z') b + 32 else b;
+    return al == bl;
+}
+fn reEscMatch(code: u8, ch: u8) bool {
+    const isd = ch >= '0' and ch <= '9';
+    const isw = isd or (ch >= 'A' and ch <= 'Z') or (ch >= 'a' and ch <= 'z') or ch == '_';
+    const iss = ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r' or ch == 11 or ch == 12;
+    return switch (code) {
+        's' => iss,
+        'S' => !iss,
+        'd' => isd,
+        'D' => !isd,
+        'w' => isw,
+        'W' => !isw,
+        else => false,
+    };
+}
+fn reClassMatch(cls: []const u8, ch: u8, ci: bool) bool {
+    var neg = false;
+    var i: usize = 0;
+    if (cls.len > 0 and cls[0] == '^') { neg = true; i = 1; }
+    var hit = false;
+    while (i < cls.len) {
+        const ch0 = cls[i];
+        if (ch0 == '\\' and i + 1 < cls.len) {
+            const e = cls[i + 1];
+            if (e == 's' or e == 'S' or e == 'd' or e == 'D' or e == 'w' or e == 'W') {
+                if (reEscMatch(e, ch)) hit = true;
+            } else {
+                const lit: u8 = if (e == 'n') '\n' else if (e == 'r') '\r' else if (e == 't') '\t' else e;
+                if (reChEq(lit, ch, ci)) hit = true;
+            }
+            i += 2;
+            continue;
+        }
+        if (i + 2 < cls.len and cls[i + 1] == '-') {
+            const lo = cls[i];
+            const hi = cls[i + 2];
+            const cl = if (ci and ch >= 'A' and ch <= 'Z') ch + 32 else ch;
+            const l2 = if (ci and lo >= 'A' and lo <= 'Z') lo + 32 else lo;
+            const h2 = if (ci and hi >= 'A' and hi <= 'Z') hi + 32 else hi;
+            if (cl >= l2 and cl <= h2) hit = true;
+            i += 3;
+            continue;
+        }
+        if (reChEq(ch0, ch, ci)) hit = true;
+        i += 1;
+    }
+    return if (neg) !hit else hit;
+}
+fn reContains(arr: []const usize, n: usize, v: usize) bool {
+    var i: usize = 0;
+    while (i < n) : (i += 1) if (arr[i] == v) return true;
+    return false;
+}
+fn reEnds(ast: *const ReAst, ni: i32, s: []const u8, pos: usize, out: *[128]usize, depth: u8) usize {
+    if (ni < 0 or depth > 32) return 0;
+    const nd = ast.nodes[@intCast(ni)];
+    switch (nd.kind) {
+        0 => { out[0] = pos; return 1; },
+        1 => {
+            if (pos >= s.len) return 0;
+            if (!reChEq(nd.lit, s[pos], ast.ci)) return 0;
+            out[0] = pos + 1; return 1;
+        },
+        2 => {
+            if (pos >= s.len or s[pos] == '\n') return 0;
+            out[0] = pos + 1; return 1;
+        },
+        3 => {
+            if (pos >= s.len) return 0;
+            const sl = ast.pat[nd.cls .. nd.cls + nd.cls_len];
+            if (!reClassMatch(sl, s[pos], ast.ci)) return 0;
+            out[0] = pos + 1; return 1;
+        },
+        4 => {
+            if (pos >= s.len) return 0;
+            if (!reEscMatch(nd.lit, s[pos])) return 0;
+            out[0] = pos + 1; return 1;
+        },
+        5 => { if (pos != 0) return 0; out[0] = pos; return 1; },
+        6 => { if (pos != s.len) return 0; out[0] = pos; return 1; },
+        7 => {
+            var ta: [128]usize = undefined;
+            const na = reEnds(ast, nd.a, s, pos, &ta, depth + 1);
+            var no: usize = 0;
+            var ia: usize = 0;
+            while (ia < na) : (ia += 1) {
+                var tb: [128]usize = undefined;
+                const nb = reEnds(ast, nd.b, s, ta[ia], &tb, depth + 1);
+                var ib: usize = 0;
+                while (ib < nb) : (ib += 1) {
+                    if (no < out.len and !reContains(out[0..no], no, tb[ib])) { out[no] = tb[ib]; no += 1; }
+                }
+            }
+            return no;
+        },
+        8 => {
+            var ta: [128]usize = undefined;
+            const na = reEnds(ast, nd.a, s, pos, &ta, depth + 1);
+            var no: usize = 0;
+            var i: usize = 0;
+            while (i < na) : (i += 1) if (no < out.len and !reContains(out[0..no], no, ta[i])) { out[no] = ta[i]; no += 1; };
+            var tb: [128]usize = undefined;
+            const nb = reEnds(ast, nd.b, s, pos, &tb, depth + 1);
+            i = 0;
+            while (i < nb) : (i += 1) if (no < out.len and !reContains(out[0..no], no, tb[i])) { out[no] = tb[i]; no += 1; };
+            return no;
+        },
+        9 => {
+            var all: [128]usize = undefined;
+            var nall: usize = 0;
+            all[0] = pos; nall = 1;
+            var cur: [128]usize = undefined;
+            cur[0] = pos;
+            var ncur: usize = 1;
+            var iter: usize = 0;
+            while (iter < 64 and ncur > 0) : (iter += 1) {
+                var nxt: [128]usize = undefined;
+                var nnxt: usize = 0;
+                var ic: usize = 0;
+                while (ic < ncur) : (ic += 1) {
+                    var te: [128]usize = undefined;
+                    const ne = reEnds(ast, nd.a, s, cur[ic], &te, depth + 1);
+                    var ie: usize = 0;
+                    while (ie < ne) : (ie += 1) {
+                        const e = te[ie];
+                        if (e == cur[ic]) continue;
+                        if (!reContains(all[0..nall], nall, e)) {
+                            if (nall < all.len) { all[nall] = e; nall += 1; }
+                            if (nnxt < nxt.len) { nxt[nnxt] = e; nnxt += 1; }
+                        }
+                    }
+                }
+                @memcpy(cur[0..nnxt], nxt[0..nnxt]);
+                ncur = nnxt;
+            }
+            @memcpy(out[0..nall], all[0..nall]);
+            return nall;
+        },
+        10 => {
+            out[0] = pos;
+            var no: usize = 1;
+            var te: [128]usize = undefined;
+            const ne = reEnds(ast, nd.a, s, pos, &te, depth + 1);
+            var i: usize = 0;
+            while (i < ne) : (i += 1) if (no < out.len and !reContains(out[0..no], no, te[i])) { out[no] = te[i]; no += 1; };
+            return no;
+        },
+        else => return 0,
+    }
+}
+const ReMatch = struct { start: usize, end: usize };
+fn reFindFrom(ast: *const ReAst, s: []const u8, from: usize) ?ReMatch {
+    var st: usize = from;
+    while (st <= s.len) : (st += 1) {
+        var ends: [128]usize = undefined;
+        const ne = reEnds(ast, @intCast(ast.n - 1), s, st, &ends, 0);
+        if (ne > 0) {
+            var mx = ends[0];
+            var i: usize = 1;
+            while (i < ne) : (i += 1) if (ends[i] > mx) { mx = ends[i]; };
+            return .{ .start = st, .end = mx };
+        }
+    }
+    return null;
+}
+
+
+// ---- general JSON stringify/parse helpers ----
+fn jsonPut(out: *[2048]u8, n: *usize, bytes: []const u8) void {
+    if (n.* + bytes.len > out.len) return;
+    @memcpy(out[n.* .. n.* + bytes.len], bytes);
+    n.* += bytes.len;
+}
+fn jsonStr(v: u32, out: *[2048]u8, n: *usize, depth: u8) void {
+    if (depth > 16) { jsonPut(out, n, "null"); return; }
+    if (v == V_NULL or v == V_UNDEF) { jsonPut(out, n, "null"); return; }
+    if (v == V_TRUE) { jsonPut(out, n, "true"); return; }
+    if (v == V_FALSE) { jsonPut(out, n, "false"); return; }
+    const k = kindOf(v);
+    if (k == K_STR) {
+        var sb: [1024]u8 = undefined;
+        const src = toBuf(v, &sb);
+        jsonPut(out, n, "\"");
+        for (src) |ch| {
+            if (ch == '"') jsonPut(out, n, "\\\"")
+            else if (ch == '\\') jsonPut(out, n, "\\\\")
+            else if (ch == '\n') jsonPut(out, n, "\\n")
+            else if (ch == '\r') jsonPut(out, n, "\\r")
+            else if (ch == '\t') jsonPut(out, n, "\\t")
+            else if (ch < 32) {
+                var ub: [8]u8 = undefined;
+                const us = std.fmt.bufPrint(&ub, "\\u{x:0>4}", .{ch}) catch "";
+                jsonPut(out, n, us);
+            } else { const one = [1]u8{ch}; jsonPut(out, n, one[0..1]); }
+        }
+        jsonPut(out, n, "\"");
+        return;
+    }
+    if (k == 0) {
+        const f = numOf(v);
+        if (f != f) { jsonPut(out, n, "null"); return; }
+        var nb: [48]u8 = undefined;
+        const ns = std.fmt.bufPrint(&nb, "{d}", .{f}) catch "0";
+        jsonPut(out, n, ns);
+        return;
+    }
+    if (k == K_ARR) {
+        jsonPut(out, n, "[");
+        const len = arrLen(v);
+        var i: u32 = 0;
+        while (i < len) : (i += 1) {
+            if (i > 0) jsonPut(out, n, ",");
+            jsonStr(arrGet(v, i), out, n, depth + 1);
+        }
+        jsonPut(out, n, "]");
+        return;
+    }
+    if (k == K_OBJ) {
+        jsonPut(out, n, "{");
+        var pr = rd(hIdx(v) + 2);
+        var guard: u32 = 0;
+        var first = true;
+        while (pr != 0 and guard < 256) : (guard += 1) {
+            const kv = rd(pr + 1);
+            if (!first) jsonPut(out, n, ",");
+            first = false;
+            jsonStr(kv, out, n, depth + 1);
+            jsonPut(out, n, ":");
+            jsonStr(rd(pr + 2), out, n, depth + 1);
+            pr = rd(pr);
+        }
+        jsonPut(out, n, "}");
+        return;
+    }
+    jsonPut(out, n, "null");
+}
+const JsonP = struct { s: []const u8, i: usize = 0 };
+fn jSkip(p: *JsonP) void {
+    while (p.i < p.s.len and (p.s[p.i] == ' ' or p.s[p.i] == '\t' or p.s[p.i] == '\n' or p.s[p.i] == '\r')) : (p.i += 1) {}
+}
+fn jHex(ch: u8) u32 {
+    if (ch >= '0' and ch <= '9') return ch - '0';
+    if (ch >= 'a' and ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' and ch <= 'F') return ch - 'A' + 10;
+    return 0;
+}
+fn jParseString(p: *JsonP) u32 {
+    if (p.i >= p.s.len or p.s[p.i] != '"') return V_UNDEF;
+    p.i += 1;
+    var buf: [1024]u8 = undefined;
+    var n: usize = 0;
+    while (p.i < p.s.len) {
+        const ch = p.s[p.i];
+        p.i += 1;
+        if (ch == '"') return newStrBytes(buf[0..n]);
+        if (ch == '\\' and p.i < p.s.len) {
+            const e = p.s[p.i];
+            p.i += 1;
+            var out_ch: u8 = e;
+            if (e == 'n') out_ch = '\n'
+            else if (e == 'r') out_ch = '\r'
+            else if (e == 't') out_ch = '\t'
+            else if (e == 'b') out_ch = 8
+            else if (e == 'f') out_ch = 12
+            else if (e == 'u') {
+                if (p.i + 4 <= p.s.len) {
+                    var cp: u32 = 0;
+                    var k: usize = 0;
+                    while (k < 4) : (k += 1) cp = (cp << 4) | jHex(p.s[p.i + k]);
+                    p.i += 4;
+                    if (cp < 0x80) {
+                        if (n < buf.len) { buf[n] = @intCast(cp); n += 1; }
+                    } else if (cp < 0x800) {
+                        if (n + 2 <= buf.len) {
+                            buf[n] = @intCast(0xC0 | (cp >> 6)); n += 1;
+                            buf[n] = @intCast(0x80 | (cp & 0x3F)); n += 1;
+                        }
+                    } else {
+                        if (n + 3 <= buf.len) {
+                            buf[n] = @intCast(0xE0 | (cp >> 12)); n += 1;
+                            buf[n] = @intCast(0x80 | ((cp >> 6) & 0x3F)); n += 1;
+                            buf[n] = @intCast(0x80 | (cp & 0x3F)); n += 1;
+                        }
+                    }
+                    continue;
+                }
+                out_ch = 'u';
+            }
+            if (n < buf.len) { buf[n] = out_ch; n += 1; }
+            continue;
+        }
+        if (n < buf.len) { buf[n] = ch; n += 1; }
+    }
+    return newStrBytes(buf[0..n]);
+}
+fn jParseValue(p: *JsonP, depth: u8) u32 {
+    if (depth > 16) return V_NULL;
+    jSkip(p);
+    if (p.i >= p.s.len) return V_NULL;
+    const ch = p.s[p.i];
+    if (ch == '{') {
+        p.i += 1;
+        const o = newPlain();
+        jSkip(p);
+        if (p.i < p.s.len and p.s[p.i] == '}') { p.i += 1; return o; }
+        while (p.i < p.s.len) {
+            jSkip(p);
+            const key = jParseString(p);
+            if (key == V_UNDEF) return o;
+            jSkip(p);
+            if (p.i < p.s.len and p.s[p.i] == ':') p.i += 1;
+            const val = jParseValue(p, depth + 1);
+            setPropRaw(o, key, val);
+            jSkip(p);
+            if (p.i < p.s.len and p.s[p.i] == ',') { p.i += 1; continue; }
+            if (p.i < p.s.len and p.s[p.i] == '}') { p.i += 1; break; }
+            break;
+        }
+        return o;
+    }
+    if (ch == '[') {
+        p.i += 1;
+        const a = newArray();
+        jSkip(p);
+        if (p.i < p.s.len and p.s[p.i] == ']') { p.i += 1; return a; }
+        while (p.i < p.s.len) {
+            const val = jParseValue(p, depth + 1);
+            _ = arrPush(a, val);
+            jSkip(p);
+            if (p.i < p.s.len and p.s[p.i] == ',') { p.i += 1; continue; }
+            if (p.i < p.s.len and p.s[p.i] == ']') { p.i += 1; break; }
+            break;
+        }
+        return a;
+    }
+    if (ch == '"') return jParseString(p);
+    if (p.i + 4 <= p.s.len and std.mem.eql(u8, p.s[p.i .. p.i + 4], "true")) { p.i += 4; return V_TRUE; }
+    if (p.i + 5 <= p.s.len and std.mem.eql(u8, p.s[p.i .. p.i + 5], "false")) { p.i += 5; return V_FALSE; }
+    if (p.i + 4 <= p.s.len and std.mem.eql(u8, p.s[p.i .. p.i + 4], "null")) { p.i += 4; return V_NULL; }
+    const st = p.i;
+    while (p.i < p.s.len and (p.s[p.i] == '-' or p.s[p.i] == '+' or p.s[p.i] == '.' or (p.s[p.i] >= '0' and p.s[p.i] <= '9') or p.s[p.i] == 'e' or p.s[p.i] == 'E')) : (p.i += 1) {}
+    if (p.i == st) { p.i += 1; return V_NULL; }
+    const f = std.fmt.parseFloat(f32, p.s[st..p.i]) catch 0;
+    return fb(f);
+}
+fn jsonParse(src: []const u8) u32 {
+    var p = JsonP{ .s = src };
+    return jParseValue(&p, 0);
+}
+
 fn biStr(s: u32, id: B, argc: u32) u32 {
     const a0 = argAt(argc, 0);
     const a1 = argAt(argc, 1);
@@ -1698,10 +2167,28 @@ fn biStr(s: u32, id: B, argc: u32) u32 {
         },
         .str_split => {
             const res = newArray();
-            var sb: [64]u8 = undefined;
-            const sep = valToStrTmp(a0, &sb);
             var buf: [512]u8 = undefined;
             const src = toBuf(s, &buf);
+            if (kindOf(a0) == K_REGEXP) {
+                var pb: [128]u8 = undefined;
+                var fb2: [16]u8 = undefined;
+                const pat = toBuf(rd(hIdx(a0) + 1), &pb);
+                const flg = toBuf(field(a0, 2), &fb2);
+                const ast = reParse(pat, flg) orelse return res;
+                var st: usize = 0;
+                var from: usize = 0;
+                while (from <= src.len) {
+                    const m = reFindFrom(&ast, src, from) orelse break;
+                    if (m.end == m.start and m.start == src.len) break;
+                    _ = arrPush(res, newStrBytes(src[st..m.start]));
+                    st = m.end;
+                    from = if (m.end > m.start) m.end else m.end + 1;
+                }
+                _ = arrPush(res, newStrBytes(src[st..]));
+                return res;
+            }
+            var sb: [64]u8 = undefined;
+            const sep = valToStrTmp(a0, &sb);
             if (sep.len == 0) {
                 var i: usize = 0;
                 while (i < src.len) : (i += 1) { _ = arrPush(res, newStrBytes(src[i .. i + 1])); }
@@ -1749,22 +2236,31 @@ fn biStr(s: u32, id: B, argc: u32) u32 {
             var out: [512]u8 = undefined;
             var nout: usize = 0;
             if (kindOf(search_v) == K_REGEXP) {
-                const pat = rd(hIdx(search_v) + 1);
-                var pb: [64]u8 = undefined;
-                const ps = toBuf(pat, &pb);
-                if (std.mem.eql(u8, ps, "\\s+")) {
-                    // collapse whitespace runs (general \s+ regex)
-                    var i: usize = 0;
-                    while (i < src.len) {
-                        const w = src[i] == ' ' or src[i] == '\t' or src[i] == '\n' or src[i] == '\r';
-                        if (w) {
-                            while (i < src.len and (src[i] == ' ' or src[i] == '\t' or src[i] == '\n' or src[i] == '\r')) : (i += 1) {}
-                            if (nout + rep.len <= out.len) { @memcpy(out[nout .. nout + rep.len], rep); nout += rep.len; }
-                        } else if (nout < out.len) { out[nout] = src[i]; nout += 1; i += 1; }
-                    }
-                    return newStrBytes(out[0..nout]);
+                var pb: [128]u8 = undefined;
+                var fb2: [16]u8 = undefined;
+                const pat = toBuf(rd(hIdx(search_v) + 1), &pb);
+                const flg = toBuf(field(search_v, 2), &fb2);
+                const ast = reParse(pat, flg) orelse return s;
+                const global = id == .str_replaceAll or std.mem.indexOfScalar(u8, flg, 'g') != null;
+                var pos: usize = 0;
+                var from: usize = 0;
+                while (from <= src.len) {
+                    const m = reFindFrom(&ast, src, from) orelse break;
+                    const seg = src[pos..m.start];
+                    if (nout + seg.len <= out.len) { @memcpy(out[nout .. nout + seg.len], seg); nout += seg.len; }
+                    if (nout + rep.len <= out.len) { @memcpy(out[nout .. nout + rep.len], rep); nout += rep.len; }
+                    pos = m.end;
+                    if (!global) break;
+                    if (m.end == m.start) {
+                        if (m.end >= src.len) break;
+                        if (nout < out.len) { out[nout] = src[m.end]; nout += 1; }
+                        pos = m.end + 1;
+                        from = m.end + 1;
+                    } else from = m.end;
                 }
-                return s;
+                const rest = src[pos..];
+                if (nout + rest.len <= out.len) { @memcpy(out[nout .. nout + rest.len], rest); nout += rest.len; }
+                return newStrBytes(out[0..nout]);
             }
             const search = valToStrTmp(search_v, &sb);
             if (search.len == 0) return s;
@@ -1807,15 +2303,33 @@ fn biStr(s: u32, id: B, argc: u32) u32 {
             return newStrBytes(out[0 .. sv.len + fill_len]);
         },
         .str_match => {
+            var sb: [512]u8 = undefined;
+            const src = toBuf(s, &sb);
+            if (kindOf(a0) == K_REGEXP) {
+                var rb: [128]u8 = undefined;
+                var fb2: [16]u8 = undefined;
+                const pat = toBuf(rd(hIdx(a0) + 1), &rb);
+                const flg = toBuf(field(a0, 2), &fb2);
+                const ast = reParse(pat, flg) orelse return V_NULL;
+                const global = std.mem.indexOfScalar(u8, flg, 'g') != null;
+                const res = newArray();
+                var from: usize = 0;
+                var any = false;
+                while (from <= src.len) {
+                    const m = reFindFrom(&ast, src, from) orelse break;
+                    any = true;
+                    _ = arrPush(res, newStrBytes(src[m.start..m.end]));
+                    if (!global) break;
+                    from = if (m.end > m.start) m.end else m.end + 1;
+                }
+                return if (any) res else V_NULL;
+            }
             var rb: [64]u8 = undefined;
-            const pat = if (kindOf(a0) == K_REGEXP) toBuf(rd(hIdx(a0) + 1), &rb) else valToStrTmp(a0, &rb);
-            if (std.mem.eql(u8, pat, "\\s+") or std.mem.eql(u8, pat, "^\\s*$")) {
-                var sb: [128]u8 = undefined;
-                const src = toBuf(s, &sb);
-                var allws = true;
-                for (src) |ch| if (ch != ' ' and ch != '\t' and ch != '\n' and ch != '\r') { allws = false; break; };
-                if (allws) { const res = newArray(); _ = arrPush(res, newStrBytes(src)); return res; }
-                return V_NULL;
+            const pat = valToStrTmp(a0, &rb);
+            if (std.mem.indexOf(u8, src, pat) != null) {
+                const res = newArray();
+                _ = arrPush(res, newStrBytes(pat));
+                return res;
             }
             return V_NULL;
         },
@@ -2585,10 +3099,16 @@ fn callBuiltin(id: B, thisv: u32, argc: u32) u32 {
             return V_UNDEF;
         },
         .ld_clear => { setField(rd(H_STORAGE), 2, 0); return V_UNDEF; },
-        .json_parse => return V_UNDEF,
+        .json_parse => {
+            var pb: [2048]u8 = undefined;
+            const src = toBuf(newStrFromVal(a0), &pb);
+            return jsonParse(src);
+        },
         .json_stringify => {
-            var b: [64]u8 = undefined;
-            return newStrBytes(valToStrTmp(a0, &b));
+            var out: [2048]u8 = undefined;
+            var n: usize = 0;
+            jsonStr(a0, &out, &n, 0);
+            return newStrBytes(out[0..n]);
         },
         .perf_now => return rd(H_NOW),
         .doc_get_by_id, .doc_create, .doc_create_text, .doc_query_all, .doc_query => return biDoc(id, argc),
@@ -2704,16 +3224,14 @@ fn callBuiltin(id: B, thisv: u32, argc: u32) u32 {
         .arr_isArray => return if (kindOf(a0) == K_ARR) V_TRUE else V_FALSE,
         .re_test => {
             if (kindOf(thisv) != K_REGEXP) return V_FALSE;
-            var pb: [64]u8 = undefined;
+            var pb: [128]u8 = undefined;
             const pat = toBuf(field(thisv, 1), &pb);
-            var sb: [128]u8 = undefined;
-            const s = valToStrTmp(a0, &sb);
-            if (std.mem.eql(u8, pat, "^\\s*$")) {
-                for (s) |ch| if (ch != ' ' and ch != '\t' and ch != '\n' and ch != '\r') return V_FALSE;
-                return V_TRUE;
-            }
-            if (std.mem.eql(u8, pat, "\\s+")) return if (std.mem.indexOfAny(u8, s, " \t\n\r") != null) V_TRUE else V_FALSE;
-            return if (std.mem.indexOf(u8, s, pat) != null) V_TRUE else V_FALSE;
+            var fb2: [16]u8 = undefined;
+            const flg = toBuf(field(thisv, 2), &fb2);
+            var sb: [512]u8 = undefined;
+            const s = toBuf(newStrFromVal(a0), &sb);
+            const ast = reParse(pat, flg) orelse return V_FALSE;
+            return if (reFindFrom(&ast, s, 0) != null) V_TRUE else V_FALSE;
         },
         .re_exec => return V_NULL,
         else => return V_UNDEF,
@@ -2748,7 +3266,13 @@ fn selSpecificity(part: []const u8) u64 {
         } else if (ch == ' ' or ch == '>' or ch == '+' or ch == '~') {
             i += 1;
         } else if (ch == ':') {
-            while (i < part.len and part[i] != ' ') : (i += 1) {}
+            const pst = i;
+            var dep: i32 = 0;
+            while (i < part.len) : (i += 1) {
+                if (part[i] == '(') dep += 1 else if (part[i] == ')') dep -= 1;
+                if (dep == 0 and (part[i] == ' ' or part[i] == '\t' or part[i] == ',')) break;
+            }
+            if (std.mem.startsWith(u8, part[pst..], ":nth-child(") or std.mem.startsWith(u8, part[pst..], ":first-child") or std.mem.startsWith(u8, part[pst..], ":last-child")) spec += 100;
         } else {
             spec += 1;
             while (i < part.len and part[i] != ' ' and part[i] != '.' and part[i] != '#' and part[i] != '>' and part[i] != ':') : (i += 1) {}
@@ -2774,7 +3298,44 @@ fn selectorScore(el: u32, sel_h: u32) u64 {
     }
     return best;
 }
+const CpropEnt = struct {
+    gen: u32 = 0,
+    el: u32 = 0,
+    nh: u64 = 0,
+    name: [32]u8 = undefined,
+    name_len: u8 = 0,
+    val: [256]u8 = undefined,
+    val_len: u16 = 0,
+};
+var cprop_cache: [2048]CpropEnt = undefined;
+var cprop_gen: u32 = 1;
+var cprop_cache_on: bool = false;
 fn cprop(el: u32, name: []const u8, out: []u8) []const u8 {
+    if (cprop_cache_on and name.len <= 32) {
+        const nh = std.hash.Wyhash.hash(0, name) ^ (@as(u64, el) *% 0x9E3779B97F4A7C15);
+        const slot: usize = @intCast(nh & 2047);
+        const ent = &cprop_cache[slot];
+        if (ent.gen == cprop_gen and ent.el == el and ent.nh == nh and ent.name_len == name.len and std.mem.eql(u8, ent.name[0..name.len], name)) {
+            const vl: usize = ent.val_len;
+            const cp = @min(vl, out.len);
+            @memcpy(out[0..cp], ent.val[0..cp]);
+            return out[0..cp];
+        }
+        const res = cpropUncached(el, name, out);
+        if (res.len <= 256) {
+            ent.gen = cprop_gen;
+            ent.el = el;
+            ent.nh = nh;
+            ent.name_len = @intCast(name.len);
+            @memcpy(ent.name[0..name.len], name);
+            ent.val_len = @intCast(res.len);
+            if (res.len > 0) @memcpy(ent.val[0..res.len], res);
+        }
+        return res;
+    }
+    return cpropUncached(el, name, out);
+}
+fn cpropUncached(el: u32, name: []const u8, out: []u8) []const u8 {
     var best: [256]u8 = undefined;
     var have: usize = 0;
     var best_score: u64 = 0;
@@ -2828,30 +3389,104 @@ fn cprop(el: u32, name: []const u8, out: []u8) []const u8 {
     return out[0..m];
 }
 fn selectorMatches(el: u32, sel_h: u32) bool { return selectorScore(el, sel_h) > 0; }
+fn nthChildMatches(el: u32, want: []const u8) bool {
+    const parent = field(el, 3);
+    var idx: u32 = 1;
+    var total: u32 = 0;
+    if (kindOf(parent) == K_DOM) {
+        const ch = field(parent, 4);
+        const n = arrLen(ch);
+        var i: u32 = 0;
+        while (i < n) : (i += 1) {
+            const c0 = arrGet(ch, i);
+            if (kindOf(c0) != K_DOM) continue;
+            total += 1;
+            if (c0 == el) idx = total;
+        }
+    } else {
+        total = 1; idx = 1;
+    }
+    const w = std.mem.trim(u8, want, " \t");
+    if (std.mem.eql(u8, w, "odd")) return (idx % 2) == 1;
+    if (std.mem.eql(u8, w, "even")) return (idx % 2) == 0;
+    const nv = std.fmt.parseInt(i32, w, 10) catch return false;
+    if (nv > 0) return @as(i32, @intCast(idx)) == nv;
+    if (nv < 0) return @as(i32, @intCast(idx)) <= @as(i32, @intCast(total)) + nv;
+    return false;
+}
+fn matchCompoundToken(el: u32, tok: []const u8) bool {
+    var base_end = tok.len;
+    var i: usize = 0;
+    while (i < tok.len) : (i += 1) {
+        if (tok[i] == ':') { base_end = i; break; }
+    }
+    if (base_end == 0) return false;
+    if (!tokenMatches(el, tok[0..base_end])) return false;
+    i = base_end;
+    while (i < tok.len) {
+        if (tok[i] != ':') { i += 1; continue; }
+        const pst = i + 1;
+        var pend = pst;
+        var dep: i32 = 0;
+        while (pend < tok.len) : (pend += 1) {
+            if (tok[pend] == '(') dep += 1 else if (tok[pend] == ')') { dep -= 1; if (dep == 0) { pend += 1; break; } }
+            else if (tok[pend] == ':' and dep == 0) break;
+        }
+        const pseudo = tok[pst..pend];
+        if (std.mem.startsWith(u8, pseudo, "nth-child(") and pseudo[pseudo.len - 1] == ')') {
+            if (!nthChildMatches(el, pseudo[10 .. pseudo.len - 1])) return false;
+        } else if (std.mem.eql(u8, pseudo, "first-child")) {
+            if (!nthChildMatches(el, "1")) return false;
+        } else if (std.mem.eql(u8, pseudo, "last-child")) {
+            const parent = field(el, 3);
+            var total: u32 = 1;
+            if (kindOf(parent) == K_DOM) {
+                const ch = field(parent, 4); const an = arrLen(ch);
+                total = 0; var q: u32 = 0; while (q < an) : (q += 1) if (kindOf(arrGet(ch, q)) == K_DOM) { total += 1; };
+            }
+            var idx: u32 = 1; var cur: u32 = 0;
+            if (kindOf(parent) == K_DOM) {
+                const ch = field(parent, 4); const an = arrLen(ch);
+                var q: u32 = 0; while (q < an) : (q += 1) { const c0 = arrGet(ch, q); if (kindOf(c0) != K_DOM) continue; cur += 1; if (c0 == el) { idx = cur; break; } }
+            }
+            if (idx != total) return false;
+        } else if (std.mem.eql(u8, pseudo, "root")) {
+            if (kindOf(field(el, 3)) == K_DOM) return false;
+        } else {
+            // unknown/dynamic pseudo classes (hover/active/focus) never match a static raster
+            return false;
+        }
+        i = pend;
+    }
+    return true;
+}
 fn matchSelectorPart(el: u32, part: []const u8) bool {
-    var toks: [8][]const u8 = undefined;
+    var toks: [12][]const u8 = undefined;
     var nt: usize = 0;
     var i: usize = 0;
-    while (i < part.len and nt < 8) {
-        while (i < part.len and (part[i] == ' ' or part[i] == '>' or part[i] == '+' or part[i] == '~')) : (i += 1) {}
+    while (i < part.len and nt < 12) {
+        while (i < part.len and (part[i] == ' ' or part[i] == '\t' or part[i] == '>' or part[i] == '+' or part[i] == '~')) : (i += 1) {}
         if (i >= part.len) break;
         if (part[i] == ':') {
-            while (i < part.len and part[i] != ' ') : (i += 1) {}
-            continue;
+            // leading pseudo (e.g. :root) is a token too
         }
         const st = i;
-        while (i < part.len and part[i] != ' ' and part[i] != '>' and part[i] != ':') : (i += 1) {}
-        toks[nt] = part[st..i]; nt += 1;
-        if (i < part.len and part[i] == ':') { while (i < part.len and part[i] != ' ') : (i += 1) {} }
+        var dep: i32 = 0;
+        while (i < part.len) : (i += 1) {
+            if (part[i] == '(') dep += 1 else if (part[i] == ')') dep -= 1;
+            if (dep == 0 and (part[i] == ' ' or part[i] == '\t' or part[i] == '>' or part[i] == '+' or part[i] == '~')) break;
+        }
+        if (i > st) { toks[nt] = part[st..i]; nt += 1; }
     }
     if (nt == 0) return false;
-    if (!tokenMatches(el, toks[nt - 1])) return false;
+    if (!matchCompoundToken(el, toks[nt - 1])) return false;
+    if (nt == 1) return true;
     var ti: usize = nt - 1;
     var cur = field(el, 3);
     var guard: u32 = 0;
     while (ti > 0 and guard < 32) : (guard += 1) {
         if (kindOf(cur) != K_DOM) return false;
-        if (tokenMatches(cur, toks[ti - 1])) { ti -= 1; }
+        if (matchCompoundToken(cur, toks[ti - 1])) { ti -= 1; }
         cur = field(cur, 3);
     }
     return ti == 0;
@@ -2958,10 +3593,7 @@ fn parseColor(raw: []const u8) [4]u8 {
     }
     return .{ 255, 255, 255, 255 };
 }
-fn parseLen(raw: []const u8, base: f32, fsz: f32) f32 {
-    var vb: [128]u8 = undefined;
-    const s0 = cssVar(raw, &vb);
-    const s = std.mem.trim(u8, s0, " \t\r\n");
+fn parseLenSimple(s: []const u8, base: f32, fsz: f32) f32 {
     if (s.len == 0) return 0;
     var i: usize = 0;
     while (i < s.len and !((s[i] >= '0' and s[i] <= '9') or s[i] == '-' or s[i] == '.')) : (i += 1) {}
@@ -2977,6 +3609,67 @@ fn parseLen(raw: []const u8, base: f32, fsz: f32) f32 {
     if (std.mem.startsWith(u8, s[i..], "vw")) return num * 512.0 / 100.0;
     if (std.mem.startsWith(u8, s[i..], "em")) return num * fsz;
     return num;
+}
+fn parseLenArg(raw: []const u8, base: f32, fsz: f32) f32 {
+    var vb: [128]u8 = undefined;
+    const t = std.mem.trim(u8, cssVar(raw, &vb), " \t\r\n");
+    return parseLen(t, base, fsz);
+}
+fn parseLen(raw: []const u8, base: f32, fsz: f32) f32 {
+    var vb: [128]u8 = undefined;
+    const s = std.mem.trim(u8, cssVar(raw, &vb), " \t\r\n");
+    if (s.len == 0) return 0;
+    if (s.len > 6 and s[s.len - 1] == ')') {
+        const is_clamp = std.mem.startsWith(u8, s, "clamp(");
+        const is_min = std.mem.startsWith(u8, s, "min(");
+        const is_max = std.mem.startsWith(u8, s, "max(");
+        const is_calc = std.mem.startsWith(u8, s, "calc(");
+        if (is_clamp or is_min or is_max) {
+            const inner = s[(if (is_clamp) 6 else 4) .. s.len - 1];
+            var parts: [4][]const u8 = undefined;
+            var np: usize = 0;
+            var depth: i32 = 0;
+            var start: usize = 0;
+            var k: usize = 0;
+            while (k <= inner.len and np < 4) : (k += 1) {
+                if (k < inner.len and inner[k] == '(') depth += 1
+                else if (k < inner.len and inner[k] == ')') depth -= 1;
+                if (k == inner.len or (inner[k] == ',' and depth == 0)) {
+                    parts[np] = inner[start..k]; np += 1; start = k + 1;
+                }
+            }
+            if (np >= 2) {
+                var vals: [4]f32 = .{ 0, 0, 0, 0 };
+                var q: usize = 0;
+                while (q < np) : (q += 1) vals[q] = parseLenArg(parts[q], base, fsz);
+                if (is_clamp and np >= 3) return @min(@max(vals[0], vals[1]), vals[2]);
+                if (is_min) { var r = vals[0]; q = 1; while (q < np) : (q += 1) r = @min(r, vals[q]); return r; }
+                if (is_max) { var r = vals[0]; q = 1; while (q < np) : (q += 1) r = @max(r, vals[q]); return r; }
+            }
+        }
+        if (is_calc) {
+            const inner = s[5 .. s.len - 1];
+            // fold simple a +/- b terms; unary signs allowed
+            var total: f32 = 0; var sign: f32 = 1; var k: usize = 0; var any = false;
+            while (k < inner.len) {
+                while (k < inner.len and (inner[k] == ' ' or inner[k] == '\t')) : (k += 1) {}
+                if (k >= inner.len) break;
+                if (inner[k] == '+') { sign = 1; k += 1; continue; }
+                if (inner[k] == '-') { sign = -1; k += 1; continue; }
+                const term_st = k;
+                var dep: i32 = 0;
+                while (k < inner.len) : (k += 1) {
+                    if (inner[k] == '(') dep += 1 else if (inner[k] == ')') dep -= 1;
+                    if (dep == 0 and (inner[k] == '+' or inner[k] == '-') and k > term_st) break;
+                }
+                const term = std.mem.trim(u8, inner[term_st..k], " \t");
+                total += sign * parseLenArg(term, base, fsz);
+                sign = 1; any = true;
+            }
+            if (any) return total;
+        }
+    }
+    return parseLenSimple(s, base, fsz);
 }
 fn box4(raw: []const u8, base: f32, fsz: f32) [4]f32 {
     const out: [4]f32 = .{ 0, 0, 0, 0 };
@@ -3286,9 +3979,173 @@ fn effDisplay(el: u32, out: []u8) []const u8 {
 fn isInlineDisp(d: []const u8) bool {
     return std.mem.eql(u8, d, "inline") or std.mem.eql(u8, d, "inline-block") or std.mem.eql(u8, d, "inline-flex");
 }
+fn renderTextOf(el: u32, buf: []u8) []const u8 {
+    if (kindOf(el) != K_DOM) return "";
+    var tb: [32]u8 = undefined;
+    const tag = toBuf(field(el, 1), &tb);
+    if (std.mem.eql(u8, tag, "input") or std.mem.eql(u8, tag, "textarea")) {
+        const v = getPropC(el, "value");
+        if (kindOf(v) == K_STR and strLen(v) > 0) return toBuf(v, buf);
+        const ph = getPropC(el, "placeholder");
+        if (kindOf(ph) == K_STR and strLen(ph) > 0) return toBuf(ph, buf);
+        return "";
+    }
+    return toBuf(domText(el), buf);
+}
+fn borderPx(el: u32, fontsz: f32) f32 {
+    var b: [256]u8 = undefined;
+    const bs = cprop(el, "border", &b);
+    if (bs.len == 0 or std.mem.eql(u8, std.mem.trim(u8, bs, " \t"), "none")) return 0;
+    return @max(0, parseLen(bs, 1.0, fontsz));
+}
+fn flexGrowOf(el: u32) bool {
+    var b: [128]u8 = undefined;
+    const gs = cprop(el, "flex-grow", &b);
+    if (gs.len > 0) return parseF32Str(gs) > 0.01;
+    var fb_: [128]u8 = undefined;
+    const fs = std.mem.trim(u8, cprop(el, "flex", &fb_), " \t");
+    if (fs.len == 0) return false;
+    // only a single positive number (flex:1 / flex:2) grows; "0 0 30px" does not
+    if (std.mem.indexOfScalar(u8, fs, ' ') != null) return false;
+    return parseF32Str(fs) > 0.01;
+}
+fn flexBasisOf(el: u32, fontsz: f32) f32 {
+    var b: [128]u8 = undefined;
+    const bs = cprop(el, "flex-basis", &b);
+    if (bs.len > 0 and !std.mem.eql(u8, std.mem.trim(u8, bs, " \t"), "auto")) return @max(0, parseLen(bs, 512.0, fontsz));
+    var fb_: [128]u8 = undefined;
+    const fs = std.mem.trim(u8, cprop(el, "flex", &fb_), " \t");
+    if (fs.len == 0 or std.mem.indexOfScalar(u8, fs, ' ') == null) return 0;
+    var it = std.mem.tokenizeAny(u8, fs, " \t");
+    var last: []const u8 = "";
+    while (it.next()) |tok| last = tok;
+    if (last.len == 0) return 0;
+    if (std.ascii.isDigit(last[0])) return @max(0, parseLen(last, 512.0, fontsz));
+    return 0;
+}
+fn marginAuto(el: u32, side: []const u8) bool {
+    var nb: [64]u8 = undefined;
+    var nbuf: [40]u8 = undefined;
+    const name = std.fmt.bufPrint(&nb, "margin-{s}", .{side}) catch return false;
+    const v = std.mem.trim(u8, cprop(el, name, &nbuf), " \t");
+    if (v.len > 0) return std.mem.eql(u8, v, "auto");
+    var mb: [128]u8 = undefined;
+    const ms = std.mem.trim(u8, cprop(el, "margin", &mb), " \t");
+    if (ms.len == 0) return false;
+    var toks: [4][]const u8 = .{ "", "", "", "" };
+    var nt: usize = 0;
+    var it = std.mem.tokenizeAny(u8, ms, " \t");
+    while (it.next()) |tok| { if (nt < 4) { toks[nt] = tok; nt += 1; } }
+    if (nt == 0) return false;
+    const idx: usize = if (std.mem.eql(u8, side, "top")) 0 else if (std.mem.eql(u8, side, "right")) (if (nt >= 4) @as(usize,1) else if (nt >= 2) @as(usize,1) else 0) else if (std.mem.eql(u8, side, "bottom")) (if (nt >= 3) @as(usize,2) else if (nt >= 2) @as(usize,0) else 0) else (if (nt >= 4) @as(usize,3) else if (nt >= 2) @as(usize,1) else 0);
+    return std.mem.eql(u8, toks[idx], "auto");
+}
+fn marginOf(el: u32, side: []const u8, base: f32, fontsz: f32) f32 {
+    if (marginAuto(el, side)) return 0;
+    var nb: [64]u8 = undefined;
+    const name = std.fmt.bufPrint(&nb, "margin-{s}", .{side}) catch return 0;
+    var vb: [128]u8 = undefined;
+    const v = std.mem.trim(u8, cprop(el, name, &vb), " \t");
+    if (v.len > 0) return parseLen(v, base, fontsz);
+    var mb: [128]u8 = undefined;
+    const ms = std.mem.trim(u8, cprop(el, "margin", &mb), " \t");
+    if (ms.len == 0) return 0;
+    var toks: [4][]const u8 = .{ "", "", "", "" };
+    var nt: usize = 0;
+    var it = std.mem.tokenizeAny(u8, ms, " \t");
+    while (it.next()) |tok| { if (nt < 4) { toks[nt] = tok; nt += 1; } }
+    if (nt == 0) return 0;
+    const idx: usize = if (std.mem.eql(u8, side, "top")) 0 else if (std.mem.eql(u8, side, "right")) (if (nt >= 2) @as(usize,1) else 0) else if (std.mem.eql(u8, side, "bottom")) (if (nt >= 3) @as(usize,2) else if (nt >= 2) @as(usize,0) else 0) else (if (nt >= 4) @as(usize,3) else if (nt >= 2) @as(usize,1) else 0);
+    if (std.mem.eql(u8, toks[idx], "auto")) return 0;
+    return parseLen(toks[idx], base, fontsz);
+}
+fn wrapLines(txt: []const u8, maxw_px: i32, scale: i32, starts: *[64]usize, ends: *[64]usize) u32 {
+    if (txt.len == 0) return 0;
+    const cw_px: i32 = @max(1, 6 * scale);
+    const maxpx: i32 = if (maxw_px <= 0) 1000000 else maxw_px;
+    var nl: u32 = 0;
+    var ls: usize = 0;
+    var last_space: usize = 0;
+    var has_space = false;
+    var line_w: i32 = 0;
+    var i: usize = 0;
+    while (i < txt.len and nl < 64) {
+        const ch = txt[i];
+        if (ch == '\n') {
+            starts[nl] = ls; ends[nl] = i; nl += 1;
+            i += 1; ls = i; line_w = 0; has_space = false;
+            continue;
+        }
+        if (ch == ' ' or ch == '\t') {
+            if (line_w == 0) { i += 1; ls = i; continue; }
+            has_space = true; last_space = i;
+            i += 1; line_w += cw_px;
+            continue;
+        }
+        var step: usize = 1;
+        var tok_w: i32 = cw_px;
+        if (i + 2 < txt.len and txt[i] == 0xE2 and txt[i + 1] == 0x9D and txt[i + 2] == 0xA4) {
+            step = 3;
+            if (i + 5 < txt.len and txt[i + 3] == 0xEF and txt[i + 4] == 0xB8 and txt[i + 5] == 0x8F) step = 6;
+            tok_w = 9 * scale;
+        } else if (ch >= 0xC0) {
+            while (i + step < txt.len and step < 4 and (txt[i + step] & 0xC0) == 0x80) step += 1;
+            tok_w = cw_px;
+        }
+        if (line_w > 0 and line_w + tok_w > maxpx) {
+            if (has_space and last_space > ls) {
+                starts[nl] = ls; ends[nl] = last_space; nl += 1;
+                ls = last_space + 1; i = ls; line_w = 0; has_space = false;
+                continue;
+            }
+            starts[nl] = ls; ends[nl] = i; nl += 1;
+            ls = i; line_w = 0; has_space = false;
+            continue;
+        }
+        i += step;
+        line_w += tok_w;
+    }
+    if (nl < 64 and (ls < txt.len or nl == 0)) {
+        var e = @min(i, txt.len);
+        while (e > ls and (txt[e - 1] == ' ' or txt[e - 1] == '\t')) e -= 1;
+        starts[nl] = ls; ends[nl] = e; nl += 1;
+    }
+    return nl;
+}
+fn textLinesHeight(txt: []const u8, maxw_px: i32, scale: i32, starts: *[64]usize, ends: *[64]usize) f32 {
+    const nl = wrapLines(txt, maxw_px, scale, starts, ends);
+    if (nl == 0) return 0;
+    return @as(f32, @floatFromInt(nl * 8 - 1)) * @as(f32, @floatFromInt(scale));
+}
+fn drawWrapped(x0: i32, y0: i32, txt: []const u8, maxw_px: i32, scale: i32, col: [4]u8, al: []const u8, boxw: i32, starts: *[64]usize, ends: *[64]usize) void {
+    const nl = wrapLines(txt, maxw_px, scale, starts, ends);
+    var ln: u32 = 0;
+    while (ln < nl) : (ln += 1) {
+        const part = txt[starts[ln]..ends[ln]];
+        if (part.len == 0) continue;
+        const lw = textWidth(part, scale);
+        var tx = x0;
+        if (std.mem.eql(u8, al, "center")) tx = x0 + @divTrunc(boxw - lw, 2) else if (std.mem.eql(u8, al, "right")) tx = x0 + boxw - lw;
+        if (tx < x0) tx = x0;
+        drawGlyphs(tx, y0 + @as(i32, @intCast(ln)) * 8 * scale, part, scale, col, @max(maxw_px, lw + 8));
+    }
+}
 const NatSz = struct { w: f32 = 0, h: f32 = 0, fs: f32 = 14 };
-fn natSize(el: u32, pfont: f32, depth: u32) NatSz {
-    if (kindOf(el) != K_DOM or depth > 8) return .{ .fs = pfont };
+const MAX_FLOW = 32;
+const FlowChild = struct {
+    h: u32 = 0,
+    sz: NatSz = .{},
+    ml: f32 = 0,
+    mr: f32 = 0,
+    mt: f32 = 0,
+    mb: f32 = 0,
+    grow: bool = false,
+    auto_lr: bool = false,
+    auto_tb: bool = false,
+    inline_d: bool = false,
+};
+fn natSize(el: u32, pfont: f32, depth: u32, cw: f32, ch: f32) NatSz {
+    if (kindOf(el) != K_DOM or depth > 10) return .{ .fs = pfont };
     var b: [256]u8 = undefined;
     var bd: [256]u8 = undefined;
     const disp = effDisplay(el, &bd);
@@ -3297,41 +4154,74 @@ fn natSize(el: u32, pfont: f32, depth: u32) NatSz {
     const fs_s = cprop(el, "font-size", &fb_);
     var fontsz = if (fs_s.len > 0) parseLen(fs_s, 384.0, pfont) else pfont;
     if (fontsz < 4) fontsz = 12;
-    const txt = domText(el);
-    var tb: [256]u8 = undefined;
-    const ts = toBuf(txt, &tb);
-    const scale: i32 = @max(1, @as(i32, @intFromFloat(@floor(fontsz / 7.0 + 0.5))));
-    const tw: f32 = if (ts.len > 0) @floatFromInt(textWidth(ts, scale)) else 0;
-    const th: f32 = if (ts.len > 0) @floatFromInt(7 * scale) else 0;
-    const pad = box4(cprop(el, "padding", &b), 512.0, fontsz);
-    const bs = cprop(el, "border", &b);
-    var bq: f32 = 0;
-    if (bs.len > 0 and !std.mem.eql(u8, std.mem.trim(u8, bs, " \t"), "none")) bq = @max(0, parseLen(bs, 1.0, fontsz));
-    const border_lr = if (bq > 0) bq * 2 else 0;
-    const border_tb = border_lr;
-    var w: f32 = 0; var h: f32 = 0;
+    const pad = box4(cprop(el, "padding", &b), cw, fontsz);
+    const bq = borderPx(el, fontsz);
     var wb: [256]u8 = undefined;
     const ws = cprop(el, "width", &wb);
     var hb: [256]u8 = undefined;
     const hs = cprop(el, "height", &hb);
-    const fixed_w = ws.len > 0;
+    var fixed_w = ws.len > 0;
+    var wprop: f32 = if (fixed_w) parseLen(ws, cw, fontsz) else 0;
+    if (!fixed_w) {
+        const fbw = flexBasisOf(el, fontsz);
+        if (fbw > 0) { wprop = fbw; fixed_w = true; }
+    }
     const fixed_h = hs.len > 0;
-    if (fixed_w) w = parseLen(ws, 512.0, fontsz);
-    if (fixed_h) h = parseLen(hs, 384.0, fontsz);
-    var cw: f32 = tw;
-    var chh: f32 = th;
+    var hprop: f32 = if (fixed_h) parseLen(hs, ch, fontsz) else 0;
+    var mb: [128]u8 = undefined;
+    const mws = cprop(el, "max-width", &mb);
+    const maxw: f32 = if (mws.len > 0) parseLen(mws, cw, fontsz) else -1;
+    var mnb: [128]u8 = undefined;
+    const mns = cprop(el, "min-width", &mnb);
+    const minw: f32 = if (mns.len > 0) parseLen(mns, cw, fontsz) else -1;
+    var mh2: [128]u8 = undefined;
+    const mhs = cprop(el, "max-height", &mh2);
+    const maxh: f32 = if (mhs.len > 0) parseLen(mhs, ch, fontsz) else -1;
+    if (fixed_w) {
+        if (maxw > 0 and wprop > maxw) wprop = maxw;
+        if (minw > 0 and wprop < minw) wprop = minw;
+    }
+    if (fixed_h and maxh > 0 and hprop > maxh) hprop = maxh;
+    var inner_avail: f32 = @max(0, cw - pad[3] - pad[1] - 2 * bq);
+    if (fixed_w) inner_avail = @max(0, wprop - pad[3] - pad[1] - 2 * bq)
+    else if (maxw > 0) {
+        const cap = @max(0, maxw - pad[3] - pad[1] - 2 * bq);
+        if (inner_avail > cap) inner_avail = cap;
+    }
+    const inner_h_avail: f32 = if (fixed_h) @max(0, hprop - pad[0] - pad[2] - 2 * bq) else 10000;
+    var tbuf: [512]u8 = undefined;
+    const ts = renderTextOf(el, &tbuf);
+    const scale: i32 = @max(1, @as(i32, @intFromFloat(@floor(fontsz / 7.0 + 0.5))));
+    var lstarts: [64]usize = undefined;
+    var lends: [64]usize = undefined;
+    var tw0: f32 = 0;
+    if (ts.len > 0) {
+        tw0 = @floatFromInt(textWidth(ts, scale));
+        if (!fixed_w and tw0 > inner_avail) tw0 = inner_avail;
+    }
     const flex = std.mem.eql(u8, disp, "flex") or std.mem.eql(u8, disp, "inline-flex");
+    var fdb: [64]u8 = undefined;
+    const col_flex = flex and std.mem.indexOf(u8, cprop(el, "flex-direction", &fdb), "column") != null;
+    var fwb: [64]u8 = undefined;
+    const row_wrap = flex and !col_flex and std.mem.indexOf(u8, cprop(el, "flex-wrap", &fwb), "wrap") != null;
+    const is_grid = std.mem.startsWith(u8, disp, "grid");
     var gb: [64]u8 = undefined;
     const gs = cprop(el, "gap", &gb);
-    const gap: f32 = if (gs.len > 0) parseLen(gs, 512.0, fontsz) else 0;
-    const ch = field(el, 4);
-    const n = arrLen(ch);
-    var sumw: f32 = 0; var maxh: f32 = 0; var maxw: f32 = 0; var sumh: f32 = 0;
+    const gap: f32 = if (gs.len > 0) parseLen(gs, cw, fontsz) else 0;
+    var childs: [MAX_FLOW]FlowChild = undefined;
+    var nc: usize = 0;
+    var sumw: f32 = 0;
+    var sumh: f32 = 0;
+    var max_cw: f32 = 0;
+    var max_ch: f32 = 0;
     var nflow: u32 = 0;
     var all_inline = true;
+    var min_inline_h: f32 = 0;
+    const chs = field(el, 4);
+    const n = arrLen(chs);
     var j: u32 = 0;
     while (j < n) : (j += 1) {
-        const c0 = arrGet(ch, j);
+        const c0 = arrGet(chs, j);
         if (kindOf(c0) != K_DOM) continue;
         var cb: [128]u8 = undefined;
         const cd = effDisplay(c0, &cb);
@@ -3339,49 +4229,146 @@ fn natSize(el: u32, pfont: f32, depth: u32) NatSz {
         var pb: [128]u8 = undefined;
         const cp = cprop(c0, "position", &pb);
         if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) continue;
-        const s0 = natSize(c0, fontsz, depth + 1);
-        var mlb: [64]u8 = undefined;
-        const mls = cprop(c0, "margin-left", &mlb);
-        const ml: f32 = if (mls.len > 0) parseLen(mls, 512.0, fontsz) else 0;
-        sumw += s0.w + ml;
-        if (s0.h > maxh) maxh = s0.h;
-        if (s0.w > maxw) maxw = s0.w;
-        var mtb: [64]u8 = undefined;
-        const mts = cprop(c0, "margin-top", &mtb);
-        const mt: f32 = if (mts.len > 0) parseLen(mts, 384.0, fontsz) else 0;
-        var mbb: [64]u8 = undefined;
-        const mbs = cprop(c0, "margin-bottom", &mbb);
-        const mb: f32 = if (mbs.len > 0) parseLen(mbs, 384.0, fontsz) else 0;
-        sumh += s0.h + mt + mb;
+        const sz = natSize(c0, fontsz, depth + 1, inner_avail, inner_h_avail);
+        var fc = FlowChild{ .h = c0, .sz = sz };
+        fc.ml = marginOf(c0, "left", inner_avail, fontsz);
+        fc.mr = marginOf(c0, "right", inner_avail, fontsz);
+        fc.mt = marginOf(c0, "top", inner_avail, fontsz);
+        fc.mb = marginOf(c0, "bottom", inner_avail, fontsz);
+        fc.grow = flex and !col_flex and flexGrowOf(c0);
+        fc.auto_lr = marginAuto(c0, "left") or marginAuto(c0, "right");
+        fc.auto_tb = marginAuto(c0, "top") or marginAuto(c0, "bottom");
+        fc.inline_d = isInlineDisp(cd);
+        if (nc < MAX_FLOW) { childs[nc] = fc; nc += 1; }
+        sumw += sz.w + fc.ml + fc.mr;
+        sumh += sz.h + fc.mt + fc.mb;
+        if (sz.w + fc.ml + fc.mr > max_cw) max_cw = sz.w + fc.ml + fc.mr;
+        if (sz.h + fc.mt + fc.mb > max_ch) max_ch = sz.h + fc.mt + fc.mb;
         nflow += 1;
-        if (!isInlineDisp(cd)) all_inline = false;
+        if (!fc.inline_d) all_inline = false;
+        if (fc.inline_d and sz.h > min_inline_h) min_inline_h = sz.h;
     }
-    if (flex) {
-        const n_gaps: f32 = if (nflow > 1) @as(f32, @floatFromInt(nflow - 1)) * gap else 0;
-        cw = @max(tw, sumw + n_gaps);
-        chh = @max(th, maxh);
+    var content_w: f32 = inner_avail;
+    var content_h: f32 = 0;
+    var text_h: f32 = 0;
+    if (fixed_w) content_w = inner_avail;
+    if (flex and col_flex) {
+        if (!fixed_w) {
+            var cw_nat = @max(tw0, max_cw);
+            if (cw_nat > inner_avail) cw_nat = inner_avail;
+            content_w = cw_nat;
+        }
+        text_h = textLinesHeight(ts, @intFromFloat(@max(1, content_w)), scale, &lstarts, &lends);
+        var ch_nat = text_h + sumh;
+        if (nflow > 1) ch_nat += gap * @as(f32, @floatFromInt(nflow - 1));
+        content_h = ch_nat;
+    } else if (flex and !col_flex) {
+        if (!fixed_w) {
+            if (row_wrap) {
+                const sw = sumw + (if (nflow > 1) gap * @as(f32, @floatFromInt(nflow - 1)) else 0);
+                content_w = @min(inner_avail, @max(sw, 1));
+            } else {
+                const sw = sumw + (if (nflow > 1) gap * @as(f32, @floatFromInt(nflow - 1)) else 0);
+                content_w = @min(inner_avail, @max(sw, 1));
+            }
+        }
+        text_h = textLinesHeight(ts, @intFromFloat(@max(1, content_w)), scale, &lstarts, &lends);
+        if (row_wrap) {
+            var row_w: f32 = 0; var row_h: f32 = 0; var total_h: f32 = 0; var rows: u32 = 0;
+            var k: usize = 0;
+            while (k < nc) : (k += 1) {
+                const cw_ = childs[k].sz.w + childs[k].ml + childs[k].mr;
+                const ch_ = childs[k].sz.h + childs[k].mt + childs[k].mb;
+                const add = if (row_w > 0) gap + cw_ else cw_;
+                if (row_w > 0 and row_w + add > content_w) {
+                    total_h += row_h; rows += 1; row_w = cw_; row_h = ch_;
+                } else {
+                    row_w += add; if (ch_ > row_h) row_h = ch_;
+                }
+            }
+            if (row_w > 0) { total_h += row_h; rows += 1; }
+            if (rows > 1) total_h += gap * @as(f32, @floatFromInt(rows - 1));
+            content_h = @max(text_h, total_h);
+        } else {
+            content_h = @max(text_h, max_ch);
+        }
+    } else if (is_grid) {
+        if (!fixed_w) content_w = inner_avail;
+        var cols: usize = 1;
+        var gtb: [128]u8 = undefined;
+        const gts = cprop(el, "grid-template-columns", &gtb);
+        if (gts.len > 0) {
+            var it = std.mem.tokenizeAny(u8, gts, " \t");
+            var cc: usize = 0;
+            while (it.next()) |_| cc += 1;
+            if (cc > 0) cols = cc;
+        }
+        if (cols > 8) cols = 8;
+        const cell_w = @max(1, (content_w - gap * @as(f32, @floatFromInt(cols - 1))) / @as(f32, @floatFromInt(cols)));
+        const rows: usize = if (nc == 0) 0 else (nc + cols - 1) / cols;
+        var total_h: f32 = 0;
+        var r: usize = 0;
+        while (r < rows) : (r += 1) {
+            var rh: f32 = 0;
+            var cc: usize = 0;
+            while (cc < cols) : (cc += 1) {
+                const idx = r * cols + cc;
+                if (idx >= nc) break;
+                const sz2 = natSize(childs[idx].h, fontsz, depth + 1, cell_w, inner_h_avail);
+                if (sz2.h > rh) rh = sz2.h;
+            }
+            total_h += rh;
+        }
+        if (rows > 0) total_h += gap * @as(f32, @floatFromInt(rows - 1));
+        content_h = @max(text_h, total_h);
+    } else if (ts.len > 0 and nflow > 0) {
+        if (!fixed_w) {
+            var cw_nat = @max(tw0, max_cw);
+            if (cw_nat > inner_avail) cw_nat = inner_avail;
+            content_w = cw_nat;
+        }
+        text_h = textLinesHeight(ts, @intFromFloat(@max(1, content_w)), scale, &lstarts, &lends);
+        content_h = text_h + sumh;
     } else if (nflow > 0 and all_inline) {
-        cw = tw + sumw;
-        chh = @max(th, maxh);
+        if (!fixed_w) {
+            var cw_nat = tw0 + sumw;
+            if (cw_nat > inner_avail) cw_nat = inner_avail;
+            content_w = cw_nat;
+        }
+        text_h = textLinesHeight(ts, @intFromFloat(@max(1, content_w)), scale, &lstarts, &lends);
+        content_h = @max(text_h, min_inline_h);
+        if (ts.len > 0) content_h = @max(content_h, text_h + min_inline_h);
     } else if (nflow > 0) {
-        cw = @max(tw, maxw);
-        chh = th + sumh;
+        if (!fixed_w) {
+            var cw_nat = @max(tw0, max_cw);
+            if (cw_nat > inner_avail) cw_nat = inner_avail;
+            content_w = cw_nat;
+        }
+        text_h = textLinesHeight(ts, @intFromFloat(@max(1, content_w)), scale, &lstarts, &lends);
+        content_h = text_h + sumh;
+    } else {
+        if (!fixed_w) content_w = wind_tw(tw0, inner_avail);
+        text_h = textLinesHeight(ts, @intFromFloat(@max(1, content_w)), scale, &lstarts, &lends);
+        content_h = text_h;
     }
-    const natw = cw + pad[1] + pad[3] + border_lr;
-    const nath = chh + pad[0] + pad[2] + border_tb;
-    return .{
-        .w = if (fixed_w) w else natw,
-        .h = if (fixed_h) h else nath,
-        .fs = fontsz,
-    };
+    var w_out: f32 = if (fixed_w) wprop else content_w + pad[1] + pad[3] + 2 * bq;
+    var h_out: f32 = if (fixed_h) hprop else content_h + pad[0] + pad[2] + 2 * bq;
+    if (maxw > 0 and w_out > maxw) w_out = maxw;
+    if (minw > 0 and w_out < minw) w_out = minw;
+    if (maxh > 0 and h_out > maxh) h_out = maxh;
+    return .{ .w = w_out, .h = h_out, .fs = fontsz };
 }
-fn renderEl(el: u32, ox: f32, oy: f32, ow: f32, oh: f32, pfont: f32, pcol: [4]u8, depth: u32) void {
+fn wind_tw(tw0: f32, avail: f32) f32 {
+    if (tw0 <= 0) return 0;
+    return @min(tw0, @max(0, avail));
+}
+fn renderEl(el: u32, ox: f32, oy: f32, ow: f32, oh: f32, pfont: f32, pcol: [4]u8, depth: u32, pcw: f32, pch: f32) void {
     if (kindOf(el) != K_DOM or depth > 16) return;
     if (dbg_render_budget >= 8192) return;
     dbg_render_budget += 1;
     var tgb: [32]u8 = undefined;
     const tag_s = toBuf(field(el, 1), &tgb);
-    const skip_paint = std.mem.eql(u8, tag_s, "canvas") or std.mem.eql(u8, tag_s, "body") or std.mem.eql(u8, tag_s, "html");
+    const skip_paint = std.mem.eql(u8, tag_s, "canvas") or std.mem.eql(u8, tag_s, "body") or std.mem.eql(u8, tag_s, "html") or std.mem.eql(u8, tag_s, "br");
     var b: [256]u8 = undefined;
     var bd: [256]u8 = undefined;
     const disp = effDisplay(el, &bd);
@@ -3393,12 +4380,12 @@ fn renderEl(el: u32, ox: f32, oy: f32, ow: f32, oh: f32, pfont: f32, pcol: [4]u8
     const color = parseColor(cprop(el, "color", &b));
     const col = if (color[3] > 0) color else pcol;
     const pos_s = cprop(el, "position", &b);
-    const is_abs = std.mem.eql(u8, pos_s, "absolute") or std.mem.eql(u8, pos_s, "fixed");
     const is_fixed = std.mem.eql(u8, pos_s, "fixed");
+    const is_abs = is_fixed or std.mem.eql(u8, pos_s, "absolute");
     const bx: f32 = if (is_fixed) 0 else ox;
     const by: f32 = if (is_fixed) 0 else oy;
-    const bw: f32 = if (is_fixed) 512 else ow;
-    const bh: f32 = if (is_fixed) 384 else oh;
+    const bw: f32 = if (is_fixed) 512 else pcw;
+    const bh: f32 = if (is_fixed) 384 else pch;
     var b_l: [256]u8 = undefined; const left_s = cprop(el, "left", &b_l);
     var b_r: [256]u8 = undefined; const right_s = cprop(el, "right", &b_r);
     var b_t: [256]u8 = undefined; const top_s = cprop(el, "top", &b_t);
@@ -3406,39 +4393,59 @@ fn renderEl(el: u32, ox: f32, oy: f32, ow: f32, oh: f32, pfont: f32, pcol: [4]u8
     var b_w: [256]u8 = undefined; const width_s = cprop(el, "width", &b_w);
     var b_h: [256]u8 = undefined; const height_s = cprop(el, "height", &b_h);
     var b_i: [256]u8 = undefined; const inset_s = cprop(el, "inset", &b_i);
-    const nat = natSize(el, pfont, depth);
-    if (nat.fs > fontsz and fs_s.len == 0) fontsz = nat.fs;
-    var w: f32 = if (width_s.len > 0) parseLen(width_s, bw, fontsz) else nat.w;
-    var h: f32 = if (height_s.len > 0) parseLen(height_s, bh, fontsz) else nat.h;
+    var b_mw: [128]u8 = undefined; const maxw_s = cprop(el, "max-width", &b_mw);
+    var b_mh: [128]u8 = undefined; const maxh_s = cprop(el, "max-height", &b_mh);
     var x: f32 = ox; var y: f32 = oy;
-    if (inset_s.len > 0) {
-        const iv = parseLen(inset_s, bw, fontsz);
-        x = bx + iv; y = by + iv; w = bw - 2 * iv; h = bh - 2 * iv;
-    }
+    var w: f32 = ow; var h: f32 = oh;
     if (is_abs) {
+        x = bx; y = by; w = bw; h = bh;
+        var inset_fill = false;
+        if (inset_s.len > 0) {
+            const iv = parseLen(inset_s, bw, fontsz);
+            x = bx + iv; y = by + iv; w = bw - 2 * iv; h = bh - 2 * iv;
+            inset_fill = true;
+        }
         const lv = if (left_s.len > 0) parseLen(left_s, bw, fontsz) else -99999;
         const rv = if (right_s.len > 0) parseLen(right_s, bw, fontsz) else -99999;
         const tv = if (top_s.len > 0) parseLen(top_s, bh, fontsz) else -99999;
         const bv = if (bottom_s.len > 0) parseLen(bottom_s, bh, fontsz) else -99999;
+        if (width_s.len > 0) w = parseLen(width_s, bw, fontsz)
+        else if (lv > -90000 and rv > -90000) w = bw - lv - rv
+        else if (!inset_fill) {
+            const sz0 = natSize(el, pfont, depth, bw, bh);
+            w = sz0.w;
+        }
+        if (height_s.len > 0) h = parseLen(height_s, bh, fontsz)
+        else if (tv > -90000 and bv > -90000) h = bh - tv - bv
+        else if (!inset_fill) {
+            const sz0 = natSize(el, pfont, depth, bw, bh);
+            h = sz0.h;
+        }
         if (lv > -90000) x = bx + lv else if (rv > -90000) x = bx + bw - rv - w;
-        if (lv > -90000 and rv > -90000) { w = bw - lv - rv; }
         if (tv > -90000) y = by + tv else if (bv > -90000) y = by + bh - bv - h;
-        if (tv > -90000 and bv > -90000) { h = bh - tv - bv; }
+        if (maxw_s.len > 0) { const mw = parseLen(maxw_s, bw, fontsz); if (mw > 0 and w > mw) w = mw; }
+        if (maxh_s.len > 0) { const mh = parseLen(maxh_s, bh, fontsz); if (mh > 0 and h > mh) h = mh; }
+    } else {
+        if (width_s.len > 0 and !std.mem.eql(u8, width_s, "auto")) {
+            const ww = parseLen(width_s, pcw, fontsz);
+            if (ww > 0) w = ww;
+        }
+        if (height_s.len > 0 and !std.mem.eql(u8, height_s, "auto")) {
+            const hh = parseLen(height_s, pch, fontsz);
+            if (hh > 0) h = hh;
+        }
+        if (maxw_s.len > 0) { const mw = parseLen(maxw_s, pcw, fontsz); if (mw > 0 and w > mw) w = mw; }
+        if (maxh_s.len > 0) { const mh = parseLen(maxh_s, pch, fontsz); if (mh > 0 and h > mh) h = mh; }
     }
-    const txt = domText(el);
-    var tb: [256]u8 = undefined;
-    const ts = toBuf(txt, &tb);
+    var tbuf: [512]u8 = undefined;
+    const ts = renderTextOf(el, &tbuf);
     const scale: i32 = @max(1, @as(i32, @intFromFloat(@floor(fontsz / 7.0 + 0.5))));
-    const tw: i32 = textWidth(ts, scale);
-    const th: i32 = 7 * scale;
     const tr_s = cprop(el, "transform", &b);
     if (std.mem.indexOf(u8, tr_s, "translateX(-50%)") != null) x -= w * 0.5;
     if (std.mem.indexOf(u8, tr_s, "translate(-50%,-50%)") != null) { x -= w * 0.5; y -= h * 0.5; }
     const pad = box4(cprop(el, "padding", &b), bw, fontsz);
-    var b_br: [256]u8 = undefined;
-    const border_s = cprop(el, "border", &b_br);
-    var bq: i32 = 0;
-    if (border_s.len > 0 and !std.mem.eql(u8, std.mem.trim(u8, border_s, " \t"), "none")) bq = @max(0, @as(i32, @intFromFloat(parseLen(border_s, 1.0, fontsz))));
+    const bq_f = borderPx(el, fontsz);
+    const bq: i32 = @intFromFloat(bq_f);
     var b_bg: [512]u8 = undefined;
     const bg_raw = cprop(el, "background", &b_bg);
     const is_radial = std.mem.indexOf(u8, bg_raw, "radial-gradient(") != null;
@@ -3446,12 +4453,14 @@ fn renderEl(el: u32, ox: f32, oy: f32, ow: f32, oh: f32, pfont: f32, pcol: [4]u8
     if (!skip_paint and is_radial) paintRadialGrad(x, y, w, h, bg_raw);
     if (!skip_paint and is_conic) paintConic(el, x, y, w, h);
     var bg = if (is_radial or is_conic) [4]u8{ 0, 0, 0, 0 } else parseColor(bg_raw);
-    if (bg[3] == 0 and !is_conic) bg = parseColor(cprop(el, "background-color", &b));
+    if (bg[3] == 0 and !is_conic and !is_radial) bg = parseColor(cprop(el, "background-color", &b));
     const op_s = cprop(el, "opacity", &b);
     if (op_s.len > 0) { const op = parseLen(op_s, 1.0, fontsz); bg[3] = @intFromFloat(@as(f32, @floatFromInt(bg[3])) * @min(1.0, @max(0.0, op))); }
     const rad = parseLen(cprop(el, "border-radius", &b), @min(bw, bh), fontsz);
     if (!skip_paint and bq == 0 and !is_radial and !is_conic and bg[3] > 0 and w > 0 and h > 0) roundRectPx(@intFromFloat(x), @intFromFloat(y), @intFromFloat(w), @intFromFloat(h), @intFromFloat(rad), bg);
-    if (!skip_paint and bg[3] > 0 and w > 0 and h > 0 and (bq > 0 or is_radial)) roundRectPx(@intFromFloat(x + @as(f32, @floatFromInt(bq))), @intFromFloat(y + @as(f32, @floatFromInt(bq))), @intFromFloat(w - @as(f32, @floatFromInt(bq * 2))), @intFromFloat(h - @as(f32, @floatFromInt(bq * 2))), @intFromFloat(@max(0.0, rad - @as(f32, @floatFromInt(bq)))), bg);
+    if (!skip_paint and bg[3] > 0 and w > 0 and h > 0 and (bq > 0 or is_radial) and !is_conic) roundRectPx(@intFromFloat(x + @as(f32, @floatFromInt(bq))), @intFromFloat(y + @as(f32, @floatFromInt(bq))), @intFromFloat(w - @as(f32, @floatFromInt(bq * 2))), @intFromFloat(h - @as(f32, @floatFromInt(bq * 2))), @intFromFloat(@max(0.0, rad - @as(f32, @floatFromInt(bq)))), bg);
+    var b_br: [256]u8 = undefined;
+    const border_s = cprop(el, "border", &b_br);
     if (!skip_paint and border_s.len > 0 and bq > 0) {
         const bc = parseBorderColor(border_s);
         if (bc[3] > 0) {
@@ -3465,115 +4474,486 @@ fn renderEl(el: u32, ox: f32, oy: f32, ow: f32, oh: f32, pfont: f32, pcol: [4]u8
             }
         }
     }
-    if (ts.len > 0) {
-        const ta = cprop(el, "text-align", &b);
-        const flex = std.mem.eql(u8, disp, "flex") or std.mem.eql(u8, disp, "inline-flex");
-        var jcb: [64]u8 = undefined;
-        const jc = std.mem.trim(u8, cprop(el, "justify-content", &jcb), " \t");
-        var tx: i32 = @intFromFloat(x + pad[3]);
-        if (std.mem.eql(u8, ta, "center") or std.mem.eql(u8, jc, "center")) tx = @intFromFloat(x + (w - @as(f32, @floatFromInt(tw))) * 0.5);
-        var ty: i32 = @intFromFloat(y + pad[0]);
-        if (flex) ty = @intFromFloat(y + (h - @as(f32, @floatFromInt(th))) * 0.5);
-        drawGlyphs(tx, ty, ts, scale, col, @intFromFloat(w));
+    const inner_x: f32 = x + bq_f + pad[3];
+    var inner_y: f32 = y + bq_f + pad[0];
+    const inner_w: f32 = @max(0, w - 2 * bq_f - pad[1] - pad[3]);
+    const inner_h: f32 = @max(0, h - 2 * bq_f - pad[0] - pad[2]);
+    const stop_raw = getPropC(el, "__scrollTop");
+    if (stop_raw != V_UNDEF and stop_raw != V_NULL and kindOf(stop_raw) == 0) {
+        const off = numOf(stop_raw);
+        if (off != 0 and off == off) inner_y -= off;
     }
-    const ch = field(el, 4);
-    var n: u32 = arrLen(ch);
     const flex = std.mem.eql(u8, disp, "flex") or std.mem.eql(u8, disp, "inline-flex");
+    var fdb: [64]u8 = undefined;
+    const col_flex = flex and std.mem.indexOf(u8, cprop(el, "flex-direction", &fdb), "column") != null;
+    var fwb: [64]u8 = undefined;
+    const row_wrap = flex and !col_flex and std.mem.indexOf(u8, cprop(el, "flex-wrap", &fwb), "wrap") != null;
+    const is_grid = std.mem.startsWith(u8, disp, "grid");
     var gb: [64]u8 = undefined;
     const gs = cprop(el, "gap", &gb);
     const gap: f32 = if (gs.len > 0) parseLen(gs, bw, fontsz) else 0;
     var ajb: [64]u8 = undefined;
-    const align_c = std.mem.eql(u8, std.mem.trim(u8, cprop(el, "align-items", &ajb), " \t"), "center");
-    var all_inline = true; var nflow: u32 = 0; var maxh: f32 = 0;
+    const aj = std.mem.trim(u8, cprop(el, "align-items", &ajb), " \t");
+    var jcb: [64]u8 = undefined;
+    const jc = std.mem.trim(u8, cprop(el, "justify-content", &jcb), " \t");
+    const ta = cprop(el, "text-align", &b);
+    var lstarts: [64]usize = undefined;
+    var lends: [64]usize = undefined;
+    var text_h: f32 = 0;
+    if (ts.len > 0) {
+        var al: []const u8 = ta;
+        if (flex and std.mem.eql(u8, jc, "center")) al = "center"
+        else if (flex and std.mem.eql(u8, jc, "flex-end")) al = "right";
+        const cx0: i32 = @intFromFloat(inner_x);
+        const cw_i: i32 = @intFromFloat(@max(1, inner_w));
+        var tyf: f32 = inner_y;
+        if (flex and std.mem.eql(u8, aj, "center")) {
+            const th = textLinesHeight(ts, cw_i, scale, &lstarts, &lends);
+            tyf = inner_y + (inner_h - th) * 0.5;
+            text_h = th;
+        } else {
+            text_h = textLinesHeight(ts, cw_i, scale, &lstarts, &lends);
+        }
+        drawWrapped(cx0, @intFromFloat(tyf), ts, cw_i, scale, col, al, cw_i, &lstarts, &lends);
+    }
+    const chs = field(el, 4);
+    const n = arrLen(chs);
+    // collect flow children and render absolute children in DOM order afterwards
+    var abs_children: [MAX_FLOW]u32 = undefined;
+    var nabs: usize = 0;
+    var flow: [MAX_FLOW]FlowChild = undefined;
+    var nf: usize = 0;
     var j: u32 = 0;
     while (j < n) : (j += 1) {
-        const c0 = arrGet(ch, j);
+        const c0 = arrGet(chs, j);
         if (kindOf(c0) != K_DOM) continue;
-        var cb: [256]u8 = undefined;
+        var cb: [128]u8 = undefined;
         const cd = effDisplay(c0, &cb);
         if (std.mem.eql(u8, cd, "none")) continue;
         var pb: [128]u8 = undefined;
         const cp = cprop(c0, "position", &pb);
-        if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) continue;
-        const sz = natSize(c0, fontsz, depth + 1);
-        if (isInlineDisp(cd)) { nflow += 1; if (sz.h > maxh) maxh = sz.h; } else all_inline = false;
+        if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) {
+            if (nabs < MAX_FLOW) { abs_children[nabs] = c0; nabs += 1; }
+            continue;
+        }
+        var fc = FlowChild{ .h = c0 };
+        fc.sz = natSize(c0, fontsz, depth + 1, inner_w, inner_h);
+        fc.ml = marginOf(c0, "left", inner_w, fontsz);
+        fc.mr = marginOf(c0, "right", inner_w, fontsz);
+        fc.mt = marginOf(c0, "top", inner_w, fontsz);
+        fc.mb = marginOf(c0, "bottom", inner_w, fontsz);
+        fc.grow = flex and !col_flex and flexGrowOf(c0);
+        fc.auto_lr = marginAuto(c0, "left") or marginAuto(c0, "right");
+        fc.auto_tb = marginAuto(c0, "top") or marginAuto(c0, "bottom");
+        fc.inline_d = isInlineDisp(cd);
+        if (nf < MAX_FLOW) { flow[nf] = fc; nf += 1; }
     }
-    if (flex) {
-        var row_h: f32 = 0;
-        j = 0;
-        while (j < n) : (j += 1) {
-            const c0 = arrGet(ch, j);
-            if (kindOf(c0) != K_DOM) continue;
-            var cb: [256]u8 = undefined;
-            const cd = effDisplay(c0, &cb);
-            if (std.mem.eql(u8, cd, "none")) continue;
-            var pb: [128]u8 = undefined;
-            const cp = cprop(c0, "position", &pb);
-            if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) continue;
-            const sz = natSize(c0, fontsz, depth + 1);
-            if (sz.h > row_h) row_h = sz.h;
+    const base_y: f32 = inner_y + (if (ts.len > 0 and !col_flex and !is_grid) text_h else 0);
+    if (flex and col_flex) {
+        var total_h: f32 = 0;
+        var k: usize = 0;
+        while (k < nf) : (k += 1) {
+            total_h += flow[k].sz.h + flow[k].mt + flow[k].mb;
+            if (k > 0) total_h += gap;
         }
-        var cx: f32 = x + pad[3];
-        const cy0: f32 = y + pad[0] + (if (align_c) (h - pad[0] - pad[2] - row_h) * 0.5 else 0.0);
-        j = 0;
-        while (j < n) : (j += 1) {
-            const c0 = arrGet(ch, j);
-            if (kindOf(c0) != K_DOM) continue;
-            var cb: [256]u8 = undefined;
-            const cd = effDisplay(c0, &cb);
-            if (std.mem.eql(u8, cd, "none")) continue;
-            var pb: [128]u8 = undefined;
-            const cp = cprop(c0, "position", &pb);
-            if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) { renderEl(c0, x, y, w, h, fontsz, col, depth + 1); continue; }
-            const sz = natSize(c0, fontsz, depth + 1);
-            renderEl(c0, cx, cy0 + (if (align_c) (row_h - sz.h) * 0.5 else 0.0), sz.w, sz.h, fontsz, col, depth + 1);
-            cx += sz.w + gap;
+        var cy = base_y;
+        if (std.mem.eql(u8, jc, "center")) cy += (inner_h - total_h) * 0.5
+        else if (std.mem.eql(u8, jc, "flex-end")) cy += inner_h - total_h;
+        k = 0;
+        while (k < nf) : (k += 1) {
+            const fc = flow[k];
+            var cw_ = fc.sz.w;
+            var ch_ = fc.sz.h;
+            const stretch = !fc.inline_d and !std.mem.eql(u8, aj, "center") and !std.mem.eql(u8, aj, "flex-end") and !std.mem.eql(u8, aj, "flex-start");
+            if (stretch and cw_ < inner_w) {
+                const sz2 = natSize(fc.h, fontsz, depth + 1, inner_w, inner_h);
+                if (sz2.h > 0) ch_ = sz2.h;
+                cw_ = inner_w;
+            }
+            cy += fc.mt;
+            var cx = inner_x + fc.ml;
+            if (fc.auto_lr) cx = inner_x + (inner_w - cw_) * 0.5
+            else if (std.mem.eql(u8, aj, "center")) cx = inner_x + (inner_w - cw_) * 0.5
+            else if (std.mem.eql(u8, aj, "flex-end")) cx = inner_x + inner_w - cw_ - fc.mr;
+            renderEl(fc.h, cx, cy, cw_, ch_, fontsz, col, depth + 1, inner_w, inner_h);
+            cy += ch_ + fc.mb + gap;
         }
-    } else if (nflow > 0 and all_inline) {
-        var cx: f32 = x + pad[3];
-        const cy0: f32 = y + pad[0];
-        j = 0;
-        while (j < n) : (j += 1) {
-            const c0 = arrGet(ch, j);
-            if (kindOf(c0) != K_DOM) continue;
-            var cb: [256]u8 = undefined;
-            const cd = effDisplay(c0, &cb);
-            if (std.mem.eql(u8, cd, "none")) continue;
-            var pb: [128]u8 = undefined;
-            const cp = cprop(c0, "position", &pb);
-            if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) { renderEl(c0, x, y, w, h, fontsz, col, depth + 1); continue; }
-            var mlb: [64]u8 = undefined;
-            const mls = cprop(c0, "margin-left", &mlb);
-            const ml: f32 = if (mls.len > 0) parseLen(mls, bw, fontsz) else 0;
-            const sz = natSize(c0, fontsz, depth + 1);
-            cx += ml;
-            renderEl(c0, cx, cy0 + (maxh - sz.h), sz.w, sz.h, fontsz, col, depth + 1);
-            cx += sz.w;
+    } else if (flex and !col_flex) {
+        // flex-grow distribution
+        var fixed_sum: f32 = 0;
+        var ngrow: usize = 0;
+        var k: usize = 0;
+        while (k < nf) : (k += 1) {
+            const fc = flow[k];
+            if (fc.grow) ngrow += 1 else fixed_sum += fc.sz.w + fc.ml + fc.mr;
+            if (k > 0) fixed_sum += gap;
+        }
+        if (ngrow > 0) {
+            const rem = @max(20, (inner_w - fixed_sum) / @as(f32, @floatFromInt(ngrow)));
+            k = 0;
+            while (k < nf) : (k += 1) {
+                if (flow[k].grow) {
+                    flow[k].sz.w = rem;
+                    const sz2 = natSize(flow[k].h, fontsz, depth + 1, rem, inner_h);
+                    if (sz2.h > 0) flow[k].sz.h = sz2.h;
+                }
+            }
+        }
+        if (row_wrap) {
+            var row_start: usize = 0;
+            var rows_h: [MAX_FLOW]f32 = undefined;
+            var row_starts: [MAX_FLOW]usize = undefined;
+            var row_ends: [MAX_FLOW]usize = undefined;
+            var nrows: usize = 0;
+            var row_w: f32 = 0;
+            var k2: usize = 0;
+            while (k2 < nf) : (k2 += 1) {
+                const cw_ = flow[k2].sz.w + flow[k2].ml + flow[k2].mr;
+                const add = if (row_w > 0) gap + cw_ else cw_;
+                if (row_w > 0 and row_w + add > inner_w) {
+                    row_starts[nrows] = row_start; row_ends[nrows] = k2; nrows += 1;
+                    row_start = k2; row_w = cw_;
+                } else row_w += add;
+            }
+            if (row_start < nf) { row_starts[nrows] = row_start; row_ends[nrows] = nf; nrows += 1; }
+            var total_h: f32 = 0;
+            var r: usize = 0;
+            while (r < nrows) : (r += 1) {
+                var rh: f32 = 0;
+                var q: usize = row_starts[r];
+                while (q < row_ends[r]) : (q += 1) {
+                    const hh = flow[q].sz.h + flow[q].mt + flow[q].mb;
+                    if (hh > rh) rh = hh;
+                }
+                rows_h[r] = rh; total_h += rh;
+                r += 1;
+            }
+            if (nrows > 1) total_h += gap * @as(f32, @floatFromInt(nrows - 1));
+            var cy = base_y;
+            if (std.mem.eql(u8, jc, "center")) cy += (inner_h - total_h) * 0.5
+            else if (std.mem.eql(u8, jc, "flex-end")) cy += inner_h - total_h;
+            r = 0;
+            while (r < nrows) : (r += 1) {
+                var used_w: f32 = 0;
+                var q: usize = row_starts[r];
+                while (q < row_ends[r]) : (q += 1) used_w += flow[q].sz.w + flow[q].ml + flow[q].mr;
+                const ngaps: f32 = if (row_ends[r] > row_starts[r] + 1) @floatFromInt(row_ends[r] - row_starts[r] - 1) else 0;
+                used_w += gap * ngaps;
+                var cx = inner_x;
+                if (std.mem.eql(u8, jc, "center")) cx += (inner_w - used_w) * 0.5
+                else if (std.mem.eql(u8, jc, "flex-end")) cx += inner_w - used_w;
+                q = row_starts[r];
+                while (q < row_ends[r]) : (q += 1) {
+                    const fc = flow[q];
+                    cx += fc.ml;
+                    var yy = cy + fc.mt;
+                    if (std.mem.eql(u8, aj, "center")) yy += (rows_h[r] - fc.sz.h) * 0.5
+                    else if (std.mem.eql(u8, aj, "flex-end")) yy += rows_h[r] - fc.sz.h - fc.mb;
+                    renderEl(fc.h, cx, yy, fc.sz.w, fc.sz.h, fontsz, col, depth + 1, inner_w, inner_h);
+                    cx += fc.sz.w + fc.mr + gap;
+                }
+                cy += rows_h[r] + gap;
+            }
+        } else {
+            var total_w: f32 = 0;
+            var k2: usize = 0;
+            while (k2 < nf) : (k2 += 1) {
+                total_w += flow[k2].sz.w + flow[k2].ml + flow[k2].mr;
+                if (k2 > 0) total_w += gap;
+            }
+            var auto_any = false;
+            for (flow[0..nf]) |fc| if (fc.auto_lr) { auto_any = true; };
+            var extra_gap: f32 = 0;
+            if (std.mem.eql(u8, jc, "space-between") and nf > 1) extra_gap = @max(0, (inner_w - total_w) / @as(f32, @floatFromInt(nf - 1)));
+            var cx = inner_x;
+            if (auto_any) {
+                // single auto-margin child in the row centres on the main axis
+                var only: ?usize = null;
+                var q: usize = 0;
+                var autoc: usize = 0;
+                while (q < nf) : (q += 1) if (flow[q].auto_lr) { only = q; autoc += 1; };
+                if (autoc == 1 and only != null) {
+                    const fc = flow[only.?];
+                    cx = inner_x + (inner_w - (fc.sz.w + fc.ml + fc.mr)) * 0.5 + fc.ml;
+                }
+            } else if (std.mem.eql(u8, jc, "center")) cx += (inner_w - total_w) * 0.5
+            else if (std.mem.eql(u8, jc, "flex-end")) cx += inner_w - total_w;
+            var row_h: f32 = 0;
+            var max_h: f32 = 0;
+            var q: usize = 0;
+            while (q < nf) : (q += 1) {
+                if (flow[q].sz.h + flow[q].mt + flow[q].mb > row_h) row_h = flow[q].sz.h + flow[q].mt + flow[q].mb;
+                if (flow[q].sz.h > max_h) max_h = flow[q].sz.h;
+            }
+            // a single flex line stretches to the container cross size when that is larger
+            const cross_h: f32 = @max(row_h, inner_h);
+            k2 = 0;
+            while (k2 < nf) : (k2 += 1) {
+                const fc = flow[k2];
+                cx += fc.ml;
+                var yy = base_y + fc.mt;
+                if (fc.auto_tb) {
+                    yy = inner_y + @max(0, (inner_h - max_h) * 0.5);
+                } else if (std.mem.eql(u8, aj, "center")) yy = base_y + (cross_h - fc.sz.h) * 0.5
+                else if (std.mem.eql(u8, aj, "flex-end")) yy = base_y + cross_h - fc.sz.h - fc.mb;
+                renderEl(fc.h, cx, yy, fc.sz.w, fc.sz.h, fontsz, col, depth + 1, inner_w, inner_h);
+                cx += fc.sz.w + fc.mr + gap + extra_gap;
+            }
+        }
+    } else if (is_grid) {
+        var cols: usize = 1;
+        var gtb: [128]u8 = undefined;
+        const gts = cprop(el, "grid-template-columns", &gtb);
+        if (gts.len > 0) {
+            var it = std.mem.tokenizeAny(u8, gts, " \t");
+            var cc: usize = 0;
+            while (it.next()) |_| cc += 1;
+            if (cc > 0) cols = cc;
+        }
+        if (cols > 8) cols = 8;
+        const cell_w = @max(1, (inner_w - gap * @as(f32, @floatFromInt(cols - 1))) / @as(f32, @floatFromInt(cols)));
+        const nrows = if (nf == 0) 0 else (nf + cols - 1) / cols;
+        var grid_rows: [MAX_FLOW]f32 = undefined;
+        var r: usize = 0;
+        while (r < nrows) : (r += 1) {
+            var rh: f32 = 0;
+            var cc: usize = 0;
+            while (cc < cols) : (cc += 1) {
+                const idx = r * cols + cc;
+                if (idx >= nf) break;
+                const sz2 = natSize(flow[idx].h, fontsz, depth + 1, cell_w, inner_h);
+                if (sz2.h > rh) rh = sz2.h;
+            }
+            grid_rows[r] = rh;
+        }
+        r = 0;
+        while (r < nrows) : (r += 1) {
+            var cc: usize = 0;
+            while (cc < cols) : (cc += 1) {
+                const idx = r * cols + cc;
+                if (idx >= nf) break;
+                const gx = inner_x + @as(f32, @floatFromInt(cc)) * (cell_w + gap);
+                const gy = base_y + @as(f32, @floatFromInt(r)) * (grid_rows[r] + gap);
+                renderEl(flow[idx].h, gx, gy, cell_w, grid_rows[r], fontsz, col, depth + 1, cell_w, grid_rows[r]);
+            }
         }
     } else {
-        var cy: f32 = y + pad[0];
-        j = 0;
-        while (j < n) : (j += 1) {
-            const c0 = arrGet(ch, j);
-            if (kindOf(c0) != K_DOM) continue;
-            var cb: [256]u8 = undefined;
-            const cd = effDisplay(c0, &cb);
-            if (std.mem.eql(u8, cd, "none")) continue;
-            var pb: [128]u8 = undefined;
-            const cp = cprop(c0, "position", &pb);
-            if (std.mem.eql(u8, cp, "absolute") or std.mem.eql(u8, cp, "fixed")) { renderEl(c0, x, y, w, h, fontsz, col, depth + 1); continue; }
-            var mtb: [64]u8 = undefined;
-            const mts = cprop(c0, "margin-top", &mtb);
-            if (mts.len > 0) cy += parseLen(mts, bh, fontsz);
-            const sz = natSize(c0, fontsz, depth + 1);
-            renderEl(c0, x + pad[3], cy, sz.w, sz.h, fontsz, col, depth + 1);
-            cy += sz.h;
-            var mbb: [64]u8 = undefined;
-            const mbs = cprop(c0, "margin-bottom", &mbb);
-            if (mbs.len > 0) cy += parseLen(mbs, bh, fontsz);
+        const has_text_block = ts.len > 0 and nf > 0;
+        var all_inline = true;
+        var k: usize = 0;
+        while (k < nf) : (k += 1) if (!flow[k].inline_d) { all_inline = false; };
+        if (nf > 0 and all_inline and !has_text_block) {
+            var max_h: f32 = 0;
+            for (flow[0..nf]) |fc| if (fc.sz.h > max_h) { max_h = fc.sz.h; };
+            var cx = inner_x;
+            k = 0;
+            while (k < nf) : (k += 1) {
+                const fc = flow[k];
+                cx += fc.ml;
+                renderEl(fc.h, cx, inner_y + (max_h - fc.sz.h), fc.sz.w, fc.sz.h, fontsz, col, depth + 1, inner_w, inner_h);
+                cx += fc.sz.w + fc.mr;
+            }
+        } else {
+            var cy: f32 = base_y;
+            k = 0;
+            while (k < nf) : (k += 1) {
+                const fc = flow[k];
+                cy += fc.mt;
+                if (!fc.inline_d) {
+                    const cw_ = fc.sz.w;
+                    const ch_ = fc.sz.h;
+                    var cx_ = inner_x;
+                    if (fc.auto_lr) cx_ = inner_x + (inner_w - cw_) * 0.5
+                    else if (std.mem.eql(u8, ta, "center") and cw_ < inner_w) cx_ = inner_x + (inner_w - cw_) * 0.5;
+                    renderEl(fc.h, cx_, cy, cw_, ch_, fontsz, col, depth + 1, inner_w, inner_h);
+                    cy += ch_ + fc.mb;
+                } else {
+                    renderEl(fc.h, inner_x + fc.ml, cy, fc.sz.w, fc.sz.h, fontsz, col, depth + 1, inner_w, inner_h);
+                    cy += fc.sz.h + fc.mb;
+                }
+            }
         }
     }
-    _ = &n;
+    // absolute / fixed children paint last, in document order
+    var ai: usize = 0;
+    while (ai < nabs) : (ai += 1) {
+        const c0 = abs_children[ai];
+        renderEl(c0, x, y, w, h, fontsz, col, depth + 1, w, h);
+    }
+}
+
+
+fn debugMatchSel(h: u32, sel: []const u8) bool {
+    if (kindOf(h) != K_DOM or sel.len == 0) return false;
+    if (sel[0] == '#') {
+        const idh = domId(h);
+        if (idh == V_UNDEF) return false;
+        var ab: [64]u8 = undefined;
+        return std.mem.eql(u8, toBuf(idh, &ab), sel[1..]);
+    }
+    if (sel[0] == '.') {
+        var cb: [64]u8 = undefined;
+        const want = sel[1..@min(sel.len, 64)];
+        @memcpy(cb[0..want.len], want);
+        return domHasClass(h, cb[0..want.len]);
+    }
+    var tb: [32]u8 = undefined;
+    return std.ascii.eqlIgnoreCase(toBuf(field(h, 1), &tb), sel);
+}
+fn debugFind(selector: []const u8) u32 {
+    var sel = std.mem.trim(u8, selector, " \t\r\n");
+    var want: usize = 0;
+    if (std.mem.lastIndexOfScalar(u8, sel, '@')) |at| {
+        want = std.fmt.parseInt(usize, sel[at + 1 ..], 10) catch 0;
+        sel = sel[0..at];
+    }
+    var seen: usize = 0;
+    const n = rd(H_DOMN);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const h = rd(DOMTAB + i * 2 + 1);
+        if (kindOf(h) == K_DOM and field(h, 3) == V_NULL) {
+            const r = debugFindDfs(h, sel, want, &seen);
+            if (r != V_NULL) return r;
+        }
+    }
+    return V_NULL;
+}
+fn debugFindDfs(h: u32, sel: []const u8, want: usize, seen: *usize) u32 {
+    if (kindOf(h) != K_DOM) return V_NULL;
+    if (debugMatchSel(h, sel)) {
+        if (seen.* == want) return h;
+        seen.* += 1;
+    }
+    const chs = field(h, 4);
+    const n = arrLen(chs);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const c0 = arrGet(chs, i);
+        const r = debugFindDfs(c0, sel, want, seen);
+        if (r != V_NULL) return r;
+    }
+    return V_NULL;
+}
+pub fn debugClick(selector: []const u8) bool {
+    const h = debugFind(selector);
+    if (h == V_NULL or kindOf(h) != K_DOM) return false;
+    const ev = mkEvent("click", h);
+    dispatchOn(h, field(h, 9), "click", ev);
+    return true;
+}
+pub fn debugSetValue(selector: []const u8, val: []const u8) bool {
+    const h = debugFind(selector);
+    if (h == V_NULL or kindOf(h) != K_DOM) return false;
+    setPropC(h, "value", newStrBytes(val));
+    return true;
+}
+pub fn debugScroll(selector: []const u8, dy: f32) bool {
+    const h = debugFind(selector);
+    if (h == V_NULL or kindOf(h) != K_DOM) return false;
+    var cur: f32 = 0;
+    const raw = getPropC(h, "__scrollTop");
+    if (raw != V_UNDEF and raw != V_NULL and kindOf(raw) == 0) cur = numOf(raw);
+    var nv = cur + dy;
+    if (nv < 0) nv = 0;
+    setPropC(h, "__scrollTop", fb(nv));
+    return true;
+}
+fn dumpEscape(src: []const u8, out: []u8) []const u8 {
+    var n: usize = 0;
+    for (src) |ch| {
+        if (n + 2 >= out.len) break;
+        if (ch == '\n') { out[n] = '\\'; out[n + 1] = 'n'; n += 2; }
+        else if (ch == '\r') { out[n] = '\\'; out[n + 1] = 'r'; n += 2; }
+        else if (ch == '\t') { out[n] = '\\'; out[n + 1] = 't'; n += 2; }
+        else if (ch < 32) { out[n] = ' '; n += 1; }
+        else { out[n] = ch; n += 1; }
+    }
+    return out[0..n];
+}
+fn dumpFullText(h: u32, out: []u8) []const u8 {
+    var n: usize = 0;
+    if (kindOf(h) != K_DOM) return out[0..0];
+    var vb: [128]u8 = undefined;
+    const direct = renderTextOf(h, &vb);
+    if (direct.len > 0) {
+        const esc = dumpEscape(direct, out[n..]);
+        n += esc.len;
+        return out[0..n];
+    }
+    const chs = field(h, 4);
+    const an = arrLen(chs);
+    var i: u32 = 0;
+    while (i < an) : (i += 1) {
+        const c0 = arrGet(chs, i);
+        if (n > 0 and n + 1 < out.len) { out[n] = ' '; n += 1; }
+        const sub = dumpFullText(c0, out[n..]);
+        n += sub.len;
+        if (n + 2 >= out.len) break;
+    }
+    return out[0..n];
+}
+fn debugCollect(h: u32, list: *[512]u32, cnt: *usize) void {
+    if (kindOf(h) != K_DOM) return;
+    var tb: [32]u8 = undefined;
+    const tag = toBuf(field(h, 1), &tb);
+    if (!std.mem.eql(u8, tag, "#text") and cnt.* < list.len) { list[cnt.*] = h; cnt.* += 1; }
+    const chs = field(h, 4);
+    const n = arrLen(chs);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) debugCollect(arrGet(chs, i), list, cnt);
+}
+pub fn debugDump() void {
+    var list: [512]u32 = undefined;
+    var cnt: usize = 0;
+    const n = rd(H_DOMN);
+    var ri: u32 = 0;
+    while (ri < n) : (ri += 1) {
+        const h = rd(DOMTAB + ri * 2 + 1);
+        if (kindOf(h) == K_DOM and field(h, 3) == V_NULL) debugCollect(h, &list, &cnt);
+    }
+    std.debug.print("DOM_DUMP elements={d} tick={d}\n", .{ cnt, rd(H_TICK) });
+    var i: usize = 0;
+    while (i < cnt) : (i += 1) {
+        const h = list[i];
+        var tb: [32]u8 = undefined;
+        var ib: [64]u8 = undefined;
+        var cb: [128]u8 = undefined;
+        var e1: [512]u8 = undefined;
+        var e2: [512]u8 = undefined;
+        var e3: [512]u8 = undefined;
+        const tag = toBuf(field(h, 1), &tb);
+        const idh = domId(h);
+        const ids = if (idh != V_UNDEF) toBuf(idh, &ib) else "";
+        const cls = toBuf(domClass(h), &cb);
+        var disp_buf: [256]u8 = undefined;
+        const disp = effDisplay(h, &disp_buf);
+        const text = dumpEscape(toBuf(domText(h), &e1), &e2);
+        const valraw = getPropC(h, "value");
+        var vbuf: [512]u8 = undefined;
+        const val = if (kindOf(valraw) == K_STR) dumpEscape(toBuf(valraw, &vbuf), &e3) else "";
+        var fbuf: [512]u8 = undefined;
+        const full = dumpFullText(h, &fbuf);
+        std.debug.print("DOM idx={d} tag={s} id={s} class=\"{s}\" display={s} text=\"{s}\" value=\"{s}\" full=\"{s}\"\n", .{ i, tag, ids, cls, disp, text, val, full });
+    }
+    const st = rd(H_STORAGE);
+    if (kindOf(st) == K_OBJ) {
+        var pr = rd(hIdx(st) + 2);
+        var guard: u32 = 0;
+        while (pr != 0 and guard < 64) : (guard += 1) {
+            var kb: [96]u8 = undefined;
+            var vb: [768]u8 = undefined;
+            var kraw: [512]u8 = undefined;
+            const key = if (kindOf(rd(pr + 1)) == K_STR) toBuf(rd(pr + 1), &kb) else "";
+            const skipkey = std.mem.eql(u8, key, "clear") or std.mem.eql(u8, key, "removeItem") or std.mem.eql(u8, key, "setItem") or std.mem.eql(u8, key, "getItem") or key.len == 0;
+            if (!skipkey) {
+                const val = if (kindOf(rd(pr + 2)) == K_STR) dumpEscape(toBuf(rd(pr + 2), &vb), &kraw) else "";
+                std.debug.print("STORAGE key=\"{s}\" val=\"{s}\"\n", .{ key, val });
+            }
+            pr = rd(pr);
+        }
+    }
+    std.debug.print("DOM_DUMP_END\n", .{});
 }
 
 const line_h_placeholder: u8 = 0;
@@ -3581,6 +4961,9 @@ fn compositeOverlay() void {
     const glbuf = gl.rgbBuffer();
     @memcpy(&frame_buf, glbuf[0..frame_buf.len]);
     dbg_render_budget = 0;
+    cprop_gen +%= 1;
+    if (cprop_gen == 0) { cprop_gen = 1; }
+    cprop_cache_on = true;
     const n = rd(H_DOMN);
     var i: u32 = 0;
     while (i < n) : (i += 1) {
@@ -3588,7 +4971,7 @@ fn compositeOverlay() void {
         if (kindOf(h) == K_DOM and field(h, 3) == V_NULL) {
             var tagb: [32]u8 = undefined;
             const tag = toBuf(field(h, 1), &tagb);
-            if (!std.mem.eql(u8, tag, "#text")) renderEl(h, 0, 0, 512, 384, 14, .{ 255, 255, 255, 255 }, 0);
+            if (!std.mem.eql(u8, tag, "#text")) renderEl(h, 0, 0, 512, 384, 14, .{ 255, 255, 255, 255 }, 0, 512, 384);
         }
     }
 }

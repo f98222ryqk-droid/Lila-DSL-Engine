@@ -400,6 +400,18 @@ fn domFramePpm(arena: std.mem.Allocator, sid: u32) ![]u8 {
     return std.mem.concat(arena, u8, &.{ hdr, rgb });
 }
 
+const JsEvent = struct {
+    frame: u32 = 0,
+    op: u8 = 0, // 0 click, 1 setvalue, 2 scroll
+    sel: [64]u8 = [_]u8{0} ** 64,
+    sel_len: usize = 0,
+    val: [1024]u8 = [_]u8{0} ** 1024,
+    val_len: usize = 0,
+    delta: f32 = 0,
+};
+var js_events: [128]JsEvent = undefined;
+var js_event_n: usize = 0;
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena: std.mem.Allocator = init.arena.allocator();
@@ -480,6 +492,10 @@ pub fn main(init: std.process.Init) !void {
     var js_ppm_at: u32 = 150;
     var js_ppm_sample_list: [32]u32 = undefined;
     var js_ppm_sample_n: usize = 0;
+    var js_events_path: ?[]const u8 = null;
+    var js_dom_dump = false;
+    var js_dump_sample_list: [16]u32 = undefined;
+    var js_dump_sample_n: usize = 0;
     // B1/B2 textured-mesh gate knobs: --tex-ppm FILE renders the last captured
     // frame through the texture rasterizer; --tex-flat disables sampling;
     // --tex-bench times 5 renders; the corrupt switches are teeth.
@@ -900,6 +916,20 @@ pub fn main(init: std.process.Init) !void {
                 const v = std.fmt.parseInt(u32, std.mem.trim(u8, tok, " "), 10) catch continue;
                 js_ppm_sample_list[js_ppm_sample_n] = v;
                 js_ppm_sample_n += 1;
+            }
+        } else if (std.mem.eql(u8, args[i], "--js-events") and i + 1 < args.len) {
+            i += 1;
+            js_events_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--js-dom-dump")) {
+            js_dom_dump = true;
+        } else if (std.mem.eql(u8, args[i], "--js-dom-dump-samples") and i + 1 < args.len) {
+            i += 1;
+            var it = std.mem.splitScalar(u8, args[i], ',');
+            while (it.next()) |tok| {
+                if (js_dump_sample_n >= js_dump_sample_list.len) break;
+                const v = std.fmt.parseInt(u32, std.mem.trim(u8, tok, " "), 10) catch continue;
+                js_dump_sample_list[js_dump_sample_n] = v;
+                js_dump_sample_n += 1;
             }
         } else if (std.mem.eql(u8, args[i], "--tex-ppm") and i + 1 < args.len) {
             i += 1;
@@ -1874,6 +1904,65 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("movie: {d} input masks from {s}\n", .{ movie_masks.len, mp });
     }
 
+    // general browser test hooks: scripted DOM events (click / setvalue / scroll)
+    if (js_events_path) |ep| {
+        var ebuf: [64 * 1024]u8 = undefined;
+        const text = dir.readFile(io, ep, &ebuf) catch |e| {
+            std.debug.print("js-events: cannot read {s}: {}\n", .{ ep, e });
+            return e;
+        };
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |line0| {
+            const line = std.mem.trim(u8, line0, " \t\r");
+            if (line.len == 0 or line[0] == '#') continue;
+            if (js_event_n >= js_events.len) break;
+            var pos: usize = 0;
+            while (pos < line.len and line[pos] != ' ' and line[pos] != '\t') : (pos += 1) {}
+            const frame = std.fmt.parseInt(u32, line[0..pos], 10) catch {
+                std.debug.print("js-events: bad frame in '{s}'\n", .{line});
+                return error.BadJsEvents;
+            };
+            while (pos < line.len and (line[pos] == ' ' or line[pos] == '\t')) : (pos += 1) {}
+            const op_st = pos;
+            while (pos < line.len and line[pos] != ' ' and line[pos] != '\t') : (pos += 1) {}
+            const op_s = line[op_st..pos];
+            while (pos < line.len and (line[pos] == ' ' or line[pos] == '\t')) : (pos += 1) {}
+            const sel_st = pos;
+            while (pos < line.len and line[pos] != ' ' and line[pos] != '\t') : (pos += 1) {}
+            const sel_s = line[sel_st..pos];
+            while (pos < line.len and (line[pos] == ' ' or line[pos] == '\t')) : (pos += 1) {}
+            const payload = line[pos..];
+            var ev = JsEvent{ .frame = frame };
+            if (std.mem.eql(u8, op_s, "click")) ev.op = 0
+            else if (std.mem.eql(u8, op_s, "setvalue")) ev.op = 1
+            else if (std.mem.eql(u8, op_s, "scroll")) ev.op = 2
+            else {
+                std.debug.print("js-events: bad op '{s}'\n", .{op_s});
+                return error.BadJsEvents;
+            }
+            ev.sel_len = @min(sel_s.len, ev.sel.len);
+            @memcpy(ev.sel[0..ev.sel_len], sel_s[0..ev.sel_len]);
+            if (ev.op == 1) {
+                var k: usize = 0;
+                while (k < payload.len and ev.val_len < ev.val.len) : (k += 1) {
+                    var ch = payload[k];
+                    if (ch == '\\' and k + 1 < payload.len) {
+                        const nx = payload[k + 1];
+                        if (nx == 'n') { ch = '\n'; k += 1; }
+                        else if (nx == 't') { ch = '\t'; k += 1; }
+                        else if (nx == 'r') { ch = '\r'; k += 1; }
+                        else if (nx == '\\') { ch = '\\'; k += 1; }
+                    }
+                    ev.val[ev.val_len] = ch; ev.val_len += 1;
+                }
+            } else if (ev.op == 2) {
+                ev.delta = std.fmt.parseFloat(f32, payload) catch 0;
+            }
+            js_events[js_event_n] = ev; js_event_n += 1;
+        }
+        std.debug.print("js-events: {d} events from {s}\n", .{ js_event_n, ep });
+    }
+
     // R1: one buffer for the bench, not one a frame (300 x 786,432 B would
     // grow the arena by 236 MB).
     var bench_rgba: []u8 = &[_]u8{};
@@ -1947,6 +2036,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var frame: u32 = start_frame;
+    var js_ev_i: usize = 0;
     while (frame < frames) : (frame += 1) {
         if (@import("turbo_boot.zig").census and frame % 300 == 0) @import("turbo_boot.zig").printCensus(frame);
         // deterministic live coding: swap the bytecode mid-run; entity +
@@ -1994,8 +2084,28 @@ pub fn main(init: std.process.Init) !void {
             input_word ^= mix;
         }
         c.wr32(c.ADDR_INPUT, input_word);
+        while (js_ev_i < js_event_n and js_events[js_ev_i].frame == frame) : (js_ev_i += 1) {
+            const ev = js_events[js_ev_i];
+            const jsmod = @import("dom_js.zig");
+            var ok = false;
+            if (ev.op == 0) ok = jsmod.debugClick(ev.sel[0..ev.sel_len])
+            else if (ev.op == 1) ok = jsmod.debugSetValue(ev.sel[0..ev.sel_len], ev.val[0..ev.val_len])
+            else ok = jsmod.debugScroll(ev.sel[0..ev.sel_len], ev.delta);
+            std.debug.print("js-event frame={d} op={d} selector={s} ok={}\n", .{ frame, ev.op, ev.sel[0..ev.sel_len], ok });
+        }
         const frame_t0: u64 = if (timings_flag) engine.nowNs() else 0;
         engine.frame();
+        if (js_dump_sample_n > 0) {
+            for (js_dump_sample_list[0..js_dump_sample_n]) |df| {
+                if (df == frame) {
+                    const js = @import("dom_js.zig");
+                    if (js.isActive()) {
+                        std.debug.print("DOM_DUMP_SAMPLE frame={d}\n", .{frame});
+                        js.debugDump();
+                    }
+                }
+            }
+        }
         if (js_ppm_path) |jp| {
             const single = frame == js_ppm_at;
             var sample = false;
@@ -2934,6 +3044,7 @@ pub fn main(init: std.process.Init) !void {
         const js = @import("dom_js.zig");
         if (js.isActive()) {
             std.debug.print("js: error={d} heap_bytes={d} frames_presented={d} gl_calls={d} tris={d} polys={d} pix={d}\n", .{ js.errorCode(), js.heapUsed(), js.presentCalls(), js.glDrawCalls(), js.glDbgTris(), js.glDbgPolys(), js.glDbgPix() });
+            if (js_dom_dump) js.debugDump();
         }
     }
     // WAV out

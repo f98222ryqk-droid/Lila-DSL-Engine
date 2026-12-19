@@ -6,6 +6,23 @@ All notable changes to LILA Engine are recorded here.
 
 ### Added
 
+- LILA-SSA Slice 1 full Turbo Rush hardening: new gate
+  `scripts/test_turbo_rush_full.sh` (PASS 40 FAIL 0) runs the exact unmodified
+  175236-byte `turbo_rush_source.html` (sha256 `b331a246...b396`) through
+  JS frontend -> verified LILA-SSA -> lilac -> 4-tier 300-frame chains (seeds
+  7 and 8 identical across Zig VM/WASM/C AOT/LLVM AOT), 4 KiB Merkle roots,
+  rollback parity, frame-150 regions, visual sanity, RG10 0-diff, sabotage
+  legs, Slice 1 subsystem checks (start menu, 6 swatches/paints, default and
+  custom CSV quiz state machine, CSV/TSV parser, traffic car/truck, coins,
+  ramps, magnet pickup timer, Wrecked summary), timing median of 5 with spread
+  (runner 1207.56 ms, WASM node 3733.65 ms) and memory KB (`mem_kb=8192.0`,
+  `heap_kb=785.3`). General additions: CSS flex/grid/scroll layout,
+  `:nth-child` selectors, `clamp()/min()/max()` folding, regex engine,
+  `JSON.parse/stringify`, recursive dynamic DOM query/class collection,
+  UTF-8/code-point pixel wrapping, computed-property cache, and deterministic
+  `--js-events` / `--js-dom-dump` / `--js-dom-dump-samples` debug hooks in
+  `runner.zig`/`dom_js.zig`. Legacy `scripts/test_turbo_rush_mosaic.sh` stays
+  green.
 - LILA-SSA Slice 6: general browser-JS pipeline and `liblila_dom`
   DOM/WebGL/JS runtime — `scripts/js_front.mjs` (Acorn parser, general
   HTML/JS -> `.lila`, no game-specific names/heuristics), `runtime/src/dom_js.zig`

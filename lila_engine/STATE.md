@@ -5035,3 +5035,96 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   the shared `runtime/src/font5x7.zig` moved in Slice 5; HUD, texture, shadow,
   audio checks and four sabotage legs still enforced). `game.wav` and
   `build/render_gate` restored; temporary gate build output removed.
+
+## Slice 1 — full Turbo Rush end-to-end hardening (2026-12-19)
+
+- New gate `scripts/test_turbo_rush_full.sh`: **PASS 40 FAIL 0** on the exact
+  unmodified `demo/turbo_rush/turbo_rush_source.html` (175236 B, sha256
+  `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`).
+  Zero heuristic AST hacks; JS frontend -> LILA-SSA verified before lowering
+  -> `lilac build`; source-copy sha sabotage, road-colour byte sabotage and
+  WGSL literal sabotage all land and fail their pixel/parity checks.
+- Build facts: `game.lila` 1,237,566 B -> LILA-SSA verified (225 fns, 4693
+  blocks, 219,619 insts, 220,196 regs, 596 phis) -> `game.libyte` 489,539 B
+  (334,369 instr code); VS/FS/FSG naga WGSL 1123/642/4374 B (FS nodes 1136
+  B); runner 14,021,912 B, wasm 997,265 B, liblila_all.so 9,381,632 B.
+- Four-tier bit-exact determinism (300 frames, seeds 7 and 8, wyhash state +
+  chain): seed 7 first `5DB580102FB58B3E` final `0xDB342CDA8A7A521B`; seed 8
+  first `2A2D644B438296F7` final `0xFB0F6724AA8A5746`; 0 mismatches across Zig
+  VM, WASM, C AOT, LLVM AOT; both AOT harnesses two-pass `interp == aot`;
+  runner `js error=0 frames_presented=300`. 4 KiB SimArena Merkle root
+  `tree == full` over windows=1930: seed 7 `0x3BAA1B1A68CB2D13`, seed 8
+  `0x362BA3141C236A83`.
+- Rollback save0 -> step 60 -> load -> step 60 parity on WASM and native C
+  ABI: step60 `0xFE2CEDB0389895A5`, reload equal, step61
+  `0x4CCEB308ED97C6AE` differs; snapshot 8,388,652 B.
+- Frame 150 512x384: 21/21 pixel-region checks pass (sky `#9ED9F5` 17898,
+  vignette 18656, sun 1359; asphalt 26254, dashes 244; grass left/right
+  7503/7428, dark/light 23594/23208; brown trunk 90, leaves 4001/2970; red
+  car 3120, cabin 906, spoiler 172, wheels 68/152, tail-lights 307/296, soft
+  shadow 274; 3 hearts 276 each; SCORE white 320/yellow 1071; speed 850;
+  BOOST yellow 1501/navy 744). Spec note printed honestly: `#72B6E8` count 0;
+  source clear `.62,.85,.96` and CSS sky `#9FDDF7`/vignette `#86BBDC` used.
+- Visual sanity 11 sampled frames: blank=0, white=0, clusters 72..82 (avg
+  78.2), distinct=11. RG10 game FS Zig `@Vector(8,f32)` vs naga WGSL 0-diff,
+  first word `0xC94341DB`.
+- Slice 1 subsystem evidence from compiled frames/state (138 checker
+  assertions in 6 modes + 2 clean probe-run checks):
+  - Start menu (18): title yellow 5120, ribbon green 6476, navy/white UI
+    14089/51630, scene sky 10092; six swatch fills 936 px each; START
+    ENGINE yellow 22236; scroll #menu 330 shows swatches/START; name plate
+    `Gate Driver`, start button DOM, 6 swatches DOM.
+  - CSV/TSV parser (8): CSV `2 questions loaded — good luck, drivers!
+    (1 line skipped) Line 4: need question + answers + correct column`;
+    TSV loads 2 with no skip; setChip `Custom set: 2 questions loaded`;
+    storage `tr_questions` JSON arrays for both banks.
+  - Six paint swatches (12): DOM `sel=[i]` + storage `tr_color=i` for
+    0..5; car renders (ROI x180..305 y255..340, colour-vector classifier)
+    counts red `[3120,906,0,0,0,0]`, blue `[182,3844,0,0,0,0]`, yellow
+    `[182,906,2938,0,0,0]`, green `[182,906,0,2937,0,0]`, purple
+    `[182,906,0,0,2938,0]`, orange `[182,906,0,0,0,2938]`.
+  - Default quiz state machine (27): banner `QUESTION INCOMING!` red 28232 /
+    white 4626 / blue 0; Q1 `6 + 5 = ?` options `11 A 8 B 14 C 12 D`; 4
+    fresh tiles, white 47348, tiles r/b/y/g 9326/8969/12599/9725, navy
+    13242; HUD score 168 -> 218 (+50), 3 hearts; correct tile index 0
+    `q-tile lock correct`; panel closes (blue 0, white 5048).
+  - Custom CSV quiz (25): `What is 2+2?` options `3 A 4 B 5 C 6 D`, correct
+    tile index 1 B, +50 (168 -> 218), closes, custom bank persisted.
+  - Gameplay + Wrecked (48): seed 7 straight 2600f quiz-off HUD 3 hearts;
+    coins chain 40 px, pickup coins=1; collision red pop 285 px, heart lost
+    1; f1520 ramp orange 163, magnet item red 186, chip hidden; f1600
+    yellow traffic 426 px, coin trail 144, red body 2894; seed 8 f600 box
+    truck white cargo 895 px + blue cab 169 px; Wrecked white 132563, red
+    title 3075, yellow 5022, overlay flex, `WRECKED!`, final score 1040,
+    distance 1242 m, coins 1, quiz 0/0, all hearts lost. Magnet run seed 7
+    (steer left 1460..1639): chip hidden f1520, visible f1560 timer 10,
+    orange chip 490 px vs 0 before, timer counts 10/9/8, one collision heart
+    lost=1, HUD intact score 467 coins 1. Soft shadows visible in frame150
+    and Wrecked.
+- Timing median of 5 runs (5 frames, idle) with spread: runner 1207.56 ms
+  (min 1163.09, max 1360.26, spread 197.17); WASM via node 3733.65 ms (min
+  3432.95, max 4289.32, spread 856.36; includes node startup).
+- Memory (memory KB recorded for this slice): `mem_kb=8192.0`
+  (`mem_bytes=8,388,608`), `snapshot_kb=8192.0` (`snapshot_bytes=8,388,652`),
+  JS `heap_kb=785.3` (`heap_bytes=804,140`).
+- General frontend/runtime features added to support the unmodified page (no
+  game-specific names or AST patterns): CSS block/flex/grid layout with
+  `grid-template-columns`, `align-self/align-content`, `margin:auto`,
+  flex-grow/basis, absolute/fixed positioning and scroll containers;
+  `:nth-child/:first-child/:last-child` selector support and specificity;
+  `clamp()/min()/max()` px folding in `js_front.mjs`; general regex engine
+  (`RegExp` parse/search), `JSON.parse/stringify`, recursive `querySelectorAll`
+  / class collection over dynamic DOM nodes, classList toggling, per-frame
+  computed-property cache, UTF-8/code-point text wrapping by pixel width
+  (fixes heart glyphs and wrapped quiz text), plus deterministic debug hooks:
+  `runner.zig` `--js-events` (fixed-tick click/setvalue/scroll with escaped
+  payloads), `--js-dom-dump`, `--js-dom-dump-samples`; `dom_js.zig` DFS
+  `debugFind`/`debugDump` including dynamic nodes and localStorage.
+- Standing sweep: cargo test --release 594 passed / 0 failed (399 lib + 195
+  bin, 2 ignored); state gate 90/90 hashes + 9/9 snapshots golden; fp rules
+  PASS; render_gate --strict ALL GREEN; test_lila_ssa_abi PASS 30 FAIL 0;
+  test_shim_sim PASS 19 FAIL 0; test_ts_completeness PASS conformance 76/76 +
+  fuzz 250/250 + long 360f + sabotage 5/5; test_shim_webgl PASS 26 FAIL 0;
+  test_shim_2d_audio PASS 28 FAIL 0; `scripts/test_turbo_rush_mosaic.sh`
+  PASS 31 FAIL 0 (legacy gate kept working). Temporary engine profile
+  restored; `game.wav`, `build/render_gate` and gate outputs cleaned.

@@ -7792,3 +7792,113 @@ movie), wasm_fresh ALL GREEN (7 checks). FNV `0AF8F6D5832CCADD`, rows
   shared 95-glyph table to `runtime/src/font5x7.zig` (engine delegates).
   The decoder now reads the shared table; all S3 HUD, texture, shadow, audio
   assertions and four sabotage legs remain active and PASS.
+
+## Slice 1 — full Turbo Rush end-to-end hardening (2026-12-19)
+
+### Scope and approach
+- Target is the exact unmodified `demo/turbo_rush/turbo_rush_source.html`
+  (175236 B, sha256 `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`);
+  game code was not edited. All fixes are general frontend/runtime features or
+  deterministic debug hooks, proven by checks that inspect compiled game
+  frames and live DOM state. New gate `scripts/test_turbo_rush_full.sh` is a
+  superset of the Slice 6 mosaic gate plus a Slice 1 subsystem phase.
+- No heuristic AST hacks: `js_front.mjs` emits normal `.lila`, LILA-SSA is
+  verified before lowering, and `lilac build` produces the cart consumed by
+  all four tiers.
+
+### General runtime/frontend fixes found by full-page probes
+- **Dynamic DOM tree traversal**: `debugFind`/`debugDump` and
+  `querySelectorAll` only walked static/initial nodes, so dynamic quiz tiles
+  and runtime-created HUD/menu nodes were missing. Added DFS traversal over
+  the whole live DOM (`collectQueryTree`, `debugFindDfs`, `debugCollect`),
+  including storage in the dump. This fixed `.q-tile` class/list updates,
+  correct-answer marking, and dynamic node inspection.
+- **UTF-8 text wrapping / hearts**: `wrapLines` counted bytes/pixels per raw
+  byte, so multi-byte heart glyphs and wrapped quiz text overflowed or
+  vanished. Replaced with code-point tokenization and pixel-width wrapping
+  (`wrapLines`, `textLinesHeight`, `drawWrapped`); frame 150 now shows 3 red
+  heart components of 276 px each.
+- **CSS layout and selectors**: the menu, swatch grid, loading/parser panel,
+  quiz panel and Wrecked card need general layout, not game hooks. Added
+  block/flex/grid layout including `grid-template-columns`, `align-self`,
+  `align-content`, flex-grow/basis, `margin:auto`, absolute positioning and
+  scroll containers; `js_front.mjs` supports `:nth-child(n)`,
+  `:first-child`, `:last-child` (with specificity) and folds
+  `clamp()/min()/max()` px expressions; RENDER_PROPS includes grid template
+  rows/columns and alignment.
+- **JS language/runtime gaps**: added a regex engine (parse/search/replace
+  support used by the CSV/TSV parser), `JSON.parse/stringify` (used by
+  `tr_questions` localStorage bank), recursive class collection/classList
+toggles, and a per-frame computed-property cache (`cpropUncached` split).
+- **Deterministic input/state hooks** (`runner.zig`, `dom_js.zig`):
+  `--js-events` reads `<frame> <op> <selector> [payload]` lines with
+  click/setvalue/scroll and literal `\n`/`\t` escapes; `--js-dom-dump`
+  prints the final DOM/storage; `--js-dom-dump-samples f1,f2,...` prints
+  `DOM_DUMP_SAMPLE frame=N` snapshots at fixed ticks. These allocate only in
+  probe/gate runs and were not used in the 4-tier determinism runs. They let
+  the gate drive menu swatches, parser import, quiz pulse keys and steering
+  from fixed-tick input only.
+
+### New gate results (`scripts/test_turbo_rush_full.sh`)
+- Exact source pin and tampered-copy rejection pass (road literal changed to
+  `#FA4F5C` in a copy -> sha changes, original sha stays pinned; built
+  tampered cart runs 151 frames then the pixel check fails `asphalt road
+  count=0`). WGSL literal 0.52 -> 0.26 breaks RG10 parity; RG10 normal is
+  0-diff first `0xC94341DB`.
+- Build: `game.lila` 1,237,566 B, LILA-SSA verified (225 fns, 4693 blocks,
+  219,619 insts, 220,196 regs, 596 phis), `game.libyte` 489,539 B (334,369
+  instr code), naga WGSL 1123/642/4374 B (FS nodes 1136 B), runner 14,021,912
+  B, wasm 997,265 B, liblila_all.so 9,381,632 B.
+- 4-tier seeds 7/8 300 frames all chain hashes identical (0 mismatches):
+  seed 7 first `5DB580102FB58B3E` last `0xDB342CDA8A7A521B`; seed 8 first
+  `2A2D644B438296F7` last `0xFB0F6724AA8A5746`; AOT two-pass `interp == aot`
+  both tiers; Zig `js error=0 frames_presented=300`; Merkle `tree == full`
+  over 1930 windows: seed 7 `0x3BAA1B1A68CB2D13`, seed 8
+  `0x362BA3141C236A83`.
+- Rollback WASM + native C ABI: step60 `0xFE2CEDB0389895A5`, reload equal,
+  step61 `0x4CCEB308ED97C6AE` differs; snapshot 8,388,652 B.
+- Frame150 21/21 pixel checks; visual 11 frames blank=0 white=0 clusters
+  72..82 avg 78.2; memory `mem_kb=8192.0` (8,388,608 B config),
+  snapshot 8,388,652 B (8192.0 KB), JS heap 804,140 B (785.3 KB). Timing
+  median of 5: runner 1207.56 ms (1163.09..1360.26, spread 197.17); WASM
+  node 3733.65 ms (3432.95..4289.32, spread 856.36).
+- Slice 1 subsystem phase (138 assertions + clean probe checks):
+  - Menu top/scroll: title/ribbon/UI/sky counts 5120/6476/14089/51630/10092,
+    6 swatch fills 936 px each, START ENGINE yellow 22236, scroll #menu 330
+    exposes swatches/START, `Gate Driver` plate, 6 swatches DOM.
+  - CSV/TSV parser: CSV 2 loaded with `1 line skipped` + `Line 4: need
+    question + answers + correct column`; TSV 2 loaded no skip; setChip
+    `Custom set: 2 questions loaded`; `tr_questions` JSON stored both.
+  - Swatch selection 0..5 and six car paint renders (red `[3120,906,0,0,0,0]`,
+    blue `[182,3844,0,0,0,0]`, yellow `[182,906,2938,0,0,0]`, green
+    `[182,906,0,2937,0,0]`, purple `[182,906,0,0,2938,0]`, orange
+    `[182,906,0,0,0,2938]`).
+  - Default quiz: banner red 28232/white 4626/blue 0, Q1 `6 + 5 = ?` options
+    `11 A 8 B 14 C 12 D`, 4 fresh tiles (white 47348, tiles 9326/8969/12599/
+    9725, navy 13242), HUD 3 hearts + score 168, correct index 0 tile
+    `q-tile lock correct`, score 168 -> 218 (+50), closed blue 0/white 5048.
+  - Custom CSV quiz: `What is 2+2?` / `3 A 4 B 5 C 6 D`, correct index 1 B,
+    score +50, closes, bank persisted.
+  - Gameplay: seed7 straight 2600f quiz-off shows coins 40 px + pickup 1,
+    collision red pop 285 px + heart lost 1, f1520 ramp orange 163 + magnet
+    item red 186 + chip hidden, f1600 yellow traffic 426 + coin trail 144 +
+    red body 2894; seed8 f600 box truck white cargo 895 + blue cab 169;
+    Wrecked card white 132563/title 3075/yellow 5022, overlay flex, title
+    `WRECKED!`, final score 1040, distance 1242 m, coins 1, quiz 0/0, all
+    hearts lost. Magnet run seed7 steering left 1460..1639: chip hidden at
+    f1520, visible f1560 timer 10, orange chip 490 vs 0 before, timer
+    10/9/8, one collision heart lost, HUD score 467 coins 1. Soft shadow
+    counts present in frame150 (274) and Wrecked.
+
+### Standing sweep (after mosaic gate restore)
+- `cargo test --release`: 594 passed / 0 failed (399 lib + 195 bin, 2 ignored).
+- `./scripts/test_state_gate.sh`: 90/90 hashes + 9/9 snapshots golden.
+- `./scripts/test_fp_rules.sh`, `./scripts/render_gate.sh --strict`,
+  `./scripts/test_lila_ssa_abi.sh`, `./scripts/test_shim_sim.sh`,
+  `./scripts/test_ts_completeness.sh`, `./scripts/test_shim_webgl.sh`,
+  `./scripts/test_shim_2d_audio.sh`: PASS (logs kept in gate scratch during
+  run; results summarized in STATE.md).
+- `./scripts/test_turbo_rush_mosaic.sh`: PASS 31 FAIL 0 (kept working).
+- Cleanup: restored `runtime/src/engine_config.zig` default profile and
+  tracked `build/render_gate` files; removed temp gate/build scratch dirs
+  (`build/probe`, `build/turbo_rush_full`, `build/turbo_rush_slice6`).
