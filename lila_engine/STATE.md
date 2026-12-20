@@ -2,6 +2,59 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-20 — Godot-parity Slice 3a: web UI host input
+
+- **Host bridge**: new `web/ui_host.js` (`createUiHost`, `mapClientToUi`,
+  `fitCanvas`) wires DOM pointer down/move/up/cancel, wheel, keydown/keyup,
+  touch start/move/end/cancel, window focus/blur and resize into the Slice 2b
+  `dom_ui_*` control layer and the Slice 2a raw input pool. CSS client coords
+  -> DPR device pixels -> fitted backing store -> 64x48 UI framebuffer;
+  `fitCanvas` sets backing = CSS size x DPR; outside input is neutral
+  `(-1,-1)`, captured drags clamp to the canvas edge; wheel only forwards
+  when over a scroll control.
+- **Pointer/touch capture**: one active owner (pointer id or touch
+  identifier) from a control hit until its pointerup/touchend/cancel;
+  drags forward clamped moves after leaving the canvas; second finger/pointer
+  down/move/up cannot steal or release it; `setPointerCapture` used when
+  available.
+- **Key rule**: when a text control is focused, printable ASCII,
+  Backspace, Delete, Enter, ArrowLeft/Right, Home/End go directly to
+  `lila_ui_text_char/key` and are not written to the raw pool (so
+  `ui_type_*`, `ui_tab_next` on KeyE etc. do not also fire); Shift stays raw
+  for Shift+Tab and drives text selection; repeat/held keydowns are ignored
+  so a held key fires once; blur clears held/raw keys and capture.
+- **Wasm exports**: additive `lila_ui_*` functions in `runtime/src/ui_controls.zig`
+  + `runtime/src/wasm.zig` (pointer/wheel/hit/focus/focus-kind/text
+  char/key/shift, state getters, `lila_ui_present_rgba` 64x48 RGBA8 staging
+  buffer). `web/ui_kit.libyte` (4,450 B) is the committed demo cart.
+- **Static page**: `web/ui_preview.html` shows `ui_kit` controls with on-page
+  help, loads `lila.wasm`, `ui_kit.libyte`, `ui_host.js`, `input_actions.js`
+  from a plain static server with no open-time build; draws the 64x48 RGBA
+  frame scaled to the DPR-fitted canvas. Existing `web/index.html`,
+  `web/turbo_rush.html`, `web/editor.html` untouched.
+- **Gate `scripts/test_web_host_input.sh`**: **PASS 42 FAIL 0** — static
+  files/cart freshness/existing pages, Wasm size/sha pins, Node synthetic DOM
+  checks (25: non-blank RGBA frame, click lands on select/tabs/slider at 3
+  window sizes x DPR 1/2, wheel over scroll moves / elsewhere inert, drag
+  keeps owner after leaving canvas, second finger cannot steal, pointer up
+  releases and next click lands, typing edits text without firing game
+  actions, held key fires once, Enter/Backspace text layer, blur clears,
+  action KeyE/Tab still work outside text, touch start/move/end drives
+  slider with second touch ignored, resize at DPR 1.5 keeps hit boxes),
+  anti-vacuous `--sabotage` (`SABOTAGE ui-scale landed` first, click misses,
+  exit 1), existing gates: state 90/90 + 9/9, fp rules PASS, input actions
+  51/0, scene format 22/0, ui controls 55/0 (includes `render_gate.sh
+  --strict` ALL GREEN). Docs: `docs/WEB_UI_HOST.md`; `docs/UI_CONTROLS.md`
+  and `docs/ENGINE_MAP.md` updated.
+- **Wasm**: rebuilt `web/lila.wasm` + `runtime/wasm.wasm` **1,000,060 B**
+  sha256 `6278cd99...`; narrow pins updated in `test_input_actions.sh` /
+  `test_scene_format.sh` (only existing assertions changed); cargo test
+  --release **410 lib + 195 bin pass, 0 failed, 2 ignored**.
+- **Not run / open**: real browser pointer capture, multi-touch hardware,
+  wheel/keyboard layout/IME and canvas presentation; editor shell wiring is
+  Slice 3b; no timing benchmark for this slice. Focus remains the linear
+  `ctl_id` cycle.
+
 ## Run 2026-12-20 — Godot-parity Slice 2b: UI controls
 
 - **Controls** (`runtime/src/ui_controls.zig`, selectors 66..97, names

@@ -21,6 +21,8 @@ Where to look next:
   [INPUT_ACTIONS.md](INPUT_ACTIONS.md).
 - Editor UI controls (scroll, text, rich label, select, slider, tabs, focus
   ring; OutArena `.ui`, dom_2d/dom_webgl): [UI_CONTROLS.md](UI_CONTROLS.md).
+- Web UI host input (DOM pointer/wheel/key/touch/resize -> Wasm `lila_ui_*`
+  and Slice 2a actions, static preview page): [WEB_UI_HOST.md](WEB_UI_HOST.md).
   The physics and texture detail also lives in [PHYS3D.md](PHYS3D.md) and
   [TEXTURE.md](TEXTURE.md).
 

@@ -2,6 +2,37 @@
 
 All notable changes to LILA Engine are recorded here.
 
+## [Unreleased] - 2026-12-20 (Godot-parity Slice 3a: web UI host input)
+
+### Added
+
+- Browser host bridge `web/ui_host.js` wiring pointer down/move/up/cancel,
+  wheel, keydown/keyup, touch start/move/end/cancel, window focus/blur and
+  resize into the Slice 2b UI controls and the Slice 2a raw action pool.
+  CSS -> DPR -> backing-store -> 64x48 framebuffer coordinate mapping,
+  neutral outside input, clamped captured drags, single-owner pointer/touch
+  capture (second finger cannot steal it), wheel only over scroll controls.
+- Key rule: editing keys in a focused text control go directly to the text
+  layer and are kept out of the raw action pool; Shift stays raw for
+  Shift+Tab and drives text selection; held/repeat keydowns are ignored so a
+  held key fires once; blur clears held/raw state and capture.
+- Additive Wasm exports `lila_ui_*` in `runtime/src/ui_controls.zig` +
+  `runtime/src/wasm.zig` (pointer/wheel/hit/focus/text/state getters and a
+  64x48 RGBA frame staging export). Committed demo cart
+  `web/ui_kit.libyte` (4,450 B) and static preview page
+  `web/ui_preview.html` (no build step at open time).
+- Gate `scripts/test_web_host_input.sh` (**PASS 42 FAIL 0**) with Node
+  synthetic DOM events (no real browser): click at 3 window sizes x 2 DPRs,
+  wheel in/out, drag capture leave/release/second finger, typing/held key,
+  action layer outside text, touch, resize, 64x48 RGBA frame; anti-vacuous
+  broken coordinate scale (`--sabotage` prints notice first and click
+  misses); existing state/fp/input/scene/ui-controls gates all pass. Docs:
+  `docs/WEB_UI_HOST.md`.
+- Rebuilt `web/lila.wasm` + `runtime/wasm.wasm` at 1,000,060 B sha256
+  `6278cd99...`; only the narrow Wasm size/sha pins in
+  `test_input_actions.sh` and `test_scene_format.sh` changed among existing
+  assertions.
+
 ## [Unreleased] - 2026-12-20 (Godot-parity Slice 2b: UI controls)
 
 ### Added

@@ -1475,6 +1475,90 @@ export fn lila_audio_state_bytes() i32 {
     return @intCast(audio.d1VoiceBytes());
 }
 
+// ---------------- Slice 3a: UI host event / frame exports ----------------
+// Additive exports used by web/ui_host.js and scripts/ui_host_test.mjs.
+// They forward directly to runtime/src/ui_controls.zig (OutArena .ui state)
+// and never change the cart/hidden-array ABI.
+const ui_controls = @import("ui_controls.zig");
+var ui_rgba: [ui_controls.W * ui_controls.H * 4]u8 align(4) = undefined;
+
+export fn lila_ui_active() i32 {
+    return if (ui_controls.active()) 1 else 0;
+}
+export fn lila_ui_width() i32 {
+    return @intCast(ui_controls.W);
+}
+export fn lila_ui_height() i32 {
+    return @intCast(ui_controls.H);
+}
+export fn lila_ui_pointer(x: f32, y: f32, down: i32) void {
+    ui_controls.hostPointer(x, y, down);
+}
+export fn lila_ui_wheel(delta: f32) void {
+    ui_controls.hostWheel(delta);
+}
+export fn lila_ui_hit(x: f32, y: f32) i32 {
+    return ui_controls.hostHit(x, y);
+}
+export fn lila_ui_hit_is_scroll(x: f32, y: f32) i32 {
+    const id = ui_controls.hostHit(x, y);
+    return if (id >= 0 and ui_controls.hostKind(id) == 1) 1 else 0;
+}
+export fn lila_ui_focus() i32 {
+    return ui_controls.hostFocus();
+}
+export fn lila_ui_focus_kind() i32 {
+    return ui_controls.hostFocusKind();
+}
+export fn lila_ui_focus_is_text() i32 {
+    return ui_controls.hostFocusIsText();
+}
+export fn lila_ui_kind(id: i32) i32 {
+    return ui_controls.hostKind(id);
+}
+export fn lila_ui_text_char(id: i32, ch: i32) void {
+    ui_controls.hostTextChar(id, ch);
+}
+export fn lila_ui_text_key(id: i32, code: i32) void {
+    ui_controls.hostTextKey(id, code);
+}
+export fn lila_ui_text_shift(id: i32, down: i32) void {
+    ui_controls.hostTextShift(id, down);
+}
+export fn lila_ui_scroll(id: i32) f32 {
+    return ui_controls.hostScroll(id);
+}
+export fn lila_ui_scroll_max(id: i32) f32 {
+    return ui_controls.hostScrollMax(id);
+}
+export fn lila_ui_slider(id: i32) f32 {
+    return ui_controls.hostSlider(id);
+}
+export fn lila_ui_select_index(id: i32) i32 {
+    return ui_controls.hostSelectIndex(id);
+}
+export fn lila_ui_select_open(id: i32) i32 {
+    return ui_controls.hostSelectOpen(id);
+}
+export fn lila_ui_tab_index(id: i32) i32 {
+    return ui_controls.hostTabIndex(id);
+}
+export fn lila_ui_text_len(id: i32) i32 {
+    return ui_controls.hostTextLen(id);
+}
+export fn lila_ui_text_char_at(id: i32, pos: i32) i32 {
+    return ui_controls.hostTextCharAt(id, pos);
+}
+export fn lila_ui_text_submitted(id: i32) i32 {
+    return ui_controls.hostTextSubmitted(id);
+}
+/// Convert the last drawn UI frame to RGBA8 in a static staging buffer and
+/// return its linear wasm address (0 before the first dom_ui_draw frame).
+export fn lila_ui_present_rgba() i32 {
+    if (!ui_controls.packRgba(ui_rgba[0..])) return 0;
+    return @intCast(@intFromPtr(&ui_rgba));
+}
+
 // ---------------- Slice 5: liblila_hal WASM ABI ----------------
 const hal = @import("lila_hal.zig");
 fn halPtr(off: i32) [*]u8 {

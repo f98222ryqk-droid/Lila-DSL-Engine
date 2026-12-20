@@ -1173,6 +1173,138 @@ pub fn dump() void {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Slice 3a: host bridge exports (web/Wasm + Node synthetic-event gate)
+// ---------------------------------------------------------------------------
+// These wrappers expose the same control state as dom_ui_* without needing
+// the VM (the web host calls them through wasm.zig exports). They keep all
+// state in the OutArena `.ui` plane and never touch c.mem.
+
+pub fn hostPointer(x: f32, y: f32, down: i32) void {
+    pointer(x, y, down);
+}
+
+pub fn hostWheel(delta: f32) void {
+    wheel(delta);
+}
+
+pub fn hostHit(x: f32, y: f32) i32 {
+    const p = st() orelse return -1;
+    return hitTest(p, x, y);
+}
+
+pub fn hostFocus() i32 {
+    const p = st() orelse return -1;
+    return ensureFocus(p);
+}
+
+pub fn hostKind(id: i32) i32 {
+    const p = st() orelse return 0;
+    const q = ctrlAt(p, id) orelse return 0;
+    return q.kind;
+}
+
+pub fn hostFocusKind() i32 {
+    const p = st() orelse return 0;
+    const id = ensureFocus(p);
+    if (id < 0) return 0;
+    return p.ctrls[@intCast(id)].kind;
+}
+
+pub fn hostFocusIsText() i32 {
+    return if (hostFocusKind() == K_TEXT) 1 else 0;
+}
+
+pub fn hostTextChar(id: i32, ch: i32) void {
+    textChar(id, ch);
+}
+
+pub fn hostTextKey(id: i32, code: i32) void {
+    textKey(id, code);
+}
+
+pub fn hostTextShift(id: i32, down: i32) void {
+    textShift(id, down);
+}
+
+pub fn hostScroll(id: i32) f32 {
+    const p = st() orelse return 0.0;
+    const q = ctrlAt(p, id) orelse return 0.0;
+    return q.scroll;
+}
+
+pub fn hostScrollMax(id: i32) f32 {
+    const p = st() orelse return 0.0;
+    const q = ctrlAt(p, id) orelse return 0.0;
+    return scrollMax(q);
+}
+
+pub fn hostSlider(id: i32) f32 {
+    const p = st() orelse return 0.0;
+    const q = ctrlAt(p, id) orelse return 0.0;
+    return q.value;
+}
+
+pub fn hostSelectIndex(id: i32) i32 {
+    const p = st() orelse return 0;
+    const q = ctrlAt(p, id) orelse return 0;
+    return q.selected;
+}
+
+pub fn hostSelectOpen(id: i32) i32 {
+    const p = st() orelse return 0;
+    const q = ctrlAt(p, id) orelse return 0;
+    return if (q.open != 0) 1 else 0;
+}
+
+pub fn hostTabIndex(id: i32) i32 {
+    const p = st() orelse return 0;
+    const q = ctrlAt(p, id) orelse return 0;
+    return q.tab;
+}
+
+pub fn hostTextLen(id: i32) i32 {
+    const p = st() orelse return 0;
+    const q = ctrlAt(p, id) orelse return 0;
+    if (q.kind != K_TEXT) return 0;
+    return @intCast(strLen(q.str_id));
+}
+
+pub fn hostTextCharAt(id: i32, pos: i32) i32 {
+    const p = st() orelse return 0;
+    const q = ctrlAt(p, id) orelse return 0;
+    if (q.kind != K_TEXT) return 0;
+    const n = strLen(q.str_id);
+    if (pos < 0 or @as(usize, @intCast(pos)) >= n) return 0;
+    return @intCast(strByte(q.str_id, @intCast(pos)));
+}
+
+pub fn hostTextSubmitted(id: i32) i32 {
+    const p = st() orelse return 0;
+    const q = ctrlAt(p, id) orelse return 0;
+    return if (q.submitted != 0) 1 else 0;
+}
+
+/// Pack the last drawn 64x48 f32 RGB frame into RGBA8 for a browser canvas.
+/// Returns false until dom_ui_draw has produced at least one frame.
+pub fn packRgba(dst: []u8) bool {
+    @setFloatMode(.strict);
+    const p = statePtr() orelse return false;
+    if (p.magic != MAGIC or p.frame == 0) return false;
+    if (dst.len < @as(usize, W) * H * 4) return false;
+    var i: usize = 0;
+    const npix: usize = @as(usize, W) * H;
+    while (i < npix) : (i += 1) {
+        var ch: usize = 0;
+        while (ch < 3) : (ch += 1) {
+            const v = clampf(p.fb[i * 3 + ch], 0.0, 1.0);
+            dst[i * 4 + ch] = @intFromFloat(@round(v * 255.0));
+        }
+        dst[i * 4 + 3] = 255;
+    }
+    return true;
+}
+
 /// PPM bytes for the last drawn UI frame (runner --ppm).
 pub fn framePpm(arena: std.mem.Allocator) ![]u8 {
     const p = statePtr() orelse return error.OutOfMemory;

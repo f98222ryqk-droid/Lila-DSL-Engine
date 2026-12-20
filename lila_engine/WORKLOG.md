@@ -8777,3 +8777,38 @@ the sabotage run asserts the `CORRUPT` line landed first and then checks
   `test_input_actions.sh`/`test_scene_format.sh` (old-commit whole-file diff
   replaced by byte pin + source grep) and disclosed.
 - Wrote `docs/UI_CONTROLS.md`; updated STATE/CHANGELOG/ENGINE_MAP.
+
+
+## Slice 3a — web UI host input (2026-12-20)
+
+- Read STATE/WORKLOG/MOSAIC/ENGINE_MAP/UI_CONTROLS and inspected
+  web/input_actions.js, web/index.html, web/turbo_rush.html, web/editor.html,
+  runtime/src/wasm.zig before choosing placement: additive module
+  `web/ui_host.js` + additive `lila_ui_*` Wasm exports; existing pages untouched.
+- Added `runtime/src/ui_controls.zig` host wrappers (pointer/wheel/hit/
+  focus/text/state getters, `packRgba` 64x48 RGBA8) and `runtime/src/wasm.zig`
+  exports `lila_ui_*` + `lila_ui_present_rgba`. Built demo cart
+  `web/ui_kit.libyte` (4,450 B) and rebuilt Wasm to 1,000,060 B sha256
+  `6278cd99...`.
+- Implemented `web/ui_host.js`: DPR/backing/rect coordinate mapping,
+  neutral outside input, clamped captured drags, single-owner pointer/touch
+  capture, wheel gated to scroll controls, text-focus key rule (editing keys
+  bypass raw pool, Shift stays raw for Shift+Tab, repeat/held ignored),
+  blur clearing, resize refit, gamepad/raw poll + frame RGBA reader.
+- Added static `web/ui_preview.html` (ui_kit controls, help line, loads
+  committed wasm/cart/js; draws 64x48 frame scaled to DPR-fitted canvas).
+- Wrote `scripts/ui_host_test.mjs` + `scripts/test_web_host_input.sh`.
+  Bring-up fix: `hostTextLen/hostTextCharAt` initially used the control id
+  as a string id (read rich text instead of the text box); changed to
+  `q.str_id` and rebuilt Wasm. Tab raw-bit check corrected to bit 43
+  (Space 40, Enter 41, Escape 42, Tab 43).
+- Gate `scripts/test_web_host_input.sh`: PASS 42 FAIL 0 (25 Node synthetic
+  DOM checks + static/pin/sabotage/existing-gate legs). Anti-vacuous
+  sabotage prints `SABOTAGE ui-scale landed` first and the click misses
+  (`select_open=0`, exit 1). Existing gates: state 90/90 + 9/9, fp PASS,
+  input 51/0, scene 22/0, ui_controls 55/0 incl render strict ALL GREEN;
+  cargo test --release 410 lib + 195 bin pass, 2 ignored. Restored
+  `build/render_gate`. Updated docs/WEB_UI_HOST.md, UI_CONTROLS, ENGINE_MAP,
+  STATE, CHANGELOG, pins; disclosed pin-only existing-assertion change.
+- Open: real browser pointer capture/multi-touch/wheel/IME/canvas
+  presentation still unproven here; no timing benchmark for this slice.

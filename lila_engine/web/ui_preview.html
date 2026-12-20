@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LILA UI controls preview</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #0b0e14; color: #e6edf3; font: 15px/1.45 system-ui, sans-serif; }
+  main { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; box-sizing: border-box; }
+  h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  #screen { width: min(640px, 92vw); aspect-ratio: 4 / 3; display: block; background: #06080c; border: 1px solid #2d3648; border-radius: 6px; image-rendering: pixelated; outline: none; touch-action: none; user-select: none; cursor: default; }
+  #help { max-width: 640px; margin: 0; color: #9fb0c7; font-size: 13px; text-align: center; }
+  #status { min-height: 1.2em; margin: 0; color: #ffb86b; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>LILA UI controls preview</h1>
+  <canvas id="screen" tabindex="0" aria-label="LILA UI controls"></canvas>
+  <p id="help">Click a control, drag the scroll list or slider, wheel over the list, click the text box and type. Tab / Shift+Tab move focus; Enter accepts; gamepad works too.</p>
+  <p id="status"></p>
+</main>
+<script type="module">
+import { createWebInput } from "./input_actions.js";
+import { createUiHost } from "./ui_host.js";
+
+const status = document.getElementById("status");
+const canvas = document.getElementById("screen");
+const ctx = canvas.getContext("2d");
+const off = document.createElement("canvas");
+off.width = 64;
+off.height = 48;
+const offCtx = off.getContext("2d");
+
+function fail(msg) {
+  console.error(msg);
+  status.textContent = msg;
+}
+
+try {
+  const [wasmRes, cartRes] = await Promise.all([
+    fetch("./lila.wasm", { cache: "no-cache" }),
+    fetch("./ui_kit.libyte", { cache: "no-cache" }),
+  ]);
+  if (!wasmRes.ok) throw new Error(`lila.wasm fetch failed: ${wasmRes.status}`);
+  if (!cartRes.ok) throw new Error(`ui_kit.libyte fetch failed: ${cartRes.status}`);
+  const [wasmBytes, cartBytes] = await Promise.all([wasmRes.arrayBuffer(), cartRes.arrayBuffer()]);
+
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const ex = instance.exports;
+  const blobPtr = ex.lila_blob_ptr();
+  new Uint8Array(ex.memory.buffer, blobPtr, cartBytes.byteLength).set(new Uint8Array(cartBytes));
+  const rc = ex.lila_init(blobPtr, cartBytes.byteLength);
+  if (rc !== 0) throw new Error(`lila_init failed: rc=${rc}`);
+
+  const input = createWebInput();
+  const host = createUiHost({ canvas, window, exports: ex, input });
+  host.attach();
+
+  function present() {
+    const fr = host.readFrameRgba();
+    if (!fr || !fr.bytes) return;
+    offCtx.putImageData(new ImageData(fr.bytes, fr.width, fr.height), 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(off, 0, 0, canvas.width, canvas.height);
+  }
+
+  function loop() {
+    host.pollInput(); // gamepad/raw frame BEFORE lila_frame()
+    ex.lila_frame();
+    present();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+} catch (err) {
+  fail(String(err && err.stack ? err.stack : err));
+}
+</script>
+</body>
+</html>

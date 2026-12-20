@@ -168,19 +168,27 @@ Builds `demo/ui_kit.lila` and three generated test carts (`scroll_api`,
 
 ## Limitations / not proven
 
+- Slice 2b itself did not wire a real browser; Slice 3a adds the web host
+  bridge (`web/ui_host.js`), additive `lila_ui_*` Wasm exports and
+  `web/ui_preview.html`, covered by Node synthetic DOM events in
+  `scripts/test_web_host_input.sh` and documented in
+  [WEB_UI_HOST.md](WEB_UI_HOST.md). A real browser still has to prove
+  pointer capture, multi-touch hardware, wheel/keyboard layout and canvas
+  presentation behaviour.
 - The native runner has no scripted pointer/wheel flag, so pointer and wheel
   legs call `dom_ui_pointer`/`dom_ui_wheel` from generated test carts; real
   browser mouse/touch routing through `dom_2d`/`dom_webgl` was not run here.
 - The UI framebuffer is 64x48 RGB f32 (1:1 at 64x48 game pixels; other game
   sizes scale control rects/text positions through the existing framebuffer
   scale factor). The editor's full-window layout is not built in this slice.
-- `--ppm` UI output is native-runner only; Wasm UI host wiring was not tested
-  in a browser. The Wasm module was rebuilt and pinned (998,201 B) and the
-  existing input replay test still matches on it.
+- `--ppm` UI output is native-runner only. The Wasm module was rebuilt for
+  Slice 3a and pinned at 1,000,060 B sha256 `6278cd99...`; the existing input
+  replay test still matches on it.
 - The focus graph is the defined linear `ctl_id` cycle; it is not a free-form
   2D spatial graph. Callbacks are polled getters (`text_submitted` and the
   other getters above), not function pointers.
 - Existing gate pins changed for this slice: `test_input_actions.sh` and
-  `test_scene_format.sh` now pin the new Wasm size/sha
-  (`998,201 B`, `sha256 38e08d53...`) and use the Wasm source checks instead
-  of a git diff against an old commit; no other existing assertion changed.
+  `test_scene_format.sh` pin the new Wasm size/sha
+  (`1,000,060 B`, `sha256 6278cd99...`) from the Slice 3a host exports. In
+  Slice 2b these pins were `998,201 B`, `sha256 38e08d53...`; no other
+  existing assertion changed.
