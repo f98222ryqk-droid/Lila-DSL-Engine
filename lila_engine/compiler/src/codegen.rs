@@ -3162,6 +3162,40 @@ impl<'a> Gen<'a> {
                         self.instrs.push(Instr::a(OP_PHYS_BODY, 3));
                         Ok(VT::Int)
                     }
+                    "nav_load" => {
+                        for a in &args[0..9] { self.gen_expr(a, env, f, refs)?; }
+                        for ai in [9usize, 10] {
+                            let aname = match &args[ai] {
+                                Expr::Ident(n) => n.clone(),
+                                _ => return Err(crate::diag::internal("nav_load array not ident")),
+                            };
+                            let aid = *self.arrs.get(&(GLOBAL_ENT, aname))
+                                .ok_or_else(|| crate::diag::internal("nav_load array missing"))?;
+                            self.push_const(aid as i32);
+                        }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 19));
+                        Ok(VT::Int)
+                    }
+                    "nav_agent_init" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 15));
+                        Ok(VT::Int)
+                    }
+                    "nav_set_goal" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 16));
+                        Ok(VT::Int)
+                    }
+                    "nav_path_len" => {
+                        self.gen_expr(&args[0], env, f, refs)?;
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 17));
+                        Ok(VT::Int)
+                    }
+                    "nav_agent_read" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 18));
+                        Ok(VT::Fixed)
+                    }
                     // v93: the front's fused multiply-add — ONE opcode,
                     // same stack order (a, b, c) as the VM's contract
                     "fma" => {

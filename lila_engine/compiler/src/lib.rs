@@ -529,13 +529,13 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     // input init -> fsm init -> input update -> fsm update -> game code.
     {
         let has_generated = prog.fns.iter().any(|f| {
-            matches!(f.name.as_str(), "__input_map_init" | "__input_map_update" | "__fsm_init" | "__fsm_update" | "__anim_init" | "__anim_update")
+            matches!(f.name.as_str(), "__input_map_init" | "__input_map_update" | "__fsm_init" | "__fsm_update" | "__anim_init" | "__anim_update" | "__nav_init")
         });
         if has_generated {
             let mut generated: Vec<crate::ast::FnDecl> = Vec::new();
             let mut rest: Vec<crate::ast::FnDecl> = Vec::new();
             for f in prog.fns.drain(..) {
-                if matches!(f.name.as_str(), "__input_map_init" | "__input_map_update" | "__fsm_init" | "__fsm_update" | "__anim_init" | "__anim_update") {
+                if matches!(f.name.as_str(), "__input_map_init" | "__input_map_update" | "__fsm_init" | "__fsm_update" | "__anim_init" | "__anim_update" | "__nav_init") {
                     generated.push(f);
                 } else {
                     rest.push(f);
@@ -548,7 +548,8 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
                 "__input_map_update" => 3,
                 "__fsm_update" => 4,
                 "__anim_update" => 5,
-                _ => 6,
+                "__nav_init" => 6,
+                _ => 7,
             });
             generated.extend(rest);
             prog.fns = generated;

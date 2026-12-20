@@ -174,8 +174,8 @@ else
 fi
 if [ "$TINY_BYTES" = "108" ] \
     && [ "$TINY_SHA" = "d15544cbaa0bdb86101687ccb92de1354e96d6674c6b3a6fadb956731ddabbd5" ] \
-    && [ "$WASM_BYTES" = "1040524" ] \
-    && [ "$WASM_SHA" = "47bfd781d5aa171d2ca6b415a98cec0dad3ca51c1085b6227f52561c6f976a8d" ] \
+    && [ "$WASM_BYTES" = "1041702" ] \
+    && [ "$WASM_SHA" = "9867ed445048cfeb66c4b461070b0259d39f3c5e7cb1a7b2a06b4f7c28c2d103" ] \
     && cmp -s "$ROOT/web/lila.wasm" "$ROOT/runtime/wasm.wasm" \
     && ! grep -a -q 'saved by editor_kit' "$TMP/tiny.libyte"; then
     ok "(e) pre-slice release artifacts unchanged: engine Wasm $WASM_BYTES B ($WASM_SHA), tiny cart 108 B; editor cart $CART_BYTES B, dev helper $DEV_JS_BYTES B are separate assets"

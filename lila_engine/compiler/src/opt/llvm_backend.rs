@@ -2168,6 +2168,56 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
+        OP_PHYS_BODY if a == 15 => {
+            let p = e.popn(3); // z, x, id
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_nav_agent_init(i32 {}, i32 {}, i32 {})", v, p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 16 => {
+            let p = e.popn(3); // z, x, id
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_nav_set_goal(i32 {}, i32 {}, i32 {})", v, p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 17 => {
+            let p = e.popn(1); // id
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_nav_path_len(i32 {})", v, p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 18 => {
+            let p = e.popn(2); // k, id
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_nav_agent_read(i32 {}, i32 {})", v, p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 19 => {
+            let p = e.popn(11); // state_arr, cells_arr, n, slope, height, radius, cell, oz, ox, rows, cols
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_nav_load(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", v, p[10], p[9], p[8], p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
         OP_F32_SQRT => {
             let av = e.pop();
             let r = {
@@ -2770,6 +2820,11 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_phys_joint_read(i32, i32, i32)",
     "declare i32 @lila_phys_add_trigger(i32, i32, i32, i32, i32, i32)",
     "declare i32 @lila_phys_trigger_read(i32, i32, i32)",
+    "declare i32 @lila_nav_load(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)",
+    "declare i32 @lila_nav_agent_init(i32, i32, i32)",
+    "declare i32 @lila_nav_set_goal(i32, i32, i32)",
+    "declare i32 @lila_nav_path_len(i32)",
+    "declare i32 @lila_nav_agent_read(i32, i32)",
     "declare i32 @lila_fsm_next(i32, i32, i32)",
     "",
     "declare i32 @lila_ld_garr(i32, i32)",

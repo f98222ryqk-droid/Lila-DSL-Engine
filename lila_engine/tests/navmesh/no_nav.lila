@@ -1,0 +1,7 @@
+fn init() {
+  save(0, 1234);
+}
+
+fn update() {
+  save(1, frame());
+}

@@ -1125,6 +1125,34 @@ pub export fn lila_phys_trigger_read(id: i32, out_arr: i32, off: i32) i32 {
     return if (ok) 0 else -1;
 }
 
+// ---- Slice 8b: runtime NavMesh path finding / following ----
+pub export fn lila_nav_load(cols: i32, rows: i32, ox: i32, oz: i32, cell: i32, radius: i32, height: i32, slope: i32, n: i32, cells_arr: i32, state_arr: i32) i32 {
+    if (comptime @import("engine_config.zig").NAVMESH) {
+        return @import("navmesh.zig").load(cols, rows, ox, oz, cell, radius, height, slope, n, cells_arr, state_arr);
+    }
+    return -1;
+}
+
+pub export fn lila_nav_agent_init(id: i32, x: i32, z: i32) i32 {
+    if (comptime @import("engine_config.zig").NAVMESH) return @import("navmesh.zig").agentInit(id, x, z);
+    return -1;
+}
+
+pub export fn lila_nav_set_goal(id: i32, x: i32, z: i32) i32 {
+    if (comptime @import("engine_config.zig").NAVMESH) return @import("navmesh.zig").setGoal(id, x, z);
+    return -1;
+}
+
+pub export fn lila_nav_path_len(id: i32) i32 {
+    if (comptime @import("engine_config.zig").NAVMESH) return @import("navmesh.zig").pathLen(id);
+    return -1;
+}
+
+pub export fn lila_nav_agent_read(id: i32, k: i32) i32 {
+    if (comptime @import("engine_config.zig").NAVMESH) return @import("navmesh.zig").agentRead(id, k);
+    return -1;
+}
+
 // ---- v11 ARRAYS (the interpreter's exact mask/mod indexing) -----------------
 // v23.5: element addressing scales by c.arr_wide[id] (1 cell, or 2 for f64
 // arrays). The 64-bit helpers below move the (lo, hi) pair as ONE u64 —

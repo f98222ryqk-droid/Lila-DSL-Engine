@@ -1132,6 +1132,11 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                             "phys_add_trigger" => Some((0, 6)),
                             "phys_trigger_read" => Some((1, 2)),
                             "phys_reset" => Some((0, 0)),
+                            "nav_agent_init" => Some((0, 3)),
+                            "nav_set_goal" => Some((0, 3)),
+                            "nav_path_len" => Some((0, 1)),
+                            "nav_agent_read" => Some((0, 2)),
+                            "nav_load" => Some((2, 9)),
                             _ => None,
                         };
                         let arity_ok = if op == "phys_add_body" {
@@ -1141,7 +1146,7 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         } else {
                             false
                         };
-                        if fixed_arity.is_none() && op != "phys_add_body" {
+                        if fixed_arity.is_none() && op != "phys_add_body" && op != "nav_load" {
                             push(err(E_UNKNOWN_BUILTIN, format!("unknown native SSA op '{}'", op)));
                         } else if !arity_ok {
                             push(err(E_TYPE, format!("native op '{}' has {} refs and {} args (wrong arity)", op, refs.len(), args.len())));
@@ -1154,7 +1159,9 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         let ret_ok = match op.as_str() {
                             "arr_load" => inst.ty.is_scalar() && inst.ty != SsaTy::Handle,
                             "sim_grid_circle" | "sim_grid_box" | "astar" | "phys_add_body"
-                            | "phys_add_joint" | "phys_joint_read" | "phys_add_trigger" | "phys_trigger_read" => inst.ty == SsaTy::I32,
+                            | "phys_add_joint" | "phys_joint_read" | "phys_add_trigger" | "phys_trigger_read"
+                            | "nav_agent_init" | "nav_set_goal" | "nav_path_len" | "nav_load" => inst.ty == SsaTy::I32,
+                            "nav_agent_read" => inst.ty == SsaTy::Q32_32,
                             _ => inst.ty == SsaTy::Void,
                         };
                         if !ret_ok {
@@ -2271,6 +2278,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "sim_seed", "sim_random", "sim_rng_u32", "sim_dt", "sim_elapsed",
     "sim_now_ms", "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
     "phys_step",
+    "nav_load", "nav_agent_init", "nav_set_goal", "nav_path_len", "nav_agent_read",
 ];
 
 fn array_ref(sym: &Sym, e: &Expr) -> Result<(u32, SsaTy), String> {
@@ -2386,6 +2394,29 @@ fn expr_ty(
                         let _ = expr_ty(sym, a, locals)?;
                     }
                     return Ok(SsaTy::I32);
+                }
+                "nav_load" => {
+                    if args.len() != 11 { return Err("LILA-SSA lower: nav_load takes 11 args".to_string()); }
+                    array_ref(sym, &args[9])?;
+                    array_ref(sym, &args[10])?;
+                    for i in 0..9 { let _ = expr_ty(sym, &args[i], locals)?; }
+                    return Ok(SsaTy::I32);
+                }
+                "nav_agent_init" | "nav_set_goal" => {
+                    if args.len() != 3 { return Err(format!("LILA-SSA lower: {} takes 3 args", name)); }
+                    for a in args { let _ = expr_ty(sym, a, locals)?; }
+                    return Ok(SsaTy::I32);
+                }
+                "nav_path_len" => {
+                    if args.len() != 1 { return Err("LILA-SSA lower: nav_path_len takes 1 arg".to_string()); }
+                    let _ = expr_ty(sym, &args[0], locals)?;
+                    return Ok(SsaTy::I32);
+                }
+                "nav_agent_read" => {
+                    if args.len() != 2 { return Err("LILA-SSA lower: nav_agent_read takes 2 args".to_string()); }
+                    let _ = expr_ty(sym, &args[0], locals)?;
+                    let _ = expr_ty(sym, &args[1], locals)?;
+                    return Ok(SsaTy::Q32_32);
                 }
                 _ => {}
             }
@@ -3037,6 +3068,35 @@ impl<'a> Lower<'a> {
                         }
                         let dst = b.emit(SsaTy::I32, InstKind::Native { op: "phys_add_body".into(), refs, args: regs })?;
                         return Ok((dst, SsaTy::I32, None));
+                    }
+                    "nav_load" => {
+                        if args.len() != 11 { return Err("LILA-SSA lower: nav_load takes 11 args".to_string()); }
+                        let (cells, _) = array_ref(self.sym, &args[9])?;
+                        let (st, _) = array_ref(self.sym, &args[10])?;
+                        let mut regs = Vec::new();
+                        for a in &args[0..9] { regs.push(self.native_arg(b, env, a)?); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "nav_load".into(), refs: vec![cells, st], args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "nav_agent_init" | "nav_set_goal" => {
+                        if args.len() != 3 { return Err(format!("LILA-SSA lower: {} takes 3 args", name)); }
+                        let mut regs = Vec::new();
+                        for a in args { regs.push(self.native_arg(b, env, a)?); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: name.clone(), refs: vec![], args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "nav_path_len" => {
+                        if args.len() != 1 { return Err("LILA-SSA lower: nav_path_len takes 1 arg".to_string()); }
+                        let regs = vec![self.native_arg(b, env, &args[0])?];
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "nav_path_len".into(), refs: vec![], args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "nav_agent_read" => {
+                        if args.len() != 2 { return Err("LILA-SSA lower: nav_agent_read takes 2 args".to_string()); }
+                        let mut regs = Vec::new();
+                        for a in args { regs.push(self.native_arg(b, env, a)?); }
+                        let dst = b.emit(SsaTy::Q32_32, InstKind::Native { op: "nav_agent_read".into(), refs: vec![], args: regs })?;
+                        return Ok((dst, SsaTy::Q32_32, None));
                     }
                     _ => {}
                 }

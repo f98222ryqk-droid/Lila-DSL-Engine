@@ -1512,6 +1512,72 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Int)
         }
+        "nav_load" => {
+            if args.len() != 11 {
+                return Err(format!("line {}: nav_load takes 11 args", crate::diag::cur_pos()));
+            }
+            for i in [0usize, 1, 8] {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::Int {
+                    return Err(format!("line {}: nav_load arg {} must be int, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            for i in 2..8 {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if !matches!(vt, VT::Fixed | VT::Int) {
+                    return Err(format!("line {}: nav_load arg {} must be fixed, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            for ai in [9usize, 10] {
+                match &args[ai] {
+                    Expr::Ident(g) => {
+                        if r.arr_index.get(&(crate::checker::GLOBAL_ENT, g.clone())).is_none_or(|&i| r.arrays[i].ent != crate::checker::GLOBAL_ENT) {
+                            return Err(format!("line {}: nav_load arg {} must be a global array", crate::diag::cur_pos(), ai + 1));
+                        }
+                    }
+                    _ => return Err(format!("line {}: nav_load arg {} must be a global array name", crate::diag::cur_pos(), ai + 1)),
+                }
+            }
+            Ok(VT::Int)
+        }
+        "nav_agent_init" | "nav_set_goal" => {
+            if args.len() != 3 {
+                return Err(format!("line {}: {} takes 3 args (id, x, z)", crate::diag::cur_pos(), name));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            if vt != VT::Int {
+                return Err(format!("line {}: {} id must be int, got {:?}", crate::diag::cur_pos(), name, vt));
+            }
+            for i in [1usize, 2] {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::Fixed && vt != VT::Int {
+                    return Err(format!("line {}: {} arg {} must be fixed, got {:?}", crate::diag::cur_pos(), name, i + 1, vt));
+                }
+            }
+            Ok(VT::Int)
+        }
+        "nav_path_len" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: nav_path_len(id) takes one int arg", crate::diag::cur_pos()));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            if vt != VT::Int {
+                return Err(format!("line {}: nav_path_len id must be int, got {:?}", crate::diag::cur_pos(), vt));
+            }
+            Ok(VT::Int)
+        }
+        "nav_agent_read" => {
+            if args.len() != 2 {
+                return Err(format!("line {}: nav_agent_read(id, k) takes two int args", crate::diag::cur_pos()));
+            }
+            for i in 0..2 {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::Int {
+                    return Err(format!("line {}: nav_agent_read arg {} must be int, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            Ok(VT::Fixed)
+        }
         // Slice 2: liblila_sim deterministic bridge.
         "sim_seed" => {
             if args.len() != 1 {

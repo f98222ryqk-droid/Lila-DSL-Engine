@@ -96,6 +96,7 @@ pub fn init(blob: []const u8) i32 {
     bridge.imageChanged(c.cart_hash);
     @import("phys3d.zig").reset();
     @import("softshadow.zig").resetCart();
+    if (comptime @import("engine_config.zig").NAVMESH) @import("navmesh.zig").reset();
     vm.resetVm();
     render.streamReset();
     // (v78: the analytic plane's wipe rides INSIDE loader.load — the ring
@@ -237,6 +238,7 @@ pub fn frame() void {
         prof_integ_ns +%= nowNs() -| t_integ;
         prof_integ_calls +%= 1;
     }
+    if (comptime @import("engine_config.zig").NAVMESH) @import("navmesh.zig").step(1.0 / 60.0);
     } // sub-step loop
 
     areaPass();
@@ -902,6 +904,7 @@ pub fn hotSwap(blob: []const u8) bool {
     // 3D collision world (same contract as engine.init)
     @import("phys3d.zig").reset();
     @import("softshadow.zig").resetCart();
+    if (comptime @import("engine_config.zig").NAVMESH) @import("navmesh.zig").reset();
     rememberSchema();
     var i: u32 = 0;
     while (i < c.n_fns) : (i += 1) {

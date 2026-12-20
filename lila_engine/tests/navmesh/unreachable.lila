@@ -1,0 +1,11 @@
+nav_file "floor_wall.linav"
+
+fn init() {
+  let r0 = nav_agent_init(0, -4.5, -4.5);
+  save(0, r0);
+  let g0 = nav_set_goal(0, 0.0, 0.0);
+  save(1, g0);
+}
+
+fn update() {
+}

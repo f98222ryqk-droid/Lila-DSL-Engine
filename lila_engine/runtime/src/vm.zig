@@ -2585,6 +2585,41 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const id = pop();
                     push(aot_bridge.lila_phys_trigger_read(id, out_arr, off));
                 },
+                15 => {
+                    const z = pop();
+                    const x = pop();
+                    const id = pop();
+                    push(aot_bridge.lila_nav_agent_init(id, x, z));
+                },
+                16 => {
+                    const z = pop();
+                    const x = pop();
+                    const id = pop();
+                    push(aot_bridge.lila_nav_set_goal(id, x, z));
+                },
+                17 => {
+                    const id = pop();
+                    push(aot_bridge.lila_nav_path_len(id));
+                },
+                18 => {
+                    const k = pop();
+                    const id = pop();
+                    push(aot_bridge.lila_nav_agent_read(id, k));
+                },
+                19 => {
+                    const state_arr = pop();
+                    const cells = pop();
+                    const n = pop();
+                    const slope = pop();
+                    const height = pop();
+                    const radius = pop();
+                    const cell = pop();
+                    const oz = pop();
+                    const ox = pop();
+                    const rows = pop();
+                    const cols = pop();
+                    push(aot_bridge.lila_nav_load(cols, rows, ox, oz, cell, radius, height, slope, n, cells, state_arr));
+                },
                 else => {},
             }
         },

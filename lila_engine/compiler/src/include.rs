@@ -215,6 +215,39 @@ fn parse_anim_file_directive(line: &str) -> Option<Result<String, String>> {
     Some(Ok(path))
 }
 
+fn parse_nav_file_directive(line: &str) -> Option<Result<String, String>> {
+    let t = line.trim();
+    if !t.starts_with("nav_file") {
+        return None;
+    }
+    if t.len() > 8 {
+        let b = t.as_bytes()[8];
+        if !b.is_ascii_whitespace() && b != b'"' {
+            return None;
+        }
+    }
+    let rest = t[8..].trim_start();
+    if !rest.starts_with('"') {
+        return Some(Err(format!(
+            "nav_file directive must be `nav_file \"file.linav\"` (alone on its line), got '{}'",
+            t
+        )));
+    }
+    let end = match rest[1..].find('"') {
+        Some(e) => 1 + e,
+        None => return Some(Err(format!("nav_file path is missing its closing quote: '{}'", t))),
+    };
+    let path = rest[1..end].to_string();
+    let tail = rest[end + 1..].trim();
+    if !tail.is_empty() && !tail.starts_with("//") {
+        return Some(Err(format!(
+            "nav_file directive must be alone on its line (trailing junk '{}')",
+            tail
+        )));
+    }
+    Some(Ok(path))
+}
+
 fn load_file(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("cannot read '{}': {}", path.display(), e))
 }
@@ -231,6 +264,8 @@ struct Loader {
     fsm: Option<(crate::fsm_format::Fsm, String, String, u16, u32)>,
     /// Slice 6b: one deferred .lilaanim (validated/lowered after all files are read).
     anim: Option<(crate::anim_format::AnimFile, String, String, u16, u32)>,
+    /// Slice 8b: one deferred .linav navmesh.
+    nav: Option<(crate::nav_format::NavMesh, String, String, u16, u32)>,
 }
 
 impl Loader {
@@ -351,6 +386,39 @@ impl Loader {
                     Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
                 }
             }
+            // Slice 8b: `nav_file "x.linav"` — load a baked navmesh at compile time.
+            if let Some(nres) = parse_nav_file_directive(line) {
+                match nres {
+                    Ok(rel) => {
+                        if !crate::nav_format::navmesh_knob_on() {
+                            return Err(format!(
+                                "{}:{}: error[{}]: nav_file needs the NAVMESH knob (set navmesh=1 / LILAC_NAVMESH=1)",
+                                display, li + 1, crate::nav_format::E_NAV_KNOB_OFF
+                            ));
+                        }
+                        if self.nav.is_some() {
+                            return Err(format!(
+                                "{}:{}: error[{}]: duplicate nav_file directive (one navmesh per build)",
+                                display, li + 1, crate::nav_format::E_NAV_BAD_INPUT
+                            ));
+                        }
+                        self.out.push('\n');
+                        self.line_map.push((file_idx, li as u32 + 1));
+                        let base = path.parent().unwrap_or_else(|| Path::new("."));
+                        let cand = base.join(&rel);
+                        let resolved: PathBuf = if cand.exists() { cand } else { PathBuf::from(&rel) };
+                        let display2 = resolved.display().to_string();
+                        let bytes = std::fs::read(&resolved)
+                            .map_err(|e| format!("{}:{}: error[{}]: cannot read '{}': {}", display, li + 1, crate::nav_format::E_NAV_BAD_INPUT, display2, e))?;
+                        let mesh = crate::nav_format::read_linav(&bytes)
+                            .map_err(|e| format!("{}:{}: error[{}]: {}", display, li + 1, e.code, e.msg))?;
+                        self.files.push(FileSrc { path: display2.clone(), text: String::new() });
+                        self.nav = Some((mesh, display2, display.clone(), file_idx, li as u32 + 1));
+                        continue;
+                    }
+                    Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
+                }
+            }
             // Slice 1: `scene_file "x.lilascene"` — the compiler parses,
             // validates and lowers the scene file; the spliced LILA is baked
             // into the normal .libyte. Nothing reaches the runtime.
@@ -412,7 +480,7 @@ impl Loader {
 /// trivial one (still built — diag handles it uniformly).
 pub fn load(root: &Path) -> Result<Source, String> {
     let display = root.display().to_string();
-    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None };
+    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None };
     l.append_file(root, display, 0)?;
     if let Some((fsm, fsm_display, dir_display, dir_file, dir_line)) = l.fsm.take() {
         let map = match l.input_actions.as_ref() {
@@ -433,6 +501,14 @@ pub fn load(root: &Path) -> Result<Source, String> {
     }
     if let Some((anim, anim_display, _dir_display, dir_file, dir_line)) = l.anim.take() {
         let snippet = crate::anim_format::lower_snippet(&anim).map_err(|e| e.render(&anim_display))?;
+        for sl in snippet.lines() {
+            l.out.push_str(sl);
+            l.out.push('\n');
+            l.line_map.push((dir_file, dir_line));
+        }
+    }
+    if let Some((nav, _nav_display, _dir_display, dir_file, dir_line)) = l.nav.take() {
+        let snippet = crate::nav_format::lower_snippet(&nav);
         for sl in snippet.lines() {
             l.out.push_str(sl);
             l.out.push('\n');

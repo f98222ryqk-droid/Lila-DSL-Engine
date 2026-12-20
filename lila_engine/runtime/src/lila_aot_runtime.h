@@ -252,6 +252,11 @@ int32_t lila_phys_add_joint(int32_t kind, int32_t a, int32_t b, int32_t ax, int3
 int32_t lila_phys_joint_read(int32_t id, int32_t out_arr, int32_t off);
 int32_t lila_phys_add_trigger(int32_t x, int32_t y, int32_t z, int32_t hx, int32_t hy, int32_t hz);
 int32_t lila_phys_trigger_read(int32_t id, int32_t out_arr, int32_t off);
+int32_t lila_nav_load(int32_t cols, int32_t rows, int32_t ox, int32_t oz, int32_t cell, int32_t radius, int32_t height, int32_t slope, int32_t n, int32_t cells_arr, int32_t state_arr);
+int32_t lila_nav_agent_init(int32_t id, int32_t x, int32_t z);
+int32_t lila_nav_set_goal(int32_t id, int32_t x, int32_t z);
+int32_t lila_nav_path_len(int32_t id);
+int32_t lila_nav_agent_read(int32_t id, int32_t k);
 
 /* v11 ARRAYS (raw plane cells; the interpreter's mask/mod indexing lives in
  * these bridge calls — identical soft-land semantics). The 64-bit forms move

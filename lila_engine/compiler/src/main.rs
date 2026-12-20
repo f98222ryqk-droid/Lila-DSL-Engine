@@ -144,7 +144,7 @@ fn dev_atomic_write(path: &str, bytes: &[u8]) -> Result<(), String> {
 fn dev_scan_directives(text: &str, base: &std::path::Path, deps: &mut Vec<std::path::PathBuf>) {
     for line in text.lines() {
         let t = line.trim();
-        for key in ["scene_file", "input_map", "fsm_file", "anim_file"] {
+        for key in ["scene_file", "input_map", "fsm_file", "anim_file", "nav_file"] {
             if t.starts_with(key) {
                 if let Some(a) = t.find('"') {
                     if let Some(b) = t[a + 1..].find('"') {
