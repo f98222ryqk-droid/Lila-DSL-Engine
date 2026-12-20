@@ -22,7 +22,7 @@ Direction, distance, dot product and the `d^e` input are computed in f32, then c
 
 `LIGHTS` in `runtime/src/engine_config.zig` (profile `P_lights`), default off. With it off the light code is compiled out.
 
-The light sum applies to analytic sphere and analytic box rows only. Oriented boxes, the baked mesh path and the terrain path are not lit in this slice.
+The light sum applies to analytic sphere and analytic box rows, the oriented box row, the baked triangle mesh path and the terrain path. The oriented box test uses the oriented box form with zero rotation; mesh normals come from the baked f32 normals and terrain normals from the analytic per-cell normal, converted to Q24.8 with the same rounding in `lightSum`.
 
 ## Numbers
 
@@ -32,9 +32,11 @@ The light sum applies to analytic sphere and analytic box rows only. Oriented bo
 - `tests/lights/overcap.lila`, `bad_kind.lila`, `bad_falloff.lila` trip `E_LIGHT_OVER_CAP`, `E_LIGHT_BAD_KIND`, `E_LIGHT_BAD_FALLOFF`.
 - Wasm size: `LIGHTS` off 1,076,914 B (sha256 `b7438724…00e283b`); `LIGHTS` on 1,076,914 B. The light sum lives in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so the knob does not change Wasm size.
 - Mixed-scene frame time (`tests/lights/box_sphere.lila`, 128x96, 1 frame, 7 runs wall time): `LIGHTS` off median 39.54 ms, spread 30.46 ms (min 37.22, max 67.68); `LIGHTS` on median 40.60 ms, spread 8.30 ms (min 34.78, max 43.08). No speedup claim.
-- Gate: `scripts/test_lights.sh`.
+- Paths fixture `tests/lights/paths.lila`: oriented box probe (73,41) `(43,187,57)` -> `(55,241,73)`, mesh probe (55,55) `(40,80,214)` -> `(45,91,245)`, terrain probe (73,54) `(185,172,53)` -> `(223,207,63)`; far probe (2,88) unchanged.
+- Per-path Wasm size (`LIGHTS` off / on): oriented box 1,076,914 B / 1,076,914 B; mesh 1,076,914 B / 1,076,914 B; terrain 1,076,914 B / 1,076,914 B. All three light sums live in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so these sizes equal the existing Web module size.
+- Mixed-scene frame time with lights on (`tests/lights/paths.lila`, 128x96, 1 frame, 7 runs wall time): median 44.87 ms, spread 10.59 ms (min 42.67, max 53.26). No speedup claim.
+- Gate: `scripts/test_lights.sh` and `scripts/test_lights_paths.sh`.
 
 Spot lights: not implemented yet.
-Mesh and terrain lighting: not implemented yet.
 Point and spot shadows: not implemented.
 Cascaded shadow maps: not implemented yet.

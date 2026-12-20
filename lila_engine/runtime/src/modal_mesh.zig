@@ -295,7 +295,7 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
                         const hy: f32 = if (r.p1 > 0) 1.0 / r.p1 else r.r;
                         const hz: f32 = if (r.p2 > 0) 1.0 / r.p2 else r.r;
                         const t = hitBox(o, d, .{ .x = r.cx, .y = r.cy, .z = r.cz }, .{ .x = hx, .y = hy, .z = hz });
-                        if (t > 0 and t < best.t) { const hp = V3{ .x = o.x + d.x * t, .y = o.y + d.y * t, .z = o.z + d.z * t }; if (r.p0 == 0) { const dx = (hp.x - r.cx) / hx; const dy = (hp.y - r.cy) / hy; const dz = (hp.z - r.cz) / hz; const ax = @abs(dx); const ay = @abs(dy); const az = @abs(dz); const nn: V3 = if (ax >= ay and ax >= az) .{ .x = if (dx >= 0) 1 else -1, .y = 0, .z = 0 } else if (ay >= az) .{ .x = 0, .y = if (dy >= 0) 1 else -1, .z = 0 } else .{ .x = 0, .y = 0, .z = if (dz >= 0) 1 else -1 }; best = .{ .t = t, .mode = .box, .color = r.rgba, .shade = 0.9, .n = nn, .lit_ok = true }; } else best = .{ .t = t, .mode = .box, .color = r.rgba, .shade = 0.9 }; }
+                        if (t > 0 and t < best.t) { const hp = V3{ .x = o.x + d.x * t, .y = o.y + d.y * t, .z = o.z + d.z * t }; const dx = (hp.x - r.cx) / hx; const dy = (hp.y - r.cy) / hy; const dz = (hp.z - r.cz) / hz; const ax = @abs(dx); const ay = @abs(dy); const az = @abs(dz); const nn: V3 = if (ax >= ay and ax >= az) .{ .x = if (dx >= 0) 1 else -1, .y = 0, .z = 0 } else if (ay >= az) .{ .x = 0, .y = if (dy >= 0) 1 else -1, .z = 0 } else .{ .x = 0, .y = 0, .z = if (dz >= 0) 1 else -1 }; best = .{ .t = t, .mode = .box, .color = r.rgba, .shade = 0.9, .n = nn, .lit_ok = true }; }
                     } else if (r.flags == 0x81) {
                         const gg = loadGrid(@intFromFloat(r.p0));
                         const t = hitTerrain(gg, r.cx, r.cy, r.cz, o, d);
@@ -312,7 +312,7 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
                             const nn = norm(.{ .x = -dhdx, .y = 1.0, .z = -dhdz });
                             const l = norm(.{ .x = 0.35, .y = 0.55, .z = 0.75 });
                             const sh = 0.50 + 0.50 * @max(0.0, @abs(dot(nn, l)));
-                            best = .{ .t = t, .mode = .mesh, .color = r.rgba, .shade = sh };
+                            best = .{ .t = t, .mode = .mesh, .color = r.rgba, .shade = sh, .n = nn, .lit_ok = true };
                         }
                     } else if (r.flags == 0x80) {
                         const mslot: i32 = @intFromFloat(r.p0);
@@ -336,7 +336,7 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
                                     const nb = xform(pr.nrm[ib], .{ 0, 0, 0 }, r.qx, r.qy, r.qz);
                                     const nc = xform(pr.nrm[icx], .{ 0, 0, 0 }, r.qx, r.qy, r.qz);
                                     const n = norm(.{ .x = na.x + nb.x + nc.x, .y = na.y + nb.y + nc.y, .z = na.z + nb.z + nc.z });
-                                    best = .{ .t = t, .mode = .mesh, .color = r.rgba, .shade = shadeMesh(n) };
+                                    best = .{ .t = t, .mode = .mesh, .color = r.rgba, .shade = shadeMesh(n), .n = n, .lit_ok = true };
                                 }
                             }
                         }
