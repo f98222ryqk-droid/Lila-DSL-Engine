@@ -97,7 +97,10 @@ async function boot() {
     sabotageEditor: sabotage,
     onSave(text) { savedText = text; },
   });
-  const line = console.log;
+  // Slice 6b: freeze clip/sim time so the animation box is at a known tick
+  // (paused frames run the editor update/draw but not __fsm_update/__anim_update).
+  ex.lila_timetravel_enable();
+  ex.lila_timetravel_pause();
   host.attach();
   host.frame();
   return {
@@ -203,31 +206,27 @@ if (sceneCartPath) {
   const bp = sx.lila_blob_ptr();
   new Uint8Array(sx.memory.buffer, bp, scBytes.length).set(scBytes);
   const rc = sx.lila_init(bp, scBytes.length);
+  // Freeze the standalone cart at the same clip tick (0) as the paused editor.
+  sx.lila_timetravel_enable();
+  sx.lila_timetravel_pause();
   sx.lila_frame(); sx.lila_frame();
   const shot = captureMosaic(sx);
-  // Slice 6a: the editor also draws the FSM animation box (an extra oriented
-  // box driven by clip time). Compare every scene pixel outside that box:
-  // interior scene pixels must be byte-identical; AA edge pixels may differ by
-  // at most 4 levels (tile dithering sees one extra primitive). Significant
-  // (>4) differences are allowed only inside the animation-box screen region.
-  let samePixels = 0, sigDiff = 0, outsideSig = 0, maxSmall = 0;
+  // Strict full-viewport byte equality: the standalone cart includes the same
+  // .lilaanim clip and draws the same box at the same frozen tick as the editor.
+  let diffBytes = 0, diffPixels = 0;
   if (rc === 0 && shot && shotEditorNoGizmo && shot.bytes.length === shotEditorNoGizmo.bytes.length) {
     for (let i = 0; i < shot.bytes.length; i += 4) {
-      const pi = i / 4, px = pi % shot.w, py = (pi / shot.w) | 0;
-      let d = 0;
-      for (let ch = 0; ch < 3; ch++) d = Math.max(d, Math.abs(shot.bytes[i + ch] - shotEditorNoGizmo.bytes[i + ch]));
-      if (d === 0) samePixels++;
-      else if (d > 4) {
-        sigDiff++;
-        if (!(px >= 70 && px <= 96 && py >= 18 && py <= 48)) outsideSig++;
-      } else if (d > maxSmall) maxSmall = d;
+      if (shot.bytes[i] !== shotEditorNoGizmo.bytes[i] || shot.bytes[i + 1] !== shotEditorNoGizmo.bytes[i + 1] || shot.bytes[i + 2] !== shotEditorNoGizmo.bytes[i + 2] || shot.bytes[i + 3] !== shotEditorNoGizmo.bytes[i + 3]) {
+        diffPixels++;
+        for (let ch = 0; ch < 4; ch++) if (shot.bytes[i + ch] !== shotEditorNoGizmo.bytes[i + ch]) diffBytes++;
+      }
     }
   }
   const totalPix = shot ? shot.w * shot.h : 0;
   const same = rc === 0 && shot && shotEditorNoGizmo && shot.bytes.length === shotEditorNoGizmo.bytes.length &&
-    outsideSig === 0 && sigDiff > 0 && samePixels >= totalPix - 512;
-  ok("editor viewport (no selection gizmo) equals standalone scene lowering outside the FSM animation box", same,
-    `editor=${shotEditorNoGizmo ? fnv(shotEditorNoGizmo.bytes) : "null"} scene=${shot ? fnv(shot.bytes) : "null"} same=${samePixels}/${totalPix} box_diff=${sigDiff} outside=${outsideSig} max_aa=${maxSmall}`);
+    diffBytes === 0 && nonBlank(shot);
+  ok("editor viewport (no selection gizmo) equals standalone scene lowering byte-for-byte at frozen clip tick", same,
+    `editor=${shotEditorNoGizmo ? fnv(shotEditorNoGizmo.bytes) : "null"} scene=${shot ? fnv(shot.bytes) : "null"} diffPixels=${diffPixels}/${totalPix} diffBytes=${diffBytes}`);
   click(b, 5, 1 + (40 / 3) * 0.5); // restore selection row 0 for the next check
   b.tick(1);
 }

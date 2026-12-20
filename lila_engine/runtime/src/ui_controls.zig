@@ -34,8 +34,11 @@ pub const K_SLIDER: u8 = 5;
 pub const K_TABS: u8 = 6;
 pub const K_TREE: u8 = 7;
 pub const K_GRAPH: u8 = 8;
+pub const K_TIMELINE: u8 = 9;
 pub const MAX_GRAPH_NODES: usize = 16;
 pub const MAX_GRAPH_TRANS: usize = 16;
+pub const MAX_ANIM_TRACKS: usize = 4;
+pub const MAX_ANIM_KEYS: usize = 32;
 
 const MAGIC: u32 = 0x55494354; // "UICT"
 
@@ -150,6 +153,24 @@ const State = extern struct {
     graph_dirty: i32,
     graph_pan_x: f32,
     graph_pan_y: f32,
+    // ---- Slice 6b: animation timeline editor data (all unhashed UI state) ----
+    anim_track_count: i32,
+    anim_key_count: i32,
+    anim_duration: i32,
+    anim_playhead: i32,
+    anim_track_start: [MAX_ANIM_TRACKS]i32,
+    anim_track_len: [MAX_ANIM_TRACKS]i32,
+    anim_kf_tick: [MAX_ANIM_KEYS]i32,
+    anim_kf_val: [MAX_ANIM_KEYS]i32,
+    anim_sel_kind: i32,
+    anim_sel_idx: i32,
+    anim_sel_changed: i32,
+    anim_dirty: i32,
+    anim_drag_active: i32,
+    anim_drag_idx: i32,
+    anim_drag_before: i32,
+    anim_drag_tick: i32,
+    anim_drag_finished: i32,
 };
 
 comptime {
@@ -177,6 +198,10 @@ fn stateDefaults(p: *State) void {
     p.graph_current = -1;
     p.graph_sel_kind = 0;
     p.graph_sel_idx = -1;
+    p.anim_sel_kind = 0;
+    p.anim_sel_idx = -1;
+    p.anim_duration = 1;
+    p.anim_drag_idx = -1;
 }
 
 fn st() ?*State {
@@ -717,6 +742,9 @@ fn pointer(x: f32, y: f32, down: i32) void {
                 K_GRAPH => {
                     graphSelectAt(p, x, y);
                 },
+                K_TIMELINE => {
+                    timelinePointerDown(p, q, x, y);
+                },
                 else => {},
             }
         } else {
@@ -731,11 +759,14 @@ fn pointer(x: f32, y: f32, down: i32) void {
             setScrollRaw(q, target, true);
         } else if (q.kind == K_SLIDER and q.dragging != 0) {
             sliderFromPointer(q, x);
+        } else if (q.kind == K_TIMELINE and p.anim_drag_active != 0) {
+            timelineDragTo(p, q, x);
         }
     }
     if (falling) {
         if (p.press_id >= 0) {
             const q = &p.ctrls[@intCast(p.press_id)];
+            if (q.kind == K_TIMELINE) timelinePointerUp(p, q);
             q.dragging = 0;
         }
         p.press_id = -1;
@@ -937,6 +968,150 @@ fn graphSelectAt(p: *State, x: f32, y: f32) void {
     }
 }
 
+fn timelineRowY(p: *const State, q: *const Ctrl, track: i32) f32 {
+    const n: f32 = @floatFromInt(@max(1, @min(p.anim_track_count, @as(i32, @intCast(MAX_ANIM_TRACKS)))));
+    return q.y + (@as(f32, @floatFromInt(track)) + 0.5) * q.h / n;
+}
+
+fn timelineTickX(p: *const State, q: *const Ctrl, tick: i32) f32 {
+    const dur = @max(1, p.anim_duration);
+    const f = @as(f32, @floatFromInt(clampi(tick, 0, dur))) / @as(f32, @floatFromInt(dur));
+    return q.x + 1.0 + f * @max(q.w - 2.0, 1.0);
+}
+
+fn timelineTickAtX(p: *const State, q: *const Ctrl, x: f32) i32 {
+    const dur = @max(1, p.anim_duration);
+    const span = @max(q.w - 2.0, 1.0);
+    const f = clampf((x - (q.x + 1.0)) / span, 0.0, 1.0);
+    return clampi(@intFromFloat(@floor(f * @as(f32, @floatFromInt(dur)) + 0.5)), 0, dur);
+}
+
+fn timelineClampTick(p: *const State, idx: i32, tick: i32) i32 {
+    if (idx < 0 or idx >= p.anim_key_count) return tick;
+    const nt = @min(p.anim_track_count, @as(i32, @intCast(MAX_ANIM_TRACKS)));
+    var ti: i32 = 0;
+    while (ti < nt) : (ti += 1) {
+        const start = p.anim_track_start[@intCast(ti)];
+        const len = p.anim_track_len[@intCast(ti)];
+        if (idx >= start and idx < start + len) {
+            if (idx == start) return 0;
+            if (idx == start + len - 1) return p.anim_duration;
+            const lo = p.anim_kf_tick[@intCast(idx - 1)] + 1;
+            const hi = p.anim_kf_tick[@intCast(idx + 1)] - 1;
+            return clampi(tick, lo, @max(lo, hi));
+        }
+    }
+    return clampi(tick, 0, p.anim_duration);
+}
+
+fn timelinePointerDown(p: *State, q: *const Ctrl, x: f32, y: f32) void {
+    var kind: i32 = 0;
+    var idx: i32 = -1;
+    var best: f32 = 1.6;
+    const nt = @min(p.anim_track_count, @as(i32, @intCast(MAX_ANIM_TRACKS)));
+    const row_h = q.h / @as(f32, @floatFromInt(@max(1, nt)));
+    var ti: i32 = 0;
+    while (ti < nt) : (ti += 1) {
+        const start = p.anim_track_start[@intCast(ti)];
+        const len = p.anim_track_len[@intCast(ti)];
+        const ry = timelineRowY(p, q, ti);
+        if (@abs(y - ry) <= row_h * 0.6 + 0.2) {
+            var j: i32 = 0;
+            while (j < len) : (j += 1) {
+                const ki = start + j;
+                if (ki < 0 or ki >= p.anim_key_count) continue;
+                const kx = timelineTickX(p, q, p.anim_kf_tick[@intCast(ki)]);
+                const dx = @abs(x - kx);
+                if (dx <= best) {
+                    best = dx;
+                    kind = 1;
+                    idx = ki;
+                }
+            }
+        }
+    }
+    if (kind != p.anim_sel_kind or idx != p.anim_sel_idx) {
+        p.anim_sel_kind = kind;
+        p.anim_sel_idx = idx;
+        p.anim_sel_changed = 1;
+    }
+    if (kind == 1 and idx >= 0) {
+        p.anim_drag_active = 1;
+        p.anim_drag_idx = idx;
+        p.anim_drag_before = p.anim_kf_tick[@intCast(idx)];
+        p.anim_drag_tick = p.anim_drag_before;
+    } else {
+        p.anim_drag_active = 0;
+        p.anim_drag_idx = -1;
+    }
+}
+
+fn timelineDragTo(p: *State, q: *const Ctrl, x: f32) void {
+    if (p.anim_drag_active == 0) return;
+    const idx = p.anim_drag_idx;
+    if (idx < 0 or idx >= p.anim_key_count) return;
+    const t = timelineClampTick(p, idx, timelineTickAtX(p, q, x));
+    p.anim_drag_tick = t;
+    p.anim_kf_tick[@intCast(idx)] = t;
+}
+
+fn timelinePointerUp(p: *State, q: *const Ctrl) void {
+    _ = q;
+    if (p.anim_drag_active == 0) return;
+    const idx = p.anim_drag_idx;
+    p.anim_drag_active = 0;
+    p.anim_drag_finished = 1;
+    if (idx < 0 or idx >= p.anim_key_count) return;
+    const before = p.anim_drag_before;
+    const after = p.anim_drag_tick;
+    if (after == before) return;
+    var step: UndoStep = undefined;
+    zeroStep(&step);
+    step.node = idx;
+    step.field = 5; // timeline keyframe tick
+    step.source = 2;
+    step.before[0] = before;
+    step.after[0] = after;
+    undoPush(p, step);
+    p.anim_kf_tick[@intCast(idx)] = after;
+    p.anim_dirty = 1;
+}
+
+fn drawTimeline(fb: []f32, p: *const State, q: *const Ctrl, rx: f32, ry: f32, rw: f32, rh: f32) void {
+    fillRect(fb, rx, ry, rw, rh, .{ 0.06, 0.085, 0.13, 1.0 });
+    fillRect(fb, rx, ry, rw, 1.0, .{ 0.35, 0.40, 0.55, 1.0 });
+    const gw: f32 = if (c.game_w > 0) @floatFromInt(c.game_w) else @floatFromInt(W);
+    const gh: f32 = if (c.game_h > 0) @floatFromInt(c.game_h) else @floatFromInt(H);
+    const sx = @as(f32, @floatFromInt(W)) / gw;
+    const sy = @as(f32, @floatFromInt(H)) / gh;
+    const nt = @min(p.anim_track_count, @as(i32, @intCast(MAX_ANIM_TRACKS)));
+    var ti: i32 = 0;
+    while (ti < nt) : (ti += 1) {
+        const y = timelineRowY(p, q, ti) * sy;
+        fillRectClip(fb, rx + 1.0, @round(y), @max(rw - 2.0, 1.0), 1.0, .{ 0.16, 0.20, 0.30, 1.0 }, rx, ry, rw, rh);
+    }
+    // Playhead at the current tick (clamped to the active clip duration).
+    const dur = @max(1, p.anim_duration);
+    const ph = timelineTickX(p, q, clampi(p.anim_playhead, 0, dur)) * sx;
+    fillRectClip(fb, @round(ph), ry + 1.0, 1.0, @max(rh - 1.0, 1.0), .{ 1.0, 0.95, 0.30, 1.0 }, rx, ry, rw, rh);
+    // Keyframe markers: one row per channel, x = tick.
+    ti = 0;
+    while (ti < nt) : (ti += 1) {
+        const start = p.anim_track_start[@intCast(ti)];
+        const len = p.anim_track_len[@intCast(ti)];
+        var j: i32 = 0;
+        while (j < len) : (j += 1) {
+            const ki = start + j;
+            if (ki < 0 or ki >= p.anim_key_count) continue;
+            const mx = timelineTickX(p, q, p.anim_kf_tick[@intCast(ki)]) * sx;
+            const my = timelineRowY(p, q, ti) * sy;
+            const sel = p.anim_sel_kind == 1 and p.anim_sel_idx == ki;
+            const col = if (sel) [4]f32{ 0.30, 0.85, 1.0, 1.0 } else [4]f32{ 1.0, 0.55, 0.20, 1.0 };
+            fillRectClip(fb, @round(mx) - 1.0, @round(my) - 1.0, 2.0, 2.0, col, rx, ry, rw, rh);
+        }
+    }
+}
+
 fn drawGraph(fb: []f32, p: *const State, rx: f32, ry: f32, rw: f32, rh: f32) void {
     fillRect(fb, rx, ry, rw, rh, .{ 0.05, 0.07, 0.11, 1.0 });
     fillRect(fb, rx, ry, rw, 1.0, .{ 0.35, 0.40, 0.55, 1.0 });
@@ -1133,6 +1308,7 @@ fn drawAll(p: *State) void {
                 fillRect(fb, kx, ry, 2.0, rh, .{ 0.95, 0.95, 1.0, 1.0 });
             },
             K_GRAPH => drawGraph(fb, p, rx, ry, rw, rh),
+            K_TIMELINE => drawTimeline(fb, p, q, rx, ry, rw, rh),
             else => {},
         }
     }
@@ -1162,10 +1338,10 @@ fn drawAll(p: *State) void {
 // ---------------------------------------------------------------------------
 pub fn argCount(sel: u8) usize {
     return switch (sel) {
-        66, 76, 77, 78, 79, 82, 100, 155, 156 => 3,
+        66, 76, 77, 78, 79, 82, 100, 155, 156, 165, 166, 167 => 3,
         67, 68, 69, 71, 75, 80, 81, 85, 87, 91, 99, 104, 105, 106, 107, 108, 109, 118, 119, 121, 131, 132, 154, 162 => 2,
-        70, 72, 73, 74, 83, 84, 88, 92, 93, 94, 95, 96, 97, 98, 101, 103, 111, 112, 113, 115, 116, 120, 129, 133, 134, 140, 141, 142, 146, 147, 157, 163 => 1,
-        86, 89, 90, 102, 110, 114, 117, 123, 124, 125, 126, 127, 128, 135, 136, 137, 138, 139, 143, 144, 145, 148, 149, 150, 151, 152, 153, 158, 159, 160, 161, 164 => 0,
+        70, 72, 73, 74, 83, 84, 88, 92, 93, 94, 95, 96, 97, 98, 101, 103, 111, 112, 113, 115, 116, 120, 129, 133, 134, 140, 141, 142, 146, 147, 157, 163, 168, 178, 179 => 1,
+        86, 89, 90, 102, 110, 114, 117, 123, 124, 125, 126, 127, 128, 135, 136, 137, 138, 139, 143, 144, 145, 148, 149, 150, 151, 152, 153, 158, 159, 160, 161, 164, 169, 170, 171, 172, 173, 174, 175, 176, 177, 180, 181 => 0,
         122 => 4,
         130 => 3,
         else => 0,
@@ -1173,11 +1349,11 @@ pub fn argCount(sel: u8) usize {
 }
 
 pub fn returnsInt(sel: u8) bool {
-    return sel == 70 or sel == 71 or sel == 72 or sel == 73 or sel == 74 or sel == 90 or sel == 95 or sel == 96 or sel == 97 or sel == 98 or sel == 99 or sel == 101 or sel == 102 or sel == 105 or sel == 115 or sel == 116 or sel == 118 or sel == 126 or sel == 127 or sel == 128 or sel == 136 or sel == 137 or sel == 138 or sel == 139 or sel == 141 or sel == 144 or sel == 147 or sel == 148 or sel == 149 or sel == 150 or sel == 151 or sel == 152 or sel == 153 or sel == 158 or sel == 159 or sel == 160 or sel == 164;
+    return sel == 70 or sel == 71 or sel == 72 or sel == 73 or sel == 74 or sel == 90 or sel == 95 or sel == 96 or sel == 97 or sel == 98 or sel == 99 or sel == 101 or sel == 102 or sel == 105 or sel == 115 or sel == 116 or sel == 118 or sel == 126 or sel == 127 or sel == 128 or sel == 136 or sel == 137 or sel == 138 or sel == 139 or sel == 141 or sel == 144 or sel == 147 or sel == 148 or sel == 149 or sel == 150 or sel == 151 or sel == 152 or sel == 153 or sel == 158 or sel == 159 or sel == 160 or sel == 164 or sel == 169 or sel == 170 or sel == 171 or sel == 172 or sel == 174 or sel == 175 or sel == 176 or sel == 177 or sel == 178 or sel == 180 or sel == 181;
 }
 
 pub fn returnsFloat(sel: u8) bool {
-    return sel == 91 or sel == 92 or sel == 93 or sel == 94 or sel == 104 or sel == 123 or sel == 124 or sel == 125 or sel == 140;
+    return sel == 91 or sel == 92 or sel == 93 or sel == 94 or sel == 104 or sel == 123 or sel == 124 or sel == 125 or sel == 140 or sel == 179;
 }
 
 fn af(raw: i32) f32 {
@@ -1898,14 +2074,14 @@ pub fn exec(sel: u8, args: []const i32) i32 {
         131 => { // undo_before(comp, value)
             const comp = ai(args[0]);
             const f = p.pending.field;
-            const val = if (f == 1 or f == 3) rawFixed(af(args[1])) else rawInt(af(args[1]));
+            const val = if (f == 1 or f == 3 or f == 6) rawFixed(af(args[1])) else rawInt(af(args[1]));
             undoSetVal(p, 0, comp, val);
             return 0;
         },
         132 => { // undo_after(comp, value)
             const comp = ai(args[0]);
             const f = p.pending.field;
-            const val = if (f == 1 or f == 3) rawFixed(af(args[1])) else rawInt(af(args[1]));
+            const val = if (f == 1 or f == 3 or f == 6) rawFixed(af(args[1])) else rawInt(af(args[1]));
             undoSetVal(p, 1, comp, val);
             return 0;
         },
@@ -2019,6 +2195,64 @@ pub fn exec(sel: u8, args: []const i32) i32 {
             p.graph_sel_changed = 0;
             return v;
         },
+        165 => { // anim_set_info(tracks, keys, duration)
+            p.anim_track_count = clampi(ai(args[0]), 0, @as(i32, @intCast(MAX_ANIM_TRACKS)));
+            p.anim_key_count = clampi(ai(args[1]), 0, @as(i32, @intCast(MAX_ANIM_KEYS)));
+            p.anim_duration = @max(1, ai(args[2]));
+            return 0;
+        },
+        166 => { // anim_set_track(t, start, len)
+            const t = ai(args[0]);
+            if (t >= 0 and t < @as(i32, @intCast(MAX_ANIM_TRACKS))) {
+                p.anim_track_start[@intCast(t)] = clampi(ai(args[1]), 0, @as(i32, @intCast(MAX_ANIM_KEYS)));
+                p.anim_track_len[@intCast(t)] = clampi(ai(args[2]), 0, @as(i32, @intCast(MAX_ANIM_KEYS)));
+            }
+            return 0;
+        },
+        167 => { // anim_set_kf(i, tick, value f32 -> fixed raw)
+            const i = ai(args[0]);
+            if (i >= 0 and i < @as(i32, @intCast(MAX_ANIM_KEYS))) {
+                p.anim_kf_tick[@intCast(i)] = ai(args[1]);
+                p.anim_kf_val[@intCast(i)] = rawFixed(af(args[2]));
+            }
+            return 0;
+        },
+        168 => { // anim_set_playhead(tick)
+            p.anim_playhead = @max(0, ai(args[0]));
+            return 0;
+        },
+        169 => return p.anim_sel_kind,
+        170 => return p.anim_sel_idx,
+        171 => { // anim_sel_changed() (latch clears on read)
+            const v = if (p.anim_sel_changed != 0) @as(i32, 1) else @as(i32, 0);
+            p.anim_sel_changed = 0;
+            return v;
+        },
+        172 => return p.anim_dirty,
+        173 => { // anim_clear_dirty()
+            p.anim_dirty = 0;
+            return 0;
+        },
+        174 => return if (p.anim_drag_active != 0) @as(i32, 1) else @as(i32, 0),
+        175 => return p.anim_drag_idx,
+        176 => return p.anim_drag_tick,
+        177 => { // anim_drag_finished() (latch clears on read)
+            const v = if (p.anim_drag_finished != 0) @as(i32, 1) else @as(i32, 0);
+            p.anim_drag_finished = 0;
+            return v;
+        },
+        178 => { // anim_kf_tick(i)
+            const i = ai(args[0]);
+            if (i < 0 or i >= p.anim_key_count or i >= @as(i32, @intCast(MAX_ANIM_KEYS))) return 0;
+            return p.anim_kf_tick[@intCast(i)];
+        },
+        179 => { // anim_kf_value(i) -> f32 bits
+            const i = ai(args[0]);
+            if (i < 0 or i >= p.anim_key_count or i >= @as(i32, @intCast(MAX_ANIM_KEYS))) return 0;
+            return @bitCast(rawToF32(p.anim_kf_val[@intCast(i)]));
+        },
+        180 => return p.anim_key_count,
+        181 => return p.anim_playhead,
         else => return 0,
     }
 }
@@ -2314,6 +2548,63 @@ pub fn hostFsmNodeY(i: i32) f32 {
     const p = st() orelse return 0.0;
     if (i < 0 or i >= p.graph_state_count or i >= @as(i32, @intCast(MAX_GRAPH_NODES))) return 0.0;
     return p.graph_nodes_y[@intCast(i)] + p.graph_pan_y;
+}
+
+pub fn hostAnimSelKind() i32 {
+    const p = st() orelse return 0;
+    return p.anim_sel_kind;
+}
+
+pub fn hostAnimSelIndex() i32 {
+    const p = st() orelse return -1;
+    return p.anim_sel_idx;
+}
+
+pub fn hostAnimDirty() i32 {
+    const p = st() orelse return 0;
+    return p.anim_dirty;
+}
+
+pub fn hostAnimTrackCount() i32 {
+    const p = st() orelse return 0;
+    return p.anim_track_count;
+}
+
+pub fn hostAnimKeyCount() i32 {
+    const p = st() orelse return 0;
+    return p.anim_key_count;
+}
+
+pub fn hostAnimDuration() i32 {
+    const p = st() orelse return 1;
+    return p.anim_duration;
+}
+
+pub fn hostAnimPlayhead() i32 {
+    const p = st() orelse return 0;
+    return p.anim_playhead;
+}
+
+pub fn hostAnimSetPlayhead(tick: i32) void {
+    const p = st() orelse return;
+    p.anim_playhead = @max(0, tick);
+}
+
+pub fn hostAnimKfTick(i: i32) i32 {
+    const p = st() orelse return 0;
+    if (i < 0 or i >= p.anim_key_count or i >= @as(i32, @intCast(MAX_ANIM_KEYS))) return 0;
+    return p.anim_kf_tick[@intCast(i)];
+}
+
+pub fn hostAnimKfValue(i: i32) f32 {
+    const p = st() orelse return 0.0;
+    if (i < 0 or i >= p.anim_key_count or i >= @as(i32, @intCast(MAX_ANIM_KEYS))) return 0.0;
+    return rawToF32(p.anim_kf_val[@intCast(i)]);
+}
+
+pub fn hostAnimDragActive() i32 {
+    const p = st() orelse return 0;
+    return if (p.anim_drag_active != 0) 1 else 0;
 }
 
 /// Pack the last drawn 64x48 f32 RGB frame into RGBA8 for a browser canvas.

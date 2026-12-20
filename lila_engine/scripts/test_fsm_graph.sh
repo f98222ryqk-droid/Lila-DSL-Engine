@@ -42,7 +42,8 @@ for f in tests/fsm/fsm_game.lila tests/fsm/fsm_game.lilafsm tests/fsm/fsm_game.l
 done
 if grep -q 'fsm_file "editor_fsm.lilafsm"' demo/editor_kit.lila \
     && grep -q 'dom_ui_fsm_set_current' demo/editor_kit.lila \
-    && grep -q 'call draw_anim_box(f)' demo/editor_kit.lila \
+    && grep -q 'call draw_anim_box(a)' demo/editor_kit.lila \
+    && grep -q 'anim_file "editor_anim.lilaanim"' demo/editor_kit.lila \
     && grep -q 'action_pressed(#graph_pan_left)' demo/editor_kit.lila \
     && grep -q 'action_pressed(#graph_pan_right)' demo/editor_kit.lila; then
     ok "editor_kit wires fsm_file, current-state highlight, animation box and graph pan actions"

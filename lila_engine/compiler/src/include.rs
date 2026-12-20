@@ -182,6 +182,39 @@ fn parse_fsm_file_directive(line: &str) -> Option<Result<String, String>> {
     Some(Ok(path))
 }
 
+fn parse_anim_file_directive(line: &str) -> Option<Result<String, String>> {
+    let t = line.trim();
+    if !t.starts_with("anim_file") {
+        return None;
+    }
+    if t.len() > 9 {
+        let b = t.as_bytes()[9];
+        if !b.is_ascii_whitespace() && b != b'"' {
+            return None;
+        }
+    }
+    let rest = t[9..].trim_start();
+    if !rest.starts_with('"') {
+        return Some(Err(format!(
+            "anim_file directive must be `anim_file \"file.lilaanim\"` (alone on its line), got '{}'",
+            t
+        )));
+    }
+    let end = match rest[1..].find('"') {
+        Some(e) => 1 + e,
+        None => return Some(Err(format!("anim_file path is missing its closing quote: '{}'", t))),
+    };
+    let path = rest[1..end].to_string();
+    let tail = rest[end + 1..].trim();
+    if !tail.is_empty() && !tail.starts_with("//") {
+        return Some(Err(format!(
+            "anim_file directive must be alone on its line (trailing junk '{}')",
+            tail
+        )));
+    }
+    Some(Ok(path))
+}
+
 fn load_file(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("cannot read '{}': {}", path.display(), e))
 }
@@ -196,6 +229,8 @@ struct Loader {
     /// Slice 6a: one deferred .lilafsm (validated/lowered after all files are
     /// read, so a later `input_map` is still visible).
     fsm: Option<(crate::fsm_format::Fsm, String, String, u16, u32)>,
+    /// Slice 6b: one deferred .lilaanim (validated/lowered after all files are read).
+    anim: Option<(crate::anim_format::AnimFile, String, String, u16, u32)>,
 }
 
 impl Loader {
@@ -287,6 +322,35 @@ impl Loader {
                     Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
                 }
             }
+            // Slice 6b: `anim_file "x.lilaanim"` — parse now, lower after all
+            // files are read so the generated entry points share the ordering rule.
+            if let Some(ares) = parse_anim_file_directive(line) {
+                match ares {
+                    Ok(rel) => {
+                        if self.anim.is_some() {
+                            return Err(format!(
+                                "{}:{}: error[{}]: duplicate anim_file directive (one animation file per build)",
+                                display, li + 1, crate::anim_format::E_DUP_FILE
+                            ));
+                        }
+                        self.out.push('\n');
+                        self.line_map.push((file_idx, li as u32 + 1));
+                        let base = path.parent().unwrap_or_else(|| Path::new("."));
+                        let cand = base.join(&rel);
+                        let resolved: PathBuf = if cand.exists() { cand } else { PathBuf::from(&rel) };
+                        let display2 = resolved.display().to_string();
+                        let anim = crate::anim_format::load_anim_file(&display2)
+                            .map_err(|e| e.render(&display2))?;
+                        self.files.push(FileSrc {
+                            path: display2.clone(),
+                            text: load_file(&resolved)?,
+                        });
+                        self.anim = Some((anim, display2, display.clone(), file_idx, li as u32 + 1));
+                        continue;
+                    }
+                    Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
+                }
+            }
             // Slice 1: `scene_file "x.lilascene"` — the compiler parses,
             // validates and lowers the scene file; the spliced LILA is baked
             // into the normal .libyte. Nothing reaches the runtime.
@@ -348,7 +412,7 @@ impl Loader {
 /// trivial one (still built — diag handles it uniformly).
 pub fn load(root: &Path) -> Result<Source, String> {
     let display = root.display().to_string();
-    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None };
+    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None };
     l.append_file(root, display, 0)?;
     if let Some((fsm, fsm_display, dir_display, dir_file, dir_line)) = l.fsm.take() {
         let map = match l.input_actions.as_ref() {
@@ -361,6 +425,14 @@ pub fn load(root: &Path) -> Result<Source, String> {
             }
         };
         let snippet = crate::fsm_format::lower_snippet(&fsm, map).map_err(|e| e.render(&fsm_display))?;
+        for sl in snippet.lines() {
+            l.out.push_str(sl);
+            l.out.push('\n');
+            l.line_map.push((dir_file, dir_line));
+        }
+    }
+    if let Some((anim, anim_display, _dir_display, dir_file, dir_line)) = l.anim.take() {
+        let snippet = crate::anim_format::lower_snippet(&anim).map_err(|e| e.render(&anim_display))?;
         for sl in snippet.lines() {
             l.out.push_str(sl);
             l.out.push('\n');

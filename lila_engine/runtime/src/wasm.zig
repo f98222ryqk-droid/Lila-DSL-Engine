@@ -1749,6 +1749,41 @@ export fn lila_ui_fsm_node_y(i: i32) f32 {
     return ui_controls.hostFsmNodeY(i);
 }
 
+// Slice 6b: animation timeline editor probes (all read/write unhashed UI state).
+export fn lila_ui_anim_sel_kind() i32 {
+    return ui_controls.hostAnimSelKind();
+}
+export fn lila_ui_anim_sel_index() i32 {
+    return ui_controls.hostAnimSelIndex();
+}
+export fn lila_ui_anim_dirty() i32 {
+    return ui_controls.hostAnimDirty();
+}
+export fn lila_ui_anim_track_count() i32 {
+    return ui_controls.hostAnimTrackCount();
+}
+export fn lila_ui_anim_key_count() i32 {
+    return ui_controls.hostAnimKeyCount();
+}
+export fn lila_ui_anim_duration() i32 {
+    return ui_controls.hostAnimDuration();
+}
+export fn lila_ui_anim_playhead() i32 {
+    return ui_controls.hostAnimPlayhead();
+}
+export fn lila_ui_anim_set_playhead(tick: i32) void {
+    ui_controls.hostAnimSetPlayhead(tick);
+}
+export fn lila_ui_anim_kf_tick(i: i32) i32 {
+    return ui_controls.hostAnimKfTick(i);
+}
+export fn lila_ui_anim_kf_value(i: i32) f32 {
+    return ui_controls.hostAnimKfValue(i);
+}
+export fn lila_ui_anim_drag_active() i32 {
+    return ui_controls.hostAnimDragActive();
+}
+
 export fn lila_ui_undo_steps() i32 {
     return ui_controls.hostUndoSteps();
 }

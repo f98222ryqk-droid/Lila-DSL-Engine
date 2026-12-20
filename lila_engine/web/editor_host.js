@@ -204,6 +204,33 @@ export function createEditorHost(opts = {}) {
     };
   }
 
+  function animTimeline() {
+    const tracks = typeof ex.lila_ui_anim_track_count === "function" ? ex.lila_ui_anim_track_count() : 0;
+    const count = typeof ex.lila_ui_anim_key_count === "function" ? ex.lila_ui_anim_key_count() : 0;
+    const keyframes = [];
+    for (let i = 0; i < count; i++) {
+      keyframes.push({
+        tick: typeof ex.lila_ui_anim_kf_tick === "function" ? ex.lila_ui_anim_kf_tick(i) : 0,
+        value: typeof ex.lila_ui_anim_kf_value === "function" ? ex.lila_ui_anim_kf_value(i) : 0,
+      });
+    }
+    return {
+      trackCount: tracks,
+      duration: typeof ex.lila_ui_anim_duration === "function" ? ex.lila_ui_anim_duration() : 0,
+      playhead: typeof ex.lila_ui_anim_playhead === "function" ? ex.lila_ui_anim_playhead() : 0,
+      selKind: typeof ex.lila_ui_anim_sel_kind === "function" ? ex.lila_ui_anim_sel_kind() : 0,
+      selIndex: typeof ex.lila_ui_anim_sel_index === "function" ? ex.lila_ui_anim_sel_index() : -1,
+      dirty: typeof ex.lila_ui_anim_dirty === "function" ? ex.lila_ui_anim_dirty() : 0,
+      keyframes,
+    };
+  }
+
+  function setAnimPlayhead(tick) {
+    if (typeof ex.lila_ui_anim_set_playhead !== "function") return false;
+    ex.lila_ui_anim_set_playhead(Number(tick) || 0);
+    return true;
+  }
+
   function readExport() {
     if (typeof ex.lila_ui_editor_export_ptr !== "function") return "";
     const ptr = ex.lila_ui_editor_export_ptr();
@@ -360,6 +387,8 @@ export function createEditorHost(opts = {}) {
     materialValues,
     panGraph,
     fsmGraph,
+    animTimeline,
+    setAnimPlayhead,
     timeTravelStatus,
     pause() { return ttCall("lila_timetravel_pause", 0); },
     resume() { return ttCall("lila_timetravel_resume", 0); },

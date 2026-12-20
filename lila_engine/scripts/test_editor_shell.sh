@@ -115,9 +115,15 @@ echo "== [2] Node synthetic-DOM editor checks (viewport, tree, inspector, save, 
 cat > "$TMP/scene_compare.lila" <<LILA
 game { title: "SCENE"  width: 128  height: 96  wrap: false capacity { entities: 16 } }
 scene_file "$ROOT/demo/editor_scene.lilascene"
+anim_file "$ROOT/demo/editor_anim.lilaanim"
 fn init() { cam3(28.0, 12.0, -40.0, 0, 0); call scene_spawn(); }
 fn update() { }
-fn draw() { for (n: SceneNode) { call scene_draw_node(n); } }
+fn draw() {
+  for (n: SceneNode) { call scene_draw_node(n); }
+  for (a: AnimState) {
+    drawq(#boxes, box, 40.0, 12.0 + a.y, 0.0, 1.0, a.h, 1.0, 0, 0, 0, 0x33CCFFFF);
+  }
+}
 LILA
 if ! "$LILAC" build "$TMP/scene_compare.lila" -o "$TMP/scene_compare.libyte" >"$TMP/scene_cmp.log" 2>&1; then
     bad "cannot build standalone scene comparison cart"; tail -8 "$TMP/scene_cmp.log"
@@ -203,7 +209,7 @@ NOEDIT_BYTES="$(stat -c '%s' "$TMP/no_editor.libyte" 2>/dev/null || echo 0)"
 echo "  Wasm with editor page+app included: web/lila.wasm $WASM_BYTES B (shared engine) + web/editor_kit.libyte $CART_BYTES B + page $PAGE_BYTES B + host $HOST_BYTES B"
 echo "  Wasm with editor page+app excluded: web/lila.wasm $WASM_BYTES B (identical engine bytes) + tiny no-editor cart $TINY_BYTES B"
 echo "  no-editor scene cart: $NOEDIT_BYTES B; editor app is a separate .libyte, never linked into lila.wasm"
-if [ "$WASM_BYTES" = "1023371" ] && cmp -s "$ROOT/web/lila.wasm" "$ROOT/runtime/wasm.wasm" \
+if [ "$WASM_BYTES" = "1027501" ] && cmp -s "$ROOT/web/lila.wasm" "$ROOT/runtime/wasm.wasm" \
     && [ "$TINY_BYTES" = "108" ] \
     && [ "$NOEDIT_BYTES" -lt "$CART_BYTES" ] \
     && ! grep -a -q 'saved by editor_kit' "$TMP/no_editor.libyte" \

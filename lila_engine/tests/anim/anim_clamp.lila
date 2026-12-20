@@ -1,0 +1,21 @@
+// anim_game.lila — Slice 6b four-runtime parity fixture.
+game { title: "ANIM-CLAMP"  width: 64  height: 48  wrap: false  capacity { entities: 16 } }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+anim_file "anim_clamp.lilaanim"
+
+fn init() { cam3(32.0, 24.0, -40.0, 0, 0); }
+
+fn update() {
+  for (a: AnimState) {
+    save(0, a.tick);
+    save(1, a.h);
+    save(2, a.y);
+  }
+}
+
+fn draw() {
+  for (a: AnimState) {
+    let y = 12.0 + a.y;
+    drawq(#boxes, box, 32.0, y, 0.0, 2.0, a.h, 1.0, 0, 0, 0, 0x33CCFFFF);
+  }
+}

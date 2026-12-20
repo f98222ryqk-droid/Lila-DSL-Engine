@@ -338,6 +338,10 @@ try {
 
   // ---------------- (d) live WGSL: naga recompile at reload time, broken rejected, last good live ----------------
   {
+    // Slice 6b: freeze clip time so the animation box stays at a fixed tick and
+    // the last-good frame can be compared with strict zero pixel diff.
+    ex.lila_timetravel_enable();
+    ex.lila_timetravel_pause();
     host.frame();
     const goodShot = captureMosaic(ex);
     const goodLiveSha = sha256(fs.readFileSync(wgslLivePath));
@@ -382,30 +386,12 @@ try {
       afterBrokenStatus.last_good_wgsl_hash === beforeBrokenStatus.last_good_wgsl_hash &&
       reloader.lastGoodWgsl && reloader.lastGoodWgsl.hash === afterBrokenStatus.last_good_wgsl_hash,
       `liveSha=${afterBrokenLiveSha.slice(0, 12)} lastGood=${afterBrokenStatus.last_good_wgsl_hash}`);
-    // Slice 6a: the editor also draws the FSM animation box, whose height/offset
-    // follow clip time and change between the two host.frame() calls. Differences
-    // greater than 4 levels per channel are allowed only inside the box's screen
-    // region (x 55..100, y 15..50 of 128x96); outside pixels stay byte-identical
-    // apart from tiny tile AA/dither changes (<=4), so a broken/black viewport
-    // still fails loudly.
-    let outsideDiff = 0, insideDiff = 0, outsideSig = 0, maxSmall = 0;
-    if (goodShot2 && afterBrokenShot && goodShot2.bytes.length === afterBrokenShot.bytes.length) {
-      for (let i = 0; i < goodShot2.bytes.length; i += 4) {
-        let d = 0;
-        for (let ch = 0; ch < 3; ch++) d = Math.max(d, Math.abs(goodShot2.bytes[i + ch] - afterBrokenShot.bytes[i + ch]));
-        if (d === 0) continue;
-        const pi = i / 4, px = pi % goodShot2.w, py = (pi / goodShot2.w) | 0;
-        if (px >= 55 && px <= 100 && py >= 15 && py <= 50) insideDiff++;
-        else {
-          outsideDiff++;
-          if (d > 4) outsideSig++;
-          if (d <= 4 && d > maxSmall) maxSmall = d;
-        }
-      }
-    }
-    ok("viewport still renders the last good frame after broken shader (not black; FSM box region excluded)",
-      outsideSig === 0 && nonBlank(afterBrokenShot),
-      `outsideDiff=${outsideDiff} outsideSig=${outsideSig} maxSmallOutside=${maxSmall} boxDiff=${insideDiff} pixelDiff=${pixelDiff(goodShot2, afterBrokenShot)} viewport=${afterBrokenShot ? afterBrokenShot.w + "x" + afterBrokenShot.h : "null"} lastGoodHash=${goodRes.status.liveWgslHash}`);
+    // Strict last-good frame equality: clip time is frozen, so the broken
+    // shader must leave every viewport pixel byte-identical.
+    const lastGoodDiff = pixelDiff(goodShot2, afterBrokenShot);
+    ok("viewport still renders the last good frame after broken shader (strict zero pixel diff)",
+      lastGoodDiff === 0 && nonBlank(afterBrokenShot),
+      `pixelDiff=${lastGoodDiff} viewport=${afterBrokenShot ? afterBrokenShot.w + "x" + afterBrokenShot.h : "null"} lastGoodHash=${goodRes.status.liveWgslHash}`);
   }
   console.log(`machine load after all checks: ${machineLoad()}`);
   if (sabotage && !sabotageLanded) console.log("SABOTAGE dev-reload missed");

@@ -8,6 +8,7 @@ game { title: "EDITOR"  width: 128  height: 96  wrap: false  capacity { entities
 scene_file "editor_scene.lilascene"
 input_map "editor_kit.lilainput"
 fsm_file "editor_fsm.lilafsm"
+anim_file "editor_anim.lilaanim"
 
 text {
   #tree_txt: "Root| Child|  Torch",
@@ -59,7 +60,8 @@ text {
   #trig_prev: "fsm_prev",
   #name_idle: "idle",
   #name_run: "run",
-  #name_jump: "jump"
+  #name_jump: "jump",
+  #kf_fields: "TICK|VALUE"
 }
 
 entity Cell { x: fixed  y: fixed  vx: fixed  vy: fixed }
@@ -89,6 +91,14 @@ fn sync_value() {
   let s = dom_ui_tree_index(0);
   let f = dom_ui_tree_index(1);
   str_clear(2);
+  if (dom_ui_anim_sel_kind() == 1) {
+    let gi = dom_ui_anim_sel_index();
+    if (gi >= 0 && gi < 8) {
+      if (f == 0) { call dom_ui_append_int(2, __anim_tick[gi]); }
+      else if (f == 1) { call dom_ui_append_fixed(2, __anim_val[gi]); }
+    }
+    return;
+  }
   if (s >= 0) {
     if (f == 0) {
       if (s == 0) { call dom_ui_copy_str(2, 10); }
@@ -170,7 +180,21 @@ fn apply_drag() {
 fn apply_applied() {
   let node = dom_ui_applied_node();
   let field = dom_ui_applied_field();
-  if (node >= 0 && field >= 0) {
+  if (field == 5) {
+    if (node >= 0 && node < 8) {
+      __anim_tick[node] = dom_ui_applied_int(0);
+      call dom_ui_editor_set_dirty(1);
+      call sync_anim_keys();
+      call sync_value();
+    }
+  } else if (field == 6) {
+    if (node >= 0 && node < 8) {
+      __anim_val[node] = fixed(dom_ui_applied_fixed(0));
+      call dom_ui_editor_set_dirty(1);
+      call sync_anim_keys();
+      call sync_value();
+    }
+  } else if (node >= 0 && field >= 0) {
     if (field == 0) {
       let dst = 10 + node;
       call dom_ui_applied_copy_name(dst);
@@ -209,6 +233,47 @@ fn apply_applied() {
 fn apply_edit() {
   let s = dom_ui_tree_index(0);
   let f = dom_ui_tree_index(1);
+  if (dom_ui_anim_sel_kind() == 1) {
+    let gi = dom_ui_anim_sel_index();
+    if (gi >= 0 && gi < 8) {
+      if (f == 0) {
+        let nt = dom_ui_parse_int(2, 0);
+        if (nt < 0) { nt = 0; }
+        if (nt > 12) { nt = 12; }
+        if (gi == 0 || gi == 4) { nt = 0; }
+        else if (gi == 3 || gi == 7) { nt = 12; }
+        else {
+          let lo = __anim_tick[gi - 1] + 1;
+          let hi = __anim_tick[gi + 1] - 1;
+          if (nt < lo) { nt = lo; }
+          if (nt > hi) { nt = hi; }
+        }
+        let ot = 0; ot = __anim_tick[gi];
+        if (nt != ot) {
+          call dom_ui_undo_begin(gi, 5, 0);
+          call dom_ui_undo_before(0, ot);
+          call dom_ui_undo_after(0, nt);
+          call dom_ui_undo_commit();
+          __anim_tick[gi] = nt;
+          call dom_ui_editor_set_dirty(1);
+          call sync_anim_keys();
+        }
+      } else if (f == 1) {
+        let nv = fixed(dom_ui_parse_fixed(2, 0));
+        let ov = __anim_val[gi];
+        if (nv != ov) {
+          call dom_ui_undo_begin(gi, 6, 0);
+          call dom_ui_undo_before(0, ov);
+          call dom_ui_undo_after(0, nv);
+          call dom_ui_undo_commit();
+          __anim_val[gi] = nv;
+          call dom_ui_editor_set_dirty(1);
+          call sync_anim_keys();
+        }
+      }
+    }
+    return;
+  }
   if (dom_ui_fsm_sel_kind() == 2 && f == 0) {
     let gi = dom_ui_fsm_sel_index();
     let newidx = -1;
@@ -446,6 +511,7 @@ fn init() {
   spawn Cell { x: 52.0, y: 37.0, size: 11, 2, control: 5, ctl_id: 7 };
   spawn Cell { x: 52.0, y: 39.0, size: 11, 2, control: 5, ctl_id: 8 };
   spawn Cell { x: 12.0, y: 2.0, size: 10, 38, control: 8, ctl_id: 12 };
+  spawn Cell { x: 24.0, y: 42.0, size: 39, 5, control: 9, ctl_id: 13 };
   call dom_ui_fsm_set_counts(3, 2);
   call dom_ui_fsm_set_node(0, 17.0, 8.0);
   call dom_ui_fsm_set_node(1, 17.0, 20.0);
@@ -455,6 +521,7 @@ fn init() {
   call dom_ui_fsm_clear_dirty();
   str_clear(13); str_set(13, #trig_next);
   str_clear(14); str_set(14, #trig_prev);
+  str_clear(15); str_set(15, #kf_fields);
   str_clear(10); str_set(10, #name0);
   str_clear(11); str_set(11, #name1);
   str_clear(12); str_set(12, #name2);
@@ -472,7 +539,61 @@ fn init() {
   call dom_ui_editor_set_dirty(0);
   call dom_ui_tree_changed(0);
   call dom_ui_tree_changed(1);
+  call sync_anim_keys();
+  call sync_anim_playhead();
   call sync_value();
+}
+
+fn sync_anim_keys() {
+  call dom_ui_anim_set_info(2, 8, 12);
+  call dom_ui_anim_set_track(0, 0, 4);
+  call dom_ui_anim_set_track(1, 4, 4);
+  call dom_ui_anim_set_kf(0, __anim_tick[0], __anim_val[0]);
+  call dom_ui_anim_set_kf(1, __anim_tick[1], __anim_val[1]);
+  call dom_ui_anim_set_kf(2, __anim_tick[2], __anim_val[2]);
+  call dom_ui_anim_set_kf(3, __anim_tick[3], __anim_val[3]);
+  call dom_ui_anim_set_kf(4, __anim_tick[4], __anim_val[4]);
+  call dom_ui_anim_set_kf(5, __anim_tick[5], __anim_val[5]);
+  call dom_ui_anim_set_kf(6, __anim_tick[6], __anim_val[6]);
+  call dom_ui_anim_set_kf(7, __anim_tick[7], __anim_val[7]);
+}
+
+fn sync_anim_playhead() {
+  for (a: AnimState) {
+    let t = 0;
+    t = a.tick;
+    call dom_ui_anim_set_playhead(t);
+  }
+}
+
+fn apply_anim_drag() {
+  if (dom_ui_anim_drag_active() == 1) {
+    let di = dom_ui_anim_drag_index();
+    let dt = dom_ui_anim_drag_tick();
+    if (di == 0) { __anim_tick[0] = dt; }
+    else if (di == 1) { __anim_tick[1] = dt; }
+    else if (di == 2) { __anim_tick[2] = dt; }
+    else if (di == 3) { __anim_tick[3] = dt; }
+    else if (di == 4) { __anim_tick[4] = dt; }
+    else if (di == 5) { __anim_tick[5] = dt; }
+    else if (di == 6) { __anim_tick[6] = dt; }
+    else if (di == 7) { __anim_tick[7] = dt; }
+  } else if (dom_ui_anim_drag_finished() == 1) {
+    let di = dom_ui_anim_drag_index();
+    let dt = dom_ui_anim_drag_tick();
+    if (di == 0) { __anim_tick[0] = dt; }
+    else if (di == 1) { __anim_tick[1] = dt; }
+    else if (di == 2) { __anim_tick[2] = dt; }
+    else if (di == 3) { __anim_tick[3] = dt; }
+    else if (di == 4) { __anim_tick[4] = dt; }
+    else if (di == 5) { __anim_tick[5] = dt; }
+    else if (di == 6) { __anim_tick[6] = dt; }
+    else if (di == 7) { __anim_tick[7] = dt; }
+  }
+  if (dom_ui_anim_dirty() == 1) {
+    call dom_ui_editor_set_dirty(1);
+    call dom_ui_anim_clear_dirty();
+  }
 }
 
 fn show_graph_trigger() {
@@ -489,14 +610,27 @@ fn show_graph_trigger() {
   call dom_ui_set_tree(1, 1, 0);
 }
 
-fn draw_anim_box(f: FsmState) {
-  let h = 1.0 + f.clip * 0.5;
-  let y = 12.0 + f.clip * 3.0;
+fn draw_anim_box(a: AnimState) {
+  let h = a.h;
+  let y = 12.0 + a.y;
   let col = 0x33CCFFFF;
   drawq(#boxes, box, 40.0, y, 0.0, 1.0, h, 1.0, 0, 0, 0, col);
 }
 
 fn update() {
+  call apply_anim_drag();
+  call sync_anim_keys();
+  call sync_anim_playhead();
+  if (dom_ui_anim_sel_changed() == 1) {
+    if (dom_ui_anim_sel_kind() == 1) {
+      call dom_ui_set_text(1, 15, 0);
+      call dom_ui_set_tree(1, 15, 0);
+      call sync_value();
+    } else {
+      call dom_ui_set_text(1, 1, 0);
+      call sync_value();
+    }
+  }
   if (dom_ui_fsm_sel_changed() == 1) {
     if (dom_ui_fsm_sel_kind() == 2) { call show_graph_trigger(); }
     else { call sync_value(); }
@@ -639,7 +773,9 @@ fn draw() {
   }
   for (f: FsmState) {
     call dom_ui_fsm_set_current(f.state);
-    call draw_anim_box(f);
+  }
+  for (a: AnimState) {
+    call draw_anim_box(a);
   }
   call dom_ui_draw();
 }

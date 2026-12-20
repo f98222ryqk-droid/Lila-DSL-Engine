@@ -1,0 +1,48 @@
+# editor_anim.lilaanim — Slice 6b editor demo clip (drives the viewport box).
+format = "lilaanim"
+version = 1
+name = "editor_anim"
+active = "box"
+
+[[clip]]
+name = "box"
+duration = 12
+loop = true
+
+[[track]]
+channel = "h"
+
+[[keyframe]]
+tick = 0
+value = 1.0
+
+[[keyframe]]
+tick = 4
+value = 3.0
+
+[[keyframe]]
+tick = 9
+value = 1.5
+
+[[keyframe]]
+tick = 12
+value = 1.0
+
+[[track]]
+channel = "y"
+
+[[keyframe]]
+tick = 0
+value = 0.0
+
+[[keyframe]]
+tick = 4
+value = 6.0
+
+[[keyframe]]
+tick = 9
+value = 2.0
+
+[[keyframe]]
+tick = 12
+value = 0.0

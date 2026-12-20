@@ -1,0 +1,48 @@
+# Slice 6b four-runtime parity fixture (looping clip).
+format = "lilaanim"
+version = 1
+name = "anim_game"
+active = "loop"
+
+[[clip]]
+name = "loop"
+duration = 12
+loop = true
+
+[[track]]
+channel = "h"
+
+[[keyframe]]
+tick = 0
+value = 0.5
+
+[[keyframe]]
+tick = 4
+value = 2.5
+
+[[keyframe]]
+tick = 9
+value = 1.0
+
+[[keyframe]]
+tick = 12
+value = 3.0
+
+[[track]]
+channel = "y"
+
+[[keyframe]]
+tick = 0
+value = 0.0
+
+[[keyframe]]
+tick = 4
+value = 4.0
+
+[[keyframe]]
+tick = 9
+value = -2.0
+
+[[keyframe]]
+tick = 12
+value = 6.0

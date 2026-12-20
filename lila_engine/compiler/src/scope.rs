@@ -147,6 +147,12 @@ const BUILTIN_CALLS: &[&str] = &[
     "dom_ui_fsm_set_current", "dom_ui_fsm_sel_kind", "dom_ui_fsm_sel_index",
     "dom_ui_fsm_dirty", "dom_ui_fsm_clear_dirty", "dom_ui_fsm_pan",
     "dom_ui_fsm_set_dirty", "dom_ui_fsm_sel_changed",
+    "dom_ui_anim_set_info", "dom_ui_anim_set_track", "dom_ui_anim_set_kf",
+    "dom_ui_anim_set_playhead", "dom_ui_anim_sel_kind", "dom_ui_anim_sel_index",
+    "dom_ui_anim_sel_changed", "dom_ui_anim_dirty", "dom_ui_anim_clear_dirty",
+    "dom_ui_anim_drag_active", "dom_ui_anim_drag_index", "dom_ui_anim_drag_tick",
+    "dom_ui_anim_drag_finished", "dom_ui_anim_kf_tick", "dom_ui_anim_kf_value",
+    "dom_ui_anim_kf_count", "dom_ui_anim_playhead",
     "dom_ui_tt_view_frame", "dom_ui_tt_depth", "dom_ui_tt_paused",
 ];
 

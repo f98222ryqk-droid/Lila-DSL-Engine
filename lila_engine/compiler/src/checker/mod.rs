@@ -1635,6 +1635,18 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
                     }
                     FnKind::FsmUpdate
                 }
+                "__anim_init" => {
+                    if !params.is_empty() {
+                        return Err(format!("line {}: __anim_init() takes no params", fd.line));
+                    }
+                    FnKind::Init
+                }
+                "__anim_update" => {
+                    if !params.is_empty() {
+                        return Err(format!("line {}: __anim_update() takes no params", fd.line));
+                    }
+                    FnKind::FsmUpdate
+                }
                 "init" | "start" => {
                     if !params.is_empty() {
                         return Err(format!("line {}: init() takes no params", fd.line));
