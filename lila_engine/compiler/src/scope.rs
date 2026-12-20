@@ -141,6 +141,9 @@ const BUILTIN_CALLS: &[&str] = &[
     "dom_ui_undo_name_after", "dom_ui_undo_commit", "dom_ui_undo_pop", "dom_ui_redo_pop",
     "dom_ui_applied_node", "dom_ui_applied_field", "dom_ui_applied_fixed", "dom_ui_applied_int",
     "dom_ui_applied_copy_name", "dom_ui_applied_clear",
+    "dom_ui_tt_toggle_pause", "dom_ui_tt_step", "dom_ui_tt_scrub", "dom_ui_tt_overlay",
+    "dom_ui_tt_overlay_on", "dom_ui_tt_read_only", "dom_ui_tt_live_frame",
+    "dom_ui_tt_view_frame", "dom_ui_tt_depth", "dom_ui_tt_paused",
 ];
 
 /// Engine-readable register names — a member with one of these names would

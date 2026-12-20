@@ -25,6 +25,9 @@ export function createEditorHost(opts = {}) {
     exports: ex,
     input: opts.input,
     getDpr: opts.getDpr,
+    isReadOnly() {
+      return typeof ex.lila_timetravel_read_only === "function" ? ex.lila_timetravel_read_only() !== 0 : false;
+    },
   });
 
   let lastSaveSeq = typeof ex.lila_ui_editor_save_seq === "function" ? ex.lila_ui_editor_save_seq() : 0;
@@ -95,6 +98,7 @@ export function createEditorHost(opts = {}) {
 
   function onViewportPointerDown(e) {
     if (e && e.button !== undefined && e.button !== 0) return;
+    if (typeof ex.lila_timetravel_read_only === "function" && ex.lila_timetravel_read_only() !== 0) return;
     const m = mapViewport(e, false);
     if (!m || !m.inside) return;
     if (typeof ex.lila_ui_gizmo_pointer_down !== "function") return;
@@ -190,6 +194,26 @@ export function createEditorHost(opts = {}) {
     }
   }
 
+  function ttCall(name, fallback, ...args) {
+    return typeof ex[name] === "function" ? ex[name](...args) : fallback;
+  }
+
+  function timeTravelStatus() {
+    return {
+      enabled: typeof ex.lila_timetravel_enabled === "function" ? ex.lila_timetravel_enabled() !== 0 : false,
+      paused: ttCall("lila_timetravel_paused", 0) !== 0,
+      readOnly: ttCall("lila_timetravel_read_only", 0) !== 0,
+      live: ttCall("lila_timetravel_live_frame", 0),
+      view: ttCall("lila_timetravel_view_frame", 0),
+      depth: ttCall("lila_timetravel_depth", 0),
+      windowFirst: ttCall("lila_timetravel_window_first", 0),
+      overlay: ttCall("lila_timetravel_overlay_on", 0) !== 0,
+      ringBytes: ttCall("lila_timetravel_ring_bytes", 0),
+      poolBytes: ttCall("lila_timetravel_pool_bytes", 0),
+      poolUsed: ttCall("lila_timetravel_pool_used", 0),
+    };
+  }
+
   const self = {
     uiHost,
     panelCanvas,
@@ -200,6 +224,13 @@ export function createEditorHost(opts = {}) {
     paintPanel,
     paintViewport,
     readExport,
+    timeTravelStatus,
+    pause() { return ttCall("lila_timetravel_pause", 0); },
+    resume() { return ttCall("lila_timetravel_resume", 0); },
+    togglePause() { return ttCall("lila_timetravel_toggle_pause", 0); },
+    step() { return ttCall("lila_timetravel_step", -1); },
+    scrubTo(frame) { return ttCall("lila_timetravel_scrub", -1, frame); },
+    overlay(on) { return ttCall("lila_timetravel_overlay", 0, on === undefined ? -1 : (on ? 1 : 0)); },
     sabotageNotice() {
       return sabotageLanded || opts.sabotageEditor ? "SABOTAGE editor-shell landed" : "SABOTAGE editor-shell missed";
     },

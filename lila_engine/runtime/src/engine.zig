@@ -275,6 +275,28 @@ pub fn frame() void {
         }
     }
 
+    analyticPass();
+
+    // decay screen-shake (bumped by the SHAKE opcode during updates)
+    const amp = c.rd32(c.ADDR_SHAKE);
+    if (amp > 0) {
+        const na = (amp * 3) / 4;
+        c.wr32(c.ADDR_SHAKE, if (na < 2) 0 else na);
+    }
+    // v93 slice 8 ALPHA BLEND: interpolate the draw positions between the
+    // last two frames. With the rate at 0 (the default) this writes NOTHING —
+    // the stream is exactly today's, byte for byte.
+    @import("alpha.zig").frameEnd();
+    // v93 slice 8 AUDIO v2: the mixer drains the one-way queue AFTER the draw
+    // phase, so the game never waits on it. OFF by default (the queue stays
+    // empty and the old immediate path is untouched).
+    drainAudioV2();
+
+    c.wr32(c.ADDR_FRAME, c.rd32(c.ADDR_FRAME) + 1);
+}
+
+/// The v78 analytic render pass (also used by paused/read-only editor ticks).
+fn analyticPass() void {
     // ---------------- v78 OPT_RENDER: the analytic leg (Staged-B) ----------------
     // The draw fns streamed `drawq(#arch, ...)` rows into the analytic plane;
     // the plane's rows ARE this frame's prim table. One build + one frame +
@@ -353,23 +375,60 @@ pub fn frame() void {
         prof_opt_ns +%= prof_opt_last_ns;
         prof_opt_calls +%= 1;
     }
+}
 
-    // decay screen-shake (bumped by the SHAKE opcode during updates)
-    const amp = c.rd32(c.ADDR_SHAKE);
-    if (amp > 0) {
-        const na = (amp * 3) / 4;
-        c.wr32(c.ADDR_SHAKE, if (na < 2) 0 else na);
+fn runTopLevel(kind: u8) void {
+    var i: u32 = 0;
+    while (i < c.n_fns) : (i += 1) {
+        if (c.fnKind(i) == kind) {
+            const t0 = profEnter();
+            vm.run(i);
+            profLeave(i, t0);
+        }
     }
-    // v93 slice 8 ALPHA BLEND: interpolate the draw positions between the
-    // last two frames. With the rate at 0 (the default) this writes NOTHING —
-    // the stream is exactly today's, byte for byte.
-    @import("alpha.zig").frameEnd();
-    // v93 slice 8 AUDIO v2: the mixer drains the one-way queue AFTER the draw
-    // phase, so the game never waits on it. OFF by default (the queue stays
-    // empty and the old immediate path is untouched).
-    drainAudioV2();
+}
 
-    c.wr32(c.ADDR_FRAME, c.rd32(c.ADDR_FRAME) + 1);
+fn runDrawPhase() void {
+    sceneWorldPass();
+    if (!hud_off) uiLayoutPass();
+    runTopLevel(c.FN_DRAW0);
+    var t: u32 = 0;
+    var i: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        i = 0;
+        while (i < c.n_fns) : (i += 1) {
+            if (c.fnKind(i) == c.FN_DRAWENT and c.fnEntity(i) == t) {
+                const t0 = profEnter();
+                runPerEntity(i, t);
+                profLeave(i, t0);
+            }
+        }
+    }
+    analyticPass();
+}
+
+/// Editor paused tick: run the top-level update/draw functions (the editor
+/// shell) and render, but do not run entity updates, integration, collision,
+/// audio, or the frame counter. A paused frame is state-neutral unless the
+/// editor actually edits a scene field.
+pub fn pausedTick() void {
+    render.streamReset();
+    texraster.beginFrame();
+    drawq_plane.beginFrame();
+    if (c.starfield) render.emitStarfield();
+    runTopLevel(c.FN_UPDATE0);
+    if (c.stack_overflow != 0) return;
+    runDrawPhase();
+}
+
+/// Read-only scrubbed tick: draw only. No top-level update runs, so input
+/// polling and editor edits cannot mutate the restored snapshot.
+pub fn drawOnlyTick() void {
+    render.streamReset();
+    texraster.beginFrame();
+    drawq_plane.beginFrame();
+    if (c.starfield) render.emitStarfield();
+    runDrawPhase();
 }
 
 fn runPerEntity(fi: u32, t: u32) void {

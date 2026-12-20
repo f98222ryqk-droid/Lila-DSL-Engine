@@ -18,6 +18,7 @@ const out_arena = @import("out_arena.zig");
 const strings = @import("strings.zig");
 const dom_2d = @import("dom_2d.zig");
 const hal = @import("lila_hal.zig");
+const timeline = @import("timeline.zig");
 
 pub const UI_BYTES: usize = 64 * 1024;
 pub const W: u32 = 64;
@@ -1015,8 +1016,8 @@ pub fn argCount(sel: u8) usize {
     return switch (sel) {
         66, 76, 77, 78, 79, 82, 100 => 3,
         67, 68, 69, 71, 75, 80, 81, 85, 87, 91, 99, 104, 105, 106, 107, 108, 109, 118, 119, 121, 131, 132 => 2,
-        70, 72, 73, 74, 83, 84, 88, 92, 93, 94, 95, 96, 97, 98, 101, 103, 111, 112, 113, 115, 116, 120, 129, 133, 134, 140, 141, 142 => 1,
-        86, 89, 90, 102, 110, 114, 117, 123, 124, 125, 126, 127, 128, 135, 136, 137, 138, 139, 143 => 0,
+        70, 72, 73, 74, 83, 84, 88, 92, 93, 94, 95, 96, 97, 98, 101, 103, 111, 112, 113, 115, 116, 120, 129, 133, 134, 140, 141, 142, 146, 147 => 1,
+        86, 89, 90, 102, 110, 114, 117, 123, 124, 125, 126, 127, 128, 135, 136, 137, 138, 139, 143, 144, 145, 148, 149, 150, 151, 152, 153 => 0,
         122 => 4,
         130 => 3,
         else => 0,
@@ -1024,7 +1025,7 @@ pub fn argCount(sel: u8) usize {
 }
 
 pub fn returnsInt(sel: u8) bool {
-    return sel == 70 or sel == 71 or sel == 72 or sel == 73 or sel == 74 or sel == 90 or sel == 95 or sel == 96 or sel == 97 or sel == 98 or sel == 99 or sel == 101 or sel == 102 or sel == 105 or sel == 115 or sel == 116 or sel == 118 or sel == 126 or sel == 127 or sel == 128 or sel == 136 or sel == 137 or sel == 138 or sel == 139 or sel == 141;
+    return sel == 70 or sel == 71 or sel == 72 or sel == 73 or sel == 74 or sel == 90 or sel == 95 or sel == 96 or sel == 97 or sel == 98 or sel == 99 or sel == 101 or sel == 102 or sel == 105 or sel == 115 or sel == 116 or sel == 118 or sel == 126 or sel == 127 or sel == 128 or sel == 136 or sel == 137 or sel == 138 or sel == 139 or sel == 141 or sel == 144 or sel == 147 or sel == 148 or sel == 149 or sel == 150 or sel == 151 or sel == 152 or sel == 153;
 }
 
 pub fn returnsFloat(sel: u8) bool {
@@ -1800,6 +1801,30 @@ pub fn exec(sel: u8, args: []const i32) i32 {
             p.applied_len = 0;
             return 0;
         },
+        144 => return if (timeline.togglePaused()) @as(i32, 1) else @as(i32, 0),
+        145 => { // tt_step()
+            timeline.requestStep();
+            return 0;
+        },
+        146 => { // tt_scrub(delta)
+            timeline.requestScrubDelta(ai(args[0]));
+            return 0;
+        },
+        147 => { // tt_overlay(mode) -1 toggle, 0 off, 1 on
+            const mode = ai(args[0]);
+            if (mode < 0) {
+                _ = timeline.toggleOverlay();
+            } else {
+                timeline.setOverlay(mode != 0);
+            }
+            return if (timeline.overlayOn()) @as(i32, 1) else @as(i32, 0);
+        },
+        148 => return if (timeline.overlayOn()) @as(i32, 1) else @as(i32, 0),
+        149 => return if (timeline.isReadOnly()) @as(i32, 1) else @as(i32, 0),
+        150 => return @intCast(timeline.live()),
+        151 => return @intCast(timeline.view()),
+        152 => return @intCast(timeline.depth()),
+        153 => return if (timeline.isPaused()) @as(i32, 1) else @as(i32, 0),
         else => return 0,
     }
 }

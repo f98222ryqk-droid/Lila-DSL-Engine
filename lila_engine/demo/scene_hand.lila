@@ -7,8 +7,8 @@ game { title: "SCENE-GAME"  width: 128  height: 96  wrap: false  capacity { enti
 
 render #scene {
   prim glow nodes (16);
-  prim box boxes (16);
-  max_prims: 32;
+  prim box boxes (128);
+  max_prims: 144;
   tile: 32;
 }
 

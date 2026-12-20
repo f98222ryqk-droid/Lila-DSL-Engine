@@ -23,6 +23,12 @@ text {
   #hash: "#",
   #status_dirty: "DIRTY",
   #status_saved: "SAVED",
+  #pfx_saved: "S ",
+  #pfx_dirty: "D ",
+  #pfx_paused: "P ",
+  #pfx_view: "V ",
+  #tt_f: "F",
+  #tt_d: " D",
   #comment: "# lilascene v1 - saved by editor_kit",
   #fmt_eq: "format = ",
   #ver_line: "version = 1",
@@ -461,10 +467,29 @@ fn update() {
     call dom_ui_editor_save_done();
   }
   if (dom_ui_gizmo_active() == 0) { call sync_gizmo(); }
-  if (dom_ui_editor_dirty() == 1) {
-    str_clear(3); str_set(3, #status_dirty);
+}
+
+fn update_status() {
+  str_clear(3);
+  if (dom_ui_tt_read_only() == 1) {
+    str_append(3, #pfx_view);
+    str_append(3, #tt_f);
+    call dom_ui_append_int(3, dom_ui_tt_view_frame());
+    str_append(3, #tt_d);
+    call dom_ui_append_int(3, dom_ui_tt_depth());
+  } else if (dom_ui_tt_paused() == 1) {
+    str_append(3, #pfx_paused);
+    str_append(3, #tt_f);
+    call dom_ui_append_int(3, dom_ui_tt_live_frame());
+    str_append(3, #tt_d);
+    call dom_ui_append_int(3, dom_ui_tt_depth());
   } else {
-    str_clear(3); str_set(3, #status_saved);
+    if (dom_ui_editor_dirty() == 1) { str_append(3, #pfx_dirty); }
+    else { str_append(3, #pfx_saved); }
+    str_append(3, #tt_f);
+    call dom_ui_append_int(3, dom_ui_tt_live_frame());
+    str_append(3, #tt_d);
+    call dom_ui_append_int(3, dom_ui_tt_depth());
   }
 }
 
@@ -483,10 +508,43 @@ fn draw_gizmo(n: SceneNode) {
   drawq(#boxes, box, ox, oy, oz + 8.0, 0.7, 0.7, 0.7, 0, 0, 0, colz);
 }
 
+fn wire_box(n: SceneNode, sc: fixed, kind: u8) {
+  let col = kind == 0 ? 0xFFFFFF00 : 0xFF00FFFF;
+  let cx = n.x;
+  let cy = n.y;
+  let cz = n.z;
+  let hx = n.sx * sc;
+  let hy = n.sy * sc;
+  let hz = n.sz * sc;
+  let t = 0.5;
+  drawq(#boxes, box, cx, cy + hy, cz + hz, hx, t, t, 0, 0, 0, col);
+  drawq(#boxes, box, cx, cy - hy, cz + hz, hx, t, t, 0, 0, 0, col);
+  drawq(#boxes, box, cx, cy + hy, cz - hz, hx, t, t, 0, 0, 0, col);
+  drawq(#boxes, box, cx, cy - hy, cz - hz, hx, t, t, 0, 0, 0, col);
+  drawq(#boxes, box, cx + hx, cy, cz + hz, t, hy, t, 0, 0, 0, col);
+  drawq(#boxes, box, cx - hx, cy, cz + hz, t, hy, t, 0, 0, 0, col);
+  drawq(#boxes, box, cx + hx, cy, cz - hz, t, hy, t, 0, 0, 0, col);
+  drawq(#boxes, box, cx - hx, cy, cz - hz, t, hy, t, 0, 0, 0, col);
+  drawq(#boxes, box, cx + hx, cy + hy, cz, t, t, hz, 0, 0, 0, col);
+  drawq(#boxes, box, cx - hx, cy + hy, cz, t, t, hz, 0, 0, 0, col);
+  drawq(#boxes, box, cx + hx, cy - hy, cz, t, t, hz, 0, 0, 0, col);
+  drawq(#boxes, box, cx - hx, cy - hy, cz, t, t, hz, 0, 0, 0, col);
+}
+
+fn draw_overlay(n: SceneNode) {
+  call wire_box(n, 4.0, 0);
+  call wire_box(n, 3.2, 1);
+}
+
 fn draw_scene_nodes() { for (n: SceneNode) { call scene_draw_node(n); } }
 
 fn draw() {
+  call update_status();
+  if (dom_ui_tt_read_only() == 1) { call sync_value(); }
   call draw_scene_nodes();
+  if (dom_ui_tt_overlay_on() == 1) {
+    for (n: SceneNode) { call draw_overlay(n); }
+  }
   let s = dom_ui_tree_index(0);
   let i = 0;
   for (n: SceneNode) {

@@ -2196,6 +2196,16 @@ fn dom_sig(name: &str) -> Option<(usize, &'static [usize], u8)> {
         "dom_ui_applied_int" => (1, &[], 1),
         "dom_ui_applied_copy_name" => (1, &[], 0),
         "dom_ui_applied_clear" => (0, &[], 0),
+        "dom_ui_tt_toggle_pause" => (0, &[], 1),
+        "dom_ui_tt_step" => (0, &[], 0),
+        "dom_ui_tt_scrub" => (1, &[], 0),
+        "dom_ui_tt_overlay" => (1, &[], 1),
+        "dom_ui_tt_overlay_on" => (0, &[], 1),
+        "dom_ui_tt_read_only" => (0, &[], 1),
+        "dom_ui_tt_live_frame" => (0, &[], 1),
+        "dom_ui_tt_view_frame" => (0, &[], 1),
+        "dom_ui_tt_depth" => (0, &[], 1),
+        "dom_ui_tt_paused" => (0, &[], 1),
         _ => return None,
     })
 }

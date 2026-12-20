@@ -157,8 +157,8 @@ TINY_BYTES="$(stat -c '%s' "$TMP/tiny.libyte" 2>/dev/null || echo 0)"
 echo "  engine Wasm (gizmo+undo on): web/lila.wasm $WASM_BYTES B sha256 $WASM_SHA"
 echo "  editor assets: web/editor_kit.libyte $CART_BYTES B, web/editor_app.html $PAGE_BYTES B, web/editor_host.js $HOST_BYTES B"
 echo "  game that never loads the editor: tiny cart $TINY_BYTES B + the same engine Wasm $WASM_BYTES B (editor adds 0 B to engine Wasm)"
-if [ "$WASM_BYTES" = "1013637" ] \
-    && [ "$WASM_SHA" = "8d4542d89fab55fba566ee29d8ad35b6bfffb2571a4de09f365326ec1a43a06e" ] \
+if [ "$WASM_BYTES" = "1019799" ] \
+    && [ "$WASM_SHA" = "4ca62aa7af6dee1932e88d1186159fb8382a195bae1fd2fe302ac2e15732f43d" ] \
     && cmp -s "$ROOT/web/lila.wasm" "$ROOT/runtime/wasm.wasm" \
     && [ "$TINY_BYTES" = "108" ] \
     && ! grep -a -q 'saved by editor_kit' "$TMP/tiny.libyte"; then

@@ -112,6 +112,7 @@ export function createUiHost(opts = {}) {
   let attached = false;
   const listenerRecords = [];
 
+  const isReadOnly = () => (typeof opts.isReadOnly === "function" ? !!opts.isReadOnly() : false);
   const uiW = () => (typeof ex.lila_ui_width === "function" ? ex.lila_ui_width() : UI_FB_W);
   const uiH = () => (typeof ex.lila_ui_height === "function" ? ex.lila_ui_height() : UI_FB_H);
 
@@ -187,6 +188,10 @@ export function createUiHost(opts = {}) {
 
   // ---- pointer events ----
   function onPointerDown(e) {
+    if (isReadOnly()) {
+      prevent(e);
+      return;
+    }
     if (active) {
       // A second finger/pointer must not steal the current owner.
       prevent(e);
@@ -233,6 +238,10 @@ export function createUiHost(opts = {}) {
 
   // ---- wheel ----
   function onWheel(e) {
+    if (isReadOnly()) {
+      prevent(e);
+      return;
+    }
     const m = map(e.clientX, e.clientY, false);
     if (!m.inside) return; // outside canvas does nothing
     let scrollHit = false;
@@ -262,6 +271,10 @@ export function createUiHost(opts = {}) {
   }
 
   function onTouchStart(e) {
+    if (isReadOnly()) {
+      prevent(e);
+      return;
+    }
     if (active) {
       // A second finger must not steal the owner.
       prevent(e);
@@ -339,6 +352,7 @@ export function createUiHost(opts = {}) {
   }
 
   function onKeyDown(e) {
+    if (isReadOnly()) return;
     const code = e.code || "";
     const held = code || e.key || "";
     if (!held) return;

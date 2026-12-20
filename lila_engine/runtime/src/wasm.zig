@@ -43,6 +43,7 @@ const c = @import("core.zig");
 const engine = @import("engine.zig");
 const audio = @import("audio.zig");
 const tt = @import("timetravel.zig");
+const timeline = @import("timeline.zig");
 const asset = @import("asset.zig"); // v24: the no-hash content plane (P24 plane split)
 const texmap = @import("texmap.zig"); // v37: the sprite->atlas-rect host plane
 const pak = @import("pak.zig"); // v49: the .lilapak plane (P26.1)
@@ -67,7 +68,10 @@ export fn lila_init(ptr: [*]const u8, len: u32) i32 {
     c.last_error = 0;
     mplane.reset(); // v74: new cartridge -> new analytic scene (the texmap rule)
     const rc = engine.init(blob_store[0..len]);
-    if (rc == c.ERR_OK) engine.rememberSchema();
+    if (rc == c.ERR_OK) {
+        engine.rememberSchema();
+        timeline.disable();
+    }
     return rc;
 }
 
@@ -80,7 +84,69 @@ export fn lila_hot_swap(ptr: [*]const u8, len: u32) i32 {
 }
 
 export fn lila_frame() void {
+    frameTick();
+}
+
+fn applyScrubDelta(delta: i32) void {
+    if (delta == 0) return;
+    const dir: i32 = if (delta > 0) 1 else -1;
+    var left: i32 = if (delta < 0) -delta else delta;
+    while (left > 0) : (left -= 1) {
+        const cur: i32 = @intCast(timeline.view());
+        const nxt = cur + dir;
+        if (nxt < 0) break;
+        if (timeline.scrubTo(@intCast(nxt)) < 0) break;
+    }
+}
+
+fn stepOnce() bool {
+    if (!timeline.isEnabled() or !timeline.isPaused()) return false;
+    if (timeline.isReadOnly()) {
+        timeline.restoreLive();
+    } else {
+        timeline.notePausedState();
+    }
     engine.frame();
+    timeline.captureFrame(c.rd32(c.ADDR_FRAME));
+    return true;
+}
+
+fn frameTick() void {
+    if (!timeline.isEnabled()) {
+        engine.frame();
+        return;
+    }
+    if (!timeline.isPaused()) {
+        engine.frame();
+        timeline.captureFrame(c.rd32(c.ADDR_FRAME));
+        return;
+    }
+    // Paused. A step requested by the host or the app advances exactly one
+    // real simulation frame; otherwise this is a presentation-only tick.
+    if (timeline.takeStepRequest()) {
+        _ = stepOnce();
+        return;
+    }
+    if (timeline.isReadOnly()) {
+        const d = timeline.takeScrubDelta();
+        if (d != 0) applyScrubDelta(d);
+        if (timeline.isReadOnly()) {
+            engine.drawOnlyTick();
+            return;
+        }
+    }
+    engine.pausedTick();
+    if (timeline.takeStepRequest()) {
+        _ = stepOnce();
+        return;
+    }
+    const d = timeline.takeScrubDelta();
+    if (d != 0) applyScrubDelta(d);
+    if (timeline.isPaused() and timeline.isReadOnly()) {
+        engine.drawOnlyTick();
+    } else if (timeline.isPaused()) {
+        timeline.notePausedState();
+    }
 }
 
 export fn lila_version() i32 {
@@ -200,6 +266,9 @@ export fn lila_blob_ptr() i32 {
 /// (input 0x00, stream, audio scratch) are offsets from THIS base.
 export fn lila_mem_ptr() i32 {
     return @intCast(@intFromPtr(&c.mem));
+}
+export fn lila_sim_used() i32 {
+    return @intCast(@import("layout.zig").simUsed());
 }
 
 /// Linear address of the vert stream body (v17.2 fix: LINEAR, like
@@ -436,6 +505,76 @@ export fn lila_screen_h() i32 {
 /// hashed image, so passing it out of the image keeps the function pure.
 export fn lila_state_hash() u64 {
     return tt.stateHash(c.rd32(c.ADDR_FRAME));
+}
+
+// ---------------- Slice 4: time-travel debugger controls ----------------
+export fn lila_timetravel_enable() i32 {
+    timeline.enable();
+    return 0;
+}
+export fn lila_timetravel_enabled() i32 {
+    return if (timeline.isEnabled()) 1 else 0;
+}
+export fn lila_timetravel_disable() void {
+    timeline.disable();
+}
+export fn lila_timetravel_pause() i32 {
+    timeline.setPaused(true);
+    return if (timeline.isPaused()) 1 else 0;
+}
+export fn lila_timetravel_resume() i32 {
+    timeline.setPaused(false);
+    return if (timeline.isPaused()) 1 else 0;
+}
+export fn lila_timetravel_toggle_pause() i32 {
+    return if (timeline.togglePaused()) 1 else 0;
+}
+export fn lila_timetravel_step() i32 {
+    if (!timeline.isEnabled() or !timeline.isPaused()) return -1;
+    _ = timeline.takeStepRequest();
+    if (!stepOnce()) return -1;
+    return @intCast(timeline.live());
+}
+export fn lila_timetravel_scrub(frame: u32) i32 {
+    return timeline.scrubTo(frame);
+}
+export fn lila_timetravel_paused() i32 {
+    return if (timeline.isPaused()) 1 else 0;
+}
+export fn lila_timetravel_read_only() i32 {
+    return if (timeline.isReadOnly()) 1 else 0;
+}
+export fn lila_timetravel_live_frame() i32 {
+    return @intCast(timeline.live());
+}
+export fn lila_timetravel_view_frame() i32 {
+    return @intCast(timeline.view());
+}
+export fn lila_timetravel_depth() i32 {
+    return @intCast(timeline.depth());
+}
+export fn lila_timetravel_window_first() i32 {
+    return @intCast(timeline.windowFirst());
+}
+export fn lila_timetravel_overlay(on: i32) i32 {
+    if (on < 0) {
+        _ = timeline.toggleOverlay();
+    } else {
+        timeline.setOverlay(on != 0);
+    }
+    return if (timeline.overlayOn()) 1 else 0;
+}
+export fn lila_timetravel_overlay_on() i32 {
+    return if (timeline.overlayOn()) 1 else 0;
+}
+export fn lila_timetravel_ring_bytes() i32 {
+    return @intCast(timeline.storageBytes());
+}
+export fn lila_timetravel_pool_bytes() i32 {
+    return @intCast(timeline.poolBytes());
+}
+export fn lila_timetravel_pool_used() i32 {
+    return @intCast(timeline.poolUsed());
 }
 
 // ---------------- v36: framebuffer-knob surface (the web tier's render pin) ------

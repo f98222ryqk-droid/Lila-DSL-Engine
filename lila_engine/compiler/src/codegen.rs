@@ -2454,6 +2454,16 @@ impl<'a> Gen<'a> {
             "dom_ui_applied_int" => (141, 1),
             "dom_ui_applied_copy_name" => (142, 0),
             "dom_ui_applied_clear" => (143, 0),
+            "dom_ui_tt_toggle_pause" => (144, 1),
+            "dom_ui_tt_step" => (145, 0),
+            "dom_ui_tt_scrub" => (146, 0),
+            "dom_ui_tt_overlay" => (147, 1),
+            "dom_ui_tt_overlay_on" => (148, 1),
+            "dom_ui_tt_read_only" => (149, 1),
+            "dom_ui_tt_live_frame" => (150, 1),
+            "dom_ui_tt_view_frame" => (151, 1),
+            "dom_ui_tt_depth" => (152, 1),
+            "dom_ui_tt_paused" => (153, 1),
             other => return Err(crate::diag::internal(&format!("unknown DOM intrinsic {}", other))),
         };
         let aux = name.starts_with("dom_canvas_") || name.starts_with("dom_audio_") || name.starts_with("dom_input_");

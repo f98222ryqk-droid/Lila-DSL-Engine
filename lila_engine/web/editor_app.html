@@ -18,6 +18,9 @@
   #status { min-height: 1.2em; margin: 0; color: #ffb86b; font-size: 13px; }
   #scene-text { width: 100%; min-height: 180px; box-sizing: border-box; background: #0f131c; color: #d8e2ef; border: 1px solid #2d3648; border-radius: 6px; font: 12px/1.4 ui-monospace, monospace; padding: 8px; }
   button { background: #242c3d; color: #e6edf3; border: 1px solid #3a4660; border-radius: 5px; padding: 5px 10px; cursor: pointer; }
+  .tt-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: #111725; border: 1px solid #2d3648; border-radius: 6px; padding: 8px; }
+  .tt-bar input[type=range] { width: 220px; }
+  #tt-status { color: #9fb0c7; font-size: 13px; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -32,6 +35,15 @@
       <h2>Node tree and inspector (LILA UI)</h2>
       <canvas id="panel" tabindex="0" aria-label="LILA editor controls"></canvas>
     </div>
+  </div>
+  <div class="tt-bar" aria-label="Time-travel debugger">
+    <button id="tt-toggle" type="button">Pause</button>
+    <button id="tt-step" type="button">Step +1</button>
+    <button id="tt-back" type="button">Scrub -1</button>
+    <input id="tt-range" type="range" min="0" max="0" value="0" step="1" aria-label="Scrub frame">
+    <button id="tt-fwd" type="button">Scrub +1</button>
+    <button id="tt-overlay" type="button">Overlay: off</button>
+    <span id="tt-status">ring 0/64</span>
   </div>
   <p id="help">Click a tree row to select a node; drag the red X, green Y or blue Z handle in the viewport to move it (hold Alt to snap to 0.25), and use Ctrl+Z / Ctrl+Shift+Z to undo / redo. Use the inspector field list to choose NAME / POSITION / ROTATION / SCALE / COLOUR, then click the value box and type. W/S move the selection, Escape clears it, Q/E cycle inspector fields, Ctrl+S exports TOML below.</p>
   <p id="status"></p>
@@ -50,6 +62,13 @@ const textarea = document.getElementById("scene-text");
 const viewport = document.getElementById("viewport");
 const panel = document.getElementById("panel");
 const copyBtn = document.getElementById("copy");
+const ttToggle = document.getElementById("tt-toggle");
+const ttStep = document.getElementById("tt-step");
+const ttBack = document.getElementById("tt-back");
+const ttFwd = document.getElementById("tt-fwd");
+const ttRange = document.getElementById("tt-range");
+const ttOverlay = document.getElementById("tt-overlay");
+const ttStatus = document.getElementById("tt-status");
 
 function fail(msg) {
   console.error(msg);
@@ -93,10 +112,59 @@ try {
       status.textContent = `Saved TOML (${text.length} bytes)`;
     },
   });
+  ex.lila_timetravel_enable();
   host.attach();
+
+  function ttNum(name, fallback) {
+    return typeof ex[name] === "function" ? ex[name]() : fallback;
+  }
+  function ttScrubTo(frame) {
+    if (ttNum("lila_timetravel_paused", 0) === 0) ex.lila_timetravel_pause();
+    const first = ttNum("lila_timetravel_window_first", 0);
+    const live = ttNum("lila_timetravel_live_frame", 0);
+    const clamped = Math.max(first, Math.min(live, frame));
+    ex.lila_timetravel_scrub(clamped);
+  }
+  ttToggle.addEventListener("click", () => {
+    if (ttNum("lila_timetravel_paused", 0) !== 0) ex.lila_timetravel_resume();
+    else ex.lila_timetravel_pause();
+  });
+  ttStep.addEventListener("click", () => host.step());
+  ttBack.addEventListener("click", () => {
+    const id = document.activeElement === ttRange ? "range" : "btn";
+    const cur = ttNum("lila_timetravel_read_only", 0) !== 0 || id === "range"
+      ? ttNum("lila_timetravel_view_frame", 0) : ttNum("lila_timetravel_live_frame", 0);
+    ttScrubTo(cur - 1);
+  });
+  ttFwd.addEventListener("click", () => {
+    const cur = ttNum("lila_timetravel_view_frame", 0);
+    ttScrubTo(cur + 1);
+  });
+  ttRange.addEventListener("input", () => ttScrubTo(Number(ttRange.value)));
+  ttOverlay.addEventListener("click", () => ex.lila_timetravel_overlay(-1));
+
+  function updateTimeTravelUi() {
+    const paused = ttNum("lila_timetravel_paused", 0) !== 0;
+    const ro = ttNum("lila_timetravel_read_only", 0) !== 0;
+    const live = ttNum("lila_timetravel_live_frame", 0);
+    const view = ttNum("lila_timetravel_view_frame", 0);
+    const depth = ttNum("lila_timetravel_depth", 0);
+    const first = ttNum("lila_timetravel_window_first", 0);
+    const ov = ttNum("lila_timetravel_overlay_on", 0) !== 0;
+    ttToggle.textContent = paused ? "Resume" : "Pause";
+    ttOverlay.textContent = ov ? "Overlay: on" : "Overlay: off";
+    ttRange.min = String(first);
+    ttRange.max = String(live);
+    if (document.activeElement !== ttRange || !paused) ttRange.value = String(view);
+    ttStatus.textContent = `frame ${view} / live ${live} · ring ${depth}/64` +
+      (paused ? (ro ? " · paused (read-only)" : " · paused") : "") + (ov ? " · overlay" : "");
+    ttBack.disabled = paused && view <= first;
+    ttFwd.disabled = paused && view >= live;
+  }
 
   function loop() {
     host.frame();
+    updateTimeTravelUi();
     requestAnimationFrame(loop);
   }
   requestAnimationFrame(loop);
