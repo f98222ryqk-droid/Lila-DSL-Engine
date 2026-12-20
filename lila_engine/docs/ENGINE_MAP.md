@@ -15,6 +15,8 @@ Where to look next:
 - Feature run 2026-12-15 report: [RUN_2026-12-15.md](RUN_2026-12-15.md).
 - New feature area docs: [PHYSICS.md](PHYSICS.md), [TEXTURES.md](TEXTURES.md),
   [TEXT.md](TEXT.md), [AUDIO.md](AUDIO.md), [LIGHTING.md](LIGHTING.md).
+- Scene format (`.lilascene`, versioned TOML tree compiled by `lilac`):
+  [SCENE_FORMAT.md](SCENE_FORMAT.md).
   The physics and texture detail also lives in [PHYS3D.md](PHYS3D.md) and
   [TEXTURE.md](TEXTURE.md).
 

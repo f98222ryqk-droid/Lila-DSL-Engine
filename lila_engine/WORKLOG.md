@@ -8622,3 +8622,85 @@ the sabotage run asserts the `CORRUPT` line landed first and then checks
 - Rebuilt tracked default `runtime/runner`, `runtime/wasm.wasm`,
   `web/lila.wasm`; restored generated `build/render_gate` fixtures and
   default `runtime/src/engine_config.zig`; removed untracked build scratch.
+
+## Run 2026-12-20 — Godot-parity Slice 1: `.lilascene` scene format
+
+### Format and schema
+
+- Chose **TOML** over JSON: one `key = value` per line gives exact line
+  diagnostics and readable diffs, `#` comments, repeated `[[node]]` tables
+  preserve file/spawn order, and no dependency is needed. Schema is
+  versioned from day one (`format = "lilascene"`, required `version = 1`);
+  written up in `docs/SCENE_FORMAT.md` with full example
+  `demo/sample.lilascene` (Root -> Child -> Torch; 2D/2D/3D; shape/mesh,
+  material/color, collider/tag/script).
+- Transforms use locked Q32.32 (`raw = round(v * 2^32)`, range
+  `[-2^31, 2^31)`), canonical save uses shortest up-to-10-decimal text that
+  round-trips, and bake quantizes to runtime Q24.8 `fixed` cells (angles on
+  the 4096-unit `ang` grid). File order is fixed spawn order; a parent must
+  appear before its child.
+
+### Compiler and bake
+
+- New `compiler/src/scene_format.rs`: strict parser (unknown/duplicate keys
+  rejected), tree model, validator, canonical `format_scene`, `dump_scene`,
+  LILA lowering, `corrupt_tree`, and 5 unit tests. `include.rs` adds the
+  compile-time `scene_file "file.lilascene"` directive (splices lowered LILA,
+  remaps generated lines to the directive). `main.rs` adds
+  `lilac scene check|dump|save`, `lilac build <file.lilascene>` and
+  `lilac build --scene <file.lilascene>`. `demo/turbo_rush_scene.lila` is a
+  render manifest and `.lilamanifest` is a FORGE lockfile, so neither was
+  changed; existing `.lila` demos without scenes compile unchanged.
+- Runtime never reads scene text: lowering emits ordinary LILA with one
+  `SceneNode` entity, `scene_spawn()` spawning nodes in file order with
+  `parent: nN`, a `render #scene` manifest (glow `nodes`, box `boxes`), and
+  `scene_draw_node(e)` issuing `drawq`. Tag/script/mesh names become compact
+  numeric ids. 2D and 3D nodes are both stored; Slice 1 draw uses the
+  analytic `drawq` plane (position + `sx` radius; rotation and `sy`/`sz` are
+  baked for later renderer slices).
+
+### Demo, parity, gate
+
+- `demo/scene_game.lila` uses `scene_file "sample.lilascene"`;
+  `demo/scene_hand.lila` is the hand-built twin with the same game block,
+  render manifest, entity fields, spawns and draw helper.
+- Both compile to the same **882-byte `.libyte`** (standalone build and
+  `--scene` build match too). Runner 8 frames with `--ppm --record`:
+  identical LIR2 hash chain and final state hash
+  **`0x5c9be5630b553b47`**, byte-identical **36,878-byte PPM** (212 distinct
+  bytes, 35,556 nonzero), parent world lines Root `(8192,8192)`, Child
+  `(11264,8192)`, Torch `(11264,5632)`.
+- `demo/sample.lilascene` is canonical (828 B; `scene save` matches byte for
+  byte); save -> load -> save is byte-identical and `scene dump` trees match.
+- All **14/14** named error codes fire with file and line on broken copies:
+  `E_SCENE_SYNTAX`, `E_SCENE_MISSING_VERSION`, `E_SCENE_BAD_VERSION`,
+  `E_SCENE_UNKNOWN_TYPE`, `E_SCENE_DUP_NODE`, `E_SCENE_UNKNOWN_PARENT`,
+  `E_SCENE_CYCLE`, `E_SCENE_PARENT_ORDER`, `E_SCENE_BAD_NUMBER`,
+  `E_SCENE_MISSING_FIELD`, `E_SCENE_BAD_FIELD`, `E_SCENE_BAD_COLOR`,
+  `E_SCENE_BAD_VISUAL`, `E_SCENE_BAD_GAMEPLAY`.
+- `scripts/test_scene_format.sh`: **PASS 22 FAIL 0**. Anti-vacuous leg:
+  `--corrupt-scene` prints `CORRUPT scene: first node 'Root' position x +=
+  1.0 (sabotage landed)` first; the gate's round-trip comparison and baked
+  `.libyte` comparison both fail on the corrupted tree. No-scene baseline:
+  tiny `.libyte` **108 B**, sha256
+  `d15544cbaa0bdb86101687ccb92de1354e96d6674c6b3a6fadb956731ddabbd5`;
+  `web/lila.wasm` and `runtime/wasm.wasm` **983,715 B**, sha256
+  `cd8f103023376393a5c6d200415181d695d6799cfd2262cea61815f280a60d35`;
+  `git diff 990e444 -- runtime web/lila.wasm` empty; `runtime/src` has no
+  `lilascene` mention.
+
+### Gate sweep (final tree)
+
+- `cargo test --release`: **406 lib + 195 bin pass, 0 failed, 2 ignored**
+  (first run caught `-2^31` rejected at the exact lower bound in
+  `Fix32::from_f64`; fixed to accept `-2^31` and reject `>= 2^31`, then
+  green).
+- `test_state_gate.sh`: **90/90 hashes + 9/9 snapshots**, no re-record.
+- `test_fp_rules.sh`: **PASS**.
+- `render_gate.sh --strict`: **ALL GREEN** (124 goldens, zero drift). First
+  invocation stopped at preflight because Cargo was missing from that
+  shell's `PATH` and the script had cleared `build/render_gate`; restored
+  the directory and reran with `~/.cargo/bin` on `PATH` -> ALL GREEN.
+- `test_scene_format.sh`: **PASS 22 FAIL 0**. Restored generated
+  `build/render_gate` fixtures after the render gate; `runtime/` and
+  `web/lila.wasm` untouched. No timing benchmark was run for this slice.

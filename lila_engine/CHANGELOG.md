@@ -2,6 +2,38 @@
 
 All notable changes to LILA Engine are recorded here.
 
+## [Unreleased] - 2026-12-20 (Godot-parity Slice 1: `.lilascene` scene format)
+
+### Added
+
+- Human-readable `.lilascene` scene format (TOML, `version = 1`) with a tree
+  model, named error codes with `file:line`, canonical save path, and bake
+  into ordinary `.libyte`; schema in `docs/SCENE_FORMAT.md`, example
+  `demo/sample.lilascene` (3 parented nodes, 2D/2D/3D, visual + gameplay
+  fields).
+- `lilac scene check|dump|save <file> [-o out] [--corrupt-scene]`,
+  `lilac build <file.lilascene>`, `lilac build --scene <file.lilascene>`, and
+  the compile-time `.lila` directive `scene_file "file.lilascene"`. Runtime
+  never parses scene text; existing `.lila` syntax and render/FORGE manifests
+  are unchanged.
+- `demo/scene_game.lila` (scene-built) and `demo/scene_hand.lila` (hand-built
+  twin) demonstrate bit-exact parity: same 882-byte `.libyte`, final state
+  hash `0x5c9be5630b553b47`, and byte-identical 36,878-byte PPM.
+- `scripts/test_scene_format.sh`: **PASS 22 FAIL 0**, covering canonical
+  round-trip, baked state/render parity, all 14 named `E_SCENE_*` errors,
+  `--corrupt-scene` anti-vacuous sabotage, and unchanged no-scene baseline
+  (tiny `.libyte` 108 B; runtime wasm 983,715 B; head pin `990e444`).
+
+### Gates
+
+- `cargo test --release`: 406 lib + 195 bin pass, 0 failed, 2 ignored;
+  `test_state_gate.sh`: 90/90 + 9/9; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict`: ALL GREEN (124 goldens, zero drift);
+  `test_scene_format.sh`: PASS 22 FAIL 0. `runtime/` and `web/lila.wasm`
+  unchanged from `990e444`.
+
+---
+
 ## [Unreleased] - 2026-12-20 (Slice 6: horizon occlusion, FMA cleanup, hygiene)
 
 ### Added

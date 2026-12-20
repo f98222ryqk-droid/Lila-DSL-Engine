@@ -4,6 +4,53 @@
 
 The morning report for the 2026-12-18 22:08 CT to 2026-12-19 overnight run, with all five commits, end-of-run gates, open items, and pending Sanad's calls, is in [docs/RUN_2026-12-19_MORNING.md](docs/RUN_2026-12-19_MORNING.md).
 
+## Run 2026-12-20 — Godot-parity Slice 1: `.lilascene` scene format
+
+- **Format**: TOML (`version = 1`) chosen over JSON for line-oriented
+  `file:line` diagnostics, `#` comments, and repeated `[[node]]` tables that
+  preserve file/spawn order. Schema and example: `docs/SCENE_FORMAT.md`,
+  `demo/sample.lilascene` (3 nodes: Root -> Child -> Torch, 2D/2D/3D, shape +
+  mesh visual, material/color, collider/tag/script). Root required fields:
+  `format` optional, `version = 1` required; node `name`, `type` ("2D"/"3D"),
+  `parent` optional earlier node, required `position/rotation/scale` arrays of
+  3; optional `shape` xor `mesh`, `material`, `color`, `collider`, `tag`,
+  `script`.
+- **Compiler**: new `compiler/src/scene_format.rs` (strict zero-dependency
+  parser, tree model, validator, Q32.32 transforms, canonical save, dump,
+  LILA lowering, `--corrupt-scene` sabotage, 5 unit tests); `include.rs`
+  accepts the `scene_file "file.lilascene"` directive; `main.rs` adds
+  `lilac scene check|dump|save`, `lilac build <file.lilascene>` and
+  `lilac build --scene <file.lilascene>`. Existing `.lila` syntax and
+  `.lilamanifest`/render-manifest formats are untouched. Runtime never parses
+  scene text; bake emits only ordinary LILA (`SceneNode` entity, `scene_spawn`
+  in file order with `parent: nN`, `scene_draw_node` via `drawq`).
+- **Determinism parity**: `demo/scene_game.lila` (uses `scene_file`) and
+  hand-built twin `demo/scene_hand.lila` both compile to the **same 882-byte
+  `.libyte`**; 8-frame runner runs have identical LIR2 hash chains and final
+  state hash **`0x5c9be5630b553b47`**, byte-identical 36,878-byte PPM (212
+  distinct byte values, 35,556 nonzero); parent worlds Root `(8192,8192)`,
+  Child `(11264,8192)`, Torch `(11264,5632)`. Standalone `build` and
+  `build --scene` bake the same cart.
+- **Named errors**: all **14/14** `E_SCENE_*` codes fire with `file:line` on
+  broken copies (syntax, missing/bad version, unknown type, duplicate node,
+  unknown parent, cycle, parent order, bad number, missing field, bad field,
+  bad color, bad visual, bad gameplay).
+- **Gate `scripts/test_scene_format.sh`**: **PASS 22 FAIL 0** — round-trip
+  save is byte-identical (sample 828 B is canonical, tree dump matches),
+  baked parity, 14 errors, anti-vacuous `--corrupt-scene` (CORRUPT line lands
+  first; saved text/tree and `.libyte` comparisons fail), and no-scene
+  baseline: tiny `.libyte` **108 B** sha256 `d15544cb...` unchanged from
+  `990e444`; runtime wasm **983,715 B** sha256 `cd8f1030...` unchanged and
+  `git diff 990e444 -- runtime web/lila.wasm` empty.
+- **Gate sweep (2026-12-20, final tree)**: `cargo test --release` **406 lib +
+  195 bin pass, 0 failed, 2 ignored** (5 new scene tests);
+  `test_state_gate.sh` **90/90 hashes + 9/9 snapshots** (no re-record);
+  `test_fp_rules.sh` **PASS**; `render_gate.sh --strict` **ALL GREEN** (124
+  goldens, zero drift); `test_scene_format.sh` **PASS 22 FAIL 0**.
+- **Recorded edge fix**: the first `cargo test --release` caught the exact
+  lower Q32.32 bound `-2^31` being rejected; range check now accepts
+  `-2^31` and rejects `>= 2^31`.
+
 ## Run 2026-12-20 — Slice 6: road-gate horizon occlusion, FMA cleanup, hygiene
 
 - **Part 1 — horizon occlusion in front of the Mosaic kernel** (`runtime/src/turbo_boot.zig`, `runtime/src/runner.zig`): per-row conservative ray-distance lower bound `row_min_t`; `renderGroup` skips a row-group only when that bound is strictly farther than every lane's current nearest hit (`mt > max(bt[0..7])`), preserving the strict-`<`/earlier-row tie law. Disabled by `--corrupt-occlusion` (prints `CORRUPT occlusion: horizon depth occlusion disabled (every row_min_t = 0)`). Rejected **5,011,547 row-group calls over 300 frames** (16,705.2/frame: non-mesh 1,827,433, mesh triangle rows 3,184,114; 40,092,376 lane tests).

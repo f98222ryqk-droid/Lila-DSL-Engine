@@ -1,0 +1,12 @@
+// demo/scene_game.lila — a small game that names its .lilascene scene.
+// `scene_file` is a compile-time directive: lilac parses and validates
+// demo/sample.lilascene, lowers the fixed tree into ordinary LILA and bakes
+// it into the normal .libyte. Nothing scene-text-shaped reaches the runner.
+
+game { title: "SCENE-GAME"  width: 128  height: 96  wrap: false  capacity { entities: 16 } }
+
+scene_file "sample.lilascene"
+
+fn init() { call scene_spawn(); }
+fn update() { }
+fn draw() { for (n: SceneNode) { call scene_draw_node(n); } }

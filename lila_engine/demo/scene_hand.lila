@@ -1,0 +1,38 @@
+// demo/scene_hand.lila — the hand-built twin of demo/scene_game.lila.
+// Same game block, render manifest, SceneNode schema, spawn order, field
+// values and draw helper as the compiler's lowering of demo/sample.lilascene.
+// The gate requires both carts to produce the same state hash and pixels.
+
+game { title: "SCENE-GAME"  width: 128  height: 96  wrap: false  capacity { entities: 16 } }
+
+render #scene {
+  prim glow nodes (16);
+  prim box boxes (16);
+  max_prims: 32;
+  tile: 32;
+}
+
+entity SceneNode {
+  x: fixed  y: fixed  z: fixed  vx: fixed  vy: fixed
+  rx: ang  ry: ang  rz: ang
+  sx: fixed  sy: fixed  sz: fixed
+  ntype: u8  shape: u8  cr: u8  cg: u8  cb: u8  material: u8  collider: u8
+  tag: u16  script: u16  mesh: u16
+}
+
+fn scene_spawn() {
+  let n0 = spawn SceneNode { x: 32.0, y: 32.0, z: 0.0, rx: ang(0), ry: ang(0), rz: ang(0), sx: 2.0, sy: 2.0, sz: 1.0, ntype: 0, shape: 1, cr: 102, cg: 204, cb: 255, material: 1, collider: 1, tag: 1, script: 1, mesh: 0 };
+  let n1 = spawn SceneNode { x: 12.0, y: 0.0, z: 0.0, rx: ang(0), ry: ang(0), rz: ang(171), sx: 1.5, sy: 1.5, sz: 1.0, ntype: 0, shape: 2, cr: 255, cg: 170, cb: 51, material: 2, collider: 2, tag: 2, script: 2, mesh: 0, parent: n0 };
+  let n2 = spawn SceneNode { x: 0.0, y: -10.0, z: 0.0, rx: ang(0), ry: ang(0), rz: ang(0), sx: 1.0, sy: 1.0, sz: 1.0, ntype: 1, shape: 3, cr: 255, cg: 85, cb: 51, material: 3, collider: 0, tag: 3, script: 3, mesh: 1, parent: n1 };
+}
+
+fn scene_draw_node(e: SceneNode) {
+  let col = 0xFF000000 + (e.cr << 16) + (e.cg << 8) + e.cb;
+  if (e.shape == 1) { drawq(#boxes, e.x, e.y, e.z, e.sx * 4.0, 0, col); }
+  else if (e.shape == 2) { drawq(#nodes, e.x, e.y, e.z, e.sx * 4.0, 0, col); }
+  else if (e.shape == 3) { drawq(#boxes, e.x, e.y, e.z, e.sx * 4.0, 0, col); }
+}
+
+fn init() { call scene_spawn(); }
+fn update() { }
+fn draw() { for (n: SceneNode) { call scene_draw_node(n); } }

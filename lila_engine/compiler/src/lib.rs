@@ -21,6 +21,9 @@
 
 pub mod lexer;
 pub mod include;
+/// Slice 1 (Godot-parity roadmap): the `.lilascene` scene format, tree
+/// model, compile-time validation and save path (dev-time only).
+pub mod scene_format;
 pub mod ast;
 pub mod parser;
 pub mod checker;

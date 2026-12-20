@@ -122,6 +122,63 @@ fn main() {
         std::process::exit(2);
     }
     match args[1].as_str() {
+        // Slice 1: `.lilascene` check / dump / save (compiler-side only; the
+        // runtime never reads or parses scene text).
+        "scene" => {
+            if args.len() < 4 {
+                eprintln!("usage: lilac scene <check|dump|save> <file.lilascene> [-o out.lilascene] [--corrupt-scene]");
+                std::process::exit(2);
+            }
+            let verb = args[2].as_str();
+            let path = &args[3];
+            let mut scene = match scene_format::load_scene_file(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: {}", e.render(path));
+                    std::process::exit(1);
+                }
+            };
+            if args.iter().any(|a| a == "--corrupt-scene") {
+                println!("{}", scene_format::corrupt_tree(&mut scene));
+            }
+            match verb {
+                "check" => {
+                    println!(
+                        "PASS: {} — lilascene v{}, {} node(s), {}x{}",
+                        path,
+                        scene.version,
+                        scene.nodes.len(),
+                        scene.width,
+                        scene.height
+                    );
+                }
+                "dump" => print!("{}", scene_format::dump_scene(&scene)),
+                "save" => {
+                    let out = match flag_value(&args, "-o") {
+                        Ok(Some(p)) => p,
+                        Ok(None) => {
+                            eprintln!("error: lilac scene save needs -o <out.lilascene>");
+                            std::process::exit(2);
+                        }
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            std::process::exit(2);
+                        }
+                    };
+                    let text = scene_format::format_scene(&scene);
+                    if let Err(e) = std::fs::write(&out, text.as_bytes()) {
+                        eprintln!("error: cannot write '{}': {}", out, e);
+                        std::process::exit(1);
+                    }
+                    println!("scene: {} -> {} ({} bytes, {} node(s))", path, out, text.len(), scene.nodes.len());
+                }
+                other => {
+                    eprintln!("error: unknown scene verb '{}' (want check|dump|save)", other);
+                    std::process::exit(2);
+                }
+            }
+            return;
+        }
         "ssa" => {
             // Slice 1: canonical LILA-SSA interchange + static verifier.
             //   lilac ssa <input.lila|.ts> [--format bin|json] [--out FILE]
@@ -393,11 +450,29 @@ fn main() {
             if args.get(2).map(|p| p.ends_with(".ts")).unwrap_or(false) {
                 std::env::set_var("LILA_AUTO_FMA", "1");
             }
-            if args.len() < 3 {
-                eprintln!("usage: lilac build <input.lila> [-o output.libyte] [--emit-zig-opt path.zig] [--emit-bridges [dir]] [--embed-asset file.bin]");
+            // Slice 1: a scene file names the scene for `lilac build`. Three
+            // doors, one parser: `--scene file.lilascene`, or the input itself
+            // ending in `.lilascene` (a standalone game baked from the tree).
+            let scene_flag = match flag_value(&args, "--scene") {
+                Ok(v) => v,
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(2); }
+            };
+            let scene_path: Option<String> = if let Some(p) = scene_flag {
+                Some(p)
+            } else if args.get(2).map(|p| p.ends_with(".lilascene")).unwrap_or(false) {
+                Some(args[2].clone())
+            } else {
+                None
+            };
+            if scene_path.is_none() && args.len() < 3 {
+                eprintln!("usage: lilac build <input.lila> [-o output.libyte] [--scene file.lilascene] [--emit-zig-opt path.zig] [--emit-bridges [dir]] [--embed-asset file.bin]");
                 std::process::exit(2);
             }
-            let in_path = &args[2];
+            let in_path_owned: String = match &scene_path {
+                Some(p) => p.clone(),
+                None => args[2].clone(),
+            };
+            let in_path = &in_path_owned;
             // v24 PLANE SPLIT: --embed-asset FILE — raw bytes ride the v11
             // ASSET trailer; the loader copies them to the engine's asset
             // plane (outside c.mem: never hashed/snapshotted). Read with
@@ -422,8 +497,9 @@ fn main() {
                 std::process::exit(2);
             }).unwrap_or_else(|| {
                     // v84: host frontends (.ts/.cs) default to the same
-                    // stem + .libyte convention
+                    // stem + .libyte convention (Slice 1 adds .lilascene)
                     let stem = in_path
+                        .trim_end_matches(".lilascene")
                         .trim_end_matches(".lila")
                         .trim_end_matches(".ts")
                         .trim_end_matches(".cs");
@@ -453,6 +529,47 @@ fn main() {
                 None => None,
             };
             let t0 = Instant::now();
+            // Slice 1: `--scene` or a `.lilascene` input parses the tree in the
+            // compiler, bakes it into ordinary LILA and runs the SAME pipeline.
+            // The `.libyte` is a normal image; the runtime never parses text.
+            if let Some(sp) = &scene_path {
+                let mut scene = match scene_format::load_scene_file(sp) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("error: {}", e.render(sp));
+                        std::process::exit(1);
+                    }
+                };
+                if args.iter().any(|a| a == "--corrupt-scene") {
+                    println!("{}", scene_format::corrupt_tree(&mut scene));
+                }
+                let text = scene_format::lower_standalone(&scene);
+                let nlines = text.lines().count() + 1;
+                let source = include::Source {
+                    text: text.clone(),
+                    files: vec![include::FileSrc { path: sp.clone(), text: text.clone() }],
+                    line_map: vec![(0, 1); nlines],
+                };
+                if let Some(bytes) = embed_asset { set_embed_asset(bytes); }
+                let base_dir = std::path::Path::new(sp).parent().map(|p| p.to_string_lossy().into_owned());
+                match compile_source(&source, zig_opt.as_deref(), base_dir.as_deref(), bridges.as_deref(), None) {
+                    Ok((bytes, report)) => {
+                        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        if let Err(e) = std::fs::write(&out_path, &bytes) {
+                            eprintln!("error: cannot write '{}': {}", out_path, e);
+                            std::process::exit(1);
+                        }
+                        println!("scene {} -> {} ({} bytes, v{}, {:.2} ms, {} node(s))", sp, out_path, bytes.len(), report.version, ms, scene.nodes.len());
+                        print_build_report(&report);
+                    }
+                    Err(e) => {
+                        let raw = diag::render_with_files(&source, &e);
+                        print_error(wants_json(&args), sp, &raw);
+                        std::process::exit(1);
+                    }
+                }
+                return;
+            }
             // v84: host frontends route through the same door — .ts/.cs
             // files lower into a spliced Source carrying a HOST LINE MAP,
             // so checker diagnostics land on the .ts/.cs lines

@@ -74,9 +74,42 @@ fn parse_directive(line: &str) -> Option<Result<String, String>> {
     Some(Ok(path))
 }
 
-/// Is the directive inside a `//` comment? (a line starting with `//` is
-/// never a directive; `include` mid-line after code is not one either —
-/// the parser will reject it as a stray identifier if it matters)
+/// Parse one `scene_file "path.lilascene"` directive line (alone on its
+/// line, trailing `// comment` allowed). Returns None when the line is not
+/// a scene directive.
+fn parse_scene_file_directive(line: &str) -> Option<Result<String, String>> {
+    let t = line.trim();
+    if !t.starts_with("scene_file") {
+        return None;
+    }
+    if t.len() > 10 {
+        let b = t.as_bytes()[10];
+        if !b.is_ascii_whitespace() && b != b'"' {
+            return None;
+        }
+    }
+    let rest = t[10..].trim_start();
+    if !rest.starts_with('"') {
+        return Some(Err(format!(
+            "scene_file directive must be `scene_file \"file.lilascene\"` (alone on its line), got '{}'",
+            t
+        )));
+    }
+    let end = match rest[1..].find('"') {
+        Some(e) => 1 + e,
+        None => return Some(Err(format!("scene_file path is missing its closing quote: '{}'", t))),
+    };
+    let path = rest[1..end].to_string();
+    let tail = rest[end + 1..].trim();
+    if !tail.is_empty() && !tail.starts_with("//") {
+        return Some(Err(format!(
+            "scene_file directive must be alone on its line (trailing junk '{}')",
+            tail
+        )));
+    }
+    Some(Ok(path))
+}
+
 fn load_file(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("cannot read '{}': {}", path.display(), e))
 }
@@ -115,6 +148,31 @@ impl Loader {
         self.stack.push(canonical);
 
         for (li, line) in text.lines().enumerate() {
+            // Slice 1: `scene_file "x.lilascene"` — the compiler parses,
+            // validates and lowers the scene file; the spliced LILA is baked
+            // into the normal .libyte. Nothing reaches the runtime.
+            if let Some(sres) = parse_scene_file_directive(line) {
+                match sres {
+                    Ok(rel) => {
+                        self.out.push('\n');
+                        self.line_map.push((file_idx, li as u32 + 1));
+                        let base = path.parent().unwrap_or_else(|| Path::new("."));
+                        let cand = base.join(&rel);
+                        let resolved: PathBuf = if cand.exists() { cand } else { PathBuf::from(&rel) };
+                        let display2 = resolved.display().to_string();
+                        let scene = crate::scene_format::load_scene_file(&display2)
+                            .map_err(|e| e.render(&display2))?;
+                        let snippet = crate::scene_format::lower_snippet(&scene);
+                        for sl in snippet.lines() {
+                            self.out.push_str(sl);
+                            self.out.push('\n');
+                            self.line_map.push((file_idx, li as u32 + 1));
+                        }
+                        continue;
+                    }
+                    Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
+                }
+            }
             match parse_directive(line) {
                 Some(Ok(rel)) => {
                     // the directive line becomes a blank line (keeps offsets)
