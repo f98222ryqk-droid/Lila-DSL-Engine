@@ -1,0 +1,7 @@
+game { title: "L"  width: 64  height: 64  wrap: false  capacity { entities: 16 } }
+render #scene { prim sphere orbs (4); prim box boxes (4); prim mesh tri (32); max_prims: 24; tile: 32; }
+fn init() { cam3(0.0, 0.0, -10.0, 0, 0); }
+fn update() { }
+fn draw() {
+  drawq(#tri, light, 1, 0.0, 4.0, 2.0, 1.0, 1.0, 0xFFFFFFFF);
+}

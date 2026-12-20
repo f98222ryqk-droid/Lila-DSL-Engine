@@ -750,6 +750,23 @@ pub export fn lila_drawq_tmesh(pslot: i32, x: i32, y: i32, z: i32, mesh: i32, ma
     });
 }
 
+/// Slice 12a-1: point light scene row. flags 0x82, kind 8.
+pub export fn lila_drawq_light(pslot: i32, lk: i32, x: i32, y: i32, z: i32, fall: i32, inten: i32, rgba: i32) void {
+    @setFloatMode(.strict);
+    const s: u32 = @as(u32, @bitCast(pslot)) & 0xF;
+    const fx: f32 = @as(f32, @floatFromInt(x)) / 256.0;
+    const fy: f32 = @as(f32, @floatFromInt(y)) / 256.0;
+    const fz: f32 = @as(f32, @floatFromInt(z)) / 256.0;
+    drawq_plane.append(s, drawq_plane.KIND_INHERIT, .{
+        .cx = fx, .cy = fy, .cz = fz, .r = 0.0,
+        .rgba = @as(u32, @bitCast(rgba)), .token = 0, .flags = 0x82,
+        .p0 = @as(f32, @floatFromInt(fall)),
+        .p1 = @as(f32, @floatFromInt(inten)),
+        .p2 = @as(f32, @floatFromInt(lk)),
+        .p3 = 0.0,
+    });
+}
+
 /// Slice 11b: baked heightmap terrain leaf. `arr` is Q24.8 fixed array id
 /// (arr_id * 256); the row stores the raw id in p0, flags 0x81, kind 5.
 pub export fn lila_drawq_terrain(pslot: i32, x: i32, y: i32, z: i32, arr: i32, mat: i32, rx: i32, ry: i32, rz: i32, rgba: i32) void {

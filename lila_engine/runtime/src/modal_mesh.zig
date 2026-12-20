@@ -23,7 +23,8 @@ pub fn active() bool {
         var i: u32 = 0;
         while (i < nr) : (i += 1) {
             const r = plane.row64At(s, i) orelse continue;
-            if ((r.flags & 0x80) != 0) return true;
+            if (r.flags == 0x80 or r.flags == 0x81) return true;
+            if (comptime @import("engine_config.zig").LIGHTS) { if (r.flags == 0x82) return true; }
         }
     }
     return false;
@@ -95,7 +96,7 @@ fn hitTri(o: V3, d: V3, a: V3, b: V3, cc: V3) f32 {
 }
 
 const Mode = enum { none, mesh, sphere, box };
-const Best = struct { t: f32 = 1e30, mode: Mode = .none, color: u32 = 0, shade: f32 = 1 };
+const Best = struct { t: f32 = 1e30, mode: Mode = .none, color: u32 = 0, shade: f32 = 1, n: V3 = .{ .x = 0, .y = 0, .z = 0 }, lit_ok: bool = false };
 
 fn shadeMesh(n: V3) f32 {
     const l = norm(.{ .x = 0.35, .y = 0.55, .z = 0.75 });
@@ -197,9 +198,51 @@ fn hitTerrain(g: *const Grid, tx: f32, ty: f32, tz: f32, o: V3, d: V3) f32 {
     return if (best < 1e20) best else -1;
 }
 
+
+const Light = struct { p: V3, fall_q: i64, inten_q: i64 };
+var lights: [16]Light = undefined;
+var n_lights: u32 = 0;
+fn collectLights() void {
+    n_lights = 0;
+    if (comptime !@import("engine_config.zig").LIGHTS) return;
+    const ns0 = plane.slotCount_all();
+    var s0: u32 = 0;
+    while (s0 < ns0) : (s0 += 1) {
+        const nr0 = plane.slotCount(s0);
+        var ri0: u32 = 0;
+        while (ri0 < nr0) : (ri0 += 1) {
+            const r0 = plane.row64At(s0, ri0) orelse continue;
+            if (r0.flags != 0x82) continue;
+            if (n_lights < 16) {
+                lights[n_lights] = .{ .p = .{ .x = r0.cx, .y = r0.cy, .z = r0.cz }, .fall_q = @intFromFloat(r0.p0), .inten_q = @intFromFloat(r0.p1) };
+                n_lights += 1;
+            }
+        }
+    }
+}
+fn lightSum(hp: V3, n: V3) i64 {
+    var sum: i64 = 0;
+    var i: u32 = 0;
+    while (i < n_lights) : (i += 1) {
+        const L = lights[i];
+        const lx = L.p.x - hp.x; const ly = L.p.y - hp.y; const lz = L.p.z - hp.z;
+        const d2 = lx * lx + ly * ly + lz * lz;
+        if (d2 < 1.0e-8) continue;
+        const dist = @sqrt(d2);
+        const ndl = (n.x * lx + n.y * ly + n.z * lz) / dist;
+        if (ndl <= 0.0) continue;
+        const ndl_q: i64 = @intFromFloat(@max(0.0, @min(1.0, ndl)) * 256.0);
+        const exp_f: f32 = @as(f32, @floatFromInt(L.fall_q)) / 256.0;
+        const denom_q: i64 = @intFromFloat(@max(1.0, std.math.pow(f32, dist, exp_f)) * 256.0 + 0.5);
+        const att_q = @divTrunc(L.inten_q * 256, @max(256, denom_q));
+        sum += @divTrunc(att_q * ndl_q, 256);
+    }
+    return sum;
+}
 pub fn render(w: u32, h: u32, rgba: []u8) void {
-    if (comptime !@import("engine_config.zig").MESH_DRAW) return;
+    if (comptime !@import("engine_config.zig").MESH_DRAW and !@import("engine_config.zig").LIGHTS) return;
     last_mesh_tris = 0; last_mesh_pixels = 0; last_analytic_pixels = 0; last_quads = 0; last_quad_px = 0;
+    collectLights();
     const camx: f32 = @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_X))))) / 256.0;
     const camy: f32 = @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_Y))))) / 256.0;
     const camz: f32 = @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_Z))))) / 256.0;
@@ -243,15 +286,16 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
                 var ri: u32 = 0;
                 while (ri < nr) : (ri += 1) {
                     const r = plane.row64At(s, ri) orelse continue;
+                    if (r.flags == 0x82) continue;
                     if (r.kind == 0) {
                         const t = hitSphere(o, d, .{ .x = r.cx, .y = r.cy, .z = r.cz }, r.r);
-                        if (t > 0 and t < best.t) best = .{ .t = t, .mode = .sphere, .color = r.rgba, .shade = 1.0 };
+                        if (t > 0 and t < best.t) { const hp = V3{ .x = o.x + d.x * t, .y = o.y + d.y * t, .z = o.z + d.z * t }; best = .{ .t = t, .mode = .sphere, .color = r.rgba, .shade = 1.0, .n = norm(sub(hp, .{ .x = r.cx, .y = r.cy, .z = r.cz })), .lit_ok = true }; }
                     } else if (r.kind == 2) {
                         const hx: f32 = if (r.p0 > 0) 1.0 / r.p0 else r.r;
                         const hy: f32 = if (r.p1 > 0) 1.0 / r.p1 else r.r;
                         const hz: f32 = if (r.p2 > 0) 1.0 / r.p2 else r.r;
                         const t = hitBox(o, d, .{ .x = r.cx, .y = r.cy, .z = r.cz }, .{ .x = hx, .y = hy, .z = hz });
-                        if (t > 0 and t < best.t) best = .{ .t = t, .mode = .box, .color = r.rgba, .shade = 0.9 };
+                        if (t > 0 and t < best.t) { const hp = V3{ .x = o.x + d.x * t, .y = o.y + d.y * t, .z = o.z + d.z * t }; if (r.p0 == 0) { const dx = (hp.x - r.cx) / hx; const dy = (hp.y - r.cy) / hy; const dz = (hp.z - r.cz) / hz; const ax = @abs(dx); const ay = @abs(dy); const az = @abs(dz); const nn: V3 = if (ax >= ay and ax >= az) .{ .x = if (dx >= 0) 1 else -1, .y = 0, .z = 0 } else if (ay >= az) .{ .x = 0, .y = if (dy >= 0) 1 else -1, .z = 0 } else .{ .x = 0, .y = 0, .z = if (dz >= 0) 1 else -1 }; best = .{ .t = t, .mode = .box, .color = r.rgba, .shade = 0.9, .n = nn, .lit_ok = true }; } else best = .{ .t = t, .mode = .box, .color = r.rgba, .shade = 0.9 }; }
                     } else if (r.flags == 0x81) {
                         const gg = loadGrid(@intFromFloat(r.p0));
                         const t = hitTerrain(gg, r.cx, r.cy, r.cz, o, d);
@@ -310,9 +354,19 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
                 const cr: f32 = @as(f32, @floatFromInt((best.color >> 24) & 0xFF));
                 const cg: f32 = @as(f32, @floatFromInt((best.color >> 16) & 0xFF));
                 const cb: f32 = @as(f32, @floatFromInt((best.color >> 8) & 0xFF));
-                rgba[idx] = @intFromFloat(@min(255.0, @max(0.0, cr * sh)));
-                rgba[idx + 1] = @intFromFloat(@min(255.0, @max(0.0, cg * sh)));
-                rgba[idx + 2] = @intFromFloat(@min(255.0, @max(0.0, cb * sh)));
+                const br: i64 = @intFromFloat(@min(255.0, @max(0.0, cr * sh)));
+                const bgc: i64 = @intFromFloat(@min(255.0, @max(0.0, cg * sh)));
+                const bb: i64 = @intFromFloat(@min(255.0, @max(0.0, cb * sh)));
+                var lit_q: i64 = 0;
+                if (comptime @import("engine_config.zig").LIGHTS) {
+                    if (n_lights > 0 and best.lit_ok) {
+                        const hp = V3{ .x = o.x + d.x * best.t, .y = o.y + d.y * best.t, .z = o.z + d.z * best.t };
+                        lit_q = lightSum(hp, best.n);
+                    }
+                }
+                rgba[idx] = @intCast(@min(255, br + @divTrunc(br * lit_q, 256)));
+                rgba[idx + 1] = @intCast(@min(255, bgc + @divTrunc(bgc * lit_q, 256)));
+                rgba[idx + 2] = @intCast(@min(255, bb + @divTrunc(bb * lit_q, 256)));
                 rgba[idx + 3] = 255;
             }
         }

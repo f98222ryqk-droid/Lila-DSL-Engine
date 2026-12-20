@@ -1505,6 +1505,16 @@ stack_push = []
 aot_strategy = "bridge_leaf"
 zig_handler = "drawq_plane.append"
 
+[[opcode]]
+name  = "DRAWQ_LIGHT"
+code  = 0xFE0B
+form  = ["u8", "none", "none"]
+tier  = "all"
+stack_pop = ["lkind: fixed", "x: fixed", "y: fixed", "z: fixed", "falloff: fixed", "intensity: fixed", "rgba: int"]
+stack_push = []
+aot_strategy = "bridge_leaf"
+zig_handler = "drawq_plane.append"
+
 # -----------------------------------------------------------------------------
 # A2 — the 3D collision world, driven from a cart. All nine opcodes are pure
 # stack ops (form none, none, none); the cart pushes raw i32 cells and the
@@ -1957,6 +1967,12 @@ name = "terrain"
 id   = 7
 prim = "mesh"
 doc  = "a baked heightmap terrain patch (Slice 11b)"
+
+[[drawq_kind]]
+name = "light"
+id   = 8
+prim = "mesh"
+doc  = "a dynamic point light scene row (Slice 12a-1)"
 
 # ---------------------------------------------------------------------------
 # [[ir_type]] — THE FRONT-END IR TYPE SPELLINGS. A host value that is not the

@@ -97,3 +97,4 @@ pub const SKEL_ANIM: bool = false;
 /// Slice 10 baked glTF mesh load/transform feature knob.
 pub const GLTF_MESH: bool = true;
 pub const MESH_DRAW: bool = true;
+pub const LIGHTS: bool = false;

@@ -949,6 +949,19 @@ impl<'a> Gen<'a> {
                     None => 0,
                 };
                 if let Some(o) = obox {
+                    if let Some(lk) = crate::gen_spec_registry::drawq_kind_id("light") {
+                        if *kind == Some(lk) {
+                            self.gen_num_fixed(&o.hx, env, f, refs)?;
+                            self.gen_num_fixed(x, env, f, refs)?;
+                            self.gen_num_fixed(y, env, f, refs)?;
+                            self.gen_num_fixed(z, env, f, refs)?;
+                            self.gen_num_fixed(tok, env, f, refs)?;
+                            self.gen_num_fixed(r, env, f, refs)?;
+                            self.gen_expr(rgba, env, f, refs)?;
+                            self.instrs.push(Instr::a(OP_DRAWQ_LIGHT, slot as i32));
+                            return Ok(());
+                        }
+                    }
                     if let Some(tk) = crate::gen_spec_registry::drawq_kind_id("terrain") {
                         if *kind == Some(tk) {
                             let tid = *self.arrs.get(&(GLOBAL_ENT, "__terrain_data".to_string()))

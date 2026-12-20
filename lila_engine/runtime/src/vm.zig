@@ -2331,6 +2331,16 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const x = pop();
             aot_bridge.lila_drawq_tmesh(a, x, y, z, mesh, mat, rx, ry, rz, rgba);
         },
+        c.OP_DRAWQ_LIGHT => {
+            const rgba = pop();
+            const inten = pop();
+            const fall = pop();
+            const z = pop();
+            const y = pop();
+            const x = pop();
+            const lk = pop();
+            aot_bridge.lila_drawq_light(a, lk, x, y, z, fall, inten, rgba);
+        },
         c.OP_DRAWQ_TERRAIN => {
             const rgba = pop();
             const rz = pop();

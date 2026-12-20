@@ -2913,7 +2913,7 @@ pub fn main(init: std.process.Init) !void {
             const whole = domFramePpm(arena, dsid) catch |e| return e;
             try dir.writeFile(io, .{ .sub_path = pp, .data = whole });
             std.debug.print("presented 64x48 dom frame -> {s} ({d}B)\n", .{ pp, whole.len });
-        } else if (@import("engine_config.zig").MESH_DRAW and @import("modal_mesh.zig").active()) {
+        } else if ((@import("engine_config.zig").MESH_DRAW or @import("engine_config.zig").LIGHTS) and @import("modal_mesh.zig").active()) {
             const mm = @import("modal_mesh.zig");
             const mw = c.game_w; const mh = c.game_h;
             const mrgb = arena.alloc(u8, @as(usize, mw) * mh * 4) catch |e| return e;
