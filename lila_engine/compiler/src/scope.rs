@@ -570,11 +570,16 @@ impl<'a> Walker<'a> {
                     self.walk_expr(x, line)?;
                 }
             }
-            Stmt::DrawQ { x, y, z, r, tok, rgba, .. } => {
+            Stmt::DrawQ { x, y, z, r, tok, rgba, obox, .. } => {
                 // v78 STAGED-B: the #arch atom is checker-resolved (an atom
-                // id, not a name) — only the six value args walk scopes.
+                // id, not a name) — only the value args walk scopes.
                 for x in [x, y, z, r, tok, rgba].iter_mut() {
                     self.walk_expr(x, line)?;
+                }
+                if let Some(o) = obox {
+                    for x in [&mut o.hx, &mut o.hy, &mut o.hz, &mut o.rx, &mut o.ry, &mut o.rz] {
+                        self.walk_expr(x, line)?;
+                    }
                 }
             }
             Stmt::Draw3DI { verts, idx, nv, ni, x, y, z, yaw, rgba } => {

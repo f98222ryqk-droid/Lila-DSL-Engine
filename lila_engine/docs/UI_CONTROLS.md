@@ -182,13 +182,14 @@ Builds `demo/ui_kit.lila` and three generated test carts (`scroll_api`,
   sizes scale control rects/text positions through the existing framebuffer
   scale factor). The editor's full-window layout is not built in this slice.
 - `--ppm` UI output is native-runner only. The Wasm module was rebuilt for
-  Slice 3a and pinned at 1,000,060 B sha256 `6278cd99...`; the existing input
+  Slice 3a and pinned at 1,002,440 B sha256 `f3556548...` (rebuilt in Slice 3b); the existing input
   replay test still matches on it.
 - The focus graph is the defined linear `ctl_id` cycle; it is not a free-form
   2D spatial graph. Callbacks are polled getters (`text_submitted` and the
   other getters above), not function pointers.
 - Existing gate pins changed for this slice: `test_input_actions.sh` and
   `test_scene_format.sh` pin the new Wasm size/sha
-  (`1,000,060 B`, `sha256 6278cd99...`) from the Slice 3a host exports. In
+  (`1,002,440 B`, `sha256 f3556548...`) from the Slice 3b rebuild (Slice 3a was
+  `1,000,060 B`, `sha256 6278cd99...`). In
   Slice 2b these pins were `998,201 B`, `sha256 38e08d53...`; no other
   existing assertion changed.

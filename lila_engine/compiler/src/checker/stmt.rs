@@ -690,7 +690,7 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             }
             Ok(())
         }
-        Stmt::DrawQ { kind: _, arch, x, y, z, r: rad, tok, rgba } => {
+        Stmt::DrawQ { kind: _, arch, x, y, z, r: rad, tok, rgba, obox } => {
             // v78 OPT_RENDER STAGED-B: the analytic-plane feed. Draw-pass
             // only (rows die with the frame), and the #arch atom must name
             // a slot the cart's ::render block declared — codegen only
@@ -706,15 +706,34 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             check_num_arg(x, env, f, r, "drawq x")?;
             check_num_arg(y, env, f, r, "drawq y")?;
             check_num_arg(z, env, f, r, "drawq z")?;
-            check_num_arg(rad, env, f, r, "drawq r")?;
-            check_num_arg(tok, env, f, r, "drawq tok")?;
-            if let Expr::FixLit(v) = tok {
-                // Q8.8 half-length: the row's u16 payload clamps at 65535 —
-                // a half-length beyond that is a silent visual bug, so
-                // refuse it at the source (capsule semantics only; the
-                // other kinds ignore the payload).
-                if *v > 65_535 {
-                    return Err(format!("line {}: drawq tok {} exceeds the u16 payload (Q8.8 caps the capsule half-length at 255.99)", crate::diag::cur_pos(), v));
+            if let Some(o) = obox {
+                // Slice 3b: oriented box (fixed half extents + ang Euler XYZ)
+                for (e, what) in [(&o.hx, "drawq hx"), (&o.hy, "drawq hy"), (&o.hz, "drawq hz")] {
+                    check_num_arg(e, env, f, r, what)?;
+                }
+                for (e, what) in [(&o.rx, "drawq rx"), (&o.ry, "drawq ry"), (&o.rz, "drawq rz")] {
+                    let vt = expr_type(e, &env.locals, f, r)?;
+                    match vt {
+                        VT::Ang => {}
+                        VT::Int => {
+                            if !matches!(e, Expr::IntLit(_)) {
+                                return Err(format!("line {}: {} must be ang-typed (or an int literal); use ang()", crate::diag::cur_pos(), what));
+                            }
+                        }
+                        _ => return Err(format!("line {}: {} must be ang", crate::diag::cur_pos(), what)),
+                    }
+                }
+            } else {
+                check_num_arg(rad, env, f, r, "drawq r")?;
+                check_num_arg(tok, env, f, r, "drawq tok")?;
+                if let Expr::FixLit(v) = tok {
+                    // Q8.8 half-length: the row's u16 payload clamps at 65535 —
+                    // a half-length beyond that is a silent visual bug, so
+                    // refuse it at the source (capsule semantics only; the
+                    // other kinds ignore the payload).
+                    if *v > 65_535 {
+                        return Err(format!("line {}: drawq tok {} exceeds the u16 payload (Q8.8 caps the capsule half-length at 255.99)", crate::diag::cur_pos(), v));
+                    }
                 }
             }
             let cvt = expr_type(rgba, &env.locals, f, r)?;

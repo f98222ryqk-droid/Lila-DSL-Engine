@@ -16,6 +16,32 @@
 | 5. single-pass display epilogue | `6939fda` | `runtime/src/display_epilogue.zig`, `display_epilogue.wgsl` | `scripts/test_mosaic_hdrp.sh` | yes (Zig vs WGSL bytes, software renderer only) |
 | 6. turbo_rush boots through Mosaic | `e3b3440` | `runtime/src/turbo_boot.zig`, `runtime/src/runner.zig` | `scripts/test_turbo_rush_mosaic.sh` | partly (deterministic boot; the picture is a stand-in) |
 
+## Slice 3b — oriented, non-uniform box
+
+A box row can carry a rotation and three half extents. The draw statement is
+
+    drawq(#slot, box, x, y, z, hx, hy, hz, rx, ry, rz, rgba);
+
+`x,y,z,hx,hy,hz` are fixed Q24.8 cells; `rx,ry,rz` are `ang` cells (4096
+units per turn, the same cells `SceneNode` stores); `rgba` is the colour.
+The old 6-argument `drawq` form is unchanged.
+
+**Rotation convention.** The three angles are a fixed-axis Euler XYZ
+rotation in the engine rotor sense: rotate about world +X by `rx`, then
+world +Y by `ry`, then world +Z by `rz`. The active matrix is
+`R = Rz(rz) * Ry(ry) * Rx(rx)` and the quaternion is composed with the
+existing rotor math (`rotor.fromAxisAngle` and `rotor.compose`). A positive
+angle rotates +X toward +Y about +Z (right-handed). The leaf stores the unit
+quaternion `(qx,qy,qz,qw)` in the Row64 fields and reciprocal half extents
+`1/hx,1/hy,1/hz` in `p0..p2`; Mosaic (`prepFrame`/`boxTraceVec`) and the
+modern `mqArmBox` kernel both consume those fields. The transform is render
+data on the draw plane, outside `c.mem`, so it does not enter the state hash.
+When an angle comes from scene state it is the hashed `ang` cell; the
+quaternion is derived deterministically from that cell.
+
+The wire opcode is `DRAWQ_OBOX` (`0xFE08`, extended escape, wire v20). Its
+gate is `scripts/test_oriented_box.sh`.
+
 ## Opcodes
 
 | opcode | name | code | lives in | proven by |

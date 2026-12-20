@@ -432,11 +432,14 @@ fn walk_stmts(
             Stmt::Draw3d { n, x, y, z, yaw, rgba, .. } => {
                 for x in [n, x, y, z, yaw, rgba] { walk_expr(x, ctx, params, reads); }
             }
-            Stmt::DrawQ { x, y, z, r, tok, rgba, .. } => {
+            Stmt::DrawQ { x, y, z, r, tok, rgba, obox, .. } => {
                 // v78 STAGED-B: render-plane feed — reads nothing shared,
                 // exactly like the other draw statements (the plane is a
                 // per-frame sibling of the sprite stream, not arena state).
                 for x in [x, y, z, r, tok, rgba] { walk_expr(x, ctx, params, reads); }
+                if let Some(o) = obox {
+                    for x in [&o.hx, &o.hy, &o.hz, &o.rx, &o.ry, &o.rz] { walk_expr(x, ctx, params, reads); }
+                }
             }
             // v12 ARTICULATION: array traffic uses the same "arr:<name>" keys
             // as Index (writes disqualify parallel grouping via own-type)

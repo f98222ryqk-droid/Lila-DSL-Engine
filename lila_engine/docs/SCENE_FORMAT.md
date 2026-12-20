@@ -152,9 +152,11 @@ load -> save is byte-identical.
   ride as numeric ids and draw through the box slot; a mesh asset pipeline is
   a later slice.
 - Rotation is stored on all three axes (`rx`, `ry`, `rz` as angle cells).
-  The analytic `drawq` call in this slice takes position and uniform scale
-  only; rotation and the `sy`/`sz` scale cells are baked and kept for the
-  next renderer slices. The analytic radius uses `sx`.
+  Slice 3b draws box and mesh nodes through the oriented `drawq` box form:
+  half extents are `sx * 4`, `sy * 4`, `sz * 4`, and the node's `rx`, `ry`,
+  `rz` angle cells set the rotation (fixed-axis X then Y then Z, positive
+  right-handed; see `docs/MOSAIC.md`). The circle node keeps the uniform
+  `sx` radius.
 - Gameplay fields are baked as compact ids/enums and are readable by game
   code through the `SceneNode` fields; a script-hook dispatcher is not added
   in this slice.

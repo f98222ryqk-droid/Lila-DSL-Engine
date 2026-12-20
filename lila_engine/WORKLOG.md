@@ -8812,3 +8812,41 @@ the sabotage run asserts the `CORRUPT` line landed first and then checks
   STATE, CHANGELOG, pins; disclosed pin-only existing-assertion change.
 - Open: real browser pointer capture/multi-touch/wheel/IME/canvas
   presentation still unproven here; no timing benchmark for this slice.
+
+
+## Slice 3b — oriented, non-uniform box (2026-12-20)
+
+- Read STATE/WORKLOG/MOSAIC/ENGINE_MAP; added `DRAWQ_OBOX` (`0xFE08`) to
+  `spec/render_spec.toml`, regenerated all gen_* files with cargo build, and
+  wired AST/parser/checker/codegen, SSA walkers, opt render/c/llvm backends,
+  loader/VM/AOT bridge/Row64/drawq_plane/Mosaic box path. Convention: fixed-axis
+  Euler XYZ `R = Rz*Ry*Rx`, unit quaternion via existing rotor math; Row64 q
+  and reciprocal half extents; legacy 6-arg path untouched.
+- Scene lowering and `demo/scene_hand.lila` now emit the oriented form with
+  `sx*4, sy*4, sz*4` and node `rx/ry/rz` ang cells; docs/MOSAIC.md and
+  docs/SCENE_FORMAT.md updated. Added `tests/oriented_box/` fixtures (30/45/60
+  deg, 2x1x0.5, mixed non-cube), runner `--hit-hash`, and probe oriented RG10
+  cases (`OBOX cases=20 lanes=160 hits=160`; probe box cases force all lanes
+  through the box centre so every lane hits and changes with orientation).
+- `tools/opt_render_modern_wgsl.mjs` accepts playwright `chrome-linux64` as
+  well as `chrome-linux`; installed local `build/wgsl_tools` webgpu manually
+  for the WGSL run. Rebuilt Wasm 1,002,440 B sha256 `f3556548...`; updated
+  narrow pins in test_input_actions/test_scene_format and docs.
+- Added `scripts/test_oriented_box.sh` + `scripts/wasm_oriented_box.mjs`.
+  First gate run caught two test bugs: comparing LIR2 state hash across two
+  different opcode streams (dead stack residue differs; PPM/hit are identical)
+  and comparing Wasm `lila_state_hash` to the LIR2 frame-index hash instead of
+  native `--state-hash-abi`; fixed both. Parallel AOT links capped at 4 jobs
+  to keep the gate practical.
+- Gate `scripts/test_oriented_box.sh`: **PASS 31 FAIL 0**; sabotage landed
+  first and moved hit hash `0x5C323FD8E847AD65` -> `0x8E0730C60FFB2AF5` with
+  372 px changed. Required checks: cargo test 411 lib + 195 bin pass, 2
+  ignored; state 90/90 + 9/9; fp PASS; render_gate --strict ALL GREEN;
+  scene 22/0; input_actions 51/0; web_host 42/0; modern PASS.
+- Existing assertion changes disclosed: Wasm size/sha pins in
+  test_input_actions.sh/test_scene_format.sh, render_gate.sh gen_spec_gates
+  count 17 -> 18 (new generated arity test), and the narrow WGSL tool cache
+  directory acceptance. State hash story: existing goldens unchanged; rebuilt
+  scene cart moved `5c9be5630b553b47` -> `d3cbd61e42039985` due different dead
+  stack bytes from the larger drawq opcode, not from entity transform fields;
+  derived quaternion stays outside c.mem.

@@ -2319,6 +2319,24 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             // The ONE leaf decodes it; v18 carts carry a plain slot.
             aot_bridge.lila_drawq(a, x, y, z, r, tok, rgba);
         },
+        c.OP_DRAWQ_OBOX => {
+            // Slice 3b: oriented box. Source push order is x, y, z, hx, hy,
+            // hz, rx, ry, rz, rgba -> pop reverse. rx/ry/rz are raw ang cells.
+            const rgba = pop();
+            const rz = pop();
+            const ry = pop();
+            const rx = pop();
+            const hz = pop();
+            const hy = pop();
+            const hx = pop();
+            const z = pop();
+            var y = pop();
+            var x = pop();
+            const off = drawParentOffset();
+            x +%= off[0]; y +%= off[1];
+            c.draw_probe[0] = x; c.draw_probe[1] = y;
+            aot_bridge.lila_drawq_obox(a, x, y, z, hx, hy, hz, rx, ry, rz, rgba);
+        },
         // ---------------- v12: articulated 3D (mat4/quat over arrays) ----
         c.OP_QUAT_AA => {
             // stack: q_aid, off, ax, ay, az, ang pushed in source order

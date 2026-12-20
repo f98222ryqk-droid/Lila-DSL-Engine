@@ -196,6 +196,7 @@ int32_t lila_swept(int32_t hw, int32_t hh, int32_t ax, int32_t ay, int32_t avx, 
  * applies the exact /256 scale); tok clamps to the row's u16 payload
  * [0, 65535]; rgba is a u32 bit pattern in an int32_t cell. */
 void    lila_drawq(int32_t slot, int32_t x, int32_t y, int32_t z, int32_t r, int32_t tok, int32_t rgba);
+void    lila_drawq_obox(int32_t slot, int32_t x, int32_t y, int32_t z, int32_t hx, int32_t hy, int32_t hz, int32_t rx, int32_t ry, int32_t rz, int32_t rgba);
 
 /* A2: the 3D collision world leaves. f32 args are raw IEEE bit patterns in
  * int32_t cells; a rotor is a global array id + offset over four Q24.8 cells

@@ -313,11 +313,28 @@ pub fn buildFromDrawq() i32 {
                     sp.z0 = -hl;
                     sp.z1 = hl;
                 },
-                5 => { // box: the uniform cube
+                5 => { // box: oriented + non-uniform when the row carries p/q
                     sp.kind = .box;
-                    sp.a = row.r;
-                    sp.b = row.r;
-                    sp.c = row.r;
+                    const r64: ?plane.Row64 = if (plane.rowBytes() == 64) plane.row64At(s, ri) else null;
+                    if (r64) |qrow| {
+                        if (qrow.p0 != 0.0 and qrow.p1 != 0.0 and qrow.p2 != 0.0) {
+                            sp.qx = qrow.qx;
+                            sp.qy = qrow.qy;
+                            sp.qz = qrow.qz;
+                            sp.qw = qrow.qw;
+                            sp.a = 1.0 / qrow.p0;
+                            sp.b = 1.0 / qrow.p1;
+                            sp.c = 1.0 / qrow.p2;
+                        } else {
+                            sp.a = row.r;
+                            sp.b = row.r;
+                            sp.c = row.r;
+                        }
+                    } else {
+                        sp.a = row.r;
+                        sp.b = row.r;
+                        sp.c = row.r;
+                    }
                 },
                 9 => continue, // mesh is not analytic (spec: analytic=false) — the row stays in the plane for the host path
                 1 => { // cylinder: radius r, z-slab from the Q8.8 token

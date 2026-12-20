@@ -60,6 +60,7 @@ const ff = @import("ffast.zig"); // v23.8: native IEEE fast path (softfloat fall
 const vm21 = @import("vm21.zig");
 const vm22 = @import("vm22.zig");
 const drawq_plane = @import("drawq_plane.zig"); // v78 Staged-B: the analytic draw plane (the one leaf appends to)
+const rotor = @import("rotor.zig"); // Slice 3b: oriented box Euler -> rotor math
 
 // ============================================================================
 // ABI MIRRORS — must stay structurally identical to lila_aot_runtime.h
@@ -715,6 +716,49 @@ pub export fn lila_drawq(pslot: i32, x: i32, y: i32, z: i32, r: i32, tok: i32, r
         .r = fr,
         .rgba = @as(u32, @bitCast(rgba)),
         .token = @as(u16, @intCast(t)),
+    });
+}
+
+/// Slice 3b: oriented box leaf. x/y/z and hx/hy/hz are Q24.8 fixed cells;
+/// rx/ry/rz are `ang` cells (4096 per turn, fixed-axis X then Y then Z);
+/// rgba is the u32 colour. The Euler angles become one unit quaternion via
+/// the engine's rotor math (same sense as the scene's ang cells) and land in
+/// the Row64 orientation fields; p0..p2 carry reciprocal half extents.
+pub export fn lila_drawq_obox(pslot: i32, x: i32, y: i32, z: i32, hx: i32, hy: i32, hz: i32, rx: i32, ry: i32, rz: i32, rgba: i32) void {
+    @setFloatMode(.strict);
+    const pk: u32 = @bitCast(pslot);
+    const s: u32 = pk & 0xF;
+    const kc: u8 = @truncate((pk >> 4) & 0x7);
+    const kind: u8 = if (kc == 0) drawq_plane.KIND_INHERIT else kc - 1;
+    if (@import("lila_mosaic.zig").soaSkipSlot(s)) return;
+    const fx: f32 = @as(f32, @floatFromInt(x)) / 256.0;
+    const fy: f32 = @as(f32, @floatFromInt(y)) / 256.0;
+    const fz: f32 = @as(f32, @floatFromInt(z)) / 256.0;
+    const ax: f32 = @as(f32, @floatFromInt(@max(hx, 1))) / 256.0;
+    const ay: f32 = @as(f32, @floatFromInt(@max(hy, 1))) / 256.0;
+    const az: f32 = @as(f32, @floatFromInt(@max(hz, 1))) / 256.0;
+    const rad_per_unit: f32 = 6.283185307179586476925286766559 / 4096.0;
+    const qx = rotor.fromAxisAngle(1.0, 0.0, 0.0, @as(f32, @floatFromInt(rx)) * rad_per_unit);
+    const qy = rotor.fromAxisAngle(0.0, 1.0, 0.0, @as(f32, @floatFromInt(ry)) * rad_per_unit);
+    const qz = rotor.fromAxisAngle(0.0, 0.0, 1.0, @as(f32, @floatFromInt(rz)) * rad_per_unit);
+    // active rotation R = Rz * Ry * Rx (fixed-axis X then Y then Z)
+    const q = rotor.compose(qz, rotor.compose(qy, qx));
+    drawq_plane.append(s, kind, .{
+        .cx = fx,
+        .cy = fy,
+        .cz = fz,
+        .r = @sqrt(ax * ax + ay * ay + az * az),
+        .rgba = @as(u32, @bitCast(rgba)),
+        .token = 0,
+        .flags = 0,
+        .qx = q[1],
+        .qy = q[2],
+        .qz = q[3],
+        .qw = q[0],
+        .p0 = 1.0 / ax,
+        .p1 = 1.0 / ay,
+        .p2 = 1.0 / az,
+        .p3 = 0,
     });
 }
 

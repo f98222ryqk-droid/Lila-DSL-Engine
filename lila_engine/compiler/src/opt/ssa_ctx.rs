@@ -1462,8 +1462,11 @@ fn collect_calls_stmt(s: &Stmt, calls: &mut Vec<String>) {
         Stmt::Draw3d { n, x, y, z, yaw, rgba, .. } => {
             for e in [n, x, y, z, yaw, rgba] { collect_calls_expr(e, calls); }
         }
-        Stmt::DrawQ { x, y, z, r, tok, rgba, .. } => {
+        Stmt::DrawQ { x, y, z, r, tok, rgba, obox, .. } => {
             for e in [x, y, z, r, tok, rgba] { collect_calls_expr(e, calls); }
+            if let Some(o) = obox {
+                for e in [&o.hx, &o.hy, &o.hz, &o.rx, &o.ry, &o.rz] { collect_calls_expr(e, calls); }
+            }
         }
         Stmt::Draw3DI { nv, ni, x, y, z, yaw, rgba, .. } => {
             for e in [nv, ni, x, y, z, yaw, rgba] { collect_calls_expr(e, calls); }
@@ -1938,8 +1941,11 @@ fn fold_stmt(s: &mut Stmt, env: &mut AstEnv, report: &mut AstReport) {
         Stmt::Draw3d { n, x, y, z, yaw, rgba, .. } => {
             for e in [n, x, y, z, yaw, rgba] { *e = fold_expr(e, env, report); }
         }
-        Stmt::DrawQ { x, y, z, r, tok, rgba, .. } => {
+        Stmt::DrawQ { x, y, z, r, tok, rgba, obox, .. } => {
             for e in [x, y, z, r, tok, rgba] { *e = fold_expr(e, env, report); }
+            if let Some(o) = obox {
+                for e in [&mut o.hx, &mut o.hy, &mut o.hz, &mut o.rx, &mut o.ry, &mut o.rz] { *e = fold_expr(e, env, report); }
+            }
         }
         Stmt::Draw3DI { nv, ni, x, y, z, yaw, rgba, .. } => {
             for e in [nv, ni, x, y, z, yaw, rgba] { *e = fold_expr(e, env, report); }

@@ -1262,9 +1262,9 @@ pub fn lower_snippet(scene: &Scene) -> String {
     out.push_str(
         "fn scene_draw_node(e: SceneNode) {\n\
          \x20 let col = 0xFF000000 + (e.cr << 16) + (e.cg << 8) + e.cb;\n\
-         \x20 if (e.shape == 1) { drawq(#boxes, e.x, e.y, e.z, e.sx * 4.0, 0, col); }\n\
+         \x20 if (e.shape == 1) { drawq(#boxes, box, e.x, e.y, e.z, e.sx * 4.0, e.sy * 4.0, e.sz * 4.0, e.rx, e.ry, e.rz, col); }\n\
          \x20 else if (e.shape == 2) { drawq(#nodes, e.x, e.y, e.z, e.sx * 4.0, 0, col); }\n\
-         \x20 else if (e.shape == 3) { drawq(#boxes, e.x, e.y, e.z, e.sx * 4.0, 0, col); }\n\
+         \x20 else if (e.shape == 3) { drawq(#boxes, box, e.x, e.y, e.z, e.sx * 4.0, e.sy * 4.0, e.sz * 4.0, e.rx, e.ry, e.rz, col); }\n\
          }\n",
     );
     out

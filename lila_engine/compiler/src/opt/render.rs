@@ -845,13 +845,18 @@ fn fold_drawq_consts(
     ) {
         for s in stmts {
             match s {
-                Stmt::DrawQ { kind: _, arch, x: _, y: _, z: _, r, tok, rgba } => {
+                Stmt::DrawQ { kind: _, arch, x: _, y: _, z: _, r, tok, rgba, obox } => {
                     let name = atom_names.get(*arch as usize).cloned().unwrap_or_default();
                     if let Some(&si) = slot_of.get(&name) {
                         seen[si] = true;
-                        step(&mut r_state[si], lit_i64(r));
+                        if obox.is_some() {
+                            r_state[si] = FoldState::Varies;
+                            tok_state[si] = FoldState::Varies;
+                        } else {
+                            step(&mut r_state[si], lit_i64(r));
+                            step(&mut tok_state[si], lit_i64(tok));
+                        }
                         step(&mut rgba_state[si], lit_i64(rgba));
-                        step(&mut tok_state[si], lit_i64(tok));
                     }
                 }
                 Stmt::At { inner, .. } => {

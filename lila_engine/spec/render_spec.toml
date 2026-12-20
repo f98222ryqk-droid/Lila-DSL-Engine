@@ -1475,6 +1475,16 @@ stack_push = []
 aot_strategy = "bridge_leaf" # both AOT backends call the one bridge leaf
 zig_handler = "drawq_plane.append" # runtime/src/drawq_plane.zig
 
+[[opcode]]
+name  = "DRAWQ_OBOX"
+code  = 0xFE08
+form  = ["u8", "none", "none"]
+tier  = "all"
+stack_pop = ["x: fixed", "y: fixed", "z: fixed", "hx: fixed", "hy: fixed", "hz: fixed", "rx: ang", "ry: ang", "rz: ang", "rgba: int"]
+stack_push = []
+aot_strategy = "bridge_leaf" # both AOT backends call the one bridge leaf
+zig_handler = "drawq_plane.append" # runtime/src/drawq_plane.zig
+
 # -----------------------------------------------------------------------------
 # A2 — the 3D collision world, driven from a cart. All nine opcodes are pure
 # stack ops (form none, none, none); the cart pushes raw i32 cells and the

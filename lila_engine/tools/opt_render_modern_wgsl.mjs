@@ -34,15 +34,17 @@ function findChromium() {
     names = [];
   }
   for (const n of names) {
-    const d = path.join(cache, n, "chrome-linux");
-    if (
-      fs.existsSync(path.join(d, "libvulkan.so.1")) &&
-      fs.existsSync(path.join(d, "vk_swiftshader_icd.json"))
-    ) {
-      return d;
+    for (const sub of ["chrome-linux", "chrome-linux64"]) {
+      const d = path.join(cache, n, sub);
+      if (
+        fs.existsSync(path.join(d, "libvulkan.so.1")) &&
+        fs.existsSync(path.join(d, "vk_swiftshader_icd.json"))
+      ) {
+        return d;
+      }
     }
   }
-  console.error("error: no SwiftShader Vulkan in ~/.cache/ms-playwright/chromium-*/chrome-linux");
+  console.error("error: no SwiftShader Vulkan in ~/.cache/ms-playwright/chromium-*/chrome-linux*");
   console.error("       fix: npx playwright install chromium");
   process.exit(2);
 }

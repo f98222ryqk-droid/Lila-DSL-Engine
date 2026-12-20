@@ -28,9 +28,9 @@ fn scene_spawn() {
 
 fn scene_draw_node(e: SceneNode) {
   let col = 0xFF000000 + (e.cr << 16) + (e.cg << 8) + e.cb;
-  if (e.shape == 1) { drawq(#boxes, e.x, e.y, e.z, e.sx * 4.0, 0, col); }
+  if (e.shape == 1) { drawq(#boxes, box, e.x, e.y, e.z, e.sx * 4.0, e.sy * 4.0, e.sz * 4.0, e.rx, e.ry, e.rz, col); }
   else if (e.shape == 2) { drawq(#nodes, e.x, e.y, e.z, e.sx * 4.0, 0, col); }
-  else if (e.shape == 3) { drawq(#boxes, e.x, e.y, e.z, e.sx * 4.0, 0, col); }
+  else if (e.shape == 3) { drawq(#boxes, box, e.x, e.y, e.z, e.sx * 4.0, e.sy * 4.0, e.sz * 4.0, e.rx, e.ry, e.rz, col); }
 }
 
 fn init() { call scene_spawn(); }

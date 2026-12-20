@@ -93,8 +93,8 @@ Legs:
 1. files, static preview references (no build step at open), JS parse,
    existing pages untouched, shipped cart byte-equal to a fresh demo build.
 2. `web/lila.wasm == runtime/wasm.wasm` and narrow size/sha pins in
-   `test_input_actions.sh` + `test_scene_format.sh` (1,000,060 B, sha256
-   `6278cd99...`).
+   `test_input_actions.sh` + `test_scene_format.sh` (1,002,440 B, sha256
+   `f3556548...`).
 3. Node synthetic DOM checks (25 checks): 64x48 RGBA frame non-blank; click
    lands on select/tabs/slider at 3 canvas/window sizes x DPR 1 and 2; wheel
    over scroll moves and over another control/outside canvas does nothing;
@@ -131,5 +131,6 @@ Legs:
   OS window input was tested here.
 - Existing gate assertion changes for this slice: only the narrow Wasm
   size/sha pins in `test_input_actions.sh` and `test_scene_format.sh`
-  (`998,201 B / 38e08d53...` -> `1,000,060 B / 6278cd99...`); no other
+  (`998,201 B / 38e08d53...` -> `1,000,060 B / 6278cd99...` in Slice 3a,
+  then `1,002,440 B / f3556548...` in Slice 3b); no other
   existing assertion changed.

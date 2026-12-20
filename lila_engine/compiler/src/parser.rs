@@ -3143,20 +3143,46 @@ impl Parser {
                 },
                 _ => None,
             };
-            let x = self.parse_expr()?;
-            self.expect(Tok::Comma)?;
-            let y = self.parse_expr()?;
-            self.expect(Tok::Comma)?;
-            let z = self.parse_expr()?;
-            self.expect(Tok::Comma)?;
-            let r = self.parse_expr()?;
-            self.expect(Tok::Comma)?;
-            let tok = self.parse_expr()?;
-            self.expect(Tok::Comma)?;
-            let rgba = self.parse_expr()?;
+            let mut vals: Vec<Expr> = Vec::new();
+            vals.push(self.parse_expr()?);
+            while matches!(self.peek(), Tok::Comma) {
+                self.pos += 1;
+                vals.push(self.parse_expr()?);
+            }
             self.expect(Tok::RParen)?;
             self.expect(Tok::Semi)?;
-            return Ok(Stmt::DrawQ { kind, arch, x, y, z, r, tok, rgba });
+            // Slice 3b: the explicit box kind has a 10-arg oriented form
+            // (x,y,z,hx,hy,hz,rx,ry,rz,rgba); the legacy form is 6 args.
+            let box_kind = crate::gen_spec_registry::drawq_kind_id("box");
+            if vals.len() == 10 && kind.is_some() && kind == box_kind {
+                let mut it = vals.into_iter();
+                let x = it.next().unwrap();
+                let y = it.next().unwrap();
+                let z = it.next().unwrap();
+                let hx = it.next().unwrap();
+                let hy = it.next().unwrap();
+                let hz = it.next().unwrap();
+                let rx = it.next().unwrap();
+                let ry = it.next().unwrap();
+                let rz = it.next().unwrap();
+                let rgba = it.next().unwrap();
+                return Ok(Stmt::DrawQ {
+                    kind, arch, x, y, z,
+                    r: Expr::IntLit(0), tok: Expr::IntLit(0), rgba,
+                    obox: Some(crate::ast::OBox { hx, hy, hz, rx, ry, rz }),
+                });
+            }
+            if vals.len() != 6 {
+                return Err(self.err("drawq expects 6 args (x, y, z, r, tok, rgba) or, with the box kind, 10 args (x, y, z, hx, hy, hz, rx, ry, rz, rgba)"));
+            }
+            let mut it = vals.into_iter();
+            let x = it.next().unwrap();
+            let y = it.next().unwrap();
+            let z = it.next().unwrap();
+            let r = it.next().unwrap();
+            let tok = it.next().unwrap();
+            let rgba = it.next().unwrap();
+            return Ok(Stmt::DrawQ { kind, arch, x, y, z, r, tok, rgba, obox: None });
         }
         if self.is_kw("draw3di") && matches!(self.peek_at(1), Tok::LParen) {
             // v12: draw3di(verts, nv, idx, ni, x, y, z, yaw, rgba) — the

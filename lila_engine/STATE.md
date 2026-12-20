@@ -2,6 +2,60 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-20 — Godot-parity Slice 3b: oriented, non-uniform box
+
+- **Opcode/spec**: `DRAWQ_OBOX` (`0xFE08`, wire v20, 10 stack pops, tier all)
+  in `spec/render_spec.toml`; regenerated gen files via `cargo build --release`
+  (never hand-edited); generated WGSL passes naga. Legacy 6-arg `drawq`
+  unchanged. New argument form: `drawq(#slot, box, x,y,z,hx,hy,hz,rx,ry,rz,rgba)`
+  (fixed Q24.8 x/y/z/half extents, `ang` cells rx/ry/rz, colour).
+- **Convention** (in `docs/MOSAIC.md`): fixed-axis Euler XYZ in engine rotor
+  sense, `R = Rz(rz) * Ry(ry) * Rx(rx)`; right-handed; quaternion from
+  `rotor.fromAxisAngle` + `rotor.compose(qz, rotor.compose(qy, qx))`. Row64
+  carries qx..qw and reciprocal half extents p0..p2; Mosaic and modern WGSL box
+  arm consume them. No new entity fields; scene passes `SceneNode.rx/ry/rz`
+  ang cells and `sx*4, sy*4, sz*4`; circle keeps old uniform path.
+- **Fixtures**: `tests/oriented_box/obox_{30,45,60,scale,mixed}.lila` (angles
+  30/45/60 about Z; half extents 2,1,0.5; non-cube 3,1.5,1 rotated X/Y/Z).
+  `demo/scene_hand.lila` and `compiler/src/scene_format.rs` use the oriented
+  form for box/mesh nodes.
+- **Gate `scripts/test_oriented_box.sh`**: **PASS 31 FAIL 0** — PPM floors
+  (`distinct>=200`, box cluster R+G+B>300 `>=250` px) and CPU ray/box
+  silhouette `diff<=128` for all five (measured 86..90, scene 52); exact
+  axis-aligned old 6-arg == new oriented PPM/hit byte-identical
+  (`0x151845737A8840A5`); 0/255 colour boundary old==new (`min=0 max=221`);
+  scene node PPM differs from old slot by 6144 px and hit rows match hand
+  oriented (`0x6FEE3F242E4539C9`); RG10 oriented boxes `OBOX cases=20
+  lanes=160 hits=160`, Zig vs WGSL `diff=0 words=5824`; per-fixture parity on
+  Zig VM, C AOT, LLVM AOT, Wasm SIMD (all hits equal per fixture; LIR2 and ABI
+  state equal across native/C/LLVM/Wasm); sabotage flips mosaic.zig r0y sign,
+  asserts landed first, hit hash moves and 372 px differ.
+- **Parity hit hashes**: obox_30 `0x8784B8682B496525`, obox_45
+  `0x5C323FD8E847AD65`, obox_60 `0xEDF9250848B576A5`, obox_scale
+  `0x524FD2E4BB3D3A65`, obox_mixed `0xDB86907BDAC918CA`; all four runtimes
+  match each fixture, C/LLVM PPM+LIR2 byte-identical to Zig VM, Wasm ABI state
+  equals native `--state-hash-abi`.
+- **State/goldens**: existing goldens unchanged — `test_state_gate.sh` 90/90
+  hashes + 9/9 snapshots; render_gate 124 goldens zero drift. Scene cart state
+  hash moved `5c9be5630b553b47` -> `d3cbd61e42039985` because the larger drawq
+  opcode leaves different dead stack bytes in hashed c.mem pages; SceneNode
+  transform cells (Q24.8 fixed / ang) are unchanged and the derived quaternion
+  is draw-only. Axis old/new carts show the same stack-residue hash change
+  with identical PPM/hit output.
+- **Wasm**: rebuilt `web/lila.wasm` + `runtime/wasm.wasm` **1,002,440 B**
+  sha256 `f3556548...`; narrow size/sha pins updated in `test_input_actions.sh`
+  / `test_scene_format.sh`; `tools/opt_render_modern_wgsl.mjs` accepts
+  `chrome-linux64` playwright cache. Existing assertion changes disclosed:
+  Wasm size/sha pins, `render_gate.sh` gen_spec_gates count 17 -> 18 (new
+  generated oriented arity test), no other assertion changed.
+- **Gates**: `cargo test --release` **411 lib + 195 bin pass, 0 failed, 2
+  ignored**; `test_state_gate.sh` 90/90 + 9/9; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `test_scene_format.sh` 22/0;
+  `test_input_actions.sh` 51/0; `test_web_host_input.sh` 42/0;
+  `test_opt_render_modern.sh` PASS; `test_oriented_box.sh` 31/0.
+- **Not run / open**: real GPU WGSL parity (SwiftShader only); no timing
+  benchmark for this slice.
+
 ## Run 2026-12-20 — Godot-parity Slice 3a: web UI host input
 
 - **Host bridge**: new `web/ui_host.js` (`createUiHost`, `mapClientToUi`,

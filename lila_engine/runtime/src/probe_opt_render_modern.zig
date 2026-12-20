@@ -244,6 +244,35 @@ pub fn main() !void {
         row.p3 = @bitCast(@as(u32, @as(u16, @bitCast(sx))) | (@as(u32, @as(u16, @bitCast(sy))) << 16));
 
         switch (kind) {
+            2 => {
+                // Slice 3b RG10 oriented box: random rotation (unit quat) and
+                // non-uniform reciprocal half extents on every box case.
+                row.cx = rnd.float(f32) * 2.0 - 1.0;
+                row.cy = rnd.float(f32) * 2.0 - 1.0;
+                row.cz = 3.5 + rnd.float(f32) * 2.0;
+                var qx = rnd.float(f32) * 2.0 - 1.0;
+                var qy = rnd.float(f32) * 2.0 - 1.0;
+                var qz = rnd.float(f32) * 2.0 - 1.0;
+                var qw = rnd.float(f32) * 2.0 - 1.0;
+                const ql = @sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+                if (ql > 0) {
+                    qx /= ql;
+                    qy /= ql;
+                    qz /= ql;
+                    qw /= ql;
+                }
+                row.qx = qx;
+                row.qy = qy;
+                row.qz = qz;
+                row.qw = qw;
+                const hx = 0.4 + rnd.float(f32) * 1.2;
+                const hy = 0.4 + rnd.float(f32) * 1.2;
+                const hz = 0.4 + rnd.float(f32) * 1.2;
+                row.p0 = 1.0 / hx;
+                row.p1 = 1.0 / hy;
+                row.p2 = 1.0 / hz;
+                row.r = @sqrt(hx * hx + hy * hy + hz * hz);
+            },
             1 => {
                 row.cx = rnd.float(f32) * 4.0 - 2.0;
                 row.cy = rnd.float(f32) * 4.0 - 2.0;
@@ -314,10 +343,22 @@ pub fn main() !void {
         }
 
         var dirs: [LANES][3]f32 = undefined;
-        for (&dirs) |*d| {
-            d[0] = rnd.float(f32) * 2.0 - 1.0;
-            d[1] = rnd.float(f32) * 2.0 - 1.0;
-            d[2] = 0.2 + rnd.float(f32);
+        if (kind == 2) {
+            // Slice 3b: aim all eight lanes through the oriented box centre
+            // with a small deterministic offset, so the rotated/non-uniform
+            // geometry is exercised on every lane (not all-miss lanes).
+            var bl: usize = 0;
+            while (bl < LANES) : (bl += 1) {
+                const offx: f32 = (@as(f32, @floatFromInt(bl)) - 3.5) * 0.04;
+                const offy: f32 = (@as(f32, @floatFromInt((bl * 5) % 8)) - 3.5) * 0.04;
+                dirs[bl] = .{ row.cx + offx, row.cy + offy, row.cz };
+            }
+        } else {
+            for (&dirs) |*d| {
+                d[0] = rnd.float(f32) * 2.0 - 1.0;
+                d[1] = rnd.float(f32) * 2.0 - 1.0;
+                d[2] = 0.2 + rnd.float(f32);
+            }
         }
         var pix: [LANES][2]f32 = undefined;
         var lane: usize = 0;
@@ -396,6 +437,21 @@ pub fn main() !void {
             setF(w, 52 + lane, pix[lane][1]);
         }
     }
+
+    // Slice 3b: prove the oriented-box RG10 cases actually hit geometry,
+    // otherwise a broken rotation matrix could hide in all-miss lanes.
+    var obox_lanes: usize = 0;
+    var obox_hits: usize = 0;
+    ci = 0;
+    while (ci < 96) : (ci += 1) {
+        if (ci % 5 != 0) continue;
+        obox_lanes += LANES;
+        var ol: usize = 0;
+        while (ol < LANES) : (ol += 1) {
+            if (outs[ci][ol * gen.MQ_WORDS_PER_LANE + 0] != MISS_BITS) obox_hits += 1;
+        }
+    }
+    std.debug.print("OBOX cases=20 lanes={d} hits={d}\n", .{ obox_lanes, obox_hits });
 
     // v95: the parity set must EXERCISE the glyph arm, not just agree on
     var scc: usize = 0;

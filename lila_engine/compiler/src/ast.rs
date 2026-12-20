@@ -513,6 +513,18 @@ pub enum StrSource {
     Arr(String, Expr, Expr), // array, offset, length
 }
 
+/// Slice 3b oriented-box argument group: half extents (fixed) and Euler
+/// angles in `ang` units (4096 per turn, fixed-axis X then Y then Z).
+#[derive(Debug, Clone)]
+pub struct OBox {
+    pub hx: Expr,
+    pub hy: Expr,
+    pub hz: Expr,
+    pub rx: Expr,
+    pub ry: Expr,
+    pub rz: Expr,
+}
+
 #[derive(Debug, Clone)]
 pub enum Stmt {
     Let(String, Expr),
@@ -581,6 +593,10 @@ pub enum Stmt {
         r: Expr,
         tok: Expr,
         rgba: Expr,
+        /// Slice 3b: the 10-arg oriented-box form
+        /// `drawq(#slot, box, x,y,z,hx,hy,hz,rx,ry,rz,rgba)`. `r`/`tok`
+        /// hold unused zero literals and `rgba` is the shared colour expr.
+        obox: Option<OBox>,
     },
     /// v12 ARTICULATION — mat4/quat builtins ON TOP OF ARRAYS. A mat4 is 16
     /// consecutive fixed cells (column-major, translation in cells 12..14),
@@ -1258,11 +1274,16 @@ fn walk_call_names_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a str)) {
                 walk_call_names_expr(x2, f);
             }
         }
-        Stmt::DrawQ { x, y, z, r, tok, rgba, .. } => {
+        Stmt::DrawQ { x, y, z, r, tok, rgba, obox, .. } => {
             // v78 STAGED-B: the archetype atom resolves in the checker; the
-            // six value args are plain expressions — same walk as draw3d.
+            // value args are plain expressions — same walk as draw3d.
             for x2 in [x, y, z, r, tok, rgba] {
                 walk_call_names_expr(x2, f);
+            }
+            if let Some(o) = obox {
+                for x2 in [&o.hx, &o.hy, &o.hz, &o.rx, &o.ry, &o.rz] {
+                    walk_call_names_expr(x2, f);
+                }
             }
         }
         Stmt::QuatAA { off, ax, ay, az, ang, .. } => {

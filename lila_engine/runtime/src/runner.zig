@@ -613,6 +613,7 @@ pub fn main(init: std.process.Init) !void {
     var row_probe_after_flag: bool = false;
     var seed: u64 = 0;
     var state_hash_flag = false;
+    var hit_hash_flag = false;
     // --state-hash-abi: print the hash the ABI export `lila_state_hash`
     // returns — tt.stateHash(ADDR_FRAME), i.e. the POST-frame counter. The
     // --state-hash chain uses the pre-increment loop index instead
@@ -752,6 +753,8 @@ pub fn main(init: std.process.Init) !void {
             seed = std.fmt.parseInt(u64, args[i], 10) catch 0;
         } else if (std.mem.eql(u8, args[i], "--state-hash-abi")) {
             state_hash_abi_flag = true;
+        } else if (std.mem.eql(u8, args[i], "--hit-hash")) {
+            hit_hash_flag = true;
         } else if (std.mem.eql(u8, args[i], "--state-hash")) {
             state_hash_flag = true;
         } else if (std.mem.eql(u8, args[i], "--timings")) {
@@ -2904,6 +2907,8 @@ pub fn main(init: std.process.Init) !void {
             const prep = mb.prepPtr().?[0..mb.count()];
             const hits = arena.alloc(q.Hit, gw * gh) catch |e| return e;
             @memset(hits, .{});
+            var hit_h: u64 = 0xcbf29ce484222325;
+            var hit_bytes: usize = 0;
             var ty: u32 = 0;
             while (ty < nty) : (ty += 1) {
                 var tx: u32 = 0;
@@ -2911,6 +2916,12 @@ pub fn main(init: std.process.Init) !void {
                     var tile: [1024]q.Hit = undefined;
                     const rows = mb.renderTile(tx, ty, &tile, 1024, null);
                     if (rows > 0) {
+                        const tb = std.mem.sliceAsBytes(tile[0..@intCast(rows)]);
+                        for (tb) |b| {
+                            hit_h ^= b;
+                            hit_h *%= 0x100000001b3;
+                        }
+                        hit_bytes += tb.len;
                         const px0 = tx * 32;
                         const py0 = ty * 32;
                         const npx = @min(32, gw - px0);
@@ -2925,6 +2936,9 @@ pub fn main(init: std.process.Init) !void {
                         }
                     }
                 }
+            }
+            if (hit_hash_flag) {
+                std.debug.print("hits: tiles={d}x{d} bytes={d} hash=0x{X}\n", .{ ntx, nty, hit_bytes, hit_h });
             }
             const rgba = arena.alloc(u8, gw * gh * 4) catch |e| return e;
             const cam = q.Camera{ .w = gw, .h = gh, .ut = 1.0, .vt = @as(f32, @floatFromInt(gh)) / @as(f32, @floatFromInt(gw)) };

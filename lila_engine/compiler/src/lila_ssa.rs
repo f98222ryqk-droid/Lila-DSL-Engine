@@ -1008,8 +1008,8 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         if inst.ty != SsaTy::Void {
                             push(err(E_TYPE, "drawq must define void".to_string()));
                         }
-                        if args.len() != 6 {
-                            push(err(E_TYPE, format!("drawq expects 6 args (x,y,z,r,tok,rgba), got {}", args.len())));
+                        if args.len() != 6 && args.len() != 10 {
+                            push(err(E_TYPE, format!("drawq expects 6 or 10 args, got {}", args.len())));
                         }
                         if m.drawq_count == 0 {
                             push(err(E_BOUNDS, "drawq instruction requires a render manifest (drawq_count == 0)".to_string()));
@@ -3384,9 +3384,14 @@ impl<'a> Lower<'a> {
                 b.emit(SsaTy::Void, InstKind::Kill { handle: r })?;
                 Ok(true)
             }
-            Stmt::DrawQ { arch, x, y, z, r, tok, rgba, .. } => {
-                let mut args = Vec::with_capacity(6);
-                for e in [x, y, z, r, tok, rgba] {
+            Stmt::DrawQ { arch, x, y, z, r, tok, rgba, obox, .. } => {
+                let mut args = Vec::with_capacity(10);
+                let exprs: Vec<&Expr> = if let Some(o) = obox {
+                    vec![x, y, z, &o.hx, &o.hy, &o.hz, &o.rx, &o.ry, &o.rz, rgba]
+                } else {
+                    vec![x, y, z, r, tok, rgba]
+                };
+                for e in exprs {
                     let (reg, t, _) = self.expr(b, env, e)?;
                     if !t.is_scalar() || t == SsaTy::Handle {
                         return Err(format!("LILA-SSA lower: drawq argument has illegal type {}", t.name()));

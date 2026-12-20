@@ -181,7 +181,7 @@ echo "== 3. RG1 numeric: the arms against the pre-change pixels; clamp/mesh/octa
 cp "$MIXED/generated_renderer.zig" "$FIXTURE"
 ( cd runtime && "$ZIG" run -OReleaseFast src/probe_opt_render_modern.zig ) > "$OUT/probe.log" 2>&1
 rc=$?
-grep -oE "RG1 arms=[^[:cntrl:]]*|RG10 vectors[^[:cntrl:]]*|CLAMP spans=[^[:cntrl:]]*|MESH rows=[^[:cntrl:]]*|OCTA worst_unit_err=[^[:cntrl:]]*" \
+grep -oE "RG1 arms=[^[:cntrl:]]*|RG10 vectors[^[:cntrl:]]*|OBOX cases=[^[:cntrl:]]*|CLAMP spans=[^[:cntrl:]]*|MESH rows=[^[:cntrl:]]*|OCTA worst_unit_err=[^[:cntrl:]]*" \
     "$OUT/probe.log" | sed 's/^/   /'
 [ "$rc" -eq 0 ] || bad "the probe failed (see $OUT/probe.log)"
 grep -q "RG1 arms=box+capsule rays=4096 diffs=0" "$OUT/probe.log" \
@@ -190,6 +190,8 @@ grep -q "CLAMP spans=10000 diffs=0" "$OUT/probe.log" \
     || bad "the tile clamp does not match the brute-force walk"
 grep -q "MESH rows=26 diffs=0" "$OUT/probe.log" \
     || bad "the 10-byte meshlet row does not decode exactly"
+grep -q "OBOX cases=20 lanes=160 hits=160" "$OUT/probe.log" \
+    || bad "the oriented/non-uniform box cases did not all hit (Slice 3b)"
 octa="$(grep -oE 'OCTA worst_unit_err=[0-9.e+-]+' "$OUT/probe.log" | head -1 | cut -d= -f2)"
 [ -n "$octa" ] || bad "no octahedral measurement"
 [ -n "$octa" ] && awk -v v="$octa" 'BEGIN { exit (v + 0 > 1e-6) ? 1 : 0 }' \

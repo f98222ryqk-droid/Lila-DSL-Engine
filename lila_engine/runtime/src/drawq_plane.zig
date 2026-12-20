@@ -296,9 +296,24 @@ pub fn append(slot: u32, kind: u8, row: anytype) void {
         std.mem.writeInt(u32, buf[16..20], rgba, .little);
         std.mem.writeInt(u16, buf[20..22], tok, .little);
         buf[22] = k;
-        buf[23] = 0;
-        // identity quat at 24..40, four reserved f32 at 40..56
+        buf[23] = if (@hasField(@TypeOf(row), "flags")) row.flags else 0;
+        // q at 24..40 (identity unless the row carries one), p at 40..56
+        std.mem.writeInt(u32, buf[24..28], @bitCast(@as(f32, 0.0)), .little);
+        std.mem.writeInt(u32, buf[28..32], @bitCast(@as(f32, 0.0)), .little);
+        std.mem.writeInt(u32, buf[32..36], @bitCast(@as(f32, 0.0)), .little);
         std.mem.writeInt(u32, buf[36..40], @bitCast(@as(f32, 1.0)), .little);
+        if (@hasField(@TypeOf(row), "qx")) {
+            std.mem.writeInt(u32, buf[24..28], @bitCast(@as(f32, row.qx)), .little);
+            std.mem.writeInt(u32, buf[28..32], @bitCast(@as(f32, row.qy)), .little);
+            std.mem.writeInt(u32, buf[32..36], @bitCast(@as(f32, row.qz)), .little);
+            std.mem.writeInt(u32, buf[36..40], @bitCast(@as(f32, row.qw)), .little);
+        }
+        if (@hasField(@TypeOf(row), "p0")) {
+            std.mem.writeInt(u32, buf[40..44], @bitCast(@as(f32, row.p0)), .little);
+            std.mem.writeInt(u32, buf[44..48], @bitCast(@as(f32, row.p1)), .little);
+            std.mem.writeInt(u32, buf[48..52], @bitCast(@as(f32, row.p2)), .little);
+            std.mem.writeInt(u32, buf[52..56], @bitCast(@as(f32, row.p3)), .little);
+        }
     } else {
         if (st == 24) {
             std.mem.writeInt(u32, buf[12..16], @bitCast(@as(f32, row.r)), .little);
@@ -382,6 +397,32 @@ pub fn rowFullAt(slot: u32, idx: u32) RowFull {
         }
     }
     return rf;
+}
+
+/// One row's full 64 B view (row64 only; null for the legacy shape).
+pub fn row64At(slot: u32, idx: u32) ?Row64 {
+    if (mode != .row64 or slot >= n_slots or idx >= counts[slot]) return null;
+    const off = bases[slot] + idx * 64;
+    const tok_kind_flags = rdU32(off + 20);
+    return .{
+        .cx = rdF32(off),
+        .cy = rdF32(off + 4),
+        .cz = rdF32(off + 8),
+        .r = rdF32(off + 12),
+        .rgba = rdU32(off + 16),
+        .token = @truncate(tok_kind_flags),
+        .kind = @truncate(tok_kind_flags >> 16),
+        .flags = @truncate(tok_kind_flags >> 24),
+        .qx = rdF32(off + 24),
+        .qy = rdF32(off + 28),
+        .qz = rdF32(off + 32),
+        .qw = rdF32(off + 36),
+        .p0 = rdF32(off + 40),
+        .p1 = rdF32(off + 44),
+        .p2 = rdF32(off + 48),
+        .p3 = rdF32(off + 52),
+        ._reserved = .{ 0, 0, 0, 0, 0, 0, 0, 0 },
+    };
 }
 
 /// The row's kind byte (row64 only; the legacy shape reports the slot kind).

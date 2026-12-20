@@ -541,9 +541,10 @@ impl<'a> W<'a> {
                 }
             }
             FStmtKind::DrawQ { args, .. } => {
+                let fixed_n = if args.len() == 10 { 6 } else { 4 };
                 for (i, e) in args.iter_mut().enumerate() {
                     let x = self.expr(e.clone());
-                    let x = if i <= 3 {
+                    let x = if i < fixed_n {
                         let pos = if i <= 2 {
                             FExpr { span: sp, kind: FExprKind::Call { name: "sector_f32".into(), args: vec![x] } }
                         } else {

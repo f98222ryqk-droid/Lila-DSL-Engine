@@ -1314,6 +1314,12 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.w(&format!("call void @lila_drawq(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", a, p[5], p[4], p[3], p[2], p[1], p[0]));
             next
         }
+        // Slice 3b: oriented box
+        OP_DRAWQ_OBOX => {
+            let p = e.popn(10); // rgba, rz, ry, rx, hz, hy, hx, z, y, x
+            e.w(&format!("call void @lila_drawq_obox(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", a, p[9], p[8], p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+            next
+        }
 
         // ---- 3D projection (proj3 PUSHES the scale — ABI v2 fix) ----
         OP_PROJ3 => {
@@ -2660,6 +2666,7 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare void @lila_draw_num(i32, i32, i32, i32)",
     "declare void @lila_draw_numz(i32, i32, i32, i32, i32)",
     "declare void @lila_drawq(i32, i32, i32, i32, i32, i32, i32)",
+    "declare void @lila_drawq_obox(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)",
     "",
     "declare i32 @lila_proj3(i32, i32, i32)",
     "declare i32 @lila_proj_x()",

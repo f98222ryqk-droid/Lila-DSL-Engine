@@ -1,0 +1,12 @@
+// tests/oriented_box/obox_scale.lila — Slice 3b gate fixture: axis-aligned box with half extents 2,1,0.5.
+game { title: "OBOX-SCALE"  width: 96  height: 64  wrap: false }
+render #scene {
+  prim box boxes (16);
+  max_prims: 32;
+  tile: 32;
+}
+fn init() { cam3(48.0, 32.0, -6.0, 0, 0); }
+fn update() { }
+fn draw() {
+  drawq(#boxes, box, 48.0, 32.0, 4.0, 2.0, 1.0, 0.5, ang(0), ang(0), ang(0), 0xFFCC66FF);
+}

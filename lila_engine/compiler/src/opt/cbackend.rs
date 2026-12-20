@@ -610,6 +610,7 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
         OP_DRAW_NUM | OP_DRAW_NUMZ => (4, 0),
         // v78 STAGED-B: drawq pops six (x, y, z, r, tok, rgba), pushes none
         OP_DRAWQ => (6, 0),
+        OP_DRAWQ_OBOX => (10, 0),
         // A2 collision world opcodes (stack arity pinned)
         OP_PHYS_RESET => (0, 0),
         OP_PHYS_ADD_BOX => (8, 0),
@@ -1859,6 +1860,8 @@ fn lower_op(op: u16, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         // archetype slot; the leaf owns the /256 fixed->f32 law and the
         // u16 token clamp).
         OP_DRAWQ => Some("{ uint32_t rgba=(uint32_t)st->stack[--st->sp]; int32_t tok=st->stack[--st->sp], r=st->stack[--st->sp], z=st->stack[--st->sp], y=st->stack[--st->sp], x=st->stack[--st->sp]; lila_drawq(a, x, y, z, r, tok, (int32_t)rgba); }"),
+        // Slice 3b: oriented box (x,y,z,hx,hy,hz fixed + rx,ry,rz ang + rgba)
+        OP_DRAWQ_OBOX => Some("{ uint32_t rgba=(uint32_t)st->stack[--st->sp]; int32_t rz=st->stack[--st->sp], ry=st->stack[--st->sp], rx=st->stack[--st->sp], hz=st->stack[--st->sp], hy=st->stack[--st->sp], hx=st->stack[--st->sp], z=st->stack[--st->sp], y=st->stack[--st->sp], x=st->stack[--st->sp]; lila_drawq_obox(a, x, y, z, hx, hy, hz, rx, ry, rz, (int32_t)rgba); }"),
 
         // ---- A2: the 3D collision world ----
         // Stack order is source order; both AOT tiers and the interpreter
