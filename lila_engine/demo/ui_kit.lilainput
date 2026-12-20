@@ -1,0 +1,212 @@
+# Slice 2b UI kit input map. Focus navigation goes through named actions
+# only (Slice 2a); no raw key polling in game code.
+format = "lilainput"
+version = 1
+name = "ui_kit"
+
+[[action]]
+name = "ui_focus_next"
+kind = "button"
+
+[[action]]
+name = "ui_focus_prev"
+kind = "button"
+
+[[action]]
+name = "ui_focus_x"
+kind = "axis"
+deadzone = 0.5
+
+[[action]]
+name = "ui_focus_y"
+kind = "axis"
+deadzone = 0.5
+
+[[action]]
+name = "ui_accept"
+kind = "button"
+
+[[action]]
+name = "ui_back"
+kind = "button"
+
+[[action]]
+name = "ui_type_a"
+kind = "button"
+
+[[action]]
+name = "ui_type_b"
+kind = "button"
+
+[[action]]
+name = "ui_type_c"
+kind = "button"
+
+[[action]]
+name = "ui_backspace"
+kind = "button"
+
+[[action]]
+name = "ui_delete"
+kind = "button"
+
+[[action]]
+name = "ui_shift"
+kind = "button"
+
+[[action]]
+name = "ui_tab_next"
+kind = "button"
+
+[[action]]
+name = "ui_tab_prev"
+kind = "button"
+
+[[binding]]
+action = "ui_focus_next"
+device = "keyboard"
+key = "Tab"
+
+[[binding]]
+action = "ui_focus_prev"
+device = "keyboard"
+key = "Tab"
+mod = "shift"
+
+[[binding]]
+action = "ui_focus_x"
+device = "keyboard"
+key = "ArrowLeft"
+value = -1.0
+
+[[binding]]
+action = "ui_focus_x"
+device = "keyboard"
+key = "ArrowRight"
+value = 1.0
+
+[[binding]]
+action = "ui_focus_y"
+device = "keyboard"
+key = "ArrowUp"
+value = -1.0
+
+[[binding]]
+action = "ui_focus_y"
+device = "keyboard"
+key = "ArrowDown"
+value = 1.0
+
+[[binding]]
+action = "ui_focus_x"
+device = "gamepad"
+button = "dpad_left"
+value = -1.0
+
+[[binding]]
+action = "ui_focus_x"
+device = "gamepad"
+button = "dpad_right"
+value = 1.0
+
+[[binding]]
+action = "ui_focus_y"
+device = "gamepad"
+button = "dpad_up"
+value = -1.0
+
+[[binding]]
+action = "ui_focus_y"
+device = "gamepad"
+button = "dpad_down"
+value = 1.0
+
+[[binding]]
+action = "ui_focus_x"
+device = "gamepad"
+axis = "left_x"
+
+[[binding]]
+action = "ui_focus_y"
+device = "gamepad"
+axis = "left_y"
+
+[[binding]]
+action = "ui_accept"
+device = "keyboard"
+key = "Enter"
+
+[[binding]]
+action = "ui_accept"
+device = "gamepad"
+button = "a"
+
+[[binding]]
+action = "ui_back"
+device = "keyboard"
+key = "Escape"
+
+[[binding]]
+action = "ui_back"
+device = "gamepad"
+button = "b"
+
+[[binding]]
+action = "ui_type_a"
+device = "keyboard"
+key = "KeyA"
+
+[[binding]]
+action = "ui_type_b"
+device = "keyboard"
+key = "KeyB"
+
+[[binding]]
+action = "ui_type_c"
+device = "keyboard"
+key = "KeyC"
+
+[[binding]]
+action = "ui_backspace"
+device = "keyboard"
+key = "Backspace"
+
+[[binding]]
+action = "ui_delete"
+device = "keyboard"
+key = "KeyD"
+
+[[binding]]
+action = "ui_delete"
+device = "gamepad"
+button = "x"
+
+[[binding]]
+action = "ui_shift"
+device = "keyboard"
+key = "ShiftLeft"
+
+[[binding]]
+action = "ui_shift"
+device = "keyboard"
+key = "ShiftRight"
+
+[[binding]]
+action = "ui_tab_next"
+device = "keyboard"
+key = "KeyE"
+
+[[binding]]
+action = "ui_tab_next"
+device = "gamepad"
+button = "rb"
+
+[[binding]]
+action = "ui_tab_prev"
+device = "keyboard"
+key = "KeyQ"
+
+[[binding]]
+action = "ui_tab_prev"
+device = "gamepad"
+button = "lb"

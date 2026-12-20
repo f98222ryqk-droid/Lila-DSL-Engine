@@ -20,8 +20,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const Section = enum { code, extra, stream, spatial_grid, transients, drawq, atlas, strings };
-pub const SECTION_COUNT = 8;
+pub const Section = enum { code, extra, stream, spatial_grid, transients, drawq, atlas, strings, ui };
+pub const SECTION_COUNT = 9;
 /// Hard cap per section. A section past this is a loud load-time error.
 pub const CAP_BYTES: usize = 8 * 1024 * 1024;
 pub const SLAB_BYTES: usize = 64 * 1024;
@@ -59,7 +59,7 @@ fn slabMode() bool {
 /// hosts as a pointer) and ATLAS (the shade path reads its texels through a
 /// raw pointer on every sample; a slab walk per sample is too slow).
 fn contigOnWasm(s: Section) bool {
-    return s == .stream or (slabMode() and s == .atlas);
+    return s == .stream or (slabMode() and (s == .atlas or s == .ui));
 }
 
 /// Reserve `bytes` for a section (rounded up to a slab in slab mode).

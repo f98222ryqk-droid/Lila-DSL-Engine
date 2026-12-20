@@ -1224,6 +1224,11 @@ pub var stack_overflow: u32 = 0;
 pub var area_overflow: u32 = 0;
 pub var stream_drop_total: u32 = 0; // vertices dropped: vertex budget exceeded
 pub var spawn_denied_total: u32 = 0; // spawns dropped: entity pool / cap full
+/// Slice 2b: control kind (1 scroll, 2 text, 3 rich, 4 select, 5 slider,
+/// 6 tabs) and stable control id, per (type, slot). Module state — never
+/// hashed; the live control data lives in the OutArena `.ui` section.
+pub var ui_control: [MAX_TYPES * MAX_ENT]u8 = .{0} ** (MAX_TYPES * MAX_ENT);
+pub var ui_ctl_id: [MAX_TYPES * MAX_ENT]i32 = .{0} ** (MAX_TYPES * MAX_ENT);
 /// v92 6.4: spawns whose `parent:` handle was dead at spawn time (the child
 /// was kept and made a ROOT; the host surfaces the count as a DIAG line).
 pub var dead_parent_total: u32 = 0;

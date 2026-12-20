@@ -31,6 +31,8 @@ pub const UI_LABEL_STR_TF: u16 = 0x3FE8; // Slice C1: dynamic label string id
 pub const UI_LABEL_KERN_TF: u16 = 0x3FE7; // Slice C2: kerning flag
 pub const UI_LABEL_SCALE_TF: u16 = 0x3FE6; // Slice C2: Q24.8 scale
 pub const UI_LABEL_SCREEN_TF: u16 = 0x3FE5; // Slice C2: screen-space flag
+pub const UI_CONTROL_TF: u16 = 0x3FE4; // Slice 2b: control kind (1..6)
+pub const UI_CTL_ID_TF: u16 = 0x3FE3; // Slice 2b: stable control id
 
 /// v92 6.12: same nine names as checker::stmt::anchor_index.
 fn anchor_idx(n: &str) -> Option<i32> {
@@ -668,7 +670,7 @@ impl<'a> Gen<'a> {
                     }
                 }
                 // v92 6.11 UI: pseudo cells for container/anchor directives.
-                for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("label_str", UI_LABEL_STR_TF), ("label_scale", UI_LABEL_SCALE_TF), ("label_kern", UI_LABEL_KERN_TF), ("label_screen", UI_LABEL_SCREEN_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF), ("slope", SLOPE_TF), ("slope_limit", SLOPE_LIMIT_TF), ("ray0", RAY_TFS[0]), ("ray1", RAY_TFS[1]), ("ray2", RAY_TFS[2]), ("ray3", RAY_TFS[3]), ("ray4", RAY_TFS[4]), ("area_w", AREA_W_TF), ("area_h", AREA_H_TF), ("on_enter", ON_ENTER_TF), ("on_leave", ON_LEAVE_TF), ("gravity", GRAVITY_TF)] {
+                for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("label_str", UI_LABEL_STR_TF), ("label_scale", UI_LABEL_SCALE_TF), ("label_kern", UI_LABEL_KERN_TF), ("label_screen", UI_LABEL_SCREEN_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF), ("slope", SLOPE_TF), ("slope_limit", SLOPE_LIMIT_TF), ("ray0", RAY_TFS[0]), ("ray1", RAY_TFS[1]), ("ray2", RAY_TFS[2]), ("ray3", RAY_TFS[3]), ("ray4", RAY_TFS[4]), ("area_w", AREA_W_TF), ("area_h", AREA_H_TF), ("on_enter", ON_ENTER_TF), ("on_leave", ON_LEAVE_TF), ("gravity", GRAVITY_TF), ("control", UI_CONTROL_TF), ("ctl_id", UI_CTL_ID_TF)] {
                     for (fname, e) in inits {
                         if fname == pname {
                             if pname == "on_enter" || pname == "on_leave" {
@@ -703,7 +705,7 @@ impl<'a> Gen<'a> {
                 }
                 // evaluate in source order; convert to field types
                 for (fname, e) in inits {
-                    if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "label_str" || fname == "label_scale" || fname == "label_kern" || fname == "label_screen" || fname == "solid" || fname == "move_and_slide" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" || fname == "area_w" || fname == "area_h" || fname == "on_enter" || fname == "on_leave" || fname == "gravity" { continue; }
+                    if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "label_str" || fname == "label_scale" || fname == "label_kern" || fname == "label_screen" || fname == "solid" || fname == "move_and_slide" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" || fname == "area_w" || fname == "area_h" || fname == "on_enter" || fname == "on_leave" || fname == "gravity" || fname == "control" || fname == "ctl_id" { continue; }
                     let fi = ent_info.fields.iter().position(|x| &x.name == fname)
                         .ok_or_else(|| format!("entity {} has no field {}", ent, fname))?;
                     let fvt = ent_info.fields[fi].vt;
@@ -2360,12 +2362,47 @@ impl<'a> Gen<'a> {
             "dom_input_request_animation_frame" => (63, 1),
             "dom_input_now_ms" => (64, 2),
             "dom_js" => (65, 2),
+            "dom_ui_set_text" => (66, 0),
+            "dom_ui_text_char" => (67, 0),
+            "dom_ui_text_key" => (68, 0),
+            "dom_ui_text_shift" => (69, 0),
+            "dom_ui_text_len" => (70, 1),
+            "dom_ui_text_char_at" => (71, 1),
+            "dom_ui_text_caret" => (72, 1),
+            "dom_ui_text_sel" => (73, 1),
+            "dom_ui_text_submitted" => (74, 1),
+            "dom_ui_set_rich" => (75, 0),
+            "dom_ui_set_select" => (76, 0),
+            "dom_ui_set_slider" => (77, 0),
+            "dom_ui_set_tabs" => (78, 0),
+            "dom_ui_set_scroll" => (79, 0),
+            "dom_ui_scroll_to" => (80, 0),
+            "dom_ui_scroll_by" => (81, 0),
+            "dom_ui_pointer" => (82, 0),
+            "dom_ui_wheel" => (83, 0),
+            "dom_ui_nav" => (84, 0),
+            "dom_ui_nav_stick" => (85, 0),
+            "dom_ui_accept" => (86, 0),
+            "dom_ui_tab_step" => (87, 0),
+            "dom_ui_focus_set" => (88, 0),
+            "dom_ui_draw" => (89, 0),
+            "dom_ui_focus" => (90, 1),
+            "dom_ui_rect" => (91, 2),
+            "dom_ui_scroll_of" => (92, 2),
+            "dom_ui_scroll_max" => (93, 2),
+            "dom_ui_slider_value" => (94, 2),
+            "dom_ui_select_index" => (95, 1),
+            "dom_ui_select_open" => (96, 1),
+            "dom_ui_tab_index" => (97, 1),
             other => return Err(crate::diag::internal(&format!("unknown DOM intrinsic {}", other))),
         };
         let aux = name.starts_with("dom_canvas_") || name.starts_with("dom_audio_") || name.starts_with("dom_input_");
+        let is_ui = name.starts_with("dom_ui_");
         let state_arr = if name == "dom_js" { "__dom_ro" } else if aux { "__dom_aux" } else { "__dom_state" };
-        let state_id = *self.arrs.get(&(GLOBAL_ENT, state_arr.to_string()))
-            .ok_or_else(|| crate::diag::internal(&format!("missing hidden {} array", state_arr)))?;
+        let state_id: i32 = if is_ui { 0 } else {
+            *self.arrs.get(&(GLOBAL_ENT, state_arr.to_string()))
+                .ok_or_else(|| crate::diag::internal(&format!("missing hidden {} array", state_arr)))? as i32
+        };
         let mut extra: i32 = 0;
         match name {
             "dom_shader_source" => {
@@ -2435,7 +2472,7 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-        self.instrs.push(Instr::abc(OP_DOM_OP, sel as i32, state_id as i32, extra));
+        self.instrs.push(Instr::abc(OP_DOM_OP, sel as i32, state_id, extra));
         if !want && ret_kind != 0 {
             self.instrs.push(Instr::new(OP_DROP));
         }
@@ -2489,7 +2526,7 @@ impl<'a> Gen<'a> {
                     has_parent = true;
                 }
             }
-            for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("label_str", UI_LABEL_STR_TF), ("label_scale", UI_LABEL_SCALE_TF), ("label_kern", UI_LABEL_KERN_TF), ("label_screen", UI_LABEL_SCREEN_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF), ("slope", SLOPE_TF), ("slope_limit", SLOPE_LIMIT_TF), ("ray0", RAY_TFS[0]), ("ray1", RAY_TFS[1]), ("ray2", RAY_TFS[2]), ("ray3", RAY_TFS[3]), ("ray4", RAY_TFS[4]), ("area_w", AREA_W_TF), ("area_h", AREA_H_TF), ("on_enter", ON_ENTER_TF), ("on_leave", ON_LEAVE_TF), ("gravity", GRAVITY_TF)] {
+            for (pname, ptf) in [("vbox", UI_VBOX_TF), ("hbox", UI_HBOX_TF), ("anchor", UI_ANCHOR_TF), ("margin", UI_MARGIN_TF), ("size_w", UI_W_TF), ("size_h", UI_H_TF), ("bar", UI_BAR_TF), ("label", UI_LABEL_TF), ("label_str", UI_LABEL_STR_TF), ("label_scale", UI_LABEL_SCALE_TF), ("label_kern", UI_LABEL_KERN_TF), ("label_screen", UI_LABEL_SCREEN_TF), ("solid", SOLID_TF), ("move_and_slide", SLIDE_TF), ("slope", SLOPE_TF), ("slope_limit", SLOPE_LIMIT_TF), ("ray0", RAY_TFS[0]), ("ray1", RAY_TFS[1]), ("ray2", RAY_TFS[2]), ("ray3", RAY_TFS[3]), ("ray4", RAY_TFS[4]), ("area_w", AREA_W_TF), ("area_h", AREA_H_TF), ("on_enter", ON_ENTER_TF), ("on_leave", ON_LEAVE_TF), ("gravity", GRAVITY_TF), ("control", UI_CONTROL_TF), ("ctl_id", UI_CTL_ID_TF)] {
                 for (fname, ex) in inits {
                     if fname == pname {
                         if pname == "on_enter" || pname == "on_leave" {
@@ -2523,7 +2560,7 @@ impl<'a> Gen<'a> {
                 }
             }
             for (fname, ex) in inits {
-                if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "label_str" || fname == "label_scale" || fname == "label_kern" || fname == "label_screen" || fname == "solid" || fname == "move_and_slide" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" || fname == "area_w" || fname == "area_h" || fname == "on_enter" || fname == "on_leave" || fname == "gravity" { continue; }
+                if fname == "parent" || fname == "vbox" || fname == "hbox" || fname == "anchor" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "bar" || fname == "label" || fname == "label_str" || fname == "label_scale" || fname == "label_kern" || fname == "label_screen" || fname == "solid" || fname == "move_and_slide" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" || fname == "area_w" || fname == "area_h" || fname == "on_enter" || fname == "on_leave" || fname == "gravity" || fname == "control" || fname == "ctl_id" { continue; }
                 let fi = ent_info.fields.iter().position(|x| &x.name == fname)
                     .ok_or_else(|| format!("entity {} has no field {}", ent, fname))?;
                 let fvt = ent_info.fields[fi].vt;

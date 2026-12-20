@@ -155,6 +155,30 @@ pub fn clear(id: i32) void {
     writeLen(row, 0);
 }
 
+/// Slice 2b text input: insert one ASCII byte at `pos` (clamped to the row).
+pub fn insertChar(id: i32, pos: i32, ch: u8) void {
+    const row = rowPtr(id) orelse return;
+    const n: usize = clampLen(row[0]);
+    if (n >= MAX_LEN) return;
+    var at: usize = if (pos <= 0) 0 else @min(@as(usize, @intCast(pos)), n);
+    var k: usize = n;
+    while (k > at) : (k -= 1) row[1 + k] = row[1 + k - 1];
+    row[1 + at] = ch;
+    at += 1;
+    writeLen(row, n + 1);
+}
+
+/// Slice 2b text input: delete the byte at `pos` and shift the tail left.
+pub fn deleteAt(id: i32, pos: i32) void {
+    const row = rowPtr(id) orelse return;
+    const n: usize = clampLen(row[0]);
+    if (pos < 0 or @as(usize, @intCast(pos)) >= n) return;
+    const at: usize = @intCast(pos);
+    var k: usize = at;
+    while (k + 1 < n) : (k += 1) row[1 + k] = row[1 + k + 1];
+    writeLen(row, n - 1);
+}
+
 /// Signed decimal integer at byte slot, optional zero-padded total width.
 /// width <= 0 means minimal digits. Width includes the sign: value -12 with
 /// width 4 writes "-012". If slot > current length the gap is space-filled;

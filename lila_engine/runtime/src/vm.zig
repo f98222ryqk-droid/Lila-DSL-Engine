@@ -1083,7 +1083,8 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                         continue;
                     }
                     // v92 6.11 UI directives: one cell each, no field store.
-                    if (tf >= 0x3FE5 and tf <= 0x3FFE) {
+                    // Slice 2b extends the pseudo-tf band down to 0x3FE3.
+                    if (tf >= 0x3FE3 and tf <= 0x3FFE) {
                         const slot: u32 = handle & 511;
                         const at = t * c.MAX_ENT + slot;
                         const v = st().stack[base + cells];
@@ -1100,6 +1101,8 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                         if (tf == 0x3FE7) { if (v != 0) c.ui_label_flags[at] |= 1 else c.ui_label_flags[at] &= ~@as(u8, 1); }
                         if (tf == 0x3FE6) { c.ui_label_scale[at] = v; } // Q24.8; 0 means 1.0
                         if (tf == 0x3FE5) { if (v != 0) c.ui_label_flags[at] |= 2 else c.ui_label_flags[at] &= ~@as(u8, 2); }
+                        if (tf == 0x3FE4) { c.ui_control[at] = @intCast(@as(u32, @bitCast(v)) & 0xFF); }
+                        if (tf == 0x3FE3) { c.ui_ctl_id[at] = v; }
                         if (tf == 0x3FF6) { c.ui_solid[at] = if (v != 0) 1 else 0; }
                         if (tf == 0x3FF5) { c.ui_slide[at] = if (v != 0) 1 else 0; }
                         if (tf == 0x3FF4) { c.ui_slope[at] = v; }

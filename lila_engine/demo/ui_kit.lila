@@ -1,0 +1,90 @@
+// Slice 2b demo screen: scroll container, text input, rich text label,
+// dropdown, slider, tab container, focus ring — all placed by the existing
+// vbox/anchor layout pass and drawn through the DOM bridge (dom_webgl ->
+// dom_2d) into OutArena UI state.
+//
+// Controls (ctl_id order defines the focus graph; rich text is not focusable):
+//   0 scroll   28x9   top-left vbox
+//   1 text     28x7   single-line editable buffer (runtime string 1)
+//   2 rich     28x7   <color=#RRGGBB> + <b> tags
+//   3 select   28x7   items ALPHA|BETA|GAMMA, initial BETA
+//   4 tabs     28x6   A=RED|B=GREEN|C=BLUE
+//   5 slider   20x4   anchor: center, 0..1 step 0.25
+
+game { title: "UI KIT"  width: 64  height: 48  wrap: false  capacity { entities: 32 } }
+
+input_map "ui_kit.lilainput"
+
+text {
+  #scroll_txt: "ONE|TWO|THREE|FOUR|FIVE|SIX",
+  #rich_txt: "<color=#FF8800>HI</color> <b>OK</b>",
+  #sel_items: "ALPHA|BETA|GAMMA",
+  #tab_items: "A=RED|B=GREEN|C=BLUE"
+}
+
+entity Cell { x: fixed  y: fixed  vx: fixed  vy: fixed }
+
+fn init() {
+  let col = spawn Cell { x: 2.0, y: 2.0, vbox: 2 };
+  spawn Cell { x: 0.0, y: 0.0, parent: col, size: 28, 7, control: 4, ctl_id: 0 };
+  spawn Cell { x: 0.0, y: 0.0, parent: col, size: 28, 9, control: 1, ctl_id: 1 };
+  spawn Cell { x: 0.0, y: 0.0, parent: col, size: 28, 7, control: 2, ctl_id: 2 };
+  spawn Cell { x: 0.0, y: 0.0, parent: col, size: 28, 7, control: 3, ctl_id: 3 };
+  spawn Cell { x: 0.0, y: 0.0, parent: col, size: 28, 6, control: 6, ctl_id: 4 };
+  spawn Cell { x: 0.0, y: 0.0, anchor: center, size: 20, 4, control: 5, ctl_id: 5 };
+
+  str_clear(0);
+  str_set(0, #scroll_txt);
+  str_clear(1);
+  str_clear(2);
+  str_set(2, #rich_txt);
+  str_clear(3);
+  str_set(3, #sel_items);
+  str_clear(4);
+  str_set(4, #tab_items);
+
+  call dom_ui_set_select(0, 3, 1);
+  call dom_ui_set_scroll(1, 48.0, 1);
+  call dom_ui_set_text(2, 1, 0);
+  call dom_ui_set_rich(3, 2);
+  call dom_ui_set_tabs(4, 4, 0);
+  call dom_ui_set_slider(5, 0.25, 0.25);
+}
+
+fn update() {
+  if (action_just_pressed(#ui_focus_prev)) {
+    call dom_ui_nav(1);
+  } else if (action_just_pressed(#ui_focus_next)) {
+    call dom_ui_nav(0);
+  }
+  let fid = dom_ui_focus();
+  if (action_just_pressed(#ui_focus_x)) {
+    if (fid == 2) {
+      if (action_value(#ui_focus_x) > 0.0) { call dom_ui_text_key(2, 4); } else { call dom_ui_text_key(2, 3); }
+    } else {
+      if (action_value(#ui_focus_x) > 0.0) { call dom_ui_nav(3); } else { call dom_ui_nav(2); }
+    }
+  }
+  if (action_just_pressed(#ui_focus_y)) {
+    if (fid == 2) {
+      if (action_value(#ui_focus_y) > 0.0) { call dom_ui_text_key(2, 6); } else { call dom_ui_text_key(2, 5); }
+    } else {
+      if (action_value(#ui_focus_y) > 0.0) { call dom_ui_nav(5); } else { call dom_ui_nav(4); }
+    }
+  }
+  if (fid == 2) {
+    call dom_ui_text_shift(2, action_pressed(#ui_shift) ? 1 : 0);
+    if (action_just_pressed(#ui_type_a)) { call dom_ui_text_char(2, 65); }
+    if (action_just_pressed(#ui_type_b)) { call dom_ui_text_char(2, 66); }
+    if (action_just_pressed(#ui_type_c)) { call dom_ui_text_char(2, 67); }
+    if (action_just_pressed(#ui_backspace)) { call dom_ui_text_key(2, 1); }
+    if (action_just_pressed(#ui_delete)) { call dom_ui_text_key(2, 2); }
+  }
+  if (action_just_pressed(#ui_accept)) { call dom_ui_accept(); }
+  if (action_just_pressed(#ui_tab_next)) { call dom_ui_tab_step(4, 1); }
+  if (action_just_pressed(#ui_tab_prev)) { call dom_ui_tab_step(4, -1); }
+}
+
+fn draw() {
+  call dom_ui_draw();
+}

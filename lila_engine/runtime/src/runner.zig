@@ -538,6 +538,8 @@ pub fn main(init: std.process.Init) !void {
     // drawLabelGlyphs on a static vs a dynamic label entity.
     var corrupt_str_len = false;
     var corrupt_str_int = false;
+    // Slice 2b UI controls gate tooth: bypass the scroll clamp on purpose.
+    var corrupt_ui_clamp = false;
     var hud_pin = false;
     var hud_bench = false;
     // Slice C2 text gate knobs: teeth + per-variant draw bench.
@@ -985,6 +987,8 @@ pub fn main(init: std.process.Init) !void {
             corrupt_scene_tile = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-str-len")) {
             corrupt_str_len = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-ui-clamp")) {
+            corrupt_ui_clamp = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-str-int")) {
             corrupt_str_int = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-hud-glyph")) {
@@ -1225,6 +1229,9 @@ pub fn main(init: std.process.Init) !void {
     // (engine.init resets the world but keeps the capacity and corruption
     // switches; the reset clears the per-run landed flags).
     const strings = @import("strings.zig");
+    const ui_controls = @import("ui_controls.zig");
+    ui_controls.sabotage_clamp = corrupt_ui_clamp;
+    ui_controls.sabotage_clamp_landed = false;
     strings.corrupt_len = corrupt_str_len;
     strings.corrupt_int = corrupt_str_int;
     audio.corrupt_gain = corrupt_audio_gain;
@@ -2411,6 +2418,11 @@ pub fn main(init: std.process.Init) !void {
                 const db = domFramePpm(arena, dsid) catch return error.OutOfMemory;
                 const dp = std.fmt.allocPrint(arena, "{s}/dom_f{d:0>4}.ppm", .{ pdd, frame }) catch return error.OutOfMemory;
                 dir.writeFile(io, .{ .sub_path = dp, .data = db }) catch {};
+            } else if (@import("ui_controls.zig").active()) {
+                dir.createDirPath(io, pdd) catch {};
+                const db = @import("ui_controls.zig").framePpm(arena) catch return error.OutOfMemory;
+                const dp = std.fmt.allocPrint(arena, "{s}/ui_f{d:0>4}.ppm", .{ pdd, frame }) catch return error.OutOfMemory;
+                dir.writeFile(io, .{ .sub_path = dp, .data = db }) catch {};
             }
         }
         // v94: the three pictures (frame 0, the middle, the last) through the
@@ -2826,6 +2838,7 @@ pub fn main(init: std.process.Init) !void {
         if (corrupt_scene_tile) std.debug.print("SABOTAGE corrupt-scene-tile {s}\n", .{if (tr.sabotage_scene_tile_landed) "landed" else "missed"});
     }
     if (corrupt_str_len) std.debug.print("SABOTAGE str-len {s}\n", .{if (strings.sabotage_len_landed) "landed" else "missed"});
+    if (corrupt_ui_clamp) std.debug.print("SABOTAGE ui-clamp {s}\n", .{if (@import("ui_controls.zig").sabotage_clamp_landed) "landed" else "missed"});
     if (corrupt_str_int) std.debug.print("SABOTAGE str-int {s}\n", .{if (strings.sabotage_int_landed) "landed" else "missed"});
     if (corrupt_audio_gain) std.debug.print("SABOTAGE audio-gain {s}\n", .{if (audio.sabotage_gain_landed) "landed" else "missed"});
     if (corrupt_audio_loop) std.debug.print("SABOTAGE audio-loop {s}\n", .{if (audio.sabotage_loop_landed) "landed" else "missed"});
@@ -2860,6 +2873,10 @@ pub fn main(init: std.process.Init) !void {
             @memcpy(whole[phdr.len..], src);
             try dir.writeFile(io, .{ .sub_path = pp, .data = whole });
             std.debug.print("js frame {d}x{d} -> {s} ({d}B)\n", .{ jw, jh, pp, whole.len });
+        } else if (@import("ui_controls.zig").active()) {
+            const whole = @import("ui_controls.zig").framePpm(arena) catch |e| return e;
+            try dir.writeFile(io, .{ .sub_path = pp, .data = whole });
+            std.debug.print("presented 64x48 ui frame -> {s} ({d}B)\n", .{ pp, whole.len });
         } else if (domStateArray()) |dsid| {
             const whole = domFramePpm(arena, dsid) catch |e| return e;
             try dir.writeFile(io, .{ .sub_path = pp, .data = whole });

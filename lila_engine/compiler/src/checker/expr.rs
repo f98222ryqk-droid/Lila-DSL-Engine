@@ -91,7 +91,7 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                 format!("line {}: spawn of unknown entity '{}'", crate::diag::cur_pos(), ent)
             })?;
             for (fname, e) in inits {
-                if fname == "vbox" || fname == "hbox" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" || fname == "area_w" || fname == "area_h" || fname == "gravity" {
+                if fname == "vbox" || fname == "hbox" || fname == "margin" || fname == "size_w" || fname == "size_h" || fname == "slope" || fname == "slope_limit" || fname == "ray0" || fname == "ray1" || fname == "ray2" || fname == "ray3" || fname == "ray4" || fname == "area_w" || fname == "area_h" || fname == "gravity" || fname == "control" || fname == "ctl_id" {
                     let vt2 = expr_type(e, env, f, r)?;
                     if !matches!(vt2, VT::Int | VT::Fixed) {
                         return Err(format!("line {}: spawn {}: `{}` needs a number of pixels", crate::diag::cur_pos(), ent, fname));
@@ -468,6 +468,39 @@ fn dom_call_sig(name: &str) -> Option<(usize, &'static [usize], VT)> {
         "dom_input_request_animation_frame" => (0, &[], int),
         "dom_input_now_ms" => (0, &[], flt),
         "dom_js" => (6, &[], flt),
+        // Slice 2b UI controls (selectors 66..99, OutArena state)
+        "dom_ui_set_text" => (3, &[], void),
+        "dom_ui_text_char" => (2, &[], void),
+        "dom_ui_text_key" => (2, &[], void),
+        "dom_ui_text_shift" => (2, &[], void),
+        "dom_ui_text_len" => (1, &[], int),
+        "dom_ui_text_char_at" => (2, &[], int),
+        "dom_ui_text_caret" => (1, &[], int),
+        "dom_ui_text_sel" => (1, &[], int),
+        "dom_ui_text_submitted" => (1, &[], int),
+        "dom_ui_set_rich" => (2, &[], void),
+        "dom_ui_set_select" => (3, &[], void),
+        "dom_ui_set_slider" => (3, &[], void),
+        "dom_ui_set_tabs" => (3, &[], void),
+        "dom_ui_set_scroll" => (3, &[], void),
+        "dom_ui_scroll_to" => (2, &[], void),
+        "dom_ui_scroll_by" => (2, &[], void),
+        "dom_ui_pointer" => (3, &[], void),
+        "dom_ui_wheel" => (1, &[], void),
+        "dom_ui_nav" => (1, &[], void),
+        "dom_ui_nav_stick" => (2, &[], void),
+        "dom_ui_accept" => (0, &[], void),
+        "dom_ui_tab_step" => (2, &[], void),
+        "dom_ui_focus_set" => (1, &[], void),
+        "dom_ui_draw" => (0, &[], void),
+        "dom_ui_focus" => (0, &[], int),
+        "dom_ui_rect" => (2, &[], flt),
+        "dom_ui_scroll_of" => (1, &[], flt),
+        "dom_ui_scroll_max" => (1, &[], flt),
+        "dom_ui_slider_value" => (1, &[], flt),
+        "dom_ui_select_index" => (1, &[], int),
+        "dom_ui_select_open" => (1, &[], int),
+        "dom_ui_tab_index" => (1, &[], int),
         _ => return None,
     })
 }

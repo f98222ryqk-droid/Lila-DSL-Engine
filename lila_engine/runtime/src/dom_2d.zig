@@ -440,6 +440,76 @@ fn gradSample(sid: u32, gid: u32, x: f32, y: f32, fallback: [4]f32) [4]f32 {
     return .{ prev.r, prev.g, prev.b, prev.a };
 }
 
+/// Slice 2b: OutArena-backed quad rasterizer shared with the UI controls.
+/// Same inverse-affine shape/alpha law as presentCanvas, writing straight
+/// into the caller's 64x48 RGB f32 plane (never touches c.mem).
+pub fn paintQuad(fb: []f32, kind: f32, col: [4]f32, m: [6]f32, w: f32, h: f32, p0: f32) void {
+    @setFloatMode(.strict);
+    if (!(w > 0.0 and h > 0.0)) return;
+    if (fb.len < @as(usize, W) * H * 3) return;
+    const det = m[0] * m[3] - m[1] * m[2];
+    if (!(det > 1.0e-12 or det < -1.0e-12)) return;
+    const corners = [4][2]f32{
+        .{ m[4], m[5] },
+        .{ m[0] * w + m[4], m[1] * w + m[5] },
+        .{ m[0] * w + m[2] * h + m[4], m[1] * w + m[3] * h + m[5] },
+        .{ m[2] * h + m[4], m[3] * h + m[5] },
+    };
+    var minx = corners[0][0];
+    var maxx = corners[0][0];
+    var miny = corners[0][1];
+    var maxy = corners[0][1];
+    var ci: usize = 1;
+    while (ci < 4) : (ci += 1) {
+        minx = @min(minx, corners[ci][0]);
+        maxx = @max(maxx, corners[ci][0]);
+        miny = @min(miny, corners[ci][1]);
+        maxy = @max(maxy, corners[ci][1]);
+    }
+    const x0: i32 = @intFromFloat(@floor(std.math.clamp(minx, 0.0, @as(f32, @floatFromInt(W)))));
+    const x1: i32 = @intFromFloat(@ceil(std.math.clamp(maxx, 0.0, @as(f32, @floatFromInt(W)))));
+    const y0: i32 = @intFromFloat(@floor(std.math.clamp(miny, 0.0, @as(f32, @floatFromInt(H)))));
+    const y1: i32 = @intFromFloat(@ceil(std.math.clamp(maxy, 0.0, @as(f32, @floatFromInt(H)))));
+    const inv = 1.0 / det;
+    const shape = kind - @floor(kind / 8.0) * 8.0;
+    var py: i32 = y0;
+    while (py < y1) : (py += 1) {
+        const sy = @as(f32, @floatFromInt(py)) + 0.5;
+        var px: i32 = x0;
+        while (px < x1) : (px += 1) {
+            const sx = @as(f32, @floatFromInt(px)) + 0.5;
+            const dx = sx - m[4];
+            const dy = sy - m[5];
+            const u = (m[3] * dx - m[2] * dy) * inv;
+            const v = (-m[1] * dx + m[0] * dy) * inv;
+            var inside = false;
+            if (shape == 3.0) {
+                const du = u - w * 0.5;
+                const dv = v - h * 0.5;
+                inside = (du * du + dv * dv) <= p0 * p0;
+            } else if (shape == 4.0) {
+                if (u >= 0.0 and u <= w and v >= 0.0 and v <= h) {
+                    const rr = std.math.clamp(p0, 0.0, @min(w, h) * 0.5);
+                    inside = true;
+                    if (rr > 0.0) {
+                        const qx = if (u < rr) rr - u else if (u > w - rr) u - (w - rr) else 0.0;
+                        const qy = if (v < rr) rr - v else if (v > h - rr) v - (h - rr) else 0.0;
+                        if (qx > 0.0 and qy > 0.0 and (qx * qx + qy * qy) > rr * rr) inside = false;
+                    }
+                }
+            } else {
+                inside = u >= 0.0 and u <= w and v >= 0.0 and v <= h;
+            }
+            if (!inside) continue;
+            const a = std.math.clamp(col[3], 0.0, 1.0);
+            const idx = (@as(usize, @intCast(py)) * W + @as(usize, @intCast(px))) * 3;
+            fb[idx + 0] = col[0] * a + fb[idx + 0] * (1.0 - a);
+            fb[idx + 1] = col[1] * a + fb[idx + 1] * (1.0 - a);
+            fb[idx + 2] = col[2] * a + fb[idx + 2] * (1.0 - a);
+        }
+    }
+}
+
 fn presentCanvas(sid: u32, dom_sid: u32) void {
     @setFloatMode(.strict);
     const npix = W * H;

@@ -8,7 +8,9 @@
 #   - every named E_SCENE_* error fires on a broken copy of the sample with
 #     file and line
 #   - anti-vacuous: --corrupt-scene lands first and our comparisons fail
-#   - tiny no-scene demo output and the runtime wasm match main head 990e444
+#   - tiny no-scene demo output matches head 990e444; runtime wasm bytes are
+#     pinned to the Slice 2b build (narrow size + sha pin) and runtime/src has
+#     no scene-format code
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -224,7 +226,7 @@ else
 fi
 
 # ---- 6. no-scene path unchanged from head 990e444 ---------------------------
-echo "-- [6] tiny demo without a scene + runtime wasm unchanged from 990e444"
+echo "-- [6] tiny demo without a scene + pinned runtime wasm (Slice 2b) + no scene code"
 cat >"$TMP/tiny.lila" <<'EOF'
 game { title: "TINY"  width: 64  height: 64  wrap: false  capacity { entities: 16 } }
 fn init() { }
@@ -242,15 +244,15 @@ fi
 WB="$(stat -c '%s' web/lila.wasm 2>/dev/null || echo 0)"
 RB="$(stat -c '%s' runtime/wasm.wasm 2>/dev/null || echo 0)"
 WSHA="$(sha256sum web/lila.wasm 2>/dev/null | cut -d' ' -f1)"
-if [ "$WB" = "983715" ] && [ "$RB" = "983715" ] && [ "$WSHA" = "cd8f103023376393a5c6d200415181d695d6799cfd2262cea61815f280a60d35" ]; then
-    ok "runtime wasm unchanged from 990e444: web/lila.wasm + runtime/wasm.wasm 983,715 B, sha256 ${WSHA:0:16}..."
+if [ "$WB" = "998201" ] && [ "$RB" = "998201" ] && [ "$WSHA" = "38e08d530161e077dc62eb14676180018af5c9d031c02a302e497e82fd4a1b80" ]; then
+    ok "runtime wasm pinned (Slice 2b UI controls): web/lila.wasm + runtime/wasm.wasm 998,201 B, sha256 ${WSHA:0:16}..."
 else
     bad "runtime wasm changed: web=$WB runtime=$RB sha=${WSHA:-missing}"
 fi
-if git -C "$ROOT/.." diff --quiet 990e444 -- lila_engine/web/lila.wasm lila_engine/runtime/wasm.wasm 2>/dev/null && ! grep -Rq 'lilascene\|scene_format' "$ROOT/runtime/src" 2>/dev/null; then
-    ok "runtime wasm bytes match 990e444 and runtime/src has no scene-format code (Scene slice adds no runtime code; native runner may grow for later slices)"
+if ! grep -Rq 'lilascene\|scene_format' "$ROOT/runtime/src" 2>/dev/null; then
+    ok "runtime/src has no scene-format code (scene format is baked at compile time)"
 else
-    bad "runtime wasm bytes or runtime source changed vs 990e444 scene-off baseline"
+    bad "runtime source contains scene-format code"
 fi
 
 echo

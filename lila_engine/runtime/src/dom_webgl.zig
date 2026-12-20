@@ -21,6 +21,7 @@ const out_arena = @import("out_arena.zig");
 const epilogue = @import("display_epilogue.zig");
 const dom_2d = @import("dom_2d.zig");
 const dom_js = @import("dom_js.zig");
+const ui_controls = @import("ui_controls.zig");
 
 pub const W: u32 = 64;
 pub const H: u32 = 48;
@@ -60,6 +61,7 @@ const H_PROG_ARR = 20;
 
 pub fn argCount(sel: u8) usize {
     if (sel == 65) return 6;
+    if (sel >= 66) return ui_controls.argCount(sel);
     if (sel >= 26) return dom_2d.argCount(sel);
     return switch (sel) {
         0, 2, 5, 6, 9, 17 => 1,
@@ -75,6 +77,7 @@ pub fn argCount(sel: u8) usize {
 
 pub fn returnsInt(sel: u8) bool {
     if (sel == 65) return false;
+    if (sel >= 66) return ui_controls.returnsInt(sel);
     if (sel >= 26) return dom_2d.returnsInt(sel);
     return switch (sel) {
         0, 3, 7, 8, 22 => true,
@@ -84,6 +87,7 @@ pub fn returnsInt(sel: u8) bool {
 
 pub fn returnsFloat(sel: u8) bool {
     if (sel == 65) return true;
+    if (sel >= 66) return ui_controls.returnsFloat(sel);
     if (sel >= 26) return dom_2d.returnsFloat(sel);
     return false;
 }
@@ -846,6 +850,7 @@ fn present(sid: u32) void {
 // ---------------------------------------------------------------------------
 pub fn exec(sel: u8, sid: u32, cc: u8, args: []const i32) i32 {
     if (sel == 65) return dom_js.exec(sel, sid, cc, args);
+    if (sel >= 66) return ui_controls.exec(sel, args);
     if (sel >= 26) return dom_2d.exec(sel, sid, cc, args);
     initState(sid);
     switch (sel) {

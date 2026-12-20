@@ -127,6 +127,8 @@ pub const LayoutTable = struct {
     /// Slice C1 runtime string buffer: 64 rows x 49 B = 3,136 B outside
     /// c.mem, reserved in the OutArena on engine.init.
     strings: Region = .{ .base = 0, .len = 0 },
+    /// Slice 2b UI controls: OutArena plane for all UI presentation state.
+    ui: Region = .{ .base = 0, .len = 0 },
 
     /// The current profile's map, base-for-base. Pinned below at comptime.
     pub fn legacyDefault() LayoutTable {
@@ -161,6 +163,7 @@ pub const LayoutTable = struct {
             .drawq = .{ .base = 0, .len = 0 },
             .atlas = .{ .base = 0, .len = 0 },
             .strings = .{ .base = 0, .len = 0 },
+            .ui = .{ .base = 0, .len = 0 },
         };
     }
 
@@ -418,6 +421,7 @@ pub const OutArena = struct {
     drawq: Region,
     atlas: Region,
     strings: Region,
+    ui: Region,
 
     pub fn from(table: *const LayoutTable) OutArena {
         return .{
@@ -429,6 +433,7 @@ pub const OutArena = struct {
             .drawq = table.drawq,
             .atlas = table.atlas,
             .strings = table.strings,
+            .ui = table.ui,
         };
     }
 
@@ -442,13 +447,14 @@ pub const OutArena = struct {
             .drawq => self.drawq,
             .atlas => self.atlas,
             .strings => self.strings,
+            .ui => self.ui,
         };
     }
 
     pub fn budget(self: OutArena) u32 {
         return self.code.len +| self.extra.len +| self.stream.len +|
             self.spatial_grid.len +| self.transients.len +| self.drawq.len +|
-            self.atlas.len +| self.strings.len;
+            self.atlas.len +| self.strings.len +| self.ui.len;
     }
 };
 

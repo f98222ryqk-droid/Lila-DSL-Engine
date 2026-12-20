@@ -1,0 +1,1192 @@
+//! Slice 2b — editor UI controls on the existing layout pass.
+//!
+//! EVERY byte of UI state (rects, scroll offsets, text edit state, dropdown
+//! open/selection, slider value, tab page, focus graph, pointer/wheel state
+//! and the 64x48 presentation framebuffer) lives in the OutArena `.ui`
+//! section. Nothing here writes c.mem, so UI interaction cannot move the
+//! sim state hash and the existing game hash goldens stay untouched.
+//!
+//! Controls are placed by the existing vbox/hbox/anchor layout pass:
+//! `engine.uiLayoutPass` calls `setLayout()` for every entity that carries
+//! the `control:` / `ctl_id:` pseudo fields. Drawing goes through the DOM
+//! bridge: `dom_webgl.exec` routes selectors 66..99 here and `dom_2d.paintQuad`
+//! rasterizes the widgets into the OutArena framebuffer.
+
+const std = @import("std");
+const c = @import("core.zig");
+const out_arena = @import("out_arena.zig");
+const strings = @import("strings.zig");
+const dom_2d = @import("dom_2d.zig");
+const hal = @import("lila_hal.zig");
+
+pub const UI_BYTES: usize = 64 * 1024;
+pub const W: u32 = 64;
+pub const H: u32 = 48;
+pub const MAX_CTRL: usize = 16;
+
+pub const K_NONE: u8 = 0;
+pub const K_SCROLL: u8 = 1;
+pub const K_TEXT: u8 = 2;
+pub const K_RICH: u8 = 3;
+pub const K_SELECT: u8 = 4;
+pub const K_SLIDER: u8 = 5;
+pub const K_TABS: u8 = 6;
+
+const MAGIC: u32 = 0x55494354; // "UICT"
+
+// Gate tooth: --corrupt-ui-clamp bypasses the scroll clamp on purpose.
+pub var sabotage_clamp: bool = false;
+pub var sabotage_clamp_landed: bool = false;
+
+const Ctrl = extern struct {
+    kind: u8,
+    multiline: u8,
+    submitted: u8,
+    selecting: u8,
+    open: u8,
+    dragging: u8,
+    scrollbar: u8,
+    pad0: u8,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    str_id: i32,
+    caret: i32,
+    anchor: i32,
+    scroll: f32,
+    content_h: f32,
+    selected: i32,
+    item_count: i32,
+    value: f32,
+    step: f32,
+    tab: i32,
+    tab_count: i32,
+    drag_start_y: f32,
+    drag_start_scroll: f32,
+};
+
+const State = extern struct {
+    magic: u32,
+    frame: u32,
+    focus: i32,
+    hover: i32,
+    press_id: i32,
+    pointer_down: u8,
+    pointer_prev: u8,
+    stick_active: u8,
+    pad0: u8,
+    pointer_x: f32,
+    pointer_y: f32,
+    stick_x: f32,
+    stick_y: f32,
+    ctrls: [MAX_CTRL]Ctrl,
+    fb: [W * H * 3]f32,
+};
+
+fn statePtr() ?*State {
+    if (out_arena.reservedBytes(.ui) < UI_BYTES) {
+        out_arena.reserve(.ui, UI_BYTES) catch return null;
+    }
+    const p = out_arena.ptr(.ui, 0) catch return null;
+    return @ptrCast(@alignCast(p));
+}
+
+fn st() ?*State {
+    const p = statePtr() orelse return null;
+    if (p.magic != MAGIC) {
+        const bytes: [*]u8 = @ptrCast(p);
+        @memset(bytes[0..@sizeOf(State)], 0);
+        p.magic = MAGIC;
+        p.focus = -1;
+        p.hover = -1;
+        p.press_id = -1;
+    }
+    return p;
+}
+
+pub fn reset() void {
+    sabotage_clamp_landed = false;
+    if (statePtr()) |p| {
+        const bytes: [*]u8 = @ptrCast(p);
+        @memset(bytes[0..@sizeOf(State)], 0);
+        p.magic = MAGIC;
+        p.focus = -1;
+        p.hover = -1;
+        p.press_id = -1;
+    }
+}
+
+pub fn active() bool {
+    const p = statePtr() orelse return false;
+    return p.magic == MAGIC and p.frame > 0;
+}
+
+fn ctrlAt(p: *State, id: i32) ?*Ctrl {
+    if (id < 0 or id >= @as(i32, @intCast(MAX_CTRL))) return null;
+    return &p.ctrls[@intCast(id)];
+}
+
+fn isFocusable(kind: u8) bool {
+    return kind == K_SCROLL or kind == K_TEXT or kind == K_SELECT or kind == K_SLIDER or kind == K_TABS;
+}
+
+fn firstFocusable(p: *State) i32 {
+    var i: usize = 0;
+    while (i < MAX_CTRL) : (i += 1) {
+        if (isFocusable(p.ctrls[i].kind)) return @intCast(i);
+    }
+    return -1;
+}
+
+fn ensureFocus(p: *State) i32 {
+    if (p.focus >= 0 and p.focus < @as(i32, @intCast(MAX_CTRL))) {
+        const c0 = &p.ctrls[@intCast(p.focus)];
+        if (isFocusable(c0.kind)) return p.focus;
+    }
+    p.focus = firstFocusable(p);
+    return p.focus;
+}
+
+fn strLen(id: i32) usize {
+    return strings.visibleLen(@intCast(id));
+}
+
+fn strByte(id: i32, idx: usize) u8 {
+    return strings.byteAt(@intCast(id), idx);
+}
+
+fn copyStr(id: i32, dst: []u8) usize {
+    const n = @min(strLen(id), dst.len);
+    var i: usize = 0;
+    while (i < n) : (i += 1) dst[i] = strByte(id, i);
+    return n;
+}
+
+fn clampi(v: i32, lo: i32, hi: i32) i32 {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+fn clampf(v: f32, lo: f32, hi: f32) f32 {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+fn scrollMax(q: *const Ctrl) f32 {
+    const m = q.content_h - q.h;
+    return if (m > 0.0) m else 0.0;
+}
+
+fn setScrollRaw(q: *Ctrl, v: f32, use_clamp: bool) void {
+    if (use_clamp and !sabotage_clamp) {
+        q.scroll = clampf(v, 0.0, scrollMax(q));
+    } else {
+        // sabotage tooth (--corrupt-ui-clamp) bypasses the clamp; the gate
+        // asserts the landed notice before expecting its checks to fail.
+        q.scroll = v;
+        if (sabotage_clamp and (v < 0.0 or v > scrollMax(q))) sabotage_clamp_landed = true;
+    }
+}
+
+fn snapValue(v: f32, step: f32) f32 {
+    const s = if (step > 0.0) step else 0.25;
+    const q = @round(clampf(v, 0.0, 1.0) / s);
+    return clampf(q * s, 0.0, 1.0);
+}
+
+fn countItems(id: i32) i32 {
+    const n = strLen(id);
+    if (n == 0) return 0;
+    var cnt: i32 = 1;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        if (strByte(id, i) == '|') cnt += 1;
+    }
+    return cnt;
+}
+
+const Span = struct { start: usize, end: usize };
+
+fn itemSpan(id: i32, idx: i32) Span {
+    const n = strLen(id);
+    var cur: i32 = 0;
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= n) : (i += 1) {
+        const at_end = i == n;
+        if (at_end or strByte(id, i) == '|') {
+            if (cur == idx) return .{ .start = start, .end = i };
+            cur += 1;
+            start = i + 1;
+        }
+    }
+    return .{ .start = n, .end = n };
+}
+
+fn itemCopy(id: i32, idx: i32, dst: []u8) usize {
+    const sp = itemSpan(id, idx);
+    var out: usize = 0;
+    var k = sp.start;
+    while (k < sp.end and out < dst.len) : (k += 1) {
+        const b = strByte(id, k);
+        if (b == '=') break;
+        dst[out] = b;
+        out += 1;
+    }
+    return out;
+}
+
+fn pageCopy(id: i32, idx: i32, dst: []u8) usize {
+    const sp = itemSpan(id, idx);
+    var k = sp.start;
+    var out: usize = 0;
+    while (k < sp.end) : (k += 1) {
+        if (strByte(id, k) == '=') {
+            k += 1;
+            while (k < sp.end and out < dst.len) : (k += 1) {
+                dst[out] = strByte(id, k);
+                out += 1;
+            }
+            return out;
+        }
+    }
+    return itemCopy(id, idx, dst);
+}
+
+fn layoutRect(id: i32) ?Ctrl {
+    const p = st() orelse return null;
+    const q = ctrlAt(p, id) orelse return null;
+    return q.*;
+}
+
+// ---------------------------------------------------------------------------
+// Layout hook (engine.uiLayoutPass)
+// ---------------------------------------------------------------------------
+pub fn setLayout(id: i32, kind: u8, x: f32, y: f32, w: f32, h: f32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    q.kind = kind;
+    q.x = x;
+    q.y = y;
+    q.w = w;
+    q.h = h;
+    if (kind == K_SCROLL) setScrollRaw(q, q.scroll, true);
+}
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+fn setText(id: i32, sid: i32, multiline: i32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    q.kind = K_TEXT;
+    q.str_id = clampi(sid, 0, 63);
+    q.multiline = if (multiline != 0) 1 else 0;
+    q.caret = @intCast(strLen(q.str_id));
+    q.anchor = q.caret;
+    q.submitted = 0;
+    q.selecting = 0;
+    if (p.focus < 0) p.focus = firstFocusable(p);
+}
+
+fn setRich(id: i32, sid: i32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    q.kind = K_RICH;
+    q.str_id = clampi(sid, 0, 63);
+}
+
+fn setSelect(id: i32, sid: i32, selected: i32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    q.kind = K_SELECT;
+    q.str_id = clampi(sid, 0, 63);
+    q.item_count = countItems(q.str_id);
+    q.selected = if (q.item_count > 0) clampi(selected, 0, q.item_count - 1) else 0;
+    q.open = 0;
+}
+
+fn setSlider(id: i32, value: f32, step: f32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    q.kind = K_SLIDER;
+    q.step = if (step > 0.0) step else 0.25;
+    q.value = snapValue(value, q.step);
+    q.dragging = 0;
+}
+
+fn setTabs(id: i32, sid: i32, act: i32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    q.kind = K_TABS;
+    q.str_id = clampi(sid, 0, 63);
+    q.tab_count = countItems(q.str_id);
+    q.tab = if (q.tab_count > 0) clampi(act, 0, q.tab_count - 1) else 0;
+}
+
+fn setScroll(id: i32, content_h: f32, scrollbar: i32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    q.kind = K_SCROLL;
+    q.content_h = if (content_h > 0.0) content_h else 0.0;
+    q.scrollbar = if (scrollbar != 0) 1 else 0;
+    q.scroll = 0.0;
+    setScrollRaw(q, q.scroll, true);
+}
+
+// ---------------------------------------------------------------------------
+// Text editing
+// ---------------------------------------------------------------------------
+fn selectionBounds(q: *const Ctrl) struct { lo: usize, hi: usize, ok: bool } {
+    const len: i32 = @intCast(strLen(q.str_id));
+    const a = clampi(q.anchor, 0, len);
+    const b = clampi(q.caret, 0, len);
+    if (a == b) return .{ .lo = 0, .hi = 0, .ok = false };
+    return .{ .lo = @intCast(@min(a, b)), .hi = @intCast(@max(a, b)), .ok = true };
+}
+
+fn deleteSelection(q: *Ctrl) bool {
+    const sel = selectionBounds(q);
+    if (!sel.ok) return false;
+    var n = sel.hi - sel.lo;
+    while (n > 0) : (n -= 1) strings.deleteAt(q.str_id, @intCast(sel.lo));
+    q.caret = @intCast(sel.lo);
+    q.anchor = q.caret;
+    return true;
+}
+
+fn textChar(id: i32, ch: i32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    if (q.kind != K_TEXT) return;
+    if (ch != 10 and (ch < 32 or ch > 126)) return;
+    if (ch == 10 and q.multiline == 0) return;
+    _ = deleteSelection(q);
+    const len: i32 = @intCast(strLen(q.str_id));
+    if (len >= @as(i32, @intCast(strings.MAX_LEN))) return;
+    const at = clampi(q.caret, 0, len);
+    strings.insertChar(q.str_id, @intCast(at), @intCast(ch));
+    q.caret = at + 1;
+    q.anchor = q.caret;
+    q.submitted = 0;
+}
+
+fn textKey(id: i32, code: i32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    if (q.kind != K_TEXT) return;
+    const len: i32 = @intCast(strLen(q.str_id));
+    switch (code) {
+        1 => { // backspace
+            if (!deleteSelection(q)) {
+                if (q.caret > 0 and q.caret <= len) {
+                    strings.deleteAt(q.str_id, @intCast(q.caret - 1));
+                    q.caret -= 1;
+                }
+            }
+            q.anchor = q.caret;
+            q.submitted = 0;
+        },
+        2 => { // delete
+            if (!deleteSelection(q)) {
+                if (q.caret >= 0 and q.caret < len) strings.deleteAt(q.str_id, @intCast(q.caret));
+            }
+            q.anchor = q.caret;
+            q.submitted = 0;
+        },
+        3 => { // left
+            if (q.selecting != 0) {
+                if (q.caret > 0) q.caret -= 1;
+            } else {
+                if (q.caret > 0) q.caret -= 1;
+                q.anchor = q.caret;
+            }
+        },
+        4 => { // right
+            if (q.selecting != 0) {
+                if (q.caret < len) q.caret += 1;
+            } else {
+                if (q.caret < len) q.caret += 1;
+                q.anchor = q.caret;
+            }
+        },
+        5 => { // home
+            q.caret = 0;
+            if (q.selecting == 0) q.anchor = q.caret;
+        },
+        6 => { // end
+            q.caret = len;
+            if (q.selecting == 0) q.anchor = q.caret;
+        },
+        7 => { // enter -> submit
+            q.submitted = 1;
+        },
+        else => {},
+    }
+}
+
+fn textShift(id: i32, down: i32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    if (q.kind != K_TEXT) return;
+    if (down != 0) {
+        if (q.selecting == 0) q.anchor = q.caret;
+        q.selecting = 1;
+    } else {
+        q.selecting = 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Focus + pointer
+// ---------------------------------------------------------------------------
+fn nav(dir: i32) void {
+    const p = st() orelse return;
+    const had = p.focus >= 0 and p.focus < @as(i32, @intCast(MAX_CTRL)) and isFocusable(p.ctrls[@intCast(p.focus)].kind);
+    if (!had) {
+        _ = ensureFocus(p);
+        return;
+    }
+    const fwd = dir == 0 or dir == 3 or dir == 5;
+    var step: i32 = 1;
+    var id = p.focus;
+    var guard: i32 = 0;
+    while (guard < @as(i32, @intCast(MAX_CTRL * 2))) : (guard += 1) {
+        id += if (fwd) step else -step;
+        if (id >= @as(i32, @intCast(MAX_CTRL))) id = 0;
+        if (id < 0) id = @as(i32, @intCast(MAX_CTRL - 1));
+        if (isFocusable(p.ctrls[@intCast(id)].kind)) {
+            p.focus = id;
+            return;
+        }
+        step = 1;
+    }
+}
+
+fn navStick(x: f32, y: f32) void {
+    const p = st() orelse return;
+    const ax = if (x > 0.5) x else if (x < -0.5) -x else 0.0;
+    const ay = if (y > 0.5) y else if (y < -0.5) -y else 0.0;
+    const active_now = ax > 0.0 or ay > 0.0;
+    if (active_now and p.stick_active == 0) {
+        if (ax >= ay) {
+            nav(if (x > 0.0) 3 else 2);
+        } else {
+            nav(if (y > 0.0) 5 else 4);
+        }
+    }
+    p.stick_active = if (active_now) 1 else 0;
+    p.stick_x = x;
+    p.stick_y = y;
+}
+
+fn focusSet(id: i32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    if (isFocusable(q.kind)) p.focus = id;
+}
+
+fn accept() void {
+    const p = st() orelse return;
+    const fid = ensureFocus(p);
+    if (fid < 0) return;
+    const q = &p.ctrls[@intCast(fid)];
+    switch (q.kind) {
+        K_TEXT => textKey(fid, 7),
+        K_SELECT => {
+            if (q.open != 0) {
+                q.open = 0;
+            } else {
+                q.open = 1;
+            }
+        },
+        K_TABS => {
+            if (q.tab_count > 0) q.tab = @mod(q.tab + 1, q.tab_count);
+        },
+        K_SLIDER => {
+            const nv = q.value + q.step;
+            q.value = if (nv > 1.0 + 0.0001) 0.0 else snapValue(nv, q.step);
+        },
+        else => {},
+    }
+}
+
+fn tabStep(id: i32, delta: i32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    if (q.kind != K_TABS or q.tab_count <= 0) return;
+    q.tab = @mod(q.tab + delta, q.tab_count);
+}
+
+fn pointIn(q: *const Ctrl, x: f32, y: f32) bool {
+    return x >= q.x and x < q.x + q.w and y >= q.y and y < q.y + q.h;
+}
+
+fn hitTest(p: *State, x: f32, y: f32) i32 {
+    // open dropdown list gets first claim (drawn on top)
+    var i: usize = 0;
+    while (i < MAX_CTRL) : (i += 1) {
+        const q = &p.ctrls[i];
+        if (q.kind == K_SELECT and q.open != 0) {
+            if (x >= q.x and x < q.x + q.w and y >= q.y and y < q.y + q.h * @as(f32, @floatFromInt(q.item_count + 1))) {
+                return @intCast(i);
+            }
+        }
+    }
+    while (i > 0) {
+        i -= 1;
+        if (pointIn(&p.ctrls[i], x, y)) return @intCast(i);
+    }
+    return -1;
+}
+
+fn sliderFromPointer(q: *Ctrl, x: f32) void {
+    if (q.w <= 0.0) return;
+    const frac = clampf((x - q.x) / q.w, 0.0, 1.0);
+    q.value = snapValue(frac, q.step);
+}
+
+fn closeOpenSelects(p: *State, except_id: i32) void {
+    var i: usize = 0;
+    while (i < MAX_CTRL) : (i += 1) {
+        if (@as(i32, @intCast(i)) != except_id and p.ctrls[i].kind == K_SELECT) p.ctrls[i].open = 0;
+    }
+}
+
+fn pointer(x: f32, y: f32, down: i32) void {
+    const p = st() orelse return;
+    p.pointer_x = x;
+    p.pointer_y = y;
+    const d: u8 = if (down != 0) 1 else 0;
+    const hit = hitTest(p, x, y);
+    p.hover = hit;
+    const rising = d != 0 and p.pointer_prev == 0;
+    const falling = d == 0 and p.pointer_prev != 0;
+
+    if (rising) {
+        p.press_id = hit;
+        if (hit < 0 or p.ctrls[@intCast(hit)].kind != K_SELECT) closeOpenSelects(p, -1);
+        if (hit >= 0) {
+            const q = &p.ctrls[@intCast(hit)];
+            if (isFocusable(q.kind)) p.focus = hit;
+            switch (q.kind) {
+                K_SCROLL => {
+                    q.dragging = 1;
+                    q.drag_start_y = y;
+                    q.drag_start_scroll = q.scroll;
+                },
+                K_SLIDER => {
+                    q.dragging = 1;
+                    sliderFromPointer(q, x);
+                },
+                K_SELECT => {
+                    // an open dropdown: list row click selects, same-rect click closes
+                    if (q.open != 0) {
+                        if (y >= q.y + q.h and y < q.y + q.h * @as(f32, @floatFromInt(q.item_count + 1))) {
+                            const rowf = (y - (q.y + q.h)) / q.h;
+                            q.selected = clampi(@intFromFloat(rowf), 0, if (q.item_count > 0) q.item_count - 1 else 0);
+                            q.open = 0;
+                        } else {
+                            q.open = 0;
+                        }
+                    } else {
+                        closeOpenSelects(p, hit);
+                        q.open = 1;
+                    }
+                },
+                K_TABS => {
+                    if (q.tab_count > 0 and q.w > 0.0) {
+                        const seg = q.w / @as(f32, @floatFromInt(q.tab_count));
+                        var idx: i32 = @intFromFloat(@floor((x - q.x) / seg));
+                        idx = clampi(idx, 0, q.tab_count - 1);
+                        q.tab = idx;
+                    }
+                },
+                K_TEXT => {
+                    // caret by rough 6px advance inside the box
+                    const off = clampf(x - (q.x + 1.0), 0.0, q.w);
+                    const ci: i32 = @intFromFloat(off / 6.0);
+                    const len: i32 = @intCast(strLen(q.str_id));
+                    q.caret = clampi(ci, 0, len);
+                    q.anchor = q.caret;
+                },
+                else => {},
+            }
+        } else {
+            closeOpenSelects(p, -1);
+        }
+    }
+
+    if (d != 0 and p.pointer_prev != 0 and p.press_id >= 0) {
+        const q = &p.ctrls[@intCast(p.press_id)];
+        if (q.kind == K_SCROLL and q.dragging != 0) {
+            const target = q.drag_start_scroll - (y - q.drag_start_y);
+            setScrollRaw(q, target, true);
+        } else if (q.kind == K_SLIDER and q.dragging != 0) {
+            sliderFromPointer(q, x);
+        }
+    }
+    if (falling) {
+        if (p.press_id >= 0) {
+            const q = &p.ctrls[@intCast(p.press_id)];
+            q.dragging = 0;
+        }
+        p.press_id = -1;
+    }
+    p.pointer_prev = d;
+}
+
+fn wheel(delta: f32) void {
+    const p = st() orelse return;
+    var id = p.hover;
+    if (id < 0 or p.ctrls[@intCast(id)].kind != K_SCROLL) {
+        if (p.focus >= 0 and p.ctrls[@intCast(p.focus)].kind == K_SCROLL) {
+            id = p.focus;
+        } else {
+            id = -1;
+            var i: usize = 0;
+            while (i < MAX_CTRL) : (i += 1) {
+                if (p.ctrls[i].kind == K_SCROLL) {
+                    id = @intCast(i);
+                    break;
+                }
+            }
+        }
+    }
+    if (id < 0) return;
+    const q = &p.ctrls[@intCast(id)];
+    setScrollRaw(q, q.scroll + delta, true);
+}
+
+// ---------------------------------------------------------------------------
+// Drawing through dom_2d.paintQuad into the OutArena framebuffer
+// ---------------------------------------------------------------------------
+fn fillRect(fb: []f32, x: f32, y: f32, w: f32, h: f32, col: [4]f32) void {
+    if (w <= 0.0 or h <= 0.0) return;
+    dom_2d.paintQuad(fb, 0.0, col, .{ 1, 0, 0, 1, x, y }, w, h, 0.0);
+}
+
+fn fillRectClip(fb: []f32, x: f32, y: f32, w: f32, h: f32, col: [4]f32, cx: f32, cy: f32, cw: f32, ch: f32) void {
+    const x0 = @max(x, cx);
+    const y0 = @max(y, cy);
+    const x1 = @min(x + w, cx + cw);
+    const y1 = @min(y + h, cy + ch);
+    if (x1 > x0 and y1 > y0) fillRect(fb, x0, y0, x1 - x0, y1 - y0, col);
+}
+
+fn drawGlyphPixel(fb: []f32, x: f32, y: f32, col: [4]f32, bold: bool) void {
+    fillRect(fb, x, y, 1.0, 1.0, col);
+    if (bold) fillRect(fb, x + 1.0, y, 1.0, 1.0, col);
+}
+
+fn drawGlyph(fb: []f32, cp: u32, x: f32, y: f32, col: [4]f32, bold: bool, clip: ?[4]f32) void {
+    const rows = hal.glyphRows(cp) orelse return;
+    var row: u32 = 0;
+    while (row < 7) : (row += 1) {
+        var colm: u32 = 0;
+        while (colm < 5) : (colm += 1) {
+            if (((rows[row] >> @intCast(4 - colm)) & 1) == 0) continue;
+            const px = x + @as(f32, @floatFromInt(colm));
+            const py = y + @as(f32, @floatFromInt(row));
+            if (clip) |cl| {
+                if (px < cl[0] or px >= cl[0] + cl[2] or py < cl[1] or py >= cl[1] + cl[3]) continue;
+            }
+            drawGlyphPixel(fb, px, py, col, bold);
+        }
+    }
+}
+
+fn drawText(fb: []f32, bytes: []const u8, x0: f32, y0: f32, col: [4]f32, bold: bool, clip: ?[4]f32, max_chars: usize) void {
+    var k: usize = 0;
+    var x = x0;
+    while (k < bytes.len and k < max_chars) : (k += 1) {
+        const b = bytes[k];
+        if (b == 10) continue;
+        if (b < 32 or b > 126) continue;
+        drawGlyph(fb, b, x, y0, col, bold, clip);
+        x += 6.0;
+    }
+}
+
+fn drawRich(fb: []f32, q: *const Ctrl, rx: f32, ry: f32, rw: f32, rh: f32) void {
+    var buf: [64]u8 = undefined;
+    const n = copyStr(q.str_id, &buf);
+    const clip = [4]f32{ rx, ry, rw, rh };
+    const default_col = [4]f32{ 0.92, 0.92, 0.96, 1.0 };
+    var col = default_col;
+    var bold = false;
+    var x = rx;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        if (buf[i] == '<') {
+            if (i + 15 <= n and std.mem.eql(u8, buf[i .. i + 8], "<color=#") and buf[i + 14] == '>') {
+                const r = hexVal(buf[i + 8]) * 16 + hexVal(buf[i + 9]);
+                const g = hexVal(buf[i + 10]) * 16 + hexVal(buf[i + 11]);
+                const bl = hexVal(buf[i + 12]) * 16 + hexVal(buf[i + 13]);
+                col = .{ @as(f32, @floatFromInt(r)) / 255.0, @as(f32, @floatFromInt(g)) / 255.0, @as(f32, @floatFromInt(bl)) / 255.0, 1.0 };
+                i += 14;
+                continue;
+            }
+            if (i + 8 <= n and std.mem.eql(u8, buf[i .. i + 8], "</color>")) {
+                col = default_col;
+                i += 7;
+                continue;
+            }
+            if (i + 3 <= n and std.mem.eql(u8, buf[i .. i + 3], "<b>")) {
+                bold = true;
+                i += 2;
+                continue;
+            }
+            if (i + 4 <= n and std.mem.eql(u8, buf[i .. i + 4], "</b>")) {
+                bold = false;
+                i += 3;
+                continue;
+            }
+        }
+        const ch = buf[i];
+        if (ch >= 32 and ch <= 126) {
+            drawGlyph(fb, ch, x, ry, col, bold, clip);
+            x += 6.0;
+            if (x >= rx + rw) break;
+        }
+    }
+}
+
+fn hexVal(ch: u8) u32 {
+    if (ch >= '0' and ch <= '9') return ch - '0';
+    if (ch >= 'a' and ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' and ch <= 'F') return ch - 'A' + 10;
+    return 0;
+}
+
+fn drawSelectPopup(fb: []f32, q: *const Ctrl, rx: f32, ry: f32, rw: f32, rh: f32) void {
+    if (q.open == 0 or q.item_count <= 0) return;
+    var buf: [32]u8 = undefined;
+    var i: i32 = 0;
+    while (i < q.item_count) : (i += 1) {
+        const cell_y = ry + rh * @as(f32, @floatFromInt(i + 1));
+        const bg = if (i == q.selected) [4]f32{ 0.30, 0.36, 0.55, 1.0 } else [4]f32{ 0.16, 0.18, 0.28, 1.0 };
+        fillRect(fb, rx, cell_y, rw, rh, bg);
+        const tn = itemCopy(q.str_id, i, &buf);
+        drawText(fb, buf[0..tn], rx + 1.0, cell_y, .{ 0.95, 0.95, 0.95, 1.0 }, false, [4]f32{ rx, cell_y, rw, rh }, 5);
+    }
+}
+
+fn drawAll(p: *State) void {
+    const fb: []f32 = p.fb[0..];
+    @memset(fb, 0.0);
+    const gw: f32 = if (c.game_w > 0) @floatFromInt(c.game_w) else @floatFromInt(W);
+    const gh: f32 = if (c.game_h > 0) @floatFromInt(c.game_h) else @floatFromInt(H);
+    const sx = @as(f32, @floatFromInt(W)) / gw;
+    const sy = @as(f32, @floatFromInt(H)) / gh;
+    // background
+    fillRect(fb, 0, 0, @floatFromInt(W), @floatFromInt(H), .{ 0.035, 0.045, 0.075, 1.0 });
+
+    var buf: [64]u8 = undefined;
+    var open_select: i32 = -1;
+    var id: usize = 0;
+    while (id < MAX_CTRL) : (id += 1) {
+        const q = &p.ctrls[id];
+        if (q.kind == K_NONE) continue;
+        const rx = q.x * sx;
+        const ry = q.y * sy;
+        const rw = q.w * sx;
+        const rh = q.h * sy;
+        switch (q.kind) {
+            K_SCROLL => {
+                fillRect(fb, rx, ry, rw, rh, .{ 0.07, 0.09, 0.14, 1.0 });
+                fillRect(fb, rx, ry, rw, 1.0, .{ 0.45, 0.55, 0.75, 1.0 });
+                const line_h: f32 = 8.0 * sy;
+                const scroll_px = q.scroll * sy;
+                var line: i32 = 0;
+                var k: usize = 0;
+                const n = strLen(q.str_id);
+                const lx = rx + 1.0;
+                var start: usize = 0;
+                while (k <= n) : (k += 1) {
+                    const at_end = k == n;
+                    const sep = at_end or strByte(q.str_id, k) == '|' or strByte(q.str_id, k) == 10;
+                    if (sep) {
+                        const ly = ry + @as(f32, @floatFromInt(line)) * line_h - scroll_px;
+                        var out: usize = 0;
+                        var j = start;
+                        while (j < k and out < buf.len) : (j += 1) {
+                            buf[out] = strByte(q.str_id, j);
+                            out += 1;
+                        }
+                        drawText(fb, buf[0..out], lx, ly, .{ 0.20, 0.90, 1.0, 1.0 }, false, [4]f32{ rx, ry, rw, rh }, 4);
+                        line += 1;
+                        start = k + 1;
+                    }
+                }
+                if (q.scrollbar != 0) {
+                    fillRect(fb, rx + rw - 1.0, ry, 1.0, rh, .{ 0.20, 0.24, 0.32, 1.0 });
+                    const maxs = scrollMax(q);
+                    const frac = if (maxs > 0.0) q.scroll / maxs else 0.0;
+                    const thumb_h = @max(2.0, rh * (rh / @max(q.content_h * sy, rh)));
+                    const thumb_y = ry + (rh - thumb_h) * frac;
+                    fillRect(fb, rx + rw - 1.0, thumb_y, 1.0, thumb_h, .{ 0.85, 0.85, 0.90, 1.0 });
+                }
+            },
+            K_TEXT => {
+                fillRect(fb, rx, ry, rw, rh, .{ 0.12, 0.14, 0.20, 1.0 });
+                fillRect(fb, rx, ry, rw, 1.0, .{ 0.50, 0.60, 0.80, 1.0 });
+                fillRect(fb, rx, ry + rh - 1.0, rw, 1.0, .{ 0.50, 0.60, 0.80, 1.0 });
+                const n = copyStr(q.str_id, &buf);
+                drawText(fb, buf[0..n], rx + 1.0, ry, .{ 0.95, 0.95, 0.95, 1.0 }, false, [4]f32{ rx, ry, rw, rh }, 4);
+                const caret_x = rx + 1.0 + @as(f32, @floatFromInt(clampi(q.caret, 0, 4))) * 6.0;
+                if (caret_x < rx + rw - 1.0) fillRect(fb, caret_x, ry + 1.0, 1.0, @max(rh - 2.0, 1.0), .{ 1.0, 1.0, 1.0, 1.0 });
+                const sel = selectionBounds(q);
+                if (sel.ok) {
+                    const a = @as(f32, @floatFromInt(clampi(@intCast(sel.lo), 0, 4)));
+                    const b = @as(f32, @floatFromInt(clampi(@intCast(sel.hi), 0, 4)));
+                    fillRect(fb, rx + 1.0 + a * 6.0, ry + rh - 2.0, @max((b - a) * 6.0, 1.0), 1.0, .{ 0.30, 0.55, 1.0, 1.0 });
+                }
+            },
+            K_RICH => {
+                fillRect(fb, rx, ry, rw, rh, .{ 0.09, 0.10, 0.14, 1.0 });
+                drawRich(fb, q, rx + 1.0, ry, rw - 2.0, rh);
+            },
+            K_SELECT => {
+                fillRect(fb, rx, ry, rw, rh, .{ 0.14, 0.16, 0.24, 1.0 });
+                fillRect(fb, rx, ry, rw, 1.0, .{ 0.60, 0.65, 0.85, 1.0 });
+                if (q.item_count > 0) {
+                    const tn = itemCopy(q.str_id, q.selected, &buf);
+                    drawText(fb, buf[0..tn], rx + 1.0, ry, .{ 0.95, 0.95, 0.95, 1.0 }, false, [4]f32{ rx, ry, rw, rh }, 4);
+                }
+                fillRect(fb, rx + rw - 5.0, ry + 2.0, 3.0, 1.0, .{ 0.80, 0.85, 0.95, 1.0 });
+                fillRect(fb, rx + rw - 4.0, ry + 3.0, 1.0, 1.0, .{ 0.80, 0.85, 0.95, 1.0 });
+                if (q.open != 0) open_select = @intCast(id);
+            },
+            K_TABS => {
+                fillRect(fb, rx, ry, rw, rh, .{ 0.10, 0.12, 0.18, 1.0 });
+                if (q.tab_count > 0) {
+                    const seg = rw / @as(f32, @floatFromInt(q.tab_count));
+                    var t: i32 = 0;
+                    while (t < q.tab_count) : (t += 1) {
+                        const on = t == q.tab;
+                        const tx = rx + seg * @as(f32, @floatFromInt(t));
+                        const col = if (on) [4]f32{ 0.95, 0.85, 0.25, 1.0 } else [4]f32{ 0.28, 0.32, 0.42, 1.0 };
+                        fillRect(fb, tx, ry, seg - 1.0, 1.0, col);
+                    }
+                    const tn = pageCopy(q.str_id, q.tab, &buf);
+                    const tcol = switch (@mod(q.tab, 3)) {
+                        0 => [4]f32{ 1.0, 0.25, 0.25, 1.0 },
+                        1 => [4]f32{ 0.25, 1.0, 0.25, 1.0 },
+                        else => [4]f32{ 0.35, 0.45, 1.0, 1.0 },
+                    };
+                    drawText(fb, buf[0..tn], rx + 1.0, ry + 1.0, tcol, false, [4]f32{ rx, ry + 1.0, rw, rh - 1.0 }, 4);
+                }
+            },
+            K_SLIDER => {
+                fillRect(fb, rx, ry, rw, rh, .{ 0.12, 0.13, 0.18, 1.0 });
+                const tw = @max(rw - 4.0, 1.0);
+                fillRect(fb, rx + 1.0, ry + @max(rh * 0.5 - 0.5, 0.0), tw, 1.0, .{ 0.35, 0.37, 0.45, 1.0 });
+                fillRect(fb, rx + 1.0, ry + @max(rh * 0.5 - 0.5, 0.0), tw * q.value, 1.0, .{ 0.85, 0.30, 0.85, 1.0 });
+                const kx = rx + 1.0 + tw * q.value;
+                fillRect(fb, kx, ry, 2.0, rh, .{ 0.95, 0.95, 1.0, 1.0 });
+            },
+            else => {},
+        }
+    }
+    if (open_select >= 0) {
+        const q = &p.ctrls[@intCast(open_select)];
+        drawSelectPopup(fb, q, q.x * sx, q.y * sy, q.w * sx, q.h * sy);
+    }
+    // focus ring: ONLY the focused control
+    const fid = ensureFocus(p);
+    if (fid >= 0) {
+        const q = &p.ctrls[@intCast(fid)];
+        const rx = q.x * sx;
+        const ry = q.y * sy;
+        const rw = q.w * sx;
+        const rh = q.h * sy;
+        const ring = [4]f32{ 1.0, 0.85, 0.0, 1.0 };
+        fillRect(fb, rx - 1.0, ry - 1.0, rw + 2.0, 1.0, ring);
+        fillRect(fb, rx - 1.0, ry + rh, rw + 2.0, 1.0, ring);
+        fillRect(fb, rx - 1.0, ry, 1.0, rh, ring);
+        fillRect(fb, rx + rw, ry, 1.0, rh, ring);
+    }
+    p.frame += 1;
+}
+
+// ---------------------------------------------------------------------------
+// Selector dispatch (DOM_OP 66..99, routed by dom_webgl.exec)
+// ---------------------------------------------------------------------------
+pub fn argCount(sel: u8) usize {
+    return switch (sel) {
+        66, 76, 77, 78, 79, 82 => 3,
+        67, 68, 69, 71, 75, 80, 81, 85, 87, 91 => 2,
+        70, 72, 73, 74, 83, 84, 88, 92, 93, 94, 95, 96, 97 => 1,
+        86, 89, 90 => 0,
+        else => 0,
+    };
+}
+
+pub fn returnsInt(sel: u8) bool {
+    return sel == 70 or sel == 71 or sel == 72 or sel == 73 or sel == 74 or sel == 90 or sel == 95 or sel == 96 or sel == 97;
+}
+
+pub fn returnsFloat(sel: u8) bool {
+    return sel == 91 or sel == 92 or sel == 93 or sel == 94;
+}
+
+fn af(raw: i32) f32 {
+    return @bitCast(raw);
+}
+fn ai(raw: i32) i32 {
+    const v = af(raw);
+    if (v != v) return 0;
+    if (v >= 2147483648.0) return std.math.maxInt(i32);
+    if (v < -2147483648.0) return std.math.minInt(i32);
+    return @intFromFloat(v);
+}
+
+pub fn exec(sel: u8, args: []const i32) i32 {
+    @setFloatMode(.strict);
+    const p = st() orelse return 0;
+    switch (sel) {
+        66 => { // set_text(id, str_id, multiline)
+            setText(ai(args[0]), ai(args[1]), ai(args[2]));
+            return 0;
+        },
+        67 => { // text_char(id, ch)
+            textChar(ai(args[0]), ai(args[1]));
+            return 0;
+        },
+        68 => { // text_key(id, code)
+            textKey(ai(args[0]), ai(args[1]));
+            return 0;
+        },
+        69 => { // text_shift(id, down)
+            textShift(ai(args[0]), ai(args[1]));
+            return 0;
+        },
+        70 => { // text_len(id)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            return @intCast(strLen(q.str_id));
+        },
+        71 => { // text_char_at(id, idx)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            const idx = ai(args[1]);
+            if (q.kind != K_TEXT or idx < 0 or idx >= @as(i32, @intCast(strLen(q.str_id)))) return 0;
+            return @intCast(strByte(q.str_id, @intCast(idx)));
+        },
+        72 => { // text_caret(id)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            return q.caret;
+        },
+        73 => { // text_sel(id)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            const sb = selectionBounds(q);
+            return if (sb.ok) @intCast(sb.hi - sb.lo) else 0;
+        },
+        74 => { // text_submitted(id)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            return if (q.submitted != 0) 1 else 0;
+        },
+        75 => { // set_rich(id, str_id)
+            setRich(ai(args[0]), ai(args[1]));
+            return 0;
+        },
+        76 => { // set_select(id, str_id, selected)
+            setSelect(ai(args[0]), ai(args[1]), ai(args[2]));
+            return 0;
+        },
+        77 => { // set_slider(id, value, step)
+            setSlider(ai(args[0]), af(args[1]), af(args[2]));
+            return 0;
+        },
+        78 => { // set_tabs(id, str_id, active)
+            setTabs(ai(args[0]), ai(args[1]), ai(args[2]));
+            return 0;
+        },
+        79 => { // set_scroll(id, content_h, scrollbar)
+            setScroll(ai(args[0]), af(args[1]), ai(args[2]));
+            return 0;
+        },
+        80 => { // scroll_to(id, y)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            if (q.kind == K_SCROLL) setScrollRaw(q, af(args[1]), true);
+            return 0;
+        },
+        81 => { // scroll_by(id, dy)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            if (q.kind == K_SCROLL) setScrollRaw(q, q.scroll + af(args[1]), true);
+            return 0;
+        },
+        82 => { // pointer(x, y, down)
+            pointer(af(args[0]), af(args[1]), ai(args[2]));
+            return 0;
+        },
+        83 => { // wheel(dy)
+            wheel(af(args[0]));
+            return 0;
+        },
+        84 => { // nav(dir)
+            nav(ai(args[0]));
+            return 0;
+        },
+        85 => { // nav_stick(x, y)
+            navStick(af(args[0]), af(args[1]));
+            return 0;
+        },
+        86 => { // accept()
+            accept();
+            return 0;
+        },
+        87 => { // tab_step(id, delta)
+            tabStep(ai(args[0]), ai(args[1]));
+            return 0;
+        },
+        88 => { // focus_set(id)
+            focusSet(ai(args[0]));
+            return 0;
+        },
+        89 => { // draw()
+            drawAll(p);
+            return 0;
+        },
+        90 => { // focus()
+            return ensureFocus(p);
+        },
+        91 => { // rect(id, comp) -> f32 bits
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            const comp = ai(args[1]);
+            const v: f32 = switch (comp) {
+                0 => q.x,
+                1 => q.y,
+                2 => q.w,
+                else => q.h,
+            };
+            return @bitCast(v);
+        },
+        92 => { // scroll_of(id) -> f32 bits
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            return @bitCast(q.scroll);
+        },
+        93 => { // scroll_max(id) -> f32 bits
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            return @bitCast(scrollMax(q));
+        },
+        94 => { // slider_value(id) -> f32 bits
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            return @bitCast(q.value);
+        },
+        95 => { // select_index(id)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            return q.selected;
+        },
+        96 => { // select_open(id)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            return if (q.open != 0) 1 else 0;
+        },
+        97 => { // tab_index(id)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            return q.tab;
+        },
+        else => return 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Read-only probe dump (runner --probe)
+// ---------------------------------------------------------------------------
+fn dumpStr(id: i32, dst: []u8) []const u8 {
+    const n = copyStr(id, dst);
+    return dst[0..n];
+}
+
+pub fn dump() void {
+    const p = statePtr() orelse return;
+    if (p.magic != MAGIC or p.frame == 0) return;
+    const fid = p.focus;
+    var ring_id: i32 = -1;
+    if (fid >= 0 and fid < @as(i32, @intCast(MAX_CTRL))) {
+        const q = &p.ctrls[@intCast(fid)];
+        if (isFocusable(q.kind)) ring_id = fid;
+    }
+    std.debug.print("ui: frame={d} focus={d} ring={d} pointer=({d:.2},{d:.2},{d}) hover={d}\n", .{
+        p.frame, p.focus, ring_id, p.pointer_x, p.pointer_y, p.pointer_down, p.hover,
+    });
+    var id: usize = 0;
+    var buf: [64]u8 = undefined;
+    while (id < MAX_CTRL) : (id += 1) {
+        const q = &p.ctrls[id];
+        if (q.kind == K_NONE) continue;
+        const name: []const u8 = switch (q.kind) {
+            K_SCROLL => "scroll",
+            K_TEXT => "text",
+            K_RICH => "rich",
+            K_SELECT => "select",
+            K_SLIDER => "slider",
+            K_TABS => "tabs",
+            else => "?",
+        };
+        switch (q.kind) {
+            K_SCROLL => std.debug.print(
+                "ui: id={d} kind={d} name={s} rect=({d:.2},{d:.2},{d:.2},{d:.2}) scroll={d:.4} max={d:.4} content={d:.2} scrollbar={d}\n",
+                .{ id, q.kind, name, q.x, q.y, q.w, q.h, q.scroll, scrollMax(q), q.content_h, q.scrollbar },
+            ),
+            K_TEXT => {
+                const s = dumpStr(q.str_id, &buf);
+                const sel = selectionBounds(q);
+                const slen: i32 = if (sel.ok) @intCast(sel.hi - sel.lo) else 0;
+                std.debug.print(
+                    "ui: id={d} kind={d} name={s} rect=({d:.2},{d:.2},{d:.2},{d:.2}) text={s} len={d} caret={d} sel={d} submitted={d} multiline={d}\n",
+                    .{ id, q.kind, name, q.x, q.y, q.w, q.h, s, strLen(q.str_id), q.caret, slen, q.submitted, q.multiline },
+                );
+            },
+            K_RICH => {
+                const s = dumpStr(q.str_id, &buf);
+                std.debug.print(
+                    "ui: id={d} kind={d} name={s} rect=({d:.2},{d:.2},{d:.2},{d:.2}) text={s}\n",
+                    .{ id, q.kind, name, q.x, q.y, q.w, q.h, s },
+                );
+            },
+            K_SELECT => {
+                const s = dumpStr(q.str_id, &buf);
+                std.debug.print(
+                    "ui: id={d} kind={d} name={s} rect=({d:.2},{d:.2},{d:.2},{d:.2}) open={d} selected={d} items={d} raw={s}\n",
+                    .{ id, q.kind, name, q.x, q.y, q.w, q.h, q.open, q.selected, q.item_count, s },
+                );
+            },
+            K_SLIDER => std.debug.print(
+                "ui: id={d} kind={d} name={s} rect=({d:.2},{d:.2},{d:.2},{d:.2}) value={d:.6} step={d:.6}\n",
+                .{ id, q.kind, name, q.x, q.y, q.w, q.h, q.value, q.step },
+            ),
+            K_TABS => {
+                const page = dumpStr(q.str_id, &buf);
+                _ = page;
+                var pb: [32]u8 = undefined;
+                const pn = pageCopy(q.str_id, q.tab, &pb);
+                std.debug.print(
+                    "ui: id={d} kind={d} name={s} rect=({d:.2},{d:.2},{d:.2},{d:.2}) tab={d} pages={d} page={s}\n",
+                    .{ id, q.kind, name, q.x, q.y, q.w, q.h, q.tab, q.tab_count, pb[0..pn] },
+                );
+            },
+            else => {},
+        }
+    }
+}
+
+/// PPM bytes for the last drawn UI frame (runner --ppm).
+pub fn framePpm(arena: std.mem.Allocator) ![]u8 {
+    const p = statePtr() orelse return error.OutOfMemory;
+    if (p.magic != MAGIC or p.frame == 0) return error.OutOfMemory;
+    const npix: usize = @as(usize, W) * H;
+    const rgb = try arena.alloc(u8, npix * 3);
+    var i: usize = 0;
+    while (i < npix) : (i += 1) {
+        var ch: usize = 0;
+        while (ch < 3) : (ch += 1) {
+            const v = clampf(p.fb[i * 3 + ch], 0.0, 1.0);
+            rgb[i * 3 + ch] = @intFromFloat(@round(v * 255.0));
+        }
+    }
+    const hdr = try std.fmt.allocPrint(arena, "P6\n{d} {d}\n255\n", .{ W, H });
+    return std.mem.concat(arena, u8, &.{ hdr, rgb });
+}

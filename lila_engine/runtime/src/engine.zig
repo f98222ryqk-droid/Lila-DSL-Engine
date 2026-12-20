@@ -22,6 +22,7 @@ const bridge = @import("lila_aot_bridge.zig");
 const texatlas = @import("texatlas.zig");
 const texraster = @import("texraster.zig");
 const strings = @import("strings.zig");
+const ui_controls = @import("ui_controls.zig");
 const softshadow = @import("softshadow.zig"); // E2: opt-in world-label casters
 
 // ---------------- optional per-system profiler ----------------
@@ -79,6 +80,7 @@ pub fn init(blob: []const u8) i32 {
     texatlas.reset();
     texraster.reset();
     strings.reset();
+    ui_controls.reset();
     // Slice 6: the browser-JS WebGL helper's module-side GPU objects (shaders,
     // programs, buffers, caps) live OUTSIDE c.mem. A fresh cartridge starts
     // with an empty GL context, exactly like a fresh page load.
@@ -1702,6 +1704,27 @@ fn uiLayoutPass() void {
             idx = ent.nextLive(t, idx + 1);
         }
     }
+    // Slice 2b: publish the laid-out control rects into the OutArena `.ui`
+    // plane after vbox/hbox/anchor have positioned the entities.
+    t = 0;
+    while (t < c.n_entities) : (t += 1) {
+        var cidx = ent.nextLive(t, 0);
+        while (cidx != 0xFFFFFFFF) {
+            const cat = t * c.MAX_ENT + cidx;
+            const ck = c.ui_control[cat];
+            if (ck != 0) {
+                const w = scene_world[cat];
+                ui_controls.setLayout(
+                    c.ui_ctl_id[cat], ck,
+                    @as(f32, @floatFromInt(w[0])) / 256.0,
+                    @as(f32, @floatFromInt(w[1])) / 256.0,
+                    @as(f32, @floatFromInt(c.ui_w[cat])),
+                    @as(f32, @floatFromInt(c.ui_h[cat])),
+                );
+            }
+            cidx = ent.nextLive(t, cidx + 1);
+        }
+    }
 }
 
 /// v92 6.19: one line per sliding entity (gate parses these, --probe only).
@@ -1727,6 +1750,7 @@ pub fn dumpSlide() void {
 
 /// Print one line per UI entity (gate parses these, --probe only).
 pub fn dumpUi() void {
+    ui_controls.dump();
     var t: u32 = 0;
     while (t < c.n_entities) : (t += 1) {
         var idx = ent.nextLive(t, 0);

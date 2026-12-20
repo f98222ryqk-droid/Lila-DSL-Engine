@@ -8749,3 +8749,31 @@ the sabotage run asserts the `CORRUPT` line landed first and then checks
 - Untested here (stated in docs): real browser keyboard/Gamepad API events,
   real mobile touch hardware, live native window/hardware input (native shim
   is scripted --keys/--device and headless).
+
+
+## Slice 2b — UI controls (2026-12-20)
+
+- Read STATE/WORKLOG/MOSAIC/ENGINE_MAP; built on Slice 2a actions and the
+  existing vbox/hbox/anchor layout pass.
+- New `runtime/src/ui_controls.zig` (selectors 66..97, `dom_ui_*`) with all
+  UI state + 64x48 f32 framebuffer in the new OutArena `.ui` section; pure
+  `dom_2d.paintQuad` rasterizer; `dom_webgl` routes selectors 66+;
+  `strings.insertChar/deleteAt`; `control:`/`ctl_id:` spawn pseudo fields
+  (0x3FE4/0x3FE3) write `core.ui_control`/`ui_ctl_id`; `engine.uiLayoutPass`
+  publishes rects; runner probe/ppm/sabotage wiring.
+- Compiler: `dom_ui_*` names in scope/checker/codegen/SSA (no hidden arrays);
+  pseudo field validation in checker expr/stmt.
+- Demo `demo/ui_kit.lila` (64x48) + `demo/ui_kit.lilainput` (14 actions, 28
+  bindings); initial layout put dropdown popup off-screen and fixed by moving
+  select first in the vbox (y2..9, popup fits to y30). Fixed nav first call
+  when focus is unset, scroll sabotage tooth not bypassing clamp, Shift+Tab
+  priority in demo, and entity `vx/vy` fields required for spawn x/y to stick.
+- Gate `scripts/test_ui_controls.sh`: PASS 55 FAIL 0 (layout at 3 sizes,
+  scroll clamp/wheel/drag + sabotage, text API + demo actions, dropdown/
+  slider/tabs, focus Tab/Shift+Tab/arrows/d-pad/stick, PPM clusters 17 >= 12,
+  ring 74 px only focused, rich bold 30 vs 17 + orange 32, UI scroll change
+  leaves sim hash equal).
+- Rebuilt Wasm 998,201 B sha256 `38e08d53...`; updated narrow Wasm pins in
+  `test_input_actions.sh`/`test_scene_format.sh` (old-commit whole-file diff
+  replaced by byte pin + source grep) and disclosed.
+- Wrote `docs/UI_CONTROLS.md`; updated STATE/CHANGELOG/ENGINE_MAP.

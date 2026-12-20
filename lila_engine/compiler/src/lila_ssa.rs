@@ -2118,6 +2118,38 @@ fn dom_sig(name: &str) -> Option<(usize, &'static [usize], u8)> {
         "dom_input_request_animation_frame" => (0, &[], 1),
         "dom_input_now_ms" => (0, &[], 2),
         "dom_js" => (6, &[], 2),
+        "dom_ui_set_text" => (3, &[], 0),
+        "dom_ui_text_char" => (2, &[], 0),
+        "dom_ui_text_key" => (2, &[], 0),
+        "dom_ui_text_shift" => (2, &[], 0),
+        "dom_ui_text_len" => (1, &[], 1),
+        "dom_ui_text_char_at" => (2, &[], 1),
+        "dom_ui_text_caret" => (1, &[], 1),
+        "dom_ui_text_sel" => (1, &[], 1),
+        "dom_ui_text_submitted" => (1, &[], 1),
+        "dom_ui_set_rich" => (2, &[], 0),
+        "dom_ui_set_select" => (3, &[], 0),
+        "dom_ui_set_slider" => (3, &[], 0),
+        "dom_ui_set_tabs" => (3, &[], 0),
+        "dom_ui_set_scroll" => (3, &[], 0),
+        "dom_ui_scroll_to" => (2, &[], 0),
+        "dom_ui_scroll_by" => (2, &[], 0),
+        "dom_ui_pointer" => (3, &[], 0),
+        "dom_ui_wheel" => (1, &[], 0),
+        "dom_ui_nav" => (1, &[], 0),
+        "dom_ui_nav_stick" => (2, &[], 0),
+        "dom_ui_accept" => (0, &[], 0),
+        "dom_ui_tab_step" => (2, &[], 0),
+        "dom_ui_focus_set" => (1, &[], 0),
+        "dom_ui_draw" => (0, &[], 0),
+        "dom_ui_focus" => (0, &[], 1),
+        "dom_ui_rect" => (2, &[], 2),
+        "dom_ui_scroll_of" => (1, &[], 2),
+        "dom_ui_scroll_max" => (1, &[], 2),
+        "dom_ui_slider_value" => (1, &[], 2),
+        "dom_ui_select_index" => (1, &[], 1),
+        "dom_ui_select_open" => (1, &[], 1),
+        "dom_ui_tab_index" => (1, &[], 1),
         _ => return None,
     })
 }
@@ -2654,10 +2686,13 @@ impl<'a> Lower<'a> {
         let (arity, arrs, rk) = dom_sig(name).ok_or_else(|| format!("LILA-SSA lower: unknown DOM op '{}'", name))?;
         if args.len() != arity { return Err(format!("LILA-SSA lower: {} takes {} args", name, arity)); }
         let aux = name.starts_with("dom_canvas_") || name.starts_with("dom_audio_") || name.starts_with("dom_input_");
+        let is_ui = name.starts_with("dom_ui_");
         let state_name = if name == "dom_js" { "__dom_ro" } else if aux { "__dom_aux" } else { "__dom_state" };
-        let state_id = *self.sym.garrs.get(state_name).map(|x| &x.0)
-            .ok_or_else(|| format!("LILA-SSA lower: hidden {} array missing", state_name))?;
-        let mut extra: u32 = if aux { 0 } else { *self.sym.garrs.get("__dom_prog").map(|x| &x.0).unwrap_or(&0) };
+        let state_id: u32 = if is_ui { 0 } else {
+            *self.sym.garrs.get(state_name).map(|x| &x.0)
+                .ok_or_else(|| format!("LILA-SSA lower: hidden {} array missing", state_name))?
+        };
+        let mut extra: u32 = if is_ui || aux { 0 } else { *self.sym.garrs.get("__dom_prog").map(|x| &x.0).unwrap_or(&0) };
         let mut regs = Vec::new();
         for (i, a) in args.iter().enumerate() {
             if arrs.contains(&i) {

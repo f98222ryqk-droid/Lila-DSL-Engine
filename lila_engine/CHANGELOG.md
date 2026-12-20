@@ -2,6 +2,36 @@
 
 All notable changes to LILA Engine are recorded here.
 
+## [Unreleased] - 2026-12-20 (Godot-parity Slice 2b: UI controls)
+
+### Added
+
+- Editor UI controls built on the existing vbox/hbox/anchor layout pass:
+  scroll container (clipped content, wheel + drag, clamped, scrollbar), text
+  input (caret, insert/backspace/delete, left/right/home/end, shift selection,
+  Enter submit, single/multi line, polled value), rich text label
+  (`<color=#RRGGBB>` + `<b>`), dropdown/select, 0..1 step slider, tab
+  container, and a focus graph with a visible ring. Demo screen
+  `demo/ui_kit.lila` + `demo/ui_kit.lilainput` (14 actions, 28 bindings);
+  every layout/animation value and the 64x48 framebuffer live in the new
+  OutArena `.ui` section, so UI state never enters hashed sim memory.
+- Runtime `runtime/src/ui_controls.zig` (selectors 66..97, `dom_ui_*`
+  builtins), pure `dom_2d.paintQuad`, `dom_webgl` selector routing,
+  `strings.insertChar/deleteAt`, spawn pseudo fields `control:`/`ctl_id:`,
+  `engine.uiLayoutPass` rect publication, runner `--probe` UI rows, `--ppm`
+  UI frame fallback and `--corrupt-ui-clamp` sabotage tooth.
+- Gate `scripts/test_ui_controls.sh` (**PASS 55 FAIL 0**) covering layout math
+  at 64x48/80x60/96x72, scroll clamp 0/mid/39 + no overshoot, text editing and
+  final strings, dropdown/slider/tab choices, action-driven focus order
+  Tab/Shift+Tab/arrows/gamepad d-pad/stick, PPM colour-cluster floor (17
+  clusters >= 12, 74 yellow ring px only on focused control), rich bold/colour
+  pixels, UI-vs-sim hash isolation, state goldens 90/90 + 9/9, render gate
+  ALL GREEN, and anti-vacuous scroll sabotage. Docs: `docs/UI_CONTROLS.md`.
+- Existing gate pins updated narrowly: `test_input_actions.sh` and
+  `test_scene_format.sh` pin the rebuilt Wasm (998,201 B, sha256
+  `38e08d53...`) and use Wasm source checks instead of an old-commit file
+  diff.
+
 ## [Unreleased] - 2026-12-20 (Godot-parity Slice 2a: named input actions)
 
 ### Added

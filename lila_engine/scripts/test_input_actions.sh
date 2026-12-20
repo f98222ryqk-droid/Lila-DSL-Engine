@@ -13,8 +13,9 @@
 #     mobile hardware is not available here and is stated in the docs)
 #   - anti-vacuous: --corrupt-input deadzone/merge lands its notice first and
 #     the gate's expected values fail under sabotage
-#   - feature-off: tiny no-input demo bytes match main head 73916d3 and the
-#     runtime Wasm bytes are unchanged
+#   - feature-off: tiny no-input demo bytes match main head 73916d3; runtime
+#     Wasm bytes are pinned to the Slice 2b build (narrow size + sha pin) and
+#     the Wasm sources still do not import the native input helper
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LILAC="${LILAC:-$ROOT/compiler/target/release/lilac}"
@@ -424,7 +425,7 @@ else
     bad "merge sabotage did not move result: clean=$CLEAN_M sabotaged=$SAB_M (expected 256/128)"
 fi
 
-echo "-- [10] feature-off: tiny no-input bytes and runtime Wasm unchanged from head 73916d3"
+echo "-- [10] feature-off: tiny no-input bytes unchanged + pinned runtime Wasm (Slice 2b)"
 cat >"$TMP/tiny.lila" <<'EOF'
 game { title: "TINY"  width: 64  height: 64  wrap: false  capacity { entities: 16 } }
 fn init() { }
@@ -443,16 +444,15 @@ WB="$(stat -c '%s' "$ROOT/web/lila.wasm" 2>/dev/null || echo 0)"
 RB="$(stat -c '%s' "$ROOT/runtime/wasm.wasm" 2>/dev/null || echo 0)"
 WSHA="$(sha256sum "$ROOT/web/lila.wasm" 2>/dev/null | cut -d' ' -f1)"
 RSHA="$(sha256sum "$ROOT/runtime/wasm.wasm" 2>/dev/null | cut -d' ' -f1)"
-if [ "$WB" = "983715" ] && [ "$RB" = "983715" ] && [ "$WSHA" = "cd8f103023376393a5c6d200415181d695d6799cfd2262cea61815f280a60d35" ] && [ "$RSHA" = "$WSHA" ]; then
-    ok "runtime Wasm feature-off unchanged: web/lila.wasm + runtime/wasm.wasm 983,715 B, sha256 ${WSHA:0:16}..."
+if [ "$WB" = "998201" ] && [ "$RB" = "998201" ] && [ "$WSHA" = "38e08d530161e077dc62eb14676180018af5c9d031c02a302e497e82fd4a1b80" ] && [ "$RSHA" = "$WSHA" ]; then
+    ok "runtime Wasm pinned (Slice 2b UI controls): web/lila.wasm + runtime/wasm.wasm 998,201 B, sha256 ${WSHA:0:16}..."
 else
     bad "runtime Wasm changed: web=$WB runtime=$RB sha=${WSHA:-missing}/${RSHA:-missing}"
 fi
-if git -C "$ROOT/.." diff --quiet 73916d3 -- lila_engine/web/lila.wasm lila_engine/runtime/wasm.wasm 2>/dev/null \
-    && ! grep -q 'input_actions' "$ROOT/runtime/src/wasm.zig" "$ROOT/runtime/src/engine.zig" "$ROOT/runtime/src/vm.zig"; then
-    ok "git diff 73916d3 -- web/lila.wasm runtime/wasm.wasm empty; Wasm sources do not import the native input helper"
+if ! grep -q 'input_actions' "$ROOT/runtime/src/wasm.zig" "$ROOT/runtime/src/engine.zig" "$ROOT/runtime/src/vm.zig"; then
+    ok "Wasm sources do not import the native input helper (input_actions)"
 else
-    bad "runtime Wasm bytes or source imports differ from feature-off baseline"
+    bad "runtime Wasm sources import the native input helper"
 fi
 
 echo

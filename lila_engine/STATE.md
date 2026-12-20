@@ -2,6 +2,58 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-20 — Godot-parity Slice 2b: UI controls
+
+- **Controls** (`runtime/src/ui_controls.zig`, selectors 66..97, names
+  `dom_ui_*`): scroll container (clipped lines, wheel + drag, clamp
+  0..max(content_h-h), scrollbar), text input (caret, insert, backspace,
+  delete, left/right/home/end, shift selection, Enter submit, single/multi
+  line, polled value + `text_submitted`), rich text label
+  (`<color=#RRGGBB>` and `<b>`), dropdown (open/close/item choice), slider
+  (0..1 exact step snap + pointer drag), tab container (pointer click,
+  keyboard/gamepad step), focus graph (ascending `ctl_id`, skips rich label).
+- **Layout**: existing vbox/hbox/anchor pass publishes rects to controls via
+  `control:`/`ctl_id:` spawn pseudo fields (VM module arrays
+  `c.ui_control`/`c.ui_ctl_id`, `engine.uiLayoutPass` second loop). Demo
+  `demo/ui_kit.lila` at 64x48 plus layout math checked at 64x48, 80x60 and
+  96x72 (vbox `(2,2)` gap 2: y 2/11/22/31/40; anchor-center slider
+  `(W/2,H/2,20,4)`).
+- **Presentation state**: ALL UI state including the 64x48 f32 framebuffer
+  lives in the new OutArena `.ui` section (64 KiB reserved on demand) and
+  runtime strings in `.strings`; no `c.mem`, no hidden `__dom_*` arrays, no
+  hash/snapshot impact. `dom_2d.paintQuad` is the pure OutArena rasterizer;
+  `dom_webgl.exec/argCount/returnsInt/returnsFloat` route selectors 66+ to
+  `ui_controls`; `strings.zig` gains `insertChar`/`deleteAt`.
+- **Navigation**: `demo/ui_kit.lilainput` (14 actions, 28 bindings) wires
+  `ui_focus_next` (Tab), `ui_focus_prev` (Tab+shift), `ui_focus_x/y` axis
+  (arrows, gamepad d-pad and left stick, deadzone 0.5), `ui_accept`,
+  `ui_type_a/b/c`, `ui_backspace`, `ui_delete`, `ui_shift`, `ui_tab_next/prev`;
+  demo never polls raw keys. Focus order
+  `select(0)->scroll(1)->text(2)->tabs(4)->slider(5)->select(0)`; only the
+  focused control draws the yellow 1 px ring.
+- **Runner**: `--probe` dumps UI control rows; `--ppm` falls back to
+  `ui_controls.framePpm` when no hidden DOM state exists; `--corrupt-ui-clamp`
+  sets `ui_controls.sabotage_clamp`, prints `SABOTAGE ui-clamp landed` and
+  bypasses scroll clamping for the anti-vacuous gate leg.
+- **Gate `scripts/test_ui_controls.sh`**: **PASS 55 FAIL 0** — files/map,
+  layout at 3 sizes, scroll clamp 0/mid/39 + wheel/drag no overshoot, sabotage
+  landed then clamp check failed (`scroll=-10`), text API + demo-action
+  checkpoints, dropdown/slider/tabs, focus Tab/Shift+Tab/arrows/d-pad/stick,
+  PPM 64x48 non-blank 1,162 non-bg pixels / **17 clusters** (floor 12), ring
+  exactly 74 yellow px on focused control only, rich `<b>` 30 vs 17 white px
+  and orange 32, UI scroll change (-10 vs 0) leaves `simroot full` hash equal
+  (`FBF46B8C83BD63B`), `test_state_gate.sh` 90/90 + 9/9, `render_gate.sh
+  --strict` ALL GREEN.
+- **Wasm**: rebuilt `web/lila.wasm` + `runtime/wasm.wasm` **998,201 B**
+  sha256 `38e08d53...`; updated existing narrow Wasm pins in
+  `test_input_actions.sh` / `test_scene_format.sh` (byte size + sha, source
+  grep instead of old-commit whole-file diff). Input replay on the new Wasm
+  still matches 12/12 (`final=0x2558C851F7B87940`). Docs:
+  `docs/UI_CONTROLS.md`.
+- **Not run / open**: real browser pointer/touch/wheel routing and Wasm UI
+  host wiring; no timing benchmark for this slice. Existing state and render
+  goldens were not re-recorded.
+
 ## Run 2026-12-20 — Godot-parity Slice 2a: named input actions (`.lainput`)
 
 - **Format**: strict TOML subset (`format = "lilainput"` optional,
