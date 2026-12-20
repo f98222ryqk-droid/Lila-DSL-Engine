@@ -257,6 +257,7 @@ int32_t lila_nav_agent_init(int32_t id, int32_t x, int32_t z);
 int32_t lila_nav_set_goal(int32_t id, int32_t x, int32_t z);
 int32_t lila_nav_path_len(int32_t id);
 int32_t lila_nav_agent_read(int32_t id, int32_t k);
+int32_t lila_nav_avoid_step(void);
 
 /* v11 ARRAYS (raw plane cells; the interpreter's mask/mod indexing lives in
  * these bridge calls — identical soft-land semantics). The 64-bit forms move

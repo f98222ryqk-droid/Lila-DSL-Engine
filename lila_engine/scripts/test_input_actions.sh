@@ -444,7 +444,7 @@ WB="$(stat -c '%s' "$ROOT/web/lila.wasm" 2>/dev/null || echo 0)"
 RB="$(stat -c '%s' "$ROOT/runtime/wasm.wasm" 2>/dev/null || echo 0)"
 WSHA="$(sha256sum "$ROOT/web/lila.wasm" 2>/dev/null | cut -d' ' -f1)"
 RSHA="$(sha256sum "$ROOT/runtime/wasm.wasm" 2>/dev/null | cut -d' ' -f1)"
-if [ "$WB" = "1041702" ] && [ "$RB" = "1041702" ] && [ "$WSHA" = "9867ed445048cfeb66c4b461070b0259d39f3c5e7cb1a7b2a06b4f7c28c2d103" ] && [ "$RSHA" = "$WSHA" ]; then
+if [ "$WB" = "1041845" ] && [ "$RB" = "1041845" ] && [ "$WSHA" = "3375d04d510d015faa1b091642f758e3df8be21681d197ad41de6c992dbd549f" ] && [ "$RSHA" = "$WSHA" ]; then
     ok "runtime Wasm pinned (Slice 3d editor gizmo/undo): web/lila.wasm + runtime/wasm.wasm 1,023,371 B, sha256 ${WSHA:0:16}..."
 else
     bad "runtime Wasm changed: web=$WB runtime=$RB sha=${WSHA:-missing}/${RSHA:-missing}"

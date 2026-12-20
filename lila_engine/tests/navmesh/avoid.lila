@@ -1,0 +1,21 @@
+nav_file "corridor.linav"
+
+fn init() {
+  let r0 = nav_agent_init(0, -9.5, 0.0);
+  let r1 = nav_agent_init(1, 9.5, 0.0);
+  save(0, r0);
+  save(1, r1);
+  let g0 = nav_set_goal(0, 9.5, 0.0);
+  let g1 = nav_set_goal(1, -9.5, 0.0);
+  save(2, g0);
+  save(3, g1);
+  let av = nav_avoid_step();
+  save(4, av);
+}
+
+fn update() {
+  save(5, nav_agent_read(0, 0));
+  save(6, nav_agent_read(0, 1));
+  save(7, nav_agent_read(1, 0));
+  save(8, nav_agent_read(1, 1));
+}

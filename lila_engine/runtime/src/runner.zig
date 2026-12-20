@@ -609,6 +609,8 @@ pub fn main(init: std.process.Init) !void {
     var corrupt_phys_suspension = false;
     var corrupt_phys_throttle = false;
     var corrupt_phys_capsule_roll = false;
+    var corrupt_nav_avoid = false;
+    var nav_probe_flag = false;
     var phys_body_cap: u32 = 0;
     var phys_body_cap_set = false;
     var row_probe_after_flag: bool = false;
@@ -670,6 +672,10 @@ pub fn main(init: std.process.Init) !void {
             corrupt_phys_restitution = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-phys-sweep")) {
             corrupt_phys_sweep = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-nav-avoid")) {
+            corrupt_nav_avoid = true;
+        } else if (std.mem.eql(u8, args[i], "--nav-probe")) {
+            nav_probe_flag = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-phys-joint-limit")) {
             corrupt_phys_joint_limit = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-phys-manifold")) {
@@ -1306,6 +1312,11 @@ pub fn main(init: std.process.Init) !void {
     phys.corrupt_suspension = corrupt_phys_suspension;
     phys.corrupt_throttle = corrupt_phys_throttle;
     phys.corrupt_capsule_roll = corrupt_phys_capsule_roll;
+    if (comptime @import("engine_config.zig").NAVMESH) {
+        const nav = @import("navmesh.zig");
+        nav.sabotage_avoid = corrupt_nav_avoid;
+        nav.sabotage_avoid_landed = false;
+    }
     if (phys_body_cap_set) {
         const got = phys.setBodyCapForRun(phys_body_cap);
         std.debug.print("DIAG: phys body capacity = {d} (--phys-body-cap)\n", .{got});
@@ -2315,6 +2326,12 @@ pub fn main(init: std.process.Init) !void {
         }
         const frame_t0: u64 = if (timings_flag) engine.nowNs() else 0;
         engine.frame();
+        if (nav_probe_flag) {
+            if (comptime @import("engine_config.zig").NAVMESH) {
+                const nav = @import("navmesh.zig");
+                std.debug.print("navprobe frame={d} a0=({d},{d}) a1=({d},{d})\n", .{ frame, nav.agentRead(0, 0), nav.agentRead(0, 1), nav.agentRead(1, 0), nav.agentRead(1, 1) });
+            }
+        }
         if (js_dump_sample_n > 0) {
             for (js_dump_sample_list[0..js_dump_sample_n]) |df| {
                 if (df == frame) {
@@ -3410,6 +3427,12 @@ pub fn main(init: std.process.Init) !void {
     }
     if (c.dead_parent_total > 0) {
         std.debug.print("DIAG: {d} spawns had a dead parent (the child was kept as a root — parent handle is not live at spawn time)\n", .{c.dead_parent_total});
+    }
+    if (corrupt_nav_avoid) {
+        if (comptime @import("engine_config.zig").NAVMESH) {
+            const nav = @import("navmesh.zig");
+            std.debug.print("SABOTAGE nav-avoid {s}\n", .{if (nav.sabotage_avoid_landed) "landed" else "missed"});
+        }
     }
     if (corrupt_phys_normal or corrupt_phys_order or corrupt_phys_restitution or corrupt_phys_sweep or corrupt_phys_manifold or corrupt_phys_warmstart or corrupt_phys_capsule_normal or corrupt_phys_capsule_order or corrupt_phys_suspension or corrupt_phys_throttle or corrupt_phys_capsule_roll or corrupt_phys_joint_limit) {
         if (corrupt_phys_normal) {

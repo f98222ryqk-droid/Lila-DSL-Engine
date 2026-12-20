@@ -9,12 +9,17 @@ const std = @import("std");
 const c = @import("core.zig");
 
 pub const MAX_CELLS: usize = 512;
-pub const MAX_AGENTS: usize = 8;
+pub const MAX_AGENTS: usize = 64;
 pub const MAX_PATH: usize = 16;
 pub const STATE_STRIDE: usize = 41;
 pub const STATE_WORDS: usize = MAX_AGENTS * STATE_STRIDE;
 pub const MAX_NODES: i32 = 256;
 pub const MAX_LOS_CELLS: usize = 512;
+pub const AVOID_ITER: usize = 4;
+pub const AVOID_RANGE: f32 = 2.0;
+pub const AVOID_RADIUS: f32 = 0.7;
+pub const AVOID_HORIZON: f32 = 1.2;
+pub const AVOID_HARD: f32 = 0.5;
 
 pub const NAV_OK: i32 = 0;
 pub const NAV_ERR_BAD: i32 = -1;
@@ -25,6 +30,8 @@ const SPEED: f32 = 4.0;
 
 var loaded: bool = false;
 var state_arr: i32 = -1;
+pub var sabotage_avoid: bool = false;
+pub var sabotage_avoid_landed: bool = false;
 var m_cols: i32 = 0;
 var m_rows: i32 = 0;
 var m_ox: f32 = 0.0;
@@ -347,42 +354,180 @@ pub fn agentRead(id: i32, k: i32) i32 {
     return f32ToFixed(ldF(stateIdx(id, @intCast(k))));
 }
 
+inline fn clampSpeed(vx: *f32, vz: *f32) void {
+    const sq = vx.* * vx.* + vz.* * vz.*;
+    const sp2 = SPEED * SPEED;
+    if (sq > sp2 and sq > 0.0) {
+        const s = SPEED / @sqrt(sq);
+        vx.* *= s;
+        vz.* *= s;
+    }
+}
+
+pub fn avoidStep() i32 {
+    step(1.0 / 60.0);
+    return NAV_OK;
+}
+
 pub fn step(dt: f32) void {
     if (!loaded) return;
+    var ids: [MAX_AGENTS]i32 = undefined;
+    var n: usize = 0;
     var id: i32 = 0;
     while (id < @as(i32, @intCast(MAX_AGENTS))) : (id += 1) {
-        if (ldF(stateIdx(id, STATE_STRIDE - 1)) < 0.5) continue;
-        const wn = ldF(stateIdx(id, 5));
-        const wpi = ldF(stateIdx(id, 4));
-        const nwp: i32 = @intFromFloat(wn);
-        const wi: i32 = @intFromFloat(wpi);
-        if (wi >= nwp or wi < 0) continue;
-        const wu: usize = @intCast(wi);
-        var x = ldF(stateIdx(id, 0));
-        var z = ldF(stateIdx(id, 1));
-        const tx = ldF(stateIdx(id, 8 + wu * 2));
-        const tz = ldF(stateIdx(id, 9 + wu * 2));
-        const dx = tx - x;
-        const dz = tz - z;
-        const dist = @sqrt(dx * dx + dz * dz);
-        const max_step = SPEED * dt;
-        if (dist <= max_step or dist <= 0.0001) {
+        if (ldF(stateIdx(id, STATE_STRIDE - 1)) >= 0.5) {
+            ids[n] = id;
+            n += 1;
+        }
+    }
+    if (n == 0) return;
+
+    var px: [MAX_AGENTS]f32 = [_]f32{0.0} ** MAX_AGENTS;
+    var pz: [MAX_AGENTS]f32 = [_]f32{0.0} ** MAX_AGENTS;
+    var pref_x: [MAX_AGENTS]f32 = [_]f32{0.0} ** MAX_AGENTS;
+    var pref_z: [MAX_AGENTS]f32 = [_]f32{0.0} ** MAX_AGENTS;
+    var vx: [MAX_AGENTS]f32 = [_]f32{0.0} ** MAX_AGENTS;
+    var vz: [MAX_AGENTS]f32 = [_]f32{0.0} ** MAX_AGENTS;
+    var wi_arr: [MAX_AGENTS]i32 = [_]i32{0} ** MAX_AGENTS;
+    var nwp_arr: [MAX_AGENTS]i32 = [_]i32{0} ** MAX_AGENTS;
+
+    var ii: usize = 0;
+    while (ii < n) : (ii += 1) {
+        const aid = ids[ii];
+        px[ii] = ldF(stateIdx(aid, 0));
+        pz[ii] = ldF(stateIdx(aid, 1));
+        const nwp: i32 = @intFromFloat(ldF(stateIdx(aid, 5)));
+        const wi: i32 = @intFromFloat(ldF(stateIdx(aid, 4)));
+        wi_arr[ii] = wi;
+        nwp_arr[ii] = nwp;
+        if (wi >= 0 and wi < nwp) {
+            const wu: usize = @intCast(wi);
+            const tx = ldF(stateIdx(aid, 8 + wu * 2));
+            const tz = ldF(stateIdx(aid, 9 + wu * 2));
+            const dx = tx - px[ii];
+            const dz = tz - pz[ii];
+            const dist = @sqrt(dx * dx + dz * dz);
+            if (dist > 0.0001) {
+                var sp = SPEED;
+                if (dist < sp * dt) sp = dist / dt;
+                pref_x[ii] = (dx / dist) * sp;
+                pref_z[ii] = (dz / dist) * sp;
+            }
+        }
+        vx[ii] = pref_x[ii];
+        vz[ii] = pref_z[ii];
+    }
+
+    if (sabotage_avoid) {
+        if (n >= 2) sabotage_avoid_landed = true;
+    } else {
+        var iter: usize = 0;
+        while (iter < AVOID_ITER) : (iter += 1) {
+            var nx: [MAX_AGENTS]f32 = vx;
+            var nz: [MAX_AGENTS]f32 = vz;
+            var a: usize = 0;
+            while (a < n) : (a += 1) {
+                var ax: f32 = 0.0;
+                var az: f32 = 0.0;
+                var b: usize = 0;
+                while (b < n) : (b += 1) {
+                    if (a == b) continue;
+                    const dx = px[b] - px[a];
+                    const dz = pz[b] - pz[a];
+                    const dsq = dx * dx + dz * dz;
+                    if (dsq > AVOID_RANGE * AVOID_RANGE or dsq < 0.000001) continue;
+                    const dist = @sqrt(dsq);
+                    const rvx = vx[a] - vx[b];
+                    const rvz = vz[a] - vz[b];
+                    const closing = dx * rvx + dz * rvz;
+                    if (closing > 0.0) {
+                        const rvsq = rvx * rvx + rvz * rvz;
+                        if (rvsq > 0.000001) {
+                            const tclose = closing / rvsq;
+                            if (tclose < AVOID_HORIZON) {
+                                const cx = dx - rvx * tclose;
+                                const cz = dz - rvz * tclose;
+                                const cd = @sqrt(cx * cx + cz * cz);
+                                if (cd < AVOID_RADIUS) {
+                                    const gap = AVOID_RADIUS - cd;
+                                    var dirx = pref_x[a];
+                                    var dirz = pref_z[a];
+                                    if (dirx * dirx + dirz * dirz < 0.000001) {
+                                        dirx = vx[a];
+                                        dirz = vz[a];
+                                    }
+                                    const dl = @sqrt(dirx * dirx + dirz * dirz);
+                                    var rx: f32 = 1.0;
+                                    var rz: f32 = 0.0;
+                                    if (dl > 0.000001) {
+                                        rx = dirz / dl;
+                                        rz = -dirx / dl;
+                                    }
+                                    const nxv = -dx / dist;
+                                    const nzv = -dz / dist;
+                                    const strength = gap / AVOID_RADIUS;
+                                    ax += (rx * 0.9 + nxv * 0.7) * strength * SPEED;
+                                    az += (rz * 0.9 + nzv * 0.7) * strength * SPEED;
+                                }
+                            }
+                        }
+                    }
+                    if (dist < AVOID_HARD) {
+                        const nxv = -dx / dist;
+                        const nzv = -dz / dist;
+                        const fac = (AVOID_HARD - dist) / AVOID_HARD;
+                        ax += nxv * SPEED * fac * 1.5;
+                        az += nzv * SPEED * fac * 1.5;
+                    }
+                }
+                nx[a] += ax * 0.25;
+                nz[a] += az * 0.25;
+                clampSpeed(&nx[a], &nz[a]);
+            }
+            vx = nx;
+            vz = nz;
+        }
+    }
+
+    ii = 0;
+    while (ii < n) : (ii += 1) {
+        const aid = ids[ii];
+        const wi = wi_arr[ii];
+        const nwp = nwp_arr[ii];
+        if (wi < 0 or wi >= nwp) {
+            stF(stateIdx(aid, 2), 0.0);
+            stF(stateIdx(aid, 3), 0.0);
+            continue;
+        }
+        var x = px[ii];
+        var z = pz[ii];
+        const tx = ldF(stateIdx(aid, 8 + @as(usize, @intCast(wi)) * 2));
+        const tz = ldF(stateIdx(aid, 9 + @as(usize, @intCast(wi)) * 2));
+        const nxv = x + vx[ii] * dt;
+        const nzv = z + vz[ii] * dt;
+        if (cellFromWorld(nxv, nzv) >= 0) {
+            x = nxv;
+            z = nzv;
+        } else if (cellFromWorld(nxv, z) >= 0) {
+            x = nxv;
+        } else if (cellFromWorld(x, nzv) >= 0) {
+            z = nzv;
+        }
+        var fvx = vx[ii];
+        var fvz = vz[ii];
+        const ddx = tx - x;
+        const ddz = tz - z;
+        const d2 = @sqrt(ddx * ddx + ddz * ddz);
+        if (d2 <= 0.03) {
             x = tx;
             z = tz;
-            stF(stateIdx(id, 0), x);
-            stF(stateIdx(id, 1), z);
-            stF(stateIdx(id, 2), 0.0);
-            stF(stateIdx(id, 3), 0.0);
-            stF(stateIdx(id, 4), @floatFromInt(wi + 1));
-        } else {
-            const vx = (dx / dist) * SPEED;
-            const vz = (dz / dist) * SPEED;
-            x += vx * dt;
-            z += vz * dt;
-            stF(stateIdx(id, 0), x);
-            stF(stateIdx(id, 1), z);
-            stF(stateIdx(id, 2), vx);
-            stF(stateIdx(id, 3), vz);
+            fvx = 0.0;
+            fvz = 0.0;
+            stF(stateIdx(aid, 4), @floatFromInt(wi + 1));
         }
+        stF(stateIdx(aid, 0), x);
+        stF(stateIdx(aid, 1), z);
+        stF(stateIdx(aid, 2), fvx);
+        stF(stateIdx(aid, 3), fvz);
     }
 }

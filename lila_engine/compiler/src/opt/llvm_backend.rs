@@ -2218,6 +2218,15 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
+        OP_PHYS_BODY if a == 20 => {
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_nav_avoid_step()", v));
+                v
+            };
+            e.push(&r);
+            next
+        }
         OP_F32_SQRT => {
             let av = e.pop();
             let r = {
@@ -2825,6 +2834,7 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_nav_set_goal(i32, i32, i32)",
     "declare i32 @lila_nav_path_len(i32)",
     "declare i32 @lila_nav_agent_read(i32, i32)",
+    "declare i32 @lila_nav_avoid_step()",
     "declare i32 @lila_fsm_next(i32, i32, i32)",
     "",
     "declare i32 @lila_ld_garr(i32, i32)",

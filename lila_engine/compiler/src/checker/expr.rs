@@ -1578,6 +1578,12 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Fixed)
         }
+        "nav_avoid_step" => {
+            if !args.is_empty() {
+                return Err(format!("line {}: nav_avoid_step() takes no args", crate::diag::cur_pos()));
+            }
+            Ok(VT::Int)
+        }
         // Slice 2: liblila_sim deterministic bridge.
         "sim_seed" => {
             if args.len() != 1 {

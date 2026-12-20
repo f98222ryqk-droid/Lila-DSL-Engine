@@ -2620,6 +2620,9 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const cols = pop();
                     push(aot_bridge.lila_nav_load(cols, rows, ox, oz, cell, radius, height, slope, n, cells, state_arr));
                 },
+                20 => {
+                    push(aot_bridge.lila_nav_avoid_step());
+                },
                 else => {},
             }
         },

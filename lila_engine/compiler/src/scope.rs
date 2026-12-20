@@ -100,7 +100,7 @@ const BUILTIN_CALLS: &[&str] = &[
     "sim_grid_circle", "sim_grid_box",
     "phys_overlap", "phys_ray", "phys_status", "phys_add_body", "phys_step",
     "phys_body_grounded",
-    "nav_load", "nav_agent_init", "nav_set_goal", "nav_path_len", "nav_agent_read",
+    "nav_load", "nav_agent_init", "nav_set_goal", "nav_path_len", "nav_agent_read", "nav_avoid_step",
     "dom_create_shader", "dom_shader_source", "dom_compile_shader", "dom_create_program",
     "dom_attach_shader", "dom_link_program", "dom_use_program", "dom_get_attrib_location",
     "dom_get_uniform_location", "dom_enable_vertex_attrib_array", "dom_vertex_attrib_pointer",

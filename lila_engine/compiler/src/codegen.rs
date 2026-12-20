@@ -3196,6 +3196,10 @@ impl<'a> Gen<'a> {
                         self.instrs.push(Instr::a(OP_PHYS_BODY, 18));
                         Ok(VT::Fixed)
                     }
+                    "nav_avoid_step" => {
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 20));
+                        Ok(VT::Int)
+                    }
                     // v93: the front's fused multiply-add — ONE opcode,
                     // same stack order (a, b, c) as the VM's contract
                     "fma" => {

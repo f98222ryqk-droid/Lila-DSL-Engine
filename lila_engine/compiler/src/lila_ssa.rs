@@ -1137,6 +1137,7 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                             "nav_path_len" => Some((0, 1)),
                             "nav_agent_read" => Some((0, 2)),
                             "nav_load" => Some((2, 9)),
+                            "nav_avoid_step" => Some((0, 0)),
                             _ => None,
                         };
                         let arity_ok = if op == "phys_add_body" {
@@ -1160,7 +1161,7 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                             "arr_load" => inst.ty.is_scalar() && inst.ty != SsaTy::Handle,
                             "sim_grid_circle" | "sim_grid_box" | "astar" | "phys_add_body"
                             | "phys_add_joint" | "phys_joint_read" | "phys_add_trigger" | "phys_trigger_read"
-                            | "nav_agent_init" | "nav_set_goal" | "nav_path_len" | "nav_load" => inst.ty == SsaTy::I32,
+                            | "nav_agent_init" | "nav_set_goal" | "nav_path_len" | "nav_load" | "nav_avoid_step" => inst.ty == SsaTy::I32,
                             "nav_agent_read" => inst.ty == SsaTy::Q32_32,
                             _ => inst.ty == SsaTy::Void,
                         };
@@ -2278,7 +2279,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "sim_seed", "sim_random", "sim_rng_u32", "sim_dt", "sim_elapsed",
     "sim_now_ms", "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
     "phys_step",
-    "nav_load", "nav_agent_init", "nav_set_goal", "nav_path_len", "nav_agent_read",
+    "nav_load", "nav_agent_init", "nav_set_goal", "nav_path_len", "nav_agent_read", "nav_avoid_step",
 ];
 
 fn array_ref(sym: &Sym, e: &Expr) -> Result<(u32, SsaTy), String> {
@@ -2417,6 +2418,10 @@ fn expr_ty(
                     let _ = expr_ty(sym, &args[0], locals)?;
                     let _ = expr_ty(sym, &args[1], locals)?;
                     return Ok(SsaTy::Q32_32);
+                }
+                "nav_avoid_step" => {
+                    if !args.is_empty() { return Err("LILA-SSA lower: nav_avoid_step takes 0 args".to_string()); }
+                    return Ok(SsaTy::I32);
                 }
                 _ => {}
             }
@@ -3097,6 +3102,11 @@ impl<'a> Lower<'a> {
                         for a in args { regs.push(self.native_arg(b, env, a)?); }
                         let dst = b.emit(SsaTy::Q32_32, InstKind::Native { op: "nav_agent_read".into(), refs: vec![], args: regs })?;
                         return Ok((dst, SsaTy::Q32_32, None));
+                    }
+                    "nav_avoid_step" => {
+                        if !args.is_empty() { return Err("LILA-SSA lower: nav_avoid_step takes 0 args".to_string()); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "nav_avoid_step".into(), refs: vec![], args: vec![] })?;
+                        return Ok((dst, SsaTy::I32, None));
                     }
                     _ => {}
                 }
