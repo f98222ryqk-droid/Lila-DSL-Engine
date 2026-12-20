@@ -4,6 +4,66 @@
 
 The morning report for the 2026-12-18 22:08 CT to 2026-12-19 overnight run, with all five commits, end-of-run gates, open items, and pending Sanad's calls, is in [docs/RUN_2026-12-19_MORNING.md](docs/RUN_2026-12-19_MORNING.md).
 
+## Run 2026-12-19 — OmniOpt v2.62 integration
+
+- **Unpacked and verified first**: extracted `omniopt-v2.62-source.zip`
+  (619,714 B, 101 files; already tracked at repo root) into the gitignored
+  `tools/omniopt-scratch/`. Read `SOURCES-MANIFEST-v2.62.md` and
+  `WORKLOG-v2.62.md` first. Scratch checks: `cargo build --release` OK
+  (34.10 s), `cargo test --release` **191 passed, 0 failed, 0 ignored**,
+  `soul selftest` **PASS**.
+- **Placed tool**: `lila_engine/tools/omniopt/` contains the `soul` crate,
+  `rust/crates/omniopt-vdp/` path dependency, all upstream manifests/WORKLOGs
+  and exact `.ll` fixtures for the LILA pair (`kernels/renderTileVecCore.ll`,
+  `kernels/shadeHit.ll`). Separate from `compiler/`, so engine totals remain
+  401 + 195. `.gitignore` ignores the tool `target/` and scratch directory.
+- **`soul gfx-synth` on our kernels** (all `--no-cache`, both targets):
+  - LILA pair `renderTileVecCore`/`shadeHit` (`.ll`) on `wgsl` and
+    `wasm-simd`: soul lifts both and runs its gate, but reports
+    `gate: no collapse candidate — the incumbent stands` and
+    `winner: none accepted`; emitted WGSL naga-valid (7 statements for
+    `renderTileVecCore`, 9 for `shadeHit`, all
+    `naga: parse+validate PASS`). No owned Tier-1 family applies yet.
+  - Mosaic corpus `meshlet` on both targets (host context
+    `runtime/src/display_epilogue.wgsl`): `stage1 PASS(128 tuples) ·
+    stage2 PASS (deferred:no-node-form) · stage3 PASS (3 frames, 0 diff
+    bytes) · stage4 PASS (86.0% cut) ⇒ ACCEPTED`, WGSL 6 statements
+    naga PASS. `raster`: same stages, 86.7% cut ACCEPTED, WGSL 12
+    statements naga PASS.
+  - Real Mosaic WGSL direct input (`runtime/src/display_epilogue.wgsl`) is
+    rejected: `.ll rejected (line 0): no define found in input`. Soul has no
+    WGSL frontend; it only accepts `.ll` or built-in ids, with WGSL usable
+    only as `--host` mining text.
+- **Wiring decision**: no kernel is in the render path. Condition (a) fails:
+  the LILA pair has no accepted rewrite, direct WGSL cannot be lifted, and
+  accepted `meshlet`/`raster` are reconstructed corpus kernels, not our
+  generated Mosaic WGSL. Shipped as analysis/tool integration only; the
+  render path has no `omniopt`/`soul` references. `docs/OMNIOPT.md` records
+  usage and blocked status.
+- **Gate `scripts/test_omniopt_gfx.sh`**: **PASS 17 FAIL 0**. Includes soul
+  build/tests/selftest, all 8 gfx-synth runs (4 LILA, 4 Mosaic), direct WGSL
+  rejection, no-wiring grep, state gate 90/90 + 9/9, render gate ALL GREEN,
+  and sabotage legs: corrupted `renderTileVecCore.ll` `add -> bogus` landed
+  sha `ed737b272fb5d439 -> 02abe74243f6da99` and soul rejected with
+  `.ll rejected (line 7): unsupported instruction`; tampered emit verdict
+  `ACCEPTED -> REJECTED` landed sha `eeacda18e4e086ad -> 651faf6ee39b8a7d`
+  and the acceptance checker rejected it.
+- **Standing gates (2026-12-19/20)**: `cargo test --release` 401 lib +
+  195 bin pass, 0 fail, 2 ignored; `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `test_lila_ssa_abi.sh` PASS 30 FAIL 0; `test_shim_sim.sh` PASS 19 FAIL 0;
+  `test_ts_completeness.sh` 76/76 + fuzz 500/500 PASS; `test_shim_webgl.sh`
+  PASS 26 FAIL 0; `test_shim_2d_audio.sh` PASS 35 FAIL 0;
+  `test_wasm_diff.sh` ALL GREEN (31 checks, 21 carts, 630 samples, movie);
+  `test_second_transpiled_game.sh` PASS 46 FAIL 0;
+  `test_omniopt_gfx.sh` PASS 17 FAIL 0; `test_ssa_ctx_opt.sh` PASS 35
+  FAIL 0 with `test_turbo_rush_full.sh` PASS 40 FAIL 0 inside (seed 7
+  `0xDB342CDA8A7A521B`, seed 8 `0xFB0F6724AA8A5746`, rollback step60
+  `0xFE2CEDB0389895A5`, step61 `0x4CCEB308ED97C6AE`, RG10 game FS 0-diff
+  over 8 samples); `test_ts_realworld.sh` PASS (realworld 60/60, fuzz
+  500/500, turbo 1/1 gate=ok hashes unchanged in 1429.8 s, sabotage 1/1,
+  named-error 2/2, timing median 661.1 ms).
+
 ## Run 2026-12-19 — Slice 5: clean liblila_hal + second transpiled game
 
 - **Part A — `liblila_hal`**: `runtime/src/lila_hal.zig` exports **15**

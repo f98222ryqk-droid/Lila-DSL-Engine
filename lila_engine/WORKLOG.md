@@ -8405,3 +8405,93 @@ toggles, and a per-frame computed-property cache (`cpropUncached` split).
   failed expectation); named-error 2/2 (`E_TS_TRY`, `E_TS_OBJECT_LITERAL`);
   timing workload=10_programs runs=5 median=684.3 ms min=657.5 ms max=805.2
   ms spread=147.7 ms (21.6%).
+
+## OmniOpt v2.62 integration (2026-12-19)
+
+### Step 1 — scratch verification
+- Read `SOURCES-MANIFEST-v2.62.md` and `WORKLOG-v2.62.md` before touching
+  code. Unpacked `omniopt-v2.62-source.zip` (619,714 B, 101 files; already
+  tracked at repo root) into `lila_engine/tools/omniopt-scratch/` and added
+  that path to `.gitignore`.
+- Scratch results: `cargo build --release` OK in 34.10 s;
+  `cargo test --release` **191 passed, 0 failed, 0 ignored** (release, 160.53 s);
+  `./target/release/soul selftest` **PASS** (2451 ms, oracle_checks=3824596).
+
+### Step 2 — placement
+- Copied `soul/` and `rust/crates/omniopt-vdp/`, manifests, WORKLOGs and
+  specs into `lila_engine/tools/omniopt/`; `target/` outputs are ignored.
+  Kept out of the engine workspace so `cargo test --release` in `compiler/`
+  remains 401 lib + 195 bin.
+- Materialized the exact LILA `.ll` pair from `soul/src/gfxkernels.rs` as
+  `tools/omniopt/kernels/renderTileVecCore.ll` and `shadeHit.ll`.
+
+### Step 3 — gfx-synth on our kernels (all `--no-cache`)
+- `renderTileVecCore` (`.ll`) / `wgsl`: lifts; `gate: no collapse candidate —
+  the incumbent stands`; `winner: none accepted`; `WGSL emitted 7 statements
+  @workgroup(8,8) · naga: parse+validate PASS`; cache key
+  `f45a2760dac8d94b`.
+- `renderTileVecCore` (`.ll`) / `wasm-simd`: same incumbent verdict; 7
+  statements naga PASS; cache key `01a6e46ab34c483f`.
+- `shadeHit` (`.ll`) / `wgsl`: lifts; incumbent stands; 9 statements naga
+  PASS; cache key `8876cd0fece73795`.
+- `shadeHit` (`.ll`) / `wasm-simd`: same; 9 statements naga PASS; cache key
+  `ba2b340ba60ce4d6`.
+- Real Mosaic WGSL direct input rejected: `gfx-synth: .ll rejected (line 0):
+  no define found in input` (soul's frontend accepts only `.ll` or built-in
+  kernel ids; `--host` is text mining only).
+- Mosaic corpus `meshlet` with `--host runtime/src/display_epilogue.wgsl`:
+  both `wgsl` and `wasm-simd` `gate: stage1 PASS(128 tuples) · stage2 PASS
+  (deferred:no-node-form) · stage3 PASS (3 frames, 0 diff bytes) · stage4
+  PASS (86.0% cut) ⇒ ACCEPTED`, `WINNER: meshlet·lastwrite (57 steps → 8
+  ops)`, 6 statements naga PASS.
+- Mosaic corpus `raster` with the same host: both targets
+  `stage1 PASS(128 tuples) · stage2 PASS · stage3 PASS (3 frames, 0 diff
+  bytes) · stage4 PASS (86.7% cut) ⇒ ACCEPTED`, `WINNER:
+  raster·lastwrite (105 steps → 14 ops)`, 12 statements naga PASS.
+
+### Step 4 — wiring decision
+- No kernel is wired into the render path. The LILA pair produces no accepted
+  rewrite (no Tier-1 family applies yet; WORKLOG-v2.62 limitation), soul
+  cannot lift direct WGSL, and accepted `meshlet`/`raster` are reconstructed
+  corpus kernels rather than our generated Mosaic WGSL. Condition (a) fails
+  for every candidate, so ship as analysis/tool integration only. No engine
+  source, spec or generated renderer changed; grep finds no
+  `omniopt`/`gfx-synth` references in `runtime/src`, `compiler/src`,
+  `spec/render_spec.toml` or `hosting/include/lila.h`.
+
+### Step 5 — gate `scripts/test_omniopt_gfx.sh`
+- **PASS 17 FAIL 0**. Runs soul build (`soul` 4,985,096 B), release tests
+  (191 passed / 0 failed / 0 ignored), selftest PASS, 8 gfx-synth runs
+  (4 LILA incumbent + naga PASS; 4 Mosaic ACCEPTED + naga PASS), direct
+  WGSL rejection, no-wiring grep, state gate 90/90 + 9/9, render gate ALL
+  GREEN (with snapshot/restore of generated fixtures).
+- Anti-vacuous: corrupted kernel `renderTileVecCore.ll` `add -> bogus`
+  landed (sha `ed737b272fb5d439 -> 02abe74243f6da99`); soul rejected rc=1
+  `.ll rejected (line 7): unsupported instruction`. Tampered emit verdict
+  `ACCEPTED -> REJECTED` landed (sha `eeacda18e4e086ad -> 651faf6ee39b8a7d`);
+  acceptance checker rejected it.
+- `docs/OMNIOPT.md` added with usage, results and not-wired status.
+
+### Standing gate sweep (2026-12-19)
+- `cargo test --release`: 401 lib + 195 bin pass, 0 fail, 2 ignored.
+- `test_state_gate.sh`: 90/90 + 9/9; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN.
+- `test_lila_ssa_abi.sh` PASS 30 FAIL 0; `test_shim_sim.sh` PASS 19 FAIL 0;
+  `test_ts_completeness.sh` 76/76 + fuzz 500/500 PASS; `test_shim_webgl.sh`
+  PASS 26 FAIL 0; `test_shim_2d_audio.sh` PASS 35 FAIL 0;
+  `test_wasm_diff.sh` ALL GREEN (31 checks, 21 carts, 630 samples, movie);
+  `test_second_transpiled_game.sh` PASS 46 FAIL 0;
+  `test_omniopt_gfx.sh` PASS 17 FAIL 0.
+- `test_turbo_rush_full.sh`: a standalone run passed sections 1–8 and was
+  cut at section 9 (timing) by a runner restart; the complete gate then ran
+  inside `test_ssa_ctx_opt.sh` with PASS 40 FAIL 0 (seed 7
+  `0xDB342CDA8A7A521B`, seed 8 `0xFB0F6724AA8A5746`, rollback step60
+  `0xFE2CEDB0389895A5`, step61 `0x4CCEB308ED97C6AE`, RG10 game FS 0-diff
+  over 8 samples, first `0xC94341DB`), and again inside
+  `test_ts_realworld.sh` (`turbo=1` PASS in 1429.8 s, gate=ok
+  hashes=unchanged).
+- `test_ssa_ctx_opt.sh`: PASS 35 FAIL 0 (internal Turbo PASS 40 FAIL 0;
+  TS completeness 76/76 + fuzz 500/500).
+- `test_ts_realworld.sh`: PASS — realworld 60/60, fuzz 500/500, turbo 1/1,
+  sabotage 1/1, named-error 2/2, timing median 661.1 ms (min 593.9,
+  max 695.9, spread 102.0 ms / 15.4%).

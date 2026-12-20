@@ -17,3 +17,8 @@ lila_engine/demo/front/*.libyte
 # local environment
 .env
 .env.*
+
+# omniopt scratch workspace
+lila_engine/tools/omniopt-scratch/
+lila_engine/tools/omniopt/soul/target/
+lila_engine/tools/omniopt/rust/crates/omniopt-vdp/target/

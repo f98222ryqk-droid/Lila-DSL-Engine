@@ -1,0 +1,29 @@
+[package]
+name = "omniopt-soul"
+version = "0.1.0"
+edition = "2021"
+description = "SOUL — Branch 11: EGGCORE-driven equality saturation for the OmniOpt OMNI cascade (the in-house specialized core + the in-house OMNIJSON plane + the flat-program oracle, v2.21)"
+
+[[bin]]
+name = "soul"
+path = "src/main.rs"
+
+# v2.20 — ZERO DEPENDENCIES. serde/serde_json (and their proc-macro tree:
+# syn, quote, proc-macro2, unicode-ident) are replaced by the in-house
+# OMNIJSON plane (src/json.rs + the hand-written codecs in src/job.rs) —
+# the same JSON contract, byte-compatible emission, and the specialized
+# behaviors the generic stack could not give (key-path errors, duplicate-
+# key and unknown-field refusal, the i64 number plane, the depth cap).
+
+# v2.27 — the zero-SMT proof plane (Step 3 of the universal gate): the
+# clean-slate candidates are lowered into the Rust Hash-Consed DAG +
+# Aegraph and proven by the tiered engine (egraph-chain / affine-ring /
+# anf-equal / cdcl-unsat). PATH dependency — same repo, still ZERO
+# crates.io dependencies; the OMNIJSON boundary is untouched.
+[dependencies]
+naga = { version = "31.0.1", features = ["wgsl-in"] }
+omniopt-vdp = { path = "../rust/crates/omniopt-vdp" }
+
+[profile.release]
+opt-level = 2
+debug = false

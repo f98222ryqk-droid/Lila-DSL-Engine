@@ -1,0 +1,72 @@
+{
+ "version": 1,
+ "name": "pack_rgb_to_16bit",
+ "desc": "pack 8-bit RGB values into a 16-bit color format",
+ "inputs": [
+  {
+   "name": "r",
+   "width": 8
+  },
+  {
+   "name": "g",
+   "width": 8
+  },
+  {
+   "name": "b",
+   "width": 8
+  }
+ ],
+ "width": 16,
+ "constraints": [],
+ "budgetMs": 400,
+ "examples": [
+  {
+   "inputs": {
+    "r": 255,
+    "g": 0,
+    "b": 0
+   },
+   "output": 31
+  },
+  {
+   "inputs": {
+    "r": 0,
+    "g": 255,
+    "b": 0
+   },
+   "output": 2016
+  },
+  {
+   "inputs": {
+    "r": 0,
+    "g": 0,
+    "b": 255
+   },
+   "output": 31744
+  },
+  {
+   "inputs": {
+    "r": 255,
+    "g": 255,
+    "b": 255
+   },
+   "output": 32767
+  },
+  {
+   "inputs": {
+    "r": 0,
+    "g": 0,
+    "b": 0
+   },
+   "output": 0
+  },
+  {
+   "inputs": {
+    "r": 128,
+    "g": 128,
+    "b": 128
+   },
+   "output": 16832
+  }
+ ]
+}

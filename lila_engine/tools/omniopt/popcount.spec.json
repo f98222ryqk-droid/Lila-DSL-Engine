@@ -1,0 +1,64 @@
+{
+ "version": 1,
+ "name": "popcount32",
+ "desc": "count set bits in a u32",
+ "inputs": [
+  {
+   "name": "x",
+   "width": 32
+  }
+ ],
+ "width": 32,
+ "constraints": [],
+ "examples": [
+  {
+   "inputs": {
+    "x": 1636471393
+   },
+   "output": 12
+  },
+  {
+   "inputs": {
+    "x": 1426894585
+   },
+   "output": 17
+  },
+  {
+   "inputs": {
+    "x": 990931328
+   },
+   "output": 11
+  },
+  {
+   "inputs": {
+    "x": 4263187508
+   },
+   "output": 16
+  },
+  {
+   "inputs": {
+    "x": 713122277
+   },
+   "output": 13
+  },
+  {
+   "inputs": {
+    "x": 3874084513
+   },
+   "output": 18
+  },
+  {
+   "inputs": {
+    "x": 3924884728
+   },
+   "output": 20
+  },
+  {
+   "inputs": {
+    "x": 1656267096
+   },
+   "output": 13
+  }
+ ],
+ "budgetMs": 400
+}

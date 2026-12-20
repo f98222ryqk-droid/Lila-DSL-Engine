@@ -2,6 +2,37 @@
 
 All notable changes to LILA Engine are recorded here.
 
+## [Unreleased] - 2026-12-19 (OmniOpt v2.62 integration)
+
+### Added
+
+- `tools/omniopt/` holds Sanad's OmniOpt/SOUL v2.62 source as a separate
+  crate/tool: `soul/` (binary `soul`), its `rust/crates/omniopt-vdp/` path
+  dependency, upstream manifests/WORKLOGs and the exact LILA `.ll` pair
+  fixtures (`kernels/renderTileVecCore.ll`, `kernels/shadeHit.ll`). It stays
+  outside the engine cargo workspace, so `compiler` totals stay 401 + 195.
+- `scripts/test_omniopt_gfx.sh`: runs soul's 191-test release suite and
+  selftest, `gfx-synth` on the LILA pair and Mosaic corpus kernels (`meshlet`,
+  `raster`) for `wgsl` and `wasm-simd`, checks the real Mosaic WGSL rejection
+  by the `.ll`-only frontend, asserts unchanged-pipeline invariants (no path
+  references, state 90/90 + 9/9, render gate ALL GREEN), and has two
+  anti-vacuous sabotage legs (corrupted kernel input, tampered emit verdict).
+  Result: **PASS 17 FAIL 0**.
+- `docs/OMNIOPT.md` documents what the tool is, how to run it, where it
+  lives, the per-kernel results and what is not wired.
+
+### Changed
+
+- `.gitignore` ignores the `lila_engine/tools/omniopt-scratch/` build scratch
+  and the tool's `target/` outputs.
+- No engine render-path code, spec or generated renderer changed. No kernel
+  is wired: soul's gate leaves the LILA pair incumbent standing (no Tier-1
+  collapse candidate) and soul's frontend accepts only `.ll`/built-in kernel
+  ids, rejecting direct WGSL input; accepted Mosaic corpus kernels are
+  reconstructed demo kernels, not our generated Mosaic WGSL.
+
+---
+
 ## [Unreleased] - 2026-12-19 (Slice 5)
 
 ### Added

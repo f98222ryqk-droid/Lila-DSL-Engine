@@ -1,0 +1,8 @@
+[package]
+name = "omniopt-vdp"
+version = "0.1.0"
+edition = "2021"
+description = "VDP — the tiered zero-SMT equivalence gate (hash-consed DAG + congruence + exhaustive tiny-bitvector), reconstructed public contract for the omniopt v2.50 graphics-synth build"
+
+[lib]
+path = "src/lib.rs"
