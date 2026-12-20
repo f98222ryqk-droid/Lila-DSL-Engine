@@ -215,6 +215,39 @@ fn parse_anim_file_directive(line: &str) -> Option<Result<String, String>> {
     Some(Ok(path))
 }
 
+fn parse_skel_file_directive(line: &str) -> Option<Result<String, String>> {
+    let t = line.trim();
+    if !t.starts_with("skel_file") {
+        return None;
+    }
+    if t.len() > 9 {
+        let b = t.as_bytes()[9];
+        if !b.is_ascii_whitespace() && b != b'"' {
+            return None;
+        }
+    }
+    let rest = t[9..].trim_start();
+    if !rest.starts_with('"') {
+        return Some(Err(format!(
+            "skel_file directive must be `skel_file \"file.lilaskel\"` (alone on its line), got '{}'",
+            t
+        )));
+    }
+    let end = match rest[1..].find('"') {
+        Some(e) => 1 + e,
+        None => return Some(Err(format!("skel_file path is missing its closing quote: '{}'", t))),
+    };
+    let path = rest[1..end].to_string();
+    let tail = rest[end + 1..].trim();
+    if !tail.is_empty() && !tail.starts_with("//") {
+        return Some(Err(format!(
+            "skel_file directive must be alone on its line (trailing junk '{}')",
+            tail
+        )));
+    }
+    Some(Ok(path))
+}
+
 fn parse_nav_file_directive(line: &str) -> Option<Result<String, String>> {
     let t = line.trim();
     if !t.starts_with("nav_file") {
@@ -266,6 +299,8 @@ struct Loader {
     anim: Option<(crate::anim_format::AnimFile, String, String, u16, u32)>,
     /// Slice 8b: one deferred .linav navmesh.
     nav: Option<(crate::nav_format::NavMesh, String, String, u16, u32)>,
+    /// Slice 9: one deferred .lilaskel skeleton.
+    skel: Option<(crate::skel_format::SkelFile, String, String, u16, u32)>,
 }
 
 impl Loader {
@@ -386,6 +421,31 @@ impl Loader {
                     Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
                 }
             }
+            // Slice 9: `skel_file "x.lilaskel"` — compile-time skeleton.
+            if let Some(sres) = parse_skel_file_directive(line) {
+                match sres {
+                    Ok(rel) => {
+                        if self.skel.is_some() {
+                            return Err(format!(
+                                "{}:{}: error[{}]: duplicate skel_file directive (one skeleton per build)",
+                                display, li + 1, crate::skel_format::E_DUP_FILE
+                            ));
+                        }
+                        self.out.push('\n');
+                        self.line_map.push((file_idx, li as u32 + 1));
+                        let base = path.parent().unwrap_or_else(|| Path::new("."));
+                        let cand = base.join(&rel);
+                        let resolved: PathBuf = if cand.exists() { cand } else { PathBuf::from(&rel) };
+                        let display2 = resolved.display().to_string();
+                        let skel = crate::skel_format::load_skel_file(&display2)
+                            .map_err(|e| e.render(&display2))?;
+                        self.files.push(FileSrc { path: display2.clone(), text: load_file(&resolved)? });
+                        self.skel = Some((skel, display2, display.clone(), file_idx, li as u32 + 1));
+                        continue;
+                    }
+                    Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
+                }
+            }
             // Slice 8b: `nav_file "x.linav"` — load a baked navmesh at compile time.
             if let Some(nres) = parse_nav_file_directive(line) {
                 match nres {
@@ -480,7 +540,7 @@ impl Loader {
 /// trivial one (still built — diag handles it uniformly).
 pub fn load(root: &Path) -> Result<Source, String> {
     let display = root.display().to_string();
-    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None };
+    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None };
     l.append_file(root, display, 0)?;
     if let Some((fsm, fsm_display, dir_display, dir_file, dir_line)) = l.fsm.take() {
         let map = match l.input_actions.as_ref() {
@@ -499,8 +559,18 @@ pub fn load(root: &Path) -> Result<Source, String> {
             l.line_map.push((dir_file, dir_line));
         }
     }
+    let anim_for_skel = l.anim.as_ref().map(|t| t.0.clone());
     if let Some((anim, anim_display, _dir_display, dir_file, dir_line)) = l.anim.take() {
         let snippet = crate::anim_format::lower_snippet(&anim).map_err(|e| e.render(&anim_display))?;
+        for sl in snippet.lines() {
+            l.out.push_str(sl);
+            l.out.push('\n');
+            l.line_map.push((dir_file, dir_line));
+        }
+    }
+    if let Some((skel, skel_display, _dir_display, dir_file, dir_line)) = l.skel.take() {
+        let snippet = crate::skel_format::lower_snippet(&skel, anim_for_skel.as_ref())
+            .map_err(|e| e.render(&skel_display))?;
         for sl in snippet.lines() {
             l.out.push_str(sl);
             l.out.push('\n');

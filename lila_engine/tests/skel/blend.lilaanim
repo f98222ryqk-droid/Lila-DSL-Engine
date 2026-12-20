@@ -1,0 +1,86 @@
+format = "lilaanim"
+version = 1
+name = "blend"
+active = "a"
+
+[[clip]]
+name = "a"
+duration = 4
+loop = true
+
+[[track]]
+channel = "b0x"
+[[keyframe]]
+tick = 0
+value = 0.0
+[[keyframe]]
+tick = 4
+value = 0.0
+
+[[track]]
+channel = "b0y"
+[[keyframe]]
+tick = 0
+value = 0.0
+[[keyframe]]
+tick = 4
+value = 0.0
+
+[[track]]
+channel = "b1x"
+[[keyframe]]
+tick = 0
+value = 0.0
+[[keyframe]]
+tick = 4
+value = 0.0
+
+[[track]]
+channel = "b1y"
+[[keyframe]]
+tick = 0
+value = 1.0
+[[keyframe]]
+tick = 4
+value = 1.0
+
+[[clip]]
+name = "b"
+duration = 4
+loop = true
+
+[[track]]
+channel = "b0x"
+[[keyframe]]
+tick = 0
+value = 1.0
+[[keyframe]]
+tick = 4
+value = 1.0
+
+[[track]]
+channel = "b0y"
+[[keyframe]]
+tick = 0
+value = 2.0
+[[keyframe]]
+tick = 4
+value = 2.0
+
+[[track]]
+channel = "b1x"
+[[keyframe]]
+tick = 0
+value = 2.0
+[[keyframe]]
+tick = 4
+value = 2.0
+
+[[track]]
+channel = "b1y"
+[[keyframe]]
+tick = 0
+value = 3.0
+[[keyframe]]
+tick = 4
+value = 3.0

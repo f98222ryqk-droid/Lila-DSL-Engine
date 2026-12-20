@@ -2623,6 +2623,28 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 20 => {
                     push(aot_bridge.lila_nav_avoid_step());
                 },
+                21 => {
+                    const state_arr = pop();
+                    const data_arr = pop();
+                    push(aot_bridge.lila_skel_load(data_arr, state_arr));
+                },
+                22 => {
+                    const w = pop();
+                    const cb = pop();
+                    const ca = pop();
+                    const mode = pop();
+                    push(aot_bridge.lila_skel_step(mode, ca, cb, w));
+                },
+                23 => {
+                    const w = pop();
+                    const tz = pop();
+                    const ty = pop();
+                    const tx = pop();
+                    const end = pop();
+                    const mid = pop();
+                    const root = pop();
+                    push(aot_bridge.lila_ik_two_bone(root, mid, end, tx, ty, tz, w));
+                },
                 else => {},
             }
         },

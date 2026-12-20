@@ -19,29 +19,29 @@ load_profile() {
     default)
       P_mem_mb=2; P_max_types=16; P_max_ent=512; P_max_verts=6000; P_max_instr=8192
       P_max_sprites=64; P_max_texts=64; P_max_anims=32; P_max_fns=128
-      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0 ;;
+      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0; P_skel_anim=0 ;;
     big)
       # v23.14 fix: mem_mb was 4 but the derived map needs 7MB — the comptime
       # guard in core.zig killed this preset; it was dead on arrival. 8MB fits.
       P_mem_mb=8; P_max_types=32; P_max_ent=2048; P_max_verts=12000; P_max_instr=12288
       P_max_sprites=128; P_max_texts=64; P_max_anims=48; P_max_fns=256
-      P_max_pool=2048; P_max_tracks=8; P_max_sfx=64; P_max_locales=32; P_max_wide_tbl=1024; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=64; P_max_instances=8192; P_physics_joints=1; P_navmesh=0 ;;
+      P_max_pool=2048; P_max_tracks=8; P_max_sfx=64; P_max_locales=32; P_max_wide_tbl=1024; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=64; P_max_instances=8192; P_physics_joints=1; P_navmesh=0; P_skel_anim=0 ;;
     huge)
       # v23.14 fix: mem_mb was 8 but the derived map needs 23MB (64 types x 4096
       # slots); dead-on-arrival like big was. 24MB fits.
       P_mem_mb=24; P_max_types=64; P_max_ent=4096; P_max_verts=24000; P_max_instr=16384
       P_max_sprites=192; P_max_texts=96; P_max_anims=64; P_max_fns=512
-      P_max_pool=4096; P_max_tracks=8; P_max_sfx=96; P_max_locales=64; P_max_wide_tbl=4096; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=128; P_max_instances=16384; P_physics_joints=1; P_navmesh=0 ;;
+      P_max_pool=4096; P_max_tracks=8; P_max_sfx=96; P_max_locales=64; P_max_wide_tbl=4096; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=128; P_max_instances=16384; P_physics_joints=1; P_navmesh=0; P_skel_anim=0 ;;
     custom)
       # defaults as the base — overrides are applied after loading
       P_mem_mb=2; P_max_types=16; P_max_ent=512; P_max_verts=6000; P_max_instr=8192
       P_max_sprites=64; P_max_texts=64; P_max_anims=32; P_max_fns=128
-      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0 ;;
+      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0; P_skel_anim=0 ;;
     cinematic)
       # v16: the showcase profile — every fidelity knob baked on
       P_mem_mb=2; P_max_types=16; P_max_ent=512; P_max_verts=6000; P_max_instr=8192
       P_max_sprites=64; P_max_texts=64; P_max_anims=32; P_max_fns=128
-      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=1; P_light3d=1; P_fog3d=1; P_sky_dusk=1; P_dither=1; P_vignette=1; P_starfield=0; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0 ;;
+      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=1; P_light3d=1; P_fog3d=1; P_sky_dusk=1; P_dither=1; P_vignette=1; P_starfield=0; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0; P_skel_anim=0 ;;
     *) echo "unknown profile '$1' (use default|big|huge|cinematic or key=value)" >&2; exit 1 ;;
   esac
 }
@@ -153,5 +153,7 @@ pub const PHYSICS_JOINTS: bool = $([ "$P_physics_joints" = "1" ] && echo true ||
 /// Slice 8: 3D NavMesh bake/runtime. Off by default: a cart that does not
 /// use navigation carries no nav code. Set navmesh=1 to enable.
 pub const NAVMESH: bool = $([ "$P_navmesh" = "1" ] && echo true || echo false);
+/// Slice 9 skeletal animation blending + 2-bone IK feature knob.
+pub const SKEL_ANIM: bool = $([ "$P_skel_anim" = "1" ] && echo true || echo false);
 EOF
 }

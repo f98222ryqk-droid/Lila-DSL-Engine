@@ -1138,6 +1138,9 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                             "nav_agent_read" => Some((0, 2)),
                             "nav_load" => Some((2, 9)),
                             "nav_avoid_step" => Some((0, 0)),
+                            "skel_load" => Some((2, 0)),
+                            "skel_step" => Some((0, 4)),
+                            "ik_two_bone" => Some((0, 7)),
                             _ => None,
                         };
                         let arity_ok = if op == "phys_add_body" {
@@ -1147,7 +1150,7 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         } else {
                             false
                         };
-                        if fixed_arity.is_none() && op != "phys_add_body" && op != "nav_load" {
+                        if fixed_arity.is_none() && op != "phys_add_body" && op != "nav_load" && op != "skel_load" {
                             push(err(E_UNKNOWN_BUILTIN, format!("unknown native SSA op '{}'", op)));
                         } else if !arity_ok {
                             push(err(E_TYPE, format!("native op '{}' has {} refs and {} args (wrong arity)", op, refs.len(), args.len())));
@@ -1161,7 +1164,8 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                             "arr_load" => inst.ty.is_scalar() && inst.ty != SsaTy::Handle,
                             "sim_grid_circle" | "sim_grid_box" | "astar" | "phys_add_body"
                             | "phys_add_joint" | "phys_joint_read" | "phys_add_trigger" | "phys_trigger_read"
-                            | "nav_agent_init" | "nav_set_goal" | "nav_path_len" | "nav_load" | "nav_avoid_step" => inst.ty == SsaTy::I32,
+                            | "nav_agent_init" | "nav_set_goal" | "nav_path_len" | "nav_load" | "nav_avoid_step"
+                            | "skel_load" | "skel_step" | "ik_two_bone" => inst.ty == SsaTy::I32,
                             "nav_agent_read" => inst.ty == SsaTy::Q32_32,
                             _ => inst.ty == SsaTy::Void,
                         };
@@ -2280,6 +2284,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "sim_now_ms", "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
     "phys_step",
     "nav_load", "nav_agent_init", "nav_set_goal", "nav_path_len", "nav_agent_read", "nav_avoid_step",
+    "skel_load", "skel_step", "ik_two_bone",
 ];
 
 fn array_ref(sym: &Sym, e: &Expr) -> Result<(u32, SsaTy), String> {
@@ -2421,6 +2426,22 @@ fn expr_ty(
                 }
                 "nav_avoid_step" => {
                     if !args.is_empty() { return Err("LILA-SSA lower: nav_avoid_step takes 0 args".to_string()); }
+                    return Ok(SsaTy::I32);
+                }
+                "skel_load" => {
+                    if args.len() != 2 { return Err("LILA-SSA lower: skel_load takes 2 args".to_string()); }
+                    array_ref(sym, &args[0])?;
+                    array_ref(sym, &args[1])?;
+                    return Ok(SsaTy::I32);
+                }
+                "skel_step" => {
+                    if args.len() != 4 { return Err("LILA-SSA lower: skel_step takes 4 args".to_string()); }
+                    for a in args { let _ = expr_ty(sym, a, locals)?; }
+                    return Ok(SsaTy::I32);
+                }
+                "ik_two_bone" => {
+                    if args.len() != 7 { return Err("LILA-SSA lower: ik_two_bone takes 7 args".to_string()); }
+                    for a in args { let _ = expr_ty(sym, a, locals)?; }
                     return Ok(SsaTy::I32);
                 }
                 _ => {}
@@ -3106,6 +3127,27 @@ impl<'a> Lower<'a> {
                     "nav_avoid_step" => {
                         if !args.is_empty() { return Err("LILA-SSA lower: nav_avoid_step takes 0 args".to_string()); }
                         let dst = b.emit(SsaTy::I32, InstKind::Native { op: "nav_avoid_step".into(), refs: vec![], args: vec![] })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "skel_load" => {
+                        if args.len() != 2 { return Err("LILA-SSA lower: skel_load takes 2 args".to_string()); }
+                        let (da, _) = array_ref(self.sym, &args[0])?;
+                        let (sa, _) = array_ref(self.sym, &args[1])?;
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "skel_load".into(), refs: vec![da, sa], args: vec![] })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "skel_step" => {
+                        if args.len() != 4 { return Err("LILA-SSA lower: skel_step takes 4 args".to_string()); }
+                        let mut regs = Vec::new();
+                        for a in args { regs.push(self.native_arg(b, env, a)?); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "skel_step".into(), refs: vec![], args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "ik_two_bone" => {
+                        if args.len() != 7 { return Err("LILA-SSA lower: ik_two_bone takes 7 args".to_string()); }
+                        let mut regs = Vec::new();
+                        for a in args { regs.push(self.native_arg(b, env, a)?); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "ik_two_bone".into(), refs: vec![], args: regs })?;
                         return Ok((dst, SsaTy::I32, None));
                     }
                     _ => {}

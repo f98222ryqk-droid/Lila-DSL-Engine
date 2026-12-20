@@ -1,0 +1,47 @@
+// Slice 9 parity fixture: skeletal crossfade, 1D blend space, additive and 2-bone IK.
+game { title: "SKEL-BLEND"  width: 64  height: 48  wrap: false  capacity { entities: 16 } }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+anim_file "blend.lilaanim"
+skel_file "blend.lilaskel"
+
+fn init() {
+  cam3(32.0, 24.0, -40.0, 0, 0);
+  let r0 = skel_step(0, 0, 1, fixed(0.5));
+  save(0, __skel_state[0]); save(1, __skel_state[1]);
+  save(2, __skel_state[4]); save(3, __skel_state[5]);
+
+  let q1 = skel_step(1, 0, 1, fixed(0.0));
+  save(4, __skel_state[0]); save(5, __skel_state[1]);
+  save(6, __skel_state[4]); save(7, __skel_state[5]);
+
+  let q2 = skel_step(1, 0, 1, fixed(1.0));
+  save(8, __skel_state[0]); save(9, __skel_state[1]);
+  save(10, __skel_state[4]); save(11, __skel_state[5]);
+
+  let q3 = skel_step(0, 0, 1, fixed(0.5));
+  save(12, __skel_state[0]); save(13, __skel_state[1]);
+  save(14, __skel_state[4]); save(15, __skel_state[5]);
+  let q4 = skel_step(2, 0, 0, fixed(0.0));
+  save(16, __skel_state[0]); save(17, __skel_state[1]);
+  save(18, __skel_state[4]); save(19, __skel_state[5]);
+
+  let q5 = skel_step(2, 0, 0, fixed(0.5));
+  save(20, __skel_state[0]); save(21, __skel_state[1]);
+  save(22, __skel_state[4]); save(23, __skel_state[5]);
+
+  // IK in range relative to root at (0,0): target (1.5, 0.5).
+  let q6 = skel_step(0, 0, 1, fixed(0.0));
+  let k1 = ik_two_bone(0, 1, 2, fixed(1.5), fixed(0.5), fixed(0.0), fixed(1.0));
+  save(24, __skel_state[4]); save(25, __skel_state[5]);
+  save(26, __skel_state[8]); save(27, __skel_state[9]); save(28, __skel_state[10]);
+
+  // IK beyond reach: target (5.0, 0.0) clamps to max reach 2.0 on +X.
+  let k2 = ik_two_bone(0, 1, 2, fixed(5.0), fixed(0.0), fixed(0.0), fixed(1.0));
+  save(29, __skel_state[8]); save(30, __skel_state[9]); save(31, __skel_state[10]);
+  save(32, k1); save(33, k2); save(34, r0);
+}
+
+fn update() {
+  save(40, __skel_state[8]); save(41, __skel_state[9]);
+  save(42, __skel_state[4]); save(43, __skel_state[5]);
+}

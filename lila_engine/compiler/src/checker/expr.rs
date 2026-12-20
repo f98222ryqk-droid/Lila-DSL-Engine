@@ -1584,6 +1584,53 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Int)
         }
+        "skel_load" => {
+            if args.len() != 2 {
+                return Err(format!("line {}: skel_load(data, state) takes two global arrays", crate::diag::cur_pos()));
+            }
+            for ai in 0..2 {
+                match &args[ai] {
+                    Expr::Ident(g) => {
+                        if r.arr_index.get(&(crate::checker::GLOBAL_ENT, g.clone())).is_none_or(|&i| r.arrays[i].ent != crate::checker::GLOBAL_ENT) {
+                            return Err(format!("line {}: skel_load arg {} must be a global array", crate::diag::cur_pos(), ai + 1));
+                        }
+                    }
+                    _ => return Err(format!("line {}: skel_load arg {} must be a global array name", crate::diag::cur_pos(), ai + 1)),
+                }
+            }
+            Ok(VT::Int)
+        }
+        "skel_step" => {
+            if args.len() != 4 {
+                return Err(format!("line {}: skel_step(mode, clip_a, clip_b, weight) takes 4 args", crate::diag::cur_pos()));
+            }
+            expr_type(&args[0], env, f, r)?;
+            expr_type(&args[1], env, f, r)?;
+            expr_type(&args[2], env, f, r)?;
+            let wt = expr_type(&args[3], env, f, r)?;
+            if !matches!(wt, VT::Fixed | VT::Int) {
+                return Err(format!("line {}: skel_step weight must be fixed or int, got {:?}", crate::diag::cur_pos(), wt));
+            }
+            Ok(VT::Int)
+        }
+        "ik_two_bone" => {
+            if args.len() != 7 {
+                return Err(format!("line {}: ik_two_bone(root, mid, end, tx, ty, tz, weight) takes 7 args", crate::diag::cur_pos()));
+            }
+            for i in 0..3 {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::Int {
+                    return Err(format!("line {}: ik_two_bone bone {} must be int, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            for i in 3..7 {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if !matches!(vt, VT::Fixed | VT::Int) {
+                    return Err(format!("line {}: ik_two_bone arg {} must be fixed or int, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            Ok(VT::Int)
+        }
         // Slice 2: liblila_sim deterministic bridge.
         "sim_seed" => {
             if args.len() != 1 {

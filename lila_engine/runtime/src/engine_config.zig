@@ -92,3 +92,5 @@ pub const PHYSICS_JOINTS: bool = true;
 /// Slice 8: 3D NavMesh bake/runtime. Off by default: a cart that does not
 /// use navigation carries no nav code. Set navmesh=1 to enable.
 pub const NAVMESH: bool = false;
+/// Slice 9 skeletal animation blending + 2-bone IK feature knob.
+pub const SKEL_ANIM: bool = false;

@@ -144,7 +144,7 @@ fn dev_atomic_write(path: &str, bytes: &[u8]) -> Result<(), String> {
 fn dev_scan_directives(text: &str, base: &std::path::Path, deps: &mut Vec<std::path::PathBuf>) {
     for line in text.lines() {
         let t = line.trim();
-        for key in ["scene_file", "input_map", "fsm_file", "anim_file", "nav_file"] {
+        for key in ["scene_file", "input_map", "fsm_file", "anim_file", "nav_file", "skel_file"] {
             if t.starts_with(key) {
                 if let Some(a) = t.find('"') {
                     if let Some(b) = t[a + 1..].find('"') {
@@ -533,6 +533,23 @@ fn main() {
                     eprintln!("error: unknown anim verb '{}' (want check or dump)", other);
                     std::process::exit(2);
                 }
+            }
+        }
+        // Slice 9: `.lilaskel` check (compiler-side only).
+        "skel" => {
+            if args.len() < 4 {
+                eprintln!("usage: lilac skel check <file.lilaskel>");
+                std::process::exit(2);
+            }
+            let verb = args[2].as_str();
+            let path = &args[3];
+            let skel = match skel_format::load_skel_file(path) {
+                Ok(s) => s,
+                Err(e) => { eprintln!("error: {}", e.render(path)); std::process::exit(1); }
+            };
+            match verb {
+                "check" => println!("PASS: {} — lilaskel v1, {} bone(s), cap=8", path, skel.bones.len()),
+                other => { eprintln!("error: unknown skel verb '{}' (want check)", other); std::process::exit(2); }
             }
         }
         // Slice 1: `.lilascene` check / dump / save (compiler-side only; the

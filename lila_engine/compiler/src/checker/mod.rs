@@ -1653,6 +1653,12 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
                     }
                     FnKind::Init
                 }
+                "__skel_init" => {
+                    if !params.is_empty() {
+                        return Err(format!("line {}: __skel_init() takes no params", fd.line));
+                    }
+                    FnKind::Init
+                }
                 "init" | "start" => {
                     if !params.is_empty() {
                         return Err(format!("line {}: init() takes no params", fd.line));

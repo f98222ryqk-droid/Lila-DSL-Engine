@@ -2227,6 +2227,36 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
+        OP_PHYS_BODY if a == 21 => {
+            let p = e.popn(2); // state_arr, data_arr
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_skel_load(i32 {}, i32 {})", v, p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 22 => {
+            let p = e.popn(4); // w, cb, ca, mode
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_skel_step(i32 {}, i32 {}, i32 {}, i32 {})", v, p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 23 => {
+            let p = e.popn(7); // w, tz, ty, tx, end, mid, root
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_ik_two_bone(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", v, p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
         OP_F32_SQRT => {
             let av = e.pop();
             let r = {
@@ -2835,6 +2865,9 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_nav_path_len(i32)",
     "declare i32 @lila_nav_agent_read(i32, i32)",
     "declare i32 @lila_nav_avoid_step()",
+    "declare i32 @lila_skel_load(i32, i32)",
+    "declare i32 @lila_skel_step(i32, i32, i32, i32)",
+    "declare i32 @lila_ik_two_bone(i32, i32, i32, i32, i32, i32, i32)",
     "declare i32 @lila_fsm_next(i32, i32, i32)",
     "",
     "declare i32 @lila_ld_garr(i32, i32)",

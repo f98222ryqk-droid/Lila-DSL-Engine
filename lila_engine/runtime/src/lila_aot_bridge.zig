@@ -1158,6 +1158,22 @@ pub export fn lila_nav_avoid_step() i32 {
     return -1;
 }
 
+// ---- Slice 9: skeletal blending and 2-bone IK ----
+pub export fn lila_skel_load(data_arr: i32, state_arr: i32) i32 {
+    if (comptime @import("engine_config.zig").SKEL_ANIM) return @import("skel.zig").load(data_arr, state_arr);
+    return -1;
+}
+
+pub export fn lila_skel_step(mode: i32, ca: i32, cb: i32, w: i32) i32 {
+    if (comptime @import("engine_config.zig").SKEL_ANIM) return @import("skel.zig").skelStep(mode, ca, cb, w);
+    return -1;
+}
+
+pub export fn lila_ik_two_bone(root: i32, mid: i32, end: i32, tx: i32, ty: i32, tz: i32, w: i32) i32 {
+    if (comptime @import("engine_config.zig").SKEL_ANIM) return @import("skel.zig").ikTwoBone(root, mid, end, tx, ty, tz, w);
+    return -1;
+}
+
 // ---- v11 ARRAYS (the interpreter's exact mask/mod indexing) -----------------
 // v23.5: element addressing scales by c.arr_wide[id] (1 cell, or 2 for f64
 // arrays). The 64-bit helpers below move the (lo, hi) pair as ONE u64 —

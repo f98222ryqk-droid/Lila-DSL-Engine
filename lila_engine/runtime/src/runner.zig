@@ -610,6 +610,7 @@ pub fn main(init: std.process.Init) !void {
     var corrupt_phys_throttle = false;
     var corrupt_phys_capsule_roll = false;
     var corrupt_nav_avoid = false;
+    var corrupt_skel_blend = false;
     var nav_probe_flag = false;
     var phys_body_cap: u32 = 0;
     var phys_body_cap_set = false;
@@ -674,6 +675,8 @@ pub fn main(init: std.process.Init) !void {
             corrupt_phys_sweep = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-nav-avoid")) {
             corrupt_nav_avoid = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-skel-blend")) {
+            corrupt_skel_blend = true;
         } else if (std.mem.eql(u8, args[i], "--nav-probe")) {
             nav_probe_flag = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-phys-joint-limit")) {
@@ -1316,6 +1319,11 @@ pub fn main(init: std.process.Init) !void {
         const nav = @import("navmesh.zig");
         nav.sabotage_avoid = corrupt_nav_avoid;
         nav.sabotage_avoid_landed = false;
+    }
+    if (comptime @import("engine_config.zig").SKEL_ANIM) {
+        const skel = @import("skel.zig");
+        skel.sabotage = corrupt_skel_blend;
+        skel.sabotage_landed = false;
     }
     if (phys_body_cap_set) {
         const got = phys.setBodyCapForRun(phys_body_cap);
@@ -3427,6 +3435,12 @@ pub fn main(init: std.process.Init) !void {
     }
     if (c.dead_parent_total > 0) {
         std.debug.print("DIAG: {d} spawns had a dead parent (the child was kept as a root — parent handle is not live at spawn time)\n", .{c.dead_parent_total});
+    }
+    if (corrupt_skel_blend) {
+        if (comptime @import("engine_config.zig").SKEL_ANIM) {
+            const skel = @import("skel.zig");
+            std.debug.print("SABOTAGE skel-blend {s}\n", .{if (skel.sabotage_landed) "landed" else "missed"});
+        }
     }
     if (corrupt_nav_avoid) {
         if (comptime @import("engine_config.zig").NAVMESH) {
