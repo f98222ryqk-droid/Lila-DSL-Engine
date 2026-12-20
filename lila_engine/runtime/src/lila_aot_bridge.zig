@@ -1089,6 +1089,42 @@ pub export fn lila_phys_step(dt: i32) i32 {
     return @import("phys3d.zig").cartStep(physF32(dt));
 }
 
+pub export fn lila_phys_add_joint(kind: i32, a: i32, b: i32,
+    ax: i32, ay: i32, az: i32, bx: i32, by: i32, bz: i32,
+    ux: i32, uy: i32, uz: i32, lower: i32, upper: i32,
+    motor_speed: i32, motor_force: i32, stiffness: i32, damping: i32) i32 {
+    const phys = @import("phys3d.zig");
+    return phys.cartAddJoint(kind, a, b,
+        .{ .x = physF32(ax), .y = physF32(ay), .z = physF32(az) },
+        .{ .x = physF32(bx), .y = physF32(by), .z = physF32(bz) },
+        .{ .x = physF32(ux), .y = physF32(uy), .z = physF32(uz) },
+        physF32(lower), physF32(upper), physF32(motor_speed), physF32(motor_force),
+        physF32(stiffness), physF32(damping));
+}
+
+pub export fn lila_phys_joint_read(id: i32, out_arr: i32, off: i32) i32 {
+    const phys = @import("phys3d.zig");
+    var v: [4]f32 = .{ 0.0, 0.0, 0.0, 0.0 };
+    const ok = phys.cartJointRead(id, &v);
+    physWrite4(out_arr, off, v);
+    return if (ok) 0 else -1;
+}
+
+pub export fn lila_phys_add_trigger(x: i32, y: i32, z: i32, hx: i32, hy: i32, hz: i32) i32 {
+    const phys = @import("phys3d.zig");
+    return phys.cartAddTrigger(
+        .{ .x = physF32(x), .y = physF32(y), .z = physF32(z) },
+        .{ .x = physF32(hx), .y = physF32(hy), .z = physF32(hz) });
+}
+
+pub export fn lila_phys_trigger_read(id: i32, out_arr: i32, off: i32) i32 {
+    const phys = @import("phys3d.zig");
+    var v: [4]f32 = .{ 0.0, 0.0, 0.0, 0.0 };
+    const ok = phys.cartTriggerRead(id, &v);
+    physWrite4(out_arr, off, v);
+    return if (ok) 0 else -1;
+}
+
 // ---- v11 ARRAYS (the interpreter's exact mask/mod indexing) -----------------
 // v23.5: element addressing scales by c.arr_wide[id] (1 cell, or 2 for f64
 // arrays). The 64-bit helpers below move the (lo, hi) pair as ONE u64 —

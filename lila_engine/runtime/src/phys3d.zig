@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const rotor = @import("rotor.zig");
+const engine_config = @import("engine_config.zig");
 
 pub const MAX_COLLIDERS: u32 = 4096;
 
@@ -192,6 +193,11 @@ pub fn reset() void {
     solver_iterations = SOLVER_ITERS_DEFAULT;
     solver_slop = SOLVER_SLOP_DEFAULT;
     solver_restitution_threshold = REST_EPS_DEFAULT;
+    n_joints = 0;
+    n_triggers = 0;
+    ccd_sweep_hits = 0;
+    sabotage_joint_limit_landed = false;
+    for (&trigger_seen_sweep) |*t| t.* = false;
 }
 
 pub fn count() u32 {
@@ -2469,6 +2475,566 @@ fn bodyMinExtent(b: *const Body) f32 {
     };
 }
 
+// ===========================================================================
+// Slice 7 — joints, CCD and trigger volumes (bounded deterministic solver).
+// All state is module statics like the rest of phys3d; hashState() folds the
+// Slice 7 state into the engine state hash only while a joint or trigger is
+// active, so legacy physics carts and all pre-Slice-7 goldens are unchanged.
+// ===========================================================================
+
+pub const MAX_JOINTS: u32 = 128;
+pub const MAX_TRIGGERS: u32 = 128;
+/// Fixed joint solver iteration count per substep. Hashed in hashState().
+pub const JOINT_ITERS: u32 = 8;
+/// Speed threshold (world units/second) for the swept CCD test.
+pub const CCD_SPEED_THRESHOLD: f32 = 50.0;
+const JOINT_BETA: f32 = 0.35;
+const CCD_SKIN: f32 = 0.001;
+
+pub const JointKind = enum(u8) { hinge = 0, slider = 1, spring = 2, distance = 3, ball = 4 };
+
+pub const Joint = struct {
+    kind: JointKind,
+    a: i32,
+    b: i32,
+    anchor_a: Vec3,
+    anchor_b: Vec3,
+    axis: Vec3,
+    lower: f32,
+    upper: f32,
+    motor_speed: f32,
+    motor_force: f32,
+    stiffness: f32,
+    damping: f32,
+    length: f32,
+    measure: f32,
+    impulse: f32,
+    limit_hit: bool,
+};
+
+pub const Trigger = struct {
+    min: Vec3,
+    max: Vec3,
+};
+
+var joints: [MAX_JOINTS]Joint = undefined;
+var n_joints: u32 = 0;
+var triggers: [MAX_TRIGGERS]Trigger = undefined;
+var n_triggers: u32 = 0;
+var trigger_inside: [MAX_TRIGGERS]bool = [_]bool{false} ** MAX_TRIGGERS;
+var trigger_enter: [MAX_TRIGGERS]f32 = [_]f32{0.0} ** MAX_TRIGGERS;
+var trigger_stay: [MAX_TRIGGERS]f32 = [_]f32{0.0} ** MAX_TRIGGERS;
+var trigger_exit: [MAX_TRIGGERS]f32 = [_]f32{0.0} ** MAX_TRIGGERS;
+var trigger_seen_sweep: [MAX_TRIGGERS]bool = [_]bool{false} ** MAX_TRIGGERS;
+var ccd_sweep_hits: u32 = 0;
+pub var corrupt_joint_limit: bool = false;
+pub var sabotage_joint_limit_landed: bool = false;
+
+pub fn slice7Active() bool {
+    return engine_config.PHYSICS_JOINTS and (n_joints != 0 or n_triggers != 0);
+}
+
+fn jointValidBodies(a: i32, b: i32) bool {
+    if (a < 0 or @as(u32, @intCast(a)) >= n_bodies) return false;
+    if (b < 0) return true;
+    if (b == a) return false;
+    return @as(u32, @intCast(b)) < n_bodies;
+}
+
+fn angularEffMass(a: *const Body, b: ?*const Body, axis: Vec3) f32 {
+    var k = dot3(axis, m3MulVec(a.inv_inertia_world, axis));
+    if (b) |bb| k += dot3(axis, m3MulVec(bb.inv_inertia_world, axis));
+    if (k < 1e-12) return 0.0;
+    return 1.0 / k;
+}
+
+fn applyAngularImpulsePair(a: *Body, b: ?*Body, axis: Vec3, impulse_on_b: f32) void {
+    a.ang_vel = sub3(a.ang_vel, mul3(m3MulVec(a.inv_inertia_world, axis), impulse_on_b));
+    if (b) |bb| {
+        bb.ang_vel = add3(bb.ang_vel, mul3(m3MulVec(bb.inv_inertia_world, axis), impulse_on_b));
+    }
+}
+
+pub fn cartAddJoint(kind_raw: i32, a_raw: i32, b_raw: i32,
+    anchor_a: Vec3, anchor_b: Vec3, axis_in: Vec3,
+    lower: f32, upper: f32, motor_speed: f32, motor_force: f32,
+    stiffness: f32, damping: f32) i32
+{
+    @setFloatMode(.strict);
+    if (comptime !engine_config.PHYSICS_JOINTS) {
+        cartBad();
+        return -1;
+    }
+    if (kind_raw < 0 or kind_raw > 4 or !jointValidBodies(a_raw, b_raw) or
+        !finite3(anchor_a) or !finite3(anchor_b) or !finite3(axis_in) or
+        !finite1(lower) or !finite1(upper) or !finite1(motor_speed) or !finite1(motor_force) or
+        !finite1(stiffness) or !finite1(damping)) {
+        cartBad();
+        return -1;
+    }
+    if (n_joints >= MAX_JOINTS) {
+        last_status = .full;
+        overflow_events += 1;
+        return -1;
+    }
+    const kind: JointKind = @enumFromInt(@as(u8, @intCast(kind_raw)));
+    if (kind == .hinge or kind == .slider) {
+        if (!(lower <= upper) or motor_force < 0.0) {
+            cartBad();
+            return -1;
+        }
+    } else if (kind == .spring or kind == .distance) {
+        if (!(lower > 0.0) or stiffness < 0.0 or damping < 0.0) {
+            cartBad();
+            return -1;
+        }
+    }
+    const l2 = dot3(axis_in, axis_in);
+    if (!(l2 > 1e-12)) {
+        cartBad();
+        return -1;
+    }
+    const axis = mul3(axis_in, 1.0 / @sqrt(l2));
+    const id = n_joints;
+    joints[id] = .{
+        .kind = kind,
+        .a = a_raw,
+        .b = b_raw,
+        .anchor_a = anchor_a,
+        .anchor_b = anchor_b,
+        .axis = axis,
+        .lower = lower,
+        .upper = upper,
+        .motor_speed = motor_speed,
+        .motor_force = motor_force,
+        .stiffness = stiffness,
+        .damping = damping,
+        .length = if (kind == .spring or kind == .distance) lower else 0.0,
+        .measure = 0.0,
+        .impulse = 0.0,
+        .limit_hit = false,
+    };
+    n_joints += 1;
+    last_status = .ok;
+    return @intCast(id);
+}
+
+pub fn cartJointRead(id: i32, out: *[4]f32) bool {
+    @setFloatMode(.strict);
+    if (id == -1) {
+        out.* = .{ @floatFromInt(n_joints), @floatFromInt(n_triggers), @floatFromInt(ccd_sweep_hits), @floatFromInt(JOINT_ITERS) };
+        last_status = .ok;
+        return true;
+    }
+    if (id < 0 or @as(u32, @intCast(id)) >= n_joints) {
+        out.* = .{ BODY_MISS_F32, BODY_MISS_F32, BODY_MISS_F32, BODY_MISS_F32 };
+        cartBad();
+        return false;
+    }
+    const j = &joints[@intCast(id)];
+    out.* = .{ j.measure, j.impulse, if (j.limit_hit) 1.0 else 0.0, @floatFromInt(@intFromEnum(j.kind)) };
+    last_status = .ok;
+    return true;
+}
+
+pub fn cartAddTrigger(center: Vec3, half: Vec3) i32 {
+    @setFloatMode(.strict);
+    if (comptime !engine_config.PHYSICS_JOINTS) {
+        cartBad();
+        return -1;
+    }
+    if (!finite3(center) or !finite3(half) or half.x <= 0.0 or half.y <= 0.0 or half.z <= 0.0) {
+        cartBad();
+        return -1;
+    }
+    if (n_triggers >= MAX_TRIGGERS) {
+        last_status = .full;
+        overflow_events += 1;
+        return -1;
+    }
+    const id = n_triggers;
+    triggers[id] = .{
+        .min = sub3(center, half),
+        .max = add3(center, half),
+    };
+    trigger_inside[id] = false;
+    trigger_enter[id] = 0.0;
+    trigger_stay[id] = 0.0;
+    trigger_exit[id] = 0.0;
+    n_triggers += 1;
+    last_status = .ok;
+    return @intCast(id);
+}
+
+pub fn cartTriggerRead(id: i32, out: *[4]f32) bool {
+    @setFloatMode(.strict);
+    if (id < 0 or @as(u32, @intCast(id)) >= n_triggers) {
+        out.* = .{ BODY_MISS_F32, BODY_MISS_F32, BODY_MISS_F32, BODY_MISS_F32 };
+        cartBad();
+        return false;
+    }
+    const tid: usize = @intCast(id);
+    out.* = .{ trigger_enter[tid], trigger_stay[tid], trigger_exit[tid], if (trigger_inside[tid]) 1.0 else 0.0 };
+    last_status = .ok;
+    return true;
+}
+
+fn jointBodies(j: *const Joint) struct { a: *Body, b: ?*Body } {
+    const a = &bodies[@intCast(j.a)];
+    const b: ?*Body = if (j.b >= 0) &bodies[@intCast(j.b)] else null;
+    return .{ .a = a, .b = b };
+}
+
+fn solvePointError(a: *Body, b: ?*Body, rA: Vec3, rB: Vec3, delta: Vec3, sub_dt: f32, beta: f32, correct_pos: bool) f32 {
+    @setFloatMode(.strict);
+    const len = @sqrt(dot3(delta, delta));
+    if (len < 1e-7) return 0.0;
+    const n = mul3(delta, 1.0 / len);
+    const mass = effectiveInvMass(a, b, rA, rB, n);
+    if (mass <= 0.0) return 0.0;
+    _ = sub_dt;
+    _ = beta;
+    const vn = dot3(relativeVelocityAt(a, b, rA, rB), n);
+    const imp = vn * mass;
+    applyVelocityImpulsePair(a, b, rA, rB, mul3(n, imp));
+    if (correct_pos) {
+        const inva = a.inv_mass;
+        const invb: f32 = if (b) |bb| bb.inv_mass else 0.0;
+        const tot = inva + invb;
+        if (tot > 1e-12) {
+            const corr = len * 0.5;
+            a.center = add3(a.center, mul3(n, corr * inva / tot));
+            if (b) |bb| bb.center = sub3(bb.center, mul3(n, corr * invb / tot));
+        }
+    }
+    return imp;
+}
+
+fn solveJoint(j: *Joint, sub_dt: f32) void {
+    @setFloatMode(.strict);
+    const pair = jointBodies(j);
+    const a = pair.a;
+    const b = pair.b;
+    const rA = m3MulVec(a.m3, j.anchor_a);
+    const pA = add3(a.center, rA);
+    var rB = zero3();
+    var pB = j.anchor_b;
+    if (b) |bb| {
+        rB = m3MulVec(bb.m3, j.anchor_b);
+        pB = add3(bb.center, rB);
+    }
+    const axis_w_raw = m3MulVec(a.m3, j.axis);
+    const al2 = dot3(axis_w_raw, axis_w_raw);
+    const axis_w = if (al2 > 1e-12) mul3(axis_w_raw, 1.0 / @sqrt(al2)) else j.axis;
+    j.limit_hit = false;
+    switch (j.kind) {
+        .ball => {
+            const delta = sub3(pB, pA);
+            const imp = solvePointError(a, b, rA, rB, delta, sub_dt, JOINT_BETA, true);
+            j.impulse = imp;
+            j.measure = @sqrt(dot3(delta, delta));
+        },
+        .distance => {
+            const delta = sub3(pB, pA);
+            const dist = @sqrt(dot3(delta, delta));
+            if (dist > 1e-7) {
+                const n = mul3(delta, 1.0 / dist);
+                const err = dist - j.length;
+                const mass = effectiveInvMass(a, b, rA, rB, n);
+                if (mass > 0.0) {
+                    const vn = dot3(relativeVelocityAt(a, b, rA, rB), n);
+                    const imp = vn * mass;
+                    applyVelocityImpulsePair(a, b, rA, rB, mul3(n, imp));
+                    j.impulse = imp;
+                    const inva = a.inv_mass;
+                    const invb: f32 = if (b) |bb| bb.inv_mass else 0.0;
+                    const tot = inva + invb;
+                    if (tot > 1e-12) {
+                        const corr = err * 0.5;
+                        a.center = add3(a.center, mul3(n, corr * inva / tot));
+                        if (b) |bb| bb.center = sub3(bb.center, mul3(n, corr * invb / tot));
+                    }
+                }
+                j.measure = dist - j.length;
+            }
+        },
+        .spring => {
+            const delta = sub3(pB, pA);
+            const dist = @sqrt(dot3(delta, delta));
+            if (dist > 1e-7) {
+                const n = mul3(delta, 1.0 / dist);
+                const rel = relativeVelocityAt(a, b, rA, rB);
+                const vn = dot3(rel, n);
+                const force = j.stiffness * (dist - j.length) - j.damping * vn;
+                const imp = -force * sub_dt;
+                applyVelocityImpulsePair(a, b, rA, rB, mul3(n, imp));
+                j.impulse = imp;
+                j.measure = dist - j.length;
+            }
+        },
+        .slider => {
+            const delta = sub3(pB, pA);
+            const along = dot3(delta, axis_w);
+            const perp = sub3(delta, mul3(axis_w, along));
+            _ = solvePointError(a, b, rA, rB, perp, sub_dt, JOINT_BETA, true);
+            const wrel0 = sub3(a.ang_vel, if (b) |bb| bb.ang_vel else zero3());
+            const ang_mass = angularEffMass(a, b, axis_w);
+            if (j.motor_force > 0.0) {
+                const max_imp = j.motor_force * sub_dt;
+                const rel_w = dot3(wrel0, axis_w);
+                const drive = clampf((j.motor_speed - rel_w) * ang_mass, -max_imp, max_imp);
+                applyAngularImpulsePair(a, b, axis_w, -drive);
+            }
+            // Slider lock: all angular velocity.
+            const wrel1 = sub3(a.ang_vel, if (b) |bb| bb.ang_vel else zero3());
+            const ang_mass2 = angularEffMass(a, b, axis_w);
+            applyAngularImpulsePair(a, b, axis_w, dot3(wrel1, axis_w) * ang_mass2);
+            var lo = j.lower;
+            var hi = j.upper;
+            if (corrupt_joint_limit) {
+                sabotage_joint_limit_landed = true;
+                lo = -1e9;
+                hi = 1e9;
+            }
+            // Motor drives linear motion along the slider axis.
+            if (j.motor_force > 0.0) {
+                const mass = effectiveInvMass(a, b, rA, rB, axis_w);
+                if (mass > 0.0) {
+                    const rel_v = dot3(relativeVelocityAt(a, b, rA, rB), axis_w);
+                    const max_imp = j.motor_force * sub_dt;
+                    const drive = clampf((j.motor_speed - rel_v) * mass, -max_imp, max_imp);
+                    applyVelocityImpulsePair(a, b, rA, rB, mul3(axis_w, -drive));
+                }
+            }
+            const pA2 = add3(a.center, m3MulVec(a.m3, j.anchor_a));
+            var pB2 = j.anchor_b;
+            if (b) |bb| pB2 = add3(bb.center, m3MulVec(bb.m3, j.anchor_b));
+            var cur = dot3(sub3(pB2, pA2), axis_w);
+            if (cur < lo) {
+                j.limit_hit = true;
+                _ = solvePointError(a, b, rA, rB, mul3(axis_w, cur - lo), sub_dt, JOINT_BETA, true);
+                cur = lo;
+            } else if (cur > hi) {
+                j.limit_hit = true;
+                _ = solvePointError(a, b, rA, rB, mul3(axis_w, cur - hi), sub_dt, JOINT_BETA, true);
+                cur = hi;
+            }
+            j.measure = cur;
+            j.impulse = dot3(relativeVelocityAt(a, b, rA, rB), axis_w);
+        },
+        .hinge => {
+            _ = solvePointError(a, b, rA, rB, sub3(pB, pA), sub_dt, JOINT_BETA, true);
+            const wrel = sub3(a.ang_vel, if (b) |bb| bb.ang_vel else zero3());
+            const w_ax = dot3(wrel, axis_w);
+            const w_perp = sub3(wrel, mul3(axis_w, w_ax));
+            a.ang_vel = sub3(a.ang_vel, mul3(w_perp, 0.5));
+            if (b) |bb| bb.ang_vel = add3(bb.ang_vel, mul3(w_perp, 0.5));
+            if (j.motor_force > 0.0) {
+                const wrel0 = sub3(a.ang_vel, if (b) |bb| bb.ang_vel else zero3());
+                const am = angularEffMass(a, b, axis_w);
+                const max_imp = j.motor_force * sub_dt;
+                const drive = clampf((j.motor_speed - dot3(wrel0, axis_w)) * am, -max_imp, max_imp);
+                applyAngularImpulsePair(a, b, axis_w, -drive);
+            }
+            const wrel1 = sub3(a.ang_vel, if (b) |bb| bb.ang_vel else zero3());
+            j.measure += dot3(wrel1, axis_w) * sub_dt;
+            var lo = j.lower;
+            var hi = j.upper;
+            if (corrupt_joint_limit) {
+                sabotage_joint_limit_landed = true;
+                lo = -1e9;
+                hi = 1e9;
+            }
+            const w2 = sub3(a.ang_vel, if (b) |bb| bb.ang_vel else zero3());
+            const w2a = dot3(w2, axis_w);
+            if (j.measure <= lo and w2a < 0.0) {
+                j.limit_hit = true;
+                const am = angularEffMass(a, b, axis_w);
+                applyAngularImpulsePair(a, b, axis_w, w2a * am);
+            } else if (j.measure >= hi and w2a > 0.0) {
+                j.limit_hit = true;
+                const am = angularEffMass(a, b, axis_w);
+                applyAngularImpulsePair(a, b, axis_w, w2a * am);
+            }
+            j.measure = clampf(j.measure, lo, hi);
+            j.impulse = w2a;
+        },
+    }
+}
+
+fn solveJoints(sub_dt: f32) void {
+    @setFloatMode(.strict);
+    if (n_joints == 0 or sub_dt <= 0.0) return;
+    var it: u32 = 0;
+    while (it < JOINT_ITERS) : (it += 1) {
+        var ji: u32 = 0;
+        while (ji < n_joints) : (ji += 1) {
+            solveJoint(&joints[ji], sub_dt);
+        }
+    }
+    var i: u32 = 0;
+    while (i < n_bodies) : (i += 1) updateBodyDerived(&bodies[i]);
+}
+
+const SweepHit = struct { t: f32, normal: Vec3 };
+
+fn sweepAabb(start: Vec3, end: Vec3, bmin: Vec3, bmax: Vec3) ?SweepHit {
+    @setFloatMode(.strict);
+    const d = sub3(end, start);
+    var tmin: f32 = 0.0;
+    var tmax: f32 = 1.0;
+    var axis: u32 = 0;
+    var sign: f32 = 0.0;
+    var i: u32 = 0;
+    while (i < 3) : (i += 1) {
+        const o = if (i == 0) start.x else if (i == 1) start.y else start.z;
+        const dd = if (i == 0) d.x else if (i == 1) d.y else d.z;
+        const mn = if (i == 0) bmin.x else if (i == 1) bmin.y else bmin.z;
+        const mx = if (i == 0) bmax.x else if (i == 1) bmax.y else bmax.z;
+        if (@abs(dd) < 1e-9) {
+            if (o < mn or o > mx) return null;
+        } else {
+            var t1 = (mn - o) / dd;
+            var t2 = (mx - o) / dd;
+            var sgn: f32 = -1.0;
+            if (t1 > t2) {
+                const tmp = t1; t1 = t2; t2 = tmp;
+                sgn = 1.0;
+            }
+            if (t1 > tmin) { tmin = t1; axis = i; sign = sgn; }
+            if (t2 < tmax) tmax = t2;
+            if (tmin > tmax) return null;
+        }
+    }
+    if (tmin < 0.0 or tmin > 1.0) return null;
+    var n = zero3();
+    if (axis == 0) n.x = sign else if (axis == 1) n.y = sign else n.z = sign;
+    if (sign == 0.0) n = vec3(0.0, 1.0, 0.0);
+    return .{ .t = tmin, .normal = n };
+}
+
+fn sweepCcdBody(b: *Body, end: Vec3) void {
+    @setFloatMode(.strict);
+    const sp2 = dot3(b.vel, b.vel);
+    if (sp2 < CCD_SPEED_THRESHOLD * CCD_SPEED_THRESHOLD) {
+        b.center = end;
+        return;
+    }
+    const sh = shapeOfBody(b);
+    const sa = shapeAabb(sh);
+    const half = vec3((sa.max.x - sa.min.x) * 0.5, (sa.max.y - sa.min.y) * 0.5, (sa.max.z - sa.min.z) * 0.5);
+    const start = b.center;
+    var best_t: f32 = 2.0;
+    var best_n = zero3();
+    // Static dynamic-world bodies (mass 0) are solid for CCD as well.
+    var bid: u32 = 0;
+    while (bid < n_bodies) : (bid += 1) {
+        if (&bodies[bid] == b) continue;
+        const ob = &bodies[bid];
+        if (ob.inv_mass != 0.0) continue;
+        const osa = shapeAabb(shapeOfBody(ob));
+        const omn = vec3(osa.min.x - half.x, osa.min.y - half.y, osa.min.z - half.z);
+        const omx = vec3(osa.max.x + half.x, osa.max.y + half.y, osa.max.z + half.z);
+        if (sweepAabb(start, end, omn, omx)) |h| {
+            if (h.t < best_t) { best_t = h.t; best_n = h.normal; }
+        }
+    }
+    var cid: u32 = 0;
+    while (cid < n_colliders) : (cid += 1) {
+        const c = &colliders[cid];
+        const mn = vec3(c.aabb_min.x - half.x, c.aabb_min.y - half.y, c.aabb_min.z - half.z);
+        const mx = vec3(c.aabb_max.x + half.x, c.aabb_max.y + half.y, c.aabb_max.z + half.z);
+        if (sweepAabb(start, end, mn, mx)) |h| {
+            if (h.t < best_t) { best_t = h.t; best_n = h.normal; }
+        }
+    }
+    var tid: u32 = 0;
+    while (tid < n_triggers) : (tid += 1) {
+        const tr = &triggers[tid];
+        const mn = vec3(tr.min.x - half.x, tr.min.y - half.y, tr.min.z - half.z);
+        const mx = vec3(tr.max.x + half.x, tr.max.y + half.y, tr.max.z + half.z);
+        if (sweepAabb(start, end, mn, mx)) |h| {
+            if (h.t >= 0.0 and h.t <= 1.0) trigger_seen_sweep[tid] = true;
+        }
+    }
+    if (best_t <= 1.0) {
+        ccd_sweep_hits += 1;
+        const safe_t = @max(@as(f32, 0.0), best_t - CCD_SKIN);
+        b.center = add3(start, mul3(sub3(end, start), safe_t));
+        const vn = dot3(b.vel, best_n);
+        if (vn < 0.0) {
+            b.vel = sub3(b.vel, mul3(best_n, (1.0 + b.restitution) * vn));
+        }
+        updateBodyDerived(b);
+    } else {
+        b.center = end;
+    }
+}
+
+fn updateTriggers() void {
+    @setFloatMode(.strict);
+    var tid: u32 = 0;
+    while (tid < n_triggers) : (tid += 1) {
+        const tr = &triggers[tid];
+        var inside = trigger_seen_sweep[tid];
+        var i: u32 = 0;
+        while (i < n_bodies) : (i += 1) {
+            const sa = shapeAabb(shapeOfBody(&bodies[i]));
+            if (sa.max.x >= tr.min.x and sa.min.x <= tr.max.x and
+                sa.max.y >= tr.min.y and sa.min.y <= tr.max.y and
+                sa.max.z >= tr.min.z and sa.min.z <= tr.max.z) {
+                inside = true;
+                break;
+            }
+        }
+        const prev = trigger_inside[tid];
+        trigger_enter[tid] = if (inside and !prev) 1.0 else 0.0;
+        trigger_stay[tid] = if (inside and prev) 1.0 else 0.0;
+        trigger_exit[tid] = if (!inside and prev) 1.0 else 0.0;
+        trigger_inside[tid] = inside;
+        trigger_seen_sweep[tid] = false;
+    }
+}
+
+fn hashF32(h: *std.hash.Wyhash, v: f32) void {
+    const bits: u32 = @bitCast(v);
+    h.update(std.mem.asBytes(&bits));
+}
+
+/// Fold Slice 7 state into an existing state hash. No-op for legacy physics
+/// carts (no joints or triggers), keeping every pre-Slice-7 hash unchanged.
+pub fn hashState(h: *std.hash.Wyhash) void {
+    if (comptime !engine_config.PHYSICS_JOINTS) return;
+    if (!slice7Active()) return;
+    h.update(std.mem.asBytes(&n_joints));
+    h.update(std.mem.asBytes(&n_triggers));
+    h.update(std.mem.asBytes(&JOINT_ITERS));
+    h.update(std.mem.asBytes(&ccd_sweep_hits));
+    var ji: u32 = 0;
+    while (ji < n_joints) : (ji += 1) {
+        const j = &joints[ji];
+        hashF32(h, j.measure);
+        hashF32(h, j.impulse);
+        h.update(std.mem.asBytes(&j.limit_hit));
+        h.update(std.mem.asBytes(&j.kind));
+    }
+    var ti: u32 = 0;
+    while (ti < n_triggers) : (ti += 1) {
+        hashF32(h, trigger_enter[ti]);
+        hashF32(h, trigger_stay[ti]);
+        hashF32(h, trigger_exit[ti]);
+        h.update(std.mem.asBytes(&trigger_inside[ti]));
+    }
+    var i: u32 = 0;
+    while (i < n_bodies) : (i += 1) {
+        const b = &bodies[i];
+        hashF32(h, b.center.x); hashF32(h, b.center.y); hashF32(h, b.center.z);
+        hashF32(h, b.vel.x); hashF32(h, b.vel.y); hashF32(h, b.vel.z);
+        hashF32(h, b.ang_vel.x); hashF32(h, b.ang_vel.y); hashF32(h, b.ang_vel.z);
+        hashF32(h, b.rotor[0]); hashF32(h, b.rotor[1]); hashF32(h, b.rotor[2]); hashF32(h, b.rotor[3]);
+    }
+}
+
 /// One fixed step: gravity, then substep-clamped move, manifold build,
 /// sequential impulse velocity solve (default 10 iterations), split-impulse
 /// position solve (3 iterations, slop 0.005), and grounded update. Returns the
@@ -2513,6 +3079,8 @@ pub fn step(dt: f32) i32 {
         }
     }
     if (corrupt_sweep) sabotage_sweep_landed = true;
+    var ti0: u32 = 0;
+    while (ti0 < n_triggers) : (ti0 += 1) trigger_seen_sweep[ti0] = false;
     const sub_dt = dt / @as(f32, @floatFromInt(n_sub));
     var total_points: i32 = 0;
     var s: u32 = 0;
@@ -2521,10 +3089,20 @@ pub fn step(dt: f32) i32 {
             i = 0;
             while (i < n_bodies) : (i += 1) {
                 const b = &bodies[i];
-                b.center = add3(b.center, mul3(b.vel, sub_dt));
+                const end = add3(b.center, mul3(b.vel, sub_dt));
+                if (comptime engine_config.PHYSICS_JOINTS) {
+                    if (n_colliders != 0 or n_triggers != 0) {
+                        sweepCcdBody(b, end);
+                    } else {
+                        b.center = end;
+                    }
+                } else {
+                    b.center = end;
+                }
                 integrateRotorBody(b, b.ang_vel, sub_dt);
                 updateBodyDerived(b);
             }
+            if (comptime engine_config.PHYSICS_JOINTS) solveJoints(sub_dt);
         }
         buildContactManifolds();
         prepareManifolds();
@@ -2544,6 +3122,7 @@ pub fn step(dt: f32) i32 {
             bodies[i].grounded = false;
         }
     }
+    if (comptime engine_config.PHYSICS_JOINTS) updateTriggers();
     last_status = .ok;
     return total_points;
 }
@@ -2562,7 +3141,12 @@ const SNAP_MAGIC: u32 = 0x32594850; // "PHY2"
 const SNAP_SCALARS: usize = 15 * 4;
 
 fn snapActive() bool {
-    return n_colliders != 0 or n_bodies != 0 or prev_cache_n != 0 or cart_overlap_n != 0 or cart_last_ray_valid;
+    return n_colliders != 0 or n_bodies != 0 or prev_cache_n != 0 or cart_overlap_n != 0 or cart_last_ray_valid or n_joints != 0 or n_triggers != 0;
+}
+
+fn slice7SnapSize() usize {
+    if (!slice7Active()) return 0;
+    return 8 + @as(usize, n_joints) * @sizeOf(Joint) + @as(usize, n_triggers) * @sizeOf(Trigger) + @as(usize, n_triggers) + 4;
 }
 
 fn snapScalarsSize() usize {
@@ -2575,7 +3159,7 @@ pub fn snapshotSize() usize {
     return head + snapScalarsSize() +
         @as(usize, n_colliders) * @sizeOf(Collider) +
         @as(usize, n_bodies) * @sizeOf(Body) +
-        @as(usize, prev_cache_n) * @sizeOf(CacheEntry);
+        @as(usize, prev_cache_n) * @sizeOf(CacheEntry) + slice7SnapSize();
 }
 
 fn putU32(dst: []u8, off: *usize, v: u32) void {
@@ -2629,6 +3213,22 @@ pub fn writeSnapshot(dst: []u8) usize {
     const pb = std.mem.sliceAsBytes(prev_cache[0..prev_cache_n]);
     @memcpy(dst[o .. o + pb.len], pb);
     o += pb.len;
+    if (slice7Active()) {
+        putU32(dst, &o, n_joints);
+        putU32(dst, &o, n_triggers);
+        const jb = std.mem.sliceAsBytes(joints[0..n_joints]);
+        @memcpy(dst[o .. o + jb.len], jb);
+        o += jb.len;
+        const tb = std.mem.sliceAsBytes(triggers[0..n_triggers]);
+        @memcpy(dst[o .. o + tb.len], tb);
+        o += tb.len;
+        var k: u32 = 0;
+        while (k < n_triggers) : (k += 1) {
+            dst[o] = @intFromBool(trigger_inside[k]);
+            o += 1;
+        }
+        putU32(dst, &o, ccd_sweep_hits);
+    }
     return o;
 }
 
@@ -2644,7 +3244,14 @@ pub fn restoreSnapshot(src: []const u8) bool {
         @as(usize, nc) * @sizeOf(Collider) +
         @as(usize, nb) * @sizeOf(Body) +
         @as(usize, pc) * @sizeOf(CacheEntry);
-    if (src.len != need) return false;
+    if (src.len != need) {
+        if (src.len < need + 8) return false;
+        const nj0 = std.mem.readInt(u32, src[need..][0..4], .little);
+        const nt0 = std.mem.readInt(u32, src[need + 4 ..][0..4], .little);
+        if (nj0 > MAX_JOINTS or nt0 > MAX_TRIGGERS) return false;
+        const extra = 8 + @as(usize, nj0) * @sizeOf(Joint) + @as(usize, nt0) * (@sizeOf(Trigger) + 1) + 4;
+        if (src.len != need + extra) return false;
+    }
     body_gravity = .{ .x = getF32(src, &o), .y = getF32(src, &o), .z = getF32(src, &o) };
     solver_iterations = getU32(src, &o);
     solver_slop = getF32(src, &o);
@@ -2680,6 +3287,36 @@ pub fn restoreSnapshot(src: []const u8) bool {
         const dstb = std.mem.sliceAsBytes(prev_cache[0..pc]);
         @memcpy(dstb, src[o .. o + pb_len]);
         o += pb_len;
+    }
+    if (src.len > need) {
+        const nj = getU32(src, &o);
+        const nt = getU32(src, &o);
+        if (nj > MAX_JOINTS or nt > MAX_TRIGGERS) return false;
+        n_joints = nj;
+        n_triggers = nt;
+        const jb_len = @as(usize, nj) * @sizeOf(Joint);
+        if (jb_len != 0) {
+            @memcpy(std.mem.sliceAsBytes(joints[0..nj]), src[o .. o + jb_len]);
+            o += jb_len;
+        }
+        const tb_len = @as(usize, nt) * @sizeOf(Trigger);
+        if (tb_len != 0) {
+            @memcpy(std.mem.sliceAsBytes(triggers[0..nt]), src[o .. o + tb_len]);
+            o += tb_len;
+        }
+        var k: u32 = 0;
+        while (k < nt) : (k += 1) {
+            trigger_inside[k] = src[o] != 0;
+            o += 1;
+        }
+        ccd_sweep_hits = getU32(src, &o);
+        var q: u32 = 0;
+        while (q < nt) : (q += 1) {
+            trigger_enter[q] = 0.0;
+            trigger_stay[q] = 0.0;
+            trigger_exit[q] = 0.0;
+            trigger_seen_sweep[q] = false;
+        }
     }
     grid_dirty = true;
     return true;
@@ -2745,11 +3382,19 @@ pub fn cartAddBodyBox(center: Vec3, half: Vec3, r: rotor.Rotor, mass: f32, resti
 
 pub fn cartAddBodyAabb(center: Vec3, half: Vec3, mass: f32, restitution: f32, friction: f32) i32 {
     @setFloatMode(.strict);
+    const static_body = finite1(mass) and mass == 0.0;
     if (!finite3(center) or !finite3(half) or half.x <= 0.0 or half.y <= 0.0 or half.z <= 0.0 or
-        !validBodyParams(mass, restitution, friction)) return bodyBad();
+        (!static_body and !validBodyParams(mass, restitution, friction)) or
+        (static_body and (!finite1(restitution) or restitution < 0.0 or restitution > 1.0 or !finite1(friction) or friction < 0.0))) return bodyBad();
     if (n_bodies >= body_cap_limit) return bodyFull();
     const id = n_bodies;
-    bodies[id] = makeBodyCommon(.aabb, center, half, 0.0, zero3(), zero3(), rotor.IDENTITY, mass, restitution, friction, 0.0);
+    bodies[id] = makeBodyCommon(.aabb, center, half, 0.0, zero3(), zero3(), rotor.IDENTITY, if (static_body) 1.0 else mass, restitution, friction, 0.0);
+    if (static_body) {
+        bodies[id].mass = 0.0;
+        bodies[id].inv_mass = 0.0;
+        bodies[id].inv_inertia_body = .{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+        bodies[id].inv_inertia_world = .{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    }
     n_bodies += 1;
     last_status = .ok;
     return @intCast(id);

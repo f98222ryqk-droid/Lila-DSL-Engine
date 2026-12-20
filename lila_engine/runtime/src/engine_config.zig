@@ -84,3 +84,7 @@ pub const VIGNETTE: bool = false;
 /// false = the layer is compiled out entirely — day scenes (a sunlit
 /// racing game) want a clean sky, and the starfield reads as noise there.
 pub const STARFIELD: bool = true;
+/// Slice 7: physics joints, CCD and trigger volumes. 1 = compiled in (default),
+/// 0 = compiled out (dead-feature strip: no joint solver, CCD sweep or trigger
+/// state reaches the Wasm image.
+pub const PHYSICS_JOINTS: bool = true;

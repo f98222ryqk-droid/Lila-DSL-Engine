@@ -1,0 +1,72 @@
+// tests/phys_joints/joints.lila — Slice 7 five-joint + CCD + trigger probe.
+// Driven by tests/phys_joints/joints_scene.lilascene at compile time.
+game { title: "PHYS-JOINTS"  width: 320  height: 240  wrap: false }
+scene_file "joints_scene.lilascene"
+
+global {
+  arr f32[16] info
+  arr fixed[64] raw
+  arr f32[8] fv
+  tg_enter: u16 = 0
+  tg_stay: u16 = 0
+  tg_exit: u16 = 0
+  fast_tg_enter: u16 = 0
+  probe_vx_ok: u16 = 1
+  frames: u16 = 0
+}
+
+fn init() {
+  phys_reset();
+  phys_gravity(0.0f, 0.0f, 0.0f);
+  call scene_physics_init();
+  // Body ids are scene physics nodes in file order:
+  // 0 HingeDoor 1 SliderBlock 2 SpringMass 3 DistanceMass 4 BallMass
+  // 5 FastBox 6 StaticWall 7 ProbeBox
+  phys_set_body_vel(2, 0.0f, 2.0f, 0.0f);
+  phys_set_body_vel(3, 2.0f, 0.0f, 0.0f);
+  phys_set_body_vel(4, 0.0f, 2.0f, 0.0f);
+  phys_set_body_vel(5, 0.0f, 0.0f, 300.0f);
+  phys_set_body_vel(7, 2.0f, 0.0f, 0.0f);
+  let rinfo = phys_joint_read(-1, info, 0);
+  save(17, 0);
+  save(18, int(info[3]));
+  save(19, int(info[0]));
+  save(20, int(info[1]));
+}
+
+fn update() {
+  let c = phys_step(0.016666668f);
+  call scene_trigger_sync();
+  frames += 1;
+  if (__phys_trigger_state[0] > 0.0f) { tg_enter = 1; }
+  if (__phys_trigger_state[1] > 0.0f) { tg_stay = 1; }
+  if (__phys_trigger_state[2] > 0.0f) { tg_exit = 1; }
+  if (__phys_trigger_state[4] > 0.0f) { fast_tg_enter = 1; }
+  phys_get_body_vel(7, fv, 0);
+  if (fv[0] < 1.99f || fv[0] > 2.01f) { probe_vx_ok = 0; }
+  phys_get_body_pos(5, raw, 0);
+  save(10, raw[2]);              // FastBox final z (CCD stops before wall)
+  // joint reads: raw bits in slots 0..2 (measure, impulse, limit_hit)
+  let rj0 = phys_joint_read(0, raw, 0);
+  let rj1 = phys_joint_read(1, raw, 4);
+  let rj2 = phys_joint_read(2, raw, 8);
+  let rj3 = phys_joint_read(3, raw, 12);
+  let rj4 = phys_joint_read(4, raw, 16);
+  phys_get_body_pos(4, raw, 20);
+  save(22, raw[16]);                      // ball anchor separation measure
+  save(0, raw[0]); save(1, raw[2]);       // hinge measure / limit_hit
+  save(2, raw[4]); save(3, raw[6]);       // slider measure / limit_hit
+  save(4, raw[8]); save(5, raw[9]);       // spring measure / impulse
+  save(6, raw[12]);                       // distance measure
+  save(7, raw[20]); save(8, raw[21]); save(9, raw[22]); // ball center xyz
+  phys_get_body_pos(7, raw, 28);
+  save(11, raw[28]);                      // ProbeBox final x
+  save(12, tg_enter); save(13, tg_stay); save(14, tg_exit);
+  save(15, probe_vx_ok);
+  save(16, fast_tg_enter);
+  let rinfo2 = phys_joint_read(-1, info, 0);
+  save(17, int(info[2]));
+  save(21, phys_step(0.0f));              // status probe after zero-dt step
+}
+
+fn draw() { for (n: SceneNode) { call scene_draw_node(n); } }

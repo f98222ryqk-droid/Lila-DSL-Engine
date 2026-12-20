@@ -1,0 +1,23 @@
+game { title: "LEG-BALL"  width: 320  height: 240  wrap: false }
+render #scene { prim glow m (8); }
+global { arr fixed[16] raw arr f32[8] fv }
+fn init() {
+  phys_reset(); phys_gravity(0.0f, 0.0f, 0.0f);
+  let b0 = phys_add_body(11.5f, 2.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f, 0.0f, 0.5f);
+  phys_set_body_vel(b0, 0.0f, 2.0f, 0.0f);
+  let j0 = phys_add_joint(4, b0, -1, 0.5f, 0.0f, 0.0f, 12.0f, 2.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+  save(0, j0); save(1, phys_status());
+}
+fn update() {
+  let c = phys_step(0.016666668f);
+  phys_get_body_pos(0, raw, 0);
+  phys_get_body_vel(0, raw, 4);
+  let rj = phys_joint_read(0, raw, 8);
+  save(2, raw[0]); save(3, raw[1]); save(4, raw[2]);
+  save(5, raw[4]);
+  save(6, raw[8]); save(7, raw[9]); save(8, raw[10]); save(9, raw[11]);
+  let r = phys_joint_read(-1, fv, 0);
+  save(10, int(fv[3]));
+  save(11, c);
+}
+fn draw() { }

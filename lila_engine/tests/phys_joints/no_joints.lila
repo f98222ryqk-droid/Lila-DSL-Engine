@@ -1,0 +1,21 @@
+// tests/phys_joints/no_joints.lila — dead-feature strip proof cart.
+// Uses dynamic bodies and the fixed step but declares no joints and no
+// triggers, so it must run byte-identically with PHYSICS_JOINTS on and off.
+game { title: "NO-JOINTS"  width: 320  height: 240  wrap: false }
+render #scene { prim glow m (8); }
+global { arr fixed[16] raw }
+fn init() {
+  phys_reset();
+  phys_gravity(0.0f, -9.8f, 0.0f);
+  let b0 = phys_add_body(0.0f, 2.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f, 0.0f, 0.5f);
+  phys_set_body_vel(b0, 1.0f, 0.0f, 0.0f);
+}
+fn update() {
+  let c = phys_step(0.016666668f);
+  phys_get_body_pos(0, raw, 0);
+  save(0, raw[0]);
+  save(1, raw[1]);
+  save(2, raw[2]);
+  save(3, c);
+}
+fn draw() { }

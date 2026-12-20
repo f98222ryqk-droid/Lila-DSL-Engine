@@ -1411,6 +1411,55 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Int)
         }
+        "phys_add_joint" => {
+            if args.len() != 18 {
+                return Err(format!("line {}: phys_add_joint takes 18 args", crate::diag::cur_pos()));
+            }
+            for i in 0..3 {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::Int {
+                    return Err(format!("line {}: phys_add_joint arg {} must be int, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            for i in 3..18 {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::F32 {
+                    return Err(format!("line {}: phys_add_joint arg {} must be f32, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            Ok(VT::Int)
+        }
+        "phys_joint_read" | "phys_trigger_read" => {
+            if args.len() != 3 {
+                return Err(format!("line {}: {} takes 3 args (id, out_array, offset)", crate::diag::cur_pos(), name));
+            }
+            for i in [0usize, 2] {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::Int {
+                    return Err(format!("line {}: {} arg {} must be int, got {:?}", crate::diag::cur_pos(), name, i + 1, vt));
+                }
+            }
+            let oname = match &args[1] {
+                Expr::Ident(n) => n.clone(),
+                _ => return Err(format!("line {}: {} output must be a global array name", crate::diag::cur_pos(), name)),
+            };
+            if !r.arr_index.contains_key(&(crate::checker::GLOBAL_ENT, oname.clone())) {
+                return Err(format!("line {}: {} output '{}' is not a global array", crate::diag::cur_pos(), name, oname));
+            }
+            Ok(VT::Int)
+        }
+        "phys_add_trigger" => {
+            if args.len() != 6 {
+                return Err(format!("line {}: phys_add_trigger(cx, cy, cz, hx, hy, hz) takes six f32 args", crate::diag::cur_pos()));
+            }
+            for (i, a) in args.iter().enumerate() {
+                let vt = expr_type(a, env, f, r)?;
+                if vt != VT::F32 {
+                    return Err(format!("line {}: phys_add_trigger arg {} must be f32, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            Ok(VT::Int)
+        }
         "phys_add_body" => {
             let n = args.len();
             let (scalar_idxs, rotor_idx, off_idx): (Vec<usize>, Option<usize>, Option<usize>) = match n {

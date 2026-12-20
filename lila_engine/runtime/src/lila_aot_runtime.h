@@ -248,6 +248,10 @@ void    lila_phys_get_body_rot(int32_t id, int32_t out_arr, int32_t off);
 void    lila_phys_apply_impulse(int32_t id, int32_t ix, int32_t iy, int32_t iz, int32_t px, int32_t py, int32_t pz);
 void    lila_phys_apply_torque_impulse(int32_t id, int32_t tx, int32_t ty, int32_t tz);
 void    lila_phys_set_solver(int32_t iterations, int32_t slop, int32_t threshold);
+int32_t lila_phys_add_joint(int32_t kind, int32_t a, int32_t b, int32_t ax, int32_t ay, int32_t az, int32_t bx, int32_t by, int32_t bz, int32_t ux, int32_t uy, int32_t uz, int32_t lower, int32_t upper, int32_t motor_speed, int32_t motor_force, int32_t stiffness, int32_t damping);
+int32_t lila_phys_joint_read(int32_t id, int32_t out_arr, int32_t off);
+int32_t lila_phys_add_trigger(int32_t x, int32_t y, int32_t z, int32_t hx, int32_t hy, int32_t hz);
+int32_t lila_phys_trigger_read(int32_t id, int32_t out_arr, int32_t off);
 
 /* v11 ARRAYS (raw plane cells; the interpreter's mask/mod indexing lives in
  * these bridge calls — identical soft-land semantics). The 64-bit forms move

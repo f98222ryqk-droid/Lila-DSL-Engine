@@ -188,3 +188,36 @@ that later lines still refer to should be last. Errors use existing named codes
 `scripts/test_editor_shell.sh` proves `edit -> check -> save` is canonical and
 re-loads. The web page exports TOML in memory through the LILA export buffer;
 the native CLI is the filesystem round-trip proof.
+
+## Physics declarations (Slice 7)
+
+Nodes may declare a physics body with `body = "dynamic" | "static"`,
+`half = [hx, hy, hz]`, optional `mass`, `restitution` (0..1) and `friction`.
+Dynamic bodies need positive mass; static bodies use mass 0 and act as solid
+CCD/collision targets.
+
+Top-level `[[joint]]` and `[[trigger]]` tables are validated at compile time:
+
+```toml
+[[joint]]
+name = "door_hinge"
+type = "hinge"          # hinge | slider | spring | distance | ball
+a = "HingeDoor"
+b = "world"             # "world" or another physics body node
+anchor_a = [0, 0, 0]    # local to body a
+anchor_b = [0, 1, 0]    # local to body b, or world when b = "world"
+axis = [0, 1, 0]        # local to body a (hinge/slider)
+lower = -0.4
+upper = 0.4
+motor_speed = 2.0
+motor_force = 100.0     # spring adds stiffness, damping, length; distance adds length
+
+[[trigger]]
+name = "gate_volume"
+center = [18, 1, 0]
+half = [0.5, 0.5, 0.5]
+```
+
+Bad joint/trigger declarations fail with `E_SCENE_BAD_JOINT` /
+`E_SCENE_BAD_TRIGGER`. Canonical `lilac scene save` round-trips these tables,
+and scenes with no physics fields format and lower exactly as before.

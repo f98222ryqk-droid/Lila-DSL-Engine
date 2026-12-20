@@ -1,0 +1,169 @@
+# Slice 7 physics scene — five joints, CCD fast box, trigger volumes.
+format = "lilascene"
+version = 1
+name = "joints_probe"
+width = 320
+height = 240
+
+[[node]]
+name = "HingeDoor"
+type = "3D"
+position = [0.0, 1.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "dynamic"
+half = [0.5, 0.5, 0.1]
+mass = 2.0
+restitution = 0.0
+friction = 0.2
+
+[[node]]
+name = "SliderBlock"
+type = "3D"
+position = [3.0, 1.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "dynamic"
+half = [0.4, 0.4, 0.4]
+mass = 1.0
+restitution = 0.0
+friction = 0.5
+
+[[node]]
+name = "SpringMass"
+type = "3D"
+position = [6.0, 2.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "dynamic"
+half = [0.5, 0.5, 0.5]
+mass = 1.0
+restitution = 0.0
+friction = 0.5
+
+[[node]]
+name = "DistanceMass"
+type = "3D"
+position = [9.0, 2.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "dynamic"
+half = [0.4, 0.4, 0.4]
+mass = 1.0
+restitution = 0.0
+friction = 0.5
+
+[[node]]
+name = "BallMass"
+type = "3D"
+position = [11.5, 2.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "dynamic"
+half = [0.4, 0.4, 0.4]
+mass = 1.0
+restitution = 0.0
+friction = 0.5
+
+[[node]]
+name = "FastBox"
+type = "3D"
+position = [0.0, 3.0, -6.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "dynamic"
+half = [0.5, 0.5, 0.5]
+mass = 1.0
+restitution = 0.0
+friction = 0.5
+
+[[node]]
+name = "StaticWall"
+type = "3D"
+position = [0.0, 3.0, -3.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "static"
+half = [2.0, 2.0, 0.2]
+mass = 0.0
+restitution = 0.0
+friction = 0.5
+
+[[node]]
+name = "ProbeBox"
+type = "3D"
+position = [16.0, 1.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "dynamic"
+half = [0.3, 0.3, 0.3]
+mass = 1.0
+restitution = 0.0
+friction = 0.5
+
+[[joint]]
+name = "door_hinge"
+type = "hinge"
+a = "HingeDoor"
+b = "world"
+anchor_a = [0.0, 0.0, 0.0]
+anchor_b = [0.0, 1.0, 0.0]
+axis = [0.0, 1.0, 0.0]
+lower = -0.4
+upper = 0.4
+motor_speed = 2.0
+motor_force = 100.0
+
+[[joint]]
+name = "rail_slider"
+type = "slider"
+a = "SliderBlock"
+b = "world"
+anchor_a = [0.0, 0.0, 0.0]
+anchor_b = [3.0, 1.0, 0.0]
+axis = [1.0, 0.0, 0.0]
+lower = 0.0
+upper = 0.5
+motor_speed = -1.0
+motor_force = 50.0
+
+[[joint]]
+name = "coil_spring"
+type = "spring"
+a = "SpringMass"
+b = "world"
+anchor_a = [0.0, 0.0, 0.0]
+anchor_b = [6.0, 0.0, 0.0]
+axis = [0.0, 1.0, 0.0]
+stiffness = 20.0
+damping = 2.0
+length = 2.0
+
+[[joint]]
+name = "rod_distance"
+type = "distance"
+a = "DistanceMass"
+b = "world"
+anchor_a = [0.0, 0.0, 0.0]
+anchor_b = [9.0, 0.0, 0.0]
+axis = [0.0, 1.0, 0.0]
+length = 2.0
+
+[[joint]]
+name = "ball_socket"
+type = "ball"
+a = "BallMass"
+b = "world"
+anchor_a = [0.5, 0.0, 0.0]
+anchor_b = [12.0, 2.0, 0.0]
+axis = [0.0, 1.0, 0.0]
+
+[[trigger]]
+name = "gate_volume"
+center = [18.0, 1.0, 0.0]
+half = [0.5, 0.5, 0.5]
+
+[[trigger]]
+name = "fast_gate"
+center = [0.0, 3.0, -4.5]
+half = [1.0, 1.0, 0.5]

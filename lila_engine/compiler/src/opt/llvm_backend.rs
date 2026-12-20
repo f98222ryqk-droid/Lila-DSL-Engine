@@ -2127,6 +2127,47 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.w(&format!("call void @lila_phys_set_solver(i32 {}, i32 {}, i32 {})", p[2], p[1], p[0]));
             next
         }
+        OP_PHYS_BODY if a == 11 => {
+            let p = e.popn(18);
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_add_joint(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})",
+                    v, p[17], p[16], p[15], p[14], p[13], p[12], p[11], p[10], p[9], p[8], p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 12 => {
+            let p = e.popn(3);
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_joint_read(i32 {}, i32 {}, i32 {})", v, p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 13 => {
+            let p = e.popn(6);
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_add_trigger(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", v, p[5], p[4], p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 14 => {
+            let p = e.popn(3);
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_phys_trigger_read(i32 {}, i32 {}, i32 {})", v, p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
         OP_F32_SQRT => {
             let av = e.pop();
             let r = {
@@ -2725,6 +2766,10 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare void @lila_phys_apply_impulse(i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_phys_apply_torque_impulse(i32, i32, i32, i32)",
     "declare void @lila_phys_set_solver(i32, i32, i32)",
+    "declare i32 @lila_phys_add_joint(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)",
+    "declare i32 @lila_phys_joint_read(i32, i32, i32)",
+    "declare i32 @lila_phys_add_trigger(i32, i32, i32, i32, i32, i32)",
+    "declare i32 @lila_phys_trigger_read(i32, i32, i32)",
     "declare i32 @lila_fsm_next(i32, i32, i32)",
     "",
     "declare i32 @lila_ld_garr(i32, i32)",

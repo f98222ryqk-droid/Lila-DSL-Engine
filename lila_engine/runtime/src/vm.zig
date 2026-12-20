@@ -2543,6 +2543,48 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const iters = pop();
                     aot_bridge.lila_phys_set_solver(iters, slop, th);
                 },
+                11 => {
+                    const damping = pop();
+                    const stiffness = pop();
+                    const motor_force = pop();
+                    const motor_speed = pop();
+                    const upper = pop();
+                    const lower = pop();
+                    const uz = pop();
+                    const uy = pop();
+                    const ux = pop();
+                    const bz = pop();
+                    const by = pop();
+                    const bx = pop();
+                    const az = pop();
+                    const ay = pop();
+                    const ax = pop();
+                    const body_b = pop();
+                    const body_a = pop();
+                    const kind = pop();
+                    push(aot_bridge.lila_phys_add_joint(kind, body_a, body_b, ax, ay, az, bx, by, bz, ux, uy, uz, lower, upper, motor_speed, motor_force, stiffness, damping));
+                },
+                12 => {
+                    const off = pop();
+                    const out_arr = pop();
+                    const id = pop();
+                    push(aot_bridge.lila_phys_joint_read(id, out_arr, off));
+                },
+                13 => {
+                    const hz = pop();
+                    const hy = pop();
+                    const hx = pop();
+                    const z = pop();
+                    const y = pop();
+                    const x = pop();
+                    push(aot_bridge.lila_phys_add_trigger(x, y, z, hx, hy, hz));
+                },
+                14 => {
+                    const off = pop();
+                    const out_arr = pop();
+                    const id = pop();
+                    push(aot_bridge.lila_phys_trigger_read(id, out_arr, off));
+                },
                 else => {},
             }
         },

@@ -3127,6 +3127,31 @@ impl<'a> Gen<'a> {
                         }
                         Ok(VT::Int)
                     }
+                    "phys_add_joint" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 11));
+                        Ok(VT::Int)
+                    }
+                    "phys_joint_read" | "phys_trigger_read" => {
+                        let sel = if name == "phys_joint_read" { 12 } else { 14 };
+                        let what = if sel == 12 { "phys_joint_read" } else { "phys_trigger_read" };
+                        self.gen_expr(&args[0], env, f, refs)?;
+                        let oname = match &args[1] {
+                            Expr::Ident(n) => n.clone(),
+                            _ => return Err(crate::diag::internal(&format!("{} output not ident", what))),
+                        };
+                        let oid = *self.arrs.get(&(GLOBAL_ENT, oname))
+                            .ok_or_else(|| crate::diag::internal(&format!("{} output array missing", what)))?;
+                        self.push_const(oid as i32);
+                        self.gen_expr(&args[2], env, f, refs)?;
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, sel));
+                        Ok(VT::Int)
+                    }
+                    "phys_add_trigger" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 13));
+                        Ok(VT::Int)
+                    }
                     "phys_step" => {
                         self.gen_expr(&args[0], env, f, refs)?;
                         self.instrs.push(Instr::a(OP_PHYS_BODY, 4));

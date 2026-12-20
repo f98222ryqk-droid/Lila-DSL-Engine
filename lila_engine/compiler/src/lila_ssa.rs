@@ -1127,6 +1127,10 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                             "phys_apply_impulse" => Some((0, 7)),
                             "phys_apply_torque_impulse" => Some((0, 4)),
                             "phys_set_solver" => Some((0, 3)),
+                            "phys_add_joint" => Some((0, 18)),
+                            "phys_joint_read" => Some((1, 2)),
+                            "phys_add_trigger" => Some((0, 6)),
+                            "phys_trigger_read" => Some((1, 2)),
                             "phys_reset" => Some((0, 0)),
                             _ => None,
                         };
@@ -1149,7 +1153,8 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         }
                         let ret_ok = match op.as_str() {
                             "arr_load" => inst.ty.is_scalar() && inst.ty != SsaTy::Handle,
-                            "sim_grid_circle" | "sim_grid_box" | "astar" | "phys_add_body" => inst.ty == SsaTy::I32,
+                            "sim_grid_circle" | "sim_grid_box" | "astar" | "phys_add_body"
+                            | "phys_add_joint" | "phys_joint_read" | "phys_add_trigger" | "phys_trigger_read" => inst.ty == SsaTy::I32,
                             _ => inst.ty == SsaTy::Void,
                         };
                         if !ret_ok {
@@ -2989,6 +2994,29 @@ impl<'a> Lower<'a> {
                         let mut regs = Vec::new();
                         for i in 1..6 { regs.push(self.native_arg(b, env, &args[i])?); }
                         let dst = b.emit(SsaTy::I32, InstKind::Native { op: "sim_grid_box".into(), refs: vec![pos, out], args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "phys_add_joint" => {
+                        if args.len() != 18 { return Err("LILA-SSA lower: phys_add_joint takes 18 args".to_string()); }
+                        let mut regs = Vec::new();
+                        for a in args { regs.push(self.native_arg(b, env, a)?); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "phys_add_joint".into(), refs: vec![], args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "phys_joint_read" | "phys_trigger_read" => {
+                        if args.len() != 3 { return Err(format!("LILA-SSA lower: {} takes 3 args", name)); }
+                        let (out, _) = array_ref(self.sym, &args[1])?;
+                        let mut regs = Vec::new();
+                        regs.push(self.native_arg(b, env, &args[0])?);
+                        regs.push(self.native_arg(b, env, &args[2])?);
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: name.clone(), refs: vec![out], args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "phys_add_trigger" => {
+                        if args.len() != 6 { return Err("LILA-SSA lower: phys_add_trigger takes 6 args".to_string()); }
+                        let mut regs = Vec::new();
+                        for a in args { regs.push(self.native_arg(b, env, a)?); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "phys_add_trigger".into(), refs: vec![], args: regs })?;
                         return Ok((dst, SsaTy::I32, None));
                     }
                     "phys_add_body" => {

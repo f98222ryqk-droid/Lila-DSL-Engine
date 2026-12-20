@@ -155,6 +155,7 @@ pub fn stateHash(frame: u32) u64 {
     while (g < l1) : (g += 1) h.update(std.mem.asBytes(&c.l1_hash[g]));
     const s = readScalars();
     h.update(std.mem.asBytes(&s));
+    phys3d.hashState(&h);
     return h.final();
 }
 
@@ -229,6 +230,7 @@ pub fn stateHashLegacy(frame: u32) u64 {
     h.update(c.mem[0..used]);
     const s = readScalars();
     h.update(std.mem.asBytes(&s));
+    phys3d.hashState(&h);
     return h.final();
 }
 

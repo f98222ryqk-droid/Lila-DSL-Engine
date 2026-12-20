@@ -40,6 +40,8 @@ pub const E_BAD_FIELD: &str = "E_SCENE_BAD_FIELD";
 pub const E_BAD_COLOR: &str = "E_SCENE_BAD_COLOR";
 pub const E_BAD_VISUAL: &str = "E_SCENE_BAD_VISUAL";
 pub const E_BAD_GAMEPLAY: &str = "E_SCENE_BAD_GAMEPLAY";
+pub const E_BAD_JOINT: &str = "E_SCENE_BAD_JOINT";
+pub const E_BAD_TRIGGER: &str = "E_SCENE_BAD_TRIGGER";
 
 /// Every named error code this module can emit (the gate iterates this list).
 pub const ERROR_CODES: &[&str] = &[
@@ -57,6 +59,8 @@ pub const ERROR_CODES: &[&str] = &[
     E_BAD_COLOR,
     E_BAD_VISUAL,
     E_BAD_GAMEPLAY,
+    E_BAD_JOINT,
+    E_BAD_TRIGGER,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,6 +172,21 @@ pub struct Gameplay {
     pub script: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyKind {
+    Dynamic,
+    Static,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodyPhysics {
+    pub kind: BodyKind,
+    pub half: [Fix32; 3],
+    pub mass: Fix32,
+    pub restitution: Fix32,
+    pub friction: Fix32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SceneNode {
     pub name: String,
@@ -178,6 +197,41 @@ pub struct SceneNode {
     pub scale: [Fix32; 3],
     pub visual: Option<Visual>,
     pub gameplay: Option<Gameplay>,
+    pub physics: Option<BodyPhysics>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JointType {
+    Hinge,
+    Slider,
+    Spring,
+    Distance,
+    Ball,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneJoint {
+    pub name: String,
+    pub kind: JointType,
+    pub a: String,
+    pub b: String, // "world" or a body node name
+    pub anchor_a: [Fix32; 3],
+    pub anchor_b: [Fix32; 3],
+    pub axis: [Fix32; 3],
+    pub lower: Fix32,
+    pub upper: Fix32,
+    pub motor_speed: Fix32,
+    pub motor_force: Fix32,
+    pub stiffness: Fix32,
+    pub damping: Fix32,
+    pub length: Fix32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneTrigger {
+    pub name: String,
+    pub center: [Fix32; 3],
+    pub half: [Fix32; 3],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,6 +242,8 @@ pub struct Scene {
     pub width: u32,
     pub height: u32,
     pub nodes: Vec<SceneNode>,
+    pub joints: Vec<SceneJoint>,
+    pub triggers: Vec<SceneTrigger>,
 }
 
 // ---------------------------------------------------------------------------
@@ -420,6 +476,11 @@ struct RawNode {
     collider: Option<(String, u32)>,
     tag: Option<(String, u32)>,
     script: Option<(String, u32)>,
+    body: Option<(String, u32)>,
+    half: Option<([Fix32; 3], u32)>,
+    mass: Option<(Fix32, u32)>,
+    restitution: Option<(Fix32, u32)>,
+    friction: Option<(Fix32, u32)>,
     seen: Vec<String>,
 }
 
@@ -440,6 +501,11 @@ impl RawNode {
             collider: None,
             tag: None,
             script: None,
+            body: None,
+            half: None,
+            mass: None,
+            restitution: None,
+            friction: None,
             seen: Vec::new(),
         }
     }
@@ -456,6 +522,57 @@ impl RawNode {
     }
 }
 
+struct RawJoint {
+    line: u32,
+    name: Option<(String, u32)>,
+    kind: Option<(String, u32)>,
+    a: Option<(String, u32)>,
+    b: Option<(String, u32)>,
+    anchor_a: Option<([Fix32; 3], u32)>,
+    anchor_b: Option<([Fix32; 3], u32)>,
+    axis: Option<([Fix32; 3], u32)>,
+    lower: Option<(Fix32, u32)>,
+    upper: Option<(Fix32, u32)>,
+    motor_speed: Option<(Fix32, u32)>,
+    motor_force: Option<(Fix32, u32)>,
+    stiffness: Option<(Fix32, u32)>,
+    damping: Option<(Fix32, u32)>,
+    length: Option<(Fix32, u32)>,
+    seen: Vec<String>,
+}
+impl RawJoint {
+    fn new(line: u32) -> Self {
+        RawJoint { line, name: None, kind: None, a: None, b: None, anchor_a: None, anchor_b: None,
+            axis: None, lower: None, upper: None, motor_speed: None, motor_force: None,
+            stiffness: None, damping: None, length: None, seen: Vec::new() }
+    }
+}
+struct RawTrigger {
+    line: u32,
+    name: Option<(String, u32)>,
+    center: Option<([Fix32; 3], u32)>,
+    half: Option<([Fix32; 3], u32)>,
+    seen: Vec<String>,
+}
+impl RawTrigger {
+    fn new(line: u32) -> Self {
+        RawTrigger { line, name: None, center: None, half: None, seen: Vec::new() }
+    }
+}
+fn parse_fix_scalar(v: &Val, line: u32, what: &str, code: &'static str) -> Result<Fix32, SceneError> {
+    match v {
+        Val::Num(n) => Fix32::from_f64(*n, line, code).map_err(|mut e| { e.msg = format!("{}: {}", what, e.msg); e }),
+        _ => Err(SceneError::new(code, line, format!("{}: expected a decimal number", what))),
+    }
+}
+fn check_dup_seen(seen: &mut Vec<String>, key: &str, line: u32, code: &'static str, what: &str) -> Result<(), SceneError> {
+    if seen.iter().any(|k| k == key) {
+        return Err(SceneError::new(code, line, format!("duplicate {} key '{}'", what, key)));
+    }
+    seen.push(key.to_string());
+    Ok(())
+}
+
 /// Parse and validate a `.lilascene` document. `file` is only used by the
 /// caller to render the error; the line is stored in `SceneError`.
 pub fn parse_scene(text: &str) -> Result<Scene, SceneError> {
@@ -466,7 +583,11 @@ pub fn parse_scene(text: &str) -> Result<Scene, SceneError> {
     let mut width: Option<(u32, u32)> = None;
     let mut height: Option<(u32, u32)> = None;
     let mut raw_nodes: Vec<RawNode> = Vec::new();
+    let mut raw_joints: Vec<RawJoint> = Vec::new();
+    let mut raw_triggers: Vec<RawTrigger> = Vec::new();
     let mut cur: Option<RawNode> = None;
+    let mut cur_joint: Option<RawJoint> = None;
+    let mut cur_trigger: Option<RawTrigger> = None;
     let mut top_seen: Vec<String> = Vec::new();
 
     for (i, rawline) in text.lines().enumerate() {
@@ -476,18 +597,20 @@ pub fn parse_scene(text: &str) -> Result<Scene, SceneError> {
         if t.is_empty() {
             continue;
         }
-        if t == "[[node]]" {
-            if let Some(n) = cur.take() {
-                raw_nodes.push(n);
-            }
-            cur = Some(RawNode::new(ln));
+        if t == "[[node]]" || t == "[[joint]]" || t == "[[trigger]]" {
+            if let Some(n) = cur.take() { raw_nodes.push(n); }
+            if let Some(j) = cur_joint.take() { raw_joints.push(j); }
+            if let Some(j) = cur_trigger.take() { raw_triggers.push(j); }
+            if t == "[[node]]" { cur = Some(RawNode::new(ln)); }
+            else if t == "[[joint]]" { cur_joint = Some(RawJoint::new(ln)); }
+            else { cur_trigger = Some(RawTrigger::new(ln)); }
             continue;
         }
         if t.starts_with("[[") || t.starts_with('[') {
             return Err(SceneError::new(
                 E_SYNTAX,
                 ln,
-                format!("unknown table '{}': the only table is [[node]]", t),
+                format!("unknown table '{}': allowed tables are [[node]], [[joint]] and [[trigger]]", t),
             ));
         }
         let eq = match line.find('=') {
@@ -508,7 +631,49 @@ pub fn parse_scene(text: &str) -> Result<Scene, SceneError> {
         if val_txt.is_empty() {
             return Err(SceneError::new(E_SYNTAX, ln, format!("key '{}' has no value", key)));
         }
-        if let Some(n) = cur.as_mut() {
+        if let Some(j) = cur_joint.as_mut() {
+            check_dup_seen(&mut j.seen, key, ln, E_BAD_JOINT, "joint")?;
+            match key {
+                "name" => j.name = Some((parse_string(val_txt, ln, "joint name").map_err(|mut e| { e.code = E_BAD_JOINT.into(); e })?, ln)),
+                "type" => j.kind = Some((parse_string(val_txt, ln, "joint type").map_err(|mut e| { e.code = E_BAD_JOINT.into(); e })?, ln)),
+                "a" => j.a = Some((parse_string(val_txt, ln, "joint a").map_err(|mut e| { e.code = E_BAD_JOINT.into(); e })?, ln)),
+                "b" => j.b = Some((parse_string(val_txt, ln, "joint b").map_err(|mut e| { e.code = E_BAD_JOINT.into(); e })?, ln)),
+                "anchor_a" | "anchor_b" | "axis" => {
+                    let val = parse_val(val_txt, ln, key).map_err(|mut e| { e.code = E_BAD_JOINT.into(); e })?;
+                    let v = parse_vec3(&val, ln, key).map_err(|mut e| { e.code = E_BAD_JOINT.into(); e })?;
+                    match key {
+                        "anchor_a" => j.anchor_a = Some((v, ln)),
+                        "anchor_b" => j.anchor_b = Some((v, ln)),
+                        _ => j.axis = Some((v, ln)),
+                    }
+                }
+                "lower" | "upper" | "motor_speed" | "motor_force" | "stiffness" | "damping" | "length" => {
+                    let val = parse_val(val_txt, ln, key).map_err(|mut e| { e.code = E_BAD_JOINT.into(); e })?;
+                    let v = parse_fix_scalar(&val, ln, key, E_BAD_JOINT)?;
+                    match key {
+                        "lower" => j.lower = Some((v, ln)),
+                        "upper" => j.upper = Some((v, ln)),
+                        "motor_speed" => j.motor_speed = Some((v, ln)),
+                        "motor_force" => j.motor_force = Some((v, ln)),
+                        "stiffness" => j.stiffness = Some((v, ln)),
+                        "damping" => j.damping = Some((v, ln)),
+                        _ => j.length = Some((v, ln)),
+                    }
+                }
+                other => return Err(SceneError::new(E_BAD_JOINT, ln, format!("unknown joint key '{}'", other))),
+            }
+        } else if let Some(tr) = cur_trigger.as_mut() {
+            check_dup_seen(&mut tr.seen, key, ln, E_BAD_TRIGGER, "trigger")?;
+            match key {
+                "name" => tr.name = Some((parse_string(val_txt, ln, "trigger name").map_err(|mut e| { e.code = E_BAD_TRIGGER.into(); e })?, ln)),
+                "center" | "half" => {
+                    let val = parse_val(val_txt, ln, key).map_err(|mut e| { e.code = E_BAD_TRIGGER.into(); e })?;
+                    let v = parse_vec3(&val, ln, key).map_err(|mut e| { e.code = E_BAD_TRIGGER.into(); e })?;
+                    if key == "center" { tr.center = Some((v, ln)); } else { tr.half = Some((v, ln)); }
+                }
+                other => return Err(SceneError::new(E_BAD_TRIGGER, ln, format!("unknown trigger key '{}'", other))),
+            }
+        } else if let Some(n) = cur.as_mut() {
             n.check_dup(key, ln)?;
             match key {
                 "name" => {
@@ -542,12 +707,27 @@ pub fn parse_scene(text: &str) -> Result<Scene, SceneError> {
                 "collider" => n.collider = Some((parse_string(val_txt, ln, "collider")?, ln)),
                 "tag" => n.tag = Some((parse_string(val_txt, ln, "tag")?, ln)),
                 "script" => n.script = Some((parse_string(val_txt, ln, "script")?, ln)),
+                "body" => n.body = Some((parse_string(val_txt, ln, "body")?, ln)),
+                "half" => {
+                    let val = parse_val(val_txt, ln, key)?;
+                    let v = parse_vec3(&val, ln, key)?;
+                    n.half = Some((v, ln));
+                }
+                "mass" | "restitution" | "friction" => {
+                    let val = parse_val(val_txt, ln, key)?;
+                    let v = parse_fix_scalar(&val, ln, key, E_BAD_NUMBER)?;
+                    match key {
+                        "mass" => n.mass = Some((v, ln)),
+                        "restitution" => n.restitution = Some((v, ln)),
+                        _ => n.friction = Some((v, ln)),
+                    }
+                }
                 other => {
                     return Err(SceneError::new(
                         E_BAD_FIELD,
                         ln,
                         format!(
-                            "unknown node key '{}' (allowed: name parent type position rotation scale shape mesh material color collider tag script)",
+                            "unknown node key '{}' (allowed: name parent type position rotation scale shape mesh material color collider tag script body half mass restitution friction)",
                             other
                         ),
                     ))
@@ -621,9 +801,9 @@ pub fn parse_scene(text: &str) -> Result<Scene, SceneError> {
             }
         }
     }
-    if let Some(n) = cur.take() {
-        raw_nodes.push(n);
-    }
+    if let Some(n) = cur.take() { raw_nodes.push(n); }
+    if let Some(j) = cur_joint.take() { raw_joints.push(j); }
+    if let Some(j) = cur_trigger.take() { raw_triggers.push(j); }
     let _ = format_set;
     let (ver, _ver_line) = match version {
         Some(v) => v,
@@ -834,8 +1014,42 @@ pub fn parse_scene(text: &str) -> Result<Scene, SceneError> {
             gameplay = Some(Gameplay { collider, tag, script });
         }
 
+        let has_any_physics = rn.body.is_some() || rn.half.is_some() || rn.mass.is_some()
+            || rn.restitution.is_some() || rn.friction.is_some();
+        let mut physics: Option<BodyPhysics> = None;
+        if has_any_physics {
+            let (bs, bline) = match &rn.body {
+                Some(v) => v.clone(),
+                None => return Err(SceneError::new(E_BAD_GAMEPLAY, rn.line, format!("node '{}': physics fields need `body = \"dynamic\"` or `\"static\"`", name))),
+            };
+            let bkind = match bs.as_str() {
+                "dynamic" => BodyKind::Dynamic,
+                "static" => BodyKind::Static,
+                other => return Err(SceneError::new(E_BAD_GAMEPLAY, bline, format!("node '{}': unknown body '{}' (want dynamic or static)", name, other))),
+            };
+            let half = match &rn.half {
+                Some((h, _)) => *h,
+                None => return Err(SceneError::new(E_MISSING_FIELD, rn.line, format!("node '{}': body needs `half = [hx, hy, hz]`", name))),
+            };
+            if half.iter().any(|h| h.0 <= 0) {
+                return Err(SceneError::new(E_BAD_GAMEPLAY, rn.line, format!("node '{}': half extents must be positive", name)));
+            }
+            let mass = rn.mass.map(|v| v.0).unwrap_or(Fix32(1i64 << 32));
+            if bkind == BodyKind::Dynamic && mass.0 <= 0 {
+                return Err(SceneError::new(E_BAD_GAMEPLAY, rn.line, format!("node '{}': dynamic body mass must be positive", name)));
+            }
+            let restitution = rn.restitution.map(|v| v.0).unwrap_or(Fix32(0));
+            let friction = rn.friction.map(|v| v.0).unwrap_or(Fix32(1i64 << 31));
+            if restitution.0 < 0 || restitution.0 > (1i64 << 32) {
+                return Err(SceneError::new(E_BAD_GAMEPLAY, rn.line, format!("node '{}': restitution must be in 0..=1", name)));
+            }
+            if friction.0 < 0 {
+                return Err(SceneError::new(E_BAD_GAMEPLAY, rn.line, format!("node '{}': friction must be non-negative", name)));
+            }
+            physics = Some(BodyPhysics { kind: bkind, half, mass, restitution, friction });
+        }
         let parent = rn.parent.as_ref().map(|(p, _)| p.clone());
-        nodes.push(SceneNode { name, parent, kind, position, rotation, scale, visual, gameplay });
+        nodes.push(SceneNode { name, parent, kind, position, rotation, scale, visual, gameplay, physics });
     }
 
     // parent existence
@@ -897,6 +1111,133 @@ pub fn parse_scene(text: &str) -> Result<Scene, SceneError> {
         }
     }
 
+    // Slice 7: joints and trigger volumes reference named physics body nodes.
+    let mut body_index: HashMap<String, usize> = HashMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        if n.physics.is_some() { body_index.insert(n.name.clone(), i); }
+    }
+    let mut joints: Vec<SceneJoint> = Vec::with_capacity(raw_joints.len());
+    for rj in &raw_joints {
+        let (jname, jline) = match &rj.name {
+            Some(v) => v.clone(),
+            None => return Err(SceneError::new(E_BAD_JOINT, rj.line, "joint is missing `name = \"...\"`")),
+        };
+        if !is_ident(&jname) {
+            return Err(SceneError::new(E_BAD_JOINT, jline, format!("joint name '{}' must be an identifier", jname)));
+        }
+        let (kind_s, kline) = match &rj.kind {
+            Some(v) => v.clone(),
+            None => return Err(SceneError::new(E_BAD_JOINT, rj.line, format!("joint '{}' is missing `type`", jname))),
+        };
+        let kind = match kind_s.as_str() {
+            "hinge" => JointType::Hinge,
+            "slider" => JointType::Slider,
+            "spring" => JointType::Spring,
+            "distance" => JointType::Distance,
+            "ball" => JointType::Ball,
+            other => return Err(SceneError::new(E_BAD_JOINT, kline, format!("joint '{}': unknown type '{}' (want hinge, slider, spring, distance or ball)", jname, other))),
+        };
+        let (a, aline) = match &rj.a {
+            Some(v) => v.clone(),
+            None => return Err(SceneError::new(E_BAD_JOINT, rj.line, format!("joint '{}' is missing `a`", jname))),
+        };
+        if !body_index.contains_key(&a) {
+            return Err(SceneError::new(E_BAD_JOINT, aline, format!("joint '{}': body '{}' is not a physics body node", jname, a)));
+        }
+        let (b, bline) = match &rj.b {
+            Some(v) => v.clone(),
+            None => ("world".to_string(), rj.line),
+        };
+        if b != "world" {
+            if !body_index.contains_key(&b) {
+                return Err(SceneError::new(E_BAD_JOINT, bline, format!("joint '{}': body '{}' is not a physics body node", jname, b)));
+            }
+            if b == a {
+                return Err(SceneError::new(E_BAD_JOINT, bline, format!("joint '{}': a and b must be different bodies", jname)));
+            }
+        }
+        let (anchor_a, aaline) = match &rj.anchor_a {
+            Some(v) => v.clone(),
+            None => return Err(SceneError::new(E_BAD_JOINT, rj.line, format!("joint '{}' is missing `anchor_a = [x, y, z]`", jname))),
+        };
+        let (anchor_b, abline) = match &rj.anchor_b {
+            Some(v) => v.clone(),
+            None => return Err(SceneError::new(E_BAD_JOINT, rj.line, format!("joint '{}' is missing `anchor_b = [x, y, z]`", jname))),
+        };
+        let (axis, axline) = match &rj.axis {
+            Some(v) => v.clone(),
+            None => {
+                if matches!(kind, JointType::Hinge | JointType::Slider) {
+                    return Err(SceneError::new(E_BAD_JOINT, rj.line, format!("joint '{}' needs `axis = [x, y, z]`", jname)));
+                }
+                ([Fix32(0), Fix32(1i64 << 32), Fix32(0)], rj.line)
+            }
+        };
+        if (kind == JointType::Hinge || kind == JointType::Slider)
+            && axis.iter().all(|v| v.0 == 0) {
+            return Err(SceneError::new(E_BAD_JOINT, axline, format!("joint '{}': axis must be non-zero", jname)));
+        }
+        let z = Fix32(0);
+        let lower = rj.lower.map(|v| v.0).unwrap_or(z);
+        let upper = rj.upper.map(|v| v.0).unwrap_or(z);
+        let motor_speed = rj.motor_speed.map(|v| v.0).unwrap_or(z);
+        let motor_force = rj.motor_force.map(|v| v.0).unwrap_or(z);
+        let stiffness = rj.stiffness.map(|v| v.0).unwrap_or(z);
+        let damping = rj.damping.map(|v| v.0).unwrap_or(z);
+        let length = rj.length.map(|v| v.0).unwrap_or(z);
+        match kind {
+            JointType::Hinge | JointType::Slider => {
+                if rj.lower.is_none() || rj.upper.is_none() {
+                    return Err(SceneError::new(E_BAD_JOINT, rj.line, format!("joint '{}': {} needs `lower` and `upper` limits", jname, kind_s)));
+                }
+                if lower.0 > upper.0 {
+                    return Err(SceneError::new(E_BAD_JOINT, rj.line, format!("joint '{}': lower limit must be <= upper", jname)));
+                }
+                if motor_force.0 < 0 {
+                    return Err(SceneError::new(E_BAD_JOINT, rj.line, format!("joint '{}': motor_force must be non-negative", jname)));
+                }
+            }
+            JointType::Spring => {
+                if rj.stiffness.is_none() || rj.damping.is_none() || rj.length.is_none() {
+                    return Err(SceneError::new(E_BAD_JOINT, rj.line, format!("joint '{}': spring needs `stiffness`, `damping` and `length`", jname)));
+                }
+                if stiffness.0 < 0 || damping.0 < 0 || length.0 <= 0 {
+                    return Err(SceneError::new(E_BAD_JOINT, rj.line, format!("joint '{}': spring needs stiffness>=0, damping>=0, length>0", jname)));
+                }
+            }
+            JointType::Distance => {
+                if rj.length.is_none() || length.0 <= 0 {
+                    return Err(SceneError::new(E_BAD_JOINT, rj.line, format!("joint '{}': distance needs `length > 0`", jname)));
+                }
+            }
+            JointType::Ball => {}
+        }
+        joints.push(SceneJoint { name: jname, kind, a, b, anchor_a, anchor_b, axis,
+            lower, upper, motor_speed, motor_force, stiffness, damping, length });
+    }
+    let mut triggers: Vec<SceneTrigger> = Vec::with_capacity(raw_triggers.len());
+    for rt in &raw_triggers {
+        let (tname, tline) = match &rt.name {
+            Some(v) => v.clone(),
+            None => return Err(SceneError::new(E_BAD_TRIGGER, rt.line, "trigger is missing `name = \"...\"`")),
+        };
+        if !is_ident(&tname) {
+            return Err(SceneError::new(E_BAD_TRIGGER, tline, format!("trigger name '{}' must be an identifier", tname)));
+        }
+        let center = match &rt.center {
+            Some(v) => v.0,
+            None => return Err(SceneError::new(E_BAD_TRIGGER, rt.line, format!("trigger '{}' is missing `center = [x, y, z]`", tname))),
+        };
+        let half = match &rt.half {
+            Some(v) => v.0,
+            None => return Err(SceneError::new(E_BAD_TRIGGER, rt.line, format!("trigger '{}' is missing `half = [hx, hy, hz]`", tname))),
+        };
+        if half.iter().any(|h| h.0 <= 0) {
+            return Err(SceneError::new(E_BAD_TRIGGER, rt.line, format!("trigger '{}': half extents must be positive", tname)));
+        }
+        triggers.push(SceneTrigger { name: tname, center, half });
+    }
+
     Ok(Scene {
         format,
         version: ver,
@@ -904,6 +1245,8 @@ pub fn parse_scene(text: &str) -> Result<Scene, SceneError> {
         width: w,
         height: h,
         nodes,
+        joints,
+        triggers,
     })
 }
 
@@ -1012,6 +1355,39 @@ pub fn format_scene(scene: &Scene) -> String {
                 out.push_str(&format!("script = {}\n", quote(s)));
             }
         }
+        if let Some(ph) = &n.physics {
+            out.push_str(&format!("body = {}\n", quote(match ph.kind { BodyKind::Dynamic => "dynamic", BodyKind::Static => "static" })));
+            out.push_str(&format!("half = {}\n", vec3_text(&ph.half)));
+            out.push_str(&format!("mass = {}\n", ph.mass.text()));
+            out.push_str(&format!("restitution = {}\n", ph.restitution.text()));
+            out.push_str(&format!("friction = {}\n", ph.friction.text()));
+        }
+    }
+    for j in &scene.joints {
+        out.push_str("\n[[joint]]\n");
+        out.push_str(&format!("name = {}\n", quote(&j.name)));
+        out.push_str(&format!("type = {}\n", quote(match j.kind {
+            JointType::Hinge => "hinge", JointType::Slider => "slider", JointType::Spring => "spring",
+            JointType::Distance => "distance", JointType::Ball => "ball",
+        })));
+        out.push_str(&format!("a = {}\n", quote(&j.a)));
+        out.push_str(&format!("b = {}\n", quote(&j.b)));
+        out.push_str(&format!("anchor_a = {}\n", vec3_text(&j.anchor_a)));
+        out.push_str(&format!("anchor_b = {}\n", vec3_text(&j.anchor_b)));
+        out.push_str(&format!("axis = {}\n", vec3_text(&j.axis)));
+        out.push_str(&format!("lower = {}\n", j.lower.text()));
+        out.push_str(&format!("upper = {}\n", j.upper.text()));
+        out.push_str(&format!("motor_speed = {}\n", j.motor_speed.text()));
+        out.push_str(&format!("motor_force = {}\n", j.motor_force.text()));
+        out.push_str(&format!("stiffness = {}\n", j.stiffness.text()));
+        out.push_str(&format!("damping = {}\n", j.damping.text()));
+        out.push_str(&format!("length = {}\n", j.length.text()));
+    }
+    for tr in &scene.triggers {
+        out.push_str("\n[[trigger]]\n");
+        out.push_str(&format!("name = {}\n", quote(&tr.name)));
+        out.push_str(&format!("center = {}\n", vec3_text(&tr.center)));
+        out.push_str(&format!("half = {}\n", vec3_text(&tr.half)));
     }
     out
 }
@@ -1213,6 +1589,27 @@ pub fn dump_scene(scene: &Scene) -> String {
             gp
         ));
     }
+    for (i, j) in scene.joints.iter().enumerate() {
+        out.push_str(&format!(
+            "joint {} name={} type={} a={} b={} anchor_a=({},{},{}) anchor_b=({},{},{}) axis=({},{},{}) lower={} upper={} motor_speed={} motor_force={} stiffness={} damping={} length={}\n",
+            i, j.name,
+            match j.kind { JointType::Hinge => "hinge", JointType::Slider => "slider", JointType::Spring => "spring", JointType::Distance => "distance", JointType::Ball => "ball" },
+            j.a, j.b,
+            j.anchor_a[0].text(), j.anchor_a[1].text(), j.anchor_a[2].text(),
+            j.anchor_b[0].text(), j.anchor_b[1].text(), j.anchor_b[2].text(),
+            j.axis[0].text(), j.axis[1].text(), j.axis[2].text(),
+            j.lower.text(), j.upper.text(), j.motor_speed.text(), j.motor_force.text(),
+            j.stiffness.text(), j.damping.text(), j.length.text()
+        ));
+    }
+    for (i, tr) in scene.triggers.iter().enumerate() {
+        out.push_str(&format!(
+            "trigger {} name={} center=({},{},{}) half=({},{},{})\n",
+            i, tr.name,
+            tr.center[0].text(), tr.center[1].text(), tr.center[2].text(),
+            tr.half[0].text(), tr.half[1].text(), tr.half[2].text()
+        ));
+    }
     out
 }
 
@@ -1315,6 +1712,10 @@ fn first_id<'a>(vals: impl Iterator<Item = Option<&'a String>>) -> HashMap<&'a s
 pub fn lower_snippet(scene: &Scene) -> String {
     let mut out = String::new();
     out.push_str("// GENERATED by lilac from the named .lilascene — do not edit.\n");
+    if !scene.triggers.is_empty() {
+        let cap = (((scene.triggers.len() * 4) + 15) / 16 * 16).max(64);
+        out.push_str(&format!("global {{\n  arr f32[{}] __phys_trigger_state\n}}\n", cap));
+    }
     let boxes = scene.nodes.iter().filter(|n| matches!(shape_code(n), 1 | 3)).count() as u32;
     let circles = scene.nodes.iter().filter(|n| shape_code(n) == 2).count() as u32;
     // Slice 4: 128 box slots leave room for the editor's collider/hitbox wire
@@ -1412,7 +1813,82 @@ pub fn lower_snippet(scene: &Scene) -> String {
          \x20 else if (e.shape == 3) { drawq(#boxes, box, e.x, e.y, e.z, e.sx * 4.0, e.sy * 4.0, e.sz * 4.0, e.rx, e.ry, e.rz, col); }\n\
          }\n",
     );
+    // Slice 7: physics declarations emitted only when the scene declares them,
+    // so a scene with no bodies/joints/triggers lowers byte-for-byte as before
+    // and a game with no joints carries no joint calls (dead-feature strip).
+    let has_physics = scene.nodes.iter().any(|n| n.physics.is_some());
+    if has_physics {
+        let phys_bodies: Vec<(usize, &BodyPhysics)> = scene.nodes.iter().enumerate()
+            .filter_map(|(i, n)| n.physics.as_ref().map(|p| (i, p))).collect();
+        let mut body_ids: HashMap<&str, usize> = HashMap::new();
+        for (id, (ni, _)) in phys_bodies.iter().enumerate() {
+            body_ids.insert(scene.nodes[*ni].name.as_str(), id);
+        }
+        out.push_str("fn scene_physics_init() {\n");
+        for (id, (ni, ph)) in phys_bodies.iter().enumerate() {
+            let n = &scene.nodes[*ni];
+            let px = fix_to_f32(n.position[0]); let py = fix_to_f32(n.position[1]); let pz = fix_to_f32(n.position[2]);
+            let hx = fix_to_f32(ph.half[0]); let hy = fix_to_f32(ph.half[1]); let hz = fix_to_f32(ph.half[2]);
+            let mass = if ph.kind == BodyKind::Dynamic { fix_to_f32(ph.mass) } else { 0.0 };
+            out.push_str(&format!(
+                "  let pb{} = phys_add_body({}f, {}f, {}f, {}f, {}f, {}f, {}f, {}f, {}f);\n",
+                id, f32_lit(px), f32_lit(py), f32_lit(pz), f32_lit(hx), f32_lit(hy), f32_lit(hz),
+                f32_lit(mass), f32_lit(fix_to_f32(ph.restitution)), f32_lit(fix_to_f32(ph.friction))
+            ));
+        }
+        if !scene.joints.is_empty() {
+            out.push_str("  call scene_joint_init();\n");
+        }
+        if !scene.triggers.is_empty() {
+            out.push_str("  call scene_trigger_init();\n");
+        }
+        out.push_str("}\n");
+        if !scene.joints.is_empty() {
+            out.push_str("fn scene_joint_init() {\n");
+            for (ji, j) in scene.joints.iter().enumerate() {
+                let aid = body_ids[j.a.as_str()];
+                let bid: i32 = if j.b == "world" { -1 } else { body_ids[j.b.as_str()] as i32 };
+                let kind_code: i32 = match j.kind { JointType::Hinge => 0, JointType::Slider => 1, JointType::Spring => 2, JointType::Distance => 3, JointType::Ball => 4 };
+                let mut lower = fix_to_f32(j.lower);
+                if matches!(j.kind, JointType::Spring | JointType::Distance) { lower = fix_to_f32(j.length); }
+                out.push_str(&format!(
+                    "  let j{ji} = phys_add_joint({kind_code}, {aid}, {bid}, {}f, {}f, {}f, {}f, {}f, {}f, {}f, {}f, {}f, {}f, {}f, {}f, {}f, {}f, {}f);\n",
+                    f32_lit(fix_to_f32(j.anchor_a[0])), f32_lit(fix_to_f32(j.anchor_a[1])), f32_lit(fix_to_f32(j.anchor_a[2])),
+                    f32_lit(fix_to_f32(j.anchor_b[0])), f32_lit(fix_to_f32(j.anchor_b[1])), f32_lit(fix_to_f32(j.anchor_b[2])),
+                    f32_lit(fix_to_f32(j.axis[0])), f32_lit(fix_to_f32(j.axis[1])), f32_lit(fix_to_f32(j.axis[2])),
+                    f32_lit(lower), f32_lit(fix_to_f32(j.upper)), f32_lit(fix_to_f32(j.motor_speed)),
+                    f32_lit(fix_to_f32(j.motor_force)), f32_lit(fix_to_f32(j.stiffness)),
+                    f32_lit(fix_to_f32(j.damping))
+                ));
+            }
+            out.push_str("}\n");
+        }
+        if !scene.triggers.is_empty() {
+            out.push_str("fn scene_trigger_init() {\n");
+            for (ti, tr) in scene.triggers.iter().enumerate() {
+                out.push_str(&format!(
+                    "  let trig{ti} = phys_add_trigger({}f, {}f, {}f, {}f, {}f, {}f);\n",
+                    f32_lit(fix_to_f32(tr.center[0])), f32_lit(fix_to_f32(tr.center[1])), f32_lit(fix_to_f32(tr.center[2])),
+                    f32_lit(fix_to_f32(tr.half[0])), f32_lit(fix_to_f32(tr.half[1])), f32_lit(fix_to_f32(tr.half[2]))
+                ));
+            }
+            out.push_str("}\n");
+            out.push_str("fn scene_trigger_sync() {\n");
+            for ti in 0..scene.triggers.len() {
+                out.push_str(&format!("  let trd{ti} = phys_trigger_read({ti}, __phys_trigger_state, {});\n", ti * 4));
+            }
+            out.push_str("}\n");
+        }
+    }
     out
+}
+
+fn fix_to_f32(v: Fix32) -> f32 {
+    (v.0 as f64 / 4294967296.0) as f32
+}
+
+fn f32_lit(v: f32) -> String {
+    format!("{:?}", v)
 }
 
 fn title_of(s: &str) -> String {
