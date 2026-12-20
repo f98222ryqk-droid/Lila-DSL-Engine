@@ -214,6 +214,54 @@ export function createEditorHost(opts = {}) {
     };
   }
 
+  // Slice 5 dev fast-reload + live material preview. Reload writes the new
+  // cartridge into the blob buffer and calls the existing lila_hot_swap; the
+  // engine preserves frame/camera/state when the schema matches. Material
+  // sliders are existing LILA UI controls in OutArena .ui state (unhashed),
+  // so dragging them never touches c.mem or moves lila_state_hash.
+  function reloadArtifact(cartBytes) {
+    if (typeof ex.lila_hot_swap !== "function") return 0;
+    const u8 = cartBytes instanceof Uint8Array ? cartBytes : new Uint8Array(cartBytes);
+    const ptr = ex.lila_blob_ptr();
+    new Uint8Array(ex.memory.buffer, ptr, u8.length).set(u8);
+    return ex.lila_hot_swap(ptr, u8.length);
+  }
+
+  const MATERIAL_SLIDER_RECTS = {
+    r: { id: 4, x: 52, y: 31, w: 11, h: 2 },
+    g: { id: 5, x: 52, y: 33, w: 11, h: 2 },
+    b: { id: 6, x: 52, y: 35, w: 11, h: 2 },
+    roughness: { id: 7, x: 52, y: 37, w: 11, h: 2 },
+    intensity: { id: 8, x: 52, y: 39, w: 11, h: 2 },
+  };
+
+  function setMaterialSlider(name, value) {
+    const r = MATERIAL_SLIDER_RECTS[name];
+    if (!r || typeof ex.lila_ui_pointer !== "function") return false;
+    const v = Math.max(0, Math.min(1, Number(value)));
+    if (!Number.isFinite(v)) return false;
+    const ux = r.x + r.w * v;
+    const uy = r.y + r.h * 0.5;
+    ex.lila_ui_pointer(ux, uy, 1);
+    ex.lila_ui_pointer(ux, uy, 0);
+    return true;
+  }
+
+  function setMaterial(vals = {}) {
+    for (const k of ["r", "g", "b", "roughness", "intensity"]) {
+      if (vals[k] !== undefined) setMaterialSlider(k, vals[k]);
+    }
+    return materialValues();
+  }
+
+  function materialValues() {
+    const out = {};
+    for (const [k, r] of Object.entries(MATERIAL_SLIDER_RECTS)) {
+      out[k] = typeof ex.lila_ui_slider === "function" ? ex.lila_ui_slider(r.id) : 0;
+    }
+    return out;
+  }
+
   const self = {
     uiHost,
     panelCanvas,
@@ -224,6 +272,10 @@ export function createEditorHost(opts = {}) {
     paintPanel,
     paintViewport,
     readExport,
+    reloadArtifact,
+    reloadCart: reloadArtifact,
+    setMaterial,
+    materialValues,
     timeTravelStatus,
     pause() { return ttCall("lila_timetravel_pause", 0); },
     resume() { return ttCall("lila_timetravel_resume", 0); },

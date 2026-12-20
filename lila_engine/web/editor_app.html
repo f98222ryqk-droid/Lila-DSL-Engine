@@ -21,6 +21,11 @@
   .tt-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: #111725; border: 1px solid #2d3648; border-radius: 6px; padding: 8px; }
   .tt-bar input[type=range] { width: 220px; }
   #tt-status { color: #9fb0c7; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .mat-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: #111725; border: 1px solid #2d3648; border-radius: 6px; padding: 8px; }
+  .mat-bar label { display: flex; gap: 6px; align-items: center; font-size: 13px; color: #9fb0c7; }
+  .mat-bar input[type=range] { width: 110px; }
+  #mat-swatch { width: 28px; height: 20px; border: 1px solid #3a4660; border-radius: 3px; display: inline-block; }
+  #mat-status { color: #9fb0c7; font-size: 13px; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -45,6 +50,15 @@
     <button id="tt-overlay" type="button">Overlay: off</button>
     <span id="tt-status">ring 0/64</span>
   </div>
+  <div class="mat-bar" aria-label="Live material preview">
+    <span id="mat-swatch" aria-hidden="true"></span>
+    <label>R <input id="mat-r" type="range" min="0" max="1" step="0.01" value="0.8"></label>
+    <label>G <input id="mat-g" type="range" min="0" max="1" step="0.01" value="0.55"></label>
+    <label>B <input id="mat-b" type="range" min="0" max="1" step="0.01" value="0.25"></label>
+    <label>Roughness <input id="mat-roughness" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+    <label>Intensity <input id="mat-intensity" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+    <span id="mat-status">live material: no rebuild</span>
+  </div>
   <p id="help">Click a tree row to select a node; drag the red X, green Y or blue Z handle in the viewport to move it (hold Alt to snap to 0.25), and use Ctrl+Z / Ctrl+Shift+Z to undo / redo. Use the inspector field list to choose NAME / POSITION / ROTATION / SCALE / COLOUR, then click the value box and type. W/S move the selection, Escape clears it, Q/E cycle inspector fields, Ctrl+S exports TOML below.</p>
   <p id="status"></p>
   <div class="pane">
@@ -56,6 +70,7 @@
 <script type="module">
 import { createWebInput } from "./input_actions.js";
 import { createEditorHost } from "./editor_host.js";
+import { createDevReloader } from "./dev_reload.js";
 
 const status = document.getElementById("status");
 const textarea = document.getElementById("scene-text");
@@ -142,6 +157,48 @@ try {
   });
   ttRange.addEventListener("input", () => ttScrubTo(Number(ttRange.value)));
   ttOverlay.addEventListener("click", () => ex.lila_timetravel_overlay(-1));
+
+  const matInputs = {
+    r: document.getElementById("mat-r"),
+    g: document.getElementById("mat-g"),
+    b: document.getElementById("mat-b"),
+    roughness: document.getElementById("mat-roughness"),
+    intensity: document.getElementById("mat-intensity"),
+  };
+  const matSwatch = document.getElementById("mat-swatch");
+  const matStatus = document.getElementById("mat-status");
+  function applyMaterialFromPanel() {
+    const vals = {};
+    for (const k of Object.keys(matInputs)) vals[k] = Number(matInputs[k].value);
+    host.setMaterial(vals);
+    if (matSwatch) {
+      const r8 = Math.round(vals.r * 255), g8 = Math.round(vals.g * 255), b8 = Math.round(vals.b * 255);
+      matSwatch.style.background = `rgb(${r8}, ${g8}, ${b8})`;
+    }
+    if (matStatus) matStatus.textContent = `live material: rgb(${vals.r.toFixed(2)}, ${vals.g.toFixed(2)}, ${vals.b.toFixed(2)}) rough ${vals.roughness.toFixed(2)} intensity ${vals.intensity.toFixed(2)}`;
+  }
+  for (const el of Object.values(matInputs)) {
+    if (el) el.addEventListener("input", applyMaterialFromPanel);
+  }
+  applyMaterialFromPanel();
+
+  if (new URLSearchParams(location.search).has("dev")) {
+    const dev = createDevReloader({ host, artifactUrl: "./editor_kit.libyte", statusUrl: "./dev_status.json" });
+    window.__lilaDev = dev;
+    setInterval(async () => {
+      try {
+        const r = await dev.pollOnce();
+        if (!r) return;
+        if (r.status.wgslPresent && !r.status.wgslOk) {
+          status.textContent = `WGSL rejected: ${r.status.wgslError}`;
+        } else if (r.applied && r.applied.applied) {
+          status.textContent = `dev reload rev ${r.status.rev}: ${r.applied.bytes} B in ${r.status.buildMs.toFixed(1)} ms`;
+        } else if (r.status.wgslPresent && r.status.wgslOk) {
+          matStatus.textContent = `wgsl live: ${r.status.lastGoodWgslHash.slice(0, 8)} (${r.status.wgslMs.toFixed(2)} ms)`;
+        }
+      } catch (_e) { /* dev polling is best effort */ }
+    }, 50);
+  }
 
   function updateTimeTravelUi() {
     const paused = ttNum("lila_timetravel_paused", 0) !== 0;

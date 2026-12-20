@@ -115,6 +115,291 @@ fn print_error(json: bool, file: &str, raw: &str) {
     );
 }
 
+// ---------------- Slice 5: dev fast-reload mode ----------------
+// The watcher hashes the root source, every include, and the scene/input_map
+// files it references; a change rebuilds ONLY the cartridge and atomically
+// replaces the output. A separate WGSL watch path runs naga validation and
+// keeps the last good shader live on error. Nothing here runs in release mode.
+
+fn dev_fnv(h: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(1099511628211);
+    }
+}
+
+fn dev_hash_hex(bytes: &[u8]) -> String {
+    let mut h: u64 = 1469598103934665603;
+    dev_fnv(&mut h, bytes);
+    format!("{:016x}", h)
+}
+
+fn dev_atomic_write(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let tmp = format!("{}.devtmp.{}", path, std::process::id());
+    std::fs::write(&tmp, bytes).map_err(|e| format!("cannot write '{}': {}", tmp, e))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace '{}': {}", path, e))?;
+    Ok(())
+}
+
+fn dev_scan_directives(text: &str, base: &std::path::Path, deps: &mut Vec<std::path::PathBuf>) {
+    for line in text.lines() {
+        let t = line.trim();
+        for key in ["scene_file", "input_map"] {
+            if t.starts_with(key) {
+                if let Some(a) = t.find('"') {
+                    if let Some(b) = t[a + 1..].find('"') {
+                        let rel = &t[a + 1..a + 1 + b];
+                        let p = if std::path::Path::new(rel).is_absolute() {
+                            std::path::PathBuf::from(rel)
+                        } else {
+                            base.join(rel)
+                        };
+                        if !deps.contains(&p) {
+                            deps.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn dev_collect_deps(in_path: &str, scene_path: Option<&str>) -> Vec<std::path::PathBuf> {
+    let mut deps: Vec<std::path::PathBuf> = vec![std::path::PathBuf::from(in_path)];
+    if in_path.ends_with(".lilascene") || in_path.ends_with(".lilainput") || scene_path.is_some() {
+        return deps;
+    }
+    let root = std::path::Path::new(in_path);
+    let base = root.parent().unwrap_or_else(|| std::path::Path::new("."));
+    if let Ok(src) = front::load_source(root) {
+        for f in &src.files {
+            let p = std::path::PathBuf::from(&f.path);
+            if !deps.contains(&p) {
+                deps.push(p);
+            }
+        }
+    }
+    let texts: Vec<String> = deps.iter().filter_map(|p| std::fs::read_to_string(p).ok()).collect();
+    for t in texts {
+        dev_scan_directives(&t, base, &mut deps);
+    }
+    deps
+}
+
+fn dev_sig(deps: &[std::path::PathBuf]) -> u64 {
+    let mut h: u64 = 1469598103934665603;
+    for p in deps {
+        dev_fnv(&mut h, p.to_string_lossy().as_bytes());
+        dev_fnv(&mut h, &[0x1f]);
+        match std::fs::read(p) {
+            Ok(b) => {
+                dev_fnv(&mut h, &(b.len() as u64).to_le_bytes());
+                dev_fnv(&mut h, &b);
+            }
+            Err(_) => dev_fnv(&mut h, b"<missing>"),
+        }
+    }
+    h
+}
+
+fn dev_kind(in_path: &str) -> &'static str {
+    if in_path.ends_with(".lilainput") {
+        "input"
+    } else if in_path.ends_with(".lilascene") {
+        "scene"
+    } else {
+        "lila"
+    }
+}
+
+fn dev_build(
+    kind: &str,
+    in_path: &str,
+    scene_path: Option<&str>,
+    out_path: &str,
+    embed_asset: &Option<Vec<u8>>,
+) -> Result<usize, String> {
+    if kind == "input" {
+        let map = input_format::load_input_file(in_path).map_err(|e| e.render(in_path))?;
+        let text = input_format::dump_input(&map);
+        dev_atomic_write(out_path, text.as_bytes())?;
+        return Ok(text.len());
+    }
+    if kind == "scene" {
+        let sp = scene_path.unwrap_or(in_path);
+        let scene = scene_format::load_scene_file(sp).map_err(|e| e.render(sp))?;
+        let text = scene_format::lower_standalone(&scene);
+        let nlines = text.lines().count() + 1;
+        let source = include::Source {
+            text: text.clone(),
+            files: vec![include::FileSrc { path: sp.to_string(), text }],
+            line_map: vec![(0, 1); nlines],
+            input_actions: None,
+        };
+        if let Some(b) = embed_asset {
+            set_embed_asset(b.clone());
+        }
+        let base_dir = std::path::Path::new(sp).parent().map(|p| p.to_string_lossy().into_owned());
+        let (bytes, _report) = compile_source(&source, None, base_dir.as_deref(), None, None)?;
+        dev_atomic_write(out_path, &bytes)?;
+        return Ok(bytes.len());
+    }
+    let source = front::load_source(std::path::Path::new(in_path))?;
+    if let Some(b) = embed_asset {
+        set_embed_asset(b.clone());
+    }
+    let base_dir = std::path::Path::new(in_path).parent().map(|p| p.to_string_lossy().into_owned());
+    let (bytes, _report) = compile_source(&source, None, base_dir.as_deref(), None, None)?;
+    dev_atomic_write(out_path, &bytes)?;
+    Ok(bytes.len())
+}
+
+struct DevStatus {
+    rev: u32,
+    kind: String,
+    artifact: String,
+    artifact_bytes: usize,
+    build_ms: f64,
+    error: String,
+    wgsl_present: bool,
+    wgsl_ok: bool,
+    wgsl_name: String,
+    wgsl_ms: f64,
+    wgsl_error: String,
+    wgsl_hash: String,
+    wgsl_live: String,
+    wgsl_live_hash: String,
+    last_good_wgsl_hash: String,
+}
+
+fn dev_write_status(path: &str, st: &DevStatus) -> std::io::Result<()> {
+    let json = format!(
+        "{{\"rev\":{},\"kind\":\"{}\",\"artifact\":\"{}\",\"artifact_bytes\":{},\"build_ms\":{:.3},\"error\":\"{}\",\"wgsl_present\":{},\"wgsl_ok\":{},\"wgsl_name\":\"{}\",\"wgsl_ms\":{:.3},\"wgsl_error\":\"{}\",\"wgsl_hash\":\"{}\",\"wgsl_live\":\"{}\",\"wgsl_live_hash\":\"{}\",\"last_good_wgsl_hash\":\"{}\"}}\n",
+        st.rev, st.kind, json_escape(&st.artifact), st.artifact_bytes, st.build_ms,
+        json_escape(&st.error), st.wgsl_present, st.wgsl_ok, json_escape(&st.wgsl_name),
+        st.wgsl_ms, json_escape(&st.wgsl_error), st.wgsl_hash, json_escape(&st.wgsl_live),
+        st.wgsl_live_hash, st.last_good_wgsl_hash,
+    );
+    let tmp = format!("{}.devtmp.{}", path, std::process::id());
+    std::fs::write(&tmp, json.as_bytes())?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn dev_watch(
+    in_path: &str,
+    out_path: &str,
+    scene_path: Option<&str>,
+    wgsl_path: Option<&str>,
+    wgsl_live: Option<&str>,
+    status_path: &str,
+    embed_asset: Option<Vec<u8>>,
+) -> ! {
+    use std::io::Write as _;
+    let kind = dev_kind(in_path);
+    let live_path: Option<String> = wgsl_path.map(|p| {
+        wgsl_live.map(|s| s.to_string()).unwrap_or_else(|| format!("{}.live.wgsl", p))
+    });
+    let mut st = DevStatus {
+        rev: 0, kind: kind.to_string(), artifact: out_path.to_string(), artifact_bytes: 0,
+        build_ms: 0.0, error: String::new(), wgsl_present: wgsl_path.is_some(), wgsl_ok: false,
+        wgsl_name: wgsl_path.map(|p| std::path::Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())).unwrap_or_default(),
+        wgsl_ms: 0.0, wgsl_error: String::new(), wgsl_hash: String::new(),
+        wgsl_live: live_path.clone().unwrap_or_default(), wgsl_live_hash: String::new(),
+        last_good_wgsl_hash: String::new(),
+    };
+    let mut art_started = false;
+    let mut wgsl_started = false;
+    let mut last_art_sig: u64 = 0;
+    let mut last_wgsl_sig: u64 = 0;
+    loop {
+        let deps = dev_collect_deps(in_path, scene_path);
+        let art_sig = dev_sig(&deps);
+        let mut changed = false;
+        if !art_started || art_sig != last_art_sig {
+            art_started = true;
+            last_art_sig = art_sig;
+            let t0 = Instant::now();
+            match dev_build(kind, in_path, scene_path, out_path, &embed_asset) {
+                Ok(n) => {
+                    st.rev += 1;
+                    st.artifact_bytes = n;
+                    st.build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    st.error.clear();
+                    println!("DEV_RELOAD rev={} ok kind={} out={} bytes={} ms={:.3}", st.rev, kind, out_path, n, st.build_ms);
+                }
+                Err(e) => {
+                    st.build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    let one: String = e.lines().next().unwrap_or("error").chars().take(300).collect();
+                    st.error = one.clone();
+                    println!("DEV_RELOAD rev={} error kind={} ms={:.3} error={}", st.rev, kind, st.build_ms, one);
+                }
+            }
+            changed = true;
+        }
+        if let Some(wp) = wgsl_path {
+            let read = std::fs::read(wp);
+            let mut sig: u64 = 1469598103934665603;
+            match &read {
+                Ok(b) => { dev_fnv(&mut sig, b); }
+                Err(_) => dev_fnv(&mut sig, b"<missing>"),
+            }
+            if !wgsl_started || sig != last_wgsl_sig {
+                wgsl_started = true;
+                last_wgsl_sig = sig;
+                let t0 = Instant::now();
+                match read {
+                    Ok(bytes) => {
+                        let src = String::from_utf8_lossy(&bytes).into_owned();
+                        let res = opt::wgsl::validate_wgsl_named(&src, &st.wgsl_name);
+                        st.wgsl_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        match res {
+                            Ok(()) => {
+                                let h = dev_hash_hex(&src.as_bytes());
+                                st.wgsl_hash = h.clone();
+                                st.last_good_wgsl_hash = h.clone();
+                                st.wgsl_ok = true;
+                                st.wgsl_error.clear();
+                                if let Some(lp) = &live_path {
+                                    if let Err(e) = dev_atomic_write(lp, &bytes) {
+                                        st.wgsl_error = format!("E_WGSL_LIVE: {}", e);
+                                        st.wgsl_ok = false;
+                                    } else {
+                                        st.wgsl_live_hash = dev_hash_hex(&bytes);
+                                    }
+                                }
+                                if st.wgsl_ok {
+                                    println!("DEV_RELOAD wgsl ok name={} bytes={} ms={:.3} hash={} live={}", st.wgsl_name, bytes.len(), st.wgsl_ms, h, st.wgsl_live);
+                                } else {
+                                    println!("DEV_RELOAD wgsl error name={} ms={:.3} error={}", st.wgsl_name, st.wgsl_ms, st.wgsl_error);
+                                }
+                            }
+                            Err(e) => {
+                                st.wgsl_ok = false;
+                                st.wgsl_error = e.clone();
+                                let one: String = e.lines().next().unwrap_or("error").chars().take(300).collect();
+                                println!("DEV_RELOAD wgsl error name={} ms={:.3} error={}", st.wgsl_name, st.wgsl_ms, one);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        st.wgsl_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        st.wgsl_ok = false;
+                        st.wgsl_error = format!("E_WGSL_READ: cannot read '{}': {}", wp, e);
+                        println!("DEV_RELOAD wgsl error name={} ms={:.3} error={}", st.wgsl_name, st.wgsl_ms, st.wgsl_error);
+                    }
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = dev_write_status(status_path, &st);
+            let _ = std::io::stdout().flush();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
@@ -626,6 +911,32 @@ fn main() {
                 }
                 None => None,
             };
+            // Slice 5: `--dev` turns the one-shot build into a change-triggered
+            // watcher. It builds ONLY the changed cartridge and keeps the last
+            // good output on error; release builds (no --dev) take none of it.
+            if args.iter().any(|a| a == "--dev") {
+                let wgsl_path = flag_value(&args, "--wgsl").unwrap_or_else(|e| {
+                    eprintln!("error: {}", e);
+                    std::process::exit(2);
+                });
+                let wgsl_live = flag_value(&args, "--wgsl-live").unwrap_or_else(|e| {
+                    eprintln!("error: {}", e);
+                    std::process::exit(2);
+                });
+                let status_path = flag_value(&args, "--status").unwrap_or_else(|e| {
+                    eprintln!("error: {}", e);
+                    std::process::exit(2);
+                }).unwrap_or_else(|| format!("{}.devstatus.json", out_path));
+                dev_watch(
+                    in_path,
+                    &out_path,
+                    scene_path.as_deref(),
+                    wgsl_path.as_deref(),
+                    wgsl_live.as_deref(),
+                    &status_path,
+                    embed_asset.clone(),
+                );
+            }
             let t0 = Instant::now();
             // Slice 1: `--scene` or a `.lilascene` input parses the tree in the
             // compiler, bakes it into ordinary LILA and runs the SAME pipeline.
@@ -852,6 +1163,51 @@ fn main() {
             match dreamtrace::report(&cart, &map) {
                 Ok(text) => print!("{}", text),
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            }
+        }
+        // ---- Slice 5 CLI: validate one WGSL file through naga with a named
+        // error and compile time. A failed check never overwrites -o, so the
+        // last good shader stays live.
+        "wgsl" => {
+            if args.len() < 3 {
+                eprintln!("usage: lilac wgsl <shader.wgsl> [--name NAME] [-o OUT.wgsl]");
+                std::process::exit(2);
+            }
+            let in_path = &args[2];
+            let src = match std::fs::read_to_string(in_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: E_WGSL_READ: cannot read '{}': {}", in_path, e);
+                    std::process::exit(1);
+                }
+            };
+            let name = flag_value(&args, "--name")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| {
+                    std::path::Path::new(in_path)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| in_path.to_string())
+                });
+            let t0 = Instant::now();
+            match opt::wgsl::validate_wgsl_named(&src, &name) {
+                Ok(()) => {
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    if let Ok(Some(out)) = flag_value(&args, "-o") {
+                        if let Err(e) = std::fs::write(&out, src.as_bytes()) {
+                            eprintln!("error: cannot write '{}': {}", out, e);
+                            std::process::exit(1);
+                        }
+                    }
+                    println!("wgsl: {} naga-validated ({} bytes, {:.3} ms, name={})", in_path, src.len(), ms, name);
+                }
+                Err(e) => {
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    eprintln!("error: {}", e);
+                    eprintln!("wgsl: {} rejected (ms={:.3}, name={})", in_path, ms, name);
+                    std::process::exit(1);
+                }
             }
         }
         // ---- Slice 4 CLI: GLSL subset -> Mosaic nodes + naga-validated WGSL --

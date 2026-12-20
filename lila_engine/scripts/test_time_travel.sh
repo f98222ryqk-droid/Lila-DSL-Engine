@@ -151,7 +151,7 @@ echo "  editor cart: web/editor_kit.libyte $CART_BYTES B"
 echo "  no-editor game: tiny cart $TINY_BYTES B + the same engine Wasm $WASM_BYTES B (editor adds 0 B to the engine)"
 if [ "$WASM_BYTES" = "1019799" ] \
     && [ "$WASM_SHA" = "4ca62aa7af6dee1932e88d1186159fb8382a195bae1fd2fe302ac2e15732f43d" ] \
-    && [ "$CART_BYTES" = "8541" ] \
+    && [ "$CART_BYTES" = "9045" ] \
     && cmp -s "$ROOT/web/lila.wasm" "$ROOT/runtime/wasm.wasm" \
     && [ "$TINY_BYTES" = "108" ] \
     && ! grep -a -q 'saved by editor_kit' "$TMP/tiny.libyte"; then

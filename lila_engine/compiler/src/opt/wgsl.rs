@@ -475,6 +475,22 @@ pub fn validate_wgsl(src: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Slice 5 live WGSL path: same naga parse + validate, with a stable named
+/// error prefix (`E_WGSL_PARSE` / `E_WGSL_VALIDATE`) that hosts can show and
+/// gates can assert without matching naga's formatted text.
+pub fn validate_wgsl_named(src: &str, name: &str) -> Result<(), String> {
+    let module = naga::front::wgsl::parse_str(src)
+        .map_err(|e| format!("E_WGSL_PARSE: shader {}: WGSL parse error: {}", name, e))?;
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    validator
+        .validate(&module)
+        .map_err(|e| format!("E_WGSL_VALIDATE: shader {}: WGSL validation error: {:?}", name, e))?;
+    Ok(())
+}
+
 // ---------------- tests ----------------
 
 #[cfg(test)]
