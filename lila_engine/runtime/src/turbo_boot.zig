@@ -11,7 +11,9 @@
 //!   * one soft ground blob per body (sized from its footprint, darker at the
 //!     contact point) — no shadow map
 //!   * GGX specular + a Schlick rim on the car bodies and the coins, using the
-//!     octahedral normal the kernel decodes and `mqFastRsqrtFma`
+//!     octahedral normal the kernel decodes and the modern kernel's fast
+//!     reciprocal square root (historical name `mqFastRsqrtFma`: it is the
+//!     WGSL-bit-identical mul/add Newton form, not a fused FMA)
 //!   * boost/tail-light bloom: a bright core plus a soft falloff, added after
 //!     lighting and before the tone map
 //!   * ACES tone map, then the display transfer (gamma 2.0, ties up)
@@ -395,6 +397,7 @@ pub fn printBench() void {
     });
     dbgPrint("BENCH skips kind={d} rb={d} fz={d} dead_point={d} dead_behind={d} dead_pairs={d} (rows over the run)\n", .{ bench_skip_kind, bench_skip_rb, bench_skip_fz, bench_dead_point, bench_dead_behind, bench_dead });
     dbgPrint("BENCH box paths ident_rotor={d} general={d} (kernel calls over the run)\n", .{ bench_box_fast, bench_box_gen });
+    dbgPrint("BENCH occl off={} rejected={d} box={d} mesh={d} (row-group calls over the run)\n", .{ occl_off, occl_rejected, occl_box_rejected, occl_mesh_rejected });
     const bpx: f64 = @floatFromInt(@max(bench_blob_px, 1));
     dbgPrint("BENCH blob grid global={d} cell_entries={d}\n", .{ blob_nglob, blob_entries });
     {
@@ -661,14 +664,15 @@ inline fn localKernelShadowVis(px: f32, py: f32, pz: f32) f32 {
     return @as(f32, @floatFromInt(lit)) * 0.25;
 }
 
+/// FMA render cleanup: one fast reciprocal square root definition, not two.
+/// The modern kernel already emits the scalar twin's exact mul/add Newton
+/// steps (its historical name is `mqFastRsqrtFma`; it is not a fused op so
+/// Zig and WGSL stay bit-identical). Reuse lane 0 of the generated function
+/// instead of keeping a second hand-written copy here.
 inline fn localFastRsqrt1(x: f32) f32 {
     @setFloatMode(.strict);
-    var i: u32 = @bitCast(x);
-    i = 0x5f3759df - (i >> 1);
-    var y: f32 = @bitCast(i);
-    y = y * (1.5 + (-0.5) * x * y * y);
-    y = y * (1.5 + (-0.5) * x * y * y);
-    return y;
+    const v = gen.mqFastRsqrtFma(@as(gen.VF8, @splat(x)));
+    return v[0];
 }
 inline fn localConeAliveFast(row: u32, dx: BoxVF8, dy: BoxVF8, dz: BoxVF8, inv_r: BoxVF8) gen.VB8 {
     @setFloatMode(.strict);
@@ -2144,7 +2148,8 @@ inline fn transferVec4(x: Vec4f) @Vector(4, u8) {
 }
 
 /// 1/sqrt via the emitted fast reciprocal square root (one bit estimate plus
-/// two Newton steps) — the same lanes the modern kernel uses.
+/// two mul/add Newton steps, no fused FMA) — the exact lanes the modern kernel
+/// uses.
 fn rsqrtFast(x: f32) f32 {
     return localFastRsqrt1(wmax(x, 1e-12));
 }
@@ -2880,6 +2885,57 @@ var hull_vy: [HULL_POOL][HULL_MAX_V]f32 = undefined;
 var row_bx1: [MAX_ROWS]f32 = undefined;
 var row_by0: [MAX_ROWS]f32 = undefined;
 var row_by1: [MAX_ROWS]f32 = undefined;
+/// Horizon occlusion: a conservative lower bound on the ray distance to any
+/// hit of this row. Rows whose bound is farther than every lane's current
+/// nearest hit cannot win any lane (strict >, so the tie law is unchanged).
+var row_min_t: [MAX_ROWS]f32 = [_]f32{0.0} ** MAX_ROWS;
+/// `--corrupt-occlusion`: disable the horizon occlusion step (gate teeth).
+pub var occl_off: bool = false;
+var occl_landed: bool = false;
+pub var occl_rejected: u64 = 0;
+pub var occl_box_rejected: u64 = 0;
+pub var occl_mesh_rejected: u64 = 0;
+
+/// Conservative Euclidean lower bound on the ray parameter t of any hit of a
+/// row. Rays are normalized, so t equals the distance from the camera to the
+/// hit point. Only proven bounds are filled; every other row keeps 0 (never
+/// rejected). The margin absorbs f32 rounding and normalization (|dir| ~ 1).
+fn rowMinT(r: gen.MqRow) f32 {
+    const dx = r.cx - cam_pos[0];
+    const dy = r.cy - cam_pos[1];
+    const dz = r.cz - cam_pos[2];
+    const margin: f32 = 0.01;
+    if (r.kind == 2 and (r.flags & gen.MQ_FLAG_IDENT_ROTOR) != 0 and r.p0 > 0.0 and r.p1 > 0.0 and r.p2 > 0.0) {
+        const hx = 1.0 / r.p0;
+        const hy = 1.0 / r.p1;
+        const hz = 1.0 / r.p2;
+        const ax = @max(@abs(dx) - hx, 0.0);
+        const ay = @max(@abs(dy) - hy, 0.0);
+        const az = @max(@abs(dz) - hz, 0.0);
+        const d = @sqrt(ax * ax + ay * ay + az * az);
+        return @max(d - margin, 0.0);
+    }
+    if (r.kind == 2) {
+        const d = @sqrt(dx * dx + dy * dy + dz * dz) - r.r - margin;
+        return @max(d, 0.0);
+    }
+    if (r.kind == 5) {
+        // triangle row: all triangle points are inside the sphere around v0
+        // of radius max(|e1|, |e2|) = r.r
+        const d = @sqrt(dx * dx + dy * dy + dz * dz) - r.r - margin;
+        return @max(d, 0.0);
+    }
+    if (r.kind == 0) {
+        const d = @sqrt(dx * dx + dy * dy + dz * dz) - r.r - margin;
+        return @max(d, 0.0);
+    }
+    if (r.kind == 4) {
+        const half = @max(@abs(r.p0), @abs(r.p1)) + r.r;
+        const d = @sqrt(dx * dx + dy * dy + dz * dz) - half - margin;
+        return @max(d, 0.0);
+    }
+    return 0.0;
+}
 
 fn rowBoundRadius(r: gen.MqRow) f32 {
     // The bound is read from the SAME numbers the arm solves with, not from the
@@ -3810,6 +3866,9 @@ const RenderCtx = struct {
     s3_tex_tiles: u32 = 0,
     s3_tex_landed: bool = false,
     s3_shadow_landed: bool = false,
+    occl_rej: u64 = 0,
+    occl_box: u64 = 0,
+    occl_mesh: u64 = 0,
 };
 
 inline fn stageAdd(ctx: *RenderCtx, stage: usize, t0: u64) void {
@@ -4355,6 +4414,27 @@ fn renderGroup(ctx: *RenderCtx, x0: u32, y: u32, upv: [3]f32) void {
                 @as(f32, @floatFromInt(lane_hi)) + 1.0 <= gcx or
                 @as(f32, @floatFromInt(y)) + 1.0 <= gcy or
                 @as(f32, @floatFromInt(y)) >= ghy) continue; // zig fmt: keep
+        }
+        // Horizon occlusion: if every lane already has a strictly nearer hit
+        // than this row's conservative minimum distance, the row cannot win
+        // any lane (the winner law is strict <, ties keep the earlier row).
+        if (!occl_off) {
+            const mt = row_min_t[ri];
+            if (mt > 0.0) {
+                var max_bt: f32 = bt[0];
+                inline for (1..gen.MQ_LANES) |ln| {
+                    if (bt[ln] > max_bt) max_bt = bt[ln];
+                }
+                if (mt > max_bt) {
+                    ctx.occl_rej += 1;
+                    if (rows[ri].kind == 5) {
+                        ctx.occl_mesh += 1;
+                    } else {
+                        ctx.occl_box += 1;
+                    }
+                    continue;
+                }
+            }
         }
         if (bench_skip_mesh and rows[ri].kind == 5) continue;
         if (bench_skip_arm >= 0 and @as(i32, rows[ri].kind) == bench_skip_arm) continue;
@@ -5189,6 +5269,9 @@ fn mergeRenderCtx(ctxs: []RenderCtx, n_active: u32) void {
         s3_tex_tiles |= cc.s3_tex_tiles;
         if (cc.s3_tex_landed) s3_tex_landed = true;
         if (cc.s3_shadow_landed) s3_shadow_landed = true;
+        occl_rejected += cc.occl_rej;
+        occl_box_rejected += cc.occl_box;
+        occl_mesh_rejected += cc.occl_mesh;
         if (bench_on) {
             for ([2]usize{ B_KERNEL, B_SHADE }) |st| {
                 bench_ns[st] +%= cc.bench_ns[st] / div;
@@ -5479,6 +5562,17 @@ pub fn renderFrame(_: std.mem.Allocator, w: u32, h: u32, out: []u8) !u32 {
     const r9_t3: u64 = if (bench_on) eng.nowNs() else 0;
     buildBlobGrid(nb);
     if (bench_on) r9_ns[3] +%= eng.nowNs() -| r9_t3;
+    // Horizon occlusion: per-row distance lower bound for this frame's camera.
+    {
+        var oi_n: u32 = 0;
+        while (oi_n < nr) : (oi_n += 1) {
+            row_min_t[oi_n] = if (occl_off) 0.0 else rowMinT(rows[oi_n]);
+        }
+        if (occl_off and !occl_landed) {
+            dbgPrint("CORRUPT occlusion: horizon depth occlusion disabled (every row_min_t = 0)\n", .{});
+            occl_landed = true;
+        }
+    }
     // R1b: the frame's per-row screen boxes (one a row, not one a group)
     const r9_t1: u64 = if (bench_on) eng.nowNs() else 0;
     buildRowScreen(nr, cam, fwd, right, up, tan_hw, tan_hh, w, h);

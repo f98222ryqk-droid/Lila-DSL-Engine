@@ -843,6 +843,8 @@ pub fn main(init: std.process.Init) !void {
             // R5 teeth: box rows carry a real rotor and no identity bit, so the
             // general arm runs and the picture must move
             @import("turbo_boot.zig").corrupt_ident_rotor = true;
+        } else if (std.mem.eql(u8, args[i], "--corrupt-occlusion")) {
+            @import("turbo_boot.zig").occl_off = true;
         } else if (std.mem.eql(u8, args[i], "--corrupt-exact-box")) {
             // R8 teeth: the box screen box is built from half extents, so rows
             // are culled that can paint and the picture must move

@@ -2,6 +2,55 @@
 
 All notable changes to LILA Engine are recorded here.
 
+## [Unreleased] - 2026-12-20 (Slice 6: horizon occlusion, FMA cleanup, hygiene)
+
+### Added
+
+- Road-gate horizon occlusion in front of the Mosaic kernel
+  (`runtime/src/turbo_boot.zig`, `runtime/src/runner.zig`): per-row conservative
+  ray-distance lower bound (`row_min_t`) and a row-group skip when the row's
+  bound is strictly farther than every lane's current nearest hit. Seed 7,
+  300 frames: **5,011,547 row-group calls rejected** (16,705.2/frame; non-mesh
+  1,827,433, mesh triangle rows 3,184,114; 40,092,376 lane tests). 5-run frame
+  time (min/median/max): shadow-off total **8.0070 -> 7.9592 ms** (spread
+  1.5540 -> 1.1457), kernel **2.6745 -> 2.4815 ms** (spread 0.4440 -> 0.2419),
+  shadow-on total **9.3591 -> 7.7982 ms**. 0 differing pixels in 6 of 6 frames
+  (0/150/299 x seeds 7 and 8) against the HEAD runner; no golden re-recorded.
+  `--corrupt-occlusion` disables the pass; new `[8b]` anti-vacuous leg in
+  `scripts/test_turbo_rush_full.sh` (Turbo PASS 44 FAIL 0).
+- Root `LICENSE` (MIT, Copyright (c) 2026 Sanad Issa) and root `.gitattributes`
+  (`lila_engine/compiler/vendor/** linguist-vendored`).
+
+### Changed
+
+- FMA render cleanup: `localFastRsqrt1` in `turbo_boot.zig` now reuses lane 0
+  of the generated `gen.mqFastRsqrtFma` (one definition, not two); comments in
+  `turbo_boot.zig` and `compiler/src/opt/render_modern.rs` clarify the historical
+  name and mul/add Newton steps (not fused FMA). Emitted Zig/WGSL, `OP_FMA_F32`,
+  auto-FMA contraction and all hashes unchanged. A real-fused-FMA cleanup was
+  dropped because WGSL has no bit-stable fma and it would change output.
+- Rebuilt tracked default `runtime/runner`, `runtime/wasm.wasm` and
+  `web/lila.wasm` from the updated runtime.
+
+### Gates
+
+- `cargo test --release`: 401 lib + 195 bin pass, 0 failed, 2 ignored;
+  `test_state_gate.sh`: 90/90 + 9/9; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict`: ALL GREEN (124 goldens, zero drift);
+  `test_lila_ssa_abi.sh` PASS 30/0; `test_shim_sim.sh` PASS 19/0;
+  `test_ts_completeness.sh` 76/76 + fuzz 500/500; `test_shim_webgl.sh` PASS
+  26/0; `test_shim_2d_audio.sh` PASS 35/0; `test_ssa_ctx_opt.sh` PASS 35/0
+  (internal Turbo PASS 44/0); `test_ts_realworld.sh` PASS (realworld 60/60,
+  fuzz 500/500, turbo 1/1, sabotage 1/1, named-error 2/2, timing median
+  738.1 ms);
+  `test_second_transpiled_game.sh` PASS 46/0; `test_turbo_rush_full.sh` PASS
+  44/0 (seed 7 `0xDB342CDA8A7A521B`, seed 8 `0xFB0F6724AA8A5746`, rollback
+  step60 `0xFE2CEDB0389895A5`, step61 `0x4CCEB308ED97C6AE`, RG10 0-diff);
+  `test_wasm_diff.sh` ALL GREEN (31 checks, 21 carts, 630 samples, movie);
+  `test_omniopt_gfx.sh` PASS 17/0.
+
+---
+
 ## [Unreleased] - 2026-12-19 (OmniOpt v2.62 integration)
 
 ### Added

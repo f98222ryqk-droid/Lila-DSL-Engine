@@ -8495,3 +8495,130 @@ toggles, and a per-frame computed-property cache (`cpropUncached` split).
 - `test_ts_realworld.sh`: PASS — realworld 60/60, fuzz 500/500, turbo 1/1,
   sabotage 1/1, named-error 2/2, timing median 661.1 ms (min 593.9,
   max 695.9, spread 102.0 ms / 15.4%).
+
+## Run 2026-12-20 — Slice 6: road-gate horizon occlusion, FMA render cleanup, hygiene
+
+### Part 1 — horizon occlusion in front of the Mosaic kernel
+
+**What was unfinished.** `docs/RENDER_PERF.md` (R1–R10) recorded a depth or
+visibility structure in front of the kernel as out of scope for the speed
+run. `WORKLOG.md` left the horizon occlusion step open. This slice adds it
+without changing the kernel contract or the picture.
+
+**Design (conservative, exact).** After `buildRows()` and before the screen
+boxes are built, `renderFrame` computes `row_min_t[i]` for every row: a
+conservative lower bound on the ray parameter `t` of any hit of that row
+(rays are normalized, so `t` is distance from the camera).
+
+- identity-rotor box (kind 2 with `MQ_FLAG_IDENT_ROTOR`, positive `p0/p1/p2`):
+  distance from the camera to the axis-aligned box `[cx +- 1/p0, cy +- 1/p1,
+  cz +- 1/p2]` = `sqrt(max(|dx|-hx,0)^2 + max(|dy|-hy,0)^2 + max(|dz|-hz,0)^2)`.
+- rotated box (kind 2), sphere (kind 0), mesh triangle (kind 5):
+  `|camera - centre| - rowBoundRadius - 0.01`.
+- capsule (kind 4): `|camera - centre| - (max(|p0|,|p1|) + r) - 0.01`.
+- glyph (kind 6) and unknown kinds: bound stays 0 (never rejected).
+
+In `renderGroup`, after the glyph cell test and before any arm call, if
+`!occl_off` and `mt > 0`, the code computes `max_bt = max(bt[0..8))` and skips
+the row-group only when `mt > max_bt`. The winner law is strict `<` with
+`ri < bri` as the tie break; rejecting only strictly-farther rows cannot
+change a winner, a tie, or the row order. `row_min_t` is merged into no state
+and is reset each frame. `--corrupt-occlusion` sets `occl_off = true`, prints
+`CORRUPT occlusion: horizon depth occlusion disabled (every row_min_t = 0)`,
+forces every `row_min_t` to 0 and disables the skip. `printBench` reports
+`BENCH occl off=<bool> rejected=<n> box=<n> mesh=<n>` (per 300-frame run).
+
+**Rejected work (seed 7, 300 frames).** Total **5,011,547 row-group calls**
+(16,705.2/frame): `box` **1,827,433** (non-mesh rows) and `mesh` **3,184,114**
+(mesh triangle rows; one row is one triangle). Each rejected row-group skips
+its eight-pixel group test, so 40,092,376 lane tests were not run
+(133,641.3/frame). Kernel calls actually executed over the same run:
+4,891,906 (16,306.4/frame); the gate's disabled run prints `off=true
+rejected=0 box=0 mesh=0`.
+
+**Frame time, before vs after.** Same source except the occlusion change,
+ReleaseSafe default profile, seed 7, 300 frames, `--bench-render`, 5 runs
+(min / median / max / spread in ms/frame; samples in run order):
+
+| case | before min/median/max (spread) | after min/median/max (spread) | median delta |
+|---|---|---|---|
+| shadow off total | 7.8381 / **8.0070** / 9.3921 (1.5540) | 7.6868 / **7.9592** / 8.8325 (1.1457) | **-0.0478** (inside spread) |
+| shadow off kernel | 2.6359 / **2.6745** / 3.0799 (0.4440) | 2.3983 / **2.4815** / 2.6402 (0.2419) | **-0.1930** |
+| shadow off shade | 2.4030 / **2.4212** / 2.7301 (0.3271) | 2.3785 / **2.4296** / 2.6817 (0.3032) | +0.0084 (noise) |
+| shadow on total | 8.4395 / **9.3591** / 10.3941 (1.9546) | 7.4573 / **7.7982** / 8.4312 (0.9739) | **-1.5609** |
+| shadow on kernel | 2.8530 / **3.0394** / 3.4569 (0.6039) | 2.4594 / **2.5247** / 2.7257 (0.2663) | **-0.5147** |
+| shadow on shade | 2.4713 / **2.5997** / 2.8375 (0.3662) | 2.2811 / **2.3400** / 2.4436 (0.1625) | **-0.2597** |
+
+Samples, shadow-off total: before `9.3921, 8.0070, 7.9711, 7.8381, 8.7416`;
+after `7.7665, 7.6868, 8.6191, 8.8325, 7.9592`. Shadow-on total: before
+`9.3591, 8.7979, 10.3941, 8.4395, 9.7650`; after `8.4312, 7.4573, 7.7111,
+7.7982, 8.4312`. The off-total median change is smaller than the before
+spread; the kernel stage median falls 0.193 ms (7.2%). No speedup claim beyond
+the measured work cut.
+
+**Pixels and hashes.** 0 differing pixels in **6 of 6** PPM frames against
+the HEAD runner (`runtime/runner` rebuilt from `HEAD` source, same default
+profile): frames 0/150/299 for seed 7 and seed 8, all byte-identical 589,839
+B P6 files. No golden re-recorded. `test_turbo_rush_full.sh`: seed 7
+`0xDB342CDA8A7A521B`, seed 8 `0xFB0F6724AA8A5746`, rollback step60
+`0xFE2CEDB0389895A5`, step61 `0x4CCEB308ED97C6AE`, RG10 0-diff over 8
+samples (first `0xC94341DB`). Gate `[8b]` compares base vs disabled-occlusion
+PPMs for all three frames (byte-identical) and requires `off=false, rejected>0`;
+the sabotage run asserts the `CORRUPT` line landed first and then checks
+`off=true, rejected=0` (failure state of the same criterion). New gate tally:
+**PASS 44 FAIL 0** (was 40). No existing gate text assertion was edited.
+
+### Part 2 — FMA render cleanup
+
+- `runtime/src/turbo_boot.zig`: `localFastRsqrt1(x)` now calls
+  `gen.mqFastRsqrtFma(@as(gen.VF8, @splat(x)))[0]` instead of keeping a second
+  hand-written copy of the bit estimate and two Newton steps. The generated
+  function uses `@setFloatMode(.strict)` and mul/add, so lane 0 is
+  bit-identical to the old scalar code. Comments in `turbo_boot.zig` and
+  `compiler/src/opt/render_modern.rs` now state that `mqFastRsqrtFma` is a
+  historical name and that its two Newton steps are mul/add, not fused FMA.
+- Emitted Zig and WGSL are unchanged; no spec/ABI change; `OP_FMA_F32`
+  (`0xE6`), `ffast.fma`, the auto-FMA pass and `test_fma_diff` path are
+  untouched. All hashes and pixels above remained unmoved.
+- Dropped cleanup: replacing the mul/add Newton steps with a real fused FMA
+  (or renaming the emitted function). WGSL has no bit-stable fma and fused
+  rounding would change output; renaming would regenerate all generated
+  fixtures and require editing existing gate text assertions. Kept the
+  historical name and documented it.
+
+### Part 3 — hygiene
+
+- Root `LICENSE`: MIT license text, `Copyright (c) 2026 Sanad Issa`.
+- Root `.gitattributes`: `lila_engine/compiler/vendor/** linguist-vendored`.
+- No other file changed for this part.
+
+### Gate sweep (2026-12-20)
+
+- `cargo test --release` (in `compiler/`): **401 passed lib + 195 passed bin,
+  0 failed, 2 ignored**.
+- `test_state_gate.sh`: **90/90 hashes, 9/9 snapshots**, no re-record.
+- `test_fp_rules.sh`: **PASS** (`@mulAdd` only in `ffast.fma`, 9 sites; no
+  fast-math scope).
+- `render_gate.sh --strict`: **ALL GREEN** (124 goldens verified, zero drift;
+  naga WGSL pass; 8 tests; mosaic analytic 26/26).
+- `test_lila_ssa_abi.sh`: **PASS 30 FAIL 0**.
+- `test_shim_sim.sh`: **PASS 19 FAIL 0**.
+- `test_ts_completeness.sh`: **PASS** conformance 76/76, fuzz 500/500, long 1,
+  sabotage 5/5, timing median 41.6 ms.
+- `test_shim_webgl.sh`: **PASS 26 FAIL 0**.
+- `test_shim_2d_audio.sh`: **PASS 35 FAIL 0**.
+- `test_ssa_ctx_opt.sh`: **PASS 35 FAIL 0** (internal Turbo **PASS 44 FAIL
+  0**; TS completeness 76/76 + fuzz 500/500; speedup 1.1947x / 19.47%).
+- `test_second_transpiled_game.sh`: **PASS 46 FAIL 0**.
+- `test_turbo_rush_full.sh`: **PASS 44 FAIL 0** (seed 7
+  `0xDB342CDA8A7A521B`, seed 8 `0xFB0F6724AA8A5746`, rollback step60
+  `0xFE2CEDB0389895A5`, step61 `0x4CCEB308ED97C6AE`, RG10 0-diff; timing
+  runner median 1375.27 ms, wasm_node median 4926.20 ms; memory 8192 KB).
+- `test_wasm_diff.sh`: **ALL GREEN** (31 checks, 21 carts, 630 samples, movie).
+- `test_omniopt_gfx.sh`: **PASS 17 FAIL 0**.
+- `test_ts_realworld.sh`: **PASS** — realworld 60/60, fuzz 500/500, turbo 1/1
+  (hash unchanged), sabotage 1/1, named-error 2/2, timing median 738.1 ms
+  (min 701.5, max 744.7, spread 43.2 ms / 5.9%).
+- Rebuilt tracked default `runtime/runner`, `runtime/wasm.wasm`,
+  `web/lila.wasm`; restored generated `build/render_gate` fixtures and
+  default `runtime/src/engine_config.zig`; removed untracked build scratch.

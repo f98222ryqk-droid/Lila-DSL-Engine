@@ -1240,6 +1240,60 @@ s1_mode quizdef "quiz state machine default (banner/open/Q1/4 tiles/correct+50/c
 s1_mode quizcust "quiz state machine custom CSV bank (question/4 tiles/correct B+50/close)"
 s1_mode game "gameplay (traffic car+truck, coins, ramp, magnet item+pickup timer, Wrecked summary)"
 
+# ---------------------------------------------------------------------------
+# [8b] Horizon occlusion (RENDER_PERF's depth/visibility step in front of the
+# kernel): it must cut row-group calls, keep all three frames byte-identical,
+# and a deliberately disabled occlusion must fail this leg after its sabotage
+# line is asserted to have landed.
+echo "-- [8b] horizon occlusion: rejects work, output identical, teeth live"
+OCC="$OUT/occl"
+mkdir -p "$OCC/base" "$OCC/sab"
+OCC_CART="$ROOT/turbo_rush/turbo_rush_sim.libyte"
+OCC_RUNNER="$OUT/runner"
+( cd "$OCC" && "$OCC_RUNNER" "$OCC_CART" --boot mosaic --seed 7 --frames 300 --bench-render ) > "$OCC/base_bench.log" 2>&1
+o_brc=$?
+( cd "$OCC" && "$OCC_RUNNER" "$OCC_CART" --boot mosaic --seed 7 --frames 300 --ppm-dir "$OCC/base" ) > "$OCC/base_ppm.log" 2>&1
+o_prc=$?
+( cd "$OCC" && "$OCC_RUNNER" "$OCC_CART" --boot mosaic --seed 7 --frames 300 --corrupt-occlusion --bench-render ) > "$OCC/sab_bench.log" 2>&1
+o_src=$?
+( cd "$OCC" && "$OCC_RUNNER" "$OCC_CART" --boot mosaic --seed 7 --frames 300 --corrupt-occlusion --ppm-dir "$OCC/sab" ) > "$OCC/sab_ppm.log" 2>&1
+o_spr=$?
+if [ $o_brc -ne 0 ] || [ $o_prc -ne 0 ] || [ $o_src -ne 0 ] || [ $o_spr -ne 0 ]; then
+    bad "horizon occlusion runs failed (base bench=$o_brc ppm=$o_prc, sabotage bench=$o_src ppm=$o_spr)"
+else
+    o_rej=$(grep -E '^BENCH occl ' "$OCC/base_bench.log" | tail -1 | sed -E 's/.*rejected=([0-9]+).*/\1/')
+    o_srej=$(grep -E '^BENCH occl ' "$OCC/sab_bench.log" | tail -1 | sed -E 's/.*rejected=([0-9]+).*/\1/')
+    o_off=$(grep -E '^BENCH occl ' "$OCC/base_bench.log" | tail -1 | sed -E 's/.*off=([a-z]+).*/\1/')
+    o_soff=$(grep -E '^BENCH occl ' "$OCC/sab_bench.log" | tail -1 | sed -E 's/.*off=([a-z]+).*/\1/')
+    if grep -q '^CORRUPT occlusion: horizon depth occlusion disabled' "$OCC/sab_bench.log"; then
+        ok "SABOTAGE occlusion disabled landed: $(grep -m1 '^CORRUPT occlusion' "$OCC/sab_bench.log")"
+    else
+        bad "occlusion sabotage did not print its CORRUPT landed line"
+    fi
+    o_px=1
+    for f in 0000 0150 0299; do
+        cmp -s "$OCC/base/turbo_f$f.ppm" "$OCC/sab/turbo_f$f.ppm" || o_px=0
+    done
+    if [ "$o_px" = "1" ]; then
+        ok "horizon occlusion: all 3 frames byte-identical to the disabled-occlusion reference (0 pixels moved)"
+    else
+        bad "horizon occlusion moved pixels (PPM differs from the disabled-occlusion run)"
+    fi
+    # the acceptance criterion the sabotage run must fail: rejection > 0 and
+    # off=false. The disabled run prints off=true and rejected=0, so the same
+    # test rejects it (teeth live, asserted after the CORRUPT line landed).
+    if [ "$o_off" = "false" ] && [ -n "$o_rej" ] && [ "$o_rej" -gt 0 ]; then
+        ok "horizon occlusion rejects work: rejected=$o_rej row-group calls over 300 frames ($(grep -E '^BENCH occl ' "$OCC/base_bench.log" | tail -1))"
+    else
+        bad "horizon occlusion rejected no work or off flag wrong (off=$o_off rejected=${o_rej:-missing})"
+    fi
+    if [ "$o_soff" = "true" ] && [ "$o_srej" = "0" ]; then
+        ok "horizon occlusion teeth: disabled run off=$o_soff rejected=$o_srej -> criterion rejects it (teeth live)"
+    else
+        bad "horizon occlusion sabotage did not collapse rejection to 0 (off=$o_soff rejected=${o_srej:-missing})"
+    fi
+fi
+
 echo "-- [9] timing: median of 5 runs with spread (runner + WASM)"
 python3 - "$OUT/runner" "$OUT/game.libyte" "$OUT/movie_seed7.txt" "$OUT/lila.wasm" "$ROOT" "$OUT" > "$OUT/timing.log" 2>&1 <<'PY'
 import os, pathlib, statistics, subprocess, sys, time

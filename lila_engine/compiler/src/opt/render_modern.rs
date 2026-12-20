@@ -17,8 +17,9 @@
 //!     term at all,
 //!   * octahedral snorm16x2 normals decoded once per row,
 //!   * row/column `[x0, x1] x [y0, y1]` tile clamping,
-//!   * a tangent-cone cull driven by `mqFastRsqrtFma` (one bit estimate +
-//!     two Newton steps).
+//!   * a tangent-cone cull driven by `mqFastRsqrtFma` (one bit estimate plus
+//!     two mul/add Newton steps — historical name, not a fused FMA, so Zig
+//!     and WGSL stay bit-equal).
 //!
 //! THE SAME KERNEL IS EMITTED TWICE: `@Vector(8, f32)` Zig (8 rays in
 //! flight) and scalar WGSL (8 lanes unrolled in a loop). Both write the
