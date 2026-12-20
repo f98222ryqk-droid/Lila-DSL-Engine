@@ -151,6 +151,7 @@ if [ -s "$OUT/lila_on.wasm" ] && [ -s "$OUT/two_node_runtime.libyte" ]; then
     if [ -n "$HW" ] && [ "$HW" = "$H1" ] && cmp -s "$OUT/z1.sram" "$OUT/w.sram"; then ok "Zig and Wasm agree on mesh load state hash $H1 and SRAM"; else bad "Zig/Wasm mismatch: Zig=$H1 Wasm=$HW"; fi
 else bad "Wasm on build/cart missing"; fi
 restore_cfg; trap - EXIT
+sed -i 's/pub const MESH_DRAW: bool = true;/pub const MESH_DRAW: bool = false;/; s/pub const GLTF_MESH: bool = true;/pub const GLTF_MESH: bool = false;/' runtime/src/engine_config.zig
 ( cd "$ROOT/runtime" && "$ZIG" build-exe src/wasm.zig -target wasm32-freestanding -mcpu=generic+simd128 -fno-entry -rdynamic -O ReleaseSmall -femit-bin="$OUT/lila_off.wasm" ) > "$OUT/wasm_off.build.log" 2>&1
 if [ -s "$OUT/lila_on.wasm" ] && [ -s "$OUT/lila_off.wasm" ]; then
     SZ_ON=$(wc -c < "$OUT/lila_on.wasm"); SZ_OFF=$(wc -c < "$OUT/lila_off.wasm")
@@ -158,6 +159,7 @@ if [ -s "$OUT/lila_on.wasm" ] && [ -s "$OUT/lila_off.wasm" ]; then
     echo "   wasm on : $SZ_ON B sha256=$(sha256sum "$OUT/lila_on.wasm" | cut -d' ' -f1)"
     echo "   wasm off: $SZ_OFF B sha256=$(sha256sum "$OUT/lila_off.wasm" | cut -d' ' -f1)"
 else bad "Wasm on/off missing"; fi
+sed -i 's/pub const MESH_DRAW: bool = false;/pub const MESH_DRAW: bool = true;/; s/pub const GLTF_MESH: bool = false;/pub const GLTF_MESH: bool = true;/' runtime/src/engine_config.zig
 if "$LILAC" build tests/anim/anim_game.lila -o "$OUT/no_gltf.libyte" > "$OUT/nog.build.log" 2>&1; then
     LILA_WASM="$OUT/lila_on.wasm" node scripts/phys_joints_wasm.mjs "$OUT/no_gltf.libyte" 20 "$OUT/ng_on.sram" > "$OUT/ng_on.log" 2>&1
     LILA_WASM="$OUT/lila_off.wasm" node scripts/phys_joints_wasm.mjs "$OUT/no_gltf.libyte" 20 "$OUT/ng_off.sram" > "$OUT/ng_off.log" 2>&1

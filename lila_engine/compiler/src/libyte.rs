@@ -369,7 +369,7 @@ pub fn emit(ctx: &Ctx, code: &Code, fsm_tables: &[Vec<u8>], par_groups: &[Vec<u1
     // bit 9 in both directions (tamper floor) and REFUSES ver 17 (the
     // retired 5-pop arity). Present ONLY when the code carries OP_DRAWQ —
     // a render/style declaration alone stays zero bytes (the sdf posture).
-    let has_drawq = code.instrs.iter().any(|i| i.op == crate::codegen::OP_DRAWQ || i.op == crate::codegen::OP_DRAWQ_OBOX);
+    let has_drawq = code.instrs.iter().any(|i| i.op == crate::codegen::OP_DRAWQ || i.op == crate::codegen::OP_DRAWQ_OBOX || i.op == crate::codegen::OP_DRAWQ_TMESH);
     if has_drawq { flags |= 512; }
     w.u16(flags);
     w.u16(ctx.game.width as u16);

@@ -1932,8 +1932,9 @@ pub const OP_SIM_GRID: u16 = 0xFE06;
 pub const OP_DOM_OP: u16 = 0xFE07;
 // Slice 3b — oriented, non-uniformly scaled analytic box
 pub const OP_DRAWQ_OBOX: u16 = 0xFE08;
+pub const OP_DRAWQ_TMESH: u16 = 0xFE09;
 comptime {
-    if (OP_SIM_SEED < OP_EXT_BASE or OP_DRAWQ_OBOX > OP_EXT_BASE + 255)
+    if (OP_SIM_SEED < OP_EXT_BASE or OP_DRAWQ_TMESH > OP_EXT_BASE + 255)
         @compileError("sim bridge opcode outside the 0xFE00..0xFEFF escape space");
 }
 
@@ -2229,6 +2230,7 @@ pub fn opName(op: u16) ?[]const u8 {
         OP_SIM_GRID => "SIM_GRID",
         OP_DOM_OP => "DOM_OP",
         OP_DRAWQ_OBOX => "DRAWQ_OBOX",
+        OP_DRAWQ_TMESH => "DRAWQ_TMESH",
         OP_NOISE1 => "NOISE1",
         OP_NOISE2 => "NOISE2",
         OP_M_NEXT => "M_NEXT",

@@ -1008,8 +1008,8 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         if inst.ty != SsaTy::Void {
                             push(err(E_TYPE, "drawq must define void".to_string()));
                         }
-                        if args.len() != 6 && args.len() != 10 {
-                            push(err(E_TYPE, format!("drawq expects 6 or 10 args, got {}", args.len())));
+                        if args.len() != 6 && args.len() != 9 && args.len() != 10 {
+                            push(err(E_TYPE, format!("drawq expects 6, 9 or 10 args, got {}", args.len())));
                         }
                         if m.drawq_count == 0 {
                             push(err(E_BOUNDS, "drawq instruction requires a render manifest (drawq_count == 0)".to_string()));
@@ -3622,10 +3622,15 @@ impl<'a> Lower<'a> {
                 b.emit(SsaTy::Void, InstKind::Kill { handle: r })?;
                 Ok(true)
             }
-            Stmt::DrawQ { arch, x, y, z, r, tok, rgba, obox, .. } => {
+            Stmt::DrawQ { kind, arch, x, y, z, r, tok, rgba, obox, .. } => {
                 let mut args = Vec::with_capacity(10);
+                let mesh_kind = crate::gen_spec_registry::drawq_kind_id("mesh");
                 let exprs: Vec<&Expr> = if let Some(o) = obox {
-                    vec![x, y, z, &o.hx, &o.hy, &o.hz, &o.rx, &o.ry, &o.rz, rgba]
+                    if mesh_kind.is_some() && *kind == mesh_kind {
+                        vec![x, y, z, r, tok, &o.rx, &o.ry, &o.rz, rgba]
+                    } else {
+                        vec![x, y, z, &o.hx, &o.hy, &o.hz, &o.rx, &o.ry, &o.rz, rgba]
+                    }
                 } else {
                     vec![x, y, z, r, tok, rgba]
                 };

@@ -724,6 +724,32 @@ pub export fn lila_drawq(pslot: i32, x: i32, y: i32, z: i32, r: i32, tok: i32, r
 /// rgba is the u32 colour. The Euler angles become one unit quaternion via
 /// the engine's rotor math (same sense as the scene's ang cells) and land in
 /// the Row64 orientation fields; p0..p2 carry reciprocal half extents.
+/// Slice 11: baked triangle mesh leaf. Carries mesh slot, node translation,
+/// material index and Euler XYZ angles; stores them in a 64 B row kind 5 with
+/// flags 0x80 so the new mesh draw path picks it up.
+pub export fn lila_drawq_tmesh(pslot: i32, x: i32, y: i32, z: i32, mesh: i32, mat: i32, rx: i32, ry: i32, rz: i32, rgba: i32) void {
+    @setFloatMode(.strict);
+    const pk: u32 = @bitCast(pslot);
+    const s: u32 = pk & 0xF;
+    const kc: u8 = @truncate((pk >> 4) & 0x7);
+    const kind: u8 = if (kc == 0) drawq_plane.KIND_INHERIT else kc - 1;
+    const fx: f32 = @as(f32, @floatFromInt(x)) / 256.0;
+    const fy: f32 = @as(f32, @floatFromInt(y)) / 256.0;
+    const fz: f32 = @as(f32, @floatFromInt(z)) / 256.0;
+    const rad_per_unit: f32 = 6.283185307179586476925286766559 / 4096.0;
+    drawq_plane.append(s, kind, .{
+        .cx = fx, .cy = fy, .cz = fz, .r = 1.0,
+        .rgba = @as(u32, @bitCast(rgba)), .token = 0, .flags = 0x80,
+        .qx = @as(f32, @floatFromInt(rx)) * rad_per_unit,
+        .qy = @as(f32, @floatFromInt(ry)) * rad_per_unit,
+        .qz = @as(f32, @floatFromInt(rz)) * rad_per_unit,
+        .qw = 1.0,
+        .p0 = @as(f32, @floatFromInt(mesh)),
+        .p1 = @as(f32, @floatFromInt(mat)),
+        .p2 = 0.0, .p3 = 0.0,
+    });
+}
+
 pub export fn lila_drawq_obox(pslot: i32, x: i32, y: i32, z: i32, hx: i32, hy: i32, hz: i32, rx: i32, ry: i32, rz: i32, rgba: i32) void {
     @setFloatMode(.strict);
     const pk: u32 = @bitCast(pslot);

@@ -12,36 +12,36 @@
 # --profile (the P24 stress carts need big/huge; the pair/4096 yardsticks
 # would not even LOAD on default, so whole-game AOT had no profile story).
 
-KNOBS="mem_mb max_types max_ent max_verts max_instances max_instr max_sprites max_texts max_anims max_fns max_pool max_tracks max_sfx max_wide_tbl max_locales zbuffer3d gamma_blend light3d fog3d sky_dusk dither vignette starfield asset_mb physics_joints navmesh"
+KNOBS="mem_mb max_types max_ent max_verts max_instances max_instr max_sprites max_texts max_anims max_fns max_pool max_tracks max_sfx max_wide_tbl max_locales zbuffer3d gamma_blend light3d fog3d sky_dusk dither vignette starfield asset_mb physics_joints navmesh skel_anim gltf_mesh mesh_draw"
 
 load_profile() {
   case "$1" in
     default)
       P_mem_mb=2; P_max_types=16; P_max_ent=512; P_max_verts=6000; P_max_instr=8192
       P_max_sprites=64; P_max_texts=64; P_max_anims=32; P_max_fns=128
-      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0; P_skel_anim=0; P_gltf_mesh=0 ;;
+      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0; P_skel_anim=0; P_gltf_mesh=1; P_mesh_draw=1 ;;
     big)
       # v23.14 fix: mem_mb was 4 but the derived map needs 7MB — the comptime
       # guard in core.zig killed this preset; it was dead on arrival. 8MB fits.
       P_mem_mb=8; P_max_types=32; P_max_ent=2048; P_max_verts=12000; P_max_instr=12288
       P_max_sprites=128; P_max_texts=64; P_max_anims=48; P_max_fns=256
-      P_max_pool=2048; P_max_tracks=8; P_max_sfx=64; P_max_locales=32; P_max_wide_tbl=1024; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=64; P_max_instances=8192; P_physics_joints=1; P_navmesh=0; P_skel_anim=0; P_gltf_mesh=0 ;;
+      P_max_pool=2048; P_max_tracks=8; P_max_sfx=64; P_max_locales=32; P_max_wide_tbl=1024; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=64; P_max_instances=8192; P_physics_joints=1; P_navmesh=0; P_skel_anim=0; P_gltf_mesh=1; P_mesh_draw=1 ;;
     huge)
       # v23.14 fix: mem_mb was 8 but the derived map needs 23MB (64 types x 4096
       # slots); dead-on-arrival like big was. 24MB fits.
       P_mem_mb=24; P_max_types=64; P_max_ent=4096; P_max_verts=24000; P_max_instr=16384
       P_max_sprites=192; P_max_texts=96; P_max_anims=64; P_max_fns=512
-      P_max_pool=4096; P_max_tracks=8; P_max_sfx=96; P_max_locales=64; P_max_wide_tbl=4096; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=128; P_max_instances=16384; P_physics_joints=1; P_navmesh=0; P_skel_anim=0; P_gltf_mesh=0 ;;
+      P_max_pool=4096; P_max_tracks=8; P_max_sfx=96; P_max_locales=64; P_max_wide_tbl=4096; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=128; P_max_instances=16384; P_physics_joints=1; P_navmesh=0; P_skel_anim=0; P_gltf_mesh=1; P_mesh_draw=1 ;;
     custom)
       # defaults as the base — overrides are applied after loading
       P_mem_mb=2; P_max_types=16; P_max_ent=512; P_max_verts=6000; P_max_instr=8192
       P_max_sprites=64; P_max_texts=64; P_max_anims=32; P_max_fns=128
-      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0; P_skel_anim=0; P_gltf_mesh=0 ;;
+      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=0; P_light3d=0; P_fog3d=0; P_sky_dusk=0; P_dither=0; P_vignette=0; P_starfield=1; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0; P_skel_anim=0; P_gltf_mesh=1; P_mesh_draw=1 ;;
     cinematic)
       # v16: the showcase profile — every fidelity knob baked on
       P_mem_mb=2; P_max_types=16; P_max_ent=512; P_max_verts=6000; P_max_instr=8192
       P_max_sprites=64; P_max_texts=64; P_max_anims=32; P_max_fns=128
-      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=1; P_light3d=1; P_fog3d=1; P_sky_dusk=1; P_dither=1; P_vignette=1; P_starfield=0; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0; P_skel_anim=0; P_gltf_mesh=0 ;;
+      P_max_pool=1024; P_max_tracks=8; P_max_sfx=32; P_max_locales=16; P_max_wide_tbl=256; P_zbuffer3d=0; P_gamma_blend=1; P_light3d=1; P_fog3d=1; P_sky_dusk=1; P_dither=1; P_vignette=1; P_starfield=0; P_asset_mb=16; P_max_instances=4096; P_physics_joints=1; P_navmesh=0; P_skel_anim=0; P_gltf_mesh=1; P_mesh_draw=1 ;;
     *) echo "unknown profile '$1' (use default|big|huge|cinematic or key=value)" >&2; exit 1 ;;
   esac
 }
@@ -157,5 +157,7 @@ pub const NAVMESH: bool = $([ "$P_navmesh" = "1" ] && echo true || echo false);
 pub const SKEL_ANIM: bool = $([ "$P_skel_anim" = "1" ] && echo true || echo false);
 /// Slice 10 baked glTF mesh load/transform feature knob.
 pub const GLTF_MESH: bool = $([ "$P_gltf_mesh" = "1" ] && echo true || echo false);
+/// Slice 11 Mosaic triangle mesh draw path knob.
+pub const MESH_DRAW: bool = $([ "$P_mesh_draw" = "1" ] && echo true || echo false);
 EOF
 }

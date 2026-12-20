@@ -2913,6 +2913,23 @@ pub fn main(init: std.process.Init) !void {
             const whole = domFramePpm(arena, dsid) catch |e| return e;
             try dir.writeFile(io, .{ .sub_path = pp, .data = whole });
             std.debug.print("presented 64x48 dom frame -> {s} ({d}B)\n", .{ pp, whole.len });
+        } else if (@import("engine_config.zig").MESH_DRAW and @import("modal_mesh.zig").active()) {
+            const mm = @import("modal_mesh.zig");
+            const mw = c.game_w; const mh = c.game_h;
+            const mrgb = arena.alloc(u8, @as(usize, mw) * mh * 4) catch |e| return e;
+            mm.render(mw, mh, mrgb);
+            const mphdr = std.fmt.allocPrint(arena, "P6\n{d} {d}\n255\n", .{ mw, mh }) catch |e| return e;
+            const mwhole = arena.alloc(u8, mphdr.len + @as(usize, mw) * mh * 3) catch |e| return e;
+            @memcpy(mwhole[0..mphdr.len], mphdr);
+            var mpx: usize = 0;
+            while (mpx < @as(usize, mw) * mh) : (mpx += 1) {
+                mwhole[mphdr.len + mpx * 3 + 0] = mrgb[mpx * 4 + 0];
+                mwhole[mphdr.len + mpx * 3 + 1] = mrgb[mpx * 4 + 1];
+                mwhole[mphdr.len + mpx * 3 + 2] = mrgb[mpx * 4 + 2];
+            }
+            try dir.writeFile(io, .{ .sub_path = pp, .data = mwhole });
+            std.debug.print("MESH DRAW mesh_tris={d} mesh_pixels={d} analytic_pixels={d} terrain_quads={d}\n", .{ mm.last_mesh_tris, mm.last_mesh_pixels, mm.last_analytic_pixels, mm.last_quads });
+            std.debug.print("presented {d}x{d} mesh frame -> {s} ({d}B)\n", .{ mw, mh, pp, mwhole.len });
         } else {
         const mb = @import("lila_mosaic.zig");
         const present = @import("present.zig");

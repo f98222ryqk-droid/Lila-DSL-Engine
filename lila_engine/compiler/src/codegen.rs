@@ -949,6 +949,20 @@ impl<'a> Gen<'a> {
                     None => 0,
                 };
                 if let Some(o) = obox {
+                    if let Some(mk) = crate::gen_spec_registry::drawq_kind_id("mesh") {
+                        if *kind == Some(mk) {
+                            // Slice 11: baked triangle mesh. Push mesh slot, material,
+                            // three Euler angles, x/y/z and colour.
+                            self.gen_num_fixed(r, env, f, refs)?;
+                            self.gen_num_fixed(tok, env, f, refs)?;
+                            self.gen_expr(&o.rx, env, f, refs)?;
+                            self.gen_expr(&o.ry, env, f, refs)?;
+                            self.gen_expr(&o.rz, env, f, refs)?;
+                            self.gen_expr(rgba, env, f, refs)?;
+                            self.instrs.push(Instr::a(OP_DRAWQ_TMESH, (slot as i32) | (((mk as i32) + 1) << 4)));
+                            return Ok(());
+                        }
+                    }
                     // Slice 3b oriented box: push half extents (fixed) then
                     // Euler angles (raw ang cells) then colour — the VM pops
                     // rgba, rz, ry, rx, hz, hy, hx, z, y, x.
