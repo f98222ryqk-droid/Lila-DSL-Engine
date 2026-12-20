@@ -39,7 +39,7 @@ kind = "button"
 action = "move_x"
 device = "keyboard"    # "keyboard" | "gamepad" | "touch"
 key = "KeyA"           # keyboard: DOM KeyboardEvent.code name
-mod = "shift"          # optional: "none" (default) | "shift" | "ctrl" | "alt"
+mod = "shift"          # optional: "none" (default) | "shift" | "ctrl" | "alt" | "ctrl+shift"
 value = -1.0           # optional scale; default 1.0
 
 [[binding]]

@@ -1558,6 +1558,57 @@ export fn lila_ui_tree_index(id: i32) i32 {
 export fn lila_ui_editor_dirty() i32 {
     return ui_controls.exec(102, &[_]i32{});
 }
+export fn lila_ui_gizmo_pointer_down(x: f32, y: f32) i32 {
+    return ui_controls.hostGizmoDown(x, y);
+}
+export fn lila_ui_gizmo_pointer_move(x: f32, y: f32) i32 {
+    return ui_controls.hostGizmoMove(x, y);
+}
+export fn lila_ui_gizmo_pointer_up() i32 {
+    return ui_controls.hostGizmoUp();
+}
+export fn lila_ui_gizmo_axis() i32 {
+    return ui_controls.hostGizmoAxis();
+}
+export fn lila_ui_gizmo_active() i32 {
+    return ui_controls.hostGizmoActive();
+}
+export fn lila_ui_gizmo_origin_x() f32 {
+    return ui_controls.hostGizmoOrigin(0);
+}
+export fn lila_ui_gizmo_origin_y() f32 {
+    return ui_controls.hostGizmoOrigin(1);
+}
+export fn lila_ui_gizmo_origin_z() f32 {
+    return ui_controls.hostGizmoOrigin(2);
+}
+export fn lila_ui_undo_steps() i32 {
+    return ui_controls.hostUndoSteps();
+}
+export fn lila_ui_undo_cursor() i32 {
+    return ui_controls.hostUndoCursor();
+}
+/// FNV-1a over every live entity's dense row (transform cells are inside).
+/// Read-only on c.mem; the gizmo/undo gate uses it to prove Ctrl+Z restores
+/// the scene transform cells byte-for-byte.
+export fn lila_ui_transform_hash() u64 {
+    const dense_base = @import("layout.zig").addr(.dense);
+    const ents = @import("entity.zig");
+    var h: u64 = 0xcbf29ce484222325;
+    var t: u32 = 0;
+    while (t < c.n_entities) : (t += 1) {
+        var i: u32 = 0;
+        while (i < c.MAX_ENT) : (i += 1) {
+            if (!ents.isAlive(t, i)) continue;
+            const base = dense_base + t * c.DENSE_TYPE_STRIDE + i * 64;
+            for (c.mem[base .. base + 64]) |b| {
+                h ^= b;
+                h *%= 0x100000001b3;
+            }
+        }
+    }
+    return h;
+}
 export fn lila_ui_editor_save_seq() i32 {
     return ui_controls.exec(115, &[_]i32{});
 }

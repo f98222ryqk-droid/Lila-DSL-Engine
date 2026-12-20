@@ -121,6 +121,79 @@ fn sync_value() {
   }
 }
 
+fn sync_gizmo() {
+  let s = dom_ui_tree_index(0);
+  let i = 0;
+  let found = 0;
+  for (n: SceneNode) {
+    if (s >= 0 && i == s) {
+      call dom_ui_gizmo_set_node(s, n.x, n.y, n.z);
+      found = 1;
+    }
+    i += 1;
+  }
+  if (found == 0) {
+    call dom_ui_gizmo_set_node(-1, 0.0, 0.0, 0.0);
+  }
+}
+
+fn apply_drag() {
+  let s = dom_ui_tree_index(0);
+  let nx = fixed(dom_ui_gizmo_pos_x());
+  let ny = fixed(dom_ui_gizmo_pos_y());
+  let nz = fixed(dom_ui_gizmo_pos_z());
+  let i = 0;
+  let ch = 0;
+  for (n: SceneNode) {
+    if (s >= 0 && i == s) {
+      if (nx != n.x) { n.x = nx; ch = 1; }
+      if (ny != n.y) { n.y = ny; ch = 1; }
+      if (nz != n.z) { n.z = nz; ch = 1; }
+    }
+    i += 1;
+  }
+  if (ch == 1) { call dom_ui_editor_set_dirty(1); }
+}
+
+fn apply_applied() {
+  let node = dom_ui_applied_node();
+  let field = dom_ui_applied_field();
+  if (node >= 0 && field >= 0) {
+    if (field == 0) {
+      let dst = 10 + node;
+      call dom_ui_applied_copy_name(dst);
+      call rebuild_tree();
+    } else {
+      let i = 0;
+      for (n: SceneNode) {
+        if (i == node) {
+          if (field == 1) {
+            n.x = fixed(dom_ui_applied_fixed(0));
+            n.y = fixed(dom_ui_applied_fixed(1));
+            n.z = fixed(dom_ui_applied_fixed(2));
+          } else if (field == 2) {
+            n.rx = ang(dom_ui_applied_int(0));
+            n.ry = ang(dom_ui_applied_int(1));
+            n.rz = ang(dom_ui_applied_int(2));
+          } else if (field == 3) {
+            n.sx = fixed(dom_ui_applied_fixed(0));
+            n.sy = fixed(dom_ui_applied_fixed(1));
+            n.sz = fixed(dom_ui_applied_fixed(2));
+          } else if (field == 4) {
+            n.cr = dom_ui_applied_int(0);
+            n.cg = dom_ui_applied_int(1);
+            n.cb = dom_ui_applied_int(2);
+          }
+        }
+        i += 1;
+      }
+    }
+    call dom_ui_editor_set_dirty(1);
+    call sync_value();
+  }
+  call dom_ui_applied_clear();
+}
+
 fn apply_edit() {
   let s = dom_ui_tree_index(0);
   let f = dom_ui_tree_index(1);
@@ -128,19 +201,31 @@ fn apply_edit() {
     if (f == 0) {
       if (s == 0) {
         if (dom_ui_str_eq(2, 10) == 0) {
+          call dom_ui_undo_begin(0, 0, 0);
+          call dom_ui_undo_name_before(10);
           call dom_ui_copy_str(10, 2);
+          call dom_ui_undo_name_after(10);
+          call dom_ui_undo_commit();
           call dom_ui_editor_set_dirty(1);
           call rebuild_tree();
         }
       } else if (s == 1) {
         if (dom_ui_str_eq(2, 11) == 0) {
+          call dom_ui_undo_begin(1, 0, 0);
+          call dom_ui_undo_name_before(11);
           call dom_ui_copy_str(11, 2);
+          call dom_ui_undo_name_after(11);
+          call dom_ui_undo_commit();
           call dom_ui_editor_set_dirty(1);
           call rebuild_tree();
         }
       } else {
         if (dom_ui_str_eq(2, 12) == 0) {
+          call dom_ui_undo_begin(2, 0, 0);
+          call dom_ui_undo_name_before(12);
           call dom_ui_copy_str(12, 2);
+          call dom_ui_undo_name_after(12);
+          call dom_ui_undo_commit();
           call dom_ui_editor_set_dirty(1);
           call rebuild_tree();
         }
@@ -154,6 +239,16 @@ fn apply_edit() {
             let nx = fixed(dom_ui_parse_fixed(2, 0));
             let ny = fixed(dom_ui_parse_fixed(2, 1));
             let nz = fixed(dom_ui_parse_fixed(2, 2));
+            if (nx != n.x || ny != n.y || nz != n.z) {
+              call dom_ui_undo_begin(s, 1, 0);
+              call dom_ui_undo_before(0, n.x);
+              call dom_ui_undo_before(1, n.y);
+              call dom_ui_undo_before(2, n.z);
+              call dom_ui_undo_after(0, nx);
+              call dom_ui_undo_after(1, ny);
+              call dom_ui_undo_after(2, nz);
+              call dom_ui_undo_commit();
+            }
             if (nx != n.x) { n.x = nx; ch = 1; }
             if (ny != n.y) { n.y = ny; ch = 1; }
             if (nz != n.z) { n.z = nz; ch = 1; }
@@ -164,6 +259,16 @@ fn apply_edit() {
             let crx = 0; crx = n.rx;
             let cry = 0; cry = n.ry;
             let crz = 0; crz = n.rz;
+            if (arx != crx || ary != cry || arz != crz) {
+              call dom_ui_undo_begin(s, 2, 0);
+              call dom_ui_undo_before(0, crx);
+              call dom_ui_undo_before(1, cry);
+              call dom_ui_undo_before(2, crz);
+              call dom_ui_undo_after(0, arx);
+              call dom_ui_undo_after(1, ary);
+              call dom_ui_undo_after(2, arz);
+              call dom_ui_undo_commit();
+            }
             if (arx != crx) { n.rx = ang(arx); ch = 1; }
             if (ary != cry) { n.ry = ang(ary); ch = 1; }
             if (arz != crz) { n.rz = ang(arz); ch = 1; }
@@ -171,6 +276,16 @@ fn apply_edit() {
             let nsx = fixed(dom_ui_parse_fixed(2, 0));
             let nsy = fixed(dom_ui_parse_fixed(2, 1));
             let nsz = fixed(dom_ui_parse_fixed(2, 2));
+            if (nsx != n.sx || nsy != n.sy || nsz != n.sz) {
+              call dom_ui_undo_begin(s, 3, 0);
+              call dom_ui_undo_before(0, n.sx);
+              call dom_ui_undo_before(1, n.sy);
+              call dom_ui_undo_before(2, n.sz);
+              call dom_ui_undo_after(0, nsx);
+              call dom_ui_undo_after(1, nsy);
+              call dom_ui_undo_after(2, nsz);
+              call dom_ui_undo_commit();
+            }
             if (nsx != n.sx) { n.sx = nsx; ch = 1; }
             if (nsy != n.sy) { n.sy = nsy; ch = 1; }
             if (nsz != n.sz) { n.sz = nsz; ch = 1; }
@@ -184,9 +299,22 @@ fn apply_edit() {
             if (vg > 255) { vg = 255; }
             if (vb < 0) { vb = 0; }
             if (vb > 255) { vb = 255; }
-            if (vr != n.cr) { n.cr = vr; ch = 1; }
-            if (vg != n.cg) { n.cg = vg; ch = 1; }
-            if (vb != n.cb) { n.cb = vb; ch = 1; }
+            let orr = 0; orr = n.cr;
+            let og = 0; og = n.cg;
+            let ob = 0; ob = n.cb;
+            if (vr != orr || vg != og || vb != ob) {
+              call dom_ui_undo_begin(s, 4, 0);
+              call dom_ui_undo_before(0, orr);
+              call dom_ui_undo_before(1, og);
+              call dom_ui_undo_before(2, ob);
+              call dom_ui_undo_after(0, vr);
+              call dom_ui_undo_after(1, vg);
+              call dom_ui_undo_after(2, vb);
+              call dom_ui_undo_commit();
+            }
+            if (vr != orr) { n.cr = vr; ch = 1; }
+            if (vg != og) { n.cg = vg; ch = 1; }
+            if (vb != ob) { n.cb = vb; ch = 1; }
           }
           if (ch == 1) {
             call dom_ui_editor_set_dirty(1);
@@ -296,6 +424,16 @@ fn init() {
 }
 
 fn update() {
+  call dom_ui_gizmo_set_snap(action_pressed(#snap_toggle));
+  if (action_just_pressed(#redo)) {
+    if (dom_ui_gizmo_active() == 0) {
+      if (dom_ui_redo_pop() == 1) { call apply_applied(); }
+    }
+  } else if (action_just_pressed(#undo)) {
+    if (dom_ui_gizmo_active() == 0) {
+      if (dom_ui_undo_pop() == 1) { call apply_applied(); }
+    }
+  }
   if (action_just_pressed(#editor_sel_up)) { call dom_ui_tree_step(0, -1); }
   if (action_just_pressed(#editor_sel_down)) { call dom_ui_tree_step(0, 1); }
   if (action_just_pressed(#editor_clear)) {
@@ -309,11 +447,20 @@ fn update() {
   if (sc == 1 || fc == 1) {
     call sync_value();
   }
-  call apply_edit();
+  if (dom_ui_gizmo_active() == 1) {
+    call apply_drag();
+    if (dom_ui_gizmo_released() == 1) {
+      call dom_ui_gizmo_finish();
+      call sync_value();
+    }
+  } else {
+    call apply_edit();
+  }
   if (action_just_pressed(#editor_save)) {
     call export_scene();
     call dom_ui_editor_save_done();
   }
+  if (dom_ui_gizmo_active() == 0) { call sync_gizmo(); }
   if (dom_ui_editor_dirty() == 1) {
     str_clear(3); str_set(3, #status_dirty);
   } else {
@@ -321,7 +468,30 @@ fn update() {
   }
 }
 
+fn draw_gizmo(n: SceneNode) {
+  let ox = n.x;
+  let oy = n.y;
+  let oz = n.z;
+  let colx = 0xFFFF0000;
+  let coly = 0xFF00FF00;
+  let colz = 0xFF0000FF;
+  drawq(#boxes, box, ox + 4.0, oy, oz, 4.0, 0.12, 0.12, 0, 0, 0, colx);
+  drawq(#boxes, box, ox, oy + 4.0, oz, 0.12, 4.0, 0.12, 0, 0, 0, coly);
+  drawq(#boxes, box, ox, oy, oz + 4.0, 0.12, 0.12, 4.0, 0, 0, 0, colz);
+  drawq(#boxes, box, ox + 8.0, oy, oz, 0.7, 0.7, 0.7, 0, 0, 0, colx);
+  drawq(#boxes, box, ox, oy + 8.0, oz, 0.7, 0.7, 0.7, 0, 0, 0, coly);
+  drawq(#boxes, box, ox, oy, oz + 8.0, 0.7, 0.7, 0.7, 0, 0, 0, colz);
+}
+
+fn draw_scene_nodes() { for (n: SceneNode) { call scene_draw_node(n); } }
+
 fn draw() {
-  for (n: SceneNode) { call scene_draw_node(n); }
+  call draw_scene_nodes();
+  let s = dom_ui_tree_index(0);
+  let i = 0;
+  for (n: SceneNode) {
+    if (s >= 0 && i == s) { call draw_gizmo(n); }
+    i += 1;
+  }
   call dom_ui_draw();
 }

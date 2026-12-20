@@ -89,7 +89,7 @@ else
     bad "demo/editor_kit.lila contains a raw key call"
 fi
 if "$LILAC" input check "$ROOT/demo/editor_kit.lilainput" >"$TMP/input.log" 2>&1 \
-    && grep -q '6 action(s), 12 binding(s)' "$TMP/input.log" \
+    && grep -q '10 action(s), 21 binding(s)' "$TMP/input.log" \
     && grep -q 'key = "KeyW"' "$ROOT/demo/editor_kit.lilainput" \
     && grep -q 'key = "Escape"' "$ROOT/demo/editor_kit.lilainput" \
     && grep -q 'mod = "ctrl"' "$ROOT/demo/editor_kit.lilainput"; then
@@ -203,7 +203,7 @@ NOEDIT_BYTES="$(stat -c '%s' "$TMP/no_editor.libyte" 2>/dev/null || echo 0)"
 echo "  Wasm with editor page+app included: web/lila.wasm $WASM_BYTES B (shared engine) + web/editor_kit.libyte $CART_BYTES B + page $PAGE_BYTES B + host $HOST_BYTES B"
 echo "  Wasm with editor page+app excluded: web/lila.wasm $WASM_BYTES B (identical engine bytes) + tiny no-editor cart $TINY_BYTES B"
 echo "  no-editor scene cart: $NOEDIT_BYTES B; editor app is a separate .libyte, never linked into lila.wasm"
-if [ "$WASM_BYTES" = "1007870" ] && cmp -s "$ROOT/web/lila.wasm" "$ROOT/runtime/wasm.wasm" \
+if [ "$WASM_BYTES" = "1013637" ] && cmp -s "$ROOT/web/lila.wasm" "$ROOT/runtime/wasm.wasm" \
     && [ "$TINY_BYTES" = "108" ] \
     && [ "$NOEDIT_BYTES" -lt "$CART_BYTES" ] \
     && ! grep -a -q 'saved by editor_kit' "$TMP/no_editor.libyte" \

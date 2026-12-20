@@ -138,6 +138,7 @@ pub enum Mod {
     Shift,
     Ctrl,
     Alt,
+    CtrlShift,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -823,11 +824,12 @@ pub fn parse_input(text: &str) -> Result<InputMap, InputError> {
                     Some(("shift", _)) => Mod::Shift,
                     Some(("ctrl", _)) => Mod::Ctrl,
                     Some(("alt", _)) => Mod::Alt,
+                    Some(("ctrl+shift", _)) => Mod::CtrlShift,
                     Some((other, ln)) => {
                         return Err(InputError::new(
                             E_BAD_BINDING,
                             ln,
-                            format!("unknown modifier '{}' (want \"none\", \"shift\", \"ctrl\" or \"alt\")", other),
+                            format!("unknown modifier '{}' (want \"none\", \"shift\", \"ctrl\", \"alt\" or \"ctrl+shift\")", other),
                         ))
                     }
                 };
@@ -971,6 +973,7 @@ fn mod_name(m: Mod) -> &'static str {
         Mod::Shift => "shift",
         Mod::Ctrl => "ctrl",
         Mod::Alt => "alt",
+        Mod::CtrlShift => "ctrl+shift",
     }
 }
 
@@ -1036,6 +1039,7 @@ fn mod_cond(m: Mod) -> Option<String> {
         Mod::Shift => Some("(((khi0 & 8192) != 0) || ((khi0 & 16384) != 0))".to_string()),
         Mod::Ctrl => Some("(((khi0 & 32768) != 0) || ((khi1 & 1) != 0))".to_string()),
         Mod::Alt => Some("(((khi1 & 2) != 0) || ((khi1 & 4) != 0))".to_string()),
+        Mod::CtrlShift => Some("((((khi0 & 8192) != 0) || ((khi0 & 16384) != 0)) && (((khi0 & 32768) != 0) || ((khi1 & 1) != 0)))".to_string()),
     }
 }
 

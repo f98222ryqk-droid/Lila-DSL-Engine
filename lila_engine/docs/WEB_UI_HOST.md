@@ -132,8 +132,28 @@ Legs:
 - Existing gate assertion changes for this slice: only the narrow Wasm
   size/sha pins in `test_input_actions.sh` and `test_scene_format.sh`
   (`998,201 B / 38e08d53...` -> `1,000,060 B / 6278cd99...` in Slice 3a,
-  then `1,002,440 B / f3556548...` in Slice 3b, then `1,007,870 B / a0a5350e...` in Slice 3c); no other
+  then `1,002,440 B / f3556548...` in Slice 3b, then `1,007,870 B / a0a5350e...` in Slice 3c,
+  then `1,013,637 B / 8d4542d8...` in Slice 3d); no other
   existing assertion changed.
+
+## Slice 3d — viewport pointer bridge (`web/editor_host.js`)
+
+`createEditorHost` now attaches `pointerdown` on the viewport canvas and
+`pointermove`/`pointerup`/`pointercancel` on the window. CSS client coordinates
+are mapped linearly into the 128x96 game viewport and forwarded to
+`lila_ui_gizmo_pointer_down/move/up`; the runtime performs the VP/ray pick and
+drag. `gizmo_drag`/`undo`/`redo`/`snap_toggle` are named actions in
+`demo/editor_kit.lilainput` (Ctrl+Shift+Z redo uses the new `ctrl+shift`
+modifier string); `editor_kit.lila` uses named actions only. The `--sabotage`
+leg of `scripts/test_editor_gizmo.sh` sets `sabotageGizmo`, prints
+`SABOTAGE editor-gizmo landed` first, and corrupts the pointer x mapping by
++14 game pixels so handle picking misses and the Node gate fails.
+Engine Wasm remains shared and unchanged by the editor page/app; Slice 3d
+Wasm is `1,013,637 B` sha256 `8d4542d8...`, editor cart is a separate
+`.libyte` (size printed by `scripts/test_editor_gizmo.sh`), and a tiny
+no-editor cart is still `108 B`. Node tests use synthetic DOM events; a real
+browser still needs a person to check pointer capture feel, CSS/DPR scaling,
+gizmo colours, and key repeat.
 
 ## Slice 3c — editor shell host (`web/editor_app.html`)
 

@@ -1,16 +1,24 @@
-// web/editor_host.js — Slice 3c editor host: UI panel through web/ui_host.js
-// plus the Mosaic viewport through lila_present_frame, and the Ctrl+S TOML
-// export bridge to the page textarea. Presentation only; no game state lives
-// in this module.
+// web/editor_host.js — Slice 3c/3d editor host: UI panel through web/ui_host.js,
+// the Mosaic viewport through lila_present_frame, viewport pointer drag through
+// the Wasm gizmo exports, and the Ctrl+S TOML export bridge. Presentation only;
+// no game state lives in this module.
 import { createUiHost } from "./ui_host.js";
+
+function prevent(e) {
+  if (e && typeof e.preventDefault === "function") e.preventDefault();
+}
 
 export function createEditorHost(opts = {}) {
   const panelCanvas = opts.panelCanvas;
   const viewportCanvas = opts.viewportCanvas || null;
   const ex = opts.exports;
   if (!panelCanvas || !ex) throw new Error("createEditorHost requires panelCanvas and exports");
+  const win = opts.window || (typeof window !== "undefined" ? window : null);
 
   let sabotageLanded = false;
+  let sabotageGizmoLanded = false;
+  let dragging = false;
+  let dragPointerId = null;
   const uiHost = createUiHost({
     canvas: panelCanvas,
     window: opts.window,
@@ -21,7 +29,6 @@ export function createEditorHost(opts = {}) {
 
   let lastSaveSeq = typeof ex.lila_ui_editor_save_seq === "function" ? ex.lila_ui_editor_save_seq() : 0;
   let buf = null;
-  let viewCtx = null;
 
   function ensureMosaicBuf() {
     if (buf) return buf;
@@ -63,6 +70,66 @@ export function createEditorHost(opts = {}) {
     return true;
   }
 
+  function mapViewport(e, clamp) {
+    if (!viewportCanvas || typeof viewportCanvas.getBoundingClientRect !== "function") return null;
+    const rect = viewportCanvas.getBoundingClientRect();
+    const w = ex.lila_screen_w();
+    const h = ex.lila_screen_h();
+    if (!(rect.width > 0 && rect.height > 0 && w > 0 && h > 0)) return null;
+    const inside =
+      e.clientX >= rect.left && e.clientX <= rect.left + rect.width &&
+      e.clientY >= rect.top && e.clientY <= rect.top + rect.height;
+    if (!inside && !clamp) return { x: 0, y: 0, inside: false };
+    let x = ((e.clientX - rect.left) / rect.width) * w;
+    let y = ((e.clientY - rect.top) / rect.height) * h;
+    if (clamp) {
+      x = Math.max(0, Math.min(w, x));
+      y = Math.max(0, Math.min(h, y));
+    }
+    if (opts.sabotageGizmo) {
+      sabotageGizmoLanded = true;
+      x += 14; // deliberate corruption: pick ray no longer lands on the handle
+    }
+    return { x, y, inside: true };
+  }
+
+  function onViewportPointerDown(e) {
+    if (e && e.button !== undefined && e.button !== 0) return;
+    const m = mapViewport(e, false);
+    if (!m || !m.inside) return;
+    if (typeof ex.lila_ui_gizmo_pointer_down !== "function") return;
+    const axis = ex.lila_ui_gizmo_pointer_down(m.x, m.y);
+    if (axis >= 0) {
+      dragging = true;
+      dragPointerId = e.pointerId === undefined ? 1 : e.pointerId;
+      if (viewportCanvas.setPointerCapture) {
+        try { viewportCanvas.setPointerCapture(dragPointerId); } catch (_) {}
+      }
+      prevent(e);
+    }
+  }
+
+  function onViewportPointerMove(e) {
+    if (!dragging) return;
+    if (dragPointerId !== null && e.pointerId !== undefined && e.pointerId !== dragPointerId) return;
+    const m = mapViewport(e, true);
+    if (!m) return;
+    if (typeof ex.lila_ui_gizmo_pointer_move === "function") ex.lila_ui_gizmo_pointer_move(m.x, m.y);
+    prevent(e);
+  }
+
+  function onViewportPointerUp(e) {
+    if (!dragging) return;
+    if (dragPointerId !== null && e.pointerId !== undefined && e.pointerId !== dragPointerId) return;
+    if (typeof ex.lila_ui_gizmo_pointer_up === "function") ex.lila_ui_gizmo_pointer_up();
+    if (viewportCanvas.releasePointerCapture) {
+      try { viewportCanvas.releasePointerCapture(dragPointerId); } catch (_) {}
+    }
+    dragging = false;
+    dragPointerId = null;
+    prevent(e);
+  }
+
   function readExport() {
     if (typeof ex.lila_ui_editor_export_ptr !== "function") return "";
     const ptr = ex.lila_ui_editor_export_ptr();
@@ -95,8 +162,32 @@ export function createEditorHost(opts = {}) {
       sabotageLanded = true;
       if (typeof console !== "undefined" && console.log) console.log("SABOTAGE editor-shell landed");
     }
+    if (opts.sabotageGizmo) {
+      sabotageGizmoLanded = true;
+      if (typeof console !== "undefined" && console.log) console.log("SABOTAGE editor-gizmo landed");
+    }
     uiHost.attach();
+    if (viewportCanvas && typeof viewportCanvas.addEventListener === "function") {
+      viewportCanvas.addEventListener("pointerdown", onViewportPointerDown);
+    }
+    if (win && typeof win.addEventListener === "function") {
+      win.addEventListener("pointermove", onViewportPointerMove);
+      win.addEventListener("pointerup", onViewportPointerUp);
+      win.addEventListener("pointercancel", onViewportPointerUp);
+    }
     return self;
+  }
+
+  function detach() {
+    uiHost.detach();
+    if (viewportCanvas && typeof viewportCanvas.removeEventListener === "function") {
+      viewportCanvas.removeEventListener("pointerdown", onViewportPointerDown);
+    }
+    if (win && typeof win.removeEventListener === "function") {
+      win.removeEventListener("pointermove", onViewportPointerMove);
+      win.removeEventListener("pointerup", onViewportPointerUp);
+      win.removeEventListener("pointercancel", onViewportPointerUp);
+    }
   }
 
   const self = {
@@ -104,13 +195,19 @@ export function createEditorHost(opts = {}) {
     panelCanvas,
     viewportCanvas,
     attach,
-    detach: () => uiHost.detach(),
+    detach,
     frame,
     paintPanel,
     paintViewport,
     readExport,
     sabotageNotice() {
       return sabotageLanded || opts.sabotageEditor ? "SABOTAGE editor-shell landed" : "SABOTAGE editor-shell missed";
+    },
+    sabotageGizmoNotice() {
+      return sabotageGizmoLanded || opts.sabotageGizmo ? "SABOTAGE editor-gizmo landed" : "SABOTAGE editor-gizmo missed";
+    },
+    get dragging() {
+      return dragging;
     },
     get dirty() {
       return typeof ex.lila_ui_editor_dirty === "function" ? ex.lila_ui_editor_dirty() : 0;

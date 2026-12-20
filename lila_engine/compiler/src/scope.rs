@@ -135,6 +135,12 @@ const BUILTIN_CALLS: &[&str] = &[
     "dom_ui_editor_save_done", "dom_ui_editor_save_seq", "dom_ui_editor_export_len",
     "dom_ui_export_nl", "dom_ui_str_eq", "dom_ui_str_append_char", "dom_ui_export_hex2",
     "dom_ui_str_append_hex2",
+    "dom_ui_gizmo_set_node", "dom_ui_gizmo_pos_x", "dom_ui_gizmo_pos_y", "dom_ui_gizmo_pos_z",
+    "dom_ui_gizmo_active", "dom_ui_gizmo_released", "dom_ui_gizmo_finish", "dom_ui_gizmo_set_snap",
+    "dom_ui_undo_begin", "dom_ui_undo_before", "dom_ui_undo_after", "dom_ui_undo_name_before",
+    "dom_ui_undo_name_after", "dom_ui_undo_commit", "dom_ui_undo_pop", "dom_ui_redo_pop",
+    "dom_ui_applied_node", "dom_ui_applied_field", "dom_ui_applied_fixed", "dom_ui_applied_int",
+    "dom_ui_applied_copy_name", "dom_ui_applied_clear",
 ];
 
 /// Engine-readable register names — a member with one of these names would

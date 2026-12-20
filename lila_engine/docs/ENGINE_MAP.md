@@ -2000,6 +2000,24 @@ the group — it could not while every box was 40,000 wide.
   `test_textures.zig`, `test_strings.zig`, `test_audio.zig`,
   `test_shadows.zig`.
 
+## Slice 3d — editor transform gizmo and undo
+
+`runtime/src/ui_controls.zig` adds the gizmo geometry constants, pinhole ray
+picking/projection (`cam3` register camera, fov 90, 9.0 px handle tolerance),
+ray/plane drag state, and the 64-step undo/redo command stack (selectors
+122-143; all in OutArena `.ui`, outside `c.mem`). `runtime/src/wasm.zig` adds
+the host exports `lila_ui_gizmo_pointer_down/move/up`, `lila_ui_gizmo_axis`,
+`lila_ui_gizmo_active`, `lila_ui_gizmo_origin_x/y/z`, `lila_ui_undo_steps`,
+`lila_ui_undo_cursor`, and `lila_ui_transform_hash` (read-only FNV-1a over live
+dense entity rows). `demo/editor_kit.lila` draws the selected-node gizmo via
+oriented `drawq(#boxes, ...)` rows, applies drags, records inspector edits and
+drag completions on one stack, and routes redo before undo so Ctrl+Shift+Z
+does not also fire the Ctrl+Z binding. `web/editor_host.js` forwards viewport
+pointer events to the Wasm gizmo exports; `demo/editor_kit.lilainput` adds
+`gizmo_drag`, `undo`, `redo`, `snap_toggle` (compiler `input_format.rs` now
+accepts `mod = "ctrl+shift"`). Math and API are in `docs/EDITOR_GIZMO.md`;
+the gate is `scripts/test_editor_gizmo.sh` + `scripts/editor_gizmo_test.mjs`.
+
 ## Slice 3c — editor shell as a LILA app
 
 - `demo/editor_kit.lila` is the editor app; `demo/editor_scene.lilascene` is

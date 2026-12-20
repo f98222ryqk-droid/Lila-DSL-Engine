@@ -189,8 +189,21 @@ Builds `demo/ui_kit.lila` and three generated test carts (`scroll_api`,
   other getters above), not function pointers.
 - Existing gate pins changed for this slice: `test_input_actions.sh` and
   `test_scene_format.sh` pin the new Wasm size/sha
-  (`1,007,870 B`, `sha256 a0a5350e...`) from the Slice 3c rebuild (Slice 3a was `1,000,060 B`, `sha256 6278cd99...`; Slice 3b was `1,002,440 B`, `sha256 f3556548...`; Slice 2b was
+  (`1,007,870 B`, `sha256 a0a5350e...`) from the Slice 3c rebuild and again at
+  `1,013,637 B`, `sha256 8d4542d8...` in Slice 3d (slice 3a was `1,000,060 B`,
+  `sha256 6278cd99...`; Slice 3b was `1,002,440 B`, `sha256 f3556548...`; Slice 2b was
   `998,201 B`, `sha256 38e08d53...`). No other existing assertion changed.
+
+## Slice 3d — gizmo, picking, drag and undo state
+
+All Slice 3d state lives in the same OutArena `.ui` `ui_controls.State`, so it
+is presentation-only and outside `c.mem`: gizmo geometry constants (`GIZMO_LEN
+= 8.0`, handle half extent `0.7`, tolerance `9.0` px), selected-node origin,
+drag before/after raw cells, picking plane/ray data, and a fixed 64-entry
+`UndoStep` stack with `undo_count`/`undo_cursor` (plus one pending builder
+step). `State` is compile-time checked against the 64 KiB `.ui` section.
+No existing UI control selector changed; selectors 122-143 are additive
+gizmo/undo getters and builders. See `docs/EDITOR_GIZMO.md`.
 
 ## Slice 3c — editor shell controls
 

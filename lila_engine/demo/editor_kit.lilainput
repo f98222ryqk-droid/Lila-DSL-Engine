@@ -1,4 +1,4 @@
-# editor_kit.lilainput — Slice 3c editor shell named actions.
+# editor_kit.lilainput — Slice 3c shell + Slice 3d gizmo/undo named actions.
 format = "lilainput"
 version = 1
 name = "editor_kit"
@@ -25,6 +25,22 @@ kind = "button"
 
 [[action]]
 name = "editor_field_next"
+kind = "button"
+
+[[action]]
+name = "gizmo_drag"
+kind = "button"
+
+[[action]]
+name = "undo"
+kind = "button"
+
+[[action]]
+name = "redo"
+kind = "button"
+
+[[action]]
+name = "snap_toggle"
 kind = "button"
 
 [[binding]]
@@ -87,3 +103,50 @@ key = "KeyE"
 action = "editor_field_next"
 device = "gamepad"
 button = "rb"
+
+[[binding]]
+action = "gizmo_drag"
+device = "keyboard"
+key = "KeyG"
+
+[[binding]]
+action = "gizmo_drag"
+device = "gamepad"
+button = "a"
+
+[[binding]]
+action = "undo"
+device = "keyboard"
+key = "KeyZ"
+mod = "ctrl"
+
+[[binding]]
+action = "undo"
+device = "gamepad"
+button = "back"
+
+[[binding]]
+action = "redo"
+device = "keyboard"
+key = "KeyZ"
+mod = "ctrl+shift"
+
+[[binding]]
+action = "redo"
+device = "gamepad"
+button = "y"
+
+[[binding]]
+action = "snap_toggle"
+device = "keyboard"
+key = "AltLeft"
+
+[[binding]]
+action = "snap_toggle"
+device = "keyboard"
+key = "AltRight"
+
+[[binding]]
+action = "snap_toggle"
+device = "gamepad"
+button = "lt"

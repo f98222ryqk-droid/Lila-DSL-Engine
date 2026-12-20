@@ -35,6 +35,27 @@ pub const K_TREE: u8 = 7;
 
 const MAGIC: u32 = 0x55494354; // "UICT"
 
+// Slice 3d: gizmo geometry / picking constants. Presentation only (UI state).
+pub const GIZMO_LEN: f32 = 8.0; // origin -> handle centre (scene units)
+pub const GIZMO_HANDLE_HALF: f32 = 0.7; // handle box half extent
+pub const GIZMO_LINE_HALF: f32 = 0.12; // axis line half thickness
+pub const GIZMO_TOL_PX: f32 = 9.0; // screen pick radius in game pixels
+pub const MAX_UNDO: usize = 64;
+pub const UNDO_NAME_MAX: usize = 48;
+
+const UndoStep = extern struct {
+    field: i32, // 0 name, 1 position, 2 rotation, 3 scale, 4 colour, -1 empty
+    node: i32,
+    before: [3]i32,
+    after: [3]i32,
+    before_name: [UNDO_NAME_MAX]u8,
+    after_name: [UNDO_NAME_MAX]u8,
+    before_len: i32,
+    after_len: i32,
+    source: i32, // 0 inspector, 1 gizmo drag
+    frame: u32,
+};
+
 // Gate tooth: --corrupt-ui-clamp bypasses the scroll clamp on purpose.
 pub var sabotage_clamp: bool = false;
 pub var sabotage_clamp_landed: bool = false;
@@ -88,7 +109,34 @@ const State = extern struct {
     ctrls: [MAX_CTRL]Ctrl,
     export_buf: [4096]u8,
     fb: [W * H * 3]f32,
+    // ---- Slice 3d: undo/redo stack + gizmo drag + picking (all unhashed) ----
+    undo: [MAX_UNDO]UndoStep,
+    undo_count: i32,
+    undo_cursor: i32,
+    pending: UndoStep,
+    pending_active: i32,
+    applied_field: i32,
+    applied_node: i32,
+    applied_vals: [3]i32,
+    applied_name: [UNDO_NAME_MAX]u8,
+    applied_len: i32,
+    gizmo_sel: i32,
+    gizmo_axis: i32,
+    gizmo_drag: i32,
+    gizmo_released: i32,
+    gizmo_snap: i32,
+    gizmo_node: [3]i32,
+    gizmo_before: [3]i32,
+    gizmo_after: [3]i32,
+    gizmo_unsnapped: [3]i32,
+    gizmo_plane_n: i32,
+    gizmo_plane_c: f32,
+    gizmo_start_param: f32,
 };
+
+comptime {
+    if (@sizeOf(State) > UI_BYTES) @compileError("ui_controls.State exceeds the 64 KiB OutArena .ui section");
+}
 
 fn statePtr() ?*State {
     if (out_arena.reservedBytes(.ui) < UI_BYTES) {
@@ -98,15 +146,25 @@ fn statePtr() ?*State {
     return @ptrCast(@alignCast(p));
 }
 
+fn stateDefaults(p: *State) void {
+    p.focus = -1;
+    p.hover = -1;
+    p.press_id = -1;
+    p.gizmo_sel = -1;
+    p.gizmo_axis = -1;
+    p.applied_node = -1;
+    p.applied_field = -1;
+    p.pending.field = -1;
+    p.pending.node = -1;
+}
+
 fn st() ?*State {
     const p = statePtr() orelse return null;
     if (p.magic != MAGIC) {
         const bytes: [*]u8 = @ptrCast(p);
         @memset(bytes[0..@sizeOf(State)], 0);
         p.magic = MAGIC;
-        p.focus = -1;
-        p.hover = -1;
-        p.press_id = -1;
+        stateDefaults(p);
     }
     return p;
 }
@@ -117,9 +175,7 @@ pub fn reset() void {
         const bytes: [*]u8 = @ptrCast(p);
         @memset(bytes[0..@sizeOf(State)], 0);
         p.magic = MAGIC;
-        p.focus = -1;
-        p.hover = -1;
-        p.press_id = -1;
+        stateDefaults(p);
     }
 }
 
@@ -958,19 +1014,21 @@ fn drawAll(p: *State) void {
 pub fn argCount(sel: u8) usize {
     return switch (sel) {
         66, 76, 77, 78, 79, 82, 100 => 3,
-        67, 68, 69, 71, 75, 80, 81, 85, 87, 91, 99, 104, 105, 106, 107, 108, 109, 118, 119, 121 => 2,
-        70, 72, 73, 74, 83, 84, 88, 92, 93, 94, 95, 96, 97, 98, 101, 103, 111, 112, 113, 115, 116, 120 => 1,
-        86, 89, 90, 102, 110, 114, 117 => 0,
+        67, 68, 69, 71, 75, 80, 81, 85, 87, 91, 99, 104, 105, 106, 107, 108, 109, 118, 119, 121, 131, 132 => 2,
+        70, 72, 73, 74, 83, 84, 88, 92, 93, 94, 95, 96, 97, 98, 101, 103, 111, 112, 113, 115, 116, 120, 129, 133, 134, 140, 141, 142 => 1,
+        86, 89, 90, 102, 110, 114, 117, 123, 124, 125, 126, 127, 128, 135, 136, 137, 138, 139, 143 => 0,
+        122 => 4,
+        130 => 3,
         else => 0,
     };
 }
 
 pub fn returnsInt(sel: u8) bool {
-    return sel == 70 or sel == 71 or sel == 72 or sel == 73 or sel == 74 or sel == 90 or sel == 95 or sel == 96 or sel == 97 or sel == 98 or sel == 99 or sel == 101 or sel == 102 or sel == 105 or sel == 115 or sel == 116 or sel == 118;
+    return sel == 70 or sel == 71 or sel == 72 or sel == 73 or sel == 74 or sel == 90 or sel == 95 or sel == 96 or sel == 97 or sel == 98 or sel == 99 or sel == 101 or sel == 102 or sel == 105 or sel == 115 or sel == 116 or sel == 118 or sel == 126 or sel == 127 or sel == 128 or sel == 136 or sel == 137 or sel == 138 or sel == 139 or sel == 141;
 }
 
 pub fn returnsFloat(sel: u8) bool {
-    return sel == 91 or sel == 92 or sel == 93 or sel == 94 or sel == 104;
+    return sel == 91 or sel == 92 or sel == 93 or sel == 94 or sel == 104 or sel == 123 or sel == 124 or sel == 125 or sel == 140;
 }
 
 fn af(raw: i32) f32 {
@@ -1156,6 +1214,255 @@ fn exportAppendFixedF32(p: *State, v: f32) void {
     }
     var i: usize = 0;
     while (i < n) : (i += 1) exportAppendByte(p, tmp[i]);
+}
+
+fn rawFixed(v: f32) i32 {
+    return @intFromFloat(clampf(@round(v * 256.0), -2147483648.0, 2147483647.0));
+}
+
+fn rawInt(v: f32) i32 {
+    return @intFromFloat(clampf(@round(v), -2147483648.0, 2147483647.0));
+}
+
+fn rawToF32(raw: i32) f32 {
+    return @as(f32, @floatFromInt(raw)) / 256.0;
+}
+
+fn snapRaw(raw: i32) i32 {
+    const q: i64 = @divFloor(@as(i64, raw) + 32, 64);
+    return @intCast(q * 64);
+}
+
+fn zeroStep(s: *UndoStep) void {
+    const bytes: [*]u8 = @ptrCast(s);
+    @memset(bytes[0..@sizeOf(UndoStep)], 0);
+    s.field = -1;
+    s.node = -1;
+}
+
+fn copyNameToStep(dst: *[UNDO_NAME_MAX]u8, dst_len: *i32, str_id: i32) void {
+    const n = @min(strLen(str_id), UNDO_NAME_MAX);
+    var i: usize = 0;
+    while (i < UNDO_NAME_MAX) : (i += 1) dst[i] = 0;
+    i = 0;
+    while (i < n) : (i += 1) dst[i] = strByte(str_id, i);
+    dst_len.* = @intCast(n);
+}
+
+fn undoPush(p: *State, step_in: UndoStep) void {
+    var step = step_in;
+    if (p.undo_cursor < p.undo_count) p.undo_count = p.undo_cursor;
+    if (step.source == 0 and p.undo_count > 0 and p.undo_cursor == p.undo_count) {
+        const top = &p.undo[@intCast(p.undo_count - 1)];
+        if (top.source == 0 and top.node == step.node and top.field == step.field and step.frame -% top.frame <= 2) {
+            top.after = step.after;
+            top.after_name = step.after_name;
+            top.after_len = step.after_len;
+            top.frame = step.frame;
+            return;
+        }
+    }
+    if (p.undo_count >= @as(i32, @intCast(MAX_UNDO))) {
+        var i: usize = 1;
+        while (i < MAX_UNDO) : (i += 1) p.undo[i - 1] = p.undo[i];
+        p.undo_count = @intCast(MAX_UNDO - 1);
+    }
+    step.frame = p.frame;
+    p.undo[@intCast(p.undo_count)] = step;
+    p.undo_count += 1;
+    p.undo_cursor = p.undo_count;
+}
+
+fn undoBegin(p: *State, node: i32, field: i32, source: i32) void {
+    zeroStep(&p.pending);
+    p.pending.node = node;
+    p.pending.field = field;
+    p.pending.source = source;
+    p.pending.frame = p.frame;
+    p.pending_active = 1;
+}
+
+fn undoSetVal(p: *State, which: i32, comp: i32, val_raw: i32) void {
+    if (p.pending_active == 0) return;
+    if (comp < 0 or comp >= 3) return;
+    if (which == 0) p.pending.before[@intCast(comp)] = val_raw else p.pending.after[@intCast(comp)] = val_raw;
+}
+
+fn undoCommit(p: *State) void {
+    if (p.pending_active == 0) return;
+    p.pending_active = 0;
+    undoPush(p, p.pending);
+}
+
+fn undoPop(p: *State, redo: bool) i32 {
+    if (p.gizmo_drag != 0) return 0;
+    var step: *const UndoStep = undefined;
+    if (!redo) {
+        if (p.undo_cursor <= 0) return 0;
+        p.undo_cursor -= 1;
+        step = &p.undo[@intCast(p.undo_cursor)];
+        p.applied_vals = step.before;
+        p.applied_name = step.before_name;
+        p.applied_len = step.before_len;
+    } else {
+        if (p.undo_cursor >= p.undo_count) return 0;
+        step = &p.undo[@intCast(p.undo_cursor)];
+        p.undo_cursor += 1;
+        p.applied_vals = step.after;
+        p.applied_name = step.after_name;
+        p.applied_len = step.after_len;
+    }
+    p.applied_node = step.node;
+    p.applied_field = step.field;
+    return 1;
+}
+
+fn camPos() [3]f32 {
+    return .{
+        @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_X))))) / 256.0,
+        @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_Y))))) / 256.0,
+        @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_Z))))) / 256.0,
+    };
+}
+
+/// Closed-form inverse of the pinhole view-projection matrix documented in
+/// docs/EDITOR_GIZMO.md: ray origin = camera, direction = (u, v, 1).
+fn screenRay(px: f32, py: f32, w: f32, h: f32) [3]f32 {
+    const ut: f32 = 1.0;
+    const vt: f32 = h / w;
+    const du: f32 = 2.0 * ut / w;
+    const dv: f32 = 2.0 * vt / h;
+    return .{ -ut + du * (px + 0.5), vt - dv * (py + 0.5), 1.0 };
+}
+
+fn projectPoint(cam: [3]f32, p: [3]f32, w: f32, h: f32) ?[2]f32 {
+    const dz = p[2] - cam[2];
+    if (dz <= 0.0001) return null;
+    const ut: f32 = 1.0;
+    const vt: f32 = h / w;
+    const du: f32 = 2.0 * ut / w;
+    const dv: f32 = 2.0 * vt / h;
+    const u = (p[0] - cam[0]) / dz;
+    const v = (p[1] - cam[1]) / dz;
+    return .{ (u + ut) / du - 0.5, (vt - v) / dv - 0.5 };
+}
+
+fn gizmoOrigin(p: *const State) [3]f32 {
+    return .{ rawToF32(p.gizmo_node[0]), rawToF32(p.gizmo_node[1]), rawToF32(p.gizmo_node[2]) };
+}
+
+fn gizmoHandleCenter(p: *const State, axis: i32) [3]f32 {
+    const o = gizmoOrigin(p);
+    var ctr = o;
+    if (axis >= 0 and axis < 3) ctr[@intCast(axis)] += GIZMO_LEN;
+    return ctr;
+}
+
+fn gizmoPickAxis(p: *const State, px: f32, py: f32) i32 {
+    if (p.gizmo_sel < 0) return -1;
+    const wf: f32 = @floatFromInt(c.game_w);
+    const hf: f32 = @floatFromInt(c.game_h);
+    if (!(wf > 0.0 and hf > 0.0)) return -1;
+    const cam = camPos();
+    var best: i32 = -1;
+    var best_d2: f32 = GIZMO_TOL_PX * GIZMO_TOL_PX;
+    var a: i32 = 0;
+    while (a < 3) : (a += 1) {
+        const ctr = gizmoHandleCenter(p, a);
+        const sp = projectPoint(cam, ctr, wf, hf) orelse continue;
+        const dx = sp[0] - px;
+        const dy = sp[1] - py;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= best_d2) {
+            best_d2 = d2;
+            best = a;
+        }
+    }
+    return best;
+}
+
+fn rayPlaneParam(cam: [3]f32, dir: [3]f32, axis: i32, plane_n: i32, plane_c: f32) ?f32 {
+    const dn = dir[@intCast(plane_n)];
+    if (@abs(dn) < 0.000001) return null;
+    const t = (plane_c - cam[@intCast(plane_n)]) / dn;
+    if (t <= 0.0) return null;
+    _ = axis;
+    return t;
+}
+
+fn gizmoPointerDown(p: *State, px: f32, py: f32) i32 {
+    if (p.gizmo_sel < 0 or p.gizmo_drag != 0) return -1;
+    const axis = gizmoPickAxis(p, px, py);
+    if (axis < 0) return -1;
+    const wf: f32 = @floatFromInt(c.game_w);
+    const hf: f32 = @floatFromInt(c.game_h);
+    if (!(wf > 0.0 and hf > 0.0)) return -1;
+    const cam = camPos();
+    const dir = screenRay(px, py, wf, hf);
+    const o = gizmoOrigin(p);
+    var plane_n: i32 = 2;
+    if (axis == 2) {
+        plane_n = if (@abs(dir[0]) >= @abs(dir[1])) 0 else 1;
+    }
+    const plane_c = o[@intCast(plane_n)];
+    const t = rayPlaneParam(cam, dir, axis, plane_n, plane_c) orelse return -1;
+    const hit: [3]f32 = .{ cam[0] + t * dir[0], cam[1] + t * dir[1], cam[2] + t * dir[2] };
+    const start_param = hit[@intCast(axis)];
+    p.gizmo_axis = axis;
+    p.gizmo_drag = 1;
+    p.gizmo_released = 0;
+    p.gizmo_before = p.gizmo_node;
+    p.gizmo_after = p.gizmo_node;
+    p.gizmo_unsnapped = p.gizmo_node;
+    p.gizmo_plane_n = plane_n;
+    p.gizmo_plane_c = plane_c;
+    p.gizmo_start_param = start_param;
+    return axis;
+}
+
+fn gizmoPointerMove(p: *State, px: f32, py: f32) i32 {
+    if (p.gizmo_drag == 0 or p.gizmo_released != 0) return 0;
+    const wf: f32 = @floatFromInt(c.game_w);
+    const hf: f32 = @floatFromInt(c.game_h);
+    if (!(wf > 0.0 and hf > 0.0)) return 0;
+    const cam = camPos();
+    const dir = screenRay(px, py, wf, hf);
+    const t = rayPlaneParam(cam, dir, p.gizmo_axis, p.gizmo_plane_n, p.gizmo_plane_c) orelse return 0;
+    const hit = [3]f32{ cam[0] + t * dir[0], cam[1] + t * dir[1], cam[2] + t * dir[2] };
+    const axis: usize = @intCast(p.gizmo_axis);
+    const before_w = rawToF32(p.gizmo_before[axis]);
+    const delta = hit[axis] - p.gizmo_start_param;
+    const cand = before_w + delta;
+    p.gizmo_unsnapped = p.gizmo_before;
+    p.gizmo_unsnapped[axis] = rawFixed(cand);
+    p.gizmo_after = p.gizmo_unsnapped;
+    if (p.gizmo_snap != 0) p.gizmo_after[axis] = snapRaw(p.gizmo_unsnapped[axis]);
+    return 1;
+}
+
+fn gizmoSetSnap(p: *State, on: i32) void {
+    p.gizmo_snap = if (on != 0) 1 else 0;
+    if (p.gizmo_drag != 0 and p.gizmo_axis >= 0 and p.gizmo_axis < 3) {
+        const axis: usize = @intCast(p.gizmo_axis);
+        p.gizmo_after = p.gizmo_unsnapped;
+        if (p.gizmo_snap != 0) p.gizmo_after[axis] = snapRaw(p.gizmo_unsnapped[axis]);
+    }
+}
+
+fn gizmoFinish(p: *State) i32 {
+    if (p.gizmo_drag == 0 or p.gizmo_released == 0) return 0;
+    var step: UndoStep = undefined;
+    zeroStep(&step);
+    step.node = p.gizmo_sel;
+    step.field = 1;
+    step.source = 1;
+    step.before = p.gizmo_before;
+    step.after = p.gizmo_after;
+    undoPush(p, step);
+    p.gizmo_drag = 0;
+    p.gizmo_released = 0;
+    p.gizmo_axis = -1;
+    return 1;
 }
 
 pub fn exec(sel: u8, args: []const i32) i32 {
@@ -1415,6 +1722,84 @@ pub fn exec(sel: u8, args: []const i32) i32 {
             strings.insertChar(sid, n + 1, digits[v & 0xf]);
             return 0;
         },
+        122 => { // gizmo_set_node(sel, x, y, z)
+            const sel_i = ai(args[0]);
+            p.gizmo_sel = if (sel_i >= 0) sel_i else -1;
+            if (p.gizmo_drag == 0) {
+                p.gizmo_node[0] = rawFixed(af(args[1]));
+                p.gizmo_node[1] = rawFixed(af(args[2]));
+                p.gizmo_node[2] = rawFixed(af(args[3]));
+            }
+            return 0;
+        },
+        123 => return @bitCast(rawToF32(p.gizmo_after[0])),
+        124 => return @bitCast(rawToF32(p.gizmo_after[1])),
+        125 => return @bitCast(rawToF32(p.gizmo_after[2])),
+        126 => return if (p.gizmo_drag != 0) @as(i32, 1) else @as(i32, 0),
+        127 => return if (p.gizmo_released != 0) @as(i32, 1) else @as(i32, 0),
+        128 => return gizmoFinish(p),
+        129 => { // gizmo_set_snap(on)
+            gizmoSetSnap(p, ai(args[0]));
+            return 0;
+        },
+        130 => { // undo_begin(node, field, source)
+            undoBegin(p, ai(args[0]), ai(args[1]), ai(args[2]));
+            return 0;
+        },
+        131 => { // undo_before(comp, value)
+            const comp = ai(args[0]);
+            const f = p.pending.field;
+            const val = if (f == 1 or f == 3) rawFixed(af(args[1])) else rawInt(af(args[1]));
+            undoSetVal(p, 0, comp, val);
+            return 0;
+        },
+        132 => { // undo_after(comp, value)
+            const comp = ai(args[0]);
+            const f = p.pending.field;
+            const val = if (f == 1 or f == 3) rawFixed(af(args[1])) else rawInt(af(args[1]));
+            undoSetVal(p, 1, comp, val);
+            return 0;
+        },
+        133 => { // undo_name_before(str_id)
+            if (p.pending_active != 0) copyNameToStep(&p.pending.before_name, &p.pending.before_len, ai(args[0]));
+            return 0;
+        },
+        134 => { // undo_name_after(str_id)
+            if (p.pending_active != 0) copyNameToStep(&p.pending.after_name, &p.pending.after_len, ai(args[0]));
+            return 0;
+        },
+        135 => { // undo_commit()
+            undoCommit(p);
+            return 0;
+        },
+        136 => return undoPop(p, false),
+        137 => return undoPop(p, true),
+        138 => return p.applied_node,
+        139 => return p.applied_field,
+        140 => { // applied_fixed(comp)
+            const comp = ai(args[0]);
+            if (comp < 0 or comp >= 3) return 0;
+            return @bitCast(rawToF32(p.applied_vals[@intCast(comp)]));
+        },
+        141 => { // applied_int(comp)
+            const comp = ai(args[0]);
+            if (comp < 0 or comp >= 3) return 0;
+            return p.applied_vals[@intCast(comp)];
+        },
+        142 => { // applied_copy_name(str_id)
+            const dst = ai(args[0]);
+            strings.clear(dst);
+            const n = @min(p.applied_len, @as(i32, @intCast(UNDO_NAME_MAX)));
+            var i: i32 = 0;
+            while (i < n) : (i += 1) strings.insertChar(dst, i, p.applied_name[@intCast(i)]);
+            return 0;
+        },
+        143 => { // applied_clear()
+            p.applied_node = -1;
+            p.applied_field = -1;
+            p.applied_len = 0;
+            return 0;
+        },
         else => return 0,
     }
 }
@@ -1616,6 +2001,49 @@ pub fn hostTreeIndex(id: i32) i32 {
     const p = st() orelse return -1;
     const q = ctrlAt(p, id) orelse return -1;
     return q.selected;
+}
+
+pub fn hostGizmoDown(x: f32, y: f32) i32 {
+    const p = st() orelse return -1;
+    return gizmoPointerDown(p, x, y);
+}
+
+pub fn hostGizmoMove(x: f32, y: f32) i32 {
+    const p = st() orelse return 0;
+    return gizmoPointerMove(p, x, y);
+}
+
+pub fn hostGizmoUp() i32 {
+    const p = st() orelse return 0;
+    if (p.gizmo_drag == 0) return 0;
+    p.gizmo_released = 1;
+    return 1;
+}
+
+pub fn hostGizmoAxis() i32 {
+    const p = st() orelse return -1;
+    return p.gizmo_axis;
+}
+
+pub fn hostGizmoActive() i32 {
+    const p = st() orelse return 0;
+    return if (p.gizmo_drag != 0) 1 else 0;
+}
+
+pub fn hostGizmoOrigin(comp: i32) f32 {
+    const p = st() orelse return 0.0;
+    if (comp < 0 or comp >= 3) return 0.0;
+    return rawToF32(p.gizmo_node[@intCast(comp)]);
+}
+
+pub fn hostUndoSteps() i32 {
+    const p = st() orelse return 0;
+    return p.undo_count;
+}
+
+pub fn hostUndoCursor() i32 {
+    const p = st() orelse return 0;
+    return p.undo_cursor;
 }
 
 pub fn editorExportLen() i32 {

@@ -192,7 +192,11 @@ const ex = b.ex;
 }
 
 // [2] scene-cart equality (proves oriented box row path matches standalone scene lowering)
+// Slice 3d: clear selection first so the selected-node gizmo is not drawn;
+// with no gizmo the editor viewport must still equal the standalone scene.
 if (sceneCartPath) {
+  keyDown(b, "Escape", "Escape"); b.tick(1); keyUp(b, "Escape", "Escape"); b.tick(1);
+  const shotEditorNoGizmo = captureMosaic(ex);
   const scBytes = fs.readFileSync(sceneCartPath);
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
   const sx = instance.exports;
@@ -201,10 +205,12 @@ if (sceneCartPath) {
   const rc = sx.lila_init(bp, scBytes.length);
   sx.lila_frame(); sx.lila_frame();
   const shot = captureMosaic(sx);
-  const same = rc === 0 && shot && b._shot0 && shot.bytes.length === b._shot0.bytes.length &&
-    shot.bytes.every((v, i) => v === b._shot0.bytes[i]);
-  ok("editor viewport equals standalone scene lowering (oriented boxes)", same,
-    `editor=${b._shot0 ? fnv(b._shot0.bytes) : "null"} scene=${shot ? fnv(shot.bytes) : "null"}`);
+  const same = rc === 0 && shot && shotEditorNoGizmo && shot.bytes.length === shotEditorNoGizmo.bytes.length &&
+    shot.bytes.every((v, i) => v === shotEditorNoGizmo.bytes[i]);
+  ok("editor viewport (no selection gizmo) equals standalone scene lowering (oriented boxes)", same,
+    `editor=${shotEditorNoGizmo ? fnv(shotEditorNoGizmo.bytes) : "null"} scene=${shot ? fnv(shot.bytes) : "null"}`);
+  click(b, 5, 1 + (40 / 3) * 0.5); // restore selection row 0 for the next check
+  b.tick(1);
 }
 
 // [3] tree hierarchy + pointer click selects rows
