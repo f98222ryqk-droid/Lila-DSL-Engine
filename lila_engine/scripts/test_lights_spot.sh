@@ -40,5 +40,23 @@ for be in c ll; do
 done
 wh="$(node "$ROOT/scripts/wasm_oriented_box.mjs" "$ROOT/runtime/wasm.wasm" "$TMP/spot.libyte" 1 2>&1 | grep -oE 'state=0x[0-9A-F]+' | cut -d= -f2)"
 [ "$wh" = "$SH" ] && ok "Wasm SIMD hash matches Zig ($wh)" || bad "Wasm hash $wh != $SH"
-echo "SKIP: SHADING: NOT IMPLEMENTED YET (spot cone shading and probes are Slice 12a-3b)"
-echo "lights spot data gate: PASS=$PASS FAIL=$FAIL SKIP=1"; [ "$FAIL" -eq 0 ] || exit 1
+mkdir -p "$TMP/rt" "$TMP/lbase" "$TMP/llit"
+cp -r "$ROOT/runtime/src/." "$TMP/rt/"
+sed -i 's/pub const LIGHTS: bool = false;/pub const LIGHTS: bool = true;/' "$TMP/rt/engine_config.zig"
+if ( cd "$TMP/rt" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_lit" ) >"$TMP/litbuild.log" 2>&1; then ok "built runner with LIGHTS on"; else bad "lights runner build failed: $(tail -3 "$TMP/litbuild.log")"; fi
+"$LILAC" build "$ROOT/tests/lights/spot_probes.lila" -o "$TMP/spotprobes.libyte" >/dev/null 2>&1 || bad "build spot probes fixture failed"
+sed 's/2.0, 8.0, 0xFFFFFFFF/2.0, 0.0, 0xFFFFFFFF/' "$ROOT/tests/lights/spot_probes.lila" > "$TMP/spotzero.lila"
+"$LILAC" build "$TMP/spotzero.lila" -o "$TMP/spotzero.libyte" >/dev/null 2>&1 || bad "build zero spot probes fixture failed"
+( cd "$TMP/lbase" && "$TMP/runner_lit" "$TMP/spotzero.libyte" --noauto --no-audio --frames 1 --ppm b.ppm ) >/dev/null 2>&1
+( cd "$TMP/llit" && "$TMP/runner_lit" "$TMP/spotprobes.libyte" --noauto --no-audio --frames 1 --ppm l.ppm ) >/dev/null 2>&1
+python3 "$ROOT/scripts/check_spot_probe.py" probe "$TMP/lbase/b.ppm" "$TMP/llit/l.ppm"
+[ $? -eq 0 ] && ok "inside rises to (74,255,98), mid rises +11 red, outside stays (43,187,57)" || bad "spot cone probes failed"
+rm -rf "$TMP/sab"; cp -r "$TMP/rt/." "$TMP/sab/"
+python3 "$ROOT/scripts/check_spot_probe.py" patch "$TMP/sab/modal_mesh.zig" || bad "spot sabotage patch failed"
+grep -qF 'const cone_q: i64 = 0;' "$TMP/sab/modal_mesh.zig" && { echo "SABOTAGE spot cone dropped"; ok "SABOTAGE spot cone dropped"; } || bad "spot sabotage did not land"
+if ( cd "$TMP/sab" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab" ) >"$TMP/sab/build.log" 2>&1; then
+  mkdir -p "$TMP/sabrun"; ( cd "$TMP/sabrun" && "$TMP/runner_sab" "$TMP/spotprobes.libyte" --noauto --no-audio --frames 1 --ppm s.ppm ) >/dev/null 2>&1
+  python3 "$ROOT/scripts/check_spot_probe.py" sabotage "$TMP/sabrun/s.ppm"
+  [ $? -eq 0 ] && ok "sabotaged cone leaves inside probe equal to outside probe" || bad "sabotage not caught"
+else echo "FAIL: spot sabotage build failed"; FAIL=$((FAIL+1)); fi
+echo "lights spot gate: PASS=$PASS FAIL=$FAIL"; [ "$FAIL" -eq 0 ] || exit 1

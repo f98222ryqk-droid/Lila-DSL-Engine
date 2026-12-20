@@ -33,7 +33,7 @@ The light sum applies to analytic sphere and analytic box rows, the oriented box
 - Wasm size: `LIGHTS` off 1,078,438 B (sha256 `4bd267fe0cbc01176b58659c4e8ce22ed69f50a5e493b750ad107cdb2c885bd7`); `LIGHTS` on 1,076,914 B. The light sum lives in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so the knob does not change Wasm size.
 - Mixed-scene frame time (`tests/lights/box_sphere.lila`, 128x96, 1 frame, 7 runs wall time): `LIGHTS` off median 39.54 ms, spread 30.46 ms (min 37.22, max 67.68); `LIGHTS` on median 40.60 ms, spread 8.30 ms (min 34.78, max 43.08). No speedup claim.
 - Paths fixture `tests/lights/paths.lila`: oriented box probe (73,41) `(43,187,57)` -> `(55,241,73)`, mesh probe (55,55) `(40,80,214)` -> `(45,91,245)`, terrain probe (73,54) `(185,172,53)` -> `(223,207,63)`; far probe (2,88) unchanged.
-- Per-path Wasm size (`LIGHTS` off / on): oriented box 1,076,914 B / 1,076,914 B; mesh 1,076,914 B / 1,076,914 B; terrain 1,076,914 B / 1,076,914 B. All three light sums live in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so these sizes equal the existing Web module size.
+- Per-path Wasm size (`LIGHTS` off / on): oriented box 1,078,438 B / 1,078,438 B; mesh 1,078,438 B / 1,078,438 B; terrain 1,078,438 B / 1,078,438 B. All three light sums live in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so these sizes equal the existing Web module size.
 - Mixed-scene frame time with lights on (`tests/lights/paths.lila`, 128x96, 1 frame, 7 runs wall time): median 44.87 ms, spread 10.59 ms (min 42.67, max 53.26). No speedup claim.
 - Gate: `scripts/test_lights.sh` and `scripts/test_lights_paths.sh`.
 
@@ -41,7 +41,14 @@ The light sum applies to analytic sphere and analytic box rows, the oriented box
 
 Spot rows use the `DRAWQ_SPOT` opcode (0xFE0C) with a 2-byte escape. The row fits the fixed width: `cx,cy,cz` hold position, `qx,qy,qz` hold the unit aim (normalised at build time in fixed point with integer square root), `r` holds range, `rgba` holds colour Q24.8, `p0` inner cosine Q24.8, `p1` outer cosine Q24.8, `p2` falloff Q24.8, `p3` intensity Q24.8, and flags are 0x83. Source form: `drawq(#slot, light, 1, x, y, z, ax, ay, az, range, inner, outer, falloff, intensity, rgba)`. Spot rows have a separate cap of 8 (`E_LIGHT_OVER_CAP`), independent of the 16 point cap. `E_LIGHT_BAD_CONE` fires when inner is not greater than outer, the aim vector is zero, or a cone cosine is outside [-1,1].
 
-Spot lights: not implemented yet.
-Spot shading: not implemented yet.
+## Spot shading (Slice 12a-3b)
+
+One fixed-point cone function is used once inside `lightSum` in `runtime/src/modal_mesh.zig`: `cone = smoothstep(cos_outer, cos_inner, cos_theta)` in Q12 (12 fraction bits). `cos_theta = dot(normal_q12, aim_q12) >> 12`, where the surface normal and stored unit aim are converted to Q12; inner and outer cosines are Q24.8 and scale to Q12 by 16. If `cos_theta <= cos_outer` the cone is 0; at or above `cos_inner` it is 4096. Between them `t = (cos_theta - cos_outer) * 4096 / (cos_inner - cos_outer)`, `s = t*t*(3*4096 - 2*t) / 4096^2`, clamped to [0, 4096]. A value below zero after rounding is clamped to zero. The spot term is the point term multiplied by the cone: `att_q = intensity_q8*256/max(256,denom_q8)`, `base_q = att_q*ndl_q8/256`, then `base_q*cone_q12/4096`, clamped at zero, added inside the same `lightSum` loop. All five paths use that loop.
+
+- Spot probes `tests/lights/spot_probes.lila` (128x96, aim `(0,0,-1)`, inner 0.8, outer 0.5, intensity 8, falloff 2): inside `(49,41)` base `(43,187,57)` -> `(74,255,98)`; mid `(64,41)` base `(43,187,57)` -> `(54,238,72)` (+11 red, between 0 and inside +31); outside `(74,41)` stays exactly `(43,187,57)`.
+- Sabotage drops the cone term (`cone_q = 0`); it compiles, and inside `(49,41)` equals outside `(74,41)` at `(43,187,57)`.
+- Four runtimes agree on the unlit spot data hash `0x9E52F9B87E247414`.
+- Frame time (`tests/lights/spot_probes.lila`, 128x96, 1 frame, 7 runs wall time): `LIGHTS` off median 21.38 ms, spread 0.81 ms; `LIGHTS` on median 21.00 ms, spread 1.06 ms. No speedup claim.
+- Wasm size `LIGHTS` off / on: 1,078,438 B / 1,078,438 B (sha256 `4bd267fe…85bd7`).
 Point and spot shadows: not implemented.
 Cascaded shadow maps: not implemented yet.

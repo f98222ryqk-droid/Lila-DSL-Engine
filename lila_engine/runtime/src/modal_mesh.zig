@@ -24,7 +24,7 @@ pub fn active() bool {
         while (i < nr) : (i += 1) {
             const r = plane.row64At(s, i) orelse continue;
             if (r.flags == 0x80 or r.flags == 0x81) return true;
-            if (comptime @import("engine_config.zig").LIGHTS) { if (r.flags == 0x82) return true; }
+            if (comptime @import("engine_config.zig").LIGHTS) { if (r.flags == 0x82 or r.flags == 0x83) return true; }
         }
     }
     return false;
@@ -199,8 +199,8 @@ fn hitTerrain(g: *const Grid, tx: f32, ty: f32, tz: f32, o: V3, d: V3) f32 {
 }
 
 
-const Light = struct { p: V3, fall_q: i64, inten_q: i64 };
-var lights: [16]Light = undefined;
+const Light = struct { p: V3, fall_q: i64, inten_q: i64, is_spot: bool, aim: V3, inner_q: i64, outer_q: i64 };
+var lights: [24]Light = undefined;
 var n_lights: u32 = 0;
 fn collectLights() void {
     n_lights = 0;
@@ -212,13 +212,37 @@ fn collectLights() void {
         var ri0: u32 = 0;
         while (ri0 < nr0) : (ri0 += 1) {
             const r0 = plane.row64At(s0, ri0) orelse continue;
-            if (r0.flags != 0x82) continue;
-            if (n_lights < 16) {
-                lights[n_lights] = .{ .p = .{ .x = r0.cx, .y = r0.cy, .z = r0.cz }, .fall_q = @intFromFloat(r0.p0), .inten_q = @intFromFloat(r0.p1) };
+            const is_pt = r0.flags == 0x82;
+            const is_sp = r0.flags == 0x83;
+            if (!is_pt and !is_sp) continue;
+            if (n_lights < 24) {
+                if (is_pt) {
+                    lights[n_lights] = .{ .p = .{ .x = r0.cx, .y = r0.cy, .z = r0.cz }, .fall_q = @intFromFloat(r0.p0), .inten_q = @intFromFloat(r0.p1), .is_spot = false, .aim = .{ .x = 0, .y = 0, .z = 0 }, .inner_q = 0, .outer_q = 0 };
+                } else {
+                    lights[n_lights] = .{ .p = .{ .x = r0.cx, .y = r0.cy, .z = r0.cz }, .fall_q = @intFromFloat(r0.p2), .inten_q = @intFromFloat(r0.p3), .is_spot = true, .aim = .{ .x = r0.qx, .y = r0.qy, .z = r0.qz }, .inner_q = @intFromFloat(r0.p0), .outer_q = @intFromFloat(r0.p1) };
+                }
                 n_lights += 1;
             }
         }
     }
+}
+// One fixed-point cone term, Q12. cos_theta = dot(fixed normal, stored unit aim).
+fn spotCone(n: V3, aim: V3, inner_q8: i64, outer_q8: i64) i64 {
+    const nx: i64 = @intFromFloat(n.x * 4096.0);
+    const ny: i64 = @intFromFloat(n.y * 4096.0);
+    const nz: i64 = @intFromFloat(n.z * 4096.0);
+    const ax: i64 = @intFromFloat(aim.x * 4096.0);
+    const ay: i64 = @intFromFloat(aim.y * 4096.0);
+    const az: i64 = @intFromFloat(aim.z * 4096.0);
+    const ct: i64 = @divTrunc(nx * ax + ny * ay + nz * az, 4096);
+    const ci: i64 = inner_q8 * 16;
+    const co: i64 = outer_q8 * 16;
+    if (ci <= co) return 0;
+    if (ct >= ci) return 4096;
+    if (ct <= co) return 0;
+    const t: i64 = @max(0, @min(4096, @divTrunc((ct - co) * 4096, ci - co)));
+    const s: i64 = @divTrunc(t * t * (3 * 4096 - 2 * t), 4096 * 4096);
+    return @max(0, @min(4096, s));
 }
 fn lightSum(hp: V3, n: V3) i64 {
     var sum: i64 = 0;
@@ -235,7 +259,13 @@ fn lightSum(hp: V3, n: V3) i64 {
         const exp_f: f32 = @as(f32, @floatFromInt(L.fall_q)) / 256.0;
         const denom_q: i64 = @intFromFloat(@max(1.0, std.math.pow(f32, dist, exp_f)) * 256.0 + 0.5);
         const att_q = @divTrunc(L.inten_q * 256, @max(256, denom_q));
-        sum += @divTrunc(att_q * ndl_q, 256);
+        const base_q = @divTrunc(att_q * ndl_q, 256);
+        if (L.is_spot) {
+            const cone_q = spotCone(n, L.aim, L.inner_q, L.outer_q);
+            sum += @max(0, @divTrunc(base_q * cone_q, 4096));
+        } else {
+            sum += base_q;
+        }
     }
     return sum;
 }
@@ -286,7 +316,7 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
                 var ri: u32 = 0;
                 while (ri < nr) : (ri += 1) {
                     const r = plane.row64At(s, ri) orelse continue;
-                    if (r.flags == 0x82) continue;
+                    if (r.flags == 0x82 or r.flags == 0x83) continue;
                     if (r.kind == 0) {
                         const t = hitSphere(o, d, .{ .x = r.cx, .y = r.cy, .z = r.cz }, r.r);
                         if (t > 0 and t < best.t) { const hp = V3{ .x = o.x + d.x * t, .y = o.y + d.y * t, .z = o.z + d.z * t }; best = .{ .t = t, .mode = .sphere, .color = r.rgba, .shade = 1.0, .n = norm(sub(hp, .{ .x = r.cx, .y = r.cy, .z = r.cz })), .lit_ok = true }; }
