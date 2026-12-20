@@ -767,6 +767,35 @@ pub export fn lila_drawq_light(pslot: i32, lk: i32, x: i32, y: i32, z: i32, fall
     });
 }
 
+/// Slice 12a-3a: spot light data row. flags 0x83. Data only; shading is not implemented yet.
+fn isqrt64(v: u64) u64 {
+    if (v == 0) return 0;
+    var x: u64 = v; var y: u64 = (x + 1) / 2;
+    while (y < x) { x = y; y = (x + v / x) / 2; }
+    return x;
+}
+pub export fn lila_drawq_spot(pslot: i32, lk: i32, x: i32, y: i32, z: i32, ax: i32, ay: i32, az: i32, range: i32, inner: i32, outer: i32, fall: i32, inten: i32, rgba: i32) void {
+    @setFloatMode(.strict);
+    const s: u32 = @as(u32, @bitCast(pslot)) & 0xF;
+    const ux: i64 = ax; const uy: i64 = ay; const uz: i64 = az;
+    const len2: u64 = @intCast(ux * ux + uy * uy + uz * uz);
+    const ln: f32 = @floatFromInt(isqrt64(len2));
+    const nx: f32 = if (ln > 0) @as(f32, @floatFromInt(ux)) / ln else 0;
+    const ny: f32 = if (ln > 0) @as(f32, @floatFromInt(uy)) / ln else 0;
+    const nz: f32 = if (ln > 0) @as(f32, @floatFromInt(uz)) / ln else 0;
+    drawq_plane.append(s, drawq_plane.KIND_INHERIT, .{
+        .cx = @as(f32, @floatFromInt(x)) / 256.0,
+        .cy = @as(f32, @floatFromInt(y)) / 256.0,
+        .cz = @as(f32, @floatFromInt(z)) / 256.0,
+        .r = @as(f32, @floatFromInt(range)),
+        .rgba = @as(u32, @bitCast(rgba)), .token = 0, .flags = 0x83,
+        .qx = nx, .qy = ny, .qz = nz, .qw = 0.0,
+        .p0 = @as(f32, @floatFromInt(inner)), .p1 = @as(f32, @floatFromInt(outer)),
+        .p2 = @as(f32, @floatFromInt(fall)), .p3 = @as(f32, @floatFromInt(inten)),
+    });
+    _ = lk;
+}
+
 /// Slice 11b: baked heightmap terrain leaf. `arr` is Q24.8 fixed array id
 /// (arr_id * 256); the row stores the raw id in p0, flags 0x81, kind 5.
 pub export fn lila_drawq_terrain(pslot: i32, x: i32, y: i32, z: i32, arr: i32, mat: i32, rx: i32, ry: i32, rz: i32, rgba: i32) void {

@@ -31,11 +31,12 @@ pub struct Parser {
     /// every field and array inside the block; parse_global consumes it.
     pending_global_private: bool,
     light_points: u32,
+    light_spots: u32,
 }
 
 impl Parser {
     pub fn new(toks: Vec<(Tok, u32, u32)>, atom_names: Vec<String>) -> Self {
-        Parser { toks, pos: 0, atom_names, errors: Vec::new(), struct_names: std::collections::HashSet::new(), ns_path: Vec::new(), seen_type_decls: Vec::new(), pending_global_private: false, light_points: 0 }
+        Parser { toks, pos: 0, atom_names, errors: Vec::new(), struct_names: std::collections::HashSet::new(), ns_path: Vec::new(), seen_type_decls: Vec::new(), pending_global_private: false, light_points: 0, light_spots: 0 }
     }
 
     /// v53: the enclosing namespace path joined with "::" (None = root).
@@ -3170,7 +3171,30 @@ impl Parser {
                 self.light_points += 1;
                 if self.light_points > 16 { return Err(format!("line {}:{}: error[E_LIGHT_OVER_CAP]: more than 16 point lights", self.line(), self.col())); }
                 return Ok(Stmt::DrawQ { kind, arch, x, y, z, r: intensity, tok: falloff, rgba,
-                    obox: Some(crate::ast::OBox { hx: lk, hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx: Expr::IntLit(0), ry: Expr::IntLit(0), rz: Expr::IntLit(0) }),
+                    obox: Some(crate::ast::OBox { hx: lk, hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx: Expr::IntLit(12345), ry: Expr::IntLit(0), rz: Expr::IntLit(0) }),
+                });
+            }
+            if vals.len() == 13 && kind.is_some() && kind == light_kind0 {
+                let mut it = vals.into_iter();
+                let lk = it.next().unwrap(); let x = it.next().unwrap(); let y = it.next().unwrap(); let z = it.next().unwrap();
+                let ax = it.next().unwrap(); let ay = it.next().unwrap(); let az = it.next().unwrap();
+                let range = it.next().unwrap(); let inner = it.next().unwrap(); let outer = it.next().unwrap();
+                let falloff = it.next().unwrap(); let intensity = it.next().unwrap(); let rgba = it.next().unwrap();
+                if let crate::ast::Expr::IntLit(v) = &lk { if *v != 1 { return Err(format!("line {}:{}: error[E_LIGHT_BAD_KIND]: spot light kind must be 1", self.line(), self.col())); } }
+                if let crate::ast::Expr::IntLit(v) = &falloff { if *v == 0 { return Err(format!("line {}:{}: error[E_LIGHT_BAD_FALLOFF]: light falloff exponent must be > 0 (Q24.8)", self.line(), self.col())); } }
+                if let crate::ast::Expr::FixLit(v) = &falloff { if *v <= 0 { return Err(format!("line {}:{}: error[E_LIGHT_BAD_FALLOFF]: light falloff exponent must be > 0 (Q24.8)", self.line(), self.col())); } }
+                let lit = |e: &Expr| -> Option<i64> { match e { crate::ast::Expr::IntLit(v) => Some((*v as i64) * 256), crate::ast::Expr::FixLit(v) => Some(*v as i64), _ => None } };
+                let mut aim_zero = false; let mut cone_bad = false; let mut iv = 0i64; let mut ov = 0i64;
+                if let (Some(a), Some(b), Some(c)) = (lit(&ax), lit(&ay), lit(&az)) { if a == 0 && b == 0 && c == 0 { aim_zero = true; } }
+                if let (Some(a), Some(b)) = (lit(&inner), lit(&outer)) { iv = a; ov = b; if a <= b { cone_bad = true; } }
+                for e in [&inner, &outer] { if let Some(v) = lit(e) { if v < -256 || v > 256 { cone_bad = true; } } }
+                let _ = (iv, ov);
+                if aim_zero || cone_bad { return Err(format!("line {}:{}: error[E_LIGHT_BAD_CONE]: spot aim must be non-zero and cosines in [-1,1] with inner > outer", self.line(), self.col())); }
+                self.light_spots += 1;
+                if self.light_spots > 8 { return Err(format!("line {}:{}: error[E_LIGHT_OVER_CAP]: more than 8 spot lights", self.line(), self.col())); }
+                let wrap = |e: Expr| Expr::Call("ang".to_string(), vec![e]);
+                return Ok(Stmt::DrawQ { kind, arch, x, y, z, r: falloff, tok: intensity, rgba,
+                    obox: Some(crate::ast::OBox { hx: ax, hy: ay, hz: az, rx: wrap(range), ry: wrap(inner), rz: wrap(outer) }),
                 });
             }
             let box_kind = crate::gen_spec_registry::drawq_kind_id("box");

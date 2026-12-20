@@ -200,6 +200,7 @@ void    lila_drawq_obox(int32_t slot, int32_t x, int32_t y, int32_t z, int32_t h
 void    lila_drawq_tmesh(int32_t slot, int32_t x, int32_t y, int32_t z, int32_t mesh, int32_t mat, int32_t rx, int32_t ry, int32_t rz, int32_t rgba);
 void    lila_drawq_terrain(int32_t slot, int32_t x, int32_t y, int32_t z, int32_t arr, int32_t mat, int32_t rx, int32_t ry, int32_t rz, int32_t rgba);
 void    lila_drawq_light(int32_t slot, int32_t lk, int32_t x, int32_t y, int32_t z, int32_t fall, int32_t inten, int32_t rgba);
+void    lila_drawq_spot(int32_t slot, int32_t lk, int32_t x, int32_t y, int32_t z, int32_t ax, int32_t ay, int32_t az, int32_t range, int32_t inner, int32_t outer, int32_t fall, int32_t inten, int32_t rgba);
 
 /* A2: the 3D collision world leaves. f32 args are raw IEEE bit patterns in
  * int32_t cells; a rotor is a global array id + offset over four Q24.8 cells

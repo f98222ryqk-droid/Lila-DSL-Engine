@@ -1526,6 +1526,16 @@ zig_handler = "drawq_plane.append"
 # retired 0x9B..0x9D hole so no existing wire byte moves.
 # -----------------------------------------------------------------------------
 [[opcode]]
+name  = "DRAWQ_SPOT"
+code  = 0xFE0C
+form  = ["u8", "none", "none"]
+tier  = "all"
+stack_pop = ["lk: int", "x: fixed", "y: fixed", "z: fixed", "ax: fixed", "ay: fixed", "az: fixed", "range: fixed", "inner: fixed", "outer: fixed", "falloff: fixed", "intensity: fixed", "rgba: int"]
+stack_push = []
+aot_strategy = "bridge_leaf"
+zig_handler = "drawq_plane.append"
+
+[[opcode]]
 name  = "PHYS_RESET"
 code  = 0xEA
 form  = ["none", "none", "none"]

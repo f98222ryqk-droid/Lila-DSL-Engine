@@ -1057,6 +1057,9 @@ fn loadInner(blob: []const u8) i32 {
             c.OP_DRAWQ_LIGHT => {
                 a = @bitCast(rdU(code_bytes, &bitpos, 8));
             },
+            c.OP_DRAWQ_SPOT => {
+                a = @bitCast(rdU(code_bytes, &bitpos, 8));
+            },
             OP_LD_ENT, OP_ST_ENT => {
                 a = @bitCast(rdU(code_bytes, &bitpos, 8));
                 bb = @bitCast(rdU(code_bytes, &bitpos, 16));

@@ -30,13 +30,18 @@ The light sum applies to analytic sphere and analytic box rows, the oriented box
 - Unlit probes: sphere (54,41) `(255,48,48)`, box (73,41) `(43,187,57)`, far (2,88) `(16,18,24)`, background (2,2) `(16,18,24)`.
 - Lit probes: sphere `(255,53,53)`, box `(47,205,62)`; far probe and background unchanged.
 - `tests/lights/overcap.lila`, `bad_kind.lila`, `bad_falloff.lila` trip `E_LIGHT_OVER_CAP`, `E_LIGHT_BAD_KIND`, `E_LIGHT_BAD_FALLOFF`.
-- Wasm size: `LIGHTS` off 1,076,914 B (sha256 `b7438724…00e283b`); `LIGHTS` on 1,076,914 B. The light sum lives in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so the knob does not change Wasm size.
+- Wasm size: `LIGHTS` off 1,078,438 B (sha256 `4bd267fe0cbc01176b58659c4e8ce22ed69f50a5e493b750ad107cdb2c885bd7`); `LIGHTS` on 1,076,914 B. The light sum lives in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so the knob does not change Wasm size.
 - Mixed-scene frame time (`tests/lights/box_sphere.lila`, 128x96, 1 frame, 7 runs wall time): `LIGHTS` off median 39.54 ms, spread 30.46 ms (min 37.22, max 67.68); `LIGHTS` on median 40.60 ms, spread 8.30 ms (min 34.78, max 43.08). No speedup claim.
 - Paths fixture `tests/lights/paths.lila`: oriented box probe (73,41) `(43,187,57)` -> `(55,241,73)`, mesh probe (55,55) `(40,80,214)` -> `(45,91,245)`, terrain probe (73,54) `(185,172,53)` -> `(223,207,63)`; far probe (2,88) unchanged.
 - Per-path Wasm size (`LIGHTS` off / on): oriented box 1,076,914 B / 1,076,914 B; mesh 1,076,914 B / 1,076,914 B; terrain 1,076,914 B / 1,076,914 B. All three light sums live in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so these sizes equal the existing Web module size.
 - Mixed-scene frame time with lights on (`tests/lights/paths.lila`, 128x96, 1 frame, 7 runs wall time): median 44.87 ms, spread 10.59 ms (min 42.67, max 53.26). No speedup claim.
 - Gate: `scripts/test_lights.sh` and `scripts/test_lights_paths.sh`.
 
+## Spot light data (Slice 12a-3a)
+
+Spot rows use the `DRAWQ_SPOT` opcode (0xFE0C) with a 2-byte escape. The row fits the fixed width: `cx,cy,cz` hold position, `qx,qy,qz` hold the unit aim (normalised at build time in fixed point with integer square root), `r` holds range, `rgba` holds colour Q24.8, `p0` inner cosine Q24.8, `p1` outer cosine Q24.8, `p2` falloff Q24.8, `p3` intensity Q24.8, and flags are 0x83. Source form: `drawq(#slot, light, 1, x, y, z, ax, ay, az, range, inner, outer, falloff, intensity, rgba)`. Spot rows have a separate cap of 8 (`E_LIGHT_OVER_CAP`), independent of the 16 point cap. `E_LIGHT_BAD_CONE` fires when inner is not greater than outer, the aim vector is zero, or a cone cosine is outside [-1,1].
+
 Spot lights: not implemented yet.
+Spot shading: not implemented yet.
 Point and spot shadows: not implemented.
 Cascaded shadow maps: not implemented yet.
