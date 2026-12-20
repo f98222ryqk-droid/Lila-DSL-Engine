@@ -676,6 +676,7 @@ pub fn emit(ctx: &Ctx, code: &Code, fsm_tables: &[Vec<u8>], par_groups: &[Vec<u1
         let kind = match f.kind {
             FnKind::Init => 0u8,
             FnKind::Update0 => 1,
+            FnKind::FsmUpdate => 8,
             FnKind::UpdateEnt => 2,
             FnKind::Draw0 => 3,
             FnKind::DrawEnt => 4,

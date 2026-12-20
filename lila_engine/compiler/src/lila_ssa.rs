@@ -2206,6 +2206,17 @@ fn dom_sig(name: &str) -> Option<(usize, &'static [usize], u8)> {
         "dom_ui_tt_view_frame" => (0, &[], 1),
         "dom_ui_tt_depth" => (0, &[], 1),
         "dom_ui_tt_paused" => (0, &[], 1),
+        "dom_ui_fsm_set_counts" => (2, &[], 0),
+        "dom_ui_fsm_set_node" => (3, &[], 0),
+        "dom_ui_fsm_set_edge" => (3, &[], 0),
+        "dom_ui_fsm_set_current" => (1, &[], 0),
+        "dom_ui_fsm_sel_kind" => (0, &[], 1),
+        "dom_ui_fsm_sel_index" => (0, &[], 1),
+        "dom_ui_fsm_dirty" => (0, &[], 1),
+        "dom_ui_fsm_clear_dirty" => (0, &[], 0),
+        "dom_ui_fsm_pan" => (2, &[], 0),
+        "dom_ui_fsm_set_dirty" => (1, &[], 0),
+        "dom_ui_fsm_sel_changed" => (0, &[], 1),
         _ => return None,
     })
 }

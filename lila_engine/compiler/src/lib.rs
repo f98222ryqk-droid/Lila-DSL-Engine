@@ -26,6 +26,8 @@ pub mod include;
 pub mod scene_format;
 /// Slice 2a: `.lainput` named input actions (compile-time parser + bake).
 pub mod input_format;
+/// Slice 6a: `.lilafsm` state-machine graph format, compile-time parser and lowering.
+pub mod fsm_format;
 pub mod ast;
 pub mod parser;
 pub mod checker;
@@ -230,6 +232,7 @@ fn debug_info(ctx: &checker::Ctx) -> DebugInfo {
             kind: match f.kind {
                 checker::FnKind::Init => 0,
                 checker::FnKind::Update0 => 1,
+                checker::FnKind::FsmUpdate => 8,
                 checker::FnKind::UpdateEnt => 2,
                 checker::FnKind::Draw0 => 3,
                 checker::FnKind::DrawEnt => 4,
@@ -517,19 +520,33 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     // Slice 2a: the generated input poll runs before the game's own init and
     // update (function index order = run order in the VM). Move the hidden
     // entry points to the front, init first, update second.
-    if prog.input_actions.is_some() {
-        let mut generated: Vec<crate::ast::FnDecl> = Vec::new();
-        let mut rest: Vec<crate::ast::FnDecl> = Vec::new();
-        for f in prog.fns.drain(..) {
-            if f.name == "__input_map_init" || f.name == "__input_map_update" {
-                generated.push(f);
-            } else {
-                rest.push(f);
+    // Slice 6a: the generated FSM entry points run after the input poll and
+    // before the game's own init/update. One ordering rule covers both:
+    // input init -> fsm init -> input update -> fsm update -> game code.
+    {
+        let has_generated = prog.fns.iter().any(|f| {
+            matches!(f.name.as_str(), "__input_map_init" | "__input_map_update" | "__fsm_init" | "__fsm_update")
+        });
+        if has_generated {
+            let mut generated: Vec<crate::ast::FnDecl> = Vec::new();
+            let mut rest: Vec<crate::ast::FnDecl> = Vec::new();
+            for f in prog.fns.drain(..) {
+                if matches!(f.name.as_str(), "__input_map_init" | "__input_map_update" | "__fsm_init" | "__fsm_update") {
+                    generated.push(f);
+                } else {
+                    rest.push(f);
+                }
             }
+            generated.sort_by_key(|f| match f.name.as_str() {
+                "__input_map_init" => 0,
+                "__fsm_init" => 1,
+                "__input_map_update" => 2,
+                "__fsm_update" => 3,
+                _ => 4,
+            });
+            generated.extend(rest);
+            prog.fns = generated;
         }
-        generated.sort_by_key(|f| if f.name == "__input_map_init" { 0 } else { 1 });
-        generated.extend(rest);
-        prog.fns = generated;
     }
 
     // ---- SUBSYSTEM 4 (audio): fit every `sfx #x { from: "y.wav" }` NOW, at

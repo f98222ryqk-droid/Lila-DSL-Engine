@@ -147,7 +147,7 @@ pub fn frame() void {
     while (sub_step < sub_n) : (sub_step += 1) {
     i = 0;
     while (i < c.n_fns) : (i += 1) {
-        if (c.fnKind(i) == c.FN_UPDATE0) {
+        if (c.fnKind(i) == c.FN_UPDATE0 or c.fnKind(i) == c.FN_FSMUPDATE) {
             const t0 = profEnter();
             vm.run(i);
             profLeave(i, t0);
@@ -416,6 +416,9 @@ pub fn pausedTick() void {
     texraster.beginFrame();
     drawq_plane.beginFrame();
     if (c.starfield) render.emitStarfield();
+    // Paused: run the game's own update() (live inspector edits) but not the
+    // generated __fsm_update(), so the state machine does not advance while
+    // simulation time is frozen. FN_FSMUPDATE runs only in the normal loop.
     runTopLevel(c.FN_UPDATE0);
     if (c.stack_overflow != 0) return;
     runDrawPhase();

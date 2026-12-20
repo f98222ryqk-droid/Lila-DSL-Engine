@@ -1,0 +1,48 @@
+# fsm_game.lilainput — Slice 6a FSM parity fixture actions.
+format = "lilainput"
+version = 1
+name = "fsm_game"
+
+[[action]]
+name = "go"
+kind = "button"
+
+[[action]]
+name = "jump"
+kind = "button"
+
+[[action]]
+name = "back"
+kind = "button"
+
+[[action]]
+name = "move_x"
+kind = "axis"
+deadzone = 0.25
+
+[[binding]]
+action = "go"
+device = "keyboard"
+key = "KeyE"
+
+[[binding]]
+action = "jump"
+device = "keyboard"
+key = "KeyG"
+
+[[binding]]
+action = "back"
+device = "keyboard"
+key = "KeyQ"
+
+[[binding]]
+action = "move_x"
+device = "keyboard"
+key = "KeyD"
+value = 1.0
+
+[[binding]]
+action = "move_x"
+device = "keyboard"
+key = "KeyA"
+value = -1.0

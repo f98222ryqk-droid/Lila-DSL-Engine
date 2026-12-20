@@ -1,0 +1,35 @@
+# lilafsm v1 — editor demo state graph (Slice 6a)
+format = "lilafsm"
+version = 1
+name = "editor_fsm"
+initial = "idle"
+
+[[state]]
+name = "idle"
+clip = "idle_loop"
+loop = true
+speed = 1.0
+
+[[state]]
+name = "run"
+clip = "run_loop"
+loop = true
+speed = 2.0
+
+[[state]]
+name = "jump"
+clip = "jump_once"
+loop = false
+speed = 4.0
+
+[[transition]]
+name = "start_run"
+from = "idle"
+to = "run"
+trigger = "fsm_next"
+
+[[transition]]
+name = "back_idle"
+from = "run"
+to = "idle"
+trigger = "fsm_prev"

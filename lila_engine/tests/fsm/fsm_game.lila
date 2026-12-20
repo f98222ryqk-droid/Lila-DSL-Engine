@@ -1,0 +1,27 @@
+// fsm_game.lila — Slice 6a FSM parity fixture: named input actions trigger
+// transitions, FsmState.state/clip are readable fields, and a visible oriented
+// box follows clip time (height + y offset + colour).
+game { title: "FSM-PARITY"  width: 64  height: 48  wrap: false  capacity { entities: 16 } }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+input_map "fsm_game.lilainput"
+fsm_file "fsm_game.lilafsm"
+
+fn init() { cam3(32.0, 24.0, -40.0, 0, 0); }
+
+fn update() {
+  for (f: FsmState) {
+    save(0, f.state);
+    save(1, f.clip);
+    save(2, __fsm_trig[0]);
+    save(3, __fsm_trig[1]);
+  }
+}
+
+fn draw() {
+  for (f: FsmState) {
+    let y = 12.0 + f.clip * 4.0;
+    let h = 1.0 + f.clip * 0.5;
+    let col = (f.state == 0) ? 0x33CCFFFF : ((f.state == 1) ? 0xFFAA33FF : 0xCC33FFFF);
+    drawq(#boxes, box, 32.0, y, 0.0, 2.0, h, 1.0, 0, 0, 0, col);
+  }
+}

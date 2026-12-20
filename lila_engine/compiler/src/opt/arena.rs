@@ -213,6 +213,7 @@ pub fn schedule_proof(ctx: &Ctx) -> ScheduleReport {
             FnKind::Init => "init".to_string(),
             FnKind::Scene => "scene".to_string(),
             FnKind::Update0 => "update()".to_string(),
+            FnKind::FsmUpdate => "__fsm_update()".to_string(),
             FnKind::UpdateEnt => format!("update({})", entity_name(ctx, f)),
             FnKind::Draw0 => "draw()".to_string(),
             FnKind::DrawEnt => format!("draw({})", entity_name(ctx, f)),

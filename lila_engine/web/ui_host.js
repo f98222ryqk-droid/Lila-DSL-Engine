@@ -188,6 +188,8 @@ export function createUiHost(opts = {}) {
 
   // ---- pointer events ----
   function onPointerDown(e) {
+    // Middle-button drag is the FSM graph pan; editor_host owns it.
+    if (e && e.button === 1) return;
     if (isReadOnly()) {
       prevent(e);
       return;

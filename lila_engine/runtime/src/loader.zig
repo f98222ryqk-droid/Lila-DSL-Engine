@@ -717,7 +717,7 @@ fn loadInner(blob: []const u8) i32 {
         const len = r.u32r();
         // v14: kind drives fnKind dispatch (0..7); start/len address the
         // decoded instruction array — validate both against MAX_INSTR
-        if (kind > 7) return c.ERR_BAD_HEADER;
+        if (kind > 8) return c.ERR_BAD_HEADER; // 8 = FN_FSMUPDATE (Slice 6a)
         if (start > c.MAX_INSTR or len > c.MAX_INSTR or start + len > c.MAX_INSTR)
             return c.ERR_LIMIT_INSTR;
         const base = c.ADDR_FNS + i * c.FN_SIZE;

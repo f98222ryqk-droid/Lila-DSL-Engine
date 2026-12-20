@@ -19,6 +19,10 @@ export function createEditorHost(opts = {}) {
   let sabotageGizmoLanded = false;
   let dragging = false;
   let dragPointerId = null;
+  let graphPanning = false;
+  let graphPanPointerId = null;
+  let graphPanLastX = 0;
+  let graphPanLastY = 0;
   const uiHost = createUiHost({
     canvas: panelCanvas,
     window: opts.window,
@@ -134,6 +138,72 @@ export function createEditorHost(opts = {}) {
     prevent(e);
   }
 
+  function mapPanelDelta(e) {
+    if (!panelCanvas || typeof panelCanvas.getBoundingClientRect !== "function") return null;
+    const rect = panelCanvas.getBoundingClientRect();
+    const w = typeof ex.lila_ui_width === "function" ? ex.lila_ui_width() : 64;
+    const h = typeof ex.lila_ui_height === "function" ? ex.lila_ui_height() : 48;
+    if (!(rect.width > 0 && rect.height > 0 && w > 0 && h > 0)) return null;
+    return {
+      dx: ((e.clientX - graphPanLastX) / rect.width) * w,
+      dy: ((e.clientY - graphPanLastY) / rect.height) * h,
+    };
+  }
+
+  function onPanelPointerDown(e) {
+    if (!e || e.button !== 1) return;
+    if (typeof ex.lila_timetravel_read_only === "function" && ex.lila_timetravel_read_only() !== 0) return;
+    if (typeof ex.lila_ui_fsm_pan !== "function") return;
+    graphPanning = true;
+    graphPanPointerId = e.pointerId === undefined ? 2 : e.pointerId;
+    graphPanLastX = e.clientX;
+    graphPanLastY = e.clientY;
+    if (panelCanvas.setPointerCapture) {
+      try { panelCanvas.setPointerCapture(graphPanPointerId); } catch (_) {}
+    }
+    prevent(e);
+  }
+
+  function onPanelPointerMove(e) {
+    if (!graphPanning) return;
+    if (graphPanPointerId !== null && e.pointerId !== undefined && e.pointerId !== graphPanPointerId) return;
+    const d = mapPanelDelta(e);
+    if (!d) return;
+    if (d.dx !== 0 || d.dy !== 0) ex.lila_ui_fsm_pan(d.dx, d.dy);
+    graphPanLastX = e.clientX;
+    graphPanLastY = e.clientY;
+    prevent(e);
+  }
+
+  function onPanelPointerUp(e) {
+    if (!graphPanning) return;
+    if (graphPanPointerId !== null && e.pointerId !== undefined && e.pointerId !== graphPanPointerId) return;
+    graphPanning = false;
+    graphPanPointerId = null;
+    if (panelCanvas.releasePointerCapture) {
+      try { panelCanvas.releasePointerCapture(graphPanPointerId); } catch (_) {}
+    }
+    prevent(e);
+  }
+
+  function panGraph(dx, dy) {
+    if (typeof ex.lila_ui_fsm_pan !== "function") return false;
+    ex.lila_ui_fsm_pan(Number(dx) || 0, Number(dy) || 0);
+    return true;
+  }
+
+  function fsmGraph() {
+    const n = (typeof ex.lila_ui_fsm_node_x === "function") ? 3 : 0;
+    const nodes = [];
+    for (let i = 0; i < n; i++) nodes.push([ex.lila_ui_fsm_node_x(i), ex.lila_ui_fsm_node_y(i)]);
+    return {
+      selKind: typeof ex.lila_ui_fsm_sel_kind === "function" ? ex.lila_ui_fsm_sel_kind() : 0,
+      selIndex: typeof ex.lila_ui_fsm_sel_index === "function" ? ex.lila_ui_fsm_sel_index() : -1,
+      dirty: typeof ex.lila_ui_fsm_dirty === "function" ? ex.lila_ui_fsm_dirty() : 0,
+      nodes,
+    };
+  }
+
   function readExport() {
     if (typeof ex.lila_ui_editor_export_ptr !== "function") return "";
     const ptr = ex.lila_ui_editor_export_ptr();
@@ -174,10 +244,16 @@ export function createEditorHost(opts = {}) {
     if (viewportCanvas && typeof viewportCanvas.addEventListener === "function") {
       viewportCanvas.addEventListener("pointerdown", onViewportPointerDown);
     }
+    if (typeof panelCanvas.addEventListener === "function") {
+      panelCanvas.addEventListener("pointerdown", onPanelPointerDown);
+    }
     if (win && typeof win.addEventListener === "function") {
       win.addEventListener("pointermove", onViewportPointerMove);
       win.addEventListener("pointerup", onViewportPointerUp);
       win.addEventListener("pointercancel", onViewportPointerUp);
+      win.addEventListener("pointermove", onPanelPointerMove);
+      win.addEventListener("pointerup", onPanelPointerUp);
+      win.addEventListener("pointercancel", onPanelPointerUp);
     }
     return self;
   }
@@ -187,10 +263,16 @@ export function createEditorHost(opts = {}) {
     if (viewportCanvas && typeof viewportCanvas.removeEventListener === "function") {
       viewportCanvas.removeEventListener("pointerdown", onViewportPointerDown);
     }
+    if (typeof panelCanvas.removeEventListener === "function") {
+      panelCanvas.removeEventListener("pointerdown", onPanelPointerDown);
+    }
     if (win && typeof win.removeEventListener === "function") {
       win.removeEventListener("pointermove", onViewportPointerMove);
       win.removeEventListener("pointerup", onViewportPointerUp);
       win.removeEventListener("pointercancel", onViewportPointerUp);
+      win.removeEventListener("pointermove", onPanelPointerMove);
+      win.removeEventListener("pointerup", onPanelPointerUp);
+      win.removeEventListener("pointercancel", onPanelPointerUp);
     }
   }
 
@@ -276,6 +358,8 @@ export function createEditorHost(opts = {}) {
     reloadCart: reloadArtifact,
     setMaterial,
     materialValues,
+    panGraph,
+    fsmGraph,
     timeTravelStatus,
     pause() { return ttCall("lila_timetravel_pause", 0); },
     resume() { return ttCall("lila_timetravel_resume", 0); },

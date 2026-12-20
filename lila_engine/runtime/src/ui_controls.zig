@@ -33,6 +33,9 @@ pub const K_SELECT: u8 = 4;
 pub const K_SLIDER: u8 = 5;
 pub const K_TABS: u8 = 6;
 pub const K_TREE: u8 = 7;
+pub const K_GRAPH: u8 = 8;
+pub const MAX_GRAPH_NODES: usize = 16;
+pub const MAX_GRAPH_TRANS: usize = 16;
 
 const MAGIC: u32 = 0x55494354; // "UICT"
 
@@ -133,6 +136,20 @@ const State = extern struct {
     gizmo_plane_n: i32,
     gizmo_plane_c: f32,
     gizmo_start_param: f32,
+    // ---- Slice 6a: FSM graph editor data (all unhashed OutArena UI state) ----
+    graph_nodes_x: [MAX_GRAPH_NODES]f32,
+    graph_nodes_y: [MAX_GRAPH_NODES]f32,
+    graph_edges_from: [MAX_GRAPH_TRANS]i32,
+    graph_edges_to: [MAX_GRAPH_TRANS]i32,
+    graph_state_count: i32,
+    graph_trans_count: i32,
+    graph_current: i32,
+    graph_sel_kind: i32,
+    graph_sel_idx: i32,
+    graph_sel_changed: i32,
+    graph_dirty: i32,
+    graph_pan_x: f32,
+    graph_pan_y: f32,
 };
 
 comptime {
@@ -157,6 +174,9 @@ fn stateDefaults(p: *State) void {
     p.applied_field = -1;
     p.pending.field = -1;
     p.pending.node = -1;
+    p.graph_current = -1;
+    p.graph_sel_kind = 0;
+    p.graph_sel_idx = -1;
 }
 
 fn st() ?*State {
@@ -694,6 +714,9 @@ fn pointer(x: f32, y: f32, down: i32) void {
                     q.caret = clampi(ci, 0, len);
                     q.anchor = q.caret;
                 },
+                K_GRAPH => {
+                    graphSelectAt(p, x, y);
+                },
                 else => {},
             }
         } else {
@@ -856,6 +879,130 @@ fn drawSelectPopup(fb: []f32, q: *const Ctrl, rx: f32, ry: f32, rw: f32, rh: f32
     }
 }
 
+fn graphNodePos(p: *const State, idx: i32, out_x: *f32, out_y: *f32) bool {
+    if (idx < 0 or idx >= p.graph_state_count or idx >= @as(i32, @intCast(MAX_GRAPH_NODES))) return false;
+    const i: usize = @intCast(idx);
+    out_x.* = p.graph_nodes_x[i] + p.graph_pan_x;
+    out_y.* = p.graph_nodes_y[i] + p.graph_pan_y;
+    return true;
+}
+
+fn graphSelectAt(p: *State, x: f32, y: f32) void {
+    var kind: i32 = 0;
+    var idx: i32 = -1;
+    var si: i32 = @min(p.graph_state_count, @as(i32, @intCast(MAX_GRAPH_NODES))) - 1;
+    while (si >= 0) : (si -= 1) {
+        var nx: f32 = 0.0;
+        var ny: f32 = 0.0;
+        if (!graphNodePos(p, si, &nx, &ny)) continue;
+        if (x >= nx - 3.0 and x < nx + 4.0 and y >= ny - 2.0 and y < ny + 3.0) {
+            kind = 1;
+            idx = si;
+            break;
+        }
+    }
+    if (kind == 0) {
+        var best: f32 = 1.25;
+        var ti: i32 = 0;
+        const nt = @min(p.graph_trans_count, @as(i32, @intCast(MAX_GRAPH_TRANS)));
+        while (ti < nt) : (ti += 1) {
+            const t: usize = @intCast(ti);
+            var ax: f32 = 0.0;
+            var ay: f32 = 0.0;
+            var bx: f32 = 0.0;
+            var by: f32 = 0.0;
+            if (!graphNodePos(p, p.graph_edges_from[t], &ax, &ay)) continue;
+            if (!graphNodePos(p, p.graph_edges_to[t], &bx, &by)) continue;
+            const dx = bx - ax;
+            const dy = by - ay;
+            const len2 = dx * dx + dy * dy;
+            var u: f32 = 0.0;
+            if (len2 > 0.0001) u = clampf(((x - ax) * dx + (y - ay) * dy) / len2, 0.0, 1.0);
+            const px = ax + dx * u;
+            const py = ay + dy * u;
+            const ddx = x - px;
+            const ddy = y - py;
+            const d = @sqrt(ddx * ddx + ddy * ddy);
+            if (d < best) {
+                best = d;
+                kind = 2;
+                idx = ti;
+            }
+        }
+    }
+    if (kind != p.graph_sel_kind or idx != p.graph_sel_idx) {
+        p.graph_sel_kind = kind;
+        p.graph_sel_idx = idx;
+        p.graph_sel_changed = 1;
+    }
+}
+
+fn drawGraph(fb: []f32, p: *const State, rx: f32, ry: f32, rw: f32, rh: f32) void {
+    fillRect(fb, rx, ry, rw, rh, .{ 0.05, 0.07, 0.11, 1.0 });
+    fillRect(fb, rx, ry, rw, 1.0, .{ 0.35, 0.40, 0.55, 1.0 });
+    // Graph node/pan coordinates are in logical (layout) units; the panel
+    // framebuffer maps the game's logical layout into 64x48 pixels. Convert
+    // every node and arrow point with the same sx/sy as drawAll's control
+    // rects, then clip to the graph control's panel rect.
+    const gw: f32 = if (c.game_w > 0) @floatFromInt(c.game_w) else @floatFromInt(W);
+    const gh: f32 = if (c.game_h > 0) @floatFromInt(c.game_h) else @floatFromInt(H);
+    const sx = @as(f32, @floatFromInt(W)) / gw;
+    const sy = @as(f32, @floatFromInt(H)) / gh;
+    const nt = @min(p.graph_trans_count, @as(i32, @intCast(MAX_GRAPH_TRANS)));
+    var ti: i32 = 0;
+    while (ti < nt) : (ti += 1) {
+        const t: usize = @intCast(ti);
+        var ax0: f32 = 0.0;
+        var ay0: f32 = 0.0;
+        var bx0: f32 = 0.0;
+        var by0: f32 = 0.0;
+        if (!graphNodePos(p, p.graph_edges_from[t], &ax0, &ay0)) continue;
+        if (!graphNodePos(p, p.graph_edges_to[t], &bx0, &by0)) continue;
+        const ax = ax0 * sx;
+        const ay = ay0 * sy;
+        const bx = bx0 * sx;
+        const by = by0 * sy;
+        const sel = p.graph_sel_kind == 2 and p.graph_sel_idx == ti;
+        const col = if (sel) [4]f32{ 1.0, 0.25, 0.85, 1.0 } else [4]f32{ 0.55, 0.62, 0.78, 1.0 };
+        var k: i32 = 1;
+        while (k <= 24) : (k += 1) {
+            const u = @as(f32, @floatFromInt(k)) / 24.0;
+            const px = ax + (bx - ax) * u;
+            const py = ay + (by - ay) * u;
+            fillRectClip(fb, @round(px), @round(py), if (sel) 2.0 else 1.0, 1.0, col, rx, ry, rw, rh);
+        }
+        const dx = bx - ax;
+        const dy = by - ay;
+        const dl = @max(0.001, @sqrt(dx * dx + dy * dy));
+        const ux = dx / dl;
+        const uy = dy / dl;
+        const hx = bx - ux * 3.0;
+        const hy = by - uy * 3.0;
+        fillRectClip(fb, @round(hx - uy * 1.0), @round(hy + ux * 1.0), 1.0, 1.0, col, rx, ry, rw, rh);
+        fillRectClip(fb, @round(hx + uy * 1.0), @round(hy - ux * 1.0), 1.0, 1.0, col, rx, ry, rw, rh);
+    }
+    const ns = @min(p.graph_state_count, @as(i32, @intCast(MAX_GRAPH_NODES)));
+    var si: i32 = 0;
+    while (si < ns) : (si += 1) {
+        var nx0: f32 = 0.0;
+        var ny0: f32 = 0.0;
+        if (!graphNodePos(p, si, &nx0, &ny0)) continue;
+        const nx = @round(nx0 * sx);
+        const ny = @round(ny0 * sy);
+        const cur = p.graph_current == si;
+        const sel = p.graph_sel_kind == 1 and p.graph_sel_idx == si;
+        const fill = if (cur) [4]f32{ 1.0, 0.85, 0.10, 1.0 } else if (sel) [4]f32{ 0.30, 0.85, 1.0, 1.0 } else [4]f32{ 0.22, 0.32, 0.52, 1.0 };
+        fillRectClip(fb, nx - 3.0, ny - 2.0, 7.0, 5.0, fill, rx, ry, rw, rh);
+        if (sel) {
+            const border = [4]f32{ 1.0, 1.0, 1.0, 1.0 };
+            fillRectClip(fb, nx - 3.0, ny - 3.0, 7.0, 1.0, border, rx, ry, rw, rh);
+            fillRectClip(fb, nx - 3.0, ny + 2.0, 7.0, 1.0, border, rx, ry, rw, rh);
+            fillRectClip(fb, nx - 3.0, ny - 2.0, 1.0, 5.0, border, rx, ry, rw, rh);
+            fillRectClip(fb, nx + 3.0, ny - 2.0, 1.0, 5.0, border, rx, ry, rw, rh);
+        }
+    }
+}
+
 fn drawAll(p: *State) void {
     const fb: []f32 = p.fb[0..];
     @memset(fb, 0.0);
@@ -985,6 +1132,7 @@ fn drawAll(p: *State) void {
                 const kx = rx + 1.0 + tw * q.value;
                 fillRect(fb, kx, ry, 2.0, rh, .{ 0.95, 0.95, 1.0, 1.0 });
             },
+            K_GRAPH => drawGraph(fb, p, rx, ry, rw, rh),
             else => {},
         }
     }
@@ -1014,10 +1162,10 @@ fn drawAll(p: *State) void {
 // ---------------------------------------------------------------------------
 pub fn argCount(sel: u8) usize {
     return switch (sel) {
-        66, 76, 77, 78, 79, 82, 100 => 3,
-        67, 68, 69, 71, 75, 80, 81, 85, 87, 91, 99, 104, 105, 106, 107, 108, 109, 118, 119, 121, 131, 132 => 2,
-        70, 72, 73, 74, 83, 84, 88, 92, 93, 94, 95, 96, 97, 98, 101, 103, 111, 112, 113, 115, 116, 120, 129, 133, 134, 140, 141, 142, 146, 147 => 1,
-        86, 89, 90, 102, 110, 114, 117, 123, 124, 125, 126, 127, 128, 135, 136, 137, 138, 139, 143, 144, 145, 148, 149, 150, 151, 152, 153 => 0,
+        66, 76, 77, 78, 79, 82, 100, 155, 156 => 3,
+        67, 68, 69, 71, 75, 80, 81, 85, 87, 91, 99, 104, 105, 106, 107, 108, 109, 118, 119, 121, 131, 132, 154, 162 => 2,
+        70, 72, 73, 74, 83, 84, 88, 92, 93, 94, 95, 96, 97, 98, 101, 103, 111, 112, 113, 115, 116, 120, 129, 133, 134, 140, 141, 142, 146, 147, 157, 163 => 1,
+        86, 89, 90, 102, 110, 114, 117, 123, 124, 125, 126, 127, 128, 135, 136, 137, 138, 139, 143, 144, 145, 148, 149, 150, 151, 152, 153, 158, 159, 160, 161, 164 => 0,
         122 => 4,
         130 => 3,
         else => 0,
@@ -1025,7 +1173,7 @@ pub fn argCount(sel: u8) usize {
 }
 
 pub fn returnsInt(sel: u8) bool {
-    return sel == 70 or sel == 71 or sel == 72 or sel == 73 or sel == 74 or sel == 90 or sel == 95 or sel == 96 or sel == 97 or sel == 98 or sel == 99 or sel == 101 or sel == 102 or sel == 105 or sel == 115 or sel == 116 or sel == 118 or sel == 126 or sel == 127 or sel == 128 or sel == 136 or sel == 137 or sel == 138 or sel == 139 or sel == 141 or sel == 144 or sel == 147 or sel == 148 or sel == 149 or sel == 150 or sel == 151 or sel == 152 or sel == 153;
+    return sel == 70 or sel == 71 or sel == 72 or sel == 73 or sel == 74 or sel == 90 or sel == 95 or sel == 96 or sel == 97 or sel == 98 or sel == 99 or sel == 101 or sel == 102 or sel == 105 or sel == 115 or sel == 116 or sel == 118 or sel == 126 or sel == 127 or sel == 128 or sel == 136 or sel == 137 or sel == 138 or sel == 139 or sel == 141 or sel == 144 or sel == 147 or sel == 148 or sel == 149 or sel == 150 or sel == 151 or sel == 152 or sel == 153 or sel == 158 or sel == 159 or sel == 160 or sel == 164;
 }
 
 pub fn returnsFloat(sel: u8) bool {
@@ -1825,6 +1973,52 @@ pub fn exec(sel: u8, args: []const i32) i32 {
         151 => return @intCast(timeline.view()),
         152 => return @intCast(timeline.depth()),
         153 => return if (timeline.isPaused()) @as(i32, 1) else @as(i32, 0),
+        154 => { // fsm_set_counts(states, transitions)
+            p.graph_state_count = clampi(ai(args[0]), 0, @as(i32, @intCast(MAX_GRAPH_NODES)));
+            p.graph_trans_count = clampi(ai(args[1]), 0, @as(i32, @intCast(MAX_GRAPH_TRANS)));
+            return 0;
+        },
+        155 => { // fsm_set_node(i, x, y)
+            const i = ai(args[0]);
+            if (i >= 0 and i < @as(i32, @intCast(MAX_GRAPH_NODES))) {
+                p.graph_nodes_x[@intCast(i)] = af(args[1]);
+                p.graph_nodes_y[@intCast(i)] = af(args[2]);
+            }
+            return 0;
+        },
+        156 => { // fsm_set_edge(t, from, to)
+            const t = ai(args[0]);
+            if (t >= 0 and t < @as(i32, @intCast(MAX_GRAPH_TRANS))) {
+                p.graph_edges_from[@intCast(t)] = clampi(ai(args[1]), -1, @as(i32, @intCast(MAX_GRAPH_NODES)) - 1);
+                p.graph_edges_to[@intCast(t)] = clampi(ai(args[2]), -1, @as(i32, @intCast(MAX_GRAPH_NODES)) - 1);
+            }
+            return 0;
+        },
+        157 => { // fsm_set_current(state)
+            p.graph_current = ai(args[0]);
+            return 0;
+        },
+        158 => return p.graph_sel_kind,
+        159 => return p.graph_sel_idx,
+        160 => return p.graph_dirty,
+        161 => { // fsm_clear_dirty()
+            p.graph_dirty = 0;
+            return 0;
+        },
+        162 => { // fsm_pan(dx, dy)
+            p.graph_pan_x += af(args[0]);
+            p.graph_pan_y += af(args[1]);
+            return 0;
+        },
+        163 => { // fsm_set_dirty(v)
+            p.graph_dirty = if (ai(args[0]) != 0) 1 else 0;
+            return 0;
+        },
+        164 => { // fsm_sel_changed() (latch clears on read)
+            const v = if (p.graph_sel_changed != 0) @as(i32, 1) else @as(i32, 0);
+            p.graph_sel_changed = 0;
+            return v;
+        },
         else => return 0,
     }
 }
@@ -2080,6 +2274,46 @@ pub fn editorExportLen() i32 {
 pub fn editorExportPtr() ?[*]const u8 {
     const p = st() orelse return null;
     return p.export_buf[0..];
+}
+
+pub fn hostFsmPan(dx: f32, dy: f32) void {
+    const p = st() orelse return;
+    p.graph_pan_x += dx;
+    p.graph_pan_y += dy;
+}
+
+pub fn hostFsmSelKind() i32 {
+    const p = st() orelse return 0;
+    return p.graph_sel_kind;
+}
+
+pub fn hostFsmSelIndex() i32 {
+    const p = st() orelse return -1;
+    return p.graph_sel_idx;
+}
+
+pub fn hostFsmDirty() i32 {
+    const p = st() orelse return 0;
+    return p.graph_dirty;
+}
+
+pub fn hostFsmSetNode(i: i32, x: f32, y: f32) void {
+    const p = st() orelse return;
+    if (i < 0 or i >= @as(i32, @intCast(MAX_GRAPH_NODES))) return;
+    p.graph_nodes_x[@intCast(i)] = x;
+    p.graph_nodes_y[@intCast(i)] = y;
+}
+
+pub fn hostFsmNodeX(i: i32) f32 {
+    const p = st() orelse return 0.0;
+    if (i < 0 or i >= p.graph_state_count or i >= @as(i32, @intCast(MAX_GRAPH_NODES))) return 0.0;
+    return p.graph_nodes_x[@intCast(i)] + p.graph_pan_x;
+}
+
+pub fn hostFsmNodeY(i: i32) f32 {
+    const p = st() orelse return 0.0;
+    if (i < 0 or i >= p.graph_state_count or i >= @as(i32, @intCast(MAX_GRAPH_NODES))) return 0.0;
+    return p.graph_nodes_y[@intCast(i)] + p.graph_pan_y;
 }
 
 /// Pack the last drawn 64x48 f32 RGB frame into RGBA8 for a browser canvas.

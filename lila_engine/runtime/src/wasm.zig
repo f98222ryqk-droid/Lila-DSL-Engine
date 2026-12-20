@@ -1721,6 +1721,34 @@ export fn lila_ui_gizmo_origin_y() f32 {
 export fn lila_ui_gizmo_origin_z() f32 {
     return ui_controls.hostGizmoOrigin(2);
 }
+export fn lila_ui_fsm_pan(dx: f32, dy: f32) void {
+    ui_controls.hostFsmPan(dx, dy);
+}
+
+export fn lila_ui_fsm_sel_kind() i32 {
+    return ui_controls.hostFsmSelKind();
+}
+
+export fn lila_ui_fsm_sel_index() i32 {
+    return ui_controls.hostFsmSelIndex();
+}
+
+export fn lila_ui_fsm_dirty() i32 {
+    return ui_controls.hostFsmDirty();
+}
+
+export fn lila_ui_fsm_set_node(i: i32, x: f32, y: f32) void {
+    ui_controls.hostFsmSetNode(i, x, y);
+}
+
+export fn lila_ui_fsm_node_x(i: i32) f32 {
+    return ui_controls.hostFsmNodeX(i);
+}
+
+export fn lila_ui_fsm_node_y(i: i32) f32 {
+    return ui_controls.hostFsmNodeY(i);
+}
+
 export fn lila_ui_undo_steps() i32 {
     return ui_controls.hostUndoSteps();
 }
@@ -1731,19 +1759,21 @@ export fn lila_ui_undo_cursor() i32 {
 /// Read-only on c.mem; the gizmo/undo gate uses it to prove Ctrl+Z restores
 /// the scene transform cells byte-for-byte.
 export fn lila_ui_transform_hash() u64 {
+    // Slice 6a: hash the SceneNode transform rows only (entity type 0 in
+    // scene-lowered carts), not other live entity types such as FsmState
+    // whose clip/state advance every sim tick. UI selection/undo must leave
+    // these scene transform cells byte-identical.
     const dense_base = @import("layout.zig").addr(.dense);
     const ents = @import("entity.zig");
     var h: u64 = 0xcbf29ce484222325;
-    var t: u32 = 0;
-    while (t < c.n_entities) : (t += 1) {
-        var i: u32 = 0;
-        while (i < c.MAX_ENT) : (i += 1) {
-            if (!ents.isAlive(t, i)) continue;
-            const base = dense_base + t * c.DENSE_TYPE_STRIDE + i * 64;
-            for (c.mem[base .. base + 64]) |b| {
-                h ^= b;
-                h *%= 0x100000001b3;
-            }
+    if (c.n_entities == 0) return h;
+    var i: u32 = 0;
+    while (i < c.MAX_ENT) : (i += 1) {
+        if (!ents.isAlive(0, i)) continue;
+        const base = dense_base + i * 64;
+        for (c.mem[base .. base + 64]) |b| {
+            h ^= b;
+            h *%= 0x100000001b3;
         }
     }
     return h;

@@ -1787,6 +1787,7 @@ pub const FN_DRAWENT: u8 = 4;
 pub const FN_HELPER: u8 = 5;
 pub const FN_SCENE: u8 = 6;
 pub const FN_TABLE: u8 = 7;
+pub const FN_FSMUPDATE: u8 = 8; // generated FSM tick: sim update, skipped while paused
 
 // ---------------- v23.1: f64 compute, vec4, try/catch, drop ----------------
 // (0xA0..0xB0 were reserved by the v23 tiered roadmap for f64; 0xB1..0xB7

@@ -43,6 +43,22 @@ kind = "button"
 name = "snap_toggle"
 kind = "button"
 
+[[action]]
+name = "fsm_next"
+kind = "button"
+
+[[action]]
+name = "fsm_prev"
+kind = "button"
+
+[[action]]
+name = "graph_pan_left"
+kind = "button"
+
+[[action]]
+name = "graph_pan_right"
+kind = "button"
+
 [[binding]]
 action = "editor_sel_up"
 device = "keyboard"
@@ -150,3 +166,43 @@ key = "AltRight"
 action = "snap_toggle"
 device = "gamepad"
 button = "lt"
+
+[[binding]]
+action = "fsm_next"
+device = "keyboard"
+key = "KeyF"
+
+[[binding]]
+action = "fsm_next"
+device = "gamepad"
+button = "x"
+
+[[binding]]
+action = "fsm_prev"
+device = "keyboard"
+key = "KeyR"
+
+[[binding]]
+action = "fsm_prev"
+device = "gamepad"
+button = "b"
+
+[[binding]]
+action = "graph_pan_left"
+device = "keyboard"
+key = "KeyA"
+
+[[binding]]
+action = "graph_pan_left"
+device = "gamepad"
+button = "dpad_left"
+
+[[binding]]
+action = "graph_pan_right"
+device = "keyboard"
+key = "KeyD"
+
+[[binding]]
+action = "graph_pan_right"
+device = "gamepad"
+button = "dpad_right"

@@ -203,8 +203,9 @@ never coalesce. Both flow through the same `undoPush` and `undoPop` code.
 ### Transform-cell hash
 
 `lila_ui_transform_hash()` is a read-only Wasm export used by the gate. It
-computes FNV-1a (64-bit) over every live entity's 64-byte dense row in
-type/index order. Transform fields (`x,y,z,rx,ry,rz,sx,sy,sz`) live in those
+computes FNV-1a (64-bit) over every live SceneNode (entity type 0 in
+scene-lowered carts) 64-byte dense row in index order (Slice 6a narrowed it
+from every entity type so FsmState clip ticks do not move it). Transform fields (`x,y,z,rx,ry,rz,sx,sy,sz`) live in those
 dense rows, so an undo that restores the scene transforms byte-for-byte gives
 the exact hash seen before the drag.
 

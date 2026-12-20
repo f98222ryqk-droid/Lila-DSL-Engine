@@ -3,7 +3,7 @@
 #
 # Proves:
 #   1. Static wiring: .lilainput declares gizmo_drag/undo/redo/snap_toggle
-#      (10 actions, 21 bindings, Ctrl+Shift+Z redo, Alt snap), editor_kit.lila
+#      (14 actions, 29 bindings, Ctrl+Shift+Z redo, Alt snap), editor_kit.lila
 #      draws the oriented-box gizmo (X red, Y green, Z blue), uses named
 #      actions only, and docs/EDITOR_GIZMO.md documents the VP matrix, its
 #      inverse, the screen ray and the 9.0-pixel handle tolerance.
@@ -50,14 +50,14 @@ for f in demo/editor_kit.lila demo/editor_kit.lilainput web/editor_host.js \
 done
 
 if "$LILAC" input check "$ROOT/demo/editor_kit.lilainput" >"$TMP/input.log" 2>&1 \
-    && grep -q '10 action(s), 21 binding(s)' "$TMP/input.log" \
+    && grep -q '14 action(s), 29 binding(s)' "$TMP/input.log" \
     && grep -q 'name = "gizmo_drag"' "$ROOT/demo/editor_kit.lilainput" \
     && grep -q 'name = "undo"' "$ROOT/demo/editor_kit.lilainput" \
     && grep -q 'name = "redo"' "$ROOT/demo/editor_kit.lilainput" \
     && grep -q 'name = "snap_toggle"' "$ROOT/demo/editor_kit.lilainput" \
     && grep -q 'mod = "ctrl+shift"' "$ROOT/demo/editor_kit.lilainput" \
     && grep -q 'key = "AltLeft"' "$ROOT/demo/editor_kit.lilainput"; then
-    ok "demo/editor_kit.lilainput valid: 10 actions / 21 bindings incl gizmo_drag, undo, redo, snap_toggle"
+    ok "demo/editor_kit.lilainput valid: 14 actions / 29 bindings incl gizmo_drag, undo, redo, snap_toggle"
 else
     bad "demo/editor_kit.lilainput check failed"; cat "$TMP/input.log"
 fi
@@ -157,8 +157,8 @@ TINY_BYTES="$(stat -c '%s' "$TMP/tiny.libyte" 2>/dev/null || echo 0)"
 echo "  engine Wasm (gizmo+undo on): web/lila.wasm $WASM_BYTES B sha256 $WASM_SHA"
 echo "  editor assets: web/editor_kit.libyte $CART_BYTES B, web/editor_app.html $PAGE_BYTES B, web/editor_host.js $HOST_BYTES B"
 echo "  game that never loads the editor: tiny cart $TINY_BYTES B + the same engine Wasm $WASM_BYTES B (editor adds 0 B to engine Wasm)"
-if [ "$WASM_BYTES" = "1019799" ] \
-    && [ "$WASM_SHA" = "4ca62aa7af6dee1932e88d1186159fb8382a195bae1fd2fe302ac2e15732f43d" ] \
+if [ "$WASM_BYTES" = "1023371" ] \
+    && [ "$WASM_SHA" = "82661ee37d969394c7c32604077eb71d26810ad7fb142b2d0e1f5fa3c07b30de" ] \
     && cmp -s "$ROOT/web/lila.wasm" "$ROOT/runtime/wasm.wasm" \
     && [ "$TINY_BYTES" = "108" ] \
     && ! grep -a -q 'saved by editor_kit' "$TMP/tiny.libyte"; then

@@ -205,10 +205,29 @@ if (sceneCartPath) {
   const rc = sx.lila_init(bp, scBytes.length);
   sx.lila_frame(); sx.lila_frame();
   const shot = captureMosaic(sx);
+  // Slice 6a: the editor also draws the FSM animation box (an extra oriented
+  // box driven by clip time). Compare every scene pixel outside that box:
+  // interior scene pixels must be byte-identical; AA edge pixels may differ by
+  // at most 4 levels (tile dithering sees one extra primitive). Significant
+  // (>4) differences are allowed only inside the animation-box screen region.
+  let samePixels = 0, sigDiff = 0, outsideSig = 0, maxSmall = 0;
+  if (rc === 0 && shot && shotEditorNoGizmo && shot.bytes.length === shotEditorNoGizmo.bytes.length) {
+    for (let i = 0; i < shot.bytes.length; i += 4) {
+      const pi = i / 4, px = pi % shot.w, py = (pi / shot.w) | 0;
+      let d = 0;
+      for (let ch = 0; ch < 3; ch++) d = Math.max(d, Math.abs(shot.bytes[i + ch] - shotEditorNoGizmo.bytes[i + ch]));
+      if (d === 0) samePixels++;
+      else if (d > 4) {
+        sigDiff++;
+        if (!(px >= 70 && px <= 96 && py >= 18 && py <= 48)) outsideSig++;
+      } else if (d > maxSmall) maxSmall = d;
+    }
+  }
+  const totalPix = shot ? shot.w * shot.h : 0;
   const same = rc === 0 && shot && shotEditorNoGizmo && shot.bytes.length === shotEditorNoGizmo.bytes.length &&
-    shot.bytes.every((v, i) => v === shotEditorNoGizmo.bytes[i]);
-  ok("editor viewport (no selection gizmo) equals standalone scene lowering (oriented boxes)", same,
-    `editor=${shotEditorNoGizmo ? fnv(shotEditorNoGizmo.bytes) : "null"} scene=${shot ? fnv(shot.bytes) : "null"}`);
+    outsideSig === 0 && sigDiff > 0 && samePixels >= totalPix - 512;
+  ok("editor viewport (no selection gizmo) equals standalone scene lowering outside the FSM animation box", same,
+    `editor=${shotEditorNoGizmo ? fnv(shotEditorNoGizmo.bytes) : "null"} scene=${shot ? fnv(shot.bytes) : "null"} same=${samePixels}/${totalPix} box_diff=${sigDiff} outside=${outsideSig} max_aa=${maxSmall}`);
   click(b, 5, 1 + (40 / 3) * 0.5); // restore selection row 0 for the next check
   b.tick(1);
 }

@@ -143,6 +143,10 @@ const BUILTIN_CALLS: &[&str] = &[
     "dom_ui_applied_copy_name", "dom_ui_applied_clear",
     "dom_ui_tt_toggle_pause", "dom_ui_tt_step", "dom_ui_tt_scrub", "dom_ui_tt_overlay",
     "dom_ui_tt_overlay_on", "dom_ui_tt_read_only", "dom_ui_tt_live_frame",
+    "dom_ui_fsm_set_counts", "dom_ui_fsm_set_node", "dom_ui_fsm_set_edge",
+    "dom_ui_fsm_set_current", "dom_ui_fsm_sel_kind", "dom_ui_fsm_sel_index",
+    "dom_ui_fsm_dirty", "dom_ui_fsm_clear_dirty", "dom_ui_fsm_pan",
+    "dom_ui_fsm_set_dirty", "dom_ui_fsm_sel_changed",
     "dom_ui_tt_view_frame", "dom_ui_tt_depth", "dom_ui_tt_paused",
 ];
 

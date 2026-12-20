@@ -99,7 +99,7 @@ no cart bytes are added by `--dev`. The gate checks:
 - plain `lilac build` of `demo/editor_kit.lila` equals the initial artifact
   built by `--dev` byte-for-byte;
 - the shared engine Wasm is unchanged from before this slice
-  (`1,019,799` B, sha256 `4ca62aa7...32f43d`) and matches `runtime/wasm.wasm`;
+  (`1,023,371` B, sha256 `82661ee3...b30de`) and matches `runtime/wasm.wasm`;
 - a no-editor tiny cart is unchanged from before this slice (`108` B, sha256
   `d15544cb...ddabbd5`);
 - `web/dev_reload.js` is a separate static asset, never linked into Wasm or a

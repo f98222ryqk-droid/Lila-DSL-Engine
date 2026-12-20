@@ -225,7 +225,7 @@ pub struct AnimInfo {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum FnKind { Init, Update0, UpdateEnt, Draw0, DrawEnt, Helper, Scene, Table }
+pub enum FnKind { Init, Update0, FsmUpdate, UpdateEnt, Draw0, DrawEnt, Helper, Scene, Table }
 
 #[derive(Debug, Clone)]
 pub struct FnInfo {
@@ -294,7 +294,7 @@ fn compute_draw_helper_ok(fns: &mut [FnInfo], fn_index: &HashMap<String, usize>,
     };
     let draw_reach = reach(&(0..n).filter(|&i| matches!(fns[i].kind, FnKind::Draw0 | FnKind::DrawEnt)).collect::<Vec<_>>());
     let sim_reach = reach(&(0..n).filter(|&i| matches!(fns[i].kind,
-        FnKind::Init | FnKind::Update0 | FnKind::UpdateEnt | FnKind::Scene | FnKind::Table)).collect::<Vec<_>>());
+        FnKind::Init | FnKind::Update0 | FnKind::FsmUpdate | FnKind::UpdateEnt | FnKind::Scene | FnKind::Table)).collect::<Vec<_>>());
     for i in 0..n {
         if fns[i].kind == FnKind::Helper && draw_reach[i] && !sim_reach[i] && draw_safe[i] {
             fns[i].draw_ok = true;
@@ -1623,6 +1623,18 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
                     }
                     FnKind::Update0
                 }
+                "__fsm_init" => {
+                    if !params.is_empty() {
+                        return Err(format!("line {}: __fsm_init() takes no params", fd.line));
+                    }
+                    FnKind::Init
+                }
+                "__fsm_update" => {
+                    if !params.is_empty() {
+                        return Err(format!("line {}: __fsm_update() takes no params", fd.line));
+                    }
+                    FnKind::FsmUpdate
+                }
                 "init" | "start" => {
                     if !params.is_empty() {
                         return Err(format!("line {}: init() takes no params", fd.line));
@@ -1787,7 +1799,7 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
                 walk_valued_returns(&f.body, &mut found);
                 found
             };
-            if has_valued && matches!(f.kind, FnKind::Init | FnKind::Update0 | FnKind::UpdateEnt
+            if has_valued && matches!(f.kind, FnKind::Init | FnKind::Update0 | FnKind::FsmUpdate | FnKind::UpdateEnt
                                       | FnKind::Draw0 | FnKind::DrawEnt | FnKind::Table) {
                 return Err(format!("line {}: fn '{}' is auto-run ({}); it cannot return a value",
                     f.line, f.name, fn_kind_name(f.kind)));
@@ -2255,6 +2267,7 @@ fn fn_kind_name(k: FnKind) -> &'static str {
     match k {
         FnKind::Init => "init",
         FnKind::Update0 => "update()",
+        FnKind::FsmUpdate => "__fsm_update()",
         FnKind::UpdateEnt => "update(e)",
         FnKind::Draw0 => "draw()",
         FnKind::DrawEnt => "draw(e)",

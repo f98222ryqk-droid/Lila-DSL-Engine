@@ -147,6 +147,41 @@ fn parse_input_map_directive(line: &str) -> Option<Result<String, String>> {
     Some(Ok(path))
 }
 
+/// Parse one `fsm_file "path.lilafsm"` directive line (alone on its line,
+/// trailing `// comment` allowed). Returns None when the line is not one.
+fn parse_fsm_file_directive(line: &str) -> Option<Result<String, String>> {
+    let t = line.trim();
+    if !t.starts_with("fsm_file") {
+        return None;
+    }
+    if t.len() > 8 {
+        let b = t.as_bytes()[8];
+        if !b.is_ascii_whitespace() && b != b'"' {
+            return None;
+        }
+    }
+    let rest = t[8..].trim_start();
+    if !rest.starts_with('"') {
+        return Some(Err(format!(
+            "fsm_file directive must be `fsm_file \"file.lilafsm\"` (alone on its line), got '{}'",
+            t
+        )));
+    }
+    let end = match rest[1..].find('"') {
+        Some(e) => 1 + e,
+        None => return Some(Err(format!("fsm_file path is missing its closing quote: '{}'", t))),
+    };
+    let path = rest[1..end].to_string();
+    let tail = rest[end + 1..].trim();
+    if !tail.is_empty() && !tail.starts_with("//") {
+        return Some(Err(format!(
+            "fsm_file directive must be alone on its line (trailing junk '{}')",
+            tail
+        )));
+    }
+    Some(Ok(path))
+}
+
 fn load_file(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("cannot read '{}': {}", path.display(), e))
 }
@@ -158,6 +193,9 @@ struct Loader {
     /// canonical paths of the files currently on the include stack
     stack: Vec<PathBuf>,
     input_actions: Option<crate::input_format::InputMap>,
+    /// Slice 6a: one deferred .lilafsm (validated/lowered after all files are
+    /// read, so a later `input_map` is still visible).
+    fsm: Option<(crate::fsm_format::Fsm, String, String, u16, u32)>,
 }
 
 impl Loader {
@@ -213,6 +251,37 @@ impl Loader {
                             self.line_map.push((file_idx, li as u32 + 1));
                         }
                         self.input_actions = Some(map);
+                        continue;
+                    }
+                    Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
+                }
+            }
+            // Slice 6a: `fsm_file "x.lilafsm"` — parse now, validate/lower
+            // once the whole root (including a later input_map) is loaded.
+            if let Some(fres) = parse_fsm_file_directive(line) {
+                match fres {
+                    Ok(rel) => {
+                        if self.fsm.is_some() {
+                            return Err(format!(
+                                "{}:{}: error[{}]: duplicate fsm_file directive (one FSM per build)",
+                                display, li + 1, crate::fsm_format::E_DUP_FILE
+                            ));
+                        }
+                        self.out.push('\n');
+                        self.line_map.push((file_idx, li as u32 + 1));
+                        let base = path.parent().unwrap_or_else(|| Path::new("."));
+                        let cand = base.join(&rel);
+                        let resolved: PathBuf = if cand.exists() { cand } else { PathBuf::from(&rel) };
+                        let display2 = resolved.display().to_string();
+                        let fsm = crate::fsm_format::load_fsm_file(&display2)
+                            .map_err(|e| e.render(&display2))?;
+                        // Track the .lilafsm file in Source.files so include/
+                        // dev-reload dependency scans see edits to it.
+                        self.files.push(FileSrc {
+                            path: display2.clone(),
+                            text: load_file(&resolved)?,
+                        });
+                        self.fsm = Some((fsm, display2, display.clone(), file_idx, li as u32 + 1));
                         continue;
                     }
                     Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
@@ -279,8 +348,25 @@ impl Loader {
 /// trivial one (still built — diag handles it uniformly).
 pub fn load(root: &Path) -> Result<Source, String> {
     let display = root.display().to_string();
-    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None };
+    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None };
     l.append_file(root, display, 0)?;
+    if let Some((fsm, fsm_display, dir_display, dir_file, dir_line)) = l.fsm.take() {
+        let map = match l.input_actions.as_ref() {
+            Some(m) => m,
+            None => {
+                return Err(format!(
+                    "{}:{}: error[{}]: fsm_file needs an input_map directive (triggers are named actions)",
+                    dir_display, dir_line, crate::fsm_format::E_NO_INPUT_MAP
+                ))
+            }
+        };
+        let snippet = crate::fsm_format::lower_snippet(&fsm, map).map_err(|e| e.render(&fsm_display))?;
+        for sl in snippet.lines() {
+            l.out.push_str(sl);
+            l.out.push('\n');
+            l.line_map.push((dir_file, dir_line));
+        }
+    }
     Ok(Source { text: l.out, files: l.files, line_map: l.line_map, input_actions: l.input_actions })
 }
 

@@ -1,0 +1,43 @@
+# fsm_game.lilafsm — Slice 6a four-runtime parity fixture.
+format = "lilafsm"
+version = 1
+name = "fsm_game"
+initial = "idle"
+
+[[state]]
+name = "idle"
+clip = "idle_loop"
+loop = true
+speed = 1.0
+
+[[state]]
+name = "run"
+clip = "run_loop"
+loop = true
+speed = 2.0
+
+[[state]]
+name = "jump"
+clip = "jump_once"
+loop = false
+speed = 4.0
+
+[[transition]]
+name = "start_run"
+from = "idle"
+to = "run"
+trigger = "go"
+conditions = ["move_x > 0.25"]
+
+[[transition]]
+name = "take_jump"
+from = "run"
+to = "jump"
+trigger = "jump"
+
+[[transition]]
+name = "land_idle"
+from = "jump"
+to = "idle"
+trigger = "back"
+conditions = ["move_x <= 0.0"]

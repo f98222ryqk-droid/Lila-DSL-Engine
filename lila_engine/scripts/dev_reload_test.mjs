@@ -279,15 +279,20 @@ try {
     timings.push(ms);
     if (!result || !result.applied || !result.applied.applied) throw new Error(`reload run ${i} did not apply: ${JSON.stringify(result)}`);
     const afterSwapSnap = snapshot(ex);
-    const newArtifactSha = sha256(fs.readFileSync(artifactPath));
+    const newArtifactBytes = fs.readFileSync(artifactPath);
+    const newArtifactSha = sha256(newArtifactBytes);
+    // Slice 6a: also prove hot_swap actually installed the new cartridge: the
+    // engine's blob buffer must equal the new artifact bytes (the FSM animation
+    // box moves every frame, so pixel motion alone cannot prove a reload).
+    const engineCartSha = sha256(Buffer.from(new Uint8Array(ex.memory.buffer, ex.lila_blob_ptr(), newArtifactBytes.length)));
     host.frame();
     const afterShot = captureMosaic(ex);
     const dPix = pixelDiff(beforeShot, afterShot);
     ok(`run ${i + 1}: one .lila file change reloads new behaviour, frame/camera kept`,
       result.applied.preserved === 1 && afterSwapSnap.frame === beforeSnap.frame &&
       afterSwapSnap.cam.every((v, k) => v === beforeSnap.cam[k]) &&
-      newArtifactSha !== lastArtifactSha && dPix > 0,
-      `reload=${ms.toFixed(2)}ms build=${result.status.buildMs.toFixed(2)}ms rev=${result.status.rev} frame=${beforeSnap.frame}->${afterSwapSnap.frame} cam=${afterSwapSnap.cam.join(",")} pixels=${dPix} sha=${newArtifactSha.slice(0, 12)}`);
+      newArtifactSha !== lastArtifactSha && engineCartSha === newArtifactSha && dPix > 0,
+      `reload=${ms.toFixed(2)}ms build=${result.status.buildMs.toFixed(2)}ms rev=${result.status.rev} frame=${beforeSnap.frame}->${afterSwapSnap.frame} cam=${afterSwapSnap.cam.join(",")} pixels=${dPix} sha=${newArtifactSha.slice(0, 12)} engine_blob=${engineCartSha.slice(0, 12)}`);
     lastArtifactSha = newArtifactSha;
   }
   {
@@ -377,9 +382,30 @@ try {
       afterBrokenStatus.last_good_wgsl_hash === beforeBrokenStatus.last_good_wgsl_hash &&
       reloader.lastGoodWgsl && reloader.lastGoodWgsl.hash === afterBrokenStatus.last_good_wgsl_hash,
       `liveSha=${afterBrokenLiveSha.slice(0, 12)} lastGood=${afterBrokenStatus.last_good_wgsl_hash}`);
-    ok("viewport still renders the last good frame after broken shader (not black)",
-      pixelDiff(goodShot2, afterBrokenShot) === 0 && nonBlank(afterBrokenShot),
-      `pixelDiff=${pixelDiff(goodShot2, afterBrokenShot)} viewport=${afterBrokenShot ? afterBrokenShot.w + "x" + afterBrokenShot.h : "null"} lastGoodHash=${goodRes.status.liveWgslHash}`);
+    // Slice 6a: the editor also draws the FSM animation box, whose height/offset
+    // follow clip time and change between the two host.frame() calls. Differences
+    // greater than 4 levels per channel are allowed only inside the box's screen
+    // region (x 55..100, y 15..50 of 128x96); outside pixels stay byte-identical
+    // apart from tiny tile AA/dither changes (<=4), so a broken/black viewport
+    // still fails loudly.
+    let outsideDiff = 0, insideDiff = 0, outsideSig = 0, maxSmall = 0;
+    if (goodShot2 && afterBrokenShot && goodShot2.bytes.length === afterBrokenShot.bytes.length) {
+      for (let i = 0; i < goodShot2.bytes.length; i += 4) {
+        let d = 0;
+        for (let ch = 0; ch < 3; ch++) d = Math.max(d, Math.abs(goodShot2.bytes[i + ch] - afterBrokenShot.bytes[i + ch]));
+        if (d === 0) continue;
+        const pi = i / 4, px = pi % goodShot2.w, py = (pi / goodShot2.w) | 0;
+        if (px >= 55 && px <= 100 && py >= 15 && py <= 50) insideDiff++;
+        else {
+          outsideDiff++;
+          if (d > 4) outsideSig++;
+          if (d <= 4 && d > maxSmall) maxSmall = d;
+        }
+      }
+    }
+    ok("viewport still renders the last good frame after broken shader (not black; FSM box region excluded)",
+      outsideSig === 0 && nonBlank(afterBrokenShot),
+      `outsideDiff=${outsideDiff} outsideSig=${outsideSig} maxSmallOutside=${maxSmall} boxDiff=${insideDiff} pixelDiff=${pixelDiff(goodShot2, afterBrokenShot)} viewport=${afterBrokenShot ? afterBrokenShot.w + "x" + afterBrokenShot.h : "null"} lastGoodHash=${goodRes.status.liveWgslHash}`);
   }
   console.log(`machine load after all checks: ${machineLoad()}`);
   if (sabotage && !sabotageLanded) console.log("SABOTAGE dev-reload missed");

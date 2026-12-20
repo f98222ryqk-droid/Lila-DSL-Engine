@@ -144,7 +144,7 @@ fn dev_atomic_write(path: &str, bytes: &[u8]) -> Result<(), String> {
 fn dev_scan_directives(text: &str, base: &std::path::Path, deps: &mut Vec<std::path::PathBuf>) {
     for line in text.lines() {
         let t = line.trim();
-        for key in ["scene_file", "input_map"] {
+        for key in ["scene_file", "input_map", "fsm_file"] {
             if t.starts_with(key) {
                 if let Some(a) = t.find('"') {
                     if let Some(b) = t[a + 1..].find('"') {
@@ -448,6 +448,53 @@ fn main() {
                 "dump" => print!("{}", input_format::dump_input(&map)),
                 other => {
                     eprintln!("error: unknown input verb '{}' (want check or dump)", other);
+                    std::process::exit(2);
+                }
+            }
+        }
+        // Slice 6a: `.lilafsm` check / dump (compiler-side only; the runtime
+        // never reads or parses FSM text).
+        "fsm" => {
+            if args.len() < 4 {
+                eprintln!("usage: lilac fsm <check|dump> <file.lilafsm> [--input file.lilainput]");
+                std::process::exit(2);
+            }
+            let verb = args[2].as_str();
+            let path = &args[3];
+            let fsm = match fsm_format::load_fsm_file(path) {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("error: {}", e.render(path));
+                    std::process::exit(1);
+                }
+            };
+            if let Ok(Some(ip)) = flag_value(&args, "--input") {
+                let map = match input_format::load_input_file(&ip) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("error: {}", e.render(&ip));
+                        std::process::exit(1);
+                    }
+                };
+                if let Err(e) = fsm.validate_actions(&map) {
+                    eprintln!("error: {}", e.render(path));
+                    std::process::exit(1);
+                }
+            }
+            match verb {
+                "check" => {
+                    println!(
+                        "PASS: {} — lilafsm v{}, {} state(s), {} transition(s), initial={}",
+                        path,
+                        fsm.version,
+                        fsm.states.len(),
+                        fsm.transitions.len(),
+                        fsm.initial
+                    );
+                }
+                "dump" => print!("{}", fsm_format::dump_fsm(&fsm)),
+                other => {
+                    eprintln!("error: unknown fsm verb '{}' (want check or dump)", other);
                     std::process::exit(2);
                 }
             }

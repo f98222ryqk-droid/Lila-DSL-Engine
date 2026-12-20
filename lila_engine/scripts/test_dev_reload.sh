@@ -127,8 +127,8 @@ fi
 echo "== [3] Node harness: reload timing, material preview, WGSL, deps"
 rm -rf "$TMP/run" "$TMP/sab"
 mkdir -p "$TMP/run/proj" "$TMP/sab/proj"
-cp "$ROOT/demo/editor_kit.lila" "$ROOT/demo/editor_scene.lilascene" "$ROOT/demo/editor_kit.lilainput" "$TMP/run/proj/"
-cp "$ROOT/demo/editor_kit.lila" "$ROOT/demo/editor_scene.lilascene" "$ROOT/demo/editor_kit.lilainput" "$TMP/sab/proj/"
+cp "$ROOT/demo/editor_kit.lila" "$ROOT/demo/editor_scene.lilascene" "$ROOT/demo/editor_kit.lilainput" "$ROOT/demo/editor_fsm.lilafsm" "$TMP/run/proj/"
+cp "$ROOT/demo/editor_kit.lila" "$ROOT/demo/editor_scene.lilascene" "$ROOT/demo/editor_kit.lilainput" "$ROOT/demo/editor_fsm.lilafsm" "$TMP/sab/proj/"
 node "$ROOT/scripts/dev_reload_test.mjs" \
     --lilac "$LILAC" --wasm "$ROOT/web/lila.wasm" \
     --project "$TMP/run/proj" --tmp "$TMP/run" --runs 7 >"$TMP/dev.log" 2>&1
@@ -174,8 +174,8 @@ else
 fi
 if [ "$TINY_BYTES" = "108" ] \
     && [ "$TINY_SHA" = "d15544cbaa0bdb86101687ccb92de1354e96d6674c6b3a6fadb956731ddabbd5" ] \
-    && [ "$WASM_BYTES" = "1019799" ] \
-    && [ "$WASM_SHA" = "4ca62aa7af6dee1932e88d1186159fb8382a195bae1fd2fe302ac2e15732f43d" ] \
+    && [ "$WASM_BYTES" = "1023371" ] \
+    && [ "$WASM_SHA" = "82661ee37d969394c7c32604077eb71d26810ad7fb142b2d0e1f5fa3c07b30de" ] \
     && cmp -s "$ROOT/web/lila.wasm" "$ROOT/runtime/wasm.wasm" \
     && ! grep -a -q 'saved by editor_kit' "$TMP/tiny.libyte"; then
     ok "(e) pre-slice release artifacts unchanged: engine Wasm $WASM_BYTES B ($WASM_SHA), tiny cart 108 B; editor cart $CART_BYTES B, dev helper $DEV_JS_BYTES B are separate assets"
