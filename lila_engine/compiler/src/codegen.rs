@@ -3223,6 +3223,19 @@ impl<'a> Gen<'a> {
                         self.instrs.push(Instr::a(OP_PHYS_BODY, 23));
                         Ok(VT::Int)
                     }
+                    "gltf_load" => {
+                        for ai in [0usize, 1] {
+                            let aname = match &args[ai] {
+                                Expr::Ident(n) => n.clone(),
+                                _ => return Err(crate::diag::internal("gltf_load array not ident")),
+                            };
+                            let aid = *self.arrs.get(&(GLOBAL_ENT, aname))
+                                .ok_or_else(|| crate::diag::internal("gltf_load array missing"))?;
+                            self.push_const(aid as i32);
+                        }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 24));
+                        Ok(VT::Int)
+                    }
                     // v93: the front's fused multiply-add — ONE opcode,
                     // same stack order (a, b, c) as the VM's contract
                     "fma" => {

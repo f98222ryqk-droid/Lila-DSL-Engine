@@ -2645,6 +2645,11 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const root = pop();
                     push(aot_bridge.lila_ik_two_bone(root, mid, end, tx, ty, tz, w));
                 },
+                24 => {
+                    const state_arr = pop();
+                    const data_arr = pop();
+                    push(aot_bridge.lila_gltf_load(data_arr, state_arr));
+                },
                 else => {},
             }
         },

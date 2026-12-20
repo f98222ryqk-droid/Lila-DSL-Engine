@@ -1,0 +1,19 @@
+// Slice 10 runtime fixture: load baked mesh, transform first vertex, hash state.
+game { title: "GLTF-MESH"  width: 64  height: 48  wrap: false  capacity { entities: 16 } }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+gltf_file "two_node.lilamesh"
+
+fn init() {
+  cam3(32.0, 24.0, -40.0, 0, 0);
+}
+
+fn update() {
+  save(0, __gltf_state[0]);
+  save(1, __gltf_state[1]);
+  save(2, __gltf_state[2]);
+  save(3, __gltf_state[3]);
+  save(4, __gltf_state[7]);
+  save(5, __gltf_state[8]);
+  save(6, __gltf_state[9]);
+  save(7, __gltf_state[14]);
+}

@@ -101,7 +101,7 @@ const BUILTIN_CALLS: &[&str] = &[
     "phys_overlap", "phys_ray", "phys_status", "phys_add_body", "phys_step",
     "phys_body_grounded",
     "nav_load", "nav_agent_init", "nav_set_goal", "nav_path_len", "nav_agent_read", "nav_avoid_step",
-    "skel_load", "skel_step", "ik_two_bone",
+    "skel_load", "skel_step", "ik_two_bone", "gltf_load",
     "dom_create_shader", "dom_shader_source", "dom_compile_shader", "dom_create_program",
     "dom_attach_shader", "dom_link_program", "dom_use_program", "dom_get_attrib_location",
     "dom_get_uniform_location", "dom_enable_vertex_attrib_array", "dom_vertex_attrib_pointer",

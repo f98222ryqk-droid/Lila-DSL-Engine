@@ -1613,6 +1613,22 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Int)
         }
+        "gltf_load" => {
+            if args.len() != 2 {
+                return Err(format!("line {}: gltf_load(data, state) takes two global arrays", crate::diag::cur_pos()));
+            }
+            for ai in 0..2 {
+                match &args[ai] {
+                    Expr::Ident(g) => {
+                        if r.arr_index.get(&(crate::checker::GLOBAL_ENT, g.clone())).is_none_or(|&i| r.arrays[i].ent != crate::checker::GLOBAL_ENT) {
+                            return Err(format!("line {}: gltf_load arg {} must be a global array", crate::diag::cur_pos(), ai + 1));
+                        }
+                    }
+                    _ => return Err(format!("line {}: gltf_load arg {} must be a global array name", crate::diag::cur_pos(), ai + 1)),
+                }
+            }
+            Ok(VT::Int)
+        }
         "ik_two_bone" => {
             if args.len() != 7 {
                 return Err(format!("line {}: ik_two_bone(root, mid, end, tx, ty, tz, weight) takes 7 args", crate::diag::cur_pos()));

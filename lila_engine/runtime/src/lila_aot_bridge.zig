@@ -1174,6 +1174,12 @@ pub export fn lila_ik_two_bone(root: i32, mid: i32, end: i32, tx: i32, ty: i32, 
     return -1;
 }
 
+// ---- Slice 10: baked glTF mesh load/transform ----
+pub export fn lila_gltf_load(data_arr: i32, state_arr: i32) i32 {
+    if (comptime @import("engine_config.zig").GLTF_MESH) return @import("gltfmesh.zig").load(data_arr, state_arr);
+    return -1;
+}
+
 // ---- v11 ARRAYS (the interpreter's exact mask/mod indexing) -----------------
 // v23.5: element addressing scales by c.arr_wide[id] (1 cell, or 2 for f64
 // arrays). The 64-bit helpers below move the (lo, hi) pair as ONE u64 —

@@ -215,6 +215,36 @@ fn parse_anim_file_directive(line: &str) -> Option<Result<String, String>> {
     Some(Ok(path))
 }
 
+fn parse_gltf_file_directive(line: &str) -> Option<Result<String, String>> {
+    let t = line.trim();
+    if !t.starts_with("gltf_file") {
+        return None;
+    }
+    if t.len() > 9 {
+        let b = t.as_bytes()[9];
+        if !b.is_ascii_whitespace() && b != b'"' {
+            return None;
+        }
+    }
+    let rest = t[9..].trim_start();
+    if !rest.starts_with('"') {
+        return Some(Err(format!(
+            "gltf_file directive must be `gltf_file \"file.lilamesh\"` (alone on its line), got '{}'",
+            t
+        )));
+    }
+    let end = match rest[1..].find('"') {
+        Some(e) => 1 + e,
+        None => return Some(Err(format!("gltf_file path is missing its closing quote: '{}'", t))),
+    };
+    let path = rest[1..end].to_string();
+    let tail = rest[end + 1..].trim();
+    if !tail.is_empty() && !tail.starts_with("//") {
+        return Some(Err(format!("gltf_file directive must be alone on its line (trailing junk '{}')", tail)));
+    }
+    Some(Ok(path))
+}
+
 fn parse_skel_file_directive(line: &str) -> Option<Result<String, String>> {
     let t = line.trim();
     if !t.starts_with("skel_file") {
@@ -301,6 +331,8 @@ struct Loader {
     nav: Option<(crate::nav_format::NavMesh, String, String, u16, u32)>,
     /// Slice 9: one deferred .lilaskel skeleton.
     skel: Option<(crate::skel_format::SkelFile, String, String, u16, u32)>,
+    /// Slice 10: one deferred baked .lilamesh mesh.
+    gltf: Option<(crate::gltf_format::GltfDoc, String, String, u16, u32)>,
 }
 
 impl Loader {
@@ -416,6 +448,33 @@ impl Loader {
                             text: load_file(&resolved)?,
                         });
                         self.anim = Some((anim, display2, display.clone(), file_idx, li as u32 + 1));
+                        continue;
+                    }
+                    Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
+                }
+            }
+            // Slice 10: `gltf_file "x.lilamesh"` — baked glTF mesh at compile time.
+            if let Some(gres) = parse_gltf_file_directive(line) {
+                match gres {
+                    Ok(rel) => {
+                        if self.gltf.is_some() {
+                            return Err(format!(
+                                "{}:{}: error[{}]: duplicate gltf_file directive (one mesh per build)",
+                                display, li + 1, crate::gltf_format::E_BAD_REF
+                            ));
+                        }
+                        self.out.push('\n');
+                        self.line_map.push((file_idx, li as u32 + 1));
+                        let base = path.parent().unwrap_or_else(|| Path::new("."));
+                        let cand = base.join(&rel);
+                        let resolved: PathBuf = if cand.exists() { cand } else { PathBuf::from(&rel) };
+                        let display2 = resolved.display().to_string();
+                        let bytes = std::fs::read(&resolved)
+                            .map_err(|e| format!("{}:{}: {}", display, li + 1, crate::gltf_format::GltfError { code: crate::gltf_format::E_BAD_URI, msg: format!("cannot read '{}': {}", display2, e) }.render()))?;
+                        let doc = crate::gltf_format::read_lilamesh(&bytes)
+                            .map_err(|e| format!("{}:{}: {}", display, li + 1, e.render()))?;
+                        self.files.push(FileSrc { path: display2.clone(), text: String::new() });
+                        self.gltf = Some((doc, display2, display.clone(), file_idx, li as u32 + 1));
                         continue;
                     }
                     Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
@@ -540,7 +599,7 @@ impl Loader {
 /// trivial one (still built — diag handles it uniformly).
 pub fn load(root: &Path) -> Result<Source, String> {
     let display = root.display().to_string();
-    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None };
+    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None, gltf: None };
     l.append_file(root, display, 0)?;
     if let Some((fsm, fsm_display, dir_display, dir_file, dir_line)) = l.fsm.take() {
         let map = match l.input_actions.as_ref() {
@@ -571,6 +630,14 @@ pub fn load(root: &Path) -> Result<Source, String> {
     if let Some((skel, skel_display, _dir_display, dir_file, dir_line)) = l.skel.take() {
         let snippet = crate::skel_format::lower_snippet(&skel, anim_for_skel.as_ref())
             .map_err(|e| e.render(&skel_display))?;
+        for sl in snippet.lines() {
+            l.out.push_str(sl);
+            l.out.push('\n');
+            l.line_map.push((dir_file, dir_line));
+        }
+    }
+    if let Some((gltf, _gltf_display, _dir_display, dir_file, dir_line)) = l.gltf.take() {
+        let snippet = crate::gltf_format::lower_snippet(&gltf);
         for sl in snippet.lines() {
             l.out.push_str(sl);
             l.out.push('\n');

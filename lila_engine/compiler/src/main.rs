@@ -144,7 +144,7 @@ fn dev_atomic_write(path: &str, bytes: &[u8]) -> Result<(), String> {
 fn dev_scan_directives(text: &str, base: &std::path::Path, deps: &mut Vec<std::path::PathBuf>) {
     for line in text.lines() {
         let t = line.trim();
-        for key in ["scene_file", "input_map", "fsm_file", "anim_file", "nav_file", "skel_file"] {
+        for key in ["scene_file", "input_map", "fsm_file", "anim_file", "nav_file", "skel_file", "gltf_file"] {
             if t.starts_with(key) {
                 if let Some(a) = t.find('"') {
                     if let Some(b) = t[a + 1..].find('"') {
@@ -534,6 +534,40 @@ fn main() {
                     std::process::exit(2);
                 }
             }
+        }
+        // Slice 10: `.gltf`/`.glb` reader -> baked `.lilamesh`.
+        "gltf" => {
+            if args.len() < 4 {
+                eprintln!("usage: lilac gltf <in.gltf|in.glb> -o <out.lilamesh> [--dump]");
+                std::process::exit(2);
+            }
+            let in_path = &args[2];
+            let mut out_path: Option<String> = None;
+            let mut want_dump = false;
+            let mut ai = 3usize;
+            while ai < args.len() {
+                if args[ai] == "-o" || args[ai] == "--out" {
+                    if ai + 1 >= args.len() { eprintln!("error[{}]: -o needs a path", gltf_format::E_BAD_REF); std::process::exit(2); }
+                    out_path = Some(args[ai + 1].clone()); ai += 2;
+                } else if args[ai] == "--dump" { want_dump = true; ai += 1; }
+                else { eprintln!("error[{}]: unknown gltf option '{}'", gltf_format::E_BAD_REF, args[ai]); std::process::exit(2); }
+            }
+            let out_path = out_path.unwrap_or_else(|| { eprintln!("error[{}]: gltf needs -o <out.lilamesh>", gltf_format::E_BAD_REF); std::process::exit(2); });
+            let bytes = match std::fs::read(in_path) {
+                Ok(b) => b,
+                Err(e) => { eprintln!("error[{}]: cannot read '{}': {}", gltf_format::E_BAD_URI, in_path, e); std::process::exit(1); }
+            };
+            let doc = match gltf_format::parse_gltf(in_path, &bytes) {
+                Ok(d) => d,
+                Err(e) => { eprintln!("error: {}", e.render()); std::process::exit(1); }
+            };
+            let baked = gltf_format::write_lilamesh(&doc);
+            if let Err(e) = std::fs::write(&out_path, &baked) {
+                eprintln!("error[{}]: cannot write '{}': {}", gltf_format::E_BAD_URI, out_path, e);
+                std::process::exit(1);
+            }
+            if want_dump { print!("{}", gltf_format::dump_lilamesh(&doc)); }
+            else { println!("gltf: {} -> {} ({} B, {} node(s), {} triangle(s), {} material(s), {} bone(s), {} clip(s))", in_path, out_path, baked.len(), doc.nodes.len(), doc.triangle_count(), doc.materials.len(), doc.bones.len(), doc.clips.len()); }
         }
         // Slice 9: `.lilaskel` check (compiler-side only).
         "skel" => {
