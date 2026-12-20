@@ -168,10 +168,11 @@ fn main() {
             }
         }
         // Slice 1: `.lilascene` check / dump / save (compiler-side only; the
-        // runtime never reads or parses scene text).
+        // runtime never reads or parses scene text). Slice 3c adds `edit`:
+        // apply a small scripted edit list and write the scene back.
         "scene" => {
             if args.len() < 4 {
-                eprintln!("usage: lilac scene <check|dump|save> <file.lilascene> [-o out.lilascene] [--corrupt-scene]");
+                eprintln!("usage: lilac scene <check|dump|save|edit> <file.lilascene> [-o out.lilascene] [--edits edit.txt] [--corrupt-scene]");
                 std::process::exit(2);
             }
             let verb = args[2].as_str();
@@ -217,8 +218,60 @@ fn main() {
                     }
                     println!("scene: {} -> {} ({} bytes, {} node(s))", path, out, text.len(), scene.nodes.len());
                 }
+                "edit" => {
+                    let edits_path = match flag_value(&args, "--edits") {
+                        Ok(Some(p)) => p,
+                        Ok(None) => {
+                            eprintln!("error: lilac scene edit needs --edits <script.txt>");
+                            std::process::exit(2);
+                        }
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            std::process::exit(2);
+                        }
+                    };
+                    let out = match flag_value(&args, "-o") {
+                        Ok(Some(p)) => p,
+                        Ok(None) => {
+                            eprintln!("error: lilac scene edit needs -o <out.lilascene>");
+                            std::process::exit(2);
+                        }
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            std::process::exit(2);
+                        }
+                    };
+                    let script = match std::fs::read_to_string(&edits_path) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            eprintln!("error: cannot read '{}': {}", edits_path, e);
+                            std::process::exit(1);
+                        }
+                    };
+                    let applied = match scene_format::apply_edit_script(&mut scene, &script) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            eprintln!("error: {}", e.render(&edits_path));
+                            std::process::exit(1);
+                        }
+                    };
+                    let text = scene_format::format_scene(&scene);
+                    if let Err(e) = std::fs::write(&out, text.as_bytes()) {
+                        eprintln!("error: cannot write '{}': {}", out, e);
+                        std::process::exit(1);
+                    }
+                    println!(
+                        "scene: {} --edits {} -> {} ({} edit(s), {} bytes, {} node(s))",
+                        path,
+                        edits_path,
+                        out,
+                        applied,
+                        text.len(),
+                        scene.nodes.len()
+                    );
+                }
                 other => {
-                    eprintln!("error: unknown scene verb '{}' (want check|dump|save)", other);
+                    eprintln!("error: unknown scene verb '{}' (want check|dump|save|edit)", other);
                     std::process::exit(2);
                 }
             }

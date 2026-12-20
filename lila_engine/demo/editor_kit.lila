@@ -1,0 +1,327 @@
+// Slice 3c editor shell: a LILA app with a Mosaic viewport (scene_file),
+// a clickable node tree, an inspector (name/position/rotation/scale/colour),
+// live edits, unsaved indicator, and Ctrl+S TOML export. All selection and
+// text state lives in OutArena UI state, not c.mem.
+
+game { title: "EDITOR"  width: 128  height: 96  wrap: false  capacity { entities: 16 } }
+
+scene_file "editor_scene.lilascene"
+input_map "editor_kit.lilainput"
+
+text {
+  #tree_txt: "Root| Child|  Torch",
+  #field_txt: "NAME|POSITION|ROTATION|SCALE|COLOUR",
+  #sep: "|",
+  #ind1: " ",
+  #ind2: "  ",
+  #name0: "Root",
+  #name1: "Child",
+  #name2: "Torch",
+  #comma_sp: ", ",
+  #lbr: "[",
+  #rbr: "]",
+  #hash: "#",
+  #status_dirty: "DIRTY",
+  #status_saved: "SAVED",
+  #comment: "# lilascene v1 - saved by editor_kit",
+  #fmt_eq: "format = ",
+  #ver_line: "version = 1",
+  #kv_name: "name = ",
+  #v_editor: "editor",
+  #width_line: "width = 128",
+  #height_line: "height = 96",
+  #node_hdr: "[[node]]",
+  #type_eq: "type = ",
+  #parent_eq: "parent = ",
+  #pos_eq: "position = [",
+  #rot_eq: "rotation = [",
+  #scl_eq: "scale = [",
+  #shape_eq: "shape = ",
+  #mat_eq: "material = ",
+  #mesh_eq: "mesh = ",
+  #color_eq: "color = ",
+  #v_lilascene: "lilascene",
+  #v_2d: "2D",
+  #v_3d: "3D",
+  #v_box: "box",
+  #v_flat: "flat",
+  #v_toon: "toon",
+  #v_glow: "glow",
+  #v_torch: "torch_mesh"
+}
+
+entity Cell { x: fixed  y: fixed  vx: fixed  vy: fixed }
+
+fn emit_line() {
+  call dom_ui_export_str(4);
+  call dom_ui_export_nl();
+}
+
+fn q() {
+  call dom_ui_str_append_char(4, 34);
+}
+
+fn rebuild_tree() {
+  str_clear(0);
+  call dom_ui_append_str(0, 10);
+  str_append(0, #sep);
+  str_append(0, #ind1);
+  call dom_ui_append_str(0, 11);
+  str_append(0, #sep);
+  str_append(0, #ind2);
+  call dom_ui_append_str(0, 12);
+  call dom_ui_set_tree(0, 0, dom_ui_tree_index(0));
+}
+
+fn sync_value() {
+  let s = dom_ui_tree_index(0);
+  let f = dom_ui_tree_index(1);
+  str_clear(2);
+  if (s >= 0) {
+    if (f == 0) {
+      if (s == 0) { call dom_ui_copy_str(2, 10); }
+      else if (s == 1) { call dom_ui_copy_str(2, 11); }
+      else { call dom_ui_copy_str(2, 12); }
+    } else {
+      let i = 0;
+      for (n: SceneNode) {
+        if (i == s) {
+          if (f == 1) {
+            call dom_ui_append_fixed(2, n.x);
+            str_append(2, #comma_sp);
+            call dom_ui_append_fixed(2, n.y);
+            str_append(2, #comma_sp);
+            call dom_ui_append_fixed(2, n.z);
+          } else if (f == 2) {
+            let arx = 0; arx = n.rx;
+            let ary = 0; ary = n.ry;
+            let arz = 0; arz = n.rz;
+            call dom_ui_append_int(2, arx);
+            str_append(2, #comma_sp);
+            call dom_ui_append_int(2, ary);
+            str_append(2, #comma_sp);
+            call dom_ui_append_int(2, arz);
+          } else if (f == 3) {
+            call dom_ui_append_fixed(2, n.sx);
+            str_append(2, #comma_sp);
+            call dom_ui_append_fixed(2, n.sy);
+            str_append(2, #comma_sp);
+            call dom_ui_append_fixed(2, n.sz);
+          } else if (f == 4) {
+            call dom_ui_append_int(2, n.cr);
+            str_append(2, #comma_sp);
+            call dom_ui_append_int(2, n.cg);
+            str_append(2, #comma_sp);
+            call dom_ui_append_int(2, n.cb);
+          }
+        }
+        i += 1;
+      }
+    }
+  }
+}
+
+fn apply_edit() {
+  let s = dom_ui_tree_index(0);
+  let f = dom_ui_tree_index(1);
+  if (s >= 0) {
+    if (f == 0) {
+      if (s == 0) {
+        if (dom_ui_str_eq(2, 10) == 0) {
+          call dom_ui_copy_str(10, 2);
+          call dom_ui_editor_set_dirty(1);
+          call rebuild_tree();
+        }
+      } else if (s == 1) {
+        if (dom_ui_str_eq(2, 11) == 0) {
+          call dom_ui_copy_str(11, 2);
+          call dom_ui_editor_set_dirty(1);
+          call rebuild_tree();
+        }
+      } else {
+        if (dom_ui_str_eq(2, 12) == 0) {
+          call dom_ui_copy_str(12, 2);
+          call dom_ui_editor_set_dirty(1);
+          call rebuild_tree();
+        }
+      }
+    } else {
+      let i = 0;
+      for (n: SceneNode) {
+        if (i == s) {
+          let ch = 0;
+          if (f == 1) {
+            let nx = fixed(dom_ui_parse_fixed(2, 0));
+            let ny = fixed(dom_ui_parse_fixed(2, 1));
+            let nz = fixed(dom_ui_parse_fixed(2, 2));
+            if (nx != n.x) { n.x = nx; ch = 1; }
+            if (ny != n.y) { n.y = ny; ch = 1; }
+            if (nz != n.z) { n.z = nz; ch = 1; }
+          } else if (f == 2) {
+            let arx = dom_ui_parse_int(2, 0);
+            let ary = dom_ui_parse_int(2, 1);
+            let arz = dom_ui_parse_int(2, 2);
+            let crx = 0; crx = n.rx;
+            let cry = 0; cry = n.ry;
+            let crz = 0; crz = n.rz;
+            if (arx != crx) { n.rx = ang(arx); ch = 1; }
+            if (ary != cry) { n.ry = ang(ary); ch = 1; }
+            if (arz != crz) { n.rz = ang(arz); ch = 1; }
+          } else if (f == 3) {
+            let nsx = fixed(dom_ui_parse_fixed(2, 0));
+            let nsy = fixed(dom_ui_parse_fixed(2, 1));
+            let nsz = fixed(dom_ui_parse_fixed(2, 2));
+            if (nsx != n.sx) { n.sx = nsx; ch = 1; }
+            if (nsy != n.sy) { n.sy = nsy; ch = 1; }
+            if (nsz != n.sz) { n.sz = nsz; ch = 1; }
+          } else if (f == 4) {
+            let vr = dom_ui_parse_int(2, 0);
+            let vg = dom_ui_parse_int(2, 1);
+            let vb = dom_ui_parse_int(2, 2);
+            if (vr < 0) { vr = 0; }
+            if (vr > 255) { vr = 255; }
+            if (vg < 0) { vg = 0; }
+            if (vg > 255) { vg = 255; }
+            if (vb < 0) { vb = 0; }
+            if (vb > 255) { vb = 255; }
+            if (vr != n.cr) { n.cr = vr; ch = 1; }
+            if (vg != n.cg) { n.cg = vg; ch = 1; }
+            if (vb != n.cb) { n.cb = vb; ch = 1; }
+          }
+          if (ch == 1) {
+            call dom_ui_editor_set_dirty(1);
+          }
+        }
+        i += 1;
+      }
+    }
+  }
+}
+
+fn export_node(idx: u8) {
+  let i = 0;
+  for (n: SceneNode) {
+    if (i == idx) {
+      str_clear(4); str_set(4, #node_hdr); call emit_line();
+      str_clear(4); str_set(4, #kv_name); call q();
+      if (idx == 0) { call dom_ui_append_str(4, 10); }
+      else if (idx == 1) { call dom_ui_append_str(4, 11); }
+      else { call dom_ui_append_str(4, 12); }
+      call q(); call emit_line();
+      if (idx == 1) {
+        str_clear(4); str_set(4, #parent_eq); call q();
+        call dom_ui_append_str(4, 10); call q(); call emit_line();
+      } else if (idx == 2) {
+        str_clear(4); str_set(4, #parent_eq); call q();
+        call dom_ui_append_str(4, 11); call q(); call emit_line();
+      }
+      str_clear(4); str_set(4, #type_eq); call q();
+      if (idx == 2) { str_append(4, #v_3d); } else { str_append(4, #v_2d); }
+      call q(); call emit_line();
+      str_clear(4); str_set(4, #pos_eq);
+      call dom_ui_append_fixed(4, n.x); str_append(4, #comma_sp);
+      call dom_ui_append_fixed(4, n.y); str_append(4, #comma_sp);
+      call dom_ui_append_fixed(4, n.z); str_append(4, #rbr);
+      call emit_line();
+      let arx = 0; arx = n.rx;
+      let ary = 0; ary = n.ry;
+      let arz = 0; arz = n.rz;
+      str_clear(4); str_set(4, #rot_eq);
+      call dom_ui_append_fixed(4, fixed(arx) * 45 / 512); str_append(4, #comma_sp);
+      call dom_ui_append_fixed(4, fixed(ary) * 45 / 512); str_append(4, #comma_sp);
+      call dom_ui_append_fixed(4, fixed(arz) * 45 / 512); str_append(4, #rbr);
+      call emit_line();
+      str_clear(4); str_set(4, #scl_eq);
+      call dom_ui_append_fixed(4, n.sx); str_append(4, #comma_sp);
+      call dom_ui_append_fixed(4, n.sy); str_append(4, #comma_sp);
+      call dom_ui_append_fixed(4, n.sz); str_append(4, #rbr);
+      call emit_line();
+      if (idx == 2) {
+        str_clear(4); str_set(4, #mesh_eq); call q();
+        str_append(4, #v_torch); call q(); call emit_line();
+      } else {
+        str_clear(4); str_set(4, #shape_eq); call q();
+        str_append(4, #v_box); call q(); call emit_line();
+      }
+      str_clear(4); str_set(4, #mat_eq); call q();
+      if (idx == 0) { str_append(4, #v_flat); }
+      else if (idx == 1) { str_append(4, #v_toon); }
+      else { str_append(4, #v_glow); }
+      call q(); call emit_line();
+      str_clear(4); str_set(4, #color_eq); call q(); str_append(4, #hash);
+      call dom_ui_str_append_hex2(4, n.cr);
+      call dom_ui_str_append_hex2(4, n.cg);
+      call dom_ui_str_append_hex2(4, n.cb);
+      call q(); call emit_line();
+    }
+    i += 1;
+  }
+}
+
+fn export_scene() {
+  call dom_ui_export_begin();
+  str_clear(4); str_set(4, #comment); call emit_line();
+  str_clear(4); str_set(4, #fmt_eq); call q();
+  str_append(4, #v_lilascene); call q(); call emit_line();
+  str_clear(4); str_set(4, #ver_line); call emit_line();
+  str_clear(4); str_set(4, #kv_name); call q();
+  str_append(4, #v_editor); call q(); call emit_line();
+  str_clear(4); str_set(4, #width_line); call emit_line();
+  str_clear(4); str_set(4, #height_line); call emit_line();
+  call export_node(0);
+  call export_node(1);
+  call export_node(2);
+}
+
+fn init() {
+  cam3(28.0, 12.0, -40.0, 0, 0);
+  call scene_spawn();
+  spawn Cell { x: 1.0, y: 1.0, size: 22, 40, control: 7, ctl_id: 0 };
+  spawn Cell { x: 24.0, y: 1.0, size: 39, 29, control: 7, ctl_id: 1 };
+  spawn Cell { x: 24.0, y: 31.0, size: 39, 9, control: 2, ctl_id: 2 };
+  spawn Cell { x: 1.0, y: 42.0, size: 62, 5, control: 3, ctl_id: 3 };
+  str_clear(10); str_set(10, #name0);
+  str_clear(11); str_set(11, #name1);
+  str_clear(12); str_set(12, #name2);
+  str_clear(1); str_set(1, #field_txt);
+  str_clear(3); str_set(3, #status_saved);
+  call rebuild_tree();
+  call dom_ui_set_tree(1, 1, 0);
+  call dom_ui_set_text(2, 2, 0);
+  call dom_ui_set_rich(3, 3);
+  call dom_ui_editor_set_dirty(0);
+  call dom_ui_tree_changed(0);
+  call dom_ui_tree_changed(1);
+  call sync_value();
+}
+
+fn update() {
+  if (action_just_pressed(#editor_sel_up)) { call dom_ui_tree_step(0, -1); }
+  if (action_just_pressed(#editor_sel_down)) { call dom_ui_tree_step(0, 1); }
+  if (action_just_pressed(#editor_clear)) {
+    call dom_ui_set_tree(0, 0, -1);
+    call dom_ui_tree_changed(0);
+  }
+  if (action_just_pressed(#editor_field_prev)) { call dom_ui_tree_step(1, -1); }
+  if (action_just_pressed(#editor_field_next)) { call dom_ui_tree_step(1, 1); }
+  let sc = dom_ui_tree_changed(0);
+  let fc = dom_ui_tree_changed(1);
+  if (sc == 1 || fc == 1) {
+    call sync_value();
+  }
+  call apply_edit();
+  if (action_just_pressed(#editor_save)) {
+    call export_scene();
+    call dom_ui_editor_save_done();
+  }
+  if (dom_ui_editor_dirty() == 1) {
+    str_clear(3); str_set(3, #status_dirty);
+  } else {
+    str_clear(3); str_set(3, #status_saved);
+  }
+}
+
+fn draw() {
+  for (n: SceneNode) { call scene_draw_node(n); }
+  call dom_ui_draw();
+}

@@ -1552,6 +1552,22 @@ export fn lila_ui_text_char_at(id: i32, pos: i32) i32 {
 export fn lila_ui_text_submitted(id: i32) i32 {
     return ui_controls.hostTextSubmitted(id);
 }
+export fn lila_ui_tree_index(id: i32) i32 {
+    return ui_controls.hostTreeIndex(id);
+}
+export fn lila_ui_editor_dirty() i32 {
+    return ui_controls.exec(102, &[_]i32{});
+}
+export fn lila_ui_editor_save_seq() i32 {
+    return ui_controls.exec(115, &[_]i32{});
+}
+export fn lila_ui_editor_export_len() i32 {
+    return ui_controls.editorExportLen();
+}
+export fn lila_ui_editor_export_ptr() i32 {
+    const p = ui_controls.editorExportPtr() orelse return 0;
+    return @intCast(@intFromPtr(p));
+}
 /// Convert the last drawn UI frame to RGBA8 in a static staging buffer and
 /// return its linear wasm address (0 before the first dom_ui_draw frame).
 export fn lila_ui_present_rgba() i32 {

@@ -14,7 +14,7 @@
 #   - anti-vacuous: --corrupt-input deadzone/merge lands its notice first and
 #     the gate's expected values fail under sabotage
 #   - feature-off: tiny no-input demo bytes match main head 73916d3; runtime
-#     Wasm bytes are pinned to the Slice 2b build (narrow size + sha pin) and
+#     Wasm bytes are pinned to the Slice 3c build (narrow size + sha pin) and
 #     the Wasm sources still do not import the native input helper
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -425,7 +425,7 @@ else
     bad "merge sabotage did not move result: clean=$CLEAN_M sabotaged=$SAB_M (expected 256/128)"
 fi
 
-echo "-- [10] feature-off: tiny no-input bytes unchanged + pinned runtime Wasm (Slice 2b)"
+echo "-- [10] feature-off: tiny no-input bytes unchanged + pinned runtime Wasm (Slice 3c)"
 cat >"$TMP/tiny.lila" <<'EOF'
 game { title: "TINY"  width: 64  height: 64  wrap: false  capacity { entities: 16 } }
 fn init() { }
@@ -444,8 +444,8 @@ WB="$(stat -c '%s' "$ROOT/web/lila.wasm" 2>/dev/null || echo 0)"
 RB="$(stat -c '%s' "$ROOT/runtime/wasm.wasm" 2>/dev/null || echo 0)"
 WSHA="$(sha256sum "$ROOT/web/lila.wasm" 2>/dev/null | cut -d' ' -f1)"
 RSHA="$(sha256sum "$ROOT/runtime/wasm.wasm" 2>/dev/null | cut -d' ' -f1)"
-if [ "$WB" = "1002440" ] && [ "$RB" = "1002440" ] && [ "$WSHA" = "f3556548ebf8c36b71fc6b97bddcda349ae971d416fedff51069d747a4c6eecf" ] && [ "$RSHA" = "$WSHA" ]; then
-    ok "runtime Wasm pinned (Slice 3b oriented box): web/lila.wasm + runtime/wasm.wasm 1,002,440 B, sha256 ${WSHA:0:16}..."
+if [ "$WB" = "1007870" ] && [ "$RB" = "1007870" ] && [ "$WSHA" = "a0a5350e8720ba5373ff5b7a2fff1059a7a63849defd450658e3a551fc773de3" ] && [ "$RSHA" = "$WSHA" ]; then
+    ok "runtime Wasm pinned (Slice 3c editor shell): web/lila.wasm + runtime/wasm.wasm 1,007,870 B, sha256 ${WSHA:0:16}..."
 else
     bad "runtime Wasm changed: web=$WB runtime=$RB sha=${WSHA:-missing}/${RSHA:-missing}"
 fi

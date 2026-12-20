@@ -8850,3 +8850,31 @@ the sabotage run asserts the `CORRUPT` line landed first and then checks
   scene cart moved `5c9be5630b553b47` -> `d3cbd61e42039985` due different dead
   stack bytes from the larger drawq opcode, not from entity transform fields;
   derived quaternion stays outside c.mem.
+
+
+## Slice 3c — editor shell as a LILA app (2026-12-20)
+
+- Read STATE/WORKLOG/UI_CONTROLS/WEB_UI_HOST/SCENE_FORMAT and existing test
+  scripts. Added runtime editor primitives in `ui_controls.zig` (`K_TREE` kind
+  7, selectors 98..121, editor dirty/save/export state in OutArena `.ui`,
+  string/fixed/int helpers, 4096-byte export buffer), `strings.zig` helpers,
+  and additive wasm exports. Registered matching `dom_ui_*` names in compiler
+  scope/checker/SSA/codegen. Built Wasm + runner with
+  `build_engine.sh mem_mb=2`.
+- Added `demo/editor_kit.lila`, `.lilainput`, `editor_scene.lilascene`,
+  `editor_edit.txt`; `web/editor_host.js`, `web/editor_app.html`; Node synthetic
+  test `scripts/editor_app_test.mjs`; native `lilac scene edit` in
+  `scene_format.rs`/`main.rs` with unit test; gate `test_editor_shell.sh`.
+- Fixed bugs found by tests: export selector arg counts (111..113/118/119/121
+  are 1 or 2 args correctly), clear-text caret needed End, scene viewport
+  needed `cam3(28,12,-40,0,0)` inside Mosaic S_FAR 50 so oriented boxes are
+  visible and edits change pixels, and equal-frame UI-state hash comparison.
+- Gate `scripts/test_editor_shell.sh`: **PASS 26 FAIL 0**; sabotage first
+  line and nonzero exit. Other gates: cargo test 412+195 pass/2 ignored;
+  state 90/90 + 9/9; fp PASS; render strict ALL GREEN; scene 22/0; input 51/0;
+  ui 55/0; web host 42/0; oriented 31/0 (reinstalled local webgpu npm package
+  for WGSL leg); wasm_fresh verified on the commit.
+- Wasm 1,007,870 B sha256 `a0a5350e...`; updated narrow pins in
+  test_input_actions.sh and test_scene_format.sh (old 1,002,440 B /
+  `f3556548...`). State goldens unchanged. Rebuilt `web/editor_kit.libyte`
+  5,618 B. Restored generated render_gate cache files before commit.

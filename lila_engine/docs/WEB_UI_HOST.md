@@ -132,5 +132,40 @@ Legs:
 - Existing gate assertion changes for this slice: only the narrow Wasm
   size/sha pins in `test_input_actions.sh` and `test_scene_format.sh`
   (`998,201 B / 38e08d53...` -> `1,000,060 B / 6278cd99...` in Slice 3a,
-  then `1,002,440 B / f3556548...` in Slice 3b); no other
+  then `1,002,440 B / f3556548...` in Slice 3b, then `1,007,870 B / a0a5350e...` in Slice 3c); no other
   existing assertion changed.
+
+## Slice 3c — editor shell host (`web/editor_app.html`)
+
+`web/editor_host.js` wraps `createUiHost` and adds a Mosaic viewport and the
+TOML save bridge:
+
+- `createEditorHost({ panelCanvas, viewportCanvas, exports, input, window,
+  onSave, sabotageEditor })` attaches both canvases. `panelCanvas` receives the
+  64x48 RGBA UI panel (`lila_ui_present_rgba`); `viewportCanvas` receives the
+  loaded scene rendered through the Mosaic analytic plane
+  (`lila_present_frame`) at the cart's screen size (128x96 for
+  `editor_kit`, so the Slice 3b oriented `DRAWQ_OBOX` rows draw rotation and
+  non-uniform scale correctly).
+- On each frame, when `lila_ui_editor_save_seq()` advances, the host reads the
+  TOML bytes from OutArena (`lila_ui_editor_export_len/ptr`) and passes the
+  text to `onSave(text)`; `web/editor_app.html` puts it in a readonly textarea
+  and a "Copy TOML" button copies it to the clipboard.
+- `web/editor_app.html` is a static page (no build step): it fetches
+  `web/lila.wasm` and `web/editor_kit.libyte` (5,618 B, freshly gated against
+  `demo/editor_kit.lila`), `input_actions.js`, `ui_host.js` and
+  `editor_host.js`. Click a tree row to select; choose a field row
+  (`NAME|POSITION|ROTATION|SCALE|COLOUR`), click the value box and type;
+  `W`/`S` move selection, `Escape` clears it, `Q`/`E` cycle fields, and
+  `Ctrl+S` exports TOML. The page calls `preventDefault` on mapped keys so
+  the browser Save Page dialog does not open on `Ctrl+S`.
+- `--sabotage` on `scripts/editor_app_test.mjs` is the gate's anti-vacuous
+  switch: `editor_host.js` prints `SABOTAGE editor-shell landed` first and
+  corrupts the exported position to `[0.0, 0.0, 0.0]`, so the Node gate fails.
+- Engine Wasm is unchanged by the page/app (they are separate static assets):
+  `web/lila.wasm` + `runtime/wasm.wasm` are `1,007,870 B` sha256
+  `a0a5350e...` with or without the editor page; the editor app cartridge is
+  `5,618 B`, and a tiny no-editor cart stays `108 B` with no editor strings.
+  Node synthetic DOM tests prove the host logic only; a real browser still
+  has to prove pointer hit-testing, keyboard focus, clipboard permission and
+  canvas presentation.

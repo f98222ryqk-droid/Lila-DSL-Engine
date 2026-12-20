@@ -229,6 +229,92 @@ pub fn putInt(id: i32, value: i32, slot: i32, width: i32) void {
     writeLen(row, cur);
 }
 
+fn appendRaw(id: i32, bytes: []const u8) void {
+    const row = rowPtr(id) orelse return;
+    var cur: usize = clampLen(row[0]);
+    var i: usize = 0;
+    while (i < bytes.len and cur < MAX_LEN) : (i += 1) {
+        row[1 + cur] = bytes[i];
+        cur += 1;
+    }
+    writeLen(row, cur);
+}
+
+/// Append a signed decimal integer to the end of row `id` (minimal digits).
+pub fn appendInt(id: i32, value: i32) void {
+    const row = rowPtr(id) orelse return;
+    const cur: i32 = @intCast(clampLen(row[0]));
+    putInt(id, value, cur, 0);
+}
+
+/// Append an exact decimal for a Q24.8 raw fixed value (raw / 256).
+/// Example: raw 64 -> "0.25"; raw -320 -> "-1.25"; raw 1 -> "0.00390625".
+pub fn appendFixed(id: i32, raw: i32) void {
+    const neg = raw < 0;
+    const a: u64 = @intCast(if (neg) -@as(i64, raw) else @as(i64, raw));
+    const whole: u64 = a >> 8;
+    const frac: u64 = a & 0xff;
+    const frac8: u64 = frac * 390625; // frac * 10^8 / 256
+    var buf: [40]u8 = undefined;
+    var n: usize = 0;
+    if (neg) {
+        buf[n] = '-';
+        n += 1;
+    }
+    var rev: [20]u8 = undefined;
+    var dn: usize = 0;
+    var w = whole;
+    if (w == 0) {
+        rev[0] = '0';
+        dn = 1;
+    } else {
+        while (w > 0) : (w /= 10) {
+            rev[dn] = @intCast('0' + (w % 10));
+            dn += 1;
+        }
+    }
+    var k: usize = dn;
+    while (k > 0) : (k -= 1) {
+        buf[n] = rev[k - 1];
+        n += 1;
+    }
+    buf[n] = '.';
+    n += 1;
+    var digs: [8]u8 = undefined;
+    var f = frac8;
+    var j: usize = 8;
+    while (j > 0) : (j -= 1) {
+        digs[j - 1] = @intCast('0' + (f % 10));
+        f /= 10;
+    }
+    var fl: usize = 8;
+    while (fl > 1 and digs[fl - 1] == '0') : (fl -= 1) {}
+    var t: usize = 0;
+    while (t < fl) : (t += 1) {
+        buf[n] = digs[t];
+        n += 1;
+    }
+    appendRaw(id, buf[0..n]);
+}
+
+/// Copy row `src` into row `dst` (replacing dst).
+pub fn copyRow(dst: i32, src: i32) void {
+    const d = rowPtr(dst) orelse return;
+    const s = rowPtr(src) orelse return;
+    const n: usize = clampLen(s[0]);
+    writeLen(d, 0);
+    var i: usize = 0;
+    while (i < n) : (i += 1) d[1 + i] = s[1 + i];
+    writeLen(d, n);
+}
+
+/// Append row `src` to row `dst`.
+pub fn appendRow(dst: i32, src: i32) void {
+    const s = rowPtr(src) orelse return;
+    const n: usize = clampLen(s[0]);
+    appendRaw(dst, s[1 .. 1 + n]);
+}
+
 /// For tests/tools: true when the OutArena section is reserved with our size.
 pub fn mapped() bool {
     return out_arena.reservedBytes(.strings) >= BYTES;

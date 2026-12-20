@@ -31,6 +31,7 @@ pub const K_RICH: u8 = 3;
 pub const K_SELECT: u8 = 4;
 pub const K_SLIDER: u8 = 5;
 pub const K_TABS: u8 = 6;
+pub const K_TREE: u8 = 7;
 
 const MAGIC: u32 = 0x55494354; // "UICT"
 
@@ -62,6 +63,7 @@ const Ctrl = extern struct {
     step: f32,
     tab: i32,
     tab_count: i32,
+    changed: i32,
     drag_start_y: f32,
     drag_start_scroll: f32,
 };
@@ -80,7 +82,11 @@ const State = extern struct {
     pointer_y: f32,
     stick_x: f32,
     stick_y: f32,
+    editor_dirty: i32,
+    save_seq: i32,
+    export_len: i32,
     ctrls: [MAX_CTRL]Ctrl,
+    export_buf: [4096]u8,
     fb: [W * H * 3]f32,
 };
 
@@ -128,7 +134,7 @@ fn ctrlAt(p: *State, id: i32) ?*Ctrl {
 }
 
 fn isFocusable(kind: u8) bool {
-    return kind == K_SCROLL or kind == K_TEXT or kind == K_SELECT or kind == K_SLIDER or kind == K_TABS;
+    return kind == K_SCROLL or kind == K_TEXT or kind == K_SELECT or kind == K_SLIDER or kind == K_TABS or kind == K_TREE;
 }
 
 fn firstFocusable(p: *State) i32 {
@@ -325,6 +331,15 @@ fn setTabs(id: i32, sid: i32, act: i32) void {
     q.str_id = clampi(sid, 0, 63);
     q.tab_count = countItems(q.str_id);
     q.tab = if (q.tab_count > 0) clampi(act, 0, q.tab_count - 1) else 0;
+}
+
+fn setTree(id: i32, sid: i32, selected: i32) void {
+    const p = st() orelse return;
+    const q = ctrlAt(p, id) orelse return;
+    q.kind = K_TREE;
+    q.str_id = clampi(sid, 0, 63);
+    q.item_count = countItems(q.str_id);
+    q.selected = if (selected < 0 or q.item_count <= 0) -1 else clampi(selected, 0, q.item_count - 1);
 }
 
 fn setScroll(id: i32, content_h: f32, scrollbar: i32) void {
@@ -605,6 +620,15 @@ fn pointer(x: f32, y: f32, down: i32) void {
                         q.tab = idx;
                     }
                 },
+                K_TREE => {
+                    if (q.item_count > 0 and q.h > 0.0) {
+                        const rowf = (y - q.y) / (q.h / @as(f32, @floatFromInt(q.item_count)));
+                        var idx: i32 = @intFromFloat(@floor(rowf));
+                        idx = clampi(idx, 0, q.item_count - 1);
+                        q.selected = idx;
+                        q.changed = 1;
+                    }
+                },
                 K_TEXT => {
                     // caret by rough 6px advance inside the box
                     const off = clampf(x - (q.x + 1.0), 0.0, q.w);
@@ -831,18 +855,33 @@ fn drawAll(p: *State) void {
                     fillRect(fb, rx + rw - 1.0, thumb_y, 1.0, thumb_h, .{ 0.85, 0.85, 0.90, 1.0 });
                 }
             },
+            K_TREE => {
+                fillRect(fb, rx, ry, rw, rh, .{ 0.07, 0.09, 0.14, 1.0 });
+                fillRect(fb, rx, ry, rw, 1.0, .{ 0.45, 0.55, 0.75, 1.0 });
+                const row_h = if (q.item_count > 0) rh / @as(f32, @floatFromInt(q.item_count)) else rh;
+                var i: i32 = 0;
+                while (i < q.item_count) : (i += 1) {
+                    const cy = ry + @as(f32, @floatFromInt(i)) * row_h;
+                    if (i == q.selected) {
+                        fillRect(fb, rx + 1.0, cy, rw - 2.0, row_h, .{ 0.30, 0.36, 0.55, 1.0 });
+                    }
+                    const tn = itemCopy(q.str_id, i, &buf);
+                    drawText(fb, buf[0..tn], rx + 1.0, cy, .{ 0.92, 0.92, 0.96, 1.0 }, false, [4]f32{ rx, cy, rw, row_h }, 64);
+                }
+            },
             K_TEXT => {
                 fillRect(fb, rx, ry, rw, rh, .{ 0.12, 0.14, 0.20, 1.0 });
                 fillRect(fb, rx, ry, rw, 1.0, .{ 0.50, 0.60, 0.80, 1.0 });
                 fillRect(fb, rx, ry + rh - 1.0, rw, 1.0, .{ 0.50, 0.60, 0.80, 1.0 });
                 const n = copyStr(q.str_id, &buf);
-                drawText(fb, buf[0..n], rx + 1.0, ry, .{ 0.95, 0.95, 0.95, 1.0 }, false, [4]f32{ rx, ry, rw, rh }, 4);
-                const caret_x = rx + 1.0 + @as(f32, @floatFromInt(clampi(q.caret, 0, 4))) * 6.0;
+                const max_chars: usize = @intFromFloat(@max(1.0, @floor((rw - 2.0) / 6.0)));
+                drawText(fb, buf[0..n], rx + 1.0, ry, .{ 0.95, 0.95, 0.95, 1.0 }, false, [4]f32{ rx, ry, rw, rh }, max_chars);
+                const caret_x = rx + 1.0 + @as(f32, @floatFromInt(clampi(q.caret, 0, @as(i32, @intCast(max_chars))))) * 6.0;
                 if (caret_x < rx + rw - 1.0) fillRect(fb, caret_x, ry + 1.0, 1.0, @max(rh - 2.0, 1.0), .{ 1.0, 1.0, 1.0, 1.0 });
                 const sel = selectionBounds(q);
                 if (sel.ok) {
-                    const a = @as(f32, @floatFromInt(clampi(@intCast(sel.lo), 0, 4)));
-                    const b = @as(f32, @floatFromInt(clampi(@intCast(sel.hi), 0, 4)));
+                    const a = @as(f32, @floatFromInt(clampi(@intCast(sel.lo), 0, @as(i32, @intCast(max_chars)))));
+                    const b = @as(f32, @floatFromInt(clampi(@intCast(sel.hi), 0, @as(i32, @intCast(max_chars)))));
                     fillRect(fb, rx + 1.0 + a * 6.0, ry + rh - 2.0, @max((b - a) * 6.0, 1.0), 1.0, .{ 0.30, 0.55, 1.0, 1.0 });
                 }
             },
@@ -918,20 +957,20 @@ fn drawAll(p: *State) void {
 // ---------------------------------------------------------------------------
 pub fn argCount(sel: u8) usize {
     return switch (sel) {
-        66, 76, 77, 78, 79, 82 => 3,
-        67, 68, 69, 71, 75, 80, 81, 85, 87, 91 => 2,
-        70, 72, 73, 74, 83, 84, 88, 92, 93, 94, 95, 96, 97 => 1,
-        86, 89, 90 => 0,
+        66, 76, 77, 78, 79, 82, 100 => 3,
+        67, 68, 69, 71, 75, 80, 81, 85, 87, 91, 99, 104, 105, 106, 107, 108, 109, 118, 119, 121 => 2,
+        70, 72, 73, 74, 83, 84, 88, 92, 93, 94, 95, 96, 97, 98, 101, 103, 111, 112, 113, 115, 116, 120 => 1,
+        86, 89, 90, 102, 110, 114, 117 => 0,
         else => 0,
     };
 }
 
 pub fn returnsInt(sel: u8) bool {
-    return sel == 70 or sel == 71 or sel == 72 or sel == 73 or sel == 74 or sel == 90 or sel == 95 or sel == 96 or sel == 97;
+    return sel == 70 or sel == 71 or sel == 72 or sel == 73 or sel == 74 or sel == 90 or sel == 95 or sel == 96 or sel == 97 or sel == 98 or sel == 99 or sel == 101 or sel == 102 or sel == 105 or sel == 115 or sel == 116 or sel == 118;
 }
 
 pub fn returnsFloat(sel: u8) bool {
-    return sel == 91 or sel == 92 or sel == 93 or sel == 94;
+    return sel == 91 or sel == 92 or sel == 93 or sel == 94 or sel == 104;
 }
 
 fn af(raw: i32) f32 {
@@ -943,6 +982,180 @@ fn ai(raw: i32) i32 {
     if (v >= 2147483648.0) return std.math.maxInt(i32);
     if (v < -2147483648.0) return std.math.minInt(i32);
     return @intFromFloat(v);
+}
+
+fn parseComponent(sid: i32, comp: i32, out_fixed: bool) i32 {
+    // Parse the `comp`-th comma-separated decimal from runtime string `sid`.
+    // Returns raw Q24.8 bits when out_fixed, else the integer value.
+    const n: usize = strLen(sid);
+    var part: i32 = 0;
+    var i: usize = 0;
+    var start: usize = 0;
+    while (i <= n) : (i += 1) {
+        const at_end = i == n;
+        if (at_end or strByte(sid, i) == ',') {
+            if (part == comp) {
+                var neg = false;
+                var k = start;
+                while (k < i and (strByte(sid, k) == ' ' or strByte(sid, k) == '\t')) : (k += 1) {}
+                if (k < i and strByte(sid, k) == '-') {
+                    neg = true;
+                    k += 1;
+                } else if (k < i and strByte(sid, k) == '+') {
+                    k += 1;
+                }
+                var whole: i64 = 0;
+                var any = false;
+                while (k < i and strByte(sid, k) >= '0' and strByte(sid, k) <= '9') : (k += 1) {
+                    whole = whole * 10 + @as(i64, strByte(sid, k) - '0');
+                    any = true;
+                }
+                if (out_fixed) {
+                    var frac: i64 = 0;
+                    var scale: i64 = 1;
+                    if (k < i and strByte(sid, k) == '.') {
+                        k += 1;
+                        while (k < i and strByte(sid, k) >= '0' and strByte(sid, k) <= '9' and scale < 100000000) : (k += 1) {
+                            frac = frac * 10 + @as(i64, strByte(sid, k) - '0');
+                            scale *= 10;
+                        }
+                    }
+                    if (!any and frac == 0) return 0;
+                    // value in Q24.8 units: round((whole + frac/scale) * 256)
+                    var units: i64 = whole * 256;
+                    if (scale > 1) {
+                        const num = frac * 256 * 2 + scale;
+                        units += @divTrunc(num, scale * 2);
+                    }
+                    if (neg) units = -units;
+                    if (units > 2147483647) units = 2147483647;
+                    if (units < -2147483648) units = -2147483648;
+                    return @intCast(units);
+                }
+                if (!any) return 0;
+                if (neg) whole = -whole;
+                if (whole > 2147483647) whole = 2147483647;
+                if (whole < -2147483648) whole = -2147483648;
+                return @intCast(whole);
+            }
+            part += 1;
+            start = i + 1;
+        }
+    }
+    return 0;
+}
+
+fn exportAppendByte(p: *State, b: u8) void {
+    if (p.export_len < 0 or @as(usize, @intCast(p.export_len)) >= p.export_buf.len) return;
+    p.export_buf[@intCast(p.export_len)] = b;
+    p.export_len += 1;
+}
+
+fn exportAppendStr(p: *State, sid: i32) void {
+    const n: usize = strLen(sid);
+    var i: usize = 0;
+    while (i < n) : (i += 1) exportAppendByte(p, strByte(sid, i));
+}
+
+fn exportAppendInt(p: *State, value: i32) void {
+    var tmp: [32]u8 = undefined;
+    var rev: [16]u8 = undefined;
+    var dn: usize = 0;
+    const neg = value < 0;
+    var mag: u32 = if (neg) @intCast(-@as(i64, value)) else @as(u32, @intCast(value));
+    if (mag == 0) {
+        rev[0] = '0';
+        dn = 1;
+    } else {
+        while (mag > 0) : (mag /= 10) {
+            rev[dn] = @intCast('0' + (mag % 10));
+            dn += 1;
+        }
+    }
+    var n: usize = 0;
+    if (neg) {
+        tmp[n] = '-';
+        n += 1;
+    }
+    var k: usize = dn;
+    while (k > 0) : (k -= 1) {
+        tmp[n] = rev[k - 1];
+        n += 1;
+    }
+    var i: usize = 0;
+    while (i < n) : (i += 1) exportAppendByte(p, tmp[i]);
+}
+
+fn exportAppendHex2(p: *State, value: i32) void {
+    const v: u32 = @intCast(@as(u32, @bitCast(value)) & 0xff);
+    const digits = "0123456789ABCDEF";
+    exportAppendByte(p, digits[(v >> 4) & 0xf]);
+    exportAppendByte(p, digits[v & 0xf]);
+}
+
+fn strEqual(a: i32, b: i32) bool {
+    const na = strLen(a);
+    const nb = strLen(b);
+    if (na != nb) return false;
+    var i: usize = 0;
+    while (i < na) : (i += 1) {
+        if (strByte(a, i) != strByte(b, i)) return false;
+    }
+    return true;
+}
+
+fn exportAppendFixedF32(p: *State, v: f32) void {
+    if (!(v == v)) return;
+    const scaled = @round(v * 256.0);
+    var raw: i64 = @intFromFloat(clampf(@floatCast(scaled), -2147483648.0, 2147483647.0));
+    if (raw < -2147483648) raw = -2147483648;
+    if (raw > 2147483647) raw = 2147483647;
+    const neg = raw < 0;
+    const a: u64 = @intCast(if (neg) -raw else raw);
+    const whole: u64 = a >> 8;
+    const frac: u64 = a & 0xff;
+    const frac8: u64 = frac * 390625;
+    var tmp: [48]u8 = undefined;
+    var n: usize = 0;
+    if (neg) {
+        tmp[n] = '-';
+        n += 1;
+    }
+    var rev: [24]u8 = undefined;
+    var dn: usize = 0;
+    var w = whole;
+    if (w == 0) {
+        rev[0] = '0';
+        dn = 1;
+    } else {
+        while (w > 0) : (w /= 10) {
+            rev[dn] = @intCast('0' + (w % 10));
+            dn += 1;
+        }
+    }
+    var k: usize = dn;
+    while (k > 0) : (k -= 1) {
+        tmp[n] = rev[k - 1];
+        n += 1;
+    }
+    tmp[n] = '.';
+    n += 1;
+    var digs: [8]u8 = undefined;
+    var f = frac8;
+    var j: usize = 8;
+    while (j > 0) : (j -= 1) {
+        digs[j - 1] = @intCast('0' + (f % 10));
+        f /= 10;
+    }
+    var fl: usize = 8;
+    while (fl > 1 and digs[fl - 1] == '0') : (fl -= 1) {}
+    var t: usize = 0;
+    while (t < fl) : (t += 1) {
+        tmp[n] = digs[t];
+        n += 1;
+    }
+    var i: usize = 0;
+    while (i < n) : (i += 1) exportAppendByte(p, tmp[i]);
 }
 
 pub fn exec(sel: u8, args: []const i32) i32 {
@@ -1087,6 +1300,120 @@ pub fn exec(sel: u8, args: []const i32) i32 {
         97 => { // tab_index(id)
             const q = ctrlAt(p, ai(args[0])) orelse return 0;
             return q.tab;
+        },
+        98 => { // tree_index(id)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            return q.selected;
+        },
+        99 => { // tree_step(id, delta)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            if (q.kind != K_TREE or q.item_count <= 0) return -1;
+            const delta = ai(args[1]);
+            var tsel = if (q.selected < 0) (if (delta < 0) q.item_count - 1 else 0) else q.selected + delta;
+            tsel = clampi(tsel, 0, q.item_count - 1);
+            if (tsel != q.selected) {
+                q.selected = tsel;
+                q.changed = 1;
+            }
+            return q.selected;
+        },
+        100 => { // set_tree(id, str_id, selected)
+            setTree(ai(args[0]), ai(args[1]), ai(args[2]));
+            return 0;
+        },
+        101 => { // tree_changed(id) (latch clears on read)
+            const q = ctrlAt(p, ai(args[0])) orelse return 0;
+            const v: i32 = if (q.changed != 0) 1 else 0;
+            q.changed = 0;
+            return v;
+        },
+        102 => { // editor_dirty()
+            return if (p.editor_dirty != 0) @as(i32, 1) else @as(i32, 0);
+        },
+        103 => { // editor_set_dirty(v)
+            p.editor_dirty = if (ai(args[0]) != 0) 1 else 0;
+            return 0;
+        },
+        104 => { // parse_fixed(str_id, comp) -> f32 bits
+            const raw = parseComponent(ai(args[0]), ai(args[1]), true);
+            const v: f32 = @as(f32, @floatFromInt(raw)) / 256.0;
+            return @bitCast(v);
+        },
+        105 => { // parse_int(str_id, comp) -> int
+            return parseComponent(ai(args[0]), ai(args[1]), false);
+        },
+        106 => { // copy_str(dst, src)
+            strings.copyRow(ai(args[0]), ai(args[1]));
+            return 0;
+        },
+        107 => { // append_str(dst, src)
+            strings.appendRow(ai(args[0]), ai(args[1]));
+            return 0;
+        },
+        108 => { // append_int(str_id, v)
+            strings.appendInt(ai(args[0]), ai(args[1]));
+            return 0;
+        },
+        109 => { // append_fixed(str_id, value f32)
+            const v = af(args[1]);
+            const raw: i32 = @intFromFloat(clampf(@round(v * 256.0), -2147483648.0, 2147483647.0));
+            strings.appendFixed(ai(args[0]), raw);
+            return 0;
+        },
+        110 => { // export_begin()
+            p.export_len = 0;
+            return 0;
+        },
+        111 => { // export_str(str_id)
+            exportAppendStr(p, ai(args[0]));
+            return 0;
+        },
+        112 => { // export_int(v)
+            exportAppendInt(p, ai(args[0]));
+            return 0;
+        },
+        113 => { // export_fixed(value f32)
+            exportAppendFixedF32(p, af(args[0]));
+            return 0;
+        },
+        114 => { // editor_save_done()
+            p.editor_dirty = 0;
+            p.save_seq +%= 1;
+            return 0;
+        },
+        115 => { // editor_save_seq()
+            return p.save_seq;
+        },
+        116 => { // editor_export_len()
+            return p.export_len;
+        },
+        117 => { // export_nl()
+            exportAppendByte(p, '\n');
+            return 0;
+        },
+        118 => { // str_eq(a, b)
+            return if (strEqual(ai(args[0]), ai(args[1]))) @as(i32, 1) else @as(i32, 0);
+        },
+        119 => { // str_append_char(str_id, ch)
+            const ch: u8 = @intCast(@as(u32, @bitCast(ai(args[1]))) & 0xff);
+            const row_id = ai(args[0]);
+            const n: i32 = @intCast(strLen(row_id));
+            // appendRaw helper is private in strings; reuse putInt? add via insertChar at end.
+            strings.insertChar(row_id, n, ch);
+            return 0;
+        },
+        120 => { // export_hex2(v)
+            exportAppendHex2(p, ai(args[0]));
+            return 0;
+        },
+        121 => { // str_append_hex2(str_id, v)
+            const sid = ai(args[0]);
+            const v: u32 = @intCast(@as(u32, @bitCast(ai(args[1]))) & 0xff);
+            const digits = "0123456789ABCDEF";
+            const n: i32 = @intCast(strLen(sid));
+            strings.insertChar(sid, n, digits[(v >> 4) & 0xf]);
+            strings.insertChar(sid, n + 1, digits[v & 0xf]);
+            return 0;
         },
         else => return 0,
     }
@@ -1283,6 +1610,23 @@ pub fn hostTextSubmitted(id: i32) i32 {
     const p = st() orelse return 0;
     const q = ctrlAt(p, id) orelse return 0;
     return if (q.submitted != 0) 1 else 0;
+}
+
+pub fn hostTreeIndex(id: i32) i32 {
+    const p = st() orelse return -1;
+    const q = ctrlAt(p, id) orelse return -1;
+    return q.selected;
+}
+
+pub fn editorExportLen() i32 {
+    const p = st() orelse return 0;
+    if (p.editor_dirty == 0 and p.export_len == 0) return 0;
+    return p.export_len;
+}
+
+pub fn editorExportPtr() ?[*]const u8 {
+    const p = st() orelse return null;
+    return p.export_buf[0..];
 }
 
 /// Pack the last drawn 64x48 f32 RGB frame into RGBA8 for a browser canvas.

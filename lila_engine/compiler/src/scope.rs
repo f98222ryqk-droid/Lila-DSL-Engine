@@ -128,6 +128,13 @@ const BUILTIN_CALLS: &[&str] = &[
     "dom_ui_tab_step", "dom_ui_focus_set", "dom_ui_draw", "dom_ui_focus", "dom_ui_rect",
     "dom_ui_scroll_of", "dom_ui_scroll_max", "dom_ui_slider_value", "dom_ui_select_index",
     "dom_ui_select_open", "dom_ui_tab_index",
+    "dom_ui_tree_index", "dom_ui_tree_step", "dom_ui_set_tree", "dom_ui_tree_changed",
+    "dom_ui_editor_dirty", "dom_ui_editor_set_dirty", "dom_ui_parse_fixed", "dom_ui_parse_int",
+    "dom_ui_copy_str", "dom_ui_append_str", "dom_ui_append_int", "dom_ui_append_fixed",
+    "dom_ui_export_begin", "dom_ui_export_str", "dom_ui_export_int", "dom_ui_export_fixed",
+    "dom_ui_editor_save_done", "dom_ui_editor_save_seq", "dom_ui_editor_export_len",
+    "dom_ui_export_nl", "dom_ui_str_eq", "dom_ui_str_append_char", "dom_ui_export_hex2",
+    "dom_ui_str_append_hex2",
 ];
 
 /// Engine-readable register names — a member with one of these names would

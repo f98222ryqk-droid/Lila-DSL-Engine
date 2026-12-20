@@ -2,6 +2,59 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-20 — Godot-parity Slice 3c: editor shell as a LILA app
+
+- **Editor app**: `demo/editor_kit.lila` + `demo/editor_kit.lilainput` +
+  `demo/editor_scene.lilascene` (3 nodes: Root -> Child -> Torch, rotated and
+  non-uniformly scaled) + `demo/editor_edit.txt`. Layout: Mosaic viewport
+  (128x96, camera `cam3(28,12,-40,0,0)`), clickable node tree
+  (`STree` kind 7), inspector field list (`NAME|POSITION|ROTATION|SCALE|COLOUR`)
+  and one text value box. Live edits change spawned `SceneNode` fields, redraw
+  the viewport and set the dirty flag; Ctrl+S exports TOML from an OutArena
+  export buffer.
+- **State isolation**: selection, active field, dirty flag, save sequence and
+  export buffer live in `ui_controls.State` (OutArena `.ui`, outside `c.mem`).
+  Node JS test compares hashes at equal frame count: tree/field/focus clicks
+  leave the state hash unchanged; editing a node transform changes it.
+  Loaded transform cells stay Q24.8 `fixed` / `ang`.
+- **Rendering**: editor viewport equals a standalone scene cart with the same
+  camera byte-for-byte (oriented `DRAWQ_OBOX` boxes, no axis-aligned fallback);
+  editing position redraws the viewport. Rotation export converts `ang` cells
+  back to degrees (`fixed(ang) * 45 / 512`), so 20 deg initial -> 20.039...
+  due to cell quantization.
+- **Web host/page**: `web/editor_host.js` wraps `web/ui_host.js`, paints the
+  64x48 panel and `lila_present_frame` viewport, and bridges `onSave` to the
+  readonly TOML textarea + copy button in static `web/editor_app.html`.
+  Committed cart `web/editor_kit.libyte` = 5,618 B. Node synthetic-DOM tests
+  (`scripts/editor_app_test.mjs`, 20/20) drive clicks, typing, named actions
+  and Ctrl+S; no real browser was available here.
+- **Native path**: `lilac scene edit <scene> --edits <script> -o <out>` in
+  `compiler/src/scene_format.rs` + `main.rs`, with unit test; gate proves 5
+  edits, parent-link rename, `scene check`, canonical edit->save identity and
+  rebuild, plus unknown-node `E_SCENE_BAD_FIELD`.
+- **Keyboard**: W selects up, S down, Escape clears, Ctrl+S saves; all via
+  named actions in `editor_kit.lilainput` (6 actions/12 bindings,
+  `lilac input check` pass); no raw key calls in `editor_kit.lila`.
+- **Gate `scripts/test_editor_shell.sh`**: **PASS 26 FAIL 0**; anti-vacuous
+  `--sabotage` prints `SABOTAGE editor-shell landed` as first line, corrupts
+  exported position to `[0.0, 0.0, 0.0]` and exits 1 (19/20 checks).
+- **Wasm size/strip**: engine `web/lila.wasm` + `runtime/wasm.wasm` =
+  **1,007,870 B**, sha256 `a0a5350e8720ba5373ff5b7a2fff1059a7a63849defd450658e3a551fc773de3`
+  with the editor page/app included or excluded (page 4,577 B and host
+  3,993 B are static assets; editor app is separate 5,618 B `.libyte`; tiny
+  no-editor cart stays 108 B, no-editor scene cart 933 B, neither carries
+  editor strings). Only existing assertions changed: narrow Wasm size/sha
+  pins in `test_input_actions.sh` / `test_scene_format.sh` (old 1,002,440 B /
+  `f3556548...` -> new above). State goldens unchanged.
+- **Gates**: `cargo test --release` **412 lib + 195 bin pass, 0 failed, 2
+  ignored**; `test_state_gate.sh` 90/90 + 9/9; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `test_scene_format.sh` 22/0;
+  `test_input_actions.sh` 51/0; `test_ui_controls.sh` 55/0;
+  `test_web_host_input.sh` 42/0; `test_oriented_box.sh` 31/0;
+  `test_editor_shell.sh` 26/0; `test_wasm_fresh.sh` run on the commit.
+- **Not run / open**: real browser pointer/clipboard/Ctrl+S and hardware
+  touch/physical keyboard still need a person; no timing benchmark.
+
 ## Run 2026-12-20 — Godot-parity Slice 3b: oriented, non-uniform box
 
 - **Opcode/spec**: `DRAWQ_OBOX` (`0xFE08`, wire v20, 10 stack pops, tier all)

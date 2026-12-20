@@ -189,7 +189,32 @@ Builds `demo/ui_kit.lila` and three generated test carts (`scroll_api`,
   other getters above), not function pointers.
 - Existing gate pins changed for this slice: `test_input_actions.sh` and
   `test_scene_format.sh` pin the new Wasm size/sha
-  (`1,002,440 B`, `sha256 f3556548...`) from the Slice 3b rebuild (Slice 3a was
-  `1,000,060 B`, `sha256 6278cd99...`). In
-  Slice 2b these pins were `998,201 B`, `sha256 38e08d53...`; no other
-  existing assertion changed.
+  (`1,007,870 B`, `sha256 a0a5350e...`) from the Slice 3c rebuild (Slice 3a was `1,000,060 B`, `sha256 6278cd99...`; Slice 3b was `1,002,440 B`, `sha256 f3556548...`; Slice 2b was
+  `998,201 B`, `sha256 38e08d53...`). No other existing assertion changed.
+
+## Slice 3c — editor shell controls
+
+The editor shell (`demo/editor_kit.lila`, hosted by `web/editor_app.html` +
+`web/editor_host.js`) adds one UI control kind and a small export surface:
+
+- **Kind 7 `tree`** (`K_TREE`): clickable hierarchical list. Its string row is
+  `"Root| Child|  Torch"` (`|`/newline separated, leading spaces indent).
+  Pointer down selects the row under the pointer; `tree_index(id)` reads the
+  selected row (`-1` = none), `tree_step(id, delta)` moves/clamps it,
+  `tree_changed(id)` latches a one-shot change flag, and `set_tree(id, str_id,
+  selected)` updates the row list without clearing selection when possible.
+- **Dynamic text width**: `K_TEXT` draws the visible characters that fit in
+  its control width, and the caret is clamped to the string length.
+- **New `dom_ui_*` selectors 98..121**: tree index/step/set/changed, editor
+  dirty flag, parse fixed/int components, string copy/append/int/fixed/char/
+  hex/eq, export begin/str/int/fixed/nl/hex2, save done/seq/len, and
+  `lila_ui_tree_index` / `lila_ui_editor_dirty` / `lila_ui_editor_save_seq` /
+  `lila_ui_editor_export_len` / `lila_ui_editor_export_ptr` Wasm exports.
+- **Presentation-only editor state**: active tree row, active inspector field,
+  dirty flag, save sequence and the 4096-byte TOML export buffer live in the
+  OutArena `ui_controls.State` (outside `c.mem`, never hashed or snapshotted).
+  Scene edits change the spawned `SceneNode` fields in the normal gameplay
+  entity plane; the loaded scene transform cells stay Q24.8 `fixed` / `ang`.
+- **Named actions only**: `demo/editor_kit.lilainput` binds `W`/`S`/`Escape`/
+  `Ctrl+S` and `Q`/`E` to six actions; the LILA app reads them through
+  `action_just_pressed` and never uses raw key codes.

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LILA editor shell</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; min-height: 100%; background: #0b0e14; color: #e6edf3; font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  .row { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+  .pane { display: flex; flex-direction: column; gap: 6px; }
+  .pane h2 { margin: 0; font-size: 13px; font-weight: 500; color: #9fb0c7; }
+  #viewport { width: min(512px, 62vw); aspect-ratio: 4 / 3; background: #06080c; border: 1px solid #2d3648; border-radius: 6px; image-rendering: pixelated; }
+  #panel { width: min(420px, 50vw); aspect-ratio: 4 / 3; background: #06080c; border: 1px solid #2d3648; border-radius: 6px; image-rendering: pixelated; outline: none; touch-action: none; user-select: none; }
+  #help { margin: 0; color: #9fb0c7; font-size: 13px; }
+  #status { min-height: 1.2em; margin: 0; color: #ffb86b; font-size: 13px; }
+  #scene-text { width: 100%; min-height: 180px; box-sizing: border-box; background: #0f131c; color: #d8e2ef; border: 1px solid #2d3648; border-radius: 6px; font: 12px/1.4 ui-monospace, monospace; padding: 8px; }
+  button { background: #242c3d; color: #e6edf3; border: 1px solid #3a4660; border-radius: 5px; padding: 5px 10px; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1>LILA editor shell</h1>
+  <div class="row">
+    <div class="pane">
+      <h2>Mosaic viewport (oriented boxes)</h2>
+      <canvas id="viewport" aria-label="Mosaic viewport"></canvas>
+    </div>
+    <div class="pane">
+      <h2>Node tree and inspector (LILA UI)</h2>
+      <canvas id="panel" tabindex="0" aria-label="LILA editor controls"></canvas>
+    </div>
+  </div>
+  <p id="help">Click a tree row to select a node; use the inspector field list to choose NAME / POSITION / ROTATION / SCALE / COLOUR, then click the value box and type. W/S move the selection, Escape clears it, Q/E cycle inspector fields, Ctrl+S exports TOML below.</p>
+  <p id="status"></p>
+  <div class="pane">
+    <h2>Saved scene (TOML, .lilascene)</h2>
+    <textarea id="scene-text" readonly placeholder="Press Ctrl+S in the editor to export the edited scene."></textarea>
+    <div><button id="copy" type="button">Copy TOML</button></div>
+  </div>
+</main>
+<script type="module">
+import { createWebInput } from "./input_actions.js";
+import { createEditorHost } from "./editor_host.js";
+
+const status = document.getElementById("status");
+const textarea = document.getElementById("scene-text");
+const viewport = document.getElementById("viewport");
+const panel = document.getElementById("panel");
+const copyBtn = document.getElementById("copy");
+
+function fail(msg) {
+  console.error(msg);
+  status.textContent = msg;
+}
+
+copyBtn.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(textarea.value);
+    status.textContent = "TOML copied to clipboard";
+  } catch (err) {
+    textarea.select();
+    status.textContent = "Copy failed; select the textarea and copy manually";
+  }
+});
+
+try {
+  const [wasmRes, cartRes] = await Promise.all([
+    fetch("./lila.wasm", { cache: "no-cache" }),
+    fetch("./editor_kit.libyte", { cache: "no-cache" }),
+  ]);
+  if (!wasmRes.ok) throw new Error(`lila.wasm fetch failed: ${wasmRes.status}`);
+  if (!cartRes.ok) throw new Error(`editor_kit.libyte fetch failed: ${cartRes.status}`);
+  const [wasmBytes, cartBytes] = await Promise.all([wasmRes.arrayBuffer(), cartRes.arrayBuffer()]);
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const ex = instance.exports;
+  const blobPtr = ex.lila_blob_ptr();
+  new Uint8Array(ex.memory.buffer, blobPtr, cartBytes.byteLength).set(new Uint8Array(cartBytes));
+  const rc = ex.lila_init(blobPtr, cartBytes.byteLength);
+  if (rc !== 0) throw new Error(`lila_init failed: rc=${rc}`);
+
+  const input = createWebInput();
+  const host = createEditorHost({
+    panelCanvas: panel,
+    viewportCanvas: viewport,
+    exports: ex,
+    input,
+    window,
+    onSave(text) {
+      textarea.value = text;
+      status.textContent = `Saved TOML (${text.length} bytes)`;
+    },
+  });
+  host.attach();
+
+  function loop() {
+    host.frame();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+} catch (err) {
+  fail(String(err && err.stack ? err.stack : err));
+}
+</script>
+</body>
+</html>

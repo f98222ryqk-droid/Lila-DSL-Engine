@@ -1999,3 +1999,24 @@ the group — it could not while every box was 40,000 wide.
   exact-value suites: `test_physics.zig`, `test_layout_carve.zig`,
   `test_textures.zig`, `test_strings.zig`, `test_audio.zig`,
   `test_shadows.zig`.
+
+## Slice 3c — editor shell as a LILA app
+
+- `demo/editor_kit.lila` is the editor app; `demo/editor_scene.lilascene` is
+  the 3-node fixture, `demo/editor_kit.lilainput` holds six named actions and
+  `demo/editor_edit.txt` is the native edit list. `web/editor_kit.libyte`
+  (5,618 B) is the committed build.
+- `runtime/src/ui_controls.zig` adds `K_TREE` (kind 7), selectors 98..121
+  (`dom_ui_tree_index/step/set/changed`, editor dirty/save/export, string and
+  fixed/int helpers) and editor state in OutArena `.ui` (no `c.mem`).
+  `runtime/src/strings.zig` adds the append/copy helpers. `runtime/src/wasm.zig`
+  exports `lila_ui_tree_index`, `lila_ui_editor_dirty`,
+  `lila_ui_editor_save_seq`, `lila_ui_editor_export_len` and
+  `lila_ui_editor_export_ptr`.
+- `compiler/src/{scope.rs,checker/expr.rs,lila_ssa.rs,codegen.rs}` registers
+  those `dom_ui_*` selectors. `compiler/src/scene_format.rs` adds
+  `apply_edit_script`; `compiler/src/main.rs` adds `lilac scene edit`.
+- `web/editor_host.js` + `web/editor_app.html` host the app: panel canvas via
+  `ui_host.js`, Mosaic viewport via `lila_present_frame`, TOML textarea and
+  clipboard copy. Node synthetic-DOM tests live in `scripts/editor_app_test.mjs`;
+  the gate is `scripts/test_editor_shell.sh`.

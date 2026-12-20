@@ -1016,6 +1016,149 @@ pub fn format_scene(scene: &Scene) -> String {
     out
 }
 
+/// Apply a small native edit script to a scene (Slice 3c).
+///
+/// One edit per line: `NodeName.field = value`, comments start with `#`.
+/// Supported fields: `name` (quoted string), `position` / `rotation` / `scale`
+/// (three decimal numbers, comma separated, optional brackets), `color`
+/// (`#RRGGBB` or a quoted colour). Renaming a node updates its children's
+/// parent links. Returns the number of applied edits. The edited scene is
+/// re-parsed through the normal validator before it is returned.
+pub fn apply_edit_script(scene: &mut Scene, text: &str) -> Result<usize, SceneError> {
+    let mut count = 0usize;
+    for (idx, raw) in text.lines().enumerate() {
+        let line = (idx + 1) as u32;
+        let stmt = strip_comment(raw).trim().to_string();
+        if stmt.is_empty() {
+            continue;
+        }
+        let eq = match stmt.find('=') {
+            Some(i) => i,
+            None => {
+                return Err(SceneError::new(
+                    E_SYNTAX,
+                    line,
+                    format!("edit '{}': expected 'Node.field = value'", stmt),
+                ));
+            }
+        };
+        let lhs = stmt[..eq].trim();
+        let rhs = stmt[eq + 1..].trim();
+        let dot = match lhs.rfind('.') {
+            Some(i) => i,
+            None => {
+                return Err(SceneError::new(
+                    E_SYNTAX,
+                    line,
+                    format!("edit '{}': expected 'Node.field' on the left", stmt),
+                ));
+            }
+        };
+        let node_name = lhs[..dot].trim();
+        let field = lhs[dot + 1..].trim();
+        let node_idx = match scene.nodes.iter().position(|n| n.name == node_name) {
+            Some(i) => i,
+            None => {
+                return Err(SceneError::new(
+                    E_BAD_FIELD,
+                    line,
+                    format!("edit '{}': no scene node named '{}'", stmt, node_name),
+                ));
+            }
+        };
+        match field {
+            "name" => {
+                let new_name = parse_string(rhs, line, "name")?;
+                if new_name.trim().is_empty() {
+                    return Err(SceneError::new(E_BAD_FIELD, line, "edit name: empty name"));
+                }
+                if new_name != node_name && scene.nodes.iter().any(|n| n.name == new_name) {
+                    return Err(SceneError::new(
+                        E_DUP_NODE,
+                        line,
+                        format!("edit name: node '{}' already exists", new_name),
+                    ));
+                }
+                let old_name = scene.nodes[node_idx].name.clone();
+                scene.nodes[node_idx].name = new_name.clone();
+                for n in scene.nodes.iter_mut() {
+                    if n.parent.as_deref() == Some(old_name.as_str()) {
+                        n.parent = Some(new_name.clone());
+                    }
+                }
+            }
+            "position" | "rotation" | "scale" => {
+                let mut body = rhs.trim();
+                if body.starts_with('[') && body.ends_with(']') {
+                    body = &body[1..body.len() - 1];
+                }
+                let parts: Vec<&str> = body.split(',').map(|x| x.trim()).collect();
+                if parts.len() != 3 {
+                    return Err(SceneError::new(
+                        E_BAD_NUMBER,
+                        line,
+                        format!("edit {}: expected three numbers, got '{}'", field, rhs),
+                    ));
+                }
+                let mut vals = [Fix32(0); 3];
+                for (i, part) in parts.iter().enumerate() {
+                    let v: f64 = match part.parse() {
+                        Ok(v) => v,
+                        Err(_) => {
+                            return Err(SceneError::new(
+                                E_BAD_NUMBER,
+                                line,
+                                format!("edit {}: '{}' is not a number", field, part),
+                            ));
+                        }
+                    };
+                    vals[i] = Fix32::from_f64(v, line, field)?;
+                }
+                let n = &mut scene.nodes[node_idx];
+                match field {
+                    "position" => n.position = vals,
+                    "rotation" => n.rotation = vals,
+                    _ => n.scale = vals,
+                }
+            }
+            "color" => {
+                let mut c = rhs;
+                if c.starts_with('"') && c.ends_with('"') && c.len() >= 2 {
+                    c = &c[1..c.len() - 1];
+                }
+                let c = c.strip_prefix('#').unwrap_or(c);
+                if c.len() != 6 || !c.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                    return Err(SceneError::new(
+                        E_BAD_COLOR,
+                        line,
+                        format!("edit color: expected #RRGGBB, got '{}'", rhs),
+                    ));
+                }
+                let rgb = u32::from_str_radix(c, 16).unwrap_or(0);
+                let n = &mut scene.nodes[node_idx];
+                let vis = n.visual.get_or_insert_with(|| Visual {
+                    shape: None,
+                    mesh: None,
+                    material: None,
+                    color: None,
+                });
+                vis.color = Some(rgb);
+            }
+            _ => {
+                return Err(SceneError::new(
+                    E_BAD_FIELD,
+                    line,
+                    format!("edit '{}': unsupported field '{}' (want name|position|rotation|scale|color)", stmt, field),
+                ));
+            }
+        }
+        count += 1;
+    }
+    let text = format_scene(scene);
+    *scene = parse_scene(&text)?;
+    Ok(count)
+}
+
 /// Deterministic tree dump for gates and debugging. Every value is exact.
 pub fn dump_scene(scene: &Scene) -> String {
     let mut out = String::new();
@@ -1388,6 +1531,31 @@ script = \"spin\"
         assert!(l.contains("parent: n0"));
         assert!(l.contains("drawq(#boxes"));
         assert_eq!(l, lower_standalone(&parse_scene(&format_scene(&s)).unwrap()));
+    }
+
+    #[test]
+    fn edit_script_roundtrip_and_errors() {
+        let mut s = parse_scene(SAMPLE).unwrap();
+        let script = "\n# native edit list\nRoot.position = 40.0, 28.0, 0.0\nRoot.rotation = 0.0, 0.0, 45.0\nRoot.scale = 2.5, 1.5, 1.0\nRoot.color = \"#FF8800\"\nChild.position = [4.0, 2.0, 0.0]\nRoot.name = \"Player\"\n";
+        let n = apply_edit_script(&mut s, script).unwrap();
+        assert_eq!(n, 6);
+        assert_eq!(s.nodes[0].name, "Player");
+        assert_eq!(s.nodes[1].parent.as_deref(), Some("Player"));
+        assert_eq!(s.nodes[0].position[0].text(), "40.0");
+        assert_eq!(s.nodes[0].rotation[2].text(), "45.0");
+        assert_eq!(s.nodes[0].visual.as_ref().unwrap().color, Some(0xFF8800));
+        let text = format_scene(&s);
+        let s2 = parse_scene(&text).unwrap();
+        assert_eq!(s, s2);
+        let mut bad = parse_scene(SAMPLE).unwrap();
+        let e = apply_edit_script(&mut bad, "Nope.position = 1,2,3\n").unwrap_err();
+        assert_eq!(e.code, E_BAD_FIELD);
+        let e = apply_edit_script(&mut bad, "Root.bogus = 1\n").unwrap_err();
+        assert_eq!(e.code, E_BAD_FIELD);
+        let e = apply_edit_script(&mut bad, "Root.position = 1,2\n").unwrap_err();
+        assert_eq!(e.code, E_BAD_NUMBER);
+        let e = apply_edit_script(&mut bad, "Root.color = red\n").unwrap_err();
+        assert_eq!(e.code, E_BAD_COLOR);
     }
 
     #[test]

@@ -1,0 +1,89 @@
+# editor_kit.lilainput — Slice 3c editor shell named actions.
+format = "lilainput"
+version = 1
+name = "editor_kit"
+
+[[action]]
+name = "editor_sel_up"
+kind = "button"
+
+[[action]]
+name = "editor_sel_down"
+kind = "button"
+
+[[action]]
+name = "editor_clear"
+kind = "button"
+
+[[action]]
+name = "editor_save"
+kind = "button"
+
+[[action]]
+name = "editor_field_prev"
+kind = "button"
+
+[[action]]
+name = "editor_field_next"
+kind = "button"
+
+[[binding]]
+action = "editor_sel_up"
+device = "keyboard"
+key = "KeyW"
+
+[[binding]]
+action = "editor_sel_up"
+device = "gamepad"
+button = "dpad_up"
+
+[[binding]]
+action = "editor_sel_down"
+device = "keyboard"
+key = "KeyS"
+
+[[binding]]
+action = "editor_sel_down"
+device = "gamepad"
+button = "dpad_down"
+
+[[binding]]
+action = "editor_clear"
+device = "keyboard"
+key = "Escape"
+
+[[binding]]
+action = "editor_clear"
+device = "gamepad"
+button = "b"
+
+[[binding]]
+action = "editor_save"
+device = "keyboard"
+key = "KeyS"
+mod = "ctrl"
+
+[[binding]]
+action = "editor_save"
+device = "gamepad"
+button = "start"
+
+[[binding]]
+action = "editor_field_prev"
+device = "keyboard"
+key = "KeyQ"
+
+[[binding]]
+action = "editor_field_prev"
+device = "gamepad"
+button = "lb"
+
+[[binding]]
+action = "editor_field_next"
+device = "keyboard"
+key = "KeyE"
+
+[[binding]]
+action = "editor_field_next"
+device = "gamepad"
+button = "rb"

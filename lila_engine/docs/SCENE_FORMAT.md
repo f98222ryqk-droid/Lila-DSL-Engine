@@ -163,3 +163,28 @@ load -> save is byte-identical.
 - `--corrupt-scene` is the gate's sabotage switch: it mutates the parsed tree
   (`first node position x += 1.0`) and prints a `CORRUPT scene:` line so the
   gate can assert the sabotage landed before requiring the comparison to fail.
+
+## Slice 3c — native edit list and round trip
+
+`lilac scene edit <file.lilascene> --edits <script.txt> -o <out.lilascene>`
+loads, validates, applies a small line-oriented edit list, re-validates and
+writes canonical TOML. One edit per line, `#` comments allowed:
+
+```
+Root.position = 40.0, 28.0, 0.0
+Root.rotation = 0.0, 0.0, 45.0
+Root.scale = 2.5, 1.5, 1.0
+Root.color = "#FF8800"
+Root.name = "Player"
+Child.position = [4.0, 2.0, 0.0]
+```
+
+Fields are `name` (quoted string), `position` / `rotation` / `scale` (three
+decimals, optional brackets) and `color` (`#RRGGBB` or quoted). Renaming a
+node updates children's `parent` links; names are resolved live, so a rename
+that later lines still refer to should be last. Errors use existing named codes
+(`E_SCENE_BAD_FIELD`, `E_SCENE_BAD_NUMBER`, `E_SCENE_BAD_COLOR`, `E_SCENE_DUP_NODE`).
+`demo/editor_edit.txt` applies the same fields as the web inspector, and
+`scripts/test_editor_shell.sh` proves `edit -> check -> save` is canonical and
+re-loads. The web page exports TOML in memory through the LILA export buffer;
+the native CLI is the filesystem round-trip proof.

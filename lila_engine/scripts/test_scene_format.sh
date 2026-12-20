@@ -9,7 +9,7 @@
 #     file and line
 #   - anti-vacuous: --corrupt-scene lands first and our comparisons fail
 #   - tiny no-scene demo output matches head 990e444; runtime wasm bytes are
-#     pinned to the Slice 2b build (narrow size + sha pin) and runtime/src has
+#     pinned to the Slice 3c build (narrow size + sha pin) and runtime/src has
 #     no scene-format code
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -226,7 +226,7 @@ else
 fi
 
 # ---- 6. no-scene path unchanged from head 990e444 ---------------------------
-echo "-- [6] tiny demo without a scene + pinned runtime wasm (Slice 2b) + no scene code"
+echo "-- [6] tiny demo without a scene + pinned runtime wasm (Slice 3c) + no scene code"
 cat >"$TMP/tiny.lila" <<'EOF'
 game { title: "TINY"  width: 64  height: 64  wrap: false  capacity { entities: 16 } }
 fn init() { }
@@ -244,8 +244,8 @@ fi
 WB="$(stat -c '%s' web/lila.wasm 2>/dev/null || echo 0)"
 RB="$(stat -c '%s' runtime/wasm.wasm 2>/dev/null || echo 0)"
 WSHA="$(sha256sum web/lila.wasm 2>/dev/null | cut -d' ' -f1)"
-if [ "$WB" = "1002440" ] && [ "$RB" = "1002440" ] && [ "$WSHA" = "f3556548ebf8c36b71fc6b97bddcda349ae971d416fedff51069d747a4c6eecf" ]; then
-    ok "runtime wasm pinned (Slice 3b oriented box): web/lila.wasm + runtime/wasm.wasm 1,002,440 B, sha256 ${WSHA:0:16}..."
+if [ "$WB" = "1007870" ] && [ "$RB" = "1007870" ] && [ "$WSHA" = "a0a5350e8720ba5373ff5b7a2fff1059a7a63849defd450658e3a551fc773de3" ]; then
+    ok "runtime wasm pinned (Slice 3c editor shell): web/lila.wasm + runtime/wasm.wasm 1,007,870 B, sha256 ${WSHA:0:16}..."
 else
     bad "runtime wasm changed: web=$WB runtime=$RB sha=${WSHA:-missing}"
 fi
