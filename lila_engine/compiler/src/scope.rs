@@ -94,6 +94,7 @@ const BUILTIN_CALLS: &[&str] = &[
     "damp", "saved", "savedf", "dist", "atan2", "rad", "swept_hit", "proj3", "projx",
     "projy", "projok", "alen", "min", "max", "abs", "clamp", "lerp",
     "key_pressed", "key_released", "dist_nearest",
+    "action_value", "action_pressed", "action_just_pressed", "action_just_released",
     "sim_seed", "sim_random", "sim_rng_u32", "sim_dt", "sim_elapsed", "sim_now_ms",
     "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
     "sim_grid_circle", "sim_grid_box",

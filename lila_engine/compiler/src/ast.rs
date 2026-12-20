@@ -1103,6 +1103,9 @@ pub struct Program {
     /// post-check). Indices are APPEND-STABLE: every later pass pushes
     /// synthesized declarations at the END of these vectors.
     pub scope_marks: Vec<ScopeMark>,
+    /// Slice 2a: the parsed `.lainput` action map (dev-time only; lowered
+    /// into hidden LILA by the `input_map` directive). None = old path.
+    pub input_actions: Option<crate::input_format::InputMap>,
 }
 
 /// v53 NAMESPACES: which declaration a scope mark points at. The index is

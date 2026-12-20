@@ -1,0 +1,32 @@
+// input_actions.lila — Slice 2a demo. Reads ONLY named actions and saves a
+// per-frame observation to SRAM so the gate can check deadzone, edges and
+// controller merges from the 256-byte SRAM dump:
+//   slot 0/2/4/6: raw Q24.8 action values for move_x / move_y / jump / fire
+//   slot 1/3/5/7: edge bitmask, bit0 = pressed, bit1 = just_pressed,
+//                 bit2 = just_released
+//   slot 8: frame counter
+
+game { title: "INPUT ACTIONS"  width: 64  height: 64  wrap: false  capacity { entities: 16 } }
+
+input_map "sample.lilainput"
+
+global {
+  ticks: u16 = 0
+}
+
+fn init() {
+  ticks = 0;
+}
+
+fn update() {
+  ticks += 1;
+  save(0, action_value(#move_x));
+  save(1, (action_pressed(#move_x) ? 1 : 0) | (action_just_pressed(#move_x) ? 2 : 0) | (action_just_released(#move_x) ? 4 : 0));
+  save(2, action_value(#move_y));
+  save(3, (action_pressed(#move_y) ? 1 : 0) | (action_just_pressed(#move_y) ? 2 : 0) | (action_just_released(#move_y) ? 4 : 0));
+  save(4, action_value(#jump));
+  save(5, (action_pressed(#jump) ? 1 : 0) | (action_just_pressed(#jump) ? 2 : 0) | (action_just_released(#jump) ? 4 : 0));
+  save(6, action_value(#fire));
+  save(7, (action_pressed(#fire) ? 1 : 0) | (action_just_pressed(#fire) ? 2 : 0) | (action_just_released(#fire) ? 4 : 0));
+  save(8, ticks);
+}

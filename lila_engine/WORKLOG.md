@@ -8704,3 +8704,48 @@ the sabotage run asserts the `CORRUPT` line landed first and then checks
 - `test_scene_format.sh`: **PASS 22 FAIL 0**. Restored generated
   `build/render_gate` fixtures after the render gate; `runtime/` and
   `web/lila.wasm` untouched. No timing benchmark was run for this slice.
+
+## Slice 2a — named input actions (2026-12-20)
+
+- Read STATE/WORKLOG/MOSAIC/ENGINE_MAP; inspected scene_format.rs,
+  include.rs, lib.rs, checker/codegen, runner.zig, wasm exports, wasm_diff.mjs.
+- Added compiler/src/input_format.rs: strict `.lainput` TOML subset (format,
+  version=1, actions with kind/deadzone, bindings keyboard+mod/gamepad
+  button/axis/touch), 14 named E_INPUT_* errors with file:line, canonical
+  dump, Q24.8 lowering. Lowering emits hidden `__InputRaw` pool (4 rows x 12
+  u16/fixed fields; magic IN/PT as two u16 cells because pool fields are
+  u16/fixed), hidden `__in_val/down/prev/jp/jr` arrays, per-action helpers,
+  `__input_map_poll/update/init`. Gameplay action builtins validated in
+  checker and lowered in codegen to global-array reads. `input_map`
+  directive parsed in include.rs; generated init/update hoisted to fn front
+  and recognized as Init/Update0. CLI `lilac input check|dump` and
+  `--corrupt-input deadzone|merge`.
+- Native runner: new runtime/src/input_actions.zig (pool scan by magic/fields,
+  raw 23-word write through core.wr32, key name table). runner.zig adds
+  `--keys` (frame KeyName down|up) and `--device` (23-word raw line), writes
+  raw pool before every frame on map carts, records LIR2 v4 (104 B/frame =
+  input u32 + hash u64 + 23 raw u32) for map carts, replays v3/v4. No-map
+  carts keep v3 bytes and behavior.
+- Web/mobile shim web/input_actions.js: keyboard e.code listener, Gamepad API
+  polling (4, missing neutral), touch pointer areas, rawToWords, findRawPool/
+  writeRawToEngine via unchanged `lila_pool_cell_write`. Scripts
+  input_actions_replay.mjs (v4 raw replay on web/lila.wasm vs no-audio ABI
+  chain) and input_shim_test.mjs (Node mapping + Wasm pool write, 20/20).
+- Gate scripts/test_input_actions.sh PASS 51 FAIL 0. Findings/fixes during
+  bring-up: (1) movie recorded with --no-audio diverges under native --replay
+  because replay pulls audio (existing behavior) -> gate records native
+  replay with audio, and uses a separate --no-audio --hashes-out chain for
+  Wasm; (2) two gate fixture/loop mistakes (touch slot pair reversed,
+  hand-counted 24-word device line) fixed; (3) unit test expected action line
+  vs table line for missing kind fixed (2 and 5); (4) three cfg(test) Ctx
+  literals needed input_actions: None.
+- Standing gates: cargo test --release 410 lib + 195 bin pass, 0 failed, 2
+  ignored; test_state_gate 90/90 + 9/9; test_fp_rules PASS; render_gate
+  --strict ALL GREEN (build/render_gate restored); test_scene_format PASS
+  22 FAIL 0 after replacing its whole-runtime-dir diff pin with wasm bytes +
+  no scene code in runtime/src (native runner legitimately changed in 2a).
+  Feature-off: tiny 108 B sha d15544cbaa0bdb86101687ccb92de1354e96d6674c6b3a
+  fadb956731ddabbd5; wasm 983,715 B sha cd8f1030...; game.wav restored.
+- Untested here (stated in docs): real browser keyboard/Gamepad API events,
+  real mobile touch hardware, live native window/hardware input (native shim
+  is scripted --keys/--device and headless).

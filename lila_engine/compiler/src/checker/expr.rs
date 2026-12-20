@@ -508,6 +508,27 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Bool)
         }
+        // ---------------- Slice 2a: named input actions ----------------
+        "action_value" | "action_pressed" | "action_just_pressed" | "action_just_released" => {
+            if args.len() != 1 || !matches!(args[0], Expr::Atom(_)) {
+                return Err(format!("line {}: {}(#action) takes exactly one action atom", crate::diag::cur_pos(), name));
+            }
+            let Expr::Atom(a) = &args[0] else { unreachable!() };
+            let aname = r.atom_names.get(*a as usize).cloned().unwrap_or_default();
+            let Some(map) = r.input_actions else {
+                return Err(format!(
+                    "line {}: {}: this cart has no input_map (add `input_map \"map.lainput\"`)",
+                    crate::diag::cur_pos(), name
+                ));
+            };
+            if map.action_index(&aname).is_none() {
+                return Err(format!(
+                    "line {}: {}: unknown action '{}' (not declared in the input map)",
+                    crate::diag::cur_pos(), name, aname
+                ));
+            }
+            if name == "action_value" { Ok(VT::Fixed) } else { Ok(VT::Bool) }
+        }
         "sin" | "cos" => {
             if args.len() != 1 {
                 return Err(format!("line {}: {} takes one ang argument", crate::diag::cur_pos(), name));

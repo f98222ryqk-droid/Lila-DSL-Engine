@@ -122,6 +122,51 @@ fn main() {
         std::process::exit(2);
     }
     match args[1].as_str() {
+        // Slice 2a: `.lainput` check / dump (compiler-side only; the runtime
+        // never reads or parses input map text).
+        "input" => {
+            if args.len() < 4 {
+                eprintln!("usage: lilac input <check|dump> <file.lainput> [--corrupt-input deadzone|merge]");
+                std::process::exit(2);
+            }
+            let verb = args[2].as_str();
+            let path = &args[3];
+            let mut map = match input_format::load_input_file(path) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("error: {}", e.render(path));
+                    std::process::exit(1);
+                }
+            };
+            if let Ok(Some(mode_s)) = flag_value(&args, "--corrupt-input") {
+                let mode = match input_format::parse_sabotage(&mode_s) {
+                    Some(m) => m,
+                    None => {
+                        eprintln!("error: --corrupt-input must be deadzone or merge (got '{}')", mode_s);
+                        std::process::exit(2);
+                    }
+                };
+                if let Some(msg) = input_format::apply_sabotage(&mut map, mode) {
+                    println!("{}", msg);
+                }
+            }
+            match verb {
+                "check" => {
+                    println!(
+                        "PASS: {} — lilainput v{}, {} action(s), {} binding(s)",
+                        path,
+                        map.version,
+                        map.actions.len(),
+                        map.bindings.len()
+                    );
+                }
+                "dump" => print!("{}", input_format::dump_input(&map)),
+                other => {
+                    eprintln!("error: unknown input verb '{}' (want check or dump)", other);
+                    std::process::exit(2);
+                }
+            }
+        }
         // Slice 1: `.lilascene` check / dump / save (compiler-side only; the
         // runtime never reads or parses scene text).
         "scene" => {
@@ -549,6 +594,7 @@ fn main() {
                     text: text.clone(),
                     files: vec![include::FileSrc { path: sp.clone(), text: text.clone() }],
                     line_map: vec![(0, 1); nlines],
+                    input_actions: None,
                 };
                 if let Some(bytes) = embed_asset { set_embed_asset(bytes); }
                 let base_dir = std::path::Path::new(sp).parent().map(|p| p.to_string_lossy().into_owned());
@@ -569,6 +615,18 @@ fn main() {
                     }
                 }
                 return;
+            }
+            // Slice 2a: anti-vacuous gate knob. Armed before loading the
+            // source so the input_map directive's lowering sees it.
+            if let Ok(Some(mode_s)) = flag_value(&args, "--corrupt-input") {
+                let mode = match input_format::parse_sabotage(&mode_s) {
+                    Some(m) => m,
+                    None => {
+                        eprintln!("error: --corrupt-input must be deadzone or merge (got '{}')", mode_s);
+                        std::process::exit(2);
+                    }
+                };
+                input_format::set_sabotage_mode(mode);
             }
             // v84: host frontends route through the same door — .ts/.cs
             // files lower into a spliced Source carrying a HOST LINE MAP,
@@ -2466,6 +2524,7 @@ fn update() { }
             text: text.to_string(),
             files: vec![crate::include::FileSrc { path: path.display().to_string(), text: text.to_string() }],
             line_map: (1..=n as u32).map(|l| (0u16, l)).collect(),
+            input_actions: None,
         }
     }
 

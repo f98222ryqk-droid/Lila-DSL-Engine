@@ -407,6 +407,8 @@ pub struct Ctx {
     pub sprite_atoms: Vec<u16>,
     pub music_atoms: Vec<u16>,
     pub anim_atoms: Vec<u16>,
+    /// Slice 2a: the baked action map (None = cart has no `input_map`).
+    pub input_actions: Option<crate::input_format::InputMap>,
 }
 
 pub(crate) struct FnEnv {
@@ -757,6 +759,7 @@ pub fn scene_tree_check(prog: &Program) -> Result<(), String> {
 }
 
 pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collections::HashMap<u16, crate::opt::audio::FittedSfx>) -> Result<Ctx, String> {
+    let input_actions = prog.input_actions.clone();
     scene_tree_check(prog)?;
     // v90 AUTO RENDER: no authored block? derive it from the draw calls, so
     // the slot table, the wire trailer and the reports all read ONE
@@ -1501,6 +1504,7 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
             ent_index: &ent_index, fn_index: &HashMap::new(), fns: &Vec::new(),
             tables: &Vec::new(), sound: &sound, keys: &keys, texts: &texts,
             scene_atom_ids: &scene_atom_ids, sprites: &Vec::new(),
+            input_actions: &input_actions,
             music_atoms: &Vec::new(), anim_atoms: &Vec::new(),
             fsms: &no_fsms,
             arrays: &arrays, arr_index: &arr_index,
@@ -1606,6 +1610,19 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
             *k
         } else {
             match fd.name.as_str() {
+                // Slice 2a: generated input entry points run before the game.
+                "__input_map_init" => {
+                    if !params.is_empty() {
+                        return Err(format!("line {}: __input_map_init() takes no params", fd.line));
+                    }
+                    FnKind::Init
+                }
+                "__input_map_update" => {
+                    if !params.is_empty() {
+                        return Err(format!("line {}: __input_map_update() takes no params", fd.line));
+                    }
+                    FnKind::Update0
+                }
                 "init" | "start" => {
                     if !params.is_empty() {
                         return Err(format!("line {}: init() takes no params", fd.line));
@@ -1715,6 +1732,7 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
                     fn_index: &fn_index, fns: &fns_view,
                     tables: &empty_tables, sound: &sound, keys: &keys, texts: &texts,
                     scene_atom_ids: &scene_atom_ids, sprites: &empty_sprites,
+                    input_actions: &input_actions,
                     music_atoms: &empty_music_atoms, anim_atoms: &empty_anim_atoms,
                     fsms: &fsms, arrays: &arrays, arr_index: &arr_index,
                     pools: &pools, pool_index: &pool_index,
@@ -2002,6 +2020,7 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
             atom_names: &atom_names, entities: &entities, globals: &globals, global_index: &global_index, ent_index: &ent_index,
             fn_index: &fn_index, fns: &fns, tables: &tables, sound: &sound, keys: &keys,
             texts: &texts, scene_atom_ids: &scene_atom_ids,
+            input_actions: &input_actions,
             sprites: &sprites, music_atoms: &music.iter().map(|m| m.atom).collect::<Vec<_>>(),
             anim_atoms: &anims.iter().map(|a| a.atom).collect::<Vec<_>>(), fsms: &fsms,
             arrays: &arrays, arr_index: &arr_index,
@@ -2019,7 +2038,11 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
         atom_names, game, sound, keys, texts, text_variants, scenes, sprites, music, sfx, anims,
         entities, globals, globals_bits, arrays, baked, pools, dicts, typed_fields, fns, ret64_slot, ret128_slot, tables, fsms,
         ent_index, global_index, tf_index, arr_index, pool_index, dict_index, fn_index,
-        scene_atom_ids, sprite_atoms, music_atoms, anim_atoms,
+                scene_atom_ids,
+        sprite_atoms,
+        music_atoms,
+        anim_atoms,
+        input_actions,
         signals, signal_index,
         // v24 plane split: empty here — compile_source injects the
         // --embed-asset bytes AFTER check (the source language has no
@@ -2054,6 +2077,7 @@ impl Ctx {
             keys: &self.keys,
             texts: &self.texts,
             scene_atom_ids: &self.scene_atom_ids,
+            input_actions: &self.input_actions,
             sprites: &self.sprites,
             music_atoms: &self.music_atoms,
             anim_atoms: &self.anim_atoms,
@@ -2091,6 +2115,8 @@ pub struct CtxRefs<'a> {
     keys: &'a Vec<u16>,
     texts: &'a Vec<(u16, String)>,
     scene_atom_ids: &'a Vec<u16>,
+    /// Slice 2a: baked action map for action_* builtins (None = no map).
+    pub input_actions: &'a Option<crate::input_format::InputMap>,
     sprites: &'a Vec<SpriteInfo>,
     music_atoms: &'a Vec<u16>,
     anim_atoms: &'a Vec<u16>,

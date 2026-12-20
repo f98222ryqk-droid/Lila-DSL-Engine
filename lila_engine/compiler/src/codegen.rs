@@ -4019,6 +4019,26 @@ impl<'a> Gen<'a> {
                         self.instrs.push(Instr::new(OP_MUL_F));
                         Ok(VT::Fixed)
                     }
+                    // ---------------- Slice 2a: named input actions ----------------
+                    "action_value" | "action_pressed" | "action_just_pressed" | "action_just_released" => {
+                        let Expr::Atom(a) = &args[0] else { return Err("internal: action builtin atom".into()); };
+                        let aname = self.ctx.atom_names.get(*a as usize).cloned().unwrap_or_default();
+                        let map = refs.input_actions.as_ref()
+                            .ok_or_else(|| format!("internal: action '{}' without an input map", aname))?;
+                        let idx = map.action_index(&aname)
+                            .ok_or_else(|| format!("internal: unknown action '{}'", aname))?;
+                        let arr_name = match name.as_str() {
+                            "action_value" => "__in_val",
+                            "action_pressed" => "__in_down",
+                            "action_just_pressed" => "__in_jp",
+                            _ => "__in_jr",
+                        };
+                        let arr = *self.ctx.arr_index.get(&(GLOBAL_ENT, arr_name.to_string()))
+                            .ok_or_else(|| format!("internal: hidden input array '{}' missing", arr_name))?;
+                        self.push_const(idx as i32);
+                        self.instrs.push(Instr::a(OP_LD_GARR, arr as i32));
+                        Ok(if name == "action_value" { VT::Fixed } else { VT::Bool })
+                    }
                     // ---------------- v17: input edge detection ----------------
                     "key_pressed" | "key_released" => {
                         if let Expr::Atom(a) = &args[0] {

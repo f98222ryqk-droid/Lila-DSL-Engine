@@ -2,6 +2,67 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-20 — Godot-parity Slice 2a: named input actions (`.lainput`)
+
+- **Format**: strict TOML subset (`format = "lilainput"` optional,
+  `version = 1` required, optional `name`), repeated `[[action]]` tables
+  (`name`, `kind = "axis"|"button"`, optional axis `deadzone` in [0,1) with
+  max 2 decimal digits) and `[[binding]]` tables (`action`, `device =
+  "keyboard"|"gamepad"|"touch"`, target `key`+optional `mod`/`button`/`axis`/
+  `area`, optional `value` in [-4,4]). Schema/docs: `docs/INPUT_ACTIONS.md`,
+  demo `demo/sample.lilainput` (4 actions, 22 bindings) and
+  `demo/input_actions.lila` (saves all action values + edge masks to SRAM).
+- **Compiler**: new `compiler/src/input_format.rs` (parser, validator, 14
+  named `E_INPUT_*` errors with `file:line`, canonical dump, LILA lowerer,
+  sabotage modes, 4 unit tests). `include.rs` accepts `input_map
+  "file.lainput"`; `lib.rs` hoists generated `__input_map_init/
+  __input_map_update` (FnKind::Init/Update0) before game fns; `main.rs` adds
+  `lilac input check|dump` and `lilac build --corrupt-input deadzone|merge`.
+  Bake emits hidden `__InputRaw` pool (4 rows x 12 cells, magic `IN\x00\x50\x54`
+  split as u16 pair), hidden `__in_val/down/prev/jp/jr` arrays, and plain LILA
+  poll helpers. Runtime never parses map text; checked cart contains no
+  `.lainput` text/key names. Gameplay builtins: `action_value(#a)` fixed,
+  `action_pressed/just_pressed/just_released(#a)` bool.
+- **Rules**: deadzone `abs(v) <= d -> 0` in exact Q24.8, applied once after
+  merge; merge order keyboard file order, then gamepad controllers 0..3
+  (bindings in file order), then touch file order; first binding with a
+  nonzero contribution wins. Missing controllers are neutral zero. 4 raw
+  controller rows, 23-word raw frame (`keys_lo, keys_hi, touch, pads 0..3`).
+- **Shims**: native `runtime/runner` (`--keys` scripted keyboard events,
+  `--device` 23-word raw stream; helper `runtime/src/input_actions.zig`) and
+  web/mobile `web/input_actions.js` (key events, Gamepad API poll, touch
+  pointer areas, `lila_pool_cell_write`). Replay: LIR2 v4 (104 B/frame =
+  input + hash + 23 raw words) for map carts; v3 unchanged for no-map carts.
+  Native `--replay` passes 12/12; unchanged `web/lila.wasm` under Node
+  (`scripts/input_actions_replay.mjs`) matches the no-audio native ABI chain
+  12/12 (final `0x2558C851F7B87940`). Web shim mapping + Wasm pool write tested
+  in Node (`input_shim_test.mjs`, 20/20); real browser/hardware key, Gamepad
+  API and mobile touch events were NOT run (no browser/device here).
+- **Anti-vacuous**: `--corrupt-input deadzone` prints `CORRUPT input: action
+  'move_x' deadzone 0.25 -> 0.0 (sabotage landed)` first and turns edge raw 64
+  from 0 to 64; `--corrupt-input merge` prints its notice first and turns the
+  two-controller merge from 256 to 128. Gate asserts clean and sabotaged
+  values differ.
+- **Feature-off**: tiny no-input cart still 108 B sha256 `d15544cb...`
+  matching `main` head `73916d3`; `web/lila.wasm` + `runtime/wasm.wasm` still
+  983,715 B sha256 `cd8f1030...`; existing state goldens unchanged.
+- **Gate `scripts/test_input_actions.sh`**: **PASS 51 FAIL 0** — sample parse +
+  canonical dump, all 14 named errors with `file:line`, bake check, deadzone
+  boundaries 0/64/65/256/-64/-65, button edges/modifiers/native keyboard
+  shim, touch bits, controllers none/one/two/four (incl. neutral c0), Node web
+  shim test, LIR2 v4 record/replay native + Wasm, anti-vacuous deadzone/merge,
+  tiny + Wasm feature-off pins.
+- **Standing gates**: `cargo test --release` **410 lib + 195 bin pass, 0
+  failed, 2 ignored** (+4 input_format tests); `test_state_gate.sh` 90/90
+  hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `test_scene_format.sh`
+  PASS 22 FAIL 0 (updated stale runtime-dir pin to wasm-bytes + no scene code
+  in runtime/src, because Slice 2a legitimately grows native runner);
+  `render_gate.sh --strict` ALL GREEN. `build/render_gate` restored; `game.wav`
+  restored. No timing benchmark run for this slice.
+- **Open for Sanad**: verify web keyboard/Gamepad API events and real mobile
+  touch in a real browser/device; Slice 1 editor still must draw rotation and
+  sy/sz (open work, not a decision).
+
 The morning report for the 2026-12-18 22:08 CT to 2026-12-19 overnight run, with all five commits, end-of-run gates, open items, and pending Sanad's calls, is in [docs/RUN_2026-12-19_MORNING.md](docs/RUN_2026-12-19_MORNING.md).
 
 ## Run 2026-12-20 — Godot-parity Slice 1: `.lilascene` scene format

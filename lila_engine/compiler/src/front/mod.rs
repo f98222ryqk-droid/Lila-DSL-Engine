@@ -127,6 +127,7 @@ pub fn general_source(path: &str, ts_text: &str, lila: &str) -> crate::include::
         text: lila.to_string(),
         files: vec![crate::include::FileSrc { path: path.to_string(), text: ts_text.to_string() }],
         line_map: vec![(0, 1); lines],
+        input_actions: None,
     }
 }
 

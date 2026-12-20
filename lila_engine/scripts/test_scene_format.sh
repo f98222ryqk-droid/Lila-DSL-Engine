@@ -247,10 +247,10 @@ if [ "$WB" = "983715" ] && [ "$RB" = "983715" ] && [ "$WSHA" = "cd8f103023376393
 else
     bad "runtime wasm changed: web=$WB runtime=$RB sha=${WSHA:-missing}"
 fi
-if git -C "$ROOT/.." diff --quiet 990e444 -- lila_engine/runtime lila_engine/web/lila.wasm 2>/dev/null; then
-    ok "git diff 990e444 -- runtime web/lila.wasm is empty (head pin verified)"
+if git -C "$ROOT/.." diff --quiet 990e444 -- lila_engine/web/lila.wasm lila_engine/runtime/wasm.wasm 2>/dev/null && ! grep -Rq 'lilascene\|scene_format' "$ROOT/runtime/src" 2>/dev/null; then
+    ok "runtime wasm bytes match 990e444 and runtime/src has no scene-format code (Scene slice adds no runtime code; native runner may grow for later slices)"
 else
-    bad "runtime/web differs from commit 990e444"
+    bad "runtime wasm bytes or runtime source changed vs 990e444 scene-off baseline"
 fi
 
 echo

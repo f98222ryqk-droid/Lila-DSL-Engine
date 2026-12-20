@@ -35,6 +35,8 @@ pub struct Source {
     pub files: Vec<FileSrc>,
     /// per SPLICED line (1-based indexing: line_map[L-1]): (file idx, local line)
     pub line_map: Vec<(u16, u32)>,
+    /// Slice 2a: parsed action map from an `input_map "x.lainput"` line.
+    pub input_actions: Option<crate::input_format::InputMap>,
 }
 
 const MAX_DEPTH: usize = 16;
@@ -110,6 +112,41 @@ fn parse_scene_file_directive(line: &str) -> Option<Result<String, String>> {
     Some(Ok(path))
 }
 
+/// Parse one `input_map "path.lainput"` directive line (alone on its line,
+/// trailing `// comment` allowed). Returns None when the line is not one.
+fn parse_input_map_directive(line: &str) -> Option<Result<String, String>> {
+    let t = line.trim();
+    if !t.starts_with("input_map") {
+        return None;
+    }
+    if t.len() > 9 {
+        let b = t.as_bytes()[9];
+        if !b.is_ascii_whitespace() && b != b'"' {
+            return None;
+        }
+    }
+    let rest = t[9..].trim_start();
+    if !rest.starts_with('"') {
+        return Some(Err(format!(
+            "input_map directive must be `input_map \"file.lainput\"` (alone on its line), got '{}'",
+            t
+        )));
+    }
+    let end = match rest[1..].find('"') {
+        Some(e) => 1 + e,
+        None => return Some(Err(format!("input_map path is missing its closing quote: '{}'", t))),
+    };
+    let path = rest[1..end].to_string();
+    let tail = rest[end + 1..].trim();
+    if !tail.is_empty() && !tail.starts_with("//") {
+        return Some(Err(format!(
+            "input_map directive must be alone on its line (trailing junk '{}')",
+            tail
+        )));
+    }
+    Some(Ok(path))
+}
+
 fn load_file(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("cannot read '{}': {}", path.display(), e))
 }
@@ -120,6 +157,7 @@ struct Loader {
     out: String,
     /// canonical paths of the files currently on the include stack
     stack: Vec<PathBuf>,
+    input_actions: Option<crate::input_format::InputMap>,
 }
 
 impl Loader {
@@ -148,6 +186,38 @@ impl Loader {
         self.stack.push(canonical);
 
         for (li, line) in text.lines().enumerate() {
+            // Slice 2a: `input_map "x.lainput"` — parse, validate and lower
+            // the named action map now. The runtime never sees the text.
+            if let Some(mres) = parse_input_map_directive(line) {
+                match mres {
+                    Ok(rel) => {
+                        if self.input_actions.is_some() {
+                            return Err(format!("{}:{}: duplicate input_map directive (one map per build)", display, li + 1));
+                        }
+                        self.out.push('\n');
+                        self.line_map.push((file_idx, li as u32 + 1));
+                        let base = path.parent().unwrap_or_else(|| Path::new("."));
+                        let cand = base.join(&rel);
+                        let resolved: PathBuf = if cand.exists() { cand } else { PathBuf::from(&rel) };
+                        let display2 = resolved.display().to_string();
+                        let mut map = crate::input_format::load_input_file(&display2)
+                            .map_err(|e| e.render(&display2))?;
+                        let mode = crate::input_format::current_sabotage_mode();
+                        if let Some(msg) = crate::input_format::apply_sabotage(&mut map, mode) {
+                            println!("{}", msg);
+                        }
+                        let snippet = crate::input_format::lower_snippet(&map);
+                        for sl in snippet.lines() {
+                            self.out.push_str(sl);
+                            self.out.push('\n');
+                            self.line_map.push((file_idx, li as u32 + 1));
+                        }
+                        self.input_actions = Some(map);
+                        continue;
+                    }
+                    Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
+                }
+            }
             // Slice 1: `scene_file "x.lilascene"` — the compiler parses,
             // validates and lowers the scene file; the spliced LILA is baked
             // into the normal .libyte. Nothing reaches the runtime.
@@ -209,9 +279,9 @@ impl Loader {
 /// trivial one (still built — diag handles it uniformly).
 pub fn load(root: &Path) -> Result<Source, String> {
     let display = root.display().to_string();
-    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new() };
+    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None };
     l.append_file(root, display, 0)?;
-    Ok(Source { text: l.out, files: l.files, line_map: l.line_map })
+    Ok(Source { text: l.out, files: l.files, line_map: l.line_map, input_actions: l.input_actions })
 }
 
 #[cfg(test)]

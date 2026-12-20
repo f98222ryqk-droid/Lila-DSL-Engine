@@ -1,0 +1,156 @@
+# sample.lilainput — Slice 2a demo map.
+# Human-readable TOML subset: named actions, then bindings (file order is the
+# per-device priority order). The runtime never sees this text.
+
+format = "lilainput"
+version = 1
+name = "sample"
+
+[[action]]
+name = "move_x"
+kind = "axis"
+deadzone = 0.25
+
+[[action]]
+name = "move_y"
+kind = "axis"
+deadzone = 0.25
+
+[[action]]
+name = "jump"
+kind = "button"
+
+[[action]]
+name = "fire"
+kind = "button"
+
+# ---- move_x: horizontal axis ------------------------------------------------
+
+[[binding]]
+action = "move_x"
+device = "keyboard"
+key = "KeyA"
+value = -1.0
+
+[[binding]]
+action = "move_x"
+device = "keyboard"
+key = "KeyD"
+value = 1.0
+
+[[binding]]
+action = "move_x"
+device = "keyboard"
+key = "ArrowLeft"
+value = -1.0
+
+[[binding]]
+action = "move_x"
+device = "keyboard"
+key = "ArrowRight"
+value = 1.0
+
+[[binding]]
+action = "move_x"
+device = "gamepad"
+axis = "left_x"
+
+[[binding]]
+action = "move_x"
+device = "gamepad"
+button = "dpad_left"
+value = -1.0
+
+[[binding]]
+action = "move_x"
+device = "gamepad"
+button = "dpad_right"
+value = 1.0
+
+[[binding]]
+action = "move_x"
+device = "touch"
+area = "right"
+
+# ---- move_y: vertical axis --------------------------------------------------
+
+[[binding]]
+action = "move_y"
+device = "keyboard"
+key = "KeyW"
+value = -1.0
+
+[[binding]]
+action = "move_y"
+device = "keyboard"
+key = "KeyS"
+value = 1.0
+
+[[binding]]
+action = "move_y"
+device = "keyboard"
+key = "ArrowUp"
+value = -1.0
+
+[[binding]]
+action = "move_y"
+device = "keyboard"
+key = "ArrowDown"
+value = 1.0
+
+[[binding]]
+action = "move_y"
+device = "gamepad"
+axis = "left_y"
+
+[[binding]]
+action = "move_y"
+device = "gamepad"
+button = "dpad_up"
+value = -1.0
+
+[[binding]]
+action = "move_y"
+device = "gamepad"
+button = "dpad_down"
+value = 1.0
+
+# ---- jump: button -----------------------------------------------------------
+
+[[binding]]
+action = "jump"
+device = "keyboard"
+key = "Space"
+
+[[binding]]
+action = "jump"
+device = "gamepad"
+button = "a"
+
+[[binding]]
+action = "jump"
+device = "touch"
+area = "a"
+
+# ---- fire: button, with a shifted keyboard binding ---------------------------
+
+[[binding]]
+action = "fire"
+device = "keyboard"
+key = "KeyX"
+
+[[binding]]
+action = "fire"
+device = "keyboard"
+key = "KeyF"
+mod = "shift"
+
+[[binding]]
+action = "fire"
+device = "gamepad"
+button = "x"
+
+[[binding]]
+action = "fire"
+device = "touch"
+area = "b"

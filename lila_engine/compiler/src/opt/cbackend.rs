@@ -2091,7 +2091,7 @@ mod tests {
             dict_index: HashMap::new(), signals: vec![],
             signal_index: HashMap::new(), fn_index: HashMap::new(),
             scene_atom_ids: vec![], sprite_atoms: vec![],
-            music_atoms: vec![], anim_atoms: vec![],
+            music_atoms: vec![], anim_atoms: vec![], input_actions: None,
             tier_purity_ctx: None,
         };
         for (i, f) in ctx.fns.iter().enumerate() {

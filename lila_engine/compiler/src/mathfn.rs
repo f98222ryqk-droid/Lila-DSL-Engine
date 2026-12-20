@@ -87,6 +87,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "fsqrt", "fabs", "min", "max", "abs", "clamp", "lerp", "floor", "ceil", "round",
     "smoothstep", "sat", "sign", "powi", "remap",
     "key", "key_pressed", "key_released", "rand", "count", "anim", "swept_hit",
+    "action_value", "action_pressed", "action_just_pressed", "action_just_released",
     "dist", "dist_nearest", "v4u", "v4ux", "v4uy", "v4uz", "v4uw", "v4uadd",
 ];
 

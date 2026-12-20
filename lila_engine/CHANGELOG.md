@@ -2,6 +2,38 @@
 
 All notable changes to LILA Engine are recorded here.
 
+## [Unreleased] - 2026-12-20 (Godot-parity Slice 2a: named input actions)
+
+### Added
+
+- Human-readable `.lainput` action map (strict TOML subset, `version = 1`):
+  named `axis`/`button` actions with axis deadzones and keyboard (with
+  `none|shift|ctrl|alt` modifiers), gamepad button/axis and touch-area
+  bindings. Schema and tables in `docs/INPUT_ACTIONS.md`; demo
+  `demo/sample.lilainput` + `demo/input_actions.lila`.
+- Compile-time parser/validator in `compiler/src/input_format.rs` with 14
+  named `E_INPUT_*` errors carrying `file:line`; `lilac input check|dump`,
+  `input_map "file.lainput"` directive, and bake into ordinary LILA (hidden
+  raw-device pool + action state arrays). Runtime never parses map text.
+- Gameplay action builtins `action_value(#a)` (fixed),
+  `action_pressed/just_pressed/just_released(#a)` (bool); exact Q24.8
+  deadzone law (`abs(v) <= d -> 0`), first-nonzero merge over keyboard file
+  order, gamepad controllers 0..3, then touch; up to 4 controllers, missing =
+  neutral.
+- Native runner shims `--keys` (scripted keyboard events) and `--device`
+  (23-word raw device stream) via `runtime/src/input_actions.zig`; web/mobile
+  shim `web/input_actions.js` (DOM key events, Gamepad API polling, touch
+  pointer areas, `lila_pool_cell_write`). LIR2 v4 movie format (104 B/frame)
+  records raw device words; v3 and no-map carts unchanged.
+- Gate `scripts/test_input_actions.sh` (PASS 51 FAIL 0), helpers
+  `scripts/input_actions_replay.mjs` (Wasm replay of v4 movie on unchanged
+  `web/lila.wasm`) and `scripts/input_shim_test.mjs` (Node shim mapping + Wasm
+  pool write); anti-vacuous `--corrupt-input deadzone|merge`.
+- Feature-off bytes unchanged: tiny no-input `.libyte` 108 B sha256
+  `d15544cb...`; `web/lila.wasm`/`runtime/wasm.wasm` 983,715 B sha256
+  `cd8f1030...`. Untested here: real browser keyboard/Gamepad API events and
+  real mobile touch hardware (shim logic + Wasm integration covered in Node).
+
 ## [Unreleased] - 2026-12-20 (Godot-parity Slice 1: `.lilascene` scene format)
 
 ### Added

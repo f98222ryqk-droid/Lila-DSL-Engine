@@ -78,7 +78,7 @@ fn is_pure(e: &Expr) -> bool {
             if name == "rand" { return false; }
             // v17: a user-fn call is NOT provably pure at this pass's stage
             // (its body may call rand()) — conservatively impure.
-            if !matches!(name.as_str(), "key"|"sin"|"cos"|"ang"|"fixed"|"int"|"rand"|"anim"|"count"|"saved"|"savedf"|"dist"|"atan2"|"rad"|"swept_hit"|"proj3"|"projx"|"projy"|"projok"|"alen"|"min"|"max"|"abs"|"clamp"|"lerp"|"key_pressed"|"key_released"|"dist_nearest"|"asset") {
+            if !matches!(name.as_str(), "key"|"sin"|"cos"|"ang"|"fixed"|"int"|"rand"|"anim"|"count"|"saved"|"savedf"|"dist"|"atan2"|"rad"|"swept_hit"|"proj3"|"projx"|"projy"|"projok"|"alen"|"min"|"max"|"abs"|"clamp"|"lerp"|"key_pressed"|"key_released"|"dist_nearest"|"asset"|"action_value"|"action_pressed"|"action_just_pressed"|"action_just_released") {
                 return false;
             }
             args.iter().all(is_pure)

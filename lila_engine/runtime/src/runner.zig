@@ -43,6 +43,7 @@ const asset = @import("asset.zig"); // v24: the no-hash content plane (P24 plane
 const dream = @import("dream.zig");
 const cover = @import("cover.zig");
 const codec = @import("movie_codec.zig");
+const input_actions = @import("input_actions.zig"); // Slice 2a: host raw-device shim
 const tables = @import("tables.zig");
 // v23.10 whole-game AOT: the bridge that installs compiled Tier-0 fn
 // tables into the live VM (same module the .so hosts link).
@@ -126,6 +127,7 @@ const SAMPLES_PER_FRAME: u32 = SR / FPS; // 735
 const MOVIE_MAGIC = "LIR2";
 const MOVIE_MAGIC_V1 = "LIR1"; // legacy: no version field
 const MOVIE_VERSION = 3;
+const MOVIE_VERSION_RAW = 4; // Slice 2a: v3 + 23 raw device words per frame
 const MOVIE_VERSION_LEGACY_HASH = 2; // v1..v2: full-image Wyhash chains
 
 const ScriptFn = *const fn (frame: u32) u32;
@@ -400,6 +402,25 @@ fn domFramePpm(arena: std.mem.Allocator, sid: u32) ![]u8 {
     return std.mem.concat(arena, u8, &.{ hdr, rgb });
 }
 
+const InputKeyEv = struct {
+    frame: u32,
+    bit: u7,
+    down: bool,
+};
+
+fn parseDeviceWord(tok: []const u8) !u32 {
+    if (tok.len == 0) return error.BadDeviceWord;
+    if (tok[0] == '-') {
+        const v = try std.fmt.parseInt(i64, tok, 10);
+        if (v < -2147483648 or v > 2147483647) return error.BadDeviceWord;
+        return @bitCast(@as(i32, @intCast(v)));
+    }
+    if (tok.len > 2 and tok[0] == '0' and (tok[1] == 'x' or tok[1] == 'X')) {
+        return std.fmt.parseInt(u32, tok[2..], 16);
+    }
+    return std.fmt.parseInt(u32, tok, 10);
+}
+
 const JsEvent = struct {
     frame: u32 = 0,
     op: u8 = 0, // 0 click, 1 setvalue, 2 scroll
@@ -433,6 +454,10 @@ pub fn main(init: std.process.Init) !void {
     // ADDR_INPUT verbatim — no autopilot, and NO seed mixing, so a guest that
     // reads the same file writes the same word. Unused past the last line.
     var movie_path: ?[]const u8 = null;
+    // Slice 2a: native input shims — raw device stream (`--device`) and
+    // scripted keyboard events (`--keys`). Both write the hidden raw pool.
+    var device_path: ?[]const u8 = null;
+    var keys_path: ?[]const u8 = null;
     // --probe-pixel X@Y: name the row, the world hit and the visibility of ONE
     // pixel (Q18's proof tool; composes the same rows the picture uses).
     var probe_pixel_on = false;
@@ -669,6 +694,12 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--rewind") and i + 1 < args.len) {
             i += 1;
             rewind_n = std.fmt.parseInt(u32, args[i], 10) catch 0;
+        } else if (std.mem.eql(u8, args[i], "--device") and i + 1 < args.len) {
+            i += 1;
+            device_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--keys") and i + 1 < args.len) {
+            i += 1;
+            keys_path = args[i];
         } else if (std.mem.eql(u8, args[i], "--movie") and i + 1 < args.len) {
             i += 1;
             movie_path = args[i];
@@ -1621,8 +1652,9 @@ pub fn main(init: std.process.Init) !void {
         // G0.3 versioned movie header: LIR2 carries magic|version|frames;
         // legacy LIR1 is magic|frames (no version field) and reads forever.
         var n: u32 = 0;
-        var payload: usize = 8; // where the 12B/frame records start
-        var chain_legacy = true; // v1/v2: full-image Wyhash; v3: Merkle
+        var payload: usize = 8; // where the per-frame records start
+        var chain_legacy = true; // v1/v2: full-image Wyhash; v3+: Merkle
+        var movie_ver: u32 = 1;
         if (std.mem.eql(u8, m[0..4], MOVIE_MAGIC)) {
             if (m.len < 12) {
                 std.debug.print("replay: {s} is a truncated LIR movie\n", .{mp});
@@ -1630,32 +1662,65 @@ pub fn main(init: std.process.Init) !void {
                 return;
             }
             const ver = std.mem.readInt(u32, m[4..8], .little);
-            if (ver > MOVIE_VERSION) {
-                std.debug.print("replay: {s} is movie format v{d}; this engine speaks v{d} — get the matching engine generation\n", .{ mp, ver, MOVIE_VERSION });
+            if (ver > MOVIE_VERSION_RAW) {
+                std.debug.print("replay: {s} is movie format v{d}; this engine speaks v{d} — get the matching engine generation\n", .{ mp, ver, MOVIE_VERSION_RAW });
                 std.process.exit(1);
                 return;
             }
+            movie_ver = ver;
             n = std.mem.readInt(u32, m[8..12], .little);
             payload = 12;
             chain_legacy = ver <= MOVIE_VERSION_LEGACY_HASH;
         } else if (std.mem.eql(u8, m[0..4], MOVIE_MAGIC_V1)) {
             n = std.mem.readInt(u32, m[4..8], .little); // legacy: count at 4
             chain_legacy = true;
+            movie_ver = 1;
         } else {
             std.debug.print("replay: {s} is not an LIR1/LIR movie\n", .{mp});
             std.process.exit(1);
             return;
         }
+        const has_raw = movie_ver >= MOVIE_VERSION_RAW;
+        const stride: usize = if (has_raw) 12 + input_actions.RAW_WORDS * 4 else 12;
+        if (has_raw) {
+            if (input_actions.findRawPool() == null) {
+                std.debug.print("replay: {s} is v{d} (raw device stream) but this cart has no input_map raw pool\n", .{ mp, movie_ver });
+                std.process.exit(1);
+                return;
+            }
+        }
+        if (m.len < payload + @as(usize, n) * stride) {
+            std.debug.print("replay: {s} is truncated ({d}B for {d} frames at {d}B/frame)\n", .{ mp, m.len, n, stride });
+            std.process.exit(1);
+            return;
+        }
         std.debug.print("\n== replay verification (rollback-netcode primitive) ==\n", .{});
-        std.debug.print("movie: {s} — {d} frames, {d}B ({d}B/frame: u32 input + u64 state hash; chain: {s})\n", .{ mp, n, m.len, 12, if (chain_legacy) "v1-v24 full-image Wyhash" else "v25 incremental Merkle" });
+        std.debug.print("movie: {s} — {d} frames, {d}B ({d}B/frame: u32 input + u64 state hash{s}; chain: {s})\n", .{ mp, n, m.len, stride, if (has_raw) " + 23 raw device words" else "", if (chain_legacy) "v1-v24 full-image Wyhash" else "v25 incremental Merkle" });
         var sink: [SAMPLES_PER_FRAME]i16 = undefined;
         var mism: u32 = 0;
         var first_bad: u32 = 0xFFFFFFFF;
         var f: u32 = 0;
         while (f < n) : (f += 1) {
-            const off = payload + f * 12;
+            const off = payload + f * stride;
             const inp = std.mem.readInt(u32, m[off..][0..4], .little);
             const hexp = std.mem.readInt(u64, m[off + 4 ..][0..8], .little);
+            if (has_raw) {
+                var raw: [input_actions.RAW_WORDS]u32 = undefined;
+                var k: usize = 0;
+                while (k < input_actions.RAW_WORDS) : (k += 1) {
+                    raw[k] = std.mem.readInt(u32, m[off + 12 + k * 4 ..][0..4], .little);
+                }
+                const pool = input_actions.findRawPool() orelse {
+                    std.debug.print("replay: raw pool vanished\n", .{});
+                    std.process.exit(1);
+                    return;
+                };
+                if (!input_actions.writeRaw(pool, &raw)) {
+                    std.debug.print("replay: raw pool write failed at frame {d}\n", .{f});
+                    std.process.exit(1);
+                    return;
+                }
+            }
             c.wr32(c.ADDR_INPUT, inp);
             engine.frame();
             _ = audio.pull(&sink);
@@ -1734,6 +1799,11 @@ pub fn main(init: std.process.Init) !void {
     var main_inputs: std.ArrayList(u32) = .empty;
     defer main_inputs.deinit(arena);
     if (want_hashes) try main_hashes.ensureTotalCapacity(arena, frames);
+    const raw_pool: ?u32 = input_actions.findRawPool();
+    const has_raw = raw_pool != null;
+    var main_raw: std.ArrayList([input_actions.RAW_WORDS]u32) = .empty;
+    defer main_raw.deinit(arena);
+    if (record_path != null and has_raw) try main_raw.ensureTotalCapacity(arena, frames);
 
     const snap_every: u32 = @max(1, frames / 64);
     var snaps: []tt.Snapshot = &.{};
@@ -1905,6 +1975,112 @@ pub fn main(init: std.process.Init) !void {
         movie_masks = list.items;
         std.debug.print("movie: {d} input masks from {s}\n", .{ movie_masks.len, mp });
     }
+
+    // Slice 2a native shims: raw device stream (`--device`) and keyboard
+    // event script (`--keys`). Both write the hidden `__InputRaw` pool that
+    // the baked input map reads; a cart without an input map refuses them.
+    var device_frames: [][input_actions.RAW_WORDS]u32 = &.{};
+    if (device_path) |dp| {
+        var dbuf: [256 * 1024]u8 = undefined;
+        const text = dir.readFile(io, dp, &dbuf) catch |e| {
+            std.debug.print("device: cannot read {s}: {}\n", .{ dp, e });
+            std.process.exit(1);
+            return;
+        };
+        var list: std.ArrayList([input_actions.RAW_WORDS]u32) = .empty;
+        var lit = std.mem.splitScalar(u8, text, '\n');
+        while (lit.next()) |line0| {
+            const line = std.mem.trim(u8, line0, " \t\r");
+            if (line.len == 0 or line[0] == '#') continue;
+            var toks = std.mem.tokenizeAny(u8, line, " \t");
+            var w: [input_actions.RAW_WORDS]u32 = [_]u32{0} ** input_actions.RAW_WORDS;
+            var nw: usize = 0;
+            while (toks.next()) |tk| {
+                if (nw >= input_actions.RAW_WORDS) {
+                    std.debug.print("device: more than {d} words in a frame line ({s})\n", .{ input_actions.RAW_WORDS, dp });
+                    std.process.exit(1);
+                    return;
+                }
+                w[nw] = parseDeviceWord(tk) catch {
+                    std.debug.print("device: bad word '{s}' in {s}\n", .{ tk, dp });
+                    std.process.exit(1);
+                    return;
+                };
+                nw += 1;
+            }
+            if (nw != input_actions.RAW_WORDS) {
+                std.debug.print("device: frame line has {d} words, expected {d} ({s})\n", .{ nw, input_actions.RAW_WORDS, dp });
+                std.process.exit(1);
+                return;
+            }
+            try list.append(arena, w);
+        }
+        device_frames = list.items;
+        std.debug.print("device: {d} raw frame(s) from {s}\n", .{ device_frames.len, dp });
+    }
+    var key_events: []InputKeyEv = &.{};
+    if (keys_path) |kp| {
+        var kbuf: [64 * 1024]u8 = undefined;
+        const text = dir.readFile(io, kp, &kbuf) catch |e| {
+            std.debug.print("keys: cannot read {s}: {}\n", .{ kp, e });
+            std.process.exit(1);
+            return;
+        };
+        var list: std.ArrayList(InputKeyEv) = .empty;
+        var lit = std.mem.splitScalar(u8, text, '\n');
+        while (lit.next()) |line0| {
+            const line = std.mem.trim(u8, line0, " \t\r");
+            if (line.len == 0 or line[0] == '#') continue;
+            var toks = std.mem.tokenizeAny(u8, line, " \t");
+            const ft = toks.next() orelse continue;
+            const kn = toks.next() orelse {
+                std.debug.print("keys: line needs `<frame> <KeyName> down|up`: '{s}'\n", .{line});
+                std.process.exit(1);
+                return;
+            };
+            const at = toks.next() orelse {
+                std.debug.print("keys: line needs `<frame> <KeyName> down|up`: '{s}'\n", .{line});
+                std.process.exit(1);
+                return;
+            };
+            if (toks.next() != null) {
+                std.debug.print("keys: trailing tokens on '{s}'\n", .{line});
+                std.process.exit(1);
+                return;
+            }
+            const fr = std.fmt.parseInt(u32, ft, 10) catch {
+                std.debug.print("keys: bad frame '{s}' in {s}\n", .{ ft, kp });
+                std.process.exit(1);
+                return;
+            };
+            const bit = input_actions.keyBit(kn) orelse {
+                std.debug.print("keys: unknown key name '{s}' in {s}\n", .{ kn, kp });
+                std.process.exit(1);
+                return;
+            };
+            const down = if (std.mem.eql(u8, at, "down")) true else if (std.mem.eql(u8, at, "up")) false else {
+                std.debug.print("keys: action must be down or up, got '{s}' in {s}\n", .{ at, kp });
+                std.process.exit(1);
+                return;
+            };
+            try list.append(arena, .{ .frame = fr, .bit = bit, .down = down });
+        }
+        key_events = list.items;
+        std.debug.print("keys: {d} event(s) from {s}\n", .{ key_events.len, kp });
+    }
+    if (device_frames.len > 0 and key_events.len > 0) {
+        std.debug.print("--device and --keys are mutually exclusive\n", .{});
+        std.process.exit(1);
+        return;
+    }
+    if ((device_frames.len > 0 or key_events.len > 0) and !has_raw) {
+        std.debug.print("--device/--keys need a cart with an input_map raw pool\n", .{});
+        std.process.exit(1);
+        return;
+    }
+    var key_ev_i: usize = 0;
+    var keys_lo: u32 = 0;
+    var keys_hi: u32 = 0;
 
     // general browser test hooks: scripted DOM events (click / setvalue / scroll)
     if (js_events_path) |ep| {
@@ -2085,6 +2261,34 @@ pub fn main(init: std.process.Init) !void {
             const mix: u32 = @truncate(seed *% 0x9E3779B97F4A7C15);
             input_word ^= mix;
         }
+        // Slice 2a: host raw device snapshot -> hidden `__InputRaw` pool.
+        // The baked poll (running before the game update) turns it into
+        // action values; zero raw state is neutral, never an error.
+        var raw_words: [input_actions.RAW_WORDS]u32 = [_]u32{0} ** input_actions.RAW_WORDS;
+        if (has_raw) {
+            if (device_frames.len > 0) {
+                if (frame < device_frames.len) raw_words = device_frames[frame];
+            } else if (key_events.len > 0) {
+                while (key_ev_i < key_events.len and key_events[key_ev_i].frame == frame) : (key_ev_i += 1) {
+                    const ev = key_events[key_ev_i];
+                    if (ev.bit < 32) {
+                        const mask: u32 = @as(u32, 1) << @intCast(ev.bit);
+                        if (ev.down) keys_lo |= mask else keys_lo &= ~mask;
+                    } else {
+                        const mask: u32 = @as(u32, 1) << @intCast(ev.bit - 32);
+                        if (ev.down) keys_hi |= mask else keys_hi &= ~mask;
+                    }
+                }
+                raw_words[0] = keys_lo;
+                raw_words[1] = keys_hi;
+            }
+            if (!input_actions.writeRaw(raw_pool.?, &raw_words)) {
+                std.debug.print("input: raw pool write failed at frame {d}\n", .{frame});
+                std.process.exit(1);
+                return;
+            }
+        }
+        if (record_path != null and has_raw) try main_raw.append(arena, raw_words);
         c.wr32(c.ADDR_INPUT, input_word);
         while (js_ev_i < js_event_n and js_events[js_ev_i].frame == frame) : (js_ev_i += 1) {
             const ev = js_events[js_ev_i];
@@ -3250,20 +3454,29 @@ pub fn main(init: std.process.Init) !void {
     if (record_path) |rp| {
         var mov: std.ArrayList(u8) = .empty;
         defer mov.deinit(arena);
+        const raw_ver: u32 = if (has_raw) MOVIE_VERSION_RAW else MOVIE_VERSION;
         try mov.appendSlice(arena, MOVIE_MAGIC);
         var b4: [4]u8 = undefined;
-        std.mem.writeInt(u32, &b4, MOVIE_VERSION, .little);
+        std.mem.writeInt(u32, &b4, raw_ver, .little);
         try mov.appendSlice(arena, &b4);
         std.mem.writeInt(u32, &b4, @intCast(main_inputs.items.len), .little);
         try mov.appendSlice(arena, &b4);
-        for (main_inputs.items, main_hashes.items) |inp, h| {
+        for (main_inputs.items, main_hashes.items, 0..) |inp, h, fi| {
             var b: [12]u8 = undefined;
             std.mem.writeInt(u32, b[0..4], inp, .little);
             std.mem.writeInt(u64, b[4..12], h, .little);
             try mov.appendSlice(arena, &b);
+            if (has_raw) {
+                const raw = main_raw.items[fi];
+                var rb: [input_actions.RAW_WORDS * 4]u8 = undefined;
+                for (raw, 0..) |w, wi| {
+                    std.mem.writeInt(u32, rb[wi * 4 ..][0..4], w, .little);
+                }
+                try mov.appendSlice(arena, &rb);
+            }
         }
         try dir.writeFile(io, .{ .sub_path = rp, .data = mov.items });
-        std.debug.print("movie: wrote {s} ({d} frames, {d}B — input log + state-hash chain)\n", .{ rp, main_inputs.items.len, mov.items.len });
+        std.debug.print("movie: wrote {s} ({d} frames, {d}B — input log + state-hash chain{s})\n", .{ rp, main_inputs.items.len, mov.items.len, if (has_raw) " + raw device stream" else "" });
     }
 
     // ---------------- deterministic rewind + fork ---------------------------

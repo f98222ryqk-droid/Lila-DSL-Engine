@@ -17,6 +17,8 @@ Where to look next:
   [TEXT.md](TEXT.md), [AUDIO.md](AUDIO.md), [LIGHTING.md](LIGHTING.md).
 - Scene format (`.lilascene`, versioned TOML tree compiled by `lilac`):
   [SCENE_FORMAT.md](SCENE_FORMAT.md).
+- Named input actions (`.lainput`, compile-time baked map, shims, replay):
+  [INPUT_ACTIONS.md](INPUT_ACTIONS.md).
   The physics and texture detail also lives in [PHYS3D.md](PHYS3D.md) and
   [TEXTURE.md](TEXTURE.md).
 

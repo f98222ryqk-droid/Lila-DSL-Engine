@@ -24,6 +24,8 @@ pub mod include;
 /// Slice 1 (Godot-parity roadmap): the `.lilascene` scene format, tree
 /// model, compile-time validation and save path (dev-time only).
 pub mod scene_format;
+/// Slice 2a: `.lainput` named input actions (compile-time parser + bake).
+pub mod input_format;
 pub mod ast;
 pub mod parser;
 pub mod checker;
@@ -342,6 +344,7 @@ pub fn compile_to_libyte(src: &str, zig_opt_path: Option<&str>, base_dir: Option
         text: src.to_string(),
         files: vec![include::FileSrc { path: String::new(), text: src.to_string() }],
         line_map: Vec::new(),
+        input_actions: None,
     };
     compile_source(&source, zig_opt_path, base_dir, None, None)
 }
@@ -481,6 +484,7 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     let mut prog = p.parse_program()?;
     drain_parse_errors(&p)?; // v23.2: report EVERY syntax error, not the first
     let atom_names = std::mem::take(&mut p.atom_names);
+    prog.input_actions = source.input_actions.clone();
 
     // ---- v53 NAMESPACES + VISIBILITY (the scope layer) — FIRST, before
     // every synthesis pass: resolve every reference through the namespace
@@ -509,6 +513,24 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     // synth doctrine: the runtime never knows they existed).
     let gp_rows = gameplay::expand(&mut prog)?;
     synth_rows.extend(gp_rows);
+
+    // Slice 2a: the generated input poll runs before the game's own init and
+    // update (function index order = run order in the VM). Move the hidden
+    // entry points to the front, init first, update second.
+    if prog.input_actions.is_some() {
+        let mut generated: Vec<crate::ast::FnDecl> = Vec::new();
+        let mut rest: Vec<crate::ast::FnDecl> = Vec::new();
+        for f in prog.fns.drain(..) {
+            if f.name == "__input_map_init" || f.name == "__input_map_update" {
+                generated.push(f);
+            } else {
+                rest.push(f);
+            }
+        }
+        generated.sort_by_key(|f| if f.name == "__input_map_init" { 0 } else { 1 });
+        generated.extend(rest);
+        prog.fns = generated;
+    }
 
     // ---- SUBSYSTEM 4 (audio): fit every `sfx #x { from: "y.wav" }` NOW, at
     // build time. The .wav is a dev asset: it never ships, and the runtime

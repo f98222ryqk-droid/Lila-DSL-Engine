@@ -35,6 +35,7 @@ pub fn to_source(ir: &crate::front::ir::LilaFrontIr) -> Source {
             .map(|f| FileSrc { path: f.path.clone(), text: f.text.clone() })
             .collect(),
         line_map,
+        input_actions: None,
     }
 }
 
