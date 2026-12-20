@@ -1,0 +1,19 @@
+format = "lilascene"
+version = 1
+name = "nav_split"
+[[node]]
+name = "A"
+type = "3D"
+position = [0.0, 0.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "static"
+half = [1.0, 0.5, 1.0]
+[[node]]
+name = "B"
+type = "3D"
+position = [10.0, 0.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "static"
+half = [1.0, 0.5, 1.0]

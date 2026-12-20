@@ -88,3 +88,7 @@ pub const STARFIELD: bool = true;
 /// 0 = compiled out (dead-feature strip: no joint solver, CCD sweep or trigger
 /// state reaches the Wasm image.
 pub const PHYSICS_JOINTS: bool = true;
+
+/// Slice 8: 3D NavMesh bake/runtime. Off by default: a cart that does not
+/// use navigation carries no nav code. Set navmesh=1 to enable.
+pub const NAVMESH: bool = false;

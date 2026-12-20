@@ -1,0 +1,11 @@
+format = "lilascene"
+version = 1
+name = "nav_slope_bad"
+[[node]]
+name = "Ramp"
+type = "3D"
+position = [0.0, 0.0, 0.0]
+rotation = [0.0, 0.0, 60.0]
+scale = [1.0, 1.0, 1.0]
+body = "static"
+half = [5.0, 0.5, 5.0]

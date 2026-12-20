@@ -1,0 +1,10 @@
+format = "lilascene"
+version = 1
+name = "nav_no_surface"
+[[node]]
+name = "Marker"
+type = "3D"
+position = [0.0, 0.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+shape = "box"

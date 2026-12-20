@@ -1,0 +1,21 @@
+format = "lilascene"
+version = 1
+name = "nav_floor_wall"
+width = 128
+height = 128
+[[node]]
+name = "Floor"
+type = "3D"
+position = [0.0, 0.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "static"
+half = [5.0, 0.5, 5.0]
+[[node]]
+name = "Wall"
+type = "3D"
+position = [0.0, 2.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "static"
+half = [1.0, 2.0, 1.0]

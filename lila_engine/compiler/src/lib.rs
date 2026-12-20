@@ -24,6 +24,8 @@ pub mod include;
 /// Slice 1 (Godot-parity roadmap): the `.lilascene` scene format, tree
 /// model, compile-time validation and save path (dev-time only).
 pub mod scene_format;
+/// Slice 8a: compile-time NavMesh bake and `.linav` format.
+pub mod nav_format;
 /// Slice 2a: `.lainput` named input actions (compile-time parser + bake).
 pub mod input_format;
 /// Slice 6a: `.lilafsm` state-machine graph format, compile-time parser and lowering.

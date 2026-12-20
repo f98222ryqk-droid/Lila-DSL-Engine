@@ -1494,6 +1494,68 @@ fn main() {
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
             }
         }
+        // Slice 8a: compile-time NavMesh bake from a .lilascene.
+        "nav" => {
+            if args.len() < 3 {
+                eprintln!("usage: lilac nav <scene.lilascene> [--cell N --radius N --height N --slope N] [--dump] [--out file]");
+                std::process::exit(2);
+            }
+            if !nav_format::navmesh_knob_on() {
+                eprintln!("error[{}]: NAVMESH knob is off; enable navmesh=1 / LILAC_NAVMESH=1 to bake", nav_format::E_NAV_KNOB_OFF);
+                std::process::exit(1);
+            }
+            let scene_path = &args[2];
+            let mut mesh = if scene_path.ends_with(".linav") {
+                let bytes = match std::fs::read(scene_path) {
+                    Ok(b) => b,
+                    Err(e) => { eprintln!("error[{}]: cannot read '{}': {}", nav_format::E_NAV_BAD_INPUT, scene_path, e); std::process::exit(1); }
+                };
+                match nav_format::read_linav(&bytes) {
+                    Ok(m) => m,
+                    Err(e) => { eprintln!("{}", e.render()); std::process::exit(1); }
+                }
+            } else {
+            let scene = match scene_format::load_scene_file(scene_path) {
+                Ok(s) => s,
+                Err(e) => { eprintln!("error: {}", e.render(scene_path)); std::process::exit(1); }
+            };
+            let mut params = nav_format::NavParams::default();
+            let parse_flag = |flag: &str, dest: &mut scene_format::Fix32| -> Result<(), String> {
+                if let Some(v) = flag_value(&args, flag)? {
+                    let f: f64 = v.parse().map_err(|_| format!("{} needs a decimal number, got '{}'", flag, v))?;
+                    *dest = scene_format::Fix32::from_f64(f, 0, flag).map_err(|e| e.msg)?;
+                }
+                Ok(())
+            };
+            if let Err(e) = parse_flag("--cell", &mut params.cell)
+                .and_then(|_| parse_flag("--radius", &mut params.radius))
+                .and_then(|_| parse_flag("--height", &mut params.height))
+                .and_then(|_| parse_flag("--slope", &mut params.slope))
+            {
+                eprintln!("error[{}]: {}", nav_format::E_NAV_BAD_INPUT, e);
+                std::process::exit(1);
+            }
+            match nav_format::bake_scene(&scene, &params) {
+                Ok(m) => m,
+                Err(e) => { eprintln!("{}", e.render()); std::process::exit(1); }
+            }
+            };
+            if args.iter().any(|a| a == "--corrupt-cell-height") {
+                if let Some(line) = nav_format::corrupt_cell_height(&mut mesh) {
+                    println!("{}", line);
+                }
+            }
+            if let Ok(Some(out_path)) = flag_value(&args, "--out") {
+                let bytes = nav_format::write_linav(&mesh);
+                if let Err(e) = std::fs::write(&out_path, &bytes) {
+                    eprintln!("error[{}]: cannot write '{}': {}", nav_format::E_NAV_BAD_INPUT, out_path, e);
+                    std::process::exit(1);
+                }
+            }
+            if args.iter().any(|a| a == "--dump") || flag_value(&args, "--out").ok().flatten().is_none() {
+                print!("{}", nav_format::dump_navmesh(&mesh));
+            }
+        }
         // v18 FORGE — the whole-game optimizer verb.
         "forge" => {
             if args.len() < 3 {

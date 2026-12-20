@@ -1,0 +1,11 @@
+format = "lilascene"
+version = 1
+name = "nav_too_large"
+[[node]]
+name = "Big"
+type = "3D"
+position = [0.0, 0.0, 0.0]
+rotation = [0.0, 0.0, 0.0]
+scale = [1.0, 1.0, 1.0]
+body = "static"
+half = [100.0, 0.5, 100.0]
