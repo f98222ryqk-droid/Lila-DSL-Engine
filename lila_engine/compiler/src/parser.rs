@@ -3155,6 +3155,23 @@ impl Parser {
             // (x,y,z,hx,hy,hz,rx,ry,rz,rgba); the legacy form is 6 args.
             let box_kind = crate::gen_spec_registry::drawq_kind_id("box");
             let mesh_kind = crate::gen_spec_registry::drawq_kind_id("mesh");
+            let terrain_kind = crate::gen_spec_registry::drawq_kind_id("terrain");
+            if vals.len() == 9 && kind.is_some() && kind == terrain_kind {
+                let mut it = vals.into_iter();
+                let _unused = it.next().unwrap();
+                let x = it.next().unwrap();
+                let y = it.next().unwrap();
+                let z = it.next().unwrap();
+                let rx = it.next().unwrap();
+                let ry = it.next().unwrap();
+                let rz = it.next().unwrap();
+                let mat = it.next().unwrap();
+                let rgba = it.next().unwrap();
+                return Ok(Stmt::DrawQ { kind, arch, x, y, z,
+                    r: Expr::IntLit(0), tok: mat, rgba,
+                    obox: Some(crate::ast::OBox { hx: Expr::IntLit(0), hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx, ry, rz }),
+                });
+            }
             if vals.len() == 9 && kind.is_some() && kind == mesh_kind {
                 let mut it = vals.into_iter();
                 let mesh_slot = it.next().unwrap();

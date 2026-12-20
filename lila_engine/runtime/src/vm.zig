@@ -2331,6 +2331,18 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const x = pop();
             aot_bridge.lila_drawq_tmesh(a, x, y, z, mesh, mat, rx, ry, rz, rgba);
         },
+        c.OP_DRAWQ_TERRAIN => {
+            const rgba = pop();
+            const rz = pop();
+            const ry = pop();
+            const rx = pop();
+            const mat = pop();
+            const arr = pop();
+            const z = pop();
+            const y = pop();
+            const x = pop();
+            aot_bridge.lila_drawq_terrain(a, x, y, z, arr, mat, rx, ry, rz, rgba);
+        },
         c.OP_DRAWQ_OBOX => {
             // Slice 3b: oriented box. Source push order is x, y, z, hx, hy,
             // hz, rx, ry, rz, rgba -> pop reverse. rx/ry/rz are raw ang cells.

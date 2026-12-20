@@ -149,8 +149,8 @@ TINY_BYTES="$(stat -c '%s' "$TMP/tiny.libyte" 2>/dev/null || echo 0)"
 echo "  engine Wasm: web/lila.wasm $WASM_BYTES B sha256 $WASM_SHA"
 echo "  editor cart: web/editor_kit.libyte $CART_BYTES B"
 echo "  no-editor game: tiny cart $TINY_BYTES B + the same engine Wasm $WASM_BYTES B (editor adds 0 B to the engine)"
-if [ "$WASM_BYTES" = "1042739" ] \
-    && [ "$WASM_SHA" = "fd1faaa93f71d6e88b8720305806cafe47de0ef09dad0abc21b47c43963eebf2" ] \
+if [ "$WASM_BYTES" = "1075943" ] \
+    && [ "$WASM_SHA" = "66a929e93b077313912eca9be1d883e7564bec0926773666764a4c1d3b64b7c3" ] \
     && [ "$CART_BYTES" = "12442" ] \
     && cmp -s "$ROOT/web/lila.wasm" "$ROOT/runtime/wasm.wasm" \
     && [ "$TINY_BYTES" = "108" ] \

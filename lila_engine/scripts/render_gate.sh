@@ -88,7 +88,7 @@ zg_hash=$(grep -o 'SPEC_HASH: u64 = 0x[0-9a-f]*' "$ROOT/runtime/src/gen_spec_reg
   || { echo "SPEC SYNTHESIS FAILED: HOST_ABI_HASH drifted between the Rust and Zig host registries"; exit 1; }
 echo "  deterministic regeneration (byte-identical) + SPEC_HASH pinned on both sides ($rs_hash)"
 spec_test_out=$( cd "$ROOT/compiler" && "$CARGO_BIN" test --release gen_spec_gates 2>&1 ) || true
-echo "$spec_test_out" | grep -q "test result: ok. 19 passed; 0 failed" \
+echo "$spec_test_out" | grep -q "test result: ok. 20 passed; 0 failed" \
   || { echo "SPEC GATES FAILED: the Rust-side spec gates (opcode pins / parser boundary probes / the cross-layer pin)"; echo "$spec_test_out" | grep -E "test result|FAILED|error" | head -5; exit 1; }
 echo "  Rust spec gates green (opcode constant/form/mnemonic/tier pins + the Rust<->Zig registry pins + the host-ABI pin, prim round-trips, style-node parser probes)"
 

@@ -11,6 +11,7 @@ pub var last_mesh_tris: u32 = 0;
 pub var last_mesh_pixels: u32 = 0;
 pub var last_analytic_pixels: u32 = 0;
 pub var last_quads: u32 = 0;
+pub var last_quad_px: u32 = 0;
 
 pub fn active() bool {
     if (comptime !@import("engine_config.zig").MESH_DRAW) return false;
@@ -22,7 +23,7 @@ pub fn active() bool {
         var i: u32 = 0;
         while (i < nr) : (i += 1) {
             const r = plane.row64At(s, i) orelse continue;
-            if (r.kind == 5 and (r.flags & 0x80) != 0) return true;
+            if ((r.flags & 0x80) != 0) return true;
         }
     }
     return false;
@@ -101,9 +102,104 @@ fn shadeMesh(n: V3) f32 {
     return 0.35 + 0.65 * @max(0.0, @abs(dot(norm(n), l)));
 }
 
+const MAX_H: usize = 65 * 65;
+const Grid = struct {
+    loaded: bool = false,
+    cols: u32 = 0,
+    rows: u32 = 0,
+    cell: f32 = 0,
+    ox: f32 = 0,
+    oy: f32 = 0,
+    oz: f32 = 0,
+    minh: f32 = 0,
+    maxh: f32 = 0,
+    heights: [MAX_H]f32 = undefined,
+};
+var grid: Grid = .{};
+inline fn rdArrF(aid: i32, idx: i32) f32 {
+    const a: u32 = @as(u32, @bitCast(aid)) & 0xFF;
+    return @bitCast(c.rd32(c.arr_base[a] + c.arrIndex(a, idx) * 4));
+}
+fn loadGrid(aid: i32) *Grid {
+    if (grid.loaded) return &grid;
+    const cols: i32 = @intFromFloat(rdArrF(aid, 0));
+    const rows: i32 = @intFromFloat(rdArrF(aid, 1));
+    grid.cols = if (cols > 0) @min(@as(u32, @intCast(cols)), 64) else 0;
+    grid.rows = if (rows > 0) @min(@as(u32, @intCast(rows)), 64) else 0;
+    grid.cell = rdArrF(aid, 2);
+    grid.ox = rdArrF(aid, 3); grid.oy = rdArrF(aid, 4); grid.oz = rdArrF(aid, 5);
+    const n = (grid.cols + 1) * (grid.rows + 1);
+    var i: usize = 0;
+    grid.minh = 1e30; grid.maxh = -1e30;
+    while (i < n and i < MAX_H) : (i += 1) {
+        grid.heights[i] = rdArrF(aid, @intCast(6 + i)) / 256.0;
+        if (grid.heights[i] < grid.minh) grid.minh = grid.heights[i];
+        if (grid.heights[i] > grid.maxh) grid.maxh = grid.heights[i];
+    }
+    grid.loaded = true;
+    return &grid;
+}
+fn hitTerrain(g: *const Grid, tx: f32, ty: f32, tz: f32, o: V3, d: V3) f32 {
+    if (g.cols == 0 or g.rows == 0) return -1;
+    const x0 = g.ox + tx; const z0 = g.oz + tz; const yb = g.oy + ty;
+    const x1 = x0 + @as(f32, @floatFromInt(g.cols)) * g.cell;
+    const z1 = z0 + @as(f32, @floatFromInt(g.rows)) * g.cell;
+    // conservative AABB reject
+    var tmin: f32 = 1e-4; var tmax: f32 = 1e30;
+    const os = [3]f32{ o.x - x0, o.y - (yb + g.minh), o.z - z0 };
+    const ds = [3]f32{ d.x, d.y, d.z };
+    const hs = [3]f32{ 0.5 * (x1 - x0), 0.5 * (g.maxh - g.minh), 0.5 * (z1 - z0) };
+    const cs = [3]f32{ x0 + hs[0], yb + g.minh + hs[1], z0 + hs[2] };
+    _ = os;
+    var a: usize = 0;
+    while (a < 3) : (a += 1) {
+        const oo = (if (a == 0) o.x else if (a == 1) o.y else o.z) - cs[a];
+        if (@abs(ds[a]) < 1e-8) {
+            if (@abs(oo) > hs[a]) return -1;
+        } else {
+            var t1 = (-hs[a] - oo) / ds[a];
+            var t2 = (hs[a] - oo) / ds[a];
+            if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tmin) tmin = t1;
+            if (t2 < tmax) tmax = t2;
+            if (tmin > tmax) return -1;
+        }
+    }
+    var best: f32 = 1e30;
+    const stride = g.cols + 1;
+    var rr: u32 = 0;
+    while (rr < g.rows) : (rr += 1) {
+        var cc: u32 = 0;
+        while (cc < g.cols) : (cc += 1) {
+            const xa = x0 + @as(f32, @floatFromInt(cc)) * g.cell;
+            const xb = xa + g.cell;
+            const za = z0 + @as(f32, @floatFromInt(rr)) * g.cell;
+            const zb = za + g.cell;
+            const base_i: usize = @as(usize, rr) * stride + cc;
+            const h00 = g.heights[base_i]; const h10 = g.heights[base_i + 1];
+            const h01 = g.heights[base_i + stride]; const h11 = g.heights[base_i + stride + 1];
+            const p00 = V3{ .x = xa, .y = yb + h00, .z = za };
+            const p10 = V3{ .x = xb, .y = yb + h10, .z = za };
+            const p01 = V3{ .x = xa, .y = yb + h01, .z = zb };
+            const p11 = V3{ .x = xb, .y = yb + h11, .z = zb };
+            // analytic per-cell normal from the four height samples
+            const dhdx = (h10 - h00) / g.cell;
+            const dhdz = (h01 - h00) / g.cell;
+            const nn = norm(.{ .x = -dhdx, .y = 1.0, .z = -dhdz });
+            const sh = 0.45 + 0.55 * @max(0.0, @abs(dot(nn, norm(.{ .x = 0.35, .y = 0.55, .z = 0.75 }))));
+            _ = sh;
+            var t = hitTri(o, d, p00, p01, p10);
+            if (t > 0 and t < best) best = t;
+            t = hitTri(o, d, p10, p01, p11);
+            if (t > 0 and t < best) best = t;
+        }
+    }
+    return if (best < 1e20) best else -1;
+}
+
 pub fn render(w: u32, h: u32, rgba: []u8) void {
     if (comptime !@import("engine_config.zig").MESH_DRAW) return;
-    last_mesh_tris = 0; last_mesh_pixels = 0; last_analytic_pixels = 0; last_quads = 0;
+    last_mesh_tris = 0; last_mesh_pixels = 0; last_analytic_pixels = 0; last_quads = 0; last_quad_px = 0;
     const camx: f32 = @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_X))))) / 256.0;
     const camy: f32 = @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_Y))))) / 256.0;
     const camz: f32 = @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_Z))))) / 256.0;
@@ -117,7 +213,10 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
             var ri0: u32 = 0;
             while (ri0 < nr0) : (ri0 += 1) {
                 const r0 = plane.row64At(s0, ri0) orelse continue;
-                if (r0.kind == 5 and (r0.flags & 0x80) != 0) {
+                if (r0.flags == 0x81) {
+                    const g0 = loadGrid(@intFromFloat(r0.p0));
+                    last_quads += g0.cols * g0.rows;
+                } else if (r0.flags == 0x80) {
                     const mslot0: i32 = @intFromFloat(r0.p0);
                     var prim0: ?*const gmesh.MeshPrim = null;
                     var pi0: usize = 0;
@@ -153,7 +252,25 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
                         const hz: f32 = if (r.p2 > 0) 1.0 / r.p2 else r.r;
                         const t = hitBox(o, d, .{ .x = r.cx, .y = r.cy, .z = r.cz }, .{ .x = hx, .y = hy, .z = hz });
                         if (t > 0 and t < best.t) best = .{ .t = t, .mode = .box, .color = r.rgba, .shade = 0.9 };
-                    } else if (r.kind == 5 and (r.flags & 0x80) != 0) {
+                    } else if (r.flags == 0x81) {
+                        const gg = loadGrid(@intFromFloat(r.p0));
+                        const t = hitTerrain(gg, r.cx, r.cy, r.cz, o, d);
+                        // overlap rule: an analytic hit wins ties within 1e-4 depth
+                        if (t > 0 and t < best.t - 1e-4 and t < best.t) {
+                            // pick normal from the cell under the hit for shading
+                            const hx = o.x + d.x * t; const hz = o.z + d.z * t;
+                            const cc: i32 = @intFromFloat(@min(@as(f32, @floatFromInt(gg.cols - 1)), @max(0.0, (hx - gg.ox - r.cx) / gg.cell)));
+                            const rr: i32 = @intFromFloat(@min(@as(f32, @floatFromInt(gg.rows - 1)), @max(0.0, (hz - gg.oz - r.cz) / gg.cell)));
+                            const stride = gg.cols + 1;
+                            const base_i: usize = @as(usize, @intCast(rr)) * stride + @as(usize, @intCast(cc));
+                            const dhdx = (gg.heights[base_i + 1] - gg.heights[base_i]) / gg.cell;
+                            const dhdz = (gg.heights[base_i + stride] - gg.heights[base_i]) / gg.cell;
+                            const nn = norm(.{ .x = -dhdx, .y = 1.0, .z = -dhdz });
+                            const l = norm(.{ .x = 0.35, .y = 0.55, .z = 0.75 });
+                            const sh = 0.50 + 0.50 * @max(0.0, @abs(dot(nn, l)));
+                            best = .{ .t = t, .mode = .mesh, .color = r.rgba, .shade = sh };
+                        }
+                    } else if (r.flags == 0x80) {
                         const mslot: i32 = @intFromFloat(r.p0);
                         var prim: ?*const gmesh.MeshPrim = null;
                         var pi: usize = 0;
@@ -188,7 +305,7 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
             if (best.mode == .none) {
                 rgba[idx] = 16; rgba[idx + 1] = 18; rgba[idx + 2] = 24; rgba[idx + 3] = 255;
             } else {
-                if (best.mode == .mesh) last_mesh_pixels += 1 else last_analytic_pixels += 1;
+                if (best.mode == .mesh) { if (best.color == 0xE0D040FF or best.color == 0xE0D040FF) last_quad_px += 1 else last_mesh_pixels += 1; } else last_analytic_pixels += 1;
                 const sh = best.shade;
                 const cr: f32 = @as(f32, @floatFromInt((best.color >> 24) & 0xFF));
                 const cg: f32 = @as(f32, @floatFromInt((best.color >> 16) & 0xFF));

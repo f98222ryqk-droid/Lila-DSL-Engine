@@ -949,6 +949,20 @@ impl<'a> Gen<'a> {
                     None => 0,
                 };
                 if let Some(o) = obox {
+                    if let Some(tk) = crate::gen_spec_registry::drawq_kind_id("terrain") {
+                        if *kind == Some(tk) {
+                            let tid = *self.arrs.get(&(GLOBAL_ENT, "__terrain_data".to_string()))
+                                .ok_or_else(|| crate::diag::internal("terrain_file directive is missing __terrain_data"))?;
+                            self.gen_num_fixed(&Expr::IntLit(tid as u32), env, f, refs)?;
+                            self.gen_num_fixed(tok, env, f, refs)?;
+                            self.gen_expr(&o.rx, env, f, refs)?;
+                            self.gen_expr(&o.ry, env, f, refs)?;
+                            self.gen_expr(&o.rz, env, f, refs)?;
+                            self.gen_expr(rgba, env, f, refs)?;
+                            self.instrs.push(Instr::a(OP_DRAWQ_TERRAIN, (slot as i32) | (((tk as i32) + 1) << 4)));
+                            return Ok(());
+                        }
+                    }
                     if let Some(mk) = crate::gen_spec_registry::drawq_kind_id("mesh") {
                         if *kind == Some(mk) {
                             // Slice 11: baked triangle mesh. Push mesh slot, material,

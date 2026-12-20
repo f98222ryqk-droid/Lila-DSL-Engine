@@ -3625,8 +3625,9 @@ impl<'a> Lower<'a> {
             Stmt::DrawQ { kind, arch, x, y, z, r, tok, rgba, obox, .. } => {
                 let mut args = Vec::with_capacity(10);
                 let mesh_kind = crate::gen_spec_registry::drawq_kind_id("mesh");
+                let terrain_kind = crate::gen_spec_registry::drawq_kind_id("terrain");
                 let exprs: Vec<&Expr> = if let Some(o) = obox {
-                    if mesh_kind.is_some() && *kind == mesh_kind {
+                    if (mesh_kind.is_some() && *kind == mesh_kind) || (terrain_kind.is_some() && *kind == terrain_kind) {
                         vec![x, y, z, r, tok, &o.rx, &o.ry, &o.rz, rgba]
                     } else {
                         vec![x, y, z, &o.hx, &o.hy, &o.hz, &o.rx, &o.ry, &o.rz, rgba]

@@ -333,6 +333,8 @@ struct Loader {
     skel: Option<(crate::skel_format::SkelFile, String, String, u16, u32)>,
     /// Slice 10: one deferred baked .lilamesh mesh.
     gltf: Option<(crate::gltf_format::GltfDoc, String, String, u16, u32)>,
+    /// Slice 11b: one deferred baked terrain heightmap.
+    terrain: Option<(crate::terrain_format::Terrain, String, String, u16, u32)>,
 }
 
 impl Loader {
@@ -480,6 +482,27 @@ impl Loader {
                     Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
                 }
             }
+            // Slice 11b: `terrain_file "x.toml"` — compile-time heightmap bake.
+            if let Some(t) = line.trim_start().strip_prefix("terrain_file") {
+                let t = t.trim();
+                if t.starts_with('"') {
+                    let rel = t.trim_matches('"').to_string();
+                    if self.terrain.is_some() {
+                        return Err(format!("{}:{}: error[E_TERRAIN_DUP]: duplicate terrain_file directive", display, li + 1));
+                    }
+                    self.out.push('\n');
+                    self.line_map.push((file_idx, li as u32 + 1));
+                    let base = path.parent().unwrap_or_else(|| Path::new("."));
+                    let cand = base.join(&rel);
+                    let resolved: PathBuf = if cand.exists() { cand } else { PathBuf::from(&rel) };
+                    let text = load_file(&resolved)?;
+                    let ter = crate::terrain_format::parse_toml(&text, &resolved.display().to_string())
+                        .map_err(|e| format!("{}:{}: {}", display, li + 1, e))?;
+                    self.files.push(FileSrc { path: resolved.display().to_string(), text });
+                    self.terrain = Some((ter, resolved.display().to_string(), display.clone(), file_idx, li as u32 + 1));
+                    continue;
+                }
+            }
             // Slice 9: `skel_file "x.lilaskel"` — compile-time skeleton.
             if let Some(sres) = parse_skel_file_directive(line) {
                 match sres {
@@ -599,7 +622,7 @@ impl Loader {
 /// trivial one (still built — diag handles it uniformly).
 pub fn load(root: &Path) -> Result<Source, String> {
     let display = root.display().to_string();
-    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None, gltf: None };
+    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None, gltf: None, terrain: None };
     l.append_file(root, display, 0)?;
     if let Some((fsm, fsm_display, dir_display, dir_file, dir_line)) = l.fsm.take() {
         let map = match l.input_actions.as_ref() {
@@ -638,6 +661,14 @@ pub fn load(root: &Path) -> Result<Source, String> {
     }
     if let Some((gltf, _gltf_display, _dir_display, dir_file, dir_line)) = l.gltf.take() {
         let snippet = crate::gltf_format::lower_snippet(&gltf);
+        for sl in snippet.lines() {
+            l.out.push_str(sl);
+            l.out.push('\n');
+            l.line_map.push((dir_file, dir_line));
+        }
+    }
+    if let Some((ter, _ter_display, _dir_display, dir_file, dir_line)) = l.terrain.take() {
+        let snippet = crate::terrain_format::lower_snippet(&ter);
         for sl in snippet.lines() {
             l.out.push_str(sl);
             l.out.push('\n');

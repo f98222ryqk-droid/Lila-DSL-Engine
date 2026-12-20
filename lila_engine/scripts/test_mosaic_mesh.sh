@@ -19,31 +19,35 @@ line="$(grep -oE 'MESH DRAW mesh_tris=[0-9]+ mesh_pixels=[0-9]+ analytic_pixels=
 echo "   $line"
 echo "$line" | grep -q 'mesh_tris=1 ' && ok "mesh triangle count drawn = 1" || bad "mesh triangle count not 1"
 echo "$line" | grep -qE 'mesh_pixels=[1-9]' && ok "mesh produced pixels" || bad "mesh produced no pixels"
-echo "$line" | grep -q 'terrain_quads=0' && ok "terrain quad count = 0 (draw path B not built this turn)" || bad "terrain count wrong"
+echo "$line" | grep -q 'terrain_quads=4096' && ok "terrain quad count drawn = 4096 (64x64 cells)" || bad "terrain quad count not 4096"
 python3 - "$TMP/cart/mixed.ppm" "$TMP/cart/run.log" <<'PY'
 import sys
 raw=open(sys.argv[1],'rb').read(); parts=raw.split(b'\n',3); w,h=map(int,parts[1].split()); b=parts[3]
 def px(x,y):
     i=(y*w+x)*3; return (b[i],b[i+1],b[i+2])
-sphere=px(54,41); box=px(73,41); mesh=px(55,55); bg=px(2,2)
-print(f"   probes sphere={sphere} box={box} mesh={mesh} bg={bg}")
+sphere=px(54,41); box=px(73,41); mesh=px(55,55); terrain=px(73,54); overlap=px(70,54); bg=px(2,2)
+print(f"   probes sphere={sphere} box={box} mesh={mesh} terrain={terrain} overlap={overlap} bg={bg}")
 def red(c): return c[0]>c[1]+40 and c[0]>c[2]+40
 def green(c): return c[1]>c[0]+40 and c[1]>c[2]+40
 def blue(c): return c[2]>c[0]+30 and c[2]>c[1]+10
+def yellow(c): return c[0]>150 and c[1]>140 and c[2]<100
+def gray(c): return abs(c[0]-c[1])<=4 and abs(c[1]-c[2])<=4 and c[0]>80
 assert red(sphere), "sphere probe wrong"
 assert green(box), "box probe wrong"
 assert blue(mesh), "mesh probe wrong"
-assert len({sphere,box,mesh})==3 and bg not in (sphere,box,mesh), "colours not distinct"
+assert yellow(terrain), "terrain probe wrong"
+assert gray(overlap), "overlap probe wrong: analytic ground plane must win equal depth"
+assert len({sphere,box,mesh,terrain})==4 and bg not in (sphere,box,mesh,terrain), "colours not distinct"
 # blank and single-colour rejection
 cols=set(b[i:i+3] for i in range(0,len(b),3))
 assert len(cols)>3, "blank/single-colour frame rejected"
 # allocation? every primitive must own pixels
 def count(pred): return sum(1 for i in range(0,len(b),3) if pred((b[i],b[i+1],b[i+2])))
-for name,pred in [("sphere",red),("box",green),("mesh",blue)]:
+for name,pred in [("sphere",red),("box",green),("mesh",blue),("terrain",yellow)]:
     n=count(pred); print(f"   {name}_pixels={n}"); assert n>0
 ok="ok"
 PY
-[ $? -eq 0 ] && ok "mixed-scene colour probes at 3 points distinct (sphere/box/mesh); blank and single-colour frames rejected" || bad "colour probes failed"
+[ $? -eq 0 ] && ok "mixed-scene colour probes at 4 points distinct (sphere/box/mesh/terrain), overlap=analytic ground; blank and single-colour frames rejected" || bad "colour probes failed"
 # four-runtime state hash parity: Zig VM, C AOT, LLVM AOT, Wasm JSON
 zh="$(grep -oE 'state hash \(abi\): 0x[0-9A-F]+' "$TMP/cart/run.log" | tail -1 | awk '{print $NF}')"
 # AOT carts build via lilac aot/llvm; run native runner with --aot
@@ -60,6 +64,7 @@ for be in c llvm; do
   if [ -x "$TMP/$be/mixed" ] && ( cd "$TMP/$be" && ./mixed game.libyte --noauto --no-audio --frames 4 --aot --ppm run.ppm --state-hash-abi ) >"$TMP/$be/run.log" 2>&1; then
     hh="$(grep -oE 'state hash \(abi\): 0x[0-9A-F]+' "$TMP/$be/run.log" | tail -1 | awk '{print $NF}')"
     [ "$hh" = "$zh" ] && ok "$be AOT state hash matches Zig VM ($hh)" || bad "$be AOT hash $hh != $zh"
+    if cmp -s "$TMP/cart/mixed.ppm" "$TMP/$be/run.ppm"; then ok "$be AOT pixels match Zig VM byte for byte (overlap tie-break same)"; else bad "$be AOT pixels differ from Zig VM"; fi
   else bad "$be AOT build/run failed"; fi
 done
 wh="$(node scripts/wasm_oriented_box.mjs "$ROOT/runtime/wasm.wasm" "$TMP/cart/mixed.libyte" 4 2>&1 | grep -oE 'state=0x[0-9A-F]+' | cut -d= -f2)"
@@ -69,12 +74,12 @@ mkdir -p "$TMP/sab_src"; cp -r runtime/src/. "$TMP/sab_src/"
 python3 - "$TMP/sab_src/modal_mesh.zig" <<'PY'
 import sys
 p=sys.argv[1]; s=open(p).read()
-old="} else if (r.kind == 5 and (r.flags & 0x80) != 0) {"
-new="} else if (false and r.kind == 5 and (r.flags & 0x80) != 0) {"
+old="} else if (r.flags == 0x80) {"
+new="} else if (false and r.flags == 0x80) {"
 assert s.count(old)==1, s.count(old)
 open(p,'w').write(s.replace(old,new,1))
 PY
-if grep -qF 'false and r.kind == 5' "$TMP/sab_src/modal_mesh.zig"; then ok "SABOTAGE landed: mesh opcode row handling disabled in temp modal_mesh.zig"; else bad "SABOTAGE did not land"; fi
+if grep -qF 'false and r.flags == 0x80' "$TMP/sab_src/modal_mesh.zig"; then ok "SABOTAGE landed: mesh opcode row handling disabled in temp modal_mesh.zig"; else bad "SABOTAGE did not land"; fi
 if ( cd "$TMP/sab_src" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/sab_runner" ) >"$TMP/sab_build.log" 2>&1; then
   ( cd "$TMP/cart" && "$TMP/sab_runner" "$TMP/cart/mixed.libyte" --noauto --no-audio --frames 2 --ppm sab.ppm ) >"$TMP/sab_run.log" 2>&1
   if python3 - "$TMP/cart/sab.ppm" <<'PY'

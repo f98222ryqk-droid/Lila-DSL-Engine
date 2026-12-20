@@ -1665,6 +1665,12 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
                     }
                     FnKind::Init
                 }
+                "__terrain_init" => {
+                    if !params.is_empty() {
+                        return Err(format!("line {}: __terrain_init() takes no params", fd.line));
+                    }
+                    FnKind::Init
+                }
                 "init" | "start" => {
                     if !params.is_empty() {
                         return Err(format!("line {}: init() takes no params", fd.line));
