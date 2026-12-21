@@ -1,0 +1,14 @@
+game { title: "CASCADEPROBES"  width: 128  height: 96  wrap: false  capacity { entities: 16 } }
+render #scene { prim sphere orbs (8); prim box boxes (24); prim mesh tri (32); max_prims: 32; tile: 32; }
+fn init() { cam3(0.0, 0.0, -10.0, 0, 0); }
+fn update() { }
+fn draw() {
+  drawq(#orbs, sphere, 2.0, 2.5, 4.0, 1.0, 0, 0xFF3030FF);
+  drawq(#orbs, sphere, -2.0, 2.5, 4.0, 1.0, 0, 0xFF3030FF);
+  drawq(#boxes, box, 0.0, 2.5, 4.0, 0.4, 0, 0x808080FF);
+  drawq(#orbs, sphere, 2.0, 0.0, 6.0, 1.0, 0, 0xFF3030FF);
+  drawq(#boxes, box, 0.0, 0.0, 6.0, 0.8, 0, 0x808080FF);
+  drawq(#orbs, sphere, 4.0, -6.0, 22.0, 3.0, 0, 0xFF3030FF);
+  drawq(#boxes, box, 0.0, -6.0, 20.5, 0.8, 1.0, 3.0, ang(0), ang(0), ang(0), 0x808080FF);
+  drawq(#tri, light, 2, 1.0, 0.0, 0.0, 0.5, 0xFFFFFFFF);
+}

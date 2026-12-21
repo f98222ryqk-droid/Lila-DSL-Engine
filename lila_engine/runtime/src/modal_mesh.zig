@@ -217,6 +217,24 @@ const SHADOW_CZ: f32 = 4.0;
 const SHADOW_SCALE: f32 = 256.0; // Q8.8 depth units per world unit
 const SHADOW_BIAS: i32 = 32; // 32 / 256 = 0.125 world units
 var shadow_depth: [SHADOW_N * SHADOW_N]u16 = undefined; // 131072 bytes
+
+// Slice 12b-3: three cascades, uniform fixed 16 m view-depth steps.
+// Split rule: 16 m per cascade (c0 [0,16), c1 [16,32), c2 [32,48]).
+// Depth is compared in integer Q8.8 camera view-depth units; an exact
+// boundary value goes to the farther cascade (``<`` split).
+const CASCADE_COUNT: u32 = 3;
+const CASCADE_STEP_Q8: i32 = 16 * 256;
+const CASCADE_SPLIT0_Q8: i32 = 1 * CASCADE_STEP_Q8;
+const CASCADE_SPLIT1_Q8: i32 = 2 * CASCADE_STEP_Q8;
+const CASCADE_SPLIT2_Q8: i32 = 3 * CASCADE_STEP_Q8;
+const CASCADE_HALF0: f32 = 16.0;
+const CASCADE_HALF1: f32 = 32.0;
+const CASCADE_HALF2: f32 = 48.0;
+const CASCADE_CX: f32 = 0.0;
+const CASCADE_CY: f32 = 1.5;
+const CASCADE_CZ: f32 = 0.0;
+var cascade_depth: [CASCADE_COUNT][SHADOW_N * SHADOW_N]u16 = undefined; // 3 * 131072 = 393216 bytes
+var sh_camz: f32 = 0.0;
 var sh_right: V3 = .{ .x = 1, .y = 0, .z = 0 };
 var sh_up: V3 = .{ .x = 0, .y = 1, .z = 0 };
 var sh_fwd: V3 = .{ .x = 0, .y = 0, .z = 1 };
@@ -356,6 +374,143 @@ fn spherePt(r: anytype, lat: u32, lon: u32) V3 {
     const ph = 2.0 * pi * @as(f32, @floatFromInt(lon % 16)) / 16.0;
     return .{ .x = r.cx + r.r * @sin(th) * @cos(ph), .y = r.cy + r.r * @cos(th), .z = r.cz + r.r * @sin(th) * @sin(ph) };
 }
+fn shadowProjectC(p: V3, half: f32, sx: *f32, sy: *f32, dep: *i32) bool {
+    const dx = p.x - CASCADE_CX; const dy = p.y - CASCADE_CY; const dz = p.z - CASCADE_CZ;
+    const u = sdot(.{ .x = dx, .y = dy, .z = dz }, sh_right);
+    const v = sdot(.{ .x = dx, .y = dy, .z = dz }, sh_up);
+    const d = sdot(.{ .x = dx, .y = dy, .z = dz }, sh_fwd);
+    sx.* = (u + half) * (SHADOW_SCALE / (2.0 * half));
+    sy.* = (v + half) * (SHADOW_SCALE / (2.0 * half));
+    dep.* = @intFromFloat(@max(0.0, @min(65535.0, (d + half) * SHADOW_SCALE + 0.5)));
+    return u >= -half and u <= half and v >= -half and v <= half and d >= -half and d <= half;
+}
+fn shadowTriC(a: V3, b: V3, cc: V3, half: f32, map: *[SHADOW_N * SHADOW_N]u16) void {
+    var ax: f32 = 0; var ay: f32 = 0; var ad: i32 = 0;
+    var bx: f32 = 0; var by: f32 = 0; var bd: i32 = 0;
+    var cx: f32 = 0; var cy: f32 = 0; var cd: i32 = 0;
+    _ = shadowProjectC(a, half, &ax, &ay, &ad); _ = shadowProjectC(b, half, &bx, &by, &bd); _ = shadowProjectC(cc, half, &cx, &cy, &cd);
+    const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (@abs(area) < 1e-6) return;
+    const minx: i32 = @intFromFloat(@max(0.0, @floor(@min(ax, @min(bx, cx)))));
+    const maxx: i32 = @intFromFloat(@min(@as(f32, @floatFromInt(SHADOW_N - 1)), @ceil(@max(ax, @max(bx, cx)))));
+    const miny: i32 = @intFromFloat(@max(0.0, @floor(@min(ay, @min(by, cy)))));
+    const maxy: i32 = @intFromFloat(@min(@as(f32, @floatFromInt(SHADOW_N - 1)), @ceil(@max(ay, @max(by, cy)))));
+    var yy: i32 = miny;
+    while (yy <= maxy) : (yy += 1) {
+        var xx: i32 = minx;
+        while (xx <= maxx) : (xx += 1) {
+            const px = @as(f32, @floatFromInt(xx)) + 0.5; const py = @as(f32, @floatFromInt(yy)) + 0.5;
+            const w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area;
+            const w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area;
+            const w2 = 1.0 - w0 - w1;
+            if (w0 < -1e-5 or w1 < -1e-5 or w2 < -1e-5) continue;
+            const dd: i32 = @intFromFloat(@as(f32, @floatFromInt(ad)) * w0 + @as(f32, @floatFromInt(bd)) * w1 + @as(f32, @floatFromInt(cd)) * w2 + 0.5);
+            if (dd >= 0 and dd <= 65535) {
+                const idx: usize = @as(usize, @intCast(yy)) * SHADOW_N + @as(usize, @intCast(xx));
+                if (@as(u16, @intCast(dd)) < map[idx]) map[idx] = @intCast(dd);
+            }
+        }
+    }
+}
+fn shadowBoxC(cen: V3, hx: f32, hy: f32, hz: f32, qx: f32, qy: f32, qz: f32, qw: f32, half: f32, map: *[SHADOW_N * SHADOW_N]u16) void {
+    var corners: [8]V3 = undefined;
+    var i: u32 = 0;
+    while (i < 8) : (i += 1) {
+        const l = V3{ .x = if ((i & 1) == 0) -hx else hx, .y = if ((i & 2) == 0) -hy else hy, .z = if ((i & 4) == 0) -hz else hz };
+        const r = qrot(l, qx, qy, qz, qw);
+        corners[i] = .{ .x = cen.x + r.x, .y = cen.y + r.y, .z = cen.z + r.z };
+    }
+    const idx = [12][3]u32{ .{0,1,3},.{0,3,2},.{4,6,7},.{4,7,5},.{0,4,5},.{0,5,1},.{2,3,7},.{2,7,6},.{0,2,6},.{0,6,4},.{1,5,7},.{1,7,3} };
+    for (idx) |tt| shadowTriC(corners[tt[0]], corners[tt[1]], corners[tt[2]], half, map);
+}
+fn buildCascadeMap(half: f32, map: *[SHADOW_N * SHADOW_N]u16) void {
+    var z: usize = 0;
+    while (z < map.len) : (z += 1) map[z] = 0xFFFF;
+    shadowSetupBasis();
+    const ns = plane.slotCount_all();
+    var sl: u32 = 0;
+    while (sl < ns) : (sl += 1) {
+        const nr = plane.slotCount(sl);
+        var ri: u32 = 0;
+        while (ri < nr) : (ri += 1) {
+            const r = plane.row64At(sl, ri) orelse continue;
+            if (r.flags == 0x82 or r.flags == 0x83 or r.flags == 0x84) continue;
+            if (r.kind == 0) {
+                var lat: u32 = 0;
+                while (lat < 8) : (lat += 1) {
+                    var lon: u32 = 0;
+                    while (lon < 16) : (lon += 1) {
+                        const p0 = spherePt(r, lat, lon); const p1 = spherePt(r, lat + 1, lon);
+                        const p2 = spherePt(r, lat, lon + 1); const p3 = spherePt(r, lat + 1, lon + 1);
+                        shadowTriC(p0, p1, p2, half, map); shadowTriC(p2, p1, p3, half, map);
+                    }
+                }
+            } else if (r.kind == 2) {
+                const hx: f32 = if (r.p0 > 0) 1.0 / r.p0 else r.r;
+                const hy: f32 = if (r.p1 > 0) 1.0 / r.p1 else r.r;
+                const hz: f32 = if (r.p2 > 0) 1.0 / r.p2 else r.r;
+                shadowBoxC(.{ .x = r.cx, .y = r.cy, .z = r.cz }, hx, hy, hz, r.qx, r.qy, r.qz, r.qw, half, map);
+            } else if (r.flags == 0x81) {
+                const g = loadGrid(@intFromFloat(r.p0));
+                if (g.cols == 0 or g.rows == 0) continue;
+                const stride = g.cols + 1;
+                var rr: u32 = 0;
+                while (rr < g.rows) : (rr += 1) {
+                    var cc: u32 = 0;
+                    while (cc < g.cols) : (cc += 1) {
+                        const h00 = g.heights[rr * stride + cc]; const h10 = g.heights[rr * stride + cc + 1];
+                        const h01 = g.heights[(rr + 1) * stride + cc]; const h11 = g.heights[(rr + 1) * stride + cc + 1];
+                        const x0 = g.ox + r.cx + @as(f32, @floatFromInt(cc)) * g.cell;
+                        const x1 = x0 + g.cell;
+                        const z0 = g.oz + r.cz + @as(f32, @floatFromInt(rr)) * g.cell;
+                        const z1 = z0 + g.cell;
+                        const yb = g.oy + r.cy;
+                        const a = V3{ .x = x0, .y = yb + h00, .z = z0 }; const b = V3{ .x = x1, .y = yb + h10, .z = z0 };
+                        const c2 = V3{ .x = x0, .y = yb + h01, .z = z1 }; const d2 = V3{ .x = x1, .y = yb + h11, .z = z1 };
+                        shadowTriC(a, b, c2, half, map); shadowTriC(b, d2, c2, half, map);
+                    }
+                }
+            } else if (r.flags == 0x80) {
+                const mslot: i32 = @intFromFloat(r.p0);
+                var prim: ?*const gmesh.MeshPrim = null;
+                var pi: usize = 0;
+                while (pi < gmesh.n_prims_cached) : (pi += 1) {
+                    if (gmesh.prims[pi].mesh == mslot or mslot < 0) { prim = &gmesh.prims[pi]; break; }
+                }
+                if (prim == null and gmesh.n_prims_cached > 0) prim = &gmesh.prims[0];
+                if (prim) |pr| {
+                    var tri: usize = 0;
+                    while (tri + 2 < pr.ic) : (tri += 3) {
+                        const ia = pr.idx[tri]; const ib = pr.idx[tri + 1]; const icx = pr.idx[tri + 2];
+                        if (ia >= pr.vc or ib >= pr.vc or icx >= pr.vc) continue;
+                        shadowTriC(xform(pr.pos[ia], .{ r.cx, r.cy, r.cz }, r.qx, r.qy, r.qz), xform(pr.pos[ib], .{ r.cx, r.cy, r.cz }, r.qx, r.qy, r.qz), xform(pr.pos[icx], .{ r.cx, r.cy, r.cz }, r.qx, r.qy, r.qz), half, map);
+                    }
+                }
+            }
+        }
+    }
+}
+fn buildCascades() void {
+    buildCascadeMap(CASCADE_HALF0, &cascade_depth[0]);
+    buildCascadeMap(CASCADE_HALF1, &cascade_depth[1]);
+    buildCascadeMap(CASCADE_HALF2, &cascade_depth[2]);
+}
+fn cascadeFor(hp: V3) u32 {
+    const depth_q8: i32 = @intFromFloat((hp.z - sh_camz) * SHADOW_SCALE);
+    if (depth_q8 < CASCADE_SPLIT0_Q8) return 0;
+    if (depth_q8 < CASCADE_SPLIT1_Q8) return 1;
+    return 2;
+}
+fn inSunShadowCascaded(hp: V3) bool {
+    const cas = cascadeFor(hp);
+    const half: f32 = if (cas == 0) CASCADE_HALF0 else if (cas == 1) CASCADE_HALF1 else CASCADE_HALF2;
+    var sx: f32 = 0; var sy: f32 = 0; var dep: i32 = 0;
+    if (!shadowProjectC(hp, half, &sx, &sy, &dep)) return false;
+    const ix: i32 = @intFromFloat(@floor(sx)); const iy: i32 = @intFromFloat(@floor(sy));
+    if (ix < 0 or iy < 0 or ix >= SHADOW_N or iy >= SHADOW_N) return false;
+    const idx: usize = @as(usize, @intCast(iy)) * SHADOW_N + @as(usize, @intCast(ix));
+    return dep > @as(i32, cascade_depth[cas][idx]) + SHADOW_BIAS;
+}
 fn inSunShadow(hp: V3) bool {
     var sx: f32 = 0; var sy: f32 = 0; var dep: i32 = 0;
     if (!shadowProject(hp, &sx, &sy, &dep)) return false;
@@ -416,7 +571,11 @@ fn spotCone(n: V3, aim: V3, inner_q8: i64, outer_q8: i64) i64 {
 }
 // Sun term: intensity * max(0, dot(normal_q12, -aim_q12) >> 12), Q12->Q8 rounding as spot dot.
 fn sunTerm(hp: V3, n: V3) i64 {
-    if (comptime @import("engine_config.zig").SUN_SHADOW) { if (inSunShadow(hp)) return 0; }
+    if (comptime @import("engine_config.zig").SUN_SHADOW) {
+        if (comptime @import("engine_config.zig").SUN_CASCADES) {
+            if (inSunShadowCascaded(hp)) return 0;
+        } else if (inSunShadow(hp)) return 0;
+    }
     const nx: i64 = @intFromFloat(n.x * 4096.0);
     const ny: i64 = @intFromFloat(n.y * 4096.0);
     const nz: i64 = @intFromFloat(n.z * 4096.0);
@@ -457,11 +616,16 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
     if (comptime !@import("engine_config.zig").MESH_DRAW and !@import("engine_config.zig").LIGHTS) return;
     last_mesh_tris = 0; last_mesh_pixels = 0; last_analytic_pixels = 0; last_quads = 0; last_quad_px = 0;
     collectLights();
-    if (comptime @import("engine_config.zig").SUN_SHADOW) { if (has_sun) buildShadow(); }
     const camx: f32 = @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_X))))) / 256.0;
     const camy: f32 = @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_Y))))) / 256.0;
     const camz: f32 = @as(f32, @floatFromInt(@as(i32, @bitCast(c.rd32(c.ADDR_CAM3_Z))))) / 256.0;
     const o = V3{ .x = camx, .y = camy, .z = camz };
+    sh_camz = camz;
+    if (comptime @import("engine_config.zig").SUN_SHADOW) {
+        if (has_sun) {
+            if (comptime @import("engine_config.zig").SUN_CASCADES) buildCascades() else buildShadow();
+        }
+    }
     // Submitted triangle count: one pass over the rows, before any pixel.
     {
         const ns0 = plane.slotCount_all();

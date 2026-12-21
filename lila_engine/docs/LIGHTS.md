@@ -79,3 +79,20 @@ Point and spot shadows: not implemented.
 Cascaded shadow maps: not implemented yet.
 Sun shadows: one 256x256 hard shadow map; no cascades.
 
+
+## Sun cascades (Slice 12b-3)
+
+Three cascades, no more. Each cascade is its own static 256x256 `u16` Q8.8 depth map in `cascade_depth: [3][256*256]u16` in `runtime/src/modal_mesh.zig`: 3 x 131,072 = **393,216 bytes**, outside `c.mem` and outside the hashed 2 MB image. The 12b-2 single map (`shadow_depth`, 131,072 bytes) still exists for `SUN_SHADOW` on with `SUN_CASCADES` off.
+
+- Split rule: uniform fixed 16 m per cascade. Cascade 0 covers camera view depth [0, 16), cascade 1 [16, 32), cascade 2 [32, 48]. Split constants are integer Q8.8 values (`16*256`, `32*256`, `48*256`); the compare is integer, with no f32 split math in the hashed path.
+- Selection: `cascadeFor` computes camera view depth `(hp.z - cam.z) * 256` as an integer. Ties: an exact split value goes to the farther cascade because the compare uses `<`: depth 16.0 m selects cascade 1, depth 32.0 m selects cascade 2. This is stable.
+- Boxes: all three are light-space ortho boxes centered `(0, 1.5, 0)`. Half extents match the splits: cascade 0 half 16.0, cascade 1 half 32.0, cascade 2 half 48.0. Per-cascade bias stays **32 Q8.8 units (0.125 world units)** for all three; the compare direction is unchanged: shadowed when `dep > stored + 32`.
+- `sunTerm` returns 0 when the selected cascade says shadowed; otherwise the existing unshadowed sun law is unchanged. With `SUN_SHADOW` on and `SUN_CASCADES` off, every 12b-2 number reproduces exactly. `SUN_CASCADES` defaults to false.
+- Native-only statement: the shadow path lives only in the native CPU raycast in `modal_mesh.zig`. Wasm does not include it, so knob on/off does not move the Wasm size (delta 0 bytes).
+- Far-occluder proof (`tests/lights/cascade_probes.lila`, camera z=-10): near point `(69,37)` stays shadowed `(255,48,48)`; far point `(70,60)` at world z=22 (view depth 32, cascade 2 by tie rule) goes from unshadowed `(255,56,56)` in the 12b-2 single map to shadowed `(255,48,48)` with cascades; lit point `(50,37)` stays `(255,68,68)`; boundary point `(69,48)` stays `(255,48,48)` when the camera moves from z=-10 to z=-9 (depth 16 -> 17, cascade 0 -> 1). Forcing every point into cascade 0 removes the far shadow: `(70,60)` returns to `(255,56,56)`.
+- Far-occluder probe coverage: unrotated box and sphere have far-occluder probes in the fixture. Oriented box, mesh and terrain do not have separate far-occluder probes in this gate; their cascade raster path is the same triangle pass and is covered by the single-map gate and the existing path gates.
+- Four runtimes agree on state hash `0x48727346C5704A57` at tick 1.
+
+Still missing: soft shadows (PCF is a 1-texel nearest compare), shadows from spot or point lights, and cascade stabilization under camera rotation (boxes are fixed in world space; there is no texel snapping or rotation-stable cascade fit).
+
+Sun cascades: three 256x256 hard maps, fixed 16 m splits, default off.
