@@ -105,3 +105,4 @@ pub const TILEMAP: bool = false;
 pub const PARTICLES: bool = false;
 pub const AUDIO: bool = false;
 pub const AUDIO_FX: bool = false;
+pub const OGG: bool = false;

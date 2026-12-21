@@ -1349,6 +1349,15 @@ pub export fn lila_audio14_fx_clear(bus: i32) i32 {
     return 0;
 }
 
+// ---- Slice 14c-1: Ogg container reader (OGG knob, default off) ----
+// The export exists only when OGG is true. With OGG off, no symbol and no
+// ogg.zig code reach the Wasm image (unreferenced function is not analyzed).
+comptime {
+    if (@import("engine_config.zig").OGG) {
+        @export(&@import("ogg.zig").abiProbe, .{ .name = "lila_ogg_probe" });
+    }
+}
+
 // ---- v11 ARRAYS (the interpreter's exact mask/mod indexing) -----------------
 // v23.5: element addressing scales by c.arr_wide[id] (1 cell, or 2 for f64
 // arrays). The 64-bit helpers below move the (lo, hi) pair as ONE u64 —

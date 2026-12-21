@@ -31,6 +31,7 @@ pub mod gltf_format;
 pub mod terrain_format;
 pub mod tilemap_format;
 pub mod wav_format;
+pub mod vorbis_format;
 /// Slice 2a: `.lainput` named input actions (compile-time parser + bake).
 pub mod input_format;
 /// Slice 6a: `.lilafsm` state-machine graph format, compile-time parser and lowering.

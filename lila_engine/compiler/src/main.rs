@@ -1611,6 +1611,34 @@ fn main() {
         }
         // v18 FORGE — the whole-game optimizer verb.
         "forge" => {
+            if args.len() >= 3 && args[2] == "ogg" {
+                let mut want_info = false;
+                let mut in_path: Option<String> = None;
+                let mut k = 3usize;
+                while k < args.len() {
+                    if args[k] == "--info" {
+                        want_info = true;
+                    } else if in_path.is_none() {
+                        in_path = Some(args[k].clone());
+                    } else {
+                        eprintln!("usage: lilac forge ogg --info <file.ogg>");
+                        std::process::exit(2);
+                    }
+                    k += 1;
+                }
+                let (true, Some(in_path)) = (want_info, in_path) else {
+                    eprintln!("usage: lilac forge ogg --info <file.ogg>");
+                    std::process::exit(2);
+                };
+                let bytes_in = match std::fs::read(&in_path) {
+                    Ok(b) => b,
+                    Err(e) => { eprintln!("error[{}]: cannot read '{}': {}", vorbis_format::E_OGG_BAD_FILE, in_path, e); std::process::exit(1); }
+                };
+                match vorbis_format::parse_ogg_vorbis(&bytes_in) {
+                    Ok(parsed) => { print!("{}", parsed.info_lines()); std::process::exit(0); }
+                    Err(e) => { eprintln!("{}", e.render()); std::process::exit(1); }
+                }
+            }
             if args.len() >= 3 && args[2] == "wav" {
                 let in_path = match flag_value(&args, "-i").or_else(|_| Ok::<Option<String>, String>(None)) {
                     Ok(Some(p)) => p,

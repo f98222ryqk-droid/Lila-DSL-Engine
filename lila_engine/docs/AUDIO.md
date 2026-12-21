@@ -463,3 +463,109 @@ the 14a mixer.
   sample-for-sample; the Wasm leg checks the state hash and build size only.
 - No live hardware playback (native ALSA/D1 fallback is not the 14a/14b
   output path). Ogg/Opus streaming decode and live output are Slice 14c.
+
+## Slice 14c-1 — Ogg container reader + Vorbis header parse
+
+Scope is the Ogg container and the three Vorbis header packets only. There is
+no PCM decode (14c-2) and no live hardware output (14c-3).
+
+### Source files and contracts
+
+- `runtime/src/ogg.zig`: streaming, integer-only Ogg reader. It scans pages
+  sequentially, reads the 27-byte header and lacing segment table, cuts the
+  body into at-most-255-byte segments and joins them into packets. A lacing
+  value of 255 continues a packet; a value below 255 ends it. Packets may span
+  pages (`header_type & 0x01` continued flag) and may end mid-page. Every page
+  is checked against the standard Ogg CRC32 polynomial `0x04c11db7`, initial
+  value 0, MSB-first, with checksum bytes 22..26 treated as zero.
+  Named errors: `E_OGG_BAD_CAPTURE`, `E_OGG_BAD_VERSION`, `E_OGG_BAD_SERIAL`,
+  `E_OGG_TRUNCATED`, `E_OGG_BAD_CRC`; defensive `E_OGG_BAD_CONTINUATION` and
+  `E_OGG_PACKET_CAP` (65,536-byte packet / caller-buffer cap).
+- `compiler/src/vorbis_format.rs`: bake-side Ogg page scan (CRC on every page,
+  stream serial binding, packet join) and Vorbis header parse. Identification
+  requires version 0, channels 1 or 2, sample rate 48000 or 44100, block sizes
+  from 64 to 8192 with short <= long, and the framing bit. Comment safely
+  checks and skips vendor length/count/strings and the framing bit. Setup
+  decodes codebooks (ordered and unordered, sync `0x564342`, lookup types 0/1/2
+  with integer-root `lookup1_values`), time-domain placeholder, floor 1
+  (partitions, classes, master/subclass books, multiplier, X list), residues
+  0/1/2 (cascade bits and residue books), mappings (coupling, reserved, mux,
+  submap time placeholder/floor/residue), modes and the framing bit. Malformed
+  headers use `E_VORBIS_BAD_*`, `E_VORBIS_FLOOR_TYPE`,
+  `E_VORBIS_RESIDUE_TYPE`, `E_VORBIS_MAPPING_TYPE`.
+- Fixed-size header struct caps, each with its own named error:
+  **64 codebooks** (`E_VORBIS_CAP_CODEBOOKS`), **4 floors**
+  (`E_VORBIS_CAP_FLOORS`), **8 residues** (`E_VORBIS_CAP_RESIDUES`),
+  **8 mappings** (`E_VORBIS_CAP_MAPPINGS`), **64 modes**
+  (`E_VORBIS_CAP_MODES`). Codebooks, floors, residues, mappings and modes are
+  stored in fixed arrays with counts in `VorbisHeader`; no `Vec` is used for
+  the stored setup. (The mode field is 6 bits + 1, so its maximum count of 64
+  equals the cap; the cap check is defensive. Overflow fixtures cover the
+  reachable caps: codebooks, floors, residues and mappings.)
+- `lilac forge ogg --info <file>` prints plain lines checked by the gate:
+  `channels=...`, `sample_rate=...`, `codebooks=...`, `floor_types=...`,
+  `residue_types=...`, `mode_count=...`. Bad input exits non-zero with the
+  named error (missing file: `E_OGG_BAD_FILE`).
+
+### Fixture pin and provenance
+
+- `tests/audio/birdsong.ogg`: **27,589 B**, sha256
+  `9af0ae39f3886cec113a9723d96825c3bcb814eaef5e67dbea4faf79dc1b8513`.
+  Downloaded unmodified from
+  `https://raw.githubusercontent.com/thestonefox/media-fixtures/main/audio/ogg/nature/birdsong-48000hz-mono.ogg`
+  (thestonefox/media-fixtures, audio files CC0 1.0; README says libvorbis
+  quality 4, 48 kHz). It is never trimmed or re-encoded after this pin.
+  Parsed facts: Ogg version 0, 1 channel, 48,000 Hz, block sizes 256/2048,
+  5 pages, 146 packets, codebooks=39, floor_types=1,1 (2 floors),
+  residue_types=1,1 (2 residues), mappings=2, modes=2 (short mode 0 / long
+  mode 1), vendor `Lavf62.9.101` length 12, 1 comment. Page 1 carries the
+  63-byte comment and the 3,460-byte setup packet ending at the page end;
+  packet ends occur mid-page (141 mid-page ends on this stream).
+- `tests/audio/ogg_split.ogg`: synthetic container fixture **1,152 B**, sha256
+  `371e81d5f63c85a93a1bedbd7151ed993e83412f3a661a71b742e916d53645cd`,
+  3 pages, 5 packets (`265, 275, 5, 510, 7` bytes), 2 packets split across
+  pages (including one ending via a 0-length lacing segment), 4 mid-page
+  packet ends. Proves the page-crossing and mid-page join rules.
+- `tests/audio/errors/ogg_*.ogg`: nine derived bad fixtures with valid page
+  info except their named fault: `bad_capture`, `bad_version`, `bad_serial`
+  (page 1 serial differs), `truncated_page` (last page cut), `bad_crc` (page 0
+  stored checksum flipped only), `cap_codebooks` (65 > 64), `cap_floors`
+  (5 > 4), `cap_residues` (9 > 8), `cap_mappings` (9 > 8).
+
+### OGG knob, stripping and ABI
+
+`OGG` is a comptime knob in `runtime/src/engine_config.zig` and
+`scripts/engine_profiles.sh` (`ogg` knob/override), default off (`false` /
+`P_ogg=0`). The runtime bridge exports `lila_ogg_probe` only under comptime
+`if (OGG)`: it parses a built-in one-page Ogg stream through the real CRC/page/
+packet path and returns 1. With OGG off, the probe export is absent and no Ogg
+code is linked (Wasm size equals the prior 14b size); Zig still resolves the
+comptime import source and adds name-section bytes, so the off Wasm sha changed
+from 14b's `5d656bf4...` to `32a23fd8...`; all six Wasm-pin scripts were
+updated and rerun. The mixer, effects and `c.mem` are untouched.
+
+### Gate and measured 14c-1 numbers
+
+- `scripts/test_ogg_parse.sh` (58 PASS, 0 FAIL): default-off knob checks,
+  fixture pins, native `ogg_probe` facts for good and split fixtures, forge
+  `--info` exact lines, all named error fixtures for forge and probe, missing
+  file `E_OGG_BAD_FILE`, asserted CRC sabotage (marker landed before rebuild;
+  sabotaged CRC-always-OK probe parses the bad-CRC fixture so the baseline
+  expectation fails), Wasm size/sha off/on with export-strip and on-probe
+  checks, and state hash on all four runtimes.
+- Wasm SIMD (ReleaseSmall, same source tree): **OGG off** `1,081,598 B`,
+  sha256 `32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda`;
+  **OGG on** `1,082,237 B` (**+639 B**), sha256
+  `b3169db62eaf7460017dfb5044533d5e7a6501682afe7db8a0c7ec2df92053e7`.
+  Off exports no `lila_ogg_probe`; on exports it and returns 1.
+- Gameplay state hash on `tests/audio/audio_fx.lila` at tick 5 is unchanged:
+  **`0x0EE8340D99DBA6FF`** on Zig (OGG off and on), C AOT (OGG on), LLVM AOT
+  (OGG on), and Wasm SIMD (OGG off and on).
+
+### Not done in Slice 14c-1
+
+- No Vorbis audio packet decode / PCM output (14c-2), no Opus, no live
+  hardware output (14c-3), no Ogg asset embedding or runtime playback ABI, no
+  seeking/gapless/multiplexed-stream selection or chained-stream handling.
+- Runtime `ogg.zig` parses the container only; the Vorbis header parser lives
+  in Rust for the bake side. No timing benchmark is claimed for this slice.

@@ -12,11 +12,12 @@
 # --profile (the P24 stress carts need big/huge; the pair/4096 yardsticks
 # would not even LOAD on default, so whole-game AOT had no profile story).
 
-KNOBS="audio audio_fx mem_mb max_types max_ent max_verts max_instances max_instr max_sprites max_texts max_anims max_fns max_pool max_tracks max_sfx max_wide_tbl max_locales zbuffer3d gamma_blend light3d fog3d sky_dusk dither vignette starfield asset_mb physics_joints navmesh skel_anim gltf_mesh mesh_draw"
+KNOBS="audio audio_fx ogg mem_mb max_types max_ent max_verts max_instances max_instr max_sprites max_texts max_anims max_fns max_pool max_tracks max_sfx max_wide_tbl max_locales zbuffer3d gamma_blend light3d fog3d sky_dusk dither vignette starfield asset_mb physics_joints navmesh skel_anim gltf_mesh mesh_draw"
 
 load_profile() {
   P_audio=0
   P_audio_fx=0
+  P_ogg=0
   case "$1" in
     default)
       P_mem_mb=2; P_max_types=16; P_max_ent=512; P_max_verts=6000; P_max_instr=8192
@@ -169,5 +170,6 @@ pub const TILEMAP: bool = false;
 pub const PARTICLES: bool = false;
 pub const AUDIO: bool = $([ "$P_audio" = "1" ] && echo true || echo false);
 pub const AUDIO_FX: bool = $([ "$P_audio_fx" = "1" ] && echo true || echo false);
+pub const OGG: bool = $([ "$P_ogg" = "1" ] && echo true || echo false);
 EOF
 }
