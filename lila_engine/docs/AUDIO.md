@@ -715,3 +715,115 @@ max absolute error < 2% of full scale (`< 655.36` in 16-bit units), RMS <
   inverse-coupling-skip
   `8f838ff8dceed7a98f4dd30efb0860951d443e9392624bbaf787f9373126b06f`.
 - No timing benchmark is claimed for this slice.
+
+## Slice 14c-3 — Ogg playback through the mixer ABI + output sink
+
+### Runtime Ogg clip load (`audio_clip_load`)
+
+- `audio_clip_load(clip, data_arr)` now accepts a baked `__ogg_dataN` blob as
+  well as a `.lilawav` blob. Ogg blobs are detected by cell 0 byte length plus
+  cell 1 capture magic `OggS` (`0x5367674F` little-endian); WAV blobs keep the
+  existing `[rate, ch, bits, frames, samples...]` layout. No new opcode and no
+  wire-version change: the existing `OP_PHYS_BODY` selector 32 is reused.
+- Ogg load is **native-only** behind the `OGG` knob (`OGG and !isWasm`).
+  `vorbis.decodeOggToSamples()` writes packets directly into the mixer's fixed
+  `s.samples` region through a caller-owned bounded slice, with no intermediate
+  PCM array or WAV file: the stream remains packet-streaming, and the mixer
+  store itself is the bounded buffer. A Wasm build with `AUDIO`+`OGG` on keeps
+  only the Ogg detection branch and returns `-3` (native decoder absent).
+- **Clip cap:** `MIX_CLIP_SAMPLES = 131,072` `i16` samples (262,144 bytes,
+  shared across all 8 clips); that is 65,536 stereo frames or 131,072 mono
+  frames at 48 kHz. An Ogg or WAV clip that does not fit the remaining capacity
+  fails with return **`-2`** and prints **`E_AUDIO_CLIP_CAP`**. Other bad
+  index/array/header cases return `-1` (`E_AUDIO_BAD_CLIP`); an Ogg decode
+  failure returns `-3` and prints the Vorbis error name (`E_VORBIS_*`).
+  Example: `birdsong.ogg` (144,000 mono frames) does not fit and returns -2.
+- `compiler/src/codegen.rs`: `audio_play` lowers to the 14a mixer selector 30
+  when the cart bakes `__wav_dataN` **or** `__ogg_dataN`; legacy carts keep the
+  D1 player opcode. The mixer case is unchanged.
+
+### Ogg through buses and effects (pinned fixture)
+
+- Decoded Ogg voices enter the same `mixTickFxImpl` path as WAV voices, so the
+  same per-bus Q8.8 gains, low-pass, delay and soft clip apply unchanged.
+- Fixture `tests/audio/audio_ogg_fx.lila`: loads `stereo_couple.ogg` (4,800
+  stereo frames, 48 kHz) into clip 0 and loops it on three buses: bus 1 gain
+  0.5 + low-pass 0.5; bus 2 gain 0.25 + 1024-frame delay feedback 0.5; bus 3
+  gain 0.5 + soft clip (voice gain 4.0). Master bus gain 1.0. 128x96, 60 frames
+  = 15,360 stereo frames (61,484 B WAV).
+- Pinned result: peak **25,331**, non-zero samples **30,720**, sha256
+  **`c0879b7f2cd22430e6a31b94f1c9dc543cca1fd2a5ddc243a95d5755f302e4b1`**.
+  Zig interpreter = C AOT = LLVM AOT for both the WAV and its capture sink.
+
+### Live output sink (48 kHz mixer)
+
+- `runtime/src/audio_sink.zig` defines the sink interface. The runner flag is
+  `--audio-sink <mode>` next to `--audio-render`:
+  - `null`: consumes each 256-frame block and discards it; leaves
+    `--audio-render` byte-identical.
+  - `capture:<path>`: file-backed capture written incrementally per block with
+    the same 44-byte 48 kHz stereo 16-bit WAV header as `--audio-render` and
+    the same little-endian `i16` sample packing. Capture bytes equal the
+    offline WAV sha256 **`c0879b7f...`** exactly.
+  - `alsa` / `alsa:<device>`: dynamically loads `libasound.so.2` and opens
+    `snd_pcm_open` + `snd_pcm_set_params` with `SND_PCM_FORMAT_S16_LE`,
+    `SND_PCM_ACCESS_RW_INTERLEAVED`, 2 channels, 48,000 Hz, 100 ms latency;
+    each block is written as 256-frame stereo interleaved samples via
+    `snd_pcm_writei` (EPIPE retries after `snd_pcm_prepare`). The ALSA code is
+    compiled only when the profile knob **`AUDIO_SINK`** is true (default
+    false; `scripts/engine_profiles.sh` knob `audio_sink`, default 0).
+- Missing `libasound.so.2`/symbol/device (including `alsa:lila_missing_device`)
+  prints the named error **`E_AUDIO_NO_DEVICE`** and the game keeps running.
+- The sink consumes the exact block copied from the mixer header that
+  `--audio-render` receives; it never writes `c.mem`. State hash stays
+  `0x0EE8340D99DBA6FF`: sink off, null sink and missing-device ALSA run all
+  match on Zig, C AOT and LLVM AOT.
+- **Not verified on this machine:** it is a headless cloud CPU with no sound
+  card (`/dev/snd` absent) and no `libasound.so.2`. No listening test or real
+  ALSA device playback/pacing was possible. The device sink leg is a named
+  **not-verified** leg: hardware output/listening = NOT VERIFIED; the
+  no-device error path and file-backed capture proof passed.
+
+### Cross-runtime, Wasm and dead-feature stripping
+
+- Gameplay state hash on `tests/audio/audio_fx.lila` at tick 5 stays
+  **`0x0EE8340D99DBA6FF`** on Zig (OGG off and on; sink off/null/missing ALSA),
+  C AOT, LLVM AOT and Wasm SIMD (OGG playback off/on).
+- Wasm size with `AUDIO=true` + `AUDIO_FX=true` (playback off = OGG false,
+  playback on = OGG true): **off `1,085,212 B`**, **on `1,085,947 B`**, delta
+  **+735 B** (the Ogg detection branch only; the Vorbis decoder is native-only
+  and has no Wasm export). Existing 14c-2 default Wasm pins stay unchanged:
+  OGG off `1,081,598 B` sha256
+  `32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda`; OGG on
+  parse-only `1,082,237 B` sha256 `b3169db6...`.
+- Dead-feature stripping: the native playback-off runner object
+  (`AUDIO=true`, `AUDIO_FX=true`, `OGG=false`) carries no `E_VORBIS_*` decoder
+  error strings, so a build without OGG playback links no decode path.
+
+### Timings (128x96, 60 frames, `audio_ogg_fx.lila`)
+
+- Sink off (5 runs): `[2.775, 2.200, 4.047, 2.133, 2.151]` ms, median
+  **2.200 ms**, min 2.133, max 4.047, spread **1.914 ms**.
+- Sink on (`--audio-sink null`, 5 runs): `[2.185, 2.109, 2.146, 2.166, 2.145]`
+  ms, median **2.146 ms**, min 2.109, max 2.185, spread **0.076 ms**.
+- Median moved by -0.054 ms, less than the last spread (1.914 ms): **no
+  speedup claim**.
+
+### Gate and sabotage evidence
+
+- `scripts/test_ogg_playback.sh` (folded into `scripts/test_audio.sh`):
+  PASS=41 FAIL=0. It checks knob defaults, fixture pin, Ogg cap named error,
+  Ogg+FX pinned WAV, capture == offline WAV, null sink, missing ALSA named
+  error + state hash, cross-runtime state hash + AOT pinned WAV/capture,
+  Wasm playback on/off state hash and sizes, dead-strip check, and three
+  asserted anti-vacuous sabotage legs (marker must be in the patched source
+  before compile/run, and each must fail the gate):
+  - **skip bus gain** (`bg1` forced to 256): WAV sha
+    `9e7fd28ae05be2042b1c6b8a0a018b6722f7ef3b92dfa972f60cac613ccba26a`
+    != pinned -> caught.
+  - **skip FX stage** (low-pass kind check disabled): WAV sha
+    `b990c7a4b19d791afc61d03733b304a5850d3e80351905f807748a285b1f11b8`
+    != pinned -> caught.
+  - **byte-swapped sink write** (`@byteSwap` on left samples): captured sink
+    sha `6703aeaa9d1271e2a82b54e8034fcb9f85f76645ba0e2569096aef585ba994bd`
+    != offline pinned WAV -> caught.

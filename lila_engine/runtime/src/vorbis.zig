@@ -57,6 +57,7 @@ pub const Error = error{
     BadPacket,
     WriteFailed,
     OutOfMemory,
+    ClipCap,
     OggBadCapture,
     OggBadVersion,
     OggBadSerial,
@@ -98,6 +99,7 @@ pub fn errorName(err: anyerror) []const u8 {
         error.BadPacket => "E_VORBIS_BAD_PACKET",
         error.WriteFailed => "E_VORBIS_BAD_FILE",
         error.OutOfMemory => "E_VORBIS_OUT_OF_MEMORY",
+        error.ClipCap => "E_AUDIO_CLIP_CAP",
         else => "E_VORBIS_UNSUPPORTED_FEATURE",
     };
 }
@@ -1320,6 +1322,78 @@ fn wavHeader(buf: *[44]u8, channels: u8, rate: u32, frames: u64) void {
     std.mem.writeInt(u16, buf[34..36], 16, .little);
     @memcpy(buf[36..40], "data");
     std.mem.writeInt(u32, buf[40..44], @intCast(data_bytes), .little);
+}
+
+/// Decode an Ogg Vorbis stream straight into a caller-owned bounded Q15
+/// interleaved mixer buffer. Packets are decoded one at a time; no whole-PCM
+/// intermediate is allocated. Returns error.ClipCap (E_AUDIO_CLIP_CAP) when
+/// the stream does not fit `out`.
+pub fn decodeOggToSamples(alloc: std.mem.Allocator, bytes: []const u8, out: []i16) Error!Stats {
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const hdr = try parseHeader(a, bytes);
+    if (hdr.sample_rate != 48_000) return error.BadRate;
+    if (hdr.channels != 1 and hdr.channels != 2) return error.BadChannels;
+
+    var scan = ogg.Reader.init(bytes);
+    var last_granule: u64 = std.math.maxInt(u64);
+    while (true) {
+        const maybe_pg = scan.nextPage() catch |e| return mapOgg(e);
+        const pg = maybe_pg orelse break;
+        if (pg.granule != std.math.maxInt(u64)) last_granule = pg.granule;
+    }
+    if (last_granule == std.math.maxInt(u64)) return error.BadHeader;
+    const total_frames = last_granule;
+    const ch: u64 = hdr.channels;
+    const need: u64 = total_frames * ch;
+    if (need > out.len) return error.ClipCap;
+
+    var dec = Decoder{ .header = hdr };
+    var r = ogg.Reader.init(bytes);
+    const pkt_buf = try a.alloc(u8, ogg.MAX_PACKET);
+    var out_l: [MAX_BLOCK]i16 = undefined;
+    var out_r: [MAX_BLOCK]i16 = undefined;
+    var stats = Stats{
+        .frames = total_frames,
+        .channels = hdr.channels,
+        .sample_rate = hdr.sample_rate,
+        .bytes_written = 0,
+    };
+    var header_packets: usize = 0;
+    while (true) {
+        const pkt = (try nextPacketMapped(&r, pkt_buf)) orelse break;
+        stats.packets += 1;
+        if (header_packets < 3) {
+            header_packets += 1;
+            continue;
+        }
+        if (pkt.len == 0) continue;
+        if ((pkt[0] & 1) != 0) continue;
+        const count = dec.decodePacket(pkt, out_l[0..], out_r[0..], hdr.channels == 2) catch |e| {
+            return e;
+        };
+        stats.audio_packets += 1;
+        if (count == 0) continue;
+        var i: usize = 0;
+        while (i < count) : (i += 1) {
+            if (dec.frame_pos >= total_frames) break;
+            const at: usize = @intCast(dec.frame_pos * ch);
+            out[at] = out_l[i];
+            if (hdr.channels == 2) out[at + 1] = out_r[i];
+            dec.frame_pos += 1;
+            stats.bytes_written += ch * 2;
+        }
+    }
+    while (dec.frame_pos < total_frames) {
+        const at: usize = @intCast(dec.frame_pos * ch);
+        out[at] = 0;
+        if (hdr.channels == 2) out[at + 1] = 0;
+        dec.frame_pos += 1;
+        stats.bytes_written += ch * 2;
+    }
+    return stats;
 }
 
 /// Decode an Ogg Vorbis stream to a streaming 16-bit PCM WAV file.

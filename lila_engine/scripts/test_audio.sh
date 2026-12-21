@@ -175,7 +175,8 @@ if [ "$fail" -eq 0 ]; then
     # DSP effects gate (14b).
     "$ROOT/scripts/test_audio14.sh" || exit $?
     "$ROOT/scripts/test_audio_fx.sh" || exit $?
-    "$ROOT/scripts/test_vorbis_decode.sh"
+    "$ROOT/scripts/test_vorbis_decode.sh" || exit $?
+    "$ROOT/scripts/test_ogg_playback.sh"
     exit $?
 fi
 echo "FAILED: D1 audio mixer gate"

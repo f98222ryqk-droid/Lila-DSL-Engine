@@ -5834,3 +5834,34 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   `1,082,237 B / b3169db6...`). Gate `scripts/test_vorbis_decode.sh` PASS=25
   FAIL=0 SKIP=0; added to `scripts/test_audio.sh`. State hash at tick 5 stays
   `0x0EE8340D99DBA6FF` on all four runtimes. Details in `docs/AUDIO.md`.
+
+## Slice 14c-3 — Ogg playback through the mixer ABI + output sink
+
+- `audio_clip_load` accepts baked `__ogg_dataN` (native-only behind `OGG`),
+  streaming decode directly into the bounded mixer store (cap
+  `MIX_CLIP_SAMPLES = 131,072` i16 samples shared; overflow returns -2
+  `E_AUDIO_CLIP_CAP`). No new opcode/wire version; `audio_play` now selects
+  the 14a mixer for `__ogg_dataN` carts too. Ogg decoded voices pass through
+  the same bus gains/LP/delay/soft clip.
+- Fixture `tests/audio/audio_ogg_fx.lila`: 15,360 stereo frames, 61,484 B,
+  peak 25,331, sha256 `c0879b7f2cd22430e6a31b94f1c9dc543cca1fd2a5ddc243a95d5755f302e4b1`
+  (Zig = C AOT = LLVM AOT).
+- Runner `--audio-sink null|capture:<wav>|alsa` in `runtime/src/audio_sink.zig`:
+  consumes the same 256-frame integer block as `--audio-render`; capture bytes
+  equal offline WAV sha exactly; ALSA 48 kHz S16_LE stereo behind `AUDIO_SINK`
+  knob (default off), missing device prints `E_AUDIO_NO_DEVICE` and keeps the
+  game running. State hash stays `0x0EE8340D99DBA6FF` with sink off/null/
+  missing-ALSA and across all four runtimes. Hardware listening/playback is
+  NOT VERIFIED (headless CPU, no sound card/libasound).
+- Wasm AUDIO+AUDIO_FX sizes: OGG off 1,085,212 B, on 1,085,947 B (+735 B,
+  native-only decoder); default 14c-2 pins unchanged; playback-off native
+  object links no `E_VORBIS_*` decode strings. Timings 128x96 60 frames:
+  sink off median 2.200 ms (spread 1.914), sink on median 2.146 ms (spread
+  0.076); delta smaller than spread, no speedup claim. Gate
+  `scripts/test_ogg_playback.sh` PASS=41 FAIL=0 with three asserted sabotage
+  legs; folded into `test_audio.sh`. Details in `docs/AUDIO.md`. Final
+  gates: compiler `cargo test --release` 446 + 195 pass (2 ignored), state
+  90/90 + 9/9, fp PASS, render strict ALL GREEN, audio chain all green (D1,
+  30/0, 48/0, 25/0, 41/0), ogg parse 58/0, six Wasm-pin scripts 51/0, 22/0,
+  19/0, 26/0, 17/0, 20/0 with engine Wasm `1,081,598 B / 32a23fd8...`
+  unchanged.

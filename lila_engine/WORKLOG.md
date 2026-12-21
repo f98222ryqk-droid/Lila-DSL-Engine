@@ -48,3 +48,61 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   changed the Wasm binary layout even when its branch was false; folding the
   native export selection into the existing 14c-1 comptime block restored
   both Wasm pins byte-for-byte.
+
+# Slice 14c-3 — Ogg playback through the mixer ABI + output sink
+
+- `audio_clip_load` accepts baked `__ogg_dataN` blobs (cell 0 length + `OggS`
+  magic) as well as `.lilawav`. Native Ogg load streams packets directly into
+  the bounded mixer sample store via `vorbis.decodeOggToSamples()` (no whole
+  PCM intermediate, no new opcode/wire version; existing `OP_PHYS_BODY`
+  selector 32). Cap: `MIX_CLIP_SAMPLES = 131,072` i16 samples shared across
+  8 clips (65,536 stereo frames / 131,072 mono frames); overflow returns -2
+  and prints `E_AUDIO_CLIP_CAP`; decode failure returns -3 + `E_VORBIS_*`.
+- `compiler/src/codegen.rs`: `audio_play` uses the 14a mixer selector 30 when
+  the cart bakes `__wav_dataN` or `__ogg_dataN`; Ogg-only carts previously
+  fell into the legacy D1 player (returned -1).
+- Ogg goes through the same Q8.8 bus gains, low-pass, delay and soft clip.
+  Fixture `tests/audio/audio_ogg_fx.lila` (stereo_couple.ogg on three FX
+  buses) renders 15,360 stereo frames / 61,484 B, peak 25,331, sha256
+  `c0879b7f2cd22430e6a31b94f1c9dc543cca1fd2a5ddc243a95d5755f302e4b1` on
+  Zig = C AOT = LLVM AOT.
+- `runtime/src/audio_sink.zig` + runner `--audio-sink null|capture:<wav>|alsa`
+  (and `alsa:<device>`): consumes the exact 256-frame mixer block also fed to
+  `--audio-render`. Capture sink writes byte-identical 48 kHz stereo WAV
+  (same sha `c0879b7f...`). ALSA is dynamically loaded, 48 kHz S16_LE stereo,
+  256-frame blocks, behind `AUDIO_SINK` profile knob (default off); missing
+  lib/device prints `E_AUDIO_NO_DEVICE` and keeps the game running. Sink does
+  not touch `c.mem`; state hash stays `0x0EE8340D99DBA6FF` with sink off, null,
+  missing ALSA, and across Zig/C AOT/LLVM AOT/Wasm.
+- Device sink leg is a named **not-verified** leg on this headless cloud CPU:
+  no `/dev/snd`, no `libasound.so.2`; no listening test or real ALSA playback
+  was possible. No-device error path and capture proof passed.
+- Wasm with AUDIO+AUDIO_FX: OGG playback off 1,085,212 B, on 1,085,947 B
+  (+735 B detection only; decoder is native-only). Existing default 14c-2
+  Wasm pins unchanged. Playback-off native runner object links no `E_VORBIS_*`
+  decoder strings (dead-feature strip).
+- Timings 128x96, 60 frames, `audio_ogg_fx.lila`, 5 runs each: sink off median
+  2.200 ms (min 2.133, max 4.047, spread 1.914); sink on (`--audio-sink null`)
+  median 2.146 ms (min 2.109, max 2.185, spread 0.076). Delta -0.054 ms <
+  last spread: no speedup claim.
+- Gate `scripts/test_ogg_playback.sh`: PASS=41 FAIL=0, three asserted sabotage
+  legs landed before compile/run and were caught: skip bus gain sha
+  `9e7fd28a...`, skip FX stage sha `b990c7a4...`, byte-swapped sink capture
+  sha `6703aeaa...` != offline `c0879b7f...`. Folded into `test_audio.sh`.
+- Fixed root causes during bring-up (no strike reset needed): (1) Zig inferred
+  `u9` for `@min(..., 256)` in the sink block count, so `n * 4` panicked with
+  integer overflow; typed `n: usize`. (2) The sink capture writer was switched
+  to streaming mode after that fix. (3) Wasm build pulled `std.debug.print`
+  through `Io.Threaded`; guarded the WAV cap print behind `!isWasm()`. (4) The
+  dead-strip check initially matched the shared WAV cap string
+  `E_AUDIO_CLIP_CAP`; narrowed it to `E_VORBIS_*` decoder strings.
+- Final gate run (one at a time): `cargo test --release` 446 + 195 passed,
+  0 failed, 2 ignored; `test_state_gate.sh` 90/90 hashes + 9/9 snapshots;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `test_audio.sh` all green (D1 PASS, audio14 PASS=30, audio_fx PASS=48,
+  Vorbis PASS=25, Ogg playback PASS=41, 0 FAIL); `test_ogg_parse.sh` PASS=58
+  FAIL=0; Wasm-pin scripts: `test_input_actions.sh` 51/0,
+  `test_scene_format.sh` 22/0, `test_editor_gizmo.sh` 19/0,
+  `test_editor_shell.sh` 26/0, `test_time_travel.sh` 17/0,
+  `test_dev_reload.sh` 20/0, all with engine Wasm `1,081,598 B` /
+  `32a23fd8...` unchanged; no 3-strike reset needed.

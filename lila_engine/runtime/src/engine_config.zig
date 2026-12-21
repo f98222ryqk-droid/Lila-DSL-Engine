@@ -106,3 +106,7 @@ pub const PARTICLES: bool = false;
 pub const AUDIO: bool = false;
 pub const AUDIO_FX: bool = false;
 pub const OGG: bool = false;
+/// Slice 14c-3: ALSA 48 kHz output sink behind a build knob (default off).
+/// null and capture sinks stay available in the runner; when off, --audio-sink
+/// alsa reports E_AUDIO_NO_DEVICE and keeps the game running.
+pub const AUDIO_SINK: bool = false;

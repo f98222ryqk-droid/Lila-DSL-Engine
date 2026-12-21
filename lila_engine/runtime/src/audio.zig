@@ -1192,6 +1192,9 @@ pub const FX_ERR_BAD_KIND: i32 = -2; // E_AUDIO_FX_BAD_KIND
 pub const FX_ERR_BAD_PARAM: i32 = -3; // E_AUDIO_FX_BAD_PARAM
 pub const FX_ERR_DELAY_CAP: i32 = -4; // E_AUDIO_FX_DELAY_CAP
 pub const FX_ERR_NO_SLOT: i32 = -5; // E_AUDIO_FX_NO_SLOT
+// Slice 14c-3: audio_clip_load named failures.
+pub const CLIP_ERR_CAP: i32 = -2; // E_AUDIO_CLIP_CAP (Ogg or WAV exceeds MIX_CLIP_SAMPLES)
+pub const CLIP_ERR_OGG: i32 = -3; // E_VORBIS_* or E_AUDIO_OGG_NATIVE_ONLY
 
 const MixHeader = extern struct {
     magic: u32 = 0x41554431, // "AUD1"
@@ -1274,6 +1277,14 @@ inline fn mixRdI(id: i32, idx: i32) i32 {
     return @bitCast(c.rd32(mixArrAddr(id, idx)));
 }
 
+/// Baked `ogg_file` arrays are [byte_len, packed little-endian bytes...], so
+/// cell 1 starts with the Ogg capture magic "OggS" (0x5367674F little-endian).
+fn mixIsOggBlob(data_arr: i32, len_i: i32) bool {
+    if (len_i <= 0 or len_i > 16_000_000) return false;
+    const word: u32 = @bitCast(mixRdI(data_arr, 1));
+    return word == 0x5367674F;
+}
+
 pub fn mixReset() void {
     if (comptime !engine_config.AUDIO) return;
     const s = mixStorage() orelse return;
@@ -1283,30 +1294,75 @@ pub fn mixReset() void {
     s.header.ready = 1;
 }
 
-/// Load a baked clip from a global u32 array: [rate, channels, bits, frames,
-/// sample0..sampleN] where each sample is the low 16 bits (two's complement
-/// i16). Returns 0 on success, -1 on bad index/array/header/cap.
+/// Load a baked clip from a global u32 array. Accepts either a `.lilawav`
+/// blob ([rate, channels, bits, frames, sample0..sampleN], low 16 bits per
+/// sample) or a baked `__ogg_dataN` blob ([byte_len, packed bytes...], decoded
+/// at load time straight into the bounded mixer sample store). Returns 0 on
+/// success, -1 E_AUDIO_BAD_CLIP for index/array/header errors, -2
+/// E_AUDIO_CLIP_CAP when the clip does not fit MIX_CLIP_SAMPLES, or -3 for an
+/// Ogg decode failure (the Vorbis error name is printed).
 pub fn audioClipLoad(clip: i32, data_arr: i32) i32 {
     if (comptime !engine_config.AUDIO) return 0;
     if (clip < 0 or clip >= MIX_CLIPS) return -1;
     const did: u32 = @as(u32, @bitCast(data_arr)) & 0xFF;
     if (did >= c.n_arrs or c.arr_ent[did] != 0xFF) return -1;
     const s = mixStorage() orelse return -1;
-    const rate = mixRdI(data_arr, 0);
+    var used: u64 = 0;
+    var ci: usize = 0;
+    while (ci < MIX_CLIPS) : (ci += 1) {
+        if (s.clips[ci].loaded != 0) used += @as(u64, s.clips[ci].frames) * @as(u64, s.clips[ci].channels);
+    }
+    const clip_u: usize = @intCast(clip);
+    const len_i = mixRdI(data_arr, 0);
+
+    if (comptime engine_config.OGG) {
+        if (mixIsOggBlob(data_arr, len_i)) {
+            if (comptime @import("builtin").cpu.arch.isWasm()) {
+                return CLIP_ERR_OGG; // E_AUDIO_OGG_NATIVE_ONLY: decoder is native-only
+            } else {
+                const v = @import("vorbis.zig");
+                const len: usize = @intCast(len_i);
+                const blob = std.heap.page_allocator.alloc(u8, len) catch return CLIP_ERR_OGG;
+                defer std.heap.page_allocator.free(blob);
+                var bi: usize = 0;
+                while (bi < len) : (bi += 1) {
+                    const cell: u32 = 1 + @as(u32, @intCast(bi / 4));
+                    const word: u32 = @bitCast(mixRdI(data_arr, @intCast(cell)));
+                    blob[bi] = @truncate(word >> @intCast((bi % 4) * 8));
+                }
+                const st = v.decodeOggToSamples(std.heap.page_allocator, blob, s.samples[@intCast(used)..MIX_CLIP_SAMPLES]) catch |e| {
+                    std.debug.print("audio_clip_load: {s}\n", .{v.errorName(e)});
+                    return if (e == error.ClipCap) CLIP_ERR_CAP else CLIP_ERR_OGG;
+                };
+                if (st.frames == 0 or st.channels == 0 or st.channels > 2) {
+                    std.debug.print("audio_clip_load: E_AUDIO_BAD_CLIP\n", .{});
+                    return -1;
+                }
+                s.clips[clip_u] = .{
+                    .rate = st.sample_rate,
+                    .channels = st.channels,
+                    .bits = 16,
+                    .frames = @intCast(st.frames),
+                    .offset = @intCast(used),
+                    .loaded = 1,
+                };
+                return 0;
+            }
+        }
+    }
+
+    const rate = len_i;
     const ch = mixRdI(data_arr, 1);
     const bits = mixRdI(data_arr, 2);
     const frames_i = mixRdI(data_arr, 3);
     if (rate != @as(i32, @intCast(MIX_SR)) or (ch != 1 and ch != 2) or (bits != 8 and bits != 16) or frames_i <= 0) return -1;
     const frames: u32 = @intCast(frames_i);
     const nsamp: u64 = @as(u64, frames) * @as(u64, @intCast(ch));
-    var used: u64 = 0;
-    var ci: usize = 0;
-    while (ci < MIX_CLIPS) : (ci += 1) {
-        if (s.clips[ci].loaded != 0) used += @as(u64, s.clips[ci].frames) * @as(u64, s.clips[ci].channels);
+    if (used + nsamp > MIX_CLIP_SAMPLES) {
+        if (comptime !@import("builtin").cpu.arch.isWasm()) std.debug.print("audio_clip_load: E_AUDIO_CLIP_CAP\n", .{});
+        return CLIP_ERR_CAP;
     }
-    if (used + nsamp > MIX_CLIP_SAMPLES) return -1;
-    const ci_u: usize = @intCast(clip);
-    s.clips[ci_u] = .{ .rate = @intCast(rate), .channels = @intCast(ch), .bits = @intCast(bits), .frames = frames, .offset = @intCast(used), .loaded = 1 };
+    s.clips[clip_u] = .{ .rate = @intCast(rate), .channels = @intCast(ch), .bits = @intCast(bits), .frames = frames, .offset = @intCast(used), .loaded = 1 };
     var j: u32 = 0;
     while (j < @as(u32, @intCast(nsamp))) : (j += 1) {
         const raw: u32 = @bitCast(mixRdI(data_arr, 4 + @as(i32, @intCast(j))));

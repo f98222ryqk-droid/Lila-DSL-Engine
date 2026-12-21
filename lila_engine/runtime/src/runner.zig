@@ -37,6 +37,7 @@ const cfg = @import("engine_config.zig");
 const engine = @import("engine.zig");
 const ent = @import("entity.zig");
 const audio = @import("audio.zig");
+const audio_sink = @import("audio_sink.zig");
 const tt = @import("timetravel.zig");
 const asset = @import("asset.zig"); // v24: the no-hash content plane (P24 plane split)
 // v20 dream: the cartridge plays itself (self-play search + branch evidence)
@@ -457,6 +458,7 @@ pub fn main(init: std.process.Init) !void {
     var in_path: []const u8 = "game.libyte";
     var frames: u32 = 600;
     var audio_render_path: ?[]const u8 = null;
+    var audio_sink_spec: ?[]const u8 = null;
     var ogg_decode_out: ?[]const u8 = null;
     var audio_render_samples: std.ArrayList(u8) = .empty;
     var coin_max_n: u32 = 0;
@@ -659,6 +661,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--audio-render") and i + 1 < args.len) {
             i += 1;
             audio_render_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--audio-sink") and i + 1 < args.len) {
+            i += 1;
+            audio_sink_spec = args[i];
         } else if (std.mem.eql(u8, args[i], "--ogg-decode-out") and i + 1 < args.len) {
             i += 1;
             ogg_decode_out = args[i];
@@ -2267,6 +2272,18 @@ pub fn main(init: std.process.Init) !void {
 
     var live_out: ?LiveAudioOut = null;
     var live_t0_ns: i96 = 0;
+    // Slice 14c-3: 48 kHz mixer output sink (null / capture:<wav> / alsa).
+    var mix_sink: ?audio_sink.AudioSink = null;
+    if (audio_sink_spec) |spec| {
+        const total_frames: u64 = @as(u64, n_sim) * 256;
+        switch (audio_sink.open(io, spec, total_frames)) {
+            .sink => |s| {
+                mix_sink = s;
+                std.debug.print("audio sink: {s} opened ({d} frames @ 48000 Hz stereo S16_LE, 256-frame blocks)\n", .{ spec, total_frames });
+            },
+            .err => |e| std.debug.print("audio sink: {s} for '{s}'; continuing without sink\n", .{ e, spec }),
+        }
+    }
     if (live_audio) {
         live_out = openLiveAudio();
         if (live_out == null) {
@@ -2468,17 +2485,26 @@ pub fn main(init: std.process.Init) !void {
             std.mem.writeInt(i16, &b, s, .little);
             try wav.appendSlice(arena, &b);
         }
-        if (audio_render_path != null) {
+        if (audio_render_path != null or mix_sink != null) {
             var al: [256]i16 = undefined;
             var ar: [256]i16 = undefined;
             @import("audio.zig").copyLatestBlock(&al, &ar);
-            var ab: [1024]u8 = undefined;
-            var ak: usize = 0;
-            while (ak < 256) : (ak += 1) {
-                std.mem.writeInt(i16, ab[ak * 4 ..][0..2], al[ak], .little);
-                std.mem.writeInt(i16, ab[ak * 4 + 2 ..][0..2], ar[ak], .little);
+            if (mix_sink) |*sk| {
+                if (!sk.writeBlock(io, &al, &ar)) {
+                    std.debug.print("audio sink: E_AUDIO_SINK_WRITE ({s}); continuing without sink\n", .{sk.path});
+                    sk.close(io);
+                    mix_sink = null;
+                }
             }
-            try audio_render_samples.appendSlice(arena, &ab);
+            if (audio_render_path != null) {
+                var ab: [1024]u8 = undefined;
+                var ak: usize = 0;
+                while (ak < 256) : (ak += 1) {
+                    std.mem.writeInt(i16, ab[ak * 4 ..][0..2], al[ak], .little);
+                    std.mem.writeInt(i16, ab[ak * 4 + 2 ..][0..2], ar[ak], .little);
+                }
+                try audio_render_samples.appendSlice(arena, &ab);
+            }
         }
 
         if (want_hashes) {
@@ -3373,6 +3399,16 @@ pub fn main(init: std.process.Init) !void {
             if (js_dom_dump) js.debugDump();
         }
     }
+    // Slice 14c-3: close the live/capture sink after the last frame.
+    if (mix_sink) |*sk| {
+        const sf = sk.frames;
+        const sb = sk.bytes;
+        const sp = sk.path;
+        sk.close(io);
+        mix_sink = null;
+        std.debug.print("audio sink: closed {s} ({d} frames, {d} bytes)\n", .{ sp, sf, sb });
+    }
+
     // Slice 14a: offline 48 kHz stereo mix render.
     if (audio_render_path) |arp| {
         const nfr: u32 = @intCast(audio_render_samples.items.len / 4);

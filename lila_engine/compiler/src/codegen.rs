@@ -3168,8 +3168,9 @@ impl<'a> Gen<'a> {
                     "audio_play" => {
                         // Slice 14a: programs that bake `wav_file` clips use the
                         // 14a mixer voice allocator (`audio_play(bus, clip, gain,
-                        // loop)`); legacy carts keep the D1 mixer opcode.
-                        if refs.arrays.iter().any(|a| a.name.starts_with("__wav_data")) {
+                        // loop)`); Slice 14c-3 adds baked `ogg_file` programs to
+                        // the same mixer ABI. Legacy carts keep the D1 opcode.
+                        if refs.arrays.iter().any(|a| a.name.starts_with("__wav_data") || a.name.starts_with("__ogg_data")) {
                             for a in args { self.gen_expr(a, env, f, refs)?; }
                             self.instrs.push(Instr::a(OP_PHYS_BODY, 30));
                             return Ok(VT::Int);

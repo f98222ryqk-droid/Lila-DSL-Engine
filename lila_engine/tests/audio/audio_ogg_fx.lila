@@ -1,0 +1,26 @@
+game { title: "AUDIO_OGG_FX"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+ogg_file "stereo_couple.ogg"
+fn init() {
+  let c = audio_clip_load(0, __ogg_data0);
+  save(0, c);
+  let b0 = audio_bus(0, 1.0);
+  let b1 = audio_bus(1, 0.5);
+  let b2 = audio_bus(2, 0.25);
+  let b3 = audio_bus(3, 0.5);
+  // Bus 1 music: low-pass coeff 0.5.
+  let e0 = audio_fx_add(1, 0, 16384, 0);
+  // Bus 2 sfx: 1024-frame delay, feedback 0.5.
+  let e1 = audio_fx_add(2, 1, 1024, 16384);
+  // Bus 3 ui: soft clip.
+  let e2 = audio_fx_add(3, 2, 0, 0);
+  // Every voice plays the decoded Ogg clip on a bus with an effect.
+  let v1 = audio_play(1, 0, 1.0, 1);
+  let v2 = audio_play(2, 0, 1.5, 1);
+  let v3 = audio_play(3, 0, 4.0, 1);
+  save(1, v1);
+  save(2, v2);
+  save(3, v3);
+}
+fn update() { save(4, 1); }
+fn draw() {}

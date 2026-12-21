@@ -1,0 +1,10 @@
+game { title: "AUDIO_OGG_CAP"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+ogg_file "birdsong.ogg"
+fn init() {
+  // 144000 mono frames > MIX_CLIP_SAMPLES (131072): must return -2 E_AUDIO_CLIP_CAP.
+  let rc = audio_clip_load(0, __ogg_data0);
+  save(0, rc);
+}
+fn update() {}
+fn draw() {}
