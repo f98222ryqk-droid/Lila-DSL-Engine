@@ -1,0 +1,17 @@
+game { title: "AUDIO"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+wav_file "music.lilawav"
+wav_file "sfx.lilawav"
+fn init() {
+  let b0 = audio_bus(0, 1.0);
+  let b1 = audio_bus(1, 1.0);
+  let b2 = audio_bus(2, 1.0);
+  let b3 = audio_bus(3, 1.0);
+  // Clip 0 is the looping stereo music on bus 1 (music).
+  let mv = audio_play(1, 0, 1.0, 1);
+  // Clip 1 is the one-shot mono 8-bit sfx on bus 2 (sfx).
+  let sv = audio_play(2, 1, 1.0, 0);
+  save(0, 1);
+}
+fn update() { save(0, 1); }
+fn draw() {}

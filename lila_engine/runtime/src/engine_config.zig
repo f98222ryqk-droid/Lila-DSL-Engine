@@ -103,3 +103,4 @@ pub const SUN_CASCADES: bool = false;
 pub const LIGHTS_2D: bool = false;
 pub const TILEMAP: bool = false;
 pub const PARTICLES: bool = false;
+pub const AUDIO: bool = false;

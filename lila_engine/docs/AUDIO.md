@@ -92,3 +92,185 @@ interpreter, AOT C, LLVM and wasm. Teeth: `--corrupt-audio-gain`,
 This VM has no ALSA device. `--play-audio` falls back to `out/mix.wav`, and
 real audio-device playback has not been exercised here. Live playback is kept
 out of the deterministic gates.
+
+---
+
+# Slice 14a — fixed 48 kHz Q1.15 mixer, buses, voices and offline render
+
+This section describes the newer 48 kHz mixer (`AUDIO` knob, default off).
+The D1/D2 44.1 kHz tracker and positional mixer above is unchanged and stays
+compiled in; its `audio_play`/`audio_stop` semantics apply to carts that do
+not bake `wav_file` clips. Carts with one or more `wav_file` directives use
+the Slice 14a mixer for `audio_play`/`audio_stop` (see below).
+
+## Bake format: `.lilawav` and `lilac forge wav`
+
+`lilac forge wav <in.wav> -o <out.lilawav>` reads an uncompressed PCM WAV at
+bake time and writes an all-integer little-endian `.lilawav`:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | magic `LWA1` |
+| 4 | 2 | version `u16` = 1 |
+| 6 | 1 | channels `u8` (1 or 2) |
+| 7 | 1 | source bits `u8` (8 or 16, informational) |
+| 8 | 4 | sample rate `u32` = 48000 |
+| 12 | 4 | frame count `u32` |
+| 16 | `frames * channels * 2` | interleaved signed `i16` Q1.15 samples |
+
+Supported input: RIFF/WAVE PCM tag 1, **8-bit unsigned or 16-bit signed**,
+**mono or stereo**, **48,000 Hz only**. 16-bit PCM samples are already Q1.15
+and are stored unchanged. 8-bit unsigned samples are converted at bake time
+to Q1.15 as `(u8 - 128) << 8` (so an 8-bit amplitude of 40 becomes Q1.15
+10,240). The 8-bit example fixture `tests/audio/sfx.wav` has peak 10,240.
+
+Named bake/include errors (each has a failing fixture in
+`tests/audio/errors/` and a Rust unit test; `E_WAV_BAD_FILE` covers a
+missing/unreadable input or output):
+
+- `E_WAV_BAD_RIFF` — not RIFF/WAVE (or bad `LWA1` magic on read)
+- `E_WAV_BAD_FORMAT` — missing/short `fmt ` chunk (or unsupported `.lilawav` version)
+- `E_WAV_COMPRESSED` — WAV format tag other than PCM tag 1
+- `E_WAV_BAD_BITS` — bits per sample other than 8 or 16
+- `E_WAV_BAD_CHANNELS` — channels other than 1 or 2
+- `E_WAV_BAD_RATE` — sample rate other than 48,000 Hz
+- `E_WAV_BAD_DATA` — missing/empty/misaligned data chunk, zero frames, or clip past the sample cap
+- `E_WAV_BAD_FILE` — cannot read input or write output
+
+`wav_file "clip.lilawav"` in Lila source bakes a clip into hidden global
+arrays `__wav_dataN` (`[rate, channels, bits, frames, samples...]`). The
+cells ride the existing v6 baked cold-data trailer (the mesh-import path),
+so they cost **zero instructions**; a small generated `__wav_init()` calls
+`audio_clip_load(N, __wav_dataN)` before user `init()`. Up to **8** clips.
+The array cells live in the GARR plane (default 32,768 cells, so the
+practical baked-total cap can bind before the 131,072-sample OutArena pool).
+
+## Mixer law (`runtime/src/audio.zig`)
+
+- Fixed sample rate **48,000 Hz**; one tick renders exactly one **256-frame**
+  block. `engine.frame()` calls `mixTick()` once per fixed tick, after the
+  draw phase and before the frame counter increments.
+- Samples are signed Q1.15 `i16`. All mixing is integer (`i64` accumulators).
+- Four buses, in order: **0 = master, 1 = music, 2 = sfx, 3 = ui**.
+- Each bus gain is Q8.8 raw (a Lila fixed literal's raw value: `1.0 = 256`),
+  clamped to **0..1024** (0.0..4.0). Default is 256 (unity) on every bus.
+- Each voice also has a Q8.8 gain clamped to **0..1024**.
+- **16 voices total.** There is no separate per-bus cap: the per-bus voice
+  limit is the same **16** total voices (all 16 may sit on one bus). Voice
+  allocation takes the lowest free slot. When all 16 are active, **voice 17
+  steals the oldest voice** (the active voice with the smallest start
+  sequence number). A new voice starts at sample position 0. A non-looping
+  voice deactivates after its last frame; a looping voice wraps its position
+  modulo the clip frame count. Mono clips feed left and right equally.
+
+Per output frame:
+
+```
+bus_sum[b] = sum over active voices on bus b of (sample_i16 * voice_gain_q8)
+pre  = bus_sum[0] * 256
+     + bus_sum[1] * bus_gain[1]
+     + bus_sum[2] * bus_gain[2]
+     + bus_sum[3] * bus_gain[3]          (scale 2^16)
+out  = clamp_i16( (pre * bus_gain[0]) >> 24 )
+```
+
+- **Round rule:** `>> 24` is an arithmetic right shift on `i64`: it floors
+  toward negative infinity (no `+ 0.5` rounding term).
+- **Clamp rule:** after the shift, each channel is clamped to
+  `[-32768, 32767]` and stored as `i16`.
+- **Master gain** (`bus_gain[0]`) is applied once to every bus, including
+  voices placed on bus 0. Bus-0 voices are pre-master unity (`* 256`).
+- With all gains at 1.0 and one voice, the output sample equals the input
+  sample exactly.
+
+## State placement and caps
+
+All 14a mixer state lives in the OutArena `.audio` section, **outside
+`c.mem` and outside the state hash** (the section count is 11; `.audio` is
+contiguous on Wasm and mmap-backed on native):
+
+- `MixStorage`: header (`magic "AUD1"`, ready, frames_rendered, next_seq,
+  4 bus gains, 256-frame L/R output block), 8 clip headers, 16 voice records,
+  and a pool of **131,072 `i16` samples** (~256 KiB).
+- Caps: **8 clips**, **131,072 samples** in the clip pool, **16 voices**,
+  **4 buses**, **256 frames/tick**; bus/voice gain clamp `0..1024`.
+- `audio_bus(bus, gain)` sets a bus gain (returns 0, or -1 for bad bus).
+- `audio_play(bus, clip, gain, loop)` returns voice `0..15` or `-1`
+  (bad bus, unloaded/bad clip, no storage). On carts with `wav_file`, this
+  and `audio_stop(voice)` lower to the 14a mixer; `audio_stop` clears the
+  voice immediately (returns 0, or -1 for a bad voice index).
+- `audio_clip_load(clip, global_array)` is the generated init hook and
+  validates header, array id, and the pool cap.
+- `AUDIO` knob: `pub const AUDIO: bool = false` in
+  `runtime/src/engine_config.zig` and `scripts/engine_profiles.sh`; with the
+  knob off the mixer, hooks, and builtin work compile out (builtins are
+  no-ops).
+
+## Offline render mode (gate listens without a sound card)
+
+The native runner accepts `--audio-render <path>` together with the normal
+`--frames N` tick count. After each `engine.frame()`, it captures the latest
+256-frame mixed block into a stereo buffer and writes a real PCM `.wav` on
+disk at exit:
+
+- 48,000 Hz, 16-bit signed, stereo, standard 44-byte RIFF/WAVE header
+- total frames = `N * 256` (for example 5 ticks = 1,280 frames = 5,164 bytes)
+- `--no-audio` only suppresses the legacy D1 `game.wav` pull; the 14a mixer
+  still runs and `--audio-render` still captures it
+- The **Wasm** leg is state-hash only: `wasm32-freestanding` has no host file
+  writer, so the Wasm run proves the equal state hash but cannot write a
+  rendered WAV to host disk.
+
+## Demo and probes
+
+- Demo: `tests/audio/audio.lila` with `tests/audio/music.lilawav` (stereo
+  16-bit 48 kHz, 4,800 frames, peak 12,000, looping on bus 1 music) and
+  `tests/audio/sfx.lilawav` (mono 8-bit, 2,400 frames, peak 10,240, one-shot
+  on bus 2 sfx). `init()` sets all four bus gains to 1.0 and starts both
+  voices.
+- Gate: `scripts/test_audio.sh` (legacy D1 checks preserved, then calls the
+  Slice 14a gate `scripts/test_audio14.sh`) with
+  `scripts/check_audio_probe.py`. Forge bake determinism and all eight named
+  errors; 5-tick offline render; non-silence with peak inside the stated
+  window **[10000, 30000]**; byte-identical render sha256 on Zig, C AOT and
+  LLVM AOT; equal state hash across knob on, knob off, C, LLVM and Wasm;
+  Wasm size on/off delta; anti-vacuous sabotage (marker landed before build,
+  sabotaged build compiled, forced-zero mix is silent and the gate fails).
+- Reference run values for the 5-tick demo: Zig render peak **19,546**,
+  nonzero samples **2,554 / 2,560**, 1,280 frames, sha256
+  `cd5f39ecb5dac4a8f799037fbe63b54d4149bd634eb0729b80c73e1127a05cae`;
+  state hash **`0x622948A7EE4E8515`** at tick 5 (knob on, knob off, C AOT,
+  LLVM AOT and Wasm agree).
+- Bus proof: muting the music bus (`audio_bus(1, 1.0)` -> `audio_bus(1, 0.0)`)
+  drops the rendered peak from **19,546** to **10,240**, which is exactly the
+  sfx clip's Q1.15 peak `40 << 8` (the bus gain formula with gain 0 contributes
+  nothing from bus 1).
+- Anti-vacuous: `check_audio_probe.py patch` rewrites the marker line
+  `const mix_enable: bool = true; // AUDIO_MIX_ENABLE` to `false` with
+  `SABOTAGE_AUDIO_MIX_ZERO_LANDED`; the marker is checked before build, the
+  sabotaged runner is compiled first, its render has peak 0, and the same
+  `expect` probe that passed on the real render fails on this silence.
+
+## Not done in Slice 14a
+
+- No DSP effects yet (reverb/filter/compressor/EQ are Slice 14b).
+- No Ogg/Opus streaming decoder and no live hardware device output yet
+  (Slice 14c). The legacy D1/D2 live ALSA fallback above is not the 14a
+  output path.
+- No resampling, no 24/32-bit float WAV input, no >2 channels, and no
+  non-48,000 Hz input (rejected with named errors).
+- Wasm offline WAV file output is not provided (state-hash leg only).
+
+## Measured 14a numbers (reference run)
+
+- Wasm SIMD (ReleaseSmall, same source tree): knob **off** `1,081,194 B`
+  (sha256 `672bdac7df80721f91e8bae9c922a272613e08e167ef8ed3cff33ca655a0f338`),
+  knob **on** `1,083,503 B`, delta **+2,309 B**. The committed default engine
+  pin moved from the Slice 13c value `1,080,416 B` to `1,081,194 B`; the six
+  Wasm-pin scripts were updated to this value and all six were rerun.
+- Frame time at 128x96, `tests/audio/audio.lila`, 60 frames, 7 runs each
+  (native ReleaseSafe runner, `--frames 60 --timings`):
+  off median **1.492 ms** (min 1.451, max 3.076, spread 1.625 ms); on median
+  **1.651 ms** (min 1.621, max 3.815, spread 2.194 ms). Median delta
+  **+0.159 ms** is smaller than the earlier off spread (1.625 ms), so there
+  is **no speedup claim**.

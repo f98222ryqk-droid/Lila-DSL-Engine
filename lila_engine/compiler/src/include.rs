@@ -37,6 +37,8 @@ pub struct Source {
     pub line_map: Vec<(u16, u32)>,
     /// Slice 2a: parsed action map from an `input_map "x.lainput"` line.
     pub input_actions: Option<crate::input_format::InputMap>,
+    /// Slice 14a: baked cold-data arrays from `wav_file` clips.
+    pub baked: Vec<(String, Vec<i32>)>,
 }
 
 const MAX_DEPTH: usize = 16;
@@ -337,6 +339,8 @@ struct Loader {
     terrain: Option<(crate::terrain_format::Terrain, String, String, u16, u32)>,
     /// Slice 13b: one deferred baked .lilatile tile map.
     tile: Option<(crate::tilemap_format::TileMap, String, String, u16, u32)>,
+    /// Slice 14a: baked .lilawav clips (max 8).
+    wav: Vec<(crate::wav_format::WavClip, String, String, u16, u32)>,
 }
 
 impl Loader {
@@ -482,6 +486,33 @@ impl Loader {
                 let tm = crate::tilemap_format::read_lilatile(&bytes).map_err(|e| format!("{}:{}: {}", display, li + 1, e))?;
                 self.files.push(FileSrc { path: display2.clone(), text: String::new() });
                 self.tile = Some((tm, display2, display.clone(), file_idx, li as u32 + 1));
+                continue;
+            }
+            // Slice 14a: `wav_file "x.lilawav"` — baked audio clip at compile time.
+            if line.trim_start().starts_with("wav_file") {
+                let t = line.trim_start().strip_prefix("wav_file").unwrap().trim();
+                if !t.starts_with('"') {
+                    return Err(format!("{}:{}: error[{}]: wav_file directive must be `wav_file \"file.lilawav\"`", display, li + 1, crate::wav_format::E_WAV_BAD_FILE));
+                }
+                let end = t[1..].find('"').map(|e| 1 + e).ok_or_else(|| format!("{}:{}: error[{}]: wav_file path is missing its closing quote", display, li + 1, crate::wav_format::E_WAV_BAD_FILE))?;
+                let rel = t[1..end].to_string();
+                let tail = t[end + 1..].trim();
+                if !tail.is_empty() && !tail.starts_with("//") {
+                    return Err(format!("{}:{}: error[{}]: wav_file directive must be alone on its line", display, li + 1, crate::wav_format::E_WAV_BAD_FILE));
+                }
+                if self.wav.len() >= crate::wav_format::MAX_CLIPS {
+                    return Err(format!("{}:{}: error[{}]: too many wav_file directives (max {})", display, li + 1, crate::wav_format::E_WAV_BAD_FILE, crate::wav_format::MAX_CLIPS));
+                }
+                self.out.push('\n');
+                self.line_map.push((file_idx, li as u32 + 1));
+                let base = path.parent().unwrap_or_else(|| Path::new("."));
+                let cand = base.join(&rel);
+                let resolved: PathBuf = if cand.exists() { cand } else { PathBuf::from(&rel) };
+                let display2 = resolved.display().to_string();
+                let bytes = std::fs::read(&resolved).map_err(|e| format!("{}:{}: error[{}]: cannot read '{}': {}", display, li + 1, crate::wav_format::E_WAV_BAD_FILE, display2, e))?;
+                let clip = crate::wav_format::read_lilawav(&bytes).map_err(|e| format!("{}:{}: {}", display, li + 1, e.render()))?;
+                self.files.push(FileSrc { path: display2.clone(), text: String::new() });
+                self.wav.push((clip, display2, display.clone(), file_idx, li as u32 + 1));
                 continue;
             }
             // Slice 10: `gltf_file "x.lilamesh"` — baked glTF mesh at compile time.
@@ -651,7 +682,7 @@ impl Loader {
 /// trivial one (still built — diag handles it uniformly).
 pub fn load(root: &Path) -> Result<Source, String> {
     let display = root.display().to_string();
-    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None, gltf: None, terrain: None, tile: None };
+    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None, gltf: None, terrain: None, tile: None, wav: Vec::new() };
     l.append_file(root, display, 0)?;
     if let Some((fsm, fsm_display, dir_display, dir_file, dir_line)) = l.fsm.take() {
         let map = match l.input_actions.as_ref() {
@@ -712,6 +743,16 @@ pub fn load(root: &Path) -> Result<Source, String> {
             l.line_map.push((dir_file, dir_line));
         }
     }
+    if !l.wav.is_empty() {
+        let clips: Vec<crate::wav_format::WavClip> = l.wav.iter().map(|(c, _, _, _, _)| c.clone()).collect();
+        let (dir_file, dir_line) = (l.wav[0].3, l.wav[0].4);
+        let snippet = crate::wav_format::lower_snippet(&clips);
+        for sl in snippet.lines() {
+            l.out.push_str(sl);
+            l.out.push('\n');
+            l.line_map.push((dir_file, dir_line));
+        }
+    }
     if let Some((nav, _nav_display, _dir_display, dir_file, dir_line)) = l.nav.take() {
         let snippet = crate::nav_format::lower_snippet(&nav);
         for sl in snippet.lines() {
@@ -720,7 +761,11 @@ pub fn load(root: &Path) -> Result<Source, String> {
             l.line_map.push((dir_file, dir_line));
         }
     }
-    Ok(Source { text: l.out, files: l.files, line_map: l.line_map, input_actions: l.input_actions })
+    let baked = if l.wav.is_empty() { Vec::new() } else {
+        let clips: Vec<crate::wav_format::WavClip> = l.wav.iter().map(|(c, _, _, _, _)| c.clone()).collect();
+        crate::wav_format::baked_cells(&clips)
+    };
+    Ok(Source { text: l.out, files: l.files, line_map: l.line_map, input_actions: l.input_actions, baked })
 }
 
 #[cfg(test)]

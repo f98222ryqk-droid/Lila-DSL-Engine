@@ -36,6 +36,7 @@ pub fn to_source(ir: &crate::front::ir::LilaFrontIr) -> Source {
             .collect(),
         line_map,
         input_actions: None,
+        baked: Vec::new(),
     }
 }
 

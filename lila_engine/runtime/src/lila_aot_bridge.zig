@@ -1322,6 +1322,24 @@ pub export fn lila_emitter_setup(x: i32, y: i32, dir: i32, spread: i32, speed: i
     return 0;
 }
 
+// ---- Slice 14a: 48 kHz mixer / buses / voices (AUDIO knob) ----
+pub export fn lila_audio14_clip_load(clip: i32, data_arr: i32) i32 {
+    if (comptime @import("engine_config.zig").AUDIO) return @import("audio.zig").audioClipLoad(clip, data_arr);
+    return 0;
+}
+pub export fn lila_audio14_bus(bus: i32, gain: i32) i32 {
+    if (comptime @import("engine_config.zig").AUDIO) return @import("audio.zig").audioBus(bus, gain);
+    return 0;
+}
+pub export fn lila_audio14_play(bus: i32, clip: i32, gain: i32, loop: i32) i32 {
+    if (comptime @import("engine_config.zig").AUDIO) return @import("audio.zig").audioPlay(bus, clip, gain, loop);
+    return -1;
+}
+pub export fn lila_audio14_stop(voice: i32) i32 {
+    if (comptime @import("engine_config.zig").AUDIO) return @import("audio.zig").audioStop(voice);
+    return 0;
+}
+
 // ---- v11 ARRAYS (the interpreter's exact mask/mod indexing) -----------------
 // v23.5: element addressing scales by c.arr_wide[id] (1 cell, or 2 for f64
 // arrays). The 64-bit helpers below move the (lo, hi) pair as ONE u64 —

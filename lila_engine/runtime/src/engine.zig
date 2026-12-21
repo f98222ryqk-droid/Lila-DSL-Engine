@@ -296,6 +296,7 @@ pub fn frame() void {
     // phase, so the game never waits on it. OFF by default (the queue stays
     // empty and the old immediate path is untouched).
     drainAudioV2();
+    if (comptime @import("engine_config.zig").AUDIO) @import("audio.zig").mixTick();
 
     c.wr32(c.ADDR_FRAME, c.rd32(c.ADDR_FRAME) + 1);
 }

@@ -11,6 +11,8 @@
 const std = @import("std");
 const c = @import("core.zig");
 const phys = @import("phys3d.zig");
+const out_arena = @import("out_arena.zig");
+const engine_config = @import("engine_config.zig");
 
 pub const SR: u32 = 44100;
 pub const BLOCK: u32 = 248; // samples per half-block (124B nibbles)
@@ -96,6 +98,7 @@ pub fn reset() void {
     wrT(A_HALF, 0);
     wrT(A_MVOL, 16); // v7: full volume unless the game ducks it
     d1Reset(); // Slice D1: fresh mixer state per cartridge
+    if (comptime engine_config.AUDIO) mixReset();
 }
 
 /// v7: master music volume (0 = mute, 16 = unity). Scaled per tracker
@@ -1164,3 +1167,250 @@ pub fn d2BenchSeed(positional: bool) void {
     }
 }
 
+
+
+// ============================================================================
+// Slice 14a: fixed 48,000 Hz Q1.15 mixer, four buses, 16 voices, Offline render.
+// State lives in OutArena `.audio`, OUTSIDE c.mem and outside the state hash.
+// ============================================================================
+pub const MIX_SR: u32 = 48_000;
+pub const MIX_BLOCK: usize = 256;
+pub const MIX_VOICES: usize = 16;
+pub const MIX_BUSES: usize = 4;
+pub const MIX_CLIPS: usize = 8;
+pub const MIX_CLIP_SAMPLES: usize = 131_072;
+pub const MIX_GAIN_MAX: i32 = 1024; // Q8.8: 4.0; unity = 256
+
+const MixHeader = extern struct {
+    magic: u32 = 0x41554431, // "AUD1"
+    ready: u32 = 0,
+    frames_rendered: u32 = 0,
+    next_seq: u32 = 0,
+    bus_gain: [MIX_BUSES]i32 = .{ 256, 256, 256, 256 },
+    out_l: [MIX_BLOCK]i16 = [_]i16{0} ** MIX_BLOCK,
+    out_r: [MIX_BLOCK]i16 = [_]i16{0} ** MIX_BLOCK,
+};
+const MixClip = extern struct {
+    rate: u32 = 0,
+    channels: u32 = 0,
+    bits: u32 = 0,
+    frames: u32 = 0,
+    offset: u32 = 0,
+    loaded: u32 = 0,
+};
+const MixVoice = extern struct {
+    active: u32 = 0,
+    bus: u32 = 0,
+    loop: u32 = 0,
+    clip: u32 = 0,
+    gain: i32 = 256,
+    pos: u32 = 0,
+    seq: u32 = 0,
+};
+const MixStorage = extern struct {
+    header: MixHeader,
+    clips: [MIX_CLIPS]MixClip,
+    voices: [MIX_VOICES]MixVoice,
+    samples: [MIX_CLIP_SAMPLES]i16,
+};
+const MIX_BYTES: usize = @sizeOf(MixStorage);
+
+fn mixStorage() ?*MixStorage {
+    out_arena.ensure(.audio, MIX_BYTES) catch return null;
+    if (out_arena.reservedBytes(.audio) < MIX_BYTES) return null;
+    const p = out_arena.ptr(.audio, 0) catch return null;
+    const s: *MixStorage = @ptrCast(@alignCast(p));
+    if (s.header.ready != 1) {
+        @memset(@as([*]u8, @ptrCast(s))[0..MIX_BYTES], 0);
+        s.header.magic = 0x41554431;
+        s.header.bus_gain = .{ 256, 256, 256, 256 };
+        s.header.ready = 1;
+    }
+    return s;
+}
+
+inline fn mixArrAddr(id: i32, idx: i32) u32 {
+    const aid: u32 = @as(u32, @bitCast(id)) & 0xFF;
+    return c.arr_base[aid] + c.arrIndex(aid, idx) * 4;
+}
+inline fn mixRdI(id: i32, idx: i32) i32 {
+    return @bitCast(c.rd32(mixArrAddr(id, idx)));
+}
+
+pub fn mixReset() void {
+    if (comptime !engine_config.AUDIO) return;
+    const s = mixStorage() orelse return;
+    @memset(@as([*]u8, @ptrCast(s))[0..MIX_BYTES], 0);
+    s.header.magic = 0x41554431;
+    s.header.bus_gain = .{ 256, 256, 256, 256 };
+    s.header.ready = 1;
+}
+
+/// Load a baked clip from a global u32 array: [rate, channels, bits, frames,
+/// sample0..sampleN] where each sample is the low 16 bits (two's complement
+/// i16). Returns 0 on success, -1 on bad index/array/header/cap.
+pub fn audioClipLoad(clip: i32, data_arr: i32) i32 {
+    if (comptime !engine_config.AUDIO) return 0;
+    if (clip < 0 or clip >= MIX_CLIPS) return -1;
+    const did: u32 = @as(u32, @bitCast(data_arr)) & 0xFF;
+    if (did >= c.n_arrs or c.arr_ent[did] != 0xFF) return -1;
+    const s = mixStorage() orelse return -1;
+    const rate = mixRdI(data_arr, 0);
+    const ch = mixRdI(data_arr, 1);
+    const bits = mixRdI(data_arr, 2);
+    const frames_i = mixRdI(data_arr, 3);
+    if (rate != @as(i32, @intCast(MIX_SR)) or (ch != 1 and ch != 2) or (bits != 8 and bits != 16) or frames_i <= 0) return -1;
+    const frames: u32 = @intCast(frames_i);
+    const nsamp: u64 = @as(u64, frames) * @as(u64, @intCast(ch));
+    var used: u64 = 0;
+    var ci: usize = 0;
+    while (ci < MIX_CLIPS) : (ci += 1) {
+        if (s.clips[ci].loaded != 0) used += @as(u64, s.clips[ci].frames) * @as(u64, s.clips[ci].channels);
+    }
+    if (used + nsamp > MIX_CLIP_SAMPLES) return -1;
+    const ci_u: usize = @intCast(clip);
+    s.clips[ci_u] = .{ .rate = @intCast(rate), .channels = @intCast(ch), .bits = @intCast(bits), .frames = frames, .offset = @intCast(used), .loaded = 1 };
+    var j: u32 = 0;
+    while (j < @as(u32, @intCast(nsamp))) : (j += 1) {
+        const raw: u32 = @bitCast(mixRdI(data_arr, 4 + @as(i32, @intCast(j))));
+        s.samples[@intCast(used + j)] = @bitCast(@as(u16, @truncate(raw)));
+    }
+    return 0;
+}
+
+/// Set a bus gain (bus 0=master, 1=music, 2=sfx, 3=ui). Gain is Q8.8 raw
+/// (Lila fixed literal raw: 1.0 = 256), clamped to 0..1024.
+pub fn audioBus(bus: i32, gain: i32) i32 {
+    if (comptime !engine_config.AUDIO) return 0;
+    if (bus < 0 or bus >= @as(i32, MIX_BUSES)) return -1;
+    const s = mixStorage() orelse return -1;
+    const g = if (gain < 0) 0 else if (gain > MIX_GAIN_MAX) MIX_GAIN_MAX else gain;
+    s.header.bus_gain[@intCast(bus)] = g;
+    return 0;
+}
+
+/// Start a voice: lowest free slot; when all 16 voices are active, steal the
+/// oldest voice (smallest sequence number). Returns voice 0..15 or -1.
+pub fn audioPlay(bus: i32, clip: i32, gain: i32, loop: i32) i32 {
+    if (comptime !engine_config.AUDIO) return -1;
+    if (bus < 0 or bus >= @as(i32, MIX_BUSES)) return -1;
+    if (clip < 0 or clip >= MIX_CLIPS) return -1;
+    const s = mixStorage() orelse return -1;
+    if (s.clips[@intCast(clip)].loaded == 0) return -1;
+    const g = if (gain < 0) 0 else if (gain > MIX_GAIN_MAX) MIX_GAIN_MAX else gain;
+    var slot: usize = MIX_VOICES;
+    var vi: usize = 0;
+    while (vi < MIX_VOICES) : (vi += 1) {
+        if (s.voices[vi].active == 0) { slot = vi; break; }
+    }
+    if (slot == MIX_VOICES) {
+        var oldest: u32 = 0xFFFFFFFF;
+        vi = 0;
+        while (vi < MIX_VOICES) : (vi += 1) {
+            if (s.voices[vi].seq < oldest) { oldest = s.voices[vi].seq; slot = vi; }
+        }
+    }
+    s.header.next_seq +%= 1;
+    if (s.header.next_seq == 0) s.header.next_seq = 1;
+    s.voices[slot] = .{
+        .active = 1,
+        .bus = @intCast(bus),
+        .loop = if (loop != 0) 1 else 0,
+        .clip = @intCast(clip),
+        .gain = g,
+        .pos = 0,
+        .seq = s.header.next_seq,
+    };
+    return @intCast(slot);
+}
+
+pub fn audioStop(voice: i32) i32 {
+    if (comptime !engine_config.AUDIO) return 0;
+    if (voice < 0 or voice >= @as(i32, MIX_VOICES)) return -1;
+    const s = mixStorage() orelse return -1;
+    s.voices[@intCast(voice)].active = 0;
+    return 0;
+}
+
+/// One tick = one 256-frame block at 48,000 Hz. Integer mix law:
+///   bus_sum[b] = sum_i(sample_i16 * voice_gain_q8)
+///   pre = bus_sum[0] * 256 + bus_sum[1] * gain[1] + bus_sum[2] * gain[2] + bus_sum[3] * gain[3]   (scale 2^16)
+///   out = clamp_i16((pre * gain[0]) >> 24)      arithmetic shift: round toward -inf
+///   clamp range: [-32768, 32767]; bus gains are Q8.8 clamped 0..1024.
+pub fn mixTick() void {
+    if (comptime !engine_config.AUDIO) return;
+    const mix_enable: bool = true; // AUDIO_MIX_ENABLE
+    const s = mixStorage() orelse return;
+    const h = &s.header;
+    if (!mix_enable) {
+        @memset(h.out_l[0..], 0);
+        @memset(h.out_r[0..], 0);
+        h.frames_rendered +%= 1;
+        return;
+    }
+    const bg0: i64 = h.bus_gain[0];
+    const bg1: i64 = h.bus_gain[1];
+    const bg2: i64 = h.bus_gain[2];
+    const bg3: i64 = h.bus_gain[3];
+    var f: usize = 0;
+    while (f < MIX_BLOCK) : (f += 1) {
+        var bl: [MIX_BUSES]i64 = .{ 0, 0, 0, 0 };
+        var br: [MIX_BUSES]i64 = .{ 0, 0, 0, 0 };
+        var vi: usize = 0;
+        while (vi < MIX_VOICES) : (vi += 1) {
+            const v = &s.voices[vi];
+            if (v.active == 0) continue;
+            if (v.clip >= MIX_CLIPS) { v.active = 0; continue; }
+            const cl = &s.clips[@intCast(v.clip)];
+            if (cl.loaded == 0 or cl.frames == 0 or cl.channels == 0 or cl.channels > 2) { v.active = 0; continue; }
+            if (v.pos >= cl.frames) {
+                if (v.loop != 0) {
+                    v.pos %= cl.frames;
+                } else {
+                    v.active = 0;
+                    continue;
+                }
+            }
+            const ch: usize = @intCast(cl.channels);
+            const idx: usize = @intCast(cl.offset + v.pos * @as(u32, @intCast(ch)));
+            const sl: i64 = s.samples[idx];
+            const sr: i64 = if (ch == 2) s.samples[idx + 1] else sl;
+            const vb: usize = @intCast(v.bus);
+            bl[vb] += sl * @as(i64, v.gain);
+            br[vb] += sr * @as(i64, v.gain);
+            v.pos += 1;
+            if (v.pos >= cl.frames) {
+                if (v.loop != 0) v.pos = 0 else v.active = 0;
+            }
+        }
+        const pre_l: i64 = bl[0] * 256 + bl[1] * bg1 + bl[2] * bg2 + bl[3] * bg3;
+        const pre_r: i64 = br[0] * 256 + br[1] * bg1 + br[2] * bg2 + br[3] * bg3;
+        var ol: i64 = (pre_l * bg0) >> 24;
+        var orr: i64 = (pre_r * bg0) >> 24;
+        if (ol > 32767) ol = 32767;
+        if (ol < -32768) ol = -32768;
+        if (orr > 32767) orr = 32767;
+        if (orr < -32768) orr = -32768;
+        h.out_l[f] = @intCast(ol);
+        h.out_r[f] = @intCast(orr);
+    }
+    h.frames_rendered +%= 1;
+}
+
+/// Copy the latest mixed 256-frame block for offline WAV capture.
+pub fn copyLatestBlock(out_l: []i16, out_r: []i16) void {
+    if (comptime !engine_config.AUDIO) {
+        @memset(out_l, 0);
+        @memset(out_r, 0);
+        return;
+    }
+    const s = mixStorage() orelse {
+        @memset(out_l, 0);
+        @memset(out_r, 0);
+        return;
+    };
+    const n = @min(out_l.len, MIX_BLOCK);
+    @memcpy(out_l[0..n], s.header.out_l[0..n]);
+    const m = @min(out_r.len, MIX_BLOCK);
+    @memcpy(out_r[0..m], s.header.out_r[0..m]);
+}

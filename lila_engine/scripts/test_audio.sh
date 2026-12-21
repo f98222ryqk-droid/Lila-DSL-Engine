@@ -170,7 +170,10 @@ fi
 
 if [ "$fail" -eq 0 ]; then
     echo "PASS: D1 audio mixer (44100-frame stereo WAV pinned; RMS/pan/loop/ramp facts; interp/AOT C/LLVM/wasm byte-identical; 2 teeth; cost + sizes measured)"
-    exit 0
+    # Slice 14a: keep every D1 assertion above intact; the combined audio gate
+    # also runs the 48 kHz mixer/bus/offline-render gate.
+    "$ROOT/scripts/test_audio14.sh"
+    exit $?
 fi
 echo "FAILED: D1 audio mixer gate"
 exit 1

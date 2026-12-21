@@ -271,6 +271,10 @@ int32_t lila_tile_load(int32_t data_arr);
 int32_t lila_tile_solid_at(int32_t x, int32_t y);
 int32_t lila_tile_draw(int32_t ox, int32_t oy, int32_t rgba);
 int32_t lila_emitter_setup(int32_t x, int32_t y, int32_t dir, int32_t spread, int32_t speed, int32_t rate, int32_t life, int32_t size0, int32_t size1, int32_t col0, int32_t col1, int32_t grav, int32_t max_count);
+int32_t lila_audio14_clip_load(int32_t clip, int32_t data_arr);
+int32_t lila_audio14_bus(int32_t bus, int32_t gain);
+int32_t lila_audio14_play(int32_t bus, int32_t clip, int32_t gain, int32_t loop);
+int32_t lila_audio14_stop(int32_t voice);
 
 /* v11 ARRAYS (raw plane cells; the interpreter's mask/mod indexing lives in
  * these bridge calls — identical soft-land semantics). The 64-bit forms move

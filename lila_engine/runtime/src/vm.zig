@@ -2724,6 +2724,27 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const x = pop();
                     push(aot_bridge.lila_emitter_setup(x, y, dir, spread, speed, rate, life, size0, size1, col0, col1, grav, max_count));
                 },
+                29 => {
+                    const gain = pop();
+                    const bus = pop();
+                    push(aot_bridge.lila_audio14_bus(bus, gain));
+                },
+                30 => {
+                    const loop = pop();
+                    const gain = pop();
+                    const clip = pop();
+                    const bus = pop();
+                    push(aot_bridge.lila_audio14_play(bus, clip, gain, loop));
+                },
+                31 => {
+                    const voice = pop();
+                    push(aot_bridge.lila_audio14_stop(voice));
+                },
+                32 => {
+                    const data_arr = pop();
+                    const clip = pop();
+                    push(aot_bridge.lila_audio14_clip_load(clip, data_arr));
+                },
                 else => {},
             }
         },

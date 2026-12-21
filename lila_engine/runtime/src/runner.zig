@@ -220,6 +220,22 @@ fn wavHeaderStereo(buf: []u8, n_frames: u32) void {
     std.mem.writeInt(u32, buf[40..44], n_frames * 4, .little);
 }
 
+fn wavHeaderStereo48(buf: []u8, n_frames: u32) void {
+    @memset(buf, 0);
+    @memcpy(buf[0..4], "RIFF");
+    std.mem.writeInt(u32, buf[4..8], 36 + n_frames * 4, .little);
+    @memcpy(buf[8..16], "WAVEfmt ");
+    std.mem.writeInt(u32, buf[16..20], 16, .little);
+    std.mem.writeInt(u16, buf[20..22], 1, .little);
+    std.mem.writeInt(u16, buf[22..24], 2, .little);
+    std.mem.writeInt(u32, buf[24..28], 48000, .little);
+    std.mem.writeInt(u32, buf[28..32], 48000 * 4, .little);
+    std.mem.writeInt(u16, buf[32..34], 4, .little);
+    std.mem.writeInt(u16, buf[34..36], 16, .little);
+    @memcpy(buf[36..40], "data");
+    std.mem.writeInt(u32, buf[40..44], n_frames * 4, .little);
+}
+
 // Slice D2 live playback: dynamically load libasound.so.2 so the build has
 // no link dependency on ALSA. Adds one WASAPI/ALSA-agnostic path here (open
 // default playback, set 44.1 kHz stereo S16_LE params, write 512-frame stereo
@@ -440,6 +456,8 @@ pub fn main(init: std.process.Init) !void {
 
     var in_path: []const u8 = "game.libyte";
     var frames: u32 = 600;
+    var audio_render_path: ?[]const u8 = null;
+    var audio_render_samples: std.ArrayList(u8) = .empty;
     var coin_max_n: u32 = 0;
     var coin_max_f: u32 = 0;
     var watch = false;
@@ -637,6 +655,9 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, args[i], "--frames") and i + 1 < args.len) {
             i += 1;
             frames = std.fmt.parseInt(u32, args[i], 10) catch 600;
+        } else if (std.mem.eql(u8, args[i], "--audio-render") and i + 1 < args.len) {
+            i += 1;
+            audio_render_path = args[i];
         } else if (std.mem.eql(u8, args[i], "--substeps") and i + 1 < args.len) {
             // v93 slice 7: N fixed update steps per frame (default 1).
             i += 1;
@@ -2438,6 +2459,18 @@ pub fn main(init: std.process.Init) !void {
             std.mem.writeInt(i16, &b, s, .little);
             try wav.appendSlice(arena, &b);
         }
+        if (audio_render_path != null) {
+            var al: [256]i16 = undefined;
+            var ar: [256]i16 = undefined;
+            @import("audio.zig").copyLatestBlock(&al, &ar);
+            var ab: [1024]u8 = undefined;
+            var ak: usize = 0;
+            while (ak < 256) : (ak += 1) {
+                std.mem.writeInt(i16, ab[ak * 4 ..][0..2], al[ak], .little);
+                std.mem.writeInt(i16, ab[ak * 4 + 2 ..][0..2], ar[ak], .little);
+            }
+            try audio_render_samples.appendSlice(arena, &ab);
+        }
 
         if (want_hashes) {
             try main_hashes.append(arena, tt.stateHash(frame));
@@ -3331,6 +3364,17 @@ pub fn main(init: std.process.Init) !void {
             if (js_dom_dump) js.debugDump();
         }
     }
+    // Slice 14a: offline 48 kHz stereo mix render.
+    if (audio_render_path) |arp| {
+        const nfr: u32 = @intCast(audio_render_samples.items.len / 4);
+        const total = 44 + audio_render_samples.items.len;
+        const buf = try arena.alloc(u8, total);
+        wavHeaderStereo48(buf[0..44], nfr);
+        @memcpy(buf[44..], audio_render_samples.items);
+        try dir.writeFile(io, .{ .sub_path = arp, .data = buf });
+        std.debug.print("audio render: wrote {s} ({d} frames = {d} ticks x 256, 48000 Hz, 16-bit stereo, {d} bytes)\n", .{ arp, nfr, nfr / 256, total });
+    }
+
     // WAV out
     try dir.writeFile(io, .{ .sub_path = "game.wav", .data = wav.items });
     std.debug.print("wrote game.wav ({d} samples)\n", .{n_sim * SAMPLES_PER_FRAME});

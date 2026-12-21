@@ -235,6 +235,7 @@ fn dev_build(
             files: vec![include::FileSrc { path: sp.to_string(), text }],
             line_map: vec![(0, 1); nlines],
             input_actions: None,
+            baked: Vec::new(),
         };
         if let Some(b) = embed_asset {
             set_embed_asset(b.clone());
@@ -1093,6 +1094,7 @@ fn main() {
                     files: vec![include::FileSrc { path: sp.clone(), text: text.clone() }],
                     line_map: vec![(0, 1); nlines],
                     input_actions: None,
+                    baked: Vec::new(),
                 };
                 if let Some(bytes) = embed_asset { set_embed_asset(bytes); }
                 let base_dir = std::path::Path::new(sp).parent().map(|p| p.to_string_lossy().into_owned());
@@ -1609,6 +1611,44 @@ fn main() {
         }
         // v18 FORGE — the whole-game optimizer verb.
         "forge" => {
+            if args.len() >= 3 && args[2] == "wav" {
+                let in_path = match flag_value(&args, "-i").or_else(|_| Ok::<Option<String>, String>(None)) {
+                    Ok(Some(p)) => p,
+                    _ => {
+                        let mut pos: Vec<&String> = Vec::new();
+                        let mut k = 3usize;
+                        while k < args.len() {
+                            if args[k] == "-o" { k += 2; continue; }
+                            pos.push(&args[k]);
+                            k += 1;
+                        }
+                        match pos.first() {
+                            Some(p) => (*p).clone(),
+                            None => { eprintln!("usage: lilac forge wav <in.wav> -o <out.lilawav>"); std::process::exit(2); }
+                        }
+                    }
+                };
+                let out_path = match flag_value(&args, "-o") {
+                    Ok(Some(p)) => p,
+                    _ => { eprintln!("usage: lilac forge wav <in.wav> -o <out.lilawav>"); std::process::exit(2); }
+                };
+                let bytes_in = match std::fs::read(&in_path) {
+                    Ok(b) => b,
+                    Err(e) => { eprintln!("error[{}]: cannot read '{}': {}", wav_format::E_WAV_BAD_FILE, in_path, e); std::process::exit(1); }
+                };
+                let clip = match wav_format::parse_wav(&bytes_in) {
+                    Ok(c) => c,
+                    Err(e) => { eprintln!("{}", e.render()); std::process::exit(1); }
+                };
+                let out = wav_format::write_lilawav(&clip);
+                if let Err(e) = std::fs::write(&out_path, &out) {
+                    eprintln!("error[{}]: cannot write '{}': {}", wav_format::E_WAV_BAD_FILE, out_path, e);
+                    std::process::exit(1);
+                }
+                let peak = clip.samples.iter().map(|&s| (s as i32).abs()).max().unwrap_or(0);
+                println!("wav: {} -> {} ({} B, {} Hz, {} ch, {} bits src, {} frames, peak_q15={})", in_path, out_path, out.len(), clip.sample_rate, clip.channels, clip.bits, clip.frames(), peak);
+                std::process::exit(0);
+            }
             if args.len() >= 3 && args[2] == "tilemap" {
                 let in_path = match flag_value(&args, "-i").or_else(|_| Ok::<Option<String>, String>(None)) {
                     Ok(Some(p)) => p,
@@ -3173,6 +3213,7 @@ fn update() { }
             files: vec![crate::include::FileSrc { path: path.display().to_string(), text: text.to_string() }],
             line_map: (1..=n as u32).map(|l| (0u16, l)).collect(),
             input_actions: None,
+            baked: Vec::new(),
         }
     }
 

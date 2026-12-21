@@ -1671,6 +1671,46 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Int)
         }
+        "audio_clip_load" => {
+            if args.len() != 2 {
+                return Err(format!("line {}: audio_clip_load(clip, data) takes two args", crate::diag::cur_pos()));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            if vt != VT::Int && vt != VT::Fixed {
+                return Err(format!("line {}: audio_clip_load clip must be int or fixed, got {:?}", crate::diag::cur_pos(), vt));
+            }
+            match &args[1] {
+                Expr::Ident(g) => {
+                    if r.arr_index.get(&(crate::checker::GLOBAL_ENT, g.clone())).is_none_or(|&i| r.arrays[i].ent != crate::checker::GLOBAL_ENT) {
+                        return Err(format!("line {}: audio_clip_load data must be a global array", crate::diag::cur_pos()));
+                    }
+                }
+                _ => return Err(format!("line {}: audio_clip_load data must be a global array name", crate::diag::cur_pos())),
+            }
+            Ok(VT::Int)
+        }
+        "audio_bus" => {
+            if args.len() != 2 {
+                return Err(format!("line {}: audio_bus(bus, gain) takes two args", crate::diag::cur_pos()));
+            }
+            for i in 0..2 {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::Fixed && vt != VT::Int {
+                    return Err(format!("line {}: audio_bus arg {} must be fixed or int, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            Ok(VT::Int)
+        }
+        "audio_stop" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: audio_stop(voice) takes one arg", crate::diag::cur_pos()));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            if vt != VT::Fixed && vt != VT::Int {
+                return Err(format!("line {}: audio_stop voice must be fixed or int, got {:?}", crate::diag::cur_pos(), vt));
+            }
+            Ok(VT::Int)
+        }
         "ik_two_bone" => {
             if args.len() != 7 {
                 return Err(format!("line {}: ik_two_bone(root, mid, end, tx, ty, tz, weight) takes 7 args", crate::diag::cur_pos()));

@@ -1204,7 +1204,11 @@ impl<'a> Gen<'a> {
             Stmt::AudioStop(v) => {
                 let vt = self.gen_expr(v, env, f, refs)?;
                 if vt == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
-                self.instrs.push(Instr::new(OP_AUDIO_STOP));
+                if refs.arrays.iter().any(|a| a.name.starts_with("__wav_data")) {
+                    self.instrs.push(Instr::a(OP_PHYS_BODY, 31));
+                } else {
+                    self.instrs.push(Instr::new(OP_AUDIO_STOP));
+                }
                 Ok(())
             }
             Stmt::AudioGain(v, g) => {
@@ -3162,6 +3166,14 @@ impl<'a> Gen<'a> {
                         Ok(VT::Int)
                     }
                     "audio_play" => {
+                        // Slice 14a: programs that bake `wav_file` clips use the
+                        // 14a mixer voice allocator (`audio_play(bus, clip, gain,
+                        // loop)`); legacy carts keep the D1 mixer opcode.
+                        if refs.arrays.iter().any(|a| a.name.starts_with("__wav_data")) {
+                            for a in args { self.gen_expr(a, env, f, refs)?; }
+                            self.instrs.push(Instr::a(OP_PHYS_BODY, 30));
+                            return Ok(VT::Int);
+                        }
                         for a in args {
                             let t = self.gen_expr(a, env, f, refs)?;
                             if t == VT::Fixed { self.instrs.push(Instr::new(OP_F2I)); }
@@ -3349,6 +3361,28 @@ impl<'a> Gen<'a> {
                     "tile_draw" => {
                         for a in args { self.gen_expr(a, env, f, refs)?; }
                         self.instrs.push(Instr::a(OP_PHYS_BODY, 27));
+                        Ok(VT::Int)
+                    }
+                    "audio_bus" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 29));
+                        Ok(VT::Int)
+                    }
+                    "audio_stop" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 31));
+                        Ok(VT::Int)
+                    }
+                    "audio_clip_load" => {
+                        self.gen_expr(&args[0], env, f, refs)?;
+                        let aname = match &args[1] {
+                            Expr::Ident(n) => n.clone(),
+                            _ => return Err(crate::diag::internal("audio_clip_load array not ident")),
+                        };
+                        let aid = *self.arrs.get(&(GLOBAL_ENT, aname))
+                            .ok_or_else(|| crate::diag::internal("audio_clip_load array missing"))?;
+                        self.push_const(aid as i32);
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 32));
                         Ok(VT::Int)
                     }
                     // v93: the front's fused multiply-add — ONE opcode,
