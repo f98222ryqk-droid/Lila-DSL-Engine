@@ -106,3 +106,63 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   `test_editor_shell.sh` 26/0, `test_time_travel.sh` 17/0,
   `test_dev_reload.sh` 20/0, all with engine Wasm `1,081,598 B` /
   `32a23fd8...` unchanged; no 3-strike reset needed.
+
+# Slice 14d-1 — Ogg Opus container and header parse only
+
+- Implemented `runtime/src/opus.zig` on top of the existing `ogg.zig` page
+  reader/CRC (no second Ogg reader): OpusHead (version 0..15, channels,
+  pre-skip, input rate, output gain, mapping family 0/1/255 with stream and
+  mapping bounds), OpusTags (vendor length/string, comment count and lengths),
+  and an audio-packet TOC scan (config 0..31, stereo flag, frame-count codes
+  0..3, 48 kHz frame sizes 120/240/480/960/1920/2880, summed duration, packet
+  length vs frame-count checks, <=120 ms per packet). Granules compare with
+  the sum per audio page; the last page may trim at most the last packet's
+  duration. Named errors: `E_OPUS_BAD_MAGIC`, `E_OPUS_BAD_VERSION`,
+  `E_OPUS_BAD_CHANNELS`, `E_OPUS_BAD_MAPPING`, `E_OPUS_BAD_TAGS`,
+  `E_OPUS_TRUNCATED`, `E_OPUS_BAD_PACKET`, `E_OPUS_BAD_GRANULE`; Ogg faults
+  keep `E_OGG_*` names (`E_OGG_BAD_CRC` for the CRC fixture).
+- Shared parser is exposed to the compiler through `runtime/src/opus_c.zig`,
+  built into static `libopus_parse.a` by `compiler/build.rs`; `lilac forge
+  opus --info <file>` prints channels, input sample rate, pre-skip, packets,
+  total_frames_48k, toc_config, mapping_family, first_granule, last_granule.
+  `opus_file "x.opus"` now bakes raw bytes to `__opus_dataN` (cell 0 length,
+  packed little-endian words; max 4), validated at build time. No new opcode
+  or wire-version change.
+- Fixture `tests/audio/opus_music.opus`: 7,295 B sha256
+  `34593252d36280a0676335c6fd613f60d5882ee4922a9239b3e316beca799f24`,
+  built locally with the existing venv soundfile 0.14.0 / libsndfile 1.2.2
+  (OGG subtype OPUS) from CC0 `tests/audio/music.wav` repeated 4x (19,200
+  stereo frames, 48 kHz). Facts: version=1 channels=2 pre_skip=312 rate=48000
+  gain=0 mapping_family=0 vendor_len=11 comments=0 pages=4 packets=21
+  total_frames_48k=19680 toc_config=31 first_granule=12480 last_granule=19512.
+  Nine derived error fixtures in `tests/audio/errors/opus_*.opus` cover all
+  six named Opus errors, bad packet, bad granule and bad page CRC.
+- `OPUS` knob default false in `engine_config.zig` and `engine_profiles.sh`
+  (`opus` override); Wasm export `lila_opus_probe` only under comptime OPUS
+  inside the existing bridge comptime block. Wasm SIMD off 1,081,598 B /
+  `32a23fd8...` (unchanged default pin), on 1,084,722 B /
+  `de12293031c6fb086d69ee6edcbe43f28ffa7c4d23d3f8cca7e40a268433d41c`
+  (+3,124 B); off has no `lila_opus_probe` export and no `E_OPUS_*` strings.
+  State hash stays `0x0EE8340D99DBA6FF` at tick 5 on Zig, C AOT, LLVM AOT,
+  Wasm off/on; mixer/FX/c.mem untouched; no timings taken.
+- Gate `scripts/test_opus_parse.sh`: PASS=74 FAIL=0 after fixing one test
+  harness bug (the bake SRAM check compared SRAM slot numbers directly with
+  array cell indices; slots 0..4 now map to cells 0,1,2,4,1824; the baked
+  cells were correct). Three asserted sabotage legs landed before compile
+  and were caught: skip TOC code-1 even-length check, force pre-skip to 0,
+  and skip CRC in `ogg.zig` on `opus_bad_crc.opus` (accepted rc=0).
+  Folded into `scripts/test_audio.sh`.
+- Not implemented in this slice: Opus PCM decode, mixer playback, listening;
+  Wasm OPUS on carries parse/probe only.
+- Final gate sweep (one at a time): `cargo test --release` 449 lib + 195 bin
+  passed, 0 failed, 2 ignored; `test_state_gate.sh` 90/90 hashes + 9/9
+  snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `test_audio.sh` all green (D1 PASS, audio14 30/0, audio_fx 48/0, Vorbis
+  25/0, Ogg playback 41/0, Opus parse 74/0); standalone `test_ogg_playback.sh`
+  41/0; standalone `test_ogg_parse.sh` 58/0; six Wasm-pin scripts:
+  `test_input_actions.sh` 51/0, `test_scene_format.sh` 22/0,
+  `test_editor_gizmo.sh` 19/0, `test_editor_shell.sh` 26/0,
+  `test_time_travel.sh` 17/0, `test_dev_reload.sh` 20/0, all with engine Wasm
+  `1,081,598 B` / `32a23fd8...` unchanged. Existing state/render goldens
+  unchanged. No 3-strike reset; only one test-harness bug (SRAM slot vs cell
+  index) fixed on the first Opus gate run.

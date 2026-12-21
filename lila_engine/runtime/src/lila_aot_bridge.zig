@@ -1356,6 +1356,11 @@ comptime {
     if (@import("engine_config.zig").OGG) {
         @export(&@import("ogg.zig").abiProbe, .{ .name = "lila_ogg_probe" });
     }
+    // Slice 14d-1: Opus header/TOC parse export (OPUS knob, default off).
+    // Off links no opus.zig code and exports no symbol.
+    if (@import("engine_config.zig").OPUS) {
+        @export(&@import("opus.zig").abiProbe, .{ .name = "lila_opus_probe" });
+    }
     // Slice 14c-2: Vorbis PCM decode exports are native-only. With OGG off a
     // native stub keeps AOT link closure happy and returns -1 without touching
     // the decoder source; the Wasm image stays byte-identical (14c-1 pins).

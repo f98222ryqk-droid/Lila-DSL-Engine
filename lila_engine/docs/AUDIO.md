@@ -827,3 +827,145 @@ max absolute error < 2% of full scale (`< 655.36` in 16-bit units), RMS <
   - **byte-swapped sink write** (`@byteSwap` on left samples): captured sink
     sha `6703aeaa9d1271e2a82b54e8034fcb9f85f76645ba0e2569096aef585ba994bd`
     != offline pinned WAV -> caught.
+
+## Slice 14d-1 — Ogg Opus container and header parse only
+
+No Opus PCM decode is implemented in this slice. This is the parse layer that
+14d-2 will consume; playback, mixer integration and listening tests are open.
+
+### Parser (`runtime/src/opus.zig`)
+
+- Uses the existing `runtime/src/ogg.zig` page reader for every page: capture
+  magic, Ogg version, stream serial, full page CRC32 (`E_OGG_BAD_CRC` etc.),
+  lacing and cross-page packet join. No second Ogg container reader exists.
+- **OpusHead** (first packet): magic `OpusHead`; version 0..15; channels;
+  pre-skip; input sample rate; output gain; mapping family 0/1/255. Family 0
+  allows 1 or 2 channels; family 1/255 read stream count, coupled count and the
+  channel mapping table, and validate stream/coupled/mapping bounds. Header
+  pages must carry granule 0.
+- **OpusTags** (second packet): magic `OpusTags`; little-endian vendor length
+  and string; comment count and each comment length; trailing packet bytes are
+  ignored per the container rule. Missing tags packet -> `E_OPUS_BAD_TAGS`.
+- Named errors: `E_OPUS_BAD_MAGIC`, `E_OPUS_BAD_VERSION`,
+  `E_OPUS_BAD_CHANNELS`, `E_OPUS_BAD_MAPPING`, `E_OPUS_BAD_TAGS`,
+  `E_OPUS_TRUNCATED` (short header/tags/comment), `E_OPUS_BAD_PACKET` (TOC or
+  packet length/frame-count mismatch), `E_OPUS_BAD_GRANULE` (granule/sum
+  mismatch), plus the reused container names `E_OGG_BAD_CRC`,
+  `E_OGG_BAD_CAPTURE`, `E_OGG_BAD_VERSION`, `E_OGG_BAD_SERIAL`,
+  `E_OGG_TRUNCATED`, `E_OGG_BAD_CONTINUATION`, `E_OGG_PACKET_CAP`. The forge
+  missing-file code is `E_OPUS_BAD_FILE`.
+- **Packet TOC scan** (every packet after the two headers): config = `toc >> 3`
+  (0..31), stereo flag = bit 2, frame-count code = bits 0..1. Frame duration
+  at 48 kHz: configs 0..11 SILK-only = 10/20/40/60 ms by `config % 4` (480,
+  960, 1920, 2880 samples); configs 12..15 Hybrid = 10/20 ms (480, 960);
+  configs 16..31 CELT = 2.5/5/10/20 ms by `config % 4` (120, 240, 480, 960).
+  Frame-count law: code 0 = 1 frame and at least 1 payload byte; code 1 = 2
+  equal frames (payload must be even, >= 2 bytes); code 2 = 2 different
+  frames (last payload byte gives one frame length, remainder the other, both
+  >= 1); code 3 = second byte gives frame count 1..48, optional padding count
+  and CBR/VBR flag, VBR length table bounded to the remaining bytes, CBR
+  data must split evenly. Every packet must be <= 120 ms (5,760 samples at
+  48 kHz). A length/frame-count mismatch returns `E_OPUS_BAD_PACKET`.
+- **Granules:** the summed packet durations are compared with each audio
+  page granule. Every audio page except the last must equal the summed
+  duration of packets completed through that page; the last page may trim at
+  most the last packet's duration (`total - granule <= last_packet_duration`)
+  and must not exceed the sum. A mismatch returns `E_OPUS_BAD_GRANULE`.
+- **Reported facts:** version, channels, pre-skip, input sample rate, output
+  gain, mapping family, stream/coupled counts, vendor length, comment count,
+  page count, audio packet count, summed 48 kHz frames, TOC config of the
+  first audio packet, first audio-page granule and last audio-page granule.
+
+### Fixture and derived error fixtures
+
+- `tests/audio/opus_music.opus`: **7,295 B**, sha256
+  `34593252d36280a0676335c6fd613f60d5882ee4922a9239b3e316beca799f24`.
+  Built locally from the CC0 `tests/audio/music.wav` (48 kHz stereo PCM16,
+  4,800 frames) repeated 4x with the existing user-space venv: Python
+  soundfile 0.14.0 / libsndfile 1.2.2 (OGG subtype `OPUS`, libopus encoder).
+  The command used (from `lila_engine/`):
+  ```sh
+  $HOME/venv/bin/python - <<'PY'
+  import soundfile as sf, numpy as np
+  data, sr = sf.read('tests/audio/music.wav', dtype='int16', always_2d=True)
+  sf.write('tests/audio/opus_music.opus', np.tile(data, (4, 1)), sr, format='OGG', subtype='OPUS')
+  PY
+  ```
+  libsndfile picks a random Ogg stream serial on each encode, so a rerun
+  changes the serial/CRC bytes and sha256 while keeping the same 7,295 B size
+  and audio; the committed file is pinned byte-for-byte by the gate.
+  Parsed facts: version=1, channels=2, pre-skip=312, input sample rate 48000,
+  output gain 0, mapping family 0, vendor_len=11, comment_count=0, pages=4,
+  packets=21, total_frames_48k=19680, toc_config=31 (first audio packet),
+  first_granule=12480, last_granule=19512 (19200 source frames + 312 pre-skip;
+  intermediate audio page granule 12480 equals the cumulative duration there).
+- Derived fixtures in `tests/audio/errors/` (all Ogg pages carry valid CRC
+  except the deliberate CRC fixture): `opus_bad_magic.opus` (`OpusHeaX`),
+  `opus_bad_version.opus` (version 16), `opus_bad_channels.opus` (channels 0),
+  `opus_bad_mapping.opus` (mapping family 2), `opus_bad_tags.opus`
+  (`OpusTagz`), `opus_truncated.opus` (12-byte OpusHead packet),
+  `opus_bad_packet.opus` (audio TOC code 0 changed to code 1 on an odd
+  payload), `opus_bad_granule.opus` (intermediate audio page granule +1),
+  `opus_bad_crc.opus` (one page body byte flipped without recomputing CRC).
+
+### Forge surface and bake
+
+- `lilac forge opus --info <file.opus>` prints nine plain lines:
+  `channels`, `input_sample_rate`, `pre_skip`, `packets`, `total_frames_48k`,
+  `toc_config`, `mapping_family`, `first_granule`, `last_granule`. For
+  `opus_music.opus`: `channels=2`, `input_sample_rate=48000`, `pre_skip=312`,
+  `packets=21`, `total_frames_48k=19680`, `toc_config=31`,
+  `mapping_family=0`, `first_granule=12480`, `last_granule=19512`. Bad files
+  print `error[<named code>]: ...` and exit 1. The forge wrapper is
+  `compiler/src/opus_format.rs`, linked to the shared Zig parser through
+  `runtime/src/opus_c.zig` (static `libopus_parse.a`, built by
+  `compiler/build.rs`) so forge and runtime use the same parser.
+- `opus_file "file.opus"` bakes raw stream bytes into a hidden
+  `__opus_dataN` GARR array with the same layout as `__ogg_dataN` (max 4
+  files: cell 0 = byte length, cells 1.. = packed little-endian 4-byte
+  words). The directive validates the file at build time with the parser.
+  No new opcode and no wire-version change.
+
+### Knob, size and stripping
+
+- `OPUS` is a comptime knob in `runtime/src/engine_config.zig` and
+  `scripts/engine_profiles.sh` (`opus` knob/override), default off
+  (`false` / `P_opus=0`). With OPUS on, `lila_aot_bridge.zig` exports
+  `lila_opus_probe`, a built-in 3-page stream that runs the real
+  page/CRC/header/TOC/granule path and returns 1. With OPUS off the export is
+  absent, no `E_OPUS_*` strings are in the Wasm image, and the default Wasm
+  pin is unchanged.
+- Wasm SIMD sizes: OPUS **off 1,081,598 B** sha256
+  `32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda` (unchanged
+  from 14c-2); OPUS **on 1,084,722 B** sha256
+  `de12293031c6fb086d69ee6edcbe43f28ffa7c4d23d3f8cca7e40a268433d41c`, delta
+  **+3,124 B**. Dead-feature strip: off Wasm has no `lila_opus_probe` export
+  and no `E_OPUS_` error strings. Nothing in the mixer, effects, `c.mem` or
+  the state hash changed; state hash stays `0x0EE8340D99DBA6FF` at tick 5 on
+  Zig, C AOT, LLVM AOT and Wasm with OPUS off and on. No timings were taken
+  (no run path changed).
+
+### Gate and sabotage evidence
+
+- `scripts/test_opus_parse.sh` (folded into `scripts/test_audio.sh`):
+  PASS=74 FAIL=0. It checks knob defaults, fixture and error-fixture pins,
+  native probe facts, all nine error fixtures by exact error name in both the
+  probe and `forge opus --info`, missing-file `E_OPUS_BAD_FILE`, the
+  `opus_file` bake cells through a runner SRAM dump, build-time rejection of
+  a bad `opus_file`, three asserted anti-vacuous sabotage legs, Wasm off/on
+  size/sha/export/string strip, and state hash on all four runtimes with OPUS
+  off/on.
+- Anti-vacuous legs (marker must be present in the patched source before the
+  sabotaged probe compiles; each breaks the baseline expectation and is
+  caught):
+  - **skip TOC frame-length check** (drop the code-1 even-length check):
+    `opus_bad_packet.opus` no longer returns `E_OPUS_BAD_PACKET` -> caught.
+  - **force pre-skip to zero** (`const pre_skip: u16 = 0`): good fixture no
+    longer prints `pre_skip=312` -> caught.
+  - **skip CRC check** (`crc_enable = false` in `ogg.zig`) on the corrupted
+    page fixture: `opus_bad_crc.opus` is accepted (rc=0) instead of
+    `E_OGG_BAD_CRC` -> caught.
+- Not verified: no Opus PCM decoder/playback exists in this slice; no audio
+  was decoded or listened to. Wasm OPUS on carries the parser/probe only, not
+  a decoder. Hardware playback was not tested (headless CPU). Opus decode,
+  mixer routing and listening remain open for 14d-2.

@@ -5865,3 +5865,40 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   30/0, 48/0, 25/0, 41/0), ogg parse 58/0, six Wasm-pin scripts 51/0, 22/0,
   19/0, 26/0, 17/0, 20/0 with engine Wasm `1,081,598 B / 32a23fd8...`
   unchanged.
+
+## Slice 14d-1 — Ogg Opus container and header parse only
+
+- `runtime/src/opus.zig` reuses the existing `ogg.zig` page/CRC reader (no
+  second container reader) for OpusHead + OpusTags and a TOC scan of every
+  audio packet (config/stereo/frame-count code, frame sizes, total frames,
+  packet length vs demanded frame count, page granule vs summed duration).
+  Named errors: `E_OPUS_BAD_MAGIC`, `E_OPUS_BAD_VERSION`,
+  `E_OPUS_BAD_CHANNELS`, `E_OPUS_BAD_MAPPING`, `E_OPUS_BAD_TAGS`,
+  `E_OPUS_TRUNCATED`, `E_OPUS_BAD_PACKET`, `E_OPUS_BAD_GRANULE`; Ogg faults
+  keep `E_OGG_*` (`E_OGG_BAD_CRC`). No PCM decode/playback in this slice.
+- `lilac forge opus --info <file>` prints channels, input sample rate,
+  pre-skip, packets, total_frames_48k, toc_config, mapping_family,
+  first_granule, last_granule. `opus_file` bakes to `__opus_dataN` (max 4,
+  cell 0 length + packed LE words, validated at build); no new opcode/wire
+  version. Compiler wrapper is `compiler/src/opus_format.rs` over static
+  `libopus_parse.a` from `runtime/src/opus_c.zig`.
+- Fixture `tests/audio/opus_music.opus`: 7,295 B sha256
+  `34593252d36280a0676335c6fd613f60d5882ee4922a9239b3e316beca799f24`
+  (CC0 music.wav x4, venv soundfile/libsndfile OGG OPUS); facts channels=2,
+  input_sample_rate=48000, pre_skip=312, packets=21, total_frames_48k=19680,
+  toc_config=31, mapping_family=0, first_granule=12480, last_granule=19512.
+  Nine derived error fixtures cover every named Opus error plus bad packet,
+  granule and page CRC.
+- `OPUS` knob default off in `engine_config.zig` / `engine_profiles.sh`.
+  Wasm SIMD off 1,081,598 B / `32a23fd8...` (default pin unchanged), on
+  1,084,722 B / `de122930...` (+3,124 B); off exports no `lila_opus_probe`
+  and contains no `E_OPUS_*` strings. State hash stays
+  `0x0EE8340D99DBA6FF` at tick 5 on Zig, C AOT, LLVM AOT, Wasm off/on; no
+  timings (run path unchanged). Gate `scripts/test_opus_parse.sh` PASS=74
+  FAIL=0 with three asserted sabotage legs (TOC length check, zero pre-skip,
+  CRC skip), folded into `test_audio.sh`. Details in `docs/AUDIO.md`. Final
+  gates: compiler `cargo test --release` 449 + 195 pass (2 ignored), state
+  90/90 + 9/9, fp PASS, render strict ALL GREEN, audio chain all green (D1,
+  30/0, 48/0, 25/0, 41/0, 74/0), standalone ogg playback 41/0, ogg parse
+  58/0, six Wasm-pin scripts 51/0, 22/0, 19/0, 26/0, 17/0, 20/0 with engine
+  Wasm `1,081,598 B / 32a23fd8...` unchanged.

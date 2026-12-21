@@ -32,6 +32,8 @@ pub mod terrain_format;
 pub mod tilemap_format;
 pub mod wav_format;
 pub mod vorbis_format;
+/// Slice 14d-1: Ogg Opus header/TOC parse wrapper and `__opus_dataN` bake.
+pub mod opus_format;
 /// Slice 2a: `.lainput` named input actions (compile-time parser + bake).
 pub mod input_format;
 /// Slice 6a: `.lilafsm` state-machine graph format, compile-time parser and lowering.

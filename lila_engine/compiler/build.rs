@@ -2656,4 +2656,25 @@ fn main() {
     }
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=vorbis_fixed");
+
+    // Slice 14d-1: static Zig library for `forge opus --info` and `opus_file`
+    // bake validation (Opus header/TOC parser in runtime/src/opus.zig, reusing
+    // runtime/src/ogg.zig).
+    for rel in ["runtime/src/opus_c.zig", "runtime/src/opus.zig", "runtime/src/ogg.zig", "runtime/src/engine_config.zig"] {
+        let p = root.join(rel);
+        println!("cargo:rerun-if-changed={}", p.display());
+    }
+    let opus_lib = out_dir.join("libopus_parse.a");
+    let opus_status = std::process::Command::new(&zig)
+        .arg("build-lib")
+        .arg(root.join("runtime/src/opus_c.zig"))
+        .arg("-O").arg("ReleaseFast")
+        .arg("-fPIC")
+        .arg(format!("-femit-bin={}", opus_lib.display()))
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run zig '{}': {}", zig, e));
+    if !opus_status.status.success() {
+        panic!("zig build-lib (opus) failed:\n{}\n{}", String::from_utf8_lossy(&opus_status.stdout), String::from_utf8_lossy(&opus_status.stderr));
+    }
+    println!("cargo:rustc-link-lib=static=opus_parse");
 }

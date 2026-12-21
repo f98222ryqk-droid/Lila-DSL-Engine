@@ -1611,6 +1611,38 @@ fn main() {
         }
         // v18 FORGE — the whole-game optimizer verb.
         "forge" => {
+            if args.len() >= 3 && args[2] == "opus" {
+                let mut want_info = false;
+                let mut in_path: Option<String> = None;
+                let mut k = 3usize;
+                while k < args.len() {
+                    if args[k] == "--info" {
+                        want_info = true;
+                    } else if in_path.is_none() {
+                        in_path = Some(args[k].clone());
+                    } else {
+                        eprintln!("usage: lilac forge opus --info <file.opus>");
+                        std::process::exit(2);
+                    }
+                    k += 1;
+                }
+                if want_info {
+                    let Some(in_path) = in_path else {
+                        eprintln!("usage: lilac forge opus --info <file.opus>");
+                        std::process::exit(2);
+                    };
+                    let bytes_in = match std::fs::read(&in_path) {
+                        Ok(b) => b,
+                        Err(e) => { eprintln!("error[{}]: cannot read '{}': {}", opus_format::E_OPUS_BAD_FILE, in_path, e); std::process::exit(1); }
+                    };
+                    match opus_format::parse_opus(&bytes_in) {
+                        Ok(parsed) => { print!("{}", parsed.info_lines()); std::process::exit(0); }
+                        Err(e) => { eprintln!("{}", e.render()); std::process::exit(1); }
+                    }
+                }
+                eprintln!("usage: lilac forge opus --info <file.opus>");
+                std::process::exit(2);
+            }
             if args.len() >= 3 && args[2] == "ogg" {
                 let mut want_info = false;
                 let mut want_decode = false;
