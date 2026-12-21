@@ -1356,6 +1356,21 @@ comptime {
     if (@import("engine_config.zig").OGG) {
         @export(&@import("ogg.zig").abiProbe, .{ .name = "lila_ogg_probe" });
     }
+    // Slice 14c-2: Vorbis PCM decode exports are native-only. With OGG off a
+    // native stub keeps AOT link closure happy and returns -1 without touching
+    // the decoder source; the Wasm image stays byte-identical (14c-1 pins).
+    if (!@import("builtin").cpu.arch.isWasm()) {
+        if (@import("engine_config.zig").OGG) {
+            _ = @import("vorbis_rt.zig");
+        } else {
+            const Stub = struct {
+                fn decode(data_arr: i32) callconv(.c) i32 { _ = data_arr; return -1; }
+                fn setPath(ptr: [*]const u8, len: i32) callconv(.c) void { _ = ptr; _ = len; }
+            };
+            @export(&Stub.decode, .{ .name = "lila_ogg_decode_load" });
+            @export(&Stub.setPath, .{ .name = "lila_ogg_set_out_path" });
+        }
+    }
 }
 
 // ---- v11 ARRAYS (the interpreter's exact mask/mod indexing) -----------------

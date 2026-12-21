@@ -569,3 +569,149 @@ updated and rerun. The mixer, effects and `c.mem` are untouched.
   seeking/gapless/multiplexed-stream selection or chained-stream handling.
 - Runtime `ogg.zig` parses the container only; the Vorbis header parser lives
   in Rust for the bake side. No timing benchmark is claimed for this slice.
+
+## Slice 14c-2 — integer/fixed-point Vorbis PCM decode (native-only)
+
+### Files, scope and streaming contract
+
+- `runtime/src/vorbis.zig`: new streaming decoder. It takes the Ogg packets
+  from `ogg.zig` (header identification/comment/setup parsed in the same
+  module), decodes one audio packet at a time into the current block, keeps
+  the overlap-add tail and previous floor/window state across packets, writes
+  PCM straight to the WAV writer, and never holds the whole PCM output in
+  memory.
+- Supported exactly as accepted by 14c-1 and required by the fixtures:
+  Vorbis I, 48 kHz, mono or stereo; floor 1; residue types 0, 1 and 2;
+  mappings with mono/stereo inverse coupling; codebook lookup types 0
+  (scalar floor books) and 1/2 (VQ residue books, including sparse/ordered
+  codebooks); mode block sizes 256, 512, 1024 and 2048. Unsupported input
+  returns named errors: `E_VORBIS_UNSUPPORTED_FLOOR0`,
+  `E_VORBIS_UNSUPPORTED_CODEBOOK`, `E_VORBIS_UNSUPPORTED_FEATURE`,
+  `E_VORBIS_BAD_BLOCKSIZE`, plus the 14c-1 header/container errors.
+- Resampling is out of scope. Only 48 kHz decodes to the 14a mixer/CLI; any
+  other rate (including 44,100 Hz) returns `E_VORBIS_BAD_RATE` and writes no
+  samples. No float path exists: no `f32`, `f64`, `@floatFromInt` or float
+  arithmetic in `vorbis.zig` or `vorbis_twiddle.zig`.
+- `runtime/src/vorbis_twiddle.zig`: checked-in fixed-point tables, generated
+  once and committed, never computed at runtime with floats:
+  - `COS_Q22[8192]`: Q22 cosine table (`TWIDDLE_BITS = 22`,
+    `TWIDDLE_SCALE = 1 << 22`) for the direct IMDCT.
+  - `FLOOR_DB_Q24[256]`: Q24 floor dB-to-amplitude curve (index 0..255).
+  - `WINDOW_{256,512,1024,2048}_Q20`: Q20 sine-squared half-windows
+    (128/256/512/1024 entries).
+- `runtime/src/vorbis_c.zig`: C ABI wrapper used by
+  `lilac forge ogg --decode <file.ogg> -o <out.wav>`; compiler/build.rs builds
+  it as a PIC static Zig library (`-O ReleaseFast -fPIC`) and
+  links it into `lilac`. The command writes a 16-bit PCM WAV at the stream
+  rate (44-byte RIFF header, samples in order) and prints the frame/channel/
+  rate summary. `--info` is unchanged.
+- `runtime/src/vorbis_rt.zig`: native+OGG bridge (`lila_ogg_set_out_path`,
+  `lila_ogg_decode_load`) that unpacks the raw bytes from the baked global
+  array cell 0 (length) + cells 1.. (little-endian 4-byte words) and calls the
+  same streaming decoder. `ogg_file "file.ogg"` bakes raw stream bytes into a
+  hidden `__ogg_dataN` GARR array via the v6 baked trailer (cell 0 = byte
+  length), and the Lila builtin `ogg_decode_load(data_arr)` dispatches through
+  the existing `OP_PHYS_BODY` selector 35 in the VM and both AOT backends.
+  `runner --ogg-decode-out <path>` sets the output WAV path before `init()`;
+  `tests/audio/ogg_decode.lila` calls the builtin with its baked birdsong
+  bytes. No new opcode was added to `spec/render_spec.toml`; the mixer,
+  effects and `c.mem` are untouched.
+
+### Sample format, shifts and rounding (all integer)
+
+- Domain chain: residue/codebook values **Q20**; floor curve `FLOOR_DB_Q24`
+  **Q24**; spectral coefficients **Q20**; audio samples **Q15** (same full
+  scale as the 14a mixer, clamped to `i16`, written as 16-bit little-endian
+  PCM). Raw 16-bit sample `s` represents `s / 32768` full scale.
+- Floor apply: `spec_Q20 = (res_Q20 * floor_Q24 + 2^23) >> 24`.
+- IMDCT: direct sum over `k` of `spec_Q20[k] * COS_Q22[t]` accumulated in
+  `i64` (Q42), then `(acc + 2^26) >> 27` -> **Q15**.
+- Window multiply / overlap-add: saved tail and current block are Q15; Q20
+  half-window terms `a = y * w[j]` and `b = prev_win * w[plen-1-j]` (Q35),
+  combined as `(a + b + 2^19) >> 20` -> **Q15**. The un-windowed right tail is
+  saved as the next packet's `prev_win` (Q15).
+- Output clamping: `clampSample` clamps Q15 values to the signed 16-bit range
+  before writing; no scaling or extra rounding happens in the WAV writer.
+- WAV length uses the last audio page's granule position; if the stream ends
+  early it zero-fills to that count in whole frames; extra decoded samples
+  beyond the granule count are dropped. Header is 44 bytes, little-endian.
+- Decoder checks the framing bit, packet modes/blocksizes, codebook sync and
+  lookup shapes, floor/residue/mapping caps and ranges, and returns a named
+  error instead of guessing on malformed/unsupported input.
+
+### Fixtures, reference comparison and measured numbers
+
+Reference tool used (user-space venv): **Python soundfile 0.14.0**,
+**libsndfile 1.2.2**, **numpy 2.5.5**, decoding the same `.ogg` to `int16`
+and comparing element-by-element. Full-scale tolerance checked by the gate:
+max absolute error < 2% of full scale (`< 655.36` in 16-bit units), RMS <
+0.5% of full scale (`< 163.84`), correlation `>= 0.9999`.
+
+- `tests/audio/birdsong.ogg` (mono, 48 kHz, 27,589 B, sha256
+  `9af0ae39f3886cec113a9723d96825c3bcb814eaef5e67dbea4faf79dc1b8513`):
+  144,000 frames, 288,044 B WAV. Our decoded WAV sha256
+  `2002c5435b147211ec6712cc198832eef3a1cde6b55f61b44cb21a1350ae5794`.
+  Reference WAV (soundfile PCM_16) sha256
+  `4e08975b0da25d7a8dc6426ca2f06cc0f8d43bb11baf5f246c6d84845e1d2718`.
+  Measured: **max absolute error 1** (LSB), **RMS 0.499229** (16-bit units),
+  **correlation 0.999999893411**; our peak 11,904, reference peak 11,904.
+  Error is far below tolerance (max 0.003% FS, RMS 0.0015% FS).
+- `tests/audio/stereo_couple.ogg` (stereo coupling fixture, 48 kHz,
+  **5,011 B** (< 20 KB), sha256
+  `25593a4e222720bee1475335d4c83d52358a903f94c0b0e66e144f9a900f51aa`): made
+  from the same CC0 `tests/audio/music.wav` source family — first 4,800 stereo
+  frames encoded to Ogg Vorbis with soundfile/libvorbis. 4,800 frames,
+  19,244 B WAV. Our decoded WAV sha256
+  `d21b09381c5b7555f17c6d49d22d7710c560dab9a4acfe9f9e5ca7fcdf3898c9`.
+  Reference WAV sha256
+  `ae27e78e3db47f2e6e5b6d5b9271819acf1aa42c29d7ece3f7753e572fe39b69`.
+  Measured: **max absolute error 2** (LSB), **RMS 0.539869** (16-bit units),
+  **correlation 0.999999998328**; our peak 12,294, reference peak 12,294.
+  Error is far below tolerance (max 0.006% FS, RMS 0.0016% FS).
+- The reference comparison is re-run by the gate when soundfile+numpy are
+  present; when absent it prints `SKIP: reference comparison — soundfile/numpy
+  not present` and never silently passes. The pinned decoded WAV sha256 checks
+  always run.
+
+### Cross-runtime, OGG knob and Wasm
+
+- Cross-runtime decoded WAV sha256 for `birdsong.ogg` via
+  `tests/audio/ogg_decode.lila` + `ogg_file`: **Zig interpreter = C AOT =
+  LLVM AOT = `2002c5435b147211ec6712cc198832eef3a1cde6b55f61b44cb21a1350ae5794`**,
+  144,000 frames.
+- The decoder is **native-only** this turn. The OGG knob
+  (`engine_config.zig` / `engine_profiles.sh`, default off) gates
+  `vorbis_rt.zig` inside the existing bridge comptime block behind
+  `OGG and !isWasm()`; with OGG off a native stub keeps AOT link closure and
+  returns -1, and no decoder strings/code link into the native runner (gate
+  checks `E_VORBIS_UNSUPPORTED_FLOOR0` is absent). The Wasm build is
+  byte-identical to 14c-1: **OGG off** `1,081,598 B`, sha256
+  `32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda`; **OGG on
+  (parse only)** `1,082,237 B`, sha256
+  `b3169db62eaf7460017dfb5044533d5e7a6501682afe7db8a0c7ec2df92053e7`. No Wasm
+  decode export exists, so there is no third size point.
+- Gameplay state hash on `tests/audio/audio_fx.lila` at tick 5 stays
+  **`0x0EE8340D99DBA6FF`** on Zig (OGG off/on), C AOT, LLVM AOT and Wasm SIMD
+  (OGG off/on); the mixer, effects and `c.mem` are unchanged.
+
+### Gate and sabotage evidence
+
+- `scripts/test_vorbis_decode.sh` (also invoked at the end of
+  `scripts/test_audio.sh`): fixture pins, forge decode pins/WAV facts,
+  reference tolerance or named SKIP, native OGG-off decoder-strip check,
+  cross-runtime hashes, and three asserted sabotage legs (marker must land
+  before compile; rebuilt tool must run and change the output):
+  - **floor 1 curve zeroed** (spec product `* 0`): sabotaged output is silent
+    (peak **0**) and its WAV sha256 differs from the baseline, so the gate
+    fails.
+  - **overlap-add tail zeroed**: sabotaged birdsong WAV sha256 differs from
+    the baseline (frame-boundary samples jump).
+  - **inverse coupling skipped** (`mapping.coupling_count * 0` on the stereo
+    fixture): sabotaged stereo WAV sha256 differs from the baseline.
+- Measured gate run: **`PASS=25 FAIL=0 SKIP=0`**. Sabotage output hashes:
+  floor-zero `5cffdd4793d2c7986a33d893ef9f6e29f84420b47f145c3669ecc971581941e7`
+  (peak 0); overlap-tail-zero
+  `3531248dbdef3527f1f6fb090ddc5457064804efc2ba67fd39e2f6082fcf2f86`;
+  inverse-coupling-skip
+  `8f838ff8dceed7a98f4dd30efb0860951d443e9392624bbaf787f9373126b06f`.
+- No timing benchmark is claimed for this slice.

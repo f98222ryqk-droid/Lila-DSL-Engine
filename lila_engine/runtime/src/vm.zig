@@ -2756,7 +2756,14 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const bus = pop();
                     push(aot_bridge.lila_audio14_fx_clear(bus));
                 },
-                else => {},
+                else => {
+                    if (comptime @import("engine_config.zig").OGG and !@import("builtin").cpu.arch.isWasm()) {
+                        if (a == 35) {
+                            const data_arr = pop();
+                            push(@import("vorbis_rt.zig").lila_ogg_decode_load(data_arr));
+                        }
+                    }
+                },
             }
         },
         c.OP_ROTOR_MUL => {

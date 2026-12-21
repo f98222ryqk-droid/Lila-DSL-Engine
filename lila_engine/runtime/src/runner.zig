@@ -457,6 +457,7 @@ pub fn main(init: std.process.Init) !void {
     var in_path: []const u8 = "game.libyte";
     var frames: u32 = 600;
     var audio_render_path: ?[]const u8 = null;
+    var ogg_decode_out: ?[]const u8 = null;
     var audio_render_samples: std.ArrayList(u8) = .empty;
     var coin_max_n: u32 = 0;
     var coin_max_f: u32 = 0;
@@ -658,6 +659,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--audio-render") and i + 1 < args.len) {
             i += 1;
             audio_render_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--ogg-decode-out") and i + 1 < args.len) {
+            i += 1;
+            ogg_decode_out = args[i];
         } else if (std.mem.eql(u8, args[i], "--substeps") and i + 1 < args.len) {
             // v93 slice 7: N fixed update steps per frame (default 1).
             i += 1;
@@ -1365,6 +1369,11 @@ pub fn main(init: std.process.Init) !void {
     if (corrupt_scene_tile) texraster_setup.corrupt_scene_tile = true;
     if (tex_mip_map_path != null) texraster_setup.record_levels = true;
     if (tex_sample_map_path != null) texraster_setup.record_samples = true;
+    if (ogg_decode_out) |op| {
+        if (comptime @import("engine_config.zig").OGG and !@import("builtin").cpu.arch.isWasm()) {
+            @import("vorbis_rt.zig").lila_ogg_set_out_path(op.ptr, @intCast(op.len));
+        }
+    }
     const rc = engine.init(blob);
     // v69: --decode-unfused swaps the fused pre-decode for the verbatim one
     // (same cache, same bytes, peephole off — the debugger's decode).

@@ -3353,6 +3353,17 @@ impl<'a> Gen<'a> {
                         self.instrs.push(Instr::a(OP_PHYS_BODY, 25));
                         Ok(VT::Int)
                     }
+                    "ogg_decode_load" => {
+                        let aname = match &args[0] {
+                            Expr::Ident(n) => n.clone(),
+                            _ => return Err(crate::diag::internal("ogg_decode_load array not ident")),
+                        };
+                        let aid = *self.arrs.get(&(GLOBAL_ENT, aname))
+                            .ok_or_else(|| crate::diag::internal("ogg_decode_load array missing"))?;
+                        self.push_const(aid as i32);
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 35));
+                        Ok(VT::Int)
+                    }
                     "tile_solid_at" => {
                         for a in args { self.gen_expr(a, env, f, refs)?; }
                         self.instrs.push(Instr::a(OP_PHYS_BODY, 26));

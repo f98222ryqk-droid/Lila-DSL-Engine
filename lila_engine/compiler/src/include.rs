@@ -341,6 +341,8 @@ struct Loader {
     tile: Option<(crate::tilemap_format::TileMap, String, String, u16, u32)>,
     /// Slice 14a: baked .lilawav clips (max 8).
     wav: Vec<(crate::wav_format::WavClip, String, String, u16, u32)>,
+    /// Slice 14c-2: baked .ogg streams (max 4, raw packet bytes in GARR cells).
+    ogg: Vec<(Vec<u8>, String, String, u16, u32)>,
 }
 
 impl Loader {
@@ -515,6 +517,33 @@ impl Loader {
                 self.wav.push((clip, display2, display.clone(), file_idx, li as u32 + 1));
                 continue;
             }
+            // Slice 14c-2: `ogg_file "x.ogg"` — baked Ogg Vorbis bytes at compile time.
+            if line.trim_start().starts_with("ogg_file") {
+                let t = line.trim_start().strip_prefix("ogg_file").unwrap().trim();
+                if !t.starts_with('"') {
+                    return Err(format!("{}:{}: error[{}]: ogg_file directive must be `ogg_file \"file.ogg\"`", display, li + 1, crate::vorbis_format::E_OGG_BAD_FILE));
+                }
+                let end = t[1..].find('"').map(|e| 1 + e).ok_or_else(|| format!("{}:{}: error[{}]: ogg_file path is missing its closing quote", display, li + 1, crate::vorbis_format::E_OGG_BAD_FILE))?;
+                let rel = t[1..end].to_string();
+                let tail = t[end + 1..].trim();
+                if !tail.is_empty() && !tail.starts_with("//") {
+                    return Err(format!("{}:{}: error[{}]: ogg_file directive must be alone on its line", display, li + 1, crate::vorbis_format::E_OGG_BAD_FILE));
+                }
+                if self.ogg.len() >= crate::vorbis_format::MAX_OGG_FILES {
+                    return Err(format!("{}:{}: error[{}]: too many ogg_file directives (max {})", display, li + 1, crate::vorbis_format::E_OGG_BAD_FILE, crate::vorbis_format::MAX_OGG_FILES));
+                }
+                self.out.push('\n');
+                self.line_map.push((file_idx, li as u32 + 1));
+                let base = path.parent().unwrap_or_else(|| Path::new("."));
+                let cand = base.join(&rel);
+                let resolved: PathBuf = if cand.exists() { cand } else { PathBuf::from(&rel) };
+                let display2 = resolved.display().to_string();
+                let bytes = std::fs::read(&resolved).map_err(|e| format!("{}:{}: error[{}]: cannot read '{}': {}", display, li + 1, crate::vorbis_format::E_OGG_BAD_FILE, display2, e))?;
+                crate::vorbis_format::parse_ogg_vorbis(&bytes).map_err(|e| format!("{}:{}: {}", display, li + 1, e.render()))?;
+                self.files.push(FileSrc { path: display2.clone(), text: String::new() });
+                self.ogg.push((bytes, display2, display.clone(), file_idx, li as u32 + 1));
+                continue;
+            }
             // Slice 10: `gltf_file "x.lilamesh"` — baked glTF mesh at compile time.
             if let Some(gres) = parse_gltf_file_directive(line) {
                 match gres {
@@ -682,7 +711,7 @@ impl Loader {
 /// trivial one (still built — diag handles it uniformly).
 pub fn load(root: &Path) -> Result<Source, String> {
     let display = root.display().to_string();
-    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None, gltf: None, terrain: None, tile: None, wav: Vec::new() };
+    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None, gltf: None, terrain: None, tile: None, wav: Vec::new(), ogg: Vec::new() };
     l.append_file(root, display, 0)?;
     if let Some((fsm, fsm_display, dir_display, dir_file, dir_line)) = l.fsm.take() {
         let map = match l.input_actions.as_ref() {
@@ -753,6 +782,16 @@ pub fn load(root: &Path) -> Result<Source, String> {
             l.line_map.push((dir_file, dir_line));
         }
     }
+    if !l.ogg.is_empty() {
+        let oggs: Vec<Vec<u8>> = l.ogg.iter().map(|(b, _, _, _, _)| b.clone()).collect();
+        let (dir_file, dir_line) = (l.ogg[0].3, l.ogg[0].4);
+        let snippet = crate::vorbis_format::ogg_lower_snippet(&oggs);
+        for sl in snippet.lines() {
+            l.out.push_str(sl);
+            l.out.push('\n');
+            l.line_map.push((dir_file, dir_line));
+        }
+    }
     if let Some((nav, _nav_display, _dir_display, dir_file, dir_line)) = l.nav.take() {
         let snippet = crate::nav_format::lower_snippet(&nav);
         for sl in snippet.lines() {
@@ -761,10 +800,14 @@ pub fn load(root: &Path) -> Result<Source, String> {
             l.line_map.push((dir_file, dir_line));
         }
     }
-    let baked = if l.wav.is_empty() { Vec::new() } else {
+    let mut baked = if l.wav.is_empty() { Vec::new() } else {
         let clips: Vec<crate::wav_format::WavClip> = l.wav.iter().map(|(c, _, _, _, _)| c.clone()).collect();
         crate::wav_format::baked_cells(&clips)
     };
+    if !l.ogg.is_empty() {
+        let oggs: Vec<Vec<u8>> = l.ogg.iter().map(|(b, _, _, _, _)| b.clone()).collect();
+        baked.extend(crate::vorbis_format::ogg_baked_cells(&oggs));
+    }
     Ok(Source { text: l.out, files: l.files, line_map: l.line_map, input_actions: l.input_actions, baked })
 }
 

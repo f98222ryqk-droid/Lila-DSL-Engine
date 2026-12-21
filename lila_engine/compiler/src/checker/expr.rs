@@ -1643,6 +1643,20 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Int)
         }
+        "ogg_decode_load" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: ogg_decode_load(data) takes one global array", crate::diag::cur_pos()));
+            }
+            match &args[0] {
+                Expr::Ident(g) => {
+                    if r.arr_index.get(&(crate::checker::GLOBAL_ENT, g.clone())).is_none_or(|&i| r.arrays[i].ent != crate::checker::GLOBAL_ENT) {
+                        return Err(format!("line {}: ogg_decode_load arg must be a global array", crate::diag::cur_pos()));
+                    }
+                }
+                _ => return Err(format!("line {}: ogg_decode_load arg must be a global array name", crate::diag::cur_pos())),
+            }
+            Ok(VT::Int)
+        }
         "tile_solid_at" => {
             if args.len() != 2 {
                 return Err(format!("line {}: tile_solid_at(x, y) takes two args", crate::diag::cur_pos()));

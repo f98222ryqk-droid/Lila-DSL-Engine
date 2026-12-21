@@ -277,6 +277,7 @@ int32_t lila_audio14_play(int32_t bus, int32_t clip, int32_t gain, int32_t loop)
 int32_t lila_audio14_stop(int32_t voice);
 int32_t lila_audio14_fx_add(int32_t bus, int32_t kind, int32_t p0, int32_t p1);
 int32_t lila_audio14_fx_clear(int32_t bus);
+int32_t lila_ogg_decode_load(int32_t data_arr);
 
 /* v11 ARRAYS (raw plane cells; the interpreter's mask/mod indexing lives in
  * these bridge calls — identical soft-land semantics). The 64-bit forms move

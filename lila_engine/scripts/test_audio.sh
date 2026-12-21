@@ -174,7 +174,8 @@ if [ "$fail" -eq 0 ]; then
     # runs the 48 kHz mixer/bus/offline-render gate (14a) and then the per-bus
     # DSP effects gate (14b).
     "$ROOT/scripts/test_audio14.sh" || exit $?
-    "$ROOT/scripts/test_audio_fx.sh"
+    "$ROOT/scripts/test_audio_fx.sh" || exit $?
+    "$ROOT/scripts/test_vorbis_decode.sh"
     exit $?
 fi
 echo "FAILED: D1 audio mixer gate"

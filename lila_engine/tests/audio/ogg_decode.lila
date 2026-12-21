@@ -1,0 +1,9 @@
+game { title: "OGG_DECODE"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+ogg_file "birdsong.ogg"
+fn init() {
+  let ok = ogg_decode_load(__ogg_data0);
+  save(0, ok);
+}
+fn update() {}
+fn draw() {}

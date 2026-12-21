@@ -1613,31 +1613,73 @@ fn main() {
         "forge" => {
             if args.len() >= 3 && args[2] == "ogg" {
                 let mut want_info = false;
+                let mut want_decode = false;
                 let mut in_path: Option<String> = None;
+                let mut out_path: Option<String> = None;
                 let mut k = 3usize;
                 while k < args.len() {
                     if args[k] == "--info" {
                         want_info = true;
+                    } else if args[k] == "--decode" {
+                        want_decode = true;
+                    } else if args[k] == "-o" && k + 1 < args.len() {
+                        k += 1;
+                        out_path = Some(args[k].clone());
                     } else if in_path.is_none() {
                         in_path = Some(args[k].clone());
                     } else {
-                        eprintln!("usage: lilac forge ogg --info <file.ogg>");
+                        eprintln!("usage: lilac forge ogg --info <file.ogg> | lilac forge ogg --decode <file.ogg> -o <out.wav>");
                         std::process::exit(2);
                     }
                     k += 1;
                 }
-                let (true, Some(in_path)) = (want_info, in_path) else {
-                    eprintln!("usage: lilac forge ogg --info <file.ogg>");
-                    std::process::exit(2);
-                };
-                let bytes_in = match std::fs::read(&in_path) {
-                    Ok(b) => b,
-                    Err(e) => { eprintln!("error[{}]: cannot read '{}': {}", vorbis_format::E_OGG_BAD_FILE, in_path, e); std::process::exit(1); }
-                };
-                match vorbis_format::parse_ogg_vorbis(&bytes_in) {
-                    Ok(parsed) => { print!("{}", parsed.info_lines()); std::process::exit(0); }
-                    Err(e) => { eprintln!("{}", e.render()); std::process::exit(1); }
+                if want_info && !want_decode {
+                    let Some(in_path) = in_path else {
+                        eprintln!("usage: lilac forge ogg --info <file.ogg>");
+                        std::process::exit(2);
+                    };
+                    let bytes_in = match std::fs::read(&in_path) {
+                        Ok(b) => b,
+                        Err(e) => { eprintln!("error[{}]: cannot read '{}': {}", vorbis_format::E_OGG_BAD_FILE, in_path, e); std::process::exit(1); }
+                    };
+                    match vorbis_format::parse_ogg_vorbis(&bytes_in) {
+                        Ok(parsed) => { print!("{}", parsed.info_lines()); std::process::exit(0); }
+                        Err(e) => { eprintln!("{}", e.render()); std::process::exit(1); }
+                    }
                 }
+                if want_decode && !want_info {
+                    let (Some(in_path), Some(out_path)) = (in_path, out_path) else {
+                        eprintln!("usage: lilac forge ogg --decode <file.ogg> -o <out.wav>");
+                        std::process::exit(2);
+                    };
+                    let bytes_in = match std::fs::read(&in_path) {
+                        Ok(b) => b,
+                        Err(e) => { eprintln!("error[{}]: cannot read '{}': {}", vorbis_format::E_OGG_BAD_FILE, in_path, e); std::process::exit(1); }
+                    };
+                    extern "C" {
+                        fn lila_vorbis_decode_wav(data: *const u8, len: usize, path: *const u8, path_len: usize, frames_out: *mut u64, channels_out: *mut u32, rate_out: *mut u32) -> i32;
+                        fn lila_vorbis_last_error() -> *const std::os::raw::c_char;
+                    }
+                    let mut frames: u64 = 0;
+                    let mut channels: u32 = 0;
+                    let mut rate: u32 = 0;
+                    let rc = unsafe {
+                        lila_vorbis_decode_wav(
+                            bytes_in.as_ptr(), bytes_in.len(),
+                            out_path.as_ptr(), out_path.len(),
+                            &mut frames, &mut channels, &mut rate,
+                        )
+                    };
+                    if rc != 0 {
+                        let name = unsafe { std::ffi::CStr::from_ptr(lila_vorbis_last_error()) }.to_string_lossy().into_owned();
+                        eprintln!("error[{}]: decode failed for '{}'", name, in_path);
+                        std::process::exit(1);
+                    }
+                    println!("decoded {} -> {}: {} frames, {} channel(s), {} Hz", in_path, out_path, frames, channels, rate);
+                    std::process::exit(0);
+                }
+                eprintln!("usage: lilac forge ogg --info <file.ogg> | lilac forge ogg --decode <file.ogg> -o <out.wav>");
+                std::process::exit(2);
             }
             if args.len() >= 3 && args[2] == "wav" {
                 let in_path = match flag_value(&args, "-i").or_else(|_| Ok::<Option<String>, String>(None)) {

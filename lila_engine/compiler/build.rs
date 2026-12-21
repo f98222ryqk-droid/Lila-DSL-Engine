@@ -2630,4 +2630,30 @@ fn main() {
             );
         }
     }
+
+    // Slice 14c-2: static Zig library for `forge ogg --decode` (fixed-point
+    // Vorbis decoder in runtime/src/vorbis.zig + vorbis_twiddle.zig).
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    for rel in ["runtime/src/vorbis_c.zig", "runtime/src/vorbis.zig", "runtime/src/vorbis_twiddle.zig", "runtime/src/ogg.zig", "runtime/src/engine_config.zig"] {
+        let p = root.join(rel);
+        println!("cargo:rerun-if-changed={}", p.display());
+    }
+    let zig = std::env::var("ZIG").ok().filter(|z| !z.is_empty()).unwrap_or_else(|| {
+        let cand = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/zig/zig");
+        if cand.exists() { cand.display().to_string() } else { "zig".to_string() }
+    });
+    let lib = out_dir.join("libvorbis_fixed.a");
+    let status = std::process::Command::new(&zig)
+        .arg("build-lib")
+        .arg(root.join("runtime/src/vorbis_c.zig"))
+        .arg("-O").arg("ReleaseFast")
+        .arg("-fPIC")
+        .arg(format!("-femit-bin={}", lib.display()))
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run zig '{}': {}", zig, e));
+    if !status.status.success() {
+        panic!("zig build-lib failed:\n{}\n{}", String::from_utf8_lossy(&status.stdout), String::from_utf8_lossy(&status.stderr));
+    }
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=vorbis_fixed");
 }

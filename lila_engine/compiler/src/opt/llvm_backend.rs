@@ -2383,6 +2383,16 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
+        OP_PHYS_BODY if a == 35 => {
+            let p = e.popn(1); // data_arr
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_ogg_decode_load(i32 {})", v, p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
         OP_PHYS_BODY if a == 23 => {
             let p = e.popn(7); // w, tz, ty, tx, end, mid, root
             let r = {
@@ -3020,6 +3030,7 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_audio14_stop(i32)",
     "declare i32 @lila_audio14_fx_add(i32, i32, i32, i32)",
     "declare i32 @lila_audio14_fx_clear(i32)",
+    "declare i32 @lila_ogg_decode_load(i32)",
     "declare i32 @lila_fsm_next(i32, i32, i32)",
     "",
     "declare i32 @lila_ld_garr(i32, i32)",

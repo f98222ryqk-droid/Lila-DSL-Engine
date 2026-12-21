@@ -5818,3 +5818,19 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   test_shim_2d_audio PASS 28 FAIL 0; `scripts/test_turbo_rush_mosaic.sh`
   PASS 31 FAIL 0 (legacy gate kept working). Temporary engine profile
   restored; `game.wav`, `build/render_gate` and gate outputs cleaned.
+
+## Slice 14c-2 — integer Vorbis PCM decode (native-only)
+
+- `runtime/src/vorbis.zig` + `vorbis_twiddle.zig`: streaming fixed-point
+  Vorbis decoder (floor 1, residues 0/1/2, lookup 0/1/2 codebooks, mono/stereo
+  coupling, block sizes 256..2048, 48 kHz; 44.1 kHz -> `E_VORBIS_BAD_RATE`).
+- `lilac forge ogg --decode <in.ogg> -o <out.wav>` pinned WAVs: birdsong
+  144,000 frames sha256 `2002c543...`; stereo_couple 4,800 frames sha256
+  `d21b0938...`. Cross-runtime Zig interpreter = C AOT = LLVM AOT =
+  `2002c543...` via baked `ogg_file` + `ogg_decode_load` (`runner
+  --ogg-decode-out`). Reference soundfile 0.14.0/libsndfile 1.2.2 max abs
+  1/2, RMS 0.499/0.540, corr >= 0.99999989.
+- Decoder native-only; Wasm off/on pins unchanged (`1,081,598 B / 32a23fd8...`,
+  `1,082,237 B / b3169db6...`). Gate `scripts/test_vorbis_decode.sh` PASS=25
+  FAIL=0 SKIP=0; added to `scripts/test_audio.sh`. State hash at tick 5 stays
+  `0x0EE8340D99DBA6FF` on all four runtimes. Details in `docs/AUDIO.md`.
