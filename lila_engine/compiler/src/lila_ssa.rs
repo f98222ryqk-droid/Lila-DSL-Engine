@@ -1142,6 +1142,9 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                             "skel_step" => Some((0, 4)),
                             "ik_two_bone" => Some((0, 7)),
                             "gltf_load" => Some((2, 0)),
+                            "tile_load" => Some((1, 0)),
+                            "tile_solid_at" => Some((0, 2)),
+                            "tile_draw" => Some((0, 3)),
                             _ => None,
                         };
                         let arity_ok = if op == "phys_add_body" {
@@ -1166,7 +1169,8 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                             "sim_grid_circle" | "sim_grid_box" | "astar" | "phys_add_body"
                             | "phys_add_joint" | "phys_joint_read" | "phys_add_trigger" | "phys_trigger_read"
                             | "nav_agent_init" | "nav_set_goal" | "nav_path_len" | "nav_load" | "nav_avoid_step"
-                            | "skel_load" | "skel_step" | "ik_two_bone" | "gltf_load" => inst.ty == SsaTy::I32,
+                            | "skel_load" | "skel_step" | "ik_two_bone" | "gltf_load"
+                            | "tile_load" | "tile_solid_at" | "tile_draw" => inst.ty == SsaTy::I32,
                             "nav_agent_read" => inst.ty == SsaTy::Q32_32,
                             _ => inst.ty == SsaTy::Void,
                         };
@@ -2286,6 +2290,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "phys_step",
     "nav_load", "nav_agent_init", "nav_set_goal", "nav_path_len", "nav_agent_read", "nav_avoid_step",
     "skel_load", "skel_step", "ik_two_bone", "gltf_load",
+    "tile_load", "tile_solid_at", "tile_draw",
 ];
 
 fn array_ref(sym: &Sym, e: &Expr) -> Result<(u32, SsaTy), String> {
@@ -2449,6 +2454,21 @@ fn expr_ty(
                     if args.len() != 2 { return Err("LILA-SSA lower: gltf_load takes 2 args".to_string()); }
                     array_ref(sym, &args[0])?;
                     array_ref(sym, &args[1])?;
+                    return Ok(SsaTy::I32);
+                }
+                "tile_load" => {
+                    if args.len() != 1 { return Err("LILA-SSA lower: tile_load takes 1 arg".to_string()); }
+                    array_ref(sym, &args[0])?;
+                    return Ok(SsaTy::I32);
+                }
+                "tile_solid_at" => {
+                    if args.len() != 2 { return Err("LILA-SSA lower: tile_solid_at takes 2 args".to_string()); }
+                    for a in args { let _ = expr_ty(sym, a, locals)?; }
+                    return Ok(SsaTy::I32);
+                }
+                "tile_draw" => {
+                    if args.len() != 3 { return Err("LILA-SSA lower: tile_draw takes 3 args".to_string()); }
+                    for a in args { let _ = expr_ty(sym, a, locals)?; }
                     return Ok(SsaTy::I32);
                 }
                 _ => {}
@@ -3162,6 +3182,26 @@ impl<'a> Lower<'a> {
                         let (da, _) = array_ref(self.sym, &args[0])?;
                         let (sa, _) = array_ref(self.sym, &args[1])?;
                         let dst = b.emit(SsaTy::I32, InstKind::Native { op: "gltf_load".into(), refs: vec![da, sa], args: vec![] })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "tile_load" => {
+                        if args.len() != 1 { return Err("LILA-SSA lower: tile_load takes 1 arg".to_string()); }
+                        let (da, _) = array_ref(self.sym, &args[0])?;
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "tile_load".into(), refs: vec![da], args: vec![] })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "tile_solid_at" => {
+                        if args.len() != 2 { return Err("LILA-SSA lower: tile_solid_at takes 2 args".to_string()); }
+                        let mut regs = Vec::new();
+                        for a in args { regs.push(self.native_arg(b, env, a)?); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "tile_solid_at".into(), refs: vec![], args: regs })?;
+                        return Ok((dst, SsaTy::I32, None));
+                    }
+                    "tile_draw" => {
+                        if args.len() != 3 { return Err("LILA-SSA lower: tile_draw takes 3 args".to_string()); }
+                        let mut regs = Vec::new();
+                        for a in args { regs.push(self.native_arg(b, env, a)?); }
+                        let dst = b.emit(SsaTy::I32, InstKind::Native { op: "tile_draw".into(), refs: vec![], args: regs })?;
                         return Ok((dst, SsaTy::I32, None));
                     }
                     _ => {}

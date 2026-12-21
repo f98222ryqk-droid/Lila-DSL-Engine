@@ -1629,6 +1629,48 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Int)
         }
+        "tile_load" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: tile_load(data) takes one global array", crate::diag::cur_pos()));
+            }
+            match &args[0] {
+                Expr::Ident(g) => {
+                    if r.arr_index.get(&(crate::checker::GLOBAL_ENT, g.clone())).is_none_or(|&i| r.arrays[i].ent != crate::checker::GLOBAL_ENT) {
+                        return Err(format!("line {}: tile_load arg must be a global array", crate::diag::cur_pos()));
+                    }
+                }
+                _ => return Err(format!("line {}: tile_load arg must be a global array name", crate::diag::cur_pos())),
+            }
+            Ok(VT::Int)
+        }
+        "tile_solid_at" => {
+            if args.len() != 2 {
+                return Err(format!("line {}: tile_solid_at(x, y) takes two args", crate::diag::cur_pos()));
+            }
+            for i in 0..2 {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::Fixed && vt != VT::Int {
+                    return Err(format!("line {}: tile_solid_at arg {} must be fixed, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            Ok(VT::Int)
+        }
+        "tile_draw" => {
+            if args.len() != 3 {
+                return Err(format!("line {}: tile_draw(ox, oy, rgba) takes three args", crate::diag::cur_pos()));
+            }
+            for i in 0..2 {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::Fixed && vt != VT::Int {
+                    return Err(format!("line {}: tile_draw arg {} must be fixed, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            let vt = expr_type(&args[2], env, f, r)?;
+            if vt != VT::Int {
+                return Err(format!("line {}: tile_draw rgba must be int, got {:?}", crate::diag::cur_pos(), vt));
+            }
+            Ok(VT::Int)
+        }
         "ik_two_bone" => {
             if args.len() != 7 {
                 return Err(format!("line {}: ik_two_bone(root, mid, end, tx, ty, tz, weight) takes 7 args", crate::diag::cur_pos()));

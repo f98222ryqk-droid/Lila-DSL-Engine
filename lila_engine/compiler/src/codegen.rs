@@ -3314,6 +3314,27 @@ impl<'a> Gen<'a> {
                         self.instrs.push(Instr::a(OP_PHYS_BODY, 24));
                         Ok(VT::Int)
                     }
+                    "tile_load" => {
+                        let aname = match &args[0] {
+                            Expr::Ident(n) => n.clone(),
+                            _ => return Err(crate::diag::internal("tile_load array not ident")),
+                        };
+                        let aid = *self.arrs.get(&(GLOBAL_ENT, aname))
+                            .ok_or_else(|| crate::diag::internal("tile_load array missing"))?;
+                        self.push_const(aid as i32);
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 25));
+                        Ok(VT::Int)
+                    }
+                    "tile_solid_at" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 26));
+                        Ok(VT::Int)
+                    }
+                    "tile_draw" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 27));
+                        Ok(VT::Int)
+                    }
                     // v93: the front's fused multiply-add — ONE opcode,
                     // same stack order (a, b, c) as the VM's contract
                     "fma" => {

@@ -29,6 +29,7 @@ pub mod nav_format;
 pub mod skel_format;
 pub mod gltf_format;
 pub mod terrain_format;
+pub mod tilemap_format;
 /// Slice 2a: `.lainput` named input actions (compile-time parser + bake).
 pub mod input_format;
 /// Slice 6a: `.lilafsm` state-machine graph format, compile-time parser and lowering.
@@ -532,13 +533,13 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     // input init -> fsm init -> input update -> fsm update -> game code.
     {
         let has_generated = prog.fns.iter().any(|f| {
-            matches!(f.name.as_str(), "__input_map_init" | "__input_map_update" | "__fsm_init" | "__fsm_update" | "__anim_init" | "__anim_update" | "__nav_init" | "__skel_init" | "__gltf_init" | "__terrain_init")
+            matches!(f.name.as_str(), "__input_map_init" | "__input_map_update" | "__fsm_init" | "__fsm_update" | "__anim_init" | "__anim_update" | "__nav_init" | "__skel_init" | "__gltf_init" | "__terrain_init" | "__tilemap_init")
         });
         if has_generated {
             let mut generated: Vec<crate::ast::FnDecl> = Vec::new();
             let mut rest: Vec<crate::ast::FnDecl> = Vec::new();
             for f in prog.fns.drain(..) {
-                if matches!(f.name.as_str(), "__input_map_init" | "__input_map_update" | "__fsm_init" | "__fsm_update" | "__anim_init" | "__anim_update" | "__nav_init" | "__skel_init" | "__gltf_init" | "__terrain_init") {
+                if matches!(f.name.as_str(), "__input_map_init" | "__input_map_update" | "__fsm_init" | "__fsm_update" | "__anim_init" | "__anim_update" | "__nav_init" | "__skel_init" | "__gltf_init" | "__terrain_init" | "__tilemap_init") {
                     generated.push(f);
                 } else {
                     rest.push(f);
@@ -555,6 +556,7 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
                 "__skel_init" => 2,
                 "__gltf_init" => 2,
                 "__terrain_init" => 2,
+                "__tilemap_init" => 2,
                 _ => 7,
             });
             generated.extend(rest);

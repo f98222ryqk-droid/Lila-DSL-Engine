@@ -1609,6 +1609,49 @@ fn main() {
         }
         // v18 FORGE — the whole-game optimizer verb.
         "forge" => {
+            if args.len() >= 3 && args[2] == "tilemap" {
+                let in_path = match flag_value(&args, "-i").or_else(|_| Ok::<Option<String>, String>(None)) {
+                    Ok(Some(p)) => p,
+                    _ => {
+                        // positional: lilac forge tilemap <in.toml> -o <out.lilatile> [--sabotage-mask-zero]
+                        let mut pos: Vec<&String> = Vec::new();
+                        let mut k = 3usize;
+                        while k < args.len() {
+                            if args[k] == "-o" || args[k] == "--sabotage-mask-zero" { k += if args[k] == "-o" { 2 } else { 1 }; continue; }
+                            pos.push(&args[k]);
+                            k += 1;
+                        }
+                        match pos.first() {
+                            Some(p) => (*p).clone(),
+                            None => { eprintln!("usage: lilac forge tilemap <in.toml> -o <out.lilatile> [--sabotage-mask-zero]"); std::process::exit(2); }
+                        }
+                    }
+                };
+                let out_path = match flag_value(&args, "-o") {
+                    Ok(Some(p)) => p,
+                    _ => { eprintln!("usage: lilac forge tilemap <in.toml> -o <out.lilatile> [--sabotage-mask-zero]"); std::process::exit(2); }
+                };
+                let sabotage = args.iter().any(|a| a == "--sabotage-mask-zero");
+                let text = match std::fs::read_to_string(&in_path) {
+                    Ok(t) => t,
+                    Err(e) => { eprintln!("error[{}]: cannot read '{}': {}", tilemap_format::E_TILE_BAD_FILE, in_path, e); std::process::exit(1); }
+                };
+                let tm = match tilemap_format::bake_toml(&text, &in_path, sabotage) {
+                    Ok(t) => t,
+                    Err(e) => { eprintln!("{}", e); std::process::exit(1); }
+                };
+                if sabotage {
+                    println!("SABOTAGE tilemap mask zero landed");
+                }
+                let bytes = tilemap_format::write_lilatile(&tm);
+                if let Err(e) = std::fs::write(&out_path, &bytes) {
+                    eprintln!("error[{}]: cannot write '{}': {}", tilemap_format::E_TILE_BAD_FILE, out_path, e);
+                    std::process::exit(1);
+                }
+                let lit = tm.solid.iter().filter(|&&v| v == 1).count();
+                println!("tilemap: {} -> {} ({} B, {}x{}, tile_size_q8={}, cells={}, solid={})", in_path, out_path, bytes.len(), tm.width, tm.height, tm.tile_size, tm.cells(), lit);
+                std::process::exit(0);
+            }
             if args.len() < 3 {
                 eprintln!("usage: lilac forge <input.lila> [--assets mapping.lilaforge] [--corpus dir-or-file] [--card desktop|mobile|cloud_min] [-o outdir]");
                 std::process::exit(2);

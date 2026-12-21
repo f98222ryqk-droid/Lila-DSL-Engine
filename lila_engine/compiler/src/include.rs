@@ -335,6 +335,8 @@ struct Loader {
     gltf: Option<(crate::gltf_format::GltfDoc, String, String, u16, u32)>,
     /// Slice 11b: one deferred baked terrain heightmap.
     terrain: Option<(crate::terrain_format::Terrain, String, String, u16, u32)>,
+    /// Slice 13b: one deferred baked .lilatile tile map.
+    tile: Option<(crate::tilemap_format::TileMap, String, String, u16, u32)>,
 }
 
 impl Loader {
@@ -454,6 +456,33 @@ impl Loader {
                     }
                     Err(e) => return Err(format!("{}:{}: {}", display, li + 1, e)),
                 }
+            }
+            // Slice 13b: `tile_file "x.lilatile"` — baked tile map at compile time.
+            if line.trim_start().starts_with("tile_file") {
+                let t = line.trim_start().strip_prefix("tile_file").unwrap().trim();
+                if !t.starts_with('"') {
+                    return Err(format!("{}:{}: error[{}]: tile_file directive must be `tile_file \"file.lilatile\"`", display, li + 1, crate::tilemap_format::E_TILE_BAD_FILE));
+                }
+                let end = t[1..].find('"').map(|e| 1 + e).ok_or_else(|| format!("{}:{}: error[{}]: tile_file path is missing its closing quote", display, li + 1, crate::tilemap_format::E_TILE_BAD_FILE))?;
+                let rel = t[1..end].to_string();
+                let tail = t[end + 1..].trim();
+                if !tail.is_empty() && !tail.starts_with("//") {
+                    return Err(format!("{}:{}: error[{}]: tile_file directive must be alone on its line", display, li + 1, crate::tilemap_format::E_TILE_BAD_FILE));
+                }
+                if self.tile.is_some() {
+                    return Err(format!("{}:{}: error[{}]: duplicate tile_file directive (one tile map per build)", display, li + 1, crate::tilemap_format::E_TILE_BAD_FILE));
+                }
+                self.out.push('\n');
+                self.line_map.push((file_idx, li as u32 + 1));
+                let base = path.parent().unwrap_or_else(|| Path::new("."));
+                let cand = base.join(&rel);
+                let resolved: PathBuf = if cand.exists() { cand } else { PathBuf::from(&rel) };
+                let display2 = resolved.display().to_string();
+                let bytes = std::fs::read(&resolved).map_err(|e| format!("{}:{}: error[{}]: cannot read '{}': {}", display, li + 1, crate::tilemap_format::E_TILE_BAD_FILE, display2, e))?;
+                let tm = crate::tilemap_format::read_lilatile(&bytes).map_err(|e| format!("{}:{}: {}", display, li + 1, e))?;
+                self.files.push(FileSrc { path: display2.clone(), text: String::new() });
+                self.tile = Some((tm, display2, display.clone(), file_idx, li as u32 + 1));
+                continue;
             }
             // Slice 10: `gltf_file "x.lilamesh"` — baked glTF mesh at compile time.
             if let Some(gres) = parse_gltf_file_directive(line) {
@@ -622,7 +651,7 @@ impl Loader {
 /// trivial one (still built — diag handles it uniformly).
 pub fn load(root: &Path) -> Result<Source, String> {
     let display = root.display().to_string();
-    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None, gltf: None, terrain: None };
+    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None, gltf: None, terrain: None, tile: None };
     l.append_file(root, display, 0)?;
     if let Some((fsm, fsm_display, dir_display, dir_file, dir_line)) = l.fsm.take() {
         let map = match l.input_actions.as_ref() {
@@ -669,6 +698,14 @@ pub fn load(root: &Path) -> Result<Source, String> {
     }
     if let Some((ter, _ter_display, _dir_display, dir_file, dir_line)) = l.terrain.take() {
         let snippet = crate::terrain_format::lower_snippet(&ter);
+        for sl in snippet.lines() {
+            l.out.push_str(sl);
+            l.out.push('\n');
+            l.line_map.push((dir_file, dir_line));
+        }
+    }
+    if let Some((tile, _tile_display, _dir_display, dir_file, dir_line)) = l.tile.take() {
+        let snippet = crate::tilemap_format::lower_snippet(&tile);
         for sl in snippet.lines() {
             l.out.push_str(sl);
             l.out.push('\n');

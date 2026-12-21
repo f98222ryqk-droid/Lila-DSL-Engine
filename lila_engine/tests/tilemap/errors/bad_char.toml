@@ -1,0 +1,11 @@
+width = 2
+height = 2
+tile_size = 16.0
+layer = [
+  "..",
+  ".Z",
+]
+[[tile]]
+ch = "."
+solid = false
+sprites = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]

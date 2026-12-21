@@ -88,7 +88,6 @@ pub const STARFIELD: bool = true;
 /// 0 = compiled out (dead-feature strip: no joint solver, CCD sweep or trigger
 /// state reaches the Wasm image.
 pub const PHYSICS_JOINTS: bool = true;
-
 /// Slice 8: 3D NavMesh bake/runtime. Off by default: a cart that does not
 /// use navigation carries no nav code. Set navmesh=1 to enable.
 pub const NAVMESH: bool = false;
@@ -96,8 +95,10 @@ pub const NAVMESH: bool = false;
 pub const SKEL_ANIM: bool = false;
 /// Slice 10 baked glTF mesh load/transform feature knob.
 pub const GLTF_MESH: bool = true;
+/// Slice 11 Mosaic triangle mesh draw path knob.
 pub const MESH_DRAW: bool = true;
 pub const LIGHTS: bool = false;
 pub const SUN_SHADOW: bool = false;
 pub const SUN_CASCADES: bool = false;
 pub const LIGHTS_2D: bool = false;
+pub const TILEMAP: bool = false;

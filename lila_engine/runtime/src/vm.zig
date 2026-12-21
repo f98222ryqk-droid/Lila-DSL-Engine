@@ -2693,6 +2693,21 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const data_arr = pop();
                     push(aot_bridge.lila_gltf_load(data_arr, state_arr));
                 },
+                25 => {
+                    const data_arr = pop();
+                    push(aot_bridge.lila_tile_load(data_arr));
+                },
+                26 => {
+                    const y = pop();
+                    const x = pop();
+                    push(aot_bridge.lila_tile_solid_at(x, y));
+                },
+                27 => {
+                    const rgba = pop();
+                    const oy = pop();
+                    const ox = pop();
+                    push(aot_bridge.lila_tile_draw(ox, oy, rgba));
+                },
                 else => {},
             }
         },

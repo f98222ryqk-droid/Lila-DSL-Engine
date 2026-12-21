@@ -2282,6 +2282,36 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
+        OP_PHYS_BODY if a == 25 => {
+            let p = e.popn(1); // data_arr
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_tile_load(i32 {})", v, p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 26 => {
+            let p = e.popn(2); // y, x
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_tile_solid_at(i32 {}, i32 {})", v, p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 27 => {
+            let p = e.popn(3); // rgba, oy, ox
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_tile_draw(i32 {}, i32 {}, i32 {})", v, p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
         OP_PHYS_BODY if a == 23 => {
             let p = e.popn(7); // w, tz, ty, tx, end, mid, root
             let r = {
@@ -2909,6 +2939,9 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_skel_step(i32, i32, i32, i32)",
     "declare i32 @lila_ik_two_bone(i32, i32, i32, i32, i32, i32, i32)",
     "declare i32 @lila_gltf_load(i32, i32)",
+    "declare i32 @lila_tile_load(i32)",
+    "declare i32 @lila_tile_solid_at(i32, i32)",
+    "declare i32 @lila_tile_draw(i32, i32, i32)",
     "declare i32 @lila_fsm_next(i32, i32, i32)",
     "",
     "declare i32 @lila_ld_garr(i32, i32)",
