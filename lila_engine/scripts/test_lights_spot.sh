@@ -59,4 +59,13 @@ if ( cd "$TMP/sab" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin=
   python3 "$ROOT/scripts/check_spot_probe.py" sabotage "$TMP/sabrun/s.ppm"
   [ $? -eq 0 ] && ok "sabotaged cone leaves inside probe equal to outside probe" || bad "sabotage not caught"
 else echo "FAIL: spot sabotage build failed"; FAIL=$((FAIL+1)); fi
+( cd "$ROOT/tests/lights" && "$LILAC" build spot_paths.lila -o "$TMP/spotpaths.libyte" ) >/dev/null 2>&1 || bad "build spot_paths fixture failed"
+sed 's/2.0, 6.0, 0xFFFFFFFF/2.0, 0.0, 0xFFFFFFFF/' "$ROOT/tests/lights/spot_paths.lila" > "$ROOT/tests/lights/_sz.lila"
+( cd "$ROOT/tests/lights" && "$LILAC" build _sz.lila -o "$TMP/spotpathsz.libyte" ) >/dev/null 2>&1 || bad "build zero spot_paths fixture failed"
+rm -f "$ROOT/tests/lights/_sz.lila"
+mkdir -p "$TMP/pb" "$TMP/pl"
+( cd "$TMP/pb" && "$TMP/runner_lit" "$TMP/spotpathsz.libyte" --noauto --no-audio --frames 1 --ppm x.ppm ) >/dev/null 2>&1
+( cd "$TMP/pl" && "$TMP/runner_lit" "$TMP/spotpaths.libyte" --noauto --no-audio --frames 1 --ppm x.ppm ) >/dev/null 2>&1
+python3 "$ROOT/scripts/check_spot_probe.py" paths "$TMP/pb/x.ppm" "$TMP/pl/x.ppm"
+[ $? -eq 0 ] && ok "direct spot probes rise on sphere, box, mesh and terrain" || bad "direct spot path probes failed"
 echo "lights spot gate: PASS=$PASS FAIL=$FAIL"; [ "$FAIL" -eq 0 ] || exit 1

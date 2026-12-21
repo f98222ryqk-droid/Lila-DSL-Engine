@@ -24,7 +24,7 @@ pub fn active() bool {
         while (i < nr) : (i += 1) {
             const r = plane.row64At(s, i) orelse continue;
             if (r.flags == 0x80 or r.flags == 0x81) return true;
-            if (comptime @import("engine_config.zig").LIGHTS) { if (r.flags == 0x82 or r.flags == 0x83) return true; }
+            if (comptime @import("engine_config.zig").LIGHTS) { if (r.flags == 0x82 or r.flags == 0x83 or r.flags == 0x84) return true; }
         }
     }
     return false;
@@ -202,8 +202,13 @@ fn hitTerrain(g: *const Grid, tx: f32, ty: f32, tz: f32, o: V3, d: V3) f32 {
 const Light = struct { p: V3, fall_q: i64, inten_q: i64, is_spot: bool, aim: V3, inner_q: i64, outer_q: i64 };
 var lights: [24]Light = undefined;
 var n_lights: u32 = 0;
+var has_sun: bool = false;
+var sun_aim: V3 = .{ .x = 0, .y = 0, .z = 0 };
+var sun_inten_q: i64 = 0;
 fn collectLights() void {
     n_lights = 0;
+    has_sun = false;
+    sun_inten_q = 0;
     if (comptime !@import("engine_config.zig").LIGHTS) return;
     const ns0 = plane.slotCount_all();
     var s0: u32 = 0;
@@ -212,6 +217,12 @@ fn collectLights() void {
         var ri0: u32 = 0;
         while (ri0 < nr0) : (ri0 += 1) {
             const r0 = plane.row64At(s0, ri0) orelse continue;
+            if (r0.flags == 0x84) {
+                has_sun = true;
+                sun_aim = .{ .x = r0.qx, .y = r0.qy, .z = r0.qz };
+                sun_inten_q = @intFromFloat(r0.p0);
+                continue;
+            }
             const is_pt = r0.flags == 0x82;
             const is_sp = r0.flags == 0x83;
             if (!is_pt and !is_sp) continue;
@@ -244,6 +255,18 @@ fn spotCone(n: V3, aim: V3, inner_q8: i64, outer_q8: i64) i64 {
     const s: i64 = @divTrunc(t * t * (3 * 4096 - 2 * t), 4096 * 4096);
     return @max(0, @min(4096, s));
 }
+// Sun term: intensity * max(0, dot(normal_q12, -aim_q12) >> 12), Q12->Q8 rounding as spot dot.
+fn sunTerm(n: V3) i64 {
+    const nx: i64 = @intFromFloat(n.x * 4096.0);
+    const ny: i64 = @intFromFloat(n.y * 4096.0);
+    const nz: i64 = @intFromFloat(n.z * 4096.0);
+    const ax: i64 = @intFromFloat(sun_aim.x * 4096.0);
+    const ay: i64 = @intFromFloat(sun_aim.y * 4096.0);
+    const az: i64 = @intFromFloat(sun_aim.z * 4096.0);
+    const d: i64 = -@divTrunc(nx * ax + ny * ay + nz * az, 4096);
+    const ndl_q12: i64 = @max(0, @min(4096, d));
+    return @max(0, @divTrunc(sun_inten_q * ndl_q12, 4096));
+}
 fn lightSum(hp: V3, n: V3) i64 {
     var sum: i64 = 0;
     var i: u32 = 0;
@@ -267,6 +290,7 @@ fn lightSum(hp: V3, n: V3) i64 {
             sum += base_q;
         }
     }
+    if (has_sun) sum += sunTerm(n);
     return sum;
 }
 pub fn render(w: u32, h: u32, rgba: []u8) void {
@@ -316,7 +340,7 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
                 var ri: u32 = 0;
                 while (ri < nr) : (ri += 1) {
                     const r = plane.row64At(s, ri) orelse continue;
-                    if (r.flags == 0x82 or r.flags == 0x83) continue;
+                    if (r.flags == 0x82 or r.flags == 0x83 or r.flags == 0x84) continue;
                     if (r.kind == 0) {
                         const t = hitSphere(o, d, .{ .x = r.cx, .y = r.cy, .z = r.cz }, r.r);
                         if (t > 0 and t < best.t) { const hp = V3{ .x = o.x + d.x * t, .y = o.y + d.y * t, .z = o.z + d.z * t }; best = .{ .t = t, .mode = .sphere, .color = r.rgba, .shade = 1.0, .n = norm(sub(hp, .{ .x = r.cx, .y = r.cy, .z = r.cz })), .lit_ok = true }; }
@@ -389,7 +413,7 @@ pub fn render(w: u32, h: u32, rgba: []u8) void {
                 const bb: i64 = @intFromFloat(@min(255.0, @max(0.0, cb * sh)));
                 var lit_q: i64 = 0;
                 if (comptime @import("engine_config.zig").LIGHTS) {
-                    if (n_lights > 0 and best.lit_ok) {
+                    if ((n_lights > 0 or has_sun) and best.lit_ok) {
                         const hp = V3{ .x = o.x + d.x * best.t, .y = o.y + d.y * best.t, .z = o.z + d.z * best.t };
                         lit_q = lightSum(hp, best.n);
                     }

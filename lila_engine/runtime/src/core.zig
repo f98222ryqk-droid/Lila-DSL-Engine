@@ -1936,8 +1936,9 @@ pub const OP_DRAWQ_TMESH: u16 = 0xFE09;
 pub const OP_DRAWQ_TERRAIN: u16 = 0xFE0A;
 pub const OP_DRAWQ_LIGHT: u16 = 0xFE0B;
 pub const OP_DRAWQ_SPOT: u16 = 0xFE0C;
+pub const OP_DRAWQ_SUN: u16 = 0xFE0D;
 comptime {
-    if (OP_SIM_SEED < OP_EXT_BASE or OP_DRAWQ_SPOT > OP_EXT_BASE + 255)
+    if (OP_SIM_SEED < OP_EXT_BASE or OP_DRAWQ_SUN > OP_EXT_BASE + 255)
         @compileError("sim bridge opcode outside the 0xFE00..0xFEFF escape space");
 }
 
@@ -2237,6 +2238,7 @@ pub fn opName(op: u16) ?[]const u8 {
         OP_DRAWQ_TERRAIN => "DRAWQ_TERRAIN",
         OP_DRAWQ_LIGHT => "DRAWQ_LIGHT",
         OP_DRAWQ_SPOT => "DRAWQ_SPOT",
+        OP_DRAWQ_SUN => "DRAWQ_SUN",
         OP_NOISE1 => "NOISE1",
         OP_NOISE2 => "NOISE2",
         OP_M_NEXT => "M_NEXT",

@@ -30,10 +30,10 @@ The light sum applies to analytic sphere and analytic box rows, the oriented box
 - Unlit probes: sphere (54,41) `(255,48,48)`, box (73,41) `(43,187,57)`, far (2,88) `(16,18,24)`, background (2,2) `(16,18,24)`.
 - Lit probes: sphere `(255,53,53)`, box `(47,205,62)`; far probe and background unchanged.
 - `tests/lights/overcap.lila`, `bad_kind.lila`, `bad_falloff.lila` trip `E_LIGHT_OVER_CAP`, `E_LIGHT_BAD_KIND`, `E_LIGHT_BAD_FALLOFF`.
-- Wasm size: `LIGHTS` off 1,078,438 B (sha256 `4bd267fe0cbc01176b58659c4e8ce22ed69f50a5e493b750ad107cdb2c885bd7`); `LIGHTS` on 1,076,914 B. The light sum lives in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so the knob does not change Wasm size.
+- Wasm size: `LIGHTS` off 1,079,339 B (sha256 `bf4d3e0c53425e1b04ee0453d3638d52135e9709df0cae457c16015eb44c4be8`); `LIGHTS` on 1,079,339 B. The light sum lives in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so the knob does not change Wasm size.
 - Mixed-scene frame time (`tests/lights/box_sphere.lila`, 128x96, 1 frame, 7 runs wall time): `LIGHTS` off median 39.54 ms, spread 30.46 ms (min 37.22, max 67.68); `LIGHTS` on median 40.60 ms, spread 8.30 ms (min 34.78, max 43.08). No speedup claim.
 - Paths fixture `tests/lights/paths.lila`: oriented box probe (73,41) `(43,187,57)` -> `(55,241,73)`, mesh probe (55,55) `(40,80,214)` -> `(45,91,245)`, terrain probe (73,54) `(185,172,53)` -> `(223,207,63)`; far probe (2,88) unchanged.
-- Per-path Wasm size (`LIGHTS` off / on): oriented box 1,078,438 B / 1,078,438 B; mesh 1,078,438 B / 1,078,438 B; terrain 1,078,438 B / 1,078,438 B. All three light sums live in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so these sizes equal the existing Web module size.
+- Per-path Wasm size (`LIGHTS` off / on): oriented box 1,079,339 B / 1,079,339 B; mesh 1,079,339 B / 1,079,339 B; terrain 1,079,339 B / 1,079,339 B. All three light sums live in the native CPU raycast `modal_mesh.zig`; the Wasm module has no pixel renderer, so these sizes equal the existing Web module size.
 - Mixed-scene frame time with lights on (`tests/lights/paths.lila`, 128x96, 1 frame, 7 runs wall time): median 44.87 ms, spread 10.59 ms (min 42.67, max 53.26). No speedup claim.
 - Gate: `scripts/test_lights.sh` and `scripts/test_lights_paths.sh`.
 
@@ -49,6 +49,19 @@ One fixed-point cone function is used once inside `lightSum` in `runtime/src/mod
 - Sabotage drops the cone term (`cone_q = 0`); it compiles, and inside `(49,41)` equals outside `(74,41)` at `(43,187,57)`.
 - Four runtimes agree on the unlit spot data hash `0x9E52F9B87E247414`.
 - Frame time (`tests/lights/spot_probes.lila`, 128x96, 1 frame, 7 runs wall time): `LIGHTS` off median 21.38 ms, spread 0.81 ms; `LIGHTS` on median 21.00 ms, spread 1.06 ms. No speedup claim.
-- Wasm size `LIGHTS` off / on: 1,078,438 B / 1,078,438 B (sha256 `4bd267fe…85bd7`).
+- Direct spot probes on `tests/lights/spot_paths.lila`: sphere `(54,41)` `(255,48,48)` -> `(255,50,50)`; unrotated box `(73,41)` `(43,187,57)` -> `(47,207,63)`; mesh `(55,55)` `(40,80,214)` -> `(41,82,220)`; terrain `(73,54)` `(185,172,53)` -> `(195,181,55)`.
+- Wasm size `LIGHTS` off / on: 1,079,339 B / 1,079,339 B (sha256 `bf4d3e0c…4be8`).
+## Sun light (Slice 12b-1)
+
+Sun row uses `DRAWQ_SUN` (0xFE0D, two-byte escape) with flags 0x84. Source form: `drawq(#slot, light, 2, ax, ay, az, intensity, rgba)`. Stored fields: `qx,qy,qz` hold the unit aim normalised at build time with fixed-point integer square root, `p0` holds intensity Q24.8, and `rgba` holds colour Q24.8. Cap is 1 sun; a second sun trips `E_LIGHT_OVER_CAP`. Zero aim trips `E_LIGHT_BAD_CONE`.
+
+Law, one `sunTerm` function inside the same `lightSum`: `intensity * max(0, dot(normal, -aim))`, with no distance term. In fixed point, normal and aim convert to Q12, `d = -(nx*ax + ny*ay + nz*az) >> 12`, `ndl_q12 = clamp(d, 0, 4096)`, and the term is `intensity_q8 * ndl_q12 / 4096` truncated toward zero, clamped at zero. The same `lightSum` loop serves all five paths.
+
+- `tests/lights/sun_probes.lila` (128x96, aim `(1,0,0)`, intensity 0.25): lit face `(50,41)` base `(255,48,48)` -> `(255,57,57)`; away face `(56,41)` stays `(255,48,48)`; grazing box face `(73,41)` stays `(43,187,57)` because its Q12 dot is exactly 0 and `max(0, dot)` clamps it to zero.
+- Sabotage replaces the sun term with 0; it compiles and lit face `(50,41)` equals unlit `(255,48,48)`.
+- Four runtimes agree on the sun state hash `0x65756900D7155555`.
+- Frame time (`tests/lights/sun_probes.lila`, 128x96, 1 frame, 7 runs wall time, alone): `LIGHTS` off median 36.55 ms, spread 6.04 ms (min 35.73, max 41.76); `LIGHTS` on median 41.13 ms, spread 22.86 ms (min 35.03, max 57.89). The median move is smaller than the spread; no speedup claim.
+
 Point and spot shadows: not implemented.
 Cascaded shadow maps: not implemented yet.
+Sun shadows: not implemented yet.

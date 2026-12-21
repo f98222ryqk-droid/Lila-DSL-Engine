@@ -615,6 +615,7 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
         OP_DRAWQ_TERRAIN => (9, 0),
         OP_DRAWQ_LIGHT => (7, 0),
         OP_DRAWQ_SPOT => (13, 0),
+        OP_DRAWQ_SUN => (5, 0),
         // A2 collision world opcodes (stack arity pinned)
         OP_PHYS_RESET => (0, 0),
         OP_PHYS_ADD_BOX => (8, 0),
@@ -1881,6 +1882,7 @@ fn lower_op(op: u16, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         // Slice 3b: oriented box (x,y,z,hx,hy,hz fixed + rx,ry,rz ang + rgba)
         OP_DRAWQ_OBOX => Some("{ uint32_t rgba=(uint32_t)st->stack[--st->sp]; int32_t rz=st->stack[--st->sp], ry=st->stack[--st->sp], rx=st->stack[--st->sp], hz=st->stack[--st->sp], hy=st->stack[--st->sp], hx=st->stack[--st->sp], z=st->stack[--st->sp], y=st->stack[--st->sp], x=st->stack[--st->sp]; lila_drawq_obox(a, x, y, z, hx, hy, hz, rx, ry, rz, (int32_t)rgba); }"),
         OP_DRAWQ_TMESH => Some("{ uint32_t rgba=(uint32_t)st->stack[--st->sp]; int32_t rz=st->stack[--st->sp], ry=st->stack[--st->sp], rx=st->stack[--st->sp], mat=st->stack[--st->sp], mesh=st->stack[--st->sp], z=st->stack[--st->sp], y=st->stack[--st->sp], x=st->stack[--st->sp]; lila_drawq_tmesh(a, x, y, z, mesh, mat, rx, ry, rz, (int32_t)rgba); }"),
+        OP_DRAWQ_SUN => Some("{ uint32_t rgba=(uint32_t)st->stack[--st->sp]; int32_t inten=st->stack[--st->sp], az=st->stack[--st->sp], ay=st->stack[--st->sp], ax=st->stack[--st->sp]; lila_drawq_sun(a, ax, ay, az, inten, (int32_t)rgba); }"),
         OP_DRAWQ_SPOT => Some("{ uint32_t rgba=(uint32_t)st->stack[--st->sp]; int32_t inten=st->stack[--st->sp], fall=st->stack[--st->sp], outer=st->stack[--st->sp], inner=st->stack[--st->sp], range=st->stack[--st->sp], az=st->stack[--st->sp], ay=st->stack[--st->sp], ax=st->stack[--st->sp], z=st->stack[--st->sp], y=st->stack[--st->sp], x=st->stack[--st->sp], lk=st->stack[--st->sp]; (void)lk; lila_drawq_spot(a, lk, x, y, z, ax, ay, az, range, inner, outer, fall, inten, (int32_t)rgba); }"),
         OP_DRAWQ_LIGHT => Some("{ uint32_t rgba=(uint32_t)st->stack[--st->sp]; int32_t inten=st->stack[--st->sp], fall=st->stack[--st->sp], z=st->stack[--st->sp], y=st->stack[--st->sp], x=st->stack[--st->sp], lk=st->stack[--st->sp]; lila_drawq_light(a, lk, x, y, z, fall, inten, (int32_t)rgba); }"),
         OP_DRAWQ_TERRAIN => Some("{ uint32_t rgba=(uint32_t)st->stack[--st->sp]; int32_t rz=st->stack[--st->sp], ry=st->stack[--st->sp], rx=st->stack[--st->sp], mat=st->stack[--st->sp], arr=st->stack[--st->sp], z=st->stack[--st->sp], y=st->stack[--st->sp], x=st->stack[--st->sp]; lila_drawq_terrain(a, x, y, z, arr, mat, rx, ry, rz, (int32_t)rgba); }"),

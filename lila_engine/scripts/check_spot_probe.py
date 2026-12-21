@@ -29,6 +29,24 @@ elif mode == "sabotage":
         i = (y * w + x) * 3
         return tuple(b[i:i + 3])
     assert px(49, 41) == px(74, 41) == (43, 187, 57), (px(49, 41), px(74, 41))
+elif mode == "paths":
+    def load(p):
+        raw = open(p, 'rb').read().split(b'\n', 3)
+        w, h = map(int, raw[1].split())
+        return w, raw[3]
+    w, b = load(sys.argv[2])
+    _, l = load(sys.argv[3])
+    def px(buf, x, y):
+        i = (y * w + x) * 3
+        return tuple(buf[i:i + 3])
+    exp = {'sphere': ((54, 41), (255, 48, 48), (255, 50, 50)),
+           'box': ((73, 41), (43, 187, 57), (47, 207, 63)),
+           'mesh': ((55, 55), (40, 80, 214), (41, 82, 220)),
+           'terrain': ((73, 54), (185, 172, 53), (195, 181, 55))}
+    for name, (p, before, after) in exp.items():
+        vb = px(b, *p); vl = px(l, *p)
+        print("   spot path", name, p, vb, "->", vl)
+        assert vb == before and vl == after and vl != vb, (name, vb, vl)
 elif mode == "patch":
     p = sys.argv[2]
     s = open(p).read()

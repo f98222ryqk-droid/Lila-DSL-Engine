@@ -948,6 +948,15 @@ impl<'a> Gen<'a> {
                     Some(k) => (*k as i32) + 1,
                     None => 0,
                 };
+                if let Some(lk) = crate::gen_spec_registry::drawq_kind_id("light") {
+                    if *kind == Some(lk) && obox.is_none() {
+                        // x,y,z (aim) already pushed above as fixed values.
+                        self.gen_num_fixed(r, env, f, refs)?;
+                        self.gen_expr(rgba, env, f, refs)?;
+                        self.instrs.push(Instr::a(OP_DRAWQ_SUN, slot as i32));
+                        return Ok(());
+                    }
+                }
                 if let Some(o) = obox {
                     if let Some(lk) = crate::gen_spec_registry::drawq_kind_id("light") {
                         if *kind == Some(lk) && !matches!(o.rx, crate::ast::Expr::IntLit(12345)) {

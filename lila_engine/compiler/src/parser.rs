@@ -32,11 +32,12 @@ pub struct Parser {
     pending_global_private: bool,
     light_points: u32,
     light_spots: u32,
+    light_suns: u32,
 }
 
 impl Parser {
     pub fn new(toks: Vec<(Tok, u32, u32)>, atom_names: Vec<String>) -> Self {
-        Parser { toks, pos: 0, atom_names, errors: Vec::new(), struct_names: std::collections::HashSet::new(), ns_path: Vec::new(), seen_type_decls: Vec::new(), pending_global_private: false, light_points: 0, light_spots: 0 }
+        Parser { toks, pos: 0, atom_names, errors: Vec::new(), struct_names: std::collections::HashSet::new(), ns_path: Vec::new(), seen_type_decls: Vec::new(), pending_global_private: false, light_points: 0, light_spots: 0, light_suns: 0 }
     }
 
     /// v53: the enclosing namespace path joined with "::" (None = root).
@@ -3173,6 +3174,18 @@ impl Parser {
                 return Ok(Stmt::DrawQ { kind, arch, x, y, z, r: intensity, tok: falloff, rgba,
                     obox: Some(crate::ast::OBox { hx: lk, hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx: Expr::IntLit(12345), ry: Expr::IntLit(0), rz: Expr::IntLit(0) }),
                 });
+            }
+            if vals.len() == 6 && kind.is_some() && kind == light_kind0 {
+                let mut it = vals.into_iter();
+                let lk = it.next().unwrap();
+                let ax = it.next().unwrap(); let ay = it.next().unwrap(); let az = it.next().unwrap();
+                let intensity = it.next().unwrap(); let rgba = it.next().unwrap();
+                if let crate::ast::Expr::IntLit(v) = &lk { if *v != 2 { return Err(format!("line {}:{}: error[E_LIGHT_BAD_KIND]: sun light kind must be 2", self.line(), self.col())); } }
+                let lit = |e: &Expr| -> Option<i64> { match e { crate::ast::Expr::IntLit(v) => Some((*v as i64) * 256), crate::ast::Expr::FixLit(v) => Some(*v as i64), _ => None } };
+                if let (Some(a), Some(b), Some(c)) = (lit(&ax), lit(&ay), lit(&az)) { if a == 0 && b == 0 && c == 0 { return Err(format!("line {}:{}: error[E_LIGHT_BAD_CONE]: sun aim must be non-zero", self.line(), self.col())); } }
+                self.light_suns += 1;
+                if self.light_suns > 1 { return Err(format!("line {}:{}: error[E_LIGHT_OVER_CAP]: more than 1 sun light", self.line(), self.col())); }
+                return Ok(Stmt::DrawQ { kind, arch, x: ax, y: ay, z: az, r: intensity, tok: Expr::IntLit(0), rgba, obox: None });
             }
             if vals.len() == 13 && kind.is_some() && kind == light_kind0 {
                 let mut it = vals.into_iter();

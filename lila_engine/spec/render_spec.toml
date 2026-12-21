@@ -1536,6 +1536,16 @@ aot_strategy = "bridge_leaf"
 zig_handler = "drawq_plane.append"
 
 [[opcode]]
+name  = "DRAWQ_SUN"
+code  = 0xFE0D
+form  = ["u8", "none", "none"]
+tier  = "all"
+stack_pop = ["ax: fixed", "ay: fixed", "az: fixed", "intensity: fixed", "rgba: int"]
+stack_push = []
+aot_strategy = "bridge_leaf"
+zig_handler = "drawq_plane.append"
+
+[[opcode]]
 name  = "PHYS_RESET"
 code  = 0xEA
 form  = ["none", "none", "none"]

@@ -774,6 +774,24 @@ fn isqrt64(v: u64) u64 {
     while (y < x) { x = y; y = (x + v / x) / 2; }
     return x;
 }
+/// Slice 12b-1: sun light row. flags 0x84; q = unit aim, p0 = intensity Q24.8.
+pub export fn lila_drawq_sun(pslot: i32, ax: i32, ay: i32, az: i32, inten: i32, rgba: i32) void {
+    @setFloatMode(.strict);
+    const s: u32 = @as(u32, @bitCast(pslot)) & 0xF;
+    const ux: i64 = ax; const uy: i64 = ay; const uz: i64 = az;
+    const len2: u64 = @intCast(ux * ux + uy * uy + uz * uz);
+    const ln: f32 = @floatFromInt(isqrt64(len2));
+    const nx: f32 = if (ln > 0) @as(f32, @floatFromInt(ux)) / ln else 0;
+    const ny: f32 = if (ln > 0) @as(f32, @floatFromInt(uy)) / ln else 0;
+    const nz: f32 = if (ln > 0) @as(f32, @floatFromInt(uz)) / ln else 0;
+    drawq_plane.append(s, drawq_plane.KIND_INHERIT, .{
+        .cx = 0, .cy = 0, .cz = 0, .r = 0,
+        .rgba = @as(u32, @bitCast(rgba)), .token = 0, .flags = 0x84,
+        .qx = nx, .qy = ny, .qz = nz, .qw = 0.0,
+        .p0 = @as(f32, @floatFromInt(inten)), .p1 = 0, .p2 = 0, .p3 = 0,
+    });
+}
+
 pub export fn lila_drawq_spot(pslot: i32, lk: i32, x: i32, y: i32, z: i32, ax: i32, ay: i32, az: i32, range: i32, inner: i32, outer: i32, fall: i32, inten: i32, rgba: i32) void {
     @setFloatMode(.strict);
     const s: u32 = @as(u32, @bitCast(pslot)) & 0xF;

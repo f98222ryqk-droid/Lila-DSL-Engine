@@ -17,19 +17,19 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x3a2b0b88d6c4ebdb — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xc7fee978a73ce8ec — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 /// FNV-1a over the spec's canonical form (comments/layout excluded).
 /// Cross-pinned: gen_spec_gates.rs reads the Zig registry's copy off disk
 /// and compares; render_gate.sh step 0 greps both files. Drift anywhere
 /// fails a gate, never a rendered pixel.
-pub const SPEC_HASH: u64 = 0x3a2b0b88d6c4ebdb;
-pub const SPEC_HASH_HEX: &str = "3a2b0b88d6c4ebdb";
+pub const SPEC_HASH: u64 = 0xc7fee978a73ce8ec;
+pub const SPEC_HASH_HEX: &str = "c7fee978a73ce8ec";
 pub const SPEC_FILE: &str = "spec/render_spec.toml";
 pub const PRIM_COUNT: usize = 7;
 pub const STYLE_NODE_COUNT: usize = 5;
-pub const OPCODE_COUNT: usize = 267;
+pub const OPCODE_COUNT: usize = 268;
 pub const HOST_ABI_COUNT: usize = 203;
 pub const HOST_ABI_HASH: u64 = 0x55f077ac7f0fc1a3;
 pub const HOST_ABI_HASH_HEX: &str = "55f077ac7f0fc1a3";
@@ -37,411 +37,411 @@ pub const HOST_ABI_HASH_HEX: &str = "55f077ac7f0fc1a3";
 /// Every [[host_intrinsic]] name, spec order. gen_spec_gates.rs pins the
 /// COMMITTED Zig registry against this list — one side can never rot.
 pub const HOST_INTRINSIC_NAMES: &[&str] = &[
-    // [spec/render_spec.toml:2133] lila_abi_version
+    // [spec/render_spec.toml:2143] lila_abi_version
     "lila_abi_version",
-    // [spec/render_spec.toml:2140] lila_engine_version
+    // [spec/render_spec.toml:2150] lila_engine_version
     "lila_engine_version",
-    // [spec/render_spec.toml:2147] lila_name
+    // [spec/render_spec.toml:2157] lila_name
     "lila_name",
-    // [spec/render_spec.toml:2155] lila_pool_count
+    // [spec/render_spec.toml:2165] lila_pool_count
     "lila_pool_count",
-    // [spec/render_spec.toml:2163] lila_pool_cap
+    // [spec/render_spec.toml:2173] lila_pool_cap
     "lila_pool_cap",
-    // [spec/render_spec.toml:2171] lila_pool_len
+    // [spec/render_spec.toml:2181] lila_pool_len
     "lila_pool_len",
-    // [spec/render_spec.toml:2179] lila_pool_fields
+    // [spec/render_spec.toml:2189] lila_pool_fields
     "lila_pool_fields",
-    // [spec/render_spec.toml:2186] lila_pool_fwidth
+    // [spec/render_spec.toml:2196] lila_pool_fwidth
     "lila_pool_fwidth",
-    // [spec/render_spec.toml:2193] lila_pool_fvt
+    // [spec/render_spec.toml:2203] lila_pool_fvt
     "lila_pool_fvt",
-    // [spec/render_spec.toml:2200] lila_pool_fcol
+    // [spec/render_spec.toml:2210] lila_pool_fcol
     "lila_pool_fcol",
-    // [spec/render_spec.toml:2207] lila_pool_cell_addr
+    // [spec/render_spec.toml:2217] lila_pool_cell_addr
     "lila_pool_cell_addr",
-    // [spec/render_spec.toml:2214] lila_pool_cell_read
+    // [spec/render_spec.toml:2224] lila_pool_cell_read
     "lila_pool_cell_read",
-    // [spec/render_spec.toml:2221] lila_pool_cell_write
+    // [spec/render_spec.toml:2231] lila_pool_cell_write
     "lila_pool_cell_write",
-    // [spec/render_spec.toml:2228] lila_mem_mb
+    // [spec/render_spec.toml:2238] lila_mem_mb
     "lila_mem_mb",
-    // [spec/render_spec.toml:2236] lila_set_light3d
+    // [spec/render_spec.toml:2246] lila_set_light3d
     "lila_set_light3d",
-    // [spec/render_spec.toml:2243] lila_render_knobs
+    // [spec/render_spec.toml:2253] lila_render_knobs
     "lila_render_knobs",
-    // [spec/render_spec.toml:2249] lila_set_render_knob
+    // [spec/render_spec.toml:2259] lila_set_render_knob
     "lila_set_render_knob",
-    // [spec/render_spec.toml:2255] lila_light3d
+    // [spec/render_spec.toml:2265] lila_light3d
     "lila_light3d",
-    // [spec/render_spec.toml:2262] lila_init
+    // [spec/render_spec.toml:2272] lila_init
     "lila_init",
-    // [spec/render_spec.toml:2270] lila_hot_swap
+    // [spec/render_spec.toml:2280] lila_hot_swap
     "lila_hot_swap",
-    // [spec/render_spec.toml:2278] lila_frame
+    // [spec/render_spec.toml:2288] lila_frame
     "lila_frame",
-    // [spec/render_spec.toml:2286] lila_tick
+    // [spec/render_spec.toml:2296] lila_tick
     "lila_tick",
-    // [spec/render_spec.toml:2294] lila_input_set
+    // [spec/render_spec.toml:2304] lila_input_set
     "lila_input_set",
-    // [spec/render_spec.toml:2302] lila_input_get
+    // [spec/render_spec.toml:2312] lila_input_get
     "lila_input_get",
-    // [spec/render_spec.toml:2309] lila_state_hash
+    // [spec/render_spec.toml:2319] lila_state_hash
     "lila_state_hash",
-    // [spec/render_spec.toml:2317] lila_state_hash_legacy
+    // [spec/render_spec.toml:2327] lila_state_hash_legacy
     "lila_state_hash_legacy",
-    // [spec/render_spec.toml:2324] lila_cart_hash
+    // [spec/render_spec.toml:2334] lila_cart_hash
     "lila_cart_hash",
-    // [spec/render_spec.toml:2331] lila_snapshot_size
+    // [spec/render_spec.toml:2341] lila_snapshot_size
     "lila_snapshot_size",
-    // [spec/render_spec.toml:2339] lila_snapshot_save
+    // [spec/render_spec.toml:2349] lila_snapshot_save
     "lila_snapshot_save",
-    // [spec/render_spec.toml:2347] lila_snapshot_load
+    // [spec/render_spec.toml:2357] lila_snapshot_load
     "lila_snapshot_load",
-    // [spec/render_spec.toml:2355] lila_mem_ptr
+    // [spec/render_spec.toml:2365] lila_mem_ptr
     "lila_mem_ptr",
-    // [spec/render_spec.toml:2363] lila_mem_size
+    // [spec/render_spec.toml:2373] lila_mem_size
     "lila_mem_size",
-    // [spec/render_spec.toml:2370] lila_asset_ptr
+    // [spec/render_spec.toml:2380] lila_asset_ptr
     "lila_asset_ptr",
-    // [spec/render_spec.toml:2377] lila_asset_size
+    // [spec/render_spec.toml:2387] lila_asset_size
     "lila_asset_size",
-    // [spec/render_spec.toml:2384] lila_asset_len
+    // [spec/render_spec.toml:2394] lila_asset_len
     "lila_asset_len",
-    // [spec/render_spec.toml:2391] lila_read32
+    // [spec/render_spec.toml:2401] lila_read32
     "lila_read32",
-    // [spec/render_spec.toml:2399] lila_write32
+    // [spec/render_spec.toml:2409] lila_write32
     "lila_write32",
-    // [spec/render_spec.toml:2407] lila_stream_ptr
+    // [spec/render_spec.toml:2417] lila_stream_ptr
     "lila_stream_ptr",
-    // [spec/render_spec.toml:2415] lila_stream_count
+    // [spec/render_spec.toml:2425] lila_stream_count
     "lila_stream_count",
-    // [spec/render_spec.toml:2422] lila_stream_batches
+    // [spec/render_spec.toml:2432] lila_stream_batches
     "lila_stream_batches",
-    // [spec/render_spec.toml:2430] lila_stream_sorted_ptr
+    // [spec/render_spec.toml:2440] lila_stream_sorted_ptr
     "lila_stream_sorted_ptr",
-    // [spec/render_spec.toml:2437] lila_drawlist_count
+    // [spec/render_spec.toml:2447] lila_drawlist_count
     "lila_drawlist_count",
-    // [spec/render_spec.toml:2443] lila_drawlist_instances
+    // [spec/render_spec.toml:2453] lila_drawlist_instances
     "lila_drawlist_instances",
-    // [spec/render_spec.toml:2450] lila_drawlist_batch_count
+    // [spec/render_spec.toml:2460] lila_drawlist_batch_count
     "lila_drawlist_batch_count",
-    // [spec/render_spec.toml:2457] lila_drawlist_batches
+    // [spec/render_spec.toml:2467] lila_drawlist_batches
     "lila_drawlist_batches",
-    // [spec/render_spec.toml:2463] lila_drawlist_sorted_ptr
+    // [spec/render_spec.toml:2473] lila_drawlist_sorted_ptr
     "lila_drawlist_sorted_ptr",
-    // [spec/render_spec.toml:2469] lila_drawlist_dropped_frame
+    // [spec/render_spec.toml:2479] lila_drawlist_dropped_frame
     "lila_drawlist_dropped_frame",
-    // [spec/render_spec.toml:2476] lila_drawlist_dropped_total
+    // [spec/render_spec.toml:2486] lila_drawlist_dropped_total
     "lila_drawlist_dropped_total",
-    // [spec/render_spec.toml:2483] lila_drawlist_expand
+    // [spec/render_spec.toml:2493] lila_drawlist_expand
     "lila_drawlist_expand",
-    // [spec/render_spec.toml:2490] lila_drawlist_mesh_count
+    // [spec/render_spec.toml:2500] lila_drawlist_mesh_count
     "lila_drawlist_mesh_count",
-    // [spec/render_spec.toml:2496] lila_drawlist_mesh_instances
+    // [spec/render_spec.toml:2506] lila_drawlist_mesh_instances
     "lila_drawlist_mesh_instances",
-    // [spec/render_spec.toml:2503] lila_drawlist_mesh_batch_count
+    // [spec/render_spec.toml:2513] lila_drawlist_mesh_batch_count
     "lila_drawlist_mesh_batch_count",
-    // [spec/render_spec.toml:2510] lila_drawlist_mesh_batches
+    // [spec/render_spec.toml:2520] lila_drawlist_mesh_batches
     "lila_drawlist_mesh_batches",
-    // [spec/render_spec.toml:2516] lila_drawlist_mesh_sorted_ptr
+    // [spec/render_spec.toml:2526] lila_drawlist_mesh_sorted_ptr
     "lila_drawlist_mesh_sorted_ptr",
-    // [spec/render_spec.toml:2522] lila_drawlist_mesh_dropped_frame
+    // [spec/render_spec.toml:2532] lila_drawlist_mesh_dropped_frame
     "lila_drawlist_mesh_dropped_frame",
-    // [spec/render_spec.toml:2529] lila_drawlist_mesh_expand
+    // [spec/render_spec.toml:2539] lila_drawlist_mesh_expand
     "lila_drawlist_mesh_expand",
-    // [spec/render_spec.toml:2536] lila_array_count
+    // [spec/render_spec.toml:2546] lila_array_count
     "lila_array_count",
-    // [spec/render_spec.toml:2543] lila_array_cells
+    // [spec/render_spec.toml:2553] lila_array_cells
     "lila_array_cells",
-    // [spec/render_spec.toml:2550] lila_array_ptr
+    // [spec/render_spec.toml:2560] lila_array_ptr
     "lila_array_ptr",
-    // [spec/render_spec.toml:2557] lila_mosaic_reset
+    // [spec/render_spec.toml:2567] lila_mosaic_reset
     "lila_mosaic_reset",
-    // [spec/render_spec.toml:2564] lila_mosaic_build
+    // [spec/render_spec.toml:2574] lila_mosaic_build
     "lila_mosaic_build",
-    // [spec/render_spec.toml:2571] lila_mosaic_count
+    // [spec/render_spec.toml:2581] lila_mosaic_count
     "lila_mosaic_count",
-    // [spec/render_spec.toml:2578] lila_mosaic_hot_ptr
+    // [spec/render_spec.toml:2588] lila_mosaic_hot_ptr
     "lila_mosaic_hot_ptr",
-    // [spec/render_spec.toml:2585] lila_mosaic_cold_ptr
+    // [spec/render_spec.toml:2595] lila_mosaic_cold_ptr
     "lila_mosaic_cold_ptr",
-    // [spec/render_spec.toml:2592] lila_mosaic_frame
+    // [spec/render_spec.toml:2602] lila_mosaic_frame
     "lila_mosaic_frame",
-    // [spec/render_spec.toml:2599] lila_mosaic_tiles
+    // [spec/render_spec.toml:2609] lila_mosaic_tiles
     "lila_mosaic_tiles",
-    // [spec/render_spec.toml:2606] lila_mosaic_prep_ptr
+    // [spec/render_spec.toml:2616] lila_mosaic_prep_ptr
     "lila_mosaic_prep_ptr",
-    // [spec/render_spec.toml:2613] lila_mosaic_order_ptr
+    // [spec/render_spec.toml:2623] lila_mosaic_order_ptr
     "lila_mosaic_order_ptr",
-    // [spec/render_spec.toml:2620] lila_mosaic_marks
+    // [spec/render_spec.toml:2630] lila_mosaic_marks
     "lila_mosaic_marks",
-    // [spec/render_spec.toml:2627] lila_mosaic_bins
+    // [spec/render_spec.toml:2637] lila_mosaic_bins
     "lila_mosaic_bins",
-    // [spec/render_spec.toml:2634] lila_mosaic_render_tile
+    // [spec/render_spec.toml:2644] lila_mosaic_render_tile
     "lila_mosaic_render_tile",
-    // [spec/render_spec.toml:2641] lila_mosaic_trace
+    // [spec/render_spec.toml:2651] lila_mosaic_trace
     "lila_mosaic_trace",
-    // [spec/render_spec.toml:2648] lila_mosaic_normal
+    // [spec/render_spec.toml:2658] lila_mosaic_normal
     "lila_mosaic_normal",
-    // [spec/render_spec.toml:2655] lila_mosaic_bad_row
+    // [spec/render_spec.toml:2665] lila_mosaic_bad_row
     "lila_mosaic_bad_row",
-    // [spec/render_spec.toml:2662] lila_mosaic_error_name
+    // [spec/render_spec.toml:2672] lila_mosaic_error_name
     "lila_mosaic_error_name",
-    // [spec/render_spec.toml:2669] lila_delta_max
+    // [spec/render_spec.toml:2679] lila_delta_max
     "lila_delta_max",
-    // [spec/render_spec.toml:2676] lila_delta_save
+    // [spec/render_spec.toml:2686] lila_delta_save
     "lila_delta_save",
-    // [spec/render_spec.toml:2682] lila_delta_load
+    // [spec/render_spec.toml:2692] lila_delta_load
     "lila_delta_load",
-    // [spec/render_spec.toml:2688] lila_delta_tracking_enable
+    // [spec/render_spec.toml:2698] lila_delta_tracking_enable
     "lila_delta_tracking_enable",
-    // [spec/render_spec.toml:2695] lila_delta_tracked_hits
+    // [spec/render_spec.toml:2705] lila_delta_tracked_hits
     "lila_delta_tracked_hits",
-    // [spec/render_spec.toml:2702] lila_tables_install
+    // [spec/render_spec.toml:2712] lila_tables_install
     "lila_tables_install",
-    // [spec/render_spec.toml:2709] lila_tables_stats
+    // [spec/render_spec.toml:2719] lila_tables_stats
     "lila_tables_stats",
-    // [spec/render_spec.toml:2717] lila_pak_load
+    // [spec/render_spec.toml:2727] lila_pak_load
     "lila_pak_load",
-    // [spec/render_spec.toml:2723] lila_pak_clear
+    // [spec/render_spec.toml:2733] lila_pak_clear
     "lila_pak_clear",
-    // [spec/render_spec.toml:2729] lila_pak_region_count
+    // [spec/render_spec.toml:2739] lila_pak_region_count
     "lila_pak_region_count",
-    // [spec/render_spec.toml:2735] lila_pak_region
+    // [spec/render_spec.toml:2745] lila_pak_region
     "lila_pak_region",
-    // [spec/render_spec.toml:2742] lila_pak_region_ptr
+    // [spec/render_spec.toml:2752] lila_pak_region_ptr
     "lila_pak_region_ptr",
-    // [spec/render_spec.toml:2749] lila_pak_mesh_count
+    // [spec/render_spec.toml:2759] lila_pak_mesh_count
     "lila_pak_mesh_count",
-    // [spec/render_spec.toml:2755] lila_pak_mesh_region
+    // [spec/render_spec.toml:2765] lila_pak_mesh_region
     "lila_pak_mesh_region",
-    // [spec/render_spec.toml:2762] lila_pak_mesh_vert_count
+    // [spec/render_spec.toml:2772] lila_pak_mesh_vert_count
     "lila_pak_mesh_vert_count",
-    // [spec/render_spec.toml:2769] lila_pak_mesh_verts
+    // [spec/render_spec.toml:2779] lila_pak_mesh_verts
     "lila_pak_mesh_verts",
-    // [spec/render_spec.toml:2775] lila_pak_mesh_tri_count
+    // [spec/render_spec.toml:2785] lila_pak_mesh_tri_count
     "lila_pak_mesh_tri_count",
-    // [spec/render_spec.toml:2781] lila_pak_mesh_indices
+    // [spec/render_spec.toml:2791] lila_pak_mesh_indices
     "lila_pak_mesh_indices",
-    // [spec/render_spec.toml:2787] lila_pak_mesh_meshlet_count
+    // [spec/render_spec.toml:2797] lila_pak_mesh_meshlet_count
     "lila_pak_mesh_meshlet_count",
-    // [spec/render_spec.toml:2794] lila_pak_mesh_meshlets
+    // [spec/render_spec.toml:2804] lila_pak_mesh_meshlets
     "lila_pak_mesh_meshlets",
-    // [spec/render_spec.toml:2800] lila_pak_mesh_lod_count
+    // [spec/render_spec.toml:2810] lila_pak_mesh_lod_count
     "lila_pak_mesh_lod_count",
-    // [spec/render_spec.toml:2807] lila_pak_mesh_lods
+    // [spec/render_spec.toml:2817] lila_pak_mesh_lods
     "lila_pak_mesh_lods",
-    // [spec/render_spec.toml:2813] lila_pak_mesh_lod_ids
+    // [spec/render_spec.toml:2823] lila_pak_mesh_lod_ids
     "lila_pak_mesh_lod_ids",
-    // [spec/render_spec.toml:2819] lila_pak_mesh_bbox
+    // [spec/render_spec.toml:2829] lila_pak_mesh_bbox
     "lila_pak_mesh_bbox",
-    // [spec/render_spec.toml:2825] lila_pak_rig_count
+    // [spec/render_spec.toml:2835] lila_pak_rig_count
     "lila_pak_rig_count",
-    // [spec/render_spec.toml:2831] lila_pak_rig_region
+    // [spec/render_spec.toml:2841] lila_pak_rig_region
     "lila_pak_rig_region",
-    // [spec/render_spec.toml:2838] lila_pak_rig_mesh
+    // [spec/render_spec.toml:2848] lila_pak_rig_mesh
     "lila_pak_rig_mesh",
-    // [spec/render_spec.toml:2845] lila_pak_mesh_rig
+    // [spec/render_spec.toml:2855] lila_pak_mesh_rig
     "lila_pak_mesh_rig",
-    // [spec/render_spec.toml:2852] lila_pak_rig_joint_count
+    // [spec/render_spec.toml:2862] lila_pak_rig_joint_count
     "lila_pak_rig_joint_count",
-    // [spec/render_spec.toml:2858] lila_pak_rig_vert_count
+    // [spec/render_spec.toml:2868] lila_pak_rig_vert_count
     "lila_pak_rig_vert_count",
-    // [spec/render_spec.toml:2865] lila_pak_rig_parents
+    // [spec/render_spec.toml:2875] lila_pak_rig_parents
     "lila_pak_rig_parents",
-    // [spec/render_spec.toml:2872] lila_pak_rig_ibms
+    // [spec/render_spec.toml:2882] lila_pak_rig_ibms
     "lila_pak_rig_ibms",
-    // [spec/render_spec.toml:2879] lila_pak_rig_rest_tr
+    // [spec/render_spec.toml:2889] lila_pak_rig_rest_tr
     "lila_pak_rig_rest_tr",
-    // [spec/render_spec.toml:2886] lila_pak_rig_rest_rq
+    // [spec/render_spec.toml:2896] lila_pak_rig_rest_rq
     "lila_pak_rig_rest_rq",
-    // [spec/render_spec.toml:2893] lila_pak_rig_influences
+    // [spec/render_spec.toml:2903] lila_pak_rig_influences
     "lila_pak_rig_influences",
-    // [spec/render_spec.toml:2900] lila_pak_error_name
+    // [spec/render_spec.toml:2910] lila_pak_error_name
     "lila_pak_error_name",
-    // [spec/render_spec.toml:2907] lila_history_start
+    // [spec/render_spec.toml:2917] lila_history_start
     "lila_history_start",
-    // [spec/render_spec.toml:2913] lila_history_stop
+    // [spec/render_spec.toml:2923] lila_history_stop
     "lila_history_stop",
-    // [spec/render_spec.toml:2919] lila_history_begin
+    // [spec/render_spec.toml:2929] lila_history_begin
     "lila_history_begin",
-    // [spec/render_spec.toml:2925] lila_history_frames
+    // [spec/render_spec.toml:2935] lila_history_frames
     "lila_history_frames",
-    // [spec/render_spec.toml:2931] lila_history_seek
+    // [spec/render_spec.toml:2941] lila_history_seek
     "lila_history_seek",
-    // [spec/render_spec.toml:2937] lila_sprite_count
+    // [spec/render_spec.toml:2947] lila_sprite_count
     "lila_sprite_count",
-    // [spec/render_spec.toml:2944] lila_sprite_vert_count
+    // [spec/render_spec.toml:2954] lila_sprite_vert_count
     "lila_sprite_vert_count",
-    // [spec/render_spec.toml:2950] lila_sprite_verts
+    // [spec/render_spec.toml:2960] lila_sprite_verts
     "lila_sprite_verts",
-    // [spec/render_spec.toml:2956] lila_texture_install
+    // [spec/render_spec.toml:2966] lila_texture_install
     "lila_texture_install",
-    // [spec/render_spec.toml:2962] lila_texture_rect
+    // [spec/render_spec.toml:2972] lila_texture_rect
     "lila_texture_rect",
-    // [spec/render_spec.toml:2969] lila_texture_count
+    // [spec/render_spec.toml:2979] lila_texture_count
     "lila_texture_count",
-    // [spec/render_spec.toml:2975] lila_texture_clear
+    // [spec/render_spec.toml:2985] lila_texture_clear
     "lila_texture_clear",
-    // [spec/render_spec.toml:2982] lila_table_count
+    // [spec/render_spec.toml:2992] lila_table_count
     "lila_table_count",
-    // [spec/render_spec.toml:2989] lila_table_get
+    // [spec/render_spec.toml:2999] lila_table_get
     "lila_table_get",
-    // [spec/render_spec.toml:2996] lila_table_set
+    // [spec/render_spec.toml:3006] lila_table_set
     "lila_table_set",
-    // [spec/render_spec.toml:3003] lila_table_misses
+    // [spec/render_spec.toml:3013] lila_table_misses
     "lila_table_misses",
-    // [spec/render_spec.toml:3010] lila_loc_count
+    // [spec/render_spec.toml:3020] lila_loc_count
     "lila_loc_count",
-    // [spec/render_spec.toml:3017] lila_loc_get
+    // [spec/render_spec.toml:3027] lila_loc_get
     "lila_loc_get",
-    // [spec/render_spec.toml:3024] lila_loc_set
+    // [spec/render_spec.toml:3034] lila_loc_set
     "lila_loc_set",
-    // [spec/render_spec.toml:3031] lila_audio_fill
+    // [spec/render_spec.toml:3041] lila_audio_fill
     "lila_audio_fill",
-    // [spec/render_spec.toml:3039] lila_entity_types
+    // [spec/render_spec.toml:3049] lila_entity_types
     "lila_entity_types",
-    // [spec/render_spec.toml:3046] lila_entity_count
+    // [spec/render_spec.toml:3056] lila_entity_count
     "lila_entity_count",
-    // [spec/render_spec.toml:3053] lila_live_ents
+    // [spec/render_spec.toml:3063] lila_live_ents
     "lila_live_ents",
-    // [spec/render_spec.toml:3060] lila_tf_count
+    // [spec/render_spec.toml:3070] lila_tf_count
     "lila_tf_count",
-    // [spec/render_spec.toml:3068] lila_tf_ent
+    // [spec/render_spec.toml:3078] lila_tf_ent
     "lila_tf_ent",
-    // [spec/render_spec.toml:3075] lila_tf_off
+    // [spec/render_spec.toml:3085] lila_tf_off
     "lila_tf_off",
-    // [spec/render_spec.toml:3083] lila_tf_bits
+    // [spec/render_spec.toml:3093] lila_tf_bits
     "lila_tf_bits",
-    // [spec/render_spec.toml:3091] lila_tf_vt
+    // [spec/render_spec.toml:3101] lila_tf_vt
     "lila_tf_vt",
-    // [spec/render_spec.toml:3099] lila_tf_cold
+    // [spec/render_spec.toml:3109] lila_tf_cold
     "lila_tf_cold",
-    // [spec/render_spec.toml:3107] lila_next_live
+    // [spec/render_spec.toml:3117] lila_next_live
     "lila_next_live",
-    // [spec/render_spec.toml:3115] lila_gen
+    // [spec/render_spec.toml:3125] lila_gen
     "lila_gen",
-    // [spec/render_spec.toml:3122] lila_make_handle
+    // [spec/render_spec.toml:3132] lila_make_handle
     "lila_make_handle",
-    // [spec/render_spec.toml:3130] lila_field_read
+    // [spec/render_spec.toml:3140] lila_field_read
     "lila_field_read",
-    // [spec/render_spec.toml:3138] lila_field_write
+    // [spec/render_spec.toml:3148] lila_field_write
     "lila_field_write",
-    // [spec/render_spec.toml:3145] lila_global_read
+    // [spec/render_spec.toml:3155] lila_global_read
     "lila_global_read",
-    // [spec/render_spec.toml:3153] lila_global_write
+    // [spec/render_spec.toml:3163] lila_global_write
     "lila_global_write",
-    // [spec/render_spec.toml:3160] lila_ent_pull
+    // [spec/render_spec.toml:3170] lila_ent_pull
     "lila_ent_pull",
-    // [spec/render_spec.toml:3167] lila_overlay_layout_hash
+    // [spec/render_spec.toml:3177] lila_overlay_layout_hash
     "lila_overlay_layout_hash",
-    // [spec/render_spec.toml:3175] lila_overlay_row_bytes
+    // [spec/render_spec.toml:3185] lila_overlay_row_bytes
     "lila_overlay_row_bytes",
-    // [spec/render_spec.toml:3183] lila_overlay_install
+    // [spec/render_spec.toml:3193] lila_overlay_install
     "lila_overlay_install",
-    // [spec/render_spec.toml:3191] lila_overlay_flush
+    // [spec/render_spec.toml:3201] lila_overlay_flush
     "lila_overlay_flush",
-    // [spec/render_spec.toml:3199] lila_overlay_tick
+    // [spec/render_spec.toml:3209] lila_overlay_tick
     "lila_overlay_tick",
-    // [spec/render_spec.toml:3207] lila_tick_pipeline
+    // [spec/render_spec.toml:3217] lila_tick_pipeline
     "lila_tick_pipeline",
-    // [spec/render_spec.toml:3215] lila_overlay_written
+    // [spec/render_spec.toml:3225] lila_overlay_written
     "lila_overlay_written",
-    // [spec/render_spec.toml:3223] lila_overlay_spawn_from
+    // [spec/render_spec.toml:3233] lila_overlay_spawn_from
     "lila_overlay_spawn_from",
-    // [spec/render_spec.toml:3231] lila_sram_ptr
+    // [spec/render_spec.toml:3241] lila_sram_ptr
     "lila_sram_ptr",
-    // [spec/render_spec.toml:3239] lila_sram_size
+    // [spec/render_spec.toml:3249] lila_sram_size
     "lila_sram_size",
-    // [spec/render_spec.toml:3246] lila_sram_dirty
+    // [spec/render_spec.toml:3256] lila_sram_dirty
     "lila_sram_dirty",
-    // [spec/render_spec.toml:3253] lila_cap_types
+    // [spec/render_spec.toml:3263] lila_cap_types
     "lila_cap_types",
-    // [spec/render_spec.toml:3260] lila_cap_ent
+    // [spec/render_spec.toml:3270] lila_cap_ent
     "lila_cap_ent",
-    // [spec/render_spec.toml:3267] lila_cap_verts
+    // [spec/render_spec.toml:3277] lila_cap_verts
     "lila_cap_verts",
-    // [spec/render_spec.toml:3274] lila_cap_instr
+    // [spec/render_spec.toml:3284] lila_cap_instr
     "lila_cap_instr",
-    // [spec/render_spec.toml:3281] lila_screen_w
+    // [spec/render_spec.toml:3291] lila_screen_w
     "lila_screen_w",
-    // [spec/render_spec.toml:3289] lila_screen_h
+    // [spec/render_spec.toml:3299] lila_screen_h
     "lila_screen_h",
-    // [spec/render_spec.toml:3296] lila_world_w
+    // [spec/render_spec.toml:3306] lila_world_w
     "lila_world_w",
-    // [spec/render_spec.toml:3304] lila_world_h
+    // [spec/render_spec.toml:3314] lila_world_h
     "lila_world_h",
-    // [spec/render_spec.toml:3311] lila_last_error
+    // [spec/render_spec.toml:3321] lila_last_error
     "lila_last_error",
-    // [spec/render_spec.toml:3318] lila_stream_dropped
+    // [spec/render_spec.toml:3328] lila_stream_dropped
     "lila_stream_dropped",
-    // [spec/render_spec.toml:3325] lila_spawn_denied
+    // [spec/render_spec.toml:3335] lila_spawn_denied
     "lila_spawn_denied",
-    // [spec/render_spec.toml:3332] lila_set_breakpoint
+    // [spec/render_spec.toml:3342] lila_set_breakpoint
     "lila_set_breakpoint",
-    // [spec/render_spec.toml:3339] lila_clear_breakpoint
+    // [spec/render_spec.toml:3349] lila_clear_breakpoint
     "lila_clear_breakpoint",
-    // [spec/render_spec.toml:3346] lila_clear_all_breakpoints
+    // [spec/render_spec.toml:3356] lila_clear_all_breakpoints
     "lila_clear_all_breakpoints",
-    // [spec/render_spec.toml:3353] lila_check_breakpoint_hit
+    // [spec/render_spec.toml:3363] lila_check_breakpoint_hit
     "lila_check_breakpoint_hit",
-    // [spec/render_spec.toml:3360] lila_inspect_local
+    // [spec/render_spec.toml:3370] lila_inspect_local
     "lila_inspect_local",
-    // [spec/render_spec.toml:3367] lila_write_local
+    // [spec/render_spec.toml:3377] lila_write_local
     "lila_write_local",
-    // [spec/render_spec.toml:3374] lila_inspect_global
+    // [spec/render_spec.toml:3384] lila_inspect_global
     "lila_inspect_global",
-    // [spec/render_spec.toml:3381] lila_write_global
+    // [spec/render_spec.toml:3391] lila_write_global
     "lila_write_global",
-    // [spec/render_spec.toml:3388] lila_trace_set_callback
+    // [spec/render_spec.toml:3398] lila_trace_set_callback
     "lila_trace_set_callback",
-    // [spec/render_spec.toml:3395] lila_trace_begin
+    // [spec/render_spec.toml:3405] lila_trace_begin
     "lila_trace_begin",
-    // [spec/render_spec.toml:3402] lila_trace_end
+    // [spec/render_spec.toml:3412] lila_trace_end
     "lila_trace_end",
-    // [spec/render_spec.toml:3409] lila_trace_instant
+    // [spec/render_spec.toml:3419] lila_trace_instant
     "lila_trace_instant",
-    // [spec/render_spec.toml:3416] lila_trace_drain
+    // [spec/render_spec.toml:3426] lila_trace_drain
     "lila_trace_drain",
-    // [spec/render_spec.toml:3423] lila_step
+    // [spec/render_spec.toml:3433] lila_step
     "lila_step",
-    // [spec/render_spec.toml:3431] lila_aot_install
+    // [spec/render_spec.toml:3441] lila_aot_install
     "lila_aot_install",
-    // [spec/render_spec.toml:3440] lila_aot_install_for_cart
+    // [spec/render_spec.toml:3450] lila_aot_install_for_cart
     "lila_aot_install_for_cart",
-    // [spec/render_spec.toml:3449] lila_aot_installed
+    // [spec/render_spec.toml:3459] lila_aot_installed
     "lila_aot_installed",
-    // [spec/render_spec.toml:3458] lila_aot_uninstall
+    // [spec/render_spec.toml:3468] lila_aot_uninstall
     "lila_aot_uninstall",
-    // [spec/render_spec.toml:3467] lila_hal_init
+    // [spec/render_spec.toml:3477] lila_hal_init
     "lila_hal_init",
-    // [spec/render_spec.toml:3474] lila_hal_version
+    // [spec/render_spec.toml:3484] lila_hal_version
     "lila_hal_version",
-    // [spec/render_spec.toml:3481] lila_hal_submit_meshlets
+    // [spec/render_spec.toml:3491] lila_hal_submit_meshlets
     "lila_hal_submit_meshlets",
-    // [spec/render_spec.toml:3488] lila_hal_submit_analytic
+    // [spec/render_spec.toml:3498] lila_hal_submit_analytic
     "lila_hal_submit_analytic",
-    // [spec/render_spec.toml:3495] lila_hal_submit_hud_glyphs
+    // [spec/render_spec.toml:3505] lila_hal_submit_hud_glyphs
     "lila_hal_submit_hud_glyphs",
-    // [spec/render_spec.toml:3502] lila_hal_submit_2d_quads
+    // [spec/render_spec.toml:3512] lila_hal_submit_2d_quads
     "lila_hal_submit_2d_quads",
-    // [spec/render_spec.toml:3509] lila_hal_present_rgba
+    // [spec/render_spec.toml:3519] lila_hal_present_rgba
     "lila_hal_present_rgba",
-    // [spec/render_spec.toml:3516] lila_hal_play_spatial_voice
+    // [spec/render_spec.toml:3526] lila_hal_play_spatial_voice
     "lila_hal_play_spatial_voice",
-    // [spec/render_spec.toml:3523] lila_hal_pull_audio
+    // [spec/render_spec.toml:3533] lila_hal_pull_audio
     "lila_hal_pull_audio",
-    // [spec/render_spec.toml:3530] lila_hal_read_input
+    // [spec/render_spec.toml:3540] lila_hal_read_input
     "lila_hal_read_input",
-    // [spec/render_spec.toml:3537] lila_hal_step_tick
+    // [spec/render_spec.toml:3547] lila_hal_step_tick
     "lila_hal_step_tick",
-    // [spec/render_spec.toml:3544] lila_hal_state_hash
+    // [spec/render_spec.toml:3554] lila_hal_state_hash
     "lila_hal_state_hash",
-    // [spec/render_spec.toml:3551] lila_hal_snapshot_size
+    // [spec/render_spec.toml:3561] lila_hal_snapshot_size
     "lila_hal_snapshot_size",
-    // [spec/render_spec.toml:3558] lila_hal_snapshot_save
+    // [spec/render_spec.toml:3568] lila_hal_snapshot_save
     "lila_hal_snapshot_save",
-    // [spec/render_spec.toml:3565] lila_hal_snapshot_load
+    // [spec/render_spec.toml:3575] lila_hal_snapshot_load
     "lila_hal_snapshot_load",
 ];
 // ---------------------------------------------------------------------------
@@ -456,25 +456,25 @@ pub const HOST_INTRINSIC_NAMES: &[&str] = &[
 /// wires the wire byte, the routing table and the gates (R3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PrimKind {
-    // [spec/render_spec.toml:1832] primitive sphere (wire 0)
+    // [spec/render_spec.toml:1842] primitive sphere (wire 0)
     /// the ellipsoid kind under the a == b == c archetype contract
     Sphere,
-    // [spec/render_spec.toml:1842] primitive glow (wire 7)
+    // [spec/render_spec.toml:1852] primitive glow (wire 7)
     /// the emission field — deliberately unoccluded (starfield doctrine)
     Glow,
-    // [spec/render_spec.toml:1852] primitive capsule (wire 8)
+    // [spec/render_spec.toml:1862] primitive capsule (wire 8)
     /// the spherocylinder — characters/lasers (wave 2)
     Capsule,
-    // [spec/render_spec.toml:1862] primitive box (wire 5)
+    // [spec/render_spec.toml:1872] primitive box (wire 5)
     /// the oriented architectural primitive — walls/floors (wave 2)
     Box,
-    // [spec/render_spec.toml:1872] primitive cylinder (wire 1)
+    // [spec/render_spec.toml:1882] primitive cylinder (wire 1)
     /// the analytic cylinder under the r == a == b archetype contract
     Cylinder,
-    // [spec/render_spec.toml:1892] primitive glyph (wire 10)
+    // [spec/render_spec.toml:1902] primitive glyph (wire 10)
     /// a screen-space 5x7 glyph cell drawn by the modern plane's text arm
     Glyph,
-    // [spec/render_spec.toml:1903] primitive mesh (wire 9)
+    // [spec/render_spec.toml:1913] primitive mesh (wire 9)
     /// a mesh archetype drawn through the meshlet path (no analytic solve)
     Mesh,
 }
@@ -482,13 +482,13 @@ pub enum PrimKind {
 impl PrimKind {
     /// every declared primitive, in spec order (7 of them)
     pub const ALL: [PrimKind; 7] = [
-        PrimKind::Sphere, // [spec/render_spec.toml:1832]
-        PrimKind::Glow, // [spec/render_spec.toml:1842]
-        PrimKind::Capsule, // [spec/render_spec.toml:1852]
-        PrimKind::Box, // [spec/render_spec.toml:1862]
-        PrimKind::Cylinder, // [spec/render_spec.toml:1872]
-        PrimKind::Glyph, // [spec/render_spec.toml:1892]
-        PrimKind::Mesh, // [spec/render_spec.toml:1903]
+        PrimKind::Sphere, // [spec/render_spec.toml:1842]
+        PrimKind::Glow, // [spec/render_spec.toml:1852]
+        PrimKind::Capsule, // [spec/render_spec.toml:1862]
+        PrimKind::Box, // [spec/render_spec.toml:1872]
+        PrimKind::Cylinder, // [spec/render_spec.toml:1882]
+        PrimKind::Glyph, // [spec/render_spec.toml:1902]
+        PrimKind::Mesh, // [spec/render_spec.toml:1913]
     ];
 
     /// the ABI-8 wire byte (lila.h's kind codes). MUST equal the
@@ -497,19 +497,19 @@ impl PrimKind {
     /// runtime/src/gen_gates.zig (the drift alarm).
     pub const fn wire_byte(self) -> u8 {
         match self {
-            // [spec/render_spec.toml:1832] sphere
+            // [spec/render_spec.toml:1842] sphere
             PrimKind::Sphere => 0,
-            // [spec/render_spec.toml:1842] glow
+            // [spec/render_spec.toml:1852] glow
             PrimKind::Glow => 7,
-            // [spec/render_spec.toml:1852] capsule
+            // [spec/render_spec.toml:1862] capsule
             PrimKind::Capsule => 8,
-            // [spec/render_spec.toml:1862] box
+            // [spec/render_spec.toml:1872] box
             PrimKind::Box => 5,
-            // [spec/render_spec.toml:1872] cylinder
+            // [spec/render_spec.toml:1882] cylinder
             PrimKind::Cylinder => 1,
-            // [spec/render_spec.toml:1892] glyph
+            // [spec/render_spec.toml:1902] glyph
             PrimKind::Glyph => 10,
-            // [spec/render_spec.toml:1903] mesh
+            // [spec/render_spec.toml:1913] mesh
             PrimKind::Mesh => 9,
         }
     }
@@ -518,19 +518,19 @@ impl PrimKind {
     /// canonical manifest key and the parser's vocabulary.
     pub const fn name(self) -> &'static str {
         match self {
-            // [spec/render_spec.toml:1833] id 0
+            // [spec/render_spec.toml:1843] id 0
             PrimKind::Sphere => "sphere",
-            // [spec/render_spec.toml:1843] id 7
+            // [spec/render_spec.toml:1853] id 7
             PrimKind::Glow => "glow",
-            // [spec/render_spec.toml:1853] id 8
+            // [spec/render_spec.toml:1863] id 8
             PrimKind::Capsule => "capsule",
-            // [spec/render_spec.toml:1863] id 5
+            // [spec/render_spec.toml:1873] id 5
             PrimKind::Box => "box",
-            // [spec/render_spec.toml:1873] id 1
+            // [spec/render_spec.toml:1883] id 1
             PrimKind::Cylinder => "cylinder",
-            // [spec/render_spec.toml:1893] id 10
+            // [spec/render_spec.toml:1903] id 10
             PrimKind::Glyph => "glyph",
-            // [spec/render_spec.toml:1904] id 9
+            // [spec/render_spec.toml:1914] id 9
             PrimKind::Mesh => "mesh",
         }
     }
@@ -538,19 +538,19 @@ impl PrimKind {
     /// parse the DSL keyword (the parser's prim arm)
     pub fn from_name(s: &str) -> Option<PrimKind> {
         match s {
-            // [spec/render_spec.toml:1833]
-            "sphere" => Some(PrimKind::Sphere),
             // [spec/render_spec.toml:1843]
-            "glow" => Some(PrimKind::Glow),
+            "sphere" => Some(PrimKind::Sphere),
             // [spec/render_spec.toml:1853]
-            "capsule" => Some(PrimKind::Capsule),
+            "glow" => Some(PrimKind::Glow),
             // [spec/render_spec.toml:1863]
-            "box" => Some(PrimKind::Box),
+            "capsule" => Some(PrimKind::Capsule),
             // [spec/render_spec.toml:1873]
+            "box" => Some(PrimKind::Box),
+            // [spec/render_spec.toml:1883]
             "cylinder" => Some(PrimKind::Cylinder),
-            // [spec/render_spec.toml:1893]
+            // [spec/render_spec.toml:1903]
             "glyph" => Some(PrimKind::Glyph),
-            // [spec/render_spec.toml:1904]
+            // [spec/render_spec.toml:1914]
             "mesh" => Some(PrimKind::Mesh),
             _ => None,
         }
@@ -559,19 +559,19 @@ impl PrimKind {
     /// the mosaic.zig Kind member (the solver dispatch target)
     pub const fn zig_kind(self) -> &'static str {
         match self {
-            // [spec/render_spec.toml:1835]
-            PrimKind::Sphere => "ellipsoid",
             // [spec/render_spec.toml:1845]
-            PrimKind::Glow => "glow",
+            PrimKind::Sphere => "ellipsoid",
             // [spec/render_spec.toml:1855]
-            PrimKind::Capsule => "capsule",
+            PrimKind::Glow => "glow",
             // [spec/render_spec.toml:1865]
-            PrimKind::Box => "box",
+            PrimKind::Capsule => "capsule",
             // [spec/render_spec.toml:1875]
+            PrimKind::Box => "box",
+            // [spec/render_spec.toml:1885]
             PrimKind::Cylinder => "cylinder",
-            // [spec/render_spec.toml:1895]
+            // [spec/render_spec.toml:1905]
             PrimKind::Glyph => "text",
-            // [spec/render_spec.toml:1906]
+            // [spec/render_spec.toml:1916]
             PrimKind::Mesh => "mesh",
         }
     }
@@ -579,19 +579,19 @@ impl PrimKind {
     /// the handwritten Zig solver this primitive routes to (R4: the math lives there)
     pub const fn zig_solver(self) -> &'static str {
         match self {
-            // [spec/render_spec.toml:1836]
-            PrimKind::Sphere => "mosaic.solveQuad",
             // [spec/render_spec.toml:1846]
-            PrimKind::Glow => "mosaic.renderTileCore",
+            PrimKind::Sphere => "mosaic.solveQuad",
             // [spec/render_spec.toml:1856]
-            PrimKind::Capsule => "mosaic.capsuleTraceVec",
+            PrimKind::Glow => "mosaic.renderTileCore",
             // [spec/render_spec.toml:1866]
-            PrimKind::Box => "mosaic.boxTraceVec",
+            PrimKind::Capsule => "mosaic.capsuleTraceVec",
             // [spec/render_spec.toml:1876]
+            PrimKind::Box => "mosaic.boxTraceVec",
+            // [spec/render_spec.toml:1886]
             PrimKind::Cylinder => "mosaic.tracePrim",
-            // [spec/render_spec.toml:1896]
+            // [spec/render_spec.toml:1906]
             PrimKind::Glyph => "mqArmText",
-            // [spec/render_spec.toml:1907]
+            // [spec/render_spec.toml:1917]
             PrimKind::Mesh => "render3d.draw3d",
         }
     }
@@ -599,19 +599,19 @@ impl PrimKind {
     /// the WGSL kernel name (the GPU mirror's routing contract)
     pub const fn wgsl_solver(self) -> &'static str {
         match self {
-            // [spec/render_spec.toml:1837]
-            PrimKind::Sphere => "solve_quad",
             // [spec/render_spec.toml:1847]
-            PrimKind::Glow => "glow_sums",
+            PrimKind::Sphere => "solve_quad",
             // [spec/render_spec.toml:1857]
-            PrimKind::Capsule => "capsule_union",
+            PrimKind::Glow => "glow_sums",
             // [spec/render_spec.toml:1867]
-            PrimKind::Box => "box_slabs",
+            PrimKind::Capsule => "capsule_union",
             // [spec/render_spec.toml:1877]
+            PrimKind::Box => "box_slabs",
+            // [spec/render_spec.toml:1887]
             PrimKind::Cylinder => "cylinder_quad",
-            // [spec/render_spec.toml:1897]
+            // [spec/render_spec.toml:1907]
             PrimKind::Glyph => "text_cell",
-            // [spec/render_spec.toml:1908]
+            // [spec/render_spec.toml:1918]
             PrimKind::Mesh => "mesh_surface",
         }
     }
@@ -619,19 +619,19 @@ impl PrimKind {
     /// the emitter's binning law (render_emit.rs routing)
     pub const fn bin_strategy(self) -> &'static str {
         match self {
-            // [spec/render_spec.toml:1838]
-            PrimKind::Sphere => "exact_conic",
             // [spec/render_spec.toml:1848]
-            PrimKind::Glow => "sphere_exact",
+            PrimKind::Sphere => "exact_conic",
             // [spec/render_spec.toml:1858]
-            PrimKind::Capsule => "capsule_union",
+            PrimKind::Glow => "sphere_exact",
             // [spec/render_spec.toml:1868]
-            PrimKind::Box => "box_hull",
+            PrimKind::Capsule => "capsule_union",
             // [spec/render_spec.toml:1878]
+            PrimKind::Box => "box_hull",
+            // [spec/render_spec.toml:1888]
             PrimKind::Cylinder => "exact_conic",
-            // [spec/render_spec.toml:1898]
+            // [spec/render_spec.toml:1908]
             PrimKind::Glyph => "screen_rect",
-            // [spec/render_spec.toml:1909]
+            // [spec/render_spec.toml:1919]
             PrimKind::Mesh => "box_hull",
         }
     }
@@ -639,19 +639,19 @@ impl PrimKind {
     /// true when the primitive has an analytic solver (a mesh does not)
     pub const fn analytic(self) -> bool {
         match self {
-            // [spec/render_spec.toml:1832]
-            PrimKind::Sphere => true,
             // [spec/render_spec.toml:1842]
-            PrimKind::Glow => true,
+            PrimKind::Sphere => true,
             // [spec/render_spec.toml:1852]
-            PrimKind::Capsule => true,
+            PrimKind::Glow => true,
             // [spec/render_spec.toml:1862]
-            PrimKind::Box => true,
+            PrimKind::Capsule => true,
             // [spec/render_spec.toml:1872]
+            PrimKind::Box => true,
+            // [spec/render_spec.toml:1882]
             PrimKind::Cylinder => true,
-            // [spec/render_spec.toml:1892]
+            // [spec/render_spec.toml:1902]
             PrimKind::Glyph => false,
-            // [spec/render_spec.toml:1903]
+            // [spec/render_spec.toml:1913]
             PrimKind::Mesh => false,
         }
     }
@@ -660,19 +660,19 @@ impl PrimKind {
     /// per-kind contract — lila_mosaic.zig's buildFromDrawq decodes it)
     pub const fn token_semantics(self) -> TokenSemantics {
         match self {
-            // [spec/render_spec.toml:1839]
-            PrimKind::Sphere => TokenSemantics::Ignored,
             // [spec/render_spec.toml:1849]
-            PrimKind::Glow => TokenSemantics::Ignored,
+            PrimKind::Sphere => TokenSemantics::Ignored,
             // [spec/render_spec.toml:1859]
-            PrimKind::Capsule => TokenSemantics::HalfLengthQ8,
+            PrimKind::Glow => TokenSemantics::Ignored,
             // [spec/render_spec.toml:1869]
-            PrimKind::Box => TokenSemantics::Ignored,
+            PrimKind::Capsule => TokenSemantics::HalfLengthQ8,
             // [spec/render_spec.toml:1879]
+            PrimKind::Box => TokenSemantics::Ignored,
+            // [spec/render_spec.toml:1889]
             PrimKind::Cylinder => TokenSemantics::Ignored,
-            // [spec/render_spec.toml:1899]
+            // [spec/render_spec.toml:1909]
             PrimKind::Glyph => TokenSemantics::Ignored,
-            // [spec/render_spec.toml:1910]
+            // [spec/render_spec.toml:1920]
             PrimKind::Mesh => TokenSemantics::Ignored,
         }
     }
@@ -681,9 +681,9 @@ impl PrimKind {
 /// the drawq token payload semantics (spec/render_spec.toml's `token`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenSemantics {
-    /// `ignored` — first used by [spec/render_spec.toml:1832] sphere
+    /// `ignored` — first used by [spec/render_spec.toml:1842] sphere
     Ignored,
-    /// `half_length_q8` — first used by [spec/render_spec.toml:1852] capsule
+    /// `half_length_q8` — first used by [spec/render_spec.toml:1862] capsule
     HalfLengthQ8,
 }
 
@@ -691,22 +691,22 @@ pub enum TokenSemantics {
 /// is a TYPE error, not a silent string mismatch)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinStrategy {
-    /// `exact_conic` — [spec/render_spec.toml:1832:1838] sphere
+    /// `exact_conic` — [spec/render_spec.toml:1842:1848] sphere
     ExactConic,
-    /// `sphere_exact` — [spec/render_spec.toml:1842:1848] glow
+    /// `sphere_exact` — [spec/render_spec.toml:1852:1858] glow
     SphereExact,
-    /// `capsule_union` — [spec/render_spec.toml:1852:1858] capsule
+    /// `capsule_union` — [spec/render_spec.toml:1862:1868] capsule
     CapsuleUnion,
-    /// `box_hull` — [spec/render_spec.toml:1862:1868] box
+    /// `box_hull` — [spec/render_spec.toml:1872:1878] box
     BoxHull,
-    /// `screen_rect` — [spec/render_spec.toml:1892:1898] glyph
+    /// `screen_rect` — [spec/render_spec.toml:1902:1908] glyph
     ScreenRect,
 }
 
 // ---------------------------------------------------------------------------
 // [[drawq_row]] — the analytic draw row ABI (the 64 B aligned row)
 // ---------------------------------------------------------------------------
-/// the drawq row's packed size in bytes (spec line 1920)
+/// the drawq row's packed size in bytes (spec line 1930)
 pub const DRAWQ_ROW_BYTES: usize = 64;
 /// the row's alignment (every row starts on this boundary)
 pub const DRAWQ_ROW_ALIGN: usize = 64;
@@ -724,24 +724,24 @@ pub struct DrawqKindSpec {
 
 /// every declared row kind, in spec order (9 kinds)
 pub const DRAWQ_KINDS: [DrawqKindSpec; 9] = [
-    // [spec/render_spec.toml:1933] drawq_kind sphere
-    DrawqKindSpec { name: "sphere", id: 0, prim: "sphere", spec_line: 1933 },
-    // [spec/render_spec.toml:1939] drawq_kind glow
-    DrawqKindSpec { name: "glow", id: 1, prim: "glow", spec_line: 1939 },
-    // [spec/render_spec.toml:1945] drawq_kind box
-    DrawqKindSpec { name: "box", id: 2, prim: "box", spec_line: 1945 },
-    // [spec/render_spec.toml:1951] drawq_kind cylinder
-    DrawqKindSpec { name: "cylinder", id: 3, prim: "cylinder", spec_line: 1951 },
-    // [spec/render_spec.toml:1957] drawq_kind capsule
-    DrawqKindSpec { name: "capsule", id: 4, prim: "capsule", spec_line: 1957 },
-    // [spec/render_spec.toml:1963] drawq_kind mesh
-    DrawqKindSpec { name: "mesh", id: 5, prim: "mesh", spec_line: 1963 },
-    // [spec/render_spec.toml:1969] drawq_kind glyph
-    DrawqKindSpec { name: "glyph", id: 6, prim: "glyph", spec_line: 1969 },
-    // [spec/render_spec.toml:1975] drawq_kind terrain
-    DrawqKindSpec { name: "terrain", id: 7, prim: "mesh", spec_line: 1975 },
-    // [spec/render_spec.toml:1981] drawq_kind light
-    DrawqKindSpec { name: "light", id: 8, prim: "mesh", spec_line: 1981 },
+    // [spec/render_spec.toml:1943] drawq_kind sphere
+    DrawqKindSpec { name: "sphere", id: 0, prim: "sphere", spec_line: 1943 },
+    // [spec/render_spec.toml:1949] drawq_kind glow
+    DrawqKindSpec { name: "glow", id: 1, prim: "glow", spec_line: 1949 },
+    // [spec/render_spec.toml:1955] drawq_kind box
+    DrawqKindSpec { name: "box", id: 2, prim: "box", spec_line: 1955 },
+    // [spec/render_spec.toml:1961] drawq_kind cylinder
+    DrawqKindSpec { name: "cylinder", id: 3, prim: "cylinder", spec_line: 1961 },
+    // [spec/render_spec.toml:1967] drawq_kind capsule
+    DrawqKindSpec { name: "capsule", id: 4, prim: "capsule", spec_line: 1967 },
+    // [spec/render_spec.toml:1973] drawq_kind mesh
+    DrawqKindSpec { name: "mesh", id: 5, prim: "mesh", spec_line: 1973 },
+    // [spec/render_spec.toml:1979] drawq_kind glyph
+    DrawqKindSpec { name: "glyph", id: 6, prim: "glyph", spec_line: 1979 },
+    // [spec/render_spec.toml:1985] drawq_kind terrain
+    DrawqKindSpec { name: "terrain", id: 7, prim: "mesh", spec_line: 1985 },
+    // [spec/render_spec.toml:1991] drawq_kind light
+    DrawqKindSpec { name: "light", id: 8, prim: "mesh", spec_line: 1991 },
 ];
 
 /// the row kind byte for a DSL name (the parser's kind argument)
@@ -770,27 +770,27 @@ pub struct IrTypeSpec {
 
 /// every declared IR type spelling, in spec order (2 types)
 pub const IR_TYPES: [IrTypeSpec; 2] = [
-    // [spec/render_spec.toml:1995] ir_type sector_f32
-    IrTypeSpec { name: "sector_f32", lila: "sector_f32", storage: "f32", spec_line: 1995 },
-    // [spec/render_spec.toml:2001] ir_type rotor32
-    IrTypeSpec { name: "rotor32", lila: "rotor", storage: "f32x4", spec_line: 2001 },
+    // [spec/render_spec.toml:2005] ir_type sector_f32
+    IrTypeSpec { name: "sector_f32", lila: "sector_f32", storage: "f32", spec_line: 2005 },
+    // [spec/render_spec.toml:2011] ir_type rotor32
+    IrTypeSpec { name: "rotor32", lila: "rotor", storage: "f32x4", spec_line: 2011 },
 ];
 
-/// the front-end's f32 position spelling ([spec/render_spec.toml:1995])
+/// the front-end's f32 position spelling ([spec/render_spec.toml:2005])
 pub const SECTOR_F32_SPELLING: &str = "sector_f32";
 /// the scalar width behind that spelling
 pub const SECTOR_F32_STORAGE: &str = "f32";
 
-/// [spec/render_spec.toml:2012] meshlet_row m10 — EXACTLY 10 bytes
+/// [spec/render_spec.toml:2022] meshlet_row m10 — EXACTLY 10 bytes
 pub const MESHLET_ROW_BYTES: usize = 10;
 pub const MESHLET_ROW_ALIGN: usize = 1;
 pub const MESHLET_ROW_FIELDS: [&str; 6] = ["id u16", "vert_first u16", "vert_count u8", "tri_count u8", "center q2 i8[3]", "radius q2 u8"];
 
-/// [spec/render_spec.toml:2048] octahedral normal16 — the 2 B normal codec
+/// [spec/render_spec.toml:2058] octahedral normal16 — the 2 B normal codec
 pub const OCTAHEDRAL_NORMAL_BYTES: usize = 2;
 pub const OCTAHEDRAL_MAX_MICRODEG: u64 = 776000;
 
-/// [spec/render_spec.toml:2030] sat_table sat32 — one summed-area cell
+/// [spec/render_spec.toml:2040] sat_table sat32 — one summed-area cell
 pub const SAT_CELL_BYTES: usize = 4;
 pub const SAT_CELL_ELEM: &str = "f32";
 
@@ -805,10 +805,10 @@ pub struct FastMathSpec {
 }
 
 pub const FAST_MATH: [FastMathSpec; 2] = [
-    // [spec/render_spec.toml:2036] fast_math rsqrt_cheap
-    FastMathSpec { name: "rsqrt_cheap", steps: 2, max_rel_err_ppb: 5000, spec_line: 2036 },
-    // [spec/render_spec.toml:2042] fast_math rsqrt_refined
-    FastMathSpec { name: "rsqrt_refined", steps: 3, max_rel_err_ppb: 200, spec_line: 2042 },
+    // [spec/render_spec.toml:2046] fast_math rsqrt_cheap
+    FastMathSpec { name: "rsqrt_cheap", steps: 2, max_rel_err_ppb: 5000, spec_line: 2046 },
+    // [spec/render_spec.toml:2052] fast_math rsqrt_refined
+    FastMathSpec { name: "rsqrt_refined", steps: 3, max_rel_err_ppb: 200, spec_line: 2052 },
 ];
 
 /// the bound for a named fast-math variant (None: not declared)
@@ -816,7 +816,7 @@ pub fn fast_math_bound_ppb(name: &str) -> Option<u64> {
     FAST_MATH.iter().find(|f| f.name == name).map(|f| f.max_rel_err_ppb)
 }
 
-/// [spec/render_spec.toml:2024] epilogue hdrp_single_pass — exposure,tonemap,grade,dither,transfer
+/// [spec/render_spec.toml:2034] epilogue hdrp_single_pass — exposure,tonemap,grade,dither,transfer
 pub const EPILOGUE_ORDER: &str = "exposure,tonemap,grade,dither,transfer";
 pub const EPILOGUE_DEFAULT_ON: bool = false;
 
@@ -826,11 +826,11 @@ pub const EPILOGUE_DEFAULT_ON: bool = false;
 // declared boundaries — moving a limit is a one-line spec edit)
 // ---------------------------------------------------------------------------
 
-/// [spec/render_spec.toml:2074] style_node light — the cel band ceiling
+/// [spec/render_spec.toml:2084] style_node light — the cel band ceiling
 pub const MAX_CEL_BANDS: usize = 8;
-/// [spec/render_spec.toml:2111] style_node quantize — the posterize floor
+/// [spec/render_spec.toml:2121] style_node quantize — the posterize floor
 pub const QUANT_MIN_LEVELS: u32 = 2;
-/// [spec/render_spec.toml:2112] style_node quantize — the posterize ceiling
+/// [spec/render_spec.toml:2122] style_node quantize — the posterize ceiling
 pub const QUANT_MAX_LEVELS: u32 = 256;
 
 /// One style node's contract (routing-grade; the kernel math is R4 and
@@ -846,21 +846,21 @@ pub struct StyleNodeSpec {
 
 /// the style node set, in spec order (5 nodes)
 pub const STYLE_NODES: &[StyleNodeSpec] = &[
-    // [spec/render_spec.toml:2070] style_node light
+    // [spec/render_spec.toml:2080] style_node light
     // flat = no shaping; cel = the multi-band toon step (thresholds squared-form, sign-guarded)
-    StyleNodeSpec { name: "light", dsl_field: "light", kernel: true, spec_line: 2070 },
-    // [spec/render_spec.toml:2083] style_node sun
+    StyleNodeSpec { name: "light", dsl_field: "light", kernel: true, spec_line: 2080 },
+    // [spec/render_spec.toml:2093] style_node sun
     // the integer direction, f64-normalized, rounded once at emission (S7)
-    StyleNodeSpec { name: "sun", dsl_field: "sun", kernel: true, spec_line: 2083 },
-    // [spec/render_spec.toml:2092] style_node ramp
+    StyleNodeSpec { name: "sun", dsl_field: "sun", kernel: true, spec_line: 2093 },
+    // [spec/render_spec.toml:2102] style_node ramp
     // the piecewise-linear curve baked to three per-channel LUTs (S8)
-    StyleNodeSpec { name: "ramp", dsl_field: "ramp", kernel: true, spec_line: 2092 },
-    // [spec/render_spec.toml:2098] style_node fog
+    StyleNodeSpec { name: "ramp", dsl_field: "ramp", kernel: true, spec_line: 2102 },
+    // [spec/render_spec.toml:2108] style_node fog
     // the depth blend — surface law, the no-winner branch stays unfogged
-    StyleNodeSpec { name: "fog", dsl_field: "fog", kernel: true, spec_line: 2098 },
-    // [spec/render_spec.toml:2108] style_node quantize
+    StyleNodeSpec { name: "fog", dsl_field: "fog", kernel: true, spec_line: 2108 },
+    // [spec/render_spec.toml:2118] style_node quantize
     // the output posterize — gr..gb only, alpha is coverage (never quantized)
-    StyleNodeSpec { name: "quantize", dsl_field: "quantize", kernel: true, spec_line: 2108 },
+    StyleNodeSpec { name: "quantize", dsl_field: "quantize", kernel: true, spec_line: 2118 },
 ];
 
 /// look up a style node by its DSL field name (the parser's arm)
@@ -898,7 +898,7 @@ pub struct OpcodeSpec {
     pub spec_line: u32,
 }
 
-/// the opcode set, in spec order (267 opcodes)
+/// the opcode set, in spec order (268 opcodes)
 pub const OPCODES: &[OpcodeSpec] = &[
     // [spec/render_spec.toml:75] opcode MESH_TILE (0x0000)
     OpcodeSpec { name: "MESH_TILE", code: 0, tier: "all", disasm: "MESH_TILE", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 75 },
@@ -1366,74 +1366,76 @@ pub const OPCODES: &[OpcodeSpec] = &[
     OpcodeSpec { name: "DRAWQ_LIGHT", code: 65035, tier: "all", disasm: "DRAWQ_LIGHT", form: &["u8", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &["lkind: fixed", "x: fixed", "y: fixed", "z: fixed", "falloff: fixed", "intensity: fixed", "rgba: int"], stack_push: &[], aot_strategy: "bridge_leaf", zig_handler: "drawq_plane.append", spec_line: 1508 },
     // [spec/render_spec.toml:1528] opcode DRAWQ_SPOT (0xFE0C)
     OpcodeSpec { name: "DRAWQ_SPOT", code: 65036, tier: "all", disasm: "DRAWQ_SPOT", form: &["u8", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &["lk: int", "x: fixed", "y: fixed", "z: fixed", "ax: fixed", "ay: fixed", "az: fixed", "range: fixed", "inner: fixed", "outer: fixed", "falloff: fixed", "intensity: fixed", "rgba: int"], stack_push: &[], aot_strategy: "bridge_leaf", zig_handler: "drawq_plane.append", spec_line: 1528 },
-    // [spec/render_spec.toml:1538] opcode PHYS_RESET (0x00EA)
-    OpcodeSpec { name: "PHYS_RESET", code: 234, tier: "all", disasm: "PHYS_RESET", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1538 },
-    // [spec/render_spec.toml:1544] opcode PHYS_ADD_BOX (0x00EB)
-    OpcodeSpec { name: "PHYS_ADD_BOX", code: 235, tier: "all", disasm: "PHYS_ADD_BOX", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1544 },
-    // [spec/render_spec.toml:1550] opcode PHYS_ADD_SPHERE (0x00EC)
-    OpcodeSpec { name: "PHYS_ADD_SPHERE", code: 236, tier: "all", disasm: "PHYS_ADD_SPHERE", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1550 },
-    // [spec/render_spec.toml:1556] opcode PHYS_ADD_CAPSULE (0x00ED)
-    OpcodeSpec { name: "PHYS_ADD_CAPSULE", code: 237, tier: "all", disasm: "PHYS_ADD_CAPSULE", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1556 },
-    // [spec/render_spec.toml:1562] opcode PHYS_OVERLAP (0x00EE)
-    OpcodeSpec { name: "PHYS_OVERLAP", code: 238, tier: "all", disasm: "PHYS_OVERLAP", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1562 },
-    // [spec/render_spec.toml:1568] opcode PHYS_RAY (0x00EF)
-    OpcodeSpec { name: "PHYS_RAY", code: 239, tier: "all", disasm: "PHYS_RAY", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1568 },
-    // [spec/render_spec.toml:1574] opcode PHYS_HIT (0x009B)
-    OpcodeSpec { name: "PHYS_HIT", code: 155, tier: "all", disasm: "PHYS_HIT", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1574 },
-    // [spec/render_spec.toml:1580] opcode PHYS_RAY_HIT (0x009C)
-    OpcodeSpec { name: "PHYS_RAY_HIT", code: 156, tier: "all", disasm: "PHYS_RAY_HIT", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1580 },
-    // [spec/render_spec.toml:1586] opcode PHYS_STATUS (0x009D)
-    OpcodeSpec { name: "PHYS_STATUS", code: 157, tier: "all", disasm: "PHYS_STATUS", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1586 },
-    // [spec/render_spec.toml:1605] opcode PHYS_GRAVITY (0x009E)
-    OpcodeSpec { name: "PHYS_GRAVITY", code: 158, tier: "all", disasm: "PHYS_GRAVITY", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1605 },
-    // [spec/render_spec.toml:1611] opcode PHYS_ADD_BODY (0x009F)
-    OpcodeSpec { name: "PHYS_ADD_BODY", code: 159, tier: "all", disasm: "PHYS_ADD_BODY", form: &["u8", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1611 },
-    // [spec/render_spec.toml:1617] opcode PHYS_BODY (0x0075)
-    OpcodeSpec { name: "PHYS_BODY", code: 117, tier: "all", disasm: "PHYS_BODY", form: &["u8", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1617 },
-    // [spec/render_spec.toml:1636] opcode STR_SET (0x00F0)
-    OpcodeSpec { name: "STR_SET", code: 240, tier: "all", disasm: "STR_SET", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1636 },
-    // [spec/render_spec.toml:1642] opcode STR_APPEND (0x00F1)
-    OpcodeSpec { name: "STR_APPEND", code: 241, tier: "all", disasm: "STR_APPEND", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1642 },
-    // [spec/render_spec.toml:1648] opcode STR_CLEAR (0x00F2)
-    OpcodeSpec { name: "STR_CLEAR", code: 242, tier: "all", disasm: "STR_CLEAR", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1648 },
-    // [spec/render_spec.toml:1654] opcode STR_INT (0x00F3)
-    OpcodeSpec { name: "STR_INT", code: 243, tier: "all", disasm: "STR_INT", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1654 },
-    // [spec/render_spec.toml:1674] opcode AUDIO_RESET (0x00F4)
-    OpcodeSpec { name: "AUDIO_RESET", code: 244, tier: "all", disasm: "AUDIO_RESET", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1674 },
-    // [spec/render_spec.toml:1680] opcode AUDIO_LOAD (0x00F5)
-    OpcodeSpec { name: "AUDIO_LOAD", code: 245, tier: "all", disasm: "AUDIO_LOAD", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1680 },
-    // [spec/render_spec.toml:1686] opcode AUDIO_PLAY (0x00F6)
-    OpcodeSpec { name: "AUDIO_PLAY", code: 246, tier: "all", disasm: "AUDIO_PLAY", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1686 },
-    // [spec/render_spec.toml:1692] opcode AUDIO_STOP (0x00F7)
-    OpcodeSpec { name: "AUDIO_STOP", code: 247, tier: "all", disasm: "AUDIO_STOP", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1692 },
-    // [spec/render_spec.toml:1698] opcode AUDIO_GAIN (0x00F8)
-    OpcodeSpec { name: "AUDIO_GAIN", code: 248, tier: "all", disasm: "AUDIO_GAIN", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1698 },
-    // [spec/render_spec.toml:1704] opcode AUDIO_MIX (0x00F9)
-    OpcodeSpec { name: "AUDIO_MIX", code: 249, tier: "all", disasm: "AUDIO_MIX", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1704 },
-    // [spec/render_spec.toml:1721] opcode AUDIO_PLAY_AT (0x00FA)
-    OpcodeSpec { name: "AUDIO_PLAY_AT", code: 250, tier: "all", disasm: "AUDIO_PLAY_AT", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1721 },
-    // [spec/render_spec.toml:1727] opcode AUDIO_LISTENER (0x00FB)
-    OpcodeSpec { name: "AUDIO_LISTENER", code: 251, tier: "all", disasm: "AUDIO_LISTENER", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1727 },
-    // [spec/render_spec.toml:1746] opcode LIGHT_RADIUS (0x00FC)
-    OpcodeSpec { name: "LIGHT_RADIUS", code: 252, tier: "all", disasm: "LIGHT_RADIUS", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1746 },
-    // [spec/render_spec.toml:1752] opcode SHADOW_PCSS (0x00FD)
-    OpcodeSpec { name: "SHADOW_PCSS", code: 253, tier: "all", disasm: "SHADOW_PCSS", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1752 },
-    // [spec/render_spec.toml:1764] opcode SHADOW_CASTERS (0xFE00)
-    OpcodeSpec { name: "SHADOW_CASTERS", code: 65024, tier: "all", disasm: "SHADOW_CASTERS", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1764 },
-    // [spec/render_spec.toml:1773] opcode SIM_SEED (0xFE01)
-    OpcodeSpec { name: "SIM_SEED", code: 65025, tier: "bridge", disasm: "SIM_SEED", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1773 },
-    // [spec/render_spec.toml:1779] opcode SIM_RANDOM (0xFE02)
-    OpcodeSpec { name: "SIM_RANDOM", code: 65026, tier: "bridge", disasm: "SIM_RANDOM", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1779 },
-    // [spec/render_spec.toml:1785] opcode SIM_RNG_U32 (0xFE03)
-    OpcodeSpec { name: "SIM_RNG_U32", code: 65027, tier: "bridge", disasm: "SIM_RNG_U32", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1785 },
-    // [spec/render_spec.toml:1791] opcode SIM_CLOCK (0xFE04)
-    OpcodeSpec { name: "SIM_CLOCK", code: 65028, tier: "bridge", disasm: "SIM_CLOCK", form: &["u8", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1791 },
-    // [spec/render_spec.toml:1797] opcode SIM_MATH (0xFE05)
-    OpcodeSpec { name: "SIM_MATH", code: 65029, tier: "bridge", disasm: "SIM_MATH", form: &["u8", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1797 },
-    // [spec/render_spec.toml:1803] opcode SIM_GRID (0xFE06)
-    OpcodeSpec { name: "SIM_GRID", code: 65030, tier: "bridge", disasm: "SIM_GRID", form: &["u8", "u8", "u8"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1803 },
-    // [spec/render_spec.toml:1812] opcode DOM_OP (0xFE07)
-    OpcodeSpec { name: "DOM_OP", code: 65031, tier: "bridge", disasm: "DOM_OP", form: &["u8", "u8", "u8"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1812 },
+    // [spec/render_spec.toml:1538] opcode DRAWQ_SUN (0xFE0D)
+    OpcodeSpec { name: "DRAWQ_SUN", code: 65037, tier: "all", disasm: "DRAWQ_SUN", form: &["u8", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &["ax: fixed", "ay: fixed", "az: fixed", "intensity: fixed", "rgba: int"], stack_push: &[], aot_strategy: "bridge_leaf", zig_handler: "drawq_plane.append", spec_line: 1538 },
+    // [spec/render_spec.toml:1548] opcode PHYS_RESET (0x00EA)
+    OpcodeSpec { name: "PHYS_RESET", code: 234, tier: "all", disasm: "PHYS_RESET", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1548 },
+    // [spec/render_spec.toml:1554] opcode PHYS_ADD_BOX (0x00EB)
+    OpcodeSpec { name: "PHYS_ADD_BOX", code: 235, tier: "all", disasm: "PHYS_ADD_BOX", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1554 },
+    // [spec/render_spec.toml:1560] opcode PHYS_ADD_SPHERE (0x00EC)
+    OpcodeSpec { name: "PHYS_ADD_SPHERE", code: 236, tier: "all", disasm: "PHYS_ADD_SPHERE", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1560 },
+    // [spec/render_spec.toml:1566] opcode PHYS_ADD_CAPSULE (0x00ED)
+    OpcodeSpec { name: "PHYS_ADD_CAPSULE", code: 237, tier: "all", disasm: "PHYS_ADD_CAPSULE", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1566 },
+    // [spec/render_spec.toml:1572] opcode PHYS_OVERLAP (0x00EE)
+    OpcodeSpec { name: "PHYS_OVERLAP", code: 238, tier: "all", disasm: "PHYS_OVERLAP", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1572 },
+    // [spec/render_spec.toml:1578] opcode PHYS_RAY (0x00EF)
+    OpcodeSpec { name: "PHYS_RAY", code: 239, tier: "all", disasm: "PHYS_RAY", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1578 },
+    // [spec/render_spec.toml:1584] opcode PHYS_HIT (0x009B)
+    OpcodeSpec { name: "PHYS_HIT", code: 155, tier: "all", disasm: "PHYS_HIT", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1584 },
+    // [spec/render_spec.toml:1590] opcode PHYS_RAY_HIT (0x009C)
+    OpcodeSpec { name: "PHYS_RAY_HIT", code: 156, tier: "all", disasm: "PHYS_RAY_HIT", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1590 },
+    // [spec/render_spec.toml:1596] opcode PHYS_STATUS (0x009D)
+    OpcodeSpec { name: "PHYS_STATUS", code: 157, tier: "all", disasm: "PHYS_STATUS", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1596 },
+    // [spec/render_spec.toml:1615] opcode PHYS_GRAVITY (0x009E)
+    OpcodeSpec { name: "PHYS_GRAVITY", code: 158, tier: "all", disasm: "PHYS_GRAVITY", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1615 },
+    // [spec/render_spec.toml:1621] opcode PHYS_ADD_BODY (0x009F)
+    OpcodeSpec { name: "PHYS_ADD_BODY", code: 159, tier: "all", disasm: "PHYS_ADD_BODY", form: &["u8", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1621 },
+    // [spec/render_spec.toml:1627] opcode PHYS_BODY (0x0075)
+    OpcodeSpec { name: "PHYS_BODY", code: 117, tier: "all", disasm: "PHYS_BODY", form: &["u8", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1627 },
+    // [spec/render_spec.toml:1646] opcode STR_SET (0x00F0)
+    OpcodeSpec { name: "STR_SET", code: 240, tier: "all", disasm: "STR_SET", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1646 },
+    // [spec/render_spec.toml:1652] opcode STR_APPEND (0x00F1)
+    OpcodeSpec { name: "STR_APPEND", code: 241, tier: "all", disasm: "STR_APPEND", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1652 },
+    // [spec/render_spec.toml:1658] opcode STR_CLEAR (0x00F2)
+    OpcodeSpec { name: "STR_CLEAR", code: 242, tier: "all", disasm: "STR_CLEAR", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1658 },
+    // [spec/render_spec.toml:1664] opcode STR_INT (0x00F3)
+    OpcodeSpec { name: "STR_INT", code: 243, tier: "all", disasm: "STR_INT", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1664 },
+    // [spec/render_spec.toml:1684] opcode AUDIO_RESET (0x00F4)
+    OpcodeSpec { name: "AUDIO_RESET", code: 244, tier: "all", disasm: "AUDIO_RESET", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1684 },
+    // [spec/render_spec.toml:1690] opcode AUDIO_LOAD (0x00F5)
+    OpcodeSpec { name: "AUDIO_LOAD", code: 245, tier: "all", disasm: "AUDIO_LOAD", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1690 },
+    // [spec/render_spec.toml:1696] opcode AUDIO_PLAY (0x00F6)
+    OpcodeSpec { name: "AUDIO_PLAY", code: 246, tier: "all", disasm: "AUDIO_PLAY", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1696 },
+    // [spec/render_spec.toml:1702] opcode AUDIO_STOP (0x00F7)
+    OpcodeSpec { name: "AUDIO_STOP", code: 247, tier: "all", disasm: "AUDIO_STOP", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1702 },
+    // [spec/render_spec.toml:1708] opcode AUDIO_GAIN (0x00F8)
+    OpcodeSpec { name: "AUDIO_GAIN", code: 248, tier: "all", disasm: "AUDIO_GAIN", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1708 },
+    // [spec/render_spec.toml:1714] opcode AUDIO_MIX (0x00F9)
+    OpcodeSpec { name: "AUDIO_MIX", code: 249, tier: "all", disasm: "AUDIO_MIX", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1714 },
+    // [spec/render_spec.toml:1731] opcode AUDIO_PLAY_AT (0x00FA)
+    OpcodeSpec { name: "AUDIO_PLAY_AT", code: 250, tier: "all", disasm: "AUDIO_PLAY_AT", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1731 },
+    // [spec/render_spec.toml:1737] opcode AUDIO_LISTENER (0x00FB)
+    OpcodeSpec { name: "AUDIO_LISTENER", code: 251, tier: "all", disasm: "AUDIO_LISTENER", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1737 },
+    // [spec/render_spec.toml:1756] opcode LIGHT_RADIUS (0x00FC)
+    OpcodeSpec { name: "LIGHT_RADIUS", code: 252, tier: "all", disasm: "LIGHT_RADIUS", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1756 },
+    // [spec/render_spec.toml:1762] opcode SHADOW_PCSS (0x00FD)
+    OpcodeSpec { name: "SHADOW_PCSS", code: 253, tier: "all", disasm: "SHADOW_PCSS", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1762 },
+    // [spec/render_spec.toml:1774] opcode SHADOW_CASTERS (0xFE00)
+    OpcodeSpec { name: "SHADOW_CASTERS", code: 65024, tier: "all", disasm: "SHADOW_CASTERS", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1774 },
+    // [spec/render_spec.toml:1783] opcode SIM_SEED (0xFE01)
+    OpcodeSpec { name: "SIM_SEED", code: 65025, tier: "bridge", disasm: "SIM_SEED", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1783 },
+    // [spec/render_spec.toml:1789] opcode SIM_RANDOM (0xFE02)
+    OpcodeSpec { name: "SIM_RANDOM", code: 65026, tier: "bridge", disasm: "SIM_RANDOM", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1789 },
+    // [spec/render_spec.toml:1795] opcode SIM_RNG_U32 (0xFE03)
+    OpcodeSpec { name: "SIM_RNG_U32", code: 65027, tier: "bridge", disasm: "SIM_RNG_U32", form: &["none", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1795 },
+    // [spec/render_spec.toml:1801] opcode SIM_CLOCK (0xFE04)
+    OpcodeSpec { name: "SIM_CLOCK", code: 65028, tier: "bridge", disasm: "SIM_CLOCK", form: &["u8", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1801 },
+    // [spec/render_spec.toml:1807] opcode SIM_MATH (0xFE05)
+    OpcodeSpec { name: "SIM_MATH", code: 65029, tier: "bridge", disasm: "SIM_MATH", form: &["u8", "none", "none"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1807 },
+    // [spec/render_spec.toml:1813] opcode SIM_GRID (0xFE06)
+    OpcodeSpec { name: "SIM_GRID", code: 65030, tier: "bridge", disasm: "SIM_GRID", form: &["u8", "u8", "u8"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1813 },
+    // [spec/render_spec.toml:1822] opcode DOM_OP (0xFE07)
+    OpcodeSpec { name: "DOM_OP", code: 65031, tier: "bridge", disasm: "DOM_OP", form: &["u8", "u8", "u8"], reserved: false, wire_min_ver: 0, stack_pop: &[], stack_push: &[], aot_strategy: "", zig_handler: "", spec_line: 1822 },
 ];
 
 /// look up an opcode by its UPPER_SNAKE name

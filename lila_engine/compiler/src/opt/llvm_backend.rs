@@ -1319,6 +1319,11 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.w(&format!("call void @lila_drawq_tmesh(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", a, p[8], p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
             next
         }
+        OP_DRAWQ_SUN => {
+            let p = e.popn(5);
+            e.w(&format!("call void @lila_drawq_sun(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", a, p[4], p[3], p[2], p[1], p[0]));
+            next
+        }
         OP_DRAWQ_SPOT => {
             let p = e.popn(13);
             e.w(&format!("call void @lila_drawq_spot(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", a, p[12], p[11], p[10], p[9], p[8], p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
@@ -2831,6 +2836,7 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare void @lila_drawq_terrain(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_drawq_light(i32, i32, i32, i32, i32, i32, i32, i32)",
     "declare void @lila_drawq_spot(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)",
+    "declare void @lila_drawq_sun(i32, i32, i32, i32, i32, i32)",
     "",
     "declare i32 @lila_proj3(i32, i32, i32)",
     "declare i32 @lila_proj_x()",

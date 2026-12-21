@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x3a2b0b88d6c4ebdb — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xc7fee978a73ce8ec — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 // SYNTHESIZED GATE HARNESS (R3): one test family per feature block —
 // boundary probes derived from the spec's own numeric limits, driven
@@ -307,40 +307,41 @@ fn opcodes_pin_codegen_constants() {
             "DRAWQ_TERRAIN" => crate::codegen::OP_DRAWQ_TERRAIN, // [spec/render_spec.toml:1498]
             "DRAWQ_LIGHT" => crate::codegen::OP_DRAWQ_LIGHT, // [spec/render_spec.toml:1508]
             "DRAWQ_SPOT" => crate::codegen::OP_DRAWQ_SPOT, // [spec/render_spec.toml:1528]
-            "PHYS_RESET" => crate::codegen::OP_PHYS_RESET, // [spec/render_spec.toml:1538]
-            "PHYS_ADD_BOX" => crate::codegen::OP_PHYS_ADD_BOX, // [spec/render_spec.toml:1544]
-            "PHYS_ADD_SPHERE" => crate::codegen::OP_PHYS_ADD_SPHERE, // [spec/render_spec.toml:1550]
-            "PHYS_ADD_CAPSULE" => crate::codegen::OP_PHYS_ADD_CAPSULE, // [spec/render_spec.toml:1556]
-            "PHYS_OVERLAP" => crate::codegen::OP_PHYS_OVERLAP, // [spec/render_spec.toml:1562]
-            "PHYS_RAY" => crate::codegen::OP_PHYS_RAY, // [spec/render_spec.toml:1568]
-            "PHYS_HIT" => crate::codegen::OP_PHYS_HIT, // [spec/render_spec.toml:1574]
-            "PHYS_RAY_HIT" => crate::codegen::OP_PHYS_RAY_HIT, // [spec/render_spec.toml:1580]
-            "PHYS_STATUS" => crate::codegen::OP_PHYS_STATUS, // [spec/render_spec.toml:1586]
-            "PHYS_GRAVITY" => crate::codegen::OP_PHYS_GRAVITY, // [spec/render_spec.toml:1605]
-            "PHYS_ADD_BODY" => crate::codegen::OP_PHYS_ADD_BODY, // [spec/render_spec.toml:1611]
-            "PHYS_BODY" => crate::codegen::OP_PHYS_BODY, // [spec/render_spec.toml:1617]
-            "STR_SET" => crate::codegen::OP_STR_SET, // [spec/render_spec.toml:1636]
-            "STR_APPEND" => crate::codegen::OP_STR_APPEND, // [spec/render_spec.toml:1642]
-            "STR_CLEAR" => crate::codegen::OP_STR_CLEAR, // [spec/render_spec.toml:1648]
-            "STR_INT" => crate::codegen::OP_STR_INT, // [spec/render_spec.toml:1654]
-            "AUDIO_RESET" => crate::codegen::OP_AUDIO_RESET, // [spec/render_spec.toml:1674]
-            "AUDIO_LOAD" => crate::codegen::OP_AUDIO_LOAD, // [spec/render_spec.toml:1680]
-            "AUDIO_PLAY" => crate::codegen::OP_AUDIO_PLAY, // [spec/render_spec.toml:1686]
-            "AUDIO_STOP" => crate::codegen::OP_AUDIO_STOP, // [spec/render_spec.toml:1692]
-            "AUDIO_GAIN" => crate::codegen::OP_AUDIO_GAIN, // [spec/render_spec.toml:1698]
-            "AUDIO_MIX" => crate::codegen::OP_AUDIO_MIX, // [spec/render_spec.toml:1704]
-            "AUDIO_PLAY_AT" => crate::codegen::OP_AUDIO_PLAY_AT, // [spec/render_spec.toml:1721]
-            "AUDIO_LISTENER" => crate::codegen::OP_AUDIO_LISTENER, // [spec/render_spec.toml:1727]
-            "LIGHT_RADIUS" => crate::codegen::OP_LIGHT_RADIUS, // [spec/render_spec.toml:1746]
-            "SHADOW_PCSS" => crate::codegen::OP_SHADOW_PCSS, // [spec/render_spec.toml:1752]
-            "SHADOW_CASTERS" => crate::codegen::OP_SHADOW_CASTERS, // [spec/render_spec.toml:1764]
-            "SIM_SEED" => crate::codegen::OP_SIM_SEED, // [spec/render_spec.toml:1773]
-            "SIM_RANDOM" => crate::codegen::OP_SIM_RANDOM, // [spec/render_spec.toml:1779]
-            "SIM_RNG_U32" => crate::codegen::OP_SIM_RNG_U32, // [spec/render_spec.toml:1785]
-            "SIM_CLOCK" => crate::codegen::OP_SIM_CLOCK, // [spec/render_spec.toml:1791]
-            "SIM_MATH" => crate::codegen::OP_SIM_MATH, // [spec/render_spec.toml:1797]
-            "SIM_GRID" => crate::codegen::OP_SIM_GRID, // [spec/render_spec.toml:1803]
-            "DOM_OP" => crate::codegen::OP_DOM_OP, // [spec/render_spec.toml:1812]
+            "DRAWQ_SUN" => crate::codegen::OP_DRAWQ_SUN, // [spec/render_spec.toml:1538]
+            "PHYS_RESET" => crate::codegen::OP_PHYS_RESET, // [spec/render_spec.toml:1548]
+            "PHYS_ADD_BOX" => crate::codegen::OP_PHYS_ADD_BOX, // [spec/render_spec.toml:1554]
+            "PHYS_ADD_SPHERE" => crate::codegen::OP_PHYS_ADD_SPHERE, // [spec/render_spec.toml:1560]
+            "PHYS_ADD_CAPSULE" => crate::codegen::OP_PHYS_ADD_CAPSULE, // [spec/render_spec.toml:1566]
+            "PHYS_OVERLAP" => crate::codegen::OP_PHYS_OVERLAP, // [spec/render_spec.toml:1572]
+            "PHYS_RAY" => crate::codegen::OP_PHYS_RAY, // [spec/render_spec.toml:1578]
+            "PHYS_HIT" => crate::codegen::OP_PHYS_HIT, // [spec/render_spec.toml:1584]
+            "PHYS_RAY_HIT" => crate::codegen::OP_PHYS_RAY_HIT, // [spec/render_spec.toml:1590]
+            "PHYS_STATUS" => crate::codegen::OP_PHYS_STATUS, // [spec/render_spec.toml:1596]
+            "PHYS_GRAVITY" => crate::codegen::OP_PHYS_GRAVITY, // [spec/render_spec.toml:1615]
+            "PHYS_ADD_BODY" => crate::codegen::OP_PHYS_ADD_BODY, // [spec/render_spec.toml:1621]
+            "PHYS_BODY" => crate::codegen::OP_PHYS_BODY, // [spec/render_spec.toml:1627]
+            "STR_SET" => crate::codegen::OP_STR_SET, // [spec/render_spec.toml:1646]
+            "STR_APPEND" => crate::codegen::OP_STR_APPEND, // [spec/render_spec.toml:1652]
+            "STR_CLEAR" => crate::codegen::OP_STR_CLEAR, // [spec/render_spec.toml:1658]
+            "STR_INT" => crate::codegen::OP_STR_INT, // [spec/render_spec.toml:1664]
+            "AUDIO_RESET" => crate::codegen::OP_AUDIO_RESET, // [spec/render_spec.toml:1684]
+            "AUDIO_LOAD" => crate::codegen::OP_AUDIO_LOAD, // [spec/render_spec.toml:1690]
+            "AUDIO_PLAY" => crate::codegen::OP_AUDIO_PLAY, // [spec/render_spec.toml:1696]
+            "AUDIO_STOP" => crate::codegen::OP_AUDIO_STOP, // [spec/render_spec.toml:1702]
+            "AUDIO_GAIN" => crate::codegen::OP_AUDIO_GAIN, // [spec/render_spec.toml:1708]
+            "AUDIO_MIX" => crate::codegen::OP_AUDIO_MIX, // [spec/render_spec.toml:1714]
+            "AUDIO_PLAY_AT" => crate::codegen::OP_AUDIO_PLAY_AT, // [spec/render_spec.toml:1731]
+            "AUDIO_LISTENER" => crate::codegen::OP_AUDIO_LISTENER, // [spec/render_spec.toml:1737]
+            "LIGHT_RADIUS" => crate::codegen::OP_LIGHT_RADIUS, // [spec/render_spec.toml:1756]
+            "SHADOW_PCSS" => crate::codegen::OP_SHADOW_PCSS, // [spec/render_spec.toml:1762]
+            "SHADOW_CASTERS" => crate::codegen::OP_SHADOW_CASTERS, // [spec/render_spec.toml:1774]
+            "SIM_SEED" => crate::codegen::OP_SIM_SEED, // [spec/render_spec.toml:1783]
+            "SIM_RANDOM" => crate::codegen::OP_SIM_RANDOM, // [spec/render_spec.toml:1789]
+            "SIM_RNG_U32" => crate::codegen::OP_SIM_RNG_U32, // [spec/render_spec.toml:1795]
+            "SIM_CLOCK" => crate::codegen::OP_SIM_CLOCK, // [spec/render_spec.toml:1801]
+            "SIM_MATH" => crate::codegen::OP_SIM_MATH, // [spec/render_spec.toml:1807]
+            "SIM_GRID" => crate::codegen::OP_SIM_GRID, // [spec/render_spec.toml:1813]
+            "DOM_OP" => crate::codegen::OP_DOM_OP, // [spec/render_spec.toml:1822]
             _ => panic!("{} has no codegen::OP_* constant — the spec and codegen.rs drifted (regenerate + rewire)", spec.name),
         };
         assert_eq!(
@@ -466,6 +467,13 @@ fn opcode_drawq_spot_arity_is_the_spec() {
     assert_eq!(spec.stack_pop.len(), 13, "[spec/render_spec.toml:1528] the stack arity is wire-visible — changing it bumps wire_min_ver");
 }
 
+/// [spec/render_spec.toml:1538] DRAWQ_SUN pops 5 stack values — the arity the VM AND both AOT backends must implement
+#[test]
+fn opcode_drawq_sun_arity_is_the_spec() {
+    let spec = opcode("DRAWQ_SUN").expect("the spec declares DRAWQ_SUN");
+    assert_eq!(spec.stack_pop.len(), 5, "[spec/render_spec.toml:1538] the stack arity is wire-visible — changing it bumps wire_min_ver");
+}
+
 // ---------------------------------------------------------------------------
 // [[primitive]] gates — round-trips + the Rust<->Zig registry pin
 // ---------------------------------------------------------------------------
@@ -549,7 +557,7 @@ fn host_intrinsics_pin_the_zig_registry() {
 // [[style_node]] gates — boundary probes through the REAL parser
 // (auto-derived from the spec's numeric limits + the explicit probe lists)
 // ---------------------------------------------------------------------------
-/// [spec/render_spec.toml:2070] style_node light — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2080] style_node light — the declared limits ARE the parser's
 #[test]
 fn style_node_light_probes() {
     // max_bands = 8: 8 ascending bands parse, 9 refuse
@@ -559,25 +567,25 @@ fn style_node_light_probes() {
     assert_refused("light: bogus 0.5;", "spec probe_refused", "cel");
 }
 
-/// [spec/render_spec.toml:2083] style_node sun — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2093] style_node sun — the declared limits ARE the parser's
 #[test]
 fn style_node_sun_probes() {
     assert_refused("sun: 0 0 0;", "spec probe_refused", "sun");
 }
 
-/// [spec/render_spec.toml:2092] style_node ramp — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2102] style_node ramp — the declared limits ARE the parser's
 #[test]
 fn style_node_ramp_probes() {
 }
 
-/// [spec/render_spec.toml:2098] style_node fog — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2108] style_node fog — the declared limits ARE the parser's
 #[test]
 fn style_node_fog_probes() {
     assert_refused("fog: 0x8090A8 6.0 5.0;", "spec probe_refused", "fog");
     assert_refused("fog: 0x8090A8 -1.0 5.0;", "spec probe_refused", "fog");
 }
 
-/// [spec/render_spec.toml:2108] style_node quantize — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2118] style_node quantize — the declared limits ARE the parser's
 #[test]
 fn style_node_quantize_probes() {
     // levels 2..=256: both edges parse, both neighbors refuse
@@ -595,7 +603,7 @@ fn style_node_quantize_probes() {
 fn spec_shape_matches_the_manifest() {
     assert_eq!(PRIM_COUNT, 7);
     assert_eq!(STYLE_NODE_COUNT, 5);
-    assert_eq!(OPCODE_COUNT, 267);
+    assert_eq!(OPCODE_COUNT, 268);
     assert_eq!(SPEC_FILE, "spec/render_spec.toml");
 }
 

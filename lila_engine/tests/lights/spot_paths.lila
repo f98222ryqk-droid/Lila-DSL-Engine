@@ -1,0 +1,13 @@
+game { title: "LIGHTPATHS"  width: 128  height: 96  wrap: false  capacity { entities: 16 } }
+render #scene { prim sphere orbs (8); prim box boxes (8); prim mesh tri (8); max_prims: 24; tile: 32; }
+gltf_file "mesh.lilamesh"
+terrain_file "terrain.toml"
+fn init() { cam3(0.0, 0.0, -10.0, 0, 0); }
+fn update() { }
+fn draw() {
+  drawq(#orbs, sphere, -2.0, 1.5, 4.0, 1.0, 0, 0xFF3030FF);
+  drawq(#boxes, box, 2.0, 1.5, 4.0, 0.8, 0.8, 0.8, ang(0), ang(0), ang(0), 0x30D040FF);
+  drawq(#tri, mesh, 0, -1.5, -2.0, 4.0, ang(0), ang(2048), ang(0), 0, 0x3060FFFF);
+  drawq(#tri, terrain, 0, 0.0, 0.0, 0.0, ang(0), ang(0), ang(0), 0, 0xE0D040FF);
+  drawq(#tri, light, 1, 0.0, 4.0, 2.0, 0.0, 1.0, 0.0, 30.0, 0.5, -0.8, 2.0, 6.0, 0xFFFFFFFF);
+}
