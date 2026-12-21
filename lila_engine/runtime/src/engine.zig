@@ -96,6 +96,7 @@ pub fn init(blob: []const u8) i32 {
     bridge.imageChanged(c.cart_hash);
     @import("phys3d.zig").reset();
     @import("softshadow.zig").resetCart();
+    if (comptime @import("engine_config.zig").PARTICLES) @import("particles.zig").reset();
     if (comptime @import("engine_config.zig").NAVMESH) @import("navmesh.zig").reset();
     vm.resetVm();
     render.streamReset();
@@ -131,6 +132,7 @@ pub fn frame() void {
     render.streamReset();
     texraster.beginFrame();
     drawq_plane.beginFrame(); // v78: the analytic plane is a per-frame sibling of the stream
+    if (comptime @import("engine_config.zig").PARTICLES) @import("particles.zig").beginFrame();
     // engine background layer — behind all game draws. The v17 STARFIELD
     // knob compiles it out entirely for day scenes (a sunlit sky where a
     // drifting starfield reads as noise instead of depth).
@@ -276,6 +278,7 @@ pub fn frame() void {
             }
         }
     }
+    if (comptime @import("engine_config.zig").PARTICLES) @import("particles.zig").stepAndDraw();
 
     analyticPass();
 
@@ -417,6 +420,7 @@ pub fn pausedTick() void {
     render.streamReset();
     texraster.beginFrame();
     drawq_plane.beginFrame();
+    if (comptime @import("engine_config.zig").PARTICLES) @import("particles.zig").beginFrame();
     if (c.starfield) render.emitStarfield();
     // Paused: run the game's own update() (live inspector edits) but not the
     // generated __fsm_update(), so the state machine does not advance while
@@ -424,6 +428,7 @@ pub fn pausedTick() void {
     runTopLevel(c.FN_UPDATE0);
     if (c.stack_overflow != 0) return;
     runDrawPhase();
+    if (comptime @import("engine_config.zig").PARTICLES) @import("particles.zig").drawOnly();
 }
 
 /// Read-only scrubbed tick: draw only. No top-level update runs, so input
@@ -432,8 +437,10 @@ pub fn drawOnlyTick() void {
     render.streamReset();
     texraster.beginFrame();
     drawq_plane.beginFrame();
+    if (comptime @import("engine_config.zig").PARTICLES) @import("particles.zig").beginFrame();
     if (c.starfield) render.emitStarfield();
     runDrawPhase();
+    if (comptime @import("engine_config.zig").PARTICLES) @import("particles.zig").drawOnly();
 }
 
 fn runPerEntity(fi: u32, t: u32) void {
@@ -904,6 +911,7 @@ pub fn hotSwap(blob: []const u8) bool {
     // 3D collision world (same contract as engine.init)
     @import("phys3d.zig").reset();
     @import("softshadow.zig").resetCart();
+    if (comptime @import("engine_config.zig").PARTICLES) @import("particles.zig").reset();
     if (comptime @import("engine_config.zig").NAVMESH) @import("navmesh.zig").reset();
     rememberSchema();
     var i: u32 = 0;

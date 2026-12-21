@@ -845,7 +845,8 @@ fn fold_drawq_consts(
     ) {
         for s in stmts {
             match s {
-                Stmt::DrawQ { kind: _, arch, x: _, y: _, z: _, r, tok, rgba, obox } => {
+                Stmt::DrawQ { kind: _, arch, x: _, y: _, z: _, r, tok, rgba, obox, emitter } => {
+                    if emitter.is_some() { continue; }
                     let name = atom_names.get(*arch as usize).cloned().unwrap_or_default();
                     if let Some(&si) = slot_of.get(&name) {
                         seen[si] = true;

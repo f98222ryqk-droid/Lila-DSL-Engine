@@ -925,7 +925,23 @@ impl<'a> Gen<'a> {
                 self.instrs.push(Instr::a(OP_DRAW3D, id as i32));
                 Ok(())
             }
-            Stmt::DrawQ { kind, arch, x, y, z, r, tok, rgba, obox } => {
+            Stmt::DrawQ { kind, arch, x, y, z, r, tok, rgba, obox, emitter } => {
+                if let Some(em) = emitter {
+                    // Slice 13c: drawq(#slot, emitter, x,y,dir,spread,speed,
+                    // rate,life,size0,size1,col0,col1,grav,max). Simulation/
+                    // presentation state lives in OutArena; the bridge
+                    // registers the emitter for this tick.
+                    for e in [&em.x, &em.y, &em.dir, &em.spread, &em.speed, &em.rate, &em.life, &em.size0, &em.size1] {
+                        self.gen_num_fixed(e, env, f, refs)?;
+                    }
+                    self.gen_expr(&em.col0, env, f, refs)?;
+                    self.gen_expr(&em.col1, env, f, refs)?;
+                    self.gen_num_fixed(&em.grav, env, f, refs)?;
+                    self.gen_expr(&em.max, env, f, refs)?;
+                    self.instrs.push(Instr::a(OP_PHYS_BODY, 28));
+                    self.instrs.push(Instr::new(OP_DROP));
+                    return Ok(());
+                }
                 // v78 STAGED-B / v79 WAVE 3: a = the archetype SLOT
                 // (declaration order); stack args pushed in source order —
                 // the VM pops rgba, tok, r, z, y, x and appends the packed

@@ -335,10 +335,13 @@ fn walk_stmts_for_tier1(stmts: &[Stmt], found: &mut impl FnMut()) {
             Stmt::Draw3d { n, x, y, z, yaw, rgba, .. } => {
                 for x in [n, x, y, z, yaw, rgba] { walk_expr_for_tier1(x, found); }
             }
-            Stmt::DrawQ { x, y, z, r, tok, rgba, obox, .. } => {
+            Stmt::DrawQ { x, y, z, r, tok, rgba, obox, emitter, .. } => {
                 for x in [x, y, z, r, tok, rgba] { walk_expr_for_tier1(x, found); }
                 if let Some(o) = obox {
                     for x in [&o.hx, &o.hy, &o.hz, &o.rx, &o.ry, &o.rz] { walk_expr_for_tier1(x, found); }
+                }
+                if let Some(em) = emitter {
+                    for x in [&em.x, &em.y, &em.dir, &em.spread, &em.speed, &em.rate, &em.life, &em.size0, &em.size1, &em.col0, &em.col1, &em.grav, &em.max] { walk_expr_for_tier1(x, found); }
                 }
             }
             Stmt::Draw3DI { nv, ni, x, y, z, yaw, rgba, .. } => {

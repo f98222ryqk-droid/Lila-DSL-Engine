@@ -499,7 +499,8 @@ pub fn infer_render_decl(
     let mut slots: Vec<(String, Option<u8>)> = Vec::new();
     for f in &prog.fns {
         walk_draws(&f.body, &mut |s| {
-            if let crate::ast::Stmt::DrawQ { kind, arch, .. } = s {
+            if let crate::ast::Stmt::DrawQ { kind, arch, emitter, .. } = s {
+                if emitter.is_some() { return; }
                 let name = atom_names
                     .get(*arch as usize)
                     .cloned()

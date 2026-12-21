@@ -1316,6 +1316,12 @@ pub export fn lila_tile_draw(ox: i32, oy: i32, rgba: i32) i32 {
     return 0;
 }
 
+// ---- Slice 13c: 2D particle emitter registration (drawq emitter form) ----
+pub export fn lila_emitter_setup(x: i32, y: i32, dir: i32, spread: i32, speed: i32, rate: i32, life: i32, size0: i32, size1: i32, col0: i32, col1: i32, grav: i32, max_count: i32) i32 {
+    if (comptime @import("engine_config.zig").PARTICLES) return @import("particles.zig").setup(x, y, dir, spread, speed, rate, life, size0, size1, col0, col1, grav, max_count);
+    return 0;
+}
+
 // ---- v11 ARRAYS (the interpreter's exact mask/mod indexing) -----------------
 // v23.5: element addressing scales by c.arr_wide[id] (1 cell, or 2 for f64
 // arrays). The 64-bit helpers below move the (lo, hi) pair as ONE u64 —

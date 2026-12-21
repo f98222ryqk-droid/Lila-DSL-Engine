@@ -2312,6 +2312,17 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
+        OP_PHYS_BODY if a == 28 => {
+            // Slice 13c: emitter registration (13 Q24.8/int args, int return).
+            let p = e.popn(13); // max, grav, col1, col0, size1, size0, life, rate, speed, spread, dir, y, x
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_emitter_setup(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})", v, p[12], p[11], p[10], p[9], p[8], p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
         OP_PHYS_BODY if a == 23 => {
             let p = e.popn(7); // w, tz, ty, tx, end, mid, root
             let r = {
@@ -2942,6 +2953,7 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_tile_load(i32)",
     "declare i32 @lila_tile_solid_at(i32, i32)",
     "declare i32 @lila_tile_draw(i32, i32, i32)",
+    "declare i32 @lila_emitter_setup(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)",
     "declare i32 @lila_fsm_next(i32, i32, i32)",
     "",
     "declare i32 @lila_ld_garr(i32, i32)",

@@ -1,0 +1,5 @@
+game { title: "PBADMAX"  width: 64  height: 64  wrap: false }
+sprite #spark (4) { poly [ -2,-2, 2,-2, 2,2, -2,2 ] fill: 0xFFFFFFFF }
+fn draw() {
+  drawq(#fx, emitter, 16.0, 16.0, 0.0, 0.0, 1.0, 1.0, 10.0, 1.0, 1.0, 0xFFFFFFFF, 0xFFFFFFFF, 0.0, 513);
+}

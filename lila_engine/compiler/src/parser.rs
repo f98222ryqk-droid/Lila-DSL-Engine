@@ -34,11 +34,12 @@ pub struct Parser {
     light_spots: u32,
     light_suns: u32,
     light_2d: u32,
+    particle_emitters: u32,
 }
 
 impl Parser {
     pub fn new(toks: Vec<(Tok, u32, u32)>, atom_names: Vec<String>) -> Self {
-        Parser { toks, pos: 0, atom_names, errors: Vec::new(), struct_names: std::collections::HashSet::new(), ns_path: Vec::new(), seen_type_decls: Vec::new(), pending_global_private: false, light_points: 0, light_spots: 0, light_suns: 0, light_2d: 0 }
+        Parser { toks, pos: 0, atom_names, errors: Vec::new(), struct_names: std::collections::HashSet::new(), ns_path: Vec::new(), seen_type_decls: Vec::new(), pending_global_private: false, light_points: 0, light_spots: 0, light_suns: 0, light_2d: 0, particle_emitters: 0 }
     }
 
     /// v53: the enclosing namespace path joined with "::" (None = root).
@@ -3133,19 +3134,30 @@ impl Parser {
             self.expect(Tok::LParen)?;
             let arch = self.expect_atom()?;
             self.expect(Tok::Comma)?;
-            // the OPTIONAL kind argument: a spec kind name followed by a
-            // comma (drawq(#a, sphere, x, ...)). The legacy form starts
-            // with an expression, so the two never collide.
-            let kind: Option<u8> = match self.peek() {
-                Tok::Ident(n) => match crate::gen_spec_registry::drawq_kind_id(n) {
-                    Some(id) if matches!(self.peek_at(1), Tok::Comma) => {
-                        self.pos += 1;
-                        self.expect(Tok::Comma)?;
-                        Some(id)
-                    }
+            // Slice 13c: the emitter source form `drawq(#slot, emitter, ...)`.
+            // `emitter` is a source keyword, not a spec drawq kind (it adds
+            // no draw row; it registers an OutArena emitter for the tick).
+            let is_emitter = matches!(self.peek(), Tok::Ident(n) if n == "emitter")
+                && matches!(self.peek_at(1), Tok::Comma);
+            let kind: Option<u8> = if is_emitter {
+                self.pos += 1;
+                self.expect(Tok::Comma)?;
+                None
+            } else {
+                // the OPTIONAL kind argument: a spec kind name followed by a
+                // comma (drawq(#a, sphere, x, ...)). The legacy form starts
+                // with an expression, so the two never collide.
+                match self.peek() {
+                    Tok::Ident(n) => match crate::gen_spec_registry::drawq_kind_id(n) {
+                        Some(id) if matches!(self.peek_at(1), Tok::Comma) => {
+                            self.pos += 1;
+                            self.expect(Tok::Comma)?;
+                            Some(id)
+                        }
+                        _ => None,
+                    },
                     _ => None,
-                },
-                _ => None,
+                }
             };
             let mut vals: Vec<Expr> = Vec::new();
             vals.push(self.parse_expr()?);
@@ -3155,6 +3167,48 @@ impl Parser {
             }
             self.expect(Tok::RParen)?;
             self.expect(Tok::Semi)?;
+            // Slice 13c: emitter form. Values: x, y, dir, spread, speed,
+            // rate, life, size0, size1, col0, col1, grav, max.
+            if is_emitter {
+                if vals.len() != 13 {
+                    return Err(format!("line {}:{}: error[E_PARTICLE_BAD_ARGS]: drawq emitter expects 13 args (x, y, dir, spread, speed, rate, life, size0, size1, col0, col1, grav, max), got {}", self.line(), self.col(), vals.len()));
+                }
+                let mut it = vals.into_iter();
+                let x = it.next().unwrap();
+                let y = it.next().unwrap();
+                let dir = it.next().unwrap();
+                let spread = it.next().unwrap();
+                let speed = it.next().unwrap();
+                let rate = it.next().unwrap();
+                let life = it.next().unwrap();
+                let size0 = it.next().unwrap();
+                let size1 = it.next().unwrap();
+                let col0 = it.next().unwrap();
+                let col1 = it.next().unwrap();
+                let grav = it.next().unwrap();
+                let max = it.next().unwrap();
+                if let Expr::IntLit(v) = &max {
+                    if *v < 1 || *v > 512 {
+                        return Err(format!("line {}:{}: error[E_PARTICLE_BAD_MAX]: emitter max count {} must be 1..512", self.line(), self.col(), v));
+                    }
+                }
+                if let Expr::IntLit(v) = &life {
+                    if *v <= 0 {
+                        return Err(format!("line {}:{}: error[E_PARTICLE_BAD_LIFE]: emitter lifetime must be > 0 ticks", self.line(), self.col()));
+                    }
+                }
+                self.particle_emitters += 1;
+                if self.particle_emitters > 8 {
+                    return Err(format!("line {}:{}: error[E_PARTICLE_OVER_CAP]: more than 8 particle emitters", self.line(), self.col()));
+                }
+                return Ok(Stmt::DrawQ {
+                    kind, arch,
+                    x: Expr::IntLit(0), y: Expr::IntLit(0), z: Expr::IntLit(0),
+                    r: Expr::IntLit(0), tok: Expr::IntLit(0), rgba: Expr::IntLit(0),
+                    obox: None,
+                    emitter: Some(crate::ast::Emitter { x, y, dir, spread, speed, rate, life, size0, size1, col0, col1, grav, max }),
+                });
+            }
             // Slice 3b: the explicit box kind has a 10-arg oriented form
             // (x,y,z,hx,hy,hz,rx,ry,rz,rgba); the legacy form is 6 args.
             let light_kind0 = crate::gen_spec_registry::drawq_kind_id("light");
@@ -3173,7 +3227,7 @@ impl Parser {
                 self.light_points += 1;
                 if self.light_points > 16 { return Err(format!("line {}:{}: error[E_LIGHT_OVER_CAP]: more than 16 point lights", self.line(), self.col())); }
                 return Ok(Stmt::DrawQ { kind, arch, x, y, z, r: intensity, tok: falloff, rgba,
-                    obox: Some(crate::ast::OBox { hx: lk, hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx: Expr::IntLit(12345), ry: Expr::IntLit(0), rz: Expr::IntLit(0) }),
+                    obox: Some(crate::ast::OBox { hx: lk, hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx: Expr::IntLit(12345), ry: Expr::IntLit(0), rz: Expr::IntLit(0) }), emitter: None,
                 });
             }
             if vals.len() == 6 && kind.is_some() && kind == light_kind0 {
@@ -3189,7 +3243,7 @@ impl Parser {
                         self.light_2d += 1;
                         if self.light_2d > 16 { return Err(format!("line {}:{}: error[E_LIGHT_OVER_CAP]: more than 16 2D lights", self.line(), self.col())); }
                         return Ok(Stmt::DrawQ { kind, arch, x: ax, y: ay, z: az, r: intensity, tok: Expr::IntLit(0), rgba,
-                            obox: Some(crate::ast::OBox { hx: lk, hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx: Expr::IntLit(12346), ry: Expr::IntLit(0), rz: Expr::IntLit(0) }) });
+                            obox: Some(crate::ast::OBox { hx: lk, hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx: Expr::IntLit(12346), ry: Expr::IntLit(0), rz: Expr::IntLit(0) }), emitter: None });
                     }
                     if *v != 2 { return Err(format!("line {}:{}: error[E_LIGHT_BAD_KIND]: sun light kind must be 2", self.line(), self.col())); }
                 }
@@ -3197,7 +3251,7 @@ impl Parser {
                 if let (Some(a), Some(b), Some(c)) = (lit(&ax), lit(&ay), lit(&az)) { if a == 0 && b == 0 && c == 0 { return Err(format!("line {}:{}: error[E_LIGHT_BAD_CONE]: sun aim must be non-zero", self.line(), self.col())); } }
                 self.light_suns += 1;
                 if self.light_suns > 1 { return Err(format!("line {}:{}: error[E_LIGHT_OVER_CAP]: more than 1 sun light", self.line(), self.col())); }
-                return Ok(Stmt::DrawQ { kind, arch, x: ax, y: ay, z: az, r: intensity, tok: Expr::IntLit(0), rgba, obox: None });
+                return Ok(Stmt::DrawQ { kind, arch, x: ax, y: ay, z: az, r: intensity, tok: Expr::IntLit(0), rgba, obox: None, emitter: None });
             }
             if vals.len() == 13 && kind.is_some() && kind == light_kind0 {
                 let mut it = vals.into_iter();
@@ -3219,7 +3273,7 @@ impl Parser {
                 if self.light_spots > 8 { return Err(format!("line {}:{}: error[E_LIGHT_OVER_CAP]: more than 8 spot lights", self.line(), self.col())); }
                 let wrap = |e: Expr| Expr::Call("ang".to_string(), vec![e]);
                 return Ok(Stmt::DrawQ { kind, arch, x, y, z, r: falloff, tok: intensity, rgba,
-                    obox: Some(crate::ast::OBox { hx: ax, hy: ay, hz: az, rx: wrap(range), ry: wrap(inner), rz: wrap(outer) }),
+                    obox: Some(crate::ast::OBox { hx: ax, hy: ay, hz: az, rx: wrap(range), ry: wrap(inner), rz: wrap(outer) }), emitter: None,
                 });
             }
             let box_kind = crate::gen_spec_registry::drawq_kind_id("box");
@@ -3238,7 +3292,7 @@ impl Parser {
                 let rgba = it.next().unwrap();
                 return Ok(Stmt::DrawQ { kind, arch, x, y, z,
                     r: Expr::IntLit(0), tok: mat, rgba,
-                    obox: Some(crate::ast::OBox { hx: Expr::IntLit(0), hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx, ry, rz }),
+                    obox: Some(crate::ast::OBox { hx: Expr::IntLit(0), hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx, ry, rz }), emitter: None,
                 });
             }
             if vals.len() == 9 && kind.is_some() && kind == mesh_kind {
@@ -3254,7 +3308,7 @@ impl Parser {
                 let rgba = it.next().unwrap();
                 return Ok(Stmt::DrawQ { kind, arch, x, y, z,
                     r: mesh_slot, tok: mat, rgba,
-                    obox: Some(crate::ast::OBox { hx: Expr::IntLit(0), hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx, ry, rz }),
+                    obox: Some(crate::ast::OBox { hx: Expr::IntLit(0), hy: Expr::IntLit(0), hz: Expr::IntLit(0), rx, ry, rz }), emitter: None,
                 });
             }
             if vals.len() == 10 && kind.is_some() && kind == box_kind {
@@ -3272,7 +3326,7 @@ impl Parser {
                 return Ok(Stmt::DrawQ {
                     kind, arch, x, y, z,
                     r: Expr::IntLit(0), tok: Expr::IntLit(0), rgba,
-                    obox: Some(crate::ast::OBox { hx, hy, hz, rx, ry, rz }),
+                    obox: Some(crate::ast::OBox { hx, hy, hz, rx, ry, rz }), emitter: None,
                 });
             }
             if vals.len() != 6 {
@@ -3285,7 +3339,7 @@ impl Parser {
             let r = it.next().unwrap();
             let tok = it.next().unwrap();
             let rgba = it.next().unwrap();
-            return Ok(Stmt::DrawQ { kind, arch, x, y, z, r, tok, rgba, obox: None });
+            return Ok(Stmt::DrawQ { kind, arch, x, y, z, r, tok, rgba, obox: None, emitter: None });
         }
         if self.is_kw("draw3di") && matches!(self.peek_at(1), Tok::LParen) {
             // v12: draw3di(verts, nv, idx, ni, x, y, z, yaw, rgba) — the

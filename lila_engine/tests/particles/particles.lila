@@ -1,0 +1,11 @@
+game { title: "PARTICLES"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+sprite #spark (4) { poly [ -2,-2, 2,-2, 2,2, -2,2 ] fill: 0xFFFFFFFF }
+fn init() { save(0, 1); }
+fn update() { save(0, 1); }
+fn draw() {
+  // Off-screen analytic row keeps the Mosaic present path alive; the
+  // emitter below registers an OutArena emitter for this tick.
+  drawq(#boxes, box, 400.0, 400.0, 50.0, 0.5, 0, 0x000000FF);
+  drawq(#boxes, emitter, 32.0, 48.0, 0.0, 0.0, 2.0, 4.0, 20.0, 1.0, 0.5, 0xFFFFFFFF, 0xFFFFFFFF, 0.0, 64);
+}

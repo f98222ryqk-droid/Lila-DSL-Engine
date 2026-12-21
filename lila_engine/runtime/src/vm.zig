@@ -2708,6 +2708,22 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const ox = pop();
                     push(aot_bridge.lila_tile_draw(ox, oy, rgba));
                 },
+                28 => {
+                    const max_count = pop();
+                    const grav = pop();
+                    const col1: i32 = @bitCast(pop());
+                    const col0: i32 = @bitCast(pop());
+                    const size1 = pop();
+                    const size0 = pop();
+                    const life = pop();
+                    const rate = pop();
+                    const speed = pop();
+                    const spread = pop();
+                    const dir = pop();
+                    const y = pop();
+                    const x = pop();
+                    push(aot_bridge.lila_emitter_setup(x, y, dir, spread, speed, rate, life, size0, size1, col0, col1, grav, max_count));
+                },
                 else => {},
             }
         },

@@ -513,6 +513,25 @@ pub enum StrSource {
     Arr(String, Expr, Expr), // array, offset, length
 }
 
+/// Slice 13c: drawq emitter form `drawq(#slot, emitter, x, y, dir, spread,
+/// speed, rate, life, size0, size1, col0, col1, grav, max);` — 13 fields.
+#[derive(Debug, Clone)]
+pub struct Emitter {
+    pub x: Expr,
+    pub y: Expr,
+    pub dir: Expr,
+    pub spread: Expr,
+    pub speed: Expr,
+    pub rate: Expr,
+    pub life: Expr,
+    pub size0: Expr,
+    pub size1: Expr,
+    pub col0: Expr,
+    pub col1: Expr,
+    pub grav: Expr,
+    pub max: Expr,
+}
+
 /// Slice 3b oriented-box argument group: half extents (fixed) and Euler
 /// angles in `ang` units (4096 per turn, fixed-axis X then Y then Z).
 #[derive(Debug, Clone)]
@@ -597,6 +616,10 @@ pub enum Stmt {
         /// `drawq(#slot, box, x,y,z,hx,hy,hz,rx,ry,rz,rgba)`. `r`/`tok`
         /// hold unused zero literals and `rgba` is the shared colour expr.
         obox: Option<OBox>,
+        /// Slice 13c: drawq(#slot, emitter, x,y,dir,spread,speed,rate,life,
+        /// size0,size1,col0,col1,grav,max). Simulation/visual state lives in
+        /// OutArena; codegen lowers it to OP_PHYS_BODY selector 28.
+        emitter: Option<Emitter>,
     },
     /// v12 ARTICULATION — mat4/quat builtins ON TOP OF ARRAYS. A mat4 is 16
     /// consecutive fixed cells (column-major, translation in cells 12..14),
@@ -1274,7 +1297,7 @@ fn walk_call_names_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a str)) {
                 walk_call_names_expr(x2, f);
             }
         }
-        Stmt::DrawQ { x, y, z, r, tok, rgba, obox, .. } => {
+        Stmt::DrawQ { x, y, z, r, tok, rgba, obox, emitter, .. } => {
             // v78 STAGED-B: the archetype atom resolves in the checker; the
             // value args are plain expressions — same walk as draw3d.
             for x2 in [x, y, z, r, tok, rgba] {
@@ -1282,6 +1305,11 @@ fn walk_call_names_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a str)) {
             }
             if let Some(o) = obox {
                 for x2 in [&o.hx, &o.hy, &o.hz, &o.rx, &o.ry, &o.rz] {
+                    walk_call_names_expr(x2, f);
+                }
+            }
+            if let Some(em) = emitter {
+                for x2 in [&em.x, &em.y, &em.dir, &em.spread, &em.speed, &em.rate, &em.life, &em.size0, &em.size1, &em.col0, &em.col1, &em.grav, &em.max] {
                     walk_call_names_expr(x2, f);
                 }
             }

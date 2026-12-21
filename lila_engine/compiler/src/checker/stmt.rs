@@ -690,13 +690,35 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             }
             Ok(())
         }
-        Stmt::DrawQ { kind: _, arch, x, y, z, r: rad, tok, rgba, obox } => {
+        Stmt::DrawQ { kind: _, arch, x, y, z, r: rad, tok, rgba, obox, emitter } => {
             // v78 OPT_RENDER STAGED-B: the analytic-plane feed. Draw-pass
             // only (rows die with the frame), and the #arch atom must name
             // a slot the cart's ::render block declared — codegen only
             // re-resolves the slot index; this arm is the authority.
             if !may_draw(f) {
                 return Err(format!("line {}: drawq is a draw-pass statement (move it into draw() or a presentation helper)", crate::diag::cur_pos()));
+            }
+            if let Some(em) = emitter {
+                for (e, what) in [
+                    (&em.x, "emitter x"), (&em.y, "emitter y"),
+                    (&em.dir, "emitter dir"), (&em.spread, "emitter spread"),
+                    (&em.speed, "emitter speed"), (&em.rate, "emitter rate"),
+                    (&em.life, "emitter life"), (&em.size0, "emitter size0"),
+                    (&em.size1, "emitter size1"), (&em.grav, "emitter grav"),
+                ] {
+                    check_num_arg(e, env, f, r, what)?;
+                }
+                for (e, what) in [(&em.col0, "emitter col0"), (&em.col1, "emitter col1")] {
+                    let vt = expr_type(e, &env.locals, f, r)?;
+                    if vt != VT::Int {
+                        return Err(format!("line {}: {} must be int-typed (0xRRGGBBAA)", crate::diag::cur_pos(), what));
+                    }
+                }
+                let mvt = expr_type(&em.max, &env.locals, f, r)?;
+                if mvt != VT::Int {
+                    return Err(format!("line {}: emitter max must be int-typed (1..512)", crate::diag::cur_pos()));
+                }
+                return Ok(());
             }
             let aname = r.atom_names.get(*arch as usize).cloned()
                 .unwrap_or_else(|| format!("#{}", arch));

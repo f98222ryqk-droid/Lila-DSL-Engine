@@ -422,6 +422,7 @@ pub const OutArena = struct {
     atlas: Region,
     strings: Region,
     ui: Region,
+    particles: Region = .{ .base = 0, .len = 0 },
 
     pub fn from(table: *const LayoutTable) OutArena {
         return .{
@@ -434,6 +435,7 @@ pub const OutArena = struct {
             .atlas = table.atlas,
             .strings = table.strings,
             .ui = table.ui,
+            .particles = .{ .base = 0, .len = 0 },
         };
     }
 
@@ -448,13 +450,14 @@ pub const OutArena = struct {
             .atlas => self.atlas,
             .strings => self.strings,
             .ui => self.ui,
+            .particles => self.particles,
         };
     }
 
     pub fn budget(self: OutArena) u32 {
         return self.code.len +| self.extra.len +| self.stream.len +|
             self.spatial_grid.len +| self.transients.len +| self.drawq.len +|
-            self.atlas.len +| self.strings.len +| self.ui.len;
+            self.atlas.len +| self.strings.len +| self.ui.len +| self.particles.len;
     }
 };
 
