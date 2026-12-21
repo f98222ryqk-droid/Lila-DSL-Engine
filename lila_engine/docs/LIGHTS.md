@@ -62,6 +62,20 @@ Law, one `sunTerm` function inside the same `lightSum`: `intensity * max(0, dot(
 - Four runtimes agree on the sun state hash `0x65756900D7155555`.
 - Frame time (`tests/lights/sun_probes.lila`, 128x96, 1 frame, 7 runs wall time, alone): `LIGHTS` off median 36.55 ms, spread 6.04 ms (min 35.73, max 41.76); `LIGHTS` on median 41.13 ms, spread 22.86 ms (min 35.03, max 57.89). The median move is smaller than the spread; no speedup claim.
 
+## Sun shadow map (Slice 12b-2)
+
+One fixed 256x256 depth map for the single sun. Buffer: `shadow_depth: [256*256]u16`, 131072 bytes, static global in `runtime/src/modal_mesh.zig`, outside `c.mem` and outside the hashed 2 MB image. No SimArena allocation, so no golden gameplay hash changes.
+
+- Orthographic box constants in one place (`modal_mesh.zig`): center `(0, 1.5, 4)` and half extent `8.0` on each light-space axis. The box comes from the demo lights fixtures (spheres and boxes around `z=4`, boxes at `x=-3..3`, terrain near `z=1.5..4.7`).
+- Raster pass writes the same geometry rows the light sum sees: unrotated box, sphere, oriented box, mesh and terrain. Depth is integer Q8.8 (256 units per world unit) in `u16`; depth bias is 32 units (0.125 world units).
+- Compare law in `inSunShadow`: a point is shadowed when its depth is greater than stored depth plus bias. Stored depth closer to the sun wins the depth test. When shadowed, `sunTerm` returns 0; when lit, the existing sun law is unchanged.
+- Knob `SUN_SHADOW` defaults to false. With it off, every 12b-1 number reproduces exactly.
+- Fixture `tests/lights/shadow_probes.lila`: shadowed point `(69,41)` `(255,68,68)` -> `(255,48,48)`; lit point `(50,41)` stays `(255,68,68)`; unlit point `(77,41)` stays `(255,48,48)`. Sabotage makes `inSunShadow` always return false; it compiles and shadowed `(69,41)` equals lit `(50,41)`.
+- Four runtimes agree on state hash `0x95BF0E3CE4839713` at tick 1.
+
+Still missing: cascades, soft shadows (PCF is a 1-texel nearest compare), and shadows from spot or point lights.
+
 Point and spot shadows: not implemented.
 Cascaded shadow maps: not implemented yet.
-Sun shadows: not implemented yet.
+Sun shadows: one 256x256 hard shadow map; no cascades.
+

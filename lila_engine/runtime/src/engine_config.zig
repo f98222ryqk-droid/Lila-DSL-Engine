@@ -98,3 +98,4 @@ pub const SKEL_ANIM: bool = false;
 pub const GLTF_MESH: bool = true;
 pub const MESH_DRAW: bool = true;
 pub const LIGHTS: bool = false;
+pub const SUN_SHADOW: bool = false;

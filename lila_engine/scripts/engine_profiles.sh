@@ -160,5 +160,6 @@ pub const GLTF_MESH: bool = $([ "$P_gltf_mesh" = "1" ] && echo true || echo fals
 /// Slice 11 Mosaic triangle mesh draw path knob.
 pub const MESH_DRAW: bool = $([ "$P_mesh_draw" = "1" ] && echo true || echo false);
 pub const LIGHTS: bool = $([ "$P_lights" = "1" ] && echo true || echo false);
+pub const SUN_SHADOW: bool = false;
 EOF
 }

@@ -31,7 +31,7 @@ if mode in ('probe', 'sabotage'):
 elif mode == 'patch':
     p = sys.argv[2]
     s = open(p).read()
-    old = 'if (has_sun) sum += sunTerm(n);'
+    old = 'if (has_sun) sum += sunTerm(hp, n);'
     assert s.count(old) == 1
     s = s.replace(old, 'if (has_sun) sum += 0;', 1)
     open(p, 'w').write(s)

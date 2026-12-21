@@ -76,8 +76,8 @@ import sys
 p=sys.argv[1]; s=open(p).read()
 old="} else if (r.flags == 0x80) {"
 new="} else if (false and r.flags == 0x80) {"
-assert s.count(old)==1, s.count(old)
-open(p,'w').write(s.replace(old,new,1))
+assert s.count(old)>=1, s.count(old)
+open(p,'w').write(s.replace(old,new))
 PY
 if grep -qF 'false and r.flags == 0x80' "$TMP/sab_src/modal_mesh.zig"; then ok "SABOTAGE landed: mesh opcode row handling disabled in temp modal_mesh.zig"; else bad "SABOTAGE did not land"; fi
 if ( cd "$TMP/sab_src" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/sab_runner" ) >"$TMP/sab_build.log" 2>&1; then
