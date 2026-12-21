@@ -104,6 +104,7 @@ const BUILTIN_CALLS: &[&str] = &[
     "skel_load", "skel_step", "ik_two_bone", "gltf_load",
     "tile_load", "tile_solid_at", "tile_draw",
     "audio_clip_load", "audio_bus", "audio_play", "audio_stop",
+    "audio_fx_add", "audio_fx_clear",
     "dom_create_shader", "dom_shader_source", "dom_compile_shader", "dom_create_program",
     "dom_attach_shader", "dom_link_program", "dom_use_program", "dom_get_attrib_location",
     "dom_get_uniform_location", "dom_enable_vertex_attrib_array", "dom_vertex_attrib_pointer",

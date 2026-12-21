@@ -1,0 +1,12 @@
+game { title: "AUDIO_FX_LP"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+wav_file "music.lilawav"
+fn init() {
+  let b0 = audio_bus(0, 1.0);
+  let b1 = audio_bus(1, 1.0);
+  let e0 = audio_fx_add(1, 0, 16384, 0);
+  let mv = audio_play(1, 0, 1.0, 1);
+  save(0, 1);
+}
+fn update() { save(0, 1); }
+fn draw() {}

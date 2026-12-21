@@ -274,3 +274,192 @@ disk at exit:
   **1.651 ms** (min 1.621, max 3.815, spread 2.194 ms). Median delta
   **+0.159 ms** is smaller than the earlier off spread (1.625 ms), so there
   is **no speedup claim**.
+
+# Slice 14b — per-bus DSP effects (`AUDIO_FX` knob)
+
+Adds optional DSP effects to the Slice 14a 48 kHz Q1.15 mixer. Integer and
+fixed-point arithmetic only; no floats anywhere in the effect or mix path.
+`AUDIO_FX` defaults off in `runtime/src/engine_config.zig` and
+`scripts/engine_profiles.sh`; with the knob off the mix and state layout are
+the 14a path (byte-identical WAV for the 14a demo, see the measured section).
+
+## API and selectors
+
+New builtins:
+
+- `audio_fx_add(bus, kind, p0, p1)` — append one effect slot to a bus.
+  Kinds: **0 low-pass**, **1 delay**, **2 soft clip**. Returns `0` on success.
+- `audio_fx_clear(bus)` — drop all effect slots and effect state on a bus.
+  Returns `0` on success.
+
+Both reuse the existing `OP_PHYS_BODY` selector space: **selector 33** is
+`audio_fx_add` and **selector 34** is `audio_fx_clear` (14a uses selectors
+29..32). No new opcode, wire version or `spec/render_spec.toml` row is added.
+The interpreter, C AOT and LLVM AOT call the bridge exports
+`lila_audio14_fx_add(bus, kind, p0, p1)` and `lila_audio14_fx_clear(bus)`.
+
+Parameters are raw integers (the same raw-cell convention as `audio_bus`):
+
+- **Low-pass (kind 0):** `p0` is the Q1.15 coefficient, raw **0..32767**;
+  `p1` must be `0`. A Lila `fixed` literal is Q24.8 raw (`0.5` is raw `128`),
+  so pass the Q1.15 raw integer (for 0.5 pass `16384`) as an `int`.
+- **Delay (kind 1):** `p0` is the delay in frames, raw **1..4096**; `p1` is
+  the feedback in Q1.15, raw **0..32767**.
+- **Soft clip (kind 2):** `p0` and `p1` must both be `0`.
+- **Bus:** 0..3 (0 master, 1 music, 2 sfx, 3 ui). At most **4 effect slots
+  per bus**; effects run in the order they were added.
+
+Named errors (negative return codes, each checked by the gate fixture
+`tests/audio/audio_fx_errors.lila`):
+
+| Code | Name | When |
+|---:|---|---|
+| `0` | success | add/clear applied |
+| `-1` | `E_AUDIO_FX_BAD_BUS` | bus outside 0..3 (add or clear) |
+| `-2` | `E_AUDIO_FX_BAD_KIND` | kind outside 0..2 |
+| `-3` | `E_AUDIO_FX_BAD_PARAM` | out-of-range/missed parameter (see above) |
+| `-4` | `E_AUDIO_FX_DELAY_CAP` | delay frames above 4096 |
+| `-5` | `E_AUDIO_FX_NO_SLOT` | add to a bus that already has 4 slots |
+
+A failed add validates before changing the bus, so the chain is unchanged.
+
+## Effect laws and mix order
+
+Effects run per bus, in bus order (0, 1, 2, 3), before the master sum. For a
+bus that has at least one effect slot, the chain input is the voice mix in
+Q1.15 units computed with an arithmetic floor shift:
+`x = bus_sum[b] >> 8` (not clamped before the chain, so soft clip can see a
+hot bus). Each effect maps `(l, r)` samples through the chain in slot order.
+The chain output is then multiplied by that bus's Q8.8 gain (bus 0 is
+pre-master unity), summed into the master pre-mix, and the master Q8.8 gain
+is applied once with the 14a `(pre * bg0) >> 24` floor shift and Q1.15 clamp.
+A bus with **zero** effect slots keeps the exact 14a bus term (no `>> 8`
+truncation), so audio with no effects added is bit-identical to 14a.
+
+All right shifts are arithmetic on signed integers: they floor toward
+negative infinity, with no `+ 0.5` rounding term.
+
+### Low-pass (kind 0)
+
+One-pole integer state filter, **per bus, per channel** (each slot has its
+own state, so two low-pass slots on one bus have independent state). State is
+zero when the slot is added or the bus is cleared. For input `x` clamped to
+i16 and previous state `prev`:
+
+```
+y = clamp_i16( prev + ( ((clamp_i16(x) - prev) * coeff_q15) >> 15 ) )
+state = y
+```
+
+`coeff_q15` is `p0`. Coefficient 0 gives `y = prev = 0` forever (silence for
+that bus). Coefficient 32767 is near pass-through.
+
+### Delay (kind 1)
+
+Integer ring buffer of **4096 frames** per channel in the slot. `w` starts
+at 0. Read `d` at `(w + 4096 - delay_frames) & 4095` before writing:
+
+```
+y = clamp_i16( clamp_i16(x) + ((delayed * feedback_q15) >> 15) )
+ring[w] = y
+w = (w + 1) & 4095
+```
+
+Feedback 0 makes `y = clamp_i16(x)` (no echo tail). Frames above 4096 fail
+with `E_AUDIO_FX_DELAY_CAP`. Add frames 0 fails with `E_AUDIO_FX_BAD_PARAM`.
+
+### Soft clip (kind 2)
+
+Per-sample symmetric integer saturation with constants `T = 24576` (0.75),
+`K = 16384` (0.5), `R = 32767 - T = 8191`:
+
+```
+ax = |x|
+if ax <= T:  |y| = ax
+else:        d = ax - T
+             |y| = T + floor(R * d / (d + K))      (integer division, trunc)
+y = sign(x) * |y|, clamped to [-32768, 32767]
+```
+
+The law is monotonic and bounded for all integer `x`, including hot bus
+values outside Q1.15. Example: hot bus input `40960` (sfx peak 10240 times
+voice gain 4.0) maps to `28671`; bypassing soft clip leaves the hot value
+and the final hard clamp reaches magnitude `32768`. `x = -32768` maps to
+`-27306` under this law, not to `-32768`.
+
+## State placement, caps and stripping
+
+Effect state lives inside `MixStorage` (`MixStorageFx`) in the OutArena
+`.audio` section, next to the 14a header/clips/voices/samples pool and
+**outside `c.mem` and outside the state hash**. No effect can move the
+gameplay state hash. Caps: **4 buses**, **4 slots per bus**, **4096 delay
+frames per channel per delay slot**, delay ring 16 KiB per slot. `MixStorage`
+includes the FX field only when `AUDIO_FX` is on; when off it is the exact
+14a layout.
+
+`AUDIO_FX` is a comptime knob in `engine_config.zig` and a knob/profile
+override (`audio_fx`) in `engine_profiles.sh`, default off. With `AUDIO_FX`
+off, `mixTick` takes the 14a loop and the effect functions/rings are not
+referenced or linked (`audio_fx_add`/`audio_fx_clear` are no-op stubs).
+The default engine (audio off, effects off) links neither audio effects nor
+the 14a mixer.
+
+## Fixtures and gate
+
+- `tests/audio/audio.lila` (14a demo) is **unchanged**; its 5-tick render
+  still has sha256 `cd5f39ecb5dac4a8f799037fbe63b54d4149bd634eb0729b80c73e1127a05cae`.
+- New `tests/audio/audio_fx.lila` puts all three effects on different buses:
+  bus 1 low-pass (`coeff 16384`, gain 0.25), bus 2 delay (1024 frames,
+  feedback 16384, gain 0.5), bus 3 soft clip (hot sfx, gain 4.0, bus gain
+  0.5). Isolated fixtures `audio_fx_lp.lila`, `audio_fx_delay.lila`,
+  `audio_fx_clip.lila` each exercise one effect for the sabotage legs.
+  `audio_fx_errors.lila` exercises all five named error codes via SRAM.
+- Gate `scripts/test_audio_fx.sh` (folded into `scripts/test_audio.sh` after
+  the old D1 and 14a legs; old assertions are not changed) with
+  `scripts/check_audio_fx_probe.py`. Covers default-off config, fixtures,
+  offline renders and peaks, 14a sha256, state hash on/off and all four
+  runtimes, C/LLVM WAV byte identity, Wasm size points, FX error codes, and
+  three anti-vacuous sabotages (marker landed before build, sabotaged build
+  compiles, runs and fails the baseline expectation).
+
+## Measured 14b numbers
+
+- All-effects demo (`audio_fx.lila`, 5 ticks): peak **22,767**, 2,558
+  nonzero samples, sha256
+  `f75d84572ab04e112ec52aeb0b1ac565c1ac7b851c74840e37b2e86363138647`
+  on Zig, C AOT and LLVM AOT; state hash at tick 5
+  **`0x0EE8340D99DBA6FF`** on FX on, FX off, AUDIO off, C AOT, LLVM AOT and
+  Wasm.
+- Isolated effects: low-pass peak **11,961** (sabotage coeff 0 -> **0**);
+  delay 15 ticks peak **12,160** with tail from frame 2400 peak **6,080**
+  (sabotage feedback 0 -> tail **0**); soft clip peak **28,671** (sabotage
+  bypass -> magnitude **32,768** hard clamp).
+- FX error codes: `[-1,-2,-3,-3,-4,-3,-3,-3,0,0,0,0,-5,-1,0,0]`.
+- Wasm SIMD size points (ReleaseSmall, same source tree): **audio off**
+  `1,081,598 B` (sha256
+  `5d656bf4beb2a6510087d8d1fe64358046ab401f9023994a1b11d56ee143f2d0`);
+  **audio on, `AUDIO_FX` off** `1,083,915 B` (+2,317 B over off; this
+  includes the 14a mixer plus two tiny no-op FX stub exports); **audio on,
+  `AUDIO_FX` on / all three effects** `1,085,203 B` (+1,288 B over the
+  no-FX build). The committed default engine pin moved from 14a's
+  `1,081,194 B` / `672bdac7...` to the new `1,081,598 B` /
+  `5d656bf4...`; all six Wasm-pin scripts were updated and rerun.
+- Frame time at 128x96, `tests/audio/audio_fx.lila`, 60 frames, 7 runs each
+  (native ReleaseSafe runner, `--frames 60 --timings`): **audio off** median
+  **1.516 ms** (min 1.497, max 1.534, spread 0.037 ms); **audio on, no
+  effects** median **1.746 ms** (min 1.723, max 1.791, spread 0.068 ms);
+  **audio on, all three effects** median **2.031 ms** (min 2.015, max 2.061,
+  spread 0.046 ms). Median deltas (+0.230 ms audio/no-FX over off, +0.285 ms
+  all-FX over audio/no-FX) are larger than the earlier spreads, so these
+  are measured increases, **not a speedup**.
+
+## Not done in Slice 14b
+
+- No reverb, compressor, EQ, chorus or per-voice effect sends; only the
+  three stated per-bus effects, 4 slots per bus, delay capped at 4096 frames.
+- No fractional delay, parameter automation or runtime knob visibility for a
+  game; `AUDIO_FX` is a build profile knob.
+- Wasm cannot write a rendered WAV file and its effect audio is not compared
+  sample-for-sample; the Wasm leg checks the state hash and build size only.
+- No live hardware playback (native ALSA/D1 fallback is not the 14a/14b
+  output path). Ogg/Opus streaming decode and live output are Slice 14c.

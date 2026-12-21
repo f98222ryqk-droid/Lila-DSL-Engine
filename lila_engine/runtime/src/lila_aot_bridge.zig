@@ -1339,6 +1339,15 @@ pub export fn lila_audio14_stop(voice: i32) i32 {
     if (comptime @import("engine_config.zig").AUDIO) return @import("audio.zig").audioStop(voice);
     return 0;
 }
+// Slice 14b: per-bus DSP effects (AUDIO + AUDIO_FX knobs). Selector 33/34.
+pub export fn lila_audio14_fx_add(bus: i32, kind: i32, p0: i32, p1: i32) i32 {
+    if (comptime @import("engine_config.zig").AUDIO and @import("engine_config.zig").AUDIO_FX) return @import("audio.zig").audioFxAdd(bus, kind, p0, p1);
+    return 0;
+}
+pub export fn lila_audio14_fx_clear(bus: i32) i32 {
+    if (comptime @import("engine_config.zig").AUDIO and @import("engine_config.zig").AUDIO_FX) return @import("audio.zig").audioFxClear(bus);
+    return 0;
+}
 
 // ---- v11 ARRAYS (the interpreter's exact mask/mod indexing) -----------------
 // v23.5: element addressing scales by c.arr_wide[id] (1 cell, or 2 for f64

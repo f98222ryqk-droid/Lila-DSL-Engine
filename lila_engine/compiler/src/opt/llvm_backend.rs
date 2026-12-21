@@ -2363,6 +2363,26 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
+        OP_PHYS_BODY if a == 33 => {
+            let p = e.popn(4); // bus, kind, p0, p1
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_audio14_fx_add(i32 {}, i32 {}, i32 {}, i32 {})", v, p[0], p[1], p[2], p[3]));
+                v
+            };
+            e.push(&r);
+            next
+        }
+        OP_PHYS_BODY if a == 34 => {
+            let p = e.popn(1); // bus
+            let r = {
+                let v = e.v();
+                e.w(&format!("{} = call i32 @lila_audio14_fx_clear(i32 {})", v, p[0]));
+                v
+            };
+            e.push(&r);
+            next
+        }
         OP_PHYS_BODY if a == 23 => {
             let p = e.popn(7); // w, tz, ty, tx, end, mid, root
             let r = {
@@ -2998,6 +3018,8 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_audio14_bus(i32, i32)",
     "declare i32 @lila_audio14_play(i32, i32, i32, i32)",
     "declare i32 @lila_audio14_stop(i32)",
+    "declare i32 @lila_audio14_fx_add(i32, i32, i32, i32)",
+    "declare i32 @lila_audio14_fx_clear(i32)",
     "declare i32 @lila_fsm_next(i32, i32, i32)",
     "",
     "declare i32 @lila_ld_garr(i32, i32)",

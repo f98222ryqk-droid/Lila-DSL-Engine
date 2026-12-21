@@ -1711,6 +1711,28 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             Ok(VT::Int)
         }
+        "audio_fx_add" => {
+            if args.len() != 4 {
+                return Err(format!("line {}: audio_fx_add(bus, kind, p0, p1) takes four args", crate::diag::cur_pos()));
+            }
+            for i in 0..4 {
+                let vt = expr_type(&args[i], env, f, r)?;
+                if vt != VT::Fixed && vt != VT::Int {
+                    return Err(format!("line {}: audio_fx_add arg {} must be fixed or int, got {:?}", crate::diag::cur_pos(), i + 1, vt));
+                }
+            }
+            Ok(VT::Int)
+        }
+        "audio_fx_clear" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: audio_fx_clear(bus) takes one arg", crate::diag::cur_pos()));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            if vt != VT::Fixed && vt != VT::Int {
+                return Err(format!("line {}: audio_fx_clear bus must be fixed or int, got {:?}", crate::diag::cur_pos(), vt));
+            }
+            Ok(VT::Int)
+        }
         "ik_two_bone" => {
             if args.len() != 7 {
                 return Err(format!("line {}: ik_two_bone(root, mid, end, tx, ty, tz, weight) takes 7 args", crate::diag::cur_pos()));

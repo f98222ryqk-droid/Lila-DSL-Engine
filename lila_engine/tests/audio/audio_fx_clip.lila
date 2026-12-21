@@ -1,0 +1,12 @@
+game { title: "AUDIO_FX_CLIP"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+wav_file "sfx.lilawav"
+fn init() {
+  let b0 = audio_bus(0, 1.0);
+  let b3 = audio_bus(3, 1.0);
+  let e0 = audio_fx_add(3, 2, 0, 0);
+  let hv = audio_play(3, 0, 4.0, 0);
+  save(0, 1);
+}
+fn update() { save(0, 1); }
+fn draw() {}

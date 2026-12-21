@@ -1,0 +1,12 @@
+game { title: "AUDIO_FX_DELAY"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+wav_file "sfx.lilawav"
+fn init() {
+  let b0 = audio_bus(0, 1.0);
+  let b2 = audio_bus(2, 1.0);
+  let e0 = audio_fx_add(2, 1, 1024, 16384);
+  let sv = audio_play(2, 0, 1.0, 0);
+  save(0, 1);
+}
+fn update() { save(0, 1); }
+fn draw() {}

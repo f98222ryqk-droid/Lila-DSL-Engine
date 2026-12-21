@@ -1181,6 +1181,18 @@ pub const MIX_CLIPS: usize = 8;
 pub const MIX_CLIP_SAMPLES: usize = 131_072;
 pub const MIX_GAIN_MAX: i32 = 1024; // Q8.8: 4.0; unity = 256
 
+// Slice 14b: per-bus DSP effects (AUDIO_FX knob).
+pub const FX_MAX_SLOTS: usize = 4;
+pub const FX_DELAY_MAX: usize = 4096;
+pub const FX_KIND_LOWPASS: i32 = 0;
+pub const FX_KIND_DELAY: i32 = 1;
+pub const FX_KIND_SOFTCLIP: i32 = 2;
+pub const FX_ERR_BAD_BUS: i32 = -1; // E_AUDIO_FX_BAD_BUS
+pub const FX_ERR_BAD_KIND: i32 = -2; // E_AUDIO_FX_BAD_KIND
+pub const FX_ERR_BAD_PARAM: i32 = -3; // E_AUDIO_FX_BAD_PARAM
+pub const FX_ERR_DELAY_CAP: i32 = -4; // E_AUDIO_FX_DELAY_CAP
+pub const FX_ERR_NO_SLOT: i32 = -5; // E_AUDIO_FX_NO_SLOT
+
 const MixHeader = extern struct {
     magic: u32 = 0x41554431, // "AUD1"
     ready: u32 = 0,
@@ -1207,12 +1219,37 @@ const MixVoice = extern struct {
     pos: u32 = 0,
     seq: u32 = 0,
 };
-const MixStorage = extern struct {
+const MixStorageBase = extern struct {
     header: MixHeader,
     clips: [MIX_CLIPS]MixClip,
     voices: [MIX_VOICES]MixVoice,
     samples: [MIX_CLIP_SAMPLES]i16,
 };
+const FxSlot = extern struct {
+    kind: u32, // 1 = low-pass, 2 = delay, 3 = soft clip
+    p0: i32,
+    p1: i32,
+    w: u32,
+    lp_l: i32,
+    lp_r: i32,
+    ring_l: [FX_DELAY_MAX]i16,
+    ring_r: [FX_DELAY_MAX]i16,
+};
+const FxBus = extern struct {
+    count: u32,
+    slots: [FX_MAX_SLOTS]FxSlot,
+};
+const FxStorage = extern struct {
+    buses: [MIX_BUSES]FxBus,
+};
+const MixStorageFx = extern struct {
+    header: MixHeader,
+    clips: [MIX_CLIPS]MixClip,
+    voices: [MIX_VOICES]MixVoice,
+    fx: FxStorage,
+    samples: [MIX_CLIP_SAMPLES]i16,
+};
+const MixStorage = if (engine_config.AUDIO_FX) MixStorageFx else MixStorageBase;
 const MIX_BYTES: usize = @sizeOf(MixStorage);
 
 fn mixStorage() ?*MixStorage {
@@ -1332,6 +1369,200 @@ pub fn audioStop(voice: i32) i32 {
     return 0;
 }
 
+fn fxAddDisabled(bus: i32, kind: i32, p0: i32, p1: i32) i32 {
+    _ = bus; _ = kind; _ = p0; _ = p1;
+    return 0;
+}
+fn fxClearDisabled(bus: i32) i32 {
+    _ = bus;
+    return 0;
+}
+
+/// Add one effect slot to a bus (max 4 slots). Kinds: 0 low-pass (p0 Q1.15
+/// coeff 0..32767, p1 must be 0), 1 delay (p0 frames 1..4096, p1 feedback
+/// Q1.15 0..32767), 2 soft clip (p0=p1=0). Returns 0, or a named negative
+/// code: -1 E_AUDIO_FX_BAD_BUS, -2 E_AUDIO_FX_BAD_KIND, -3
+/// E_AUDIO_FX_BAD_PARAM, -4 E_AUDIO_FX_DELAY_CAP, -5 E_AUDIO_FX_NO_SLOT.
+fn fxAddImpl(bus: i32, kind: i32, p0: i32, p1: i32) i32 {
+    if (bus < 0 or bus >= @as(i32, MIX_BUSES)) return FX_ERR_BAD_BUS;
+    if (kind < 0 or kind > 2) return FX_ERR_BAD_KIND;
+    if (kind == FX_KIND_LOWPASS) {
+        if (p0 < 0 or p0 > 32767 or p1 != 0) return FX_ERR_BAD_PARAM;
+    } else if (kind == FX_KIND_DELAY) {
+        if (p0 > @as(i32, @intCast(FX_DELAY_MAX))) return FX_ERR_DELAY_CAP;
+        if (p0 < 1 or p1 < 0 or p1 > 32767) return FX_ERR_BAD_PARAM;
+    } else {
+        if (p0 != 0 or p1 != 0) return FX_ERR_BAD_PARAM;
+    }
+    const s = mixStorage() orelse return -1;
+    const fb = &s.fx.buses[@intCast(bus)];
+    if (fb.count >= FX_MAX_SLOTS) return FX_ERR_NO_SLOT;
+    const slot = &fb.slots[@intCast(fb.count)];
+    @memset(@as([*]u8, @ptrCast(slot))[0..@sizeOf(FxSlot)], 0);
+    slot.kind = @intCast(kind + 1);
+    slot.p0 = p0;
+    slot.p1 = p1;
+    fb.count += 1;
+    return 0;
+}
+
+/// Remove every effect slot and its state from a bus. Returns 0, or -1
+/// E_AUDIO_FX_BAD_BUS.
+fn fxClearImpl(bus: i32) i32 {
+    if (bus < 0 or bus >= @as(i32, MIX_BUSES)) return FX_ERR_BAD_BUS;
+    const s = mixStorage() orelse return -1;
+    const fb = &s.fx.buses[@intCast(bus)];
+    @memset(@as([*]u8, @ptrCast(fb))[0..@sizeOf(FxBus)], 0);
+    return 0;
+}
+
+pub const audioFxAdd = if (engine_config.AUDIO_FX) fxAddImpl else fxAddDisabled;
+pub const audioFxClear = if (engine_config.AUDIO_FX) fxClearImpl else fxClearDisabled;
+
+inline fn fxClampI16(x: i64) i64 {
+    if (x > 32767) return 32767;
+    if (x < -32768) return -32768;
+    return x;
+}
+
+/// One-pole low-pass step: y = prev + ((clamp(x) - prev) * coeff >> 15),
+/// arithmetic floor shift. State is the previous output.
+fn fxLowPassStep(sl: *const FxSlot, state: *i32, x: i64) i64 {
+    const lp_coeff: i64 = @as(i64, sl.p0); // AUDIO_FX_LP_COEFF
+    const xc = fxClampI16(x);
+    const prev: i64 = state.*;
+    const y = fxClampI16(prev + (((xc - prev) * lp_coeff) >> 15));
+    state.* = @intCast(y);
+    return y;
+}
+
+/// Delay step: y = clamp(x + ((delayed * feedback) >> 15)), then write y to
+/// the 4096-frame ring. Feedback is Q1.15, arithmetic floor shift.
+const FxStereo = struct { l: i64, r: i64 };
+fn fxDelayStep(sl: *FxSlot, l_in: i64, r_in: i64) FxStereo {
+    const dl_fb: i64 = @as(i64, sl.p1); // AUDIO_FX_DELAY_FB
+    const d: usize = @intCast(sl.p0);
+    const w: usize = @intCast(sl.w & (FX_DELAY_MAX - 1));
+    const rpos: usize = (w + FX_DELAY_MAX - d) & (FX_DELAY_MAX - 1);
+    const xl = fxClampI16(l_in);
+    const xr = fxClampI16(r_in);
+    const dl: i64 = sl.ring_l[rpos];
+    const dr: i64 = sl.ring_r[rpos];
+    const yl = fxClampI16(xl + ((dl * dl_fb) >> 15));
+    const yr = fxClampI16(xr + ((dr * dl_fb) >> 15));
+    sl.ring_l[w] = @intCast(yl);
+    sl.ring_r[w] = @intCast(yr);
+    sl.w = @intCast((w + 1) & (FX_DELAY_MAX - 1));
+    return .{ .l = yl, .r = yr };
+}
+
+/// Soft clip law (integer, symmetric): T=24576, K=16384, R=32767-T=8191.
+/// For |x| <= T, y=x. For |x| > T, d=|x|-T and
+/// |y| = T + floor(R*d / (d+K)), sign restored, clamped to Q1.15.
+fn fxSoftClip(x: i64) i64 {
+    const soft_enable: bool = true; // AUDIO_FX_SOFTCLIP_ENABLE
+    if (!soft_enable) return x;
+    const T: i64 = 24576;
+    const R: i64 = 8191;
+    const K: i64 = 16384;
+    const neg = x < 0;
+    const ax: i64 = if (neg) -x else x;
+    var mag: i64 = ax;
+    if (ax > T) {
+        const d = ax - T;
+        mag = T + @divTrunc(R * d, d + K);
+    }
+    const y = if (neg) -mag else mag;
+    return fxClampI16(y);
+}
+
+fn mixTickFxImpl(s: *MixStorage, h: *MixHeader) void {
+    const bg0: i64 = h.bus_gain[0];
+    const bg1: i64 = h.bus_gain[1];
+    const bg2: i64 = h.bus_gain[2];
+    const bg3: i64 = h.bus_gain[3];
+    var f: usize = 0;
+    while (f < MIX_BLOCK) : (f += 1) {
+        var bl: [MIX_BUSES]i64 = .{ 0, 0, 0, 0 };
+        var br: [MIX_BUSES]i64 = .{ 0, 0, 0, 0 };
+        var vi: usize = 0;
+        while (vi < MIX_VOICES) : (vi += 1) {
+            const v = &s.voices[vi];
+            if (v.active == 0) continue;
+            if (v.clip >= MIX_CLIPS) { v.active = 0; continue; }
+            const cl = &s.clips[@intCast(v.clip)];
+            if (cl.loaded == 0 or cl.frames == 0 or cl.channels == 0 or cl.channels > 2) { v.active = 0; continue; }
+            if (v.pos >= cl.frames) {
+                if (v.loop != 0) {
+                    v.pos %= cl.frames;
+                } else {
+                    v.active = 0;
+                    continue;
+                }
+            }
+            const ch: usize = @intCast(cl.channels);
+            const idx: usize = @intCast(cl.offset + v.pos * @as(u32, @intCast(ch)));
+            const sl: i64 = s.samples[idx];
+            const sr: i64 = if (ch == 2) s.samples[idx + 1] else sl;
+            const vb: usize = @intCast(v.bus);
+            bl[vb] += sl * @as(i64, v.gain);
+            br[vb] += sr * @as(i64, v.gain);
+            v.pos += 1;
+            if (v.pos >= cl.frames) {
+                if (v.loop != 0) v.pos = 0 else v.active = 0;
+            }
+        }
+        var pre_l: i64 = 0;
+        var pre_r: i64 = 0;
+        var b: usize = 0;
+        while (b < MIX_BUSES) : (b += 1) {
+            const fx_bus = &s.fx.buses[b];
+            if (fx_bus.count == 0) {
+                // Exact 14a bus term when a bus has no effects.
+                if (b == 0) {
+                    pre_l += bl[0] * 256;
+                    pre_r += br[0] * 256;
+                } else {
+                    const g: i64 = switch (b) { 1 => bg1, 2 => bg2, else => bg3 };
+                    pre_l += bl[b] * g;
+                    pre_r += br[b] * g;
+                }
+            } else {
+                // Bus chain input: voice mix in Q1.15 units (floor of /256),
+                // not clamped before the chain so soft clip sees hot values.
+                var lx: i64 = bl[b] >> 8;
+                var rx: i64 = br[b] >> 8;
+                var si: usize = 0;
+                while (si < @as(usize, fx_bus.count)) : (si += 1) {
+                    const sl = &fx_bus.slots[si];
+                    if (sl.kind == 1) {
+                        lx = fxLowPassStep(sl, &sl.lp_l, lx);
+                        rx = fxLowPassStep(sl, &sl.lp_r, rx);
+                    } else if (sl.kind == 2) {
+                        const o = fxDelayStep(sl, lx, rx);
+                        lx = o.l;
+                        rx = o.r;
+                    } else if (sl.kind == 3) {
+                        lx = fxSoftClip(lx);
+                        rx = fxSoftClip(rx);
+                    }
+                }
+                const g: i64 = if (b == 0) 256 else switch (b) { 1 => bg1, 2 => bg2, else => bg3 };
+                pre_l += lx * g * 256;
+                pre_r += rx * g * 256;
+            }
+        }
+        var ol: i64 = (pre_l * bg0) >> 24;
+        var orr: i64 = (pre_r * bg0) >> 24;
+        if (ol > 32767) ol = 32767;
+        if (ol < -32768) ol = -32768;
+        if (orr > 32767) orr = 32767;
+        if (orr < -32768) orr = -32768;
+        h.out_l[f] = @intCast(ol);
+        h.out_r[f] = @intCast(orr);
+    }
+}
+
 /// One tick = one 256-frame block at 48,000 Hz. Integer mix law:
 ///   bus_sum[b] = sum_i(sample_i16 * voice_gain_q8)
 ///   pre = bus_sum[0] * 256 + bus_sum[1] * gain[1] + bus_sum[2] * gain[2] + bus_sum[3] * gain[3]   (scale 2^16)
@@ -1345,6 +1576,11 @@ pub fn mixTick() void {
     if (!mix_enable) {
         @memset(h.out_l[0..], 0);
         @memset(h.out_r[0..], 0);
+        h.frames_rendered +%= 1;
+        return;
+    }
+    if (comptime engine_config.AUDIO_FX) {
+        mixTickFxImpl(s, h);
         h.frames_rendered +%= 1;
         return;
     }

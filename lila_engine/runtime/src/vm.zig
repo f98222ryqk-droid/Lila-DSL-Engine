@@ -2745,6 +2745,17 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const clip = pop();
                     push(aot_bridge.lila_audio14_clip_load(clip, data_arr));
                 },
+                33 => {
+                    const p1 = pop();
+                    const p0 = pop();
+                    const kind = pop();
+                    const bus = pop();
+                    push(aot_bridge.lila_audio14_fx_add(bus, kind, p0, p1));
+                },
+                34 => {
+                    const bus = pop();
+                    push(aot_bridge.lila_audio14_fx_clear(bus));
+                },
                 else => {},
             }
         },

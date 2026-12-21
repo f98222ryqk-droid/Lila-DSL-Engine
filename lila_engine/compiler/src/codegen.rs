@@ -3373,6 +3373,16 @@ impl<'a> Gen<'a> {
                         self.instrs.push(Instr::a(OP_PHYS_BODY, 31));
                         Ok(VT::Int)
                     }
+                    "audio_fx_add" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 33));
+                        Ok(VT::Int)
+                    }
+                    "audio_fx_clear" => {
+                        for a in args { self.gen_expr(a, env, f, refs)?; }
+                        self.instrs.push(Instr::a(OP_PHYS_BODY, 34));
+                        Ok(VT::Int)
+                    }
                     "audio_clip_load" => {
                         self.gen_expr(&args[0], env, f, refs)?;
                         let aname = match &args[1] {

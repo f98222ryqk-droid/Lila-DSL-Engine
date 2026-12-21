@@ -1,0 +1,33 @@
+game { title: "AUDIO_FX_ERRORS"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+fn init() {
+  // Slot 0: bad bus (-1 E_AUDIO_FX_BAD_BUS).
+  save(0, audio_fx_add(-1, 0, 16384, 0));
+  // Slot 1: bad kind (-2 E_AUDIO_FX_BAD_KIND).
+  save(1, audio_fx_add(0, 9, 0, 0));
+  // Slot 2: low-pass coeff above Q1.15 max (-3 E_AUDIO_FX_BAD_PARAM).
+  save(2, audio_fx_add(0, 0, 32768, 0));
+  // Slot 3: low-pass p1 must be 0 (-3).
+  save(3, audio_fx_add(0, 0, 16384, 1));
+  // Slot 4: delay above 4096 frames (-4 E_AUDIO_FX_DELAY_CAP).
+  save(4, audio_fx_add(0, 1, 4097, 0));
+  // Slot 5: delay frames 0 (-3).
+  save(5, audio_fx_add(0, 1, 0, 0));
+  // Slot 6: delay feedback above Q1.15 max (-3).
+  save(6, audio_fx_add(0, 1, 1024, 32768));
+  // Slot 7: soft clip p0 must be 0 (-3).
+  save(7, audio_fx_add(0, 2, 1, 0));
+  // Four valid slots on bus 0: low-pass, delay, soft clip, soft clip.
+  save(8, audio_fx_add(0, 0, 16384, 0));
+  save(9, audio_fx_add(0, 1, 4096, 16384));
+  save(10, audio_fx_add(0, 2, 0, 0));
+  save(11, audio_fx_add(0, 2, 0, 0));
+  // Fifth valid add fails with -5 E_AUDIO_FX_NO_SLOT.
+  save(12, audio_fx_add(0, 2, 0, 0));
+  // Clear bad bus (-1), clear bus 0 (0), add after clear (0).
+  save(13, audio_fx_clear(-1));
+  save(14, audio_fx_clear(0));
+  save(15, audio_fx_add(0, 2, 0, 0));
+}
+fn update() {}
+fn draw() {}
