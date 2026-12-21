@@ -1,0 +1,24 @@
+game { title: "LIGHT2DOVERCAP"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+sprite #sq (4) { poly [ -4,-4, 4,-4, 4,4, -4,4 ] fill: 0xFFFFFFFF }
+fn init() { }
+fn update() { }
+fn draw() {
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 24, 16, 1.0, 0xFFFFFFFF);
+}

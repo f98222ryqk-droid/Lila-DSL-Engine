@@ -100,3 +100,4 @@ pub const MESH_DRAW: bool = true;
 pub const LIGHTS: bool = false;
 pub const SUN_SHADOW: bool = false;
 pub const SUN_CASCADES: bool = false;
+pub const LIGHTS_2D: bool = false;

@@ -754,6 +754,11 @@ pub export fn lila_drawq_tmesh(pslot: i32, x: i32, y: i32, z: i32, mesh: i32, ma
 pub export fn lila_drawq_light(pslot: i32, lk: i32, x: i32, y: i32, z: i32, fall: i32, inten: i32, rgba: i32) void {
     @setFloatMode(.strict);
     const s: u32 = @as(u32, @bitCast(pslot)) & 0xF;
+    if (lk == 768) {
+        // Slice 13a: 2D light row (flag on DRAWQ_LIGHT), fields x,y,radius,intensity,rgba.
+        @import("drawlist.zig").addLight2D(x, y, z, inten, @as(u32, @bitCast(rgba)));
+        return;
+    }
     const fx: f32 = @as(f32, @floatFromInt(x)) / 256.0;
     const fy: f32 = @as(f32, @floatFromInt(y)) / 256.0;
     const fz: f32 = @as(f32, @floatFromInt(z)) / 256.0;

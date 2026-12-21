@@ -959,6 +959,18 @@ impl<'a> Gen<'a> {
                 }
                 if let Some(o) = obox {
                     if let Some(lk) = crate::gen_spec_registry::drawq_kind_id("light") {
+                        if *kind == Some(lk) && matches!(o.rx, crate::ast::Expr::IntLit(12346)) {
+                            // Slice 13a: 2D light flag on DRAWQ_LIGHT. Push lk=3,x,y,radius,0,intensity,rgba.
+                            self.gen_num_fixed(&o.hx, env, f, refs)?;
+                            self.gen_num_fixed(x, env, f, refs)?;
+                            self.gen_num_fixed(y, env, f, refs)?;
+                            self.gen_num_fixed(z, env, f, refs)?;
+                            self.gen_num_fixed(&Expr::IntLit(0), env, f, refs)?;
+                            self.gen_num_fixed(r, env, f, refs)?;
+                            self.gen_expr(rgba, env, f, refs)?;
+                            self.instrs.push(Instr::a(OP_DRAWQ_LIGHT, slot as i32));
+                            return Ok(());
+                        }
                         if *kind == Some(lk) && !matches!(o.rx, crate::ast::Expr::IntLit(12345)) {
                             // Slice 12a-3a: spot data row (shading not implemented yet).
                             self.gen_num_fixed(&Expr::IntLit(1), env, f, refs)?;

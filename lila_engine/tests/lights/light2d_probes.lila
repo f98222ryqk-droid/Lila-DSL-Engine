@@ -1,0 +1,13 @@
+game { title: "LIGHT2DPROBES"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+sprite #sq (4) { poly [ -24,-24, 24,-24, 24,24, -24,24 ] fill: 0xFFFFFFFF }
+fn init() { }
+fn update() { }
+fn draw() {
+  draw(#sq, 32, 24, 0, 0.25, 0x808080FF);
+  draw(#sq, 100, 24, 0, 0.25, 0x808080FF);
+  draw(#sq, 32, 64, 0, 1.0, 0x808080FF);
+  drawq(#boxes, box, 50.0, 50.0, 50.0, 0.5, 0, 0x000000FF);
+  drawq(#boxes, light, 3, 32, 24, 16, 16.0, 0xFFFFFFFF);
+  drawq(#boxes, light, 3, 32, 64, 16, 16.0, 0xFFFFFFFF);
+}

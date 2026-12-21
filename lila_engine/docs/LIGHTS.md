@@ -96,3 +96,20 @@ Three cascades, no more. Each cascade is its own static 256x256 `u16` Q8.8 depth
 Still missing: soft shadows (PCF is a 1-texel nearest compare), shadows from spot or point lights, and cascade stabilization under camera rotation (boxes are fixed in world space; there is no texel snapping or rotation-stable cascade fit).
 
 Sun cascades: three 256x256 hard maps, fixed 16 m splits, default off.
+
+## 2D lights (Slice 13a)
+
+2D lights only; no tile map, no particles, no normal maps. There are no surface normals in 2D. Law: light colour times scalar falloff times sprite colour.
+
+- Encoding: a stated 2D flag on the existing `DRAWQ_LIGHT` row. `lkind` = 3. Source form: `drawq(#slot, light, 3, x, y, radius, intensity, rgba);`. `x, y, radius, intensity` are Q24.8 fixed; `rgba` is colour `0xRRGGBBAA` (8-bit channels, same as 3D lights). The bridge (`lila_drawq_light`) records the light in `drawlist.zig` static storage (`lights2d[16]`, 16 x 20 = 320 bytes, outside `c.mem` and hashed state). No new opcode.
+- Cap: 16 2D lights per frame. A 17th gives `E_LIGHT_OVER_CAP` ("more than 16 2D lights"). Zero radius gives `E_LIGHT_BAD_FALLOFF`.
+- Integer law, Q12 fixed point in `drawlist.applyLight2D`: for pixel `(px,py)`, `dx = (px<<8)+128 - lx`, `dy = (py<<8)+128 - ly`, `r2 = dx*dx + dy*dy` (Q16.16). Outside or on the radius (`r2 >= radius*radius`) the light contributes 0, so the pixel is byte-identical to today. Inside: `denom = max(256, (r2 + 128) >> 8)` (round-to-nearest Q8.8 distance squared), `att_q12 = trunc(intensity_q24_8 * 4096 / denom)`. This is the 3D point-law form with exponent 2, in Q12. Per light, `term_ch = (light_channel * att_q12) >> 12` (truncated), summed over lights in record order. Final channel: `sprite_ch + ((sprite_ch * min(sum_term, 255)) >> 8)`, clamped to 255. Alpha is unchanged. Rounding order: distance square, denominator round, multiply/divide truncate, term shift truncate, sum, apply shift truncate, clamp.
+- Per-pixel, not per-sprite: the Mosaic 2D present overlay in `runtime/src/runner.zig` applies `drawlist.applyLight2D(x, y, colr)` at each covered pixel. `drawlist.zig` records the lights, `render.zig` emits the sprite stream. Outside every light radius the sprite bytes are unchanged. Lights are presentation only; no golden gameplay hash changes.
+- Knob `LIGHTS_2D` defaults to false. With it off, every current pixel and number reproduces exactly.
+- Probes `tests/lights/light2d_probes.lila` (128x96, sprite colour `(128,128,255)`): centred sprite `(32,24)` goes `(128,128,255)` -> `(255,255,255)`; same sprite outside radius `(100,24)` stays `(128,128,255)`; big sprite spanning the radius edge has inside-edge `(32,76)` `(128,128,255)` -> `(141,141,255)` and outside-edge `(32,82)` stays `(128,128,255)`, proving a soft edge inside one sprite. Sabotage zeroes `applyLight2D` (compiles; deletes orphaned bindings) so lit `(32,24)` and `(32,76)` equal unlit `(128,128,255)`. Assert landed before run.
+- Four runtimes agree on state hash `0xFD45DEB2429DB956` at tick 1.
+- Wasm: this 2D light path is native-presenter only. Wasm does not run the sprite overlay or `applyLight2D`, so the knob does not change Wasm; no Wasm pixel claim is made.
+
+Still missing: tile maps, particles, normal maps, 2D shadows, and Wasm rendering of 2D light pixels.
+
+2D lights: DRAWQ_LIGHT flag lkind=3, cap 16, Q12 falloff, default off.

@@ -3060,9 +3060,10 @@ pub fn main(init: std.process.Init) !void {
                             const x = x_start + xx;
                             if (x < 0 or x >= @as(i32, @intCast(gw))) continue;
                             const o = (@as(usize, @intCast(y)) * gw + @as(usize, @intCast(x))) * 4;
-                            rgba[o] = @truncate(colr >> 16);
-                            rgba[o + 1] = @truncate(colr >> 8);
-                            rgba[o + 2] = @truncate(colr);
+                            const litcol = dl.applyLight2D(x, y, colr);
+                            rgba[o] = @truncate(litcol >> 16);
+                            rgba[o + 1] = @truncate(litcol >> 8);
+                            rgba[o + 2] = @truncate(litcol);
                             rgba[o + 3] = 255;
                         }
                     }

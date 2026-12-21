@@ -128,10 +128,53 @@ var spr_cursor: [c.MAX_SPRITES]u32 = undefined;
 
 // ---------------- lifecycle ----------------
 
+/// Slice 13a: 2D lights, recorded outside c.mem. 16 * 20 = 320 bytes.
+pub const Light2D = extern struct { x: i32, y: i32, radius: i32, intensity: i32, rgba: u32 };
+var lights2d: [16]Light2D = undefined;
+var n_lights2d: u32 = 0;
+pub fn addLight2D(x: i32, y: i32, radius: i32, intensity: i32, rgba: u32) void {
+    if (comptime !@import("engine_config.zig").LIGHTS_2D) return;
+    if (n_lights2d >= 16) return;
+    lights2d[n_lights2d] = .{ .x = x, .y = y, .radius = radius, .intensity = intensity, .rgba = rgba };
+    n_lights2d += 1;
+}
+/// Integer 2D light law in Q12: att = intensity_q8 * 4096 / max(256, round(dist^2*256)).
+/// Out of radius (dist^2 >= radius^2) gives zero, so the pixel is unchanged.
+pub fn applyLight2D(px: i32, py: i32, rgba: u32) u32 {
+    if (comptime !@import("engine_config.zig").LIGHTS_2D) return rgba;
+    if (n_lights2d == 0) return rgba;
+    const px8: i64 = (@as(i64, px) << 8) + 128;
+    const py8: i64 = (@as(i64, py) << 8) + 128;
+    var tr: i64 = 0; var tg: i64 = 0; var tb: i64 = 0;
+    var i: u32 = 0;
+    while (i < n_lights2d) : (i += 1) {
+        const L = lights2d[i];
+        const dx: i64 = px8 - @as(i64, L.x);
+        const dy: i64 = py8 - @as(i64, L.y);
+        const r2: i64 = dx * dx + dy * dy;
+        const rr: i64 = @as(i64, L.radius) * @as(i64, L.radius);
+        if (r2 >= rr) continue;
+        const denom_q8: i64 = @max(256, (r2 + 128) >> 8);
+        const inten: i64 = @max(0, @as(i64, L.intensity));
+        const att_q12: i64 = @divTrunc(inten * 4096, denom_q8);
+        tr += (@as(i64, (L.rgba >> 24) & 0xFF) * att_q12) >> 12;
+        tg += (@as(i64, (L.rgba >> 16) & 0xFF) * att_q12) >> 12;
+        tb += (@as(i64, (L.rgba >> 8) & 0xFF) * att_q12) >> 12;
+    }
+    const sr: i64 = (rgba >> 24) & 0xFF;
+    const sg: i64 = (rgba >> 16) & 0xFF;
+    const sb: i64 = (rgba >> 8) & 0xFF;
+    const nr: u32 = @intCast(@min(255, sr + ((sr * @min(tr, 255)) >> 8)));
+    const ng: u32 = @intCast(@min(255, sg + ((sg * @min(tg, 255)) >> 8)));
+    const nb: u32 = @intCast(@min(255, sb + ((sb * @min(tb, 255)) >> 8)));
+    return (nr << 24) | (ng << 16) | (nb << 8) | (rgba & 0xFF);
+}
+
 /// Per-frame reset — called by render.streamReset (frame start, init,
 /// hot-swap). The batch cache dies with the frame. v32: the mesh list is
 /// a per-frame sibling of the sprite list — same reset, same doctrine.
 pub fn reset() void {
+    n_lights2d = 0;
     n_instances = 0;
     dropped_frame = 0;
     n_batches = 0;
