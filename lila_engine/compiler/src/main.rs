@@ -1,5 +1,5 @@
 //! lilac — the LILA compiler CLI.
-//! subcommands: build, disasm, watch, shader, wavfit
+//! subcommands: build, disasm, watch, shader, wavfit, export
 //!
 //! v23.11: the pipeline LIVES IN THE LIB (src/lib.rs) so the same compiler
 //! builds for the browser editor (wasm32 cdylib). This file is the CLI skin.
@@ -405,10 +405,105 @@ fn dev_watch(
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("usage: lilac <front|build|disasm|watch|shader|render|wavfit|forge|aot|aot-llvm|lsp> [args]");
+        eprintln!("usage: lilac <front|build|disasm|watch|shader|render|wavfit|forge|aot|aot-llvm|lsp|export> [args]");
         std::process::exit(2);
     }
     match args[1].as_str() {
+        // Slice 16: one-command export bundles (web | linux).
+        "export" => {
+            let mut cart: Option<String> = None;
+            let mut target = "web".to_string();
+            let mut out_dir: Option<String> = None;
+            let mut zip = false;
+            let mut title: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--target" => {
+                        if i + 1 >= args.len() {
+                            eprintln!("error: --target needs a value (web | linux)");
+                            std::process::exit(2);
+                        }
+                        target = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "-o" | "--out" => {
+                        if i + 1 >= args.len() {
+                            eprintln!("error: -o needs a directory");
+                            std::process::exit(2);
+                        }
+                        out_dir = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--zip" => {
+                        zip = true;
+                        i += 1;
+                    }
+                    "--title" => {
+                        if i + 1 >= args.len() {
+                            eprintln!("error: --title needs a value");
+                            std::process::exit(2);
+                        }
+                        title = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "-h" | "--help" => {
+                        eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"]");
+                        eprintln!("       builds a runnable bundle; --zip also writes <dir>.zip");
+                        std::process::exit(0);
+                    }
+                    a if a.starts_with('-') => {
+                        eprintln!("error: unknown export option '{}'", a);
+                        eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"]");
+                        std::process::exit(2);
+                    }
+                    a => {
+                        if cart.is_none() {
+                            cart = Some(a.to_string());
+                            i += 1;
+                        } else {
+                            eprintln!("error: unexpected argument '{}'", a);
+                            std::process::exit(2);
+                        }
+                    }
+                }
+            }
+            let Some(cart) = cart else {
+                eprintln!("error[E_EXPORT_NO_CART]: no cart path given");
+                eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"]");
+                std::process::exit(1);
+            };
+            let Some(out_dir) = out_dir else {
+                eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"]");
+                std::process::exit(2);
+            };
+            match lilac::export::export(&cart, &target, &out_dir, zip, title.as_deref()) {
+                Ok(s) => {
+                    let total: u64 = s.files.iter().map(|(_, n)| *n).sum();
+                    let list: Vec<String> = s
+                        .files
+                        .iter()
+                        .map(|(n, b)| format!("{} ({} B)", n, b))
+                        .collect();
+                    println!(
+                        "export: {} -> {} ({} files, {} B): {}",
+                        s.target,
+                        s.out_dir,
+                        s.files.len(),
+                        total,
+                        list.join(", ")
+                    );
+                    if let Some(z) = s.zip_path {
+                        let zb = std::fs::metadata(&z).map(|m| m.len()).unwrap_or(0);
+                        println!("  zip: {} ({} B)", z, zb);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
         // Slice 15d: LSP server over stdin/stdout (JSON-RPC 2.0).
         "lsp" => {
             if args.len() < 3 || args[2] != "--stdio" {

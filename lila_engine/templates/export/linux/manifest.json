@@ -1,0 +1,9 @@
+{
+  "target": "{{TARGET}}",
+  "cart_name": "{{CART_NAME}}",
+  "cart_sha256": "{{CART_SHA256}}",
+  "engine_version": "{{ENGINE_VERSION}}",
+  "git_commit": "{{GIT_COMMIT}}",
+  "build_id": "{{BUILD_ID}}",
+  "source_date_epoch": {{SOURCE_DATE_EPOCH}}
+}

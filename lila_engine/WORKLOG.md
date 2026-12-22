@@ -842,3 +842,56 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   `Math.Pow` only whole compile-time exponent 0..8; `Atan2`/`Tan`/`Exp`/`Log`
   rejected; dict/sprites/music/sfx authoring outside host subset; checker
   columns best-effort.
+
+# Slice 16 — `lilac export` one-command bundles
+
+- **CLI**: `lilac export <cart> [--target web|linux] -o <dir> [--zip]
+  [--title "..."]`; default target `web`; `--zip` writes sibling `<dir>.zip`;
+  help/usage updated. Only `web` and `linux`; other names return named
+  `E_EXPORT_UNSUPPORTED_TARGET` with the target. Missing cart ->
+  `E_EXPORT_NO_CART`; missing template/unknown/malformed/leftover placeholder
+  -> `E_EXPORT_TEMPLATE` (file and placeholder named); IO/bad epoch ->
+  `E_EXPORT_IO`. No downloads and no new crates.
+- **Templates**: `templates/export/web/{index.html,loader.js,manifest.json,
+  README.txt}`, `templates/export/linux/{run.sh,manifest.json,README.txt}`;
+  own single-pass `{{NAME}}` substitution. Web page is standalone canvas +
+  keyboard/pointer/touch, no HUD/demo comments; `loader.js` embeds compiled
+  cart base64 and draws the 14-byte vertex stream; bundle has 5 files. Linux
+  bundle has `run.sh` (`0755`), `lila-runner` (`0755`), `game.libyte`,
+  `manifest.json`, `README.txt`.
+- **Manifest/reproducibility**: fixed key order `target, cart_name,
+  cart_sha256, engine_version, git_commit, build_id, source_date_epoch`; no
+  absolute paths/wall-clock time; `source_date_epoch` default 0. Hand-written
+  stored ZIP: sorted names, UTF-8 flag, fixed attrs/method, DOS UTC mtime
+  from `SOURCE_DATE_EPOCH` (clamped to 1980-01-01 for 0/early). Two clean
+  exports and two `--zip` runs byte-identical; `SOURCE_DATE_EPOCH=1700000000`
+  gives zip mtime 2023-11-14 22:13:20.
+- **Release path**: `front::load_source` + release `compile_source` (same door
+  as `lilac build`, not `--dev`), checked-in release `web/lila.wasm` and
+  `runtime/runner`. Web `game.wasm` is the pinned default **1,081,598 B**
+  sha256 `32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda`
+  (dead-feature strip/knobs preserved, 0 B delta). Truthful scope recorded in
+  `docs/EXPORT.md`: soul cannot enter this path (`docs/DEV_RELOAD.md`), full
+  forge packing needs mapping/corpus and adds files outside these bundles, and
+  the content-addressed render cache belongs to `lilac render`; no new
+  optimizer/cache stage added.
+- **Pins/sizes (`demo/micro.lila`, 60 ticks, `--title "Micro Test"`)**: ABI
+  state hash `0x4FA28A2197DC3F38` equal on Node-instantiated web bundle Wasm +
+  embedded cart, linux exported `run.sh` (rc=0), native runner. Sizes: web
+  **1,090,055 B** (index 604, wasm 1,081,598, loader 6,977, manifest 280,
+  README 596; web zip 1,090,559 B); linux **13,698,699 B** (run.sh 141,
+  runner 13,697,648, game.libyte 138, manifest 282, README 490; linux zip
+  13,699,203 B).
+- **Gate `scripts/test_export.sh`**: `--checks-only` PASS=34 FAIL=0 (files,
+  no `{{`, manifest, dir/zip reproducibility, epoch mtime, Node Wasm hash,
+  linux run.sh hash, named errors); full gate ALL GREEN with 3 asserted
+  sabotage legs landing then going red: skip `{{TITLE}}` substitution
+  (leftover in `index.html`), wall-clock zip mtime (`two --zip exports
+  differ`), drop `cart_sha256` (`web manifest: cart_sha256 ...`). `cargo test
+  --release`: 451 lib + 195 bin pass, 2 ignored; `test_state_gate.sh` 90/90 +
+  9/9; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `test_front_cs.sh` 48 checks; `test_dev_reload.sh` alone PASS 20 FAIL 0.
+- **Still missing / not verified**: no browser playback; no Windows/macOS/
+  Android/iOS targets or real OS install; no signing/installer/icon/metadata
+  packaging; no soul/forge asset pack in export; ZIP only checked via Python
+  `zipfile`.

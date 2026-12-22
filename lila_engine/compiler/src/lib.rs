@@ -61,6 +61,8 @@ pub mod forge;
 pub mod front;
 /// Slice 15d: LSP server (`lilac lsp --stdio`).
 pub mod lsp;
+/// Slice 16: one-command export bundles (`lilac export`).
+pub mod export;
 /// Slice 1 (Sanad part 3): LILA-SSA — the canonical multi-language IR,
 /// its versioned binary + JSON interchange forms, its static verifier and
 /// the mechanical .lila/.ts -> SSA lowering.
