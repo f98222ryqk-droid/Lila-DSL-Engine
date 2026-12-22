@@ -440,6 +440,7 @@ const FRONT_BUILTINS: &[&str] = &[
 
 struct P {
     lang: HostLang,
+    path: String,
     toks: Vec<LexTok>,
     pos: usize,
     /// pending C# attributes (`[LilaPool(...)]`), applied to the next struct
@@ -468,6 +469,10 @@ struct P {
     singletons: Vec<Singleton>,
     /// class declarations (fields + constructor + methods)
     classes: Vec<ClassDecl>,
+    /// C# static class names and their member names: `G.xs` in the host
+    /// source addresses the flat global `xs` (the subset is one flat scope).
+    static_classes: std::collections::HashSet<String>,
+    static_members: std::collections::HashSet<String>,
     /// true while parsing a module-level `const` initializer
     in_module_var: bool,
 
@@ -489,13 +494,22 @@ struct P {
 pub fn parse_host(lang: HostLang, path: &str, text: &str) -> Result<LilaFrontIr, String> {
     // TOTAL: a malformed token stream is a diagnostic with a fix, never a panic
     let toks = HostLexer::tokenize(text).map_err(|e| {
-        format!(
-            "error[front/syntax]: {}\n  --> {}\n   note: check the syntax at that position — the adapter reports lexer errors, it never crashes",
-            e, path
-        )
+        if lang == HostLang::CSharp {
+            let rest = e.strip_prefix("line ").unwrap_or(&e);
+            format!(
+                "error[E_CS_SYNTAX]: {}:{}: host C# lexer error — the adapter reports malformed input, it never crashes",
+                path, rest
+            )
+        } else {
+            format!(
+                "error[front/syntax]: {}\n  --> {}\n   note: check the syntax at that position — the adapter reports lexer errors, it never crashes",
+                e, path
+            )
+        }
     })?;
     let mut p = P {
         lang,
+        path: path.to_string(),
         toks,
         pos: 0,
         pending_pool: None,
@@ -509,6 +523,8 @@ pub fn parse_host(lang: HostLang, path: &str, text: &str) -> Result<LilaFrontIr,
         loop_id: 0,
         singletons: Vec::new(),
         classes: Vec::new(),
+        static_classes: std::collections::HashSet::new(),
+        static_members: std::collections::HashSet::new(),
         in_module_var: false,
         game: None,
         globals: Vec::new(),
@@ -570,6 +586,10 @@ impl P {
             Some(t) => Span { file: 0, line: t.line, col: t.col },
             None => Span::default(),
         }
+    }
+
+    fn at_request_animation_frame_call(&self) -> bool {
+        matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Punct(p)) if *p == "(")
     }
 
     fn peek(&self) -> &Tok {
@@ -637,7 +657,18 @@ impl P {
 
     fn hard(&self, msg: &str) -> String {
         let sp = self.sp();
-        format!("syntax error at {}:{}: {}", sp.line, sp.col, msg)
+        if self.lang == HostLang::CSharp {
+            format!("error[E_CS_SYNTAX]: {}:{}:{}: {}", self.path, sp.line, sp.col, msg)
+        } else {
+            format!("syntax error at {}:{}: {}", sp.line, sp.col, msg)
+        }
+    }
+
+    fn cs_error(&self, sp: Span, code: &str, msg: &str, hint: &str) -> String {
+        format!(
+            "error[{}]: {}:{}:{}: {}\n  --> {}:{}:{}\n   note: {}",
+            code, self.path, sp.line, sp.col, msg, self.path, sp.line, sp.col, hint
+        )
     }
 
     fn vi(&mut self, span: Span, code: DiagCode, msg: &str, hint: &str) {
@@ -769,6 +800,18 @@ impl P {
                 Tok::Ident(k) if k == "class" && self.lang == HostLang::TypeScript => {
                     self.parse_class()?;
                 }
+                Tok::Ident(k) if k == "class" && self.lang == HostLang::CSharp => {
+                    self.parse_cs_class()?;
+                }
+                Tok::Ident(k) if k == "include" && self.lang == HostLang::CSharp => {
+                    let sp = self.sp();
+                    return Err(self.cs_error(
+                        sp,
+                        "E_CS_LUA_MIX",
+                        "host C# and Lua cannot be mixed in one cart",
+                        "compile the Lua behaviour in its own .lua cart, or write the behaviour in C# — one cart has one front end",
+                    ));
+                }
                 Tok::Ident(k) if k == "class" => {
                     let sp = self.sp();
                     self.vi(
@@ -824,6 +867,14 @@ impl P {
                 }
                 Tok::Ident(k) if k == "Lila" => {
                     self.parse_lila_config_stmt()?;
+                }
+                // host bootstrap `requestAnimationFrame(step);` — the LILA
+                // engine calls update() each tick; no host callback is needed.
+                Tok::Ident(k) if k == "requestAnimationFrame"
+                    && self.lang == HostLang::TypeScript
+                    && self.at_request_animation_frame_call() =>
+                {
+                    self.skip_stmt();
                 }
                 // C# modifiers ahead of struct/class
                 Tok::Ident(k) if k == "public" || k == "internal" || k == "partial" || k == "abstract" || k == "sealed" => {
@@ -906,6 +957,27 @@ impl P {
                     self.rs.texts.push((n.to_string(), v.to_string()));
                 }
             }
+            "LilaAnim" => {
+                // [LilaAnim(Name = "bob", Keys = "0 0; 32 20; 64 0")]
+                let get = |k: &str| args.iter().find(|(key, _)| key.eq_ignore_ascii_case(k)).map(|(_, v)| v);
+                if let (Some(n), Some(k)) = (
+                    get("name").and_then(|v| v.as_str()),
+                    get("keys").and_then(|v| v.as_str()),
+                ) {
+                    let mut rows = Vec::new();
+                    for row in k.split(';') {
+                        let mut it = row.split_whitespace();
+                        if let (Some(t), Some(v)) = (it.next(), it.next()) {
+                            if let (Ok(t), Ok(v)) = (t.parse::<u32>(), v.parse::<i32>()) {
+                                rows.push((t, v));
+                            }
+                        }
+                    }
+                    if !rows.is_empty() {
+                        self.rs.anims.push((n.to_string(), rows));
+                    }
+                }
+            }
             "LilaPool" => {
                 let cap = args
                     .iter()
@@ -946,6 +1018,93 @@ impl P {
         Ok(())
     }
 
+    /// C# typed parameter list after `(` was consumed. `Type name`, with
+    /// optional ref/in/out on entity parameters.
+    fn parse_cs_params(&mut self) -> Result<Vec<ParamIr>, String> {
+        let mut params = Vec::new();
+        while !self.at_punct(")") {
+            let psp = self.sp();
+            let mut by_ref = false;
+            while self.eat_any_kw(&["ref", "in", "out"]) {
+                by_ref = true;
+            }
+            let tname = self.expect_ident()?;
+            let spec = self.resolve_type_name(&tname, psp);
+            let pname = self.expect_ident()?;
+            let ty = match &spec {
+                TypeSpec::EntityRef(n) => ParamTy::Entity(n.clone()),
+                TypeSpec::Ty(t) => {
+                    if by_ref {
+                        self.vi(
+                            psp,
+                            DiagCode::FrontSyntax,
+                            "`ref`/`in` is only meaningful on entity parameters",
+                            "scalars pass by value; entities are the mutable row handles",
+                        );
+                    }
+                    ParamTy::Scalar(*t)
+                }
+                _ => {
+                    self.vi(psp, DiagCode::FrontSyntax, "bad parameter type", "scalar or entity");
+                    ParamTy::Scalar(FieldTy::Fixed)
+                }
+            };
+            params.push(ParamIr { name: pname, ty, span: psp });
+            if !self.eat_punct(",") {
+                break;
+            }
+        }
+        Ok(params)
+    }
+
+    /// Parse a C# method whose return type was already validated; the method
+    /// NAME is the next token and `(` follows it.
+    fn parse_cs_method_named(&mut self, sp: Span) -> Result<ClassMethod, String> {
+        let name = self.expect_ident()?;
+        self.expect_punct("(")?;
+        let params = self.parse_cs_params()?;
+        self.expect_punct(")")?;
+        let body = self.parse_block()?;
+        Ok(ClassMethod { name, params, body, span: sp })
+    }
+
+    fn cs_member_type(&mut self, tname: &str, sp: Span, param_ctx: bool) -> (TypeSpec, Option<u32>) {
+        let spec = self.resolve_type_name(tname, sp);
+        let mut arr = match &spec {
+            TypeSpec::FixedArray(_, cap) => Some(*cap),
+            _ => None,
+        };
+        if self.eat_punct("[") {
+            if !self.at_punct("]") {
+                let _ = self.parse_expr();
+            }
+            self.eat_punct("]");
+            arr = Some(arr.unwrap_or(0));
+        }
+        let vi = self.type_violation(&spec, tname, param_ctx);
+        if let Some((code, msg, hint)) = vi {
+            self.vi(sp, code, &msg, &hint);
+        }
+        (spec, arr)
+    }
+
+    fn cs_field_from_type(
+        &mut self,
+        name: &str,
+        spec: &TypeSpec,
+        arr: Option<u32>,
+        sp: Span,
+    ) -> FieldIr {
+        let (ty, arr) = match spec {
+            TypeSpec::Ty(t) => (*t, arr),
+            TypeSpec::FixedArray(t, cap) => (*t, Some(*cap)),
+            TypeSpec::EntityRef(_) | TypeSpec::Chan { .. } => (FieldTy::U(32), arr),
+        };
+        let mut f = FieldIr::new(name, ty, sp);
+        f.arr = arr.filter(|c| *c > 0);
+        f
+    }
+
     fn parse_cs_struct(&mut self) -> Result<(), String> {
         let sp = self.sp();
         self.bump(); // `struct`
@@ -959,26 +1118,144 @@ impl P {
         }
         self.expect_punct("{")?;
         let mut fields = Vec::new();
+        let mut methods: Vec<ClassMethod> = Vec::new();
         while !self.at_punct("}") {
+            if self.eat_punct(";") {
+                continue;
+            }
             let fsp = self.sp();
             // modifiers: public/private/internal/static/readonly
             while self.eat_any_kw(&["public", "private", "internal", "static", "readonly", "const"]) {}
-            // C# field order: TYPE NAME (the type ident was consumed)
             let tname = self.expect_ident()?;
-            let fname = self.expect_ident()?;
-            let (mut f, vi) = self.parse_field_after_name_typed(&fname, fsp, &tname, false)?;
-            let _ = tname; // the type ident is carried into the typed helper
-            if let Some((code, msg, hint)) = vi {
-                self.vi(fsp, code, &msg, &hint);
+            if tname == "void" {
+                methods.push(self.parse_cs_method_named(fsp)?);
+                continue;
             }
-            if self.eat_punct("=") {
-                f.default = self.parse_lit()?;
+            let (spec, arr) = self.cs_member_type(&tname, fsp, false);
+            // a method has `name(` after the return type; a field does not
+            let save = self.pos;
+            if let Some(mname) = self.ident() {
+                if self.at_punct("(") {
+                    if let Some((code, msg, hint)) = self.type_violation(&spec, &tname, false) {
+                        self.vi(fsp, code, &msg, &hint);
+                    }
+                    self.pos = save;
+                    methods.push(self.parse_cs_method_named(fsp)?);
+                    continue;
+                }
+                let fname = mname;
+                let mut f = self.cs_field_from_type(&fname, &spec, arr, fsp);
+                if self.eat_punct("=") {
+                    f.default = self.parse_lit()?;
+                }
+                self.eat_punct(";");
+                fields.push(f);
+            } else {
+                return Err(self.hard("expected struct member name"));
             }
-            self.eat_punct(";");
-            fields.push(f);
         }
         self.expect_punct("}")?;
-        self.entities.push(EntityIr { name, role, fields, span: sp });
+        self.entities.push(EntityIr { name: name.clone(), role, fields: fields.clone(), span: sp });
+        if !methods.is_empty() {
+            // methods of a C# struct become entity-parameter helpers, like
+            // methods of a spawned class (LAW 1: the row is the receiver)
+            self.classes.push(ClassDecl { name, fields, ctor: None, methods, span: sp });
+        }
+        Ok(())
+    }
+
+    /// C# `class Name { fields; constructor; methods }` — a class of scalar
+    /// fields becomes a flat instance (globals + helpers) or a spawned entity,
+    /// exactly like a TypeScript class. Inheritance stays a LAW-1 rejection.
+    fn parse_cs_class(&mut self) -> Result<(), String> {
+        let sp = self.sp();
+        self.bump(); // class
+        let name = self.expect_ident()?;
+        if self.eat_punct(":") {
+            self.vi(
+                sp,
+                DiagCode::Law1State,
+                "inheritance is outside the deterministic subset",
+                "declare every field you need on the one class — LILA state is flat",
+            );
+            while !self.at_punct("{") && !matches!(self.peek(), Tok::Eof) {
+                self.bump();
+            }
+        }
+        self.expect_punct("{")?;
+        let mut fields: Vec<FieldIr> = Vec::new();
+        let mut ctor: Option<ClassCtor> = None;
+        let mut methods: Vec<ClassMethod> = Vec::new();
+        while !self.at_punct("}") {
+            if self.eat_punct(";") {
+                continue;
+            }
+            if matches!(self.peek(), Tok::Eof) {
+                return Err(self.hard("unterminated class"));
+            }
+            let msp = self.sp();
+            while self.eat_any_kw(&["public", "private", "protected", "internal", "readonly"]) {}
+            if self.at_kw("static") {
+                return Err(self.cs_error(
+                    msp,
+                    "E_CS_UNSUPPORTED",
+                    "static members inside a plain class are not in the C# subset",
+                    "put global state in a static class, or use an instance field",
+                ));
+            }
+            // constructor: `Name(params) { ... }`
+            let save = self.pos;
+            if self.at_kw(&name) {
+                self.bump();
+                if self.at_punct("(") {
+                    self.bump();
+                    let mut params: Vec<String> = Vec::new();
+                    while !self.at_punct(")") {
+                        while self.eat_any_kw(&["ref", "in", "out"]) {}
+                        let _t = self.expect_ident()?;
+                        let pn = self.expect_ident()?;
+                        params.push(pn);
+                        if !self.eat_punct(",") {
+                            break;
+                        }
+                    }
+                    self.expect_punct(")")?;
+                    let body = self.parse_block()?;
+                    ctor = Some(ClassCtor { params, body, span: msp });
+                    continue;
+                }
+                self.pos = save;
+            }
+            let tname = self.expect_ident()?;
+            if tname == "void" {
+                methods.push(self.parse_cs_method_named(msp)?);
+                continue;
+            }
+            let (spec, arr) = self.cs_member_type(&tname, msp, false);
+            let mname = self.expect_ident()?;
+            if self.at_punct("(") {
+                if let Some((code, msg, hint)) = self.type_violation(&spec, &tname, false) {
+                    self.vi(msp, code, &msg, &hint);
+                }
+                let params = {
+                    self.expect_punct("(")?;
+                    let p = self.parse_cs_params()?;
+                    self.expect_punct(")")?;
+                    p
+                };
+                let body = self.parse_block()?;
+                methods.push(ClassMethod { name: mname, params, body, span: msp });
+            } else {
+                let mut f = self.cs_field_from_type(&mname, &spec, arr, msp);
+                if self.eat_punct("=") {
+                    f.default = self.parse_lit()?;
+                }
+                self.eat_punct(";");
+                fields.push(f);
+            }
+        }
+        self.expect_punct("}")?;
+        self.classes.push(ClassDecl { name, fields, ctor, methods, span: sp });
         Ok(())
     }
 
@@ -1236,9 +1513,13 @@ impl P {
                 }
             } else {
                 let pname = self.expect_ident()?;
-                self.expect_punct(":")?;
-                let tname = self.expect_ident()?;
-                let spec = self.resolve_type_name(&tname, psp);
+                // Untyped TS parameter (`function step(ts)`) is a `number`.
+                let (spec, tname) = if self.eat_punct(":") {
+                    let tname = self.expect_ident()?;
+                    (self.resolve_type_name(&tname, psp), tname)
+                } else {
+                    (self.resolve_type_name("number", psp), "number".to_string())
+                };
                 let ty = match &spec {
                     TypeSpec::Ty(t) => ParamTy::Scalar(*t),
                     TypeSpec::EntityRef(n) => ParamTy::Entity(n.clone()),
@@ -1368,11 +1649,67 @@ impl P {
         self.fns.push(FnIr { kind, host_name, lila_name, params, defaults, destructured, body, span: sp });
     }
 
+    /// C# array initializer: `{ a, b }`, `new T[] { a, b }`, or `[a, b]`.
+    fn cs_array_items(&mut self, sp: Span) -> Result<Vec<FExpr>, String> {
+        if self.eat_punct("{") {
+            let mut items = Vec::new();
+            while !self.at_punct("}") {
+                items.push(self.parse_expr()?);
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+            self.expect_punct("}")?;
+            return Ok(items);
+        }
+        let e = self.parse_expr()?;
+        match e.kind {
+            FExprKind::Call { name, args } if name == "__arr" => Ok(args),
+            _ => Err(self.cs_error(
+                sp,
+                "E_CS_SYNTAX",
+                "array field needs an array literal initializer",
+                "write `new fixed[] { 1.0, 2.0 }` or `[1.0, 2.0]`",
+            )),
+        }
+    }
+
+    fn cs_static_array_field(
+        &mut self,
+        mname: &str,
+        t: FieldTy,
+        cap: u32,
+        arr: Option<u32>,
+        tsp: Span,
+    ) -> Result<(), String> {
+        let _ = arr;
+        if self.eat_punct("=") {
+            let items = self.cs_array_items(tsp)?;
+            if let Some(fill) = self.array_globals(mname, Some(t), items, tsp) {
+                self.array_inits.extend(fill);
+            }
+        } else if cap > 0 {
+            let mut f = FieldIr::new(mname, t, tsp);
+            f.arr = Some(cap);
+            self.globals.push(f);
+            let mut n = FieldIr::new(&format!("{}_n", mname), FieldTy::U(16), tsp);
+            n.default = Some(Lit { text: "0".into(), kind: LitKind::Int });
+            self.globals.push(n);
+            self.arrays.insert(mname.to_string(), (t, cap));
+        } else {
+            self.vi(tsp, DiagCode::Law3Collections, "array field needs a capacity or initializer", "write `new fixed[] { 1.0, 2.0 }`");
+        }
+        self.eat_punct(";");
+        Ok(())
+    }
+
     /// C# `public static class Sys { ... }` — static fields become globals,
-    /// static methods become fns.
+    /// static methods become fns. Supports queue/stack fields, fixed arrays,
+    /// and a flat class instance (`public static Player p = new Player();`).
     fn parse_cs_static_class(&mut self) -> Result<(), String> {
         self.bump(); // `class`
-        let _name = self.expect_ident()?;
+        let cname = self.expect_ident()?;
+        self.static_classes.insert(cname);
         self.expect_punct("{")?;
         while !self.at_punct("}") {
             match self.peek().clone() {
@@ -1380,10 +1717,7 @@ impl P {
                 Tok::Punct(";") => {
                     self.bump();
                 }
-                Tok::Ident(k) if k == "public" || k == "private" || k == "internal" => {
-                    self.bump();
-                }
-                Tok::Ident(k) if k == "static" => {
+                Tok::Ident(k) if k == "public" || k == "private" || k == "internal" || k == "static" || k == "readonly" => {
                     self.bump();
                     if self.at_kw("class") {
                         self.vi(
@@ -1395,68 +1729,119 @@ impl P {
                         self.skip_braces();
                         continue;
                     }
-                    continue;
                 }
                 Tok::Ident(k) if k == "void" => {
                     self.parse_cs_method()?;
                 }
                 Tok::Ident(_) => {
-                    // typed member: `u8 helper(...) -> method (has `name (`)
-                    //                `u16 t = 0;`          -> field
                     let save = self.pos;
                     let tsp = self.sp();
                     let tyname = self.ident().unwrap_or_default();
-                    if let Some(mname) = self.ident() {
-                        if self.at_punct("(") {
-                            self.pos = save;
-                            self.parse_cs_method()?;
-                            continue;
-                        }
-                        if tyname == "new" {
-                            // `static new ...` — not a thing; recover
-                            self.pos = save;
-                            self.skip_stmt();
-                            continue;
-                        }
-                        // field: <ty> <name> [= lit] ;
-                        if tyname == "var" {
-                            // `static var x = 1;` — C# doesn't have this; treat as local-ish global
-                            let sp2 = tsp;
+                    if tyname == "var" {
+                        if let Some(mname) = self.ident() {
                             if self.eat_punct("=") {
                                 let expr = self.parse_expr()?;
                                 self.expect_punct(";")?;
-                                let kind = expr.kind;
-                                let fty = match kind {
+                                let fty = match &expr.kind {
                                     FExprKind::Lit(Lit { kind: LitKind::Fix, .. }) => FieldTy::Fixed,
                                     FExprKind::Lit(Lit { kind: LitKind::Bool, .. }) => FieldTy::Bool,
                                     _ => FieldTy::S(16),
                                 };
-                                self.globals.push(FieldIr::new(&mname, fty, sp2));
+                                self.globals.push(FieldIr::new(&mname, fty, tsp));
                                 continue;
                             }
+                        }
+                        self.pos = save;
+                        return Err(self.hard("bad class member"));
+                    }
+                    let spec = self.resolve_type_name(&tyname, tsp);
+                    let mut arr = match &spec {
+                        TypeSpec::FixedArray(_, cap) => Some(*cap),
+                        _ => None,
+                    };
+                    if self.eat_punct("[") {
+                        if !self.at_punct("]") {
+                            let _ = self.parse_expr();
+                        }
+                        self.eat_punct("]");
+                        arr = Some(arr.unwrap_or(0));
+                    }
+                    let mname = match self.ident() {
+                        Some(n) => n,
+                        None => {
                             self.pos = save;
-                            self.skip_stmt();
-                            continue;
+                            return Err(self.hard("bad class member"));
                         }
-                        let (mut field, vi) = self.parse_field_after_name_typed(&mname, tsp, &tyname, false)?;
-                        if let Some((code, msg, hint)) = vi {
-                            self.vi(tsp, code, &msg, &hint);
-                        }
-                        if self.eat_punct("=") {
-                            field.default = self.parse_lit()?;
-                        }
-                        self.eat_punct(";");
-                        // channel-typed globals become queue/stack decls
-                        let spec = self.resolve_peeked(&tyname, tsp);
-                        match spec {
-                            TypeSpec::Chan { cap, is_queue } => {
-                                self.chans.push(ChanIr { name: mname, cap, is_queue, span: tsp });
-                            }
-                            _ => self.globals.push(field),
-                        }
+                    };
+                    if self.at_punct("(") {
+                        self.pos = save;
+                        self.parse_cs_method()?;
                         continue;
                     }
-                    return Err(self.hard("bad class member"));
+                    if !matches!(spec, TypeSpec::EntityRef(_) | TypeSpec::Chan { .. }) {
+                        if let Some((code, msg, hint)) = self.type_violation(&spec, &tyname, false) {
+                            self.vi(tsp, code, &msg, &hint);
+                        }
+                    }
+                    self.static_members.insert(mname.clone());
+                    match spec {
+                        TypeSpec::Chan { cap, is_queue } => {
+                            self.eat_punct(";");
+                            if cap == 0 {
+                                self.vi(tsp, DiagCode::Law3Collections, "queue/stack capacity must be >= 1", "write RingQueue<u8, 64> / LilaStack<u8, 64>");
+                            } else {
+                                self.chans.push(ChanIr { name: mname, cap, is_queue, span: tsp });
+                            }
+                        }
+                        TypeSpec::EntityRef(cls) => {
+                            // flat class instance: `static Player p = new Player(0.0);`
+                            self.expect_punct("=")?;
+                            let prev = self.in_module_var;
+                            self.in_module_var = true;
+                            let parsed = self.parse_expr();
+                            self.in_module_var = prev;
+                            let expr = parsed?;
+                            self.expect_punct(";")?;
+                            match expr.kind {
+                                FExprKind::Call { name: cname, args } if cname == "__newargs" => {
+                                    let mut it = args.into_iter();
+                                    let _cls_again = it.next();
+                                    self.singletons.push(Singleton {
+                                        var: mname,
+                                        class: cls,
+                                        args: it.collect(),
+                                        span: tsp,
+                                    });
+                                }
+                                _ => {
+                                    self.vi(
+                                        tsp,
+                                        DiagCode::Law3Collections,
+                                        "a flat class instance is built once at compile time",
+                                        "write `public static Player p = new Player(0.0);` — constructor arguments must be literals",
+                                    );
+                                }
+                            }
+                        }
+                        TypeSpec::FixedArray(t, cap) => {
+                            self.cs_static_array_field(&mname, t, cap, arr, tsp)?;
+                        }
+                        TypeSpec::Ty(t) if arr.is_some() => {
+                            self.cs_static_array_field(&mname, t, arr.unwrap_or(0), arr, tsp)?;
+                        }
+                        TypeSpec::Ty(t) => {
+                            let mut f = FieldIr::new(&mname, t, tsp);
+                            if self.eat_punct("=") {
+                                f.default = self.parse_lit()?;
+                            }
+                            self.eat_punct(";");
+                            self.globals.push(f);
+                        }
+                        _ => {
+                            self.skip_stmt();
+                        }
+                    }
+                    continue;
                 }
                 other => return Err(self.hard(&format!("bad class member: {:?}", other))),
             }
@@ -1503,10 +1888,22 @@ impl P {
             match k.as_str() {
                 "let" | "const" | "var" => return self.parse_let(sp),
                 "console" if self.lang == HostLang::TypeScript => return self.parse_console_stmt(sp),
+                "requestAnimationFrame"
+                    if self.lang == HostLang::TypeScript
+                        && self.at_request_animation_frame_call() =>
+                {
+                    self.skip_stmt();
+                    return Ok(FStmt {
+                        span: sp,
+                        kind: FStmtKind::Nop {
+                            note: "host requestAnimationFrame(step) — the LILA engine calls update() each tick".into(),
+                        },
+                    });
+                }
                 "if" => return self.parse_if(sp),
                 "else" => return Err(self.hard("`else` without a preceding `if`")),
                 "while" => return self.parse_while(sp),
-                "switch" if self.lang == HostLang::TypeScript => return self.parse_switch(sp),
+                "switch" => return self.parse_switch(sp),
                 "for" if self.lang == HostLang::TypeScript => return self.parse_for_ts(sp),
                 "foreach" if self.lang == HostLang::CSharp => return self.parse_foreach_cs(sp),
                 "for" if self.lang == HostLang::CSharp => return self.parse_for_cs(sp),
@@ -1620,22 +2017,83 @@ impl P {
         }
     }
 
-    /// A C# typed local (`u8 i = 0;`) — detected at statement start.
+    /// A C# typed local (`u8 i = 0;`, `fixed[] a = new fixed[] { ... };`).
     fn parse_typed_local(&mut self, sp: Span) -> Result<Option<FStmt>, String> {
         let save = self.pos;
-        let tname = self.ident().unwrap_or_default();
-        if let Some(name) = self.ident() {
-            if self.at_punct("=") {
-                if let TypeSpec::Ty(t) = self.resolve_type_name_quiet(&tname) {
-                    self.bump(); // =
-                    let expr = self.parse_expr()?;
-                    self.expect_punct(";")?;
-                    return Ok(Some(FStmt { span: sp, kind: FStmtKind::Let { name, ty: Some(t), expr } }));
-                }
+        let tname = match self.ident() {
+            Some(t) => t,
+            None => {
+                self.pos = save;
+                return Ok(None);
+            }
+        };
+        let spec = if tname == "FixedArray" && self.at_punct("<") {
+            let (t, cap) = self.parse_generic_tn();
+            TypeSpec::FixedArray(t, cap)
+        } else {
+            self.resolve_type_name_quiet(&tname)
+        };
+        let mut is_arr = matches!(spec, TypeSpec::FixedArray(_, _));
+        if !is_arr && self.eat_punct("[") {
+            if !self.at_punct("]") {
+                let _ = self.parse_expr();
+            }
+            if self.eat_punct("]") {
+                is_arr = true;
             }
         }
-        self.pos = save;
-        Ok(None)
+        let name = match self.ident() {
+            Some(n) => n,
+            None => {
+                self.pos = save;
+                return Ok(None);
+            }
+        };
+        if !self.at_punct("=") {
+            self.pos = save;
+            return Ok(None);
+        }
+        let elem_ty = match &spec {
+            TypeSpec::Ty(t) => Some(*t),
+            TypeSpec::FixedArray(t, _) => Some(*t),
+            _ => None,
+        };
+        let Some(t) = elem_ty else {
+            self.pos = save;
+            return Ok(None);
+        };
+        self.bump(); // =
+        let expr = if is_arr && self.at_punct("{") {
+            let items = self.cs_array_items(sp)?;
+            FExpr { span: sp, kind: FExprKind::Call { name: "__arr".into(), args: items } }
+        } else {
+            self.parse_expr()?
+        };
+        self.expect_punct(";")?;
+        if is_arr {
+            let args = match expr.kind {
+                FExprKind::Call { name, args } if name == "__arr" => args,
+                _ => {
+                    return Err(self.cs_error(
+                        sp,
+                        "E_CS_SYNTAX",
+                        "array local needs an array literal initializer",
+                        "write `fixed[] a = new fixed[] { 1.0, 2.0 };` or `fixed[] a = [1.0, 2.0];`",
+                    ));
+                }
+            };
+            if let Some(fill) = self.array_globals(&name, Some(t), args, sp) {
+                self.local_arrays.insert(name.clone());
+                self.pending.extend(fill);
+            }
+            return Ok(Some(FStmt {
+                span: sp,
+                kind: FStmtKind::Nop {
+                    note: format!("`{}` is a fixed LILA array; its cells are filled here", name),
+                },
+            }));
+        }
+        Ok(Some(FStmt { span: sp, kind: FStmtKind::Let { name, ty: Some(t), expr } }))
     }
 
     fn resolve_type_name_quiet(&self, tname: &str) -> TypeSpec {
@@ -2450,10 +2908,18 @@ impl P {
                     };
                     e = match counter {
                         Some(c) => FExpr { span: e.span, kind: FExprKind::Ident(c) },
-                        None => FExpr {
-                            span: e.span,
-                            kind: FExprKind::Field { base: Box::new(e), name },
-                        },
+                        None => {
+                            // C# `StaticClass.field` addresses the flat global.
+                            let strip = matches!(&e.kind, FExprKind::Ident(b) if self.static_classes.contains(b) && self.static_members.contains(&name));
+                            if strip {
+                                FExpr { span: e.span, kind: FExprKind::Ident(name) }
+                            } else {
+                                FExpr {
+                                    span: e.span,
+                                    kind: FExprKind::Field { base: Box::new(e), name },
+                                }
+                            }
+                        }
                     };
                 }
             } else if self.eat_punct("[") {
@@ -2628,10 +3094,20 @@ impl P {
         }
     }
 
-    /// C# `new`-expression: only the Spawn/Push initializer shape is legal.
+    /// C# `new`-expression: spawn/push initializer, array literal, or a
+    /// module-level constructor call. Runtime allocation stays rejected.
     fn parse_new_expr(&mut self, sp: Span) -> Result<FExpr, String> {
         self.bump(); // new
         let ty = self.expect_ident()?;
+        // `new fixed[] { ... }` / `new fixed[4] { ... }` — a fixed array literal
+        if self.eat_punct("[") {
+            if !self.at_punct("]") {
+                let _ = self.parse_expr();
+            }
+            self.expect_punct("]")?;
+            let items = self.cs_array_items(sp)?;
+            return Ok(FExpr { span: sp, kind: FExprKind::Call { name: "__arr".into(), args: items } });
+        }
         let heap = |p: &mut P, sp: Span, ty: &str| {
             p.vi(
                 sp,
@@ -2736,6 +3212,14 @@ impl P {
             self.bump();
             return Ok(FExpr { span: sp, kind: FExprKind::Ident(id) });
         }
+        if self.lang == HostLang::CSharp && id == "Lua" {
+            return Err(self.cs_error(
+                sp,
+                "E_CS_LUA_MIX",
+                "host C# and Lua cannot be mixed in one cart",
+                "compile the Lua behaviour in its own .lua cart, or write the behaviour in C# — one cart has one front end",
+            ));
+        }
         // blocked host roots — ANY use is a LAW-2 rejection
         if let Some((why, hint)) = math_map::blocked_root(self.lang, &id) {
             self.bump();
@@ -2818,6 +3302,77 @@ impl P {
             }
             "Math" | "math" => {
                 let lower = name.to_ascii_lowercase();
+                if self.lang == HostLang::CSharp {
+                    let call = |sp: Span, n: &str, a: Vec<FExpr>| FExpr {
+                        span: sp,
+                        kind: FExprKind::Call { name: n.into(), args: a },
+                    };
+                    match lower.as_str() {
+                        "sin" | "cos" if args.len() == 1 => {
+                            let a = args.into_iter().next().unwrap();
+                            let is_ang = matches!(&a.kind, FExprKind::Call { name: n, .. } if n == "ang");
+                            let a = if is_ang { a } else { call(sp, "ang", vec![a]) };
+                            return Ok(call(sp, if lower == "sin" { "sin" } else { "cos" }, vec![a]));
+                        }
+                        "sqrt" if args.len() == 1 => {
+                            // Q24.8 path: the deterministic software root
+                            let x = call(sp, "f32", args);
+                            let r = call(sp, "fsqrt", vec![x]);
+                            return Ok(call(sp, "fixed", vec![r]));
+                        }
+                        "pow" if args.len() == 2 => {
+                            let mut it = args.into_iter();
+                            let base = it.next().unwrap();
+                            let exp = it.next().unwrap();
+                            if let FExprKind::Lit(Lit { kind: LitKind::Int, text }) = &exp.kind {
+                                if let Ok(n) = text.parse::<u32>() {
+                                    if n <= 8 {
+                                        if n == 0 {
+                                            return Ok(FExpr { span: sp, kind: FExprKind::Lit(Lit { text: "1.0".into(), kind: LitKind::Fix }) });
+                                        }
+                                        let mut acc = base.clone();
+                                        for _ in 1..n {
+                                            acc = FExpr {
+                                                span: sp,
+                                                kind: FExprKind::Binary { op: BOp::Mul, lhs: Box::new(acc), rhs: Box::new(base.clone()) },
+                                            };
+                                        }
+                                        return Ok(acc);
+                                    }
+                                }
+                            }
+                            self.vi(
+                                sp,
+                                DiagCode::Law2Numbers,
+                                "Math.Pow needs a whole-number exponent 0..8 known at compile time",
+                                "write the product (`x * x * x`), or precompute into a table — the fixed path has no runtime pow",
+                            );
+                            return Ok(self.dummy_expr(sp));
+                        }
+                        "hypot" if args.len() >= 2 => {
+                            let mut it = args.into_iter();
+                            let first = it.next().unwrap();
+                            let mut acc = FExpr {
+                                span: sp,
+                                kind: FExprKind::Binary { op: BOp::Mul, lhs: Box::new(first.clone()), rhs: Box::new(first) },
+                            };
+                            for a in it {
+                                let sq = FExpr {
+                                    span: sp,
+                                    kind: FExprKind::Binary { op: BOp::Mul, lhs: Box::new(a.clone()), rhs: Box::new(a) },
+                                };
+                                acc = FExpr {
+                                    span: sp,
+                                    kind: FExprKind::Binary { op: BOp::Add, lhs: Box::new(acc), rhs: Box::new(sq) },
+                                };
+                            }
+                            let x = call(sp, "f32", vec![acc]);
+                            let r = call(sp, "fsqrt", vec![x]);
+                            return Ok(call(sp, "fixed", vec![r]));
+                        }
+                        _ => {}
+                    }
+                }
                 // Slice 2: Math.random routes to liblila_sim SplitMix64.
                 if lower == "random" {
                     if !args.is_empty() {
@@ -3163,7 +3718,28 @@ impl P {
                 })
             }
             "count" => Ok(FExpr { span: sp, kind: FExprKind::Call { name: "count".into(), args } }),
-            "rand" => Ok(FExpr { span: sp, kind: FExprKind::Call { name: "rand".into(), args } }),
+            "rand" => {
+                // LILA's rand(N) needs the upper bound. The host table spells
+                // Lila.Rand() with no argument: keep that spelling and give it
+                // the full 16-bit range, which is a plain deterministic LCG
+                // draw and matches rand(65536). Rand(N) stays rand(N).
+                let args = if args.is_empty() {
+                    vec![FExpr { span: sp, kind: FExprKind::Lit(Lit { text: "65536".into(), kind: LitKind::Int }) }]
+                } else {
+                    args
+                };
+                Ok(FExpr { span: sp, kind: FExprKind::Call { name: "rand".into(), args } })
+            }
+            "qpop" => Ok(FExpr { span: sp, kind: FExprKind::Call { name: "qpop".into(), args } }),
+            "qlen" => Ok(FExpr { span: sp, kind: FExprKind::Call { name: "qlen".into(), args } }),
+            "spop" => Ok(FExpr { span: sp, kind: FExprKind::Call { name: "spop".into(), args } }),
+            "slen" => Ok(FExpr { span: sp, kind: FExprKind::Call { name: "slen".into(), args } }),
+            "lua" | "luaexec" | "runlua" => Err(self.cs_error(
+                sp,
+                "E_CS_LUA_MIX",
+                "host C# and Lua cannot be mixed in one cart",
+                "compile the Lua behaviour in its own .lua cart, or write the behaviour in C# — one cart has one front end",
+            )),
             "ang" => Ok(FExpr { span: sp, kind: FExprKind::Call { name: "ang".into(), args } }),
             // v90: angle -> radians, the safe way to use an atan2 result as a
             // plain number (Math.atan2 returns engine angle units)

@@ -1,0 +1,22 @@
+game { title: "CS QUEUE"  width: 96  height: 64  wrap: false }
+global {
+  t: u16 = 0
+  acc: u16 = 0
+}
+queue Q (64);
+stack S (64);
+fn update() {
+  t = t + 1;
+  qpush(Q, 1);
+  qpush(Q, 2);
+  spush(S, 3);
+  spush(S, 4);
+  acc = acc + qpop(Q) + spop(S);
+  if (t % 4 == 0) {
+    qpush(Q, 7);
+    spush(S, 9);
+  }
+}
+fn draw() {
+  draw_num(acc + qlen(Q) + slen(S), 1, 1, 0xFF);
+}

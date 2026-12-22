@@ -1,0 +1,18 @@
+game { title: "CS CLASS"  width: 96  height: 64  wrap: false }
+global {
+  t: u16 = 0
+  p_x: fixed = 4.0
+  p_y: fixed = 0.0
+}
+fn update() {
+  t = t + 1;
+  call p_Move(1.0, 0.5);
+}
+fn draw() {
+  drawq(#orbs, p_x, p_y, 0.0, 1.0, 0, 0xFF);
+  draw_num(t, 1, 1, 0xFF);
+}
+fn p_Move(dx: fixed, dy: fixed) {
+  p_x = p_x + dx;
+  p_y = p_y + dy;
+}

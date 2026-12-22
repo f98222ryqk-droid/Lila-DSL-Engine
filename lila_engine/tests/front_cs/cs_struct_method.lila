@@ -1,0 +1,24 @@
+game { title: "CS STRUCT METHOD"  width: 96  height: 64  wrap: false }
+global {
+  t: u16 = 0
+}
+entity Orb {
+  x: fixed
+  y: fixed = 0.0
+}
+fn init() {
+  spawn Orb { x: 2.0 };
+}
+fn update(e: Orb) {
+  call Orb_Step(e, 1.0);
+  t = t + 1;
+}
+fn draw(e: Orb) {
+  drawq(#orbs, e.x, e.y, 0.0, 1.0, 0, 0xFF);
+}
+fn draw() {
+  draw_num(t, 1, 1, 0xFF);
+}
+fn Orb_Step(self_: Orb, dx: fixed) {
+  self_.x = self_.x + dx;
+}

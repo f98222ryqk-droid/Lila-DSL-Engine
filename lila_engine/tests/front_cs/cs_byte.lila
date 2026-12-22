@@ -1,0 +1,15 @@
+game { title: "CS BYTE"  width: 96  height: 64  wrap: false }
+global {
+  t: u16 = 0
+  aim: u16 = 48
+}
+fn update() {
+  t = t + 1;
+  aim = aim + 1;
+  if (aim > 60) {
+    aim = 48;
+  }
+}
+fn draw() {
+  draw_num(aim, 1, 1, 0xFF);
+}

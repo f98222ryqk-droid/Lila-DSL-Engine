@@ -11,9 +11,11 @@ A TypeScript or C# developer never writes `.lila` text. Each host-language
 frontend is a small, standalone pass that parses its NATIVE syntax and
 lowers it into **one shared Rust data structure, `LilaFrontIr`**
 (`compiler/src/front/ir.rs`), which sits right above `checker::check`.
-There is no per-language code generator, no ".lila text emitter" step in
-the build path, and no drift between languages: the four mapping LAWS are
-shared tables, the IR is shared, the rest of the compiler is shared.
+There is no per-language code generator, and no drift between languages:
+the four mapping LAWS are shared tables, the IR is shared, the lowering is
+a text round-trip through the real `.lila` parser (so what `--emit-lila`
+prints is exactly what the compiler consumes), and the rest of the compiler
+is shared.
 
 ## The CLI doors
 
@@ -68,19 +70,22 @@ How any mainstream language fits LILA. Each law has a loud rejection rule
 | --- | --- | --- | --- |
 | **LAW 1 State & Entities** | `struct Enemy { fixed x; u8 hp; }` / `interface Enemy { x: fixed; hp: u8; }` / `class Player { x: number; move(dx: number) {} }` | `EntityDecl` + `FieldDecl` (mangled + display names); a class gains a mapping (see *Classes* below) | reference semantics: `string`, `object`, closures/arrows, `null`, inheritance, getters/setters |
 | **LAW 2 Numbers** | `fixed`/`fp`/`number`/`float` → Q24.8; `double` → f64; `byte`..`ushort` → u8..u16; `long` → i64 | `Ty::Fixed/F64/U/S/I64` | `int`/`uint` don't fit (narrow ints cap at 16 bits — guidance offers u16/s16 or i64/u64); implicit fixed→int narrowing; wall-clock / RNG / I/O APIs (`DateTime`, `Date`, `Random`, `console`, `fetch`, …) |
-| **LAY 3 Collections** | `FixedArray<T, N>`, `Pool<T, N>` (`Lila.pool` / `[LilaPool]`), `RingQueue<T, N>`, `LilaStack<T, N>`, a module-level `const xs = [1, 2, 3];` | `arr`, `pool`, `queue`, `stack` | `new List<T>()`, `new Dictionary<,>`, an array literal inside a function, any `new X(...)` inside a function |
+| **LAW 3 Collections** | `FixedArray<T, N>`, `Pool<T, N>` (`Lila.pool` / `[LilaPool]`), `RingQueue<T, N>`, `LilaStack<T, N>`, module-level `const xs = [1, 2, 3];` / C# `fixed[] xs = new fixed[] { ... }`, local array literals | `arr`, `pool`, `queue`, `stack` | `new List<T>()`, `new Dictionary<,>`, any `new X(...)` inside a function (local array literals are accepted: their cells become flat cart state) |
 | **LAW 4 Systems & Loops** | `Update(ref Enemy e)` / `Update()` / `Draw(in Enemy e)` / `Draw()` / `Init()`; `function update(e: Enemy)` | `FnKind::{UpdateEnt, Update0, DrawEnt, Draw0, Init}` | state writes inside `Draw*` (spawn/kill/push/field/global writes); non-canonical for-loop shapes |
 
 ### Deterministic math & RNG (LAW 2's table, `front/math_map.rs`)
 
 | Host call | LILA intrinsic | note |
 | --- | --- | --- |
-| `Math.Sin` / `Math.sin` | `sin` | LUT, bit-exact Q24.8 (takes `ang` — wrap with `Lila.ang(x)`) |
-| `Math.Cos` | `cos` | LUT |
+| `Math.Sin` / `Math.sin` | `sin` | LUT, bit-exact Q24.8; LILA takes `ang`, and the C# adapter wraps a non-`ang` argument as `ang(x)` (`Math.Sin(1.0)` -> `sin(ang(1.0))`) |
+| `Math.Cos` | `cos` | LUT; C# wraps a non-`ang` argument as `ang(x)` |
 | `Math.Abs` | `abs` | |
 | `Math.Min` / `Max` | `min` / `max` | |
 | `Math.Floor` / `Ceiling` / `Round` | `floor` / `ceil` / `round` | |
-| `Math.Sqrt` / `Pow` / … | BLOCKED | no Tier-0 intrinsic — guidance suggests rationalizing / LUTs |
+| `Math.Sqrt(x)` | `fixed(fsqrt(f32(x)))` | the engine's exact software root (Q24.8 result) |
+| `Math.Pow(x, n)` | product of `n` copies of `x` | compile-time whole `n` in `0..=8`; any other exponent/argument is a `law-2/numbers` rejection with the product form as the fix |
+| `Math.Hypot(x, y[, z])` | `fixed(fsqrt(f32(x*x + y*y [+ z*z])))` | two or three arguments |
+| `Math.Tan` / `Exp` / `Log` / `asin` / `acos` / `Atan2`-outside-table | BLOCKED for C# `Tan/Exp/Log/asin/acos` | outside the deterministic LUT/CORDIC vocabulary, with a plain-words fix; TS `Math.atan2` is supported through the CORDIC opcode |
 | `Math.random` / `Random` / `DateTime` / `Date` / `console` / `fetch` / … | BLOCKED | determinism is a compile-time property |
 
 Unknown `Math` members are rejected as *untracked host math* — never
@@ -130,7 +135,7 @@ Lila.render({ prims: [["sphere", "orbs", 64], ["capsule", "beams", 16]], style: 
 | `draw_text(#hud, …)` | `Lila.text("hud", …)` | `Lila.Text("hud", …)` |
 | `draw_num(v, …)` | `Lila.num(v, …)` | `Lila.Num(v, …)` |
 | `key(#left)` | `Lila.key("left")` | `Lila.Key("left")` |
-| `count(Orb)` / `rand()` / `anim(#bob, t)` / `ang(x)` | `Lila.count(Orb)` / `Lila.rand()` / `Lila.anim("bob", t)` / `Lila.ang(x)` | `Lila.Count(Orb)` / `Lila.Rand()` / `Lila.Anim("bob", t)` |
+| `count(Orb)` / `rand(N)` / `anim(#bob, t)` / `ang(x)` | `Lila.count(Orb)` / `Lila.rand()` / `Lila.anim("bob", t)` / `Lila.ang(x)` | `Lila.Count(Orb)` / `Lila.Rand()` / `Lila.Anim("bob", t)` / `Lila.ang(x)` |
 | `for (o: Orb) { }` | `for (const o of Lila.all(Orb)) { }` | `foreach (var o in Lila.All<Orb>()) { }` |
 | `for (i: 0..4) { }` | `for (let i = 0; i < 4; i++) { }` | `for (u8 i = 0; i < 4; i++) { }` |
 | `push Trail { x: 1.0 }` / `remove(t)` | `Lila.push(Trail, { x: 1.0 })` / `Lila.remove(t)` | `Lila.Push(new Trail { x = 1.0 })` / `Lila.Remove(t)` |
@@ -142,11 +147,27 @@ Lila.render({ prims: [["sphere", "orbs", 64], ["capsule", "beams", 16]], style: 
 `Math.*` maps through the LAW-2 table above; user helper functions map
 1:1 (name kept, casing kept).
 
+`Lila.Rand()` has no argument: it lowers to `rand(65536)`; `Lila.Rand(N)`
+lowers to `rand(N)` (LILA `rand` always takes the upper bound). Anim atoms
+must be declared: C# `[LilaAnim(Name = "bob", Keys = "0 0; 32 20; 64 0")]`,
+TS `Lila.animSource("bob", [[0, 0], [32, 20], [64, 0]])`. C# queue/stack
+statement forms are `Lila.QPush(Q, v)`, `Lila.QPop(Q)`, `Lila.QLen(Q)`,
+`Lila.SPush(S, v)`, `Lila.SPop(S)` and `Lila.SLen(S)`. Pool rows iterate with
+`foreach (var e in Lila.All<Trail>()) { ... }` — the same loop form walks
+entities and pools; pool rows have no per-row `Update(ref Trail e)` /
+`Draw(in Trail e)` signatures, so run the loop inside `Update()` / `Draw()`.
+
 ## Classes, module state and arrays (v85)
 
-A plain TypeScript file — classes with methods, module-level `let`/`const`,
-array literals, `Math.sqrt`, `console.log` — now lowers, or is rejected
-with a named reason and a rewrite. The mapping:
+A plain TypeScript or C# file — classes with methods, module-level state,
+array literals, `Math.sqrt`, `console.log` / C# `switch` — now lowers, or is
+rejected with a named reason and a rewrite. The C# adapter mirrors the
+mapping below in Slice 15g: `class C { ... }` becomes a flat instance or
+spawned entity, `struct` methods become entity-parameter helpers, `static
+class G` becomes module state, `fixed[] xs = new fixed[] { ... }` works at
+module level and as a local array literal, `switch` with `break` lowers to
+an if/else-if chain, and C# queue/stack generics, `[LilaPool]` and the
+render attributes populate the same `LilaFrontIr`. The mapping:
 
 | Host | LILA |
 | --- | --- |
@@ -234,7 +255,7 @@ global-uniqueness law mangled colliding fields.
 ## Architecture notes & honest limits (v84)
 
 * **The adapter parser here is a hand-written deterministic-subset core**
-  (`front/host_parse.rs`, ~2.5k lines incl. tests). In production the
+  (`front/host_parse.rs`, ~6.2k lines incl. tests). In production the
   native parsers replace it — oxc for TypeScript, Roslyn for C# — while
   the LAWS, the IR emission, and everything downstream stay identical.
   The span discipline is the contract both must honor.
@@ -248,10 +269,192 @@ global-uniqueness law mangled colliding fields.
   the subset.
 * **Column precision on checker errors is best-effort** (the file:line is
   exact; the caret column is the emitted column).
-* Not yet in the subset: `switch` (use if/else chains), structs nested in
-  globals, sprites/music/sfx authoring from host languages (declare those
-  in a small companion `.lila` or via forge), `dict` from host languages.
+* Not yet in the subset: structs nested in globals, sprites/music/sfx
+  authoring from host languages (declare those in a small companion `.lila`
+  or via forge), `dict` from host languages, class inheritance/reference
+  types, non-literal `switch` labels or fallthrough, and C#/Lua mixing in one
+  cart (named `E_CS_LUA_MIX`; write the Lua behaviour in its own `.lua`
+  cart).
 
+
+## C# front end (Slice 15g)
+
+Before 15g the repository had a C# adapter and the proof cart
+`demo/front/Game.cs`, but no C# gate: `scripts/test_front_ts.sh` only
+globs `demo/front/*.ts`. The survey below is the real pass/fail list of
+the adapter at commit `4809acc`, followed by what 15g fixed.
+
+### Step 1 survey — commands and true pass/fail list
+
+```
+$ lilac front demo/front/Game.cs
+front: demo/front/Game.cs -> LilaFrontIr (5 entities, 17 fields, 3 globals, 8 fns, 0 pool/chan decls)
+  render_spec: world + 3 layers + lighting + style + render
+  laws: 4/4 PASS (state, numbers, collections, systems)
+  lowered: the emitted LILA compiles (parser + checker + codegen)
+$ lilac build demo/front/Game.cs
+... Game.cs -> Game.libyte (1022 bytes)
+```
+
+| Construct tried | At `4809acc` | Concrete wrong output/error | After 15g |
+| --- | --- | --- | --- |
+| `struct` fields with `fixed`, `u8`..`u16`, `long` | PASS for `fixed`/`u8`/`u16`; `long` with default 0 maps to `i64` and builds; `long` arithmetic needs an explicit `i64(...)` cast (`bad operand types for Add: I64 and Int`) | a non-zero explicit `long` default is rejected by the LILA checker: `Orb field 'big': i64/u64 fields default to 0 (explicit defaults are one 32-bit cell wide by design — assign in init() instead)` — not a C# adapter gap | PASS with the same strict `i64` rules, documented below |
+| `struct` with methods | FAIL | parser: `syntax error at 1:53: expected identifier, found Punct("(")` | PASS: methods lower to entity-parameter helpers (`e.Step(dx)` -> `call Orb_Step(e, dx)`) |
+| flat plain `class` instance with fields and methods (`class Player`, `new Player(...)`, `p.Move(...)`) | FAIL | parser: `expected literal default, found Ident("new")`; a class was also rejected by `law-1/state` instead of becoming a flat instance | PASS: fields become flat globals (`p_x`, `p_y`), constructor and methods become helpers; inheritance remains `law-1/state` |
+| `new Orb { x = 1.0 }` via `Lila.Spawn` | PASS | — | PASS |
+| `Lila.Spawn/Kill/Push/Remove/Drawq/Text/Num/Key/Count/ang` | PASS | — | PASS |
+| `Lila.Rand()` | FAIL | `rand() takes one int argument` | PASS: `Lila.Rand()` lowers to `rand(65536)`; `Lila.Rand(N)` lowers to `rand(N)` |
+| `Lila.Anim("bob", t)` | FAIL | emitted `anim(#bob, t)` with no `anim #bob` declaration, so lowering rejected the unresolved atom | PASS with `[LilaAnim(Name="bob", Keys="0 0; 32 20; 64 0")]` |
+| `foreach (var o in Lila.All<Orb>())` | PASS | — | PASS (also walks pool rows with `foreach (var e in Lila.All<Trail>())` inside `Update`/`Draw`) |
+| `for (u8 i = 0; i < 4; i++)` | PASS | — | PASS |
+| `static class G` globals and static methods | PASS | — | PASS |
+| `RingQueue<T, N>` / `LilaStack<T, N>` static fields | FAIL | `bad class member` at `<` | PASS: lowers to `queue Q (64);` / `stack S (64);`; `Lila.QPush/QPop/QLen/SPush/SPop/SLen` map to the LILA queue/stack ops |
+| `[LilaPool]`, `[LilaGame]`, `[LilaWorld]`, `[LilaLayer]`, `[LilaLighting]`, `[LilaStyle]`, `[LilaRender]`, `[LilaText]` | PASS | — | PASS; `[LilaAnim]` added |
+| module-level array `fixed[] xs = new fixed[] { ... }` | FAIL | `bad class member` / `expected expression, found Punct("]")` | PASS: `arr fixed[3] xs;` plus an `init()` filling the cells |
+| array literal inside a function | FAIL | `expected expression, found Punct("]")` | PASS: local array cells become flat globals refilled at the literal |
+| `switch` with `break` | FAIL | `expected ';', found Punct("{")` | PASS: lowers to an if / else-if chain; non-literal case labels and fallthrough stay named rejections |
+| compound assignment (`+=`, `-=`, etc.) | PASS | — | PASS |
+| `Math.Abs/Min/Max/Floor/Ceiling/Round` | PASS | — | PASS |
+| `Math.Sin(1.0)` / `Math.Cos(1.0)` | FAIL | `sin needs an ang argument` | PASS: a non-`ang` argument is wrapped as `ang(x)` (`sin(ang(1.0))`) |
+| `Math.Sqrt(4.0)` / `Math.Pow` / `Math.Hypot` | FAIL | `unknown function 'sqrt'`; LILA rejected the raw `pow` form | PASS: `Math.Sqrt` -> `fixed(fsqrt(f32(x)))`; `Math.Pow` -> compile-time product for whole `n` in `0..=8`, otherwise `law-2/numbers`; `Math.Hypot` -> `fixed(fsqrt(f32(sum of squares)))` |
+| LAW 1 `string` field / inheritance | PASS (rejected) | `error[law-1/state]: `string` is a reference type — LILA has no runtime strings/boxes`; inheritance `law-1/state` | PASS (same rejection) |
+| LAW 2 `int` field / `Random` / `DateTime` | PASS (rejected) | `error[law-2/numbers]: `int` does not fit LILA's narrow-int family (the engine caps narrow ints at 16 bits)` | PASS (same rejection) |
+| LAW 3 `List<u8>` | PASS (rejected) | `error[law-3/collections]: `List<...>` is a heap collection — LILA state is flat and fixed-capacity` | PASS (same rejection) |
+| LAW 4 write in `Draw` | PASS (rejected) | `error[law-4/systems]: Draw* must be pure — this statement writes game state` | PASS (same rejection) |
+| malformed C# syntax | FAIL (named diagnostic missing) | bare parser error; no `E_CS_SYNTAX` code / file:line:col contract; lexer path could escape unwrapped | PASS: `error[E_CS_SYNTAX]: path:line:col: ...` for parser and lexer errors; malformed probes reject non-zero with no panic |
+| host C# + Lua in one cart | FAIL (unhandled) | `Lila.Lua(...)`, a `Lua` identifier and a top-level `include` were not a named rejection | PASS: named `error[E_CS_LUA_MIX]: path:line:col: host C# and Lua cannot be mixed in one cart`; write Lua behaviour in its own `.lua` cart |
+
+### Step 2 fixes (shared IR, no second pipeline)
+
+The C# adapter changes are in the existing adapter
+`compiler/src/front/host_parse.rs`; the IR (`ir.rs`), LAWS (`laws.rs`), mangle
+pass (`mangle.rs`), text round-trip (`emit_lila.rs`, `lower.rs`) and
+downstream compiler are unchanged. Generated LILA still runs through the real
+lexer, parser, checker and codegen. Preexisting TypeScript gate repairs also
+landed so the unchanged TS gates stay green: untyped TS parameters default to
+`number`, host `law-2/numbers` rejections are not masked by the general-TS
+fallback, and browser-JS carts using `requestAnimationFrame` route to the
+existing `scripts/js_front.mjs` after both Rust adapters fail (the KESTREL RUN
+cart); the named TS rejections stay loud.
+
+- C# `struct` methods and plain `class` fields/constructors/methods lower to
+  entity-parameter helpers or flat-instance helpers/globals; no `this` is
+  emitted at run time.
+- `static class` modulo/queue/stack declarations and typed arrays lower to
+  `global`, `queue`, `stack` and `arr`; `new fixed[] { ... }` works at module
+  level and inside functions.
+- C# `switch` lowers to if/else chains; case labels must be literals and
+  each case must end in `break`.
+- `Lila.Rand()` -> `rand(65536)`, `Lila.Rand(N)` -> `rand(N)`; C# `Math.Sin`/
+  `Cos` wrap non-`ang` args, `Sqrt`/`Hypot` use `fsqrt(f32(...))`, `Pow`
+  expands a compile-time whole exponent.
+- `[LilaAnim(Name="...", Keys="...")]` declares the anim atom used by
+  `Lila.Anim`.
+- C#-only diagnostics use named codes with file:line:column:
+  `E_CS_SYNTAX` (parser and lexer), `E_CS_LUA_MIX` (Lua mixing),
+  `E_CS_UNSUPPORTED` (unsupported static/member syntax in a plain class).
+  The adapter never panics on malformed input.
+
+### Step 3 fixtures and gate
+
+`tests/front_cs/` contains 12 accepted C# carts plus one byte-identity
+partner and 6 rejection fixtures:
+
+- `cs_plain.cs` (plain update/draw game), `cs_spawn.cs` (`Lila.Spawn`/
+  `Lila.Kill`/`foreach`), `cs_class.cs` (flat class instance with methods),
+  `cs_arrays.cs` (module array + local array literal), `cs_pool.cs`
+  (`[LilaPool]`, push/remove/foreach), `cs_queue.cs` (`RingQueue` +
+  `LilaStack`), `cs_attrs.cs` (world/layer/lighting/style/render/text/anim
+  attributes and `Drawq/Text/Num/Key/Rand/Count`), `cs_math.cs` (LAW-2 math),
+  `cs_switch.cs` (switch + compound assignment), `cs_collision.cs` (two
+  entities with colliding `x`/`y`/`hp` fields to exercise mangling),
+  `cs_struct_method.cs` (struct method), `cs_byte.cs` (integer-only C#/TS
+  byte-identity cart). `demo/front/Game.cs` is the existing proof cart.
+- Every accepted cart has an equivalent `.lila` partner in
+  `tests/front_cs/` (including `Game.lila` for `demo/front/Game.cs`).
+- Rejections: `reject_law1.cs`, `reject_law2.cs`, `reject_law3.cs`,
+  `reject_law4.cs`, `reject_lua_mix.cs`, `reject_malformed.cs`.
+
+`scripts/test_front_cs.sh` mirrors `test_front_ts.sh` and proves:
+
+- `front`, `front --emit-lila` and `build` succeed on every `demo/front/*.cs`
+  and every `tests/front_cs/cs_*.cs` cart; `cs_collision` must emit unique
+  mangled field names (`Enemy__x`, `Player__x`, `Enemy__hp`, `Player__hp`);
+- every rejection fixture returns non-zero with its exact named error and
+  host position; the gate also checks Lua mix via `Lila.Lua`, `Lua`
+  identifier and top-level `include`, plus 8 hostile malformed probes (no
+  panic);
+- each accepted cart has its pinned 60-tick state hash equal on Zig,
+  C AOT, LLVM AOT and its equivalent `.lila` cart:
+
+  | Cart | 60-tick pin |
+  | --- | --- |
+  | `Game` | `0x2019271441ADBCF4` |
+  | `cs_arrays` | `0x30BFDB835868AF00` |
+  | `cs_attrs` | `0x7A315EEE56860613` |
+  | `cs_byte` | `0x23369B8BDB620605` |
+  | `cs_class` | `0x9E35393029920820` |
+  | `cs_collision` | `0x695B4F2BE4D8FC7D` |
+  | `cs_math` | `0x36A1A0F0DE824790` |
+  | `cs_plain` | `0x3E4C27717C197393` |
+  | `cs_pool` | `0x57B470E94EC79CC1` |
+  | `cs_queue` | `0x7E420125DF04C418` |
+  | `cs_spawn` | `0xEF8242FE73C9183C` |
+  | `cs_struct_method` | `0xEE0B3E69EA6144B1` |
+  | `cs_switch` | `0x73A434745F2CE942` |
+
+- `cs_byte.cs` and `cs_byte.ts` build to byte-identical `.libyte`: 166 B,
+  sha256 `f621fb7bf57cb2e5...`. This pair is integer-only; float carts are
+  not claimed byte-identical because TypeScript numbers pass through
+  `fixed(sector_f32(...))` casts while C# `fixed` literals lower directly.
+- Wasm: **0 B delta** (`C# off = C# on = 1,081,598 B`, sha256
+  `32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda`). The
+  adapter is compile-time code under `compiler/src/front/`; the isolated
+  `runtime/src` Wasm build has no `host_parse`/`HostLang`/`LilaFrontIr`
+  reference, and the built binary matches the existing pin byte-for-byte
+  (dead-strip proof: no C# front-end code is in the runtime build tree).
+- Timings (median of 7 runs plus min/max/spread, no speedup claim):
+  `lilac front cs_plain.cs` median 1.749 ms (min 1.405, max 2.985, spread
+  1.580 ms); `lilac build cs_plain.cs` median 1.789 ms (min 1.528, max
+  2.274, spread 0.747 ms); native runner 60 ticks `cs_plain` median 38.912
+  ms (min 36.148, max 51.102, spread 14.954 ms).
+- Three compiler-source sabotage legs, each with a marker asserted landed in
+  the source, the sabotaged compiler build compiling, and the gate's pinned
+  check going red: (a) C# `fixed` mapped to `f32` -> C# build fails with
+  `spawn Orb.x: cannot assign Fixed to F32`; (b) `Lila.Rand()` lowered to a
+  compile-time host clock literal -> `cs_attrs` hash differs from its pin;
+  (c) field-name collision mangling disabled -> emitted `cs_collision` LILA
+  loses `Enemy__x`/`Player__x` and has duplicate `x: fixed` fields, so the
+  gate's unique-global-name assertion goes red. Note: the LILA checker
+  scopes entity fields per entity, so the lowered bytecode and 60-tick hash
+  stayed equal in this leg; the gate tooth is the explicit mangled-name
+  assertion on `--emit-lila`. The script restores the source and the real
+  `lilac` binary from a backup at the end.
+
+### Remaining C# gaps (true list)
+
+- Host C# and Lua cannot be mixed in one cart (`E_CS_LUA_MIX`); Lua-only
+  features are available in `.lua` carts, not from `.cs`.
+- C# plain classes are flat instances or spawned entities, not reference
+  objects: inheritance, `string`/`object`/closures/null and heap collections
+  stay loud LAW rejections.
+- C# `List<T>`/`Dictionary<,>` and `new X(...)` inside a function are
+  rejected (use `[LilaPool]`, fixed arrays, or a module-level instance).
+- C# `switch` case labels must be literal numbers and every case needs
+  `break`; fallthrough is rejected.
+- C# `long` fields map to `i64` but LILA `i64` is strict: default 0 or an
+  assignment in `init()`, explicit casts when mixing with narrow ints
+  (`I64 + Int` is rejected), and a non-zero explicit default is rejected by
+  the checker.
+- C# `Math.Pow` accepts only a compile-time whole exponent `0..=8`;
+  `Math.Tan/Exp/Log/asin/acos` remain rejected (TS `Math.atan2` is supported;
+  C# `Math.Atan2` is outside the C# branch and rejected).
+- Nested structs in globals, `dict` authoring, sprites/music/sfx authoring
+  from host languages, and a native Roslyn parser remain outside this
+  hand-written deterministic subset (production replaces the parser; the
+  IR/LAWS/downstream pipeline stay the same).
+- Downstream checker columns are best-effort (file and line are exact;
+  caret column comes from the emitted LILA line).
 
 ## Lua 5.4 subset (Slices 15a-15f: coroutines)
 

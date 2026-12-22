@@ -1,0 +1,54 @@
+game { title: "CS ATTR"  width: 96  height: 64  wrap: false }
+global {
+  t: u16 = 0
+  hits: u16 = 0
+}
+entity Orb {
+  x: fixed
+  y: fixed
+  z: fixed
+  life: u8 = 20
+}
+world { space: iso_2_5d; camera: fixed_angle(35); bounds: 128 96 24; }
+entities { terrain: static_grid(2048); actors: dynamic_sprites(64); }
+lighting { sun: directional(-4, -8, -3, soft_penumbra); lamps: dynamic_point(4); }
+style #w3 {
+  light: cel 0.3 0.62 0.85;
+  sun: 1 2 1;
+  fog: 0x8090A8 4 16;
+  quantize: 24;
+}
+render #scene {
+  prim sphere orbs (64);
+  style: #w3;
+  max_prims: 224;
+  tile: 32;
+}
+key { #fire }
+text { #hud: "CS ATTR" }
+anim #bob { keys: [ (0,0), (32,20), (64,0) ] }
+fn init() {
+  spawn Orb { x: 48.0  y: 32.0  z: 4.0 };
+}
+fn update() {
+  t = t + 1;
+  if (key(#fire)) {
+    hits = hits + 1;
+    if (t % 6 == 0) {
+      spawn Orb { x: 10.0  y: 20.0  z: 2.0 };
+    }
+  }
+}
+fn update(e: Orb) {
+  e.life = e.life - 1;
+  if (e.life == 0) {
+    kill(e);
+  }
+}
+fn draw(e: Orb) {
+  drawq(#orbs, e.x, e.y, e.z, 1.0, anim(#bob, t), 0x8844CCFF);
+}
+fn draw() {
+  draw_text(#hud, 2, 2, 0x88AAFF);
+  draw_num(hits + rand(65536), 2, 10, 0xFFFFFF);
+}

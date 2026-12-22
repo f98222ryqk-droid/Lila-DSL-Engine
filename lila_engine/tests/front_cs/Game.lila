@@ -1,0 +1,101 @@
+game { title: "CS WORLD FIELD"  width: 96  height: 64  wrap: false }
+global {
+  t: u16 = 0
+  hits: u16 = 0
+  aim: fixed = 48.0
+}
+entity Orb {
+  Orb__x: fixed
+  Orb__y: fixed
+  Orb__z: fixed
+  r: fixed
+  life: u8 = 90
+}
+entity Beam {
+  Beam__x: fixed
+  Beam__y: fixed
+  Beam__z: fixed
+  phase: fixed = 0.0
+}
+entity Wall {
+  Wall__x: fixed
+  Wall__y: fixed
+  Wall__z: fixed
+}
+entity Spark {
+  Spark__px: fixed
+  Spark__ttl: u8 = 30
+}
+pool Trail (256) {
+  Trail__px: fixed
+  py: fixed
+  Trail__ttl: u8 = 30
+}
+world { space: iso_2_5d; camera: fixed_angle(35); bounds: 128 96 24; }
+entities { terrain: static_grid(2048); actors: dynamic_sprites(64); vfx: analytic_fields(32); }
+lighting { sun: directional(-4, -8, -3, soft_penumbra); lamps: dynamic_point(4); }
+style #w3 {
+  light: cel 0.3 0.62 0.85;
+  sun: 1 2 1;
+  fog: 0x8090A8 4 16;
+  quantize: 24;
+}
+render #scene {
+  prim sphere orbs (64);
+  prim capsule beams (16);
+  prim box walls (16);
+  prim glow sparks (32);
+  style: #w3;
+  max_prims: 224;
+  tile: 32;
+}
+key { #fire, #left, #right }
+text { #hud: "WORLD" }
+fn init() {
+  spawn Wall { Wall__x: 42.0  Wall__y: 26.0  Wall__z: 2.0 };
+  spawn Wall { Wall__x: 54.0  Wall__y: 26.0  Wall__z: 2.0 };
+  spawn Wall { Wall__x: 42.0  Wall__y: 38.0  Wall__z: 2.0 };
+  spawn Wall { Wall__x: 54.0  Wall__y: 38.0  Wall__z: 2.0 };
+  for (i: 0..4) {
+    spawn Beam { Beam__x: 43.5 + i * 3.0  Beam__y: 32.0  Beam__z: 4.0  phase: i * 0.8 };
+    push Trail { Trail__px: 40.0 + i * 1.5  py: 32.0  Trail__ttl: 30 };
+  }
+}
+fn update() {
+  t = t + 1;
+  if (key(#fire)) {
+    if (t % 12 == 0) {
+      spawn Orb { Orb__x: aim  Orb__y: 4.0  Orb__z: 10.0  r: 1.25 };
+      hits = hits + 1;
+    }
+  }
+  if (key(#left)) {
+    aim = aim - 1.0;
+  }
+  if (key(#right)) {
+    aim = aim + 1.0;
+  }
+}
+fn AimWobble() {
+  return abs(aim - 48.0);
+}
+fn update(e: Orb) {
+  e.life = e.life - 1;
+  if (e.life == 0) {
+    kill(e);
+  }
+}
+fn draw(e: Orb) {
+  drawq(#orbs, e.Orb__x, e.Orb__y, e.Orb__z, e.r, 0, 0x8844CCFF);
+}
+fn draw(e: Beam) {
+  drawq(#beams, e.Beam__x, e.Beam__y + e.phase, e.Beam__z, 0.75, 2.5, 0x66CCFFFF);
+}
+fn draw(e: Wall) {
+  drawq(#walls, e.Wall__x, e.Wall__y, e.Wall__z, 0.5, 0, 0xB0B0B0FF);
+}
+fn draw() {
+  drawq(#sparks, 48.0, 32.0, 6.0, 1.5, 0, 0x80FFAA44);
+  draw_text(#hud, 2, 2, 0x88AAFF);
+  draw_num(hits, 2, 10, 0xFFFFFF);
+}

@@ -266,7 +266,9 @@ rad(a)                // v90: ang -> fixed radians (Q24.8) — the atan2 compani
 dist(x1, y1, x2, y2)  // v7: -> fixed px, i64 internals (cannot overflow)
 saved(ix)  savedf(ix) // v7: SRAM slot as int / as fixed (raw 32-bit bits)
 ang(x)  fixed(x)  int(x)   // casts
-rand(N)               // -> int in 0..N-1 (deterministic LCG)
+rand(N)               // -> int in 0..N-1 (deterministic LCG); host fronts:
+                      //    C# Lila.Rand() has no argument and lowers to rand(65536),
+                      //    and Lila.Rand(N) lowers to rand(N) — LILA rand always takes N
 anim(#bob, t)         // -> fixed (Hermite curve at frame t, wraps)
 count(Enemy)          // -> int (live entity count)
 cam_x  cam_y          // v7: viewport top-left (fixed, world coords)

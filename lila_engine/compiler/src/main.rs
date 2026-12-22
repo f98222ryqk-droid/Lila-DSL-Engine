@@ -870,16 +870,18 @@ fn main() {
                 if let Ok(ts_text) = std::fs::read_to_string(in_path) {
                     {
                         let force_general = std::env::var("LILAC_FORCE_GENERAL_TS").is_ok();
-                        let legacy_ok = if force_general { false } else {
-                            match front::compile_host_file(std::path::Path::new(in_path)) {
-                                Ok(ir) => {
-                                    let (legacy_text, _) = front::emit_lila::emit(&ir);
-                                    compile_source(&front::general_source(in_path, &ts_text, &legacy_text), None, None, None, None).is_ok()
-                                }
-                                Err(_) => false,
-                            }
+                        let legacy = if force_general { None } else {
+                            Some(front::compile_host_file(std::path::Path::new(in_path)))
                         };
-                        if !legacy_ok {
+                        let law_rejected = matches!(&legacy, Some(Err(e)) if e.contains("law-2"));
+                        let legacy_ok = match legacy {
+                            Some(Ok(ir)) => {
+                                let (legacy_text, _) = front::emit_lila::emit(&ir);
+                                compile_source(&front::general_source(in_path, &ts_text, &legacy_text), None, None, None, None).is_ok()
+                            }
+                            _ => false,
+                        };
+                        if !legacy_ok && !law_rejected {
                             match front::ts_general::compile_general_ts(in_path, &ts_text) {
                                 Ok(lila) => {
                                     let nlines = lila.lines().count();
@@ -911,6 +913,36 @@ fn main() {
                                         eprintln!("general-ts error: {}", e);
                                     }
                                 }
+                            }
+                        }
+                        // Full browser-JS carts (`requestAnimationFrame(step)`) use
+                        // the existing general JS frontend when the Rust adapters
+                        // cannot lower them (the KESTREL RUN demo cart).
+                        if !legacy_ok {
+                            if let Some(Ok(lila)) = front::compile_browser_js(in_path, &ts_text) {
+                                let nlines = lila.lines().count();
+                                println!("front: {} -> general JS LILA ({} lines)", in_path, nlines);
+                                match emit_out {
+                                    Some(dest) if dest.is_empty() => {
+                                        println!("---- emit-lila ({} lines) ----", nlines);
+                                        print!("{}", lila);
+                                    }
+                                    Some(dest) => {
+                                        if let Err(e) = std::fs::write(&dest, &lila) {
+                                            eprintln!("error: cannot write '{}': {}", dest, e);
+                                            std::process::exit(1);
+                                        }
+                                        println!("  emitted: {} ({} lines)", dest, nlines);
+                                    }
+                                    None => {}
+                                }
+                                let source = front::general_source(in_path, &ts_text, &lila);
+                                if let Err(e) = compile_source(&source, None, None, None, None) {
+                                    eprintln!("error[front/lowered]: the emitted LILA does not compile:\n{}", e);
+                                    std::process::exit(1);
+                                }
+                                println!("  lowered: the emitted LILA compiles (parser + checker + SSA verifier + codegen)");
+                                std::process::exit(0);
                             }
                         }
                     }

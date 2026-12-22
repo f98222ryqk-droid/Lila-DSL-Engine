@@ -1,0 +1,27 @@
+game { title: "CS ARRAYS"  width: 96  height: 64  wrap: false }
+global {
+  arr fixed[3] xs;
+  xs_n: u16 = 0
+  i: u16 = 0
+  sum: fixed = 0.0
+  arr fixed[3] a;
+  a_n: u16 = 0
+}
+fn init() {
+  xs[0] = 1.0;
+  xs[1] = 2.0;
+  xs[2] = 3.0;
+}
+fn update() {
+  // `a` is a fixed LILA array; its cells are filled here
+  a[0] = 0.5;
+  a[1] = 1.5;
+  a[2] = 2.5;
+  i = i + 1;
+  xs[0] = xs[0] + 0.25;
+  a[1] = a[0] + a[2];
+  sum = sum + xs[0] + a[1];
+}
+fn draw() {
+  draw_num(sum, 1, 1, 0xFF);
+}

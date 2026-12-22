@@ -1,0 +1,14 @@
+game { title: "CS MATH"  width: 96  height: 64  wrap: false }
+global {
+  a: fixed = 1.0
+  v: fixed = 0.0
+  x: fixed = 0.0
+}
+fn update() {
+  a = a + 1.0;
+  x = sin(ang(a)) + cos(ang(a)) + abs(-1.5) + min(a, 4.0) + max(a, 0.5) + floor(a * 0.3) + ceil(a * 0.2) + round(a * 0.4) + fixed(fsqrt(f32(16.0))) + a * a + fixed(fsqrt(f32(3.0 * 3.0 + 4.0 * 4.0)));
+  v = v + x;
+}
+fn draw() {
+  draw_num(v, 1, 1, 0xFF);
+}

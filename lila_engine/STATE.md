@@ -2,6 +2,55 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-22 — Slice 15g: C# front end
+
+- **Survey at 4809acc** (before fixes): `lilac front/build demo/front/Game.cs`
+  PASS (5 entities, 17 fields, 3 globals, 8 fns; 1022 B). PASS for struct
+  fields/spawn/pools/foreach/for/static class/attributes/compound assignment/
+  basic Math and law rejections. FAIL for struct methods, flat plain-class
+  instances, RingQueue/LilaStack, module/local arrays, switch, `Lila.Rand()`,
+  `Math.Sin/Cos` non-ang, Sqrt/Pow/Hypot, `[LilaAnim]`, named malformed syntax
+  diagnostics, and C#+Lua mixing. Full table in `docs/FRONTENDS.md`.
+- **Fixes**: extended the existing `host_parse.rs` adapter in place; shared IR,
+  LAWS, mangle and text round-trip unchanged. C# struct/class methods become
+  helpers, flat class fields globals; queue/stack/array declarations lower to
+  LILA forms; switch to if/else; `Lila.Rand()` -> `rand(65536)`; C# Math
+  wrappers; `[LilaAnim]`; named `E_CS_SYNTAX`, `E_CS_LUA_MIX`,
+  `E_CS_UNSUPPORTED` with file:line:column; no panic on malformed input.
+- **Fixtures/gate**: 12 accepted `.cs` fixtures + `Game.cs` + `.lila`
+  equivalents, 6 rejection fixtures, 1 C#/TS byte-identical pair `cs_byte`
+  (166 B, sha256 `f621fb7b...`). `scripts/test_front_cs.sh` PASS **48 checks**:
+  13 carts front/emit/build, pins equal Zig/C AOT/LLVM AOT/.lila, 3 sabotage
+  legs landed/red (fixed->f32, Rand->host clock, mangle off unique-name
+  assertion). Pins in `docs/FRONTENDS.md`. Wasm **0 B delta** (1,081,598 B,
+  sha256 `32a23fd8...`; dead-strip proof: compile-time adapter, no
+  host_parse/HostLang/LilaFrontIr in `runtime/src`). Timings median of 7 runs,
+  no speedup claim: front 1.749 ms (1.405..2.985, spread 1.580); build 1.789 ms
+  (1.528..2.274, spread 0.747); runner 60 ticks 38.912 ms (36.148..51.102,
+  spread 14.954).
+- **Preexisting TS gate repairs** (needed for unchanged `test_front_ts.sh` and
+  `test_front_fuzz.sh` green): untyped TS params default to `number`;
+  `law-2/numbers` is not masked by the general-TS fallback; browser-JS
+  `requestAnimationFrame` carts route to `scripts/js_front.mjs` after both
+  Rust adapters fail (KESTREL RUN). Named TS rejections stay loud; TS gate PASS
+  (13 examples, 6 rejects, 3 general accepts, warning/include/wavfit) and fuzz
+  gate ALL GREEN (9 checks).
+- **Full gate sweep**: `cargo test --release` from `compiler/` 449 lib + 195
+  bin passed, 2 ignored; `test_state_gate.sh` 90/90 hashes + 9/9 snapshots;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN; full
+  `test_audio.sh` rc=0 (D1, audio14 30/0, audio_fx 48/0, Vorbis 25/0, Ogg
+  playback 41/0, Opus parse 74/0, celt 6/0, Opus decode 76/0); six Wasm-pin
+  scripts `test_input_actions` 51/0, `test_scene_format` 22/0,
+  `test_editor_gizmo` 19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0,
+  `test_dev_reload` alone 20/0. Existing golden hashes unchanged; tracked
+  generated files restored.
+- **Remaining gaps**: C#+Lua mixing impossible (`E_CS_LUA_MIX`); plain classes
+  are flat instances, not reference objects; `List`/`Dictionary` and `new X`
+  inside functions rejected; switch labels literal and `break` required; strict
+  `i64` rules; `Math.Pow` only a whole compile-time exponent 0..8;
+  `Atan2`/`Tan`/`Exp`/`Log` rejected; dict/sprites/music/sfx authoring outside
+  the host subset; checker columns best-effort.
+
 ## Run 2026-12-22 — Slice 15f: Lua coroutines
 
 - **API**: `coroutine.create(f)`, `coroutine.resume(co, ...)`,

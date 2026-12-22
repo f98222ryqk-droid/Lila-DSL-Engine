@@ -123,12 +123,23 @@ pub fn load_source(path: &std::path::Path) -> Result<crate::include::Source, Str
                 Ok(legacy_src)
             }
             Err(old_err) => {
-                if lang == HostLang::TypeScript && !old_err.contains("E_GLSL_") {
+                if lang == HostLang::TypeScript && !old_err.contains("E_GLSL_") && !old_err.contains("law-2") {
                     let text = std::fs::read_to_string(path)
                         .map_err(|e| format!("cannot read '{}': {}", pstr, e))?;
                     match ts_general::compile_general_ts(&pstr, &text) {
                         Ok(lila) => return Ok(general_source(&pstr, &text, &lila)),
-                        Err(g_err) => if g_err.contains("E_TS_") { return Err(g_err); },
+                        Err(g_err) => {
+                            if let Some(Ok(lila)) = compile_browser_js(&pstr, &text) {
+                                return Ok(general_source(&pstr, &text, &lila));
+                            }
+                            if g_err.contains("E_TS_") { return Err(g_err); }
+                        }
+                    }
+                } else if lang == HostLang::TypeScript && !old_err.contains("E_GLSL_") {
+                    if let Ok(text) = std::fs::read_to_string(path) {
+                        if let Some(Ok(lila)) = compile_browser_js(&pstr, &text) {
+                            return Ok(general_source(&pstr, &text, &lila));
+                        }
                     }
                 }
                 Err(old_err)
@@ -149,6 +160,43 @@ pub fn general_source(path: &str, ts_text: &str, lila: &str) -> crate::include::
         baked: Vec::new(),
             prebuilt_ssa: None,
     }
+}
+
+/// Full browser-JS carts (`requestAnimationFrame(step)`, Map/Set, object
+/// literals) are not in the deterministic subset. Hand them to the existing
+/// general JS frontend (`scripts/js_front.mjs`) after both Rust adapters fail.
+/// Returns `None` for every other file so their named rejections stay loud.
+pub fn compile_browser_js(path: &str, text: &str) -> Option<Result<String, String>> {
+    if !text.contains("requestAnimationFrame") {
+        return None;
+    }
+    let mut candidates = vec![std::path::PathBuf::from("scripts/js_front.mjs")];
+    if let Ok(exe) = std::env::current_exe() {
+        let mut p = exe;
+        for _ in 0..6 {
+            p.pop();
+            candidates.push(p.join("scripts/js_front.mjs"));
+        }
+    }
+    let script = candidates.into_iter().find(|p| p.is_file())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("lila_jsfront_{}_{}.lila", std::process::id(), stamp));
+    let status = std::process::Command::new("node")
+        .arg("--expose-internals")
+        .arg(&script)
+        .arg(path)
+        .arg("-o")
+        .arg(&tmp)
+        .status();
+    let out = match status {
+        Ok(s) if s.success() => std::fs::read_to_string(&tmp).ok(),
+        _ => None,
+    };
+    let _ = std::fs::remove_file(&tmp);
+    out.map(Ok)
 }
 
 #[cfg(test)]

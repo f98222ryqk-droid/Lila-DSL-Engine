@@ -1,0 +1,35 @@
+game { title: "CS POOL"  width: 96  height: 64  wrap: false }
+global {
+  t: u16 = 0
+  removed: u16 = 0
+}
+pool Trail (8) {
+  px: fixed
+  py: fixed
+  ttl: u8 = 4
+}
+fn init() {
+  for (i: 0..3) {
+    push Trail { px: i * 1.5  py: 2.0 };
+  }
+}
+fn update() {
+  t = t + 1;
+  if (t % 5 == 0) {
+    push Trail { px: t  py: 3.0 };
+  }
+  for (e: Trail) {
+    e.px = e.px + 0.25;
+    e.ttl = e.ttl - 1;
+    if (e.ttl == 0) {
+      remove(e);
+      removed = removed + 1;
+    }
+  }
+}
+fn draw() {
+  for (e: Trail) {
+    drawq(#trails, e.px, e.py, 0.0, 0.5, 0, 0xFF);
+  }
+  draw_num(removed, 1, 1, 0xFF);
+}

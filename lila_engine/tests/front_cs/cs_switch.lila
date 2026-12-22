@@ -1,0 +1,40 @@
+game { title: "CS SWITCH"  width: 96  height: 64  wrap: false }
+global {
+  t: u16 = 0
+  acc: u16 = 0
+}
+entity Orb {
+  x: fixed
+  mode: u8 = 0
+}
+fn init() {
+  spawn Orb { x: 1.0 };
+}
+fn update() {
+  t = t + 1;
+  if (t % 4 == 0) {
+    acc = acc + 1;
+  } else if (t % 4 == 1) {
+    acc = acc + 2;
+  } else if (t % 4 == 2) {
+    acc = acc + 3;
+  } else {
+    acc = acc + 5;
+  }
+}
+fn update(e: Orb) {
+  e.x = e.x + 2.0;
+  if (t % 3 == 0) {
+    e.mode = 1;
+  } else if (t % 3 == 1) {
+    e.mode = 2;
+  } else {
+    e.mode = 3;
+  }
+}
+fn draw(e: Orb) {
+  drawq(#orbs, e.x, 0.0, 0.0, 1.0, e.mode, 0xFF);
+}
+fn draw() {
+  draw_num(acc, 1, 1, 0xFF);
+}

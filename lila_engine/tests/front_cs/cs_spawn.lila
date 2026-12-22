@@ -1,0 +1,42 @@
+game { title: "CS SPAWN"  width: 96  height: 64  wrap: false }
+global {
+  n: u16 = 0
+}
+entity Orb {
+  x: fixed
+  hp: fixed = 5
+}
+entity Spark {
+  px: fixed
+  ttl: u8 = 3
+}
+fn init() {
+  spawn Orb { x: 1.0 };
+  spawn Orb { x: 5.0 };
+  spawn Spark { px: 2.0 };
+}
+fn update() {
+  n = n + 1;
+  for (o: Orb) {
+    kill(o);
+  }
+  if (n % 5 == 0) {
+    spawn Orb { x: n };
+  }
+}
+fn update(e: Spark) {
+  e.px = e.px + 1.0;
+  e.ttl = e.ttl - 1;
+  if (e.ttl == 0) {
+    kill(e);
+  }
+}
+fn draw(e: Orb) {
+  drawq(#orbs, e.x, 0.0, 0.0, 0.5, 0, 0xFF);
+}
+fn draw(e: Spark) {
+  drawq(#sparks, e.px, 0.0, 0.0, 0.5, 0, 0xFF);
+}
+fn draw() {
+  draw_num(n, 1, 1, 0xFF);
+}

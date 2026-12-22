@@ -1,0 +1,33 @@
+game { title: "CS PLAIN"  width: 96  height: 64  wrap: false }
+global {
+  t: u16 = 0
+  aim: fixed = 12.0
+}
+entity Orb {
+  x: fixed
+  y: fixed
+  life: u8 = 30
+}
+fn init() {
+  spawn Orb { x: 10.0  y: 20.0 };
+}
+fn update() {
+  t = t + 1;
+  aim = aim + 0.25;
+  if (t % 10 == 0) {
+    spawn Orb { x: aim  y: 5.0 };
+  }
+}
+fn update(e: Orb) {
+  e.x = e.x + 1.0;
+  e.life = e.life - 1;
+  if (e.life == 0) {
+    kill(e);
+  }
+}
+fn draw(e: Orb) {
+  drawq(#orbs, e.x, e.y, 0.0, 1.0, 0, 0xFFFFFFFF);
+}
+fn draw() {
+  draw_num(t, 2, 2, 0xFF);
+}

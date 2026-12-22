@@ -1,0 +1,44 @@
+game { title: "CS COLLISION"  width: 96  height: 64  wrap: false }
+global {
+  t: u16 = 0
+}
+entity Enemy {
+  Enemy__x: fixed
+  Enemy__y: fixed
+  Enemy__hp: u8 = 5
+}
+entity Player {
+  Player__x: fixed
+  Player__y: fixed
+  Player__hp: u8 = 9
+}
+fn init() {
+  spawn Enemy { Enemy__x: 1.0  Enemy__y: 2.0  Enemy__hp: 5 };
+  spawn Player { Player__x: 10.0  Player__y: 20.0  Player__hp: 9 };
+}
+fn update() {
+  t = t + 1;
+}
+fn update(e: Enemy) {
+  e.Enemy__x = e.Enemy__x + 1.0;
+  e.Enemy__hp = e.Enemy__hp - 1;
+  if (e.Enemy__hp == 0) {
+    kill(e);
+  }
+}
+fn update(e: Player) {
+  e.Player__x = e.Player__x - 0.5;
+  e.Player__hp = e.Player__hp - 1;
+  if (e.Player__hp == 0) {
+    kill(e);
+  }
+}
+fn draw(e: Enemy) {
+  drawq(#enemies, e.Enemy__x, e.Enemy__y, 0.0, 0.5, 0, 0xFF);
+}
+fn draw(e: Player) {
+  drawq(#players, e.Player__x, e.Player__y, 0.0, 0.5, 0, 0xFF);
+}
+fn draw() {
+  draw_num(t, 1, 1, 0xFF);
+}
