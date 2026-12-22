@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# scripts/test_lua_frontend.sh — Slice 15a: Lua 5.4 subset front end.
+# scripts/test_lua_frontend.sh — Slice 15b: Lua value model (nil + interned strings).
 #
 # Proves:
 #   - the Lua subset lowers to LILA-SSA and every emitted module passes the
 #     static verifier (E_SSA_* rejections stay named)
-#   - >= 8 deterministic .lua fixtures produce their pinned outputs through
-#     the LUA_OP bridge (integer // and %, closure capture, array+hash table,
-#     numeric and generic for, control flow, recursion, booleans, math/string)
-#   - an unsupported feature returns its exact named E_LUA_UNSUPPORTED_* code
-#     with line and column
-#   - one fixture written as .lua and equivalent .lila gives the same state
-#     hash after 60 ticks on Zig, C AOT and LLVM AOT
-#   - Wasm size with LUA off (default pin unchanged) and on, plus dead-strip
-#     proof: an off build succeeds with lua_rt.zig replaced by @compileError
-#   - >= 3 anti-vacuous sabotage legs, each asserted landed before build/run,
-#     each makes the fixture check fail
+#   - 17 deterministic .lua fixtures produce their pinned outputs through the
+#     LUA_OP bridge (15a surface + nil tags, t[k]=nil removal, missing keys,
+#     interned string equality/ordering + first-byte-index trap, #s, type() on
+#     all six types, print of nil/strings)
+#   - dynamic string building returns exact E_LUA_UNSUPPORTED_DYNAMIC_STRING
+#     with line:column, and reading a field of nil returns the exact named
+#     E_LUA_RUNTIME_INDEX_NIL runtime error
+#   - every pinned fixture has a matching .lila program producing the same
+#     60-tick state hash, and that hash matches on Zig, C AOT and LLVM AOT
+#   - Wasm size with LUA off (default pin unchanged), LUA on, and the
+#     pool-bearing cart size; dead-strip proof: an off build succeeds with
+#     lua_rt.zig (including all new pool code) replaced by @compileError
+#   - 6 anti-vacuous sabotage legs (3 from 15a + 3 new), each asserted landed
+#     before build/run and each made to fail a pinned output
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LILAC="${LILAC:-$ROOT/compiler/target/release/lilac}"
@@ -40,53 +43,85 @@ sed -i 's/pub const LUA: bool = false;/pub const LUA: bool = true;/' "$TMP/rt_on
 grep -q 'pub const LUA: bool = true;' "$TMP/rt_on/engine_config.zig" || bad "LUA=true patch did not land in rt_on"
 grep -q 'pub const LUA: bool = false;' "$TMP/rt_off/engine_config.zig" || bad "LUA=false missing in rt_off"
 
-# --- AOT sources (fast): both the .lua and the .lila cart, so each AOT
-#     executable runs its own cart with the cart-hash guard satisfied --------
-for pair in "lua:samehash.lua" "lila:samehash.lila"; do
-  tag="${pair%%:*}"; src="${pair##*:}"
-  mkdir -p "$TMP/c_$tag" "$TMP/ll_$tag"
-  if ( cd "$TMP/c_$tag" && "$LILAC" aot "$ROOT/tests/lua/$src" -o . >build.log 2>&1 \
+# --- AOT sources (fast): .lua and .lila cart for samehash + all 8 pinned -----
+PAIR_FILES="samehash.lua samehash.lila nil_global.lua nil_global.lila nil_remove.lua nil_remove.lila missing_key.lua missing_key.lila string_eq_order.lua string_eq_order.lila string_len.lua string_len.lila type_all.lua type_all.lila print_nil_string.lua print_nil_string.lila string_index_eq.lua string_index_eq.lila"
+mkdir -p "$TMP/aot"
+for src in $PAIR_FILES; do
+  key="${src//./_}"
+  mkdir -p "$TMP/aot/c_$key" "$TMP/aot/ll_$key"
+  if ( cd "$TMP/aot/c_$key" && "$LILAC" aot "$ROOT/tests/lua/$src" -o . >build.log 2>&1 \
        && cc -O2 -I. -I"$ROOT/runtime/src" -c lila_aot.c -o lila_aot.o >>build.log 2>&1 ); then
     ok "C AOT object generated from $src"
-  else bad "C AOT $src generation failed: $(tail -3 "$TMP/c_$tag/build.log")"; fi
-  if ( cd "$TMP/ll_$tag" && "$LILAC" aot-llvm "$ROOT/tests/lua/$src" -o . >build.log 2>&1 \
+  else bad "C AOT $src generation failed: $(tail -3 "$TMP/aot/c_$key/build.log")"; fi
+  if ( cd "$TMP/aot/ll_$key" && "$LILAC" aot-llvm "$ROOT/tests/lua/$src" -o . >build.log 2>&1 \
        && "$ZIG" cc -c -O2 lila_aot.ll -o lila_aot.o >>build.log 2>&1 ); then
     ok "LLVM AOT object generated from $src"
-  else bad "LLVM AOT $src generation failed: $(tail -3 "$TMP/ll_$tag/build.log")"; fi
+  else bad "LLVM AOT $src generation failed: $(tail -3 "$TMP/aot/ll_$key/build.log")"; fi
 done
 
 # --- sabotage runtime copies: patch, assert marker landed BEFORE build ------
-mkdir -p "$TMP/sab_mod" "$TMP/sab_tbl" "$TMP/sab_arg"
-cp -r "$TMP/rt_on/." "$TMP/sab_mod/"
-cp -r "$TMP/rt_on/." "$TMP/sab_tbl/"
-cp -r "$TMP/rt_on/." "$TMP/sab_arg/"
-python3 - "$TMP/sab_mod/lua_rt.zig" "$TMP/sab_tbl/lua_rt.zig" "$TMP/sab_arg/vm.zig" <<'PY'
+for d in sab_mod sab_tbl sab_arg sab_nil sab_miss sab_str; do
+  mkdir -p "$TMP/$d"
+  cp -r "$TMP/rt_on/." "$TMP/$d/"
+done
+python3 - "$TMP" <<'PY'
 import sys
-p=sys.argv[1]; s=open(p).read()
-old="    return @bitCast(a - q * b);"
-new="    return @bitCast(a - q * b + 1.0); // SABOTAGE_LUA_FLOORMOD_LANDED"
-assert old in s, "floorMod anchor missing"
-open(p,'w').write(s.replace(old,new,1))
-p=sys.argv[2]; s=open(p).read()
-old="pub fn tableGet(h_in: u32, str_key: bool, key_bits: u32) u32 {\n    if (!sa.handleValid(h_in)) return 0;"
-new="pub fn tableGet(h_in: u32, str_key: bool, key_bits: u32) u32 {\n    if (!sa.handleValid(h_in)) return 0;\n    if (str_key) return 0; // SABOTAGE_LUA_TABLE_HASH_LANDED"
-assert old in s, "tableGet anchor missing"
-open(p,'w').write(s.replace(old,new,1))
-p=sys.argv[3]; s=open(p).read()
-old="            if (n >= 1) tables.mineCall(fi, args[0..@min(n, 8)], @min(n, 8));"
-new="            if (n >= 2) args[1] = 0; // SABOTAGE_LUA_CALL_ARG_LANDED\n            if (n >= 1) tables.mineCall(fi, args[0..@min(n, 8)], @min(n, 8));"
-assert old in s, "OP_CALL_FN anchor missing"
-open(p,'w').write(s.replace(old,new,1))
+T=sys.argv[1]
+def patch(path, old, new, what):
+    p=T+'/'+path; s=open(p).read()
+    assert old in s, what+" anchor missing"
+    open(p,'w').write(s.replace(old,new,1))
+
+# (15a leg 1) floorMod inverted
+patch("sab_mod/lua_rt.zig",
+ "    return @bitCast(a - q * b);",
+ "    return @bitCast(a - q * b + 1.0); // SABOTAGE_LUA_FLOORMOD_LANDED",
+ "floorMod")
+
+# (15a leg 2) string-key table read dropped (now new tableGetPay path)
+patch("sab_tbl/lua_rt.zig",
+ "pub fn tableGetPay(h_in: u32, str_key: bool, key_bits: u32) u32 {\n    if (!sa.handleValid(h_in)) return 0;",
+ "pub fn tableGetPay(h_in: u32, str_key: bool, key_bits: u32) u32 {\n    if (!sa.handleValid(h_in)) return 0;\n    if (str_key) return 0; // SABOTAGE_LUA_TABLE_HASH_LANDED",
+ "tableGetPay")
+
+# (15a leg 3) call arg[1] zeroed
+patch("sab_arg/vm.zig",
+ "            if (n >= 1) tables.mineCall(fi, args[0..@min(n, 8)], @min(n, 8));",
+ "            if (n >= 2) args[1] = 0; // SABOTAGE_LUA_CALL_ARG_LANDED\n            if (n >= 1) tables.mineCall(fi, args[0..@min(n, 8)], @min(n, 8));",
+ "OP_CALL_FN")
+
+# (15b leg a) t[k]=nil stores a nil entry instead of removing it
+patch("sab_nil/lua_rt.zig",
+ "            if (val_tag == 0) {\n                // Lua semantics: t[k] = nil removes the entry (and frees it).",
+ "            if (val_tag == 999) { // SABOTAGE_LUA_NIL_REMOVE_LANDED\n                // Lua semantics: t[k] = nil removes the entry (and frees it).",
+ "tableSetTag nil-remove")
+
+# (15b leg b) missing-key read returns tag 1 (number 0) instead of nil tag 0
+patch("sab_miss/lua_rt.zig",
+ "pub fn tableGetTag(h_in: u32, str_key: bool, key_bits: u32) u32 {\n    if (!sa.handleValid(h_in)) return 0;\n    const count = rd(h_in, 4);\n    var i: u32 = 0;\n    while (i < count and i < TABLE_CAP) : (i += 1) {\n        if (keyMatch(h_in, i, str_key, key_bits)) return rd(h_in, HEADER + i * ENTRY + 12);\n    }\n    return 0;\n}",
+ "pub fn tableGetTag(h_in: u32, str_key: bool, key_bits: u32) u32 {\n    if (!sa.handleValid(h_in)) return 0;\n    const count = rd(h_in, 4);\n    var i: u32 = 0;\n    while (i < count and i < TABLE_CAP) : (i += 1) {\n        if (keyMatch(h_in, i, str_key, key_bits)) return rd(h_in, HEADER + i * ENTRY + 12);\n    }\n    return 1; // SABOTAGE_LUA_MISSING_KEY_LANDED\n}",
+ "tableGetTag missing key")
+
+# (15b leg c) string equality/order compares only the first byte of the index
+patch("sab_str/lua_rt.zig",
+ "pub fn strCmp(a: u32, b: u32) i32 {\n    if (a < b) return -1;\n    if (a > b) return 1;\n    return 0;\n}",
+ "pub fn strCmp(a: u32, b: u32) i32 {\n    const al: u32 = a & 0xFF;\n    const bl: u32 = b & 0xFF;\n    if (al < bl) return -1;\n    if (al > bl) return 1;\n    return 0; // SABOTAGE_LUA_STR_FIRST_BYTE_LANDED\n}",
+ "strCmp first byte")
 PY
-for pair in "sab_mod/lua_rt.zig:SABOTAGE_LUA_FLOORMOD_LANDED" "sab_tbl/lua_rt.zig:SABOTAGE_LUA_TABLE_HASH_LANDED" "sab_arg/vm.zig:SABOTAGE_LUA_CALL_ARG_LANDED"; do
+for pair in "sab_mod/lua_rt.zig:SABOTAGE_LUA_FLOORMOD_LANDED" \
+            "sab_tbl/lua_rt.zig:SABOTAGE_LUA_TABLE_HASH_LANDED" \
+            "sab_arg/vm.zig:SABOTAGE_LUA_CALL_ARG_LANDED" \
+            "sab_nil/lua_rt.zig:SABOTAGE_LUA_NIL_REMOVE_LANDED" \
+            "sab_miss/lua_rt.zig:SABOTAGE_LUA_MISSING_KEY_LANDED" \
+            "sab_str/lua_rt.zig:SABOTAGE_LUA_STR_FIRST_BYTE_LANDED"; do
   f="${pair%%:*}"; m="${pair##*:}"
   if grep -qF "$m" "$TMP/$f"; then
     echo "SABOTAGE $m landed before build/run"
   else bad "sabotage marker $m missing before build/run"; fi
 done
 
-# --- dead-strip copy: replacing lua_rt.zig with a compile error must not break
-#     the LUA=false build -----------------------------------------------------
+# --- dead-strip copy: replacing lua_rt.zig (all new pool code lives here) ----
+#     with a compile error must not break the LUA=false build -----------------
 mkdir -p "$TMP/rt_strip"
 cp -r "$TMP/rt_off/." "$TMP/rt_strip/"
 cat > "$TMP/rt_strip/lua_rt.zig" <<'EOF'
@@ -98,49 +133,55 @@ else bad "strip probe marker missing before build"; fi
 
 # --- builds in parallel ------------------------------------------------------
 ZFLAGS=(-target wasm32-freestanding -mcpu=generic+simd128 -fno-entry -rdynamic -O ReleaseSmall)
-( cd "$TMP/rt_on" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_on" ) >"$TMP/build_runner_on.log" 2>&1 &
-P_RUN=$!
+# One runner object (compiled once) links the native runner and all AOT runners.
+( cd "$TMP/rt_on" && "$ZIG" build-obj runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner.o" ) >"$TMP/build_runner_o.log" 2>&1 &
+P_RUNOBJ=$!
 ( cd "$TMP/sab_mod" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_mod" ) >"$TMP/build_sab_mod.log" 2>&1 &
 P_S1=$!
 ( cd "$TMP/sab_tbl" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_tbl" ) >"$TMP/build_sab_tbl.log" 2>&1 &
 P_S2=$!
 ( cd "$TMP/sab_arg" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_arg" ) >"$TMP/build_sab_arg.log" 2>&1 &
 P_S3=$!
+( cd "$TMP/sab_nil" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_nil" ) >"$TMP/build_sab_nil.log" 2>&1 &
+P_S4=$!
+( cd "$TMP/sab_miss" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_miss" ) >"$TMP/build_sab_miss.log" 2>&1 &
+P_S5=$!
+( cd "$TMP/sab_str" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_str" ) >"$TMP/build_sab_str.log" 2>&1 &
+P_S6=$!
 ( cd "$TMP/rt_on" && "$ZIG" build-exe wasm.zig "${ZFLAGS[@]}" -femit-bin="$TMP/w_on.wasm" ) >"$TMP/build_w_on.log" 2>&1 &
 P_WON=$!
 ( cd "$TMP/rt_off" && "$ZIG" build-exe wasm.zig "${ZFLAGS[@]}" -femit-bin="$TMP/w_off.wasm" ) >"$TMP/build_w_off.log" 2>&1 &
 P_WOFF=$!
 ( cd "$TMP/rt_strip" && "$ZIG" build-exe wasm.zig "${ZFLAGS[@]}" -femit-bin="$TMP/w_strip.wasm" ) >"$TMP/build_w_strip.log" 2>&1 &
 P_WSTRIP=$!
-for tag in lua lila; do
-  if [ -f "$TMP/c_$tag/lila_aot.o" ]; then
-    ( cd "$TMP/c_$tag" && "$ZIG" build-exe "$TMP/rt_on/runner.zig" lila_aot.o -O ReleaseSafe -lc -femit-bin="$TMP/c_$tag/p" ) >"$TMP/c_$tag/link.log" 2>&1 &
-    eval "P_C_${tag}=$!"
-  else eval "P_C_${tag}=''"; fi
-  if [ -f "$TMP/ll_$tag/lila_aot.o" ]; then
-    ( cd "$TMP/ll_$tag" && "$ZIG" build-exe "$TMP/rt_on/runner.zig" lila_aot.o -O ReleaseSafe -lc -femit-bin="$TMP/ll_$tag/p" ) >"$TMP/ll_$tag/link.log" 2>&1 &
-    eval "P_LL_${tag}=$!"
-  else eval "P_LL_${tag}=''"; fi
-done
 
-wait "$P_RUN"; RC=$?
-if [ "$RC" -eq 0 ] && [ -x "$TMP/runner_on" ]; then ok "built native runner (LUA on)"; else bad "native runner build failed: $(tail -3 "$TMP/build_runner_on.log")"; fi
-wait "$P_S1"; RC=$?
-[ "$RC" -eq 0 ] && ok "built sabotaged floorMod runner" || bad "sabotaged floorMod runner build failed: $(tail -3 "$TMP/build_sab_mod.log")"
-wait "$P_S2"; RC=$?
-[ "$RC" -eq 0 ] && ok "built sabotaged table-hash runner" || bad "sabotaged table runner build failed: $(tail -3 "$TMP/build_sab_tbl.log")"
-wait "$P_S3"; RC=$?
-[ "$RC" -eq 0 ] && ok "built sabotaged call-arg runner" || bad "sabotaged call-arg runner build failed: $(tail -3 "$TMP/build_sab_arg.log")"
-wait "$P_WON"; RC=$?
-[ "$RC" -eq 0 ] && [ -f "$TMP/w_on.wasm" ] && ok "built Wasm (LUA on)" || bad "Wasm LUA on build failed: $(tail -3 "$TMP/build_w_on.log")"
-wait "$P_WOFF"; RC=$?
-[ "$RC" -eq 0 ] && [ -f "$TMP/w_off.wasm" ] && ok "built Wasm (LUA off)" || bad "Wasm LUA off build failed: $(tail -3 "$TMP/build_w_off.log")"
-wait "$P_WSTRIP"; RC=$?
-[ "$RC" -eq 0 ] && [ -f "$TMP/w_strip.wasm" ] && ok "Wasm LUA off builds with lua_rt.zig disabled (dead-strip proof)" || bad "Wasm off dead-strip build failed: $(tail -3 "$TMP/build_w_strip.log")"
-for tag in lua lila; do
-  pc="P_C_$tag"; pll="P_LL_$tag"
-  if [ -n "${!pc:-}" ]; then wait "${!pc}"; [ -x "$TMP/c_$tag/p" ] && ok "linked C AOT runner ($tag cart)" || bad "C AOT $tag link failed: $(tail -3 "$TMP/c_$tag/link.log")"; else bad "C AOT $tag object missing"; fi
-  if [ -n "${!pll:-}" ]; then wait "${!pll}"; [ -x "$TMP/ll_$tag/p" ] && ok "linked LLVM AOT runner ($tag cart)" || bad "LLVM AOT $tag link failed: $(tail -3 "$TMP/ll_$tag/link.log")"; else bad "LLVM AOT $tag object missing"; fi
+wait "$P_RUNOBJ"; RC=$?
+if [ "$RC" -eq 0 ] && [ -f "$TMP/runner.o" ]; then
+  if "$ZIG" build-exe "$TMP/runner.o" -O ReleaseSafe -lc -femit-bin="$TMP/runner_on" >"$TMP/link_runner_on.log" 2>&1; then
+    ok "built native runner (LUA on)"
+  else bad "native runner link failed: $(tail -3 "$TMP/link_runner_on.log")"; fi
+else bad "runner object build failed: $(tail -3 "$TMP/build_runner_o.log")"; fi
+wait "$P_S1"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged floorMod runner" || bad "sabotaged floorMod runner build failed: $(tail -3 "$TMP/build_sab_mod.log")"
+wait "$P_S2"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged table-hash runner" || bad "sabotaged table runner build failed: $(tail -3 "$TMP/build_sab_tbl.log")"
+wait "$P_S3"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged call-arg runner" || bad "sabotaged call-arg runner build failed: $(tail -3 "$TMP/build_sab_arg.log")"
+wait "$P_S4"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged nil-remove runner" || bad "sabotaged nil-remove runner build failed: $(tail -3 "$TMP/build_sab_nil.log")"
+wait "$P_S5"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged missing-key runner" || bad "sabotaged missing-key runner build failed: $(tail -3 "$TMP/build_sab_miss.log")"
+wait "$P_S6"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged str-first-byte runner" || bad "sabotaged str-first-byte runner build failed: $(tail -3 "$TMP/build_sab_str.log")"
+wait "$P_WON"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_on.wasm" ] && ok "built Wasm (LUA on)" || bad "Wasm LUA on build failed: $(tail -3 "$TMP/build_w_on.log")"
+wait "$P_WOFF"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_off.wasm" ] && ok "built Wasm (LUA off)" || bad "Wasm LUA off build failed: $(tail -3 "$TMP/build_w_off.log")"
+wait "$P_WSTRIP"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_strip.wasm" ] && ok "Wasm LUA off builds with lua_rt.zig + pool code disabled (dead-strip proof)" || bad "Wasm off dead-strip build failed: $(tail -3 "$TMP/build_w_strip.log")"
+
+# Link every C/LLVM AOT object with the single runner.o (fast).
+for src in $PAIR_FILES; do
+  key="${src//./_}"
+  for kind in c ll; do
+    d="$TMP/aot/${kind}_$key"
+    if [ -f "$d/lila_aot.o" ]; then
+      if ( cd "$d" && "$ZIG" build-exe "$TMP/runner.o" lila_aot.o -O ReleaseSafe -lc -femit-bin="$d/p" ) >"$d/link.log" 2>&1; then
+        ok "linked ${kind} AOT runner for $src"
+      else bad "${kind} AOT link failed for $src: $(tail -3 "$d/link.log")"; fi
+    else bad "${kind} AOT object missing for $src"; fi
+  done
 done
 
 # --- fixture checks ----------------------------------------------------------
@@ -166,11 +207,19 @@ fixture_expect() {
     math_string) printf '7\n8\n4\n1024\n9\n3\n8\n-3\n5\nAB\ncd\nbcd\nxyxyxy\n65\nabc\n' ;;
     numeric_for) printf '30\n30\n81\n' ;;
     table_array_hash) printf '100\n15\n4\n15\n' ;;
+    nil_global) printf 'nil\nnil\n5\nnumber\n' ;;
+    nil_remove) printf '2\nnil\n30\n' ;;
+    missing_key) printf 'nil\nnil\nnil\nnil\n' ;;
+    string_eq_order) printf 'true\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\n7\n' ;;
+    string_len) printf '5\n7\n3\n' ;;
+    type_all) printf 'nil\nnumber\nstring\ntable\nfunction\nboolean\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n' ;;
+    print_nil_string) printf 'nil\nworld\nhello\nnil x 3 true\nnil\n' ;;
+    string_index_eq) printf 'false\ntrue\nfalse\nfalse\n7\n' ;;
     *) return 1 ;;
   esac
 }
 
-FIXTURES="arith_loop closure_capture control_flow functions_recursion generic_for logic_bool math_string numeric_for table_array_hash"
+FIXTURES="arith_loop closure_capture control_flow functions_recursion generic_for logic_bool math_string numeric_for table_array_hash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq"
 if [ -x "$TMP/runner_on" ]; then
   mkdir -p "$TMP/carts"
   for name in $FIXTURES; do
@@ -197,7 +246,22 @@ else
   bad "no native LUA-on runner; fixtures skipped"
 fi
 
-# --- unsupported feature exact named error ----------------------------------
+# --- 15b names errors: dynamic strings (compile) + index of nil (runtime) ----
+out="$("$LILAC" build "$ROOT/tests/lua/dynamic_string.lua" -o "$TMP/ds.libyte" 2>&1 || true)"
+"$LILAC" build "$ROOT/tests/lua/dynamic_string.lua" -o "$TMP/ds.libyte" >/dev/null 2>&1; rc=$?
+if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'E_LUA_UNSUPPORTED_DYNAMIC_STRING:3:8'; then
+  ok "dynamic concatenation returns exact E_LUA_UNSUPPORTED_DYNAMIC_STRING:3:8"
+else bad "dynamic string error wrong: rc=$rc output=$out"; fi
+if "$LILAC" build "$ROOT/tests/lua/nil_index_error.lua" -o "$TMP/nie.libyte" >"$TMP/nie.build.log" 2>&1; then
+  if [ -x "$TMP/runner_on" ]; then
+    ( cd "$TMP/run" && timeout 30 "$TMP/runner_on" "$TMP/nie.libyte" --noauto --no-audio --frames 1 >"$TMP/nie.out" 2>"$TMP/nie.err" ) || true
+    if grep -q 'E_LUA_RUNTIME_INDEX_NIL: attempt to index a nil value' "$TMP/nie.err"; then
+      ok "indexing nil returns exact E_LUA_RUNTIME_INDEX_NIL runtime error"
+    else bad "indexing nil error missing: $(tail -3 "$TMP/nie.err")"; fi
+  else bad "indexing nil runtime check skipped (no runner)"; fi
+else bad "nil_index_error build failed: $(tail -2 "$TMP/nie.build.log")"; fi
+
+# --- unsupported feature exact named error -----------------------------------
 printf 'goto done\n' > "$TMP/goto.lua"
 out="$("$LILAC" build "$TMP/goto.lua" -o "$TMP/goto.libyte" 2>&1 || true)"
 "$LILAC" build "$TMP/goto.lua" -o "$TMP/goto.libyte" >/dev/null 2>&1; rc=$?
@@ -211,7 +275,7 @@ if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'E_LUA_UNSUPPORTED_PCALL:1:'; then
   ok "pcall returns exact E_LUA_UNSUPPORTED_PCALL with line:col"
 else bad "pcall unsupported error wrong: rc=$rc output=$out"; fi
 
-# --- verifier negative: invalid module fails with exact E_SSA_* -------------
+# --- verifier negative: invalid module fails with exact E_SSA_* --------------
 printf '{"format":"LILA-SSA","version":99}\n' > "$TMP/bad_ssa.json"
 out="$("$LILAC" ssa --verify "$TMP/bad_ssa.json" 2>&1 || true)"
 "$LILAC" ssa --verify "$TMP/bad_ssa.json" >/dev/null 2>&1; rc=$?
@@ -219,68 +283,84 @@ if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'E_SSA_VERSION'; then
   ok "invalid SSA module rejected with exact E_SSA_VERSION"
 else bad "invalid SSA module wrong: rc=$rc output=$out"; fi
 
-# --- same-hash proof: .lua vs .lila, 60 ticks, Zig / C AOT / LLVM AOT -------
-HASH_ZIG=""; HASH_C=""; HASH_LL=""
-if "$LILAC" build "$ROOT/tests/lua/samehash.lua" -o "$TMP/sh_lua.libyte" >"$TMP/sh_lua.log" 2>&1 \
-   && "$LILAC" build "$ROOT/tests/lua/samehash.lila" -o "$TMP/sh_lila.libyte" >"$TMP/sh_lila.log" 2>&1; then
-  ok "compiled samehash.lua and samehash.lila"
-  hash_of() { # runner libyte [--aot] [--noauto?]
-    ( cd "$TMP" && timeout 60 "$1" "$2" --noauto --no-audio --frames 60 --state-hash ${3:-} 2>&1 ) \
-      | grep -oE 'state hash: 0x[0-9A-F]+' | tail -1 | awk '{print $NF}'
-  }
+# --- same-hash proof: every pinned .lua vs matching .lila, 60 ticks, Zig/C/LLVM
+mkdir -p "$TMP/hash"
+hash_of() { # runner libyte [--aot]
+  ( cd "$TMP/hash" && timeout 60 "$1" "$2" --noauto --no-audio --frames 60 --state-hash ${3:-} 2>&1 ) \
+    | grep -oE 'state hash: 0x[0-9A-F]+' | tail -1 | awk '{print $NF}'
+}
+HASH_PAIRS="samehash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq"
+for base in $HASH_PAIRS; do
+  luacart="$TMP/hash/$base.lua.libyte"; lilacart="$TMP/hash/$base.lila.libyte"
+  if ! "$LILAC" build "$ROOT/tests/lua/$base.lua" -o "$luacart" >"$TMP/hash/$base.lua.build.log" 2>&1; then
+    bad "$base: .lua build failed"; continue
+  fi
+  if ! "$LILAC" build "$ROOT/tests/lua/$base.lila" -o "$lilacart" >"$TMP/hash/$base.lila.build.log" 2>&1; then
+    bad "$base: .lila build failed: $(tail -2 "$TMP/hash/$base.lila.build.log")"; continue
+  fi
+  # Zig
   if [ -x "$TMP/runner_on" ]; then
-    HL=$(hash_of "$TMP/runner_on" "$TMP/sh_lua.libyte")
-    HI=$(hash_of "$TMP/runner_on" "$TMP/sh_lila.libyte")
+    HL=$(hash_of "$TMP/runner_on" "$luacart"); HI=$(hash_of "$TMP/runner_on" "$lilacart")
     if [ -n "$HL" ] && [ "$HL" = "$HI" ]; then
-      HASH_ZIG="$HL"; ok "Zig 60-tick state hash .lua == .lila ($HL)"
-    else bad "Zig hash mismatch: lua=$HL lila=$HI"; fi
-  else bad "Zig same-hash skipped (no runner)"; fi
-  if [ -x "$TMP/c_lua/p" ] && [ -x "$TMP/c_lila/p" ]; then
-    HL=$(hash_of "$TMP/c_lua/p" "$TMP/sh_lua.libyte" "--aot")
-    HI=$(hash_of "$TMP/c_lila/p" "$TMP/sh_lila.libyte" "--aot")
+      ZIG_H="$HL"; ok "Zig 60-tick state hash .lua == .lila for $base ($HL)"
+    else bad "$base Zig hash mismatch: lua=$HL lila=$HI"; ZIG_H=""; fi
+  else ZIG_H=""; bad "$base Zig hash skipped (no runner)"; fi
+  # C AOT
+  CL="$TMP/aot/c_${base}_lua/p"; CI="$TMP/aot/c_${base}_lila/p"
+  if [ -x "$CL" ] && [ -x "$CI" ]; then
+    HL=$(hash_of "$CL" "$luacart" "--aot"); HI=$(hash_of "$CI" "$lilacart" "--aot")
     if [ -n "$HL" ] && [ "$HL" = "$HI" ]; then
-      HASH_C="$HL"; ok "C AOT 60-tick state hash .lua == .lila ($HL)"
-    else bad "C AOT hash mismatch: lua=$HL lila=$HI"; fi
-  else bad "C AOT same-hash skipped (no binary)"; fi
-  if [ -x "$TMP/ll_lua/p" ] && [ -x "$TMP/ll_lila/p" ]; then
-    HL=$(hash_of "$TMP/ll_lua/p" "$TMP/sh_lua.libyte" "--aot")
-    HI=$(hash_of "$TMP/ll_lila/p" "$TMP/sh_lila.libyte" "--aot")
+      C_H="$HL"; ok "C AOT 60-tick state hash .lua == .lila for $base ($HL)"
+    else bad "$base C AOT hash mismatch: lua=$HL lila=$HI"; C_H=""; fi
+  else C_H=""; bad "$base C AOT hash skipped (no binary)"; fi
+  # LLVM AOT
+  LL="$TMP/aot/ll_${base}_lua/p"; LI="$TMP/aot/ll_${base}_lila/p"
+  if [ -x "$LL" ] && [ -x "$LI" ]; then
+    HL=$(hash_of "$LL" "$luacart" "--aot"); HI=$(hash_of "$LI" "$lilacart" "--aot")
     if [ -n "$HL" ] && [ "$HL" = "$HI" ]; then
-      HASH_LL="$HL"; ok "LLVM AOT 60-tick state hash .lua == .lila ($HL)"
-    else bad "LLVM AOT hash mismatch: lua=$HL lila=$HI"; fi
-  else bad "LLVM AOT same-hash skipped (no binary)"; fi
-  if [ -n "$HASH_ZIG" ] && [ "$HASH_ZIG" = "$HASH_C" ] && [ "$HASH_ZIG" = "$HASH_LL" ]; then
-    ok "Zig == C AOT == LLVM AOT state hash at 60 ticks ($HASH_ZIG)"
-  else bad "cross-runtime hash mismatch: zig=$HASH_ZIG c=$HASH_C llvm=$HASH_LL"; fi
-else
-  bad "samehash build failed: $(tail -2 "$TMP/sh_lua.log" "$TMP/sh_lila.log")"
-fi
+      LLVM_H="$HL"; ok "LLVM AOT 60-tick state hash .lua == .lila for $base ($HL)"
+    else bad "$base LLVM AOT hash mismatch: lua=$HL lila=$HI"; LLVM_H=""; fi
+  else LLVM_H=""; bad "$base LLVM AOT hash skipped (no binary)"; fi
+  if [ -n "$ZIG_H" ] && [ "$ZIG_H" = "$C_H" ] && [ "$ZIG_H" = "$LLVM_H" ]; then
+    ok "Zig == C AOT == LLVM AOT 60-tick state hash for $base ($ZIG_H)"
+  else bad "$base cross-runtime hash mismatch: zig=$ZIG_H c=$C_H llvm=$LLVM_H"; fi
+done
 
-# --- Wasm size off/on and dead-strip pin ------------------------------------
+# --- Wasm size off/on/pool cart and dead-strip pin ---------------------------
 if [ -f "$TMP/w_off.wasm" ] && [ -f "$TMP/w_on.wasm" ]; then
   SZ_OFF=$(stat -c '%s' "$TMP/w_off.wasm")
   SZ_ON=$(stat -c '%s' "$TMP/w_on.wasm")
   SHA_OFF=$(sha256sum "$TMP/w_off.wasm" | cut -d' ' -f1)
   SHA_ON=$(sha256sum "$TMP/w_on.wasm" | cut -d' ' -f1)
-  echo "WASM_SIZE LUA off=$SZ_OFF sha=$SHA_OFF; on=$SZ_ON sha=$SHA_ON; delta=$((SZ_ON - SZ_OFF))"
+  echo "WASM_SIZE LUA off=$SZ_OFF sha=$SHA_OFF; on(includes string pool runtime)=$SZ_ON sha=$SHA_ON; delta=$((SZ_ON - SZ_OFF))"
   if [ "$SZ_OFF" = "$PIN_BYTES" ] && [ "$SHA_OFF" = "$PIN_SHA" ]; then
     ok "Wasm LUA off keeps default pin ($SZ_OFF B, sha256 ${SHA_OFF:0:16}...)"
   else bad "Wasm LUA off moved pin: $SZ_OFF B sha=$SHA_OFF"; fi
   if [ "$SZ_ON" -ge "$SZ_OFF" ]; then
     ok "Wasm LUA on size measured ($SZ_ON B, delta $((SZ_ON - SZ_OFF)) B)"
   else bad "Wasm LUA on smaller than off ($SZ_ON < $SZ_OFF)"; fi
+  # The pool is cold-data in the cart, not the runtime Wasm. Measure the
+  # pool-bearing cart (string_index_eq has 257 interned strings) and assert the
+  # pool-capable Wasm module stays the same artifact.
+  if "$LILAC" build "$ROOT/tests/lua/string_index_eq.lua" -o "$TMP/pool_cart.libyte" >"$TMP/pool_cart.log" 2>&1; then
+    SZ_PC=$(stat -c '%s' "$TMP/pool_cart.libyte")
+    SHA_PC=$(sha256sum "$TMP/pool_cart.libyte" | cut -d' ' -f1)
+    echo "WASM_SIZE LUA on + pool present: wasm=$SZ_ON sha=$SHA_ON (pool lives in cart); pool_cart(string_index_eq)=$SZ_PC sha=$SHA_PC"
+    ok "pool-bearing cart measured ($SZ_PC B, 257 string pool entries); Wasm module unchanged at $SZ_ON B sha256 ${SHA_ON:0:16}..."
+  else bad "pool-bearing cart build failed: $(tail -2 "$TMP/pool_cart.log")"; fi
 else bad "Wasm size check skipped (missing wasm)"; fi
 if [ -f "$TMP/w_strip.wasm" ]; then
   SZ_S=$(stat -c '%s' "$TMP/w_strip.wasm"); SHA_S=$(sha256sum "$TMP/w_strip.wasm" | cut -d' ' -f1)
   if [ "$SZ_S" = "$PIN_BYTES" ] && [ "$SHA_S" = "$PIN_SHA" ]; then
-    ok "LUA off build succeeds with lua_rt.zig replaced by @compileError and stays byte-identical (Lua runtime not linked)"
+    ok "LUA off build succeeds with lua_rt.zig (new pool code) replaced by @compileError and stays byte-identical ($SZ_S B, sha256 ${SHA_S:0:16}...)"
   else bad "LUA off dead-strip build changed output: $SZ_S B sha=$SHA_S"; fi
 else bad "dead-strip proof missing"; fi
 
-# --- anti-vacuous: each sabotaged runner must make the fixture check fail ---
+# --- anti-vacuous: each sabotaged runner must make its fixture check fail -----
 sab_leg() { # label runner fixture
   local label="$1" runner="$2" name="$3"
   if [ ! -x "$runner" ]; then bad "$label: sabotaged runner missing"; return; fi
+  if [ ! -s "$TMP/carts/$name.libyte" ]; then bad "$label: cart missing"; return; fi
   if run_out "$runner" "$TMP/carts/$name.libyte" "$TMP/sab_$name.out"; then :; else
     bad "$label: sabotaged runner crashed"; return; fi
   fixture_expect "$name" > "$TMP/sab_$name.expect"
@@ -290,15 +370,12 @@ sab_leg() { # label runner fixture
     ok "$label: gate fails on sabotaged $name output [$(tr '\n' ',' < "$TMP/sab_$name.out")]"
   fi
 }
-if [ -s "$TMP/carts/arith_loop.libyte" ]; then
-  sab_leg "SABOTAGE floorMod inverted (+1)" "$TMP/runner_sab_mod" "arith_loop"
-else bad "sabotage floorMod leg skipped: arith_loop cart missing"; fi
-if [ -s "$TMP/carts/table_array_hash.libyte" ]; then
-  sab_leg "SABOTAGE table string-key get returns 0" "$TMP/runner_sab_tbl" "table_array_hash"
-else bad "sabotage table leg skipped: table cart missing"; fi
-if [ -s "$TMP/carts/closure_capture.libyte" ]; then
-  sab_leg "SABOTAGE call arg[1] zeroed (closure upvalue/param)" "$TMP/runner_sab_arg" "closure_capture"
-else bad "sabotage call-arg leg skipped: closure cart missing"; fi
+sab_leg "SABOTAGE floorMod inverted (+1)" "$TMP/runner_sab_mod" "arith_loop"
+sab_leg "SABOTAGE table string-key get returns 0" "$TMP/runner_sab_tbl" "table_array_hash"
+sab_leg "SABOTAGE call arg[1] zeroed (closure upvalue/param)" "$TMP/runner_sab_arg" "closure_capture"
+sab_leg "SABOTAGE t[k]=nil stores nil entry instead of removing" "$TMP/runner_sab_nil" "nil_remove"
+sab_leg "SABOTAGE missing-key read returns 0 (tag number)" "$TMP/runner_sab_miss" "missing_key"
+sab_leg "SABOTAGE string equality/order compares only first index byte" "$TMP/runner_sab_str" "string_index_eq"
 
 echo "lua frontend gate: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

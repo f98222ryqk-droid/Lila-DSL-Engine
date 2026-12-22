@@ -8,7 +8,17 @@ pub struct LuaOutput {
     pub module: Module,
     pub texts: Vec<String>,
     pub globals: Vec<(String, LTy)>,
+    pub pool_cells: Vec<i32>,
 }
+
+pub const TAG_NIL: i32 = 0;
+pub const TAG_NUM: i32 = 1;
+pub const TAG_BOOL: i32 = 2;
+pub const TAG_TABLE: i32 = 3;
+pub const TAG_STR: i32 = 4;
+pub const TAG_FN: i32 = 5;
+
+const FIXED_STRS: [&str; 6] = ["nil", "number", "string", "table", "function", "boolean"];
 
 /// Build the synthetic LILA source that matches the prebuilt module's
 /// function/global/text tables. It is only a carrier for the pipeline: the
@@ -19,26 +29,24 @@ pub fn synthetic_source(out: &LuaOutput) -> String {
     let has_handle = out.globals.iter().any(|(_, t)| *t == LTy::Table)
         || out.module.functions.iter().any(|f| f.params.iter().any(|p| p.ty == SsaTy::Handle));
     if has_handle { s.push_str("entity LuaTbl {}\n"); }
-    s.push_str("global {\n  arr u32[16384] __ssa_regs;\n  __ssa_fp: u16 = 0\n");
-    for (i, (name, ty)) in out.globals.iter().enumerate() {
-        let _ = i;
+    s.push_str("global {\n");
+    if !out.pool_cells.is_empty() {
+        s.push_str(&format!("  arr u32[{}] __lua_strpool;\n", out.pool_cells.len()));
+    }
+    s.push_str("  arr u32[16384] __ssa_regs;\n  __ssa_fp: u16 = 0\n");
+    for (name, ty) in out.globals.iter() {
         match ty {
             LTy::Num => s.push_str(&format!("  {}: f32 = 0.0\n", name)),
             LTy::Bool => s.push_str(&format!("  {}: bool = false\n", name)),
             LTy::Table => s.push_str(&format!("  {}: LuaTbl = 0\n", name)),
+            LTy::Dyn | LTy::Str | LTy::Nil => {
+                s.push_str(&format!("  {}: f32 = 0.0\n", name));
+                s.push_str(&format!("  {}__tag: s16 = 0\n", name));
+            }
             _ => {}
         }
     }
     s.push_str("}\n");
-    if !out.texts.is_empty() {
-        s.push_str("text {");
-        for (i, t) in out.texts.iter().enumerate() {
-            if i > 0 { s.push(','); }
-            let esc = t.replace('\\', "\\\\").replace('"', "\\\"");
-            s.push_str(&format!(" #t{}: \"{}\"", i, esc));
-        }
-        s.push_str(" }\n");
-    }
     for f in &out.module.functions {
         s.push_str(&format!("fn {}(", f.name));
         for (i, p) in f.params.iter().enumerate() {
@@ -57,13 +65,13 @@ pub fn synthetic_source(out: &LuaOutput) -> String {
     }
     s
 }
-
 #[derive(Clone, Debug)]
 enum Val {
     Void,
     Str(String),
     Closure(usize, Vec<Val>),
     Reg(u32, LTy),
+    Dyn { tag: Reg, pay: Reg },
 }
 
 #[derive(Clone)]
@@ -81,16 +89,15 @@ struct Plan {
 struct Lowerer {
     types: Types,
     defs: HashMap<usize, FuncDef>,
-    globals: HashMap<String, (u32, LTy)>,
+    globals: HashMap<String, (u32, Option<u32>, LTy)>,
     tf_types: Vec<SsaTy>,
     funcs_by_name: HashMap<String, usize>,
     func_index: HashMap<usize, usize>,
     plans: Vec<Plan>,
     function_names: Vec<String>,
     texts: Vec<String>,
-    text_index: HashMap<String, u32>,
-    key_index: HashMap<String, u32>,
-    next_key: u32,
+    str_pool: Vec<String>,
+    str_index: HashMap<String, u32>,
     pin: f32,
 }
 
@@ -99,30 +106,54 @@ fn ssaty(t: &LTy, pos: Pos) -> Result<SsaTy, String> {
         LTy::Num => Ok(SsaTy::F32),
         LTy::Bool => Ok(SsaTy::Bool),
         LTy::Table => Ok(SsaTy::Handle),
+        LTy::Str | LTy::Nil | LTy::Dyn => Ok(SsaTy::F32),
         _ => Err(lerr("TYPE", pos.line, pos.col, format!("value of type {} cannot be a LILA-SSA register", t.name()))),
     }
 }
+fn is_dyn_ty(t: &LTy) -> bool { matches!(t, LTy::Str | LTy::Nil | LTy::Dyn) }
 
 impl Lowerer {
-    fn intern_text(&mut self, s: &str, pos: Pos) -> Result<u32, String> {
-        if let Some(i) = self.text_index.get(s) { return Ok(*i); }
-        if s.len() > 62 {
-            return Err(lerr("TEXT_TOO_LONG", pos.line, pos.col, "printed string exceeds 62 bytes"));
+    fn ensure_fixed_strings(&mut self) {
+        if !self.str_pool.is_empty() { return; }
+        for n in FIXED_STRS {
+            let i = self.str_pool.len() as u32;
+            self.str_pool.push(n.to_string());
+            self.str_index.insert(n.to_string(), i);
         }
-        if self.texts.len() >= 64 {
-            return Err(lerr("TEXT_LIMIT", pos.line, pos.col, "more than 64 distinct printed strings"));
+    }
+    fn intern_str(&mut self, s: &str, _pos: Pos) -> Result<u32, String> {
+        self.ensure_fixed_strings();
+        if let Some(i) = self.str_index.get(s) { return Ok(*i); }
+        if self.str_pool.len() >= 1024 {
+            return Err(lerr("TEXT_LIMIT", 1, 1, "more than 1024 distinct Lua strings"));
         }
-        let i = self.texts.len() as u32;
-        self.texts.push(s.to_string());
-        self.text_index.insert(s.to_string(), i);
+        let i = self.str_pool.len() as u32;
+        self.str_pool.push(s.to_string());
+        self.str_index.insert(s.to_string(), i);
         Ok(i)
     }
     fn intern_key(&mut self, s: &str) -> u32 {
-        if let Some(i) = self.key_index.get(s) { return *i; }
-        let i = self.next_key;
-        self.next_key += 1;
-        self.key_index.insert(s.to_string(), i);
-        i
+        self.intern_str(s, Pos { line: 1, col: 1 }).unwrap_or(0)
+    }
+    fn build_pool_cells(&self) -> Vec<i32> {
+        if self.str_pool.is_empty() { return Vec::new(); }
+        let n = self.str_pool.len();
+        let mut cells: Vec<i32> = Vec::new();
+        cells.push(n as i32);
+        let mut off: u32 = 0;
+        for s in &self.str_pool {
+            cells.push(off as i32);
+            off += s.len() as u32;
+        }
+        cells.push(off as i32);
+        let mut packed: Vec<u8> = Vec::new();
+        for s in &self.str_pool { packed.extend_from_slice(s.as_bytes()); }
+        while packed.len() % 4 != 0 { packed.push(0); }
+        for chunk in packed.chunks(4) {
+            let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            cells.push(w as i32);
+        }
+        cells
     }
 }
 
@@ -139,9 +170,8 @@ pub fn compile_lua(src: &str) -> Result<LuaOutput, String> {
         plans: Vec::new(),
         function_names: Vec::new(),
         texts: Vec::new(),
-        text_index: HashMap::new(),
-        key_index: HashMap::new(),
-        next_key: 0,
+        str_pool: Vec::new(),
+        str_index: HashMap::new(),
         pin: std::f32::consts::PI,
     };
     for f in &prog.funcs {
@@ -159,8 +189,14 @@ pub fn compile_lua(src: &str) -> Result<LuaOutput, String> {
             return Err(format!("E_LUA_UNSUPPORTED_GLOBAL: global '{}' has compile-time type {}", n, ty.name()));
         }
         let tf = l.tf_types.len() as u32;
-        l.tf_types.push(ssaty(&ty, Pos { line: 1, col: 1 })?);
-        l.globals.insert(n, (tf, ty));
+        let st = ssaty(&ty, Pos { line: 1, col: 1 })?;
+        l.tf_types.push(st);
+        let tf_tag = if is_dyn_ty(&ty) {
+            let tt = l.tf_types.len() as u32;
+            l.tf_types.push(SsaTy::I32);
+            Some(tt)
+        } else { None };
+        l.globals.insert(n, (tf, tf_tag, ty));
     }
 
     let init_id = l.funcs_by_name.get("init").cloned();
@@ -208,10 +244,11 @@ pub fn compile_lua(src: &str) -> Result<LuaOutput, String> {
         functions,
     };
     verify_to_string(&module)?;
-    let mut gv: Vec<(u32, String, LTy)> = l.globals.iter().map(|(n, (tf, t))| (*tf, n.clone(), t.clone())).collect();
+    let mut gv: Vec<(u32, String, LTy)> = l.globals.iter().map(|(n, (tf, _, t))| (*tf, n.clone(), t.clone())).collect();
     gv.sort_by_key(|(tf, _, _)| *tf);
     let globals: Vec<(String, LTy)> = gv.into_iter().map(|(_, n, t)| (n, t)).collect();
-    Ok(LuaOutput { module, texts: l.texts.clone(), globals })
+    let pool_cells = l.build_pool_cells();
+    Ok(LuaOutput { module, texts: l.texts.clone(), globals, pool_cells })
 }
 
 impl Lowerer {
@@ -225,8 +262,14 @@ impl Lowerer {
             if !ty.is_runtime() {
                 return Err(lerr("TYPE", f.pos.line, f.pos.col, format!("parameter '{}' has unsupported type {}", pn, ty.name())));
             }
+            let ty = if is_dyn_ty(&ty) { LTy::Dyn } else { ty };
             own_params.push(ty.clone());
-            params.push((pn.clone(), ssaty(&ty, f.pos)?));
+            if is_dyn_ty(&ty) {
+                params.push((pn.clone(), SsaTy::F32));
+                params.push((format!("{}__tag", pn), SsaTy::I32));
+            } else {
+                params.push((pn.clone(), ssaty(&ty, f.pos)?));
+            }
         }
         let mut caps = Vec::new();
         if closure {
@@ -236,8 +279,14 @@ impl Lowerer {
                 if !cty.is_runtime() {
                     return Err(lerr("UNSUPPORTED_UPVALUE", f.pos.line, f.pos.col, format!("captured '{}' has unsupported type {}", cn, cty.name())));
                 }
+                let cty = if is_dyn_ty(&cty) { LTy::Dyn } else { cty };
                 caps.push((cn.clone(), cty.clone()));
-                params.push((cn, ssaty(&cty, f.pos)?));
+                if is_dyn_ty(&cty) {
+                    params.push((cn.clone(), SsaTy::F32));
+                    params.push((format!("{}__tag", cn), SsaTy::I32));
+                } else {
+                    params.push((cn, ssaty(&cty, f.pos)?));
+                }
             }
         }
         let ret_lt = self.types.rets.get(&f.id).cloned().unwrap_or(LTy::Void);
@@ -339,18 +388,100 @@ impl<'a> FnLower<'a> {
     fn const_i32(&mut self, v: i32) -> Result<Reg, String> {
         self.emit(SsaTy::I32, InstKind::Const(ConstVal::I32(v)))
     }
+    fn const_bits(&mut self, bits: u32) -> Result<Reg, String> {
+        let r = self.emit(SsaTy::F32, InstKind::Const(ConstVal::F32(bits)))?;
+        self.canon_ok.insert(r);
+        Ok(r)
+    }
+    fn nil_val(&mut self) -> Result<Val, String> {
+        let tag = self.const_i32(TAG_NIL)?;
+        let pay = self.const_bits(0)?;
+        Ok(Val::Dyn { tag, pay })
+    }
+    fn raw_to_f32(&mut self, r: Reg) -> Result<Reg, String> {
+        let (o, _) = self.emit_builtin("lua_raw", vec![r], SsaTy::F32)?;
+        Ok(o)
+    }
+    fn materialize(&mut self, v: &Val, pos: Pos) -> Result<(Reg, Reg), String> {
+        match v {
+            Val::Dyn { tag, pay } => Ok((*tag, *pay)),
+            Val::Str(st) => {
+                let idx = self.l.intern_str(st, pos)?;
+                let pay = self.const_bits(idx)?;
+                let tag = self.const_i32(TAG_STR)?;
+                Ok((tag, pay))
+            }
+            Val::Reg(r, LTy::Num) => {
+                let tag = self.const_i32(TAG_NUM)?;
+                let pay = self.canon_reg(*r, SsaTy::F32)?;
+                Ok((tag, pay))
+            }
+            Val::Reg(r, LTy::Bool) => {
+                let tag = self.const_i32(TAG_BOOL)?;
+                let pay = self.raw_to_f32(*r)?;
+                Ok((tag, pay))
+            }
+            Val::Reg(r, LTy::Table) => {
+                let tag = self.const_i32(TAG_TABLE)?;
+                let pay = self.raw_to_f32(*r)?;
+                Ok((tag, pay))
+            }
+            Val::Closure(id, _) => {
+                let tag = self.const_i32(TAG_FN)?;
+                let pay = self.const_bits(*id as u32)?;
+                Ok((tag, pay))
+            }
+            Val::Reg(r, _) => {
+                let tag = self.const_i32(TAG_NIL)?;
+                let pay = self.raw_to_f32(*r)?;
+                Ok((tag, pay))
+            }
+            Val::Void => Err(lerr("TYPE", pos.line, pos.col, "void has no value")),
+        }
+    }
+    fn unwrap_num(&mut self, v: &Val, pos: Pos) -> Result<Reg, String> {
+        match v {
+            Val::Reg(r, LTy::Num) => Ok(*r),
+            Val::Dyn { tag, pay } => {
+                let (r, _) = self.emit_builtin("lua_to_num", vec![*tag, *pay], SsaTy::F32)?;
+                Ok(r)
+            }
+            _ => Err(lerr("TYPE", pos.line, pos.col, "expected number")),
+        }
+    }
+    fn unwrap_bool(&mut self, v: &Val, pos: Pos) -> Result<Reg, String> {
+        match v {
+            Val::Reg(r, LTy::Bool) => Ok(*r),
+            Val::Dyn { tag, pay } => {
+                let (r, _) = self.emit_builtin("lua_truthy", vec![*tag, *pay], SsaTy::Bool)?;
+                Ok(r)
+            }
+            _ => Err(lerr("TYPE", pos.line, pos.col, "expected truth value")),
+        }
+    }
+    fn table_payload(&mut self, v: &Val, pos: Pos) -> Result<Reg, String> {
+        match v {
+            Val::Reg(r, LTy::Table) => Ok(*r),
+            Val::Dyn { tag, pay } => {
+                self.emit_builtin("lua_check_table", vec![*tag], SsaTy::Void)?;
+                Ok(*pay)
+            }
+            Val::Str(_) => Err(lerr("TYPE", pos.line, pos.col, "attempt to index a string")),
+            _ => Err(lerr("TYPE", pos.line, pos.col, "attempt to index a non-table")),
+        }
+    }
     fn emit_builtin(&mut self, name: &str, args: Vec<Reg>, ty: SsaTy) -> Result<(Reg, Option<Val>), String> {
         let dst = self.emit(ty, InstKind::Builtin { name: name.into(), args })?;
         Ok((dst, if ty == SsaTy::Void { None } else { Some(Val::Reg(dst, match ty { SsaTy::F32 => LTy::Num, SsaTy::Bool => LTy::Bool, SsaTy::Handle => LTy::Table, _ => LTy::Num })) }))
     }
-    fn bool_reg(&mut self, v: &Val, pos: Pos) -> Result<Reg, String> {
-        match v { Val::Reg(r, LTy::Bool) => Ok(*r), _ => Err(lerr("TYPE", pos.line, pos.col, "expected bool register")) }
-    }
-    fn num_reg(&mut self, v: &Val, pos: Pos) -> Result<Reg, String> {
-        match v { Val::Reg(r, LTy::Num) => Ok(*r), _ => Err(lerr("TYPE", pos.line, pos.col, "expected number(f32) register")) }
-    }
+    fn bool_reg(&mut self, v: &Val, pos: Pos) -> Result<Reg, String> { self.unwrap_bool(v, pos) }
+    fn num_reg(&mut self, v: &Val, pos: Pos) -> Result<Reg, String> { self.unwrap_num(v, pos) }
     fn table_reg(&mut self, v: &Val, pos: Pos) -> Result<Reg, String> {
-        match v { Val::Reg(r, LTy::Table) => Ok(*r), _ => Err(lerr("TYPE", pos.line, pos.col, "expected table handle register")) }
+        match v {
+            Val::Reg(r, LTy::Table) => Ok(*r),
+            Val::Dyn { .. } => self.table_payload(v, pos),
+            _ => Err(lerr("TYPE", pos.line, pos.col, "expected table handle register")),
+        }
     }
     fn lookup(&self, name: &str) -> Option<Val> {
         for s in self.scopes.iter().rev() {
@@ -383,22 +514,34 @@ impl<'a> FnLower<'a> {
         Ok(r)
     }
     fn global_load(&mut self, name: &str, pos: Pos) -> Result<Val, String> {
-        let Some((tf, ty)) = self.l.globals.get(name).cloned() else {
+        let Some((tf, tf_tag, ty)) = self.l.globals.get(name).cloned() else {
             if self.l.funcs_by_name.contains_key(name) {
                 return Err(lerr("UNSUPPORTED_CLOSURE_VALUE", pos.line, pos.col, format!("function '{}' used as a value", name)));
             }
             return Err(lerr("UNDEFINED", pos.line, pos.col, format!("undefined global '{}'", name)));
         };
+        if is_dyn_ty(&ty) {
+            let pay = self.emit(SsaTy::F32, InstKind::GlobalLoad { tf })?;
+            let tag = self.emit(SsaTy::I32, InstKind::GlobalLoad { tf: tf_tag.unwrap() })?;
+            return Ok(Val::Dyn { tag, pay });
+        }
         let sty = ssaty(&ty, pos)?;
         let r = self.emit(sty, InstKind::GlobalLoad { tf })?;
         Ok(Val::Reg(r, ty))
     }
     fn global_store(&mut self, name: &str, v: &Val, pos: Pos) -> Result<(), String> {
-        let Some((tf, ty)) = self.l.globals.get(name).cloned() else {
+        let Some((tf, tf_tag, ty)) = self.l.globals.get(name).cloned() else {
             return Err(lerr("UNDEFINED", pos.line, pos.col, format!("undefined global '{}'", name)));
         };
+        if is_dyn_ty(&ty) {
+            let (tag, pay) = self.materialize(v, pos)?;
+            let pay = if matches!(v, Val::Dyn { .. } | Val::Reg(_, LTy::Num) | Val::Str(_)) { pay } else { pay };
+            self.emit(SsaTy::Void, InstKind::GlobalStore { tf, val: pay })?;
+            self.emit(SsaTy::Void, InstKind::GlobalStore { tf: tf_tag.unwrap(), val: tag })?;
+            return Ok(());
+        }
         let Val::Reg(r, vt) = v else {
-            return Err(lerr("TYPE", pos.line, pos.col, "dynamically typed values cannot be stored in a global"));
+            return Err(lerr("TYPE", pos.line, pos.col, format!("cannot assign dynamic value to global '{}' of type {}", name, ty.name())));
         };
         if *vt != ty {
             return Err(lerr("TYPE", pos.line, pos.col, format!("cannot store {} in global '{}' of type {}", vt.name(), name, ty.name())));
@@ -461,9 +604,47 @@ impl Lowerer {
         let entry = b.new_block();
         b.switch(entry);
         let mut scopes = vec![HashMap::new()];
-        for (i, (n, sty)) in p.params.iter().enumerate() {
-            let lty = match sty { SsaTy::F32 => LTy::Num, SsaTy::Bool => LTy::Bool, SsaTy::Handle => LTy::Table, _ => LTy::Num };
-            scopes[0].insert(n.clone(), Val::Reg(i as u32, lty));
+        let mut slot: u32 = 0;
+        for oty in &p.own_params {
+            if is_dyn_ty(oty) {
+                let pay = slot; let tag = slot + 1;
+                slot += 2;
+                // find the matching own param name: payload param precedes tag
+                // caller sets below via name scan
+                let _ = (pay, tag);
+            } else { slot += 1; }
+        }
+        let mut slot: u32 = 0;
+        let mut own_i: usize = 0;
+        while own_i < p.own_params.len() {
+            let oty = &p.own_params[own_i];
+            if is_dyn_ty(oty) {
+                let (pn, _) = &p.params[slot as usize];
+                let pay = slot;
+                let tag = slot + 1;
+                scopes[0].insert(pn.clone(), Val::Dyn { tag, pay });
+                slot += 2;
+            } else {
+                let (pn, sty) = &p.params[slot as usize];
+                let lty = match sty { SsaTy::F32 => LTy::Num, SsaTy::Bool => LTy::Bool, SsaTy::Handle => LTy::Table, _ => LTy::Num };
+                scopes[0].insert(pn.clone(), Val::Reg(slot, lty));
+                slot += 1;
+            }
+            own_i += 1;
+        }
+        for (cn, cty) in &p.caps {
+            if is_dyn_ty(cty) {
+                let (pn, _) = &p.params[slot as usize];
+                let pay = slot; let tag = slot + 1;
+                scopes[0].insert(pn.clone(), Val::Dyn { tag, pay });
+                slot += 2;
+            } else {
+                let (pn, sty) = &p.params[slot as usize];
+                let lty = match sty { SsaTy::F32 => LTy::Num, SsaTy::Bool => LTy::Bool, SsaTy::Handle => LTy::Table, _ => LTy::Num };
+                scopes[0].insert(pn.clone(), Val::Reg(slot, lty));
+                slot += 1;
+            }
+            let _ = cn;
         }
         let mut f = FnLower {
             l: self,
@@ -511,9 +692,7 @@ impl<'a> FnLower<'a> {
             LStmt::Local(ds) => {
                 let mut vals = Vec::new();
                 for (_, e) in ds {
-                    let v = if let Some(e) = e { self.lower_expr(e)? } else {
-                        return Err("E_LUA_UNSUPPORTED_NIL: local declarations need an initializer".into());
-                    };
+                    let v = if let Some(e) = e { self.lower_expr(e)? } else { self.nil_val()? };
                     vals.push(v);
                 }
                 for (i, (n, _)) in ds.iter().enumerate() {
@@ -532,14 +711,7 @@ impl<'a> FnLower<'a> {
                     match &t.k {
                         LExpr::Ident(n) => {
                             if self.lookup(n).is_some() {
-                                if let Some(old) = self.lookup(n) {
-                                    match (&old, &v) {
-                                        (Val::Reg(_, ot), Val::Reg(_, nt)) if ot == nt => { self.set_existing(n, v.clone()); }
-                                        (Val::Str(_), Val::Str(_)) => { self.set_existing(n, v.clone()); }
-                                        (Val::Closure(_, _), Val::Closure(_, _)) => { self.set_existing(n, v.clone()); }
-                                        _ => return Err(lerr("TYPE", t.pos.line, t.pos.col, format!("assignment to '{}' changes type", n))),
-                                    }
-                                }
+                                self.set_existing(n, v.clone());
                             } else {
                                 self.global_store(n, &v, t.pos)?;
                             }
@@ -952,47 +1124,60 @@ impl<'a> FnLower<'a> {
     }
 
     fn table_set(&mut self, h: Reg, key: &Val, val: &Val, pos: Pos) -> Result<(), String> {
-        let vr = self.num_reg(val, pos)?;
-        let vr = self.canon_reg(vr, SsaTy::F32)?;
+        let (tag, pay) = self.materialize(val, pos)?;
+        let pay = match val { Val::Reg(_, LTy::Num) => self.canon_reg(pay, SsaTy::F32)?, _ => pay };
         match key {
             Val::Str(s) => {
-                let ki = self.l.intern_key(s) as i32;
+                let ki = self.l.intern_str(s, pos)? as i32;
                 let kid = self.const_i32(ki)?;
-                self.emit_builtin("lua_table_set_str", vec![h, kid, vr], SsaTy::Void)?;
+                self.emit_builtin("lua_table_set_str_tag", vec![h, kid, pay, tag], SsaTy::Void)?;
             }
             Val::Reg(kr, LTy::Num) => {
                 let kr = self.canon_reg(*kr, SsaTy::F32)?;
-                self.emit_builtin("lua_table_set_num", vec![h, kr, vr], SsaTy::Void)?;
+                self.emit_builtin("lua_table_set_num_tag", vec![h, kr, pay, tag], SsaTy::Void)?;
             }
-            _ => return Err(lerr("TYPE", pos.line, pos.col, "table key must be a number or compile-time string")),
+            Val::Dyn { .. } => {
+                let kr = self.num_reg(key, pos)?;
+                let kr = self.canon_reg(kr, SsaTy::F32)?;
+                self.emit_builtin("lua_table_set_num_tag", vec![h, kr, pay, tag], SsaTy::Void)?;
+            }
+            _ => return Err(lerr("TYPE", pos.line, pos.col, "table key must be a number or string")),
         }
         Ok(())
     }
 
     fn table_get(&mut self, base: &Expr, key: &Expr, field: Option<&str>) -> Result<Val, String> {
         let bv = self.lower_expr(base)?;
-        let h = self.table_reg(&bv, base.pos)?;
-        if let Some(f) = field {
-            let ki = self.l.intern_key(f) as i32;
-            let kid = self.const_i32(ki)?;
-            let (r, _) = self.emit_builtin("lua_table_get_str", vec![h, kid], SsaTy::F32)?;
-            return Ok(Val::Reg(r, LTy::Num));
-        }
-        let kv = self.lower_expr(key)?;
-        match kv {
-            Val::Str(s) => {
-                let ki = self.l.intern_key(&s) as i32;
-                let kid = self.const_i32(ki)?;
-                let (r, _) = self.emit_builtin("lua_table_get_str", vec![h, kid], SsaTy::F32)?;
-                Ok(Val::Reg(r, LTy::Num))
+        let h = self.table_payload(&bv, base.pos)?;
+        let (name, kid, str_key): (&str, Reg, bool) = if let Some(f) = field {
+            let ki = self.l.intern_str(f, base.pos)? as i32;
+            ("str", self.const_i32(ki)?, true)
+        } else {
+            let kv = self.lower_expr(key)?;
+            match kv {
+                Val::Str(s) => {
+                    let ki = self.l.intern_str(&s, key.pos)? as i32;
+                    ("str", self.const_i32(ki)?, true)
+                }
+                Val::Reg(kr, LTy::Num) => {
+                    let kr = self.canon_reg(kr, SsaTy::F32)?;
+                    ("num", kr, false)
+                }
+                Val::Dyn { .. } => {
+                    let kr = self.num_reg(&kv, key.pos)?;
+                    let kr = self.canon_reg(kr, SsaTy::F32)?;
+                    ("num", kr, false)
+                }
+                _ => return Err(lerr("TYPE", key.pos.line, key.pos.col, "table key must be a number or string")),
             }
-            Val::Reg(kr, LTy::Num) => {
-                let kr = self.canon_reg(kr, SsaTy::F32)?;
-                let (r, _) = self.emit_builtin("lua_table_get_num", vec![h, kr], SsaTy::F32)?;
-                Ok(Val::Reg(r, LTy::Num))
-            }
-            _ => Err(lerr("TYPE", key.pos.line, key.pos.col, "table key must be a number or compile-time string")),
-        }
+        };
+        let _ = str_key;
+        let (pay_b, tag_b) = if name == "str" {
+            ("lua_table_get_str_pay", "lua_table_get_str_tag")
+        } else { ("lua_table_get_num_pay", "lua_table_get_num_tag") };
+        let (pay, _) = self.emit_builtin(pay_b, vec![h, kid], SsaTy::F32)?;
+        let (tag, _) = self.emit_builtin(tag_b, vec![h, kid], SsaTy::I32)?;
+        Ok(Val::Dyn { tag, pay })
     }
 
     fn eval_const_str(&mut self, e: &Expr) -> Result<String, String> {
@@ -1055,10 +1240,14 @@ impl<'a> FnLower<'a> {
         match &e.k {
             LExpr::Num(v) => self.const_f32(*v),
             LExpr::Bool(v) => self.const_bool(*v),
-            LExpr::Str(s) => Ok(Val::Str(s.clone())),
+            LExpr::Str(s) => { let _ = self.l.intern_str(s, e.pos)?; Ok(Val::Str(s.clone())) }
+            LExpr::Nil => self.nil_val(),
             LExpr::Ident(n) => {
                 if let Some(v) = self.lookup(n) { return Ok(v); }
                 if n == "math" || n == "string" { return Err(lerr("UNSUPPORTED_CALL", e.pos.line, e.pos.col, "library must be called as a member")); }
+                if let Some(&id) = self.l.funcs_by_name.get(n) {
+                    return Ok(Val::Closure(id, vec![]));
+                }
                 self.global_load(n, e.pos)
             }
             LExpr::Func(id) => self.make_closure(*id),
@@ -1088,7 +1277,11 @@ impl<'a> FnLower<'a> {
                                 let (r, _) = self.emit_builtin("lua_table_len", vec![h], SsaTy::F32)?;
                                 Ok(Val::Reg(r, LTy::Num))
                             }
-                            _ => Err(lerr("TYPE", x.pos.line, x.pos.col, "'#' needs a table or compile-time string")),
+                            Val::Dyn { tag, pay } => {
+                                let (r, _) = self.emit_builtin("lua_len", vec![tag, pay], SsaTy::F32)?;
+                                Ok(Val::Reg(r, LTy::Num))
+                            }
+                            _ => Err(lerr("TYPE", x.pos.line, x.pos.col, "'#' needs a table or string")),
                         }
                     }
                     _ => Err(lerr("UNSUPPORTED_OP", e.pos.line, e.pos.col, format!("unary '{}' unsupported", op))),
@@ -1106,9 +1299,14 @@ impl<'a> FnLower<'a> {
                         Ok(Val::Reg(r, LTy::Bool))
                     }
                     ".." => {
-                        let sa = self.eval_const_str(a)?;
-                        let sb = self.eval_const_str(b)?;
-                        Ok(Val::Str(format!("{}{}", sa, sb)))
+                        match (self.eval_const_str(a), self.eval_const_str(b)) {
+                            (Ok(sa), Ok(sb)) => {
+                                let together = format!("{}{}", sa, sb);
+                                let _ = self.l.intern_str(&together, e.pos)?;
+                                Ok(Val::Str(together))
+                            }
+                            _ => Err(lerr("UNSUPPORTED_DYNAMIC_STRING", e.pos.line, e.pos.col, "concatenation of runtime strings is not supported (dynamic strings are a named gap)")),
+                        }
                     }
                     "+" | "-" | "*" | "/" => {
                         let av = self.lower_expr(a)?;
@@ -1131,16 +1329,37 @@ impl<'a> FnLower<'a> {
                     "<" | ">" | "<=" | ">=" => {
                         let av = self.lower_expr(a)?;
                         let bv = self.lower_expr(b)?;
+                        let cmp = match op.as_str() { "<" => CmpOp::Lt, ">" => CmpOp::Gt, "<=" => CmpOp::Le, _ => CmpOp::Ge };
+                        let both_num = matches!((&av, &bv), (Val::Reg(_, LTy::Num), Val::Reg(_, LTy::Num)));
+                        if !both_num {
+                            let (at, ap) = self.materialize(&av, a.pos)?;
+                            let (bt, bp) = self.materialize(&bv, b.pos)?;
+                            let (cr, _) = self.emit_builtin("lua_str_cmp", vec![at, ap, bt, bp], SsaTy::I32)?;
+                            let z = self.const_i32(0)?;
+                            let r = self.emit(SsaTy::Bool, InstKind::Cmp { op: cmp, lhs: cr, rhs: z })?;
+                            return Ok(Val::Reg(r, LTy::Bool));
+                        }
                         let ar = self.num_reg(&av, a.pos)?;
                         let br = self.num_reg(&bv, b.pos)?;
-                        let cmp = match op.as_str() { "<" => CmpOp::Lt, ">" => CmpOp::Gt, "<=" => CmpOp::Le, _ => CmpOp::Ge };
                         let r = self.emit(SsaTy::Bool, InstKind::Cmp { op: cmp, lhs: ar, rhs: br })?;
                         Ok(Val::Reg(r, LTy::Bool))
                     }
                     "==" | "~=" => {
                         let av = self.lower_expr(a)?;
                         let bv = self.lower_expr(b)?;
-                        let cmp = if op == "==" { CmpOp::Eq } else { CmpOp::Ne };
+                        let is_eq = op == "==";
+                        if let (Val::Str(sa), Val::Str(sb)) = (&av, &bv) {
+                            return self.const_bool(if is_eq { sa == sb } else { sa != sb });
+                        }
+                        if matches!(av, Val::Str(_)) || matches!(bv, Val::Str(_)) {
+                            let (at, ap) = self.materialize(&av, a.pos)?;
+                            let (bt, bp) = self.materialize(&bv, b.pos)?;
+                            let (cr, _) = self.emit_builtin("lua_str_cmp", vec![at, ap, bt, bp], SsaTy::I32)?;
+                            let z = self.const_i32(0)?;
+                            let c = self.emit(SsaTy::Bool, InstKind::Cmp { op: if is_eq { CmpOp::Eq } else { CmpOp::Ne }, lhs: cr, rhs: z })?;
+                            return Ok(Val::Reg(c, LTy::Bool));
+                        }
+                        let cmp = if is_eq { CmpOp::Eq } else { CmpOp::Ne };
                         match (&av, &bv) {
                             (Val::Reg(ar, LTy::Num), Val::Reg(br, LTy::Num)) => {
                                 let r = self.emit(SsaTy::Bool, InstKind::Cmp { op: cmp, lhs: *ar, rhs: *br })?;
@@ -1154,8 +1373,17 @@ impl<'a> FnLower<'a> {
                                 let r = self.emit(SsaTy::Bool, InstKind::Cmp { op: cmp, lhs: *ar, rhs: *br })?;
                                 Ok(Val::Reg(r, LTy::Bool))
                             }
-                            (Val::Str(sa), Val::Str(sb)) => self.const_bool(if cmp == CmpOp::Eq { sa == sb } else { sa != sb }),
-                            _ => Err(lerr("TYPE", e.pos.line, e.pos.col, "equality needs matching runtime types or compile-time strings")),
+                            _ => {
+                                let (at, ap) = self.materialize(&av, a.pos)?;
+                                let (bt, bp) = self.materialize(&bv, b.pos)?;
+                                let (er, _) = self.emit_builtin("lua_val_eq", vec![at, ap, bt, bp], SsaTy::Bool)?;
+                                if is_eq { Ok(Val::Reg(er, LTy::Bool)) } else {
+                                    let f = self.const_bool(false)?;
+                                    let fr = self.bool_reg(&f, a.pos)?;
+                                    let r = self.emit(SsaTy::Bool, InstKind::Cmp { op: CmpOp::Eq, lhs: er, rhs: fr })?;
+                                    Ok(Val::Reg(r, LTy::Bool))
+                                }
+                            }
                         }
                     }
                     _ => Err(lerr("UNSUPPORTED_OP", e.pos.line, e.pos.col, format!("operator '{}' unsupported", op))),
@@ -1210,35 +1438,53 @@ impl<'a> FnLower<'a> {
         let Some(name) = cname else { return Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, "invalid call target")); };
         if is_unsupported_global(&name) { return Err(unsupported_err(&name, pos)); }
         if name == "print" {
-            if args.is_empty() {
+            let mut vals: Vec<Val> = Vec::new();
+            for a in args { vals.push(self.lower_expr(a)?); }
+            if vals.is_empty() {
                 self.emit_builtin("lua_print_nl", vec![], SsaTy::Void)?;
                 return Ok(Val::Void);
             }
-            for (i, a) in args.iter().enumerate() {
-                let v = self.lower_expr(a)?;
-                match v {
-                    Val::Str(s) => {
-                        let id = self.l.intern_text(&s, a.pos)?;
-                        let k = self.const_i32(id as i32)?;
-                        self.emit_builtin("lua_print_str", vec![k], SsaTy::Void)?;
-                    }
-                    Val::Reg(r, LTy::Num) => {
-                        let r = self.canon_reg(r, SsaTy::F32)?;
-                        self.emit_builtin("lua_print_num", vec![r], SsaTy::Void)?;
-                    }
-                    Val::Reg(r, LTy::Bool) => {
-                        self.emit_builtin("lua_print_bool", vec![r], SsaTy::Void)?;
-                    }
-                    _ => return Err(lerr("TYPE", a.pos.line, a.pos.col, "print supports numbers, bools and compile-time strings only")),
-                }
-                if i + 1 < args.len() {
-                    let sp = self.l.intern_text(" ", a.pos)?;
-                    let k = self.const_i32(sp as i32)?;
-                    self.emit_builtin("lua_print_str", vec![k], SsaTy::Void)?;
+            for (i, v) in vals.iter().enumerate() {
+                let (tag, pay) = self.materialize(v, args[i].pos)?;
+                self.emit_builtin("lua_print_value", vec![tag, pay], SsaTy::Void)?;
+                if i + 1 < vals.len() {
+                    let sp = self.l.intern_str(" ", args[i].pos)?;
+                    let st = self.const_i32(TAG_STR)?;
+                    let spay = self.const_bits(sp)?;
+                    self.emit_builtin("lua_print_value", vec![st, spay], SsaTy::Void)?;
                 }
             }
             self.emit_builtin("lua_print_nl", vec![], SsaTy::Void)?;
             return Ok(Val::Void);
+        }
+        if name == "type" {
+            if args.len() != 1 { return Err(lerr("ARITY", pos.line, pos.col, "type takes 1 arg")); }
+            let static_name: Option<&str> = match &args[0].k {
+                LExpr::Nil => Some("nil"),
+                LExpr::Str(_) => Some("string"),
+                LExpr::Func(_) => Some("function"),
+                LExpr::Ident(n) if self.l.funcs_by_name.contains_key(n) => Some("function"),
+                _ => match self.lower_expr(&args[0])? {
+                    Val::Str(_) => Some("string"),
+                    Val::Closure(_, _) => Some("function"),
+                    Val::Reg(_, LTy::Num) => Some("number"),
+                    Val::Reg(_, LTy::Bool) => Some("boolean"),
+                    Val::Reg(_, LTy::Table) => Some("table"),
+                    Val::Dyn { tag, pay } => {
+                        let _ = pay;
+                        self.l.ensure_fixed_strings();
+                        let (idx, _) = self.emit_builtin("lua_type", vec![tag], SsaTy::F32)?;
+                        let rt = self.const_i32(TAG_STR)?;
+                        return Ok(Val::Dyn { tag: rt, pay: idx });
+                    }
+                    _ => None,
+                },
+            };
+            if let Some(n) = static_name {
+                let _ = self.l.intern_str(n, pos)?;
+                return Ok(Val::Str(n.to_string()));
+            }
+            return Err(lerr("TYPE", pos.line, pos.col, "type argument has no value"));
         }
         if name.starts_with("string.") {
             if name == "string.len" {
@@ -1312,14 +1558,24 @@ impl<'a> FnLower<'a> {
         for (i, a) in args.iter().enumerate() {
             let av = self.lower_expr(a)?;
             let want = &plan.own_params[i];
-            let Val::Reg(r, ty) = av else {
-                return Err(lerr("TYPE", a.pos.line, a.pos.col, format!("argument {} to '{}' must be a runtime value", i + 1, name)));
-            };
-            if &ty != want {
-                return Err(lerr("TYPE", a.pos.line, a.pos.col, format!("argument {} to '{}' is {}, want {}", i + 1, name, ty.name(), want.name())));
+            if is_dyn_ty(want) {
+                let (tag, pay) = self.materialize(&av, a.pos)?;
+                arg_regs.push(pay);
+                arg_regs.push(tag);
+                continue;
             }
-            let sty = ssaty(&ty, a.pos)?;
-            let r = self.canon_reg(r, sty)?;
+            let r = match want {
+                LTy::Num => self.num_reg(&av, a.pos)?,
+                LTy::Bool => self.bool_reg(&av, a.pos)?,
+                LTy::Table => {
+                    let h = self.table_payload(&av, a.pos)?;
+                    // builtin raw can't define handle; keep concrete handle only
+                    if let Val::Reg(r, LTy::Table) = av { r } else { h }
+                }
+                _ => return Err(lerr("TYPE", a.pos.line, a.pos.col, "unsupported parameter type")),
+            };
+            let sty = ssaty(want, a.pos)?;
+            let r = if sty == SsaTy::F32 { self.canon_reg(r, sty)? } else { r };
             arg_regs.push(r);
         }
         if !plan.caps.is_empty() {
@@ -1329,9 +1585,14 @@ impl<'a> FnLower<'a> {
             }
             for (i, cv) in caps.iter().enumerate() {
                 let want = &plan.caps[i].1;
-                let Val::Reg(r, ty) = cv else { return Err(lerr("UNSUPPORTED_UPVALUE", pos.line, pos.col, "captured upvalue is not a runtime value")); };
-                if ty != want { return Err(lerr("TYPE", pos.line, pos.col, "upvalue type mismatch")); }
-                let sty = ssaty(ty, pos)?;
+                if is_dyn_ty(want) {
+                    let (tag, pay) = self.materialize(cv, pos)?;
+                    arg_regs.push(pay);
+                    arg_regs.push(tag);
+                    continue;
+                }
+                let Val::Reg(r, _) = cv else { return Err(lerr("UNSUPPORTED_UPVALUE", pos.line, pos.col, "captured upvalue is not a runtime value")); };
+                let sty = ssaty(want, pos)?;
                 let r = self.canon_reg(*r, sty)?;
                 arg_regs.push(r);
             }

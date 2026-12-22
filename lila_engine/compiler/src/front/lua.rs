@@ -27,6 +27,7 @@ pub enum LExpr {
     Num(f32),
     Bool(bool),
     Str(String),
+    Nil,
     Ident(String),
     Bin(String, Box<Expr>, Box<Expr>),
     Un(String, Box<Expr>),
@@ -426,7 +427,7 @@ impl Parser {
             LTok::Str(s) => { self.bump(); Ok(Expr { k: LExpr::Str(s), pos }) }
             LTok::Kw("true") => { self.bump(); Ok(Expr { k: LExpr::Bool(true), pos }) }
             LTok::Kw("false") => { self.bump(); Ok(Expr { k: LExpr::Bool(false), pos }) }
-            LTok::Kw("nil") => Err(lerr("UNSUPPORTED_NIL", pos.line, pos.col, "nil is not in the Lua subset")),
+            LTok::Kw("nil") => { self.bump(); Ok(Expr { k: LExpr::Nil, pos }) }
             LTok::Kw("function") => {
                 self.bump();
                 let params = self.parse_params()?;
@@ -483,10 +484,12 @@ pub fn parse(src: &str) -> Result<LuaProgram, String> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LTy {
     Unknown,
+    Nil,
     Num,
     Bool,
     Table,
     Str,
+    Dyn,
     Closure(usize),
     Void,
 }
@@ -495,22 +498,31 @@ impl LTy {
     pub fn name(&self) -> String {
         match self {
             LTy::Unknown => "unknown".into(),
+            LTy::Nil => "nil".into(),
             LTy::Num => "number(f32)".into(),
             LTy::Bool => "bool".into(),
             LTy::Table => "table".into(),
             LTy::Str => "string".into(),
+            LTy::Dyn => "dynamic".into(),
             LTy::Closure(id) => format!("function#{}", id),
             LTy::Void => "void".into(),
         }
     }
-    pub fn is_runtime(&self) -> bool { matches!(self, LTy::Num | LTy::Bool | LTy::Table) }
+    pub fn is_runtime(&self) -> bool { matches!(self, LTy::Num | LTy::Bool | LTy::Table | LTy::Str | LTy::Nil | LTy::Dyn) }
 }
 
-fn unify(a: &mut LTy, b: &LTy, pos: Pos) -> Result<(), String> {
-    if *b == LTy::Unknown { return Ok(()); }
-    if *a == LTy::Unknown { *a = b.clone(); return Ok(()); }
-    if *a == *b { return Ok(()); }
-    Err(lerr("TYPE", pos.line, pos.col, format!("type mismatch: {} vs {}", a.name(), b.name())))
+fn join_ty(a: &LTy, b: &LTy) -> LTy {
+    if *b == LTy::Unknown { return a.clone(); }
+    if *a == LTy::Unknown { return b.clone(); }
+    if a == b { return a.clone(); }
+    if matches!(a, LTy::Void) || matches!(b, LTy::Void) { return LTy::Void; }
+    // Lua is dynamically typed: nil, strings and mixed concrete values join
+    // into the tagged dynamic value type.
+    LTy::Dyn
+}
+fn unify(a: &mut LTy, b: &LTy, _pos: Pos) -> Result<(), String> {
+    *a = join_ty(a, b);
+    Ok(())
 }
 
 pub struct Types {
@@ -594,15 +606,15 @@ impl Types {
                                 let tb = self.expr_ty(base, env, strict)?;
                                 unify_owned(&tb, &LTy::Table, base.pos)?;
                                 let tk = self.expr_ty(idx, env, strict)?;
-                                if tk != LTy::Str && tk != LTy::Num && tk != LTy::Unknown {
+                                if matches!(tk, LTy::Bool | LTy::Table | LTy::Closure(_)) {
                                     return Err(lerr("TYPE", idx.pos.line, idx.pos.col, "table key must be a number or string"));
                                 }
-                                unify_owned(&vt, &LTy::Num, t.pos)?;
+                                let _ = vt;
                             }
                             LExpr::Field(base, _) => {
                                 let tb = self.expr_ty(base, env, strict)?;
                                 unify_owned(&tb, &LTy::Table, base.pos)?;
-                                unify_owned(&vt, &LTy::Num, t.pos)?;
+                                let _ = vt;
                             }
                             _ => return Err(lerr("SYNTAX", t.pos.line, t.pos.col, "invalid assignment target")),
                         }
@@ -703,6 +715,7 @@ impl Types {
             return Some(LTy::Str);
         }
         if matches!(name, "string.len" | "string.byte") { return Some(LTy::Num); }
+        if name == "type" { return Some(LTy::Str); }
         if name.starts_with("math.") { return Some(LTy::Num); }
         None
     }
@@ -712,6 +725,7 @@ impl Types {
             LExpr::Num(_) => Ok(LTy::Num),
             LExpr::Bool(_) => Ok(LTy::Bool),
             LExpr::Str(_) => Ok(LTy::Str),
+            LExpr::Nil => Ok(LTy::Nil),
             LExpr::Ident(n) => {
                 if let Some(t) = env.get(n) { return Ok(t.clone()); }
                 if let Some(id) = self.funcs_by_name.get(n) { return Ok(LTy::Closure(*id)); }
@@ -743,9 +757,9 @@ impl Types {
             LExpr::Un(op, x) => {
                 let t = self.expr_ty(x, env, strict)?;
                 match op.as_str() {
-                    "not" => { unify_owned(&t, &LTy::Bool, e.pos)?; Ok(LTy::Bool) }
+                    "not" => { let _ = t; Ok(LTy::Bool) }
                     "#" => Ok(LTy::Num),
-                    "-" => { unify_owned(&t, &LTy::Num, e.pos)?; Ok(LTy::Num) }
+                    "-" => { let _ = t; Ok(LTy::Num) }
                     _ => Err(lerr("UNSUPPORTED_OP", e.pos.line, e.pos.col, format!("unary '{}' is not supported", op))),
                 }
             }
@@ -754,46 +768,37 @@ impl Types {
                 let tb = self.expr_ty(b, env, strict)?;
                 match op.as_str() {
                     "+" | "-" | "*" | "/" | "//" | "%" | "^" => {
-                        unify_owned(&ta, &LTy::Num, a.pos)?;
-                        unify_owned(&tb, &LTy::Num, b.pos)?;
-                        Ok(LTy::Num)
+                        let _ = strict;
+                        Ok(if ta == LTy::Unknown || tb == LTy::Unknown { LTy::Unknown }
+                           else if ta == LTy::Num && tb == LTy::Num { LTy::Num }
+                           else { LTy::Dyn })
                     }
                     "<" | ">" | "<=" | ">=" => {
-                        if ta != LTy::Num || tb != LTy::Num {
-                            if strict { return Err(lerr("TYPE", e.pos.line, e.pos.col, "comparison needs numbers")); }
-                        }
+                        let _ = (ta, tb, strict);
                         Ok(LTy::Bool)
                     }
                     "==" | "~=" => {
-                        if ta != tb && ta != LTy::Unknown && tb != LTy::Unknown && strict {
-                            return Err(lerr("TYPE", e.pos.line, e.pos.col, format!("equality needs matching types ({} vs {})", ta.name(), tb.name())));
-                        }
+                        let _ = (ta, tb, strict);
                         Ok(LTy::Bool)
                     }
                     "and" | "or" => {
-                        unify_owned(&ta, &LTy::Bool, a.pos)?;
-                        unify_owned(&tb, &LTy::Bool, b.pos)?;
+                        let _ = (ta, tb, strict);
                         Ok(LTy::Bool)
                     }
                     ".." => {
-                        if ta != LTy::Str || tb != LTy::Str {
-                            if strict { return Err(lerr("UNSUPPORTED_DYNAMIC_STRING", e.pos.line, e.pos.col, "string concatenation supports compile-time string literals only")); }
-                        }
-                        Ok(LTy::Str)
+                        let _ = (ta, tb, strict);
+                        Ok(LTy::Dyn)
                     }
                     _ => Err(lerr("UNSUPPORTED_OP", e.pos.line, e.pos.col, format!("operator '{}' is not supported", op))),
                 }
             }
             LExpr::Index(base, idx) => {
-                let tb = self.expr_ty(base, env, strict)?;
-                if tb != LTy::Table && tb != LTy::Unknown && strict {
-                    return Err(lerr("TYPE", e.pos.line, e.pos.col, format!("index base is {}, want table", tb.name())));
-                }
+                let _tb = self.expr_ty(base, env, strict)?;
                 let ti = self.expr_ty(idx, env, strict)?;
-                if !matches!(ti, LTy::Num | LTy::Str | LTy::Unknown) && strict {
+                if matches!(ti, LTy::Bool | LTy::Table | LTy::Closure(_)) && strict {
                     return Err(lerr("TYPE", e.pos.line, e.pos.col, format!("table key is {}, want number or string", ti.name())));
                 }
-                Ok(LTy::Num)
+                Ok(LTy::Dyn)
             }
             LExpr::Field(base, _) => {
                 if let LExpr::Ident(root) = &base.k {
@@ -802,11 +807,8 @@ impl Types {
                         return Err(lerr("UNSUPPORTED_CALL", e.pos.line, e.pos.col, "string library members must be called"));
                     }
                 }
-                let tb = self.expr_ty(base, env, strict)?;
-                if tb != LTy::Table && tb != LTy::Unknown && strict {
-                    return Err(lerr("TYPE", e.pos.line, e.pos.col, format!("field base is {}, want table", tb.name())));
-                }
-                Ok(LTy::Num)
+                let _tb = self.expr_ty(base, env, strict)?;
+                Ok(LTy::Dyn)
             }
             LExpr::Table(fields) => {
                 for (k, v) in fields {
@@ -816,10 +818,7 @@ impl Types {
                             return Err(lerr("TYPE", k.pos.line, k.pos.col, format!("table key is {}, want number or string", tk.name())));
                         }
                     }
-                    let tv = self.expr_ty(v, env, strict)?;
-                    if tv != LTy::Num && tv != LTy::Unknown && strict {
-                        return Err(lerr("TYPE", v.pos.line, v.pos.col, format!("table values must be numbers, got {}", tv.name())));
-                    }
+                    let _tv = self.expr_ty(v, env, strict)?;
                 }
                 Ok(LTy::Table)
             }
@@ -838,13 +837,14 @@ impl Types {
                 if is_unsupported_global(&name) { return Err(unsupported_err(&name, e.pos)); }
                 if name == "print" { return Ok(LTy::Void); }
                 if let Some(t) = self.builtin_ret(&name) {
-                    if name.starts_with("string.") {
-                        // const args: still type-check arguments loosely
+                    if name.starts_with("string.") || name == "type" {
                         for a in args { self.expr_ty(a, env, false)?; }
                     } else {
                         for a in args {
                             let at = self.expr_ty(a, env, strict)?;
-                            unify_owned(&at, &LTy::Num, a.pos)?;
+                            if at != LTy::Num && at != LTy::Unknown && at != LTy::Dyn && strict {
+                                return Err(lerr("TYPE", a.pos.line, a.pos.col, "math arguments must be numbers"));
+                            }
                         }
                     }
                     return Ok(t);

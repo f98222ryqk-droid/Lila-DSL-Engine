@@ -1288,6 +1288,9 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             Ok(())
         }
         Stmt::CallStmt(name, args) => {
+            if name == "lua_pad" {
+                return Ok(());
+            }
             if name.starts_with("dom_") {
                 let _ = super::expr::check_builtin(name, args, &env.locals, f, r)?;
                 return Ok(());

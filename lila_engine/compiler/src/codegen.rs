@@ -4891,6 +4891,14 @@ fn lua_builtin_sel(name: &str) -> Option<(i32, i32)> {
         "lua_math_cos" => (18, 0), "lua_math_abs" => (19, 0),
         "lua_math_min" => (20, 0), "lua_math_max" => (21, 0),
         "lua_math_ceil" => (22, 0),
+        "lua_table_set_num_tag" => (23, 0), "lua_table_set_str_tag" => (23, 1),
+        "lua_table_get_num_pay" => (24, 0), "lua_table_get_str_pay" => (24, 1),
+        "lua_table_get_num_tag" => (25, 0), "lua_table_get_str_tag" => (25, 1),
+        "lua_print_value" => (26, 0),
+        "lua_raw" => (27, 0), "lua_to_num" => (28, 0), "lua_truthy" => (29, 0),
+        "lua_check_table" => (30, 0), "lua_type" => (31, 0), "lua_str_cmp" => (32, 0),
+        "lua_str_len" => (33, 0), "lua_val_eq" => (34, 0), "lua_len" => (35, 0),
+        "lua_pad" => (36, 0),
         _ => return None,
     })
 }
@@ -5202,6 +5210,14 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                         g.instrs.push(Instr::ab(OP_LUA_OP, 1, 0));
                     }
                     InstKind::Builtin { name, args } => {
+                        if let Some(rest) = name.strip_prefix("lua_pad_") {
+                            if !dst_void { g.reg_store_begin(inst.dst); }
+                            for a in args { g.reg_load(*a); }
+                            let n: usize = rest.parse().unwrap_or(0);
+                            for _ in 0..n { g.instrs.push(Instr::ab(OP_LUA_OP, 36, 0)); }
+                            if !dst_void { g.reg_store_end(inst.dst); }
+                            continue;
+                        }
                         if let Some((sel, imm)) = lua_builtin_sel(name) {
                             if !dst_void { g.reg_store_begin(inst.dst); }
                             for a in args { g.reg_load(*a); }

@@ -407,3 +407,77 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0, `test_dev_reload`
   20/0 with the default Wasm pin unchanged. Existing golden hashes unchanged;
   state hash stays `0x0EE8340D99DBA6FF` at tick 5.
+
+# Slice 15b — Lua value model: nil tag + interned strings
+
+- **Value model**: `nil` is tag 0 with no payload on the tagged value word
+  (tags 0 nil, 1 number, 2 boolean, 3 table handle, 4 string pool index,
+  5 function). Dynamic values are SSA pairs `(tag: I32, payload: raw f32
+  bits)`; static `Num`/`Bool`/`Table` keep the single-register fast path.
+  Dynamic globals are encoded as `name: f32` + `name__tag: s16` in the
+  synthetic source; dynamic call arguments pass an extra tag. `t[k] = nil`
+  removes the entry and recomputes `#t`; missing keys return nil; indexing nil
+  reports `E_LUA_RUNTIME_INDEX_NIL: attempt to index a nil value` (non-table
+  `E_LUA_RUNTIME_INDEX_NON_TABLE`).
+- **Interned strings**: one compile-time pool baked into the cart cold-data
+  trailer as `arr u32[N] __lua_strpool = [...]` (array id 0, zero init
+  instructions), cells `[count, offsets[0..count], total_bytes, packed LE
+  bytes]`. Fixed type names `nil,number,string,table,function,boolean` occupy
+  indices 0..5; user strings follow in lowering encounter order. Identity is
+  the pool index (equality and ordering compare indices); `#s` byte length;
+  `type()` returns interned names; `print` renders nil and strings. Dynamic
+  string building returns `E_LUA_UNSUPPORTED_DYNAMIC_STRING` with line:column
+  and is documented in `docs/FRONTENDS.md` as a named gap; no side table and
+  no allocator.
+- **Tables/bridge**: entries are 16 bytes with `key_kind@0, key@4, val@8`
+  unchanged and new `val_tag@12`; header 16 bytes, capacity 255. `LUA_OP`
+  selectors 23..36 added: set_tag, get_pay, get_tag, print_value, raw, to_num,
+  truthy, check_table, type, str_cmp, str_len, val_eq, len, pad. No new
+  opcode/wire version change; Lua off Wasm stays byte-identical to 15a.
+- **Fixtures**: added `tests/lua/{nil_global,nil_remove,missing_key,
+  string_eq_order,string_len,type_all,print_nil_string,string_index_eq,
+  dynamic_string,nil_index_error}.lua`; each of the 8 pinned fixtures has a
+  matching `.lila` program (same globals, baked `__lua_strpool`, tuned init
+  lengths via `lua_pad`/`call lua_pad(N)` and exact constant pool order).
+  Pinned outputs verified on the native Lua-on runner; matching `.lila`/`.lua`
+  60-tick state hashes match on Zig, C AOT and LLVM AOT for all 9 pairs
+  (`samehash 0x60E229ADD1DADA5D`, `nil_global 0x9080ECE9DE78D5A9`,
+  `nil_remove 0x0A2B681AE2A3F076`, `missing_key 0xEE14EBC5AF93414A`,
+  `string_eq_order 0xEA8D331522013804`, `string_len 0x234AA42195CA871F`,
+  `type_all 0x4EBB3B193333BB66`, `print_nil_string 0xBD92ED2014F92483`,
+  `string_index_eq 0x5FDA47D50A83B9EB`).
+- **Gate `scripts/test_lua_frontend.sh`**: **PASS=167 FAIL=0**. AOT objects
+  now generated for all 9 fixture pairs and linked against one prebuilt
+  `runner.o` (fast links). Six sabotage legs assert their marker landed before
+  build and change a pinned output: floorMod `[45,3,-4,4,-2]`, string-key
+  table get `[100,0,4,15]`, call arg `[5,0,0]`, nil-remove stores nil entry
+  `[3,nil,30]`, missing-key returns tag-number zero `[0,number,0,number]`,
+  string compare first index byte `[true,true,false,false,2]`.
+- **Wasm/strip**: LUA off **1,081,598 B / sha256
+  `32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda`** (pin
+  unchanged); LUA on (with string-pool runtime) **1,090,722 B / sha256
+  `c13d9be7ae4e7bfe85baae246353adbb118d5962131d10445547c8da99bd33b7`**
+  (+9,124 B); pool present keeps the same Wasm artifact (pool is cart
+  cold-data); pool-bearing `string_index_eq.libyte` **2,759 B / sha256
+  `1fccf93dc9c44a4e5df799c811808cf7b5a9d3946e06c38cbbb587c731b65eb1`**.
+  Dead-strip: LUA off builds with `lua_rt.zig` (including all new pool code)
+  replaced by `@compileError` and matches the pin byte-for-byte.
+- **Timing (no speedup claim)**: 128x96 `tests/particles/particles.lila`,
+  60 frames, native ReleaseSafe, 9 alternating runs pinned to CPU 0: Lua off
+  median **38.212 ms** (36.845..44.640, spread 7.795); Lua on median
+  **38.557 ms** (36.573..42.934, spread 6.361); same state hash
+  `0xE80D33E6A7BE5120`. Delta is inside overlapping spreads; no speedup claim.
+- **Final Slice 15b gate sweep (one at a time)**: `cargo test --release` 449
+  lib + 195 bin pass (2 ignored); `test_state_gate.sh` 90/90 hashes + 9/9
+  snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  full `test_audio.sh` rc=0 (D1; audio14 30/0, audio_fx 48/0, Ogg playback
+  41/0, opus parse 74/0, celt core 6/0, opus decode 76/0); six Wasm-pin
+  scripts run sequentially, `test_dev_reload.sh` alone:
+  `test_input_actions` 51/0, `test_scene_format` 22/0, `test_editor_gizmo`
+  19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0,
+  `test_dev_reload` 20/0, with default Wasm pin unchanged (1,081,598 B /
+  `32a23fd8...`). Golden state hash stays `0x0EE8340D99DBA6FF` at tick 5.
+- **Not verified/not started**: LSP/VS Code extension/editor scope not started
+  (confirmed for later); pcall/errors, metatables/`__index`, coroutines not
+  started; `io`/`os` remain named unsupported errors; dynamic strings remain a
+  named gap; Wasm is size/strip proof only (no Wasm Lua cart execution).

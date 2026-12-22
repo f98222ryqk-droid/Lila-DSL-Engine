@@ -88,12 +88,13 @@ pub fn load_source(path: &std::path::Path) -> Result<crate::include::Source, Str
         let out = lua::compile_lua(&lua_text).map_err(|e| format!("{}: {}", pstr, e))?;
         let synth = lua::synthetic_source(&out);
         let nlines = synth.lines().count() + 1;
+        let baked = if out.pool_cells.is_empty() { Vec::new() } else { vec![("__lua_strpool".to_string(), out.pool_cells.clone())] };
         return Ok(crate::include::Source {
             text: synth,
             files: vec![crate::include::FileSrc { path: pstr, text: lua_text }],
             line_map: vec![(0, 1); nlines],
             input_actions: None,
-            baked: Vec::new(),
+            baked,
             prebuilt_ssa: Some(out.module),
         });
     }

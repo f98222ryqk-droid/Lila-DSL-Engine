@@ -253,7 +253,7 @@ global-uniqueness law mangled colliding fields.
   in a small companion `.lila` or via forge), `dict` from host languages.
 
 
-## Lua 5.4 subset (Slice 15a)
+## Lua 5.4 subset (Slice 15b: nil + interned strings)
 
 `.lua` sources go through their own front end, not the host-language IR:
 `compiler/src/front/lua_lex.rs` (tokens with line/col), `front/lua.rs`
@@ -268,10 +268,39 @@ uses the prebuilt module.
 Supported syntax: locals/assignment, arithmetic (`+ - * / // % ^`) and
 comparisons, `if`/`elseif`/`else`, `while`, `repeat`/`until`, numeric and
 generic `for`, functions, closures capturing locals, table constructors and
-`t[k]` / `t.k`, `#t`, `and`/`or`/`not`, `print`, and the needed `string`
-(`len`, `upper`, `lower`, `sub`, `rep`, `byte`, constant `..`) and `math`
-(`floor`, `ceil`, `abs`, `min`, `max`, `sqrt`, `pow`, plus `sin`/`cos`
-lowered through the bridge).
+`t[k]` / `t.k`, `#t` and `#s`, `nil`, `and`/`or`/`not`, `print`, `type()`, and
+the needed `string` (`len`, `upper`, `lower`, `sub`, `rep`, `byte`, constant
+`..`) and `math` (`floor`, `ceil`, `abs`, `min`, `max`, `sqrt`, `pow`, plus
+`sin`/`cos` lowered through the bridge).
+
+**Value model (Slice 15b):** a dynamic Lua value is an SSA pair
+`(tag: I32, payload: raw f32 bits)`. Tags are **0 nil (no payload), 1 number
+(f32 bits), 2 boolean, 3 table handle, 4 string pool index, 5 function**.
+Static `LTy::Num`/`Bool`/`Table` values keep the single-register fast path;
+dynamic globals are stored as `name: f32` payload plus `name__tag: s16`, and
+dynamic call arguments pass the extra tag. `nil` can live in a table entry, a
+global and a call argument. Assigning `t[k] = nil` removes the entry (shifts
+the remaining entries and recomputes `#t`); a missing key returns `nil`, never
+an error. Indexing a nil value is the named runtime error
+`E_LUA_RUNTIME_INDEX_NIL: attempt to index a nil value` (indexing a non-table
+is `E_LUA_RUNTIME_INDEX_NON_TABLE`).
+
+**Strings (Slice 15b):** every string literal is interned at compile time in
+one pool baked into the cart cold-data trailer as a global array
+`arr u32[N] __lua_strpool = [...]` (array id 0, so it costs zero init
+instructions). The packed cells are `[count, offsets[0..count], total_bytes,
+packed little-endian bytes as u32 cells]`. The six type names
+`"nil","number","string","table","function","boolean"` are fixed at pool
+indices 0..5; user strings follow in lowering encounter order. String
+identity is the pool index, so equality and ordering compare indices; `#s`
+returns the byte length; `type(x)` returns one of the interned type-name
+indices, so `type(x) == "table"` works. `print` renders nil as `nil` and
+prints string bytes.
+
+**Dynamic strings are a named gap.** Concatenating two non-constant strings,
+or building any string at run time (`tostring`, `tonumber`, non-constant `..`),
+returns `E_LUA_UNSUPPORTED_DYNAMIC_STRING` with line:column. There is no
+runtime side table and no allocator anywhere in this slice.
 
 **Numbers (stated limit):** Lua `number` lowers to strict IEEE-754 **f32**
 (`SsaTy::F32` / LILA `f32`). There is no separate 64-bit integer subtype.
@@ -280,34 +309,50 @@ in this subset. Every global store and phi input is canonicalized with
 `CanonF32` (constant canonical values skip the extra copy).
 
 **Tables:** a table is a generational u32 handle over a 4096-byte SimArena
-payload (`runtime/src/lua_rt.zig`): 16-byte header (`len`, `count`), 12-byte
-entries (`key_kind`, `key`, `val`), capacity 340 entries. String keys are
-compiler-interned u32 ids; integer keys are f32 values. Missing numeric key
-read returns `0.0`; `#` tracks the highest positive integer key.
+payload (`runtime/src/lua_rt.zig`): 16-byte header (`len`, `count`), 16-byte
+entries (`key_kind` at 0, `key` at 4, `val` at 8, `val_tag` at 12), capacity
+255 entries. String keys are compiler-interned pool indices; integer keys are
+f32 values. The old `key_kind`/`key`/`val` offsets are unchanged; the new
+`val_tag` grows the entry in place with no wire or opcode change. Missing keys
+return nil. The array+hash behaviour, holes and nil removal are identical on
+Zig, C AOT and LLVM AOT.
 
 **Runtime bridge:** one extended opcode `LUA_OP` (`0xFE0E`,
 form `u8,u8,u8`, tier bridge) in `spec/render_spec.toml`; the selector is `a`
-and the string-key flag is `b`. `runtime/src/vm.zig` implements the selectors
-behind the comptime `LUA` knob (`engine_config.zig` and
-`engine_profiles.sh`, default **false**). The Lua runtime lives in
-`runtime/src/lua_rt.zig` and is only referenced in the `comptime LUA` arm, so
-a Lua-off build (including Wasm) does not link it. `lua_rt` print helpers are
-no-ops on `wasm32-freestanding`.
+and the string-key flag/extra immediate is `b`. `runtime/src/vm.zig`
+implements selectors 0..22 from Slice 15a and the Slice 15b selectors 23..36
+(`set_tag` with string key, `get_pay`, `get_tag`, `print_value`, `raw`,
+`to_num`, `truthy`, `check_table`, `type_of`, `str_cmp`, `str_len`, `val_eq`,
+`len`, `pad`), behind the comptime `LUA` knob (`engine_config.zig` and
+`engine_profiles.sh`, default **false**). No new opcode and no wire version
+change; with `LUA=false` every existing entry offset and the Wasm pin are
+byte-identical to Slice 15a. The Lua runtime lives in `runtime/src/lua_rt.zig`
+and is only referenced in the comptime `LUA` arm, so a Lua-off build
+(including Wasm) does not link it. `lua_rt` print helpers are no-ops on
+`wasm32-freestanding`.
 
-**Unsupported constructs return named errors with line:column**:
+**Unsupported constructs return named errors with line:column:**
 `E_LUA_UNSUPPORTED_GOTO`, `_COROUTINE`, `_METATABLE`, `_PCALL`, `_ERROR`,
-`_REQUIRE`, `_IO`, `_OS`, `_NIL`, `_VARARG`, `_BITWISE`, `_BREAK`,
+`_REQUIRE`, `_IO`, `_OS`, `_VARARG`, `_BITWISE`, `_BREAK`,
 `_DYNAMIC_STRING`, `_METHOD`, `_MULTI_RETURN`, plus lexical/parse errors as
-`E_LUA_LEX` / `E_LUA_SYNTAX`. `nil`, dynamic string building (`tostring`,
-`tonumber`, non-constant `..`), methods (`:`) and multiple returns are not in
-this slice.
+`E_LUA_LEX` / `E_LUA_SYNTAX`. `nil` is now supported; dynamic string building,
+methods (`:`) and multiple returns remain named gaps. `pcall`/errors,
+metatables/`__index` and coroutines are the next priorities in that order;
+`io` and `os` stay named unsupported errors. LSP/editor scope (stdio JSON-RPC
+diagnostics, symbols, go-to-definition, completion; plain VS Code extension
+folder) is confirmed for a later slice and was not started in 15b.
 
-**Gate:** `scripts/test_lua_frontend.sh` compiles ten `.lua` fixtures pinned
-to exact outputs, verifies every emitted module, asserts exact unsupported
-codes and an `E_SSA_VERSION` rejection, proves the same 60-tick state hash
-for `tests/lua/samehash.lua` and `tests/lua/samehash.lila` on Zig, C AOT and
-LLVM AOT, measures Wasm off/on, asserts the default Wasm pin is unchanged,
-proves dead-feature stripping (`lua_rt.zig` replaced by `@compileError` in a
-LUA-off build still matches the pin), and runs three sabotage legs (inverted
-floor mod, string-key table read dropped, call arg zeroed), each asserted
-landed before build/run and each required to change the pinned output.
+**Gate:** `scripts/test_lua_frontend.sh` compiles 17 pinned `.lua` fixtures
+(9 from 15a + 8 new for nil/tables/strings/type/print), verifies every emitted
+module, asserts exact unsupported codes (`E_LUA_UNSUPPORTED_DYNAMIC_STRING`
+with line:column), the runtime `E_LUA_RUNTIME_INDEX_NIL` error, and an
+`E_SSA_VERSION` rejection. Every pinned fixture has a matching `.lila`
+program and the gate proves the same 60-tick state hash on Zig, C AOT and
+LLVM AOT. It measures Wasm off/on and the pool-bearing cart, asserts the
+default Wasm pin is unchanged, proves dead-feature stripping (`lua_rt.zig`,
+including all new pool code, replaced by `@compileError` in a LUA-off build
+still matches the pin), and runs six sabotage legs asserted landed before
+build/run: the three 15a legs (inverted floor mod, string-key table read
+dropped, call arg zeroed) plus three 15b legs (`t[k]=nil` stores nil entry
+instead of removing, missing-key read returns 0 instead of nil, string
+comparison uses only the first byte of the index).

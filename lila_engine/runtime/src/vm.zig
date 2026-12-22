@@ -1015,6 +1015,79 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                         const x: u32 = @bitCast(pop());
                         push(@bitCast(lua_rt.ceilBits(x)));
                     },
+                    23 => {
+                        const tag: u32 = @bitCast(pop());
+                        const v = pop();
+                        const k = pop();
+                        const h: u32 = @bitCast(pop());
+                        lua_rt.tableSetTag(h, imm_b != 0, @bitCast(k), tag, @bitCast(v));
+                    },
+                    24 => {
+                        const k = pop();
+                        const h: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.tableGetPay(h, imm_b != 0, @bitCast(k))));
+                    },
+                    25 => {
+                        const k = pop();
+                        const h: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.tableGetTag(h, imm_b != 0, @bitCast(k))));
+                    },
+                    26 => {
+                        const pay: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        lua_rt.printValue(tag, pay);
+                    },
+                    27 => {
+                        const x = pop();
+                        push(x);
+                    },
+                    28 => {
+                        const pay = pop();
+                        const tag: u32 = @bitCast(pop());
+                        push(if (tag == 1) pay else 0);
+                    },
+                    29 => {
+                        const pay: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        push(@intCast(lua_rt.truthy(tag, pay)));
+                    },
+                    30 => {
+                        const tag: u32 = @bitCast(pop());
+                        if (tag != 3) {
+                            if (tag == 0) lua_rt.runtimeErrorIndexNil() else lua_rt.runtimeErrorIndexNonTable();
+                            st().halted = true;
+                        }
+                    },
+                    31 => {
+                        const tag: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.typeIndex(tag)));
+                    },
+                    32 => {
+                        const bpay: u32 = @bitCast(pop());
+                        const btag: u32 = @bitCast(pop());
+                        const apay: u32 = @bitCast(pop());
+                        const atag: u32 = @bitCast(pop());
+                        push(lua_rt.strIndexCmp(atag, apay, btag, bpay));
+                    },
+                    33 => {
+                        const pay: u32 = @bitCast(pop());
+                        _ = pop();
+                        push(@bitCast(@as(f32, @floatFromInt(lua_rt.strLen(pay)))));
+                    },
+                    34 => {
+                        const bpay: u32 = @bitCast(pop());
+                        const btag: u32 = @bitCast(pop());
+                        const apay: u32 = @bitCast(pop());
+                        const atag: u32 = @bitCast(pop());
+                        push(@intCast(lua_rt.valEq(atag, apay, btag, bpay)));
+                    },
+                    35 => {
+                        const pay: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        const n: u32 = if (tag == 4) lua_rt.strLen(pay) else if (tag == 3) lua_rt.tableLen(pay) else 0;
+                        push(@bitCast(@as(f32, @floatFromInt(n))));
+                    },
+                    36 => {},
                     else => {},
                 }
             }

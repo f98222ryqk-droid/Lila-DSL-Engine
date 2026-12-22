@@ -938,7 +938,7 @@ impl Parser {
             // v11 ARRAYS: `arr fixed[16] trail;` inside an entity block = a
             // per-instance array (its own plane, not a bit-packed field).
             if self.is_kw("arr") {
-                arrs.push(self.parse_arr()?);
+                arrs.push(self.parse_arr()?.0);
                 continue;
             }
             // v21 BODY: `body { gravity: 0.25 bounce: 0.5 drag: 0.02 }` — the
@@ -1002,7 +1002,7 @@ impl Parser {
         Ok(base)
     }
 
-    fn parse_arr(&mut self) -> Result<ArrDecl, String> {
+    fn parse_arr(&mut self) -> Result<(ArrDecl, Option<Vec<i32>>), String> {
         let (line, col) = (self.line(), self.col());
         self.pos += 1; // consume 'arr'
         // v22: `u32` / `s32` are legal ONLY as array element types (raw
@@ -1036,9 +1036,27 @@ impl Parser {
             }
         }
         let name = self.expect_ident()?;
+        let mut init: Option<Vec<i32>> = None;
+        if matches!(self.peek(), Tok::Eq) {
+            self.pos += 1;
+            self.expect(Tok::LBracket)?;
+            let mut cells: Vec<i32> = Vec::new();
+            while !matches!(self.peek(), Tok::RBracket) {
+                let neg = matches!(self.peek(), Tok::Minus);
+                if neg { self.pos += 1; }
+                let v = match self.next() {
+                    Tok::Int(v) => v as i64,
+                    other => return Err(format!("line {}:{}: baked array cell must be an integer, found {:?}", line, col, other)),
+                };
+                cells.push((if neg { -v } else { v }) as i32);
+                if matches!(self.peek(), Tok::Comma) { self.pos += 1; }
+            }
+            self.expect(Tok::RBracket)?;
+            init = Some(cells);
+        }
         self.accept_semi_or_comma();
         let total = if dims.is_empty() { cap } else { dims[0] * dims[1] };
-        Ok(ArrDecl { name, elem, cap: total, dims, line })
+        Ok((ArrDecl { name, elem, cap: total, dims, line }, init))
     }
 
     /// v10 PARTICLES: `particles #boomfx (192) { sprite: #p  life: 22
@@ -1242,7 +1260,11 @@ impl Parser {
             }
             if self.is_kw("arr") {
                 let gi = p.garrs.len();
-                let a = self.parse_arr()?;
+                let (a, init) = self.parse_arr()?;
+                if let Some(cells) = init {
+                    let name = a.name.clone();
+                    p.baked.push((name, cells));
+                }
                 p.garrs.push(a);
                 self.mark(p, ScopeKind::Garr { gi }, arr_private);
                 continue;

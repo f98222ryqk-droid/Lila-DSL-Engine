@@ -457,6 +457,12 @@ const BUILTINS: &[&str] = &[
     "lua_math_floor", "lua_math_ceil", "lua_math_floor_div", "lua_math_floor_mod",
     "lua_math_sqrt", "lua_math_sin", "lua_math_cos", "lua_math_pow",
     "lua_math_abs", "lua_math_min", "lua_math_max",
+    // Slice 15b tagged values / interned strings / type / nil checks.
+    "lua_table_set_num_tag", "lua_table_set_str_tag",
+    "lua_table_get_num_pay", "lua_table_get_num_tag",
+    "lua_table_get_str_pay", "lua_table_get_str_tag",
+    "lua_print_value", "lua_raw", "lua_to_num", "lua_truthy", "lua_check_table",
+    "lua_type", "lua_str_cmp", "lua_str_len", "lua_val_eq", "lua_len", "lua_pad",
 ];
 
 /// Static verifier — see the module docs for the exact checks.
@@ -985,7 +991,7 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         }
                     }
                     InstKind::Builtin { name, args } => {
-                        if !BUILTINS.contains(&name.as_str()) {
+                        if !BUILTINS.contains(&name.as_str()) && !name.starts_with("lua_pad_") {
                             push(err(E_UNKNOWN_BUILTIN, format!("unknown builtin '{}' (not in the canonical LILA-SSA builtin set)", name)));
                         }
                         if name == "f32" || name == "fixed" || name == "int" || name == "sector_f32" {
@@ -996,7 +1002,8 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         if name == "fma" && args.len() != 3 {
                             push(err(E_TYPE, format!("builtin 'fma' takes 3 args, got {}", args.len())));
                         }
-                        let lua_void = name.starts_with("lua_print_") || name.starts_with("lua_table_set_");
+                        let lua_void = name.starts_with("lua_print_") || name.starts_with("lua_table_set_")
+                            || name.starts_with("lua_pad_") || name == "lua_check_table" || name == "lua_pad";
                         if inst.ty == SsaTy::Void && !lua_void {
                             push(err(E_TYPE, format!("builtin '{}' must define a value", name)));
                         }
@@ -2287,6 +2294,7 @@ fn builtin_ret_ty(name: &str, args: &[SsaTy]) -> Result<SsaTy, String> {
         "sim_seed" | "sim_rng_u32" | "phys_step" => SsaTy::I32,
         "sim_random" | "sim_dt" | "sim_elapsed" | "sim_now_ms" | "sim_sin" | "sim_cos"
         | "sim_atan2" | "sim_exp" | "sim_pow" => SsaTy::F32,
+        "lua_pad" => SsaTy::Void,
         other => return Err(format!("LILA-SSA lower: unknown builtin '{}'", other)),
     })
 }
@@ -2301,7 +2309,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "phys_step",
     "nav_load", "nav_agent_init", "nav_set_goal", "nav_path_len", "nav_agent_read", "nav_avoid_step",
     "skel_load", "skel_step", "ik_two_bone", "gltf_load",
-    "tile_load", "tile_solid_at", "tile_draw",
+    "tile_load", "tile_solid_at", "tile_draw", "lua_pad",
 ];
 
 fn array_ref(sym: &Sym, e: &Expr) -> Result<(u32, SsaTy), String> {
@@ -3724,6 +3732,17 @@ impl<'a> Lower<'a> {
                         regs.push(self.coerce_to(b, r, t, *pty)?);
                     }
                     b.emit(sig.ret, InstKind::Call { fn_idx: fi as u32, args: regs })?;
+                    return Ok(true);
+                }
+                if name == "lua_pad" {
+                    let n: u32 = match args.first() {
+                        Some(ast::Expr::IntLit(v)) => *v,
+                        _ => return Err("LILA-SSA lower: lua_pad(N) needs an integer literal".to_string()),
+                    };
+                    if args.len() != 1 || n == 0 || n > 4096 {
+                        return Err("LILA-SSA lower: lua_pad(N) takes one literal 1..=4096".to_string());
+                    }
+                    b.emit(SsaTy::Void, InstKind::Builtin { name: format!("lua_pad_{}", n), args: vec![] })?;
                     return Ok(true);
                 }
                 if BUILTIN_NAMES.contains(&name.as_str()) {

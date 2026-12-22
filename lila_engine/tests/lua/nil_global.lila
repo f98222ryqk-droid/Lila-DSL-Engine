@@ -1,0 +1,23 @@
+// Matching .lila program for tests/lua/nil_global.lua (same state hash).
+game { title: "LUA" width: 96 height: 64 wrap: false }
+global {
+  arr u32[17] __lua_strpool = [6,0,3,9,15,20,28,35,1852598638,1700949365,1920234354,1952935529,1701601889,1668183398,1852795252,1819242338,7233893];
+  arr u32[16384] __ssa_regs;
+  __ssa_fp: u16 = 0
+  g: f32 = 0.0;
+  g__tag: s16 = 0;
+  ok: f32 = 0.0
+}
+fn init() {
+  ok = 1.0f;
+  ok = 5.0f;
+  ok = 10.0f;
+  ok = 0.0f;
+  ok = ok + 1.0f;
+  ok = ok + 10.0f;
+  g = 5.0f;
+  g__tag = 1;
+  call lua_pad(92);
+}
+fn update() {
+}

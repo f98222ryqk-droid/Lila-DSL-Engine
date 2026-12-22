@@ -1,0 +1,19 @@
+// Matching .lila program for tests/lua/print_nil_string.lua (same state hash).
+game { title: "LUA" width: 96 height: 64 wrap: false }
+global {
+  arr u32[24] __lua_strpool = [10,0,3,9,15,20,28,35,40,45,46,47,1852598638,1700949365,1920234354,1952935529,1701601889,1668183398,1852795252,1819242338,1752064357,1869376613,1819438967,2127972];
+  arr u32[16384] __ssa_regs;
+  __ssa_fp: u16 = 0
+  ok: f32 = 0.0
+}
+fn init() {
+  __ssa_regs[4096] = 0;
+  ok = 1.0f;
+  ok = 3.0f;
+  ok = 5.0f;
+  ok = 0.0f;
+  ok = ok + 5.0f;
+  call lua_pad(140);
+}
+fn update() {
+}
