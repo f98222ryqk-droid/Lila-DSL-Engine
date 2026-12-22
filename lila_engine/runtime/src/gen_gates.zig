@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xc7fee978a73ce8ec — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x2d276d431e3d625e — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 // SYNTHESIZED GATE HARNESS (R3). Imported by test_render_gen.zig's
 // unnamed test block — the render gate runs these beside RG1-RG7.
@@ -31,60 +31,60 @@ const core = @import("core.zig"); // the interpreter-side OP_* constants + opNam
 test "SPEC-1: every primitive wire byte matches the HANDWRITTEN mosaic.Kind (the drift alarm)" {
     // comptime already stops a mismatch; this re-pin prints WHICH entry
     // (the spec line) so a failure reads like a spec error, not a Zig one
-    // [spec/render_spec.toml:1842] primitive sphere (wire 0)
+    // [spec/render_spec.toml:1851] primitive sphere (wire 0)
     try testing.expectEqual(@as(u8, 0), @intFromEnum(mosaic.Kind.ellipsoid));
-    // [spec/render_spec.toml:1852] primitive glow (wire 7)
+    // [spec/render_spec.toml:1861] primitive glow (wire 7)
     try testing.expectEqual(@as(u8, 7), @intFromEnum(mosaic.Kind.glow));
-    // [spec/render_spec.toml:1862] primitive capsule (wire 8)
+    // [spec/render_spec.toml:1871] primitive capsule (wire 8)
     try testing.expectEqual(@as(u8, 8), @intFromEnum(mosaic.Kind.capsule));
-    // [spec/render_spec.toml:1872] primitive box (wire 5)
+    // [spec/render_spec.toml:1881] primitive box (wire 5)
     try testing.expectEqual(@as(u8, 5), @intFromEnum(mosaic.Kind.box));
-    // [spec/render_spec.toml:1882] primitive cylinder (wire 1)
+    // [spec/render_spec.toml:1891] primitive cylinder (wire 1)
     try testing.expectEqual(@as(u8, 1), @intFromEnum(mosaic.Kind.cylinder));
-    // [spec/render_spec.toml:1902] primitive glyph (wire 10)
+    // [spec/render_spec.toml:1911] primitive glyph (wire 10)
     try testing.expectEqual(@as(u8, 10), @intFromEnum(mosaic.Kind.text));
-    // [spec/render_spec.toml:1913] primitive mesh (wire 9)
+    // [spec/render_spec.toml:1922] primitive mesh (wire 9)
     try testing.expectEqual(@as(u8, 9), @intFromEnum(mosaic.Kind.mesh));
 }
 
 test "SPEC-2: the primitive vocabulary round-trips name <-> wire" {
-    // [spec/render_spec.toml:1842] sphere
+    // [spec/render_spec.toml:1851] sphere
     {
         const by_name = reg.byName("sphere").?;
         try testing.expectEqual(@as(u8, 0), by_name.wire);
         try testing.expectEqual(reg.byWire(0).?, by_name);
     }
-    // [spec/render_spec.toml:1852] glow
+    // [spec/render_spec.toml:1861] glow
     {
         const by_name = reg.byName("glow").?;
         try testing.expectEqual(@as(u8, 7), by_name.wire);
         try testing.expectEqual(reg.byWire(7).?, by_name);
     }
-    // [spec/render_spec.toml:1862] capsule
+    // [spec/render_spec.toml:1871] capsule
     {
         const by_name = reg.byName("capsule").?;
         try testing.expectEqual(@as(u8, 8), by_name.wire);
         try testing.expectEqual(reg.byWire(8).?, by_name);
     }
-    // [spec/render_spec.toml:1872] box
+    // [spec/render_spec.toml:1881] box
     {
         const by_name = reg.byName("box").?;
         try testing.expectEqual(@as(u8, 5), by_name.wire);
         try testing.expectEqual(reg.byWire(5).?, by_name);
     }
-    // [spec/render_spec.toml:1882] cylinder
+    // [spec/render_spec.toml:1891] cylinder
     {
         const by_name = reg.byName("cylinder").?;
         try testing.expectEqual(@as(u8, 1), by_name.wire);
         try testing.expectEqual(reg.byWire(1).?, by_name);
     }
-    // [spec/render_spec.toml:1902] glyph
+    // [spec/render_spec.toml:1911] glyph
     {
         const by_name = reg.byName("glyph").?;
         try testing.expectEqual(@as(u8, 10), by_name.wire);
         try testing.expectEqual(reg.byWire(10).?, by_name);
     }
-    // [spec/render_spec.toml:1913] mesh
+    // [spec/render_spec.toml:1922] mesh
     {
         const by_name = reg.byName("mesh").?;
         try testing.expectEqual(@as(u8, 9), by_name.wire);
@@ -107,22 +107,22 @@ test "SPEC-3: the drawq row ABI is the spec's 24 B packed row" {
 test "SPEC-4: the drawq plane carries every spec kind (configure/append/read)" {
     // one slot per spec primitive, capacity 2 each
     const kinds = [7]u8{
-        0, // [spec/render_spec.toml:1842] sphere
-        7, // [spec/render_spec.toml:1852] glow
-        8, // [spec/render_spec.toml:1862] capsule
-        5, // [spec/render_spec.toml:1872] box
-        1, // [spec/render_spec.toml:1882] cylinder
-        10, // [spec/render_spec.toml:1902] glyph
-        9, // [spec/render_spec.toml:1913] mesh
+        0, // [spec/render_spec.toml:1851] sphere
+        7, // [spec/render_spec.toml:1861] glow
+        8, // [spec/render_spec.toml:1871] capsule
+        5, // [spec/render_spec.toml:1881] box
+        1, // [spec/render_spec.toml:1891] cylinder
+        10, // [spec/render_spec.toml:1911] glyph
+        9, // [spec/render_spec.toml:1922] mesh
     };
     const caps = [7]u16{
-        2, // [spec/render_spec.toml:1842] sphere
-        2, // [spec/render_spec.toml:1852] glow
-        2, // [spec/render_spec.toml:1862] capsule
-        2, // [spec/render_spec.toml:1872] box
-        2, // [spec/render_spec.toml:1882] cylinder
-        2, // [spec/render_spec.toml:1902] glyph
-        2, // [spec/render_spec.toml:1913] mesh
+        2, // [spec/render_spec.toml:1851] sphere
+        2, // [spec/render_spec.toml:1861] glow
+        2, // [spec/render_spec.toml:1871] capsule
+        2, // [spec/render_spec.toml:1881] box
+        2, // [spec/render_spec.toml:1891] cylinder
+        2, // [spec/render_spec.toml:1911] glyph
+        2, // [spec/render_spec.toml:1922] mesh
     };
     drawq.configure(&kinds, &caps);
     drawq.beginFrame();
@@ -148,21 +148,21 @@ test "SPEC-5: SPEC_HASH is the Rust registry's hash (the shared pin)" {
     // the literal below is generated FROM the same hash that stamped
     // compiler/src/gen_spec_registry.rs; gen_spec_gates.rs re-reads the
     // Zig file off disk — both directions covered, one source of truth
-    try testing.expectEqual(@as(u64, 0xc7fee978a73ce8ec), reg.SPEC_HASH);
+    try testing.expectEqual(@as(u64, 0x2d276d431e3d625e), reg.SPEC_HASH);
 }
 
 test "SPEC-6: the style-node and opcode routing tables are the spec's" {
     try testing.expectEqual(@as(usize, 5), reg.style_nodes.len);
-    try testing.expectEqual(@as(usize, 268), reg.opcodes.len);
-    // [spec/render_spec.toml:2080] style_node light
+    try testing.expectEqual(@as(usize, 269), reg.opcodes.len);
+    // [spec/render_spec.toml:2089] style_node light
     try testing.expect(std.mem.eql(u8, reg.style_nodes[0].dsl_field, "light"));
-    // [spec/render_spec.toml:2093] style_node sun
+    // [spec/render_spec.toml:2102] style_node sun
     try testing.expect(std.mem.eql(u8, reg.style_nodes[1].dsl_field, "sun"));
-    // [spec/render_spec.toml:2102] style_node ramp
+    // [spec/render_spec.toml:2111] style_node ramp
     try testing.expect(std.mem.eql(u8, reg.style_nodes[2].dsl_field, "ramp"));
-    // [spec/render_spec.toml:2108] style_node fog
+    // [spec/render_spec.toml:2117] style_node fog
     try testing.expect(std.mem.eql(u8, reg.style_nodes[3].dsl_field, "fog"));
-    // [spec/render_spec.toml:2118] style_node quantize
+    // [spec/render_spec.toml:2127] style_node quantize
     try testing.expect(std.mem.eql(u8, reg.style_nodes[4].dsl_field, "quantize"));
     // every opcode row: name -> code -> back (v81: the full table)
     for (&reg.opcodes) |*oc| {

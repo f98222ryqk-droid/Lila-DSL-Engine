@@ -5992,3 +5992,48 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   opus parse 74/0, opus celt core 6/0, opus decode 76/0; six Wasm-pin
   scripts 51/0, 22/0, 19/0, 26/0, 17/0, 20/0 with default Wasm pins
   unchanged. Existing golden hashes unchanged.
+
+
+## Slice 15a — Lua 5.4 subset front end, core
+
+- **Front end**: lexical tokens with line/col, recursive-descent parser, type
+  inference fixpoint and direct lowering to verified LILA-SSA in
+  `compiler/src/front/lua_lex.rs`, `lua.rs`, `lua_lower.rs`. `.lua` loads via
+  `Source.prebuilt_ssa`; `compile_source` and `lilac ssa` verify and skip the
+  AST lower/optimizer/DFE path. Supported: locals/assignment, arithmetic and
+  comparisons, `if`/`elseif`/`else`, `while`, `repeat`, numeric and generic
+  `for` over tables, functions/closures, tables as arrays+hashes, `and`/`or`/
+  `not`, `print`, needed `string`/`math`. Named unsupported errors with
+  line:column include `GOTO`, `COROUTINE`, `METATABLE`, `PCALL`, `ERROR`,
+  `REQUIRE`, `IO`, `OS`, `NIL`, `VARARG`, `BITWISE`, `BREAK`,
+  `DYNAMIC_STRING`, `METHOD`, `MULTI_RETURN`.
+- **Numbers**: one type, strict IEEE-754 **f32**; `//`/`%` floor semantics on
+  f32; no separate 64-bit integer. Documented as a stated limit in
+  `docs/FRONTENDS.md`.
+- **Tables/runtime**: generational u32 handles over 4096 B SimArena payloads
+  (340 entries, 12 B each; string keys compiler-interned ids).
+  `LUA_OP` (`0xFE0E`, `u8,u8,u8`, tier bridge) added through
+  `spec/render_spec.toml` + generated files; `lua_rt.zig` implements the
+  bridge and `vm.zig` dispatches behind `LUA` (default **false**).
+- **Gate `scripts/test_lua_frontend.sh`**: **PASS=47 FAIL=0** — 10 `.lua`
+  fixtures pinned, every emitted module verified, exact unsupported codes,
+  `E_SSA_VERSION` rejection, same 60-tick hash
+  **`0x60E229ADD1DADA5D`** for `.lua` == `.lila` on Zig/C AOT/LLVM AOT,
+  three asserted sabotage legs failing pinned outputs, Wasm off pin
+  unchanged/dead-strip proven.
+- **Wasm**: LUA off **1,081,598 B** sha256 `32a23fd8...` (default pin
+  unchanged); on **1,087,195 B** sha256 `904bffef...` (+5,597 B).
+- **Not verified / next**: no real Wasm Lua execution, no C#/LSP yet, no Lua
+  fuzz corpus; 15b needs dynamic strings/nil/errors/coroutines/metatables and
+  the LSP server + VS Code folder.
+
+- **Final Slice 15a gate sweep (one at a time)**: compiler `cargo test
+  --release` 449 lib + 195 bin pass (2 ignored); `test_state_gate.sh` 90/90
+  hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict`
+  ALL GREEN; `test_lua_frontend.sh` PASS=47 FAIL=0; full `test_audio.sh`
+  rc=0 (D1, audio14 30/0, audio_fx 48/0, Vorbis 25/0, Ogg playback 41/0,
+  opus parse 74/0, celt core 6/0, opus decode 76/0); six Wasm-pin scripts
+  `test_input_actions` 51/0, `test_scene_format` 22/0, `test_editor_gizmo`
+  19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0, `test_dev_reload`
+  20/0 with the default Wasm pin unchanged. Existing golden hashes unchanged;
+  state hash stays `0x0EE8340D99DBA6FF` at tick 5.

@@ -1825,6 +1825,15 @@ code  = 0xFE07
 form  = ["u8", "u8", "u8"]
 tier  = "bridge"
 
+# Slice 15a — Lua runtime bridge. One extended opcode carries a u8 selector
+# (a) and two u8 immediates (b, c). Runtime support is compiled only when
+# engine_config.LUA is true; default games link no Lua table/print code.
+[[opcode]]
+name  = "LUA_OP"
+code  = 0xFE0E
+form  = ["u8", "u8", "u8"]
+tier  = "bridge"
+
 # -----------------------------------------------------------------------------
 # [[primitive]] — the render primitive vocabulary (`render #n { prim <kind>
 # <slot> (<cap>); }`). `id` is the ABI-8 wire byte: it MUST equal the

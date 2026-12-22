@@ -106,10 +106,8 @@ pub const PARTICLES: bool = false;
 pub const AUDIO: bool = false;
 pub const AUDIO_FX: bool = false;
 pub const OGG: bool = false;
-/// Slice 14d-1: Ogg Opus header/TOC parse (no PCM decode yet). Off by default:
-/// a build without Opus links no Opus parser code.
 pub const OPUS: bool = false;
-/// Slice 14c-3: ALSA 48 kHz output sink behind a build knob (default off).
-/// null and capture sinks stay available in the runner; when off, --audio-sink
-/// alsa reports E_AUDIO_NO_DEVICE and keeps the game running.
 pub const AUDIO_SINK: bool = false;
+/// Slice 15a: Lua runtime support (SimArena-backed tables and print bridge).
+/// Off by default: a game that loads no Lua links no Lua runtime code.
+pub const LUA: bool = false;

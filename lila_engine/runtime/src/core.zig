@@ -1937,8 +1937,11 @@ pub const OP_DRAWQ_TERRAIN: u16 = 0xFE0A;
 pub const OP_DRAWQ_LIGHT: u16 = 0xFE0B;
 pub const OP_DRAWQ_SPOT: u16 = 0xFE0C;
 pub const OP_DRAWQ_SUN: u16 = 0xFE0D;
+pub const LUA: bool = cfg.LUA;
+// Slice 15a — Lua runtime bridge (only linked when engine_config.LUA)
+pub const OP_LUA_OP: u16 = 0xFE0E;
 comptime {
-    if (OP_SIM_SEED < OP_EXT_BASE or OP_DRAWQ_SUN > OP_EXT_BASE + 255)
+    if (OP_SIM_SEED < OP_EXT_BASE or OP_LUA_OP > OP_EXT_BASE + 255)
         @compileError("sim bridge opcode outside the 0xFE00..0xFEFF escape space");
 }
 
@@ -2054,6 +2057,9 @@ pub fn u2i64(v: i32) u64 {
 /// Generated mechanically from the OP_* constants above — keep in sync
 /// via the comptime count check below.
 pub fn opName(op: u16) ?[]const u8 {
+    if (comptime LUA) {
+        if (op == OP_LUA_OP) return "LUA_OP";
+    }
     return switch (op) {
         OP_MESH_TILE => "MESH_TILE",
         OP_PUSH_S8 => "PUSH_S8",

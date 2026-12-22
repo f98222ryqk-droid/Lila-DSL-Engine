@@ -616,6 +616,9 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
         OP_DRAWQ_LIGHT => (7, 0),
         OP_DRAWQ_SPOT => (13, 0),
         OP_DRAWQ_SUN => (5, 0),
+        // Slice 15a Lua bridge: selector-dependent stack effect; leave the
+        // fn to the interpreter fallback so the C path stays bit-identical.
+        OP_LUA_OP => return None,
         // A2 collision world opcodes (stack arity pinned)
         OP_PHYS_RESET => (0, 0),
         OP_PHYS_ADD_BOX => (8, 0),

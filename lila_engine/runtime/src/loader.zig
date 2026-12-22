@@ -1029,7 +1029,15 @@ fn loadInner(blob: []const u8) i32 {
         const OP_DRAWQ: u16 = 0xE5; // v78 STAGED-B: (U8, None, None) — a = the archetype slot
         const domops = [_]u16{ 0x33, 0x34, 0x36, 0x37, 0x38, 0x2A, 0x2B }; // SFX MUSIC GOTO DRAW DRAW_TEXT ANIM KEY
 
-        switch (op) {
+        const sig_op: u16 = if (comptime c.LUA) (if (op == c.OP_LUA_OP) 0xFFFF else op) else op;
+        if (comptime c.LUA) {
+            if (op == c.OP_LUA_OP) {
+                a = @bitCast(rdU(code_bytes, &bitpos, 8));
+                bb = @bitCast(rdU(code_bytes, &bitpos, 8));
+                cc = @bitCast(rdU(code_bytes, &bitpos, 8));
+            }
+        }
+        switch (sig_op) {
             OP_PUSH_S8 => a = rdS(code_bytes, &bitpos, 8),
             OP_PUSH_POOL => a = @bitCast(rdU(code_bytes, &bitpos, 16)),
             OP_LD_LOCAL, OP_ST_LOCAL, OP_COUNT => a = @bitCast(rdU(code_bytes, &bitpos, 8)),

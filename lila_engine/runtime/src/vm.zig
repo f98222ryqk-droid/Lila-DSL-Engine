@@ -910,6 +910,115 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             }
             push(sim_shim.grid(pos_id, out_id, kind, args, if (kind == 0) 4 else 5));
         },
+        c.OP_LUA_OP => {
+            if (comptime c.LUA) {
+                const lua_rt = @import("lua_rt.zig");
+                const sel: u8 = @truncate(@as(u32, @bitCast(a)) & 0xFF);
+                const imm_b: u32 = @as(u32, @bitCast(b)) & 0xFF;
+                switch (sel) {
+                    0 => {
+                        const n: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.arenaAlloc(n)));
+                    },
+                    1 => {
+                        const h: u32 = @bitCast(pop());
+                        lua_rt.arenaFree(h);
+                    },
+                    2 => {
+                        const v = pop();
+                        const k = pop();
+                        const h: u32 = @bitCast(pop());
+                        lua_rt.tableSet(h, imm_b != 0, @bitCast(k), @bitCast(v));
+                    },
+                    3 => {
+                        const k = pop();
+                        const h: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.tableGet(h, imm_b != 0, @bitCast(k))));
+                    },
+                    4 => {
+                        const h: u32 = @bitCast(pop());
+                        push(@bitCast(@as(f32, @floatFromInt(lua_rt.tableLen(h)))));
+                    },
+                    5 => {
+                        const h: u32 = @bitCast(pop());
+                        push(@bitCast(@as(f32, @floatFromInt(lua_rt.tableCount(h)))));
+                    },
+                    6 => {
+                        const idx: u32 = @bitCast(pop());
+                        const h: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.tableKeyAt(h, idx)));
+                    },
+                    7 => {
+                        const idx: u32 = @bitCast(pop());
+                        const h: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.tableValAt(h, idx)));
+                    },
+                    8 => {
+                        const v: u32 = @bitCast(pop());
+                        lua_rt.printNum(v);
+                    },
+                    9 => {
+                        const v = pop();
+                        lua_rt.printBool(v);
+                    },
+                    10 => {
+                        const ti: u32 = @bitCast(pop());
+                        lua_rt.printStr(ti);
+                    },
+                    11 => lua_rt.printNl(),
+                    12 => {
+                        const x: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.floorBits(x)));
+                    },
+                    13 => {
+                        const y: u32 = @bitCast(pop());
+                        const x: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.floorDiv(x, y)));
+                    },
+                    14 => {
+                        const y: u32 = @bitCast(pop());
+                        const x: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.floorMod(x, y)));
+                    },
+                    15 => {
+                        const y: u32 = @bitCast(pop());
+                        const x: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.powBits(x, y)));
+                    },
+                    16 => {
+                        const x: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.sqrtBits(x)));
+                    },
+                    17 => {
+                        const x: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.sinBits(x)));
+                    },
+                    18 => {
+                        const x: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.cosBits(x)));
+                    },
+                    19 => {
+                        const x: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.absBits(x)));
+                    },
+                    20 => {
+                        const y: u32 = @bitCast(pop());
+                        const x: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.minBits(x, y)));
+                    },
+                    21 => {
+                        const y: u32 = @bitCast(pop());
+                        const x: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.maxBits(x, y)));
+                    },
+                    22 => {
+                        const x: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.ceilBits(x)));
+                    },
+                    else => {},
+                }
+            }
+        },
         c.OP_DOM_OP => {
             const sel: u8 = @truncate(@as(u32, @bitCast(a)) & 0xFF);
             const sid: u32 = @as(u32, @bitCast(b)) & 0xFF;

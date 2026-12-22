@@ -1,0 +1,15 @@
+game { title: "LUA" width: 96 height: 64 wrap: false }
+global {
+  arr u32[16384] __ssa_regs;
+  __ssa_fp: u16 = 0
+  acc: f32 = 0.0f
+  n: f32 = 0.0f
+}
+fn init() {
+  n = 0.0f;
+  acc = 0.0f;
+}
+fn update() {
+  n = n + 1.0f;
+  acc = acc + n * 1.5f;
+}

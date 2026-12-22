@@ -4877,6 +4877,24 @@ impl<'a> SsaGen<'a> {
     }
 }
 
+fn lua_builtin_sel(name: &str) -> Option<(i32, i32)> {
+    Some(match name {
+        "lua_table_set_num" => (2, 0), "lua_table_set_str" => (2, 1),
+        "lua_table_get_num" => (3, 0), "lua_table_get_str" => (3, 1),
+        "lua_table_len" => (4, 0), "lua_table_count" => (5, 0),
+        "lua_table_key_at" => (6, 0), "lua_table_val_at" => (7, 0),
+        "lua_print_num" => (8, 0), "lua_print_bool" => (9, 0),
+        "lua_print_str" => (10, 0), "lua_print_nl" => (11, 0),
+        "lua_math_floor" => (12, 0), "lua_math_floor_div" => (13, 0),
+        "lua_math_floor_mod" => (14, 0), "lua_math_pow" => (15, 0),
+        "lua_math_sqrt" => (16, 0), "lua_math_sin" => (17, 0),
+        "lua_math_cos" => (18, 0), "lua_math_abs" => (19, 0),
+        "lua_math_min" => (20, 0), "lua_math_max" => (21, 0),
+        "lua_math_ceil" => (22, 0),
+        _ => return None,
+    })
+}
+
 fn ssa_inst_uses(inst: &crate::lila_ssa::Inst, out: &mut Vec<u32>) {
     use crate::lila_ssa::InstKind;
     match &inst.kind {
@@ -4888,6 +4906,9 @@ fn ssa_inst_uses(inst: &crate::lila_ssa::Inst, out: &mut Vec<u32>) {
         InstKind::BoolBin { lhs, rhs, .. } => { out.push(*lhs); out.push(*rhs); }
         InstKind::Cast { src } => out.push(*src),
         InstKind::GlobalStore { val, .. } => out.push(*val),
+        InstKind::ArenaFree { handle } => out.push(*handle),
+        InstKind::ArenaLoad { handle, .. } => out.push(*handle),
+        InstKind::ArenaStore { handle, val, .. } => { out.push(*handle); out.push(*val); }
         InstKind::Call { args, .. } => for a in args { out.push(*a); },
         InstKind::Builtin { args, .. } => for a in args { out.push(*a); },
         InstKind::Native { args, .. } => for a in args { out.push(*a); },
@@ -5170,7 +5191,24 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                             g.reg_store_end(inst.dst);
                         }
                     }
+                    InstKind::ArenaAlloc { bytes } => {
+                        if !dst_void { g.reg_store_begin(inst.dst); }
+                        g.push_const(*bytes as i32);
+                        g.instrs.push(Instr::ab(OP_LUA_OP, 0, 0));
+                        if !dst_void { g.reg_store_end(inst.dst); }
+                    }
+                    InstKind::ArenaFree { handle } => {
+                        g.reg_load(*handle);
+                        g.instrs.push(Instr::ab(OP_LUA_OP, 1, 0));
+                    }
                     InstKind::Builtin { name, args } => {
+                        if let Some((sel, imm)) = lua_builtin_sel(name) {
+                            if !dst_void { g.reg_store_begin(inst.dst); }
+                            for a in args { g.reg_load(*a); }
+                            g.instrs.push(Instr::ab(OP_LUA_OP, sel, imm));
+                            if !dst_void { g.reg_store_end(inst.dst); }
+                            continue;
+                        }
                         let op = match name.as_str() {
                             "fsqrt" | "sqrt" => OP_F32_SQRT,
                             "fma" if args.len() == 3 => OP_FMA_F32,

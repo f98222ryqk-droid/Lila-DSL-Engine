@@ -450,6 +450,13 @@ const BUILTINS: &[&str] = &[
     "sim_seed", "sim_random", "sim_rng_u32", "sim_dt", "sim_elapsed",
     "sim_now_ms", "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
     "phys_step",
+    // Slice 15a Lua bridge builtins (single LUA_OP backend).
+    "lua_table_set_num", "lua_table_set_str", "lua_table_get_num", "lua_table_get_str",
+    "lua_table_len", "lua_table_count", "lua_table_key_at", "lua_table_val_at",
+    "lua_print_num", "lua_print_bool", "lua_print_str", "lua_print_nl",
+    "lua_math_floor", "lua_math_ceil", "lua_math_floor_div", "lua_math_floor_mod",
+    "lua_math_sqrt", "lua_math_sin", "lua_math_cos", "lua_math_pow",
+    "lua_math_abs", "lua_math_min", "lua_math_max",
 ];
 
 /// Static verifier — see the module docs for the exact checks.
@@ -989,8 +996,12 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         if name == "fma" && args.len() != 3 {
                             push(err(E_TYPE, format!("builtin 'fma' takes 3 args, got {}", args.len())));
                         }
-                        if inst.ty == SsaTy::Void {
+                        let lua_void = name.starts_with("lua_print_") || name.starts_with("lua_table_set_");
+                        if inst.ty == SsaTy::Void && !lua_void {
                             push(err(E_TYPE, format!("builtin '{}' must define a value", name)));
+                        }
+                        if inst.ty != SsaTy::Void && lua_void {
+                            push(err(E_TYPE, format!("builtin '{}' must define void", name)));
                         }
                         if inst.ty == SsaTy::Handle {
                             push(err(E_HANDLE_TYPE, format!("builtin '{}' cannot define a handle", name)));

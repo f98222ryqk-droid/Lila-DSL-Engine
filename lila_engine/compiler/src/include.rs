@@ -39,6 +39,8 @@ pub struct Source {
     pub input_actions: Option<crate::input_format::InputMap>,
     /// Slice 14a: baked cold-data arrays from `wav_file` clips.
     pub baked: Vec<(String, Vec<i32>)>,
+    /// Slice 15a: verified prebuilt LILA-SSA module (Lua front end).
+    pub prebuilt_ssa: Option<crate::lila_ssa::Module>,
 }
 
 const MAX_DEPTH: usize = 16;
@@ -851,7 +853,7 @@ pub fn load(root: &Path) -> Result<Source, String> {
         let opuses: Vec<Vec<u8>> = l.opus.iter().map(|(b, _, _, _, _)| b.clone()).collect();
         baked.extend(crate::opus_format::opus_baked_cells(&opuses));
     }
-    Ok(Source { text: l.out, files: l.files, line_map: l.line_map, input_actions: l.input_actions, baked })
+    Ok(Source { text: l.out, files: l.files, line_map: l.line_map, input_actions: l.input_actions, baked, prebuilt_ssa: None })
 }
 
 #[cfg(test)]

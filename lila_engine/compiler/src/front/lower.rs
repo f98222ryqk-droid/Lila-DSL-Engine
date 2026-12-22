@@ -37,6 +37,7 @@ pub fn to_source(ir: &crate::front::ir::LilaFrontIr) -> Source {
         line_map,
         input_actions: None,
         baked: Vec::new(),
+            prebuilt_ssa: None,
     }
 }
 

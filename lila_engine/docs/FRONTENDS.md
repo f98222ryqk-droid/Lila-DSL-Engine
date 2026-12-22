@@ -251,3 +251,63 @@ global-uniqueness law mangled colliding fields.
 * Not yet in the subset: `switch` (use if/else chains), structs nested in
   globals, sprites/music/sfx authoring from host languages (declare those
   in a small companion `.lila` or via forge), `dict` from host languages.
+
+
+## Lua 5.4 subset (Slice 15a)
+
+`.lua` sources go through their own front end, not the host-language IR:
+`compiler/src/front/lua_lex.rs` (tokens with line/col), `front/lua.rs`
+(recursive-descent parser, `LTy` type inference fixpoint, named
+`E_LUA_UNSUPPORTED_*` errors), and `front/lua_lower.rs` (direct lowering to
+`lila_ssa::Module`). `front::load_source` wraps the filename in a synthetic
+LILA source for the cart metadata and stores the prebuilt module in
+`Source.prebuilt_ssa`; `compile_source` verifies that module with
+`lila_ssa::verify` and skips AST lower, optimizer and DFE. `lilac ssa` also
+uses the prebuilt module.
+
+Supported syntax: locals/assignment, arithmetic (`+ - * / // % ^`) and
+comparisons, `if`/`elseif`/`else`, `while`, `repeat`/`until`, numeric and
+generic `for`, functions, closures capturing locals, table constructors and
+`t[k]` / `t.k`, `#t`, `and`/`or`/`not`, `print`, and the needed `string`
+(`len`, `upper`, `lower`, `sub`, `rep`, `byte`, constant `..`) and `math`
+(`floor`, `ceil`, `abs`, `min`, `max`, `sqrt`, `pow`, plus `sin`/`cos`
+lowered through the bridge).
+
+**Numbers (stated limit):** Lua `number` lowers to strict IEEE-754 **f32**
+(`SsaTy::F32` / LILA `f32`). There is no separate 64-bit integer subtype.
+`//` and `%` use floor semantics on f32; division/modulo by zero yields NaN
+in this subset. Every global store and phi input is canonicalized with
+`CanonF32` (constant canonical values skip the extra copy).
+
+**Tables:** a table is a generational u32 handle over a 4096-byte SimArena
+payload (`runtime/src/lua_rt.zig`): 16-byte header (`len`, `count`), 12-byte
+entries (`key_kind`, `key`, `val`), capacity 340 entries. String keys are
+compiler-interned u32 ids; integer keys are f32 values. Missing numeric key
+read returns `0.0`; `#` tracks the highest positive integer key.
+
+**Runtime bridge:** one extended opcode `LUA_OP` (`0xFE0E`,
+form `u8,u8,u8`, tier bridge) in `spec/render_spec.toml`; the selector is `a`
+and the string-key flag is `b`. `runtime/src/vm.zig` implements the selectors
+behind the comptime `LUA` knob (`engine_config.zig` and
+`engine_profiles.sh`, default **false**). The Lua runtime lives in
+`runtime/src/lua_rt.zig` and is only referenced in the `comptime LUA` arm, so
+a Lua-off build (including Wasm) does not link it. `lua_rt` print helpers are
+no-ops on `wasm32-freestanding`.
+
+**Unsupported constructs return named errors with line:column**:
+`E_LUA_UNSUPPORTED_GOTO`, `_COROUTINE`, `_METATABLE`, `_PCALL`, `_ERROR`,
+`_REQUIRE`, `_IO`, `_OS`, `_NIL`, `_VARARG`, `_BITWISE`, `_BREAK`,
+`_DYNAMIC_STRING`, `_METHOD`, `_MULTI_RETURN`, plus lexical/parse errors as
+`E_LUA_LEX` / `E_LUA_SYNTAX`. `nil`, dynamic string building (`tostring`,
+`tonumber`, non-constant `..`), methods (`:`) and multiple returns are not in
+this slice.
+
+**Gate:** `scripts/test_lua_frontend.sh` compiles ten `.lua` fixtures pinned
+to exact outputs, verifies every emitted module, asserts exact unsupported
+codes and an `E_SSA_VERSION` rejection, proves the same 60-tick state hash
+for `tests/lua/samehash.lua` and `tests/lua/samehash.lila` on Zig, C AOT and
+LLVM AOT, measures Wasm off/on, asserts the default Wasm pin is unchanged,
+proves dead-feature stripping (`lua_rt.zig` replaced by `@compileError` in a
+LUA-off build still matches the pin), and runs three sabotage legs (inverted
+floor mod, string-key table read dropped, call arg zeroed), each asserted
+landed before build/run and each required to change the pinned output.

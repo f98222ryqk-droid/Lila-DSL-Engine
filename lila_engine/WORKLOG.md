@@ -321,3 +321,89 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   scripts `test_input_actions` 51/0, `test_scene_format` 22/0,
   `test_editor_gizmo` 19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0,
   `test_dev_reload` 20/0 with default Wasm pins unchanged.
+
+
+# Slice 15a — Lua 5.4 subset front end, core
+
+- **Front end**: `compiler/src/front/lua_lex.rs` (line/col tokens),
+  `front/lua.rs` (recursive-descent parser, `LTy` inference fixpoint, named
+  `E_LUA_UNSUPPORTED_*` errors), `front/lua_lower.rs` (direct lowering to
+  `lila_ssa::Module` with typed registers, strict f32 values, loop phis,
+  keep-alives for the linear live-interval allocator, closures as
+  `closure_N` functions with captured args, table handlers over SimArena
+  handles). `.lua` enters through `front::load_source`; the synthetic LILA
+  source carries metadata and the prebuilt module sits in
+  `Source.prebuilt_ssa`. `compile_source` and `lilac ssa` both verify the
+  prebuilt module with `lila_ssa::verify` and skip AST lower/optimizer/DFE.
+  Removed the temporary `LUA_DUMP_SSA` debug hook.
+- **Number type and limits**: Lua `number` = strict IEEE-754 **f32**. No
+  64-bit integer subtype. `//` and `%` use floor on f32 (division/modulo by
+  zero returns NaN); global stores and phi inputs are canonicalized with
+  `CanonF32`. Constant canonical values skip the extra copy, which also makes
+  equivalent `.lua`/`.lila` init code lengths and therefore the FNS start
+  table/hash match. `nil`, dynamic string building (`tostring`/`tonumber`/
+  non-constant `..`), methods, multiple returns, varargs and bitwise ops are
+  named unsupported errors. Named unsupported set includes `GOTO`,
+  `COROUTINE`, `METATABLE`, `PCALL`, `ERROR`, `REQUIRE`, `IO`, `OS`, `NIL`,
+  `VARARG`, `BITWISE`, `BREAK`, `DYNAMIC_STRING`, `METHOD`,
+  `MULTI_RETURN`, with line:column (`E_LUA_UNSUPPORTED_GOTO:1:1`,
+  `E_LUA_UNSUPPORTED_PCALL:1:6` checked).
+- **Opcode/runtime**: `LUA_OP` (`0xFE0E`, form `u8,u8,u8`, tier bridge) added
+  to `spec/render_spec.toml`; regenerated registry/gates/host ABI files via
+  `cargo build` (no hand edits). `runtime/src/lua_rt.zig` implements table
+  store (4096 B SimArena payload, 16 B header, 12 B entries, cap 340,
+  compiler-interned string key ids), floor/math helpers and print bridge;
+  `runtime/src/vm.zig` dispatches selectors 0..22 behind comptime `LUA`.
+  `LUA` knob defaults **false** in `engine_config.zig` and
+  `engine_profiles.sh`. `lua_rt` prints are no-ops on `wasm32-freestanding`
+  so the Wasm LUA-on build compiles.
+- **Fixtures/outputs pinned** in `tests/lua/`:
+  `arith_loop` (35,3,-4,3,-3), `closure_capture` (15,50,30),
+  `control_flow` (2,15,6), `functions_recursion` (720,55),
+  `generic_for` (26,8), `logic_bool` (10 booleans), `math_string`
+  (7,8,4,1024,9,3,8,-3,5,AB,cd,bcd,xyxyxy,65,abc), `numeric_for` (30,30,81),
+  `table_array_hash` (100,15,4,15), plus `samehash.lua`/`samehash.lila`.
+  Every emitted module prints `verified` through `lilac ssa`.
+- **Same-hash proof**: `samehash.lua` and `samehash.lila` give
+  **`0x60E229ADD1DADA5D`** at 60 ticks on Zig, C AOT and LLVM AOT (same hash
+  with `--noauto --no-audio`, and `0x72CD002A4A205695` without those flags).
+  Root cause of the earlier mismatch was the FNS table start offset in c.mem
+  (Lua init had extra `CanonF32` copies; same `update` instructions). Skipping
+  canon for constant canonical values equalized init code lengths, TLVs and
+  FNS metadata.
+- **Gate `scripts/test_lua_frontend.sh`**: **PASS=47 FAIL=0**; 10 fixtures
+  pinned, all modules verified, exact unsupported codes, `E_SSA_VERSION`
+  rejection, same-hash on three runtimes, Wasm off/on, dead-strip proof, and
+  three sabotage legs asserted before build: floorMod +1 -> arith_loop
+  `[45,3,-4,4,-2]`; string-key table get -> 0 -> table_array_hash
+  `[100,0,4,15]`; call arg[1] zeroed -> closure_capture `[5,0,0]`.
+- **Wasm size/strip**: LUA off **1,081,598 B**, sha256
+  `32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda`
+  (default pin unchanged); LUA on **1,087,195 B**, sha256
+  `904bffef2cf1fc911a1dcda98e7fb34e80fc9b8a268e7516235a1b56273f5165`
+  (+5,597 B). Dead-strip proof: a LUA-off Wasm build succeeds with
+  `lua_rt.zig` replaced by `comptime { @compileError(...) }`, and stays
+  byte-identical to the pin, so a game with no Lua does not link the Lua
+  runtime.
+- **Not verified**: no C#/LSP work in this slice (planned after Lua); no
+  real browser/Wasm execution of a Lua cart (Wasm leg is size/strip only);
+  no dynamic strings/nil/metatables/coroutines/io/os by design; Lua numeric
+  narrowing to f32 is a stated limit (first integer > 2^24 loses precision);
+  no compiler fuzz corpus for `.lua` yet.
+- **For 15b**: the remaining Lua surface would need runtime string objects
+  (dynamic `tostring`/`tonumber`/concatenation), `nil` representation,
+  error handling/`pcall`, coroutines, metatables/`__index`, `io`/`os`
+  policies, and the LSP stdio JSON-RPC server + VS Code plain folder. The
+  existing `LUA` opcode selector space (0..22 used) and `lua_rt` table layout
+  can be extended; `nil`/strings need a typed value tag or side table.
+
+- **Final Slice 15a gate sweep (one at a time)**: compiler `cargo test
+  --release` 449 lib + 195 bin pass (2 ignored); `test_state_gate.sh` 90/90
+  hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict`
+  ALL GREEN; `test_lua_frontend.sh` PASS=47 FAIL=0; full `test_audio.sh`
+  rc=0 (D1, audio14 30/0, audio_fx 48/0, Vorbis 25/0, Ogg playback 41/0,
+  opus parse 74/0, celt core 6/0, opus decode 76/0); six Wasm-pin scripts
+  `test_input_actions` 51/0, `test_scene_format` 22/0, `test_editor_gizmo`
+  19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0, `test_dev_reload`
+  20/0 with the default Wasm pin unchanged. Existing golden hashes unchanged;
+  state hash stays `0x0EE8340D99DBA6FF` at tick 5.

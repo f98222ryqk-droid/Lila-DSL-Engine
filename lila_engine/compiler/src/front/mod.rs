@@ -44,6 +44,8 @@
 
 pub mod emit_lila;
 pub mod host_lex;
+pub mod lua;
+pub mod lua_lex;
 pub mod host_parse;
 pub mod ir;
 pub mod laws;
@@ -80,6 +82,21 @@ pub fn compile_host_file(path: &std::path::Path) -> Result<LilaFrontIr, String> 
 /// checker errors land on the host file).
 pub fn load_source(path: &std::path::Path) -> Result<crate::include::Source, String> {
     let pstr = path.to_string_lossy().to_string();
+    if pstr.ends_with(".lua") {
+        let lua_text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read '{}': {}", pstr, e))?;
+        let out = lua::compile_lua(&lua_text).map_err(|e| format!("{}: {}", pstr, e))?;
+        let synth = lua::synthetic_source(&out);
+        let nlines = synth.lines().count() + 1;
+        return Ok(crate::include::Source {
+            text: synth,
+            files: vec![crate::include::FileSrc { path: pstr, text: lua_text }],
+            line_map: vec![(0, 1); nlines],
+            input_actions: None,
+            baked: Vec::new(),
+            prebuilt_ssa: Some(out.module),
+        });
+    }
     if let Some(lang) = HostLang::from_path(&pstr) {
         let force_general = lang == HostLang::TypeScript
             && std::env::var("LILAC_FORCE_GENERAL_TS").is_ok();
@@ -129,6 +146,7 @@ pub fn general_source(path: &str, ts_text: &str, lila: &str) -> crate::include::
         line_map: vec![(0, 1); lines],
         input_actions: None,
         baked: Vec::new(),
+            prebuilt_ssa: None,
     }
 }
 

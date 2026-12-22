@@ -253,6 +253,7 @@ mod multi_tests {
             line_map: vec![(0, 1), (0, 2), (1, 1), (1, 2), (1, 3), (0, 3)],
             input_actions: None,
             baked: Vec::new(),
+            prebuilt_ssa: None,
         };
         let out = render_with_files(&src, "parse error at line 4:9: expected expression (found Semi)");
         assert!(out.contains("lib.lila:2:9"), "{}", out);
@@ -275,6 +276,7 @@ mod multi_tests {
             line_map: vec![(0, 1), (0, 1), (0, 3), (0, 2), (0, 2)],
             input_actions: None,
             baked: Vec::new(),
+            prebuilt_ssa: None,
         };
         let out = render_with_files(&src, "line 3:12: unknown field");
         assert!(out.contains("game.ts:3:12"), "{}", out);
@@ -291,6 +293,7 @@ mod multi_tests {
             line_map: vec![(0, 1), (0, 2), (0, 3)],
             input_actions: None,
             baked: Vec::new(),
+            prebuilt_ssa: None,
         };
         let out = render_with_files(&src, "line 2:9: expected expression");
         assert!(out.contains("    px = ;"), "{}", out);

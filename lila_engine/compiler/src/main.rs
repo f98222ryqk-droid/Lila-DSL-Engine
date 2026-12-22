@@ -236,6 +236,7 @@ fn dev_build(
             line_map: vec![(0, 1); nlines],
             input_actions: None,
             baked: Vec::new(),
+            prebuilt_ssa: None,
         };
         if let Some(b) = embed_asset {
             set_embed_asset(b.clone());
@@ -758,13 +759,19 @@ fn main() {
                 Ok(s) => s,
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
             };
-            let (prog, atoms) = match front::lower::parse_lowered(&source) {
-                Ok(v) => v,
-                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
-            };
-            let mut module = match lila_ssa::lower_program(&prog, &atoms) {
-                Ok(m) => m,
-                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            let prebuilt = source.prebuilt_ssa.clone();
+            let (prog, atoms, mut module) = if let Some(m) = prebuilt {
+                (None, None, m)
+            } else {
+                let (prog, atoms) = match front::lower::parse_lowered(&source) {
+                    Ok(v) => v,
+                    Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+                };
+                let m = match lila_ssa::lower_program(&prog, &atoms) {
+                    Ok(m) => m,
+                    Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+                };
+                (Some(prog), Some(atoms), m)
             };
             match lila_ssa::verify(&module) {
                 Ok(r) => {
@@ -777,9 +784,13 @@ fn main() {
                 }
             }
             if args.iter().any(|a| a == "--opt") {
+                let (Some(prog), Some(_atoms)) = (prog.as_ref(), atoms.as_ref()) else {
+                    eprintln!("error: ssa --opt does not apply to a prebuilt (Lua) module");
+                    std::process::exit(2);
+                };
                 let meta = opt::ssa_ctx::Meta {
-                    root_fn_indices: opt::ssa_ctx::roots_from_prog(&prog),
-                    render_kinds: opt::ssa_ctx::render_kinds_from_prog(&prog),
+                    root_fn_indices: opt::ssa_ctx::roots_from_prog(prog),
+                    render_kinds: opt::ssa_ctx::render_kinds_from_prog(prog),
                 };
                 let r = match opt::ssa_ctx::optimize(&mut module, &meta, opt::ssa_ctx::Flags::from_env()) {
                     Ok(r) => r,
@@ -1095,6 +1106,7 @@ fn main() {
                     line_map: vec![(0, 1); nlines],
                     input_actions: None,
                     baked: Vec::new(),
+            prebuilt_ssa: None,
                 };
                 if let Some(bytes) = embed_asset { set_embed_asset(bytes); }
                 let base_dir = std::path::Path::new(sp).parent().map(|p| p.to_string_lossy().into_owned());
@@ -3316,6 +3328,7 @@ fn update() { }
             line_map: (1..=n as u32).map(|l| (0u16, l)).collect(),
             input_actions: None,
             baked: Vec::new(),
+            prebuilt_ssa: None,
         }
     }
 

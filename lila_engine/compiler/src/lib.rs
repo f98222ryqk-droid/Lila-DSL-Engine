@@ -361,6 +361,7 @@ pub fn compile_to_libyte(src: &str, zig_opt_path: Option<&str>, base_dir: Option
         line_map: Vec::new(),
         input_actions: None,
         baked: Vec::new(),
+            prebuilt_ssa: None,
     };
     compile_source(&source, zig_opt_path, base_dir, None, None)
 }
@@ -634,6 +635,15 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     let mut ssa_module: Option<lila_ssa::Module> = None;
     let mut ssa_ctx_report: Option<opt::ssa_ctx::Report> = None;
     let mut ast_ctx_report: Option<opt::ssa_ctx::AstReport> = None;
+    if let Some(module) = source.prebuilt_ssa.clone() {
+        // Slice 15a: Lua front end supplies a verified module directly; the
+        // synthetic source only carries globals/fns/texts into the checker
+        // and codegen. No AST SSA lowering or DFE may touch it.
+        lila_ssa::verify(&module).map_err(|ds| {
+            ds.iter().map(|d| d.render()).collect::<Vec<_>>().join("\n")
+        })?;
+        ssa_module = Some(module);
+    } else {
     match lila_ssa::lower_program(&prog, &atom_names) {
         Ok(mut module) => {
             lila_ssa::verify(&module).map_err(|ds| {
@@ -677,6 +687,7 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
             // whole-program pass runs. The legacy codegen path is unchanged.
             let _ = e;
         }
+    }
     }
 
     let mut ctx = checker::check(&prog, atom_names.clone(), &fitted_audio)?;
