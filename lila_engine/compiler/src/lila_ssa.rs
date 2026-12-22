@@ -476,6 +476,11 @@ const BUILTINS: &[&str] = &[
     "lua_mt_get_str_pay", "lua_mt_get_str_tag",
     "lua_mt_get_num_pay", "lua_mt_get_num_tag",
     "lua_mt_set_str", "lua_mt_set_num", "lua_mt_check_table",
+    // Slice 15f coroutines (LUA_OP selectors 66..78).
+    "lua_coro_regs", "lua_coro_keys", "lua_coro_create", "lua_coro_resume",
+    "lua_coro_yield", "lua_coro_arg_pay", "lua_coro_arg_tag",
+    "lua_coro_status_pay", "lua_coro_status_tag", "lua_coro_isyieldable",
+    "lua_coro_close", "lua_coro_wrap_call", "lua_coro_pcall_wrap",
 ];
 
 fn is_lua_dynamic_builtin(name: &str) -> bool {
@@ -496,6 +501,7 @@ fn is_lua_void_builtin(name: &str) -> bool {
         || name == "lua_mt_rawset_str" || name == "lua_mt_rawset_num"
         || name == "lua_mt_set_str" || name == "lua_mt_set_num"
         || name == "lua_mt_check_table"
+        || name == "lua_coro_regs" || name == "lua_coro_keys" || name == "lua_coro_yield"
 }
 
 /// Static verifier — see the module docs for the exact checks.

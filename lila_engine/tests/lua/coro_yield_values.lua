@@ -1,0 +1,15 @@
+function w()
+  local a, b = coroutine.yield(10, 20)
+  print(a)
+  print(b)
+  return 7
+end
+local c = coroutine.create(w)
+local ok, x, y = coroutine.resume(c)
+print(ok)
+print(x)
+print(y)
+local ok2, z = coroutine.resume(c, 3, 4)
+print(ok2)
+print(z)
+print(coroutine.status(c))

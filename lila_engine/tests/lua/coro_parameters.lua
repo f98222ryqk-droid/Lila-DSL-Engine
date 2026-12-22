@@ -1,0 +1,18 @@
+function w(a, b)
+  print(a)
+  print(type(a))
+  print(b)
+  print(type(b))
+  local x = coroutine.yield()
+  print(x)
+  print(type(x))
+  return 5
+end
+local c = coroutine.create(w)
+local ok, v = coroutine.resume(c, 42)
+print(ok)
+print(v)
+local ok2, v2 = coroutine.resume(c, "hi")
+print(ok2)
+print(v2)
+print(coroutine.status(c))

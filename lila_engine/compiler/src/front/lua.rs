@@ -761,7 +761,7 @@ impl Types {
                 _ => None,
             };
             if let Some(name) = cname {
-                if name == "pcall" || name == "xpcall" || name == "assert" {
+                if name == "pcall" || name == "xpcall" || name == "assert" || name == "coroutine.resume" {
                     return self.builtin_multi_tys(&name, args, env, strict, e.pos);
                 }
                 if let Some(id) = self.resolve_fn_expr(callee, env) {
@@ -781,6 +781,11 @@ impl Types {
         Ok(vec![self.expr_ty(e, env, strict)?])
     }
     fn builtin_multi_tys(&mut self, name: &str, args: &[Expr], env: &HashMap<String, LTy>, strict: bool, pos: Pos) -> Result<Vec<LTy>, String> {
+        if name == "coroutine.resume" {
+            if args.is_empty() { return Err(lerr("ARITY", pos.line, pos.col, "coroutine.resume needs a coroutine handle")); }
+            for a in args { let _ = self.expr_ty(a, env, strict)?; }
+            return Ok(vec![LTy::Bool, LTy::Dyn, LTy::Dyn, LTy::Dyn, LTy::Dyn, LTy::Dyn, LTy::Dyn, LTy::Dyn]);
+        }
         if name == "assert" {
             if args.is_empty() { return Err(lerr("ARITY", pos.line, pos.col, "assert takes at least 1 arg")); }
             let mut out = Vec::new();
@@ -790,6 +795,7 @@ impl Types {
         if name == "pcall" {
             if args.is_empty() { return Err(lerr("ARITY", pos.line, pos.col, "pcall needs a function")); }
             let target = self.resolve_fn_expr(&args[0], env);
+            let _ = self.expr_ty(&args[0], env, strict)?;
             let mut out = vec![LTy::Bool];
             if let Some(id) = target {
                 let mut ats = Vec::new();
@@ -812,6 +818,8 @@ impl Types {
         if args.len() < 2 { return Err(lerr("ARITY", pos.line, pos.col, "xpcall needs f and handler")); }
         let target = self.resolve_fn_expr(&args[0], env);
         let handler = self.resolve_fn_expr(&args[1], env);
+        let _ = self.expr_ty(&args[0], env, strict)?;
+        let _ = self.expr_ty(&args[1], env, strict)?;
         let Some(hid) = handler else {
             return Err(lerr("UNSUPPORTED_HANDLER", pos.line, pos.col, "xpcall handler must be a plain Lua function"));
         };
@@ -976,6 +984,36 @@ impl Types {
                     return Err(lerr("UNSUPPORTED_CALL", e.pos.line, e.pos.col, "call target must be a name or library member"));
                 };
                 if is_unsupported_global(&name) { return Err(unsupported_err(&name, e.pos)); }
+                if name == "coroutine.yield" {
+                    for a in args { let _ = self.expr_ty(a, env, strict)?; }
+                    return Ok(LTy::Dyn);
+                }
+                if name == "coroutine.resume" {
+                    let ts = self.builtin_multi_tys(&name, args, env, strict, e.pos)?;
+                    return Ok(ts.into_iter().next().unwrap_or(LTy::Bool));
+                }
+                if name == "coroutine.create" || name == "coroutine.wrap" {
+                    if args.len() != 1 { return Err(lerr("ARITY", e.pos.line, e.pos.col, format!("{} takes 1 arg", name))); }
+                    let Some(id) = self.resolve_fn_expr(&args[0], env) else {
+                        return Err(lerr("UNSUPPORTED_COROUTINE_TARGET", e.pos.line, e.pos.col, "coroutine body must be a plain Lua function"));
+                    };
+                    if name == "coroutine.create" { return Ok(LTy::Num); }
+                    return Ok(LTy::Closure(id));
+                }
+                if name == "coroutine.status" {
+                    if args.len() != 1 { return Err(lerr("ARITY", e.pos.line, e.pos.col, "coroutine.status takes 1 arg")); }
+                    let _ = self.expr_ty(&args[0], env, strict)?;
+                    return Ok(LTy::Dyn);
+                }
+                if name == "coroutine.isyieldable" {
+                    if !args.is_empty() { return Err(lerr("ARITY", e.pos.line, e.pos.col, "coroutine.isyieldable takes no args")); }
+                    return Ok(LTy::Bool);
+                }
+                if name == "coroutine.close" {
+                    if args.len() != 1 { return Err(lerr("ARITY", e.pos.line, e.pos.col, "coroutine.close takes 1 arg")); }
+                    let _ = self.expr_ty(&args[0], env, strict)?;
+                    return Ok(LTy::Bool);
+                }
                 if name == "error" {
                     if args.is_empty() || args.len() > 2 { return Err(lerr("ARITY", e.pos.line, e.pos.col, "error takes 1 or 2 args")); }
                     for a in args { let _ = self.expr_ty(a, env, strict)?; }
@@ -1086,7 +1124,7 @@ fn unsupported_err(name: &str, pos: Pos) -> String {
 
 fn is_unsupported_global(name: &str) -> bool {
     name == "debug" || name.starts_with("debug.") || name == "traceback"
-        || name == "require" || name == "coroutine" || name.starts_with("coroutine.")
+        || name == "require"
         || name == "__index"
         || name == "io" || name.starts_with("io.") || name == "os" || name.starts_with("os.")
         || name == "dofile" || name == "load" || name == "loadstring"
@@ -1196,7 +1234,172 @@ fn free_vars(def: &FuncDef) -> Vec<String> {
     free
 }
 
+fn call_field_name(callee: &Expr) -> Option<String> {
+    match &callee.k {
+        LExpr::Ident(n) => Some(n.clone()),
+        LExpr::Field(base, m) => match &base.k {
+            LExpr::Ident(root) => Some(format!("{}.{}", root, m)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+fn is_yield_expr(e: &Expr) -> bool {
+    matches!(&e.k, LExpr::Call(c, _) if call_field_name(c).as_deref() == Some("coroutine.yield"))
+}
+fn yield_site_err(pos: Pos) -> String {
+    lerr("UNSUPPORTED_YIELD_SITE", pos.line, pos.col, "yield is only allowed as a statement, not inside an expression")
+}
+fn scan_nested_yield(e: &Expr) -> Result<(), String> {
+    if is_yield_expr(e) { return Err(yield_site_err(e.pos)); }
+    match &e.k {
+        LExpr::Bin(_, a, b) | LExpr::Index(a, b) => { scan_nested_yield(a)?; scan_nested_yield(b)?; }
+        LExpr::Un(_, a) | LExpr::Field(a, _) => scan_nested_yield(a)?,
+        LExpr::Call(c, args) => {
+            scan_nested_yield(c)?;
+            for a in args { scan_nested_yield(a)?; }
+        }
+        LExpr::Table(fs) => {
+            for (k, v) in fs {
+                if let Some(k) = k { scan_nested_yield(k)?; }
+                scan_nested_yield(v)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+fn validate_yield_expr(e: &Expr) -> Result<(), String> {
+    if is_yield_expr(e) {
+        if let LExpr::Call(_, args) = &e.k {
+            for a in args { scan_nested_yield(a)?; }
+        }
+        return Ok(());
+    }
+    scan_nested_yield(e)
+}
+fn validate_yields_stmts(stmts: &[LStmt]) -> Result<(), String> {
+    for s in stmts {
+        match s {
+            LStmt::Local(_, exprs) => {
+                if exprs.len() == 1 && is_yield_expr(&exprs[0]) { validate_yield_expr(&exprs[0])?; }
+                else { for e in exprs { scan_nested_yield(e)?; } }
+            }
+            LStmt::LocalFunc(_, _) => {}
+            LStmt::Assign(ts, vs) => {
+                if vs.len() == 1 && is_yield_expr(&vs[0]) {
+                    for t in ts { if !matches!(t.k, LExpr::Ident(_)) { return Err(yield_site_err(vs[0].pos)); } }
+                    validate_yield_expr(&vs[0])?;
+                } else {
+                    for t in ts { scan_nested_yield(t)?; }
+                    for v in vs { scan_nested_yield(v)?; }
+                }
+            }
+            LStmt::Call(e) => {
+                if is_yield_expr(e) { validate_yield_expr(e)?; } else { scan_nested_yield(e)?; }
+            }
+            LStmt::If(arms, eb) => {
+                for (c, b) in arms { scan_nested_yield(c)?; validate_yields_stmts(b)?; }
+                validate_yields_stmts(eb)?;
+            }
+            LStmt::While(c, b) => { scan_nested_yield(c)?; validate_yields_stmts(b)?; }
+            LStmt::Repeat(b, c) => { validate_yields_stmts(b)?; scan_nested_yield(c)?; }
+            LStmt::ForNum(_, a, b, st, body) => {
+                scan_nested_yield(a)?; scan_nested_yield(b)?;
+                if let Some(x) = st { scan_nested_yield(x)?; }
+                validate_yields_stmts(body)?;
+            }
+            LStmt::ForGen(_, it, body) => { scan_nested_yield(it)?; validate_yields_stmts(body)?; }
+            LStmt::Return(es) => { for e in es { scan_nested_yield(e)?; } }
+            LStmt::Do(b) => validate_yields_stmts(b)?,
+            LStmt::Break => {}
+        }
+    }
+    Ok(())
+}
+fn validate_yields(prog: &LuaProgram) -> Result<(), String> {
+    validate_yields_stmts(&prog.main)?;
+    for f in &prog.funcs { validate_yields_stmts(&f.body)?; }
+    Ok(())
+}
+
+pub fn coro_targets(prog: &LuaProgram) -> HashSet<usize> {
+    let mut fbn: HashMap<String, usize> = HashMap::new();
+    for f in &prog.funcs { if let Some(n) = &f.name { fbn.insert(n.clone(), f.id); } }
+    let mut aliases: HashMap<String, usize> = HashMap::new();
+    let mut out: HashSet<usize> = HashSet::new();
+    fn resolve(e: &Expr, aliases: &HashMap<String, usize>, fbn: &HashMap<String, usize>) -> Option<usize> {
+        match &e.k {
+            LExpr::Func(id) => Some(*id),
+            LExpr::Ident(n) => fbn.get(n).copied().or_else(|| aliases.get(n).copied()),
+            _ => None,
+        }
+    }
+    fn walk_expr(e: &Expr, aliases: &HashMap<String, usize>, fbn: &HashMap<String, usize>, out: &mut HashSet<usize>) {
+        match &e.k {
+            LExpr::Call(c, args) => {
+                if let Some(n) = call_field_name(c) {
+                    if n == "coroutine.create" || n == "coroutine.wrap" {
+                        if let Some(a) = args.first() { if let Some(id) = resolve(a, aliases, fbn) { out.insert(id); } }
+                    }
+                }
+                walk_expr(c, aliases, fbn, out);
+                for a in args { walk_expr(a, aliases, fbn, out); }
+            }
+            LExpr::Bin(_, a, b) | LExpr::Index(a, b) => { walk_expr(a, aliases, fbn, out); walk_expr(b, aliases, fbn, out); }
+            LExpr::Un(_, a) | LExpr::Field(a, _) => walk_expr(a, aliases, fbn, out),
+            LExpr::Table(fs) => for (k, v) in fs { if let Some(k) = k { walk_expr(k, aliases, fbn, out); } walk_expr(v, aliases, fbn, out); },
+            _ => {}
+        }
+    }
+    fn walk_stmts(stmts: &[LStmt], aliases: &mut HashMap<String, usize>, fbn: &HashMap<String, usize>, out: &mut HashSet<usize>) {
+        for s in stmts {
+            match s {
+                LStmt::Local(names, exprs) => {
+                    for (i, n) in names.iter().enumerate() {
+                        if let Some(e) = exprs.get(i) { if let Some(id) = resolve(e, aliases, fbn) { aliases.insert(n.clone(), id); } }
+                    }
+                    for e in exprs { walk_expr(e, aliases, fbn, out); }
+                }
+                LStmt::LocalFunc(n, id) => { aliases.insert(n.clone(), *id); }
+                LStmt::Assign(ts, vs) => {
+                    for (i, t) in ts.iter().enumerate() {
+                        if let Some(v) = vs.get(i) {
+                            if let LExpr::Ident(n) = &t.k { if let Some(id) = resolve(v, aliases, fbn) { aliases.insert(n.clone(), id); } }
+                        }
+                        walk_expr(t, aliases, fbn, out);
+                    }
+                    for v in vs { walk_expr(v, aliases, fbn, out); }
+                }
+                LStmt::Call(e) => walk_expr(e, aliases, fbn, out),
+                LStmt::If(arms, eb) => {
+                    for (c, b) in arms { walk_expr(c, aliases, fbn, out); walk_stmts(b, aliases, fbn, out); }
+                    walk_stmts(eb, aliases, fbn, out);
+                }
+                LStmt::While(c, b) => { walk_expr(c, aliases, fbn, out); walk_stmts(b, aliases, fbn, out); }
+                LStmt::Repeat(b, c) => { walk_stmts(b, aliases, fbn, out); walk_expr(c, aliases, fbn, out); }
+                LStmt::ForNum(_, a, b, st, body) => {
+                    walk_expr(a, aliases, fbn, out); walk_expr(b, aliases, fbn, out);
+                    if let Some(x) = st { walk_expr(x, aliases, fbn, out); }
+                    walk_stmts(body, aliases, fbn, out);
+                }
+                LStmt::ForGen(_, it, body) => { walk_expr(it, aliases, fbn, out); walk_stmts(body, aliases, fbn, out); }
+                LStmt::Return(es) => for e in es { walk_expr(e, aliases, fbn, out); },
+                LStmt::Do(b) => walk_stmts(b, aliases, fbn, out),
+                LStmt::Break => {}
+            }
+        }
+    }
+    // Function aliases anywhere are known from funcs_by_name; do two passes for local aliases.
+    for _ in 0..2 {
+        walk_stmts(&prog.main, &mut aliases, &fbn, &mut out);
+        for f in &prog.funcs { walk_stmts(&f.body, &mut aliases, &fbn, &mut out); }
+    }
+    out
+}
+
 pub fn infer(prog: &LuaProgram) -> Result<Types, String> {
+    validate_yields(prog)?;
     let mut t = Types::new(prog);
     for _ in 0..20 {
         for f in &prog.funcs { t.infer_func(f.id, false)?; }

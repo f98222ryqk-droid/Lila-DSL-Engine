@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
-# scripts/test_lua_frontend.sh — Slices 15a-15e: Lua surface, values, errors, pcall, metatables.
+# scripts/test_lua_frontend.sh — Slices 15a-15f: Lua surface, values, errors, pcall, metatables, coroutines.
 #
 # Proves:
 #   - the Lua subset lowers to LILA-SSA and every emitted module passes the
 #     static verifier (E_SSA_* rejections stay named)
-#   - 35 deterministic .lua fixtures produce their pinned outputs through the
-#     LUA_OP bridge (15a surface + 15b values + 15c error/assert/pcall/xpcall)
+#   - deterministic .lua fixtures produce their pinned outputs through the
+#     LUA_OP bridge (15a surface + 15b values + 15c error/pcall + 15e
+#     metatables + 15f coroutines)
 #   - dynamic string building returns exact E_LUA_UNSUPPORTED_DYNAMIC_STRING
 #     with line:column; debug and traceback stay named unsupported errors
 #   - uncaught errors exit non-zero and print the fixed stderr format
 #     E_LUA_RUNTIME_ERROR:line:col: <nil|number|string|table>
-#   - every completion fixture has a matching .lila program producing the same
-#     60-tick state hash, and that hash matches on Zig, C AOT and LLVM AOT
+#   - every coroutine fixture has a pinned 60-tick state hash equal on Zig,
+#     C AOT and LLVM AOT; the .lua/.lila pair (coro_close) matches too
+#   - a knob-on probe that poisons the static coroutine frame outside c.mem
+#     gives the same 60-tick hash as knob-off (coroutine internals not hashed)
 #   - Wasm size with LUA off (default pin unchanged), LUA on, and the
 #     pool-bearing cart size; dead-strip proof: an off build succeeds with
 #     lua_rt.zig replaced by @compileError
-#   - 12 anti-vacuous sabotage legs (15a/15b/15c + 3 new for 15e), each
-#     asserted landed before build/run and each made to fail a pinned output
+#   - 15 anti-vacuous sabotage legs (15a/15b/15c + 3 for 15e + 3 for 15f),
+#     each asserted landed before build/run and each made to fail a pinned output
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LILAC="${LILAC:-$ROOT/compiler/target/release/lilac}"
@@ -43,7 +46,7 @@ grep -q 'pub const LUA: bool = true;' "$TMP/rt_on/engine_config.zig" || bad "LUA
 grep -q 'pub const LUA: bool = false;' "$TMP/rt_off/engine_config.zig" || bad "LUA=false missing in rt_off"
 
 # --- AOT sources (fast): .lua and .lila cart for samehash + all 8 pinned -----
-PAIR_FILES="samehash.lua samehash.lila nil_global.lua nil_global.lila nil_remove.lua nil_remove.lila missing_key.lua missing_key.lila string_eq_order.lua string_eq_order.lila string_len.lua string_len.lila type_all.lua type_all.lila print_nil_string.lua print_nil_string.lila string_index_eq.lua string_index_eq.lila error_string.lua error_string.lila error_number.lua error_number.lila error_table.lua error_table.lila assert_both.lua assert_both.lila pcall_multi.lua pcall_multi.lila pcall_runtime.lua pcall_runtime.lila pcall_nested.lua pcall_nested.lila xpcall_handler.lua xpcall_handler.lila mt_index_table.lua mt_index_table.lila mt_index_func.lua mt_index_func.lila mt_chain.lua mt_chain.lila mt_newindex_table.lua mt_newindex_table.lila mt_newindex_func.lua mt_newindex_func.lila mt_raw_bypass.lua mt_raw_bypass.lila mt_setmeta_return.lua mt_setmeta_return.lila mt_getmeta_plain.lua mt_getmeta_plain.lila mt_nil_remove.lua mt_nil_remove.lila mt_depth_over.lua mt_depth_over.lila"
+PAIR_FILES="samehash.lua samehash.lila nil_global.lua nil_global.lila nil_remove.lua nil_remove.lila missing_key.lua missing_key.lila string_eq_order.lua string_eq_order.lila string_len.lua string_len.lila type_all.lua type_all.lila print_nil_string.lua print_nil_string.lila string_index_eq.lua string_index_eq.lila error_string.lua error_string.lila error_number.lua error_number.lila error_table.lua error_table.lila assert_both.lua assert_both.lila pcall_multi.lua pcall_multi.lila pcall_runtime.lua pcall_runtime.lila pcall_nested.lua pcall_nested.lila xpcall_handler.lua xpcall_handler.lila mt_index_table.lua mt_index_table.lila mt_index_func.lua mt_index_func.lila mt_chain.lua mt_chain.lila mt_newindex_table.lua mt_newindex_table.lila mt_newindex_func.lua mt_newindex_func.lila mt_raw_bypass.lua mt_raw_bypass.lila mt_setmeta_return.lua mt_setmeta_return.lila mt_getmeta_plain.lua mt_getmeta_plain.lila mt_nil_remove.lua mt_nil_remove.lila mt_depth_over.lua mt_depth_over.lila coro_plain.lua coro_yield_values.lua coro_multi_yield.lua coro_loop.lua coro_nested.lua coro_parameters.lua coro_wrap_happy.lua coro_wrap_error.lua coro_status_all.lua coro_close.lua coro_close.lila coro_dead_error.lua coro_cap_error.lua coro_bad_handle.lua coro_yield_outside.lua coro_nested_pcall_yield.lua coro_self_resume.lua coro_isyieldable.lua coro_suspended_state.lua"
 mkdir -p "$TMP/aot"
 for src in $PAIR_FILES; do
   key="${src//./_}"
@@ -59,7 +62,7 @@ for src in $PAIR_FILES; do
 done
 
 # --- sabotage runtime copies: patch, assert marker landed BEFORE build ------
-for d in sab_mod sab_tbl sab_arg sab_nil sab_miss sab_str sab_pcall sab_errnil sab_exit0 sab_mtidx sab_mtnew sab_mtdepth; do
+for d in sab_mod sab_tbl sab_arg sab_nil sab_miss sab_str sab_pcall sab_errnil sab_exit0 sab_mtidx sab_mtnew sab_mtdepth sab_cororestart sab_coroyieldnil sab_corocap rt_probe; do
   mkdir -p "$TMP/$d"
   cp -r "$TMP/rt_on/." "$TMP/$d/"
 done
@@ -142,6 +145,30 @@ patch("sab_mtdepth/vm.zig",
  "            if (depth > 8) return luaMtErr(7, line, col);",
  "            if (depth > 1000000) return luaMtErr(7, line, col); // SABOTAGE_LUA_MT_DEPTH_LANDED",
  "luaMtGet depth cap")
+
+# (15f leg a) resume restarts the coroutine body from the top instead of the saved pc
+patch("sab_cororestart/vm.zig",
+ "        const fi = lr.coro_fn[slot];\n        const fs = lr.coro_frame_size[slot];\n        if (!was_started) {",
+ "        const fi = lr.coro_fn[slot];\n        const fs = lr.coro_frame_size[slot];\n        if (true) { // SABOTAGE_LUA_CORO_RESTART_LANDED",
+ "coroutine restart at top")
+
+# (15f leg b) yield returns nil instead of the resumed arguments
+patch("sab_coroyieldnil/vm.zig",
+ "            lr.coro_arg_len[slot] = n;",
+ "            lr.coro_arg_len[slot] = 0; // SABOTAGE_LUA_CORO_YIELD_NIL_LANDED",
+ "coroutine yield resumed args")
+
+# (15f leg c) coroutine cap removed: the 17th create succeeds
+patch("sab_corocap/lua_rt.zig",
+ "    setError(8, 0, 0, line, col, 1);\n    return 0;\n}",
+ "    _ = line;\n    _ = col;\n    // SABOTAGE_LUA_CORO_CAP_LANDED\n    return 1;\n}",
+ "coroutine cap")
+
+# (15f knob-on proof) poison the static coroutine frame outside c.mem at yield
+patch("rt_probe/vm.zig",
+ "            lr.coroSpillOut(slot, base, fs);\n            lr.coroWriteFp(base);\n            lr.coro_state[slot] = lr.CORO_SUSPENDED;",
+ "            lr.coroSpillOut(slot, base, fs);\n            lr.coro_spill[slot][0] = lr.coro_spill[slot][0] ^ 0x5A5A5A5A; // LUA_CORO_STATIC_KNOB_ON_LANDED\n            lr.coro_locals[slot][0] = lr.coro_locals[slot][0] ^ 0x33333333;\n            lr.coroWriteFp(base);\n            lr.coro_state[slot] = lr.CORO_SUSPENDED;",
+ "static coroutine knob")
 PY
 for pair in "sab_mod/lua_rt.zig:SABOTAGE_LUA_FLOORMOD_LANDED" \
             "sab_tbl/lua_rt.zig:SABOTAGE_LUA_TABLE_HASH_LANDED" \
@@ -154,7 +181,11 @@ for pair in "sab_mod/lua_rt.zig:SABOTAGE_LUA_FLOORMOD_LANDED" \
             "sab_exit0/runner.zig:SABOTAGE_LUA_UNCAUGHT_EXIT0_LANDED" \
             "sab_mtidx/vm.zig:SABOTAGE_LUA_MT_INDEX_LANDED" \
             "sab_mtnew/vm.zig:SABOTAGE_LUA_MT_NEWINDEX_LANDED" \
-            "sab_mtdepth/vm.zig:SABOTAGE_LUA_MT_DEPTH_LANDED"; do
+            "sab_mtdepth/vm.zig:SABOTAGE_LUA_MT_DEPTH_LANDED" \
+            "sab_cororestart/vm.zig:SABOTAGE_LUA_CORO_RESTART_LANDED" \
+            "sab_coroyieldnil/vm.zig:SABOTAGE_LUA_CORO_YIELD_NIL_LANDED" \
+            "sab_corocap/lua_rt.zig:SABOTAGE_LUA_CORO_CAP_LANDED" \
+            "rt_probe/vm.zig:LUA_CORO_STATIC_KNOB_ON_LANDED"; do
   f="${pair%%:*}"; m="${pair##*:}"
   if grep -qF "$m" "$TMP/$f"; then
     echo "SABOTAGE $m landed before build/run"
@@ -217,6 +248,18 @@ throttle
 ( cd "$TMP/sab_mtdepth" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_mtdepth" ) >"$TMP/build_sab_mtdepth.log" 2>&1 &
 P_S12=$!
 throttle
+( cd "$TMP/sab_cororestart" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_cororestart" ) >"$TMP/build_sab_cororestart.log" 2>&1 &
+P_S13=$!
+throttle
+( cd "$TMP/sab_coroyieldnil" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_coroyieldnil" ) >"$TMP/build_sab_coroyieldnil.log" 2>&1 &
+P_S14=$!
+throttle
+( cd "$TMP/sab_corocap" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_corocap" ) >"$TMP/build_sab_corocap.log" 2>&1 &
+P_S15=$!
+throttle
+( cd "$TMP/rt_probe" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_coroprobe" ) >"$TMP/build_rt_probe.log" 2>&1 &
+P_PROBE=$!
+throttle
 ( cd "$TMP/rt_on" && "$ZIG" build-exe wasm.zig "${ZFLAGS[@]}" -femit-bin="$TMP/w_on.wasm" ) >"$TMP/build_w_on.log" 2>&1 &
 P_WON=$!
 throttle
@@ -244,6 +287,10 @@ wait "$P_S9"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged uncaught-exit0 runne
 wait "$P_S10"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged mt-index runner" || bad "sabotaged mt-index runner build failed: $(tail -3 "$TMP/build_sab_mtidx.log")"
 wait "$P_S11"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged mt-newindex runner" || bad "sabotaged mt-newindex runner build failed: $(tail -3 "$TMP/build_sab_mtnew.log")"
 wait "$P_S12"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged mt-depth runner" || bad "sabotaged mt-depth runner build failed: $(tail -3 "$TMP/build_sab_mtdepth.log")"
+wait "$P_S13"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged coroutine-restart runner" || bad "sabotaged coroutine-restart runner build failed: $(tail -3 "$TMP/build_sab_cororestart.log")"
+wait "$P_S14"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged coroutine-yield-nil runner" || bad "sabotaged coroutine-yield-nil runner build failed: $(tail -3 "$TMP/build_sab_coroyieldnil.log")"
+wait "$P_S15"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged coroutine-cap runner" || bad "sabotaged coroutine-cap runner build failed: $(tail -3 "$TMP/build_sab_corocap.log")"
+wait "$P_PROBE"; RC=$?; [ "$RC" -eq 0 ] && ok "built static-coroutine-frame knob-on probe runner" || bad "static-coroutine-frame probe runner build failed: $(tail -3 "$TMP/build_rt_probe.log")"
 wait "$P_WON"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_on.wasm" ] && ok "built Wasm (LUA on)" || bad "Wasm LUA on build failed: $(tail -3 "$TMP/build_w_on.log")"
 wait "$P_WOFF"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_off.wasm" ] && ok "built Wasm (LUA off)" || bad "Wasm LUA off build failed: $(tail -3 "$TMP/build_w_off.log")"
 wait "$P_WSTRIP"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_strip.wasm" ] && ok "Wasm LUA off builds with lua_rt.zig + pool code disabled (dead-strip proof)" || bad "Wasm off dead-strip build failed: $(tail -3 "$TMP/build_w_strip.log")"
@@ -310,11 +357,29 @@ fixture_expect() {
     mt_getmeta_plain) printf 'nil\ntrue\ntable\ntrue\n' ;;
     mt_nil_remove) printf '3\nnil\n8\n5\n' ;;
     mt_depth_over) printf '1\nfalse\nnil\n' ;;
+    coro_plain) printf 'suspended\n1\n2\ntrue\n7\n8\n9\ndead\n' ;;
+    coro_yield_values) printf 'true\n10\n20\n3\n4\ntrue\n7\ndead\n' ;;
+    coro_multi_yield) printf 'true\n1\ntrue\n2\ntrue\n3\ntrue\n4\ndead\n' ;;
+    coro_loop) printf 'true\n10\ntrue\n20\ntrue\n30\ntrue\n16\ndead\n' ;;
+    coro_nested) printf 'true\n11\ntrue\n22\ntrue\n22\ndead\n' ;;
+    coro_parameters) printf '42\nnumber\nnil\nnil\ntrue\nnil\nhi\nstring\ntrue\n5\ndead\n' ;;
+    coro_wrap_happy) printf '5\n4\n11\n' ;;
+    coro_wrap_error) printf '1\nfalse\nkaput\n' ;;
+    coro_status_all) printf 'suspended\nsuspended\nnormal\nrunning\ntrue\n1\ntrue\n3\nsuspended\ntrue\nnil\ndead\n' ;;
+    coro_close) printf 'true\n1\nsuspended\ntrue\ndead\ntrue\ndead\n' ;;
+    coro_dead_error) printf 'true\n1\ndead\nfalse\nnil\ndead\n' ;;
+    coro_cap_error) printf 'false\nnil\nsuspended\n' ;;
+    coro_bad_handle) printf 'false\nnil\nfalse\nnil\nfalse\nnil\n' ;;
+    coro_yield_outside) printf 'false\nnil\nfalse\n' ;;
+    coro_nested_pcall_yield) printf 'false\nnil\ntrue\n11\ndead\n' ;;
+    coro_self_resume) printf 'false\nnil\ndead\n' ;;
+    coro_isyieldable) printf 'false\ntrue\ntrue\n1\ntrue\n2\ntrue\ntrue\n3\n' ;;
+    coro_suspended_state) printf 'true\n10\nsuspended\n' ;;
     *) return 1 ;;
   esac
 }
 
-FIXTURES="arith_loop closure_capture control_flow functions_recursion generic_for logic_bool math_string numeric_for table_array_hash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq error_string error_number error_table assert_both pcall_multi pcall_runtime pcall_nested xpcall_handler mt_index_table mt_index_func mt_chain mt_newindex_table mt_newindex_func mt_raw_bypass mt_setmeta_return mt_getmeta_plain mt_nil_remove mt_depth_over"
+FIXTURES="arith_loop closure_capture control_flow functions_recursion generic_for logic_bool math_string numeric_for table_array_hash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq error_string error_number error_table assert_both pcall_multi pcall_runtime pcall_nested xpcall_handler mt_index_table mt_index_func mt_chain mt_newindex_table mt_newindex_func mt_raw_bypass mt_setmeta_return mt_getmeta_plain mt_nil_remove mt_depth_over coro_plain coro_yield_values coro_multi_yield coro_loop coro_nested coro_parameters coro_wrap_happy coro_wrap_error coro_status_all coro_close coro_dead_error coro_cap_error coro_bad_handle coro_yield_outside coro_nested_pcall_yield coro_self_resume coro_isyieldable coro_suspended_state"
 if [ -x "$TMP/runner_on" ]; then
   mkdir -p "$TMP/carts"
   for name in $FIXTURES; do
@@ -353,10 +418,16 @@ uncaught_want() { # fixture -> exact pinned stderr line
     uncaught_mt_bad_table) printf 'E_LUA_MT_BAD_TABLE:1:13: table expected\n' ;;
     uncaught_mt_bad_value) printf 'E_LUA_MT_BAD_VALUE:5:12: bad metatable value\n' ;;
     uncaught_mt_not_table) printf 'E_LUA_MT_NOT_TABLE:3:11: attempt to index a non-table value\n' ;;
+    uncaught_coro_cap) printf 'E_LUA_CORO_CAP:20:29: coroutine limit exceeded (16 live slots)\n' ;;
+    uncaught_coro_bad_handle) printf 'E_LUA_CORO_BAD_HANDLE:1:28: invalid coroutine handle\n' ;;
+    uncaught_coro_dead) printf 'E_LUA_CORO_DEAD:8:28: cannot resume dead coroutine\n' ;;
+    uncaught_coro_self_resume) printf 'E_LUA_CORO_SELF_RESUME:3:19: cannot resume the running coroutine\n' ;;
+    uncaught_coro_yield_outside) printf 'E_LUA_UNSUPPORTED_YIELD_SITE:2:18: yield is only allowed as a statement in a coroutine body\n' ;;
+    uncaught_coro_wrap) printf 'E_LUA_RUNTIME_ERROR:5:2: kaput\n' ;;
     *) return 1 ;;
   esac
 }
-UNCAUGHT_FIXTURES="uncaught_error uncaught_number uncaught_table uncaught_nil uncaught_handler uncaught_mt_depth uncaught_mt_bad_table uncaught_mt_bad_value uncaught_mt_not_table"
+UNCAUGHT_FIXTURES="uncaught_error uncaught_number uncaught_table uncaught_nil uncaught_handler uncaught_mt_depth uncaught_mt_bad_table uncaught_mt_bad_value uncaught_mt_not_table uncaught_coro_cap uncaught_coro_bad_handle uncaught_coro_dead uncaught_coro_self_resume uncaught_coro_yield_outside uncaught_coro_wrap"
 if [ -x "$TMP/runner_on" ]; then
   mkdir -p "$TMP/carts" "$TMP/uncaught"
   for name in $UNCAUGHT_FIXTURES; do
@@ -380,6 +451,11 @@ out="$("$LILAC" build "$ROOT/tests/lua/dynamic_string.lua" -o "$TMP/ds.libyte" 2
 if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'E_LUA_UNSUPPORTED_DYNAMIC_STRING:3:8'; then
   ok "dynamic concatenation returns exact E_LUA_UNSUPPORTED_DYNAMIC_STRING:3:8"
 else bad "dynamic string error wrong: rc=$rc output=$out"; fi
+out="$("$LILAC" build "$ROOT/tests/lua/coro_yield_expr.lua" -o "$TMP/coro_yield_expr.libyte" 2>&1 || true)"
+"$LILAC" build "$ROOT/tests/lua/coro_yield_expr.lua" -o "$TMP/coro_yield_expr.libyte" >/dev/null 2>&1; rc=$?
+if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'E_LUA_UNSUPPORTED_YIELD_SITE:2:32'; then
+  ok "yield in an expression returns exact E_LUA_UNSUPPORTED_YIELD_SITE:2:32"
+else bad "yield expression error wrong: rc=$rc output=$out"; fi
 if "$LILAC" build "$ROOT/tests/lua/nil_index_error.lua" -o "$TMP/nie.libyte" >"$TMP/nie.build.log" 2>&1; then
   if [ -x "$TMP/runner_on" ]; then
     ( cd "$TMP/run" && timeout 30 "$TMP/runner_on" "$TMP/nie.libyte" --noauto --no-audio --frames 1 >"$TMP/nie.out" 2>"$TMP/nie.err" ) || true
@@ -429,7 +505,7 @@ hash_of() { # runner libyte [--aot]
   ( cd "$TMP/hash" && timeout 60 "$1" "$2" --noauto --no-audio --frames 60 --state-hash ${3:-} 2>&1 ) \
     | grep -oE 'state hash: 0x[0-9A-F]+' | tail -1 | awk '{print $NF}'
 }
-HASH_PAIRS="samehash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq error_string error_number error_table assert_both pcall_multi pcall_runtime pcall_nested xpcall_handler mt_index_table mt_index_func mt_chain mt_newindex_table mt_newindex_func mt_raw_bypass mt_setmeta_return mt_getmeta_plain mt_nil_remove mt_depth_over"
+HASH_PAIRS="samehash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq error_string error_number error_table assert_both pcall_multi pcall_runtime pcall_nested xpcall_handler mt_index_table mt_index_func mt_chain mt_newindex_table mt_newindex_func mt_raw_bypass mt_setmeta_return mt_getmeta_plain mt_nil_remove mt_depth_over coro_close"
 for base in $HASH_PAIRS; do
   luacart="$TMP/hash/$base.lua.libyte"; lilacart="$TMP/hash/$base.lila.libyte"
   if ! "$LILAC" build "$ROOT/tests/lua/$base.lua" -o "$luacart" >"$TMP/hash/$base.lua.build.log" 2>&1; then
@@ -465,6 +541,40 @@ for base in $HASH_PAIRS; do
     ok "Zig == C AOT == LLVM AOT 60-tick state hash for $base ($ZIG_H)"
   else bad "$base cross-runtime hash mismatch: zig=$ZIG_H c=$C_H llvm=$LLVM_H"; fi
 done
+
+# --- 15f coroutine pins: every coroutine fixture has a literal 60-tick hash
+#     equal on Zig, C AOT and LLVM AOT (coro_close also matches its .lila).
+CORO_PINS="coro_plain:0xB1AA708AB06F087E coro_yield_values:0xF6E21959013D2F67 coro_multi_yield:0x3A4233883BC7353B coro_loop:0xFE8B2A910B669DFC coro_nested:0x50F0958DFC6BC528 coro_parameters:0xBA5675A78E8D385F coro_wrap_happy:0x5D4CCE86E0BBCA20 coro_wrap_error:0xCC81BA140B600EF6 coro_status_all:0xFE18A2E34146A73A coro_close:0xE7D2186CEDF36F3D coro_dead_error:0xF851A678999D26B4 coro_cap_error:0xD9E3B1A40F1784A2 coro_bad_handle:0x1A68F5914F441D91 coro_yield_outside:0xE5283AF96851FB60 coro_nested_pcall_yield:0xBD2C32A6F343608F coro_self_resume:0x0DB5BFCCC1BFBF7E coro_isyieldable:0x6CD0887FD58E84E2 coro_suspended_state:0xC55D6D091C5BBD2D"
+for pair in $CORO_PINS; do
+  name="${pair%%:*}"; want="${pair##*:}"
+  cart="$TMP/hash/$name.lua.libyte"
+  if [ ! -s "$cart" ]; then
+    "$LILAC" build "$ROOT/tests/lua/$name.lua" -o "$cart" >"$TMP/hash/$name.lua.build.log" 2>&1 || { bad "$name: coroutine pin cart build failed"; continue; }
+  fi
+  ZIG_H=$(hash_of "$TMP/runner_on" "$cart")
+  C_H=$(hash_of "$TMP/aot/c_${name}_lua/p" "$cart" "--aot")
+  LLVM_H=$(hash_of "$TMP/aot/ll_${name}_lua/p" "$cart" "--aot")
+  if [ -n "$ZIG_H" ] && [ "$ZIG_H" = "$want" ] && [ "$C_H" = "$want" ] && [ "$LLVM_H" = "$want" ]; then
+    ok "$name: pinned 60-tick hash $want matches Zig == C AOT == LLVM AOT"
+  else
+    bad "$name: pinned hash mismatch: zig=$ZIG_H c=$C_H llvm=$LLVM_H want=$want"
+  fi
+done
+
+# --- 15f storage proof: coroutine frames live in static storage outside c.mem.
+#     The probe runner poisons the static coroutine spill/locals at yield; the
+#     same cart must give the same output and 60-tick state hash as normal.
+if [ -x "$TMP/runner_on" ] && [ -x "$TMP/runner_coroprobe" ] && [ -s "$TMP/hash/coro_suspended_state.lua.libyte" ]; then
+  cart="$TMP/hash/coro_suspended_state.lua.libyte"
+  KH_OFF=$(hash_of "$TMP/runner_on" "$cart")
+  KH_ON=$(hash_of "$TMP/runner_coroprobe" "$cart")
+  if run_out "$TMP/runner_on" "$cart" "$TMP/coro_probe_off.out" && run_out "$TMP/runner_coroprobe" "$cart" "$TMP/coro_probe_on.out" && cmp -s "$TMP/coro_probe_off.out" "$TMP/coro_probe_on.out"; then
+    ok "coroutine static-frame knob output equal (coro_suspended_state)"
+  else bad "coroutine static-frame knob output mismatch"; fi
+  if [ -n "$KH_OFF" ] && [ "$KH_OFF" = "$KH_ON" ]; then
+    ok "coroutine static-frame knob-on hash == knob-off hash ($KH_ON): internals outside c.mem and not hashed"
+  else bad "coroutine static-frame hashes differ: on=$KH_ON off=$KH_OFF"; fi
+else bad "coroutine static-frame knob proof missing"; fi
 
 # --- Wasm size off/on/pool cart and dead-strip pin ---------------------------
 if [ -f "$TMP/w_off.wasm" ] && [ -f "$TMP/w_on.wasm" ]; then
@@ -529,6 +639,9 @@ else bad "SABOTAGE exit0 runner or uncaught cart missing"; fi
 sab_leg "SABOTAGE __index never consulted" "$TMP/runner_sab_mtidx" "mt_index_table"
 sab_leg "SABOTAGE __newindex writes original table" "$TMP/runner_sab_mtnew" "mt_newindex_table"
 sab_leg "SABOTAGE metatable depth cap removed" "$TMP/runner_sab_mtdepth" "mt_depth_over"
+sab_leg "SABOTAGE coroutine resume restarts body at top" "$TMP/runner_sab_cororestart" "coro_multi_yield"
+sab_leg "SABOTAGE coroutine yield returns nil instead of resumed arg" "$TMP/runner_sab_coroyieldnil" "coro_yield_values"
+sab_leg "SABOTAGE coroutine cap removed (17th create succeeds)" "$TMP/runner_sab_corocap" "coro_cap_error"
 
 echo "lua frontend gate: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

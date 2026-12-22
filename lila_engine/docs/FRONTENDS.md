@@ -253,7 +253,7 @@ global-uniqueness law mangled colliding fields.
   in a small companion `.lila` or via forge), `dict` from host languages.
 
 
-## Lua 5.4 subset (Slices 15a-15e: metatables)
+## Lua 5.4 subset (Slices 15a-15f: coroutines)
 
 `.lua` sources go through their own front end, not the host-language IR:
 `compiler/src/front/lua_lex.rs` (tokens with line/col), `front/lua.rs`
@@ -270,7 +270,9 @@ comparisons, `if`/`elseif`/`else`, `while`, `repeat`/`until`, numeric and
 generic `for`, functions (including multiple returns), closures capturing
 locals, table constructors and `t[k]` / `t.k`, `#t` and `#s`, `nil`,
 `and`/`or`/`not`, `print`, `type()`, `error`, `assert`, `pcall`, `xpcall`,
-`setmetatable`, `getmetatable`, `rawget`, `rawset`, and the needed `string`
+`setmetatable`, `getmetatable`, `rawget`, `rawset`, `coroutine.create`,
+`coroutine.resume`, `coroutine.yield`, `coroutine.status`, `coroutine.wrap`,
+`coroutine.isyieldable`, `coroutine.close`, and the needed `string`
 (`len`, `upper`, `lower`, `sub`, `rep`, `byte`, constant `..`) and `math`
 (`floor`, `ceil`, `abs`, `min`, `max`, `sqrt`, `pow`, plus `sin`/`cos` lowered
 through the bridge).
@@ -352,10 +354,12 @@ implements selectors 0..22 from Slice 15a, selectors 23..36 from Slice 15b
 `lua_error_pos`, `lua_reset`, `lua_ret_push`, `lua_res_get_pay`,
 `lua_res_get_tag`, `lua_check_table_long`, `lua_error_long`,
 `lua_call_non_function_pos`, `lua_call_non_function_long`; positioned
-selectors encode line/col in `b`/`c`), and selectors 48..65 from Slice 15e
+selectors encode line/col in `b`/`c`), selectors 48..65 from Slice 15e
 (`lua_mt_regs`, `lua_mt_keys`, `lua_mt_setmeta`, getmeta tag/payload,
 rawget/rawset string/number tag/payload, mt get/set string/number, mt table
-check), behind the comptime `LUA` knob
+check), and selectors 66..78 from Slice 15f (coroutine regs/keys, create,
+resume, yield, resumed-arg pay/tag, status pay/tag, isyieldable, close, wrap
+call, pcall-wrap), behind the comptime `LUA` knob
 (`engine_config.zig` and `engine_profiles.sh`, default **false**). No new
 opcode and no wire version change; with `LUA=false` every existing entry offset
 and the Wasm pin are byte-identical. The Lua runtime lives in
@@ -388,6 +392,49 @@ metamethods use a dynamic ABI (payload/tag params, two-cell result through the
 result buffer) and run through `luaProtectedExec`, so `pcall` catches
 metatable errors.
 
+**Coroutines (Slice 15f):** the supported API is `coroutine.create(f)`,
+`coroutine.resume(co, ...)`, `coroutine.yield(...)`, `coroutine.status(co)`,
+`coroutine.wrap(f)`, `coroutine.isyieldable()` and `coroutine.close(co)`.
+`resume` returns `true, ...` on a yield or normal finish and `false, <error
+value>` when the body raises, using the 15c error value model; `wrap(f)` returns
+a function that resumes and re-raises a body failure at the call site;
+`status` returns the interned names `suspended`, `running`, `normal` or `dead`.
+`yield` is allowed only as a statement (bare call, `local ... = yield(...)`, or
+assignment to names) in a coroutine body, including inside loops and if
+branches; a yield inside an expression is the compile-time named error
+`E_LUA_UNSUPPORTED_YIELD_SITE:line:col`. A yield in a non-coroutine function
+or in main is the runtime error `E_LUA_UNSUPPORTED_YIELD_SITE:line:col`; a
+yield across a `pcall` boundary is `E_LUA_CORO_NESTED_YIELD:line:col`; a
+coroutine resuming itself is `E_LUA_CORO_SELF_RESUME:line:col`; resuming a dead
+coroutine is `E_LUA_CORO_DEAD:line:col`; an invalid handle is
+`E_LUA_CORO_BAD_HANDLE:line:col`; creating a 17th simultaneously live
+coroutine is `E_LUA_CORO_CAP:line:col`. These structural errors are catchable
+by `pcall` (false, nil under the 15c model) and exit 1 uncaught.
+
+**Coroutine lowering and storage:** no AST heuristic and no second interpreter.
+Each coroutine body is lowered to a normal verified LILA-SSA function with a
+dynamic payload/tag parameter ABI. Every `yield` statement lowers to a
+`LUA_OP` selector carrying its source line, column and site id. At yield the
+runtime saves the body VM frame and the body's live SSA register frame out of
+`__ssa_regs` into static arrays in `lua_rt.zig`, zeros the hashed region, and
+records the next instruction pc as the saved resume point for that site.
+Resume restores the frame and region at the current frame base and enters the
+interpreter at the saved pc; there is no allocator and no dynamic stack. Each
+coroutine gets one fixed frame whose size is computed at compile time from the
+body's maximum live SSA register count and patched into the create metadata; a
+cap of 16 live slots exists and a 17th create is `E_LUA_CORO_CAP`. The frame
+size and register count are baked into the cart; coroutine slots are never
+reused or garbage-collected. Coroutine frames, saved locals, spilled
+registers, resume arguments and yield buffers live in static storage outside
+`c.mem`; **coroutine internals are not in the state hash**. The gate proves
+this with a knob-on build that poisons the static coroutine frame at yield:
+its output and 60-tick state hash equal the knob-off build. Gameplay values
+read or written by Lua code still live on the hashed path (globals, tables,
+`__lua_strpool`, `__ssa_regs`). Limits: no `pcall`-across-yield continuation,
+no coroutine GC/slot reuse, no `coroutine.running` handle value API, no Wasm Lua execution, and a wrapper must be held in a local and
+called directly (it cannot be passed through `pcall` as an unknown value; the
+supported form is `pcall(g, ...)` on a statically bound wrap local).
+
 **Other metamethods are deliberately absent:** `__call`, `__len`,
 `__tostring`, `__eq`, `__lt`, `__le`, `__concat`, `__add`, `__sub`, `__mul`,
 `__div`, `__mod`, `__pow`, `__unm`, `__band`, `__bor`, `__bxor`, `__bnot`,
@@ -397,31 +444,35 @@ arithmetic) is unchanged. There is no `__metatable` protection, no weak
 tables and no `__gc`.
 
 **Unsupported constructs return named errors with line:column:**
-`E_LUA_UNSUPPORTED_GOTO`, `_COROUTINE`, `_METATABLE`, `_REQUIRE`, `_IO`,
+`E_LUA_UNSUPPORTED_GOTO`, `_METATABLE`, `_REQUIRE`, `_IO`,
 `_OS`, `_VARARG`, `_BITWISE`, `_BREAK`, `_DYNAMIC_STRING`, `_METHOD`,
 `_DEBUG`, `_TRACEBACK`, plus lexical/parse errors as `E_LUA_LEX` /
 `E_LUA_SYNTAX`. `nil`, multiple returns, `error`, `assert`, `pcall` and
 `xpcall`, metatables (`__index`/`__newindex` only), `setmetatable`,
-`getmetatable`, `rawget` and `rawset` are now supported; methods (`:`) remain
-a named gap. Coroutines, `io` and `os` stay named unsupported errors. LSP
-scope (stdio JSON-RPC diagnostics, symbols, go-to-definition, completion;
-plain VS Code extension folder) is Slice 15d below.
+`getmetatable`, `rawget`, `rawset` and the coroutine subset above are now
+supported; methods (`:`) remain a named gap, and `io` and `os` stay named
+unsupported errors. LSP scope (stdio JSON-RPC diagnostics, symbols,
+go-to-definition, completion; plain VS Code extension folder) is Slice 15d
+below.
 
-**Gate:** `scripts/test_lua_frontend.sh` compiles 35 pinned `.lua` fixtures
-(25 from 15a/15b/15c + 10 new for metatables), verifies every emitted module,
-asserts exact unsupported codes (`E_LUA_UNSUPPORTED_DYNAMIC_STRING` with
-line:column, `E_LUA_UNSUPPORTED_DEBUG`, `E_LUA_UNSUPPORTED_TRACEBACK`), the
-runtime `E_LUA_RUNTIME_INDEX_NIL` error, nine uncaught exit/stderr checks (the
-five 15c values plus `E_LUA_MT_DEPTH`, `E_LUA_MT_BAD_TABLE`,
-`E_LUA_MT_BAD_VALUE`, `E_LUA_MT_NOT_TABLE`), and an `E_SSA_VERSION` rejection.
-Every completion fixture (27 pairs) has a matching `.lila` program and the gate
-proves the same 60-tick state hash on Zig, C AOT and LLVM AOT. It measures Wasm
-off/on and the pool-bearing cart, asserts the default Wasm pin is unchanged,
-proves dead-feature stripping (`lua_rt.zig` replaced by `@compileError` in a
-LUA-off build still matches the pin), and runs twelve sabotage legs asserted
-landed before build/run: the nine 15a/15b/15c legs plus `__index` never
-consulted, `__newindex` writing the original table, and the metatable depth
-cap removed.
+**Gate:** `scripts/test_lua_frontend.sh` compiles 53 pinned `.lua` fixtures
+(25 from 15a/15b/15c + 10 for metatables + 18 for coroutines), verifies every
+emitted module, asserts exact unsupported codes
+(`E_LUA_UNSUPPORTED_DYNAMIC_STRING` with line:column,
+`E_LUA_UNSUPPORTED_YIELD_SITE:2:32` for yield in an expression,
+`E_LUA_UNSUPPORTED_DEBUG`, `E_LUA_UNSUPPORTED_TRACEBACK`), the runtime
+`E_LUA_RUNTIME_INDEX_NIL` error, fifteen uncaught exit/stderr checks (the five
+15c values, four metatable errors and six coroutine errors), and an
+`E_SSA_VERSION` rejection. Every completion fixture (28 `.lua`/`.lila` pairs,
+including `coro_close`, plus 18 pinned coroutine hashes) proves the same
+60-tick state hash on Zig, C AOT and LLVM AOT. It measures Wasm off/on and
+the pool-bearing cart, asserts the default Wasm pin is unchanged, proves
+dead-feature stripping (`lua_rt.zig` replaced by `@compileError` in a LUA-off
+build still matches the pin), runs the knob-on static-coroutine-frame poison
+probe against knob-off (same output and hash), and runs fifteen sabotage legs
+asserted landed before build/run: the twelve 15a/15b/15c/15e legs plus resume
+restarting at top, yield returning nil instead of resumed arguments, and the
+coroutine cap removed so the 17th create succeeds.
 
 ## LSP and VS Code extension (Slice 15d)
 

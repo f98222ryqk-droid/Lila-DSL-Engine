@@ -79,6 +79,7 @@ enum Val {
     Closure(usize, Vec<Val>),
     Reg(u32, LTy),
     Dyn { tag: Reg, pay: Reg },
+    Wrap(Reg),
 }
 
 #[derive(Clone)]
@@ -93,6 +94,7 @@ struct Plan {
     ret_count: usize,
     ret_types: Vec<LTy>,
     body: Vec<LStmt>,
+    is_coro: bool,
 }
 
 struct Lowerer {
@@ -109,6 +111,9 @@ struct Lowerer {
     str_index: HashMap<String, u32>,
     pin: f32,
     uses_mt: bool,
+    uses_coro: bool,
+    coro_ids: std::collections::HashSet<usize>,
+    yield_site: u32,
     meta_fn_ids: std::collections::HashSet<usize>,
 }
 
@@ -298,6 +303,8 @@ fn scan_mt_stmts(
 pub fn compile_lua(src: &str) -> Result<LuaOutput, String> {
     let prog = parse(src)?;
     let types = infer(&prog)?;
+    let coro_ids = coro_targets(&prog);
+    let uses_coro = !coro_ids.is_empty();
     let mut l = Lowerer {
         types,
         defs: HashMap::new(),
@@ -312,6 +319,9 @@ pub fn compile_lua(src: &str) -> Result<LuaOutput, String> {
         str_index: HashMap::new(),
         pin: std::f32::consts::PI,
         uses_mt: false,
+        uses_coro,
+        coro_ids,
+        yield_site: 0,
         meta_fn_ids: std::collections::HashSet::new(),
     };
     for f in &prog.funcs {
@@ -353,9 +363,9 @@ pub fn compile_lua(src: &str) -> Result<LuaOutput, String> {
     if let Some(id) = init_id {
         if let Some(d) = l.defs.get(&id) { init_body.extend(d.body.clone()); }
     }
-    l.plans.push(Plan { id: usize::MAX, name: "init".into(), params: vec![], own_params: vec![], caps: vec![], ret_ssa: SsaTy::Void, ret_lt: LTy::Void, ret_count: 0, ret_types: vec![], body: init_body });
+    l.plans.push(Plan { id: usize::MAX, name: "init".into(), params: vec![], own_params: vec![], caps: vec![], ret_ssa: SsaTy::Void, ret_lt: LTy::Void, ret_count: 0, ret_types: vec![], body: init_body, is_coro: false });
     let update_body = update_id.and_then(|id| l.defs.get(&id).map(|d| d.body.clone())).unwrap_or_default();
-    l.plans.push(Plan { id: usize::MAX - 1, name: "update".into(), params: vec![], own_params: vec![], caps: vec![], ret_ssa: SsaTy::Void, ret_lt: LTy::Void, ret_count: 0, ret_types: vec![], body: update_body });
+    l.plans.push(Plan { id: usize::MAX - 1, name: "update".into(), params: vec![], own_params: vec![], caps: vec![], ret_ssa: SsaTy::Void, ret_lt: LTy::Void, ret_count: 0, ret_types: vec![], body: update_body, is_coro: false });
     if let Some(id) = init_id { l.func_index.insert(id, 0); }
     if let Some(id) = update_id { l.func_index.insert(id, 1); }
 
@@ -384,6 +394,24 @@ pub fn compile_lua(src: &str) -> Result<LuaOutput, String> {
         let f = l.lower_plan(p)?;
         functions.push(f);
     }
+    // Compute each coroutine body's fixed frame size with the exact formula
+    // codegen uses, then patch the create-time marker constants.
+    let mut fsizes: HashMap<usize, u32> = HashMap::new();
+    for (p, f) in plans.iter().zip(functions.iter()) {
+        if p.is_coro { fsizes.insert(p.id, ssa_frame_size(f)); }
+    }
+    for f in functions.iter_mut() {
+        for b in f.blocks.iter_mut() {
+            for inst in b.insts.iter_mut() {
+                if let InstKind::Const(ConstVal::I32(v)) = &mut inst.kind {
+                    if *v <= -1000000 {
+                        let fid = (-*v - 1000000) as usize;
+                        if let Some(fs) = fsizes.get(&fid) { *v = *fs as i32; }
+                    }
+                }
+            }
+        }
+    }
     let module = Module {
         version: SSA_VERSION,
         entity_count: 0,
@@ -403,10 +431,17 @@ impl Lowerer {
     fn make_plan(&mut self, f: &FuncDef, closure: bool) -> Result<Plan, String> {
         let name = f.name.clone().unwrap_or_else(|| format!("closure_{}", f.id));
         let is_meta = self.meta_fn_ids.contains(&f.id);
+        let is_coro = self.coro_ids.contains(&f.id);
         let ptys = self.types.params.get(&f.id).cloned().unwrap_or_default();
         let mut params = Vec::new();
         let mut own_params = Vec::new();
         for (i, pn) in f.params.iter().enumerate() {
+            if is_coro {
+                own_params.push(LTy::Dyn);
+                params.push((pn.clone(), SsaTy::F32));
+                params.push((format!("{}__tag", pn), SsaTy::I32));
+                continue;
+            }
             if is_meta {
                 own_params.push(LTy::Dyn);
                 params.push((pn.clone(), SsaTy::F32));
@@ -448,13 +483,20 @@ impl Lowerer {
             }
         }
         if is_meta {
-            return Ok(Plan { id: f.id, name, params, own_params, caps, ret_ssa: SsaTy::Void, ret_lt: LTy::Void, ret_count: 2, ret_types: vec![LTy::Dyn, LTy::Dyn], body: f.body.clone() });
+            return Ok(Plan { id: f.id, name, params, own_params, caps, ret_ssa: SsaTy::Void, ret_lt: LTy::Void, ret_count: 2, ret_types: vec![LTy::Dyn, LTy::Dyn], body: f.body.clone(), is_coro });
         }
-        let ret_types = self.types.ret_types_of(f.id);
-        let ret_count = ret_types.len();
-        let ret_lt = if ret_count == 1 { ret_types[0].clone() } else { LTy::Void };
+        let mut ret_types = self.types.ret_types_of(f.id);
+        let mut ret_count = ret_types.len();
+        let mut ret_lt = if ret_count == 1 { ret_types[0].clone() } else { LTy::Void };
+        // A coroutine body that returns one dynamic/string/nil value uses the
+        // multi-result buffer so the tag travels with the payload back to resume.
+        if is_coro && ret_count == 1 && matches!(ret_lt, LTy::Dyn | LTy::Str | LTy::Nil) {
+            ret_count = 2;
+            ret_lt = LTy::Void;
+            ret_types = vec![LTy::Dyn, LTy::Dyn];
+        }
         let ret_ssa = if ret_count == 1 && ret_lt != LTy::Void && ret_lt != LTy::Unknown { ssaty(&ret_lt, f.pos)? } else { SsaTy::Void };
-        Ok(Plan { id: f.id, name, params, own_params, caps, ret_ssa, ret_lt, ret_count, ret_types, body: f.body.clone() })
+        Ok(Plan { id: f.id, name, params, own_params, caps, ret_ssa, ret_lt, ret_count, ret_types, body: f.body.clone(), is_coro })
     }
 }
 
@@ -500,6 +542,25 @@ impl Builder {
         }
         Err("E_LUA_LOWER: phi to patch not found".into())
     }
+}
+
+fn ssa_frame_size(f: &Function) -> u32 {
+    let mut reg_count = f.params.len() as u32;
+    let mut max_phi = 0u32;
+    for b in &f.blocks {
+        let mut phis = 0u32;
+        for inst in &b.insts {
+            reg_count = reg_count.max(inst.dst + 1);
+            if matches!(inst.kind, InstKind::Phi { .. }) { phis += 1; }
+        }
+        max_phi = max_phi.max(phis);
+        match &b.term {
+            Term::CondBr { cond, .. } => reg_count = reg_count.max(*cond + 1),
+            Term::Ret(Some(r)) => reg_count = reg_count.max(*r + 1),
+            _ => {}
+        }
+    }
+    reg_count + max_phi.max(1) + 2
 }
 
 fn assigned_names(stmts: &[LStmt]) -> Vec<String> {
@@ -604,6 +665,7 @@ impl<'a> FnLower<'a> {
                 Ok((tag, pay))
             }
             Val::Void => Err(lerr("TYPE", pos.line, pos.col, "void has no value")),
+            Val::Wrap(_) => Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, "wrapped coroutine must be called directly")),
         }
     }
     fn unwrap_num(&mut self, v: &Val, pos: Pos) -> Result<Reg, String> {
@@ -872,6 +934,19 @@ impl Lowerer {
             canon_ok: std::collections::HashSet::new(),
         };
         f.push_scope();
+        if p.id == usize::MAX && f.l.uses_coro {
+            f.emit_builtin("lua_coro_regs", vec![], SsaTy::Void)?;
+            let spos = Pos { line: 1, col: 1 };
+            let si = f.l.intern_str("suspended", spos)? as i32;
+            let ri = f.l.intern_str("running", spos)? as i32;
+            let ni = f.l.intern_str("normal", spos)? as i32;
+            let di = f.l.intern_str("dead", spos)? as i32;
+            let sreg = f.const_i32(si)?;
+            let rreg = f.const_i32(ri)?;
+            let nreg = f.const_i32(ni)?;
+            let dreg = f.const_i32(di)?;
+            f.emit_builtin("lua_coro_keys", vec![sreg, rreg, nreg, dreg], SsaTy::Void)?;
+        }
         if p.id == usize::MAX && f.l.uses_mt {
             f.emit_builtin("lua_mt_regs", vec![], SsaTy::Void)?;
             let ipos = Pos { line: 1, col: 1 };
@@ -915,6 +990,24 @@ impl<'a> FnLower<'a> {
     }
 
     fn lower_stmt(&mut self, s: &LStmt) -> Result<(), String> {
+        // Yield statements: bare call, `local ... = yield(...)`, or assignment
+        // to identifiers. The resume point and live-register spill are handled
+        // by the runtime selector using this source position and site id.
+        match s {
+            LStmt::Call(e) if is_yield_expr(e) => {
+                self.lower_yield_stmt(e, None, None)?;
+                return Ok(());
+            }
+            LStmt::Local(names, exprs) if exprs.len() == 1 && is_yield_expr(&exprs[0]) => {
+                self.lower_yield_stmt(&exprs[0], Some(names), None)?;
+                return Ok(());
+            }
+            LStmt::Assign(ts, vs) if vs.len() == 1 && is_yield_expr(&vs[0]) => {
+                self.lower_yield_stmt(&vs[0], None, Some(ts))?;
+                return Ok(());
+            }
+            _ => {}
+        }
         match s {
             LStmt::Local(names, exprs) => {
                 let vals = self.lower_value_list(exprs)?;
@@ -1730,6 +1823,12 @@ impl<'a> FnLower<'a> {
                 if name == "xpcall" { return self.lower_xpcall(args, callee.pos); }
                 if name == "assert" { return self.lower_assert_multi(args, callee.pos); }
                 if name == "error" { self.lower_error_call(args, callee.pos)?; return Ok(Vec::new()); }
+                if name == "coroutine.resume" { return self.lower_coro_resume_builtin(args, callee.pos, "lua_coro_resume", None); }
+                if let LExpr::Ident(n) = &callee.k {
+                    if let Some(Val::Wrap(h)) = self.lookup(n) {
+                        return self.lower_coro_resume_builtin(args, e.pos, "lua_coro_wrap_call", Some(h));
+                    }
+                }
                 if let Some((fid, _caps)) = self.resolve_named_callee(&name) {
                     if let Some(plan) = self.l.plans.iter().find(|p| p.id == fid).cloned() {
                         if plan.ret_count >= 2 {
@@ -1895,8 +1994,110 @@ impl<'a> FnLower<'a> {
         }
     }
 
+    fn lower_coro_create_handle(&mut self, args: &[Expr], pos: Pos) -> Result<Reg, String> {
+        if args.len() != 1 { return Err(lerr("ARITY", pos.line, pos.col, "coroutine.create/wrap takes 1 arg")); }
+        let tid = match &args[0].k {
+            LExpr::Func(id) => Some(*id),
+            LExpr::Ident(n) => self.l.funcs_by_name.get(n).copied().or_else(|| {
+                if let Some(Val::Closure(id, _)) = self.lookup(n) { Some(id) } else { None }
+            }),
+            _ => None,
+        };
+        let Some(fid) = tid else {
+            return Err(lerr("UNSUPPORTED_COROUTINE_TARGET", pos.line, pos.col, "coroutine body must be a plain Lua function"));
+        };
+        let Some(plan) = self.l.plans.iter().find(|p| p.id == fid).cloned() else {
+            return Err(lerr("UNSUPPORTED_COROUTINE_TARGET", pos.line, pos.col, "coroutine body has no lowered body"));
+        };
+        let Some(&fn_idx) = self.l.func_index.get(&fid) else {
+            return Err(lerr("UNSUPPORTED_COROUTINE_TARGET", pos.line, pos.col, "coroutine body has no function index"));
+        };
+        let marker = -(1000000i32 + fid as i32);
+        let fi = self.const_i32(fn_idx as i32)?;
+        let fs = self.const_i32(marker)?;
+        let np = self.const_i32(plan.own_params.len() as i32)?;
+        let rc = self.const_i32(plan.ret_count as i32)?;
+        let rm = self.const_i32(FnLower::ret_mode_for_plan(&plan))?;
+        let line = self.const_i32(pos.line as i32)?;
+        let col = self.const_i32(pos.col as i32)?;
+        let (h, _) = self.emit_builtin("lua_coro_create", vec![fi, fs, np, rc, rm, line, col], SsaTy::F32)?;
+        Ok(h)
+    }
+    fn lower_yield_stmt(&mut self, e: &Expr, names: Option<&[String]>, assigns: Option<&[Expr]>) -> Result<(), String> {
+        let LExpr::Call(_, args) = &e.k else { return Err(lerr("UNSUPPORTED_YIELD_SITE", e.pos.line, e.pos.col, "yield must be a call")); };
+        let line = self.const_i32(e.pos.line as i32)?;
+        let col = self.const_i32(e.pos.col as i32)?;
+        let site = self.const_i32(self.l.yield_site as i32)?;
+        self.l.yield_site += 1;
+        let mut pairs: Vec<Reg> = Vec::new();
+        for a in args {
+            let v = self.lower_expr(a)?;
+            let (tag, pay) = self.materialize(&v, a.pos)?;
+            pairs.push(pay);
+            pairs.push(tag);
+        }
+        let n = self.const_i32(args.len() as i32)?;
+        let mut bregs = vec![line, col, site];
+        bregs.extend(pairs);
+        bregs.push(n);
+        self.emit_builtin("lua_coro_yield", bregs, SsaTy::Void)?;
+        if let Some(names) = names {
+            for (i, nm) in names.iter().enumerate() {
+                let idx = self.const_i32(i as i32)?;
+                let (pay, _) = self.emit_builtin("lua_coro_arg_pay", vec![idx], SsaTy::F32)?;
+                let (tag, _) = self.emit_builtin("lua_coro_arg_tag", vec![idx], SsaTy::I32)?;
+                self.declare(nm, Val::Dyn { tag, pay });
+            }
+        }
+        if let Some(ts) = assigns {
+            for (i, t) in ts.iter().enumerate() {
+                let idx = self.const_i32(i as i32)?;
+                let (pay, _) = self.emit_builtin("lua_coro_arg_pay", vec![idx], SsaTy::F32)?;
+                let (tag, _) = self.emit_builtin("lua_coro_arg_tag", vec![idx], SsaTy::I32)?;
+                let v = Val::Dyn { tag, pay };
+                if let LExpr::Ident(nm) = &t.k {
+                    if self.lookup(nm).is_some() { self.set_existing(nm, v); } else { self.global_store(nm, &v, t.pos)?; }
+                } else {
+                    return Err(lerr("UNSUPPORTED_YIELD_SITE", e.pos.line, e.pos.col, "yield assignment target must be a name"));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn lower_coro_resume_builtin(&mut self, args: &[Expr], pos: Pos, builtin: &str, wrap_reg: Option<Reg>) -> Result<Vec<Val>, String> {
+        let (tag, pay) = if let Some(h) = wrap_reg {
+            let t = self.const_i32(TAG_NUM)?;
+            let p = self.canon_reg(h, SsaTy::F32)?;
+            (t, p)
+        } else {
+            if args.is_empty() { return Err(lerr("ARITY", pos.line, pos.col, "coroutine.resume needs a coroutine handle")); }
+            let v = self.lower_expr(&args[0])?;
+            self.materialize(&v, args[0].pos)?
+        };
+        let tail: &[Expr] = if wrap_reg.is_some() { args } else { &args[1..] };
+        let line = self.const_i32(pos.line as i32)?;
+        let col = self.const_i32(pos.col as i32)?;
+        let mut pairs: Vec<Reg> = Vec::new();
+        for a in tail {
+            let v = self.lower_expr(a)?;
+            let (t, p) = self.materialize(&v, a.pos)?;
+            pairs.push(p);
+            pairs.push(t);
+        }
+        let n = self.const_i32(tail.len() as i32)?;
+        let mut bregs = vec![tag, pay, line, col];
+        bregs.extend(pairs);
+        bregs.push(n);
+        self.emit_builtin(builtin, bregs, SsaTy::F32)?;
+        self.read_result_values(8)
+    }
     fn lower_pcall(&mut self, args: &[Expr], pos: Pos) -> Result<Vec<Val>, String> {
         if args.is_empty() { return Err(lerr("ARITY", pos.line, pos.col, "pcall needs a function")); }
+        if let LExpr::Ident(n) = &args[0].k {
+            if let Some(Val::Wrap(h)) = self.lookup(n) {
+                return self.lower_coro_resume_builtin(&args[1..], pos, "lua_coro_pcall_wrap", Some(h));
+            }
+        }
         let target = self.resolve_target_expr(&args[0])?;
         let (fid, caps) = match target {
             Ok(x) => x,
@@ -1979,6 +2180,51 @@ impl<'a> FnLower<'a> {
             _ => None,
         };
         let Some(name) = cname else { return Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, "invalid call target")); };
+        if let LExpr::Ident(_) = &callee.k {
+            if let Some(Val::Wrap(h)) = self.lookup(&name) {
+                let vals = self.lower_coro_resume_builtin(args, pos, "lua_coro_wrap_call", Some(h))?;
+                return Ok(vals.into_iter().next().unwrap_or(Val::Void));
+            }
+        }
+        if name == "coroutine.create" {
+            let h = self.lower_coro_create_handle(args, pos)?;
+            return Ok(Val::Reg(h, LTy::Num));
+        }
+        if name == "coroutine.wrap" {
+            let h = self.lower_coro_create_handle(args, pos)?;
+            return Ok(Val::Wrap(h));
+        }
+        if name == "coroutine.resume" {
+            let vals = self.lower_coro_resume_builtin(args, pos, "lua_coro_resume", None)?;
+            return Ok(vals.into_iter().next().unwrap_or(Val::Void));
+        }
+        if name == "coroutine.yield" {
+            return Err(lerr("UNSUPPORTED_YIELD_SITE", pos.line, pos.col, "yield is only allowed as a statement"));
+        }
+        if name == "coroutine.status" {
+            if args.len() != 1 { return Err(lerr("ARITY", pos.line, pos.col, "coroutine.status takes 1 arg")); }
+            let v = self.lower_expr(&args[0])?;
+            let (tag, pay) = self.materialize(&v, args[0].pos)?;
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            let (payr, _) = self.emit_builtin("lua_coro_status_pay", vec![tag, pay, l, c], SsaTy::F32)?;
+            let (tagr, _) = self.emit_builtin("lua_coro_status_tag", vec![tag, pay, l, c], SsaTy::I32)?;
+            return Ok(Val::Dyn { tag: tagr, pay: payr });
+        }
+        if name == "coroutine.isyieldable" {
+            if !args.is_empty() { return Err(lerr("ARITY", pos.line, pos.col, "coroutine.isyieldable takes no args")); }
+            let (r, _) = self.emit_builtin("lua_coro_isyieldable", vec![], SsaTy::Bool)?;
+            return Ok(Val::Reg(r, LTy::Bool));
+        }
+        if name == "coroutine.close" {
+            if args.len() != 1 { return Err(lerr("ARITY", pos.line, pos.col, "coroutine.close takes 1 arg")); }
+            let v = self.lower_expr(&args[0])?;
+            let (tag, pay) = self.materialize(&v, args[0].pos)?;
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            let (r, _) = self.emit_builtin("lua_coro_close", vec![tag, pay, l, c], SsaTy::Bool)?;
+            return Ok(Val::Reg(r, LTy::Bool));
+        }
         if name == "setmetatable" {
             if args.len() != 2 { return Err(lerr("ARITY", pos.line, pos.col, "setmetatable takes 2 args")); }
             let tv = self.lower_expr(&args[0])?;

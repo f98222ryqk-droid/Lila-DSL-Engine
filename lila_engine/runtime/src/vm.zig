@@ -373,7 +373,9 @@ fn luaBuildOkResult(mode: u32, rv: i32, want: u32) void {
 fn luaPcallOp(fi: u32, args: []const i32, mode: u32, want: u32) bool {
     if (comptime c.LUA) {
         const lr = @import("lua_rt.zig");
+        lr.coroPcallEnter();
         const r = luaProtectedExec(fi, args);
+        lr.coroPcallLeave();
         if (r.ok) {
             luaBuildOkResult(mode, r.rv, want);
             return true;
@@ -395,7 +397,9 @@ fn luaPcallOp(fi: u32, args: []const i32, mode: u32, want: u32) bool {
 fn luaXpcallOp(tfn: u32, tmode: u32, hfn: u32, hmode: u32, want: u32, args: []const i32) bool {
     if (comptime c.LUA) {
         const lr = @import("lua_rt.zig");
+        lr.coroPcallEnter();
         const r = luaProtectedExec(tfn, args);
+        lr.coroPcallLeave();
         if (r.ok) {
             luaBuildOkResult(tmode, r.rv, want);
             return true;
@@ -405,7 +409,9 @@ fn luaXpcallOp(tfn: u32, tmode: u32, hfn: u32, hmode: u32, want: u32, args: []co
         lr.clearError();
         st().halted = false;
         var hargs = [2]i32{ @bitCast(epay), @intCast(etag) };
+        lr.coroPcallEnter();
         const hr = luaProtectedExec(hfn, &hargs);
+        lr.coroPcallLeave();
         if (!hr.ok) {
             st().halted = true;
             return false;
@@ -545,6 +551,261 @@ fn luaMtSet(h_in: u32, str_key: bool, key_bits: u32, v_tag: u32, v_pay: u32, lin
             _ = luaMtErr(5, line, col);
             return;
         }
+    }
+}
+
+// ---------------- Slice 15f: coroutine execution (saved resume point + static frame) ----------------
+// The compiler lowers each yield statement to a LUA_OP selector carrying its
+// 1-based source position and a per-body site id. At yield the runtime saves
+// the body's VM frame + fixed SSA register region outside c.mem, clears the
+// hashed register region, and records the next instruction pc as the resume
+// point for that yield site. Resume restores the frame/registers and enters the
+// interpreter at the saved pc; there is no second interpreter and no AST
+// pattern matching.
+fn luaCoroResumeOp(tag: u32, pay: u32, cells: []const i32, nargs: u32, line: u32, col: u32, wrap: bool) void {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        lr.clearError();
+        lr.resReset();
+        const slot = lr.coroLookup(tag, pay) orelse {
+            lr.setError(9, 0, 0, line, col, 1);
+            st().halted = true;
+            return;
+        };
+        const stv = lr.coro_state[slot];
+        if (stv == lr.CORO_DEAD) {
+            lr.setError(10, 0, 0, line, col, 1);
+            st().halted = true;
+            return;
+        }
+        if (stv == lr.CORO_RUNNING) {
+            lr.setError(12, 0, 0, line, col, 1);
+            st().halted = true;
+            return;
+        }
+        if (stv == lr.CORO_NORMAL) {
+            lr.setError(11, 0, 0, line, col, 1);
+            st().halted = true;
+            return;
+        }
+        const saved_pc = st().pc;
+        const saved_fp = st().fp;
+        const saved_sp = st().sp;
+        const saved_halted = st().halted;
+        const saved_ret = st().ret_val;
+        const prev: ?u32 = if (lr.coro_stack_len > 0) lr.coro_stack[lr.coro_stack_len - 1] else null;
+        const was_started = lr.coro_started[slot];
+        if (!was_started) {
+            lr.coro_started[slot] = true;
+            lr.coro_pcall_depth[slot] = 0;
+        } else {
+            const n = @min(nargs, lr.MAX_CORO_ARGS);
+            lr.coro_arg_len[slot] = n;
+            var ai: u32 = 0;
+            while (ai < n) : (ai += 1) {
+                lr.coro_arg_pay[slot][ai] = @bitCast(cells[ai * 2]);
+                lr.coro_arg_tag[slot][ai] = @bitCast(cells[ai * 2 + 1]);
+            }
+        }
+        if (prev) |p| lr.coro_state[p] = lr.CORO_NORMAL;
+        lr.coro_stack[lr.coro_stack_len] = slot;
+        lr.coro_stack_len += 1;
+        lr.coro_state[slot] = lr.CORO_RUNNING;
+        const fi = lr.coro_fn[slot];
+        const fs = lr.coro_frame_size[slot];
+        if (!was_started) {
+            const base0 = lr.coroReadFp();
+            lr.coro_base[slot] = base0;
+            var body_cells: [64]i32 = [_]i32{0} ** 64;
+            const np = lr.coro_nparams[slot];
+            var i: u32 = 0;
+            while (i < np and i < nargs and i * 2 + 1 < 64) : (i += 1) {
+                body_cells[i * 2] = cells[i * 2];
+                body_cells[i * 2 + 1] = cells[i * 2 + 1];
+            }
+            const ncell: usize = @intCast(@min(np * 2, 64));
+            if (!callFn(fi, body_cells[0..ncell])) {
+                lr.setError(3, 0, 0, line, col, 1);
+                st().halted = true;
+                lr.coro_stack_len -= 1;
+                if (prev) |p| lr.coro_state[p] = lr.CORO_RUNNING;
+                st().fp = saved_fp;
+                st().sp = saved_sp;
+                st().pc = saved_pc;
+                st().ret_val = saved_ret;
+                return;
+            }
+            st().frames[st().fp - 1].ret_pc = 0xFFFFFFFE;
+        } else {
+            const new_base = lr.coroReadFp();
+            lr.coro_base[slot] = new_base;
+            lr.coroSpillIn(slot, new_base, fs);
+            lr.coroWriteFp(new_base + fs);
+            if (st().fp >= MAX_FRAMES) {
+                lr.setError(3, 0, 0, line, col, 1);
+                st().halted = true;
+                lr.coro_stack_len -= 1;
+                if (prev) |p| lr.coro_state[p] = lr.CORO_RUNNING;
+                st().fp = saved_fp;
+                st().sp = saved_sp;
+                st().pc = saved_pc;
+                st().ret_val = saved_ret;
+                return;
+            }
+            const fr = &st().frames[st().fp];
+            fr.ret_pc = 0xFFFFFFFE;
+            fr.fn_idx = fi;
+            fr.locals = lr.coro_locals[slot];
+            fr.locals[31] = @intCast(new_base);
+            sp_base[st().fp] = st().sp;
+            st().fp += 1;
+            st().pc = lr.coro_pc[slot];
+            tailcall.onPush(st().fp);
+        }
+        lr.coroSetYieldPending(false);
+        while (st().fp > saved_fp and !st().halted and !lr.coroYieldPending()) {
+            step();
+        }
+        if (lr.coroYieldPending()) {
+            lr.coroSetYieldPending(false);
+            const fr = &st().frames[st().fp - 1];
+            const base: u32 = @intCast(fr.locals[31]);
+            lr.coro_locals[slot] = fr.locals;
+            lr.coro_base[slot] = base;
+            lr.coro_pc[slot] = st().pc;
+            lr.coroSpillOut(slot, base, fs);
+            lr.coroWriteFp(base);
+            lr.coro_state[slot] = lr.CORO_SUSPENDED;
+            st().fp = saved_fp;
+            st().sp = saved_sp;
+            st().pc = saved_pc;
+            st().ret_val = saved_ret;
+            st().halted = saved_halted;
+            lr.coro_stack_len -= 1;
+            if (prev) |p| lr.coro_state[p] = lr.CORO_RUNNING;
+            if (wrap) lr.resDropFirst();
+            return;
+        }
+        if (lr.errorActive()) {
+            const ec = lr.errCode();
+            const etag = lr.errTag();
+            const epay = lr.errPay();
+            lr.coroZeroRegion(lr.coro_base[slot], fs);
+            lr.coroWriteFp(lr.coro_base[slot]);
+            lr.coro_state[slot] = lr.CORO_DEAD;
+            lr.coro_stack_len -= 1;
+            if (prev) |p| lr.coro_state[p] = lr.CORO_RUNNING;
+            st().fp = saved_fp;
+            st().sp = saved_sp;
+            st().pc = saved_pc;
+            st().ret_val = saved_ret;
+            if (ec >= 8) {
+                st().halted = true;
+                return;
+            }
+            lr.clearError();
+            st().halted = saved_halted;
+            lr.resReset();
+            lr.resPush(2, 0);
+            lr.resPush(etag, epay);
+            lr.resPad(3);
+            if (wrap) {
+                lr.setError(0, etag, epay, line, col, 1);
+                st().halted = true;
+            }
+            return;
+        }
+        const rv = st().ret_val;
+        const rcount = lr.coro_ret_count[slot];
+        const rmode = lr.coro_ret_mode[slot];
+        if (rcount >= 2 or rmode == 5) {
+            lr.resPrepend(2, 1);
+        } else if (rmode != 0) {
+            lr.resReset();
+            lr.resPush(2, 1);
+            lr.resPush(luaRetModeTag(rmode), @bitCast(rv));
+        } else {
+            lr.resReset();
+            lr.resPush(2, 1);
+        }
+        lr.coroZeroRegion(lr.coro_base[slot], fs);
+        lr.coroWriteFp(lr.coro_base[slot]);
+        lr.coro_state[slot] = lr.CORO_DEAD;
+        st().fp = saved_fp;
+        st().sp = saved_sp;
+        st().pc = saved_pc;
+        st().ret_val = saved_ret;
+        st().halted = saved_halted;
+        lr.coro_stack_len -= 1;
+        if (prev) |p| lr.coro_state[p] = lr.CORO_RUNNING;
+        if (wrap) lr.resDropFirst();
+    }
+}
+
+fn luaCoroYieldOp(cells: []const i32, nargs: u32, line: u32, col: u32, site: u32) void {
+    _ = site;
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        if (lr.coro_stack_len == 0) {
+            lr.setError(13, 0, 0, line, col, 1);
+            st().halted = true;
+            return;
+        }
+        const slot = lr.coro_stack[lr.coro_stack_len - 1];
+        if (lr.coro_pcall_depth[slot] > 0) {
+            lr.setError(11, 0, 0, line, col, 1);
+            st().halted = true;
+            return;
+        }
+        if (st().fp == 0 or st().frames[st().fp - 1].fn_idx != lr.coro_fn[slot]) {
+            lr.setError(13, 0, 0, line, col, 1);
+            st().halted = true;
+            return;
+        }
+        lr.resReset();
+        lr.resPush(2, 1);
+        const n = @min(nargs, lr.MAX_CORO_ARGS);
+        var i: u32 = 0;
+        while (i < n) : (i += 1) {
+            lr.resPush(@bitCast(cells[i * 2 + 1]), @bitCast(cells[i * 2]));
+        }
+        lr.coroSetYieldPending(true);
+    }
+}
+
+fn luaCoroResumeSelector(tag: u32, pay: u32, cells: []const i32, nargs: u32, line: u32, col: u32, mode: u8) void {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        if (mode == 1) { // wrap call: re-raise body failure
+            luaCoroResumeOp(tag, pay, cells, nargs, line, col, true);
+            if (!lr.errorActive()) push(1) else push(0);
+            return;
+        }
+        if (mode == 2) { // pcall(wrap, ...)
+            const saved_halted = st().halted;
+            luaCoroResumeOp(tag, pay, cells, nargs, line, col, false);
+            if (lr.errorActive()) {
+                const etag = lr.errTag();
+                const epay = lr.errPay();
+                lr.clearError();
+                st().halted = false;
+                lr.resReset();
+                lr.resPush(2, 0);
+                lr.resPush(etag, epay);
+                lr.resPad(3);
+                push(0);
+                return;
+            }
+            st().halted = saved_halted;
+            const ok = lr.resGetTag(0) == 2 and lr.resGetPay(0) != 0;
+            push(if (ok) 1 else 0);
+            return;
+        }
+        luaCoroResumeOp(tag, pay, cells, nargs, line, col, false);
+        if (!lr.errorActive()) {
+            const ok = lr.resGetTag(0) == 2 and lr.resGetPay(0) != 0;
+            push(if (ok) 1 else 0);
+        } else push(0);
     }
 }
 
@@ -1570,6 +1831,134 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                         if (tag != 3) {
                             lua_rt.setError(6, 0, 0, line, col, 1);
                             st().halted = true;
+                        }
+                    },
+                    66 => {
+                        const tf: u32 = @bitCast(pop());
+                        const arr: u32 = @bitCast(pop());
+                        lua_rt.coroSetRegs(@bitCast(arr), @bitCast(tf));
+                    },
+                    67 => {
+                        const dead: u32 = @bitCast(pop());
+                        const normal: u32 = @bitCast(pop());
+                        const running: u32 = @bitCast(pop());
+                        const susp: u32 = @bitCast(pop());
+                        lua_rt.coroSetKeys(susp, running, normal, dead);
+                    },
+                    68 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const rmode: u32 = @bitCast(pop());
+                        const rcount: u32 = @bitCast(pop());
+                        const np: u32 = @bitCast(pop());
+                        const fs: u32 = @bitCast(pop());
+                        const fi: u32 = @bitCast(pop());
+                        const h = lua_rt.coroAlloc(fi, fs, np, rcount, rmode, line, col);
+                        if (lua_rt.errorActive()) {
+                            st().halted = true;
+                            push(@bitCast(@as(f32, 0)));
+                        } else push(@bitCast(@as(f32, @floatFromInt(h))));
+                    },
+                    69, 77, 78 => {
+                        const nargs: u32 = @bitCast(pop());
+                        var cells: [32]i32 = [_]i32{0} ** 32;
+                        var j: u32 = @min(nargs, 16);
+                        while (j > 0) : (j -= 1) {
+                            cells[(j - 1) * 2 + 1] = pop();
+                            cells[(j - 1) * 2] = pop();
+                        }
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const pay: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        const mode: u8 = if (sel == 77) 1 else if (sel == 78) 2 else 0;
+                        luaCoroResumeSelector(tag, pay, cells[0..@min(nargs * 2, 32)], nargs, line, col, mode);
+                    },
+                    70 => {
+                        const nargs: u32 = @bitCast(pop());
+                        var cells: [32]i32 = [_]i32{0} ** 32;
+                        var j: u32 = @min(nargs, 16);
+                        while (j > 0) : (j -= 1) {
+                            cells[(j - 1) * 2 + 1] = pop();
+                            cells[(j - 1) * 2] = pop();
+                        }
+                        const site: u32 = @bitCast(pop());
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        luaCoroYieldOp(cells[0..@min(nargs * 2, 32)], nargs, line, col, site);
+                    },
+                    71 => {
+                        const idx: u32 = @bitCast(pop());
+                        if (lua_rt.coroActiveSlot()) |slot| {
+                            if (idx < lua_rt.coro_arg_len[slot]) push(@bitCast(lua_rt.coro_arg_pay[slot][idx])) else push(0);
+                        } else push(0);
+                    },
+                    72 => {
+                        const idx: u32 = @bitCast(pop());
+                        if (lua_rt.coroActiveSlot()) |slot| {
+                            if (idx < lua_rt.coro_arg_len[slot]) push(@intCast(lua_rt.coro_arg_tag[slot][idx])) else push(0);
+                        } else push(0);
+                    },
+                    73 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const pay: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        if (lua_rt.coroLookup(tag, pay)) |slot| {
+                            const stv = lua_rt.coro_state[slot];
+                            const idx: u32 = switch (stv) {
+                                lua_rt.CORO_SUSPENDED => lua_rt.coro_status_idx[0],
+                                lua_rt.CORO_RUNNING => lua_rt.coro_status_idx[1],
+                                lua_rt.CORO_NORMAL => lua_rt.coro_status_idx[2],
+                                else => lua_rt.coro_status_idx[3],
+                            };
+                            push(@bitCast(idx));
+                        } else {
+                            lua_rt.setError(9, 0, 0, line, col, 1);
+                            st().halted = true;
+                            push(0);
+                        }
+                    },
+                    74 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const pay: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        if (lua_rt.coroLookup(tag, pay)) |_| {
+                            push(4);
+                        } else {
+                            lua_rt.setError(9, 0, 0, line, col, 1);
+                            st().halted = true;
+                            push(0);
+                        }
+                    },
+                    75 => {
+                        const yieldable = lua_rt.coroActiveSlot() != null and lua_rt.coroActivePcallDepth() == 0;
+                        push(@intFromBool(yieldable));
+                    },
+                    76 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const pay: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        if (lua_rt.coroLookup(tag, pay)) |slot| {
+                            const stv = lua_rt.coro_state[slot];
+                            if (stv == lua_rt.CORO_DEAD) {
+                                push(1);
+                            } else if (stv == lua_rt.CORO_SUSPENDED) {
+                                lua_rt.coroZeroRegion(lua_rt.coro_base[slot], lua_rt.coro_frame_size[slot]);
+                                lua_rt.coroWriteFp(lua_rt.coro_base[slot]);
+                                lua_rt.coro_state[slot] = lua_rt.CORO_DEAD;
+                                push(1);
+                            } else {
+                                lua_rt.setError(9, 0, 0, line, col, 1);
+                                st().halted = true;
+                                push(0);
+                            }
+                        } else {
+                            lua_rt.setError(9, 0, 0, line, col, 1);
+                            st().halted = true;
+                            push(0);
                         }
                     },
                     else => {},

@@ -4914,6 +4914,12 @@ fn lua_builtin_sel(name: &str) -> Option<(i32, i32)> {
         "lua_mt_get_num_pay" => (61, 0), "lua_mt_get_num_tag" => (62, 0),
         "lua_mt_set_str" => (63, 0), "lua_mt_set_num" => (64, 0),
         "lua_mt_check_table" => (65, 0),
+        "lua_coro_keys" => (67, 0), "lua_coro_create" => (68, 0),
+        "lua_coro_resume" => (69, 0), "lua_coro_yield" => (70, 0),
+        "lua_coro_arg_pay" => (71, 0), "lua_coro_arg_tag" => (72, 0),
+        "lua_coro_status_pay" => (73, 0), "lua_coro_status_tag" => (74, 0),
+        "lua_coro_isyieldable" => (75, 0), "lua_coro_close" => (76, 0),
+        "lua_coro_wrap_call" => (77, 0), "lua_coro_pcall_wrap" => (78, 0),
         _ => return None,
     })
 }
@@ -5229,6 +5235,14 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                             if !dst_void { g.reg_store_begin(inst.dst); }
                             g.push_const(g.arr_regs);
                             g.instrs.push(Instr::ab(OP_LUA_OP, 48, 0));
+                            if !dst_void { g.reg_store_end(inst.dst); }
+                            continue;
+                        }
+                        if name == "lua_coro_regs" {
+                            if !dst_void { g.reg_store_begin(inst.dst); }
+                            g.push_const(g.arr_regs);
+                            g.push_const(g.tf_fp);
+                            g.instrs.push(Instr::ab(OP_LUA_OP, 66, 0));
                             if !dst_void { g.reg_store_end(inst.dst); }
                             continue;
                         }

@@ -2,6 +2,78 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-22 — Slice 15f: Lua coroutines
+
+- **API**: `coroutine.create(f)`, `coroutine.resume(co, ...)`,
+  `coroutine.yield(...)`, `coroutine.status(co)`, `coroutine.wrap(f)`,
+  `coroutine.isyieldable()` and `coroutine.close(co)` lower through existing
+  `LUA_OP` selectors 66..78 (no new opcode, no wire change). `resume` returns
+  `true, ...` on yield/finish and `false, error` on a body raise (15c value
+  model); `status` returns the interned fixed names `suspended`, `running`,
+  `normal`, `dead`; `wrap` returns a callable that resumes and re-raises a
+  body failure at the call site; `yield` passes its arguments to the resume
+  caller and returns the next resume arguments.
+- **Named errors**: `E_LUA_CORO_CAP` (17th simultaneous live create),
+  `E_LUA_CORO_BAD_HANDLE`, `E_LUA_CORO_DEAD`, `E_LUA_CORO_NESTED_YIELD`
+  (yield across a pcall boundary), `E_LUA_CORO_SELF_RESUME`, and
+  `E_LUA_UNSUPPORTED_YIELD_SITE` (yield inside an expression at compile time;
+  yield outside a coroutine body at run time), all with line:column. Each is
+  catchable by `pcall` and exits 1 with the named line uncaught.
+- **Mechanical lowering/storage**: a coroutine body is a normal verified
+  LILA-SSA function with a payload/tag parameter ABI. Each yield statement
+  lowers to a selector carrying line, column and site id. Yield saves the VM
+  frame + fixed SSA register region outside `c.mem` into static arrays in
+  `lua_rt.zig`, zeros the hashed region, and saves the next instruction pc as
+  the resume point; resume restores at the new base and enters the
+  interpreter at that pc. No AST heuristics, no second interpreter, no
+  allocator, no dynamic stack. Frame size is computed at compile time from
+  the body's maximum live register count and baked into create metadata;
+  16 live slots, no reuse/GC.
+- **Hash/storage proof**: coroutine internals are **not in the state hash**.
+  The gate's knob-on runner poisons the static coroutine frame at yield;
+  output and 60-tick hash equal knob-off (`0xC55D6D091C5BBD2D` for
+  `coro_suspended_state`). Gameplay globals/tables stay hashed.
+- **Fixtures**: 18 new positive `.lua` fixtures + `coro_close.lila` partner
+  and 6 uncaught probes. 60-tick pins equal Zig = C AOT = LLVM AOT (and
+  `.lua` == `.lila` for `coro_close`): `coro_plain 0xB1AA708AB06F087E`,
+  `coro_yield_values 0xF6E21959013D2F67`, `coro_multi_yield
+  0x3A4233883BC7353B`, `coro_loop 0xFE8B2A910B669DFC`, `coro_nested
+  0x50F0958DFC6BC528`, `coro_parameters 0xBA5675A78E8D385F`, `coro_wrap_happy
+  0x5D4CCE86E0BBCA20`, `coro_wrap_error 0xCC81BA140B600EF6`, `coro_status_all
+  0xFE18A2E34146A73A`, `coro_close 0xE7D2186CEDF36F3D`, `coro_dead_error
+  0xF851A678999D26B4`, `coro_cap_error 0xD9E3B1A40F1784A2`, `coro_bad_handle
+  0x1A68F5914F441D91`, `coro_yield_outside 0xE5283AF96851FB60`,
+  `coro_nested_pcall_yield 0xBD2C32A6F343608F`, `coro_self_resume
+  0x0DB5BFCCC1BFBF7E`, `coro_isyieldable 0x6CD0887FD58E84E2`,
+  `coro_suspended_state 0xC55D6D091C5BBD2D`.
+- **Compiler follow-up**: function literals passed directly to `pcall`/`xpcall`
+  now run `expr_ty` so their captured locals are computed (needed for pcall
+  closures that hold coroutine handles); coroutine bodies returning one
+  dynamic/string/nil value use the multi-result buffer so the tag survives.
+  Every old pinned hash is unchanged.
+- **Gate**: `scripts/test_lua_frontend.sh` now has 53 pinned outputs, 28
+  `.lua`/`.lila` hash pairs, 18 literal coroutine pins, 15 uncaught checks, a
+  compile-time yield-expression assertion, the static-frame knob probe and
+  15 sabotage legs (3 new asserted landed before build and red: resume restart
+  at top `[true,1,true,1,...]`, yield nil `[nil,nil,...]`, cap removed
+  `[true,1,suspended]`). Pass **592 FAIL=0**. Wasm LUA off **1,081,598 B**
+  sha `32a23fd8...` (pin unchanged), on **1,112,080 B** sha `56ec821f...`
+  (+30,482 B); dead-strip off build byte-identical to pin.
+- **Timings (median of 5 runs with spread, no speedup claimed)**: `lilac build
+  coro_loop.lua` 1.865 ms (samples 1.808..2.497, spread 0.689 ms); runner
+  60-tick `coro_loop` 35.193 ms (samples 35.071..35.566, spread 0.495 ms).
+- **Gate sweep**: own Lua gate PASS=592 FAIL=0; `cargo test --release`
+  from `compiler/` 449 + 195 passed, 2 ignored; `test_state_gate.sh` 90/90
+  hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict`
+  ALL GREEN; feature gates `test_input_actions` 51/0, `test_scene_format`
+  22/0, `test_editor_gizmo` 19/0, `test_editor_shell` 26/0,
+  `test_time_travel` 17/0, `test_lsp` 33/0; `test_dev_reload` run alone
+  20/0. Full `test_audio.sh` rc=0 (D1, audio14 30/0, audio_fx 48/0, Vorbis 25/0,
+  Ogg playback 41/0, Opus parse 74/0, Opus celt core 6/0, Opus decode 76/0).
+- **Still missing**: no coroutine execution in Wasm, no `pcall`-across-yield
+  continuation, no coroutine GC or slot reuse, no `coroutine.running`; yield
+  must be a statement and wrapper handles are statically bound locals.
+
 ## Run 2026-12-22 — Slice 15e: Lua metatables, `__index` and `__newindex`
 
 - **Builtins**: `setmetatable(t, mt)`, `getmetatable(t)`, `rawget(t, k)` and

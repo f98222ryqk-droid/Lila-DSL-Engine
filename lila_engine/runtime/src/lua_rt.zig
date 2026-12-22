@@ -11,6 +11,7 @@ const builtin = @import("builtin");
 const c = @import("core.zig");
 const sa = @import("sim_arena.zig");
 const ff = @import("ffast.zig");
+const ent = @import("entity.zig");
 
 const HEADER: u32 = 16;
 const ENTRY: u32 = 16;
@@ -170,6 +171,12 @@ pub fn printUncaughtError() void {
     if (err_code == 5) emit("E_LUA_MT_BAD_VALUE:{d}:{d}: bad metatable value\n", .{ err_line, err_col });
     if (err_code == 6) emit("E_LUA_MT_NOT_TABLE:{d}:{d}: attempt to index a non-table value\n", .{ err_line, err_col });
     if (err_code == 7) emit("E_LUA_MT_DEPTH:{d}:{d}: metatable chain exceeds depth 8\n", .{ err_line, err_col });
+    if (err_code == 8) emit("E_LUA_CORO_CAP:{d}:{d}: coroutine limit exceeded (16 live slots)\n", .{ err_line, err_col });
+    if (err_code == 9) emit("E_LUA_CORO_BAD_HANDLE:{d}:{d}: invalid coroutine handle\n", .{ err_line, err_col });
+    if (err_code == 10) emit("E_LUA_CORO_DEAD:{d}:{d}: cannot resume dead coroutine\n", .{ err_line, err_col });
+    if (err_code == 11) emit("E_LUA_CORO_NESTED_YIELD:{d}:{d}: yield across a pcall boundary\n", .{ err_line, err_col });
+    if (err_code == 12) emit("E_LUA_CORO_SELF_RESUME:{d}:{d}: cannot resume the running coroutine\n", .{ err_line, err_col });
+    if (err_code == 13) emit("E_LUA_UNSUPPORTED_YIELD_SITE:{d}:{d}: yield is only allowed as a statement in a coroutine body\n", .{ err_line, err_col });
 }
 
 fn rd(h: u32, off: u32) u32 {
@@ -422,4 +429,159 @@ pub fn printValue(tag: u32, pay: u32) void {
         5 => emit("function", .{}),
         else => emit("nil", .{}),
     }
+}
+
+// ---------------- Slice 15f: coroutine static frames (outside c.mem) ---------------- //
+// Each coroutine owns one fixed static frame outside c.mem. The frame holds
+// the saved VM locals plus the body's compiled SSA register region, copied out
+// of __ssa_regs when the body yields. The region is zeroed while suspended, so
+// coroutine internals are never part of the state hash. There is no allocator,
+// no dynamic stack, and no coroutine GC (slots stay occupied after close/dead).
+pub const MAX_COROS: u32 = 16;
+pub const MAX_CORO_FRAME: u32 = 1024;
+pub const MAX_CORO_ARGS: u32 = 16;
+pub const CORO_FREE: u8 = 0;
+pub const CORO_SUSPENDED: u8 = 1;
+pub const CORO_RUNNING: u8 = 2;
+pub const CORO_NORMAL: u8 = 3;
+pub const CORO_DEAD: u8 = 4;
+
+pub var coro_state: [MAX_COROS]u8 = [_]u8{0} ** MAX_COROS;
+pub var coro_started: [MAX_COROS]bool = [_]bool{false} ** MAX_COROS;
+pub var coro_fn: [MAX_COROS]u32 = [_]u32{0} ** MAX_COROS;
+pub var coro_frame_size: [MAX_COROS]u32 = [_]u32{0} ** MAX_COROS;
+pub var coro_nparams: [MAX_COROS]u32 = [_]u32{0} ** MAX_COROS;
+pub var coro_ret_count: [MAX_COROS]u32 = [_]u32{0} ** MAX_COROS;
+pub var coro_ret_mode: [MAX_COROS]u32 = [_]u32{0} ** MAX_COROS;
+pub var coro_base: [MAX_COROS]u32 = [_]u32{0} ** MAX_COROS;
+pub var coro_pc: [MAX_COROS]u32 = [_]u32{0} ** MAX_COROS;
+pub var coro_locals: [MAX_COROS][32]i32 = [_][32]i32{[_]i32{0} ** 32} ** MAX_COROS;
+pub var coro_spill: [MAX_COROS][MAX_CORO_FRAME]i32 = [_][MAX_CORO_FRAME]i32{[_]i32{0} ** MAX_CORO_FRAME} ** MAX_COROS;
+pub var coro_arg_tag: [MAX_COROS][MAX_CORO_ARGS]u32 = [_][MAX_CORO_ARGS]u32{[_]u32{0} ** MAX_CORO_ARGS} ** MAX_COROS;
+pub var coro_arg_pay: [MAX_COROS][MAX_CORO_ARGS]u32 = [_][MAX_CORO_ARGS]u32{[_]u32{0} ** MAX_CORO_ARGS} ** MAX_COROS;
+pub var coro_arg_len: [MAX_COROS]u32 = [_]u32{0} ** MAX_COROS;
+pub var coro_pcall_depth: [MAX_COROS]u32 = [_]u32{0} ** MAX_COROS;
+pub var coro_stack: [MAX_COROS]u32 = [_]u32{0} ** MAX_COROS;
+pub var coro_stack_len: u32 = 0;
+pub var coro_status_idx: [4]u32 = [_]u32{0} ** 4;
+var coro_regs_arr: i32 = -1;
+var coro_tf_fp: i32 = -1;
+var coro_yield_pending: bool = false;
+
+pub fn coroSetRegs(arr: i32, tf_fp: i32) void {
+    coro_regs_arr = arr;
+    coro_tf_fp = tf_fp;
+    coro_state = [_]u8{0} ** MAX_COROS;
+    coro_started = [_]bool{false} ** MAX_COROS;
+    coro_stack_len = 0;
+    coro_yield_pending = false;
+    var s: u32 = 0;
+    while (s < MAX_COROS) : (s += 1) {
+        coro_arg_len[s] = 0;
+        coro_pcall_depth[s] = 0;
+    }
+}
+pub fn coroSetKeys(susp: u32, running: u32, normal: u32, dead: u32) void {
+    coro_status_idx = .{ susp, running, normal, dead };
+}
+pub fn coroYieldPending() bool { return coro_yield_pending; }
+pub fn coroSetYieldPending(v: bool) void { coro_yield_pending = v; }
+pub fn resDropFirst() void {
+    if (res_len == 0) return;
+    var i: u32 = 0;
+    while (i + 1 < res_len) : (i += 1) {
+        res_tags[i] = res_tags[i + 1];
+        res_pays[i] = res_pays[i + 1];
+    }
+    res_len -= 1;
+}
+
+fn coroRegRead(base: u32, i: u32) u32 {
+    if (coro_regs_arr < 0) return 0;
+    const id: u32 = @intCast(coro_regs_arr);
+    if (id >= c.n_arrs or c.arr_ent[id] != 0xFF) return 0;
+    const idx = c.arrIndex(id, @intCast(base + i));
+    return c.rd32(c.garrElem(id, idx));
+}
+fn coroRegWrite(base: u32, i: u32, v: u32) void {
+    if (coro_regs_arr < 0) return;
+    const id: u32 = @intCast(coro_regs_arr);
+    if (id >= c.n_arrs or c.arr_ent[id] != 0xFF) return;
+    const idx = c.arrIndex(id, @intCast(base + i));
+    c.wr32(c.garrElem(id, idx), v);
+}
+pub fn coroReadFp() u32 {
+    if (coro_tf_fp < 0) return 0;
+    return @bitCast(ent.globalLoad(@intCast(coro_tf_fp)));
+}
+pub fn coroWriteFp(v: u32) void {
+    if (coro_tf_fp < 0) return;
+    ent.globalStore(@intCast(coro_tf_fp), @bitCast(v));
+}
+
+pub fn coroAlloc(fn_idx: u32, frame_size: u32, nparams: u32, ret_count: u32, ret_mode: u32, line: u32, col: u32) u32 {
+    var s: u32 = 0;
+    while (s < MAX_COROS) : (s += 1) {
+        if (coro_state[s] == CORO_FREE) {
+            coro_state[s] = CORO_SUSPENDED;
+            coro_started[s] = false;
+            coro_fn[s] = fn_idx;
+            coro_frame_size[s] = @min(frame_size, MAX_CORO_FRAME);
+            coro_nparams[s] = nparams;
+            coro_ret_count[s] = ret_count;
+            coro_ret_mode[s] = ret_mode;
+            coro_base[s] = 0;
+            coro_pc[s] = 0;
+            coro_arg_len[s] = 0;
+            coro_pcall_depth[s] = 0;
+            return s + 1;
+        }
+    }
+    setError(8, 0, 0, line, col, 1);
+    return 0;
+}
+
+pub fn coroLookup(tag: u32, pay: u32) ?u32 {
+    if (tag != 1) return null;
+    const x: f32 = @bitCast(pay);
+    const t = @trunc(x);
+    if (x != t or x < 1.0 or x > @as(f32, @floatFromInt(MAX_COROS))) return null;
+    const s: u32 = @intFromFloat(x - 1.0);
+    if (s >= MAX_COROS or coro_state[s] == CORO_FREE) return null;
+    return s;
+}
+
+pub fn coroSpillOut(slot: u32, base: u32, fs_in: u32) void {
+    const fs = @min(fs_in, MAX_CORO_FRAME);
+    var i: u32 = 0;
+    while (i < fs) : (i += 1) {
+        coro_spill[slot][i] = @bitCast(coroRegRead(base, i));
+        coroRegWrite(base, i, 0);
+    }
+}
+pub fn coroSpillIn(slot: u32, base: u32, fs_in: u32) void {
+    const fs = @min(fs_in, MAX_CORO_FRAME);
+    var i: u32 = 0;
+    while (i < fs) : (i += 1) {
+        coroRegWrite(base, i, @bitCast(coro_spill[slot][i]));
+    }
+}
+pub fn coroZeroRegion(base: u32, fs_in: u32) void {
+    const fs = @min(fs_in, MAX_CORO_FRAME);
+    var i: u32 = 0;
+    while (i < fs) : (i += 1) coroRegWrite(base, i, 0);
+}
+pub fn coroActiveSlot() ?u32 {
+    if (coro_stack_len == 0) return null;
+    return coro_stack[coro_stack_len - 1];
+}
+pub fn coroPcallEnter() void {
+    if (coroActiveSlot()) |s| coro_pcall_depth[s] += 1;
+}
+pub fn coroPcallLeave() void {
+    if (coroActiveSlot()) |s| if (coro_pcall_depth[s] > 0) { coro_pcall_depth[s] -= 1; };
+}
+pub fn coroActivePcallDepth() u32 {
+    if (coroActiveSlot()) |s| return coro_pcall_depth[s];
+    return 0;
 }
