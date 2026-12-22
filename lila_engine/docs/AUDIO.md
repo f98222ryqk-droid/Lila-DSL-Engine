@@ -969,3 +969,23 @@ No Opus PCM decode is implemented in this slice. This is the parse layer that
   was decoded or listened to. Wasm OPUS on carries the parser/probe only, not
   a decoder. Hardware playback was not tested (headless CPU). Opus decode,
   mixer routing and listening remain open for 14d-2.
+
+## Slice 14d-2a — Opus entropy core
+
+- `runtime/src/opus_range.zig` is the integer-only range decoder for Opus
+  packets, matching libopus entropy decoding (`bitLogp`, `icdf`, `uint`, raw
+  backward `bits`, Laplace, `tellFrac`).
+- `runtime/src/opus_celt_tables.zig` holds the checked-in fixed-point CELT
+  tables for 48 kHz, 21 bands: band edges/log widths/means, energy predictor
+  and beta Q15, entropy model, allocation and cache tables, TF/spread/bit
+  interleave tables, Q15 window/cosine tables, Q30 exp2 table and PVQ U table.
+- `scripts/test_opus_celt_core.sh` (also run by `scripts/test_audio.sh`):
+  PASS=6 FAIL=0. It reads `tests/audio/opus_music.opus`, extracts packet 2
+  (469 B), pins its first 24 bytes, and compares the range decoder bit for
+  bit against the pinned libopus trace (`tell 1 -> 14`, 12 bit results
+  `111111001011`, spread `icdf=2`). Two sabotage legs (`icdf-short`,
+  `bitlog-invert`) assert their markers land before compile and both fail the
+  test.
+- Not implemented in 14d-2a: CELT decode to PCM, SILK/hybrid
+  `E_OPUS_UNSUPPORTED_MODE`, `scripts/test_opus_decode.sh`, mixer playback,
+  timings and Wasm sizes (mixer routing and pins are 14d-2b).

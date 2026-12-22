@@ -166,3 +166,36 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   `1,081,598 B` / `32a23fd8...` unchanged. Existing state/render goldens
   unchanged. No 3-strike reset; only one test-harness bug (SRAM slot vs cell
   index) fixed on the first Opus gate run.
+
+# Slice 14d-2a — Opus entropy core (range decoder + CELT tables)
+
+- Implemented `runtime/src/opus_range.zig`: integer-only RFC 6716 / libopus
+  compatible range decoder (`init`, `decode`, `decodeBin`, `update`,
+  `bitLogp`, `icdf`, `uint`, raw backward `bits`, Laplace and `tellFrac`).
+  The `icdf` loop now follows `do { t = s; s = table[++ret]*ext; } while
+  (d < s); val = d - s; rng = t - s;` exactly.
+- Added checked-in fixed-point CELT tables in
+  `runtime/src/opus_celt_tables.zig`: eBands, logN400, eMeans Q4, predictor and
+  beta coefficients, eProbModel, band allocation, cache tables, TF/spread/
+  bit-interleave tables, window120 Q15, cosine Q15, exp2 Q30, PVQ U table and
+  the two small tables `log2FracTable` and `exp2Table8`. No floating point is
+  used in the decode path. Tables were converted once offline from libopus
+  constants and are fixed data.
+- `runtime/src/opus_celt_core_test.zig` reads the real fixture
+  `tests/audio/opus_music.opus` (7,295 B, sha256 `34593252...`), extracts its
+  first audio packet (packet 2, 469 B, TOC `0xfc`), pins the first 24 payload
+  bytes, and checks the range decoder bit for bit against the libopus trace:
+  `tell=1`, 12 `bitLogp(1)` results `111111001011`, `icdf(spreadIcdf,5)=2`,
+  final `tell=14`; table invariants are also asserted.
+- Gate `scripts/test_opus_celt_core.sh` (folded into `scripts/test_audio.sh`):
+  **PASS=6 FAIL=0**. Two anti-vacuous legs patch a temp source copy, assert
+  the marker is present before compile, and require the sabotaged test to
+  fail: (1) `icdf-short` changes `if (d >= s)` to `if (true)` with marker
+  `SABOTAGE_ICDF_SHORT_LANDED`; (2) `bitlog-invert` negates `d < s` with
+  marker `SABOTAGE_BITLOG_INVERT_LANDED`. Both landed before compile and both
+  were caught by a test mismatch.
+- Not implemented in this commit: CELT PCM decode (`opus_celt.zig`),
+  SILK/hybrid `E_OPUS_UNSUPPORTED_MODE`, reference PCM comparison, and
+  `scripts/test_opus_decode.sh`. Mixer wiring, timings and Wasm size remain
+  for 14d-2b. No engine source or binary changed; existing golden hashes and
+  Wasm pins are unchanged.
