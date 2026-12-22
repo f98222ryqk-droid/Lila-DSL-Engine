@@ -645,3 +645,78 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   checker/optimizer; completion, hover, formatting, rename, references,
   workspace symbols, nested-function symbols and cross-file definition are
   not done.
+
+# Slice 15e — Lua metatables, `__index` and `__newindex`
+
+- **Builtins**: `setmetatable(t, mt)`, `getmetatable(t)`, `rawget(t, k)`,
+  `rawset(t, k, v)` in `front/lua.rs`, `front/lua_lower.rs`, `lila_ssa.rs` and
+  `codegen.rs`. Named errors: `E_LUA_MT_BAD_TABLE` (first arg not a table),
+  `E_LUA_MT_BAD_VALUE` (mt arg / field value wrong type or unmarked function),
+  `E_LUA_MT_NOT_TABLE` (mt-aware index on non-table), `E_LUA_MT_DEPTH`
+  (metatable chain over 8, with line and column). Uncaught lines are
+  `E_LUA_MT_*:line:col: message` after the unified runtime line.
+- **Lookup/write rules**: `__index` table (recursive) or function `f(t,k)`;
+  `__newindex` table (recursive) or function `f(t,k,v)`; raw get/set bypass;
+  `setmetatable` returns `t`; `getmetatable` returns nil on a plain table;
+  `t[k]=nil`, `#t`, `type()`, `print` unchanged. `__call`, `__len`,
+  `__tostring`, `__eq`, `__lt`, `__add` and arithmetic metamethods are not
+  added and behave as plain misses (documented in `docs/FRONTENDS.md`).
+- **Storage**: metatable links use the hashed tail of existing `__ssa_regs`
+  cells `16000..16383` (192 slots x 2 cells, `[table_handle+1,
+  metatable_handle]`, 0 free). These cells are zero in all existing fixtures;
+  no table layout moved. Only `uses_mt` sources (a `setmetatable` in source)
+  take the new path; old table get/set code and all 17 pinned 15a/15b/15c
+  hashes are unchanged. Cost: 384 cells (1,536 B) reserved at the tail of the
+  existing 16,384-cell array when metatables are present.
+- **Function metamethods**: marked in `meta_fn_ids`; their SSA/VM ABI expands
+  each dynamic value into payload/tag params and returns two cells through
+  the result buffer; closure payload carries bit `0x40000000`. Calls use
+  `luaProtectedExec`, so pcall catches metatable errors and resets the result
+  buffer before each call.
+- **Selectors**: `LUA_OP` selectors 48..65 only (regs, keys, setmeta,
+  getmeta tag/pay, rawget str/num tag/pay, rawset str/num, mt get str/num
+  pay/tag, mt set str/num, mt check table). No new opcode, no wire change.
+- **Determinism fix**: `keep_live` iterated HashMap values, giving
+  non-repeatable `.lua` cart bytes for loops with multiple live values and
+  failing the AOT cart-hash guard. Live registers are now sorted by register
+  before `emit_keep`; repeated builds are byte-identical.
+- **Fixtures**: 10 new `.lua` + matching `.lila` (`mt_index_table`,
+  `mt_index_func`, `mt_chain`, `mt_newindex_table`, `mt_newindex_func`,
+  `mt_raw_bypass`, `mt_setmeta_return`, `mt_getmeta_plain`, `mt_nil_remove`,
+  `mt_depth_over`) and 4 uncaught probes. 60-tick hashes, equal `.lua`/`.lila`
+  and Zig/C AOT/LLVM AOT: `0x122DF3DE5FE78651`, `0xF5DE5013007A851B`,
+  `0xAC71FA3A5529A79A`, `0x44A0DD4F96D774E2`, `0xFAF985AC603CCB8A`,
+  `0x1AFADBACC617150A`, `0x1857C244919BEF2A`, `0x2BF25A09FF341618`,
+  `0xC0CB19B03F9B3F52`, `0xAD221D7FFA29F7C5`.
+- **Old hashes before = after** (17, all unchanged): samehash
+  `0x60E229ADD1DADA5D`, nil_global `0x9080ECE9DE78D5A9`, nil_remove
+  `0x0A2B681AE2A3F076`, missing_key `0xEE14EBC5AF93414A`, string_eq_order
+  `0xEA8D331522013804`, string_len `0x234AA42195CA871F`, type_all
+  `0x4EBB3B193333BB66`, print_nil_string `0xBD92ED2014F92483`, string_index_eq
+  `0x5FDA47D50A83B9EB`, error_string `0x580B5D5EF465B75B`, error_number
+  `0xA86526961C9EE2E7`, error_table `0xDBE32C261237B820`, assert_both
+  `0x99E2EB58E108EA11`, pcall_multi `0xA64E1D3E4EE23751`, pcall_runtime
+  `0x44585ACDEDAEA73F`, pcall_nested `0xC2E8261456D1FA42`, xpcall_handler
+  `0xCBCE6FF6BEE02458`.
+- **Gate**: `scripts/test_lua_frontend.sh` extended with fixtures, AOT pairs,
+  uncaught cases and 3 new sabotage legs, each marker asserted landed before
+  build and each gate-red: `__index` never consulted (mt_index_table output
+  `[nil,nil,0,nil]`), `__newindex` writes original table (fixture output
+  changes), depth cap removed (mt_depth_over output `[1,true,nil]`). Wasm:
+  LUA off **1,081,598 B** sha256 `32a23fd8...` (pin unchanged); on **1,101,751
+  B** sha256 `324ffe76...` (+20,153 B); dead-strip off build byte-identical to
+  pin. Pool cart unchanged.
+- **Gate sweep (all green)**: own `scripts/test_lua_frontend.sh` PASS=442
+  FAIL=0 (all 12 sabotage legs landed before build and went red; Wasm LUA off
+  1,081,598 B / on 1,101,751 B, delta +20,153 B, dead-strip byte-identical);
+  `cargo test --release` from `compiler/` 449 + 195 passed, 0 failed, 2
+  ignored; `scripts/test_state_gate.sh` 90/90 hashes and 9/9 snapshots;
+  `scripts/test_fp_rules.sh` PASS; `scripts/render_gate.sh --strict` ALL
+  GREEN; full `scripts/test_audio.sh` rc=0 (D1, audio14 30/0, audio_fx 48/0,
+  Vorbis 25/0, Ogg playback 41/0, opus parse 74/0, celt core 6/0, opus
+  decode 76/0). Feature gates: `test_input_actions` 51/0,
+  `test_scene_format` 22/0, `test_editor_gizmo` 19/0, `test_editor_shell`
+  26/0, `test_time_travel` 17/0, `test_dev_reload` 20/0, `test_lsp` 33/0
+  (the dev-reload gate flaked once under audio-gate CPU load and passed 20/0
+  when rerun alone). `build/render_gate` restored; only intended source,
+  docs, script and test files committed.

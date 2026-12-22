@@ -424,6 +424,130 @@ fn luaXpcallOp(tfn: u32, tmode: u32, hfn: u32, hmode: u32, want: u32, args: []co
     }
 }
 
+const LuaMtPair = struct { tag: u32, pay: u32 };
+
+fn luaMtErr(code: u32, line: u32, col: u32) LuaMtPair {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        lr.setError(code, 0, 0, line, col, 1);
+    }
+    st().halted = true;
+    return .{ .tag = 0, .pay = 0 };
+}
+
+fn luaCallMetaFn(fn_pay: u32, cells: []const i32, line: u32, col: u32) LuaMtPair {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        if ((fn_pay & 0x40000000) == 0) return luaMtErr(5, line, col);
+        const fi = fn_pay & 0x3FFFFFFF;
+        lr.resReset();
+        const r = luaProtectedExec(fi, cells);
+        if (!r.ok) return .{ .tag = 0, .pay = 0 };
+        return .{ .tag = lr.resGetTag(0), .pay = lr.resGetPay(0) };
+    }
+    return .{ .tag = 0, .pay = 0 };
+}
+
+fn luaMtSetMeta(t_tag: u32, t_pay: u32, mt_tag: u32, mt_pay: u32, line: u32, col: u32) void {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        if (t_tag != 3) { _ = luaMtErr(4, line, col); return; }
+        if (mt_tag != 3 and mt_tag != 0) { _ = luaMtErr(5, line, col); return; }
+        lr.mtLinkSet(t_pay, if (mt_tag == 3) mt_pay else 0xFFFFFFFF);
+    }
+}
+
+fn luaMtGetMeta(t_tag: u32, t_pay: u32, line: u32, col: u32) LuaMtPair {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        if (t_tag != 3) return luaMtErr(4, line, col);
+        const mt = lr.mtLinkGet(t_pay);
+        if (mt == 0xFFFFFFFF) return .{ .tag = 0, .pay = 0 };
+        return .{ .tag = 3, .pay = mt };
+    }
+    return .{ .tag = 0, .pay = 0 };
+}
+
+fn luaMtRawGet(t_tag: u32, t_pay: u32, str_key: bool, key_bits: u32, line: u32, col: u32) LuaMtPair {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        if (t_tag != 3) return luaMtErr(4, line, col);
+        return .{ .tag = lr.tableGetTag(t_pay, str_key, key_bits), .pay = lr.tableGetPay(t_pay, str_key, key_bits) };
+    }
+    return .{ .tag = 0, .pay = 0 };
+}
+
+fn luaMtRawSet(t_tag: u32, t_pay: u32, str_key: bool, key_bits: u32, v_tag: u32, v_pay: u32, line: u32, col: u32) void {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        if (t_tag != 3) { _ = luaMtErr(4, line, col); return; }
+        lr.tableSetTag(t_pay, str_key, key_bits, v_tag, v_pay);
+    }
+}
+
+fn luaMtGet(h_in: u32, str_key: bool, key_bits: u32, line: u32, col: u32) LuaMtPair {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        var h = h_in;
+        var depth: u32 = 0;
+        while (true) {
+            const rt = lr.tableGetTag(h, str_key, key_bits);
+            if (rt != 0) return .{ .tag = rt, .pay = lr.tableGetPay(h, str_key, key_bits) };
+            const mt = lr.mtLinkGet(h);
+            if (mt == 0xFFFFFFFF) return .{ .tag = 0, .pay = 0 };
+            depth += 1;
+            if (depth > 8) return luaMtErr(7, line, col);
+            const fidx = lr.mtKeyIndex();
+            const ft = lr.tableGetTag(mt, true, fidx);
+            if (ft == 0) return .{ .tag = 0, .pay = 0 };
+            if (ft == 3) { h = lr.tableGetPay(mt, true, fidx); continue; }
+            if (ft == 5) {
+                const fp = lr.tableGetPay(mt, true, fidx);
+                var cells = [4]i32{ @bitCast(h), 3, @bitCast(key_bits), if (str_key) 4 else 1 };
+                return luaCallMetaFn(fp, &cells, line, col);
+            }
+            return luaMtErr(5, line, col);
+        }
+    }
+    return .{ .tag = 0, .pay = 0 };
+}
+
+fn luaMtSet(h_in: u32, str_key: bool, key_bits: u32, v_tag: u32, v_pay: u32, line: u32, col: u32) void {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        var h = h_in;
+        var depth: u32 = 0;
+        while (true) {
+            if (lr.tableGetTag(h, str_key, key_bits) != 0) {
+                lr.tableSetTag(h, str_key, key_bits, v_tag, v_pay);
+                return;
+            }
+            const mt = lr.mtLinkGet(h);
+            if (mt == 0xFFFFFFFF) {
+                lr.tableSetTag(h, str_key, key_bits, v_tag, v_pay);
+                return;
+            }
+            depth += 1;
+            if (depth > 8) { _ = luaMtErr(7, line, col); return; }
+            const fidx = lr.mtKeyNewindex();
+            const ft = lr.tableGetTag(mt, true, fidx);
+            if (ft == 0) {
+                lr.tableSetTag(h, str_key, key_bits, v_tag, v_pay);
+                return;
+            }
+            if (ft == 3) { h = lr.tableGetPay(mt, true, fidx); continue; }
+            if (ft == 5) {
+                const fp = lr.tableGetPay(mt, true, fidx);
+                var cells = [6]i32{ @bitCast(h), 3, @bitCast(key_bits), if (str_key) 4 else 1, @bitCast(v_pay), @intCast(v_tag) };
+                _ = luaCallMetaFn(fp, &cells, line, col);
+                return;
+            }
+            _ = luaMtErr(5, line, col);
+            return;
+        }
+    }
+}
+
 pub fn luaErrorPending() bool {
     if (comptime c.LUA) return @import("lua_rt.zig").errorActive();
     return false;
@@ -1298,6 +1422,155 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                         _ = pop();
                         lua_rt.setError(3, 0, 0, line, col, 1);
                         st().halted = true;
+                    },
+                    48 => {
+                        const arr = pop();
+                        lua_rt.mtSetRegs(arr);
+                    },
+                    49 => {
+                        const nidx: u32 = @bitCast(pop());
+                        const idx: u32 = @bitCast(pop());
+                        lua_rt.mtSetKeys(idx, nidx);
+                    },
+                    50 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const mp: u32 = @bitCast(pop());
+                        const mtg: u32 = @bitCast(pop());
+                        const tp: u32 = @bitCast(pop());
+                        const tt: u32 = @bitCast(pop());
+                        luaMtSetMeta(tt, tp, mtg, mp, line, col);
+                    },
+                    51 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const tp: u32 = @bitCast(pop());
+                        const tt: u32 = @bitCast(pop());
+                        const r = luaMtGetMeta(tt, tp, line, col);
+                        push(@intCast(r.tag));
+                    },
+                    52 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const tp: u32 = @bitCast(pop());
+                        const tt: u32 = @bitCast(pop());
+                        const r = luaMtGetMeta(tt, tp, line, col);
+                        push(@bitCast(r.pay));
+                    },
+                    53 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const tp: u32 = @bitCast(pop());
+                        const tt: u32 = @bitCast(pop());
+                        const r = luaMtRawGet(tt, tp, true, key, line, col);
+                        push(@intCast(r.tag));
+                    },
+                    54 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const tp: u32 = @bitCast(pop());
+                        const tt: u32 = @bitCast(pop());
+                        const r = luaMtRawGet(tt, tp, true, key, line, col);
+                        push(@bitCast(r.pay));
+                    },
+                    55 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const tp: u32 = @bitCast(pop());
+                        const tt: u32 = @bitCast(pop());
+                        const r = luaMtRawGet(tt, tp, false, key, line, col);
+                        push(@intCast(r.tag));
+                    },
+                    56 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const tp: u32 = @bitCast(pop());
+                        const tt: u32 = @bitCast(pop());
+                        const r = luaMtRawGet(tt, tp, false, key, line, col);
+                        push(@bitCast(r.pay));
+                    },
+                    57 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const vp: u32 = @bitCast(pop());
+                        const vt: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const tp: u32 = @bitCast(pop());
+                        const tt: u32 = @bitCast(pop());
+                        luaMtRawSet(tt, tp, true, key, vt, vp, line, col);
+                    },
+                    58 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const vp: u32 = @bitCast(pop());
+                        const vt: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const tp: u32 = @bitCast(pop());
+                        const tt: u32 = @bitCast(pop());
+                        luaMtRawSet(tt, tp, false, key, vt, vp, line, col);
+                    },
+                    59 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const h: u32 = @bitCast(pop());
+                        const r = luaMtGet(h, true, key, line, col);
+                        push(@bitCast(r.pay));
+                    },
+                    60 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const h: u32 = @bitCast(pop());
+                        const r = luaMtGet(h, true, key, line, col);
+                        push(@intCast(r.tag));
+                    },
+                    61 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const h: u32 = @bitCast(pop());
+                        const r = luaMtGet(h, false, key, line, col);
+                        push(@bitCast(r.pay));
+                    },
+                    62 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const h: u32 = @bitCast(pop());
+                        const r = luaMtGet(h, false, key, line, col);
+                        push(@intCast(r.tag));
+                    },
+                    63 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const vp: u32 = @bitCast(pop());
+                        const vt: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const h: u32 = @bitCast(pop());
+                        luaMtSet(h, true, key, vt, vp, line, col);
+                    },
+                    64 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const vp: u32 = @bitCast(pop());
+                        const vt: u32 = @bitCast(pop());
+                        const key: u32 = @bitCast(pop());
+                        const h: u32 = @bitCast(pop());
+                        luaMtSet(h, false, key, vt, vp, line, col);
+                    },
+                    65 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        if (tag != 3) {
+                            lua_rt.setError(6, 0, 0, line, col, 1);
+                            st().halted = true;
+                        }
                     },
                     else => {},
                 }

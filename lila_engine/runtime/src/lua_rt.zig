@@ -73,6 +73,73 @@ var err_col: u32 = 0;
 var err_code: u32 = 0;
 var err_level: i32 = 1;
 
+// ---------------- Slice 15e: metatable link table (hashed __ssa_regs tail) ---------------- //
+// Links live in the reserved tail of the existing hidden global array
+// `__ssa_regs` (hashed c.mem, cells 16000..16383), not in OutArena table
+// payloads.  Each occupied slot is [table_handle+1, metatable_handle];
+// zero in both cells means free.  The tail is zero in every 15a/15b/15c
+// fixture, so every existing pinned hash stays identical.
+const MT_BASE: u32 = 16000;
+const MT_SLOTS: u32 = 192;
+const MT_NONE: u32 = 0xFFFFFFFF;
+var mt_regs_arr: i32 = -1;
+var mt_key_index: u32 = 0;
+var mt_key_newindex: u32 = 0;
+
+pub fn mtSetRegs(arr: i32) void { mt_regs_arr = arr; }
+pub fn mtSetKeys(index_idx: u32, newindex_idx: u32) void {
+    mt_key_index = index_idx;
+    mt_key_newindex = newindex_idx;
+}
+pub fn mtKeyIndex() u32 { return mt_key_index; }
+pub fn mtKeyNewindex() u32 { return mt_key_newindex; }
+
+fn mtRead(i: u32) u32 {
+    if (mt_regs_arr < 0) return 0;
+    const id: u32 = @intCast(mt_regs_arr);
+    if (id >= c.n_arrs or c.arr_ent[id] != 0xFF) return 0;
+    const idx = c.arrIndex(id, @intCast(MT_BASE + i));
+    return c.rd32(c.garrElem(id, idx));
+}
+fn mtWrite(i: u32, v: u32) void {
+    if (mt_regs_arr < 0) return;
+    const id: u32 = @intCast(mt_regs_arr);
+    if (id >= c.n_arrs or c.arr_ent[id] != 0xFF) return;
+    const idx = c.arrIndex(id, @intCast(MT_BASE + i));
+    c.wr32(c.garrElem(id, idx), v);
+}
+
+pub fn mtLinkGet(h: u32) u32 {
+    var s: u32 = 0;
+    while (s < MT_SLOTS) : (s += 1) {
+        const enc = mtRead(s * 2);
+        if (enc == 0) continue;
+        if (enc -% 1 == h) return mtRead(s * 2 + 1);
+    }
+    return MT_NONE;
+}
+
+pub fn mtLinkSet(h: u32, mt: u32) void {
+    var free_slot: u32 = MT_SLOTS;
+    var s: u32 = 0;
+    while (s < MT_SLOTS) : (s += 1) {
+        const enc = mtRead(s * 2);
+        if (enc == h +% 1) {
+            if (mt == MT_NONE) {
+                mtWrite(s * 2, 0);
+                mtWrite(s * 2 + 1, 0);
+            } else {
+                mtWrite(s * 2 + 1, mt);
+            }
+            return;
+        }
+        if (enc == 0 and free_slot == MT_SLOTS) free_slot = s;
+    }
+    if (mt == MT_NONE or free_slot == MT_SLOTS) return;
+    mtWrite(free_slot * 2, h +% 1);
+    mtWrite(free_slot * 2 + 1, mt);
+}
+
 pub fn clearError() void { err_active = false; }
 pub fn errorActive() bool { return err_active; }
 pub fn setError(code: u32, tag_in: u32, pay: u32, line: u32, col: u32, level: i32) void {
@@ -99,6 +166,10 @@ pub fn printUncaughtError() void {
     if (err_code == 1) runtimeErrorIndexNil();
     if (err_code == 2) runtimeErrorIndexNonTable();
     if (err_code == 3) emit("E_LUA_RUNTIME_CALL_NON_FUNCTION: attempt to call a non-function value\n", .{});
+    if (err_code == 4) emit("E_LUA_MT_BAD_TABLE:{d}:{d}: table expected\n", .{ err_line, err_col });
+    if (err_code == 5) emit("E_LUA_MT_BAD_VALUE:{d}:{d}: bad metatable value\n", .{ err_line, err_col });
+    if (err_code == 6) emit("E_LUA_MT_NOT_TABLE:{d}:{d}: attempt to index a non-table value\n", .{ err_line, err_col });
+    if (err_code == 7) emit("E_LUA_MT_DEPTH:{d}:{d}: metatable chain exceeds depth 8\n", .{ err_line, err_col });
 }
 
 fn rd(h: u32, off: u32) u32 {

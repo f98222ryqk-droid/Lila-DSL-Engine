@@ -1,0 +1,1 @@
+setmetatable(5, {})

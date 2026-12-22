@@ -1,0 +1,23 @@
+game { title: "LUA" width: 96 height: 64 wrap: false }
+global {
+  arr u32[26] __lua_strpool = [10,0,3,9,15,20,28,35,42,52,53,54,1852598638,1700949365,1920234354,1952935529,1701601889,1668183398,1852795252,1819242338,1601069413,1684957535,1600092261,1769432430,2019910766,29050];
+  arr u32[16384] __ssa_regs;
+  __ssa_fp: u16 = 0
+  done: f32 = 0.0
+}
+fn init() {
+  __ssa_regs[100] = 0;
+  let base = (126 + __ssa_regs[100]) * 127 - 2;
+  __ssa_regs[0] = 4096;
+  __ssa_regs[0] = 1090519040;
+  __ssa_regs[0] = 1082130432;
+  __ssa_regs[0] = 1073741824;
+  __ssa_regs[0] = 1086324736;
+  __ssa_regs[0] = 0;
+  __ssa_regs[base] = 4;
+  __ssa_regs[base + 1] = 1;
+  done = 6.0f;
+  call lua_pad(242);
+}
+fn update() {
+}

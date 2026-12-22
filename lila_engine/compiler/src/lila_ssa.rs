@@ -467,6 +467,15 @@ const BUILTINS: &[&str] = &[
     "lua_pcall", "lua_xpcall", "lua_reset", "lua_ret_push",
     "lua_res_get_pay", "lua_res_get_tag", "lua_check_table_long",
     "lua_error_long", "lua_call_non_function_long",
+    // Slice 15e metatables (LUA_OP selectors 48..65).
+    "lua_mt_regs", "lua_mt_keys", "lua_mt_setmeta",
+    "lua_mt_getmeta_tag", "lua_mt_getmeta_pay",
+    "lua_mt_rawget_str_tag", "lua_mt_rawget_str_pay",
+    "lua_mt_rawget_num_tag", "lua_mt_rawget_num_pay",
+    "lua_mt_rawset_str", "lua_mt_rawset_num",
+    "lua_mt_get_str_pay", "lua_mt_get_str_tag",
+    "lua_mt_get_num_pay", "lua_mt_get_num_tag",
+    "lua_mt_set_str", "lua_mt_set_num", "lua_mt_check_table",
 ];
 
 fn is_lua_dynamic_builtin(name: &str) -> bool {
@@ -483,6 +492,10 @@ fn is_lua_void_builtin(name: &str) -> bool {
         || name.starts_with("lua_error_pos_") || name == "lua_error_long"
         || name.starts_with("lua_call_non_function_pos_") || name == "lua_call_non_function_long"
         || name == "lua_reset" || name == "lua_ret_push"
+        || name == "lua_mt_regs" || name == "lua_mt_keys" || name == "lua_mt_setmeta"
+        || name == "lua_mt_rawset_str" || name == "lua_mt_rawset_num"
+        || name == "lua_mt_set_str" || name == "lua_mt_set_num"
+        || name == "lua_mt_check_table"
 }
 
 /// Static verifier — see the module docs for the exact checks.

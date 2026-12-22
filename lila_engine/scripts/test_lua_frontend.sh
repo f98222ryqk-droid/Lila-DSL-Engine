@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# scripts/test_lua_frontend.sh — Slice 15c: Lua errors and pcall.
+# scripts/test_lua_frontend.sh — Slices 15a-15e: Lua surface, values, errors, pcall, metatables.
 #
 # Proves:
 #   - the Lua subset lowers to LILA-SSA and every emitted module passes the
 #     static verifier (E_SSA_* rejections stay named)
-#   - 25 deterministic .lua fixtures produce their pinned outputs through the
+#   - 35 deterministic .lua fixtures produce their pinned outputs through the
 #     LUA_OP bridge (15a surface + 15b values + 15c error/assert/pcall/xpcall)
 #   - dynamic string building returns exact E_LUA_UNSUPPORTED_DYNAMIC_STRING
 #     with line:column; debug and traceback stay named unsupported errors
@@ -15,7 +15,7 @@
 #   - Wasm size with LUA off (default pin unchanged), LUA on, and the
 #     pool-bearing cart size; dead-strip proof: an off build succeeds with
 #     lua_rt.zig replaced by @compileError
-#   - 9 anti-vacuous sabotage legs (6 from 15a/15b + 3 new for 15c), each
+#   - 12 anti-vacuous sabotage legs (15a/15b/15c + 3 new for 15e), each
 #     asserted landed before build/run and each made to fail a pinned output
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,7 +43,7 @@ grep -q 'pub const LUA: bool = true;' "$TMP/rt_on/engine_config.zig" || bad "LUA
 grep -q 'pub const LUA: bool = false;' "$TMP/rt_off/engine_config.zig" || bad "LUA=false missing in rt_off"
 
 # --- AOT sources (fast): .lua and .lila cart for samehash + all 8 pinned -----
-PAIR_FILES="samehash.lua samehash.lila nil_global.lua nil_global.lila nil_remove.lua nil_remove.lila missing_key.lua missing_key.lila string_eq_order.lua string_eq_order.lila string_len.lua string_len.lila type_all.lua type_all.lila print_nil_string.lua print_nil_string.lila string_index_eq.lua string_index_eq.lila error_string.lua error_string.lila error_number.lua error_number.lila error_table.lua error_table.lila assert_both.lua assert_both.lila pcall_multi.lua pcall_multi.lila pcall_runtime.lua pcall_runtime.lila pcall_nested.lua pcall_nested.lila xpcall_handler.lua xpcall_handler.lila"
+PAIR_FILES="samehash.lua samehash.lila nil_global.lua nil_global.lila nil_remove.lua nil_remove.lila missing_key.lua missing_key.lila string_eq_order.lua string_eq_order.lila string_len.lua string_len.lila type_all.lua type_all.lila print_nil_string.lua print_nil_string.lila string_index_eq.lua string_index_eq.lila error_string.lua error_string.lila error_number.lua error_number.lila error_table.lua error_table.lila assert_both.lua assert_both.lila pcall_multi.lua pcall_multi.lila pcall_runtime.lua pcall_runtime.lila pcall_nested.lua pcall_nested.lila xpcall_handler.lua xpcall_handler.lila mt_index_table.lua mt_index_table.lila mt_index_func.lua mt_index_func.lila mt_chain.lua mt_chain.lila mt_newindex_table.lua mt_newindex_table.lila mt_newindex_func.lua mt_newindex_func.lila mt_raw_bypass.lua mt_raw_bypass.lila mt_setmeta_return.lua mt_setmeta_return.lila mt_getmeta_plain.lua mt_getmeta_plain.lila mt_nil_remove.lua mt_nil_remove.lila mt_depth_over.lua mt_depth_over.lila"
 mkdir -p "$TMP/aot"
 for src in $PAIR_FILES; do
   key="${src//./_}"
@@ -59,7 +59,7 @@ for src in $PAIR_FILES; do
 done
 
 # --- sabotage runtime copies: patch, assert marker landed BEFORE build ------
-for d in sab_mod sab_tbl sab_arg sab_nil sab_miss sab_str sab_pcall sab_errnil sab_exit0; do
+for d in sab_mod sab_tbl sab_arg sab_nil sab_miss sab_str sab_pcall sab_errnil sab_exit0 sab_mtidx sab_mtnew sab_mtdepth; do
   mkdir -p "$TMP/$d"
   cp -r "$TMP/rt_on/." "$TMP/$d/"
 done
@@ -124,6 +124,24 @@ patch("sab_exit0/runner.zig",
  "        vm.reportUncaughtLuaError();\n        std.process.exit(1);",
  "        vm.reportUncaughtLuaError();\n        std.process.exit(0); // SABOTAGE_LUA_UNCAUGHT_EXIT0_LANDED",
  "checkLuaError exit")
+
+# (15e leg a) __index is never consulted (missing raw key always nil)
+patch("sab_mtidx/vm.zig",
+ "            const ft = lr.tableGetTag(mt, true, fidx);\n            if (ft == 0) return .{ .tag = 0, .pay = 0 };",
+ "            const ft = lr.tableGetTag(mt, true, fidx) & 0; // SABOTAGE_LUA_MT_INDEX_LANDED\n            if (ft == 0) return .{ .tag = 0, .pay = 0 };",
+ "luaMtGet __index table field")
+
+# (15e leg b) __newindex writes the original table instead of the __newindex table
+patch("sab_mtnew/vm.zig",
+ "            const fidx = lr.mtKeyNewindex();\n            const ft = lr.tableGetTag(mt, true, fidx);\n            if (ft == 0) {\n                lr.tableSetTag(h, str_key, key_bits, v_tag, v_pay);\n                return;\n            }\n            if (ft == 3) { h = lr.tableGetPay(mt, true, fidx); continue; }",
+ "            const fidx = lr.mtKeyNewindex();\n            const ft = lr.tableGetTag(mt, true, fidx);\n            if (ft == 0) {\n                lr.tableSetTag(h, str_key, key_bits, v_tag, v_pay);\n                return;\n            }\n            if (ft == 3) { h = h_in; lr.tableSetTag(h, str_key, key_bits, v_tag, v_pay); return; } // SABOTAGE_LUA_MT_NEWINDEX_LANDED",
+ "luaMtSet __newindex table")
+
+# (15e leg c) metatable chain depth cap removed
+patch("sab_mtdepth/vm.zig",
+ "            if (depth > 8) return luaMtErr(7, line, col);",
+ "            if (depth > 1000000) return luaMtErr(7, line, col); // SABOTAGE_LUA_MT_DEPTH_LANDED",
+ "luaMtGet depth cap")
 PY
 for pair in "sab_mod/lua_rt.zig:SABOTAGE_LUA_FLOORMOD_LANDED" \
             "sab_tbl/lua_rt.zig:SABOTAGE_LUA_TABLE_HASH_LANDED" \
@@ -133,7 +151,10 @@ for pair in "sab_mod/lua_rt.zig:SABOTAGE_LUA_FLOORMOD_LANDED" \
             "sab_str/lua_rt.zig:SABOTAGE_LUA_STR_FIRST_BYTE_LANDED" \
             "sab_pcall/vm.zig:SABOTAGE_LUA_PCALL_TRUE_LANDED" \
             "sab_errnil/lua_rt.zig:SABOTAGE_LUA_ERROR_NIL_LANDED" \
-            "sab_exit0/runner.zig:SABOTAGE_LUA_UNCAUGHT_EXIT0_LANDED"; do
+            "sab_exit0/runner.zig:SABOTAGE_LUA_UNCAUGHT_EXIT0_LANDED" \
+            "sab_mtidx/vm.zig:SABOTAGE_LUA_MT_INDEX_LANDED" \
+            "sab_mtnew/vm.zig:SABOTAGE_LUA_MT_NEWINDEX_LANDED" \
+            "sab_mtdepth/vm.zig:SABOTAGE_LUA_MT_DEPTH_LANDED"; do
   f="${pair%%:*}"; m="${pair##*:}"
   if grep -qF "$m" "$TMP/$f"; then
     echo "SABOTAGE $m landed before build/run"
@@ -187,6 +208,15 @@ throttle
 ( cd "$TMP/sab_exit0" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_exit0" ) >"$TMP/build_sab_exit0.log" 2>&1 &
 P_S9=$!
 throttle
+( cd "$TMP/sab_mtidx" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_mtidx" ) >"$TMP/build_sab_mtidx.log" 2>&1 &
+P_S10=$!
+throttle
+( cd "$TMP/sab_mtnew" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_mtnew" ) >"$TMP/build_sab_mtnew.log" 2>&1 &
+P_S11=$!
+throttle
+( cd "$TMP/sab_mtdepth" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_mtdepth" ) >"$TMP/build_sab_mtdepth.log" 2>&1 &
+P_S12=$!
+throttle
 ( cd "$TMP/rt_on" && "$ZIG" build-exe wasm.zig "${ZFLAGS[@]}" -femit-bin="$TMP/w_on.wasm" ) >"$TMP/build_w_on.log" 2>&1 &
 P_WON=$!
 throttle
@@ -211,6 +241,9 @@ wait "$P_S6"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged str-first-byte runne
 wait "$P_S7"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged pcall-true runner" || bad "sabotaged pcall-true runner build failed: $(tail -3 "$TMP/build_sab_pcall.log")"
 wait "$P_S8"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged error-nil runner" || bad "sabotaged error-nil runner build failed: $(tail -3 "$TMP/build_sab_errnil.log")"
 wait "$P_S9"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged uncaught-exit0 runner" || bad "sabotaged uncaught-exit0 runner build failed: $(tail -3 "$TMP/build_sab_exit0.log")"
+wait "$P_S10"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged mt-index runner" || bad "sabotaged mt-index runner build failed: $(tail -3 "$TMP/build_sab_mtidx.log")"
+wait "$P_S11"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged mt-newindex runner" || bad "sabotaged mt-newindex runner build failed: $(tail -3 "$TMP/build_sab_mtnew.log")"
+wait "$P_S12"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged mt-depth runner" || bad "sabotaged mt-depth runner build failed: $(tail -3 "$TMP/build_sab_mtdepth.log")"
 wait "$P_WON"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_on.wasm" ] && ok "built Wasm (LUA on)" || bad "Wasm LUA on build failed: $(tail -3 "$TMP/build_w_on.log")"
 wait "$P_WOFF"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_off.wasm" ] && ok "built Wasm (LUA off)" || bad "Wasm LUA off build failed: $(tail -3 "$TMP/build_w_off.log")"
 wait "$P_WSTRIP"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_strip.wasm" ] && ok "Wasm LUA off builds with lua_rt.zig + pool code disabled (dead-strip proof)" || bad "Wasm off dead-strip build failed: $(tail -3 "$TMP/build_w_strip.log")"
@@ -267,11 +300,21 @@ fixture_expect() {
     pcall_runtime) printf 'false\nnil\nfalse\n9\nfalse\nnil\n' ;;
     pcall_nested) printf 'false\ninner\ntrue\n7\n' ;;
     xpcall_handler) printf 'string\noops\nfalse\n77\n' ;;
+    mt_index_table) printf '10\n20\n30\nnil\n' ;;
+    mt_index_func) printf '12\n42\nnil\nnil\n' ;;
+    mt_chain) printf '9\nnil\nnil\n' ;;
+    mt_newindex_table) printf 'nil\n5\nnil\n7\n' ;;
+    mt_newindex_func) printf '11\n21\nnil\n' ;;
+    mt_raw_bypass) printf '8\n4\n4\nnil\n8\ntrue\n2\n' ;;
+    mt_setmeta_return) printf 'true\ntable\n6\ntrue\n' ;;
+    mt_getmeta_plain) printf 'nil\ntrue\ntable\ntrue\n' ;;
+    mt_nil_remove) printf '3\nnil\n8\n5\n' ;;
+    mt_depth_over) printf '1\nfalse\nnil\n' ;;
     *) return 1 ;;
   esac
 }
 
-FIXTURES="arith_loop closure_capture control_flow functions_recursion generic_for logic_bool math_string numeric_for table_array_hash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq error_string error_number error_table assert_both pcall_multi pcall_runtime pcall_nested xpcall_handler"
+FIXTURES="arith_loop closure_capture control_flow functions_recursion generic_for logic_bool math_string numeric_for table_array_hash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq error_string error_number error_table assert_both pcall_multi pcall_runtime pcall_nested xpcall_handler mt_index_table mt_index_func mt_chain mt_newindex_table mt_newindex_func mt_raw_bypass mt_setmeta_return mt_getmeta_plain mt_nil_remove mt_depth_over"
 if [ -x "$TMP/runner_on" ]; then
   mkdir -p "$TMP/carts"
   for name in $FIXTURES; do
@@ -306,10 +349,14 @@ uncaught_want() { # fixture -> exact pinned stderr line
     uncaught_table) printf 'E_LUA_RUNTIME_ERROR:2:1: table\n' ;;
     uncaught_nil) printf 'E_LUA_RUNTIME_ERROR:2:1: nil\n' ;;
     uncaught_handler) printf 'E_LUA_RUNTIME_ERROR:5:3: handler-raised\n' ;;
+    uncaught_mt_depth) printf 'E_LUA_MT_DEPTH:12:15: metatable chain exceeds depth 8\n' ;;
+    uncaught_mt_bad_table) printf 'E_LUA_MT_BAD_TABLE:1:13: table expected\n' ;;
+    uncaught_mt_bad_value) printf 'E_LUA_MT_BAD_VALUE:5:12: bad metatable value\n' ;;
+    uncaught_mt_not_table) printf 'E_LUA_MT_NOT_TABLE:3:11: attempt to index a non-table value\n' ;;
     *) return 1 ;;
   esac
 }
-UNCAUGHT_FIXTURES="uncaught_error uncaught_number uncaught_table uncaught_nil uncaught_handler"
+UNCAUGHT_FIXTURES="uncaught_error uncaught_number uncaught_table uncaught_nil uncaught_handler uncaught_mt_depth uncaught_mt_bad_table uncaught_mt_bad_value uncaught_mt_not_table"
 if [ -x "$TMP/runner_on" ]; then
   mkdir -p "$TMP/carts" "$TMP/uncaught"
   for name in $UNCAUGHT_FIXTURES; do
@@ -382,7 +429,7 @@ hash_of() { # runner libyte [--aot]
   ( cd "$TMP/hash" && timeout 60 "$1" "$2" --noauto --no-audio --frames 60 --state-hash ${3:-} 2>&1 ) \
     | grep -oE 'state hash: 0x[0-9A-F]+' | tail -1 | awk '{print $NF}'
 }
-HASH_PAIRS="samehash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq error_string error_number error_table assert_both pcall_multi pcall_runtime pcall_nested xpcall_handler"
+HASH_PAIRS="samehash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq error_string error_number error_table assert_both pcall_multi pcall_runtime pcall_nested xpcall_handler mt_index_table mt_index_func mt_chain mt_newindex_table mt_newindex_func mt_raw_bypass mt_setmeta_return mt_getmeta_plain mt_nil_remove mt_depth_over"
 for base in $HASH_PAIRS; do
   luacart="$TMP/hash/$base.lua.libyte"; lilacart="$TMP/hash/$base.lila.libyte"
   if ! "$LILAC" build "$ROOT/tests/lua/$base.lua" -o "$luacart" >"$TMP/hash/$base.lua.build.log" 2>&1; then
@@ -479,6 +526,9 @@ if [ -x "$TMP/runner_sab_exit0" ] && [ -s "$TMP/carts/uncaught_error.libyte" ]; 
     ok "SABOTAGE uncaught error exits 0: gate pinned rc!=0 fails (got rc=$rc)"
   else bad "SABOTAGE uncaught exit0 did not change pinned status (rc=$rc)"; fi
 else bad "SABOTAGE exit0 runner or uncaught cart missing"; fi
+sab_leg "SABOTAGE __index never consulted" "$TMP/runner_sab_mtidx" "mt_index_table"
+sab_leg "SABOTAGE __newindex writes original table" "$TMP/runner_sab_mtnew" "mt_newindex_table"
+sab_leg "SABOTAGE metatable depth cap removed" "$TMP/runner_sab_mtdepth" "mt_depth_over"
 
 echo "lua frontend gate: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

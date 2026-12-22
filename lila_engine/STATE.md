@@ -2,6 +2,63 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-22 — Slice 15e: Lua metatables, `__index` and `__newindex`
+
+- **Builtins**: `setmetatable(t, mt)`, `getmetatable(t)`, `rawget(t, k)` and
+  `rawset(t, k, v)` lower through the existing `LUA_OP` bridge. `t` must be a
+  table (else `E_LUA_MT_BAD_TABLE`); `mt` must be a table or nil and
+  `__index`/`__newindex` values must be a table/function (else
+  `E_LUA_MT_BAD_VALUE`); indexing a non-table on the mt-aware path is
+  `E_LUA_MT_NOT_TABLE`. `setmetatable` returns `t`; `getmetatable` returns nil
+  on a plain table; raw access never consults a metatable.
+- **Rules**: missing raw key consults `__index`: a table is searched (with
+  recursion through its own metatable), a function is called as `f(t, k)`.
+  `t[k] = v` on a missing raw key consults `__newindex`: a table receives the
+  write (with recursion), a function is called as `f(t, k, v)`. Chain depth is
+  capped at 8; over the cap is `E_LUA_MT_DEPTH` with line and column, probed
+  both caught and uncaught. `t[k] = nil`, `#t`, `type()`, `print` and existing
+  string rules work through this path.
+- **Storage rule**: links live in the hashed tail of the existing
+  `__ssa_regs` array, cells `16000..16383` (192 slots x 2 cells:
+  `[table_handle+1, metatable_handle]`, 0 = free). Those cells are zero in
+  every 15a/15b/15c fixture; no table layout moved and every old 60-tick hash
+  is unchanged. Only sources containing `setmetatable` (`uses_mt`) take the
+  new path; old table get/set code is untouched. Metamethod functions get a
+  dynamic ABI (expanded tag/payload params, two-cell return through the result
+  buffer); closures are marked in the payload high bit and invoked through
+  `luaProtectedExec`, so pcall catches metatable errors.
+- **Not added**: `__call`, `__len`, `__tostring`, `__eq`, `__lt`, `__add` and
+  the arithmetic metamethods are ignored (plain miss; built-in `#`, `type`,
+  `print`, comparison and arithmetic behavior is unchanged). Selectors
+  48..65 extend `LUA_OP`; no new opcode and no wire change.
+- **Fixtures / hashes**: 10 new paired fixtures (`mt_index_table`,
+  `mt_index_func`, `mt_chain`, `mt_newindex_table`, `mt_newindex_func`,
+  `mt_raw_bypass`, `mt_setmeta_return`, `mt_getmeta_plain`, `mt_nil_remove`,
+  `mt_depth_over`) plus 4 uncaught error probes. New 60-tick hashes (Zig = C
+  AOT = LLVM AOT; `.lua` == `.lila`): `0x122DF3DE5FE78651`,
+  `0xF5DE5013007A851B`, `0xAC71FA3A5529A79A`, `0x44A0DD4F96D774E2`,
+  `0xFAF985AC603CCB8A`, `0x1AFADBACC617150A`, `0x1857C244919BEF2A`,
+  `0x2BF25A09FF341618`, `0xC0CB19B03F9B3F52`, `0xAD221D7FFA29F7C5`.
+- **Determinism fix**: `keep_live` in `lua_lower.rs` iterated a HashMap's
+  values, so `.lua` cart bytes varied between compiler processes for loops
+  with multiple live values; this broke AOT cart-hash pairing. It now sorts
+  live registers before emitting keeps; `.lua` cart bytes are repeatable.
+  Helper param cap in the host checker rose 3 -> 7 so mirror `.lila` programs
+  can declare the 6-param dynamic ABI.
+- **Gate**: `scripts/test_lua_frontend.sh` now has 35 pinned outputs, 27 hash
+  pairs, 9 uncaught cases and 12 sabotage legs (3 new: `__index` never
+  consulted, `__newindex` writes the original table, depth cap removed).
+  Wasm LUA off **1,081,598 B** sha256 `32a23fd8...` (default pin unchanged),
+  on **1,101,751 B** sha256 `324ffe76...` (+20,153 B); dead-strip proof keeps
+  the off pin byte-identical.
+- **Gate sweep (all green)**: own gate PASS=442 FAIL=0; `cargo test
+  --release` 449 + 195 passed (2 ignored); state 90/90 + 9/9; fp PASS; render
+  strict ALL GREEN; full audio rc=0 (D1, 30/0, 48/0, 25/0, 41/0, 74/0, 6/0,
+  76/0); feature gates 51/0, 22/0, 19/0, 26/0, 17/0, 20/0 and LSP 33/0.
+- **Still missing**: only `__index`/`__newindex` exist; no other metamethods,
+  no protected `__metatable`, no weak tables, no coroutine/io/os, and no real
+  Wasm Lua execution.
+
 ## Run 2026-12-22 — Slice 15d: LSP server and VS Code extension
 
 - **LSP server**: `lilac lsp --stdio` is a new subcommand on the existing

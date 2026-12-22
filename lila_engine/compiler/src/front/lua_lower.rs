@@ -49,8 +49,15 @@ pub fn synthetic_source(out: &LuaOutput) -> String {
     s.push_str("}\n");
     for f in &out.module.functions {
         s.push_str(&format!("fn {}(", f.name));
-        for (i, p) in f.params.iter().enumerate() {
+        // The synthetic source is only a carrier for checker/codegen metadata;
+        // a dynamic metamethod ABI can expand params past the source helper
+        // limit (3).  Keep the real carrier for normal functions (entity and
+        // handle params matter to checker metadata) and cap only an expanded
+        // dynamic signature at 3.
+        let shown = if f.params.len() <= 3 { f.params.len() } else { 3 };
+        for i in 0..shown {
             if i > 0 { s.push_str(", "); }
+            let p = &f.params[i];
             let lt = match p.ty {
                 SsaTy::F32 => "f32",
                 SsaTy::Bool => "bool",
@@ -101,6 +108,8 @@ struct Lowerer {
     str_pool: Vec<String>,
     str_index: HashMap<String, u32>,
     pin: f32,
+    uses_mt: bool,
+    meta_fn_ids: std::collections::HashSet<usize>,
 }
 
 fn ssaty(t: &LTy, pos: Pos) -> Result<SsaTy, String> {
@@ -170,6 +179,122 @@ impl Lowerer {
     }
 }
 
+fn is_mt_field_name(n: &str) -> bool { n == "__index" || n == "__newindex" }
+
+fn meta_value_id(
+    e: &Expr,
+    aliases: &HashMap<String, usize>,
+    funcs_by_name: &HashMap<String, usize>,
+) -> Option<usize> {
+    match &e.k {
+        LExpr::Func(id) => Some(*id),
+        LExpr::Ident(n) => funcs_by_name.get(n).copied().or_else(|| aliases.get(n).copied()),
+        _ => None,
+    }
+}
+
+fn scan_mt_expr(
+    e: &Expr,
+    uses_mt: &mut bool,
+    meta_ids: &mut std::collections::HashSet<usize>,
+    aliases: &HashMap<String, usize>,
+    funcs_by_name: &HashMap<String, usize>,
+) {
+    match &e.k {
+        LExpr::Ident(_) | LExpr::Num(_) | LExpr::Bool(_) | LExpr::Str(_) | LExpr::Nil | LExpr::Func(_) => {}
+        LExpr::Bin(_, a, b) | LExpr::Index(a, b) => {
+            scan_mt_expr(a, uses_mt, meta_ids, aliases, funcs_by_name);
+            scan_mt_expr(b, uses_mt, meta_ids, aliases, funcs_by_name);
+        }
+        LExpr::Un(_, a) => scan_mt_expr(a, uses_mt, meta_ids, aliases, funcs_by_name),
+        LExpr::Field(a, _) => scan_mt_expr(a, uses_mt, meta_ids, aliases, funcs_by_name),
+        LExpr::Call(callee, args) => {
+            if matches!(&callee.k, LExpr::Ident(n) if n == "setmetatable") { *uses_mt = true; }
+            scan_mt_expr(callee, uses_mt, meta_ids, aliases, funcs_by_name);
+            for a in args { scan_mt_expr(a, uses_mt, meta_ids, aliases, funcs_by_name); }
+        }
+        LExpr::Table(fields) => {
+            for (k, v) in fields {
+                let mut is_mt_field = false;
+                if let Some(ke) = k {
+                    if let LExpr::Str(n) = &ke.k { if is_mt_field_name(n) { is_mt_field = true; } }
+                    scan_mt_expr(ke, uses_mt, meta_ids, aliases, funcs_by_name);
+                }
+                if is_mt_field { if let Some(id) = meta_value_id(v, aliases, funcs_by_name) { meta_ids.insert(id); } }
+                scan_mt_expr(v, uses_mt, meta_ids, aliases, funcs_by_name);
+            }
+        }
+    }
+}
+
+fn scan_mt_stmts(
+    stmts: &[LStmt],
+    uses_mt: &mut bool,
+    meta_ids: &mut std::collections::HashSet<usize>,
+    aliases: &mut HashMap<String, usize>,
+    funcs_by_name: &HashMap<String, usize>,
+) {
+    for st in stmts {
+        match st {
+            LStmt::Local(names, exprs) => {
+                for (i, n) in names.iter().enumerate() {
+                    if let Some(e) = exprs.get(i) {
+                        if let Some(id) = meta_value_id(e, aliases, funcs_by_name) { aliases.insert(n.clone(), id); }
+                    }
+                }
+                for e in exprs { scan_mt_expr(e, uses_mt, meta_ids, aliases, funcs_by_name); }
+            }
+            LStmt::LocalFunc(n, id) => { aliases.insert(n.clone(), *id); }
+            LStmt::Assign(ts, vs) => {
+                for (i, t) in ts.iter().enumerate() {
+                    if let Some(v) = vs.get(i) {
+                        let is_mt_target = match &t.k {
+                            LExpr::Field(_, f) => is_mt_field_name(f),
+                            LExpr::Index(_, k) => matches!(&k.k, LExpr::Str(n) if is_mt_field_name(n)),
+                            _ => false,
+                        };
+                        if is_mt_target { if let Some(id) = meta_value_id(v, aliases, funcs_by_name) { meta_ids.insert(id); } }
+                        if let LExpr::Ident(n) = &t.k {
+                            if let Some(id) = meta_value_id(v, aliases, funcs_by_name) { aliases.insert(n.clone(), id); }
+                        }
+                    }
+                    scan_mt_expr(t, uses_mt, meta_ids, aliases, funcs_by_name);
+                }
+                for v in vs { scan_mt_expr(v, uses_mt, meta_ids, aliases, funcs_by_name); }
+            }
+            LStmt::Call(e) => scan_mt_expr(e, uses_mt, meta_ids, aliases, funcs_by_name),
+            LStmt::If(arms, eb) => {
+                for (c, b) in arms {
+                    scan_mt_expr(c, uses_mt, meta_ids, aliases, funcs_by_name);
+                    scan_mt_stmts(b, uses_mt, meta_ids, aliases, funcs_by_name);
+                }
+                scan_mt_stmts(eb, uses_mt, meta_ids, aliases, funcs_by_name);
+            }
+            LStmt::While(c, b) => {
+                scan_mt_expr(c, uses_mt, meta_ids, aliases, funcs_by_name);
+                scan_mt_stmts(b, uses_mt, meta_ids, aliases, funcs_by_name);
+            }
+            LStmt::Repeat(b, c) => {
+                scan_mt_stmts(b, uses_mt, meta_ids, aliases, funcs_by_name);
+                scan_mt_expr(c, uses_mt, meta_ids, aliases, funcs_by_name);
+            }
+            LStmt::ForNum(_, a, b, stp, body) => {
+                scan_mt_expr(a, uses_mt, meta_ids, aliases, funcs_by_name);
+                scan_mt_expr(b, uses_mt, meta_ids, aliases, funcs_by_name);
+                if let Some(x) = stp { scan_mt_expr(x, uses_mt, meta_ids, aliases, funcs_by_name); }
+                scan_mt_stmts(body, uses_mt, meta_ids, aliases, funcs_by_name);
+            }
+            LStmt::ForGen(_, it, body) => {
+                scan_mt_expr(it, uses_mt, meta_ids, aliases, funcs_by_name);
+                scan_mt_stmts(body, uses_mt, meta_ids, aliases, funcs_by_name);
+            }
+            LStmt::Return(es) => for e in es { scan_mt_expr(e, uses_mt, meta_ids, aliases, funcs_by_name); },
+            LStmt::Do(b) => scan_mt_stmts(b, uses_mt, meta_ids, aliases, funcs_by_name),
+            LStmt::Break => {}
+        }
+    }
+}
+
 pub fn compile_lua(src: &str) -> Result<LuaOutput, String> {
     let prog = parse(src)?;
     let types = infer(&prog)?;
@@ -186,11 +311,21 @@ pub fn compile_lua(src: &str) -> Result<LuaOutput, String> {
         str_pool: Vec::new(),
         str_index: HashMap::new(),
         pin: std::f32::consts::PI,
+        uses_mt: false,
+        meta_fn_ids: std::collections::HashSet::new(),
     };
     for f in &prog.funcs {
         l.defs.insert(f.id, f.clone());
         if let Some(n) = &f.name {
             l.funcs_by_name.insert(n.clone(), f.id);
+        }
+    }
+    {
+        let mut aliases: HashMap<String, usize> = HashMap::new();
+        let fbn = l.funcs_by_name.clone();
+        scan_mt_stmts(&prog.main, &mut l.uses_mt, &mut l.meta_fn_ids, &mut aliases, &fbn);
+        for f in &prog.funcs {
+            scan_mt_stmts(&f.body, &mut l.uses_mt, &mut l.meta_fn_ids, &mut aliases, &fbn);
         }
     }
     // Globals: sorted names for deterministic tf layout.
@@ -267,10 +402,17 @@ pub fn compile_lua(src: &str) -> Result<LuaOutput, String> {
 impl Lowerer {
     fn make_plan(&mut self, f: &FuncDef, closure: bool) -> Result<Plan, String> {
         let name = f.name.clone().unwrap_or_else(|| format!("closure_{}", f.id));
+        let is_meta = self.meta_fn_ids.contains(&f.id);
         let ptys = self.types.params.get(&f.id).cloned().unwrap_or_default();
         let mut params = Vec::new();
         let mut own_params = Vec::new();
         for (i, pn) in f.params.iter().enumerate() {
+            if is_meta {
+                own_params.push(LTy::Dyn);
+                params.push((pn.clone(), SsaTy::F32));
+                params.push((format!("{}__tag", pn), SsaTy::I32));
+                continue;
+            }
             let ty = ptys.get(i).cloned().unwrap_or(LTy::Num);
             if !ty.is_runtime() {
                 return Err(lerr("TYPE", f.pos.line, f.pos.col, format!("parameter '{}' has unsupported type {}", pn, ty.name())));
@@ -287,6 +429,9 @@ impl Lowerer {
         let mut caps = Vec::new();
         if closure {
             let cps = self.types.caps.get(&f.id).cloned().unwrap_or_default();
+            if is_meta && !cps.is_empty() {
+                return Err(lerr("TYPE", f.pos.line, f.pos.col, "metamethod function cannot capture upvalues"));
+            }
             for (cn, cty) in cps {
                 let cty = if cty == LTy::Unknown { LTy::Num } else { cty };
                 if !cty.is_runtime() {
@@ -301,6 +446,9 @@ impl Lowerer {
                     params.push((cn, ssaty(&cty, f.pos)?));
                 }
             }
+        }
+        if is_meta {
+            return Ok(Plan { id: f.id, name, params, own_params, caps, ret_ssa: SsaTy::Void, ret_lt: LTy::Void, ret_count: 2, ret_types: vec![LTy::Dyn, LTy::Dyn], body: f.body.clone() });
         }
         let ret_types = self.types.ret_types_of(f.id);
         let ret_count = ret_types.len();
@@ -445,7 +593,9 @@ impl<'a> FnLower<'a> {
             }
             Val::Closure(id, _) => {
                 let tag = self.const_i32(TAG_FN)?;
-                let pay = self.const_bits(*id as u32)?;
+                let fi = self.l.func_index.get(id).copied().unwrap_or(*id) as u32;
+                let payload = if self.l.meta_fn_ids.contains(id) { fi | 0x40000000 } else { fi };
+                let pay = self.const_bits(payload)?;
                 Ok((tag, pay))
             }
             Val::Reg(r, _) => {
@@ -501,6 +651,12 @@ impl<'a> FnLower<'a> {
         }
     }
     fn emit_check_table(&mut self, tag: Reg, pos: Pos) -> Result<(), String> {
+        if self.l.uses_mt {
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            self.emit_builtin("lua_mt_check_table", vec![tag, l, c], SsaTy::Void)?;
+            return Ok(());
+        }
         if pos.line <= 255 && pos.col <= 255 {
             let name = format!("lua_check_table_pos_{}_{}", pos.line, pos.col);
             self.emit_builtin(&name, vec![tag], SsaTy::Void)?;
@@ -639,9 +795,14 @@ impl<'a> FnLower<'a> {
             }
         }
         let mut seen = std::collections::HashSet::new();
+        let mut uniq: Vec<(Reg, SsaTy)> = Vec::new();
         for (r, ty) in regs {
-            if seen.insert(r) { self.emit_keep(r, ty)?; }
+            if seen.insert(r) { uniq.push((r, ty)); }
         }
+        // Deterministic emit order: scopes are HashMaps, so values() order is
+        // not stable across processes; the cart bytes (and AOT cart hash) must be.
+        uniq.sort_by_key(|(r, _)| *r);
+        for (r, ty) in uniq { self.emit_keep(r, ty)?; }
         Ok(())
     }
     fn set_extra(&mut self, name: &str, reg: Reg, ty: LTy) {
@@ -711,6 +872,15 @@ impl Lowerer {
             canon_ok: std::collections::HashSet::new(),
         };
         f.push_scope();
+        if p.id == usize::MAX && f.l.uses_mt {
+            f.emit_builtin("lua_mt_regs", vec![], SsaTy::Void)?;
+            let ipos = Pos { line: 1, col: 1 };
+            let ii = f.l.intern_str("__index", ipos)? as i32;
+            let ni = f.l.intern_str("__newindex", ipos)? as i32;
+            let iir = f.const_i32(ii)?;
+            let nir = f.const_i32(ni)?;
+            f.emit_builtin("lua_mt_keys", vec![iir, nir], SsaTy::Void)?;
+        }
         if p.ret_count >= 2 {
             f.emit_builtin("lua_reset", vec![], SsaTy::Void)?;
         }
@@ -1208,6 +1378,29 @@ impl<'a> FnLower<'a> {
     fn table_set(&mut self, h: Reg, key: &Val, val: &Val, pos: Pos) -> Result<(), String> {
         let (tag, pay) = self.materialize(val, pos)?;
         let pay = match val { Val::Reg(_, LTy::Num) => self.canon_reg(pay, SsaTy::F32)?, _ => pay };
+        let uses_mt = self.l.uses_mt;
+        if uses_mt {
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            match key {
+                Val::Str(s) => {
+                    let ki = self.l.intern_str(s, pos)? as i32;
+                    let kid = self.const_i32(ki)?;
+                    self.emit_builtin("lua_mt_set_str", vec![h, kid, tag, pay, l, c], SsaTy::Void)?;
+                }
+                Val::Reg(kr, LTy::Num) => {
+                    let kr = self.canon_reg(*kr, SsaTy::F32)?;
+                    self.emit_builtin("lua_mt_set_num", vec![h, kr, tag, pay, l, c], SsaTy::Void)?;
+                }
+                Val::Dyn { .. } => {
+                    let kr = self.num_reg(key, pos)?;
+                    let kr = self.canon_reg(kr, SsaTy::F32)?;
+                    self.emit_builtin("lua_mt_set_num", vec![h, kr, tag, pay, l, c], SsaTy::Void)?;
+                }
+                _ => return Err(lerr("TYPE", pos.line, pos.col, "table key must be a number or string")),
+            }
+            return Ok(());
+        }
         match key {
             Val::Str(s) => {
                 let ki = self.l.intern_str(s, pos)? as i32;
@@ -1228,7 +1421,7 @@ impl<'a> FnLower<'a> {
         Ok(())
     }
 
-    fn table_get(&mut self, base: &Expr, key: &Expr, field: Option<&str>) -> Result<Val, String> {
+    fn table_get(&mut self, base: &Expr, key: &Expr, field: Option<&str>, pos: Pos) -> Result<Val, String> {
         let bv = self.lower_expr(base)?;
         let h = self.table_payload(&bv, base.pos)?;
         let (name, kid, str_key): (&str, Reg, bool) = if let Some(f) = field {
@@ -1254,6 +1447,16 @@ impl<'a> FnLower<'a> {
             }
         };
         let _ = str_key;
+        if self.l.uses_mt {
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            let (pay_b, tag_b) = if name == "str" {
+                ("lua_mt_get_str_pay", "lua_mt_get_str_tag")
+            } else { ("lua_mt_get_num_pay", "lua_mt_get_num_tag") };
+            let (pay, _) = self.emit_builtin(pay_b, vec![h, kid, l, c], SsaTy::F32)?;
+            let (tag, _) = self.emit_builtin(tag_b, vec![h, kid, l, c], SsaTy::I32)?;
+            return Ok(Val::Dyn { tag, pay });
+        }
         let (pay_b, tag_b) = if name == "str" {
             ("lua_table_get_str_pay", "lua_table_get_str_tag")
         } else { ("lua_table_get_num_pay", "lua_table_get_num_tag") };
@@ -1471,7 +1674,7 @@ impl<'a> FnLower<'a> {
                     _ => Err(lerr("UNSUPPORTED_OP", e.pos.line, e.pos.col, format!("operator '{}' unsupported", op))),
                 }
             }
-            LExpr::Index(base, idx) => self.table_get(base, idx, None),
+            LExpr::Index(base, idx) => self.table_get(base, idx, None, e.pos),
             LExpr::Field(base, field) => {
                 if let LExpr::Ident(root) = &base.k {
                     if root == "math" {
@@ -1482,7 +1685,7 @@ impl<'a> FnLower<'a> {
                         return Err(lerr("UNSUPPORTED_CALL", e.pos.line, e.pos.col, "string member used as a value"));
                     }
                 }
-                self.table_get(base, e, Some(field))
+                self.table_get(base, e, Some(field), e.pos)
             }
             LExpr::Table(fields) => {
                 let h = self.emit(SsaTy::Handle, InstKind::ArenaAlloc { bytes: 4096 })?;
@@ -1776,6 +1979,54 @@ impl<'a> FnLower<'a> {
             _ => None,
         };
         let Some(name) = cname else { return Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, "invalid call target")); };
+        if name == "setmetatable" {
+            if args.len() != 2 { return Err(lerr("ARITY", pos.line, pos.col, "setmetatable takes 2 args")); }
+            let tv = self.lower_expr(&args[0])?;
+            let mv = self.lower_expr(&args[1])?;
+            let (tt, tp) = self.materialize(&tv, args[0].pos)?;
+            let (mt, mp) = self.materialize(&mv, args[1].pos)?;
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            self.emit_builtin("lua_mt_setmeta", vec![tt, tp, mt, mp, l, c], SsaTy::Void)?;
+            return Ok(tv);
+        }
+        if name == "getmetatable" {
+            if args.len() != 1 { return Err(lerr("ARITY", pos.line, pos.col, "getmetatable takes 1 arg")); }
+            let tv = self.lower_expr(&args[0])?;
+            let (tt, tp) = self.materialize(&tv, args[0].pos)?;
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            let (tag, _) = self.emit_builtin("lua_mt_getmeta_tag", vec![tt, tp, l, c], SsaTy::I32)?;
+            let (pay, _) = self.emit_builtin("lua_mt_getmeta_pay", vec![tt, tp, l, c], SsaTy::F32)?;
+            return Ok(Val::Dyn { tag, pay });
+        }
+        if name == "rawget" || name == "rawset" {
+            let want = if name == "rawget" { 2 } else { 3 };
+            if args.len() != want { return Err(lerr("ARITY", pos.line, pos.col, format!("{} takes {} args", name, want))); }
+            let tv = self.lower_expr(&args[0])?;
+            let (tt, tp) = self.materialize(&tv, args[0].pos)?;
+            let kv = self.lower_expr(&args[1])?;
+            let (is_str, kid): (bool, Reg) = match &kv {
+                Val::Str(st) => { let ki = self.l.intern_str(st, args[1].pos)? as i32; (true, self.const_i32(ki)?) }
+                Val::Reg(kr, LTy::Num) => { let kr = self.canon_reg(*kr, SsaTy::F32)?; (false, kr) }
+                Val::Dyn { .. } => { let kr = self.num_reg(&kv, args[1].pos)?; let kr = self.canon_reg(kr, SsaTy::F32)?; (false, kr) }
+                _ => return Err(lerr("TYPE", args[1].pos.line, args[1].pos.col, "table key must be a number or string")),
+            };
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            if name == "rawget" {
+                let (pay_b, tag_b) = if is_str { ("lua_mt_rawget_str_pay", "lua_mt_rawget_str_tag") } else { ("lua_mt_rawget_num_pay", "lua_mt_rawget_num_tag") };
+                let (tag, _) = self.emit_builtin(tag_b, vec![tt, tp, kid, l, c], SsaTy::I32)?;
+                let (pay, _) = self.emit_builtin(pay_b, vec![tt, tp, kid, l, c], SsaTy::F32)?;
+                return Ok(Val::Dyn { tag, pay });
+            }
+            let vv = self.lower_expr(&args[2])?;
+            let (vt, vp) = self.materialize(&vv, args[2].pos)?;
+            let vp = match vv { Val::Reg(_, LTy::Num) => self.canon_reg(vp, SsaTy::F32)?, _ => vp };
+            let bname = if is_str { "lua_mt_rawset_str" } else { "lua_mt_rawset_num" };
+            self.emit_builtin(bname, vec![tt, tp, kid, vt, vp, l, c], SsaTy::Void)?;
+            return Ok(tv);
+        }
         if is_unsupported_global(&name) { return Err(unsupported_err(&name, pos)); }
         if name == "print" {
             let mut vals: Vec<Val> = Vec::new();

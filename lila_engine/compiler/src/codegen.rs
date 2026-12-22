@@ -4904,6 +4904,16 @@ fn lua_builtin_sel(name: &str) -> Option<(i32, i32)> {
         "lua_res_get_pay" => (42, 0), "lua_res_get_tag" => (43, 0),
         "lua_check_table_long" => (44, 0), "lua_error_long" => (45, 0),
         "lua_call_non_function_long" => (47, 0),
+        "lua_mt_regs" => (48, 0), "lua_mt_keys" => (49, 0),
+        "lua_mt_setmeta" => (50, 0),
+        "lua_mt_getmeta_tag" => (51, 0), "lua_mt_getmeta_pay" => (52, 0),
+        "lua_mt_rawget_str_tag" => (53, 0), "lua_mt_rawget_str_pay" => (54, 0),
+        "lua_mt_rawget_num_tag" => (55, 0), "lua_mt_rawget_num_pay" => (56, 0),
+        "lua_mt_rawset_str" => (57, 0), "lua_mt_rawset_num" => (58, 0),
+        "lua_mt_get_str_pay" => (59, 0), "lua_mt_get_str_tag" => (60, 0),
+        "lua_mt_get_num_pay" => (61, 0), "lua_mt_get_num_tag" => (62, 0),
+        "lua_mt_set_str" => (63, 0), "lua_mt_set_num" => (64, 0),
+        "lua_mt_check_table" => (65, 0),
         _ => return None,
     })
 }
@@ -5215,6 +5225,13 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                         g.instrs.push(Instr::ab(OP_LUA_OP, 1, 0));
                     }
                     InstKind::Builtin { name, args } => {
+                        if name == "lua_mt_regs" {
+                            if !dst_void { g.reg_store_begin(inst.dst); }
+                            g.push_const(g.arr_regs);
+                            g.instrs.push(Instr::ab(OP_LUA_OP, 48, 0));
+                            if !dst_void { g.reg_store_end(inst.dst); }
+                            continue;
+                        }
                         if let Some(rest) = name.strip_prefix("lua_pad_") {
                             if !dst_void { g.reg_store_begin(inst.dst); }
                             for a in args { g.reg_load(*a); }

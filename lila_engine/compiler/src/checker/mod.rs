@@ -1718,10 +1718,10 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
             VT::Ent(i) => Some(*i),
             _ => None,
         });
-        // helper max 3 params (v17: was 2 — valued helpers composing in
-        // expressions need the extra headroom); entity fns exactly 1
-        if kind == FnKind::Helper && params.len() > 3 {
-            return Err(format!("line {}: helper '{}' max 3 params", fd.line, fd.name));
+        // helper max 7 params (matches the parser / 16-cell arg window; 15e
+        // dynamic-ABI mirror programs declare up to 6); entity fns exactly 1
+        if kind == FnKind::Helper && params.len() > 7 {
+            return Err(format!("line {}: helper '{}' max 7 params", fd.line, fd.name));
         }
         if matches!(kind, FnKind::UpdateEnt | FnKind::DrawEnt) && params.len() != 1 {
             return Err(format!("line {}: entity fn '{}' takes exactly one entity param", fd.line, fd.name));

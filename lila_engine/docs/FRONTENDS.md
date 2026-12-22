@@ -253,7 +253,7 @@ global-uniqueness law mangled colliding fields.
   in a small companion `.lila` or via forge), `dict` from host languages.
 
 
-## Lua 5.4 subset (Slice 15c: errors + pcall)
+## Lua 5.4 subset (Slices 15a-15e: metatables)
 
 `.lua` sources go through their own front end, not the host-language IR:
 `compiler/src/front/lua_lex.rs` (tokens with line/col), `front/lua.rs`
@@ -269,10 +269,11 @@ Supported syntax: locals/assignment, arithmetic (`+ - * / // % ^`) and
 comparisons, `if`/`elseif`/`else`, `while`, `repeat`/`until`, numeric and
 generic `for`, functions (including multiple returns), closures capturing
 locals, table constructors and `t[k]` / `t.k`, `#t` and `#s`, `nil`,
-`and`/`or`/`not`, `print`, `type()`, `error`, `assert`, `pcall`, `xpcall`, and
-the needed `string` (`len`, `upper`, `lower`, `sub`, `rep`, `byte`, constant
-`..`) and `math` (`floor`, `ceil`, `abs`, `min`, `max`, `sqrt`, `pow`, plus
-`sin`/`cos` lowered through the bridge).
+`and`/`or`/`not`, `print`, `type()`, `error`, `assert`, `pcall`, `xpcall`,
+`setmetatable`, `getmetatable`, `rawget`, `rawset`, and the needed `string`
+(`len`, `upper`, `lower`, `sub`, `rep`, `byte`, constant `..`) and `math`
+(`floor`, `ceil`, `abs`, `min`, `max`, `sqrt`, `pow`, plus `sin`/`cos` lowered
+through the bridge).
 
 **Value model (Slice 15b):** a dynamic Lua value is an SSA pair
 `(tag: I32, payload: raw f32 bits)`. Tags are **0 nil (no payload), 1 number
@@ -351,7 +352,10 @@ implements selectors 0..22 from Slice 15a, selectors 23..36 from Slice 15b
 `lua_error_pos`, `lua_reset`, `lua_ret_push`, `lua_res_get_pay`,
 `lua_res_get_tag`, `lua_check_table_long`, `lua_error_long`,
 `lua_call_non_function_pos`, `lua_call_non_function_long`; positioned
-selectors encode line/col in `b`/`c`), behind the comptime `LUA` knob
+selectors encode line/col in `b`/`c`), and selectors 48..65 from Slice 15e
+(`lua_mt_regs`, `lua_mt_keys`, `lua_mt_setmeta`, getmeta tag/payload,
+rawget/rawset string/number tag/payload, mt get/set string/number, mt table
+check), behind the comptime `LUA` knob
 (`engine_config.zig` and `engine_profiles.sh`, default **false**). No new
 opcode and no wire version change; with `LUA=false` every existing entry offset
 and the Wasm pin are byte-identical. The Lua runtime lives in
@@ -361,31 +365,63 @@ no-ops on `wasm32-freestanding`. Error state and the result buffer live in
 static variables in `lua_rt.zig` outside the hashed `c.mem`, so a caught error
 clears its state without perturbing the state hash.
 
+**Metatables (Slice 15e):** `setmetatable(t, mt)`, `getmetatable(t)`,
+`rawget(t, k)` and `rawset(t, k, v)` are builtins. `t` must be a table;
+`mt` must be a table or nil; `setmetatable` returns `t`; `getmetatable` on a
+plain table returns nil. Named errors are `E_LUA_MT_BAD_TABLE`,
+`E_LUA_MT_BAD_VALUE`, `E_LUA_MT_NOT_TABLE` and `E_LUA_MT_DEPTH` (chain over 8,
+with line and column). A missing raw key uses `__index`: a table is searched
+with recursion through its own metatable; a function is called as `f(t, k)`
+and its first result is used. A missing raw key on `t[k] = v` uses
+`__newindex`: a table receives the write with recursion; a function is called
+as `f(t, k, v)`. Raw get/set never consult a metatable; `t[k] = nil` removal,
+`#t`, `type()`, `print` and the string rules work through this path.
+
+**Metatable storage:** links are deterministic gameplay state and live in the
+hashed tail cells `16000..16383` of the existing `__ssa_regs` global array
+(192 slots x 2 u32 cells, `[table_handle+1, metatable_handle]`, 0 = free).
+Those cells are zero in every 15a/15b/15c fixture, no table layout moved, and
+all old pinned hashes are unchanged. Sources without `setmetatable` keep the
+old table get/set path. The cost is 384 reserved cells (1,536 B) at the tail
+of the existing 16,384-cell array when metatables are used. Function
+metamethods use a dynamic ABI (payload/tag params, two-cell result through the
+result buffer) and run through `luaProtectedExec`, so `pcall` catches
+metatable errors.
+
+**Other metamethods are deliberately absent:** `__call`, `__len`,
+`__tostring`, `__eq`, `__lt`, `__le`, `__concat`, `__add`, `__sub`, `__mul`,
+`__div`, `__mod`, `__pow`, `__unm`, `__band`, `__bor`, `__bxor`, `__bnot`,
+`__shl`, `__shr` and the rest are neither called nor errors; they are plain
+misses (ignored) and built-in behavior (`#`, `type`, `print`, comparisons,
+arithmetic) is unchanged. There is no `__metatable` protection, no weak
+tables and no `__gc`.
+
 **Unsupported constructs return named errors with line:column:**
 `E_LUA_UNSUPPORTED_GOTO`, `_COROUTINE`, `_METATABLE`, `_REQUIRE`, `_IO`,
 `_OS`, `_VARARG`, `_BITWISE`, `_BREAK`, `_DYNAMIC_STRING`, `_METHOD`,
 `_DEBUG`, `_TRACEBACK`, plus lexical/parse errors as `E_LUA_LEX` /
 `E_LUA_SYNTAX`. `nil`, multiple returns, `error`, `assert`, `pcall` and
-`xpcall` are now supported; methods (`:`) remain a named gap. Metatables and
-`__index`, coroutines, `io` and `os` are not started and stay named
-unsupported errors. LSP/editor scope (stdio JSON-RPC diagnostics, symbols,
-go-to-definition, completion; plain VS Code extension folder) is confirmed
-for a later slice and was not started in 15c.
+`xpcall`, metatables (`__index`/`__newindex` only), `setmetatable`,
+`getmetatable`, `rawget` and `rawset` are now supported; methods (`:`) remain
+a named gap. Coroutines, `io` and `os` stay named unsupported errors. LSP
+scope (stdio JSON-RPC diagnostics, symbols, go-to-definition, completion;
+plain VS Code extension folder) is Slice 15d below.
 
-**Gate:** `scripts/test_lua_frontend.sh` compiles 25 pinned `.lua` fixtures
-(17 from 15a/15b + 8 new for error/assert/pcall/xpcall), verifies every
-emitted module, asserts exact unsupported codes (`E_LUA_UNSUPPORTED_DYNAMIC_STRING`
-with line:column, `E_LUA_UNSUPPORTED_DEBUG`, `E_LUA_UNSUPPORTED_TRACEBACK`),
-the runtime `E_LUA_RUNTIME_INDEX_NIL` error, five uncaught exit/stderr checks
-(string, number, table, nil, handler-raises), and an `E_SSA_VERSION`
-rejection. Every completion fixture has a matching `.lila` program and the
-gate proves the same 60-tick state hash on Zig, C AOT and LLVM AOT. It measures
-Wasm off/on and the pool-bearing cart, asserts the default Wasm pin is
-unchanged, proves dead-feature stripping (`lua_rt.zig` replaced by
-`@compileError` in a LUA-off build still matches the pin), and runs nine
-sabotage legs asserted landed before build/run: the six 15a/15b legs plus
-pcall returning true after a failed call, the error value dropping to nil, and
-an uncaught error exiting 0.
+**Gate:** `scripts/test_lua_frontend.sh` compiles 35 pinned `.lua` fixtures
+(25 from 15a/15b/15c + 10 new for metatables), verifies every emitted module,
+asserts exact unsupported codes (`E_LUA_UNSUPPORTED_DYNAMIC_STRING` with
+line:column, `E_LUA_UNSUPPORTED_DEBUG`, `E_LUA_UNSUPPORTED_TRACEBACK`), the
+runtime `E_LUA_RUNTIME_INDEX_NIL` error, nine uncaught exit/stderr checks (the
+five 15c values plus `E_LUA_MT_DEPTH`, `E_LUA_MT_BAD_TABLE`,
+`E_LUA_MT_BAD_VALUE`, `E_LUA_MT_NOT_TABLE`), and an `E_SSA_VERSION` rejection.
+Every completion fixture (27 pairs) has a matching `.lila` program and the gate
+proves the same 60-tick state hash on Zig, C AOT and LLVM AOT. It measures Wasm
+off/on and the pool-bearing cart, asserts the default Wasm pin is unchanged,
+proves dead-feature stripping (`lua_rt.zig` replaced by `@compileError` in a
+LUA-off build still matches the pin), and runs twelve sabotage legs asserted
+landed before build/run: the nine 15a/15b/15c legs plus `__index` never
+consulted, `__newindex` writing the original table, and the metatable depth
+cap removed.
 
 ## LSP and VS Code extension (Slice 15d)
 

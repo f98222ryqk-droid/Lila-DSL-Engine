@@ -534,7 +534,7 @@ fn is_known_global_name(n: &str) -> bool {
         || n == "pcall" || n == "xpcall" || n == "error" || n == "assert"
         || n == "debug" || n.starts_with("debug.") || n == "traceback"
         || n == "require" || n == "coroutine" || n.starts_with("coroutine.")
-        || n == "setmetatable" || n == "getmetatable" || n == "__index"
+        || n == "setmetatable" || n == "getmetatable" || n == "rawget" || n == "rawset" || n == "__index"
         || n == "io" || n.starts_with("io.") || n == "os" || n.starts_with("os.")
         || n == "tostring" || n == "tonumber" || n == "select" || n == "type"
 }
@@ -985,6 +985,28 @@ impl Types {
                     let ts = self.builtin_multi_tys(&name, args, env, strict, e.pos)?;
                     return Ok(ts.into_iter().next().unwrap_or(LTy::Unknown));
                 }
+                if name == "setmetatable" {
+                    if args.len() != 2 { return Err(lerr("ARITY", e.pos.line, e.pos.col, "setmetatable takes 2 args")); }
+                    let t0 = self.expr_ty(&args[0], env, strict)?;
+                    for a in &args[1..] { let _ = self.expr_ty(a, env, strict)?; }
+                    return Ok(if t0 == LTy::Table { LTy::Table } else { LTy::Dyn });
+                }
+                if name == "getmetatable" {
+                    if args.len() != 1 { return Err(lerr("ARITY", e.pos.line, e.pos.col, "getmetatable takes 1 arg")); }
+                    let _ = self.expr_ty(&args[0], env, strict)?;
+                    return Ok(LTy::Dyn);
+                }
+                if name == "rawget" {
+                    if args.len() != 2 { return Err(lerr("ARITY", e.pos.line, e.pos.col, "rawget takes 2 args")); }
+                    for a in args { let _ = self.expr_ty(a, env, strict)?; }
+                    return Ok(LTy::Dyn);
+                }
+                if name == "rawset" {
+                    if args.len() != 3 { return Err(lerr("ARITY", e.pos.line, e.pos.col, "rawset takes 3 args")); }
+                    let t0 = self.expr_ty(&args[0], env, strict)?;
+                    for a in &args[1..] { let _ = self.expr_ty(a, env, strict)?; }
+                    return Ok(if t0 == LTy::Table { LTy::Table } else { LTy::Dyn });
+                }
                 if name == "print" { return Ok(LTy::Void); }
                 if let Some(t) = self.builtin_ret(&name) {
                     if name.starts_with("string.") || name == "type" {
@@ -1050,8 +1072,8 @@ fn unsupported_err(name: &str, pos: Pos) -> String {
         ("UNSUPPORTED_REQUIRE", "require is not in the Lua subset")
     } else if name.starts_with("coroutine") {
         ("UNSUPPORTED_COROUTINE", "coroutines are not in the Lua subset")
-    } else if name.contains("setmetatable") || name.contains("getmetatable") || name == "__index" {
-        ("UNSUPPORTED_METATABLE", "metatables and __index are not in the Lua subset")
+    } else if name == "__index" {
+        ("UNSUPPORTED_METATABLE", "__index is a table field, not a global")
     } else if name == "io" || name.starts_with("io.") {
         ("UNSUPPORTED_IO", "the io library is not in the Lua subset")
     } else if name == "os" || name.starts_with("os.") {
@@ -1065,7 +1087,7 @@ fn unsupported_err(name: &str, pos: Pos) -> String {
 fn is_unsupported_global(name: &str) -> bool {
     name == "debug" || name.starts_with("debug.") || name == "traceback"
         || name == "require" || name == "coroutine" || name.starts_with("coroutine.")
-        || name == "setmetatable" || name == "getmetatable" || name == "__index"
+        || name == "__index"
         || name == "io" || name.starts_with("io.") || name == "os" || name.starts_with("os.")
         || name == "dofile" || name == "load" || name == "loadstring"
 }
