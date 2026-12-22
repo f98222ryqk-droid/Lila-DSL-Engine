@@ -1,0 +1,11 @@
+game { title: "AUDIO_OPUS_CAP"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+opus_file "opus_cap.opus"
+fn init() {
+  // 72000 stereo frames = 144000 samples > MIX_CLIP_SAMPLES (131072):
+  // must return -2 E_AUDIO_CLIP_CAP.
+  let rc = audio_clip_load(0, __opus_data0);
+  save(0, rc);
+}
+fn update() {}
+fn draw() {}

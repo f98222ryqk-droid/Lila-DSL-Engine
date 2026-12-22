@@ -270,3 +270,54 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   unchanged; state hash stays `0x0EE8340D99DBA6FF` at tick 5. No existing
   gate assertion was loosened; only `opus_range.zig` `uint()` widened a
   temporary `nbits` type from `u5` to `u6` for valid 32-bit `ft`.
+
+# Slice 14d-2c — Opus mixer playback, WAV pins, timings, Wasm size (Slice 14 end)
+
+- Added `runtime/src/opus_rt.zig`: native-only Ogg Opus clip decode into the
+  bounded 131,072-i16 `MIX_CLIP_SAMPLES` store, streaming one packet at a
+  time with `opus_celt.Decoder`; no whole-stream PCM buffer. `audio.zig`
+  detects baked `__opus_dataN` blobs (OggS + `OpusHead`), returns -2 with
+  `E_AUDIO_CLIP_CAP` on overflow and -3 with the named `E_OPUS_*` error on
+  decode failure. `compiler/src/codegen.rs` includes `__opus_dataN` in the
+  `audio_play` mixer route. Wasm keeps only the detection branch and returns
+  -3; decode stays native-only like Vorbis.
+- New fixtures `tests/audio/audio_opus_plain.lila`, `audio_opus_fx.lila`,
+  `audio_opus_cap.lila`, `audio_opus_bad.lila`, and `opus_cap.opus`
+  (23,987 B, sha256 `189e71a8...`, 144,000 samples > cap).
+- Pinned 128x96 60-frame WAVs (15,360 stereo frames, 61,484 B): plain sha256
+  `8c4ab503fbde5d5f6076c4d755b8dafafa3739e1a1ffe41c22ca12cb68127b55`
+  (peak 14,447, nonzero 30,652); FX sha256
+  `d0644ff0ffe2b0dc5adde8556f45b579d01a8ef668ecaad9c0b03929dd6c9797`
+  (peak 25,263, nonzero 30,702). Zig = C AOT = LLVM AOT for both WAVs and
+  both capture sinks; capture bytes equal offline `--audio-render` bytes.
+- `scripts/test_opus_decode.sh` now **PASS=76 FAIL=0** (`scripts/check_opus_playback_probe.py`
+  holds WAV/SRAM probes and wiring patches). Existing three decode sabotage
+  legs pass. New asserted wiring legs: skip FX on Opus (`2aed40cf...` != pin)
+  and drop last partial block (`7347dafb...` != pin). Cap fixture returns -2
+  `E_AUDIO_CLIP_CAP`; SILK config 0 returns -3
+  `E_OPUS_UNSUPPORTED_MODE(config=0)`.
+- Wasm AUDIO+AUDIO_FX sizes: OPUS off 1,085,212 B, on 1,088,690 B, delta
+  +3,478 B. Wasm on exports parse probe only and has no CELT decoder error
+  strings/decode export; default Wasm pins unchanged (OPUS off 1,081,598 B
+  `32a23fd8...`, parser-only on 1,084,722 B `de122930...`). Dead-feature
+  strip checked on native OPUS-off runner object: no `E_OPUS_*` strings, no
+  `lila_opus_probe`, no `opus_celt`/`opus_rt` symbols (`strings` + `nm -a`).
+- Timings `audio_opus_fx.lila`, 128x96, 60 frames, 7 alternating runs,
+  `turbo total` ms: OPUS off median **1.943** (1.912..2.124, spread 0.212,
+  samples `[1.932,2.124,1.943,1.916,1.960,1.912,2.016]`); OPUS on median
+  **2.063** (2.022..3.441, spread 1.419, samples
+  `[2.204,3.441,2.210,2.063,2.025,2.022,2.055]`). Delta +0.120 ms is below
+  the on spread; no speedup claim.
+- State hash stays `0x0EE8340D99DBA6FF` at tick 5 on Zig, C AOT, LLVM AOT,
+  Wasm with OPUS off/on. No sound card here: listening not possible.
+- Final 14d-2c gate sweep, one at a time: compiler `cargo test --release`
+  449 lib + 195 bin pass (2 ignored); `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN (tracked
+  `build/render_gate` restored); full `test_audio.sh` rc=0 (D1, audio14
+  30/0, audio_fx 48/0, Vorbis 25/0, Ogg playback 41/0, Opus parse 74/0,
+  Opus celt core 6/0, Opus decode 76/0); standalone `test_ogg_parse.sh` 58/0,
+  `test_ogg_playback.sh` 41/0, `test_opus_parse.sh` 74/0,
+  `test_opus_celt_core.sh` 6/0, `test_opus_decode.sh` 76/0; six Wasm-pin
+  scripts `test_input_actions` 51/0, `test_scene_format` 22/0,
+  `test_editor_gizmo` 19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0,
+  `test_dev_reload` 20/0 with default Wasm pins unchanged.

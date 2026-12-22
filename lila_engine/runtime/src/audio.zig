@@ -1192,9 +1192,10 @@ pub const FX_ERR_BAD_KIND: i32 = -2; // E_AUDIO_FX_BAD_KIND
 pub const FX_ERR_BAD_PARAM: i32 = -3; // E_AUDIO_FX_BAD_PARAM
 pub const FX_ERR_DELAY_CAP: i32 = -4; // E_AUDIO_FX_DELAY_CAP
 pub const FX_ERR_NO_SLOT: i32 = -5; // E_AUDIO_FX_NO_SLOT
-// Slice 14c-3: audio_clip_load named failures.
-pub const CLIP_ERR_CAP: i32 = -2; // E_AUDIO_CLIP_CAP (Ogg or WAV exceeds MIX_CLIP_SAMPLES)
+// Slice 14c-3/14d-2c: audio_clip_load named failures.
+pub const CLIP_ERR_CAP: i32 = -2; // E_AUDIO_CLIP_CAP (Ogg/WAV/Opus exceeds MIX_CLIP_SAMPLES)
 pub const CLIP_ERR_OGG: i32 = -3; // E_VORBIS_* or E_AUDIO_OGG_NATIVE_ONLY
+pub const CLIP_ERR_OPUS: i32 = -3; // E_OPUS_* decode failure (native-only decoder)
 
 const MixHeader = extern struct {
     magic: u32 = 0x41554431, // "AUD1"
@@ -1285,6 +1286,25 @@ fn mixIsOggBlob(data_arr: i32, len_i: i32) bool {
     return word == 0x5367674F;
 }
 
+fn mixBlobByte(data_arr: i32, off: usize) u8 {
+    const word: u32 = @bitCast(mixRdI(data_arr, 1 + @as(i32, @intCast(off / 4))));
+    return @truncate(word >> @intCast((off % 4) * 8));
+}
+
+/// Baked `opus_file` arrays share the Ogg layout with `ogg_file`; the first
+/// packet starts after the Ogg page header and its segment table and begins
+/// with the `OpusHead` magic.
+fn mixIsOpusBlob(data_arr: i32, len_i: i32) bool {
+    if (!mixIsOggBlob(data_arr, len_i)) return false;
+    const nseg: usize = mixBlobByte(data_arr, 26);
+    const off: usize = 27 + nseg;
+    if (off + 8 > @as(usize, @intCast(len_i))) return false;
+    var magic: [8]u8 = undefined;
+    var k: usize = 0;
+    while (k < 8) : (k += 1) magic[k] = mixBlobByte(data_arr, off + k);
+    return std.mem.eql(u8, magic[0..], "OpusHead");
+}
+
 pub fn mixReset() void {
     if (comptime !engine_config.AUDIO) return;
     const s = mixStorage() orelse return;
@@ -1296,11 +1316,12 @@ pub fn mixReset() void {
 
 /// Load a baked clip from a global u32 array. Accepts either a `.lilawav`
 /// blob ([rate, channels, bits, frames, sample0..sampleN], low 16 bits per
-/// sample) or a baked `__ogg_dataN` blob ([byte_len, packed bytes...], decoded
-/// at load time straight into the bounded mixer sample store). Returns 0 on
-/// success, -1 E_AUDIO_BAD_CLIP for index/array/header errors, -2
-/// E_AUDIO_CLIP_CAP when the clip does not fit MIX_CLIP_SAMPLES, or -3 for an
-/// Ogg decode failure (the Vorbis error name is printed).
+/// sample), a baked `__ogg_dataN` blob or a baked `__opus_dataN` blob
+/// ([byte_len, packed bytes...], decoded at load time straight into the
+/// bounded mixer sample store). Returns 0 on success, -1 E_AUDIO_BAD_CLIP
+/// for index/array/header errors, -2 E_AUDIO_CLIP_CAP when the clip does not
+/// fit MIX_CLIP_SAMPLES, or -3 for an Ogg/Opus decode failure (the named
+/// E_VORBIS_* or E_OPUS_* error is printed).
 pub fn audioClipLoad(clip: i32, data_arr: i32) i32 {
     if (comptime !engine_config.AUDIO) return 0;
     if (clip < 0 or clip >= MIX_CLIPS) return -1;
@@ -1315,38 +1336,78 @@ pub fn audioClipLoad(clip: i32, data_arr: i32) i32 {
     const clip_u: usize = @intCast(clip);
     const len_i = mixRdI(data_arr, 0);
 
-    if (comptime engine_config.OGG) {
+    if (comptime engine_config.OGG or engine_config.OPUS) {
         if (mixIsOggBlob(data_arr, len_i)) {
-            if (comptime @import("builtin").cpu.arch.isWasm()) {
-                return CLIP_ERR_OGG; // E_AUDIO_OGG_NATIVE_ONLY: decoder is native-only
-            } else {
-                const v = @import("vorbis.zig");
-                const len: usize = @intCast(len_i);
-                const blob = std.heap.page_allocator.alloc(u8, len) catch return CLIP_ERR_OGG;
-                defer std.heap.page_allocator.free(blob);
-                var bi: usize = 0;
-                while (bi < len) : (bi += 1) {
-                    const cell: u32 = 1 + @as(u32, @intCast(bi / 4));
-                    const word: u32 = @bitCast(mixRdI(data_arr, @intCast(cell)));
-                    blob[bi] = @truncate(word >> @intCast((bi % 4) * 8));
+            // Slice 14d-2c: Opus clips decode through the native-only fixed-point
+            // CELT path; the Wasm build keeps only the detection branch and
+            // returns -3 (native decoder absent), as with Vorbis.
+            if (comptime engine_config.OPUS) {
+                if (mixIsOpusBlob(data_arr, len_i)) {
+                    if (comptime @import("builtin").cpu.arch.isWasm()) {
+                        return CLIP_ERR_OPUS;
+                    } else {
+                        const o = @import("opus_rt.zig");
+                        const len: usize = @intCast(len_i);
+                        const blob = std.heap.page_allocator.alloc(u8, len) catch return CLIP_ERR_OPUS;
+                        defer std.heap.page_allocator.free(blob);
+                        var bi: usize = 0;
+                        while (bi < len) : (bi += 1) {
+                            const cell: u32 = 1 + @as(u32, @intCast(bi / 4));
+                            const word: u32 = @bitCast(mixRdI(data_arr, @intCast(cell)));
+                            blob[bi] = @truncate(word >> @intCast((bi % 4) * 8));
+                        }
+                        const st = o.decodeOggToSamples(blob, s.samples[@intCast(used)..MIX_CLIP_SAMPLES]) catch |e| {
+                            std.debug.print("audio_clip_load: {s}\n", .{o.lastErrorMessage()});
+                            return if (e == error.ClipCap) CLIP_ERR_CAP else CLIP_ERR_OPUS;
+                        };
+                        if (st.frames == 0 or st.channels == 0 or st.channels > 2) {
+                            std.debug.print("audio_clip_load: E_AUDIO_BAD_CLIP\n", .{});
+                            return -1;
+                        }
+                        s.clips[clip_u] = .{
+                            .rate = st.sample_rate,
+                            .channels = st.channels,
+                            .bits = 16,
+                            .frames = @intCast(st.frames),
+                            .offset = @intCast(used),
+                            .loaded = 1,
+                        };
+                        return 0;
+                    }
                 }
-                const st = v.decodeOggToSamples(std.heap.page_allocator, blob, s.samples[@intCast(used)..MIX_CLIP_SAMPLES]) catch |e| {
-                    std.debug.print("audio_clip_load: {s}\n", .{v.errorName(e)});
-                    return if (e == error.ClipCap) CLIP_ERR_CAP else CLIP_ERR_OGG;
-                };
-                if (st.frames == 0 or st.channels == 0 or st.channels > 2) {
-                    std.debug.print("audio_clip_load: E_AUDIO_BAD_CLIP\n", .{});
-                    return -1;
+            }
+            if (comptime engine_config.OGG) {
+                if (comptime @import("builtin").cpu.arch.isWasm()) {
+                    return CLIP_ERR_OGG; // E_AUDIO_OGG_NATIVE_ONLY: decoder is native-only
+                } else {
+                    const v = @import("vorbis.zig");
+                    const len: usize = @intCast(len_i);
+                    const blob = std.heap.page_allocator.alloc(u8, len) catch return CLIP_ERR_OGG;
+                    defer std.heap.page_allocator.free(blob);
+                    var bi: usize = 0;
+                    while (bi < len) : (bi += 1) {
+                        const cell: u32 = 1 + @as(u32, @intCast(bi / 4));
+                        const word: u32 = @bitCast(mixRdI(data_arr, @intCast(cell)));
+                        blob[bi] = @truncate(word >> @intCast((bi % 4) * 8));
+                    }
+                    const st = v.decodeOggToSamples(std.heap.page_allocator, blob, s.samples[@intCast(used)..MIX_CLIP_SAMPLES]) catch |e| {
+                        std.debug.print("audio_clip_load: {s}\n", .{v.errorName(e)});
+                        return if (e == error.ClipCap) CLIP_ERR_CAP else CLIP_ERR_OGG;
+                    };
+                    if (st.frames == 0 or st.channels == 0 or st.channels > 2) {
+                        std.debug.print("audio_clip_load: E_AUDIO_BAD_CLIP\n", .{});
+                        return -1;
+                    }
+                    s.clips[clip_u] = .{
+                        .rate = st.sample_rate,
+                        .channels = st.channels,
+                        .bits = 16,
+                        .frames = @intCast(st.frames),
+                        .offset = @intCast(used),
+                        .loaded = 1,
+                    };
+                    return 0;
                 }
-                s.clips[clip_u] = .{
-                    .rate = st.sample_rate,
-                    .channels = st.channels,
-                    .bits = 16,
-                    .frames = @intCast(st.frames),
-                    .offset = @intCast(used),
-                    .loaded = 1,
-                };
-                return 0;
             }
         }
     }

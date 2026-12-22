@@ -1,0 +1,12 @@
+game { title: "AUDIO_OPUS_PLAIN"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+opus_file "opus_transient.opus"
+fn init() {
+  let c = audio_clip_load(0, __opus_data0);
+  save(0, c);
+  let b1 = audio_bus(1, 1.0);
+  let v1 = audio_play(1, 0, 1.0, 1);
+  save(1, v1);
+}
+fn update() { save(2, 1); }
+fn draw() {}

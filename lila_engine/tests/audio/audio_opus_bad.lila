@@ -1,0 +1,11 @@
+game { title: "AUDIO_OPUS_BAD"  width: 128  height: 96  wrap: false }
+render #scene { prim box boxes (8); max_prims: 8; tile: 32; }
+opus_file "errors/opus_silk_c00.opus"
+fn init() {
+  // SILK config 0 is parsed but not decoded: must return -3 and print
+  // E_OPUS_UNSUPPORTED_MODE(config=0).
+  let rc = audio_clip_load(0, __opus_data0);
+  save(0, rc);
+}
+fn update() {}
+fn draw() {}
