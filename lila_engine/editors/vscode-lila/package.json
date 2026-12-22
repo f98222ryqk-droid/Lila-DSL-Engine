@@ -1,0 +1,57 @@
+{
+  "name": "vscode-lila",
+  "displayName": "Lila / Lua (lilac)",
+  "description": "Language support for Lila and the lilac Lua subset, powered by lilac lsp --stdio.",
+  "version": "0.1.0",
+  "publisher": "lila",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:lila",
+    "onLanguage:lua"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "lila",
+        "aliases": [
+          "Lila",
+          "Lua (lilac)"
+        ],
+        "extensions": [
+          ".lila",
+          ".lua"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "lila",
+        "scopeName": "source.lila",
+        "path": "./syntaxes/lila.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Lila LSP",
+      "properties": {
+        "lila.lilacPath": {
+          "type": "string",
+          "default": "lilac",
+          "description": "Path to the lilac binary used to run `lilac lsp --stdio`."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "lila.restartServer",
+        "title": "Lila: Restart Language Server"
+      }
+    ]
+  }
+}

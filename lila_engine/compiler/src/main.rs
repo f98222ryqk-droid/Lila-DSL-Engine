@@ -405,10 +405,18 @@ fn dev_watch(
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("usage: lilac <front|build|disasm|watch|shader|render|wavfit|forge|aot|aot-llvm> [args]");
+        eprintln!("usage: lilac <front|build|disasm|watch|shader|render|wavfit|forge|aot|aot-llvm|lsp> [args]");
         std::process::exit(2);
     }
     match args[1].as_str() {
+        // Slice 15d: LSP server over stdin/stdout (JSON-RPC 2.0).
+        "lsp" => {
+            if args.len() < 3 || args[2] != "--stdio" {
+                eprintln!("usage: lilac lsp --stdio");
+                std::process::exit(2);
+            }
+            std::process::exit(lilac::lsp::run_stdio());
+        }
         // Slice 2a: `.lainput` check / dump (compiler-side only; the runtime
         // never reads or parses input map text).
         "input" => {

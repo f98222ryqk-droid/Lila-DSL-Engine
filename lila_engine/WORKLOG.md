@@ -566,3 +566,82 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   gap; no traceback construction (levels recorded only); no partial table-write
   rollback; Wasm is size/strip proof only (no Wasm Lua cart execution); no
   compiler fuzz corpus for `.lua`.
+
+# Slice 15d — LSP server and VS Code extension (plain folder)
+
+- **LSP server**: added `compiler/src/lsp.rs` and the `lilac lsp --stdio`
+  subcommand on the existing binary (`main.rs`, `lib.rs`). JSON-RPC 2.0 over
+  stdin/stdout with byte-length `Content-Length` framing and `\r\n\r\n`
+  header end. Supported methods: `initialize` (advertises
+  `textDocumentSync: 1` Full, `documentSymbolProvider: true`,
+  `definitionProvider: true`), `initialized`, `shutdown`, `exit`,
+  `textDocument/didOpen`, `textDocument/didChange` (full text),
+  `textDocument/didClose`, `textDocument/documentSymbol`,
+  `textDocument/definition`.
+- **Diagnostics (real front ends)**: `.lua` calls
+  `front::lua::compile_lua` (existing `lua_lex.rs`, `lua.rs`,
+  `lua_lower.rs` and LILA-SSA verifier); `.lila` calls the existing LILA
+  `lexer::Lexer` and `parser::Parser`. No second parser, no duplicated error
+  strings. Each `E_LUA_*` / `E_SSA_*` error is one diagnostic; LILA lex/parse
+  errors get named codes `E_LILA_LEX` / `E_LILA_PARSE` with original text
+  kept in the message. Severity 1, source `lila`, message contains the code,
+  LSP 0-based line/column (1:1 fallback when a front-end error has no
+  position). `publishDiagnostics` after open and each change; empty list on
+  clean parse; unknown extension gets an empty list and does not crash.
+- **Symbols / definition**: `documentSymbol` lists top-level functions and
+  top-level globals (`function f` / `f =` in Lua main; `fn f` and
+  `global { ... }` fields/arrays in Lila) with full range and selection
+  range. `definition` matches the identifier under the cursor against those
+  same-file declarations and returns the declaration range; returns null if
+  not found. Nested Lua functions are not listed; cross-file definition is
+  not done.
+- **Protocol errors**: `E_LSP_BAD_FRAME`, `E_LSP_BAD_JSON`,
+  `E_LSP_BAD_REQUEST`, `E_LSP_UNKNOWN_METHOD` with short plain messages.
+  Bad frames/bad JSON answer with an error and keep reading. `exit` returns
+  0 after `shutdown`, otherwise 1.
+- **VS Code extension**: new plain folder `editors/vscode-lila/` with
+  `package.json` (`lila` language id, `.lila`/`.lua` associations, TextMate
+  grammar, configuration), `syntaxes/lila.tmLanguage.json`,
+  `language-configuration.json` (comments, brackets, auto-close),
+  `extension.js` (plain CommonJS, only Node built-ins + `vscode`, spawns
+  `lilac lsp --stdio`, frames requests itself, maps
+  `publishDiagnostics` to `DiagnosticCollection`, `lila.lilacPath` setting,
+  `Lila: Restart Language Server` command), and `README.md`. No npm
+  dependencies, bundler, compile step or vendored `vscode-languageclient`.
+- **Gate `scripts/test_lsp.sh`**: **PASS=33 FAIL=0**. Python stdlib stdio
+  client, 20 assertions against the real binary: initialize capabilities;
+  bad frame (`E_LSP_BAD_FRAME`), bad JSON (`E_LSP_BAD_JSON`), unknown method
+  (`E_LSP_UNKNOWN_METHOD`), bad request (`E_LSP_BAD_REQUEST`) with server
+  staying alive; good `.lua` open -> empty diagnostics; known `E_LUA_LEX` at
+  exact line/column; `didChange` fix -> empty; break again -> non-empty;
+  exact documentSymbol names/ranges; definition on call and global
+  reference; good `.lila` open/symbols/definition; unknown extension empty
+  diagnostics; shutdown -> null; exit after shutdown status 0; exit without
+  shutdown status 1. Static JSON checks and `node --check extension.js`
+  (Node v24.22.1 on PATH). Three sabotage legs, each with marker asserted
+  in `compiler/src/lsp.rs` before build and tree restored afterwards:
+  diagnostic column off by one (red: column 7 vs expected 6), definition
+  forced wrong range line 99 (red: range mismatch), documentSymbol forced
+  empty (red: `[]` vs expected names).
+- **No runtime/opcode/spec/wire change**: default Wasm pin stays
+  byte-identical **1,081,598 B** sha256
+  `32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda`
+  (`web/lila.wasm` and `runtime/wasm.wasm` both match); state/golden hashes
+  unchanged.
+- **Final Slice 15d gate sweep (one at a time)**: `cargo test --release`
+  449 lib + 195 bin pass (0 failed, 2 ignored); `test_state_gate.sh` 90/90
+  hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict`
+  ALL GREEN (restored `build/render_gate`); full `test_audio.sh` rc=0 (D1;
+  audio14 30/0, audio_fx 48/0, Vorbis 25/0, Ogg playback 41/0, opus parse
+  74/0, celt core 6/0, opus decode 76/0); feature gates
+  `test_input_actions` 51/0, `test_scene_format` 22/0, `test_editor_gizmo`
+  19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0, `test_dev_reload`
+  20/0; own `scripts/test_lsp.sh` PASS=33 FAIL=0; default Wasm pin unchanged
+  at 1,081,598 B / `32a23fd8...` in `web/lila.wasm` and `runtime/wasm.wasm`;
+  golden state hash stays `0x0EE8340D99DBA6FF` at tick 5.
+- **Not verified**: headless machine, so the extension itself is **NOT
+  VERIFIED** in a real VS Code session; only the server, transcript gate and
+  static checks are verified. `.lila` diagnostics do not run the full LILA
+  checker/optimizer; completion, hover, formatting, rename, references,
+  workspace symbols, nested-function symbols and cross-file definition are
+  not done.

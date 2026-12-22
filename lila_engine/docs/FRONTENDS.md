@@ -386,3 +386,80 @@ unchanged, proves dead-feature stripping (`lua_rt.zig` replaced by
 sabotage legs asserted landed before build/run: the six 15a/15b legs plus
 pcall returning true after a failed call, the error value dropping to nil, and
 an uncaught error exiting 0.
+
+## LSP and VS Code extension (Slice 15d)
+
+`lilac lsp --stdio` is a JSON-RPC 2.0 Language Server over stdin/stdout with
+`Content-Length` byte framing and `\r\n\r\n` header termination. It runs on
+the existing `lilac` binary (one new subcommand, no second binary).
+Capabilities advertised by `initialize`: `textDocumentSync: 1` (Full),
+`documentSymbolProvider: true`, `definitionProvider: true`.
+
+Supported methods: `initialize`, `initialized`, `shutdown`, `exit`,
+`textDocument/didOpen`, `textDocument/didChange` (full text),
+`textDocument/didClose`, `textDocument/documentSymbol`,
+`textDocument/definition`. Documents are kept in memory by URI; a request
+for an unopened `file://` URI tries to read it from disk.
+
+**Diagnostics** are produced by the real front ends, never a second parser:
+
+- `.lua`: `front::lua::compile_lua` (existing `lua_lex.rs`, `lua.rs`,
+  `lua_lower.rs` and the LILA-SSA verifier). Every returned `E_LUA_*` (and
+  `E_SSA_*` verification error) becomes one diagnostic. Positioned Lua
+  errors (`E_LUA_<CODE>:line:col: message`) are converted from 1-based
+  front-end coordinates to LSP 0-based positions. Errors with no source
+  position use 1:1.
+- `.lila`: existing LILA `lexer::Lexer` and `parser::Parser`; lex/parse
+  errors become diagnostics with named codes `E_LILA_LEX` and
+  `E_LILA_PARSE` (the original front-end text is kept in the message).
+  The full LILA checker/optimizer is **not** run by the LSP.
+- Anything else: an empty diagnostic list, no crash.
+
+Each diagnostic has `severity: 1` (error), `source: "lila"`, the named code
+and a message containing that code. `textDocument/publishDiagnostics` is
+sent after `didOpen` and each `didChange`; a successful parse sends an empty
+list. `didClose` clears the list.
+
+**Symbols and definition:** `documentSymbol` lists every top-level function
+and top-level global assignment/declaration with `name`, `kind` (12 function,
+13 variable), full `range` and `selectionRange`. For Lua these are
+`function f(...) ... end` and top-level `f = ...` statements in main; nested
+functions are not listed. For Lila these are top-level `fn name` declarations
+and fields or arrays declared in top-level `global { ... }` blocks.
+`definition` returns the same-file declaration `range` for a call or name
+reference by matching the identifier under the cursor; it returns `null`
+if no declaration or identifier is found. Cross-file definition is not done.
+
+**Protocol errors** are named and keep the server alive:
+
+- `E_LSP_BAD_FRAME`: malformed header, missing/invalid `Content-Length`, or
+  truncated frame; the error response is sent and reading continues.
+- `E_LSP_BAD_JSON`: invalid UTF-8 or invalid JSON body.
+- `E_LSP_BAD_REQUEST`: non-object request, wrong `jsonrpc`, missing
+  method, or missing/invalid parameters for a supported method.
+- `E_LSP_UNKNOWN_METHOD`: unsupported method name.
+
+On `exit`, the process exits 0 if `shutdown` was received, otherwise 1.
+
+**VS Code extension**: `editors/vscode-lila/` is a plain folder with no build
+step and no npm dependencies: `package.json` (`lila` language id, `.lila`
+and `.lua` associations, grammar and language configuration), `syntaxes/
+lila.tmLanguage.json`, `language-configuration.json` (comments, brackets,
+auto-closing pairs), `extension.js` (plain CommonJS using only Node built-ins
+and `vscode`; spawns `lilac lsp --stdio`, frames JSON-RPC itself, turns
+`publishDiagnostics` into a `DiagnosticCollection`, exposes `lila.lilacPath`
+and `Lila: Restart Language Server`), and `README.md`. It does not vendor
+`vscode-languageclient`. The extension is statically checked and the server
+is transcript-tested; the extension itself is **not verified** in a real VS
+Code session on the headless build machine.
+
+**Not done:** completion, hover, formatting, rename, references, workspace
+symbols, nested-function symbols, cross-file definition, full LILA
+checker/optimizer diagnostics in the LSP, and diagnostics for languages other
+than `.lua` and `.lila`.
+
+**Gate:** `scripts/test_lsp.sh` runs a Python stdlib stdio client against the
+real `lilac lsp --stdio`, validates the extension JSON files with Python and
+`extension.js` with `node --check`, and builds three sabotaged binaries
+(diagnostic column off by one, definition wrong range, documentSymbol empty)
+with markers asserted in the tree before build; each must make the gate red.
