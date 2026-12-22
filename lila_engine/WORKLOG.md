@@ -199,3 +199,74 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   `scripts/test_opus_decode.sh`. Mixer wiring, timings and Wasm size remain
   for 14d-2b. No engine source or binary changed; existing golden hashes and
   Wasm pins are unchanged.
+
+# Slice 14d-2b — CELT decode to PCM (fixed-point)
+
+- Implemented `runtime/src/opus_celt.zig`: mapping family 0, mono/stereo,
+  CELT configs 16..31 (20 ms config 31 and 10 ms config 30 in the fixture,
+  long/short blocks, transient TF, allocation, band energy/shape, PVQ,
+  stereo merge, anti-collapse, denormalise, inverse MDCT via checked-in
+  `cosMdctQ15`, window/overlap-add, postfilter comb, de-emphasis, pre-skip
+  and stop trim, de-interleave). Its `Decoder.decodePacket()` streams one
+  packet at a time into the caller's bounded `[]i16` slice; it holds only
+  per-channel overlap state and frame scratch, never whole-stream PCM.
+  Configs 0..15 return `error.UnsupportedMode`; `errorMessage` formats
+  `E_OPUS_UNSUPPORTED_MODE(config=N)` and the decoder keeps `last_config`.
+- Fixed-point path only (integer helpers, no float in the decode path).
+  `runtime/src/opus_range.zig` `uint()` widened the temporary `nbits` from
+  `u5` to `u6` so valid 32-bit `ft` values (`EC_ILOG=32`) do not trap;
+  existing range-core tests are unchanged and still pass.
+- Bring-up root causes fixed without a reset (all verified against the
+  Python fixed-point prototype and then PCM): direct MDCT block layout
+  (`mem[o+60+NB-1-p]`, mirror block loop, `-((S+16384)>>15)`); anti-collapse
+  threshold shift `-(depth<<7)`; allocation `trim_offset` uses signed `>>6`
+  (not unsigned divide); `bitexact_log2tan` uses `FRAC_MUL16` and `ilog`
+  (not `ilog2`); `bitexact_cos` returns `1+x2b` not `1+v`.
+- New `runtime/src/opus_decode_probe.zig` reads an Ogg Opus file with
+  `ogg.Reader` + `opus.parse`, decodes packets into a 131,072-i16 bounded
+  store, writes raw s16le PCM and prints `channels/ frames/ samples`.
+  Reference PCM was produced by Python soundfile 0.14.0 / libsndfile 1.2.2
+  decoding `tests/audio/opus_music.opus` (19,200 stereo frames, 48 kHz,
+  21 packets) and checked in as `tests/audio/opus_music_ref.pcm` (sha256
+  `31f18388b6297a3f6ae95ac8ce5fefd4c9cb6692e3e2926a906af2382c999bfc`).
+- Reference numbers vs soundfile: music 19200 stereo frames, max abs diff
+  **5**, RMS diff **1.374583**, correlation **0.999999989449**, first PCM
+  `[-107,-107,506,506]` vs ref `[-108,-108,504,504]`. Container difference
+  stated plainly: soundfile/libopus already applies the same 312-sample
+  pre-skip and 19512 granule end trim to 19200 frames; output gain is 0; no
+  pre-skip/gain tuning was added. Residual is fixed-point rounding.
+- Additional real fixtures (libopus v1.4 encoder + soundfile decoder, refs
+  pinned by sha256): mono CELT 20 ms `tests/audio/opus_mono.opus` / ref
+  `opus_mono_ref.pcm` -> 1608 mono frames, max abs **3**, RMS **1.303697**,
+  corr **0.999999984583**; low-bitrate transient stereo CELT
+  `opus_transient.opus` / ref `opus_transient_ref.pcm` -> 7368 frames, max
+  abs **2**, RMS **0.444229**, corr **0.999999899807** (tighter bounds catch
+  the anti-collapse sabotage).
+- SILK/hybrid fixture set: 16 real libopus-encoded Ogg Opus fixtures
+  `tests/audio/errors/opus_silk_c00.opus` .. `opus_silk_c15.opus` covering
+  configs 0..15 (SILK NB/MB/WB 10/20/40/60 ms and Hybrid SWB/FB 10/20 ms;
+  each pinned by sha256 and checked for its real first-packet TOC config).
+  Each returns exactly `error[E_OPUS_UNSUPPORTED_MODE(config=N)]`.
+- Gate `scripts/test_opus_decode.sh` (folded into `scripts/test_audio.sh`):
+  **PASS=28 FAIL=0**. Uses pure-stdlib `scripts/check_opus_decode.py`.
+  Three sabotage legs copy the decoder to a temp dir, assert markers land
+  before compile, require the sabotaged probe to run, then require the
+  checker to reject its PCM: skip overlap-add tail (`x2=0`, corr 0.9889),
+  zero pre-skip trim (corr 0.6293), skip anti-collapse (transient RMS
+  0.9036 > 0.8 / max abs 8 > 4). Not implemented here (14d-2c): mixer
+  wiring, `__opus_dataN` buses/FX, `--audio-render`/capture, three-runtime
+  WAV pins, timings, Wasm size on/off.
+- Final gate sweep, one at a time: `cargo test --release` 449 lib + 195 bin
+  pass, 0 failed, 2 ignored; `test_state_gate.sh` 90/90 hashes + 9/9
+  snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN
+  (tracked `build/render_gate` temp edits restored); `test_audio.sh` rc=0
+  (D1, audio14 30/0, audio_fx 48/0, Vorbis 25/0, Ogg playback 41/0, Opus
+  parse 74/0, Opus celt core 6/0, Opus decode 28/0); standalone
+  `test_ogg_parse.sh` 58/0, `test_ogg_playback.sh` 41/0, `test_opus_parse.sh`
+  74/0, `test_opus_celt_core.sh` 6/0; six Wasm-pin scripts
+  `test_input_actions` 51/0, `test_scene_format` 22/0, `test_editor_gizmo`
+  19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0, `test_dev_reload`
+  20/0 with existing Wasm pins unchanged. Existing golden hashes are
+  unchanged; state hash stays `0x0EE8340D99DBA6FF` at tick 5. No existing
+  gate assertion was loosened; only `opus_range.zig` `uint()` widened a
+  temporary `nbits` type from `u5` to `u6` for valid 32-bit `ft`.

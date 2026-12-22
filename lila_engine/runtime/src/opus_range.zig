@@ -152,9 +152,9 @@ pub const Dec = struct {
         var ft: u32 = ft_in;
         if (ft <= 1) return 0;
         ft -= 1;
-        const nbits: u5 = @intCast(ilog(ft));
+        const nbits: u6 = @intCast(ilog(ft));
         if (nbits > 8) {
-            const b: u5 = nbits - 8;
+            const b: u5 = @intCast(nbits - 8);
             const ft_hi: u32 = (ft >> b) + 1;
             const s = self.decode(ft_hi);
             self.update(s, s + 1, ft_hi);

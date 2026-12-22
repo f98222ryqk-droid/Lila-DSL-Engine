@@ -989,3 +989,42 @@ No Opus PCM decode is implemented in this slice. This is the parse layer that
 - Not implemented in 14d-2a: CELT decode to PCM, SILK/hybrid
   `E_OPUS_UNSUPPORTED_MODE`, `scripts/test_opus_decode.sh`, mixer playback,
   timings and Wasm sizes (mixer routing and pins are 14d-2b).
+
+## Slice 14d-2b — CELT decode to PCM (fixed-point)
+
+- `runtime/src/opus_celt.zig` is the fixed-point CELT decoder: mapping family
+  0, mono/stereo, configs 16..31, long/short blocks, transient TF, allocation,
+  band energy/shape/PVQ, stereo merge, anti-collapse, denormalise, inverse
+  MDCT (direct fixed `cosMdctQ15`, no float), window/overlap-add, postfilter
+  comb, de-emphasis, pre-skip and stop trim, de-interleave. `Decoder.
+  decodePacket()` writes one packet at a time into the caller's bounded `[]i16`
+  clip-store slice; it keeps only overlap/postfilter/energy state and frame
+  scratch, never whole-stream PCM.
+- Configs 0..15 (SILK-only/hybrid) are refused with `error.UnsupportedMode`;
+  `errorMessage` formats `E_OPUS_UNSUPPORTED_MODE(config=N)`. Real
+  libopus-encoded fixtures cover all 16 configs:
+  `tests/audio/errors/opus_silk_c00.opus` .. `opus_silk_c15.opus`.
+- New `runtime/src/opus_decode_probe.zig` decodes Ogg Opus to raw s16le PCM
+  through a 131,072-i16 bounded store. Reference PCM from Python soundfile
+  0.14.0 / libsndfile 1.2.2 decoding `tests/audio/opus_music.opus` (19,200
+  stereo frames, 48 kHz, 21 packets) is checked in as
+  `tests/audio/opus_music_ref.pcm` (sha256 `31f18388...`). The soundfile
+  reference already applies the same 312-sample pre-skip and 19512 granule
+  end trim; output gain is 0; no gain/pre-skip tuning was applied.
+- Exact comparison numbers (fixed-point residual only):
+  - stereo `opus_music.opus`: frames **19200**, max abs diff **5**, RMS diff
+    **1.374583**, correlation **0.999999989449**, first samples
+    `[-107,-107,506,506]` vs ref `[-108,-108,504,504]`.
+  - mono `tests/audio/opus_mono.opus` (libopus-encoded CELT 20 ms): frames
+    **1608**, max abs **3**, RMS **1.303697**, corr **0.999999984583**.
+  - transient stereo `tests/audio/opus_transient.opus` (low-bitrate CELT):
+    frames **7368**, max abs **2**, RMS **0.444229**, corr **0.999999899807**.
+- `scripts/test_opus_decode.sh` (folded into `scripts/test_audio.sh`):
+  PASS=28 FAIL=0 using pure-stdlib `scripts/check_opus_decode.py`. Three
+  sabotage legs patch a temp source copy, assert the marker lands before
+  compile, require the sabotaged probe to run, and require the checker to
+  reject its PCM: skip overlap-add tail (corr 0.9889), zero pre-skip trim
+  (corr 0.6293), skip anti-collapse (transient RMS 0.9036 > 0.8 / max abs
+  8 > 4). Not in this slice (14d-2c): `__opus_dataN` mixer/bus/FX wiring,
+  `--audio-render`/`--audio-sink capture:<wav>`, three-runtime WAV pins,
+  timings and Wasm size on/off.

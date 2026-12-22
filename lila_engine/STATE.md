@@ -5902,3 +5902,37 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   30/0, 48/0, 25/0, 41/0, 74/0), standalone ogg playback 41/0, ogg parse
   58/0, six Wasm-pin scripts 51/0, 22/0, 19/0, 26/0, 17/0, 20/0 with engine
   Wasm `1,081,598 B / 32a23fd8...` unchanged.
+
+## Slice 14d-2b — CELT decode to PCM (fixed-point)
+
+- `runtime/src/opus_celt.zig` decodes CELT configs 16..31 (mapping family 0,
+  mono/stereo, long/short blocks, allocation, band energy/shape, PVQ stereo,
+  TF, anti-collapse, denormalise, fixed `cosMdctQ15` inverse MDCT, window +
+  overlap-add, postfilter, de-emphasis, pre-skip/stop trim, de-interleave)
+  one packet at a time into the caller's bounded i16 store; no float in the
+  decode path and no whole-stream PCM buffer. Configs 0..15 return
+  `error.UnsupportedMode` -> `E_OPUS_UNSUPPORTED_MODE(config=N)` and real
+  libopus-encoded fixtures `tests/audio/errors/opus_silk_c00..c15.opus`
+  cover all 16 configs.
+- `runtime/src/opus_decode_probe.zig` decodes Ogg Opus to raw PCM through a
+  131,072-i16 bounded store. Reference PCM from Python soundfile 0.14.0 /
+  libsndfile 1.2.2 is checked in at `tests/audio/opus_music_ref.pcm`
+  (sha256 `31f18388...`). Numbers vs soundfile: stereo `opus_music.opus`
+  19200 frames, max abs **5**, RMS **1.374583**, corr **0.999999989449**,
+  first `[-107,-107,506,506]` vs `[-108,-108,504,504]` (same 312 pre-skip and
+  19512 granule trim; gain 0; no tuning). Mono `opus_mono.opus` 1608 frames,
+  max abs **3**, RMS **1.303697**, corr **0.999999984583**. Transient
+  `opus_transient.opus` 7368 frames, max abs **2**, RMS **0.444229**, corr
+  **0.999999899807**.
+- Gate `scripts/test_opus_decode.sh`: **PASS=28 FAIL=0**, folded into
+  `scripts/test_audio.sh`; pure-stdlib `scripts/check_opus_decode.py`.
+  Three sabotage legs asserted before compile and caught: skip overlap-add
+  tail (corr 0.9889), zero pre-skip trim (corr 0.6293), skip anti-collapse
+  (transient RMS 0.9036 > 0.8 / max abs 8 > 4). 14d-2c remains: mixer/bus/FX
+  wiring, capture WAV, three-runtime pins, timings, Wasm size on/off.
+- Final gates: `cargo test --release` 449 lib + 195 bin pass (2 ignored),
+  state 90/90 + 9/9, fp PASS, render strict ALL GREEN, full `test_audio.sh`
+  rc=0 including the new Opus decode 28/0 gate; standalone ogg parse 58/0,
+  ogg playback 41/0, opus parse 74/0, opus celt core 6/0, six Wasm-pin
+  scripts 51/0, 22/0, 19/0, 26/0, 17/0, 20/0. State hash stays
+  `0x0EE8340D99DBA6FF` at tick 5; existing golden hashes unchanged.

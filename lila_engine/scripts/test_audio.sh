@@ -178,7 +178,8 @@ if [ "$fail" -eq 0 ]; then
     "$ROOT/scripts/test_vorbis_decode.sh" || exit $?
     "$ROOT/scripts/test_ogg_playback.sh" || exit $?
     "$ROOT/scripts/test_opus_parse.sh" || exit $?
-    "$ROOT/scripts/test_opus_celt_core.sh"
+    "$ROOT/scripts/test_opus_celt_core.sh" || exit $?
+    "$ROOT/scripts/test_opus_decode.sh"
     exit $?
 fi
 echo "FAILED: D1 audio mixer gate"
