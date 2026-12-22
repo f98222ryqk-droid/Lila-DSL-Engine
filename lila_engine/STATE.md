@@ -2,6 +2,94 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-22 — Slice 15c: Lua errors and `pcall`
+
+- **Errors and values**: Slice 15b's value model is unchanged. `error(value)`
+  raises the value (interned string tag 4, number tag 1, table handle tag 3, or
+  nil tag 0) with the call's line/column; `error(v, 1)` and `error(v, 2)` both
+  work and the level is recorded only, never used to build a traceback.
+  `assert(cond, msg)` raises the message when `cond` is false or nil, and when
+  true returns all its arguments. Runtime-built messages (runtime `..`,
+  `tostring`, `tonumber`, etc.) still return
+  `E_LUA_UNSUPPORTED_DYNAMIC_STRING` with line:column. `debug`/`debug.*` and
+  `traceback` stay named unsupported errors
+  (`E_LUA_UNSUPPORTED_DEBUG`, `E_LUA_UNSUPPORTED_TRACEBACK`).
+- **pcall/xpcall**: `pcall(f, ...)` returns `true, results...` on success or
+  `false, errvalue` on a raised error, including 15b runtime errors (indexing
+  nil/non-table, calling a non-function). `xpcall(f, handler, ...)` requires a
+  plain Lua handler function with no captured upvalues; a handler that raises
+  ends the run with a named error. `pcall`/`xpcall` results use the runtime
+  result buffer and caught errors clear the pending error state, so a caught
+  error does not stop the cart and does not change the rest of the tick's
+  state hash.
+- **No rollback implemented**: a caught error leaves Lua tables and globals in
+  the state they had at the point of the error, i.e. changes committed before
+  the failed call remain in place. Partial table-write rollback is **not**
+  done. This is the stated semantics for Slice 15c.
+- **Uncaught errors**: the runner prints a fixed stderr line
+  `E_LUA_RUNTIME_ERROR:<line>:<col>: <value>` where `<value>` is `nil`, a
+  number, a string or `table`, then exits with status 1. Existing 15b legacy
+  index/call error lines are still printed after the unified line for those
+  runtime errors. Gate pins exact lines for string, number, table, nil and a
+  handler that raises.
+- **Bridge**: `LUA_OP` selectors 37..47 added (`lua_pcall`, `lua_xpcall`,
+  `lua_error_pos`, `lua_reset`, `lua_ret_push`, `lua_res_get_pay`,
+  `lua_res_get_tag`, `lua_check_table_long`, `lua_error_long`,
+  `lua_call_non_function_pos`, `lua_call_non_function_long`; positioned
+  selectors encode line/col in `b`/`c`). No new opcode and no wire version
+  change; multi-return functions compile with a Void LILA return and push
+  results into the runtime result buffer.
+- **Fixtures**: 8 new completion `.lua` fixtures (`error_string`,
+  `error_number`, `error_table`, `assert_both`, `pcall_multi`,
+  `pcall_runtime`, `pcall_nested`, `xpcall_handler`), each with a matching
+  `.lila` program; 5 new uncaught fixtures (`uncaught_error`,
+  `uncaught_number`, `uncaught_table`, `uncaught_nil`, `uncaught_handler`)
+  checked by exit status, stderr text and line:column (not hash). New 60-tick
+  state hashes, identical on Zig, C AOT and LLVM AOT (.lua == .lila):
+  error_string `0x580B5D5EF465B75B`, error_number `0xA86526961C9EE2E7`,
+  error_table `0xDBE32C261237B820`, assert_both `0x99E2EB58E108EA11`,
+  pcall_multi `0xA64E1D3E4EE23751`, pcall_runtime `0x44585ACDEDAEA73F`,
+  pcall_nested `0xC2E8261456D1FA42`, xpcall_handler `0xCBCE6FF6BEE02458`.
+  All 15b hashes remain unchanged.
+- **Gate `scripts/test_lua_frontend.sh`**: **PASS=292 FAIL=0**; 25 completion
+  fixtures pinned and SSA verified; exact unsupported checks for debug,
+  traceback and dynamic error messages; 5 uncaught exit/stderr checks;
+  17 completion `.lua`/`.lila` pairs hashed on Zig, C AOT and LLVM AOT;
+  9 sabotage legs asserted landed before build and each fails a pinned output:
+  existing six plus pcall-true after failed call (`error_string`
+  `[true,string,boom]`), error value drops to nil (`error_string`
+  `[false,nil,nil]`), and uncaught error exits 0 (pinned rc!=0 fails, rc=0).
+  Parallel Zig compiles are throttled to 4 at once to avoid OOM kills.
+- **Wasm size/strip**: LUA off **1,081,598 B**, sha256
+  `32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda` (pin
+  unchanged); LUA on **1,094,580 B**, sha256
+  `259a43590feccd95fb439b0dbe101dcca87f5d09233f09308c35d19a31b7cb8d`
+  (delta **+12,982 B** vs off; **+3,858 B** vs 15b's 1,090,722 B). Pool-bearing
+  cart unchanged (`string_index_eq.libyte` 2,759 B); Wasm module unchanged
+  with pool present. Dead-strip proof: a LUA-off Wasm build succeeds with
+  `lua_rt.zig` replaced by `@compileError` and is byte-identical to the pin.
+- **Timing (no speedup claim)**: `tests/particles/particles.lila` 128x96,
+  60 frames, native ReleaseSafe runner, 9 alternating runs pinned to CPU 0:
+  Lua off median **50.044 ms** (min 37.785, max 70.952, spread 33.167 ms);
+  Lua on median **39.739 ms** (min 38.477, max 69.492, spread 31.015 ms);
+  both state hash `0xE80D33E6A7BE5120`. Spreads overlap; no speedup claim.
+- **Final Slice 15c gate sweep (one at a time)**: compiler `cargo test
+  --release` **449 lib + 195 bin pass, 0 failed, 2 ignored**;
+  `test_state_gate.sh` **90/90 hashes + 9/9 snapshots**; `test_fp_rules.sh`
+  **PASS**; `render_gate.sh --strict` **ALL GREEN**; full `test_audio.sh`
+  **rc=0** (D1; audio14 30/0, audio_fx 48/0, Vorbis 25/0, Ogg playback 41/0,
+  opus parse 74/0, celt core 6/0, opus decode 76/0); six Wasm-pin scripts
+  `test_input_actions` 51/0, `test_scene_format` 22/0, `test_editor_gizmo`
+  19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0, `test_dev_reload`
+  20/0 alone, with default Wasm pin unchanged (1,081,598 B /
+  `32a23fd8...`). Golden state hash stays `0x0EE8340D99DBA6FF` at tick 5.
+- **Not verified / not started**: LSP/VS Code extension/editor work has not
+  started; metatables/`__index`, coroutines, `io` and `os` were not started;
+  dynamic strings remain a named gap; tracebacks are not built (levels only);
+  partial table-write rollback is not implemented; Wasm leg is size/strip
+  only (no browser/Wasm execution of a Lua cart); no compiler fuzz corpus for
+  `.lua`.
+
 ## Run 2026-12-22 — Slice 15b: Lua value model for `nil` and interned strings (+ LSP scope confirmed)
 
 - **Value model**: dynamic Lua values are SSA pairs `(tag: I32, payload: raw f32

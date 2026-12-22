@@ -29,6 +29,78 @@ pub fn runtimeErrorIndexNonTable() void {
     emit("E_LUA_RUNTIME_INDEX_NON_TABLE: attempt to index a non-table value\n", .{});
 }
 
+// ---------------- Slice 15c: errors, protected calls, multi-result buffer ----------------
+pub const MAX_RESULTS: u32 = 16;
+var res_tags: [MAX_RESULTS]u32 = [_]u32{0} ** MAX_RESULTS;
+var res_pays: [MAX_RESULTS]u32 = [_]u32{0} ** MAX_RESULTS;
+var res_len: u32 = 0;
+
+pub fn resReset() void { res_len = 0; }
+pub fn resPush(tag: u32, pay: u32) void {
+    if (res_len < MAX_RESULTS) {
+        res_tags[res_len] = tag;
+        res_pays[res_len] = pay;
+        res_len += 1;
+    }
+}
+pub fn resPrepend(tag: u32, pay: u32) void {
+    const n = if (res_len < MAX_RESULTS) res_len else MAX_RESULTS - 1;
+    var i: u32 = n;
+    while (i > 0) : (i -= 1) {
+        res_tags[i] = res_tags[i - 1];
+        res_pays[i] = res_pays[i - 1];
+    }
+    res_tags[0] = tag;
+    res_pays[0] = pay;
+    res_len = n + 1;
+}
+pub fn resPad(want: u32) void {
+    const w = if (want > MAX_RESULTS) MAX_RESULTS else want;
+    while (res_len < w) : (res_len += 1) {
+        res_tags[res_len] = 0;
+        res_pays[res_len] = 0;
+    }
+    if (res_len > w) res_len = w;
+}
+pub fn resGetTag(i: u32) u32 { return if (i < res_len and i < MAX_RESULTS) res_tags[i] else 0; }
+pub fn resGetPay(i: u32) u32 { return if (i < res_len and i < MAX_RESULTS) res_pays[i] else 0; }
+
+var err_active: bool = false;
+var err_tag: u32 = 0;
+var err_pay: u32 = 0;
+var err_line: u32 = 0;
+var err_col: u32 = 0;
+var err_code: u32 = 0;
+var err_level: i32 = 1;
+
+pub fn clearError() void { err_active = false; }
+pub fn errorActive() bool { return err_active; }
+pub fn setError(code: u32, tag_in: u32, pay: u32, line: u32, col: u32, level: i32) void {
+    const tag = if (tag_in == 0 or tag_in == 1 or tag_in == 3 or tag_in == 4) tag_in else 0;
+    err_active = true;
+    err_code = code;
+    err_tag = tag;
+    err_pay = pay;
+    err_line = line;
+    err_col = col;
+    err_level = level;
+}
+pub fn errTag() u32 { return err_tag; }
+pub fn errPay() u32 { return err_pay; }
+pub fn errLine() u32 { return err_line; }
+pub fn errCol() u32 { return err_col; }
+pub fn errCode() u32 { return err_code; }
+pub fn errLevel() i32 { return err_level; }
+pub fn printErrorValue() void { printValue(err_tag, err_pay); }
+pub fn printUncaughtError() void {
+    emit("E_LUA_RUNTIME_ERROR:{d}:{d}: ", .{ err_line, err_col });
+    printErrorValue();
+    emit("\n", .{});
+    if (err_code == 1) runtimeErrorIndexNil();
+    if (err_code == 2) runtimeErrorIndexNonTable();
+    if (err_code == 3) emit("E_LUA_RUNTIME_CALL_NON_FUNCTION: attempt to call a non-function value\n", .{});
+}
+
 fn rd(h: u32, off: u32) u32 {
     return sa.handleReadU32(h, off) catch 0;
 }

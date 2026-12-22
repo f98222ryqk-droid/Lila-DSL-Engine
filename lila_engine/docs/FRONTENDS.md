@@ -253,7 +253,7 @@ global-uniqueness law mangled colliding fields.
   in a small companion `.lila` or via forge), `dict` from host languages.
 
 
-## Lua 5.4 subset (Slice 15b: nil + interned strings)
+## Lua 5.4 subset (Slice 15c: errors + pcall)
 
 `.lua` sources go through their own front end, not the host-language IR:
 `compiler/src/front/lua_lex.rs` (tokens with line/col), `front/lua.rs`
@@ -267,8 +267,9 @@ uses the prebuilt module.
 
 Supported syntax: locals/assignment, arithmetic (`+ - * / // % ^`) and
 comparisons, `if`/`elseif`/`else`, `while`, `repeat`/`until`, numeric and
-generic `for`, functions, closures capturing locals, table constructors and
-`t[k]` / `t.k`, `#t` and `#s`, `nil`, `and`/`or`/`not`, `print`, `type()`, and
+generic `for`, functions (including multiple returns), closures capturing
+locals, table constructors and `t[k]` / `t.k`, `#t` and `#s`, `nil`,
+`and`/`or`/`not`, `print`, `type()`, `error`, `assert`, `pcall`, `xpcall`, and
 the needed `string` (`len`, `upper`, `lower`, `sub`, `rep`, `byte`, constant
 `..`) and `math` (`floor`, `ceil`, `abs`, `min`, `max`, `sqrt`, `pow`, plus
 `sin`/`cos` lowered through the bridge).
@@ -299,8 +300,31 @@ prints string bytes.
 
 **Dynamic strings are a named gap.** Concatenating two non-constant strings,
 or building any string at run time (`tostring`, `tonumber`, non-constant `..`),
-returns `E_LUA_UNSUPPORTED_DYNAMIC_STRING` with line:column. There is no
-runtime side table and no allocator anywhere in this slice.
+returns `E_LUA_UNSUPPORTED_DYNAMIC_STRING` with line:column. The same named
+error stays for an error message built at run time. There is no runtime side
+table and no allocator anywhere in this slice.
+
+**Errors and pcall (Slice 15c):** `error(value)` raises an error carrying an
+interned string constant (tag 4), a number (tag 1), a table handle (tag 3) or
+nil (tag 0) plus the call's line and column. `error(v, 1)` and `error(v, 2)`
+both work; the level is recorded only and never used to build a traceback.
+`assert(cond, msg)` raises `msg` (or `"assertion failed!"`) when `cond` is
+false/nil, and returns all its arguments when `cond` is true. `pcall(f, ...)`
+returns `true, results...` or `false, errvalue`; `xpcall(f, handler, ...)`
+calls a plain Lua handler (no captured upvalues) with the error value, and a
+handler that raises itself ends the run with a named error. 15b runtime
+errors (indexing nil/non-table, calling a non-function) are catchable by
+`pcall` and use the same value model. **No rollback is implemented:** a caught
+error leaves tables and globals in the state they had at the point of the
+error, so changes committed before the failed call remain; partial table-write
+rollback is not done. Multiple-return functions compile with a Void LILA
+return and push results into the runtime result buffer.
+
+**Uncaught errors:** the runner prints `E_LUA_RUNTIME_ERROR:<line>:<col>:
+<value>` to stderr, where `<value>` is printed as `nil`, a number, a string or
+`table`, then exits with status 1. Legacy 15b index/call error lines follow
+the unified line for those runtime errors. `debug`, `debug.*` and `traceback`
+stay named unsupported errors.
 
 **Numbers (stated limit):** Lua `number` lowers to strict IEEE-754 **f32**
 (`SsaTy::F32` / LILA `f32`). There is no separate 64-bit integer subtype.
@@ -320,39 +344,45 @@ Zig, C AOT and LLVM AOT.
 **Runtime bridge:** one extended opcode `LUA_OP` (`0xFE0E`,
 form `u8,u8,u8`, tier bridge) in `spec/render_spec.toml`; the selector is `a`
 and the string-key flag/extra immediate is `b`. `runtime/src/vm.zig`
-implements selectors 0..22 from Slice 15a and the Slice 15b selectors 23..36
+implements selectors 0..22 from Slice 15a, selectors 23..36 from Slice 15b
 (`set_tag` with string key, `get_pay`, `get_tag`, `print_value`, `raw`,
 `to_num`, `truthy`, `check_table`, `type_of`, `str_cmp`, `str_len`, `val_eq`,
-`len`, `pad`), behind the comptime `LUA` knob (`engine_config.zig` and
-`engine_profiles.sh`, default **false**). No new opcode and no wire version
-change; with `LUA=false` every existing entry offset and the Wasm pin are
-byte-identical to Slice 15a. The Lua runtime lives in `runtime/src/lua_rt.zig`
-and is only referenced in the comptime `LUA` arm, so a Lua-off build
-(including Wasm) does not link it. `lua_rt` print helpers are no-ops on
-`wasm32-freestanding`.
+`len`, `pad`), and selectors 37..47 from Slice 15c (`lua_pcall`, `lua_xpcall`,
+`lua_error_pos`, `lua_reset`, `lua_ret_push`, `lua_res_get_pay`,
+`lua_res_get_tag`, `lua_check_table_long`, `lua_error_long`,
+`lua_call_non_function_pos`, `lua_call_non_function_long`; positioned
+selectors encode line/col in `b`/`c`), behind the comptime `LUA` knob
+(`engine_config.zig` and `engine_profiles.sh`, default **false**). No new
+opcode and no wire version change; with `LUA=false` every existing entry offset
+and the Wasm pin are byte-identical. The Lua runtime lives in
+`runtime/src/lua_rt.zig` and is only referenced in the comptime `LUA` arm, so
+a Lua-off build (including Wasm) does not link it. `lua_rt` print helpers are
+no-ops on `wasm32-freestanding`. Error state and the result buffer live in
+static variables in `lua_rt.zig` outside the hashed `c.mem`, so a caught error
+clears its state without perturbing the state hash.
 
 **Unsupported constructs return named errors with line:column:**
-`E_LUA_UNSUPPORTED_GOTO`, `_COROUTINE`, `_METATABLE`, `_PCALL`, `_ERROR`,
-`_REQUIRE`, `_IO`, `_OS`, `_VARARG`, `_BITWISE`, `_BREAK`,
-`_DYNAMIC_STRING`, `_METHOD`, `_MULTI_RETURN`, plus lexical/parse errors as
-`E_LUA_LEX` / `E_LUA_SYNTAX`. `nil` is now supported; dynamic string building,
-methods (`:`) and multiple returns remain named gaps. `pcall`/errors,
-metatables/`__index` and coroutines are the next priorities in that order;
-`io` and `os` stay named unsupported errors. LSP/editor scope (stdio JSON-RPC
-diagnostics, symbols, go-to-definition, completion; plain VS Code extension
-folder) is confirmed for a later slice and was not started in 15b.
+`E_LUA_UNSUPPORTED_GOTO`, `_COROUTINE`, `_METATABLE`, `_REQUIRE`, `_IO`,
+`_OS`, `_VARARG`, `_BITWISE`, `_BREAK`, `_DYNAMIC_STRING`, `_METHOD`,
+`_DEBUG`, `_TRACEBACK`, plus lexical/parse errors as `E_LUA_LEX` /
+`E_LUA_SYNTAX`. `nil`, multiple returns, `error`, `assert`, `pcall` and
+`xpcall` are now supported; methods (`:`) remain a named gap. Metatables and
+`__index`, coroutines, `io` and `os` are not started and stay named
+unsupported errors. LSP/editor scope (stdio JSON-RPC diagnostics, symbols,
+go-to-definition, completion; plain VS Code extension folder) is confirmed
+for a later slice and was not started in 15c.
 
-**Gate:** `scripts/test_lua_frontend.sh` compiles 17 pinned `.lua` fixtures
-(9 from 15a + 8 new for nil/tables/strings/type/print), verifies every emitted
-module, asserts exact unsupported codes (`E_LUA_UNSUPPORTED_DYNAMIC_STRING`
-with line:column), the runtime `E_LUA_RUNTIME_INDEX_NIL` error, and an
-`E_SSA_VERSION` rejection. Every pinned fixture has a matching `.lila`
-program and the gate proves the same 60-tick state hash on Zig, C AOT and
-LLVM AOT. It measures Wasm off/on and the pool-bearing cart, asserts the
-default Wasm pin is unchanged, proves dead-feature stripping (`lua_rt.zig`,
-including all new pool code, replaced by `@compileError` in a LUA-off build
-still matches the pin), and runs six sabotage legs asserted landed before
-build/run: the three 15a legs (inverted floor mod, string-key table read
-dropped, call arg zeroed) plus three 15b legs (`t[k]=nil` stores nil entry
-instead of removing, missing-key read returns 0 instead of nil, string
-comparison uses only the first byte of the index).
+**Gate:** `scripts/test_lua_frontend.sh` compiles 25 pinned `.lua` fixtures
+(17 from 15a/15b + 8 new for error/assert/pcall/xpcall), verifies every
+emitted module, asserts exact unsupported codes (`E_LUA_UNSUPPORTED_DYNAMIC_STRING`
+with line:column, `E_LUA_UNSUPPORTED_DEBUG`, `E_LUA_UNSUPPORTED_TRACEBACK`),
+the runtime `E_LUA_RUNTIME_INDEX_NIL` error, five uncaught exit/stderr checks
+(string, number, table, nil, handler-raises), and an `E_SSA_VERSION`
+rejection. Every completion fixture has a matching `.lila` program and the
+gate proves the same 60-tick state hash on Zig, C AOT and LLVM AOT. It measures
+Wasm off/on and the pool-bearing cart, asserts the default Wasm pin is
+unchanged, proves dead-feature stripping (`lua_rt.zig` replaced by
+`@compileError` in a LUA-off build still matches the pin), and runs nine
+sabotage legs asserted landed before build/run: the six 15a/15b legs plus
+pcall returning true after a failed call, the error value dropping to nil, and
+an uncaught error exiting 0.

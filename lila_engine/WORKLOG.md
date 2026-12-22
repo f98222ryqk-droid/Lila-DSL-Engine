@@ -481,3 +481,88 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   (confirmed for later); pcall/errors, metatables/`__index`, coroutines not
   started; `io`/`os` remain named unsupported errors; dynamic strings remain a
   named gap; Wasm is size/strip proof only (no Wasm Lua cart execution).
+
+# Slice 15c — Lua errors and `pcall`
+
+- **Errors**: Slice 15b's value model is unchanged. `error(value)` raises the
+  value (interned string tag 4, number tag 1, table handle tag 3, nil tag 0)
+  with the call's line/column; `error(v, 1)` and `error(v, 2)` both work and the
+  level is recorded only (never used to build a traceback). `assert(cond, msg)`
+  raises the message when `cond` is false/nil, and when true returns all its
+  arguments. Runtime-built messages (runtime `..`, `tostring`, `tonumber`) still
+  return `E_LUA_UNSUPPORTED_DYNAMIC_STRING` with line:column. `debug`/`debug.*`
+  and `traceback` stay named unsupported errors
+  (`E_LUA_UNSUPPORTED_DEBUG`, `E_LUA_UNSUPPORTED_TRACEBACK`).
+- **pcall/xpcall**: `pcall(f, ...)` returns `true, results...` or
+  `false, errvalue`; 15b runtime errors (indexing nil/non-table, calling a
+  non-function) are catchable and carry the same value model. `xpcall(f,
+  handler, ...)` calls a plain Lua handler (no captured upvalues) with the
+  error value; a handler that raises itself ends the run with a named error.
+  Multiple returns use compiler `Plan.ret_count`/`ret_types` and the runtime
+  result buffer (`lua_reset`, `lua_ret_push`, `lua_res_get_pay/tag`); callers
+  and pcall read result slots. Error state and result buffer live in static
+  vars in `lua_rt.zig` outside hashed `c.mem`, so a caught error clears state
+  and halted flag and leaves the rest of the tick's state hash unchanged.
+- **Catch/rollback semantics**: **no rollback implemented**. A caught error
+  leaves Lua tables and globals in the state they had at the point of the
+  error: changes committed before the failed call remain (for example a table
+  write before the throw stays). Partial table-write rollback is not done;
+  this is stated plainly in STATE.md, WORKLOG.md and docs/FRONTENDS.md.
+- **Uncaught errors**: runner prints fixed stderr line
+  `E_LUA_RUNTIME_ERROR:<line>:<col>: <value>` where `<value>` is `nil`, a
+  number, a string or `table`, then exits 1. Legacy 15b index/call lines
+  follow the unified line for those runtime errors.
+- **Bridge**: `LUA_OP` selectors 37..47 added (`lua_pcall`, `lua_xpcall`,
+  `lua_error_pos`, `lua_reset`, `lua_ret_push`, `lua_res_get_pay`,
+  `lua_res_get_tag`, `lua_check_table_long`, `lua_error_long`,
+  `lua_call_non_function_pos`, `lua_call_non_function_long`); positioned
+  checks/errors encode line/col in `b`/`c`. No new opcode, no wire version
+  change, existing 15b hashes unchanged.
+- **Fixtures**: 8 new completion `.lua` files (`error_string`,
+  `error_number`, `error_table`, `assert_both`, `pcall_multi`,
+  `pcall_runtime`, `pcall_nested`, `xpcall_handler`) each with matching `.lila`,
+  plus 5 uncaught fixtures (`uncaught_error`, `uncaught_number`,
+  `uncaught_table`, `uncaught_nil`, `uncaught_handler`). 60-tick hashes equal on
+  Zig, C AOT and LLVM AOT: error_string `0x580B5D5EF465B75B`, error_number
+  `0xA86526961C9EE2E7`, error_table `0xDBE32C261237B820`, assert_both
+  `0x99E2EB58E108EA11`, pcall_multi `0xA64E1D3E4EE23751`, pcall_runtime
+  `0x44585ACDEDAEA73F`, pcall_nested `0xC2E8261456D1FA42`, xpcall_handler
+  `0xCBCE6FF6BEE02458`.
+- **Gate `scripts/test_lua_frontend.sh`**: **PASS=292 FAIL=0**; 25 completion
+  fixtures pinned and SSA verified; 5 uncaught exit/stderr checks pinned
+  (`E_LUA_RUNTIME_ERROR:2:3: kaboom`, `:1:1: 42`, `:2:1: table`, `:2:1: nil`,
+  `:5:3: handler-raised`); exact debug/traceback/dynamic-error unsupported
+  checks; 17 `.lua`/`.lila` pairs hashed on Zig/C AOT/LLVM AOT. Nine sabotage
+  legs asserted landed before build and each fails a pinned output: existing
+  six plus pcall true after failed call (`error_string` ->
+  `[true,string,boom]`), error value drops to nil (`error_string` ->
+  `[false,nil,nil]`), uncaught error exits 0 (pinned rc!=0 fails, got rc=0).
+  Parallel Zig compiles throttled to 4 at once to avoid OOM kills.
+- **Wasm/strip**: LUA off **1,081,598 B**, sha256
+  `32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda` (pin
+  unchanged); LUA on **1,094,580 B**, sha256
+  `259a43590feccd95fb439b0dbe101dcca87f5d09233f09308c35d19a31b7cb8d`
+  (+12,982 B vs off; **+3,858 B vs 15b's 1,090,722 B**). Pool-bearing cart
+  `string_index_eq.libyte` still 2,759 B; Wasm unchanged with pool present.
+  Dead-strip: LUA off builds with `lua_rt.zig` replaced by `@compileError` and
+  matches the pin byte-for-byte.
+- **Timing (no speedup claim)**: 128x96 `tests/particles/particles.lila`,
+  60 frames, native ReleaseSafe, 9 alternating runs pinned to CPU 0: Lua off
+  median **50.044 ms** (37.785..70.952, spread 33.167); Lua on median
+  **39.739 ms** (38.477..69.492, spread 31.015); same state hash
+  `0xE80D33E6A7BE5120`. Spreads overlap; no speedup claim.
+- **Final Slice 15c gate sweep (one at a time)**: `cargo test --release` 449
+  lib + 195 bin pass (2 ignored); `test_state_gate.sh` 90/90 hashes + 9/9
+  snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  full `test_audio.sh` rc=0 (D1; audio14 30/0, audio_fx 48/0, Vorbis 25/0,
+  Ogg playback 41/0, opus parse 74/0, celt core 6/0, opus decode 76/0); six
+  Wasm-pin scripts run sequentially, `test_dev_reload.sh` alone:
+  `test_input_actions` 51/0, `test_scene_format` 22/0, `test_editor_gizmo`
+  19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0, `test_dev_reload`
+  20/0, default Wasm pin unchanged (1,081,598 B / `32a23fd8...`). Golden state
+  hash stays `0x0EE8340D99DBA6FF` at tick 5.
+- **Not verified/not started**: no LSP/VS Code extension/editor work; no
+  metatables/`__index`, coroutines, `io`, `os`; dynamic strings remain a named
+  gap; no traceback construction (levels recorded only); no partial table-write
+  rollback; Wasm is size/strip proof only (no Wasm Lua cart execution); no
+  compiler fuzz corpus for `.lua`.

@@ -463,7 +463,27 @@ const BUILTINS: &[&str] = &[
     "lua_table_get_str_pay", "lua_table_get_str_tag",
     "lua_print_value", "lua_raw", "lua_to_num", "lua_truthy", "lua_check_table",
     "lua_type", "lua_str_cmp", "lua_str_len", "lua_val_eq", "lua_len", "lua_pad",
+    // Slice 15c errors / pcall / xpcall / multi-result.
+    "lua_pcall", "lua_xpcall", "lua_reset", "lua_ret_push",
+    "lua_res_get_pay", "lua_res_get_tag", "lua_check_table_long",
+    "lua_error_long", "lua_call_non_function_long",
 ];
+
+fn is_lua_dynamic_builtin(name: &str) -> bool {
+    name.starts_with("lua_pad_")
+        || name.starts_with("lua_check_table_pos_")
+        || name.starts_with("lua_error_pos_")
+        || name.starts_with("lua_call_non_function_pos_")
+}
+
+fn is_lua_void_builtin(name: &str) -> bool {
+    name.starts_with("lua_print_") || name.starts_with("lua_table_set_")
+        || name.starts_with("lua_pad_") || name == "lua_check_table" || name == "lua_pad"
+        || name.starts_with("lua_check_table_pos_") || name == "lua_check_table_long"
+        || name.starts_with("lua_error_pos_") || name == "lua_error_long"
+        || name.starts_with("lua_call_non_function_pos_") || name == "lua_call_non_function_long"
+        || name == "lua_reset" || name == "lua_ret_push"
+}
 
 /// Static verifier — see the module docs for the exact checks.
 pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
@@ -991,7 +1011,7 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         }
                     }
                     InstKind::Builtin { name, args } => {
-                        if !BUILTINS.contains(&name.as_str()) && !name.starts_with("lua_pad_") {
+                        if !BUILTINS.contains(&name.as_str()) && !is_lua_dynamic_builtin(name) {
                             push(err(E_UNKNOWN_BUILTIN, format!("unknown builtin '{}' (not in the canonical LILA-SSA builtin set)", name)));
                         }
                         if name == "f32" || name == "fixed" || name == "int" || name == "sector_f32" {
@@ -1002,8 +1022,7 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         if name == "fma" && args.len() != 3 {
                             push(err(E_TYPE, format!("builtin 'fma' takes 3 args, got {}", args.len())));
                         }
-                        let lua_void = name.starts_with("lua_print_") || name.starts_with("lua_table_set_")
-                            || name.starts_with("lua_pad_") || name == "lua_check_table" || name == "lua_pad";
+                        let lua_void = is_lua_void_builtin(name);
                         if inst.ty == SsaTy::Void && !lua_void {
                             push(err(E_TYPE, format!("builtin '{}' must define a value", name)));
                         }

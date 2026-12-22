@@ -40,7 +40,7 @@ pub enum LExpr {
 
 #[derive(Clone, Debug)]
 pub enum LStmt {
-    Local(Vec<(String, Option<Expr>)>),
+    Local(Vec<String>, Vec<Expr>),
     LocalFunc(String, usize),
     Assign(Vec<Expr>, Vec<Expr>),
     Call(Expr),
@@ -49,7 +49,7 @@ pub enum LStmt {
     Repeat(Vec<LStmt>, Expr),
     ForNum(String, Expr, Expr, Option<Expr>, Vec<LStmt>),
     ForGen(Vec<String>, Expr, Vec<LStmt>),
-    Return(Option<Expr>),
+    Return(Vec<Expr>),
     Break,
     Do(Vec<LStmt>),
 }
@@ -190,14 +190,15 @@ impl Parser {
                 || self.is_kw("elseif") || self.is_kw("until") || self.is_sym(";")
             {
                 self.eat_sym(";");
-                return Ok(Some(LStmt::Return(None)));
+                return Ok(Some(LStmt::Return(Vec::new())));
             }
-            let e = self.parse_expr()?;
-            if self.is_sym(",") {
-                return Err(self.err("UNSUPPORTED_MULTI_RETURN", "multiple return values are not in the Lua subset"));
+            let mut vals = Vec::new();
+            loop {
+                vals.push(self.parse_expr()?);
+                if !self.eat_sym(",") { break; }
             }
             self.eat_sym(";");
-            return Ok(Some(LStmt::Return(Some(e))));
+            return Ok(Some(LStmt::Return(vals)));
         }
         if self.is_kw("local") {
             self.bump();
@@ -210,25 +211,20 @@ impl Parser {
                 let id = self.new_func(None, params, body, p);
                 return Ok(Some(LStmt::LocalFunc(name, id)));
             }
-            let mut decls = Vec::new();
+            let mut names = Vec::new();
             loop {
-                let name = self.expect_ident()?;
-                decls.push((name, None));
+                names.push(self.expect_ident()?);
                 if !self.eat_sym(",") { break; }
             }
+            let mut vals = Vec::new();
             if self.eat_sym("=") {
-                let mut vals = Vec::new();
                 loop {
                     vals.push(self.parse_expr()?);
                     if !self.eat_sym(",") { break; }
                 }
-                if vals.len() != decls.len() {
-                    return Err(self.err("SYNTAX", format!("local declaration has {} names but {} values", decls.len(), vals.len())));
-                }
-                for (i, v) in vals.into_iter().enumerate() { decls[i].1 = Some(v); }
             }
             self.eat_sym(";");
-            return Ok(Some(LStmt::Local(decls)));
+            return Ok(Some(LStmt::Local(names, vals)));
         }
         if self.is_kw("if") {
             self.bump();
@@ -310,9 +306,6 @@ impl Parser {
                 if !matches!(t.k, LExpr::Ident(_) | LExpr::Index(..) | LExpr::Field(..)) {
                     return Err(lerr("SYNTAX", t.pos.line, t.pos.col, "invalid assignment target"));
                 }
-            }
-            if targets.len() != vals.len() {
-                return Err(self.err("UNSUPPORTED_MULTI_ASSIGN", "multiple assignment needs matching value count"));
             }
             self.eat_sym(";");
             return Ok(Some(LStmt::Assign(targets, vals)));
@@ -529,6 +522,7 @@ pub struct Types {
     pub globals: HashMap<String, LTy>,
     pub params: HashMap<usize, Vec<LTy>>,
     pub rets: HashMap<usize, LTy>,
+    pub ret_lists: HashMap<usize, Vec<LTy>>,
     pub has_ret: HashSet<usize>,
     pub caps: HashMap<usize, Vec<(String, LTy)>>,
     pub funcs_by_name: HashMap<String, usize>,
@@ -538,6 +532,7 @@ pub struct Types {
 fn is_known_global_name(n: &str) -> bool {
     n == "print" || n == "string" || n == "math" || n == "pairs" || n == "ipairs"
         || n == "pcall" || n == "xpcall" || n == "error" || n == "assert"
+        || n == "debug" || n.starts_with("debug.") || n == "traceback"
         || n == "require" || n == "coroutine" || n.starts_with("coroutine.")
         || n == "setmetatable" || n == "getmetatable" || n == "__index"
         || n == "io" || n.starts_with("io.") || n == "os" || n.starts_with("os.")
@@ -549,11 +544,13 @@ impl Types {
         let mut funcs_by_name = HashMap::new();
         let mut params = HashMap::new();
         let mut rets = HashMap::new();
+        let mut ret_lists = HashMap::new();
         let mut defs = HashMap::new();
         for f in &prog.funcs {
             if let Some(n) = &f.name { funcs_by_name.insert(n.clone(), f.id); }
             params.insert(f.id, vec![LTy::Unknown; f.params.len()]);
             rets.insert(f.id, LTy::Unknown);
+            ret_lists.insert(f.id, Vec::new());
             defs.insert(f.id, f.clone());
         }
         let mut globals = HashMap::new();
@@ -561,7 +558,7 @@ impl Types {
             for (n, _) in globals_in_body(&f.body) { globals.entry(n).or_insert(LTy::Unknown); }
         }
         for (n, _) in globals_in_body(&prog.main) { globals.entry(n).or_insert(LTy::Unknown); }
-        Types { globals, params, rets, has_ret: HashSet::new(), caps: HashMap::new(), funcs_by_name, defs }
+        Types { globals, params, rets, ret_lists, has_ret: HashSet::new(), caps: HashMap::new(), funcs_by_name, defs }
     }
 
     fn infer_func(&mut self, id: usize, strict: bool) -> Result<(), String> {
@@ -580,12 +577,19 @@ impl Types {
     fn stmts_ty(&mut self, stmts: &[LStmt], env: &mut HashMap<String, LTy>, cur_fn: Option<usize>, strict: bool) -> Result<(), String> {
         for s in stmts {
             match s {
-                LStmt::Local(ds) => {
-                    let mut tys = Vec::new();
-                    for (_, e) in ds {
-                        tys.push(if let Some(e) = e { self.expr_ty(e, env, strict)? } else { LTy::Unknown });
+                LStmt::Local(names, exprs) => {
+                    let mut tys: Vec<LTy> = Vec::new();
+                    for (i, e) in exprs.iter().enumerate() {
+                        if i + 1 == exprs.len() {
+                            tys.extend(self.expr_multi_tys(e, env, strict)?);
+                        } else {
+                            tys.push(self.expr_ty(e, env, strict)?);
+                        }
                     }
-                    for (i, (n, _)) in ds.iter().enumerate() { env.insert(n.clone(), tys[i].clone()); }
+                    for (i, n) in names.iter().enumerate() {
+                        let t = tys.get(i).cloned().unwrap_or(if exprs.is_empty() { LTy::Unknown } else { LTy::Nil });
+                        env.insert(n.clone(), t);
+                    }
                 }
                 LStmt::LocalFunc(n, id) => {
                     env.insert(n.clone(), LTy::Closure(*id));
@@ -687,16 +691,30 @@ impl Types {
                     for v in vars { inner.insert(v.clone(), LTy::Num); }
                     self.stmts_ty(body, &mut inner, cur_fn, strict)?;
                 }
-                LStmt::Return(e) => {
+                LStmt::Return(exprs) => {
                     if let Some(id) = cur_fn {
-                        if let Some(e) = e {
-                            let t = self.expr_ty(e, env, strict)?;
-                            if !t.is_runtime() && t != LTy::Unknown && strict {
-                                return Err(lerr("UNSUPPORTED_RETURN", e.pos.line, e.pos.col, format!("cannot return {} from a Lua function", t.name())));
+                        let mut tys: Vec<LTy> = Vec::new();
+                        for (i, e) in exprs.iter().enumerate() {
+                            if i + 1 == exprs.len() {
+                                tys.extend(self.expr_multi_tys(e, env, strict)?);
+                            } else {
+                                tys.push(self.expr_ty(e, env, strict)?);
                             }
+                        }
+                        for (i, t) in tys.iter().enumerate() {
+                            if !t.is_runtime() && *t != LTy::Unknown && *t != LTy::Void && strict {
+                                return Err(lerr("UNSUPPORTED_RETURN", exprs.get(i).map(|e| e.pos).unwrap_or(Pos { line: 1, col: 1 }).line, exprs.get(i).map(|e| e.pos).unwrap_or(Pos { line: 1, col: 1 }).col, format!("cannot return {} from a Lua function", t.name())));
+                            }
+                        }
+                        if !tys.is_empty() {
                             self.has_ret.insert(id);
-                            let slot = self.rets.entry(id).or_insert(LTy::Unknown);
-                            unify(slot, &t, e.pos)?;
+                            let slot = self.ret_lists.entry(id).or_default();
+                            if slot.len() < tys.len() { slot.resize(tys.len(), LTy::Unknown); }
+                            for (i, t) in tys.iter().enumerate() { unify(&mut slot[i], t, exprs[0].pos)?; }
+                            if tys.len() == 1 {
+                                let r = self.rets.entry(id).or_insert(LTy::Unknown);
+                                unify(r, &tys[0], exprs[0].pos)?;
+                            }
                         }
                     }
                 }
@@ -708,6 +726,129 @@ impl Types {
             }
         }
         Ok(())
+    }
+
+    fn ret_types_of(&self, id: usize) -> Vec<LTy> {
+        if let Some(v) = self.ret_lists.get(&id) {
+            if !v.is_empty() {
+                return v.iter().map(|t| if *t == LTy::Unknown { LTy::Num } else { t.clone() }).collect();
+            }
+        }
+        match self.rets.get(&id).cloned().unwrap_or(LTy::Unknown) {
+            LTy::Void => Vec::new(),
+            LTy::Unknown => if self.has_ret.contains(&id) { vec![LTy::Num] } else { Vec::new() },
+            t => vec![t],
+        }
+    }
+    fn resolve_fn_expr(&self, e: &Expr, env: &HashMap<String, LTy>) -> Option<usize> {
+        match &e.k {
+            LExpr::Func(id) => Some(*id),
+            LExpr::Ident(n) => {
+                if let Some(LTy::Closure(id)) = env.get(n) { Some(*id) }
+                else { self.funcs_by_name.get(n).copied() }
+            }
+            _ => None,
+        }
+    }
+    fn expr_multi_tys(&mut self, e: &Expr, env: &HashMap<String, LTy>, strict: bool) -> Result<Vec<LTy>, String> {
+        if let LExpr::Call(callee, args) = &e.k {
+            let cname = match &callee.k {
+                LExpr::Ident(n) => Some(n.clone()),
+                LExpr::Field(base, m) => match &base.k {
+                    LExpr::Ident(root) => Some(format!("{}.{}", root, m)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(name) = cname {
+                if name == "pcall" || name == "xpcall" || name == "assert" {
+                    return self.builtin_multi_tys(&name, args, env, strict, e.pos);
+                }
+                if let Some(id) = self.resolve_fn_expr(callee, env) {
+                    let mut ats = Vec::new();
+                    for a in args { ats.push(self.expr_ty(a, env, strict)?); }
+                    let ps = self.params.entry(id).or_default();
+                    if ps.len() < ats.len() {
+                        return Err(lerr("ARITY", e.pos.line, e.pos.col, format!("call has {} args, function takes {}", ats.len(), ps.len())));
+                    }
+                    for (i, at) in ats.iter().enumerate() { unify(&mut ps[i], at, e.pos)?; }
+                    let rt = self.ret_types_of(id);
+                    if rt.is_empty() { return Ok(vec![LTy::Void]); }
+                    return Ok(rt);
+                }
+            }
+        }
+        Ok(vec![self.expr_ty(e, env, strict)?])
+    }
+    fn builtin_multi_tys(&mut self, name: &str, args: &[Expr], env: &HashMap<String, LTy>, strict: bool, pos: Pos) -> Result<Vec<LTy>, String> {
+        if name == "assert" {
+            if args.is_empty() { return Err(lerr("ARITY", pos.line, pos.col, "assert takes at least 1 arg")); }
+            let mut out = Vec::new();
+            for a in args { out.push(self.expr_ty(a, env, strict)?); }
+            return Ok(out);
+        }
+        if name == "pcall" {
+            if args.is_empty() { return Err(lerr("ARITY", pos.line, pos.col, "pcall needs a function")); }
+            let target = self.resolve_fn_expr(&args[0], env);
+            let mut out = vec![LTy::Bool];
+            if let Some(id) = target {
+                let mut ats = Vec::new();
+                for a in &args[1..] { ats.push(self.expr_ty(a, env, strict)?); }
+                let ps = self.params.entry(id).or_default();
+                if ps.len() < ats.len() {
+                    return Err(lerr("ARITY", pos.line, pos.col, format!("pcall target takes {} args", ps.len())));
+                }
+                for (i, at) in ats.iter().enumerate() { unify(&mut ps[i], at, pos)?; }
+                let rt = self.ret_types_of(id);
+                out.extend(rt);
+            } else {
+                let _ = self.expr_ty(&args[0], env, strict)?;
+                for a in &args[1..] { let _ = self.expr_ty(a, env, strict)?; }
+                out.push(LTy::Unknown);
+            }
+            return Ok(out);
+        }
+        // xpcall(f, handler, ...)
+        if args.len() < 2 { return Err(lerr("ARITY", pos.line, pos.col, "xpcall needs f and handler")); }
+        let target = self.resolve_fn_expr(&args[0], env);
+        let handler = self.resolve_fn_expr(&args[1], env);
+        let Some(hid) = handler else {
+            return Err(lerr("UNSUPPORTED_HANDLER", pos.line, pos.col, "xpcall handler must be a plain Lua function"));
+        };
+        {
+            let ps = self.params.entry(hid).or_default();
+            if ps.is_empty() {
+                return Err(lerr("ARITY", pos.line, pos.col, "xpcall handler must take the error value"));
+            }
+            unify(&mut ps[0], &LTy::Dyn, pos)?;
+        }
+        let mut out = vec![LTy::Bool];
+        if let Some(id) = target {
+            let mut ats = Vec::new();
+            for a in &args[2..] { ats.push(self.expr_ty(a, env, strict)?); }
+            let ps = self.params.entry(id).or_default();
+            if ps.len() < ats.len() {
+                return Err(lerr("ARITY", pos.line, pos.col, format!("xpcall target takes {} args", ps.len())));
+            }
+            for (i, at) in ats.iter().enumerate() { unify(&mut ps[i], at, pos)?; }
+        } else {
+            let _ = self.expr_ty(&args[0], env, strict)?;
+            for a in &args[2..] { let _ = self.expr_ty(a, env, strict)?; }
+        }
+        let _ = self.expr_ty(&args[1], env, strict)?;
+        let trt = target.map(|id| self.ret_types_of(id)).unwrap_or_default();
+        let hrt = self.ret_types_of(hid);
+        let n = trt.len().max(hrt.len()).max(1);
+        for i in 0..n {
+            let t = match (trt.get(i), hrt.get(i)) {
+                (Some(a), Some(b)) => join_ty(a, b),
+                (Some(a), None) => a.clone(),
+                (None, Some(b)) => b.clone(),
+                (None, None) => LTy::Unknown,
+            };
+            out.push(t);
+        }
+        Ok(out)
     }
 
     fn builtin_ret(&self, name: &str) -> Option<LTy> {
@@ -835,6 +976,15 @@ impl Types {
                     return Err(lerr("UNSUPPORTED_CALL", e.pos.line, e.pos.col, "call target must be a name or library member"));
                 };
                 if is_unsupported_global(&name) { return Err(unsupported_err(&name, e.pos)); }
+                if name == "error" {
+                    if args.is_empty() || args.len() > 2 { return Err(lerr("ARITY", e.pos.line, e.pos.col, "error takes 1 or 2 args")); }
+                    for a in args { let _ = self.expr_ty(a, env, strict)?; }
+                    return Ok(LTy::Unknown);
+                }
+                if name == "assert" || name == "pcall" || name == "xpcall" {
+                    let ts = self.builtin_multi_tys(&name, args, env, strict, e.pos)?;
+                    return Ok(ts.into_iter().next().unwrap_or(LTy::Unknown));
+                }
                 if name == "print" { return Ok(LTy::Void); }
                 if let Some(t) = self.builtin_ret(&name) {
                     if name.starts_with("string.") || name == "type" {
@@ -871,6 +1021,10 @@ impl Types {
                     let rt = self.rets.get(&id).cloned().unwrap_or(LTy::Unknown);
                     return Ok(if rt == LTy::Unknown { LTy::Num } else { rt });
                 }
+                if env.contains_key(&name) || self.globals.contains_key(&name) {
+                    for a in args { let _ = self.expr_ty(a, env, strict)?; }
+                    return Ok(LTy::Unknown);
+                }
                 if strict {
                     Err(lerr("UNDEFINED", e.pos.line, e.pos.col, format!("undefined function '{}'", name)))
                 } else {
@@ -888,10 +1042,10 @@ fn unify_owned(a: &LTy, want: &LTy, pos: Pos) -> Result<(), String> {
 }
 
 fn unsupported_err(name: &str, pos: Pos) -> String {
-    let (code, msg) = if name == "pcall" || name == "xpcall" {
-        ("UNSUPPORTED_PCALL", "pcall/xpcall error handling is not in the Lua subset")
-    } else if name == "error" || name == "assert" {
-        ("UNSUPPORTED_ERROR", "error/assert handling is not in the Lua subset")
+    let (code, msg) =     if name == "debug" || name.starts_with("debug.") {
+        ("UNSUPPORTED_DEBUG", "the debug library is not in the Lua subset")
+    } else if name == "traceback" {
+        ("UNSUPPORTED_TRACEBACK", "traceback is not in the Lua subset")
     } else if name == "require" {
         ("UNSUPPORTED_REQUIRE", "require is not in the Lua subset")
     } else if name.starts_with("coroutine") {
@@ -909,7 +1063,7 @@ fn unsupported_err(name: &str, pos: Pos) -> String {
 }
 
 fn is_unsupported_global(name: &str) -> bool {
-    name == "pcall" || name == "xpcall" || name == "error" || name == "assert"
+    name == "debug" || name.starts_with("debug.") || name == "traceback"
         || name == "require" || name == "coroutine" || name.starts_with("coroutine.")
         || name == "setmetatable" || name == "getmetatable" || name == "__index"
         || name == "io" || name.starts_with("io.") || name == "os" || name.starts_with("os.")
@@ -932,7 +1086,7 @@ fn globals_in_body(stmts: &[LStmt]) -> Vec<(String, Pos)> {
     }
     fn walk(s: &LStmt, out: &mut Vec<(String, Pos)>) {
         match s {
-            LStmt::Local(ds) => for (_, e) in ds { if let Some(e) = e { walk_expr(e, out); } },
+            LStmt::Local(_, exprs) => for e in exprs { walk_expr(e, out); },
             LStmt::LocalFunc(_, _) => {}
             LStmt::Assign(ts, vs) => {
                 for t in ts {
@@ -947,7 +1101,7 @@ fn globals_in_body(stmts: &[LStmt]) -> Vec<(String, Pos)> {
             LStmt::Repeat(b, c) => { for s in b { walk(s, out); } walk_expr(c, out); }
             LStmt::ForNum(_, a, b, st, body) => { walk_expr(a, out); walk_expr(b, out); if let Some(st) = st { walk_expr(st, out); } for s in body { walk(s, out); } }
             LStmt::ForGen(_, it, body) => { walk_expr(it, out); for s in body { walk(s, out); } }
-            LStmt::Return(e) => if let Some(e) = e { walk_expr(e, out); },
+            LStmt::Return(exprs) => for e in exprs { walk_expr(e, out); },
             LStmt::Break => {}
             LStmt::Do(b) => for s in b { walk(s, out); },
         }
@@ -979,9 +1133,9 @@ fn free_vars(def: &FuncDef) -> Vec<String> {
     fn walk_stmts(stmts: &[LStmt], bound: &mut HashSet<String>, free: &mut Vec<String>, seen: &mut HashSet<String>) {
         for s in stmts {
             match s {
-                LStmt::Local(ds) => {
-                    for (_, e) in ds { if let Some(e) = e { walk_expr(e, bound, free, seen); } }
-                    for (n, _) in ds { bound.insert(n.clone()); }
+                LStmt::Local(names, exprs) => {
+                    for e in exprs { walk_expr(e, bound, free, seen); }
+                    for n in names { bound.insert(n.clone()); }
                 }
                 LStmt::LocalFunc(n, _) => { bound.insert(n.clone()); }
                 LStmt::Assign(ts, vs) => {
@@ -1010,7 +1164,7 @@ fn free_vars(def: &FuncDef) -> Vec<String> {
                     let mut inner = bound.clone(); for v in vars { inner.insert(v.clone()); }
                     walk_stmts(body, &mut inner, free, seen);
                 }
-                LStmt::Return(e) => if let Some(e) = e { walk_expr(e, bound, free, seen); },
+                LStmt::Return(exprs) => for e in exprs { walk_expr(e, bound, free, seen); },
                 LStmt::Break => {}
                 LStmt::Do(b) => { let mut inner = bound.clone(); walk_stmts(b, &mut inner, free, seen); }
             }
@@ -1031,6 +1185,9 @@ pub fn infer(prog: &LuaProgram) -> Result<Types, String> {
         for p in t.params.entry(f.id).or_default().iter_mut() {
             if *p == LTy::Unknown { *p = LTy::Num; }
         }
+        let rl = t.ret_lists.entry(f.id).or_default();
+        for x in rl.iter_mut() { if *x == LTy::Unknown { *x = LTy::Num; } }
+        if rl.len() == 1 { t.rets.insert(f.id, rl[0].clone()); }
         let r = t.rets.entry(f.id).or_insert(LTy::Unknown);
         if *r == LTy::Unknown {
             *r = if t.has_ret.contains(&f.id) { LTy::Num } else { LTy::Void };

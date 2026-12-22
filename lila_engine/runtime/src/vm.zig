@@ -304,6 +304,139 @@ pub fn callTail(fi: u32, args: []const i32) bool {
     return true;
 }
 
+const LuaExecResult = struct { ok: bool, rv: i32 };
+
+fn luaProtectedExec(fi: u32, args: []const i32) LuaExecResult {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        const saved_pc = st().pc;
+        const saved_fp = st().fp;
+        const saved_sp = st().sp;
+        const saved_halted = st().halted;
+        const saved_ret = st().ret_val;
+        lr.clearError();
+        if (!callFn(fi, args)) {
+            lr.setError(3, 0, 0, 0, 0, 1);
+            st().halted = true;
+            return .{ .ok = false, .rv = 0 };
+        }
+        st().frames[st().fp - 1].ret_pc = 0xFFFFFFFE;
+        if (aot_invoke) |inv| {
+            inv(fi);
+        } else {
+            while (st().fp > saved_fp and !st().halted) step();
+        }
+        if (lr.errorActive()) {
+            st().fp = saved_fp;
+            st().sp = saved_sp;
+            st().pc = saved_pc;
+            st().ret_val = saved_ret;
+            st().halted = true;
+            return .{ .ok = false, .rv = 0 };
+        }
+        const rv = st().ret_val;
+        st().fp = saved_fp;
+        st().sp = saved_sp;
+        st().pc = saved_pc;
+        st().ret_val = saved_ret;
+        st().halted = saved_halted;
+        return .{ .ok = true, .rv = rv };
+    } else {
+        return .{ .ok = true, .rv = 0 };
+    }
+}
+
+fn luaRetModeTag(mode: u32) u32 {
+    return switch (mode) {
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        4 => 4,
+        else => 0,
+    };
+}
+
+fn luaBuildOkResult(mode: u32, rv: i32, want: u32) void {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        if (mode == 5) {
+            lr.resPrepend(2, 1);
+        } else {
+            lr.resReset();
+            lr.resPush(2, 1);
+            if (mode != 0) lr.resPush(luaRetModeTag(mode), @bitCast(rv));
+        }
+        lr.resPad(want);
+    }
+}
+
+fn luaPcallOp(fi: u32, args: []const i32, mode: u32, want: u32) bool {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        const r = luaProtectedExec(fi, args);
+        if (r.ok) {
+            luaBuildOkResult(mode, r.rv, want);
+            return true;
+        }
+        const etag = lr.errTag();
+        const epay = lr.errPay();
+        lr.clearError();
+        st().halted = false;
+        lr.resReset();
+        lr.resPush(2, 0);
+        lr.resPush(etag, epay);
+        lr.resPad(want);
+        return false;
+    } else {
+        return false;
+    }
+}
+
+fn luaXpcallOp(tfn: u32, tmode: u32, hfn: u32, hmode: u32, want: u32, args: []const i32) bool {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        const r = luaProtectedExec(tfn, args);
+        if (r.ok) {
+            luaBuildOkResult(tmode, r.rv, want);
+            return true;
+        }
+        const etag = lr.errTag();
+        const epay = lr.errPay();
+        lr.clearError();
+        st().halted = false;
+        var hargs = [2]i32{ @bitCast(epay), @intCast(etag) };
+        const hr = luaProtectedExec(hfn, &hargs);
+        if (!hr.ok) {
+            st().halted = true;
+            return false;
+        }
+        if (hmode == 5) {
+            lr.resPrepend(2, 0);
+        } else {
+            lr.resReset();
+            lr.resPush(2, 0);
+            if (hmode != 0) lr.resPush(luaRetModeTag(hmode), @bitCast(hr.rv));
+        }
+        lr.resPad(want);
+        return false;
+    } else {
+        return false;
+    }
+}
+
+pub fn luaErrorPending() bool {
+    if (comptime c.LUA) return @import("lua_rt.zig").errorActive();
+    return false;
+}
+
+pub fn reportUncaughtLuaError() void {
+    if (comptime c.LUA) {
+        const lr = @import("lua_rt.zig");
+        lr.printUncaughtError();
+        lr.clearError();
+    }
+}
+
 /// Run a function to completion (used by engine for scheduled fns).
 pub fn run(fi: u32) void {
     if (st().halted) return;
@@ -915,6 +1048,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 const lua_rt = @import("lua_rt.zig");
                 const sel: u8 = @truncate(@as(u32, @bitCast(a)) & 0xFF);
                 const imm_b: u32 = @as(u32, @bitCast(b)) & 0xFF;
+                const imm_c: u32 = @as(u32, @bitCast(cc)) & 0xFF;
                 switch (sel) {
                     0 => {
                         const n: u32 = @bitCast(pop());
@@ -1054,7 +1188,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     30 => {
                         const tag: u32 = @bitCast(pop());
                         if (tag != 3) {
-                            if (tag == 0) lua_rt.runtimeErrorIndexNil() else lua_rt.runtimeErrorIndexNonTable();
+                            lua_rt.setError(if (tag == 0) 1 else 2, 0, 0, imm_b, imm_c, 1);
                             st().halted = true;
                         }
                     },
@@ -1088,6 +1222,83 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                         push(@bitCast(@as(f32, @floatFromInt(n))));
                     },
                     36 => {},
+                    37 => {
+                        const nargs: u32 = @bitCast(pop());
+                        var cells: [32]i32 = [_]i32{0} ** 32;
+                        var j: u32 = nargs;
+                        while (j > 0) : (j -= 1) { cells[j - 1] = pop(); }
+                        const want: u32 = @bitCast(pop());
+                        const mode: u32 = @bitCast(pop());
+                        const fi: u32 = @bitCast(pop());
+                        const ok = luaPcallOp(fi, cells[0..@min(nargs, 32)], mode, want);
+                        push(@intCast(@intFromBool(ok)));
+                    },
+                    38 => {
+                        const nargs: u32 = @bitCast(pop());
+                        var cells: [32]i32 = [_]i32{0} ** 32;
+                        var j: u32 = nargs;
+                        while (j > 0) : (j -= 1) { cells[j - 1] = pop(); }
+                        const want: u32 = @bitCast(pop());
+                        const hmode: u32 = @bitCast(pop());
+                        const hfn: u32 = @bitCast(pop());
+                        const tmode: u32 = @bitCast(pop());
+                        const tfn: u32 = @bitCast(pop());
+                        const ok = luaXpcallOp(tfn, tmode, hfn, hmode, want, cells[0..@min(nargs, 32)]);
+                        push(@intCast(@intFromBool(ok)));
+                    },
+                    39 => {
+                        const level: i32 = pop();
+                        const pay: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        lua_rt.setError(0, tag, pay, imm_b, imm_c, level);
+                        st().halted = true;
+                    },
+                    40 => lua_rt.resReset(),
+                    41 => {
+                        const pay: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        lua_rt.resPush(tag, pay);
+                    },
+                    42 => {
+                        const idx: u32 = @bitCast(pop());
+                        push(@bitCast(lua_rt.resGetPay(idx)));
+                    },
+                    43 => {
+                        const idx: u32 = @bitCast(pop());
+                        push(@intCast(lua_rt.resGetTag(idx)));
+                    },
+                    44 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        if (tag != 3) {
+                            lua_rt.setError(if (tag == 0) 1 else 2, 0, 0, line, col, 1);
+                            st().halted = true;
+                        }
+                    },
+                    45 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const level: i32 = pop();
+                        const pay: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        lua_rt.setError(0, tag, pay, line, col, level);
+                        st().halted = true;
+                    },
+                    46 => {
+                        _ = pop();
+                        _ = pop();
+                        lua_rt.setError(3, 0, 0, imm_b, imm_c, 1);
+                        st().halted = true;
+                    },
+                    47 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        _ = pop();
+                        _ = pop();
+                        lua_rt.setError(3, 0, 0, line, col, 1);
+                        st().halted = true;
+                    },
                     else => {},
                 }
             }

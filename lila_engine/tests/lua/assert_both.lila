@@ -1,0 +1,25 @@
+// Matching .lila program for tests/lua/assert_both.lua (same state hash).
+game { title: "LUA" width: 96 height: 64 wrap: false }
+global {
+  arr u32[21] __lua_strpool = [8,0,3,9,15,20,28,35,39,42,1852598638,1700949365,1920234354,1952935529,1701601889,1668183398,1852795252,1819242338,1735287141,1650749295,25697];
+  arr u32[16384] __ssa_regs;
+  __ssa_fp: u16 = 0
+  done: f32 = 0.0
+}
+fn init() {
+  done = 1.0f;
+  done = 11.0f;
+  done = 99.0f;
+  call okf();
+  call badf();
+  done = 1.0f;
+  call lua_pad(71);
+}
+fn update() {
+}
+fn okf() {
+  call lua_pad(37);
+}
+fn badf() {
+  call lua_pad(20);
+}

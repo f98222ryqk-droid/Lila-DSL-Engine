@@ -83,6 +83,8 @@ struct Plan {
     caps: Vec<(String, LTy)>,
     ret_ssa: SsaTy,
     ret_lt: LTy,
+    ret_count: usize,
+    ret_types: Vec<LTy>,
     body: Vec<LStmt>,
 }
 
@@ -111,6 +113,17 @@ fn ssaty(t: &LTy, pos: Pos) -> Result<SsaTy, String> {
     }
 }
 fn is_dyn_ty(t: &LTy) -> bool { matches!(t, LTy::Str | LTy::Nil | LTy::Dyn) }
+
+fn expr_call_name(callee: &Expr) -> Option<String> {
+    match &callee.k {
+        LExpr::Ident(n) => Some(n.clone()),
+        LExpr::Field(base, m) => match &base.k {
+            LExpr::Ident(root) => Some(format!("{}.{}", root, m)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 impl Lowerer {
     fn ensure_fixed_strings(&mut self) {
@@ -205,9 +218,9 @@ pub fn compile_lua(src: &str) -> Result<LuaOutput, String> {
     if let Some(id) = init_id {
         if let Some(d) = l.defs.get(&id) { init_body.extend(d.body.clone()); }
     }
-    l.plans.push(Plan { id: usize::MAX, name: "init".into(), params: vec![], own_params: vec![], caps: vec![], ret_ssa: SsaTy::Void, ret_lt: LTy::Void, body: init_body });
+    l.plans.push(Plan { id: usize::MAX, name: "init".into(), params: vec![], own_params: vec![], caps: vec![], ret_ssa: SsaTy::Void, ret_lt: LTy::Void, ret_count: 0, ret_types: vec![], body: init_body });
     let update_body = update_id.and_then(|id| l.defs.get(&id).map(|d| d.body.clone())).unwrap_or_default();
-    l.plans.push(Plan { id: usize::MAX - 1, name: "update".into(), params: vec![], own_params: vec![], caps: vec![], ret_ssa: SsaTy::Void, ret_lt: LTy::Void, body: update_body });
+    l.plans.push(Plan { id: usize::MAX - 1, name: "update".into(), params: vec![], own_params: vec![], caps: vec![], ret_ssa: SsaTy::Void, ret_lt: LTy::Void, ret_count: 0, ret_types: vec![], body: update_body });
     if let Some(id) = init_id { l.func_index.insert(id, 0); }
     if let Some(id) = update_id { l.func_index.insert(id, 1); }
 
@@ -289,9 +302,11 @@ impl Lowerer {
                 }
             }
         }
-        let ret_lt = self.types.rets.get(&f.id).cloned().unwrap_or(LTy::Void);
-        let ret_ssa = if ret_lt == LTy::Void || ret_lt == LTy::Unknown { SsaTy::Void } else { ssaty(&ret_lt, f.pos)? };
-        Ok(Plan { id: f.id, name, params, own_params, caps, ret_ssa, ret_lt, body: f.body.clone() })
+        let ret_types = self.types.ret_types_of(f.id);
+        let ret_count = ret_types.len();
+        let ret_lt = if ret_count == 1 { ret_types[0].clone() } else { LTy::Void };
+        let ret_ssa = if ret_count == 1 && ret_lt != LTy::Void && ret_lt != LTy::Unknown { ssaty(&ret_lt, f.pos)? } else { SsaTy::Void };
+        Ok(Plan { id: f.id, name, params, own_params, caps, ret_ssa, ret_lt, ret_count, ret_types, body: f.body.clone() })
     }
 }
 
@@ -368,6 +383,8 @@ struct FnLower<'a> {
     scopes: Vec<HashMap<String, Val>>,
     ret_lt: LTy,
     ret_ssa: SsaTy,
+    ret_count: usize,
+    ret_types: Vec<LTy>,
     extra_regs: HashMap<String, (u32, LTy)>,
     loop_depth: usize,
     canon_ok: std::collections::HashSet<u32>,
@@ -463,7 +480,7 @@ impl<'a> FnLower<'a> {
         match v {
             Val::Reg(r, LTy::Table) => Ok(*r),
             Val::Dyn { tag, pay } => {
-                self.emit_builtin("lua_check_table", vec![*tag], SsaTy::Void)?;
+                self.emit_check_table(*tag, pos)?;
                 Ok(*pay)
             }
             Val::Str(_) => Err(lerr("TYPE", pos.line, pos.col, "attempt to index a string")),
@@ -482,6 +499,41 @@ impl<'a> FnLower<'a> {
             Val::Dyn { .. } => self.table_payload(v, pos),
             _ => Err(lerr("TYPE", pos.line, pos.col, "expected table handle register")),
         }
+    }
+    fn emit_check_table(&mut self, tag: Reg, pos: Pos) -> Result<(), String> {
+        if pos.line <= 255 && pos.col <= 255 {
+            let name = format!("lua_check_table_pos_{}_{}", pos.line, pos.col);
+            self.emit_builtin(&name, vec![tag], SsaTy::Void)?;
+        } else {
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            self.emit_builtin("lua_check_table_long", vec![tag, l, c], SsaTy::Void)?;
+        }
+        Ok(())
+    }
+    fn emit_error_value(&mut self, tag: Reg, pay: Reg, level: i32, pos: Pos) -> Result<(), String> {
+        let lv = self.const_i32(level)?;
+        if pos.line <= 255 && pos.col <= 255 {
+            let name = format!("lua_error_pos_{}_{}", pos.line, pos.col);
+            self.emit_builtin(&name, vec![tag, pay, lv], SsaTy::Void)?;
+        } else {
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            self.emit_builtin("lua_error_long", vec![tag, pay, lv, l, c], SsaTy::Void)?;
+        }
+        Ok(())
+    }
+    fn emit_call_non_function(&mut self, v: &Val, pos: Pos) -> Result<(), String> {
+        let (tag, pay) = self.materialize(v, pos)?;
+        if pos.line <= 255 && pos.col <= 255 {
+            let name = format!("lua_call_non_function_pos_{}_{}", pos.line, pos.col);
+            self.emit_builtin(&name, vec![tag, pay], SsaTy::Void)?;
+        } else {
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            self.emit_builtin("lua_call_non_function_long", vec![tag, pay, l, c], SsaTy::Void)?;
+        }
+        Ok(())
     }
     fn lookup(&self, name: &str) -> Option<Val> {
         for s in self.scopes.iter().rev() {
@@ -652,11 +704,16 @@ impl Lowerer {
             scopes,
             ret_lt: p.ret_lt.clone(),
             ret_ssa: p.ret_ssa,
+            ret_count: p.ret_count,
+            ret_types: p.ret_types.clone(),
             extra_regs: HashMap::new(),
             loop_depth: 0,
             canon_ok: std::collections::HashSet::new(),
         };
         f.push_scope();
+        if p.ret_count >= 2 {
+            f.emit_builtin("lua_reset", vec![], SsaTy::Void)?;
+        }
         f.lower_stmts(&p.body)?;
         if f.b.cur_block().is_some() {
             let ret = if f.ret_ssa == SsaTy::Void {
@@ -689,14 +746,11 @@ impl<'a> FnLower<'a> {
 
     fn lower_stmt(&mut self, s: &LStmt) -> Result<(), String> {
         match s {
-            LStmt::Local(ds) => {
-                let mut vals = Vec::new();
-                for (_, e) in ds {
-                    let v = if let Some(e) = e { self.lower_expr(e)? } else { self.nil_val()? };
-                    vals.push(v);
-                }
-                for (i, (n, _)) in ds.iter().enumerate() {
-                    self.declare(n, vals[i].clone());
+            LStmt::Local(names, exprs) => {
+                let vals = self.lower_value_list(exprs)?;
+                for (i, n) in names.iter().enumerate() {
+                    let v = if let Some(v) = vals.get(i) { v.clone() } else { self.nil_val()? };
+                    self.declare(n, v);
                 }
             }
             LStmt::LocalFunc(n, id) => {
@@ -704,10 +758,9 @@ impl<'a> FnLower<'a> {
                 self.declare(n, v);
             }
             LStmt::Assign(ts, vs) => {
-                let mut vals = Vec::new();
-                for v in vs { vals.push(self.lower_expr(v)?); }
+                let vals = self.lower_value_list(vs)?;
                 for (i, t) in ts.iter().enumerate() {
-                    let v = vals.get(i).cloned().unwrap_or(Val::Void);
+                    let v = if let Some(v) = vals.get(i) { v.clone() } else { self.nil_val()? };
                     match &t.k {
                         LExpr::Ident(n) => {
                             if self.lookup(n).is_some() {
@@ -741,16 +794,24 @@ impl<'a> FnLower<'a> {
             LStmt::Repeat(body, c) => self.lower_repeat(body, c)?,
             LStmt::ForNum(v, a, b, st, body) => self.lower_for_num(v, a, b, st.as_ref(), body)?,
             LStmt::ForGen(vars, it, body) => self.lower_for_gen(vars, it, body)?,
-            LStmt::Return(e) => {
-                if self.ret_ssa == SsaTy::Void {
-                    if let Some(e) = e {
-                        // evaluate and discard? returning a value from void function is a type error
-                        let _ = self.lower_expr(e)?;
-                        return Err(lerr("UNSUPPORTED_RETURN", e.pos.line, e.pos.col, "init/update cannot return a value"));
+            LStmt::Return(exprs) => {
+                if self.ret_count >= 2 {
+                    let vals = self.lower_value_list(exprs)?;
+                    self.emit_builtin("lua_reset", vec![], SsaTy::Void)?;
+                    for i in 0..self.ret_count {
+                        let v = if let Some(v) = vals.get(i) { v.clone() } else { self.nil_val()? };
+                        let p = exprs.get(i).map(|e| e.pos).unwrap_or(Pos { line: 1, col: 1 });
+                        let (tag, pay) = self.materialize(&v, p)?;
+                        self.emit_builtin("lua_ret_push", vec![tag, pay], SsaTy::Void)?;
+                    }
+                    self.b.term(Term::Ret(None))?;
+                } else if self.ret_ssa == SsaTy::Void {
+                    if !exprs.is_empty() {
+                        return Err(lerr("UNSUPPORTED_RETURN", exprs[0].pos.line, exprs[0].pos.col, "init/update or void function cannot return a value"));
                     }
                     self.b.term(Term::Ret(None))?;
                 } else {
-                    let Some(e) = e else { return Err(lerr("TYPE", self.cur_pos_or(), 1, "function with a value result needs return value")) };
+                    let Some(e) = exprs.first() else { return Err(lerr("TYPE", 1, 1, "function with a value result needs return value")) };
                     let v = self.lower_expr(e)?;
                     let r = self.ret_reg(&v, e.pos)?;
                     self.b.term(Term::Ret(Some(r)))?;
@@ -771,6 +832,27 @@ impl<'a> FnLower<'a> {
         Ok(())
     }
 
+    fn lower_value_list(&mut self, exprs: &[Expr]) -> Result<Vec<Val>, String> {
+        let mut vals = Vec::new();
+        for (i, e) in exprs.iter().enumerate() {
+            if i + 1 == exprs.len() {
+                vals.extend(self.lower_expr_multi(e)?);
+            } else {
+                vals.push(self.lower_expr(e)?);
+            }
+        }
+        Ok(vals)
+    }
+    fn read_result_values(&mut self, n: usize) -> Result<Vec<Val>, String> {
+        let mut out = Vec::new();
+        for i in 0..n {
+            let idx = self.const_i32(i as i32)?;
+            let (pay, _) = self.emit_builtin("lua_res_get_pay", vec![idx], SsaTy::F32)?;
+            let (tag, _) = self.emit_builtin("lua_res_get_tag", vec![idx], SsaTy::I32)?;
+            out.push(Val::Dyn { tag, pay });
+        }
+        Ok(out)
+    }
     fn cur_pos_or(&self) -> u32 { 1 }
     fn ret_reg(&mut self, v: &Val, pos: Pos) -> Result<Reg, String> {
         let Val::Reg(r, ty) = v else { return Err(lerr("UNSUPPORTED_RETURN", pos.line, pos.col, "cannot return a compile-time value")); };
@@ -1422,8 +1504,266 @@ impl<'a> FnLower<'a> {
                 }
                 Ok(Val::Reg(h, LTy::Table))
             }
-            LExpr::Call(callee, args) => self.lower_call(callee, args, e.pos),
+            LExpr::Call(callee, args) => {
+                if let Some(name) = expr_call_name(callee) {
+                    if name == "pcall" || name == "xpcall" || name == "assert" {
+                        let vals = self.lower_expr_multi(e)?;
+                        return Ok(vals.into_iter().next().unwrap_or(Val::Void));
+                    }
+                    if name == "error" {
+                        self.lower_error_call(args, callee.pos)?;
+                        return Ok(Val::Void);
+                    }
+                }
+                self.lower_call(callee, args, e.pos)
+            }
         }
+    }
+
+    fn lower_expr_multi(&mut self, e: &Expr) -> Result<Vec<Val>, String> {
+        if let LExpr::Call(callee, args) = &e.k {
+            if let Some(name) = expr_call_name(callee) {
+                if name == "pcall" { return self.lower_pcall(args, callee.pos); }
+                if name == "xpcall" { return self.lower_xpcall(args, callee.pos); }
+                if name == "assert" { return self.lower_assert_multi(args, callee.pos); }
+                if name == "error" { self.lower_error_call(args, callee.pos)?; return Ok(Vec::new()); }
+                if let Some((fid, _caps)) = self.resolve_named_callee(&name) {
+                    if let Some(plan) = self.l.plans.iter().find(|p| p.id == fid).cloned() {
+                        if plan.ret_count >= 2 {
+                            let _ = self.lower_call(callee, args, e.pos)?;
+                            return self.read_result_values(plan.ret_count);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(vec![self.lower_expr(e)?])
+    }
+
+    fn resolve_named_callee(&self, name: &str) -> Option<(usize, Option<Vec<Val>>)> {
+        if let Some(Val::Closure(id, captured)) = self.lookup(name) {
+            Some((id, Some(captured)))
+        } else if let Some(&id) = self.l.funcs_by_name.get(name) {
+            Some((id, None))
+        } else {
+            None
+        }
+    }
+
+    fn truthy_reg(&mut self, v: &Val, pos: Pos) -> Result<Reg, String> {
+        match v {
+            Val::Reg(_, LTy::Bool) => self.bool_reg(v, pos),
+            Val::Dyn { .. } => self.bool_reg(v, pos),
+            _ => {
+                let (t, p) = self.materialize(v, pos)?;
+                let (r, _) = self.emit_builtin("lua_truthy", vec![t, p], SsaTy::Bool)?;
+                Ok(r)
+            }
+        }
+    }
+
+    fn lower_error_call(&mut self, args: &[Expr], pos: Pos) -> Result<(), String> {
+        if args.is_empty() || args.len() > 2 {
+            return Err(lerr("ARITY", pos.line, pos.col, "error takes 1 or 2 args"));
+        }
+        let v = self.lower_expr(&args[0])?;
+        if matches!(v, Val::Reg(_, LTy::Bool) | Val::Closure(_, _)) {
+            return Err(lerr("UNSUPPORTED_ERROR_VALUE", args[0].pos.line, args[0].pos.col, "error value must be a string constant, number, table or nil"));
+        }
+        let (tag, pay) = self.materialize(&v, args[0].pos)?;
+        let level = if args.len() == 2 { self.const_num_lit(&args[1])? as i32 } else { 1 };
+        self.emit_error_value(tag, pay, level, pos)
+    }
+
+    fn lower_assert_multi(&mut self, args: &[Expr], pos: Pos) -> Result<Vec<Val>, String> {
+        if args.is_empty() {
+            return Err(lerr("ARITY", pos.line, pos.col, "assert takes at least 1 arg"));
+        }
+        let mut vals = Vec::new();
+        for a in args { vals.push(self.lower_expr(a)?); }
+        let cr = self.truthy_reg(&vals[0], args[0].pos)?;
+        let ok_bb = self.b.new_block();
+        let err_bb = self.b.new_block();
+        self.b.term(Term::CondBr { cond: cr, then_bb: ok_bb, else_bb: err_bb })?;
+        self.b.switch(err_bb);
+        let msg_pos = args.get(1).map(|e| e.pos).unwrap_or(pos);
+        let msg = if args.len() > 1 {
+            vals[1].clone()
+        } else {
+            let _ = self.l.intern_str("assertion failed!", msg_pos)?;
+            Val::Str("assertion failed!".into())
+        };
+        if matches!(msg, Val::Reg(_, LTy::Bool) | Val::Closure(_, _)) {
+            return Err(lerr("UNSUPPORTED_ERROR_VALUE", msg_pos.line, msg_pos.col, "assert message must be a string constant, number, table or nil"));
+        }
+        let (mt, mp) = self.materialize(&msg, msg_pos)?;
+        self.emit_error_value(mt, mp, 1, pos)?;
+        self.b.term(Term::Br(ok_bb))?;
+        self.b.switch(ok_bb);
+        Ok(vals)
+    }
+
+    fn ret_mode_for_plan(plan: &Plan) -> i32 {
+        if plan.ret_count >= 2 { return 5; }
+        if plan.ret_count == 0 { return 0; }
+        match plan.ret_lt {
+            LTy::Num => 1,
+            LTy::Bool => 2,
+            LTy::Table => 3,
+            LTy::Str | LTy::Dyn | LTy::Nil => 4,
+            _ => 0,
+        }
+    }
+
+    fn build_call_arg_regs(&mut self, plan: &Plan, args: &[Expr], caps: Option<&Vec<Val>>, pos: Pos) -> Result<Vec<Reg>, String> {
+        if args.len() != plan.own_params.len() {
+            return Err(lerr("ARITY", pos.line, pos.col, format!("call '{}' has {} args, function takes {}", plan.name, args.len(), plan.own_params.len())));
+        }
+        let mut arg_regs = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            let av = self.lower_expr(a)?;
+            let want = &plan.own_params[i];
+            if is_dyn_ty(want) {
+                let (tag, pay) = self.materialize(&av, a.pos)?;
+                arg_regs.push(pay);
+                arg_regs.push(tag);
+                continue;
+            }
+            let r = match want {
+                LTy::Num => self.num_reg(&av, a.pos)?,
+                LTy::Bool => self.bool_reg(&av, a.pos)?,
+                LTy::Table => {
+                    let h = self.table_payload(&av, a.pos)?;
+                    if let Val::Reg(r, LTy::Table) = av { r } else { h }
+                }
+                _ => return Err(lerr("TYPE", a.pos.line, a.pos.col, "unsupported parameter type")),
+            };
+            let sty = ssaty(want, a.pos)?;
+            let r = if sty == SsaTy::F32 { self.canon_reg(r, sty)? } else { r };
+            arg_regs.push(r);
+        }
+        if !plan.caps.is_empty() {
+            let Some(caps) = caps else { return Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, "closure needs captured values")); };
+            if caps.len() != plan.caps.len() {
+                return Err(lerr("UNSUPPORTED_UPVALUE", pos.line, pos.col, "closure capture count mismatch"));
+            }
+            for (i, cv) in caps.iter().enumerate() {
+                let want = &plan.caps[i].1;
+                if is_dyn_ty(want) {
+                    let (tag, pay) = self.materialize(cv, pos)?;
+                    arg_regs.push(pay);
+                    arg_regs.push(tag);
+                    continue;
+                }
+                let Val::Reg(r, _) = cv else { return Err(lerr("UNSUPPORTED_UPVALUE", pos.line, pos.col, "captured upvalue is not a runtime value")); };
+                let sty = ssaty(want, pos)?;
+                let r = self.canon_reg(*r, sty)?;
+                arg_regs.push(r);
+            }
+        }
+        Ok(arg_regs)
+    }
+
+    fn resolve_target_expr(&mut self, e: &Expr) -> Result<Result<(usize, Option<Vec<Val>>), Val>, String> {
+        match &e.k {
+            LExpr::Func(id) => match self.make_closure(*id)? {
+                Val::Closure(id, caps) => Ok(Ok((id, Some(caps)))),
+                v => Ok(Err(v)),
+            },
+            LExpr::Ident(name) => {
+                if let Some(Val::Closure(id, caps)) = self.lookup(name) {
+                    Ok(Ok((id, Some(caps))))
+                } else if let Some(&id) = self.l.funcs_by_name.get(name) {
+                    Ok(Ok((id, None)))
+                } else if self.lookup(name).is_some() || self.l.globals.contains_key(name) {
+                    Ok(Err(self.lower_expr(e)?))
+                } else {
+                    Err(lerr("UNDEFINED", e.pos.line, e.pos.col, format!("undefined function '{}'", name)))
+                }
+            }
+            _ => {
+                let v = self.lower_expr(e)?;
+                if let Val::Closure(id, caps) = v {
+                    Ok(Ok((id, Some(caps))))
+                } else {
+                    Ok(Err(v))
+                }
+            }
+        }
+    }
+
+    fn lower_pcall(&mut self, args: &[Expr], pos: Pos) -> Result<Vec<Val>, String> {
+        if args.is_empty() { return Err(lerr("ARITY", pos.line, pos.col, "pcall needs a function")); }
+        let target = self.resolve_target_expr(&args[0])?;
+        let (fid, caps) = match target {
+            Ok(x) => x,
+            Err(_) => return Ok(vec![self.const_bool(false)?, self.nil_val()?]),
+        };
+        let Some(plan) = self.l.plans.iter().find(|p| p.id == fid).cloned() else {
+            return Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, "pcall target cannot be called"));
+        };
+        let Some(&fn_idx) = self.l.func_index.get(&fid) else {
+            return Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, "pcall target has no lowered body"));
+        };
+        let arg_regs = self.build_call_arg_regs(&plan, &args[1..], caps.as_ref(), pos)?;
+        let want_total = (1 + plan.ret_count).max(2);
+        let fnr = self.const_i32(fn_idx as i32)?;
+        let mode = self.const_i32(FnLower::ret_mode_for_plan(&plan))?;
+        let want = self.const_i32(want_total as i32)?;
+        let nargs = self.const_i32(arg_regs.len() as i32)?;
+        let mut bregs = vec![fnr, mode, want];
+        bregs.extend(arg_regs);
+        bregs.push(nargs);
+        self.emit_builtin("lua_pcall", bregs, SsaTy::F32)?;
+        self.read_result_values(want_total)
+    }
+
+    fn lower_xpcall(&mut self, args: &[Expr], pos: Pos) -> Result<Vec<Val>, String> {
+        if args.len() < 2 { return Err(lerr("ARITY", pos.line, pos.col, "xpcall needs f and handler")); }
+        let target = self.resolve_target_expr(&args[0])?;
+        let (fid, caps) = match target {
+            Ok(x) => x,
+            Err(_) => return Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, "xpcall target must be a plain Lua function")),
+        };
+        let handler = match &args[1].k {
+            LExpr::Ident(n) => self.resolve_named_callee(n),
+            LExpr::Func(id) => match self.make_closure(*id)? {
+                Val::Closure(id, caps) => Some((id, Some(caps))),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((hid, hcaps)) = handler else {
+            return Err(lerr("UNSUPPORTED_HANDLER", pos.line, pos.col, "xpcall handler must be a plain Lua function"));
+        };
+        let Some(hplan) = self.l.plans.iter().find(|p| p.id == hid).cloned() else {
+            return Err(lerr("UNSUPPORTED_HANDLER", pos.line, pos.col, "xpcall handler must be a plain Lua function"));
+        };
+        if !hplan.caps.is_empty() || hcaps.as_ref().map(|c| !c.is_empty()).unwrap_or(false) {
+            return Err(lerr("UNSUPPORTED_HANDLER", pos.line, pos.col, "xpcall handler must be a plain Lua function without captured upvalues"));
+        }
+        let Some(tplan) = self.l.plans.iter().find(|p| p.id == fid).cloned() else {
+            return Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, "xpcall target cannot be called"));
+        };
+        let Some(&tfn_idx) = self.l.func_index.get(&fid) else {
+            return Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, "xpcall target has no lowered body"));
+        };
+        let Some(&hfn_idx) = self.l.func_index.get(&hid) else {
+            return Err(lerr("UNSUPPORTED_HANDLER", pos.line, pos.col, "xpcall handler has no lowered body"));
+        };
+        let arg_regs = self.build_call_arg_regs(&tplan, &args[2..], caps.as_ref(), pos)?;
+        let want_total = (1 + tplan.ret_count).max(1 + hplan.ret_count);
+        let tfnr = self.const_i32(tfn_idx as i32)?;
+        let tmode = self.const_i32(FnLower::ret_mode_for_plan(&tplan))?;
+        let hfnr = self.const_i32(hfn_idx as i32)?;
+        let hmode = self.const_i32(FnLower::ret_mode_for_plan(&hplan))?;
+        let want = self.const_i32(want_total as i32)?;
+        let nargs = self.const_i32(arg_regs.len() as i32)?;
+        let mut bregs = vec![tfnr, tmode, hfnr, hmode, want];
+        bregs.extend(arg_regs);
+        bregs.push(nargs);
+        self.emit_builtin("lua_xpcall", bregs, SsaTy::F32)?;
+        self.read_result_values(want_total)
     }
 
     fn lower_call(&mut self, callee: &Expr, args: &[Expr], pos: Pos) -> Result<Val, String> {
@@ -1543,6 +1883,19 @@ impl<'a> FnLower<'a> {
             None
         };
         let Some((fid, caps)) = target else {
+            // Known local/global value that is not a function: raise a catchable
+            // runtime error at the call position (Lua value model: nil value).
+            if let Some(v) = self.lookup(&name) {
+                for a in args { let _ = self.lower_expr(a)?; }
+                self.emit_call_non_function(&v, callee.pos)?;
+                return self.nil_val();
+            }
+            if self.l.globals.contains_key(&name) {
+                for a in args { let _ = self.lower_expr(a)?; }
+                let v = self.global_load(&name, callee.pos)?;
+                self.emit_call_non_function(&v, callee.pos)?;
+                return self.nil_val();
+            }
             return Err(lerr("UNDEFINED", pos.line, pos.col, format!("undefined function '{}'", name)));
         };
         let Some(plan) = self.l.plans.iter().find(|p| p.id == fid).cloned() else {
@@ -1551,52 +1904,7 @@ impl<'a> FnLower<'a> {
         let Some(&fn_idx) = self.l.func_index.get(&fid) else {
             return Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, format!("function '{}' has no lowered body", name)));
         };
-        if args.len() != plan.own_params.len() {
-            return Err(lerr("ARITY", pos.line, pos.col, format!("call '{}' has {} args, function takes {}", name, args.len(), plan.own_params.len())));
-        }
-        let mut arg_regs = Vec::new();
-        for (i, a) in args.iter().enumerate() {
-            let av = self.lower_expr(a)?;
-            let want = &plan.own_params[i];
-            if is_dyn_ty(want) {
-                let (tag, pay) = self.materialize(&av, a.pos)?;
-                arg_regs.push(pay);
-                arg_regs.push(tag);
-                continue;
-            }
-            let r = match want {
-                LTy::Num => self.num_reg(&av, a.pos)?,
-                LTy::Bool => self.bool_reg(&av, a.pos)?,
-                LTy::Table => {
-                    let h = self.table_payload(&av, a.pos)?;
-                    // builtin raw can't define handle; keep concrete handle only
-                    if let Val::Reg(r, LTy::Table) = av { r } else { h }
-                }
-                _ => return Err(lerr("TYPE", a.pos.line, a.pos.col, "unsupported parameter type")),
-            };
-            let sty = ssaty(want, a.pos)?;
-            let r = if sty == SsaTy::F32 { self.canon_reg(r, sty)? } else { r };
-            arg_regs.push(r);
-        }
-        if !plan.caps.is_empty() {
-            let Some(caps) = caps else { return Err(lerr("UNSUPPORTED_CALL", pos.line, pos.col, "closure needs captured values")); };
-            if caps.len() != plan.caps.len() {
-                return Err(lerr("UNSUPPORTED_UPVALUE", pos.line, pos.col, "closure capture count mismatch"));
-            }
-            for (i, cv) in caps.iter().enumerate() {
-                let want = &plan.caps[i].1;
-                if is_dyn_ty(want) {
-                    let (tag, pay) = self.materialize(cv, pos)?;
-                    arg_regs.push(pay);
-                    arg_regs.push(tag);
-                    continue;
-                }
-                let Val::Reg(r, _) = cv else { return Err(lerr("UNSUPPORTED_UPVALUE", pos.line, pos.col, "captured upvalue is not a runtime value")); };
-                let sty = ssaty(want, pos)?;
-                let r = self.canon_reg(*r, sty)?;
-                arg_regs.push(r);
-            }
-        }
+        let arg_regs = self.build_call_arg_regs(&plan, args, caps.as_ref(), pos)?;
         let dst = self.emit(plan.ret_ssa, InstKind::Call { fn_idx: fn_idx as u32, args: arg_regs })?;
         if plan.ret_ssa == SsaTy::Void { Ok(Val::Void) } else { Ok(Val::Reg(dst, plan.ret_lt.clone())) }
     }

@@ -4899,6 +4899,11 @@ fn lua_builtin_sel(name: &str) -> Option<(i32, i32)> {
         "lua_check_table" => (30, 0), "lua_type" => (31, 0), "lua_str_cmp" => (32, 0),
         "lua_str_len" => (33, 0), "lua_val_eq" => (34, 0), "lua_len" => (35, 0),
         "lua_pad" => (36, 0),
+        "lua_pcall" => (37, 0), "lua_xpcall" => (38, 0),
+        "lua_reset" => (40, 0), "lua_ret_push" => (41, 0),
+        "lua_res_get_pay" => (42, 0), "lua_res_get_tag" => (43, 0),
+        "lua_check_table_long" => (44, 0), "lua_error_long" => (45, 0),
+        "lua_call_non_function_long" => (47, 0),
         _ => return None,
     })
 }
@@ -5215,6 +5220,23 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                             for a in args { g.reg_load(*a); }
                             let n: usize = rest.parse().unwrap_or(0);
                             for _ in 0..n { g.instrs.push(Instr::ab(OP_LUA_OP, 36, 0)); }
+                            if !dst_void { g.reg_store_end(inst.dst); }
+                            continue;
+                        }
+                        let pos_sel = if let Some(rest) = name.strip_prefix("lua_check_table_pos_") {
+                            Some((30, rest))
+                        } else if let Some(rest) = name.strip_prefix("lua_error_pos_") {
+                            Some((39, rest))
+                        } else if let Some(rest) = name.strip_prefix("lua_call_non_function_pos_") {
+                            Some((46, rest))
+                        } else { None };
+                        if let Some((sel, rest)) = pos_sel {
+                            let mut it = rest.split('_');
+                            let l: i32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                            let c: i32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                            if !dst_void { g.reg_store_begin(inst.dst); }
+                            for a in args { g.reg_load(*a); }
+                            g.instrs.push(Instr::abc(OP_LUA_OP, sel, l, c));
                             if !dst_void { g.reg_store_end(inst.dst); }
                             continue;
                         }

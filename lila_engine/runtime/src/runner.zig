@@ -79,6 +79,14 @@ const aot_cart_hash_sym = @extern(*const fn () callconv(.c) u64, .{ .name = "lil
 /// this local copy was a third lockstep surface waiting to drift.
 
 /// Human-readable loader error names (mirrors core.zig error codes).
+fn checkLuaError() void {
+    const vm = @import("vm.zig");
+    if (vm.luaErrorPending()) {
+        vm.reportUncaughtLuaError();
+        std.process.exit(1);
+    }
+}
+
 fn errName(rc: i32) []const u8 {
     return switch (rc) {
         0 => "ok",
@@ -1393,6 +1401,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     engine.rememberSchema();
+    checkLuaError();
 
     // ---------------- v23.10 whole-game AOT install -------------------------
     // Guarded three ways before the table touches the live VM:
@@ -1628,7 +1637,7 @@ pub fn main(init: std.process.Init) !void {
             var f: u32 = 0;
             while (f < res.movie.len) : (f += 1) {
                 c.wr32(c.ADDR_INPUT, res.movie[f]);
-                engine.frame();
+                engine.frame(); checkLuaError();
                 _ = audio.pull(&sink);
                 if (tt.stateHash(f) != res.hashes[f]) mism += 1;
             }
@@ -1671,7 +1680,7 @@ pub fn main(init: std.process.Init) !void {
         var f: u32 = 0;
         while (f < masks.len) : (f += 1) {
             c.wr32(c.ADDR_INPUT, masks[f]);
-            engine.frame();
+            engine.frame(); checkLuaError();
             _ = audio.pull(&sink);
         }
         if (masks.len > 0) {
@@ -1790,7 +1799,7 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
             c.wr32(c.ADDR_INPUT, inp);
-            engine.frame();
+            engine.frame(); checkLuaError();
             _ = audio.pull(&sink);
             const got = if (chain_legacy) tt.stateHashLegacy(f) else tt.stateHash(f);
             if (got != hexp) {
@@ -1942,7 +1951,7 @@ pub fn main(init: std.process.Init) !void {
         var f: u32 = 0;
         while (f < N) : (f += 1) {
             c.wr32(c.ADDR_INPUT, autopilot(f) | p1input(f));
-            engine.frame();
+            engine.frame(); checkLuaError();
             _ = audio.pull(&sink);
             try golden.append(arena, tt.stateHash(f));
         }
@@ -1982,7 +1991,7 @@ pub fn main(init: std.process.Init) !void {
                         @memcpy(ring[k % (D + 1)].mem, c.mem[0..]);
                         ring[k % (D + 1)].frame = k;
                         c.wr32(c.ADDR_INPUT, autopilot(k) | p1input(k));
-                        engine.frame();
+                        engine.frame(); checkLuaError();
                         _ = audio.pull(&sink);
                         resim_frames += 1;
                         if (tt.stateHash(k) != golden.items[k]) mismatches += 1;
@@ -1996,7 +2005,7 @@ pub fn main(init: std.process.Init) !void {
             // window the timeline intentionally deviates until the rollback
             // lands (that is the entire point of prediction).
             c.wr32(c.ADDR_INPUT, autopilot(pf) | pred_p1);
-            engine.frame();
+            engine.frame(); checkLuaError();
             _ = audio.pull(&sink);
         }
         const final_hash = tt.stateHash(N - 1);
@@ -2238,7 +2247,7 @@ pub fn main(init: std.process.Init) !void {
             var bf: u32 = 0;
             while (bf < frames) : (bf += 1) {
                 c.wr32(c.ADDR_INPUT, 0);
-                engine.frame();
+                engine.frame(); checkLuaError();
             }
             const dt = benchNowNs() - t0;
             if (off) runs_off[run / 2] = dt else runs_on[run / 2] = dt;
@@ -2380,7 +2389,7 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("js-event frame={d} op={d} selector={s} ok={}\n", .{ frame, ev.op, ev.sel[0..ev.sel_len], ok });
         }
         const frame_t0: u64 = if (timings_flag) engine.nowNs() else 0;
-        engine.frame();
+        engine.frame(); checkLuaError();
         if (nav_probe_flag) {
             if (comptime @import("engine_config.zig").NAVMESH) {
                 const nav = @import("navmesh.zig");
@@ -3676,7 +3685,7 @@ pub fn main(init: std.process.Init) !void {
             var f2: u32 = T;
             while (f2 < frames) : (f2 += 1) {
                 c.wr32(c.ADDR_INPUT, autopilot(f2));
-                engine.frame();
+                engine.frame(); checkLuaError();
                 _ = audio.pull(&sink);
                 if (tt.stateHash(f2) == main_hashes.items[f2]) match += 1 else if (first_bad == 0xFFFFFFFF) first_bad = f2;
             }
@@ -3691,7 +3700,7 @@ pub fn main(init: std.process.Init) !void {
             f2 = T;
             while (f2 < frames) : (f2 += 1) {
                 c.wr32(c.ADDR_INPUT, autopilot(f2) ^ (1 << 3)); // fire bit flipped
-                engine.frame();
+                engine.frame(); checkLuaError();
                 _ = audio.pull(&sink);
                 if (diverged_at == 0xFFFFFFFF and tt.stateHash(f2) != main_hashes.items[f2]) diverged_at = f2;
             }

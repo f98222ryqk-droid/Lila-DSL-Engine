@@ -1,0 +1,29 @@
+// Matching .lila program for tests/lua/pcall_runtime.lua (same state hash).
+game { title: "LUA" width: 96 height: 64 wrap: false }
+entity LuaTbl {}
+global {
+  arr u32[20] __lua_strpool = [8,0,3,9,15,20,28,35,36,37,1852598638,1700949365,1920234354,1952935529,1701601889,1668183398,1852795252,1819242338,1986945381,120];
+  arr u32[16384] __ssa_regs;
+  __ssa_fp: u16 = 0
+  done: f32 = 0.0
+}
+fn init() {
+  __ssa_regs[4096] = 0;
+  done = 1.0f;
+  done = 9.0f;
+  call idx();
+  call call_bad();
+  done = 1.0f;
+  call lua_pad(121);
+}
+fn update() {
+}
+fn idx() {
+  call lua_pad(16);
+}
+fn __math_set_then_err(g: LuaTbl) {
+  call lua_pad(27);
+}
+fn call_bad() {
+  call lua_pad(11);
+}

@@ -1,0 +1,24 @@
+// Matching .lila program for tests/lua/pcall_nested.lua (same state hash).
+game { title: "LUA" width: 96 height: 64 wrap: false }
+global {
+  arr u32[21] __lua_strpool = [8,0,3,9,15,20,28,35,39,44,1852598638,1700949365,1920234354,1952935529,1701601889,1668183398,1852795252,1819242338,1684955493,1768973669,1919250030];
+  arr u32[16384] __ssa_regs;
+  __ssa_fp: u16 = 0
+  done: f32 = 0.0
+}
+fn init() {
+  done = 7.0f;
+  done = 1.0f;
+  call leaf(done);
+  call inner(done);
+  done = 1.0f;
+  call lua_pad(66);
+}
+fn update() {
+}
+fn leaf(n: f32) {
+  call lua_pad(25);
+}
+fn inner(n: f32) {
+  call lua_pad(61);
+}

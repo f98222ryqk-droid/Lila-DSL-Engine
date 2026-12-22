@@ -1,23 +1,22 @@
 #!/usr/bin/env bash
-# scripts/test_lua_frontend.sh — Slice 15b: Lua value model (nil + interned strings).
+# scripts/test_lua_frontend.sh — Slice 15c: Lua errors and pcall.
 #
 # Proves:
 #   - the Lua subset lowers to LILA-SSA and every emitted module passes the
 #     static verifier (E_SSA_* rejections stay named)
-#   - 17 deterministic .lua fixtures produce their pinned outputs through the
-#     LUA_OP bridge (15a surface + nil tags, t[k]=nil removal, missing keys,
-#     interned string equality/ordering + first-byte-index trap, #s, type() on
-#     all six types, print of nil/strings)
+#   - 25 deterministic .lua fixtures produce their pinned outputs through the
+#     LUA_OP bridge (15a surface + 15b values + 15c error/assert/pcall/xpcall)
 #   - dynamic string building returns exact E_LUA_UNSUPPORTED_DYNAMIC_STRING
-#     with line:column, and reading a field of nil returns the exact named
-#     E_LUA_RUNTIME_INDEX_NIL runtime error
-#   - every pinned fixture has a matching .lila program producing the same
+#     with line:column; debug and traceback stay named unsupported errors
+#   - uncaught errors exit non-zero and print the fixed stderr format
+#     E_LUA_RUNTIME_ERROR:line:col: <nil|number|string|table>
+#   - every completion fixture has a matching .lila program producing the same
 #     60-tick state hash, and that hash matches on Zig, C AOT and LLVM AOT
 #   - Wasm size with LUA off (default pin unchanged), LUA on, and the
 #     pool-bearing cart size; dead-strip proof: an off build succeeds with
-#     lua_rt.zig (including all new pool code) replaced by @compileError
-#   - 6 anti-vacuous sabotage legs (3 from 15a + 3 new), each asserted landed
-#     before build/run and each made to fail a pinned output
+#     lua_rt.zig replaced by @compileError
+#   - 9 anti-vacuous sabotage legs (6 from 15a/15b + 3 new for 15c), each
+#     asserted landed before build/run and each made to fail a pinned output
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LILAC="${LILAC:-$ROOT/compiler/target/release/lilac}"
@@ -44,7 +43,7 @@ grep -q 'pub const LUA: bool = true;' "$TMP/rt_on/engine_config.zig" || bad "LUA
 grep -q 'pub const LUA: bool = false;' "$TMP/rt_off/engine_config.zig" || bad "LUA=false missing in rt_off"
 
 # --- AOT sources (fast): .lua and .lila cart for samehash + all 8 pinned -----
-PAIR_FILES="samehash.lua samehash.lila nil_global.lua nil_global.lila nil_remove.lua nil_remove.lila missing_key.lua missing_key.lila string_eq_order.lua string_eq_order.lila string_len.lua string_len.lila type_all.lua type_all.lila print_nil_string.lua print_nil_string.lila string_index_eq.lua string_index_eq.lila"
+PAIR_FILES="samehash.lua samehash.lila nil_global.lua nil_global.lila nil_remove.lua nil_remove.lila missing_key.lua missing_key.lila string_eq_order.lua string_eq_order.lila string_len.lua string_len.lila type_all.lua type_all.lila print_nil_string.lua print_nil_string.lila string_index_eq.lua string_index_eq.lila error_string.lua error_string.lila error_number.lua error_number.lila error_table.lua error_table.lila assert_both.lua assert_both.lila pcall_multi.lua pcall_multi.lila pcall_runtime.lua pcall_runtime.lila pcall_nested.lua pcall_nested.lila xpcall_handler.lua xpcall_handler.lila"
 mkdir -p "$TMP/aot"
 for src in $PAIR_FILES; do
   key="${src//./_}"
@@ -60,7 +59,7 @@ for src in $PAIR_FILES; do
 done
 
 # --- sabotage runtime copies: patch, assert marker landed BEFORE build ------
-for d in sab_mod sab_tbl sab_arg sab_nil sab_miss sab_str; do
+for d in sab_mod sab_tbl sab_arg sab_nil sab_miss sab_str sab_pcall sab_errnil sab_exit0; do
   mkdir -p "$TMP/$d"
   cp -r "$TMP/rt_on/." "$TMP/$d/"
 done
@@ -107,13 +106,34 @@ patch("sab_str/lua_rt.zig",
  "pub fn strCmp(a: u32, b: u32) i32 {\n    if (a < b) return -1;\n    if (a > b) return 1;\n    return 0;\n}",
  "pub fn strCmp(a: u32, b: u32) i32 {\n    const al: u32 = a & 0xFF;\n    const bl: u32 = b & 0xFF;\n    if (al < bl) return -1;\n    if (al > bl) return 1;\n    return 0; // SABOTAGE_LUA_STR_FIRST_BYTE_LANDED\n}",
  "strCmp first byte")
+
+# (15c leg a) pcall returns true after a failed call
+patch("sab_pcall/vm.zig",
+ "        lr.resReset();\n        lr.resPush(2, 0);\n        lr.resPush(etag, epay);\n        lr.resPad(want);\n        return false;",
+ "        lr.resReset();\n        lr.resPush(2, 1); // SABOTAGE_LUA_PCALL_TRUE_LANDED\n        lr.resPush(etag, epay);\n        lr.resPad(want);\n        return true;",
+ "luaPcallOp failure result")
+
+# (15c leg b) error value drops to nil so the message is lost
+patch("sab_errnil/lua_rt.zig",
+ "    err_tag = tag;\n    err_pay = pay;",
+ "    err_tag = tag & 0; err_pay = pay & 0; // SABOTAGE_LUA_ERROR_NIL_LANDED",
+ "setError value")
+
+# (15c leg c) an uncaught error exits 0
+patch("sab_exit0/runner.zig",
+ "        vm.reportUncaughtLuaError();\n        std.process.exit(1);",
+ "        vm.reportUncaughtLuaError();\n        std.process.exit(0); // SABOTAGE_LUA_UNCAUGHT_EXIT0_LANDED",
+ "checkLuaError exit")
 PY
 for pair in "sab_mod/lua_rt.zig:SABOTAGE_LUA_FLOORMOD_LANDED" \
             "sab_tbl/lua_rt.zig:SABOTAGE_LUA_TABLE_HASH_LANDED" \
             "sab_arg/vm.zig:SABOTAGE_LUA_CALL_ARG_LANDED" \
             "sab_nil/lua_rt.zig:SABOTAGE_LUA_NIL_REMOVE_LANDED" \
             "sab_miss/lua_rt.zig:SABOTAGE_LUA_MISSING_KEY_LANDED" \
-            "sab_str/lua_rt.zig:SABOTAGE_LUA_STR_FIRST_BYTE_LANDED"; do
+            "sab_str/lua_rt.zig:SABOTAGE_LUA_STR_FIRST_BYTE_LANDED" \
+            "sab_pcall/vm.zig:SABOTAGE_LUA_PCALL_TRUE_LANDED" \
+            "sab_errnil/lua_rt.zig:SABOTAGE_LUA_ERROR_NIL_LANDED" \
+            "sab_exit0/runner.zig:SABOTAGE_LUA_UNCAUGHT_EXIT0_LANDED"; do
   f="${pair%%:*}"; m="${pair##*:}"
   if grep -qF "$m" "$TMP/$f"; then
     echo "SABOTAGE $m landed before build/run"
@@ -133,25 +153,46 @@ else bad "strip probe marker missing before build"; fi
 
 # --- builds in parallel ------------------------------------------------------
 ZFLAGS=(-target wasm32-freestanding -mcpu=generic+simd128 -fno-entry -rdynamic -O ReleaseSmall)
+# Bound parallel Zig compiles: 12 at once can exhaust RAM and get one OOM-killed.
+throttle() { while [ "$(jobs -rp | wc -l)" -ge 4 ]; do sleep 1; done; }
 # One runner object (compiled once) links the native runner and all AOT runners.
+throttle
 ( cd "$TMP/rt_on" && "$ZIG" build-obj runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner.o" ) >"$TMP/build_runner_o.log" 2>&1 &
 P_RUNOBJ=$!
+throttle
 ( cd "$TMP/sab_mod" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_mod" ) >"$TMP/build_sab_mod.log" 2>&1 &
 P_S1=$!
+throttle
 ( cd "$TMP/sab_tbl" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_tbl" ) >"$TMP/build_sab_tbl.log" 2>&1 &
 P_S2=$!
+throttle
 ( cd "$TMP/sab_arg" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_arg" ) >"$TMP/build_sab_arg.log" 2>&1 &
 P_S3=$!
+throttle
 ( cd "$TMP/sab_nil" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_nil" ) >"$TMP/build_sab_nil.log" 2>&1 &
 P_S4=$!
+throttle
 ( cd "$TMP/sab_miss" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_miss" ) >"$TMP/build_sab_miss.log" 2>&1 &
 P_S5=$!
+throttle
 ( cd "$TMP/sab_str" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_str" ) >"$TMP/build_sab_str.log" 2>&1 &
 P_S6=$!
+throttle
+( cd "$TMP/sab_pcall" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_pcall" ) >"$TMP/build_sab_pcall.log" 2>&1 &
+P_S7=$!
+throttle
+( cd "$TMP/sab_errnil" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_errnil" ) >"$TMP/build_sab_errnil.log" 2>&1 &
+P_S8=$!
+throttle
+( cd "$TMP/sab_exit0" && "$ZIG" build-exe runner.zig -O ReleaseSafe -lc -femit-bin="$TMP/runner_sab_exit0" ) >"$TMP/build_sab_exit0.log" 2>&1 &
+P_S9=$!
+throttle
 ( cd "$TMP/rt_on" && "$ZIG" build-exe wasm.zig "${ZFLAGS[@]}" -femit-bin="$TMP/w_on.wasm" ) >"$TMP/build_w_on.log" 2>&1 &
 P_WON=$!
+throttle
 ( cd "$TMP/rt_off" && "$ZIG" build-exe wasm.zig "${ZFLAGS[@]}" -femit-bin="$TMP/w_off.wasm" ) >"$TMP/build_w_off.log" 2>&1 &
 P_WOFF=$!
+throttle
 ( cd "$TMP/rt_strip" && "$ZIG" build-exe wasm.zig "${ZFLAGS[@]}" -femit-bin="$TMP/w_strip.wasm" ) >"$TMP/build_w_strip.log" 2>&1 &
 P_WSTRIP=$!
 
@@ -167,6 +208,9 @@ wait "$P_S3"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged call-arg runner" || 
 wait "$P_S4"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged nil-remove runner" || bad "sabotaged nil-remove runner build failed: $(tail -3 "$TMP/build_sab_nil.log")"
 wait "$P_S5"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged missing-key runner" || bad "sabotaged missing-key runner build failed: $(tail -3 "$TMP/build_sab_miss.log")"
 wait "$P_S6"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged str-first-byte runner" || bad "sabotaged str-first-byte runner build failed: $(tail -3 "$TMP/build_sab_str.log")"
+wait "$P_S7"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged pcall-true runner" || bad "sabotaged pcall-true runner build failed: $(tail -3 "$TMP/build_sab_pcall.log")"
+wait "$P_S8"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged error-nil runner" || bad "sabotaged error-nil runner build failed: $(tail -3 "$TMP/build_sab_errnil.log")"
+wait "$P_S9"; RC=$?; [ "$RC" -eq 0 ] && ok "built sabotaged uncaught-exit0 runner" || bad "sabotaged uncaught-exit0 runner build failed: $(tail -3 "$TMP/build_sab_exit0.log")"
 wait "$P_WON"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_on.wasm" ] && ok "built Wasm (LUA on)" || bad "Wasm LUA on build failed: $(tail -3 "$TMP/build_w_on.log")"
 wait "$P_WOFF"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_off.wasm" ] && ok "built Wasm (LUA off)" || bad "Wasm LUA off build failed: $(tail -3 "$TMP/build_w_off.log")"
 wait "$P_WSTRIP"; RC=$?; [ "$RC" -eq 0 ] && [ -f "$TMP/w_strip.wasm" ] && ok "Wasm LUA off builds with lua_rt.zig + pool code disabled (dead-strip proof)" || bad "Wasm off dead-strip build failed: $(tail -3 "$TMP/build_w_strip.log")"
@@ -215,11 +259,19 @@ fixture_expect() {
     type_all) printf 'nil\nnumber\nstring\ntable\nfunction\nboolean\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n' ;;
     print_nil_string) printf 'nil\nworld\nhello\nnil x 3 true\nnil\n' ;;
     string_index_eq) printf 'false\ntrue\nfalse\nfalse\n7\n' ;;
+    error_string) printf 'false\nstring\nboom\n' ;;
+    error_number) printf 'false\nnumber\n42\n' ;;
+    error_table) printf 'false\ntable\n7\n' ;;
+    assert_both) printf 'true\ngood\ntrue\n11\nfalse\nstring\nbad\n' ;;
+    pcall_multi) printf 'true\n5\n6\n10\n' ;;
+    pcall_runtime) printf 'false\nnil\nfalse\n9\nfalse\nnil\n' ;;
+    pcall_nested) printf 'false\ninner\ntrue\n7\n' ;;
+    xpcall_handler) printf 'string\noops\nfalse\n77\n' ;;
     *) return 1 ;;
   esac
 }
 
-FIXTURES="arith_loop closure_capture control_flow functions_recursion generic_for logic_bool math_string numeric_for table_array_hash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq"
+FIXTURES="arith_loop closure_capture control_flow functions_recursion generic_for logic_bool math_string numeric_for table_array_hash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq error_string error_number error_table assert_both pcall_multi pcall_runtime pcall_nested xpcall_handler"
 if [ -x "$TMP/runner_on" ]; then
   mkdir -p "$TMP/carts"
   for name in $FIXTURES; do
@@ -246,6 +298,35 @@ else
   bad "no native LUA-on runner; fixtures skipped"
 fi
 
+# --- 15c uncaught errors: exit non-zero + fixed stderr line:col+value ----------
+uncaught_want() { # fixture -> exact pinned stderr line
+  case "$1" in
+    uncaught_error) printf 'E_LUA_RUNTIME_ERROR:2:3: kaboom\n' ;;
+    uncaught_number) printf 'E_LUA_RUNTIME_ERROR:1:1: 42\n' ;;
+    uncaught_table) printf 'E_LUA_RUNTIME_ERROR:2:1: table\n' ;;
+    uncaught_nil) printf 'E_LUA_RUNTIME_ERROR:2:1: nil\n' ;;
+    uncaught_handler) printf 'E_LUA_RUNTIME_ERROR:5:3: handler-raised\n' ;;
+    *) return 1 ;;
+  esac
+}
+UNCAUGHT_FIXTURES="uncaught_error uncaught_number uncaught_table uncaught_nil uncaught_handler"
+if [ -x "$TMP/runner_on" ]; then
+  mkdir -p "$TMP/carts" "$TMP/uncaught"
+  for name in $UNCAUGHT_FIXTURES; do
+    if ! "$LILAC" build "$ROOT/tests/lua/$name.lua" -o "$TMP/carts/$name.libyte" >"$TMP/carts/$name.build.log" 2>&1; then
+      bad "$name: build failed: $(tail -2 "$TMP/carts/$name.build.log")"; continue
+    fi
+    ( cd "$TMP/uncaught" && timeout 30 "$TMP/runner_on" "$TMP/carts/$name.libyte" --noauto --no-audio --frames 1 >"$TMP/carts/$name.out" 2>"$TMP/carts/$name.err" )
+    rc=$?
+    uncaught_want "$name" > "$TMP/carts/$name.want"
+    if [ "$rc" -ne 0 ] && grep -Fxq -f "$TMP/carts/$name.want" "$TMP/carts/$name.err"; then
+      ok "$name: uncaught error exits $rc with pinned stderr [$(cat "$TMP/carts/$name.want")]"
+    else
+      bad "$name: uncaught error wrong (rc=$rc, want [$(cat "$TMP/carts/$name.want")], got [$(grep '^E_LUA' "$TMP/carts/$name.err" | tr '\n' '|')])"
+    fi
+  done
+else bad "uncaught error checks skipped (no runner)"; fi
+
 # --- 15b names errors: dynamic strings (compile) + index of nil (runtime) ----
 out="$("$LILAC" build "$ROOT/tests/lua/dynamic_string.lua" -o "$TMP/ds.libyte" 2>&1 || true)"
 "$LILAC" build "$ROOT/tests/lua/dynamic_string.lua" -o "$TMP/ds.libyte" >/dev/null 2>&1; rc=$?
@@ -268,12 +349,24 @@ out="$("$LILAC" build "$TMP/goto.lua" -o "$TMP/goto.libyte" 2>&1 || true)"
 if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'E_LUA_UNSUPPORTED_GOTO:1:1'; then
   ok "goto returns exact E_LUA_UNSUPPORTED_GOTO:1:1"
 else bad "goto unsupported error wrong: rc=$rc output=$out"; fi
-printf 'pcall(f)\n' > "$TMP/pcall.lua"
-out="$("$LILAC" build "$TMP/pcall.lua" -o "$TMP/pcall.libyte" 2>&1 || true)"
-"$LILAC" build "$TMP/pcall.lua" -o "$TMP/pcall.libyte" >/dev/null 2>&1; rc=$?
-if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'E_LUA_UNSUPPORTED_PCALL:1:'; then
-  ok "pcall returns exact E_LUA_UNSUPPORTED_PCALL with line:col"
-else bad "pcall unsupported error wrong: rc=$rc output=$out"; fi
+printf 'debug.sethook()\n' > "$TMP/debug.lua"
+out="$("$LILAC" build "$TMP/debug.lua" -o "$TMP/debug.libyte" 2>&1 || true)"
+"$LILAC" build "$TMP/debug.lua" -o "$TMP/debug.libyte" >/dev/null 2>&1; rc=$?
+if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'E_LUA_UNSUPPORTED_DEBUG:1:14'; then
+  ok "debug stays a named unsupported error (E_LUA_UNSUPPORTED_DEBUG:1:14)"
+else bad "debug unsupported error wrong: rc=$rc output=$out"; fi
+printf 'traceback()\n' > "$TMP/traceback.lua"
+out="$("$LILAC" build "$TMP/traceback.lua" -o "$TMP/traceback.libyte" 2>&1 || true)"
+"$LILAC" build "$TMP/traceback.lua" -o "$TMP/traceback.libyte" >/dev/null 2>&1; rc=$?
+if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'E_LUA_UNSUPPORTED_TRACEBACK:1:10'; then
+  ok "traceback stays a named unsupported error (E_LUA_UNSUPPORTED_TRACEBACK:1:10)"
+else bad "traceback unsupported error wrong: rc=$rc output=$out"; fi
+printf 'local t = {}\nt[1] = "b"\nerror(t[1] .. "c")\n' > "$TMP/dynerr.lua"
+out="$("$LILAC" build "$TMP/dynerr.lua" -o "$TMP/dynerr.libyte" 2>&1 || true)"
+"$LILAC" build "$TMP/dynerr.lua" -o "$TMP/dynerr.libyte" >/dev/null 2>&1; rc=$?
+if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'E_LUA_UNSUPPORTED_DYNAMIC_STRING:3:8'; then
+  ok "runtime-built error message stays E_LUA_UNSUPPORTED_DYNAMIC_STRING:3:8"
+else bad "dynamic error message wrong: rc=$rc output=$out"; fi
 
 # --- verifier negative: invalid module fails with exact E_SSA_* --------------
 printf '{"format":"LILA-SSA","version":99}\n' > "$TMP/bad_ssa.json"
@@ -289,7 +382,7 @@ hash_of() { # runner libyte [--aot]
   ( cd "$TMP/hash" && timeout 60 "$1" "$2" --noauto --no-audio --frames 60 --state-hash ${3:-} 2>&1 ) \
     | grep -oE 'state hash: 0x[0-9A-F]+' | tail -1 | awk '{print $NF}'
 }
-HASH_PAIRS="samehash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq"
+HASH_PAIRS="samehash nil_global nil_remove missing_key string_eq_order string_len type_all print_nil_string string_index_eq error_string error_number error_table assert_both pcall_multi pcall_runtime pcall_nested xpcall_handler"
 for base in $HASH_PAIRS; do
   luacart="$TMP/hash/$base.lua.libyte"; lilacart="$TMP/hash/$base.lila.libyte"
   if ! "$LILAC" build "$ROOT/tests/lua/$base.lua" -o "$luacart" >"$TMP/hash/$base.lua.build.log" 2>&1; then
@@ -376,6 +469,16 @@ sab_leg "SABOTAGE call arg[1] zeroed (closure upvalue/param)" "$TMP/runner_sab_a
 sab_leg "SABOTAGE t[k]=nil stores nil entry instead of removing" "$TMP/runner_sab_nil" "nil_remove"
 sab_leg "SABOTAGE missing-key read returns 0 (tag number)" "$TMP/runner_sab_miss" "missing_key"
 sab_leg "SABOTAGE string equality/order compares only first index byte" "$TMP/runner_sab_str" "string_index_eq"
+sab_leg "SABOTAGE pcall returns true after a failed call" "$TMP/runner_sab_pcall" "error_string"
+sab_leg "SABOTAGE error value drops to nil (message lost)" "$TMP/runner_sab_errnil" "error_string"
+# (15c leg c) pinned uncaught status is rc!=0; sabotaged runner must exit 0
+if [ -x "$TMP/runner_sab_exit0" ] && [ -s "$TMP/carts/uncaught_error.libyte" ]; then
+  ( cd "$TMP/run" && timeout 30 "$TMP/runner_sab_exit0" "$TMP/carts/uncaught_error.libyte" --noauto --no-audio --frames 1 >"$TMP/sab_exit0.out" 2>"$TMP/sab_exit0.err" )
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    ok "SABOTAGE uncaught error exits 0: gate pinned rc!=0 fails (got rc=$rc)"
+  else bad "SABOTAGE uncaught exit0 did not change pinned status (rc=$rc)"; fi
+else bad "SABOTAGE exit0 runner or uncaught cart missing"; fi
 
 echo "lua frontend gate: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

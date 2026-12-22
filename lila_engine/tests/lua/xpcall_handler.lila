@@ -1,0 +1,24 @@
+// Matching .lila program for tests/lua/xpcall_handler.lua (same state hash).
+game { title: "LUA" width: 96 height: 64 wrap: false }
+global {
+  arr u32[19] __lua_strpool = [7,0,3,9,15,20,28,35,39,1852598638,1700949365,1920234354,1952935529,1701601889,1668183398,1852795252,1819242338,1869504869,7565423];
+  arr u32[16384] __ssa_regs;
+  __ssa_fp: u16 = 0
+  done: f32 = 0.0
+}
+fn init() {
+  done = 1.0f;
+  done = 77.0f;
+  call bad();
+  call handler(done,0);
+  done = 1.0f;
+  call lua_pad(28);
+}
+fn update() {
+}
+fn bad() {
+  call lua_pad(10);
+}
+fn handler(e: f32, e__tag: s16) {
+  call lua_pad(16);
+}

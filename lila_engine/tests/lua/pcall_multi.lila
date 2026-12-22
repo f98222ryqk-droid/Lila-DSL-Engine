@@ -1,0 +1,20 @@
+// Matching .lila program for tests/lua/pcall_multi.lua (same state hash).
+game { title: "LUA" width: 96 height: 64 wrap: false }
+global {
+  arr u32[16384] __ssa_regs;
+  __ssa_fp: u16 = 0
+  done: f32 = 0.0
+}
+fn init() {
+  done = 5.0f;
+  done = 1.0f;
+  done = 2.0f;
+  call pair(done);
+  done = 1.0f;
+  call lua_pad(49);
+}
+fn update() {
+}
+fn pair(n: f32) {
+  call lua_pad(35);
+}
