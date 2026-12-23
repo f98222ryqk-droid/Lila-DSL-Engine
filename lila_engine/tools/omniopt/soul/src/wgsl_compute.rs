@@ -224,7 +224,7 @@ fn emit_instr(i: &Instr, width: u32) -> Option<String> {
         Instr::Op { dst, op, kids } => {
             let a = n(kids.first().copied().unwrap_or(0));
             let b = n(kids.get(1).copied().unwrap_or(0));
-            match op.as_str() {
+            match &**op {
                 "add" => format!("  {} = {} + {};\n", n(*dst), a, b),
                 "sub" => format!("  {} = {} - {};\n", n(*dst), a, b),
                 "mul" => format!("  {} = {} * {};\n", n(*dst), a, b),
@@ -249,6 +249,20 @@ fn emit_instr(i: &Instr, width: u32) -> Option<String> {
                     let t = n(kids.get(1).copied().unwrap_or(0));
                     let f = n(kids.get(2).copied().unwrap_or(0));
                     format!("  {} = select({}, {}, {} != 0u);\n", n(*dst), f, t, c)
+                }
+                // v2.62.2 — the fused a·b+c on the integer plane: the
+                // wide product must NOT wrap before the add (the u32
+                // i32 product would); widen to i64, fuse, mask back.
+                // naga validates the i64 cast chain on the u32 slot
+                // plane (the emission's own contract: parse+validate)
+                "fma" if kids.len() == 3 => {
+                    let a = n(kids[0]);
+                    let b = n(kids.get(1).copied().unwrap_or(0));
+                    let c = n(kids.get(2).copied().unwrap_or(0));
+                    format!(
+                        "  {} = u32((i64({}) * i64({}) + i64({})) & {});\n",
+                        n(*dst), a, b, c, u32::MAX
+                    )
                 }
                 _ => return None, // unknown op — refuse the line
             }

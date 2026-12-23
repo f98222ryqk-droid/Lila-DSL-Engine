@@ -273,7 +273,7 @@ pub fn is_sliding_window(k: &TileKernel) -> bool {
         let mut folds = false;
         walk_ins(body, &mut |i| {
             if let Instr::Op { dst, op, kids } = i {
-                if op == "add" && kids.len() == 2 && (*dst == kids[0] || *dst == kids[1]) {
+                if &**op == "add" && kids.len() == 2 && (*dst == kids[0] || *dst == kids[1]) {
                     if kids.contains(&fd) {
                         folds = true;
                     }

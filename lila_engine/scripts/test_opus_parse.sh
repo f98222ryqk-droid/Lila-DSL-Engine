@@ -21,8 +21,8 @@ wasm_hash(){ node "$ROOT/scripts/wasm_oriented_box.mjs" "$1" "$2" "$3" 2>&1 | gr
 
 GOOD_BYTES=7295
 GOOD_SHA="34593252d36280a0676335c6fd613f60d5882ee4922a9239b3e316beca799f24"
-OFF_WASM_BYTES=1081598
-OFF_WASM_SHA="32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda"
+OFF_WASM_BYTES=1081610
+OFF_WASM_SHA="2d684f2fa3d18913df9f8555321ed13eee79b94bed0b844415aff31a4034dc20"
 STATE_HASH="0x0EE8340D99DBA6FF"
 
 # 0. Default knob state in source and profile generator.

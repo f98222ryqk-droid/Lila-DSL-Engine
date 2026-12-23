@@ -137,7 +137,7 @@ fn scalar_defs(tk: &Tk, defs: &mut std::collections::HashMap<u32, Node>) -> Resu
                         .iter()
                         .map(|&s| defs.get(&s).cloned().unwrap_or(Node::Arg { idx: s }))
                         .collect();
-                    let node = match op.as_str() {
+                    let node = match &**op {
                         "sel" if kn.len() == 3 => {
                             Node::Sel { kids: Rc::new((kn[0].clone(), kn[1].clone(), kn[2].clone())) }
                         }

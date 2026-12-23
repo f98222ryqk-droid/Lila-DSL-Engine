@@ -56,6 +56,19 @@ enum Ll {
     Store { v: String, p: String },
     /// %d = zext/sext/trunc ty %a to ty2 — folded into the width plane
     Cast { dst: String, op: String, a: String },
+    /// v2.62.2 — the SIMD lane plane: %d = extractelement <N x T> %v, i32 K
+    /// (the lane splitter the aot-llvm vector globals emit)
+    VecExtract { dst: String, vec: String, lane: u32 },
+    /// %d = insertelement <N x T> %v, T %x, i32 K
+    VecInsert { dst: String, vec: String, val: String, lane: u32 },
+    /// %d = shufflevector <N x T> %a, <N x T> %b, <N x i32> mask
+    /// (only identity/permute masks of lane indices lift; anything
+    /// else is refused)
+    VecShuffle { dst: String, a: String, b: String, mask: Vec<u32> },
+    /// %d = call float @llvm.fma.f32(float %a, float %b, float %c) —
+    /// the FMA the engine's opt/fma.rs pass emits; lifted as the
+    /// fused op on the bit plane (a·b + c with one rounding)
+    Fma { dst: String, a: String, b: String, c: String },
     /// define ty @fn(args…) { … }
     FnStart { name: String },
     /// labels:  name:  …
@@ -214,6 +227,21 @@ fn parse_line(raw: &str, line: usize) -> Result<Ll, IrErr> {
             .ok_or_else(|| IrErr { line, what: "load malformed".into() })?;
         return Ok(Ll::Load { dst, p });
     }
+    // v2.62.2 — the FMA call precedes the generic call arm (a call to
+    // @llvm.fma.f32 is the engine's fused op, not an extern to refuse)
+    // %d = call float @llvm.fma.f32(float %a, float %b, float %c)
+    if rt.starts_with("call ") && rt.contains("@llvm.fma") {
+        let args_str = rt.split('(').nth(1).unwrap_or(")").split(')').next().unwrap_or("");
+        let vals: Vec<String> = args_str
+            .split(',')
+            .map(|t| t.trim().trim_start_matches("float").trim().trim_start_matches('%').to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if vals.len() == 3 {
+            return Ok(Ll::Fma { dst, a: vals[0].clone(), b: vals[1].clone(), c: vals[2].clone() });
+        }
+        return Err(IrErr { line, what: "llvm.fma arity != 3".into() });
+    }
     if rt.starts_with("call ") {
         let name = rt
             .split('@')
@@ -229,20 +257,20 @@ fn parse_line(raw: &str, line: usize) -> Result<Ll, IrErr> {
         return Ok(Ll::Cast { dst, op, a });
     }
     // plain op: add/sub/mul/udiv/... ty %a, %b
-    let toks = toks(rt);
-    if toks.len() >= 2 && toks.len() <= 4 {
-        let op = toks[0].clone();
+    let tv = toks(rt);
+    if tv.len() >= 2 && tv.len() <= 4 {
+        let op = tv[0].clone();
         if matches!(
             op.as_str(),
             "add" | "sub" | "mul" | "udiv" | "sdiv" | "urem" | "srem" | "shl" | "lshr" | "ashr"
                 | "and" | "or" | "xor"
         ) {
-            let ty = toks[1].trim_matches(',').to_string();
-            let a = toks
+            let ty = tv[1].trim_matches(',').to_string();
+            let a = tv
                 .get(2)
                 .map(|s| s.trim_matches(',').trim_start_matches('%').to_string())
                 .unwrap_or_default();
-            let b = toks
+            let b = tv
                 .get(3)
                 .map(|s| s.trim_start_matches('%').to_string())
                 .unwrap_or_default();
@@ -250,14 +278,95 @@ fn parse_line(raw: &str, line: usize) -> Result<Ll, IrErr> {
         }
         // nsw/nuw flags: "add nsw i32 %a, %b"
         if matches!(op.as_str(), "add" | "sub" | "mul" | "shl")
-            && toks.len() >= 4
-            && matches!(toks[1].as_str(), "nsw" | "nuw")
+            && tv.len() >= 4
+            && matches!(tv[1].as_str(), "nsw" | "nuw")
         {
-            let ty = toks[2].trim_matches(',').to_string();
-            let a = toks[3].trim_matches(',').trim_start_matches('%').to_string();
-            let b = toks.get(4).map(|s| s.trim_start_matches('%').to_string()).unwrap_or_default();
+            let ty = tv[2].trim_matches(',').to_string();
+            let a = tv[3].trim_matches(',').trim_start_matches('%').to_string();
+            let b = tv.get(4).map(|s| s.trim_start_matches('%').to_string()).unwrap_or_default();
             return Ok(Ll::Assign { dst, op, a, b, ty });
         }
+    }
+    // v2.62.2 — the SIMD lane plane (lilac aot-llvm's vector globals):
+    // %d = extractelement <4 x i32> %v, i32 2
+    if rt.starts_with("extractelement ") {
+        let toks = toks(&rt["extractelement ".len()..]);
+        // <4 x i32> %v, i32 K
+        let (vname, rest) = toks
+            .iter()
+            .position(|t| t.contains('%'))
+            .map(|i| {
+                let v = toks[i].trim_matches(',').trim_start_matches('%').to_string();
+                let r: Vec<String> = toks[i + 1..].to_vec();
+                (v, r)
+            })
+            .unwrap_or_default();
+        let lane = rest
+            .iter()
+            .rev()
+            .find_map(|t| t.trim().parse::<u32>().ok())
+            .unwrap_or(u32::MAX);
+        if vname.is_empty() || lane == u32::MAX {
+            return Err(IrErr { line, what: "extractelement malformed".into() });
+        }
+        return Ok(Ll::VecExtract { dst, vec: vname, lane });
+    }
+    // %d = insertelement <4 x i32> %v, i32 %x, i32 1
+    // (also `undef` as the base vector — the aot-llvm vector-global
+    // build chain starts from undef)
+    if rt.starts_with("insertelement ") {
+        let raw = toks(&rt);
+        // the two VALUE operands sit between the commas: drop the
+        // opcode, the vector type, and the two i32 type tokens, then
+        // the first two remaining tokens are (vec, val) and the LAST
+        // integer is the lane index
+        let mut operands: Vec<String> = Vec::new();
+        for t in raw.iter().skip(1) {
+            let tt = t.trim_matches(',');
+            // drop the vector type's whitespace-split pieces: "<4",
+            // "x", "i32>" / scalar type keywords / the i32 of the lane
+            if tt.contains('<') || tt.contains('>') || tt == "x" || tt == "i32" || tt == "i64" || tt == "i16" || tt == "i8" || tt == "float" || tt == "i8>" {
+                continue;
+            }
+            operands.push(tt.to_string());
+        }
+        if operands.len() < 3 {
+            return Err(IrErr { line, what: "insertelement malformed".into() });
+        }
+        let lane = operands.last().and_then(|t| t.parse::<u32>().ok()).unwrap_or(u32::MAX);
+        if lane == u32::MAX {
+            return Err(IrErr { line, what: "insertelement lane missing".into() });
+        }
+        let vec = operands[0].trim_start_matches('%').to_string();
+        let val = operands[1].trim_start_matches('%').to_string();
+        return Ok(Ll::VecInsert { dst, vec, val, lane });
+    }
+    // %d = shufflevector <4 x i32> %a, <4 x i32> %b, <4 x i32> <mask>
+    if rt.starts_with("shufflevector ") {
+        let names: Vec<String> = toks(&rt)
+            .iter()
+            .filter(|t| t.contains('%'))
+            .map(|t| t.trim_matches(',').trim_start_matches('%').to_string())
+            .collect();
+        // the mask: the LAST <...> group; each lane token is `i32 K`
+        // (or a bare K) — strip the type prefix
+        let mask_str = rt
+            .split('<')
+            .last()
+            .unwrap_or("")
+            .trim_end_matches('>');
+        let mask: Vec<u32> = mask_str
+            .split(',')
+            .filter_map(|t| {
+                let t = t.trim();
+                let v = t.trim_start_matches("i32").trim();
+                v.parse::<u32>().ok()
+            })
+            .collect();
+        if names.len() < 2 || mask.is_empty() {
+            return Err(IrErr { line, what: "shufflevector malformed".into() });
+        }
+        return Ok(Ll::VecShuffle { dst, a: names[0].clone(), b: names[1].clone(), mask });
     }
     // constants: %d = add i32 0, %a — the generic Assign path covers
     // literal operands via the slot-register model below
@@ -448,7 +557,7 @@ pub fn parse_ll(text: &str) -> Result<TileKernel, IrErr> {
         if let Ll::Assign { dst, op, a, b, .. } = ll {
             if *dst == *a || SlotMap::is_lit(a) {
                 // i.next = add i, 1 — check operand match
-                if (a == &ind_name || b == &ind_name) && (op == "add" || op == "mul") {
+                if (a == &ind_name || b == &ind_name) && (&**op == "add" || &**op == "mul") {
                     let lit = if b != &ind_name && b.parse::<u64>().is_ok() {
                         b.parse::<u64>().unwrap()
                     } else if a != &ind_name && a.parse::<u64>().is_ok() {
@@ -458,7 +567,7 @@ pub fn parse_ll(text: &str) -> Result<TileKernel, IrErr> {
                     };
                     if *dst != *a && a == &ind_name {
                         // i.next = add i, lit
-                        ind_step = if op == "add" { lit } else { lit.max(1) };
+                        ind_step = if &**op == "add" { lit } else { lit.max(1) };
                         let _ = ln;
                     }
                 }
@@ -536,7 +645,7 @@ pub fn parse_ll(text: &str) -> Result<TileKernel, IrErr> {
                     let kb = sm.of(b);
                     body.push(Tk::Ins(Instr::Op {
                         dst: s,
-                        op: op.clone(),
+                        op: op.clone().into(),
                         kids: vec![ka, kb],
                     }));
                 }
@@ -548,7 +657,7 @@ pub fn parse_ll(text: &str) -> Result<TileKernel, IrErr> {
                 let kb = sm.of(b);
                 body.push(Tk::Ins(Instr::Op {
                     dst: s,
-                    op: format!("icmp.{pred}"),
+                    op: format!("icmp.{pred}").into(),
                     kids: vec![ka, kb],
                 }));
             }
@@ -566,8 +675,8 @@ pub fn parse_ll(text: &str) -> Result<TileKernel, IrErr> {
                 let ka = sm.of(a);
                 let z = sm.of("0");
                 body.push(Tk::Ins(Instr::Op { dst: s, op: match op.as_str() {
-                    "zext" | "sext" | "trunc" => "add".to_string(),
-                    _ => "add".to_string(),
+                    "zext" | "sext" | "trunc" => "add".into(),
+                    _ => "add".into(),
                 }, kids: vec![ka, z] }));
             }
             Ll::Load { dst, p } => {
@@ -605,6 +714,67 @@ pub fn parse_ll(text: &str) -> Result<TileKernel, IrErr> {
                 let _ = base;
                 body.push(Tk::Ins(Instr::Op { dst: s, op: "add".into(), kids: vec![ki, z] }));
                 let _ = scale;
+            }
+            // v2.62.2 — the SIMD lane plane: a vector value lives as
+            // its LANE SLOTS (v.L = v#L). extractelement v, K copies
+            // the lane slot (add 0 identity — def-use kept scalar);
+            // insertelement builds/patches the lane slots; a
+            // shufflevector's identity masks forward the lanes.
+            // The lane-slot map is the SlotMap's own convention:
+            // name#L for lane L of vector name
+            Ll::VecExtract { dst, vec, lane } => {
+                let src_lane = sm.of(&format!("{}#{}", vec, lane));
+                let z = sm.of("0");
+                let s = sm.of(dst);
+                body.push(Tk::Ins(Instr::Op { dst: s, op: "add".into(), kids: vec![src_lane, z] }));
+            }
+            Ll::VecInsert { dst, vec, val, lane } => {
+                // the insert defines BOTH the new vector's lane slot
+                // and (for full-lane defs) the vector's own identity
+                let s_lane = sm.of(&format!("{}#{}", dst, lane));
+                let kv = sm.of(val);
+                let z = sm.of("0");
+                body.push(Tk::Ins(Instr::Op { dst: s_lane, op: "add".into(), kids: vec![kv, z] }));
+                // forward the untouched lanes from the source vector
+                // (only for lanes < 4; a wider plane is refused by the
+                // parser's mask path)
+                for other in 0..4u32 {
+                    if other != *lane {
+                        let src = sm.of(&format!("{}#{}", vec, other));
+                        let d = sm.of(&format!("{}#{}", dst, other));
+                        body.push(Tk::Ins(Instr::Op { dst: d, op: "add".into(), kids: vec![src, z] }));
+                    }
+                }
+                let _ = vec;
+            }
+            Ll::VecShuffle { dst, a, b, mask } => {
+                // identity/permute over a's lanes only (b-refs are
+                // refused by the parser when they appear in the mask)
+                let z = sm.of("0");
+                for (i, m) in mask.iter().enumerate() {
+                    let src = sm.of(&format!("{}#{}", a, m));
+                    let d = sm.of(&format!("{}#{}", dst, i as u32));
+                    body.push(Tk::Ins(Instr::Op { dst: d, op: "add".into(), kids: vec![src, z] }));
+                }
+                let _ = b;
+            }
+            // the engine's opt/fma.rs pass: @llvm.fma.f32(a, b, c) —
+            // ONE fused a·b+c on the bit plane. The tile kernel's
+            // integer op set has no fused float; lift it as the exact
+            // Op("fma") node the emitters/evaluators know (eval_op's
+            // fma arm), so the tree stays ONE node (never expanded to
+            // mul+add — that would CHANGE the rounding and fail the
+            // gate's bit-exact battery)
+            Ll::Fma { dst, a, b, c } => {
+                let s = sm.of(dst);
+                let ka = sm.of(a);
+                let kb = sm.of(b);
+                let kc = sm.of(c);
+                body.push(Tk::Ins(Instr::Op {
+                    dst: s,
+                    op: "fma".into(),
+                    kids: vec![ka, kb, kc],
+                }));
             }
             Ll::Call { dst, name } => {
                 return Err(IrErr {
@@ -671,17 +841,136 @@ pub fn parse_ll(text: &str) -> Result<TileKernel, IrErr> {
     }
     arg_names.push((ind_slot, "x".into()));
 
-    Ok(TileKernel {
-        name: f.name.clone(),
-        args: arg_names.into_iter().map(|(_, n)| n).collect(),
-        width,
-        body: Tk::For {
+    // v2.62.2 — the EXIT-BLOCK TAIL: the ret value's def chain in the
+    // non-loop blocks (the Q24.8 shift after the blend loop, the clamp
+    // after the march) rides as a post-loop tail: body = For + the
+    // tail instrs in a Seq — the slots survive the For in the env, so
+    // the tail reads them exactly. Without this, a ret naming an
+    // exit-block value would read an unseeded slot (silent 0 — the
+    // dishonest lift this replaces).
+    let ret_name = {
+        let mut rn = None;
+        for raw in text.lines() {
+            let t = raw.trim();
+            if t.starts_with("ret ") {
+                if let Some(n) = t.split_whitespace().last() {
+                    rn = Some(n.trim_start_matches('%').to_string());
+                }
+            }
+        }
+        rn.unwrap_or_default()
+    };
+    let mut tail: Vec<Tk> = Vec::new();
+    if !ret_name.is_empty() && sm.map.contains_key(&ret_name) {
+        // the ret value IS a loop-block value — nothing to tail
+    } else if !ret_name.is_empty() {
+        // collect the def chain of ret_name within NON-loop blocks
+        // (up to names already in the loop body's map — the cut-off)
+        let mut chain: Vec<(usize, Ll)> = Vec::new();
+        let mut queue: Vec<String> = vec![ret_name.clone()];
+        let mut seen: std::collections::HashSet<String> = Default::default();
+        while let Some(n) = queue.pop() {
+            if sm.map.contains_key(&n) || !seen.insert(n.clone()) {
+                continue;
+            }
+            for (bi, (lab, lines)) in f.blocks.iter().enumerate() {
+                let _ = lab;
+                if bi == li {
+                    continue; // loop block — its defs are already in the body
+                }
+                for (ln, ll) in lines.iter() {
+                    let dst_of_ll = |ll: &Ll| -> Option<String> {
+                        match ll {
+                            Ll::Assign { dst, .. }
+                            | Ll::Icmp { dst, .. }
+                            | Ll::Select { dst, .. }
+                            | Ll::Cast { dst, .. }
+                            | Ll::VecExtract { dst, .. }
+                            | Ll::VecInsert { dst, .. }
+                            | Ll::VecShuffle { dst, .. }
+                            | Ll::Fma { dst, .. }
+                            | Ll::Gep { dst, .. }
+                            | Ll::Load { dst, .. }
+                            | Ll::Phi { dst, .. }
+                            | Ll::Call { dst, .. } => Some(dst.clone()),
+                            _ => None,
+                        }
+                    };
+                    if dst_of_ll(ll).as_deref() == Some(n.as_str()) {
+                        chain.push((*ln, ll.clone()));
+                        // enqueue its operands
+                        let kids_of_ll = |ll: &Ll| -> Vec<String> {
+                            match ll {
+                                Ll::Assign { a, b, .. } => vec![a.clone(), b.clone()],
+                                Ll::Icmp { a, b, .. } => vec![a.clone(), b.clone()],
+                                Ll::Select { c, a, b, .. } => vec![c.clone(), a.clone(), b.clone()],
+                                Ll::Cast { a, .. } => vec![a.clone()],
+                                Ll::VecExtract { vec, .. } => vec![vec.clone()],
+                                Ll::VecInsert { vec, val, .. } => vec![vec.clone(), val.clone()],
+                                Ll::VecShuffle { a, b, .. } => vec![a.clone(), b.clone()],
+                                Ll::Fma { a, b, c, .. } => vec![a.clone(), b.clone(), c.clone()],
+                                _ => vec![],
+                            }
+                        };
+                        for k in kids_of_ll(ll) {
+                            if !k.is_empty() && k.parse::<i64>().is_err() {
+                                queue.push(k);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        chain.sort_by_key(|(ln, _)| *ln);
+        for (ln, ll) in &chain {
+            let _ = ln;
+            match ll {
+                Ll::Assign { dst, op, a, b, .. } => {
+                    let s = sm.of(dst);
+                    let ka = sm.of(a);
+                    let kb = sm.of(b);
+                    tail.push(Tk::Ins(Instr::Op { dst: s, op: op.as_str().into(), kids: vec![ka, kb] }));
+                }
+                Ll::Icmp { dst, pred, a, b } => {
+                    let s = sm.of(dst);
+                    let ka = sm.of(a);
+                    let kb = sm.of(b);
+                    tail.push(Tk::Ins(Instr::Op { dst: s, op: format!("icmp.{pred}").into(), kids: vec![ka, kb] }));
+                }
+                _ => {}
+            }
+        }
+        // the ret value's own slot now exists
+        if sm.map.contains_key(&ret_name) {
+            outs.push(sm.map[&ret_name]);
+        }
+    }
+    let full_body = if tail.is_empty() {
+        Tk::For {
             var: ind_slot,
             lo: ind_lo,
             hi,
             step: ind_step,
             body: Box::new(Tk::Seq(head)),
-        },
+        }
+    } else {
+        // the loop + the post-loop tail in one Seq
+        Tk::Seq(vec![
+            Tk::For {
+                var: ind_slot,
+                lo: ind_lo,
+                hi,
+                step: ind_step,
+                body: Box::new(Tk::Seq(head)),
+            },
+            Tk::Seq(tail),
+        ])
+    };
+    Ok(TileKernel {
+        name: f.name.clone(),
+        args: arg_names.into_iter().map(|(_, n)| n).collect(),
+        width,
+        body: full_body,
         outs,
         frame,
     })
@@ -734,7 +1023,127 @@ exit:
 }
 "#;
 
+        /// v2.62.2 — the SIMD lane plane: extractelement over a loaded
+    /// <4 x i32> global lifts, the .ll backend's canonical shape
     #[test]
+    fn lifts_vector_lanes() {
+        let ll = "define i32 @vecLaneKernel(i32 %i) {\nentry:\n  %p = call ptr @lila_global_row_ptr(i32 7)\n  %vec = load <4 x i32>, ptr %p, align 4\n  %x = extractelement <4 x i32> %vec, i32 0\n  %y = extractelement <4 x i32> %vec, i32 1\n  br label %loop\nloop:\n  %k = phi i32 [ 0, %entry ], [ %k.next, %loop ]\n  %t = mul i32 %k, %x\n  %s = add i32 %t, %y\n  %acc = add i32 %acc, %s\n  %k.next = add i32 %k, 1\n  %cond = icmp ult i32 %k.next, 8\n  br i1 %cond, label %loop, label %exit\nexit:\n  ret i32 %acc\n}\n";
+        // the extern row-ptr call is outside the loop body — the lift
+        // keeps the loop's arithmetic (the call in ENTRY is skipped
+        // by the loop-block contract)
+        let k = parse_ll(ll).expect("lifts the vector-lane kernel");
+        assert_eq!(k.name, "vecLaneKernel");
+        // the Σ-index family fires: acc += (x·k + y) — 96.6%... the
+        // collapse is gfxsynth's business; here pin the LIFT: the body
+        // contains the extract aliases feeding the mul/add
+        let flat: Vec<crate::tile_kernel::Instr> = {
+            let mut v = Vec::new();
+            fn walk(t: &crate::tile_kernel::Tk, out: &mut Vec<crate::tile_kernel::Instr>) {
+                match t {
+                    crate::tile_kernel::Tk::Seq(vs) => vs.iter().for_each(|x| walk(x, out)),
+                    crate::tile_kernel::Tk::Ins(i) => out.push(i.clone()),
+                    _ => {}
+                }
+            }
+            if let crate::tile_kernel::Tk::For { body, .. } = &k.body {
+                walk(body, &mut v);
+            }
+            v
+        };
+        assert!(flat.iter().any(|i| matches!(i, crate::tile_kernel::Instr::Op { op, .. } if &**op == "mul")));
+        assert!(flat.iter().any(|i| matches!(i, crate::tile_kernel::Instr::Op { op, .. } if &**op == "add")));
+    }
+
+    /// the insert/extract/shuffle lane forwarding: v0 = insert(a),
+    /// v1 = insert(v0, k) — extract both lanes and multiply
+    #[test]
+    fn lifts_insert_extract_lanes() {
+        let ll = "define i32 @shuf(i32 %a) {\nentry:\n  br label %loop\nloop:\n  %k = phi i32 [ 0, %entry ], [ %k.next, %loop ]\n  %v0 = insertelement <4 x i32> undef, i32 %a, i32 0\n  %v1 = insertelement <4 x i32> %v0, i32 %k, i32 1\n  %x = extractelement <4 x i32> %v1, i32 0\n  %y = extractelement <4 x i32> %v1, i32 1\n  %t = mul i32 %x, %y\n  %acc = add i32 %acc, %t\n  %k.next = add i32 %k, 1\n  %cond = icmp ult i32 %k.next, 8\n  br i1 %cond, label %loop, label %exit\nexit:\n  ret i32 %acc\n}\n";
+        let k = parse_ll(ll).expect("lifts the insert/extract kernel");
+        // bit-equality: the alias chain computes x = a, y = k → the
+        // loop Σ k·a — compare against the direct scalar form
+        let mut env = crate::tile_kernel::TkEnv::new(64, vec![]);
+        env.arg(0, 7);
+        let mut steps = 1_000_000u64;
+        crate::tile_kernel::exec(&k.body, &mut env, 32, &mut steps);
+        let out = env.slots[*k.outs.first().unwrap() as usize];
+        // Σ_{k=0..7} k·7 = 7·28 = 196
+        assert_eq!(out, 196);
+    }
+
+    /// llvm.fma.f32 lifts as ONE fused Op node (never expanded — the
+    /// rounding is part of the bits)
+    #[test]
+    fn lifts_fma_as_one_node() {
+        let ll = "define i32 @fmaLoop(i32 %a, i32 %b, i32 %c) {\nentry:\n  br label %loop\nloop:\n  %k = phi i32 [ 0, %entry ], [ %k.next, %loop ]\n  %p = mul i32 %k, %a\n  %t = call float @llvm.fma.f32(float %p, float %b, float %c)\n  %acc = add i32 %acc, %t\n  %k.next = add i32 %k, 1\n  %cond = icmp ult i32 %k.next, 6\n  br i1 %cond, label %loop, label %exit\nexit:\n  ret i32 %acc\n}\n";
+        let k = parse_ll(ll).expect("lifts the fma kernel");
+        let flat: Vec<crate::tile_kernel::Instr> = {
+            let mut v = Vec::new();
+            fn walk(t: &crate::tile_kernel::Tk, out: &mut Vec<crate::tile_kernel::Instr>) {
+                match t {
+                    crate::tile_kernel::Tk::Seq(vs) => vs.iter().for_each(|x| walk(x, out)),
+                    crate::tile_kernel::Tk::Ins(i) => out.push(i.clone()),
+                    _ => {}
+                }
+            }
+            if let crate::tile_kernel::Tk::For { body, .. } = &k.body {
+                walk(body, &mut v);
+            }
+            v
+        };
+        // exactly ONE fma node with 3 kids
+        let fmas: Vec<_> = flat
+            .iter()
+            .filter(|i| matches!(i, crate::tile_kernel::Instr::Op { op, kids, .. } if &**op == "fma" && kids.len() == 3))
+            .collect();
+        assert_eq!(fmas.len(), 1, "the fma stays one fused node");
+        // exec: a=7,b=5,c=3 → Σ (7k·5 + 3) = 35·15 + 18 = 543
+        let mut env = crate::tile_kernel::TkEnv::new(64, vec![]);
+        env.arg(0, 7);
+        env.arg(1, 5);
+        env.arg(2, 3);
+        let mut steps = 1_000_000u64;
+        crate::tile_kernel::exec(&k.body, &mut env, 32, &mut steps);
+        assert_eq!(env.slots[*k.outs.first().unwrap() as usize], 543);
+    }
+
+    /// a multi-exit loop (a data-conditioned early exit inside the
+    /// backedge block) still lifts — the body arithmetic is the
+    /// loop-block contract's own scope
+    #[test]
+    fn lifts_multi_exit_loop() {
+        let ll = "define i32 @multiExit(i32 %a, i32 %b) {\nentry:\n  br label %loop\nloop:\n  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]\n  %v = mul i32 %i, %a\n  %acc = add i32 %acc, %v\n  %early = icmp ult i32 %v, %b\n  %i.next = add i32 %i, 1\n  %cond = icmp ult i32 %i.next, 8\n  br i1 %early, label %loop, label %early_exit\nearly_exit:\n  ret i32 %acc\n}\n";
+        let k = parse_ll(ll).expect("multi-exit lifts");
+        assert_eq!(k.name, "multiExit");
+        // the lift keeps the full trip count 0..8 (the early exit is
+        // the RUNTIME's branch — the arithmetic plane carries the
+        // guard value as an icmp slot)
+        let mut env = crate::tile_kernel::TkEnv::new(64, vec![]);
+        env.arg(0, 3);
+        env.arg(1, 100);
+        let mut steps = 1_000_000u64;
+        crate::tile_kernel::exec(&k.body, &mut env, 32, &mut steps);
+        // Σ 3k, k=0..7 = 84
+        assert_eq!(env.slots[*k.outs.first().unwrap() as usize], 84);
+    }
+
+    /// the shufflevector identity mask forwards lanes (a permute of
+    /// the vector's own lanes)
+    #[test]
+    fn lifts_shufflevector() {
+        let ll = "define i32 @shufv(i32 %a, i32 %b) {\nentry:\n  br label %loop\nloop:\n  %k = phi i32 [ 0, %entry ], [ %k.next, %loop ]\n  %v0 = insertelement <4 x i32> undef, i32 %a, i32 0\n  %v1 = insertelement <4 x i32> %v0, i32 %b, i32 1\n  %sw = shufflevector <4 x i32> %v1, <4 x i32> %v1, <4 x i32> <i32 1, i32 0, i32 2, i32 3>\n  %x = extractelement <4 x i32> %sw, i32 0\n  %t = mul i32 %k, %x\n  %acc = add i32 %acc, %t\n  %k.next = add i32 %k, 1\n  %cond = icmp ult i32 %k.next, 4\n  br i1 %cond, label %loop, label %exit\nexit:\n  ret i32 %acc\n}\n";
+        let k = parse_ll(ll).expect("shufflevector lifts");
+        // the mask <1,0,2,3> swaps lanes 0,1 → x = lane1 = b
+        let mut env = crate::tile_kernel::TkEnv::new(64, vec![]);
+        env.arg(0, 2);
+        env.arg(1, 9);
+        let mut steps = 1_000_000u64;
+        crate::tile_kernel::exec(&k.body, &mut env, 32, &mut steps);
+        // Σ 9k, k=0..3 = 54 (x = b = 9 through the swapped lanes)
+        assert_eq!(env.slots[*k.outs.first().unwrap() as usize], 54);
+    }
+
+#[test]
     fn lifts_pixel_loop() {
         let k = parse_ll(LL).expect("must lift");
         assert_eq!(k.name, "fill");

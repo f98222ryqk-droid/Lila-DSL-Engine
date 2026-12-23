@@ -105,7 +105,7 @@ pub fn finite_difference_ok(body: &Tk, _k: &TileKernel) -> bool {
     let mut found = false;
     walk_ins(body, &mut |i| {
         if let Instr::Op { dst, op, kids } = i {
-            if kids.len() == 2 && (op == "add" || op == "mul") {
+            if kids.len() == 2 && (&**op == "add" || &**op == "mul") {
                 let (a, b) = (kids[0], kids[1]);
                 if *dst == a || *dst == b {
                     let delta = if *dst == a { b } else { a };
@@ -149,7 +149,7 @@ pub fn fd_delta(body: &Tk, acc: u32) -> Option<u32> {
     let mut delta = None;
     walk_ins(body, &mut |i| {
         if let Instr::Op { dst, op, kids } = i {
-            if kids.len() == 2 && (op == "add" || op == "mul") && *dst == acc {
+            if kids.len() == 2 && (&**op == "add" || &**op == "mul") && *dst == acc {
                 let d = if kids[0] == acc { kids[1] } else { kids[0] };
                 if slot_invariant(body, d) {
                     delta = Some(d);
@@ -188,7 +188,7 @@ pub fn classify_combinator(body: &Tk) -> VisCombinator {
     let mut minz = false;
     walk_ins(body, &mut |i| {
         if let Instr::Op { dst, op, kids } = i {
-            if op == "sel" && kids.len() == 3 {
+            if &**op == "sel" && kids.len() == 3 {
                 // kids: (cond, t, f) — cond slot is an icmp; the icmp's
                 // own compare slot appears as t or f AND as dst feeding
                 // back — approximate the structural shape: t or f is a
@@ -227,12 +227,12 @@ pub fn classify_combinator(body: &Tk) -> VisCombinator {
         let mut blend = false;
         walk_ins(body, &mut |i| {
             if let Instr::Op { op, kids, .. } = i {
-                if op == "sub" && kids.len() == 2 {
+                if &**op == "sub" && kids.len() == 2 {
                     // x = 255 − a (the complement arm of the blend)
                     let _ = kids;
                     blend |= true; // conservative: complement exists
                 }
-                if op == "mul" && kids.len() == 2 {
+                if &**op == "mul" && kids.len() == 2 {
                     blend |= true;
                 }
             }
@@ -252,7 +252,7 @@ fn fold_slot(body: &Tk) -> Option<u32> {
     let mut acc = None;
     walk_ins(body, &mut |i| {
         if let Instr::Op { dst, op, kids } = i {
-            if op == "add" && kids.len() == 2 && (*dst == kids[0] || *dst == kids[1]) {
+            if &**op == "add" && kids.len() == 2 && (*dst == kids[0] || *dst == kids[1]) {
                 acc = Some(*dst);
             }
         }
@@ -329,7 +329,7 @@ pub fn dead_bit_report(k: &TileKernel) -> Vec<(u32, u32, u32)> {
                 if r_out == 0 {
                     continue;
                 }
-                match op.as_str() {
+                match &**op {
                     "add" | "sub" | "and" | "or" | "xor" | "sel" if kids.len() >= 2 => {
                         for &kk in kids.iter() {
                             bump(&mut required, kk, r_out);

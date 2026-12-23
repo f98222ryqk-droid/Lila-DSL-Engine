@@ -250,7 +250,7 @@ pub fn peephole(flat: &[Instr], w: u32) -> (Vec<Instr>, PeepholeReport) {
         // snapshot the add's shape as OWNED values (no borrows of a
         // temporary clone held across the mutation)
         let (is_add, sd, a, b) = match &out[i] {
-            Instr::Op { dst, op, kids } if op == "add" && kids.len() == 2 => {
+            Instr::Op { dst, op, kids } if &**op == "add" && kids.len() == 2 => {
                 (true, *dst, kids[0], kids[1])
             }
             _ => (false, 0, 0, 0),
@@ -307,7 +307,7 @@ fn all_slots_of(i: &Instr) -> Vec<u32> {
 fn mul_of(flat: &[Instr], s: u32) -> Option<(u32, u32)> {
     for i in flat {
         if let Instr::Op { dst, op, kids } = i {
-            if *dst == s && op == "mul" && kids.len() == 2 {
+            if *dst == s && &**op == "mul" && kids.len() == 2 {
                 // prefer (kids[0], kids[1]) — the shared operand scan
                 // handles either order at the caller
                 return Some((kids[0], kids[1]));
@@ -525,7 +525,7 @@ mod tests {
     /// each) fuses into a single window; the branchy seam does not
     fn flat_window(seq: &[(u32, &str, Vec<u32>)]) -> Vec<Instr> {
         seq.iter()
-            .map(|(d, op, kids)| Instr::Op { dst: *d, op: op.to_string().into(), kids: kids.clone() })
+            .map(|(d, op, kids)| Instr::Op { dst: *d, op: (*op).into(), kids: kids.clone() })
             .collect()
     }
 

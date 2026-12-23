@@ -110,21 +110,91 @@ pub struct PackedEnv {
     /// the field planes shared by all lanes (read-only — the fetch is
     /// uniform across tuples in the gate's contract: the same memory,
     /// different tuple args)
-    pub fields: Vec<Vec<u64>>,
+    /// v2.62.4 — Arc SHARES: both envs of an equivalence probe
+    /// reference the same plane bytes (the old Vec<Vec<u64>> clone
+    /// copied 3 planes per env per batch); the gather reads are
+    /// unchanged.
+    pub fields: Vec<std::sync::Arc<[u64]>>,
     /// the per-lane poison flags (a poisoned lane fails that tuple)
     pub poison: [bool; 8],
     /// the per-lane step budgets (each tuple gets its own budget)
     pub steps: [u64; 8],
+    /// v2.62.5 — the reusable gather buffers (zero-malloc helpers)
+    pub ops_lanes: std::cell::RefCell<LaneBuf>,
+    pub ops_scalars: std::cell::RefCell<ScalarBuf>,
+}
+
+/// v2.62.5 — the packed env's reusable operand buffers: helpers and
+/// prims gather kids into these (the old path allocated a
+/// Vec<[u64;8]> plus a Vec<u64> per lane per instruction)
+#[derive(Default)]
+pub struct LaneBuf {
+    buf: Vec<[u64; 8]>,
+}
+impl LaneBuf {
+    fn take(&mut self, n: usize) {
+        self.buf.clear();
+        self.buf.resize(n.max(1), [0u64; 8]);
+    }
+    fn set(&mut self, j: usize, v: [u64; 8]) {
+        if j < self.buf.len() {
+            self.buf[j] = v;
+        }
+    }
+    fn at(&self, j: usize) -> [u64; 8] {
+        self.buf.get(j).copied().unwrap_or([0u64; 8])
+    }
+}
+#[derive(Default)]
+pub struct ScalarBuf {
+    buf: Vec<u64>,
+}
+impl ScalarBuf {
+    fn take(&mut self, n: usize) {
+        self.buf.clear();
+        self.buf.resize(n.max(1), 0);
+    }
+    fn set(&mut self, j: usize, v: u64) {
+        if j < self.buf.len() {
+            self.buf[j] = v;
+        }
+    }
+    fn slice(&self, n: usize) -> &[u64] {
+        &self.buf[..n.min(self.buf.len())]
+    }
 }
 
 impl PackedEnv {
     pub fn new(n_slots: u32, fields: Vec<Vec<u64>>) -> PackedEnv {
         PackedEnv {
             slots: vec![[0u64; 8]; n_slots as usize],
+            fields: fields.into_iter().map(|p| p.into()).collect(),
+            poison: [false; 8],
+            steps: [10_000u64; 8],
+            ops_lanes: Default::default(),
+            ops_scalars: Default::default(),
+        }
+    }
+    /// v2.62.4 — the pooled constructor: share pre-built Arc planes
+    /// (zero copies) and reuse this env across batch chunks
+    pub fn with_shared(n_slots: u32, fields: Vec<std::sync::Arc<[u64]>>) -> PackedEnv {
+        PackedEnv {
+            slots: vec![[0u64; 8]; n_slots as usize],
             fields,
             poison: [false; 8],
             steps: [10_000u64; 8],
+            ops_lanes: Default::default(),
+            ops_scalars: Default::default(),
         }
+    }
+    /// v2.62.4 — the pool reset: reuse across batch chunks (slots
+    /// re-zeroed, budgets restored — the shares ride along)
+    pub fn reset(&mut self) {
+        for s in self.slots.iter_mut() {
+            *s = [0u64; 8];
+        }
+        self.poison = [false; 8];
+        self.steps = [10_000u64; 8];
     }
     /// seed arg slot i with the 8 tuple values
     pub fn arg(&mut self, idx: u32, vals: [u64; 8]) {
@@ -294,11 +364,30 @@ fn exec_packed_tk(tk: &Tk, env: &mut PackedEnv, w: u32) -> Option<()> {
                     Some(())
                 }
                 Instr::Op { dst, op, kids } => {
-                    if op == "sel" && kids.len() == 3 {
+                    if &**op == "sel" && kids.len() == 3 {
                         let c = read(env, kids[0]);
                         let t = read(env, kids[1]);
                         let f = read(env, kids[2]);
                         let v = eval_sel_packed(&c, &t, &f, w);
+                        if let Some(s) = env.slots.get_mut(*dst as usize) {
+                            *s = v;
+                        }
+                        Some(())
+                    } else if &**op == "fma" && kids.len() == 3 {
+                        // v2.62.2 — the fused lane op (a·b + c, one
+                        // wide accumulate per lane — the integer
+                        // plane's fused semantics, same as eval_op)
+                        let a = read(env, kids[0]);
+                        let b = read(env, kids[1]);
+                        let c = read(env, kids[2]);
+                        let m = crate::tile_kernel::mask(w);
+                        let mut v = [0u64; 8];
+                        for lane in 0..8 {
+                            v[lane] = ((a[lane] as u128)
+                                .wrapping_mul(b[lane] as u128)
+                                .wrapping_add(c[lane] as u128) as u64)
+                                & m;
+                        }
                         if let Some(s) = env.slots.get_mut(*dst as usize) {
                             *s = v;
                         }
@@ -337,11 +426,35 @@ fn exec_packed_tk(tk: &Tk, env: &mut PackedEnv, w: u32) -> Option<()> {
                 // the exact semantics — the packed form gathers)
                 Instr::Helper { dst, helper, kids } => {
                     let m = crate::tile_kernel::mask(w);
-                    let kv: Vec<[u64; 8]> = kids.iter().map(|&k| read(env, k)).collect();
+                    // v2.62.5 — the zero-malloc gather: the reusable
+                    // lane buffer collects the kids once (the old code
+                    // built a Vec<[u64;8]> + a fresh Vec<u64> PER LANE —
+                    // up to 9 heap round-trips per executed instr)
+                    let n = kids.len();
+                    {
+                        let mut kb = env.ops_lanes.borrow_mut();
+                        kb.take(n);
+                        for (j, &k) in kids.iter().enumerate() {
+                            kb.set(j, read(env, k));
+                        }
+                    }
                     let mut v = [0u64; 8];
                     for lane in 0..8 {
-                        let args: Vec<u64> = kv.iter().map(|x| x[lane]).collect();
-                        v[lane] = crate::tile_kernel::eval_helper(*helper, &args, w)? & m;
+                        let ab = {
+                            let mut sc = env.ops_scalars.borrow_mut();
+                            sc.take(n);
+                            let kb = env.ops_lanes.borrow();
+                            for j in 0..n {
+                                sc.set(j, kb.at(j)[lane]);
+                            }
+                            // eval while the scalar buffer is borrowed
+                            crate::tile_kernel::eval_helper(
+                                *helper,
+                                sc.slice(n),
+                                w,
+                            )? & m
+                        };
+                        v[lane] = ab;
                     }
                     if let Some(s) = env.slots.get_mut(*dst as usize) {
                         *s = v;
@@ -350,11 +463,30 @@ fn exec_packed_tk(tk: &Tk, env: &mut PackedEnv, w: u32) -> Option<()> {
                 }
                 Instr::Call { dst, prim, kids } => {
                     let m = crate::tile_kernel::mask(w);
-                    let kv: Vec<[u64; 8]> = kids.iter().map(|&k| read(env, k)).collect();
+                    let n = kids.len();
+                    {
+                        let mut kb = env.ops_lanes.borrow_mut();
+                        kb.take(n);
+                        for (j, &k) in kids.iter().enumerate() {
+                            kb.set(j, read(env, k));
+                        }
+                    }
                     let mut v = [0u64; 8];
                     for lane in 0..8 {
-                        let args: Vec<u64> = kv.iter().map(|x| x[lane]).collect();
-                        v[lane] = crate::tile_kernel::eval_prim(*prim, &args, w)? & m;
+                        let ab = {
+                            let mut sc = env.ops_scalars.borrow_mut();
+                            sc.take(n);
+                            let kb = env.ops_lanes.borrow();
+                            for j in 0..n {
+                                sc.set(j, kb.at(j)[lane]);
+                            }
+                            crate::tile_kernel::eval_prim(
+                                *prim,
+                                sc.slice(n),
+                                w,
+                            )? & m
+                        };
+                        v[lane] = ab;
                     }
                     if let Some(s) = env.slots.get_mut(*dst as usize) {
                         *s = v;
@@ -447,6 +579,20 @@ fn env_mem_len(_env: &PackedEnv) -> usize {
 /// pins); None = poison (the scalar exec is the authority).
 pub fn packed_equiv(orig: &TileKernel, cand: &TileKernel, tuples: &[[u64; 8]]) -> (bool, usize) {
     let mut n = 0usize;
+    // v2.62.4 — the field planes are batch-INVARIANT Arc SHARES: built
+    // once per call (the v2.62.3 fix), now referenced by BOTH envs of
+    // every batch with ZERO copies (the old code cloned the triplet
+    // once per batch into each env — 6 plane copies × 512B per batch
+    // on top of the rng rebuild v2.62.3 already removed). The envs
+    // are pooled across the chunk loop (2 allocations per call).
+    let fields: Vec<std::sync::Arc<[u64]>> = {
+        let mut rng = crate::oracle::SplitMix64(0x5171_33D3_0000_0000);
+        let p0: Vec<u64> = (0..64).map(|_| rng.next() & 0xFFFF).collect();
+        let sat = crate::purefield::build_prefix(&p0, orig.width);
+        vec![p0.into(), vec![0x8000u64; 64].into(), sat.into()]
+    };
+    let mut e1 = PackedEnv::with_shared(64, fields.clone());
+    let mut e2 = PackedEnv::with_shared(64, fields);
     for tb in tuples.chunks(BATCH) {
         // pad the tail chunk to 8 (repeat the first tuple)
         let mut t8 = [[0u64; 8]; 8];
@@ -458,6 +604,9 @@ pub fn packed_equiv(orig: &TileKernel, cand: &TileKernel, tuples: &[[u64; 8]]) -
                 t8[lane] = tb[0];
             }
         }
+        // the pooled reset (slots zeroed, budgets restored)
+        e1.reset();
+        e2.reset();
         // the arg seeding: transpose the tuples into lane vectors
         let seed = |env: &mut PackedEnv, k: &TileKernel| {
             for i in 0..k.args.len().min(8) {
@@ -468,21 +617,25 @@ pub fn packed_equiv(orig: &TileKernel, cand: &TileKernel, tuples: &[[u64; 8]]) -
                 env.arg(i as u32, vals);
             }
         };
-        // the fields: the gate's demo planes (a ramp + the SAT table)
-        let mut p0 = Vec::with_capacity(65);
-        let mut rng = crate::oracle::SplitMix64(0x5171_33D3_0000_0000);
-        for _ in 0..64 {
-            p0.push(rng.next() & 0xFFFF);
-        }
-        let sat = crate::purefield::build_prefix(&p0, orig.width);
-        let fields = vec![p0.clone(), vec![0x8000u64; 64], sat];
-        let mut e1 = PackedEnv::new(64, fields.clone());
-        let mut e2 = PackedEnv::new(64, fields);
         seed(&mut e1, orig);
         seed(&mut e2, cand);
-        let (o, c) = match (exec_packed(orig, &mut e1), exec_packed(cand, &mut e2)) {
-            (Some(o), Some(c)) => (o, c),
-            _ => return (false, n), // poison — fail-closed
+        // v2.62.3 — POISON PARITY: both sides undefined on the SAME
+        // tuple = agreement (the shared undefined behavior — a
+        // division-by-zero both would trap on — is not a divergence
+        // the rewrite introduced); ONE side undefined = the rewrite
+        // CHANGED the defined-ness = a real mismatch. The packed plane
+        // is 8-lane SIMD: one poisoned lane poisons the whole word —
+        // the scalar stage1 re-check below is per-tuple and decides
+        // the mixed-lane cases; a packed both-poison pass stays
+        // provisional exactly like the defined pass.
+        let r1 = exec_packed(orig, &mut e1);
+        let r2 = exec_packed(cand, &mut e2);
+        if (r1.is_some()) != (r2.is_some()) {
+            return (false, n); // one-sided poison — fail-closed
+        }
+        let (Some(o), Some(c)) = (r1, r2) else {
+            n += tb.len();
+            continue; // both undefined — parity holds, next batch
         };
         n += tb.len();
         for (oo, cc) in o.iter().zip(c.iter()) {
@@ -725,9 +878,13 @@ mod tests {
         }
         let p0: Vec<u64> = (0..64).map(|_| rng.next() & 0xFFFF).collect();
         let sat = crate::purefield::build_prefix(&p0, k.width);
-        let fields = vec![p0.clone(), vec![0x8000u64; 64], sat];
+        // v2.62.4 — Arc shares: the batch loop references the one
+        // triplet (the old per-chunk clone is gone)
+        let fields: Vec<std::sync::Arc<[u64]>> =
+            vec![p0.clone().into(), vec![0x8000u64; 64].into(), sat.into()];
+        let mut pe = PackedEnv::with_shared(64, fields.clone());
         for tb in tuples.chunks(BATCH) {
-            let mut pe = PackedEnv::new(64, fields.clone());
+            pe.reset();
             for i in 0..k.args.len().min(8) {
                 let mut vals = [0u64; 8];
                 for (lane, t) in tb.iter().enumerate() {
@@ -739,9 +896,9 @@ mod tests {
             // the scalar lane-by-lane
             for (lane, t) in tb.iter().enumerate() {
                 let mut env = TkEnv::new(64, vec![])
-                    .with_field(fields[0].clone())
-                    .with_field(fields[1].clone())
-                    .with_field(fields[2].clone());
+                    .with_shared_field(fields[0].clone())
+                    .with_shared_field(fields[1].clone())
+                    .with_shared_field(fields[2].clone());
                 for (i, v) in t.iter().enumerate() {
                     if i < k.args.len() {
                         env.arg(i as u32, *v);

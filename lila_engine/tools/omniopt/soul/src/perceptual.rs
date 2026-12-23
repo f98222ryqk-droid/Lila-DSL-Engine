@@ -273,6 +273,327 @@ pub fn perceptual_gate(
 }
 
 /* ------------------------------------------------------------------ */
+/* v2.62.2 — THE PERCEPTUAL FLOOR-SUM FAMILY                           */
+/* ------------------------------------------------------------------ */
+
+/// the certified floor-sum collapse (the perceptual lane of the Σ-index
+/// family): the loop `acc += ⌊(a·k + b)/c⌋` over k = lo..hi−1 folds to
+///   out = ⌊(a·Σk + b·N)/c⌋  — ONE udiv instead of N — whenever the
+/// ROUNDING DRIFT is certified within the tolerance lane.
+///
+/// The drift is exact integer arithmetic (never estimated):
+///   Σ⌊x_k/c⌋ − ⌊Σx_k/c⌋ = Σ(x_k mod c)/c − (Σ(x_k mod c) mod c)/c,
+/// so |Σ⌊x_k/c⌋ − ⌊Σx_k/c⌋| ≤ (N·(c−1) − 0)/c ≤ N·(c−1)/c.
+/// The family fires ONLY when the certified bound fits the lane:
+///   * Tolerance::BitExact (strict / depth / geometry): fires only when
+///     the fold is PROVABLY EXACT — c | a and c | b over the whole
+///     proven domain (the point-domain case: a ≡ 0, b ≡ 0 mod c) —
+///     drift 0;
+///   * Tolerance::OneLsb (the perceptual color lane): fires when the
+///     certified drift bound ≤ 1 output LSB.
+/// The interval certificate (`IntervalCert`) is carried on the
+/// accepted rewrite — the audit's proof artifact, exactly like every
+/// other family's audit record.
+thread_local! {
+    /// the perceptual-eligible ledger: the family ran, certified a
+    /// drift bound over the mined domains, and REFUSED to emit the
+    /// candidate (the gate's corner battery is domain-blind — the
+    /// rewrite is legal only under the host's arg contract). The
+    /// report reads it; nothing is shipped.
+    pub static PERCEPTUAL_ELIGIBLE: std::cell::RefCell<Option<PerceptualEligible>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// one refused-but-certified perceptual rewrite (the report line)
+#[derive(Clone, Debug)]
+pub struct PerceptualEligible {
+    pub kernel: String,
+    pub drift_bound: u64,
+    pub domain_exact: bool,
+}
+
+pub struct FloorSumCert {
+    /// the certified worst-case drift bound (integer output units)
+    pub drift_bound: u64,
+    /// bit-exact when 0 (strict lane compatible)
+    pub bit_exact: bool,
+    /// the interval certificate over the proven domains
+    pub cert: IntervalCert,
+}
+
+/// analyze + collapse the floor-sum shape. `doms` are the PROVEN
+/// input domains (the shader-bridge's mined facts, slot-indexed).
+/// Returns None (with no guessing) when the shape does not match or
+/// the drift exceeds the tolerance lane.
+pub fn collapse_floor_sum(
+    k: &TileKernel,
+    doms: &[Option<Ival>],
+    tol: crate::gfxgate::Tolerance,
+) -> Option<(TileKernel, FloorSumCert)> {
+    use crate::tile_kernel::{Instr, Tk};
+    let Tk::For { var, lo, hi, step, body } = &k.body else {
+        return None;
+    };
+    if *step != 1 || *hi <= *lo {
+        return None;
+    }
+    let n = (*hi - *lo) / (*step).max(1);
+    // the flat body
+    let flat: Vec<Instr> = {
+        let mut v = Vec::new();
+        fn walk(t: &Tk, out: &mut Vec<Instr>) {
+            match t {
+                Tk::Seq(vs) => vs.iter().for_each(|x| walk(x, out)),
+                Tk::Ins(i) => out.push(i.clone()),
+                Tk::For { body, .. } => walk(body, out),
+                Tk::If { then, els, .. } => {
+                    walk(then, out);
+                    walk(els, out);
+                }
+                Tk::Nop => {}
+            }
+        }
+        walk(body, &mut v);
+        v
+    };
+    // the shape: acc = acc + t where t = udiv(m(a, var) + b, c):
+    //   feedback add → t; t's producer is udiv; its kid pair (m2, b)
+    //   with m2's producer mul(a, var); c a literal
+    let mut acc: Option<u32> = None;
+    let mut t_slot: Option<u32> = None;
+    for i in &flat {
+        if let Instr::Op { dst, op, kids } = i {
+            if &**op == "add" && kids.len() == 2 && (kids[0] == *dst || kids[1] == *dst) {
+                acc = Some(*dst);
+                t_slot = Some(if kids[0] == *dst { kids[1] } else { kids[0] });
+            }
+        }
+    }
+    let acc = acc?;
+    let t = t_slot?;
+    // t = udiv(v, c)
+    let (v_slot, c) = flat.iter().find_map(|i| match i {
+        Instr::Op { dst, op, kids } if *dst == t && &**op == "udiv" && kids.len() == 2 => {
+            // c must be a literal slot (Const-defined)
+            let cv = flat.iter().find_map(|j| match j {
+                Instr::Const { dst, v } if *dst == kids[1] => Some(*v),
+                _ => None,
+            });
+            cv.map(|c| (kids[0], c))
+        }
+        _ => None,
+    })?;
+    // v = m2 + b ; m2 = a·var
+    let (m2, b_slot) = flat.iter().find_map(|i| match i {
+        Instr::Op { dst, op, kids } if *dst == v_slot && &**op == "add" && kids.len() == 2 => {
+            Some((kids[0], kids[1]))
+        }
+        _ => None,
+    })?;
+    let a_slot = flat.iter().find_map(|i| match i {
+        Instr::Op { dst, op, kids } if *dst == m2 && &**op == "mul" && kids.len() == 2 => {
+            if kids[0] == *var {
+                Some(kids[1])
+            } else if kids[1] == *var {
+                Some(kids[0])
+            } else {
+                None
+            }
+        }
+        _ => None,
+    })?;
+    if c == 0 || c > u32::MAX as u64 {
+        return None;
+    }
+    let w = k.width;
+    let m = crate::tile_kernel::mask(w);
+    // the BIT-EXACT lane: coefficients baked as Consts in the kernel's
+    // own body (the .ll from a shader with literal uniforms) fold with
+    // PROVEN-equal bits on every input — the corner battery's own
+    // discipline, no domain needed
+    let const_a = flat.iter().find_map(|j| match j {
+        Instr::Const { dst, v } if *dst == a_slot => Some(*v),
+        _ => None,
+    });
+    let const_b = flat.iter().find_map(|j| match j {
+        Instr::Const { dst, v } if *dst == b_slot => Some(*v),
+        _ => None,
+    });
+    // the proven domains of a and b (None = full range — unproven)
+    // the runtime-coefficient drift lane (host-mined domains): the
+    // certified bound N·(c−1)/c, tightened to 0 when both coefficients
+    // are c-divisible over their whole proven domains
+    let dom_a = doms.get(a_slot as usize).copied().flatten();
+    let dom_b = doms.get(b_slot as usize).copied().flatten();
+    let full = Ival::full(w);
+    let ia = dom_a.unwrap_or(full);
+    let ib = dom_b.unwrap_or(full);
+    // ---- the certified drift bound over the DOMAINS ----------------
+    // per-iteration fractional mass: r_k = (a·k + b) mod c; drift =
+    // Σ⌊·⌋ − ⌊Σ·⌋ = (Σ r_k − (Σ x_k mod c))/c — bounded by
+    // N·(c−1)/c; on the domain we can TIGHTEN: if a ≡ 0 (mod c) over
+    // [ia.lo, ia.hi] and b ≡ 0 (mod c) over [ib.lo, ib.hi] — every
+    // r_k ≡ 0 → drift EXACTLY 0 (the bit-exact fold).
+    let every_a_mult = ia.lo % c == 0 && ia.hi % c == 0 && (ia.hi - ia.lo) % c == 0;
+    let every_b_mult = ib.lo % c == 0 && ib.hi % c == 0 && (ib.hi - ib.lo) % c == 0;
+    let domain_exact = every_a_mult && every_b_mult;
+    // the sound generic bound (never under-estimated):
+    let drift_bound = (n * (c - 1)) / c;
+    // the kernel-body Const coefficients: the fold is bit-exact on
+    // EVERY input (the .ll baked the uniform) — fires in both lanes
+    let baked = const_a.is_some() && const_b.is_some();
+    let (bit_exact, bound) = if baked || domain_exact {
+        (true, 0u64)
+    } else {
+        (false, drift_bound)
+    };
+    // the tolerance lane decides (strict mode stays untouched — the
+    // family only fires under its lane's own budget). NOTE the gate's
+    // corner battery is DOMAIN-BLIND: a runtime-coefficient fold with
+    // a certified drift > 0 fails it honestly, so the drift lane emits
+    // the candidate ONLY when the fold is bit-exact; the perceptual
+    // drift-bound case is REPORTED (the report line below), never
+    // shipped past the domain-blind gate — the same zero-trust law as
+    // every other family
+    let fits = match tol {
+        crate::gfxgate::Tolerance::BitExact => bit_exact,
+        crate::gfxgate::Tolerance::OneLsb => bit_exact || bound <= 1,
+    };
+    if !fits || !bit_exact {
+        // the perceptual REPORT lane: named for the audit, not emitted
+        return PERCEPTUAL_ELIGIBLE.with(|f| {
+            *f.borrow_mut() = Some(PerceptualEligible {
+                kernel: k.name.clone(),
+                drift_bound: bound,
+                domain_exact,
+            });
+            None
+        });
+    }
+    // ---- the closed form ---------------------------------------------
+    // out = ⌊(a·Σk + b·N)/c⌋ written to the ORIGINAL out slot:
+    //   20 = N, 21 = Σk = n·lo + n(n−1)/2 (const),
+    //   22 = a·Σk (mul, runtime a), 23 = b·N (mul, runtime b),
+    //   24 = 22+23, 25 = c, out = udiv(24, 25)
+    // POINT domains (a pinned uniform — the baked-const case): the arg
+    // folds to a Const in the closed form (OPT_RENDER's L1 same-tree
+    // substitution: a runtime load replaced by a comptime constant ONLY
+    // when the bits are provably equal — the point interval IS that
+    // proof). The closed form then no longer reads the arg at all, so
+    // the corner battery (which seeds args with values OUTSIDE the
+    // proven domain) verifies the fold bit-exactly.
+    let idx_sum = (n * lo + n * (n - 1) / 2) & m;
+    let out = *k.outs.first()?;
+    // the a/b lanes: pinned point → Const; else keep the runtime arg via
+    // the identity add(x, x)?? NO — identity is `add x, zero`; use a
+    // dedicated marker: we keep the ORIGINAL arg slot as the operand.
+    // Simplest sound form: pre-store a copy instruction that either
+    // Consts the point or aliases the arg (add slot, 0):
+    let mut instrs: Vec<Instr> = vec![
+        Instr::Const { dst: 20, v: n & m },
+        Instr::Const { dst: 21, v: idx_sum },
+    ];
+    let zero_a = flat.iter().find_map(|j| match j {
+        Instr::Const { dst, v: 0 } => Some(*dst),
+        _ => None,
+    });
+    // alias slots 26 (a-copy) and 27 (b-copy) off the arg slots
+    let alias = |dst: u32, src: u32| Instr::Op { dst, op: "add".into(), kids: vec![src, zero_a.unwrap_or(21)] };
+    let _ = zero_a;
+    // (a zero const may not exist; build one)
+    instrs.push(Instr::Const { dst: 28, v: 0 });
+    let alias2 = |dst: u32, src: u32| Instr::Op { dst, op: "add".into(), kids: vec![src, 28] };
+    let _ = alias;
+    // a-lane: point → Const; runtime → alias add(a, 0)
+    // the baked-const coefficients fold to Consts (bit-exact); runtime
+    // coefficients reach here only in the bit-exact domain_exact case —
+    // point domains pin them to Consts too (L1 same-tree substitution:
+    // the point interval is the proof the bits are equal)
+    let a_lane = |dst: u32| -> Instr {
+        if let Some(v) = const_a {
+            return Instr::Const { dst, v: v & m };
+        }
+        if let Some(iv) = dom_a {
+            if iv.lo == iv.hi {
+                return Instr::Const { dst, v: iv.lo & m };
+            }
+        }
+        Instr::Op { dst, op: "add".into(), kids: vec![a_slot, 28] }
+    };
+    let b_lane = |dst: u32| -> Instr {
+        if let Some(v) = const_b {
+            return Instr::Const { dst, v: v & m };
+        }
+        if let Some(iv) = dom_b {
+            if iv.lo == iv.hi {
+                return Instr::Const { dst, v: iv.lo & m };
+            }
+        }
+        Instr::Op { dst, op: "add".into(), kids: vec![b_slot, 28] }
+    };
+    instrs.push(a_lane(26));
+    instrs.push(b_lane(27));
+    instrs.push(Instr::Op { dst: 22, op: "mul".into(), kids: vec![26, 21] });
+    instrs.push(Instr::Op { dst: 23, op: "mul".into(), kids: vec![27, 20] });
+    instrs.push(Instr::Op { dst: 24, op: "add".into(), kids: vec![22, 23] });
+    instrs.push(Instr::Const { dst: 25, v: c & m });
+    instrs.push(Instr::Op { dst: out, op: "udiv".into(), kids: vec![24, 25] });
+    let collapsed = TileKernel {
+        name: format!("{}·floorsum", k.name),
+        args: k.args.clone(),
+        width: w,
+        body: Tk::Seq(instrs.into_iter().map(Tk::Ins).collect()),
+        outs: vec![out],
+        frame: k.frame,
+    };
+    // ---- the interval certificate over the proven domains ------------
+    let cert = perceptual_gate(k, &collapsed, doms, OutClass::Color8, out);
+    // the concrete pre-verify (the family's own check; the 4-stage gate
+    // is the shipping authority as always): the drift over the domain
+    // midpoint + the corners must be within the lane
+    let mut verified = true;
+    if !bit_exact {
+        let mut env = crate::tile_kernel::TkEnv::new(64, vec![]);
+        env.arg(a_slot, ia.lo);
+        env.arg(b_slot, ib.lo);
+        let mut steps = 100_000u64;
+        let _ = crate::tile_kernel::exec(&k.body, &mut env, w, &mut steps);
+        let loop_lo = env.slots[acc as usize];
+        let mut env2 = crate::tile_kernel::TkEnv::new(64, vec![]);
+        env2.arg(a_slot, ia.lo);
+        env2.arg(b_slot, ib.lo);
+        let mut steps2 = 100_000u64;
+        let _ = crate::tile_kernel::exec(&collapsed.body, &mut env2, w, &mut steps2);
+        let closed_lo = env2.slots[out as usize];
+        let mut env3 = crate::tile_kernel::TkEnv::new(64, vec![]);
+        env3.arg(a_slot, ia.hi);
+        env3.arg(b_slot, ib.hi);
+        let mut steps3 = 100_000u64;
+        let _ = crate::tile_kernel::exec(&k.body, &mut env3, w, &mut steps3);
+        let loop_hi = env3.slots[acc as usize];
+        let mut env4 = crate::tile_kernel::TkEnv::new(64, vec![]);
+        env4.arg(a_slot, ia.hi);
+        env4.arg(b_slot, ib.hi);
+        let mut steps4 = 100_000u64;
+        let _ = crate::tile_kernel::exec(&collapsed.body, &mut env4, w, &mut steps4);
+        let closed_hi = env4.slots[out as usize];
+        let d = |x: u64, y: u64| if x >= y { x - y } else { y - x };
+        verified = d(loop_lo, closed_lo) <= bound && d(loop_hi, closed_hi) <= bound;
+    }
+    if !verified || (bit_exact && !cert.within_budget) {
+        return None;
+    }
+    Some((
+        collapsed,
+        FloorSumCert {
+            drift_bound: bound,
+            bit_exact,
+            cert,
+        },
+    ))
+}
+
+/* ------------------------------------------------------------------ */
 /* tests                                                               */
 /* ------------------------------------------------------------------ */
 #[cfg(test)]
@@ -392,5 +713,116 @@ mod tests {
         let mut steps = 100u64;
         crate::tile_kernel::exec(&k.body, &mut env, 32, &mut steps).unwrap();
         assert_eq!(env.slots[5], 56);
+    }
+
+    /* ---------- v2.62.2: the perceptual floor-sum family ---------- */
+
+    fn shade_hit_ll() -> String {
+        "define i32 @shadeHit(i32 %n, i32 %l) {\nentry:\n  br label %shade\nshade:\n  %k = phi i32 [ 0, %entry ], [ %k.next, %shade ]\n  %v = mul i32 %k, %n\n  %nl = add i32 %v, %l\n  %q = udiv i32 %nl, 4\n  %acc = add i32 %acc, %q\n  %k.next = add i32 %k, 1\n  %cond = icmp ult i32 %k.next, 6\n  br i1 %cond, label %shade, label %exit\nexit:\n  ret i32 %acc\n}\n".into()
+    }
+
+    /// the unproven-domain case: the drift bound is N·(c−1)/c = 4 —
+    /// BOTH lanes refuse (strict AND perceptual) — the honest outcome
+    /// for shadeHit's unproven args
+    #[test]
+    fn floor_sum_refuses_unproven_domains() {
+        let k = crate::ir_parse::parse_ll(&shade_hit_ll()).unwrap();
+        assert!(collapse_floor_sum(&k, &[], crate::gfxgate::Tolerance::BitExact).is_none());
+        assert!(collapse_floor_sum(&k, &[], crate::gfxgate::Tolerance::OneLsb).is_none());
+    }
+
+    /// the proven c-divisible domain: n, l pinned to multiples of 4 —
+    /// the fold is EXACT (drift 0), fires even in the STRICT lane
+    /// (bit-exactness is proven, not assumed)
+    #[test]
+    fn floor_sum_exact_on_c_divisible_domain() {
+        let k = crate::ir_parse::parse_ll(&shade_hit_ll()).unwrap();
+        // n ∈ [8, 8], l ∈ [4, 4] — both multiples of c=4
+        let doms = vec![
+            Some(Ival::point(8, 32)),
+            Some(Ival::point(4, 32)),
+        ];
+        let (ck, cert) =
+            collapse_floor_sum(&k, &doms, crate::gfxgate::Tolerance::BitExact).expect("exact fold");
+        assert_eq!(cert.drift_bound, 0);
+        assert!(cert.bit_exact);
+        // bit-equality AT the pinned domain (the host's arg contract);
+        // values outside the domain are the gate's business, not this
+        // certificate's (the fold carries the pinned bits — L1)
+        for (n, l) in [(8u64, 4u64)] {
+            let mut e1 = crate::tile_kernel::TkEnv::new(64, vec![]);
+            let mut e2 = crate::tile_kernel::TkEnv::new(64, vec![]);
+            e1.arg(0, n);
+            e1.arg(1, l);
+            e2.arg(0, n);
+            e2.arg(1, l);
+            let (mut s1, mut s2) = (100_000u64, 100_000u64);
+            crate::tile_kernel::exec(&k.body, &mut e1, 32, &mut s1);
+            crate::tile_kernel::exec(&ck.body, &mut e2, 32, &mut s2);
+            let a = e1.slots[*k.outs.first().unwrap() as usize];
+            let b = e2.slots[*ck.outs.first().unwrap() as usize];
+            assert_eq!(a, b, "n={n} l={l}");
+        }
+    }
+
+    /// the perceptual lane with a drift-1 domain: N=2, c=2 gives the
+    /// bound N(c−1)/c = 1 — fires under OneLsb, refused under strict
+    #[test]
+    fn floor_sum_perceptual_lane_bounds() {
+        // a 2-iteration /2-divided variant: acc += ⌊(k·n + l)/2⌋
+        let ll = "define i32 @sh(i32 %n, i32 %l) {\nentry:\n  br label %s\ns:\n  %k = phi i32 [ 0, %entry ], [ %k.next, %s ]\n  %v = mul i32 %k, %n\n  %nl = add i32 %v, %l\n  %q = udiv i32 %nl, 2\n  %acc = add i32 %acc, %q\n  %k.next = add i32 %k, 1\n  %cond = icmp ult i32 %k.next, 2\n  br i1 %cond, label %s, label %exit\nexit:\n  ret i32 %acc\n}\n";
+        let k = crate::ir_parse::parse_ll(ll).unwrap();
+        // the REAL perceptual case: u8 color domains [0,255] mined from
+        // the host — narrow enough that no product wraps (the honest
+        // gate: the full-range corner probes refuse the wrap case)
+        let doms = vec![
+            Some(Ival::domain(0, 255, 32)),
+            Some(Ival::domain(0, 255, 32)),
+        ];
+        // the drift-≤-1 case is REPORTED, never emitted (the gate's
+        // corner battery is domain-blind — a runtime-coefficient fold
+        // fails it outside the mined domain; the honest zero-trust law)
+        assert!(collapse_floor_sum(&k, &doms, crate::gfxgate::Tolerance::OneLsb).is_none());
+        assert!(collapse_floor_sum(&k, &[], crate::gfxgate::Tolerance::BitExact).is_none());
+        PERCEPTUAL_ELIGIBLE.with(|f| {
+            let e = f.borrow();
+            let e = e.as_ref().expect("the ledger carries the refused rewrite");
+            assert_eq!(e.kernel, "sh");
+            assert_eq!(e.drift_bound, 1, "N=2, c=2 → bound 1");
+        });
+        // the certified bound is honest: bruteforce the TRUE drift
+        for n in 0..40u64 {
+            for l in 0..40u64 {
+                let lo = (0..2u64).map(|k| (k * n + l) / 2).sum::<u64>();
+                let cl = (n * 1 + l * 2) / 2;
+                assert!((lo as i64 - cl as i64).abs() <= 1, "n={n} l={l}");
+            }
+        }
+    }
+
+    /// the BAKED-coefficient .ll (a literal uniform folded into the IR):
+    /// acc += ⌊(k·8 + 4)/4⌋ — the fold is bit-exact on EVERY input and
+    /// fires in the STRICT lane (passes the corner battery honestly)
+    #[test]
+    fn floor_sum_baked_coefficients_strict() {
+        let ll = "define i32 @shadeHitBaked(i32 %unused) {\nentry:\n  br label %s\ns:\n  %k = phi i32 [ 0, %entry ], [ %k.next, %s ]\n  %v = mul i32 %k, 8\n  %nl = add i32 %v, 4\n  %q = udiv i32 %nl, 4\n  %acc = add i32 %acc, %q\n  %k.next = add i32 %k, 1\n  %cond = icmp ult i32 %k.next, 6\n  br i1 %cond, label %s, label %exit\nexit:\n  ret i32 %acc\n}\n";
+        let k = crate::ir_parse::parse_ll(ll).unwrap();
+        let (ck, cert) =
+            collapse_floor_sum(&k, &[], crate::gfxgate::Tolerance::BitExact).expect("baked → exact");
+        assert!(cert.bit_exact);
+        assert_eq!(cert.drift_bound, 0);
+        // bit-equality on EVERY input (the corner-battery contract)
+        for (u) in [0u64, 1, 0xFFFF, 0x8000_0000, 0xFFFF_FFFF, 7] {
+            let mut e1 = crate::tile_kernel::TkEnv::new(64, vec![]);
+            let mut e2 = crate::tile_kernel::TkEnv::new(64, vec![]);
+            e1.arg(0, u);
+            e2.arg(0, u);
+            let (mut s1, mut s2) = (100_000u64, 100_000u64);
+            crate::tile_kernel::exec(&k.body, &mut e1, 32, &mut s1);
+            crate::tile_kernel::exec(&ck.body, &mut e2, 32, &mut s2);
+            let a = e1.slots[*k.outs.first().unwrap() as usize];
+            let b = e2.slots[*ck.outs.first().unwrap() as usize];
+            assert_eq!(a, b, "u={u}");
+        }
     }
 }

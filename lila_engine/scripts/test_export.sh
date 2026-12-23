@@ -135,8 +135,8 @@ PY
     local wasm_size wasm_sha came_sha
     wasm_size=$(stat -c%s "$OUT/web1/game.wasm")
     wasm_sha=$(sha256sum "$OUT/web1/game.wasm" | cut -d' ' -f1)
-    if [ "$wasm_size" = "1081598" ] && [ "$wasm_sha" = "32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda" ]; then
-      ok "web game.wasm is the pinned default engine Wasm (1,081,598 B, dead-feature pin honoured)"
+    if [ "$wasm_size" = "1081610" ] && [ "$wasm_sha" = "2d684f2fa3d18913df9f8555321ed13eee79b94bed0b844415aff31a4034dc20" ]; then
+      ok "web game.wasm is the pinned default engine Wasm (1,081,610 B, dead-feature pin honoured)"
     else
       bad "web game.wasm is not the pinned default Wasm: $wasm_size B $wasm_sha"
     fi

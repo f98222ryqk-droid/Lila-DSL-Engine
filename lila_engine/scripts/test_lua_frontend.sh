@@ -34,8 +34,8 @@ bad() { echo "FAIL: $*"; FAIL=$((FAIL+1)); }
 [ -x "$ZIG" ] || { echo "FAIL: no zig (set ZIG=/path/to/zig)"; exit 2; }
 [ -d "$ROOT/tests/lua" ] || { echo "FAIL: missing tests/lua"; exit 2; }
 
-PIN_BYTES=1081598
-PIN_SHA="32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda"
+PIN_BYTES=1081610
+PIN_SHA="2d684f2fa3d18913df9f8555321ed13eee79b94bed0b844415aff31a4034dc20"
 
 # --- temp runtime copies -----------------------------------------------------
 mkdir -p "$TMP/rt_on" "$TMP/rt_off"

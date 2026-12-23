@@ -321,6 +321,78 @@ pub fn run_opts(
     // ---- 3. TIER 1: the recurrence collapses ---------------------
     let mut collapses: Vec<(String, &'static str, u64, usize)> = Vec::new();
     let mut candidate: Option<TileKernel> = None;
+    // v2.62.1 — the Σ-INDEX family FIRST (the LILA engine's exported
+    // pair: renderTileVecCore's acc += (i·k + j) — runtime
+    // coefficients over the induction var, the exact Faulhaber
+    // degree-1 fold; shadeHit's floored term is refused by the family
+    // itself with the precise reason — floor and sum do not commute)
+    if let Ok((collapsed, col)) = crate::resynth::collapse_index_sum(kernel) {
+        if col.verified {
+            collapses.push((
+                format!("{}·idxsum", kernel.name),
+                col.family,
+                col.iterations,
+                col.closed_ops,
+            ));
+            candidate = Some(collapsed);
+        }
+    } else if let Err(why) = crate::resynth::collapse_index_sum(kernel) {
+        // the honest refusal ledger: the family ran and said WHY
+        // (floor and sum do not commute, non-affine term, …) — the
+        // report line the audit reads
+        println!("  tier1 refuse: {}", why);
+    }
+    // v2.62.2 — the PERCEPTUAL FLOOR-SUM family (the shadeHit lane):
+    // acc += ⌊(a·k + b)/c⌋ folds to ⌊(a·Σk + b·N)/c⌋ when the
+    // interval-certified rounding drift fits the tolerance lane —
+    // strict bit-exact mode only accepts the PROVEN-exact fold
+    // (c-divisible domains); the 1-lsb perceptual lane accepts a
+    // certified drift ≤ 1. Nothing fires without the certificate.
+    // The family runs in BOTH lanes (the exact fold is legal
+    // everywhere); the lane decides the budget.
+    {
+        crate::perceptual::PERCEPTUAL_ELIGIBLE.with(|f| *f.borrow_mut() = None);
+        let doms = uniform_doms_for(kernel, &hc);
+        if let Some((collapsed, fcert)) =
+            crate::perceptual::collapse_floor_sum(kernel, &doms, tol)
+        {
+            if fcert.bit_exact || tol == Tolerance::OneLsb {
+                let family: &'static str = if fcert.bit_exact {
+                    "floor-sum (c-divisible domain: EXACT fold)"
+                } else {
+                    "floor-sum (perceptual: certified drift ≤ 1 LSB)"
+                };
+                collapses.push((
+                    format!("{}·floorsum", kernel.name),
+                    family,
+                    match &kernel.body {
+                        tile_kernel::Tk::For { lo, hi, step, .. } => {
+                            if *hi > *lo { (*hi - *lo) / (*step).max(1) } else { 0 }
+                        }
+                        _ => 0,
+                    },
+                    tile_kernel::op_count(&collapsed.body),
+                ));
+                candidate = Some(collapsed);
+            }
+        }
+    }
+    // v2.62.2 — the K-INVARIANT SUM family (presentTail's shape):
+    // acc += c with c a computed k-invariant chain (the ACES udiv +
+    // bayer core) — LICM-hoisted then folded to N·c
+    if let Ok((collapsed, col)) = crate::resynth::collapse_invariant_sum(kernel) {
+        if col.verified {
+            collapses.push((
+                format!("{}·invariantsum", kernel.name),
+                col.family,
+                col.iterations,
+                col.closed_ops,
+            ));
+            candidate = Some(collapsed);
+        }
+    } else if let Err(why) = crate::resynth::collapse_invariant_sum(kernel) {
+        println!("  tier1 refuse: {}", why);
+    }
     if let Ok((collapsed, col)) = crate::resynth::collapse_sum(kernel) {
         if col.verified {
             collapses.push((format!("{}·tier1", kernel.name), col.family, col.iterations, col.closed_ops));
@@ -714,6 +786,17 @@ pub fn run_opts(
             "cost10 pass · FAST_TUPLES pass · full gate ran".into())
     })();
 
+    // v2.62.2 — the refused-but-certified floor-sum ledger (the honest
+    // report line: the rewrite is legal only under the host's arg
+    // contract, which the domain-blind corner battery cannot see)
+    let floorsum_ledger = crate::perceptual::PERCEPTUAL_ELIGIBLE.with(|f| {
+        f.borrow().as_ref().map(|e| {
+            format!(
+                "floor-sum certified drift {} LSB · domain-exact {} — NOT emitted (the corner battery is domain-blind; wire the host arg contract first)",
+                e.drift_bound, e.domain_exact
+            )
+        })
+    });
     // the perceptual certificate (always computed; reported when the
     // tolerance is the 1-lsb class)
     let perceptual_txt = if tol == Tolerance::OneLsb {
@@ -737,8 +820,13 @@ pub fn run_opts(
                     cert.slot, cert.class, cert.span, cert.within_budget
                 )
             }
-            _ => "no candidate for the interval certificate".into(),
+            _ => floorsum_ledger
+                .unwrap_or_else(|| "no candidate for the interval certificate".into()),
         }
+    } else if let Some(line) = floorsum_ledger {
+        // strict mode reports the ledger too when it exists (the
+        // refusal reason — the audit's honest line)
+        format!("off (bit-exact mode) · {}", line)
     } else {
         "off (bit-exact mode)".into()
     };
@@ -826,7 +914,7 @@ fn node_form(k: &TileKernel) -> Option<Node> {
                         .iter()
                         .map(|&s| defs.get(&s).cloned().unwrap_or(Node::Arg { idx: s }))
                         .collect();
-                    let node = match op.as_str() {
+                    let node = match &**op {
                         "sel" if kn.len() == 3 => Node::Sel {
                             kids: Rc::new((kn[0].clone(), kn[1].clone(), kn[2].clone())),
                         },
@@ -935,6 +1023,23 @@ impl SynthReport {
 /// the proof-path default (the kernel id or file stem)
 fn input_opt_placeholder() -> String {
     "gfx-proof".into()
+}
+
+
+/// the proven input domains for the kernel's args (the shader-bridge's
+/// mined facts, arg-slot indexed — the perceptual family's fuel). An
+/// arg with no mined fact gets None (unproven → the full range inside
+/// the family, the sound conservative default).
+fn uniform_doms_for(kernel: &TileKernel, hc: &crate::shader_bridge::HostContract) -> Vec<Option<crate::perceptual::Ival>> {
+    let mut doms: Vec<Option<crate::perceptual::Ival>> = vec![None; 16];
+    for (i, a) in kernel.args.iter().enumerate() {
+        if let Some(f) = hc.facts.iter().find(|f| &f.name == a) {
+            if (i as usize) < doms.len() && i < 15 {
+                doms[i] = Some(crate::perceptual::Ival::domain(f.lo, f.hi, kernel.width));
+            }
+        }
+    }
+    doms
 }
 
 /// the gfx-synth CLI entry: `soul gfx-synth --in <path|kernel-id|-> `
@@ -1162,9 +1267,9 @@ pub fn cli_analyze(args: &[String]) -> i32 {
     // the scalar cost (one lane) vs the packed cost (the 8-lane walk)
     let scalar_steps = {
         let mut env = crate::tile_kernel::TkEnv::new(64, vec![]);
-        let planes = crate::gfxcache::demo_planes(kernel.width);
+        let planes = crate::gfxcache::demo_planes_shared(kernel.width);
         for p in &planes {
-            env = env.with_field(p.clone());
+            env = env.with_shared_field(p.clone());
         }
         env.arg(0, 7);
         env.arg(1, 3);
@@ -1175,8 +1280,8 @@ pub fn cli_analyze(args: &[String]) -> i32 {
     let packed_steps = {
         // the PackedEnv's step budget is per-lane — the fair packed
         // measure uses the same total-work budget
-        let planes = crate::gfxcache::demo_planes(kernel.width);
-        let mut pe = crate::simdv::PackedEnv::new(64, planes);
+        let planes = crate::gfxcache::demo_planes_shared(kernel.width);
+        let mut pe = crate::simdv::PackedEnv::with_shared(64, planes);
         pe.arg(0, [7u64; 8]);
         pe.arg(1, [3u64; 8]);
         let t0 = std::time::Instant::now();

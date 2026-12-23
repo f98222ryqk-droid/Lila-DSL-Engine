@@ -1361,10 +1361,17 @@ fn write_atomic(path: &str, bytes: &[u8]) -> Result<(), String> {
 /// derived-fallback audit only (nothing emitted — no existing cart's bytes
 /// change).
 pub fn render_verb(prog: &Program, cart: &str, out_dir: &str, atom_names: &[String]) -> Result<bool, String> {
-    render_verb_opts(prog, cart, out_dir, atom_names, false)
+    render_verb_opts(prog, cart, out_dir, atom_names, false, false)
 }
 
-pub fn render_verb_opts(prog: &Program, cart: &str, out_dir: &str, atom_names: &[String], modern_only: bool) -> Result<bool, String> {
+pub fn render_verb_opts(
+    prog: &Program,
+    cart: &str,
+    out_dir: &str,
+    atom_names: &[String],
+    modern_only: bool,
+    soul_opt: bool,
+) -> Result<bool, String> {
     // v90 AUTO RENDER: no authored block? derive one from the draw calls, so
     // `lilac render` specializes any game with zero manual declarations.
     // the announcement (notice + glow warning) comes from the one shared
@@ -1428,7 +1435,16 @@ pub fn render_verb_opts(prog: &Program, cart: &str, out_dir: &str, atom_names: &
         return Ok(true);
     }
 
-    let emitted = emit_specialized(&m, modern_only);
+    let mut emitted = emit_specialized(&m, modern_only);
+    // v2.62.2 — the `--soul-opt` splice lands BEFORE the naga
+    // validation so the LEDGER itself is validated as part of the
+    // emitted shader (fail-closed: if the append ever broke the WGSL,
+    // the build fails here — the same broken-shader doctrine)
+    let soul_ledger = if crate::opt::render_soul::soul_opt_enabled(soul_opt) {
+        crate::opt::render_soul::splice_soul_ledger(&mut emitted)
+    } else {
+        String::new()
+    };
     // a broken shader is a BROKEN BUILD (the `lilac shader` doctrine) — but
     // the rejected artifact stays next to the output so the dev can see it
     if let Err(e) = crate::opt::wgsl::validate_wgsl(&emitted.wgsl, "generated_renderer") {
@@ -1443,7 +1459,42 @@ pub fn render_verb_opts(prog: &Program, cart: &str, out_dir: &str, atom_names: &
     let _ = write_atomic(&cached[0], emitted.zig.as_bytes());
     let _ = write_atomic(&cached[1], emitted.wgsl.as_bytes());
     let _ = write_atomic(&cached[2], emitted.json.as_bytes());
+    // v2.62.3 — the bounded render cache: every render/style edit
+    // leaves a new hash dir (3 artifacts) and NOTHING ever removed
+    // the old ones — the dir grows unboundedly across a project's
+    // life (disk memory). Keep the newest N (default 8; the
+    /// LILA_RENDER_CACHE_MAX env overrides; 0 = unbounded), remove
+    // older ones best-effort. A pruned dir only loses its
+    /// accelerator role — the emitter rebuilds it on demand.
+    {
+        let max: usize = std::env::var("LILA_RENDER_CACHE_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8);
+        if max > 0 {
+            if let Ok(rd) = std::fs::read_dir(format!("{}/.render_cache", out_dir)) {
+                let mut dirs: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                    .filter_map(|e| {
+                        let meta = e.metadata().ok()?;
+                        Some((meta.modified().ok()?, e.path()))
+                    })
+                    .collect();
+                if dirs.len() > max {
+                    dirs.sort();
+                    let n_prune = dirs.len() - max;
+                    for (_, path) in dirs.into_iter().take(n_prune) {
+                        let _ = std::fs::remove_dir_all(path);
+                    }
+                }
+            }
+        }
+    }
     print_report(&m, false, ms, t0);
+    if !soul_ledger.is_empty() {
+        println!("  soul-opt: ledger appended to generated_renderer.zig/.wgsl");
+    }
     v2_verb(prog, &m, cart, out_dir)?;
     Ok(true)
 }

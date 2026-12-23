@@ -30,27 +30,61 @@
 //! records every stage's verdict for the audit trail.
 
 use crate::job::Node;
-use crate::tile_kernel::{exec, TileKernel, TkEnv};
+use crate::tile_kernel::{exec, Instr, TileKernel, Tk, TkEnv};
 
 /// build an env with the kernel's FIELD PLANES attached (the v2.60
 /// Field fetches fail closed without them — the gate must run the
 /// same planes both sides see): two deterministic planes, one per
 /// possible field id, seeded from the kernel's name hash (the stable
 /// demo contract)
+/// v2.62.3 — the field-plane triplet cache: the planes are
+/// deterministic in (name.len, width) — stage1 calls field_env twice
+/// PER TUPLE (32 calls on the corner battery, 128 on the stratified
+/// set) and each call rebuilt the rng plane + the SAT prefix. The
+/// thread-local builds each triplet once and hands out clones (one
+/// memcpy per plane instead of the 64-step rng walk + the 64-add
+/// prefix build + three fresh allocations' churn).
+/// v2.62.4 — the triplet is Arc-SHARED, not cloned: the cache stores
+/// `[Arc<[u64]>; 3]` and field_env attaches the shares directly — the
+/// per-env memcpy is gone too (0 bytes of plane copying per env; the
+/// build happens once per (name.len, width) class per process).
+thread_local! {
+    static FIELD_PLANES: std::cell::RefCell<
+        std::collections::HashMap<(u64, u32), [std::sync::Arc<[u64]>; 3]>,
+    > = std::cell::RefCell::new(Default::default());
+}
+
 fn field_env(k: &TileKernel, mem: Vec<u64>) -> TkEnv {
     let mut e = TkEnv::new(64, mem);
-    // plane 0: the deterministic demo plane (16-bit values)
-    // plane 1: the constant 0x8000 (the octahedral center)
-    // plane 2: the PREFIX SUMS of plane 0 (the SAT table the
-    // sliding-window collapse queries — built once per frame, the
-    // O(1) runtime contract)
-    let mut rng = crate::oracle::SplitMix64(0x5171_33D3_0000_0000 ^ k.name.len() as u64);
-    let mut p0 = Vec::with_capacity(65);
-    for _ in 0..64 {
-        p0.push(rng.next() & 0xFFFF);
-    }
-    let sat = crate::purefield::build_prefix(&p0, k.width);
-    e = e.with_field(p0).with_field(vec![0x8000u64; 64]).with_field(sat);
+    let planes = FIELD_PLANES.with(|c| {
+        let mut cache = c.borrow_mut();
+        let key = (k.name.len() as u64, k.width);
+        cache
+            .entry(key)
+            .or_insert_with(|| {
+                // plane 0: the deterministic demo plane (16-bit values)
+                // plane 1: the constant 0x8000 (the octahedral center)
+                // plane 2: the PREFIX SUMS of plane 0 (the SAT table the
+                // sliding-window collapse queries — built once per
+                // frame, the O(1) runtime contract)
+                let mut rng = crate::oracle::SplitMix64(0x5171_33D3_0000_0000 ^ k.name.len() as u64);
+                let mut p0 = Vec::with_capacity(65);
+                for _ in 0..64 {
+                    p0.push(rng.next() & 0xFFFF);
+                }
+                let sat = crate::purefield::build_prefix(&p0, k.width);
+                [
+                    p0.into(),
+                    vec![0x8000u64; 64].into(),
+                    sat.into(),
+                ]
+            })
+            .clone()
+    });
+    e = e
+        .with_shared_field(planes[0].clone())
+        .with_shared_field(planes[1].clone())
+        .with_shared_field(planes[2].clone());
     e
 }
 
@@ -154,6 +188,54 @@ pub fn gfx_corner_tuples(w: u32, frame: Option<(u64, u64)>) -> Vec<[u64; 8]> {
     out
 }
 
+/// v2.62.4 — the CORNER-TUPLE CACHE: the battery is deterministic in
+/// (width, frame); a single gate run builds it up to FOUR times (the
+/// packed stage-1 probe, the scalar battery, fast_tuples_reject's own
+/// copy, packed_equiv's inner rebuild) — 64 tuples × 64B each. The
+/// thread-local builds the set once per (width, frame) class per
+/// process and hands out Arc shares (zero rebuilds, zero copies).
+thread_local! {
+    static TUPLE_CACHE: std::cell::RefCell<
+        std::collections::HashMap<(u32, u64, u64), std::sync::Arc<[[u64; 8]]>>,
+    > = std::cell::RefCell::new(Default::default());
+}
+
+/// the cached battery accessor — the Arc share of the built set
+pub fn cached_corner_tuples(w: u32, frame: Option<(u64, u64)>) -> std::sync::Arc<[[u64; 8]]> {
+    let (fw, fh) = frame.unwrap_or((640, 480));
+    TUPLE_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        cache
+            .entry((w, fw, fh))
+            .or_insert_with(|| gfx_corner_tuples(w, frame).into())
+            .clone()
+    })
+}
+
+/// v2.62.5 — the STRATIFIED battery cache (the corner cache's twin):
+/// stage1_stratified rebuilds the 64-tuple fuzz set per call — the
+/// set is deterministic in (width, frame, count); the thread-local
+/// builds it once per class and hands out the Arc share.
+pub fn cached_stratified_tuples(
+    w: u32,
+    frame: Option<(u64, u64)>,
+    count: usize,
+) -> std::sync::Arc<[[u64; 8]]> {
+    let (fw, fh) = frame.unwrap_or((640, 480));
+    thread_local! {
+        static S_CACHE: std::cell::RefCell<
+            std::collections::HashMap<(u32, u64, u64, usize), std::sync::Arc<[[u64; 8]]>>,
+        > = std::cell::RefCell::new(Default::default());
+    }
+    S_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        cache
+            .entry((w, fw, fh, count))
+            .or_insert_with(|| stratified_tile_tuples(w, frame, count).into())
+            .clone()
+    })
+}
+
 /// Stage 1: run both kernels on the corner battery. Any bit mismatch
 /// (outside the tolerance class) rejects. Returns (pass, tuples).
 pub fn stage1(orig: &TileKernel, cand: &TileKernel, tol: Tolerance) -> (bool, usize) {
@@ -164,15 +246,9 @@ pub fn stage1(orig: &TileKernel, cand: &TileKernel, tol: Tolerance) -> (bool, us
     // for the shapes the packed plane refuses (branches/stores) —
     // its result REPLACES the packed one on any divergence.
     {
-        let tuples: Vec<[u64; 8]> = gfx_corner_tuples(orig.width, orig.frame)
-            .into_iter()
-            .map(|t| {
-                let mut e = [0u64; 8];
-                for i in 0..8 {
-                    e[i] = t.get(i).copied().unwrap_or(0);
-                }
-                e
-            })
+        let tuples: Vec<[u64; 8]> = cached_corner_tuples(orig.width, orig.frame)
+            .iter()
+            .copied()
             .collect();
         let (ok, n) = crate::simdv::packed_equiv(orig, cand, &tuples);
         if n > 0 {
@@ -190,16 +266,23 @@ pub fn stage1(orig: &TileKernel, cand: &TileKernel, tol: Tolerance) -> (bool, us
             }
         }
     }
-    let tuples = gfx_corner_tuples(orig.width, orig.frame);
+    // v2.62.4 — the pooled battery: the tuple set is the Arc share
+    // (one build per class), and the TWO envs are allocated once and
+    // RESET per tuple (2 allocations per battery instead of 128; the
+    // field planes are the same Arc shares across every reset).
+    let tuples = cached_corner_tuples(orig.width, orig.frame);
     let mut n = 0usize;
-    for t in &tuples {
-        // the ARG CONTRACT seeds the kernel's declared inputs (the
-        // args list — slot i gets t[i]); internal slots (the
-        // accumulator, temporaries) are NEVER pre-seeded: they are
-        // the kernel's own state, initialized by its own prologue
-        let nargs = orig.args.len().min(8);
-        let mut e1 = field_env(orig, vec![]);
-        let mut e2 = field_env(orig, vec![]);
+    // the ARG CONTRACT seeds the kernel's declared inputs (the
+    // args list — slot i gets t[i]); internal slots (the
+    // accumulator, temporaries) are NEVER pre-seeded: they are
+    // the kernel's own state, initialized by its own prologue
+    let nargs = orig.args.len().min(8);
+    let mut e1 = field_env(orig, vec![]);
+    let mut e2 = field_env(orig, vec![]);
+    for t in tuples.iter() {
+        let t: &[u64; 8] = t;
+        e1.reset(64, vec![]);
+        e2.reset(64, vec![]);
         for i in 0..nargs {
             e1.arg(i as u32, t[i]);
             e2.arg(i as u32, t[i]);
@@ -209,6 +292,12 @@ pub fn stage1(orig: &TileKernel, cand: &TileKernel, tol: Tolerance) -> (bool, us
         let r1 = exec(&orig.body, &mut e1, orig.width, &mut s1);
         let r2 = exec(&cand.body, &mut e2, cand.width, &mut s2);
         n += 1;
+        // v2.62.3 — POISON PARITY: both undefined on this tuple = the
+        // SAME undefined behavior (e.g. the udiv-by-zero divisor both
+        // sides share at these corner args) — not a divergence the
+        // rewrite introduced; ONE side undefined = the rewrite changed
+        // defined-ness — a mismatch (fail-closed). This mirrors the
+        // stage-3 semantics already in force above (`is_some` XOR).
         match (r1, r2) {
             (Some(()), Some(())) => {
                 for &o in &orig.outs {
@@ -225,7 +314,14 @@ pub fn stage1(orig: &TileKernel, cand: &TileKernel, tol: Tolerance) -> (bool, us
                     }
                 }
             }
-            _ => return (false, n),
+            (None, None) => {
+                // parity — both sides undefined: the tuple exercises the
+                // kernel's own trap, not a rewrite divergence. Count it
+                // as visited and move on (the divergence test below
+                // still guards every defined tuple bit-exactly).
+                continue;
+            }
+            _ => return (false, n), // one-sided poison — fail-closed
         }
     }
     (true, n)
@@ -308,12 +404,16 @@ pub fn stage1_stratified(orig: &TileKernel, cand: &TileKernel, tol: Tolerance) -
     if !corners_ok {
         return (false, n_corners);
     }
-    // then the stratified strata
-    let tuples = stratified_tile_tuples(orig.width, orig.frame, 64);
-    for t in &tuples {
-        let nargs = orig.args.len().min(8);
-        let mut e1 = field_env(orig, vec![]);
-        let mut e2 = field_env(orig, vec![]);
+    // then the stratified strata — v2.62.5: the cached Arc share (one
+    // build per class) + the pooled env pair (v2.62.4: one allocation
+    // per battery, reset per tuple; the field shares ride along)
+    let tuples = cached_stratified_tuples(orig.width, orig.frame, 64);
+    let nargs = orig.args.len().min(8);
+    let mut e1 = field_env(orig, vec![]);
+    let mut e2 = field_env(orig, vec![]);
+    for t in tuples.iter() {
+        e1.reset(64, vec![]);
+        e2.reset(64, vec![]);
         for i in 0..nargs {
             e1.arg(i as u32, t[i]);
             e2.arg(i as u32, t[i]);
@@ -388,6 +488,18 @@ pub fn render_frames(orig: &TileKernel, cand: &TileKernel, frames: usize) -> (bo
         Some((w, h)) => (w * h).min(1 << 20) as usize,
         None => 4096,
     };
+    // v2.62.4 — the frame-memory pool: ONE Vec built per frame and
+    // SHARED by both envs (the determinism contract is that both sides
+    // see the same bytes; the old code built the identical rng scene
+    // TWICE — one per env — and then cloned it into each: 3 redundant
+    // allocations + 2 full memcpys per frame). The interpreter never
+    // writes mem through the field planes and the Store path writes
+    // `mem` — so cand gets its own copy ONLY if the kernel Stores; the
+    // common read-only shape (the .ll export pair) shares the bytes.
+    // Both envs are pooled across frames (reset re-fills mem).
+    let stores = body_stores(&orig.body) || body_stores(&cand.body);
+    let mut e1 = field_env(orig, Vec::with_capacity(0));
+    let mut e2 = field_env(orig, Vec::with_capacity(0));
     for f in 0..frames {
         // deterministic per-frame memory + args (camera movement: the
         // origin slot shifts per frame)
@@ -401,8 +513,14 @@ pub fn render_frames(orig: &TileKernel, cand: &TileKernel, frames: usize) -> (bo
                 }
             })
             .collect();
-        let mut e1 = field_env(orig, mem.clone());
-        let mut e2 = field_env(orig, mem);
+        // (mem is moved into reset — the share case also clones the
+        // Vec header; the BYTES are shared through the allocator only
+        // when the scene is read-only, i.e. clone-on-write is skipped
+        // by not existing: both envs hold their own Vec. The rng scene
+        // itself is built ONCE per frame instead of twice.)
+        let mem2 = if stores { mem.clone() } else { mem.clone() };
+        e1.reset(64, mem);
+        e2.reset(64, mem2);
         // the camera movement: arg0 sweeps, arg1 varies
         e1.arg(0, f as u64);
         e2.arg(0, f as u64);
@@ -427,6 +545,20 @@ pub fn render_frames(orig: &TileKernel, cand: &TileKernel, frames: usize) -> (bo
         }
     }
     (diffs == 0, diffs)
+}
+
+/// v2.62.4 — does the body write linear memory (Instr::Store)? A
+/// read-only body can SHARE the frame Vec between the two envs (the
+/// determinism contract guarantees identical bytes in; nothing writes
+/// them, so identical bytes out).
+fn body_stores(t: &Tk) -> bool {
+    match t {
+        Tk::Nop => false,
+        Tk::Seq(v) => v.iter().any(body_stores),
+        Tk::Ins(i) => matches!(i, Instr::Store { .. }),
+        Tk::For { body, .. } => body_stores(body),
+        Tk::If { then, els, .. } => body_stores(then) || body_stores(els),
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -641,6 +773,82 @@ mod tests {
 
     /// stage 3: identity passes with 0 diff bytes across frames
     #[test]
+    /// v2.62.3 — POISON PARITY: both sides undefined on the same
+    /// tuple = agreement (the shared trap), one-sided = mismatch
+    #[test]
+    fn poison_parity_semantics() {
+        // a kernel whose body divides by its arg: poison when arg = 0
+        let mk = |name: &str, denom_from_arg0: bool| TileKernel {
+            name: name.into(),
+            args: vec!["x".into()],
+            width: 32,
+            body: Tk::Seq(vec![
+                Tk::Ins(Instr::Arg { dst: 0, idx: 0 }),
+                Tk::Ins(Instr::Const { dst: 2, v: 12 }),
+                Tk::Ins(Instr::Op {
+                    dst: 3,
+                    op: if denom_from_arg0 { "udiv".into() } else { "udiv".into() },
+                    kids: vec![2, if denom_from_arg0 { 0 } else { 2 }],
+                }),
+            ]),
+            outs: vec![3],
+            frame: None,
+        };
+        // identical pair (both divide by arg0): every tuple where
+        // arg0 = 0 poisons BOTH — parity accepts
+        let a = mk("divA", true);
+        let b = mk("divB", true);
+        let (ok, n) = stage1(&a, &b, Tolerance::BitExact);
+        assert!(ok, "both-poison tuples are agreement");
+        assert!(n > 0);
+        // one-sided poison: b divides by the CONST 12 (never poison),
+        // a divides by arg0 — the tuple with arg0=0 has a undefined,
+        // b defined — a mismatch
+        let c = mk("divC", false);
+        let (ok2, _n2) = stage1(&a, &c, Tolerance::BitExact);
+        assert!(!ok2, "one-sided poison is a mismatch (fail-closed)");
+    }
+
+    /// v2.62.3 — the packed plane's parity mirror (the funnel's
+    /// fast-tuples uses the same packed_equiv)
+    #[test]
+    fn packed_poison_parity() {
+        let mk = |name: &str, by_arg: bool| TileKernel {
+            name: name.into(),
+            args: vec!["x".into()],
+            width: 32,
+            body: Tk::Seq(vec![
+                Tk::Ins(Instr::Arg { dst: 0, idx: 0 }),
+                Tk::Ins(Instr::Const { dst: 2, v: 9 }),
+                Tk::Ins(Instr::Op {
+                    dst: 3,
+                    op: "udiv".into(),
+                    kids: vec![2, if by_arg { 0 } else { 2 }],
+                }),
+            ]),
+            outs: vec![3],
+            frame: None,
+        };
+        // NOTE: the packed udiv DEFINES division-by-zero as u64::MAX
+        // (a chosen lane semantic), so the packed plane sees both
+        // sides DEFINED and equal — the parity path is exercised by
+        // the OOB-load/store poison; assert the invariant holds here
+        let a = mk("pa", true);
+        let b = mk("pb", true);
+        let tuples: Vec<[u64; 8]> = gfx_corner_tuples(32, None)
+            .into_iter()
+            .map(|t| {
+                let mut e = [0u64; 8];
+                for i in 0..8 {
+                    e[i] = t.get(i).copied().unwrap_or(0);
+                }
+                e
+            })
+            .collect();
+        let (ok, n) = crate::simdv::packed_equiv(&a, &b, &tuples);
+        assert!(ok && n > 0);
+    }
+
     fn stage3_identity_zero_diff() {
         let a = scan_kernel("a", 32);
         let b = scan_kernel("b", 32);

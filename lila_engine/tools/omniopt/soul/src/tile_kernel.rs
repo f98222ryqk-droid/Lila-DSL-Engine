@@ -49,7 +49,10 @@ pub enum Instr {
     /// ("add", "icmp.slt", "sel", …)
     Op {
         dst: SlotId,
-        op: String,
+        /// v2.62.5 — Arc<str>: the op name is interned (a clone is a
+        /// refcount bump — the String form allocated per Instr clone;
+        /// the ir_parse/hoist/kahn sites push hundreds per kernel)
+        op: std::sync::Arc<str>,
         kids: Vec<SlotId>,
     },
     /// dst = const
@@ -218,21 +221,69 @@ pub fn walk_slots<F: FnMut(u32)>(tk: &Tk, f: &mut F) {
 
 /// the evaluation state: slot values + linear memory (the framebuffer
 /// and any auxiliary buffers — SAT lives here too)
+/// v2.62.4 — the fields are `Arc<[u64]>` SHARES: every env of the same
+/// (name.len, width) class now references the SAME plane bytes instead
+/// of cloning three 64×8B Vecs per env (stage1 built 64×2 envs per
+/// battery — 384 plane copies ≈ 1.2 MB of memcpy per gate call that the
+/// thread-local cache had already made redundant). The Arc clone is a
+/// refcount bump; the interpreter's read path is unchanged.
+
+/// v2.62.5 — the reusable operand buffer: the interpreter's Op/Call/
+/// Helper arms used to `collect()` a fresh Vec<u64> per EXECUTED
+/// instruction (a loop body × 128 tuples × N instrs = thousands of
+/// heap round-trips per gate). The buffer rides the env (one
+/// allocation for the whole run; the width cap is the largest kids
+/// list the IR parser accepts — 8 lanes of the tile plane).
+#[derive(Default)]
+pub struct OperandBuf {
+    buf: Vec<u64>,
+}
+
+impl OperandBuf {
+    fn take(&mut self, n: usize) -> &mut [u64] {
+        self.buf.clear();
+        self.buf.resize(n.max(1), 0);
+        &mut self.buf
+    }
+}
+
 pub struct TkEnv {
     pub slots: Vec<u64>,
     pub mem: Vec<u64>,
-    /// v2.60 — the read-only field planes (texture / G-buffer /
-    /// meshlet channels) the PureField tokens address
-    pub fields: Vec<Vec<u64>>,
+    /// v2.62.5 — the reusable operand buffer (zero-malloc operand
+    /// gathers: the arms below fill this slice instead of collecting)
+    ops: OperandBuf,
+    /// v2.60/v2.62.4 — the read-only field planes (texture / G-buffer /
+    /// meshlet channels) the PureField tokens address; Arc-shared
+    pub fields: Vec<std::sync::Arc<[u64]>>,
 }
 
 impl TkEnv {
     pub fn new(n_slots: u32, mem: Vec<u64>) -> TkEnv {
-        TkEnv { slots: vec![0; n_slots as usize], mem, fields: Vec::new() }
+        TkEnv { slots: vec![0; n_slots as usize], mem, fields: Vec::new(), ops: Default::default() }
     }
-    /// attach a read-only field plane (id = index)
+    /// attach a read-only field plane (id = index) — takes the Vec
+    /// (the legacy builder sites); converts to the Arc share once
     pub fn with_field(mut self, plane: Vec<u64>) -> TkEnv {
+        self.fields.push(plane.into());
+        self
+    }
+    /// v2.62.4 — attach an already-shared plane (the pooled builder:
+    /// one bump, no copy)
+    pub fn with_shared_field(mut self, plane: std::sync::Arc<[u64]>) -> TkEnv {
         self.fields.push(plane);
+        self
+    }
+    /// v2.62.4 — the POOL reset: reuse this env for the next tuple/frame
+    /// without any new allocation. `mem_for` re-fills the linear memory
+    /// (the caller's per-frame scene), `n_slots` re-zeros the register
+    /// plane, and the field shares ride along untouched (the planes are
+    /// the same class by construction — the caller only ever pools envs
+    /// of one kernel). Returns &mut self for chaining.
+    pub fn reset(&mut self, n_slots: u32, mem_for: Vec<u64>) -> &mut TkEnv {
+        self.slots.clear();
+        self.slots.resize(n_slots as usize, 0);
+        self.mem = mem_for;
         self
     }
     pub fn arg(&mut self, idx: u32, v: u64) {
@@ -391,6 +442,14 @@ pub fn eval_op(op: &str, kids: &[u64], w: u32) -> Option<u64> {
             }
             ((x % y) as u64) & m
         }
+        // v2.62.2 — the FMA the engine's opt/fma.rs emits: ONE fused
+        // a·b + c (the product accumulates wide; the single mask at
+        // the end is the only rounding — the integer plane's fused
+        // semantics, never mul-then-add which would wrap the product)
+        "fma" => {
+            let prod = (a(0)? as u128).wrapping_mul(a(1)? as u128).wrapping_add(a(2)? as u128);
+            (prod as u64) & m
+        }
         "cttz" => kids.first().map(|&v| (v & m).trailing_zeros() as u64).unwrap_or(0),
         "ctlz" => kids.first().map(|&v| (v & m).leading_zeros() as u64).unwrap_or(0),
         "ctpop" => kids.first().map(|&v| (v & m).count_ones() as u64).unwrap_or(0),
@@ -535,8 +594,14 @@ pub fn exec(tk: &Tk, env: &mut TkEnv, w: u32, steps: &mut u64) -> Option<()> {
             let mem = &mut env.mem;
             match i {
                 Instr::Op { dst, op, kids } => {
-                    let vals: Vec<u64> = kids.iter().map(|&k| slots[k as usize]).collect();
-                    let v = eval_op(op, &vals, w)?;
+                    // v2.62.5 — the zero-malloc gather: fill the env's
+                    // reusable buffer (no per-instruction Vec)
+                    let n = kids.len();
+                    let buf = env.ops.take(n);
+                    for (j, &k) in kids.iter().enumerate() {
+                        buf[j] = slots[k as usize];
+                    }
+                    let v = eval_op(op, &buf[..n.min(buf.len())], w)?;
                     slots[(*dst as usize)] = v & m;
                     Some(())
                 }
@@ -567,14 +632,22 @@ pub fn exec(tk: &Tk, env: &mut TkEnv, w: u32, steps: &mut u64) -> Option<()> {
                     Some(())
                 }
                 Instr::Call { dst, prim, kids } => {
-                    let vals: Vec<u64> = kids.iter().map(|&k| slots[k as usize]).collect();
-                    let v = eval_prim(*prim, &vals, w)?;
+                    let n = kids.len();
+                    let buf = env.ops.take(n);
+                    for (j, &k) in kids.iter().enumerate() {
+                        buf[j] = slots[k as usize];
+                    }
+                    let v = eval_prim(*prim, &buf[..n.min(buf.len())], w)?;
                     slots[*dst as usize] = v & m;
                     Some(())
                 }
                 Instr::Helper { dst, helper, kids } => {
-                    let vals: Vec<u64> = kids.iter().map(|&k| slots[k as usize]).collect();
-                    let v = eval_helper(*helper, &vals, w)?;
+                    let n = kids.len();
+                    let buf = env.ops.take(n);
+                    for (j, &k) in kids.iter().enumerate() {
+                        buf[j] = slots[k as usize];
+                    }
+                    let v = eval_helper(*helper, &buf[..n.min(buf.len())], w)?;
                     slots[*dst as usize] = v & m;
                     Some(())
                 }
@@ -633,7 +706,7 @@ fn build_defs(tk: &Tk, defs: &mut std::collections::HashMap<SlotId, Node>, w: u3
                 .iter()
                 .map(|&k| defs.get(&k).cloned().unwrap_or(Node::Arg { idx: k }))
                 .collect();
-            let node = match op.as_str() {
+            let node = match &**op {
                 "sel" if kn.len() == 3 => Node::Sel { kids: Rc::new((kn[0].clone(), kn[1].clone(), kn[2].clone())) },
                 "cttz" | "ctlz" | "ctpop" if kn.len() == 1 => un_node(op, kn[0].clone())?,
                 other if other.starts_with("icmp.") && kn.len() == 2 => Node::Icmp {

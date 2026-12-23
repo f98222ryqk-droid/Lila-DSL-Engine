@@ -44,8 +44,8 @@ bad() { echo "FAIL: $*"; FAIL=$((FAIL + 1)); }
 command -v "$CARGO" >/dev/null 2>&1 || { echo "FAIL: no cargo (set CARGO=/path/to/cargo)"; exit 2; }
 cd "$ROOT" || exit 2
 
-PIN_BYTES=1081598
-PIN_SHA="32a23fd8f19301f43baf953bdb5c6f7e8578787360953fd2dea2c15132087dda"
+PIN_BYTES=1081610
+PIN_SHA="2d684f2fa3d18913df9f8555321ed13eee79b94bed0b844415aff31a4034dc20"
 
 # 60-tick state hash pins, one per accepted C# cart. Game.cs lives in
 # demo/front/ and its equivalent .lila is tests/front_cs/Game.lila.

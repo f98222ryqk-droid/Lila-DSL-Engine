@@ -1273,6 +1273,13 @@ fn draw3diImpl(v_aid: u32, u_aid: u32, i_aid: u32, nv_in: i32, ni_in: i32, mx: i
     if (nv < 3) return;
     var ni: u32 = @bitCast(ni_in);
     if (ni > c.arr_cap[i_aid]) ni = c.arr_cap[i_aid];
+    // v2.62.4 — the tri-scratch bound: the per-tri tables (tri_depth,
+    // tri_order, tri_clip, cx/cy/cfwd, cu/cv16, rad_*) are
+    // [MAX3D_TRIS] — an index array with cap > MAX3D_TRIS*3 used to
+    // walk straight past them (a latent out-of-bounds WRITE on
+    // large-cap carts; draw3d was already safe through its own
+    // MAX3D_VERTS clamp). Clamp exactly like the vertex side does.
+    if (ni > MAX3D_TRIS * 3) ni = MAX3D_TRIS * 3;
     ni -= ni % 3;
     if (ni < 3) return;
     texraster.recordIndexed(v_aid, i_aid, u_aid, nv, ni, mx, my, mz, yaw, rgba);

@@ -1562,8 +1562,9 @@ fn main() {
         // (nothing emitted — no existing cart's bytes change).
         "render" => {
             if args.len() < 3 {
-                eprintln!("usage: lilac render <input.lila|.ts|.cs> [-o outdir] [--modern-only]");
+                eprintln!("usage: lilac render <input.lila|.ts|.cs> [-o outdir] [--modern-only] [--soul-opt]");
                 eprintln!("       emits generated_renderer.zig/.wgsl + render_manifest.json in outdir (default: .)");
+                eprintln!("       --soul-opt: append the OmniOpt/soul proven-closed-form ledger (opt-in; default off)");
                 std::process::exit(2);
             }
             let in_path = &args[2];
@@ -1592,7 +1593,10 @@ fn main() {
             }
             let modern_only = args.iter().any(|a| a == "--modern-only")
                 && !matches!(std::env::var("LILA_NO_MOSAIC_SPEC"), Ok(v) if v == "1" || v == "true" || v == "yes");
-            match opt::render::render_verb_opts(&prog, in_path, &out_dir, &p.atom_names, modern_only) {
+            // v2.62.2 — the OPT-IN soul gate bridge (see opt/render_soul.rs;
+            // the default build path is untouched when this flag is absent)
+            let soul_opt = args.iter().any(|a| a == "--soul-opt");
+            match opt::render::render_verb_opts(&prog, in_path, &out_dir, &p.atom_names, modern_only, soul_opt) {
                 Ok(true) => {}
                 Ok(false) => {}
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }

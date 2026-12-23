@@ -418,18 +418,24 @@ pub fn build_proof(
             Tolerance::OneLsb => "1-lsb",
         }
     );
-    // the 64-tuple witness: the corner battery + both outputs
-    let tuples = crate::gfxgate::gfx_corner_tuples(orig.width, orig.frame);
+    // the 64-tuple witness: the corner battery + both outputs —
+    // v2.62.5: the cached battery share + the pooled env pair + the
+    // SHARED demo planes (the old loop built the triplet fresh and
+    // cloned 3 planes × 2 envs PER TUPLE — 128 plane copies per proof)
+    let tuples = crate::gfxgate::cached_corner_tuples(orig.width, orig.frame);
+    let planes = crate::gfxcache::demo_planes_shared(orig.width);
     let mut rows = Vec::new();
+    let mut e1 = crate::tile_kernel::TkEnv::new(64, vec![]);
+    for p in planes.iter() {
+        e1 = e1.with_shared_field(p.clone());
+    }
+    let mut e2 = crate::tile_kernel::TkEnv::new(64, vec![]);
+    for p in planes.iter() {
+        e2 = e2.with_shared_field(p.clone());
+    }
     for t in tuples.iter() {
-        let mut e1 = crate::tile_kernel::TkEnv::new(64, vec![]);
-        let mut e2 = crate::tile_kernel::TkEnv::new(64, vec![]);
-        // the demo planes (the gate's own field_env contract)
-        let planes = crate::gfxcache::demo_planes(orig.width);
-        for (i, p) in planes.iter().enumerate() {
-            e1 = e1.with_field(p.clone());
-            e2 = e2.with_field(p.clone());
-        }
+        e1.reset(64, vec![]);
+        e2.reset(64, vec![]);
         for i in 0..orig.args.len().min(8) {
             e1.arg(i as u32, t[i]);
             e2.arg(i as u32, t[i]);

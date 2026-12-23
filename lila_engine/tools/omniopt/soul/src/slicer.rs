@@ -65,12 +65,12 @@ fn stage_of(instrs: &[Instr]) -> &'static str {
     for i in instrs {
         match i {
             Instr::Op { op, .. } => {
-                if op.starts_with("icmp.") || op == "sel" {
+                if op.starts_with("icmp.") || &**op == "sel" {
                     icmp_sel += 1;
-                } else if op == "mul" {
+                } else if &**op == "mul" {
                     mulish += 1;
-                } else if op == "udiv" || op == "sdiv" || op == "urem" || op == "srem"
-                    || op == "shl" || op == "lshr" || op == "ashr"
+                } else if &**op == "udiv" || &**op == "sdiv" || &**op == "urem" || &**op == "srem"
+                    || &**op == "shl" || &**op == "lshr" || &**op == "ashr"
                 {
                     div_shift += 1;
                 }

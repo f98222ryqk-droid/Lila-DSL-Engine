@@ -1,4 +1,4 @@
-# OmniOpt / SOUL (`omniopt-v2.62`)
+# OmniOpt / SOUL (`omniopt-v2.62` + v2.62.1/v2.62.2 extensions)
 
 ## What it is
 
@@ -30,7 +30,7 @@ adds `gfxcache.rs` (content-addressed cache), `cones.rs` (hyperblock fusion),
 ```bash
 cd lila_engine/tools/omniopt/soul
 cargo build --release
-cargo test --release          # 191 passed, 0 failed
+cargo test --release          # 211 passed, 0 failed
 ./target/release/soul selftest
 
 # LILA pair (.ll)
@@ -56,26 +56,45 @@ into the repository root.
 
 | Kernel | Target | soul gate | WGSL |
 | --- | --- | --- | --- |
-| `renderTileVecCore` (`.ll`) | `wgsl` | `no collapse candidate — the incumbent stands` | 7 statements, naga parse+validate PASS |
-| `renderTileVecCore` (`.ll`) | `wasm-simd` | `no collapse candidate — the incumbent stands` | 7 statements, naga parse+validate PASS |
-| `shadeHit` (`.ll`) | `wgsl` | `no collapse candidate — the incumbent stands` | 9 statements, naga parse+validate PASS |
-| `shadeHit` (`.ll`) | `wasm-simd` | `no collapse candidate — the incumbent stands` | 9 statements, naga parse+validate PASS |
+| `renderTileVecCore` (`.ll`) | `wgsl` | `stage1 PASS(128 tuples) · stage2 PASS · stage3 PASS (3 frames, 0 diff) · stage4 PASS (90.8% cut) ⇒ ACCEPTED` — the Σ-index family: `acc += (i·k + j)` → `i·Σk + j·n` (Faulhaber degree-1, runtime coefficients), 65 steps → 6 ops | 7 statements, naga parse+validate PASS |
+| `renderTileVecCore` (`.ll`) | `wasm-simd` | `ACCEPTED` (90.8% cut, same closed form) | 7 statements, naga parse+validate PASS |
+| `shadeHit` (`.ll`) | `wgsl` | refused (floor-sum does not commute; under `--tolerance 1` with mined domains: `PERCEPTUAL floor-sum certified drift 4 LSB — NOT emitted`, the honest report line) | 9 statements, naga parse+validate PASS |
+| `shadeHitBaked` (`.ll`, the baked-const variant) | both | **ACCEPTED** (floor-sum EXACT fold, 83.6% cut, 67 steps → 11 ops) | naga parse+validate PASS |
+| `skinvBlend` (`.ll`, skin3's 4-bone blend + Q24.8 tail) | both | **ACCEPTED** (composed coefficient w·m·Σk + the exit-block tail, 72.2% cut, 36 steps → 10 ops) | naga parse+validate PASS |
+| `presentTail` (`.ll`, finalByte's ACES+Bayer core) | both | **ACCEPTED** (k-invariant sum: LICM hoist + N·c, 88.8% cut, 161 steps → 18 ops) | naga parse+validate PASS |
+| `ggxSpec` (`.ll`, the rational GGX) | both | **ACCEPTED** (v2.62.3: the computed-coefficient hoist Kahn-sorted + poison-parity semantics, 87.6% cut, 113 steps → 14 ops) | naga parse+validate PASS |
 | `meshlet` (Mosaic corpus, host `display_epilogue.wgsl`) | `wgsl` | `stage1 PASS(128 tuples) · stage2 PASS · stage3 PASS (3 frames, 0 diff bytes) · stage4 PASS (86.0% cut) ⇒ ACCEPTED` | 6 statements, naga parse+validate PASS |
 | `meshlet` | `wasm-simd` | `ACCEPTED` (86.0% cut) | 6 statements, naga parse+validate PASS |
 | `raster` (Mosaic corpus, host `display_epilogue.wgsl`) | `wgsl` | `ACCEPTED` (86.7% cut) | 12 statements, naga parse+validate PASS |
 | `raster` | `wasm-simd` | `ACCEPTED` (86.7% cut) | 12 statements, naga parse+validate PASS |
 
-Soul's `.ll` frontend lifts both LILA pair kernels, but neither has a dedicated
-Tier-1 collapse family yet (as noted in `WORKLOG-v2.62.md`), so the gate keeps
-the incumbent. The Mosaic corpus kernels (`meshlet`, `raster`) are accepted,
+Soul's `.ll` frontend lifts both LILA pair kernels. v2.62.1 added the
+Σ-index Tier-1 family (resynth.rs `collapse_index_sum`): an
+`acc += f(k)` body whose term is exactly `a·k + b` with runtime
+coefficients collapses to `a·Σk + b·n` — exact modular arithmetic
+(the wrapping ring), which is why `renderTileVecCore` is now
+ACCEPTED on both targets (90.8% cut). `shadeHit` is honestly refused:
+its term is `⌊(n·k + l)/4⌋` and floor does not commute with sum —
+Σ⌊f(k)/c⌋ has no straight-line closed form for runtime coefficients;
+the family refuses rather than guessing, and the gate keeps the
+incumbent. The Mosaic corpus kernels (`meshlet`, `raster`) are accepted,
 but they are soul's reconstructed Tile-Kernel kernels, not a compiler kernel
 taken from our generated WGSL.
 
 ## What is and is not wired into the render path
 
-**Nothing is wired into the render path.** The render path
-(`runtime/src`, `compiler/src`, `spec/render_spec.toml`,
-`hosting/include/lila.h`) contains no `omniopt`/`soul` references.
+**The default render path is untouched; the OPT-IN bridge exists.**
+`runtime/src`, `spec/render_spec.toml`, `hosting/include/lila.h`
+contain no `omniopt`/`soul` references. In `compiler/src` the ONLY
+surface is the isolated `opt/render_soul.rs` module + the `--soul-opt`
+flag plumbing in `render.rs`/`main.rs` — all behind the flag (default
+off; default builds are byte-identical, sha-pinned in the gate).
+`lilac render --soul-opt` appends the SOUL-OPT LEDGER (the gate
+verdicts + winners, the proven closed forms as documentation) to
+generated_renderer.zig/.wgsl BEFORE the naga validation —
+fail-closed. Wiring an ACCEPTED form into the ENGINE's own emitted
+code still waits on the merge doctrine (Buffy's merge): the hook
+ships the proof, not the splice.
 
 Why the wiring rule blocks a merge:
 
@@ -83,9 +102,11 @@ Why the wiring rule blocks a merge:
    is rejected with `.ll rejected (line 0): no define found in input`. It only
    accepts `.ll` or built-in kernel ids; WGSL is accepted only as `--host`
    mining text.
-2. On the LILA pair (`.ll`), soul's own gate reports no collapse candidate
-   (incumbent stands), so condition (a) "soul reports proven equivalence" is
-   not met for a rewrite.
+2. On the LILA pair (`.ll`), `renderTileVecCore` is ACCEPTED on both targets
+   (Σ-index closed form, verified by the 128-tuple + 3-frame gate), while
+   `shadeHit` is honestly refused (floor-sum does not commute) and keeps its
+   incumbent. The closed form is still not wired into the engine's own
+   emitted kernel; the Mosaic-WGSL-frontend blocker (1) remains.
 3. The accepted Mosaic corpus kernels (`meshlet`, `raster`) are reconstructed
    demonstration kernels, not a replacement for our generated Mosaic WGSL; no
    equivalence to our running kernel exists to prove.
@@ -97,3 +118,23 @@ replacement. The tool ships as an analysis/tool integration instead. The gate
 runs, the `.ll`-only frontend rejection, no wiring references, `state` 90/90
 + 9/9, `render_gate.sh --strict` ALL GREEN, and two anti-vacuous sabotage legs
 (corrupted kernel input and tampered emit log).
+
+
+## v2.62.3 — the memory pass (measured)
+
+| surface | before | after | proof |
+|---|---|---|---|
+| field_env plane builds | 32 (stage1) / 128 (stratified) per run — 3 Vecs + the SAT prefix math each | 1 per (name.len, width) key, clones thereafter | thread-local cache; suite green |
+| packed_equiv plane builds | 8 (per batch chunk) | 1 per call | hoist; suite green |
+| GfxCache disk | TRUNCATED each put (only the LAST verdict persisted — a correctness bug) | append; multi-record accumulation | cold-process double-HIT |
+| GfxCache memory | unbounded map growth | bounded LRU 1024 (insertion-order deque) | cache_accumulates_and_binds test |
+| engine `.render_cache` | one hash dir per render/style edit, never pruned | keep newest 8 (`LILA_RENDER_CACHE_MAX`; 0 = unbounded) | 12 distinct edits → 8 dirs |
+| maxrss | — | 5.3 MB single kernel / 3.2 MB 8-kernel battery | /proc VmHWM sampler |
+
+The render3d clip scratch (~1.4 MB bss) was audited and LEFT AS-IS:
+it is indexed by tri over the full MAX3D_TRIS range — a shrink is
+not provable without a max-concurrent-straddler bound (byte-identity
+law). Poison parity is the v2.62.3 gate-semantics note: both sides
+undefined on the same tuple = the shared trap (agreement);
+one-sided = mismatch (fail-closed) — stage3 already had this; stage1
+and the packed plane now match it.

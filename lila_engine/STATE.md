@@ -2,6 +2,201 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+
+## Run 2026-12-20 (d) — OmniOpt v2.62.5: zero-malloc hot loops, interned ops
+
+- **The interpreter hot loops are ZERO-MALLOC** (the v2.62.4 pass
+  killed per-tuple/per-batch churn; this one kills the PER-INSTRUCTION
+  allocations):
+  - the scalar `exec`: Op/Call/Helper operands gather into a reusable
+    env buffer (the old path `collect()`ed a fresh Vec<u64> per
+    executed instruction — thousands of heap round-trips per gate
+    battery);
+  - the packed `exec_packed`: helpers/prims gather into reusable
+    lane+scalar buffers (the old path built a Vec<[u64;8]> plus a
+    Vec<u64> PER LANE — up to 9 round-trips per instruction);
+- **`Instr::op` is `Arc<str>`** — the op name is interned: a clone is
+  a refcount bump, not a String allocation (the hoist/Kahn/collapse
+  sites push hundreds per kernel; ~44 construction sites converted,
+  all verdicts byte-identical);
+- **the canonical cache key builds in a reused thread-local buffer**
+  (the byte stream — and therefore every cache key — is UNCHANGED;
+  only the fresh ~1.5 KB String per probe is gone; the flow probes
+  twice per run);
+- **the stratified battery joins the corner cache** (Arc share per
+  (width, frame, count) class — stage1_stratified rebuilt the
+  64-tuple fuzz set per call);
+- the `--proof` witness loop (soulcascade) and the analyze routes
+  (scalar + packed) run on the SHARED demo planes with pooled envs
+  (the witness loop used to clone 3 planes × 2 envs PER TUPLE — 128
+  plane copies per proof).
+- **Verification**: soul suite 211/211, selftest PASS,
+  test_omniopt_gfx.sh PASS 18 FAIL 0, state gate 90/90 + 9/9,
+  render_gate --strict ALL GREEN, all kernel verdicts unchanged
+  (ggxSpec/renderTileVecCore/shadeHitBaked/skinvBlend/presentTail
+  ACCEPTED; shadeHit incumbent stands — the floor-commute law).
+
+## Run 2026-12-20 (c) — OmniOpt v2.62.4: the insane memory/bandwidth pass
+
+- **The arena/env plane (soul)** — measured cuts, all gates green after:
+  - `TkEnv.fields`/`PackedEnv.fields` are now `Arc<[u64]>` SHARES:
+    every env of a (name.len, width) class references the same plane
+    bytes — the per-env plane memcpy (384 copies ≈ 1.2 MB per gate
+    battery) is gone; the plane cache builds once per class.
+  - env POOLING: stage1 + stratified + render_frames + packed_equiv
+    allocate TWO envs per battery and `reset()` per tuple/frame/batch
+    (the old code allocated 128 envs per stage-1 call);
+    packed_equiv's per-batch plane clone is dead too.
+  - the CORNER-TUPLE battery is the thread-local Arc share (one
+    build per (width, frame) class — stage1 built it up to 4×/run);
+    `demo_planes_shared` gives the elim/signature routes the same.
+  - render_frames builds the per-frame scene ONCE (not twice) and
+    pools both envs across frames.
+- **GfxCache v63 (bandwidth)** — the compact record: 24 B head +
+  winner text (the v2.62 record was ~208 B — the two strings were
+  100% derivable; the line re-renders from flags/numerics —
+  stage-2 kind table included). 8.7× smaller records, measured 71 B
+  on disk per ggxSpec verdict (vs 212 B). ONE file read per process
+  (the 2.4b probe + funnel opens re-used to cost 2 full reads);
+  dedupe-on-open compaction rewrites legacy GFX6/duplicate logs
+  ONCE (a clean GFX7 file is never rewritten); `put` never
+  re-appends a known key.
+- **The clip-scratch refusal RESOLVED** (v2.62.3 left it "not
+  provable"): investigating the guard found the REAL issue — the
+  indexed path clamped `ni` to the index array's CAP, not to
+  MAX3D_TRIS·3, so a cap > 768 tris walked past the tri-scratch
+  tables (a latent out-of-bounds WRITE). The clamp now mirrors the
+  vertex side's own bound; state gate 90/90 + 9/9 and render_gate
+  --strict ALL GREEN prove byte-identity (the 1.4 MB scratch itself
+  stays — the arrays are the price of the no-alloc draw path).
+- **Verification**: soul suite **211/211** (209 + 2 new cache tests),
+  selftest PASS, test_omniopt_gfx.sh **PASS 18 FAIL 0** (211 pin),
+  state 90/90+9/9, render_gate --strict ALL GREEN.
+## Run 2026-12-20 (b) — OmniOpt v2.62.3: ggxSpec unlocked, poison parity, the memory pass
+
+- **ggxSpec ACCEPTED (no refusal)** — both targets, **87.6% cut, 113
+  steps → 14 ops**. Per-tuple tracing found the REAL blockers (not the
+  gate): three closed-form bugs — the b=None branch borrowed the
+  idx_sum slot as its zero-const (out = a·Σk + 28), the coefficient
+  hoist dropped the Const terminators (dd computed from undefined
+  slots → spurious poison), and a DFS pop-order reverse is NOT a
+  topological order on diamonds (d computed before its const) —
+  replaced by Kahn's sort. Plus POISON-PARITY semantics: both sides
+  undefined on the same tuple = the shared trap, agreement;
+  one-sided = mismatch (fail-closed) — applied at packed_equiv AND
+  stage1 (stage3 already had it). 4 new tests (parity semantics,
+  packed mirror, ggxSpec sweep, bounded cache).
+- **The memory pass (soul)** — measured maxrss 5.3 MB (single kernel)
+  / 3.2 MB (8-kernel × 2-target battery):
+  - field_env rebuilt the 3 demo planes PER TUPLE (32 calls stage1,
+    128 stratified) → thread-local plane cache keyed (name.len,
+    width): one build, clones thereafter;
+  - packed_equiv rebuilt the planes PER BATCH → hoisted out of the
+    chunk loop;
+  - GfxCache::put had a DISK bug: fs::write TRUNCATED the file each
+    put (the cache never accumulated — only the last verdict
+    survived) → OpenOptions append; PROVEN: a cold process now hits
+    BOTH keys written by earlier runs;
+  - the in-memory map grew unboundedly → bounded LRU (1024 entries,
+    insertion-order deque eviction) + test.
+- **The memory pass (engine)** — `.render_cache` grew a new hash dir
+  per render/style edit, never pruned → bounded prune (keep newest 8;
+  LILA_RENDER_CACHE_MAX env; 0 = unbounded) — PROVEN: 12 distinct
+  capacity edits → 8 dirs kept. Static-scratch audit (honest): the
+  render3d clip scratch (~1.4 MB bss) is indexed by tri over the full
+  MAX3D_TRIS range — shrinking it is NOT safely provable without a
+  max-concurrent-straddler bound; left untouched (byte-identity law).
+  Gates after the memory pass: state 90/90 + 9/9 PASS,
+  render_gate --strict ALL GREEN, test_omniopt_gfx.sh **PASS 18
+  FAIL 0** (209/209 suite pin).
+
+## Run 2026-12-20 — OmniOpt v2.62.2: perceptual lane, SIMD .ll frontend, engine-derived fixtures, --soul-opt
+
+- **Change 1 — the perceptual floor-sum family** (`perceptual.rs`):
+  `acc += ⌊(a·k + b)/c⌋` folds to `⌊(a·Σk + b·N)/c⌋` with the drift
+  certified by interval arithmetic. BAKED-coefficient .ll
+  (`shadeHitBaked.ll`) is EXACT on every input → ACCEPTED in the
+  strict lane (83.6% cut). Runtime coefficients with mined u8
+  domains: certified drift 4 LSB at N=6/c=4 — NOT emitted (the
+  4-stage corner battery is domain-blind; the honest report line
+  `PERCEPTUAL floor-sum certified drift … — NOT emitted`), never
+  shipped past the gate. Strict mode untouched (shadeHit incumbent
+  stands, as before).
+- **Change 2 — the SIMD .ll frontend** (`ir_parse.rs`):
+  extractelement/insertelement/shufflevector lift as lane-slot
+  forwarding chains; `@llvm.fma.f32` lifts as ONE fused Op node (eval
+  + packed + WGSL emitters agree — the i64-widened product never
+  wraps); multi-exit loops lift (the early-exit branch is the
+  runtime's business; the arithmetic plane carries the icmp value).
+  Accepted end-to-end: `fmaLoop` (85.7%), `shuf` (96.6%),
+  `vecLaneKernel` (90.8%).
+- **Change 3 — the engine-derived fixtures** (`tools/omniopt/kernels/`):
+  `skinvBlend.ll` (skin3's 4-bone blend + the Q24.8 >>8 tail) — the
+  composed-coefficient fold w·m·Σk with the EXIT-BLOCK TAIL lift
+  (ir_parse now carries the ret value's def chain as a post-loop
+  tail) → ACCEPTED both targets (75.0% cut).
+  `presentTail.ll` (finalByte's ACES rational + Bayer core) — the
+  new k-INVARIANT-SUM family (LICM hoist + N·c) → ACCEPTED both
+  targets (88.8% cut). `ggxSpec.ll` — honest refusal: the computed
+  udiv divisor fails the zero-trust battery (the gate's own verdict,
+  recorded in the report). splat3d keeps the built-in corpus demo.
+- **Change 4 — the `--soul-opt` hook** (`compiler/src/opt/render_soul.rs`,
+  ~140 lines, the WHOLE surface): `lilac render --soul-opt` (or
+  LILA_SOUL_OPT=1) runs `soul gfx-synth` on the exported kernel pair
+  and APPENDS the SOUL-OPT LEDGER (verdicts + winners) to
+  generated_renderer.zig/.wgsl — before the naga validation
+  (fail-closed). DEFAULT BUILDS: proven byte-identical
+  (sha256 56812d9a… before == after, no flag → no run → no bytes).
+  The wiring invariant now pins the opt-in doctrine: runtime/src,
+  spec, hosting stay clean; compiler/src soul references confined to
+  render_soul.rs + the verb plumbing.
+- **Gates**: soul suite **205/205** (191 v2.62 + 14 new);
+  `test_omniopt_gfx.sh` **PASS 18 FAIL 0** (soul build + suite +
+  selftest, both-target runs over the LILA pair + new fixtures, the
+  direct-WGSL rejection, the clean default path, the confined
+  compiler surface, state gate 90/90 + 9/9, render_gate --strict ALL
+  GREEN, both sabotage legs).
+- **Not done**: the separate memory-side optimization pass (the
+  compute side IS the family cuts; no heap/allocation changes were
+  made this run); a real 3DGS .ll fixture needs phi-web lifting
+  (the multiplicative T-recurrence) — future slice.
+
+## Run 2026-12-20 — OmniOpt v2.62.1: the Σ-index family fires on renderTileVecCore
+
+- **The change**: `tools/omniopt/soul/src/resynth.rs` gained the
+  Σ-index Tier-1 family (`classify_index_sum` +
+  `collapse_index_sum`): an `acc += f(k)` loop body whose term is
+  exactly `a·k + b` with RUNTIME (argument) coefficients collapses
+  to `a·Σk + b·n` where `Σk = n·lo + n(n−1)/2` — exact modular
+  arithmetic (the wrapping ring), Faulhaber degree-1 with runtime
+  coefficients. Wired first in `gfxsynth.rs` Tier 1; the closed form
+  writes the ORIGINAL kernel's out slot (the gate's stage-1/3
+  slot-by-slot comparison contract). 3 new unit tests (the exact
+  `.ll` texts, the floor refusal, bruteforce algebra at w32);
+  suite 191 → 194.
+- **Results**: `renderTileVecCore.ll` now ACCEPTED on BOTH targets —
+  stage1 PASS(128 tuples incl. the stratified strata), stage2 PASS,
+  stage3 PASS (3 frames, 0 diff bytes), stage4 PASS (90.8% cut;
+  65 steps → 6 ops). `shadeHit.ll` honestly refused — the family
+  prints `tier1 refuse: Σ⌊f(k)/4⌋ does not fold — floor and sum do
+  not commute` — the incumbent stands (no guessed rewrite reaches
+  the gate).
+- **Docs/gates**: `docs/OMNIOPT.md` results table + blocker section
+  updated; `scripts/test_omniopt_gfx.sh` now expects renderTileVecCore
+  ACCEPTED on both targets and pins the suite count at 194.
+  Whole gate: **PASS 17 FAIL 0** (soul build + 194/194 + selftest,
+  both-target runs, direct-WGSL frontend rejection, no render-path
+  wiring, state gate 90/90 + 9/9, render_gate --strict ALL GREEN,
+  both sabotage legs).
+- **Still not wired into the render path** (unchanged doctrine): the
+  two remaining blockers from OMNIOPT.md §"Why the wiring rule blocks
+  a merge" — soul has no WGSL input frontend, and the accepted kernel
+  is the `.ll` export pair, not the engine's generated Mosaic WGSL.
+  What DID change: the exported pair's renderer core now has a
+  proven-equivalent closed form, so condition (a) of the wiring law
+  is satisfied for THAT kernel; the Mosaic-WGSL-frontend blocker is
+  the next precondition.
+
 ## Run 2026-12-22 — Slice 16: `lilac export` one-command bundles
 
 - **CLI**: `lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title "..."]`

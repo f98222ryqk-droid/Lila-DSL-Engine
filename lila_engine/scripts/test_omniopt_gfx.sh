@@ -2,16 +2,19 @@
 # scripts/test_omniopt_gfx.sh — OmniOpt/soul integration gate (v2.62).
 #
 # Proves:
-#   1. The placed tool builds and its own release suite passes (191/191),
-#      plus `soul selftest` PASS.
+#   1. The placed tool builds and its own release suite passes (211/211 —
+#      191 v2.62 + v2.62.1/v2.62.2 families + the v2.62.3 poison-parity,
+#      ggxSpec hoist, bounded-cache tests), plus `soul selftest` PASS.
 #   2. `soul gfx-synth` runs on the LILA pair exported as .ll
 #      (renderTileVecCore, shadeHit) and on Mosaic corpus kernels (meshlet,
 #      raster) for both targets (wgsl, wasm-simd).
 #      - Mosaic kernels: soul's own 4-stage gate ACCEPTED and WGSL emitted
 #        with naga parse+validate PASS.
-#      - LILA pair: soul lifts both .ll inputs, runs its gate, reports
-#        "no collapse candidate — the incumbent stands" (no Tier-1 family
-#        applies yet), and WGSL emitted with naga parse+validate PASS.
+#      - LILA pair: renderTileVecCore ACCEPTED (the Σ-index family:
+#        acc += (i·k + j) → i·Σk + j·n, 90.8% cut) on both targets;
+#        shadeHit honestly refused (Σ⌊f(k)/4⌋ — floor and sum do not
+#        commute), the incumbent stands. WGSL naga parse+validate PASS
+#        for both.
 #   3. Direct WGSL input is rejected by soul's .ll-only frontend; the real
 #      Mosaic WGSL (runtime/src/display_epilogue.wgsl) is supplied as host
 #      context instead. No kernel is wired into the LILA render path.
@@ -61,9 +64,9 @@ fi
 ( cd "$TOOL/soul" && "$CARGO" test --release ) > "$OUT/cargo_test.log" 2>&1
 trc=$?
 if [ "$trc" -eq 0 ] \
-   && grep -q '^test result: ok\. 191 passed; 0 failed; 0 ignored' "$OUT/cargo_test.log" \
+   && grep -q '^test result: ok\. 211 passed; 0 failed; 0 ignored' "$OUT/cargo_test.log" \
    && ! grep -Eq 'test result: FAILED|[1-9][0-9]* failed' "$OUT/cargo_test.log"; then
-    ok "soul cargo test --release: 191 passed, 0 failed, 0 ignored (rc=0)"
+    ok "soul cargo test --release: 211 passed, 0 failed, 0 ignored (rc=0)"
 else
     bad "soul cargo test --release failed (rc=$trc)"; grep -E '^test result:|FAILED|panicked' "$OUT/cargo_test.log" | tail -8 >&2
 fi
@@ -121,7 +124,13 @@ run_case() {
 }
 
 for target in wgsl wasm-simd; do
-    run_case renderTileVecCore "$TOOL/kernels/renderTileVecCore.ll" "$target" incumbent
+    # v2.62.1 — the Σ-index family fires on the tile renderer core:
+    # acc += (i·k + j) collapses to i·Σk + j·n (Faulhaber degree-1,
+    # runtime coefficients) — 65 steps → 6 ops, ACCEPTED by soul's own
+    # 128-tuple gate on both targets
+    run_case renderTileVecCore "$TOOL/kernels/renderTileVecCore.ll" "$target" accepted
+    # shadeHit keeps the honest refusal: Σ⌊f(k)/4⌋ does not fold
+    # (floor and sum do not commute) — the incumbent stands
     run_case shadeHit "$TOOL/kernels/shadeHit.ll" "$target" incumbent
     # Mosaic corpus kernels; the real Mosaic WGSL is supplied as host context.
     run_case meshlet meshlet "$target" accepted "$HOST_WGSL"
@@ -140,12 +149,25 @@ fi
 
 # ---------------------------------------------------------------------------
 echo "-- [3] unchanged-pipeline invariants (no kernel wired)"
+# v2.62.2 — the wiring invariant is now the OPT-IN doctrine: the default
+# render path stays clean (runtime/src, spec, hosting — zero soul
+# references); compiler/src may reference soul ONLY in the isolated
+# opt-in module render_soul.rs + the verb plumbing (the flag parse +
+# the guarded call — all behind --soul-opt / LILA_SOUL_OPT, default
+# off; proven byte-identical by the gate leg below)
 if grep -R -n -E 'omniopt|gfx-synth|omniopt_soul' \
-       "$ROOT/runtime/src" "$ROOT/compiler/src" "$ROOT/spec/render_spec.toml" \
+       "$ROOT/runtime/src" "$ROOT/spec/render_spec.toml" \
        "$ROOT/hosting/include/lila.h" > "$OUT/wiring_refs.log" 2>&1; then
-    bad "render path references omniopt/soul: $(head -3 "$OUT/wiring_refs.log" | tr '\n' ' ')"
+    bad "default render path references omniopt/soul: $(head -3 "$OUT/wiring_refs.log" | tr '\n' ' ')"
 else
-    ok "no omniopt/soul references in runtime/src, compiler/src, spec/render_spec.toml, hosting/include/lila.h"
+    ok "no omniopt/soul references in runtime/src, spec/render_spec.toml, hosting/include/lila.h (the default path is clean)"
+fi
+# the ONLY compiler-side surface: render_soul.rs + the isolated plumbing
+n_refs=$(grep -R -l -E 'omniopt|gfx-synth|render_soul' "$ROOT/compiler/src" 2>/dev/null | grep -v -E 'render_soul.rs|main.rs$|opt/render.rs$|opt/mod.rs$' | head -3)
+if [ -z "$n_refs" ]; then
+    ok "compiler/src soul references confined to the isolated opt-in surface (render_soul.rs + the verb plumbing)"
+else
+    bad "soul references escaped the isolated surface: $n_refs"
 fi
 
 bash scripts/test_state_gate.sh > "$OUT/state_gate.log" 2>&1

@@ -53,7 +53,11 @@ pub mod llvm_backend;
 pub mod render;
 pub mod render_analyze; // v83 OPT_RENDER v2: Stage 1 — the Structural World Analyzer
 pub mod render_synth; // v83 OPT_RENDER v2: Stage 2 — the Rendering Method Synthesizer
-pub mod render_emit_v2; // v83 OPT_RENDER v2: Stage 3 — the plan/WGSL/ABI emitter
+pub mod render_emit_v2;
+/// v2.62.2 — the `--soul-opt` hook: the isolated, opt-in bridge to the
+/// OmniOpt/soul gfx-synth gate (append-only ledger splice; default builds
+/// byte-identical).
+pub mod render_soul;
 /// v77 OPT_RENDER stage 3: the flat single-pass emitter (generated_renderer
 /// .zig / .wgsl / render_manifest.json). Split from render.rs because the
 /// emitter is output-only and versioned independently (EMITTER_VERSION
