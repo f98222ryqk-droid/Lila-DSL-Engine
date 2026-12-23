@@ -8,6 +8,66 @@ function prevent(e) {
   if (e && typeof e.preventDefault === "function") e.preventDefault();
 }
 
+// Slice 18: screen-space gizmo overlay.
+// The cart draws the gizmo inside the Mosaic scene, where the default
+// night-sky depth fog washes its axis colours to blue-grey. After the scene
+// pass, the host draws the selected node's three axis handles again in canvas
+// pixels with pure RGB, using the documented Mosaic camera law
+// (docs/EDITOR_GIZMO.md: cam3(28,12,-40), fov 90 horizontal, ut=1, vt=h/w).
+// Only paintViewport() uses this; the cart and the wasm present tail are
+// untouched, so golden hashes do not move.
+const GIZMO_OVERLAY_RGB = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
+const GIZMO_OVERLAY_LEN = 8.0;
+const GIZMO_CAM = [28.0, 12.0, -40.0];
+
+function projectGizmoPoint(p, w, h) {
+  const dz = p[2] - GIZMO_CAM[2];
+  if (!(dz > 0.0001)) return null;
+  const ut = 1.0;
+  const vt = h / w;
+  const u = (p[0] - GIZMO_CAM[0]) / dz;
+  const v = (p[1] - GIZMO_CAM[1]) / dz;
+  return [((u + ut) * w) / (2 * ut) - 0.5, ((vt - v) * h) / (2 * vt) - 0.5];
+}
+
+function gizmoStamp(pix, w, h, cx, cy, rad, c) {
+  const x0 = Math.round(cx), y0 = Math.round(cy);
+  for (let dy = -rad; dy <= rad; dy++) {
+    const y = y0 + dy;
+    if (y < 0 || y >= h) continue;
+    for (let dx = -rad; dx <= rad; dx++) {
+      const x = x0 + dx;
+      if (x < 0 || x >= w) continue;
+      const i = (y * w + x) * 4;
+      pix[i] = c[0]; pix[i + 1] = c[1]; pix[i + 2] = c[2]; pix[i + 3] = 255;
+    }
+  }
+}
+
+function drawGizmoOverlay(pix, w, h, origin, colors) {
+  const o = projectGizmoPoint(origin, w, h);
+  if (!o) return;
+  const dark = [8, 10, 16];
+  const tips = [];
+  for (let a = 0; a < 3; a++) {
+    const tipW = [origin[0], origin[1], origin[2]];
+    tipW[a] += GIZMO_OVERLAY_LEN;
+    const t = projectGizmoPoint(tipW, w, h);
+    tips.push(t);
+    if (t) gizmoStamp(pix, w, h, t[0], t[1], 3, dark); // dark ring behind each handle
+  }
+  for (let a = 0; a < 3; a++) {
+    const t = tips[a];
+    if (!t) continue;
+    const n = Math.max(1, Math.ceil(Math.hypot(t[0] - o[0], t[1] - o[1]) * 2));
+    for (let k = 0; k <= n; k++) {
+      const f = k / n;
+      gizmoStamp(pix, w, h, o[0] + (t[0] - o[0]) * f, o[1] + (t[1] - o[1]) * f, 1, colors[a]);
+    }
+    gizmoStamp(pix, w, h, t[0], t[1], 2, colors[a]);
+  }
+}
+
 export function createEditorHost(opts = {}) {
   const panelCanvas = opts.panelCanvas;
   const viewportCanvas = opts.viewportCanvas || null;
@@ -94,8 +154,20 @@ export function createEditorHost(opts = {}) {
     const ctx = viewportCanvas.getContext ? viewportCanvas.getContext("2d") : null;
     if (!ctx) return true;
     const rgba = new Uint8Array(ex.memory.buffer, b.out, b.outBytes);
-    if (typeof ImageData === "function") ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), b.w, b.h), 0, 0);
-    else if (typeof ctx.putRgba === "function") ctx.putRgba(rgba, b.w, b.h);
+    const pix = new Uint8ClampedArray(rgba);
+    // Selected node only: lila_ui_tree_index(0) is the tree selection and
+    // lila_ui_gizmo_origin_* is the same origin the wasm picker uses.
+    const sel = typeof ex.lila_ui_tree_index === "function" ? ex.lila_ui_tree_index(0) : -1;
+    if (sel >= 0 && typeof ex.lila_ui_gizmo_origin_x === "function") {
+      const origin = [
+        ex.lila_ui_gizmo_origin_x(),
+        ex.lila_ui_gizmo_origin_y(),
+        typeof ex.lila_ui_gizmo_origin_z === "function" ? ex.lila_ui_gizmo_origin_z() : 0,
+      ];
+      drawGizmoOverlay(pix, b.w, b.h, origin, GIZMO_OVERLAY_RGB);
+    }
+    if (typeof ImageData === "function") ctx.putImageData(new ImageData(pix, b.w, b.h), 0, 0);
+    else if (typeof ctx.putRgba === "function") ctx.putRgba(pix, b.w, b.h);
     return true;
   }
 

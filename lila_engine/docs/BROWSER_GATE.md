@@ -37,7 +37,7 @@ and one `BROWSER PAGES GATE: PASS|FAIL` line.
 | `turbo_rush_frozen` | `web/turbo_rush.html?auto=1&frame=150` | `__LILA_DEMO__` ready, frame 150, framesRun 151, seed 7, rows written, state hash `0x4A529B660BDE761B` (native pin), canvas 512x384 scene non-blank/not white, HUD shows 150, second load gives the same hash |
 | `turbo_rush_live` | `web/turbo_rush.html` | rAF loop runs, real `KeyX` starts the race and changes the state hash, canvas frames differ |
 | `ui_preview` | `web/ui_preview.html` | backing = round(CSS x DPR) at DPR 1 and DPR 2, 4:3 CSS aspect, select open/close pointer toggle, tabs/slider click, wheel over scroll, drag inside scroll, short real Tab taps move focus (order + Shift+Tab back), text click + typing, Tab leaves text control, clipboard round-trip, viewport resize refits backing and click mapping |
-| `editor_app` | `web/editor_app.html` | 64x48 panel frame scaled to fill the backing store, viewport non-blank, Pause freezes, Ctrl+S exports TOML without moving the tree selection, Escape removes the selection overlay (pixel diff), tree click moves the gizmo, panel click focuses the canvas, pointer capture on axis drag (down/move/up), real X drag 32->40, drag keeps tracking outside the canvas, Ctrl+Z / Ctrl+Shift+Z undo/redo, real Alt-held drag snaps to exact 44.25, real Y and Z axis drags, inspector value box text focus + typed `41,32,0`, W/S/Escape, timeline Step/Overlay, timeline bar is one visible ordered non-overlapping row, focused range inputs own their arrow keys (timeline + material, swatch colour changes), Copy puts the saved TOML on the clipboard |
+| `editor_app` | `web/editor_app.html` | 64x48 panel frame scaled to fill the backing store, viewport non-blank, Pause freezes, Ctrl+S exports TOML without moving the tree selection, Escape removes the selection overlay (pixel diff), tree click moves the gizmo, panel click focuses the canvas, pointer capture on axis drag (down/move/up), real X drag 32->40, drag keeps tracking outside the canvas, Ctrl+Z / Ctrl+Shift+Z undo/redo, real Alt-held drag snaps to exact 44.25, real Y and Z axis drags, **selected X/Y/Z axis tips and mid-lines render pure red `[255,0,0]`, green `[0,255,0]` and blue `[0,0,255]` (each main channel >= 200, the other two <= 60) and the three colours differ by >= 300 in L1**, inspector value box text focus + typed `41,32,0`, W/S/Escape, timeline Step/Overlay, timeline bar is one visible ordered non-overlapping row, focused range inputs own their arrow keys (timeline + material, swatch colour changes), Copy puts the saved TOML on the clipboard |
 | `editor` | `web/editor.html` | boots and status `running`, `#console` shows `engine booted: wasm abi 7`, WebGL `#screenGL` visible (`#screen` hidden), real rendered WebGL pixels via element screenshot + PNG decode, five side tabs switch distinct panel text, source textarea focus, Ctrl+F find bar (count, focus stays in find box while selecting, Enter jumps to next match without editing the source, Escape closes and returns focus), F1 reference from the source editor and from its filter, Escape closes it, F1 toggles, source edit + Ctrl+Enter hot-swap, WebGL still renders after the swap, share button copies a `#s=` link to the clipboard |
 | `export_bundle` | `/export/index.html` | title from `--title`, loader logs `LILA micro build ... abi 7`, 512x512 canvas non-blank, frames animate, keyboard input accepted |
 | `turbo_rush_source` | `demo/turbo_rush/turbo_rush_source.html` | title, full-screen canvas, menu screenshot non-blank/colourful, START with a driver name starts the race and hides the menu, the running game animates |
@@ -110,13 +110,31 @@ Screenshots of each page are written to `$OUT/shots` under the gate temp dir
    (404). They now point to `../demo/turbo_rush/turbo_rush_source.html` and
    `../web/{lila,lilac}.wasm`.
 
-## Known visual gap (not changed)
+## Gizmo colours (fixed in Slice 18)
 
-The editor gizmo/wire overlay is drawn with `0xFFFF0000`/`0xFF00FF00`/
-`0xFF0000FF` axes and a yellow/cyan wire box. On the default Mosaic night-sky
-profile the depth fog washes those colours toward the sky: the selected overlay
-changes about 220 viewport pixels and all three axes are pickable and
-draggable in Chromium, but the axis tips read as near-blue-grey
-(`~[109,131,155]`, `[108,132,155]`, `[106,127,152]`) instead of red/green/blue.
-Changing `present.defaults()` would move golden hashes, so this stays a logged
-visual limitation, not a gate assertion.
+The cart draws the gizmo inside the Mosaic scene, where the default night-sky
+depth fog washed its axis colours to blue-grey (`~[109,131,155]`,
+`[108,132,155]`, `[106,127,152]`). The fix is a screen-space overlay in
+`web/editor_host.js`: after `lila_present_frame` (pixel colour only, no scene
+change), `paintViewport()` draws the selected node's three axes again in
+canvas pixels with pure RGB `[255,0,0]`, `[0,255,0]`, `[0,0,255]` and 5x5
+handle squares with a dark ring, using the documented camera law
+(`docs/EDITOR_GIZMO.md`). It is active only when `lila_ui_tree_index(0) >= 0`
+and uses `lila_ui_gizmo_origin_x/y/z()`, the same origin as the wasm picker.
+`present.defaults()`, `web/lila.wasm`, the cart and every golden hash are
+unchanged. The fogged in-scene gizmo pixels are still drawn underneath, so the
+Node `captureMosaic` gizmo-pixel checks keep their meaning.
+
+Measured in Chromium at the projected axis tips and mid-lines (backing pixels,
+128x96 viewport): X tip `(83,16)` `[255,0,0]`, X mid `(76,16)` `[255,0,0]`;
+Y tip `(70,3)` `[0,255,0]`, Y mid `(70,9)` `[0,255,0]`; Z tip `(69,21)`
+`[0,0,255]`, Z mid `(69,18)` `[0,0,255]`. After Escape the same pixels return
+to the blue-grey scene (`[130,141,166]`, `[137,144,169]`, `[108,132,155]`,
+`[126,140,164]`, `[151,152,176]`, `[147,150,174]`).
+
+Anti-vacuous leg for this assertion: the `editor_app` sabotage serves
+`web/editor_host.js` with `GIZMO_OVERLAY_RGB` replaced by three identical
+fog-grey triplets `[109,131,155]`. The gate asserts that the mutated file was
+served (4 hits and the marker string), that the leg failed, and that the
+failure is the specific assertion
+`editor_app: selected X/Y/Z gizmo axis tips render pure red, green and blue`.

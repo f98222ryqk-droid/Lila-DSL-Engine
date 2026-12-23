@@ -936,3 +936,37 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   scaling (SwiftShader), key auto-repeat, IME, screen readers, real mobile
   browsers, gamepad/touch hardware, Google Fonts rendering of the old Turbo
   Rush page (external requests answered locally with empty bodies).
+
+## Slice 18 (2026-12-23) — true RGB gizmo axes (screen-space overlay)
+
+- Problem: the in-scene gizmo (0xFFFF0000/0xFF00FF00/0xFF0000FF) was washed
+  by the default Mosaic night-sky depth fog to blue-grey tips (~[109,131,155],
+  [108,132,155], [106,127,152]).
+- Decision (conservative, no hash movement): add a screen-space overlay in
+  `web/editor_host.js` `paintViewport()` after `lila_present_frame`. The
+  overlay draws only when `lila_ui_tree_index(0) >= 0`, uses
+  `lila_ui_gizmo_origin_x/y/z()` and the documented camera law, and stamps
+  3-px axis lines and 5x5 handle squares with a dark ring in pure RGB
+  [255,0,0]/[0,255,0]/[0,0,255] into the RGBA copy. Rejected alternatives:
+  per-primitive fog switch (none exists in the Mosaic style), colour headroom
+  (cannot exceed 1.0 and survive the fog), moving the camera or changing
+  `present.defaults()` (would move golden hashes). `web/lila.wasm`, the cart
+  and `present.zig` are unchanged.
+- Measured in Chromium: X tip (83,16) [255,0,0], X mid (76,16) [255,0,0];
+  Y tip (70,3) [0,255,0], Y mid (70,9) [0,255,0]; Z tip (69,21) [0,0,255],
+  Z mid (69,18) [0,0,255]. After Escape the pixels return to scene blue-grey
+  ([130,141,166] ... [147,150,174]).
+- Gate: `scripts/browser_pages.mjs` editor_app now asserts pure near-R/G/B
+  tips and mid-lines (main channel >= 200, others <= 60) and pairwise L1
+  distance >= 300. The editor_app sabotage now mutates
+  `GIZMO_OVERLAY_RGB` in served `web/editor_host.js` to fog-grey
+  [109,131,155] and the gate requires that exact new assertion to fail
+  (landed 4 hits + marker). No existing assertion changed or weakened.
+- Docs updated: `docs/EDITOR_GIZMO.md`, `docs/BROWSER_GATE.md` (no longer a
+  known gap), `STATE.md`, `WORKLOG.md`.
+- Sweep: cargo test 451 lib + 195 bin (2 ignored); state 90/90 + 9/9; fp
+  PASS; render --strict ALL GREEN; test_editor_gizmo 19/0; test_ui_controls
+  55/0; test_editor_shell 26/0; test_browser_pages PASS 101 FAIL 0 SKIP 0,
+  sabotage 9/9 landed+killed. No golden hash changed. NOT VERIFIED unchanged
+  (sound card, hardware GPU, auto-repeat/IME/screen readers/mobile devices,
+  gamepad/touch, Google Fonts rendering).

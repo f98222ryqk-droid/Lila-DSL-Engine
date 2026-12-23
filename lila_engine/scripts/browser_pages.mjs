@@ -517,6 +517,28 @@ async function legEditorApp(rec) {
       rec.ok("editor_app: tree click moves selection and the gizmo follows (Root/Child/Root)", hR0 === hSel && hR1 !== hR0 && hR0b === hR0, `${hSel} / ${hR1} / ${hR0b}`);
       rec.ok("editor_app: clicking the panel canvas moves DOM focus to it", (await a.page.evaluate(() => document.activeElement && document.activeElement.id)) === "panel");
 
+      // Slice 18: the screen-space gizmo overlay draws pure RGB axis colours
+      // (the in-scene gizmo alone is washed to blue-grey by the night-sky fog).
+      const axisSamples = [
+        { axis: "X", tip: project([40, 32, 0]), mid: project([36, 32, 0]) },
+        { axis: "Y", tip: project([32, 40, 0]), mid: project([32, 36, 0]) },
+        { axis: "Z", tip: project([32, 32, 8]), mid: project([32, 32, 4]) },
+      ];
+      const samplePts = axisSamples.flatMap((q) => [q.tip.map(Math.round), q.mid.map(Math.round)]);
+      const rgb = await a.page.evaluate((pts) => {
+        const c = document.getElementById("viewport");
+        const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+        return pts.map(([x, y]) => { const i = (y * c.width + x) * 4; return [d[i], d[i + 1], d[i + 2]]; });
+      }, samplePts);
+      const meas = axisSamples.map((q, i) => ({ axis: q.axis, tip: rgb[i * 2], mid: rgb[i * 2 + 1] }));
+      const near = (c, k) => c[k] >= 200 && c[(k + 1) % 3] <= 60 && c[(k + 2) % 3] <= 60;
+      const nearIdx = { X: 0, Y: 1, Z: 2 };
+      const nearOk = meas.every((m) => near(m.tip, nearIdx[m.axis]) && near(m.mid, nearIdx[m.axis]));
+      rec.ok("editor_app: selected X/Y/Z gizmo axis tips render pure red, green and blue", nearOk, JSON.stringify(meas));
+      const dist = (p, q) => Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2]);
+      const pairOk = dist(meas[0].tip, meas[1].tip) >= 300 && dist(meas[0].tip, meas[2].tip) >= 300 && dist(meas[1].tip, meas[2].tip) >= 300;
+      rec.ok("editor_app: the three gizmo axis colours are clearly different from each other", pairOk, `dXY=${dist(meas[0].tip, meas[1].tip)} dXZ=${dist(meas[0].tip, meas[2].tip)} dYZ=${dist(meas[1].tip, meas[2].tip)}`);
+
       // real mouse drag on the X axis: Root 32 -> 40
       const s1 = a.cc(project([32 + 8, 32, 0]));
       const t1 = a.cc(project([32 + 8 + (40 - 32), 32, 0]));
@@ -819,7 +841,12 @@ const legs = [
   ["turbo_rush_frozen", legTurboFrozen, { file: "web/turbo_rush.html", find: 'id="hud-frame"', replace: 'id="hud-framX"', root: REPO, url: "/web/turbo_rush.html" }],
   ["turbo_rush_live", legTurboLive, { file: "web/turbo_rush.html", find: 'id="screen"', replace: 'id="scren"', root: REPO, url: "/web/turbo_rush.html" }],
   ["ui_preview", legUiPreview, { file: "web/ui_preview.html", find: 'id="screen"', replace: 'id="scren"', root: REPO, url: "/web/ui_preview.html" }],
-  ["editor_app", legEditorApp, { file: "web/editor_app.html", find: 'id="copy"', replace: 'id="copx"', root: REPO, url: "/web/editor_app.html" }],
+  ["editor_app", legEditorApp, {
+    file: "web/editor_host.js", mutate: "/web/editor_host.js",
+    find: "const GIZMO_OVERLAY_RGB = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];",
+    replace: "const GIZMO_OVERLAY_RGB = [[109, 131, 155], [109, 131, 155], [109, 131, 155]];",
+    expectFail: "gizmo axis tips render pure", root: REPO, url: "/web/editor_app.html",
+  }],
   ["editor", legEditor, { file: "web/editor.html", find: 'id="status"', replace: 'id="statuX"', root: REPO, url: "/web/editor.html" }],
   ["export_bundle", legExport, { file: "loader.js", find: "ex.lila_init(blobPtr", replace: "ex.lila_initX(blobPtr", root: path.resolve(EXPORT), url: "/export/index.html" }],
   ["turbo_rush_source", legTurboSource, { file: "demo/turbo_rush/turbo_rush_source.html", find: 'id="startBtn"', replace: 'id="startBtX"', root: REPO, url: "/repo/demo/turbo_rush/turbo_rush_source.html" }],
@@ -842,7 +869,7 @@ for (const [name, fn, sab] of legs) {
 // really reached the browser, then assert the same leg FAILS on it.
 for (const [name, fn, sab] of legs) {
   console.log(`\n== SABOTAGE ${name}`);
-  const urlPath = new URL(sab.url, base).pathname;
+  const urlPath = new URL(sab.mutate || sab.url, base).pathname;
   const filePath = path.join(sab.root, sab.file);
   let orig = "";
   try { orig = fs.readFileSync(filePath, "utf8"); } catch (e) { orig = ""; }
@@ -865,13 +892,17 @@ for (const [name, fn, sab] of legs) {
   const hits = mutations.get(urlPath).hits - before;
   mutations.delete(urlPath);
   const landed = hits > 0;
-  const killed = rec.fail > 0;
+  const expect = sab.expectFail ? new RegExp(sab.expectFail) : null;
+  const expectHit = !expect || rec.fails.some((f) => expect.test(f));
+  const targetHit = rec.fails.find((f) => expect && expect.test(f)) || "";
+  const killed = rec.fail > 0 && expectHit;
   if (landed && killed) {
     sabotageOk++;
-    console.log(`SABOTAGE ${name}: LANDED (served mutated ${sab.file} ${hits}x, marker ${JSON.stringify(sab.replace)}) and KILLED the leg (${rec.fail} failures, first: ${(rec.fails[0] || "").slice(0, 110)})`);
+    console.log(`SABOTAGE ${name}: LANDED (served mutated ${sab.file} ${hits}x, marker ${JSON.stringify(sab.replace)}) and KILLED the leg (${rec.fail} failures${expect ? `; target assertion failed: ${targetHit.slice(0, 120)}` : `, first: ${(rec.fails[0] || "").slice(0, 110)}`})`);
   } else {
     sabotageBad++;
     if (!landed) console.log(`SABOTAGE ${name}: NOT LANDED — mutated bytes were never served (hits=${hits})`);
+    else if (!expectHit) console.log(`SABOTAGE ${name}: LANDED and the leg failed, but the expected assertion (${expect.source}) did NOT fail — anti-vacuous check failed`);
     else console.log(`SABOTAGE ${name}: LANDED but leg still PASSED (${rec.pass} pass) — vacuous leg!`);
   }
 }

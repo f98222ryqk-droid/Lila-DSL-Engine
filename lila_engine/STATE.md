@@ -2,6 +2,53 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-23 (b) — Slice 18: true RGB gizmo axes via screen-space overlay
+
+- **Problem**: the cart draws the editor gizmo inside the Mosaic scene, and
+  the default night-sky depth fog mixed the X/Y/Z axes toward the sky
+  (tips read `~[109,131,155]`, `[108,132,155]`, `[106,127,152]`).
+- **Choice**: draw the gizmo again after the scene pass, in canvas pixels, in
+  `web/editor_host.js` `paintViewport()` (docs: `docs/EDITOR_GIZMO.md`,
+  `docs/BROWSER_GATE.md`). `present.defaults()`, `web/lila.wasm`, the demo
+  cart and the golden hashes are unchanged. Why this option: there is no
+  per-primitive fog switch in the Mosaic style, and no colour above 1.0
+  survives the fog mix; moving the camera or `present.defaults()` would move
+  golden hashes. The overlay runs only when `lila_ui_tree_index(0) >= 0`,
+  reads `lila_ui_gizmo_origin_x/y/z()` (the same origin as the wasm picker),
+  projects origin + 8 on each axis with the documented camera law
+  (`cam3(28,12,-40)`, ut=1, vt=h/w) and stamps 3-px axis lines and 5x5 handle
+  squares with a dark ring in pure RGB `[255,0,0]`, `[0,255,0]`,
+  `[0,0,255]` into the RGBA copy before `putImageData`. The fogged in-scene
+  gizmo pixels are still drawn underneath, so the Node `captureMosaic`
+  gizmo-pixel checks keep their meaning.
+- **Measured in Chromium (128x96 viewport backing pixels)**: X tip `(83,16)`
+  `[255,0,0]`, X mid `(76,16)` `[255,0,0]`; Y tip `(70,3)` `[0,255,0]`,
+  Y mid `(70,9)` `[0,255,0]`; Z tip `(69,21)` `[0,0,255]`, Z mid `(69,18)`
+  `[0,0,255]`. After Escape the same pixels return to the blue-grey scene
+  (`[130,141,166]`, `[137,144,169]`, `[108,132,155]`, `[126,140,164]`,
+  `[151,152,176]`, `[147,150,174]`).
+- **Gate extension** (`scripts/browser_pages.mjs`): `editor_app` now asserts
+  that the selected X/Y/Z tips and mid-lines have their main channel >= 200
+  and the other two <= 60, and that each pair of axis colours differs by
+  >= 300 in L1. The `editor_app` sabotage serves `web/editor_host.js` with
+  `GIZMO_OVERLAY_RGB` replaced by three fog-grey `[109,131,155]` triplets;
+  the gate asserts the mutated file was served (4 hits + marker) and that the
+  exact new colour assertion fails (`[...tip [109,131,155]...]`). No existing
+  gate assertion was weakened or changed.
+- **Sweep before commit**: `cargo test --release` 451 lib + 195 bin pass
+  (2 ignored); `test_state_gate.sh` 90/90 hashes + 9/9 snapshots;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `test_editor_gizmo.sh` PASS 19 FAIL 0; `test_ui_controls.sh` PASS 55
+  FAIL 0; `test_editor_shell.sh` PASS 26 FAIL 0; `test_browser_pages.sh`
+  PASS **101** FAIL **0** SKIP **0** (editor_app 29 now) with sabotage
+  **9/9** landed+killed. No golden hash changed.
+- **Still NOT VERIFIED on this machine**: sound output (no sound card),
+  hardware GPU and real display scaling (SwiftShader only), key auto-repeat,
+  IME, screen readers, real mobile browsers, gamepad/touch hardware, Google
+  Fonts rendering of the old Turbo Rush page (external requests answered
+  locally with empty bodies).
+
+
 ## Run 2026-12-23 — Slice 17: real-browser Playwright gate + page fixes
 
 - **Playwright Chromium ran here**: Playwright 1.49.1 + Chromium 131 headless

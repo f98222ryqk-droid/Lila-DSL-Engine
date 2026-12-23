@@ -248,9 +248,19 @@ inspector text focus and typing, timeline layout and controls, material range
 keys and clipboard export. The grid is 128x96 with 1 gp = 1 canvas pixel at
 DPR 1.
 
-Gizmo colour note: the axes (`0xFFFF0000`/`0xFF00FF00`/`0xFF0000FF`) and wire
-boxes are drawn, visible as a ~220-pixel selection overlay and pickable on all
-three axes, but the default Mosaic night-sky depth fog washes the axis tips to
-near-blue-grey (`~[109,131,155]`, `[108,132,155]`, `[106,127,152]`) instead of
-red/green/blue. Changing `present.defaults()` would move golden hashes, so
-this is recorded as a known visual gap, not changed in this slice.
+Gizmo colours (Slice 18): the in-scene gizmo boxes (`0xFFFF0000`/
+`0xFF00FF00`/`0xFF0000FF`) and wire boxes are still drawn by the cart, but the
+default Mosaic night-sky depth fog mixes them toward the sky. There is no
+per-primitive fog switch and no colour headroom above 1.0 that survives the
+fog, and changing `present.defaults()` would move golden hashes. So
+`web/editor_host.js` `paintViewport()` now draws a screen-space overlay after
+`lila_present_frame`: for a selected node (`lila_ui_tree_index(0) >= 0`) it
+projects origin + 8 on each axis with the same camera law and stamps 3-px
+lines and 5x5 handle squares (with a dark ring) in pure RGB `[255,0,0]`,
+`[0,255,0]`, `[0,0,255]` into the RGBA copy before `putImageData`. The wasm
+and the cart are untouched. Measured in Chromium: axis tips/mid-lines read
+exact `[255,0,0]`, `[0,255,0]`, `[0,0,255]` and vanish on Escape (scene
+colours return, ~[108..151, 132..152, 155..176]). The Node `captureMosaic`
+checks still see the in-scene gizmo pixels; the real-browser gate asserts the
+pure RGB axis colours and the `editor_app` sabotage (fog-grey colour table
+served in `editor_host.js`) must make that exact assertion fail.
