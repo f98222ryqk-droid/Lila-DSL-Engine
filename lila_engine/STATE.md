@@ -2,6 +2,96 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-23 — Slice 17: real-browser Playwright gate + page fixes
+
+- **Playwright Chromium ran here**: Playwright 1.49.1 + Chromium 131 headless
+  shell in `$HOME/browser` (browsers under `$HOME/.cache/ms-playwright`). No
+  sudo: Chromium shared libs + DejaVu/Liberation fonts are extracted into
+  `$HOME/sysroot`, and `$HOME/.lila_browser_env` exports `LD_LIBRARY_PATH` and
+  `FONTCONFIG_FILE` (sourced by the gate). Without a fontconfig the renderer
+  crashed on any `<select>`; that is an environment gap, not a repo bug.
+  Chromium ran WebAssembly and WebGL2 through ANGLE/SwiftShader (software),
+  Canvas2D, and `navigator.clipboard` write/read on localhost with
+  `clipboard-read`/`clipboard-write` granted.
+- **New repeatable gate**: `scripts/test_browser_pages.sh` +
+  `scripts/browser_pages.mjs`; docs in `docs/BROWSER_GATE.md`. It exports
+  `demo/micro.lila` (`lilac export --target web`, 5 files, 1,081,610 B wasm),
+  serves `/web/`, `/export/`, `/repo/` over local HTTP, opens each page in a
+  fresh Chromium context, fails on any page error / `console.error` / HTTP
+  >= 400, and asserts real behaviour with real pointer, wheel, keyboard and
+  clipboard input plus canvas samples (2D `getImageData`; pure-JS PNG decode
+  for WebGL and full-page screenshots). External URLs (Google Fonts in the old
+  Turbo Rush page) get an empty local response, so the gate is offline-safe.
+- **Gate result (real run on this machine)**: normal legs PASS **99** FAIL **0**
+  SKIP **0** across 9 legs — `index` 5, `turbo_rush_frozen` 7,
+  `turbo_rush_live` 3, `ui_preview` 18, `editor_app` 27, `editor` 19,
+  `export_bundle` 5, `turbo_rush_source` 7, `lila_demo` 8. Anti-vacuous
+  sabotage: **9/9** mutated files asserted to have landed in the served bytes
+  (file pattern + server hit + marker) and each killed its leg.
+  `BROWSER PAGES GATE: PASS`.
+- **What the browser proved (highlights)**: `index.html` frame loop + 512x512
+  scene; `turbo_rush.html?auto=1&frame=150` ready, frame 150, framesRun 151,
+  seed 7, `stateHash 0x4A529B660BDE761B` (matches native pin), 512x384 scene
+  with 994 colours, HUD 150, same hash on second load; live rAF loop start
+  with a real `KeyX`; `ui_preview.html` backing = round(CSS x DPR) at DPR 1/2
+  (642x482 -> 1284x964), select toggle, tabs/slider click, wheel + drag on
+  scroll, short Tab taps focus order and Shift+Tab back, text typing, Tab
+  leaves text, clipboard round-trip, resize to 520 px refits backing and click
+  mapping; `editor_app.html` panel frame scaled 64x48 -> 422x317 (~130k of
+  133k non-black pixels outside the old 64x48 corner), Escape removes the
+  ~220-pixel selection overlay, real pointer capture down/move/up, X drag
+  32->40, drag keeps tracking outside the canvas, undo/redo, real Alt-held
+  snap to 44.25 (raw % 64 == 0), Y drag -> 33.5, Z drag -> 6, inspector value
+  box text focus + typed `41,32,0` -> `[41.0, 32.0, 0.0]`, W/S/Escape, timeline
+  Step/Overlay, one-row non-overlapping timeline layout, native range inputs
+  own their arrow keys (material swatch rgb(204,140,64) -> rgb(207,140,64)),
+  Copy == textarea TOML; `editor.html` WebGL `#screenGL` 534x448 non-blank
+  (239k non-black px, 66 colours), 5 tabs, find focus/count/Enter/Escape, F1
+  reference from src and filter + Escape/F1 close, source edit + Ctrl+Enter
+  hot-swap, WebGL still renders, share copies `#s=` link; exported bundle
+  title, log `LILA micro build ... abi 7`, 512x512 animated frame; old
+  `turbo_rush_source.html` menu + START (after a driver name) hides the menu
+  and the race animates; `lila_demo.html` iframe loads the WebGL game, Lila
+  tab boots to `running frame N`.
+- **Bugs fixed (all in page/demo files, no engine code change)**:
+  1. `web/ui_host.js`: a focused DOM form control (`INPUT`/`TEXTAREA`/`SELECT`/
+     `BUTTON`) keeps its keys; pointerdown on the canvas focuses it again.
+  2. `web/ui_host.js`: key taps shorter than one frame are latched until one
+     `pollInput()` write, then the pending release lands.
+  3. `web/editor_host.js`: `paintPanel()` scales the 64x48 UI frame to the
+     panel backing (scratch canvas, `imageSmoothingEnabled=false`; Node mock
+     keeps `putImageData`).
+  4. `web/editor.html`: F1 reference and Escape-close work before the
+     text-field early return (from src, find box and reference filter).
+  5. `web/editor.html`: find-as-you-type kept focus in the find box; before,
+     it stole focus into `src`, so Enter inserted a newline / could corrupt
+     the source.
+  6. `demo/editor_kit.lila` + rebuilt `web/editor_kit.libyte` (12,452 B):
+     tree-step `S` is ignored while `editor_save` is pressed, so Ctrl+S no
+     longer moves the tree selection.
+  7. `turbo_rush/lila_demo.html`: iframe -> `../demo/turbo_rush/turbo_rush_source.html`,
+     lazy boot -> `../web/lila.wasm` and `../web/lilac.wasm` (the old relative
+     paths 404'd and raised page errors).
+- **Known visual gap (documented, not changed)**: the gizmo axis/wire overlay
+  renders (about 220 px changed when deselected) and is pickable/draggable on
+  X, Y and Z, but the default Mosaic night-sky depth fog washes the axis
+  colours to near-blue-grey (`~[109,131,155]`, `[108,132,155]`,
+  `[106,127,152]`) instead of red/green/blue. Changing `present.defaults()`
+  would move golden hashes, so `docs/EDITOR_GIZMO.md` and
+  `docs/BROWSER_GATE.md` record it as a known visual limitation.
+- **Other gates before commit**: `cargo test --release` 451 lib + 195 bin pass
+  (2 ignored); `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh`
+  PASS; `render_gate.sh --strict` ALL GREEN; `test_ui_controls.sh` PASS 55
+  FAIL 0; `test_editor_shell.sh` PASS 26 FAIL 0; `test_editor_gizmo.sh` PASS
+  19 FAIL 0; `input_shim_test.mjs` 14/14. No golden hash or existing gate
+  assertion changed.
+- **NOT VERIFIED on this machine**: sound output (no sound card; audio objects
+  are created and the loop runs); hardware GPU rendering and real display
+  scaling (SwiftShader only); key auto-repeat, IME text entry, screen readers,
+  real mobile browsers; real gamepad and touch hardware; Google Fonts
+  rendering of the old Turbo Rush page (external requests answered locally
+  with empty bodies); the 3-strike rule was not needed.
+
 
 ## Run 2026-12-20 (d) — OmniOpt v2.62.5: zero-malloc hot loops, interned ops
 

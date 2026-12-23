@@ -237,5 +237,20 @@ input map now accepts the combined modifier string `"ctrl+shift"` for redo.
 The Node gate `scripts/test_editor_gizmo.sh` drives these through synthetic DOM
 events and proves: only-X drag, exact 0.25 Alt snap, byte-identical transform
 hash after undo, redo re-apply, 64-step bound with the oldest step dropped, and
-a far-pointer pick miss. A real browser still needs a person to check pointer
-capture feel, CSS/DPR scaling, visual gizmo colours, and real key repeat.
+a far-pointer pick miss.
+
+Real-browser leg `editor_app` in `scripts/test_browser_pages.sh` (Playwright
+Chromium, see `docs/BROWSER_GATE.md`) now proves in a real browser: pointer
+capture on `pointerdown` (released on `pointerup`), real mouse drags on the X,
+Y and Z axis handles, a drag that keeps tracking after the pointer leaves the
+canvas, real Alt-held snap to an exact 0.25 multiple (`44.25`), undo/redo,
+inspector text focus and typing, timeline layout and controls, material range
+keys and clipboard export. The grid is 128x96 with 1 gp = 1 canvas pixel at
+DPR 1.
+
+Gizmo colour note: the axes (`0xFFFF0000`/`0xFF00FF00`/`0xFF0000FF`) and wire
+boxes are drawn, visible as a ~220-pixel selection overlay and pickable on all
+three axes, but the default Mosaic night-sky depth fog washes the axis tips to
+near-blue-grey (`~[109,131,155]`, `[108,132,155]`, `[106,127,152]`) instead of
+red/green/blue. Changing `present.defaults()` would move golden hashes, so
+this is recorded as a known visual gap, not changed in this slice.

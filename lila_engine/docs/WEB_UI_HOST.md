@@ -189,3 +189,13 @@ TOML save bridge:
   Node synthetic DOM tests prove the host logic only; a real browser still
   has to prove pointer hit-testing, keyboard focus, clipboard permission and
   canvas presentation.
+- Real-browser verification (`docs/BROWSER_GATE.md`, `scripts/test_browser_pages.sh`,
+  Playwright Chromium): covered in Chromium 131 headless. Two host bugs found
+  and fixed there: (1) a focused DOM form control (`INPUT`/`TEXTAREA`/`SELECT`/
+  `BUTTON`) now keeps its keys — the UI layer ignores those targets and a
+  pointerdown on the canvas explicitly focuses it; (2) a key pressed and
+  released between two frames is latched until one `pollInput()` write, so
+  short taps and taps in text focus are not dropped. `editor_host.js`
+  `paintPanel()` now scales the 64x48 frame to the panel backing store.
+  Sound output, gamepad/touch hardware, IME and hardware GPU are NOT VERIFIED
+  on the cloud machine (see BROWSER_GATE.md).

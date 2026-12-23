@@ -106,6 +106,13 @@ export function createUiHost(opts = {}) {
 
   const heldKeys = new Set();
   const consumedKeys = new Set();
+  // Short taps: a raw key pressed and released between two frames must still
+  // reach the engine for one frame. pendingDown maps held -> code for keys
+  // currently held; sampled marks keys a poll has already written; keyup of
+  // an unsampled key defers the clear until after the next write.
+  const pendingDown = new Map();
+  const sampled = new Set();
+  const pendingRelease = [];
   let active = null; // { source:'pointer'|'touch', id, ownerId, lastX, lastY }
   let textShiftId = -1;
   let sabotageLanded = false;
@@ -202,6 +209,12 @@ export function createUiHost(opts = {}) {
     const pid = e.pointerId === undefined ? 1 : e.pointerId;
     const m = map(e.clientX, e.clientY, false);
     if (!m.inside) return; // outside canvas is neutral: no down, no focus
+    // Pointerdown is prevented below, so the browser would not move DOM focus
+    // here; do it ourselves so keys reach the game after a click on the panel
+    // (and leave any focused DOM form control).
+    if (typeof canvas.focus === "function" && typeof document !== "undefined" && document.activeElement !== canvas) {
+      try { canvas.focus({ preventScroll: true }); } catch (_) {}
+    }
     const hit = hitAt(m.x, m.y);
     forwardPointer(m.x, m.y, 1);
     if (hit >= 0) beginCapture("pointer", pid, hit, m.x, m.y);
@@ -353,8 +366,40 @@ export function createUiHost(opts = {}) {
     return undefined;
   }
 
+  // A focused DOM form control (range, button, select, textarea) owns its own
+  // keys: the global game layer must not steal arrows/Space/Tab from it.
+  function isDomControl(e) {
+    const t = e && e.target;
+    if (!t || t === canvas) return false;
+    const tag = typeof t.tagName === "string" ? t.tagName.toUpperCase() : "";
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" ||
+      tag === "OPTION" || t.isContentEditable === true;
+  }
+
+  function rawKeyDown(held, code) {
+    if (!code || !input || !setKey(input.raw, code, true)) return false;
+    for (let i = pendingRelease.length - 1; i >= 0; i--) {
+      if (pendingRelease[i].held === held) pendingRelease.splice(i, 1);
+    }
+    pendingDown.set(held, code);
+    sampled.delete(held);
+    return true;
+  }
+
+  function rawKeyUp(held, code) {
+    if (!code || !input) return false;
+    if (pendingDown.has(held) && !sampled.has(held)) {
+      pendingRelease.push({ held, code });
+      return true;
+    }
+    pendingDown.delete(held);
+    sampled.delete(held);
+    return setKey(input.raw, code, false);
+  }
+
   function onKeyDown(e) {
     if (isReadOnly()) return;
+    if (isDomControl(e)) return;
     const code = e.code || "";
     const held = code || e.key || "";
     if (!held) return;
@@ -369,7 +414,7 @@ export function createUiHost(opts = {}) {
       // Keep Shift in the raw pool so Shift+Tab (ui_focus_prev) still works,
       // and drive text selection directly.
       setTextShift(true, tf);
-      if (code && input) setKey(input.raw, code, true);
+      rawKeyDown(held, code);
       if (opts.preventDefault !== false) prevent(e);
       return;
     }
@@ -379,17 +424,18 @@ export function createUiHost(opts = {}) {
       if (opts.preventDefault !== false) prevent(e);
       return;
     }
-    if (code && input && setKey(input.raw, code, true)) {
+    if (rawKeyDown(held, code)) {
       if (opts.preventDefault !== false) prevent(e);
     }
   }
 
   function onKeyUp(e) {
+    if (isDomControl(e)) return;
     const code = e.code || "";
     const held = code || e.key || "";
     heldKeys.delete(held);
     if (isShift(e)) {
-      if (code && input) setKey(input.raw, code, false);
+      rawKeyUp(held, code);
       setTextShift(false);
       return;
     }
@@ -398,7 +444,7 @@ export function createUiHost(opts = {}) {
       if (opts.preventDefault !== false) prevent(e);
       return;
     }
-    if (code && input && setKey(input.raw, code, false)) {
+    if (rawKeyUp(held, code)) {
       if (opts.preventDefault !== false) prevent(e);
     }
   }
@@ -406,6 +452,9 @@ export function createUiHost(opts = {}) {
   function onBlur() {
     heldKeys.clear();
     consumedKeys.clear();
+    pendingDown.clear();
+    sampled.clear();
+    pendingRelease.length = 0;
     setTextShift(false);
     if (input) {
       input.raw.keysLo = 0;
@@ -437,6 +486,17 @@ export function createUiHost(opts = {}) {
     if (input) {
       input.poll();
       if (typeof rawPool === "number" && rawPool >= 0) input.writeTo(ex, rawPool);
+      // The frame saw these keys; releases that arrived before the write land
+      // now, so a short tap is visible for exactly one frame.
+      for (const held of pendingDown.keys()) sampled.add(held);
+      if (pendingRelease.length) {
+        for (const r of pendingRelease) {
+          setKey(input.raw, r.code, false);
+          pendingDown.delete(r.held);
+          sampled.delete(r.held);
+        }
+        pendingRelease.length = 0;
+      }
     }
     return input ? input.raw : null;
   }

@@ -1755,16 +1755,18 @@ function findRun() {
   $("findcnt").textContent = findState.ranges.length
     ? (findState.cur + 1 || 1) + "/" + findState.ranges.length : "0";
   queueRender();
-  if (findState.ranges.length) findGo(0);
+  // Keep focus in the find box while the user is typing there; otherwise the
+  // next keystroke (Enter = next match, or more query text) would go to src.
+  if (findState.ranges.length) findGo(0, document.activeElement === $("findin"));
 }
-function findGo(dir) {
+function findGo(dir, keepFocus) {
   if (!findState.ranges.length) return;
   // cur starts at -1 ("no selection yet"); a forward jump from -1 lands on
   // match 0, a backward jump on the LAST match (editor convention)
   if (findState.cur < 0) findState.cur = dir >= 0 ? 0 : findState.ranges.length - 1;
   else findState.cur = (findState.cur + dir + findState.ranges.length) % findState.ranges.length;
   const [s, e] = findState.ranges[findState.cur];
-  src.focus();
+  if (!keepFocus) src.focus();
   src.setSelectionRange(s, e);
   const line = src.value.slice(0, s).split("\n").length;
   src.scrollTop = Math.max(0, (line - 4) * 19.5);
@@ -1789,7 +1791,7 @@ $("findin").addEventListener("input", () => {
   findState.timer = setTimeout(() => { findState.q = $("findin").value; findRun(); }, 120);
 });
 $("findin").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { e.preventDefault(); findGo(e.shiftKey ? -1 : 1); }
+  if (e.key === "Enter") { e.preventDefault(); findGo(e.shiftKey ? -1 : 1, true); }
   if (e.key === "Escape") { e.preventDefault(); closeFind(); }
 });
 $("findnext").onclick = () => findGo(1);
@@ -2154,13 +2156,17 @@ function rebuildKeyMap() {
   keyMap = Object.keys(m).length ? m : LEGACY;
 }
 addEventListener("keydown", (e) => {
+  // Reference help is global: F1 opens/closes it from the source editor and
+  // the filter box too, and Escape closes it while focus is inside it. These
+  // must run before the text-field early return.
+  if (e.code === "F1") { e.preventDefault(); $("ref").classList.contains("open") ? refClose() : refOpen(); return; }
+  if (e.key === "Escape" && $("ref").classList.contains("open")) { e.preventDefault(); refClose(); return; }
   if (e.target === src || e.target === $("findin") || e.target === $("refin") || e.target.tagName === "SELECT") return;
   const bit = keyMap[e.code];
   if (bit) { inputMask |= bit; e.preventDefault(); unlockAudio(); }
   if (e.code === "KeyP") { togglePause(); }
   if (e.code === "F5") { e.preventDefault(); saveState(); }
   if (e.code === "F9") { e.preventDefault(); loadState(); }
-  if (e.code === "F1") { e.preventDefault(); $("ref").classList.contains("open") ? refClose() : refOpen(); }
 });
 addEventListener("keyup", (e) => {
   const bit = keyMap[e.code];

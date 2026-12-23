@@ -40,7 +40,7 @@ Paths are relative to the repository root, `lila_engine/`.
 | `scripts/` | Build scripts, the gate scripts, probes and fixtures. |
 | `demo/` | Sample carts (`.lila`), host-language examples in `demo/front/`, FORGE fixtures in `demo/forge_*`. |
 | `docs/` | Language, spec, render and notes documents, plus this map and the references. |
-| `web/` | Browser editor (`editor.html`), `index.html`, the engine wasm `lila.wasm`, the compiler wasm `lilac.wasm`. |
+| `web/` | Browser editor (`editor.html`), `index.html`, the engine wasm `lila.wasm`, the compiler wasm `lilac.wasm`. Real-browser gate: `scripts/test_browser_pages.sh` + `scripts/browser_pages.mjs`, documented in `docs/BROWSER_GATE.md` (Playwright Chromium; covers `web/`, the exported web bundle, `demo/turbo_rush/turbo_rush_source.html` and `turbo_rush/lila_demo.html`). |
 | `hosting/` | The C header `include/lila.h`, a C host example, Unity and Unreal bridges, lockstep netcode reference. |
 | `build/` | Output of the render gate: `build/render_gate/<variant>/generated_renderer.zig`, `.wgsl`, `render_manifest.json`, plus a cache. |
 | `turbo_rush/` | A TypeScript sample game and its transpiler bundle. Not part of the engine build. |

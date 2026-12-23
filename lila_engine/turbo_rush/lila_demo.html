@@ -245,7 +245,7 @@
 <!-- ============================================================ -->
 <section class="tab-panel active" data-panel="play">
   <h2>Play Turbo Rush <span class="sub">the original WebGL/TS game — exactly as uploaded</span></h2>
-  <iframe id="play-frame" src="turbo-rush.html"></iframe>
+  <iframe id="play-frame" src="../demo/turbo_rush/turbo_rush_source.html"></iframe>
   <div class="play-info">
     This is <code>turbo-rush.html</code> running natively in your browser via WebGL.
     Hold <b>←/→</b> or <b>A/D</b> to steer · hold <b>SPACE</b> or <b>W</b> or the ⚡ button for turbo ·
@@ -449,7 +449,7 @@ async function fetchText(name) {
 let cex = null, cmem = null;
 async function compileInBrowser(text) {
   if (!cex) {
-    const bytes = await fetchBytes("lilac.wasm");
+    const bytes = await fetchBytes("../web/lilac.wasm");
     const mod = await WebAssembly.instantiate(bytes, {});
     cex = mod.instance.exports; cmem = cex.memory;
   }
@@ -479,7 +479,7 @@ function remakeViews() {
 }
 
 async function bootEngine(cart) {
-  const wasmBytes = await fetchBytes("lila.wasm");
+  const wasmBytes = await fetchBytes("../web/lila.wasm");
   const mod = await WebAssembly.instantiate(wasmBytes, {});
   ex = mod.instance.exports;
   for (const need of ["memory", "lila_init", "lila_frame", "lila_input_set",

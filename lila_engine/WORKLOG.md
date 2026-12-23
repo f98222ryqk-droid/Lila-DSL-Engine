@@ -895,3 +895,44 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   Android/iOS targets or real OS install; no signing/installer/icon/metadata
   packaging; no soul/forge asset pack in export; ZIP only checked via Python
   `zipfile`.
+
+## Slice 17 (2026-12-23) — real-browser Playwright gate and browser-found page fixes
+
+- Added `scripts/test_browser_pages.sh` + `scripts/browser_pages.mjs` and
+  `docs/BROWSER_GATE.md`: Playwright Chromium loads `web/index.html`,
+  `web/turbo_rush.html` (frozen frame 150 and live), `web/ui_preview.html`,
+  `web/editor_app.html`, `web/editor.html`, an exported `demo/micro.lila` web
+  bundle, `demo/turbo_rush/turbo_rush_source.html` and
+  `turbo_rush/lila_demo.html` over local HTTP. Any page error, `console.error`
+  or HTTP >= 400 fails. Each of the 9 legs has a sabotage twin: a mutated
+  served file must be proven to have landed (pattern, server hit, marker) and
+  must make the leg fail.
+- Result: normal checks PASS 99 FAIL 0 SKIP 0; sabotage 9/9 landed + killed;
+  `BROWSER PAGES GATE: PASS`.
+- Environment choices (logged as conservative): Playwright 1.49.1 + Chromium
+  131 installed in `$HOME/browser`; Chromium shared libraries and fonts
+  extracted without root into `$HOME/sysroot`; `$HOME/.lila_browser_env`
+  exports `LD_LIBRARY_PATH`/`FONTCONFIG_FILE`. Fontconfig was required to stop
+  the renderer crashing on `<select>`; this is an environment fix only.
+- Browser-found bugs fixed in page/demo files (no engine change): DOM form
+  controls keep their keys and canvas pointerdown refocuses the canvas
+  (`web/ui_host.js`); short key taps latch until one poll write
+  (`web/ui_host.js`); panel frame scaled to the panel backing
+  (`web/editor_host.js`); F1 reference and Escape-close reachable from text
+  fields (`web/editor.html`); find-as-you-type keeps focus in the find box
+  (`web/editor.html`); tree-step `S` ignored while `editor_save` is pressed
+  (`demo/editor_kit.lila`, rebuilt `web/editor_kit.libyte`); `lila_demo.html`
+  iframe and lazy wasm paths fixed (were 404).
+- Known visual gap logged, not changed: gizmo axes are pickable and the
+  selection overlay draws (~220 px) but the default Mosaic fog washes the
+  axis colours to blue-grey; changing `present.defaults()` would move golden
+  hashes. Documented in `docs/EDITOR_GIZMO.md` / `docs/BROWSER_GATE.md`.
+- Gates before commit: `cargo test --release` 451 lib + 195 bin (2 ignored),
+  state 90/90 + 9/9, `test_fp_rules.sh` PASS, `render_gate.sh --strict` ALL
+  GREEN, `test_ui_controls.sh` 55/0, `test_editor_shell.sh` 26/0,
+  `test_editor_gizmo.sh` 19/0, `input_shim_test.mjs` 14/14. No golden hash or
+  existing gate assertion changed.
+- NOT VERIFIED: sound output (no sound card), hardware GPU/real display
+  scaling (SwiftShader), key auto-repeat, IME, screen readers, real mobile
+  browsers, gamepad/touch hardware, Google Fonts rendering of the old Turbo
+  Rush page (external requests answered locally with empty bodies).

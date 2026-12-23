@@ -648,7 +648,7 @@ fn update() {
     }
   }
   if (action_just_pressed(#editor_sel_up)) { call dom_ui_tree_step(0, -1); }
-  if (action_just_pressed(#editor_sel_down)) { call dom_ui_tree_step(0, 1); }
+  if (action_just_pressed(#editor_sel_down) && !action_pressed(#editor_save)) { call dom_ui_tree_step(0, 1); }
   if (action_just_pressed(#editor_clear)) {
     call dom_ui_set_tree(0, 0, -1);
     call dom_ui_tree_changed(0);

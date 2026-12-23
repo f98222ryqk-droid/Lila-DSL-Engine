@@ -36,6 +36,8 @@ export function createEditorHost(opts = {}) {
 
   let lastSaveSeq = typeof ex.lila_ui_editor_save_seq === "function" ? ex.lila_ui_editor_save_seq() : 0;
   let buf = null;
+  let panelScratch = null;
+  let panelScratchCtx = null;
 
   function ensureMosaicBuf() {
     if (buf) return buf;
@@ -60,7 +62,27 @@ export function createEditorHost(opts = {}) {
     if (!ctx) return;
     const fr = uiHost.readFrameRgba();
     if (!fr || !fr.bytes) return;
-    if (typeof ImageData === "function") ctx.putImageData(new ImageData(fr.bytes, fr.width, fr.height), 0, 0);
+    const img = typeof ImageData === "function" ? new ImageData(fr.bytes, fr.width, fr.height) : null;
+    // The UI frame is 64x48; the panel canvas backing store is CSS size x DPR.
+    // Scale the frame up (nearest neighbour) so it fills the panel instead of
+    // sitting 64x48 in the top-left corner. Node mocks have no document and
+    // fall through to the unscaled putImageData.
+    if (img && typeof document !== "undefined" && typeof document.createElement === "function" &&
+        typeof ctx.drawImage === "function") {
+      if (!panelScratch) {
+        panelScratch = document.createElement("canvas");
+        panelScratch.width = fr.width;
+        panelScratch.height = fr.height;
+        panelScratchCtx = panelScratch.getContext("2d");
+      }
+      panelScratchCtx.putImageData(img, 0, 0);
+      if (typeof ctx.setTransform === "function") ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(panelScratch, 0, 0, panelScratch.width, panelScratch.height,
+                    0, 0, panelCanvas.width, panelCanvas.height);
+      return;
+    }
+    if (img) ctx.putImageData(img, 0, 0);
   }
 
   function paintViewport() {
