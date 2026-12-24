@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turbo Rush — Original vs Lila (compare)</title>
+<style>
+  :root { color-scheme: dark; --bg:#050709; --panel:#0b0e12; --panel2:#131820; --border:#234; --border2:#345;
+          --fg:#cde; --fg2:#9cf; --muted:#789; --ok:#8f8; --warn:#fc6; --err:#f88; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; padding:0; background:var(--bg); color:var(--fg);
+    font:13px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,"Courier New",monospace; }
+  body { min-width:1100px; }
+  header { background:linear-gradient(180deg,#0e1622,#07090f); border-bottom:1px solid var(--border2);
+    padding:10px 18px; display:flex; align-items:baseline; gap:16px; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:16px; letter-spacing:.04em; color:var(--fg2); }
+  header .sub { color:var(--muted); font-size:11px; }
+  main { padding:14px 18px 28px; display:flex; flex-direction:column; gap:12px; }
+  .controls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:10px 12px;
+    background:var(--panel); border:1px solid var(--border); border-radius:4px; }
+  .controls label { color:var(--muted); font-size:12px; display:inline-flex; align-items:center; gap:5px; }
+  button { background:var(--panel2); color:var(--fg); border:1px solid var(--border2); border-radius:3px;
+    padding:5px 12px; font:inherit; font-size:12px; cursor:pointer; }
+  button:hover { border-color:var(--fg2); background:#1a2434; }
+  button.primary { background:#1a3a5e; border-color:var(--fg2); color:var(--fg2); }
+  input[type=number] { width:84px; background:#07090f; color:var(--fg); border:1px solid var(--border2);
+    border-radius:3px; padding:4px 6px; font:inherit; font-size:12px; }
+  #ctl-status { color:var(--muted); margin-left:auto; font-size:12px; }
+  #keys-state { color:var(--muted); font-size:12px; }
+  .verdict { padding:10px 14px; border-radius:4px; font-size:15px; font-weight:700; letter-spacing:.03em;
+    border:1px solid var(--border); background:#0a0d12; }
+  .verdict.diff { color:var(--err); border-color:#a55; background:#220b0b; }
+  .verdict.match { color:var(--ok); border-color:#5a5; background:#0b220b; }
+  .verdict small { font-weight:400; font-size:12px; letter-spacing:0; color:var(--fg); margin-left:10px; }
+  .stage { display:grid; grid-template-columns:512px 512px; gap:16px; justify-content:center; }
+  .pane { display:flex; flex-direction:column; gap:4px; }
+  .pane .title { color:var(--fg2); font-size:12px; letter-spacing:.03em; }
+  .pane .title b { color:var(--warn); }
+  .pane iframe { width:512px; height:384px; border:0; outline:1px solid var(--border2); background:#000; display:block; }
+  .stats { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:4px; padding:10px 12px; }
+  .card h2 { margin:0 0 6px; font-size:12px; color:var(--fg2); letter-spacing:.04em; font-weight:600; }
+  .card .row { display:flex; justify-content:space-between; gap:10px; font-size:12px; padding:1px 0; }
+  .card .row span:first-child { color:var(--muted); }
+  .card .row span:last-child { color:var(--fg); text-align:right; word-break:break-all; }
+  .card .row b { color:var(--fg2); font-weight:600; }
+  #diff-canvas { width:256px; height:192px; image-rendering:pixelated; border:1px solid var(--border2);
+    background:#000; display:block; }
+  .legend { display:flex; align-items:center; gap:8px; margin-top:6px; color:var(--muted); font-size:11px; }
+  .legend .bar { flex:1; height:8px; border-radius:2px;
+    background:linear-gradient(90deg,#06080c 0%,#474f9c 14%,#ffb04d 55%,#ffd23f 80%,#fff 100%); }
+  .note { color:var(--muted); font-size:11px; line-height:1.6; }
+</style>
+</head>
+<body>
+<header>
+  <h1>TURBO RUSH — <span style="color:#fc6">Original WebGL</span> vs <span style="color:#9cf">Lila transpiled</span></h1>
+  <span class="sub">same seed · same input · same frame · real pixel + state comparison</span>
+</header>
+<main>
+  <div class="controls">
+    <label>seed <input id="seed" type="number" value="7" min="0" step="1"></label>
+    <button id="btn-restart" class="primary">⟲ Start / Restart</button>
+    <button id="btn-play">▶ Play</button>
+    <button id="btn-step">⏭ Step</button>
+    <label>frame <input id="go-frame" type="number" value="150" min="0" step="1"></label>
+    <button id="btn-go">⏩ Go to frame (stop)</button>
+    <span id="keys-state">keys: none</span>
+    <span id="ctl-status">booting…</span>
+  </div>
+
+  <div id="verdict" class="verdict">booting…</div>
+
+  <div class="stage">
+    <div class="pane">
+      <div class="title"><b>LEFT</b> — original WebGL game (demo/turbo_rush/turbo_rush_source.html)</div>
+      <iframe id="orig-frame" title="Original Turbo Rush"></iframe>
+    </div>
+    <div class="pane">
+      <div class="title"><b>RIGHT</b> — Lila cart on lila.wasm (web/turbo_rush.html, cart turbo_rush_s3.libyte)</div>
+      <iframe id="lila-frame" src="turbo_rush.html?compare=1" title="Lila Turbo Rush"></iframe>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="card">
+      <h2>FRAMES</h2>
+      <div class="row"><span>frame</span><span><b id="m-frame-o">–</b> / <b id="m-frame-l">–</b></span></div>
+      <div class="row"><span>state hash original</span><span id="m-hash-o">–</span></div>
+      <div class="row"><span>state hash Lila</span><span id="m-hash-l">–</span></div>
+      <div class="row"><span>seed</span><span id="m-seed">7</span></div>
+    </div>
+    <div class="card">
+      <h2>HUD VALUES (what each version shows)</h2>
+      <div class="row"><span>original</span><span id="m-hud-o">–</span></div>
+      <div class="row"><span>Lila</span><span id="m-hud-l">–</span></div>
+      <div class="row"><span>input</span><span id="m-input">–</span></div>
+    </div>
+    <div class="card">
+      <h2>PIXEL DIFF (512×384 canvas pixels)</h2>
+      <div class="row"><span>identical pixels</span><span><b id="m-ident">–</b></span></div>
+      <div class="row"><span>different pixels</span><span><b id="m-diff">–</b></span></div>
+      <div class="row"><span>max channel delta</span><span><b id="m-max">–</b></span></div>
+      <div class="row"><span>mean abs channel delta</span><span id="m-mean">–</span></div>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="card" style="grid-column: 1 / 2;">
+      <h2>DIFF HEAT MAP</h2>
+      <canvas id="diff-canvas" width="512" height="384"></canvas>
+      <div class="legend"><span>same</span><span class="bar"></span><span>max delta</span></div>
+    </div>
+    <div class="card" style="grid-column: 2 / 4;">
+      <h2>HOW THIS PAGE MEASURES</h2>
+      <div class="note" id="how-note">
+        Both games run one fixed 60 Hz tick at a time. The left side is the unmodified original game
+        (pinned file) loaded in memory with a test clock: its <code>requestAnimationFrame</code>,
+        <code>performance.now</code>, <code>Math.random</code> and <code>localStorage</code> are replaced
+        so a run is seeded, deterministic and steppable, and the quiz popup is off (the Lila cart has no quiz).
+        The right side is <code>web/turbo_rush.html?compare=1</code> (manual step mode; same cart, same wasm).
+        Seed N seeds the original's <code>Math.random</code> and enters the Lila side through the runner's
+        convention (XOR-mix into the first 8 input words; the cart's pause bit is masked off because Pause
+        is the shared transport here, and frame 0 always sends the fire/start bit).
+        Each tick sends the same input mask/keys to both. Pixels are read from both 512×384 canvases
+        (original WebGL canvas vs Lila canvas, which includes its drawn HUD; the original HUD is DOM, so it
+        is not in the pixels). A verdict of MATCH (exact) requires 100% identical pixels, max delta 0 and
+        equal compared state values (frame, score, speed, coins). Any difference gives DIFF.
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+(() => {
+"use strict";
+const W = 512, H = 384;
+const LEFT_SRC = "../demo/turbo_rush/turbo_rush_source.html";
+const $ = (id) => document.getElementById(id);
+const origIframe = $("orig-frame"), lilaIframe = $("lila-frame");
+const seedInput = $("seed"), goFrameInput = $("go-frame");
+
+let origSrcText = null;
+let seed = 7;
+let curFrame = -1;
+let running = false;
+let held = { left: false, right: false, boost: false };
+let sentKeys = new Set();
+let last = null;
+let rafId = 0, lastT = 0, acc = 0;
+let busy = false;
+
+// ---------------------------------------------------------------- original test shim
+// Runs inside the original page BEFORE its own script. It only replaces host APIs
+// (clock, rAF, random, storage, audio, WebGL preserveDrawingBuffer); the game code
+// and the file on disk are untouched.
+function origShim(SEED) {
+  "use strict";
+  function mkRandom(s) {
+    let a = s >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  Math.random = mkRandom(SEED);
+  let vnow = 0;
+  performance.now = function () { return vnow; };
+  const queue = new Map();
+  let nextId = 1;
+  window.requestAnimationFrame = function (cb) { const id = nextId++; queue.set(id, cb); return id; };
+  window.cancelAnimationFrame = function (id) { queue.delete(id); };
+  window.__ORIG_STEP__ = function (ms) {
+    vnow += ms;
+    const cbs = [];
+    for (const cb of queue.values()) cbs.push(cb);
+    queue.clear();
+    for (let i = 0; i < cbs.length; i++) {
+      try { cbs[i](vnow); }
+      catch (e) { (window.__ORIG_ERRORS__ = window.__ORIG_ERRORS__ || []).push(String((e && e.stack) || e)); }
+    }
+    return window.__ORIG_HOOK__ ? window.__ORIG_HOOK__.state() : null;
+  };
+  // No sound device in the comparison: initAudio() returns early when no ctor exists.
+  try { window.AudioContext = undefined; window.webkitAudioContext = undefined; } catch (e) {}
+  // Isolated in-memory storage: no shared localStorage, quiz off (tr_quiz = '0').
+  const store = new Map();
+  const fakeStorage = {
+    getItem: function (k) { if (store.has(k)) return store.get(k); return k === "tr_quiz" ? "0" : null; },
+    setItem: function (k, v) { store.set(String(k), String(v)); },
+    removeItem: function (k) { store.delete(String(k)); },
+    clear: function () { store.clear(); },
+    key: function (i) { return Array.from(store.keys())[i] || null; },
+    get length() { return store.size; },
+  };
+  try { Object.defineProperty(window, "localStorage", { value: fakeStorage, configurable: true }); }
+  catch (e) { /* leave real storage if it cannot be replaced */ }
+  // Keep the WebGL drawing buffer readable right after a step.
+  const _gc = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+    if (type === "webgl" || type === "experimental-webgl" || type === "webgl2") {
+      attrs = Object.assign({}, attrs || {}, { preserveDrawingBuffer: true });
+    }
+    return _gc.call(this, type, attrs);
+  };
+}
+
+const HOOK_CODE = `
+window.__ORIG_HOOK__ = {
+  state: function () {
+    return { state: state, time: time, speed: speed, dist: dist, score: score, coinsGot: coinsGot,
+             hearts: hearts, boost: boost, boosting: boosting, px: px, steer: steer,
+             playerY: playerY, playerVY: playerVY, invuln: invuln, shake: shake,
+             combo: combo, topSpeed: topSpeed, bestChain: bestChain, flips: flips,
+             traffic: traffic.length, coins: coins.length, ramps: ramps.length,
+             magnets: magnets.length, parts: partCount };
+  },
+  start: function () { nameInput.value = "COMPARE"; tryStart(); },
+  heldKeys: function () { return Array.from(heldKeys); }
+};
+`;
+
+function buildOriginalHtml(src, seedVal) {
+  const openTag = "<" + "script>";
+  const hookAnchor = "requestAnimationFrame(frame);\n\n</" + "script>";
+  const i = src.indexOf(openTag);
+  const j = src.indexOf(hookAnchor);
+  if (i < 0 || j < 0) throw new Error("turbo_rush_source.html anchors not found");
+  const closeTag = "<" + "/script>";
+  const shim = openTag + "(" + origShim.toString() + ")(" + (Number(seedVal) >>> 0) + ");" + closeTag + "\n";
+  const hooked = "requestAnimationFrame(frame);\n" + HOOK_CODE + "\n\n" + closeTag;
+  return src.slice(0, i) + shim + src.slice(i, j) + hooked + src.slice(j + hookAnchor.length);
+}
+
+// ---------------------------------------------------------------- pixel compare
+const cOrig = document.createElement("canvas"); cOrig.width = W; cOrig.height = H;
+const cLila = document.createElement("canvas"); cLila.width = W; cLila.height = H;
+const gOrig = cOrig.getContext("2d", { willReadFrequently: true });
+const gLila = cLila.getContext("2d", { willReadFrequently: true });
+const diffCanvas = $("diff-canvas");
+const gDiff = diffCanvas.getContext("2d");
+
+function comparePixels() {
+  const oc = origIframe.contentDocument.getElementById("c");
+  const rc = lilaIframe.contentDocument.getElementById("screen");
+  gOrig.clearRect(0, 0, W, H); gLila.clearRect(0, 0, W, H);
+  gOrig.drawImage(oc, 0, 0, W, H);
+  gLila.drawImage(rc, 0, 0, W, H);
+  const a = gOrig.getImageData(0, 0, W, H).data;
+  const b = gLila.getImageData(0, 0, W, H).data;
+  const out = gDiff.createImageData(W, H);
+  const od = out.data;
+  let diffCount = 0, maxDelta = 0, sumAbs = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    const dr = Math.abs(a[i] - b[i]), dg = Math.abs(a[i + 1] - b[i + 1]), db = Math.abs(a[i + 2] - b[i + 2]);
+    const d = Math.max(dr, dg, db);
+    if (d > 0) diffCount++;
+    if (d > maxDelta) maxDelta = d;
+    sumAbs += dr + dg + db;
+    if (d === 0) { od[i] = 6; od[i + 1] = 8; od[i + 2] = 12; od[i + 3] = 255; }
+    else {
+      const t = d / 255;
+      od[i] = Math.min(255, Math.round(64 + 191 * t));
+      od[i + 1] = Math.min(255, Math.round(255 * Math.max(0, t * 1.6 - 0.3)));
+      od[i + 2] = Math.round(255 * Math.max(0, 0.8 - t * 2.4));
+      od[i + 3] = 255;
+    }
+  }
+  gDiff.putImageData(out, 0, 0);
+  const total = W * H;
+  const identical = total - diffCount;
+  return { total, identical, diffCount, identicalPct: (identical / total) * 100, maxDelta, meanAbs: sumAbs / (total * 3) };
+}
+
+// ---------------------------------------------------------------- hashes / HUD
+function seedMix(s) { return Number((BigInt(s >>> 0) * 0x9E3779B97F4A7C15n) & 0xffffffffn) >>> 0; }
+
+function hashOrig(o, frame) {
+  const vals = [frame, o.time, o.speed, o.dist, o.score, o.coinsGot, o.hearts, o.boost,
+    o.px, o.steer, o.playerY, o.playerVY, o.invuln, o.shake, o.combo, o.topSpeed,
+    o.bestChain, o.flips, o.traffic, o.coins, o.ramps, o.magnets, o.parts,
+    o.boosting ? 1 : 0, o.state === "PLAY" ? 1 : 0];
+  const bytes = new Uint8Array(new Float64Array(vals).buffer);
+  let h = 0xcbf29ce484222325n;
+  for (let i = 0; i < bytes.length; i++) { h ^= BigInt(bytes[i]); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+  return h.toString(16).toUpperCase().padStart(16, "0");
+}
+
+function readOrigHud(ow) {
+  const d = ow.document;
+  const txt = (id) => ((d.getElementById(id) || {}).textContent || "").trim();
+  return {
+    score: Number(txt("score")) || 0,
+    speed: Number(txt("speedVal")) || 0,
+    coins: Number(txt("coinCount")) || 0,
+    hearts: d.querySelectorAll("#hearts .heart:not(.lost)").length,
+    label: "score " + (Number(txt("score")) || 0) + " · speed " + (Number(txt("speedVal")) || 0) +
+           " km/h · hearts " + d.querySelectorAll("#hearts .heart:not(.lost)").length + " · coins " + (Number(txt("coinCount")) || 0),
+  };
+}
+
+// ---------------------------------------------------------------- input mapping
+const ORIG_KEY = { left: "ArrowLeft", right: "ArrowRight", boost: " " };
+const CODE_MAP = {
+  ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right",
+  Space: "boost", KeyW: "boost", ArrowUp: "boost",
+};
+
+function dispatchKey(win, key, down) {
+  const ev = new win.KeyboardEvent(down ? "keydown" : "keyup", { key: key, bubbles: true, cancelable: true });
+  win.dispatchEvent(ev);
+}
+function wantKeys() {
+  const s = new Set();
+  if (held.left) s.add("left");
+  if (held.right) s.add("right");
+  if (held.boost) s.add("boost");
+  return s;
+}
+function syncOrigKeys() {
+  const ow = origIframe.contentWindow;
+  if (!ow) return;
+  const want = wantKeys();
+  for (const k of Array.from(sentKeys)) if (!want.has(k)) { dispatchKey(ow, ORIG_KEY[k], false); sentKeys.delete(k); }
+  for (const k of want) if (!sentKeys.has(k)) { dispatchKey(ow, ORIG_KEY[k], true); sentKeys.add(k); }
+}
+function heldMask() {
+  let m = 0;
+  if (held.left) m |= 1 << 0;
+  if (held.right) m |= 1 << 1;
+  if (held.boost) m |= 1 << 2;
+  return m >>> 0;
+}
+function lilaMask(tick) {
+  let m = heldMask();
+  // Seed convention (same as runtime/src/runner.zig and web/turbo_rush.html
+  // ?auto=1&seed=N): XOR the mix into the first 8 input words. The compare
+  // page owns Pause as a master transport, so the cart's own pause bit (bit 4)
+  // is masked off; frame 0 always sends the fire/start bit.
+  if (seed !== 0 && tick < 8) m = ((m ^ seedMix(seed)) >>> 0);
+  m &= ~(1 << 4);
+  if (tick === 0) m |= 1 << 3;
+  return m >>> 0;
+}
+function inputLabel(tick) {
+  const parts = [];
+  if (tick === 0) parts.push("start");
+  if (held.left) parts.push("left");
+  if (held.right) parts.push("right");
+  if (held.boost) parts.push("boost");
+  return parts.length ? parts.join("+") : "none";
+}
+
+// ---------------------------------------------------------------- one synchronous tick
+function tick() {
+  if (!origIframe.contentWindow || !lilaIframe.contentWindow) throw new Error("frames not ready");
+  const ow = origIframe.contentWindow;
+  const lw = lilaIframe.contentWindow;
+  if (!ow.__ORIG_HOOK__ || !ow.__ORIG_STEP__) throw new Error("original harness missing");
+  if (!lw.__LILA_COMPARE__ || !lw.__LILA_COMPARE__.ready) throw new Error("Lila compare API missing");
+  const n = curFrame + 1;
+
+  syncOrigKeys();
+  if (n === 0) {
+    ow.__ORIG_HOOK__.start();
+    sentKeys.clear();
+    syncOrigKeys();
+  }
+  const lilaRes = lw.__LILA_COMPARE__.step(lilaMask(n));
+  const origState = ow.__ORIG_STEP__(1000 / 60);
+  if (!origState) throw new Error("original step returned no state");
+  const errs = ow.__ORIG_ERRORS__;
+  if (errs && errs.length) throw new Error("original error: " + errs[0]);
+
+  curFrame = n;
+  const ohud = readOrigHud(ow);
+  const lhud = lilaRes.hud;
+  const diff = comparePixels();
+  const orig = {
+    frame: n,
+    engineState: origState.state,
+    raw: origState,
+    hash: hashOrig(origState, n),
+    hud: ohud,
+  };
+  const lila = {
+    frame: lilaRes.frame,
+    framesRun: lilaRes.framesRun,
+    hash: lilaRes.stateHash,
+    hud: { score: lhud.score, speed: lhud.spd, coins: lhud.coins, dist: lhud.dist, combo: lhud.combo },
+    rawHud: lhud,
+  };
+  const snap = { frame: n, seed: seed, input: inputLabel(n), original: orig, lila: lila, diff: diff };
+  snap.verdict = buildVerdict(snap);
+  last = snap;
+  render(snap);
+  return snap;
+}
+
+function buildVerdict(s) {
+  const stateEq = (s.original.frame === s.lila.frame) &&
+    (s.original.hud.score === s.lila.hud.score) &&
+    (s.original.hud.speed === s.lila.hud.speed) &&
+    (s.original.hud.coins === s.lila.hud.coins);
+  const ok = s.diff.diffCount === 0 && s.diff.maxDelta === 0 && stateEq;
+  const nums = "identical pixels " + s.diff.identicalPct.toFixed(4) + "% · diff " + s.diff.diffCount +
+    " px · max delta " + s.diff.maxDelta;
+  if (ok) {
+    return { ok: true, text: "MATCH (exact)", detail: " — " + nums + " · state equal (frame, score, speed, coins)" };
+  }
+  const stateTxt = stateEq ? "state equal (frame, score, speed, coins)"
+    : "state differs (original score " + s.original.hud.score + " / speed " + s.original.hud.speed +
+      " / coins " + s.original.hud.coins + " vs Lila score " + s.lila.hud.score + " / speed " +
+      s.lila.hud.speed + " / coins " + s.lila.hud.coins + ")";
+  return { ok: false, text: "DIFF", detail: " — " + nums + " · " + stateTxt };
+}
+
+function render(s) {
+  const v = $("verdict");
+  v.className = "verdict " + (s.verdict.ok ? "match" : "diff");
+  v.innerHTML = "";
+  const t = document.createElement("span"); t.textContent = s.verdict.text;
+  const d = document.createElement("small"); d.textContent = s.verdict.detail;
+  v.appendChild(t); v.appendChild(d);
+  $("m-frame-o").textContent = String(s.original.frame);
+  $("m-frame-l").textContent = String(s.lila.frame);
+  $("m-hash-o").textContent = s.original.hash;
+  $("m-hash-l").textContent = s.lila.hash;
+  $("m-hud-o").textContent = s.original.hud.label;
+  $("m-hud-l").textContent = "score " + s.lila.hud.score + " · speed " + s.lila.hud.speed +
+    " · dist " + s.lila.hud.dist + " · combo x" + s.lila.hud.combo + " · coins " + s.lila.hud.coins;
+  $("m-ident").textContent = s.diff.identicalPct.toFixed(4) + "% (" + s.diff.identical + " px)";
+  $("m-diff").textContent = s.diff.diffCount + " px";
+  $("m-max").textContent = String(s.diff.maxDelta);
+  $("m-mean").textContent = s.diff.meanAbs.toFixed(3);
+  $("m-seed").textContent = String(s.seed);
+  $("m-input").textContent = s.input;
+  $("ctl-status").textContent = "frame " + s.frame + (running ? " · running" : " · stopped");
+}
+function renderKeys() {
+  const k = [];
+  if (held.left) k.push("left");
+  if (held.right) k.push("right");
+  if (held.boost) k.push("boost");
+  $("keys-state").textContent = "keys: " + (k.length ? k.join("+") : "none");
+}
+function setStatus(t) { $("ctl-status").textContent = t; }
+
+// ---------------------------------------------------------------- boot / transport
+async function loadAssets() {
+  if (origSrcText === null) {
+    const r = await fetch(LEFT_SRC, { cache: "no-store" });
+    if (!r.ok) throw new Error("cannot fetch " + LEFT_SRC + ": HTTP " + r.status);
+    origSrcText = await r.text();
+  }
+}
+function bootOriginal() {
+  return new Promise((resolve, reject) => {
+    let html;
+    try { html = buildOriginalHtml(origSrcText, seed); } catch (e) { reject(e); return; }
+    const onload = () => {
+      origIframe.removeEventListener("load", onload);
+      const w = origIframe.contentWindow;
+      const t0 = Date.now();
+      (function wait() {
+        if (w && w.__ORIG_HOOK__ && w.__ORIG_STEP__) resolve(w);
+        else if (Date.now() - t0 > 6000) reject(new Error("original harness did not install"));
+        else setTimeout(wait, 20);
+      })();
+    };
+    origIframe.addEventListener("load", onload);
+    origIframe.srcdoc = html;
+  });
+}
+async function bootLila() {
+  const t0 = Date.now();
+  let w = null;
+  while (true) {
+    w = lilaIframe.contentWindow;
+    if (w && w.__LILA_COMPARE__ && w.__LILA_COMPARE__.ready) break;
+    if (Date.now() - t0 > 20000) throw new Error("Lila cart did not boot");
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  await w.__LILA_COMPARE__.reset();
+  return w;
+}
+function stopLoop() {
+  running = false;
+  if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+  $("btn-play").textContent = "▶ Play";
+}
+function loop(t) {
+  if (!running) return;
+  rafId = requestAnimationFrame(loop);
+  if (lastT === 0) lastT = t;
+  acc += Math.min(t - lastT, 200);
+  lastT = t;
+  let steps = 0;
+  while (acc >= 1000 / 60 && steps < 5) {
+    try { tick(); } catch (e) { fail(e); return; }
+    acc -= 1000 / 60; steps++;
+  }
+  if (steps === 5) acc = 0;
+}
+async function restart() {
+  if (busy) return;
+  if (!Number.isFinite(seedInput.valueAsNumber)) seedInput.value = "7";
+  seed = Math.max(0, Math.floor(seedInput.valueAsNumber)) >>> 0;
+  if (seed > 0xffffffff) seed = seed >>> 0;
+  busy = true;
+  stopLoop();
+  try {
+    setStatus("restarting (seed " + seed + ")…");
+    held = { left: false, right: false, boost: false };
+    sentKeys.clear();
+    renderKeys();
+    curFrame = -1;
+    last = null;
+    await loadAssets();
+    await bootLila();
+    await bootOriginal();
+    tick(); // frame 0: start
+  } catch (e) {
+    fail(e);
+  } finally {
+    busy = false;
+  }
+}
+async function goTo(n) {
+  if (busy) return;
+  if (curFrame < 0 || n < curFrame) await restart();
+  if (curFrame < 0) return;
+  stopLoop();
+  busy = true;
+  try {
+    while (curFrame < n) tick();
+  } catch (e) { fail(e); }
+  finally { busy = false; }
+}
+function stepOnce() {
+  if (busy) return;
+  stopLoop();
+  busy = true;
+  if (curFrame < 0) {
+    busy = false;
+    restart().then(() => {});
+    return;
+  }
+  try { tick(); } catch (e) { fail(e); }
+  finally { busy = false; }
+}
+function togglePlay() {
+  if (busy) return;
+  if (running) { stopLoop(); if (last) render(last); return; }
+  if (curFrame < 0) { restart(); return; }
+  running = true;
+  lastT = 0; acc = 0;
+  $("btn-play").textContent = "⏸ Pause";
+  rafId = requestAnimationFrame(loop);
+}
+function fail(e) {
+  stopLoop();
+  const msg = String((e && e.message) || e);
+  $("verdict").className = "verdict diff";
+  $("verdict").textContent = "ERROR — " + msg;
+  setStatus("error: " + msg);
+  window.__COMPARE__ = Object.assign(window.__COMPARE__ || {}, { error: msg, ready: false });
+}
+
+$("btn-restart").addEventListener("click", () => { restart(); });
+$("btn-go").addEventListener("click", () => {
+  const n = Math.max(0, Math.floor(goFrameInput.valueAsNumber || 0));
+  goTo(n);
+});
+$("btn-step").addEventListener("click", () => stepOnce());
+$("btn-play").addEventListener("click", () => togglePlay());
+
+window.addEventListener("keydown", (e) => {
+  const tag = e.target && e.target.tagName;
+  const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  if (inField) {
+    if (e.code === "Enter") { e.preventDefault(); $("btn-go").click(); }
+    return;
+  }
+  const slot = CODE_MAP[e.code];
+  if (slot) { e.preventDefault(); held[slot] = true; renderKeys(); return; }
+  if (e.code === "KeyP" || e.code === "Escape") { e.preventDefault(); togglePlay(); return; }
+  if (e.code === "Enter" || e.code === "KeyX") { e.preventDefault(); restart(); return; }
+});
+window.addEventListener("keyup", (e) => {
+  const slot = CODE_MAP[e.code];
+  if (slot) { held[slot] = false; renderKeys(); }
+});
+window.addEventListener("blur", () => {
+  held = { left: false, right: false, boost: false };
+  renderKeys();
+});
+
+// Test/debug hook for scripts/browser_pages.mjs (read-only view of the last tick).
+window.__COMPARE__ = {
+  ready: false,
+  error: null,
+  state: () => last,
+  seed: () => seed,
+  metrics: () => last ? {
+    frame: last.frame, seed: last.seed, input: last.input,
+    identicalPct: last.diff.identicalPct, diffCount: last.diff.diffCount,
+    maxDelta: last.diff.maxDelta, identical: last.diff.identical,
+    originalHash: last.original.hash, lilaHash: last.lila.hash,
+    originalHud: last.original.hud, lilaHud: last.lila.hud,
+    verdict: last.verdict,
+  } : null,
+};
+
+(async () => {
+  try {
+    await restart();
+    window.__COMPARE__.ready = true;
+  } catch (e) { fail(e); }
+})();
+})();
+</script>
+</body>
+</html>

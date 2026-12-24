@@ -29,9 +29,15 @@
     max-width: 512px; padding: 8px 12px; display: none;
     background: #300; color: #f88; border: 1px solid #a55;
   }
+  /* compare mode (?compare=1): only the 512x384 canvas, for turbo_compare.html */
+  html.compare, html.compare body { margin: 0; height: 100%; overflow: hidden; }
+  html.compare body { display: block; background: #000; }
+  html.compare body main { padding: 0; gap: 0; display: block; }
+  html.compare h1, html.compare #hud, html.compare #controls, html.compare #status, html.compare #banner { display: none !important; }
 </style>
 </head>
 <body>
+<script>if (new URLSearchParams(location.search).get("compare") === "1") document.documentElement.classList.add("compare");</script>
 <main>
   <h1>TURBO RUSH — LILA ENGINE v1.0.0</h1>
   <canvas id="screen" width="512" height="384"></canvas>
@@ -69,6 +75,7 @@ const ERR_NAMES = {
 };
 
 const q = new URLSearchParams(location.search);
+const compareMode = q.get("compare") === "1";
 const auto = q.get("auto") === "1" || q.has("frame");
 const seed = q.has("seed") ? (Number(q.get("seed")) >>> 0) : (auto ? 7 : 0);
 const targetFrame = q.has("frame") ? Math.max(0, Math.floor(Number(q.get("frame")))) : null;
@@ -179,7 +186,7 @@ function updateHud() {
   hudEls.combo.textContent = "x" + v.combo;
   hudEls.dist.textContent = String(v.dist).padStart(5, "0");
   hudEls.coins.textContent = String(v.coins);
-  publish(false);
+  if (!compareMode) publish(false);
   return v;
 }
 
@@ -210,10 +217,16 @@ function drawFrame() {
   updateHud();
 }
 
-async function boot() {
-  window.__LILA_DEMO__ = { ready: false, auto, seed, targetFrame };
-  const wasmBytes = await fetchBytes(q.get("wasm") || "lila.wasm");
-  const cartBytes = await fetchBytes(q.get("cart") || "turbo_rush_s3.libyte");
+let wasmBytesCache = null, cartBytesCache = null;
+function compareState() {
+  const v = readHud();
+  return { frame: v.frame, framesRun, width: w, height: h, stateHash: stateHashHex(), hud: v };
+}
+async function initEngine() {
+  if (!wasmBytesCache) wasmBytesCache = await fetchBytes(q.get("wasm") || "lila.wasm");
+  if (!cartBytesCache) cartBytesCache = await fetchBytes(q.get("cart") || "turbo_rush_s3.libyte");
+  const wasmBytes = wasmBytesCache, cartBytes = cartBytesCache;
+  if (cartBytes.length > 256 * 1024) fail(`cart is ${cartBytes.length} bytes (limit 262144)`);
   const mod = await WebAssembly.instantiate(wasmBytes, {});
   ex = mod.instance.exports;
   for (const need of [
@@ -224,7 +237,6 @@ async function boot() {
   ]) {
     if (!(need in ex)) fail(`wasm is missing export "${need}" — rebuild the engine`);
   }
-  if (cartBytes.length > 256 * 1024) fail(`cart is ${cartBytes.length} bytes (limit 262144)`);
   const blobPtr = ex.lila_blob_ptr();
   new Uint8Array(ex.memory.buffer, blobPtr, cartBytes.length).set(cartBytes);
   const rc = ex.lila_init(blobPtr, cartBytes.length);
@@ -243,9 +255,30 @@ async function boot() {
   // Host framebuffer at the end of linear memory (the lila_present_frame pattern).
   const oldPages = ex.memory.grow(Math.ceil((w * h * 4) / 65536));
   outPtr = oldPages * 65536;
+  framesRun = 0;
+}
+
+async function boot() {
+  window.__LILA_DEMO__ = { ready: false, auto, seed, targetFrame };
+  await initEngine();
 
   statusEl.textContent =
     `wasm ABI ${ex.lila_version()} · ${w}x${h} · ${auto ? `auto seed ${seed}` : "keyboard input"}`;
+
+  // Compare mode (?compare=1): no rAF loop, no autopilot. turbo_compare.html
+  // calls reset() / step(mask) to advance both games one 60 Hz tick at a time.
+  // The cart, engine and state hashes are unchanged; only the host clock is
+  // driven by the caller.
+  if (compareMode) {
+    window.__LILA_COMPARE__ = {
+      ready: true,
+      reset: async () => { await initEngine(); drawFrame(); return compareState(); },
+      step: (mask) => { stepFrame((mask || 0) >>> 0); framesRun++; drawFrame(); return compareState(); },
+      read: () => compareState(),
+    };
+    publish(true);
+    return;
+  }
 
   if (targetFrame !== null && Number.isFinite(targetFrame)) {
     for (let f = 0; f <= targetFrame; f++) {

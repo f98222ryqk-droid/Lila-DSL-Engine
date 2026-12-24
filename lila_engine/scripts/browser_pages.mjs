@@ -835,6 +835,121 @@ async function legLilaDemo(rec) {
   } finally { await ctx.close(); }
 }
 
+async function legTurboCompare(rec) {
+  const { ctx, page } = await openPage(rec, { url: "/repo/web/turbo_compare.html", width: 1280, height: 1000, wait: 400 });
+  try {
+    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.ready === true, null, { timeout: 40000 }).catch(() => {});
+    // Independent read: the gate reads both 512x384 canvases itself and computes
+    // the pixel diff, without trusting the page's own numbers.
+    const read = () => page.evaluate(() => {
+      const W = 512, H = 384;
+      const oi = document.getElementById("orig-frame"), li = document.getElementById("lila-frame");
+      const oc = oi.contentDocument && oi.contentDocument.getElementById("c");
+      const rc = li.contentDocument && li.contentDocument.getElementById("screen");
+      const co = document.createElement("canvas"); co.width = W; co.height = H;
+      const cl = document.createElement("canvas"); cl.width = W; cl.height = H;
+      const go = co.getContext("2d", { willReadFrequently: true });
+      const gl = cl.getContext("2d", { willReadFrequently: true });
+      go.drawImage(oc, 0, 0, W, H); gl.drawImage(rc, 0, 0, W, H);
+      const a = go.getImageData(0, 0, W, H).data, b = gl.getImageData(0, 0, W, H).data;
+      let diff = 0, maxD = 0, sum = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        const dr = Math.abs(a[i] - b[i]), dg = Math.abs(a[i + 1] - b[i + 1]), db = Math.abs(a[i + 2] - b[i + 2]);
+        const d = Math.max(dr, dg, db);
+        if (d > 0) diff++;
+        if (d > maxD) maxD = d;
+        sum += dr + dg + db;
+      }
+      const heat = document.getElementById("diff-canvas").getContext("2d").getImageData(0, 0, W, H).data;
+      let heatColored = 0;
+      for (let i = 0; i < heat.length; i += 4) if (heat[i] > 20 || heat[i + 1] > 20 || heat[i + 2] > 20) heatColored++;
+      const m = window.__COMPARE__ ? window.__COMPARE__.metrics() : null;
+      const v = document.getElementById("verdict");
+      const ow = oi.contentWindow;
+      return {
+        m,
+        indep: { diffCount: diff, maxDelta: maxD, identicalPct: ((W * H - diff) / (W * H)) * 100, meanAbs: sum / (W * H * 3) },
+        verdictText: v.textContent, verdictClass: v.className,
+        frameO: (document.getElementById("m-frame-o") || {}).textContent,
+        frameL: (document.getElementById("m-frame-l") || {}).textContent,
+        heatColored,
+        canvasO: { w: oc.width, h: oc.height },
+        canvasL: { w: rc.width, h: rc.height },
+        origState: ow && ow.__ORIG_HOOK__ ? ow.__ORIG_HOOK__.state() : null,
+      };
+    });
+    const check = (label, r, expectFrame) => {
+      const m = r.m;
+      const base = `compare ${label}: `;
+      rec.ok(base + "both sides report frame " + expectFrame + "", !!m && m.frame === expectFrame && r.frameO === String(expectFrame) && r.frameL === String(expectFrame) && r.canvasO.w === 512 && r.canvasO.h === 384 && r.canvasL.w === 512 && r.canvasL.h === 384,
+        JSON.stringify({ mf: m && m.frame, frameO: r.frameO, frameL: r.frameL, co: r.canvasO, cl: r.canvasL }));
+      rec.ok(base + "state hashes and HUD values are real readouts", !!m && /^[0-9A-F]{16}$/.test(m.originalHash) && /^[0-9A-F]{16}$/.test(m.lilaHash) && !!m.originalHud && m.originalHud.hearts >= 0 && m.originalHud.hearts <= 3 && m.lilaHud && typeof m.lilaHud.score === "number" && typeof m.lilaHud.speed === "number" && typeof m.lilaHud.coins === "number" && !!r.origState && r.origState.state === "PLAY",
+        JSON.stringify(m && { oh: m.originalHash, lh: m.lilaHash, ohud: m.originalHud, lhud: m.lilaHud }));
+      const indepMatch = !!m && r.indep.diffCount === m.diffCount && r.indep.maxDelta === m.maxDelta && Math.abs(r.indep.identicalPct - m.identicalPct) < 1e-9;
+      rec.ok(base + "page pixel numbers equal the gate's independent pixel diff", indepMatch,
+        JSON.stringify({ page: m && { diff: m.diffCount, max: m.maxDelta, pct: m.identicalPct }, gate: r.indep }));
+      const stateDiffers = !!m && (m.originalHash !== m.lilaHash || m.originalHud.score !== m.lilaHud.score || m.originalHud.speed !== m.lilaHud.speed || m.originalHud.coins !== m.lilaHud.coins);
+      const verdictOk = !!m && r.verdictText.startsWith("DIFF") && !/MATCH/.test(r.verdictClass) && / diff /.test(r.verdictClass + " ") && r.verdictText.includes("identical pixels") && r.verdictText.includes(m.diffCount + " px") && r.verdictText.includes("max delta " + m.maxDelta) && stateDiffers;
+      rec.ok(base + "verdict is DIFF and matches the measured numbers", verdictOk,
+        JSON.stringify({ verdict: r.verdictText.slice(0, 200), cls: r.verdictClass, stateDiffers }));
+      if (m) {
+        rec.notes.push(`MEASURED ${label} (frame ${m.frame}, input ${m.input}): identical ${m.identicalPct.toFixed(4)}% (${m.identical} px), diff ${m.diffCount} px, max delta ${m.maxDelta}, mean abs delta ${r.indep.meanAbs.toFixed(3)}; original hash ${m.originalHash} hud ${m.originalHud.label}; Lila hash ${m.lilaHash} hud score ${m.lilaHud.score} speed ${m.lilaHud.speed} dist ${m.lilaHud.dist} combo x${m.lilaHud.combo} coins ${m.lilaHud.coins}`);
+      }
+      return m;
+    };
+    const goFrame = async (n) => {
+      await page.fill("#go-frame", String(n));
+      await page.click("#btn-go");
+      await page.waitForFunction((n) => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === n, n, { timeout: 20000 }).catch(() => {});
+      return read();
+    };
+
+    const r0 = await read();
+    const m0 = check("frame 0 (start)", r0, 0);
+    const r60 = await goFrame(60);
+    const m60 = check("frame 60", r60, 60);
+    const r150 = await goFrame(150);
+    const m150 = check("frame 150", r150, 150);
+    rec.ok("compare: diff heat map draws the differing pixels (non-black cells)", r150.heatColored > 1000, `heatColored=${r150.heatColored}`);
+    if (SHOTS) await page.screenshot({ path: shotFile("turbo_compare.png") });
+
+    // Restart gives the same seeded run: frame 0 hashes equal the first run.
+    await page.click("#btn-restart");
+    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === 0 && document.getElementById("ctl-status").textContent.includes("frame 0"), null, { timeout: 25000 }).catch(() => {});
+    const rR = await read();
+    check("frame 0 after restart", rR, 0);
+    rec.ok("compare: restart with the same seed reproduces both frame-0 state hashes", !!m0 && !!rR.m && rR.m.originalHash === m0.originalHash && rR.m.lilaHash === m0.lilaHash && rR.m.identicalPct === m0.identicalPct,
+      JSON.stringify({ before: m0 && [m0.originalHash, m0.lilaHash, m0.identicalPct], after: rR.m && [rR.m.originalHash, rR.m.lilaHash, rR.m.identicalPct] }));
+
+    // Real keyboard input: hold ArrowRight from frame 20 to frame 60 on both sides.
+    await goFrame(20);
+    await page.keyboard.down("ArrowRight");
+    await page.waitForTimeout(60);
+    await page.fill("#go-frame", "60");
+    await page.click("#btn-go");
+    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === 60, null, { timeout: 20000 }).catch(() => {});
+    await page.keyboard.up("ArrowRight");
+    await page.waitForTimeout(60);
+    const rKey = await read();
+    const mKey = check("frame 60 after real ArrowRight input", rKey, 60);
+    rec.ok("compare: the same real ArrowRight input reaches both sides", !!mKey && m60 && /right/.test(mKey.input) && !!rKey.origState && rKey.origState.px > 0.2 && mKey.lilaHash !== m60.lilaHash && mKey.originalHash !== m60.originalHash,
+      JSON.stringify({ input: mKey && mKey.input, origPx: rKey.origState && rKey.origState.px, origSteer: rKey.origState && rKey.origState.steer, lilaHash: mKey && mKey.lilaHash, lilaHashNoInput: m60 && m60.lilaHash }));
+
+    // Step advances both sides by exactly one frame; Play/Pause runs both together.
+    await page.click("#btn-step");
+    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === 61, null, { timeout: 10000 }).catch(() => {});
+    const rStep = await read();
+    check("frame 61 after Step", rStep, 61);
+    await page.click("#btn-play");
+    await page.waitForTimeout(420);
+    await page.click("#btn-play");
+    await page.waitForTimeout(120);
+    const rPlay = await read();
+    rec.ok("compare: Play runs both sides in lockstep and Pause stops them on the same frame", !!rPlay.m && rPlay.m.frame > 61 && !!rPlay.origState && rPlay.origState.state === "PLAY" && /stopped/.test(await page.locator("#ctl-status").textContent()),
+      JSON.stringify({ frame: rPlay.m && rPlay.m.frame, status: await page.locator("#ctl-status").textContent() }));
+  } finally { await ctx.close(); }
+}
+
 // ---------------------------------------------------------------- run
 const legs = [
   ["index", legIndex, { file: "web/index.html", find: 'id="screen"', replace: 'id="scren"', root: REPO, url: "/web/index.html" }],
@@ -851,6 +966,12 @@ const legs = [
   ["export_bundle", legExport, { file: "loader.js", find: "ex.lila_init(blobPtr", replace: "ex.lila_initX(blobPtr", root: path.resolve(EXPORT), url: "/export/index.html" }],
   ["turbo_rush_source", legTurboSource, { file: "demo/turbo_rush/turbo_rush_source.html", find: 'id="startBtn"', replace: 'id="startBtX"', root: REPO, url: "/repo/demo/turbo_rush/turbo_rush_source.html" }],
   ["lila_demo", legLilaDemo, { file: "turbo_rush/lila_demo.html", find: 'src="../demo/turbo_rush/turbo_rush_source.html"', replace: 'src="../demo/turbo_rush/missing_gate.html"', root: REPO, url: "/repo/turbo_rush/lila_demo.html" }],
+  ["turbo_compare", legTurboCompare, {
+    file: "web/turbo_compare.html", mutate: "/repo/web/turbo_compare.html",
+    find: "const ok = s.diff.diffCount === 0 && s.diff.maxDelta === 0 && stateEq;",
+    replace: "const ok = true; /* SABOTAGE: fake MATCH */",
+    expectFail: "verdict is DIFF and matches the measured numbers", root: REPO, url: "/repo/web/turbo_compare.html",
+  }],
 ].filter(([name]) => !ONLY || name === ONLY);
 
 let totalPass = 0, totalFail = 0, totalSkip = 0, sabotageOk = 0, sabotageBad = 0;

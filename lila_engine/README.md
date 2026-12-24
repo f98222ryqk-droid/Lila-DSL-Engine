@@ -65,6 +65,22 @@ cart's SRAM values (frame, speed, score, combo, distance, coins).
   native pixel and state-hash parity, car red pixels, live HUD ink, geometry
   sanity, determinism and an old `1/h²` sabotage leg.
 
+## Turbo Rush compare page (original vs Lila)
+
+`web/turbo_compare.html` runs the original WebGL game (left) and the Lila
+cart (right) side by side with the same seed, the same input and the same
+frame, and shows live state hashes, HUD values, pixel-diff numbers, a diff
+heat map and an honest `MATCH (exact)` / `DIFF` verdict. Open it with:
+
+```sh
+scripts/serve_turbo_compare.sh
+# http://127.0.0.1:8006/web/turbo_compare.html
+```
+
+Measured parity in Chromium: the verdict is `DIFF` (0.0000% identical pixels,
+max channel delta 218, state hashes and HUD values differ). Details, numbers
+and what is left are in [docs/TURBO_COMPARE.md](docs/TURBO_COMPARE.md).
+
 ## What the engine can do now (v1.0.0, 2026-12-15)
 
 The v1.0.0 release (2026-12-15) includes six opt-in areas and the S1-S4

@@ -970,3 +970,60 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   sabotage 9/9 landed+killed. No golden hash changed. NOT VERIFIED unchanged
   (sound card, hardware GPU, auto-repeat/IME/screen readers/mobile devices,
   gamepad/touch, Google Fonts rendering).
+
+## Slice 19 (2026-12-24) — Turbo Rush compare page + measured parity
+
+- Built `web/turbo_compare.html`: original WebGL game (left, pinned
+  `demo/turbo_rush/turbo_rush_source.html` loaded in memory with a test shim:
+  seeded `Math.random`, virtual clock/steppable rAF, isolated storage with the
+  quiz off, no audio, preserveDrawingBuffer; closure state exposed by an
+  appended hook; file on disk unchanged) vs Lila cart (right,
+  `web/turbo_rush.html?compare=1`, cart `turbo_rush_s3.libyte`). Shared seed,
+  Start/Restart, Play/Pause, Step, Go to frame (stop), live keys sent to both.
+  Live readouts: frame, both state hashes, both HUD sets, identical pixel %,
+  diff count, max channel delta, mean abs delta, 512x384 heat map. Verdict
+  `MATCH (exact)` only for 100% identical pixels + max delta 0 + equal
+  compared state values (frame, score, speed, coins); else `DIFF` with exact
+  numbers.
+- Added `scripts/serve_turbo_compare.sh` (serves `lila_engine/` on 127.0.0.1,
+  prints URL, no build step).
+- `web/turbo_rush.html`: opt-in `?compare=1` manual step mode
+  (`window.__LILA_COMPARE__` reset/step/read, no rAF loop, chrome hidden);
+  normal mode, pinned frame-150 hash and every golden hash unchanged.
+- Seed decision (conservative): seed N seeds the original's `Math.random` and
+  enters Lila via the runner/web seed mix (XOR into first 8 input words). The
+  seed-7 mix sets the cart pause bit (bit 4), which left the cart paused with
+  explicit input (first pick measured all-zero HUD); the compare harness masks
+  bit 4 (Pause is the shared transport) and forces fire/start on frame 0. The
+  cart/wasm are unchanged. Frame 0 is the start tick for both; the original
+  moves on frame 0, the Lila cart spawns and returns (start-tick difference
+  logged, not fixed because the s3 cart hash is pinned).
+- Measured parity in Chromium (seed 7, 512x384 = 196,608 px/frame; gate
+  recomputes the pixel diff independently): verdict DIFF on every step; exact
+  parity NOT achieved. Identical pixels 0.0000% (0 px) on frame 0, 60, 150,
+  after Restart, after real ArrowRight (frames 20..60) and frame 61 (Step);
+  diff 196,608 px; max channel delta 218; mean abs delta 51.554 / 52.447 /
+  52.002 / 51.554 / 53.979 / 53.169. Hashes orig/Lila: f0
+  `8ECCB1855B79D83B`/`8E8B0E2426FE4793`, f60 `C257EB89941181BA`/
+  `E5EE21800F67999D`, f150 `FD54B951A7E9282D`/`0833112A03C59407`, ArrowRight
+  f60 `47EA97351029C70A`/`2F0A777949C496A9`, Step61
+  `1DB6943395C98DBB`/`E683EAA9280B3618`. HUD f60 original score 11 / speed 81
+  km/h / hearts 3 / coins 0 vs Lila score 57 / speed 82 / dist 20 / combo x2 /
+  coins 3; f150 original 32 / 88 / 3 / 0 vs Lila 78 / 87 / 56 / x2 / 3.
+  Restart reproduces both frame-0 hashes and pixels; real ArrowRight changes
+  both hashes and moves the original car.
+- What is left: exact state and pixel parity. The right side is the pinned S3
+  cart (scoring, coin spawns, start tick and renderer pinned by
+  `test_turbo_rush_mosaic_s3.sh` `0x0B6BC0DFAF30037E` + PPM/WAV pins and the
+  state gate); changing it would move golden hashes. Pixel differences are
+  WebGL vs Mosaic/Canvas2D rendering, and the Lila HUD is in-canvas while the
+  original HUD is DOM. The measurable speed output is close (81 vs 82 km/h at
+  frame 60, 88 vs 87 at frame 150); score, coins and HUD fields differ.
+- Gate: `scripts/browser_pages.mjs` new leg `turbo_compare` (28 checks) with
+  a fake-MATCH sabotage (`const ok = true; /* SABOTAGE: fake MATCH */` in
+  served `web/turbo_compare.html`, `expectFail` on `verdict is DIFF and
+  matches the measured numbers`). Full browser gate PASS 129 FAIL 0 SKIP 0,
+  sabotage 10/10 landed+killed. Docs: `docs/TURBO_COMPARE.md`,
+  `docs/BROWSER_GATE.md`, `STATE.md`, `README.md`.
+- NOT VERIFIED: hardware GPU/display scaling (SwiftShader, DPR 1), sound
+  (audio off in the harness), real mobile/touch input, key auto-repeat.

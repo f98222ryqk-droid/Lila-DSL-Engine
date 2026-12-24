@@ -2,6 +2,72 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-24 — Slice 19: Turbo Rush compare page + measured parity
+
+- **Built**: `web/turbo_compare.html` runs the original WebGL Turbo Rush
+  (left, pinned `demo/turbo_rush/turbo_rush_source.html` fetched and loaded in
+  memory with a seeded/steppable shim; file on disk untouched) and the Lila
+  cart on `lila.wasm` (right, `web/turbo_rush.html?compare=1`, cart
+  `turbo_rush_s3.libyte`) side by side. Shared controls: seed, Start/Restart,
+  Play/Pause, Step, Go to frame (stop), live keys applied to both. Readouts
+  per step: frame, both state hashes, both HUD value sets, identical pixel %,
+  diff pixel count, max channel delta, mean abs delta, 512x384 diff heat map.
+  Verdict `MATCH (exact)` only when 100% pixels are equal, max delta 0 and the
+  compared state values (frame, score, speed, coins) are equal; otherwise
+  `DIFF` with the exact numbers. `scripts/serve_turbo_compare.sh` serves
+  `lila_engine/` over local HTTP and prints the URL (no build step).
+- **Compare-mode host**: `web/turbo_rush.html` gained an opt-in `?compare=1`
+  manual step API (`window.__LILA_COMPARE__`: reset/step/read, no rAF loop);
+  normal mode, `?auto=1&frame=150` hash `4A529B660BDE761B` and every golden
+  hash are unchanged. No cart, wasm, compiler or runtime file changed.
+- **Seed/input choice (logged)**: seed N seeds the original's `Math.random`
+  and enters Lila via the runner input-word mix (XOR into first 8 masks).
+  The mix for seed 7 has the cart pause bit (bit 4) set, so driving explicit
+  input left the cart PAUSED (first measurement showed all-zero HUD); the
+  compare harness masks bit 4 (Pause is the shared transport) and forces
+  fire/start on frame 0. Frame 0 is the start tick for both; the original
+  moves on frame 0 and the Lila cart consumes frame 0 to spawn (start tick
+  difference documented, cart unchanged).
+- **Measured parity in Chromium (seed 7, 512x384 = 196,608 px/frame; gate
+  recomputes the diff independently)**: verdict **DIFF** on every step, exact
+  parity NOT achieved. Identical pixels 0.0000% (0 px) on frames 0, 60, 150,
+  after Restart, after real `ArrowRight` from frame 20 to 60, and frame 61
+  after Step; diff 196,608 px; max channel delta 218; mean abs delta 51.554 /
+  52.447 / 52.002 / 53.979 / 53.169. State hashes (orig / Lila): frame 0
+  `8ECCB1855B79D83B` / `8E8B0E2426FE4793`; frame 60 `C257EB89941181BA` /
+  `E5EE21800F67999D`; frame 150 `FD54B951A7E9282D` / `0833112A03C59407`;
+  ArrowRight frame 60 `47EA97351029C70A` / `2F0A777949C496A9`; Step 61
+  `1DB6943395C98DBB` / `E683EAA9280B3618`. HUD: original score 11 / speed 81
+  km/h / hearts 3 / coins 0 at frame 60 and 32 / 88 / 3 / 0 at 150 vs Lila
+  score 57 / speed 82 / dist 20 / combo x2 / coins 3 at 60 and 78 / 87 /
+  dist 56 / x2 / 3 at 150. Restart reproduces both frame-0 hashes and pixel
+  numbers; real ArrowRight changes both hashes and moves the original car.
+- **What is left (not fixed)**: exact state/pixel parity. The right side is
+  the pinned S3 Lila cart (scoring, coin spawns, start tick, renderer pinned
+  by `test_turbo_rush_mosaic_s3.sh` `0x0B6BC0DFAF30037E` + PPM/WAV and the
+  state gate); changing it would move golden hashes. Pixel differences are
+  WebGL vs Mosaic/Canvas2D rendering (plus the Lila HUD being drawn in-canvas
+  while the original HUD is DOM). Docs: `docs/TURBO_COMPARE.md`,
+  `docs/BROWSER_GATE.md`, `README.md`.
+- **Sweep before commit**: `cargo test --release` 451 lib + 195 bin pass
+  (2 ignored); `test_state_gate.sh` 90/90 hashes + 9/9 snapshots;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `test_browser_pages.sh` PASS 129 FAIL 0 SKIP 0 with sabotage 10/10
+  landed+killed. No golden hash changed; no existing gate assertion changed
+  or weakened.
+- **Still NOT VERIFIED on this machine**: hardware GPU / real display
+  scaling (SwiftShader, DPR 1), sound output (audio off in the harness), real
+  mobile/touch input, key auto-repeat, IME/screen readers.
+- **Gate extension** (`scripts/browser_pages.mjs`): new leg `turbo_compare`
+  (28 checks) at frames 0, 60, 150, Restart, real `ArrowRight`, Step 61 and
+  Play/Pause lockstep; asserts both 512x384 canvases, real hashes/HUD,
+  independent pixel diff equals the page numbers, verdict `DIFF` with the
+  measured numbers, heat map ink. Sabotage serves `web/turbo_compare.html`
+  with the verdict forced to a fake `MATCH (exact)`; gate asserts landed
+  (hit + marker) and the exact assertion `verdict is DIFF and matches the
+  measured numbers` fails. Full gate: PASS **129** FAIL **0** SKIP **0**,
+  sabotage **10/10** landed+killed.
+
 ## Run 2026-12-23 (b) — Slice 18: true RGB gizmo axes via screen-space overlay
 
 - **Problem**: the cart draws the editor gizmo inside the Mosaic scene, and

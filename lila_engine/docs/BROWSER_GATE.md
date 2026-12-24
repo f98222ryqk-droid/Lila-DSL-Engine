@@ -42,6 +42,7 @@ and one `BROWSER PAGES GATE: PASS|FAIL` line.
 | `export_bundle` | `/export/index.html` | title from `--title`, loader logs `LILA micro build ... abi 7`, 512x512 canvas non-blank, frames animate, keyboard input accepted |
 | `turbo_rush_source` | `demo/turbo_rush/turbo_rush_source.html` | title, full-screen canvas, menu screenshot non-blank/colourful, START with a driver name starts the race and hides the menu, the running game animates |
 | `lila_demo` | `turbo_rush/lila_demo.html` | Play tab iframe loads the old WebGL game, Lila tab boots the engine (`running frame N`), non-blank 512x384 canvas, frames advance, zero dropped/denied calls, no HTTP 404 |
+| `turbo_compare` | `web/turbo_compare.html` | Both sides boot at frame 0 (seed 7); frame 0, 60, 150, restart, real `ArrowRight` from frame 20 to 60, Step 61 and Play/Pause lockstep; both 512x384; state hashes + HUD readouts real; page pixel numbers equal the gate's independent 512x384 pixel diff; verdict is `DIFF` and quotes the measured numbers; heat map draws differing pixels; sabotage replaces the verdict with a fake `MATCH` and must fail the verdict assertion |
 
 ## What ran on the cloud machine
 
@@ -138,3 +139,28 @@ fog-grey triplets `[109,131,155]`. The gate asserts that the mutated file was
 served (4 hits and the marker string), that the leg failed, and that the
 failure is the specific assertion
 `editor_app: selected X/Y/Z gizmo axis tips render pure red, green and blue`.
+
+## Turbo Rush compare leg (Slice 19)
+
+`turbo_compare` opens `web/turbo_compare.html`: the original WebGL game (left,
+loaded in memory from the pinned `demo/turbo_rush/turbo_rush_source.html` with
+a seeded/steppable test shim) and the Lila cart (right,
+`web/turbo_rush.html?compare=1`, cart `turbo_rush_s3.libyte`). Both run one
+fixed 60 Hz tick at a time with the same seed and the same input. See
+`docs/TURBO_COMPARE.md` for the page, the measured parity table and what is
+left.
+
+Measured in headless Chromium (seed 7, 512x384 = 196,608 pixels per frame):
+frame 0 identical 0.0000% / 196,608 diff px / max delta 218; frame 60
+identical 0.0000% / max delta 218; frame 150 identical 0.0000% / max delta
+218; frame 60 after real `ArrowRight` identical 0.0000%; frame 61 after Step
+identical 0.0000%. State hashes differ on every step and HUD values differ
+(original score 11 / speed 81 / hearts 3 / coins 0 at frame 60 vs Lila score
+57 / speed 82 / dist 20 / combo x2 / coins 3). The verdict is `DIFF` on every
+measured step; exact parity is NOT achieved (details and reasons in
+`docs/TURBO_COMPARE.md`). Restart reproduces both frame-0 state hashes.
+
+Sabotage twin: the server serves `web/turbo_compare.html` with the verdict
+line replaced by `const ok = true; /* SABOTAGE: fake MATCH */`. The gate
+asserts the mutated file was served (hit + marker), the leg fails, and the
+specific assertion `verdict is DIFF and matches the measured numbers` fails.
