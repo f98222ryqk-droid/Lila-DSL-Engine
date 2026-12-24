@@ -1,26 +1,30 @@
 # Turbo Rush compare page (original vs Lila) — parity report
 
-> **Part 2 status — Slice A (2026-12-24):** the REAL transpiled cart now exists
-> and boots in Chromium. `scripts/build_transpiled_turbo.sh` runs the real
-> pipeline from the unmodified HTML (`js_front.mjs` -> `lilac ssa --verify` ->
-> `lilac build`) and the committed cart is `turbo_rush/turbo_rush_html.libyte`
-> (489,539 B, sha256 `3546ad5e...`) with its `turbo_rush_html.lila`
-> (1,237,566 B, sha256 `56446b53...`). The browser host is the general page
-> `web/js_cart.html` on the general browser-JS engine wasm
-> `web/lila_domjs.wasm` (1,082,263 B, sha256 `2781a32d...`, built by
-> `scripts/build_web_js_wasm.sh` from `runtime/src/wasm_domjs.zig`; the
-> default `web/lila.wasm` is unchanged). Measured in Chromium: the cart boots,
-> frame 0 is the menu (hash `2BB15F1FDFCE3AC9`), Enter starts the race, frame
-> 10 is a race scene (hash `7E8027A99DE041DF`), ArrowRight moves the hash
-> (`B8057B976E7571EB`), reset+replay reproduces the hash. **The compare page
-> right side still runs the S3 cart in this slice**; pointing it at the
-> transpiled cart and measuring the original-vs-transpiled parity is the next
-> slice. Details are at the end of this file.
+> **Part 2 status — Slice B (2026-12-24):** the compare page's default right
+> side is now the REAL transpiled cart (`web/js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte`
+> on `web/lila_domjs.wasm`); `?right=s3` keeps the hand-written S3 baseline
+> reachable on the same page. One shared table (`web/turbo_compare_map.json`)
+> maps each logical action to each side's own key/bit and is read by both the
+> page and the Playwright gate. Seed 7 now drives the SAME xorshift32 RNG on
+> both sides (original `Math.random` shim reset from the same frame-0 input
+> word the browser-JS runtime seeds from). Measured in headless Chromium:
+> HUD values (score, speed, hearts, coins) and frame numbers are EQUAL on both
+> sides at frames 0, 60, 150, after Restart, after real ArrowRight from frame
+> 20, and after one Step; gameplay state matches. Pixels still differ (~21.2%
+> identical, max delta 229) because of the renderer and HUD presentation — see
+> the Slice B table at the end of this file. Verdict stays `DIFF`, never a fake
+> `MATCH`. Details: "Part 2 — Slice B" at the end.
+>
+> **Slice A (2026-12-24):** the real transpiled cart + general browser-JS host
+> were added; the Slice A pins were superseded in Slice B (cart rebuilt with
+> `--seed-name "COMPARE"`, wasm gains two read-only DOM accessor exports).
+> The Slice 19 text below describes the original compare page structure and
+> the S3 baseline numbers (still reachable with `?right=s3`).
 
 `web/turbo_compare.html` runs the original WebGL Turbo Rush game (left) and
-the Lila cart on `lila.wasm` (right) side by side in one page. It starts both
-from the same seed, sends the same input to both, steps both one 60 Hz tick at
-a time, and shows a verdict that comes from the real comparison.
+the Lila cart (right) side by side in one page. It starts both from the same
+seed, sends the same input to both, steps both one 60 Hz tick at a time, and
+shows a verdict that comes from the real comparison.
 
 ## Open it
 
@@ -264,3 +268,148 @@ mutation landed (served 2x + marker) and that
   state/pixel gap are measured and fixed in the next slices.
 - NOT VERIFIED: hardware GPU, display scaling, sound (the browser-JS runtime
   has no audio output in this host), touch input, real mobile.
+
+## Part 2 — Slice B: the real transpiled cart on the compare page, shared input/seed map, measured parity
+
+### What changed
+
+- **Default right side** is now the transpiled cart:
+  `web/turbo_compare.html` points the existing right iframe at
+  `web/js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte`
+  (the Slice A host + `web/lila_domjs.wasm` + committed cart from the
+  unmodified HTML). No second compare page. `?right=s3` selects the old
+  hand-written S3 baseline (`turbo_rush.html?compare=1` /
+  `turbo_rush_s3.libyte`); the S3 pins are untouched and the selector still
+  reaches the manual step mode.
+- **One shared mapping table**: `web/turbo_compare_map.json` maps each
+  logical action to the original's DOM key, the transpiled cart's input-word
+  bit and the S3 bit, plus browser key code -> logical action and the RNG
+  convention. The page fetches this file; the Playwright gate reads the same
+  file (and the `transpiled_compare` sabotage mutates it). No per-side input
+  bits live in the page or the gate.
+  | Logical action | Original key | Transpiled bit | S3 bit |
+  |---|---|---|---|
+  | start | Enter | 8 | 3 |
+  | restart | Enter | 8 | 3 |
+  | left | ArrowLeft | 0 | 0 |
+  | right | ArrowRight | 1 | 1 |
+  | space (boost) | `" "` | 4 | 2 |
+  | pause | p | 9 | 4 |
+  | step | (transport: one tick) | — | — |
+- **Seed mapping (mechanical, same RNG both sides)**: the transpiled
+  browser-JS runtime (`runtime/src/dom_js.zig`) starts its xorshift32
+  `Math.random` at `0x1234567` during cart init, and at tick 1 sets
+  `state = 0x9E3779B9 ^ frame0InputWord`. The compare page puts seed N's
+  runner mix (`truncate(N * 0x9E3779B97F4A7C15)`, masked `0xFFFFFC00`) into
+  the free input bits 10..31 of the frame-0 word (bits 0..9 stay DOM key
+  bits); the original's `Math.random` shim is the same xorshift32 (init state
+  `0x1234567`) and is reset with `__ORIG_RESET_RNG__(word0)` to
+  `0x9E3779B9 ^ word0` before `startGame()` at frame 0. Seed 7 gives word0
+  `0x7B096500` (RNG state `0xE53E1CB9`) and reproduces the original's Slice 19
+  hashes exactly. The S3 baseline keeps the Slice 19 mulberry32/XOR-mix
+  convention. Frame 0 also carries the logical `start` bit (transpiled bit 8
+  = Enter; original receives Enter).
+- **Driver-name parity**: `scripts/build_transpiled_turbo.sh` now builds the
+  cart with `--seed-name "COMPARE"` (same literal the harness puts in the
+  original's name input), so both HUDs show `COMPARE`.
+- **DOM readouts (general runtime exports, no game names)**: `dom_js.zig`
+  adds `domTextById` and `domClassCount` (walks from every id-registered DOM
+  root so dynamically created children count — this fixed `hearts` reading
+  0); `wasm_domjs.zig` exports `lila_js_dom_text` and
+  `lila_js_dom_class_count`; `web/js_cart.html` exposes general
+  `domText(id)` / `domClassCount(cls, excl)` helpers. Rebuilt
+  `web/lila_domjs.wasm` = 1,083,262 B, sha256
+  `ca7527712ca5d3787b5a03a35a6d13fe8187dbb073dd1c9daf8f883cbc15805d`
+  (default `web/lila.wasm` rebuild is still byte-identical
+  `2d684f2f...`). Cart rebuilt with `--seed-name "COMPARE"`:
+  `turbo_rush_html.libyte` 489,520 B sha256 `84179751...`,
+  `turbo_rush_html.lila` 1,237,535 B sha256 `970bc90f...`.
+  The source HTML is unchanged (175,236 B, sha256 `b331a246...`).
+- **Stepped advance cost**: `goTo(n)` runs intermediate ticks without the
+  per-frame pixel diff/render; only the target frame (and a single Step)
+  pays for hashes, HUD readouts, pixel diff and render. A transpiled frame
+  costs ~0.27–0.30 s in headless Chromium here.
+- **Readouts/verdict**: the right HUD is read from the transpiled DOM
+  (`#score`, `#speedVal`, `#coinCount`, class `heart` not `lost`); S3 uses
+  its SRAM HUD as before. Verdict `MATCH (exact)` requires 100% equal pixels,
+  max delta 0 and equal compared HUD values (frame, score, speed, coins, and
+  hearts when the right side reports them). All measured runs are `DIFF`.
+
+### Measured parity in Chromium (headless, SwiftShader, DPR 1, seed 7, 512x384 = 196,608 px)
+
+Measured by the `turbo_compare` leg of `scripts/test_browser_pages.sh`
+(`right=transpiled`); the gate recomputes the pixel diff independently and
+the numbers equal the page's.
+
+| Step | identical pixels | diff px | max delta | mean abs delta | original hash | transpiled hash | original HUD (score/speed/hearts/coins) | transpiled HUD |
+|---|---|---|---|---|---|---|---|---|
+| frame 0 (start) | 21.2357% (41,751) | 154,857 | 229 | 19.212 | `8ECCB1855B79D83B` | `386B3CFEED2F32F7` | 0 / 34 / 3 / 0 | 0 / 34 / 3 / 0 |
+| frame 60 | 21.2794% (41,837) | 154,771 | 229 | 19.531 | `C257EB89941181BA` | `B43BB41C2DB979B9` | 11 / 81 / 3 / 0 | 11 / 81 / 3 / 0 |
+| frame 150 | 21.2748% (41,828) | 154,780 | 229 | 19.703 | `FD54B951A7E9282D` | `B1071EA06661572B` | 32 / 88 / 3 / 0 | 32 / 88 / 3 / 0 |
+| frame 0 after Restart | 21.2357% (41,751) | 154,857 | 229 | 19.212 | `8ECCB1855B79D83B` | `386B3CFEED2F32F7` | 0 / 34 / 3 / 0 | 0 / 34 / 3 / 0 |
+| frame 60 after real `ArrowRight` from frame 20 | 21.2250% (41,730) | 154,878 | 229 | 19.055 | `47EA97351029C70A` | `47F3C38F8870EB97` | 11 / 81 / 3 / 0 | 11 / 81 / 3 / 0 |
+| frame 61 after one Step | 21.2102% (41,701) | 154,907 | 229 | 18.995 | `1DB6943395C98DBB` | `8D59CD98139B34AC` | 11 / 81 / 3 / 0 | 11 / 81 / 3 / 0 |
+
+- **HUD values and frame numbers are equal on both sides at every measured
+  point** (score, speed, hearts, coins), and Restart reproduces both frame-0
+  hashes and the pixel numbers exactly.
+- Real `ArrowRight` (mapped through the shared table: original key
+  `ArrowRight`, transpiled bit 1) reaches both sides: original `px` moves to
+  5.3 and both hashes change from the no-input frame-60 run. The
+  `transpiled_compare` leg additionally checks the transpiled canvas pixels
+  change under the mapped key (frame 12: input `right`, HUD 1/53/3/0 on both
+  sides, identical 21.1924%, diff 154,942 px, max delta 229; no-input frame 12:
+  identical 21.1477%, diff 155,030 px, hashes `A9B21753521988AB` /
+  `22EABC5B341B9D0A`).
+- `?right=s3` baseline still runs `turbo_rush.html?compare=1`: frame 0
+  original hash `8ECCB1855B79D83B`, HUD 0/34/3/0, S3 HUD score 0 speed 0.
+
+### What still differs and why (honest list)
+
+1. **Pixels: ~21.2% identical, diff ~154.8k px, max delta 229, mean abs
+   delta ~19.0–19.7 so far.** The gameplay pixels (road, sky, car, traffic,
+   HUD text shapes) are visibly the same scene, but not identical:
+   - original draws with its WebGL shader programs (SwiftShader/ANGLE);
+   - transpiled draws the same JavaScript calls through the browser-JS
+     runtime's software WebGL/canvas raster path (`dom_js.zig`), so edge
+     anti-aliasing, gradients/bloom/soft shadows, exact colour blending and
+     rounding differ;
+   - the original HUD (score, hearts, name plate, speed pill, boost button,
+     HOLD labels, checkered page frame) is DOM outside the canvas; the
+     transpiled runtime composites its DOM HUD into the 512x384 canvas, so
+     those pixels differ structurally (the diff heat map is brightest on HUD
+     shapes and soft shadows);
+   - glyph rasterization differs (browser fonts on the left vs the runtime's
+     glyph renderer in canvas on the right).
+2. **State hashes never equal**: they are different state spaces (original
+   harness FNV-1a over the exported closure fields; transpiled
+   `lila_state_hash()` over its memory). The equal HUD/frame values at all
+   six measured points are the honest gameplay-parity signal; hashes differ
+   by definition, not because the simulation diverged.
+3. **Not fixed here (would need renderer/shader parity work)**: exact
+   pixel-for-pixel rendering parity between Chromium WebGL and the browser-JS
+   software raster path, and moving the transpiled DOM HUD out of the canvas.
+   No golden hash was moved, no existing gate assertion was edited or
+   weakened, and the original HTML was not touched.
+
+### Gate legs and sabotage
+
+- `turbo_compare` (updated, default right = transpiled): checks the default
+  right source is `js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte`;
+  frames 0, 60, 150, Restart, real `ArrowRight` 20→60, Step 61, Play/Pause
+  lockstep, heat map, real hashes/HUD (with hearts), independent pixel diff
+  equals the page's, verdict is `DIFF` and quotes the numbers, and
+  `?right=s3` reaches the manual-step S3 baseline with original hash
+  `8ECCB1855B79D83B`. Records every point as a `MEASURED ...` line. Sabotage
+  unchanged: fake `MATCH` in the served page must fail the verdict assertion.
+- `transpiled_compare` (new, short ~25 s): pins the shared map entries
+  (start/right/left/space and RNG constants), checks the page loaded the
+  shared map file, frame 0 and frame 12 HUD equality, frame-12 `DIFF` verdict
+  and numbers, Restart determinism, real `ArrowRight` through the map key
+  reaching both sides, transpiled canvas pixels changing under the mapped
+  key, and one Step (12 → 13). Sabotage twin: the served
+  `web/turbo_compare_map.json` changes the `right` action's transpiled bit
+  from 1 to 14 (a wrong input bit); the gate asserts the mutation landed
+  (served + marker) and that
+  `transpiled compare: transpiled canvas pixels change under the mapped ArrowRight key (steering reaches the cart)`
+  fails.

@@ -77,8 +77,8 @@
       <iframe id="orig-frame" title="Original Turbo Rush"></iframe>
     </div>
     <div class="pane">
-      <div class="title"><b>RIGHT</b> — Lila cart on lila.wasm (web/turbo_rush.html, cart turbo_rush_s3.libyte)</div>
-      <iframe id="lila-frame" src="turbo_rush.html?compare=1" title="Lila Turbo Rush"></iframe>
+      <div class="title"><b>RIGHT</b> — <span id="right-title">Lila transpiled game (web/js_cart.html, cart turbo_rush_html.libyte on lila_domjs.wasm)</span></div>
+      <iframe id="lila-frame" title="Lila Turbo Rush"></iframe>
     </div>
   </div>
 
@@ -118,14 +118,22 @@
         (pinned file) loaded in memory with a test clock: its <code>requestAnimationFrame</code>,
         <code>performance.now</code>, <code>Math.random</code> and <code>localStorage</code> are replaced
         so a run is seeded, deterministic and steppable, and the quiz popup is off (the Lila cart has no quiz).
-        The right side is <code>web/turbo_rush.html?compare=1</code> (manual step mode; same cart, same wasm).
-        Seed N seeds the original's <code>Math.random</code> and enters the Lila side through the runner's
-        convention (XOR-mix into the first 8 input words; the cart's pause bit is masked off because Pause
-        is the shared transport here, and frame 0 always sends the fire/start bit).
-        Each tick sends the same input mask/keys to both. Pixels are read from both 512×384 canvases
-        (original WebGL canvas vs Lila canvas, which includes its drawn HUD; the original HUD is DOM, so it
-        is not in the pixels). A verdict of MATCH (exact) requires 100% identical pixels, max delta 0 and
-        equal compared state values (frame, score, speed, coins). Any difference gives DIFF.
+        The right side is the REAL transpiled cart: <code>web/js_cart.html?compare=1</code> loading
+        <code>turbo_rush/turbo_rush_html.libyte</code> (built from the unmodified HTML by
+        <code>scripts/build_transpiled_turbo.sh</code>) on <code>web/lila_domjs.wasm</code>.
+        <code>?right=s3</code> selects the old hand-written S3 baseline cart instead (same page).
+        One shared table, <code>turbo_compare_map.json</code>, maps each logical action (left, right,
+        space, start, restart, pause, step) to the original's DOM key, the transpiled cart's input-word
+        bit and the S3 bit; the page and the Playwright gate read the same file.
+        Seed N: the transpiled browser-JS runtime seeds its xorshift32 <code>Math.random</code> from the
+        frame-0 input word (<code>0x9E3779B9 ^ word0</code>); seed N's runner mix goes into the free
+        input bits 10..31 of that word (bits 0..9 stay key bits), and the original's shim uses the same
+        xorshift32 reset from the same word. The S3 baseline keeps the old runner XOR-mix convention.
+        Each tick sends the mapped keys/mask to both sides. Pixels are read from both 512×384 canvases
+        (original WebGL canvas vs right canvas, which includes the transpiled HUD drawn by its DOM
+        runtime; the original HUD is DOM, so it is not in the pixels). A verdict of MATCH (exact)
+        requires 100% identical pixels, max delta 0 and equal compared HUD values (frame, score, speed,
+        coins, hearts). Any difference gives DIFF.
       </div>
     </div>
   </div>
@@ -136,10 +144,24 @@
 "use strict";
 const W = 512, H = 384;
 const LEFT_SRC = "../demo/turbo_rush/turbo_rush_source.html";
+const MAP_SRC = "turbo_compare_map.json";
 const $ = (id) => document.getElementById(id);
 const origIframe = $("orig-frame"), lilaIframe = $("lila-frame");
 const seedInput = $("seed"), goFrameInput = $("go-frame");
 
+// Right side: the real transpiled cart by default; ?right=s3 keeps the old
+// hand-written S3 baseline reachable on the same page.
+const Q = new URLSearchParams(location.search);
+const RIGHT = Q.get("right") === "s3" ? "s3" : "transpiled";
+const RIGHT_SRC = RIGHT === "s3"
+  ? "turbo_rush.html?compare=1"
+  : "js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte";
+$("right-title").textContent = RIGHT === "s3"
+  ? "S3 baseline cart (web/turbo_rush.html?compare=1, cart turbo_rush_s3.libyte)"
+  : "Lila transpiled game (web/js_cart.html, cart turbo_rush_html.libyte on lila_domjs.wasm)";
+lilaIframe.src = RIGHT_SRC;
+
+let MAP = null;
 let origSrcText = null;
 let seed = 7;
 let curFrame = -1;
@@ -154,8 +176,21 @@ let busy = false;
 // Runs inside the original page BEFORE its own script. It only replaces host APIs
 // (clock, rAF, random, storage, audio, WebGL preserveDrawingBuffer); the game code
 // and the file on disk are untouched.
-function origShim(SEED) {
+function origShim(SEED, RNGMODE, RNGINIT, RNGBASE) {
   "use strict";
+  // Transpiled mode: the SAME deterministic RNG as the browser-JS runtime
+  // (runtime/src/dom_js.zig): xorshift32, state 0x1234567 during script init,
+  // then reset at the first tick to (base ^ frame0InputWord). S3 baseline mode
+  // keeps the Slice 19 mulberry32(SEED).
+  let rng = RNGINIT >>> 0;
+  function xorshift() {
+    let x = rng >>> 0;
+    x = (x ^ (x << 13)) >>> 0;
+    x = (x ^ (x >>> 17)) >>> 0;
+    x = (x ^ (x << 5)) >>> 0;
+    rng = x;
+    return (x & 0xffffff) / 16777216;
+  }
   function mkRandom(s) {
     let a = s >>> 0;
     return function () {
@@ -165,7 +200,12 @@ function origShim(SEED) {
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
-  Math.random = mkRandom(SEED);
+  if (RNGMODE === "transpiled") {
+    Math.random = xorshift;
+    window.__ORIG_RESET_RNG__ = function (word) { rng = (RNGBASE ^ (word >>> 0)) >>> 0; };
+  } else {
+    Math.random = mkRandom(SEED);
+  }
   let vnow = 0;
   performance.now = function () { return vnow; };
   const queue = new Map();
@@ -222,14 +262,15 @@ window.__ORIG_HOOK__ = {
 };
 `;
 
-function buildOriginalHtml(src, seedVal) {
+function buildOriginalHtml(src, seedVal, rngMode, rngInit, rngBase) {
   const openTag = "<" + "script>";
-  const hookAnchor = "requestAnimationFrame(frame);\n\n</" + "script>";
+  const hookAnchor = "requestAnimationFrame(frame);\n\n</" + "script";
   const i = src.indexOf(openTag);
   const j = src.indexOf(hookAnchor);
   if (i < 0 || j < 0) throw new Error("turbo_rush_source.html anchors not found");
   const closeTag = "<" + "/script>";
-  const shim = openTag + "(" + origShim.toString() + ")(" + (Number(seedVal) >>> 0) + ");" + closeTag + "\n";
+  const shim = openTag + "(" + origShim.toString() + ")(" + (Number(seedVal) >>> 0) + "," +
+    JSON.stringify(rngMode) + "," + (Number(rngInit) >>> 0) + "," + (Number(rngBase) >>> 0) + ");" + closeTag + "\n";
   const hooked = "requestAnimationFrame(frame);\n" + HOOK_CODE + "\n\n" + closeTag;
   return src.slice(0, i) + shim + src.slice(i, j) + hooked + src.slice(j + hookAnchor.length);
 }
@@ -275,7 +316,7 @@ function comparePixels() {
 }
 
 // ---------------------------------------------------------------- hashes / HUD
-function seedMix(s) { return Number((BigInt(s >>> 0) * 0x9E3779B97F4A7C15n) & 0xffffffffn) >>> 0; }
+function seedMix(s) { return Number((BigInt(s >>> 0) * BigInt("0x" + MAP.rng.seed_mix_mul)) & 0xffffffffn) >>> 0; }
 
 function hashOrig(o, frame) {
   const vals = [frame, o.time, o.speed, o.dist, o.score, o.coinsGot, o.hearts, o.boost,
@@ -302,46 +343,49 @@ function readOrigHud(ow) {
 }
 
 // ---------------------------------------------------------------- input mapping
-const ORIG_KEY = { left: "ArrowLeft", right: "ArrowRight", boost: " " };
-const CODE_MAP = {
-  ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right",
-  Space: "boost", KeyW: "boost", ArrowUp: "boost",
-};
+// Every per-side key/bit comes from the shared table (turbo_compare_map.json);
+// the Playwright gate reads the same file. No side-specific bits live here.
+function act(side, action) { return MAP.actions[action][side]; }
+function sideBit(side, action) { return (1 << act(side, action).bit) >>> 0; }
+function heldActions() {
+  const a = [];
+  if (held.left) a.push("left");
+  if (held.right) a.push("right");
+  if (held.boost) a.push("space");
+  return a;
+}
 
 function dispatchKey(win, key, down) {
   const ev = new win.KeyboardEvent(down ? "keydown" : "keyup", { key: key, bubbles: true, cancelable: true });
   win.dispatchEvent(ev);
 }
-function wantKeys() {
-  const s = new Set();
-  if (held.left) s.add("left");
-  if (held.right) s.add("right");
-  if (held.boost) s.add("boost");
-  return s;
-}
 function syncOrigKeys() {
   const ow = origIframe.contentWindow;
   if (!ow) return;
-  const want = wantKeys();
-  for (const k of Array.from(sentKeys)) if (!want.has(k)) { dispatchKey(ow, ORIG_KEY[k], false); sentKeys.delete(k); }
-  for (const k of want) if (!sentKeys.has(k)) { dispatchKey(ow, ORIG_KEY[k], true); sentKeys.add(k); }
+  const want = new Set(heldActions());
+  for (const a of Array.from(sentKeys)) if (!want.has(a)) { dispatchKey(ow, act("orig", a).key, false); sentKeys.delete(a); }
+  for (const a of want) if (!sentKeys.has(a)) { dispatchKey(ow, act("orig", a).key, true); sentKeys.add(a); }
 }
-function heldMask() {
-  let m = 0;
-  if (held.left) m |= 1 << 0;
-  if (held.right) m |= 1 << 1;
-  if (held.boost) m |= 1 << 2;
-  return m >>> 0;
-}
-function lilaMask(tick) {
-  let m = heldMask();
-  // Seed convention (same as runtime/src/runner.zig and web/turbo_rush.html
-  // ?auto=1&seed=N): XOR the mix into the first 8 input words. The compare
-  // page owns Pause as a master transport, so the cart's own pause bit (bit 4)
-  // is masked off; frame 0 always sends the fire/start bit.
-  if (seed !== 0 && tick < 8) m = ((m ^ seedMix(seed)) >>> 0);
-  m &= ~(1 << 4);
-  if (tick === 0) m |= 1 << 3;
+function rightMask(tick) {
+  let keys = 0;
+  for (const a of heldActions()) keys |= sideBit(RIGHT, a);
+  if (RIGHT === "transpiled") {
+    // Frame 0 carries the logical "start" bit. Seed N enters the free input
+    // bits 10..31 of the frame-0 word (bits 0..9 are the DOM key bits); the
+    // browser-JS runtime seeds its RNG from the full frame-0 word
+    // (state = seed_base ^ word0) and the original shim is reset from the
+    // same word, so both sides start from the identical RNG state.
+    let m = keys | (tick === 0 ? sideBit(RIGHT, "start") : 0);
+    if (tick === 0 && seed !== 0) m = (m | (seedMix(seed) & MAP.rng.seed_input_mask)) >>> 0;
+    return m >>> 0;
+  }
+  // S3 baseline keeps the Slice 19 runner convention: XOR the mix into the
+  // first 8 input words, mask the cart's own pause bit (master transport),
+  // frame 0 sends the start bit.
+  let m = keys;
+  if (seed !== 0 && tick < 8) m = (m ^ seedMix(seed)) >>> 0;
+  m &= ~sideBit(RIGHT, "pause");
+  if (tick === 0) m |= sideBit(RIGHT, "start");
   return m >>> 0;
 }
 function inputLabel(tick) {
@@ -349,34 +393,84 @@ function inputLabel(tick) {
   if (tick === 0) parts.push("start");
   if (held.left) parts.push("left");
   if (held.right) parts.push("right");
-  if (held.boost) parts.push("boost");
+  if (held.boost) parts.push("space");
   return parts.length ? parts.join("+") : "none";
 }
 
+// Right-side API adapter: bwoser-JS host (js_cart.html) or S3 baseline (turbo_rush.html).
+function rightApi(w) {
+  if (!w) return null;
+  if (RIGHT === "s3") {
+    const c = w.__LILA_COMPARE__;
+    if (!c || !c.ready) return null;
+    return {
+      ready: true,
+      reset: () => c.reset(),
+      step: (m) => c.step(m),
+      hud: (res) => {
+        const h = res.hud;
+        return { score: h.score, speed: h.spd, coins: h.coins, hearts: null, dist: h.dist, combo: h.combo,
+          label: "score " + h.score + " · speed " + h.spd + " km/h · dist " + h.dist + " · combo x" + h.combo + " · coins " + h.coins };
+      },
+    };
+  }
+  const c = w.__JS_COMPARE__;
+  if (!c || !c.ready) return null;
+  return {
+    ready: true,
+    reset: () => c.reset(),
+    step: (m) => c.step(m),
+    hud: () => {
+      const num = (id) => Number((c.domText(id) || "").trim()) || 0;
+      const score = num("score"), speed = num("speedVal"), coins = num("coinCount");
+      const hearts = c.domClassCount("heart", "lost");
+      return { score, speed, coins, hearts, dist: 0, combo: 0,
+        label: "score " + score + " · speed " + speed + " km/h · hearts " + hearts + " · coins " + coins };
+    },
+  };
+}
+
 // ---------------------------------------------------------------- one synchronous tick
-function tick() {
+// tick(true) is a full measured/reporting tick (hash, HUD, pixel diff, render);
+// tick(false) only advances both sides and is used for intermediate frames of
+// goTo() so a stepped advance does not pay the pixel-diff cost per frame.
+function tick(full = true) {
   if (!origIframe.contentWindow || !lilaIframe.contentWindow) throw new Error("frames not ready");
   const ow = origIframe.contentWindow;
   const lw = lilaIframe.contentWindow;
   if (!ow.__ORIG_HOOK__ || !ow.__ORIG_STEP__) throw new Error("original harness missing");
-  if (!lw.__LILA_COMPARE__ || !lw.__LILA_COMPARE__.ready) throw new Error("Lila compare API missing");
+  const api = rightApi(lw);
+  if (!api || !api.ready) throw new Error("right-side compare API missing (" + RIGHT + ")");
   const n = curFrame + 1;
 
   syncOrigKeys();
+  let lilaRes;
   if (n === 0) {
-    ow.__ORIG_HOOK__.start();
-    sentKeys.clear();
-    syncOrigKeys();
+    if (RIGHT === "transpiled") {
+      const word0 = rightMask(0);
+      ow.__ORIG_RESET_RNG__(word0);
+      ow.__ORIG_HOOK__.start();
+      sentKeys.clear();
+      syncOrigKeys();
+      lilaRes = api.step(word0);
+    } else {
+      ow.__ORIG_HOOK__.start();
+      sentKeys.clear();
+      syncOrigKeys();
+      lilaRes = api.step(rightMask(0));
+    }
+  } else {
+    lilaRes = api.step(rightMask(n));
   }
-  const lilaRes = lw.__LILA_COMPARE__.step(lilaMask(n));
   const origState = ow.__ORIG_STEP__(1000 / 60);
   if (!origState) throw new Error("original step returned no state");
   const errs = ow.__ORIG_ERRORS__;
   if (errs && errs.length) throw new Error("original error: " + errs[0]);
 
   curFrame = n;
+  if (!full) return null;
   const ohud = readOrigHud(ow);
-  const lhud = lilaRes.hud;
+  const lhud = api.hud(lilaRes);
   const diff = comparePixels();
   const orig = {
     frame: n,
@@ -389,10 +483,10 @@ function tick() {
     frame: lilaRes.frame,
     framesRun: lilaRes.framesRun,
     hash: lilaRes.stateHash,
-    hud: { score: lhud.score, speed: lhud.spd, coins: lhud.coins, dist: lhud.dist, combo: lhud.combo },
-    rawHud: lhud,
+    hud: lhud,
+    rawHud: lilaRes.hud || null,
   };
-  const snap = { frame: n, seed: seed, input: inputLabel(n), original: orig, lila: lila, diff: diff };
+  const snap = { frame: n, seed: seed, right: RIGHT, input: inputLabel(n), original: orig, lila: lila, diff: diff };
   snap.verdict = buildVerdict(snap);
   last = snap;
   render(snap);
@@ -400,20 +494,23 @@ function tick() {
 }
 
 function buildVerdict(s) {
+  const heartsEq = s.lila.hud.hearts == null || s.original.hud.hearts === s.lila.hud.hearts;
   const stateEq = (s.original.frame === s.lila.frame) &&
     (s.original.hud.score === s.lila.hud.score) &&
     (s.original.hud.speed === s.lila.hud.speed) &&
-    (s.original.hud.coins === s.lila.hud.coins);
+    (s.original.hud.coins === s.lila.hud.coins) && heartsEq;
   const ok = s.diff.diffCount === 0 && s.diff.maxDelta === 0 && stateEq;
   const nums = "identical pixels " + s.diff.identicalPct.toFixed(4) + "% · diff " + s.diff.diffCount +
     " px · max delta " + s.diff.maxDelta;
+  const hudNames = s.lila.hud.hearts == null ? "frame, score, speed, coins" : "frame, score, speed, coins, hearts";
   if (ok) {
-    return { ok: true, text: "MATCH (exact)", detail: " — " + nums + " · state equal (frame, score, speed, coins)" };
+    return { ok: true, text: "MATCH (exact)", detail: " — " + nums + " · state equal (" + hudNames + ")" };
   }
-  const stateTxt = stateEq ? "state equal (frame, score, speed, coins)"
+  const stateTxt = stateEq ? "state equal (" + hudNames + ")"
     : "state differs (original score " + s.original.hud.score + " / speed " + s.original.hud.speed +
-      " / coins " + s.original.hud.coins + " vs Lila score " + s.lila.hud.score + " / speed " +
-      s.lila.hud.speed + " / coins " + s.lila.hud.coins + ")";
+      " / coins " + s.original.hud.coins + " / hearts " + s.original.hud.hearts + " vs Lila score " +
+      s.lila.hud.score + " / speed " + s.lila.hud.speed + " / coins " + s.lila.hud.coins + " / hearts " +
+      s.lila.hud.hearts + ")";
   return { ok: false, text: "DIFF", detail: " — " + nums + " · " + stateTxt };
 }
 
@@ -429,8 +526,7 @@ function render(s) {
   $("m-hash-o").textContent = s.original.hash;
   $("m-hash-l").textContent = s.lila.hash;
   $("m-hud-o").textContent = s.original.hud.label;
-  $("m-hud-l").textContent = "score " + s.lila.hud.score + " · speed " + s.lila.hud.speed +
-    " · dist " + s.lila.hud.dist + " · combo x" + s.lila.hud.combo + " · coins " + s.lila.hud.coins;
+  $("m-hud-l").textContent = s.lila.hud.label;
   $("m-ident").textContent = s.diff.identicalPct.toFixed(4) + "% (" + s.diff.identical + " px)";
   $("m-diff").textContent = s.diff.diffCount + " px";
   $("m-max").textContent = String(s.diff.maxDelta);
@@ -440,16 +536,21 @@ function render(s) {
   $("ctl-status").textContent = "frame " + s.frame + (running ? " · running" : " · stopped");
 }
 function renderKeys() {
-  const k = [];
-  if (held.left) k.push("left");
-  if (held.right) k.push("right");
-  if (held.boost) k.push("boost");
+  const k = heldActions();
   $("keys-state").textContent = "keys: " + (k.length ? k.join("+") : "none");
 }
 function setStatus(t) { $("ctl-status").textContent = t; }
 
 // ---------------------------------------------------------------- boot / transport
 async function loadAssets() {
+  if (MAP === null) {
+    const r = await fetch(MAP_SRC, { cache: "no-store" });
+    if (!r.ok) throw new Error("cannot fetch " + MAP_SRC + ": HTTP " + r.status);
+    MAP = await r.json();
+    if (!MAP || !MAP.actions || !MAP.actions.right || !MAP.actions.start || !MAP.rng) {
+      throw new Error("bad " + MAP_SRC);
+    }
+  }
   if (origSrcText === null) {
     const r = await fetch(LEFT_SRC, { cache: "no-store" });
     if (!r.ok) throw new Error("cannot fetch " + LEFT_SRC + ": HTTP " + r.status);
@@ -459,7 +560,10 @@ async function loadAssets() {
 function bootOriginal() {
   return new Promise((resolve, reject) => {
     let html;
-    try { html = buildOriginalHtml(origSrcText, seed); } catch (e) { reject(e); return; }
+    try {
+      html = buildOriginalHtml(origSrcText, seed, RIGHT === "transpiled" ? "transpiled" : "s3",
+        MAP.rng.init_state, MAP.rng.seed_base);
+    } catch (e) { reject(e); return; }
     const onload = () => {
       origIframe.removeEventListener("load", onload);
       const w = origIframe.contentWindow;
@@ -479,11 +583,12 @@ async function bootLila() {
   let w = null;
   while (true) {
     w = lilaIframe.contentWindow;
-    if (w && w.__LILA_COMPARE__ && w.__LILA_COMPARE__.ready) break;
-    if (Date.now() - t0 > 20000) throw new Error("Lila cart did not boot");
+    const api = rightApi(w);
+    if (api && api.ready) break;
+    if (Date.now() - t0 > 30000) throw new Error("right-side cart did not boot (" + RIGHT + ")");
     await new Promise((r) => setTimeout(r, 30));
   }
-  await w.__LILA_COMPARE__.reset();
+  await rightApi(w).reset();
   return w;
 }
 function stopLoop() {
@@ -535,7 +640,8 @@ async function goTo(n) {
   stopLoop();
   busy = true;
   try {
-    while (curFrame < n) tick();
+    while (curFrame < n) tick(curFrame + 1 === n);
+    if (last && last.frame === curFrame) render(last);
   } catch (e) { fail(e); }
   finally { busy = false; }
 }
@@ -577,6 +683,12 @@ $("btn-go").addEventListener("click", () => {
 $("btn-step").addEventListener("click", () => stepOnce());
 $("btn-play").addEventListener("click", () => togglePlay());
 
+// Browser keys -> logical actions come from the shared table (MAP.keys).
+function keyAction(code) {
+  const a = MAP && MAP.keys ? MAP.keys[code] : null;
+  if (!a) return null;
+  return a === "left" ? "left" : a === "right" ? "right" : a === "space" ? "boost" : null;
+}
 window.addEventListener("keydown", (e) => {
   const tag = e.target && e.target.tagName;
   const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
@@ -584,13 +696,14 @@ window.addEventListener("keydown", (e) => {
     if (e.code === "Enter") { e.preventDefault(); $("btn-go").click(); }
     return;
   }
-  const slot = CODE_MAP[e.code];
+  const slot = keyAction(e.code);
   if (slot) { e.preventDefault(); held[slot] = true; renderKeys(); return; }
-  if (e.code === "KeyP" || e.code === "Escape") { e.preventDefault(); togglePlay(); return; }
-  if (e.code === "Enter" || e.code === "KeyX") { e.preventDefault(); restart(); return; }
+  const ka = MAP && MAP.keys ? MAP.keys[e.code] : null;
+  if (ka === "pause" || e.code === "KeyP" || e.code === "Escape") { e.preventDefault(); togglePlay(); return; }
+  if (ka === "start" || e.code === "Enter" || e.code === "KeyX") { e.preventDefault(); restart(); return; }
 });
 window.addEventListener("keyup", (e) => {
-  const slot = CODE_MAP[e.code];
+  const slot = keyAction(e.code);
   if (slot) { held[slot] = false; renderKeys(); }
 });
 window.addEventListener("blur", () => {
@@ -602,12 +715,14 @@ window.addEventListener("blur", () => {
 window.__COMPARE__ = {
   ready: false,
   error: null,
+  right: RIGHT,
+  map: () => MAP,
   state: () => last,
   seed: () => seed,
   metrics: () => last ? {
-    frame: last.frame, seed: last.seed, input: last.input,
+    frame: last.frame, seed: last.seed, right: last.right, input: last.input,
     identicalPct: last.diff.identicalPct, diffCount: last.diff.diffCount,
-    maxDelta: last.diff.maxDelta, identical: last.diff.identical,
+    maxDelta: last.diff.maxDelta, meanAbs: last.diff.meanAbs, identical: last.diff.identical,
     originalHash: last.original.hash, lilaHash: last.lila.hash,
     originalHud: last.original.hud, lilaHud: last.lila.hud,
     verdict: last.verdict,

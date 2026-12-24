@@ -49,7 +49,7 @@ LILA_TMP="$TMP/turbo_rush_html.lila"
 CART_TMP="$TMP/turbo_rush_html.libyte"
 
 echo "-- [1] js_front: pinned HTML -> LILA"
-node --expose-internals "$ROOT/scripts/js_front.mjs" "$SRC" -o "$LILA_TMP" --seed-name "Gate Driver" > "$TMP/js_front.log" 2>&1
+node --expose-internals "$ROOT/scripts/js_front.mjs" "$SRC" -o "$LILA_TMP" --seed-name "COMPARE" > "$TMP/js_front.log" 2>&1
 tail -1 "$TMP/js_front.log"
 
 (

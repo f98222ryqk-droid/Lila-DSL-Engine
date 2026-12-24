@@ -129,7 +129,7 @@ function takeMask() {
 
 // ---------------------------------------------------------------- boot
 let ex = null, w = 512, h = 384, framesRun = 0, jsActive = 0;
-let rgba = null;
+let rgba = null, scratch = 0;
 let wasmBytesCache = null, cartBytesCache = null;
 
 async function fetchBytes(name) {
@@ -178,12 +178,33 @@ function readState() {
   };
 }
 
+// General read-only DOM accessors over the browser-JS runtime (host scratch
+// page allocated after init: ids at scratch, classes at +256/+512, text out at
+// +1024). No game ids or names live here.
+const enc = new TextEncoder(), dec = new TextDecoder();
+function putBytes(off, str) {
+  const b = enc.encode(String(str == null ? "" : str));
+  new Uint8Array(ex.memory.buffer, off, b.length).set(b);
+  return b.length;
+}
+function domText(id) {
+  const n = putBytes(scratch, id);
+  const len = ex.lila_js_dom_text(scratch, n, scratch + 1024, 65536 - 1024);
+  if (len < 0) return null;
+  return dec.decode(new Uint8Array(ex.memory.buffer, scratch + 1024, len));
+}
+function domClassCount(cls, excl) {
+  const n1 = putBytes(scratch, cls);
+  const n2 = putBytes(scratch + 256, excl || "");
+  return ex.lila_js_dom_class_count(scratch, n1, scratch + 256, n2);
+}
+
 function updateHud() {
   const s = readState();
   if (hudEls.frame) hudEls.frame.textContent = String(s.frame);
   if (hudEls.hash) hudEls.hash.textContent = s.stateHash;
   if (hudEls.js) hudEls.js.textContent = s.jsActive ? "browser-JS" : "off";
-  window.__JS_HOST__ = Object.assign({ ready: true }, s);
+  window.__JS_HOST__ = Object.assign({ ready: true, domText, domClassCount }, s);
   return s;
 }
 
@@ -201,6 +222,7 @@ async function initEngine() {
     "memory", "lila_init", "lila_frame", "lila_input_set",
     "lila_blob_ptr", "lila_mem_ptr", "lila_state_hash",
     "lila_js_frame_ptr", "lila_js_frame_w", "lila_js_frame_h", "lila_js_active",
+    "lila_js_dom_text", "lila_js_dom_class_count",
   ]) {
     if (!(need in ex)) fail(`wasm is missing export "${need}" — build web/lila_domjs.wasm with scripts/build_web_js_wasm.sh`);
   }
@@ -217,6 +239,7 @@ async function initEngine() {
   cv.width = w;
   cv.height = h;
   rgba = new Uint8ClampedArray(w * h * 4);
+  scratch = ex.memory.grow(1) * 65536;
   framesRun = 0;
   held = 0; tap = 0;
 }
@@ -232,6 +255,8 @@ async function boot() {
       reset: async () => { await initEngine(); drawFrame(); return readState(); },
       step: (mask) => { stepFrame((mask || 0) >>> 0); framesRun++; drawFrame(); return readState(); },
       read: () => readState(),
+      domText: (id) => domText(id),
+      domClassCount: (cls, excl) => domClassCount(cls, excl),
     };
     updateHud();
     return;

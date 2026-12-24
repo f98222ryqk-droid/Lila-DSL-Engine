@@ -67,19 +67,26 @@ cart's SRAM values (frame, speed, score, combo, distance, coins).
 
 ## Turbo Rush compare page (original vs Lila)
 
-`web/turbo_compare.html` runs the original WebGL game (left) and the Lila
-cart (right) side by side with the same seed, the same input and the same
-frame, and shows live state hashes, HUD values, pixel-diff numbers, a diff
-heat map and an honest `MATCH (exact)` / `DIFF` verdict. Open it with:
+`web/turbo_compare.html` runs the original WebGL game (left) and the REAL
+transpiled cart (right: `web/js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte`
+on `web/lila_domjs.wasm`) side by side with the same seed, the same logical
+input (one shared table, `web/turbo_compare_map.json`) and the same frame,
+and shows live state hashes, HUD values, pixel-diff numbers, a diff heat map
+and an honest `MATCH (exact)` / `DIFF` verdict. `?right=s3` selects the old
+hand-written S3 baseline cart. Open it with:
 
 ```sh
 scripts/serve_turbo_compare.sh
 # http://127.0.0.1:8006/web/turbo_compare.html
 ```
 
-Measured parity in Chromium: the verdict is `DIFF` (0.0000% identical pixels,
-max channel delta 218, state hashes and HUD values differ). Details, numbers
-and what is left are in [docs/TURBO_COMPARE.md](docs/TURBO_COMPARE.md).
+Measured parity in Chromium (seed 7): HUD values (score, speed, hearts,
+coins) and frame numbers are equal on both sides at frames 0, 60, 150, after
+Restart, after real ArrowRight from frame 20, and after one Step. Pixels are
+not identical: about 21.2% identical, max channel delta 229, mean absolute
+delta ~19 (WebGL shaders + DOM HUD vs the browser-JS runtime's software
+canvas with its HUD drawn in-canvas). The verdict is honestly `DIFF`. Details,
+numbers and what is left are in [docs/TURBO_COMPARE.md](docs/TURBO_COMPARE.md).
 
 ## What the engine can do now (v1.0.0, 2026-12-15)
 

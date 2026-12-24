@@ -844,9 +844,9 @@ async function legTranspiledCart(rec) {
   const wasmFile = path.join(REPO, "web/lila_domjs.wasm");
   const sha = (f) => { try { return require("node:crypto").createHash("sha256").update(fs.readFileSync(f)).digest("hex"); } catch (_) { return ""; } };
   rec.ok("transpiled cart: committed cart is the pinned js_front build of the unmodified HTML",
-    sha(cartFile) === "3546ad5e448c8e1c42fe4658eb6504873ce34be9a03978658d7ad15085424ef0" &&
-    sha(lilaFile) === "56446b5304eb91250e6c6f8c9ba00cad2dba18a43f9db7222659d2153ab71f39" &&
-    sha(wasmFile) === "2781a32d9e60bafd3ba238dc3e3085822f501eb2a47212ce2c3ebece78cb1b35" &&
+    sha(cartFile) === "84179751dc84ddcc4e9e2e1d895a7cd4ddcb308432d394ab54df9c0c2b5c1d6e" &&
+    sha(lilaFile) === "970bc90ff53268aa6da4e6928f73fb2bfaeffed85327960ed4632e808e26e968" &&
+    sha(wasmFile) === "ca7527712ca5d3787b5a03a35a6d13fe8187dbb073dd1c9daf8f883cbc15805d" &&
     fs.existsSync(path.join(REPO, "scripts/build_transpiled_turbo.sh")),
     JSON.stringify({ cart: sha(cartFile).slice(0, 16), lila: sha(lilaFile).slice(0, 16), wasm: sha(wasmFile).slice(0, 16) }));
 
@@ -874,7 +874,7 @@ async function legTranspiledCart(rec) {
     await page.waitForFunction(() => window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true, null, { timeout: 30000 }).catch(() => {});
     const st0 = await page.evaluate(() => window.__JS_COMPARE__ ? window.__JS_COMPARE__.step(0) : null);
     rec.ok("transpiled cart: boots in the browser on the general JS host (512x384, browser-JS runtime active)",
-      !!st0 && st0.frame === 0 && st0.width === 512 && st0.height === 384 && st0.jsActive === 1 && st0.stateHash === "2BB15F1FDFCE3AC9",
+      !!st0 && st0.frame === 0 && st0.width === 512 && st0.height === 384 && st0.jsActive === 1 && st0.stateHash === "D3CAEE02FA46C433",
       JSON.stringify(st0));
     // Frame 0 is the start menu: full-bleed canvas, lots of ink, sky behind it.
     const px0 = await domStatsOf(page);
@@ -886,7 +886,7 @@ async function legTranspiledCart(rec) {
     // the frame count small; the compare gate measures longer runs).
     await page.evaluate(() => { window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(0); });
     const r10 = await page.evaluate(() => window.__JS_COMPARE__.read());
-    rec.ok("transpiled cart: Enter starts the race; frame 10 state hash is the measured 7E8027A99DE041DF", !!r10 && r10.frame === 10 && r10.stateHash === "7E8027A99DE041DF", JSON.stringify(r10));
+    rec.ok("transpiled cart: Enter starts the race; frame 10 state hash is the measured 4B97D4CD298BF82E", !!r10 && r10.frame === 10 && r10.stateHash === "4B97D4CD298BF82E", JSON.stringify(r10));
     const px10 = await domStatsOf(page);
     rec.ok("transpiled cart: frame 10 canvas is a real race scene (sky, road, red car, HUD ink, many colours)",
       !!px10 && px10.nonblack > 190000 && px10.uniq >= 1000 && px10.sky > 20000 && px10.road > 30000 && px10.red > 500 && px10.yellow > 1000 && px10.white > 1000,
@@ -897,10 +897,10 @@ async function legTranspiledCart(rec) {
     // Input reaches the cart: reset, frame 0, Enter at frame 1, hold ArrowRight (bit 1) from frame 4.
     await page.evaluate(async () => { await window.__JS_COMPARE__.reset(); window.__JS_COMPARE__.step(0); window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(f >= 4 ? (1 << 1) : 0); });
     const rKey = await page.evaluate(() => window.__JS_COMPARE__.read());
-    rec.ok("transpiled cart: logical ArrowRight input (bit 1, frames 4..10) moves the frame-10 state hash to B8057B976E7571EB", !!rKey && rKey.frame === 10 && rKey.stateHash === "B8057B976E7571EB", JSON.stringify(rKey));
+    rec.ok("transpiled cart: logical ArrowRight input (bit 1, from the shared map, frames 4..10) moves the frame-10 state hash to D0D74D8C8D09C225", !!rKey && rKey.frame === 10 && rKey.stateHash === "D0D74D8C8D09C225", JSON.stringify(rKey));
     // Replay from reset reproduces frame 10 exactly.
     const r2 = await page.evaluate(async () => { await window.__JS_COMPARE__.reset(); window.__JS_COMPARE__.step(0); window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(0); return window.__JS_COMPARE__.read(); });
-    rec.ok("transpiled cart: reset + replay reproduces the frame-10 state hash", !!r2 && r2.stateHash === "7E8027A99DE041DF", JSON.stringify(r2));
+    rec.ok("transpiled cart: reset + replay reproduces the frame-10 state hash", !!r2 && r2.stateHash === "4B97D4CD298BF82E", JSON.stringify(r2));
   } finally { await ctx.close(); }
 
   // Live mode: real rAF loop and real keyboard Enter start the game.
@@ -922,9 +922,14 @@ async function legTranspiledCart(rec) {
 }
 
 async function legTurboCompare(rec) {
+  // Default compare page: left = original WebGL (turbo_rush_source.html),
+  // right = the REAL transpiled cart (web/js_cart.html + turbo_rush_html.libyte
+  // on web/lila_domjs.wasm). ?right=s3 keeps the S3 baseline reachable.
   const { ctx, page } = await openPage(rec, { url: "/repo/web/turbo_compare.html", width: 1280, height: 1000, wait: 400 });
   try {
-    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.ready === true, null, { timeout: 40000 }).catch(() => {});
+    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.ready === true, null, { timeout: 90000 }).catch(() => {});
+    const rightSrc = await page.evaluate(() => ({ right: window.__COMPARE__.right, src: document.getElementById("lila-frame").getAttribute("src") }));
+    rec.ok("compare: default right side is the transpiled cart on the general JS host", rightSrc.right === "transpiled" && /^js_cart\.html\?compare=1&cart=\.\.\/turbo_rush\/turbo_rush_html\.libyte$/.test(rightSrc.src), JSON.stringify(rightSrc));
     // Independent read: the gate reads both 512x384 canvases itself and computes
     // the pixel diff, without trusting the page's own numbers.
     const read = () => page.evaluate(() => {
@@ -969,24 +974,27 @@ async function legTurboCompare(rec) {
       const base = `compare ${label}: `;
       rec.ok(base + "both sides report frame " + expectFrame + "", !!m && m.frame === expectFrame && r.frameO === String(expectFrame) && r.frameL === String(expectFrame) && r.canvasO.w === 512 && r.canvasO.h === 384 && r.canvasL.w === 512 && r.canvasL.h === 384,
         JSON.stringify({ mf: m && m.frame, frameO: r.frameO, frameL: r.frameL, co: r.canvasO, cl: r.canvasL }));
-      rec.ok(base + "state hashes and HUD values are real readouts", !!m && /^[0-9A-F]{16}$/.test(m.originalHash) && /^[0-9A-F]{16}$/.test(m.lilaHash) && !!m.originalHud && m.originalHud.hearts >= 0 && m.originalHud.hearts <= 3 && m.lilaHud && typeof m.lilaHud.score === "number" && typeof m.lilaHud.speed === "number" && typeof m.lilaHud.coins === "number" && !!r.origState && r.origState.state === "PLAY",
+      rec.ok(base + "state hashes and HUD values are real readouts", !!m && /^[0-9A-F]{16}$/.test(m.originalHash) && /^[0-9A-F]{16}$/.test(m.lilaHash) && !!m.originalHud && m.originalHud.hearts >= 0 && m.originalHud.hearts <= 3 && m.lilaHud && typeof m.lilaHud.score === "number" && typeof m.lilaHud.speed === "number" && typeof m.lilaHud.coins === "number" && typeof m.lilaHud.hearts === "number" && m.lilaHud.hearts >= 0 && m.lilaHud.hearts <= 3 && !!m.lilaHud.label && m.lilaHud.label.includes("hearts") && !!r.origState && r.origState.state === "PLAY",
         JSON.stringify(m && { oh: m.originalHash, lh: m.lilaHash, ohud: m.originalHud, lhud: m.lilaHud }));
       const indepMatch = !!m && r.indep.diffCount === m.diffCount && r.indep.maxDelta === m.maxDelta && Math.abs(r.indep.identicalPct - m.identicalPct) < 1e-9;
       rec.ok(base + "page pixel numbers equal the gate's independent pixel diff", indepMatch,
         JSON.stringify({ page: m && { diff: m.diffCount, max: m.maxDelta, pct: m.identicalPct }, gate: r.indep }));
-      const stateDiffers = !!m && (m.originalHash !== m.lilaHash || m.originalHud.score !== m.lilaHud.score || m.originalHud.speed !== m.lilaHud.speed || m.originalHud.coins !== m.lilaHud.coins);
+      const stateDiffers = !!m && (m.originalHash !== m.lilaHash || m.originalHud.score !== m.lilaHud.score || m.originalHud.speed !== m.lilaHud.speed || m.originalHud.coins !== m.lilaHud.coins || m.originalHud.hearts !== m.lilaHud.hearts);
       const verdictOk = !!m && r.verdictText.startsWith("DIFF") && !/MATCH/.test(r.verdictClass) && / diff /.test(r.verdictClass + " ") && r.verdictText.includes("identical pixels") && r.verdictText.includes(m.diffCount + " px") && r.verdictText.includes("max delta " + m.maxDelta) && stateDiffers;
       rec.ok(base + "verdict is DIFF and matches the measured numbers", verdictOk,
         JSON.stringify({ verdict: r.verdictText.slice(0, 200), cls: r.verdictClass, stateDiffers }));
       if (m) {
-        rec.notes.push(`MEASURED ${label} (frame ${m.frame}, input ${m.input}): identical ${m.identicalPct.toFixed(4)}% (${m.identical} px), diff ${m.diffCount} px, max delta ${m.maxDelta}, mean abs delta ${r.indep.meanAbs.toFixed(3)}; original hash ${m.originalHash} hud ${m.originalHud.label}; Lila hash ${m.lilaHash} hud score ${m.lilaHud.score} speed ${m.lilaHud.speed} dist ${m.lilaHud.dist} combo x${m.lilaHud.combo} coins ${m.lilaHud.coins}`);
+        rec.notes.push(`MEASURED ${label} (frame ${m.frame}, right ${m.right}, seed ${m.seed}, input ${m.input}): identical ${m.identicalPct.toFixed(4)}% (${m.identical} px), diff ${m.diffCount} px, max delta ${m.maxDelta}, mean abs delta ${r.indep.meanAbs.toFixed(3)}; original hash ${m.originalHash} hud ${m.originalHud.label}; Lila hash ${m.lilaHash} hud ${m.lilaHud.label}`);
       }
       return m;
     };
     const goFrame = async (n) => {
-      await page.fill("#go-frame", String(n));
-      await page.click("#btn-go");
-      await page.waitForFunction((n) => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === n, n, { timeout: 20000 }).catch(() => {});
+      // One transpiled browser-JS frame costs ~0.3 s in software wasm; the Go
+      // button's handler runs the whole stepped advance synchronously (90 frames
+      // = ~27 s here), so the click itself needs a long timeout.
+      await page.fill("#go-frame", String(n), { timeout: 60000 });
+      await page.click("#btn-go", { timeout: 180000 });
+      await page.waitForFunction((n) => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === n, n, { timeout: n >= 60 ? 120000 : 60000 }).catch(() => {});
       return read();
     };
 
@@ -1001,7 +1009,7 @@ async function legTurboCompare(rec) {
 
     // Restart gives the same seeded run: frame 0 hashes equal the first run.
     await page.click("#btn-restart");
-    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === 0 && document.getElementById("ctl-status").textContent.includes("frame 0"), null, { timeout: 25000 }).catch(() => {});
+    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === 0 && document.getElementById("ctl-status").textContent.includes("frame 0"), null, { timeout: 60000 }).catch(() => {});
     const rR = await read();
     check("frame 0 after restart", rR, 0);
     rec.ok("compare: restart with the same seed reproduces both frame-0 state hashes", !!m0 && !!rR.m && rR.m.originalHash === m0.originalHash && rR.m.lilaHash === m0.lilaHash && rR.m.identicalPct === m0.identicalPct,
@@ -1011,11 +1019,11 @@ async function legTurboCompare(rec) {
     await goFrame(20);
     await page.keyboard.down("ArrowRight");
     await page.waitForTimeout(60);
-    await page.fill("#go-frame", "60");
-    await page.click("#btn-go");
-    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === 60, null, { timeout: 20000 }).catch(() => {});
+    await page.fill("#go-frame", "60", { timeout: 60000 });
+    await page.click("#btn-go", { timeout: 180000 });
+    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === 60, null, { timeout: 120000 }).catch(() => {});
     await page.keyboard.up("ArrowRight");
-    await page.waitForTimeout(60);
+    await page.waitForTimeout(80);
     const rKey = await read();
     const mKey = check("frame 60 after real ArrowRight input", rKey, 60);
     rec.ok("compare: the same real ArrowRight input reaches both sides", !!mKey && m60 && /right/.test(mKey.input) && !!rKey.origState && rKey.origState.px > 0.2 && mKey.lilaHash !== m60.lilaHash && mKey.originalHash !== m60.originalHash,
@@ -1026,13 +1034,119 @@ async function legTurboCompare(rec) {
     await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === 61, null, { timeout: 10000 }).catch(() => {});
     const rStep = await read();
     check("frame 61 after Step", rStep, 61);
-    await page.click("#btn-play");
-    await page.waitForTimeout(420);
-    await page.click("#btn-play");
-    await page.waitForTimeout(120);
+    await page.click("#btn-play", { timeout: 30000 });
+    await page.waitForTimeout(900);
+    await page.click("#btn-play", { timeout: 30000 });
+    await page.waitForTimeout(150);
     const rPlay = await read();
     rec.ok("compare: Play runs both sides in lockstep and Pause stops them on the same frame", !!rPlay.m && rPlay.m.frame > 61 && !!rPlay.origState && rPlay.origState.state === "PLAY" && /stopped/.test(await page.locator("#ctl-status").textContent()),
       JSON.stringify({ frame: rPlay.m && rPlay.m.frame, status: await page.locator("#ctl-status").textContent() }));
+  } finally { await ctx.close(); }
+
+  // ?right=s3 keeps the old hand-written S3 baseline reachable (manual step mode
+  // turbo_rush.html?compare=1), with its pins untouched.
+  {
+    const { ctx, page } = await openPage(rec, { url: "/repo/web/turbo_compare.html?right=s3", width: 1280, height: 1000, wait: 400 });
+    try {
+      await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.ready === true, null, { timeout: 30000 }).catch(() => {});
+      const r = await page.evaluate(() => {
+        const li = document.getElementById("lila-frame");
+        const lw = li.contentWindow;
+        return { right: window.__COMPARE__.right, src: li.getAttribute("src"), m: window.__COMPARE__.metrics(),
+          lilaApi: !!(lw && lw.__LILA_COMPARE__ && lw.__LILA_COMPARE__.ready) };
+      });
+      rec.ok("compare ?right=s3: S3 baseline selector loads turbo_rush.html?compare=1 (manual step mode) and runs", r.right === "s3" && r.src === "turbo_rush.html?compare=1" && r.lilaApi && !!r.m && r.m.right === "s3" && r.m.frame === 0 && r.m.originalHash === "8ECCB1855B79D83B" && r.m.originalHud.score === 0 && r.m.originalHud.speed === 34 && r.m.originalHud.hearts === 3 && r.m.originalHud.coins === 0 && /^[0-9A-F]{16}$/.test(r.m.lilaHash),
+        JSON.stringify(r));
+      if (r.m) rec.notes.push(`MEASURED s3 baseline frame 0 (?right=s3): identical ${r.m.identicalPct.toFixed(4)}%, diff ${r.m.diffCount} px, max delta ${r.m.maxDelta}; original hash ${r.m.originalHash} hud ${r.m.originalHud.label}; S3 hash ${r.m.lilaHash} hud ${r.m.lilaHud.label}`);
+    } finally { await ctx.close(); }
+  }
+}
+
+async function legTranspiledCompare(rec) {
+  // Short, focused leg for the shared input/seed mapping on the transpiled
+  // compare page. The heavy parity table lives in the turbo_compare leg; this
+  // leg proves the shared map drives BOTH sides and is anti-vacuous under a
+  // wrong-input-bit sabotage of web/turbo_compare_map.json.
+  const mapFile = path.join(REPO, "web/turbo_compare_map.json");
+  const map = JSON.parse(fs.readFileSync(mapFile, "utf8"));
+  rec.ok("transpiled compare: shared map defines logical start/right/left/space on each side's own key/bit",
+    map.actions.start.orig.key === "Enter" && map.actions.start.transpiled.bit === 8 &&
+    map.actions.start.s3.bit === 3 && map.actions.right.orig.key === "ArrowRight" &&
+    map.actions.right.transpiled.bit === 1 && map.actions.right.s3.bit === 1 &&
+    map.actions.left.transpiled.bit === 0 && map.actions.space.transpiled.bit === 4 &&
+    map.actions.space.orig.key === " " && map.keys.ArrowRight === "right" &&
+    typeof map.rng.seed_mix_mul === "string" && map.rng.seed_base === 2654435769,
+    JSON.stringify({ actions: map.actions, keys: map.keys }));
+
+  const { ctx, page } = await openPage(rec, { url: "/repo/web/turbo_compare.html", width: 1280, height: 1000, wait: 400 });
+  try {
+    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.ready === true, null, { timeout: 90000 }).catch(() => {});
+    const r0 = await page.evaluate(() => {
+      const m = window.__COMPARE__.metrics();
+      const pm = window.__COMPARE__.map();
+      return { right: window.__COMPARE__.right, pmRight: pm && pm.actions && pm.actions.right, m };
+    });
+    rec.ok("transpiled compare: page loaded the shared map file (right action -> transpiled bit and original key)",
+      JSON.stringify(r0.pmRight) === JSON.stringify(map.actions.right) && r0.right === "transpiled", JSON.stringify(r0.pmRight));
+    const hudEq = (m) => !!m && !!m.originalHud && !!m.lilaHud &&
+      m.originalHud.score === m.lilaHud.score && m.originalHud.speed === m.lilaHud.speed &&
+      m.originalHud.coins === m.lilaHud.coins && m.originalHud.hearts === m.lilaHud.hearts;
+    rec.ok("transpiled compare: frame 0 HUD values are equal on both sides (score, speed, hearts, coins)",
+      !!r0.m && r0.m.frame === 0 && r0.m.right === "transpiled" && hudEq(r0.m), JSON.stringify(r0.m && { o: r0.m.originalHud, l: r0.m.lilaHud }));
+    if (r0.m) rec.notes.push(`MEASURED transpiled compare frame 0: identical ${r0.m.identicalPct.toFixed(4)}%, diff ${r0.m.diffCount} px, max delta ${r0.m.maxDelta}; original hash ${r0.m.originalHash} hud ${r0.m.originalHud.label}; Lila hash ${r0.m.lilaHash} hud ${r0.m.lilaHud.label}`);
+    const go = async (n) => {
+      await page.fill("#go-frame", String(n), { timeout: 60000 }); await page.click("#btn-go", { timeout: 180000 });
+      await page.waitForFunction((n) => window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === n, n, { timeout: 90000 }).catch(() => {});
+      return page.evaluate(() => ({ m: window.__COMPARE__.metrics(), st: (document.getElementById("orig-frame").contentWindow.__ORIG_HOOK__ || {}).state ? document.getElementById("orig-frame").contentWindow.__ORIG_HOOK__.state() : null, verdict: document.getElementById("verdict").textContent }));
+    };
+    // Baseline: frame 12 with no steering (Enter/start is sent on frame 0 by the page).
+    const r12 = await go(12);
+    rec.ok("transpiled compare: frame 12 HUD values are equal on both sides (score, speed, hearts, coins)",
+      !!r12.m && r12.m.frame === 12 && hudEq(r12.m), JSON.stringify(r12.m && { o: r12.m.originalHud, l: r12.m.lilaHud }));
+    rec.ok("transpiled compare: frame 12 verdict is DIFF and states the measured pixel numbers",
+      !!r12.m && r12.m.verdict.ok === false && /^DIFF/.test(r12.verdict) && r12.verdict.includes(r12.m.diffCount + " px") && r12.verdict.includes("max delta " + r12.m.maxDelta) && r12.verdict.includes("identical pixels"), r12.verdict.slice(0, 180));
+    if (r12.m) rec.notes.push(`MEASURED transpiled compare frame 12: identical ${r12.m.identicalPct.toFixed(4)}%, diff ${r12.m.diffCount} px, max delta ${r12.m.maxDelta}; original hash ${r12.m.originalHash} hud ${r12.m.originalHud.label}; Lila hash ${r12.m.lilaHash} hud ${r12.m.lilaHud.label}`);
+    const base = r12.m;
+    // Gameplay-level proof that input reaches the transpiled cart: hash the
+    // right canvas pixels (state hash alone also changes with any input-word
+    // bit, so pixels are the honest signal).
+    const lilaPxHash = () => page.evaluate(() => {
+      const c = document.getElementById("lila-frame").contentDocument.getElementById("screen");
+      const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let h = 2166136261 >>> 0;
+      for (let i = 0; i < d.length; i += 4) {
+        h = Math.imul(h ^ d[i], 16777619) >>> 0;
+        h = Math.imul(h ^ d[i + 1], 16777619) >>> 0;
+        h = Math.imul(h ^ d[i + 2], 16777619) >>> 0;
+      }
+      return h.toString(16);
+    });
+    const baseLilaPx = await lilaPxHash();
+    // Restart + real ArrowRight from frame 4 to frame 12, driven through the
+    // shared map's original key and the page's own key->action table.
+    await page.click("#btn-restart");
+    await page.waitForFunction(() => window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === 0 && document.getElementById("ctl-status").textContent.includes("frame 0"), null, { timeout: 60000 }).catch(() => {});
+    await go(4);
+    await page.keyboard.down(map.actions.right.orig.key);
+    await page.waitForTimeout(80);
+    const rKey = await go(12);
+    await page.keyboard.up(map.actions.right.orig.key);
+    await page.waitForTimeout(80);
+    const keyLilaPx = await lilaPxHash();
+    const keyAction = map.keys[map.actions.right.orig.key] || map.keys["ArrowRight"];
+    rec.ok("transpiled compare: real ArrowRight (shared map key -> action " + keyAction + ") reaches both sides",
+      !!rKey.m && rKey.m.frame === 12 && new RegExp(keyAction).test(rKey.m.input) && !!rKey.st && rKey.st.px > 0.2 && rKey.m.originalHash !== base.originalHash,
+      JSON.stringify({ input: rKey.m && rKey.m.input, px: rKey.st && rKey.st.px, oh: rKey.m && rKey.m.originalHash, baseOh: base && base.originalHash }));
+    rec.ok("transpiled compare: transpiled canvas pixels change under the mapped ArrowRight key (steering reaches the cart)",
+      !!rKey.m && !!base && keyLilaPx !== baseLilaPx && rKey.m.lilaHash !== base.lilaHash,
+      JSON.stringify({ lilaPx: keyLilaPx, lilaPxNoInput: baseLilaPx, lh: rKey.m && rKey.m.lilaHash, lhNoInput: base && base.lilaHash }));
+    if (rKey.m) rec.notes.push(`MEASURED transpiled compare frame 12 + ArrowRight: identical ${rKey.m.identicalPct.toFixed(4)}%, diff ${rKey.m.diffCount} px, max delta ${rKey.m.maxDelta}; original hash ${rKey.m.originalHash} hud ${rKey.m.originalHud.label}; Lila hash ${rKey.m.lilaHash} hud ${rKey.m.lilaHud.label}`);
+    // Single Step advances both sides by exactly one frame.
+    await page.click("#btn-step");
+    await page.waitForFunction(() => window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === 13, null, { timeout: 30000 }).catch(() => {});
+    const rStep = await page.evaluate(() => window.__COMPARE__.metrics());
+    rec.ok("transpiled compare: single Step advances both sides by one frame (12 -> 13)",
+      !!rStep && rStep.frame === 13 && !!rStep.lilaHud && !!rStep.originalHud && rStep.input === "none", JSON.stringify(rStep && { frame: rStep.frame, input: rStep.input, oh: rStep.originalHash, lh: rStep.lilaHash }));
   } finally { await ctx.close(); }
 }
 
@@ -1063,6 +1177,13 @@ const legs = [
     find: "const ok = s.diff.diffCount === 0 && s.diff.maxDelta === 0 && stateEq;",
     replace: "const ok = true; /* SABOTAGE: fake MATCH */",
     expectFail: "verdict is DIFF and matches the measured numbers", root: REPO, url: "/repo/web/turbo_compare.html",
+  }],
+  ["transpiled_compare", legTranspiledCompare, {
+    file: "web/turbo_compare_map.json", mutate: "/repo/web/turbo_compare_map.json",
+    find: '"right": { "orig": { "key": "ArrowRight" }, "transpiled": { "bit": 1 }, "s3": { "bit": 1 } },',
+    replace: '"right": { "orig": { "key": "ArrowRight" }, "transpiled": { "bit": 14 }, "s3": { "bit": 1 } },',
+    expectFail: "transpiled compare: transpiled canvas pixels change under the mapped ArrowRight key",
+    root: REPO, url: "/repo/web/turbo_compare.html",
   }],
 ].filter(([name]) => !ONLY || name === ONLY);
 

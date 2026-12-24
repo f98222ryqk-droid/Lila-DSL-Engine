@@ -33,3 +33,36 @@ export fn lila_js_frame_h() i32 {
 export fn lila_js_active() i32 {
     return if (js.isActive()) 1 else 0;
 }
+
+fn hostSlice(ptr: i32, len: i32) ?[]const u8 {
+    if (len < 0 or len > 4096) return null;
+    if (len == 0) return "";
+    if (ptr <= 0) return null;
+    const p: [*]const u8 = @ptrFromInt(@as(usize, @intCast(ptr)));
+    return p[0..@intCast(len)];
+}
+
+/// Copy the textContent of the DOM element with id `id_ptr[0..id_len]` into
+/// the host buffer `dst_ptr[0..dst_len]`. Returns the copied length (>= 0),
+/// -1 when no element has that id, -2 when the text is longer than the
+/// buffer, -3 on a bad host pointer/length. Read-only: never allocates or
+/// changes the hashed state.
+export fn lila_js_dom_text(id_ptr: i32, id_len: i32, dst_ptr: i32, dst_len: i32) i32 {
+    const id = hostSlice(id_ptr, id_len) orelse return -3;
+    if (dst_len < 0 or dst_len > 65536) return -3;
+    if (dst_len > 0 and dst_ptr <= 0) return -3;
+    const dst: []u8 = if (dst_len == 0) &[_]u8{} else blk: {
+        const p: [*]u8 = @ptrFromInt(@as(usize, @intCast(dst_ptr)));
+        break :blk p[0..@intCast(dst_len)];
+    };
+    return js.domTextById(id, dst);
+}
+
+/// Count DOM elements whose class list contains `cls` and not `excl` (an empty
+/// `excl` skips the second test). General read-only query for hosts; returns
+/// -3 on bad host pointers/lengths.
+export fn lila_js_dom_class_count(cls_ptr: i32, cls_len: i32, excl_ptr: i32, excl_len: i32) i32 {
+    const cls = hostSlice(cls_ptr, cls_len) orelse return -3;
+    const excl = hostSlice(excl_ptr, excl_len) orelse return -3;
+    return js.domClassCount(cls, excl);
+}

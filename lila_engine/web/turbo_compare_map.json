@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "_comment": "One shared mapping table for the Turbo Rush compare page and the Playwright gate. It maps logical actions to the original game's DOM keys, the transpiled cart's browser-JS input-word bits, and the S3 baseline cart's bits. No per-side input code lives anywhere else.",
+  "rng": {
+    "_comment": "Transpiled browser-JS runtime RNG (runtime/src/dom_js.zig): xorshift32, initial state 0x1234567 during cart init; at the first tick the runtime sets state = 0x9E3779B9 ^ frame0InputWord. Seed N is the runner mix (N * 0x9E3779B97F4A7C15 low 32) placed in the free input bits 10..31 of the frame-0 word (bits 0..9 are the DOM key bits). The original game's Math.random shim uses the same xorshift32 and is reset from the same frame-0 word.",
+    "init_state": 19088743,
+    "seed_base": 2654435769,
+    "seed_mix_mul": "9E3779B97F4A7C15",
+    "seed_input_mask": 4294966272
+  },
+  "actions": {
+    "start": { "orig": { "key": "Enter" }, "transpiled": { "bit": 8 }, "s3": { "bit": 3 } },
+    "restart": { "orig": { "key": "Enter" }, "transpiled": { "bit": 8 }, "s3": { "bit": 3 } },
+    "left": { "orig": { "key": "ArrowLeft" }, "transpiled": { "bit": 0 }, "s3": { "bit": 0 } },
+    "right": { "orig": { "key": "ArrowRight" }, "transpiled": { "bit": 1 }, "s3": { "bit": 1 } },
+    "space": { "orig": { "key": " " }, "transpiled": { "bit": 4 }, "s3": { "bit": 2 } },
+    "pause": { "orig": { "key": "p" }, "transpiled": { "bit": 9 }, "s3": { "bit": 4 } },
+    "step": { "orig": { "key": null }, "transpiled": { "bit": null }, "s3": { "bit": null }, "transport": "one-tick-step" }
+  },
+  "keys": {
+    "ArrowLeft": "left",
+    "KeyA": "left",
+    "ArrowRight": "right",
+    "KeyD": "right",
+    "Space": "space",
+    "KeyW": "space",
+    "ArrowUp": "space",
+    "Enter": "start",
+    "KeyX": "start"
+  }
+}

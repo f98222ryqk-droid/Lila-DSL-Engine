@@ -42,8 +42,9 @@ and one `BROWSER PAGES GATE: PASS|FAIL` line.
 | `export_bundle` | `/export/index.html` | title from `--title`, loader logs `LILA micro build ... abi 7`, 512x512 canvas non-blank, frames animate, keyboard input accepted |
 | `turbo_rush_source` | `demo/turbo_rush/turbo_rush_source.html` | title, full-screen canvas, menu screenshot non-blank/colourful, START with a driver name starts the race and hides the menu, the running game animates |
 | `lila_demo` | `turbo_rush/lila_demo.html` | Play tab iframe loads the old WebGL game, Lila tab boots the engine (`running frame N`), non-blank 512x384 canvas, frames advance, zero dropped/denied calls, no HTTP 404 |
-| `transpiled_cart` | `web/js_cart.html?cart=../turbo_rush/turbo_rush_html.libyte&compare=1` | Committed `turbo_rush_html.libyte`/`.lila`/`web/lila_domjs.wasm` hashes pinned; boots on the general browser-JS host (512x384, `jsActive=1`); frame 0 menu hash `2BB15F1FDFCE3AC9` with real menu pixels; Enter at frame 1 -> frame 10 race hash `7E8027A99DE041DF` with real sky/road/car/HUD pixels; ArrowRight (bit 1) frames 4..10 -> `B8057B976E7571EB`; reset + replay reproduces; live rAF loop advances with real Enter + ArrowRight; sabotage empties the frame copy in served `web/js_cart.html` and must fail the frame-0 menu scene assertion |
-| `turbo_compare` | `web/turbo_compare.html` | Both sides boot at frame 0 (seed 7); frame 0, 60, 150, restart, real `ArrowRight` from frame 20 to 60, Step 61 and Play/Pause lockstep; both 512x384; state hashes + HUD readouts real; page pixel numbers equal the gate's independent 512x384 pixel diff; verdict is `DIFF` and quotes the measured numbers; heat map draws differing pixels; sabotage replaces the verdict with a fake `MATCH` and must fail the verdict assertion |
+| `transpiled_cart` | `web/js_cart.html?cart=../turbo_rush/turbo_rush_html.libyte&compare=1` | Pinned cart `.libyte` `84179751...` (489,520 B), `.lila` `970bc90f...` (1,237,535 B), `web/lila_domjs.wasm` `ca752771...` (1,083,262 B); boots on the general browser-JS host (512x384, `jsActive=1`); frame 0 menu hash `D3CAEE02FA46C433` with real menu pixels; Enter at frame 1 -> frame 10 race hash `4B97D4CD298BF82E`; ArrowRight (bit 1) frames 4..10 -> `D0D74D8C8D09C225`; reset + replay reproduces; live rAF loop advances with real Enter + ArrowRight; sabotage empties the frame copy in served `web/js_cart.html` and must fail the frame-0 menu scene assertion |
+| `turbo_compare` | `web/turbo_compare.html` (default right = transpiled; `?right=s3` = S3 baseline) | Right side defaults to `js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte`; both sides boot at frame 0 (seed 7); frame 0, 60, 150, restart, real `ArrowRight` from frame 20 to 60, Step 61 and Play/Pause lockstep; both 512x384; state hashes + HUD readouts (score/speed/hearts/coins) real; page pixel numbers equal the gate's independent 512x384 pixel diff; verdict is `DIFF` and quotes the measured numbers; heat map draws differing pixels; `?right=s3` still reaches `turbo_rush.html?compare=1` with original hash `8ECCB1855B79D83B`; sabotage replaces the verdict with a fake `MATCH` and must fail the verdict assertion |
+| `transpiled_compare` | `web/turbo_compare.html` (short, shared map) | Pins the shared `web/turbo_compare_map.json` actions/RNG constants; page loaded the shared map; frame 0 and frame 12 HUD values equal on both sides (score/speed/hearts/coins); frame 12 `DIFF` verdict quotes the numbers; Restart deterministic; real `ArrowRight` via the map's original key changes the original state and the transpiled canvas pixels; one Step (12 -> 13); sabotage changes the `right` transpiled bit 1 -> 14 in the served map and must fail the mapped-ArrowRight canvas assertion |
 
 ## What ran on the cloud machine
 
@@ -141,30 +142,51 @@ served (4 hits and the marker string), that the leg failed, and that the
 failure is the specific assertion
 `editor_app: selected X/Y/Z gizmo axis tips render pure red, green and blue`.
 
-## Turbo Rush compare leg (Slice 19)
+## Turbo Rush compare leg (Part 2 Slice B: default right = transpiled cart)
 
 `turbo_compare` opens `web/turbo_compare.html`: the original WebGL game (left,
 loaded in memory from the pinned `demo/turbo_rush/turbo_rush_source.html` with
-a seeded/steppable test shim) and the Lila cart (right,
-`web/turbo_rush.html?compare=1`, cart `turbo_rush_s3.libyte`). Both run one
-fixed 60 Hz tick at a time with the same seed and the same input. See
-`docs/TURBO_COMPARE.md` for the page, the measured parity table and what is
-left.
+a seeded/steppable test shim) and the REAL transpiled cart (right,
+`web/js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte` on
+`web/lila_domjs.wasm`). `?right=s3` keeps the old S3 baseline reachable
+(`web/turbo_rush.html?compare=1`, cart `turbo_rush_s3.libyte`) and is checked
+in the same leg. Both sides run one fixed 60 Hz tick at a time with the same
+seed and the same logical input from `web/turbo_compare_map.json`. See
+`docs/TURBO_COMPARE.md` (Part 2 Slice B) for the page, seed mapping and the
+measured parity table.
 
 Measured in headless Chromium (seed 7, 512x384 = 196,608 pixels per frame):
-frame 0 identical 0.0000% / 196,608 diff px / max delta 218; frame 60
-identical 0.0000% / max delta 218; frame 150 identical 0.0000% / max delta
-218; frame 60 after real `ArrowRight` identical 0.0000%; frame 61 after Step
-identical 0.0000%. State hashes differ on every step and HUD values differ
-(original score 11 / speed 81 / hearts 3 / coins 0 at frame 60 vs Lila score
-57 / speed 82 / dist 20 / combo x2 / coins 3). The verdict is `DIFF` on every
-measured step; exact parity is NOT achieved (details and reasons in
-`docs/TURBO_COMPARE.md`). Restart reproduces both frame-0 state hashes.
+frame 0 identical 21.2357% / diff 154,857 px / max delta 229 / mean abs delta
+19.212; frame 60 21.2794% / 154,771 / 229 / 19.531; frame 150 21.2748% /
+154,780 / 229 / 19.703; frame 60 after real `ArrowRight` from frame 20
+21.2250% / 154,878 / 229 / 19.055; frame 61 after Step 21.2102% / 154,907 /
+229 / 18.995. HUD values and frame numbers are EQUAL on both sides at every
+point (frame 0: 0 / 34 / 3 / 0; frame 60: 11 / 81 / 3 / 0; frame 150:
+32 / 88 / 3 / 0; frame 60 + ArrowRight: 11 / 81 / 3 / 0; frame 61:
+11 / 81 / 3 / 0 — score / speed / hearts / coins). State hashes use different
+state spaces and differ on every step. The verdict is `DIFF` on every measured
+step; exact pixel parity is NOT achieved (renderer + HUD presentation, explained
+in `docs/TURBO_COMPARE.md`). Restart reproduces both frame-0 hashes and pixel
+numbers. `?right=s3`: frame 0 original hash `8ECCB1855B79D83B`, HUD 0/34/3/0.
 
 Sabotage twin: the server serves `web/turbo_compare.html` with the verdict
 line replaced by `const ok = true; /* SABOTAGE: fake MATCH */`. The gate
 asserts the mutated file was served (hit + marker), the leg fails, and the
 specific assertion `verdict is DIFF and matches the measured numbers` fails.
+
+## Transpiled compare leg (Part 2 Slice B, shared map)
+
+`transpiled_compare` is the short (~25 s) leg for the shared
+`web/turbo_compare_map.json`: it pins the logical-action rows (start/restart,
+left, right, space, pause, step) and RNG constants, checks the page loaded the
+same map, verifies frame 0 and frame 12 HUD equality (frame 0 0/34/3/0; frame
+12 1/53/3/0), frame 12 `DIFF` verdict/numbers, real `ArrowRight` through the
+map's original key changing the original state and the transpiled canvas
+pixels, and one Step (12 -> 13). Sabotage twin: the served map changes the
+`right` action's transpiled bit from 1 to 14; the gate asserts landed
+(served + marker) and the specific assertion
+`transpiled compare: transpiled canvas pixels change under the mapped ArrowRight key (steering reaches the cart)`
+fails.
 
 ## Transpiled cart leg (Part 2 Slice A)
 
@@ -173,14 +195,16 @@ the REAL transpiled Turbo Rush cart (built from the unmodified HTML by
 `scripts/build_transpiled_turbo.sh`: `js_front.mjs` -> `lilac ssa --verify` ->
 `lilac build`) on the general browser-JS engine wasm `web/lila_domjs.wasm`
 (built by `scripts/build_web_js_wasm.sh` from `runtime/src/wasm_domjs.zig`).
-The leg pins the committed cart (489,539 B, sha256 `3546ad5e...`), `.lila`
-(1,237,566 B, sha256 `56446b53...`) and wasm (1,082,263 B, sha256
-`2781a32d...`) hashes, then checks: boot (512x384, `jsActive=1`), frame 0
-`2BB15F1FDFCE3AC9` with real menu pixels, Enter (bit 8) at frame 1 -> frame 10
-`7E8027A99DE041DF` with real race pixels (sky/road/red car/HUD ink), ArrowRight
-(bit 1) frames 4..10 -> `B8057B976E7571EB`, reset + replay equal, and the live
+The leg pins the committed cart (489,520 B, sha256 `84179751...`), `.lila`
+(1,237,535 B, sha256 `970bc90f...`) and wasm (1,083,262 B, sha256
+`ca752771...`) hashes, then checks: boot (512x384, `jsActive=1`), frame 0
+`D3CAEE02FA46C433` with real menu pixels, Enter (bit 8) at frame 1 -> frame 10
+`4B97D4CD298BF82E` with real race pixels (sky/road/red car/HUD ink), ArrowRight
+(bit 1) frames 4..10 -> `D0D74D8C8D09C225`, reset + replay equal, and the live
 rAF loop advancing with real Enter + ArrowRight. A browser-JS frame costs
-about 0.36 s in software wasm on this machine, so the leg measures frame 0 -> 10.
+about 0.3 s in software wasm on this machine, so the leg measures frame 0 -> 10.
+Pins are from Slice B (cart rebuilt with `--seed-name "COMPARE"`; wasm gained
+`lila_js_dom_text` / `lila_js_dom_class_count`).
 
 Sabotage twin: the server serves `web/js_cart.html` with the frame copy
 replaced by `new Uint8Array(ex.memory.buffer, ptr, 0)` (empty frame). The gate

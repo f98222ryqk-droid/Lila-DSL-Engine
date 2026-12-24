@@ -2,6 +2,78 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-24 (c) — Slice 21 (Part 2 Slice B): transpiled cart on the compare page + measured parity
+
+- **Built**: `web/turbo_compare.html` default right side now runs the REAL
+  transpiled cart: `web/js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte`
+  on `web/lila_domjs.wasm`. `?right=s3` selects the old hand-written S3
+  baseline (`turbo_rush.html?compare=1` / `turbo_rush_s3.libyte`, pins
+  untouched); manual step mode still works. One shared mapping table
+  `web/turbo_compare_map.json` maps logical actions (start, restart, left,
+  right, space, pause, step) to original DOM keys, transpiled input bits and
+  S3 bits; the page and the Playwright gate both read this file (no per-side
+  bits elsewhere). Seed mapping is mechanical with the SAME xorshift32 RNG on
+  both sides: transpiled `dom_js.zig` seeds `0x9E3779B9 ^ frame0InputWord`;
+  seed N's runner mix (`N * 0x9E3779B97F4A7C15` truncated, masked `0xFFFFFC00`)
+  goes into free input bits 10..31 of the frame-0 word (bits 0..9 stay key
+  bits); the original `Math.random` shim is the same xorshift32 (init
+  `0x1234567`) reset via `__ORIG_RESET_RNG__(word0)` before `startGame()`
+  (clean workaround: no RNG mismatch). S3 keeps the Slice 19 convention.
+- **Mechanical gaps fixed**: `runtime/src/dom_js.zig` adds `domTextById` and
+  `domClassCount` (walks from every id-registered DOM root, so dynamic
+  `#hearts` children count — hearts read 0 before, 3 after);
+  `runtime/src/wasm_domjs.zig` exports `lila_js_dom_text` /
+  `lila_js_dom_class_count`; `web/js_cart.html` exposes general `domText` /
+  `domClassCount`. Rebuilt `web/lila_domjs.wasm` = 1,083,262 B sha256
+  `ca7527712ca5d3787b5a03a35a6d13fe8187dbb073dd1c9daf8f883cbc15805d`
+  (default `web/lila.wasm` rebuild byte-identical `2d684f2f...`). Cart rebuilt
+  with `--seed-name "COMPARE"` (same name the harness writes into the
+  original's name input): `turbo_rush_html.libyte` 489,520 B sha256
+  `84179751...`, `turbo_rush_html.lila` 1,237,535 B sha256 `970bc90f...`.
+  Original HTML unchanged (175,236 B sha256 `b331a246...`). Intermediate
+  `goTo(n)` ticks skip pixel diff/render (only the target frame pays); one
+  transpiled frame costs ~0.27-0.30 s in headless Chromium here.
+- **Measured parity (headless Chromium, SwiftShader, DPR 1, seed 7,
+  512x384 = 196,608 px)** — every point from `MEASURED` lines of the
+  `turbo_compare` leg:
+  | Step | identical | diff px | max delta | mean abs | original hash | transpiled hash | HUD (score/speed/hearts/coins both sides) |
+  |---|---|---|---|---|---|---|---|
+  | frame 0 (start) | 21.2357% (41,751) | 154,857 | 229 | 19.212 | `8ECCB1855B79D83B` | `386B3CFEED2F32F7` | 0 / 34 / 3 / 0 equal |
+  | frame 60 | 21.2794% (41,837) | 154,771 | 229 | 19.531 | `C257EB89941181BA` | `B43BB41C2DB979B9` | 11 / 81 / 3 / 0 equal |
+  | frame 150 | 21.2748% (41,828) | 154,780 | 229 | 19.703 | `FD54B951A7E9282D` | `B1071EA06661572B` | 32 / 88 / 3 / 0 equal |
+  | frame 0 after Restart | 21.2357% (41,751) | 154,857 | 229 | 19.212 | `8ECCB1855B79D83B` | `386B3CFEED2F32F7` | 0 / 34 / 3 / 0 equal |
+  | frame 60 after real ArrowRight (20->60) | 21.2250% (41,730) | 154,878 | 229 | 19.055 | `47EA97351029C70A` | `47F3C38F8870EB97` | 11 / 81 / 3 / 0 equal |
+  | frame 61 after Step | 21.2102% (41,701) | 154,907 | 229 | 18.995 | `1DB6943395C98DBB` | `8D59CD98139B34AC` | 11 / 81 / 3 / 0 equal |
+  Restart reproduces both frame-0 hashes and pixel numbers exactly; real
+  ArrowRight reaches both sides (original `px` 5.3, both hashes change);
+  `?right=s3` frame 0: identical 0.0000%, original hash `8ECCB1855B79D83B`,
+  HUD 0/34/3/0, S3 hash `8E8B0E2426FE4793` hud 0/0.
+- **What still differs (honest)**: pixels ~21.2% identical, max delta 229,
+  mean abs ~19.0-19.7. Original WebGL shaders (SwiftShader/ANGLE) vs the
+  browser-JS runtime's software raster path (anti-aliasing, gradients/bloom/
+  shadows, blending, rounding); original HUD is DOM outside the canvas while
+  the transpiled runtime composites its DOM HUD into the 512x384 canvas; glyph
+  rasterization differs. State hashes use different state spaces (original
+  harness FNV over closure fields vs `lila_state_hash` over memory), so they
+  differ by definition. Verdict stays `DIFF`; exact pixel parity is NOT
+  achieved and needs renderer/shader parity work. No golden hash moved, no
+  existing gate assertion edited/weakened.
+- **Gate**: `turbo_compare` updated (default transpiled + `?right=s3` check):
+  PASS 30 FAIL 0; sabotage fake MATCH landed 2x+killed on the verdict
+  assertion. New `transpiled_compare` leg (shared map pins, frame 0/12 HUD
+  equality, frame 12 DIFF numbers, real ArrowRight via map key, transpiled
+  canvas change, Step 12->13): PASS 8 FAIL 0; sabotage changes the map's
+  right transpiled bit 1 -> 14, landed 1x+marker and killed the mapped-
+  ArrowRight canvas assertion. Full gate run: see sweep below.
+- **Sweep before commit**: `cargo test --release` 451 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN (`build/render_gate` restored);
+  `test_browser_pages.sh` PASS 149 FAIL 0 SKIP 0, sabotage 12/12 landed+killed. Source HTML on disk unchanged; no
+  golden hash moved.
+- **Still NOT VERIFIED on this machine**: hardware GPU / display scaling
+  (SwiftShader, DPR 1), sound (no audio in the browser-JS host), touch/mobile,
+  key auto-repeat, IME/screen readers.
+
 ## Run 2026-12-24 (b) — Slice 20: real transpiled Turbo Rush cart + general browser-JS host
 
 - **Built (Part 2, Slice A)**: the REAL transpiled Turbo Rush cart, from the

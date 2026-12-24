@@ -1097,6 +1097,50 @@ fn domHasClass(h: u32, cls: []const u8) bool {
     }
     return false;
 }
+/// General DOM readout helpers for hosts (read-only, no heap allocation, no
+/// effect on the hashed state): textContent of the element with this id, and
+/// the count of elements whose class list has `cls` and not `excl`.
+fn domFindIdBytes(id: []const u8) u32 {
+    const n = rd(H_DOMN);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const kh = rd(DOMTAB + i * 2);
+        if (kindOf(kh) != K_STR) continue;
+        var buf: [96]u8 = undefined;
+        const s = toBuf(kh, &buf);
+        if (s.len == id.len and std.mem.eql(u8, s, id)) return rd(DOMTAB + i * 2 + 1);
+    }
+    return 0;
+}
+pub fn domTextById(id: []const u8, dst: []u8) i32 {
+    const h = domFindIdBytes(id);
+    if (h == 0) return -1;
+    var buf: [1024]u8 = undefined;
+    const s = toBuf(domText(h), &buf);
+    if (s.len > dst.len) return -2;
+    if (s.len > 0) @memcpy(dst[0..s.len], s);
+    return @intCast(s.len);
+}
+fn domClassCountTree(h: u32, cls: []const u8, excl: []const u8, cnt: *i32) void {
+    if (kindOf(h) != K_DOM) return;
+    if (domHasClass(h, cls) and (excl.len == 0 or !domHasClass(h, excl))) cnt.* += 1;
+    const ch = field(h, 4);
+    const n = arrLen(ch);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) domClassCountTree(arrGet(ch, i), cls, excl, cnt);
+}
+pub fn domClassCount(cls: []const u8, excl: []const u8) i32 {
+    // Walk the DOM tree from every id-registered root so dynamic children
+    // (created by createElement/appendChild) are counted too.
+    const n = rd(H_DOMN);
+    var i: u32 = 0;
+    var cnt: i32 = 0;
+    while (i < n) : (i += 1) {
+        const h = rd(DOMTAB + i * 2 + 1);
+        if (kindOf(h) == K_DOM and field(h, 3) == V_NULL) domClassCountTree(h, cls, excl, &cnt);
+    }
+    return cnt;
+}
 fn domAddClass(h: u32, cls: []const u8, on: bool) void {
     if (domHasClass(h, cls) == on) return;
     const cs = domClass(h);
