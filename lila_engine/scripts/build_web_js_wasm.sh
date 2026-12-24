@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# scripts/build_web_js_wasm.sh — build the general browser-JS engine wasm.
+#
+# The default `web/lila.wasm` profile (2 MB mem, 128 fns, 8192 instrs) is
+# pinned by the state/browser gates and is too small for transpiled
+# browser-JS carts (`scripts/js_front.mjs` lowers a whole HTML page, so its
+# carts carry hundreds of functions and a few hundred thousand
+# instructions). This script builds the SAME runtime sources with the larger
+# general profile into a separate file, `web/lila_domjs.wasm`, from the
+# general entry `runtime/src/wasm_domjs.zig` (standard ABI + the browser-JS
+# frame surface). `web/lila.wasm`, `runtime/wasm.wasm` and
+# `runtime/src/engine_config.zig` are left byte-identical (the config is
+# restored on exit).
+#
+# Usage: scripts/build_web_js_wasm.sh [out.wasm]
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+ZIG="${ZIG:-$(command -v zig || echo "$HOME/.local/zig/zig")}"
+OUT="${1:-$ROOT/web/lila_domjs.wasm}"
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
+CFG="$ROOT/runtime/src/engine_config.zig"
+
+[ -x "$ZIG" ] || { echo "error: zig not found (set ZIG=...)" >&2; exit 2; }
+[ -f "$ROOT/runtime/src/wasm_domjs.zig" ] || { echo "error: missing wasm_domjs.zig" >&2; exit 2; }
+
+TMP="$(mktemp -d)"
+cp "$CFG" "$TMP/engine_config.orig.zig"
+restore() { cp "$TMP/engine_config.orig.zig" "$CFG" 2>/dev/null || true; rm -rf "$TMP"; }
+trap restore EXIT
+
+(
+    # shellcheck source=/dev/null
+    source "$ROOT/scripts/engine_profiles.sh"
+    load_profile custom
+    apply_override mem_mb=8
+    apply_override max_fns=512
+    apply_override max_instr=400000
+    apply_override max_pool=65535
+    engine_write_config web_js "$CFG"
+)
+
+( cd "$ROOT/runtime" && "$ZIG" build-exe src/wasm_domjs.zig -target wasm32-freestanding \
+    -mcpu=generic+simd128 -fno-entry -rdynamic -O ReleaseSmall -femit-bin="$OUT" ) >&2
+
+# The config is restored before we report success.
+restore
+trap - EXIT
+echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js: mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535)"

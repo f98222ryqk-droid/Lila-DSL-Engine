@@ -1,5 +1,22 @@
 # Turbo Rush compare page (original vs Lila) — parity report
 
+> **Part 2 status — Slice A (2026-12-24):** the REAL transpiled cart now exists
+> and boots in Chromium. `scripts/build_transpiled_turbo.sh` runs the real
+> pipeline from the unmodified HTML (`js_front.mjs` -> `lilac ssa --verify` ->
+> `lilac build`) and the committed cart is `turbo_rush/turbo_rush_html.libyte`
+> (489,539 B, sha256 `3546ad5e...`) with its `turbo_rush_html.lila`
+> (1,237,566 B, sha256 `56446b53...`). The browser host is the general page
+> `web/js_cart.html` on the general browser-JS engine wasm
+> `web/lila_domjs.wasm` (1,082,263 B, sha256 `2781a32d...`, built by
+> `scripts/build_web_js_wasm.sh` from `runtime/src/wasm_domjs.zig`; the
+> default `web/lila.wasm` is unchanged). Measured in Chromium: the cart boots,
+> frame 0 is the menu (hash `2BB15F1FDFCE3AC9`), Enter starts the race, frame
+> 10 is a race scene (hash `7E8027A99DE041DF`), ArrowRight moves the hash
+> (`B8057B976E7571EB`), reset+replay reproduces the hash. **The compare page
+> right side still runs the S3 cart in this slice**; pointing it at the
+> transpiled cart and measuring the original-vs-transpiled parity is the next
+> slice. Details are at the end of this file.
+
 `web/turbo_compare.html` runs the original WebGL Turbo Rush game (left) and
 the Lila cart on `lila.wasm` (right) side by side in one page. It starts both
 from the same seed, sends the same input to both, steps both one 60 Hz tick at
@@ -159,3 +176,91 @@ therefore rejected by the gate.
 NOT VERIFIED: real hardware GPU and display scaling (measurements use
 SwiftShader at device pixel ratio 1), sound output (audio is off in the
 harness), real mobile/touch input, and key auto-repeat.
+
+## Part 2 — Slice A: the real transpiled cart + general browser-JS host
+
+The Slice 19 right side (`turbo_rush_s3.libyte`) is a hand-written Lila cart.
+This slice adds the real transpiled output and a general host for it.
+
+### Provenance (reproducible build from the unmodified HTML)
+
+```sh
+scripts/build_transpiled_turbo.sh           # rebuild .lila + .libyte
+scripts/build_transpiled_turbo.sh --check   # rebuild in temp, compare bytes
+scripts/build_web_js_wasm.sh                # rebuild web/lila_domjs.wasm
+```
+
+`scripts/build_transpiled_turbo.sh`:
+1. asserts `demo/turbo_rush/turbo_rush_source.html` is 175,236 B and sha256
+   `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`;
+2. runs `node --expose-internals scripts/js_front.mjs <html> -o ... --seed-name
+   "Gate Driver"` (Acorn HTML/JS frontend -> LILA, DOM_OP/js runtime);
+3. `lilac ssa --verify` (225 fns, 4,693 blocks, 219,619 insts verified);
+4. `lilac build` -> `turbo_rush/turbo_rush_html.libyte` (489,539 B, sha256
+   `3546ad5e448c8e1c42fe4658eb6504873ce34be9a03978658d7ad15085424ef0`).
+   The committed `.lila` is `turbo_rush/turbo_rush_html.lila` (1,237,566 B,
+   sha256 `56446b5304eb91250e6c6f8c9ba00cad2dba18a43f9db7222659d2153ab71f39`).
+
+`--check` was run twice on this machine and is byte-identical.
+
+The cart needs the larger general engine profile (mem_mb=8, max_fns=512,
+max_instr=400000, max_pool=65535; the cart has 225 fns and 334,369 instr code,
+above the default 128 fns / 8192 instrs). The build scripts write that profile
+to `runtime/src/engine_config.zig` only for the build and restore the default
+config on exit.
+
+### General browser-JS engine wasm and host (no game code)
+
+- `runtime/src/wasm_domjs.zig` (new, general): the standard LILA wasm ABI
+  (through `wasm.zig`) plus four getters over the browser-JS runtime frame:
+  `lila_js_frame_ptr` (linear address of 512x384 RGB), `lila_js_frame_w`,
+  `lila_js_frame_h`, `lila_js_active`. No existing runtime file changed.
+- `scripts/build_web_js_wasm.sh` builds `web/lila_domjs.wasm` (1,082,263 B,
+  sha256 `2781a32d9e60bafd3ba238dc3e3085822f501eb2a47212ce2c3ebece78cb1b35`)
+  from that entry with the profile above; rebuild is byte-identical.
+  `web/lila.wasm` and `runtime/wasm.wasm` stay byte-identical
+  (`2d684f2f...`, 1,081,610 B).
+- `web/js_cart.html` (new, general): loads `?cart=<path>` on `?wasm=<path>`
+  (default `lila_domjs.wasm`), feeds the input word (`lila_input_set`) and
+  presents the JS runtime frame on a 512x384 canvas. Input bits are the
+  browser-JS runtime's DOM key bits (bit 0 ArrowLeft, 1 ArrowRight, 2 ArrowUp,
+  3 ArrowDown, 4 Space, 5 w, 6 a, 7 b, 8 Enter, 9 Escape). Normal mode runs a
+  60 Hz rAF loop with real keyboard events; `?compare=1` is manual step mode
+  (`window.__JS_COMPARE__`: `reset`, `step(mask)`, `read`); `?frames=N` runs N
+  frames and stops. No Turbo Rush names or game glue.
+
+### Measured in Chromium (headless, SwiftShader, DPR 1)
+
+| Check | Result |
+|---|---|
+| boot (cart + `web/lila_domjs.wasm`) | 512x384, `jsActive=1`, no page/console errors |
+| frame 0 | frame 0, state hash `2BB15F1FDFCE3AC9`, menu scene (196,608 non-black px, 6,517 colours, 51,630 white ink px) |
+| Enter bit (1<<8) at frame 1 -> frame 10 | frame 10, state hash `7E8027A99DE041DF`, race scene (sky 37,629 px, road 53,797 px, red car 830 px, HUD yellow 2,316 px, 10,576 white px, 2,364 colours) |
+| ArrowRight bit (1<<1) frames 4..10 | frame 10, state hash `B8057B976E7571EB` (input reaches the transpiled cart) |
+| reset + replay | frame 10 hash `7E8027A99DE041DF` again |
+| live rAF loop | frames advance; real keyboard Enter + ArrowRight change the state hash |
+
+A browser-JS frame costs about 0.36 s in software wasm on this machine
+(225 interpreted functions + the software WebGL/DOM frame), so the boot gate
+leg measures frame 0 -> 10; longer runs belong to the compare gate.
+
+### Gate leg
+
+`scripts/browser_pages.mjs` new leg `transpiled_cart` (10 checks): pins the
+committed cart/.lila/wasm hashes, boots `web/js_cart.html`, checks the frame-0
+menu and frame-10 race pixels, the state hashes above, input, replay and the
+live rAF loop. Sabotage twin: the served `web/js_cart.html` gets an empty
+frame copy (`new Uint8Array(ex.memory.buffer, ptr, 0)`); the gate asserts the
+mutation landed (served 2x + marker) and that
+`transpiled cart: frame 0 canvas is the real menu scene` fails.
+
+### What is still missing after Slice A
+
+- The compare page right side still points at `web/turbo_rush.html?compare=1`
+  / `turbo_rush_s3.libyte`. Slice B switches the default to the transpiled
+  cart (`web/js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte`),
+  maps the same logical input to both, and keeps the S3 choice as a selector.
+- Seed/input parity, HUD readouts from the transpiled side, and every
+  state/pixel gap are measured and fixed in the next slices.
+- NOT VERIFIED: hardware GPU, display scaling, sound (the browser-JS runtime
+  has no audio output in this host), touch input, real mobile.

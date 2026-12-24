@@ -2,6 +2,64 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-24 (b) — Slice 20: real transpiled Turbo Rush cart + general browser-JS host
+
+- **Built (Part 2, Slice A)**: the REAL transpiled Turbo Rush cart, from the
+  unmodified pinned HTML, through the real pipeline. `scripts/build_transpiled_turbo.sh`
+  asserts the source pin (175,236 B, sha256 `b331a246...`), runs
+  `node --expose-internals scripts/js_front.mjs <html> -o ... --seed-name
+  "Gate Driver"` (191 functions, 1,690 strings, 10,409 ro words, 3 shaders),
+  `lilac ssa --verify` (225 fns, 4,693 blocks, 219,619 insts verified) and
+  `lilac build`. Committed: `turbo_rush/turbo_rush_html.lila` (1,237,566 B,
+  sha256 `56446b5304eb9125...`) and `turbo_rush/turbo_rush_html.libyte`
+  (489,539 B, sha256 `3546ad5e448c8e1c...`). `--check` rebuild is
+  byte-identical (ran twice).
+- **General browser-JS host path (no game code)**: new general wasm entry
+  `runtime/src/wasm_domjs.zig` = full standard LILA wasm ABI plus four getters
+  over the browser-JS runtime frame (`lila_js_frame_ptr` RGB 512x384,
+  `lila_js_frame_w`, `lila_js_frame_h`, `lila_js_active`).
+  `scripts/build_web_js_wasm.sh` builds `web/lila_domjs.wasm` (1,082,263 B,
+  sha256 `2781a32d9e60bafd...`, general profile mem_mb=8 max_fns=512
+  max_instr=400000 max_pool=65535, config restored; rebuild byte-identical).
+  The cart (225 fns, 334,369 instr) cannot fit the default `web/lila.wasm`
+  profile (128 fns / 8192 instr), which is pinned by the gates; that file and
+  `runtime/wasm.wasm` are untouched (1,081,610 B, sha256 `2d684f2f...`). New
+  general page `web/js_cart.html`: loads `?cart=`, feeds the input word, draws
+  the JS frame on a 512x384 canvas; live 60 Hz rAF + real keys; `?compare=1`
+  manual step API `__JS_COMPARE__` (`reset`/`step(mask)`/`read`); `?frames=N`.
+- **Measured in Chromium (headless, SwiftShader, DPR 1)**: boots with
+  `jsActive=1`, 512x384, no page/console errors. Frame 0 = menu scene, hash
+  `2BB15F1FDFCE3AC9` (196,608 non-black px, 6,517 colours). Enter bit (1<<8)
+  at frame 1 -> frame 10 = race scene, hash `7E8027A99DE041DF` (sky 37,629 px,
+  road 53,797 px, red car 830 px, HUD yellow 2,316 px, 2,364 colours).
+  ArrowRight bit (1<<1) frames 4..10 -> frame 10 hash `B8057B976E7571EB`
+  (input reaches the transpiled cart). Reset + replay reproduces frame 10.
+  Live rAF loop advances and real Enter + ArrowRight change the hash. A
+  browser-JS frame costs ~0.36 s in software wasm here.
+- **Gate extension** (`scripts/browser_pages.mjs`): new leg `transpiled_cart`
+  (10 checks: committed hashes pinned, boot, frame-0 menu pixels, frame-10
+  race pixels, state hashes, ArrowRight input, reset+replay, live rAF + real
+  keys). Sabotage twin serves `web/js_cart.html` with an empty frame copy
+  (`Uint8Array(..., ptr, 0)`); asserts landed (served 2x + marker) and the
+  exact assertion `transpiled cart: frame 0 canvas is the real menu scene`
+  fails. Full gate run after this slice: see the sweep line below.
+- **What is left (not in this slice)**: the compare page right side still
+  runs `web/turbo_rush.html?compare=1` / `turbo_rush_s3.libyte`. Next slice
+  (B): point the compare page's default at the transpiled cart
+  (`web/js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte`),
+  same logical input both sides, keep S3 as a selector; then measure
+  (C) and fix seed/start/state/render gaps (D).
+- **Sweep before commit**: `cargo test --release` 451 lib + 195 bin pass
+  (2 ignored); `test_state_gate.sh` 90/90 hashes + 9/9 snapshots;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `test_browser_pages.sh` PASS 139 FAIL 0 SKIP 0, sabotage 11/11
+  landed+killed. No golden hash changed; no existing gate assertion edited.
+  Source HTML on disk unchanged. Docs: `docs/TURBO_COMPARE.md` (Part 2 Slice A),
+  `docs/BROWSER_GATE.md`.
+- **Still NOT VERIFIED on this machine**: hardware GPU / real display
+  scaling (SwiftShader, DPR 1), sound (the browser-JS host has no audio
+  output), real mobile/touch, key auto-repeat, IME/screen readers.
+
 ## Run 2026-12-24 — Slice 19: Turbo Rush compare page + measured parity
 
 - **Built**: `web/turbo_compare.html` runs the original WebGL Turbo Rush

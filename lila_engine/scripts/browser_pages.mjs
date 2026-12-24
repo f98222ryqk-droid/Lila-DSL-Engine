@@ -835,6 +835,92 @@ async function legLilaDemo(rec) {
   } finally { await ctx.close(); }
 }
 
+async function legTranspiledCart(rec) {
+  // Browser-JS host (web/js_cart.html) running the REAL transpiled cart built
+  // from the unmodified HTML (turbo_rush/turbo_rush_html.libyte) on the
+  // general browser-JS engine wasm (web/lila_domjs.wasm).
+  const cartFile = path.join(REPO, "turbo_rush/turbo_rush_html.libyte");
+  const lilaFile = path.join(REPO, "turbo_rush/turbo_rush_html.lila");
+  const wasmFile = path.join(REPO, "web/lila_domjs.wasm");
+  const sha = (f) => { try { return require("node:crypto").createHash("sha256").update(fs.readFileSync(f)).digest("hex"); } catch (_) { return ""; } };
+  rec.ok("transpiled cart: committed cart is the pinned js_front build of the unmodified HTML",
+    sha(cartFile) === "3546ad5e448c8e1c42fe4658eb6504873ce34be9a03978658d7ad15085424ef0" &&
+    sha(lilaFile) === "56446b5304eb91250e6c6f8c9ba00cad2dba18a43f9db7222659d2153ab71f39" &&
+    sha(wasmFile) === "2781a32d9e60bafd3ba238dc3e3085822f501eb2a47212ce2c3ebece78cb1b35" &&
+    fs.existsSync(path.join(REPO, "scripts/build_transpiled_turbo.sh")),
+    JSON.stringify({ cart: sha(cartFile).slice(0, 16), lila: sha(lilaFile).slice(0, 16), wasm: sha(wasmFile).slice(0, 16) }));
+
+  const domStatsOf = (pg) => pg.evaluate(() => {
+      const c = document.getElementById("screen");
+      const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let nonblack = 0, white = 0, sky = 0, road = 0, red = 0, yellow = 0;
+      const cols = new Set();
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        if (r + g + b > 24) nonblack++;
+        if (r > 245 && g > 245 && b > 245) white++;
+        if (Math.abs(r - 158) <= 20 && Math.abs(g - 217) <= 20 && Math.abs(b - 245) <= 20) sky++;
+        if (Math.abs(r - 73) <= 14 && Math.abs(g - 78) <= 14 && Math.abs(b - 90) <= 14) road++;
+        if (r > 120 && g < 80 && b < 75 && r - g > 45) red++;
+        if (Math.abs(r - 255) <= 18 && Math.abs(g - 210) <= 28 && b < 135) yellow++;
+        if (cols.size < 20000) cols.add((r << 16) | (g << 8) | b);
+      }
+      return { w: c.width, h: c.height, nonblack, white, sky, road, red, yellow, uniq: cols.size };
+  });
+
+  const url = "/repo/web/js_cart.html?cart=../turbo_rush/turbo_rush_html.libyte&compare=1";
+  const { ctx, page } = await openPage(rec, { url, width: 1000, height: 800, wait: 200 });
+  try {
+    await page.waitForFunction(() => window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true, null, { timeout: 30000 }).catch(() => {});
+    const st0 = await page.evaluate(() => window.__JS_COMPARE__ ? window.__JS_COMPARE__.step(0) : null);
+    rec.ok("transpiled cart: boots in the browser on the general JS host (512x384, browser-JS runtime active)",
+      !!st0 && st0.frame === 0 && st0.width === 512 && st0.height === 384 && st0.jsActive === 1 && st0.stateHash === "2BB15F1FDFCE3AC9",
+      JSON.stringify(st0));
+    // Frame 0 is the start menu: full-bleed canvas, lots of ink, sky behind it.
+    const px0 = await domStatsOf(page);
+    rec.ok("transpiled cart: frame 0 canvas is the real menu scene (not blank, not a flat fill)",
+      !!px0 && px0.w === 512 && px0.h === 384 && px0.nonblack > 190000 && px0.uniq >= 1000 && px0.white > 1000 && px0.white < px0.nonblack * 0.5 && px0.yellow > 1000 && px0.sky > 1000,
+      JSON.stringify(px0));
+    // Enter (bit 8) at frame 1 starts the race, then 9 more frames to frame 10
+    // (one browser-JS frame costs ~0.36 s in software wasm, so this leg keeps
+    // the frame count small; the compare gate measures longer runs).
+    await page.evaluate(() => { window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(0); });
+    const r10 = await page.evaluate(() => window.__JS_COMPARE__.read());
+    rec.ok("transpiled cart: Enter starts the race; frame 10 state hash is the measured 7E8027A99DE041DF", !!r10 && r10.frame === 10 && r10.stateHash === "7E8027A99DE041DF", JSON.stringify(r10));
+    const px10 = await domStatsOf(page);
+    rec.ok("transpiled cart: frame 10 canvas is a real race scene (sky, road, red car, HUD ink, many colours)",
+      !!px10 && px10.nonblack > 190000 && px10.uniq >= 1000 && px10.sky > 20000 && px10.road > 30000 && px10.red > 500 && px10.yellow > 1000 && px10.white > 1000,
+      JSON.stringify(px10));
+    rec.ok("transpiled cart: frame 0 (menu) and frame 10 (race) differ (the game animates)", !!px0 && !!px10 && px0.nonblack === px10.nonblack && JSON.stringify(px0) !== JSON.stringify(px10));
+    if (SHOTS) await page.screenshot({ path: shotFile("js_cart_10.png") });
+
+    // Input reaches the cart: reset, frame 0, Enter at frame 1, hold ArrowRight (bit 1) from frame 4.
+    await page.evaluate(async () => { await window.__JS_COMPARE__.reset(); window.__JS_COMPARE__.step(0); window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(f >= 4 ? (1 << 1) : 0); });
+    const rKey = await page.evaluate(() => window.__JS_COMPARE__.read());
+    rec.ok("transpiled cart: logical ArrowRight input (bit 1, frames 4..10) moves the frame-10 state hash to B8057B976E7571EB", !!rKey && rKey.frame === 10 && rKey.stateHash === "B8057B976E7571EB", JSON.stringify(rKey));
+    // Replay from reset reproduces frame 10 exactly.
+    const r2 = await page.evaluate(async () => { await window.__JS_COMPARE__.reset(); window.__JS_COMPARE__.step(0); window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(0); return window.__JS_COMPARE__.read(); });
+    rec.ok("transpiled cart: reset + replay reproduces the frame-10 state hash", !!r2 && r2.stateHash === "7E8027A99DE041DF", JSON.stringify(r2));
+  } finally { await ctx.close(); }
+
+  // Live mode: real rAF loop and real keyboard Enter start the game.
+  {
+    const liveUrl = "/repo/web/js_cart.html?cart=../turbo_rush/turbo_rush_html.libyte";
+    const { ctx, page } = await openPage(rec, { url: liveUrl, width: 1000, height: 800, wait: 300 });
+    try {
+      await page.waitForFunction(() => window.__JS_HOST__ && window.__JS_HOST__.ready === true && window.__JS_HOST__.frame > 2, null, { timeout: 30000 }).catch(() => {});
+      const h0 = await page.evaluate(() => window.__JS_HOST__ ? { frame: window.__JS_HOST__.frame, hash: window.__JS_HOST__.stateHash } : null);
+      rec.ok("transpiled cart live: rAF loop advances frames", !!h0 && h0.frame > 2, JSON.stringify(h0));
+      await page.keyboard.press("Enter"); await page.keyboard.down("ArrowRight"); await page.waitForTimeout(500); await page.keyboard.up("ArrowRight"); await page.waitForTimeout(150);
+      const h1 = await page.evaluate(() => window.__JS_HOST__ ? { frame: window.__JS_HOST__.frame, hash: window.__JS_HOST__.stateHash } : null);
+      const live = await domStatsOf(page);
+      rec.ok("transpiled cart live: frames advance, real Enter + ArrowRight reach the cart, canvas stays a real scene",
+        !!h1 && h1.frame > h0.frame && h1.hash !== h0.hash && live.nonblack > 190000 && live.uniq >= 200,
+        JSON.stringify({ f0: h0 && h0.frame, f1: h1 && h1.frame, h0: h0 && h0.hash, h1: h1 && h1.hash, px: live.nonblack, uniq: live.uniq }));
+    } finally { await ctx.close(); }
+  }
+}
+
 async function legTurboCompare(rec) {
   const { ctx, page } = await openPage(rec, { url: "/repo/web/turbo_compare.html", width: 1280, height: 1000, wait: 400 });
   try {
@@ -966,6 +1052,12 @@ const legs = [
   ["export_bundle", legExport, { file: "loader.js", find: "ex.lila_init(blobPtr", replace: "ex.lila_initX(blobPtr", root: path.resolve(EXPORT), url: "/export/index.html" }],
   ["turbo_rush_source", legTurboSource, { file: "demo/turbo_rush/turbo_rush_source.html", find: 'id="startBtn"', replace: 'id="startBtX"', root: REPO, url: "/repo/demo/turbo_rush/turbo_rush_source.html" }],
   ["lila_demo", legLilaDemo, { file: "turbo_rush/lila_demo.html", find: 'src="../demo/turbo_rush/turbo_rush_source.html"', replace: 'src="../demo/turbo_rush/missing_gate.html"', root: REPO, url: "/repo/turbo_rush/lila_demo.html" }],
+  ["transpiled_cart", legTranspiledCart, {
+    file: "web/js_cart.html", mutate: "/repo/web/js_cart.html",
+    find: "const src = new Uint8Array(ex.memory.buffer, ptr, w * h * 3);",
+    replace: "const src = new Uint8Array(ex.memory.buffer, ptr, 0); /* SABOTAGE: empty frame */",
+    expectFail: "transpiled cart: frame 0 canvas is the real menu scene", root: REPO, url: "/repo/web/js_cart.html",
+  }],
   ["turbo_compare", legTurboCompare, {
     file: "web/turbo_compare.html", mutate: "/repo/web/turbo_compare.html",
     find: "const ok = s.diff.diffCount === 0 && s.diff.maxDelta === 0 && stateEq;",

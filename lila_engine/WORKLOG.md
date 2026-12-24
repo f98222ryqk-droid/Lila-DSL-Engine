@@ -1027,3 +1027,49 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   `docs/BROWSER_GATE.md`, `STATE.md`, `README.md`.
 - NOT VERIFIED: hardware GPU/display scaling (SwiftShader, DPR 1), sound
   (audio off in the harness), real mobile/touch input, key auto-repeat.
+
+## Slice 20 (2026-12-24, Part 2 Slice A) — real transpiled cart + general browser-JS host
+
+- **Goal**: commit the REAL transpiled Turbo Rush cart (from the unmodified
+  HTML, via js_front -> LILA-SSA verify -> lilac build) with provenance, plus
+  a general browser host that runs DOM_OP/js_front carts in Chromium.
+- **Provenance**: `scripts/build_transpiled_turbo.sh` (source pin 175,236 B
+  sha256 b331a246..., `js_front.mjs --seed-name "Gate Driver"`, `lilac ssa
+  --verify` 225 fns / 4,693 blocks / 219,619 insts, `lilac build`). Output:
+  `turbo_rush/turbo_rush_html.lila` 1,237,566 B (sha256 56446b53...),
+  `turbo_rush/turbo_rush_html.libyte` 489,539 B (sha256 3546ad5e...).
+  `--check` rebuild byte-identical (two runs).
+- **Constraint solved**: the default `web/lila.wasm` profile is 2 MB / 128 fns
+  / 8192 instrs and is pinned by the gates (1,081,610 B, sha256 2d684f2f...);
+  the cart has 225 fns and 334,369 instr code. Chosen approach: a NEW general
+  wasm entry `runtime/src/wasm_domjs.zig` (comptime-imports the standard
+  `wasm.zig` ABI; adds only four getters over the browser-JS runtime frame:
+  `lila_js_frame_ptr/w/h/active`) built with the larger general profile
+  (mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535) into
+  `web/lila_domjs.wasm` by `scripts/build_web_js_wasm.sh` (engine_config
+  restored on exit; rebuild byte-identical 1,082,263 B, sha256 2781a32d...).
+  No existing runtime source changed; default wasm untouched.
+- **General host**: `web/js_cart.html` (no game names/glue). `?cart=`, `?wasm=`
+  (default lila_domjs.wasm), input word bits = DOM runtime key bits (0
+  ArrowLeft, 1 ArrowRight, 2 ArrowUp, 3 ArrowDown, 4 Space, 5 w, 6 a, 7 b,
+  8 Enter, 9 Escape), 512x384 canvas from the JS frame, RGB->RGBA putImageData,
+  live 60 Hz rAF + real keys, `?compare=1` manual step API `__JS_COMPARE__`
+  (reset/step/read), `?frames=N`.
+- **Measured in Chromium (headless, SwiftShader, DPR 1)**: boot ok, jsActive=1,
+  512x384, no errors. f0 hash 2BB15F1FDFCE3AC9 (menu; 196,608 non-black px,
+  6,517 colours); Enter@f1 -> f10 hash 7E8027A99DE041DF (race; sky 37,629, road
+  53,797, red car 830, HUD yellow 2,316, 2,364 colours); ArrowRight frames
+  4..10 -> f10 hash B8057B976E7571EB; reset+replay = 7E8027A99DE041DF; live
+  rAF loop advances and real Enter+ArrowRight change the hash. A browser-JS
+  frame is ~0.36 s in software wasm here (so the leg measures f0 -> f10).
+- **Gate**: new `transpiled_cart` leg (10 checks) in `scripts/browser_pages.mjs`
+  incl. pinned cart/.lila/wasm hashes; sabotage = empty frame copy in served
+  `web/js_cart.html` (landed 2x + marker, killed leg on the frame-0 menu scene
+  assertion). No existing assertion changed.
+- **Sweep**: cargo test --release 451 lib + 195 bin (2 ignored); state gate
+  90/90 + 9/9; test_fp_rules PASS; render_gate --strict ALL GREEN; browser
+  gate PASS 139 FAIL 0 SKIP 0, sabotage 11/11 landed+killed.
+- **Still left**: compare page right side still S3; next slice points it at
+  the transpiled cart (default) with the same seed/input; then measure and
+  close state/render gaps. NOT VERIFIED: hardware GPU/DPR scaling, sound
+  (host has no audio), touch/mobile, key auto-repeat, IME.

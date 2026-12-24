@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LILA ENGINE — browser-JS cart host</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    margin: 0; min-height: 100%; background: #05080c; color: #9ad;
+    font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    user-select: none; touch-action: manipulation;
+  }
+  main { padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  h1 { margin: 0; font-size: 15px; font-weight: 600; color: #9cf; letter-spacing: .04em; }
+  canvas#screen {
+    width: 512px; height: 384px; display: block;
+    image-rendering: pixelated; background: #000;
+  }
+  #hud { width: 512px; display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; color: #567; letter-spacing: .04em; white-space: nowrap; }
+  #hud b { color: #9cf; font-weight: 600; }
+  #controls { color: #678; max-width: 512px; text-align: center; }
+  #status { color: #456; max-width: 512px; text-align: center; }
+  #banner { max-width: 512px; padding: 8px 12px; display: none; background: #300; color: #f88; border: 1px solid #a55; }
+  /* manual/embedded mode (?compare=1): only the canvas, for host pages */
+  html.compare, html.compare body { margin: 0; height: 100%; overflow: hidden; }
+  html.compare body { display: block; background: #000; }
+  html.compare body main { padding: 0; gap: 0; display: block; }
+  html.compare h1, html.compare #hud, html.compare #controls, html.compare #status, html.compare #banner { display: none !important; }
+</style>
+</head>
+<body>
+<script>if (new URLSearchParams(location.search).get("compare") === "1") document.documentElement.classList.add("compare");</script>
+<main>
+  <h1>LILA ENGINE — browser-JS cart host</h1>
+  <canvas id="screen" width="512" height="384"></canvas>
+  <div id="hud">
+    <span>frame <b id="hud-frame">0</b></span>
+    <span>hash <b id="hud-hash">--------</b></span>
+    <span>runtime <b id="hud-js">-</b></span>
+  </div>
+  <div id="controls">arrows / WASD steer · Space / W / ↑ boost · Enter / X start · P / Esc pause</div>
+  <div id="status">booting…</div>
+  <div id="banner"></div>
+</main>
+<script>
+(() => {
+"use strict";
+
+// Generic host for carts that use the LILA browser-JS runtime (DOM_OP /
+// js_front). It only loads a cart into the engine wasm, feeds the input
+// word and presents the frame the runtime draws (512x384 RGB). There is no
+// game code or game name here.
+//
+//   ?cart=<path>    cart to load (default game.libyte)
+//   ?wasm=<path>    engine wasm with the JS frame surface (default lila_domjs.wasm)
+//   ?compare=1      manual step mode: no rAF loop; window.__JS_COMPARE__
+//                   exposes reset(), step(mask), read()
+//   ?frames=N       run N frames, present the last frame and stop
+
+// Input word bits map to the runtime's DOM key events (bit -> key name):
+// 0 ArrowLeft, 1 ArrowRight, 2 ArrowUp, 3 ArrowDown, 4 Space, 5 w,
+// 6 a, 7 b, 8 Enter, 9 Escape.
+const KEYMAP = {
+  ArrowLeft: 1 << 0, KeyA: 1 << 0,
+  ArrowRight: 1 << 1, KeyD: 1 << 1,
+  ArrowUp: 1 << 2,
+  ArrowDown: 1 << 3, KeyS: 1 << 3,
+  Space: 1 << 4,
+  KeyW: 1 << 5,
+  KeyB: 1 << 7,
+  Enter: 1 << 8, NumpadEnter: 1 << 8, KeyX: 1 << 8,
+  Escape: 1 << 9, KeyP: 1 << 9,
+};
+const ERR_NAMES = {
+  0: "ok", [-1]: "bad magic", [-2]: "bad version", [-3]: "blob too big",
+  [-4]: "truncated", [-5]: "bad huffman", [-6]: "bad header",
+  [-7]: "LIMIT entities", [-8]: "LIMIT fns", [-9]: "LIMIT tables",
+  [-10]: "LIMIT scenes", [-11]: "LIMIT texts", [-12]: "LIMIT sprites",
+  [-13]: "LIMIT sprite verts", [-14]: "LIMIT music", [-15]: "LIMIT sfx",
+  [-16]: "LIMIT anims", [-17]: "LIMIT typed fields", [-18]: "LIMIT pool",
+  [-19]: "LIMIT instrs", [-20]: "LIMIT spawn tf-list", [-21]: "LIMIT entity types",
+};
+
+const q = new URLSearchParams(location.search);
+const compareMode = q.get("compare") === "1";
+const cartUrl = q.get("cart") || "game.libyte";
+const wasmUrl = q.get("wasm") || "lila_domjs.wasm";
+const targetFrames = q.has("frames") ? Math.max(0, Math.floor(Number(q.get("frames")))) : null;
+
+const cv = document.getElementById("screen");
+const ctx = cv.getContext("2d");
+const banner = document.getElementById("banner");
+const statusEl = document.getElementById("status");
+const hudEls = {
+  frame: document.getElementById("hud-frame"),
+  hash: document.getElementById("hud-hash"),
+  js: document.getElementById("hud-js"),
+};
+
+function fail(msg) {
+  if (banner) { banner.style.display = "block"; banner.textContent = msg; }
+  statusEl.textContent = msg;
+  throw new Error(msg);
+}
+
+// ---------------------------------------------------------------- input
+let held = 0, tap = 0;
+addEventListener("keydown", (e) => {
+  const bit = KEYMAP[e.code];
+  if (!bit) return;
+  e.preventDefault();
+  held |= bit;
+  tap |= bit;
+});
+addEventListener("keyup", (e) => {
+  const bit = KEYMAP[e.code];
+  if (!bit) return;
+  e.preventDefault();
+  held &= ~bit;
+});
+addEventListener("blur", () => { held = 0; tap = 0; });
+function takeMask() {
+  const m = (held | tap) >>> 0;
+  tap = 0;
+  return m;
+}
+
+// ---------------------------------------------------------------- boot
+let ex = null, w = 512, h = 384, framesRun = 0, jsActive = 0;
+let rgba = null;
+let wasmBytesCache = null, cartBytesCache = null;
+
+async function fetchBytes(name) {
+  const r = await fetch(name);
+  if (!r.ok) fail(`cannot fetch ${name}: HTTP ${r.status}`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+function stepFrame(mask) {
+  ex.lila_input_set(mask >>> 0);
+  ex.lila_frame();
+}
+
+function draw() {
+  if (!ex) return;
+  const ptr = ex.lila_js_frame_ptr();
+  if (!ptr) fail("the JS runtime frame is not available");
+  const src = new Uint8Array(ex.memory.buffer, ptr, w * h * 3);
+  for (let i = 0, j = 0; i < w * h; i++, j += 3) {
+    rgba[i * 4] = src[j];
+    rgba[i * 4 + 1] = src[j + 1];
+    rgba[i * 4 + 2] = src[j + 2];
+    rgba[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(new ImageData(rgba, w, h), 0, 0);
+}
+
+function currentFrame() {
+  const dv = new DataView(ex.memory.buffer);
+  const counter = dv.getUint32(ex.lila_mem_ptr() + 0x04, true); // post-increment
+  return counter > 0 ? counter - 1 : 0;
+}
+
+function stateHashHex() {
+  return BigInt.asUintN(64, BigInt(ex.lila_state_hash())).toString(16).toUpperCase().padStart(16, "0");
+}
+
+function readState() {
+  return {
+    frame: currentFrame(),
+    framesRun,
+    width: w,
+    height: h,
+    jsActive,
+    stateHash: stateHashHex(),
+  };
+}
+
+function updateHud() {
+  const s = readState();
+  if (hudEls.frame) hudEls.frame.textContent = String(s.frame);
+  if (hudEls.hash) hudEls.hash.textContent = s.stateHash;
+  if (hudEls.js) hudEls.js.textContent = s.jsActive ? "browser-JS" : "off";
+  window.__JS_HOST__ = Object.assign({ ready: true }, s);
+  return s;
+}
+
+function drawFrame() {
+  draw();
+  updateHud();
+}
+
+async function initEngine() {
+  if (!wasmBytesCache) wasmBytesCache = await fetchBytes(wasmUrl);
+  if (!cartBytesCache) cartBytesCache = await fetchBytes(cartUrl);
+  const mod = await WebAssembly.instantiate(wasmBytesCache, {});
+  ex = mod.instance.exports;
+  for (const need of [
+    "memory", "lila_init", "lila_frame", "lila_input_set",
+    "lila_blob_ptr", "lila_mem_ptr", "lila_state_hash",
+    "lila_js_frame_ptr", "lila_js_frame_w", "lila_js_frame_h", "lila_js_active",
+  ]) {
+    if (!(need in ex)) fail(`wasm is missing export "${need}" — build web/lila_domjs.wasm with scripts/build_web_js_wasm.sh`);
+  }
+  const cartBytes = cartBytesCache;
+  const blobPtr = ex.lila_blob_ptr();
+  new Uint8Array(ex.memory.buffer, blobPtr, cartBytes.length).set(cartBytes);
+  const rc = ex.lila_init(blobPtr, cartBytes.length);
+  if (rc !== 0) fail(`lila_init failed: rc=${rc} (${ERR_NAMES[rc] || "error"})`);
+  jsActive = ex.lila_js_active() === 1 ? 1 : 0;
+  if (!jsActive) fail("cart does not use the browser-JS runtime");
+  w = ex.lila_js_frame_w();
+  h = ex.lila_js_frame_h();
+  if (!(w > 0 && h > 0)) fail(`bad JS frame size ${w}x${h}`);
+  cv.width = w;
+  cv.height = h;
+  rgba = new Uint8ClampedArray(w * h * 4);
+  framesRun = 0;
+  held = 0; tap = 0;
+}
+
+async function boot() {
+  window.__JS_HOST__ = { ready: false };
+  await initEngine();
+  statusEl.textContent = `wasm ABI ${ex.lila_version()} · ${w}x${h} · ${jsActive ? "browser-JS runtime" : "?"}`;
+
+  if (compareMode) {
+    window.__JS_COMPARE__ = {
+      ready: true,
+      reset: async () => { await initEngine(); drawFrame(); return readState(); },
+      step: (mask) => { stepFrame((mask || 0) >>> 0); framesRun++; drawFrame(); return readState(); },
+      read: () => readState(),
+    };
+    updateHud();
+    return;
+  }
+
+  if (targetFrames !== null && Number.isFinite(targetFrames)) {
+    for (let f = 0; f < targetFrames; f++) {
+      stepFrame(held | tap);
+      tap = 0;
+      framesRun = f + 1;
+    }
+    drawFrame();
+    statusEl.textContent += ` · ${targetFrames} frames`;
+    return;
+  }
+
+  stepFrame(takeMask());
+  framesRun = 1;
+  drawFrame();
+  requestAnimationFrame(loop);
+}
+
+let lastT = 0, acc = 0;
+const TICK = 1 / 60;
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (lastT === 0) lastT = t;
+  acc += Math.min((t - lastT) / 1000, 5 * TICK);
+  lastT = t;
+  let steps = 0;
+  while (acc >= TICK && steps < 5) {
+    stepFrame(takeMask());
+    framesRun++;
+    acc -= TICK;
+    steps++;
+  }
+  if (steps === 5) acc = 0;
+  if (steps > 0) drawFrame();
+}
+
+boot().catch((e) => { if (!banner || banner.style.display !== "block") fail(String(e)); });
+})();
+</script>
+</body>
+</html>
