@@ -12,6 +12,10 @@ path = "src/main.rs"
 # v8 OPTIMIZER subsystem 2: build-time WGSL validation for the synthesized
 # shaders (`lilac shader`). Dev-time only — the player never runs this.
 naga = { version = "0.14", default-features = false, features = ["wgsl-in"] }
+# Slice E2: in-process integer equivalence prover + EGGCORE rewrite sources
+# (path dependencies, zero crates.io dependencies; no shell-out).
+omniopt-vdp = { path = "../tools/omniopt/rust/crates/omniopt-vdp" }
+omniopt-egg = { path = "omniopt_egg" }
 
 [profile.release]
 opt-level = 3

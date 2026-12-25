@@ -138,3 +138,47 @@ law). Poison parity is the v2.62.3 gate-semantics note: both sides
 undefined on the same tuple = the shared trap (agreement);
 one-sided = mismatch (fail-closed) — stage3 already had this; stage1
 and the packed plane now match it.
+
+## Slice E2 — in-process equivalence oracle in `lilac` (2026-12-25)
+
+`omniopt-vdp` and EGGCORE are now linked into `lilac` as an in-process
+equivalence oracle over LILA-SSA (`compiler/src/opt/equiv.rs`), never a
+shell-out:
+
+- Path deps in `compiler/Cargo.toml`: `omniopt-vdp` (existing
+  `tools/omniopt/rust/crates/omniopt-vdp`) and `omniopt-egg`
+  (`compiler/omniopt_egg/`, a thin crate compiling the existing
+  `tools/omniopt/soul/src/{eggcore,vdpterm,latency}.rs` + minimal job types
+  unchanged; `wasmtime::Instant` aliases `std::time::Instant` on native so no
+  wasmtime dependency is added).
+- `compile_source` keeps the pre-optimisation SSA module, runs
+  `ssa_ctx::optimize`, then `equiv::check_and_repair(pre, post)`.
+- One verdict per compared pair (`<fn>` original vs optimised; plus
+  `<fn>@eggcore` when EGGCORE extracts a cheaper rewrite candidate via
+  `extract_candidates` + `pareto_improves`): **PROVED** (certificate
+  re-verified), **REFUTED** (witness replayed by an independent evaluator and
+  must disagree; inputs logged), **BOUNDED-EQUIVALENT** (bound written in the
+  verdict: exhaustive width w when full width >16, or sample step count), and
+  **INCONCLUSIVE** (prover/fragment reason).
+- **HARD RULE**: `omniopt-vdp` is integer-only (widths <= 16) and has no
+  IEEE-754 theory. Any function/pair with f32/f64 (including E1 promoted f64
+  transform/matrix chains) returns INCONCLUSIVE with the reason naming "no
+  float theory" and the covering Chromium checks (`scripts/turbo_browser_oracle.mjs`
+  and `transpiled_pixels_real`). Verbatim lowering is kept.
+- **Auto-repair**: a REFUTED shipped pair restores the verbatim pre-optimisation
+  function into the module and logs `[auto-repair] <function>: <reason>` in
+  `BuildReport`. REFUTED never ships.
+- `BuildReport` keeps its existing format and adds one `[equiv] <pair>: <verdict>`
+  line per pair plus `[equiv] summary: compared=... PROVED=... BOUNDED-EQUIVALENT=...
+  REFUTED=... INCONCLUSIVE=... auto-repaired=...`.
+- Production Turbo Rush counts: 251 compared, PROVED 0, BOUNDED-EQUIVALENT 0,
+  REFUTED 0, INCONCLUSIVE 251 (229 float-theory, 22 void-return / outside the
+  pure-expression fragment), auto-repaired 0. That is the honest result: the
+  game's value-returning functions all carry float chains, so the integer
+  prover must refuse them and the Chromium oracle checks cover them.
+- Unit leg (`cargo test --release --lib equiv::tests`): 5 tests — PROVED small
+  integer identity, REFUTED with replayed witness, BOUNDED-EQUIVALENT at a
+  stated 16-bit width, float INCONCLUSIVE naming no-float-theory + Chromium
+  checks, and auto-repair restoring verbatim. Each has a deliberate sabotaging
+  env corruption (`LILA_EQUIV_SABOTAGE=proved|refuted|bounded|float|repair`)
+  that asserts "EQUIV SABOTAGE landed" and fails its test; all 5 landed+killed.

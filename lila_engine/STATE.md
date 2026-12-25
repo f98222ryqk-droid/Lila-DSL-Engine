@@ -2,6 +2,38 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-25 (b) — Slice E2: in-process integer equivalence oracle (`omniopt-vdp` + EGGCORE) in `lilac`
+
+- **Wired**: new `compiler/src/opt/equiv.rs` linked into `lilac` via path deps
+  `omniopt-vdp` (`tools/omniopt/rust/crates/omniopt-vdp`) and thin
+  `compiler/omniopt_egg` (existing SOUL `eggcore.rs`/`vdpterm.rs`/`latency.rs`
+  compiled unchanged, no wasmtime crate; `std::time::Instant` on native).
+  `compile_source` keeps the pre-optimisation SSA module, runs
+  `ssa_ctx::optimize`, then compares original vs optimised lowering per
+  function (plus `<fn>@eggcore` pairs from `extract_candidates` +
+  `pareto_improves`). Never shells out.
+- **Verdicts**: `PROVED` (re-verified certificate), `REFUTED` (witness replayed
+  by an independent evaluator, must disagree, inputs logged),
+  `BOUNDED-EQUIVALENT` (explicit bound: exhaustive width w or sample step
+  count), `INCONCLUSIVE` (reason). Hard rule enforced first: any f32/f64
+  function/pair (including E1 promoted transform/matrix chains) is
+  INCONCLUSIVE with reason "no float theory" and names Chromium checks
+  (`scripts/turbo_browser_oracle.mjs`, `transpiled_pixels_real`), keeping
+  verbatim lowering. REFUTED restores the verbatim function and logs
+  `[auto-repair] <function>: <reason>`; never ships.
+- **BuildReport**: existing format kept; one `[equiv] <pair>: <verdict>` line
+  per pair and `[equiv] summary: compared=... PROVED=... BOUNDED-EQUIVALENT=...
+  REFUTED=... INCONCLUSIVE=... auto-repaired=...`.
+- **Turbo Rush production counts**: 251 compared — PROVED 0,
+  BOUNDED-EQUIVALENT 0, REFUTED 0, INCONCLUSIVE 251 (229 float-theory,
+  22 void-return/outside pure-expression fragment), auto-repaired 0. Honest
+  limitation: every value-returning game function carries a float chain.
+- **Unit leg** (`equiv::tests`, 5 tests): PROVED integer identity, REFUTED
+  replayed witness, BOUNDED-EQUIVALENT stated width, float INCONCLUSIVE, and
+  auto-repair restore. Five sabotage env corruptions each asserted
+  "EQUIV SABOTAGE landed" and failed their test (5/5 landed+killed).
+- **Gates**: `cargo test --release` PASS (456 lib incl. 5/5 equiv unit + 5/5 sabotage, 195 bin, 2 ignored); `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN; `test_turbo_rush_full.sh` PASS 48 FAIL 0 (oracle rows=24/24 agree, trajectory frames=2600 compared=2600 divergences=0, trajectory parity and sabotage landed+killed); `test_browser_pages.sh` PASS 182 FAIL 0 SKIP 0, sabotage 16/16 landed+killed; transpiled_calls PASS 23/0 (uModel max 1/2/8 ULP at frames 0/60/150), transpiled_pixels_real PASS 10/0 (100.0000% frames 0/60/150). Environment note: full turbo gate ran with `LILA_PLAYWRIGHT_DIR`/`NODE_PATH` exported (`$HOME/browser/node_modules`) so the trajectory-check mode loads Playwright; without it that mode fails with 'cannot load playwright' (46/2), rerun with env = 48/0. No golden hash changed; original HTML sha b331a246... unchanged.
+
 ## Run 2026-12-25 (a) — Slice 23 (Part 2 Slice D): real WebGL context, canvas pixel parity, two-part call verdict
 
 - **Goal**: route the transpiled cart's WebGL calls to a REAL WebGL context so both

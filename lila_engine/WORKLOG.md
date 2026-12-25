@@ -1427,3 +1427,45 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   frame0 `5EC091A48C71B084`, frame10 `BABCFE71699110CD`, ArrowRight frame10
   `216C0381F06DBEEE` (updated in `scripts/browser_pages.mjs` and
   `docs/BROWSER_GATE.md`).
+
+## Slice E2 (2026-12-25) — in-process integer equivalence oracle (`omniopt-vdp` + EGGCORE) in `lilac`
+
+- **Wiring**: `compiler/src/opt/equiv.rs` + `compiler/omniopt_egg` thin path
+  crate (compiles existing SOUL `eggcore.rs`, `vdpterm.rs`, `latency.rs` and
+  minimal job types unchanged; native `Instant = std::time::Instant`, no
+  wasmtime dependency). `lilac` links `omniopt-vdp` and `omniopt-egg` as path
+  deps; no shell-out. `compile_source` clones the pre-optimisation SSA module,
+  calls `ssa_ctx::optimize`, then `equiv::check_and_repair(pre, &mut module)`
+  before verify/codegen.
+- **Oracle**: per function, original lowering vs optimised lowering; pure
+  expression fragment is wrapping ring `add/sub/mul/and/or/xor`, bool
+  `and/or/xor`, `eq/ne` comparisons, integer/bool constants/args. Width is
+  min(max type bits, 16) for the prover. Verdicts: PROVED re-verifies the
+  certificate; REFUTED replays the witness with an independent evaluator and
+  requires disagreement, logging inputs; BOUNDED-EQUIVALENT writes the bound
+  (16-bit exhaustive when full width >16, or sample step count); INCONCLUSIVE
+  carries the prover/fragment reason. EGGCORE rewrite side saturates the
+  original tree with axiom rules and extracts a Pareto-cheaper candidate; a
+  candidate produces an extra `<fn>@eggcore` pair (never spliced into code).
+  Auto-repair: REFUTED restores the verbatim pre function and logs
+  `[auto-repair] <fn>: <reason>`.
+- **HARD RULE**: `has_float` check runs before lower/fragment checks; any
+  f32/f64 param/ret/type/const/op (including E1 promoted f64 chains) returns
+  INCONCLUSIVE with "omniopt-vdp is integer-only: prover has no float theory;
+  covered by Chromium pixel + trajectory check (scripts/turbo_browser_oracle.mjs
+  and transpiled_pixels_real)". Verbatim lowering kept; never PROVED/REFUTED.
+- **BuildReport**: `[equiv] <pair>: <verdict>` per pair and `[equiv] summary:
+  compared=... PROVED=... BOUNDED-EQUIVALENT=... REFUTED=... INCONCLUSIVE=...
+  auto-repaired=...`; existing report lines unchanged.
+- **Production counts (Turbo Rush)**: compared 251, PROVED 0,
+  BOUNDED-EQUIVALENT 0, REFUTED 0, INCONCLUSIVE 251 (229 float-theory,
+  22 void-return / outside pure-expression fragment), auto-repaired 0.
+  A pre-change `game.libyte` rebuilt from the same old `game.lila` had the
+  same sha256 (`4fdb38dd...`) as the pre-E2 artifact; compiled output is
+  byte-identical with the oracle active.
+- **Unit leg**: `equiv::tests` 5 tests (PROVED, REFUTED replayed, BOUNDED at
+  stated 16-bit width, float INCONCLUSIVE, auto-repair restore). Sabotage
+  env `LILA_EQUIV_SABOTAGE=proved|refuted|bounded|float|repair` each prints
+  "EQUIV SABOTAGE landed" (asserted) and fails the target test: 5/5
+  landed+killed.
+- **Gate sweep**: `cargo test --release` PASS (456 lib incl. 5/5 equiv unit + 5/5 sabotage, 195 bin, 2 ignored); `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN; `test_turbo_rush_full.sh` PASS 48 FAIL 0 (oracle rows=24/24 agree, trajectory frames=2600 compared=2600 divergences=0, trajectory parity and sabotage landed+killed); `test_browser_pages.sh` PASS 182 FAIL 0 SKIP 0 with 16/16 sabotage landed+killed incl. transpiled_calls PASS 23/0 (uModel max 1/2/8 ULP at frames 0/60/150) and transpiled_pixels_real PASS 10/0 (100.0000% frames 0/60/150). Environment note: full turbo run needs `LILA_PLAYWRIGHT_DIR`/`NODE_PATH` exported (`$HOME/browser/node_modules`) because trajectory-check mode loads Playwright at module load; first run without it gave 46/2 ('cannot load playwright'), rerun with env gave 48/0. No golden hash moved, original HTML sha b331a246... unchanged.

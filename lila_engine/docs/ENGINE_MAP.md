@@ -87,7 +87,12 @@ the cart bytes plus a `BuildReport`.
 | 15 | Build report | `compiler/src/lib.rs` | `print_build_report` `:640` |
 
 The order in the table is the order in `compile_source`
-(`compiler/src/lib.rs:452`..`:530`). Two points are worth knowing:
+(`compiler/src/lib.rs:452`..`:530`). Slice E2 adds an in-process equivalence
+check right after the SSA optimizer (`opt/equiv.rs`): original vs optimised
+lowering, integer-only `omniopt-vdp` + EGGCORE rewrite side, verdicts and
+auto-repair lines in `BuildReport` (documented in `docs/OMNIOPT.md`).
+
+Two points are worth knowing:
 
 - Stages 5 through 8 are *sugar*. They rewrite the AST before the checker.
   After stage 8, nothing downstream knows a prefab, a coroutine or a

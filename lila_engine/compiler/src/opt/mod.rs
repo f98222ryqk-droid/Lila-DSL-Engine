@@ -72,6 +72,9 @@ pub mod render_modern;
 /// (dead function/shim elimination, cross-block const folding + FMA
 /// contraction, Mosaic primitive-kind specialization).
 pub mod ssa_ctx;
+/// Slice E2: in-process integer equivalence oracle (`omniopt-vdp` + EGGCORE)
+/// with verdicts, auto-repair and BuildReport lines.
+pub mod equiv;
 
 /// Optimizer build report — printed by `lilac build` so the dev SEES what the
 /// compiler did to their "naive" code (the unoptimized -> elite story).
@@ -117,6 +120,8 @@ pub struct OptReport {
     pub ssa_ctx: Option<ssa_ctx::Report>,
     /// Slice 3: legacy-AST mirror report (fold/FMA/DFE on `.lila` / host TS).
     pub ast_ctx: Option<ssa_ctx::AstReport>,
+    /// Slice E2: original-vs-optimised SSA equivalence oracle report.
+    pub equiv: Option<equiv::OracleReport>,
 }
 
 impl OptReport {
@@ -124,6 +129,7 @@ impl OptReport {
         if self.narrowed.is_empty() && self.physics.is_empty() && self.fsms.is_empty()
             && self.audio.is_empty() && self.row_bytes_saved.is_empty()
             && self.synth.is_empty() && self.ssa_ctx.is_none() && self.ast_ctx.is_none()
+            && self.equiv.is_none()
         {
             return; // legacy game: optimizer found nothing to do — silence is golden
         }
@@ -142,6 +148,18 @@ impl OptReport {
                 "    [3] ast-ctx mirror: fns {} -> {} ({} dead), folds {}, propagated {}, fma fused {} skipped {}",
                 a.fns_before, a.fns_after, a.dead_fns_removed, a.folds, a.propagated,
                 a.fma_contracted, a.fma_skipped
+            );
+        }
+        if let Some(e) = &self.equiv {
+            for row in &e.rows {
+                println!("    [equiv] {}: {}", row.pair, row.verdict.render());
+            }
+            for r in &e.repairs {
+                println!("    [auto-repair] {}: {}", r.function, r.reason);
+            }
+            println!(
+                "    [equiv] summary: compared={} PROVED={} BOUNDED-EQUIVALENT={} REFUTED={} INCONCLUSIVE={} auto-repaired={}",
+                e.compared, e.proved, e.bounded, e.refuted, e.inconclusive, e.repairs.len()
             );
         }
         if !self.narrowed.is_empty() {

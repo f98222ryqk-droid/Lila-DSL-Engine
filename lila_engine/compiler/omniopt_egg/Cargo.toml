@@ -1,0 +1,8 @@
+[package]
+name = "omniopt-egg"
+version = "0.1.0"
+edition = "2021"
+description = "LILA in-process bridge to the existing OmniOpt EGGCORE sources (tools/omniopt/soul/src)"
+
+[lib]
+path = "src/lib.rs"

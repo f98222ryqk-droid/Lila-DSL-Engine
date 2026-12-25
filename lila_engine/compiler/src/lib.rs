@@ -639,6 +639,7 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     let mut ssa_module: Option<lila_ssa::Module> = None;
     let mut ssa_ctx_report: Option<opt::ssa_ctx::Report> = None;
     let mut ast_ctx_report: Option<opt::ssa_ctx::AstReport> = None;
+    let mut equiv_report: Option<opt::equiv::OracleReport> = None;
     if let Some(module) = source.prebuilt_ssa.clone() {
         // Slice 15a: Lua front end supplies a verified module directly; the
         // synthetic source only carries globals/fns/texts into the checker
@@ -657,7 +658,12 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
                 root_fn_indices: opt::ssa_ctx::roots_from_prog(&prog),
                 render_kinds: opt::ssa_ctx::render_kinds_from_prog(&prog),
             };
+            // Slice E2: keep the verbatim lowering for the in-process
+            // equivalence oracle (original vs optimised, plus auto-repair).
+            let pre_opt_module = module.clone();
             let r = opt::ssa_ctx::optimize(&mut module, &meta, ssa_flags)?;
+            let er = opt::equiv::check_and_repair(&pre_opt_module, &mut module);
+            equiv_report = Some(er);
             lila_ssa::verify(&module).map_err(|ds| {
                 ds.iter().map(|d| d.render()).collect::<Vec<_>>().join("\n")
             })?;
@@ -717,6 +723,7 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     report.synth = synth_rows;
     report.ssa_ctx = ssa_ctx_report;
     report.ast_ctx = ast_ctx_report;
+    report.equiv = equiv_report;
 
     // Slice 3: general TS lowering emits the hidden `__ssa_fp` /
     // `__ssa_regs` pair and is compiled straight from the VERIFIED,
