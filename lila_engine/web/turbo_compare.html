@@ -106,6 +106,16 @@
   </div>
 
   <div class="stats">
+    <div class="card" style="grid-column: 1 / 4;">
+      <h2>GL CALL STREAM (per frame, WebGL calls original vs transpiled)</h2>
+      <div class="row"><span>verdict</span><span><b id="m-calls-verdict">–</b></span></div>
+      <div class="row"><span>calls (original / transpiled)</span><span><b id="m-calls-counts">–</b></span></div>
+      <div class="row"><span>frame digests (original / transpiled)</span><span id="m-calls-digests">–</span></div>
+      <div class="row"><span>first divergence</span><span id="m-calls-first">–</span></div>
+    </div>
+  </div>
+
+  <div class="stats">
     <div class="card" style="grid-column: 1 / 2;">
       <h2>DIFF HEAT MAP</h2>
       <canvas id="diff-canvas" width="512" height="384"></canvas>
@@ -134,6 +144,12 @@
         runtime; the original HUD is DOM, so it is not in the pixels). A verdict of MATCH (exact)
         requires 100% identical pixels, max delta 0 and equal compared HUD values (frame, score, speed,
         coins, hearts). Any difference gives DIFF.
+        <br>The GL CALL STREAM panel compares, per frame, every WebGL call both sides made, record by record:
+        the left side's real WebGL context is wrapped by a page-level tracer, the right side's browser-JS runtime
+        writes the same canonical record shape behind the <code>DOMJS_TRACE</code> build knob
+        (<code>web/lila_domjs_trace.wasm</code>). <code>CALLS-MATCH</code> means equal call counts and identical
+        records; otherwise <code>CALLS-DIFF</code> with the first divergent record. This is a call-level check
+        only; it does not change pixels or the renderer.
       </div>
     </div>
   </div>
@@ -155,10 +171,10 @@ const Q = new URLSearchParams(location.search);
 const RIGHT = Q.get("right") === "s3" ? "s3" : "transpiled";
 const RIGHT_SRC = RIGHT === "s3"
   ? "turbo_rush.html?compare=1"
-  : "js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte";
+  : "js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte&wasm=lila_domjs_trace.wasm";
 $("right-title").textContent = RIGHT === "s3"
   ? "S3 baseline cart (web/turbo_rush.html?compare=1, cart turbo_rush_s3.libyte)"
-  : "Lila transpiled game (web/js_cart.html, cart turbo_rush_html.libyte on lila_domjs.wasm)";
+  : "Lila transpiled game (web/js_cart.html, cart turbo_rush_html.libyte on lila_domjs_trace.wasm)";
 lilaIframe.src = RIGHT_SRC;
 
 let MAP = null;
@@ -169,6 +185,7 @@ let running = false;
 let held = { left: false, right: false, boost: false };
 let sentKeys = new Set();
 let last = null;
+let lastCalls = null;
 let rafId = 0, lastT = 0, acc = 0;
 let busy = false;
 
@@ -237,11 +254,231 @@ function origShim(SEED, RNGMODE, RNGINIT, RNGBASE) {
   };
   try { Object.defineProperty(window, "localStorage", { value: fakeStorage, configurable: true }); }
   catch (e) { /* leave real storage if it cannot be replaced */ }
+  // ------------------------------------------------------------ Slice C: WebGL call-stream tracer
+  // Transpiled mode only: wrap the real WebGL context returned to the game and
+  // record every method call as one canonical JSON line (same shape as the
+  // runtime's DOMJS_TRACE in runtime/src/dom_gl.zig): method name, integer
+  // args, f32 values as 8-hex bit patterns, matrices/uniform arrays as hex of
+  // their little-endian f32 bytes, buffer data as byte length + FNV-1a-32,
+  // shader source as length + hash + full text on first sight. Handles are
+  // canonical creation-order serials / uniform & attribute location names.
+  // Frame digest = FNV-1a-32 over the ordered record lines (each + '\n').
+  let glTraceWrap = null;
+  if (RNGMODE === "transpiled") {
+    const TRHEX = "0123456789abcdef";
+    const tenc = new TextEncoder();
+    const fdv = new DataView(new ArrayBuffer(4));
+    const fu8 = new Uint8Array(fdv.buffer);
+    function hx8(v) { return (v >>> 0).toString(16).padStart(8, "0"); }
+    function i32s(x) { return String(Number(x) === 0 ? 0 : (Number(x) | 0)); }
+    function f32bits(x) { fdv.setFloat32(0, Number(x), true); return fdv.getUint32(0, true); }
+    function f32q(x) { return '"' + hx8(f32bits(x)) + '"'; }
+    function f32ArrQ(arr, count) {
+      const n = count != null ? Math.min(count, arr.length) : arr.length;
+      let s = "";
+      for (let i = 0; i < n; i++) {
+        fdv.setFloat32(0, Number(arr[i]), true);
+        for (let k = 0; k < 4; k++) s += TRHEX[fu8[k] >> 4] + TRHEX[fu8[k] & 15];
+      }
+      return '"' + s + '"';
+    }
+    function jstr(s) {
+      let out = "";
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c === 34) out += '\\"';
+        else if (c === 92) out += '\\\\';
+        else if (c === 10) out += '\\n';
+        else if (c === 13) out += '\\r';
+        else if (c === 9) out += '\\t';
+        else if (c < 0x20) out += '\\u' + c.toString(16).padStart(4, "0");
+        else out += s[i];
+      }
+      return out;
+    }
+    function fnvStr(s) {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i) & 0xff; h = Math.imul(h, 0x01000193) >>> 0; }
+      return h >>> 0;
+    }
+    function viewBytes(v) {
+      if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+      const fa = new Float32Array(v || []);
+      return new Uint8Array(fa.buffer, fa.byteOffset, fa.byteLength);
+    }
+    function fnvBytes(b) {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 0x01000193) >>> 0; }
+      return h >>> 0;
+    }
+    const tr = { lines: [], count: 0, digest: 0x811c9dc5 };
+    const shSer = new Map(), progSer = new Map(), bufSer = new Map();
+    const unifName = new Map(), attrName = new Map();
+    const seenSrc = new Set();
+    let shNext = 0, progNext = 0, bufNext = 0;
+    function emit(line) {
+      tr.lines.push(line);
+      tr.count++;
+      // Digest the UTF-8 bytes of the canonical line plus '\n' (the runtime
+      // digests the same byte stream).
+      const lb = tenc.encode(line + "\n");
+      let h = tr.digest;
+      for (let i = 0; i < lb.length; i++) { h ^= lb[i]; h = Math.imul(h, 0x01000193) >>> 0; }
+      tr.digest = h;
+    }
+    function ser(map, o) { if (o == null) return "null"; const s = map.get(o); return s ? String(s) : "null"; }
+    function locQ(o) {
+      if (o == null) return "null";
+      const nm = unifName.get(o);
+      return nm == null ? "null" : '"u:' + jstr(nm) + '"';
+    }
+    function attrQ(l) {
+      const nm = attrName.get(Number(l));
+      return nm == null ? "null" : '"a:' + jstr(nm) + '"';
+    }
+    function genArg(a) {
+      if (typeof a === "number") return f32q(a);
+      if (typeof a === "string") return '"' + jstr(a) + '"';
+      if (a == null) return "null";
+      if (typeof a === "boolean") return a ? "true" : "false";
+      if (ArrayBuffer.isView(a)) return f32ArrQ(a);
+      return "null";
+    }
+    function record(name, args, ret) {
+      let line = null;
+      switch (name) {
+        case "createShader": {
+          const s = ret ? (++shNext) : 0;
+          if (ret) shSer.set(ret, s);
+          line = '{"m":"createShader","kind":' + i32s(args[0]) + ',"ret":' + (s ? String(s) : "null") + '}';
+          break;
+        }
+        case "shaderSource": {
+          const src = String(args[1]);
+          // WebGL receives the UTF-8 bytes of the JS string; length and FNV
+          // are over those bytes (the runtime stores strings as UTF-8).
+          const sb = tenc.encode(src);
+          const h = fnvBytes(sb);
+          line = '{"m":"shaderSource","sh":' + ser(shSer, args[0]) + ',"len":' + sb.length + ',"fnv":"' + hx8(h) + '"';
+          if (!seenSrc.has(h)) { seenSrc.add(h); line += ',"src":"' + jstr(src) + '"'; }
+          line += '}';
+          break;
+        }
+        case "compileShader": line = '{"m":"compileShader","sh":' + ser(shSer, args[0]) + '}'; break;
+        case "getShaderParameter": line = '{"m":"getShaderParameter","sh":' + ser(shSer, args[0]) + ',"pname":' + i32s(args[1]) + ',"ret":' + (ret ? "true" : "false") + '}'; break;
+        case "getShaderInfoLog": {
+          const lg = ret == null ? "" : String(ret);
+          const lb = tenc.encode(lg);
+          line = '{"m":"getShaderInfoLog","sh":' + ser(shSer, args[0]) + ',"len":' + lb.length + ',"fnv":"' + hx8(fnvBytes(lb)) + '"}';
+          break;
+        }
+        case "createProgram": {
+          const s = ret ? (++progNext) : 0;
+          if (ret) progSer.set(ret, s);
+          line = '{"m":"createProgram","ret":' + (s ? String(s) : "null") + '}';
+          break;
+        }
+        case "attachShader": line = '{"m":"attachShader","p":' + ser(progSer, args[0]) + ',"sh":' + ser(shSer, args[1]) + '}'; break;
+        case "linkProgram": line = '{"m":"linkProgram","p":' + ser(progSer, args[0]) + '}'; break;
+        case "getProgramParameter": line = '{"m":"getProgramParameter","p":' + ser(progSer, args[0]) + ',"pname":' + i32s(args[1]) + ',"ret":' + (ret ? "true" : "false") + '}'; break;
+        case "getProgramInfoLog": {
+          const lg = ret == null ? "" : String(ret);
+          const lb = tenc.encode(lg);
+          line = '{"m":"getProgramInfoLog","p":' + ser(progSer, args[0]) + ',"len":' + lb.length + ',"fnv":"' + hx8(fnvBytes(lb)) + '"}';
+          break;
+        }
+        case "useProgram": line = '{"m":"useProgram","p":' + ser(progSer, args[0]) + '}'; break;
+        case "getUniformLocation": {
+          const nm = String(args[1]);
+          let rq = "null";
+          if (ret != null) { unifName.set(ret, nm); rq = '"u:' + jstr(nm) + '"'; }
+          line = '{"m":"getUniformLocation","p":' + ser(progSer, args[0]) + ',"name":"' + jstr(nm) + '","ret":' + rq + '}';
+          break;
+        }
+        case "getAttribLocation": {
+          const nm = String(args[1]);
+          let rq = "null";
+          if (Number(ret) >= 0) { attrName.set(Number(ret), nm); rq = '"a:' + jstr(nm) + '"'; }
+          line = '{"m":"getAttribLocation","p":' + ser(progSer, args[0]) + ',"name":"' + jstr(nm) + '","ret":' + rq + '}';
+          break;
+        }
+        case "enableVertexAttribArray": line = '{"m":"enableVertexAttribArray","a":' + attrQ(args[0]) + '}'; break;
+        case "vertexAttribPointer": line = '{"m":"vertexAttribPointer","a":' + attrQ(args[0]) + ',"size":' + i32s(args[1]) + ',"type":' + i32s(args[2]) + ',"norm":' + (args[3] ? "true" : "false") + ',"stride":' + i32s(args[4]) + ',"offset":' + i32s(args[5]) + '}'; break;
+        case "createBuffer": {
+          const s = ret ? (++bufNext) : 0;
+          if (ret) bufSer.set(ret, s);
+          line = '{"m":"createBuffer","ret":' + (s ? String(s) : "null") + '}';
+          break;
+        }
+        case "bindBuffer": line = '{"m":"bindBuffer","target":' + i32s(args[0]) + ',"b":' + ser(bufSer, args[1]) + '}'; break;
+        case "bufferData": {
+          const b = viewBytes(args[1]);
+          line = '{"m":"bufferData","target":' + i32s(args[0]) + ',"usage":' + i32s(args[2]) + ',"bytes":' + b.length + ',"fnv":"' + hx8(fnvBytes(b)) + '"}';
+          break;
+        }
+        case "enable": line = '{"m":"enable","cap":' + i32s(args[0]) + '}'; break;
+        case "disable": line = '{"m":"disable","cap":' + i32s(args[0]) + '}'; break;
+        case "clearColor": line = '{"m":"clearColor","r":' + f32q(args[0]) + ',"g":' + f32q(args[1]) + ',"b":' + f32q(args[2]) + ',"a":' + f32q(args[3]) + '}'; break;
+        case "clear": line = '{"m":"clear","mask":' + i32s(args[0]) + '}'; break;
+        case "viewport": line = '{"m":"viewport","x":' + i32s(args[0]) + ',"y":' + i32s(args[1]) + ',"w":' + i32s(args[2]) + ',"h":' + i32s(args[3]) + '}'; break;
+        case "uniform1f": line = '{"m":"uniform1f","loc":' + locQ(args[0]) + ',"x":' + f32q(args[1]) + '}'; break;
+        case "uniform1i": line = '{"m":"uniform1i","loc":' + locQ(args[0]) + ',"x":' + i32s(args[1]) + '}'; break;
+        case "uniform2f": line = '{"m":"uniform2f","loc":' + locQ(args[0]) + ',"x":' + f32q(args[1]) + ',"y":' + f32q(args[2]) + '}'; break;
+        case "uniform3f": line = '{"m":"uniform3f","loc":' + locQ(args[0]) + ',"x":' + f32q(args[1]) + ',"y":' + f32q(args[2]) + ',"z":' + f32q(args[3]) + '}'; break;
+        case "uniform3fv": line = '{"m":"uniform3fv","loc":' + locQ(args[0]) + ',"bytes":' + f32ArrQ(args[1], args[1] && args[1].length >= 3 ? 3 : args[1].length) + '}'; break;
+        case "uniform4fv": {
+          const len = args[1] ? args[1].length : 0;
+          const m = len >= 16 ? 16 : len >= 4 ? 4 : len;
+          line = '{"m":"uniform4fv","loc":' + locQ(args[0]) + ',"bytes":' + f32ArrQ(args[1], m) + '}';
+          break;
+        }
+        case "uniformMatrix4fv": line = '{"m":"uniformMatrix4fv","loc":' + locQ(args[0]) + ',"transpose":' + (args[1] ? "true" : "false") + ',"bytes":' + f32ArrQ(args[2], 16) + '}'; break;
+        case "drawElements": line = '{"m":"drawElements","mode":' + i32s(args[0]) + ',"count":' + i32s(args[1]) + ',"type":' + i32s(args[2]) + ',"offset":' + i32s(args[3]) + '}'; break;
+        case "drawArrays": line = '{"m":"drawArrays","mode":' + i32s(args[0]) + ',"first":' + i32s(args[1]) + ',"count":' + i32s(args[2]) + '}'; break;
+        default: {
+          let as = "";
+          for (let i = 0; i < args.length; i++) { if (i) as += ","; as += genArg(args[i]); }
+          line = '{"m":"' + jstr(name) + '","unknown":true,"argc":' + args.length + ',"args":[' + as + ']}';
+          break;
+        }
+      }
+      emit(line);
+    }
+    const fns = Object.create(null);
+    glTraceWrap = function (realCtx) {
+      return new Proxy(realCtx, {
+        get(t, p) {
+          const v = t[p];
+          if (typeof v === "function" && typeof p === "string" && p !== "constructor") {
+            if (!fns[p]) fns[p] = function () {
+              const ret = v.apply(t, arguments);
+              try { record(p, arguments, ret); } catch (e) {}
+              return ret;
+            };
+            return fns[p];
+          }
+          return v;
+        },
+      });
+    };
+    window.__GLTRACE__ = {
+      enabled: true,
+      count: function () { return tr.count; },
+      digest: function () { return tr.digest >>> 0; },
+      digestHex: function () { return hx8(tr.digest); },
+      text: function () { return tr.lines.length ? tr.lines.join("\n") + "\n" : ""; },
+      records: function () { return tr.lines.map(function (l) { return JSON.parse(l); }); },
+      nextFrame: function () { tr.lines = []; tr.count = 0; tr.digest = 0x811c9dc5; },
+    };
+  }
   // Keep the WebGL drawing buffer readable right after a step.
   const _gc = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (type, attrs) {
     if (type === "webgl" || type === "experimental-webgl" || type === "webgl2") {
       attrs = Object.assign({}, attrs || {}, { preserveDrawingBuffer: true });
+      const c = _gc.call(this, type, attrs);
+      if (c && glTraceWrap) return glTraceWrap(c);
+      return c;
     }
     return _gc.call(this, type, attrs);
   };
@@ -412,6 +649,8 @@ function rightApi(w) {
         return { score: h.score, speed: h.spd, coins: h.coins, hearts: null, dist: h.dist, combo: h.combo,
           label: "score " + h.score + " · speed " + h.spd + " km/h · dist " + h.dist + " · combo x" + h.combo + " · coins " + h.coins };
       },
+      trace: () => ({ enabled: false, count: 0, digest: "811C9DC5", text: "" }),
+      traceNext: () => {},
     };
   }
   const c = w.__JS_COMPARE__;
@@ -427,7 +666,76 @@ function rightApi(w) {
       return { score, speed, coins, hearts, dist: 0, combo: 0,
         label: "score " + score + " · speed " + speed + " km/h · hearts " + hearts + " · coins " + coins };
     },
+    trace: () => (c.glTrace ? c.glTrace() : { enabled: false, count: 0, digest: "811C9DC5", text: "" }),
+    traceNext: () => { if (c.glTraceNext) c.glTraceNext(); },
   };
+}
+
+// ---------------------------------------------------------------- call-stream diff
+// Compare the two canonical JSON-lines streams of one frame record by record.
+// CALLS-MATCH only when the call counts and every record are equal.
+function parseRec(line) {
+  try { return JSON.parse(line); } catch (e) { return { m: "?", raw: line }; }
+}
+function recArgs(rec) {
+  if (!rec) return null;
+  const o = {};
+  for (const k of Object.keys(rec)) if (k !== "m") o[k] = rec[k];
+  return o;
+}
+function diffCallStreams(o, l) {
+  const ol = o.text ? o.text.split("\n") : [];
+  if (ol.length && ol[ol.length - 1] === "") ol.pop();
+  const ll = l.text ? l.text.split("\n") : [];
+  if (ll.length && ll[ll.length - 1] === "") ll.pop();
+  const n = Math.min(ol.length, ll.length);
+  let identical = 0, first = null;
+  for (let i = 0; i < n; i++) {
+    if (ol[i] === ll[i]) { identical++; continue; }
+    const ro = parseRec(ol[i]), rl = parseRec(ll[i]);
+    const sameMethod = ro.m === rl.m;
+    first = {
+      index: i,
+      side: sameMethod ? "both" : "both (method differs)",
+      method: sameMethod ? ro.m : ro.m + " vs " + rl.m,
+      args: recArgs(ro),
+      original: ro,
+      transpiled: rl,
+    };
+    break;
+  }
+  if (!first && ol.length !== ll.length) {
+    const i = n;
+    if (ol.length > ll.length) {
+      const ro = parseRec(ol[i]);
+      first = { index: i, side: "original", method: ro.m, args: recArgs(ro), original: ro, transpiled: null };
+    } else {
+      const rl = parseRec(ll[i]);
+      first = { index: i, side: "transpiled", method: rl.m, args: recArgs(rl), original: null, transpiled: rl };
+    }
+  }
+  const match = o.count === l.count && ol.length === ll.length && first === null;
+  return {
+    verdict: match ? "CALLS-MATCH" : "CALLS-DIFF",
+    enabled: !!(o.enabled && l.enabled),
+    originalCount: o.count,
+    transpiledCount: l.count,
+    identicalRecords: identical,
+    firstDivergence: first,
+    originalDigest: o.digest,
+    transpiledDigest: l.digest,
+  };
+}
+function readTrace(ow, api, full) {
+  const ot = ow.__GLTRACE__;
+  const o = ot && ot.enabled
+    ? { enabled: true, count: ot.count(), digest: ot.digestHex(), text: full ? ot.text() : "" }
+    : { enabled: false, count: 0, digest: "811C9DC5", text: "" };
+  const lt = api.trace ? api.trace() : { enabled: false, count: 0, digest: "811C9DC5", text: "" };
+  const l = lt.enabled
+    ? { enabled: true, count: lt.count, digest: lt.digest, text: full ? lt.text : "" }
+    : { enabled: false, count: 0, digest: "811C9DC5", text: "" };
+  return { orig: o, lila: l };
 }
 
 // ---------------------------------------------------------------- one synchronous tick
@@ -467,8 +775,16 @@ function tick(full = true) {
   const errs = ow.__ORIG_ERRORS__;
   if (errs && errs.length) throw new Error("original error: " + errs[0]);
 
+  // Capture this frame's GL call streams, then open the next frame on both
+  // sides (handle/source maps persist across frames).
+  const tr = readTrace(ow, api, full);
+  const calls = full ? diffCallStreams(tr.orig, tr.lila) : null;
+  if (ow.__GLTRACE__ && ow.__GLTRACE__.nextFrame) ow.__GLTRACE__.nextFrame();
+  if (api.traceNext) api.traceNext();
+
   curFrame = n;
   if (!full) return null;
+  lastCalls = tr;
   const ohud = readOrigHud(ow);
   const lhud = api.hud(lilaRes);
   const diff = comparePixels();
@@ -486,7 +802,7 @@ function tick(full = true) {
     hud: lhud,
     rawHud: lilaRes.hud || null,
   };
-  const snap = { frame: n, seed: seed, right: RIGHT, input: inputLabel(n), original: orig, lila: lila, diff: diff };
+  const snap = { frame: n, seed: seed, right: RIGHT, input: inputLabel(n), original: orig, lila: lila, diff: diff, calls: calls };
   snap.verdict = buildVerdict(snap);
   last = snap;
   render(snap);
@@ -533,6 +849,19 @@ function render(s) {
   $("m-mean").textContent = s.diff.meanAbs.toFixed(3);
   $("m-seed").textContent = String(s.seed);
   $("m-input").textContent = s.input;
+  const cv = $("m-calls-verdict");
+  if (s.calls) {
+    const en = s.calls.enabled ? "" : " (trace off)";
+    cv.textContent = s.calls.verdict + en;
+    cv.style.color = s.calls.verdict === "CALLS-MATCH" ? "var(--ok)" : "var(--err)";
+    $("m-calls-counts").textContent = s.calls.originalCount + " / " + s.calls.transpiledCount +
+      " · identical records " + s.calls.identicalRecords;
+    $("m-calls-digests").textContent = s.calls.originalDigest + " / " + s.calls.transpiledDigest;
+    const fd = s.calls.firstDivergence;
+    $("m-calls-first").textContent = fd
+      ? "#" + fd.index + " (" + fd.side + ") " + fd.method + " " + JSON.stringify(fd.args)
+      : "none";
+  }
   $("ctl-status").textContent = "frame " + s.frame + (running ? " · running" : " · stopped");
 }
 function renderKeys() {
@@ -726,7 +1055,23 @@ window.__COMPARE__ = {
     originalHash: last.original.hash, lilaHash: last.lila.hash,
     originalHud: last.original.hud, lilaHud: last.lila.hud,
     verdict: last.verdict,
+    calls: last.calls,
   } : null,
+  // Whole call stream of the last measured frame, dumpable to JSON.
+  callStream: (side) => {
+    if (!lastCalls) return null;
+    const t = side === "original" ? lastCalls.orig : lastCalls.lila;
+    const lines = t.text ? t.text.split("\n").filter((x) => x.length) : [];
+    return {
+      frame: last ? last.frame : null,
+      side: side === "original" ? "original" : "transpiled",
+      enabled: t.enabled,
+      count: t.count,
+      digest: t.digest,
+      records: lines.map(parseRec),
+      text: t.text,
+    };
+  },
 };
 
 (async () => {

@@ -396,10 +396,26 @@ fn baseUniformName(name: []const u8) []const u8 {
 pub fn getUniformLocation(prog: i32, name: []const u8) i32 {
     if (prog < 1 or prog > MAX_PROGS) return -1;
     const p = &progs[@as(usize, @intCast(prog)) - 1];
-    if (!p.used) return -1;
+    if (!p.used or !p.linked or p.vs < 1 or p.fs < 1) return -1;
+    const vs = &shaders[@as(usize, @intCast(p.vs)) - 1];
+    const fs = &shaders[@as(usize, @intCast(p.fs)) - 1];
     const bn = baseUniformName(name);
     if (bn.len == 0) return -1;
     const h = fnv64(bn);
+    // Slice C: like real WebGL, a uniform location exists only when the
+    // linked program's shaders actually declare that uniform. Before this
+    // check the runtime handed out a slot for any name on any program
+    // (e.g. prog 1 returned non-null for the car shader's uTShad/uPShad),
+    // while the original got null from the real GL. That divergence was
+    // proven by the call-stream trace (records 36/38/39/48 of frame 0).
+    var active = false;
+    var k: usize = 0;
+    while (k < vs.n_unif) : (k += 1) if (vs.unif_hash[k] == h) { active = true; break; };
+    if (!active) {
+        k = 0;
+        while (k < fs.n_unif) : (k += 1) if (fs.unif_hash[k] == h) { active = true; break; };
+    }
+    if (!active) return -1;
     var i: usize = 0;
     while (i < MAX_UNIF_VALS) : (i += 1) {
         if (unifs[i].used and unifs[i].hash == h) return @intCast(i + 1);
@@ -1123,4 +1139,682 @@ pub fn loadMutable(in: []const u8) bool {
     depth_on = st.depth_on != 0; cull_on = st.cull_on != 0; draw_calls = st.draw_calls;
     attrs = st.attrs; unifs = st.unifs;
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// DOMJS_TRACE — per-frame canonical WebGL call-stream trace (Slice C).
+//
+// Build-time knob `engine_config.DOMJS_TRACE` (default false). When false
+// every hook below is comptime-dead and no trace storage or code is emitted
+// into the shipped wasm. When true, each WebGL call made by the cart into
+// `dom_js.biGL` is serialized to one canonical JSON record (see
+// docs/SLICE6_JS_ABI.md) and appended to the OutArena `.gltrace` section —
+// outside `c.mem` and outside the state hash. A per-frame FNV-1a-32 digest
+// covers the ordered record bytes (each record line plus '\n').
+// ---------------------------------------------------------------------------
+const engine_config = @import("engine_config.zig");
+const out_arena = @import("out_arena.zig");
+pub const TRACE_ON: bool = engine_config.DOMJS_TRACE;
+
+const TR_HANDLES: usize = 64;
+const TR_LOCS: usize = 65;
+const TR_NAME_MAX: usize = 48;
+const TR_REC_MAX: usize = 8192;
+
+var tr_shader_ser: [TR_HANDLES]u32 = [_]u32{0} ** TR_HANDLES;
+var tr_prog_ser: [TR_HANDLES]u32 = [_]u32{0} ** TR_HANDLES;
+var tr_buf_ser: [TR_HANDLES]u32 = [_]u32{0} ** TR_HANDLES;
+var tr_shader_next: u32 = 0;
+var tr_prog_next: u32 = 0;
+var tr_buf_next: u32 = 0;
+var tr_unif_name: [TR_LOCS][TR_NAME_MAX]u8 = [_][TR_NAME_MAX]u8{[_]u8{0} ** TR_NAME_MAX} ** TR_LOCS;
+var tr_unif_nlen: [TR_LOCS]u8 = [_]u8{0} ** TR_LOCS;
+var tr_attr_name: [TR_LOCS][TR_NAME_MAX]u8 = [_][TR_NAME_MAX]u8{[_]u8{0} ** TR_NAME_MAX} ** TR_LOCS;
+var tr_attr_nlen: [TR_LOCS]u8 = [_]u8{0} ** TR_LOCS;
+var tr_seen_src: [32]u32 = [_]u32{0} ** 32;
+var tr_seen_n: u32 = 0;
+var tr_count: u32 = 0;
+var tr_digest: u32 = 0x811c9dc5;
+var tr_off: usize = 0;
+var tr_rec: [TR_REC_MAX]u8 = undefined;
+var tr_n: usize = 0;
+
+pub fn traceCount() u32 {
+    return if (TRACE_ON) tr_count else 0;
+}
+pub fn traceDigest() u32 {
+    return if (TRACE_ON) tr_digest else 0x811c9dc5;
+}
+pub fn traceLen() usize {
+    return if (TRACE_ON) tr_off else 0;
+}
+pub fn tracePtr() usize {
+    if (TRACE_ON) {
+        if (tr_off == 0) return 0;
+        const p = out_arena.ptr(.gltrace, 0) catch return 0;
+        return @intFromPtr(p);
+    }
+    return 0;
+}
+
+pub fn traceReset() void {
+    if (TRACE_ON) {
+        tr_count = 0;
+        tr_digest = 0x811c9dc5;
+        tr_off = 0;
+        tr_shader_next = 0;
+        tr_prog_next = 0;
+        tr_buf_next = 0;
+        tr_seen_n = 0;
+        @memset(&tr_shader_ser, 0);
+        @memset(&tr_prog_ser, 0);
+        @memset(&tr_buf_ser, 0);
+        @memset(&tr_unif_nlen, 0);
+        @memset(&tr_attr_nlen, 0);
+        out_arena.resetUsed(.gltrace);
+    }
+}
+
+pub fn traceFrameReset() void {
+    if (TRACE_ON) {
+        tr_count = 0;
+        tr_digest = 0x811c9dc5;
+        tr_off = 0;
+        out_arena.resetUsed(.gltrace);
+    }
+}
+
+// ---- canonical record builder ----
+fn trW(s: []const u8) void {
+    const room = tr_rec.len - tr_n;
+    const n = @min(s.len, room);
+    @memcpy(tr_rec[tr_n..][0..n], s[0..n]);
+    tr_n += n;
+}
+fn trI(v: i64) void {
+    var buf: [24]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{d}", .{v}) catch return;
+    trW(s);
+}
+const TR_HEX = "0123456789abcdef";
+fn trHex8(v: u32) void {
+    var b: [8]u8 = undefined;
+    var i: usize = 0;
+    while (i < 8) : (i += 1) b[i] = TR_HEX[(v >> @intCast((7 - i) * 4)) & 0xF];
+    trW(&b);
+}
+fn trHexBytes(bytes: []const u8) void {
+    if (tr_n + bytes.len * 2 > tr_rec.len) return;
+    for (bytes) |c| {
+        tr_rec[tr_n] = TR_HEX[c >> 4];
+        tr_rec[tr_n + 1] = TR_HEX[c & 0xF];
+        tr_n += 2;
+    }
+}
+fn trStr(bytes: []const u8) void {
+    for (bytes) |c| {
+        switch (c) {
+            '"' => trW("\\\""),
+            '\\' => trW("\\\\"),
+            '\n' => trW("\\n"),
+            '\r' => trW("\\r"),
+            '\t' => trW("\\t"),
+            else => {
+                if (c < 0x20) {
+                    var b: [6]u8 = undefined;
+                    _ = std.fmt.bufPrint(&b, "\\u{x:0>4}", .{c}) catch {};
+                    trW(&b);
+                } else trW(&[_]u8{c});
+            },
+        }
+    }
+}
+fn trF32(x: f32) void {
+    trW("\"");
+    trHex8(@bitCast(x));
+    trW("\"");
+}
+fn trF32Bytes(x: f32) void {
+    const bits: u32 = @bitCast(x);
+    const b = [4]u8{ @truncate(bits), @truncate(bits >> 8), @truncate(bits >> 16), @truncate(bits >> 24) };
+    trHexBytes(&b);
+}
+fn trF32Arr(vals: []const f32) void {
+    trW("\"");
+    if (tr_n + vals.len * 8 <= tr_rec.len) {
+        for (vals) |v| trF32Bytes(v);
+    }
+    trW("\"");
+}
+fn trU16Arr(vals: []const u16) void {
+    trW("\"");
+    if (tr_n + vals.len * 4 <= tr_rec.len) {
+        for (vals) |v| {
+            const b = [2]u8{ @truncate(v), @truncate(v >> 8) };
+            trHexBytes(&b);
+        }
+    }
+    trW("\"");
+}
+fn trHash(bytes: []const u8) u32 {
+    var h: u32 = 0x811c9dc5;
+    for (bytes) |b| {
+        h ^= b;
+        h *%= 0x01000193;
+    }
+    return h;
+}
+fn trEmit() void {
+    var h = tr_digest;
+    for (tr_rec[0..tr_n]) |b| {
+        h ^= b;
+        h *%= 0x01000193;
+    }
+    h ^= '\n';
+    h *%= 0x01000193;
+    const len = tr_n;
+    tr_n = 0;
+    const need = tr_off + len + 1;
+    out_arena.ensure(.gltrace, need) catch return;
+    out_arena.put(.gltrace, tr_off, tr_rec[0..len]) catch return;
+    out_arena.put(.gltrace, tr_off + len, "\n") catch return;
+    tr_off = need;
+    tr_digest = h;
+    tr_count +%= 1;
+}
+
+fn trSerial(map: *const [TR_HANDLES]u32, handle: i32) u32 {
+    if (handle <= 0 or handle >= TR_HANDLES) return 0;
+    return map[@intCast(handle)];
+}
+fn trHandle(serial: u32) void {
+    if (serial == 0) trW("null") else trI(@intCast(serial));
+}
+fn trLoc(loc: i32) void {
+    if (loc <= 0 or loc >= TR_LOCS or tr_unif_nlen[@intCast(loc)] == 0) {
+        trW("null");
+        return;
+    }
+    const l: usize = tr_unif_nlen[@intCast(loc)];
+    trW("\"u:");
+    trW(tr_unif_name[@intCast(loc)][0..l]);
+    trW("\"");
+}
+fn trAttr(loc: i32) void {
+    if (loc < 0 or loc >= TR_LOCS or tr_attr_nlen[@intCast(loc)] == 0) {
+        trW("null");
+        return;
+    }
+    const l: usize = tr_attr_nlen[@intCast(loc)];
+    trW("\"a:");
+    trW(tr_attr_name[@intCast(loc)][0..l]);
+    trW("\"");
+}
+fn trNameStore(dst: *[TR_LOCS][TR_NAME_MAX]u8, lens: *[TR_LOCS]u8, handle: i32, name: []const u8) void {
+    if (handle < 0 or handle >= TR_LOCS) return;
+    const n = @min(name.len, TR_NAME_MAX);
+    @memcpy(dst[@intCast(handle)][0..n], name[0..n]);
+    lens[@intCast(handle)] = @intCast(n);
+}
+
+// ---- hooks (one per traced WebGL method; called from dom_js.biGL) ----
+pub fn traceCreateShader(kind: i32, ret: i32) void {
+    if (TRACE_ON) {
+        var ser: u32 = 0;
+        if (ret > 0 and ret < TR_HANDLES) {
+            tr_shader_next +%= 1;
+            ser = tr_shader_next;
+            tr_shader_ser[@intCast(ret)] = ser;
+        }
+        tr_n = 0;
+        trW("{\"m\":\"createShader\",\"kind\":");
+        trI(kind);
+        trW(",\"ret\":");
+        trHandle(ser);
+        trW("}");
+        trEmit();
+    }
+}
+
+pub fn traceShaderSource(sh: i32, src: []const u8) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"shaderSource\",\"sh\":");
+        trHandle(trSerial(&tr_shader_ser, sh));
+        trW(",\"len\":");
+        trI(@intCast(src.len));
+        const h = trHash(src);
+        trW(",\"fnv\":\"");
+        trHex8(h);
+        trW("\"");
+        var seen = false;
+        var i: u32 = 0;
+        while (i < tr_seen_n) : (i += 1) {
+            if (tr_seen_src[i] == h) seen = true;
+        }
+        if (!seen) {
+            if (tr_seen_n < tr_seen_src.len) {
+                tr_seen_src[tr_seen_n] = h;
+                tr_seen_n += 1;
+            }
+            trW(",\"src\":\"");
+            trStr(src);
+            trW("\"");
+        }
+        trW("}");
+        trEmit();
+    }
+}
+
+pub fn traceCompileShader(sh: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"compileShader\",\"sh\":");
+        trHandle(trSerial(&tr_shader_ser, sh));
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceGetShaderParameter(sh: i32, pname: i32, ok: bool) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"getShaderParameter\",\"sh\":");
+        trHandle(trSerial(&tr_shader_ser, sh));
+        trW(",\"pname\":");
+        trI(pname);
+        trW(",\"ret\":");
+        trW(if (ok) "true" else "false");
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceGetShaderInfoLog(sh: i32, log: []const u8) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"getShaderInfoLog\",\"sh\":");
+        trHandle(trSerial(&tr_shader_ser, sh));
+        trW(",\"len\":");
+        trI(@intCast(log.len));
+        trW(",\"fnv\":\"");
+        trHex8(trHash(log));
+        trW("\"}");
+        trEmit();
+    }
+}
+pub fn traceCreateProgram(ret: i32) void {
+    if (TRACE_ON) {
+        var ser: u32 = 0;
+        if (ret > 0 and ret < TR_HANDLES) {
+            tr_prog_next +%= 1;
+            ser = tr_prog_next;
+            tr_prog_ser[@intCast(ret)] = ser;
+        }
+        tr_n = 0;
+        trW("{\"m\":\"createProgram\",\"ret\":");
+        trHandle(ser);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceAttachShader(p: i32, sh: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"attachShader\",\"p\":");
+        trHandle(trSerial(&tr_prog_ser, p));
+        trW(",\"sh\":");
+        trHandle(trSerial(&tr_shader_ser, sh));
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceLinkProgram(p: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"linkProgram\",\"p\":");
+        trHandle(trSerial(&tr_prog_ser, p));
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceGetProgramParameter(p: i32, pname: i32, ok: bool) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"getProgramParameter\",\"p\":");
+        trHandle(trSerial(&tr_prog_ser, p));
+        trW(",\"pname\":");
+        trI(pname);
+        trW(",\"ret\":");
+        trW(if (ok) "true" else "false");
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceGetProgramInfoLog(p: i32, log: []const u8) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"getProgramInfoLog\",\"p\":");
+        trHandle(trSerial(&tr_prog_ser, p));
+        trW(",\"len\":");
+        trI(@intCast(log.len));
+        trW(",\"fnv\":\"");
+        trHex8(trHash(log));
+        trW("\"}");
+        trEmit();
+    }
+}
+pub fn traceUseProgram(p: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"useProgram\",\"p\":");
+        trHandle(trSerial(&tr_prog_ser, p));
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceGetUniformLocation(p: i32, name: []const u8, loc: i32) void {
+    if (TRACE_ON) {
+        if (loc > 0) trNameStore(&tr_unif_name, &tr_unif_nlen, loc, name);
+        tr_n = 0;
+        trW("{\"m\":\"getUniformLocation\",\"p\":");
+        trHandle(trSerial(&tr_prog_ser, p));
+        trW(",\"name\":\"");
+        trStr(name);
+        trW("\",\"ret\":");
+        if (loc > 0 and loc < TR_LOCS) {
+            trW("\"u:");
+            trStr(name);
+            trW("\"");
+        } else trW("null");
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceGetAttribLocation(p: i32, name: []const u8, loc: i32) void {
+    if (TRACE_ON) {
+        if (loc >= 0) trNameStore(&tr_attr_name, &tr_attr_nlen, loc, name);
+        tr_n = 0;
+        trW("{\"m\":\"getAttribLocation\",\"p\":");
+        trHandle(trSerial(&tr_prog_ser, p));
+        trW(",\"name\":\"");
+        trStr(name);
+        trW("\",\"ret\":");
+        if (loc >= 0 and loc < TR_LOCS) {
+            trW("\"a:");
+            trStr(name);
+            trW("\"");
+        } else trW("null");
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceEnableVertexAttribArray(a: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"enableVertexAttribArray\",\"a\":");
+        trAttr(a);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceVertexAttribPointer(a: i32, size: i32, atype: i32, norm: bool, stride: i32, offset: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"vertexAttribPointer\",\"a\":");
+        trAttr(a);
+        trW(",\"size\":");
+        trI(size);
+        trW(",\"type\":");
+        trI(atype);
+        trW(",\"norm\":");
+        trW(if (norm) "true" else "false");
+        trW(",\"stride\":");
+        trI(stride);
+        trW(",\"offset\":");
+        trI(offset);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceCreateBuffer(ret: i32) void {
+    if (TRACE_ON) {
+        var ser: u32 = 0;
+        if (ret > 0 and ret < TR_HANDLES) {
+            tr_buf_next +%= 1;
+            ser = tr_buf_next;
+            tr_buf_ser[@intCast(ret)] = ser;
+        }
+        tr_n = 0;
+        trW("{\"m\":\"createBuffer\",\"ret\":");
+        trHandle(ser);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceBindBuffer(target: i32, b: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"bindBuffer\",\"target\":");
+        trI(target);
+        trW(",\"b\":");
+        trHandle(trSerial(&tr_buf_ser, b));
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceBufferDataF32(target: i32, usage: i32, vals: []const f32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"bufferData\",\"target\":");
+        trI(target);
+        trW(",\"usage\":");
+        trI(usage);
+        trW(",\"bytes\":");
+        trI(@intCast(vals.len * 4));
+        trW(",\"fnv\":\"");
+        var h: u32 = 0x811c9dc5;
+        for (vals) |v| {
+            const bits: u32 = @bitCast(v);
+            const b = [4]u8{ @truncate(bits), @truncate(bits >> 8), @truncate(bits >> 16), @truncate(bits >> 24) };
+            for (b) |c| {
+                h ^= c;
+                h *%= 0x01000193;
+            }
+        }
+        trHex8(h);
+        trW("\"}");
+        trEmit();
+    }
+}
+pub fn traceBufferDataU16(target: i32, usage: i32, vals: []const u16) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"bufferData\",\"target\":");
+        trI(target);
+        trW(",\"usage\":");
+        trI(usage);
+        trW(",\"bytes\":");
+        trI(@intCast(vals.len * 2));
+        trW(",\"fnv\":\"");
+        var h: u32 = 0x811c9dc5;
+        for (vals) |v| {
+            const b = [2]u8{ @truncate(v), @truncate(v >> 8) };
+            for (b) |c| {
+                h ^= c;
+                h *%= 0x01000193;
+            }
+        }
+        trHex8(h);
+        trW("\"}");
+        trEmit();
+    }
+}
+pub fn traceEnable(cap: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"enable\",\"cap\":");
+        trI(cap);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceDisable(cap: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"disable\",\"cap\":");
+        trI(cap);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceClearColor(r: f32, g: f32, b: f32, a: f32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"clearColor\",\"r\":");
+        trF32(r);
+        trW(",\"g\":");
+        trF32(g);
+        trW(",\"b\":");
+        trF32(b);
+        trW(",\"a\":");
+        trF32(a);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceClear(mask: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"clear\",\"mask\":");
+        trI(mask);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceViewport(x: i32, y: i32, w: i32, h: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"viewport\",\"x\":");
+        trI(x);
+        trW(",\"y\":");
+        trI(y);
+        trW(",\"w\":");
+        trI(w);
+        trW(",\"h\":");
+        trI(h);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceUniform1f(loc: i32, x: f32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"uniform1f\",\"loc\":");
+        trLoc(loc);
+        trW(",\"x\":");
+        trF32(x);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceUniform1i(loc: i32, x: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"uniform1i\",\"loc\":");
+        trLoc(loc);
+        trW(",\"x\":");
+        trI(x);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceUniform2f(loc: i32, x: f32, y: f32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"uniform2f\",\"loc\":");
+        trLoc(loc);
+        trW(",\"x\":");
+        trF32(x);
+        trW(",\"y\":");
+        trF32(y);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceUniform3f(loc: i32, x: f32, y: f32, z: f32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"uniform3f\",\"loc\":");
+        trLoc(loc);
+        trW(",\"x\":");
+        trF32(x);
+        trW(",\"y\":");
+        trF32(y);
+        trW(",\"z\":");
+        trF32(z);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceUniform3fv(loc: i32, vals: []const f32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"uniform3fv\",\"loc\":");
+        trLoc(loc);
+        trW(",\"bytes\":");
+        trF32Arr(vals);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceUniform4fv(loc: i32, vals: []const f32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"uniform4fv\",\"loc\":");
+        trLoc(loc);
+        trW(",\"bytes\":");
+        trF32Arr(vals);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceUniformMatrix4fv(loc: i32, transpose: bool, vals: []const f32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"uniformMatrix4fv\",\"loc\":");
+        trLoc(loc);
+        trW(",\"transpose\":");
+        trW(if (transpose) "true" else "false");
+        trW(",\"bytes\":");
+        trF32Arr(vals);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceDrawElements(mode: i32, count: i32, etype: i32, offset: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"drawElements\",\"mode\":");
+        trI(mode);
+        trW(",\"count\":");
+        trI(count);
+        trW(",\"type\":");
+        trI(etype);
+        trW(",\"offset\":");
+        trI(offset);
+        trW("}");
+        trEmit();
+    }
+}
+pub fn traceDrawArrays(mode: i32, first: i32, count: i32) void {
+    if (TRACE_ON) {
+        tr_n = 0;
+        trW("{\"m\":\"drawArrays\",\"mode\":");
+        trI(mode);
+        trW(",\"first\":");
+        trI(first);
+        trW(",\"count\":");
+        trI(count);
+        trW("}");
+        trEmit();
+    }
 }

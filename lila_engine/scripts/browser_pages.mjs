@@ -846,7 +846,7 @@ async function legTranspiledCart(rec) {
   rec.ok("transpiled cart: committed cart is the pinned js_front build of the unmodified HTML",
     sha(cartFile) === "84179751dc84ddcc4e9e2e1d895a7cd4ddcb308432d394ab54df9c0c2b5c1d6e" &&
     sha(lilaFile) === "970bc90ff53268aa6da4e6928f73fb2bfaeffed85327960ed4632e808e26e968" &&
-    sha(wasmFile) === "ca7527712ca5d3787b5a03a35a6d13fe8187dbb073dd1c9daf8f883cbc15805d" &&
+    sha(wasmFile) === "9ae3d23dc8f2eaf10e84a9d5b3120e90c622572054766f025fb5b44ba9124e4d" &&
     fs.existsSync(path.join(REPO, "scripts/build_transpiled_turbo.sh")),
     JSON.stringify({ cart: sha(cartFile).slice(0, 16), lila: sha(lilaFile).slice(0, 16), wasm: sha(wasmFile).slice(0, 16) }));
 
@@ -874,7 +874,7 @@ async function legTranspiledCart(rec) {
     await page.waitForFunction(() => window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true, null, { timeout: 30000 }).catch(() => {});
     const st0 = await page.evaluate(() => window.__JS_COMPARE__ ? window.__JS_COMPARE__.step(0) : null);
     rec.ok("transpiled cart: boots in the browser on the general JS host (512x384, browser-JS runtime active)",
-      !!st0 && st0.frame === 0 && st0.width === 512 && st0.height === 384 && st0.jsActive === 1 && st0.stateHash === "D3CAEE02FA46C433",
+      !!st0 && st0.frame === 0 && st0.width === 512 && st0.height === 384 && st0.jsActive === 1 && st0.stateHash === "BF6D1926E685904B",
       JSON.stringify(st0));
     // Frame 0 is the start menu: full-bleed canvas, lots of ink, sky behind it.
     const px0 = await domStatsOf(page);
@@ -886,7 +886,7 @@ async function legTranspiledCart(rec) {
     // the frame count small; the compare gate measures longer runs).
     await page.evaluate(() => { window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(0); });
     const r10 = await page.evaluate(() => window.__JS_COMPARE__.read());
-    rec.ok("transpiled cart: Enter starts the race; frame 10 state hash is the measured 4B97D4CD298BF82E", !!r10 && r10.frame === 10 && r10.stateHash === "4B97D4CD298BF82E", JSON.stringify(r10));
+    rec.ok("transpiled cart: Enter starts the race; frame 10 state hash is the measured 9BAAEE87D5BAD65B", !!r10 && r10.frame === 10 && r10.stateHash === "9BAAEE87D5BAD65B", JSON.stringify(r10));
     const px10 = await domStatsOf(page);
     rec.ok("transpiled cart: frame 10 canvas is a real race scene (sky, road, red car, HUD ink, many colours)",
       !!px10 && px10.nonblack > 190000 && px10.uniq >= 1000 && px10.sky > 20000 && px10.road > 30000 && px10.red > 500 && px10.yellow > 1000 && px10.white > 1000,
@@ -897,10 +897,10 @@ async function legTranspiledCart(rec) {
     // Input reaches the cart: reset, frame 0, Enter at frame 1, hold ArrowRight (bit 1) from frame 4.
     await page.evaluate(async () => { await window.__JS_COMPARE__.reset(); window.__JS_COMPARE__.step(0); window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(f >= 4 ? (1 << 1) : 0); });
     const rKey = await page.evaluate(() => window.__JS_COMPARE__.read());
-    rec.ok("transpiled cart: logical ArrowRight input (bit 1, from the shared map, frames 4..10) moves the frame-10 state hash to D0D74D8C8D09C225", !!rKey && rKey.frame === 10 && rKey.stateHash === "D0D74D8C8D09C225", JSON.stringify(rKey));
+    rec.ok("transpiled cart: logical ArrowRight input (bit 1, from the shared map, frames 4..10) moves the frame-10 state hash to DECCF8FE70EC5D87", !!rKey && rKey.frame === 10 && rKey.stateHash === "DECCF8FE70EC5D87", JSON.stringify(rKey));
     // Replay from reset reproduces frame 10 exactly.
     const r2 = await page.evaluate(async () => { await window.__JS_COMPARE__.reset(); window.__JS_COMPARE__.step(0); window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(0); return window.__JS_COMPARE__.read(); });
-    rec.ok("transpiled cart: reset + replay reproduces the frame-10 state hash", !!r2 && r2.stateHash === "4B97D4CD298BF82E", JSON.stringify(r2));
+    rec.ok("transpiled cart: reset + replay reproduces the frame-10 state hash", !!r2 && r2.stateHash === "9BAAEE87D5BAD65B", JSON.stringify(r2));
   } finally { await ctx.close(); }
 
   // Live mode: real rAF loop and real keyboard Enter start the game.
@@ -929,7 +929,7 @@ async function legTurboCompare(rec) {
   try {
     await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.ready === true, null, { timeout: 90000 }).catch(() => {});
     const rightSrc = await page.evaluate(() => ({ right: window.__COMPARE__.right, src: document.getElementById("lila-frame").getAttribute("src") }));
-    rec.ok("compare: default right side is the transpiled cart on the general JS host", rightSrc.right === "transpiled" && /^js_cart\.html\?compare=1&cart=\.\.\/turbo_rush\/turbo_rush_html\.libyte$/.test(rightSrc.src), JSON.stringify(rightSrc));
+    rec.ok("compare: default right side is the transpiled cart on the general JS host", rightSrc.right === "transpiled" && /^js_cart\.html\?compare=1&cart=\.\.\/turbo_rush\/turbo_rush_html\.libyte&wasm=lila_domjs_trace\.wasm$/.test(rightSrc.src), JSON.stringify(rightSrc));
     // Independent read: the gate reads both 512x384 canvases itself and computes
     // the pixel diff, without trusting the page's own numbers.
     const read = () => page.evaluate(() => {
@@ -1150,6 +1150,177 @@ async function legTranspiledCompare(rec) {
   } finally { await ctx.close(); }
 }
 
+async function legTranspiledCalls(rec) {
+  // Slice C: per-frame WebGL call-stream diff. Left = the original's real
+  // WebGL context wrapped by a page-level tracer; right = the transpiled
+  // cart's runtime trace (DOMJS_TRACE build of the general browser-JS wasm).
+  // Frames 0, 60 and 150 with the shared seed/input from turbo_compare_map.json.
+  const traceFile = path.join(REPO, "web/lila_domjs_trace.wasm");
+  const sha = (f) => { try { return require("node:crypto").createHash("sha256").update(fs.readFileSync(f)).digest("hex"); } catch (_) { return ""; } };
+  rec.ok("transpiled calls: trace wasm is the committed DOMJS_TRACE build (web/lila_domjs_trace.wasm)",
+    sha(traceFile) === "96b104f0b4f5489c82648a9178d797ce6bea32354d8ff97bd8a48586d25d2038" && fs.statSync(traceFile).size === 1098310,
+    JSON.stringify({ sha: sha(traceFile).slice(0, 16), size: fs.existsSync(traceFile) ? fs.statSync(traceFile).size : 0 }));
+
+  const fnvText = (text) => {
+    const b = Buffer.from(text || "", "utf8");
+    let h = 0x811c9dc5;
+    for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 0x01000193) >>> 0; }
+    return (h >>> 0).toString(16).padStart(8, "0");
+  };
+  const splitLines = (text) => {
+    const a = text ? text.split("\n") : [];
+    if (a.length && a[a.length - 1] === "") a.pop();
+    return a;
+  };
+  // Independent record diff (does not trust the page's own verdict).
+  const indepDiff = (ot, tt) => {
+    const ol = splitLines(ot), tl = splitLines(tt);
+    const n = Math.min(ol.length, tl.length);
+    let identical = 0, first = null;
+    for (let i = 0; i < n; i++) {
+      if (ol[i] === tl[i]) { identical++; continue; }
+      let ro = {}, rl = {};
+      try { ro = JSON.parse(ol[i]); } catch (_) { ro = { m: "?" }; }
+      try { rl = JSON.parse(tl[i]); } catch (_) { rl = { m: "?" }; }
+      const sameM = ro.m === rl.m;
+      first = { index: i, side: "both", method: sameM ? ro.m : ro.m + " vs " + rl.m };
+      break;
+    }
+    if (!first && ol.length !== tl.length) {
+      const i = n;
+      if (ol.length > tl.length) {
+        let ro = {}; try { ro = JSON.parse(ol[i]); } catch (_) {}
+        first = { index: i, side: "original", method: ro.m };
+      } else {
+        let rl = {}; try { rl = JSON.parse(tl[i]); } catch (_) {}
+        first = { index: i, side: "transpiled", method: rl.m };
+      }
+    }
+    const match = ol.length === tl.length && first === null;
+    return { verdict: match ? "CALLS-MATCH" : "CALLS-DIFF", ol, tl, identical, first };
+  };
+  // Value-level payload records: only these may differ (float bit patterns).
+  const PAYLOAD_METHODS = new Set(["uniformMatrix4fv", "uniform3fv", "uniform4fv", "uniform1f", "uniform2f", "uniform3f", "bufferData"]);
+  const structuralDiff = (a, b) => {
+    if (a.m !== b.m) return "method";
+    const ka = Object.keys(a).filter((k) => k !== "m"), kb = Object.keys(b).filter((k) => k !== "m");
+    if (ka.join(",") !== kb.join(",")) return "keys";
+    for (const k of ka) {
+      if (k === "bytes" || k === "fnv") continue;
+      if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) return "arg:" + k;
+    }
+    return "";
+  };
+
+  // Measured table (frames 0/60/150, seed 7, shared map). The streams are
+  // CALLS-DIFF only in float payload values (f64-then-round vs f32 pipeline);
+  // call counts, method sequence and every non-float argument are identical.
+  const EXPECT = [
+    { frame: 0, orig: 947, lila: 947, ident: 75, fdIndex: 75, fdSide: "both", fdMethod: "bufferData", oDigest: "a88828e3", tDigest: "6087dd67" },
+    { frame: 60, orig: 760, lila: 760, ident: 2, fdIndex: 2, fdSide: "both", fdMethod: "uniformMatrix4fv", oDigest: "fa88536d", tDigest: "e65d1433" },
+    { frame: 150, orig: 749, lila: 749, ident: 2, fdIndex: 2, fdSide: "both", fdMethod: "uniformMatrix4fv", oDigest: "84240701", tDigest: "d4a1e4a0" },
+  ];
+
+  const { ctx, page } = await openPage(rec, { url: "/repo/web/turbo_compare.html", width: 1280, height: 1000, wait: 400 });
+  try {
+    await page.waitForFunction(() => window.__COMPARE__ && window.__COMPARE__.ready === true, null, { timeout: 90000 }).catch(() => {});
+    const read = () => page.evaluate(() => {
+      const m = window.__COMPARE__.metrics();
+      const os = window.__COMPARE__.callStream("original");
+      const ts = window.__COMPARE__.callStream("transpiled");
+      return {
+        m,
+        calls: m ? m.calls : null,
+        os: os ? { count: os.count, digest: os.digest, enabled: os.enabled, text: os.text, records: os.records, frame: os.frame } : null,
+        ts: ts ? { count: ts.count, digest: ts.digest, enabled: ts.enabled, text: ts.text, records: ts.records, frame: ts.frame } : null,
+        panel: {
+          verdict: (document.getElementById("m-calls-verdict") || {}).textContent,
+          counts: (document.getElementById("m-calls-counts") || {}).textContent,
+          digests: (document.getElementById("m-calls-digests") || {}).textContent,
+          first: (document.getElementById("m-calls-first") || {}).textContent,
+        },
+      };
+    });
+    const goFrame = async (n) => {
+      await page.fill("#go-frame", String(n), { timeout: 60000 });
+      await page.click("#btn-go", { timeout: 180000 });
+      await page.waitForFunction((n) => window.__COMPARE__ && window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === n, n, { timeout: n >= 60 ? 120000 : 60000 }).catch(() => {});
+      await page.waitForTimeout(60);
+      return read();
+    };
+    const checkFrame = (exp, r) => {
+      const n = exp.frame, base = `transpiled calls frame ${n}: `;
+      const c = r.calls, os = r.os, ts = r.ts;
+      rec.ok(base + "both tracers are enabled and the page renders the call-stream panel", !!c && c.enabled === true && !!os && !!ts && os.enabled === true && ts.enabled === true && r.panel.verdict && /CALLS-/.test(r.panel.verdict),
+        JSON.stringify({ ce: c && c.enabled, oe: os && os.enabled, te: ts && ts.enabled, panel: r.panel }));
+      if (!c || !os || !ts) return;
+      const ind = indepDiff(os.text, ts.text);
+      // Whole-frame stream dumpable to JSON: records parse and match the count.
+      rec.ok(base + "full frame stream dumps to JSON (records parse, count matches)",
+        Array.isArray(os.records) && Array.isArray(ts.records) && os.records.length === os.count && ts.records.length === ts.count && (() => { try { JSON.parse(JSON.stringify({ o: os.records, t: ts.records })); return true; } catch (_) { return false; } })(),
+        JSON.stringify({ oc: os.count, or: os.records && os.records.length, tc: ts.count, tr: ts.records && ts.records.length }));
+      // Counts and method sequence: the call-level parity result.
+      rec.ok(base + "call counts are equal (original " + ind.ol.length + " / transpiled " + ind.tl.length + ")",
+        os.count === ts.count && ind.ol.length === ind.tl.length && c.originalCount === os.count && c.transpiledCount === ts.count && os.frame === n && ts.frame === n,
+        JSON.stringify({ osc: os.count, tsc: ts.count, ol: ind.ol.length, tl: ind.tl.length, co: c.originalCount, ct: c.transpiledCount }));
+      const om = os.records.map((x) => x.m), tm = ts.records.map((x) => x.m);
+      let firstMethodDiff = -1;
+      for (let i = 0; i < Math.min(om.length, tm.length); i++) if (om[i] !== tm[i]) { firstMethodDiff = i; break; }
+      rec.ok(base + "every WebGL method name appears in the same order at the same index on both sides",
+        firstMethodDiff < 0 && om.length === tm.length && !os.records.some((x) => x.unknown) && !ts.records.some((x) => x.unknown),
+        JSON.stringify({ firstMethodDiff, od: firstMethodDiff >= 0 ? om[firstMethodDiff] : null, td: firstMethodDiff >= 0 ? tm[firstMethodDiff] : null }));
+      // Record-by-record diff: page numbers equal the gate's independent diff.
+      const pageFd = c.firstDivergence;
+      const fdIndexOk = pageFd ? (pageFd.index === (ind.first ? ind.first.index : -1) && pageFd.side === (ind.first ? ind.first.side : "") && pageFd.method === (ind.first ? ind.first.method : "")) : !ind.first;
+      rec.ok(base + "page call-stream verdict and first divergence equal the gate's independent record diff",
+        c.verdict === ind.verdict && c.identicalRecords === ind.identical && fdIndexOk,
+        JSON.stringify({ page: { v: c.verdict, id: c.identicalRecords, fd: pageFd && { i: pageFd.index, s: pageFd.side, m: pageFd.method } }, gate: { v: ind.verdict, id: ind.identical, fd: ind.first } }));
+      rec.ok(base + "frame digests equal FNV-1a-32 over the canonical record text and are shown on the page",
+        os.digest === fnvText(os.text) && ts.digest === fnvText(ts.text) && c.originalDigest === os.digest && c.transpiledDigest === ts.digest && r.panel.digests.includes(os.digest) && r.panel.digests.includes(ts.digest),
+        JSON.stringify({ od: os.digest, of: fnvText(os.text), td: ts.digest, tf: fnvText(ts.text), cd: c.originalDigest, ct: c.transpiledDigest }));
+      // Honest classification of what differs: value-level float payloads only.
+      let struct = 0, payload = 0, structEx = null;
+      const byM = {};
+      const N = Math.min(os.records.length, ts.records.length);
+      for (let i = 0; i < N; i++) {
+        const a = os.records[i], b = ts.records[i];
+        if (JSON.stringify(a) === JSON.stringify(b)) continue;
+        const sd = structuralDiff(a, b);
+        if (sd || !PAYLOAD_METHODS.has(a.m)) { struct++; if (!structEx) structEx = { i, m: a.m, sd }; }
+        else { payload++; byM[a.m] = (byM[a.m] || 0) + 1; }
+      }
+      rec.ok(base + "all differing records are value-level float payloads (no structural/method/argument divergence)",
+        struct === 0 && payload > 0,
+        JSON.stringify({ struct, structEx, payload, byM }));
+      // Measured table: pinned counts, prefix, first divergence and digests.
+      const fd = c.firstDivergence;
+      rec.ok(base + "first divergence is the measured #" + exp.fdIndex + " (" + exp.fdSide + ") " + exp.fdMethod,
+        c.verdict === "CALLS-DIFF" && c.originalCount === exp.orig && c.transpiledCount === exp.lila && c.identicalRecords === exp.ident && !!fd && fd.index === exp.fdIndex && fd.side === exp.fdSide && fd.method === exp.fdMethod && c.originalDigest === exp.oDigest && c.transpiledDigest === exp.tDigest,
+        JSON.stringify({ verdict: c.verdict, oc: c.originalCount, tc: c.transpiledCount, ident: c.identicalRecords, fd, od: c.originalDigest, td: c.transpiledDigest, panel: r.panel }));
+      // HUD parity on the same frames (unchanged from Slice B).
+      rec.ok(base + "HUD values are equal on both sides (score, speed, coins, hearts)",
+        !!r.m && !!r.m.originalHud && !!r.m.lilaHud && r.m.originalHud.score === r.m.lilaHud.score && r.m.originalHud.speed === r.m.lilaHud.speed && r.m.originalHud.coins === r.m.lilaHud.coins && r.m.originalHud.hearts === r.m.lilaHud.hearts,
+        JSON.stringify({ o: r.m && r.m.originalHud, l: r.m && r.m.lilaHud }));
+      if (n === 0) {
+        const src = os.records.filter((x) => x.m === "shaderSource");
+        // 4 shaderSource calls over 3 distinct sources (VS is used by both
+        // programs): full text on first sight of each hash, the repeat has
+        // only len+fnv.
+        const withSrc = src.filter((x) => typeof x.src === "string" && x.src.length > 0);
+        const noSrc = src.filter((x) => x.src === undefined && typeof x.fnv === "string" && typeof x.len === "number");
+        rec.ok(base + "record shape: 4 shaderSource (3 first-sight full texts + 1 repeat), 42 bufferData, clear + 4 createShader + drawElements present",
+          src.length === 4 && withSrc.length === 3 && noSrc.length === 1 && os.records.filter((x) => x.m === "bufferData").length === 42 && os.records.filter((x) => x.m === "createShader").length === 4 && os.records.some((x) => x.m === "clear") && os.records.filter((x) => x.m === "drawElements").length > 50,
+          JSON.stringify({ shaderSource: src.length, withSrc: withSrc.length, noSrc: noSrc.length, createShader: os.records.filter((x) => x.m === "createShader").length, clear: os.records.filter((x) => x.m === "clear").length, bufferData: os.records.filter((x) => x.m === "bufferData").length, drawElements: os.records.filter((x) => x.m === "drawElements").length }));
+      }
+      const args = fd ? (fd.side === "transpiled" ? (fd.transpiled && fd.transpiled) : (fd.original && fd.original)) : null;
+      rec.notes.push(`MEASURED calls frame ${n}: ${c.verdict} originalCount=${c.originalCount} transpiledCount=${c.transpiledCount} identicalRecords=${c.identicalRecords} firstDivergence=${fd ? "#" + fd.index + " (" + fd.side + ") " + fd.method + " " + JSON.stringify(Object.fromEntries(Object.entries(fd.args || {}).filter(([k]) => k !== "src"))) : "none"} originalDigest=${c.originalDigest} transpiledDigest=${c.transpiledDigest}; structuralDiffs=${struct} payloadDiffs=${payload} ${JSON.stringify(byM)}`);
+    };
+    const r0 = await read();
+    checkFrame(EXPECT[0], r0);
+    for (let i = 1; i < EXPECT.length; i++) checkFrame(EXPECT[i], await goFrame(EXPECT[i].frame));
+  } finally { await ctx.close(); }
+}
+
 // ---------------------------------------------------------------- run
 const legs = [
   ["index", legIndex, { file: "web/index.html", find: 'id="screen"', replace: 'id="scren"', root: REPO, url: "/web/index.html" }],
@@ -1183,6 +1354,13 @@ const legs = [
     find: '"right": { "orig": { "key": "ArrowRight" }, "transpiled": { "bit": 1 }, "s3": { "bit": 1 } },',
     replace: '"right": { "orig": { "key": "ArrowRight" }, "transpiled": { "bit": 14 }, "s3": { "bit": 1 } },',
     expectFail: "transpiled compare: transpiled canvas pixels change under the mapped ArrowRight key",
+    root: REPO, url: "/repo/web/turbo_compare.html",
+  }],
+  ["transpiled_calls", legTranspiledCalls, {
+    file: "web/js_cart.html", mutate: "/repo/web/js_cart.html",
+    find: "    digest: glTraceHex(ex.lila_js_gltrace_digest()),\n    text,\n  };",
+    replace: "    digest: glTraceHex(ex.lila_js_gltrace_digest()),\n    text: text.replace('\"kind\":35633', '\"kind\":35632'), /* SABOTAGE: corrupt one transpiled record value */\n  };",
+    expectFail: "transpiled calls frame 0: first divergence is the measured #75 \\(both\\) bufferData",
     root: REPO, url: "/repo/web/turbo_compare.html",
   }],
 ].filter(([name]) => !ONLY || name === ONLY);

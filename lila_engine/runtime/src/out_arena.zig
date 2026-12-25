@@ -20,8 +20,10 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const Section = enum { code, extra, stream, spatial_grid, transients, drawq, atlas, strings, ui, particles, audio };
-pub const SECTION_COUNT = 11;
+const engine_config = @import("engine_config.zig");
+const trace_sec = engine_config.DOMJS_TRACE;
+pub const Section = if (trace_sec) enum { code, extra, stream, spatial_grid, transients, drawq, atlas, strings, ui, particles, audio, gltrace } else enum { code, extra, stream, spatial_grid, transients, drawq, atlas, strings, ui, particles, audio };
+pub const SECTION_COUNT = if (trace_sec) 12 else 11;
 /// Hard cap per section. A section past this is a loud load-time error.
 pub const CAP_BYTES: usize = 8 * 1024 * 1024;
 pub const SLAB_BYTES: usize = 64 * 1024;
@@ -59,7 +61,7 @@ fn slabMode() bool {
 /// hosts as a pointer) and ATLAS (the shade path reads its texels through a
 /// raw pointer on every sample; a slab walk per sample is too slow).
 fn contigOnWasm(s: Section) bool {
-    return s == .stream or s == .particles or s == .audio or (slabMode() and (s == .atlas or s == .ui));
+    return s == .stream or s == .particles or s == .audio or (slabMode() and (s == .atlas or s == .ui or (trace_sec and s == .gltrace)));
 }
 
 /// Reserve `bytes` for a section (rounded up to a slab in slab mode).
@@ -230,6 +232,11 @@ pub fn writeU16(s: Section, off: usize, v: u16) Error!void {
 pub fn writeU32(s: Section, off: usize, v: u32) Error!void {
     const buf = [4]u8{ @truncate(v), @truncate(v >> 8), @truncate(v >> 16), @truncate(v >> 24) };
     try put(s, off, &buf);
+}
+
+/// Reset the used-byte counter of one section without freeing storage.
+pub fn resetUsed(s: Section) void {
+    arenas[index(s)].used = 0;
 }
 
 pub fn usedBytes(s: Section) usize {

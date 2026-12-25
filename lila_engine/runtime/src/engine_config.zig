@@ -111,3 +111,7 @@ pub const AUDIO_SINK: bool = false;
 /// Slice 15a: Lua runtime support (SimArena-backed tables and print bridge).
 /// Off by default: a game that loads no Lua links no Lua runtime code.
 pub const LUA: bool = false;
+/// Slice C: per-frame WebGL call-stream trace for browser-JS carts
+/// (dom_gl.zig; records go to OutArena .gltrace, outside c.mem and the
+/// state hash). Off by default: the shipped wasm carries no trace code.
+pub const DOMJS_TRACE: bool = false;

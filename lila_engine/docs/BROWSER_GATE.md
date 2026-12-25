@@ -174,6 +174,45 @@ line replaced by `const ok = true; /* SABOTAGE: fake MATCH */`. The gate
 asserts the mutated file was served (hit + marker), the leg fails, and the
 specific assertion `verdict is DIFF and matches the measured numbers` fails.
 
+## Transpiled calls leg (Part 2 Slice C, WebGL call-stream diff)
+
+`transpiled_calls` opens the default `web/turbo_compare.html` (right side =
+transpiled cart on `web/lila_domjs_trace.wasm`) and runs frames 0, 60 and 150
+with the shared map seed/input. It pins the traced wasm (1,098,310 B, sha256
+`96b104f0...`), then for each frame reads both tracers' call counts, per-frame
+FNV-1a-32 digests and whole-frame canonical JSON-lines streams through
+`window.__COMPARE__.callStream("original"|"transpiled")`. Independently in the
+gate it recomputes the digest over each stream's UTF-8 bytes, the identical
+prefix count, the first divergent record (index/side/method) and the record
+diff; asserts the page's numbers equal the independent result; asserts call
+counts and the WebGL method sequence are equal (no missing/extra method, no
+`unknown` records); asserts every differing record is a float payload
+(`uniformMatrix4fv`, `uniform3fv`, `uniform4fv`, `uniform1f/2f/3f`,
+`bufferData`) with identical non-float arguments; asserts the frame-0 record
+shape (4 `shaderSource`: 3 first-sight full texts + 1 repeat with len+fnv
+only, 42 `bufferData`, `clear`, 4 `createShader`, >50 `drawElements`); asserts HUD equality; and
+asserts the pinned table:
+
+| Frame | original / transpiled calls | identical records | first divergence | digests (orig / transpiled) | verdict |
+|---|---|---|---|---|---|
+| 0 | 947 / 947 | 75 | #75 both `bufferData` | `a88828e3` / `6087dd67` | `CALLS-DIFF` |
+| 60 | 760 / 760 | 2 | #2 both `uniformMatrix4fv` | `fa88536d` / `e65d1433` | `CALLS-DIFF` |
+| 150 | 749 / 749 | 2 | #2 both `uniformMatrix4fv` | `84240701` / `d4a1e4a0` | `CALLS-DIFF` |
+
+Each frame logs `MEASURED calls frame N: ...` with counts, identical records,
+first divergence, both digests and the diff breakdown by method. The verdict
+rule is `CALLS-MATCH` only when call counts and every record are equal;
+otherwise `CALLS-DIFF` with the first divergence. `CALLS-DIFF` here is
+value-level float precision (f64-then-round in the original vs f32 in the
+transpiled runtime), documented in `docs/TURBO_COMPARE.md` Part 2 Slice C.
+
+Sabotage twin: the server serves `web/js_cart.html` with `glTrace()`'s text
+corrupted on the transpiled side only (`"kind":35633` -> `"kind":35632`).
+The gate asserts the mutation landed (served + marker) and the leg fails on
+`transpiled calls frame 0: first divergence is the measured #75 (both)
+bufferData` (the first divergence moves to #0 (both) `createShader` with the
+corrupted value).
+
 ## Transpiled compare leg (Part 2 Slice B, shared map)
 
 `transpiled_compare` is the short (~25 s) leg for the shared
@@ -196,15 +235,16 @@ the REAL transpiled Turbo Rush cart (built from the unmodified HTML by
 `lilac build`) on the general browser-JS engine wasm `web/lila_domjs.wasm`
 (built by `scripts/build_web_js_wasm.sh` from `runtime/src/wasm_domjs.zig`).
 The leg pins the committed cart (489,520 B, sha256 `84179751...`), `.lila`
-(1,237,535 B, sha256 `970bc90f...`) and wasm (1,083,262 B, sha256
-`ca752771...`) hashes, then checks: boot (512x384, `jsActive=1`), frame 0
-`D3CAEE02FA46C433` with real menu pixels, Enter (bit 8) at frame 1 -> frame 10
-`4B97D4CD298BF82E` with real race pixels (sky/road/red car/HUD ink), ArrowRight
-(bit 1) frames 4..10 -> `D0D74D8C8D09C225`, reset + replay equal, and the live
+(1,237,535 B, sha256 `970bc90f...`) and wasm (1,083,917 B, sha256
+`9ae3d23d...`) hashes, then checks: boot (512x384, `jsActive=1`), frame 0
+`BF6D1926E685904B` with real menu pixels, Enter (bit 8) at frame 1 -> frame 10
+`9BAAEE87D5BAD65B` with real race pixels (sky/road/red car/HUD ink), ArrowRight
+(bit 1) frames 4..10 -> `DECCF8FE70EC5D87`, reset + replay equal, and the live
 rAF loop advancing with real Enter + ArrowRight. A browser-JS frame costs
 about 0.3 s in software wasm on this machine, so the leg measures frame 0 -> 10.
-Pins are from Slice B (cart rebuilt with `--seed-name "COMPARE"`; wasm gained
-`lila_js_dom_text` / `lila_js_dom_class_count`).
+Pins are from Slice C (wasm gained the `lila_js_gltrace_*` getters and the
+`getUniformLocation` active-uniform check; cart still `--seed-name "COMPARE"`;
+transpiled state hashes moved with the GL fix, pixels/HUD unchanged).
 
 Sabotage twin: the server serves `web/js_cart.html` with the frame copy
 replaced by `new Uint8Array(ex.memory.buffer, ptr, 0)` (empty frame). The gate

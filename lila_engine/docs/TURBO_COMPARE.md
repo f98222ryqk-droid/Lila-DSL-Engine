@@ -1,6 +1,22 @@
 # Turbo Rush compare page (original vs Lila) — parity report
 
-> **Part 2 status — Slice B (2026-12-24):** the compare page's default right
+> **Part 2 status — Slice C (2026-12-24):** per-frame WebGL call-stream diff
+> between the original's real WebGL context (page-level tracer wrapping
+> `canvas.getContext('webgl')`) and the transpiled cart's browser-JS runtime
+> (`DOMJS_TRACE` knob in `runtime/src/dom_gl.zig`, traced wasm
+> `web/lila_domjs_trace.wasm`). Call counts and the WebGL method sequence are
+> EQUAL on frames 0, 60, 150 (947/947, 760/760, 749/749; every method at the
+> same index; every non-float argument equal). Verdict stays `CALLS-DIFF`
+> because float payload VALUES differ: the original computes in JS doubles
+> and WebGL rounds to f32, the transpiled runtime computes in f32 — matrix /
+> color uniforms differ by 1..~1000 ULP and 18 of 21 vertex buffers differ in
+> bits. One real mechanical divergence was found and fixed
+> (`getUniformLocation` returned non-null for uniforms not declared by the
+> program's shaders); fixed shader-source byte hashing in the original-side
+> tracer. No renderer or pixel change (pixel diff numbers identical to Slice
+> B). Details: "Part 2 — Slice C" at the end.
+>
+> **Slice B (2026-12-24):** the compare page's default right
 > side is now the REAL transpiled cart (`web/js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte`
 > on `web/lila_domjs.wasm`); `?right=s3` keeps the hand-written S3 baseline
 > reachable on the same page. One shared table (`web/turbo_compare_map.json`)
@@ -413,3 +429,138 @@ the numbers equal the page's.
   (served + marker) and that
   `transpiled compare: transpiled canvas pixels change under the mapped ArrowRight key (steering reaches the cart)`
   fails.
+
+## Part 2 — Slice C: per-frame WebGL call-stream proof
+
+Both sides still draw through different rasterizers, so before any renderer
+work the question is whether the DRAW CALLS are identical. Slice C traces
+every WebGL call on both sides into one canonical record shape and diffs the
+streams per frame.
+
+### Tracers
+
+- **Original side (page-level only, HTML untouched):** the compare page's
+  `origShim` (already injected before the game script) wraps
+  `HTMLCanvasElement.prototype.getContext` and returns a Proxy around the real
+  WebGL context when mode is `transpiled`. Every method call is logged with
+  the real return value. Exposes `window.__GLTRACE__` = `{enabled, count(),
+  digest(), digestHex(), text(), records(), nextFrame()}`. Unknown methods are
+  recorded as `{"m":name,"unknown":true,...}` so a method that exists on one
+  side only is a finding, not a silent skip.
+- **Transpiled side (runtime only, no game code):** `DOMJS_TRACE` knob
+  (default off) in `runtime/src/dom_gl.zig`; hooks are called from
+  `dom_js.biGL` after each real GL call. Records go to OutArena `.gltrace`
+  (outside `c.mem`, outside the state hash). `wasm_domjs.zig` exports
+  `lila_js_gltrace_enabled/frame_reset/count/digest/ptr/len`; `js_cart.html`
+  exposes `glTrace()`/`glTraceNext()` and reports `glTrace`/`glCalls`/`glDigest`
+  in `readState()`. `scripts/build_web_js_wasm.sh --trace
+  web/lila_domjs_trace.wasm` builds the traced wasm; the knob-off
+  `web/lila_domjs.wasm` carries no trace code. Record shape and digest:
+  `docs/SLICE6_JS_ABI.md`.
+- **Compare page:** `__COMPARE__.metrics().calls` and
+  `__COMPARE__.callStream("original"|"transpiled")` (whole frame as JSON:
+  records, text, count, digest); new panel "GL CALL STREAM" shows verdict,
+  counts, frame digests and first divergent record.
+
+### Per-frame call-diff table (headless Chromium, seed 7, shared map, frames 0/60/150)
+
+Verdict rule: `CALLS-MATCH` only when call counts and every record are equal;
+otherwise `CALLS-DIFF` with the first divergent record (index, side, method,
+args).
+
+| Frame | original calls | transpiled calls | identical records (prefix) | first divergence | original digest | transpiled digest | verdict |
+|---|---|---|---|---|---|---|---|
+| 0 | 947 | 947 | 75 | #75 both `bufferData` target 34962 usage 35044 bytes 1680 fnv `9b00bc75` vs `bd5cb24d` | `a88828e3` | `6087dd67` | `CALLS-DIFF` |
+| 60 | 760 | 760 | 2 | #2 both `uniformMatrix4fv` loc `u:uProj` transpose false bytes `e3fa9a3f…` vs `e2fa9a3f…` | `fa88536d` | `e65d1433` | `CALLS-DIFF` |
+| 150 | 749 | 749 | 2 | #2 both `uniformMatrix4fv` loc `u:uProj` transpose false bytes `0427973f…` vs `0327973f…` | `84240701` | `d4a1e4a0` | `CALLS-DIFF` |
+
+What is identical on all three frames: call counts (947/760/749), every
+WebGL method name at the same index (no missing/extra method), every
+non-float argument (handles, locations, targets, usage, sizes, counts,
+modes, offsets, transpose flags, clear masks, viewport), `clear`, shader
+source byte-for-byte (frame 0 init), draw granularity (one `drawElements` per
+draw on both sides), and no `unknown` methods.
+
+What differs — only float payload values:
+
+| Frame | differing records | `bufferData` (f32 vertex buffers) | `uniformMatrix4fv` | `uniform3fv` (`u:uColor`) | structural diffs |
+|---|---|---|---|---|---|
+| 0 | 199 | 18 of 21 float buffers (42 `bufferData` total; all 21 index buffers and 3 float buffers equal) | 175 (465 floats) | 6 (10 floats, max 1 ULP) | 0 |
+| 60 | 204 | 0 | 198 (631 floats) | 6 (10 floats, max 1 ULP) | 0 |
+| 150 | 214 | 0 | 208 (808 floats) | 6 (10 floats, max 1 ULP) | 0 |
+
+Root cause: the original game computes in JS `double` and WebGL converts each
+argument to f32; the transpiled runtime computes the whole simulation in f32
+(`ffast` polynomials for `sin`/`cos`, f32 matrix math) and sends those bits.
+Evidence: matrices differ mostly by 1–5 ULP; 44 values per frame are
+near-zero cancellation residue (e.g. rotation matrix translational terms:
+original double cancellation ~1e-18, f32 pipeline ~1e-8 — still visually
+zero, sign differs); `u:uColor` differs by 1 ULP; vertex buffers built with
+`Math.cos`/`Math.sin` (cylinders, wheels, stars, wedges) differ in low bits.
+This is NOT an argument-order / layout / missing-call divergence, and fixing
+it would need f64 arithmetic in the browser-JS runtime (or another numeric
+model) — out of scope for this slice and reported honestly; no diff is
+papered over.
+
+### Divergences fixed in this slice (with record evidence)
+
+1. **`getUniformLocation` returned a location for uniforms not declared by
+   the program's shaders** (`runtime/src/dom_gl.zig`). Frame 0 records
+   #36/#38/#39/#48: original `{"m":"getUniformLocation","p":1,
+   "name":"uPlayerPos"|"uTShad[0]"|"uPShad","ret":null}` and
+   `{"m":"getUniformLocation","p":2,"name":"uLight","ret":null}` vs
+   transpiled `ret:"u:<name>"`. Real WebGL returns `null` for a uniform not
+   active in that program (the world FS does not declare `uTShad`/`uPShad`/
+   `uPlayerPos`; the car FS does not declare `uLight`). Fixed by checking the
+   linked program's attached shader uniform hashes (`vs.unif_hash` /
+   `fs.unif_hash`) before handing out a slot; inactive names now return -1
+   (null), active ones still map to the same named slot. Effect: the four
+   records now match; shader-source records match too. Side effect: the
+   transpiled JS heap state changed because the game stores those location
+   numbers (`u.player`, `ug.tshad`, ...), so transpiled state hashes moved
+   (`frames 0/60/150`: `213F8BFBC26B3D21` / `16B3BF7FC3BE2843` /
+   `A4610793CF9CFABE`; standalone cart pins `BF6D1926E685904B` /
+   `9BAAEE87D5BAD65B` / `DECCF8FE70EC5D87`), while HUD values and ALL pixel
+   numbers are unchanged from Slice B (identical 21.2357% / 21.2794% /
+   21.2748%, diff 154,857 / 154,771 / 154,780 px, max delta 229, mean abs
+   19.212 / 19.531 / 19.703).
+2. **Original-side tracer byte hashing** (not a GL divergence, a tracer bug):
+   the page tracer used JS UTF-16 `.length`/code units for shader source and
+   info logs, while the runtime stores UTF-8 bytes; the VS contains an em
+   dash (U+2014, 3 UTF-8 bytes, 1 UTF-16 unit), so frame 0 record #2 read
+   `len:667 fnv:96ebdd7a` vs `len:669 fnv:d5fd9ccc` for identical text. The
+   tracer now hashes UTF-8 bytes through `TextEncoder` (and the frame digest
+   hashes UTF-8 line bytes too). After the fix record #2 matches; the
+   remaining divergence moved to record #75 (`bufferData` float payload).
+3. **No other mechanical divergence**: no missing uniforms, argument order,
+   matrix layout, dropped clear, draw granularity or shader-text difference
+   remains — the trace proves all of those are equal.
+
+### Gate leg and sabotage
+
+`transpiled_calls` in `scripts/test_browser_pages.mjs` (frames 0/60/150,
+seed/input from `web/turbo_compare_map.json`): pins the trace wasm hash; reads
+both sides' counts, digests and whole-frame JSON streams; independently
+recomputes FNV-1a-32 over each stream, the prefix match count and the first
+divergent record; asserts they equal the page's numbers; asserts call counts
+and method sequence are equal and that the ONLY differing records are float
+payload values; checks the record shape (4 `shaderSource` with full text on
+first sight of each of the 3 sources, 1 repeated shaderSource with len+fnv only, 42 `bufferData`, `clear`, 4 `createShader`, >50 `drawElements`);
+HUD equality; and the pinned measured table above. Prints one `MEASURED calls
+frame N: ...` line per frame.
+
+Sabotage twin: the server serves `web/js_cart.html` with `glTrace()`'s text
+corrupted on the transpiled side only (`"kind":35633` -> `"kind":35632`, one
+record value changed). The gate asserts the mutation landed (served 1x +
+marker) and the leg fails on the expected assertion `transpiled calls frame 0:
+first divergence is the measured #75 (both) bufferData` — the first
+divergence moves to index #0 (both) `createShader` with the corrupted kind,
+proving the diff detects a single changed value at the expected index. (With
+the base stream already `CALLS-DIFF` on float values, the sabotage cannot
+literal-flip `CALLS-MATCH` to `CALLS-DIFF`; it flips the first-divergence
+index to the injected record and kills the pinned assertion.)
+
+Old table note: the Slice B table above keeps its original measured transpiled
+state hashes for history; after the Slice C `getUniformLocation` fix the
+transpiled state hashes moved as listed in "Divergences fixed", pixels and HUD
+values did not.

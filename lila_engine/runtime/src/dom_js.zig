@@ -230,6 +230,7 @@ pub fn resetSession() void {
     dbg_calls = 0;
     dbg_last_strid = 0;
     dbg_render_budget = 0;
+    gl.traceReset();
 }
 
 pub fn seedStorage(key: []const u8, val: []const u8) void {
@@ -2960,15 +2961,26 @@ fn readU16Array(v: u32, out: []u16) usize {
 var gl_fbuf: [32768]f32 = undefined;
 var gl_ibuf: [32768]u16 = undefined;
 var gl_sbuf: [4096]f32 = undefined;
+var gl_srcbuf: [4096]u8 = undefined;
 fn biGL(ctx: u32, id: B, argc: u32) u32 {
     _ = ctx;
     const a0 = argAt(argc, 0); const a1 = argAt(argc, 1);
     const n0 = toI32(a0);
     switch (id) {
-        .gl_create_shader => return fb(@floatFromInt(gl.createShader(toI32(a0)))),
+        .gl_create_shader => {
+            const r = gl.createShader(toI32(a0));
+            gl.traceCreateShader(toI32(a0), r);
+            return fb(@floatFromInt(r));
+        },
         .gl_shader_source => {
             const sh = toI32(a0);
             if (kindOf(a1) != K_STR) { setErr(4, 0); return V_UNDEF; }
+            {
+                const sl = @min(strLen(a1), @as(u32, gl_srcbuf.len));
+                var ti: u32 = 0;
+                while (ti < sl) : (ti += 1) gl_srcbuf[ti] = strByte(a1, ti);
+                gl.traceShaderSource(sh, gl_srcbuf[0..sl]);
+            }
             const nsh = rd(H_SHN);
             var i: u32 = 0;
             while (i < nsh) : (i += 1) {
@@ -2991,45 +3003,73 @@ fn biGL(ctx: u32, id: B, argc: u32) u32 {
             setErr(4, 0);
             return V_UNDEF;
         },
-        .gl_compile_shader => { _ = gl.compileShader(toI32(a0)); return V_UNDEF; },
+        .gl_compile_shader => { _ = gl.compileShader(toI32(a0)); gl.traceCompileShader(toI32(a0)); return V_UNDEF; },
         .gl_get_shader_param => {
             const r = gl.getShaderParameter(toI32(a0), toI32(a1));
+            gl.traceGetShaderParameter(toI32(a0), toI32(a1), r != 0);
             return if (r != 0) V_TRUE else V_FALSE;
         },
-        .gl_get_shader_log => return newStrBytes(gl.getShaderInfoLog(toI32(a0))),
-        .gl_create_program => return fb(@floatFromInt(gl.createProgram())),
-        .gl_attach_shader => { _ = gl.attachShader(toI32(a0), toI32(a1)); return V_UNDEF; },
-        .gl_link_program => { _ = gl.linkProgram(toI32(a0)); return V_UNDEF; },
+        .gl_get_shader_log => {
+            const lg = gl.getShaderInfoLog(toI32(a0));
+            gl.traceGetShaderInfoLog(toI32(a0), lg);
+            return newStrBytes(lg);
+        },
+        .gl_create_program => {
+            const r = gl.createProgram();
+            gl.traceCreateProgram(r);
+            return fb(@floatFromInt(r));
+        },
+        .gl_attach_shader => { _ = gl.attachShader(toI32(a0), toI32(a1)); gl.traceAttachShader(toI32(a0), toI32(a1)); return V_UNDEF; },
+        .gl_link_program => { _ = gl.linkProgram(toI32(a0)); gl.traceLinkProgram(toI32(a0)); return V_UNDEF; },
         .gl_get_program_param => {
             const r = gl.getProgramParameter(toI32(a0), toI32(a1));
+            gl.traceGetProgramParameter(toI32(a0), toI32(a1), r != 0);
             return if (r != 0) V_TRUE else V_FALSE;
         },
-        .gl_get_program_log => return newStrBytes(gl.getProgramInfoLog(toI32(a0))),
-        .gl_use_program => { gl.useProgram(toI32(a0)); return V_UNDEF; },
+        .gl_get_program_log => {
+            const lg = gl.getProgramInfoLog(toI32(a0));
+            gl.traceGetProgramInfoLog(toI32(a0), lg);
+            return newStrBytes(lg);
+        },
+        .gl_use_program => { gl.useProgram(toI32(a0)); gl.traceUseProgram(toI32(a0)); return V_UNDEF; },
         .gl_get_attrib_loc => {
             var nb: [128]u8 = undefined;
             const s = valToStrTmp(a1, &nb);
-            return fb(@floatFromInt(gl.getAttribLocation(toI32(a0), s)));
+            const r = gl.getAttribLocation(toI32(a0), s);
+            gl.traceGetAttribLocation(toI32(a0), s, r);
+            return fb(@floatFromInt(r));
         },
         .gl_get_uniform_loc => {
             var nb: [128]u8 = undefined;
             const s = valToStrTmp(a1, &nb);
-            return fb(@floatFromInt(gl.getUniformLocation(toI32(a0), s)));
+            const r = gl.getUniformLocation(toI32(a0), s);
+            gl.traceGetUniformLocation(toI32(a0), s, r);
+            return fb(@floatFromInt(r));
         },
-        .gl_enable_attrib => { gl.enableVertexAttribArray(n0); return V_UNDEF; },
+        .gl_enable_attrib => { gl.enableVertexAttribArray(n0); gl.traceEnableVertexAttribArray(n0); return V_UNDEF; },
         .gl_vertex_attrib => {
-            gl.vertexAttribPointer(toI32(a0), toI32(a1), toI32(argAt(argc, 2)), toI32(argAt(argc, 3)), toI32(argAt(argc, 4)), toI32(argAt(argc, 5)));
+            const sz = toI32(a1); const ty = toI32(argAt(argc, 2)); const nm = toI32(argAt(argc, 3));
+            const st = toI32(argAt(argc, 4)); const of = toI32(argAt(argc, 5));
+            gl.vertexAttribPointer(toI32(a0), sz, ty, nm, st, of);
+            gl.traceVertexAttribPointer(toI32(a0), sz, ty, nm != 0, st, of);
             return V_UNDEF;
         },
-        .gl_create_buffer => return fb(@floatFromInt(gl.createBuffer())),
-        .gl_bind_buffer => { gl.bindBuffer(n0, toI32(a1)); return V_UNDEF; },
+        .gl_create_buffer => {
+            const r = gl.createBuffer();
+            gl.traceCreateBuffer(r);
+            return fb(@floatFromInt(r));
+        },
+        .gl_bind_buffer => { gl.bindBuffer(n0, toI32(a1)); gl.traceBindBuffer(n0, toI32(a1)); return V_UNDEF; },
         .gl_buffer_data => {
             const arr = argAt(argc, 1);
+            const usage = toI32(argAt(argc, 2));
             if (kindOf(arr) == K_TYPED and field(arr, 1) == 0) {
                 const n = readF32Array(arr, &gl_fbuf);
+                gl.traceBufferDataF32(n0, usage, gl_fbuf[0..n]);
                 if (!gl.bufferDataF32(n0, gl_fbuf[0..n])) setErr(6, 0);
             } else {
                 const n = readU16Array(arr, &gl_ibuf);
+                gl.traceBufferDataU16(n0, usage, gl_ibuf[0..n]);
                 if (!gl.bufferDataU16(n0, gl_ibuf[0..n])) setErr(6, 0);
             }
             return V_UNDEF;
@@ -3038,32 +3078,63 @@ fn biGL(ctx: u32, id: B, argc: u32) u32 {
             const loc = n0; const arr = argAt(argc, 2);
             const n = readF32Array(arr, &gl_fbuf);
             if (n >= 16) gl.uniformMatrix4fv(loc, gl_fbuf[0..16]);
+            gl.traceUniformMatrix4fv(loc, argAt(argc, 1) == V_TRUE, if (n >= 16) gl_fbuf[0..16] else gl_fbuf[0..n]);
             return V_UNDEF;
         },
-        .gl_uniform3f => { gl.uniform3f(n0, numOf(a1), numOf(argAt(argc, 2)), numOf(argAt(argc, 3))); return V_UNDEF; },
-        .gl_uniform3fv => { const n = readF32Array(a1, &gl_fbuf); if (n >= 3) gl.uniform3fv(n0, gl_fbuf[0..3]); return V_UNDEF; },
+        .gl_uniform3f => {
+            const x = numOf(a1); const y = numOf(argAt(argc, 2)); const z = numOf(argAt(argc, 3));
+            gl.uniform3f(n0, x, y, z);
+            gl.traceUniform3f(n0, x, y, z);
+            return V_UNDEF;
+        },
+        .gl_uniform3fv => {
+            const n = readF32Array(a1, &gl_fbuf);
+            if (n >= 3) gl.uniform3fv(n0, gl_fbuf[0..3]);
+            gl.traceUniform3fv(n0, gl_fbuf[0..@min(n, 3)]);
+            return V_UNDEF;
+        },
         .gl_uniform4fv => {
             const n = readF32Array(a1, &gl_fbuf);
+            const m: usize = if (n >= 16) 16 else if (n >= 4) 4 else n;
+            gl.traceUniform4fv(n0, gl_fbuf[0..m]);
             if (n >= 16) gl.uniform4fv(n0, gl_fbuf[0..16]) else if (n >= 4) gl.uniform4fv(n0, gl_fbuf[0..4]);
             return V_UNDEF;
         },
-        .gl_uniform2f => { gl.uniform2f(n0, numOf(a1), numOf(argAt(argc, 2))); return V_UNDEF; },
-        .gl_uniform1f => { gl.uniform1f(n0, numOf(a1)); return V_UNDEF; },
-        .gl_uniform1i => { gl.uniform1i(n0, toI32(a1)); return V_UNDEF; },
-        .gl_clear_color => { gl.clearColor(numOf(a0), numOf(a1), numOf(argAt(argc, 2)), numOf(argAt(argc, 3))); return V_UNDEF; },
-        .gl_clear => { gl.clear(toI32(a0)); return V_UNDEF; },
-        .gl_enable => { gl.enable(n0); return V_UNDEF; },
-        .gl_disable => { gl.disable(n0); return V_UNDEF; },
+        .gl_uniform2f => {
+            const x = numOf(a1); const y = numOf(argAt(argc, 2));
+            gl.uniform2f(n0, x, y);
+            gl.traceUniform2f(n0, x, y);
+            return V_UNDEF;
+        },
+        .gl_uniform1f => { const x = numOf(a1); gl.uniform1f(n0, x); gl.traceUniform1f(n0, x); return V_UNDEF; },
+        .gl_uniform1i => { gl.uniform1i(n0, toI32(a1)); gl.traceUniform1i(n0, toI32(a1)); return V_UNDEF; },
+        .gl_clear_color => {
+            const r = numOf(a0); const g = numOf(a1); const b = numOf(argAt(argc, 2)); const a = numOf(argAt(argc, 3));
+            gl.clearColor(r, g, b, a);
+            gl.traceClearColor(r, g, b, a);
+            return V_UNDEF;
+        },
+        .gl_clear => { gl.clear(toI32(a0)); gl.traceClear(toI32(a0)); return V_UNDEF; },
+        .gl_enable => { gl.enable(n0); gl.traceEnable(n0); return V_UNDEF; },
+        .gl_disable => { gl.disable(n0); gl.traceDisable(n0); return V_UNDEF; },
         .gl_viewport => {
             const w = toI32(argAt(argc, 2)); const h = toI32(argAt(argc, 3));
             if (w > 0 and h > 0) gl.setViewport(n0, toI32(a1), w, h);
+            gl.traceViewport(n0, toI32(a1), w, h);
             return V_UNDEF;
         },
         .gl_draw_elements => {
-            gl.drawElements(n0, toI32(a1), toI32(argAt(argc, 2)), toI32(argAt(argc, 3)));
+            const mode = n0; const count = toI32(a1); const et = toI32(argAt(argc, 2)); const off = toI32(argAt(argc, 3));
+            gl.drawElements(mode, count, et, off);
+            gl.traceDrawElements(mode, count, et, off);
             return V_UNDEF;
         },
-        .gl_draw_arrays => { gl.drawArrays(n0, toI32(a1), toI32(argAt(argc, 2))); return V_UNDEF; },
+        .gl_draw_arrays => {
+            const mode = n0; const first = toI32(a1); const count = toI32(argAt(argc, 2));
+            gl.drawArrays(mode, first, count);
+            gl.traceDrawArrays(mode, first, count);
+            return V_UNDEF;
+        },
         .gl_present => { gl.present(); return V_UNDEF; },
         else => return V_UNDEF,
     }

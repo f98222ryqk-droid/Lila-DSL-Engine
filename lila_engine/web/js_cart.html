@@ -167,6 +167,34 @@ function stateHashHex() {
   return BigInt.asUintN(64, BigInt(ex.lila_state_hash())).toString(16).toUpperCase().padStart(16, "0");
 }
 
+// Slice C: DOMJS_TRACE WebGL call-stream trace getters (optional exports;
+// disabled builds return enabled=false and zeros). `glTrace()` returns the
+// current frame's call count, FNV-1a-32 digest and canonical JSON-lines
+// stream; `glTraceNext()` drops the current frame's records and starts the
+// next frame (handle/source maps persist).
+function glTraceOn() {
+  return typeof ex.lila_js_gltrace_enabled === "function" && ex.lila_js_gltrace_enabled() === 1;
+}
+function glTraceHex(v) {
+  return (v >>> 0).toString(16).padStart(8, "0");
+}
+function glTrace() {
+  if (!glTraceOn()) return { enabled: false, count: 0, digest: "811c9dc5", text: "" };
+  const len = ex.lila_js_gltrace_len() >>> 0;
+  const ptr = ex.lila_js_gltrace_ptr() >>> 0;
+  let text = "";
+  if (len > 0 && ptr > 0) text = dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));
+  return {
+    enabled: true,
+    count: ex.lila_js_gltrace_count() >>> 0,
+    digest: glTraceHex(ex.lila_js_gltrace_digest()),
+    text,
+  };
+}
+function glTraceNext() {
+  if (glTraceOn()) ex.lila_js_gltrace_frame_reset();
+}
+
 function readState() {
   return {
     frame: currentFrame(),
@@ -175,6 +203,9 @@ function readState() {
     height: h,
     jsActive,
     stateHash: stateHashHex(),
+    glTrace: glTraceOn(),
+    glCalls: glTraceOn() ? (ex.lila_js_gltrace_count() >>> 0) : 0,
+    glDigest: glTraceOn() ? glTraceHex(ex.lila_js_gltrace_digest()) : "811c9dc5",
   };
 }
 
@@ -204,7 +235,7 @@ function updateHud() {
   if (hudEls.frame) hudEls.frame.textContent = String(s.frame);
   if (hudEls.hash) hudEls.hash.textContent = s.stateHash;
   if (hudEls.js) hudEls.js.textContent = s.jsActive ? "browser-JS" : "off";
-  window.__JS_HOST__ = Object.assign({ ready: true, domText, domClassCount }, s);
+  window.__JS_HOST__ = Object.assign({ ready: true, domText, domClassCount, glTrace, glTraceNext }, s);
   return s;
 }
 
@@ -257,6 +288,8 @@ async function boot() {
       read: () => readState(),
       domText: (id) => domText(id),
       domClassCount: (cls, excl) => domClassCount(cls, excl),
+      glTrace: () => glTrace(),
+      glTraceNext: () => glTraceNext(),
     };
     updateHud();
     return;

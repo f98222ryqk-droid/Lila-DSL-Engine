@@ -16,6 +16,7 @@ comptime {
 }
 
 const js = @import("dom_js.zig");
+const gl = @import("dom_gl.zig");
 
 /// Linear address of the current RGB frame (w*h*3 bytes, row-major, top first).
 export fn lila_js_frame_ptr() i32 {
@@ -65,4 +66,32 @@ export fn lila_js_dom_class_count(cls_ptr: i32, cls_len: i32, excl_ptr: i32, exc
     const cls = hostSlice(cls_ptr, cls_len) orelse return -3;
     const excl = hostSlice(excl_ptr, excl_len) orelse return -3;
     return js.domClassCount(cls, excl);
+}
+
+// ---- Slice C: DOMJS_TRACE WebGL call-stream trace getters ----
+// All return inert zeros when the build knob `DOMJS_TRACE` is off (the
+// default `web/lila_domjs.wasm`); the traced build
+// (`web/lila_domjs_trace.wasm`) returns the live per-frame stream.
+export fn lila_js_gltrace_enabled() i32 {
+    return if (gl.TRACE_ON) 1 else 0;
+}
+/// Drop the current frame's records (keep handle/source maps).
+export fn lila_js_gltrace_frame_reset() void {
+    gl.traceFrameReset();
+}
+/// Number of call records in the current frame.
+export fn lila_js_gltrace_count() i32 {
+    return @bitCast(gl.traceCount());
+}
+/// FNV-1a-32 digest over the current frame's record lines (each + '\n').
+export fn lila_js_gltrace_digest() i32 {
+    return @bitCast(gl.traceDigest());
+}
+/// Linear address of the current frame's canonical JSON-lines stream.
+export fn lila_js_gltrace_ptr() i32 {
+    return @bitCast(@as(u32, @truncate(gl.tracePtr())));
+}
+/// Byte length of the current frame's canonical JSON-lines stream.
+export fn lila_js_gltrace_len() i32 {
+    return @bitCast(@as(u32, @truncate(gl.traceLen())));
 }

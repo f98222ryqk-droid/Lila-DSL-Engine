@@ -85,8 +85,15 @@ coins) and frame numbers are equal on both sides at frames 0, 60, 150, after
 Restart, after real ArrowRight from frame 20, and after one Step. Pixels are
 not identical: about 21.2% identical, max channel delta 229, mean absolute
 delta ~19 (WebGL shaders + DOM HUD vs the browser-JS runtime's software
-canvas with its HUD drawn in-canvas). The verdict is honestly `DIFF`. Details,
-numbers and what is left are in [docs/TURBO_COMPARE.md](docs/TURBO_COMPARE.md).
+canvas with its HUD drawn in-canvas). The verdict is honestly `DIFF`. A
+second panel, GL CALL STREAM, diffs every WebGL call the two sides make per
+frame (the compare page's right side loads `web/lila_domjs_trace.wasm`, the
+`DOMJS_TRACE` build; the original side is wrapped at `getContext('webgl')`,
+original HTML untouched): call counts and the method sequence are equal on
+frames 0/60/150, while float payload values still differ (f64-then-round vs
+f32 pipeline), so the honest verdict is `CALLS-DIFF` with the first divergent
+record. Details, numbers and what is left are in
+[docs/TURBO_COMPARE.md](docs/TURBO_COMPARE.md).
 
 ## What the engine can do now (v1.0.0, 2026-12-15)
 

@@ -1142,3 +1142,85 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
 - **Still left**: exact pixel parity (renderer/shader path parity; HUD out of
   canvas) is future work. NOT VERIFIED: hardware GPU/DPR scaling, sound,
   touch/mobile, key auto-repeat, IME.
+
+## Slice 22 (2026-12-24, Part 2 Slice C) — per-frame WebGL call-stream proof (CALLS-MATCH/DIFF)
+
+- **Goal**: prove per frame whether the original game and the transpiled cart
+  issue the same WebGL calls (before any renderer work), with honest
+  `CALLS-MATCH`/`CALLS-DIFF`, fixed mechanical divergences, and records
+  complete enough for Slice D (real GL context on the transpiled side).
+- **Original-side tracer (page-level only, HTML untouched)**:
+  `web/turbo_compare.html` `origShim` wraps
+  `HTMLCanvasElement.prototype.getContext` and returns a Proxy around the real
+  WebGL context in transpiled mode. One canonical JSON line per method call:
+  method name; handles as creation-order serials; uniform/attrib locations as
+  `u:<name>`/`a:<name>`; f32 scalars as 8-hex bit patterns; matrices/uniform
+  arrays as lowercase hex of little-endian f32 bytes; buffer data as length +
+  FNV-1a-32; shader source as UTF-8 length + FNV-1a-32 + full text on first
+  sight (seen-hash set); `drawElements`/`drawArrays` with mode/count/offset
+  (and type/first); unknown methods recorded explicitly (`unknown:true`).
+  Frame digest = FNV-1a-32 over the record lines (+ `\n`). Exposes
+  `window.__GLTRACE__` (`count`, `digest`, `text`, `records`, `nextFrame`).
+- **Transpiled-side tracer (runtime, `DOMJS_TRACE` off by default)**:
+  `engine_profiles.sh` knob `domjs_trace` + `engine_config.zig`
+  `DOMJS_TRACE`; trace hooks in `runtime/src/dom_gl.zig` called from
+  `dom_js.biGL`; records in OutArena `.gltrace` (comptime-only section when
+  the knob is on; `out_arena.resetUsed` added), outside `c.mem` and the state
+  hash. `wasm_domjs.zig` getters `lila_js_gltrace_enabled/frame_reset/count/
+  digest/ptr/len`; `web/js_cart.html` `glTrace()` / `glTraceNext()` and
+  `readState()` fields. `scripts/build_web_js_wasm.sh --trace` builds
+  `web/lila_domjs_trace.wasm` (1,098,310 B sha256 `96b104f0...`); knob-off
+  `web/lila_domjs.wasm` 1,083,917 B sha256 `9ae3d23d...` (no trace code;
+  default `web/lila.wasm` unchanged `2d684f2f...`). Compare page right side
+  loads the trace wasm; metrics gain `calls`, `callStream(side)` dumps the
+  whole frame JSON; new "GL CALL STREAM" panel.
+- **Diff / gate**: new `transpiled_calls` leg uses frames 0/60/150 with the
+  shared map seed/input; pins trace wasm; independently recomputes FNV
+  digests, identical prefix and first divergence from the dumped streams;
+  asserts counts and method sequence equal, only float payload records differ,
+  record shape complete, HUD equal, pinned table. Measured:
+  frame 0: 947/947 calls, 75 identical records, first diff #75 both
+  `bufferData` (bytes 1680 fnv `9b00bc75` vs `bd5cb24d`), digests
+  `a88828e3`/`6087dd67`, `CALLS-DIFF`; frame 60: 760/760, 2 identical,
+  #2 both `uniformMatrix4fv` `u:uProj`, `fa88536d`/`e65d1433`, `CALLS-DIFF`;
+  frame 150: 749/749, 2 identical, #2 both `uniformMatrix4fv` `u:uProj`,
+  `84240701`/`d4a1e4a0`, `CALLS-DIFF`. Structural diffs 0; payload diffs
+  199/204/214 (`uniformMatrix4fv` 175/198/208, `uniform3fv` 6, `bufferData`
+  18 on frame 0 only; index buffers equal).
+- **Mechanical fixes**:
+  1. `dom_gl.getUniformLocation` now validates the uniform against the
+     linked program's shader uniform hashes (base name for arrays) and returns
+     -1 when absent, like real WebGL. Proven by frame-0 records #36/#38/#39/#48
+     (original `ret:null` for `uPlayerPos`, `uTShad[0]`, `uPShad` on program 1
+     and `uLight` on program 2; transpiled previously returned locations).
+     After the fix all four match. Transpiled state hashes moved (loc numbers
+     live in game state): frames 0/60/150 `213F8BFBC26B3D21` /
+     `16B3BF7FC3BE2843` / `A4610793CF9CFABE`; standalone cart pins
+     `BF6D1926E685904B` / `9BAAEE87D5BAD65B` / `DECCF8FE70EC5D87`. HUD and
+     all pixel numbers unchanged (identical 21.2357%/21.2794%/21.2748%, diff
+     154,857/154,771/154,780 px, max 229, mean abs 19.212/19.531/19.703).
+  2. Original tracer now hashes shader source / info logs and frame digests as
+     UTF-8 bytes (`TextEncoder`), not UTF-16 code units (em dash in the VS made
+     record #2 read len 667/fnv `96ebdd7a` vs len 669/fnv `d5fd9ccc` for
+     identical text). Record #2 now matches.
+- **Remaining (honest)**: float value precision. Original computes in JS
+  doubles then WebGL rounds to f32; the transpiled runtime computes in f32
+  (`ffast` sin/cos, f32 matrices). Matrices mostly 1–5 ULP (44 near-zero
+  cancellation fields per frame), `uColor` 1 ULP, 18/21 float vertex buffers
+  differ in bits. Full `CALLS-MATCH` needs f64 arithmetic in the browser-JS
+  runtime (numeric-model change), not a call-level fix; no diff papered over.
+- **Sabotage twin**: served `web/js_cart.html` corrupts one transpiled record
+  value (`"kind":35633` -> `"kind":35632`); landed 1x + marker and killed the
+  leg on `transpiled calls frame 0: first divergence is the measured #75
+  (both) bufferData` (first divergence moves to #0 both `createShader`).
+  Base stream is already `CALLS-DIFF` on float values, so the sabotage shifts
+  the first divergence to the expected injected index #0 (recorded honestly).
+- **Docs**: `docs/TURBO_COMPARE.md` Part 2 Slice C (table, fixed, remaining),
+  `docs/SLICE6_JS_ABI.md` (DOMJS_TRACE knob, getters, record shape, digest),
+  `docs/BROWSER_GATE.md` (`transpiled_calls` leg + updated pins), `STATE.md`,
+  `WORKLOG.md`.
+- **Sweep before commit**: `cargo test --release` pass; `test_state_gate.sh`
+  90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh
+  --strict` ALL GREEN; `test_browser_pages.sh` PASS 178 FAIL 0 SKIP 0,
+  sabotage 13/13 landed+killed. Original HTML unchanged (175,236 B sha256
+  `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`).

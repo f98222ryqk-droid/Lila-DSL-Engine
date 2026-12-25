@@ -120,6 +120,102 @@ input order, so there are no engine-dependent tie breaks. The same total-order
 contract applies to deterministic `map`, `filter`, `forEach`, `reduce`,
 `find`/`findIndex`, `some`, and `every` lowering.
 
+## WebGL call-stream trace (Slice C, `DOMJS_TRACE`)
+
+Build knob `DOMJS_TRACE` (`runtime/src/engine_config.zig`, default `false`;
+`scripts/engine_profiles.sh` knob `domjs_trace`, default 0). `json`:
+
+- `scripts/build_web_js_wasm.sh` builds the knob-off `web/lila_domjs.wasm`
+  (no trace code emitted).
+- `scripts/build_web_js_wasm.sh --trace web/lila_domjs_trace.wasm` builds the
+  traced variant (profile `web_js+trace`); the compare page's transpiled side
+  loads it via `js_cart.html?...&wasm=lila_domjs_trace.wasm`.
+
+When on, every WebGL call that `dom_js.biGL` performs also calls a hook in
+`runtime/src/dom_gl.zig` that appends one canonical JSON record to the
+OutArena section `.gltrace` — a separate section outside `c.mem` and outside
+the state hash (exists only when `DOMJS_TRACE` is true; `out_arena.zig` adds
+`resetUsed`). Nothing in the trace affects GL results, the framebuffer or the
+state hash.
+
+Wasm getters (`runtime/src/wasm_domjs.zig`; inert zeros when the knob is off):
+
+| export | meaning |
+|---|---|
+| `lila_js_gltrace_enabled() -> i32` | 1 when built with `DOMJS_TRACE` |
+| `lila_js_gltrace_frame_reset()` | drop the current frame's records (handles/source-seen map persist) |
+| `lila_js_gltrace_count() -> i32` | number of records in the current frame |
+| `lila_js_gltrace_digest() -> i32` | FNV-1a-32 digest over the frame's record lines (each + `'\n'`) |
+| `lila_js_gltrace_ptr() -> i32` | linear address of the current frame's JSON-lines stream |
+| `lila_js_gltrace_len() -> i32` | byte length of that stream |
+
+Host helpers (`web/js_cart.html`, exposed on `__JS_HOST__` and
+`__JS_COMPARE__`): `glTrace()` -> `{enabled, count, digest, text}` and
+`glTraceNext()` -> frame reset; `readState()` also reports `glTrace`,
+`glCalls`, `glDigest`. A fresh session starts at `lila_init` (the trace resets
+in `dom_js.resetSession`); the first frame stream contains the GL init calls
+plus frame 0. The compare page captures count/digest every tick, and for a
+measured tick also the full text, then calls `glTraceNext()` / the original's
+`nextFrame()` so the next frame starts empty.
+
+### Canonical record shape (identical on both sides)
+
+One compact JSON object per call, fixed key order, no spaces, one line per
+record. Integers are decimal; f32 scalar arguments are quoted 8-hex lowercase
+bit patterns (`"3f800000"`); matrices and uniform arrays are quoted lowercase
+hex of the concatenated little-endian f32 bytes (matrix 16×8 hex chars,
+`uniform3fv` 3 floats, `uniform4fv` 4 or 16 floats); buffer data is byte
+length + FNV-1a-32 over its bytes; shader source and info logs are byte length
++ FNV-1a-32 over their UTF-8 bytes. Handles are canonicalized:
+
+- shader / program / buffer -> creation-order serial `1,2,...` (or `null`)
+- uniform location -> `"u:<name as passed to getUniformLocation>"` or `null`
+- attribute location -> `"a:<name>"` or `null`
+
+Records (all use key `"m"` first):
+
+```
+{"m":"createShader","kind":K,"ret":S}
+{"m":"shaderSource","sh":S,"len":N,"fnv":"H"[,"src":"<full UTF-8 text on first sight of H only>"]}
+{"m":"compileShader","sh":S}
+{"m":"getShaderParameter","sh":S,"pname":P,"ret":true|false}
+{"m":"getShaderInfoLog","sh":S,"len":N,"fnv":"H"}
+{"m":"createProgram","ret":S}
+{"m":"attachShader","p":S,"sh":S}
+{"m":"linkProgram","p":S}
+{"m":"getProgramParameter","p":S,"pname":P,"ret":true|false}
+{"m":"getProgramInfoLog","p":S,"len":N,"fnv":"H"}
+{"m":"useProgram","p":S|null}
+{"m":"getUniformLocation","p":S,"name":"N","ret":"u:N"|null}
+{"m":"getAttribLocation","p":S,"name":"N","ret":"a:N"|null}
+{"m":"enableVertexAttribArray","a":"a:N"|null}
+{"m":"vertexAttribPointer","a":..,"size":I,"type":I,"norm":true|false,"stride":I,"offset":I}
+{"m":"createBuffer","ret":S}
+{"m":"bindBuffer","target":I,"b":S|null}
+{"m":"bufferData","target":I,"usage":I,"bytes":N,"fnv":"H"}
+{"m":"enable"|"disable","cap":I}
+{"m":"clearColor","r":"H","g":"H","b":"H","a":"H"}
+{"m":"clear","mask":I}
+{"m":"viewport","x":I,"y":I,"w":I,"h":I}
+{"m":"uniform1f","loc":..,"x":"H"}
+{"m":"uniform1i","loc":..,"x":I}
+{"m":"uniform2f","loc":..,"x":"H","y":"H"}
+{"m":"uniform3f","loc":..,"x":"H","y":"H","z":"H"}
+{"m":"uniform3fv","loc":..,"bytes":"<hex>"}
+{"m":"uniform4fv","loc":..,"bytes":"<hex>"}
+{"m":"uniformMatrix4fv","loc":..,"transpose":true|false,"bytes":"<hex>"}
+{"m":"drawElements","mode":I,"count":I,"type":I,"offset":I}
+{"m":"drawArrays","mode":I,"first":I,"count":I}
+```
+
+A method the original calls that the runtime does not wrap is still recorded
+by the page-level tracer as `{"m":"<name>","unknown":true,"argc":N,"args":[...]}`
+and shows up as a divergence instead of being skipped. Frame digest = FNV-1a-32
+(offset `0x811c9dc5`, prime `0x01000193`) over the concatenated record lines,
+each followed by `'\n'` (UTF-8 bytes). `getUniformLocation` on the runtime side
+(Slice C fix) now returns `null` unless the linked program's shaders declare
+that uniform, matching real WebGL.
+
 ## Builtins (CALL_BUILTIN / CONSTRUCT / GLOBAL_GET)
 
 Global objects: `Math`, `document`, `window`, `localStorage`, `performance`,
