@@ -115,3 +115,8 @@ pub const LUA: bool = false;
 /// (dom_gl.zig; records go to OutArena .gltrace, outside c.mem and the
 /// state hash). Off by default: the shipped wasm carries no trace code.
 pub const DOMJS_TRACE: bool = false;
+/// Slice D: real-context mode for browser-JS carts. When true the browser-JS
+/// WebGL calls are forwarded to a host JS bridge that issues them on a real
+/// WebGL context instead of the software raster. Off by default: the shipped
+/// wasm carries no bridge import. Built on demand as lila_domjs_glreal.wasm.
+pub const DOMJS_GLREAL: bool = false;

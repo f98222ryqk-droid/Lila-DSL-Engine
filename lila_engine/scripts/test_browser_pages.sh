@@ -67,6 +67,16 @@ if [ ! -x "$LILAC" ]; then
   exit 2
 fi
 
+echo "-- build browser-JS wasm variants on demand (trace, glreal; not committed)"
+ZIG="${ZIG:-$(command -v zig || echo "$HOME/.local/zig/zig")}"
+if ! "$ROOT/scripts/build_web_js_wasm.sh" --trace "$ROOT/web/lila_domjs_trace.wasm" >"$OUT/build_trace.log" 2>&1; then
+  echo "BROWSER PAGES GATE: FAIL — trace wasm build failed"; tail -10 "$OUT/build_trace.log"; exit 2
+fi
+if ! "$ROOT/scripts/build_web_js_wasm.sh" --glreal "$ROOT/web/lila_domjs_glreal.wasm" >"$OUT/build_glreal.log" 2>&1; then
+  echo "BROWSER PAGES GATE: FAIL — real-context wasm build failed"; tail -10 "$OUT/build_glreal.log"; exit 2
+fi
+echo "   trace: $(stat -c '%s' "$ROOT/web/lila_domjs_trace.wasm") B wasm · glreal: $(stat -c '%s' "$ROOT/web/lila_domjs_glreal.wasm") B wasm"
+
 echo "-- export demo/micro.lila to a web bundle"
 if ! "$LILAC" export demo/micro.lila --target web -o "$OUT/export_web" --title "Browser Gate Micro" >"$OUT/export.log" 2>&1; then
   echo "BROWSER PAGES GATE: FAIL — lilac export failed"; tail -10 "$OUT/export.log"; exit 2

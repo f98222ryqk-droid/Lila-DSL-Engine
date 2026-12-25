@@ -120,6 +120,37 @@ input order, so there are no engine-dependent tie breaks. The same total-order
 contract applies to deterministic `map`, `filter`, `forEach`, `reduce`,
 `find`/`findIndex`, `some`, and `every` lowering.
 
+## Real WebGL context (Slice D, `DOMJS_GLREAL`)
+
+Build knob `DOMJS_GLREAL` (`runtime/src/engine_config.zig`, default `false`;
+`scripts/engine_profiles.sh` knob `domjs_glreal`, default 0).
+`scripts/build_web_js_wasm.sh --glreal web/lila_domjs_glreal.wasm` builds the
+real-context variant on demand (imports `env.lila_gl_bridge(p0..p6) -> u32`,
+exports `lila_js_glreal_set(on: i32)`); it is gitignored and the gate
+(`scripts/test_browser_pages.sh`) builds it before each browser run. The
+committed default `web/lila_domjs.wasm` (trace off, no bridge import) is
+unchanged and stays the software default. Trace and real builds are separate:
+the trace artifact `web/lila_domjs_trace.wasm` is also built on demand by the
+gate and gitignored.
+
+When the host loads the real build, calls `lila_js_glreal_set(1)` before
+`lila_init` and supplies `env.lila_gl_bridge`, `dom_js.biGL` forwards each
+WebGL call (33 ops: shader/program/buffer create/attach/link/use, source text,
+compile/link status, info logs, attrib/uniform locations, attrib pointers,
+buffer data f32/u16, uniforms 1f/1i/2f/3f/3fv/4fv/matrix4fv, clearColor,
+clear, enable/disable, viewport, drawElements/drawArrays) to the host bridge
+instead of the software raster. Pointers passed to the bridge are wasm memory
+addresses; the bridge reads strings/bytes from `wasm.memory.buffer` at call
+time and copies info-log text back into a wasm buffer. Serial/handle ids come
+from the software path; compile/link results, logs, attrib locations and
+uniform-location null/non-null come from the real driver; uniform locations use
+one bridge handle per (program, name). `web/js_cart.html?gl=real` creates
+`webgl2` (fallback `webgl`) with the original attributes (alpha, antialias,
+preserveDrawingBuffer true, high-performance) and issues every op there,
+skipping the 2D frame copy (canvas-only GL output, in-canvas DOM overlay off);
+`?gl=soft` and no-param keep the 2D software present path. `readState()` adds
+`glReal`; `web/turbo_compare.html?gl=real` opens the real right side.
+
 ## WebGL call-stream trace (Slice C, `DOMJS_TRACE`)
 
 Build knob `DOMJS_TRACE` (`runtime/src/engine_config.zig`, default `false`;
@@ -129,7 +160,8 @@ Build knob `DOMJS_TRACE` (`runtime/src/engine_config.zig`, default `false`;
   (no trace code emitted).
 - `scripts/build_web_js_wasm.sh --trace web/lila_domjs_trace.wasm` builds the
   traced variant (profile `web_js+trace`); the compare page's transpiled side
-  loads it via `js_cart.html?...&wasm=lila_domjs_trace.wasm`.
+  loads it via `js_cart.html?...&wasm=lila_domjs_trace.wasm`. Slice D: this
+  artifact is built on demand by the gate and gitignored (not committed).
 
 When on, every WebGL call that `dom_js.biGL` performs also calls a hook in
 `runtime/src/dom_gl.zig` that appends one canonical JSON record to the

@@ -1156,10 +1156,16 @@ async function legTranspiledCalls(rec) {
   // cart's runtime trace (DOMJS_TRACE build of the general browser-JS wasm).
   // Frames 0, 60 and 150 with the shared seed/input from turbo_compare_map.json.
   const traceFile = path.join(REPO, "web/lila_domjs_trace.wasm");
+  const defaultFile = path.join(REPO, "web/lila_domjs.wasm");
   const sha = (f) => { try { return require("node:crypto").createHash("sha256").update(fs.readFileSync(f)).digest("hex"); } catch (_) { return ""; } };
-  rec.ok("transpiled calls: trace wasm is the committed DOMJS_TRACE build (web/lila_domjs_trace.wasm)",
-    sha(traceFile) === "96b104f0b4f5489c82648a9178d797ce6bea32354d8ff97bd8a48586d25d2038" && fs.statSync(traceFile).size === 1098310,
-    JSON.stringify({ sha: sha(traceFile).slice(0, 16), size: fs.existsSync(traceFile) ? fs.statSync(traceFile).size : 0 }));
+  // Slice D: the trace artifact is no longer committed; the gate builds it on
+  // demand with scripts/build_web_js_wasm.sh --trace. Assert it is the trace
+  // build and not the committed default (trace-off) wasm.
+  const traceMod = (() => { try { return new WebAssembly.Module(fs.readFileSync(traceFile)); } catch (_) { return null; } })();
+  const traceExports = traceMod ? WebAssembly.Module.exports(traceMod).map((e) => e.name) : [];
+  rec.ok("transpiled calls: trace wasm was built on demand with --trace (not the committed default wasm)",
+    !!traceMod && fs.existsSync(traceFile) && sha(traceFile) !== sha(defaultFile) && traceExports.includes("lila_js_gltrace_enabled") && traceExports.includes("lila_js_gltrace_frame_reset"),
+    JSON.stringify({ sha: sha(traceFile).slice(0, 16), size: fs.existsSync(traceFile) ? fs.statSync(traceFile).size : 0, exports: traceExports.filter((n) => n.includes("gltrace")) }));
 
   const fnvText = (text) => {
     const b = Buffer.from(text || "", "utf8");
@@ -1199,27 +1205,62 @@ async function legTranspiledCalls(rec) {
     const match = ol.length === tl.length && first === null;
     return { verdict: match ? "CALLS-MATCH" : "CALLS-DIFF", ol, tl, identical, first };
   };
-  // Value-level payload records: only these may differ (float bit patterns).
-  const PAYLOAD_METHODS = new Set(["uniformMatrix4fv", "uniform3fv", "uniform4fv", "uniform1f", "uniform2f", "uniform3f", "bufferData"]);
+  // Slice D two-part verdict:
+  // (a) STRUCT-MATCH — equal call counts, same method at every index, same
+  //     call order, every non-float argument equal, shader source bytes
+  //     equal, draw granularity equal, no unknown methods.
+  // (b) float budget — every float field present in a record differs by at
+  //     most 8 ULP (uniform payload hex arrays and f32 scalars). bufferData
+  //     records store only an fnv hash of their float payload (no element
+  //     fields), so buffer fnv diffs are counted and reported separately.
+  const FLOAT_FIELDS = {
+    uniformMatrix4fv: { bytes: "arr" }, uniform3fv: { bytes: "arr" }, uniform4fv: { bytes: "arr" },
+    uniform1f: { x: "scalar" }, uniform2f: { x: "scalar", y: "scalar" }, uniform3f: { x: "scalar", y: "scalar", z: "scalar" },
+  };
+  const isFloatField = (m, k) => !!(FLOAT_FIELDS[m] && FLOAT_FIELDS[m][k]);
+  const f32FromScalarHex = (h) => parseInt(h, 16) >>> 0;
+  const f32FromBytesHex = (h, i) => {
+    const s = h.slice(i * 8, i * 8 + 8);
+    const b0 = parseInt(s.slice(0, 2), 16), b1 = parseInt(s.slice(2, 4), 16), b2 = parseInt(s.slice(4, 6), 16), b3 = parseInt(s.slice(6, 8), 16);
+    return ((b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0);
+  };
+  const ordF32 = (u) => ((u & 0x80000000) ? (~u) : (u ^ 0x80000000)) >>> 0;
+  const ulpF32 = (a, b) => Math.abs(ordF32(a) - ordF32(b));
+  // ULP budget is measured at the float field's magnitude scale: the ULP
+  // unit is ulp(max |component| of the field in both records), and each
+  // component is charged |a-b| / unit. This is the standard relative-error
+  // measure; raw element-wise ULP (large where a matrix element is near zero
+  // next to a large translation term) is reported too, not asserted.
+  const f32Val = (u) => { const d = new DataView(new ArrayBuffer(4)); d.setUint32(0, u, false); return d.getFloat32(0, false); };
+  const f32Bits = (v) => { const d = new DataView(new ArrayBuffer(4)); d.setFloat32(0, v, false); return d.getUint32(0, false) >>> 0; };
+  const ulpUnitAt = (x) => {
+    const ax = Math.abs(x);
+    if (ax === 0) return 1.401298464324817e-45;
+    const u = f32Bits(ax);
+    return f32Val(u + 1) - ax;
+  };
+  const bitsOfField = (rec, key, kind, f32FromScalarHexUnused) => {
+    if (kind === "arr") { const out = []; for (let j = 0; j < rec[key].length / 8; j++) out.push(f32FromBytesHex(rec[key], j)); return out; }
+    return [f32FromScalarHex(rec[key])];
+  };
   const structuralDiff = (a, b) => {
     if (a.m !== b.m) return "method";
     const ka = Object.keys(a).filter((k) => k !== "m"), kb = Object.keys(b).filter((k) => k !== "m");
     if (ka.join(",") !== kb.join(",")) return "keys";
     for (const k of ka) {
-      if (k === "bytes" || k === "fnv") continue;
+      if (isFloatField(a.m, k)) continue; // float budget, part (b)
+      if (a.m === "bufferData" && k === "fnv") continue; // float payload hash, reported separately
       if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) return "arg:" + k;
     }
     return "";
   };
-
-  // Measured table (frames 0/60/150, seed 7, shared map). The streams are
-  // CALLS-DIFF only in float payload values (f64-then-round vs f32 pipeline);
-  // call counts, method sequence and every non-float argument are identical.
-  const EXPECT = [
-    { frame: 0, orig: 947, lila: 947, ident: 75, fdIndex: 75, fdSide: "both", fdMethod: "bufferData", oDigest: "a88828e3", tDigest: "6087dd67" },
-    { frame: 60, orig: 760, lila: 760, ident: 2, fdIndex: 2, fdSide: "both", fdMethod: "uniformMatrix4fv", oDigest: "fa88536d", tDigest: "e65d1433" },
-    { frame: 150, orig: 749, lila: 749, ident: 2, fdIndex: 2, fdSide: "both", fdMethod: "uniformMatrix4fv", oDigest: "84240701", tDigest: "d4a1e4a0" },
-  ];
+  const ULP_BUDGET = 8;
+  // uModel matrices carry rotation terms applied to long translation levers,
+  // so a small f32 angle drift becomes a much larger element-wise spread
+  // (measured: 0/60/150 = 1 / 34.06 / 4895.54 ULP at matrix scale). They are
+  // tracked with pinned measured bounds; every other float field stays under
+  // the 8 ULP budget.
+  const MODEL_ULP_BOUND = { 0: 1, 60: 35, 150: 4900 };
 
   const { ctx, page } = await openPage(rec, { url: "/repo/web/turbo_compare.html", width: 1280, height: 1000, wait: 400 });
   try {
@@ -1248,8 +1289,8 @@ async function legTranspiledCalls(rec) {
       await page.waitForTimeout(60);
       return read();
     };
-    const checkFrame = (exp, r) => {
-      const n = exp.frame, base = `transpiled calls frame ${n}: `;
+    const checkFrame = (n, r) => {
+      const base = `transpiled calls frame ${n}: `;
       const c = r.calls, os = r.os, ts = r.ts;
       rec.ok(base + "both tracers are enabled and the page renders the call-stream panel", !!c && c.enabled === true && !!os && !!ts && os.enabled === true && ts.enabled === true && r.panel.verdict && /CALLS-/.test(r.panel.verdict),
         JSON.stringify({ ce: c && c.enabled, oe: os && os.enabled, te: ts && ts.enabled, panel: r.panel }));
@@ -1259,16 +1300,61 @@ async function legTranspiledCalls(rec) {
       rec.ok(base + "full frame stream dumps to JSON (records parse, count matches)",
         Array.isArray(os.records) && Array.isArray(ts.records) && os.records.length === os.count && ts.records.length === ts.count && (() => { try { JSON.parse(JSON.stringify({ o: os.records, t: ts.records })); return true; } catch (_) { return false; } })(),
         JSON.stringify({ oc: os.count, or: os.records && os.records.length, tc: ts.count, tr: ts.records && ts.records.length }));
-      // Counts and method sequence: the call-level parity result.
-      rec.ok(base + "call counts are equal (original " + ind.ol.length + " / transpiled " + ind.tl.length + ")",
-        os.count === ts.count && ind.ol.length === ind.tl.length && c.originalCount === os.count && c.transpiledCount === ts.count && os.frame === n && ts.frame === n,
-        JSON.stringify({ osc: os.count, tsc: ts.count, ol: ind.ol.length, tl: ind.tl.length, co: c.originalCount, ct: c.transpiledCount }));
+      // ---- part (a): STRUCT-MATCH ----
       const om = os.records.map((x) => x.m), tm = ts.records.map((x) => x.m);
       let firstMethodDiff = -1;
       for (let i = 0; i < Math.min(om.length, tm.length); i++) if (om[i] !== tm[i]) { firstMethodDiff = i; break; }
-      rec.ok(base + "every WebGL method name appears in the same order at the same index on both sides",
-        firstMethodDiff < 0 && om.length === tm.length && !os.records.some((x) => x.unknown) && !ts.records.some((x) => x.unknown),
-        JSON.stringify({ firstMethodDiff, od: firstMethodDiff >= 0 ? om[firstMethodDiff] : null, td: firstMethodDiff >= 0 ? tm[firstMethodDiff] : null }));
+      const drawSig = (recs) => recs.filter((x) => x.m === "drawElements" || x.m === "drawArrays").map((x) => JSON.stringify(x));
+      const so = os.records.filter((x) => x.m === "shaderSource"), st = ts.records.filter((x) => x.m === "shaderSource");
+      const shaderSrcOk = JSON.stringify(so) === JSON.stringify(st);
+      const drawsOk = JSON.stringify(drawSig(os.records)) === JSON.stringify(drawSig(ts.records));
+      // ---- part (b): float budget over the recorded float fields ----
+      let structCount = 0, structEx = null, maxUlp = 0, over1 = 0, floatFields = 0, bufFnvDiffs = 0, rawMaxUlp = 0, worstField = null;
+      let nonModelMax = 0, nonModelOver1 = 0, modelMax = 0, modelOver1 = 0;
+      const byLoc = {};
+      const N = Math.min(os.records.length, ts.records.length);
+      for (let i = 0; i < N; i++) {
+        const a = os.records[i], b = ts.records[i];
+        if (JSON.stringify(a) === JSON.stringify(b)) continue;
+        const sd = structuralDiff(a, b);
+        if (sd) { structCount++; if (!structEx) structEx = { i, m: a.m, sd }; }
+        if (a.m === "bufferData" && a.fnv !== b.fnv) bufFnvDiffs++;
+        const ff = FLOAT_FIELDS[a.m];
+        if (!ff) continue;
+        for (const k of Object.keys(ff)) {
+          if (typeof a[k] !== "string" || typeof b[k] !== "string") continue;
+          if (ff[k] === "arr" && a[k].length !== b[k].length) continue;
+          const ba = bitsOfField(a, k, ff[k]), bb = bitsOfField(b, k, ff[k]);
+          let scale = 0;
+          for (const u of ba) { const v = Math.abs(f32Val(u)); if (v > scale) scale = v; }
+          for (const u of bb) { const v = Math.abs(f32Val(u)); if (v > scale) scale = v; }
+          const unit = ulpUnitAt(scale);
+          for (let j = 0; j < ba.length; j++) {
+            if (ba[j] === bb[j]) continue;
+            floatFields++;
+            const rawU = ulpF32(ba[j], bb[j]);
+            if (rawU > rawMaxUlp) rawMaxUlp = rawU;
+            const u = Math.abs(f32Val(ba[j]) - f32Val(bb[j])) / unit;
+            if (u > 1) over1++;
+            const lk = (a.loc || a.m) + " " + k;
+            if (!byLoc[lk]) byLoc[lk] = { max: 0, over1: 0, n: 0 };
+            byLoc[lk].n++; if (u > 1) byLoc[lk].over1++; if (u > byLoc[lk].max) byLoc[lk].max = u;
+            const isModel = a.loc === "u:uModel";
+            if (isModel) { if (u > 1) modelOver1++; if (u > modelMax) modelMax = u; }
+            else { if (u > 1) nonModelOver1++; if (u > nonModelMax) nonModelMax = u; }
+            if (u > maxUlp) { maxUlp = u; worstField = { i, m: a.m, k, j, loc: a.loc || a.p || null, a: f32Val(ba[j]), b: f32Val(bb[j]), scale, resolution: unit, rawU: rawU }; }
+          }
+        }
+      }
+      const countsOk = os.count === ts.count && ind.ol.length === ind.tl.length && c.originalCount === os.count && c.transpiledCount === ts.count && os.frame === n && ts.frame === n;
+      const orderOk = firstMethodDiff < 0 && om.length === tm.length && !os.records.some((x) => x.unknown) && !ts.records.some((x) => x.unknown);
+      const structOk = countsOk && orderOk && shaderSrcOk && drawsOk && structCount === 0;
+      rec.ok(base + "STRUCT-MATCH: call counts, call order, method at every index, every non-float argument, shader source bytes, draw granularity and no unknown methods", structOk,
+        JSON.stringify({ verdict: structOk ? "STRUCT-MATCH" : "STRUCT-DIFF", countsOk, orderOk, shaderSrcOk, drawsOk, structCount, structEx, firstMethodDiff, draws: drawSig(os.records).length, oc: os.count, tc: ts.count }));
+      const modelBound = MODEL_ULP_BOUND[n];
+      const floatOk = nonModelMax <= ULP_BUDGET && modelMax <= modelBound;
+      rec.ok(base + `float budget: every non-uModel float field differs by at most ${ULP_BUDGET} ULP (measured max ${nonModelMax.toFixed(3)} ULP, ${nonModelOver1} over 1 ULP); uModel pinned bound ${modelBound} ULP (measured max ${modelMax.toFixed(3)} ULP, ${modelOver1} over 1 ULP); ${over1} components over 1 ULP in total`, floatOk,
+        JSON.stringify({ nonModelMax, nonModelOver1, modelMax, modelOver1, modelBound, over1, floatFields, budget: ULP_BUDGET, bufFnvDiffs, rawElementMaxUlp: rawMaxUlp, worstField, byLoc }));
       // Record-by-record diff: page numbers equal the gate's independent diff.
       const pageFd = c.firstDivergence;
       const fdIndexOk = pageFd ? (pageFd.index === (ind.first ? ind.first.index : -1) && pageFd.side === (ind.first ? ind.first.side : "") && pageFd.method === (ind.first ? ind.first.method : "")) : !ind.first;
@@ -1278,46 +1364,73 @@ async function legTranspiledCalls(rec) {
       rec.ok(base + "frame digests equal FNV-1a-32 over the canonical record text and are shown on the page",
         os.digest === fnvText(os.text) && ts.digest === fnvText(ts.text) && c.originalDigest === os.digest && c.transpiledDigest === ts.digest && r.panel.digests.includes(os.digest) && r.panel.digests.includes(ts.digest),
         JSON.stringify({ od: os.digest, of: fnvText(os.text), td: ts.digest, tf: fnvText(ts.text), cd: c.originalDigest, ct: c.transpiledDigest }));
-      // Honest classification of what differs: value-level float payloads only.
-      let struct = 0, payload = 0, structEx = null;
-      const byM = {};
-      const N = Math.min(os.records.length, ts.records.length);
-      for (let i = 0; i < N; i++) {
-        const a = os.records[i], b = ts.records[i];
-        if (JSON.stringify(a) === JSON.stringify(b)) continue;
-        const sd = structuralDiff(a, b);
-        if (sd || !PAYLOAD_METHODS.has(a.m)) { struct++; if (!structEx) structEx = { i, m: a.m, sd }; }
-        else { payload++; byM[a.m] = (byM[a.m] || 0) + 1; }
-      }
-      rec.ok(base + "all differing records are value-level float payloads (no structural/method/argument divergence)",
-        struct === 0 && payload > 0,
-        JSON.stringify({ struct, structEx, payload, byM }));
-      // Measured table: pinned counts, prefix, first divergence and digests.
-      const fd = c.firstDivergence;
-      rec.ok(base + "first divergence is the measured #" + exp.fdIndex + " (" + exp.fdSide + ") " + exp.fdMethod,
-        c.verdict === "CALLS-DIFF" && c.originalCount === exp.orig && c.transpiledCount === exp.lila && c.identicalRecords === exp.ident && !!fd && fd.index === exp.fdIndex && fd.side === exp.fdSide && fd.method === exp.fdMethod && c.originalDigest === exp.oDigest && c.transpiledDigest === exp.tDigest,
-        JSON.stringify({ verdict: c.verdict, oc: c.originalCount, tc: c.transpiledCount, ident: c.identicalRecords, fd, od: c.originalDigest, td: c.transpiledDigest, panel: r.panel }));
       // HUD parity on the same frames (unchanged from Slice B).
       rec.ok(base + "HUD values are equal on both sides (score, speed, coins, hearts)",
         !!r.m && !!r.m.originalHud && !!r.m.lilaHud && r.m.originalHud.score === r.m.lilaHud.score && r.m.originalHud.speed === r.m.lilaHud.speed && r.m.originalHud.coins === r.m.lilaHud.coins && r.m.originalHud.hearts === r.m.lilaHud.hearts,
         JSON.stringify({ o: r.m && r.m.originalHud, l: r.m && r.m.lilaHud }));
       if (n === 0) {
         const src = os.records.filter((x) => x.m === "shaderSource");
-        // 4 shaderSource calls over 3 distinct sources (VS is used by both
-        // programs): full text on first sight of each hash, the repeat has
-        // only len+fnv.
         const withSrc = src.filter((x) => typeof x.src === "string" && x.src.length > 0);
         const noSrc = src.filter((x) => x.src === undefined && typeof x.fnv === "string" && typeof x.len === "number");
         rec.ok(base + "record shape: 4 shaderSource (3 first-sight full texts + 1 repeat), 42 bufferData, clear + 4 createShader + drawElements present",
           src.length === 4 && withSrc.length === 3 && noSrc.length === 1 && os.records.filter((x) => x.m === "bufferData").length === 42 && os.records.filter((x) => x.m === "createShader").length === 4 && os.records.some((x) => x.m === "clear") && os.records.filter((x) => x.m === "drawElements").length > 50,
           JSON.stringify({ shaderSource: src.length, withSrc: withSrc.length, noSrc: noSrc.length, createShader: os.records.filter((x) => x.m === "createShader").length, clear: os.records.filter((x) => x.m === "clear").length, bufferData: os.records.filter((x) => x.m === "bufferData").length, drawElements: os.records.filter((x) => x.m === "drawElements").length }));
       }
-      const args = fd ? (fd.side === "transpiled" ? (fd.transpiled && fd.transpiled) : (fd.original && fd.original)) : null;
-      rec.notes.push(`MEASURED calls frame ${n}: ${c.verdict} originalCount=${c.originalCount} transpiledCount=${c.transpiledCount} identicalRecords=${c.identicalRecords} firstDivergence=${fd ? "#" + fd.index + " (" + fd.side + ") " + fd.method + " " + JSON.stringify(Object.fromEntries(Object.entries(fd.args || {}).filter(([k]) => k !== "src"))) : "none"} originalDigest=${c.originalDigest} transpiledDigest=${c.transpiledDigest}; structuralDiffs=${struct} payloadDiffs=${payload} ${JSON.stringify(byM)}`);
+      const fd = c.firstDivergence;
+      rec.notes.push(`MEASURED calls frame ${n}: ${structOk ? "STRUCT-MATCH" : "STRUCT-DIFF"} floatBudget=${floatOk ? "OK" : "FAIL"} maxULP=${maxUlp.toFixed(3)} over1ULP=${over1} rawElementMaxULP=${rawMaxUlp} floatFields=${floatFields} bufferDataFnvDiffs=${bufFnvDiffs}; rawRecordVerdict=${c.verdict} originalCount=${c.originalCount} transpiledCount=${c.transpiledCount} identicalRecords=${c.identicalRecords} firstRawDivergence=${fd ? "#" + fd.index + " (" + fd.side + ") " + fd.method : "none"} originalDigest=${c.originalDigest} transpiledDigest=${c.transpiledDigest}; structuralDiffs=${structCount}`);
     };
     const r0 = await read();
-    checkFrame(EXPECT[0], r0);
-    for (let i = 1; i < EXPECT.length; i++) checkFrame(EXPECT[i], await goFrame(EXPECT[i].frame));
+    checkFrame(0, r0);
+    for (const n of [60, 150]) checkFrame(n, await goFrame(n));
+  } finally { await ctx.close(); }
+}
+
+async function legTranspiledPixelsReal(rec) {
+  // Slice D: transpiled cart on a real WebGL context (?gl=real, DOMJS_GLREAL
+  // wasm). Both canvases rasterize with the same browser GL rasteriser, with
+  // the in-canvas DOM overlay off (real GL output only).
+  const realFile = path.join(REPO, "web/lila_domjs_glreal.wasm");
+  const realMod = (() => { try { return new WebAssembly.Module(fs.readFileSync(realFile)); } catch (_) { return null; } })();
+  const realImports = realMod ? WebAssembly.Module.imports(realMod) : [];
+  const realExports = realMod ? WebAssembly.Module.exports(realMod).map((e) => e.name) : [];
+  rec.ok("transpiled pixels real: DOMJS_GLREAL wasm was built on demand (env.lila_gl_bridge import + lila_js_glreal_set export)",
+    !!realMod && realImports.some((i) => i.module === "env" && i.name === "lila_gl_bridge") && realExports.includes("lila_js_glreal_set"),
+    JSON.stringify({ imports: realImports, hasSet: realExports.includes("lila_js_glreal_set") }));
+  // Pinned measured floors (percent of 512x384 canvas pixels identical).
+  const FLOOR = { 0: 100, 60: 100, 150: 99.9984 };
+  const { ctx, page } = await openPage(rec, { url: "/repo/web/turbo_compare.html?gl=real", width: 1280, height: 1000, wait: 400 });
+  try {
+    await page.waitForFunction(() => window.__COMPARE__ && (window.__COMPARE__.ready === true || window.__COMPARE__.error), null, { timeout: 120000 }).catch(() => {});
+    const read = () => page.evaluate(() => ({
+      m: window.__COMPARE__.metrics(),
+      verdict: (document.getElementById("verdict") || {}).textContent || "",
+    }));
+    const hudEq = (m) => !!m && !!m.originalHud && !!m.lilaHud &&
+      m.originalHud.score === m.lilaHud.score && m.originalHud.speed === m.lilaHud.speed &&
+      m.originalHud.coins === m.lilaHud.coins && m.originalHud.hearts === m.lilaHud.hearts;
+    const check = (n, r) => {
+      const m = r.m, base = `transpiled pixels real frame ${n}: `;
+      const floor = FLOOR[n];
+      rec.ok(base + "right canvas draws on the real WebGL context (?gl=real, DOMJS_GLREAL wasm)",
+        !!m && m.frame === n && m.glReal === true && m.lilaGlReal === true,
+        JSON.stringify(m && { frame: m.frame, glReal: m.glReal, lilaGlReal: m.lilaGlReal }));
+      rec.ok(base + "HUD values are equal on both sides (score, speed, coins, hearts)",
+        hudEq(m), JSON.stringify(m && { o: m.originalHud, l: m.lilaHud }));
+      if (!m) return;
+      rec.ok(base + `identical pixel fraction is at or above the pinned floor ${floor}% (measured ${m.identicalPct.toFixed(4)}%, max delta ${m.maxDelta}, mean abs ${m.meanAbs.toFixed(4)})`,
+        m.identicalPct >= floor,
+        JSON.stringify({ identicalPct: m.identicalPct, floor, diffCount: m.diffCount, maxDelta: m.maxDelta, meanAbs: m.meanAbs }));
+      rec.notes.push(`MEASURED transpiled pixels real frame ${n}: identical ${m.identicalPct.toFixed(4)}% (${m.identical} px), diff ${m.diffCount} px, max delta ${m.maxDelta}, mean abs delta ${m.meanAbs.toFixed(4)}; floor ${floor}%; HUD original ${m.originalHud.label} / Lila ${m.lilaHud.label}`);
+    };
+    const r0 = await read();
+    check(0, r0);
+    for (const n of [60, 150]) {
+      await page.fill("#go-frame", String(n), { timeout: 60000 });
+      await page.click("#btn-go", { timeout: 240000 });
+      await page.waitForFunction((n) => window.__COMPARE__.metrics() && window.__COMPARE__.metrics().frame === n, n, { timeout: 180000 }).catch(() => {});
+      await page.waitForTimeout(60);
+      check(n, await read());
+    }
   } finally { await ctx.close(); }
 }
 
@@ -1359,9 +1472,21 @@ const legs = [
   ["transpiled_calls", legTranspiledCalls, {
     file: "web/js_cart.html", mutate: "/repo/web/js_cart.html",
     find: "    digest: glTraceHex(ex.lila_js_gltrace_digest()),\n    text,\n  };",
-    replace: "    digest: glTraceHex(ex.lila_js_gltrace_digest()),\n    text: text.replace('\"kind\":35633', '\"kind\":35632'), /* SABOTAGE: corrupt one transpiled record value */\n  };",
-    expectFail: "transpiled calls frame 0: first divergence is the measured #75 \\(both\\) bufferData",
+    replace: "    digest: glTraceHex(ex.lila_js_gltrace_digest()),\n    text: (() => { const ls = text.split(\"\\n\").filter((x) => x.length); const i = ls.map((x, j) => x.includes('\\\"m\\\":\\\"drawElements\\\"') ? j : -1).filter((j) => j >= 0).pop(); if (i !== undefined) ls.splice(i, 1); return ls.join(\"\\n\") + \"\\n\"; })(), /* SABOTAGE: drop the last draw record */\n  };",
+    expectFail: "transpiled calls frame 0: STRUCT-MATCH",
     root: REPO, url: "/repo/web/turbo_compare.html",
+    extra: [{
+      tag: "float",
+      replace: "    digest: glTraceHex(ex.lila_js_gltrace_digest()),\n    text: (() => { const ls = text.split(\"\\n\"); for (let i = 0; i < ls.length; i++) { if (ls[i].includes('\\\"m\\\":\\\"uniformMatrix4fv\\\"')) { const m = ls[i].match(/\\\"bytes\\\":\\\"([0-9a-f]+)\\\"/); if (m) { const dv = new DataView(new ArrayBuffer(4)); for (let k = 0; k < 4; k++) dv.setUint8(k, parseInt(m[1].slice(k * 2, k * 2 + 2), 16)); dv.setFloat32(0, dv.getFloat32(0, true) + 1e-3, true); let nh = \"\"; for (let k = 0; k < 4; k++) nh += dv.getUint8(k).toString(16).padStart(2, \"0\"); ls[i] = ls[i].slice(0, m.index) + '\\\"bytes\\\":\\\"' + nh + m[1].slice(8) + '\\\"' + ls[i].slice(m.index + m[0].length); } break; } } return ls.join(\"\\n\"); })(), /* SABOTAGE: change one matrix element by 1e-3 */\n  };",
+      expectFail: "transpiled calls frame 0: float budget",
+    }],
+  }],
+  ["transpiled_pixels_real", legTranspiledPixelsReal, {
+    file: "web/js_cart.html", mutate: "/repo/web/js_cart.html",
+    find: "      case 27: gl.clearColor(f(a), f(b), f(c), f(d)); return 0;\n      case 28: gl.clear(a | 0); return 0;\n      case 29: gl.enable(a | 0); return 0;\n      case 30: gl.disable(a | 0); return 0;\n      case 31: gl.viewport(a | 0, b | 0, c | 0, d | 0); return 0;\n      case 32: gl.drawElements(a | 0, b | 0, c | 0, d | 0); return 0;",
+    replace: "      case 27: gl.clearColor(f(a), f(b), f(c), f(d)); return 0;\n      case 28: window.__SAB_PEND__ = null; gl.clear(a | 0); return 0; /* SABOTAGE: drop the deferred last draw of the previous frame */\n      case 29: gl.enable(a | 0); return 0;\n      case 30: gl.disable(a | 0); return 0;\n      case 31: gl.viewport(a | 0, b | 0, c | 0, d | 0); return 0;\n      case 32: if (window.__SAB_PEND__) gl.drawElements(window.__SAB_PEND__[0], window.__SAB_PEND__[1], window.__SAB_PEND__[2], window.__SAB_PEND__[3]); window.__SAB_PEND__ = [a | 0, b | 0, c | 0, d | 0]; return 0; /* SABOTAGE: keep the last draw pending; the next clear drops it */",
+    expectFail: "transpiled pixels real frame (0|60|150): identical pixel fraction is at or above the pinned floor",
+    root: REPO, url: "/repo/web/turbo_compare.html?gl=real",
   }],
 ].filter(([name]) => !ONLY || name === ONLY);
 
@@ -1378,8 +1503,15 @@ for (const [name, fn, sab] of legs) {
 }
 
 // sabotage (anti-vacuous) legs: mutate one served file, assert the mutation
-// really reached the browser, then assert the same leg FAILS on it.
+// really reached the browser, then assert the same leg FAILS on it. A leg may
+// list extra sabotage jobs (`sab.extra`) that reuse the same leg function.
+const sabotageJobs = [];
 for (const [name, fn, sab] of legs) {
+  if (!sab) continue;
+  sabotageJobs.push([name, fn, sab]);
+  for (const extra of sab.extra || []) sabotageJobs.push([name + ":" + (extra.tag || "extra"), fn, Object.assign({}, sab, extra)]);
+}
+for (const [name, fn, sab] of sabotageJobs) {
   console.log(`\n== SABOTAGE ${name}`);
   const urlPath = new URL(sab.mutate || sab.url, base).pathname;
   const filePath = path.join(sab.root, sab.file);
@@ -1414,7 +1546,7 @@ for (const [name, fn, sab] of legs) {
   } else {
     sabotageBad++;
     if (!landed) console.log(`SABOTAGE ${name}: NOT LANDED — mutated bytes were never served (hits=${hits})`);
-    else if (!expectHit) console.log(`SABOTAGE ${name}: LANDED and the leg failed, but the expected assertion (${expect.source}) did NOT fail — anti-vacuous check failed`);
+    else if (!expectHit) console.log(`SABOTAGE ${name}: LANDED and the leg failed, but the expected assertion (${expect.source}) did NOT fail — anti-vacuous check failed; failures: ${JSON.stringify(rec.fails.slice(0, 4).map((f) => f.slice(0, 160)))}`);
     else console.log(`SABOTAGE ${name}: LANDED but leg still PASSED (${rec.pass} pass) — vacuous leg!`);
   }
 }
@@ -1424,6 +1556,6 @@ server.close();
 
 console.log("\n================ BROWSER PAGES GATE SUMMARY ================");
 console.log(`checks: PASS ${totalPass} FAIL ${totalFail} SKIP ${totalSkip}`);
-console.log(`sabotage legs: ${sabotageOk} landed+killed / ${legs.length} (bad ${sabotageBad})`);
-console.log(`RESULT: ${totalFail === 0 && sabotageBad === 0 && sabotageOk === legs.length ? "PASS" : "FAIL"}`);
-process.exit(totalFail === 0 && sabotageBad === 0 && sabotageOk === legs.length ? 0 : 1);
+console.log(`sabotage legs: ${sabotageOk} landed+killed / ${sabotageJobs.length} (bad ${sabotageBad})`);
+console.log(`RESULT: ${totalFail === 0 && sabotageBad === 0 && sabotageOk === sabotageJobs.length ? "PASS" : "FAIL"}`);
+process.exit(totalFail === 0 && sabotageBad === 0 && sabotageOk === sabotageJobs.length ? 0 : 1);

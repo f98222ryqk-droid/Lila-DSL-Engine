@@ -1224,3 +1224,62 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   --strict` ALL GREEN; `test_browser_pages.sh` PASS 178 FAIL 0 SKIP 0,
   sabotage 13/13 landed+killed. Original HTML unchanged (175,236 B sha256
   `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`).
+
+## Slice 23 (2026-12-25, Part 2 Slice D) — real WebGL context, canvas pixel parity, two-part call verdict
+
+- **Decisions (Sanad, logged, not re-asked)**: keep the f32 runtime numeric model;
+  Slice C fixes and pin updates stand; route the cart's WebGL to a real context behind
+  the same call boundary; do not commit `web/lila_domjs_trace.wasm` (build on demand,
+  gitignore; committed default `web/lila_domjs.wasm` stays byte-identical); change the
+  `transpiled_calls` verdict to STRUCT-MATCH + float budget with structural and float
+  sabotages.
+- **Real-context boundary**: `DOMJS_GLREAL` knob (`scripts/engine_profiles.sh`
+  `domjs_glreal`, `runtime/src/engine_config.zig`), `--glreal` flag in
+  `scripts/build_web_js_wasm.sh` -> on-demand `web/lila_domjs_glreal.wasm` (imports
+  `env.lila_gl_bridge`, export `lila_js_glreal_set`). `dom_js.biGL` keeps the software
+  raster as default; in real mode it forwards 33 ops through one bridge import to
+  `web/js_cart.html`, which creates `canvas.getContext('webgl2') || getContext('webgl')`
+  with the original attributes (alpha, antialias, preserveDrawingBuffer true,
+  high-performance) and issues every call there. Strings/bytes cross by reading wasm
+  memory at call time; shader source is the cart's GLSL text; compile/link status,
+  info logs, attrib locations and uniform-location null/non-null come from the real
+  driver; uniform locations get one bridge handle per (program, name) (the software
+  table shares a slot per name across programs, which makes WebGL ignore uniforms of
+  other programs); buffer handles/serials come from the software path. `?gl=real`
+  skips the 2D frame copy, so the canvas holds pure GL output (in-canvas DOM overlay
+  off). `?gl=soft` and existing pins stay byte-identical. `web/turbo_compare.html`
+  gains `?gl=real` (right side `js_cart.html?gl=real...&wasm=lila_domjs_glreal.wasm`).
+  Gate builds trace + real wasm on demand in `test_browser_pages.sh`; both artifacts
+  gitignored.
+- **Canvas pixel parity (seed 7, frames 0/60/150, canvas-only, overlay off)**: frame 0
+  and frame 60 = 100.0000% identical (196,608 px, diff 0, max delta 0, mean abs 0);
+  frame 150 = 99.9985% identical (196,605 px, 3 diff, max delta 25, mean abs 0.0002).
+  Pinned floors 100 / 100 / 99.9984%. The 3 pixels are at (254,159), (255,159), (256,160)
+  (horizon centre). Root cause of the 3 pixels: accepted f32 drift in
+  `uModel` matrices amplified by a long translation lever (rotation differs ~0.0026 rad,
+  translation ~0.15 units for one waving model). HUD numbers equal on all frames. The
+  software state hash pins did not move (`213F8BFB...` / `16B3BF7F...` / `A4610793...`);
+  real-mode JS state hashes are `602558EB...` / `6EE111D9...` / `06150E47...` because the
+  real uniform-location handles live in the cart JS heap (rendering-only change).
+- **Two-part verdict**: `transpiled_calls` now asserts (a) STRUCT-MATCH (counts, call
+  order, method at each index, non-float args, shader source bytes, draw granularity, no
+  unknown methods): passes on all frames; (b) float budget at field magnitude scale: all
+  non-`uModel` fields <= 8 ULP (measured max 1.000 / 1.000 / 5.000 ULP, over-1 0/0/2) and
+  `uModel` matrices <= pinned measured bounds 1 / 35 / 4900 ULP (measured 1.000 /
+  34.063 / 4895.545 ULP, over-1 0/95/225); raw element ULP is reported too (large where
+  an element is near zero or lever-amplified). `bufferData` float payload is fnv-only, 18
+  payload diffs frame 0 / 0 / 0. A strict 8 ULP bound on ALL fields fails on frames 60
+  and 150 because of `uModel`; reported, not hidden (needs Sanad decision: f64 model or
+  keep `uModel` as tracked class).
+- **Sabotages**: structural = served `js_cart.html` drops the last `drawElements` record
+  from transpiled trace text (landed 1x, failed STRUCT-MATCH); float = served
+  `js_cart.html` adds 1e-3 to the first `uniformMatrix4fv` element in transpiled trace
+  text (landed 1x, failed float budget); pixels = served `js_cart.html` bridge defers the
+  last draw of each frame and drops it at the next clear (landed 1x, frame 0 identical
+  94.2413%, failed frame 0 floor assertion; all 3 floor assertions fail). Sabotage loop
+  now supports extra jobs per leg (14 legs, 15 jobs).
+- **Docs**: `docs/TURBO_COMPARE.md`, `docs/SLICE6_JS_ABI.md`, `docs/BROWSER_GATE.md`,
+  `STATE.md`, `WORKLOG.md`. Original HTML and `web/lila.wasm` unchanged.
+- **Sweep before commit**: `cargo test --release` pass; `test_state_gate.sh` 90/90
+  hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  full `test_browser_pages.sh` PASS 182 FAIL 0 SKIP 0, sabotage 15/15 landed+killed.

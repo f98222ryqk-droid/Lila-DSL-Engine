@@ -2958,6 +2958,59 @@ fn readU16Array(v: u32, out: []u16) usize {
     }
     return 0;
 }
+// ---- Slice D: real-context bridge (DOMJS_GLREAL build) ----
+// Same call boundary as the software raster: when the DOMJS_GLREAL build is
+// loaded and the host enables real mode, every WebGL call is forwarded to the
+// host JS bridge `env.lila_gl_bridge`, which issues it on a real WebGL context.
+// Handles and uniform-slot numbers come from the software path so the runtime
+// and the host agree on ids; rendering returns come from the real driver when
+// they can differ (compile/link status, logs, attrib locations).
+const engine_config = @import("engine_config.zig");
+pub const GLREAL_ON: bool = engine_config.DOMJS_GLREAL;
+extern "env" fn lila_gl_bridge(op: u32, a: u32, b: u32, c0: u32, d: u32, e: u32, f: u32) u32;
+var gl_real_on: bool = false;
+pub fn glRealSet(on: i32) callconv(.c) void { gl_real_on = on != 0; }
+fn glReal() bool { return GLREAL_ON and gl_real_on; }
+fn glB(op: u32, a: u32, b: u32, c0: u32, d: u32, e: u32, f: u32) u32 {
+    if (GLREAL_ON) return lila_gl_bridge(op, a, b, c0, d, e, f);
+    return 0;
+}
+fn fBits(x: f32) u32 { return @bitCast(x); }
+fn glP(p: anytype) u32 { return @truncate(@intFromPtr(p)); }
+const GLB_CREATE_SHADER: u32 = 1;
+const GLB_SHADER_SOURCE: u32 = 2;
+const GLB_COMPILE_SHADER: u32 = 3;
+const GLB_GET_SHADER_PARAM: u32 = 4;
+const GLB_GET_SHADER_LOG: u32 = 5;
+const GLB_CREATE_PROGRAM: u32 = 6;
+const GLB_ATTACH_SHADER: u32 = 7;
+const GLB_LINK_PROGRAM: u32 = 8;
+const GLB_GET_PROGRAM_PARAM: u32 = 9;
+const GLB_GET_PROGRAM_LOG: u32 = 10;
+const GLB_USE_PROGRAM: u32 = 11;
+const GLB_GET_ATTRIB_LOC: u32 = 12;
+const GLB_GET_UNIFORM_LOC: u32 = 13;
+const GLB_ENABLE_ATTRIB: u32 = 14;
+const GLB_VERTEX_ATTRIB: u32 = 15;
+const GLB_CREATE_BUFFER: u32 = 16;
+const GLB_BIND_BUFFER: u32 = 17;
+const GLB_BUFFER_DATA_F32: u32 = 18;
+const GLB_BUFFER_DATA_U16: u32 = 19;
+const GLB_UNIFORM_MAT4: u32 = 20;
+const GLB_UNIFORM3F: u32 = 21;
+const GLB_UNIFORM3FV: u32 = 22;
+const GLB_UNIFORM4FV: u32 = 23;
+const GLB_UNIFORM2F: u32 = 24;
+const GLB_UNIFORM1F: u32 = 25;
+const GLB_UNIFORM1I: u32 = 26;
+const GLB_CLEAR_COLOR: u32 = 27;
+const GLB_CLEAR: u32 = 28;
+const GLB_ENABLE: u32 = 29;
+const GLB_DISABLE: u32 = 30;
+const GLB_VIEWPORT: u32 = 31;
+const GLB_DRAW_ELEMENTS: u32 = 32;
+const GLB_DRAW_ARRAYS: u32 = 33;
+
 var gl_fbuf: [32768]f32 = undefined;
 var gl_ibuf: [32768]u16 = undefined;
 var gl_sbuf: [4096]f32 = undefined;
@@ -2969,6 +3022,7 @@ fn biGL(ctx: u32, id: B, argc: u32) u32 {
     switch (id) {
         .gl_create_shader => {
             const r = gl.createShader(toI32(a0));
+            if (glReal()) _ = glB(GLB_CREATE_SHADER, @intCast(@max(r, 0)), @bitCast(toI32(a0)), 0, 0, 0, 0);
             gl.traceCreateShader(toI32(a0), r);
             return fb(@floatFromInt(r));
         },
@@ -2980,6 +3034,7 @@ fn biGL(ctx: u32, id: B, argc: u32) u32 {
                 var ti: u32 = 0;
                 while (ti < sl) : (ti += 1) gl_srcbuf[ti] = strByte(a1, ti);
                 gl.traceShaderSource(sh, gl_srcbuf[0..sl]);
+                if (glReal()) _ = glB(GLB_SHADER_SOURCE, @intCast(@max(sh, 0)), glP(&gl_srcbuf), sl, 0, 0, 0);
             }
             const nsh = rd(H_SHN);
             var i: u32 = 0;
@@ -3000,96 +3055,164 @@ fn biGL(ctx: u32, id: B, argc: u32) u32 {
                     return V_UNDEF;
                 }
             }
-            setErr(4, 0);
+            if (!glReal()) setErr(4, 0);
             return V_UNDEF;
         },
-        .gl_compile_shader => { _ = gl.compileShader(toI32(a0)); gl.traceCompileShader(toI32(a0)); return V_UNDEF; },
+        .gl_compile_shader => {
+            _ = gl.compileShader(toI32(a0));
+            if (glReal()) _ = glB(GLB_COMPILE_SHADER, @intCast(@max(n0, 0)), 0, 0, 0, 0, 0);
+            gl.traceCompileShader(toI32(a0));
+            return V_UNDEF;
+        },
         .gl_get_shader_param => {
-            const r = gl.getShaderParameter(toI32(a0), toI32(a1));
+            var r = gl.getShaderParameter(toI32(a0), toI32(a1));
+            if (glReal()) r = @intCast(glB(GLB_GET_SHADER_PARAM, @intCast(@max(n0, 0)), @bitCast(toI32(a1)), 0, 0, 0, 0) & 1);
             gl.traceGetShaderParameter(toI32(a0), toI32(a1), r != 0);
             return if (r != 0) V_TRUE else V_FALSE;
         },
         .gl_get_shader_log => {
+            if (glReal()) {
+                const l = @min(glB(GLB_GET_SHADER_LOG, @intCast(@max(n0, 0)), glP(&gl_srcbuf), gl_srcbuf.len, 0, 0, 0), @as(u32, gl_srcbuf.len));
+                const lg = gl_srcbuf[0..l];
+                gl.traceGetShaderInfoLog(toI32(a0), lg);
+                return newStrBytes(lg);
+            }
             const lg = gl.getShaderInfoLog(toI32(a0));
             gl.traceGetShaderInfoLog(toI32(a0), lg);
             return newStrBytes(lg);
         },
         .gl_create_program => {
             const r = gl.createProgram();
+            if (glReal()) _ = glB(GLB_CREATE_PROGRAM, @intCast(@max(r, 0)), 0, 0, 0, 0, 0);
             gl.traceCreateProgram(r);
             return fb(@floatFromInt(r));
         },
-        .gl_attach_shader => { _ = gl.attachShader(toI32(a0), toI32(a1)); gl.traceAttachShader(toI32(a0), toI32(a1)); return V_UNDEF; },
-        .gl_link_program => { _ = gl.linkProgram(toI32(a0)); gl.traceLinkProgram(toI32(a0)); return V_UNDEF; },
+        .gl_attach_shader => {
+            _ = gl.attachShader(toI32(a0), toI32(a1));
+            if (glReal()) _ = glB(GLB_ATTACH_SHADER, @intCast(@max(n0, 0)), @intCast(@max(toI32(a1), 0)), 0, 0, 0, 0);
+            gl.traceAttachShader(toI32(a0), toI32(a1));
+            return V_UNDEF;
+        },
+        .gl_link_program => {
+            _ = gl.linkProgram(toI32(a0));
+            if (glReal()) _ = glB(GLB_LINK_PROGRAM, @intCast(@max(n0, 0)), 0, 0, 0, 0, 0);
+            gl.traceLinkProgram(toI32(a0));
+            return V_UNDEF;
+        },
         .gl_get_program_param => {
-            const r = gl.getProgramParameter(toI32(a0), toI32(a1));
+            var r = gl.getProgramParameter(toI32(a0), toI32(a1));
+            if (glReal()) r = @intCast(glB(GLB_GET_PROGRAM_PARAM, @intCast(@max(n0, 0)), @bitCast(toI32(a1)), 0, 0, 0, 0) & 1);
             gl.traceGetProgramParameter(toI32(a0), toI32(a1), r != 0);
             return if (r != 0) V_TRUE else V_FALSE;
         },
         .gl_get_program_log => {
+            if (glReal()) {
+                const l = @min(glB(GLB_GET_PROGRAM_LOG, @intCast(@max(n0, 0)), glP(&gl_srcbuf), gl_srcbuf.len, 0, 0, 0), @as(u32, gl_srcbuf.len));
+                const lg = gl_srcbuf[0..l];
+                gl.traceGetProgramInfoLog(toI32(a0), lg);
+                return newStrBytes(lg);
+            }
             const lg = gl.getProgramInfoLog(toI32(a0));
             gl.traceGetProgramInfoLog(toI32(a0), lg);
             return newStrBytes(lg);
         },
-        .gl_use_program => { gl.useProgram(toI32(a0)); gl.traceUseProgram(toI32(a0)); return V_UNDEF; },
+        .gl_use_program => {
+            gl.useProgram(toI32(a0));
+            if (glReal()) _ = glB(GLB_USE_PROGRAM, @intCast(@max(n0, 0)), 0, 0, 0, 0, 0);
+            gl.traceUseProgram(toI32(a0));
+            return V_UNDEF;
+        },
         .gl_get_attrib_loc => {
             var nb: [128]u8 = undefined;
             const s = valToStrTmp(a1, &nb);
-            const r = gl.getAttribLocation(toI32(a0), s);
+            var r = gl.getAttribLocation(toI32(a0), s);
+            if (glReal()) r = @bitCast(glB(GLB_GET_ATTRIB_LOC, @intCast(@max(n0, 0)), glP(s.ptr), @intCast(s.len), 0, 0, 0));
             gl.traceGetAttribLocation(toI32(a0), s, r);
             return fb(@floatFromInt(r));
         },
         .gl_get_uniform_loc => {
             var nb: [128]u8 = undefined;
             const s = valToStrTmp(a1, &nb);
+            if (glReal()) {
+                // Real driver decides null/non-null; the bridge allocates a
+                // per-program handle so two programs that share a uniform name
+                // never share a location object.
+                const rr: i32 = @bitCast(glB(GLB_GET_UNIFORM_LOC, @intCast(@max(n0, 0)), glP(s.ptr), @intCast(s.len), 0, 0, 0));
+                gl.traceGetUniformLocation(toI32(a0), s, rr);
+                return fb(@floatFromInt(rr));
+            }
             const r = gl.getUniformLocation(toI32(a0), s);
             gl.traceGetUniformLocation(toI32(a0), s, r);
             return fb(@floatFromInt(r));
         },
-        .gl_enable_attrib => { gl.enableVertexAttribArray(n0); gl.traceEnableVertexAttribArray(n0); return V_UNDEF; },
+        .gl_enable_attrib => {
+            gl.enableVertexAttribArray(n0);
+            if (glReal() and n0 >= 0) _ = glB(GLB_ENABLE_ATTRIB, @intCast(n0), 0, 0, 0, 0, 0);
+            gl.traceEnableVertexAttribArray(n0);
+            return V_UNDEF;
+        },
         .gl_vertex_attrib => {
             const sz = toI32(a1); const ty = toI32(argAt(argc, 2)); const nm = toI32(argAt(argc, 3));
             const st = toI32(argAt(argc, 4)); const of = toI32(argAt(argc, 5));
             gl.vertexAttribPointer(toI32(a0), sz, ty, nm, st, of);
+            if (glReal() and n0 >= 0) _ = glB(GLB_VERTEX_ATTRIB, @intCast(n0), @bitCast(sz), @bitCast(ty), @intCast(if (nm != 0) @as(u32, 1) else 0), @bitCast(st), @bitCast(of));
             gl.traceVertexAttribPointer(toI32(a0), sz, ty, nm != 0, st, of);
             return V_UNDEF;
         },
         .gl_create_buffer => {
             const r = gl.createBuffer();
+            if (glReal()) _ = glB(GLB_CREATE_BUFFER, @intCast(@max(r, 0)), 0, 0, 0, 0, 0);
             gl.traceCreateBuffer(r);
             return fb(@floatFromInt(r));
         },
-        .gl_bind_buffer => { gl.bindBuffer(n0, toI32(a1)); gl.traceBindBuffer(n0, toI32(a1)); return V_UNDEF; },
+        .gl_bind_buffer => {
+            gl.bindBuffer(n0, toI32(a1));
+            if (glReal()) _ = glB(GLB_BIND_BUFFER, @bitCast(n0), @intCast(@max(toI32(a1), 0)), 0, 0, 0, 0);
+            gl.traceBindBuffer(n0, toI32(a1));
+            return V_UNDEF;
+        },
         .gl_buffer_data => {
             const arr = argAt(argc, 1);
             const usage = toI32(argAt(argc, 2));
             if (kindOf(arr) == K_TYPED and field(arr, 1) == 0) {
                 const n = readF32Array(arr, &gl_fbuf);
                 gl.traceBufferDataF32(n0, usage, gl_fbuf[0..n]);
-                if (!gl.bufferDataF32(n0, gl_fbuf[0..n])) setErr(6, 0);
+                if (glReal()) {
+                    _ = glB(GLB_BUFFER_DATA_F32, @bitCast(n0), glP(&gl_fbuf), @intCast(n * 4), @bitCast(usage), 0, 0);
+                } else if (!gl.bufferDataF32(n0, gl_fbuf[0..n])) setErr(6, 0);
             } else {
                 const n = readU16Array(arr, &gl_ibuf);
                 gl.traceBufferDataU16(n0, usage, gl_ibuf[0..n]);
-                if (!gl.bufferDataU16(n0, gl_ibuf[0..n])) setErr(6, 0);
+                if (glReal()) {
+                    _ = glB(GLB_BUFFER_DATA_U16, @bitCast(n0), glP(&gl_ibuf), @intCast(n * 2), @bitCast(usage), 0, 0);
+                } else if (!gl.bufferDataU16(n0, gl_ibuf[0..n])) setErr(6, 0);
             }
             return V_UNDEF;
         },
         .gl_uniform_mat4 => {
             const loc = n0; const arr = argAt(argc, 2);
             const n = readF32Array(arr, &gl_fbuf);
-            if (n >= 16) gl.uniformMatrix4fv(loc, gl_fbuf[0..16]);
-            gl.traceUniformMatrix4fv(loc, argAt(argc, 1) == V_TRUE, if (n >= 16) gl_fbuf[0..16] else gl_fbuf[0..n]);
+            const tr = argAt(argc, 1) == V_TRUE;
+            if (n >= 16) {
+                if (glReal()) _ = glB(GLB_UNIFORM_MAT4, @intCast(@max(loc, 0)), @intCast(if (tr) @as(u32, 1) else 0), glP(&gl_fbuf), 0, 0, 0)
+                else gl.uniformMatrix4fv(loc, gl_fbuf[0..16]);
+            }
+            gl.traceUniformMatrix4fv(loc, tr, if (n >= 16) gl_fbuf[0..16] else gl_fbuf[0..n]);
             return V_UNDEF;
         },
         .gl_uniform3f => {
             const x = numOf(a1); const y = numOf(argAt(argc, 2)); const z = numOf(argAt(argc, 3));
-            gl.uniform3f(n0, x, y, z);
+            if (glReal()) _ = glB(GLB_UNIFORM3F, @intCast(@max(n0, 0)), fBits(x), fBits(y), fBits(z), 0, 0)
+            else gl.uniform3f(n0, x, y, z);
             gl.traceUniform3f(n0, x, y, z);
             return V_UNDEF;
         },
         .gl_uniform3fv => {
             const n = readF32Array(a1, &gl_fbuf);
-            if (n >= 3) gl.uniform3fv(n0, gl_fbuf[0..3]);
+            if (n >= 3) {
+                if (glReal()) _ = glB(GLB_UNIFORM3FV, @intCast(@max(n0, 0)), glP(&gl_fbuf), 0, 0, 0, 0)
+                else gl.uniform3fv(n0, gl_fbuf[0..3]);
+            }
             gl.traceUniform3fv(n0, gl_fbuf[0..@min(n, 3)]);
             return V_UNDEF;
         },
@@ -3097,41 +3220,75 @@ fn biGL(ctx: u32, id: B, argc: u32) u32 {
             const n = readF32Array(a1, &gl_fbuf);
             const m: usize = if (n >= 16) 16 else if (n >= 4) 4 else n;
             gl.traceUniform4fv(n0, gl_fbuf[0..m]);
-            if (n >= 16) gl.uniform4fv(n0, gl_fbuf[0..16]) else if (n >= 4) gl.uniform4fv(n0, gl_fbuf[0..4]);
+            if (glReal()) {
+                if (m >= 4) _ = glB(GLB_UNIFORM4FV, @intCast(@max(n0, 0)), glP(&gl_fbuf), @intCast(m), 0, 0, 0);
+            } else if (n >= 16) gl.uniform4fv(n0, gl_fbuf[0..16]) else if (n >= 4) gl.uniform4fv(n0, gl_fbuf[0..4]);
             return V_UNDEF;
         },
         .gl_uniform2f => {
             const x = numOf(a1); const y = numOf(argAt(argc, 2));
-            gl.uniform2f(n0, x, y);
+            if (glReal()) _ = glB(GLB_UNIFORM2F, @intCast(@max(n0, 0)), fBits(x), fBits(y), 0, 0, 0)
+            else gl.uniform2f(n0, x, y);
             gl.traceUniform2f(n0, x, y);
             return V_UNDEF;
         },
-        .gl_uniform1f => { const x = numOf(a1); gl.uniform1f(n0, x); gl.traceUniform1f(n0, x); return V_UNDEF; },
-        .gl_uniform1i => { gl.uniform1i(n0, toI32(a1)); gl.traceUniform1i(n0, toI32(a1)); return V_UNDEF; },
+        .gl_uniform1f => {
+            const x = numOf(a1);
+            if (glReal()) _ = glB(GLB_UNIFORM1F, @intCast(@max(n0, 0)), fBits(x), 0, 0, 0, 0)
+            else gl.uniform1f(n0, x);
+            gl.traceUniform1f(n0, x);
+            return V_UNDEF;
+        },
+        .gl_uniform1i => {
+            if (glReal()) _ = glB(GLB_UNIFORM1I, @intCast(@max(n0, 0)), @bitCast(toI32(a1)), 0, 0, 0, 0)
+            else gl.uniform1i(n0, toI32(a1));
+            gl.traceUniform1i(n0, toI32(a1));
+            return V_UNDEF;
+        },
         .gl_clear_color => {
             const r = numOf(a0); const g = numOf(a1); const b = numOf(argAt(argc, 2)); const a = numOf(argAt(argc, 3));
-            gl.clearColor(r, g, b, a);
+            if (glReal()) _ = glB(GLB_CLEAR_COLOR, fBits(r), fBits(g), fBits(b), fBits(a), 0, 0)
+            else gl.clearColor(r, g, b, a);
             gl.traceClearColor(r, g, b, a);
             return V_UNDEF;
         },
-        .gl_clear => { gl.clear(toI32(a0)); gl.traceClear(toI32(a0)); return V_UNDEF; },
-        .gl_enable => { gl.enable(n0); gl.traceEnable(n0); return V_UNDEF; },
-        .gl_disable => { gl.disable(n0); gl.traceDisable(n0); return V_UNDEF; },
+        .gl_clear => {
+            if (glReal()) _ = glB(GLB_CLEAR, @bitCast(toI32(a0)), 0, 0, 0, 0, 0)
+            else gl.clear(toI32(a0));
+            gl.traceClear(toI32(a0));
+            return V_UNDEF;
+        },
+        .gl_enable => {
+            if (glReal()) _ = glB(GLB_ENABLE, @bitCast(n0), 0, 0, 0, 0, 0)
+            else gl.enable(n0);
+            gl.traceEnable(n0);
+            return V_UNDEF;
+        },
+        .gl_disable => {
+            if (glReal()) _ = glB(GLB_DISABLE, @bitCast(n0), 0, 0, 0, 0, 0)
+            else gl.disable(n0);
+            gl.traceDisable(n0);
+            return V_UNDEF;
+        },
         .gl_viewport => {
             const w = toI32(argAt(argc, 2)); const h = toI32(argAt(argc, 3));
-            if (w > 0 and h > 0) gl.setViewport(n0, toI32(a1), w, h);
+            if (glReal()) {
+                _ = glB(GLB_VIEWPORT, @bitCast(n0), @bitCast(toI32(a1)), @bitCast(w), @bitCast(h), 0, 0);
+            } else if (w > 0 and h > 0) gl.setViewport(n0, toI32(a1), w, h);
             gl.traceViewport(n0, toI32(a1), w, h);
             return V_UNDEF;
         },
         .gl_draw_elements => {
             const mode = n0; const count = toI32(a1); const et = toI32(argAt(argc, 2)); const off = toI32(argAt(argc, 3));
-            gl.drawElements(mode, count, et, off);
+            if (glReal()) _ = glB(GLB_DRAW_ELEMENTS, @bitCast(mode), @bitCast(count), @bitCast(et), @bitCast(off), 0, 0)
+            else gl.drawElements(mode, count, et, off);
             gl.traceDrawElements(mode, count, et, off);
             return V_UNDEF;
         },
         .gl_draw_arrays => {
             const mode = n0; const first = toI32(a1); const count = toI32(argAt(argc, 2));
-            gl.drawArrays(mode, first, count);
+            if (glReal()) _ = glB(GLB_DRAW_ARRAYS, @bitCast(mode), @bitCast(first), @bitCast(count), 0, 0, 0)
+            else gl.drawArrays(mode, first, count);
             gl.traceDrawArrays(mode, first, count);
             return V_UNDEF;
         },

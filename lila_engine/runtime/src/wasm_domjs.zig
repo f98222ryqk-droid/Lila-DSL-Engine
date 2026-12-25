@@ -95,3 +95,12 @@ export fn lila_js_gltrace_ptr() i32 {
 export fn lila_js_gltrace_len() i32 {
     return @bitCast(@as(u32, @truncate(gl.traceLen())));
 }
+
+// ---- Slice D: real-context mode (DOMJS_GLREAL build only) ----
+// The export exists only in the on-demand real-context build
+// (web/lila_domjs_glreal.wasm); the default and trace builds are unchanged.
+comptime {
+    if (js.GLREAL_ON) {
+        @export(&js.glRealSet, .{ .name = "lila_js_glreal_set" });
+    }
+}

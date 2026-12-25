@@ -2,6 +2,79 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-25 (a) — Slice 23 (Part 2 Slice D): real WebGL context, canvas pixel parity, two-part call verdict
+
+- **Goal**: route the transpiled cart's WebGL calls to a REAL WebGL context so both
+  sides rasterize with the same SwiftShader/ANGLE rasteriser, and make the call verdict
+  able to fail (STRUCT-MATCH + float budget). Decisions taken by Sanad: keep f32 runtime
+  semantics; Slice C fixes and pins stand; real mode is host-side only behind `?gl=real`;
+  `web/lila_domjs_trace.wasm` is no longer committed (built on demand with `--trace`,
+  gitignored); committed `web/lila_domjs.wasm` (trace off) stays as is (`9ae3d23d...`,
+  1,083,917 B).
+- **Real-context mode (default stays software)**: new build knob `DOMJS_GLREAL`
+  (`engine_profiles.sh` `domjs_glreal`, `engine_config.zig` default false) and
+  `scripts/build_web_js_wasm.sh --glreal` -> on-demand `web/lila_domjs_glreal.wasm`
+  (1,085,756 B, imports `env.lila_gl_bridge`, export `lila_js_glreal_set`). In `dom_js.biGL`
+  each WebGL call forwards through one bridge op (33 ops) to `web/js_cart.html`, which
+  issues it on a real `canvas.getContext('webgl2')` (fallback `webgl`) with the original
+  attributes (`alpha: true, antialias: true, preserveDrawingBuffer: true,
+  powerPreference: 'high-performance'`). Shader text comes from the cart's GLSL string
+  (`gl_srcbuf`), bytes/strings are read from wasm memory at call time; handles come
+  from the software path, uniform locations use the real driver's null/non-null with
+  one bridge handle per (program, name) (fixes a real collision: software shares one
+  slot per uniform name across programs, which makes WebGL ignore uniforms of other
+  programs), attrib locations/compile/link status/logs come from the real driver.
+  `js_cart.html?gl=real` skips the 2D frame copy, so the in-canvas DOM overlay is off
+  and the canvas holds pure GL output; default `?gl=soft` path and all other pins are
+  byte-identical. `web/turbo_compare.html?gl=real` loads the real wasm; the gate builds
+  both trace and real wasm on demand in `test_browser_pages.sh`.
+- **Measured canvas pixels (seed 7, frames 0/60/150, canvas-only, overlay off, same
+  SwiftShader rasteriser, flappy floor pinned to measured values)**:
+  | Frame | identical pixels | diff px | max delta | mean abs | floor |
+  |---|---|---|---|---|---|
+  | 0 | 100.0000% (196,608) | 0 | 0 | 0.0000 | 100% |
+  | 60 | 100.0000% (196,608) | 0 | 0 | 0.0000 | 100% |
+  | 150 | 99.9985% (196,605) | 3 | 25 | 0.0002 | 99.9984% |
+  HUD DOM numbers equal on every frame (0/34/3/0, 11/81/3/0, 32/88/3/0). Frames 0 and 60
+  are byte-exact canvas parity. Frame 150 has 3 pixels (max delta 25) at the horizon centre
+  (254,159), (255,159), (256,160), caused by accepted f32 simulation drift: `uModel` matrices amplify a small f32 rotation drift through a
+  long translation lever (e.g. rotation differs ~0.0026 rad, translation ~0.15 world
+  units on one waving model); the rest of the scene matches. Software-raster state pins
+  are unchanged (`213F8BFBC26B3D21` / `16B3BF7FC3BE2843` / `A4610793CF9CFABE`, standalone
+  `BF6D1926E685904B` / `9BAAEE87D5BAD65B` / `DECCF8FE70EC5D87`). In real mode the JS
+  state hash is `602558EB42CDFB95` / `6EE111D97B179D57` / `06150E472CBADCD6` because the
+  bridge's real-driver uniform-location handles are stored in the cart's JS heap (same
+  reason Slice C's location fix moved the software hash); rendering-only change, the
+  pinned software state hashes did not move.
+- **Two-part call verdict in `transpiled_calls`** (frames 0/60/150):
+  (a) `STRUCT-MATCH` asserted: call counts equal (947/947, 760/760, 749/749), same method
+  at every index, same order, every non-float argument, shader source bytes, draw
+  granularity, no unknown methods — passes on all 3 frames. (b) float budget: every
+  non-`uModel` float field differs by at most 8 ULP at field magnitude scale (measured
+  max 1.000 / 1.000 / 5.000 ULP; over-1 fields 0/0/2), zero structural diffs; `uModel`
+  matrices are tracked with pinned measured bounds 1 / 35 / 4900 ULP because a small
+  rotation drift on a long translation lever exceeds 8 ULP (measured 1.000 / 34.063 /
+  4895.545 ULP; over-1 0/95/225; raw element ULP can be much larger at near-zero and
+  lever-amplified elements). bufferData fnv payload diffs 18/0/0 (float data is hashed,
+  no element fields in the record). Note: a strict 8 ULP budget on ALL fields would
+  fail on frames 60/150 because of `uModel`; this is reported for Sanad to decide
+  (f64 numeric model or keep `uModel` as tracked class).
+- **Gate**: new leg `transpiled_pixels_real` (frames 0/60/150; asserts right canvas is
+  real WebGL, HUD equal, identical fraction at or above pinned floor; logs `MEASURED
+  transpiled pixels real frame N`). Sabotage twins: structural = served `js_cart.html`
+  drops the last `drawElements` record from the transpiled trace text (landed 1x, killed
+  on `STRUCT-MATCH`); float = served `js_cart.html` adds 1e-3 to one matrix element in
+  the transpiled trace text (landed 1x, killed on `float budget`); pixels = served
+  `js_cart.html` bridge defers the last draw of each frame and drops it at the next
+  clear (landed 1x, frame 0 identical falls to 94.2413%, killed on frame 0 floor
+  assertion; 3 floor assertions fail). Sabotage framework now supports extra jobs per
+  leg; full sweep has 14 legs, 182 checks and 15 sabotage jobs (all landed and killed).
+- **Gates**: all listed below re-run after changes (results in final report): `cargo test
+  --release`, `test_state_gate.sh` 90/90 + 9/9, `test_fp_rules.sh`,
+  `render_gate.sh --strict`, full `test_browser_pages.sh` (all legs + sabotages).
+  Original `demo/turbo_rush/turbo_rush_source.html` unchanged (175,236 B sha256
+  `b331a246...`); `web/lila.wasm` unchanged (`2d684f2f...`).
+
 ## Run 2026-12-24 (d) — Slice 22 (Part 2 Slice C): per-frame WebGL call-stream proof (CALLS-MATCH/DIFF)
 
 - **Goal**: prove whether the two sides make the same WebGL calls before any

@@ -169,12 +169,19 @@ const seedInput = $("seed"), goFrameInput = $("go-frame");
 // hand-written S3 baseline reachable on the same page.
 const Q = new URLSearchParams(location.search);
 const RIGHT = Q.get("right") === "s3" ? "s3" : "transpiled";
+// Slice D: ?gl=real loads the transpiled cart in real-WebGL mode (DOMJS_GLREAL
+// wasm build) so both canvases rasterize with the same browser GL rasteriser.
+const GLREAL = Q.get("gl") === "real";
 const RIGHT_SRC = RIGHT === "s3"
   ? "turbo_rush.html?compare=1"
-  : "js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte&wasm=lila_domjs_trace.wasm";
+  : GLREAL
+    ? "js_cart.html?compare=1&gl=real&cart=../turbo_rush/turbo_rush_html.libyte&wasm=lila_domjs_glreal.wasm"
+    : "js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte&wasm=lila_domjs_trace.wasm";
 $("right-title").textContent = RIGHT === "s3"
   ? "S3 baseline cart (web/turbo_rush.html?compare=1, cart turbo_rush_s3.libyte)"
-  : "Lila transpiled game (web/js_cart.html, cart turbo_rush_html.libyte on lila_domjs_trace.wasm)";
+  : GLREAL
+    ? "Lila transpiled game on real WebGL (web/js_cart.html?gl=real, cart turbo_rush_html.libyte on lila_domjs_glreal.wasm)"
+    : "Lila transpiled game (web/js_cart.html, cart turbo_rush_html.libyte on lila_domjs_trace.wasm)";
 lilaIframe.src = RIGHT_SRC;
 
 let MAP = null;
@@ -799,6 +806,7 @@ function tick(full = true) {
     frame: lilaRes.frame,
     framesRun: lilaRes.framesRun,
     hash: lilaRes.stateHash,
+    glReal: lilaRes.glReal === true,
     hud: lhud,
     rawHud: lilaRes.hud || null,
   };
@@ -1053,6 +1061,7 @@ window.__COMPARE__ = {
     identicalPct: last.diff.identicalPct, diffCount: last.diff.diffCount,
     maxDelta: last.diff.maxDelta, meanAbs: last.diff.meanAbs, identical: last.diff.identical,
     originalHash: last.original.hash, lilaHash: last.lila.hash,
+    lilaGlReal: last.lila.glReal === true, glReal: GLREAL,
     originalHud: last.original.hud, lilaHud: last.lila.hud,
     verdict: last.verdict,
     calls: last.calls,

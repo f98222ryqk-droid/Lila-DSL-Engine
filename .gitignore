@@ -22,3 +22,7 @@ lila_engine/demo/front/*.libyte
 lila_engine/tools/omniopt-scratch/
 lila_engine/tools/omniopt/soul/target/
 lila_engine/tools/omniopt/rust/crates/omniopt-vdp/target/
+
+# on-demand browser-JS wasm variants (Slice D; rebuilt by the gate)
+lila_engine/web/lila_domjs_trace.wasm
+lila_engine/web/lila_domjs_glreal.wasm

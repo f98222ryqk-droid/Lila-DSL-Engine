@@ -88,9 +88,14 @@ const compareMode = q.get("compare") === "1";
 const cartUrl = q.get("cart") || "game.libyte";
 const wasmUrl = q.get("wasm") || "lila_domjs.wasm";
 const targetFrames = q.has("frames") ? Math.max(0, Math.floor(Number(q.get("frames")))) : null;
+// Slice D: ?gl=real routes the cart's WebGL calls to a real WebGL context
+// through the host bridge (needs a DOMJS_GLREAL wasm build). The default is
+// the software raster on the 2D canvas (?gl=soft).
+const glReal = q.get("gl") === "real";
 
 const cv = document.getElementById("screen");
-const ctx = cv.getContext("2d");
+const ctx = glReal ? null : cv.getContext("2d");
+let realGl = null, glBridge = null;
 const banner = document.getElementById("banner");
 const statusEl = document.getElementById("status");
 const hudEls = {
@@ -138,6 +143,87 @@ async function fetchBytes(name) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
+// Slice D real-context bridge: the runtime forwards each WebGL call through
+// the env.lila_gl_bridge import; this bridge issues it on the real context.
+// Handles and uniform-slot numbers are allocated by the runtime, so the
+// maps below are keyed by those ids. Strings and bytes are read from wasm
+// memory at call time.
+function makeGlBridge(gl) {
+  const sh = new Map(), pr = new Map(), buf = new Map(), loc = new Map();
+  let nextLoc = 1; // unique per (program, name): one handle per real location
+  const dv = new DataView(new ArrayBuffer(4));
+  const f = (bits) => { dv.setUint32(0, bits >>> 0, true); return dv.getFloat32(0, true); };
+  const rdStr = (ptr, len) => dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));
+  const L = (h) => loc.get(h) || null;
+  function clearObjects() {
+    for (const o of sh.values()) gl.deleteShader(o);
+    for (const o of pr.values()) gl.deleteProgram(o);
+    for (const o of buf.values()) gl.deleteBuffer(o);
+    sh.clear(); pr.clear(); buf.clear(); loc.clear(); nextLoc = 1;
+  }
+  function reset() {
+    clearObjects();
+    gl.useProgram(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+    gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND);
+    gl.viewport(0, 0, cv.width, cv.height);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  }
+  function copyLog(log, ptr, cap) {
+    const bytes = enc.encode(log || "");
+    const n = Math.min(bytes.length, cap);
+    if (n > 0) new Uint8Array(ex.memory.buffer, ptr, n).set(bytes.subarray(0, n));
+    return n;
+  }
+  function call(op, a, b, c, d, e, f6) {
+    a = a >>> 0; b = b >>> 0; c = c >>> 0; d = d >>> 0; e = e >>> 0; f6 = f6 >>> 0;
+    switch (op) {
+      case 1: sh.set(a, gl.createShader(b | 0)); return 0;
+      case 2: gl.shaderSource(sh.get(a), rdStr(b, c)); return 0;
+      case 3: gl.compileShader(sh.get(a)); return 0;
+      case 4: return gl.getShaderParameter(sh.get(a), b | 0) ? 1 : 0;
+      case 5: return copyLog(gl.getShaderInfoLog(sh.get(a)), b, c);
+      case 6: pr.set(a, gl.createProgram()); return 0;
+      case 7: gl.attachShader(pr.get(a), sh.get(b)); return 0;
+      case 8: gl.linkProgram(pr.get(a)); return 0;
+      case 9: return gl.getProgramParameter(pr.get(a), b | 0) ? 1 : 0;
+      case 10: return copyLog(gl.getProgramInfoLog(pr.get(a)), b, c);
+      case 11: gl.useProgram(a ? (pr.get(a) || null) : null); return 0;
+      case 12: return gl.getAttribLocation(pr.get(a), rdStr(b, c)) >>> 0;
+      case 13: {
+        const l = gl.getUniformLocation(pr.get(a), rdStr(b, c));
+        if (!l) return 0xffffffff;
+        const h = nextLoc++;
+        loc.set(h, l); return h;
+      }
+      case 14: gl.enableVertexAttribArray(a | 0); return 0;
+      case 15: gl.vertexAttribPointer(a | 0, b | 0, c | 0, d !== 0, e | 0, f6 | 0); return 0;
+      case 16: buf.set(a, gl.createBuffer()); return 0;
+      case 17: gl.bindBuffer(a | 0, b ? (buf.get(b) || null) : null); return 0;
+      case 18: gl.bufferData(a | 0, new Float32Array(ex.memory.buffer, b, c >> 2), d | 0); return 0;
+      case 19: gl.bufferData(a | 0, new Uint16Array(ex.memory.buffer, b, c >> 1), d | 0); return 0;
+      case 20: gl.uniformMatrix4fv(L(a), b !== 0, new Float32Array(ex.memory.buffer, c, 16)); return 0;
+      case 21: gl.uniform3f(L(a), f(b), f(c), f(d)); return 0;
+      case 22: gl.uniform3fv(L(a), new Float32Array(ex.memory.buffer, b, 3)); return 0;
+      case 23: gl.uniform4fv(L(a), new Float32Array(ex.memory.buffer, b, c)); return 0;
+      case 24: gl.uniform2f(L(a), f(b), f(c)); return 0;
+      case 25: gl.uniform1f(L(a), f(b)); return 0;
+      case 26: gl.uniform1i(L(a), b | 0); return 0;
+      case 27: gl.clearColor(f(a), f(b), f(c), f(d)); return 0;
+      case 28: gl.clear(a | 0); return 0;
+      case 29: gl.enable(a | 0); return 0;
+      case 30: gl.disable(a | 0); return 0;
+      case 31: gl.viewport(a | 0, b | 0, c | 0, d | 0); return 0;
+      case 32: gl.drawElements(a | 0, b | 0, c | 0, d | 0); return 0;
+      case 33: gl.drawArrays(a | 0, b | 0, c | 0); return 0;
+      default: return 0;
+    }
+  }
+  return { call, reset };
+}
+
 function stepFrame(mask) {
   ex.lila_input_set(mask >>> 0);
   ex.lila_frame();
@@ -145,6 +231,7 @@ function stepFrame(mask) {
 
 function draw() {
   if (!ex) return;
+  if (glReal) return; // real WebGL context already holds the frame
   const ptr = ex.lila_js_frame_ptr();
   if (!ptr) fail("the JS runtime frame is not available");
   const src = new Uint8Array(ex.memory.buffer, ptr, w * h * 3);
@@ -202,6 +289,7 @@ function readState() {
     width: w,
     height: h,
     jsActive,
+    glReal: glReal === true,
     stateHash: stateHashHex(),
     glTrace: glTraceOn(),
     glCalls: glTraceOn() ? (ex.lila_js_gltrace_count() >>> 0) : 0,
@@ -247,8 +335,20 @@ function drawFrame() {
 async function initEngine() {
   if (!wasmBytesCache) wasmBytesCache = await fetchBytes(wasmUrl);
   if (!cartBytesCache) cartBytesCache = await fetchBytes(cartUrl);
-  const mod = await WebAssembly.instantiate(wasmBytesCache, {});
+  if (glReal && !realGl) {
+    const attrs = { alpha: true, antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" };
+    realGl = cv.getContext("webgl2", attrs) || cv.getContext("webgl", attrs);
+    if (!realGl) fail("no real WebGL context (webgl2/webgl) available");
+  }
+  const imports = glReal ? { env: { lila_gl_bridge: (op, a, b, c, d, e, f6) => glBridge.call(op, a, b, c, d, e, f6) } } : {};
+  const mod = await WebAssembly.instantiate(wasmBytesCache, imports);
   ex = mod.instance.exports;
+  if (glReal) {
+    if (typeof ex.lila_js_glreal_set !== "function") fail("wasm is not the DOMJS_GLREAL build (use lila_domjs_glreal.wasm)");
+    if (!glBridge) glBridge = makeGlBridge(realGl);
+    glBridge.reset();
+    ex.lila_js_glreal_set(1);
+  }
   for (const need of [
     "memory", "lila_init", "lila_frame", "lila_input_set",
     "lila_blob_ptr", "lila_mem_ptr", "lila_state_hash",
@@ -267,9 +367,9 @@ async function initEngine() {
   w = ex.lila_js_frame_w();
   h = ex.lila_js_frame_h();
   if (!(w > 0 && h > 0)) fail(`bad JS frame size ${w}x${h}`);
-  cv.width = w;
-  cv.height = h;
-  rgba = new Uint8ClampedArray(w * h * 4);
+  if (cv.width !== w) cv.width = w; // no resize in real mode: keeps the GL context
+  if (cv.height !== h) cv.height = h;
+  if (!glReal) rgba = new Uint8ClampedArray(w * h * 4);
   scratch = ex.memory.grow(1) * 65536;
   framesRun = 0;
   held = 0; tap = 0;
@@ -278,7 +378,7 @@ async function initEngine() {
 async function boot() {
   window.__JS_HOST__ = { ready: false };
   await initEngine();
-  statusEl.textContent = `wasm ABI ${ex.lila_version()} · ${w}x${h} · ${jsActive ? "browser-JS runtime" : "?"}`;
+  statusEl.textContent = `wasm ABI ${ex.lila_version()} · ${w}x${h} · ${jsActive ? "browser-JS runtime" : "?"} · ${glReal ? "real WebGL" : "software raster"}`;
 
   if (compareMode) {
     window.__JS_COMPARE__ = {

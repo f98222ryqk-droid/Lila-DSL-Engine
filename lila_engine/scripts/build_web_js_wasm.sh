@@ -12,15 +12,19 @@
 # `runtime/src/engine_config.zig` are left byte-identical (the config is
 # restored on exit).
 #
-# Usage: scripts/build_web_js_wasm.sh [--trace] [out.wasm]
-#   --trace  build with the DOMJS_TRACE knob on (web/lila_domjs_trace.wasm);
-#            the default build stays without trace code.
+# Usage: scripts/build_web_js_wasm.sh [--trace|--glreal] [out.wasm]
+#   --trace   build with the DOMJS_TRACE knob on (web/lila_domjs_trace.wasm);
+#             the default build stays without trace code.
+#   --glreal  build with the DOMJS_GLREAL knob on (web/lila_domjs_glreal.wasm);
+#             adds the env.lila_gl_bridge import for a real WebGL context.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 ZIG="${ZIG:-$(command -v zig || echo "$HOME/.local/zig/zig")}"
 TRACE=0
+GLREAL=0
 if [ "${1:-}" = "--trace" ]; then TRACE=1; shift; fi
+if [ "${1:-}" = "--glreal" ]; then GLREAL=1; shift; fi
 OUT="${1:-$ROOT/web/lila_domjs.wasm}"
 case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 CFG="$ROOT/runtime/src/engine_config.zig"
@@ -42,6 +46,7 @@ trap restore EXIT
     apply_override max_instr=400000
     apply_override max_pool=65535
     if [ "$TRACE" = "1" ]; then apply_override domjs_trace=1; fi
+    if [ "$GLREAL" = "1" ]; then apply_override domjs_glreal=1; fi
     engine_write_config web_js "$CFG"
 )
 
@@ -53,6 +58,8 @@ restore
 trap - EXIT
 if [ "$TRACE" = "1" ]; then
     echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+trace: mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535 domjs_trace=1)"
+elif [ "$GLREAL" = "1" ]; then
+    echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+glreal: mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535 domjs_glreal=1)"
 else
     echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js: mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535)"
 fi

@@ -178,20 +178,27 @@ specific assertion `verdict is DIFF and matches the measured numbers` fails.
 
 `transpiled_calls` opens the default `web/turbo_compare.html` (right side =
 transpiled cart on `web/lila_domjs_trace.wasm`) and runs frames 0, 60 and 150
-with the shared map seed/input. It pins the traced wasm (1,098,310 B, sha256
-`96b104f0...`), then for each frame reads both tracers' call counts, per-frame
-FNV-1a-32 digests and whole-frame canonical JSON-lines streams through
+with the shared map seed/input. Slice D: the trace wasm is built on demand by
+`scripts/test_browser_pages.sh` (`build_web_js_wasm.sh --trace`, gitignored);
+the leg asserts the module is the trace build and not the committed default.
+For each frame it reads both tracers' call counts, per-frame FNV-1a-32 digests
+and whole-frame canonical JSON-lines streams through
 `window.__COMPARE__.callStream("original"|"transpiled")`. Independently in the
 gate it recomputes the digest over each stream's UTF-8 bytes, the identical
 prefix count, the first divergent record (index/side/method) and the record
-diff; asserts the page's numbers equal the independent result; asserts call
-counts and the WebGL method sequence are equal (no missing/extra method, no
-`unknown` records); asserts every differing record is a float payload
-(`uniformMatrix4fv`, `uniform3fv`, `uniform4fv`, `uniform1f/2f/3f`,
-`bufferData`) with identical non-float arguments; asserts the frame-0 record
-shape (4 `shaderSource`: 3 first-sight full texts + 1 repeat with len+fnv
-only, 42 `bufferData`, `clear`, 4 `createShader`, >50 `drawElements`); asserts HUD equality; and
-asserts the pinned table:
+diff; asserts the page's numbers equal the independent result; asserts the
+two-part verdict: **(a) `STRUCT-MATCH`** — equal call counts, same call
+order, same method at every index, every non-float argument, shader source
+bytes, draw granularity, no `unknown` records; **(b) float budget** — every
+non-`uModel` float field differs by at most 8 ULP at field magnitude scale
+(measured max 1 / 1 / 5 ULP, over-1 counts 0 / 0 / 2), while `uModel` matrices
+are asserted against pinned measured bounds 1 / 35 / 4900 ULP (measured 1 /
+34.063 / 4895.545 ULP, over-1 0/95/225; a strict 8 ULP bound on all fields
+would fail on `uModel` due to rotation drift on long translation levers).
+`bufferData` float payload is fnv-only (18/0/0 diffs reported separately).
+It also asserts the frame-0 record shape (4 `shaderSource`: 3 first-sight full
+texts + 1 repeat with len+fnv only, 42 `bufferData`, `clear`, 4
+`createShader`, >50 `drawElements`), HUD equality, and the pinned table:
 
 | Frame | original / transpiled calls | identical records | first divergence | digests (orig / transpiled) | verdict |
 |---|---|---|---|---|---|
@@ -206,12 +213,32 @@ otherwise `CALLS-DIFF` with the first divergence. `CALLS-DIFF` here is
 value-level float precision (f64-then-round in the original vs f32 in the
 transpiled runtime), documented in `docs/TURBO_COMPARE.md` Part 2 Slice C.
 
-Sabotage twin: the server serves `web/js_cart.html` with `glTrace()`'s text
-corrupted on the transpiled side only (`"kind":35633` -> `"kind":35632`).
-The gate asserts the mutation landed (served + marker) and the leg fails on
-`transpiled calls frame 0: first divergence is the measured #75 (both)
-bufferData` (the first divergence moves to #0 (both) `createShader` with the
-corrupted value).
+Sabotage twins (Slice D): (1) structural — served `web/js_cart.html` drops the
+last `drawElements` record from the transpiled trace text; the gate asserts it
+landed (served 1x + marker) and the leg fails `transpiled calls frame 0:
+STRUCT-MATCH`; (2) float — served `web/js_cart.html` adds 1e-3 to the first
+`uniformMatrix4fv` element in the transpiled trace text; landed 1x and the leg
+fails the `float budget` assertion.
+
+## Transpiled pixels real leg (Part 2 Slice D, real WebGL context)
+
+`transpiled_pixels_real` opens `/repo/web/turbo_compare.html?gl=real` (right
+side `js_cart.html?gl=real&...&wasm=lila_domjs_glreal.wasm`; the gate builds
+`web/lila_domjs_glreal.wasm` on demand with `--glreal`, gitignored) and runs
+frames 0, 60 and 150 with seed 7. Both canvases are rasterized by the same
+SwiftShader/ANGLE renderer with the in-canvas overlay off. At each frame it
+asserts the right canvas used the real context (`lilaGlReal === true`), HUD
+DOM numbers equal, and identical canvas pixel fraction at or above the pinned
+floor: frame 0 100%, frame 60 100%, frame 150 99.9984%. Measured: 100.0000%
+(196,608 px, diff 0, max delta 0, mean abs 0), 100.0000% (same), 99.9985%
+(196,605 px, 3 diff, max delta 25, mean abs 0.0002). Logs `MEASURED
+transpiled pixels real frame N`.
+
+Sabotage twin: served `web/js_cart.html` bridge defers the last draw of each
+frame and drops it at the next clear; landed 1x and frame 0 identical pixels
+fall to 94.2413% (< 100% floor), killing the frame 0 floor assertion (all
+three floor assertions fail). The sabotage loop supports extra jobs per leg:
+14 legs, 15 sabotage jobs.
 
 ## Transpiled compare leg (Part 2 Slice B, shared map)
 

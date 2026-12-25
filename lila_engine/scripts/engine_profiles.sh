@@ -12,11 +12,12 @@
 # --profile (the P24 stress carts need big/huge; the pair/4096 yardsticks
 # would not even LOAD on default, so whole-game AOT had no profile story).
 
-KNOBS="lua audio audio_fx ogg opus audio_sink mem_mb max_types max_ent max_verts max_instances max_instr max_sprites max_texts max_anims max_fns max_pool max_tracks max_sfx max_wide_tbl max_locales zbuffer3d gamma_blend light3d fog3d sky_dusk dither vignette starfield asset_mb physics_joints navmesh skel_anim gltf_mesh mesh_draw domjs_trace"
+KNOBS="lua audio audio_fx ogg opus audio_sink mem_mb max_types max_ent max_verts max_instances max_instr max_sprites max_texts max_anims max_fns max_pool max_tracks max_sfx max_wide_tbl max_locales zbuffer3d gamma_blend light3d fog3d sky_dusk dither vignette starfield asset_mb physics_joints navmesh skel_anim gltf_mesh mesh_draw domjs_trace domjs_glreal"
 
 load_profile() {
   P_lua=0
   P_domjs_trace=0
+  P_domjs_glreal=0
   P_audio=0
   P_audio_fx=0
   P_ogg=0
@@ -184,5 +185,7 @@ pub const LUA: bool = $([ "$P_lua" = "1" ] && echo true || echo false);
 /// (dom_gl.zig; records go to OutArena .gltrace, outside c.mem and the
 /// state hash). Off by default: the shipped wasm carries no trace code.
 pub const DOMJS_TRACE: bool = $([ "$P_domjs_trace" = "1" ] && echo true || echo false);
+/// Slice D: real-context bridge build knob (dom_js.zig). Off by default.
+pub const DOMJS_GLREAL: bool = $([ "$P_domjs_glreal" = "1" ] && echo true || echo false);
 EOF
 }
