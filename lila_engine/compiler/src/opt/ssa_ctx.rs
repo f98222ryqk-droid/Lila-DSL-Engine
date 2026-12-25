@@ -786,6 +786,7 @@ fn sabotage_cv(cv: ConstVal) -> Option<ConstVal> {
         }
         ConstVal::Q32_32(v) => ConstVal::Q32_32(v.wrapping_add(1 << 24)),
         ConstVal::Handle(_) => return None,
+        ConstVal::F64(_) => return None,
     })
 }
 

@@ -548,7 +548,7 @@ pub fn main(init: std.process.Init) !void {
     var js_ppm_sample_n: usize = 0;
     var js_events_path: ?[]const u8 = null;
     var js_dom_dump = false;
-    var js_dump_sample_list: [16]u32 = undefined;
+    var js_dump_sample_list: [4096]u32 = undefined;
     var js_dump_sample_n: usize = 0;
     // B1/B2 textured-mesh gate knobs: --tex-ppm FILE renders the last captured
     // frame through the texture rasterizer; --tex-flat disables sampling;

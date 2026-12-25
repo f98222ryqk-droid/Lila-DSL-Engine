@@ -2273,6 +2273,14 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop());
             push64(ff.f64_sqrt(mk64(l, h)));
         },
+        c.OP_F64_SIN => {
+            const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop());
+            push64(ff.f64_sin(mk64(l, h)));
+        },
+        c.OP_F64_COS => {
+            const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop());
+            push64(ff.f64_cos(mk64(l, h)));
+        },
         c.OP_F64_EQ => push(if (f64cmp(ff.f64_eq)) 1 else 0),
         c.OP_F64_NE => push(if (f64cmp(ff.f64_ne)) 1 else 0),
         c.OP_F64_LT => push(if (f64cmp(ff.f64_lt)) 1 else 0),

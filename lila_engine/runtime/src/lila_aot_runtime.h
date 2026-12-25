@@ -355,6 +355,8 @@ uint64_t lila_f64_sub(uint64_t a, uint64_t b);
 uint64_t lila_f64_mul(uint64_t a, uint64_t b);
 uint64_t lila_f64_div(uint64_t a, uint64_t b);
 uint64_t lila_f64_sqrt(uint64_t a);
+uint64_t lila_f64_sin(uint64_t a);
+uint64_t lila_f64_cos(uint64_t a);
 int32_t  lila_f64_eq(uint64_t a, uint64_t b);
 int32_t  lila_f64_ne(uint64_t a, uint64_t b);
 int32_t  lila_f64_lt(uint64_t a, uint64_t b);

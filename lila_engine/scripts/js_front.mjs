@@ -123,6 +123,12 @@ function f32Lit(n) {
   if (!s.includes('.')) s += '.0';
   return s + 'f';
 }
+function isUndefinedLiteral(n) {
+  if (!n) return false;
+  if (n.type === 'Identifier' && n.name === 'undefined') return true;
+  if (n.type === 'UnaryExpression' && n.operator === 'void') return true;
+  return false;
+}
 const UNDEF = () => J(1, 5, '0.0f');
 const TRUE_EXPR = () => J(0, 11, '0.0f', '0.0f');
 const FALSE_EXPR = () => J(0, 9, '0.0f', '1.0f');
@@ -974,6 +980,9 @@ TOP.needsExceptionLowering = topNeedsExceptionLowering;
 
 const nodeScope = new WeakMap();
 const outerScopeMap = new WeakMap();
+const nodeScopeOf = new WeakMap();
+const nodeFnOf = new WeakMap();
+const allNodes = [];
 let bindSeq = 0;
 function makeScope(parent, ownerFn) { return { parent, ownerFn, bindings: new Map() }; }
 const topScope = makeScope(null, TOP);
@@ -1151,6 +1160,7 @@ function resolveBinding(scope, name) {
 (function captureWalk(node, scope, fi) {
   if (!node || typeof node !== 'object') return;
   if (Array.isArray(node)) { for (const x of node) captureWalk(x, scope, fi); return; }
+  if (!nodeScopeOf.has(node)) { nodeScopeOf.set(node, scope); nodeFnOf.set(node, fi); allNodes.push(node); }
   if (node.type === 'Program') { for (const s of node.body) captureWalk(s, topScope, TOP); return; }
   if (node.type === 'BlockStatement') {
     const s = nodeScope.get(node) || scope;
@@ -1256,6 +1266,532 @@ for (const fi of fis) {
 }
 const topFrame = { isTop: true, hasFrame: false, nBaseSlots: 0, nextSlot: 0, maxSlot: 0, bindings: [], needsExceptionLowering: TOP.needsExceptionLowering };
 
+// ---------------------------------------------------------------- Slice E1: f64 sink promotion analysis
+// Static backward dataflow from WebGL float sinks (uniformMatrix4fv,
+// uniform2fv/3fv/4fv and bufferData Float32Array payloads) through pure
+// arithmetic chains (add/sub/mul/div/sqrt/negate/select, local assignments
+// and reassignments, object-field accumulators). Arrays (plain and typed)
+// and DOM/JS calls are f32 boundaries: values stored into a sink array or
+// passed to a call are rounded to f32 there. This pass only decides which
+// storage locations and expressions are computed in f64; codegen below emits
+// the f64 operations.
+const qBind = new Set(), cBind = new Set();
+const qFields = new Set(), cFields = new Set();
+const qFnRet = new Set(), cFnRet = new Set();
+const qNodes = new WeakSet(), cNodes = new WeakSet();
+const qFieldBypass = new Set();
+const nestedFieldNodes = [];
+const fnByBinding = new Map(), methodByObjBinding = new Map();
+const refBindings = new Set();
+const conciseLog = !!(process.env.JS_FRONT_PROMOTE_DEBUG);
+function bOf(id) {
+  if (!id || id.type !== 'Identifier') return null;
+  const sc = nodeScopeOf.get(id) || topScope;
+  return resolveBinding(sc, id.name);
+}
+function isFnNode(n) { return n && (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression'); }
+function refSyntactic(n) {
+  if (!n) return false;
+  switch (n.type) {
+    case 'ObjectExpression': case 'ArrayExpression': case 'FunctionExpression': case 'ArrowFunctionExpression':
+    case 'NewExpression': case 'ThisExpression': case 'ClassExpression': case 'TemplateLiteral':
+      return true;
+    case 'Literal': return !(typeof n.value === 'number');
+    case 'Identifier': {
+      const b = bOf(n);
+      if (!b) return true;
+      return b.kind === 'func' || b.kind === 'funcself' || refBindings.has(b) || cBind.has(b);
+    }
+    default: return false;
+  }
+}
+// Map bindings to the function they hold; map object-literal bindings to their methods.
+for (const n of allNodes) {
+  if (n.type === 'FunctionDeclaration' && n.id) {
+    const b = bOf(n.id), fi = fnMap.get(n);
+    if (b && fi) fnByBinding.set(b, fi);
+  }
+  if (n.type === 'VariableDeclaration') {
+    for (const d of n.declarations) {
+      if (!d.init) continue;
+      const b = d.id.type === 'Identifier' ? bOf(d.id) : null;
+      if (isFnNode(d.init)) { const fi = fnMap.get(d.init); if (b && fi) fnByBinding.set(b, fi); }
+      if (b && refSyntactic(d.init)) refBindings.add(b);
+      if (b && d.init.type === 'ObjectExpression') {
+        const mm = new Map();
+        for (const p of d.init.properties) {
+          if (p.type === 'Property' && p.kind === 'init' && !p.computed && p.value && isFnNode(p.value)) {
+            const key = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
+            const fi = fnMap.get(p.value); if (fi) mm.set(key, fi);
+          }
+        }
+        if (mm.size) methodByObjBinding.set(b, mm);
+      }
+    }
+  }
+  if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier') {
+    const b = bOf(n.left);
+    if (b && isFnNode(n.right)) { const fi = fnMap.get(n.right); if (fi) fnByBinding.set(b, fi); }
+    if (b && refSyntactic(n.right)) refBindings.add(b);
+  }
+}
+const indexedBindings = new Set();
+for (const n of allNodes) {
+  if (n.type === 'MemberExpression' && n.computed && n.object && n.object.type === 'Identifier') {
+    const b = bOf(n.object); if (b) indexedBindings.add(b);
+  }
+}
+// A binding used as an object/receiver or callee is a reference, never a number.
+for (const n of allNodes) {
+  if (n.type === 'MemberExpression' && n.object && n.object.type === 'Identifier') {
+    const b = bOf(n.object); if (b) refBindings.add(b);
+  }
+  if ((n.type === 'CallExpression' || n.type === 'NewExpression') && n.callee && n.callee.type === 'Identifier') {
+    const b = bOf(n.callee); if (b) refBindings.add(b);
+  }
+}
+let refChanged = true;
+while (refChanged) {
+  refChanged = false;
+  for (const n of allNodes) {
+    if (n.type === 'VariableDeclaration') for (const d of n.declarations) {
+      if (d.init && d.id.type === 'Identifier') { const b = bOf(d.id); if (b && !refBindings.has(b) && refSyntactic(d.init)) { refBindings.add(b); refChanged = true; } }
+    }
+    if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier' && refSyntactic(n.right)) { const b = bOf(n.left); if (b && !refBindings.has(b)) { refBindings.add(b); refChanged = true; } }
+  }
+}
+function mathProp(callee) {
+  if (!callee || callee.type !== 'MemberExpression' || callee.computed || callee.object.type !== 'Identifier') return null;
+  if (callee.object.name !== 'Math') return null;
+  if (resolveBinding(nodeScopeOf.get(callee.object) || topScope, 'Math')) return null;
+  return callee.property.name;
+}
+function resolveTarget(call) {
+  const c = call.callee;
+  if (!c) return null;
+  const sc = nodeScopeOf.get(call) || topScope;
+  if (c.type === 'Identifier') {
+    const b = resolveBinding(sc, c.name);
+    const fi = b ? fnByBinding.get(b) : null;
+    return fi ? { fn: fi } : null;
+  }
+  if (c.type === 'MemberExpression' && !c.computed) {
+    const mp = mathProp(c);
+    if (mp) return { math: mp };
+    if (c.object.type === 'Identifier') {
+      const b = resolveBinding(sc, c.object.name);
+      const mm = b && methodByObjBinding.get(b);
+      if (mm && mm.has(c.property.name)) return { fn: mm.get(c.property.name) };
+    }
+  }
+  return null;
+}
+function markLhsQ(lhs) {
+  if (!lhs) return;
+  if (lhs.type === 'Identifier') { const b = bOf(lhs); if (b) qBind.add(b); }
+  else if (lhs.type === 'MemberExpression' && !lhs.computed && lhs.property.type === 'Identifier') { if (!qFieldBypass.has(lhs)) qFields.add(lhs.property.name); }
+}
+function markLhsC(lhs) {
+  if (!lhs) return;
+  if (lhs.type === 'Identifier') { const b = bOf(lhs); if (b) cBind.add(b); }
+  else if (lhs.type === 'MemberExpression' && !lhs.computed && lhs.property.type === 'Identifier') cFields.add(lhs.property.name);
+}
+function looksRef(n) {
+  if (!n) return false;
+  if (refSyntactic(n)) return true;
+  if (n.type === 'CallExpression') return !mathProp(n.callee);
+  if (n.type === 'MemberExpression') {
+    if (!n.computed && n.property.type === 'Identifier') return cFields.has(n.property.name);
+    return isCExpr(n);
+  }
+  if (n.type === 'UnaryExpression' || n.type === 'BinaryExpression' || n.type === 'UpdateExpression') return false;
+  return false;
+}
+function isCExpr(n) {
+  if (!n) return false;
+  if (cNodes.has(n)) return true;
+  switch (n.type) {
+    case 'Identifier': { const b = bOf(n); return !!(b && cBind.has(b)); }
+    case 'MemberExpression':
+      if (!n.computed && n.property.type === 'Identifier') return cFields.has(n.property.name);
+      return isCExpr(n.object);
+    case 'AssignmentExpression': return isCExpr(n.right);
+    case 'ConditionalExpression': return isCExpr(n.consequent) || isCExpr(n.alternate);
+    case 'LogicalExpression': return isCExpr(n.left) || isCExpr(n.right);
+    case 'SequenceExpression': return isCExpr(n.expressions[n.expressions.length - 1]);
+    case 'ParenthesizedExpression': case 'ChainExpression': return isCExpr(n.expression);
+    default: return false;
+  }
+}
+function demandQ(n) {
+  if (!n || typeof n !== 'object' || Array.isArray(n)) return;
+  if (qNodes.has(n)) return;
+  qNodes.add(n);
+  switch (n.type) {
+    case 'Identifier': { const b = bOf(n); if (b && !(b.kind === 'func' || b.kind === 'funcself') && !refBindings.has(b)) qBind.add(b); break; }
+    case 'MemberExpression':
+      if (qFieldBypass.has(n)) break;
+      if (!n.computed && n.property.type === 'Identifier') {
+        if (n.property.name === 'length') break;
+        if (n.object.type === 'Identifier' && n.object.name === 'Math' && !resolveBinding(nodeScopeOf.get(n.object) || topScope, 'Math')) break;
+        qFields.add(n.property.name);
+      }
+      break;
+    case 'BinaryExpression':
+      if (['+', '-', '*', '/', '<', '<=', '>', '>=', '==', '!=', '===', '!=='].includes(n.operator)) { demandQ(n.left); demandQ(n.right); }
+      break;
+    case 'UnaryExpression': if (n.operator === '-' || n.operator === '+' || n.operator === '!') demandQ(n.argument); break;
+    case 'ConditionalExpression': demandQ(n.test); demandQ(n.consequent); demandQ(n.alternate); break;
+    case 'LogicalExpression': demandQ(n.left); demandQ(n.right); break;
+    case 'SequenceExpression': if (n.expressions.length) demandQ(n.expressions[n.expressions.length - 1]); break;
+    case 'AssignmentExpression': demandQ(n.right); markLhsQ(n.left); break;
+    case 'UpdateExpression': markLhsQ(n.argument); break;
+    case 'CallExpression': {
+      const t = resolveTarget(n);
+      if (t && t.fn) qFnRet.add(t.fn);
+      else if (t && t.math) for (const a of n.arguments) demandQ(a);
+      break;
+    }
+    case 'ParenthesizedExpression': case 'ChainExpression': demandQ(n.expression); break;
+    case 'AwaitExpression': demandQ(n.argument); break;
+    default: break;
+  }
+}
+function demandC(n) {
+  if (!n || typeof n !== 'object' || Array.isArray(n)) return;
+  if (cNodes.has(n)) return;
+  cNodes.add(n);
+  switch (n.type) {
+    case 'Identifier': { const b = bOf(n); if (b) cBind.add(b); break; }
+    case 'MemberExpression': if (!n.computed && n.property.type === 'Identifier') cFields.add(n.property.name); else demandC(n.object); break;
+    case 'ConditionalExpression': demandC(n.consequent); demandC(n.alternate); break;
+    case 'LogicalExpression': demandC(n.left); demandC(n.right); break;
+    case 'SequenceExpression': if (n.expressions.length) demandC(n.expressions[n.expressions.length - 1]); break;
+    case 'AssignmentExpression': demandC(n.right); markLhsC(n.left); break;
+    case 'CallExpression': { const t = resolveTarget(n); if (t && t.fn) cFnRet.add(t.fn); break; }
+    case 'NewExpression': if (n.arguments && n.arguments[0]) { const a = n.arguments[0]; if (a.type === 'ArrayExpression' || (a.type !== 'Literal')) demandC(a); } break;
+    case 'ArrayExpression': for (const el of n.elements) { if (!el) continue; if (looksRef(el)) demandC(el); else demandQ(el); } break;
+    case 'ObjectExpression': for (const p of n.properties) if (p.type === 'Property' && p.value && looksRef(p.value)) demandC(p.value); break;
+    case 'ParenthesizedExpression': case 'ChainExpression': demandC(n.expression); break;
+    default: break;
+  }
+}
+function propName(p) {
+  if (!p || p.computed) return null;
+  if (p.key.type === 'Identifier') return p.key.name;
+  if (p.key.type === 'Literal' && typeof p.key.value === 'string') return p.key.value;
+  return null;
+}
+const SINK_CALLS = new Set(['uniformMatrix4fv', 'uniform2fv', 'uniform3fv', 'uniform4fv']);
+// Per-access exclusions: a field name is promoted, but an access that holds a
+// non-numeric reference (array/object/function, e.g. new Float32Array(d.v) or
+// the {v, i} object literal) must stay on the normal JS object path.
+for (const n of allNodes) {
+  if (n.type === 'NewExpression') {
+    for (const a of n.arguments) {
+      if (a && a.type === 'MemberExpression' && !a.computed && a.property.type === 'Identifier') qFieldBypass.add(a);
+    }
+  }
+  if (n.type === 'Property' && !n.computed && n.value) {
+    const key = n.key.type === 'Identifier' ? n.key.name : (typeof n.key.value === 'string' ? n.key.value : null);
+    if (key) {
+      const v = n.value;
+      if (looksRef(v) || v.type === 'ArrayExpression' || v.type === 'ObjectExpression' || v.type === 'FunctionExpression' || v.type === 'ArrowFunctionExpression' || v.type === 'NewExpression' || v.type === 'CallExpression') qFieldBypass.add(n);
+    }
+  }
+  if (n.type === 'MemberExpression' && !n.computed && n.property.type === 'Identifier' && n.object && n.object.type === 'MemberExpression') { qFieldBypass.add(n); nestedFieldNodes.push(n); }
+}
+const unsafeFields = new Set();
+function fieldNameOf(l) {
+  if (!l) return null;
+  if (l.type === 'MemberExpression' && !l.computed && l.property.type === 'Identifier' && !l.optional) return l.property.name;
+  return null;
+}
+function clearlyNonNumeric(n) {
+  if (!n) return false;
+  if (n.type === 'Literal') return typeof n.value === 'string';
+  if (n.type === 'Identifier') return refBindings.has(bOf(n));
+  if (n.type === 'ObjectExpression' || n.type === 'ArrayExpression' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression' || n.type === 'NewExpression') return true;
+  if (n.type === 'CallExpression') { const t = resolveTarget(n); return !(t && (t.fn || t.math)); }
+  if (n.type === 'ParenthesizedExpression' || n.type === 'ChainExpression') return clearlyNonNumeric(n.expression);
+  return false;
+}
+for (const n of allNodes) {
+  if (n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression') {
+    const f = fieldNameOf(n.left);
+    if (f && clearlyNonNumeric(n.right)) unsafeFields.add(f);
+  }
+  if (n.type === 'Property' && n.value) {
+    const key = !n.computed ? (n.key.type === 'Identifier' ? n.key.name : (typeof n.key.value === 'string' ? n.key.value : null)) : null;
+    if (key && clearlyNonNumeric(n.value)) unsafeFields.add(key);
+  }
+}
+function targetIsQ(l, node) {
+  if (!l) return false;
+  if (l.type === 'Identifier') { const b = bOf(l); return !!(b && qBind.has(b)); }
+  if (l.type === 'MemberExpression' && !l.computed && l.property.type === 'Identifier')
+    return !qFieldBypass.has(l) && qFields.has(l.property.name);
+  if (l.type === 'MemberExpression' && l.computed) return !!node.qCompound;
+  return false;
+}
+function hasQWrite(n) {
+  if (!n || typeof n !== 'object' || Array.isArray(n)) return false;
+  if (isFnNode(n)) return false;
+  if (n.type === 'AssignmentExpression' && targetIsQ(n.left, n)) return true;
+  if (n.type === 'UpdateExpression' && targetIsQ(n.argument, n)) return true;
+  if (n.type === 'ReturnStatement' && qFnRet.has(nodeFnOf.get(n))) return true;
+  for (const k in n) {
+    if (k === 'type' || k === 'loc' || k === 'start' || k === 'end' || k === 'scope' || k === 'funcScope') continue;
+    const v = n[k];
+    if (!v || typeof v !== 'object') continue;
+    if (Array.isArray(v)) { for (const x of v) if (hasQWrite(x)) return true; }
+    else if (hasQWrite(v)) return true;
+  }
+  return false;
+}
+let changed = true, iter = 0;
+while (changed && iter < 200) {
+  changed = false; iter++;
+  // A nested member access (e.g. ramps[i].z) starts bypassed so it cannot
+  // promote a new field name. Once its field name IS promoted through other
+  // accesses, drop the bypass: every write must update the __qf side table
+  // with the same f64 value that alias reads (callbacks, other functions)
+  // use. Without this, ramps[i].z += ... wrote only the plain property and
+  // left a stale __qf value, so rampComing() never saw the ramp move.
+  for (const n of nestedFieldNodes) if (qFields.has(n.property.name) && qFieldBypass.has(n)) { qFieldBypass.delete(n); changed = true; }
+  const before = [qBind.size, cBind.size, qFields.size, cFields.size, qFnRet.size, cFnRet.size];
+  for (const fi of fis) {
+    if (fi.node.body && fi.node.body.type !== 'BlockStatement') {
+      if (qFnRet.has(fi)) demandQ(fi.node.body);
+      if (cFnRet.has(fi)) demandC(fi.node.body);
+    }
+  }
+  for (const n of allNodes) {
+    switch (n.type) {
+      case 'CallExpression': {
+        const c = n.callee;
+        if (c && c.type === 'MemberExpression' && !c.computed && c.property.type === 'Identifier') {
+          const pn = c.property.name;
+          if (SINK_CALLS.has(pn)) {
+            const arg = pn === 'uniformMatrix4fv' ? n.arguments[2] : n.arguments[1];
+            if (arg) demandC(arg);
+          }
+          if (pn === 'bufferData' && n.arguments[1] && n.arguments[1].type === 'NewExpression') {
+            const nc = n.arguments[1].callee;
+            if (nc && nc.type === 'Identifier' && nc.name === 'Float32Array') demandC(n.arguments[1]);
+          }
+          if (pn === 'push' && isCExpr(c.object)) {
+            for (const a of n.arguments) {
+              if (a.type === 'SpreadElement') continue;
+              if (looksRef(a)) demandC(a); else demandQ(a);
+            }
+          }
+        }
+        const t = resolveTarget(n);
+        if (t && t.fn) {
+          if (qNodes.has(n)) qFnRet.add(t.fn);
+          if (cNodes.has(n)) {
+            cFnRet.add(t.fn);
+            for (const p of t.fn.params) {
+              if (p.type !== 'Identifier') continue;
+              const pb = resolveBinding(t.fn.funcScope, p.name);
+              if (pb && indexedBindings.has(pb)) cBind.add(pb);
+            }
+          }
+          t.fn.params.forEach((p, i) => {
+            if (p.type !== 'Identifier' || i >= n.arguments.length) return;
+            const pb = resolveBinding(t.fn.funcScope, p.name);
+            if (!pb) return;
+            if (qBind.has(pb)) demandQ(n.arguments[i]);
+            if (cBind.has(pb)) demandC(n.arguments[i]);
+          });
+        }
+        break;
+      }
+      case 'VariableDeclaration': {
+        for (const d of n.declarations) {
+          if (!d.init || d.id.type !== 'Identifier') continue;
+          const b = bOf(d.id); if (!b) continue;
+          if (qBind.has(b)) demandQ(d.init);
+          if (cBind.has(b)) demandC(d.init);
+        }
+        break;
+      }
+      case 'AssignmentExpression': {
+        const l = n.left;
+        if (l.type === 'Identifier') {
+          const b = bOf(l);
+          if (b && qBind.has(b)) { demandQ(n.right); qNodes.add(n); }
+          if (b && cBind.has(b)) demandC(n.right);
+        } else if (l.type === 'MemberExpression') {
+          if (!l.computed && l.property.type === 'Identifier') {
+            if (!qFieldBypass.has(l) && qFields.has(l.property.name)) { demandQ(n.right); qNodes.add(n); }
+            if (cFields.has(l.property.name)) demandC(n.right);
+          } else if (isCExpr(l.object)) {
+            demandQ(n.right);
+            if (n.operator !== '=') { n.qCompound = true; qNodes.add(n); }
+          }
+        }
+        break;
+      }
+      case 'UpdateExpression': {
+        const a = n.argument;
+        if (a.type === 'Identifier') { const b = bOf(a); if (b && qBind.has(b)) qNodes.add(n); }
+        else if (a.type === 'MemberExpression' && !a.computed && a.property.type === 'Identifier' && qFields.has(a.property.name)) qNodes.add(n);
+        else if (a.type === 'MemberExpression' && a.computed && isCExpr(a.object)) { qNodes.add(n); n.qCompound = true; }
+        break;
+      }
+      case 'ReturnStatement': {
+        const fi = nodeFnOf.get(n);
+        if (!fi || !n.argument) break;
+        if (qFnRet.has(fi)) demandQ(n.argument);
+        if (cFnRet.has(fi)) demandC(n.argument);
+        break;
+      }
+      case 'Property': {
+        const pn = propName(n);
+        if (pn && n.value && n.value.type !== 'AssignmentPattern' && !qFieldBypass.has(n)) {
+          if (qFields.has(pn)) demandQ(n.value);
+          if (cFields.has(pn)) demandC(n.value);
+        }
+        break;
+      }
+      case 'ArrayExpression': {
+        if (cNodes.has(n)) {
+          for (const el of n.elements) {
+            if (!el || el.type === 'SpreadElement') continue;
+            if (looksRef(el)) demandC(el); else demandQ(el);
+          }
+        }
+        break;
+      }
+      case 'NewExpression': {
+        if (cNodes.has(n) && n.arguments.length) {
+          const a = n.arguments[0];
+          if (a.type === 'ArrayExpression' || looksRef(a)) demandC(a);
+        }
+        break;
+      }
+      case 'IfStatement': {
+        if (hasQWrite(n.consequent) || hasQWrite(n.alternate)) demandQ(n.test);
+        break;
+      }
+      default: break;
+    }
+  }
+  const after = [qBind.size, cBind.size, qFields.size, cFields.size, qFnRet.size, cFnRet.size];
+  for (let i = 0; i < before.length; i++) if (before[i] !== after[i]) changed = true;
+}
+if (process.env.JS_FRONT_SABOTAGE_F32_CHAIN === 'wheelSpin') {
+  let hit = 0;
+  for (const b of [...qBind]) if (b.name === 'wheelSpin') { qBind.delete(b); hit++; }
+  console.error('JS_FRONT_SABOTAGE_F32_CHAIN=wheelSpin forced cart (qBind hits=' + hit + ')');
+}
+for (const f of unsafeFields) if (f !== 'length') qFields.delete(f);
+for (const b of [...qBind]) if (refBindings.has(b)) qBind.delete(b);
+// Codegen layout for the promotion sets.
+const qFieldList = [...qFields].filter(f => f !== 'length');
+const qFieldIdx = new Map(qFieldList.map((f, i) => [f, i]));
+function qCapFor(name) {
+  if (name === 'x' || name === 'z' || name === 'y') return 512;
+  if (name === 'sx' || name === 'sy' || name === 'sz') return 192;
+  if (name === 'ph' || name === 's') return 256;
+  if (name === 't' || name === 'h') return 160;
+  if (name === 'spin' || name === 'steer') return 96;
+  return 64;
+}
+const qFieldCap = qFieldList.map(qCapFor);
+const qFieldQidProp = qFieldList.map(f => String(STR_ID('__qid_' + f)));
+if (process.env.JS_FRONT_QF_DEBUG) for (let i = 0; i < qFieldList.length; i++) console.error('QF ' + i + ' ' + qFieldList[i] + ' prop=' + STR_ID(qFieldList[i]) + ' qidkey=' + qFieldQidProp[i]);
+const qgIndex = new Map();
+for (const b of qBind) {
+  qgIndex.set(b, qgIndex.size);
+  if (process.env.JS_FRONT_QG_DEBUG) console.error('QG ' + (qgIndex.size-1) + ' ' + (b.ownerFn && b.ownerFn.isTop ? 'top:' + b.name : (b.ownerFn ? 'jsf_' + b.ownerFn.fid : '?' + b.name)) + ':' + b.name);
+}
+const promotionActive = qBind.size > 0 || qFields.size > 0;
+const QID_PROP = String(STR_ID('__qid'));
+function qF64Lit(v) {
+  if (!Number.isFinite(v)) dieNode('E1: non-finite f64 literal');
+  let s = Object.is(v, -0) ? '0' : String(v);
+  if (/e/i.test(s)) { const n = Number(s); if (Math.abs(n) >= 1e-4 && Math.abs(n) < 1e21) s = n.toFixed(20).replace(/0+$/, ''); }
+  if (!/[.eE]/.test(s)) s += '.0';
+  if (s.includes('e') || s.includes('E')) return `${s}d`;
+  return `${s}d`;
+}
+// Codegen helpers for the promotion sets.
+function bindingIsQ(b) { return b && qBind.has(b); }
+function bindingIsC(b) { return b && cBind.has(b); }
+function fieldIsQ(name) { return qFields.has(name); }
+function fieldIsC(name) { return cFields.has(name); }
+if (conciseLog) {
+  const who = (b) => {
+    const f = b.ownerFn;
+    if (!f || f === TOP) return 'top:' + b.name;
+    const ln = f.node && f.node.loc ? f.node.loc.start.line : '?';
+    return 'jsf_' + f.fid + '(L' + ln + '):' + b.name;
+  };
+  const fns = (s) => [...s].map(fi => 'jsf_' + fi.fid + '(L' + (fi.node.loc ? fi.node.loc.start.line : '?') + ')').join(' ');
+  console.error('PROMOTE qBind=[' + [...qBind].map(who).join(' ') + ']');
+  console.error('PROMOTE qFields=[' + [...qFields].join(' ') + ']');
+  console.error('PROMOTE cBind=[' + [...cBind].map(who).join(' ') + ']');
+  console.error('PROMOTE cFields=[' + [...cFields].join(' ') + ']');
+  console.error('PROMOTE qFnRet=[' + fns(qFnRet) + ']');
+  console.error('PROMOTE cFnRet=[' + fns(cFnRet) + ']');
+  const calls = allNodes.filter(n => n.type === 'CallExpression');
+  const resolved = calls.filter(n => resolveTarget(n));
+  console.error('PROMOTE iter=' + iter + ' qNodes=' + allNodes.filter(n => qNodes.has(n)).length + ' cNodes=' + allNodes.filter(n => cNodes.has(n)).length + ' fnByBinding=' + fnByBinding.size + ' methodObjs=' + methodByObjBinding.size + ' calls=' + calls.length + ' resolved=' + resolved.length);
+  const ms = [...methodByObjBinding.entries()].slice(0, 3).map(([b, mm]) => (b.name || '?') + ':' + [...mm.keys()].join('/'));
+  console.error('PROMOTE methodMap=' + ms.join(' '));
+  const qc = calls.filter(n => qNodes.has(n)).slice(0, 15).map(n => (n.callee.name || (n.callee.object && n.callee.object.name) || n.callee.type) + '.' + (n.callee.property && n.callee.property.name ? n.callee.property.name : '') + '->' + (resolveTarget(n) ? ((resolveTarget(n).fn ? 'jsf_' + resolveTarget(n).fn.fid : 'math:' + resolveTarget(n).math)) : 'null'));
+  console.error('PROMOTE qCalls=' + qc.join(' '));
+  const sl = scriptText.split('\n');
+  console.error('PROMOTE fns=' + fis.map(fi => 'jsf_' + fi.fid + '@' + (fi.node.loc ? fi.node.loc.start.line : '?') + ':' + (sl[(fi.node.loc ? fi.node.loc.start.line : 1) - 1] || '').trim().slice(0, 34)).join(' | '));
+  if (process.env.JS_FRONT_DBG_FN) {
+    const id = +process.env.JS_FRONT_DBG_FN;
+    for (const n of allNodes) {
+      const f = nodeFnOf.get(n);
+      if (!f || f.fid !== id) continue;
+      if (n.type === 'AssignmentExpression') console.error('DBG assign L' + n.loc.start.line + ' op=' + n.operator + ' lhs=' + n.left.type + ' computed=' + n.left.computed + ' isC=' + (n.left.type === 'MemberExpression' && n.left.computed ? isCExpr(n.left.object) : 'na') + ' qnode=' + qNodes.has(n) + ' rhsQ=' + qNodes.has(n.right));
+      if (n.type === 'VariableDeclaration') for (const d of n.declarations) if (d.id.type === 'Identifier') { const b = bOf(d.id); console.error('DBG var L' + n.loc.start.line + ' ' + d.id.name + ' q=' + (b && qBind.has(b)) + ' c=' + (b && cBind.has(b)) + ' initType=' + (d.init && d.init.type) + ' initQ=' + (d.init && qNodes.has(d.init))); }
+      if (n.type === 'ReturnStatement') console.error('DBG ret L' + n.loc.start.line + ' cFn=' + cFnRet.has(f) + ' qFn=' + qFnRet.has(f));
+    }
+  }
+}
+function qStrid(name) { return STR_ID(name); }
+const QID_NAME = '__qid';
+const qUse = { used: false };
+
+const paramROCache = new WeakMap();
+function paramIsReadOnly(fi, idx) {
+  let arr = paramROCache.get(fi);
+  if (!arr) { arr = fi.params.map(() => null); paramROCache.set(fi, arr); }
+  if (arr[idx] !== null && arr[idx] !== undefined) return arr[idx];
+  let p = fi.params[idx];
+  if (!p) { arr[idx] = false; return false; }
+  if (p.type !== 'Identifier') { arr[idx] = false; return false; }
+  const pb = resolveBinding(fi.funcScope, p.name);
+  if (!pb) { arr[idx] = false; return false; }
+  let safe = true;
+  function walk(node, parent, grand, key) {
+    if (!safe || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { for (const x of node) walk(x, parent, grand, key); return; }
+    if (node !== fi.node && (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression')) return;
+    if (node.type === 'Identifier' && bOf(node) === pb) {
+      const isMemObj = parent && parent.type === 'MemberExpression' && key === 'object' && !parent.computed;
+      if (!isMemObj) { safe = false; return; }
+      if (grand && ((grand.type === 'AssignmentExpression' && grand.left === parent) || (grand.type === 'UpdateExpression' && grand.argument === parent) || (grand.type === 'UnaryExpression' && grand.operator === 'delete' && grand.argument === parent))) { safe = false; return; }
+    }
+    for (const k of Object.keys(node)) {
+      if (k === 'loc' || k === 'start' || k === 'end') continue;
+      const v = node[k];
+      if (v && typeof v === 'object') walk(v, node, parent, k);
+    }
+  }
+  walk(fi.node.body, null, null, null);
+  arr[idx] = safe;
+  return safe;
+}
+
 // ---------------------------------------------------------------- code generator
 class Gen {
   constructor() {
@@ -1299,6 +1835,7 @@ class Gen {
   }
   loadBinding(b, ctx) {
     if (!b) dieNode('internal: unresolved binding');
+    if (promotionActive && qBind.has(b)) return `f32(${this.qLoadBinding(b, ctx)})`;
     if (b.ownerFn === TOP) return J(5, 'g_env', String(b.rootSlot));
     if (b.ownerFn === ctx.fn && !b.captured) return this.scratch(b.slot);
     if (b.ownerFn === ctx.fn && b.captured) return J(5, 'frm', String(b.frameIndex));
@@ -1322,7 +1859,9 @@ class Gen {
   storeBinding(b, valExpr, ctx, out) {
     if (!b) dieNode('internal: store unresolved');
     let storeLine;
-    if (b.ownerFn === TOP) {
+    if (promotionActive && qBind.has(b)) {
+      storeLine = this.qStoreBindingLine(b, `f64(${valExpr})`);
+    } else if (b.ownerFn === TOP) {
       storeLine = CS(6, 'g_env', String(b.rootSlot), valExpr);
     } else if (b.ownerFn === ctx.fn && !b.captured) {
       storeLine = `${this.scratch(b.slot)} = ${valExpr};`;
@@ -1359,6 +1898,512 @@ class Gen {
     return this.scratch(r);
   }
   expr(node, ctx, out) {
+    if (node && qNodes.has(node)) {
+      if (node.type === 'Literal' && typeof node.value !== 'number') return this.exprRaw(node, ctx, out);
+      if (node.type === 'Identifier') {
+        const b = bOf(node) || (ctx.scope ? resolveBinding(ctx.scope, node.name) : null);
+        if (!(b && qBind.has(b))) return this.exprRaw(node, ctx, out);
+      }
+      if (node.type === 'MemberExpression' && ((!node.computed && !node.optional && !qFieldIdx.has(node.property.name)) || qFieldBypass.has(node))) return this.exprRaw(node, ctx, out);
+      return `f32(${this.qexpr(node, ctx, out)})`;
+    }
+    return this.exprRaw(node, ctx, out);
+  }
+  // ---- Slice E1: f64 promoted expressions and storage ----
+  qStorageExpr(b) {
+    if (!b) dieNode('internal: q storage missing binding');
+    if (!qgIndex.has(b)) dieNode('internal: q binding without slot: ' + (b.name || '?'));
+    return `__qg[${qgIndex.get(b)}]`;
+  }
+  qLoadBinding(b, ctx) { return this.qStorageExpr(b); }
+  qStoreBindingLine(b, qval) { return `__qg[${qgIndex.get(b)}] = ${qval};`; }
+  qTempName(slot) { return `qt_${slot}`; }
+  allocQTempName(ctx) {
+    const fi = ctx.fn;
+    if (!fi) dieNode('E1: q temp outside function');
+    if (!fi._qFree) fi._qFree = [];
+    if (fi._qFree.length) return fi._qFree.pop();
+    if (fi._qTempNext === undefined) fi._qTempNext = 0;
+    const idx = fi._qTempNext++;
+    if ((fi._qTempMax || 0) < fi._qTempNext) fi._qTempMax = fi._qTempNext;
+    return `qt_${idx}`;
+  }
+  releaseQTempName(ctx, name) {
+    const fi = ctx.fn;
+    if (!fi || !name || !name.startsWith('qt_')) return;
+    if (!fi._qFree) fi._qFree = [];
+    fi._qFree.push(name);
+  }
+  qTempReset(ctx) {
+    const fi = ctx.fn;
+    if (!fi) return;
+    fi._qTempNext = 0;
+    fi._qFree = [];
+  }
+  collectQLocals(fi) {
+    if (!fi) return;
+    if (!fi._qLocalSlots) fi._qLocalSlots = new Set();
+    for (const b of fi.bindings) if (!b.captured && qBind.has(b)) fi._qLocalSlots.add('ql_' + b.slot);
+    if (fi.node && fi.node.type === 'ArrowFunctionExpression' && false) {}
+  }
+  qTempVal(qexpr, ctx, out) {
+    const name = this.allocQTempName(ctx);
+    out.push(`${name} = ${qexpr};`);
+    return name;
+  }
+  qObjTemp(node, ctx, out) {
+    const oOut = [];
+    const oe = this.expr(node.object, ctx, oOut);
+    for (const s of oOut) out.push(s);
+    const ot = this.allocTemp(ctx);
+    out.push(`${this.scratch(ot)} = ${oe};`);
+    return this.scratch(ot);
+  }
+  qEnsureFieldQid(objT, prop, ctx, out) {
+    const off = qFieldIdx.get(prop);
+    const cap = qFieldCap[off];
+    const qidT = this.allocTemp(ctx);
+    const sct = this.scratch(qidT);
+    out.push(`${sct} = ${J(3, objT, qFieldQidProp[off])};`);
+    out.push(`if (${this.falsy(J(0, 12, sct, UNDEF()))}) {`);
+    out.push(`if (__qc[${off}] < ${cap}) {`);
+    out.push(`${sct} = f32(__qc[${off}]);`);
+    out.push(`__qf${off}[int(${sct})] = 0.0d;`);
+    out.push(`__qc[${off}] = __qc[${off}] + 1;`);
+    out.push(CS(4, objT, qFieldQidProp[off], sct));
+    out.push('}');
+    out.push('}');
+    return sct;
+  }
+  qFieldReadPrepared(ot, qidT, prop, ctx) {
+    const off = qFieldIdx.get(prop);
+    const rt = J(3, ot, String(STR_ID(prop)));
+    return `(${this.truthy(J(0, 12, qidT, UNDEF()))} ? __qf${off}[int(${qidT})] : f64(${rt}))`;
+  }
+  qFieldReadQ(node, ctx, out) {
+    const ot = this.qObjTemp(node, ctx, out);
+    const off = qFieldIdx.get(node.property.name);
+    const qidT = this.allocTemp(ctx);
+    out.push(`${this.scratch(qidT)} = ${J(3, ot, qFieldQidProp[off])};`);
+    return this.qFieldReadPrepared(ot, this.scratch(qidT), node.property.name, ctx);
+  }
+  qFieldStorePrepared(ot, qidT, prop, qval, ctx, out) {
+    const off = qFieldIdx.get(prop);
+    out.push(`if (${this.truthy(J(0, 12, qidT, UNDEF()))}) { __qf${off}[int(${qidT})] = ${qval}; }`);
+    out.push(CS(4, ot, String(STR_ID(prop)), `f32(${qval})`));
+    return `(${qval})`;
+  }
+  qTruthyF64(v) { return `((${v} == ${v}) && (${v} != 0.0d))`; }
+  qAssignExpr(node, ctx, out) {
+    const left = node.left, op = node.operator, compound = op !== '=';
+    const bop = compound ? op.slice(0, -1) : null;
+    if (compound && !['+', '-', '*', '/'].includes(bop)) return `f64(${this.exprRaw(node, ctx, out)})`;
+    if (left.type === 'Identifier') {
+      const b = resolveBinding(ctx.scope, left.name);
+      if (!b || !qBind.has(b)) dieNode('line ' + node.loc.start.line + ': E1 unpromoted identifier assignment ' + left.name);
+      let oldExpr = null;
+      if (compound) oldExpr = this.qTempVal(this.qLoadBinding(b, ctx), ctx, out);
+      const rOut = [];
+      const rv = this.qexpr(node.right, ctx, rOut);
+      for (const s of rOut) out.push(s);
+      const qval = compound ? `(${oldExpr} ${bop} ${rv})` : rv;
+      out.push(this.qStoreBindingLine(b, qval));
+      return this.qLoadBinding(b, ctx);
+    }
+    if (left.type === 'MemberExpression' && !qFieldBypass.has(left) && !left.computed && qFieldIdx.has(left.property.name)) {
+      const ot = this.qObjTemp(left, ctx, out);
+      const qidT = this.qEnsureFieldQid(ot, left.property.name, ctx, out);
+      const prop = left.property.name;
+      let oldExpr = null;
+      if (compound) oldExpr = this.qTempVal(this.qFieldReadPrepared(ot, qidT, prop, ctx), ctx, out);
+      const rOut = [];
+      const rv = this.qexpr(node.right, ctx, rOut);
+      for (const s of rOut) out.push(s);
+      const qval = compound ? `(${oldExpr} ${bop} ${rv})` : rv;
+      return this.qFieldStorePrepared(ot, qidT, prop, qval, ctx, out);
+    }
+    if (left.type === 'MemberExpression' && left.computed) {
+      const ot = this.qObjTemp(left, ctx, out);
+      const kOut = [];
+      const ke = this.expr(left.property, ctx, kOut);
+      for (const s of kOut) out.push(s);
+      const kt = this.allocTemp(ctx);
+      out.push(`${this.scratch(kt)} = ${ke};`);
+      let oldExpr = null;
+      if (compound) oldExpr = this.qTempVal(`f64(${J(5, ot, this.scratch(kt))})`, ctx, out);
+      const rOut = [];
+      const rv = this.qexpr(node.right, ctx, rOut);
+      for (const s of rOut) out.push(s);
+      const qval = compound ? `(${oldExpr} ${bop} ${rv})` : rv;
+      const line = CS(6, ot, this.scratch(kt), `f32(${qval})`);
+      if (this.inTry(ctx)) out.push(`if (${J(49)} == 0.0f) { ${line} }`); else out.push(line);
+      return qval;
+    }
+    dieNode('line ' + node.loc.start.line + ': E1 unsupported q assignment target');
+  }
+  qUpdateExpr(node, ctx, out) {
+    const arg = node.argument, inc = node.operator === '++' ? '+' : '-';
+    if (arg.type === 'Identifier') {
+      const b = resolveBinding(ctx.scope, arg.name);
+      if (!b || !qBind.has(b)) dieNode('E1 unpromoted update ' + arg.name);
+      const oldE = this.qTempVal(this.qLoadBinding(b, ctx), ctx, out);
+      const newE = `(${oldE} ${inc} 1.0d)`;
+      out.push(this.qStoreBindingLine(b, newE));
+      return node.prefix ? this.qLoadBinding(b, ctx) : oldE;
+    }
+    if (arg.type === 'MemberExpression' && !qFieldBypass.has(arg) && !arg.computed && qFieldIdx.has(arg.property.name)) {
+      const ot = this.qObjTemp(arg, ctx, out);
+      const qidT = this.qEnsureFieldQid(ot, arg.property.name, ctx, out);
+      const prop = arg.property.name;
+      const oldE = this.qTempVal(this.qFieldReadPrepared(ot, qidT, prop, ctx), ctx, out);
+      const newE = `(${oldE} ${inc} 1.0d)`;
+      const res = this.qFieldStorePrepared(ot, qidT, prop, newE, ctx, out);
+      return node.prefix ? res : oldE;
+    }
+    if (arg.type === 'MemberExpression' && arg.computed) {
+      const ot = this.qObjTemp(arg, ctx, out);
+      const kOut = [];
+      const ke = this.expr(arg.property, ctx, kOut);
+      for (const s of kOut) out.push(s);
+      const kt = this.allocTemp(ctx);
+      out.push(`${this.scratch(kt)} = ${ke};`);
+      const oldE = this.qTempVal(`f64(${J(5, ot, this.scratch(kt))})`, ctx, out);
+      const newE = `(${oldE} ${inc} 1.0d)`;
+      const line = CS(6, ot, this.scratch(kt), `f32(${newE})`);
+      if (this.inTry(ctx)) out.push(`if (${J(49)} == 0.0f) { ${line} }`); else out.push(line);
+      return node.prefix ? newE : oldE;
+    }
+    dieNode('E1 unsupported q update target');
+  }
+  qDirectCallArgs(fn, args, ctx, out, qOnlyQParams) {
+    const comp = [];
+    for (let i = 0; i < fn.params.length; i++) {
+      const p = fn.params[i];
+      const pb = p.type === 'Identifier' ? resolveBinding(fn.funcScope, p.name) : null;
+      const isQ = !!(pb && qBind.has(pb));
+      const aOut = [];
+      let av;
+      if (i < args.length) av = isQ ? this.qexpr(args[i], ctx, aOut) : this.expr(args[i], ctx, aOut);
+      else av = isQ ? `f64(${UNDEF()})` : UNDEF();
+      comp.push({ isQ, aOut, av });
+    }
+    const n = comp.length;
+    const suffix = new Array(n + 1).fill(false);
+    for (let i = n - 1; i >= 0; i--) suffix[i] = suffix[i + 1] || comp[i].aOut.length > 0;
+    const vals = [], temps = [];
+    for (let i = 0; i < n; i++) {
+      const c = comp[i];
+      for (const st of c.aOut) out.push(st);
+      let v = c.av;
+      if (suffix[i + 1] || (c.aOut.length && i + 1 < n)) {
+        if (c.isQ) { const nm = this.qTempVal(v, ctx, out); vals.push(nm); temps.push(nm); continue; }
+        const t = this.storeTemp(v, ctx, out); vals.push(t); temps.push(null);
+        continue;
+      }
+      if (c.isQ && c.aOut.length) { const nm = this.qTempVal(v, ctx, out); vals.push(nm); temps.push(nm); continue; }
+      if (!c.isQ && c.aOut.length) { const t = this.storeTemp(v, ctx, out); vals.push(t); temps.push(null); continue; }
+      vals.push(v); temps.push(null);
+    }
+    return { vals, temps };
+  }
+  qSigHasQParams(fn) {
+    return fn.params.some(p => { if (p.type !== 'Identifier') return false; const pb = resolveBinding(fn.funcScope, p.name); return !!(pb && qBind.has(pb)); });
+  }
+  emitQDirectCall(node, fn, ctx, out, wantF64) {
+    const { vals, temps } = this.qDirectCallArgs(fn, node.arguments, ctx, out, false);
+    const envArg = (ctx.fn && ctx.fn.isTop) ? 'g_env' : 'env';
+    const allVals = [envArg, ...vals];
+    const call = `jsf_${fn.fid}_q(${allVals.join(', ')})`;
+    const rt = this.allocTemp(ctx);
+    let res;
+    if (wantF64) {
+      if (!fnReturnsValue(fn)) dieNode('E1: q-return function jsf_' + fn.fid + ' has no return value');
+      const nm = this.allocQTempName(ctx);
+      out.push(`${nm} = ${call};`);
+      res = nm;
+    } else if (!fnReturnsValue(fn)) {
+      out.push(`call ${call};`);
+      out.push(`${this.scratch(rt)} = ${UNDEF()};`);
+      res = this.scratch(rt);
+    } else {
+      out.push(`${this.scratch(rt)} = ${call};`);
+      res = this.scratch(rt);
+    }
+    return res;
+  }
+  qFallback(node, ctx, out) {
+    const raw = this.exprRaw(node, ctx, out);
+    const rt = this.allocTemp(ctx);
+    out.push(`${this.scratch(rt)} = ${raw};`);
+    const nm = this.allocQTempName(ctx);
+    out.push(`${nm} = f64(${this.scratch(rt)});`);
+    out.push(`if ((${this.scratch(rt)} != ${this.scratch(rt)})) { ${nm} = 0.0d; if (${this.truthy(this.scratch(rt))}) { ${nm} = 1.0d; } }`);
+    return nm;
+  }
+  qNumericOperand(node) {
+    if (!node) return false;
+    switch (node.type) {
+      case 'Literal': return typeof node.value === 'number' || typeof node.value === 'boolean';
+      case 'Identifier': { const b = bOf(node); return !!(b && qBind.has(b) && !refBindings.has(b)); }
+      case 'MemberExpression':
+        return !node.computed && !node.optional && node.property.type === 'Identifier'
+          && !qFieldBypass.has(node) && qFieldIdx.has(node.property.name);
+      case 'UnaryExpression': return ['-','+','!'].includes(node.operator) && this.qNumericOperand(node.argument);
+      case 'BinaryExpression': return ['+','-','*','/','<','<=','>','>=','==','!=','===','!=='].includes(node.operator)
+        && this.qNumericOperand(node.left) && this.qNumericOperand(node.right);
+      case 'ConditionalExpression': return this.qNumericOperand(node.consequent) && this.qNumericOperand(node.alternate);
+      case 'LogicalExpression': return this.qNumericOperand(node.left) && this.qNumericOperand(node.right);
+      case 'ParenthesizedExpression': case 'ChainExpression': return this.qNumericOperand(node.expression);
+      case 'AssignmentExpression': return targetIsQ(node.left, node) && this.qNumericOperand(node.right);
+      case 'UpdateExpression': return targetIsQ(node.argument, node);
+      case 'CallExpression': {
+        const t = resolveTarget(node);
+        if (t && t.fn) return qFnRet.has(t.fn);
+        if (t && t.math) return node.arguments.every(a => this.qNumericOperand(a));
+        return false;
+      }
+      default: return false;
+    }
+  }
+  qexpr(node, ctx, out) {
+    if (!node) return '0.0d';
+    if (!qNodes.has(node)) return this.qFallback(node, ctx, out);
+    switch (node.type) {
+      case 'Literal': {
+        if (typeof node.value === 'number') return qF64Lit(node.value);
+        if (typeof node.value === 'boolean') return node.value ? '1.0d' : '0.0d';
+        return this.qFallback(node, ctx, out);
+      }
+      case 'Identifier': {
+        const b = bOf(node) || resolveBinding(ctx.scope, node.name);
+        if (b && qBind.has(b)) return this.qLoadBinding(b, ctx);
+        return this.qFallback(node, ctx, out);
+      }
+      case 'MemberExpression': {
+        if (!qFieldBypass.has(node) && !node.computed && node.property.type === 'Identifier' && qFieldIdx.has(node.property.name) && !node.optional) return this.qFieldReadQ(node, ctx, out);
+        if (node.computed) {
+          const oOut = [];
+          const o = this.expr(node.object, ctx, oOut);
+          for (const s of oOut) out.push(s);
+          const kOut = [];
+          const k = this.expr(node.property, ctx, kOut);
+          for (const s of kOut) out.push(s);
+          return `f64(${J(5, o, k)})`;
+        }
+        return this.qFallback(node, ctx, out);
+      }
+      case 'BinaryExpression': {
+        const op = node.operator;
+        if (['+', '-', '*', '/'].includes(op)) {
+          const lOut = [];
+          const lv = this.qexpr(node.left, ctx, lOut);
+          for (const s of lOut) out.push(s);
+          const rOut = [];
+          const rv = this.qexpr(node.right, ctx, rOut);
+          if (rOut.length) {
+            const lt = this.qTempVal(lv, ctx, out);
+            for (const s of rOut) out.push(s);
+            return `(${lt} ${op} ${rv})`;
+          }
+          return `(${lv} ${op} ${rv})`;
+        }
+        if (['<', '<=', '>', '>=', '==', '!=', '===', '!=='].includes(op)) {
+          const undefLeft = isUndefinedLiteral(node.left), undefRight = isUndefinedLiteral(node.right);
+          if ((undefLeft || undefRight) && ['==', '!=', '===', '!=='].includes(op)) {
+            const other = undefLeft ? node.right : node.left;
+            const oOut = [];
+            const ov = this.qexpr(other, ctx, oOut);
+            for (const s of oOut) out.push(s);
+            const eq = (op === '==' || op === '===');
+            const nm = this.allocQTempName(ctx);
+            out.push(`${nm} = 0.0d;`);
+            out.push(`if (${ov} ${eq ? '!=' : '=='} ${ov}) { ${nm} = 1.0d; }`);
+            return nm;
+          }
+          if (!this.qNumericOperand(node.left) || !this.qNumericOperand(node.right)) return this.qFallback(node, ctx, out);
+          const lOut = [];
+          let lv = this.qexpr(node.left, ctx, lOut);
+          for (const s of lOut) out.push(s);
+          const rOut = [];
+          const rv = this.qexpr(node.right, ctx, rOut);
+          if (rOut.length) {
+            lv = this.qTempVal(lv, ctx, out);
+            for (const s of rOut) out.push(s);
+          }
+          const cop = op === '===' ? '==' : (op === '!==' ? '!=' : op);
+          const nm = this.allocQTempName(ctx);
+          out.push(`${nm} = 0.0d;`);
+          out.push(`if (${lv} ${cop} ${rv}) { ${nm} = 1.0d; }`);
+          return nm;
+        }
+        return this.qFallback(node, ctx, out);
+      }
+      case 'UnaryExpression': {
+        if (node.operator === '-' || node.operator === '+') {
+          const a = this.qexpr(node.argument, ctx, out);
+          return node.operator === '-' ? `(-${a})` : a;
+        }
+        if (node.operator === '!') {
+          if (this.qNumericOperand(node.argument)) {
+            const a = this.qexpr(node.argument, ctx, out);
+            const nm = this.allocQTempName(ctx);
+            out.push(`${nm} = 1.0d;`);
+            out.push(`if (${this.qTruthyF64(a)}) { ${nm} = 0.0d; }`);
+            return nm;
+          }
+          return this.qFallback(node, ctx, out);
+        }
+        return this.qFallback(node, ctx, out);
+      }
+      case 'AssignmentExpression': {
+        const l = node.left;
+        let promoted = false;
+        if (l.type === 'Identifier') { const b = bOf(l); promoted = !!(b && qBind.has(b)); }
+        else if (l.type === 'MemberExpression' && !l.computed && l.property.type === 'Identifier') promoted = !qFieldBypass.has(l) && qFieldIdx.has(l.property.name);
+        else if (l.type === 'MemberExpression' && l.computed) promoted = !!node.qCompound;
+        if (!promoted) return this.qFallback(node, ctx, out);
+        return this.qAssignExpr(node, ctx, out);
+      }
+      case 'UpdateExpression': {
+        const a = node.argument;
+        let promoted = false;
+        if (a.type === 'Identifier') { const b = bOf(a); promoted = !!(b && qBind.has(b)); }
+        else if (a.type === 'MemberExpression' && !a.computed && a.property.type === 'Identifier') promoted = !qFieldBypass.has(a) && qFieldIdx.has(a.property.name);
+        else if (a.type === 'MemberExpression' && a.computed) promoted = !!node.qCompound;
+        if (!promoted) return this.qFallback(node, ctx, out);
+        return this.qUpdateExpr(node, ctx, out);
+      }
+      case 'ConditionalExpression': {
+        const cOut = [];
+        let condExpr;
+        if (qNodes.has(node.test)) {
+          condExpr = this.qCondExpr(node.test, ctx, cOut);
+        } else {
+          const c = this.expr(node.test, ctx, cOut);
+          condExpr = this.truthy(c);
+        }
+        for (const s of cOut) out.push(s);
+        const aOut = [];
+        const aq = this.qexpr(node.consequent, ctx, aOut);
+        const bOut = [];
+        const bq = this.qexpr(node.alternate, ctx, bOut);
+        const nm = this.allocQTempName(ctx);
+        out.push(`${nm} = 0.0d;`);
+        out.push(`if (${condExpr}) {`);
+        for (const s of aOut) out.push(s);
+        out.push(`${nm} = ${aq};`);
+        out.push('} else {');
+        for (const s of bOut) out.push(s);
+        out.push(`${nm} = ${bq};`);
+        out.push('}');
+        return nm;
+      }
+      case 'LogicalExpression': {
+        const lOut = [];
+        const lv = this.qexpr(node.left, ctx, lOut);
+        for (const s of lOut) out.push(s);
+        const lt = this.qTempVal(lv, ctx, out);
+        const rOut = [];
+        const rv = this.qexpr(node.right, ctx, rOut);
+        const nm = this.allocQTempName(ctx);
+        out.push(`${nm} = 0.0d;`);
+        out.push(`if (${this.qTruthyF64(lt)}) {`);
+        if (node.operator === '&&') {
+          for (const s of rOut) out.push(s);
+          out.push(`${nm} = ${rv};`);
+        } else {
+          out.push(`${nm} = ${lt};`);
+        }
+        out.push('} else {');
+        if (node.operator === '&&') {
+          out.push(`${nm} = ${lt};`);
+        } else {
+          for (const s of rOut) out.push(s);
+          out.push(`${nm} = ${rv};`);
+        }
+        out.push('}');
+        return nm;
+      }
+      case 'SequenceExpression': {
+        const ex = node.expressions;
+        for (let i = 0; i < ex.length - 1; i++) {
+          const oOut = [];
+          const ev = this.expr(ex[i], ctx, oOut);
+          for (const s of oOut) out.push(s);
+          const t = this.allocTemp(ctx);
+          out.push(`${this.scratch(t)} = ${ev};`);
+        }
+        return this.qexpr(ex[ex.length - 1], ctx, out);
+      }
+      case 'CallExpression': {
+        const t = resolveTarget(node);
+        if (t && t.fn) {
+          if (qFnRet.has(t.fn)) return this.emitQDirectCall(node, t.fn, ctx, out, true);
+          return this.qFallback(node, ctx, out);
+        }
+        if (t && t.math) {
+          const mp = t.math;
+          if (mp === 'sqrt' && node.arguments.length === 1) return `fsqrt(${this.qexpr(node.arguments[0], ctx, out)})`;
+          if (mp === 'abs' && node.arguments.length === 1) return `fabs(${this.qexpr(node.arguments[0], ctx, out)})`;
+          if ((mp === 'min' || mp === 'max') && node.arguments.length >= 2) {
+            const firstOut = [];
+            const firstV = this.qexpr(node.arguments[0], ctx, firstOut);
+            for (const s of firstOut) out.push(s);
+            const nm = this.allocQTempName(ctx);
+            out.push(`${nm} = ${firstV};`);
+            for (let ai = 1; ai < node.arguments.length; ai++) {
+              const aOut = [];
+              const av = this.qexpr(node.arguments[ai], ctx, aOut);
+              for (const s of aOut) out.push(s);
+              if (aOut.length) {
+                const at = this.allocQTempName(ctx);
+                out.push(`${at} = ${av};`);
+                out.push(`if (${at} ${mp === 'min' ? '<' : '>'} ${nm}) { ${nm} = ${at}; }`);
+              } else {
+                out.push(`if (${av} ${mp === 'min' ? '<' : '>'} ${nm}) { ${nm} = ${av}; }`);
+              }
+            }
+            return nm;
+          }
+          if ((mp === 'sin' || mp === 'cos') && node.arguments.length === 1) {
+            return `${mp === 'sin' ? 'fsin' : 'fcos'}(${this.qexpr(node.arguments[0], ctx, out)})`;
+          }
+          if (mp === 'exp' && node.arguments.length === 1) {
+            // f64 exp through the existing F64_ADD/SUB/MUL/DIV ops: range
+            // reduction x = 64*y followed by a degree-10 Taylor polynomial
+            // and six squarings (accurate to ~6e-15 relative for |x| <= 8).
+            // Outside that range keep the host f32 Math.exp path.
+            const ax = this.qexpr(node.arguments[0], ctx, out);
+            const xt = this.allocQTempName(ctx);
+            const yt = this.allocQTempName(ctx);
+            const pt = this.allocQTempName(ctx);
+            const nm = this.allocQTempName(ctx);
+            out.push(`${xt} = ${ax};`);
+            out.push(`${nm} = 0.0d;`);
+            out.push(`if (fabs(${xt}) <= 8.0d) {`);
+            out.push(`${yt} = (${xt} / ${qF64Lit(64)});`);
+            const terms = [];
+            let fact = 1;
+            for (let k = 1; k <= 10; k++) { fact *= k; terms.push(`(${qF64Lit(1)} / ${qF64Lit(fact)})`); }
+            let poly = terms[9];
+            for (let k = 8; k >= 0; k--) poly = `(${terms[k]} + (${yt} * ${poly}))`;
+            poly = `(${qF64Lit(1)} + (${yt} * ${poly}))`;
+            out.push(`${pt} = ${poly};`);
+            for (let k = 0; k < 6; k++) out.push(`${pt} = (${pt} * ${pt});`);
+            out.push(`${nm} = ${pt};`);
+            out.push('} else {');
+            out.push(`${nm} = ${this.qFallback(node, ctx, out)};`);
+            out.push('}');
+            return nm;
+          }
+        }
+        return this.qFallback(node, ctx, out);
+      }
+      case 'ParenthesizedExpression': case 'ChainExpression': return this.qexpr(node.expression, ctx, out);
+      default: return this.qFallback(node, ctx, out);
+    }
+  }
+  exprRaw(node, ctx, out) {
     if (!node) return UNDEF();
     switch (node.type) {
       case 'Literal': {
@@ -1439,17 +2484,30 @@ class Gen {
             dieNode('line ' + p.loc.start.line + ': object spread is not supported');
           }
           if (p.kind !== 'init') dieNode('line ' + p.loc.start.line + ': getter/setter objects are not supported');
-          const vOut = [];
-          const val = this.expr(p.value, ctx, vOut);
-          for (const s of vOut) out.push(s);
           if (p.computed) {
+            const vOut = [];
+            const val = this.expr(p.value, ctx, vOut);
+            for (const s of vOut) out.push(s);
             const kOut = [];
             const kExpr = this.expr(p.key, ctx, kOut);
             for (const s of kOut) out.push(s);
             out.push(CS(6, this.scratch(t), kExpr, val));
           } else {
             const key = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
-            out.push(CS(4, this.scratch(t), String(STR_ID(key)), val));
+            if (promotionActive && qFieldIdx.has(key) && !qFieldBypass.has(p)) {
+              const off = qFieldIdx.get(key);
+              const vOut = [];
+              const qv = this.qexpr(p.value, ctx, vOut);
+              for (const s of vOut) out.push(s);
+              const qidT = this.qEnsureFieldQid(this.scratch(t), key, ctx, out);
+              out.push(`if (${this.truthy(J(0, 12, qidT, UNDEF()))}) { __qf${off}[int(${qidT})] = ${qv}; }`);
+              out.push(CS(4, this.scratch(t), String(STR_ID(key)), `f32(${qv})`));
+            } else {
+              const vOut = [];
+              const val = this.expr(p.value, ctx, vOut);
+              for (const s of vOut) out.push(s);
+              out.push(CS(4, this.scratch(t), String(STR_ID(key)), val));
+            }
           }
         }
         return this.scratch(t);
@@ -1598,6 +2656,7 @@ class Gen {
     return this.scratch(t);
   }
   memberGet(node, ctx, out) {
+    if (promotionActive && !qFieldBypass.has(node) && !node.computed && !node.optional && qFieldIdx.has(node.property.name)) return `f32(${this.qFieldReadQ(node, ctx, out)})`;
     const oOut = [];
     const obj = this.expr(node.object, ctx, oOut);
     for (const s of oOut) out.push(s);
@@ -2035,6 +3094,34 @@ class Gen {
     return this.scratch(t);
   }
   emitCall(node, ctx, out) {
+    if (promotionActive && !node.arguments.some(a => a.type === 'SpreadElement')) {
+      const tg = resolveTarget(node);
+      if (tg && tg.fn && !qFnRet.has(tg.fn) && this.qSigHasQParams(tg.fn)) return this.emitQDirectCall(node, tg.fn, ctx, out, false);
+    }
+    let qTempSaves = null;
+    if (promotionActive && !node.arguments.some(a => a.type === 'SpreadElement')) {
+      const tg0 = resolveTarget(node);
+      if (tg0 && tg0.fn) {
+        const fields = new Set();
+        node.arguments.forEach((a, i) => {
+          if (a.type !== 'ObjectExpression' || !paramIsReadOnly(tg0.fn, i)) return;
+          for (const p of a.properties) {
+            if (p.type !== 'Property' || p.kind !== 'init' || p.computed) continue;
+            const key = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
+            if (qFieldIdx.has(key)) fields.add(key);
+          }
+        });
+        if (fields.size) {
+          qTempSaves = [];
+          for (const field of fields) {
+            const off = qFieldIdx.get(field);
+            const vn = '__qsv' + (this.counter++);
+            out.push(`let ${vn} = __qc[${off}];`);
+            qTempSaves.push({ off, vn });
+          }
+        }
+      }
+    }
     const domShim = this.tryLowerDomShimCall(node, ctx, out);
     if (domShim !== null) return domShim;
     const itMul = this.tryLowerIterMethod(node, ctx, out);
@@ -2077,6 +3164,7 @@ class Gen {
     this.emitGuardedCall(ctx, out, rt, `__js_call(${fnVal}, ${thisVal}, ${argc}.0f)`);
     if (argc > 0) out.push(CS(21, String(argc)));
     this.pushCallCheck(ctx, out);
+    if (qTempSaves) { for (const sv of qTempSaves) out.push(`__qc[${sv.off}] = ${sv.vn};`); }
     return this.scratch(rt);
   }
   emitNew(node, ctx, out) {
@@ -2328,11 +3416,70 @@ class Gen {
     this.storeRef(ref, this.scratch(newT), ctx, out);
     return node.prefix ? this.scratch(newT) : this.scratch(oldT);
   }
+  qCondExpr(node, ctx, out) {
+    // Slice E1: evaluate promoted conditions in f64 (matching the original JS
+    // doubles). Fall back to the raw f32 path only when an operand is not an
+    // f64-promoted numeric expression.
+    const cmp = { '<': '<', '<=': '<=', '>': '>', '>=': '>=', '==': '==', '!=': '!=', '===': '==', '!==': '!=' };
+    if (node.type === 'BinaryExpression' && cmp[node.operator]) {
+      const op = node.operator;
+      const undefLeft = isUndefinedLiteral(node.left), undefRight = isUndefinedLiteral(node.right);
+      if ((undefLeft || undefRight) && ['==', '!=', '===', '!=='].includes(op)) {
+        const other = undefLeft ? node.right : node.left;
+        const oOut = [];
+        const ov = this.qexpr(other, ctx, oOut);
+        for (const s of oOut) out.push(s);
+        const eq = (op === '==' || op === '===');
+        return `(${ov} ${eq ? '!=' : '=='} ${ov})`;
+      }
+      if (!this.qNumericOperand(node.left) || !this.qNumericOperand(node.right)) {
+        const raw = this.exprRaw(node, ctx, out);
+        return this.truthy(raw);
+      }
+      const lOut = [];
+      let lv = this.qexpr(node.left, ctx, lOut);
+      for (const s of lOut) out.push(s);
+      const rOut = [];
+      const rv = this.qexpr(node.right, ctx, rOut);
+      if (rOut.length) {
+        lv = this.qTempVal(lv, ctx, out);
+        for (const s of rOut) out.push(s);
+      }
+      return `(${lv} ${cmp[node.operator]} ${rv})`;
+    }
+    if (node.type === 'LogicalExpression' && (node.operator === '&&' || node.operator === '||')) {
+      const lOut = [];
+      const lb = this.qCondExpr(node.left, ctx, lOut);
+      for (const s of lOut) out.push(s);
+      const rOut = [];
+      const rb = this.qCondExpr(node.right, ctx, rOut);
+      const t = this.allocTemp(ctx);
+      out.push(`${this.scratch(t)} = 0.0f;`);
+      if (node.operator === '&&') {
+        out.push(`if (${lb}) {`);
+        for (const s of rOut) out.push(s);
+        out.push(`if (${rb}) { ${this.scratch(t)} = 1.0f; }`);
+        out.push('}');
+      } else {
+        out.push(`if (${lb}) { ${this.scratch(t)} = 1.0f; } else {`);
+        for (const s of rOut) out.push(s);
+        out.push(`if (${rb}) { ${this.scratch(t)} = 1.0f; }`);
+        out.push('}');
+      }
+      return `(${this.scratch(t)} != 0.0f)`;
+    }
+    const qv = this.qexpr(node, ctx, out);
+    return this.qTruthyF64(qv);
+  }
   cond(node, ctx) {
-    // Compile a condition expression; returns {pre:[], expr}
+    // Compile a condition expression; returns {pre:[], cond} where cond is a LILA boolean expr
     const out = [];
+    if (promotionActive && qNodes.has(node)) {
+      const b = this.qCondExpr(node, ctx, out);
+      return { pre: out, cond: b };
+    }
     const e = this.expr(node, ctx, out);
-    return { pre: out, expr: e };
+    return { pre: out, cond: this.truthy(e) };
   }
   emitLoopBody(node, ctx) {
     return node.type === 'BlockStatement' ? this.emitBlock(node, ctx) : this.emitStmt(node, ctx);
@@ -2347,6 +3494,7 @@ class Gen {
   }
   emitStmt(node, ctx) {
     if (!node) return '';
+    this.qTempReset(ctx);
     const mark = ctx.fn.nextSlot;
     let code = '';
     try {
@@ -2360,6 +3508,17 @@ class Gen {
         case 'FunctionDeclaration': break; // hoisted closure emitted in prologue
         case 'VariableDeclaration': {
           for (const d of node.declarations) {
+            if (promotionActive && d.id.type === 'Identifier') {
+              const b = resolveBinding(ctx.scope, d.id.name);
+              if (b && qBind.has(b)) {
+                const out = [];
+                const qv = d.init ? this.qexpr(d.init, ctx, out) : `f64(${UNDEF()})`;
+                const line = this.qStoreBindingLine(b, qv);
+                out.push(this.inTry(ctx) ? `if (${J(49)} == 0.0f) { ${line} }` : line);
+                for (const s of out) code += s + '\n';
+                continue;
+              }
+            }
             const out = [];
             const initExpr = d.init ? this.expr(d.init, ctx, out) : UNDEF();
             this.bindPatternDecl(d.id, initExpr, ctx, out);
@@ -2378,7 +3537,7 @@ class Gen {
         case 'IfStatement': {
           const c = this.cond(node.test, ctx);
           for (const s of c.pre) code += s + '\n';
-          code += `if (${this.truthy(c.expr)}) {\n`;
+          code += `if (${c.cond}) {\n`;
           code += this.emitLoopBody(node.consequent, ctx) + '\n}';
           if (node.alternate) {
             code += ' else {\n' + this.emitLoopBody(node.alternate, ctx) + '\n}';
@@ -2393,7 +3552,7 @@ class Gen {
           code += `${this.scratch(runSlot)} = 1.0f;\n`;
           code += `while (${this.scratch(runSlot)} != 0.0f${this.needStmtGuards(ctx) ? ` && (${J(49)} == 0.0f)` : ''}) {\n`;
           for (const s of c.pre) code += s + '\n';
-          code += `if (${this.falsy(c.expr)}) { ${this.scratch(runSlot)} = 0.0f; } else {\n`;
+          code += `if (!(${c.cond})) { ${this.scratch(runSlot)} = 0.0f; } else {\n`;
           code += `${this.scratch(flowSlot)} = 0.0f;\n`;
           const loopCtx = { flowSlot, runSlot };
           ctx.loops.push(loopCtx);
@@ -2417,7 +3576,7 @@ class Gen {
           const c = this.cond(node.test, ctx);
           code += `\nif (${this.scratch(flowSlot)} == 1.0f) { ${this.scratch(runSlot)} = 0.0f; } else {\n`;
           for (const s of c.pre) code += s + '\n';
-          code += `if (${this.falsy(c.expr)}) { ${this.scratch(runSlot)} = 0.0f; }\n}\n`;
+          code += `if (!(${c.cond})) { ${this.scratch(runSlot)} = 0.0f; }\n}\n`;
           code += '}\n';
           ctx.fn.nextSlot = loopMark;
           break;
@@ -2441,7 +3600,7 @@ class Gen {
           if (node.test) {
             const c = this.cond(node.test, ctx);
             for (const st of c.pre) code += st + '\n';
-            code += `if (${this.falsy(c.expr)}) { ${this.scratch(runSlot)} = 0.0f; } else {\n`;
+            code += `if (!(${c.cond})) { ${this.scratch(runSlot)} = 0.0f; } else {\n`;
           } else {
             code += `if (1 == 1) {\n`;
           }
@@ -2503,6 +3662,13 @@ class Gen {
           break;
         }
         case 'ReturnStatement': {
+          if (ctx.qMode && ctx.fn && qFnRet.has(ctx.fn)) {
+            const out = [];
+            const qe = node.argument ? this.qexpr(node.argument, ctx, out) : '0.0d';
+            for (const s of out) code += s + '\n';
+            code += `__sp = base;\nreturn ${qe};\n`;
+            break;
+          }
           const out = [];
           const e = node.argument ? this.expr(node.argument, ctx, out) : UNDEF();
           for (const s of out) code += s + '\n';
@@ -2638,22 +3804,143 @@ class Gen {
 const gen = new Gen();
 
 // Build function bodies (codegen can register new strings; ro finalized later).
-function emitFunction(fi) {
-  const ctx = { fn: fi, scope: fi.bodyScope || fi.funcScope, loops: [], tryDepth: 0 };
+const fnRetValCache = new WeakMap();
+function fnReturnsValue(fi) {
+  if (fnRetValCache.has(fi)) return fnRetValCache.get(fi);
+  if (fi.node.type === 'ArrowFunctionExpression' && fi.node.body.type !== 'BlockStatement') { fnRetValCache.set(fi, true); return true; }
+  let found = false;
+  function walk(n) {
+    if (!n || typeof n !== 'object' || found) return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression') return;
+    if (n.type === 'ReturnStatement' && n.argument) { found = true; return; }
+    for (const k of Object.keys(n)) {
+      if (k === 'loc' || k === 'start' || k === 'end') continue;
+      const v = n[k];
+      if (v && typeof v === 'object') walk(v);
+    }
+  }
+  walk(fi.node.body);
+  fnRetValCache.set(fi, found);
+  return found;
+}
+function qLocalDeclLines(fi) {
+  const names = [];
+  const n = (fi && fi._qTempMax) || 0;
+  for (let i = 0; i < n; i++) names.push('qt_' + i);
+  return names.map(nm => `let ${nm} = 0.0d;`).join('\n');
+}
+function emitQFunction(fi, qParams, isQRet) {
+  const ctx = { fn: fi, scope: fi.bodyScope || fi.funcScope, loops: [], tryDepth: 0, qMode: true };
   fi.nextSlot = fi.nBaseSlots;
   fi.maxSlot = fi.nBaseSlots;
   let code = '';
-  // capture frame
   if (fi.hasFrame) {
     code += `let frm = ${J(8)};\n`;
     code += CS(9, 'frm', 'env') + '\n';
     for (let i = 0; i < fi.capCount; i++) code += CS(9, 'frm', UNDEF()) + '\n';
   }
-  // initialize all non-captured bindings to undefined (var hoisting / stale slots)
+  for (const b of fi.bindings) {
+    if (!b.captured) {
+      code += `${gen.scratch(b.slot)} = ${UNDEF()};\n`;
+      if (qBind.has(b)) {
+        if (qgIndex.has(b)) code += `__qg[${qgIndex.get(b)}] = 0.0d;\n`;
+      }
+    }
+  }
+  const paramOut = [];
+  fi.params.forEach((p, i) => {
+    if (p.type !== 'Identifier') dieNode('E1: q-signature function jsf_' + fi.fid + ' has a non-identifier parameter');
+    const b = resolveBinding(fi.funcScope, p.name);
+    if (!b) dieNode('E1: missing param binding ' + p.name);
+    if (qParams[i]) paramOut.push(gen.qStoreBindingLine(b, 'p' + i));
+    else paramOut.push(`${gen.scratch(b.slot)} = p${i};`);
+  });
+  code += paramOut.join('\n') + '\n';
+  for (const ch of fis) {
+    if (ch.parentFn === fi && ch.node.type === 'FunctionDeclaration' && ch.declBinding) {
+      const cOut = [];
+      gen.storeBinding(ch.declBinding, J(13, String(ch.fid), 'env'), ctx, cOut);
+      code += cOut.join('\n') + '\n';
+    }
+  }
+  const body = fi.node.body;
+  if (body.type === 'BlockStatement') {
+    ctx.scope = nodeScope.get(body) || fi.bodyScope || fi.funcScope;
+    for (const st of body.body) code += gen.emitStmt(st, ctx) + '\n';
+  } else {
+    ctx.scope = nodeScope.get(body) || fi.bodyScope || fi.funcScope;
+    const out = [];
+    const e = isQRet ? gen.qexpr(body, ctx, out) : gen.expr(body, ctx, out);
+    for (const s of out) code += s + '\n';
+    code += `__sp = base;\nreturn ${e};\n`;
+  }
+  code += `__sp = base;\nreturn ${isQRet ? '0.0d' : UNDEF()};\n`;
+  fi.maxSlot = Math.max(fi.maxSlot, fi.nextSlot);
+  const frame = Math.max(fi.maxSlot, fi.nBaseSlots, 4);
+  const sig = ['env: f32', ...fi.params.map((p, i) => `p${i}: ${qParams[i] ? 'f64' : 'f32'}`)].join(', ');
+  const decl = qLocalDeclLines(fi);
+  return `fn jsf_${fi.fid}_q(${sig}) {\nlet base = int(__sp);\n__sp = base + ${frame};\n${decl ? decl + '\n' : ''}${code}}\n`;
+}
+function emitQWrapper(fi, qParams, isQRet) {
+  const args = fi.params.map((p, i) => {
+    const a = J(22, 'argc', String(i));
+    if (i === 0 && qParams[0] && fi._qRafTime) {
+      return `(f64(${a}) + f64(${J(22, 'argc', '1')}) + f64(${J(22, 'argc', '2')}))`;
+    }
+    return qParams[i] ? `f64(${a})` : a;
+  }).join(', ');
+  const call = `jsf_${fi.fid}_q(env${args ? ', ' + args : ''})`;
+  const body = isQRet ? `return f32(${call});` : `return ${call};`;
+  return `fn jsf_${fi.fid}(env: f32, thisv: f32, argc: f32) {\n${body}\n}\n`;
+}
+// E1 clock bridge: a function registered with requestAnimationFrame receives the
+// runtime timestamp as three f32 cells (hi, mid, lo) whose exact sum is the f64
+// timestamp.  Mark that callback structurally so its promoted first parameter
+// reconstructs the full f64 clock (runtime storage stays f32).
+const rafCallbackFns = new Set();
+(function markRafCallbacks() {
+  const fnByBinding = new Map();
+  for (const fi of fis) if (fi.declBinding) fnByBinding.set(fi.declBinding, fi);
+  (function walk(n) {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'CallExpression' && n.callee && n.callee.type === 'Identifier'
+        && n.callee.name === 'requestAnimationFrame' && n.arguments && n.arguments.length >= 1) {
+      const a = n.arguments[0];
+      if (a && a.type === 'Identifier') {
+        const sc = nodeScopeOf.get(a) || topScope;
+        const b = resolveBinding(sc, a.name);
+        const tf = b && fnByBinding.get(b);
+        if (tf) rafCallbackFns.add(tf);
+      }
+    }
+    for (const k of Object.keys(n)) {
+      if (k === 'loc' || k === 'start' || k === 'end') continue;
+      const v = n[k];
+      if (v && typeof v === 'object') walk(v);
+    }
+  })(ast);
+  for (const fi of rafCallbackFns) fi._qRafTime = true;
+})();
+function emitFunction(fi) {
+  if (promotionActive) {
+    const qParams = fi.params.map(p => p.type === 'Identifier' && qBind.has(resolveBinding(fi.funcScope, p.name)));
+    const isQRet = qFnRet.has(fi);
+    if (isQRet || qParams.some(Boolean)) return emitQFunction(fi, qParams, isQRet) + emitQWrapper(fi, qParams, isQRet);
+  }
+  const ctx = { fn: fi, scope: fi.bodyScope || fi.funcScope, loops: [], tryDepth: 0 };
+  fi.nextSlot = fi.nBaseSlots;
+  fi.maxSlot = fi.nBaseSlots;
+  let code = '';
+  if (fi.hasFrame) {
+    code += `let frm = ${J(8)};\n`;
+    code += CS(9, 'frm', 'env') + '\n';
+    for (let i = 0; i < fi.capCount; i++) code += CS(9, 'frm', UNDEF()) + '\n';
+  }
   for (const b of fi.bindings) {
     if (!b.captured) code += `${gen.scratch(b.slot)} = ${UNDEF()};\n`;
   }
-  // params (in order)
   const paramOut = [];
   const emitParam = (pat, idx) => {
     if (!pat) return;
@@ -2674,7 +3961,6 @@ function emitFunction(fi) {
   };
   fi.params.forEach((p, i) => emitParam(p, i));
   code += paramOut.join('\n') + '\n';
-  // hoisted nested function declarations bound by this function
   for (const ch of fis) {
     if (ch.parentFn === fi && ch.node.type === 'FunctionDeclaration' && ch.declBinding) {
       const cOut = [];
@@ -2682,7 +3968,6 @@ function emitFunction(fi) {
       code += cOut.join('\n') + '\n';
     }
   }
-  // body statements
   const body = fi.node.body;
   if (body.type === 'BlockStatement') {
     ctx.scope = nodeScope.get(body) || fi.bodyScope || fi.funcScope;
@@ -2694,11 +3979,11 @@ function emitFunction(fi) {
     for (const s of out) code += s + '\n';
     code += `__sp = base;\nreturn ${e};\n`;
   }
-  // implicit return
   code += `__sp = base;\nreturn ${UNDEF()};\n`;
   fi.maxSlot = Math.max(fi.maxSlot, fi.nextSlot);
   const frame = Math.max(fi.maxSlot, fi.nBaseSlots, 4);
-  return `fn jsf_${fi.fid}(env: f32, thisv: f32, argc: f32) {\nlet base = int(__sp);\n__sp = base + ${frame};\n${code}}\n`;
+  const decl = qLocalDeclLines(fi);
+  return `fn jsf_${fi.fid}(env: f32, thisv: f32, argc: f32) {\nlet base = int(__sp);\n__sp = base + ${frame};\n${decl ? decl + '\n' : ''}${code}}\n`;
 }
 let fnText = '';
 for (const fi of fis) fnText += emitFunction(fi);
@@ -2782,7 +4067,7 @@ if (process.env.JS_FRONT_DEBUG) {
   console.error('js_front debug: words=' + roWords.length + ' strings=' + strList.length + '/' + strBytes + 'B shaderWords=' + shWords + ' elements=' + domData.elements.length + ' cssRules=' + domData.supportedRules.length);
   console.error('largest: ' + big.join(' | '));
 }
-const roCap = domShimUsed ? Math.max(64, Math.ceil(roWords.length / 64) * 64) : 16384;
+const roCap = domShimUsed || promotionActive ? Math.max(64, Math.ceil(roWords.length / 64) * 64) : 16384;
 const domProgCap = domShimUsed ? Math.max(64, Math.ceil(domProgWords.length / 64) * 64) : 0;
 if (roWords.length > roCap) dieNode(`static data table needs ${roWords.length} words; capacity is ${roCap} (E_JS_RO_OVERFLOW)`);
 
@@ -2822,13 +4107,19 @@ let envInit = `g_env = ${J(8)};\n`;
 for (let i = 0; i < topSlots; i++) envInit += CS(9, 'g_env', UNDEF()) + '\n';
 
 const domProgInit = domShimUsed ? domProgWords.map((w, i) => `__dom_prog[${i}] = ${w}.0;\n`).join('') : '';
-const initFn = `fn init() {\nlet base = int(__sp);\n__sp = base + ${initFrame};\n${chunkCalls}${shInit}${domProgInit}${envInit}${initBody}__sp = base;\n}\n`;
+const initQDecl = qLocalDeclLines(topFrame);
+const initFn = `fn init() {\nlet base = int(__sp);\n__sp = base + ${initFrame};\n${initQDecl ? initQDecl + '\n' : ''}${chunkCalls}${shInit}${domProgInit}${envInit}${initBody}__sp = base;\n}\n`;
 
 const updateFn = `fn update() {\ncall ${J(42)};\nlet more = 1.0f;\nwhile (more != 0.0f) {\nif (${J(44)} != 0.0f) {\nlet cb = ${J(45)};\nlet th = ${J(46)};\nlet ac = ${J(47)};\nlet rr = __js_call(cb, th, ac);\ncall ${J(21, 'ac')};\n} else { more = 0.0f; }\n}\ncall ${J(43)};\n}\nfn draw() { }\n`;
 
 let out = '';
 out += `game { title: ${escLilaString(page.title || 'LILA JS')}  width: ${gameW}  height: ${gameH}  wrap: false }\n\n`;
-out += `global {\n  arr u32[${roCap}] __dom_ro\n  arr f32[${domShimUsed ? 1024 : 12288}] __sk\n  __sp: u16 = 0\n  g_env: f32 = 0.0f\n`;
+out += `global {\n  arr u32[${roCap}] __dom_ro\n  arr f32[12288] __sk\n  __sp: u16 = 0\n  g_env: f32 = 0.0f\n`;
+if (promotionActive) {
+  for (let i = 0; i < qFieldList.length; i++) out += `  arr f64[${qFieldCap[i]}] __qf${i}\n`;
+  out += `  arr u16[64] __qc\n`;
+  if (qgIndex.size) out += `  arr f64[${qgIndex.size}] __qg\n`;
+}
 if (domShimUsed) out += `  arr fixed[16384] __dom_state\n  arr fixed[${domProgCap}] __dom_prog\n  arr fixed[11264] __dom_aux\n`;
 out += `}\n\n`;
 out += fnText + '\n';

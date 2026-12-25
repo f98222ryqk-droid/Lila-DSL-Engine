@@ -1,5 +1,5 @@
 // gen_pass_epilogue.wgsl — opt::render v2 synthesis (v83), rule-derived kernel
-// AUTO-GENERATED from /workspace/chats/b6378d8d31f32875442c0c58/lila_engine/build/render_gate/world_struct.lila's ::world/::entities/::lighting blocks — DO NOT EDIT.
+// AUTO-GENERATED from /workspace/chats/99135b0d091e6bd96294c2a3/lila_engine/build/render_gate/world_struct.lila's ::world/::entities/::lighting blocks — DO NOT EDIT.
 // Structural hash f6f74f9ff2ab6b1b: gameplay/level edits reuse this artifact (the <50 ms loop).
 // D4: the fused lighting + style epilogue — ONE register-resident ALU
 // chain: 5 light(s) unrolled (zero light loops), the style DAG applied

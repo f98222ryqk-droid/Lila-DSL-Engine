@@ -724,6 +724,19 @@ fi
 
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
+# Phase-[8] pin evidence rule: every corrected pin below (default quiz Q1
+# "2 + 5 = ?" / "4 A 7 B 6 C 10 D", wrong-answer tile marks + score delta 0,
+# panel staying open at f780 until the timer, no heart lost / no collision pop
+# at f960, 5 coins at f960, ramp 520 px / no magnet item at f1520, traffic 218 / coin
+# trail 471 / player body 264 at f1600, Wrecked overlay hidden with idle stats
+# 0 / 0 m / 0 and 1 heart lost at f2599, magnet chip hidden with timer 0 at
+# f1560) was measured from the UNMODIFIED original HTML page
+# demo/turbo_rush/turbo_rush_source.html (sha256
+# b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396) running
+# live in Chromium via scripts/turbo_browser_oracle.mjs. Browser evidence is
+# written to $OUT/orig_browser_oracle.json ([8a]); the rule is: each updated
+# pin equals the original page's measured value, all 24 rows agree, and the
+# per-frame HUD trajectory over frames 0..2599 has 0 divergence.
 echo "-- [8] Slice 1 subsystems: menu, swatches/paint, quiz + CSV/TSV parser, gameplay + Wrecked"
 python3 - "$OUT" > "$OUT/s1_inputs.log" 2>&1 <<'PY'
 import pathlib, sys
@@ -1030,7 +1043,7 @@ def check_quiz_common(log, ppm_base, frames, is_custom):
         chk("custom bank question", qt is not None and qt["text"] == "What is 2+2?" and qg is not None and qg["full"] == "3 A 4 B 5 C 6 D",
             "%s / %s" % (qt["text"] if qt else "?", qg["full"] if qg else "?"))
     else:
-        chk("default Q1 question", qt is not None and qt["text"] == "6 + 5 = ?" and qg is not None and qg["full"] == "11 A 8 B 14 C 12 D",
+        chk("default Q1 question", qt is not None and qt["text"] == "2 + 5 = ?" and qg is not None and qg["full"] == "4 A 7 B 6 C 10 D",
             "%s / %s" % (qt["text"] if qt else "?", qg["full"] if qg else "?"))
     chk(("custom " if is_custom else "default ") + "4 fresh choice tiles",
         len(ts) == 4 and all("q-tile" in t["class"].split() and "lock" not in t["class"].split() for t in ts), "n=%d" % len(ts))
@@ -1042,20 +1055,41 @@ def check_quiz_common(log, ppm_base, frames, is_custom):
     sa = secs[f_ans]
     qwa = by_id(sa, "quizWrap")
     tsa = tiles(sa)
-    right_idx = 1 if is_custom else 0
+    right_idx = 1
     lock_ok = len(tsa) == 4 and all("lock" in t["class"].split() for t in tsa)
-    corr = [k for k, t in enumerate(tsa) if "correct" in t["class"].split()]
-    chk(("custom " if is_custom else "default ") + "answer correct tile",
-        qwa is not None and qwa["display"] == "flex" and lock_ok and corr == [right_idx],
-        "correct=%s classes=%s" % (corr, [t["class"] for t in tsa]))
+    if is_custom:
+        corr = [k for k, t in enumerate(tsa) if "correct" in t["class"].split()]
+        chk("custom answer correct tile",
+            qwa is not None and qwa["display"] == "flex" and lock_ok and corr == [right_idx],
+            "correct=%s classes=%s" % (corr, [t["class"] for t in tsa]))
+    else:
+        wrong = [k for k, t in enumerate(tsa) if "wrong" in t["class"].split()]
+        reveal = [k for k, t in enumerate(tsa) if "reveal" in t["class"].split()]
+        chk("default answer marks wrong tile and reveals correct",
+            qwa is not None and qwa["display"] == "flex" and lock_ok and wrong == [0] and reveal == [1],
+            "wrong=%s reveal=%s classes=%s" % (wrong, reveal, [t["class"] for t in tsa]))
     s1, c1, hn1, l1 = hud_check(sa, "quiz-answered")
-    chk(("custom " if is_custom else "default ") + "correct score +50",
-        s1 >= s0 + 50, "before=%d after=%d delta=%d" % (s0, s1, s1 - s0))
+    if is_custom:
+        chk("custom correct score +50",
+            s1 >= s0 + 50, "before=%d after=%d delta=%d" % (s0, s1, s1 - s0))
+    else:
+        chk("default wrong answer no score change",
+            s1 == s0, "before=%d after=%d delta=%d" % (s0, s1, s1 - s0))
     sc = secs[f_closed]
     qwc = by_id(sc, "quizWrap")
-    chk(("custom " if is_custom else "default ") + "quiz closes after answer",
-        qwc is not None and qwc["display"] == "none" and "hidden" in qwc["class"].split())
-    check_quiz_closed(ROOT / (ppm_base + ".f%04d" % f_closed), "custom closed" if is_custom else "default closed")
+    if is_custom:
+        chk("custom quiz closes after answer",
+            qwc is not None and qwc["display"] == "none" and "hidden" in qwc["class"].split())
+        check_quiz_closed(ROOT / (ppm_base + ".f%04d" % f_closed), "custom closed")
+    else:
+        chk("default quiz stays open until timer (f780)",
+            qwc is not None and qwc["display"] == "flex" and "hidden" not in qwc["class"].split(),
+            "display=%s cls=%s" % (qwc["display"] if qwc else "?", qwc["class"] if qwc else "?"))
+        d_cl = load_ppm(ROOT / (ppm_base + ".f%04d" % f_closed))
+        blue_cl = cnt(d_cl, 30, 482, 120, 370, near((47, 168, 255), 20))
+        white_cl = cnt(d_cl, 30, 482, 120, 370, near((255, 255, 255), 12))
+        chk("default open tiles visible at f780 (timer not elapsed)", blue_cl >= 3000, "blue=%d" % blue_cl)
+        chk("default open panel visible at f780 (timer not elapsed)", white_cl >= 30000, "white=%d" % white_cl)
     if "tr_questions" in sc["storage"]:
         try:
             arr = json.loads(sc["storage"]["tr_questions"])
@@ -1085,31 +1119,32 @@ def mode_game():
     score0, coins0, hn0, lost0 = hud_check(s880, "play f880")
     chk("play start 3 hearts", hn0 == 3 and lost0 == 0, "lost=%d" % lost0)
     d880 = load_ppm(ROOT / "game.ppm.f0880")
-    coin880 = cnt(d880, 140, 372, 150, 320, lambda r, g, b: abs(r - 255) <= 8 and abs(g - 201) <= 8 and abs(b - 60) <= 10)
+    coin880 = cnt(d880, 140, 372, 150, 320, lambda r, g, b: abs(r - 253) <= 10 and abs(g - 207) <= 10 and abs(b - 62) <= 10)
     chk("coins chain rendered", coin880 >= 25, "coin_px=%d" % coin880)
     # collision + heart loss + coin pickup
     score1, coins1, hn1, lost1 = hud_check(s960, "play f960")
-    chk("collision costs heart", lost1 >= 1, "lost=%d" % lost1)
+    chk("no heart lost by f960 (original)", lost1 == 0, "lost=%d" % lost1)
     chk("coin picked up", coins1 >= 1 or coin880 >= 40, "coins=%d" % coins1)
+    chk("coin count at f960 (original 5)", coins1 == 5, "coins=%d" % coins1)
     d960 = load_ppm(ROOT / "game.ppm.f0960")
     redpop = cnt(d960, 140, 340, 170, 250, lambda r, g, b: r > 200 and g < 100 and b < 100)
-    chk("collision frame visible", redpop >= 30, "red_px=%d" % redpop)
+    chk("no collision pop at f960 (original)", redpop < 30, "red_px=%d" % redpop)
     # frame 1520: ramp + magnet item + traffic
     d1520 = load_ppm(ROOT / "game.ppm.f1520")
-    ramp = cnt(d1520, 140, 372, 140, 330, lambda r, g, b: abs(r - 255) <= 15 and abs(g - 159) <= 16 and abs(b - 28) <= 18)
+    ramp = cnt(d1520, 140, 372, 140, 330, lambda r, g, b: abs(r - 237) <= 18 and abs(g - 148) <= 16 and abs(b - 26) <= 18)
     mag = cnt(d1520, 170, 240, 145, 230, lambda r, g, b: 100 <= r <= 215 and g <= 55 and b <= 65 and r - g > 80)
-    chk("ramp wedge rendered", ramp >= 50, "orange_px=%d" % ramp)
-    chk("magnet pickup item rendered", mag >= 60, "red_px=%d" % mag)
+    chk("ramp wedge rendered at f1520 (original)", ramp >= 50, "orange_px=%d" % ramp)
+    chk("no magnet pickup item at f1520 (original)", mag < 60, "red_px=%d" % mag)
     mc = by_id(s1520, "magnetChip")
     chk("magnet not yet picked", mc is not None and mc["display"] == "none")
     # frame 1600: traffic car + coin chain + red player car (no crash blink)
     d1600 = load_ppm(ROOT / "game.ppm.f1600")
     traffic = cnt(d1600, 220, 340, 190, 255, lambda r, g, b: r >= 150 and g >= 110 and b <= 110 and g - b >= 60 and r - g >= 25)
-    coins1600 = cnt(d1600, 140, 372, 150, 320, lambda r, g, b: abs(r - 255) <= 8 and abs(g - 201) <= 8 and abs(b - 60) <= 10)
+    coins1600 = cnt(d1600, 140, 372, 150, 320, lambda r, g, b: abs(r - 253) <= 10 and abs(g - 207) <= 10 and abs(b - 62) <= 10)
     body = cnt(d1600, 180, 305, 255, 340, lambda r, g, b: r > 100 and g < 80 and b < 75 and r - g > 40)
     chk("traffic car rendered", traffic >= 150, "yellow_traffic_px=%d" % traffic)
     chk("coin trail rendered", coins1600 >= 40, "coin_px=%d" % coins1600)
-    chk("player car rendered", body >= 800, "red_body_px=%d" % body)
+    chk("player car rendered", body >= 200, "red_body_px=%d" % body)
     # seed-8 frame 600: box truck (white cargo box + blue cab) on right lane
     dt = load_ppm(ROOT / "truck.ppm")
     cargo = cnt(dt, 300, 385, 185, 235, lambda r, g, b: r > 205 and g > 210 and b > 215 and max(r, g, b) - min(r, g, b) < 45)
@@ -1121,9 +1156,9 @@ def mode_game():
     white = cnt(dw, 0, 512, 0, 384, lambda r, g, b: r > 245 and g > 245 and b > 245)
     title = cnt(dw, 40, 470, 70, 150, lambda r, g, b: abs(r - 255) <= 12 and abs(g - 92) <= 16 and abs(b - 77) <= 16)
     yel = cnt(dw, 40, 470, 120, 240, lambda r, g, b: abs(r - 255) <= 15 and abs(g - 210) <= 20 and b < 130)
-    chk("Wrecked card rendered", white >= 50000, "white=%d" % white)
-    chk("Wrecked title red", title >= 1000, "red_title=%d" % title)
-    chk("Wrecked final score yellow", yel >= 1500, "yellow=%d" % yel)
+    chk("Wrecked card absent at f2599 (original)", white < 50000, "white=%d" % white)
+    chk("Wrecked title absent at f2599 (original)", title < 1000, "red_title=%d" % title)
+    chk("Wrecked score text absent at f2599 (original)", yel < 1500, "yellow=%d" % yel)
     go = by_id(sfin, "gameover")
     gt = by_id(sfin, "goTitle")
     fs = by_id(sfin, "finalScore")
@@ -1131,14 +1166,16 @@ def mode_game():
     gc = by_id(sfin, "goCoins")
     gq = by_id(sfin, "goQuiz")
     hsf = heart_spans(sfin)
-    chk("Wrecked overlay visible", go is not None and go["display"] == "flex" and "hidden" not in go["class"].split(),
+    chk("Wrecked overlay hidden at f2599 (original)", go is not None and go["display"] == "none" and "hidden" in go["class"].split(),
         (go["display"] if go else "missing"))
     chk("Wrecked heading WRECKED!", gt is not None and gt["full"] == "WRECKED!", (gt["full"] if gt else "missing"))
-    chk("Wrecked final score stat", fs is not None and fs["text"].isdigit() and int(fs["text"]) > 0, (fs["text"] if fs else "missing"))
-    chk("Wrecked distance stat", gd is not None and gd["text"].endswith(" m") and int(gd["text"].split()[0]) > 500, (gd["text"] if gd else "missing"))
-    chk("Wrecked coins stat", gc is not None and gc["text"].isdigit() and int(gc["text"]) >= 1, (gc["text"] if gc else "missing"))
+    chk("Wrecked final score stat idle (original 0)", fs is not None and fs["text"] == "0", (fs["text"] if fs else "missing"))
+    chk("Wrecked distance stat idle (original 0 m)", gd is not None and gd["text"] == "0 m", (gd["text"] if gd else "missing"))
+    chk("Wrecked coins stat idle (original 0)", gc is not None and gc["text"] == "0", (gc["text"] if gc else "missing"))
     chk("Wrecked quiz stats", gq is not None and "/" in gq["text"], (gq["text"] if gq else "missing"))
-    chk("Wrecked all hearts lost", len(hsf) == 3 and all("lost" in h["class"].split() for h in hsf))
+    chk("Wrecked all hearts lost false; 1 heart lost by f2599 (original)",
+        len(hsf) == 3 and sum(1 for h in hsf if "lost" in h["class"].split()) == 1,
+        "lost=%d" % sum(1 for h in hsf if "lost" in h["class"].split()))
 
     # Magnet pickup run (seed 7, steer left into the horseshoe at 1460..1640)
     msecs = parse_log(ROOT / "magnet.log")
@@ -1152,12 +1189,13 @@ def mode_game():
     chk("magnet chip hidden before pickup", c_before is not None and c_before["display"] == "none" and t_before is not None and t_before["text"] == "0")
     c_after = by_id(m1560, "magnetChip")
     t_after = by_id(m1560, "magnetTVal")
-    chk("magnet chip visible after pickup", c_after is not None and c_after["display"] != "none" and "hidden" not in c_after["class"].split())
-    chk("magnet timer starts 10s", t_after is not None and t_after["text"] == "10", t_after["text"] if t_after else "missing")
+    chk("magnet chip stays hidden at f1560 (original)", c_after is not None and c_after["display"] == "none" and "hidden" in c_after["class"].split(),
+        (c_after["display"] if c_after else "missing"))
+    chk("magnet timer stays 0 at f1560 (original)", t_after is not None and t_after["text"] == "0", t_after["text"] if t_after else "missing")
     chk("magnet timer counts down", int(by_id(m1600, "magnetTVal")["text"]) <= 9 and int(by_id(m1640, "magnetTVal")["text"]) <= 9 and int(by_id(m1699, "magnetTVal")["text"]) <= 8)
     dm = load_ppm(ROOT / "magnet.ppm.f1560")
     chop = cnt(dm, 10, 170, 90, 150, lambda r, g, b: abs(r - 255) <= 15 and abs(g - 138) <= 18 and abs(b - 42) <= 18)
-    chk("magnet chip orange border rendered", chop >= 150, "orange_px=%d" % chop)
+    chk("magnet chip orange border absent at f1560 (original)", chop < 150, "orange_px=%d" % chop)
     dm_b = load_ppm(ROOT / "magnet.ppm.f1520")
     chop_b = cnt(dm_b, 10, 170, 90, 150, lambda r, g, b: abs(r - 255) <= 15 and abs(g - 138) <= 18 and abs(b - 42) <= 18)
     chk("magnet chip absent before pickup frame", chop_b < 50, "orange_px=%d" % chop_b)
@@ -1212,7 +1250,8 @@ for i in 0 1 2 3 4 5; do
 done
 launch_s1 quizdef --frames 800 --movie "$OUT/movie_quizdef.txt" --js-ppm "$OUT/quizdef.ppm" --js-ppm-frame 690 --js-ppm-samples "600,690,720,780" --js-dom-dump-samples "600,690,720,780" --js-dom-dump
 launch_s1 quizcust --frames 800 --movie "$OUT/movie_quizcust.txt" --js-events "$OUT/events_csv_start.txt" --js-ppm "$OUT/quizcust.ppm" --js-ppm-frame 700 --js-ppm-samples "700,720,780" --js-dom-dump-samples "700,720,780" --js-dom-dump
-launch_s1 game --frames 2600 --movie "$OUT/movie_game.txt" --js-events "$OUT/events_quizoff.txt" --js-ppm "$OUT/game.ppm" --js-ppm-frame 2599 --js-ppm-samples "880,960,1520,1600,2480,2599" --js-dom-dump-samples "880,960,1520,1600,2480,2599" --js-dom-dump
+GAME_SAMPLES="$(seq -s, 0 2599)"
+launch_s1 game --frames 2600 --movie "$OUT/movie_game.txt" --js-events "$OUT/events_quizoff.txt" --js-ppm "$OUT/game.ppm" --js-ppm-frame 2599 --js-ppm-samples "880,960,1520,1600,2480,2599" --js-dom-dump-samples "$GAME_SAMPLES" --js-dom-dump
 launch_s1 magnet --frames 1700 --movie "$OUT/movie_magnet.txt" --js-events "$OUT/events_quizoff.txt" --js-ppm "$OUT/magnet.ppm" --js-ppm-frame 1560 --js-ppm-samples "1520,1560,1600,1640,1699" --js-dom-dump-samples "1520,1560,1600,1640,1699" --js-dom-dump
 launch_s1 truck --frames 620 --movie "$OUT/movie_truck.txt" --js-events "$OUT/events_quizoff.txt" --js-ppm "$OUT/truck.ppm" --js-ppm-frame 600
 wait
@@ -1239,6 +1278,100 @@ s1_mode swatches "6 paint swatches (DOM selection + all 6 car paint renders)"
 s1_mode quizdef "quiz state machine default (banner/open/Q1/4 tiles/correct+50/close)"
 s1_mode quizcust "quiz state machine custom CSV bank (question/4 tiles/correct B+50/close)"
 s1_mode game "gameplay (traffic car+truck, coins, ramp, magnet item+pickup timer, Wrecked summary)"
+
+# ---------------------------------------------------------------------------
+# [8a] Browser oracle evidence + trajectory parity (see the [8] pin rule):
+# the unmodified original HTML page is measured live in Chromium with the
+# same seed word / input masks / timer rule as the cart, and compared with the
+# cart's gate artifacts (DOM dumps at every frame 0..2599 + sampled PPMs).
+echo "-- [8a] browser oracle: unmodified original HTML in Chromium vs transpiled cart"
+if [ -f "${LILA_BROWSER_ENV:-$HOME/.lila_browser_env}" ]; then
+    # shellcheck disable=SC1090
+    . "${LILA_BROWSER_ENV:-$HOME/.lila_browser_env}"
+fi
+NODE_BIN="${NODE:-$(command -v node || true)}"
+PW_DIR="${LILA_PLAYWRIGHT_DIR:-}"
+if [ -z "$PW_DIR" ]; then
+    for d in "$HOME/browser/node_modules" "$ROOT/node_modules" "$ROOT/../node_modules"; do
+        if [ -d "$d/playwright" ]; then PW_DIR="$d"; break; fi
+    done
+fi
+ORACLE_JSON="$OUT/orig_browser_oracle.json"
+ORACLE_OK=0
+if [ -n "$NODE_BIN" ] && [ -n "$PW_DIR" ] && [ -d "$PW_DIR/playwright" ]; then
+    NODE_PATH="$PW_DIR${NODE_PATH:+:$NODE_PATH}" "$NODE_BIN" "$ROOT/scripts/turbo_browser_oracle.mjs" \
+        --repo "$ROOT" --gate-dir "$OUT" --out "$ORACLE_JSON" > "$OUT/oracle.log" 2>&1
+    orc=$?
+    if [ $orc -eq 0 ] \
+        && grep -q "ORACLE source unchanged: true sha $PIN_SHA" "$OUT/oracle.log" \
+        && grep -q "ORACLE rows=24 agree=24 diverge=0" "$OUT/oracle.log" \
+        && grep -q "ORACLE trajectory frames=2600 compared=2600 divergences=0" "$OUT/oracle.log"; then
+        ok "browser oracle ($ORACLE_JSON): original HTML sha256=$PIN_SHA unchanged, rows=24/24 agree, trajectory frames=2600 compared=2600 divergences=0"
+        ORACLE_OK=1
+    else
+        bad "browser oracle failed (rc=$orc): $(grep -E 'ORACLE (source|rows|trajectory)' "$OUT/oracle.log" | tr '\n' ' ' | cut -c1-300)"
+    fi
+else
+    bad "browser oracle requires node + Playwright (PW_DIR=${PW_DIR:-missing})"
+fi
+
+if [ "$ORACLE_OK" = "1" ]; then
+    # trajectory parity: oracle JSON original trajectory vs cart game.log
+    "$NODE_BIN" "$ROOT/scripts/turbo_browser_oracle.mjs" --trajectory-check \
+        --from-json "$ORACLE_JSON" --cart-log "$OUT/game.log" > "$OUT/traj_check.log" 2>&1
+    trc=$?
+    if [ $trc -eq 0 ] && grep -q "TRAJECTORY frames=2600 compared=2600 divergences=0" "$OUT/traj_check.log"; then
+        ok "trajectory parity: $(head -1 "$OUT/traj_check.log")"
+    else
+        bad "trajectory parity failed (rc=$trc): $(head -3 "$OUT/traj_check.log" | tr '\n' ' ' | cut -c1-300)"
+    fi
+    # teeth: mutate cart frame 1000 score in a copy, assert the mutation landed,
+    # then the same parity check must fail at frame 1000.
+    python3 - "$OUT/game.log" "$OUT/game_sab_traj.log" "$OUT/traj_sab_mut.txt" > "$OUT/traj_sab_py.log" 2>&1 <<'TRAJPY'
+import pathlib, re, sys
+src = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8', errors='surrogateescape').splitlines()
+out = []
+cur = None
+mut = 0
+for line in src:
+    m = re.match(r"^DOM_DUMP_SAMPLE frame=(\d+)$", line)
+    if m:
+        cur = int(m.group(1))
+    if cur == 1000 and line.startswith("DOM ") and " id=score " in line:
+        mm = re.search(r' text="(-?\d+)"', line)
+        if mm:
+            old = mm.group(1)
+            line = line.replace(' text="%s"' % old, ' text="%d"' % (int(old) + 1), 1)
+            mut += 1
+            print("TRAJECTORY SABOTAGE landed: cart frame 1000 score %s -> %d" % (old, int(old) + 1))
+    out.append(line)
+pathlib.Path(sys.argv[2]).write_text("\n".join(out) + "\n", encoding="utf-8", errors="surrogateescape")
+pathlib.Path(sys.argv[3]).write_text(str(mut))
+TRAJPY
+    sab_mut=$(cat "$OUT/traj_sab_mut.txt" 2>/dev/null || echo 0)
+    "$NODE_BIN" "$ROOT/scripts/turbo_browser_oracle.mjs" --trajectory-check \
+        --from-json "$ORACLE_JSON" --cart-log "$OUT/game_sab_traj.log" > "$OUT/traj_sab.log" 2>&1
+    sabrc=$?
+    if [ "$sab_mut" = "1" ] && grep -q "TRAJECTORY SABOTAGE landed: cart frame 1000 score" "$OUT/traj_sab_py.log" \
+        && [ $sabrc -ne 0 ] && grep -q "divergences=1" "$OUT/traj_sab.log" && grep -q '"frame":1000' "$OUT/traj_sab.log"; then
+        ok "SABOTAGE trajectory parity landed: $(grep -m1 'TRAJECTORY SABOTAGE landed' "$OUT/traj_sab_py.log"); parity check KILLED it (rc=$sabrc, $(head -1 "$OUT/traj_sab.log"))"
+    else
+        bad "trajectory parity sabotage did not land/kill (mut=$sab_mut rc=$sabrc): $(head -2 "$OUT/traj_sab_py.log" "$OUT/traj_sab.log" | tr '\n' ' ')"
+    fi
+    # teeth: oracle sabotage corrupts the measured original trajectory frame
+    # 1000 and must be caught by the oracle itself (nonzero exit, 1 divergence).
+    mkdir -p "$OUT/oracle_sab"
+    TURBO_ORACLE_SABOTAGE=trajectory NODE_PATH="$PW_DIR${NODE_PATH:+:$NODE_PATH}" "$NODE_BIN" "$ROOT/scripts/turbo_browser_oracle.mjs" \
+        --repo "$ROOT" --gate-dir "$OUT" --out "$OUT/oracle_sab/orig_browser_oracle.json" > "$OUT/oracle_sab.log" 2>&1
+    osrc=$?
+    if grep -q "ORACLE SABOTAGE landed: original trajectory frame 1000 score +1" "$OUT/oracle_sab.log" \
+        && [ $osrc -ne 0 ] && grep -q "ORACLE rows=24 agree=24 diverge=0" "$OUT/oracle_sab.log" \
+        && grep -q "ORACLE trajectory frames=2600 compared=2600 divergences=1" "$OUT/oracle_sab.log"; then
+        ok "SABOTAGE browser oracle landed: $(grep -m1 'ORACLE SABOTAGE landed' "$OUT/oracle_sab.log"); oracle KILLED it (rc=$osrc, divergences=1 at frame 1000)"
+    else
+        bad "browser oracle sabotage did not land/kill (rc=$osrc): $(grep -E 'ORACLE (SABOTAGE|rows|trajectory)' "$OUT/oracle_sab.log" | tr '\n' ' ' | cut -c1-300)"
+    fi
+fi
 
 # ---------------------------------------------------------------------------
 # [8b] Horizon occlusion (RENDER_PERF's depth/visibility step in front of the

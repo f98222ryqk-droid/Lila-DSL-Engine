@@ -137,6 +137,7 @@ pub type Reg = u32;
 pub enum SsaTy {
     Void,
     F32,
+    F64,
     Q32_32,
     I32,
     U32,
@@ -150,6 +151,7 @@ impl SsaTy {
         match self {
             SsaTy::Void => 0,
             SsaTy::F32 => 1,
+            SsaTy::F64 => 8,
             SsaTy::Q32_32 => 2,
             SsaTy::I32 => 3,
             SsaTy::U32 => 4,
@@ -168,6 +170,7 @@ impl SsaTy {
             5 => SsaTy::U64,
             6 => SsaTy::Bool,
             7 => SsaTy::Handle,
+            8 => SsaTy::F64,
             _ => return None,
         })
     }
@@ -175,6 +178,7 @@ impl SsaTy {
         match self {
             SsaTy::Void => "void",
             SsaTy::F32 => "f32",
+            SsaTy::F64 => "f64",
             SsaTy::Q32_32 => "q32_32",
             SsaTy::I32 => "i32",
             SsaTy::U32 => "u32",
@@ -187,6 +191,7 @@ impl SsaTy {
         Some(match s {
             "void" => SsaTy::Void,
             "f32" => SsaTy::F32,
+            "f64" => SsaTy::F64,
             "q32_32" => SsaTy::Q32_32,
             "i32" => SsaTy::I32,
             "u32" => SsaTy::U32,
@@ -200,13 +205,13 @@ impl SsaTy {
         self != SsaTy::Void
     }
     pub fn is_num(self) -> bool {
-        matches!(self, SsaTy::F32 | SsaTy::Q32_32 | SsaTy::I32 | SsaTy::U32 | SsaTy::U64)
+        matches!(self, SsaTy::F32 | SsaTy::F64 | SsaTy::Q32_32 | SsaTy::I32 | SsaTy::U32 | SsaTy::U64)
     }
     pub fn byte_size(self) -> u32 {
         match self {
             SsaTy::Void => 0,
             SsaTy::F32 | SsaTy::I32 | SsaTy::U32 | SsaTy::Handle => 4,
-            SsaTy::Q32_32 | SsaTy::U64 => 8,
+            SsaTy::F64 | SsaTy::Q32_32 | SsaTy::U64 => 8,
             SsaTy::Bool => 1,
         }
     }
@@ -286,6 +291,7 @@ impl BoolOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConstVal {
     F32(u32),
+    F64(u64),
     Q32_32(i64),
     I32(i32),
     U32(u32),
@@ -298,6 +304,7 @@ impl ConstVal {
     pub fn ty(self) -> SsaTy {
         match self {
             ConstVal::F32(_) => SsaTy::F32,
+            ConstVal::F64(_) => SsaTy::F64,
             ConstVal::Q32_32(_) => SsaTy::Q32_32,
             ConstVal::I32(_) => SsaTy::I32,
             ConstVal::U32(_) => SsaTy::U32,
@@ -446,7 +453,8 @@ const BUILTINS: &[&str] = &[
     "sin", "cos", "abs", "min", "max", "floor", "ceil", "round", "sqrt",
     "fsqrt", "fabs", "fmin", "fmax", "lerp", "clamp", "atan2", "hypot",
     "rad", "ang", "key", "rand", "anim", "count", "plen", "pfull",
-    "f32", "fixed", "int", "sector_f32", "fma",
+    "f32", "f64", "fsin", "fcos", "f64_add", "f64_sub", "f64_mul", "f64_div",
+    "fixed", "int", "sector_f32", "fma",
     "sim_seed", "sim_random", "sim_rng_u32", "sim_dt", "sim_elapsed",
     "sim_now_ms", "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
     "phys_step",
@@ -1033,7 +1041,7 @@ pub fn verify(m: &Module) -> Result<VerifyReport, Vec<Diag>> {
                         if !BUILTINS.contains(&name.as_str()) && !is_lua_dynamic_builtin(name) {
                             push(err(E_UNKNOWN_BUILTIN, format!("unknown builtin '{}' (not in the canonical LILA-SSA builtin set)", name)));
                         }
-                        if name == "f32" || name == "fixed" || name == "int" || name == "sector_f32" {
+                        if name == "f32" || name == "f64" || name == "fixed" || name == "int" || name == "sector_f32" {
                             if args.len() != 1 {
                                 push(err(E_TYPE, format!("builtin '{}' takes 1 arg, got {}", name, args.len())));
                             }
@@ -1421,6 +1429,7 @@ pub fn encode_binary(m: &Module) -> Vec<u8> {
                         b.push(0);
                         match cv {
                             ConstVal::F32(v) => { b.push(0); put_u32(&mut b, *v); }
+                            ConstVal::F64(v) => { b.push(7); put_u64(&mut b, *v); }
                             ConstVal::Q32_32(v) => { b.push(1); put_i64(&mut b, *v); }
                             ConstVal::I32(v) => { b.push(2); put_i32(&mut b, *v); }
                             ConstVal::U32(v) => { b.push(3); put_u32(&mut b, *v); }
@@ -1554,6 +1563,7 @@ pub fn decode_binary(bytes: &[u8]) -> Result<Module, Diag> {
                             4 => ConstVal::U64(r.u64()?),
                             5 => ConstVal::Bool(r.u8()? != 0),
                             6 => ConstVal::Handle(r.u32()?),
+                            7 => ConstVal::F64(r.u64()?),
                             _ => return Err(Diag::new(E_FORMAT, format!("unknown const tag {}", ctag))),
                         };
                         InstKind::Const(cv)
@@ -1696,6 +1706,7 @@ pub fn encode_json(m: &Module) -> String {
                     InstKind::Const(cv) => {
                         match cv {
                             ConstVal::F32(v) => s.push_str(&format!("\"op\":\"const\",\"kind\":\"f32\",\"bits\":{}", v)),
+                            ConstVal::F64(v) => s.push_str(&format!("\"op\":\"const\",\"kind\":\"f64\",\"bits\":{}", v)),
                             ConstVal::Q32_32(v) => s.push_str(&format!("\"op\":\"const\",\"kind\":\"q32_32\",\"val\":{}", v)),
                             ConstVal::I32(v) => s.push_str(&format!("\"op\":\"const\",\"kind\":\"i32\",\"val\":{}", v)),
                             ConstVal::U32(v) => s.push_str(&format!("\"op\":\"const\",\"kind\":\"u32\",\"val\":{}", v)),
@@ -1998,6 +2009,7 @@ pub fn decode_json(text: &str) -> Result<Module, Diag> {
                         let kind_s = ij.req("kind")?.as_str()?;
                         let cv = match kind_s {
                             "f32" => ConstVal::F32(ij.req("bits")?.as_u32()?),
+                            "f64" => ConstVal::F64(ij.req("bits")?.as_u64()?),
                             "q32_32" => ConstVal::Q32_32(ij.req("val")?.as_i64()?),
                             "i32" => ConstVal::I32(ij.req("val")?.as_i32()?),
                             "u32" => ConstVal::U32(ij.req("val")?.as_u32()?),
@@ -2111,6 +2123,7 @@ fn ty_of_ast(t: &Ty) -> Result<SsaTy, String> {
     Ok(match t {
         Ty::Fixed => SsaTy::Q32_32,
         Ty::F32 => SsaTy::F32,
+        Ty::F64 => SsaTy::F64,
         Ty::Bool => SsaTy::Bool,
         Ty::UInt(_) | Ty::SInt(_) | Ty::Ang => SsaTy::I32,
         Ty::U64 => SsaTy::U64,
@@ -2122,6 +2135,7 @@ fn ty_of_ast(t: &Ty) -> Result<SsaTy, String> {
 fn unify_num(a: SsaTy, b: SsaTy) -> Option<SsaTy> {
     if a == b { return Some(a); }
     if !(a.is_num() && b.is_num()) { return None; }
+    if a == SsaTy::F64 || b == SsaTy::F64 { return Some(SsaTy::F64); }
     if a == SsaTy::F32 || b == SsaTy::F32 { return Some(SsaTy::F32); }
     if a == SsaTy::Q32_32 || b == SsaTy::Q32_32 { return Some(SsaTy::Q32_32); }
     if a == SsaTy::U64 || b == SsaTy::U64 { return Some(SsaTy::U64); }
@@ -2319,6 +2333,7 @@ fn dom_sig(name: &str) -> Option<(usize, &'static [usize], u8)> {
 fn builtin_ret_ty(name: &str, args: &[SsaTy]) -> Result<SsaTy, String> {
     Ok(match name {
         "f32" | "sector_f32" => SsaTy::F32,
+        "f64" | "fsin" | "fcos" | "f64_add" | "f64_sub" | "f64_mul" | "f64_div" => SsaTy::F64,
         "fixed" => SsaTy::Q32_32,
         "int" => SsaTy::I32,
         "key" | "pfull" => SsaTy::Bool,
@@ -2326,8 +2341,8 @@ fn builtin_ret_ty(name: &str, args: &[SsaTy]) -> Result<SsaTy, String> {
         "anim" => SsaTy::Q32_32,
         "sin" | "cos" | "abs" | "min" | "max" | "floor" | "ceil" | "round" | "sqrt"
         | "fsqrt" | "fabs" | "fmin" | "fmax" | "lerp" | "clamp" | "atan2" | "hypot" | "rad" | "fma" => {
-            let any_f32 = args.iter().any(|t| *t == SsaTy::F32);
-            if any_f32 { SsaTy::F32 } else { SsaTy::Q32_32 }
+            if args.iter().any(|t| *t == SsaTy::F64) { SsaTy::F64 }
+            else if args.iter().any(|t| *t == SsaTy::F32) { SsaTy::F32 } else { SsaTy::Q32_32 }
         }
         "sim_seed" | "sim_rng_u32" | "phys_step" => SsaTy::I32,
         "sim_random" | "sim_dt" | "sim_elapsed" | "sim_now_ms" | "sim_sin" | "sim_cos"
@@ -2341,7 +2356,8 @@ const BUILTIN_NAMES: &[&str] = &[
     "sin", "cos", "abs", "min", "max", "floor", "ceil", "round", "sqrt",
     "fsqrt", "fabs", "fmin", "fmax", "lerp", "clamp", "atan2", "hypot",
     "rad", "ang", "key", "rand", "anim", "count", "plen", "pfull",
-    "f32", "fixed", "int", "sector_f32", "fma",
+    "f32", "f64", "fsin", "fcos", "f64_add", "f64_sub", "f64_mul", "f64_div",
+    "fixed", "int", "sector_f32", "fma",
     "sim_seed", "sim_random", "sim_rng_u32", "sim_dt", "sim_elapsed",
     "sim_now_ms", "sim_sin", "sim_cos", "sim_atan2", "sim_exp", "sim_pow",
     "phys_step",
@@ -2378,6 +2394,7 @@ fn expr_ty(
         }
         Expr::FixLit(_) => SsaTy::Q32_32,
         Expr::F32Lit(_) => SsaTy::F32,
+        Expr::F64Lit(_) => SsaTy::F64,
         Expr::BoolLit(_) => SsaTy::Bool,
         Expr::Atom(_) => SsaTy::I32,
         Expr::U64Lit(_) => SsaTy::U64,
@@ -2749,6 +2766,7 @@ pub fn lower_program(prog: &ast::Program, _atom_names: &[String]) -> Result<Modu
 fn zero_const(ty: SsaTy) -> Result<ConstVal, String> {
     Ok(match ty {
         SsaTy::F32 => ConstVal::F32(0),
+        SsaTy::F64 => ConstVal::F64(0),
         SsaTy::Q32_32 => ConstVal::Q32_32(0),
         SsaTy::I32 => ConstVal::I32(0),
         SsaTy::U32 => ConstVal::U32(0),
@@ -2862,6 +2880,14 @@ impl<'a> Lower<'a> {
 
     fn arith(&self, b: &mut Builder, op: BinOp, l: (u32, SsaTy), r: (u32, SsaTy)) -> Result<(u32, SsaTy), String> {
         let (lr, rr, common) = self.coerce_pair(b, l, r)?;
+        if common == SsaTy::F64 {
+            let nm = match op {
+                BinOp::Add => "f64_add", BinOp::Sub => "f64_sub", BinOp::Mul => "f64_mul", BinOp::Div => "f64_div",
+                _ => return Err(format!("LILA-SSA lower: operator {:?} has no f64 lowering", op)),
+            };
+            let dst = b.emit(SsaTy::F64, InstKind::Builtin { name: nm.to_string(), args: vec![lr, rr] })?;
+            return Ok((dst, SsaTy::F64));
+        }
         if common == SsaTy::F32 {
             let fop = match op {
                 BinOp::Add => F32Op::Add,
@@ -2962,6 +2988,10 @@ impl<'a> Lower<'a> {
             Expr::F32Lit(bits) => {
                 let r = b.emit(SsaTy::F32, InstKind::Const(ConstVal::F32(canon_f32_bits(*bits))))?;
                 Ok((r, SsaTy::F32, None))
+            }
+            Expr::F64Lit(bits) => {
+                let r = b.emit(SsaTy::F64, InstKind::Const(ConstVal::F64(*bits)))?;
+                Ok((r, SsaTy::F64, None))
             }
             Expr::Atom(x) => {
                 let dst = b.emit(SsaTy::I32, InstKind::Const(ConstVal::I32(*x as i32)))?;
@@ -3272,12 +3302,13 @@ impl<'a> Lower<'a> {
                     vals.push((r, t));
                 }
                 match name.as_str() {
-                    "f32" | "sector_f32" | "fixed" | "int" => {
+                    "f32" | "sector_f32" | "f64" | "fixed" | "int" => {
                         if vals.len() != 1 {
                             return Err(format!("LILA-SSA lower: cast builtin '{}' takes 1 arg", name));
                         }
                         let to = match name.as_str() {
                             "f32" | "sector_f32" => SsaTy::F32,
+                            "f64" => SsaTy::F64,
                             "fixed" => SsaTy::Q32_32,
                             _ => SsaTy::I32,
                         };

@@ -1797,6 +1797,8 @@ pub const OP_F64_SUB: u16 = 0xA1;
 pub const OP_F64_MUL: u16 = 0xA2;
 pub const OP_F64_DIV: u16 = 0xA3;
 pub const OP_F64_SQRT: u16 = 0xA4;
+pub const OP_F64_SIN: u16 = 0xFE0F;
+pub const OP_F64_COS: u16 = 0xFE10;
 pub const OP_F64_EQ: u16 = 0xA5;
 pub const OP_F64_NE: u16 = 0xA6;
 pub const OP_F64_LT: u16 = 0xA7;
@@ -2267,6 +2269,8 @@ pub fn opName(op: u16) ?[]const u8 {
         OP_F64_MUL => "F64_MUL",
         OP_F64_DIV => "F64_DIV",
         OP_F64_SQRT => "F64_SQRT",
+        OP_F64_SIN => "F64_SIN",
+        OP_F64_COS => "F64_COS",
         OP_F64_EQ => "F64_EQ",
         OP_F64_NE => "F64_NE",
         OP_F64_LT => "F64_LT",

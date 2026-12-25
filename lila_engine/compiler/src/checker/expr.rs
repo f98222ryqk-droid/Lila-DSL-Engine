@@ -689,8 +689,8 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             }
             let vt = expr_type(&args[0], env, f, r)?;
             match vt {
-                VT::Int | VT::Fixed | VT::Ang | VT::F32 => Ok(VT::F32),
-                _ => Err(format!("line {}: f32() needs int/fixed/ang/f32, got {:?}", crate::diag::cur_pos(), vt)),
+                VT::Int | VT::Fixed | VT::Ang | VT::F32 | VT::F64 => Ok(VT::F32),
+                _ => Err(format!("line {}: f32() needs int/fixed/ang/f32/f64, got {:?}", crate::diag::cur_pos(), vt)),
             }
         }
         // v23.1: f64 cast (int/fixed/f32/f64 -> binary64, exact widenings,
@@ -747,6 +747,15 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             if vt == VT::F32 { Ok(VT::F32) }
             else if vt == VT::F64 { Ok(VT::F64) }
             else { Err(format!("line {}: fsqrt() needs f32 or f64, got {:?} (cast with f32()/f64())", crate::diag::cur_pos(), vt)) }
+        }
+        // Slice E1: f64 sin/cos on the shared runtime (F64_SIN/F64_COS).
+        "fsin" | "fcos" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: {}() takes one argument", crate::diag::cur_pos(), name));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            if vt == VT::F64 { Ok(VT::F64) }
+            else { Err(format!("line {}: {}() needs f64, got {:?}", crate::diag::cur_pos(), name, vt)) }
         }
         // v20: |x| — sign-bit clear (exact). v23.1: f64 arm.
         "fabs" => {

@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x2d276d431e3d625e — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x23abdc00da5ca2b9 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 // SYNTHESIZED GATE HARNESS (R3): one test family per feature block —
 // boundary probes derived from the spec's own numeric limits, driven
@@ -243,106 +243,108 @@ fn opcodes_pin_codegen_constants() {
             "F64_GT" => crate::codegen::OP_F64_GT, // [spec/render_spec.toml:1101]
             "F64_LE" => crate::codegen::OP_F64_LE, // [spec/render_spec.toml:1107]
             "F64_GE" => crate::codegen::OP_F64_GE, // [spec/render_spec.toml:1113]
-            "I2F64" => crate::codegen::OP_I2F64, // [spec/render_spec.toml:1119]
-            "F642I" => crate::codegen::OP_F642I, // [spec/render_spec.toml:1125]
-            "FIX2F64" => crate::codegen::OP_FIX2F64, // [spec/render_spec.toml:1131]
-            "F642FIX" => crate::codegen::OP_F642FIX, // [spec/render_spec.toml:1137]
-            "F322F64" => crate::codegen::OP_F322F64, // [spec/render_spec.toml:1143]
-            "F642F32" => crate::codegen::OP_F642F32, // [spec/render_spec.toml:1149]
-            "VEC4F_ADD" => crate::codegen::OP_VEC4F_ADD, // [spec/render_spec.toml:1155]
-            "VEC4F_SUB" => crate::codegen::OP_VEC4F_SUB, // [spec/render_spec.toml:1161]
-            "VEC4F_MUL" => crate::codegen::OP_VEC4F_MUL, // [spec/render_spec.toml:1167]
-            "VEC4F_DOT" => crate::codegen::OP_VEC4F_DOT, // [spec/render_spec.toml:1173]
-            "VEC4U_ADD" => crate::codegen::OP_VEC4U_ADD, // [spec/render_spec.toml:1179]
-            "VEC4U_PACK" => crate::codegen::OP_VEC4U_PACK, // [spec/render_spec.toml:1185]
-            "VEC4U_UNPACK" => crate::codegen::OP_VEC4U_UNPACK, // [spec/render_spec.toml:1191]
-            "TRY" => crate::codegen::OP_TRY, // [spec/render_spec.toml:1197]
-            "TRY_END" => crate::codegen::OP_TRY_END, // [spec/render_spec.toml:1203]
-            "THROW" => crate::codegen::OP_THROW, // [spec/render_spec.toml:1209]
-            "DROP" => crate::codegen::OP_DROP, // [spec/render_spec.toml:1215]
-            "PL_LD64" => crate::codegen::OP_PL_LD64, // [spec/render_spec.toml:1221]
-            "PL_ST64" => crate::codegen::OP_PL_ST64, // [spec/render_spec.toml:1227]
-            "SEL_W" => crate::codegen::OP_SEL_W, // [spec/render_spec.toml:1233]
-            "VEC4F_DIV" => crate::codegen::OP_VEC4F_DIV, // [spec/render_spec.toml:1239]
-            "PL_LD4" => crate::codegen::OP_PL_LD4, // [spec/render_spec.toml:1245]
-            "PL_ST4" => crate::codegen::OP_PL_ST4, // [spec/render_spec.toml:1251]
-            "SPATSCAN" => crate::codegen::OP_SPATSCAN, // [spec/render_spec.toml:1257]
-            "AREAD" => crate::codegen::OP_AREAD, // [spec/render_spec.toml:1263]
-            "SPATSCAN_MERGED" => crate::codegen::OP_SPATSCAN_MERGED, // [spec/render_spec.toml:1269]
-            "DRAW3DIT" => crate::codegen::OP_DRAW3DIT, // [spec/render_spec.toml:1275]
-            "I64_ADD" => crate::codegen::OP_I64_ADD, // [spec/render_spec.toml:1281]
-            "I64_SUB" => crate::codegen::OP_I64_SUB, // [spec/render_spec.toml:1287]
-            "I64_MUL" => crate::codegen::OP_I64_MUL, // [spec/render_spec.toml:1293]
-            "I64_DIV_S" => crate::codegen::OP_I64_DIV_S, // [spec/render_spec.toml:1299]
-            "I64_DIV_U" => crate::codegen::OP_I64_DIV_U, // [spec/render_spec.toml:1305]
-            "I64_MOD_S" => crate::codegen::OP_I64_MOD_S, // [spec/render_spec.toml:1311]
-            "I64_MOD_U" => crate::codegen::OP_I64_MOD_U, // [spec/render_spec.toml:1317]
-            "I64_NEG" => crate::codegen::OP_I64_NEG, // [spec/render_spec.toml:1323]
-            "I64_SHL" => crate::codegen::OP_I64_SHL, // [spec/render_spec.toml:1329]
-            "I64_SHR_S" => crate::codegen::OP_I64_SHR_S, // [spec/render_spec.toml:1335]
-            "I64_SHR_U" => crate::codegen::OP_I64_SHR_U, // [spec/render_spec.toml:1341]
-            "I64_AND" => crate::codegen::OP_I64_AND, // [spec/render_spec.toml:1347]
-            "I64_OR" => crate::codegen::OP_I64_OR, // [spec/render_spec.toml:1353]
-            "I64_XOR" => crate::codegen::OP_I64_XOR, // [spec/render_spec.toml:1359]
-            "I64_EQ" => crate::codegen::OP_I64_EQ, // [spec/render_spec.toml:1365]
-            "I64_NE" => crate::codegen::OP_I64_NE, // [spec/render_spec.toml:1371]
-            "I64_LT_S" => crate::codegen::OP_I64_LT_S, // [spec/render_spec.toml:1377]
-            "I64_LT_U" => crate::codegen::OP_I64_LT_U, // [spec/render_spec.toml:1383]
-            "I64_GT_S" => crate::codegen::OP_I64_GT_S, // [spec/render_spec.toml:1389]
-            "I64_GT_U" => crate::codegen::OP_I64_GT_U, // [spec/render_spec.toml:1395]
-            "I64_LE_S" => crate::codegen::OP_I64_LE_S, // [spec/render_spec.toml:1401]
-            "I64_LE_U" => crate::codegen::OP_I64_LE_U, // [spec/render_spec.toml:1407]
-            "I64_GE_S" => crate::codegen::OP_I64_GE_S, // [spec/render_spec.toml:1413]
-            "I64_GE_U" => crate::codegen::OP_I64_GE_U, // [spec/render_spec.toml:1419]
-            "I2I64" => crate::codegen::OP_I2I64, // [spec/render_spec.toml:1425]
-            "I642I" => crate::codegen::OP_I642I, // [spec/render_spec.toml:1431]
-            "U2I64" => crate::codegen::OP_U2I64, // [spec/render_spec.toml:1437]
-            "F642I64" => crate::codegen::OP_F642I64, // [spec/render_spec.toml:1443]
-            "I642F64" => crate::codegen::OP_I642F64, // [spec/render_spec.toml:1449]
-            "U642F64" => crate::codegen::OP_U642F64, // [spec/render_spec.toml:1455]
-            "F642U64" => crate::codegen::OP_F642U64, // [spec/render_spec.toml:1461]
-            "DRAWQ" => crate::codegen::OP_DRAWQ, // [spec/render_spec.toml:1467]
-            "DRAWQ_OBOX" => crate::codegen::OP_DRAWQ_OBOX, // [spec/render_spec.toml:1478]
-            "DRAWQ_TMESH" => crate::codegen::OP_DRAWQ_TMESH, // [spec/render_spec.toml:1488]
-            "DRAWQ_TERRAIN" => crate::codegen::OP_DRAWQ_TERRAIN, // [spec/render_spec.toml:1498]
-            "DRAWQ_LIGHT" => crate::codegen::OP_DRAWQ_LIGHT, // [spec/render_spec.toml:1508]
-            "DRAWQ_SPOT" => crate::codegen::OP_DRAWQ_SPOT, // [spec/render_spec.toml:1528]
-            "DRAWQ_SUN" => crate::codegen::OP_DRAWQ_SUN, // [spec/render_spec.toml:1538]
-            "PHYS_RESET" => crate::codegen::OP_PHYS_RESET, // [spec/render_spec.toml:1548]
-            "PHYS_ADD_BOX" => crate::codegen::OP_PHYS_ADD_BOX, // [spec/render_spec.toml:1554]
-            "PHYS_ADD_SPHERE" => crate::codegen::OP_PHYS_ADD_SPHERE, // [spec/render_spec.toml:1560]
-            "PHYS_ADD_CAPSULE" => crate::codegen::OP_PHYS_ADD_CAPSULE, // [spec/render_spec.toml:1566]
-            "PHYS_OVERLAP" => crate::codegen::OP_PHYS_OVERLAP, // [spec/render_spec.toml:1572]
-            "PHYS_RAY" => crate::codegen::OP_PHYS_RAY, // [spec/render_spec.toml:1578]
-            "PHYS_HIT" => crate::codegen::OP_PHYS_HIT, // [spec/render_spec.toml:1584]
-            "PHYS_RAY_HIT" => crate::codegen::OP_PHYS_RAY_HIT, // [spec/render_spec.toml:1590]
-            "PHYS_STATUS" => crate::codegen::OP_PHYS_STATUS, // [spec/render_spec.toml:1596]
-            "PHYS_GRAVITY" => crate::codegen::OP_PHYS_GRAVITY, // [spec/render_spec.toml:1615]
-            "PHYS_ADD_BODY" => crate::codegen::OP_PHYS_ADD_BODY, // [spec/render_spec.toml:1621]
-            "PHYS_BODY" => crate::codegen::OP_PHYS_BODY, // [spec/render_spec.toml:1627]
-            "STR_SET" => crate::codegen::OP_STR_SET, // [spec/render_spec.toml:1646]
-            "STR_APPEND" => crate::codegen::OP_STR_APPEND, // [spec/render_spec.toml:1652]
-            "STR_CLEAR" => crate::codegen::OP_STR_CLEAR, // [spec/render_spec.toml:1658]
-            "STR_INT" => crate::codegen::OP_STR_INT, // [spec/render_spec.toml:1664]
-            "AUDIO_RESET" => crate::codegen::OP_AUDIO_RESET, // [spec/render_spec.toml:1684]
-            "AUDIO_LOAD" => crate::codegen::OP_AUDIO_LOAD, // [spec/render_spec.toml:1690]
-            "AUDIO_PLAY" => crate::codegen::OP_AUDIO_PLAY, // [spec/render_spec.toml:1696]
-            "AUDIO_STOP" => crate::codegen::OP_AUDIO_STOP, // [spec/render_spec.toml:1702]
-            "AUDIO_GAIN" => crate::codegen::OP_AUDIO_GAIN, // [spec/render_spec.toml:1708]
-            "AUDIO_MIX" => crate::codegen::OP_AUDIO_MIX, // [spec/render_spec.toml:1714]
-            "AUDIO_PLAY_AT" => crate::codegen::OP_AUDIO_PLAY_AT, // [spec/render_spec.toml:1731]
-            "AUDIO_LISTENER" => crate::codegen::OP_AUDIO_LISTENER, // [spec/render_spec.toml:1737]
-            "LIGHT_RADIUS" => crate::codegen::OP_LIGHT_RADIUS, // [spec/render_spec.toml:1756]
-            "SHADOW_PCSS" => crate::codegen::OP_SHADOW_PCSS, // [spec/render_spec.toml:1762]
-            "SHADOW_CASTERS" => crate::codegen::OP_SHADOW_CASTERS, // [spec/render_spec.toml:1774]
-            "SIM_SEED" => crate::codegen::OP_SIM_SEED, // [spec/render_spec.toml:1783]
-            "SIM_RANDOM" => crate::codegen::OP_SIM_RANDOM, // [spec/render_spec.toml:1789]
-            "SIM_RNG_U32" => crate::codegen::OP_SIM_RNG_U32, // [spec/render_spec.toml:1795]
-            "SIM_CLOCK" => crate::codegen::OP_SIM_CLOCK, // [spec/render_spec.toml:1801]
-            "SIM_MATH" => crate::codegen::OP_SIM_MATH, // [spec/render_spec.toml:1807]
-            "SIM_GRID" => crate::codegen::OP_SIM_GRID, // [spec/render_spec.toml:1813]
-            "DOM_OP" => crate::codegen::OP_DOM_OP, // [spec/render_spec.toml:1822]
-            "LUA_OP" => crate::codegen::OP_LUA_OP, // [spec/render_spec.toml:1831]
+            "F64_SIN" => crate::codegen::OP_F64_SIN, // [spec/render_spec.toml:1119]
+            "F64_COS" => crate::codegen::OP_F64_COS, // [spec/render_spec.toml:1125]
+            "I2F64" => crate::codegen::OP_I2F64, // [spec/render_spec.toml:1131]
+            "F642I" => crate::codegen::OP_F642I, // [spec/render_spec.toml:1137]
+            "FIX2F64" => crate::codegen::OP_FIX2F64, // [spec/render_spec.toml:1143]
+            "F642FIX" => crate::codegen::OP_F642FIX, // [spec/render_spec.toml:1149]
+            "F322F64" => crate::codegen::OP_F322F64, // [spec/render_spec.toml:1155]
+            "F642F32" => crate::codegen::OP_F642F32, // [spec/render_spec.toml:1161]
+            "VEC4F_ADD" => crate::codegen::OP_VEC4F_ADD, // [spec/render_spec.toml:1167]
+            "VEC4F_SUB" => crate::codegen::OP_VEC4F_SUB, // [spec/render_spec.toml:1173]
+            "VEC4F_MUL" => crate::codegen::OP_VEC4F_MUL, // [spec/render_spec.toml:1179]
+            "VEC4F_DOT" => crate::codegen::OP_VEC4F_DOT, // [spec/render_spec.toml:1185]
+            "VEC4U_ADD" => crate::codegen::OP_VEC4U_ADD, // [spec/render_spec.toml:1191]
+            "VEC4U_PACK" => crate::codegen::OP_VEC4U_PACK, // [spec/render_spec.toml:1197]
+            "VEC4U_UNPACK" => crate::codegen::OP_VEC4U_UNPACK, // [spec/render_spec.toml:1203]
+            "TRY" => crate::codegen::OP_TRY, // [spec/render_spec.toml:1209]
+            "TRY_END" => crate::codegen::OP_TRY_END, // [spec/render_spec.toml:1215]
+            "THROW" => crate::codegen::OP_THROW, // [spec/render_spec.toml:1221]
+            "DROP" => crate::codegen::OP_DROP, // [spec/render_spec.toml:1227]
+            "PL_LD64" => crate::codegen::OP_PL_LD64, // [spec/render_spec.toml:1233]
+            "PL_ST64" => crate::codegen::OP_PL_ST64, // [spec/render_spec.toml:1239]
+            "SEL_W" => crate::codegen::OP_SEL_W, // [spec/render_spec.toml:1245]
+            "VEC4F_DIV" => crate::codegen::OP_VEC4F_DIV, // [spec/render_spec.toml:1251]
+            "PL_LD4" => crate::codegen::OP_PL_LD4, // [spec/render_spec.toml:1257]
+            "PL_ST4" => crate::codegen::OP_PL_ST4, // [spec/render_spec.toml:1263]
+            "SPATSCAN" => crate::codegen::OP_SPATSCAN, // [spec/render_spec.toml:1269]
+            "AREAD" => crate::codegen::OP_AREAD, // [spec/render_spec.toml:1275]
+            "SPATSCAN_MERGED" => crate::codegen::OP_SPATSCAN_MERGED, // [spec/render_spec.toml:1281]
+            "DRAW3DIT" => crate::codegen::OP_DRAW3DIT, // [spec/render_spec.toml:1287]
+            "I64_ADD" => crate::codegen::OP_I64_ADD, // [spec/render_spec.toml:1293]
+            "I64_SUB" => crate::codegen::OP_I64_SUB, // [spec/render_spec.toml:1299]
+            "I64_MUL" => crate::codegen::OP_I64_MUL, // [spec/render_spec.toml:1305]
+            "I64_DIV_S" => crate::codegen::OP_I64_DIV_S, // [spec/render_spec.toml:1311]
+            "I64_DIV_U" => crate::codegen::OP_I64_DIV_U, // [spec/render_spec.toml:1317]
+            "I64_MOD_S" => crate::codegen::OP_I64_MOD_S, // [spec/render_spec.toml:1323]
+            "I64_MOD_U" => crate::codegen::OP_I64_MOD_U, // [spec/render_spec.toml:1329]
+            "I64_NEG" => crate::codegen::OP_I64_NEG, // [spec/render_spec.toml:1335]
+            "I64_SHL" => crate::codegen::OP_I64_SHL, // [spec/render_spec.toml:1341]
+            "I64_SHR_S" => crate::codegen::OP_I64_SHR_S, // [spec/render_spec.toml:1347]
+            "I64_SHR_U" => crate::codegen::OP_I64_SHR_U, // [spec/render_spec.toml:1353]
+            "I64_AND" => crate::codegen::OP_I64_AND, // [spec/render_spec.toml:1359]
+            "I64_OR" => crate::codegen::OP_I64_OR, // [spec/render_spec.toml:1365]
+            "I64_XOR" => crate::codegen::OP_I64_XOR, // [spec/render_spec.toml:1371]
+            "I64_EQ" => crate::codegen::OP_I64_EQ, // [spec/render_spec.toml:1377]
+            "I64_NE" => crate::codegen::OP_I64_NE, // [spec/render_spec.toml:1383]
+            "I64_LT_S" => crate::codegen::OP_I64_LT_S, // [spec/render_spec.toml:1389]
+            "I64_LT_U" => crate::codegen::OP_I64_LT_U, // [spec/render_spec.toml:1395]
+            "I64_GT_S" => crate::codegen::OP_I64_GT_S, // [spec/render_spec.toml:1401]
+            "I64_GT_U" => crate::codegen::OP_I64_GT_U, // [spec/render_spec.toml:1407]
+            "I64_LE_S" => crate::codegen::OP_I64_LE_S, // [spec/render_spec.toml:1413]
+            "I64_LE_U" => crate::codegen::OP_I64_LE_U, // [spec/render_spec.toml:1419]
+            "I64_GE_S" => crate::codegen::OP_I64_GE_S, // [spec/render_spec.toml:1425]
+            "I64_GE_U" => crate::codegen::OP_I64_GE_U, // [spec/render_spec.toml:1431]
+            "I2I64" => crate::codegen::OP_I2I64, // [spec/render_spec.toml:1437]
+            "I642I" => crate::codegen::OP_I642I, // [spec/render_spec.toml:1443]
+            "U2I64" => crate::codegen::OP_U2I64, // [spec/render_spec.toml:1449]
+            "F642I64" => crate::codegen::OP_F642I64, // [spec/render_spec.toml:1455]
+            "I642F64" => crate::codegen::OP_I642F64, // [spec/render_spec.toml:1461]
+            "U642F64" => crate::codegen::OP_U642F64, // [spec/render_spec.toml:1467]
+            "F642U64" => crate::codegen::OP_F642U64, // [spec/render_spec.toml:1473]
+            "DRAWQ" => crate::codegen::OP_DRAWQ, // [spec/render_spec.toml:1479]
+            "DRAWQ_OBOX" => crate::codegen::OP_DRAWQ_OBOX, // [spec/render_spec.toml:1490]
+            "DRAWQ_TMESH" => crate::codegen::OP_DRAWQ_TMESH, // [spec/render_spec.toml:1500]
+            "DRAWQ_TERRAIN" => crate::codegen::OP_DRAWQ_TERRAIN, // [spec/render_spec.toml:1510]
+            "DRAWQ_LIGHT" => crate::codegen::OP_DRAWQ_LIGHT, // [spec/render_spec.toml:1520]
+            "DRAWQ_SPOT" => crate::codegen::OP_DRAWQ_SPOT, // [spec/render_spec.toml:1540]
+            "DRAWQ_SUN" => crate::codegen::OP_DRAWQ_SUN, // [spec/render_spec.toml:1550]
+            "PHYS_RESET" => crate::codegen::OP_PHYS_RESET, // [spec/render_spec.toml:1560]
+            "PHYS_ADD_BOX" => crate::codegen::OP_PHYS_ADD_BOX, // [spec/render_spec.toml:1566]
+            "PHYS_ADD_SPHERE" => crate::codegen::OP_PHYS_ADD_SPHERE, // [spec/render_spec.toml:1572]
+            "PHYS_ADD_CAPSULE" => crate::codegen::OP_PHYS_ADD_CAPSULE, // [spec/render_spec.toml:1578]
+            "PHYS_OVERLAP" => crate::codegen::OP_PHYS_OVERLAP, // [spec/render_spec.toml:1584]
+            "PHYS_RAY" => crate::codegen::OP_PHYS_RAY, // [spec/render_spec.toml:1590]
+            "PHYS_HIT" => crate::codegen::OP_PHYS_HIT, // [spec/render_spec.toml:1596]
+            "PHYS_RAY_HIT" => crate::codegen::OP_PHYS_RAY_HIT, // [spec/render_spec.toml:1602]
+            "PHYS_STATUS" => crate::codegen::OP_PHYS_STATUS, // [spec/render_spec.toml:1608]
+            "PHYS_GRAVITY" => crate::codegen::OP_PHYS_GRAVITY, // [spec/render_spec.toml:1627]
+            "PHYS_ADD_BODY" => crate::codegen::OP_PHYS_ADD_BODY, // [spec/render_spec.toml:1633]
+            "PHYS_BODY" => crate::codegen::OP_PHYS_BODY, // [spec/render_spec.toml:1639]
+            "STR_SET" => crate::codegen::OP_STR_SET, // [spec/render_spec.toml:1658]
+            "STR_APPEND" => crate::codegen::OP_STR_APPEND, // [spec/render_spec.toml:1664]
+            "STR_CLEAR" => crate::codegen::OP_STR_CLEAR, // [spec/render_spec.toml:1670]
+            "STR_INT" => crate::codegen::OP_STR_INT, // [spec/render_spec.toml:1676]
+            "AUDIO_RESET" => crate::codegen::OP_AUDIO_RESET, // [spec/render_spec.toml:1696]
+            "AUDIO_LOAD" => crate::codegen::OP_AUDIO_LOAD, // [spec/render_spec.toml:1702]
+            "AUDIO_PLAY" => crate::codegen::OP_AUDIO_PLAY, // [spec/render_spec.toml:1708]
+            "AUDIO_STOP" => crate::codegen::OP_AUDIO_STOP, // [spec/render_spec.toml:1714]
+            "AUDIO_GAIN" => crate::codegen::OP_AUDIO_GAIN, // [spec/render_spec.toml:1720]
+            "AUDIO_MIX" => crate::codegen::OP_AUDIO_MIX, // [spec/render_spec.toml:1726]
+            "AUDIO_PLAY_AT" => crate::codegen::OP_AUDIO_PLAY_AT, // [spec/render_spec.toml:1743]
+            "AUDIO_LISTENER" => crate::codegen::OP_AUDIO_LISTENER, // [spec/render_spec.toml:1749]
+            "LIGHT_RADIUS" => crate::codegen::OP_LIGHT_RADIUS, // [spec/render_spec.toml:1768]
+            "SHADOW_PCSS" => crate::codegen::OP_SHADOW_PCSS, // [spec/render_spec.toml:1774]
+            "SHADOW_CASTERS" => crate::codegen::OP_SHADOW_CASTERS, // [spec/render_spec.toml:1786]
+            "SIM_SEED" => crate::codegen::OP_SIM_SEED, // [spec/render_spec.toml:1795]
+            "SIM_RANDOM" => crate::codegen::OP_SIM_RANDOM, // [spec/render_spec.toml:1801]
+            "SIM_RNG_U32" => crate::codegen::OP_SIM_RNG_U32, // [spec/render_spec.toml:1807]
+            "SIM_CLOCK" => crate::codegen::OP_SIM_CLOCK, // [spec/render_spec.toml:1813]
+            "SIM_MATH" => crate::codegen::OP_SIM_MATH, // [spec/render_spec.toml:1819]
+            "SIM_GRID" => crate::codegen::OP_SIM_GRID, // [spec/render_spec.toml:1825]
+            "DOM_OP" => crate::codegen::OP_DOM_OP, // [spec/render_spec.toml:1834]
+            "LUA_OP" => crate::codegen::OP_LUA_OP, // [spec/render_spec.toml:1843]
             _ => panic!("{} has no codegen::OP_* constant — the spec and codegen.rs drifted (regenerate + rewire)", spec.name),
         };
         assert_eq!(
@@ -411,14 +413,14 @@ fn opcodes_tier_pins_the_backends() {
     }
 }
 
-/// [spec/render_spec.toml:1467] DRAWQ pops 6 stack values — the arity the VM AND both AOT backends must implement
+/// [spec/render_spec.toml:1479] DRAWQ pops 6 stack values — the arity the VM AND both AOT backends must implement
 #[test]
 fn opcode_drawq_arity_is_the_spec() {
     let spec = opcode("DRAWQ").expect("the spec declares DRAWQ");
-    assert_eq!(spec.stack_pop.len(), 6, "[spec/render_spec.toml:1467] the stack arity is wire-visible — changing it bumps wire_min_ver");
+    assert_eq!(spec.stack_pop.len(), 6, "[spec/render_spec.toml:1479] the stack arity is wire-visible — changing it bumps wire_min_ver");
 }
 
-/// [spec/render_spec.toml:1467] DRAWQ carts force wire v18 — libyte.rs's version gate must return exactly that
+/// [spec/render_spec.toml:1479] DRAWQ carts force wire v18 — libyte.rs's version gate must return exactly that
 #[test]
 fn opcode_drawq_wire_min_ver_pins_libyte() {
     let spec = opcode("DRAWQ").expect("the spec declares DRAWQ");
@@ -433,46 +435,46 @@ fn opcode_drawq_wire_min_ver_pins_libyte() {
     );
 }
 
-/// [spec/render_spec.toml:1478] DRAWQ_OBOX pops 10 stack values — the arity the VM AND both AOT backends must implement
+/// [spec/render_spec.toml:1490] DRAWQ_OBOX pops 10 stack values — the arity the VM AND both AOT backends must implement
 #[test]
 fn opcode_drawq_obox_arity_is_the_spec() {
     let spec = opcode("DRAWQ_OBOX").expect("the spec declares DRAWQ_OBOX");
-    assert_eq!(spec.stack_pop.len(), 10, "[spec/render_spec.toml:1478] the stack arity is wire-visible — changing it bumps wire_min_ver");
+    assert_eq!(spec.stack_pop.len(), 10, "[spec/render_spec.toml:1490] the stack arity is wire-visible — changing it bumps wire_min_ver");
 }
 
-/// [spec/render_spec.toml:1488] DRAWQ_TMESH pops 9 stack values — the arity the VM AND both AOT backends must implement
+/// [spec/render_spec.toml:1500] DRAWQ_TMESH pops 9 stack values — the arity the VM AND both AOT backends must implement
 #[test]
 fn opcode_drawq_tmesh_arity_is_the_spec() {
     let spec = opcode("DRAWQ_TMESH").expect("the spec declares DRAWQ_TMESH");
-    assert_eq!(spec.stack_pop.len(), 9, "[spec/render_spec.toml:1488] the stack arity is wire-visible — changing it bumps wire_min_ver");
+    assert_eq!(spec.stack_pop.len(), 9, "[spec/render_spec.toml:1500] the stack arity is wire-visible — changing it bumps wire_min_ver");
 }
 
-/// [spec/render_spec.toml:1498] DRAWQ_TERRAIN pops 9 stack values — the arity the VM AND both AOT backends must implement
+/// [spec/render_spec.toml:1510] DRAWQ_TERRAIN pops 9 stack values — the arity the VM AND both AOT backends must implement
 #[test]
 fn opcode_drawq_terrain_arity_is_the_spec() {
     let spec = opcode("DRAWQ_TERRAIN").expect("the spec declares DRAWQ_TERRAIN");
-    assert_eq!(spec.stack_pop.len(), 9, "[spec/render_spec.toml:1498] the stack arity is wire-visible — changing it bumps wire_min_ver");
+    assert_eq!(spec.stack_pop.len(), 9, "[spec/render_spec.toml:1510] the stack arity is wire-visible — changing it bumps wire_min_ver");
 }
 
-/// [spec/render_spec.toml:1508] DRAWQ_LIGHT pops 7 stack values — the arity the VM AND both AOT backends must implement
+/// [spec/render_spec.toml:1520] DRAWQ_LIGHT pops 7 stack values — the arity the VM AND both AOT backends must implement
 #[test]
 fn opcode_drawq_light_arity_is_the_spec() {
     let spec = opcode("DRAWQ_LIGHT").expect("the spec declares DRAWQ_LIGHT");
-    assert_eq!(spec.stack_pop.len(), 7, "[spec/render_spec.toml:1508] the stack arity is wire-visible — changing it bumps wire_min_ver");
+    assert_eq!(spec.stack_pop.len(), 7, "[spec/render_spec.toml:1520] the stack arity is wire-visible — changing it bumps wire_min_ver");
 }
 
-/// [spec/render_spec.toml:1528] DRAWQ_SPOT pops 13 stack values — the arity the VM AND both AOT backends must implement
+/// [spec/render_spec.toml:1540] DRAWQ_SPOT pops 13 stack values — the arity the VM AND both AOT backends must implement
 #[test]
 fn opcode_drawq_spot_arity_is_the_spec() {
     let spec = opcode("DRAWQ_SPOT").expect("the spec declares DRAWQ_SPOT");
-    assert_eq!(spec.stack_pop.len(), 13, "[spec/render_spec.toml:1528] the stack arity is wire-visible — changing it bumps wire_min_ver");
+    assert_eq!(spec.stack_pop.len(), 13, "[spec/render_spec.toml:1540] the stack arity is wire-visible — changing it bumps wire_min_ver");
 }
 
-/// [spec/render_spec.toml:1538] DRAWQ_SUN pops 5 stack values — the arity the VM AND both AOT backends must implement
+/// [spec/render_spec.toml:1550] DRAWQ_SUN pops 5 stack values — the arity the VM AND both AOT backends must implement
 #[test]
 fn opcode_drawq_sun_arity_is_the_spec() {
     let spec = opcode("DRAWQ_SUN").expect("the spec declares DRAWQ_SUN");
-    assert_eq!(spec.stack_pop.len(), 5, "[spec/render_spec.toml:1538] the stack arity is wire-visible — changing it bumps wire_min_ver");
+    assert_eq!(spec.stack_pop.len(), 5, "[spec/render_spec.toml:1550] the stack arity is wire-visible — changing it bumps wire_min_ver");
 }
 
 // ---------------------------------------------------------------------------
@@ -558,7 +560,7 @@ fn host_intrinsics_pin_the_zig_registry() {
 // [[style_node]] gates — boundary probes through the REAL parser
 // (auto-derived from the spec's numeric limits + the explicit probe lists)
 // ---------------------------------------------------------------------------
-/// [spec/render_spec.toml:2089] style_node light — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2101] style_node light — the declared limits ARE the parser's
 #[test]
 fn style_node_light_probes() {
     // max_bands = 8: 8 ascending bands parse, 9 refuse
@@ -568,25 +570,25 @@ fn style_node_light_probes() {
     assert_refused("light: bogus 0.5;", "spec probe_refused", "cel");
 }
 
-/// [spec/render_spec.toml:2102] style_node sun — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2114] style_node sun — the declared limits ARE the parser's
 #[test]
 fn style_node_sun_probes() {
     assert_refused("sun: 0 0 0;", "spec probe_refused", "sun");
 }
 
-/// [spec/render_spec.toml:2111] style_node ramp — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2123] style_node ramp — the declared limits ARE the parser's
 #[test]
 fn style_node_ramp_probes() {
 }
 
-/// [spec/render_spec.toml:2117] style_node fog — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2129] style_node fog — the declared limits ARE the parser's
 #[test]
 fn style_node_fog_probes() {
     assert_refused("fog: 0x8090A8 6.0 5.0;", "spec probe_refused", "fog");
     assert_refused("fog: 0x8090A8 -1.0 5.0;", "spec probe_refused", "fog");
 }
 
-/// [spec/render_spec.toml:2127] style_node quantize — the declared limits ARE the parser's
+/// [spec/render_spec.toml:2139] style_node quantize — the declared limits ARE the parser's
 #[test]
 fn style_node_quantize_probes() {
     // levels 2..=256: both edges parse, both neighbors refuse
@@ -604,7 +606,7 @@ fn style_node_quantize_probes() {
 fn spec_shape_matches_the_manifest() {
     assert_eq!(PRIM_COUNT, 7);
     assert_eq!(STYLE_NODE_COUNT, 5);
-    assert_eq!(OPCODE_COUNT, 269);
+    assert_eq!(OPCODE_COUNT, 271);
     assert_eq!(SPEC_FILE, "spec/render_spec.toml");
 }
 

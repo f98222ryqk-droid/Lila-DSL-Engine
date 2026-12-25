@@ -87,7 +87,7 @@ struct Member {
 /// position; a namespaced fn with the same name is reached by qualifying).
 /// Mirrors check_builtin's match arms; the qualified form always wins.
 const BUILTIN_CALLS: &[&str] = &[
-    "key", "sin", "cos", "ang", "f32", "f64", "fsqrt", "fabs", "v4u", "v4uadd",
+    "key", "sin", "cos", "ang", "f32", "f64", "fsin", "fcos", "fsqrt", "fabs", "v4u", "v4uadd",
     "v4f", "v4fdot", "fixed", "int", "rand", "asset", "anim", "count", "mget",
     "mlen", "noise1", "noise2", "mnext", "frame", "ray", "astar", "sign",
     "smoothstep", "move_to", "repeat", "pingpong", "delta_ang", "lerp_ang",

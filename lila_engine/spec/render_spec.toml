@@ -1117,6 +1117,18 @@ form  = ["none", "none", "none"]
 tier  = "all"
 
 [[opcode]]
+name  = "F64_SIN"
+code  = 0xFE0F
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "F64_COS"
+code  = 0xFE10
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
 name  = "I2F64"
 code  = 0xAB
 form  = ["none", "none", "none"]

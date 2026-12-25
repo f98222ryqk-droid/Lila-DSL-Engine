@@ -3424,6 +3424,7 @@ impl<'a> Gen<'a> {
                         match t {
                             VT::Int => self.instrs.push(Instr::new(OP_I2F32)),
                             VT::Fixed => self.instrs.push(Instr::new(OP_FIX2F32)),
+                            VT::F64 => self.instrs.push(Instr::new(OP_F642F32)),
                             _ => {}
                         }
                         Ok(VT::F32)
@@ -3465,6 +3466,14 @@ impl<'a> Gen<'a> {
                             _ => {}
                         }
                         Ok(VT::U64)
+                    }
+                    "fsin" | "fcos" => {
+                        let t = self.gen_expr(&args[0], env, f, refs)?;
+                        if t == VT::F64 {
+                            self.instrs.push(Instr::new(if name == "fsin" { OP_F64_SIN } else { OP_F64_COS }));
+                            return Ok(VT::F64);
+                        }
+                        return Err(crate::diag::internal("fsin/fcos need f64"));
                     }
                     "fsqrt" => {
                         let t = self.gen_expr(&args[0], env, f, refs)?;
@@ -5112,6 +5121,7 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                         g.reg_store_begin(inst.dst);
                         let raw: i32 = match cv {
                             ConstVal::F32(bits) => *bits as i32,
+                            ConstVal::F64(bits) => *bits as i32,
                             ConstVal::I32(v) => *v,
                             ConstVal::U32(v) => *v as i32,
                             ConstVal::Bool(v) => if *v { 1 } else { 0 },

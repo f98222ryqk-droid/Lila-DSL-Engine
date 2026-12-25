@@ -7214,3 +7214,57 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   19/0, `test_editor_shell` 26/0, `test_time_travel` 17/0, `test_dev_reload`
   20/0 with the default Wasm pin unchanged. Existing golden hashes unchanged;
   state hash stays `0x0EE8340D99DBA6FF` at tick 5.
+
+- **Slice E1 (2026-12-25) — f64 promotion for WebGL transform/accumulator chains**:
+  browser-JS lowering (`scripts/js_front.mjs`) now mechanically promotes only
+  float arithmetic/sqrt/trig chains that feed the WebGL float sinks
+  (`uniformMatrix*`, `uniform1/2/3/4f*`, `bufferData` float payloads) to f64
+  (`arr f64 __qg` bindings, hidden `arr f64` `__qf<idx>` object fields with u16
+  sidecar, `qt_*` f64 temporaries) and rounds to f32 at the sinks; runtime and
+  LILA-SSA remain f32 by default. `F64_SIN`/`F64_COS` (`0xFE0F`/`0xFE10`) are
+  in `spec/render_spec.toml` and implemented once in `ffast.f64_sin/cos`
+  (runtime bridge exports + C/LLVM AOT arms), all four tiers share them;
+  measured need: without f64 trig frame150 `uModel` reaches 32.75 ULP (>8),
+  with it every field is <=8 ULP. Clock bridge: `dom_js.frameBegin` accumulates
+  the JS double millisecond clock and splits it into 3 f32 cells passed to the
+  rAF callback; `js_front` structurally reconstructs the f64 sum, removing the
+  frame150 `.9` s lane-change off-by-one. LILA-SSA maps LILA f64 (tag8, f64
+  constants/casts/arith/fsin/fcos) so `lilac ssa --verify` passes.
+- **E1 strict gate**: `transpiled_calls` enforces <=8 ULP on EVERY float field
+  including `uModel` (per-field max/over-1 reported). Measured: frame0 max 1.000
+  `uColor` (`uModel` 0.286 / over1 0), over1 total 0; frame60 max 2.000
+  `uModel` (`uModel` 2.000 / over1 1, `uColor` 1/0, `uProj` 1/0, `uView` 0.750/0),
+  over1 total 1; frame150 max 8.000 `uModel` (`uModel` 8.000 / over1 1,
+  `uColor` 1/0, `uProj` 1/0, `uView` 5.000 / over1 2), over1 total 3; all other
+  float fields 0.000/0. `transpiled_pixels_real` `?gl=real` (`lilaGlReal:true`)
+  floors 100/100/100%: measured 100.0000% (196608 px, diff 0, max delta 0) at
+  frames 0/60/150. Sabotages: drop last `drawElements` fails STRUCT-MATCH;
+  +1e-3 first matrix element fails float budget; forced f32 chain
+  (`JS_FRONT_SABOTAGE_F32_CHAIN=wheelSpin`, temp cart through real pipeline)
+  fails budget with frame60 `uModel` 99.8125 ULP; pixel draw-drop falls to
+  94.2413% at frame0 and fails all floors.
+- **E1 cart pins** (only transpiled cart's own pins moved): `.libyte`
+  489,520 B `84179751...` -> 543,529 B `f1604f73...`; `.lila` 1,237,535 B
+  `970bc90f...` -> 1,369,783 B `6958c975...`; `web/lila_domjs.wasm` 1,083,917 B
+  `9ae3d23d...` -> 1,087,062 B `f9e4739f...`; state frame0
+  `BF6D1926E685904B` -> `CB5E158A1F381F8F`, frame10
+  `9BAAEE87D5BAD65B` -> `82C5BD405D755F97`, ArrowRight frame10
+  `DECCF8FE70EC5D87` -> `CE76FCBCB39B656D`. Original
+  `demo/turbo_rush/turbo_rush_source.html` (`b331a246...`) and `web/lila.wasm`
+  (`2d684f2f...`) byte-identical; no golden hash moved. Docs:
+  `docs/BROWSER_GATE.md`, `docs/SLICE6_JS_ABI.md`, `docs/TURBO_COMPARE.md`.
+
+- **E1 final (2026-12-25)**: fps trajectory parity with the unmodified original
+  HTML is 0 divergences over frames 0..2599 and all 24 browser-oracle rows
+  agree. Fixes: `dom_js.zig` `.arr_splice` shift loop; `js_front.mjs` `qCondExpr`
+  f64 condition evaluation (tick-191 collision RNG) and nested-member
+  `qFieldBypass` un-bypass for promoted fields (stale ramp `z`, tick 1127).
+  Final cart `.libyte` `0c6058ae...` (543,941 B), `.lila` `fd4d2404...`
+  (1,370,875 B), wasm `fc9fc5e7...` (1,087,366 B); browser state pins
+  frame0 `5EC091A48C71B084`, frame10 `BABCFE71699110CD`, ArrowRight
+  `216C0381F06DBEEE`. Oracle row predicates corrected to original rendered
+  colors (ramp `(237,148,26)` 520/684 px, coin `(251,206,62)` 471/900 px).
+  Full gate PASS 48 FAIL 0; sweep: cargo 195/0, state 90/9, fp PASS,
+  render strict ALL GREEN, browser_pages PASS 182 FAIL 0 SKIP 0, sabotage
+  16/16 landed+killed, `transpiled_calls` 23/0 (uModel 1/2/8 ULP),
+  `transpiled_pixels_real` 10/0 (100% pixels 0/60/150).

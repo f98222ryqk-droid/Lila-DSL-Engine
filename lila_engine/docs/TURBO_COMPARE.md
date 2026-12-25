@@ -6,16 +6,16 @@
 > same `dom_js` → `dom_gl` boundary; software raster stays the default).
 > `web/turbo_compare.html?gl=real` compares the two canvases rasterized by the
 > same SwiftShader/ANGLE renderer with the in-canvas overlay off: canvas pixel
-> parity is **100.0000% / 100.0000% / 99.9985%** identical on frames 0/60/150
-> (diff 0 / 0 / 3 px, max delta 0 / 0 / 25, mean abs 0 / 0 / 0.0002); HUD DOM
+> parity is **100.0000% / 100.0000% / 100.0000%** identical on frames 0/60/150
+> (diff 0 / 0 / 0 px, max delta 0 / 0 / 0, mean abs 0 / 0 / 0.0000); HUD DOM
 > numbers stay equal. The `transpiled_calls` verdict is now two-part:
 > `STRUCT-MATCH` (counts, order, methods, non-float args, shader source bytes,
-> draw granularity, no unknowns) plus a float budget (8 ULP at field scale on
-> all non-`uModel` fields; `uModel` matrices tracked with pinned measured
-> bounds because a small f32 rotation drift is amplified by long translation
-> levers — see the Slice D section for the honest numbers). Trace and real wasm
-> are built on demand by the gate and gitignored; `web/lila_domjs_trace.wasm`
-> is no longer committed. Details: "Part 2 — Slice D" at the end.
+> draw granularity, no unknowns) plus a strict float budget of **<= 8 ULP at
+> field scale on every float field including `uModel`** (measured max 1 / 2 /
+> 8 ULP, over-1 count 0 / 1 / 3). Trace and real wasm are built on demand by
+> the gate and gitignored; `web/lila_domjs_trace.wasm` is no longer committed.
+> Details: "Part 2 — Slice D" and the Slice E1 update in
+> `docs/BROWSER_GATE.md`.
 >
 > **Part 2 status — Slice C (2026-12-24):** per-frame WebGL call-stream diff
 > between the original's real WebGL context (page-level tracer wrapping
@@ -632,20 +632,18 @@ the default software path (`?gl=soft`) and all existing pins are unchanged.
 |---|---|---|---|---|---|
 | 0 | 100.0000% (196,608) | 0 | 0 | 0.0000 | 100% |
 | 60 | 100.0000% (196,608) | 0 | 0 | 0.0000 | 100% |
-| 150 | 99.9985% (196,605) | 3 | 25 | 0.0002 | 99.9984% |
+| 150 | 100.0000% (196,608) | 0 | 0 | 0.0000 | 100% |
 
 HUD DOM values equal on all frames (`score 0/11/32`, `speed 34/81/88`,
-`hearts 3`, `coins 0`). Frames 0 and 60 are byte-exact canvas parity. Frame 150
-has 3 differing pixels (max delta 25) at the horizon centre region:
-(254,159), (255,159), (256,160), from the accepted f32 numeric class:
-`uModel` matrices amplify a small f32 rotation drift through a long
-translation lever (one waving model has a rotation difference of ~0.0026 rad
-and a translation difference of ~0.15 world units), while the rest of the
-frame matches. Software state pins did not move (`213F8BFBC26B3D21` /
-`16B3BF7FC3BE2843` / `A4610793CF9CFABE`); real-mode JS state hashes are
-`602558EB42CDFB95` / `6EE111D97B179D57` / `06150E472CBADCD6` because the real
-driver's uniform-location handles are stored in the cart's JS heap (rendering
-change only).
+`hearts 3`, `coins 0`). All three frames boot on the real context
+(`"lilaGlReal":true`) and are byte-exact canvas parity. Slice E1 promotion of
+transform/matrix accumulator chains in the browser-JS lowering to f64 values
+(rounded to f32 at the WebGL sinks, with F64_SIN/F64_COS and the f64 clock
+bridge) removed the previous frame-150 off-by-one traffic frame and the
+`uModel` drift. Software state pins moved with the E1 cart: frame 0
+`CB5E158A1F381F8F`, frame 10 `82C5BD405D755F97`, ArrowRight frame 10
+`CE76FCBCB39B656D` (was `BF6D1926E685904B` / `9BAAEE87D5BAD65B` /
+`DECCF8FE70EC5D87`).
 
 ### Two-part call verdict (`transpiled_calls`)
 
@@ -658,41 +656,44 @@ frames (0 structural diffs).
 largest |component| in both records; each component charged |a-b|/unit; count
 over 1 ULP and raw element ULP are reported):
 
-| Frame | non-`uModel` max ULP | non-`uModel` over 1 | `uModel` max ULP | `uModel` over 1 | pinned `uModel` bound | bufferData fnv diffs |
-|---|---|---|---|---|---|---|
-| 0 | 1.000 | 0 | 1.000 | 0 | 1 | 18 |
-| 60 | 1.000 | 0 | 34.063 | 95 | 35 | 0 |
-| 150 | 5.000 | 2 | 4895.545 | 225 | 4900 | 0 |
+Strict budget (every float field including `uModel` <= 8 ULP; no exception):
 
-Every non-`uModel` float field stays within 8 ULP (measured max 1 / 1 / 5
-ULP). `uModel` matrices exceed 8 ULP on frames 60 and 150 (34.063 / 4895.545
-ULP) because a small f32 rotation drift becomes a large element-wise error
-through a long translation lever; they are asserted against pinned measured
-bounds and reported, not hidden. Note: a strict 8 ULP budget on ALL float
-fields would fail on frames 60 and 150 for this reason; raising the runtime to
-f64 (or keeping `uModel` as an accepted tracked class) is a decision for
-Sanad. `bufferData` float payloads are recorded as an fnv hash only (no
-element fields), so their 18 frame-0 payload diffs are reported separately
-and cannot be ULP-decoded from the stream.
+| Frame | overall max ULP (field) | overall over 1 | `uModel` max ULP | `uModel` over 1 | `uColor` max / over 1 | `uProj` max / over 1 | `uView` max / over 1 | bufferData fnv diffs |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 1.000 (`uColor`) | 0 | 0.286 | 0 | 1.000 / 0 | 0.500 / 0 | 0.063 / 0 | 18 |
+| 60 | 2.000 (`uModel`) | 1 | 2.000 | 1 | 1.000 / 0 | 1.000 / 0 | 0.750 / 0 | 0 |
+| 150 | 8.000 (`uModel`) | 3 | 8.000 | 1 | 1.000 / 0 | 1.000 / 0 | 5.000 / 2 | 0 |
+
+All other float fields (`uFog x/y`, `uFogC x/y/z`, `uLight x/y/z`, `uPShad x`,
+`uPlayerPos x/y/z`, `uStretch x`, `uTShad[0]`) measured 0.000 ULP and 0 over 1
+on all three frames. Raw element ULP and `bufferData` fnv diffs are still
+reported separately; `bufferData` payloads are fnv-only and the 18 frame-0
+payload diffs cannot be ULP-decoded from the stream. Measured necessity of
+f64 trig: without F64_SIN/F64_COS `uModel` frame 150 reaches 32.75 ULP (> 8);
+with them every field is <= 8 ULP.
 
 ### Gate leg, pins and sabotages
 
 - `transpiled_pixels_real` opens `/repo/web/turbo_compare.html?gl=real` and at
   frames 0/60/150 asserts the right canvas draws on the real context
   (`lilaGlReal === true`), HUD numbers equal, and identical pixel fraction at
-  or above the pinned floor (100 / 100 / 99.9984%), logging `MEASURED
+  or above the pinned floor (100 / 100 / 100%), logging `MEASURED
   transpiled pixels real frame N` with identical %, diff px, max delta, mean
   abs.
 - `transpiled_calls` no longer pins a committed trace wasm sha; it asserts the
   on-demand trace module (not the default wasm) and its two-part verdict.
-  Sabotage jobs: structural = served `web/js_cart.html` drops the last
-  `drawElements` record from the transpiled trace text (landed 1x, failed
-  `STRUCT-MATCH`); float = served `web/js_cart.html` adds 1e-3 to the first
-  `uniformMatrix4fv` element in the transpiled trace text (landed 1x, failed
-  the `float budget` assertion).
+  Strict budget: every float field including `uModel` <= 8 ULP. Sabotage jobs:
+  structural = served `web/js_cart.html` drops the last `drawElements` record
+  from the transpiled trace text (landed 1x, failed `STRUCT-MATCH`); float =
+  served `web/js_cart.html` adds 1e-3 to the first `uniformMatrix4fv` element
+  in the transpiled trace text (landed 1x, failed the `float budget`
+  assertion); f32chain = temp cart rebuilt through the real js_front + lilac
+  pipeline with `JS_FRONT_SABOTAGE_F32_CHAIN=wheelSpin` forced back to f32
+  (body differs from committed cart, landed; `uModel` reaches 99.8125 ULP at
+  frame 60 and fails the budget).
 - `transpiled_pixels_real` sabotage: served `web/js_cart.html` bridge defers
   the last draw of each frame and drops it at the next clear (landed 1x);
   frame 0 identical pixels fall to 94.2413% (< 100% floor) and all three floor
   assertions fail.
-- The browser gate now supports extra sabotage jobs per leg: 14 legs, 15
+- The browser gate now supports extra sabotage jobs per leg: 14 legs, 16
   sabotage jobs.

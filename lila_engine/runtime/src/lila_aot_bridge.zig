@@ -1984,6 +1984,14 @@ export fn lila_f64_sqrt(a: u64) u64 {
     return ff.f64_sqrt(a);
 }
 
+export fn lila_f64_sin(a: u64) u64 {
+    return ff.f64_sin(a);
+}
+
+export fn lila_f64_cos(a: u64) u64 {
+    return ff.f64_cos(a);
+}
+
 export fn lila_f64_eq(a: u64, b: u64) i32 {
     return @intFromBool(ff.f64_eq(a, b));
 }

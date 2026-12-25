@@ -14,8 +14,10 @@
 
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 
 // Playwright is installed outside the repo on CI/cloud machines; ESM ignores
@@ -844,9 +846,9 @@ async function legTranspiledCart(rec) {
   const wasmFile = path.join(REPO, "web/lila_domjs.wasm");
   const sha = (f) => { try { return require("node:crypto").createHash("sha256").update(fs.readFileSync(f)).digest("hex"); } catch (_) { return ""; } };
   rec.ok("transpiled cart: committed cart is the pinned js_front build of the unmodified HTML",
-    sha(cartFile) === "84179751dc84ddcc4e9e2e1d895a7cd4ddcb308432d394ab54df9c0c2b5c1d6e" &&
-    sha(lilaFile) === "970bc90ff53268aa6da4e6928f73fb2bfaeffed85327960ed4632e808e26e968" &&
-    sha(wasmFile) === "9ae3d23dc8f2eaf10e84a9d5b3120e90c622572054766f025fb5b44ba9124e4d" &&
+    sha(cartFile) === "0c6058ae56a9099ede7dc61f2b6dba80421d359ad0daeb3010223d6abbf9e5c1" &&
+    sha(lilaFile) === "fd4d24047e45b6bc7d83cecbf9163429eea438255f18c2093d235eafbc5d0ec9" &&
+    sha(wasmFile) === "fc9fc5e735c10fbf0e5932b393c493ab66c70778d7957728241c13dfa203a1b3" &&
     fs.existsSync(path.join(REPO, "scripts/build_transpiled_turbo.sh")),
     JSON.stringify({ cart: sha(cartFile).slice(0, 16), lila: sha(lilaFile).slice(0, 16), wasm: sha(wasmFile).slice(0, 16) }));
 
@@ -874,7 +876,7 @@ async function legTranspiledCart(rec) {
     await page.waitForFunction(() => window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true, null, { timeout: 30000 }).catch(() => {});
     const st0 = await page.evaluate(() => window.__JS_COMPARE__ ? window.__JS_COMPARE__.step(0) : null);
     rec.ok("transpiled cart: boots in the browser on the general JS host (512x384, browser-JS runtime active)",
-      !!st0 && st0.frame === 0 && st0.width === 512 && st0.height === 384 && st0.jsActive === 1 && st0.stateHash === "BF6D1926E685904B",
+      !!st0 && st0.frame === 0 && st0.width === 512 && st0.height === 384 && st0.jsActive === 1 && st0.stateHash === "5EC091A48C71B084",
       JSON.stringify(st0));
     // Frame 0 is the start menu: full-bleed canvas, lots of ink, sky behind it.
     const px0 = await domStatsOf(page);
@@ -886,7 +888,7 @@ async function legTranspiledCart(rec) {
     // the frame count small; the compare gate measures longer runs).
     await page.evaluate(() => { window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(0); });
     const r10 = await page.evaluate(() => window.__JS_COMPARE__.read());
-    rec.ok("transpiled cart: Enter starts the race; frame 10 state hash is the measured 9BAAEE87D5BAD65B", !!r10 && r10.frame === 10 && r10.stateHash === "9BAAEE87D5BAD65B", JSON.stringify(r10));
+    rec.ok("transpiled cart: Enter starts the race; frame 10 state hash is the measured BABCFE71699110CD", !!r10 && r10.frame === 10 && r10.stateHash === "BABCFE71699110CD", JSON.stringify(r10));
     const px10 = await domStatsOf(page);
     rec.ok("transpiled cart: frame 10 canvas is a real race scene (sky, road, red car, HUD ink, many colours)",
       !!px10 && px10.nonblack > 190000 && px10.uniq >= 1000 && px10.sky > 20000 && px10.road > 30000 && px10.red > 500 && px10.yellow > 1000 && px10.white > 1000,
@@ -897,10 +899,10 @@ async function legTranspiledCart(rec) {
     // Input reaches the cart: reset, frame 0, Enter at frame 1, hold ArrowRight (bit 1) from frame 4.
     await page.evaluate(async () => { await window.__JS_COMPARE__.reset(); window.__JS_COMPARE__.step(0); window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(f >= 4 ? (1 << 1) : 0); });
     const rKey = await page.evaluate(() => window.__JS_COMPARE__.read());
-    rec.ok("transpiled cart: logical ArrowRight input (bit 1, from the shared map, frames 4..10) moves the frame-10 state hash to DECCF8FE70EC5D87", !!rKey && rKey.frame === 10 && rKey.stateHash === "DECCF8FE70EC5D87", JSON.stringify(rKey));
+    rec.ok("transpiled cart: logical ArrowRight input (bit 1, from the shared map, frames 4..10) moves the frame-10 state hash to 216C0381F06DBEEE", !!rKey && rKey.frame === 10 && rKey.stateHash === "216C0381F06DBEEE", JSON.stringify(rKey));
     // Replay from reset reproduces frame 10 exactly.
     const r2 = await page.evaluate(async () => { await window.__JS_COMPARE__.reset(); window.__JS_COMPARE__.step(0); window.__JS_COMPARE__.step(1 << 8); for (let f = 2; f <= 10; f++) window.__JS_COMPARE__.step(0); return window.__JS_COMPARE__.read(); });
-    rec.ok("transpiled cart: reset + replay reproduces the frame-10 state hash", !!r2 && r2.stateHash === "9BAAEE87D5BAD65B", JSON.stringify(r2));
+    rec.ok("transpiled cart: reset + replay reproduces the frame-10 state hash", !!r2 && r2.stateHash === "BABCFE71699110CD", JSON.stringify(r2));
   } finally { await ctx.close(); }
 
   // Live mode: real rAF loop and real keyboard Enter start the game.
@@ -1255,12 +1257,6 @@ async function legTranspiledCalls(rec) {
     return "";
   };
   const ULP_BUDGET = 8;
-  // uModel matrices carry rotation terms applied to long translation levers,
-  // so a small f32 angle drift becomes a much larger element-wise spread
-  // (measured: 0/60/150 = 1 / 34.06 / 4895.54 ULP at matrix scale). They are
-  // tracked with pinned measured bounds; every other float field stays under
-  // the 8 ULP budget.
-  const MODEL_ULP_BOUND = { 0: 1, 60: 35, 150: 4900 };
 
   const { ctx, page } = await openPage(rec, { url: "/repo/web/turbo_compare.html", width: 1280, height: 1000, wait: 400 });
   try {
@@ -1315,6 +1311,14 @@ async function legTranspiledCalls(rec) {
       const N = Math.min(os.records.length, ts.records.length);
       for (let i = 0; i < N; i++) {
         const a = os.records[i], b = ts.records[i];
+        const ffAll = FLOAT_FIELDS[a.m];
+        if (ffAll) {
+          for (const k of Object.keys(ffAll)) {
+            if (ffAll[k] === "arr" && typeof a[k] !== "string") continue;
+            const lk = (a.loc || a.m) + " " + k;
+            if (!byLoc[lk]) byLoc[lk] = { max: 0, over1: 0, n: 0 };
+          }
+        }
         if (JSON.stringify(a) === JSON.stringify(b)) continue;
         const sd = structuralDiff(a, b);
         if (sd) { structCount++; if (!structEx) structEx = { i, m: a.m, sd }; }
@@ -1351,10 +1355,10 @@ async function legTranspiledCalls(rec) {
       const structOk = countsOk && orderOk && shaderSrcOk && drawsOk && structCount === 0;
       rec.ok(base + "STRUCT-MATCH: call counts, call order, method at every index, every non-float argument, shader source bytes, draw granularity and no unknown methods", structOk,
         JSON.stringify({ verdict: structOk ? "STRUCT-MATCH" : "STRUCT-DIFF", countsOk, orderOk, shaderSrcOk, drawsOk, structCount, structEx, firstMethodDiff, draws: drawSig(os.records).length, oc: os.count, tc: ts.count }));
-      const modelBound = MODEL_ULP_BOUND[n];
-      const floatOk = nonModelMax <= ULP_BUDGET && modelMax <= modelBound;
-      rec.ok(base + `float budget: every non-uModel float field differs by at most ${ULP_BUDGET} ULP (measured max ${nonModelMax.toFixed(3)} ULP, ${nonModelOver1} over 1 ULP); uModel pinned bound ${modelBound} ULP (measured max ${modelMax.toFixed(3)} ULP, ${modelOver1} over 1 ULP); ${over1} components over 1 ULP in total`, floatOk,
-        JSON.stringify({ nonModelMax, nonModelOver1, modelMax, modelOver1, modelBound, over1, floatFields, budget: ULP_BUDGET, bufFnvDiffs, rawElementMaxUlp: rawMaxUlp, worstField, byLoc }));
+      const floatOk = maxUlp <= ULP_BUDGET;
+      const fieldReport = Object.keys(byLoc).sort().map((k) => `${k}: max ${byLoc[k].max.toFixed(3)} ULP, ${byLoc[k].over1} over 1`).join("; ");
+      rec.ok(base + `float budget: every float field including uModel differs by at most ${ULP_BUDGET} ULP (measured max ${maxUlp.toFixed(3)} ULP on ${worstField ? (worstField.loc || worstField.m) + " " + worstField.k : "none"}, ${over1} components over 1 ULP in total; per field: ${fieldReport})`, floatOk,
+        JSON.stringify({ maxUlp, over1, worstField, floatFields, budget: ULP_BUDGET, bufFnvDiffs, rawElementMaxUlp: rawMaxUlp, byLoc }));
       // Record-by-record diff: page numbers equal the gate's independent diff.
       const pageFd = c.firstDivergence;
       const fdIndexOk = pageFd ? (pageFd.index === (ind.first ? ind.first.index : -1) && pageFd.side === (ind.first ? ind.first.side : "") && pageFd.method === (ind.first ? ind.first.method : "")) : !ind.first;
@@ -1377,7 +1381,7 @@ async function legTranspiledCalls(rec) {
           JSON.stringify({ shaderSource: src.length, withSrc: withSrc.length, noSrc: noSrc.length, createShader: os.records.filter((x) => x.m === "createShader").length, clear: os.records.filter((x) => x.m === "clear").length, bufferData: os.records.filter((x) => x.m === "bufferData").length, drawElements: os.records.filter((x) => x.m === "drawElements").length }));
       }
       const fd = c.firstDivergence;
-      rec.notes.push(`MEASURED calls frame ${n}: ${structOk ? "STRUCT-MATCH" : "STRUCT-DIFF"} floatBudget=${floatOk ? "OK" : "FAIL"} maxULP=${maxUlp.toFixed(3)} over1ULP=${over1} rawElementMaxULP=${rawMaxUlp} floatFields=${floatFields} bufferDataFnvDiffs=${bufFnvDiffs}; rawRecordVerdict=${c.verdict} originalCount=${c.originalCount} transpiledCount=${c.transpiledCount} identicalRecords=${c.identicalRecords} firstRawDivergence=${fd ? "#" + fd.index + " (" + fd.side + ") " + fd.method : "none"} originalDigest=${c.originalDigest} transpiledDigest=${c.transpiledDigest}; structuralDiffs=${structCount}`);
+      rec.notes.push(`MEASURED calls frame ${n}: ${structOk ? "STRUCT-MATCH" : "STRUCT-DIFF"} floatBudget=${floatOk ? "OK" : "FAIL"} maxULP=${maxUlp.toFixed(3)} worst=${worstField ? (worstField.loc || worstField.m) + "." + worstField.k : "none"} over1ULP=${over1} fields=${fieldReport} rawElementMaxULP=${rawMaxUlp} floatFields=${floatFields} bufferDataFnvDiffs=${bufFnvDiffs}; rawRecordVerdict=${c.verdict} originalCount=${c.originalCount} transpiledCount=${c.transpiledCount} identicalRecords=${c.identicalRecords} firstRawDivergence=${fd ? "#" + fd.index + " (" + fd.side + ") " + fd.method : "none"} originalDigest=${c.originalDigest} transpiledDigest=${c.transpiledDigest}; structuralDiffs=${structCount}`);
     };
     const r0 = await read();
     checkFrame(0, r0);
@@ -1397,7 +1401,7 @@ async function legTranspiledPixelsReal(rec) {
     !!realMod && realImports.some((i) => i.module === "env" && i.name === "lila_gl_bridge") && realExports.includes("lila_js_glreal_set"),
     JSON.stringify({ imports: realImports, hasSet: realExports.includes("lila_js_glreal_set") }));
   // Pinned measured floors (percent of 512x384 canvas pixels identical).
-  const FLOOR = { 0: 100, 60: 100, 150: 99.9984 };
+  const FLOOR = { 0: 100, 60: 100, 150: 100 };
   const { ctx, page } = await openPage(rec, { url: "/repo/web/turbo_compare.html?gl=real", width: 1280, height: 1000, wait: 400 });
   try {
     await page.waitForFunction(() => window.__COMPARE__ && (window.__COMPARE__.ready === true || window.__COMPARE__.error), null, { timeout: 120000 }).catch(() => {});
@@ -1432,6 +1436,32 @@ async function legTranspiledPixelsReal(rec) {
       check(n, await read());
     }
   } finally { await ctx.close(); }
+}
+
+// Build a sabotage cart where ONE promoted source accumulator chain
+// (`wheelSpin`) is forced back to f32, through the real js_front + lilac
+// pipeline into a temp file. The committed cart is not modified.
+function buildForcedF32Cart() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lila-sab-f32-"));
+  const cfg = path.join(REPO, "runtime/src/engine_config.zig");
+  const origCfg = fs.readFileSync(cfg);
+  const lila = path.join(tmp, "sab.lila");
+  const cart = path.join(tmp, "sab.libyte");
+  try {
+    execFileSync("node", ["--expose-internals", path.join(REPO, "scripts/js_front.mjs"),
+      path.join(REPO, "demo/turbo_rush/turbo_rush_source.html"), "-o", lila, "--seed-name", "COMPARE"],
+      { cwd: REPO, env: Object.assign({}, process.env, { JS_FRONT_SABOTAGE_F32_CHAIN: "wheelSpin" }), stdio: "pipe" });
+    try {
+      const profileCmd = `source "${path.join(REPO, "scripts/engine_profiles.sh")}"; load_profile custom; apply_override mem_mb=8; apply_override max_fns=512; apply_override max_instr=400000; apply_override max_pool=65535; engine_write_config web_js "${cfg}"`;
+      execFileSync("bash", ["-c", profileCmd], { cwd: REPO, env: process.env, stdio: "pipe" });
+      execFileSync(path.join(REPO, "compiler/target/release/lilac"), ["build", lila, "-o", cart], { cwd: REPO, env: process.env, stdio: "pipe" });
+    } finally {
+      fs.writeFileSync(cfg, origCfg);
+    }
+    return fs.readFileSync(cart);
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+  }
 }
 
 // ---------------------------------------------------------------- run
@@ -1479,6 +1509,13 @@ const legs = [
       tag: "float",
       replace: "    digest: glTraceHex(ex.lila_js_gltrace_digest()),\n    text: (() => { const ls = text.split(\"\\n\"); for (let i = 0; i < ls.length; i++) { if (ls[i].includes('\\\"m\\\":\\\"uniformMatrix4fv\\\"')) { const m = ls[i].match(/\\\"bytes\\\":\\\"([0-9a-f]+)\\\"/); if (m) { const dv = new DataView(new ArrayBuffer(4)); for (let k = 0; k < 4; k++) dv.setUint8(k, parseInt(m[1].slice(k * 2, k * 2 + 2), 16)); dv.setFloat32(0, dv.getFloat32(0, true) + 1e-3, true); let nh = \"\"; for (let k = 0; k < 4; k++) nh += dv.getUint8(k).toString(16).padStart(2, \"0\"); ls[i] = ls[i].slice(0, m.index) + '\\\"bytes\\\":\\\"' + nh + m[1].slice(8) + '\\\"' + ls[i].slice(m.index + m[0].length); } break; } } return ls.join(\"\\n\"); })(), /* SABOTAGE: change one matrix element by 1e-3 */\n  };",
       expectFail: "transpiled calls frame 0: float budget",
+    }, {
+      tag: "f32chain",
+      file: "turbo_rush/turbo_rush_html.libyte",
+      mutate: "/repo/turbo_rush/turbo_rush_html.libyte",
+      bodyBuilder: buildForcedF32Cart,
+      marker: "JS_FRONT_SABOTAGE_F32_CHAIN=wheelSpin forced cart",
+      expectFail: "transpiled calls frame (0|60|150): float budget",
     }],
   }],
   ["transpiled_pixels_real", legTranspiledPixelsReal, {
@@ -1517,19 +1554,30 @@ for (const [name, fn, sab] of sabotageJobs) {
   const filePath = path.join(sab.root, sab.file);
   let orig = "";
   try { orig = fs.readFileSync(filePath, "utf8"); } catch (e) { orig = ""; }
-  const post = { hits: 0, body: "", ok: false };
-  if (orig && orig.includes(sab.find)) {
+  const post = { hits: 0, body: "", ok: false, marker: sab.marker || sab.replace || "" };
+  if (sab.bodyBuilder) {
+    try {
+      const body = await sab.bodyBuilder();
+      const origBuf = fs.readFileSync(filePath);
+      post.body = body;
+      post.ok = Buffer.isBuffer(body) && body.length > 0 && !body.equals(origBuf);
+      post.marker = sab.marker || "forced-f32-cart";
+    } catch (e) {
+      post.ok = false;
+      console.log(`SABOTAGE ${name}: bodyBuilder failed: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
+    }
+  } else if (orig && orig.includes(sab.find)) {
     post.body = orig.split(sab.find).join(sab.replace);
     post.ok = post.body !== orig && post.body.includes(sab.replace) && !post.body.includes(sab.find + " ") ;
   }
   // the mutation must have changed the served bytes before the browser sees it
-  const landedFile = post.ok && post.body !== orig;
+  const landedFile = post.ok && (sab.bodyBuilder ? true : post.body !== orig);
   if (!landedFile) {
     sabotageBad++;
-    console.log(`SABOTAGE ${name}: NOT LANDED — pattern ${JSON.stringify(sab.find)} not found in ${sab.file} (or replacement is a no-op)`);
+    console.log(`SABOTAGE ${name}: NOT LANDED — pattern ${JSON.stringify(sab.bodyBuilder ? "(built cart)" : sab.find)} not found in ${sab.file} (or replacement is a no-op)`);
     continue;
   }
-  mutations.set(urlPath, { body: post.body, marker: sab.replace, hits: 0 });
+  mutations.set(urlPath, { body: post.body, marker: post.marker, hits: 0 });
   const before = mutations.get(urlPath).hits;
   const rec = newRec("sabotage:" + name);
   try { await fn(rec); } catch (e) { rec.error("exception: " + (e && e.message ? e.message.split("\n")[0] : String(e))); }
@@ -1542,7 +1590,7 @@ for (const [name, fn, sab] of sabotageJobs) {
   const killed = rec.fail > 0 && expectHit;
   if (landed && killed) {
     sabotageOk++;
-    console.log(`SABOTAGE ${name}: LANDED (served mutated ${sab.file} ${hits}x, marker ${JSON.stringify(sab.replace)}) and KILLED the leg (${rec.fail} failures${expect ? `; target assertion failed: ${targetHit.slice(0, 120)}` : `, first: ${(rec.fails[0] || "").slice(0, 110)}`})`);
+    console.log(`SABOTAGE ${name}: LANDED (served mutated ${sab.file} ${hits}x, marker ${JSON.stringify(post.marker)}) and KILLED the leg (${rec.fail} failures${expect ? `; target assertion failed: ${targetHit.slice(0, 120)}` : `, first: ${(rec.fails[0] || "").slice(0, 110)}`})`);
   } else {
     sabotageBad++;
     if (!landed) console.log(`SABOTAGE ${name}: NOT LANDED — mutated bytes were never served (hits=${hits})`);

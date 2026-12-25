@@ -303,3 +303,33 @@ DOM/CSS overlay is drawn into the 512x384 RGB capture buffer using the shared
 U+2764; general subset of CSS boxes (position fixed/absolute, left/top/right/
 bottom, width/height, padding, background, color, border/radius, font-size,
 text-align, display none, opacity, z-index, transform translate/rotate).
+
+## Slice E1 (2026-12-25): f64 promotion for transform/accumulator chains
+
+- `scripts/js_front.mjs` runs a mechanical backward demand analysis from the
+  WebGL float sinks (`uniformMatrix4fv`, `uniform2fv`/`3fv`/`4fv`/`uniform1f`/
+  `2f`/`3f`, `bufferData` float payloads) through pure arithmetic
+  (`+ - * /`, `sqrt`, unary negate, select/ternary, `Math.min/max`, `fabs`)
+  to promoted source bindings and object fields. No variable-name patterns
+  are used. Promoted bindings live in `arr f64 __qg`; promoted object fields
+  live in hidden `arr f64[cap] __qf<idx>` arrays with sidecar u16 field ids;
+  f64 temporaries use LILA local `qt_*`. Every sink casts back with `f32(...)`.
+- General game logic stays f32. Unpromoted values read by a promoted chain
+  are widened at the use boundary; false/nullish/boolean fallbacks use a safe
+  numeric conversion, and bindings used as member objects/callees are never
+  promoted.
+- `F64_SIN` (`0xFE0F`) and `F64_COS` (`0xFE10`) are in `spec/render_spec.toml`
+  and generated files; the one shared runtime implementation is
+  `ffast.f64_sin`/`ffast.f64_cos` (f64 `@sin`/`@cos`). Measured necessity:
+  without f64 trig, `uModel` frame 150 reaches 32.75 ULP (> 8); with it every
+  field stays <= 8 ULP. All four tiers call the same runtime ops.
+- Clock bridge: `dom_js.frameBegin` accumulates the JS shim's double
+  millisecond clock (`vnow += 1000/60`) and splits it into three f32 cells
+  passed with the rAF callback; `js_front` marks the `requestAnimationFrame`
+  callback structurally and its promoted first parameter reconstructs the
+  exact f64 sum. Runtime storage stays f32. This removes a 4e-8 s clock error
+  that shifted `.9`-second lane-change countdowns by one frame at frame 150.
+- LILA-SSA keeps f32 as its default numeric type but now maps LILA f64
+  (type tag 8, 64-bit f64 constants, f64 casts, f64 arithmetic builtins,
+  fsin/fcos) so `lilac ssa --verify` passes on promoted carts; ordinary
+  f32-only modules are unchanged.

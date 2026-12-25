@@ -1488,7 +1488,8 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
         // bridge's exported softfloat helpers — bit-identical to the
         // interpreter BY CONSTRUCTION. Pairs ride the stack (lo, hi); the
         // helper form is (hi << 32) | lo.
-        op if (crate::codegen::OP_F64_ADD..=crate::codegen::OP_F642F32).contains(&op) => {
+        op if (crate::codegen::OP_F64_ADD..=crate::codegen::OP_F642F32).contains(&op)
+            || op == crate::codegen::OP_F64_SIN || op == crate::codegen::OP_F64_COS => {
             // read a (lo, hi) pair as one i64 (pops hi, then lo)
             macro_rules! pop_pair {
                 ($cat:ident) => {{
@@ -1518,6 +1519,8 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
                 crate::codegen::OP_F64_MUL => ("lila_f64_mul", 0),
                 crate::codegen::OP_F64_DIV => ("lila_f64_div", 0),
                 crate::codegen::OP_F64_SQRT => ("lila_f64_sqrt", 1), // pair -> pair
+                crate::codegen::OP_F64_SIN => ("lila_f64_sin", 1),
+                crate::codegen::OP_F64_COS => ("lila_f64_cos", 1),
                 crate::codegen::OP_F64_EQ => ("lila_f64_eq", 2),     // pair,pair -> i32
                 crate::codegen::OP_F64_NE => ("lila_f64_ne", 2),
                 crate::codegen::OP_F64_LT => ("lila_f64_lt", 2),
@@ -3116,6 +3119,8 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i64 @lila_f64_mul(i64, i64)",
     "declare i64 @lila_f64_div(i64, i64)",
     "declare i64 @lila_f64_sqrt(i64)",
+    "declare i64 @lila_f64_sin(i64)",
+    "declare i64 @lila_f64_cos(i64)",
     "declare i32 @lila_f64_eq(i64, i64)",
     "declare i32 @lila_f64_ne(i64, i64)",
     "declare i32 @lila_f64_lt(i64, i64)",

@@ -287,6 +287,14 @@ pub fn f64_sqrt(a: F64) F64 {
     return canon64(@sqrt(toF64(a)));
 }
 
+pub fn f64_sin(a: F64) F64 {
+    return canon64(@sin(toF64(a)));
+}
+
+pub fn f64_cos(a: F64) F64 {
+    return canon64(@cos(toF64(a)));
+}
+
 // ---- comparisons ----
 
 pub fn f64_eq(a: F64, b: F64) bool {

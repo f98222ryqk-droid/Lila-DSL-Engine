@@ -391,7 +391,8 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
             format!("{{ {} int32_t hi=st->stack[--st->sp], lo=st->stack[--st->sp]; lila_global_write64(a, ((uint64_t)(uint32_t)hi << 32) | (uint32_t)lo); }}", decl)
         }
         // v23.6 TIER FLIP: the f64 family lowers to the bridge's softfloat.
-        op if (crate::codegen::OP_F64_ADD..=crate::codegen::OP_F642F32).contains(&op) => {
+        op if (crate::codegen::OP_F64_ADD..=crate::codegen::OP_F642F32).contains(&op)
+            || op == crate::codegen::OP_F64_SIN || op == crate::codegen::OP_F64_COS => {
             f64_snip(op, &decl)
         }
         // v54: the i64/u64 family lowers to the bridge's integer helpers
@@ -429,6 +430,7 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
             || tf_is_wide(ctx, instr.a) || tf_is_wide(ctx, instr.b)
             || instr.op == crate::codegen::OP_PL_PUSH)
         || (crate::codegen::OP_F64_ADD..=crate::codegen::OP_F642F32).contains(&instr.op)
+        || instr.op == crate::codegen::OP_F64_SIN || instr.op == crate::codegen::OP_F64_COS
         // v54: the i64/u64 family lowers through the bridge helpers
         || (crate::codegen::OP_I64_ADD..=crate::codegen::OP_F642U64).contains(&instr.op);
     if special {
@@ -565,10 +567,10 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
         OP_LD_EARR => { if earr_is_f64(ctx, b) { (1, 2) } else { (1, 1) } }
         OP_ST_EARR => { if earr_is_f64(ctx, b) { (3, 0) } else { (2, 0) } }
         OP_PL_PUSH => (0, 0),
-        op if (OP_F64_ADD..=OP_F642F32).contains(&op) => {
+        op if (OP_F64_ADD..=OP_F642F32).contains(&op) || op == OP_F64_SIN || op == OP_F64_COS => {
             use crate::codegen::*;
             if matches!(op, OP_F64_ADD | OP_F64_SUB | OP_F64_MUL | OP_F64_DIV) { (4, 2) }
-            else if op == OP_F64_SQRT { (2, 2) }
+            else if matches!(op, OP_F64_SQRT | OP_F64_SIN | OP_F64_COS) { (2, 2) }
             else if (OP_F64_EQ..=OP_F64_GE).contains(&op) { (4, 1) }
             else if matches!(op, OP_I2F64 | OP_FIX2F64 | OP_F322F64) { (1, 2) }
             else { (2, 1) } // F642I | F642FIX | F642F32
@@ -1071,9 +1073,10 @@ fn emit_fn_vreg(
                 let r = m.push_u64_temp(format!("{}({}, {})", fname, pack64(&alo, &ahi), pack64(&blo, &bhi)));
                 m.push_pair_from_u64(&r);
             }
-            OP_F64_SQRT => {
+            OP_F64_SQRT | OP_F64_SIN | OP_F64_COS => {
                 let (lo, hi) = m.pop_pair();
-                let r = m.push_u64_temp(format!("lila_f64_sqrt({})", pack64(&lo, &hi)));
+                let fname = match ins.op { OP_F64_SIN => "lila_f64_sin", OP_F64_COS => "lila_f64_cos", _ => "lila_f64_sqrt" };
+                let r = m.push_u64_temp(format!("{}({})", fname, pack64(&lo, &hi)));
                 m.push_pair_from_u64(&r);
             }
             OP_F64_EQ | OP_F64_NE | OP_F64_LT | OP_F64_GT | OP_F64_LE | OP_F64_GE => {
@@ -1566,9 +1569,10 @@ fn f64_snip(op: u16, decl: &str) -> String {
                 pp = push_pair("r"),
             )
         }
-        OP_F64_SQRT => format!(
-            "{{ {d} uint64_t ah,al,r; {pa} ; r=lila_f64_sqrt({p2}); {pp} }}",
+        OP_F64_SQRT | OP_F64_SIN | OP_F64_COS => format!(
+            "{{ {d} uint64_t ah,al,r; {pa} ; r={f}({p2}); {pp} }}",
             d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), pp = push_pair("r"),
+            f = match op { OP_F64_SIN => "lila_f64_sin", OP_F64_COS => "lila_f64_cos", _ => "lila_f64_sqrt" },
         ),
         OP_F64_EQ | OP_F64_NE | OP_F64_LT | OP_F64_GT | OP_F64_LE | OP_F64_GE => {
             let fname = match op {

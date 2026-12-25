@@ -42,7 +42,7 @@ and one `BROWSER PAGES GATE: PASS|FAIL` line.
 | `export_bundle` | `/export/index.html` | title from `--title`, loader logs `LILA micro build ... abi 7`, 512x512 canvas non-blank, frames animate, keyboard input accepted |
 | `turbo_rush_source` | `demo/turbo_rush/turbo_rush_source.html` | title, full-screen canvas, menu screenshot non-blank/colourful, START with a driver name starts the race and hides the menu, the running game animates |
 | `lila_demo` | `turbo_rush/lila_demo.html` | Play tab iframe loads the old WebGL game, Lila tab boots the engine (`running frame N`), non-blank 512x384 canvas, frames advance, zero dropped/denied calls, no HTTP 404 |
-| `transpiled_cart` | `web/js_cart.html?cart=../turbo_rush/turbo_rush_html.libyte&compare=1` | Pinned cart `.libyte` `84179751...` (489,520 B), `.lila` `970bc90f...` (1,237,535 B), `web/lila_domjs.wasm` `ca752771...` (1,083,262 B); boots on the general browser-JS host (512x384, `jsActive=1`); frame 0 menu hash `D3CAEE02FA46C433` with real menu pixels; Enter at frame 1 -> frame 10 race hash `4B97D4CD298BF82E`; ArrowRight (bit 1) frames 4..10 -> `D0D74D8C8D09C225`; reset + replay reproduces; live rAF loop advances with real Enter + ArrowRight; sabotage empties the frame copy in served `web/js_cart.html` and must fail the frame-0 menu scene assertion |
+| `transpiled_cart` | `web/js_cart.html?cart=../turbo_rush/turbo_rush_html.libyte&compare=1` | Pinned cart `.libyte` `0c6058ae...` (543,941 B), `.lila` `fd4d2404...` (1,370,875 B), `web/lila_domjs.wasm` `fc9fc5e7...` (1,087,366 B); boots on the general browser-JS host (512x384, `jsActive=1`); frame 0 menu hash `5EC091A48C71B084` with real menu pixels; Enter at frame 1 -> frame 10 race hash `BABCFE71699110CD`; ArrowRight (bit 1) frames 4..10 -> `216C0381F06DBEEE`; reset + replay reproduces; live rAF loop advances with real Enter + ArrowRight; sabotage empties the frame copy in served `web/js_cart.html` and must fail the frame-0 menu scene assertion |
 | `turbo_compare` | `web/turbo_compare.html` (default right = transpiled; `?right=s3` = S3 baseline) | Right side defaults to `js_cart.html?compare=1&cart=../turbo_rush/turbo_rush_html.libyte`; both sides boot at frame 0 (seed 7); frame 0, 60, 150, restart, real `ArrowRight` from frame 20 to 60, Step 61 and Play/Pause lockstep; both 512x384; state hashes + HUD readouts (score/speed/hearts/coins) real; page pixel numbers equal the gate's independent 512x384 pixel diff; verdict is `DIFF` and quotes the measured numbers; heat map draws differing pixels; `?right=s3` still reaches `turbo_rush.html?compare=1` with original hash `8ECCB1855B79D83B`; sabotage replaces the verdict with a fake `MATCH` and must fail the verdict assertion |
 | `transpiled_compare` | `web/turbo_compare.html` (short, shared map) | Pins the shared `web/turbo_compare_map.json` actions/RNG constants; page loaded the shared map; frame 0 and frame 12 HUD values equal on both sides (score/speed/hearts/coins); frame 12 `DIFF` verdict quotes the numbers; Restart deterministic; real `ArrowRight` via the map's original key changes the original state and the transpiled canvas pixels; one Step (12 -> 13); sabotage changes the `right` transpiled bit 1 -> 14 in the served map and must fail the mapped-ArrowRight canvas assertion |
 
@@ -261,12 +261,12 @@ the REAL transpiled Turbo Rush cart (built from the unmodified HTML by
 `scripts/build_transpiled_turbo.sh`: `js_front.mjs` -> `lilac ssa --verify` ->
 `lilac build`) on the general browser-JS engine wasm `web/lila_domjs.wasm`
 (built by `scripts/build_web_js_wasm.sh` from `runtime/src/wasm_domjs.zig`).
-The leg pins the committed cart (489,520 B, sha256 `84179751...`), `.lila`
-(1,237,535 B, sha256 `970bc90f...`) and wasm (1,083,917 B, sha256
-`9ae3d23d...`) hashes, then checks: boot (512x384, `jsActive=1`), frame 0
-`BF6D1926E685904B` with real menu pixels, Enter (bit 8) at frame 1 -> frame 10
-`9BAAEE87D5BAD65B` with real race pixels (sky/road/red car/HUD ink), ArrowRight
-(bit 1) frames 4..10 -> `DECCF8FE70EC5D87`, reset + replay equal, and the live
+The leg pins the committed cart (543,529 B, sha256 `f1604f73...`), `.lila`
+(1,370,875 B, sha256 `fd4d2404...`) and wasm (1,087,366 B, sha256
+`fc9fc5e7...`) hashes, then checks: boot (512x384, `jsActive=1`), frame 0
+`5EC091A48C71B084` with real menu pixels, Enter (bit 8) at frame 1 -> frame 10
+`BABCFE71699110CD` with real race pixels (sky/road/red car/HUD ink), ArrowRight
+(bit 1) frames 4..10 -> `216C0381F06DBEEE`, reset + replay equal, and the live
 rAF loop advancing with real Enter + ArrowRight. A browser-JS frame costs
 about 0.3 s in software wasm on this machine, so the leg measures frame 0 -> 10.
 Pins are from Slice C (wasm gained the `lila_js_gltrace_*` getters and the
@@ -278,3 +278,24 @@ replaced by `new Uint8Array(ex.memory.buffer, ptr, 0)` (empty frame). The gate
 asserts the mutated file was served (2 hits + marker), the leg fails, and the
 specific assertion `transpiled cart: frame 0 canvas is the real menu scene`
 fails.
+
+
+## Slice E1 update (2026-12-25): strict 8 ULP all fields, real pixels 100%
+
+- `transpiled_calls` now enforces one strict budget: **every** float field
+  including `uModel` differs by at most 8 ULP at field magnitude scale, with
+  per-field max and over-1 counts in the MEASURED line. The old `uModel`
+  pinned bounds (1 / 35 / 4900 ULP) are removed.
+- `transpiled_pixels_real` floors are now **100 / 100 / 100%** at frames
+  0 / 60 / 150 with `?gl=real` and `"lilaGlReal":true`; measured 100.0000% on
+  all three frames. The draw-drop sabotage fails the floor at frame 0
+  (94.2413%).
+- New sabotage job `transpiled_calls:f32chain` rebuilds a temp cart through
+  the real pipeline with `JS_FRONT_SABOTAGE_F32_CHAIN=wheelSpin` (one promoted
+  accumulator chain forced back to f32), asserts the served cart bytes differ
+  from the committed cart, and requires the float-budget assertion to fail
+  (measured `uModel` 99.8125 ULP at frame 60).
+- `transpiled_cart` pins moved with the E1 cart: cart `0c6058ae...` (543,941 B),
+  `.lila` `fd4d2404...` (1,370,875 B), `web/lila_domjs.wasm` `fc9fc5e7...`
+  (1,087,366 B); frame 0 `5EC091A48C71B084`, frame 10 `BABCFE71699110CD`,
+  ArrowRight frame 10 `216C0381F06DBEEE`.

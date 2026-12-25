@@ -2531,9 +2531,17 @@ fn biArr(a: u32, id: B, argc: u32) u32 {
             const cap = field(a, 2);
             var nd = field(a, 3);
             if (newlen > cap) { nd = allocCells(newlen + 8); if (nd == 0) return rem; const od = field(a, 3); var k: u32 = 0; while (k < st) : (k += 1) wr(nd + k, rd(od + k)); setField(a, 3, nd); setField(a, 2, newlen + 8); }
-            var k: u32 = n;
-            while (k > st + del) : (k -= 1) wr(nd + k - del + ins - 1, rd(nd + k - 1));
-            k = 0; while (k < ins) : (k += 1) wr(nd + st + k, argAt(argc, k + 2));
+            if (ins < del) {
+                // Removal: shift the tail down in ascending order so each
+                // source cell is read before an earlier write can overwrite it.
+                var j: u32 = st;
+                while (j + del < n) : (j += 1) wr(nd + j + ins, rd(nd + j + del));
+            } else if (ins > del) {
+                // Insertion: shift the tail up in descending order.
+                var k: u32 = n;
+                while (k > st + del) : (k -= 1) wr(nd + k - 1 - del + ins, rd(nd + k - 1));
+            }
+            var k: u32 = 0; while (k < ins) : (k += 1) wr(nd + st + k, argAt(argc, k + 2));
             setField(a, 1, newlen);
             return rem;
         },
@@ -2786,10 +2794,18 @@ fn keyNameForBit(bit: u5) []const u8 {
         else => "",
     };
 }
+var raf_now_acc: f64 = 0;
 fn frameBegin() void {
     const tick = rd(H_TICK) + 1;
     wr(H_TICK, tick);
-    const now: f32 = @as(f32, @floatFromInt(tick)) * (1000.0 / 60.0);
+    if (tick == 1) raf_now_acc = 0;
+    raf_now_acc += 1000.0 / 60.0;
+    const hi: f32 = @floatCast(raf_now_acc);
+    const r1: f64 = raf_now_acc - @as(f64, hi);
+    const mid: f32 = @floatCast(r1);
+    const r2: f64 = r1 - @as(f64, mid);
+    const lo: f32 = @floatCast(r2);
+    const now: f32 = hi;
     wr(H_NOW, fb(now));
     const cur_in = c.rd32(c.ADDR_INPUT);
     if (tick == 1) wr(H_RNG, 0x9E3779B9 ^ cur_in);
@@ -2824,8 +2840,8 @@ fn frameBegin() void {
     var i: u32 = 0;
     while (i < rn) : (i += 1) {
         const fnv = arrGet(raf_n, i);
-        const argv = [1]u32{fb(now)};
-        pushWork(fnv, V_UNDEF, 1, &argv);
+        const argv = [3]u32{fb(hi), fb(mid), fb(lo)};
+        pushWork(fnv, V_UNDEF, 3, &argv);
     }
     setField(raf_n, 1, 0);
     _ = raf_c;

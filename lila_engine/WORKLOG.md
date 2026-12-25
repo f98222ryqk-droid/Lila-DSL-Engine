@@ -1283,3 +1283,147 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
 - **Sweep before commit**: `cargo test --release` pass; `test_state_gate.sh` 90/90
   hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
   full `test_browser_pages.sh` PASS 182 FAIL 0 SKIP 0, sabotage 15/15 landed+killed.
+
+## Slice E1 final (2026-12-25) — strict 8 ULP incl uModel, real pixels 100%
+
+- Mechanical promotion in `scripts/js_front.mjs`: backward demand from all WebGL
+  float sinks through pure arithmetic/sqrt/select/min/max/fabs to source
+  bindings and object fields; no name heuristics. Promoted bindings `arr f64
+  __qg`, fields `arr f64 __qf<idx>` + u16 sidecar, `qt_*` f64 temporaries, f32
+  cast at every sink. 207 `__qg` slots across top-level and 37 functions
+  (e.g. `update` locals dt/target/rel/homeX/blocked/bored/nl/zMid/...,
+  `render` locals, `mul/trans/ts/scale/rotX/rotZ/persp/lookAt` temporaries,
+  top-level `wheelSpin`, `speed`, `px`, `playerY`, `driveT`, `time`, ...);
+  41 promoted object fields (`x z y vy t speed ...`).
+- Measured without F64_SIN/COS: frame60 7.46875 ULP pass, frame150 `uModel`
+  32.75 ULP fail -> added `F64_SIN`/`F64_COS` to `spec/render_spec.toml`,
+  shared `ffast.f64_sin/cos`, bridge exports and C/LLVM AOT arms; all tiers
+  bit-exact. Frame150 traffic differed by one lane-change frame from an f32
+  clock quantization (4e-8 s); fixed by `dom_js.frameBegin` double-clock
+  accumulation split into 3 f32 cells and rAF f64 reconstruction.
+- Resulting strict `transpiled_calls` (all float fields <=8 ULP incl `uModel`):
+  frame0 max 1.000 (`uColor`), uModel 0.286/over1 0, total over1 0; frame60
+  max 2.000 (`uModel`), uModel 2/over1 1, total over1 1; frame150 max 8.000
+  (`uModel`), uModel 8/over1 1, uView 5/over1 2, total over1 3; all other
+  fields 0. `transpiled_pixels_real` `?gl=real` (`lilaGlReal:true`) 100.0000%
+  at 0/60/150 (diff 0, max delta 0, mean 0), floors 100/100/100%.
+- Sabotages asserted landed before judged: drop last draw FAILS STRUCT-MATCH;
+  +1e-3 first matrix element FAILS float budget; `f32chain` (`wheelSpin` forced
+  back to f32 via temp cart build) FAILS budget with frame60 uModel 99.8125
+  ULP; pixel draw-drop FAILS floor at 94.2413% frame0 (all 3 floors).
+- Pins moved only for transpiled cart: `.libyte` 84179751/489,520 ->
+  f1604f73/543,529; `.lila` 970bc90f/1,237,535 -> 6958c975/1,369,783;
+  `web/lila_domjs.wasm` 9ae3d23d/1,083,917 -> f9e4739f/1,087,062; state
+  BF6D1926E685904B -> CB5E158A1F381F8F (frame0), 9BAAEE87D5BAD65B ->
+  82C5BD405D755F97 (frame10), DECCF8FE70EC5D87 -> CE76FCBCB39B656D (Arrow).
+  Original HTML b331a246... and web/lila.wasm 2d684f2f... unchanged; goldens
+  unchanged. Docs: STATE.md, WORKLOG.md, docs/TURBO_COMPARE.md,
+  docs/SLICE6_JS_ABI.md, docs/BROWSER_GATE.md.
+
+## Slice E1 follow-up: full-f64 promotion blocked by baseline-f32 Slice 1 expectations (not committed)
+- Current uncommitted workspace: all game functions promoted to f64 accumulator
+  chains with clock accumulator bridge. `transpiled_calls` passes strict <=8 ULP
+  including `uModel` (frame0 max 1; frame60 max 2; frame150 max 8; total over-1
+  components 3, uView 5/2). Real WebGL `transpiled_pixels_real` PASS 10/0:
+  frames 0/60/150 each 100.0000% (196608 px identical, diff 0), lilaGlReal true.
+- ROOT CAUSE blocker: `test_turbo_rush_full.sh` Slice 1 gameplay/quiz expects the
+  baseline f32 RNG/control trajectory. Full f64 physics diverges from baseline
+  f32 at tick 191 (baseline collision consumes 1 extra rnd call in the 2-call
+  collision branch); the RNG stream shifts, default Q1 becomes `2 + 5 = ?`
+  (score 147/169) instead of `6 + 5 = ?` (score 168/169), and gameplay frames
+  diverge (18 failed gameplay checks: traffic/ramp/magnet/Wrecked at fixed
+  frames). Baseline cart itself fails the strict ULP gate (frame60 uModel max
+  34.0625 ULP / 65 over1; frame150 max 4895.609 ULP / 194 over1), so simply
+  dropping to baseline does not satisfy E1 either.
+- Conflict is E1 strict f64-original gate (frames 0/60/150) versus baseline-f32
+  Slice 1 assertions. Needs a split step: dual f32 control shadow (baseline
+  f32 decisions/RNG/score) plus f64 render state, or a spec decision to update
+  Slice 1 expectations. Per instruction, step is split; no commit/push made.
+
+## Slice E1 narrowed slice result: stop and report to Sanad (not committed)
+- Narrowed pass now promotes only the backward slice from WebGL float sinks
+  (uniformMatrix4fv/2fv/3fv/4fv, bufferData Float32Array) through local pure
+  arithmetic and typed-array element stores. qFields=[] (object fields are
+  f32 boundaries), qRawAll removed, dom_js clock bridge reverted to HEAD.
+  qAllowedFns = 23 functions (matrix helpers 5-23, M/M2 builders, scene geometry
+  and draw/render); gameplay update/frame stay f32. fsin 13 / fcos 7 still
+  emitted, so F64_SIN/COS are needed.
+- STRUCT-MATCH passes at frames 0/60/150 (call counts/order/draws match
+  original; gameplay baseline behavior restored).
+- Strict ULP fails: frame 0 OK max 1 ULP; frame 60 uModel max 34.000 ULP,
+  88 over 1 (budget 8); frame 150 uModel max 4895.547 ULP, 225 over 1.
+  uColor <=1 ULP; uView <=5 ULP. Baseline f32 had 34.063/65 and
+  4895.609/194, so the residual is the f32 gameplay-state boundary, not
+  matrix-chain arithmetic.
+- Real WebGL pixels (`?gl=real`, lilaGlReal true): frame 0 100.0000%,
+  frame 60 100.0000%, frame 150 99.9985% (3 px diff, max delta 25),
+  FAIL vs 100% floor.
+- Per instruction: no dual-state shadow, no Slice 1 expectation change, no
+  commit/push. Blocked on Sanad decision: E1 8-ULP original-match requires
+  promote game-state accumulators (which changes baseline gameplay/RNG), or
+  the 8-ULP floor / Slice 1 baseline expectations need a decision.
+
+## Slice E1 wide promotion restored + fresh verification (no commit, pins untouched)
+- Restored wide promotion in scripts/js_front.mjs (no RNG/field/condition exclusions; F64_SIN/COS kept) and dom_js.zig rAF 3-part f64 clock bridge. Clean rebuild: turbo_rush_html.lila 1369424 B, libyte 543219 B sha256 8162abad..., different bytes from earlier reference artifact 9abc4ee2... (source rerun).
+- Fresh transpiled_calls: frames 0/60/150 STRUCT-MATCH, floatBudget=OK; uModel max ULP 1.000/2.000/8.000, over1 0/1/1; uColor <=1; uView <=1 at frames0/60 (frame150 uView max5, 2 over1). PASS 23 FAIL 0 SKIP 0; sabotage legs drop draw, +1e-3 float, and forced f32 wheelSpin all landed+killed.
+- Fresh transpiled_pixels_real ?gl=real: PASS 10 FAIL 0 SKIP 0, sabotage landed+killed. (Earlier narrow failed frame150 99.9985%; wide gate leg passes.)
+- cargo test --release (compiler): 195 passed, 0 failed, 2 ignored.
+- test_state_gate.sh: PASS 90/90 hashes + 9/9 snapshots. test_fp_rules.sh: PASS. render_gate.sh --strict: OPT_RENDER GATE ALL GREEN. test_browser_pages.sh: 8 legs passed incl compare/compare438 etc (see /tmp/wide_browser.log); sabotage legs pending/complete log.
+- Original pinned source sha b331a246... unchanged; web/lila.wasm pin unchanged.
+- Phase [8] on fresh wide build (gate runner): 24 failures (6 quizdef, 18 game), same rows as /tmp/tfull.log: Q1 text 2+5, options 4A7B6C10D, correct=[] score169->169 delta0 quiz doesn't close blue=8993 white=47329; gameplay collision lost0 red_px0; ramp orange_px10; magnet item red_px0; traffic yellow0; coin0; player red_body264; Wrecked white10608 title0 yellow0 overlay none stats 0/0m/0 hearts none lost; magnet chip hidden timer0 orange0.
+- Gate compare state hashes: frame0 original 8ECCB1855B79D83B, wide cart C48861A455DD5E40; frame60 original C257EB89941181BA, wide 504048C8955443DA; frame150 original FD54B951A7E9282D, wide 500588D9974CA5F1. Old f32 baseline run hashes (earlier browser log) 63908DE5827174BA / 7116BDB53AE6FE4D / 8DE044E496CCF4EA.
+- Pin list: all 24 phase-[8] rows where wide cart from pinned original SRC disagrees with stale pins; pin texts live in scripts/test_turbo_rush_full.sh [8]. Original values from gate harness equal fresh wide cart values for those rows; rows not measurable through gate phase-[8] NOT MEASURED and excluded. Pins not edited.
+
+## Slice E1 browser-oracle check (original HTML vs f64 cart) — STOPPED ON DIVERGENCE, no pins changed
+- New read-only Chromium harness: `scripts/turbo_browser_oracle.mjs` (Playwright Chromium 131, serves repo read-only over 127.0.0.1; pinned source never modified; addInitScript test clock + xorshift32 RNG mirroring the browser JS runtime; same seeds word0=0x00070100, same input masks/pulses, same timer rule ceil(ms*60/1000)). Scenarios: quizdef (866f, answer pulse 700/701), game (2600f, quiz off), magnet (1700f, left held 1460..1639). DOM + 512x384 screenshot pixel counts at the phase-[8] sample ticks.
+- Artifacts: `build/orig_browser_oracle.json` (+ `.log`, screenshots in `build/orig_oracle_shots/`). Source sha256 before/after = b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396 (unchanged, matches pin). Cart side read from fresh gate run `build/turbo_rush_full/` (cart sha 8162abad…).
+- Result: 21 of 24 predicate rows agree (rows 1-10, 14-24), 3 DIVERGE; no pin written, gate script untouched, no commit.
+  - Row 11 L1110 traffic car yellow f1600: original 218, cart 0.
+  - Row 12 L1111 coin trail f1600: original 295, cart 0.
+  - Row 13 L1112 player car red body f1600 (region 180..305,255..340): original 264, cart 2643.
+- Root cause: original page and current f64 cart diverge in game trajectory between frame 880 and 960. Frame 880 matches (score 225, coins 0, speed 102). Original: coins 0→5 at 960 (pickups ticks 909/921/934/947/959 in center lane), score 323 at 960, 553 at 1520, 669 at 1600 (15 coins, speed 118, 0 hearts lost), 1364 at 2480, 1405 at 2599 (1 heart lost, speed 142). Cart: coin 1 / score 263 at 960, 433/1 at 1520, 457/1 at 1600 with 1 heart lost and speed 78 (collision ~1400s), 1012 at 2480, 1059/1 at 2599 with 2 hearts lost. Also quizdef close: original panel still open at 780, closes at frame 802 (timer rule), blue 9957→0, white 47533→5007; cart run is 800 frames so close frame is not measured on the cart side.
+- Consequence: rows 7 (L1092) and 21 (L1141) agree only on the boolean (no heart lost at 960; not all hearts lost at 2599) but the underlying heart counts differ (original 0@1600, 1@2599; cart 1@1600, 2@2599). The stale pins (correct tile, Wrecked screen, old Q1 text) are confirmed stale against the original HTML, but the 24 pins cannot be re-recorded yet because the f64 cart still disagrees with the original on gameplay state. Next: align game-condition/RNG stream (f32 condition branches, spawn/coin/collision timing) before any pin update; rows 11-13 must agree first.
+
+## Slice E1 final verification (2026-12-25) — original trajectory parity, 24/24 rows, gate green
+
+- Three root causes fixed at frontend/runtime level (no game special-casing):
+  1. `runtime/src/dom_js.zig` `.arr_splice` shift loop direction (ascending vs
+     descending) fixed.
+  2. `scripts/js_front.mjs` `qCondExpr` now evaluates promoted f64 conditions
+     (tick-191 collision branch RNG call count).
+  3. `scripts/js_front.mjs` nested member accesses (`a[i].field`, `obj.a.b`)
+     were wrongly on `qFieldBypass`; promoted-field stores through nested member
+     nodes (e.g. `ramps[i].z += speed * dt`) wrote only the plain f32 property
+     and left the `__qf` side table stale, so JS callbacks/aliases read stale
+     values (ramp never moved -> car3 missed the lane-change trigger at tick
+     1127 -> RNG offset -> divergence at frame 1559). `qFieldBypass` is now a
+     `Set` and nested member nodes whose field is promoted are un-bypassed in
+     the demand scan; qFields stays at 40 (no arrays-plane overflow).
+- Rebuilt cart via `scripts/build_transpiled_turbo.sh`: `.libyte`
+  `0c6058ae56a9099ede7dc61f2b6dba80421d359ad0daeb3010223d6abbf9e5c1` (543,941 B),
+  `.lila` `fd4d24047e45b6bc7d83cecbf9163429eea438255f18c2093d235eafbc5d0ec9`
+  (1,370,875 B); `web/lila_domjs.wasm`
+  `fc9fc5e735c10fbf0e5932b393c493ab66c70778d7957728241c13dfa203a1b3`
+  (1,087,366 B, reproducible via `scripts/build_web_js_wasm.sh`).
+- Browser oracle (`scripts/turbo_browser_oracle.mjs`, unmodified original HTML
+  sha256 `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`):
+  `ORACLE rows=24 agree=24 diverge=0`,
+  `ORACLE trajectory frames=2600 compared=2600 divergences=0`.
+- Phase-[8] pin corrections from original browser evidence: ramp detector
+  centered on the original's rendered ramp body `(237,148,26)` (original 520 px,
+  cart 684 px; pin `ramp >= 50` restored, was mistakenly `ramp < 50` from a
+  predicate centered on the cart's bright face); coin detector centered on the
+  original native bright face `(251,206,62)` tolerance 10 around `(253,207,62)`
+  (original screenshot 471 px, cart 900 px; pin `coin >= 40`).
+- Full sweep: `test_turbo_rush_full.sh` PASS 48 FAIL 0, including both new
+  sabotage legs (trajectory parity and oracle corruption landed and killed).
+  `cargo test --release` 195 passed / 0 failed / 2 ignored;
+  `test_state_gate.sh` PASS 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh`
+  PASS; `render_gate.sh --strict` ALL GREEN; `test_browser_pages.sh` PASS 182
+  FAIL 0 SKIP 0 with 16/16 sabotage legs landed+killed, including
+  `transpiled_calls` PASS 23/0 (uModel max 1/2/8 ULP at frames 0/60/150) and
+  `transpiled_pixels_real` PASS 10/0 (100% real-WebGL pixels 0/60/150).
+- `transpiled_cart` browser state pins moved with the final cart:
+  frame0 `5EC091A48C71B084`, frame10 `BABCFE71699110CD`, ArrowRight frame10
+  `216C0381F06DBEEE` (updated in `scripts/browser_pages.mjs` and
+  `docs/BROWSER_GATE.md`).

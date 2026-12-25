@@ -142,7 +142,7 @@ pub type TouchNames = HashSet<String>;
 /// costs a merge, never correctness). `rand` and `mnext` are DELIBERATELY
 /// absent: rand advances the LCG register, mnext stashes a page-0 cursor.
 const PURE_BUILTINS: &[&str] = &[
-    "key", "sin", "cos", "ang", "f32", "f64", "fsqrt", "fabs",
+    "key", "sin", "cos", "ang", "f32", "f64", "fsin", "fcos", "fsqrt", "fabs",
     "v4u", "v4ux", "v4uy", "v4uz", "v4uw", "v4uadd",
     "v4f", "v4fadd", "v4fsub", "v4fmul", "v4fdiv", "v4fdot",
     "fixed", "int", "anim", "count", "sum", "fmin", "fmax",

@@ -1853,34 +1853,6 @@ pub fn mqRotorMatrix(qx: f32, qy: f32, qz: f32, qw: f32) [9]f32 {
     };
 }
 
-/// The spec's 10-byte [[meshlet_row]] m10, read from the row's three
-/// payload words (the 10 bytes as one little-endian stream: id u16,
-/// vert_first u16, vert_count u8, tri_count u8, center q2 i8[3], radius
-/// q2 u8). The bound centre/radius decode to world units (step 0.25).
-pub const MqMeshlet = struct {
-    id: u16,
-    vert_first: u16,
-    vert_count: u8,
-    tri_count: u8,
-    cx: f32,
-    cy: f32,
-    cz: f32,
-    r: f32,
-};
-
-pub fn mqMeshlet10(p0: u32, p1: u32, p2: u32) MqMeshlet {
-    return .{
-        .id = @intCast(p0 & 0xFFFF),
-        .vert_first = @intCast((p0 >> 16) & 0xFFFF),
-        .vert_count = @intCast((p1 >> 0) & 0xFF),
-        .tri_count = @intCast((p1 >> 8) & 0xFF),
-        .cx = @as(f32, @floatFromInt(@as(i8, @bitCast(@as(u8, @intCast((p1 >> 16) & 0xFF)))))) * MQ_MESH_STEP,
-        .cy = @as(f32, @floatFromInt(@as(i8, @bitCast(@as(u8, @intCast((p1 >> 24) & 0xFF)))))) * MQ_MESH_STEP,
-        .cz = @as(f32, @floatFromInt(@as(i8, @bitCast(@as(u8, @intCast(p2 & 0xFF)))))) * MQ_MESH_STEP,
-        .r = @as(f32, @floatFromInt((p2 >> 8) & 0xFF)) * MQ_MESH_STEP,
-    };
-}
-
 /// The tangent-cone cull: is the row's bound inside the 8 rays' cones?
 /// d = |centre - camera|, sin(theta) = r/d (mqFastRsqrtFma), and the ray is
 /// alive when its angle to the centre is inside theta — or when the camera
