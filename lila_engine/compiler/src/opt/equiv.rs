@@ -31,9 +31,14 @@ use omniopt_egg::latency::{cost10, pareto_improves};
 use omniopt_egg::wasmtime::Instant;
 use omniopt_vdp::{verify as vdp_verify, Aegraph, BinKind, CertKind, DagNode, IccPred, NodeId, ProofOutcome};
 
+use super::ssa_ctx::IntRewrite;
 use crate::lila_ssa::{
     BoolOp, CmpOp, ConstVal, Function, InstKind, IntOp, Module, Reg, SsaTy, Term,
 };
+
+#[path = "equiv_e3.rs"]
+mod equiv_e3;
+pub use equiv_e3::{WidthInfo, WNode, judge_wnodes, wnode_from_egg, build_expr_nodes, leaf_key_map, node_for_reg, const_wnode};
 
 pub const FLOAT_REASON: &str = "omniopt-vdp is integer-only: prover has no float theory; \
 covered by Chromium pixel + trajectory check (scripts/turbo_browser_oracle.mjs and transpiled_pixels_real)";
@@ -476,7 +481,7 @@ fn eggcore_rewrite(orig: &EggNode, width: u32) -> Option<EggNode> {
 }
 
 /// Compare one pair of functions. Returns verdicts and optional EGGCORE pair.
-fn compare_functions(orig: &Function, opt: &Function) -> (Verdict, Option<(String, Verdict)>) {
+fn compare_functions(orig: &Function, opt: &Function, wa: &WidthInfo) -> (Verdict, Option<(String, Verdict)>) {
     // HARD RULE FIRST: any float mention -> INCONCLUSIVE, never proved/refuted.
     if has_float(orig) || has_float(opt) {
         return (sabotage("float", Verdict::Inconclusive { reason: FLOAT_REASON.into() }), None);
@@ -491,15 +496,17 @@ fn compare_functions(orig: &Function, opt: &Function) -> (Verdict, Option<(Strin
         Ok(x) => x,
         Err(e) => return (sabotage("inconclusive", Verdict::Inconclusive { reason: e }), None),
     };
-    let max_bits = max_o.max(max_p);
-    let verdict = judge_nodes(&to, &tp, max_bits);
+    let wo = wnode_from_egg(&to, orig, wa);
+    let wp = wnode_from_egg(&tp, opt, wa);
+    let verdict = judge_wnodes(&wo, &wp, wa);
     // Rewrite side: EGGCORE proposes a cheaper form; compare it with the
     // original lowering too. Never shipped here unless the existing pipeline
     // already chose it; a REFUTED candidate is rejected (not applied).
     let egg_pair = if !matches!(verdict, Verdict::Refuted { .. }) {
-        let w = if max_bits <= 16 { max_bits.max(1) } else { 16 };
+        let w = if max_o.max(max_p) <= 16 { max_o.max(max_p).max(1) } else { 16 };
         eggcore_rewrite(&to, w).map(|cand| {
-            let v = judge_nodes(&to, &cand, max_bits);
+            let wc = wnode_from_egg(&cand, opt, wa);
+            let v = judge_wnodes(&wo, &wc, wa);
             (format!("{}@eggcore", opt.name), v)
         })
     } else {
@@ -508,10 +515,23 @@ fn compare_functions(orig: &Function, opt: &Function) -> (Verdict, Option<(Strin
     (verdict, egg_pair)
 }
 
+fn repair_reason(v: &Verdict, label: &str) -> String {
+    if let Verdict::Refuted { input, a, b } = v {
+        let ins: Vec<String> = input.iter().map(|x| x.to_string()).collect();
+        format!("REFUTED witness input=[{}] original={} optimised={}; verbatim lowering kept ({})", ins.join(","), a, b, label)
+    } else { String::new() }
+}
+
 /// Run the oracle over a module transition `pre` -> `post`.
 /// Auto-repair restores the verbatim `pre` lowering for any function whose
-/// shipped pair is REFUTED.
-pub fn check_and_repair(pre: &Module, post: &mut Module) -> OracleReport {
+/// shipped pair (whole-function, expression, or recorded integer rewrite) is
+/// REFUTED.
+pub fn check_and_repair(
+    pre: &Module,
+    post: &mut Module,
+    wa: &WidthInfo,
+    rewrites: &[IntRewrite],
+) -> OracleReport {
     let mut rep = OracleReport::default();
     let pre_by_name: HashMap<&str, &Function> =
         pre.functions.iter().map(|f| (f.name.as_str(), f)).collect();
@@ -523,12 +543,9 @@ pub fn check_and_repair(pre: &Module, post: &mut Module) -> OracleReport {
             }));
             continue;
         };
-        let (verdict, egg_pair) = compare_functions(f_pre, f_post);
+        let (verdict, egg_pair) = compare_functions(f_pre, f_post, wa);
         let refuted = verdict.class_name() == "REFUTED";
-        let reason = if let Verdict::Refuted { input, a, b } = &verdict {
-            let ins: Vec<String> = input.iter().map(|v| v.to_string()).collect();
-            format!("REFUTED witness input=[{}] original={} optimised={}; verbatim lowering kept", ins.join(","), a, b)
-        } else { String::new() };
+        let reason = repair_reason(&verdict, &f_post.name);
         rep.add(&f_post.name, verdict);
         if refuted {
             rep.repairs.push(Repair { function: f_post.name.clone(), reason });
@@ -536,10 +553,7 @@ pub fn check_and_repair(pre: &Module, post: &mut Module) -> OracleReport {
         }
         if let Some((name, ev)) = egg_pair {
             let eref = ev.class_name() == "REFUTED";
-            let ereason = if let Verdict::Refuted { input, a, b } = &ev {
-                let ins: Vec<String> = input.iter().map(|v| v.to_string()).collect();
-                format!("REFUTED witness input=[{}] original={} eggcore={}; rewrite rejected, verbatim lowering kept", ins.join(","), a, b)
-            } else { String::new() };
+            let ereason = repair_reason(&ev, &name);
             rep.add(&name, ev);
             if eref {
                 rep.repairs.push(Repair { function: f_post.name.clone(), reason: ereason });
@@ -547,6 +561,107 @@ pub fn check_and_repair(pre: &Module, post: &mut Module) -> OracleReport {
             }
         }
     }
+
+    // Slice E3: recorded integer constant/phi/branch rewrite pairs.
+    let post_by_name: HashMap<&str, &Function> =
+        post.functions.iter().map(|f| (f.name.as_str(), f)).collect();
+    let mut rewrite_keys: HashMap<String, std::collections::HashSet<(u32, Reg)>> = HashMap::new();
+    for rw in rewrites {
+        let (Some(fp), Some(fq)) = (pre_by_name.get(rw.function.as_str()).copied(),
+                                    post_by_name.get(rw.function.as_str()).copied()) else { continue };
+        let arg_map = leaf_key_map(fp);
+        let (pre_all, _) = build_expr_nodes(fp, wa, &arg_map);
+        let (post_all, _) = build_expr_nodes(fq, wa, &arg_map);
+        let (pair, label): (Option<(WNode, WNode)>, String) = match rw.kind {
+            "const" => {
+                let Some(dst) = rw.dst else { continue };
+                let key = (rw.block, dst);
+                let o = pre_all.get(&key).cloned();
+                let p = post_all.get(&key).cloned().or_else(|| {
+                    let v: i128 = rw.folded.as_deref().and_then(|x| x.parse().ok()).unwrap_or(0);
+                    let natural = o.as_ref().map(|w| w.natural).unwrap_or(32);
+                    Some(const_wnode(v, natural))
+                });
+                (o.zip(p), format!("{}#const@b{}.r{}", rw.function, rw.block, dst))
+            }
+            "phi" => {
+                let Some(dst) = rw.dst else { continue };
+                let Some(b) = fp.blocks.iter().find(|b| b.id == rw.block) else { continue };
+                let Some(inst) = b.insts.iter().find(|i| i.dst == dst) else { continue };
+                let InstKind::Phi { incoming } = &inst.kind else { continue };
+                let mut nodes: Vec<WNode> = Vec::new();
+                let mut ok = true;
+                for (_pred, reg) in incoming {
+                    match node_for_reg(fp, wa, &arg_map, rw.block, *reg, &pre_all) {
+                        Some(w) => nodes.push(w),
+                        None => { ok = false; break; }
+                    }
+                }
+                let orig = nodes.first().cloned();
+                if nodes.iter().any(|w| orig.as_ref().map(|o| o.node != w.node).unwrap_or(true)) { ok = false; }
+                let p = post_all.get(&(rw.block, dst)).cloned().or_else(|| {
+                    let v: i128 = rw.folded.as_deref().and_then(|x| x.parse().ok()).unwrap_or(0);
+                    let natural = orig.as_ref().map(|w| w.natural).unwrap_or(32);
+                    Some(const_wnode(v, natural))
+                });
+                (if ok { orig.zip(p) } else { None }, format!("{}#phi@b{}.r{}", rw.function, rw.block, dst))
+            }
+            "branch" => {
+                let Some(b) = fp.blocks.iter().find(|b| b.id == rw.block) else { continue };
+                let Term::CondBr { cond, .. } = b.term else { continue };
+                let orig = node_for_reg(fp, wa, &arg_map, rw.block, cond, &pre_all);
+                let p = rw.branch_val.map(|v| const_wnode(v as i128, 1));
+                (orig.zip(p), format!("{}#branch@b{}", rw.function, rw.block))
+            }
+            _ => continue,
+        };
+        let Some((wo, wp)) = pair else {
+            rep.add(&format!("{}#{}@b{}", rw.function, rw.kind, rw.block),
+                sabotage("inconclusive", Verdict::Inconclusive {
+                    reason: format!("recorded integer {} rewrite could not be reconstructed as a single expression pair", rw.kind),
+                }));
+            continue;
+        };
+        let v = judge_wnodes(&wo, &wp, wa);
+        if v.class_name() == "REFUTED" {
+            let reason = repair_reason(&v, &label);
+            rep.repairs.push(Repair { function: rw.function.clone(), reason });
+            restore.push(rw.function.clone());
+        }
+        rep.add(&label, v);
+        if let Some(dst) = rw.dst {
+            rewrite_keys.entry(rw.function.clone()).or_default().insert((rw.block, dst));
+        }
+    }
+
+    // Slice E3: pure integer/bool expression roots inside every function that
+    // exists in both pre and post (including integer code inside float
+    // functions; the whole-function float row above stays INCONCLUSIVE).
+    for f_post in post.functions.iter() {
+        let Some(f_pre) = pre_by_name.get(f_post.name.as_str()).copied() else { continue };
+        if f_pre.blocks.is_empty() || f_post.blocks.is_empty() { continue; }
+        let arg_map = leaf_key_map(f_pre);
+        let (_, pre_roots) = build_expr_nodes(f_pre, wa, &arg_map);
+        if pre_roots.is_empty() { continue; }
+        let (post_all, _) = build_expr_nodes(f_post, wa, &arg_map);
+        let skip = rewrite_keys.get(&f_post.name);
+        let mut added = 0usize;
+        for (bid, dst, wo) in pre_roots.iter() {
+            if added >= 6 { break; }
+            if skip.map(|s| s.contains(&(*bid, *dst))).unwrap_or(false) { continue; }
+            let Some(wp) = post_all.get(&(*bid, *dst)).cloned() else { continue };
+            let label = format!("{}#int@b{}.r{}", f_post.name, bid, dst);
+            let v = judge_wnodes(wo, &wp, wa);
+            if v.class_name() == "REFUTED" {
+                let reason = repair_reason(&v, &label);
+                rep.repairs.push(Repair { function: f_post.name.clone(), reason });
+                restore.push(f_post.name.clone());
+            }
+            rep.add(&label, v);
+            added += 1;
+        }
+    }
+
     restore.sort();
     restore.dedup();
     if !restore.is_empty() && std::env::var("LILA_EQUIV_SABOTAGE").as_deref() == Ok("repair") {
@@ -585,13 +700,18 @@ mod tests {
     }
     fn arg_node() -> EggNode { EggNode::Arg { idx: 0 } }
     fn c_node(v: i64) -> EggNode { EggNode::Const { v: Rc::from(v.to_string()) } }
+    fn hint8(name: &str) -> WidthInfo {
+        let mut wa = WidthInfo::default();
+        wa.param_bits.insert(name.into(), vec![Some(8)]);
+        wa
+    }
 
     #[test]
     fn unit_proved_integer_identity() {
         // (x + 1) - 1  ==  x  — affine-ring certificate
         let orig = single("p", vec![const_i32(1, 1), bin_i32(2, IntOp::Add, 0, 1), bin_i32(3, IntOp::Sub, 2, 1)], 3);
         let opt = single("p", vec![], 0);
-        let (v, _) = compare_functions(&orig, &opt);
+        let (v, _) = compare_functions(&orig, &opt, &hint8("p"));
         assert!(matches!(v, Verdict::Proved { .. }), "expected PROVED, got {:?}", v);
         let _ = (arg_node(), c_node(1));
     }
@@ -601,12 +721,13 @@ mod tests {
         // x ^ 1 != x | 1 (counterexample x=1: 0 vs 1)
         let orig = single("r", vec![const_i32(1, 1), bin_i32(2, IntOp::Xor, 0, 1)], 2);
         let opt = single("r", vec![const_i32(1, 1), bin_i32(2, IntOp::Or, 0, 1)], 2);
-        let (v, _) = compare_functions(&orig, &opt);
+        let wa = hint8("r");
+        let (v, _) = compare_functions(&orig, &opt, &wa);
         match v {
             Verdict::Refuted { input, a, b } => {
                 assert_ne!(a, b);
-                let ea = eval_egg(&lower_function(&orig).unwrap().0, &input, 16).unwrap();
-                let eb = eval_egg(&lower_function(&opt).unwrap().0, &input, 16).unwrap();
+                let ea = eval_egg(&lower_function(&orig).unwrap().0, &input, 8).unwrap();
+                let eb = eval_egg(&lower_function(&opt).unwrap().0, &input, 8).unwrap();
                 assert_eq!(ea, a);
                 assert_eq!(eb, b);
                 assert_ne!(ea, eb);
@@ -627,7 +748,7 @@ mod tests {
             const_i32(2, 1),
             bin_i32(3, IntOp::And, 0, 2),
         ], 3);
-        let (v, _) = compare_functions(&orig, &opt);
+        let (v, _) = compare_functions(&orig, &opt, &hint8("b"));
         match v {
             Verdict::BoundedEquivalent { bound, .. } => {
                 assert!(bound.contains("16-bit width"), "bound must state width: {bound}");
@@ -643,10 +764,17 @@ mod tests {
         let mut pre = Module { version: 1, entity_count: 0, tf_types: vec![], drawq_count: 0, functions: vec![orig.clone()] };
         let mut post = pre.clone();
         post.functions[0] = bad;
-        let rep = check_and_repair(&pre, &mut post);
+        let wa = hint8("r");
+        let rep = check_and_repair(&pre, &mut post, &wa, &[]);
         assert!(rep.refuted >= 1, "expected REFUTED row, got {:?}", rep.rows);
         assert!(rep.repairs.iter().any(|r| r.function == "r"), "expected repair row");
+        assert!(rep.repairs.iter().any(|r| r.reason.contains("REFUTED witness input=")), "repair must carry witness: {:?}", rep.repairs);
         assert_eq!(post.functions[0], orig, "REFUTED function must be restored to verbatim lowering");
+        // Restored function is byte-for-byte the pre lowering, so codegen output is unchanged.
+        assert_eq!(post.functions, pre.functions);
+        let eo = eval_egg(&lower_function(&pre.functions[0]).unwrap().0, &[1, 0], 8).unwrap();
+        let ep = eval_egg(&lower_function(&post.functions[0]).unwrap().0, &[1, 0], 8).unwrap();
+        assert_eq!(eo, ep, "repaired program must behave the same on the witness input");
         pre.functions.clear();
     }
 
@@ -663,7 +791,7 @@ mod tests {
                 Inst { dst: 2, ty: SsaTy::F32, kind: InstKind::F32Bin { op: crate::lila_ssa::F32Op::Add, lhs: 0, rhs: 1 } },
             ], term: Term::Ret(Some(2)) }],
         };
-        let (v, _) = compare_functions(&mk("f"), &mk("f"));
+        let (v, _) = compare_functions(&mk("f"), &mk("f"), &WidthInfo::default());
         match v {
             Verdict::Inconclusive { reason } => {
                 assert!(reason.contains("no float theory"), "reason must name float theory: {reason}");
@@ -671,5 +799,64 @@ mod tests {
             }
             other => panic!("float pair must be INCONCLUSIVE, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn unit_wide_chain_inconclusive_names_width() {
+        // Unbounded i32 chain: width 32 > 16 -> INCONCLUSIVE naming width 32.
+        let orig = single("w", vec![const_i32(1, 1), bin_i32(2, IntOp::Add, 0, 1)], 2);
+        let opt = orig.clone();
+        let (v, _) = compare_functions(&orig, &opt, &WidthInfo::default());
+        match v {
+            Verdict::Inconclusive { reason } => {
+                assert!(reason.contains("32"), "reason must name width 32: {reason}");
+                assert!(reason.contains("16"), "reason must name the 16-bit prover limit: {reason}");
+            }
+            other => panic!("wide chain must be INCONCLUSIVE with width, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn unit_integer_fold_rewrite_pair_routed() {
+        // Pre: (3 + 2) - 2, post: folded constant 3. Recorded as an ssa_ctx const rewrite.
+        let pre_fn = fn_i32("fold", vec![Block { id: 0, insts: vec![
+            const_i32(1, 3), const_i32(2, 2), bin_i32(3, IntOp::Add, 1, 2),
+            const_i32(4, 2), bin_i32(5, IntOp::Sub, 3, 4),
+        ], term: Term::Ret(Some(5)) }]);
+        let post_fn = fn_i32("fold", vec![Block { id: 0, insts: vec![const_i32(5, 3)], term: Term::Ret(Some(5)) }]);
+        let pre = Module { version: 1, entity_count: 0, tf_types: vec![], drawq_count: 0, functions: vec![pre_fn] };
+        let mut post = pre.clone();
+        post.functions[0] = post_fn;
+        let mut wa = WidthInfo::default();
+        wa.synth_width = Some(3);
+        let rw = IntRewrite { function: "fold".into(), block: 0, dst: Some(5), kind: "const", branch_val: None, folded: Some("3".into()) };
+        let rep = check_and_repair(&pre, &mut post, &wa, &[rw]);
+        let row = rep.rows.iter().find(|r| r.pair == "fold#const@b0.r5").expect("fold rewrite row");
+        assert!(matches!(row.verdict, Verdict::Proved { .. } | Verdict::BoundedEquivalent { .. }),
+            "fold pair must be proved (congruence/affine or exhaustive bound), got {:?}", row.verdict);
+        assert_eq!(rep.refuted, 0);
+    }
+
+    #[test]
+    fn unit_integer_branch_rewrite_pair_routed() {
+        // Pre: branch on (2 == 4); post: folded false constant branch.
+        let pre_fn = fn_i32("br", vec![Block { id: 0, insts: vec![
+            const_i32(1, 2), const_i32(2, 4),
+            Inst { dst: 3, ty: SsaTy::Bool, kind: InstKind::Cmp { op: CmpOp::Eq, lhs: 1, rhs: 2 } },
+        ], term: Term::CondBr { cond: 3, then_bb: 1, else_bb: 1 } },
+        Block { id: 1, insts: vec![const_i32(4, 7)], term: Term::Ret(Some(4)) }]);
+        let post_fn = fn_i32("br", vec![
+            Block { id: 0, insts: vec![], term: Term::Br(1) },
+            Block { id: 1, insts: vec![const_i32(4, 7)], term: Term::Ret(Some(4)) }]);
+        let pre = Module { version: 1, entity_count: 0, tf_types: vec![], drawq_count: 0, functions: vec![pre_fn] };
+        let mut post = pre.clone();
+        post.functions[0] = post_fn;
+        let mut wa = WidthInfo::default();
+        wa.synth_width = Some(3);
+        let rw = IntRewrite { function: "br".into(), block: 0, dst: None, kind: "branch", branch_val: Some(false), folded: None };
+        let rep = check_and_repair(&pre, &mut post, &wa, &[rw]);
+        let row = rep.rows.iter().find(|r| r.pair == "br#branch@b0").expect("branch rewrite row");
+        assert!(matches!(row.verdict, Verdict::Proved { .. } | Verdict::BoundedEquivalent { .. }),
+            "branch fold pair must be proved, got {:?}", row.verdict);
     }
 }

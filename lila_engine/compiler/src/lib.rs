@@ -640,6 +640,7 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     let mut ssa_ctx_report: Option<opt::ssa_ctx::Report> = None;
     let mut ast_ctx_report: Option<opt::ssa_ctx::AstReport> = None;
     let mut equiv_report: Option<opt::equiv::OracleReport> = None;
+    let mut pre_opt_module: Option<lila_ssa::Module> = None;
     if let Some(module) = source.prebuilt_ssa.clone() {
         // Slice 15a: Lua front end supplies a verified module directly; the
         // synthetic source only carries globals/fns/texts into the checker
@@ -658,12 +659,10 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
                 root_fn_indices: opt::ssa_ctx::roots_from_prog(&prog),
                 render_kinds: opt::ssa_ctx::render_kinds_from_prog(&prog),
             };
-            // Slice E2: keep the verbatim lowering for the in-process
+            // Slice E2/E3: keep the verbatim lowering for the in-process
             // equivalence oracle (original vs optimised, plus auto-repair).
-            let pre_opt_module = module.clone();
+            pre_opt_module = Some(module.clone());
             let r = opt::ssa_ctx::optimize(&mut module, &meta, ssa_flags)?;
-            let er = opt::equiv::check_and_repair(&pre_opt_module, &mut module);
-            equiv_report = Some(er);
             lila_ssa::verify(&module).map_err(|ds| {
                 ds.iter().map(|d| d.render()).collect::<Vec<_>>().join("\n")
             })?;
@@ -708,6 +707,19 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
 
     // ---- OPT PASSES (shared with the aot/aot-llvm verbs — see run_opt_passes) ----
     let (mut report, fsm_tables, par_plan) = run_opt_passes(&mut ctx, zig_opt_path)?;
+
+    // Slice E3: run the equivalence oracle after the range-width pass so the
+    // synthesized widths and SSA integer rewrite records are available. Auto-
+    // repair restores pre-optimisation functions before codegen.
+    if let (Some(pre), Some(post)) = (pre_opt_module.as_ref(), ssa_module.as_mut()) {
+        let widths = opt::equiv::WidthInfo::from_ctx(&ctx, &report.narrowed);
+        let rewrites = ssa_ctx_report.as_ref()
+            .map(|r| r.int_rewrites.clone()).unwrap_or_default();
+        equiv_report = Some(opt::equiv::check_and_repair(pre, post, &widths, &rewrites));
+        lila_ssa::verify(post).map_err(|ds| {
+            ds.iter().map(|d| d.render()).collect::<Vec<_>>().join("\n")
+        })?;
+    }
 
     // ---- v23 BRIDGE EMITTER (--emit-bridges): pointer-overlay layouts ----
     // Derived from the FINAL post-SoA Ctx — the same field order and bit

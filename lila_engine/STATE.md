@@ -2,6 +2,67 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-25 (c) — Slice E3: equivalence oracle covers real integer code (range widths + SSA rewrite pairs)
+
+- **Passes routed**: `opt/ssa_ctx` integer `const`/`phi`/`branch` folds now
+  record `IntRewrite { function, block, dst, kind, branch_val, folded }` in
+  `Report.int_rewrites`; the oracle reconstructs the pre expression from the
+  pre-module and compares it with the post constant/branch value under the
+  E3 width policy (labels `<fn>#const@b..`, `<fn>#phi@b..`, `<fn>#branch@b..`).
+  `opt/ranges.rs` (bit-width synthesis) feeds declared/narrowed field widths,
+  array element widths and `synth_width` into `WidthInfo`; expression-level
+  integer/bool roots (add/sub/mul/and/or/xor, bool ops, eq/ne, integer casts,
+  global/constant-index array loads, params/constants) are extracted from real
+  LILA-SSA in every function (including integer expressions inside float
+  functions) and compared pre vs post (`<fn>#int@b..`, max 6 roots/fn). The
+  oracle now runs after `run_opt_passes` so range widths are available; float
+  whole-function rows still run first and stay INCONCLUSIVE with "no float
+  theory". `opt/fsm.rs`, `opt/physics.rs`, `opt/soa.rs` are AST/Ctx passes that
+  run before SSA and do not produce SSA rewrite pairs; they remain outside the
+  SSA oracle scope.
+- **Width policy**: interval bit-width over integer operations with leaves at
+  declared/narrowed width (u16 global/array in Turbo; range-synthesized width
+  for optimized fixture), constants exact, maximum over intermediates; width
+  >16 is INCONCLUSIVE with the width and "exceeds exhaustive prover limit 16"
+  in the reason (no guessed width); <=16 goes through `omniopt-vdp`. Exhaustive
+  certificates narrower than the natural SSA width are BOUNDED-EQUIVALENT with
+  the bound stated; congruence/affine-ring certificates are PROVED.
+- **Turbo Rush production counts**: `compared=1351 PROVED=359
+  BOUNDED-EQUIVALENT=0 REFUTED=0 INCONCLUSIVE=992 auto-repaired=0`.
+  Breakdown: 251 whole-function rows = 229 float ("no float theory") + 22
+  void/outside-fragment; 1100 integer expression/rewrite pairs = 359 PROVED
+  (`congruence-anf`, width 16) + 741 INCONCLUSIVE at width 17 (wider chains
+  such as `base + N`, no guessed answer). Turbo Rush has zero integer
+  const/phi/branch folds, so the 359 PROVED rows are unchanged integer
+  expression pairs proved at declared u16 width; no rewrite the tree ships was
+  refuted. `game.libyte` is byte-identical to the pinned artifact
+  (`4fdb38ddf557de7fdd5372923088780242dee9a1a4c5bbffc9f0ca47ced98bea`).
+- **Integer-heavy test program**: new `tests/equiv/integer_oracle.lila`
+  (`optimize: true`, `global.hp: u8 -> u3`). Build summary: `compared=18
+  PROVED=8 BOUNDED-EQUIVALENT=0 REFUTED=0 INCONCLUSIVE=10 auto-repaired=0`
+  (7 affine-ring + 1 congruence-anf: whole `folded` + eggcore, `folded` const
+  fold r2/r4, `phi_fold` phi fold, `branch_fold` const r2/r4 + branch fold;
+  3 width-32 and 2 width-64 INCONCLUSIVE, 2 control-flow, 3 void).
+- **Auto-repair fired for real (test-only sabotage)**: no natural REFUTED
+  rewrite exists in the tree. With the existing test switch
+  `LILA_SABOTAGE_FOLD=1` on `tests/equiv/integer_oracle.lila`, the build
+  reports 5 REFUTED rows with `witness=replayed` (`folded` + three recorded
+  folds + `phi_fold`) and 5 `[auto-repair] ... verbatim lowering kept` rows;
+  summary `compared=17 PROVED=2 REFUTED=5 INCONCLUSIVE=10 auto-repaired=5`.
+  The repaired cart is byte-identical to the clean fixture cart
+  (`fb5b39fa134a1c9b4da531644320ffc8bdad8d0680cdf2c1231545d199bd4f16`), so
+  the built program behaves the same. This is a synthetic/test-only rewrite
+  kept out of production code.
+- **Unit leg** (`equiv::tests`, 8 tests): PROVED integer identity, REFUTED with
+  independently replayed witness, BOUNDED-EQUIVALENT at stated 16-bit width,
+  float INCONCLUSIVE naming "no float theory" + Chromium checks, auto-repair
+  restoring verbatim + module equality + witness-input eval equality, wide
+  chain INCONCLUSIVE naming width 32/16-limit, recorded const-fold rewrite
+  pair routed (PROVED), recorded branch-fold rewrite pair routed (PROVED).
+  Five sabotage env corruptions each asserted "EQUIV SABOTAGE landed" and
+  failed their test (5/5 landed+killed, 3/8 tests failed for `proved`, etc.).
+- **Gate sweep**: `cargo test --release` PASS (459 lib incl. 8 equiv tests, 195 bin, 2 ignored); 5/5 `LILA_EQUIV_SABOTAGE` tags landed+killed; `test_state_gate.sh` PASS 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN; `test_turbo_rush_full.sh` PASS 48 FAIL 0 (browser oracle rows=24/24 agree, trajectory frames=2600 compared=2600 divergences=0, trajectory and oracle sabotage landed+killed; original HTML sha b331a246... unchanged; `game.libyte` 543960 B sha 4fdb38dd...); `test_browser_pages.sh` PASS 182 FAIL 0 SKIP 0, 16/16 sabotage legs landed+killed, `transpiled_calls` PASS 23/0 (max ULP 1/2/8 at frames 0/60/150; uModel 0.286/2/8, frame-0 max is uColor 1.0), `transpiled_pixels_real` PASS 10/0 (100% at frames 0/60/150).
+
 ## Run 2026-12-25 (b) — Slice E2: in-process integer equivalence oracle (`omniopt-vdp` + EGGCORE) in `lilac`
 
 - **Wired**: new `compiler/src/opt/equiv.rs` linked into `lilac` via path deps

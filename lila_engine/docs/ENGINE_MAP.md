@@ -88,9 +88,13 @@ the cart bytes plus a `BuildReport`.
 
 The order in the table is the order in `compile_source`
 (`compiler/src/lib.rs:452`..`:530`). Slice E2 adds an in-process equivalence
-check right after the SSA optimizer (`opt/equiv.rs`): original vs optimised
-lowering, integer-only `omniopt-vdp` + EGGCORE rewrite side, verdicts and
-auto-repair lines in `BuildReport` (documented in `docs/OMNIOPT.md`).
+check (`opt/equiv.rs`): original vs optimised SSA lowering, integer-only
+`omniopt-vdp` + EGGCORE rewrite side, verdicts and auto-repair lines in
+`BuildReport`. Slice E3 moves the check after `run_opt_passes` so
+`WidthInfo::from_ctx` can use `opt/ranges.rs` narrowed widths, records integer
+const/phi/branch rewrites in `opt/ssa_ctx.rs`, and adds integer expression-pair
+extraction in `opt/equiv_e3.rs` (`fsm`/`physics`/`soa` are AST/Ctx passes and
+outside the SSA pair scope). Documented in `docs/OMNIOPT.md`.
 
 Two points are worth knowing:
 

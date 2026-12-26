@@ -115,6 +115,22 @@ pub struct MosaicReport {
     pub kernel_bytes_after: usize,
 }
 
+/// Slice E3: one integer/bool rewrite performed by the SSA constant folder,
+/// phi folder or branch folder. The equivalence oracle reconstructs the pre
+/// expression from the pre-module (same function/block/dst or branch cond)
+/// and the post form from the post-module / branch value.
+#[derive(Debug, Clone)]
+pub struct IntRewrite {
+    pub function: String,
+    pub block: u32,
+    pub dst: Option<Reg>,
+    /// "const" | "phi" | "branch"
+    pub kind: &'static str,
+    pub branch_val: Option<bool>,
+    /// folded constant text for const/phi rewrites (None for branch)
+    pub folded: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Report {
     pub fns_before: usize,
@@ -130,6 +146,8 @@ pub struct Report {
     pub int_folds: usize,
     pub phi_folds: usize,
     pub branch_folds: usize,
+    /// Slice E3: rewrite pairs routed to the equivalence oracle.
+    pub int_rewrites: Vec<IntRewrite>,
     pub fma_contracted: usize,
     pub fma_skipped: usize,
     pub fma_all_const: usize,
@@ -791,6 +809,7 @@ fn sabotage_cv(cv: ConstVal) -> Option<ConstVal> {
 }
 
 fn fold_once(f: &mut Function, flags: Flags, report: &mut Report) -> bool {
+    let fname = f.name.clone();
     let mut consts: HashMap<Reg, ConstVal> = HashMap::new();
     for b in &f.blocks {
         for inst in &b.insts {
@@ -801,6 +820,7 @@ fn fold_once(f: &mut Function, flags: Flags, report: &mut Report) -> bool {
     }
     let mut changed = false;
     for b in &mut f.blocks {
+        let bid = b.id;
         for inst in &mut b.insts {
             let new_cv: Option<ConstVal> = match &inst.kind {
                 InstKind::Const(_) => None,
@@ -822,6 +842,26 @@ fn fold_once(f: &mut Function, flags: Flags, report: &mut Report) -> bool {
                         cv = bad;
                         report.sabotaged_folds += 1;
                     }
+                }
+                let is_int_fold = matches!(cv,
+                    ConstVal::Bool(_) | ConstVal::I32(_) | ConstVal::U32(_) | ConstVal::U64(_));
+                if is_int_fold {
+                    let is_phi = matches!(inst.kind, InstKind::Phi { .. });
+                    let folded = match cv {
+                        ConstVal::Bool(v) => Some(if v { "1".to_string() } else { "0".to_string() }),
+                        ConstVal::I32(v) => Some(v.to_string()),
+                        ConstVal::U32(v) => Some(v.to_string()),
+                        ConstVal::U64(v) => Some(v.to_string()),
+                        _ => None,
+                    };
+                    report.int_rewrites.push(IntRewrite {
+                        function: fname.clone(),
+                        block: bid,
+                        dst: Some(inst.dst),
+                        kind: if is_phi { "phi" } else { "const" },
+                        branch_val: None,
+                        folded,
+                    });
                 }
                 if matches!(inst.kind, InstKind::Phi { .. }) {
                     report.phi_folds += 1;
@@ -845,6 +885,7 @@ fn fold_once(f: &mut Function, flags: Flags, report: &mut Report) -> bool {
 }
 
 fn simplify_terms(f: &mut Function, report: &mut Report) -> bool {
+    let fname = f.name.clone();
     let mut consts: HashMap<Reg, ConstVal> = HashMap::new();
     for b in &f.blocks {
         for inst in &b.insts {
@@ -875,6 +916,14 @@ fn simplify_terms(f: &mut Function, report: &mut Report) -> bool {
                 }
             }
         }
+        report.int_rewrites.push(IntRewrite {
+            function: fname.clone(),
+            block: f.blocks[bi].id,
+            dst: None,
+            kind: "branch",
+            branch_val: Some(b),
+            folded: None,
+        });
         report.branch_folds += 1;
         changed = true;
     }

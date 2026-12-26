@@ -1,0 +1,42 @@
+// Slice E3 integer-heavy equivalence oracle fixture.
+// `optimize: true` enables the range-width pass; ssa_ctx folds integer
+// constants, equal-arm phis and constant branches.
+game { title: "INTEGER-ORACLE"  width: 128  height: 96  wrap: false  optimize: true }
+
+global {
+  hp: u8 = 7
+  acc: u16 = 0
+  big: u64
+  arr u16[8] __tab
+}
+
+fn folded() {
+  return (3 + 2) - 2;
+}
+
+fn phi_fold(flag: bool) {
+  let r = 0;
+  if flag { r = 4; } else { r = 4; }
+  return r;
+}
+
+fn branch_fold() {
+  if ((2 + 2) == 4) { return 1; }
+  return 0;
+}
+
+fn narrow_add(a: u8) {
+  let z = a + 1;
+  return z - 1;
+}
+
+fn wide_chain(v: u64) {
+  return v + v;
+}
+
+fn init() { big = wide_chain(big); }
+fn update() {
+  acc = folded() + phi_fold(true) + branch_fold() + int(narrow_add(hp));
+  big = wide_chain(big);
+}
+fn draw() { }

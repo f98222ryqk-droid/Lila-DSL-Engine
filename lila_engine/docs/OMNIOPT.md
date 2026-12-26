@@ -182,3 +182,45 @@ shell-out:
   checks, and auto-repair restoring verbatim. Each has a deliberate sabotaging
   env corruption (`LILA_EQUIV_SABOTAGE=proved|refuted|bounded|float|repair`)
   that asserts "EQUIV SABOTAGE landed" and fails its test; all 5 landed+killed.
+
+
+## Slice E3 — oracle coverage for real integer code (2026-12-25)
+
+- **Range widths**: `opt/ranges.rs` results now feed
+  `equiv::WidthInfo::from_ctx` (per-field narrowed widths, array element
+  widths, `synth_width`); the oracle runs after `run_opt_passes` so `Ctx` has
+  the narrowed widths. Declared/narrowed leaves are used in an interval width
+  pass; width >16 is INCONCLUSIVE naming the width and the 16-bit limit;
+  <=16 goes to `omniopt-vdp`. Exhaustive certificates below the natural SSA
+  width become BOUNDED-EQUIVALENT with the bound stated; congruence and
+  affine-ring are PROVED.
+- **SSA rewrite pairs**: `ssa_ctx` records `IntRewrite` for integer
+  constant/phi/branch folds (function, block, dst, kind, branch value, folded
+  text). The oracle reconstructs the pre expression from the pre-module and
+  compares it with the post constant/branch (`<fn>#const@b..`, `#phi@b..`,
+  `#branch@b..`). Pure integer/bool expression roots are also compared pre vs
+  post for every function (`<fn>#int@b..`, max 6 roots/fn), including integer
+  code inside float functions; the whole-function float row still comes first
+  and stays INCONCLUSIVE with "no float theory", verbatim lowering kept.
+  `fsm`/`physics`/`soa` are AST/Ctx passes before SSA and do not rewrite the
+  SSA module, so they are outside the SSA pair scope.
+- **Turbo Rush**: compared=1351, PROVED=359 (width 16 `congruence-anf`),
+  BOUNDED-EQUIVALENT=0, REFUTED=0, INCONCLUSIVE=992 (229 float "no float
+  theory", 22 void/outside fragment, 741 width 17 >16); auto-repaired 0.
+  Turbo has no integer const/phi/branch folds; the 359 are unchanged integer
+  expression pairs at declared u16 width. Cart bytes unchanged (`4fdb38dd...`).
+- **Integer fixture**: `tests/equiv/integer_oracle.lila`: compared=18,
+  PROVED=8, BOUNDED-EQUIVALENT=0, REFUTED=0, INCONCLUSIVE=10 (widths 32/64,
+  control-flow, void). Cart sha256 `fb5b39fa...`.
+- **Auto-repair**: no natural REFUTED rewrite exists; test-only
+  `LILA_SABOTAGE_FOLD=1` on the fixture produces 5 REFUTED replayed witnesses
+  and 5 auto-repairs, cart byte-identical to the clean fixture. Synthetic,
+  test-only, kept out of production.
+- **Tests**: `equiv::tests` 8 tests (PROVED, REFUTED replayed, BOUNDED stated
+  width, float INCONCLUSIVE, auto-repair, wide width reason, recorded const
+  fold pair, recorded branch fold pair); 5 sabotage env corruptions landed and
+  killed. Gates: `cargo test --release` 459 lib/195 bin PASS; state gate 90/90
+  + 9/9; fp rules PASS; render gate ALL GREEN; browser pages PASS 182/0 (16/16
+  sabotage, transpiled_calls 23/0 max ULP 1/2/8, pixels 100% 0/60/150); turbo
+  full PASS 48/0 (oracle 24/24, trajectory 2600/2600 0 divergences, cart sha
+  4fdb38dd..., HTML sha b331a246... unchanged).

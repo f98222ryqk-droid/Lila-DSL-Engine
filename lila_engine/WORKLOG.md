@@ -1469,3 +1469,68 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   "EQUIV SABOTAGE landed" (asserted) and fails the target test: 5/5
   landed+killed.
 - **Gate sweep**: `cargo test --release` PASS (456 lib incl. 5/5 equiv unit + 5/5 sabotage, 195 bin, 2 ignored); `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN; `test_turbo_rush_full.sh` PASS 48 FAIL 0 (oracle rows=24/24 agree, trajectory frames=2600 compared=2600 divergences=0, trajectory parity and sabotage landed+killed); `test_browser_pages.sh` PASS 182 FAIL 0 SKIP 0 with 16/16 sabotage landed+killed incl. transpiled_calls PASS 23/0 (uModel max 1/2/8 ULP at frames 0/60/150) and transpiled_pixels_real PASS 10/0 (100.0000% frames 0/60/150). Environment note: full turbo run needs `LILA_PLAYWRIGHT_DIR`/`NODE_PATH` exported (`$HOME/browser/node_modules`) because trajectory-check mode loads Playwright at module load; first run without it gave 46/2 ('cannot load playwright'), rerun with env gave 48/0. No golden hash moved, original HTML sha b331a246... unchanged.
+
+
+## Slice E3 (2026-12-25) — equivalence oracle covers real integer code
+
+- **Passes checked and routed**: `compiler/src/opt/ssa_ctx.rs` integer
+  constant/phi/branch folds (new `IntRewrite` records with folded value) are
+  reconstructed pre vs post in `opt/equiv.rs`; `compiler/src/opt/ranges.rs`
+  (only runs with `optimize: true`) supplies narrowed/declared field widths,
+  array element widths and `synth_width` via `WidthInfo::from_ctx`; pure
+  integer/bool expression roots in every function are compared pre vs post on
+  real LILA-SSA (`opt/equiv_e3.rs`). The oracle call moved after
+  `run_opt_passes` so range widths exist; pre-optimisation module is retained
+  and the module is re-verified after repair. `opt/fsm.rs`, `opt/physics.rs`,
+  `opt/soa.rs` were inspected: they operate on AST/Ctx before SSA and do not
+  rewrite the SSA module, so they produce no SSA pre/post rewrite pairs (FSM
+  tables/plans are consumed at codegen).
+- **Width policy**: interval widths with leaves at declared/narrowed/array
+  width (Turbo u16 globals/arrays) or range-synthesized width (fixture hp u8 ->
+  u3); intermediates max; width >16 short-circuits to INCONCLUSIVE naming the
+  width and the 16-bit limit; <=16 goes to `omniopt-vdp`; Exhaustive below the
+  natural SSA width becomes BOUNDED-EQUIVALENT with stated bound;
+  congruence/affine-ring are PROVED. Float whole-function rule unchanged: any
+  f32/f64 function returns INCONCLUSIVE with "no float theory" and names the
+  Chromium checks; integer expression pairs inside float functions are separate
+  rows and never change the float row.
+- **Turbo Rush counts**: `compared=1351 PROVED=359 BOUNDED-EQUIVALENT=0
+  REFUTED=0 INCONCLUSIVE=992 auto-repaired=0`. 251 whole-function rows = 229
+  float + 22 void/outside-fragment; 1100 integer pairs = 359 PROVED
+  (`congruence-anf`, width 16) + 741 INCONCLUSIVE at width 17 (wider chains,
+  e.g. `base + N`). Turbo has 0 int/phi/branch folds, so PROVED rows are
+  unchanged integer expression pairs at declared u16 width, not optimiser
+  rewrites; no shipped rewrite was rejected. Turbo `game.libyte` sha256
+  unchanged `4fdb38ddf557de7fdd5372923088780242dee9a1a4c5bbffc9f0ca47ced98bea`.
+- **Integer-heavy fixture**: added `tests/equiv/integer_oracle.lila` with
+  `optimize: true`, global `hp: u8 -> u3`, int const/phi/branch folds and a
+  u64 wide chain. Summary `compared=18 PROVED=8 BOUNDED-EQUIVALENT=0 REFUTED=0
+  INCONCLUSIVE=10 auto-repaired=0`: PROVED 7 affine-ring + 1 congruence-anf
+  (whole `folded`/eggcore, `folded#const@b0.r2/r4`, `phi_fold#phi@b3.r4`,
+  `branch_fold#const@b0.r2/r4`, `branch_fold#branch@b0`); INCONCLUSIVE 3
+  width-32, 2 width-64, 2 control-flow whole functions, 3 void. Cart sha256
+  `fb5b39fa134a1c9b4da531644320ffc8bdad8d0680cdf2c1231545d199bd4f16`.
+- **Auto-repair (test-only sabotage, no natural REFUTED in tree)**: running
+  `LILA_SABOTAGE_FOLD=1 lilac build tests/equiv/integer_oracle.lila` gives
+  `compared=17 PROVED=2 REFUTED=5 INCONCLUSIVE=10 auto-repaired=5`; every
+  REFUTED row logs `witness=replayed`, five `[auto-repair]` rows restore
+  verbatim lowering, and the repaired cart is byte-identical to the clean
+  fixture cart (`fb5b39fa...`). Unit auto-repair leg also asserts module
+  equality with pre and equal witness-input evaluation. This rewrite is
+  synthetic/test-only.
+- **Unit/sabotage**: `equiv::tests` now 8 tests (added wide-chain width reason,
+  recorded const fold pair, recorded branch fold pair; existing 5 legs kept
+  and auto-repair strengthened). Sabotage `LILA_EQUIV_SABOTAGE=proved|refuted|
+  bounded|float|repair` all print "EQUIV SABOTAGE landed" and fail: 5/5
+  landed+killed (proved 1 failed, refuted 1, bounded 1, float 1, repair 1 in
+  debug; release run showed 3/2/1/1/1 due to extra tests sharing tags).
+- **Gates**: `cargo test --release` 459 lib (incl. 8 equiv) + 195 bin pass,
+  2 ignored; `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh`
+  PASS; `render_gate.sh --strict` ALL GREEN; `test_browser_pages.sh` PASS
+  182 FAIL 0 SKIP 0, 16/16 sabotage landed+killed, `transpiled_calls` PASS
+  23/0 (max ULP 1/2/8 at frames 0/60/150; uModel 0.286/2/8, frame-0 max is
+  uColor 1.0), `transpiled_pixels_real` PASS 10/0 (100% at frames 0/60/150);
+  `test_turbo_rush_full.sh` PASS 48 FAIL 0 (browser oracle rows=24/24 agree,
+  trajectory frames=2600 compared=2600 divergences=0, trajectory and oracle
+  sabotage landed+killed, original HTML sha b331a246... unchanged, cart
+  543960 B sha 4fdb38dd...).
