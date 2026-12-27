@@ -7377,3 +7377,37 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   (origin/dt variation not faithful); pointer/touch/clicks and qGrid/DOM-overlay
   pixels not compared; canvas rows 8-13 + block fingerprint; original HTML sha
   b331a246... unchanged.
+- **Slice E5 (2026-12-27) — clock control + pointer/touch/DOM-click channels**:
+  glreal-only clock/event API in `runtime/src/dom_js.zig` (`clockSetOrigin` f64
+  origin set before `lila_init`, rejects non-f32-exact origin; `clockSetNext`
+  exact f64 per-tick timestamp split into hi/mid/lo; `hostPointer` for canvas
+  pointerdown/move, boostBtn pointerdown, window pointerup/cancel; `hostClick`
+  for element-id click) exported in `wasm_domjs.zig` only under `DOMJS_GLREAL`
+  (default committed `web/lila_domjs.wasm` sha `fc9fc5e7...` byte-identical;
+  generated glreal wasm sha `77972cc9...`). `web/js_cart.html` adds
+  `window.__JS_CLOCK_ORIGIN__`, `__JS_COMPARE__.step(mask, nowMs)`,
+  `.pointer(ev)`, `.click(id)`, `.clock()`. Root cause fixed: cart's initial
+  `performance.now()` was an f32 cell fixed at 0, so nonzero origin shifted
+  first dt, and f32-truncated per-tick ts flipped branches (E4 168 vs 169,
+  quiz at 678); now both sides get identical harness-computed f64 timestamps
+  and origin is set before script init. Runs: E4 five unchanged + r6_clock
+  (seed 20261227, 700 ticks, origin 12345 ms, dt pattern 1000/60,16,17 ms),
+  r7_pointer (31337, 112, mouse-pointer canvas drag), r8_touch (8181, 112,
+  touch pointerType drag), r9_click (5150, 112, DOM clicks startBtn/pauseBtn/
+  resumeBtn). Final gate: runs=9, ticks=2376, samples=70, checks=1540,
+  mismatches=0, wall 559.515 s under shared-VM load (new runs 145.858 s; E4
+  five runs alone 413.589 s there; lighter probes 65-87 s E4, 93.5 s r6 at 760
+  ticks, 75.7 s r7-9). `test_turbo_diff_fuzz.sh` PASS 9 FAIL 0: existing 3
+  legs unchanged; new cart_clock_origin (12345->12349, tick 0
+  pixel.canvasBlocks maxDelta 4.650), cart_pointer (sticky left pointerdown
+  tick 1, tick 14 pixel.playerBodyBbox x 226..322 vs 196..290), cart_click
+  (extra pauseBtn tick 0, state_hash speedVal 34 vs 0, hearts 3 vs 0) all
+  landed+killed rc=3 with JSON/screenshots. Still not compared: touchstart/
+  touchmove/mousedown/mousemove/mouseup names (original has no listeners),
+  boostBtn pointer in a checked-in run, DOM-overlay pixels 5,6,14-16,24, qGrid
+  text, Enter restart from OVER; origin must be f32-exact (rejected loudly).
+  Other gates after E5: cargo test --release 195 passed/0 failed/2 ignored;
+  state gate 90/90 hashes + 9/9 snapshots; fp rules PASS; render strict ALL
+  GREEN; turbo_rush_full PASS 49 FAIL 0 (smoke 3 runs/280 ticks/17 samples/
+  374 checks/0 mismatches, 47.424 s); browser_pages PASS 182 FAIL 0 SKIP 0
+  (16/16 sabotage legs); diff fuzz gate PASS 9 FAIL 0.

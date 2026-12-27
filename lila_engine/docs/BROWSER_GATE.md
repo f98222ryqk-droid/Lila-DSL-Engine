@@ -352,3 +352,66 @@ overlay pixel rows 5,6,14-16,24 (cart compare host renders no DOM overlay;
 DOM text/class covers state, banner visibility not directly compared); exact
 canvas pixel hash (clean runs show tiny GPU raster deltas; block fingerprint
 with tolerance covers scenery/seed changes).
+
+## Slice E5: clock control + pointer/touch/DOM-click channels
+
+**Clock API (glreal compare host + runtime, default wasm unchanged).**
+`runtime/src/dom_js.zig` gains, only in the `DOMJS_GLREAL` build:
+`lila_js_clock_set_origin(origin_ms: f64)` (called before `lila_init`; sets the
+initial `performance.now()` value; returns -1 if the f64 is not exactly
+representable in f32 instead of rounding), `lila_js_clock_set_next(now_ms:
+f64)` (exact timestamp for the next frame; `frameBegin` splits it into the
+existing hi/mid/lo f32 limbs the E1 promoted rAF callback reconstructs as an
+exact f64 sum), `lila_js_host_pointer(...)`, and `lila_js_host_click(...)`.
+`web/js_cart.html` reads `window.__JS_CLOCK_ORIGIN__` before boot and exposes
+`__JS_COMPARE__.step(mask, nowMs)` (optional exact timestamp),
+`__JS_COMPARE__.clock()`, `.pointer({type,target,x,y,pointerId,pointerType})`
+and `.click(elementId)`. With no host clock calls the old fixed 60 Hz path from
+origin 0 is unchanged; the committed default `web/lila_domjs.wasm` stays
+byte-identical (`fc9fc5e7...`). Root cause fixed: the compiled cart's initial
+`let last = performance.now()` read an f32 clock cell fixed at 0, so a nonzero
+origin shifted the first dt, and f32-truncated per-tick timestamps changed dt
+in the last bits (E4 measured score 168 vs 169 and quiz text at tick 678).
+
+**Input channels.** The original page listens only to Pointer Events (canvas
+`pointerdown`/`pointermove`, `boostBtn` `pointerdown`, window `pointerup`/
+`pointercancel`) and Element `click` on buttons. It has no `touchstart`/
+`touchmove`/`touchend` or `mousedown`/`mousemove`/`mouseup` listeners, so
+touch drags are compared as pointer events with `pointerType: "touch"`.
+`__JS_COMPARE__.pointer` dispatches down/move to the target element's listeners
+and up/cancel to global listeners; `.click(id)` dispatches click to that
+element's listeners.
+
+**New fuzzer runs** (`scripts/turbo_diff_fuzz.mjs`, 22 checks and stop-on-first-
+mismatch unchanged; E4's five runs unchanged):
+
+| run | seed | ticks | clock | input script | samples |
+|---|---:|---:|---|---|---:|
+| r6_clock | 20261227 | 700 | origin 12345 ms, pattern 1000/60, 16, 17 ms | key steer/boost | 10 |
+| r7_pointer | 31337 | 112 | 60 Hz, origin 0 | mouse-pointer canvas drag (down/move/up) | 9 |
+| r8_touch | 8181 | 112 | 60 Hz, origin 0 | touch pointerType drag, pointerIds 11/12 | 8 |
+| r9_click | 5150 | 112 | 60 Hz, origin 0 | DOM clicks startBtn@0, pauseBtn@60, resumeBtn@70 | 8 |
+
+Both sides get the same harness-computed f64 timestamp per tick and the same
+scheduled pointer/click events before the frame callback. Measured final gate
+run: 9 runs, 2376 ticks, 70 samples, 1540 checks, mismatches 0, wall 559.515 s
+(shared-VM load; new runs 145.858 s, E4's five runs 413.589 s in the same run;
+lighter probes 65-87 s E4, 93.5 s r6, 75.7 s r7-9). `test_turbo_diff_fuzz.sh`
+PASS 9 FAIL 0: the three E4 sabotage legs stay unchanged; new legs
+`cart_clock_origin` (cart origin 12345 -> 12349 ms, killed tick 0
+`pixel.canvasBlocks`, maxDelta 4.650 over 43/576), `cart_pointer` (cart-only
+sticky left pointerdown at tick 1, killed tick 14 `pixel.playerBodyBbox`,
+orig x 226..322 vs cart 196..290), `cart_click` (extra cart-only pauseBtn click
+tick 0, killed tick 0 `state_hash`, speedVal 34 vs 0, heartsAlive 3 vs 0).
+Still not compared: DOM-overlay pixels and qGrid text (E4 reasons), boostBtn
+pointer channel not used by a checked-in run, touchstart/mouse event names
+(no listeners in the original), Enter restart from OVER; the origin must be
+f32-exact because the compiled cart reads its initial `performance.now()`
+through an f32 builtin.
+
+E5 gate results: diff fuzz gate PASS 9 FAIL 0 (main 9 runs/2376 ticks/70
+samples/1540 checks/0 mismatches, wall 559.515 s under shared-VM load; smoke
+3 runs/280 ticks/17 samples/374 checks, 47.424 s); turbo_rush_full PASS 49
+FAIL 0; browser_pages PASS 182 FAIL 0 SKIP 0 (16/16 sabotage legs); state
+gate 90/90 + 9/9; fp rules PASS; render strict ALL GREEN; cargo test --release
+195 passed, 0 failed, 2 ignored.

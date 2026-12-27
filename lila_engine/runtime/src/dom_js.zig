@@ -132,6 +132,7 @@ fn ensureInit() void {
     wr(H_RNG, 0x1234567);
     wr_globals_init();
     wr(H_EMPTY, newStrBytes(""));
+    if (GLREAL_ON and clk_origin_set) wr(H_NOW, fb(clk_origin_f32));
 }
 fn wr_globals_init() void {
     const g = newPlain();
@@ -2798,10 +2799,19 @@ var raf_now_acc: f64 = 0;
 fn frameBegin() void {
     const tick = rd(H_TICK) + 1;
     wr(H_TICK, tick);
-    if (tick == 1) raf_now_acc = 0;
-    raf_now_acc += 1000.0 / 60.0;
-    const hi: f32 = @floatCast(raf_now_acc);
-    const r1: f64 = raf_now_acc - @as(f64, hi);
+    var now64: f64 = 0;
+    if (GLREAL_ON and clk_has_next) {
+        // Slice E5: host-fed exact per-tick timestamp (cart compare clock API).
+        now64 = clk_next_ms;
+        clk_has_next = false;
+        raf_now_acc = now64;
+    } else {
+        if (tick == 1) raf_now_acc = if (GLREAL_ON and clk_origin_set) @as(f64, @floatCast(clk_origin_f32)) else 0;
+        raf_now_acc += 1000.0 / 60.0;
+        now64 = raf_now_acc;
+    }
+    const hi: f32 = @floatCast(now64);
+    const r1: f64 = now64 - @as(f64, hi);
     const mid: f32 = @floatCast(r1);
     const r2: f64 = r1 - @as(f64, mid);
     const lo: f32 = @floatCast(r2);
@@ -2987,6 +2997,79 @@ extern "env" fn lila_gl_bridge(op: u32, a: u32, b: u32, c0: u32, d: u32, e: u32,
 var gl_real_on: bool = false;
 pub fn glRealSet(on: i32) callconv(.c) void { gl_real_on = on != 0; }
 fn glReal() bool { return GLREAL_ON and gl_real_on; }
+
+// ---- Slice E5: compare-host clock and event API (DOMJS_GLREAL build) ----
+// The compiled cart reads performance.now() once at script start (`let last =
+// performance.now()`). That builtin is an f32 cell (H_NOW), so the initial
+// origin must be exactly representable in f32; clockSetOrigin rejects any
+// other value instead of silently rounding it. Every later frame timestamp is
+// fed as an exact f64 by the host before lila_frame and split into the same
+// hi/mid/lo f32 limbs the E1 clock bridge already reconstructs in f64, so no
+// f32 truncation of the per-tick timestamp happens. With no host clock calls
+// the old fixed 60 Hz accumulation from 0 is unchanged (the default wasm
+// build has GLREAL_ON = false and compiles this code out).
+var clk_origin_set: bool = false;
+var clk_origin_f32: f32 = 0;
+var clk_next_ms: f64 = 0;
+var clk_has_next: bool = false;
+pub fn clockSetOrigin(origin_ms: f64) i32 {
+    if (!GLREAL_ON) return -2;
+    const f: f32 = @floatCast(origin_ms);
+    if (@as(f64, @floatCast(f)) != origin_ms) return -1;
+    clk_origin_set = true;
+    clk_origin_f32 = f;
+    clk_has_next = false;
+    if (rd(H_MAGIC) == MAGIC) wr(H_NOW, fb(f));
+    return 0;
+}
+pub fn clockSetNext(now_ms: f64) void {
+    if (!GLREAL_ON) return;
+    clk_next_ms = now_ms;
+    clk_has_next = true;
+}
+/// Dispatch a DOM click on the element with this id (buttons/listeners the
+/// original page reads: startBtn, pauseBtn, resumeBtn, ...). Returns 1 when
+/// dispatched, 0 when no element has that id, -2 when the API is not built in.
+pub fn hostClick(id: []const u8) i32 {
+    if (!GLREAL_ON) return -2;
+    if (!isActive()) return 0;
+    const h = domFindIdBytes(id);
+    if (h == 0 or kindOf(h) != K_DOM) return 0;
+    const ev = mkEvent("click", h);
+    dispatchOn(h, field(h, 9), "click", ev);
+    return 1;
+}
+/// Dispatch a pointer event the way the original page listens for it:
+/// pointerdown/pointermove go to the element listeners of `target_id` (canvas
+/// "c" or button "boostBtn"); pointerup/pointercancel go to the global window
+/// listeners (the original registers those on window). clientX/clientY are
+/// logical 512x384 page pixels, pointerId is the touch/mouse pointer id.
+/// mouse/touch event names are accepted and dispatched to matching listeners
+/// only if a cart registers any (Turbo Rush registers only pointer events).
+pub fn hostPointer(typ: []const u8, target_id: []const u8, x: f32, y: f32, pid: i32, ptype: []const u8) i32 {
+    if (!GLREAL_ON) return -2;
+    if (!isActive()) return 0;
+    const g = rd(H_GLOBALS);
+    const global_ev = std.mem.eql(u8, typ, "pointerup") or std.mem.eql(u8, typ, "pointercancel") or
+        std.mem.eql(u8, typ, "mouseup") or std.mem.eql(u8, typ, "touchend") or std.mem.eql(u8, typ, "touchcancel");
+    const target_h = if (target_id.len > 0) domFindIdBytes(target_id) else 0;
+    const canvas_h = domFindIdBytes("c");
+    const ev_target = if (target_h != 0 and kindOf(target_h) == K_DOM) target_h else if (canvas_h != 0 and kindOf(canvas_h) == K_DOM) canvas_h else g;
+    const ev = mkEvent(typ, ev_target);
+    setPropC(ev, "clientX", fb(x));
+    setPropC(ev, "clientY", fb(y));
+    setPropC(ev, "pointerId", fb(@floatFromInt(pid)));
+    setPropC(ev, "pointerType", newStrBytes(ptype));
+    if (global_ev) {
+        var la: u32 = V_UNDEF;
+        if (getPropName(rd(hIdx(g) + 2), "__listeners")) |a| la = a;
+        dispatchOn(g, la, typ, ev);
+        return 1;
+    }
+    if (target_h == 0 or kindOf(target_h) != K_DOM) return 0;
+    dispatchOn(target_h, field(target_h, 9), typ, ev);
+    return 1;
+}
 fn glB(op: u32, a: u32, b: u32, c0: u32, d: u32, e: u32, f: u32) u32 {
     if (GLREAL_ON) return lila_gl_bridge(op, a, b, c0, d, e, f);
     return 0;

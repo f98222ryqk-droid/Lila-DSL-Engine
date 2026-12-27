@@ -1,4 +1,7 @@
-// scripts/turbo_diff_fuzz.mjs — Slice E4: deterministic differential fuzzer.
+// scripts/turbo_diff_fuzz.mjs — Slice E5: deterministic differential fuzzer
+// with a host-fed clock API (varied dt pattern + non-zero origin) and
+// pointer / DOM-click input channels. Slice E4 ran only at dtMs=1000/60,
+// originMs=0 with key input; those five runs stay unchanged.
 //
 // Runs the unmodified original Turbo Rush page (demo/turbo_rush/
 // turbo_rush_source.html, pinned sha256) and the transpiled Lila cart
@@ -22,21 +25,38 @@
 //   0 ArrowLeft, 1 ArrowRight, 2 ArrowUp, 3 ArrowDown, 4 Space, 5 w, 6 a,
 //   7 b, 8 Enter, 9 Escape.
 // Turbo Rush has no jump control; Space/Up/w (boost) is used as the vertical /
-// boost action. The original page also reads canvas pointer/touch steering and
-// DOM button clicks; the cart compare host exposes no pointer or DOM-click
-// input channel, so those input classes are NOT compared here (reported
-// plainly, never forced). Enter restarts only from the OVER (Wrecked) state;
-// short runs only exercise an Enter pulse during PLAY (ignored on both sides).
-// Clock: both sides run at the cart runtime's fixed 60 Hz clock. Runtime
-// frameBegin (runtime/src/dom_js.zig) accumulates 1000/60 in f64 from 0 and
-// passes the rAF timestamp as f64 limbs (hi/mid/lo); js_cart compare mode has
-// no clock API, so a different per-tick dt or a non-zero timestamp origin
-// cannot be mirrored faithfully. Measured: a f64 value with a shifted origin
-// or a f32-truncated timestamp changes dt in the last bits and flips threshold
-// branches (score 168 vs 169, quiz text differs). The shim therefore mirrors
-// the cart's f64 accumulation from origin 0 and every run asserts
-// dtMs=1000/60, originMs=0. Clock step-pattern variation is NOT part of the
-// passing suite; input scripts and sampling cadence vary per run instead.
+// boost action. Enter restarts only from the OVER (Wrecked) state; short runs
+// only exercise an Enter pulse during PLAY (ignored on both sides).
+//
+// Pointer / click channels (Slice E5): the original page listens ONLY to
+// Pointer Events (canvas pointerdown/pointermove steering, boostBtn
+// pointerdown, window pointerup/pointercancel) and Element click events on
+// HUD/menu buttons (startBtn, pauseBtn, resumeBtn, againBtn, muteBtn, ...).
+// It registers no touchstart/touchmove/touchend and no mousedown/mousemove/
+// mouseup listeners, so those are not wired as separate channels; a touch drag
+// reaches the original through pointer events with pointerType "touch". The
+// cart compare host exposes __JS_COMPARE__.pointer(type,target,x,y,id,ptype)
+// and .click(elementId), backed by the DOMJS_GLREAL-only host event API; both
+// sides receive the same scheduled events before the frame callback.
+//
+// Clock (Slice E5): the harness computes the exact f64 timestamp for every
+// tick (origin + sum of the run's dt pattern) and feeds that same value to
+// both sides. Original: performance.now() starts at origin and the rAF
+// callback receives timestamp[t]. Cart: window.__JS_CLOCK_ORIGIN__ sets the
+// initial performance.now() (before lila_init), and __JS_COMPARE__.step(mask,
+// timestamp[t]) calls lila_js_clock_set_next(f64), which frameBegin splits
+// into the existing hi/mid/lo f32 limbs; js_front reconstructs the exact f64
+// sum in the promoted rAF callback. Root cause of the E4 clock divergences:
+// the cart's initial performance.now() was an f32 cell fixed at 0, so a
+// non-zero origin shifted the first dt (clamped to 0.04 s), and an f32-
+// truncated per-tick timestamp changed dt in the last bits (score 168 vs 169,
+// quiz text differs at tick 678). Fix: exact f64 per-tick timestamps, and the
+// initial origin is set before script start. The compiled cart reads the
+// initial performance.now() through an f32 builtin, so the origin must be
+// exactly representable in f32; the runtime rejects any other origin loudly
+// (no silent rounding, no clamping). With origin 0 and dt 1000/60 the
+// timestamps are the exact same f64 sequence as E4, so the five E4 runs keep
+// their state hashes. Clock variation is now part of the passing suite.
 //
 // On the first mismatch the run pair stops: the tool prints the run id, seed,
 // input script, tick, both state hashes, the failed check, saves screenshots
@@ -50,6 +70,12 @@
 //                                        run r1_base40 (expected mismatch)
 //   TURBO_DIFF_FUZZ_SABOTAGE=cart_byte   served cart byte 0 flipped in memory
 //                                        (cart boot fails at tick 0)
+//   TURBO_DIFF_FUZZ_SABOTAGE=cart_clock_origin  run r6_clock: cart initial
+//                                        clock origin shifted +4 ms only
+//   TURBO_DIFF_FUZZ_SABOTAGE=cart_pointer run r7_pointer: extra sticky
+//                                        cart-only left pointerdown at tick 1
+//   TURBO_DIFF_FUZZ_SABOTAGE=cart_click   run r9_click: extra cart-only
+//                                        pauseBtn DOM click at tick 0
 //
 // Usage:
 //   node scripts/turbo_diff_fuzz.mjs [--repo <root>] [--source <path>]
@@ -126,7 +152,10 @@ const WASM_PATH = resolvePath(GAME.wasm);
 const OUT = resolvePath(arg("out", "build/turbo_diff_fuzz"));
 const SEED_NAME = arg("seed-name", "COMPARE");
 const SAB = process.env.TURBO_DIFF_FUZZ_SABOTAGE || "";
-const SAB_TARGET = { orig_input: "r1_base40", cart_input: "r1_base40", cart_byte: "r1_base40" };
+const SAB_TARGET = {
+  orig_input: "r1_base40", cart_input: "r1_base40", cart_byte: "r1_base40",
+  cart_clock_origin: "r6_clock", cart_pointer: "r7_pointer", cart_click: "r9_click",
+};
 
 // ---------------------------------------------------------------- fixed runs
 // Deterministic checked-in run list. Each run has a seed, a clock origin, a
@@ -213,6 +242,61 @@ const RUNS = [
       { from: 135, to: 150, keys: ["right"] },
     ],
   },
+  {
+    id: "r6_clock", seed: 20261227, ticks: 700,
+    samples: [0, 60, 120, 240, 360, 480, 600, 678, 690, 699],
+    // varied per-tick dt pattern (ms) + non-zero f32-exact origin (ms)
+    clock: { originMs: 12345, pattern: [1000 / 60, 16.0, 17.0] },
+    inputs: [
+      { from: 0, to: 1, keys: ["enter"] },
+      { from: 20, to: 34, keys: ["left"] },
+      { from: 60, to: 80, keys: ["space"] },
+      { from: 120, to: 136, keys: ["right"] },
+      { from: 200, to: 216, keys: ["left"] },
+      { from: 300, to: 312, keys: ["space"] },
+      { from: 420, to: 436, keys: ["right"] },
+      { from: 520, to: 540, keys: ["space"] },
+    ],
+  },
+  {
+    id: "r7_pointer", seed: 31337, ticks: 112, sampleEvery: 14,
+    clock: { dtMs: 1000 / 60, originMs: 0 },
+    inputs: [{ from: 0, to: 1, keys: ["enter"] }],
+    // mouse-pointer drag steering on the canvas (original pointerdown/move/up)
+    pointer: [
+      { tick: 5, type: "pointerdown", target: "c", x: 430, y: 200, pointerId: 1, pointerType: "mouse" },
+      { tick: 20, type: "pointermove", target: "c", x: 70, y: 200, pointerId: 1, pointerType: "mouse" },
+      { tick: 35, type: "pointermove", target: "c", x: 450, y: 220, pointerId: 1, pointerType: "mouse" },
+      { tick: 50, type: "pointerup", target: "c", x: 450, y: 220, pointerId: 1, pointerType: "mouse" },
+      { tick: 75, type: "pointerdown", target: "c", x: 60, y: 180, pointerId: 1, pointerType: "mouse" },
+      { tick: 95, type: "pointerup", target: "c", x: 60, y: 180, pointerId: 1, pointerType: "mouse" },
+    ],
+  },
+  {
+    id: "r8_touch", seed: 8181, ticks: 112, sampleEvery: 16,
+    clock: { dtMs: 1000 / 60, originMs: 0 },
+    inputs: [{ from: 0, to: 1, keys: ["enter"] }],
+    // touch drag steering: the original reads touch pointers via pointer events
+    pointer: [
+      { tick: 6, type: "pointerdown", target: "c", x: 60, y: 220, pointerId: 11, pointerType: "touch" },
+      { tick: 24, type: "pointermove", target: "c", x: 470, y: 220, pointerId: 11, pointerType: "touch" },
+      { tick: 42, type: "pointermove", target: "c", x: 50, y: 200, pointerId: 11, pointerType: "touch" },
+      { tick: 60, type: "pointerup", target: "c", x: 50, y: 200, pointerId: 11, pointerType: "touch" },
+      { tick: 90, type: "pointerdown", target: "c", x: 450, y: 190, pointerId: 12, pointerType: "touch" },
+      { tick: 112, type: "pointerup", target: "c", x: 450, y: 190, pointerId: 12, pointerType: "touch" },
+    ],
+  },
+  {
+    id: "r9_click", seed: 5150, ticks: 112, sampleEvery: 16,
+    clock: { dtMs: 1000 / 60, originMs: 0 },
+    // DOM button clicks only: startBtn starts, pauseBtn pauses, resumeBtn resumes.
+    inputs: [],
+    clicks: [
+      { tick: 0, id: "startBtn" },
+      { tick: 60, id: "pauseBtn" },
+      { tick: 70, id: "resumeBtn" },
+    ],
+  },
 ];
 
 // ---------------------------------------------------------------- helpers
@@ -274,10 +358,35 @@ if (ONLY) {
   if (!selected.length) { console.error("turbo_diff_fuzz: no run matches --runs " + ONLY); process.exit(2); }
 }
 if (!selected.length) { console.error("turbo_diff_fuzz: no runs selected"); process.exit(2); }
+function clockDts(run) {
+  const c = run.clock || {};
+  if (Array.isArray(c.pattern) && c.pattern.length) return c.pattern;
+  return [c.dtMs == null ? 1000 / 60 : c.dtMs];
+}
+function clockTimestamps(run) {
+  const dts = clockDts(run);
+  const origin = Number(run.clock && run.clock.originMs != null ? run.clock.originMs : 0);
+  let acc = origin;
+  const out = new Array(run.ticks);
+  for (let t = 0; t < run.ticks; t++) { acc += dts[t % dts.length]; out[t] = acc; }
+  return out;
+}
 for (const run of selected) {
-  if (Math.abs(run.clock.dtMs - 1000 / 60) > 1e-12) {
-    console.error(`turbo_diff_fuzz: run ${run.id} uses dtMs=${run.clock.dtMs}; the cart compare host advances exactly 1000/60 ms per tick (runtime/src/dom_js.zig frameBegin) and has no clock API, so a different per-tick dt cannot be mirrored faithfully.`);
+  const c = run.clock || {};
+  const origin = Number(c.originMs != null ? c.originMs : 0);
+  if (!Number.isFinite(origin)) {
+    console.error(`turbo_diff_fuzz: run ${run.id} has a non-finite clock origin ${c.originMs}`);
     process.exit(2);
+  }
+  if (Math.fround(origin) !== origin) {
+    console.error(`turbo_diff_fuzz: run ${run.id} clock origin ${origin} is not exactly representable in f32 (the compiled cart reads its initial performance.now() via an f32 builtin; choose an f32-exact origin)`);
+    process.exit(2);
+  }
+  for (const dt of clockDts(run)) {
+    if (!Number.isFinite(dt) || dt <= 0) {
+      console.error(`turbo_diff_fuzz: run ${run.id} has a bad clock dt ${dt}`);
+      process.exit(2);
+    }
   }
 }
 
@@ -358,7 +467,7 @@ const ORIG_URL = `${BASE}/repo/${urlEncodePath(GAME.source)}`;
 // Injected before the original page's own script (page.addInitScript). Served
 // HTML bytes are never changed. Adds preserveDrawingBuffer (same wrapper the
 // compare page uses) so the canvas can be read back immediately after a tick.
-function installShim({ seedName, originMs, dtMs }) {
+function installShim({ seedName, originMs }) {
   let rng = 19088743 >>> 0;
   function xorshift() {
     let x = rng >>> 0;
@@ -369,11 +478,9 @@ function installShim({ seedName, originMs, dtMs }) {
   Math.random = xorshift;
   window.__ORIG_RESET_RNG__ = function (word) { rng = (2654435769 ^ (word >>> 0)) >>> 0; };
   window.__ORIG_ERRORS__ = [];
-  // Mirror the cart runtime's clock exactly: runtime/src/dom_js.zig frameBegin
-  // accumulates 1000/60 in f64 from 0 and passes the timestamp to the rAF
-  // callback as f64 limbs (hi/mid/lo). Measured: a f32-truncated timestamp or
-  // a shifted origin changes dt in the last bits (score 168 vs 169, quiz text
-  // diverges) — real divergence, not parity. So accumulate f64 from origin 0.
+  // Test clock: performance.now() returns the run's origin at script start,
+  // then each tick receives the exact f64 timestamp the harness computed
+  // (origin + running sum of dt pattern). Both sides get the same number.
   let acc = Number(originMs) || 0, tick = 0;
   performance.now = function () { return acc; };
   const rafQ = new Map(); let rafId = 1;
@@ -387,10 +494,45 @@ function installShim({ seedName, originMs, dtMs }) {
   };
   window.clearTimeout = function (id) { for (const t of evTimers) if (t.id === id) t.done = true; };
   const KEY = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " ", "w", "a", "b", "Enter", "Escape"];
-  window.__ORIG_STEP__ = function (mask, ms) {
+  // Pointer Events / DOM click channel (only channels the original listens to).
+  window.__ORIG_POINTER__ = function (ev) {
+    const type = String((ev && ev.type) || "");
+    const init = {
+      pointerId: (Number(ev && ev.pointerId) | 0) || 1,
+      clientX: Number((ev && ev.x) || 0), clientY: Number((ev && ev.y) || 0),
+      pointerType: String((ev && ev.pointerType) || "mouse"), bubbles: true, cancelable: true, isPrimary: true,
+    };
+    let pe;
+    try { pe = new PointerEvent(type, init); }
+    catch (_) { pe = new Event(type, { bubbles: true, cancelable: true }); Object.assign(pe, init); }
+    if (type === "pointerup" || type === "pointercancel") {
+      const canvas = document.getElementById("c") || window;
+      canvas.dispatchEvent(pe);
+      return true;
+    }
+    const target = document.getElementById((ev && ev.target) || "c");
+    if (!target) return false;
+    target.dispatchEvent(pe);
+    return true;
+  };
+  window.__ORIG_CLICK__ = function (id) {
+    const el = document.getElementById(String(id || ""));
+    if (!el) return false;
+    el.click();
+    return true;
+  };
+  window.__ORIG_STEP__ = function (mask, nowMs, events) {
     tick++;
-    acc += (ms == null ? dtMs : ms);
+    if (nowMs !== undefined && nowMs !== null) acc = Number(nowMs);
+    else acc += 1000 / 60;
     const now = acc;
+    const evs = events || {};
+    for (const pe of (evs.pointer || [])) {
+      if (!window.__ORIG_POINTER__(pe)) throw new Error("original pointer target missing: " + JSON.stringify(pe));
+    }
+    for (const cl of (evs.clicks || [])) {
+      if (!window.__ORIG_CLICK__(cl.id)) throw new Error("original click target missing: " + cl.id);
+    }
     const cur = mask >>> 0, diff = (cur ^ window.__ORIG_PREV_IN__) >>> 0;
     window.__ORIG_PREV_IN__ = cur;
     for (let bit = 0; bit < 10; bit++) {
@@ -513,8 +655,8 @@ const PIX_SRC = `(function () {
 // ---------------------------------------------------------------- page step + snapshot helpers
 // Evaluated inside the respective page. Both read the DOM text ids passed in
 // `ids`, return the same keys, and compute their own raw state hash.
-function origStepAndSnap({ mask, snap, ids, pixSrc }) {
-  window.__ORIG_STEP__(mask);
+function origStepAndSnap({ mask, snap, ids, pixSrc, nowMs, events }) {
+  window.__ORIG_STEP__(mask, nowMs, events);
   if (!snap) return null;
   const text = (id) => {
     const e = document.getElementById(id);
@@ -565,9 +707,18 @@ function origStepAndSnap({ mask, snap, ids, pixSrc }) {
     errors: (window.__ORIG_ERRORS__ || []).slice(),
   };
 }
-function cartStepAndSnap({ mask, snap, ids, pixSrc }) {
+function cartStepAndSnap({ mask, snap, ids, pixSrc, nowMs, events }) {
   const c = window.__JS_COMPARE__;
-  c.step(mask >>> 0);
+  const evs = events || {};
+  for (const pe of (evs.pointer || [])) {
+    const rc = c.pointer(pe);
+    if (rc !== 1) throw new Error("cart pointer event not dispatched: " + JSON.stringify(pe) + " rc=" + rc);
+  }
+  for (const cl of (evs.clicks || [])) {
+    const rc = c.click(cl.id);
+    if (rc !== 1) throw new Error("cart click not dispatched: " + cl.id + " rc=" + rc);
+  }
+  c.step(mask >>> 0, nowMs);
   if (!snap) return null;
   const text = (id) => {
     const v = c.domText(id);
@@ -614,6 +765,14 @@ function inputSummary(run) {
     sampleEvery: run.sampleEvery,
     samples: run.samples || null,
     inputs: (run.inputs || []).map((s) => ({ from: s.from, to: s.to == null ? s.from + 1 : s.to, keys: s.keys })),
+    pointer: run.pointer || null,
+    clicks: run.clicks || null,
+  };
+}
+function eventsForTick(run, t) {
+  return {
+    pointer: (run.pointer || []).filter((e) => e.tick === t).map((e) => Object.assign({}, e)),
+    clicks: (run.clicks || []).filter((e) => e.tick === t).map((e) => Object.assign({}, e)),
   };
 }
 
@@ -660,10 +819,17 @@ const wallStart = Date.now();
 
 for (const run of selected) {
   const runStart = Date.now();
-  if (Math.abs(run.clock.dtMs - 1000 / 60) > 1e-12 || run.clock.originMs !== 0) {
-    console.error(`turbo_diff_fuzz: run ${run.id} clock must be dtMs=1000/60, originMs=0 (cart runtime clock is fixed 60 Hz f32 timestamps)`);
-    process.exit(2);
+  const trueOrigin = Number(run.clock && run.clock.originMs != null ? run.clock.originMs : 0);
+  let cartOrigin = trueOrigin;
+  if (SAB === "cart_clock_origin" && run.id === SAB_TARGET.cart_clock_origin) {
+    cartOrigin = trueOrigin + 4;
+    if (cartOrigin === trueOrigin || Math.fround(cartOrigin) !== cartOrigin) {
+      console.error(`turbo_diff_fuzz: cart_clock_origin sabotage cannot perturb origin ${trueOrigin} by +4 ms within f32`);
+      process.exit(2);
+    }
+    console.log(`DIFF FUZZ SABOTAGE landed: run=${run.id} cart clock origin ${trueOrigin} -> ${cartOrigin} ms (original keeps ${trueOrigin})`);
   }
+  const timestamps = clockTimestamps(run);
   const masks = buildMasks(run);
   const samples = sampleTicksFor(run);
   const sampleSet = new Set(samples);
@@ -679,11 +845,12 @@ for (const run of selected) {
   cartPage.on("pageerror", (e) => pageErrors.push("cart:" + String(e).slice(0, 200)));
   let stop = false;
   try {
-    await origPage.addInitScript(installShim, { seedName: SEED_NAME, originMs: run.clock.originMs, dtMs: run.clock.dtMs });
+    await origPage.addInitScript(installShim, { seedName: SEED_NAME, originMs: trueOrigin });
     await origPage.goto(ORIG_URL, { waitUntil: "load", timeout: 60000 });
     await origPage.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
     await origPage.evaluate((w) => { window.__ORIG_RESET_RNG__(w); window.__ORIG_PREV_IN__ = 0; }, word0);
 
+    await cartPage.addInitScript(({ originMs }) => { window.__JS_CLOCK_ORIGIN__ = originMs; }, { originMs: cartOrigin });
     await cartPage.goto(HOST_URL, { waitUntil: "load", timeout: 60000 });
     await cartPage.waitForFunction(() => (window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true) ||
       (document.getElementById("banner") && document.getElementById("banner").textContent.trim().length > 0), null, { timeout: 30000 }).catch(() => {});
@@ -732,12 +899,28 @@ for (const run of selected) {
           console.log(`DIFF FUZZ SABOTAGE landed: run=${run.id} tick=0 cart-only input mask 0x${before.toString(16)} -> 0x${cartMask.toString(16)} (original keeps 0x${origMask.toString(16)})`);
         }
       }
+      const nowMs = timestamps[t];
+      const baseEvents = eventsForTick(run, t);
+      let origEvents = baseEvents, cartEvents = baseEvents;
+      if (SAB === "cart_pointer" && run.id === SAB_TARGET.cart_pointer && t === 1) {
+        // Sticky (never released) left finger on the cart only, after startGame
+        // has run (tick 0): the original has no pointer event at tick 1 and
+        // steers right from tick 5, so the car positions diverge.
+        const extra = { tick: 1, type: "pointerdown", target: "c", x: 60, y: 200, pointerId: 99, pointerType: "touch" };
+        cartEvents = { pointer: [...baseEvents.pointer, extra], clicks: [...baseEvents.clicks] };
+        console.log(`DIFF FUZZ SABOTAGE landed: run=${run.id} tick=1 cart-only sticky pointerdown target=c x=60 y=200 pointerId=99 pointerType=touch (original gets no pointer event at tick 1)`);
+      }
+      if (SAB === "cart_click" && run.id === SAB_TARGET.cart_click && t === 0) {
+        const extra = { tick: 0, id: "pauseBtn" };
+        cartEvents = { pointer: [...baseEvents.pointer], clicks: [...baseEvents.clicks, extra] };
+        console.log(`DIFF FUZZ SABOTAGE landed: run=${run.id} tick=0 cart-only DOM click pauseBtn (original clicks at tick 0: ${baseEvents.clicks.map((e) => e.id).join("+") || "none"})`);
+      }
       const doSnap = sampleSet.has(t);
       let o = null, c = null;
       try {
         [o, c] = await Promise.all([
-          origPage.evaluate(origStepAndSnap, { mask: origMask, snap: doSnap || (SAB === "orig_input" && run.id === SAB_TARGET.orig_input && t === 0), ids: GAME.domIds, pixSrc: null }),
-          cartPage.evaluate(cartStepAndSnap, { mask: cartMask, snap: doSnap, ids: GAME.domIds, pixSrc: null }),
+          origPage.evaluate(origStepAndSnap, { mask: origMask, snap: doSnap || (SAB === "orig_input" && run.id === SAB_TARGET.orig_input && t === 0), ids: GAME.domIds, pixSrc: null, nowMs, events: origEvents }),
+          cartPage.evaluate(cartStepAndSnap, { mask: cartMask, snap: doSnap, ids: GAME.domIds, pixSrc: null, nowMs, events: cartEvents }),
         ]);
       } catch (e) {
         totalMismatches++;

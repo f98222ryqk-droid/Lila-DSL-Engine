@@ -1590,3 +1590,80 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   compared). Exact canvas pixel hash is not gated (clean runs show tiny GPU
   raster deltas); the 16x12 block fingerprint with tolerance 1.0 covers
   scenery/seed changes instead.
+
+## Slice E5 (2026-12-27) — clock control + pointer/touch/DOM-click channels
+
+- **Clock root cause (E4 divergences fixed)**: the compiled cart reads
+  `let last = performance.now()` once at script start through the f32 clock
+  cell H_NOW, which was fixed at 0; a non-zero origin therefore leaked a whole
+  offset into the first `dt` (clamped to 0.04 s), while per-tick timestamps
+  truncated to f32 changed `dt` in the last bits and flipped real branches
+  (E4 measured score 168 vs 169 and quiz text difference at tick 678). Fix in
+  `runtime/src/dom_js.zig` (compiled only when `DOMJS_GLREAL`, so the committed
+  default `web/lila_domjs.wasm` stays byte-identical sha256 `fc9fc5e7...` and
+  `web/lila_domjs_glreal.wasm` sha256 `77972cc9...` is built on demand):
+  `clockSetOrigin(origin_ms: f64)` sets the initial H_NOW before `lila_init` and
+  refuses (rc -1) any origin not exactly representable in f32 instead of
+  rounding; `clockSetNext(now_ms: f64)` stores the host-fed exact per-tick
+  timestamp and `frameBegin` splits it into the existing hi/mid/lo f32 limbs
+  that the E1 promoted rAF callback reconstructs as an exact f64 sum. With no
+  host clock calls the old fixed 60 Hz path from origin 0 is unchanged.
+- **Clock API**: `web/js_cart.html` reads `window.__JS_CLOCK_ORIGIN__` before
+  boot, calls `lila_js_clock_set_origin(f64)` before `lila_init`, and exposes
+  `__JS_COMPARE__.step(mask, nowMs)` (calls `lila_js_clock_set_next(f64)` before
+  `lila_frame`), `.clock()`. Exports exist only in the glreal build.
+- **Input channels wired (only ones the original page listens to)**: the
+  original registers Pointer Events (canvas `pointerdown`/`pointermove`
+  steering, `boostBtn` `pointerdown`, window `pointerup`/`pointercancel`) and
+  Element `click` handlers on menu/HUD buttons (`startBtn`, `pauseBtn`,
+  `resumeBtn`, `againBtn`, `muteBtn`, swatches, mode/gear/teacher buttons). It
+  registers no `touchstart`/`touchmove`/`touchend` and no `mousedown`/
+  `mousemove`/`mouseup` listeners, so those names are not separate channels: a
+  touch drag arrives through pointer events with `pointerType: "touch"`.
+  `web/js_cart.html` adds `__JS_COMPARE__.pointer({type,target,x,y,pointerId,
+  pointerType})` and `.click(id)`, backed by glreal-only exports
+  `lila_js_host_pointer` / `lila_js_host_click` in `dom_js.zig` +
+  `wasm_domjs.zig`; pointerdown/move dispatch to the target element's listeners,
+  pointerup/cancel to the global listener list, click to the element's click
+  listeners (same event objects as the runtime's own DOM event path).
+- **New checked-in runs** (E4's five runs unchanged; same 22 checks, sampling
+  and stop-on-first-mismatch): `r6_clock` seed 20261227, 700 ticks, clock
+  `{originMs: 12345, pattern: [1000/60, 16.0, 17.0]}`, key steering/boost,
+  samples [0,60,120,240,360,480,600,678,690,699]; `r7_pointer` seed 31337,
+  112 ticks, mouse-pointer canvas drag (down/move/up tick 5/20/35/50 + 75/95),
+  sampleEvery 14; `r8_touch` seed 8181, 112 ticks, touch-pointer drag
+  (`pointerType: "touch"`, pointerIds 11/12), sampleEvery 16; `r9_click` seed
+  5150, 112 ticks, DOM clicks `startBtn@0`, `pauseBtn@60`, `resumeBtn@70`,
+  sampleEvery 16. Both sides receive identical harness-computed f64 timestamps
+  and the same scheduled pointer/click events before the frame callback.
+- **Measured final gate run**: runs=9, ticksPerRun=40,140,100,900,160,700,112,
+  112,112, totalTicks=2376, samples=70, checks=1540, mismatches=0,
+  wallTimeMs=559515 (559.515 s) on the shared VM under load. New-run breakdown:
+  r6 109253 ms, r7 13814 ms, r8 12098 ms, r9 10693 ms (145.858 s new; the five
+  E4 runs alone took 413.589 s in the same loaded run; earlier probes measured
+  r6 93.513 s at 760 ticks and r7/r8/r9 75.688 s total, E4 main 65.394-87.172 s
+  in lighter periods). No speedup claim; timings are noisy.
+- **Gate `scripts/test_turbo_diff_fuzz.sh`**: PASS 9 FAIL 0. Existing three
+  sabotage legs unchanged and still landed+killed (`orig_input`, `cart_input`,
+  `cart_byte`). New legs: `cart_clock_origin` (r6_clock cart origin 12345 ->
+  12349 ms only, original keeps 12345) KILLED rc=3 tick 0 `pixel.canvasBlocks`
+  maxDelta=4.650 overTolerance=43/576; `cart_pointer` (r7_pointer cart-only
+  sticky left pointerdown target=c x=60 y=200 pointerId=99 pointerType=touch at
+  tick 1, original none) KILLED rc=3 tick 14 `pixel.playerBodyBbox` (original
+  bbox x 226..322 vs cart 196..290); `cart_click` (r9_click extra cart-only
+  `pauseBtn` DOM click at tick 0 after original's `startBtn`) KILLED rc=3 tick
+  0 `state_hash` (speedVal original 34 cart 0, heartsAlive original 3 cart 0).
+  Each asserts landed log line, rc=3, mismatch JSON (run/seed/tick/check +
+  screenshots >100 B), and source pin unchanged.
+- **Other gates**: cargo test --release from compiler/ 195 passed, 0 failed,
+  2 ignored; test_state_gate.sh 90/90 hashes + 9/9 snapshots; test_fp_rules.sh
+  PASS; render_gate.sh --strict ALL GREEN; test_turbo_rush_full.sh PASS 49
+  FAIL 0 (smoke leg unchanged: runs=3 ticks=280 samples=17 checks=374
+  mismatches=0 wallTimeMs=47424); test_browser_pages.sh PASS 182 FAIL 0
+  SKIP 0, 16/16 sabotage legs landed+killed, 16/16 page legs per log.
+- **Still not compared (plain)**: DOM-overlay pixel rows 5,6,14-16,24 and qGrid
+  descendant text (same E4 reasons); touchstart/touchmove/mouse event names
+  (original has no listeners); boostBtn pointer channel is wired but not used
+  by a checked-in run; origin must be f32-exact (compiled cart reads initial
+  performance.now via f32 builtin; runtime rejects other values loudly);
+  Enter restart from OVER not reached; exact canvas pixel hash not gated.

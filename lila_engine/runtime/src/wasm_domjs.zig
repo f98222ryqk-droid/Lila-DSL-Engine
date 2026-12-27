@@ -99,8 +99,31 @@ export fn lila_js_gltrace_len() i32 {
 // ---- Slice D: real-context mode (DOMJS_GLREAL build only) ----
 // The export exists only in the on-demand real-context build
 // (web/lila_domjs_glreal.wasm); the default and trace builds are unchanged.
+fn clockSetOriginExport(origin_ms: f64) callconv(.c) i32 {
+    return js.clockSetOrigin(origin_ms);
+}
+fn clockSetNextExport(now_ms: f64) callconv(.c) void {
+    js.clockSetNext(now_ms);
+}
+fn hostClickExport(id_ptr: i32, id_len: i32) callconv(.c) i32 {
+    const id = hostSlice(id_ptr, id_len) orelse return -3;
+    return js.hostClick(id);
+}
+fn hostPointerExport(type_ptr: i32, type_len: i32, target_ptr: i32, target_len: i32, x: f32, y: f32, pid: i32, ptype_ptr: i32, ptype_len: i32) callconv(.c) i32 {
+    const typ = hostSlice(type_ptr, type_len) orelse return -3;
+    const target = hostSlice(target_ptr, target_len) orelse return -3;
+    const ptype = hostSlice(ptype_ptr, ptype_len) orelse return -3;
+    return js.hostPointer(typ, target, x, y, pid, ptype);
+}
+
+// Slice E5: clock + host event API, present only in the DOMJS_GLREAL build.
+// The default committed wasm (web/lila_domjs.wasm) compiles this block out.
 comptime {
     if (js.GLREAL_ON) {
         @export(&js.glRealSet, .{ .name = "lila_js_glreal_set" });
+        @export(&clockSetOriginExport, .{ .name = "lila_js_clock_set_origin" });
+        @export(&clockSetNextExport, .{ .name = "lila_js_clock_set_next" });
+        @export(&hostClickExport, .{ .name = "lila_js_host_click" });
+        @export(&hostPointerExport, .{ .name = "lila_js_host_pointer" });
     }
 }

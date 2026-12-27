@@ -88,6 +88,13 @@ const compareMode = q.get("compare") === "1";
 const cartUrl = q.get("cart") || "game.libyte";
 const wasmUrl = q.get("wasm") || "lila_domjs.wasm";
 const targetFrames = q.has("frames") ? Math.max(0, Math.floor(Number(q.get("frames")))) : null;
+// Slice E5 clock API: optional initial performance.now() origin (ms), set by a
+// host/compare harness before load (window.__JS_CLOCK_ORIGIN__). The cart reads
+// performance.now() once at script start, so this origin must be set before
+// lila_init(). Must be exactly representable in f32 (the runtime clock cell is
+// f32); a non-exact origin fails loudly instead of silently rounding.
+const clockOriginRaw = window.__JS_CLOCK_ORIGIN__;
+const clockOriginMs = (clockOriginRaw !== undefined && clockOriginRaw !== null && Number.isFinite(Number(clockOriginRaw))) ? Number(clockOriginRaw) : null;
 // Slice D: ?gl=real routes the cart's WebGL calls to a real WebGL context
 // through the host bridge (needs a DOMJS_GLREAL wasm build). The default is
 // the software raster on the 2D canvas (?gl=soft).
@@ -318,6 +325,28 @@ function domClassCount(cls, excl) {
   return ex.lila_js_dom_class_count(scratch, n1, scratch + 256, n2);
 }
 
+// Slice E5 host event API (DOMJS_GLREAL build): pointer events to the DOM
+// listeners the original page registers (canvas pointerdown/pointermove,
+// boostBtn pointerdown, window pointerup/pointercancel) and DOM click events
+// on elements addressed by id (startBtn, pauseBtn, resumeBtn, ...).
+function hostPointer(ev) {
+  if (!ex || typeof ex.lila_js_host_pointer !== "function") fail("wasm has no host event API (use the DOMJS_GLREAL build)");
+  const typ = String((ev && ev.type) || "");
+  const target = String((ev && ev.target) || "");
+  const ptype = String((ev && ev.pointerType) || "mouse");
+  const n1 = putBytes(scratch, typ), n2 = putBytes(scratch + 256, target), n3 = putBytes(scratch + 512, ptype);
+  const rc = ex.lila_js_host_pointer(scratch, n1, scratch + 256, n2,
+    Number((ev && ev.x) || 0), Number((ev && ev.y) || 0), (Number(ev && ev.pointerId) | 0) || 1, scratch + 512, n3);
+  if (rc < 0) fail(`host pointer dispatch failed rc=${rc}`);
+  return rc;
+}
+function hostClick(target) {
+  if (!ex || typeof ex.lila_js_host_click !== "function") fail("wasm has no host event API (use the DOMJS_GLREAL build)");
+  const n = putBytes(scratch, String(target || ""));
+  const rc = ex.lila_js_host_click(scratch, n);
+  if (rc < 0) fail(`host click dispatch failed rc=${rc}`);
+  return rc;
+}
 function updateHud() {
   const s = readState();
   if (hudEls.frame) hudEls.frame.textContent = String(s.frame);
@@ -348,6 +377,11 @@ async function initEngine() {
     if (!glBridge) glBridge = makeGlBridge(realGl);
     glBridge.reset();
     ex.lila_js_glreal_set(1);
+  }
+  if (clockOriginMs !== null) {
+    if (typeof ex.lila_js_clock_set_origin !== "function") fail("wasm has no clock API (use the DOMJS_GLREAL build, web/lila_domjs_glreal.wasm)");
+    const rcClock = ex.lila_js_clock_set_origin(clockOriginMs);
+    if (rcClock !== 0) fail(`clock origin ${clockOriginMs} ms is not exactly representable in f32 (rc=${rcClock})`);
   }
   for (const need of [
     "memory", "lila_init", "lila_frame", "lila_input_set",
@@ -384,12 +418,28 @@ async function boot() {
     window.__JS_COMPARE__ = {
       ready: true,
       reset: async () => { await initEngine(); drawFrame(); return readState(); },
-      step: (mask) => { stepFrame((mask || 0) >>> 0); framesRun++; drawFrame(); return readState(); },
+      // step(mask, nowMs): optional exact f64 frame timestamp (ms) for this
+      // tick, fed to the cart before lila_frame. Without nowMs the runtime
+      // keeps its fixed 60 Hz clock (from the configured origin, default 0).
+      step: (mask, nowMs) => {
+        if (nowMs !== undefined && nowMs !== null) {
+          if (typeof ex.lila_js_clock_set_next !== "function") fail("wasm has no clock API (use the DOMJS_GLREAL build)");
+          if (!Number.isFinite(Number(nowMs))) fail(`bad frame timestamp ${nowMs}`);
+          ex.lila_js_clock_set_next(Number(nowMs));
+        }
+        stepFrame((mask || 0) >>> 0); framesRun++; drawFrame(); return readState();
+      },
       read: () => readState(),
       domText: (id) => domText(id),
       domClassCount: (cls, excl) => domClassCount(cls, excl),
       glTrace: () => glTrace(),
       glTraceNext: () => glTraceNext(),
+      // Slice E5 input APIs: pointer(type,target,x,y,pointerId,pointerType)
+      // and click(elementId); returns 1 when dispatched, 0 when no listener
+      // target exists.
+      pointer: (ev) => hostPointer(ev),
+      click: (target) => hostClick(target),
+      clock: () => ({ originMs: clockOriginMs, api: typeof ex.lila_js_clock_set_origin === "function", nextApi: typeof ex.lila_js_clock_set_next === "function" }),
     };
     updateHud();
     return;
