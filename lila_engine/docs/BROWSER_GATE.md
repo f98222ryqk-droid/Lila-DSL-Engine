@@ -415,3 +415,41 @@ samples/1540 checks/0 mismatches, wall 559.515 s under shared-VM load; smoke
 FAIL 0; browser_pages PASS 182 FAIL 0 SKIP 0 (16/16 sabotage legs); state
 gate 90/90 + 9/9; fp rules PASS; render strict ALL GREEN; cargo test --release
 195 passed, 0 failed, 2 ignored.
+
+## Slice E6: why `turbo_diff_fuzz.mjs` was slow
+
+`--timing` is a non-gate probe flag that logs per run and per side: boot/nav,
+step in-page compute, CDP round-trip wait, pixel snapshot evaluate, JS compare,
+and screenshot/JSON. Logs live in `build/turbo_diff_fuzz_timing/`. Before
+probe (nproc=4, loadavg 0.27 1.01 1.33 -> 5.31 3.56 2.30): 223.093 s for 9
+runs / 2376 ticks / 70 samples / 1540 checks / 0 mismatches. Breakdown: cart
+in-page step compute 156,024 ms (70%; wasm interpreter CPU `nonGlMs` 72-74
+ms/tick on r1/r2 micro probes, GL bridge `glMs` ~2-5 ms/tick; original page
+~0.5-1 ms/tick); cart boot/nav 32,307 ms (14.5%); pixel snapshots 10,564 ms
+(4.7%); CDP/step wait ~20 s (9%); JS compare 14 ms; screenshot/JSON 0. Thus
+SwiftShader frame drawing, `preserveDrawingBuffer`, GL bridge and JS compare
+were not the hotspot; r7-r9 (41-49 ms/tick) were not slower per tick than E4.
+
+Fixes: (1) `--glreal` wasm uses `-O ReleaseFast` (generated
+`web/lila_domjs_glreal.wasm` sha `04c52de1...`, 6,453,559 B); default and trace
+builds stay ReleaseSmall and the default wasm pin `fc9fc5e7...` was rebuilt to
+/tmp and matched; ReleaseSafe was rejected (boot hits `unreachable`).
+(2) PIX_SRC uses precomputed x/y pixel maps (no per-pixel array); pixel phase
+r1 2446.6 -> 806.9 ms, r2 2866.4 -> 680.6 ms; old/new full pixel-result
+sha256 identical on all 6 r1 samples. (3) cart page/context reused per clock
+origin, fresh boot skips the redundant second `lila_init` reset; cart boot sum
+32,307 -> 13,767 ms (-57%). Tick batching was tested and reverted: it cut CDP
+wait but made cart nonGl and pixel snapshot worse (r2 wall 11.776 -> 18.501 s,
+nonGl 6930 -> 10303 ms, pixelIn 375 -> 2466 ms). `preserveDrawingBuffer` and
+two-browser layout unchanged.
+
+Before/after main wall: before 223.093 s (load 0.27 1.01 1.33 -> 5.31 3.56
+2.30); after timing probe 236.570 s (load 2.46 1.62 1.43 -> 7.77 4.58 2.66,
+higher load masked gains); final gate main 102.887 s (load 0.31 2.00 2.44 ->
+0.40 2.29 2.61). Same-load r2 pair: old 9054 ms -> new 7382/7677 ms
+(-15/-18%). Shared-VM load dominates absolute wall; remaining main cost is
+the cart wasm interpreter CPU (30-80 ms/tick under load), not rewritten.
+Gates: diff fuzz PASS 9 FAIL 0 (9 sabotage legs landed+killed); state 90/90 +
+9/9; fp PASS; render strict ALL GREEN; cargo 195 passed/0 failed/2 ignored;
+turbo_rush_full PASS 49 FAIL 0 (smoke 3 runs/280 ticks/17 samples/374 checks,
+12.286 s).

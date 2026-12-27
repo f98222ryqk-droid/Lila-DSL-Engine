@@ -158,6 +158,7 @@ async function fetchBytes(name) {
 function makeGlBridge(gl) {
   const sh = new Map(), pr = new Map(), buf = new Map(), loc = new Map();
   let nextLoc = 1; // unique per (program, name): one handle per real location
+  let glTimingMs = 0, glTimingCalls = 0;
   const dv = new DataView(new ArrayBuffer(4));
   const f = (bits) => { dv.setUint32(0, bits >>> 0, true); return dv.getFloat32(0, true); };
   const rdStr = (ptr, len) => dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));
@@ -185,6 +186,14 @@ function makeGlBridge(gl) {
     return n;
   }
   function call(op, a, b, c, d, e, f6) {
+    if (window.__JS_TIMING__ !== true) return callRaw(op, a, b, c, d, e, f6);
+    const t0 = performance.now();
+    const r = callRaw(op, a, b, c, d, e, f6);
+    glTimingMs += performance.now() - t0;
+    glTimingCalls++;
+    return r;
+  }
+  function callRaw(op, a, b, c, d, e, f6) {
     a = a >>> 0; b = b >>> 0; c = c >>> 0; d = d >>> 0; e = e >>> 0; f6 = f6 >>> 0;
     switch (op) {
       case 1: sh.set(a, gl.createShader(b | 0)); return 0;
@@ -228,7 +237,7 @@ function makeGlBridge(gl) {
       default: return 0;
     }
   }
-  return { call, reset };
+  return { call, reset, timingReset: () => { glTimingMs = 0; glTimingCalls = 0; }, timing: () => ({ ms: glTimingMs, calls: glTimingCalls }) };
 }
 
 function stepFrame(mask) {
@@ -422,12 +431,34 @@ async function boot() {
       // tick, fed to the cart before lila_frame. Without nowMs the runtime
       // keeps its fixed 60 Hz clock (from the configured origin, default 0).
       step: (mask, nowMs) => {
+        const timing = window.__JS_TIMING__ === true;
+        const t0 = timing ? performance.now() : 0;
         if (nowMs !== undefined && nowMs !== null) {
           if (typeof ex.lila_js_clock_set_next !== "function") fail("wasm has no clock API (use the DOMJS_GLREAL build)");
           if (!Number.isFinite(Number(nowMs))) fail(`bad frame timestamp ${nowMs}`);
           ex.lila_js_clock_set_next(Number(nowMs));
         }
-        stepFrame((mask || 0) >>> 0); framesRun++; drawFrame(); return readState();
+        const t1 = timing ? performance.now() : 0;
+        ex.lila_input_set((mask || 0) >>> 0);
+        const t2 = timing ? performance.now() : 0;
+        let gl = { ms: 0, calls: 0 };
+        if (timing && glBridge && glBridge.timingReset) glBridge.timingReset();
+        ex.lila_frame();
+        if (timing && glBridge && glBridge.timing) gl = glBridge.timing();
+        const t3 = timing ? performance.now() : 0;
+        framesRun++;
+        drawFrame();
+        const t4 = timing ? performance.now() : 0;
+        const state = readState();
+        if (timing) {
+          const t5 = performance.now();
+          window.__JS_STEP_TIMING__ = {
+            totalMs: t5 - t0, clockMs: t1 - t0, inputMs: t2 - t1,
+            frameMs: t3 - t2, glMs: gl.ms, glCalls: gl.calls, nonGlMs: (t3 - t2) - gl.ms,
+            hudDrawMs: t4 - t3, readMs: t5 - t4,
+          };
+        }
+        return state;
       },
       read: () => readState(),
       domText: (id) => domText(id),

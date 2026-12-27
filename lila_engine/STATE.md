@@ -7410,4 +7410,24 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   state gate 90/90 hashes + 9/9 snapshots; fp rules PASS; render strict ALL
   GREEN; turbo_rush_full PASS 49 FAIL 0 (smoke 3 runs/280 ticks/17 samples/
   374 checks/0 mismatches, 47.424 s); browser_pages PASS 182 FAIL 0 SKIP 0
-  (16/16 sabotage legs); diff fuzz gate PASS 9 FAIL 0.
+    (16/16 sabotage legs); diff fuzz gate PASS 9 FAIL 0.
+- **Slice E6 (2026-12-27) — fuzzer timing probe and hotspot fixes**: `--timing`
+  probe (logs in `build/turbo_diff_fuzz_timing/`, nproc=4) found before 223.093 s
+  full run: cart in-page step compute 156.0 s (70%; wasm interpreter nonGl
+  72-74 ms/tick vs GL bridge ~2-5 ms, original ~0.5-1 ms/tick), cart boot 32.3
+  s (14.5%), pixel snapshots 10.6 s (4.7%), CDP wait ~20 s (9%), JS compare
+  14 ms; r7-r9 not slower per tick than E4. Fixes: glreal wasm builds with
+  `-O ReleaseFast` (default/trace stay ReleaseSmall, default wasm sha
+  `fc9fc5e7...` unchanged; glreal generated sha `04c52de1...`, 6.45 MB);
+  PIX_SRC uses precomputed pixel maps (pixel phase -67/-76%, old/new pixel
+  sha256 identical on r1); cart page/context reused per origin and redundant
+  fresh-boot reset skipped (boot sum 32.3->13.8 s, -57%). Tick batching tried
+  and reverted (made nonGl/pixel worse). Main 9-run wall: before 223.093 s
+  (loadavg start 0.27 1.01 1.33, end 5.31 3.56 2.30); after timing probe
+  236.570 s (load start 2.46 1.62 1.43, end 7.77 4.58 2.66; load masked gain);
+  final gate main 102.887 s (load start 0.31 2.00 2.44, end 0.40 2.29 2.61),
+  runs=9 ticks=2376 samples=70 checks=1540 mismatches=0. Same-load r2 pair
+  old 9054 ms -> new 7382/7677 ms (-15/-18%). Gate: diff fuzz PASS 9 FAIL 0
+  (9 sabotage legs landed+killed); state 90/90 + 9/9; fp PASS; render ALL
+  GREEN; cargo 195 passed/0 failed/2 ignored; turbo_rush_full PASS 49 FAIL 0
+  (smoke 3 runs/280 ticks/17 samples/374 checks/0 mismatches, 12.286 s).

@@ -1667,3 +1667,79 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   by a checked-in run; origin must be f32-exact (compiled cart reads initial
   performance.now via f32 builtin; runtime rejects other values loudly);
   Enter restart from OVER not reached; exact canvas pixel hash not gated.
+
+## Slice E6 (2026-12-27) — why the differential fuzzer is slow, measured and fixed
+
+- **Probe first (`--timing` flag in `scripts/turbo_diff_fuzz.mjs`, not a gate):**
+  logs per run and per side `boot/navigation`, in-page compute inside evaluate,
+  CDP round-trip wait, pixel snapshot evaluate, JS comparison and
+  screenshot/JSON cost. Logs are in `build/turbo_diff_fuzz_timing/`
+  (`probe.log` = before 9-run probe; `probe_sub2.log`/`probe_opt*.log` =
+  micro probes). Machine: `nproc=4`; before probe loadavg started at
+  `0.27 1.01 1.33` and ended at `5.31 3.56 2.30` (the two Chromium browsers
+  themselves raise load).
+- **What the before probe showed (223.093 s total, 9 runs, 2376 ticks, 70
+  samples, 1540 checks, 0 mismatches):** cart in-page step compute was
+  **156,024 ms (70% of total)** across all runs vs original in-page 3,201 ms.
+  Micro timing on r1/r2 (load start 0.68-1.10) split cart `frameMs` into
+  `nonGlMs` (wasm interpreter CPU) 72-74 ms/tick and GL bridge `glMs` only
+  ~2-5 ms/tick; original page was ~0.5-1 ms/tick. Cart boot/navigation was
+  **32,307 ms (14.5%)** (r1-r3 ~6.1 s each, later ~2 s); pixel snapshot
+  evaluates 10,564 ms (4.7%, 70-350 ms per sample); CDP/step round-trip wait
+  and per-tick evaluate overhead ~20 s (9%); JS-side canonical comparison
+  14 ms total; screenshot/JSON 0 on passing runs. So headless SwiftShader
+  drawing, `preserveDrawingBuffer`, the GL bridge and JS comparison were NOT
+  the main hotspot; the cart's bytecode-interpreter frame CPU and per-run
+  page boot were. r7/r8/r9 (112 ticks each) were not slower per tick than E4
+  runs: in the before probe cart stepIn was 41-49 ms/tick for r7-r9 vs 65
+  ms/tick on r4_quiz; earlier 75.688 s for 336 ticks was mostly boot + load
+  noise, same order per tick as E4.
+- **Fixes kept (each supported by the probe):**
+  1. `scripts/build_web_js_wasm.sh`: `--glreal` builds `web/lila_domjs_glreal.wasm`
+     with Zig `-O ReleaseFast` instead of `-O ReleaseSmall` (6,453,559 B vs
+     1,090,805 B; generated gitignored artifact sha256 `04c52de1...`). Default
+     `web/lila_domjs.wasm` and trace build stay `ReleaseSmall`; rebuilding the
+     default to /tmp gave the same pinned sha256 `fc9fc5e7...`. ReleaseSafe
+     was tested and rejected (cart boot hits a runtime `unreachable` trap).
+     Controlled adjacent r2 pair: nonGl 5177.6 -> 4625.9 ms (-10.7%), wall
+     7954 -> 7493 ms (-5.8%); old-tool-vs-new r2 under load 2.4-4.4:
+     9054 -> 7382/7677 ms (-15/-18%).
+  2. `scripts/turbo_diff_fuzz.mjs` PIX_SRC: removed the per-pixel helper that
+     allocated a 3-element array per read (~1.5M arrays/snapshot); uses
+     precomputed x/y pixel maps with the same floor/min mapping and scan order.
+     Pixel evaluate r1 2446.6 -> 806.9 ms, r2 2866.4 -> 680.6 ms in full
+     probes; sha256 of full pixel result objects on all 6 r1 samples is
+     identical between old and new code (`PIXELS_IDENTICAL`).
+  3. Cart page/context reuse per clock origin in `turbo_diff_fuzz.mjs`; each
+     reused run still calls `reset()`, while a fresh page's boot already did
+     `lila_init`, so the redundant second init is skipped. Cart boot sum
+     32,307 -> 13,767 ms across the 9 runs (-57%) even under higher load.
+  4. `web/js_cart.html` has optional `window.__JS_TIMING__` sub-phase counters
+     used only by `--timing` (default off; behavior unchanged).
+- **Tried and reverted because measurement said no:** batching ticks between
+  samples (fewer evaluates) cut CDP wait but made cart `nonGlMs` and pixel
+  snapshots much worse under SwiftShader/CPU contention (r2 wall 11.776 ->
+  18.501 s, nonGl 6,930 -> 10,303 ms, pixelIn 375 -> 2,466 ms), so the
+  per-tick single-step path is kept. `preserveDrawingBuffer` and two-browser
+  layout were left unchanged (GL/readback were not the dominant cost; no
+  pixel-change proof needed).
+- **Before/after main 9-run wall:** before probe **223.093 s** (loadavg start
+  `0.27 1.01 1.33`, end `5.31 3.56 2.30`); after full timing probe **236.570 s**
+  (loadavg start `2.46 1.62 1.43`, end `7.77 4.58 2.66` — shared-VM load was
+  ~9x higher at start, so this probe did not show a wall drop); final gate main
+  run **102.887 s** (loadavg start `0.31 2.00 2.44`, end `0.40 2.29 2.61`,
+  nproc=4) vs E5's 559.515 s loaded gate and 223.093 s low-load probe. Per-run
+  gate walls: r1 3505, r2 6702, r3 6772, r4 36904, r5 7916, r6 27188, r7 4539,
+  r8 4599, r9 4720 ms. Honest read: shared-VM load dominates absolute wall
+  (the same code ranged 102.9-236.6 s as load changed); the fixes save about
+  15-18% on a same-load r2 pair, plus measured 57% boot and ~70% pixel-phase
+  reductions; the remaining dominant cost is still the cart wasm interpreter
+  CPU (~30-80 ms/tick depending on load) which was not rewritten.
+- **Gates for E6:** `scripts/test_turbo_diff_fuzz.sh` **PASS 9 FAIL 0** (main
+  102.887 s, all 9 runs same 2376 ticks/70 samples/1540 checks/0 mismatches;
+  all 9 sabotage legs landed+killed, pins unchanged); state gate 90/90 hashes +
+  9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `cargo test --release` 195 passed, 0 failed, 2 ignored; `test_turbo_rush_full.sh`
+  PASS 49 FAIL 0 (loadavg start `0.31 2.18 2.57`, end `0.58 1.77 2.64`;
+  smoke leg 3 runs / 280 ticks / 17 samples / 374 checks / 0 mismatches,
+  12.286 s).

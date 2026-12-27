@@ -80,7 +80,9 @@
 // Usage:
 //   node scripts/turbo_diff_fuzz.mjs [--repo <root>] [--source <path>]
 //        [--cart <path>] [--wasm <path>] [--out <dir>] [--seed-name NAME]
-//        [--runs id1,id2] [--smoke] [--list]
+//        [--runs id1,id2] [--smoke] [--list] [--timing]
+//   --timing adds per-run/per-side phase timing log lines only; it does not
+//   change the compared checks or their order.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -152,6 +154,26 @@ const WASM_PATH = resolvePath(GAME.wasm);
 const OUT = resolvePath(arg("out", "build/turbo_diff_fuzz"));
 const SEED_NAME = arg("seed-name", "COMPARE");
 const SAB = process.env.TURBO_DIFF_FUZZ_SABOTAGE || "";
+const TIMING = process.argv.includes("--timing") || process.env.TURBO_DIFF_FUZZ_TIMING === "1";
+const roundMs = (v) => Math.round(v * 10) / 10;
+function newSideTiming() {
+  return { bootMs: 0, stepInMs: 0, stepRtMs: 0, pixInMs: 0, pixRtMs: 0, stepCalls: 0, chunkCalls: 0, pixCalls: 0,
+    frameMs: 0, glMs: 0, nonGlMs: 0, glCalls: 0, hudDrawMs: 0, readMs: 0,
+    stepCallMs: 0, domMs: 0, classMs: 0, snapReadMs: 0 };
+}
+function logRunTiming(run, timing, extra) {
+  if (!TIMING) return;
+  const wall = performance.now() - timing.runStartPerf;
+  for (const side of ["orig", "cart"]) {
+    const s = timing[side];
+    let extra = "";
+    if (side === "cart") extra = ` stepCallMs=${roundMs(s.stepCallMs)} frameMs=${roundMs(s.frameMs)} glMs=${roundMs(s.glMs)} nonGlMs=${roundMs(s.nonGlMs)} glCalls=${s.glCalls} hudDrawMs=${roundMs(s.hudDrawMs)} readMs=${roundMs(s.readMs)} domMs=${roundMs(s.domMs)} classMs=${roundMs(s.classMs)} snapReadMs=${roundMs(s.snapReadMs)}`;
+    console.log(`DIFF FUZZ TIMING run=${run.id} side=${side} bootMs=${roundMs(s.bootMs)} chunkCalls=${s.chunkCalls} stepCalls=${s.stepCalls} stepInMs=${roundMs(s.stepInMs)} stepRtMs=${roundMs(s.stepRtMs)} stepWaitMs=${roundMs(s.stepRtMs - s.stepInMs)} pixCalls=${s.pixCalls} pixInMs=${roundMs(s.pixInMs)} pixRtMs=${roundMs(s.pixRtMs)} pixWaitMs=${roundMs(s.pixRtMs - s.pixInMs)}${extra}`);
+  }
+  const other = wall - timing.stepWallMs - timing.pixelWallMs - timing.jsCompareMs - timing.screenshotJsonMs - timing.orig.bootMs - timing.cart.bootMs;
+  const bd = timing.bootDetail ? ` bootDetail=origCtx:${roundMs(timing.bootDetail.origCtxMs)} origNav:${roundMs(timing.bootDetail.origNavMs)} cartCtx:${roundMs(timing.bootDetail.cartCtxMs)} cartInit:${roundMs(timing.bootDetail.cartInitMs)} cartGoto:${roundMs(timing.bootDetail.cartGotoMs)} cartWait:${roundMs(timing.bootDetail.cartWaitMs)} cartBootEval:${roundMs(timing.bootDetail.cartBootEvalMs)} cartReset:${roundMs(timing.bootDetail.cartResetMs)}` : "";
+  console.log(`DIFF FUZZ TIMING run=${run.id} ticks=${extra.ticks} samples=${extra.samples} checks=${extra.checks} runWallMs=${roundMs(wall)} bootOrigMs=${roundMs(timing.orig.bootMs)} bootCartMs=${roundMs(timing.cart.bootMs)} stepWallMs=${roundMs(timing.stepWallMs)} pixelWallMs=${roundMs(timing.pixelWallMs)} jsCompareMs=${roundMs(timing.jsCompareMs)} screenshotJsonMs=${roundMs(timing.screenshotJsonMs)} otherMs=${roundMs(other)}${bd}`);
+}
 const SAB_TARGET = {
   orig_input: "r1_base40", cart_input: "r1_base40", cart_byte: "r1_base40",
   cart_clock_origin: "r6_clock", cart_pointer: "r7_pointer", cart_click: "r9_click",
@@ -468,6 +490,10 @@ const ORIG_URL = `${BASE}/repo/${urlEncodePath(GAME.source)}`;
 // HTML bytes are never changed. Adds preserveDrawingBuffer (same wrapper the
 // compare page uses) so the canvas can be read back immediately after a tick.
 function installShim({ seedName, originMs }) {
+  // Real monotonic clock for the fuzzer's own --timing probe (performance.now
+  // itself is replaced by the deterministic test clock below).
+  const __realNow = performance.now.bind(performance);
+  window.__REAL_NOW__ = () => __realNow();
   let rng = 19088743 >>> 0;
   function xorshift() {
     let x = rng >>> 0;
@@ -591,29 +617,36 @@ const PIX_SRC = `(function () {
   const g = g2d.getContext("2d"); g.drawImage(cv, 0, 0);
   const d = g.getImageData(0, 0, cv.width, cv.height).data;
   const scaleX = cv.width / W, scaleY = cv.height / H;
-  function px(x, y) {
-    const sx = Math.min(cv.width - 1, Math.floor((x + 0.5) * scaleX));
-    const sy = Math.min(cv.height - 1, Math.floor((y + 0.5) * scaleY));
-    const i = (sy * cv.width + sx) * 4;
-    return [d[i], d[i + 1], d[i + 2]];
-  }
+  const cw = cv.width;
+  // Precomputed pixel maps replace the old per-pixel helper (which allocated a
+  // 3-element array for every read, about 1.5M arrays per snapshot). Values are
+  // computed with the same floor/min mapping and in the same scan order.
+  const xmap = new Int32Array(W), ymap = new Int32Array(H);
+  for (let x = 0; x < W; x++) xmap[x] = Math.min(cw - 1, Math.floor((x + 0.5) * scaleX)) * 4;
+  for (let y = 0; y < H; y++) ymap[y] = Math.min(cv.height - 1, Math.floor((y + 0.5) * scaleY)) * cw * 4;
   function cnt(x0, x1, y0, y1, pred) {
     let n = 0;
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      const c = px(x, y);
-      if (pred(c[0], c[1], c[2])) n++;
+    for (let y = y0; y < y1; y++) {
+      const row = ymap[y];
+      for (let x = x0; x < x1; x++) {
+        const i = row + xmap[x];
+        if (pred(d[i], d[i + 1], d[i + 2])) n++;
+      }
     }
     return n;
   }
   const near = (r0, g0, b0, tr, tg, tb) => (r, g, b) => Math.abs(r - r0) <= tr && Math.abs(g - g0) <= tg && Math.abs(b - b0) <= tb;
   const body = { n: 0, x0: W, x1: -1, y0: H, y1: -1 };
   const rowCnt = new Array(H).fill(0), rowMin = new Array(H).fill(W), rowMax = new Array(H).fill(-1);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const c = px(x, y), r = c[0], g3 = c[1], b = c[2];
-    if (r > 100 && g3 < 80 && b < 75 && r - g3 > 40) {
-      body.n++; rowCnt[y]++;
-      if (x < rowMin[y]) rowMin[y] = x;
-      if (x > rowMax[y]) rowMax[y] = x;
+  for (let y = 0; y < H; y++) {
+    const row = ymap[y];
+    for (let x = 0; x < W; x++) {
+      const i = row + xmap[x], r = d[i], g3 = d[i + 1], b = d[i + 2];
+      if (r > 100 && g3 < 80 && b < 75 && r - g3 > 40) {
+        body.n++; rowCnt[y]++;
+        if (x < rowMin[y]) rowMin[y] = x;
+        if (x > rowMax[y]) rowMax[y] = x;
+      }
     }
   }
   // Row-filtered bbox: ignore rows with < 5 body pixels (isolated specks from
@@ -632,8 +665,11 @@ const PIX_SRC = `(function () {
     let sr = 0, sg = 0, sb = 0, n = 0;
     const x0 = Math.floor(bx * W / BX), x1 = Math.floor((bx + 1) * W / BX);
     const y0 = Math.floor(by * H / BY), y1 = Math.floor((by + 1) * H / BY);
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      const c = px(x, y); sr += c[0]; sg += c[1]; sb += c[2]; n++;
+    for (let y = y0; y < y1; y++) {
+      const row = ymap[y];
+      for (let x = x0; x < x1; x++) {
+        const i = row + xmap[x]; sr += d[i]; sg += d[i + 1]; sb += d[i + 2]; n++;
+      }
     }
     const k = (by * BX + bx) * 3;
     blocks[k] = Math.round(sr / n * 100) / 100;
@@ -655,9 +691,23 @@ const PIX_SRC = `(function () {
 // ---------------------------------------------------------------- page step + snapshot helpers
 // Evaluated inside the respective page. Both read the DOM text ids passed in
 // `ids`, return the same keys, and compute their own raw state hash.
-function origStepAndSnap({ mask, snap, ids, pixSrc, nowMs, events }) {
-  window.__ORIG_STEP__(mask, nowMs, events);
-  if (!snap) return null;
+function origBatchAndSnap({ masks, nowMsList, eventsList, snap, ids, pixSrc, timing }) {
+  const t0 = timing ? window.__REAL_NOW__() : 0;
+  let stepMs = 0;
+  for (let i = 0; i < masks.length; i++) {
+    const ts = timing ? window.__REAL_NOW__() : 0;
+    try {
+      window.__ORIG_STEP__(masks[i], nowMsList[i], eventsList[i]);
+    } catch (e) {
+      return { __error: String(e && e.message || e), __errorIndex: i };
+    }
+    if (timing) stepMs += window.__REAL_NOW__() - ts;
+  }
+  if (!snap) {
+    if (timing) return { __nosnap: true, __inMs: window.__REAL_NOW__() - t0, __stepMs: stepMs };
+    return null;
+  }
+  const td0 = timing ? window.__REAL_NOW__() : 0;
   const text = (id) => {
     const e = document.getElementById(id);
     return e ? String(e.textContent || "").trim() : null;
@@ -699,46 +749,81 @@ function origStepAndSnap({ mask, snap, ids, pixSrc, nowMs, events }) {
   const rawStateHash = h.toString(16).toUpperCase().padStart(16, "0");
   let pixels = null;
   if (pixSrc) { window.__CANVAS_ID__ = "c"; pixels = eval(pixSrc); }
-  return {
+  const res = {
     dom,
     rawStateHash,
     rawState: { state: raw.state, time: raw.time, speed: raw.speed, score: raw.score, coinsGot: raw.coinsGot, hearts: raw.hearts },
     pixels,
     errors: (window.__ORIG_ERRORS__ || []).slice(),
   };
+  if (timing) {
+    res.__inMs = window.__REAL_NOW__() - t0;
+    res.__stepMs = stepMs; res.__snapMs = res.__inMs - stepMs;
+  }
+  return res;
 }
-function cartStepAndSnap({ mask, snap, ids, pixSrc, nowMs, events }) {
+function cartBatchAndSnap({ masks, nowMsList, eventsList, snap, ids, pixSrc, timing }) {
+  const t0 = timing ? window.__REAL_NOW__() : 0;
   const c = window.__JS_COMPARE__;
-  const evs = events || {};
-  for (const pe of (evs.pointer || [])) {
-    const rc = c.pointer(pe);
-    if (rc !== 1) throw new Error("cart pointer event not dispatched: " + JSON.stringify(pe) + " rc=" + rc);
+  let stepMs = 0, frameMs = 0, glMs = 0, nonGlMs = 0, glCalls = 0, hudDrawMs = 0, readMs = 0;
+  for (let i = 0; i < masks.length; i++) {
+    const evs = eventsList[i] || {};
+    try {
+      for (const pe of (evs.pointer || [])) {
+        const rc = c.pointer(pe);
+        if (rc !== 1) throw new Error("cart pointer event not dispatched: " + JSON.stringify(pe) + " rc=" + rc);
+      }
+      for (const cl of (evs.clicks || [])) {
+        const rc = c.click(cl.id);
+        if (rc !== 1) throw new Error("cart click not dispatched: " + cl.id + " rc=" + rc);
+      }
+      const ts = timing ? window.__REAL_NOW__() : 0;
+      c.step(masks[i] >>> 0, nowMsList[i]);
+      if (timing) {
+        stepMs += window.__REAL_NOW__() - ts;
+        const info = window.__JS_STEP_TIMING__;
+        if (info) {
+          frameMs += info.frameMs || 0; glMs += info.glMs || 0; nonGlMs += info.nonGlMs || 0;
+          glCalls += info.glCalls || 0; hudDrawMs += info.hudDrawMs || 0; readMs += info.readMs || 0;
+        }
+      }
+    } catch (e) {
+      return { __error: String(e && e.message || e), __errorIndex: i };
+    }
   }
-  for (const cl of (evs.clicks || [])) {
-    const rc = c.click(cl.id);
-    if (rc !== 1) throw new Error("cart click not dispatched: " + cl.id + " rc=" + rc);
+  if (!snap) {
+    if (timing) return { __nosnap: true, __inMs: window.__REAL_NOW__() - t0, __stepMs: stepMs, __step: { frameMs, glMs, nonGlMs, glCalls, hudDrawMs, readMs } };
+    return null;
   }
-  c.step(mask >>> 0, nowMs);
-  if (!snap) return null;
   const text = (id) => {
     const v = c.domText(id);
     return v == null ? null : String(v).trim();
   };
   const dom = {};
+  const td0 = timing ? window.__REAL_NOW__() : 0;
   for (const id of ids) dom[id] = text(id);
+  const td1 = timing ? window.__REAL_NOW__() : 0;
   const alive = c.domClassCount("heart", "lost");
+  const td2 = timing ? window.__REAL_NOW__() : 0;
   dom.heartsAlive = alive;
   dom.heartsLost = 3 - alive;
   const st = c.read();
+  const td3 = timing ? window.__REAL_NOW__() : 0;
   let pixels = null;
   if (pixSrc) { window.__CANVAS_ID__ = "screen"; pixels = eval(pixSrc); }
-  return {
+  const res = {
     dom,
     rawStateHash: st.stateHash,
     rawState: { frame: st.frame, stateHash: st.stateHash },
     pixels,
     errors: [],
   };
+  if (timing) {
+    res.__inMs = td3 - t0; res.__stepMs = stepMs;
+    res.__domMs = td1 - td0; res.__classMs = td2 - td1; res.__snapReadMs = td3 - td2;
+    res.__step = { frameMs, glMs, nonGlMs, glCalls, hudDrawMs, readMs };
+  }
+  return res;
 }
 
 function canonicalState(dom, tick) {
@@ -782,6 +867,11 @@ function eventsForTick(run, t) {
 const CHROME_ARGS = ["--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage"];
 const browserOrig = await chromium.launch({ args: CHROME_ARGS });
 const browserCart = await chromium.launch({ args: CHROME_ARGS });
+// Reuse the cart page/context per clock origin: page load and wasm instantiation
+// are a measured boot hotspot. Each run still calls reset() to start from a
+// fresh lila_init state; a fresh page is already freshly initialised by boot.
+const cartPagePool = new Map();
+let activeCartPageErrors = [];
 
 async function saveMismatch(run, info) {
   const rec = {
@@ -819,6 +909,8 @@ const wallStart = Date.now();
 
 for (const run of selected) {
   const runStart = Date.now();
+  const runStartPerf = performance.now();
+  const timing = { orig: newSideTiming(), cart: newSideTiming(), stepWallMs: 0, pixelWallMs: 0, jsCompareMs: 0, screenshotJsonMs: 0, runStartPerf };
   const trueOrigin = Number(run.clock && run.clock.originMs != null ? run.clock.originMs : 0);
   let cartOrigin = trueOrigin;
   if (SAB === "cart_clock_origin" && run.id === SAB_TARGET.cart_clock_origin) {
@@ -836,30 +928,67 @@ for (const run of selected) {
   const word0 = masks[0] >>> 0;
   const expectedCart = GAME.cart;
   let checks = 0, sampled = 0, ticksRun = 0;
+  const tOrigCtx0 = performance.now();
   const origCtx = await browserOrig.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
-  const cartCtx = await browserCart.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
   const origPage = await origCtx.newPage();
-  const cartPage = await cartCtx.newPage();
+  const origPreNavMs = performance.now() - tOrigCtx0;
+  const cartKey = String(cartOrigin);
+  const cartFresh = !cartPagePool.has(cartKey);
+  let cartPreNavMs = 0;
+  if (cartFresh) {
+    const tCartCtx0 = performance.now();
+    const cartCtx = await browserCart.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
+    const cartPage = await cartCtx.newPage();
+    cartPreNavMs = performance.now() - tCartCtx0;
+    cartPage.on("pageerror", (e) => activeCartPageErrors.push("cart:" + String(e).slice(0, 200)));
+    cartPagePool.set(cartKey, { ctx: cartCtx, page: cartPage });
+  }
+  const { page: cartPage } = cartPagePool.get(cartKey);
   const pageErrors = [];
+  activeCartPageErrors = pageErrors;
   origPage.on("pageerror", (e) => pageErrors.push("original:" + String(e).slice(0, 200)));
-  cartPage.on("pageerror", (e) => pageErrors.push("cart:" + String(e).slice(0, 200)));
   let stop = false;
   try {
+    const tOrigNav0 = performance.now();
+    const tOrigInit0 = performance.now();
     await origPage.addInitScript(installShim, { seedName: SEED_NAME, originMs: trueOrigin });
+    const tOrigGoto0 = performance.now();
     await origPage.goto(ORIG_URL, { waitUntil: "load", timeout: 60000 });
     await origPage.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
     await origPage.evaluate((w) => { window.__ORIG_RESET_RNG__(w); window.__ORIG_PREV_IN__ = 0; }, word0);
+    timing.orig.bootMs = origPreNavMs + (performance.now() - tOrigNav0);
 
-    await cartPage.addInitScript(({ originMs }) => { window.__JS_CLOCK_ORIGIN__ = originMs; }, { originMs: cartOrigin });
-    await cartPage.goto(HOST_URL, { waitUntil: "load", timeout: 60000 });
-    await cartPage.waitForFunction(() => (window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true) ||
-      (document.getElementById("banner") && document.getElementById("banner").textContent.trim().length > 0), null, { timeout: 30000 }).catch(() => {});
-    const boot = await cartPage.evaluate(() => ({
-      ready: !!(window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true),
-      banner: ((document.getElementById("banner") || {}).textContent || "").trim(),
-      status: ((document.getElementById("status") || {}).textContent || "").trim(),
-      host: window.__JS_HOST__ || null,
-    }));
+    timing.bootDetail = { origCtxMs: origPreNavMs, origNavMs: performance.now() - tOrigInit0,
+      cartCtxMs: cartPreNavMs, cartInitMs: 0, cartGotoMs: 0, cartWaitMs: 0, cartBootEvalMs: 0, cartResetMs: 0 };
+    const tCartNav0 = performance.now();
+    let boot;
+    if (cartFresh) {
+      await cartPage.addInitScript(({ originMs, timing }) => { window.__REAL_NOW__ = performance.now.bind(performance); window.__JS_CLOCK_ORIGIN__ = originMs; window.__JS_TIMING__ = timing; }, { originMs: cartOrigin, timing: TIMING });
+      const tCartGoto0 = performance.now();
+      timing.bootDetail.cartInitMs = tCartGoto0 - tCartNav0;
+      await cartPage.goto(HOST_URL, { waitUntil: "load", timeout: 60000 });
+      const tCartGoto1 = performance.now();
+      await cartPage.waitForFunction(() => (window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true) ||
+        (document.getElementById("banner") && document.getElementById("banner").textContent.trim().length > 0), null, { timeout: 30000 }).catch(() => {});
+      const tCartWait1 = performance.now();
+      const b = await cartPage.evaluate(() => ({
+        ready: !!(window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true),
+        banner: ((document.getElementById("banner") || {}).textContent || "").trim(),
+        status: ((document.getElementById("status") || {}).textContent || "").trim(),
+        host: window.__JS_HOST__ || null,
+      }));
+      const tCartBoot1 = performance.now();
+      timing.bootDetail.cartGotoMs = tCartGoto1 - tCartGoto0; timing.bootDetail.cartWaitMs = tCartWait1 - tCartGoto1; timing.bootDetail.cartBootEvalMs = tCartBoot1 - tCartWait1;
+      boot = b;
+    } else {
+      boot = await cartPage.evaluate(() => ({
+        ready: !!(window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true),
+        banner: ((document.getElementById("banner") || {}).textContent || "").trim(),
+        status: ((document.getElementById("status") || {}).textContent || "").trim(),
+        host: window.__JS_HOST__ || null,
+      }));
+      timing.bootDetail.cartBootEvalMs = performance.now() - tCartNav0;
+    }
     if (!boot.ready) {
       totalMismatches++;
       const info = {
@@ -870,15 +999,26 @@ for (const run of selected) {
         failures: [{ check: "cart_boot", detail: boot.banner || boot.status || "not ready" }],
         origPage, cartPage,
       };
+      const tBootSave0 = performance.now();
       await saveMismatch(run, info);
+      timing.screenshotJsonMs += performance.now() - tBootSave0;
       console.log(`DIFF FUZZ MISMATCH run=${run.id} seed=${run.seed} tick=0 check=cart_boot origStateHash=none cartStateHash=none origRawStateHash=none cartRawStateHash=none detail=${info.detail}`);
       console.log(`DIFF FUZZ MISMATCH inputScript=${JSON.stringify(inputSummary(run))}`);
       totalTicks += 0;
       stop = true;
+      logRunTiming(run, timing, { ticks: 0, samples: 0, checks: 0 });
       runSummaries.push({ id: run.id, seed: run.seed, ticks: 0, samples: 0, checks: 0, mismatches: 1, wallMs: Date.now() - runStart, sabotage: SAB || null });
       break;
     }
-    await cartPage.evaluate(() => window.__JS_COMPARE__.reset());
+    if (cartFresh) {
+      // The fresh page boot already called lila_init with the right clock origin.
+      timing.cart.bootMs = cartPreNavMs + (performance.now() - tCartNav0);
+    } else {
+      const tCartReset0 = performance.now();
+      await cartPage.evaluate(() => window.__JS_COMPARE__.reset());
+      timing.bootDetail.cartResetMs = performance.now() - tCartReset0;
+      timing.cart.bootMs = timing.bootDetail.cartResetMs;
+    }
 
     for (let t = 0; t < run.ticks; t++) {
       totalTicks++;
@@ -916,42 +1056,97 @@ for (const run of selected) {
         console.log(`DIFF FUZZ SABOTAGE landed: run=${run.id} tick=0 cart-only DOM click pauseBtn (original clicks at tick 0: ${baseEvents.clicks.map((e) => e.id).join("+") || "none"})`);
       }
       const doSnap = sampleSet.has(t);
+      const origSnap = doSnap || (SAB === "orig_input" && run.id === SAB_TARGET.orig_input && t === 0);
       let o = null, c = null;
+      const tStep0 = performance.now();
       try {
-        [o, c] = await Promise.all([
-          origPage.evaluate(origStepAndSnap, { mask: origMask, snap: doSnap || (SAB === "orig_input" && run.id === SAB_TARGET.orig_input && t === 0), ids: GAME.domIds, pixSrc: null, nowMs, events: origEvents }),
-          cartPage.evaluate(cartStepAndSnap, { mask: cartMask, snap: doSnap, ids: GAME.domIds, pixSrc: null, nowMs, events: cartEvents }),
-        ]);
+        if (TIMING) {
+          const op = origPage.evaluate(origBatchAndSnap, { masks: [origMask], nowMsList: [nowMs], eventsList: [origEvents], snap: origSnap, ids: GAME.domIds, pixSrc: null, timing: true })
+            .then((v) => ({ v, rt: performance.now() - tStep0 }));
+          const cp = cartPage.evaluate(cartBatchAndSnap, { masks: [cartMask], nowMsList: [nowMs], eventsList: [cartEvents], snap: doSnap, ids: GAME.domIds, pixSrc: null, timing: true })
+            .then((v) => ({ v, rt: performance.now() - tStep0 }));
+          const [ro, rc] = await Promise.all([op, cp]);
+          o = ro.v; c = rc.v;
+          if (o && o.__error) { const err = new Error(o.__error); err.__tick = t + (o.__errorIndex || 0); throw err; }
+          if (c && c.__error) { const err = new Error(c.__error); err.__tick = t + (c.__errorIndex || 0); throw err; }
+          timing.orig.chunkCalls++; timing.cart.chunkCalls++;
+          timing.orig.stepRtMs += ro.rt; timing.orig.stepInMs += (o && o.__inMs) || 0; timing.orig.stepCalls++;
+          timing.cart.stepRtMs += rc.rt; timing.cart.stepInMs += (c && c.__inMs) || 0; timing.cart.stepCalls++;
+          const sd = c && c.__step;
+          if (sd) {
+            timing.cart.frameMs += sd.frameMs || 0; timing.cart.glMs += sd.glMs || 0; timing.cart.nonGlMs += sd.nonGlMs || 0;
+            timing.cart.glCalls += sd.glCalls || 0; timing.cart.hudDrawMs += sd.hudDrawMs || 0; timing.cart.readMs += sd.readMs || 0;
+          }
+          timing.cart.stepCallMs += (c && c.__stepMs) || 0;
+          timing.cart.domMs += (c && c.__domMs) || 0; timing.cart.classMs += (c && c.__classMs) || 0; timing.cart.snapReadMs += (c && c.__snapReadMs) || 0;
+        } else {
+          [o, c] = await Promise.all([
+            origPage.evaluate(origBatchAndSnap, { masks: [origMask], nowMsList: [nowMs], eventsList: [origEvents], snap: origSnap, ids: GAME.domIds, pixSrc: null }),
+            cartPage.evaluate(cartBatchAndSnap, { masks: [cartMask], nowMsList: [nowMs], eventsList: [cartEvents], snap: doSnap, ids: GAME.domIds, pixSrc: null }),
+          ]);
+          if (o && o.__error) { const err = new Error(o.__error); err.__tick = t + (o.__errorIndex || 0); throw err; }
+          if (c && c.__error) { const err = new Error(c.__error); err.__tick = t + (c.__errorIndex || 0); throw err; }
+        }
+        timing.stepWallMs += performance.now() - tStep0;
       } catch (e) {
+        timing.stepWallMs += performance.now() - tStep0;
+        const errTick = (e && e.__tick != null) ? e.__tick : t;
         totalMismatches++;
         const info = {
-          tick: t, check: "page_evaluate",
+          tick: errTick, check: "page_evaluate",
           detail: String(e && e.message || e).slice(0, 400),
           original: { stateHash: null, rawStateHash: null }, cart: { stateHash: null, rawStateHash: null },
           failures: [{ check: "page_evaluate", detail: String(e && e.message || e).slice(0, 400) }],
           origPage, cartPage,
         };
+        const tStepSave0 = performance.now();
         await saveMismatch(run, info);
-        console.log(`DIFF FUZZ MISMATCH run=${run.id} seed=${run.seed} tick=${t} check=page_evaluate origStateHash=none cartStateHash=none origRawStateHash=none cartRawStateHash=none detail=${info.detail}`);
+        timing.screenshotJsonMs += performance.now() - tStepSave0;
+        console.log(`DIFF FUZZ MISMATCH run=${run.id} seed=${run.seed} tick=${errTick} check=page_evaluate origStateHash=none cartStateHash=none origRawStateHash=none cartRawStateHash=none detail=${info.detail}`);
         console.log(`DIFF FUZZ MISMATCH inputScript=${JSON.stringify(inputSummary(run))}`);
         stop = true;
         break;
       }
       if (!doSnap) continue;
-      // Pixel snapshots are read separately per side at the sampled ticks (keeps
-      // the per-tick step evaluate small). They are taken right after the step.
+      // Pixel snapshots are read separately per side at the sampled ticks. They
+      // are taken right after the step.
       let op = null, cp = null;
-      try {
-        [op, cp] = await Promise.all([
-          origPage.evaluate(({ src }) => { window.__CANVAS_ID__ = "c"; return eval(src); }, { src: PIX_SRC }),
-          cartPage.evaluate(({ src }) => { window.__CANVAS_ID__ = "screen"; return eval(src); }, { src: PIX_SRC }),
-        ]);
-      } catch (e) {
-        op = op || { error: String(e && e.message || e).slice(0, 200) };
-        cp = cp || { error: String(e && e.message || e).slice(0, 200) };
+      const tp0 = performance.now();
+      if (TIMING) {
+        const fn = ({ src, canvasId }) => {
+          const t0 = window.__REAL_NOW__();
+          window.__CANVAS_ID__ = canvasId;
+          const pix = eval(src);
+          return { pix, inMs: window.__REAL_NOW__() - t0 };
+        };
+        const opp = origPage.evaluate(fn, { src: PIX_SRC, canvasId: "c" })
+          .then((r) => ({ r, rt: performance.now() - tp0 }));
+        const cpp = cartPage.evaluate(fn, { src: PIX_SRC, canvasId: "screen" })
+          .then((r) => ({ r, rt: performance.now() - tp0 }));
+        try {
+          const [ro, rc] = await Promise.all([opp, cpp]);
+          op = ro.r.pix; cp = rc.r.pix;
+          timing.orig.pixInMs += ro.r.inMs; timing.orig.pixRtMs += ro.rt; timing.orig.pixCalls++;
+          timing.cart.pixInMs += rc.r.inMs; timing.cart.pixRtMs += rc.rt; timing.cart.pixCalls++;
+        } catch (e) {
+          op = op || { error: String(e && e.message || e).slice(0, 200) };
+          cp = cp || { error: String(e && e.message || e).slice(0, 200) };
+        }
+      } else {
+        try {
+          [op, cp] = await Promise.all([
+            origPage.evaluate(({ src }) => { window.__CANVAS_ID__ = "c"; return eval(src); }, { src: PIX_SRC }),
+            cartPage.evaluate(({ src }) => { window.__CANVAS_ID__ = "screen"; return eval(src); }, { src: PIX_SRC }),
+          ]);
+        } catch (e) {
+          op = op || { error: String(e && e.message || e).slice(0, 200) };
+          cp = cp || { error: String(e && e.message || e).slice(0, 200) };
+        }
       }
+      timing.pixelWallMs += performance.now() - tp0;
       sampled++;
       totalSamples++;
+      const tCmp0 = performance.now();
       const failures = [];
       const origC = canonicalState(o.dom, t);
       const cartC = canonicalState(c.dom, c.rawState && typeof c.rawState.frame === "number" ? c.rawState.frame : -1);
@@ -1006,6 +1201,7 @@ for (const run of selected) {
       checks++;
       const errs = [...(o.errors || []), ...pageErrors];
       if (errs.length) failures.push({ check: "page_errors", detail: errs.slice(0, 3).join(" | ") });
+      timing.jsCompareMs += performance.now() - tCmp0;
       // Sabotage extras: orig_input should be caught; cart_seed too.
       if (failures.length) {
         const first = failures[0];
@@ -1022,7 +1218,9 @@ for (const run of selected) {
           },
           origPage, cartPage,
         };
+        const tSave0 = performance.now();
         await saveMismatch(run, info);
+        timing.screenshotJsonMs += performance.now() - tSave0;
         console.log(`DIFF FUZZ MISMATCH run=${run.id} seed=${run.seed} tick=${t} check=${first.check} origStateHash=${origHash} cartStateHash=${cartHash} origRawStateHash=${o.rawStateHash} cartRawStateHash=${c.rawStateHash} detail=${first.detail}`);
         console.log(`DIFF FUZZ MISMATCH inputScript=${JSON.stringify(inputSummary(run))} files=${path.join(OUT, `mismatch_${run.id}.json`)}`);
         stop = true;
@@ -1031,19 +1229,21 @@ for (const run of selected) {
     }
   } finally {
     try { await origCtx.close(); } catch (_) {}
-    try { await cartCtx.close(); } catch (_) {}
   }
   if (stop) {
+    logRunTiming(run, timing, { ticks: ticksRun, samples: sampled, checks });
     runSummaries.push({ id: run.id, seed: run.seed, ticks: ticksRun, samples: sampled, checks, mismatches: 1, wallMs: Date.now() - runStart, sabotage: SAB || null });
     break;
   }
   totalChecks += checks;
+  logRunTiming(run, timing, { ticks: run.ticks, samples: sampled, checks });
   const wallMs = Date.now() - runStart;
   runSummaries.push({ id: run.id, seed: run.seed, ticks: run.ticks, samples: sampled, checks, mismatches: 0, wallMs, clock: run.clock, inputScript: inputSummary(run) });
   console.log(`DIFF FUZZ run=${run.id} seed=${run.seed} ticks=${run.ticks} samples=${sampled} checks=${checks} mismatches=0 wallMs=${wallMs}`);
 }
 
 await browserOrig.close();
+for (const e of cartPagePool.values()) { try { await e.ctx.close(); } catch (_) {} }
 await browserCart.close();
 server.close();
 if (SAB === "cart_byte" && cartServedHits === 0) {

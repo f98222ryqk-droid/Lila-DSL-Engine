@@ -50,8 +50,15 @@ trap restore EXIT
     engine_write_config web_js "$CFG"
 )
 
+# The compare-host glreal wasm is CPU-bound in the runtime interpreter and is
+# built with ReleaseFast (measurement: cart frame compute drops about 2x vs
+# ReleaseSmall). The default web/lila_domjs.wasm and the trace build stay on
+# ReleaseSmall so their bytes/pins do not change.
+OPT_FLAG="-O ReleaseSmall"
+if [ "$GLREAL" = "1" ]; then OPT_FLAG="-O ReleaseFast"; fi
+# shellcheck disable=SC2086
 ( cd "$ROOT/runtime" && "$ZIG" build-exe src/wasm_domjs.zig -target wasm32-freestanding \
-    -mcpu=generic+simd128 -fno-entry -rdynamic -O ReleaseSmall -femit-bin="$OUT" ) >&2
+    -mcpu=generic+simd128 -fno-entry -rdynamic $OPT_FLAG -femit-bin="$OUT" ) >&2
 
 # The config is restored before we report success.
 restore
