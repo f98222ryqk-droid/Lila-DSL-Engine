@@ -299,3 +299,56 @@ fails.
   `.lila` `fd4d2404...` (1,370,875 B), `web/lila_domjs.wasm` `fc9fc5e7...`
   (1,087,366 B); frame 0 `5EC091A48C71B084`, frame 10 `BABCFE71699110CD`,
   ArrowRight frame 10 `216C0381F06DBEEE`.
+
+## Slice E4: deterministic differential fuzzer (original vs cart)
+
+`scripts/turbo_diff_fuzz.mjs` steps the unmodified original page
+(`demo/turbo_rush/turbo_rush_source.html`, sha256 `b331a246...` unchanged) and
+the transpiled cart (`web/js_cart.html?compare=1&gl=real` on the glreal wasm)
+side by side, each in its own headless Chromium process (Playwright). It reuses
+the E1 `addInitScript` clock/xorshift32 shim: seed bits 10..31 of frame-0 word
+are `seed * 0x9E3779B97F4A7C15 & 0xffffffff` masked `0xFFFFFC00`; key bits 0..9
+are left, right, up, down, Space, w, a, b, Enter, Escape. Fixed checked-in
+runs (all `dtMs=1000/60`, `originMs=0`):
+
+| run | seed | ticks | input script | samples |
+|---|---:|---:|---|---:|
+| r1_base40 | 148 | 40 | Enter start only | 6 |
+| r2_steer | 7 | 140 | steer L/R, Space boost, Escape pause/resume, Enter pulse | 6 |
+| r3_delay | 999999 | 100 | delayed Enter at tick 5, steer/boost, pause/resume | 5 |
+| r4_quiz | 1234 | 900 | 6-tick L/R taps every 30 ticks, boost windows, pause/resume, quiz at 678 answered at 702, resume | 13 |
+| r5_mix | 424242 | 160 | mixed steer + boost, pause/resume, Enter pulse | 5 |
+
+At each sampled tick (22 checks) it compares: canonical FNV-1a-64 state hash
+over tick + 11 DOM text fields + heartsAlive; each DOM text field; the six
+canvas-rendered oracle region predicates from rows 8-13 (collisionRed,
+rampOrange, magnetRed, trafficYellow, coinTrail, playerBody with the same
+thresholds); the player car row-filtered bbox (rows with >=5 px, 2 px
+tolerance); a 16x12 canvas block mean RGB fingerprint (max block/channel delta
+<= 1.0); and page errors. Raw original/cart engine hashes live in different
+state spaces and are recorded for diagnostics only. Measured final gate run:
+5 runs, 1340 ticks, 35 samples, 770 checks, mismatches 0, wall 87.172 s
+(86-208 s observed on the shared 2-core VM). On first mismatch it stops the
+pair, prints run/seed/script/tick/both hashes/failed check, saves screenshots
+and `mismatch_<run>.json` under the output dir, and exits 3.
+
+`scripts/test_turbo_diff_fuzz.sh` (PASS 6 FAIL 0) asserts the main summary and
+JSON plus three sabotage legs, each landed first and then killed at tick 0:
+`orig_input` original-only Escape (state_hash, speedVal 0 vs 34), `cart_input`
+cart-only Escape (state_hash, speedVal 34 vs 0), `cart_byte` served byte 0
+`0x4c -> 0xb3` (disk sha `0c6058ae...` vs served `757bd8b7...`, cart_boot bad
+magic). `scripts/test_turbo_rush_full.sh` `[8a2]` runs the reduced `--smoke`
+leg (3 runs, 280 ticks, 17 samples, 374 checks) with its own `game.libyte`;
+that gate is PASS 49 FAIL 0 (smoke 24.492 s).
+
+Plainly not compared / not faithful: clock step-pattern or origin variation
+(cart `frameBegin` fixed 1000/60 f64; shifted origin or f32 timestamp flips
+branches, measured score 168 vs 169 and quiz text at tick 678, so runs assert
+`dtMs=1000/60`, `originMs=0`); canvas pointer/touch steering and DOM button
+clicks (cart compare host exposes no such input); jump (Turbo Rush has none;
+Space/Up/w boost used); Enter restart from OVER (not reached); qGrid DOM text
+(cart `domText` returns own text only, empty vs original descendants); DOM
+overlay pixel rows 5,6,14-16,24 (cart compare host renders no DOM overlay;
+DOM text/class covers state, banner visibility not directly compared); exact
+canvas pixel hash (clean runs show tiny GPU raster deltas; block fingerprint
+with tolerance covers scenery/seed changes).

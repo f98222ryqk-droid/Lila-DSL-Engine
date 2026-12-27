@@ -7361,3 +7361,19 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   render strict ALL GREEN, browser_pages PASS 182 FAIL 0 SKIP 0, sabotage
   16/16 landed+killed, `transpiled_calls` 23/0 (uModel 1/2/8 ULP),
   `transpiled_pixels_real` 10/0 (100% pixels 0/60/150).
+- **Slice E4 (2026-12-27) — deterministic differential fuzzer**:
+  `scripts/turbo_diff_fuzz.mjs` + `scripts/test_turbo_diff_fuzz.sh` (PASS 6
+  FAIL 0). 5 fixed runs (seeds 148, 7, 999999, 1234, 424242; input scripts
+  steer/boost/pause/resume/quiz/Enter) totalTicks=1340, samples=35, checks=770
+  (canonical state hash + 11 DOM fields + heartsAlive + 6 oracle canvas
+  predicates rows 8-13 + car bbox + 16x12 block fingerprint + page errors),
+  mismatches=0, measured wall 87.172 s in the final gate run (86-208 s range on
+  the shared VM). Sabotage landed+killed: original-only Escape tick 0,
+  cart-only Escape tick 0, served cart byte 0 0x4c->0xb3 (cart_boot tick 0).
+  Smoke leg `[8a2]` in `test_turbo_rush_full.sh` (3 runs, 280 ticks, 17 samples,
+  374 checks) PASS; full gate PASS 49 FAIL 0; browser_pages PASS 182 FAIL 0
+  SKIP 0 (16/16 sabotage); cargo 459/195, state 90/9, fp PASS, render ALL GREEN.
+  Limitations: cart clock is fixed 60 Hz f64 timestamp
+  (origin/dt variation not faithful); pointer/touch/clicks and qGrid/DOM-overlay
+  pixels not compared; canvas rows 8-13 + block fingerprint; original HTML sha
+  b331a246... unchanged.

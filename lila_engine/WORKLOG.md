@@ -1534,3 +1534,59 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   trajectory frames=2600 compared=2600 divergences=0, trajectory and oracle
   sabotage landed+killed, original HTML sha b331a246... unchanged, cart
   543960 B sha 4fdb38dd...).
+
+
+## Slice E4 (2026-12-27) — deterministic differential fuzzer (original HTML vs cart)
+
+- **Tool**: `scripts/turbo_diff_fuzz.mjs` runs `demo/turbo_rush/turbo_rush_source.html`
+  (sha256 b331a246... unchanged) and the committed cart
+  `turbo_rush/turbo_rush_html.libyte` (sha 0c6058ae...) in two headless Chromium
+  processes (Playwright; `web/js_cart.html?compare=1&gl=real`, glreal wasm),
+  reusing the E1 addInitScript clock/xorshift32 pattern (served HTML bytes
+  never changed). Fixed checked-in runs (5 seeds / 5 input scripts):
+  r1_base40 seed 148, 40 ticks, Enter start only; r2_steer seed 7, 140 ticks,
+  left/right steering, Space boost, Escape pause/resume, Enter pulse during PLAY;
+  r3_delay seed 999999, 100 ticks, delayed Enter at tick 5 + steering/boost/
+  pause/resume; r4_quiz seed 1234, 900 ticks, 6-tick left/right taps every 30
+  ticks, boost windows, pause/resume, Enter (default quiz opens at 678, fresh
+  tap at 702 answers, play resumes); r5_mix seed 424242, 160 ticks, mixed
+  steering + boost, pause/resume, Enter pulse. All runs assert dtMs=1000/60,
+  originMs=0 (see limitations).
+- **Checks per sampled tick (22)**: canonical FNV-1a-64 state hash over tick +
+  11 DOM fields + heartsAlive; each DOM text field; 6 canvas region predicates
+  copied from the existing oracle rows 8-13 (collisionRed>=30, rampOrange>=50,
+  magnetRed>=60, trafficYellow>=150, coinTrail>=40, playerBody>=200); player
+  car row-filtered bbox (rows with >=5 px, tolerance 2 px); 16x12 canvas block
+  mean RGB fingerprint (max block/channel delta <= 1.0); page errors. Raw
+  engine hashes (original closure FNV vs cart lila_state_hash) are different
+  spaces and recorded for diagnostics only.
+- **Measured** (final gate run): runs=5, ticksPerRun=40,140,100,900,160,
+  totalTicks=1340, samples=35, checks=770, mismatches=0, wallTimeMs=87172
+  (87.172 s). Earlier identical full runs on this shared VM measured 178.927 s
+  and 207.979 s (load variance).
+- **Gate** `scripts/test_turbo_diff_fuzz.sh`: PASS 6 FAIL 0. Sabotage legs
+  landed and killed (screenshots + mismatch JSON saved, source pin checked):
+  orig_input original-only Escape at tick 0 (state_hash tick 0, speedVal 0 vs
+  34); cart_input cart-only Escape at tick 0 (state_hash tick 0, speedVal 34 vs
+  0); cart_byte served cart byte 0 0x4c -> 0xb3 (disk sha 0c6058ae... -> served
+  757bd8b7..., cart_boot tick 0 bad magic). `[8a2]` smoke leg added to
+  `scripts/test_turbo_rush_full.sh` (`--smoke`: r1,r2,r3; 280 ticks, 17 samples,
+  374 checks) using the gate-built game.libyte: PASS 49 FAIL 0 (smoke 24.492 s).
+  Other gates: cargo test --release 459 lib + 195 bin PASS; state gate 90/90
+  hashes + 9/9 snapshots PASS; fp rules PASS; render gate ALL GREEN;
+  browser_pages PASS 182 FAIL 0 SKIP 0 (16/16 sabotage landed+killed).
+- **Limitations stated plainly**: clock step-pattern/origin variation is not
+  faithfully mirrorable — cart runtime `frameBegin` (`runtime/src/dom_js.zig`)
+  fixes 60 Hz and passes the f64 timestamp as hi/mid/lo limbs; a shifted f64
+  origin or f32-truncated timestamp in the shim changes dt in the last bits and
+  flips branches (measured score 168 vs 169 and quiz question divergence at tick
+  678), so all runs assert dtMs=1000/60, originMs=0. No pointer/touch canvas
+  steering or DOM button clicks (cart compare host has no such input channel).
+  Turbo Rush has no jump control (Space/Up/w boost used). Enter restarts only
+  from OVER, not reached in budget. qGrid DOM text is not compared (cart host
+  domText returns the element's own text only). DOM-overlay pixel rows 5,6,
+  14-16,24 are not compared as pixels (cart compare host renders no DOM
+  overlay); covered by DOM text/class checks (banner visibility not directly
+  compared). Exact canvas pixel hash is not gated (clean runs show tiny GPU
+  raster deltas); the 16x12 block fingerprint with tolerance 1.0 covers
+  scenery/seed changes instead.

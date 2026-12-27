@@ -1374,6 +1374,33 @@ TRAJPY
 fi
 
 # ---------------------------------------------------------------------------
+# [8a2] Slice E4 reduced smoke leg: deterministic differential fuzzer
+# (scripts/turbo_diff_fuzz.mjs) over its 3 short runs (r1_base40, r2_steer,
+# r3_delay; 280 ticks, 17 samples, 374 checks) using the cart this gate built.
+# Full 5-run gate + sabotage legs live in scripts/test_turbo_diff_fuzz.sh.
+echo "-- [8a2] differential fuzz smoke: original HTML vs transpiled cart (3 runs)"
+if [ ! -f "$ROOT/web/lila_domjs_glreal.wasm" ]; then
+    if ! "$ROOT/scripts/build_web_js_wasm.sh" --glreal "$ROOT/web/lila_domjs_glreal.wasm" > "$OUT/build_glreal.log" 2>&1; then
+        bad "differential fuzz smoke requires glreal wasm build (failed; see $OUT/build_glreal.log)"
+    fi
+fi
+if [ -n "$NODE_BIN" ] && [ -n "$PW_DIR" ] && [ -d "$PW_DIR/playwright" ] && [ -f "$ROOT/web/lila_domjs_glreal.wasm" ] && [ -s "$OUT/game.libyte" ]; then
+    NODE_PATH="$PW_DIR${NODE_PATH:+:$NODE_PATH}" "$NODE_BIN" "$ROOT/scripts/turbo_diff_fuzz.mjs" \
+        --repo "$ROOT" --cart "$OUT/game.libyte" --smoke --out "$OUT/diff_fuzz_smoke" > "$OUT/diff_fuzz_smoke.log" 2>&1
+    frc=$?
+    if [ "$frc" -eq 0 ] \
+        && grep -q "DIFF FUZZ source=demo/turbo_rush/turbo_rush_source.html sha256=$PIN_SHA unchanged=true pinned=$PIN_SHA" "$OUT/diff_fuzz_smoke.log" \
+        && grep -q "DIFF FUZZ summary: runs=3 ticksPerRun=40,140,100 totalTicks=280 samples=17 checks=374 mismatches=0" "$OUT/diff_fuzz_smoke.log" \
+        && [ -f "$OUT/diff_fuzz_smoke/summary.json" ]; then
+        ok "differential fuzz smoke: $(grep -m1 'DIFF FUZZ summary:' "$OUT/diff_fuzz_smoke.log"); cart=$OUT/game.libyte"
+    else
+        bad "differential fuzz smoke failed (rc=$frc): $(grep -E 'DIFF FUZZ (MISMATCH|summary|source)' "$OUT/diff_fuzz_smoke.log" | head -3 | tr '\n' ' ' | cut -c1-300)"
+    fi
+else
+    bad "differential fuzz smoke requires node + Playwright + glreal wasm + game.libyte (node=${NODE_BIN:-missing} pw=${PW_DIR:-missing})"
+fi
+
+# ---------------------------------------------------------------------------
 # [8b] Horizon occlusion (RENDER_PERF's depth/visibility step in front of the
 # kernel): it must cut row-group calls, keep all three frames byte-identical,
 # and a deliberately disabled occlusion must fail this leg after its sabotage
