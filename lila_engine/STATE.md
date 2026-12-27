@@ -7507,3 +7507,27 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   `b331a246...b396`, default wasm `fc9fc5e7...`, cart `0c6058ae...`; no golden
   re-record; no gate assertions changed. Open: target 1.1-1.5 MB not met; floor
   stated above.
+
+- **Slice E9 (2026-12-27) — partial E9 static VDG validator**: added
+  `compiler/src/opt/vdg.rs` (`SourceLifter` plug-ins for js_html5/lua54/csharp/
+  clang/lila_dsl over verified LILA-SSA, Tier1 EGGCORE+VDP observable integer
+  roots, Tier2 strict IEEE-754 f32/f64 + Q32.32 op-tree isomorphism, Tier3
+  Store/RNG/UI-text causal order), `lilac vdg --left/--right/--json/--strict`,
+  fixtures under `tests/e9/`, and `scripts/test_vdg_gate.sh`. Results: Star
+  Catcher Lua 5.4 <-> LILA pair Tier2 22/22 (100.00%), Tier3 22/22 (100.00%),
+  0 mismatches/0 unproved; Turbo Rush JS/HTML5 251 fns/244,271 insts coverage
+  (Tier1 11,128 instruction roots + 707 observables, Tier2 2,811 roots f32
+  1,131/f64 1,680/q32 0, Tier3 20,299 stores, 0 detected RNG/UI), source-vs-opt
+  pair Tier1 707/707, Tier2 2,811/2,811, Tier3 20,299/20,299, 0 mismatches/0
+  unproved; Tier1 algebra pair 1/1 proved. Real game runs on stock unmodified
+  Lua 5.4.7 (built in `$HOME/.local/lua/lua`) and through LILA; `.lua` vs
+  `.lila` 120-tick state hash `0xD305F342AC63C873` both; cross-runtime f32 vs
+  f64 boundary divergence at ticks 60/90/120 documented. Sabotage legs all
+  landed then killed: float reassociation (Tier2 divergent=3), UI text order
+  (Tier3 ui_order_mismatch=1), RNG/store order (Tier3 rng_order_mismatch=1),
+  plus Tier1 corruption REFUTED; gate PASS=22 FAIL=0. Not built: Universal
+  GameHost DifferentialDriver + deterministic clock/RNG shim, auto-input
+  coverage fuzzer, unified 4-channel oracle, PCM audio comparison, automatic
+  input delta-minimizer/tick-to-VDG mapping, direct AST/bytecode lifters, Q32
+  fixture exercise. Pins/goldens/existing assertions untouched. Design:
+  `docs/E9_VDG.md`.

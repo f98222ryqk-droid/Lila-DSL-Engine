@@ -1,0 +1,216 @@
+# Slice E9 — Frontend-Agnostic VDG Static Translation Validator
+
+Status: **partial E9 shipped** (static VDG validator, two source frontends, three
+targeted sabotage legs plus one Tier-1 corruption leg). The Universal
+GameHost differential driver, auto-input fuzzer, 4-channel state/visual/UI/audio
+oracle, automatic input delta-minimizer, and tick-to-VDG mapper are **not built**
+(see "What is not built" below).
+
+## Architecture
+
+`compiler/src/opt/vdg.rs` defines one canonical Value-Dependence Graph (VDG)
+interface shared by every frontend:
+
+- `Frontend` — `js_html5`, `lua54`, `csharp`, `clang`, `lila_dsl`, `unknown`.
+- `SourceLifter` trait — pluggable lifter `lift(label, &Module) -> VdgModule`.
+  Concrete lifters: `JsHtml5Lifter`, `Lua54Lifter`, `CSharpLifter`,
+  `ClangLifter`, `LilaDslLifter`.
+- All current lifters lift the frontend's verified LILA-SSA module. Direct JS
+  AST, Lua 5.4 bytecode, C# IL/AST, or C/LLVM-IR lifters are not built; the
+  plug-in boundary is in place, but every shipped frontend reaches the VDG
+  through LILA-SSA.
+- CLI: `lilac vdg --left <file> [--right <file>] [--frontend-left F]
+  [--frontend-right F] [--json FILE] [--strict]`.
+  Accepted inputs: `.lua`, `.lila`, `.html/.js` (through the JS frontend),
+  `.ts`, `.cs`, or a prebuilt `.ssa.json`/`.ssa`/LSSA module.
+  `--strict` exits 3 when `mismatches > 0` or `unproved > 0`.
+
+## Three tiers
+
+### Tier 1 — exact algebraic proof (integer arithmetic/bitwise/bool/index math)
+
+- Every integer root instruction (`int_bin`, `cmp`, `bool_bin`) is lifted into a
+  symbolic `SExpr` tree and counted in module coverage (`instruction_roots`).
+- Pair comparison uses the **semantically observable integer roots**: values
+  stored by `global_store`, `field_store`, `arena_store`, native `arr_store`,
+  function return values, and branch conditions (`int_observables`). This avoids
+  false register-number pairings after an extra `canon_f32` or a different
+  expression shape, while still proving whole stored/returned expressions.
+- Shared leaves (parameters, loads, call/builtin/native results, phis) are
+  canonicalized by sorted leaf key so both sides use identical `Arg` indices.
+- Proof engines: EGGCORE e-class saturation (`compiler/omniopt_egg`) plus the
+  existing `omniopt-vdp` verifier through `equiv::judge_nodes`.
+  - `PROVED`: VDP certificate, or EGGCORE e-class equality for structurally
+    identical trees or at width <= 16 (the EGGCORE rule set's mask width).
+  - Widths > 16: VDP reports `BOUNDED-EQUIVALENT` when only the 16-bit
+    exhaustive/witness certificate applies; these are counted as bounded, never
+    as unbounded proofs. Width-masked EGGCORE equality above 16 bits is not
+    counted as a proof.
+  - `REFUTED`: VDP witness replayed by the existing oracle; counted mismatch.
+  - `INCONCLUSIVE` / unmatched roots: reported as unproved with node mappings.
+- Module coverage currently counts 11,128 integer instruction roots in Turbo
+  Rush, but only 707 integer observables (store values, returns, branch
+  conditions) are used for the pair proof. The remaining 13,633
+  `int_unsupported` count is non-liftable integer fragments (f32-fed `cmp` roots,
+  casts, and expressions over unmodelled producers/phis); it is a fragment
+  boundary, not a claim that every one is a phi.
+
+### Tier 2 — strict IEEE-754 f32/f64 and Q32.32 + Kahan isomorphism
+
+- Lifted roots: `f32_bin`, `f32_fma`, Q32.32 `int_bin`, float-producing
+  builtins (`f64_add/sub/mul/div`, `fsin`, `fcos`, `fabs`, `fsqrt`, casts, and
+  other float builtins), keyed by **(function, block, fp-root ordinal)** so a
+  `canon_f32` insertion or register renumbering does not shift the pairing.
+- Signature tree preserves operand order, operator kind, width (`f32.*`,
+  `f64.*`, `q32.*`, `cast(from->to)`), FMA arity, and recursively nested
+  operation shape. Any reassociation, operand swap, width change, or
+  divide/multiply rewrite changes the signature.
+- `canon_f32` is a store-boundary canonicalization, not an arithmetic op; it is
+  collapsed in the signature but counted separately in module coverage
+  (`canon_f32`). A missing/unmatched root is reported as unproved; a signature
+  difference on a matched root is a Tier-2 divergence.
+- Kahan/Q32 ordering is preserved structurally through the recursive tree and
+  instruction order. No Q32.32 fixture exists in this slice; the Q32 code path
+  is implemented and counted (`q32_ops`, `cq:` constants) but has 0 observed
+  roots in the shipped fixtures. It is not claimed as exercised.
+
+### Tier 3 — effect, RNG, and UI-text causal order
+
+Tokens are collected in program order per function:
+
+- **Store**: `global_store` -> `global:<tf>`, `field_store` -> `field:<tf>`,
+  `arena_store` -> `arena:<off>`, native `arr_store` -> `arr:<refs>`,
+  `lua_table_set_*` -> `lua_table_set:<builtin>`.
+- **RNG**: builtins `sim_seed`, `sim_random`, `sim_rng_u32`, `rand`, names
+  containing `rng`; native ops whose name contains `rng`/`rand`; native
+  `dom_js` with selector constant 40 (`Math.random` in `runtime/src/dom_js.zig`).
+- **UI text**: `print`, `lua_print_*`, and `*ui_set_text*` builtins. The token
+  target includes the argument signatures, so repeated/swapped HUD text with
+  different string-pool payloads is detected. Absolute string bytes live in the
+  cart data pool, not in LILA-SSA; only SSA-visible argument/constant signatures
+  are compared.
+
+Per function, the two effect sequences are compared token-for-token. The matched
+prefix counts toward `order_matched`; the first differing token is a divergent
+function and is classified as store, RNG, or UI mismatch with its exact
+`function@b<block>.i<inst>` node mapping.
+
+## Coverage report
+
+Human text and `--json` report per module: frontend, label, functions, blocks,
+insts, Tier-1 instruction roots / observables / nodes / leaves / unsupported,
+Tier-2 roots by width and `canon_f32` count, Tier-3 store/RNG/UI totals.
+Pair report has all denominators and numerators, percentages only where the
+denominator is non-zero (`N/A (0/0)` otherwise), mismatch/unproved totals, and
+node mappings (`function@b<block>.r<reg>`, `function@b<block>.store<i>`,
+`function@b<block>.cond`, `function@b<block>.ret`, `function@b<block>.i<inst>`).
+Source line numbers are not stored in LILA-SSA modules, so mappings are
+VDG/SSA node keys, not source-file line:column keys.
+
+## Fixtures and observed results
+
+### Lua 5.4 <-> LILA DSL real game `tests/e9/star_catcher.lua` / `.lila`
+
+- Game: 8 f32 globals (px, py, vx, vy, star_x, star_y, score, lives), 120-step
+  autonomous bouncer with star catching and score/star_y update.
+- Lua 5.4 SSA: 2 fns, 20 blocks, 115 insts; 0 Tier-1 roots, 6 unsupported
+  (f32 comparisons), 22 f32 roots, 9 `canon_f32`, 22 stores.
+- LILA SSA: 2 fns, 20 blocks, 128 insts; 0 Tier-1 roots, 6 unsupported,
+  22 f32 roots, 22 `canon_f32`, 22 stores.
+- Pair: Tier 1 N/A (0/0); Tier 2 **22/22 (100.00%)** f32 op-isomorphic;
+  Tier 3 **22/22 (100.00%)** store order; **mismatches 0, unproved 0**.
+- LILA pipeline (runner with LUA on): `.lua` cart and `.lila` cart both run 120
+  ticks; state hash **0xD305F342AC63C873** on both.
+- Stock Lua 5.4.7 (built unmodified from lua.org source into
+  `$HOME/.local/lua/lua`) runs the unmodified game for 120 updates via
+  `tests/e9/run_lua54.lua` and prints 5 sampled states.
+- Cross-runtime numeric note: the LILA Lua frontend lowers Lua numbers to f32,
+  stock Lua 5.4 uses f64. Sampled rounded state matches at tick 30
+  (px=52000, py=53300, vx=24000, vy=-18000, star_x=87000, star_y=40000,
+  score=0 in both). At ticks 60/90/120 the f64 host crosses the `px > 88`
+  boundary one tick earlier than the f32 lowering, so later samples differ
+  (`tick60 vx`: stock -24000 vs LILA +24000; `tick90 px`: 52000 vs 53200;
+  `tick120 px`: 16000 vs 17200). This is an honest numeric-width semantics
+  difference, not claimed as exact cross-runtime state parity. `.lua` vs
+  `.lila` through LILA are exactly equal at the state-hash level.
+
+### Turbo Rush JS/HTML5 (`demo/turbo_rush/turbo_rush_source.html`, pin unchanged)
+
+- JS/HTML5 -> LILA -> LILA-SSA: 251 fns, 8,394 blocks, 244,271 insts
+  (243,155 after opt).
+- Module coverage: Tier-1 11,128 instruction roots, 707 observables,
+  13,633 unsupported fragments; Tier-2 2,811 roots (f32 1,131, f64 1,680,
+  q32 0), 8,433 `canon_f32`; Tier-3 20,299 store tokens, **0 detected RNG
+  tokens and 0 UI tokens**. Turbo RNG ordering is therefore not proven by this
+  slice; `Math.random` did not surface as a detectable native `dom_js` selector
+  40 / RNG builtin in the lifted SSA. The Lua RNG fixture below covers Tier-3
+  RNG ordering.
+- Source-vs-opt VDG pair: Tier 1 **707/707** proved, Tier 2 **2,811/2,811**
+  op-isomorphic, Tier 3 **20,299/20,299** ordered; **mismatches 0, unproved 0**.
+
+### Tier-1 algebra pair (`tests/e9/algebra_a.lila` / `algebra_b.lila`)
+
+- u16 source globals, one store value each: `(s + 2) + 3` vs `5 + s`.
+- Pair: Tier 1 **1/1 (100.00%)** proved, 0 refuted; Tier 3 1/1 store order.
+
+### Runtime fixture files
+
+- `tests/e9/star_catcher.lua`: real game; unmodified stock Lua 5.4.7 harness
+  `tests/e9/run_lua54.lua`.
+- `tests/e9/star_catcher.lila`: LILA DSL partner (globals sorted
+  alphabetically to match the Lua frontend's sorted global table).
+- `tests/e9/algebra_a.lila`, `algebra_b.lila`: Tier-1 proof pair.
+- `tests/e9/ui_base.lua`, `ui_swap.lua`: UI-text order fixture and pre-made
+  mutated copy (gate also generates its own mutation from `ui_base.lua`).
+- `tests/e9/rng_base.lila`, `rng_swap.lila`: RNG/store order fixture and
+  pre-made mutated copy (gate also generates its own mutation).
+
+## Sabotage legs (all asserted landed before kill counts)
+
+`scripts/test_vdg_gate.sh` mutates a temporary copy of the base fixture,
+asserts the anchor replace and marker landed (and the file differs from the
+base), then runs `lilac vdg ... --strict` and checks both the non-zero exit code
+and the JSON counters:
+
+1. **Float/fixed-point op order** (Tier 2): `star_catcher.lila` reassociation
+   `(score / 8) * 8 * 6` -> `score / 8 * 48`; caught with `tier2.divergent=3`
+   (`f32_divergent=3`), exit 3, plus 1 unmatched root.
+2. **UI text output** (Tier 3): `ui_base.lua` HUD print sequence
+   `SCORE, LIVES, SCORE` -> `SCORE, SCORE, LIVES`; caught with
+   `ui_order_mismatch=1`, exit 3.
+3. **Audio/RNG ordering** (Tier 3): `rng_base.lila` update order
+   `s = s + 1; r = sim_rng_u32();` -> `r = sim_rng_u32(); s = s + 1;`; caught
+   with `rng_order_mismatch=1`, exit 3.
+4. **Deliberate Tier-1 corruption** (negative control): `(s + 2) + 3` ->
+   `(s + 2) - 3`; VDP **REFUTED** the changed store value, exit 3.
+
+## What is not built (not claimed as covered)
+
+- **Universal GameHost DifferentialDriver**: no `DifferentialHost` trait, no
+  side-by-side original-vs-LILA host launcher for headless Chromium / Lua 5.4 /
+  .NET / C or Godot binaries, no deterministic virtual clock/RNG shim injected
+  at frame boundaries across both hosts.
+- **Auto-input discovery / coverage-guided AFL-style fuzzer**: not built. The
+  existing E4/E5 `scripts/turbo_diff_fuzz.mjs` remains the Turbo Rush state/UI/
+  pixel fuzzer; it is not wired to the VDG and is not generalized to other
+  frontends.
+- **4-channel universal oracle**: no unified state/visual/UI-text/audio oracle.
+  - State hash equality for the Lua fixture is checked `.lua` vs `.lila` through
+    the LILA runner, not against stock Lua state.
+  - Visual framebuffer parity remains the existing E5/E7/E8 browser gates, not
+    a VDG/oracle integration.
+  - UI/text channel is Tier-3 static effect ordering, not a diff of rendered UI
+    strings from two live hosts.
+  - Audio/PCM channel is **not built**: no mixed PCM ring-buffer capture or
+    waveform hash comparison; no sound card is used or required.
+- **Automatic input delta-minimizer** and mapping a diverging live tick directly
+  to an unproved VDG subgraph: not built. Mappings currently come from the
+  static VDG pair report only.
+- **Direct AST/bytecode lifters**: JS AST, Lua bytecode, C# IL/AST, C/LLVM IR
+  lifters are not built; all lifters consume LILA-SSA.
+- **Q32.32/Kahan exercised fixture**: code path is implemented and reported but
+  has 0 observed roots in shipped fixtures; not claimed proven on real Q32 data.
+- **RNG detection in Turbo Rush**: 0 detected RNG tokens in the Turbo module;
+  RNG ordering is proven only on the synthetic `.lila` RNG fixture.
+- **Source line mapping**: VDG mappings are SSA node keys; source line maps are
+  not present in `Module`.

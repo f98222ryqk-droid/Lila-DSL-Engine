@@ -75,6 +75,8 @@ pub mod ssa_ctx;
 /// Slice E2: in-process integer equivalence oracle (`omniopt-vdp` + EGGCORE)
 /// with verdicts, auto-repair and BuildReport lines.
 pub mod equiv;
+/// Slice E9: frontend-agnostic VDG static translation validator.
+pub mod vdg;
 
 /// Optimizer build report — printed by `lilac build` so the dev SEES what the
 /// compiler did to their "naive" code (the unoptimized -> elite story).

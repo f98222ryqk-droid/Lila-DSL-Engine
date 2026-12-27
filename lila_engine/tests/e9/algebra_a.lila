@@ -1,0 +1,5 @@
+game { title: "ALGEBRA" width: 96 height: 64 wrap: false }
+global { s: u16 = 0 }
+fn update() {
+  s = (s + 2) + 3;
+}

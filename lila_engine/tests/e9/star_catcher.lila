@@ -1,0 +1,52 @@
+// E9 real tiny game fixture: Star Catcher, LILA DSL partner of star_catcher.lua.
+game { title: "STAR CATCHER" width: 96 height: 64 wrap: false }
+global {
+  arr u32[16384] __ssa_regs;
+  __ssa_fp: u16 = 0
+  lives: f32 = 0.0f
+  px: f32 = 0.0f
+  py: f32 = 0.0f
+  score: f32 = 0.0f
+  star_x: f32 = 0.0f
+  star_y: f32 = 0.0f
+  vx: f32 = 0.0f
+  vy: f32 = 0.0f
+}
+fn init() {
+  px = 16.0f;
+  py = 32.0f;
+  vx = 24.0f;
+  vy = 18.0f;
+  star_x = 72.0f;
+  star_y = 40.0f;
+  score = 0.0f;
+  lives = 3.0f;
+}
+fn update() {
+  px = px + vx * 0.05f;
+  py = py + vy * 0.05f;
+  if px > 88.0f {
+    px = 88.0f;
+    vx = 0.0f - vx;
+  }
+  if px < 8.0f {
+    px = 8.0f;
+    vx = 0.0f - vx;
+  }
+  if py > 56.0f {
+    py = 56.0f;
+    vy = 0.0f - vy;
+  }
+  if py < 8.0f {
+    py = 8.0f;
+    vy = 0.0f - vy;
+  }
+  star_x = star_x + 0.5f;
+  if star_x > 88.0f {
+    star_x = 8.0f;
+  }
+  if (px - star_x) * (px - star_x) + (py - star_y) * (py - star_y) < 36.0f {
+    score = score + 1.0f;
+    star_y = 8.0f + (score - (score / 8.0f) * 8.0f) * 6.0f;
+  }
+}

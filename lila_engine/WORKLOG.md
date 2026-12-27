@@ -1891,3 +1891,48 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   `0c6058ae...`; no golden re-record; no gate assertions changed. Open: the
   1.1-1.5 MB target is not reachable with all AOT functions native; reported
   floor above.
+
+## Slice E9 (2026-12-27) — frontend-agnostic VDG static translation validator (partial E9)
+
+Added `compiler/src/opt/vdg.rs` with a canonical VDG interface, pluggable
+`SourceLifter` frontends (`js_html5`, `lua54`, `csharp`, `clang`, `lila_dsl`),
+three-tier comparison, JSON/text coverage reports with exact SSA node mappings,
+and a `lilac vdg` CLI. Tier 1 uses EGGCORE e-classes + `equiv::judge_nodes` on
+observable integer roots (store values, arr_store values, returns, branch
+conditions) with conservative handling above 16 bits; Tier 2 compares structural
+IEEE-754 f32/f64 and Q32.32 op trees (canon_f32 collapsed in the tree but counted
+separately); Tier 3 compares ordered Store/RNG/UI-text effect tokens per
+function.
+
+Fixtures: real Star Catcher Lua 5.4 game + LILA partner (`tests/e9/`), Tier-1
+u16 algebra pair, Lua UI-text pair, LILA RNG/store pair, and Lua 5.4 harness.
+Built unmodified Lua 5.4.7 from lua.org source into `$HOME/.local/lua/lua`.
+Built native LUA-on runner in `build/e9/runner_on` (untracked cache).
+
+Observed: Star Catcher Lua/LILA pair 2 fns/20 blocks; Tier2 f32 **22/22
+(100.00%)** isomorphic; Tier3 **22/22 (100.00%)** store order; **0 mismatches,
+0 unproved**. Turbo Rush JS/HTML5: 251 fns, 8,394 blocks, 244,271 insts
+(243,155 opt); module coverage Tier1 11,128 instruction roots / 707 observables
+/ 13,633 unsupported fragments, Tier2 2,811 roots (f32 1,131, f64 1,680, q32 0)
+/ 8,433 canon_f32, Tier3 20,299 stores / 0 detected RNG / 0 UI; source-vs-opt
+pair Tier1 **707/707**, Tier2 **2,811/2,811**, Tier3 **20,299/20,299**, 0
+mismatches, 0 unproved. Tier1 algebra pair 1/1 proved. LILA pipeline `.lua` vs
+`.lila` 120-tick state hash both **0xD305F342AC63C873**; stock Lua 5.4 runs the
+unmodified game; tick-30 rounded state matches, ticks 60/90/120 differ because
+stock Lua numbers are f64 while the LILA Lua frontend lowers to f32 (boundary
+crossing at `px > 88` shifts one tick).
+
+Sabotage legs, each asserted landed before kill counts: (1) float reassociation
+in `star_catcher.lila` caught Tier2 divergent=3 (f32=3), exit 3; (2) HUD text
+sequence swap caught Tier3 ui_order_mismatch=1, exit 3; (3) RNG draw vs store
+order swap caught Tier3 rng_order_mismatch=1, exit 3; plus deliberate Tier1
+`(s+2)+3` -> `(s+2)-3` corruption REFUTED, exit 3. Gate
+`scripts/test_vdg_gate.sh` **PASS=22 FAIL=0** (`build/e9/vdg_gate.log`).
+
+Not built / not claimed: Universal GameHost `DifferentialHost`, deterministic
+cross-host clock/RNG shim, auto-input coverage fuzzer, unified 4-channel
+state/visual/UI/audio oracle, PCM audio comparison, automatic input
+delta-minimizer, live-tick-to-VDG mapper. Direct AST/bytecode lifters are not
+built (all lifters consume LILA-SSA); Q32.32 path has 0 fixture roots; Turbo
+RNG tokens = 0. Details in `docs/E9_VDG.md`. No existing gate assertions, pins,
+goldens, or Turbo Rush counts were changed. E9 commit: see git log.

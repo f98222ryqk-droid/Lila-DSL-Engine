@@ -1,0 +1,6 @@
+game { title: "RNG" width: 96 height: 64 wrap: false }
+global { r: u16 = 0; s: u16 = 0 }
+fn update() {
+  s = s + 1;
+  r = sim_rng_u32();
+}

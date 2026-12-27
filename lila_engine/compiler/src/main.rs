@@ -402,6 +402,33 @@ fn dev_watch(
     }
 }
 
+
+fn load_vdg_module(path: &str, fe_override: Option<&str>) -> Result<(lila_ssa::Module, opt::vdg::Frontend), String> {
+    let module = if path.ends_with(".json") || path.ends_with(".ssa") {
+        let bytes = std::fs::read(path).map_err(|e| format!("cannot read '{}': {}", path, e))?;
+        if bytes.starts_with(b"LSSA") {
+            lila_ssa::decode_binary(&bytes).map_err(|d| d.render())?
+        } else {
+            let text = std::str::from_utf8(&bytes).map_err(|_| format!("'{}' is not UTF-8 JSON", path))?;
+            lila_ssa::decode_json(text).map_err(|d| d.render())?
+        }
+    } else {
+        let source = front::load_source(std::path::Path::new(path))?;
+        if let Some(m) = source.prebuilt_ssa.clone() {
+            m
+        } else {
+            let (prog, atoms) = front::lower::parse_lowered(&source)?;
+            lila_ssa::lower_program(&prog, &atoms)?
+        }
+    };
+    let fe = match fe_override {
+        Some(s) => opt::vdg::Frontend::parse(s)
+            .ok_or_else(|| format!("unknown --frontend '{}'", s))?,
+        None => opt::vdg::Frontend::from_path(path),
+    };
+    Ok((module, fe))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
@@ -800,6 +827,80 @@ fn main() {
                 }
             }
             return;
+        }
+        "vdg" => {
+            // Slice E9: frontend-agnostic VDG static validator.
+            //   lilac vdg --left <file> [--right <file>] [--frontend-left F] [--frontend-right F]
+            //             [--json FILE] [--strict] [--max-mappings N]
+            let get = |name: &str| -> Result<Option<String>, String> { flag_value(&args, name) };
+            let left_path = match get("--left") {
+                Ok(Some(v)) => Some(v),
+                Ok(None) => args.get(2).filter(|a| !a.starts_with('-')).cloned(),
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(2); }
+            };
+            let Some(left_path) = left_path else {
+                eprintln!("usage: lilac vdg --left <file> [--right <file>] [--frontend-left F] [--frontend-right F] [--json FILE] [--strict]");
+                std::process::exit(2);
+            };
+            let right_path = match get("--right") {
+                Ok(v) => v,
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(2); }
+            };
+            let fe_left = match get("--frontend-left") { Ok(v) => v, Err(e) => { eprintln!("error: {}", e); std::process::exit(2); } };
+            let fe_right = match get("--frontend-right") { Ok(v) => v, Err(e) => { eprintln!("error: {}", e); std::process::exit(2); } };
+            let json_path = match get("--json") { Ok(v) => v, Err(e) => { eprintln!("error: {}", e); std::process::exit(2); } };
+            let strict = args.iter().any(|a| a == "--strict");
+            let (lm, lfe) = match load_vdg_module(&left_path, fe_left.as_deref()) {
+                Ok(v) => v,
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            };
+            if let Err(ds) = lila_ssa::verify(&lm) {
+                for d in ds { eprintln!("{}", d.render()); }
+                std::process::exit(1);
+            }
+            let left_lifter = opt::vdg::lifter_for(lfe);
+            let left_vdg = left_lifter.lift(&left_path, &lm);
+            let mut out = opt::vdg::render_module_text(&left_vdg);
+            let mut pair_rep: Option<opt::vdg::TierReport> = None;
+            let mut right_vdg: Option<opt::vdg::VdgModule> = None;
+            if let Some(rp) = right_path.as_deref() {
+                let (rm, rfe) = match load_vdg_module(rp, fe_right.as_deref()) {
+                    Ok(v) => v,
+                    Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+                };
+                if let Err(ds) = lila_ssa::verify(&rm) {
+                    for d in ds { eprintln!("{}", d.render()); }
+                    std::process::exit(1);
+                }
+                let right_lifter = opt::vdg::lifter_for(rfe);
+                let right = right_lifter.lift(rp, &rm);
+                out.push_str(&opt::vdg::render_module_text(&right));
+                let rep = opt::vdg::compare(&left_vdg, &right);
+                out.push_str(&opt::vdg::render_pair_text(&left_vdg, &right, &rep));
+                if let Ok(Some(maxn)) = get("--max-mappings") {
+                    if let Ok(n) = maxn.parse::<usize>() {
+                        // rendering cap is 200; text only note for callers
+                        let _ = n;
+                    }
+                }
+                pair_rep = Some(rep);
+                right_vdg = Some(right);
+            }
+            print!("{}", out);
+            if let Some(jp) = json_path {
+                let js = opt::vdg::render_json(&left_vdg, right_vdg.as_ref(), pair_rep.as_ref());
+                if let Err(e) = std::fs::write(&jp, js) {
+                    eprintln!("error: cannot write '{}': {}", jp, e);
+                    std::process::exit(1);
+                }
+            }
+            if strict {
+                if let Some(rep) = pair_rep.as_ref() {
+                    if rep.mismatches() > 0 || rep.unproved() > 0 {
+                        std::process::exit(3);
+                    }
+                }
+            }
         }
         "ssa" => {
             // Slice 1: canonical LILA-SSA interchange + static verifier.
