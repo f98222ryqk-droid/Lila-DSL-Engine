@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Slice E7: build the browser-JS glreal wasm with the Turbo Rush AOT cart linked in.
+"""Slice E7/E8: build the browser-JS glreal wasm with the Turbo Rush AOT cart linked in.
 
 Pipeline:
   lilac aot turbo_rush/turbo_rush_html.lila -> lila_aot.c/.h + game.libyte
   patch the C runtime header to inline hot leaf FP/convert helpers
   split the giant straight-line C functions into <=2500-line chunks
-  compile all C to wasm32 objects with zig cc -Os
-  link runtime/src/wasm_domjs_aot.zig + cart objects into one wasm
+  compile all C to wasm32 objects with zig cc -Os -fno-builtin
+  link runtime/src/wasm_domjs_aot.zig + cart objects with --gc-sections
+  and the E7 ReleaseFast engine flags, then strip every custom section
+  (name, producers, target_features, .debug_*) post-link
+
+E8 kept the linked code/data byte-identical to E7: -fstrip/-g0 and a
+ReleaseSmall engine link were tried, but ReleaseSmall lost 4-8% per-frame
+speed in the A/B tick test, and -g0 altered 1051 B of engine code with a
+2.6-3.4% slowdown, so both were rejected. The section stripper removes
+4,948,504 B (all 11 custom sections) without changing a code byte.
 
 The result has the same exports/memory/table as wasm_domjs.zig (glreal
 profile) plus the generated cart working on the live interpreter state.
@@ -71,6 +79,54 @@ def cache_key(lilac: Path, zig: Path) -> str:
         h.update(label.encode())
         h.update(sha_file(p).encode())
     return h.hexdigest()[:20]
+
+
+def _uleb(data, pos):
+    n = 0
+    shift = 0
+    while True:
+        c = data[pos]
+        pos += 1
+        n |= (c & 0x7F) << shift
+        if not (c & 0x80):
+            return n, pos
+        shift += 7
+
+
+def _enc_uleb(n):
+    out = bytearray()
+    while True:
+        c = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(c | 0x80)
+        else:
+            out.append(c)
+            return bytes(out)
+
+
+def strip_custom_sections(src: Path, dst: Path):
+    """E8: drop every custom section (id 0) from a linked wasm, byte-for-byte
+    keeping all non-custom section payloads (code/data unchanged from E7)."""
+    b = Path(src).read_bytes()
+    if b[:4] != b"\x00asm":
+        raise SystemExit("error: %s is not a wasm file" % src)
+    out = bytearray(b[:8])
+    i = 8
+    removed = []
+    while i < len(b):
+        sid = b[i]
+        i += 1
+        n, i = _uleb(b, i)
+        payload = b[i:i + n]
+        i += n
+        if sid == 0:
+            name_len, q = _uleb(payload, 0)
+            removed.append(payload[q:q + name_len].decode("utf-8", "replace"))
+        else:
+            out += bytes([sid]) + _enc_uleb(n) + payload
+    Path(dst).write_bytes(out)
+    return removed
 
 
 def run(cmd, cwd=None, env=None, quiet=False):
@@ -327,6 +383,9 @@ def main():
             "-I", str(ROOT / "runtime/src/aot_wasm_shim"),
             "-I", str(ROOT / "runtime/src"),
         ]
+        # E8: -Os is the smallest level zig cc exposes (it maps -Oz to -Os);
+        # keep the E7 compile/link flags so the hot tick code is byte-identical
+        # to E7 and strip custom sections after the link instead.
         cc_base = [str(zig), "cc", "-target", "wasm32-freestanding", "-mcpu=generic+simd128",
                    "-Os", "-fno-builtin"] + includes
         jobs = [(s, ["-c", str(s), "-o", str(work / "gen/o" / (s.stem + ".o"))]) for s in sources]
@@ -354,11 +413,16 @@ def main():
             raise SystemExit(1)
 
         objs = sorted(str(p) for p in (work / "gen/o").glob("*.o"))
+        linked = work / "linked.wasm"
         cmd = [str(zig), "build-exe", "src/wasm_domjs_aot.zig"] + objs + [
             "-target", "wasm32-freestanding", "-mcpu=generic+simd128",
-            "-fno-entry", "-rdynamic", "-O", "ReleaseFast", "-femit-bin=" + str(out),
+            "-fno-entry", "-rdynamic", "--gc-sections",
+            "-O", "ReleaseFast", "-femit-bin=" + str(linked),
         ]
         run(cmd, cwd=ROOT / "runtime", env=env)
+        removed = strip_custom_sections(linked, out)
+        print("stripped custom sections: %s (%d B removed)" % (
+            ", ".join(removed), linked.stat().st_size - out.stat().st_size))
     finally:
         shutil.copy(cfg_orig, cfg)
 

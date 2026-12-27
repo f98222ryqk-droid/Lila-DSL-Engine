@@ -1814,3 +1814,80 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   `test_turbo_rush_full.sh` PASS 49 FAIL 0 (smoke leg 3 runs / 280 ticks /
   17 samples / 374 checks / 0 mismatches on the gate-built cart, which uses
   the interpreter fallback; final diff gate on `3246282a...` PASS 9 FAIL 0).
+
+- **Slice E8 (2026-12-27) — binary size recovery + custom-section stripping**:
+  Measured the E7 AOT glreal wasm (`3246282a...`, 19,152,732 B) with a custom
+  Python LEB128 section parser (`section id` + payload read; payload sum
+  19,152,655 B + 77 B magic/headers) and `sha256sum`. Before -> after payload
+  bytes: `code` 13,792,960 -> 13,792,960; `data` 398,626 -> 398,626; `export`
+  10,070 -> 10,070; `function` 1,236 -> 1,236; `type` 851 -> 851; `element`
+  406 -> 406; `table` 7 -> 7; `memory` 4 -> 4; `global` 9 -> 9; `import` 22 ->
+  22; all 11 custom sections 4,948,464 -> 0 (`.debug_info` 1,718,642,
+  `.debug_loc` 1,544,209, `.debug_line` 1,123,494, `.debug_ranges` 265,430,
+  `.debug_str` 153,220, `.debug_pubnames` 88,536, `name` 31,184,
+  `.debug_pubtypes` 20,587, `.debug_abbrev` 2,952, `target_features` 157,
+  `producers` 53). Total file **19,152,732 -> 14,204,228 B** (-4,948,504 B,
+  -25.8%); final sha `9a966dde...`. Where the bytes were: 4.95 MB of debug/name/
+  producers/target_features metadata; **12,684,144 B of `lila_fn_*` AOT cart
+  code** (318 functions; 251 table entries; 342,985 lowered ops) inside the
+  13,792,960 B code section; 1,106,552 B engine/other code; 398,626 B data.
+  Linker dead-function stripping found no dead table entries: all 251 AOT
+  table entries are referenced by the dispatch table. A 200-tick profile
+  (`build/e8/prof.wasm`, call counters in `lila_aot_call`) found 121 functions
+  called = 9,989,568 B and 130 not called in that sample = 2,694,576 B; those
+  130 stay live for other inputs and the pinned cart. `--gc-sections` was
+  already the Zig default; an explicit `--gc-sections` rebuild is byte-identical.
+  Tuning tried: `zig cc -Oz` is normalized to `-Os` by the Zig driver (verified
+  `-###` passes `-Os` to cc1); giant generated C gave byte-identical object
+  hashes at `-Os/-Oz/-O2/-O3`. `-g0 -fstrip` + engine `ReleaseSmall` gave
+  13,777,948 B (code 13,377,137, data 387,746) but the same-page A/B tick test
+  measured new/old frame time 1.0806x and 1.0418x (combined 1.062x slower, >5%
+  on one round); rejected. `-g0 -fstrip` + `ReleaseFast` gave 14,205,279 B,
+  changed 1,051 B of engine code, and measured 1.0340x/1.0257x slower; rejected.
+  Final: keep E7 compile/link flags (`zig cc -Os -fno-builtin`; `zig build-exe
+  ... --gc-sections -O ReleaseFast`) and strip all section id 0 post-link in
+  `scripts/wasm_aot_build.py`; final code and data payloads are byte-identical
+  to E7 (`code_equal True`, `data_equal True`), so the tick machine code is
+  unchanged. Build cache key is new; default/trace wasm and cart untouched.
+  **Timing (nproc=4; shared-VM load swings dominate wall time):** before E7
+  `3246282a...` all 9 runs, `build/e8/before.log`: wall 167.449 s; loadavg
+  start `0.04 0.85 2.53`, end `7.43 4.09 3.50`; frame/nonGl/gl sums
+  128,914.9 / 120,372.9 / 8,542.0 ms; mean 54.26 / 50.66 ms/tick. After E8
+  `9a966dde...` all 9 runs, `build/e8/after.log`: wall 95.605 s; loadavg start
+  `1.49 2.76 3.42`, end `6.42 4.19 3.87`; sums 70,073.3 / 65,809.8 / 4,263.5
+  ms; mean 29.49 / 27.70 ms/tick. Raw ratios 0.544x frame / 0.547x nonGl /
+  0.571x wall (load-dominated; code bytes identical). Per-run frame/nonGl
+  ms/tick before -> after: r1 59.48/55.05 -> 30.90/29.09; r2 56.54/52.19 ->
+  25.79/23.99; r3 47.05/44.25 -> 26.04/24.41; r4 55.34/51.94 -> 29.66/27.95;
+  r5 52.34/48.97 -> 26.64/25.05; r6 56.34/52.45 -> 30.12/28.27; r7 46.52/
+  43.28 -> 33.53/31.15; r8 45.50/42.31 -> 31.81/29.87; r9 53.46/49.60 ->
+  29.15/27.30. Frozen checks unchanged: runs=9, ticks=2376, samples=70,
+  checks=1540, mismatches=0. **Same-load pair** (one browser, old E7 and new E8
+  pages stepped alternately, 120 ticks each): round 1 old 3319.2 ms / new
+  3100.5 ms (new/old time 0.9341x = 1.0705x faster), median tick 0.9849x;
+  round 2 old 3486.6 / new 3399.6 (0.9750x = 1.0256x faster), median tick
+  0.9365x. E8 is not slower than E7; no >5% speed drop.
+  **Floor:** the 1.1-1.5 MB target cannot be met with the native AOT cart linked.
+  Stripped engine-only glreal floor is ~1.5 MB (E6 stripped code 1,107,433 B +
+  data ~397,618 B), leaving no budget for 12,684,144 B of AOT code. The honest
+  all-AOT floor after removing custom sections is **14,204,228 B**. Dropping the
+  130 functions not called in the 200-tick sample would save at most ~2.69 MB;
+  keeping only the 29 per-frame-called functions (~4.33 MB) plus engine would be
+  ~5.8 MB but moves cold/other-input code to the interpreter (slower boot, less
+  native coverage), so it was not done. `ReleaseSmall` (13,777,948 B) fails the
+  5% speed gate. No fake smaller size.
+  **Gates on final `9a966dde...`:** `cargo test --release` 195 passed, 0 failed,
+  2 ignored (+459 passed other binary); `test_state_gate.sh` 90/90 hashes +
+  9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `test_turbo_diff_fuzz.sh` **PASS 9 FAIL 0** (9 runs/2376 ticks/70 samples/
+  1540 checks/0 mismatches, all 6 sabotage legs landed+killed, pins unchanged);
+  `test_browser_pages.sh` **PASS 182 FAIL 0 SKIP 0**, 16/16 sabotage legs
+  landed+killed, pixel parity **100.0000%** at frames 0/60/150 (196,608 px,
+  diff 0), max float ULP **1/2/8** <=8, structural call diffs 0 (this rerun
+  closes the E7 browser-gate open item); `test_turbo_rush_full.sh` **PASS 49
+  FAIL 0** (smoke 3 runs/280 ticks/17 samples/374 checks/0 mismatches; browser
+  oracle trajectory 2600/2600, 0 divergences; sabotage legs killed). Pins
+  unchanged: source HTML `b331a246...b396`, default wasm `fc9fc5e7...`, cart
+  `0c6058ae...`; no golden re-record; no gate assertions changed. Open: the
+  1.1-1.5 MB target is not reachable with all AOT functions native; reported
+  floor above.
