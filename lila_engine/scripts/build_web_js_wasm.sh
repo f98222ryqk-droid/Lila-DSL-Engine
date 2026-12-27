@@ -56,6 +56,21 @@ trap restore EXIT
 # ReleaseSmall so their bytes/pins do not change.
 OPT_FLAG="-O ReleaseSmall"
 if [ "$GLREAL" = "1" ]; then OPT_FLAG="-O ReleaseFast"; fi
+if [ "$GLREAL" = "1" ]; then
+    # Slice E7: the glreal wasm links the AOT-compiled Turbo Rush cart into the
+    # engine module (same memory/table/state bridge). The AOT build manages the
+    # engine_config profile itself, so restore ours first and rebuild it after.
+    restore
+    trap - EXIT
+    LILAC="${LILAC:-$ROOT/compiler/target/release/lilac}" ZIG="$ZIG" \
+        python3 "$ROOT/scripts/wasm_aot_build.py" --out "$OUT" >&2
+    if [ "$TRACE" = "1" ]; then
+        echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+trace+glreal AOT)"
+    else
+        echo "built $OUT ($(stat -c%s "$OUT") B, profile web_js+glreal AOT: mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535 domjs_glreal=1 + AOT cart)"
+    fi
+    exit 0
+fi
 # shellcheck disable=SC2086
 ( cd "$ROOT/runtime" && "$ZIG" build-exe src/wasm_domjs.zig -target wasm32-freestanding \
     -mcpu=generic+simd128 -fno-entry -rdynamic $OPT_FLAG -femit-bin="$OUT" ) >&2

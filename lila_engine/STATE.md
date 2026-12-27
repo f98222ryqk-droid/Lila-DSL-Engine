@@ -7431,3 +7431,31 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   (9 sabotage legs landed+killed); state 90/90 + 9/9; fp PASS; render ALL
   GREEN; cargo 195 passed/0 failed/2 ignored; turbo_rush_full PASS 49 FAIL 0
   (smoke 3 runs/280 ticks/17 samples/374 checks/0 mismatches, 12.286 s).
+
+- **Slice E7 (2026-12-27) — native WebAssembly (AOT) cart execution in the fuzzer**:
+  glreal wasm now links the `lilac aot` Turbo Rush cart (251 Tier-0 fns,
+  342,985 lowered ops) into the engine module (`runtime/src/wasm_domjs_aot.zig`,
+  `runtime/src/lila_aot_wasm_entry.c`); `web/js_cart.html` installs
+  `lila_cart_aot_install` before `lila_init`; build via
+  `scripts/build_web_js_wasm.sh --glreal` -> `scripts/wasm_aot_build.py`
+  (inline leaf FP/convert helpers `runtime/src/lila_aot_wasm_inline.h`,
+  2500-line straight-line function chunks, zig cc -Os + ReleaseFast link,
+  content-hash cache). Pins unchanged: source `b331a246...b396`, default wasm
+  `fc9fc5e7...`, cart `0c6058ae...`; generated AOT glreal wasm `3246282a...`
+  (19,152,732 B). Measurement (nproc=4): before E6 baseline wall 130.171 s
+  (loadavg start `0.38 0.29 0.17`, end `6.07 2.54 1.02`), frame/nonGl sums
+  102,535.7/97,167.0 ms; all-9 after wall 212.248 s (load start
+  `1.77 1.64 1.26`, end `8.81 5.40 2.85`), 163,751.0/152,691.4 ms (raw
+  0.626x/0.636x; load-dominated). Same-load pair r1/r2/r5 (340 ticks): pair 1
+  nonGl 18,043.0 -> 14,529.0 ms (1.242x), frame 19,189.6 -> 15,620.3 ms
+  (1.229x), wall 27.88 -> 23.78 s, load `4.91..5.80` -> `5.80..6.75`; pair 2
+  nonGl 16,294.2 -> 13,919.7 ms (1.171x), frame 17,280.3 -> 15,000.1 ms
+  (1.152x), wall 25.42 -> 23.98 s, load `6.75..6.76` -> `6.76..7.27`; honest
+  speedup 17-24% cart compute under equal load, raw all-9 swing is load.
+  Checks unchanged (9 runs, 2376 ticks, 70 samples, 1540 checks, 0 mismatches
+  on final AOT wasm); diff gate PASS 9 FAIL 0 (6 legs); browser gate PASS 182
+  FAIL 0 SKIP 0 (16/16 sabotage; pixel parity 100.0000% frames 0/60/150, max
+  1/2/8 ULP <=8); state 90/90 + 9/9; fp PASS; render ALL GREEN; cargo 195
+  passed/0 failed/2 ignored (+459 other bin); `test_turbo_rush_full.sh` PASS 49
+  FAIL 0 (smoke 3 runs/280 ticks/17 samples/374 checks/0 mismatches; built-cart
+  smoke uses interpreter fallback via the embedded cart identity guard).

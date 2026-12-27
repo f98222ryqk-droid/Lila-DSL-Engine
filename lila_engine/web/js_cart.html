@@ -140,7 +140,15 @@ function takeMask() {
 }
 
 // ---------------------------------------------------------------- boot
-let ex = null, w = 512, h = 384, framesRun = 0, jsActive = 0;
+let ex = null, w = 512, h = 384, framesRun = 0, jsActive = 0, aotInstalled = false, cartAotHash = null;
+function fnv1a64Bytes(bytes) {
+  let h = 0xcbf29ce484222325n;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= BigInt(bytes[i]);
+    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return h;
+}
 let rgba = null, scratch = 0;
 let wasmBytesCache = null, cartBytesCache = null;
 
@@ -305,6 +313,7 @@ function readState() {
     width: w,
     height: h,
     jsActive,
+    aot: aotInstalled === true,
     glReal: glReal === true,
     stateHash: stateHashHex(),
     glTrace: glTraceOn(),
@@ -399,6 +408,26 @@ async function initEngine() {
     "lila_js_dom_text", "lila_js_dom_class_count",
   ]) {
     if (!(need in ex)) fail(`wasm is missing export "${need}" — build web/lila_domjs.wasm with scripts/build_web_js_wasm.sh`);
+  }
+  // Slice E7: if the wasm carries the AOT cart hook, arm it before lila_init
+  // so init functions and every frame run as native WebAssembly functions.
+  // The interpreter fallback stays inside the same module for non-AOT ops.
+  aotInstalled = false;
+  if (typeof ex.lila_cart_aot_install === "function") {
+    let aotCompatible = true;
+    if (typeof ex.lila_cart_aot_cart_len === "function" &&
+        typeof ex.lila_cart_aot_cart_hash_lo === "function" &&
+        typeof ex.lila_cart_aot_cart_hash_hi === "function") {
+      if (cartAotHash === null) cartAotHash = fnv1a64Bytes(cartBytesCache);
+      aotCompatible = cartBytesCache.length === (ex.lila_cart_aot_cart_len() >>> 0) &&
+        Number(cartAotHash & 0xffffffffn) === (ex.lila_cart_aot_cart_hash_lo() >>> 0) &&
+        Number(cartAotHash >> 32n) === (ex.lila_cart_aot_cart_hash_hi() >>> 0);
+    }
+    if (aotCompatible) {
+      const rcAot = ex.lila_cart_aot_install();
+      if (rcAot !== 1) fail(`cart AOT install failed: rc=${rcAot}`);
+      aotInstalled = true;
+    }
   }
   const cartBytes = cartBytesCache;
   const blobPtr = ex.lila_blob_ptr();

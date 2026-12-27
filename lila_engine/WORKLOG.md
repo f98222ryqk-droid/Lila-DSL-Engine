@@ -1743,3 +1743,74 @@ Slice 12a is reset. The next attempt will be split into smaller slices.
   PASS 49 FAIL 0 (loadavg start `0.31 2.18 2.57`, end `0.58 1.77 2.64`;
   smoke leg 3 runs / 280 ticks / 17 samples / 374 checks / 0 mismatches,
   12.286 s).
+
+- **Slice E7 (2026-12-27) — native WebAssembly (AOT) cart execution in the fuzzer**:
+  The compare-host glreal wasm now links the AOT-compiled Turbo Rush cart into
+  the same module as the engine. `lilac aot turbo_rush/turbo_rush_html.lila`
+  emits 251 Tier-0 functions / 342,985 lowered opcodes (the rest fall back to
+  the same interpreter step); `runtime/src/wasm_domjs_aot.zig` imports
+  `wasm_domjs.zig` and exports `lila_cart_aot_install/uninstall`;
+  `runtime/src/lila_aot_wasm_entry.c` calls a native table entry and pops the
+  frame once (or calls `lila_run_interpreted` for Tier-1/missing entries, which
+  pops its own frame). `web/js_cart.html` installs the hook before `lila_init`
+  when the export exists and reports `aot` in readState. The deterministic
+  linear-arena state pointer, clock injection, pointer/touch/DOM-click hooks,
+  table and host bridge are unchanged. Build: `scripts/build_web_js_wasm.sh
+  --glreal` now calls `scripts/wasm_aot_build.py` (profile web_js+glreal,
+  mem_mb=8 max_fns=512 max_instr=400000 max_pool=65535 domjs_glreal=1):
+  patches the C runtime header to inline the hot leaf FP/convert helpers from
+  `runtime/src/lila_aot_wasm_inline.h` (exact ffast/canonF32 semantics),
+  splits giant straight-line C functions into <=2500-line chunk functions
+  (wrapper keeps fallthrough with negative returns; cross-chunk goto becomes
+  return-label routing), compiles with `zig cc -Os -fno-builtin` (freestanding
+  `runtime/src/aot_wasm_shim/string.h`), and links with
+  `zig build-exe src/wasm_domjs_aot.zig ... -O ReleaseFast`. Results cache by
+  content hash in `build/wasm_aot_cache`. Default `web/lila_domjs.wasm`
+  (`fc9fc5e7...`), trace build, original HTML (`b331a246...b396`) and cart
+  (`0c6058ae...`) are unchanged; generated AOT glreal wasm is
+  `3246282a...` (19,152,732 B). The build embeds the target cart's size and
+  FNV-1a-64 identity; `js_cart.html` arms AOT only when the loaded `.libyte`
+  matches it (committed cart: `aot:true`, state hash matches the interpreter;
+  a freshly rebuilt gate cart: `aot:false`, uses the same module's interpreter
+  fallback). This keeps the full-gate smoke leg that boots its own built cart
+  correct without weakening AOT for the pinned differential cart.
+  **Measurement (nproc=4; shared-VM load swings dominate wall time):**
+  before (E6 baseline, `build/turbo_diff_fuzz_e7/before.log`, interpreter
+  glreal `04c52de1...`, loadavg start `0.38 0.29 0.17`, end `6.07 2.54 1.02`):
+  wall 130,171 ms; frame/nonGl sums 102,535.7 / 97,167.0 ms.
+  after (all 9 runs, `build/turbo_diff_fuzz_e7/after.log`, AOT build
+  `41714bfa...`, loadavg start `1.77 1.64 1.26`, end `8.81 5.40 2.85`):
+  wall 212,248 ms; frame/nonGl sums 163,751.0 / 152,691.4 ms (raw 0.626x /
+  0.636x; load was about 2x higher and rising, so this pair does not isolate
+  the code change). Per-run frame ms/tick before -> after (nonGl in
+  parentheses): r1 28.200 -> 70.780 (26.845 -> 64.290); r2 33.795 -> 97.443
+  (32.276 -> 91.511); r3 33.520 -> 90.230 (31.939 -> 83.671); r4 48.179 ->
+  75.880 (45.725 -> 70.923); r5 29.528 -> 67.488 (28.099 -> 62.830); r6
+  43.046 -> 61.399 (40.743 -> 57.114); r7 42.999 -> 65.600 (40.504 ->
+  60.668); r8 48.549 -> 39.696 (45.571 -> 37.316); r9 43.330 -> 39.214
+  (40.824 -> 36.634). Frozen/stop-on-first checks unchanged: runs=9, ticks=2376,
+  samples=70, checks=1540, mismatches=0.
+  **Same-load pair** (old and AOT back to back, runs r1/r2/r5, 340 ticks):
+  pair 1 old loadavg `4.91 4.80 2.74` -> `5.80 5.02 2.87`: wall 27.88 s,
+  frame sum 19,189.6 ms, nonGl 18,043.0 ms; AOT loadavg `5.80 5.02 2.87` ->
+  `6.75 5.29 3.02`: wall 23.78 s, frame 15,620.3 ms, nonGl 14,529.0 ms
+  (frame 1.229x, nonGl 1.242x, wall 1.173x). Pair 2 old loadavg
+  `6.75 5.29 3.02` -> `6.76 5.40 3.11`: wall 25.42 s, frame 17,280.3 ms,
+  nonGl 16,294.2 ms; AOT loadavg `6.76 5.40 3.11` -> `7.27 5.61 3.24`: wall
+  23.98 s, frame 15,000.1 ms, nonGl 13,919.7 ms (frame 1.152x, nonGl 1.171x,
+  wall 1.060x). Honest read: under equal load the native AOT path cuts cart
+  frame compute about 17-24% (wall 6-17%); the all-9 after slowdown is shared-VM
+  load (loadavg 2-3x higher, +82 s wall), not the AOT code. Per-run after
+  values from that loaded run are reported as measured, not adjusted.
+  **Verification:** diff fuzz main runs=9 ticks=2376 samples=70 checks=1540
+  mismatches=0 on the final AOT wasm (`scripts/test_turbo_diff_fuzz.sh` PASS 9
+  FAIL 0, all 6 sabotage legs landed+killed, pins unchanged); pixel parity
+  100.0000% at frames 0, 60, 150 (`transpiled_pixels_real`, 196,608/196,608
+  pixels each, diff 0) and float budget <=8 ULP (measured max 1/2/8 ULP on
+  frames 0/60/150); browser gate PASS 182 FAIL 0 SKIP 0 with 16/16 sabotage
+  landed+killed; state gate 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh`
+  PASS; `render_gate.sh --strict` ALL GREEN; `cargo test --release` 195 passed,
+  0 failed, 2 ignored (plus 459 passed in the other test binary);
+  `test_turbo_rush_full.sh` PASS 49 FAIL 0 (smoke leg 3 runs / 280 ticks /
+  17 samples / 374 checks / 0 mismatches on the gate-built cart, which uses
+  the interpreter fallback; final diff gate on `3246282a...` PASS 9 FAIL 0).
