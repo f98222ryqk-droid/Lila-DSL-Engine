@@ -13,6 +13,7 @@ const CANON: u64 = 0x7FF8_0000_0000_0000;
 const SIGN: u64 = 0x8000_0000_0000_0000;
 const ABS: u64 = 0x7FFF_FFFF_FFFF_FFFF;
 const MASK52: u64 = 0x000F_FFFF_FFFF_FFFF;
+const MAGIC: f64 = 0x1.0p52;
 
 inline fn fb(x: u64) f64 {
     return @bitCast(x);
@@ -146,6 +147,57 @@ fn sqrtSmall(x: f64) f64 {
     return fb(bits);
 }
 
+inline fn ddDivF(a: DD, b: f64) DD {
+    const q1 = a.hi / b;
+    const p = twoProd(q1, b);
+    const r = ddSub(a, p);
+    const q2 = (r.hi + r.lo) / b;
+    return quickTwoSum(q1, q2);
+}
+
+/// sqrt(s) as a DD from a DD s in [1, 8]; one exact residual correction.
+inline fn sqrtDD(s: DD) DD {
+    const r0 = sqrtSmall(s.hi);
+    const p = twoProd(r0, r0);
+    const rem = ddSub(s, p);
+    const corr = ddDivF(rem, 2.0 * r0);
+    return ddAdd(dFrom(r0), corr);
+}
+
+/// Round d * 2^k (d positive DD, d.hi in [1,4)) correctly to f64 bits,
+/// including subnormal, zero and overflow boundaries.
+fn ddScaleRound(d: DD, k: i32) u64 {
+    if (d.hi == 0.0 and d.lo == 0.0) return 0;
+    const db = bf(d.hi);
+    const de: i32 = @as(i32, @intCast((db >> 52) & 0x7FF)) - 1023;
+    const res_e = de + k;
+    if (res_e <= -1023) {
+        const n = k + 1074;
+        if (n <= -3) return 0;
+        const hi = ldexpF(d.hi, n);
+        const lo = if (d.lo != 0.0) ldexpF(d.lo, n) else 0.0;
+        const s = hi + MAGIC;
+        const t = s - MAGIC;
+        const rem = (hi - t) + lo;
+        var units: u64 = bf(s) & MASK52;
+        if (rem > 0.5) {
+            units += 1;
+        } else if (rem < -0.5) {
+            units -= 1;
+        } else if (rem == 0.5 or rem == -0.5) {
+            if ((units & 1) != 0) {
+                if (rem > 0.0) units += 1 else units -= 1;
+            }
+        }
+        return units;
+    }
+    const v = d.hi + d.lo;
+    const out = ldexpF(v, k);
+    const ob = bf(out);
+    if (isNanBits(ob)) return CANON;
+    return ob;
+}
+
 /// hypot(x, y): no overflow/underflow; hypot(inf, NaN) = +inf;
 /// canonical NaN when either input is NaN and neither is infinite.
 pub fn hypotF64(xb: u64, yb: u64) u64 {
@@ -168,20 +220,8 @@ pub fn hypotF64(xb: u64, yb: u64) u64 {
     const a = ldexpF(fb(a_bits), -ea);
     const b = ldexpF(fb(b_bits), -ea);
     const sdd = ddAdd(twoProd(a, a), twoProd(b, b));
-    const sh = sdd.hi;
-    const r0 = sqrtSmall(sh);
-    // sqrt(sh + sl) ~ sqrt(sh) + sl/(2*sqrt(sh)); approximate 1/sqrt(sh)
-    var g: f64 = 0.5;
-    var gi: usize = 0;
-    while (gi < 6) : (gi += 1) {
-        const g2 = g * g;
-        g = g * ff.fmaRaw64(-0.5 * sh, g2, 1.5);
-    }
-    const r = r0 + 0.5 * sdd.lo * g;
-    const out = ldexpF(r, ea);
-    const ob = bf(out);
-    if (isNanBits(ob)) return CANON;
-    return ob;
+    const r = sqrtDD(sdd);
+    return ddScaleRound(r, ea);
 }
 
 /// cbrt(x): odd function, cbrt(+-0)=+-0, cbrt(+-inf)=+-inf,

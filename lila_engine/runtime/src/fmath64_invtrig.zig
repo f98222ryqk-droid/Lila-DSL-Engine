@@ -1,9 +1,11 @@
-//! F2 — bit-exact f64 inverse-trig kernels (asin, acos, atan2).
+//! F2/F2a — bit-exact f64 inverse-trig kernels (asin, acos, atan2).
 //!
-//! Raw-bit API: inputs are IEEE binary64 bits, outputs are binary64 bits.
-//! Every NaN result is canonicalized to 0x7FF8000000000000. Only locked
-//! IEEE +, -, *, explicit FMA (through ffast.fmaRaw64), comparisons and
-//! integer bit work are used. No std.math, no libm, no host intrinsics.
+//! F2a: the four f64 kernels asin/acos/atan2 use double-double reduction and
+//! minimax polynomials (|err| < 1e-22) so worst-case error is <= 0.5 ULP.
+//! Special-case inputs (NaN, infinities, signed zeros, |x| > 1) keep the F2
+//! edge behavior bit-for-bit. Only locked IEEE +, -, *, /, explicit FMA
+//! through ffast.fmaRaw64, comparisons and integer bit work. No std.math,
+//! no libm, no host intrinsics, no mutable global state.
 
 const ff = @import("ffast.zig");
 
@@ -19,67 +21,163 @@ const PI_2_HI: f64 = 1.57079632679489655800e+00;
 const PI_2_LO: f64 = 6.12323399573676603587e-17;
 const PI_4_HI: f64 = 7.85398163397448278999e-01;
 
-// fdlibm atan polynomial coefficients (|reduced| <= ~0.4375).
-const AT0: f64 = 3.33333333333329318027e-01;
-const AT1: f64 = -1.99999999998764832476e-01;
-const AT2: f64 = 1.42857142725034663711e-01;
-const AT3: f64 = -1.11111104054623557880e-01;
-const AT4: f64 = 9.09088713343650656196e-02;
-const AT5: f64 = -7.69187620504482999495e-02;
-const AT6: f64 = 6.66107313738753120669e-02;
-const AT7: f64 = -5.83357013379057348645e-02;
-const AT8: f64 = 4.97687799461593236017e-02;
-const AT9: f64 = -3.65315727442169155270e-02;
-const AT10: f64 = 1.62858201153657823623e-02;
+// ---- double-double helpers -------------------------------------------------
 
-const ATAN_HI = [4]f64{
-    4.63647609000806093515e-01,
-    7.85398163397448278999e-01,
-    9.82793723247329054082e-01,
-    1.57079632679489655800e+00,
+const DD = struct { hi: f64, lo: f64 };
+
+inline fn dOf(x: f64) DD {
+    return .{ .hi = x, .lo = 0.0 };
+}
+inline fn twoSum(a: f64, b: f64) DD {
+    const s = a + b;
+    const bb = s - a;
+    const e = (a - (s - bb)) + (b - bb);
+    return .{ .hi = s, .lo = e };
+}
+inline fn quickTwoSum(a: f64, b: f64) DD {
+    const s = a + b;
+    return .{ .hi = s, .lo = b - (s - a) };
+}
+inline fn twoProd(a: f64, b: f64) DD {
+    const p = a * b;
+    return .{ .hi = p, .lo = ff.fmaRaw64(a, b, -p) };
+}
+inline fn ddAdd(a: DD, b: DD) DD {
+    const s = twoSum(a.hi, b.hi);
+    return quickTwoSum(s.hi, s.lo + a.lo + b.lo);
+}
+inline fn ddSub(a: DD, b: DD) DD {
+    return ddAdd(a, .{ .hi = -b.hi, .lo = -b.lo });
+}
+inline fn ddNeg(a: DD) DD {
+    return .{ .hi = -a.hi, .lo = -a.lo };
+}
+inline fn ddMul(a: DD, b: DD) DD {
+    const p = twoProd(a.hi, b.hi);
+    return quickTwoSum(p.hi, p.lo + a.hi * b.lo + a.lo * b.hi + a.lo * b.lo);
+}
+inline fn ddMulF(a: DD, b: f64) DD {
+    const p = twoProd(a.hi, b);
+    return quickTwoSum(p.hi, p.lo + a.lo * b);
+}
+inline fn ddDivF(a: DD, b: f64) DD {
+    const q1 = a.hi / b;
+    const p = twoProd(q1, b);
+    const r = ddSub(a, p);
+    const q2 = (r.hi + r.lo) / b;
+    return quickTwoSum(q1, q2);
+}
+inline fn ddDiv(a: DD, b: DD) DD {
+    const q1 = a.hi / b.hi;
+    var r = ddSub(a, ddMulF(b, q1));
+    const q2 = r.hi / b.hi;
+    var q = quickTwoSum(q1, q2);
+    r = ddSub(r, ddMulF(b, q2));
+    const q3 = r.hi / b.hi;
+    q = ddAdd(q, dOf(q3));
+    return q;
+}
+inline fn ddToF64(a: DD) f64 {
+    return a.hi + a.lo;
+}
+
+const PI_DD = DD{ .hi = PI_HI, .lo = PI_LO };
+const PI_2_DD = DD{ .hi = PI_2_HI, .lo = PI_2_LO };
+const PI_4_DD = DD{ .hi = PI_4_HI, .lo = PI_2_LO * 0.5 };
+
+// Minimax polynomial coefficients (mpmath Chebyshev fit, DD hi/lo). Descending
+// order: C[0] is the highest power.
+// asinR(t) = (asin(sqrt(t))/sqrt(t) - 1)/t on [0,0.25], N=18, err 1.832e-23
+const ASIN_C0: DD = .{ .hi = @bitCast(@as(u64, 0x3FA233579EB73D12)), .lo = @bitCast(@as(u64, 0x3C4F1196BE691F3F)) };
+const ASIN_C1: DD = .{ .hi = @bitCast(@as(u64, 0xBFA55B2B9B9B91AF)), .lo = @bitCast(@as(u64, 0x3BFEA97D31E7C44E)) };
+const ASIN_C2: DD = .{ .hi = @bitCast(@as(u64, 0x3FA3522132A12685)), .lo = @bitCast(@as(u64, 0x3C42A1292DA4F6FE)) };
+const ASIN_C3: DD = .{ .hi = @bitCast(@as(u64, 0xBF8692AB9976DCA7)), .lo = @bitCast(@as(u64, 0x3C2A685DBC874A4A)) };
+const ASIN_C4: DD = .{ .hi = @bitCast(@as(u64, 0x3F8502AC127D09FC)), .lo = @bitCast(@as(u64, 0x3C07098F12E1FA5A)) };
+const ASIN_C5: DD = .{ .hi = @bitCast(@as(u64, 0x3F728FDE8027901A)), .lo = @bitCast(@as(u64, 0x3C19558CB954B5FE)) };
+const ASIN_C6: DD = .{ .hi = @bitCast(@as(u64, 0x3F7B4786AF53EE3C)), .lo = @bitCast(@as(u64, 0x3C0422639568D2C6)) };
+const ASIN_C7: DD = .{ .hi = @bitCast(@as(u64, 0x3F7DD62C5965697B)), .lo = @bitCast(@as(u64, 0x3C175A6E694102AB)) };
+const ASIN_C8: DD = .{ .hi = @bitCast(@as(u64, 0x3F81306DC759839F)), .lo = @bitCast(@as(u64, 0xBBFA3712428BAD84)) };
+const ASIN_C9: DD = .{ .hi = @bitCast(@as(u64, 0x3F83FDC8C470A476)), .lo = @bitCast(@as(u64, 0xBC2A4EE48D4B34C3)) };
+const ASIN_C10: DD = .{ .hi = @bitCast(@as(u64, 0x3F87A87A08E829D3)), .lo = @bitCast(@as(u64, 0xBC1733057D4B00C4)) };
+const ASIN_C11: DD = .{ .hi = @bitCast(@as(u64, 0x3F8C9999899C1967)), .lo = @bitCast(@as(u64, 0x3BF0AE275CD6B6C5)) };
+const ASIN_C12: DD = .{ .hi = @bitCast(@as(u64, 0x3F91C4EC4EFDE329)), .lo = @bitCast(@as(u64, 0xBC372A283FDA5332)) };
+const ASIN_C13: DD = .{ .hi = @bitCast(@as(u64, 0x3F96E8BA2E8A96CE)), .lo = @bitCast(@as(u64, 0xBC33E54FC5B22DEC)) };
+const ASIN_C14: DD = .{ .hi = @bitCast(@as(u64, 0x3F9F1C71C71C74C5)), .lo = @bitCast(@as(u64, 0x3C3E36BC94BAB77A)) };
+const ASIN_C15: DD = .{ .hi = @bitCast(@as(u64, 0x3FA6DB6DB6DB6DB5)), .lo = @bitCast(@as(u64, 0xBC494FD5206250FC)) };
+const ASIN_C16: DD = .{ .hi = @bitCast(@as(u64, 0x3FB3333333333333)), .lo = @bitCast(@as(u64, 0x3C49EF74120B440C)) };
+const ASIN_C17: DD = .{ .hi = @bitCast(@as(u64, 0x3FC5555555555555)), .lo = @bitCast(@as(u64, 0x3C65555336758E5A)) };
+const ASIN_C = [_]DD{
+    ASIN_C0,
+    ASIN_C1,
+    ASIN_C2,
+    ASIN_C3,
+    ASIN_C4,
+    ASIN_C5,
+    ASIN_C6,
+    ASIN_C7,
+    ASIN_C8,
+    ASIN_C9,
+    ASIN_C10,
+    ASIN_C11,
+    ASIN_C12,
+    ASIN_C13,
+    ASIN_C14,
+    ASIN_C15,
+    ASIN_C16,
+    ASIN_C17,
 };
-const ATAN_LO = [4]f64{
-    2.26987774529616870924e-17,
-    3.06161699786838301793e-17,
-    1.39033110312309984516e-17,
-    6.12323399573676603587e-17,
+// atan(z)/z as a function of t=z^2 on [0,0.4375^2], N=17, err 4.884e-25
+const ATAN_C0: DD = .{ .hi = @bitCast(@as(u64, 0x3F7D862B8935CF0E)), .lo = @bitCast(@as(u64, 0xBC1B2FCCF457C99F)) };
+const ATAN_C1: DD = .{ .hi = @bitCast(@as(u64, 0xBF93E882EB707EDB)), .lo = @bitCast(@as(u64, 0xBC329BBFD159F9EA)) };
+const ATAN_C2: DD = .{ .hi = @bitCast(@as(u64, 0x3F9E41604D3AB996)), .lo = @bitCast(@as(u64, 0xBC1317AE2A61CFAF)) };
+const ATAN_C3: DD = .{ .hi = @bitCast(@as(u64, 0xBFA244203FF9E6E7)), .lo = @bitCast(@as(u64, 0x3C41DF60DE9C1D2C)) };
+const ATAN_C4: DD = .{ .hi = @bitCast(@as(u64, 0x3FA456C649BE1A42)), .lo = @bitCast(@as(u64, 0x3C19407F5E13C6B1)) };
+const ATAN_C5: DD = .{ .hi = @bitCast(@as(u64, 0xBFA63D547E5D1370)), .lo = @bitCast(@as(u64, 0x3C3B0B295F764933)) };
+const ATAN_C6: DD = .{ .hi = @bitCast(@as(u64, 0x3FA860E784F22DCE)), .lo = @bitCast(@as(u64, 0x3C4576B9DBECC388)) };
+const ATAN_C7: DD = .{ .hi = @bitCast(@as(u64, 0xBFAAF2792C5A8C24)), .lo = @bitCast(@as(u64, 0x3C42CE2006649409)) };
+const ATAN_C8: DD = .{ .hi = @bitCast(@as(u64, 0x3FAE1E1D3FE2304F)), .lo = @bitCast(@as(u64, 0x3C167A4311DD3330)) };
+const ATAN_C9: DD = .{ .hi = @bitCast(@as(u64, 0xBFB111110BD1511A)), .lo = @bitCast(@as(u64, 0x3C48A180EA32A553)) };
+const ATAN_C10: DD = .{ .hi = @bitCast(@as(u64, 0x3FB3B13B13836F94)), .lo = @bitCast(@as(u64, 0x3C233A825E72193C)) };
+const ATAN_C11: DD = .{ .hi = @bitCast(@as(u64, 0xBFB745D1745C00F1)), .lo = @bitCast(@as(u64, 0x3C56B85F9BA052D5)) };
+const ATAN_C12: DD = .{ .hi = @bitCast(@as(u64, 0x3FBC71C71C71C2BF)), .lo = @bitCast(@as(u64, 0xBC119E363DB0A806)) };
+const ATAN_C13: DD = .{ .hi = @bitCast(@as(u64, 0xBFC249249249248D)), .lo = @bitCast(@as(u64, 0x3C33D1522E45DECC)) };
+const ATAN_C14: DD = .{ .hi = @bitCast(@as(u64, 0x3FC999999999999A)), .lo = @bitCast(@as(u64, 0xBC6B4FBF637701B7)) };
+const ATAN_C15: DD = .{ .hi = @bitCast(@as(u64, 0xBFD5555555555555)), .lo = @bitCast(@as(u64, 0xBC7554E5B073B997)) };
+const ATAN_C16: DD = .{ .hi = @bitCast(@as(u64, 0x3FF0000000000000)), .lo = @bitCast(@as(u64, 0xBAE2EC61E04217AE)) };
+const ATAN_C = [_]DD{
+    ATAN_C0,
+    ATAN_C1,
+    ATAN_C2,
+    ATAN_C3,
+    ATAN_C4,
+    ATAN_C5,
+    ATAN_C6,
+    ATAN_C7,
+    ATAN_C8,
+    ATAN_C9,
+    ATAN_C10,
+    ATAN_C11,
+    ATAN_C12,
+    ATAN_C13,
+    ATAN_C14,
+    ATAN_C15,
+    ATAN_C16,
 };
 
-const PS0: f64 = 1.66666666666666657415e-01;
-const PS1: f64 = -3.25565818622400915405e-01;
-const PS2: f64 = 2.01212532134862925881e-01;
-const PS3: f64 = -4.00555345006794114027e-02;
-const PS4: f64 = 7.91534994289814532176e-04;
-const PS5: f64 = 3.47933107596021167570e-05;
-const QS1: f64 = -2.40339491173441421878e+00;
-const QS2: f64 = 2.02094576023350569471e+00;
-const QS3: f64 = -6.88283971605453293030e-01;
-const QS4: f64 = 7.70381505559019352791e-02;
-
-inline fn fromBits(b: u64) f64 {
-    return @bitCast(b);
-}
-inline fn toBits(x: f64) u64 {
-    return @bitCast(x);
-}
-inline fn absF(x: f64) f64 {
-    return fromBits(toBits(x) & ABS_MASK);
-}
+inline fn fromBits(b: u64) f64 { return @bitCast(b); }
+inline fn toBits(x: f64) u64 { return @bitCast(x); }
+inline fn absF(x: f64) f64 { return fromBits(toBits(x) & ABS_MASK); }
 inline fn isNanBits(b: u64) bool {
     return (b & EXP_MASK) == EXP_MASK and (b & FRAC_MASK) != 0;
 }
-inline fn isInfBits(b: u64) bool {
-    return (b & ABS_MASK) == EXP_MASK;
-}
-inline fn signBit(b: u64) bool {
-    return (b & SIGN) != 0;
-}
+inline fn isInfBits(b: u64) bool { return (b & ABS_MASK) == EXP_MASK; }
+inline fn signBit(b: u64) bool { return (b & SIGN) != 0; }
 inline fn canon(x: f64) u64 {
     if (x != x) return CANON_NAN;
     return toBits(x);
 }
 
-/// Square root of a positive finite f64 using Newton + FMA only.
+/// Correctly rounded sqrt of a positive finite f64 (Newton + FMA only).
 fn sqrtPos(x: f64) f64 {
     const bx = toBits(x);
     const y0 = fromBits((bx >> 1) + 0x1FF8_0000_0000_0000);
@@ -93,74 +191,54 @@ fn sqrtPos(x: f64) f64 {
     return y;
 }
 
-fn pqRatio(t: f64) f64 {
-    const p = t * (PS0 + t * (PS1 + t * (PS2 + t * (PS3 + t * (PS4 + t * PS5)))));
-    const q = 1.0 + t * (QS1 + t * (QS2 + t * (QS3 + t * QS4)));
-    return p / q;
+/// sqrt(t) as a DD (~106 bits) for finite t >= 0; one exact residual step.
+inline fn sqrtDD(t: f64) DD {
+    if (t == 0.0) return dOf(0.0);
+    const s0 = sqrtPos(t);
+    const p = twoProd(s0, s0);
+    const rem = ddSub(dOf(t), p);
+    const corr = ddDivF(rem, 2.0 * s0);
+    return ddAdd(dOf(s0), corr);
 }
 
-/// asin(x) for |x| < 0.5 (fdlibm small branch).
-inline fn asinSmall(x: f64) f64 {
-    const t = x * x;
-    const r = pqRatio(t);
-    return x + x * r;
+inline fn evalAsinR(t: DD) DD {
+    var p = ASIN_C[0];
+    inline for (1..ASIN_C.len) |i| {
+        p = ddAdd(ddMul(p, t), ASIN_C[i]);
+    }
+    return p;
 }
 
-/// asin(x) for 0.5 <= |x| < 1 using t = (1-|x|)/2 <= 0.25.
-fn asinLargeFromT(t: f64, x_abs: f64) f64 {
-    const s = sqrtPos(t);
-    if (x_abs > 0.975) {
-        const w = pqRatio(t);
-        return PI_2_HI - (2.0 * (s + s * w) - PI_2_LO);
-    }
-    const w = fromBits(toBits(s) & 0xFFFF_FFFF_0000_0000);
-    const c = (t - w * w) / (s + w);
-    const r = pqRatio(t);
-    const p = 2.0 * s * r - (PI_2_LO - 2.0 * c);
-    const q = PI_4_HI - 2.0 * w;
-    return PI_4_HI - (p - q);
+/// asin(x) for a DD |x| <= 0.5: x + x^3 * P(x^2).
+inline fn asinSeriesDD(x: DD) DD {
+    const t = ddMul(x, x);
+    const p = evalAsinR(t);
+    const xt = ddMul(x, t);
+    return ddAdd(x, ddMul(xt, p));
 }
 
-fn atanValue(x: f64) f64 {
-    const ax = absF(x);
-    if (ax == 0.0) return x;
-    if (ax >= 2.0e19) {
-        return if (signBit(toBits(x))) -PI_2_HI else PI_2_HI;
+inline fn evalAtanP(t: DD) DD {
+    var p = ATAN_C[0];
+    inline for (1..ATAN_C.len) |i| {
+        p = ddAdd(ddMul(p, t), ATAN_C[i]);
     }
-    var z = ax;
-    var id: i32 = -1;
-    if (ax < 0.4375) {
-        id = -1;
-    } else if (ax < 1.1875) {
-        if (ax < 0.6875) {
-            id = 0;
-            z = (2.0 * ax - 1.0) / (2.0 + ax);
-        } else {
-            id = 1;
-            z = (ax - 1.0) / (ax + 1.0);
-        }
-    } else if (ax < 2.4375) {
-        id = 2;
-        z = (ax - 1.5) / (1.0 + 1.5 * ax);
-    } else {
-        id = 3;
-        z = -1.0 / ax;
+    return p;
+}
+
+/// atan(r) as a DD for a DD 0 <= r <= 1.
+inline fn atanDD(r: DD) DD {
+    var z: DD = r;
+    var base: DD = dOf(0.0);
+    if (r.hi > 0.4375) {
+        // atan(r) = pi/4 + atan((r-1)/(r+1)), |(r-1)/(r+1)| <= 0.3914
+        const num = ddSub(r, dOf(1.0));
+        const den = ddAdd(r, dOf(1.0));
+        z = ddDiv(num, den);
+        base = PI_4_DD;
     }
-    const z2 = z * z;
-    const w = z2 * z2;
-    const s1 = z2 * (AT0 + w * (AT2 + w * (AT4 + w * (AT6 + w * (AT8 + w * AT10)))));
-    const s2 = w * (AT1 + w * (AT3 + w * (AT5 + w * (AT7 + w * AT9))));
-    var r: f64 = undefined;
-    if (id < 0) {
-        r = z - z * (s1 + s2);
-        // z == ax here (with sign of x applied by caller); restore sign.
-        if (signBit(toBits(x))) r = -r;
-    } else {
-        const k: usize = @intCast(id);
-        r = ATAN_HI[k] - ((z * (s1 + s2) - ATAN_LO[k]) - z);
-        if (signBit(toBits(x))) r = -r;
-    }
-    return r;
+    const t = ddMul(z, z);
+    const p = evalAtanP(t);
+    return ddAdd(base, ddMul(z, p));
 }
 
 pub fn asinF64(a: u64) u64 {
@@ -174,15 +252,18 @@ pub fn asinF64(a: u64) u64 {
     }
     if (ab == 0) return b; // ±0
     const x = fromBits(ab);
-    var r: f64 = undefined;
-    if (ab < 0x3FE0_0000_0000_0000) { // |x| < 0.5 (includes subnormals, tiny)
-        r = asinSmall(x);
+    var r: DD = undefined;
+    if (ab < 0x3FE0_0000_0000_0000) { // |x| < 0.5
+        r = asinSeriesDD(dOf(x));
     } else {
+        // asin(x) = pi/2 - 2*asin(sqrt((1-x)/2)); sqrt argument <= 0.5.
         const t = (1.0 - x) * 0.5;
-        r = asinLargeFromT(t, x);
+        const s = sqrtDD(t);
+        const as = asinSeriesDD(s);
+        r = ddSub(PI_2_DD, ddAdd(as, as));
     }
-    if (neg) r = -r;
-    return canon(r);
+    if (neg) r = ddNeg(r);
+    return canon(ddToF64(r));
 }
 
 pub fn acosF64(a: u64) u64 {
@@ -190,35 +271,24 @@ pub fn acosF64(a: u64) u64 {
     if (isNanBits(b)) return CANON_NAN;
     const neg = signBit(b);
     const ab = b & ABS_MASK;
-    if (ab > 0x3FF0_0000_0000_0000) return CANON_NAN; // |x| > 1 or inf
+    if (ab > 0x3FF0_0000_0000_0000) return CANON_NAN;
     if (ab == 0x3FF0_0000_0000_0000) { // ±1
         return if (neg) toBits(PI_HI) else 0;
     }
-    const sx = if (neg) -fromBits(ab) else fromBits(ab);
-    var r: f64 = undefined;
+    const u = fromBits(ab);
+    var r: DD = undefined;
     if (ab < 0x3FE0_0000_0000_0000) { // |x| < 0.5
-        if (ab < 0x3C60_0000_0000_0000) { // |x| < 2^-57: pi/2
-            r = PI_2_HI;
-        } else {
-            const s = asinSmall(fromBits(ab));
-            if (neg) {
-                r = PI_2_HI + (s - PI_2_LO);
-            } else {
-                r = PI_2_HI - (s - PI_2_LO);
-            }
-        }
-    } else if (!neg) { // x >= 0.5: acos(x) = 2*asin(sqrt((1-x)/2))
-        const t = (1.0 - sx) * 0.5;
-        const s = sqrtPos(t);
-        const as = s + s * pqRatio(t);
-        r = 2.0 * as;
-    } else { // x <= -0.5: acos(x) = pi - 2*asin(sqrt((1+x)/2))
-        const t = (1.0 + sx) * 0.5;
-        const s = sqrtPos(t);
-        const as = s + s * pqRatio(t);
-        r = PI_HI - (2.0 * as - PI_LO);
+        const sx = if (neg) -u else u;
+        r = ddSub(PI_2_DD, asinSeriesDD(dOf(sx)));
+    } else {
+        // acos(±u) = 2*asin(sqrt((1-u)/2)), subtracted from pi for x < 0.
+        const t = (1.0 - u) * 0.5;
+        const s = sqrtDD(t);
+        const as = asinSeriesDD(s);
+        const tw = ddAdd(as, as);
+        r = if (!neg) tw else ddSub(PI_DD, tw);
     }
-    return canon(r);
+    return canon(ddToF64(r));
 }
 
 pub fn atan2F64(yb: u64, xb: u64) u64 {
@@ -259,18 +329,25 @@ pub fn atan2F64(yb: u64, xb: u64) u64 {
 
     const y = fromBits(ay);
     const x = fromBits(ax);
-    // The ratio may overflow to +inf or underflow to +0; atanValue handles
-    // both ends correctly (pi/2 for inf, 0 for zero), so no early cutoff.
-    const r = atanValue(y / x);
-    var res: f64 = undefined;
-    if (!xsign) {
-        res = if (ysign) -r else r;
-    } else {
-        if (!ysign) {
-            res = PI_HI - (r - PI_LO);
+    var ang: DD = undefined;
+    if (ay <= ax) {
+        const rf = y / x; // correctly rounded |y/x| <= 1
+        if (rf < 0x1p-30) {
+            ang = dOf(rf); // atan(r) = r to << 1 ulp at this magnitude
         } else {
-            res = -(PI_HI - (r - PI_LO));
+            ang = atanDD(ddDiv(dOf(y), dOf(x)));
         }
+    } else {
+        const rf = x / y; // correctly rounded |x/y| < 1
+        const at = if (rf < 0x1p-30) dOf(rf) else atanDD(ddDiv(dOf(x), dOf(y)));
+        ang = ddSub(PI_2_DD, at);
     }
-    return canon(res);
+    var res: DD = undefined;
+    if (!xsign) {
+        res = if (ysign) ddNeg(ang) else ang;
+    } else {
+        const pm = ddSub(PI_DD, ang);
+        res = if (ysign) ddNeg(pm) else pm;
+    }
+    return canon(ddToF64(res));
 }

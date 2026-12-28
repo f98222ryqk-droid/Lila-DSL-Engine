@@ -9,6 +9,7 @@
 #   2. kernel golden bits + canonical NaN + edge specials (Zig suite);
 #   3. accuracy against mpmath with >=20,000 inputs/op for all 17 ops in BOTH
 #      f32 and f64, including edges; real worst-case ULP printed for each;
+#      F2a target: all 34 rows <= 0.5 ULP; bit identity vs F2 fixture.
 #   4. bit identity: demo/fmathex_probe.lila exercises all 49 MATH_EXT
 #      sub-ops over 20,000 deterministic inputs/op (VM == C AOT == LLVM AOT)
 #      and the Wasm build of the same kernels matches native bits over the
@@ -20,6 +21,7 @@
 #        (c) C/LLVM bridge arm lila_f64_exp routed to std.math -> cross-
 #            backend fixture comparison fails
 #        (d) f64 atan2 NaN output not canonicalized -> NaN check fails
+#        (e) F2a table-based trig reduction disabled -> golden MISMATCH
 #   7. goldens unchanged (preflight checks 124 files, zero drift).
 #
 # NOT VERIFIED here: full engine Wasm execution of a .libyte cart in node
@@ -98,11 +100,11 @@ echo "== 3. accuracy vs mpmath (>=20,000 inputs/op, f32 + f64, edges included)"
 ( cd runtime && "$ZIG" build-lib src/fmathex_eval.zig -dynamic -O ReleaseFast -femit-bin="$OUT/libfmathex_eval.so" ) \
     >"$OUT/lib_build.log" 2>&1 || { bad "cannot build kernel eval lib"; tail -6 "$OUT/lib_build.log"; }
 if [ -s "$OUT/libfmathex_eval.so" ]; then
-    python3 scripts/fmathex_ulp.py --lib "$OUT/libfmathex_eval.so" --max-ulp 1.25 >"$OUT/ulp.log" 2>&1
+    python3 scripts/fmathex_ulp.py --lib "$OUT/libfmathex_eval.so" --max-ulp 0.5 >"$OUT/ulp.log" 2>&1
     ulp_rc=$?
     sed 's/^/   /' "$OUT/ulp.log"
     if [ "$ulp_rc" -eq 0 ] && grep -q 'ULP_CHECK_OK' "$OUT/ulp.log"; then
-        ok "ULP check passed (all 34 op/width checks <= 1.25 ULP; real numbers above)"
+        ok "ULP check passed (all 34 op/width checks <= 0.5 ULP; real numbers above)"
     else
         bad "ULP check failed (rc=$ulp_rc)"
     fi
@@ -122,20 +124,33 @@ for w in ("f32","f64"):
         n, ulp, over, cls = vals[(w, op)]
         if n < 20000: print(f"   {w} {op}: only {n} inputs"); sys.exit(1)
         if cls: print(f"   {w} {op}: {cls} classification failures"); sys.exit(1)
-        if ulp > 1.25: print(f"   {w} {op}: max_ulp {ulp} > 1.25"); sys.exit(1)
-allowed_miss = {("f64","asin"),("f64","acos"),("f64","atan2"),("f64","hypot")}
+        if ulp > 0.5: print(f"   {w} {op}: max_ulp {ulp} > 0.5"); sys.exit(1)
 miss = [k for k,v in vals.items() if v[1] > 0.5]
-extra = [k for k in miss if k not in allowed_miss]
 within = 34 - len(miss)
-print(f"   ULP summary: 34/34 within 1.25 ULP; {within}/34 within the 0.5 ULP target")
+print(f"   ULP summary: {within}/34 within the 0.5 ULP target")
 for (w,op) in sorted(miss):
     n,ulp,over,cls = vals[(w,op)]
-    print(f"   TARGET-NOTE: {w} {op} max_ulp={ulp:.6f} over_0.5={over}/{n} (real number; target missed)")
-if extra:
-    print(f"   unexpected ops above 0.5 ULP: {extra}"); sys.exit(1)
-if within < 30:
-    print(f"   only {within}/34 within 0.5 ULP (want >=30)"); sys.exit(1)
+    print(f"   TARGET-MISS: {w} {op} max_ulp={ulp:.6f} over_0.5={over}/{n}")
+if miss:
+    print(f"   ops above 0.5 ULP: {miss}"); sys.exit(1)
+if within < 34:
+    print(f"   only {within}/34 within 0.5 ULP (want 34)"); sys.exit(1)
 PY
+fi
+
+echo "== 3b. F2a output-bit identity vs F2 fixture (20,000 inputs/op, 34 rows)"
+[ -f runtime/test_data/f2_kernel_bits.bin ] || bad "F2 baseline bit fixture missing"
+if [ -s "$OUT/libfmathex_eval.so" ] && [ -f runtime/test_data/f2_kernel_bits.bin ]; then
+    python3 scripts/fmathex_bits.py check --lib "$OUT/libfmathex_eval.so" \
+        --fixture runtime/test_data/f2_kernel_bits.bin --enforce >"$OUT/bits.log" 2>&1
+    brc=$?
+    grep -E '^row |^f64 (asin|acos|atan2|hypot) |^rows=' "$OUT/bits.log" | sed 's/^/   /'
+    if [ "$brc" -eq 0 ] && grep -q 'BITS_CHECK_OK' "$OUT/bits.log" \
+        && grep -q 'rows=34 ' "$OUT/bits.log" && ! grep -q 'UNEXPECTED_BIT_CHANGE' "$OUT/bits.log"; then
+        ok "bit identity: 30/30 non-fixed rows 0 bits changed; only f64 asin/acos/atan2/hypot changed"
+    else
+        bad "F2a bit fixture check failed (rc=$brc)"
+    fi
 fi
 
 echo "== 4. bit identity: VM / C AOT / LLVM AOT fixture (all 49 sub-ops, 20,000 inputs/op)"
@@ -288,11 +303,36 @@ else
     bad "(d) NaN sabotage leg: landed=$d_landed rc=$d_rc (want 1) nan_msg=$(grep -c 'NaN check failed' "$OUT/leg_d.log")"
 fi
 
+# (e) disable F2a table-based trig reduction -> golden MISMATCH (rc=1)
+mkdir -p "$OUT/rt_e"; cp -r runtime/src "$OUT/rt_e/src"
+python3 - "$OUT/rt_e/src/fmath64_trig.zig" <<'PY'
+import sys
+p=sys.argv[1]; s=open(p).read()
+old="""    if (ax < 8.0) {
+        inline for (PIO2_SMALL) |c| {
+            r = ddSub(r, ddOf(kf * c)); // kf*c is exact by chunk sizing
+        }
+    } else {"""
+new="""    if (ax < 8.0) {
+        // F2a sabotage: table reduction disabled (r stays = ax)
+    } else {"""
+assert old in s; open(p,'w').write(s.replace(old,new,1))
+PY
+e_landed=0
+if grep -q 'table reduction disabled (r stays = ax)' "$OUT/rt_e/src/fmath64_trig.zig"; then e_landed=1; fi
+( cd "$OUT/rt_e" && "$ZIG" test src/test_fmathex.zig -O ReleaseFast --cache-dir "$OUT/zc_e" ) >"$OUT/leg_e.log" 2>&1
+e_rc=$?
+if [ "$e_landed" -eq 1 ] && [ "$e_rc" -eq 1 ] && grep -q 'MISMATCH' "$OUT/leg_e.log"; then
+    ok "(e) table-based trig reduction disabled landed (small-band PIO2_SMALL loop removed) -> rc=1 MISMATCH"
+else
+    bad "(e) table reduction sabotage leg: landed=$e_landed rc=$e_rc (want 1) mismatch=$(grep -c MISMATCH "$OUT/leg_e.log")"
+fi
+
 echo ""
 if [ "$fail" -ne 0 ]; then
     echo "FAIL: fmathex gate"
     exit 1
 fi
-echo "PASS: fmathex — 4/4 sabotage legs landed+killed (rc=1), 34/34 op/width ULP rows (>=20,000 inputs/op),"
-echo "      VM == C AOT == LLVM AOT on all 49 MATH_EXT sub-ops, Wasm kernel bits identical in node,"
+echo "PASS: fmathex — 5/5 sabotage legs landed+killed (rc=1), 34/34 op/width ULP rows <=0.5 ULP (>=20,000 inputs/op),"
+echo "      F2a bit identity vs F2 fixture (30/30 non-fixed rows 0 changes), VM == C AOT == LLVM AOT on all 49 MATH_EXT sub-ops, Wasm kernel bits identical in node,"
 echo "      Wasm F2 on/off sizes printed, goldens 124 verified. Full Wasm engine execution NOT VERIFIED."

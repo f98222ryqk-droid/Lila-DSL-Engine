@@ -89,15 +89,13 @@ inline fn recipF64(b: f64) f64 {
 }
 
 inline fn ddDiv(a: DD, b: DD) DD {
-    const r0 = recipF64(b.hi);
-    const q1 = a.hi * r0;
+    const q1 = a.hi / b.hi;
     var r = ddSub(a, ddMulF(b, q1));
-    const c1 = r.hi * r0;
-    var q = quickTwoSum(q1, c1);
-    // one more correction for the low half
-    r = ddSub(r, ddMulF(b, c1));
-    const c2 = r.hi * r0;
-    q = ddAdd(q, ddOf(c2));
+    const q2 = r.hi / b.hi;
+    var q = quickTwoSum(q1, q2);
+    r = ddSub(r, ddMulF(b, q2));
+    const q3 = r.hi / b.hi;
+    q = ddAdd(q, ddOf(q3));
     return q;
 }
 
@@ -116,57 +114,44 @@ const PIO2: DD = .{
     .lo = @bitCast(@as(u64, 0x3C91_A626_3314_5C07)),
 };
 
-const SIN_CONSTS = [_]DD{
-    .{ .hi = @bitCast(@as(u64, 0x3FF0000000000000)), .lo = @bitCast(@as(u64, 0x0000000000000000)) }, // 1/1!
-    .{ .hi = @bitCast(@as(u64, 0xBFC5555555555555)), .lo = @bitCast(@as(u64, 0xBC65555555555555)) }, // 1/3!
-    .{ .hi = @bitCast(@as(u64, 0x3F81111111111111)), .lo = @bitCast(@as(u64, 0x3C01111111111111)) }, // 1/5!
-    .{ .hi = @bitCast(@as(u64, 0xBF2A01A01A01A01A)), .lo = @bitCast(@as(u64, 0xBB6A01A01A01A01A)) }, // 1/7!
-    .{ .hi = @bitCast(@as(u64, 0x3EC71DE3A556C734)), .lo = @bitCast(@as(u64, 0xBB6C154F8DDC6C00)) }, // 1/9!
-    .{ .hi = @bitCast(@as(u64, 0xBE5AE64567F544E4)), .lo = @bitCast(@as(u64, 0x3AFC062E06D1F209)) }, // 1/11!
-    .{ .hi = @bitCast(@as(u64, 0x3DE6124613A86D09)), .lo = @bitCast(@as(u64, 0x3A8F28E0CC748EBE)) }, // 1/13!
-    .{ .hi = @bitCast(@as(u64, 0xBD6AE7F3E733B81F)), .lo = @bitCast(@as(u64, 0xB9E1D8656B0EE8CB)) }, // 1/15!
-    .{ .hi = @bitCast(@as(u64, 0x3CE952C77030AD4A)), .lo = @bitCast(@as(u64, 0x398AC981465DDC6C)) }, // 1/17!
-    .{ .hi = @bitCast(@as(u64, 0xBC62F49B46814157)), .lo = @bitCast(@as(u64, 0xB8F2650F61DBDCB4)) }, // 1/19!
-    .{ .hi = @bitCast(@as(u64, 0x3BD71B8EF6DCF572)), .lo = @bitCast(@as(u64, 0xB87D043AE40C4647)) }, // 1/21!
-    .{ .hi = @bitCast(@as(u64, 0xBB4761B41316381A)), .lo = @bitCast(@as(u64, 0x37D3423C7D91404F)) }, // 1/23!
-    .{ .hi = @bitCast(@as(u64, 0x3AB3F3CCDD165FA9)), .lo = @bitCast(@as(u64, 0xB7458DDADF344487)) }, // 1/25!
-    .{ .hi = @bitCast(@as(u64, 0x3A1D1AB1C2DCCEA3)), .lo = @bitCast(@as(u64, 0xB6A054D0C78AEA14)) }, // 1/27!
-    .{ .hi = @bitCast(@as(u64, 0x398259F98B4358AD)), .lo = @bitCast(@as(u64, 0x362EAF8C39DD9BC5)) }, // 1/29!
-    .{ .hi = @bitCast(@as(u64, 0x38E434D2E783F5BC)), .lo = @bitCast(@as(u64, 0xB580B87B91BE9AFF)) }, // 1/31!
-    .{ .hi = @bitCast(@as(u64, 0x3843981254DD0D52)), .lo = @bitCast(@as(u64, 0xB4E2B1F4C8015A2F)) }, // 1/33!
-    .{ .hi = @bitCast(@as(u64, 0x37A0DC59C716D91F)), .lo = @bitCast(@as(u64, 0xB43419E3FAD3F031)) }, // 1/35!
-    .{ .hi = @bitCast(@as(u64, 0x36F9EC8D1C94E85B)), .lo = @bitCast(@as(u64, 0xB36670E9D4784EC6)) }, // 1/37!
-    .{ .hi = @bitCast(@as(u64, 0x3651E99449A4BACE)), .lo = @bitCast(@as(u64, 0x32DFEFBB89514B3C)) }, // 1/39!
-    .{ .hi = @bitCast(@as(u64, 0x35A65E61C39D0241)), .lo = @bitCast(@as(u64, 0xB23C0ED181727269)) }, // 1/41!
-    .{ .hi = @bitCast(@as(u64, 0x34F95DB45257E512)), .lo = @bitCast(@as(u64, 0xB186E5D72B6F79B9)) }, // 1/43!
-    .{ .hi = @bitCast(@as(u64, 0x344A3CB872220648)), .lo = @bitCast(@as(u64, 0xB0EC7F4E85B8E6CD)) }, // 1/45!
+// F2a table-based reduction: pi/2 split into exact-product f64 chunks.
+// Small band |x| < 8: k < 8, 50-bit chunks -> k*C is exact in binary64;
+// 3 chunks give ~150 bits. Medium band |x| < 2^20: k < 2^20, 33-bit chunks
+// -> k*C exact; 5 chunks give ~165 bits. Successive subtraction keeps the
+// running residual small and exact in double-double.
+const PIO2_SMALL = [3]f64{
+    @bitCast(@as(u64, 0x3FF921FB54442D18)),
+    @bitCast(@as(u64, 0x3C91A62633145C00)),
+    @bitCast(@as(u64, 0x397B839A252049C0)),
+};
+const PIO2_MED = [5]f64{
+    @bitCast(@as(u64, 0x3FF921FB54400000)),
+    @bitCast(@as(u64, 0x3DD0B4611A600000)),
+    @bitCast(@as(u64, 0x3BA3198A2E000000)),
+    @bitCast(@as(u64, 0x397B839A25200000)),
+    @bitCast(@as(u64, 0x3712704453300000)),
 };
 
-const COS_CONSTS = [_]DD{
-    .{ .hi = @bitCast(@as(u64, 0x3FF0000000000000)), .lo = @bitCast(@as(u64, 0x0000000000000000)) }, // 1/0!
-    .{ .hi = @bitCast(@as(u64, 0xBFE0000000000000)), .lo = @bitCast(@as(u64, 0x0000000000000000)) }, // 1/2!
-    .{ .hi = @bitCast(@as(u64, 0x3FA5555555555555)), .lo = @bitCast(@as(u64, 0x3C45555555555555)) }, // 1/4!
-    .{ .hi = @bitCast(@as(u64, 0xBF56C16C16C16C17)), .lo = @bitCast(@as(u64, 0x3BEF49F49F49F49F)) }, // 1/6!
-    .{ .hi = @bitCast(@as(u64, 0x3EFA01A01A01A01A)), .lo = @bitCast(@as(u64, 0x3B3A01A01A01A01A)) }, // 1/8!
-    .{ .hi = @bitCast(@as(u64, 0xBE927E4FB7789F5C)), .lo = @bitCast(@as(u64, 0xBB3CBBC05B4FA99A)) }, // 1/10!
-    .{ .hi = @bitCast(@as(u64, 0x3E21EED8EFF8D898)), .lo = @bitCast(@as(u64, 0xBAC2AEC959E14C06)) }, // 1/12!
-    .{ .hi = @bitCast(@as(u64, 0xBDA93974A8C07C9D)), .lo = @bitCast(@as(u64, 0xBA305D6F8A2EFD1F)) }, // 1/14!
-    .{ .hi = @bitCast(@as(u64, 0x3D2AE7F3E733B81F)), .lo = @bitCast(@as(u64, 0x39A1D8656B0EE8CB)) }, // 1/16!
-    .{ .hi = @bitCast(@as(u64, 0xBCA6827863B97D97)), .lo = @bitCast(@as(u64, 0xB94EEC01221A8B0B)) }, // 1/18!
-    .{ .hi = @bitCast(@as(u64, 0x3C1E542BA4020225)), .lo = @bitCast(@as(u64, 0x387EA72B4AFE3C2F)) }, // 1/20!
-    .{ .hi = @bitCast(@as(u64, 0xBB90CE396DB7F853)), .lo = @bitCast(@as(u64, 0x383AEBCDBD20331C)) }, // 1/22!
-    .{ .hi = @bitCast(@as(u64, 0x3AFF2CF01972F578)), .lo = @bitCast(@as(u64, 0xB789ADA5FCC1AB14)) }, // 1/24!
-    .{ .hi = @bitCast(@as(u64, 0xBA688E85FC6A4E5A)), .lo = @bitCast(@as(u64, 0x37071C37EBD16540)) }, // 1/26!
-    .{ .hi = @bitCast(@as(u64, 0x39D0A18A2635085D)), .lo = @bitCast(@as(u64, 0x366B9E2E28E1AA54)) }, // 1/28!
-    .{ .hi = @bitCast(@as(u64, 0xB933932C5047D60E)), .lo = @bitCast(@as(u64, 0xB5D832B7B530A627)) }, // 1/30!
-    .{ .hi = @bitCast(@as(u64, 0x389434D2E783F5BC)), .lo = @bitCast(@as(u64, 0x3530B87B91BE9AFF)) }, // 1/32!
-    .{ .hi = @bitCast(@as(u64, 0xB7F2710231C0FD7A)), .lo = @bitCast(@as(u64, 0xB473F8A2B4AF9D6B)) }, // 1/34!
-    .{ .hi = @bitCast(@as(u64, 0x374DF983290C2CA9)), .lo = @bitCast(@as(u64, 0x33D5835C6895393B)) }, // 1/36!
-    .{ .hi = @bitCast(@as(u64, 0xB6A5D4ACB9C0C3AB)), .lo = @bitCast(@as(u64, 0x3326EC2C8F5B13B2)) }, // 1/38!
-    .{ .hi = @bitCast(@as(u64, 0x35FCA8ED42A12AE3)), .lo = @bitCast(@as(u64, 0x31FA07244ABAD2AB)) }, // 1/40!
-    .{ .hi = @bitCast(@as(u64, 0xB5510AF527530DE8)), .lo = @bitCast(@as(u64, 0xB1EB626C912EE5C8)) }, // 1/42!
-    .{ .hi = @bitCast(@as(u64, 0x34A272B1B03FEC6A)), .lo = @bitCast(@as(u64, 0x3143F67CC9F9FDB8)) }, // 1/44!
-};
+// Minimax polynomials on t = r^2 in [0,(pi/4)^2], coeffs descending; sin = r*P(t), cos = Q(t).
+// Chebyshev fit error: sin 8.1e-25, cos 1.5e-23 (double-double evaluation).
+const SIN_C0: DD = .{ .hi = @bitCast(@as(u64, 0x3CE91E5D3FF5106B)), .lo = @bitCast(@as(u64, 0x393AC4E288EBFCBA)) }; // 2.788725958994694792063161e-15
+const SIN_C1: DD = .{ .hi = @bitCast(@as(u64, 0xBD6AE7B75B7F3EA8)), .lo = @bitCast(@as(u64, 0xB9F0B38022CB4CFC)) }; // -7.646901156604027902274929e-13
+const SIN_C2: DD = .{ .hi = @bitCast(@as(u64, 0x3DE61245EDEB306A)), .lo = @bitCast(@as(u64, 0xBA8E246D33F319C3)) }; // 1.605904220014443576389695e-10
+const SIN_C3: DD = .{ .hi = @bitCast(@as(u64, 0xBE5AE64567D9D7A9)), .lo = @bitCast(@as(u64, 0x3AD6D08D77A8A82E)) }; // -2.505210837949450639169662e-8
+const SIN_C4: DD = .{ .hi = @bitCast(@as(u64, 0x3EC71DE3A556BB7E)), .lo = @bitCast(@as(u64, 0xBB57F85A6883B9FE)) }; // 0.000002755731922397319469396619
+const SIN_C5: DD = .{ .hi = @bitCast(@as(u64, 0xBF2A01A01A01A014)), .lo = @bitCast(@as(u64, 0xBBC8E5FC0741D4E2)) }; // -0.000198412698412698260440864
+const SIN_C6: DD = .{ .hi = @bitCast(@as(u64, 0x3F81111111111111)), .lo = @bitCast(@as(u64, 0x3BFF6EFC7312D15D)) }; // 0.008333333333333333324186076
+const SIN_C7: DD = .{ .hi = @bitCast(@as(u64, 0xBFC5555555555555)), .lo = @bitCast(@as(u64, 0xBC6555355C174B5E)) }; // -0.1666666666666666666664551
+const SIN_C8: DD = .{ .hi = @bitCast(@as(u64, 0x3FF0000000000000)), .lo = @bitCast(@as(u64, 0xBAEF2AB40979393E)) }; // 0.9999999999999999999999992
+const COS_C0: DD = .{ .hi = @bitCast(@as(u64, 0x3D2AA9BC439AE3A9)), .lo = @bitCast(@as(u64, 0xB9B0997B7EB7F0C8)) }; // 4.736305380233915997055079e-14
+const COS_C1: DD = .{ .hi = @bitCast(@as(u64, 0xBDA9392CCCC6BE36)), .lo = @bitCast(@as(u64, 0x3A173808CDFE0A2E)) }; // -1.147024697381300361572167e-11
+const COS_C2: DD = .{ .hi = @bitCast(@as(u64, 0x3E21EED8C32F1021)), .lo = @bitCast(@as(u64, 0x3AC6A6D93CC4759E)) }; // 2.08767538800613743545352e-9
+const COS_C3: DD = .{ .hi = @bitCast(@as(u64, 0xBE927E4FB7581302)), .lo = @bitCast(@as(u64, 0x3B3BF7D7029C75D0)) }; // -0.0000002755731921269344387984746
+const COS_C4: DD = .{ .hi = @bitCast(@as(u64, 0x3EFA01A01A01844F)), .lo = @bitCast(@as(u64, 0x3B77E8CA6BEA1A9D)) }; // 0.00002480158730156319532454825
+const COS_C5: DD = .{ .hi = @bitCast(@as(u64, 0xBF56C16C16C16C09)), .lo = @bitCast(@as(u64, 0xBBFB1AF952DD6449)) }; // -0.001388888888888885997964801
+const COS_C6: DD = .{ .hi = @bitCast(@as(u64, 0x3FA5555555555555)), .lo = @bitCast(@as(u64, 0x3C43BB3F73075315)) }; // 0.04166666666666666649298871
+const COS_C7: DD = .{ .hi = @bitCast(@as(u64, 0xBFE0000000000000)), .lo = @bitCast(@as(u64, 0x3BB2F89C4A3BDF58)) }; // -0.4999999999999999999959827
+const COS_C8: DD = .{ .hi = @bitCast(@as(u64, 0x3FF0000000000000)), .lo = @bitCast(@as(u64, 0xBB327E0F01AD9E34)) }; // 0.9999999999999999999999847
 
 // floor((2/pi) * 2^2048), little-endian u64 limbs (mpmath, 900 dps).
 const TWO_OVER_PI_LIMBS = [_]u64{
@@ -212,10 +197,18 @@ inline fn getBit(limbs: []const u64, idx: i32) u64 {
 const Reduced = struct { r: DD, q: u2 };
 
 inline fn reduceFast(ax: f64) Reduced {
-    const y = ddMul(ddOf(ax), INV_PIO2);
-    const k: i64 = roundNearestPosI64(y.hi);
+    const k: i64 = roundNearestPosI64(ax * INV_PIO2.hi);
     const kf: f64 = @floatFromInt(k);
-    const r = ddSub(ddOf(ax), ddMul(ddOf(kf), PIO2));
+    var r = ddOf(ax);
+    if (ax < 8.0) {
+        inline for (PIO2_SMALL) |c| {
+            r = ddSub(r, ddOf(kf * c)); // kf*c is exact by chunk sizing
+        }
+    } else {
+        inline for (PIO2_MED) |c| {
+            r = ddSub(r, ddOf(kf * c));
+        }
+    }
     const q: u2 = @intCast(@as(u64, @intCast(k)) & 3);
     return .{ .r = r, .q = q };
 }
@@ -266,26 +259,39 @@ inline fn reduce(axBits: u64) Reduced {
     return reduceFast(ax);
 }
 
+inline fn evalPolyEstrin(comptime C: [9]DD, t: DD) DD {
+    // P(t)=c0*t^8+...+c8; even/odd split in s=t^2, Estrin at depth 2.
+    const s = ddMul(t, t);
+    const s2 = ddMul(s, s);
+    const ea = ddAdd(ddMul(C[0], s), C[2]);
+    const eb = ddAdd(ddMul(ea, s), C[4]);
+    const even = ddAdd(ddMul(eb, s2), ddAdd(ddMul(C[6], s), C[8]));
+    const oa = ddAdd(ddMul(C[1], s), C[3]);
+    const odd = ddAdd(ddMul(oa, s2), ddAdd(ddMul(C[5], s), C[7]));
+    return ddAdd(even, ddMul(t, odd));
+}
+
+inline fn sinPolyP(t: DD) DD {
+    return evalPolyEstrin(.{ SIN_C0, SIN_C1, SIN_C2, SIN_C3, SIN_C4, SIN_C5, SIN_C6, SIN_C7, SIN_C8 }, t);
+}
+
+inline fn cosPolyP(t: DD) DD {
+    return evalPolyEstrin(.{ COS_C0, COS_C1, COS_C2, COS_C3, COS_C4, COS_C5, COS_C6, COS_C7, COS_C8 }, t);
+}
+
 inline fn evalSinPoly(r: DD) DD {
     const r2 = ddMul(r, r);
-    var acc = ddOf(0.0);
-    var i: usize = SIN_CONSTS.len;
-    while (i > 0) {
-        i -= 1;
-        acc = ddAdd(ddMul(acc, r2), SIN_CONSTS[i]);
-    }
-    return ddMul(r, acc);
+    return ddMul(r, sinPolyP(r2));
 }
 
 inline fn evalCosPoly(r: DD) DD {
     const r2 = ddMul(r, r);
-    var acc = ddOf(0.0);
-    var i: usize = COS_CONSTS.len;
-    while (i > 0) {
-        i -= 1;
-        acc = ddAdd(ddMul(acc, r2), COS_CONSTS[i]);
-    }
-    return acc;
+    return cosPolyP(r2);
+}
+
+inline fn evalSinCosPoly(r: DD) struct { s: DD, c: DD } {
+    const r2 = ddMul(r, r);
+    return .{ .s = ddMul(r, sinPolyP(r2)), .c = cosPolyP(r2) };
 }
 
 inline fn sinOfReduced(red: Reduced) DD {
@@ -348,8 +354,9 @@ pub fn tanF64(a: u64) u64 {
     if (ab == 0) return a; // tan(±0)=±0
     const neg = (a & SIGN_BIT) != 0;
     const red = reduce(ab);
-    const s = evalSinPoly(red.r);
-    const c = evalCosPoly(red.r);
+    const sc = evalSinCosPoly(red.r);
+    const s = sc.s;
+    const c = sc.c;
     var t: DD = undefined;
     switch (red.q) {
         0, 2 => t = ddDiv(s, c),

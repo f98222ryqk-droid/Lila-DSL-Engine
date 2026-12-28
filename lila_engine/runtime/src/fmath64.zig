@@ -38,18 +38,11 @@ inline fn f64ToF32Bits(b: u64) u32 {
         if (frac != 0) return NAN32;
         return sign | 0x7F80_0000;
     }
-    if (exp == 0 and frac == 0) return sign;
-    var sig: u64 = undefined;
-    var e: i32 = exp;
-    if (exp == 0) {
-        // f64 subnormal: value = frac * 2^-1074 = sig * 2^(e-1075)
-        sig = frac;
-        const lz: i32 = 11 + @as(i32, @intCast(@clz(frac))); // bit 52 has clz 11
-        sig <<= @intCast(lz);
-        e -= lz;
-    } else {
-        sig = (1 << 52) | frac;
-    }
+    // Every f64 subnormal is < 2^-1022, far below the smallest f32
+    // subnormal (2^-149): narrowing it always gives signed zero.
+    if (exp == 0) return sign;
+    const sig: u64 = (1 << 52) | frac;
+    const e: i32 = exp;
     // value = sig * 2^(e - 1075).
     const shift: i32 = if (e >= 897) 29 else 926 - e;
     if (shift >= 64) return sign; // rounds to signed zero

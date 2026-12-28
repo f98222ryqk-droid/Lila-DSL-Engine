@@ -2,6 +2,92 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-28 — F2a: fast bit-exact transcendentals + 0.5 ULP f64 inverse/hypot
+
+- **Built**: kept the F2 IEEE-only kernel surface (no std.math/libm/@mulAdd outside
+  `ffast.fmaRaw64`; no F3 double-double engine feature, no stack widening) and
+  rewrote the hot paths for speed while keeping correctly rounded bits:
+  - `fmath64_explog.zig`: 128-entry DD tables for `2^(j/128)` and `log(1+j/128)`;
+    table reduction r = x - n*ln2/128 (DD) with degree-6 Estrin exp polynomial
+    (1/n!, n=0..6) and degree-7 atanh log polynomial (4 terms, Estrin in f^2);
+    `exp2`, `log2`, `pow`, and the hyperbolic normal path reuse the fast table
+    exp; `scaleRound` normal path uses exponent-bit scaling. 64-entry table
+    version was the first measured step, then 128-entry+Estrin.
+  - `fmath64_trig.zig`: 23-term DD Taylor loops replaced by 9-coefficient
+    Chebyshev minimax DD polynomials (sin error 8.1e-25, cos 1.5e-23) with
+    Estrin even/odd evaluation; tan shares one sin/cos evaluation; ddDiv uses
+    direct `/` + residuals instead of 6 Newton reciprocal steps; table-based
+    reduction splits pi/2 into exact-product f64 chunks (`PIO2_SMALL`: 3×50-bit
+    chunks for |x|<8, k<8; `PIO2_MED`: 5×33-bit chunks for |x|<2^20, k<2^20),
+    successive DD subtraction; huge args keep the exact 2048-bit Payne-Hanek
+    table.
+  - `fmath64_invtrig.zig`: DD minimax paths: asin/acos use asin(x)=x+x^3*P(x^2)
+    (N=18 Chebyshev, err 1.8e-23) and the sqrt((1-|x|)/2) identity for |x|>=0.5;
+    atan2 uses DD ratio + atan(r) N=17 polynomial (err 4.9e-25) with pi/4
+    reduction + exact quadrant/sign handling; tiny ratios use correctly rounded
+    division. All F2 special-case branches/bits kept.
+  - `fmath64_misc.zig`: hypot uses scaled squares DD, correctly rounded
+    sqrtSmall plus DD residual correction, and a DD scale-round that handles
+    normal/subnormal/overflow rounding correctly.
+  - `fmath64.zig`: fixed ReleaseSafe f64 subnormal narrowing (`f64ToF32Bits`
+    exp==0 used an invalid shift) -> signed zero; bit fixture confirmed 0
+    changes after the fix.
+- **Speed** (`scripts/test_fmathex_speed.sh` -> `fmathex_speed.py`, same
+  `demo/bench_fmathex.lila`, runner ReleaseSafe mem_mb=2, 200 frames, 7
+  interleaved pairs, F2_KERNELS on vs off/std.math): F2 on median 189.3 ms
+  (176.5-224.2), off median 74.4 ms (66.6-84.2), median pair-delta +114.9 ms,
+  **measured ratio 2.54x** (target <=3.0x, fail bar >4.0x) — down from F2 10.03x.
+  Stage comparison in one interleaved 7-pair/100-frame run (noisy VM; medians,
+  speedup vs F2 base): F2 base 893.4 ms (1.00x); + exp/log/pow table64 +
+  f64ToF32 fix 482.6 ms (1.85x); + trig minimax/Horner + direct ddDiv 350.3 ms
+  (2.55x); + exp/log table128+Estrin + trig Estrin 277.4 ms (3.22x);
+  + trig table reduction + accuracy fixes (final) 265.2 ms (3.37x). Final
+  per-op bench-input profile (ReleaseSafe native lib, best of 3, ns/op):
+  f64 sin 63.9, cos 61.2, exp 62.7, log 61.2, pow 156.4; f32 sin 73.3,
+  cos 70.7, exp 80.3, log 82.8, pow 178.3. f32 still shares f64 kernels with
+  exact RNE narrowing (true f32 kernels not added; conversion overhead is
+  ~10-20 ns/op and speed target already met).
+- **Accuracy** (`scripts/fmathex_ulp.py`, mpmath 20,000 inputs/op, edges
+  included): **34/34 rows <= 0.5 ULP**. Fixed f64 rows: asin 0.776258 ->
+  0.499985, acos 1.152355 -> 0.499982, atan2 1.231905 -> 0.499849,
+  hypot 0.795648 -> 0.499908. Unchanged rows keep F2 maxima (all <=0.5):
+  f64 sin 0.499990 cos 0.499966 tan 0.499967 exp 0.499979 exp2 0.499917
+  log 0.499987 log2 0.499995 pow 0.499990 sinh 0.499983 cosh 0.499993
+  tanh 0.499943 cbrt 0.499984 fmod 0.000000; f32 max 0.500000 (pow displayed,
+  over_0.5=0), all others <=0.499999. Gate assertion tightened to all 34 <=0.5
+  (no allowed misses).
+- **Bit identity** (`scripts/fmathex_bits.py`, fixture
+  `runtime/test_data/f2_kernel_bits.bin` captured from F2 `fb9f18e`, 34 rows x
+  20,000): 30/30 non-fixed rows changed 0 bits; only the four fixed f64 rows
+  changed: asin 526/20000, acos 4747, atan2 3027, hypot 1091; every changed
+  result moved by exactly 1.000 ULP vs exact (max_delta=mean_delta=1.000;
+  changed-row new max 0.499952/0.499972/0.499703/0.499908). All f32 rows 0
+  changes. `BITS_CHECK_OK`, `rows=34 total_changed=9391`.
+- **Backend identity/Wasm**: VM == C AOT == LLVM AOT (`C:OK LLVM:OK`,
+  `PASS 1 FAIL 0`); Wasm kernel in node 680,000 calls, `wasm_mismatches=0`,
+  `WASM_CHECK_OK`; Zig golden/canonical-NaN/edge `All 4 tests passed`.
+  `test_fmathex.sh` PASS with 5/5 sabotage legs landed+rc=1: (a) PIO2.hi 1-bit
+  `MISMATCH`; (b) LN2_HI last-digit `ULP_FAIL` (f64 log 3932160.183840);
+  (c) bridge exp -> std.math cross-backend FAIL; (d) atan2 NaN un-canonicalized
+  `NaN check failed`; (e) NEW: disable small-band table reduction
+  (`PIO2_SMALL` loop removed) -> `MISMATCH` rc=1. Gate now also checks the F2
+  bit fixture (`BITS_CHECK_OK`) and tightened ULP.
+- **Wasm size** (`wasm.zig` ReleaseSmall simd128): F2_KERNELS on 1,173,244 B,
+  off/std.math 1,128,270 B, delta +44,974 B. FP_NATIVE on 1,173,244 B vs off
+  softfloat 1,189,892 B, delta +16,648 B.
+- **Gates**: `cargo test --release` 461 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `test_fp_native.sh` PASS (4,000,000
+  comparisons 0 mismatches, 3/3 sabotage, AOT fixture C:OK LLVM:OK);
+  `test_fmathex.sh` PASS; `test_fmathex_speed.sh` PASS (2.54x); preflight
+  goldens 124 files zero drift. Golden hashes/snapshots unchanged; no gate text
+  assertion loosened; no golden re-recorded.
+- **NOT VERIFIED**: full engine Wasm execution of a `.libyte` cart in node
+  (kernel Wasm surface executed and compared; engine built + sized); ARM64
+  runtime execution; speed numbers are from a noisy shared VM (interleaved
+  pairs, fail bar 4.0x); true f32 arithmetic kernels not added; no F3
+  double-double feature and no stack widening (F4).
+
 ## Run 2026-12-28 — F2: bit-exact transcendentals (0xFE11 MATH_EXT ids 15..48 + f32/f64 kernels)
 
 - **Built**: `runtime/src/fmath64.zig` dispatcher + `fmath64_{trig,invtrig,explog,misc}.zig` kernels for both f32 and f64 (sin, cos, tan, asin, acos, atan2, exp, exp2, log, log2, pow, sinh, cosh, tanh, hypot, cbrt, fmod), using only locked IEEE +,-,*, explicit `ffast.fmaRaw64` (the only `@mulAdd`, in `ffast.zig`), comparisons and integer bit work; canonical NaNs; explicit edge handling; huge f64 trig args reduced over the full range. f32 routes through f64 kernels with exact RNE bit narrowing. `fmath_fallback.zig` (`std.math`/@builtins) selected by new `F2_KERNELS=false` profile knob (default true) for Wasm on/off + speed baseline. Spec `[[math_ext]]` rows extended to 49 (F1 0..14 unchanged, F2 15..31 f32 and 32..48 f64 in the order above); generated Rust/Zig constants and registry/gates regenerated by `cargo build --release` (F1 `MATH_EXT_LAST=14` pin kept, `MATH_EXT_LAST_F2=48`). Arms in `vm.zig`, `opt/cbackend.rs`, `opt/llvm_backend.rs` (F2 names via `f2_ids` aliases so the F1 gate's 15-name pin stays 15/15); bridge exports + C prototypes for all 34 leaves. Source builtins `fsin,fcos,ftan,fasin,facos,fatan2,fexp,fexp2,flog,flog2,fpow,fsinh,fcosh,ftanh,fhypot,fcbrt,ffmod` plus F1 basic `fabs,ffloor,fceil,ftrunc,fround,fmin,fmax,fma` in both stack codegen and SSA module-builtin lowering. Legacy `lila_f64_sin/cos` and VM `OP_F64_SIN/COS` now route to the F2 kernels. New fixtures `demo/fmathex_probe.lila` (20,000 inputs/op, all 49 MATH_EXT sub-ops, per-op sum + last-result + NaN-payload arrays; loop runs in `update()` so AOT executes it), `demo/fmathex_sabotage_probe.lila` (single `fexp(0.503d)`), and `demo/bench_fmathex.lila`.
