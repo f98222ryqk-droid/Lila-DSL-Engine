@@ -17,8 +17,9 @@
 #      (b) HUD print line order swap -> UI FAIL while state stays PASS
 #      (c) audio burst order swap -> audio FAIL with max_abs > 0
 #
-# The E9b 4-channel oracle's Auto-input discovery / coverage fuzzer /
-# delta-minimizer are NOT built by this slice; see docs/E9_ORACLE.md.
+# Slice E9c builds auto-input discovery, the coverage-guided fuzzer on
+# discovered channels and the delta-minimizer + VDG mapping; see
+# scripts/test_e9_minimize.sh and docs/E9_ORACLE.md (E9c section).
 #
 # Env: LILA_GATE_TMP=/path/you/own (optional), RUNNER_ON=/path/to/runner_on
 set -u

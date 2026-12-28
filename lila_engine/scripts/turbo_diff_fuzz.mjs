@@ -88,6 +88,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
 
 const require = createRequire(import.meta.url);
 let chromium = null;
@@ -158,6 +159,17 @@ const GAME = {
 };
 
 function resolvePath(p) { return path.isAbsolute(p) ? p : path.join(ROOT, p); }
+// E9c: key value -> existing host physical code / run key names. Applied only
+// to keys actually read by the cart trace; not a fixed input superset.
+function e9CodeForKey(keyVal) {
+  if (keyVal === " ") return "Space";
+  if (keyVal.length === 1) return "Key" + keyVal.toUpperCase();
+  return keyVal;
+}
+const E9_RUNKEY_BY_VALUE = {
+  ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down",
+  " ": "space", w: "w", a: "a", b: "b", Enter: "enter", Escape: "escape",
+};
 const SRC_PATH = resolvePath(GAME.source);
 const CART_PATH = resolvePath(GAME.cart);
 const WASM_PATH = resolvePath(GAME.wasm);
@@ -165,6 +177,19 @@ const OUT = resolvePath(arg("out", "build/turbo_diff_fuzz"));
 const SEED_NAME = arg("seed-name", "COMPARE");
 const SAB = process.env.TURBO_DIFF_FUZZ_SABOTAGE || "";
 const TIMING = process.argv.includes("--timing") || process.env.TURBO_DIFF_FUZZ_TIMING === "1";
+// Slice E9c modes (all default off; default E5 behavior is unchanged).
+const E9C_DISCOVER = arg("e9-discover", "");
+const E9C_FUZZ_FILE = arg("e9-fuzz", "");
+const E9C_MINIMIZE = process.argv.includes("--e9-minimize");
+const E9C_REPRO = arg("e9-repro", "");
+const E9C_SEEDS = arg("e9-seeds", "148,7");
+const E9C_MAX_CAND = Number(arg("e9-max-candidates", "3"));
+const E9C_FUZZ_TICKS = Number(arg("e9-ticks", "16"));
+const E9C_VDG_LEFT = arg("e9-vdg-left", "");
+const E9C_VDG_RIGHT = arg("e9-vdg-right", "");
+const E9C_VDG_FRONT_LEFT = arg("e9-vdg-frontend-left", "js_html5");
+const E9C_VDG_FRONT_RIGHT = arg("e9-vdg-frontend-right", "js_html5");
+const E9C_DISC_OUT = E9C_DISCOVER && E9C_DISCOVER !== "1" ? resolvePath(E9C_DISCOVER) : resolvePath("build/e9c/discovered_channels.json");
 const roundMs = (v) => Math.round(v * 10) / 10;
 function newSideTiming() {
   return { bootMs: 0, stepInMs: 0, stepRtMs: 0, pixInMs: 0, pixRtMs: 0, stepCalls: 0, chunkCalls: 0, pixCalls: 0,
@@ -383,13 +408,22 @@ const ONLY = arg("runs", "");
 const SMOKE = process.argv.includes("--smoke");
 if (LIST) { for (const r of RUNS) console.log(r.id, "seed=" + r.seed, "ticks=" + r.ticks); process.exit(0); }
 let selected = RUNS;
+if (E9C_REPRO) {
+  const rp = resolvePath(E9C_REPRO);
+  const rr = JSON.parse(fs.readFileSync(rp, "utf8"));
+  rr.id = rr.id || "e9c_repro";
+  rr.clock = rr.clock || { dtMs: 1000 / 60, originMs: 0 };
+  rr.sampleEvery = rr.sampleEvery || Math.max(1, Math.floor((rr.ticks || 1) / 2));
+  selected = [rr];
+}
+if (E9C_DISCOVER || E9C_FUZZ_FILE) selected = [];
 if (SMOKE) selected = RUNS.filter((r) => r.smoke);
 if (ONLY) {
   const want = new Set(ONLY.split(",").map((x) => x.trim()).filter(Boolean));
   selected = RUNS.filter((r) => want.has(r.id));
-  if (!selected.length) { console.error("turbo_diff_fuzz: no run matches --runs " + ONLY); process.exit(2); }
+  if (!selected.length && !(E9C_DISCOVER || E9C_FUZZ_FILE)) { console.error("turbo_diff_fuzz: no run matches --runs " + ONLY); process.exit(2); }
 }
-if (!selected.length) { console.error("turbo_diff_fuzz: no runs selected"); process.exit(2); }
+if (!selected.length && !(E9C_DISCOVER || E9C_FUZZ_FILE)) { console.error("turbo_diff_fuzz: no runs selected"); process.exit(2); }
 function clockDts(run) {
   const c = run.clock || {};
   if (Array.isArray(c.pattern) && c.pattern.length) return c.pattern;
@@ -499,10 +533,50 @@ const ORIG_URL = `${BASE}/repo/${urlEncodePath(GAME.source)}`;
 // Injected before the original page's own script (page.addInitScript). Served
 // HTML bytes are never changed. Adds preserveDrawingBuffer (same wrapper the
 // compare page uses) so the canvas can be read back immediately after a tick.
-function installShim({ seedName, originMs }) {
+function installShim({ seedName, originMs, discover }) {
   // Real monotonic clock for the fuzzer's own --timing probe (performance.now
   // itself is replaced by the deterministic test clock below).
   const __realNow = performance.now.bind(performance);
+  if (discover) {
+    const D = window.__E9C_DISC__ = { listeners: [], invoked: [], reads: [] };
+    const origAdd = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function (type, fn, opts) {
+      let target = "target";
+      try {
+        if (this === window) target = "window";
+        else if (this === document) target = "document";
+        else if (this && this.id) target = String(this.id);
+        else if (this && this.tagName) target = String(this.tagName).toLowerCase();
+      } catch (_) {}
+      D.listeners.push({ type: String(type), target });
+      if (typeof fn === "function") {
+        const wrapped = function (ev) {
+          try {
+            D.invoked.push({
+              type: String(type), target,
+              key: ev && ev.key != null ? String(ev.key) : null,
+              code: ev && ev.code != null ? String(ev.code) : null,
+              x: ev && ev.clientX != null ? Number(ev.clientX) : null,
+              y: ev && ev.clientY != null ? Number(ev.clientY) : null,
+              pointerId: ev && ev.pointerId != null ? Number(ev.pointerId) : null,
+              pointerType: ev && ev.pointerType != null ? String(ev.pointerType) : null,
+              elementId: ev && ev.target && ev.target.id ? String(ev.target.id) : null,
+            });
+          } catch (_) {}
+          return fn.apply(this, arguments);
+        };
+        return origAdd.call(this, type, wrapped, opts);
+      }
+      return origAdd.call(this, type, fn, opts);
+    };
+    D.probeKey = (code, key, down) => window.dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", { code, key, bubbles: true, cancelable: true }));
+    D.rect = (id) => {
+      const el = document.getElementById(String(id));
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+    };
+  }
   window.__REAL_NOW__ = () => __realNow();
   let rng = 19088743 >>> 0;
   function xorshift() {
@@ -883,6 +957,248 @@ const browserCart = await chromium.launch({ args: CHROME_ARGS });
 const cartPagePool = new Map();
 let activeCartPageErrors = [];
 
+function e9ParseTrace(txt) {
+  return String(txt || "").split("\n").filter(Boolean).map((l) => l.split("|"));
+}
+
+// ---------------------------------------------------------------- E9c discovery
+// Enumerates the real input channels from the cart runtime read trace and the
+// live original page's listener instrumentation. No fixed mask superset is
+// used: key bits are probed one by one through the cart's key dispatch, the
+// trace records which key value the cart actually reads, and each discovered
+// key/pointer/click is then probed on the original page to confirm it is read
+// there too.
+async function e9Discover() {
+  fs.mkdirSync(path.dirname(E9C_DISC_OUT), { recursive: true });
+  const report = {
+    tool: "e9c_discovery",
+    generatedAt: new Date().toISOString(),
+    hostPair: "turbo_original_chromium_vs_lila_js_cart_chromium",
+    method: "runtime input-read trace (dom_js trace READ/KEYD/LISTEN/POINTER/CLICK) + original-page addEventListener invocation trace",
+    channels: [],
+    keys: [], clicks: [], pointers: [], touch: [], restartKey: null, startKey: null,
+    cartListeners: [], pageListeners: [],
+    runs: ["e9_discover"],
+  };
+  const origCtx = await browserOrig.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
+  const origPage = await origCtx.newPage();
+  await origPage.addInitScript(installShim, { seedName: "E9C", originMs: 0, discover: true });
+  await origPage.goto(ORIG_URL, { waitUntil: "load", timeout: 60000 });
+  await origPage.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+  await origPage.evaluate((w) => { window.__ORIG_RESET_RNG__(w); window.__ORIG_PREV_IN__ = 0; }, 0);
+  report.pageListeners = await origPage.evaluate(() => window.__E9C_DISC__.listeners.slice());
+
+  const cartCtx = await browserCart.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
+  const cartPage = await cartCtx.newPage();
+  const cartErrors = [];
+  cartPage.on("pageerror", (e) => cartErrors.push(String(e).slice(0, 200)));
+  await cartPage.goto(HOST_URL, { waitUntil: "load", timeout: 60000 });
+  await cartPage.waitForFunction(() => window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true, null, { timeout: 30000 });
+  // Enable the trace and reset once so lila_init re-registers DOM listeners
+  // with the trace active.
+  const traceCapable = await cartPage.evaluate(async () => {
+    const c = window.__JS_COMPARE__;
+    const ok = c.traceEnable(true);
+    await c.reset();
+    c.traceEnable(true);
+    return ok && c.traceEnable(true) !== false;
+  });
+  if (!traceCapable) throw new Error("E9c discovery: cart wasm lacks trace exports (rebuild glreal wasm)");
+  const trace0 = await cartPage.evaluate(() => window.__JS_COMPARE__.traceRead());
+  const baseTrace = e9ParseTrace(trace0);
+  report.cartListeners = baseTrace.filter((p) => p[0] === "LISTEN").map((p) => ({ type: p[1], target: p[2] }));
+
+  // --- pointer / touch probes on the cart ---
+  const boostRect = await origPage.evaluate(() => window.__E9C_DISC__.rect("boostBtn"));
+  const pointerProbe = async (label, ptype, target, x, y, pid) => {
+    const txt = await cartPage.evaluate(async ({ ptype, target, x, y, pid }) => {
+      const c = window.__JS_COMPARE__;
+      c.traceEnable(true);
+      await c.reset();
+      c.traceEnable(true);
+      c.traceReset();
+      c.pointer({ type: "pointerdown", target, x, y, pointerId: pid, pointerType: ptype });
+      c.step(0);
+      if (target === "c") {
+        c.pointer({ type: "pointermove", target: "c", x: x > 256 ? 80 : 430, y, pointerId: pid, pointerType: ptype });
+        c.step(0);
+      }
+      c.pointer({ type: "pointerup", target: "c", x, y, pointerId: pid, pointerType: ptype });
+      c.step(0);
+      return c.traceRead();
+    }, { ptype, target, x, y, pid });
+    const lines = e9ParseTrace(txt);
+    const regs = lines.filter((p) => p[0] === "LISTEN" && /pointer|touch/.test(p[1]));
+    const events = lines.filter((p) => p[0] === "POINTER").map((p) => ({ type: p[1], target: p[2] }));
+    const reads = {};
+    for (const p of lines) if (p[0] === "READ" && ["clientX", "clientY", "pointerId", "pointerType", "button"].includes(p[1])) {
+      (reads[p[1]] = reads[p[1]] || { events: [], values: [] });
+      if (!reads[p[1]].events.includes(p[2])) reads[p[1]].events.push(p[2]);
+      if (!reads[p[1]].values.includes(p[3])) reads[p[1]].values.push(p[3]);
+    }
+    report.pointerRegistrations = report.pointerRegistrations || [];
+    report.pointerRegistrations.push({ label, target, regs: regs.map((p) => ({ type: p[1], target: p[2] })) });
+    return { lines, events, reads };
+  };
+  const canvasMouse = await pointerProbe("canvas.mouse", "mouse", "c", 60, 200, 1);
+  if (canvasMouse.events.length && Object.keys(canvasMouse.reads).length) {
+    const evTypes = [...new Set(canvasMouse.events.map((e) => e.type))];
+    report.pointers.push({ target: "c", pointerType: "mouse", eventTypes: evTypes, examplePositions: [[60, 200], [430, 200]], reads: canvasMouse.reads });
+    report.channels.push({
+      id: "pointer.canvas.steer", kind: "pointer", target: "c", pointerType: "mouse", eventTypes: evTypes,
+      readProps: canvasMouse.reads, examplePositions: [[60, 200], [430, 200]],
+      detectedBy: "cart trace POINTER on target c + READ clientX/clientY/pointerId; original page registers canvas pointerdown/pointermove",
+      seenInRuns: ["disc:canvas_mouse"],
+    });
+  }
+  if (boostRect) {
+    const boost = await pointerProbe("boostBtn.mouse", "mouse", "boostBtn", boostRect.cx, boostRect.cy, 2);
+    if (boost.events.length) {
+      report.pointerRegistrations.push({ label: "boostBtn.position", rect: boostRect });
+      report.pointers.push({ target: "boostBtn", pointerType: "mouse", eventTypes: [...new Set(boost.events.map((e) => e.type))], position: { x: boostRect.cx, y: boostRect.cy }, reads: boost.reads });
+      report.channels.push({
+        id: "pointer.boost", kind: "pointer", target: "boostBtn", pointerType: "mouse",
+        eventTypes: [...new Set(boost.events.map((e) => e.type))], position: { x: boostRect.cx, y: boostRect.cy }, readProps: boost.reads,
+        detectedBy: "cart trace POINTER target boostBtn + READ clientX/clientY/pointerId; original page registers boostBtn pointerdown",
+        seenInRuns: ["disc:boostBtn_mouse"],
+      });
+    }
+  }
+  const canvasTouch = await pointerProbe("canvas.touch", "touch", "c", 430, 220, 3);
+  if (canvasTouch.events.length) {
+    const evTypes = [...new Set(canvasTouch.events.map((e) => e.type))];
+    report.touch.push({ target: "c", pointerType: "touch", eventTypes: evTypes, reads: canvasTouch.reads });
+    report.channels.push({
+      id: "touch.canvas", kind: "touch", target: "c", pointerType: "touch", eventTypes: evTypes,
+      readProps: canvasTouch.reads, examplePositions: [[430, 220]],
+      detectedBy: "cart trace POINTER with pointerType=touch + READ clientX/clientY/pointerId/pointerType; no touchstart/touchmove/touchend listener registered in cart or page (touch is delivered as PointerEvent pointerType=touch)",
+      touchListenerRegs: report.cartListeners.filter((l) => /^touch/.test(l.type)),
+      seenInRuns: ["disc:canvas_touch"],
+    });
+  }
+
+  // --- DOM click probes ---
+  const pageClickTargets = [...new Set(report.pageListeners.filter((l) => l.type === "click" && !["window", "document"].includes(l.target)).map((l) => l.target))];
+  const cartClickTargets = [...new Set(report.cartListeners.filter((l) => l.type === "click" && !["window", "document"].includes(l.target)).map((l) => l.target))];
+  const clickIds = [...new Set([...pageClickTargets, ...cartClickTargets])].sort();
+  for (const id of clickIds) {
+    const rect = await origPage.evaluate((id) => window.__E9C_DISC__.rect(id), id);
+    const pageBefore = await origPage.evaluate(() => window.__E9C_DISC__.invoked.length);
+    const pageOk = await origPage.evaluate((id) => window.__ORIG_CLICK__(id), id);
+    const pageInv = await origPage.evaluate((n) => window.__E9C_DISC__.invoked.slice(n), pageBefore);
+    const cartClick = await cartPage.evaluate(async (id) => {
+      const c = window.__JS_COMPARE__;
+      c.traceEnable(true);
+      await c.reset();
+      c.traceEnable(true);
+      c.traceReset();
+      const rc = c.click(id);
+      c.step(0);
+      return { rc, trace: c.traceRead() };
+    }, id);
+    const cLines = e9ParseTrace(cartClick.trace);
+    const cartListens = cLines.some((p) => p[0] === "LISTEN" && p[1] === "click" && p[2] === id);
+    const cartClicked = cLines.some((p) => p[0] === "CLICK" && p[1] === id);
+    const pageInvoked = pageInv.some((e) => e.type === "click" && (e.elementId === id || e.target === id));
+    const consumedPage = pageOk && pageInvoked;
+    const consumedCart = cartClick.rc === 1 && (cartListens || cartClicked);
+    if (pageOk || cartClick.rc === 1) {
+      report.clicks.push({ id, position: rect, page: { consumed: consumedPage, invoked: pageInvoked }, cart: { consumed: consumedCart, rc: cartClick.rc, listener: cartListens } });
+      report.channels.push({
+        id: "click." + id, kind: "click", elementId: id, position: rect,
+        detectedBy: "original page click listener invocation + element bounding rect; cart trace LISTEN click " + id + " / hostClick rc=" + cartClick.rc,
+        consumed: { page: consumedPage, cart: consumedCart },
+        seenInRuns: ["disc:click_" + id],
+      });
+    }
+  }
+
+  // --- key probes one runtime bit at a time (cart read trace) ---
+  const keyProbes = [];
+  for (let bit = 0; bit < 10; bit++) {
+    const txt = await cartPage.evaluate(async (bit) => {
+      const c = window.__JS_COMPARE__;
+      c.traceEnable(true);
+      await c.reset();
+      c.traceEnable(true);
+      c.traceReset();
+      c.step((1 << bit) >>> 0);
+      c.step(0);
+      return c.traceRead();
+    }, bit);
+    const lines = e9ParseTrace(txt);
+    const kd = lines.filter((p) => p[0] === "KEYD" && p[1] === String(bit));
+    const reads = lines.filter((p) => p[0] === "READ" && p[1] === "key");
+    if (!kd.length && !reads.length) continue;
+    const keyName = kd.length ? kd[0][3] : reads[0][3];
+    const readEventTypes = [...new Set(reads.map((p) => p[2]))];
+    const down = kd.some((p) => p[2] === "down");
+    const up = kd.some((p) => p[2] === "up");
+    const readDown = readEventTypes.includes("keydown");
+    const readUp = readEventTypes.includes("keyup");
+    // original page probe: confirm it reads/consumes this key; also test
+    // MENU -> PLAY (start) and OVER -> PLAY (restart) state effects, and
+    // whether keydown alone triggers the action (edge) or the key is held.
+    const code = e9CodeForKey(keyName);
+    const pageProbe = await origPage.evaluate(({ key, code }) => {
+      const D = window.__E9C_DISC__;
+      const before = D.invoked.length;
+      try { window.eval("state = 'MENU'"); } catch (_) {}
+      let stMenu = null; try { stMenu = window.eval("state"); } catch (_) {}
+      D.probeKey(code, key, true);
+      let afterMenuDown = null; try { afterMenuDown = window.eval("state"); } catch (_) {}
+      D.probeKey(code, key, false);
+      let afterMenu = null; try { afterMenu = window.eval("state"); } catch (_) {}
+      try { window.eval("state = 'OVER'"); } catch (_) {}
+      D.probeKey(code, key, true);
+      let afterOverDown = null; try { afterOverDown = window.eval("state"); } catch (_) {}
+      D.probeKey(code, key, false);
+      let afterOver = null; try { afterOver = window.eval("state"); } catch (_) {}
+      return { invoked: D.invoked.slice(before), stMenu, afterMenuDown, afterMenu, afterOverDown, afterOver };
+    }, { key: keyName, code });
+    const pageInvoked = pageProbe.invoked.some((e) => /^key/.test(e.type) && (e.key === keyName || e.code === code));
+    const traceHeld = (down && up && readDown && readUp);
+    const edgeAction = (pageProbe.afterMenuDown === "PLAY") || (pageProbe.afterOverDown === "PLAY");
+    const trigger = edgeAction ? "edge" : (traceHeld ? "held" : "edge");
+    const runKey = E9_RUNKEY_BY_VALUE[keyName] || null;
+    const ch = {
+      id: "key." + (runKey || keyName), kind: "key", key: keyName, code, runKey, maskBit: bit, trigger,
+      reads: { key: { events: readEventTypes, values: [...new Set(reads.map((p) => p[3]))] }, keydownDispatched: down, keyupDispatched: up },
+      detectedBy: "cart trace KEYD bit " + bit + " (down=" + down + " up=" + up + ") + READ key value=" + JSON.stringify(keyName) + " on " + readEventTypes.join("+") + "; original page listener invoked=" + pageInvoked,
+      consumed: { cart: true, page: pageInvoked },
+      seenInRuns: ["disc:bit" + bit],
+    };
+    report.keys.push(ch);
+    report.channels.push(ch);
+    keyProbes.push({ bit, keyName, code, trigger, readEventTypes, pageProbe, pageInvoked, ch });
+  }
+  // The helper above needs the current key; classify in a second clean pass
+  // over keyProbes using the recorded state effects.
+  report.startKey = null; report.restartKey = null;
+  for (const kp of keyProbes) {
+    if (!report.startKey && kp.pageProbe.stMenu === "MENU" && kp.pageProbe.afterMenuDown === "PLAY") report.startKey = kp.keyName;
+    if (!report.restartKey && kp.pageProbe.afterOver === "PLAY") report.restartKey = kp.keyName;
+  }
+  report.startKeyChannel = report.startKey ? (report.keys.find((k) => k.key === report.startKey) || {}).id : null;
+  report.restartKeyChannel = report.restartKey ? (report.keys.find((k) => k.key === report.restartKey) || {}).id : null;
+  if (report.restartKey) {
+    const rkp = keyProbes.find((k) => k.keyName === report.restartKey);
+    const rk = report.keys.find((k) => k.key === report.restartKey);
+    report.channels.push({
+      id: "restart." + (rk.runKey || report.restartKey), kind: "restartKey", key: report.restartKey, code: rk.code, runKey: rk.runKey,
+      detectedBy: "original page probe from state=OVER -> state=" + ((rkp && rkp.pageProbe.afterOver) || "?") + " when key=" + report.restartKey + " dispatched; cart key probe consumed=" + JSON.stringify(rk.reads),
+      seenInRuns: ["disc:restart_probe"],
+    });
+  }
+  report.cartErrors = cartErrors;
+  fs.writeFileSync(E9C_DISC_OUT, JSON.stringify(report, null, 1));
+  console.log(`E9C DISCOVER channels=${report.channels.length} keys=${report.keys.length} pointers=${report.pointers.length} touch=${report.touch.length} clicks=${report.clicks.length} startKey=${report.startKey} restartKey=${report.restartKey} out=${E9C_DISC_OUT}`);
+  for (const c of report.channels) console.log(`E9C DISCOVER channel=${c.id} kind=${c.kind} trigger=${c.trigger || "-"} detectedBy=${c.detectedBy}`);
+  await origCtx.close();
+  await cartCtx.close();
+  return report;
+}
+
 async function saveMismatch(run, info) {
   const rec = {
     tool: "turbo_diff_fuzz",
@@ -928,7 +1244,372 @@ function e9RecordMismatch(check, tick) {
   e9[ch].mismatches++;
   if (e9[ch].firstTick == null) e9[ch].firstTick = tick;
 }
+
+// ---------------------------------------------------------------- E9c fuzzer
+let e9Fuzz = null;
+let e9FirstMismatch = null;
+const E9C_COVER_NOTE = "runtime/src/cover.zig interpreter coverage map: executed SSA branch sites (pc<16384 exact taken/not_taken) + edge hits per tick; read via glreal wasm exports lila_js_cover_*";
+function e9Mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function e9FuzzInit(discFile) {
+  const disc = JSON.parse(fs.readFileSync(resolvePath(discFile), "utf8"));
+  const seeds = E9C_SEEDS.split(",").map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
+  const keys = (disc.keys || []).filter((k) => k.runKey);
+  const startKey = keys.find((k) => k.key === disc.startKey) || null;
+  const st = {
+    disc, discFile, seeds, maxCand: E9C_MAX_CAND, ticks: E9C_FUZZ_TICKS,
+    seedIdx: 0, candIdx: 0, parent: null, base: null,
+    keyChs: keys.filter((k) => !startKey || k.key !== startKey.key),
+    ptrChs: (disc.channels || []).filter((c) => c.kind === "pointer" || c.kind === "touch"),
+    clickChs: (disc.channels || []).filter((c) => c.kind === "click"),
+    startKey, seenSlots: new Set(), runLog: [], evals: 0,
+    wallStart: Date.now(),
+  };
+  return st;
+}
+function e9BaseRun(st, idx) {
+  const seed = st.seeds[idx];
+  const inputs = [];
+  if (st.startKey) inputs.push({ from: 0, to: 1, keys: [st.startKey.runKey] });
+  return {
+    id: `e9f_s${seed}_base`, seed, ticks: st.ticks,
+    sampleEvery: Math.max(1, Math.floor(st.ticks / 4)),
+    clock: { dtMs: 1000 / 60, originMs: 0 },
+    inputs, pointer: [], clicks: [], e9channels: st.startKey ? [st.startKey.id] : [],
+  };
+}
+function e9CandRun(st, seedIdx, candIdx) {
+  const seed = st.seeds[seedIdx];
+  const base = st.base;
+  const parent = st.parent || base;
+  const rng = e9Mulberry32((seed ^ Math.imul(candIdx, 0x9e3779b1)) >>> 0);
+  const run = {
+    id: `e9f_s${seed}_c${candIdx}`, seed, ticks: st.ticks,
+    sampleEvery: Math.max(1, Math.floor(st.ticks / 4)),
+    clock: { dtMs: 1000 / 60, originMs: 0 },
+    inputs: JSON.parse(JSON.stringify(parent.inputs || [])),
+    pointer: JSON.parse(JSON.stringify(parent.pointer || [])),
+    clicks: JSON.parse(JSON.stringify(parent.clicks || [])),
+    e9channels: [...(parent.e9channels || [])],
+  };
+  const pick = (arr) => arr[Math.floor(rng() * arr.length) % arr.length];
+  const roll = rng();
+  if (roll < 0.5 && st.keyChs.length) {
+    const ch = pick(st.keyChs);
+    const t0 = 1 + Math.floor(rng() * Math.max(1, st.ticks - 2));
+    const held = ch.trigger === "held";
+    const len = held ? 1 + Math.floor(rng() * Math.min(5, Math.max(1, st.ticks - t0))) : 1;
+    run.inputs.push({ from: t0, to: Math.min(st.ticks, t0 + len), keys: [ch.runKey] });
+    run.e9channels.push(ch.id);
+  } else if (roll < 0.78 && st.ptrChs.length) {
+    const ch = pick(st.ptrChs);
+    const t0 = 1 + Math.floor(rng() * Math.max(1, st.ticks - 2));
+    const ptype = ch.pointerType || "mouse";
+    const pid = ptype === "touch" ? 11 + Math.floor(rng() * 5) : 1;
+    const target = ch.target || "c";
+    let x0 = 60, y0 = 200, x1 = 430;
+    if (target === "boostBtn" && ch.position) { x0 = x1 = ch.position.x; y0 = ch.position.y; }
+    else {
+      const ex = (ch.examplePositions && ch.examplePositions[0]) || [60, 200];
+      const ex2 = (ch.examplePositions && ch.examplePositions[1]) || [430, 200];
+      x0 = ex[0] + Math.floor((rng() - 0.5) * 50); y0 = ex[1] + Math.floor((rng() - 0.5) * 40);
+      x1 = ex2[0] + Math.floor((rng() - 0.5) * 50);
+    }
+    x0 = Math.max(1, Math.min(W - 2, x0)); x1 = Math.max(1, Math.min(W - 2, x1)); y0 = Math.max(1, Math.min(H - 2, y0));
+    run.pointer.push({ tick: t0, type: "pointerdown", target, x: x0, y: y0, pointerId: pid, pointerType: ptype });
+    if (target === "c") {
+      const t1 = Math.min(st.ticks - 1, t0 + 1 + Math.floor(rng() * 3));
+      run.pointer.push({ tick: t1, type: "pointermove", target: "c", x: x1, y: y0, pointerId: pid, pointerType: ptype });
+      const t2 = Math.min(st.ticks - 1, t1 + 2 + Math.floor(rng() * 4));
+      run.pointer.push({ tick: t2, type: "pointerup", target: "c", x: x1, y: y0, pointerId: pid, pointerType: ptype });
+    }
+    run.e9channels.push(ch.id);
+  } else if (st.clickChs.length) {
+    const ch = pick(st.clickChs);
+    const t0 = 1 + Math.floor(rng() * Math.max(1, st.ticks - 2));
+    run.clicks.push({ tick: t0, id: ch.elementId });
+    run.e9channels.push(ch.id);
+  }
+  run.e9channels = [...new Set(run.e9channels)];
+  return run;
+}
+function e9FuzzAdvance(run, cov) {
+  const st = e9Fuzz;
+  const slots = cov && cov.supported ? cov.slots : [];
+  const novel = [];
+  for (const sl of slots) if (!st.seenSlots.has(sl)) { st.seenSlots.add(sl); novel.push(sl); }
+  st.evals++;
+  const kept = run.id.endsWith("_base") || novel.length > 0;
+  st.runLog.push({
+    id: run.id, seed: run.seed, ticks: run.ticks, samples: run.sampleEvery ? Math.ceil(run.ticks / run.sampleEvery) : 0,
+    checks: run.__checks || 0, mismatches: run.__mismatches || 0,
+    coverage: cov && cov.supported ? { supported: true, filled: cov.filled, events: cov.events, distinctSites: cov.distinctSites } : { supported: false },
+    newSlots: novel.length, kept, channelsUsed: run.e9channels || [], inputs: inputSummary(run),
+  });
+  if (run.id.endsWith("_base")) {
+    st.base = run; st.parent = run; st.candIdx = 1;
+    if (st.maxCand >= 1) return e9CandRun(st, st.seedIdx, 1);
+    st.seedIdx++;
+    if (st.seedIdx < st.seeds.length) { st.parent = null; st.base = null; return e9BaseRun(st, st.seedIdx); }
+    return null;
+  }
+  if (kept) st.parent = run;
+  if (st.candIdx < st.maxCand) { st.candIdx++; return e9CandRun(st, st.seedIdx, st.candIdx); }
+  st.seedIdx++;
+  if (st.seedIdx < st.seeds.length) { st.parent = null; st.base = null; return e9BaseRun(st, st.seedIdx); }
+  return null;
+}
+
+// ---------------------------------------------------------------- E9c minimizer
+function e9ChannelForCheck(check) {
+  if (check === "state_hash") return "state";
+  if (String(check).startsWith("dom.")) return "ui_text";
+  if (String(check).startsWith("pixel")) return "visual";
+  return "other";
+}
+async function e9Minimize(origInfo) {
+  const startMs = Date.now();
+  const origRun = JSON.parse(JSON.stringify(origInfo.run));
+  origRun.clock = origRun.clock || { dtMs: 1000 / 60, originMs: 0 };
+  const origInput = inputSummary(origRun);
+  const origUnits = (origRun.inputs || []).length + (origRun.pointer || []).length + (origRun.clicks || []).length;
+  if (process.env.TURBO_DIFF_FUZZ_MINIMIZER_STUB === "1") {
+    fs.mkdirSync(OUT, { recursive: true });
+    const stubRep = {
+      tool: "e9c_minimizer", stub: true, status: "stub",
+      bounded: { maxEvaluations: 48, maxTickSteps: 400, evaluations: 0, tickSteps: 0, boundReached: false },
+      original: { id: origRun.id, seed: origRun.seed, ticks: origRun.ticks, units: origUnits, inputScript: origInput, tick: origInfo.tick, check: origInfo.check },
+      minimal: { id: origRun.id, seed: origRun.seed, ticks: origRun.ticks, units: origUnits, inputScript: origInput, divergingTick: origInfo.tick, channel: origInfo.channel, check: origInfo.check, detail: origInfo.detail || "" },
+      shrinking: { inputs: origUnits + " -> " + origUnits, ticks: origRun.ticks + " -> " + origRun.ticks },
+      vdg: { status: "not_configured", note: "stub" },
+    };
+    fs.writeFileSync(path.join(OUT, "e9c_minimizer.json"), JSON.stringify(stubRep, null, 1));
+    console.log("E9C MINIMIZE stub=true status=stub (deliberate stub leg)");
+    return stubRep;
+  }
+  const MAX_EVALS = 48, MAX_TICKS_EVAL = 400;
+  let evals = 0, tickSteps = 0, boundReached = false;
+
+  const origCtx = await browserOrig.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
+  const origPage = await origCtx.newPage();
+  await origPage.addInitScript(installShim, { seedName: SEED_NAME, originMs: 0, discover: false });
+  const cartCtx = await browserCart.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
+  const cartPage = await cartCtx.newPage();
+  await cartPage.addInitScript(() => { window.__REAL_NOW__ = performance.now.bind(performance); window.__JS_CLOCK_ORIGIN__ = 0; });
+  await cartPage.goto(HOST_URL, { waitUntil: "load", timeout: 60000 });
+  await cartPage.waitForFunction(() => window.__JS_COMPARE__ && window.__JS_COMPARE__.ready === true, null, { timeout: 30000 });
+
+  async function evalCandidate(cand, wantVisual) {
+    if (evals >= MAX_EVALS || tickSteps >= MAX_TICKS_EVAL) { boundReached = true; return { fails: false, bound: true }; }
+    evals++;
+    const timestamps = clockTimestamps(cand);
+    const masks = buildMasks(cand);
+    const word0 = masks[0] >>> 0;
+    await origPage.goto(ORIG_URL, { waitUntil: "load", timeout: 60000 });
+    await origPage.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
+    await origPage.evaluate((w) => { window.__ORIG_RESET_RNG__(w); window.__ORIG_PREV_IN__ = 0; }, word0);
+    await cartPage.evaluate(() => window.__JS_COMPARE__.reset());
+    let firstFail = null;
+    for (let t = 0; t < cand.ticks; t++) {
+      if (tickSteps >= MAX_TICKS_EVAL) { boundReached = true; break; }
+      tickSteps++;
+      const ev = eventsForTick(cand, t);
+      let origMask = masks[t] >>> 0, cartMask = masks[t] >>> 0;
+      if (SAB === "e9_key_mutate") {
+        const L = (1 << GAME.keyBits.left) >>> 0, R = (1 << GAME.keyBits.right) >>> 0;
+        const hasL = (cartMask & L) !== 0, hasR = (cartMask & R) !== 0;
+        if (hasL || hasR) cartMask = ((cartMask & ~(L | R)) | (hasL ? R : 0) | (hasR ? L : 0)) >>> 0;
+      }
+      const [o, c] = await Promise.all([
+        origPage.evaluate(origBatchAndSnap, { masks: [origMask], nowMsList: [timestamps[t]], eventsList: [ev], snap: true, ids: GAME.domIds, pixSrc: null }),
+        cartPage.evaluate(cartBatchAndSnap, { masks: [cartMask], nowMsList: [timestamps[t]], eventsList: [ev], snap: true, ids: GAME.domIds, pixSrc: null }),
+      ]);
+      if (o && o.__error) { firstFail = { tick: t, check: "page_evaluate", channel: "other", detail: o.__error }; break; }
+      if (c && c.__error) { firstFail = { tick: t, check: "page_evaluate", channel: "other", detail: c.__error }; break; }
+      const oc = canonicalState(o.dom, t);
+      const cc = canonicalState(c.dom, c.rawState && typeof c.rawState.frame === "number" ? c.rawState.frame : -1);
+      if (fnv64(JSON.stringify(oc)) !== fnv64(JSON.stringify(cc))) {
+        firstFail = { tick: t, check: "state_hash", channel: "state", detail: "canonical state differs" }; break;
+      }
+      const domKeys = [...GAME.domIds, "heartsAlive"];
+      for (const k of domKeys) if (JSON.stringify(o.dom[k]) !== JSON.stringify(c.dom[k])) {
+        firstFail = { tick: t, check: "dom." + k, channel: "ui_text", detail: `original=${JSON.stringify(o.dom[k])} cart=${JSON.stringify(c.dom[k])}` }; break;
+      }
+      if (firstFail) break;
+      if (wantVisual) {
+        let op = null, cp = null;
+        try {
+          [op, cp] = await Promise.all([
+            origPage.evaluate(({ src }) => { window.__CANVAS_ID__ = "c"; return eval(src); }, { src: PIX_SRC }),
+            cartPage.evaluate(({ src }) => { window.__CANVAS_ID__ = "screen"; return eval(src); }, { src: PIX_SRC }),
+          ]);
+        } catch (_) {}
+        if (op && !op.error && cp && !cp.error) {
+          for (const chk of GAME.pixelChecks) if (pixelBool(chk, op[chk.name]) !== pixelBool(chk, cp[chk.name])) {
+            firstFail = { tick: t, check: "pixel." + chk.name, channel: "visual", detail: `original=${op[chk.name]} cart=${cp[chk.name]}` }; break;
+          }
+          if (!firstFail && !bboxAgrees(op.body, cp.body, 2)) firstFail = { tick: t, check: "pixel.playerBodyBbox", channel: "visual", detail: `original=${JSON.stringify(op.body)} cart=${JSON.stringify(cp.body)}` };
+          if (!firstFail && Array.isArray(op.blocks) && Array.isArray(cp.blocks) && op.blocks.length === cp.blocks.length) {
+            let maxD = 0; for (let i = 0; i < op.blocks.length; i++) maxD = Math.max(maxD, Math.abs(op.blocks[i] - cp.blocks[i]));
+            if (maxD > 1.0) firstFail = { tick: t, check: "pixel.canvasBlocks", channel: "visual", detail: `block mean RGB maxDelta=${maxD.toFixed(3)}` };
+          }
+          if (firstFail) break;
+        }
+      }
+    }
+    return { fails: !!firstFail, firstFail };
+  }
+
+  function cloneWith(cand, mutate) {
+    const c = JSON.parse(JSON.stringify(cand));
+    mutate(c);
+    return c;
+  }
+  function unitsSummary(c) {
+    return (c.inputs || []).length + (c.pointer || []).length + (c.clicks || []).length;
+  }
+  const wantVisual = origInfo.channel === "visual";
+  const baseEval = await evalCandidate(origRun, wantVisual);
+  if (!baseEval.fails) {
+    fs.mkdirSync(OUT, { recursive: true });
+    const nr = { tool: "e9c_minimizer", stub: false, status: "no_reproducer", bounded: { maxEvaluations: MAX_EVALS, maxTickSteps: MAX_TICKS_EVAL, evaluations: evals, tickSteps, boundReached }, original: { id: origRun.id, seed: origRun.seed, ticks: origRun.ticks, units: origUnits, inputScript: origInput, tick: origInfo.tick, check: origInfo.check }, minimal: null, shrinking: null, vdg: { status: "not_configured", note: "no reproducer" }, note: "candidate did not reproduce under minimizer evaluation; no failing sequence to shrink" };
+    fs.writeFileSync(path.join(OUT, "e9c_minimizer.json"), JSON.stringify(nr, null, 1));
+    console.log("E9C MINIMIZE status=no_reproducer (evaluated original sequence: no mismatch)");
+    await origCtx.close(); await cartCtx.close();
+    return nr;
+  }
+  let best = cloneWith(origRun, (c) => { c.id = "e9c_minimal_repro"; });
+  let bestEval = baseEval;
+
+  let changed = true;
+  while (changed && !boundReached) {
+    changed = false;
+    for (const kind of ["inputs", "pointer", "clicks"]) {
+      let i = 0;
+      while (i < (best[kind] || []).length && !boundReached) {
+        const cand = cloneWith(best, (c) => { c[kind].splice(i, 1); });
+        const ev = await evalCandidate(cand, wantVisual);
+        if (ev.fails) { best = cand; bestEval = ev; changed = true; } else i++;
+      }
+    }
+  }
+  let lo = 1, hi = best.ticks, bestTick = best.ticks;
+  while (lo <= hi && !boundReached) {
+    const mid = Math.floor((lo + hi) / 2);
+    const cand = cloneWith(best, (c) => { c.ticks = mid; for (const k of ["inputs", "pointer", "clicks"]) for (const u of (c[k] || [])) if (u.to != null) u.to = Math.min(u.to, mid); });
+    const ev = await evalCandidate(cand, wantVisual);
+    if (ev.fails) { bestTick = mid; hi = mid - 1; } else lo = mid + 1;
+  }
+  if (bestTick < best.ticks) {
+    const cand = cloneWith(best, (c) => { c.ticks = bestTick; for (const k of ["inputs", "pointer", "clicks"]) for (const u of (c[k] || [])) if (u.to != null) u.to = Math.min(u.to, bestTick); });
+    const ev = await evalCandidate(cand, wantVisual);
+    if (ev.fails) { best = cand; bestEval = ev; }
+  }
+  // Shortest key segments: reduce held key pulses to one tick where it still fails.
+  for (let i = 0; i < (best.inputs || []).length && !boundReached; i++) {
+    const u = best.inputs[i];
+    if (u.to != null && u.to - u.from > 1) {
+      const cand = cloneWith(best, (c) => { c.inputs[i].to = c.inputs[i].from + 1; });
+      const ev = await evalCandidate(cand, wantVisual);
+      if (ev.fails) { best = cand; bestEval = ev; }
+    }
+  }
+  changed = true;
+  while (changed && !boundReached) {
+    changed = false;
+    for (const kind of ["inputs", "pointer", "clicks"]) {
+      let i = 0;
+      while (i < (best[kind] || []).length && !boundReached) {
+        const cand = cloneWith(best, (c) => { c[kind].splice(i, 1); });
+        const ev = await evalCandidate(cand, wantVisual);
+        if (ev.fails) { best = cand; bestEval = ev; changed = true; } else i++;
+      }
+    }
+  }
+  await origCtx.close(); await cartCtx.close();
+
+  const minimal = {
+    id: "e9c_minimal_repro", seed: best.seed, ticks: best.ticks,
+    sampleEvery: Math.max(1, Math.floor(best.ticks / 2)),
+    clock: best.clock, inputs: best.inputs || [], pointer: best.pointer || [], clicks: best.clicks || [],
+  };
+  fs.mkdirSync(OUT, { recursive: true });
+  const reproPath = path.join(OUT, "e9c_minimal_repro.json");
+  fs.writeFileSync(reproPath, JSON.stringify(minimal, null, 1));
+  const relRepro = path.relative(ROOT, reproPath);
+  const reproCommand = `node scripts/turbo_diff_fuzz.mjs --e9-repro ${relRepro} --e9-seed ${minimal.seed} --out ${path.relative(ROOT, OUT)} --e9-expect-fail`;
+  const ff = bestEval.firstFail || {};
+  const channel = ff.channel || origInfo.channel || e9ChannelForCheck(origInfo.check || "state_hash");
+  const divTick = ff.tick != null ? ff.tick : origInfo.tick;
+
+  let vdg = { status: "not_configured", note: "no --e9-vdg-left/--e9-vdg-right pair supplied" };
+  if (E9C_VDG_LEFT && E9C_VDG_RIGHT) {
+    const lilac = process.env.LILAC || path.join(ROOT, "compiler", "target", "release", "lilac");
+    const vdgJson = path.join(OUT, "e9c_vdg.json");
+    const r = spawnSync(lilac, ["vdg", "--left", resolvePath(E9C_VDG_LEFT), "--right", resolvePath(E9C_VDG_RIGHT),
+      "--frontend-left", E9C_VDG_FRONT_LEFT, "--frontend-right", E9C_VDG_FRONT_RIGHT, "--json", vdgJson], { encoding: "utf8", timeout: 120000 });
+    vdg = { status: "unproved", pair: { left: E9C_VDG_LEFT, right: E9C_VDG_RIGHT, rc: r.status }, channel, tick: divTick, nodes: [] };
+    try {
+      const v = JSON.parse(fs.readFileSync(vdgJson, "utf8"));
+      const pair = v.pair || {};
+      const maps = Array.isArray(pair.mappings) ? pair.mappings : [];
+      vdg.pair.unproved = pair.unproved;
+      vdg.pair.status = pair.status;
+      vdg.pair.version = v.version;
+      vdg.nodes = maps.map((m) => {
+        const reason = String(m.reason || "");
+        const unproved = /INCONCLUSIVE|unmatched|absent|unknown|cannot|not proved|not_proved|uses an op/i.test(reason) || /^unproved/i.test(String(m.tier || ""));
+        return { node: m.node, tier: m.tier, left: m.left, right: m.right, reason, status: unproved ? "unproved" : "diverged" };
+      });
+      const unprovedNodes = vdg.nodes.filter((n) => n.status === "unproved");
+      vdg.unprovedNodes = unprovedNodes.map((n) => n.node);
+      vdg.divergedNodes = vdg.nodes.filter((n) => n.status === "diverged").map((n) => n.node);
+      vdg.status = vdg.nodes.length === 0 ? "unproved" : (vdg.nodes.some((n) => n.status === "diverged") ? "mapped_with_unproved" : "unproved");
+      if (vdg.nodes.length && unprovedNodes.length === 0 && vdg.nodes.every((n) => n.status === "diverged")) vdg.status = "mapped";
+      vdg.note = vdg.nodes.length ? "VDG pair mappings for the differing observable channel; each node carries its tier/reason; unproved nodes are named, not invented" : "VDG pair produced no mappings: observable difference is unproved at SSA level";
+    } catch (e) {
+      vdg.status = "unproved";
+      vdg.note = "lilac vdg did not produce parseable JSON: " + String(e.message || e).slice(0, 200);
+    }
+  }
+  const report = {
+    tool: "e9c_minimizer", stub: false, generatedAt: new Date().toISOString(),
+    bounded: { maxEvaluations: MAX_EVALS, maxTickSteps: MAX_TICKS_EVAL, evaluations: evals, tickSteps, boundReached },
+    original: { id: origRun.id, seed: origRun.seed, ticks: origRun.ticks, units: origUnits, inputScript: origInput, tick: origInfo.tick, check: origInfo.check },
+    minimal: { id: minimal.id, seed: minimal.seed, ticks: minimal.ticks, units: unitsSummary(minimal), inputScript: inputSummary(minimal), divergingTick: divTick, channel, check: ff.check || origInfo.check, detail: ff.detail || origInfo.detail || "" },
+    shrinking: { inputs: origUnits + " -> " + unitsSummary(minimal), ticks: origRun.ticks + " -> " + minimal.ticks },
+    reproPath: relRepro, reproCommand, vdg, wallMs: Date.now() - startMs,
+  };
+  fs.writeFileSync(path.join(OUT, "e9c_minimizer.json"), JSON.stringify(report, null, 1));
+  console.log(`E9C MINIMIZE stub=false seed=${minimal.seed} originalTicks=${origRun.ticks} minimalTicks=${minimal.ticks} originalUnits=${origUnits} minimalUnits=${unitsSummary(minimal)} evals=${evals} tickSteps=${tickSteps} boundReached=${boundReached} wallMs=${report.wallMs}`);
+  console.log(`E9C MINIMIZE divergingTick=${divTick} channel=${channel} check=${ff.check || origInfo.check} detail=${String(ff.detail || "").slice(0, 160)}`);
+  console.log(`E9C MINIMIZE reproCommand=${reproCommand}`);
+  console.log(`E9C MINIMIZE inputs=${JSON.stringify(inputSummary(minimal))}`);
+  if (vdg.status !== "not_configured") {
+    console.log(`E9C VDG status=${vdg.status} channel=${channel} tick=${divTick} nodes=${vdg.nodes.map((n) => `${n.node}[${n.status}]`).join(",") || "none"} unproved=${(vdg.unprovedNodes || []).join(",") || "none"}`);
+  } else {
+    console.log(`E9C VDG status=not_configured channel=${channel} tick=${divTick}`);
+  }
+  return report;
+}
+
+if (E9C_DISCOVER) {
+  try { await e9Discover(); } catch (e) { console.error("E9C DISCOVER FAILED: " + String(e && e.stack || e)); await browserOrig.close(); await browserCart.close(); server.close(); process.exit(2); }
+  await browserOrig.close(); await browserCart.close(); server.close(); process.exit(0);
+}
+if (E9C_FUZZ_FILE) {
+  try { e9Fuzz = e9FuzzInit(E9C_FUZZ_FILE); } catch (e) { console.error("E9C FUZZ init failed: " + String(e && e.stack || e)); await browserOrig.close(); await browserCart.close(); server.close(); process.exit(2); }
+  if (!e9Fuzz.seeds.length) { console.error("E9C FUZZ: no seeds"); await browserOrig.close(); await browserCart.close(); server.close(); process.exit(2); }
+  selected = [e9BaseRun(e9Fuzz, 0)];
+}
 const wallStart = Date.now();
+let e9SabLanded = false;
 
 for (const run of selected) {
   const runStart = Date.now();
@@ -1024,7 +1705,7 @@ for (const run of selected) {
         origPage, cartPage,
       };
       const tBootSave0 = performance.now();
-      await saveMismatch(run, info);
+      await saveMismatch(run, info); if (E9C_MINIMIZE && !e9FirstMismatch) e9FirstMismatch = { run, tick: info.tick, check: info.check, detail: info.detail, channel: e9ChannelForCheck(info.check) };
       timing.screenshotJsonMs += performance.now() - tBootSave0;
       console.log(`DIFF FUZZ MISMATCH run=${run.id} seed=${run.seed} tick=0 check=cart_boot origStateHash=none cartStateHash=none origRawStateHash=none cartRawStateHash=none detail=${info.detail}`);
       console.log(`DIFF FUZZ MISMATCH inputScript=${JSON.stringify(inputSummary(run))}`);
@@ -1044,6 +1725,10 @@ for (const run of selected) {
       timing.cart.bootMs = timing.bootDetail.cartResetMs;
     }
 
+    if (E9C_FUZZ_FILE) {
+      const covOk = await cartPage.evaluate(() => { const c = window.__JS_COMPARE__; const ok = c.coverEnable(true); if (ok) c.coverReset(); return ok; });
+      if (!covOk) throw new Error("E9C FUZZ: cart wasm lacks coverage exports (rebuild glreal wasm)");
+    }
     for (let t = 0; t < run.ticks; t++) {
       totalTicks++;
       ticksRun = t + 1;
@@ -1061,6 +1746,18 @@ for (const run of selected) {
         cartMask = (cartMask | (1 << GAME.keyBits.escape)) >>> 0;
         if (cartMask !== before && (origMask & (1 << GAME.keyBits.escape)) === 0) {
           console.log(`DIFF FUZZ SABOTAGE landed: run=${run.id} tick=0 cart-only input mask 0x${before.toString(16)} -> 0x${cartMask.toString(16)} (original keeps 0x${origMask.toString(16)})`);
+        }
+      }
+      if (SAB === "e9_key_mutate") {
+        const L = (1 << GAME.keyBits.left) >>> 0, R = (1 << GAME.keyBits.right) >>> 0;
+        const hasL = (cartMask & L) !== 0, hasR = (cartMask & R) !== 0;
+        if (hasL || hasR) {
+          const before = cartMask;
+          cartMask = ((cartMask & ~(L | R)) | (hasL ? R : 0) | (hasR ? L : 0)) >>> 0;
+          if (!e9SabLanded) {
+            console.log(`DIFF FUZZ SABOTAGE landed: e9_key_mutate run=${run.id} tick=${t} cart steering bits swapped 0x${before.toString(16)} -> 0x${cartMask.toString(16)} (original keeps 0x${origMask.toString(16)})`);
+            e9SabLanded = true;
+          }
         }
       }
       const nowMs = timestamps[t];
@@ -1124,7 +1821,7 @@ for (const run of selected) {
           origPage, cartPage,
         };
         const tStepSave0 = performance.now();
-        await saveMismatch(run, info);
+        await saveMismatch(run, info); if (E9C_MINIMIZE && !e9FirstMismatch) e9FirstMismatch = { run, tick: info.tick, check: info.check, detail: info.detail, channel: e9ChannelForCheck(info.check) };
         timing.screenshotJsonMs += performance.now() - tStepSave0;
         if (E9) e9RecordMismatch("page_evaluate", errTick);
         console.log(`DIFF FUZZ MISMATCH run=${run.id} seed=${run.seed} tick=${errTick} check=page_evaluate origStateHash=none cartStateHash=none origRawStateHash=none cartRawStateHash=none detail=${info.detail}`);
@@ -1252,7 +1949,7 @@ for (const run of selected) {
           origPage, cartPage,
         };
         const tSave0 = performance.now();
-        await saveMismatch(run, info);
+        await saveMismatch(run, info); if (E9C_MINIMIZE && !e9FirstMismatch) e9FirstMismatch = { run, tick: info.tick, check: info.check, detail: info.detail, channel: e9ChannelForCheck(info.check) };
         timing.screenshotJsonMs += performance.now() - tSave0;
         console.log(`DIFF FUZZ MISMATCH run=${run.id} seed=${run.seed} tick=${t} check=${first.check} origStateHash=${origHash} cartStateHash=${cartHash} origRawStateHash=${o.rawStateHash} cartRawStateHash=${c.rawStateHash} detail=${first.detail}`);
         console.log(`DIFF FUZZ MISMATCH inputScript=${JSON.stringify(inputSummary(run))} files=${path.join(OUT, `mismatch_${run.id}.json`)}`);
@@ -1271,10 +1968,58 @@ for (const run of selected) {
   totalChecks += checks;
   logRunTiming(run, timing, { ticks: run.ticks, samples: sampled, checks });
   const wallMs = Date.now() - runStart;
-  runSummaries.push({ id: run.id, seed: run.seed, ticks: run.ticks, samples: sampled, checks, mismatches: 0, wallMs, clock: run.clock, inputScript: inputSummary(run) });
-  console.log(`DIFF FUZZ run=${run.id} seed=${run.seed} ticks=${run.ticks} samples=${sampled} checks=${checks} mismatches=0 wallMs=${wallMs}`);
+  let e9cov = null;
+  if (E9C_FUZZ_FILE) e9cov = await cartPage.evaluate(() => window.__JS_COMPARE__.coverRead());
+  run.__checks = checks; run.__mismatches = 0;
+  const sumObj = { id: run.id, seed: run.seed, ticks: run.ticks, samples: sampled, checks, mismatches: 0, wallMs, clock: run.clock, inputScript: inputSummary(run) };
+  if (e9cov) sumObj.coverage = e9cov.supported ? { supported: true, filled: e9cov.filled, events: e9cov.events, distinctSites: e9cov.distinctSites, slots: e9cov.slots.length } : { supported: false };
+  runSummaries.push(sumObj);
+  console.log(`DIFF FUZZ run=${run.id} seed=${run.seed} ticks=${run.ticks} samples=${sampled} checks=${checks} mismatches=0 wallMs=${wallMs}${e9cov && e9cov.supported ? ` coverFilled=${e9cov.filled} coverEvents=${e9cov.events} coverDistinct=${e9cov.distinctSites}` : ""}`);
+  if (E9C_FUZZ_FILE) {
+    if (!e9cov || !e9cov.supported) { console.error("E9C FUZZ: coverage unsupported"); process.exit(2); }
+    const nxt = e9FuzzAdvance(run, e9cov);
+    if (nxt) selected.push(nxt);
+  }
 }
 
+let e9MinReport = null;
+if (E9C_MINIMIZE && e9FirstMismatch) {
+  try { e9MinReport = await e9Minimize(e9FirstMismatch); } catch (e) { console.error("E9C MINIMIZE FAILED: " + String(e && e.stack || e)); e9MinReport = { tool: "e9c_minimizer", stub: false, status: "error", error: String(e && e.message || e) }; fs.mkdirSync(OUT, { recursive: true }); fs.writeFileSync(path.join(OUT, "e9c_minimizer.json"), JSON.stringify(e9MinReport, null, 1)); }
+} else if (E9C_MINIMIZE) {
+  e9MinReport = { tool: "e9c_minimizer", stub: false, status: "no_mismatch", note: "no mismatch was observed; minimizer had no failing input sequence to shrink" };
+  fs.mkdirSync(OUT, { recursive: true }); fs.writeFileSync(path.join(OUT, "e9c_minimizer.json"), JSON.stringify(e9MinReport, null, 1));
+  console.log("E9C MINIMIZE status=no_mismatch");
+}
+if (E9C_FUZZ_FILE) {
+  const f = e9Fuzz;
+  const fwall = Date.now() - f.wallStart;
+  const covRuns = f.runLog.filter((r) => r.coverage.supported);
+  const filledMax = covRuns.reduce((a, r) => Math.max(a, r.coverage.filled), 0);
+  const eventsMax = covRuns.reduce((a, r) => Math.max(a, r.coverage.events), 0);
+  const distinctMax = covRuns.reduce((a, r) => Math.max(a, r.coverage.distinctSites), 0);
+  const frep = {
+    tool: "e9c_fuzz", stub: false, generatedAt: new Date().toISOString(),
+    discoveryFile: f.discFile, seeds: f.seeds, maxCandidatesPerSeed: f.maxCand, ticksPerRun: f.ticks,
+    coverageSignal: E9C_COVER_NOTE,
+    selection: "keep an input if it adds any previously unseen coverage-map slot (runtime/src/cover.zig); base per seed is always kept; dropped inputs are not extended",
+    runs: f.runLog,
+    totals: {
+      seeds: f.seeds.length, runs: f.runLog.length,
+      ticks: f.runLog.reduce((a, r) => a + r.ticks, 0),
+      samples: f.runLog.reduce((a, r) => a + r.samples, 0),
+      checks: runSummaries.reduce((a, r) => a + r.checks, 0),
+      mismatches: totalMismatches,
+      kept: f.runLog.filter((r) => r.kept).length,
+      dropped: f.runLog.filter((r) => !r.kept).length,
+      uniqueCoverageSlots: f.seenSlots.size,
+      maxCoverageFilled: filledMax, maxCoverageEvents: eventsMax, maxDistinctSites: distinctMax,
+      wallMs: fwall, wallSec: +(fwall / 1000).toFixed(3),
+    },
+    discoveryChannelsUsed: [...new Set(f.runLog.flatMap((r) => r.channelsUsed || []))],
+  };
+  fs.writeFileSync(path.join(OUT, "e9_fuzz.json"), JSON.stringify(frep, null, 1));
+  console.log(`E9C FUZZ seeds=${f.seeds.join(",")} runs=${frep.totals.runs} ticks=${frep.totals.ticks} samples=${frep.totals.samples} checks=${frep.totals.checks} mismatches=${totalMismatches} kept=${frep.totals.kept} dropped=${frep.totals.dropped} uniqueSlots=${frep.totals.uniqueCoverageSlots} maxFilled=${filledMax} maxEvents=${eventsMax} maxDistinctSites=${distinctMax} wallSec=${frep.totals.wallSec}`);
+}
 await browserOrig.close();
 for (const e of cartPagePool.values()) { try { await e.ctx.close(); } catch (_) {} }
 await browserCart.close();

@@ -17,6 +17,7 @@ comptime {
 
 const js = @import("dom_js.zig");
 const gl = @import("dom_gl.zig");
+const cover = @import("cover.zig");
 
 /// Linear address of the current RGB frame (w*h*3 bytes, row-major, top first).
 export fn lila_js_frame_ptr() i32 {
@@ -125,5 +126,30 @@ comptime {
         @export(&clockSetNextExport, .{ .name = "lila_js_clock_set_next" });
         @export(&hostClickExport, .{ .name = "lila_js_host_click" });
         @export(&hostPointerExport, .{ .name = "lila_js_host_pointer" });
+        // E9c: real interpreter control-flow coverage (cover.zig exact site
+        // counters + AFL-style map) and input-read trace, glreal only.
+        @export(&coverEnableExport, .{ .name = "lila_js_cover_enable" });
+        @export(&coverResetExport, .{ .name = "lila_js_cover_reset" });
+        @export(&coverFilledExport, .{ .name = "lila_js_cover_filled" });
+        @export(&coverEventsExport, .{ .name = "lila_js_cover_events" });
+        @export(&coverDistinctExport, .{ .name = "lila_js_cover_distinct" });
+        @export(&coverMapPtrExport, .{ .name = "lila_js_cover_map_ptr" });
+        @export(&coverMapSizeExport, .{ .name = "lila_js_cover_map_size" });
+        @export(&traceEnableExport, .{ .name = "lila_js_trace_enable" });
+        @export(&traceResetExport, .{ .name = "lila_js_trace_reset" });
+        @export(&tracePtrExport, .{ .name = "lila_js_trace_ptr" });
+        @export(&traceLenExport, .{ .name = "lila_js_trace_len" });
     }
 }
+
+fn coverEnableExport(on: i32) callconv(.c) void { cover.on = on != 0; }
+fn coverResetExport() callconv(.c) void { cover.reset(); }
+fn coverFilledExport() callconv(.c) i32 { return @intCast(cover.filled); }
+fn coverEventsExport() callconv(.c) f64 { return @floatFromInt(cover.events); }
+fn coverDistinctExport() callconv(.c) i32 { return @intCast(cover.distinct_sites); }
+fn coverMapPtrExport() callconv(.c) i32 { return @intCast(@intFromPtr(&cover.map)); }
+fn coverMapSizeExport() callconv(.c) i32 { return @intCast(cover.MAP_SIZE); }
+fn traceEnableExport(on: i32) callconv(.c) void { js.traceEnable(on != 0); }
+fn traceResetExport() callconv(.c) void { js.traceReset(); }
+fn tracePtrExport() callconv(.c) i32 { return @intCast(@intFromPtr(js.tracePtr())); }
+fn traceLenExport() callconv(.c) i32 { return @intCast(js.traceLen()); }

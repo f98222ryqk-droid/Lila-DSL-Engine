@@ -500,6 +500,27 @@ async function boot() {
       pointer: (ev) => hostPointer(ev),
       click: (target) => hostClick(target),
       clock: () => ({ originMs: clockOriginMs, api: typeof ex.lila_js_clock_set_origin === "function", nextApi: typeof ex.lila_js_clock_set_next === "function" }),
+      // Slice E9c: real interpreter coverage + input-read trace exports
+      // (present in the glreal build; default/pinned wasm returns unsupported).
+      coverEnable: (on) => { if (typeof ex.lila_js_cover_enable === "function") { ex.lila_js_cover_enable(on ? 1 : 0); return true; } return false; },
+      coverReset: () => { if (typeof ex.lila_js_cover_reset === "function") { ex.lila_js_cover_reset(); return true; } return false; },
+      coverRead: () => {
+        if (typeof ex.lila_js_cover_filled !== "function") return { supported: false };
+        const ptr = ex.lila_js_cover_map_ptr() >>> 0;
+        const size = ex.lila_js_cover_map_size() >>> 0;
+        const map = new Uint8Array(ex.memory.buffer, ptr, size);
+        const slots = [];
+        for (let i = 0; i < size; i++) if (map[i] !== 0) slots.push(i);
+        return { supported: true, filled: ex.lila_js_cover_filled(), events: ex.lila_js_cover_events(), distinctSites: ex.lila_js_cover_distinct(), slots };
+      },
+      traceEnable: (on) => { if (typeof ex.lila_js_trace_enable === "function") { ex.lila_js_trace_enable(on ? 1 : 0); return true; } return false; },
+      traceReset: () => { if (typeof ex.lila_js_trace_reset === "function") { ex.lila_js_trace_reset(); return true; } return false; },
+      traceRead: () => {
+        if (typeof ex.lila_js_trace_ptr !== "function") return "";
+        const ptr = ex.lila_js_trace_ptr() >>> 0;
+        const len = ex.lila_js_trace_len() >>> 0;
+        return new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ptr, len));
+      },
     };
     updateHud();
     return;

@@ -1980,3 +1980,58 @@ Previously skipped gates: `test_turbo_rush_full.sh` PASS 49 FAIL 0;
 `test_browser_pages.sh` checks PASS 182 FAIL 0 SKIP 0, sabotage 16/16
 landed+killed, pixels 100.0000% at frames 0/60/150, call float budget max
 ULP 8.000 at frame 150.
+
+
+## Slice E9c (2026-12-28)
+
+Built the three gaps E9b named, on top of E9b commit `591e267d`. Runtime
+instrumentation in `runtime/src/dom_js.zig` + glreal-only exports in
+`runtime/src/wasm_domjs.zig`; `web/js_cart.html` trace/cover wrappers;
+`scripts/turbo_diff_fuzz.mjs` E9c modes; new gate
+`scripts/test_e9_minimize.sh`.
+
+- Auto-input discovery (`--e9-discover`): 34 real channels written to
+  `build/e9c/gate_min/disc.json` — 10 keys (9 held, Enter edge; read via cart
+  KEYD + READ key and confirmed by original page listener), 2 pointer channels
+  (`pointer.canvas.steer`, `pointer.boost`), 1 touch channel (`touch.canvas`,
+  PointerEvent pointerType=touch), 20 DOM clicks with live rects, restart key
+  Enter (`state=OVER → PLAY`). No fixed mask superset; fuzzer reads JSON.
+- Coverage fuzzer (`--e9-fuzz`): real `runtime/src/cover.zig` map slots read
+  after each run. Seeds 11,22, 2 candidates/seed, 12 ticks: 6 runs, 72 ticks,
+  24 samples, 660 checks, 0 mismatches, kept 5, dropped 1, 62 unique slots,
+  max cover.filled 61, max cover.events 35291. Per seed: seed 11 (kept 2,
+  dropped 1, filled 55/56/56, events 33600/34787/34799); seed 22 (kept 3,
+  dropped 0, filled 55/60/61, events 34140/34554/35291). Same seed deterministic
+  (run A/B identical selection/coverage; wall 22.110 s / 21.996 s).
+- Minimizer (`--e9-minimize`) bounded 48 evals / 400 tick-steps: corruption
+  `e9_key_mutate` landed (cart steering bits swapped at tick 8); shrunk seed 148
+  from 24 ticks / 2 inputs to 9 ticks / 2 inputs (`enter` 0..1, `left` 8..9),
+  evals 11, tickSteps 123, boundReached false. Diverging tick 8, channel
+  visual, check `pixel.canvasBlocks` maxDelta 2.580. Reproducer command with
+  `--e9-seed 148` reruns exit 3. VDG pair (clean vs steering→px 10.5→9.5
+  corruption, JS/HTML5) mapped 4 tier-2 nodes: `jsf_184_q@b262.r4961`,
+  `jsf_184_q@b265.r4976`, `jsf_184_q@b265.r4979`, `jsf_184_q@b265.r4980`;
+  unproved nodes none. A keySteer-only pair yielded 0 mappings and is reported
+  unproved honestly.
+- New gate `scripts/test_e9_minimize.sh`: **PASS=10 FAIL=0**, including stub
+  leg rejected by the same acceptance check and landed sabotage assertion
+  before kill counts. Existing pins unchanged: HTML `b331a246…b396`, default
+  wasm `fc9fc5e7…a1b3`, cart `0c6058ae…e5c1`.
+
+
+## E9c gate sweep (run one gate at a time, logs in `build/e9c/sweep/`)
+
+- `cargo test --release` (from `compiler/`): 461 passed / 0 failed (lib); 195 passed / 0 failed / 2 ignored (bin); `CARGO_RC=0`.
+- `scripts/test_state_gate.sh`: 90 hashes match golden, 9/9 snapshots; PASS.
+- `scripts/test_fp_rules.sh`: PASS (float rules IEEE default, FTZ/DAZ cleared, canonF32, fast math off).
+- `scripts/render_gate.sh --strict`: OPT_RENDER GATE ALL GREEN (mosaic 26/26).
+- `scripts/test_turbo_diff_fuzz.sh`: PASS 9 FAIL 0.
+- `scripts/test_vdg_gate.sh`: PASS 22 FAIL 0.
+- `scripts/test_e9_oracle.sh`: PASS 19 FAIL 0.
+- `scripts/test_e9_minimize.sh` (new E9c gate): PASS 10 FAIL 0.
+- `scripts/test_turbo_rush_full.sh`: PASS 49 FAIL 0 (browser oracle rows 24/24, trajectory 2600/2600 frames 0 divergences, sabotage kills, timing and memory).
+- `scripts/test_browser_pages.sh`: checks PASS 182 FAIL 0 SKIP 0; sabotage 16/16 landed+killed; RESULT PASS; transpiled pixel identity 100.0000% at frames 0/60/150 (196608 px each, diff 0); call float budget max ULP 8.000 at frame 150 (frames 0/60: 1.000 / 2.000).
+
+Pins unchanged: original HTML `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`; default wasm `fc9fc5e735c10fbf0e5932b393c493ab66c70778d7957728241c13dfa203a1b3`; cart `0c6058ae56a9099ede7dc61f2b6dba80421d359ad0daeb3010223d6abbf9e5c1`. No gate assertions loosened, no golden re-recorded.
+
+Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cloud runner restart at section 8a; its temporary `engine_config.zig` profile was restored from the gate's own backup and the gate was rerun from the start (logs: `rush_full_interrupted.log`, `rush_full.log`).

@@ -102,6 +102,69 @@ fn allocCells(n: u32) u32 {
     while (i < n) : (i += 1) wr(b + i, 0);
     return b;
 }
+// ---- E9c: runtime input-read trace (discovery only; outside hashed state) ----
+var trace_on: bool = false;
+var trace_len: usize = 0;
+var trace_buf: [65536]u8 = undefined;
+pub fn traceEnable(on: bool) void { trace_on = on; if (on) trace_len = 0; }
+pub fn traceReset() void { trace_len = 0; }
+pub fn tracePtr() [*]const u8 { return trace_buf[0..trace_len].ptr; }
+pub fn traceLen() usize { return trace_len; }
+fn tracePut(s: []const u8) void {
+    if (!trace_on or trace_len >= trace_buf.len) return;
+    const n = @min(s.len, trace_buf.len - trace_len);
+    @memcpy(trace_buf[trace_len..trace_len + n], s[0..n]);
+    trace_len += n;
+    if (trace_len < trace_buf.len) { trace_buf[trace_len] = '\n'; trace_len += 1; }
+}
+fn traceParts(p0: []const u8, p1: []const u8, p2: []const u8, p3: []const u8, p4: []const u8) void {
+    if (!trace_on) return;
+    var line: [192]u8 = undefined;
+    var n: usize = 0;
+    const parts = [5][]const u8{ p0, p1, p2, p3, p4 };
+    for (parts) |p| {
+        if (n + p.len + 2 >= line.len) break;
+        if (n > 0) { line[n] = '|'; n += 1; }
+        @memcpy(line[n..n + p.len], p);
+        n += p.len;
+    }
+    tracePut(line[0..n]);
+}
+fn traceValStr(v: u32, buf: []u8) []const u8 {
+    if (v == V_UNDEF) return "undefined";
+    if (v == V_NULL) return "null";
+    if (v == V_TRUE) return "true";
+    if (v == V_FALSE) return "false";
+    return toBuf(v, buf);
+}
+fn traceEventRead(key_h: u32, val: u32, ev_h: u32) void {
+    if (!trace_on) return;
+    var kb: [32]u8 = undefined;
+    const kname = toBuf(key_h, &kb);
+    if (!(std.mem.eql(u8, kname, "key") or std.mem.eql(u8, kname, "code") or
+          std.mem.eql(u8, kname, "clientX") or std.mem.eql(u8, kname, "clientY") or
+          std.mem.eql(u8, kname, "pointerId") or std.mem.eql(u8, kname, "pointerType") or
+          std.mem.eql(u8, kname, "button"))) return;
+    var tb: [64]u8 = undefined;
+    const evtype = toBuf(getPropC(ev_h, "type"), &tb);
+    var vb: [96]u8 = undefined;
+    const vs = traceValStr(val, &vb);
+    traceParts("READ", kname, evtype, vs, "");
+}
+fn traceTarget(h: u32) []const u8 {
+    if (kindOf(h) == K_DOM) {
+        const idh = domId(h);
+        if (idh != V_UNDEF) {
+            const buf = &trace_id_buf;
+            return toBuf(idh, buf);
+        }
+        return "dom";
+    }
+    if (h == rd(H_GLOBALS)) return "window";
+    return "target";
+}
+var trace_id_buf: [64]u8 = undefined;
+
 fn mkHandle(idx: u32) u32 { return HEAP_TAG | idx; }
 fn isHeap(v: u32) bool {
     if ((v & T_MASK) != HEAP_TAG) return false;
@@ -623,7 +686,10 @@ fn getProp(h: u32, key_h: u32) u32 {
     const idx = hIdx(h);
     const k = rd(idx);
     if (k == K_OBJ) {
-        if (getPropHead(rd(idx + 2), key_h)) |v| return v;
+        if (getPropHead(rd(idx + 2), key_h)) |v| {
+            if (trace_on and getPropName(rd(idx + 2), "__lila_ev") != null) traceEventRead(key_h, v, h);
+            return v;
+        }
         if (h == rd(H_GLOBALS)) return globalExtra(key_h);
         if (h == rd(H_IF_MATH)) {
             // Slice 4: new standard Math builtins resolve lazily so existing
@@ -1569,6 +1635,10 @@ fn matchSimpleSelector(h: u32, sel: u32) bool {
 fn addListener(h: u32, argc: u32) u32 {
     const typ = newStrFromVal(argAt(argc, 0));
     const fnv = argAt(argc, 1);
+    if (trace_on) {
+        var tb: [40]u8 = undefined;
+        traceParts("LISTEN", toBuf(typ, &tb), traceTarget(h), "", "");
+    }
     if (kindOf(h) == K_DOM) {
         const la = field(h, 9);
         _ = arrPush(la, typ); _ = arrPush(la, fnv);
@@ -2755,6 +2825,7 @@ fn biMap(m: u32, id: B, argc: u32) u32 {
 // ---- events / work queue ----
 fn mkEvent(typ: []const u8, target: u32) u32 {
     const e = newPlain();
+    setPropC(e, "__lila_ev", V_TRUE);
     setPropC(e, "type", newStrBytes(typ));
     setPropC(e, "target", target);
     setPropC(e, "currentTarget", target);
@@ -2837,6 +2908,11 @@ fn frameBegin() void {
                 while (i + 1 < n) : (i += 2) {
                     if (strBytesEq(arrGet(la, i), if (down) "keydown" else "keyup")) {
                         const argv = [1]u32{ev};
+                        if (trace_on) {
+                            var bb: [8]u8 = undefined;
+                            const bs = std.fmt.bufPrint(&bb, "{d}", .{bit}) catch "?";
+                            traceParts("KEYD", bs, if (down) "down" else "up", keyNameForBit(bit), "");
+                        }
                         pushWork(arrGet(la, i + 1), g, 1, &argv);
                     }
                 }
@@ -3036,6 +3112,7 @@ pub fn hostClick(id: []const u8) i32 {
     const h = domFindIdBytes(id);
     if (h == 0 or kindOf(h) != K_DOM) return 0;
     const ev = mkEvent("click", h);
+    if (trace_on) traceParts("CLICK", traceTarget(h), "dispatch", "", "");
     dispatchOn(h, field(h, 9), "click", ev);
     return 1;
 }
@@ -3056,6 +3133,7 @@ pub fn hostPointer(typ: []const u8, target_id: []const u8, x: f32, y: f32, pid: 
     const canvas_h = domFindIdBytes("c");
     const ev_target = if (target_h != 0 and kindOf(target_h) == K_DOM) target_h else if (canvas_h != 0 and kindOf(canvas_h) == K_DOM) canvas_h else g;
     const ev = mkEvent(typ, ev_target);
+    if (trace_on) traceParts("POINTER", typ, traceTarget(target_h), if (global_ev) "window" else traceTarget(target_h), "");
     setPropC(ev, "clientX", fb(x));
     setPropC(ev, "clientY", fb(y));
     setPropC(ev, "pointerId", fb(@floatFromInt(pid)));

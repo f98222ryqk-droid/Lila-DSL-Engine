@@ -7555,3 +7555,42 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   100.0000% at f0/f60/f150, max ULP 8.000. Existing gates all green:
   cargo 461/0 + 195/0/2 ignored, state 90/90 + 9/9, fp PASS, render ALL GREEN,
   turbo_diff_fuzz PASS 9 FAIL 0, vdg PASS 22/0, e9_oracle PASS 19/0.
+
+
+- **Slice E9c (2026-12-28) — discovery + coverage fuzzer + minimizer/VDG**:
+  added runtime input-read trace in `runtime/src/dom_js.zig` and glreal-only
+  trace/cover wasm exports in `runtime/src/wasm_domjs.zig`; trace/cover API in
+  `web/js_cart.html`; E9c modes `--e9-discover`, `--e9-fuzz`, `--e9-minimize`,
+  `--e9-repro`, sabotage `e9_key_mutate` and stub switch in
+  `scripts/turbo_diff_fuzz.mjs`; new gate `scripts/test_e9_minimize.sh`
+  PASS=10 FAIL=0. Discovery: 34 channels (10 keys: 9 held + Enter edge; pointer
+  canvas steer + boostBtn; touch canvas; 20 clicks with real rects; restart
+  Enter). Fuzzer (seeds 11,22, 2 candidates, 12 ticks): 6 runs, 72 ticks, 24
+  samples, 660 checks, 0 mismatches, kept 5, dropped 1, 62 unique cover slots,
+  max cover.filled 61 / events 35291, deterministic run A/B; real
+  `runtime/src/cover.zig` map signal. Minimizer: bounded 48 evals / 400
+  tick-steps; landed `e9_key_mutate` corruption shrunk seed 148 input sequence
+  from 24 ticks to 9 ticks (`enter` 0..1, `left` 8..9), evals 11, tickSteps 123;
+  diverging tick 8, visual `pixel.canvasBlocks` maxDelta 2.580; reproducer
+  command with seed reruns exit 3; VDG mapped 4 tier-2 nodes
+  (`jsf_184_q@b262.r4961`, `jsf_184_q@b265.r4976`, `jsf_184_q@b265.r4979`,
+  `jsf_184_q@b265.r4980`), no unproved nodes; stub leg (`stub=true`, evals 0)
+  rejected. Pins untouched. Design: `docs/E9_ORACLE.md` E9c section.
+
+
+## E9c gate sweep (run one gate at a time, logs in `build/e9c/sweep/`)
+
+- `cargo test --release` (from `compiler/`): 461 passed / 0 failed (lib); 195 passed / 0 failed / 2 ignored (bin); `CARGO_RC=0`.
+- `scripts/test_state_gate.sh`: 90 hashes match golden, 9/9 snapshots; PASS.
+- `scripts/test_fp_rules.sh`: PASS (float rules IEEE default, FTZ/DAZ cleared, canonF32, fast math off).
+- `scripts/render_gate.sh --strict`: OPT_RENDER GATE ALL GREEN (mosaic 26/26).
+- `scripts/test_turbo_diff_fuzz.sh`: PASS 9 FAIL 0.
+- `scripts/test_vdg_gate.sh`: PASS 22 FAIL 0.
+- `scripts/test_e9_oracle.sh`: PASS 19 FAIL 0.
+- `scripts/test_e9_minimize.sh` (new E9c gate): PASS 10 FAIL 0.
+- `scripts/test_turbo_rush_full.sh`: PASS 49 FAIL 0 (browser oracle rows 24/24, trajectory 2600/2600 frames 0 divergences, sabotage kills, timing and memory).
+- `scripts/test_browser_pages.sh`: checks PASS 182 FAIL 0 SKIP 0; sabotage 16/16 landed+killed; RESULT PASS; transpiled pixel identity 100.0000% at frames 0/60/150 (196608 px each, diff 0); call float budget max ULP 8.000 at frame 150 (frames 0/60: 1.000 / 2.000).
+
+Pins unchanged: original HTML `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`; default wasm `fc9fc5e735c10fbf0e5932b393c493ab66c70778d7957728241c13dfa203a1b3`; cart `0c6058ae56a9099ede7dc61f2b6dba80421d359ad0daeb3010223d6abbf9e5c1`. No gate assertions loosened, no golden re-recorded.
+
+Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cloud runner restart at section 8a; its temporary `engine_config.zig` profile was restored from the gate's own backup and the gate was rerun from the start (logs: `rush_full_interrupted.log`, `rush_full.log`).
