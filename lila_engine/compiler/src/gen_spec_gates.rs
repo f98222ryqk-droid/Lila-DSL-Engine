@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x6d1df4a37ccc6bdf — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xab018660af37e3a2 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 // SYNTHESIZED GATE HARNESS (R3): one test family per feature block —
 // boundary probes derived from the spec's own numeric limits, driven

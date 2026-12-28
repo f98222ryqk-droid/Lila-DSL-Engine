@@ -303,6 +303,15 @@ pub fn f64_fma(a: F64, b: F64, c: F64) F64 {
     return canon64(@mulAdd(f64, toF64(a), toF64(b), toF64(c)));
 }
 
+/// F2: raw f64 FMA value helper for the transcendental kernels. This keeps
+/// every `@mulAdd` in this file (the fp-rules contract) and honours the
+/// FP_NATIVE knob (softfloat oracle when off). Inputs in the kernels are
+/// finite, so the canonical-NaN wrapper does not change any normal result.
+pub inline fn fmaRaw64(x: f64, y: f64, z: f64) f64 {
+    if (comptime !cfg.FP_NATIVE) return @bitCast(soft.f64_fma(@bitCast(x), @bitCast(y), @bitCast(z)));
+    return @mulAdd(f64, x, y, z);
+}
+
 pub fn f64_sqrt(a: F64) F64 {
     if (comptime !cfg.FP_NATIVE) return soft.f64_sqrt(a);
     return canon64(@sqrt(toF64(a)));

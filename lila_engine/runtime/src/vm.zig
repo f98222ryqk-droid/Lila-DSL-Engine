@@ -5,6 +5,8 @@ const std = @import("std");
 const c = @import("core.zig");
 const layout = @import("layout.zig");
 const ff = @import("ffast.zig"); // v23.8: native IEEE fast path (softfloat fallback; bit-identical, see ffast.zig)
+const fm2 = @import("fmath64.zig");
+const f2 = @import("f2_ids.zig"); // F2: bit-exact f32/f64 transcendental kernels
 const ent = @import("entity.zig");
 const asset = @import("asset.zig"); // v24: the no-hash content plane (P24 plane split)
 const spatial = @import("spatial.zig");
@@ -1272,6 +1274,40 @@ inline fn hMathExt(sub: i32) void {
         c.MATH_F64_CEIL => { const x = popF64(); pushF64(ff.f64_ceil(x)); },
         c.MATH_F64_TRUNC => { const x = popF64(); pushF64(ff.f64_trunc(x)); },
         c.MATH_F64_ROUND => { const x = popF64(); pushF64(ff.f64_round(x)); },
+        f2.f2_32_sin => { const xv = pop(); push(@bitCast(fm2.f32_sin(@bitCast(xv)))); },
+        f2.f2_32_cos => { const xv = pop(); push(@bitCast(fm2.f32_cos(@bitCast(xv)))); },
+        f2.f2_32_tan => { const xv = pop(); push(@bitCast(fm2.f32_tan(@bitCast(xv)))); },
+        f2.f2_32_asin => { const xv = pop(); push(@bitCast(fm2.f32_asin(@bitCast(xv)))); },
+        f2.f2_32_acos => { const xv = pop(); push(@bitCast(fm2.f32_acos(@bitCast(xv)))); },
+        f2.f2_32_exp => { const xv = pop(); push(@bitCast(fm2.f32_exp(@bitCast(xv)))); },
+        f2.f2_32_exp2 => { const xv = pop(); push(@bitCast(fm2.f32_exp2(@bitCast(xv)))); },
+        f2.f2_32_log => { const xv = pop(); push(@bitCast(fm2.f32_log(@bitCast(xv)))); },
+        f2.f2_32_log2 => { const xv = pop(); push(@bitCast(fm2.f32_log2(@bitCast(xv)))); },
+        f2.f2_32_sinh => { const xv = pop(); push(@bitCast(fm2.f32_sinh(@bitCast(xv)))); },
+        f2.f2_32_cosh => { const xv = pop(); push(@bitCast(fm2.f32_cosh(@bitCast(xv)))); },
+        f2.f2_32_tanh => { const xv = pop(); push(@bitCast(fm2.f32_tanh(@bitCast(xv)))); },
+        f2.f2_32_cbrt => { const xv = pop(); push(@bitCast(fm2.f32_cbrt(@bitCast(xv)))); },
+        f2.f2_32_atan2 => { const yv = pop(); const xv = pop(); push(@bitCast(fm2.f32_atan2(@bitCast(xv), @bitCast(yv)))); },
+        f2.f2_32_pow => { const yv = pop(); const xv = pop(); push(@bitCast(fm2.f32_pow(@bitCast(xv), @bitCast(yv)))); },
+        f2.f2_32_hypot => { const yv = pop(); const xv = pop(); push(@bitCast(fm2.f32_hypot(@bitCast(xv), @bitCast(yv)))); },
+        f2.f2_32_fmod => { const yv = pop(); const xv = pop(); push(@bitCast(fm2.f32_fmod(@bitCast(xv), @bitCast(yv)))); },
+        f2.f2_64_sin => { const x = popF64(); pushF64(fm2.f64_sin(x)); },
+        f2.f2_64_cos => { const x = popF64(); pushF64(fm2.f64_cos(x)); },
+        f2.f2_64_tan => { const x = popF64(); pushF64(fm2.f64_tan(x)); },
+        f2.f2_64_asin => { const x = popF64(); pushF64(fm2.f64_asin(x)); },
+        f2.f2_64_acos => { const x = popF64(); pushF64(fm2.f64_acos(x)); },
+        f2.f2_64_exp => { const x = popF64(); pushF64(fm2.f64_exp(x)); },
+        f2.f2_64_exp2 => { const x = popF64(); pushF64(fm2.f64_exp2(x)); },
+        f2.f2_64_log => { const x = popF64(); pushF64(fm2.f64_log(x)); },
+        f2.f2_64_log2 => { const x = popF64(); pushF64(fm2.f64_log2(x)); },
+        f2.f2_64_sinh => { const x = popF64(); pushF64(fm2.f64_sinh(x)); },
+        f2.f2_64_cosh => { const x = popF64(); pushF64(fm2.f64_cosh(x)); },
+        f2.f2_64_tanh => { const x = popF64(); pushF64(fm2.f64_tanh(x)); },
+        f2.f2_64_cbrt => { const x = popF64(); pushF64(fm2.f64_cbrt(x)); },
+        f2.f2_64_atan2 => { const y = popF64(); const x = popF64(); pushF64(fm2.f64_atan2(x, y)); },
+        f2.f2_64_pow => { const y = popF64(); const x = popF64(); pushF64(fm2.f64_pow(x, y)); },
+        f2.f2_64_hypot => { const y = popF64(); const x = popF64(); pushF64(fm2.f64_hypot(x, y)); },
+        f2.f2_64_fmod => { const y = popF64(); const x = popF64(); pushF64(fm2.f64_fmod(x, y)); },
         else => @panic("MATH_EXT: unknown sub-opcode"),
     }
 }
@@ -2306,11 +2342,11 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
         },
         c.OP_F64_SIN => {
             const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop());
-            push64(ff.f64_sin(mk64(l, h)));
+            push64(fm2.f64_sin(mk64(l, h)));
         },
         c.OP_F64_COS => {
             const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop());
-            push64(ff.f64_cos(mk64(l, h)));
+            push64(fm2.f64_cos(mk64(l, h)));
         },
         // F1: extended math family (0xFE11) — secondary switch on `a`.
         c.OP_MATH_EXT => hMathExt(a),

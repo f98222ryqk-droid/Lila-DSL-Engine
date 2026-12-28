@@ -1,0 +1,449 @@
+// F2 fixture: exercises every F2 transcendental and every F1 basic float
+// builtin for f32 and f64 over 20,000 deterministic inputs per op, with the
+// edge cases (zeros, negative zero, +-1, subnormals, huge, inf, NaN) injected
+// periodically. All accumulators live in global arrays, so the state hash after
+// init() is a per-op checksum: VM == C AOT == LLVM AOT must match bit-for-bit.
+// gx/gxf hold the current iteration inputs: 0=trig,1=y,2=dom,3=pos,4=exp,
+// 5=hyp,6=powexp,7=x.
+game { title: "FMATHEX"  width: 128  height: 128  wrap: false }
+global {
+  arr f64[8] gx
+  arr f32[8] gxf
+  arr f64[25] s64
+  arr u64[25] n64a
+  arr f64[25] l64
+  arr f64[25] nan64
+  arr f32[25] s32
+  arr u64[25] n32a
+  arr f32[25] l32
+  arr f32[25] nan32
+}
+
+fn a64(r: f64) { if (r == r) { return r; } return 0.0d; }
+fn n64(r: f64) { if (r == r) { return u64(0); } return u64(1); }
+fn a32(r: f32) { if (r == r) { return r; } return 0.0f; }
+fn n32(r: f32) { if (r == r) { return u64(0); } return u64(1); }
+
+fn fill64(i: f64) {
+    let ii = int(i);
+    let k = ii % 16;
+    let t = i;
+    let x = t * 0.000317d - 3.17d;
+    let y = t * 0.000193d + 0.7d;
+    let dom = t * 0.0001d - 1.0d;
+    let pos = t * 0.002d + 0.5d;
+    let ef = t * 0.001d - 10.0d;
+    let ed = t * 0.006d - 60.0d;
+    let huge = t * 1.0e15d + 1.2345d;
+    let huger = t * 1.0e290d + 3.0d;
+    if (k == 0) { x = 0.0d; }
+    if (k == 1) { x = -0.0d; }
+    if (k == 2) { x = 1.0d; }
+    if (k == 3) { x = -1.0d; }
+    if (k == 4) { x = 0.5d; }
+    if (k == 5) { x = 1.0e-310d; }
+    if (k == 6) { x = 1.0e308d; }
+    if (k == 7) { x = 1.0d / 0.0d; }
+    if (k == 8) { x = -1.0d / 0.0d; }
+    if (k == 9) { x = (1.0d / 0.0d) - (1.0d / 0.0d); }
+    if (k == 10) { x = 3.141592653589793d; }
+    if (k == 11) { x = -3.141592653589793d; }
+    if (k == 12) { x = 1.5707963267948966d; }
+    if (k == 0) { dom = 1.0d; }
+    if (k == 1) { dom = -1.0d; }
+    if (k == 2) { dom = 0.0d; }
+    if (k == 3) { dom = -0.0d; }
+    if (k == 4) { dom = 1.0d / 0.0d; }
+    if (k == 5) { dom = (1.0d / 0.0d) - (1.0d / 0.0d); }
+    if (k == 6) { dom = 1.0e-310d; }
+    if (k == 0) { pos = 0.0d; }
+    if (k == 1) { pos = -0.0d; }
+    if (k == 2) { pos = 1.0d; }
+    if (k == 3) { pos = -1.0d; }
+    if (k == 4) { pos = 2.0d; }
+    if (k == 5) { pos = 1.0e-310d; }
+    if (k == 6) { pos = 1.0d / 0.0d; }
+    if (k == 7) { pos = (1.0d / 0.0d) - (1.0d / 0.0d); }
+    if (k == 8) { pos = 1.0e308d; }
+    if (k == 0) { ef = 0.0d; }
+    if (k == 1) { ef = -0.0d; }
+    if (k == 2) { ef = 1.0d; }
+    if (k == 3) { ef = -1.0d; }
+    if (k == 4) { ef = 710.0d; }
+    if (k == 5) { ef = -750.0d; }
+    if (k == 6) { ef = 1.0d / 0.0d; }
+    if (k == 7) { ef = -1.0d / 0.0d; }
+    if (k == 8) { ef = (1.0d / 0.0d) - (1.0d / 0.0d); }
+    if (k == 9) { ef = 1.0e-310d; }
+    let tx = x;
+    if ((ii % 7) == 0) { tx = huge; }
+    if ((ii % 997) == 3) { tx = huger; }
+    if ((ii % 997) == 4) { tx = -huger; }
+    let pe = t * 0.0004d - 4.0d;
+    gx[0] = tx; gx[1] = y; gx[2] = dom; gx[3] = pos;
+    gx[4] = ef; gx[5] = ed; gx[6] = pe; gx[7] = x;
+}
+
+fn fill32(i: f32) {
+    let ii = int(i);
+    let k = ii % 16;
+    let tf = i;
+    let xf = tf * 0.000317f - 3.17f;
+    let yf = tf * 0.000193f + 0.7f;
+    let domf = tf * 0.0001f - 1.0f;
+    let posf = tf * 0.002f + 0.5f;
+    let eff = tf * 0.001f - 10.0f;
+    let edf = tf * 0.006f - 60.0f;
+    let hugef = tf * 1.0e15f + 1.2345f;
+    let hugerf = tf * 1.0e30f + 3.0f;
+    if (k == 0) { xf = 0.0f; }
+    if (k == 1) { xf = -0.0f; }
+    if (k == 2) { xf = 1.0f; }
+    if (k == 3) { xf = -1.0f; }
+    if (k == 4) { xf = 0.5f; }
+    if (k == 5) { xf = 1.0e-42f; }
+    if (k == 6) { xf = 1.0e38f; }
+    if (k == 7) { xf = 1.0f / 0.0f; }
+    if (k == 8) { xf = -1.0f / 0.0f; }
+    if (k == 9) { xf = (1.0f / 0.0f) - (1.0f / 0.0f); }
+    if (k == 10) { xf = 3.1415927f; }
+    if (k == 11) { xf = -3.1415927f; }
+    if (k == 12) { xf = 1.5707964f; }
+    if (k == 0) { domf = 1.0f; }
+    if (k == 1) { domf = -1.0f; }
+    if (k == 2) { domf = 0.0f; }
+    if (k == 3) { domf = -0.0f; }
+    if (k == 4) { domf = 1.0f / 0.0f; }
+    if (k == 5) { domf = (1.0f / 0.0f) - (1.0f / 0.0f); }
+    if (k == 6) { domf = 1.0e-42f; }
+    if (k == 0) { posf = 0.0f; }
+    if (k == 1) { posf = -0.0f; }
+    if (k == 2) { posf = 1.0f; }
+    if (k == 3) { posf = -1.0f; }
+    if (k == 4) { posf = 2.0f; }
+    if (k == 5) { posf = 1.0e-42f; }
+    if (k == 6) { posf = 1.0f / 0.0f; }
+    if (k == 7) { posf = (1.0f / 0.0f) - (1.0f / 0.0f); }
+    if (k == 8) { posf = 1.0e38f; }
+    if (k == 0) { eff = 0.0f; }
+    if (k == 1) { eff = -0.0f; }
+    if (k == 2) { eff = 1.0f; }
+    if (k == 3) { eff = -1.0f; }
+    if (k == 4) { eff = 100.0f; }
+    if (k == 5) { eff = -110.0f; }
+    if (k == 6) { eff = 1.0f / 0.0f; }
+    if (k == 7) { eff = -1.0f / 0.0f; }
+    if (k == 8) { eff = (1.0f / 0.0f) - (1.0f / 0.0f); }
+    if (k == 9) { eff = 1.0e-42f; }
+    let txf = xf;
+    if ((ii % 7) == 0) { txf = hugef; }
+    if ((ii % 997) == 3) { txf = hugerf; }
+    if ((ii % 997) == 4) { txf = -hugerf; }
+    let pef = tf * 0.0004f - 4.0f;
+    gxf[0] = txf; gxf[1] = yf; gxf[2] = domf; gxf[3] = posf;
+    gxf[4] = eff; gxf[5] = edf; gxf[6] = pef; gxf[7] = xf;
+
+}
+
+fn init() { }
+
+fn update() {
+  let i = 0;
+  while (i < 20000) {
+    call fill64(f64(i));
+    call fill32(f32(f64(i)));
+    call step64_0();
+    call step64_1();
+    call step64_2();
+    call step64_3();
+    call step64_4();
+    call step32_0();
+    call step32_1();
+    call step32_2();
+    call step32_3();
+    call step32_4();
+    i += 1;
+  }
+}
+
+fn step64_0() {
+  let r = fsin(gx[0]);
+  s64[0] = s64[0] + a64(r);
+  n64a[0] = n64a[0] + n64(r);
+  l64[0] = r;
+  if (n64(r) == u64(1)) { nan64[0] = r; }
+  let r = fcos(gx[0]);
+  s64[1] = s64[1] + a64(r);
+  n64a[1] = n64a[1] + n64(r);
+  l64[1] = r;
+  if (n64(r) == u64(1)) { nan64[1] = r; }
+  let r = ftan(gx[0]);
+  s64[2] = s64[2] + a64(r);
+  n64a[2] = n64a[2] + n64(r);
+  l64[2] = r;
+  if (n64(r) == u64(1)) { nan64[2] = r; }
+  let r = fasin(gx[2]);
+  s64[3] = s64[3] + a64(r);
+  n64a[3] = n64a[3] + n64(r);
+  l64[3] = r;
+  if (n64(r) == u64(1)) { nan64[3] = r; }
+  let r = facos(gx[2]);
+  s64[4] = s64[4] + a64(r);
+  n64a[4] = n64a[4] + n64(r);
+  l64[4] = r;
+  if (n64(r) == u64(1)) { nan64[4] = r; }
+}
+
+fn step64_1() {
+  let r = fexp(gx[4]);
+  s64[5] = s64[5] + a64(r);
+  n64a[5] = n64a[5] + n64(r);
+  l64[5] = r;
+  if (n64(r) == u64(1)) { nan64[5] = r; }
+  let r = fexp2(gx[4]);
+  s64[6] = s64[6] + a64(r);
+  n64a[6] = n64a[6] + n64(r);
+  l64[6] = r;
+  if (n64(r) == u64(1)) { nan64[6] = r; }
+  let r = flog(gx[3]);
+  s64[7] = s64[7] + a64(r);
+  n64a[7] = n64a[7] + n64(r);
+  l64[7] = r;
+  if (n64(r) == u64(1)) { nan64[7] = r; }
+  let r = flog2(gx[3]);
+  s64[8] = s64[8] + a64(r);
+  n64a[8] = n64a[8] + n64(r);
+  l64[8] = r;
+  if (n64(r) == u64(1)) { nan64[8] = r; }
+  let r = fsinh(gx[5]);
+  s64[9] = s64[9] + a64(r);
+  n64a[9] = n64a[9] + n64(r);
+  l64[9] = r;
+  if (n64(r) == u64(1)) { nan64[9] = r; }
+}
+
+fn step64_2() {
+  let r = fcosh(gx[5]);
+  s64[10] = s64[10] + a64(r);
+  n64a[10] = n64a[10] + n64(r);
+  l64[10] = r;
+  if (n64(r) == u64(1)) { nan64[10] = r; }
+  let r = ftanh(gx[5]);
+  s64[11] = s64[11] + a64(r);
+  n64a[11] = n64a[11] + n64(r);
+  l64[11] = r;
+  if (n64(r) == u64(1)) { nan64[11] = r; }
+  let r = fcbrt(gx[7]);
+  s64[12] = s64[12] + a64(r);
+  n64a[12] = n64a[12] + n64(r);
+  l64[12] = r;
+  if (n64(r) == u64(1)) { nan64[12] = r; }
+  let r = fabs(gx[7]);
+  s64[13] = s64[13] + a64(r);
+  n64a[13] = n64a[13] + n64(r);
+  l64[13] = r;
+  if (n64(r) == u64(1)) { nan64[13] = r; }
+  let r = ffloor(gx[7]);
+  s64[14] = s64[14] + a64(r);
+  n64a[14] = n64a[14] + n64(r);
+  l64[14] = r;
+  if (n64(r) == u64(1)) { nan64[14] = r; }
+}
+
+fn step64_3() {
+  let r = fceil(gx[7]);
+  s64[15] = s64[15] + a64(r);
+  n64a[15] = n64a[15] + n64(r);
+  l64[15] = r;
+  if (n64(r) == u64(1)) { nan64[15] = r; }
+  let r = ftrunc(gx[7]);
+  s64[16] = s64[16] + a64(r);
+  n64a[16] = n64a[16] + n64(r);
+  l64[16] = r;
+  if (n64(r) == u64(1)) { nan64[16] = r; }
+  let r = fround(gx[7]);
+  s64[17] = s64[17] + a64(r);
+  n64a[17] = n64a[17] + n64(r);
+  l64[17] = r;
+  if (n64(r) == u64(1)) { nan64[17] = r; }
+  let r = fatan2(gx[1], gx[7]);
+  s64[18] = s64[18] + a64(r);
+  n64a[18] = n64a[18] + n64(r);
+  l64[18] = r;
+  if (n64(r) == u64(1)) { nan64[18] = r; }
+  let r = fpow(gx[3], gx[6]);
+  s64[19] = s64[19] + a64(r);
+  n64a[19] = n64a[19] + n64(r);
+  l64[19] = r;
+  if (n64(r) == u64(1)) { nan64[19] = r; }
+}
+
+fn step64_4() {
+  let r = fhypot(gx[7], gx[1]);
+  s64[20] = s64[20] + a64(r);
+  n64a[20] = n64a[20] + n64(r);
+  l64[20] = r;
+  if (n64(r) == u64(1)) { nan64[20] = r; }
+  let r = ffmod(gx[7], gx[1]);
+  s64[21] = s64[21] + a64(r);
+  n64a[21] = n64a[21] + n64(r);
+  l64[21] = r;
+  if (n64(r) == u64(1)) { nan64[21] = r; }
+  let r = fmin(gx[7], gx[1]);
+  s64[22] = s64[22] + a64(r);
+  n64a[22] = n64a[22] + n64(r);
+  l64[22] = r;
+  if (n64(r) == u64(1)) { nan64[22] = r; }
+  let r = fmax(gx[7], gx[1]);
+  s64[23] = s64[23] + a64(r);
+  n64a[23] = n64a[23] + n64(r);
+  l64[23] = r;
+  if (n64(r) == u64(1)) { nan64[23] = r; }
+  let r = fma(gx[7], gx[1], gx[3]);
+  s64[24] = s64[24] + a64(r);
+  n64a[24] = n64a[24] + n64(r);
+  l64[24] = r;
+  if (n64(r) == u64(1)) { nan64[24] = r; }
+}
+
+fn step32_0() {
+  let r = fsin(gxf[0]);
+  s32[0] = s32[0] + a32(r);
+  n32a[0] = n32a[0] + n32(r);
+  l32[0] = r;
+  if (n32(r) == u64(1)) { nan32[0] = r; }
+  let r = fcos(gxf[0]);
+  s32[1] = s32[1] + a32(r);
+  n32a[1] = n32a[1] + n32(r);
+  l32[1] = r;
+  if (n32(r) == u64(1)) { nan32[1] = r; }
+  let r = ftan(gxf[0]);
+  s32[2] = s32[2] + a32(r);
+  n32a[2] = n32a[2] + n32(r);
+  l32[2] = r;
+  if (n32(r) == u64(1)) { nan32[2] = r; }
+  let r = fasin(gxf[2]);
+  s32[3] = s32[3] + a32(r);
+  n32a[3] = n32a[3] + n32(r);
+  l32[3] = r;
+  if (n32(r) == u64(1)) { nan32[3] = r; }
+  let r = facos(gxf[2]);
+  s32[4] = s32[4] + a32(r);
+  n32a[4] = n32a[4] + n32(r);
+  l32[4] = r;
+  if (n32(r) == u64(1)) { nan32[4] = r; }
+}
+
+fn step32_1() {
+  let r = fexp(gxf[4]);
+  s32[5] = s32[5] + a32(r);
+  n32a[5] = n32a[5] + n32(r);
+  l32[5] = r;
+  if (n32(r) == u64(1)) { nan32[5] = r; }
+  let r = fexp2(gxf[4]);
+  s32[6] = s32[6] + a32(r);
+  n32a[6] = n32a[6] + n32(r);
+  l32[6] = r;
+  if (n32(r) == u64(1)) { nan32[6] = r; }
+  let r = flog(gxf[3]);
+  s32[7] = s32[7] + a32(r);
+  n32a[7] = n32a[7] + n32(r);
+  l32[7] = r;
+  if (n32(r) == u64(1)) { nan32[7] = r; }
+  let r = flog2(gxf[3]);
+  s32[8] = s32[8] + a32(r);
+  n32a[8] = n32a[8] + n32(r);
+  l32[8] = r;
+  if (n32(r) == u64(1)) { nan32[8] = r; }
+  let r = fsinh(gxf[5]);
+  s32[9] = s32[9] + a32(r);
+  n32a[9] = n32a[9] + n32(r);
+  l32[9] = r;
+  if (n32(r) == u64(1)) { nan32[9] = r; }
+}
+
+fn step32_2() {
+  let r = fcosh(gxf[5]);
+  s32[10] = s32[10] + a32(r);
+  n32a[10] = n32a[10] + n32(r);
+  l32[10] = r;
+  if (n32(r) == u64(1)) { nan32[10] = r; }
+  let r = ftanh(gxf[5]);
+  s32[11] = s32[11] + a32(r);
+  n32a[11] = n32a[11] + n32(r);
+  l32[11] = r;
+  if (n32(r) == u64(1)) { nan32[11] = r; }
+  let r = fcbrt(gxf[7]);
+  s32[12] = s32[12] + a32(r);
+  n32a[12] = n32a[12] + n32(r);
+  l32[12] = r;
+  if (n32(r) == u64(1)) { nan32[12] = r; }
+  let r = fabs(gxf[7]);
+  s32[13] = s32[13] + a32(r);
+  n32a[13] = n32a[13] + n32(r);
+  l32[13] = r;
+  if (n32(r) == u64(1)) { nan32[13] = r; }
+  let r = ffloor(gxf[7]);
+  s32[14] = s32[14] + a32(r);
+  n32a[14] = n32a[14] + n32(r);
+  l32[14] = r;
+  if (n32(r) == u64(1)) { nan32[14] = r; }
+}
+
+fn step32_3() {
+  let r = fceil(gxf[7]);
+  s32[15] = s32[15] + a32(r);
+  n32a[15] = n32a[15] + n32(r);
+  l32[15] = r;
+  if (n32(r) == u64(1)) { nan32[15] = r; }
+  let r = ftrunc(gxf[7]);
+  s32[16] = s32[16] + a32(r);
+  n32a[16] = n32a[16] + n32(r);
+  l32[16] = r;
+  if (n32(r) == u64(1)) { nan32[16] = r; }
+  let r = fround(gxf[7]);
+  s32[17] = s32[17] + a32(r);
+  n32a[17] = n32a[17] + n32(r);
+  l32[17] = r;
+  if (n32(r) == u64(1)) { nan32[17] = r; }
+  let r = fatan2(gxf[1], gxf[7]);
+  s32[18] = s32[18] + a32(r);
+  n32a[18] = n32a[18] + n32(r);
+  l32[18] = r;
+  if (n32(r) == u64(1)) { nan32[18] = r; }
+  let r = fpow(gxf[3], gxf[6]);
+  s32[19] = s32[19] + a32(r);
+  n32a[19] = n32a[19] + n32(r);
+  l32[19] = r;
+  if (n32(r) == u64(1)) { nan32[19] = r; }
+}
+
+fn step32_4() {
+  let r = fhypot(gxf[7], gxf[1]);
+  s32[20] = s32[20] + a32(r);
+  n32a[20] = n32a[20] + n32(r);
+  l32[20] = r;
+  if (n32(r) == u64(1)) { nan32[20] = r; }
+  let r = ffmod(gxf[7], gxf[1]);
+  s32[21] = s32[21] + a32(r);
+  n32a[21] = n32a[21] + n32(r);
+  l32[21] = r;
+  if (n32(r) == u64(1)) { nan32[21] = r; }
+  let r = fmin(gxf[7], gxf[1]);
+  s32[22] = s32[22] + a32(r);
+  n32a[22] = n32a[22] + n32(r);
+  l32[22] = r;
+  if (n32(r) == u64(1)) { nan32[22] = r; }
+  let r = fmax(gxf[7], gxf[1]);
+  s32[23] = s32[23] + a32(r);
+  n32a[23] = n32a[23] + n32(r);
+  l32[23] = r;
+  if (n32(r) == u64(1)) { nan32[23] = r; }
+  let r = fma(gxf[7], gxf[1], gxf[3]);
+  s32[24] = s32[24] + a32(r);
+  n32a[24] = n32a[24] + n32(r);
+  l32[24] = r;
+  if (n32(r) == u64(1)) { nan32[24] = r; }
+}
+
+fn draw() { }

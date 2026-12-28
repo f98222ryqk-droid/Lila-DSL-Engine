@@ -57,6 +57,7 @@ const render = @import("render.zig");
 const render3d = @import("render3d.zig");
 const audio = @import("audio.zig");
 const ff = @import("ffast.zig"); // v23.8: native IEEE fast path (softfloat fallback; bit-identical, see ffast.zig)
+const fm2 = @import("fmath64.zig"); // F2: bit-exact transcendental kernels
 const fpenv = @import("fpenv.zig"); // F1: RAII FP lock at the AOT call boundary
 const vm21 = @import("vm21.zig");
 const vm22 = @import("vm22.zig");
@@ -2016,11 +2017,11 @@ export fn lila_f64_sqrt(a: u64) u64 {
 }
 
 export fn lila_f64_sin(a: u64) u64 {
-    return ff.f64_sin(a);
+    return c.canonF64(fm2.f64_sin(a));
 }
 
 export fn lila_f64_cos(a: u64) u64 {
-    return ff.f64_cos(a);
+    return c.canonF64(fm2.f64_cos(a));
 }
 
 export fn lila_f64_eq(a: u64, b: u64) i32 {
@@ -2101,6 +2102,42 @@ export fn lila_f64_trunc(a: u64) u64 {
 export fn lila_f64_round(a: u64) u64 {
     return c.canonF64(ff.f64_round(a));
 }
+
+// F2: 0xFE11 MATH_EXT transcendental bridge leaves. Every backend (VM via
+// vm.zig, C AOT and LLVM AOT via these leaves, Wasm via the same Zig source)
+// runs the same fmath64 kernels, so bits agree by construction.
+export fn lila_f32_sin(a: u32) u32 { return c.canonF32(fm2.f32_sin(a)); }
+export fn lila_f32_cos(a: u32) u32 { return c.canonF32(fm2.f32_cos(a)); }
+export fn lila_f32_tan(a: u32) u32 { return c.canonF32(fm2.f32_tan(a)); }
+export fn lila_f32_asin(a: u32) u32 { return c.canonF32(fm2.f32_asin(a)); }
+export fn lila_f32_acos(a: u32) u32 { return c.canonF32(fm2.f32_acos(a)); }
+export fn lila_f32_exp(a: u32) u32 { return c.canonF32(fm2.f32_exp(a)); }
+export fn lila_f32_exp2(a: u32) u32 { return c.canonF32(fm2.f32_exp2(a)); }
+export fn lila_f32_log(a: u32) u32 { return c.canonF32(fm2.f32_log(a)); }
+export fn lila_f32_log2(a: u32) u32 { return c.canonF32(fm2.f32_log2(a)); }
+export fn lila_f32_sinh(a: u32) u32 { return c.canonF32(fm2.f32_sinh(a)); }
+export fn lila_f32_cosh(a: u32) u32 { return c.canonF32(fm2.f32_cosh(a)); }
+export fn lila_f32_tanh(a: u32) u32 { return c.canonF32(fm2.f32_tanh(a)); }
+export fn lila_f32_cbrt(a: u32) u32 { return c.canonF32(fm2.f32_cbrt(a)); }
+export fn lila_f32_atan2(a: u32, b: u32) u32 { return c.canonF32(fm2.f32_atan2(a, b)); }
+export fn lila_f32_pow(a: u32, b: u32) u32 { return c.canonF32(fm2.f32_pow(a, b)); }
+export fn lila_f32_hypot(a: u32, b: u32) u32 { return c.canonF32(fm2.f32_hypot(a, b)); }
+export fn lila_f32_fmod(a: u32, b: u32) u32 { return c.canonF32(fm2.f32_fmod(a, b)); }
+export fn lila_f64_tan(a: u64) u64 { return c.canonF64(fm2.f64_tan(a)); }
+export fn lila_f64_asin(a: u64) u64 { return c.canonF64(fm2.f64_asin(a)); }
+export fn lila_f64_acos(a: u64) u64 { return c.canonF64(fm2.f64_acos(a)); }
+export fn lila_f64_exp(a: u64) u64 { return c.canonF64(fm2.f64_exp(a)); }
+export fn lila_f64_exp2(a: u64) u64 { return c.canonF64(fm2.f64_exp2(a)); }
+export fn lila_f64_log(a: u64) u64 { return c.canonF64(fm2.f64_log(a)); }
+export fn lila_f64_log2(a: u64) u64 { return c.canonF64(fm2.f64_log2(a)); }
+export fn lila_f64_sinh(a: u64) u64 { return c.canonF64(fm2.f64_sinh(a)); }
+export fn lila_f64_cosh(a: u64) u64 { return c.canonF64(fm2.f64_cosh(a)); }
+export fn lila_f64_tanh(a: u64) u64 { return c.canonF64(fm2.f64_tanh(a)); }
+export fn lila_f64_cbrt(a: u64) u64 { return c.canonF64(fm2.f64_cbrt(a)); }
+export fn lila_f64_atan2(a: u64, b: u64) u64 { return c.canonF64(fm2.f64_atan2(a, b)); }
+export fn lila_f64_pow(a: u64, b: u64) u64 { return c.canonF64(fm2.f64_pow(a, b)); }
+export fn lila_f64_hypot(a: u64, b: u64) u64 { return c.canonF64(fm2.f64_hypot(a, b)); }
+export fn lila_f64_fmod(a: u64, b: u64) u64 { return c.canonF64(fm2.f64_fmod(a, b)); }
 
 // ============================================================================
 // MACHINERY OPS WITH NO DIRECT HELPER (deliberate — one mechanism, no drift)

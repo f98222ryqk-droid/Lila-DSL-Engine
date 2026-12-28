@@ -67,6 +67,7 @@
 //!     function-pointer table). This file emits the C source; linking
 //!     it into a runnable binary is the next step.
 
+use crate::f2_ids::*;
 use crate::checker::Ctx;
 use crate::codegen::{Code, OpK, sig};
 use crate::opt::tier::TierPurityReport;
@@ -607,6 +608,11 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
             MATH_F32_ABS | MATH_F32_FLOOR | MATH_F32_CEIL | MATH_F32_TRUNC | MATH_F32_ROUND => (1, 1),
             MATH_F64_MIN | MATH_F64_MAX => (4, 2),
             MATH_F64_ABS | MATH_F64_FLOOR | MATH_F64_CEIL | MATH_F64_TRUNC | MATH_F64_ROUND => (2, 2),
+            // F2: f32 15..=31, f64 32..=48; binary ops have 2 inputs.
+            F2_32_ATAN2 | F2_32_POW | F2_32_HYPOT | F2_32_FMOD => (2, 1),
+            F2_64_ATAN2 | F2_64_POW | F2_64_HYPOT | F2_64_FMOD => (4, 2),
+            x if x >= F2_32_SIN && x <= F2_32_FMOD => (1, 1),
+            x if x >= F2_64_SIN && x <= F2_64_FMOD => (2, 2),
             _ => return None,
         },
         op if (OP_F32_EQ..=OP_F32_GE).contains(&op) => (2, 1),
@@ -1257,6 +1263,72 @@ fn emit_fn_vreg(
                     let r = m.push_u64_temp(format!("{}({})", fname, pack64(&lo, &hi)));
                     m.push_pair_from_u64(&r);
                 }
+                // F2 transcendental arms: same bridge-leaf rule.
+                F2_32_ATAN2 | F2_32_POW | F2_32_HYPOT | F2_32_FMOD => {
+                    let (av, bv) = m.pop2();
+                    let fname = match a {
+                        F2_32_ATAN2 => "lila_f32_atan2",
+                        F2_32_POW => "lila_f32_pow",
+                        F2_32_HYPOT => "lila_f32_hypot",
+                        F2_32_FMOD => "lila_f32_fmod",
+                        _ => unreachable!(),
+                    };
+                    m.push_temp(format!("(int32_t){}((uint32_t)({}), (uint32_t)({}))", fname, av, bv));
+                }
+                F2_32_SIN | F2_32_COS | F2_32_TAN | F2_32_ASIN | F2_32_ACOS | F2_32_EXP | F2_32_EXP2 | F2_32_LOG | F2_32_LOG2 | F2_32_SINH | F2_32_COSH | F2_32_TANH | F2_32_CBRT => {
+                    let e = m.vstack.pop().expect("scan guarantees depth");
+                    let fname = match a {
+                        F2_32_SIN => "lila_f32_sin",
+                        F2_32_COS => "lila_f32_cos",
+                        F2_32_TAN => "lila_f32_tan",
+                        F2_32_ASIN => "lila_f32_asin",
+                        F2_32_ACOS => "lila_f32_acos",
+                        F2_32_EXP => "lila_f32_exp",
+                        F2_32_EXP2 => "lila_f32_exp2",
+                        F2_32_LOG => "lila_f32_log",
+                        F2_32_LOG2 => "lila_f32_log2",
+                        F2_32_SINH => "lila_f32_sinh",
+                        F2_32_COSH => "lila_f32_cosh",
+                        F2_32_TANH => "lila_f32_tanh",
+                        F2_32_CBRT => "lila_f32_cbrt",
+                        _ => unreachable!(),
+                    };
+                    m.push_temp(format!("(int32_t){}((uint32_t)({}))", fname, e));
+                }
+                F2_64_ATAN2 | F2_64_POW | F2_64_HYPOT | F2_64_FMOD => {
+                    let (blo, bhi) = m.pop_pair();
+                    let (alo, ahi) = m.pop_pair();
+                    let fname = match a {
+                        F2_64_ATAN2 => "lila_f64_atan2",
+                        F2_64_POW => "lila_f64_pow",
+                        F2_64_HYPOT => "lila_f64_hypot",
+                        F2_64_FMOD => "lila_f64_fmod",
+                        _ => unreachable!(),
+                    };
+                    let r = m.push_u64_temp(format!("{}({}, {})", fname, pack64(&alo, &ahi), pack64(&blo, &bhi)));
+                    m.push_pair_from_u64(&r);
+                }
+                F2_64_SIN | F2_64_COS | F2_64_TAN | F2_64_ASIN | F2_64_ACOS | F2_64_EXP | F2_64_EXP2 | F2_64_LOG | F2_64_LOG2 | F2_64_SINH | F2_64_COSH | F2_64_TANH | F2_64_CBRT => {
+                    let (lo, hi) = m.pop_pair();
+                    let fname = match a {
+                        F2_64_SIN => "lila_f64_sin",
+                        F2_64_COS => "lila_f64_cos",
+                        F2_64_TAN => "lila_f64_tan",
+                        F2_64_ASIN => "lila_f64_asin",
+                        F2_64_ACOS => "lila_f64_acos",
+                        F2_64_EXP => "lila_f64_exp",
+                        F2_64_EXP2 => "lila_f64_exp2",
+                        F2_64_LOG => "lila_f64_log",
+                        F2_64_LOG2 => "lila_f64_log2",
+                        F2_64_SINH => "lila_f64_sinh",
+                        F2_64_COSH => "lila_f64_cosh",
+                        F2_64_TANH => "lila_f64_tanh",
+                        F2_64_CBRT => "lila_f64_cbrt",
+                        _ => unreachable!(),
+                    };
+                    let r = m.push_u64_temp(format!("{}({})", fname, pack64(&lo, &hi)));
+                    m.push_pair_from_u64(&r);
+                }
                 _ => unreachable!("MATH_EXT: codegen emitted an unknown sub-opcode"),
             },
             OP_F32_EQ | OP_F32_NE | OP_F32_LT | OP_F32_GT | OP_F32_LE | OP_F32_GE => {
@@ -1822,6 +1894,71 @@ fn math_ext_snip(sub: i32, decl: &str) -> String {
                 MATH_F64_ABS => "lila_f64_abs", MATH_F64_FLOOR => "lila_f64_floor",
                 MATH_F64_CEIL => "lila_f64_ceil", MATH_F64_TRUNC => "lila_f64_trunc",
                 _ => "lila_f64_round",
+            };
+            format!(
+                "{{ {d} uint64_t ah,al,r; {pa} ; r={f}({p2}); {pp} }}",
+                d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), f = f, pp = push_pair("r"),
+            )
+        }
+        F2_32_ATAN2 | F2_32_POW | F2_32_HYPOT | F2_32_FMOD => {
+            let f = match sub {
+                        F2_32_ATAN2 => "lila_f32_atan2",
+                        F2_32_POW => "lila_f32_pow",
+                        F2_32_HYPOT => "lila_f32_hypot",
+                        F2_32_FMOD => "lila_f32_fmod",
+                _ => unreachable!(),
+            };
+            format!("{{ {d} uint32_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t){f}(a, b); }}", d = decl, f = f)
+        }
+        F2_32_SIN | F2_32_COS | F2_32_TAN | F2_32_ASIN | F2_32_ACOS | F2_32_EXP | F2_32_EXP2 | F2_32_LOG | F2_32_LOG2 | F2_32_SINH | F2_32_COSH | F2_32_TANH | F2_32_CBRT => {
+            let f = match sub {
+                        F2_32_SIN => "lila_f32_sin",
+                        F2_32_COS => "lila_f32_cos",
+                        F2_32_TAN => "lila_f32_tan",
+                        F2_32_ASIN => "lila_f32_asin",
+                        F2_32_ACOS => "lila_f32_acos",
+                        F2_32_EXP => "lila_f32_exp",
+                        F2_32_EXP2 => "lila_f32_exp2",
+                        F2_32_LOG => "lila_f32_log",
+                        F2_32_LOG2 => "lila_f32_log2",
+                        F2_32_SINH => "lila_f32_sinh",
+                        F2_32_COSH => "lila_f32_cosh",
+                        F2_32_TANH => "lila_f32_tanh",
+                        F2_32_CBRT => "lila_f32_cbrt",
+                _ => unreachable!(),
+            };
+            format!("{{ {d} uint32_t a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t){f}(a); }}", d = decl, f = f)
+        }
+        F2_64_ATAN2 | F2_64_POW | F2_64_HYPOT | F2_64_FMOD => {
+            let f = match sub {
+                        F2_64_ATAN2 => "lila_f64_atan2",
+                        F2_64_POW => "lila_f64_pow",
+                        F2_64_HYPOT => "lila_f64_hypot",
+                        F2_64_FMOD => "lila_f64_fmod",
+                _ => unreachable!(),
+            };
+            format!(
+                "{{ {d} uint64_t bh,bl,ah,al,r; {pb} ; {pa} ; r={f}({pa2},{pb2}); {pp} }}",
+                d = decl, pb = pop_pair("bl", "bh"), pa = pop_pair("al", "ah"),
+                f = f, pa2 = pack("al", "ah"), pb2 = pack("bl", "bh"), pp = push_pair("r"),
+            )
+        }
+        F2_64_SIN | F2_64_COS | F2_64_TAN | F2_64_ASIN | F2_64_ACOS | F2_64_EXP | F2_64_EXP2 | F2_64_LOG | F2_64_LOG2 | F2_64_SINH | F2_64_COSH | F2_64_TANH | F2_64_CBRT => {
+            let f = match sub {
+                        F2_64_SIN => "lila_f64_sin",
+                        F2_64_COS => "lila_f64_cos",
+                        F2_64_TAN => "lila_f64_tan",
+                        F2_64_ASIN => "lila_f64_asin",
+                        F2_64_ACOS => "lila_f64_acos",
+                        F2_64_EXP => "lila_f64_exp",
+                        F2_64_EXP2 => "lila_f64_exp2",
+                        F2_64_LOG => "lila_f64_log",
+                        F2_64_LOG2 => "lila_f64_log2",
+                        F2_64_SINH => "lila_f64_sinh",
+                        F2_64_COSH => "lila_f64_cosh",
+                        F2_64_TANH => "lila_f64_tanh",
+                        F2_64_CBRT => "lila_f64_cbrt",
+                _ => unreachable!(),
             };
             format!(
                 "{{ {d} uint64_t ah,al,r; {pa} ; r={f}({p2}); {pp} }}",

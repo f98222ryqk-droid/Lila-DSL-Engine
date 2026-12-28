@@ -3611,3 +3611,252 @@ zig    = "fn ([*]const u8, usize) callconv(.c) i32"
 public = true
 group  = "hal"
 doc    = "Restore an LSA1 image; clears HAL queues. Returns stored frame number (>=0) or -1."
+
+# F2 — stable MATH_EXT (0xFE11, `a` field) sub-opcode ids. The generator emits
+# MATH_<NAME> in gen_opcodes.rs and the Zig MATH_EXT_SUBS table; the runtime
+# core.zig constants are cross-pinned to this table by scripts/test_fmathex.sh.
+[[math_ext]]
+name  = "f64_fma"
+sub   = 0
+arity = 3
+doc   = "binary64 fused multiply-add (a, b, c) -> fma(a,b,c)"
+[[math_ext]]
+name  = "f32_min"
+sub   = 1
+arity = 2
+doc   = "binary32 minimum (NaN-propagating contract)"
+[[math_ext]]
+name  = "f32_max"
+sub   = 2
+arity = 2
+doc   = "binary32 maximum (NaN-propagating contract)"
+[[math_ext]]
+name  = "f32_abs"
+sub   = 3
+arity = 1
+doc   = "binary32 absolute value, canonical NaN"
+[[math_ext]]
+name  = "f32_floor"
+sub   = 4
+arity = 1
+doc   = "binary32 floor"
+[[math_ext]]
+name  = "f32_ceil"
+sub   = 5
+arity = 1
+doc   = "binary32 ceil"
+[[math_ext]]
+name  = "f32_trunc"
+sub   = 6
+arity = 1
+doc   = "binary32 trunc"
+[[math_ext]]
+name  = "f32_round"
+sub   = 7
+arity = 1
+doc   = "binary32 round half away from zero"
+[[math_ext]]
+name  = "f64_min"
+sub   = 8
+arity = 2
+doc   = "binary64 minimum (NaN-propagating contract)"
+[[math_ext]]
+name  = "f64_max"
+sub   = 9
+arity = 2
+doc   = "binary64 maximum (NaN-propagating contract)"
+[[math_ext]]
+name  = "f64_abs"
+sub   = 10
+arity = 1
+doc   = "binary64 absolute value, canonical NaN"
+[[math_ext]]
+name  = "f64_floor"
+sub   = 11
+arity = 1
+doc   = "binary64 floor"
+[[math_ext]]
+name  = "f64_ceil"
+sub   = 12
+arity = 1
+doc   = "binary64 ceil"
+[[math_ext]]
+name  = "f64_trunc"
+sub   = 13
+arity = 1
+doc   = "binary64 trunc"
+[[math_ext]]
+name  = "f64_round"
+sub   = 14
+arity = 1
+doc   = "binary64 round half away from zero"
+[[math_ext]]
+name  = "f32_sin"
+sub   = 15
+arity = 1
+doc   = "binary32 sine"
+[[math_ext]]
+name  = "f32_cos"
+sub   = 16
+arity = 1
+doc   = "binary32 cosine"
+[[math_ext]]
+name  = "f32_tan"
+sub   = 17
+arity = 1
+doc   = "binary32 tangent"
+[[math_ext]]
+name  = "f32_asin"
+sub   = 18
+arity = 1
+doc   = "binary32 arcsine"
+[[math_ext]]
+name  = "f32_acos"
+sub   = 19
+arity = 1
+doc   = "binary32 arccosine"
+[[math_ext]]
+name  = "f32_atan2"
+sub   = 20
+arity = 2
+doc   = "binary32 atan2(y, x)"
+[[math_ext]]
+name  = "f32_exp"
+sub   = 21
+arity = 1
+doc   = "binary32 e^x"
+[[math_ext]]
+name  = "f32_exp2"
+sub   = 22
+arity = 1
+doc   = "binary32 2^x"
+[[math_ext]]
+name  = "f32_log"
+sub   = 23
+arity = 1
+doc   = "binary32 natural log"
+[[math_ext]]
+name  = "f32_log2"
+sub   = 24
+arity = 1
+doc   = "binary32 base-2 log"
+[[math_ext]]
+name  = "f32_pow"
+sub   = 25
+arity = 2
+doc   = "binary32 pow(x, y)"
+[[math_ext]]
+name  = "f32_sinh"
+sub   = 26
+arity = 1
+doc   = "binary32 hyperbolic sine"
+[[math_ext]]
+name  = "f32_cosh"
+sub   = 27
+arity = 1
+doc   = "binary32 hyperbolic cosine"
+[[math_ext]]
+name  = "f32_tanh"
+sub   = 28
+arity = 1
+doc   = "binary32 hyperbolic tangent"
+[[math_ext]]
+name  = "f32_hypot"
+sub   = 29
+arity = 2
+doc   = "binary32 hypot(x, y)"
+[[math_ext]]
+name  = "f32_cbrt"
+sub   = 30
+arity = 1
+doc   = "binary32 cube root"
+[[math_ext]]
+name  = "f32_fmod"
+sub   = 31
+arity = 2
+doc   = "binary32 fmod(x, y)"
+[[math_ext]]
+name  = "f64_sin"
+sub   = 32
+arity = 1
+doc   = "binary64 sine"
+[[math_ext]]
+name  = "f64_cos"
+sub   = 33
+arity = 1
+doc   = "binary64 cosine"
+[[math_ext]]
+name  = "f64_tan"
+sub   = 34
+arity = 1
+doc   = "binary64 tangent"
+[[math_ext]]
+name  = "f64_asin"
+sub   = 35
+arity = 1
+doc   = "binary64 arcsine"
+[[math_ext]]
+name  = "f64_acos"
+sub   = 36
+arity = 1
+doc   = "binary64 arccosine"
+[[math_ext]]
+name  = "f64_atan2"
+sub   = 37
+arity = 2
+doc   = "binary64 atan2(y, x)"
+[[math_ext]]
+name  = "f64_exp"
+sub   = 38
+arity = 1
+doc   = "binary64 e^x"
+[[math_ext]]
+name  = "f64_exp2"
+sub   = 39
+arity = 1
+doc   = "binary64 2^x"
+[[math_ext]]
+name  = "f64_log"
+sub   = 40
+arity = 1
+doc   = "binary64 natural log"
+[[math_ext]]
+name  = "f64_log2"
+sub   = 41
+arity = 1
+doc   = "binary64 base-2 log"
+[[math_ext]]
+name  = "f64_pow"
+sub   = 42
+arity = 2
+doc   = "binary64 pow(x, y)"
+[[math_ext]]
+name  = "f64_sinh"
+sub   = 43
+arity = 1
+doc   = "binary64 hyperbolic sine"
+[[math_ext]]
+name  = "f64_cosh"
+sub   = 44
+arity = 1
+doc   = "binary64 hyperbolic cosine"
+[[math_ext]]
+name  = "f64_tanh"
+sub   = 45
+arity = 1
+doc   = "binary64 hyperbolic tangent"
+[[math_ext]]
+name  = "f64_hypot"
+sub   = 46
+arity = 2
+doc   = "binary64 hypot(x, y)"
+[[math_ext]]
+name  = "f64_cbrt"
+sub   = 47
+arity = 1
+doc   = "binary64 cube root"
+[[math_ext]]
+name  = "f64_fmod"
+sub   = 48
+arity = 2
+doc   = "binary64 fmod(x, y)"

@@ -2100,3 +2100,68 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   and ARM64 runtime execution of the FPCR lock (aarch64-linux cross-compile
   accepted). x86-64 is the executed proof; ARM64/Wasm parity rests on IEEE
   semantics, the shared softfloat oracle, and these compile/build legs.
+
+## Run 2026-12-28 — F2: bit-exact transcendentals (f32 + f64)
+
+- **Built**: `runtime/src/fmath64.zig` + `fmath64_trig.zig`,
+  `fmath64_invtrig.zig`, `fmath64_explog.zig`, `fmath64_misc.zig` implement
+  sin, cos, tan, asin, acos, atan2, exp, exp2, log, log2, pow, sinh, cosh,
+  tanh, hypot, cbrt, fmod for f64 (f32 via exact RNE narrowing of the f64
+  kernel). Kernels use only locked IEEE +,-,* , explicit `ffast.fmaRaw64`
+  (the sole `@mulAdd`, in `ffast.zig`), comparisons and integer bit work;
+  canonical NaN (`0x7FC00000` / `0x7FF8000000000000`), explicit edge handling,
+  full-range huge-argument trig reduction. `fmath_fallback.zig` (std.math /
+  @builtins) is selected by `F2_KERNELS=false` (default true) for size/speed
+  baselines. Spec `[[math_ext]]` has 49 rows (F1 0..14 unchanged; F2 15..31
+  f32, 32..48 f64); generated Rust/Zig files rebuilt by `cargo build
+  --release`; F1 `MATH_EXT_LAST=14` pin retained and `MATH_EXT_LAST_F2=48`
+  added. Arms in `vm.zig`, `opt/cbackend.rs`, `opt/llvm_backend.rs` (F2 ids
+  via `f2_ids` aliases so the F1 gate's 15-name pin remains 15/15); bridge
+  exports + C prototypes for all 34 leaves. Source builtins for all F2 ops
+  in f32/f64 plus F1 basic `fabs,ffloor,fceil,ftrunc,fround,fmin,fmax,fma`
+  (stack codegen + SSA module-builtin lowering). Legacy `lila_f64_sin/cos`
+  and VM `OP_F64_SIN/COS` now route to the F2 kernels. Fixtures:
+  `demo/fmathex_probe.lila` (20,000 inputs/op, all 49 MATH_EXT sub-ops,
+  sum + last-result + NaN-payload globals, loop in `update()` so AOT runs
+  it), `demo/fmathex_sabotage_probe.lila` (`fexp(0.503d)`), and
+  `demo/bench_fmathex.lila`.
+- **Accuracy** (mpmath 1.4.1, 20,000 inputs/op incl. edges, real numbers;
+  `scripts/fmathex_ulp.py`): 30/34 op/width rows <= 0.5 ULP. All f32 rows
+  <= 0.5 ULP (pow reported 0.500000 at 6 dp, over_0.5=0). f64 rows <= 0.5:
+  sin 0.499990, cos 0.499966, tan 0.499967, exp 0.499979, exp2 0.499917,
+  log 0.499987, log2 0.499995, pow 0.499990, sinh 0.499983, cosh 0.499993,
+  tanh 0.499943, cbrt 0.499984, fmod 0.000000. **Target misses**: f64 asin
+  0.776258 (over_0.5=526/20000), acos 1.152355 (4747), atan2 1.231905
+  (3027), hypot 0.795648 (1091). Gate threshold 1.25 ULP, only these four
+  allowed above 0.5, TARGET-NOTE lines printed; no kernel improvement in F2.
+- **Bit identity**: `demo/fmathex_probe.lila` 1 frame, all 49 sub-ops x
+  20,000 inputs: `fmathex_probe C:OK LLVM:OK`, `PASS 1 FAIL 0` (VM == C AOT
+  == LLVM AOT; generated C AOT has 176 math leaf calls across lowered
+  update/step functions). Wasm kernel build executed in node over the same
+  inputs: 34 op/width x 20,000 = 680,000 calls,
+  `wasm_mismatches=0`, `WASM_CHECK_OK`. Zig golden/canonical-NaN/edge suite
+  `All 4 tests passed`. New gate `scripts/test_fmathex.sh` PASS; 4/4
+  sabotage legs landed then rc=1: (a) PIO2.hi ...2D18 -> ...2D19 `MISMATCH`;
+  (b) LN2_HI ...39ef -> ...39e0 f64 exp 14983.279517 / log 30.443246
+  `ULP_FAIL`; (c) bridge `lila_f64_exp` -> std.math, cross-backend
+  `C:FAIL`/`LLVM:FAIL` rc=1; (d) f64 atan2 NaN payload un-canonicalized
+  `NaN check failed` rc=1.
+- **Wasm size** (`wasm.zig` ReleaseSmall simd128): F2_KERNELS on 1,142,579 B,
+  off (std.math fallback) 1,128,270 B, delta +14,309 B. `FP_NATIVE` on
+  1,142,579 B vs off softfloat 1,155,574 B (delta 12,995 B).
+- **Speed** (`demo/bench_fmathex.lila`: f64+f32 sin/cos/exp/log/pow loop;
+  runner ReleaseSafe mem_mb=2 built from this tree; 200 frames; 7
+  interleaved pairs, noisy VM): F2 on median 772.7 ms (681.9-1020.6), F2
+  off/std.math median 77.1 ms (68.4-116.1), median pair-delta +697.4 ms,
+  ratio 10.03x slower. Earlier 100-frame 5-pair run: 375 ms vs 58 ms (6.5x).
+  Honest cost of exact software kernels vs host libm.
+- **Gates**: `cargo test --release` 461 lib + 195 bin passed (2 ignored);
+  `test_state_gate.sh` 90/90 hashes, 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN; `test_fp_native.sh` PASS (4,000,000
+  comparisons 0 mismatches, 3/3 sabotage, AOT fixture C:OK LLVM:OK);
+  `test_fmathex.sh` PASS; preflight goldens 124 files zero drift.
+  `scripts/preflight_harness.sh` registers `test_fmathex` under
+  `test_fmathex.sh`; no gate assertion loosened, no golden re-recorded.
+- **NOT VERIFIED**: full engine Wasm execution of a `.libyte` cart in node
+  (kernel Wasm surface executed and compared; engine built + sized); ARM64
+  execution; four f64 kernels above the 0.5 ULP target (real values above).

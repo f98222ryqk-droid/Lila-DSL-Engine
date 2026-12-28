@@ -124,3 +124,6 @@ pub const DOMJS_GLREAL: bool = false;
 /// f32/f64 instructions (default); 0 = the pure-integer softfloat.zig
 /// oracle runs as the live execution body (differential/size comparison).
 pub const FP_NATIVE: bool = true;
+/// F2: shipped bit-exact transcendental kernels (false = std.math fallback,
+/// for WAsm on/off size and before/after speed measurement only).
+pub const F2_KERNELS: bool = true;

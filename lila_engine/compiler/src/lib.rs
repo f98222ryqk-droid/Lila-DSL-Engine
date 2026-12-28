@@ -76,6 +76,7 @@ pub mod gen_spec_registry;
 /// v81: the VM opcode vocabulary (OP_* consts, sig forms, disasm
 /// mnemonics) — generated from the same manifest, glob-re-exported by
 /// codegen.rs so the constants did not move namespace-wise.
+pub mod f2_ids;
 pub mod gen_opcodes;
 #[path = "gen_spec_gates.rs"]
 #[cfg(test)]

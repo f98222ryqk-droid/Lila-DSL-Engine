@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x6d1df4a37ccc6bdf — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xab018660af37e3a2 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 // THE WIRE VOCABULARY: the OP_* constants, the operand forms (sig)
@@ -313,6 +313,61 @@ pub const OP_SIM_MATH: u16 = 0xFE05; // [spec/render_spec.toml:1831]
 pub const OP_SIM_GRID: u16 = 0xFE06; // [spec/render_spec.toml:1837]
 pub const OP_DOM_OP: u16 = 0xFE07; // [spec/render_spec.toml:1846]
 pub const OP_LUA_OP: u16 = 0xFE0E; // [spec/render_spec.toml:1855]
+
+// ---------------------------------------------------------------------------
+// MATH_EXT sub-opcode ids (the `a` field of 0xFE11) — from [[math_ext]]
+// ---------------------------------------------------------------------------
+
+pub const MATH_F64_FMA: i32 = 0; // [spec/render_spec.toml:3618]
+pub const MATH_F32_MIN: i32 = 1; // [spec/render_spec.toml:3623]
+pub const MATH_F32_MAX: i32 = 2; // [spec/render_spec.toml:3628]
+pub const MATH_F32_ABS: i32 = 3; // [spec/render_spec.toml:3633]
+pub const MATH_F32_FLOOR: i32 = 4; // [spec/render_spec.toml:3638]
+pub const MATH_F32_CEIL: i32 = 5; // [spec/render_spec.toml:3643]
+pub const MATH_F32_TRUNC: i32 = 6; // [spec/render_spec.toml:3648]
+pub const MATH_F32_ROUND: i32 = 7; // [spec/render_spec.toml:3653]
+pub const MATH_F64_MIN: i32 = 8; // [spec/render_spec.toml:3658]
+pub const MATH_F64_MAX: i32 = 9; // [spec/render_spec.toml:3663]
+pub const MATH_F64_ABS: i32 = 10; // [spec/render_spec.toml:3668]
+pub const MATH_F64_FLOOR: i32 = 11; // [spec/render_spec.toml:3673]
+pub const MATH_F64_CEIL: i32 = 12; // [spec/render_spec.toml:3678]
+pub const MATH_F64_TRUNC: i32 = 13; // [spec/render_spec.toml:3683]
+pub const MATH_F64_ROUND: i32 = 14; // [spec/render_spec.toml:3688]
+pub const MATH_F32_SIN: i32 = 15; // [spec/render_spec.toml:3693]
+pub const MATH_F32_COS: i32 = 16; // [spec/render_spec.toml:3698]
+pub const MATH_F32_TAN: i32 = 17; // [spec/render_spec.toml:3703]
+pub const MATH_F32_ASIN: i32 = 18; // [spec/render_spec.toml:3708]
+pub const MATH_F32_ACOS: i32 = 19; // [spec/render_spec.toml:3713]
+pub const MATH_F32_ATAN2: i32 = 20; // [spec/render_spec.toml:3718]
+pub const MATH_F32_EXP: i32 = 21; // [spec/render_spec.toml:3723]
+pub const MATH_F32_EXP2: i32 = 22; // [spec/render_spec.toml:3728]
+pub const MATH_F32_LOG: i32 = 23; // [spec/render_spec.toml:3733]
+pub const MATH_F32_LOG2: i32 = 24; // [spec/render_spec.toml:3738]
+pub const MATH_F32_POW: i32 = 25; // [spec/render_spec.toml:3743]
+pub const MATH_F32_SINH: i32 = 26; // [spec/render_spec.toml:3748]
+pub const MATH_F32_COSH: i32 = 27; // [spec/render_spec.toml:3753]
+pub const MATH_F32_TANH: i32 = 28; // [spec/render_spec.toml:3758]
+pub const MATH_F32_HYPOT: i32 = 29; // [spec/render_spec.toml:3763]
+pub const MATH_F32_CBRT: i32 = 30; // [spec/render_spec.toml:3768]
+pub const MATH_F32_FMOD: i32 = 31; // [spec/render_spec.toml:3773]
+pub const MATH_F64_SIN: i32 = 32; // [spec/render_spec.toml:3778]
+pub const MATH_F64_COS: i32 = 33; // [spec/render_spec.toml:3783]
+pub const MATH_F64_TAN: i32 = 34; // [spec/render_spec.toml:3788]
+pub const MATH_F64_ASIN: i32 = 35; // [spec/render_spec.toml:3793]
+pub const MATH_F64_ACOS: i32 = 36; // [spec/render_spec.toml:3798]
+pub const MATH_F64_ATAN2: i32 = 37; // [spec/render_spec.toml:3803]
+pub const MATH_F64_EXP: i32 = 38; // [spec/render_spec.toml:3808]
+pub const MATH_F64_EXP2: i32 = 39; // [spec/render_spec.toml:3813]
+pub const MATH_F64_LOG: i32 = 40; // [spec/render_spec.toml:3818]
+pub const MATH_F64_LOG2: i32 = 41; // [spec/render_spec.toml:3823]
+pub const MATH_F64_POW: i32 = 42; // [spec/render_spec.toml:3828]
+pub const MATH_F64_SINH: i32 = 43; // [spec/render_spec.toml:3833]
+pub const MATH_F64_COSH: i32 = 44; // [spec/render_spec.toml:3838]
+pub const MATH_F64_TANH: i32 = 45; // [spec/render_spec.toml:3843]
+pub const MATH_F64_HYPOT: i32 = 46; // [spec/render_spec.toml:3848]
+pub const MATH_F64_CBRT: i32 = 47; // [spec/render_spec.toml:3853]
+pub const MATH_F64_FMOD: i32 = 48; // [spec/render_spec.toml:3858]
+pub const MATH_EXT_MAX_SUB: i32 = 48;
 
 // ---------------------------------------------------------------------------
 // The operand kinds (was: codegen.rs's OpK) — the wire's immediate shapes

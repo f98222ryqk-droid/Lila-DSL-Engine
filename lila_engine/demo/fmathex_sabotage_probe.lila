@@ -1,0 +1,12 @@
+// Small fexp checksum fixture for the F2 gate's std.math-routing sabotage leg.
+// VM and AOT share the fmath64 kernel; patching the C/LLVM bridge leaf
+// lila_f64_exp to std.math makes the AOT state hash differ from the VM.
+game { title: "FMATHEXSAB"  width: 128  height: 128  wrap: false }
+global { s: f64 }
+fn init() { }
+
+fn update() {
+  s = fexp(0.503d);
+}
+
+fn draw() { }

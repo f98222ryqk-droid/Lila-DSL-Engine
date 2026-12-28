@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x6d1df4a37ccc6bdf — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xab018660af37e3a2 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 const std = @import("std");
@@ -28,8 +28,112 @@ const core = @import("core.zig"); // the interpreter-side OP_* constants (the cr
 /// FNV-1a over the spec's canonical form — the SAME constant as
 /// compiler/src/gen_spec_registry.rs (gen_spec_gates.rs reads this file
 /// off disk and compares; render_gate.sh step 0 greps both).
-pub const SPEC_HASH: u64 = 0x6d1df4a37ccc6bdf;
-pub const SPEC_HASH_HEX: []const u8 = "6d1df4a37ccc6bdf";
+pub const SPEC_HASH: u64 = 0xab018660af37e3a2;
+pub const SPEC_HASH_HEX: []const u8 = "ab018660af37e3a2";
+
+pub const MATH_F64_FMA: i32 = 0; // [spec/render_spec.toml:3618]
+pub const MATH_F32_MIN: i32 = 1; // [spec/render_spec.toml:3623]
+pub const MATH_F32_MAX: i32 = 2; // [spec/render_spec.toml:3628]
+pub const MATH_F32_ABS: i32 = 3; // [spec/render_spec.toml:3633]
+pub const MATH_F32_FLOOR: i32 = 4; // [spec/render_spec.toml:3638]
+pub const MATH_F32_CEIL: i32 = 5; // [spec/render_spec.toml:3643]
+pub const MATH_F32_TRUNC: i32 = 6; // [spec/render_spec.toml:3648]
+pub const MATH_F32_ROUND: i32 = 7; // [spec/render_spec.toml:3653]
+pub const MATH_F64_MIN: i32 = 8; // [spec/render_spec.toml:3658]
+pub const MATH_F64_MAX: i32 = 9; // [spec/render_spec.toml:3663]
+pub const MATH_F64_ABS: i32 = 10; // [spec/render_spec.toml:3668]
+pub const MATH_F64_FLOOR: i32 = 11; // [spec/render_spec.toml:3673]
+pub const MATH_F64_CEIL: i32 = 12; // [spec/render_spec.toml:3678]
+pub const MATH_F64_TRUNC: i32 = 13; // [spec/render_spec.toml:3683]
+pub const MATH_F64_ROUND: i32 = 14; // [spec/render_spec.toml:3688]
+pub const MATH_F32_SIN: i32 = 15; // [spec/render_spec.toml:3693]
+pub const MATH_F32_COS: i32 = 16; // [spec/render_spec.toml:3698]
+pub const MATH_F32_TAN: i32 = 17; // [spec/render_spec.toml:3703]
+pub const MATH_F32_ASIN: i32 = 18; // [spec/render_spec.toml:3708]
+pub const MATH_F32_ACOS: i32 = 19; // [spec/render_spec.toml:3713]
+pub const MATH_F32_ATAN2: i32 = 20; // [spec/render_spec.toml:3718]
+pub const MATH_F32_EXP: i32 = 21; // [spec/render_spec.toml:3723]
+pub const MATH_F32_EXP2: i32 = 22; // [spec/render_spec.toml:3728]
+pub const MATH_F32_LOG: i32 = 23; // [spec/render_spec.toml:3733]
+pub const MATH_F32_LOG2: i32 = 24; // [spec/render_spec.toml:3738]
+pub const MATH_F32_POW: i32 = 25; // [spec/render_spec.toml:3743]
+pub const MATH_F32_SINH: i32 = 26; // [spec/render_spec.toml:3748]
+pub const MATH_F32_COSH: i32 = 27; // [spec/render_spec.toml:3753]
+pub const MATH_F32_TANH: i32 = 28; // [spec/render_spec.toml:3758]
+pub const MATH_F32_HYPOT: i32 = 29; // [spec/render_spec.toml:3763]
+pub const MATH_F32_CBRT: i32 = 30; // [spec/render_spec.toml:3768]
+pub const MATH_F32_FMOD: i32 = 31; // [spec/render_spec.toml:3773]
+pub const MATH_F64_SIN: i32 = 32; // [spec/render_spec.toml:3778]
+pub const MATH_F64_COS: i32 = 33; // [spec/render_spec.toml:3783]
+pub const MATH_F64_TAN: i32 = 34; // [spec/render_spec.toml:3788]
+pub const MATH_F64_ASIN: i32 = 35; // [spec/render_spec.toml:3793]
+pub const MATH_F64_ACOS: i32 = 36; // [spec/render_spec.toml:3798]
+pub const MATH_F64_ATAN2: i32 = 37; // [spec/render_spec.toml:3803]
+pub const MATH_F64_EXP: i32 = 38; // [spec/render_spec.toml:3808]
+pub const MATH_F64_EXP2: i32 = 39; // [spec/render_spec.toml:3813]
+pub const MATH_F64_LOG: i32 = 40; // [spec/render_spec.toml:3818]
+pub const MATH_F64_LOG2: i32 = 41; // [spec/render_spec.toml:3823]
+pub const MATH_F64_POW: i32 = 42; // [spec/render_spec.toml:3828]
+pub const MATH_F64_SINH: i32 = 43; // [spec/render_spec.toml:3833]
+pub const MATH_F64_COSH: i32 = 44; // [spec/render_spec.toml:3838]
+pub const MATH_F64_TANH: i32 = 45; // [spec/render_spec.toml:3843]
+pub const MATH_F64_HYPOT: i32 = 46; // [spec/render_spec.toml:3848]
+pub const MATH_F64_CBRT: i32 = 47; // [spec/render_spec.toml:3853]
+pub const MATH_F64_FMOD: i32 = 48; // [spec/render_spec.toml:3858]
+pub const MATH_EXT_MAX_SUB: i32 = 48;
+
+pub const MathExtSpec = struct { name: []const u8, sub: i32, arity: i32, spec_line: u32 };
+pub const MATH_EXT_SUBS = [_]MathExtSpec{
+    .{ .name = "f64_fma", .sub = 0, .arity = 3, .spec_line = 3618 }, // [spec/render_spec.toml:3618]
+    .{ .name = "f32_min", .sub = 1, .arity = 2, .spec_line = 3623 }, // [spec/render_spec.toml:3623]
+    .{ .name = "f32_max", .sub = 2, .arity = 2, .spec_line = 3628 }, // [spec/render_spec.toml:3628]
+    .{ .name = "f32_abs", .sub = 3, .arity = 1, .spec_line = 3633 }, // [spec/render_spec.toml:3633]
+    .{ .name = "f32_floor", .sub = 4, .arity = 1, .spec_line = 3638 }, // [spec/render_spec.toml:3638]
+    .{ .name = "f32_ceil", .sub = 5, .arity = 1, .spec_line = 3643 }, // [spec/render_spec.toml:3643]
+    .{ .name = "f32_trunc", .sub = 6, .arity = 1, .spec_line = 3648 }, // [spec/render_spec.toml:3648]
+    .{ .name = "f32_round", .sub = 7, .arity = 1, .spec_line = 3653 }, // [spec/render_spec.toml:3653]
+    .{ .name = "f64_min", .sub = 8, .arity = 2, .spec_line = 3658 }, // [spec/render_spec.toml:3658]
+    .{ .name = "f64_max", .sub = 9, .arity = 2, .spec_line = 3663 }, // [spec/render_spec.toml:3663]
+    .{ .name = "f64_abs", .sub = 10, .arity = 1, .spec_line = 3668 }, // [spec/render_spec.toml:3668]
+    .{ .name = "f64_floor", .sub = 11, .arity = 1, .spec_line = 3673 }, // [spec/render_spec.toml:3673]
+    .{ .name = "f64_ceil", .sub = 12, .arity = 1, .spec_line = 3678 }, // [spec/render_spec.toml:3678]
+    .{ .name = "f64_trunc", .sub = 13, .arity = 1, .spec_line = 3683 }, // [spec/render_spec.toml:3683]
+    .{ .name = "f64_round", .sub = 14, .arity = 1, .spec_line = 3688 }, // [spec/render_spec.toml:3688]
+    .{ .name = "f32_sin", .sub = 15, .arity = 1, .spec_line = 3693 }, // [spec/render_spec.toml:3693]
+    .{ .name = "f32_cos", .sub = 16, .arity = 1, .spec_line = 3698 }, // [spec/render_spec.toml:3698]
+    .{ .name = "f32_tan", .sub = 17, .arity = 1, .spec_line = 3703 }, // [spec/render_spec.toml:3703]
+    .{ .name = "f32_asin", .sub = 18, .arity = 1, .spec_line = 3708 }, // [spec/render_spec.toml:3708]
+    .{ .name = "f32_acos", .sub = 19, .arity = 1, .spec_line = 3713 }, // [spec/render_spec.toml:3713]
+    .{ .name = "f32_atan2", .sub = 20, .arity = 2, .spec_line = 3718 }, // [spec/render_spec.toml:3718]
+    .{ .name = "f32_exp", .sub = 21, .arity = 1, .spec_line = 3723 }, // [spec/render_spec.toml:3723]
+    .{ .name = "f32_exp2", .sub = 22, .arity = 1, .spec_line = 3728 }, // [spec/render_spec.toml:3728]
+    .{ .name = "f32_log", .sub = 23, .arity = 1, .spec_line = 3733 }, // [spec/render_spec.toml:3733]
+    .{ .name = "f32_log2", .sub = 24, .arity = 1, .spec_line = 3738 }, // [spec/render_spec.toml:3738]
+    .{ .name = "f32_pow", .sub = 25, .arity = 2, .spec_line = 3743 }, // [spec/render_spec.toml:3743]
+    .{ .name = "f32_sinh", .sub = 26, .arity = 1, .spec_line = 3748 }, // [spec/render_spec.toml:3748]
+    .{ .name = "f32_cosh", .sub = 27, .arity = 1, .spec_line = 3753 }, // [spec/render_spec.toml:3753]
+    .{ .name = "f32_tanh", .sub = 28, .arity = 1, .spec_line = 3758 }, // [spec/render_spec.toml:3758]
+    .{ .name = "f32_hypot", .sub = 29, .arity = 2, .spec_line = 3763 }, // [spec/render_spec.toml:3763]
+    .{ .name = "f32_cbrt", .sub = 30, .arity = 1, .spec_line = 3768 }, // [spec/render_spec.toml:3768]
+    .{ .name = "f32_fmod", .sub = 31, .arity = 2, .spec_line = 3773 }, // [spec/render_spec.toml:3773]
+    .{ .name = "f64_sin", .sub = 32, .arity = 1, .spec_line = 3778 }, // [spec/render_spec.toml:3778]
+    .{ .name = "f64_cos", .sub = 33, .arity = 1, .spec_line = 3783 }, // [spec/render_spec.toml:3783]
+    .{ .name = "f64_tan", .sub = 34, .arity = 1, .spec_line = 3788 }, // [spec/render_spec.toml:3788]
+    .{ .name = "f64_asin", .sub = 35, .arity = 1, .spec_line = 3793 }, // [spec/render_spec.toml:3793]
+    .{ .name = "f64_acos", .sub = 36, .arity = 1, .spec_line = 3798 }, // [spec/render_spec.toml:3798]
+    .{ .name = "f64_atan2", .sub = 37, .arity = 2, .spec_line = 3803 }, // [spec/render_spec.toml:3803]
+    .{ .name = "f64_exp", .sub = 38, .arity = 1, .spec_line = 3808 }, // [spec/render_spec.toml:3808]
+    .{ .name = "f64_exp2", .sub = 39, .arity = 1, .spec_line = 3813 }, // [spec/render_spec.toml:3813]
+    .{ .name = "f64_log", .sub = 40, .arity = 1, .spec_line = 3818 }, // [spec/render_spec.toml:3818]
+    .{ .name = "f64_log2", .sub = 41, .arity = 1, .spec_line = 3823 }, // [spec/render_spec.toml:3823]
+    .{ .name = "f64_pow", .sub = 42, .arity = 2, .spec_line = 3828 }, // [spec/render_spec.toml:3828]
+    .{ .name = "f64_sinh", .sub = 43, .arity = 1, .spec_line = 3833 }, // [spec/render_spec.toml:3833]
+    .{ .name = "f64_cosh", .sub = 44, .arity = 1, .spec_line = 3838 }, // [spec/render_spec.toml:3838]
+    .{ .name = "f64_tanh", .sub = 45, .arity = 1, .spec_line = 3843 }, // [spec/render_spec.toml:3843]
+    .{ .name = "f64_hypot", .sub = 46, .arity = 2, .spec_line = 3848 }, // [spec/render_spec.toml:3848]
+    .{ .name = "f64_cbrt", .sub = 47, .arity = 1, .spec_line = 3853 }, // [spec/render_spec.toml:3853]
+    .{ .name = "f64_fmod", .sub = 48, .arity = 2, .spec_line = 3858 }, // [spec/render_spec.toml:3858]
+};
 
 pub const TokenSemantics = enum {
     // `ignored` — first used by [spec/render_spec.toml:1875] sphere

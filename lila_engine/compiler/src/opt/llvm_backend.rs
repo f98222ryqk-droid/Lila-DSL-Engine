@@ -40,6 +40,7 @@
 //!
 //! Opaque pointers (`ptr`) only — LLVM 16+ rejects typed pointers.
 
+use crate::f2_ids::*;
 use crate::checker::Ctx;
 use crate::codegen::{Code, FnCode, Instr};
 use crate::opt::tier::TierPurityReport;
@@ -1948,6 +1949,78 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
                     e.w(&format!("{} = call i64 @{}(i64 {})", r, f, ac));
                     push_pair!(r);
                 }
+                F2_32_ATAN2 | F2_32_POW | F2_32_HYPOT | F2_32_FMOD => {
+                    let bv = e.pop(); let av = e.pop();
+                    let fname = match a {
+                        F2_32_ATAN2 => "lila_f32_atan2",
+                        F2_32_POW => "lila_f32_pow",
+                        F2_32_HYPOT => "lila_f32_hypot",
+                        F2_32_FMOD => "lila_f32_fmod",
+                        _ => unreachable!(),
+                    };
+                    let r = e.v();
+                    e.w(&format!("{} = call i32 @{}(i32 {}, i32 {})", r, fname, av, bv));
+                    e.push(&r);
+                }
+                F2_32_SIN | F2_32_COS | F2_32_TAN | F2_32_ASIN | F2_32_ACOS | F2_32_EXP | F2_32_EXP2 | F2_32_LOG | F2_32_LOG2 | F2_32_SINH | F2_32_COSH | F2_32_TANH | F2_32_CBRT => {
+                    let x = e.pop();
+                    let fname = match a {
+                        F2_32_SIN => "lila_f32_sin",
+                        F2_32_COS => "lila_f32_cos",
+                        F2_32_TAN => "lila_f32_tan",
+                        F2_32_ASIN => "lila_f32_asin",
+                        F2_32_ACOS => "lila_f32_acos",
+                        F2_32_EXP => "lila_f32_exp",
+                        F2_32_EXP2 => "lila_f32_exp2",
+                        F2_32_LOG => "lila_f32_log",
+                        F2_32_LOG2 => "lila_f32_log2",
+                        F2_32_SINH => "lila_f32_sinh",
+                        F2_32_COSH => "lila_f32_cosh",
+                        F2_32_TANH => "lila_f32_tanh",
+                        F2_32_CBRT => "lila_f32_cbrt",
+                        _ => unreachable!(),
+                    };
+                    let r = e.v();
+                    e.w(&format!("{} = call i32 @{}(i32 {})", r, fname, x));
+                    e.push(&r);
+                }
+                F2_64_ATAN2 | F2_64_POW | F2_64_HYPOT | F2_64_FMOD => {
+                    let bc; let ac;
+                    pop_pair!(bc); pop_pair!(ac);
+                    let fname = match a {
+                        F2_64_ATAN2 => "lila_f64_atan2",
+                        F2_64_POW => "lila_f64_pow",
+                        F2_64_HYPOT => "lila_f64_hypot",
+                        F2_64_FMOD => "lila_f64_fmod",
+                        _ => unreachable!(),
+                    };
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @{}(i64 {}, i64 {})", r, fname, ac, bc));
+                    push_pair!(r);
+                }
+                F2_64_SIN | F2_64_COS | F2_64_TAN | F2_64_ASIN | F2_64_ACOS | F2_64_EXP | F2_64_EXP2 | F2_64_LOG | F2_64_LOG2 | F2_64_SINH | F2_64_COSH | F2_64_TANH | F2_64_CBRT => {
+                    let ac;
+                    pop_pair!(ac);
+                    let fname = match a {
+                        F2_64_SIN => "lila_f64_sin",
+                        F2_64_COS => "lila_f64_cos",
+                        F2_64_TAN => "lila_f64_tan",
+                        F2_64_ASIN => "lila_f64_asin",
+                        F2_64_ACOS => "lila_f64_acos",
+                        F2_64_EXP => "lila_f64_exp",
+                        F2_64_EXP2 => "lila_f64_exp2",
+                        F2_64_LOG => "lila_f64_log",
+                        F2_64_LOG2 => "lila_f64_log2",
+                        F2_64_SINH => "lila_f64_sinh",
+                        F2_64_COSH => "lila_f64_cosh",
+                        F2_64_TANH => "lila_f64_tanh",
+                        F2_64_CBRT => "lila_f64_cbrt",
+                        _ => unreachable!(),
+                    };
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @{}(i64 {})", r, fname, ac));
+                    push_pair!(r);
+                }
                 _ => unreachable!("MATH_EXT: codegen emitted an unknown sub-opcode"),
             }
             next
@@ -3225,6 +3298,38 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i64 @lila_f64_ceil(i64)",
     "declare i64 @lila_f64_trunc(i64)",
     "declare i64 @lila_f64_round(i64)",
+    "declare i32 @lila_f32_sin(i32)",
+    "declare i32 @lila_f32_cos(i32)",
+    "declare i32 @lila_f32_tan(i32)",
+    "declare i32 @lila_f32_asin(i32)",
+    "declare i32 @lila_f32_acos(i32)",
+    "declare i32 @lila_f32_exp(i32)",
+    "declare i32 @lila_f32_exp2(i32)",
+    "declare i32 @lila_f32_log(i32)",
+    "declare i32 @lila_f32_log2(i32)",
+    "declare i32 @lila_f32_sinh(i32)",
+    "declare i32 @lila_f32_cosh(i32)",
+    "declare i32 @lila_f32_tanh(i32)",
+    "declare i32 @lila_f32_cbrt(i32)",
+    "declare i32 @lila_f32_atan2(i32, i32)",
+    "declare i32 @lila_f32_pow(i32, i32)",
+    "declare i32 @lila_f32_hypot(i32, i32)",
+    "declare i32 @lila_f32_fmod(i32, i32)",
+    "declare i64 @lila_f64_tan(i64)",
+    "declare i64 @lila_f64_asin(i64)",
+    "declare i64 @lila_f64_acos(i64)",
+    "declare i64 @lila_f64_exp(i64)",
+    "declare i64 @lila_f64_exp2(i64)",
+    "declare i64 @lila_f64_log(i64)",
+    "declare i64 @lila_f64_log2(i64)",
+    "declare i64 @lila_f64_sinh(i64)",
+    "declare i64 @lila_f64_cosh(i64)",
+    "declare i64 @lila_f64_tanh(i64)",
+    "declare i64 @lila_f64_cbrt(i64)",
+    "declare i64 @lila_f64_atan2(i64, i64)",
+    "declare i64 @lila_f64_pow(i64, i64)",
+    "declare i64 @lila_f64_hypot(i64, i64)",
+    "declare i64 @lila_f64_fmod(i64, i64)",
     // v54: the i64/u64 family rides the bridge's integer helpers (the
     // semantics live in core.zig — single source with the interpreter).
     "declare i64 @lila_i64_add(i64, i64)",

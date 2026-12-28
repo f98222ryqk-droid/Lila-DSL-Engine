@@ -390,6 +390,44 @@ uint64_t lila_f64_ceil(uint64_t a);
 uint64_t lila_f64_trunc(uint64_t a);
 uint64_t lila_f64_round(uint64_t a);
 
+/* F2: 0xFE11 MATH_EXT transcendental leaves (same Zig kernels in every
+ * backend: interpreter VM, C AOT, LLVM AOT and Wasm). Raw IEEE bits in/out,
+ * canonical NaN out. Prototypes are mandatory: implicit int truncates f64. */
+uint32_t lila_f32_sin(uint32_t a);
+uint32_t lila_f32_cos(uint32_t a);
+uint32_t lila_f32_tan(uint32_t a);
+uint32_t lila_f32_asin(uint32_t a);
+uint32_t lila_f32_acos(uint32_t a);
+uint32_t lila_f32_exp(uint32_t a);
+uint32_t lila_f32_exp2(uint32_t a);
+uint32_t lila_f32_log(uint32_t a);
+uint32_t lila_f32_log2(uint32_t a);
+uint32_t lila_f32_sinh(uint32_t a);
+uint32_t lila_f32_cosh(uint32_t a);
+uint32_t lila_f32_tanh(uint32_t a);
+uint32_t lila_f32_cbrt(uint32_t a);
+uint32_t lila_f32_atan2(uint32_t a, uint32_t b);
+uint32_t lila_f32_pow(uint32_t a, uint32_t b);
+uint32_t lila_f32_hypot(uint32_t a, uint32_t b);
+uint32_t lila_f32_fmod(uint32_t a, uint32_t b);
+uint64_t lila_f64_sin(uint64_t a);
+uint64_t lila_f64_cos(uint64_t a);
+uint64_t lila_f64_tan(uint64_t a);
+uint64_t lila_f64_asin(uint64_t a);
+uint64_t lila_f64_acos(uint64_t a);
+uint64_t lila_f64_exp(uint64_t a);
+uint64_t lila_f64_exp2(uint64_t a);
+uint64_t lila_f64_log(uint64_t a);
+uint64_t lila_f64_log2(uint64_t a);
+uint64_t lila_f64_sinh(uint64_t a);
+uint64_t lila_f64_cosh(uint64_t a);
+uint64_t lila_f64_tanh(uint64_t a);
+uint64_t lila_f64_cbrt(uint64_t a);
+uint64_t lila_f64_atan2(uint64_t a, uint64_t b);
+uint64_t lila_f64_pow(uint64_t a, uint64_t b);
+uint64_t lila_f64_hypot(uint64_t a, uint64_t b);
+uint64_t lila_f64_fmod(uint64_t a, uint64_t b);
+
 /* v54 (P26.4 rung 2): the i64/u64 family — the 64-bit integer scalars.
  * Semantics live in the engine's core.zig (single source): the interpreter
  * calls them, the AOT backends call these mirrors — bit-identical by

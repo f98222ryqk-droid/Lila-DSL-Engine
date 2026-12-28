@@ -221,6 +221,12 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
             ("probe_refused", "string list", false),
             ("doc", "string", false),
         ],
+        "math_ext" => &[
+            ("name", "string", true),
+            ("sub", "integer", true),
+            ("arity", "integer", true),
+            ("doc", "string", false),
+        ],
         "host_intrinsic" => &[
             ("name", "string", true),
             // the EXACT @typeName pin of lila_c.zig's export (param names
@@ -240,7 +246,7 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
     }
 }
 
-const SECTIONS: &[&str] = &["opcode", "primitive", "drawq_row", "drawq_kind", "sat_table", "epilogue", "fast_math", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
+const SECTIONS: &[&str] = &["opcode", "math_ext", "primitive", "drawq_row", "drawq_kind", "sat_table", "epilogue", "fast_math", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
 
 // ---------------------------------------------------------------------------
 // the strict, line-aware TOML-subset parser
@@ -502,6 +508,16 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
                     ));
                 }
             }
+            "math_ext" => {
+                let sub = e.int_field("sub").unwrap();
+                if !(0..=255).contains(&sub) {
+                    return Err(format!("spec/render_spec.toml:{}: math_ext '{}' sub {} outside 0..=255", e.line, e.name(), sub));
+                }
+                let arity = e.int_field("arity").unwrap();
+                if !(1..=3).contains(&arity) {
+                    return Err(format!("spec/render_spec.toml:{}: math_ext '{}' arity {} outside 1..=3", e.line, e.name(), arity));
+                }
+            }
             "primitive" => {
                 let id = e.int_field("id").unwrap();
                 if !(0..=255).contains(&id) {
@@ -758,8 +774,23 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
             ));
         }
     }
+// unique math_ext sub-opcode ids (the 0xFE11 `a` field vocabulary)
+    let subs: Vec<(i64, u32, &str)> = entries
+        .iter()
+        .filter(|e| e.section == "math_ext")
+        .map(|e| (e.int_field("sub").unwrap(), e.line, e.name()))
+        .collect();
+    for (i, (sub, line, n)) in subs.iter().enumerate() {
+        if let Some((_, prev_line, prev_name)) = subs[..i].iter().find(|(p, _, _)| p == sub) {
+            return Err(format!(
+                "spec/render_spec.toml:{}: math_ext '{}' sub {} already claimed by '{}' (line {})",
+                line, n, sub, prev_name, prev_line
+            ));
+        }
+    }
     Ok(())
 }
+
 
 // ---------------------------------------------------------------------------
 // the canonical form + SPEC_HASH (the drift alarm between every layer)
@@ -973,6 +1004,18 @@ fn emit_opcodes_rs(entries: &[Entry], hash: u64) -> String {
         let _ = writeln!(o, "pub const OP_{}: u16 = {}; // [spec/render_spec.toml:{}]", oc.name(), cs, oc.line);
     }
     o.push('\n');
+    // F2: the 0xFE11 MATH_EXT sub-opcode ids (`a` field), spec-owned.
+    let math_exts: Vec<&Entry> = entries.iter().filter(|e| e.section == "math_ext").collect();
+    o.push_str("// ---------------------------------------------------------------------------\n");
+    o.push_str("// MATH_EXT sub-opcode ids (the `a` field of 0xFE11) — from [[math_ext]]\n");
+    o.push_str("// ---------------------------------------------------------------------------\n\n");
+    let mut max_sub: i64 = 0;
+    for me in &math_exts {
+        let sub = me.int_field("sub").unwrap();
+        if sub > max_sub { max_sub = sub; }
+        let _ = writeln!(o, "pub const MATH_{}: i32 = {}; // [spec/render_spec.toml:{}]", me.name().to_ascii_uppercase(), sub, me.line);
+    }
+    let _ = writeln!(o, "pub const MATH_EXT_MAX_SUB: i32 = {};\n", max_sub);
 
     // ---- OpK ----
     o.push_str("// ---------------------------------------------------------------------------\n");
@@ -1453,6 +1496,24 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
     let _ = writeln!(o, "/// off disk and compares; render_gate.sh step 0 greps both).");
     let _ = writeln!(o, "pub const SPEC_HASH: u64 = {:#x};", hash);
     let _ = writeln!(o, "pub const SPEC_HASH_HEX: []const u8 = \"{:016x}\";\n", hash);
+    // F2: the 0xFE11 MATH_EXT sub-opcode vocabulary (spec-owned, cross-pinned
+    // against core.zig's hand constants by scripts/test_fmathex.sh).
+    {
+        let me: Vec<&Entry> = entries.iter().filter(|e| e.section == "math_ext").collect();
+        let mut max_sub: i64 = 0;
+        for m in &me {
+            let sub = m.int_field("sub").unwrap();
+            if sub > max_sub { max_sub = sub; }
+            let _ = writeln!(o, "pub const MATH_{}: i32 = {}; // [spec/render_spec.toml:{}]", m.name().to_ascii_uppercase(), sub, m.line);
+        }
+        let _ = writeln!(o, "pub const MATH_EXT_MAX_SUB: i32 = {};\n", max_sub);
+        o.push_str("pub const MathExtSpec = struct { name: []const u8, sub: i32, arity: i32, spec_line: u32 };\n");
+        o.push_str("pub const MATH_EXT_SUBS = [_]MathExtSpec{\n");
+        for m in &me {
+            let _ = writeln!(o, "    .{{ .name = \"{}\", .sub = {}, .arity = {}, .spec_line = {} }}, // [spec/render_spec.toml:{}]", m.name(), m.int_field("sub").unwrap(), m.int_field("arity").unwrap(), m.line, m.line);
+        }
+        o.push_str("};\n\n");
+    }
 
     o.push_str("pub const TokenSemantics = enum {\n");
     let mut seen_sem: Vec<&str> = Vec::new();

@@ -12,13 +12,14 @@
 # --profile (the P24 stress carts need big/huge; the pair/4096 yardsticks
 # would not even LOAD on default, so whole-game AOT had no profile story).
 
-KNOBS="lua audio audio_fx ogg opus audio_sink mem_mb max_types max_ent max_verts max_instances max_instr max_sprites max_texts max_anims max_fns max_pool max_tracks max_sfx max_wide_tbl max_locales zbuffer3d gamma_blend light3d fog3d sky_dusk dither vignette starfield asset_mb physics_joints navmesh skel_anim gltf_mesh mesh_draw domjs_trace domjs_glreal fp_native"
+KNOBS="lua audio audio_fx ogg opus audio_sink mem_mb max_types max_ent max_verts max_instances max_instr max_sprites max_texts max_anims max_fns max_pool max_tracks max_sfx max_wide_tbl max_locales zbuffer3d gamma_blend light3d fog3d sky_dusk dither vignette starfield asset_mb physics_joints navmesh skel_anim gltf_mesh mesh_draw domjs_trace domjs_glreal fp_native f2_kernels"
 
 load_profile() {
   P_lua=0
   P_domjs_trace=0
   P_domjs_glreal=0
   P_fp_native=1
+  P_f2_kernels=1
   P_audio=0
   P_audio_fx=0
   P_ogg=0
@@ -192,5 +193,8 @@ pub const DOMJS_GLREAL: bool = $([ "$P_domjs_glreal" = "1" ] && echo true || ech
 /// f32/f64 instructions (default); 0 = the pure-integer softfloat.zig
 /// oracle runs as the live execution body (differential/size comparison).
 pub const FP_NATIVE: bool = $([ "$P_fp_native" = "1" ] && echo true || echo false);
+/// F2: bit-exact transcendental kernels (fmath64.zig). 1 = shipped kernels
+/// (default); 0 = std.math fallback for WAsm on/off size + speed baseline.
+pub const F2_KERNELS: bool = $([ "$P_f2_kernels" = "1" ] && echo true || echo false);
 EOF
 }

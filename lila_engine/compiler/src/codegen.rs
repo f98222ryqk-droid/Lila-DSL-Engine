@@ -58,23 +58,8 @@ use std::collections::HashMap;
 // handwritten (R4: the semantics, not the vocabulary).
 pub use crate::gen_opcodes::*;
 
-// F1 — 0xFE11 MATH_EXT sub-opcode ids (the `a` field). Keep in sync with
-// runtime/src/core.zig (the slice gate pins both tables).
-pub const MATH_F64_FMA: i32 = 0;
-pub const MATH_F32_MIN: i32 = 1;
-pub const MATH_F32_MAX: i32 = 2;
-pub const MATH_F32_ABS: i32 = 3;
-pub const MATH_F32_FLOOR: i32 = 4;
-pub const MATH_F32_CEIL: i32 = 5;
-pub const MATH_F32_TRUNC: i32 = 6;
-pub const MATH_F32_ROUND: i32 = 7;
-pub const MATH_F64_MIN: i32 = 8;
-pub const MATH_F64_MAX: i32 = 9;
-pub const MATH_F64_ABS: i32 = 10;
-pub const MATH_F64_FLOOR: i32 = 11;
-pub const MATH_F64_CEIL: i32 = 12;
-pub const MATH_F64_TRUNC: i32 = 13;
-pub const MATH_F64_ROUND: i32 = 14;
+// F1/F2 — 0xFE11 MATH_EXT sub-opcode ids are spec-generated now
+// ([[math_ext]] in spec/render_spec.toml -> gen_opcodes::MATH_*).
 
 #[derive(Debug, Clone)]
 pub struct Instr {
@@ -3492,13 +3477,91 @@ impl<'a> Gen<'a> {
                         }
                         Ok(VT::U64)
                     }
-                    "fsin" | "fcos" => {
+                    // F2: transcendental source builtins -> 0xFE11 MATH_EXT sub-ops.
+                    "fsin" | "fcos" | "ftan" | "fasin" | "facos" | "fexp" | "fexp2" | "flog" | "flog2"
+                    | "fsinh" | "fcosh" | "ftanh" | "fcbrt" | "ffloor" | "fceil" | "ftrunc" | "fround" => {
                         let t = self.gen_expr(&args[0], env, f, refs)?;
+                        let one = |s: &str| -> &'static str {
+                            match s {
+                                "fsin" => "SIN", "fcos" => "COS", "ftan" => "TAN",
+                                "fasin" => "ASIN", "facos" => "ACOS", "fexp" => "EXP", "fexp2" => "EXP2",
+                                "flog" => "LOG", "flog2" => "LOG2", "fsinh" => "SINH", "fcosh" => "COSH",
+                                "ftanh" => "TANH", "fcbrt" => "CBRT", "ffloor" => "FLOOR", "fceil" => "CEIL",
+                                "ftrunc" => "TRUNC", _ => "ROUND",
+                            }
+                        };
+                        let vt = one(name);
                         if t == VT::F64 {
-                            self.instrs.push(Instr::new(if name == "fsin" { OP_F64_SIN } else { OP_F64_COS }));
+                            let sub = match vt {
+                                "SIN" => MATH_F64_SIN, "COS" => MATH_F64_COS, "TAN" => MATH_F64_TAN,
+                                "ASIN" => MATH_F64_ASIN, "ACOS" => MATH_F64_ACOS, "EXP" => MATH_F64_EXP,
+                                "EXP2" => MATH_F64_EXP2, "LOG" => MATH_F64_LOG, "LOG2" => MATH_F64_LOG2,
+                                "SINH" => MATH_F64_SINH, "COSH" => MATH_F64_COSH, "TANH" => MATH_F64_TANH,
+                                "CBRT" => MATH_F64_CBRT, "FLOOR" => MATH_F64_FLOOR, "CEIL" => MATH_F64_CEIL,
+                                "TRUNC" => MATH_F64_TRUNC, _ => MATH_F64_ROUND,
+                            };
+                            self.instrs.push(Instr::a(OP_MATH_EXT, sub));
                             return Ok(VT::F64);
                         }
-                        return Err(crate::diag::internal("fsin/fcos need f64"));
+                        if t == VT::F32 {
+                            let sub = match vt {
+                                "SIN" => MATH_F32_SIN, "COS" => MATH_F32_COS, "TAN" => MATH_F32_TAN,
+                                "ASIN" => MATH_F32_ASIN, "ACOS" => MATH_F32_ACOS, "EXP" => MATH_F32_EXP,
+                                "EXP2" => MATH_F32_EXP2, "LOG" => MATH_F32_LOG, "LOG2" => MATH_F32_LOG2,
+                                "SINH" => MATH_F32_SINH, "COSH" => MATH_F32_COSH, "TANH" => MATH_F32_TANH,
+                                "CBRT" => MATH_F32_CBRT, "FLOOR" => MATH_F32_FLOOR, "CEIL" => MATH_F32_CEIL,
+                                "TRUNC" => MATH_F32_TRUNC, _ => MATH_F32_ROUND,
+                            };
+                            self.instrs.push(Instr::a(OP_MATH_EXT, sub));
+                            return Ok(VT::F32);
+                        }
+                        return Err(crate::diag::internal("float builtin needs f32 or f64"));
+                    }
+                    "fatan2" | "fpow" | "fhypot" | "ffmod" | "fmin" | "fmax" => {
+                        if name == "fmin" || name == "fmax" {
+                            if let Expr::Ident(e) = &args[0] {
+                                if self.eidx.contains_key(e) { /* fall through to aggregate arm below */ }
+                                else { /* float */ }
+                            }
+                        }
+                        // aggregate fmin/fmax were handled earlier only if guarded;
+                        // here we only see the float binary forms (the aggregate arm
+                        // is emitted below with its own guard check).
+                        let is_agg = (name == "fmin" || name == "fmax") && args.len() == 2 && match &args[0] {
+                            Expr::Ident(e) => self.eidx.contains_key(e),
+                            _ => false,
+                        };
+                        if is_agg {
+                            // emit the aggregate form here (same as the old arm)
+                            let (ent, fld) = match (&args[0], &args[1]) {
+                                (Expr::Ident(e), Expr::Ident(fl)) => (e, fl),
+                                _ => return Err(crate::diag::internal("aggregate args")),
+                            };
+                            let ei = *self.eidx.get(ent).ok_or_else(|| format!("unknown entity {}", ent))?;
+                            let tfi = self.tf_of(ei as u8, fld)? as i32;
+                            let mode = if name == "fmin" { 1i32 } else { 2i32 };
+                            self.instrs.push(Instr { op: OP_AGG, a: ei as i32, b: mode, c: 0, extra: vec![tfi as u16] });
+                            let fvt = self.ctx.entities[ei].fields.iter().find(|x| &x.name == fld)
+                                .map(|x| x.vt).unwrap_or(VT::Int);
+                            return Ok(fvt);
+                        }
+                        let t0 = self.gen_expr(&args[0], env, f, refs)?;
+                        let t1 = self.gen_expr(&args[1], env, f, refs)?;
+                        let sub = if t0 == VT::F64 && t1 == VT::F64 {
+                            match name.as_str() {
+                                "fatan2" => MATH_F64_ATAN2, "fpow" => MATH_F64_POW, "fhypot" => MATH_F64_HYPOT,
+                                "ffmod" => MATH_F64_FMOD, "fmin" => MATH_F64_MIN, _ => MATH_F64_MAX,
+                            }
+                        } else if t0 == VT::F32 && t1 == VT::F32 {
+                            match name.as_str() {
+                                "fatan2" => MATH_F32_ATAN2, "fpow" => MATH_F32_POW, "fhypot" => MATH_F32_HYPOT,
+                                "ffmod" => MATH_F32_FMOD, "fmin" => MATH_F32_MIN, _ => MATH_F32_MAX,
+                            }
+                        } else {
+                            return Err(crate::diag::internal("float binary builtin type mismatch"));
+                        };
+                        self.instrs.push(Instr::a(OP_MATH_EXT, sub));
+                        return Ok(t0);
                     }
                     "fsqrt" => {
                         let t = self.gen_expr(&args[0], env, f, refs)?;
@@ -3512,13 +3575,10 @@ impl<'a> Gen<'a> {
                     "fabs" => {
                         let t = self.gen_expr(&args[0], env, f, refs)?;
                         if t == VT::F64 {
-                            // clear the sign bit of the HIGH cell
-                            self.push_const(0x7FFF_FFFFu32 as i32);
-                            self.instrs.push(Instr::new(OP_AND_I));
+                            self.instrs.push(Instr::a(OP_MATH_EXT, MATH_F64_ABS));
                             return Ok(VT::F64);
                         }
-                        self.push_const(0x7FFF_FFFFu32 as i32);
-                        self.instrs.push(Instr::new(OP_AND_I));
+                        self.instrs.push(Instr::a(OP_MATH_EXT, MATH_F32_ABS));
                         Ok(VT::F32)
                     }
                     // ---------------- v23.1: vec4 builtins ----------------
@@ -5313,14 +5373,42 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                             if !dst_void { g.reg_store_end(inst.dst); }
                             continue;
                         }
-                        let op = match name.as_str() {
-                            "fsqrt" | "sqrt" => OP_F32_SQRT,
-                            "fma" if args.len() == 3 => OP_FMA_F32,
+                        // F2: f32 F2 transcendentals + F1 basic ops in SSA
+                        // module functions. Lower to the same OP_MATH_EXT
+                        // sub-opcode the stack path uses; args are already
+                        // in source order.
+                        let (op, imm): (u16, i32) = match name.as_str() {
+                            "fsqrt" | "sqrt" => (OP_F32_SQRT, 0),
+                            "fma" if args.len() == 3 => (OP_FMA_F32, 0),
+                            "fsin" => (OP_MATH_EXT, MATH_F32_SIN),
+                            "fcos" => (OP_MATH_EXT, MATH_F32_COS),
+                            "ftan" => (OP_MATH_EXT, MATH_F32_TAN),
+                            "fasin" => (OP_MATH_EXT, MATH_F32_ASIN),
+                            "facos" => (OP_MATH_EXT, MATH_F32_ACOS),
+                            "fatan2" if args.len() == 2 => (OP_MATH_EXT, MATH_F32_ATAN2),
+                            "fexp" => (OP_MATH_EXT, MATH_F32_EXP),
+                            "fexp2" => (OP_MATH_EXT, MATH_F32_EXP2),
+                            "flog" => (OP_MATH_EXT, MATH_F32_LOG),
+                            "flog2" => (OP_MATH_EXT, MATH_F32_LOG2),
+                            "fpow" if args.len() == 2 => (OP_MATH_EXT, MATH_F32_POW),
+                            "fsinh" => (OP_MATH_EXT, MATH_F32_SINH),
+                            "fcosh" => (OP_MATH_EXT, MATH_F32_COSH),
+                            "ftanh" => (OP_MATH_EXT, MATH_F32_TANH),
+                            "fhypot" if args.len() == 2 => (OP_MATH_EXT, MATH_F32_HYPOT),
+                            "fcbrt" => (OP_MATH_EXT, MATH_F32_CBRT),
+                            "ffmod" if args.len() == 2 => (OP_MATH_EXT, MATH_F32_FMOD),
+                            "fabs" => (OP_MATH_EXT, MATH_F32_ABS),
+                            "ffloor" => (OP_MATH_EXT, MATH_F32_FLOOR),
+                            "fceil" => (OP_MATH_EXT, MATH_F32_CEIL),
+                            "ftrunc" => (OP_MATH_EXT, MATH_F32_TRUNC),
+                            "fround" => (OP_MATH_EXT, MATH_F32_ROUND),
+                            "fmin" if args.len() == 2 => (OP_MATH_EXT, MATH_F32_MIN),
+                            "fmax" if args.len() == 2 => (OP_MATH_EXT, MATH_F32_MAX),
                             _ => return Err(format!("ssa codegen: builtin '{}' not lowered for module fn '{}'", name, f.name)),
                         };
                         if !dst_void { g.reg_store_begin(inst.dst); }
                         for a in args { g.reg_load(*a); }
-                        g.instrs.push(Instr::new(op));
+                        if imm == 0 { g.instrs.push(Instr::new(op)); } else { g.instrs.push(Instr::a(op, imm)); }
                         if !dst_void { g.reg_store_end(inst.dst); }
                     }
                     InstKind::Native { op, refs, args } => {

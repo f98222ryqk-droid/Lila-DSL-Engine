@@ -1,0 +1,42 @@
+// bench_fmathex.lila — F2 float-heavy transcendental loop benchmark.
+//
+// One update() = SUBSTEPS x 128 cells of five transcendentals in f64 and five
+// in f32 (sin, cos, exp, log, pow). The same cart runs under two runners built
+// from the same tree: F2_KERNELS=true (shipped fmath64 kernels) and
+// F2_KERNELS=false (std.math fallback). checksum/checksum32 keep every result
+// live. No engine-side services: this isolates the transcendental path.
+
+game { title: "FMATHEXBENCH"  width: 128  height: 128  wrap: false }
+
+global {
+  arr f64[128] px
+  arr f32[128] qx
+  checksum: f64 = 0.0d
+  checksum32: f32 = 0.0f
+}
+
+fn init() {
+  for (i: 0..128) {
+    px[i] = f64(i) * 0.03125d + 0.5d;
+    qx[i] = f32(i) * 0.03125f + 0.5f;
+  }
+}
+
+fn update() {
+  let s = 0.0d;
+  let t = 0.0f;
+  let k = 0;
+  while (k < 4) {
+    for (i: 0..128) {
+      let x = px[i];
+      s = s + fsin(x) + fcos(x) + fexp(x * 0.5d) + flog(x) + fpow(x, 0.5d);
+      let y = qx[i];
+      t = t + fsin(y) + fcos(y) + fexp(y * 0.5f) + flog(y) + fpow(y, 0.5f);
+    }
+    k += 1;
+  }
+  checksum = s;
+  checksum32 = t;
+}
+
+fn draw() { }

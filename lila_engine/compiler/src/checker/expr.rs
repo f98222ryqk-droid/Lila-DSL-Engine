@@ -753,24 +753,76 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             else if vt == VT::F64 { Ok(VT::F64) }
             else { Err(format!("line {}: fsqrt() needs f32 or f64, got {:?} (cast with f32()/f64())", crate::diag::cur_pos(), vt)) }
         }
-        // Slice E1: f64 sin/cos on the shared runtime (F64_SIN/F64_COS).
-        "fsin" | "fcos" => {
+        // F2: f32/f64 transcendental builtins on the 0xFE11 MATH_EXT family.
+        "fsin" | "fcos" | "ftan" | "fasin" | "facos" | "fexp" | "fexp2" | "flog" | "flog2"
+        | "fsinh" | "fcosh" | "ftanh" | "fcbrt" | "fabs" | "ffloor" | "fceil" | "ftrunc" | "fround" => {
             if args.len() != 1 {
                 return Err(format!("line {}: {}() takes one argument", crate::diag::cur_pos(), name));
             }
             let vt = expr_type(&args[0], env, f, r)?;
-            if vt == VT::F64 { Ok(VT::F64) }
-            else { Err(format!("line {}: {}() needs f64, got {:?}", crate::diag::cur_pos(), name, vt)) }
-        }
-        // v20: |x| — sign-bit clear (exact). v23.1: f64 arm.
-        "fabs" => {
-            if args.len() != 1 {
-                return Err(format!("line {}: fabs() takes one argument", crate::diag::cur_pos()));
-            }
-            let vt = expr_type(&args[0], env, f, r)?;
             if vt == VT::F32 { Ok(VT::F32) }
             else if vt == VT::F64 { Ok(VT::F64) }
-            else { Err(format!("line {}: fabs() needs f32 or f64, got {:?} (cast with f32()/f64())", crate::diag::cur_pos(), vt)) }
+            else { Err(format!("line {}: {}() needs f32 or f64, got {:?} (cast with f32()/f64())", crate::diag::cur_pos(), name, vt)) }
+        }
+        "fatan2" | "fpow" | "fhypot" | "ffmod" => {
+            if args.len() != 2 {
+                return Err(format!("line {}: {}() takes two arguments", crate::diag::cur_pos(), name));
+            }
+            let t0 = expr_type(&args[0], env, f, r)?;
+            let want = match t0 {
+                VT::F32 | VT::F64 => t0,
+                _ => return Err(format!("line {}: {}() operands must be f32 or f64", crate::diag::cur_pos(), name)),
+            };
+            for a in args {
+                if expr_type(a, env, f, r)? != want {
+                    return Err(format!("line {}: {}() operands must match f32/f64", crate::diag::cur_pos(), name));
+                }
+            }
+            Ok(want)
+        }
+        // F1 basic float ops: fmin/fmax are float binaries unless the aggregate
+        // form fmin(Entity, field) names an entity type.
+        "fmin" | "fmax" => {
+            let is_agg = args.len() == 2 && match &args[0] {
+                Expr::Ident(e) => r.ent_index.contains_key(e) && !env.iter().any(|(n, _)| n == e),
+                _ => false,
+            };
+            if is_agg {
+                if args.len() != 2 {
+                    return Err(format!("line {}: {}(Entity, field) takes an entity name and a field name", crate::diag::cur_pos(), name));
+                }
+                let (ent, fld) = match (&args[0], &args[1]) {
+                    (Expr::Ident(e), Expr::Ident(fl)) => (e, fl),
+                    _ => return Err(format!("line {}: {}() needs literal names: {}(Entity, field)", crate::diag::cur_pos(), name, name)),
+                };
+                let ei = *r.ent_index.get(ent)
+                    .ok_or_else(|| format!("line {}: {}() needs an entity type, got '{}'", crate::diag::cur_pos(), name, ent))?;
+                let fvt = r.entities[ei].fields.iter().find(|x| &x.name == fld)
+                    .ok_or_else(|| format!("line {}: entity {} has no field '{}'", crate::diag::cur_pos(), ent, fld))?;
+                super::check_field_privacy(
+                    &crate::diag::cur_pos(), &r.entities[ei].name, &r.entities[ei].ns,
+                    fld, fvt.private, f)?;
+                let fvt = fvt.vt;
+                match fvt {
+                    VT::Fixed | VT::Int => Ok(fvt),
+                    _ => Err(format!("line {}: {}() needs a numeric field, '{}' is {:?}", crate::diag::cur_pos(), name, fld, fvt)),
+                }
+            } else {
+                if args.len() != 2 {
+                    return Err(format!("line {}: {}() takes two arguments", crate::diag::cur_pos(), name));
+                }
+                let t0 = expr_type(&args[0], env, f, r)?;
+                let want = match t0 {
+                    VT::F32 | VT::F64 => t0,
+                    _ => return Err(format!("line {}: {}() operands must be f32 or f64", crate::diag::cur_pos(), name)),
+                };
+                for a in args {
+                    if expr_type(a, env, f, r)? != want {
+                        return Err(format!("line {}: {}() operands must match f32/f64", crate::diag::cur_pos(), name));
+                    }
+                }
+                Ok(want)
+            }
         }
         // ---------------- v23.1: vec4 builtins ----------------
         // vec4u8: four u8 lanes packed in ONE cell — a first-class value
