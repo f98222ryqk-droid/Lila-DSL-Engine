@@ -387,6 +387,16 @@ pub fn canonF32(bits: u32) u32 {
     return bits;
 }
 
+/// F1: the f64 boundary canonicalizer. Any NaN payload becomes the one
+/// canonical quiet NaN 0x7FF8000000000000. Signed zeros are NOT folded for
+/// f64 (existing f64 goldens depend on the raw IEEE sign); NaN folding is
+/// what the boundary contract requires.
+pub fn canonF64(bits: u64) u64 {
+    const f: f64 = @bitCast(bits);
+    if (f != f) return 0x7FF8_0000_0000_0000;
+    return bits;
+}
+
 // FTZ/DAZ: Zig compiles IEEE arithmetic by default (fast math is opt-in per
 // scope via @setFloatMode, which the fp-rules gate forbids). Since v93 slice 5
 // the one module allowed to touch the x86 control register is `fpenv.zig`,
@@ -1799,6 +1809,26 @@ pub const OP_F64_DIV: u16 = 0xA3;
 pub const OP_F64_SQRT: u16 = 0xA4;
 pub const OP_F64_SIN: u16 = 0xFE0F;
 pub const OP_F64_COS: u16 = 0xFE10;
+// F1 — extended math family (0xFE prefix + sub-opcode 0x11). The sub-opcode
+// id rides the instruction's `a` field; see the secondary switch in vm.zig,
+// cbackend.rs and llvm_backend.rs. Keep in sync with compiler/src/codegen.rs.
+pub const OP_MATH_EXT: u16 = 0xFE11;
+pub const MATH_F64_FMA: i32 = 0;
+pub const MATH_F32_MIN: i32 = 1;
+pub const MATH_F32_MAX: i32 = 2;
+pub const MATH_F32_ABS: i32 = 3;
+pub const MATH_F32_FLOOR: i32 = 4;
+pub const MATH_F32_CEIL: i32 = 5;
+pub const MATH_F32_TRUNC: i32 = 6;
+pub const MATH_F32_ROUND: i32 = 7;
+pub const MATH_F64_MIN: i32 = 8;
+pub const MATH_F64_MAX: i32 = 9;
+pub const MATH_F64_ABS: i32 = 10;
+pub const MATH_F64_FLOOR: i32 = 11;
+pub const MATH_F64_CEIL: i32 = 12;
+pub const MATH_F64_TRUNC: i32 = 13;
+pub const MATH_F64_ROUND: i32 = 14;
+pub const MATH_EXT_LAST: i32 = 14;
 pub const OP_F64_EQ: u16 = 0xA5;
 pub const OP_F64_NE: u16 = 0xA6;
 pub const OP_F64_LT: u16 = 0xA7;
@@ -2271,6 +2301,7 @@ pub fn opName(op: u16) ?[]const u8 {
         OP_F64_SQRT => "F64_SQRT",
         OP_F64_SIN => "F64_SIN",
         OP_F64_COS => "F64_COS",
+        OP_MATH_EXT => "MATH_EXT",
         OP_F64_EQ => "F64_EQ",
         OP_F64_NE => "F64_NE",
         OP_F64_LT => "F64_LT",

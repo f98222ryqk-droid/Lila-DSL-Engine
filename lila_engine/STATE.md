@@ -2,6 +2,14 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-28 — F1: native hardware floats (0xFE11 MATH_EXT + locked hardware f32/f64)
+
+- **Built**: `MATH_EXT` at 0xFE11 (spec-generated, form u8/none/none, sub-id in `a`: 0 F64_FMA, 1..7 f32 min/max/abs/floor/ceil/trunc/round, 8..14 f64 family); secondary switch in vm.zig/cbackend.rs/llvm_backend.rs; loader decodes `a`. f64 `fma()` source path lowers to OP_MATH_EXT sub 0. ffast routes the F1 ops to locked hardware; `FP_NATIVE` knob (default true) switches to pure-integer `softfloat.zig` oracle (restored, plus `test_softfloat_ops.zig` self-check). Bridge exports + C prototypes for all new leaves; RAII `fpenv.guard()` on engine.frame(), lila_init() (native + wasm), lila_call_fn() with x86 MXCSR + ARM64 FPCR save/clear/restore (FTZ=0, DAZ=0, RNE). canonF32/canonF64 NaN canonicalization at boundaries; fabs32 now canonicalizes NaN.
+- **Numbers**: differential 100,000 patterns/op, 4,000,000 comparisons, 0 mismatches; VM MATH_EXT 15 sub-ops x 2000 = 30,000 checks, 0 mismatches; oracle self-test mismatches=0; sabotage legs landed+killed: ftz 133,131 / nan 2,426 / swap 60,125 mismatches (rc=1). Golden hashes 90/90 + snapshots 9/9 unchanged.
+- **Wasm**: `wasm.zig` ReleaseSmall on 1,094,278 B (`6a9be730…c99c6`) vs off 1,105,774 B (`425ccfcf…176a2`), on 11,496 B smaller; pinned `web/*.wasm` untouched.
+- **Speed** (600 frames, 7 interleaved pairs, noisy): bench_f32 1899 -> 1428 ms (1.33x; earlier pair run 1.52x); bench_f64 2235 -> 1384 ms (1.61x; earlier 1.88x). Pre-slice HEAD medians bench_f32 1473 / bench_f64 1228 ms: f32 within noise, f64 +12.7% observed (noise/code layout suspected; guard is 2 asm ops/frame).
+- **Gates**: cargo test --release 461 lib + 195 bin PASS; test_state_gate.sh 90/90 + 9/9 PASS; test_fp_rules.sh PASS; render_gate.sh --strict ALL GREEN; new `scripts/test_fp_native.sh` PASS (incl. AOT fixture C:OK LLVM:OK, ARM64 cross-build, Wasm on/off sizes). **NOT VERIFIED**: Wasm execution in node/browser; ARM64 runtime execution of FPCR lock. New suites registered in `preflight_harness.sh` under `test_fp_native.sh`; no gate text assertion loosened, no golden re-recorded.
+
 ## Run 2026-12-25 (c) — Slice E3: equivalence oracle covers real integer code (range widths + SSA rewrite pairs)
 
 - **Passes routed**: `opt/ssa_ctx` integer `const`/`phi`/`branch` folds now

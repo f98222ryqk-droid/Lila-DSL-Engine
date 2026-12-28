@@ -1877,6 +1877,81 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push(&r);
             next
         }
+        // F1: 0xFE11 MATH_EXT — secondary switch on the sub-opcode `a`. Every
+        // arm calls the same bridge leaf the interpreter and C backend call.
+        OP_MATH_EXT => {
+            macro_rules! pop_pair {
+                ($cat:ident) => {{
+                    let hi = e.pop();
+                    let lo = e.pop();
+                    $cat = e.v();
+                    let zl = e.v(); let zh = e.v(); let zsh = e.v();
+                    e.w(&format!("{} = zext i32 {} to i64", zl, lo));
+                    e.w(&format!("{} = zext i32 {} to i64", zh, hi));
+                    e.w(&format!("{} = shl i64 {}, 32", zsh, zh));
+                    e.w(&format!("{} = or i64 {}, {}", $cat, zsh, zl));
+                }};
+            }
+            macro_rules! push_pair {
+                ($r:expr) => {{
+                    let lo = e.v(); let hish = e.v(); let hi = e.v();
+                    e.w(&format!("{} = trunc i64 {} to i32", lo, $r));
+                    e.w(&format!("{} = lshr i64 {}, 32", hish, $r));
+                    e.w(&format!("{} = trunc i64 {} to i32", hi, hish));
+                    e.push(&lo); e.push(&hi);
+                }};
+            }
+            match a {
+                MATH_F64_FMA => {
+                    let zc; let yc; let xc;
+                    pop_pair!(zc); pop_pair!(yc); pop_pair!(xc);
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @lila_f64_fma(i64 {}, i64 {}, i64 {})", r, xc, yc, zc));
+                    push_pair!(r);
+                }
+                MATH_F32_MIN | MATH_F32_MAX => {
+                    let bv = e.pop();
+                    let av = e.pop();
+                    let f = if a == MATH_F32_MIN { "lila_f32_min" } else { "lila_f32_max" };
+                    let r = e.v();
+                    e.w(&format!("{} = call i32 @{}(i32 {}, i32 {})", r, f, av, bv));
+                    e.push(&r);
+                }
+                MATH_F32_ABS | MATH_F32_FLOOR | MATH_F32_CEIL | MATH_F32_TRUNC | MATH_F32_ROUND => {
+                    let x = e.pop();
+                    let f = match a {
+                        MATH_F32_ABS => "lila_f32_abs", MATH_F32_FLOOR => "lila_f32_floor",
+                        MATH_F32_CEIL => "lila_f32_ceil", MATH_F32_TRUNC => "lila_f32_trunc",
+                        _ => "lila_f32_round",
+                    };
+                    let r = e.v();
+                    e.w(&format!("{} = call i32 @{}(i32 {})", r, f, x));
+                    e.push(&r);
+                }
+                MATH_F64_MIN | MATH_F64_MAX => {
+                    let bc; let ac;
+                    pop_pair!(bc); pop_pair!(ac);
+                    let f = if a == MATH_F64_MIN { "lila_f64_min" } else { "lila_f64_max" };
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @{}(i64 {}, i64 {})", r, f, ac, bc));
+                    push_pair!(r);
+                }
+                MATH_F64_ABS | MATH_F64_FLOOR | MATH_F64_CEIL | MATH_F64_TRUNC | MATH_F64_ROUND => {
+                    let ac;
+                    pop_pair!(ac);
+                    let f = match a {
+                        MATH_F64_ABS => "lila_f64_abs", MATH_F64_FLOOR => "lila_f64_floor",
+                        MATH_F64_CEIL => "lila_f64_ceil", MATH_F64_TRUNC => "lila_f64_trunc",
+                        _ => "lila_f64_round",
+                    };
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @{}(i64 {})", r, f, ac));
+                    push_pair!(r);
+                }
+                _ => unreachable!("MATH_EXT: codegen emitted an unknown sub-opcode"),
+            }
+            next
+        }
         // v93 slice 6: the fused multiply-add, through the same bridge leaf
         // the interpreter and the C backend call (identical bits).
         OP_FMA_F32 => {
@@ -3112,6 +3187,14 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_f322i(i32)",
     "declare i32 @lila_fix2f32(i32)",
     "declare i32 @lila_f322fix(i32)",
+    // F1: 0xFE11 MATH_EXT bridge leaves.
+    "declare i32 @lila_f32_min(i32, i32)",
+    "declare i32 @lila_f32_max(i32, i32)",
+    "declare i32 @lila_f32_abs(i32)",
+    "declare i32 @lila_f32_floor(i32)",
+    "declare i32 @lila_f32_ceil(i32)",
+    "declare i32 @lila_f32_trunc(i32)",
+    "declare i32 @lila_f32_round(i32)",
     // v23.6 TIER FLIP: the f64 family rides the bridge's softfloat helpers
     // (u64 bit patterns; pairs ride the stack as (lo, hi) cells).
     "declare i64 @lila_f64_add(i64, i64)",
@@ -3133,6 +3216,15 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_f642fix(i64)",
     "declare i64 @lila_f322f64(i32)",
     "declare i32 @lila_f642f32(i64)",
+    // F1: 0xFE11 MATH_EXT bridge leaves (binary64 pairs are i64 bit patterns).
+    "declare i64 @lila_f64_fma(i64, i64, i64)",
+    "declare i64 @lila_f64_min(i64, i64)",
+    "declare i64 @lila_f64_max(i64, i64)",
+    "declare i64 @lila_f64_abs(i64)",
+    "declare i64 @lila_f64_floor(i64)",
+    "declare i64 @lila_f64_ceil(i64)",
+    "declare i64 @lila_f64_trunc(i64)",
+    "declare i64 @lila_f64_round(i64)",
     // v54: the i64/u64 family rides the bridge's integer helpers (the
     // semantics live in core.zig — single source with the interpreter).
     "declare i64 @lila_i64_add(i64, i64)",

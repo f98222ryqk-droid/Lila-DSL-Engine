@@ -370,6 +370,26 @@ int32_t  lila_f642fix(uint64_t f);
 uint64_t lila_f322f64(uint32_t x);
 int32_t  lila_f642f32(uint64_t f);
 
+/* F1: native hardware float bridge leaves (0xFE11 MATH_EXT + explicit FMA).
+ * Without these prototypes C's implicit-int rule truncates a 64-bit f64
+ * result to 32 bits (seen as a C-AOT frame-hash mismatch on f64 fma). */
+uint32_t lila_f32_fma(uint32_t a, uint32_t b, uint32_t c);
+uint32_t lila_f32_min(uint32_t a, uint32_t b);
+uint32_t lila_f32_max(uint32_t a, uint32_t b);
+uint32_t lila_f32_abs(uint32_t a);
+uint32_t lila_f32_floor(uint32_t a);
+uint32_t lila_f32_ceil(uint32_t a);
+uint32_t lila_f32_trunc(uint32_t a);
+uint32_t lila_f32_round(uint32_t a);
+uint64_t lila_f64_fma(uint64_t a, uint64_t b, uint64_t c);
+uint64_t lila_f64_min(uint64_t a, uint64_t b);
+uint64_t lila_f64_max(uint64_t a, uint64_t b);
+uint64_t lila_f64_abs(uint64_t a);
+uint64_t lila_f64_floor(uint64_t a);
+uint64_t lila_f64_ceil(uint64_t a);
+uint64_t lila_f64_trunc(uint64_t a);
+uint64_t lila_f64_round(uint64_t a);
+
 /* v54 (P26.4 rung 2): the i64/u64 family — the 64-bit integer scalars.
  * Semantics live in the engine's core.zig (single source): the interpreter
  * calls them, the AOT backends call these mirrors — bit-identical by

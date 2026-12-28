@@ -401,6 +401,8 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
         op if (crate::codegen::OP_I64_ADD..=crate::codegen::OP_F642U64).contains(&op) => {
             i64_snip(op, &decl)
         }
+        // F1: 0xFE11 MATH_EXT — secondary switch on the sub-opcode `a`.
+        crate::codegen::OP_MATH_EXT => math_ext_snip(instr.a, &decl),
         _ => {
             // leaf snippets with baked operands, everything else
             // through the interpreter fallback (machinery, exotic
@@ -431,6 +433,7 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
             || instr.op == crate::codegen::OP_PL_PUSH)
         || (crate::codegen::OP_F64_ADD..=crate::codegen::OP_F642F32).contains(&instr.op)
         || instr.op == crate::codegen::OP_F64_SIN || instr.op == crate::codegen::OP_F64_COS
+        || instr.op == crate::codegen::OP_MATH_EXT
         // v54: the i64/u64 family lowers through the bridge helpers
         || (crate::codegen::OP_I64_ADD..=crate::codegen::OP_F642U64).contains(&instr.op);
     if special {
@@ -595,6 +598,17 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
         op if (OP_F32_ADD..=OP_F32_DIV).contains(&op) => (2, 1),
         OP_FMA_F32 => (3, 1), // v93 slice 6: z, y, x -> r (one rounding step)
         OP_F32_SQRT => (1, 1),
+        // F1: 0xFE11 MATH_EXT — the stack shape is chosen by the sub-opcode
+        // in `a`: 0 f64 fma; 1-2 f32 binary; 3-7 f32 unary; 8-9 f64 binary;
+        // 10-14 f64 unary. Unknown ids are not modelable (fall back).
+        OP_MATH_EXT => match a {
+            MATH_F64_FMA => (6, 2),
+            MATH_F32_MIN | MATH_F32_MAX => (2, 1),
+            MATH_F32_ABS | MATH_F32_FLOOR | MATH_F32_CEIL | MATH_F32_TRUNC | MATH_F32_ROUND => (1, 1),
+            MATH_F64_MIN | MATH_F64_MAX => (4, 2),
+            MATH_F64_ABS | MATH_F64_FLOOR | MATH_F64_CEIL | MATH_F64_TRUNC | MATH_F64_ROUND => (2, 2),
+            _ => return None,
+        },
         op if (OP_F32_EQ..=OP_F32_GE).contains(&op) => (2, 1),
         // v23.11 STALE-READ FIX: these four are IN-PLACE snippets
         // (st->stack[st->sp-1] = f(...)); the old text-derived (0,0) let
@@ -1200,6 +1214,51 @@ fn emit_fn_vreg(
                 let e = m.vstack.pop().expect("scan guarantees depth");
                 m.push_temp(format!("(int32_t)lila_f32_sqrt((uint32_t)({}))", e));
             }
+            // F1: 0xFE11 MATH_EXT — secondary switch on `a`; every arm calls
+            // the bridge leaf so the bits match the interpreter by construction.
+            OP_MATH_EXT => match a {
+                MATH_F64_FMA => {
+                    let (zlo, zhi) = m.pop_pair();
+                    let (ylo, yhi) = m.pop_pair();
+                    let (xlo, xhi) = m.pop_pair();
+                    let r = m.push_u64_temp(format!(
+                        "lila_f64_fma({}, {}, {})",
+                        pack64(&xlo, &xhi), pack64(&ylo, &yhi), pack64(&zlo, &zhi)));
+                    m.push_pair_from_u64(&r);
+                }
+                MATH_F32_MIN | MATH_F32_MAX => {
+                    let (av, bv) = m.pop2();
+                    let fname = if a == MATH_F32_MIN { "lila_f32_min" } else { "lila_f32_max" };
+                    m.push_temp(format!("(int32_t){}((uint32_t)({}), (uint32_t)({}))", fname, av, bv));
+                }
+                MATH_F32_ABS | MATH_F32_FLOOR | MATH_F32_CEIL | MATH_F32_TRUNC | MATH_F32_ROUND => {
+                    let e = m.vstack.pop().expect("scan guarantees depth");
+                    let fname = match a {
+                        MATH_F32_ABS => "lila_f32_abs", MATH_F32_FLOOR => "lila_f32_floor",
+                        MATH_F32_CEIL => "lila_f32_ceil", MATH_F32_TRUNC => "lila_f32_trunc",
+                        _ => "lila_f32_round",
+                    };
+                    m.push_temp(format!("(int32_t){}((uint32_t)({}))", fname, e));
+                }
+                MATH_F64_MIN | MATH_F64_MAX => {
+                    let (blo, bhi) = m.pop_pair();
+                    let (alo, ahi) = m.pop_pair();
+                    let fname = if a == MATH_F64_MIN { "lila_f64_min" } else { "lila_f64_max" };
+                    let r = m.push_u64_temp(format!("{}({}, {})", fname, pack64(&alo, &ahi), pack64(&blo, &bhi)));
+                    m.push_pair_from_u64(&r);
+                }
+                MATH_F64_ABS | MATH_F64_FLOOR | MATH_F64_CEIL | MATH_F64_TRUNC | MATH_F64_ROUND => {
+                    let (lo, hi) = m.pop_pair();
+                    let fname = match a {
+                        MATH_F64_ABS => "lila_f64_abs", MATH_F64_FLOOR => "lila_f64_floor",
+                        MATH_F64_CEIL => "lila_f64_ceil", MATH_F64_TRUNC => "lila_f64_trunc",
+                        _ => "lila_f64_round",
+                    };
+                    let r = m.push_u64_temp(format!("{}({})", fname, pack64(&lo, &hi)));
+                    m.push_pair_from_u64(&r);
+                }
+                _ => unreachable!("MATH_EXT: codegen emitted an unknown sub-opcode"),
+            },
             OP_F32_EQ | OP_F32_NE | OP_F32_LT | OP_F32_GT | OP_F32_LE | OP_F32_GE => {
                 let (av, bv) = m.pop2();
                 let fname = match ins.op {
@@ -1715,6 +1774,62 @@ fn i64_snip(op: u16, decl: &str) -> String {
         _ => unreachable!("i64_snip called with a non-i64 opcode"),
     };
     body
+}
+
+/// F1: the 0xFE11 MATH_EXT statement-form snippets — secondary switch on the
+/// sub-opcode `a`. Shapes mirror f64_snip: pairs are (lo, hi) with hi on top,
+/// packed as (hi<<32)|lo for the bridge helpers. Used by the memory-stack
+/// emitter (functions that do not qualify for the vreg path).
+fn math_ext_snip(sub: i32, decl: &str) -> String {
+    use crate::codegen::*;
+    let pop_pair = |al: &str, ah: &str| -> String {
+        format!("{ah}=(uint32_t)st->stack[--st->sp], {al}=(uint32_t)st->stack[--st->sp]")
+    };
+    let push_pair = |r: &str| -> String {
+        format!("st->stack[st->sp++]=(int32_t)(uint32_t){r}; st->stack[st->sp++]=(int32_t)(uint32_t)({r}>>32);")
+    };
+    let pack = |l: &str, h: &str| format!("(({h}<<32)|{l})");
+    match sub {
+        MATH_F64_FMA => format!(
+            "{{ {d} uint64_t zh,zl,yh,yl,xh,xl,r; {pz} ; {py} ; {px} ; r=lila_f64_fma({x},{y},{z}); {pp} }}",
+            d = decl,
+            pz = pop_pair("zl", "zh"), py = pop_pair("yl", "yh"), px = pop_pair("xl", "xh"),
+            x = pack("xl", "xh"), y = pack("yl", "yh"), z = pack("zl", "zh"),
+            pp = push_pair("r"),
+        ),
+        MATH_F32_MIN | MATH_F32_MAX => {
+            let f = if sub == MATH_F32_MIN { "lila_f32_min" } else { "lila_f32_max" };
+            format!("{{ {d} uint32_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t){f}(a, b); }}", d = decl, f = f)
+        }
+        MATH_F32_ABS | MATH_F32_FLOOR | MATH_F32_CEIL | MATH_F32_TRUNC | MATH_F32_ROUND => {
+            let f = match sub {
+                MATH_F32_ABS => "lila_f32_abs", MATH_F32_FLOOR => "lila_f32_floor",
+                MATH_F32_CEIL => "lila_f32_ceil", MATH_F32_TRUNC => "lila_f32_trunc",
+                _ => "lila_f32_round",
+            };
+            format!("{{ {d} uint32_t a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t){f}(a); }}", d = decl, f = f)
+        }
+        MATH_F64_MIN | MATH_F64_MAX => {
+            let f = if sub == MATH_F64_MIN { "lila_f64_min" } else { "lila_f64_max" };
+            format!(
+                "{{ {d} uint64_t bh,bl,ah,al,r; {pb} ; {pa} ; r={f}({pa2},{pb2}); {pp} }}",
+                d = decl, pb = pop_pair("bl", "bh"), pa = pop_pair("al", "ah"),
+                f = f, pa2 = pack("al", "ah"), pb2 = pack("bl", "bh"), pp = push_pair("r"),
+            )
+        }
+        MATH_F64_ABS | MATH_F64_FLOOR | MATH_F64_CEIL | MATH_F64_TRUNC | MATH_F64_ROUND => {
+            let f = match sub {
+                MATH_F64_ABS => "lila_f64_abs", MATH_F64_FLOOR => "lila_f64_floor",
+                MATH_F64_CEIL => "lila_f64_ceil", MATH_F64_TRUNC => "lila_f64_trunc",
+                _ => "lila_f64_round",
+            };
+            format!(
+                "{{ {d} uint64_t ah,al,r; {pa} ; r={f}({p2}); {pp} }}",
+                d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), f = f, pp = push_pair("r"),
+            )
+        }
+        _ => unreachable!("math_ext_snip: unknown MATH_EXT sub-opcode"),
+    }
 }
 
 /// Lower a single opcode to a C statement. Returns None if the opcode

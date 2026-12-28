@@ -24,6 +24,7 @@ const texraster = @import("texraster.zig");
 const strings = @import("strings.zig");
 const ui_controls = @import("ui_controls.zig");
 const softshadow = @import("softshadow.zig"); // E2: opt-in world-label casters
+const fpenv = @import("fpenv.zig"); // F1: RAII FP lock at every frame entry
 
 // ---------------- optional per-system profiler ----------------
 // Unreal Insights-lite: when prof_on, every scheduled fn and the auto-
@@ -117,6 +118,10 @@ pub fn init(blob: []const u8) i32 {
 }
 
 pub fn frame() void {
+    // F1: RAII FP lock — save the host MXCSR/FPCR, force FTZ=0/DAZ=0/RNE,
+    // restore the host value before returning to the caller.
+    const fp_guard = fpenv.guard();
+    defer fp_guard.restore();
     // v17 INPUT EDGES: maintain the press/release registers for games that
     // use key_pressed()/key_released() (loader-detected). Legacy games skip
     // this entirely — their page-0 bytes 0x10..0x1C stay zero, hash chains

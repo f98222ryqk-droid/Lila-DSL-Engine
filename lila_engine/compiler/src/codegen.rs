@@ -58,6 +58,24 @@ use std::collections::HashMap;
 // handwritten (R4: the semantics, not the vocabulary).
 pub use crate::gen_opcodes::*;
 
+// F1 — 0xFE11 MATH_EXT sub-opcode ids (the `a` field). Keep in sync with
+// runtime/src/core.zig (the slice gate pins both tables).
+pub const MATH_F64_FMA: i32 = 0;
+pub const MATH_F32_MIN: i32 = 1;
+pub const MATH_F32_MAX: i32 = 2;
+pub const MATH_F32_ABS: i32 = 3;
+pub const MATH_F32_FLOOR: i32 = 4;
+pub const MATH_F32_CEIL: i32 = 5;
+pub const MATH_F32_TRUNC: i32 = 6;
+pub const MATH_F32_ROUND: i32 = 7;
+pub const MATH_F64_MIN: i32 = 8;
+pub const MATH_F64_MAX: i32 = 9;
+pub const MATH_F64_ABS: i32 = 10;
+pub const MATH_F64_FLOOR: i32 = 11;
+pub const MATH_F64_CEIL: i32 = 12;
+pub const MATH_F64_TRUNC: i32 = 13;
+pub const MATH_F64_ROUND: i32 = 14;
+
 #[derive(Debug, Clone)]
 pub struct Instr {
     pub op: u16,
@@ -3411,8 +3429,15 @@ impl<'a> Gen<'a> {
                     // v93: the front's fused multiply-add — ONE opcode,
                     // same stack order (a, b, c) as the VM's contract
                     "fma" => {
-                        for a in args {
+                        // F1: f32 keeps the legacy OP_FMA_F32 (0xE6); f64 uses
+                        // the 0xFE11 MATH_EXT family with sub-opcode 0.
+                        let t0 = self.gen_expr(&args[0], env, f, refs)?;
+                        for a in &args[1..] {
                             self.gen_expr(a, env, f, refs)?;
+                        }
+                        if t0 == VT::F64 {
+                            self.instrs.push(Instr::a(OP_MATH_EXT, MATH_F64_FMA));
+                            return Ok(VT::F64);
                         }
                         self.instrs.push(Instr::new(OP_FMA_F32));
                         Ok(VT::F32)

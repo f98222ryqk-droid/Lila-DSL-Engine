@@ -120,3 +120,7 @@ pub const DOMJS_TRACE: bool = false;
 /// WebGL context instead of the software raster. Off by default: the shipped
 /// wasm carries no bridge import. Built on demand as lila_domjs_glreal.wasm.
 pub const DOMJS_GLREAL: bool = false;
+/// F1: native hardware float path (ffast.zig). 1 = locked hardware
+/// f32/f64 instructions (default); 0 = the pure-integer softfloat.zig
+/// oracle runs as the live execution body (differential/size comparison).
+pub const FP_NATIVE: bool = true;

@@ -1,0 +1,5 @@
+game { title: "F64FMA"  width: 128  height: 128  wrap: false }
+global { x: f64 }
+fn init() { x = fma(f64(3), f64(2), f64(1)); }
+fn update() { x = fma(x, f64(3), f64(1)); }
+fn draw() { }

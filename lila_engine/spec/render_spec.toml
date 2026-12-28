@@ -1128,6 +1128,18 @@ code  = 0xFE10
 form  = ["none", "none", "none"]
 tier  = "all"
 
+# F1 — native hardware float opcode space. 0xFE is the escape prefix; this
+# extended opcode sits at sub-opcode 0x11 (0xFE11) and carries a math
+# sub-opcode id in its `a` field (0xFE00..0xFE10 stay untouched). The
+# secondary switch on `a` lives in vm.zig, cbackend.rs and llvm_backend.rs;
+# sub ids: 0 F64_FMA, 1..7 F32 MIN/MAX/ABS/FLOOR/CEIL/TRUNC/ROUND,
+# 8..14 F64 MIN/MAX/ABS/FLOOR/CEIL/TRUNC/ROUND. Legacy 0x00..0xFD untouched.
+[[opcode]]
+name  = "MATH_EXT"
+code  = 0xFE11
+form  = ["u8", "none", "none"]
+tier  = "all"
+
 [[opcode]]
 name  = "I2F64"
 code  = 0xAB

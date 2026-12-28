@@ -60,6 +60,10 @@ var blob_store: [1024 * 1024]u8 = undefined;
 var expand_scratch: [c.MAX_SPR_VERTS * 14]u8 align(4) = undefined;
 
 export fn lila_init(ptr: [*]const u8, len: u32) i32 {
+    // F1: RAII FP lock (no-op on wasm — the spec has no FTZ/DAZ/rounding
+    // control state; kept for shape parity with the native hosts).
+    const fp_guard = @import("fpenv.zig").guard();
+    defer fp_guard.restore();
     if (len == 0 or len > blob_store.len) return c.ERR_TOO_BIG;
     @memcpy(blob_store[0..len], ptr[0..len]);
     // fresh session: reset diagnostics telemetry

@@ -1048,6 +1048,8 @@ fn loadInner(blob: []const u8) i32 {
             OP_LD_GLBL, OP_ST_GLBL => a = @bitCast(rdU(code_bytes, &bitpos, 16)),
             // Slice 2: liblila_sim extended opcodes (0xFE prefix)
             c.OP_SIM_CLOCK, c.OP_SIM_MATH => a = @bitCast(rdU(code_bytes, &bitpos, 8)),
+            // F1: extended math family — sub-opcode id in `a` (u8)
+            c.OP_MATH_EXT => a = @bitCast(rdU(code_bytes, &bitpos, 8)),
             c.OP_SIM_GRID, c.OP_DOM_OP => {
                 a = @bitCast(rdU(code_bytes, &bitpos, 8));
                 bb = @bitCast(rdU(code_bytes, &bitpos, 8));

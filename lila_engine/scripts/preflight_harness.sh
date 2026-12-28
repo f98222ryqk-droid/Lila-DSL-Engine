@@ -40,16 +40,18 @@ echo "== harness preflight: $ROOT"
 # hidden by deleting its loop entry.
 REQUIRED_SUITES="
 test_audio test_audio_mixer test_audio_spatial test_culling test_drawq_arena
-test_epilogue test_ffast_ops test_fma_diff test_fmath_trig test_gen_handles
-test_hw_intrinsics test_layout test_layout_carve test_line_edge
+test_epilogue test_ffast_ops test_fma_diff test_fmath_trig test_fp_native
+test_gen_handles test_hw_intrinsics test_layout test_layout_carve test_line_edge
 test_mosaic_analytic test_mosaic_octa_meshlet test_out_arena test_phys3d
 test_phys3d_capsules test_physics test_present test_render_gen test_render_v2
 test_rotor test_rsqrt test_sat test_sector_math test_shade_v8 test_shadows
-test_sim_carve test_sim_dynamic test_spatial_grid test_state test_strings
-test_textures test_vm_interp_audio
+test_sim_carve test_sim_dynamic test_softfloat_ops test_spatial_grid test_state
+test_strings test_textures test_vm_interp_audio
 "
 COVERED_SUITES="
 test_epilogue:test_mosaic_hdrp.sh
+test_fp_native:test_fp_native.sh
+test_softfloat_ops:test_fp_native.sh
 test_hw_intrinsics:test_hw_intrinsics.sh
 test_sim_carve:test_sim_carve.sh
 test_spatial_grid:test_spatial_grid.sh

@@ -1244,6 +1244,37 @@ inline fn hF64Mul() void {
     const h1: u32 = @bitCast(pop()); const l1: u32 = @bitCast(pop());
     push64(ff.f64_mul(mk64(l1, h1), mk64(l2, h2)));
 }
+inline fn popF64() ff.F64 {
+    const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop());
+    return mk64(l, h);
+}
+inline fn pushF64(v: ff.F64) void {
+    push64(c.canonF64(v));
+}
+/// F1: the 0xFE11 MATH_EXT family. The sub-opcode id rides `a`; every result
+/// goes through the boundary canonicalizer (canonF32 / canonF64) before it
+/// can reach memory or a hash. Hardware paths live in ffast.zig; with the
+/// fp_native=0 profile the same calls resolve to the softfloat oracle.
+inline fn hMathExt(sub: i32) void {
+    switch (sub) {
+        c.MATH_F64_FMA => { const z = popF64(); const y = popF64(); const x = popF64(); pushF64(ff.f64_fma(x, y, z)); },
+        c.MATH_F32_MIN => { const yv = pop(); const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.fmin(@bitCast(xv), @bitCast(yv)))))); },
+        c.MATH_F32_MAX => { const yv = pop(); const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.fmax(@bitCast(xv), @bitCast(yv)))))); },
+        c.MATH_F32_ABS => { const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.fabs32(@bitCast(xv)))))); },
+        c.MATH_F32_FLOOR => { const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.ffloor(@bitCast(xv)))))); },
+        c.MATH_F32_CEIL => { const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.fceil(@bitCast(xv)))))); },
+        c.MATH_F32_TRUNC => { const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.ftrunc(@bitCast(xv)))))); },
+        c.MATH_F32_ROUND => { const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.fround(@bitCast(xv)))))); },
+        c.MATH_F64_MIN => { const y = popF64(); const x = popF64(); pushF64(ff.f64_fmin(x, y)); },
+        c.MATH_F64_MAX => { const y = popF64(); const x = popF64(); pushF64(ff.f64_fmax(x, y)); },
+        c.MATH_F64_ABS => { const x = popF64(); pushF64(ff.f64_fabs(x)); },
+        c.MATH_F64_FLOOR => { const x = popF64(); pushF64(ff.f64_floor(x)); },
+        c.MATH_F64_CEIL => { const x = popF64(); pushF64(ff.f64_ceil(x)); },
+        c.MATH_F64_TRUNC => { const x = popF64(); pushF64(ff.f64_trunc(x)); },
+        c.MATH_F64_ROUND => { const x = popF64(); pushF64(ff.f64_round(x)); },
+        else => @panic("MATH_EXT: unknown sub-opcode"),
+    }
+}
 /// Control-flow handlers return the NEXT pc (the caller stores it).
 /// cover.branch keys off st().pc, which still points at the CURRENT
 /// instruction in both dispatch() and stepFast() contexts.
@@ -2281,6 +2312,8 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop());
             push64(ff.f64_cos(mk64(l, h)));
         },
+        // F1: extended math family (0xFE11) — secondary switch on `a`.
+        c.OP_MATH_EXT => hMathExt(a),
         c.OP_F64_EQ => push(if (f64cmp(ff.f64_eq)) 1 else 0),
         c.OP_F64_NE => push(if (f64cmp(ff.f64_ne)) 1 else 0),
         c.OP_F64_LT => push(if (f64cmp(ff.f64_lt)) 1 else 0),

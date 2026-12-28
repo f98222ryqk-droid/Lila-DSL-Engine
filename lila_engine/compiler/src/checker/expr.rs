@@ -672,14 +672,19 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
         // rule produces them, and no implicit widening is allowed.
         "fma" => {
             if args.len() != 3 {
-                return Err(format!("line {}: fma(a, b, c) takes three f32 args", crate::diag::cur_pos()));
+                return Err(format!("line {}: fma(a, b, c) takes three f32 or three f64 args", crate::diag::cur_pos()));
             }
+            let t0 = expr_type(&args[0], env, f, r)?;
+            let want = match t0 {
+                VT::F32 | VT::F64 => t0,
+                _ => return Err(format!("line {}: fma() operands must be f32 or f64", crate::diag::cur_pos())),
+            };
             for a in args {
-                if expr_type(a, env, f, r)? != VT::F32 {
-                    return Err(format!("line {}: fma() operands must be f32", crate::diag::cur_pos()));
+                if expr_type(a, env, f, r)? != want {
+                    return Err(format!("line {}: fma() operands must all be f32 or all be f64", crate::diag::cur_pos()));
                 }
             }
-            Ok(VT::F32)
+            Ok(want)
         }
         // spec [[ir_type]] sector_f32 (SECTOR_F32_SPELLING): the front's
         // position cast — the same binary32 lane as f32(), nothing else.

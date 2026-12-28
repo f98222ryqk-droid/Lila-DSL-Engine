@@ -57,6 +57,7 @@ const render = @import("render.zig");
 const render3d = @import("render3d.zig");
 const audio = @import("audio.zig");
 const ff = @import("ffast.zig"); // v23.8: native IEEE fast path (softfloat fallback; bit-identical, see ffast.zig)
+const fpenv = @import("fpenv.zig"); // F1: RAII FP lock at the AOT call boundary
 const vm21 = @import("vm21.zig");
 const vm22 = @import("vm22.zig");
 const drawq_plane = @import("drawq_plane.zig"); // v78 Staged-B: the analytic draw plane (the one leaf appends to)
@@ -341,6 +342,10 @@ export fn lila_run_interpreted(st: *LilaState, fi: i32) void {
 /// compatibility with existing generated C).
 export fn lila_call_fn(fi: i32, n: i32, st: *LilaState) void {
     _ = st;
+    // F1: RAII FP lock — save the host MXCSR/FPCR, force FTZ=0/DAZ=0/RNE,
+    // restore the host value on every exit path.
+    const fp_guard = fpenv.guard();
+    defer fp_guard.restore();
     vm.dispatch(c.OP_CALL_FN, fi, n, 0, 0);
 }
 
@@ -1666,6 +1671,32 @@ export fn lila_f322fix(f: u32) i32 {
     return ff.toFix(f);
 }
 
+// F1: the 0xFE11 MATH_EXT family bridge leaves (f32). Every one applies
+// canonF32 exactly like the vm.zig handler so interpreter and AOT store the
+// same bits. They resolve through ffast.zig (locked hardware by default,
+// softfloat oracle with fp_native=0).
+export fn lila_f32_min(a: u32, b: u32) u32 {
+    return c.canonF32(@bitCast(ff.fmin(@bitCast(a), @bitCast(b))));
+}
+export fn lila_f32_max(a: u32, b: u32) u32 {
+    return c.canonF32(@bitCast(ff.fmax(@bitCast(a), @bitCast(b))));
+}
+export fn lila_f32_abs(a: u32) u32 {
+    return c.canonF32(@bitCast(ff.fabs32(@bitCast(a))));
+}
+export fn lila_f32_floor(a: u32) u32 {
+    return c.canonF32(@bitCast(ff.ffloor(@bitCast(a))));
+}
+export fn lila_f32_ceil(a: u32) u32 {
+    return c.canonF32(@bitCast(ff.fceil(@bitCast(a))));
+}
+export fn lila_f32_trunc(a: u32) u32 {
+    return c.canonF32(@bitCast(ff.ftrunc(@bitCast(a))));
+}
+export fn lila_f32_round(a: u32) u32 {
+    return c.canonF32(@bitCast(ff.fround(@bitCast(a))));
+}
+
 /// v23.6: schema-width-aware ENTITY field access for the AOT path — an
 /// f64 field (tf bits > 32) moves a (lo, hi) pair, like LD/ST_ENT.
 export fn lila_ent_field64(handle: i32, tf: i32) u64 {
@@ -2042,6 +2073,33 @@ export fn lila_f322f64(x: u32) u64 {
 
 export fn lila_f642f32(f: u64) u32 {
     return ff.f642f32(f);
+}
+
+// F1: the 0xFE11 MATH_EXT family bridge leaves (f64), bit-identical to the
+// vm.zig handlers (canonF64 folds every NaN payload to 0x7FF8000000000000).
+export fn lila_f64_fma(a: u64, b: u64, d: u64) u64 {
+    return c.canonF64(ff.f64_fma(a, b, d));
+}
+export fn lila_f64_min(a: u64, b: u64) u64 {
+    return c.canonF64(ff.f64_fmin(a, b));
+}
+export fn lila_f64_max(a: u64, b: u64) u64 {
+    return c.canonF64(ff.f64_fmax(a, b));
+}
+export fn lila_f64_abs(a: u64) u64 {
+    return c.canonF64(ff.f64_fabs(a));
+}
+export fn lila_f64_floor(a: u64) u64 {
+    return c.canonF64(ff.f64_floor(a));
+}
+export fn lila_f64_ceil(a: u64) u64 {
+    return c.canonF64(ff.f64_ceil(a));
+}
+export fn lila_f64_trunc(a: u64) u64 {
+    return c.canonF64(ff.f64_trunc(a));
+}
+export fn lila_f64_round(a: u64) u64 {
+    return c.canonF64(ff.f64_round(a));
 }
 
 // ============================================================================

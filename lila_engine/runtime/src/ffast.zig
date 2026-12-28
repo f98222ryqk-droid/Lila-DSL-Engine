@@ -62,6 +62,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const cfg = @import("engine_config.zig");
+const soft = @import("softfloat.zig"); // F1: pure-integer oracle; live only with fp_native=0
 
 // ---------------------------------------------------------------------------
 // Target gate — the v69 comptime wall
@@ -150,18 +151,22 @@ inline fn isNan64(x: F64) bool {
 // ===========================================================================
 
 pub fn add(x: F32, y: F32) F32 {
+    if (comptime !cfg.FP_NATIVE) return soft.add(x, y);
     return canon32(toF(x) + toF(y));
 }
 
 pub fn sub(x: F32, y: F32) F32 {
+    if (comptime !cfg.FP_NATIVE) return soft.sub(x, y);
     return canon32(toF(x) - toF(y));
 }
 
 pub fn mul(x: F32, y: F32) F32 {
+    if (comptime !cfg.FP_NATIVE) return soft.mul(x, y);
     return canon32(toF(x) * toF(y));
 }
 
 pub fn div(x: F32, y: F32) F32 {
+    if (comptime !cfg.FP_NATIVE) return soft.div(x, y);
     return canon32(toF(x) / toF(y));
 }
 
@@ -172,7 +177,8 @@ pub fn div(x: F32, y: F32) F32 {
 /// `scripts/test_fp_rules.sh` allows @mulAdd ONLY here (it was forbidden
 /// while OP_FMA_F32 did not exist).
 pub fn fma(x: F32, y: F32, z: F32) F32 {
-    return fromF(@mulAdd(f32, toF(x), toF(y), toF(z)));
+    if (comptime !cfg.FP_NATIVE) return soft.fma(x, y, z);
+    return canon32(@mulAdd(f32, toF(x), toF(y), toF(z)));
 }
 
 /// Mosaic slice 3: RECIPROCAL SQUARE ROOT, cheap fixed step count.
@@ -217,6 +223,7 @@ pub fn rsqrtRefined(x: F32) F32 {
 }
 
 pub fn sqrt(x: F32) F32 {
+    if (comptime !cfg.FP_NATIVE) return soft.sqrt(x);
     // hardware sqrtss/fsqrt/f32.sqrt is correctly rounded; sqrt of a
     // negative is a NaN -> canonicalized by the wrapper.
     return canon32(@sqrt(toF(x)));
@@ -225,14 +232,17 @@ pub fn sqrt(x: F32) F32 {
 // ---- comparisons: IEEE ordered/unordered, -0 == +0, NaN always false ----
 
 pub fn eq(x: F32, y: F32) bool {
+    if (comptime !cfg.FP_NATIVE) return soft.eq(x, y);
     return toF(x) == toF(y);
 }
 
 pub fn lt(x: F32, y: F32) bool {
+    if (comptime !cfg.FP_NATIVE) return soft.lt(x, y);
     return toF(x) < toF(y);
 }
 
 pub fn le(x: F32, y: F32) bool {
+    if (comptime !cfg.FP_NATIVE) return soft.le(x, y);
     return toF(x) <= toF(y);
 }
 
@@ -268,22 +278,33 @@ pub fn fromFix(raw: i32) F32 {
 // ===========================================================================
 
 pub fn f64_add(a: F64, b: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_add(a, b);
     return canon64(toF64(a) + toF64(b));
 }
 
 pub fn f64_sub(a: F64, b: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_sub(a, b);
     return canon64(toF64(a) - toF64(b));
 }
 
 pub fn f64_mul(a: F64, b: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_mul(a, b);
     return canon64(toF64(a) * toF64(b));
 }
 
 pub fn f64_div(a: F64, b: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_div(a, b);
     return canon64(toF64(a) / toF64(b));
 }
 
+/// F1: explicit fused multiply-add for binary64 (OP_MATH_EXT sub 0).
+pub fn f64_fma(a: F64, b: F64, c: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_fma(a, b, c);
+    return canon64(@mulAdd(f64, toF64(a), toF64(b), toF64(c)));
+}
+
 pub fn f64_sqrt(a: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_sqrt(a);
     return canon64(@sqrt(toF64(a)));
 }
 
@@ -298,27 +319,84 @@ pub fn f64_cos(a: F64) F64 {
 // ---- comparisons ----
 
 pub fn f64_eq(a: F64, b: F64) bool {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_eq(a, b);
     return toF64(a) == toF64(b);
 }
 
 pub fn f64_ne(a: F64, b: F64) bool {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_ne(a, b);
     return toF64(a) != toF64(b);
 }
 
 pub fn f64_lt(a: F64, b: F64) bool {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_lt(a, b);
     return toF64(a) < toF64(b);
 }
 
 pub fn f64_gt(a: F64, b: F64) bool {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_gt(a, b);
     return toF64(a) > toF64(b);
 }
 
 pub fn f64_le(a: F64, b: F64) bool {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_le(a, b);
     return toF64(a) <= toF64(b);
 }
 
 pub fn f64_ge(a: F64, b: F64) bool {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_ge(a, b);
     return toF64(a) >= toF64(b);
+}
+
+// ---- F1: min / max / abs / floor / ceil / trunc / round, binary64 --------
+
+pub fn f64_fmin(a: F64, b: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_fmin(a, b);
+    const af = toF64(a);
+    const bf = toF64(b);
+    const an = af != af;
+    const bn = bf != bf;
+    if (bn) return if (an) NAN_CANON_F64 else @bitCast(af);
+    if (an) return @bitCast(bf);
+    return @bitCast(if (af < bf) af else bf);
+}
+
+pub fn f64_fmax(a: F64, b: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_fmax(a, b);
+    const af = toF64(a);
+    const bf = toF64(b);
+    const an = af != af;
+    const bn = bf != bf;
+    if (bn) return if (an) NAN_CANON_F64 else @bitCast(af);
+    if (an) return @bitCast(bf);
+    return @bitCast(if (af > bf) af else bf);
+}
+
+pub fn f64_fabs(a: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_fabs(a);
+    const r: F64 = a & 0x7FFF_FFFF_FFFF_FFFF;
+    if (isNan64(r)) return NAN_CANON_F64;
+    return r;
+}
+
+pub fn f64_floor(a: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_floor(a);
+    return canon64(@floor(toF64(a)));
+}
+
+pub fn f64_ceil(a: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_ceil(a);
+    return canon64(@ceil(toF64(a)));
+}
+
+pub fn f64_trunc(a: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_trunc(a);
+    return canon64(@trunc(toF64(a)));
+}
+
+pub fn f64_round(a: F64) F64 {
+    if (comptime !cfg.FP_NATIVE) return soft.f64_round(a);
+    return canon64(@round(toF64(a)));
 }
 
 // ---- conversions ----
@@ -548,12 +626,14 @@ inline fn pickf(cond: bool, a: f32, b: f32) f32 {
 }
 
 pub fn fmin(a: f32, b: f32) f32 {
+    if (comptime !cfg.FP_NATIVE) return @bitCast(soft.fmin(sfBits(a), sfBits(b)));
     const m = pickf(sfNan(b) != 0, a, pickf(a < b, a, b));
     const m2 = pickf(sfNan(a) != 0, b, m);
     return sfFrom(picku(sfNan(m2) != 0, QNAN32, sfBits(m2)));
 }
 
 pub fn fmax(a: f32, b: f32) f32 {
+    if (comptime !cfg.FP_NATIVE) return @bitCast(soft.fmax(sfBits(a), sfBits(b)));
     const m = pickf(sfNan(b) != 0, a, pickf(a > b, a, b));
     const m2 = pickf(sfNan(a) != 0, b, m);
     return sfFrom(picku(sfNan(m2) != 0, QNAN32, sfBits(m2)));
@@ -564,6 +644,8 @@ pub fn fclamp(x: f32, lo: f32, hi: f32) f32 {
 }
 
 pub fn fabs32(x: f32) f32 {
+    if (comptime !cfg.FP_NATIVE) return @bitCast(soft.fabs(sfBits(x)));
+    if (x != x) return sfFrom(QNAN32); // F1: canonical NaN at the boundary
     return sfFrom(sfBits(x) & 0x7FFF_FFFF);
 }
 
@@ -576,12 +658,26 @@ pub fn fselect(cond: bool, a: f32, b: f32) f32 {
 }
 
 pub fn ffloor(x: f32) f32 {
+    if (comptime !cfg.FP_NATIVE) return @bitCast(soft.floor(sfBits(x)));
     const r = @floor(x);
     return sfFrom(picku(sfNan(r) != 0, QNAN32, sfBits(r)));
 }
 
+pub fn fceil(x: f32) f32 {
+    if (comptime !cfg.FP_NATIVE) return @bitCast(soft.ceil(sfBits(x)));
+    const r = @ceil(x);
+    return sfFrom(picku(sfNan(r) != 0, QNAN32, sfBits(r)));
+}
+
 pub fn ftrunc(x: f32) f32 {
+    if (comptime !cfg.FP_NATIVE) return @bitCast(soft.trunc(sfBits(x)));
     const r = @trunc(x);
+    return sfFrom(picku(sfNan(r) != 0, QNAN32, sfBits(r)));
+}
+
+pub fn fround(x: f32) f32 {
+    if (comptime !cfg.FP_NATIVE) return @bitCast(soft.round(sfBits(x)));
+    const r = @round(x);
     return sfFrom(picku(sfNan(r) != 0, QNAN32, sfBits(r)));
 }
 

@@ -33,6 +33,7 @@ const ent = @import("entity.zig");
 const tt = @import("timetravel.zig");
 const audio = @import("audio.zig");
 const hostopt = @import("hostopt.zig");
+const fpenv = @import("fpenv.zig"); // F1: RAII FP lock at lila_init
 const drawlist = @import("drawlist.zig"); // v27: the P25 GPU instance feed
 const tables = @import("tables.zig");
 const overlay = @import("overlay.zig");
@@ -220,6 +221,10 @@ pub export fn lila_light3d() u32 {
 /// Load a .libyte (v1..v4) and run its init() fns. Returns 0 on success,
 /// a loader error code otherwise (lila_last_error mirrors it).
 pub export fn lila_init(ptr: [*]const u8, len: usize) i32 {
+    // F1: RAII FP lock — host MXCSR/FPCR saved, FTZ=0/DAZ=0/RNE forced,
+    // restored on every return path (including error returns).
+    const fp_guard = fpenv.guard();
+    defer fp_guard.restore();
     if (len == 0 or len > blob_store.len) return c.ERR_TOO_BIG;
     @memcpy(blob_store[0..len], ptr[0..len]);
     c.stream_drop_total = 0;

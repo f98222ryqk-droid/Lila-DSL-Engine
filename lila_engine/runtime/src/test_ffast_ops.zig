@@ -43,6 +43,7 @@ fn refMax(a: f32, bb: f32) f32 {
 }
 
 fn refAbs(a: f32) f32 {
+    if (a != a) return f(QNAN); // F1: fabs canonicalizes NaN
     return f(b(a) & 0x7FFF_FFFF);
 }
 
@@ -94,7 +95,8 @@ test "clamp: edges, inverted range, NaN bound" {
 test "abs / copysign: signs, zeros, NaN payload" {
     try std.testing.expectEqual(PZERO, b(ff.fabs32(f(NZERO))));
     try std.testing.expectEqual(@as(u32, 0x4049_0FD0), b(ff.fabs32(-3.14159)));
-    try std.testing.expectEqual(@as(u32, 0x7FFF_FFFF), b(ff.fabs32(f(0xFFFF_FFFF))));
+    // F1: fabs canonicalizes NaN (the boundary contract); payload is not kept
+    try std.testing.expectEqual(QNAN, b(ff.fabs32(f(0xFFFF_FFFF))));
     try std.testing.expectEqual(NZERO, b(ff.fcopysign(0.0, -0.0)));
     try std.testing.expectEqual(PINF, b(ff.fcopysign(f(NINF), 1.0)));
     try std.testing.expectEqual(@as(u32, 0xFFC0_0001), b(ff.fcopysign(f(0x7FC0_0001), -0.0)));
