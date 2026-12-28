@@ -21,7 +21,7 @@ pub(crate) use stmt::check_block;
 use expr::expr_type;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum VT { Fixed, Int, Bool, Ang, Ent(usize), Pool(usize), F32, F64, Vec4Fixed, Vec4U8, Thread(usize), I64, U64 }
+pub enum VT { Fixed, Int, Bool, Ang, Ent(usize), Pool(usize), F32, F64, DD, Vec4Fixed, Vec4U8, Thread(usize), I64, U64 }
 
 pub const GLOBAL_ENT: u8 = 0xFF;
 

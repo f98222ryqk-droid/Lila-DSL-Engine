@@ -227,6 +227,12 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
             ("arity", "integer", true),
             ("doc", "string", false),
         ],
+        "dd_math" => &[
+            ("name", "string", true),
+            ("sub", "integer", true),
+            ("arity", "integer", true),
+            ("doc", "string", false),
+        ],
         "host_intrinsic" => &[
             ("name", "string", true),
             // the EXACT @typeName pin of lila_c.zig's export (param names
@@ -246,7 +252,7 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
     }
 }
 
-const SECTIONS: &[&str] = &["opcode", "math_ext", "primitive", "drawq_row", "drawq_kind", "sat_table", "epilogue", "fast_math", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
+const SECTIONS: &[&str] = &["opcode", "math_ext", "dd_math", "primitive", "drawq_row", "drawq_kind", "sat_table", "epilogue", "fast_math", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
 
 // ---------------------------------------------------------------------------
 // the strict, line-aware TOML-subset parser
@@ -516,6 +522,16 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
                 let arity = e.int_field("arity").unwrap();
                 if !(1..=3).contains(&arity) {
                     return Err(format!("spec/render_spec.toml:{}: math_ext '{}' arity {} outside 1..=3", e.line, e.name(), arity));
+                }
+            }
+            "dd_math" => {
+                let sub = e.int_field("sub").unwrap();
+                if !(49..=255).contains(&sub) {
+                    return Err(format!("spec/render_spec.toml:{}: dd_math '{}' sub {} outside 49..=255", e.line, e.name(), sub));
+                }
+                let arity = e.int_field("arity").unwrap();
+                if !(1..=3).contains(&arity) {
+                    return Err(format!("spec/render_spec.toml:{}: dd_math '{}' arity {} outside 1..=3", e.line, e.name(), arity));
                 }
             }
             "primitive" => {
@@ -788,6 +804,26 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
             ));
         }
     }
+    // F3: dd_math sub ids are unique among themselves and disjoint from math_ext.
+    let dd_subs: Vec<(i64, u32, &str)> = entries
+        .iter()
+        .filter(|e| e.section == "dd_math")
+        .map(|e| (e.int_field("sub").unwrap(), e.line, e.name()))
+        .collect();
+    for (i, (sub, line, n)) in dd_subs.iter().enumerate() {
+        if let Some((_, prev_line, prev_name)) = dd_subs[..i].iter().find(|(p, _, _)| p == sub) {
+            return Err(format!(
+                "spec/render_spec.toml:{}: dd_math '{}' sub {} already claimed by '{}' (line {})",
+                line, n, sub, prev_name, prev_line
+            ));
+        }
+        if let Some((_, prev_line, prev_name)) = subs.iter().find(|(p, _, _)| p == sub) {
+            return Err(format!(
+                "spec/render_spec.toml:{}: dd_math '{}' sub {} collides with math_ext '{}' (line {})",
+                line, n, sub, prev_name, prev_line
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1016,6 +1052,19 @@ fn emit_opcodes_rs(entries: &[Entry], hash: u64) -> String {
         let _ = writeln!(o, "pub const MATH_{}: i32 = {}; // [spec/render_spec.toml:{}]", me.name().to_ascii_uppercase(), sub, me.line);
     }
     let _ = writeln!(o, "pub const MATH_EXT_MAX_SUB: i32 = {};\n", max_sub);
+
+    // F3: dd_math sub-opcode ids (the SAME 0xFE11 `a` field, ids 49..).
+    let dd_maths: Vec<&Entry> = entries.iter().filter(|e| e.section == "dd_math").collect();
+    o.push_str("// ---------------------------------------------------------------------------\n");
+    o.push_str("// DD_MATH sub-opcode ids (the `a` field of 0xFE11) — from [[dd_math]]\n");
+    o.push_str("// ---------------------------------------------------------------------------\n\n");
+    let mut dd_max_sub: i64 = 48;
+    for dm in &dd_maths {
+        let sub = dm.int_field("sub").unwrap();
+        if sub > dd_max_sub { dd_max_sub = sub; }
+        let _ = writeln!(o, "pub const {}: i32 = {}; // [spec/render_spec.toml:{}]", dm.name().to_ascii_uppercase(), sub, dm.line);
+    }
+    let _ = writeln!(o, "pub const DD_MAX_SUB: i32 = {};\n", dd_max_sub);
 
     // ---- OpK ----
     o.push_str("// ---------------------------------------------------------------------------\n");
@@ -1510,6 +1559,23 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
         o.push_str("pub const MathExtSpec = struct { name: []const u8, sub: i32, arity: i32, spec_line: u32 };\n");
         o.push_str("pub const MATH_EXT_SUBS = [_]MathExtSpec{\n");
         for m in &me {
+            let _ = writeln!(o, "    .{{ .name = \"{}\", .sub = {}, .arity = {}, .spec_line = {} }}, // [spec/render_spec.toml:{}]", m.name(), m.int_field("sub").unwrap(), m.int_field("arity").unwrap(), m.line, m.line);
+        }
+        o.push_str("};\n\n");
+    }
+    // F3: dd_math sub-opcode vocabulary (same 0xFE11 `a` field, ids 49..).
+    {
+        let dm: Vec<&Entry> = entries.iter().filter(|e| e.section == "dd_math").collect();
+        let mut max_sub: i64 = 48;
+        for m in &dm {
+            let sub = m.int_field("sub").unwrap();
+            if sub > max_sub { max_sub = sub; }
+            let _ = writeln!(o, "pub const {}: i32 = {}; // [spec/render_spec.toml:{}]", m.name().to_ascii_uppercase(), sub, m.line);
+        }
+        let _ = writeln!(o, "pub const DD_MAX_SUB: i32 = {};\n", max_sub);
+        o.push_str("pub const DDMathSpec = struct { name: []const u8, sub: i32, arity: i32, spec_line: u32 };\n");
+        o.push_str("pub const DD_MATH_SUBS = [_]DDMathSpec{\n");
+        for m in &dm {
             let _ = writeln!(o, "    .{{ .name = \"{}\", .sub = {}, .arity = {}, .spec_line = {} }}, // [spec/render_spec.toml:{}]", m.name(), m.int_field("sub").unwrap(), m.int_field("arity").unwrap(), m.line, m.line);
         }
         o.push_str("};\n\n");

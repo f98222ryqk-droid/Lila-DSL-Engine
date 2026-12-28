@@ -1291,6 +1291,17 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
             if name == "lua_pad" {
                 return Ok(());
             }
+            // F3: print(dd_expr); — diagnostic 31-digit output.
+            if name == "print" {
+                if args.len() != 1 {
+                    return Err(format!("line {}: print() takes exactly one dd argument", crate::diag::cur_pos()));
+                }
+                let vt = expr_type(&args[0], &env.locals, f, r)?;
+                if vt != VT::DD {
+                    return Err(format!("line {}: print() supports dd values only here (got {:?})", crate::diag::cur_pos(), vt));
+                }
+                return Ok(());
+            }
             if name.starts_with("dom_") {
                 let _ = super::expr::check_builtin(name, args, &env.locals, f, r)?;
                 return Ok(());
@@ -1618,6 +1629,7 @@ pub(crate) fn check_call_arg(pvt: VT, avt: VT, what: &str, pos: String) -> Resul
         // I2F64/FIX2F64/F322F64 (round-to-nearest-even, saturating).
         (VT::F64, VT::F64) => Ok(()),
         (VT::F64, VT::Int) | (VT::F64, VT::Fixed) | (VT::F64, VT::F32) => Ok(()),
+        (VT::DD, VT::DD) => Ok(()),
         // v54: i64/u64 params (2 cells). int widens (sign/zero-extend —
         // the deterministic I2I64/U2I64); the two 64-bit signednesses and
         // every other type stay a cast away.
@@ -1637,6 +1649,8 @@ pub(crate) fn check_assign_compat(tvt: VT, vvt: VT, op: AssignOp, what: &str, po
             // fields for signed math without a cast dance.
             (VT::Int, VT::Ang) => Ok(()),
             (VT::Bool, VT::Bool) => Ok(()),
+            // F3: dd locals (four cells)
+            (VT::DD, VT::DD) => Ok(()),
             (VT::Ang, VT::Ang) | (VT::Ang, VT::Int) => Ok(()),
             (VT::F32, VT::F32) => Ok(()),
             // v23.1: f64 (two-cell) and vec4u8 (one packed cell) assign
@@ -1658,6 +1672,7 @@ pub(crate) fn check_assign_compat(tvt: VT, vvt: VT, op: AssignOp, what: &str, po
             (VT::Int, VT::Int) => Ok(()),
             (VT::F32, VT::F32) => Ok(()),
             (VT::F64, VT::F64) => Ok(()),
+            (VT::DD, VT::DD) => Ok(()),
             // v54: 64-bit integer /= (DIV_S / DIV_U by the target's type)
             (VT::I64, VT::I64) | (VT::U64, VT::U64) => Ok(()),
             // v23.7 M1: whole-vector /= (V4F_DIV — the divF contract per lane)
@@ -1684,6 +1699,7 @@ pub(crate) fn check_assign_compat(tvt: VT, vvt: VT, op: AssignOp, what: &str, po
             (VT::F32, VT::F32) => Ok(()),
             // v23.1: f64 compound arithmetic; vec4u8 supports += (lane-wise)
             (VT::F64, VT::F64) => Ok(()),
+            (VT::DD, VT::DD) => Ok(()),
             // v54: 64-bit integer compound arithmetic (wrapping by
             // construction — the opcode family is wrap-defined)
             (VT::I64, VT::I64) | (VT::U64, VT::U64) => Ok(()),

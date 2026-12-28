@@ -50,6 +50,7 @@
 //! order table the AOT C emitter follows.
 
 const std = @import("std");
+const dd = @import("ddmath.zig"); // F3: double-double leaves
 const c = @import("core.zig");
 const vm = @import("vm.zig");
 const ent = @import("entity.zig");
@@ -2216,6 +2217,34 @@ test "bridge ABI mirrors are structurally sound" {
     _ = ent.count;
     _ = ent.kill;
 }
+
+// F3: double-double bridge leaves. A dd value is the pair (hi, lo), two raw
+// f64 bit patterns. C/LLVM pass/return them as the 16-byte extern struct
+// LilaDD { uint64_t hi, lo; } (C ABI); the VM calls ddmath.zig directly.
+// Slot order on the 32-bit stack: hi f64 pair (lo,hi cells), then lo f64 pair.
+pub const LilaDD = extern struct { hi: u64, lo: u64 };
+inline fn ddIn(h: u64, l: u64) dd.DD {
+    return dd.DD{ .hi = @bitCast(h), .lo = @bitCast(l) };
+}
+inline fn ddOut(x: dd.DD) LilaDD {
+    const y = dd.canon(x);
+    return LilaDD{ .hi = @bitCast(y.hi), .lo = @bitCast(y.lo) };
+}
+export fn lila_dd_add(ah: u64, al: u64, bh: u64, bl: u64) LilaDD { return ddOut(dd.add(ddIn(ah, al), ddIn(bh, bl))); }
+export fn lila_dd_sub(ah: u64, al: u64, bh: u64, bl: u64) LilaDD { return ddOut(dd.sub(ddIn(ah, al), ddIn(bh, bl))); }
+export fn lila_dd_mul(ah: u64, al: u64, bh: u64, bl: u64) LilaDD { return ddOut(dd.mul(ddIn(ah, al), ddIn(bh, bl))); }
+export fn lila_dd_div(ah: u64, al: u64, bh: u64, bl: u64) LilaDD { return ddOut(dd.div(ddIn(ah, al), ddIn(bh, bl))); }
+export fn lila_dd_sqrt(ah: u64, al: u64) LilaDD { return ddOut(dd.sqrt(ddIn(ah, al))); }
+export fn lila_dd_neg(ah: u64, al: u64) LilaDD { return ddOut(dd.negDD(ddIn(ah, al))); }
+export fn lila_dd_abs(ah: u64, al: u64) LilaDD { return ddOut(dd.absDD(ddIn(ah, al))); }
+export fn lila_dd_cmp(ah: u64, al: u64, bh: u64, bl: u64) i32 { return dd.cmp(ddIn(ah, al), ddIn(bh, bl)); }
+export fn lila_dd_from_f64(a: u64) LilaDD { return ddOut(dd.fromF64(@bitCast(a))); }
+export fn lila_dd_to_f64(ah: u64, al: u64) u64 { return @bitCast(dd.toF64(ddIn(ah, al))); }
+export fn lila_dd_from_i64(v: i64) LilaDD { return ddOut(dd.fromI64(v)); }
+export fn lila_dd_to_i64(ah: u64, al: u64) i64 { return dd.toI64(ddIn(ah, al)); }
+export fn lila_dd_from_f32(x: u32) LilaDD { return ddOut(dd.fromF32(x)); }
+export fn lila_dd_to_f32(ah: u64, al: u64) u32 { return dd.toF32(ddIn(ah, al)); }
+export fn lila_dd_print(ah: u64, al: u64) void { dd.print(ddIn(ah, al)); }
 
 /// v54 (P26.4 rung 2): the i64/u64 family's bridge exports -----------------
 // Both AOT backends lower the 0xC6..0xE4 family to these helpers, so the

@@ -16,6 +16,7 @@ pub enum Tok {
     Str(String),
     F32(u32), // v20: software-IEEE binary32 literal (raw bits)
     F64(u64), // v23 TIER-1: software-IEEE binary64 literal (raw bits). Tier-1 type.
+    DD(u64, u64), // F3: double-double literal (canonical hi bits, lo bits)
     LParen, RParen, LBrace, RBrace, LBracket, RBracket,
     Comma, Semi, Colon, Dot,
     ColonColon, // v53 NAMESPACES: `::` — qualified member reference (a::b)
@@ -402,6 +403,23 @@ impl<'a> Lexer<'a> {
                             .map_err(|_| self.err("bad number"))?;
                         let v: u64 = text.parse().map_err(|_| self.err("u64 literal out of range (max 18446744073709551615)"))?;
                         self.push(Tok::U64(v));
+                        continue;
+                    }
+                    // F3: `dd` suffix = double-double literal (two f64 cells
+                    // as hi,lo raw bits). Checked BEFORE the single-`d` f64
+                    // suffix; a trailing ident char is a loud error.
+                    if self.src.get(self.pos) == Some(&b'd') && self.src.get(self.pos + 1) == Some(&b'd') {
+                        self.pos += 2;
+                        if self.pos < self.src.len()
+                            && (self.src[self.pos].is_ascii_alphanumeric() || self.src[self.pos] == b'_')
+                        {
+                            return Err(self.err("bad character after dd literal suffix"));
+                        }
+                        let text = std::str::from_utf8(&self.src[start..self.pos - 2])
+                            .map_err(|_| self.err("bad number"))?;
+                        let (hi, lo) = crate::ddnum::parse_dd_literal(text)
+                            .ok_or_else(|| self.err("bad dd literal"))?;
+                        self.push(Tok::DD(hi, lo));
                         continue;
                     }
                     if self.src.get(self.pos) == Some(&b'd') {

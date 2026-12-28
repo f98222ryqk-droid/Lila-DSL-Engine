@@ -127,3 +127,8 @@ pub const FP_NATIVE: bool = true;
 /// F2: shipped bit-exact transcendental kernels (false = std.math fallback,
 /// for WAsm on/off size and before/after speed measurement only).
 pub const F2_KERNELS: bool = true;
+/// F3: double-double kernels (false = no dd code linked, the default for
+/// games/carts that do not use dd; set true in a dd-enabled build). The
+/// F3 gate compares Wasm size with this on vs off and runs dd carts against
+/// a temp copy with it flipped to true.
+pub const DD_KERNELS: bool = false;

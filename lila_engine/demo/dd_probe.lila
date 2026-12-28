@@ -1,0 +1,39 @@
+// F3 demo: double-double source surface. Exercises dd literals, + - * /,
+// sqrt, mixed dd/f64/int arithmetic and promotion, comparisons, print, and
+// the cancellation identity (1e16 + 1) - 1e16 == 1 exactly. The probe runs
+// once in update() so a one-frame run exercises the AOT dd arms too.
+game { title: "DDPROBE"  width: 128  height: 128  wrap: false }
+global { done: f64 = 0.0d }
+
+fn init() { }
+
+fn update() {
+    if (done == 0.0d) {
+        done = 1.0d;
+        let pi = 3.141592653589793238462643383279dd;
+        let two = 2.0dd;
+        let three = 3;
+        print(pi + two);
+        print(pi - two);
+        print(pi * two);
+        print(pi / two);
+        print(sqrt(two));
+        print(-pi);
+        // mixed dd/f64 and dd/int with simple promotion to dd
+        print(pi * 2.0d);
+        print(3 * pi);
+        // comparisons
+        print(1.0dd);
+        if (pi < 4.0dd) { print(1.0dd); } else { print(0.0dd); }
+        if (pi == 3.0dd) { print(1.0dd); } else { print(0.0dd); }
+        // cancellation: exact in dd, fails in f64
+        let x = 1.0e16dd;
+        let c = (x + 1.0dd) - x;
+        print(c);
+        let xf = 1.0e16d;
+        let cf = (xf + 1.0d) - xf;
+        if (cf == 1.0d) { print(1.0dd); } else { print(0.0dd); }
+    }
+}
+
+fn draw() { }

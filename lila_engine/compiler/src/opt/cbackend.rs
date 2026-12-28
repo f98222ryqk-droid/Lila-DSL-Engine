@@ -613,6 +613,12 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
             F2_64_ATAN2 | F2_64_POW | F2_64_HYPOT | F2_64_FMOD => (4, 2),
             x if x >= F2_32_SIN && x <= F2_32_FMOD => (1, 1),
             x if x >= F2_64_SIN && x <= F2_64_FMOD => (2, 2),
+            // F3 dd: not modeled in the vreg emitter; fall back to the
+            // memory-stack snippet path (math_ext_snip below) for functions
+            // that contain dd ops.
+            DD_ADD | DD_SUB | DD_MUL | DD_DIV | DD_CMP => return None,
+            DD_SQRT | DD_NEG | DD_ABS | DD_TO_F64 | DD_FROM_I64 | DD_TO_I64 | DD_TO_F32 | DD_PRINT => return None,
+            DD_FROM_F64 | DD_FROM_F32 => return None,
             _ => return None,
         },
         op if (OP_F32_EQ..=OP_F32_GE).contains(&op) => (2, 1),
@@ -1965,6 +1971,78 @@ fn math_ext_snip(sub: i32, decl: &str) -> String {
                 d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), f = f, pp = push_pair("r"),
             )
         }
+        // F3: double-double. Stack slot order (bottom..top) is hi.lo32,
+        // hi.hi32, lo.lo32, lo.hi32 — i.e. pop lo f64 pair first, then hi
+        // f64 pair; push hi pair then lo pair. Centralized in these closures
+        // so F4 (one 64-bit cell per f64) is a local change.
+        DD_ADD | DD_SUB | DD_MUL | DD_DIV | DD_CMP => {
+            let f = match sub {
+                DD_ADD => "lila_dd_add", DD_SUB => "lila_dd_sub",
+                DD_MUL => "lila_dd_mul", DD_DIV => "lila_dd_div",
+                _ => "lila_dd_cmp",
+            };
+            let pb = format!("{} ; {}", pop_pair("bll", "blh"), pop_pair("bhl", "bhh"));
+            let pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh"));
+            if sub == DD_CMP {
+                format!(
+                    "{{ {d} uint64_t bhh,bhl,bll,blh,ahh,ahl,all,alh; {pb} ; {pa} ; st->stack[st->sp++]={f}({ah},{al},{bh},{bl}); }}",
+                    d = decl, pb = pb, pa = pa, f = f,
+                    ah = pack("ahl", "ahh"), al = pack("all", "alh"),
+                    bh = pack("bhl", "bhh"), bl = pack("bll", "blh"),
+                )
+            } else {
+                format!(
+                    "{{ {d} uint64_t bhh,bhl,bll,blh,ahh,ahl,all,alh; {pb} ; {pa} ; LilaDD r={f}({ah},{al},{bh},{bl}); {pp} }}",
+                    d = decl, pb = pb, pa = pa, f = f,
+                    ah = pack("ahl", "ahh"), al = pack("all", "alh"),
+                    bh = pack("bhl", "bhh"), bl = pack("bll", "blh"),
+                    pp = format!("{} {}", push_pair("r.hi"), push_pair("r.lo")),
+                )
+            }
+        }
+        DD_SQRT | DD_NEG | DD_ABS => {
+            let f = match sub { DD_SQRT => "lila_dd_sqrt", DD_NEG => "lila_dd_neg", _ => "lila_dd_abs" };
+            format!(
+                "{{ {d} uint64_t ahh,ahl,all,alh; {pa} ; LilaDD r={f}({ah},{al}); {pp} }}",
+                d = decl, pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh")),
+                f = f, ah = pack("ahl", "ahh"), al = pack("all", "alh"),
+                pp = format!("{} {}", push_pair("r.hi"), push_pair("r.lo")),
+            )
+        }
+        DD_FROM_F64 => format!(
+            "{{ {d} uint64_t ah,al; {pa} ; LilaDD r=lila_dd_from_f64({a}); {pp} }}",
+            d = decl, pa = pop_pair("al", "ah"), a = pack("al", "ah"),
+            pp = format!("{} {}", push_pair("r.hi"), push_pair("r.lo")),
+        ),
+        DD_TO_F64 => format!(
+            "{{ {d} uint64_t ahh,ahl,all,alh,r; {pa} ; r=lila_dd_to_f64({ah},{al}); {pp} }}",
+            d = decl, pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh")),
+            ah = pack("ahl", "ahh"), al = pack("all", "alh"), pp = push_pair("r"),
+        ),
+        DD_FROM_I64 => format!(
+            "{{ {d} uint64_t ah,al; {pa} ; LilaDD r=lila_dd_from_i64((int64_t)({a})); {pp} }}",
+            d = decl, pa = pop_pair("al", "ah"), a = pack("al", "ah"),
+            pp = format!("{} {}", push_pair("r.hi"), push_pair("r.lo")),
+        ),
+        DD_TO_I64 => format!(
+            "{{ {d} uint64_t ahh,ahl,all,alh; {pa} ; uint64_t r=(uint64_t)lila_dd_to_i64({ah},{al}); {pp} }}",
+            d = decl, pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh")),
+            ah = pack("ahl", "ahh"), al = pack("all", "alh"), pp = push_pair("r"),
+        ),
+        DD_FROM_F32 => format!(
+            "{{ {d} uint32_t x=st->stack[--st->sp]; LilaDD r=lila_dd_from_f32(x); {pp} }}",
+            d = decl, pp = format!("{} {}", push_pair("r.hi"), push_pair("r.lo")),
+        ),
+        DD_TO_F32 => format!(
+            "{{ {d} uint64_t ahh,ahl,all,alh; {pa} ; st->stack[st->sp++]=(int32_t)lila_dd_to_f32({ah},{al}); }}",
+            d = decl, pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh")),
+            ah = pack("ahl", "ahh"), al = pack("all", "alh"),
+        ),
+        DD_PRINT => format!(
+            "{{ {d} uint64_t ahh,ahl,all,alh; {pa} ; lila_dd_print({ah},{al}); }}",
+            d = decl, pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh")),
+            ah = pack("ahl", "ahh"), al = pack("all", "alh"),
+        ),
         _ => unreachable!("math_ext_snip: unknown MATH_EXT sub-opcode"),
     }
 }

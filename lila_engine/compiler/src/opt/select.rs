@@ -202,7 +202,7 @@ fn value_class(ctx: &Ctx, e: &Expr, fi: usize) -> Option<u8> {
             // classify as class 4 and the rewrite emits the 4-cell SEL_W
             // through the ternary codegen path (whole-vector branchless).
             VT::Vec4Fixed => Some(4),
-            VT::Ent(_) | VT::Pool(_) | VT::F32 | VT::Vec4U8 | VT::Thread(_) => None,
+            VT::Ent(_) | VT::Pool(_) | VT::F32 | VT::DD | VT::Vec4U8 | VT::Thread(_) => None,
         }
     };
     match e {

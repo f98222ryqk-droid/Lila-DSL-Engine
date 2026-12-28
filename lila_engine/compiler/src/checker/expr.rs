@@ -211,7 +211,7 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
             let vt = expr_type(inner, env, f, r)?;
             match vt {
                 // v23.1: f64 negation (sign-bit XOR on the high cell)
-                VT::Fixed | VT::Int | VT::F32 | VT::F64 => Ok(vt),
+                VT::Fixed | VT::Int | VT::F32 | VT::F64 | VT::DD => Ok(vt),
                 // v54: i64/u64 negation (wrapping two's complement — the
                 // opcode family's NEG)
                 VT::I64 | VT::U64 => Ok(vt),
@@ -241,13 +241,14 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
             // select the optimizer uses for pure-armed diamonds. f64 and
             // vec4fixed still mix with NOTHING (same strictness as their
             // arithmetic): both arms must already carry the wide type.
-            let wide_pair = (at == VT::F64 && bt == VT::F64)
+            let wide_pair = (at == VT::DD && bt == VT::DD)
+                || (at == VT::F64 && bt == VT::F64)
                 || (at == VT::Vec4Fixed && bt == VT::Vec4Fixed)
                 || (at == VT::I64 && bt == VT::I64)
                 || (at == VT::U64 && bt == VT::U64);
             if !wide_pair
-                && (matches!(at, VT::F64 | VT::Vec4Fixed | VT::I64 | VT::U64)
-                    || matches!(bt, VT::F64 | VT::Vec4Fixed | VT::I64 | VT::U64))
+                && (matches!(at, VT::F64 | VT::DD | VT::Vec4Fixed | VT::I64 | VT::U64)
+                    || matches!(bt, VT::F64 | VT::DD | VT::Vec4Fixed | VT::I64 | VT::U64))
             {
                 return Err(format!("line {}: ternary arms {:?} and {:?} — f64/vec4fixed/i64/u64 mix with nothing (both arms must be the same wide type); use a cast",
                     crate::diag::cur_pos(), at, bt));
@@ -264,6 +265,14 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                         (VT::Fixed, VT::Fixed) | (VT::Fixed, VT::Int) | (VT::Int, VT::Fixed) => Ok(VT::Fixed),
                         (VT::Int, VT::Int) => Ok(VT::Int),
                         (VT::Ang, VT::Int) | (VT::Int, VT::Ang) if *op == Add || *op == Sub => Ok(VT::Ang),
+                        // F3: mixed dd arithmetic promotes the non-dd numeric
+                        // operand to dd (optional: explicit or simple promotion)
+                        (VT::DD, VT::DD) | (VT::DD, VT::F64) | (VT::F64, VT::DD)
+                        | (VT::DD, VT::F32) | (VT::F32, VT::DD)
+                        | (VT::DD, VT::Int) | (VT::Int, VT::DD)
+                        | (VT::DD, VT::Fixed) | (VT::Fixed, VT::DD)
+                        | (VT::DD, VT::I64) | (VT::I64, VT::DD)
+                        | (VT::DD, VT::U64) | (VT::U64, VT::DD) => Ok(VT::DD),
                         // v20: f32 arithmetic is STRICT (no implicit mixing —
                         // the exactness contract; cast explicitly)
                         (VT::F32, VT::F32) => Ok(VT::F32),
@@ -288,6 +297,13 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                         (VT::F32, VT::F32) => Err(format!("line {}: % is not defined for f32 (no fmod — use a - b * int(a / b))", crate::diag::cur_pos())),
                         (VT::F64, VT::F64) if *op == Div => Ok(VT::F64),
                         (VT::F64, VT::F64) => Err(format!("line {}: % is not defined for f64 (no fmod — use a - b * int(a / b))", crate::diag::cur_pos())),
+                        // F3: dd division with mixed promotion; % stays undefined
+                        (VT::DD, VT::DD) | (VT::DD, VT::F64) | (VT::F64, VT::DD)
+                        | (VT::DD, VT::F32) | (VT::F32, VT::DD)
+                        | (VT::DD, VT::Int) | (VT::Int, VT::DD)
+                        | (VT::DD, VT::Fixed) | (VT::Fixed, VT::DD)
+                        | (VT::DD, VT::I64) | (VT::I64, VT::DD)
+                        | (VT::DD, VT::U64) | (VT::U64, VT::DD) if *op == Div => Ok(VT::DD),
                         // v54: integer % IS defined for the 64-bit types
                         // (rem with the y==0 -> 0 soft-land contract).
                         (VT::I64, VT::I64) if *op == Div || *op == Mod => Ok(VT::I64),
@@ -323,6 +339,13 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                         (VT::F32, VT::F32) => Ok(VT::Bool),
                         // v23.1: f64 compares (IEEE 754 semantics via softfloat)
                         (VT::F64, VT::F64) => Ok(VT::Bool),
+                        // F3: dd equality/ordering (NaN unordered)
+                        (VT::DD, VT::DD) | (VT::DD, VT::F64) | (VT::F64, VT::DD)
+                        | (VT::DD, VT::F32) | (VT::F32, VT::DD)
+                        | (VT::DD, VT::Int) | (VT::Int, VT::DD)
+                        | (VT::DD, VT::Fixed) | (VT::Fixed, VT::DD)
+                        | (VT::DD, VT::I64) | (VT::I64, VT::DD)
+                        | (VT::DD, VT::U64) | (VT::U64, VT::DD) => Ok(VT::Bool),
                         // v54: 64-bit integer equality (bit compare —
                         // sign-agnostic, one opcode pair)
                         (VT::I64, VT::I64) | (VT::U64, VT::U64) => Ok(VT::Bool),
@@ -335,6 +358,12 @@ pub fn expr_type(e: &Expr, env: &[(String, VT)], f: &FnInfo, r: &CtxRefs) -> Res
                         (VT::Int, VT::Int) => Ok(VT::Bool),
                         (VT::F32, VT::F32) => Ok(VT::Bool),
                         (VT::F64, VT::F64) => Ok(VT::Bool),
+                        (VT::DD, VT::DD) | (VT::DD, VT::F64) | (VT::F64, VT::DD)
+                        | (VT::DD, VT::F32) | (VT::F32, VT::DD)
+                        | (VT::DD, VT::Int) | (VT::Int, VT::DD)
+                        | (VT::DD, VT::Fixed) | (VT::Fixed, VT::DD)
+                        | (VT::DD, VT::I64) | (VT::I64, VT::DD)
+                        | (VT::DD, VT::U64) | (VT::U64, VT::DD) => Ok(VT::Bool),
                         // v54: order-compare by the operand's signedness
                         // (i64 -> the _S opcode family, u64 -> _U).
                         (VT::I64, VT::I64) | (VT::U64, VT::U64) => Ok(VT::Bool),
@@ -381,6 +410,7 @@ pub(crate) fn unify_value_types(a: VT, b: VT) -> Result<VT, String> {
         // their arithmetic — f64/vec4fixed mix with nothing). The ternary
         // gate above has already rejected any mixed pair.
         (VT::F64, VT::F64) => Ok(VT::F64),
+        (VT::DD, VT::DD) => Ok(VT::DD),
         (VT::Vec4Fixed, VT::Vec4Fixed) => Ok(VT::Vec4Fixed),
         // v54: the 64-bit integers unify with THEMSELVES only (same
         // strictness as their arithmetic — the two signednesses never mix).
@@ -740,6 +770,36 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
                 VT::I64 => Ok(VT::U64), // bit-exact retag
                 VT::F64 => Ok(VT::U64),
                 _ => Err(format!("line {}: u64() needs int/i64/f64, got {:?}", crate::diag::cur_pos(), vt)),
+            }
+        }
+        // F3: dd literal (parser-synthesized: two F64Lit raw-bit args).
+        "dd_lit" => {
+            if args.len() == 2 && matches!(args[0], Expr::F64Lit(_)) && matches!(args[1], Expr::F64Lit(_)) {
+                Ok(VT::DD)
+            } else { Err(format!("line {}: internal: malformed dd_lit", crate::diag::cur_pos())) }
+        }
+        // F3: explicit dd() cast; simple promotion of the scalar numeric types.
+        "dd" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: dd() takes one argument", crate::diag::cur_pos()));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            match vt {
+                VT::DD | VT::F64 | VT::F32 | VT::Int | VT::Fixed | VT::I64 | VT::U64 => Ok(VT::DD),
+                _ => Err(format!("line {}: dd() needs a dd or numeric scalar, got {:?}", crate::diag::cur_pos(), vt)),
+            }
+        }
+        // F3: sqrt(dd) -> dd (fsqrt remains the f32/f64 spelling).
+        "sqrt" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: sqrt() takes one argument", crate::diag::cur_pos()));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            match vt {
+                VT::DD => Ok(VT::DD),
+                VT::F64 => Ok(VT::F64),
+                VT::F32 => Ok(VT::F32),
+                _ => Err(format!("line {}: sqrt() needs dd/f64/f32, got {:?}", crate::diag::cur_pos(), vt)),
             }
         }
         // v20: the EXACT correctly-rounded square root (softfloat; never a

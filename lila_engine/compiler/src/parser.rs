@@ -2651,6 +2651,20 @@ impl Parser {
             self.expect(Tok::Semi)?;
             return Ok(Stmt::Let(name, e));
         }
+        // F3: `print(expr);` — diagnostic statement for double-double values
+        // (31 significant decimal digits). Implemented as CallStmt("print").
+        if self.is_kw("print") && matches!(self.peek_at(1), Tok::LParen) {
+            self.pos += 1;
+            self.expect(Tok::LParen)?;
+            let mut args = Vec::new();
+            while !matches!(self.peek(), Tok::RParen) {
+                args.push(self.parse_expr()?);
+                if matches!(self.peek(), Tok::Comma) { self.pos += 1; }
+            }
+            self.expect(Tok::RParen)?;
+            self.expect(Tok::Semi)?;
+            return Ok(Stmt::CallStmt("print".to_string(), args));
+        }
         if self.eat_kw("if") { return self.parse_if(); }
         if self.eat_kw("while") {
             let cond = self.parse_expr()?;
@@ -4266,6 +4280,10 @@ impl Parser {
             Tok::Fix(v) => Expr::FixLit(v),
             Tok::F32(bits) => Expr::F32Lit(bits),
             Tok::F64(bits) => Expr::F64Lit(bits), // v23 TIER-1: f64 literal
+            // F3: dd literal -> builtin call dd_lit(hi_bits_f64, lo_bits_f64);
+            // the checker/codegen recognize it and push the two f64 cells
+            // without floating-point conversion (raw bits preserved).
+            Tok::DD(hi, lo) => Expr::Call("dd_lit".to_string(), vec![Expr::F64Lit(hi), Expr::F64Lit(lo)]),
             Tok::I64(bits) => Expr::I64Lit(bits), // v54: i64 literal (raw bits)
             Tok::U64(bits) => Expr::U64Lit(bits), // v54: u64 literal (raw bits)
             Tok::Atom(a) => Expr::Atom(a),

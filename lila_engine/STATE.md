@@ -7697,3 +7697,31 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
 Pins unchanged: original HTML `b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396`; default wasm `fc9fc5e735c10fbf0e5932b393c493ab66c70778d7957728241c13dfa203a1b3`; cart `0c6058ae56a9099ede7dc61f2b6dba80421d359ad0daeb3010223d6abbf9e5c1`. No gate assertions loosened, no golden re-recorded.
 
 Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cloud runner restart at section 8a; its temporary `engine_config.zig` profile was restored from the gate's own backup and the gate was rerun from the start (logs: `rush_full_interrupted.log`, `rush_full.log`).
+
+## F3 double-double (2026-12-28)
+
+- Added `runtime/src/ddmath.zig` (double-double 106-bit pair from locked f64 +
+  `ffast.fmaRaw64`, canonical form, EFTs, add/sub/mul/div/sqrt/neg/abs/cmp,
+  conversions, 31-digit string parse/format) and `[[dd_math]]` rows 49..63 on
+  the existing `0xFE11 MATH_EXT` space (49 accepted `[[math_ext]]` rows and
+  `MATH_EXT_MAX_SUB=48` unchanged). VM/C/LLVM/bridge arms + C prototypes added;
+  dd slot order documented once in `vm.zig` with comptime offset checks.
+  `DD_KERNELS` defaults false in `engine_config.zig` (non-dd carts link no dd).
+- Source surface: `dd` literals, `+ - * /`, `sqrt`, comparisons, mixed
+  dd/f64/f32/i64/fixed promotion, `dd(x)` cast, `print(dd)`; demos
+  `demo/dd_probe.lila` and `demo/dd_backend.lila`.
+- Proof gate `scripts/test_ddmath.sh` PASS: accuracy 20,000 inputs/op x 5 ops
+  0 mismatches vs mpmath (worst 0.250000 dd ulps); cancellation dd exact 1.0
+  vs f64 0.0; string 307 cases all 31 digits and fixed-point round-trip;
+  backend identity VM == C AOT == LLVM AOT == Wasm kernel surface 0 mismatches
+  (100,000 lines, 180,000 Wasm calls); 3/3 sabotage legs landed+failing rc=1.
+- Wasm `wasm.zig` ReleaseSmall simd128 size: DD_KERNELS off (default)
+  1,179,795 B, on 1,190,496 B, delta +10,701 B. Interleaved cost (400k iters,
+  5 pairs, noisy VM): add 278.73 vs 123.61 ns/op (2.25x), mul 368.42 vs 126.28
+  (2.92x), div 921.57 vs 163.36 (5.64x), sqrt 798.44 vs 108.39 (7.37x).
+- Existing gates green: cargo test --release 461+195, state 90/90 + 9/9,
+  fp_rules, render --strict ALL GREEN, fp_native, fmathex (5/5 sabotage,
+  34/34 <=0.5 ULP), fmathex_speed 2.36x, goldens 124 zero drift. Gate text
+  assertions and goldens/snapshots untouched. NOT VERIFIED: ARM64 execution;
+  full engine Wasm execution of a .libyte cart in node; fmaDD single-rounded
+  oracle; arbitrary-decimal fromString correct rounding vs mpmath; F4 not done.

@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xab018660af37e3a2 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xdaf8123a743493a6 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 // THE HOST ABI REGISTRY: every [[host_intrinsic]] row — the `lila_*`
@@ -471,7 +471,7 @@ pub const HOST_ABI_COUNT: usize = HOST_INTRINSICS.len;
 /// FNV-1a over the [[host_intrinsic]] canonical rows (SPEC_HASH's sibling;
 /// pinned by the Rust gate and render_gate.sh step 0).
 pub const HOST_ABI_HASH: u64 = 0x55f077ac7f0fc1a3;
-pub const SPEC_HASH: u64 = 0xab018660af37e3a2;
+pub const SPEC_HASH: u64 = 0xdaf8123a743493a6;
 
 // ---------------------------------------------------------------------------
 // SPEC-9 — the signature pins: an export that drifts from the manifest

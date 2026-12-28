@@ -1,0 +1,29 @@
+// F3 backend-identity fixture. 20,000 deterministic dd inputs (constructed
+// from f64 values with the same formula the gate reproduces in Python).
+// Each iteration prints five dd results: add, sub, mul, div, sqrt. The work
+// runs in update() (guarded to once) so the AOT pass really executes the dd
+// opcodes through the C/LLVM AOT tables instead of the interpreter. VM, C AOT
+// and LLVM AOT print the same 100,000 lines; the Wasm kernel surface is
+// checked on the same raw input bit pairs.
+game { title: "DDBACKEND"  width: 128  height: 128  wrap: false }
+global { done: f64 = 0.0d }
+
+fn init() { }
+
+fn update() {
+    if (done == 0.0d) {
+        done = 1.0d;
+        for (i: 0..20000) {
+            let t = f64(i);
+            let a = dd(t * 0.000317d - 3.17d);
+            let b = dd(t * 0.000193d + 0.7d);
+            print(a + b);
+            print(a - b);
+            print(a * b);
+            print(a / (b + 2.0dd));
+            print(sqrt(a * a + b * b + 1.0dd));
+        }
+    }
+}
+
+fn draw() { }

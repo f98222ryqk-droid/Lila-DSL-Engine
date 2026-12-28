@@ -140,6 +140,8 @@ pub fn is_tier1_type(vt: VT) -> bool {
         // v23.6 TIER FLIP: f64 is Tier-0 — fully lowered end-to-end
         // (checker + codegen + VM + both AOT backends + forge/tables).
         VT::F64 => false,
+        // F3: dd is Tier-0 pure data (four cells, no aliasing).
+        VT::DD => false,
         // v54: the 64-bit integers are Tier-0 too — pure deterministic
         // data (wrap-defined exact arithmetic, no aliasing, no host
         // surface). They ride the same two-cell machinery as f64, which

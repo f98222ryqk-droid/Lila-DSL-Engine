@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xab018660af37e3a2 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xdaf8123a743493a6 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 // THE WIRE VOCABULARY: the OP_* constants, the operand forms (sig)
@@ -368,6 +368,27 @@ pub const MATH_F64_HYPOT: i32 = 46; // [spec/render_spec.toml:3848]
 pub const MATH_F64_CBRT: i32 = 47; // [spec/render_spec.toml:3853]
 pub const MATH_F64_FMOD: i32 = 48; // [spec/render_spec.toml:3858]
 pub const MATH_EXT_MAX_SUB: i32 = 48;
+
+// ---------------------------------------------------------------------------
+// DD_MATH sub-opcode ids (the `a` field of 0xFE11) — from [[dd_math]]
+// ---------------------------------------------------------------------------
+
+pub const DD_ADD: i32 = 49; // [spec/render_spec.toml:3872]
+pub const DD_SUB: i32 = 50; // [spec/render_spec.toml:3877]
+pub const DD_MUL: i32 = 51; // [spec/render_spec.toml:3882]
+pub const DD_DIV: i32 = 52; // [spec/render_spec.toml:3887]
+pub const DD_SQRT: i32 = 53; // [spec/render_spec.toml:3892]
+pub const DD_NEG: i32 = 54; // [spec/render_spec.toml:3897]
+pub const DD_ABS: i32 = 55; // [spec/render_spec.toml:3902]
+pub const DD_CMP: i32 = 56; // [spec/render_spec.toml:3907]
+pub const DD_FROM_F64: i32 = 57; // [spec/render_spec.toml:3912]
+pub const DD_TO_F64: i32 = 58; // [spec/render_spec.toml:3917]
+pub const DD_FROM_I64: i32 = 59; // [spec/render_spec.toml:3922]
+pub const DD_TO_I64: i32 = 60; // [spec/render_spec.toml:3927]
+pub const DD_FROM_F32: i32 = 61; // [spec/render_spec.toml:3932]
+pub const DD_TO_F32: i32 = 62; // [spec/render_spec.toml:3937]
+pub const DD_PRINT: i32 = 63; // [spec/render_spec.toml:3942]
+pub const DD_MAX_SUB: i32 = 63;
 
 // ---------------------------------------------------------------------------
 // The operand kinds (was: codegen.rs's OpK) — the wire's immediate shapes

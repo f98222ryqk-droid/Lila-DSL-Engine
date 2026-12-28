@@ -77,6 +77,7 @@ pub mod gen_spec_registry;
 /// mnemonics) — generated from the same manifest, glob-re-exported by
 /// codegen.rs so the constants did not move namespace-wise.
 pub mod f2_ids;
+pub mod ddnum;
 pub mod gen_opcodes;
 #[path = "gen_spec_gates.rs"]
 #[cfg(test)]

@@ -3860,3 +3860,87 @@ name  = "f64_fmod"
 sub   = 48
 arity = 2
 doc   = "binary64 fmod(x, y)"
+
+# F3 — double-double sub-opcodes. They ride the SAME 0xFE11 MATH_EXT
+# opcode and its `a` field, starting at sub 49 (the F2 range 0..48 stays
+# pinned at 49 [[math_ext]] rows for the accepted F2 gate). A dd value is
+# two f64 components (hi, lo); on the current 32-bit-cell stack it occupies
+# FOUR cells: hi.lo32, hi.hi32, lo.lo32, lo.hi32 (hi first, lo second, each
+# f64 low-cell-first as in F2). F4 will move each f64 into one 64-bit cell,
+# so only the dd slot helpers in ddmath.zig / the backend pop-pair snippets
+# change. DD_KERNELS in engine_config.zig gates the code for non-dd builds.
+[[dd_math]]
+name  = "dd_add"
+sub   = 49
+arity = 2
+doc   = "double-double add (hi,lo)+(hi,lo), canonical"
+[[dd_math]]
+name  = "dd_sub"
+sub   = 50
+arity = 2
+doc   = "double-double subtract"
+[[dd_math]]
+name  = "dd_mul"
+sub   = 51
+arity = 2
+doc   = "double-double multiply"
+[[dd_math]]
+name  = "dd_div"
+sub   = 52
+arity = 2
+doc   = "double-double divide"
+[[dd_math]]
+name  = "dd_sqrt"
+sub   = 53
+arity = 1
+doc   = "double-double square root"
+[[dd_math]]
+name  = "dd_neg"
+sub   = 54
+arity = 1
+doc   = "double-double negate"
+[[dd_math]]
+name  = "dd_abs"
+sub   = 55
+arity = 1
+doc   = "double-double absolute value"
+[[dd_math]]
+name  = "dd_cmp"
+sub   = 56
+arity = 2
+doc   = "double-double compare: -1,0,1, 2 unordered (NaN)"
+[[dd_math]]
+name  = "dd_from_f64"
+sub   = 57
+arity = 1
+doc   = "binary64 -> double-double"
+[[dd_math]]
+name  = "dd_to_f64"
+sub   = 58
+arity = 1
+doc   = "double-double -> binary64 (nearest)"
+[[dd_math]]
+name  = "dd_from_i64"
+sub   = 59
+arity = 1
+doc   = "i64 -> double-double (exact)"
+[[dd_math]]
+name  = "dd_to_i64"
+sub   = 60
+arity = 1
+doc   = "double-double -> i64 (truncate toward zero, saturate, NaN->0)"
+[[dd_math]]
+name  = "dd_from_f32"
+sub   = 61
+arity = 1
+doc   = "binary32 -> double-double"
+[[dd_math]]
+name  = "dd_to_f32"
+sub   = 62
+arity = 1
+doc   = "double-double -> binary32 (nearest)"
+[[dd_math]]
+name  = "dd_print"
+sub   = 63
+arity = 1
+doc   = "print a double-double (31 significant digits; diagnostic only)"

@@ -17,15 +17,15 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xab018660af37e3a2 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xdaf8123a743493a6 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 /// FNV-1a over the spec's canonical form (comments/layout excluded).
 /// Cross-pinned: gen_spec_gates.rs reads the Zig registry's copy off disk
 /// and compares; render_gate.sh step 0 greps both files. Drift anywhere
 /// fails a gate, never a rendered pixel.
-pub const SPEC_HASH: u64 = 0xab018660af37e3a2;
-pub const SPEC_HASH_HEX: &str = "ab018660af37e3a2";
+pub const SPEC_HASH: u64 = 0xdaf8123a743493a6;
+pub const SPEC_HASH_HEX: &str = "daf8123a743493a6";
 pub const SPEC_FILE: &str = "spec/render_spec.toml";
 pub const PRIM_COUNT: usize = 7;
 pub const STYLE_NODE_COUNT: usize = 5;

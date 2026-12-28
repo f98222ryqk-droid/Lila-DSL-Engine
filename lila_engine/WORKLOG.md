@@ -2251,3 +2251,81 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   runtime execution; speed numbers are from a noisy shared VM (interleaved
   pairs, fail bar 4.0x); true f32 arithmetic kernels not added; no F3
   double-double feature and no stack widening (F4).
+
+- **Slice F3 (2026-12-28) — double-double (dd), Step 3b**:
+  core `runtime/src/ddmath.zig` (106-bit pair, full binary64 exponent range),
+  15 `[[dd_math]]` sub-ops 49..63 on the existing `0xFE11 MATH_EXT` space,
+  VM/C/LLVM/bridge wiring, source `dd` literals/ops/print, proof gate
+  `scripts/test_ddmath.sh`, Wasm size, cost bench.
+  - **Core**: locked binary64 + `ffast.fmaRaw64` only; TwoSum/quickTwoSum/
+    TwoDiff/TwoProd + exact-negation forms; canonical `hi` rounded, `lo` exact
+    remainder, `|lo| <= 0.5 ulp(hi)`; `canon` defines non-canonical inputs
+    (NaN/inf/overlap); every NaN output is canonical quiet NaN
+    `0x7FF8000000000000` with +0 companion. add/sub/mul/div/sqrt/neg/abs/cmp
+    (ordering + signed-zero cases); no std.math/@mulAdd/128-bit integers.
+    `fmaDD(a,b,c)` is defined as `add(mul(a,b),c)` (dd-rounded, not a
+    single-rounded binary64 FMA oracle). Conversions: fromF64 exact, toF64
+    nearest hi, fromI64 exact for all i64, toI64 trunc-toward-zero/NaN->0/
+    saturate, fromF32 exact, toF32 RNE with lo tie-break; fromString/toString
+    emit 31 significant digits honestly (chunked scaling keeps full exponent
+    range; malformed -> NaN; -0 preserved; string->dd->string stable).
+  - **Opcodes/backends**: `spec/render_spec.toml` gains 15 `[[dd_math]]` rows
+    (DD_ADD=49 .. DD_PRINT=63); accepted 49 `[[math_ext]]` rows and
+    `MATH_EXT_MAX_SUB=48` unchanged. Generated DD ids/`DD_MAX_SUB=63`. VM
+    `hDD`/`popDD`/`pushDD`, C `math_ext_snip`, LLVM arms, bridge 15 `lila_dd_*`
+    exports + C prototypes (`LilaDD { u64 hi, u64 lo }`). Slot order documented
+    once in `vm.zig` (`hi.lo32, hi.hi32, lo.lo32, lo.hi32` = 4x32-bit cells)
+    with comptime `@offsetOf` checks; slot handling centralized for F4; VM
+    stack stays 32-bit cells.
+  - **Source**: `dd` suffix literals -> `dd_lit`, dd locals (4 cells), `+ - *
+    /`, `sqrt`, unary `-`, comparisons, mixed dd/f64/f32/i64/fixed promotion
+    (dd wins; explicit `dd(x)` cast), `print(dd)` -> DD_PRINT. `demo/dd_probe.lila`
+    exercises all (probe runs once in update so AOT arms execute too);
+    `demo/dd_backend.lila` computes 20,000 inputs (100,000 dd lines) in update.
+  - **Accuracy** (`scripts/dd_accuracy.py`, mpmath 110 digits, 20,000 inputs/op):
+    **0 mismatches** for add/sub/mul/div/sqrt — every result equals the
+    correctly rounded canonical dd pair. Worst relative error (dd ulps): add
+    0.250000, sub 0.250000, mul 0.249964, div 0.249980, sqrt 0.249961.
+    16 non-canonical input cases -> noncanonical outputs=0, nc_bad=0.
+    `DD_ACCURACY_OK ops=5 inputs_per_op=20000 total_mismatches=0 noncanonical=0 nc_bad=0`.
+  - **String/conversions** (`scripts/dd_string_check.py`):
+    `string_cases=307 sig31_bad=0 roundtrip_bad=0 max_sig_digits=31 nan_canon=True scalar_conv_bad=0`,
+    `DD_STRING_OK` (NaN/Inf/-Inf/-0 text checked).
+  - **Cancellation** (`scripts/dd_cancellation.py`): x=1e16; dd_add(x,1) bits
+    `(4341c37937e08000,3ff0000000000000)` = `1.000000000000000100000000000000e+16`;
+    dd_sub(x+1,x) bits `(3ff0000000000000,0000000000000000)` = exactly 1.0
+    (`hi=1.0, lo=0.0`, text `1.000000000000000000000000000000e+00`);
+    f64 `(1e16+1)-1e16 = 0.0` fails expected 1.0. `DD_CANCELLATION_OK`.
+  - **Backend identity**: VM 100,000 lines == C AOT 100,000 == LLVM AOT 100,000
+    (`vm_mismatches=0 c_aot_mismatches=0 llvm_aot_mismatches=0`; C/LLVM logs
+    200,000 lines each = interpreter + AOT passes); run_diff `C:OK LLVM:OK
+    PASS 1 FAIL 0`; Wasm kernel surface 180,000 calls `wasm_mismatches=0`;
+    `DD_BACKEND_IDENTITY_OK`.
+  - **Sabotage** (`scripts/test_ddmath.sh`, each landed and failing rc=1):
+    (a) drop TwoProd compensation -> accuracy `DD_ACCURACY_FAIL
+    total_mismatches=3000`; (b) skip normalization final add -> canonical-form
+    `DD_ACCURACY_FAIL total_mismatches=2000 noncanonical=1810`; (c) bridge
+    `lila_dd_add` routed to plain f64 -> C/LLVM printed mismatches=2, backend
+    identity failed. `PASS: ddmath gate`.
+  - **Wasm size** (`wasm.zig` ReleaseSmall simd128): `DD_KERNELS` off (default,
+    no dd linked for non-dd carts) **1,179,795 B**; on (dd-enabled)
+    **1,190,496 B**; delta **+10,701 B**.
+  - **Cost** (`scripts/dd_speed.py`, ReleaseSafe runner, 400,000 iters, 5
+    interleaved dd/f64 pairs with alternating order, noisy shared VM):
+    add dd 278.73 vs f64 123.61 ns/op (**2.25x**); mul 368.42 vs 126.28
+    (**2.92x**); div 921.57 vs 163.36 (**5.64x**); sqrt 798.44 vs 108.39
+    (**7.37x**). Across three gate runs ratios varied: add 2.25-2.41x, mul
+    2.79-3.13x, div 5.64-7.32x, sqrt 6.05-8.27x. `DD_SPEED_OK`.
+  - **Gates all green**: `test_ddmath.sh` PASS; `cargo test --release` 461 lib
+    + 195 bin pass (2 ignored); `test_state_gate.sh` 90/90 + 9/9;
+    `test_fp_rules.sh` PASS; `render_gate.sh --strict` OPT_RENDER GATE ALL
+    GREEN (mosaic 26/26); `test_fp_native.sh` PASS; `test_fmathex.sh` PASS
+    (5/5 sabotage, 34/34 <=0.5 ULP); `test_fmathex_speed.sh` PASS 2.36x;
+    goldens 124 files zero drift. No gate text assertion changed, no golden or
+    snapshot re-recorded.
+  - **NOT VERIFIED**: ARM64 execution; full engine Wasm execution of a
+    `.libyte` cart in node (shared Wasm dd kernel surface executed in node;
+    engine built + sized); `fmaDD` is add(mul,c) rather than a single-rounded
+    FMA oracle; fromString is dd-arithmetic-rounded (fixed-point round-trip
+    stable) not proven correctly rounded vs mpmath for all arbitrary decimals;
+    cost numbers are noisy shared-VM medians; no F4 64-bit cell stack widening.

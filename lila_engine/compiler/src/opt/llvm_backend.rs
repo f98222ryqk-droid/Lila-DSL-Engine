@@ -74,6 +74,7 @@ pub fn emit(ctx: &Ctx, code: &Code, tp: &TierPurityReport, cart_hash: u64) -> Ll
     writeln!(ir, "; lila_aot_runtime.h): stack[512], sp, frames[32]{{ret_pc,fn_idx,locals[32]}},").unwrap();
     writeln!(ir, "; fp, pc, ret_val.").unwrap();
     writeln!(ir, "%LilaState = type {{ [512 x i32], i32, [32 x {{ i32, i32, [32 x i32] }}], i32, i32, i32 }}").unwrap();
+    writeln!(ir, "%LilaDD = type {{ i64, i64 }} ; F3 dd pair (hi, lo) C-ABI struct").unwrap();
     writeln!(ir).unwrap();
     writeln!(ir, "; Runtime bridge (defined in lila_aot_bridge.zig — the SAME surface the").unwrap();
     writeln!(ir, "; C backend links against). FUNCTIONS ONLY: exported mutable data symbols").unwrap();
@@ -2021,6 +2022,86 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
                     e.w(&format!("{} = call i64 @{}(i64 {})", r, fname, ac));
                     push_pair!(r);
                 }
+                // F3: double-double. Stack order is hi f64 pair (lo,hi cells),
+                // then lo f64 pair; pop lo pair first, then hi pair; push hi
+                // pair then lo pair. Same C-ABI LilaDD struct as C AOT.
+                DD_ADD | DD_SUB | DD_MUL | DD_DIV | DD_CMP => {
+                    let bhc; let blc; let ahc; let alc;
+                    pop_pair!(blc); pop_pair!(bhc); pop_pair!(alc); pop_pair!(ahc);
+                    if a == DD_CMP {
+                        let r = e.v();
+                        e.w(&format!("{} = call i32 @lila_dd_cmp(i64 {}, i64 {}, i64 {}, i64 {})", r, ahc, alc, bhc, blc));
+                        e.push(&r);
+                    } else {
+                        let f = match a { DD_ADD => "lila_dd_add", DD_SUB => "lila_dd_sub", DD_MUL => "lila_dd_mul", _ => "lila_dd_div" };
+                        let r = e.v();
+                        e.w(&format!("{} = call %LilaDD @{}(i64 {}, i64 {}, i64 {}, i64 {})", r, f, ahc, alc, bhc, blc));
+                        let rh = e.v(); let rl = e.v();
+                        e.w(&format!("{} = extractvalue %LilaDD {}, 0", rh, r));
+                        e.w(&format!("{} = extractvalue %LilaDD {}, 1", rl, r));
+                        push_pair!(rh); push_pair!(rl);
+                    }
+                }
+                DD_SQRT | DD_NEG | DD_ABS => {
+                    let ahc; let alc;
+                    pop_pair!(alc); pop_pair!(ahc);
+                    let f = match a { DD_SQRT => "lila_dd_sqrt", DD_NEG => "lila_dd_neg", _ => "lila_dd_abs" };
+                    let r = e.v();
+                    e.w(&format!("{} = call %LilaDD @{}(i64 {}, i64 {})", r, f, ahc, alc));
+                    let rh = e.v(); let rl = e.v();
+                    e.w(&format!("{} = extractvalue %LilaDD {}, 0", rh, r));
+                    e.w(&format!("{} = extractvalue %LilaDD {}, 1", rl, r));
+                    push_pair!(rh); push_pair!(rl);
+                }
+                DD_FROM_F64 => {
+                    let ac; pop_pair!(ac);
+                    let r = e.v();
+                    e.w(&format!("{} = call %LilaDD @lila_dd_from_f64(i64 {})", r, ac));
+                    let rh = e.v(); let rl = e.v();
+                    e.w(&format!("{} = extractvalue %LilaDD {}, 0", rh, r));
+                    e.w(&format!("{} = extractvalue %LilaDD {}, 1", rl, r));
+                    push_pair!(rh); push_pair!(rl);
+                }
+                DD_TO_F64 => {
+                    let ahc; let alc; pop_pair!(alc); pop_pair!(ahc);
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @lila_dd_to_f64(i64 {}, i64 {})", r, ahc, alc));
+                    push_pair!(r);
+                }
+                DD_FROM_I64 => {
+                    let ac; pop_pair!(ac);
+                    let r = e.v();
+                    e.w(&format!("{} = call %LilaDD @lila_dd_from_i64(i64 {})", r, ac));
+                    let rh = e.v(); let rl = e.v();
+                    e.w(&format!("{} = extractvalue %LilaDD {}, 0", rh, r));
+                    e.w(&format!("{} = extractvalue %LilaDD {}, 1", rl, r));
+                    push_pair!(rh); push_pair!(rl);
+                }
+                DD_TO_I64 => {
+                    let ahc; let alc; pop_pair!(alc); pop_pair!(ahc);
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @lila_dd_to_i64(i64 {}, i64 {})", r, ahc, alc));
+                    push_pair!(r);
+                }
+                DD_FROM_F32 => {
+                    let x = e.pop();
+                    let r = e.v();
+                    e.w(&format!("{} = call %LilaDD @lila_dd_from_f32(i32 {})", r, x));
+                    let rh = e.v(); let rl = e.v();
+                    e.w(&format!("{} = extractvalue %LilaDD {}, 0", rh, r));
+                    e.w(&format!("{} = extractvalue %LilaDD {}, 1", rl, r));
+                    push_pair!(rh); push_pair!(rl);
+                }
+                DD_TO_F32 => {
+                    let ahc; let alc; pop_pair!(alc); pop_pair!(ahc);
+                    let r = e.v();
+                    e.w(&format!("{} = call i32 @lila_dd_to_f32(i64 {}, i64 {})", r, ahc, alc));
+                    e.push(&r);
+                }
+                DD_PRINT => {
+                    let ahc; let alc; pop_pair!(alc); pop_pair!(ahc);
+                    e.w(&format!("call void @lila_dd_print(i64 {}, i64 {})", ahc, alc));
+                }
                 _ => unreachable!("MATH_EXT: codegen emitted an unknown sub-opcode"),
             }
             next
@@ -3330,6 +3411,22 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i64 @lila_f64_pow(i64, i64)",
     "declare i64 @lila_f64_hypot(i64, i64)",
     "declare i64 @lila_f64_fmod(i64, i64)",
+    // F3: double-double leaves (LilaDD = {i64 hi, i64 lo}).
+    "declare %LilaDD @lila_dd_add(i64, i64, i64, i64)",
+    "declare %LilaDD @lila_dd_sub(i64, i64, i64, i64)",
+    "declare %LilaDD @lila_dd_mul(i64, i64, i64, i64)",
+    "declare %LilaDD @lila_dd_div(i64, i64, i64, i64)",
+    "declare %LilaDD @lila_dd_sqrt(i64, i64)",
+    "declare %LilaDD @lila_dd_neg(i64, i64)",
+    "declare %LilaDD @lila_dd_abs(i64, i64)",
+    "declare i32 @lila_dd_cmp(i64, i64, i64, i64)",
+    "declare %LilaDD @lila_dd_from_f64(i64)",
+    "declare i64 @lila_dd_to_f64(i64, i64)",
+    "declare %LilaDD @lila_dd_from_i64(i64)",
+    "declare i64 @lila_dd_to_i64(i64, i64)",
+    "declare %LilaDD @lila_dd_from_f32(i32)",
+    "declare i32 @lila_dd_to_f32(i64, i64)",
+    "declare void @lila_dd_print(i64, i64)",
     // v54: the i64/u64 family rides the bridge's integer helpers (the
     // semantics live in core.zig — single source with the interpreter).
     "declare i64 @lila_i64_add(i64, i64)",

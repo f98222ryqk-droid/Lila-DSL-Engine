@@ -428,6 +428,27 @@ uint64_t lila_f64_pow(uint64_t a, uint64_t b);
 uint64_t lila_f64_hypot(uint64_t a, uint64_t b);
 uint64_t lila_f64_fmod(uint64_t a, uint64_t b);
 
+/* F3: double-double bridge leaves. A dd value is two f64 bit patterns
+ * (hi, lo) carried as LilaDD. Slot order on the 32-bit stack: the hi f64
+ * pair (low cell, high cell) first, then the lo f64 pair. DD_KERNELS=false
+ * builds link none of this. */
+typedef struct { uint64_t hi; uint64_t lo; } LilaDD;
+LilaDD   lila_dd_add(uint64_t ah, uint64_t al, uint64_t bh, uint64_t bl);
+LilaDD   lila_dd_sub(uint64_t ah, uint64_t al, uint64_t bh, uint64_t bl);
+LilaDD   lila_dd_mul(uint64_t ah, uint64_t al, uint64_t bh, uint64_t bl);
+LilaDD   lila_dd_div(uint64_t ah, uint64_t al, uint64_t bh, uint64_t bl);
+LilaDD   lila_dd_sqrt(uint64_t ah, uint64_t al);
+LilaDD   lila_dd_neg(uint64_t ah, uint64_t al);
+LilaDD   lila_dd_abs(uint64_t ah, uint64_t al);
+int32_t  lila_dd_cmp(uint64_t ah, uint64_t al, uint64_t bh, uint64_t bl);
+LilaDD   lila_dd_from_f64(uint64_t a);
+uint64_t lila_dd_to_f64(uint64_t ah, uint64_t al);
+LilaDD   lila_dd_from_i64(int64_t v);
+int64_t  lila_dd_to_i64(uint64_t ah, uint64_t al);
+LilaDD   lila_dd_from_f32(uint32_t x);
+uint32_t lila_dd_to_f32(uint64_t ah, uint64_t al);
+void     lila_dd_print(uint64_t ah, uint64_t al);
+
 /* v54 (P26.4 rung 2): the i64/u64 family — the 64-bit integer scalars.
  * Semantics live in the engine's core.zig (single source): the interpreter
  * calls them, the AOT backends call these mirrors — bit-identical by

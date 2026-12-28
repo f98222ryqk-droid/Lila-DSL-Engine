@@ -7,6 +7,8 @@ const layout = @import("layout.zig");
 const ff = @import("ffast.zig"); // v23.8: native IEEE fast path (softfloat fallback; bit-identical, see ffast.zig)
 const fm2 = @import("fmath64.zig");
 const f2 = @import("f2_ids.zig"); // F2: bit-exact f32/f64 transcendental kernels
+const cfg = @import("engine_config.zig");
+const dd = @import("ddmath.zig"); // F3: double-double (only linked when DD_KERNELS)
 const ent = @import("entity.zig");
 const asset = @import("asset.zig"); // v24: the no-hash content plane (P24 plane split)
 const spatial = @import("spatial.zig");
@@ -1253,6 +1255,50 @@ inline fn popF64() ff.F64 {
 inline fn pushF64(v: ff.F64) void {
     push64(c.canonF64(v));
 }
+// F3: dd slot helpers. A dd value is (hi, lo), two f64 components. On the
+// current 32-bit-cell stack it is FOUR cells, pushed bottom-to-top as:
+//   hi.lo32, hi.hi32, lo.lo32, lo.hi32
+// i.e. pushF64(hi) then pushF64(lo); pop is the exact reverse. The
+// components live in DD{hi,lo} (comptime offsets checked below). F4 moves
+// each f64 to one 64-bit cell: only these two helpers and the matching
+// backend pop-pair snippets change.
+comptime {
+    if (@sizeOf(dd.DD) != 16) @compileError("dd.DD must be two f64 = 16 bytes");
+    if (@offsetOf(dd.DD, "hi") != 0) @compileError("dd hi must be first");
+    if (@offsetOf(dd.DD, "lo") != 8) @compileError("dd lo must be second");
+}
+inline fn popDD() dd.DD {
+    const lh: u32 = @bitCast(pop());
+    const ll: u32 = @bitCast(pop());
+    const hh: u32 = @bitCast(pop());
+    const hl: u32 = @bitCast(pop());
+    return dd.DD{ .hi = @bitCast(mk64(hl, hh)), .lo = @bitCast(mk64(ll, lh)) };
+}
+inline fn pushDD(v: dd.DD) void {
+    const x = dd.canon(v);
+    pushF64(@bitCast(x.hi));
+    pushF64(@bitCast(x.lo));
+}
+inline fn hDD(sub: i32) void {
+    switch (sub) {
+        c.DD_ADD => { const b = popDD(); const a = popDD(); pushDD(dd.add(a, b)); },
+        c.DD_SUB => { const b = popDD(); const a = popDD(); pushDD(dd.sub(a, b)); },
+        c.DD_MUL => { const b = popDD(); const a = popDD(); pushDD(dd.mul(a, b)); },
+        c.DD_DIV => { const b = popDD(); const a = popDD(); pushDD(dd.div(a, b)); },
+        c.DD_SQRT => { const a = popDD(); pushDD(dd.sqrt(a)); },
+        c.DD_NEG => { const a = popDD(); pushDD(dd.negDD(a)); },
+        c.DD_ABS => { const a = popDD(); pushDD(dd.absDD(a)); },
+        c.DD_CMP => { const b = popDD(); const a = popDD(); push(dd.cmp(a, b)); },
+        c.DD_FROM_F64 => { const x = popF64(); pushDD(dd.fromF64(@bitCast(x))); },
+        c.DD_TO_F64 => { const a = popDD(); pushF64(@bitCast(dd.toF64(a))); },
+        c.DD_FROM_I64 => { const v = popU64(); pushDD(dd.fromI64(@bitCast(v))); },
+        c.DD_TO_I64 => { const a = popDD(); push64(@bitCast(dd.toI64(a))); },
+        c.DD_FROM_F32 => { const xv: u32 = @bitCast(pop()); pushDD(dd.fromF32(xv)); },
+        c.DD_TO_F32 => { const a = popDD(); push(@bitCast(dd.toF32(a))); },
+        c.DD_PRINT => { const a = popDD(); dd.print(a); },
+        else => @panic("MATH_EXT: unknown dd sub-opcode"),
+    }
+}
 /// F1: the 0xFE11 MATH_EXT family. The sub-opcode id rides `a`; every result
 /// goes through the boundary canonicalizer (canonF32 / canonF64) before it
 /// can reach memory or a hash. Hardware paths live in ffast.zig; with the
@@ -1308,7 +1354,13 @@ inline fn hMathExt(sub: i32) void {
         f2.f2_64_pow => { const y = popF64(); const x = popF64(); pushF64(fm2.f64_pow(x, y)); },
         f2.f2_64_hypot => { const y = popF64(); const x = popF64(); pushF64(fm2.f64_hypot(x, y)); },
         f2.f2_64_fmod => { const y = popF64(); const x = popF64(); pushF64(fm2.f64_fmod(x, y)); },
-        else => @panic("MATH_EXT: unknown sub-opcode"),
+        else => {
+            if (sub >= c.DD_ADD and sub <= c.DD_MAX_SUB) {
+                if (comptime cfg.DD_KERNELS) {
+                    hDD(sub);
+                } else @panic("MATH_EXT: dd kernels disabled (DD_KERNELS=false)");
+            } else @panic("MATH_EXT: unknown sub-opcode");
+        },
     }
 }
 /// Control-flow handlers return the NEXT pc (the caller stores it).

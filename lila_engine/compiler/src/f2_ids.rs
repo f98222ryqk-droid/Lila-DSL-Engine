@@ -38,3 +38,20 @@ pub const F2_64_ATAN2: i32 = crate::codegen::MATH_F64_ATAN2;
 pub const F2_64_POW: i32 = crate::codegen::MATH_F64_POW;
 pub const F2_64_HYPOT: i32 = crate::codegen::MATH_F64_HYPOT;
 pub const F2_64_FMOD: i32 = crate::codegen::MATH_F64_FMOD;
+
+// F3 double-double sub-opcode aliases (same 0xFE11 `a` field, ids 49..63).
+pub const DD_ADD: i32 = crate::codegen::DD_ADD;
+pub const DD_SUB: i32 = crate::codegen::DD_SUB;
+pub const DD_MUL: i32 = crate::codegen::DD_MUL;
+pub const DD_DIV: i32 = crate::codegen::DD_DIV;
+pub const DD_SQRT: i32 = crate::codegen::DD_SQRT;
+pub const DD_NEG: i32 = crate::codegen::DD_NEG;
+pub const DD_ABS: i32 = crate::codegen::DD_ABS;
+pub const DD_CMP: i32 = crate::codegen::DD_CMP;
+pub const DD_FROM_F64: i32 = crate::codegen::DD_FROM_F64;
+pub const DD_TO_F64: i32 = crate::codegen::DD_TO_F64;
+pub const DD_FROM_I64: i32 = crate::codegen::DD_FROM_I64;
+pub const DD_TO_I64: i32 = crate::codegen::DD_TO_I64;
+pub const DD_FROM_F32: i32 = crate::codegen::DD_FROM_F32;
+pub const DD_TO_F32: i32 = crate::codegen::DD_TO_F32;
+pub const DD_PRINT: i32 = crate::codegen::DD_PRINT;

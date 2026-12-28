@@ -331,7 +331,7 @@ impl<'a> Gen<'a> {
             // and live across statements).
             while env.locals.len() > temp_floor {
                 let (name, vt) = env.locals.last().unwrap();
-                if name.starts_with("#hi_") || name.starts_with("#lp")
+                if name.starts_with("#hi_") || name.starts_with("#dd") || name.starts_with("#lp")
                     || matches!(vt, VT::F64 | VT::I64 | VT::U64) || !name.starts_with('#') {
                     break;
                 }
@@ -357,15 +357,33 @@ impl<'a> Gen<'a> {
                 // non-f64 local AS f64 would need two ADJACENT slots it does
                 // not have — loud gate (redeclaring under a fresh name works).
                 // v54: the same law for the 64-bit integers.
-                if matches!(vt, VT::F64 | VT::I64 | VT::U64) {
+                if matches!(vt, VT::F64 | VT::I64 | VT::U64 | VT::DD) {
                     if let Some(s) = existing {
-                        if !matches!(env.locals[s].1, VT::F64 | VT::I64 | VT::U64) {
-                            return Err(format!("cannot rebind local '{}' from {} to {:?} in place (a 64-bit local needs two adjacent slots) — use a fresh name", name,
+                        if !matches!(env.locals[s].1, VT::F64 | VT::I64 | VT::U64 | VT::DD) || (vt == VT::DD) != (env.locals[s].1 == VT::DD) {
+                            return Err(format!("cannot rebind local '{}' from {} to {:?} in place (a wide local needs adjacent slots; dd needs four) — use a fresh name", name,
                                 if env.locals[s].1 == VT::Fixed { "fixed" } else { "int/other" }, vt));
                         }
                     }
                 }
                 match vt {
+                    VT::DD => {
+                        let slot = match existing {
+                            Some(s) => s,
+                            None => {
+                                let s = env.locals.len();
+                                env.locals.push((name.clone(), VT::DD));
+                                env.locals.push((format!("#dd1_{}", name), VT::Int));
+                                env.locals.push((format!("#dd2_{}", name), VT::Int));
+                                env.locals.push((format!("#dd3_{}", name), VT::Int));
+                                s
+                            }
+                        };
+                        // stack: hi.lo, hi.hi, lo.lo, lo.hi (top) -> store top-down
+                        self.instrs.push(Instr::a(OP_ST_LOCAL, (slot + 3) as i32));
+                        self.instrs.push(Instr::a(OP_ST_LOCAL, (slot + 2) as i32));
+                        self.instrs.push(Instr::a(OP_ST_LOCAL, (slot + 1) as i32));
+                        self.instrs.push(Instr::a(OP_ST_LOCAL, slot as i32));
+                    }
                     VT::F64 | VT::I64 | VT::U64 => {
                         let slot = match existing {
                             Some(s) => s,
@@ -1538,6 +1556,12 @@ impl<'a> Gen<'a> {
                     self.gen_dom_call(name, args, env, f, refs, false)?;
                     return Ok(());
                 }
+                if name == "print" {
+                    let t = self.gen_expr(&args[0], env, f, refs)?;
+                    debug_assert_eq!(t, VT::DD);
+                    self.instrs.push(Instr::a(OP_MATH_EXT, DD_PRINT));
+                    return Ok(());
+                }
                 let fi = *self.fidx.get(name)
                     .ok_or_else(|| format!("unknown fn {}", name))?;
                 let target = &self.ctx.fns[fi];
@@ -2069,6 +2093,8 @@ impl<'a> Gen<'a> {
                 if matches!(tvt, VT::F64 | VT::I64 | VT::U64) {
                     self.instrs.push(Instr::a(OP_LD_LOCAL, tf_or_slot as i32));
                     self.instrs.push(Instr::a(OP_LD_LOCAL, (tf_or_slot + 1) as i32));
+                } else if tvt == VT::DD {
+                    for k in 0..4 { self.instrs.push(Instr::a(OP_LD_LOCAL, (tf_or_slot + k) as i32)); }
                 } else {
                     self.instrs.push(Instr::a(OP_LD_LOCAL, tf_or_slot as i32));
                 }
@@ -2090,6 +2116,7 @@ impl<'a> Gen<'a> {
             // v54: an int compound value widens onto the loaded 64-bit pair
             if let (VT::I64, VT::Int) = (tvt, vvt) { self.instrs.push(Instr::new(OP_I2I64)); }
             if let (VT::U64, VT::Int) = (tvt, vvt) { self.instrs.push(Instr::new(OP_U2I64)); }
+            if tvt == VT::DD { self.convert_to_dd(vvt); }
         } else {
             self.convert(vvt, tvt);
         }
@@ -2116,6 +2143,11 @@ impl<'a> Gen<'a> {
             (VT::F64, Mul) => self.instrs.push(Instr::new(OP_F64_MUL)),
             (VT::F64, Div) => self.instrs.push(Instr::new(OP_F64_DIV)),
             (VT::F64, Set) => {}
+            (VT::DD, Add) => self.instrs.push(Instr::a(OP_MATH_EXT, DD_ADD)),
+            (VT::DD, Sub) => self.instrs.push(Instr::a(OP_MATH_EXT, DD_SUB)),
+            (VT::DD, Mul) => self.instrs.push(Instr::a(OP_MATH_EXT, DD_MUL)),
+            (VT::DD, Div) => self.instrs.push(Instr::a(OP_MATH_EXT, DD_DIV)),
+            (VT::DD, Set) => {}
             // v54: the 64-bit integer compound family — MUST sit before the
             // wildcard (_, Div/Mod/...) arms below (those emit the 32-bit ops,
             // which would fold two-cell operands wrongly).
@@ -2194,6 +2226,8 @@ impl<'a> Gen<'a> {
             if matches!(tvt, VT::F64 | VT::I64 | VT::U64) {
                 self.instrs.push(Instr::a(OP_ST_LOCAL, (tf_or_slot + 1) as i32));
                 self.instrs.push(Instr::a(OP_ST_LOCAL, tf_or_slot as i32));
+            } else if tvt == VT::DD {
+                for k in (0..4).rev() { self.instrs.push(Instr::a(OP_ST_LOCAL, (tf_or_slot + k) as i32)); }
             } else {
                 self.instrs.push(Instr::a(OP_ST_LOCAL, tf_or_slot as i32));
             }
@@ -2206,8 +2240,29 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
+    /// F3: promote a scalar numeric value on the stack to dd. Values are
+    /// assumed already on the stack in their native representation. Exact
+    /// where the scalar type allows (int/i64/f32/fixed); u64 goes through
+    /// f64 (documented: exact only to 2^53).
+    fn convert_to_dd(&mut self, from: VT) {
+        match from {
+            VT::DD => {}
+            VT::F64 => self.instrs.push(Instr::a(OP_MATH_EXT, DD_FROM_F64)),
+            VT::F32 => self.instrs.push(Instr::a(OP_MATH_EXT, DD_FROM_F32)),
+            VT::Int => { self.instrs.push(Instr::new(OP_I2I64)); self.instrs.push(Instr::a(OP_MATH_EXT, DD_FROM_I64)); }
+            VT::Fixed => { self.instrs.push(Instr::new(OP_FIX2F64)); self.instrs.push(Instr::a(OP_MATH_EXT, DD_FROM_F64)); }
+            VT::I64 => self.instrs.push(Instr::a(OP_MATH_EXT, DD_FROM_I64)),
+            VT::U64 => { self.instrs.push(Instr::new(OP_U642F64)); self.instrs.push(Instr::a(OP_MATH_EXT, DD_FROM_F64)); }
+            _ => {}
+        }
+    }
+
     fn convert(&mut self, from: VT, to: VT) {
         match (from, to) {
+            (_, VT::DD) => { self.convert_to_dd(from); }
+            (VT::DD, VT::F64) => self.instrs.push(Instr::a(OP_MATH_EXT, DD_TO_F64)),
+            (VT::DD, VT::I64) => self.instrs.push(Instr::a(OP_MATH_EXT, DD_TO_I64)),
+            (VT::DD, VT::F32) => self.instrs.push(Instr::a(OP_MATH_EXT, DD_TO_F32)),
             (VT::Int, VT::Fixed) => self.instrs.push(Instr::new(OP_I2F)),
             (VT::Fixed, VT::Int) => self.instrs.push(Instr::new(OP_F2I)),
             // v23.5: f64 arg widening (2-cell results, lo then hi)
@@ -2877,6 +2932,10 @@ impl<'a> Gen<'a> {
                     if matches!(vt, VT::F64 | VT::I64 | VT::U64) {
                         self.instrs.push(Instr::a(OP_LD_LOCAL, slot as i32));
                         self.instrs.push(Instr::a(OP_LD_LOCAL, (slot + 1) as i32));
+                    } else if vt == VT::DD {
+                        for k in 0..4 {
+                            self.instrs.push(Instr::a(OP_LD_LOCAL, (slot + k) as i32));
+                        }
                     } else {
                         self.instrs.push(Instr::a(OP_LD_LOCAL, slot as i32));
                     }
@@ -2976,6 +3035,8 @@ impl<'a> Gen<'a> {
                     // XOR the sign bit into the HIGH cell only.
                     self.push_const(0x8000_0000u32 as i32);
                     self.instrs.push(Instr::new(OP_XOR_I));
+                } else if t == VT::DD {
+                    self.instrs.push(Instr::a(OP_MATH_EXT, DD_NEG));
                 } else if matches!(t, VT::I64 | VT::U64) {
                     // v54: 64-bit integer negation (wrapping two's complement)
                     self.instrs.push(Instr::new(OP_I64_NEG));
@@ -3002,6 +3063,35 @@ impl<'a> Gen<'a> {
                 let at = self.ty_of(a, env, f, refs);
                 let bt = self.ty_of(b, env, f, refs);
                 use BinOp::*;
+                // F3: dd arithmetic / comparisons with simple promotion of the
+                // other numeric operand to dd (dd wins; inequality/ordering
+                // use dd_cmp: -1,0,1,2-unordered).
+                if at == VT::DD || bt == VT::DD {
+                    self.gen_expr(a, env, f, refs)?;
+                    self.convert_to_dd(at);
+                    self.gen_expr(b, env, f, refs)?;
+                    self.convert_to_dd(bt);
+                    match op {
+                        Add | Sub | Mul | Div => {
+                            let sub = match op { Add => DD_ADD, Sub => DD_SUB, Mul => DD_MUL, _ => DD_DIV };
+                            self.instrs.push(Instr::a(OP_MATH_EXT, sub));
+                            return Ok(VT::DD);
+                        }
+                        Eq | Ne | Lt | Gt | Le | Ge => {
+                            self.instrs.push(Instr::a(OP_MATH_EXT, DD_CMP));
+                            match op {
+                                Eq => { self.push_const(0); self.instrs.push(Instr::new(OP_EQ_I)); }
+                                Ne => { self.push_const(0); self.instrs.push(Instr::new(OP_NE_I)); }
+                                Lt => { self.push_const(-1); self.instrs.push(Instr::new(OP_EQ_I)); }
+                                Gt => { self.push_const(1); self.instrs.push(Instr::new(OP_EQ_I)); }
+                                Le => { self.push_const(0); self.instrs.push(Instr::new(OP_LE_I)); }
+                                _ => { self.push_const(1); self.instrs.push(Instr::new(OP_EQ_I)); } // Ge: cmp==1 (unordered 2 is false)
+                            }
+                            return Ok(VT::Bool);
+                        }
+                        other => return Err(format!("internal: dd op {:?}", other)),
+                    }
+                }
                 // v23.1: f64 arithmetic — strict, dedicated opcodes, TWO-cell
                 // stack convention (low first). The tier fixpoint has already
                 // demoted this fn to Tier-1 (interpreter-only).
@@ -3136,6 +3226,36 @@ impl<'a> Gen<'a> {
                     return self.gen_dom_call(name, args, env, f, refs, true);
                 }
                 match name.as_str() {
+                    // F3: parser-synthesized dd literal: push raw hi f64 pair,
+                    // then raw lo f64 pair (the documented 4-cell slot order).
+                    "dd_lit" => {
+                        if let (Expr::F64Lit(hi), Expr::F64Lit(lo)) = (&args[0], &args[1]) {
+                            self.push_const((*hi & 0xFFFFFFFF) as i32);
+                            self.push_const(((*hi >> 32) & 0xFFFFFFFF) as i32);
+                            self.push_const((*lo & 0xFFFFFFFF) as i32);
+                            self.push_const(((*lo >> 32) & 0xFFFFFFFF) as i32);
+                            return Ok(VT::DD);
+                        }
+                        return Err("internal: malformed dd_lit".into());
+                    }
+                    "dd" => {
+                        let t = self.gen_expr(&args[0], env, f, refs)?;
+                        self.convert_to_dd(t);
+                        return Ok(VT::DD);
+                    }
+                    "sqrt" => {
+                        let t = self.gen_expr(&args[0], env, f, refs)?;
+                        if t == VT::DD {
+                            self.instrs.push(Instr::a(OP_MATH_EXT, DD_SQRT));
+                            return Ok(VT::DD);
+                        }
+                        if t == VT::F64 {
+                            self.instrs.push(Instr::new(OP_F64_SQRT));
+                            return Ok(VT::F64);
+                        }
+                        self.instrs.push(Instr::new(OP_F32_SQRT));
+                        return Ok(VT::F32);
+                    }
                     "key" => {
                         if let Expr::Atom(a) = &args[0] {
                             let p = self.dom_pos(&self.ctx.keys, *a, "key")?;
