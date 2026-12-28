@@ -77,6 +77,8 @@ pub mod ssa_ctx;
 pub mod equiv;
 /// Slice E9: frontend-agnostic VDG static translation validator.
 pub mod vdg;
+/// Slice E9b: DifferentialHost trait and 4-channel runtime oracle.
+pub mod diff_host;
 
 /// Optimizer build report — printed by `lilac build` so the dev SEES what the
 /// compiler did to their "naive" code (the unoptimized -> elite story).

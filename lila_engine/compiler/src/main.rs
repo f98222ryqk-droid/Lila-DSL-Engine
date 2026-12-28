@@ -902,6 +902,60 @@ fn main() {
                 }
             }
         }
+        "e9-oracle" => {
+            // Slice E9b: runtime DifferentialHost oracle.
+            //   lilac e9-oracle --lua54 LUA --harness H --game GAME --runner RUNNER
+            //        --cart CART [--workdir DIR] [--ticks N] [--seed S]
+            //        [--origin MS] [--dt MS] [--json FILE]
+            //   lilac e9-oracle --audio-left A.wav --audio-right B.wav [--json FILE]
+            let get = |name: &str| -> Result<Option<String>, String> { flag_value(&args, name) };
+            let json_path = match get("--json") { Ok(v) => v, Err(e) => { eprintln!("error: {}", e); std::process::exit(2); } };
+            let al = match get("--audio-left") { Ok(v) => v, Err(e) => { eprintln!("error: {}", e); std::process::exit(2); } };
+            let ar = match get("--audio-right") { Ok(v) => v, Err(e) => { eprintln!("error: {}", e); std::process::exit(2); } };
+            let rep = if al.is_some() || ar.is_some() {
+                let (Some(a), Some(b)) = (al, ar) else {
+                    eprintln!("error: --audio-left and --audio-right must be given together");
+                    std::process::exit(2);
+                };
+                match opt::diff_host::compare_wav(std::path::Path::new(&a), std::path::Path::new(&b)) {
+                    Ok(r) => r,
+                    Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+                }
+            } else {
+                let req = |name: &str| -> String {
+                    match get(name) {
+                        Ok(Some(v)) => v,
+                        Ok(None) => { eprintln!("error: missing {}", name); std::process::exit(2); }
+                        Err(e) => { eprintln!("error: {}", e); std::process::exit(2); }
+                    }
+                };
+                let lua = req("--lua54");
+                let harness = req("--harness");
+                let game = req("--game");
+                let runner = req("--runner");
+                let cart = req("--cart");
+                let workdir = get("--workdir").ok().flatten().unwrap_or_else(|| "build/e9/run".into());
+                let ticks: u32 = get("--ticks").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(30);
+                let seed: u64 = get("--seed").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(148);
+                let origin: f64 = get("--origin").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(12345.0);
+                let dt: f64 = get("--dt").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(1000.0 / 60.0);
+                let clock = opt::diff_host::HostClock { origin_ms: origin, dt_ms: dt };
+                let mut lh = opt::diff_host::Lua54Host::new(lua, harness, game);
+                let mut rh = opt::diff_host::LilaRunnerHost::new(runner, cart, workdir);
+                match opt::diff_host::run_pair(&mut lh, &mut rh, seed, clock, ticks) {
+                    Ok(r) => r,
+                    Err(e) => { eprintln!("error: e9-oracle: {}", e); std::process::exit(1); }
+                }
+            };
+            print!("{}", opt::diff_host::render_report_text(&rep));
+            if let Some(jp) = json_path {
+                if let Err(e) = std::fs::write(&jp, opt::diff_host::render_report_json(&rep)) {
+                    eprintln!("error: cannot write '{}': {}", jp, e);
+                    std::process::exit(1);
+                }
+            }
+            if rep.available_failed() { std::process::exit(3); }
+        }
         "ssa" => {
             // Slice 1: canonical LILA-SSA interchange + static verifier.
             //   lilac ssa <input.lila|.ts> [--format bin|json] [--out FILE]

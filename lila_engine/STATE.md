@@ -7531,3 +7531,27 @@ collapses differ to 0 and the leg rejects it. `docs/RENDER_PERF.md` holds the ru
   input delta-minimizer/tick-to-VDG mapping, direct AST/bytecode lifters, Q32
   fixture exercise. Pins/goldens/existing assertions untouched. Design:
   `docs/E9_VDG.md`.
+
+- **Slice E9b (2026-12-27) — partial E9 runtime oracle**: added
+  `compiler/src/opt/diff_host.rs` (`DifferentialHost` trait with
+  reset/step(Observed{state_hash,frame_rgb,ui_text,pcm}), `Lua54Host` stock Lua
+  5.4.7 driver, `LilaRunnerHost` native driver, unified per-channel report),
+  `lilac e9-oracle` CLI, `tests/e9/star_catcher_hud.lua`, `tests/e9/e9_hud_harness.lua`,
+  sabotage fixtures `star_catcher_hud_float.lua`, `star_catcher_hud_ui_swap.lua`,
+  `audio_swap.lila`, `--e9-oracle` report mode in `scripts/turbo_diff_fuzz.mjs`,
+  and `scripts/test_e9_oracle.sh` PASS=19 FAIL=0. Observed: Star Catcher Lua vs
+  LILA state 30/30 + UI 30/30 PASS (visual/audio unavailable); Turbo state
+  37 checks, visual 296 checks, UI 444 checks PASS in 5 runs/516 ticks/814
+  checks, 0 mismatches, audio unavailable; audio fixture interpreter vs wasm
+  WAV byte-identical 176444 bytes/88200 samples sha256 `19894067...e3d0`,
+  diff_samples=0 max_abs=0. Three sabotage legs landed then killed: float
+  reassociation -> state FAIL tick 0; HUD line order -> UI FAIL tick 0 with
+  state PASS; audio voice order -> audio FAIL. Not built: auto-input discovery,
+  coverage-guided fuzzer, delta-minimizer, tick-to-VDG-node mapping; Rust trait
+  drivers cover Lua only (Turbo reuses existing CDP host). Pins/goldens/existing
+  assertions untouched. Design: `docs/E9_ORACLE.md`.
+  E9b also ran the two gates E9 skipped: `test_turbo_rush_full.sh` PASS 49
+  FAIL 0; `test_browser_pages.sh` PASS 182/0/0, sabotage 16/16, pixels
+  100.0000% at f0/f60/f150, max ULP 8.000. Existing gates all green:
+  cargo 461/0 + 195/0/2 ignored, state 90/90 + 9/9, fp PASS, render ALL GREEN,
+  turbo_diff_fuzz PASS 9 FAIL 0, vdg PASS 22/0, e9_oracle PASS 19/0.

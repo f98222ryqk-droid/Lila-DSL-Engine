@@ -1936,3 +1936,47 @@ delta-minimizer, live-tick-to-VDG mapper. Direct AST/bytecode lifters are not
 built (all lifters consume LILA-SSA); Q32.32 path has 0 fixture roots; Turbo
 RNG tokens = 0. Details in `docs/E9_VDG.md`. No existing gate assertions, pins,
 goldens, or Turbo Rush counts were changed. E9 commit: see git log.
+
+## Slice E9b — runtime oracle (partial E9 runtime half)
+
+Built `compiler/src/opt/diff_host.rs` with the `DifferentialHost` trait
+(`reset(seed, clock)`, `step(input) -> Observed{state_hash, frame_rgb, ui_text,
+pcm}`), two real drivers (`Lua54Host` stock Lua 5.4.7, `LilaRunnerHost` native
+runner), unified per-channel oracle report, `lilac e9-oracle` CLI, and software
+WAV comparison (bytes + max-abs/RMS). Added optional `--e9-oracle` report mode
+to the existing `scripts/turbo_diff_fuzz.mjs` CDP host (default mode unchanged).
+
+Observed clean runs:
+- Star Catcher HUD stock Lua 5.4.7 vs LILA native runner, 30 ticks, seed 148,
+  clock origin 12345 ms, dt 1000/60: `state` PASS 30/30, `ui_text` PASS 30/30,
+  `visual`/`audio` unavailable (no framebuffer / no audio), exit 0.
+- Turbo Rush original Chromium page vs LILA js_cart, runs
+  r1_base40/r2_steer/r7_pointer/r8_touch/r9_click: 5 runs, 516 ticks, 37
+  samples, 814 checks, 0 mismatches; `state` PASS 37 checks, `visual` PASS 296
+  checks (predicates + bbox 2px + block mean maxDelta<=1.0), `ui_text` PASS
+  444 checks, `audio` unavailable.
+- `demo/audio_mixer.lila` 60 frames: interpreter and wasm WAV byte-identical
+  sha256 `1989406712026fd48492fa855f19df647e0f13fe7c32709acc17aace08bea3d0`
+  (176444 bytes, 88200 samples, diff_samples=0, max_abs=0).
+
+Sabotage legs, landed then killed by the oracle (exit 3):
+(a) float reassociation `px = (px+vx)*0.05` -> state FAIL tick 0 (ui_text also
+FAIL); (b) HUD print line swap -> ui_text FAIL tick 0 while state PASS, failed
+channels exactly `ui_text`; (c) frame-2/frame-12 audio burst voice swap in
+`tests/e9/audio_swap.lila` -> audio FAIL with byte/sample differences.
+Gate `scripts/test_e9_oracle.sh`: **PASS=19 FAIL=0**.
+
+Not built / not claimed: auto-input discovery, coverage-guided fuzzer on
+discovered channels, automatic delta-minimizer, diverging-tick-to-VDG-node
+mapping. Rust trait drivers cover the Lua pair only; Turbo uses the existing
+CDP host report mode. Neither game emits audio; visual/audio are unavailable on
+Star Catcher, audio unavailable on Turbo. Details in `docs/E9_ORACLE.md`.
+
+E9b gates re-run: `cargo test --release` 461/0 + 195/0/2 ignored;
+`test_state_gate.sh` 90/90 + 9/9; `test_fp_rules.sh` PASS;
+`render_gate.sh --strict` ALL GREEN; `test_turbo_diff_fuzz.sh` PASS 9 FAIL 0;
+`test_vdg_gate.sh` PASS 22 FAIL 0; `test_e9_oracle.sh` PASS 19 FAIL 0.
+Previously skipped gates: `test_turbo_rush_full.sh` PASS 49 FAIL 0;
+`test_browser_pages.sh` checks PASS 182 FAIL 0 SKIP 0, sabotage 16/16
+landed+killed, pixels 100.0000% at frames 0/60/150, call float budget max
+ULP 8.000 at frame 150.

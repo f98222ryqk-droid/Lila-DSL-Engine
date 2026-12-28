@@ -107,6 +107,16 @@ const ROOT = path.resolve(arg("repo", path.resolve(path.dirname(new URL(import.m
 const W = 512, H = 384;
 const SOURCE_SHA = "b331a246c15f4bc316c4de04b0b63d3eb7fca8d5605aa6e6761b804be659b396";
 
+// Slice E9b: optional unified-oracle report over the existing CDP host.
+// Default mode is unchanged when --e9-oracle is absent.
+const E9 = process.argv.includes("--e9-oracle") || process.env.TURBO_E9_ORACLE === "1";
+function e9ChannelFor(check) {
+  if (check === "state_hash") return "state";
+  if (check.startsWith("dom.")) return "ui_text";
+  if (check.startsWith("pixel")) return "visual";
+  return "other";
+}
+
 const GAME = {
   id: "turbo_rush",
   source: arg("source", "demo/turbo_rush/turbo_rush_source.html"),
@@ -905,6 +915,19 @@ async function saveMismatch(run, info) {
 
 let totalChecks = 0, totalTicks = 0, totalSamples = 0, totalMismatches = 0;
 const runSummaries = [];
+const e9 = {
+  state: { checks: 0, mismatches: 0, firstTick: null, detail: "canonical state hash (existing E5 oracle)" },
+  visual: { checks: 0, mismatches: 0, firstTick: null, detail: "existing pixel predicates + body bbox tol=2px + block mean RGB maxDelta<=1.0" },
+  ui_text: { checks: 0, mismatches: 0, firstTick: null, detail: "existing DOM text fields (ordered JSON equality)" },
+  other: { checks: 0, mismatches: 0, firstTick: null, detail: "page errors / boot checks" },
+  audio: { checks: 0, mismatches: 0, firstTick: null, detail: "unavailable: Turbo Rush browser hosts emit no audio" },
+};
+function e9RecordMismatch(check, tick) {
+  if (!E9) return;
+  const ch = e9ChannelFor(check);
+  e9[ch].mismatches++;
+  if (e9[ch].firstTick == null) e9[ch].firstTick = tick;
+}
 const wallStart = Date.now();
 
 for (const run of selected) {
@@ -991,6 +1014,7 @@ for (const run of selected) {
     }
     if (!boot.ready) {
       totalMismatches++;
+      if (E9) e9RecordMismatch("cart_boot", 0);
       const info = {
         tick: 0, check: "cart_boot",
         detail: `cart did not boot: banner=${JSON.stringify(boot.banner)} status=${JSON.stringify(boot.status)} pageErrors=${JSON.stringify(pageErrors.slice(0, 3))}`,
@@ -1102,6 +1126,7 @@ for (const run of selected) {
         const tStepSave0 = performance.now();
         await saveMismatch(run, info);
         timing.screenshotJsonMs += performance.now() - tStepSave0;
+        if (E9) e9RecordMismatch("page_evaluate", errTick);
         console.log(`DIFF FUZZ MISMATCH run=${run.id} seed=${run.seed} tick=${errTick} check=page_evaluate origStateHash=none cartStateHash=none origRawStateHash=none cartRawStateHash=none detail=${info.detail}`);
         console.log(`DIFF FUZZ MISMATCH inputScript=${JSON.stringify(inputSummary(run))}`);
         stop = true;
@@ -1153,6 +1178,7 @@ for (const run of selected) {
       const origHash = fnv64(JSON.stringify(origC));
       const cartHash = fnv64(JSON.stringify(cartC));
       checks++;
+      e9.state.checks++;
       if (origHash !== cartHash) {
         const fd = [];
         for (const k of Object.keys(origC)) if (JSON.stringify(origC[k]) !== JSON.stringify(cartC[k])) fd.push(`${k}: original=${JSON.stringify(origC[k])} cart=${JSON.stringify(cartC[k])}`);
@@ -1161,6 +1187,7 @@ for (const run of selected) {
       const domKeys = [...GAME.domIds, "heartsAlive"];
       for (const k of domKeys) {
         checks++;
+        e9.ui_text.checks++;
         if (JSON.stringify(o.dom[k]) !== JSON.stringify(c.dom[k])) {
           failures.push({ check: "dom." + k, detail: `original=${JSON.stringify(o.dom[k])} cart=${JSON.stringify(c.dom[k])}` });
         }
@@ -1169,6 +1196,7 @@ for (const run of selected) {
       if (op && !op.error && cp && !cp.error) {
         for (const chk of GAME.pixelChecks) {
           checks++;
+          e9.visual.checks++;
           const a = pixelBool(chk, op[chk.name]);
           const b = pixelBool(chk, cp[chk.name]);
           if (a !== b) {
@@ -1176,10 +1204,12 @@ for (const run of selected) {
           }
         }
         checks++;
+        e9.visual.checks++;
         if (!bboxAgrees(op.body, cp.body, 2)) {
           failures.push({ check: "pixel.playerBodyBbox", detail: `original=${JSON.stringify(op.body)} cart=${JSON.stringify(cp.body)} tolerance=2px` });
         }
         checks++;
+        e9.visual.checks++;
         if (Array.isArray(op.blocks) && Array.isArray(cp.blocks) && op.blocks.length === cp.blocks.length) {
           let maxD = 0, over = 0;
           for (let i = 0; i < op.blocks.length; i++) {
@@ -1195,10 +1225,12 @@ for (const run of selected) {
         }
       } else {
         checks++;
+        e9.visual.checks++;
         failures.push({ check: "pixel_read", detail: `original=${JSON.stringify(op)} cart=${JSON.stringify(cp)}` });
       }
       // Runtime error channels.
       checks++;
+      e9.other.checks++;
       const errs = [...(o.errors || []), ...pageErrors];
       if (errs.length) failures.push({ check: "page_errors", detail: errs.slice(0, 3).join(" | ") });
       timing.jsCompareMs += performance.now() - tCmp0;
@@ -1206,6 +1238,7 @@ for (const run of selected) {
       if (failures.length) {
         const first = failures[0];
         totalMismatches++;
+        for (const f of failures) e9RecordMismatch(f.check, t);
         const info = {
           tick: t, check: first.check, detail: first.detail, failures,
           original: {
@@ -1282,4 +1315,41 @@ console.log(`DIFF FUZZ source=${GAME.source} sha256=${shaAfter} unchanged=${sour
 console.log(`DIFF FUZZ cart=${GAME.cart} sha256=${cartDiskSha} wasm=${GAME.wasm} sha256=${wasmSha}`);
 console.log(`DIFF FUZZ summary: runs=${runSummaries.length} ticksPerRun=${runSummaries.map((r) => r.ticks).join(",")} totalTicks=${summary.totals.ticks} samples=${summary.totals.samples} checks=${summary.totals.checks} mismatches=${totalMismatches} wallTimeMs=${wallMs} wallTimeSec=${summary.totals.wallSec}`);
 if (!sourceOk) { console.error("turbo_diff_fuzz: source sha256 changed or does not match pin"); process.exit(2); }
+if (E9) {
+  const chanReport = {};
+  for (const key of ["state", "visual", "ui_text", "audio"]) {
+    const c = e9[key];
+    const available = !(key === "audio");
+    chanReport[key] = {
+      status: !available ? "unavailable" : (c.mismatches === 0 ? "pass" : "fail"),
+      checks: c.checks,
+      mismatches: c.mismatches,
+      firstTick: c.firstTick,
+      detail: c.detail,
+    };
+  }
+  const failedChannels = Object.keys(chanReport).filter((k) => chanReport[k].status === "fail");
+  const e9rep = {
+    tool: "e9_oracle",
+    hostPair: "turbo_original_chromium_vs_lila_js_cart_chromium",
+    leftHost: "original_page_chromium_cdp",
+    rightHost: "lila_js_cart_chromium_cdp",
+    runs: runSummaries.map((r) => ({ id: r.id, seed: r.seed, ticks: r.ticks, samples: r.samples, checks: r.checks, mismatches: r.mismatches })),
+    totals: summary.totals,
+    channels: chanReport,
+    other: { status: e9.other.mismatches === 0 ? "pass" : "fail", checks: e9.other.checks, mismatches: e9.other.mismatches, firstTick: e9.other.firstTick },
+    failedChannels,
+    sabotage: SAB || null,
+    clock: "host-fed non-zero origin + dt pattern (existing E5 shim)",
+    rng: "xorshift32 seeded per run on both sides",
+    pass: failedChannels.length === 0 && e9.other.mismatches === 0,
+  };
+  fs.writeFileSync(path.join(OUT, "e9_oracle.json"), JSON.stringify(e9rep, null, 1));
+  console.log(`E9 ORACLE turbo hostPair=${e9rep.hostPair} runs=${runSummaries.length} ticks=${summary.totals.ticks} samples=${summary.totals.samples} checks=${summary.totals.checks}`);
+  for (const key of ["state", "visual", "ui_text", "audio"]) {
+    const c = chanReport[key];
+    console.log(`E9 ORACLE channel=${key} status=${c.status} checks=${c.checks} mismatches=${c.mismatches} firstTick=${c.firstTick == null ? "none" : c.firstTick} detail=${c.detail}`);
+  }
+  console.log(`E9 ORACLE RESULT ${e9rep.pass ? "PASS" : "FAIL channels=" + failedChannels.join(",")}`);
+}
 process.exit(totalMismatches === 0 ? 0 : 3);
