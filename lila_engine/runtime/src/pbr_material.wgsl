@@ -1,8 +1,11 @@
 // pbr_material.wgsl — B4: the WGSL twin of `runtime/src/pbr_material.zig`.
 //
 // The same full GGX + Schlick + split-sum IBL law, scalar by scalar in the same
-// order: mul/add/div/sqrt only, no pow, no tables, no transcendentals, so every
-// output word matches the Zig reference bit for bit.
+// order: mul/add/div/sqrt only, no pow, no tables, no transcendentals. On
+// SwiftShader every output word is within 2 ULP of the Zig reference (110 of
+// 4,096 words differ by 1..2 ULP, the pinned B4 gate); on Mesa lavapipe the
+// measured bound is 84 ULP / 5.1e-6 relative (docs/B10_SECOND_DRIVER.md).
+// Exact bit agreement depends on the driver's shader compiler.
 //
 // Bindings: 0 cases (24 f32 = 6 vec4 per sample), 1 out (4 u32 per sample),
 //           2 params (p0.x = sample count).

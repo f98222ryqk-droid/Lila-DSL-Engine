@@ -19,8 +19,12 @@
 //! The law is closed-form and integer-free: the FULL GGX distribution with the
 //! Smith height-correlated masking, the Schlick quintic Fresnel (no pow), and
 //! the split-sum IBL with a hemisphere environment. Every operation is
-//! mul/add/div/sqrt in one fixed order so `runtime/src/pbr_material.wgsl`, the
-//! WGSL twin, reproduces the bits exactly. No tables, no transcendentals.
+//! mul/add/div/sqrt in one fixed order, and `runtime/src/pbr_material.wgsl`,
+//! the WGSL twin, follows the same order. Its output agrees within 2 ULP on
+//! SwiftShader (the pinned B4 gate; 110 of 4,096 words differ by 1..2 ULP) and
+//! within 84 ULP / 5.1e-6 relative on Mesa lavapipe (docs/B10_SECOND_DRIVER.md).
+//! Exact bit agreement depends on the driver's shader compiler. No tables, no
+//! transcendentals.
 
 pub const WORDS_IN: usize = 24;
 pub const WORDS_OUT: usize = 4;
