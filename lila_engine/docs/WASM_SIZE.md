@@ -168,6 +168,11 @@ pre_o1=6740292 old_committed=14212595 PASS=11 FAIL=0`,
   (6,487,022 B) are both rejected by the same `check_ceiling` predicate;
   prints `O1 SABOTAGE landed` / `O1 SABOTAGE PROVEN` and exits rc=1.
 
+The V1 Chromium leg needs the Playwright shared-library environment; the gate
+sources `$HOME/.lila_browser_env` before running V1 (and `preflight_playwright.sh`
+installs Playwright/Chromium/libs into the worktree's `build/playwright` when
+they are absent). `LILA_GATE_TMP` can redirect the gate's temp directory.
+
 Full battery also run before accept: `cargo test --release` (461 lib + 195
 bin, 2 ignored), `test_state_gate.sh`, `test_fp_rules.sh`, `render_gate.sh
 --strict`, `freeze_goldens.sh --check`, plus this gate and `--sabotage`.
