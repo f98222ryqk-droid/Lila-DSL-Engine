@@ -21,7 +21,7 @@ the named slice.
 - [x] F6b — direct `i64(fixed)` conversion (truncating Q24.8 to i64, Q32.32 to i64); keep the v54 rule that `i64(1.5)` rejects; gate with `--sabotage`. Day 1. Merged `9116da8`.
 - [ ] F6c — direct dd ↔ Q32.32 conversions; decided: later slice, logged as unsupported until then. Day 3 (optional).
 - [x] O1 — profile the 14.2 MB AOT Wasm; dead-strip unused subsystems (ddmath, Vorbis, Opus, phys3d, NavMesh, unused MATH_EXT); dedupe bridge glue; lock a lower ceiling with 100% parity. Day 3. Merged `dd1c125`.
-- [ ] O2 — wire forge packing and `--soul-opt` into `lilac export`; browser test with assets, audio and frame hashes. Day 3. (blocked: O1)
+- [x] O2 — wire forge packing and `--soul-opt` into `lilac export`; browser test with assets, audio and frame hashes. Day 3. (blocked: O1) Merged `e856a1b`
 - [ ] D1a — LSP: nested symbols, cross-file definition, hover types, completion; expand `test_lsp.sh`. Day 4. (editor tests: Lane C C4)
 - [ ] D2a — Lua dynamic strings in a bounded OutArena pool plus stdlib edge cases; dedicated gate. Day 4.
 - [ ] A7 — C# and Lua interop in one program; importer parity check for glTF/OBJ; gate. Day 4. (blocked: D2a)
