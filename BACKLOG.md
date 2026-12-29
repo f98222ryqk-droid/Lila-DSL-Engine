@@ -15,9 +15,11 @@ the named slice.
 
 ## Lane A — Agent A
 
-- [ ] F5c — ABI v3 conversion matrix (i64/f64/dd/fixed) and two-word memory load/store for globals, entity fields, arrays and pools; extend `test_abi_v3.sh`; Wasm size delta. Day 1. (in flight, engine chat, lands on main)
-- [ ] A0 — control plane bootstrap: `AGENTS.md`, `COORDINATION.md`, `BACKLOG.md`, `lila_engine/scripts/agent_accept.sh`. Day 1.
-- [ ] F6 — dd as source-level function parameters and returns; single-rounded `fmaDD` (Dekker/Veltkamp or TwoProd+TwoSum); 20,000-case mpmath 110-digit oracle; 3-backend differential; `--sabotage` leg. Day 1.
+- [x] F5c — ABI v3 conversion matrix (i64/f64/dd/fixed) and two-word memory load/store for globals, entity fields, arrays and pools; extend `test_abi_v3.sh`; Wasm size delta. Day 1. Merged `0ce13e9` (merge `74c3a49`).
+- [x] A0 — control plane bootstrap: `AGENTS.md`, `COORDINATION.md`, `BACKLOG.md`, `lila_engine/scripts/agent_accept.sh`. Day 1. Merged `e5b96fb`.
+- [ ] F6 — dd as source-level function parameters and returns; single-rounded `fmaDD` (Dekker/Veltkamp or TwoProd+TwoSum); 20,000-case mpmath 110-digit oracle; 3-backend differential; `--sabotage` leg. Day 1. (in flight, engine chat on branch `agent/F6`)
+- [ ] F6b — direct `i64(fixed)` conversion (truncating Q24.8 to i64, Q32.32 to i64); keep the v54 rule that `i64(1.5)` rejects; gate with `--sabotage`. Day 1. (blocked: F6; Sanad approved the decision on Dec 28)
+- [ ] F6c — direct dd ↔ Q32.32 conversions; decided: later slice, logged as unsupported until then. Day 3 (optional).
 - [ ] O1 — profile the 14.2 MB AOT Wasm; dead-strip unused subsystems (ddmath, Vorbis, Opus, phys3d, NavMesh, unused MATH_EXT); dedupe bridge glue; lock a lower ceiling with 100% parity. Day 3. (blocked: F6)
 - [ ] O2 — wire forge packing and `--soul-opt` into `lilac export`; browser test with assets, audio and frame hashes. Day 3. (blocked: O1)
 - [ ] D1a — LSP: nested symbols, cross-file definition, hover types, completion; expand `test_lsp.sh`. Day 4. (editor tests: Lane C C4)
@@ -27,7 +29,7 @@ the named slice.
 
 ## Lane B — Agent B
 
-- [ ] B1 — WGSL twin for the CSS/SDF mesh path; zero code mismatches vs the reference; gate. Day 2.
+- [x] B1 — WGSL twin for the CSS/SDF mesh path; zero code mismatches vs the reference; gate. Day 2.
 - [ ] B2 — WGSL twin for terrain; zero code mismatches vs the reference; gate. Day 2.
 - [ ] B3 — particle tilemap/collider bounce-kill in OutArena; gate. Day 2. (blocked: D2a lock only on Lua files; no file overlap)
 - [ ] B4 — PBR material: full GGX specular and IBL twin parity; frame-hash gate. Day 3.
@@ -38,7 +40,7 @@ the named slice.
 
 ## Lane C — Agent C
 
-- [ ] V2 — fix `test_casters.sh`, `v62_negtest.sh`, `test_lsp.sh` timeout/race and the `wgsl_tools` preflight; unified parallel gate runner with summary and timings; all 161 gates pass. Day 2.
+- [x] V2 — fix `test_casters.sh`, `v62_negtest.sh`, `test_lsp.sh` timeout/race and the `wgsl_tools` preflight; unified parallel gate runner with summary and timings; all 161 gates pass. Day 2.
 - [ ] V1 — full `.libyte` execution end to end in Node and Playwright Chromium via `wasm.zig`; wyhash parity against the native runner; `test_wasm_libyte_e2e.sh` with 10 or more carts, 0 mismatches, 1-bit flip sabotage leg. Day 2.
 - [ ] V3 — ARM64 FPCR audit in `fpenv.zig` vs MXCSR `0x1F80`; QEMU/CI ARM64 leg; canonical NaN on ARM64; gate script or cross-build ready if QEMU cannot be installed (name the hardware run as not verified). Day 2.
 - [ ] O3 — `.lilacache/` content-hash cache for wav fit, glTF, NavMesh and WGSL validate; benchmark on a multi-asset scene; bit-identical vs clean build. Day 3.
@@ -52,9 +54,9 @@ the named slice.
 
 ## Day map
 
-- Day 1 (Dec 29): A0, F5c, F6 | B: reads docs, starts B1 | C: V2, then V1.
+- Day 1 (Dec 29): A0, F5c, F6, F6b | B: reads docs, starts B1 | C: V2, then V1.
 - Day 2 (Dec 30): V3 | B1, B2, B3.
-- Day 3 (Dec 31): O1, O2, O3 | B4, B5.
+- Day 3 (Dec 31): O1, O2, O3, F6c | B4, B5.
 - Day 4 (Jan 1): D1a, D2a, A7, A8 | B6, B7 | C4, C5.
 - Day 5 (Jan 2): C6, C7 | B8.
 - Day 6 (Jan 3): C8, C9.
