@@ -25,7 +25,7 @@ the named slice.
 - [x] D1a — LSP: nested symbols, cross-file definition, hover types, completion; expand `test_lsp.sh`. Day 4. (editor tests: Lane C C4) Merged `22bdb5a`
 - [x] D2a — Lua dynamic strings in a bounded OutArena pool plus stdlib edge cases; dedicated gate. Day 4. Merged `178b28a`
 - [x] A7 — C# and Lua interop in one program; importer parity check for glTF/OBJ; gate. Day 4. Merged `3701827`.
-- [ ] A8 — frontend check: AI-directed code generation path uses the same verifier and gates; record any gap as a new slice. Day 4.
+- [x] A8 — frontend check: AI-directed code generation path uses the same verifier and gates; record any gap as a new slice. Day 4. Merged `7a794ee`.
 
 ## Lane B — Agent B
 

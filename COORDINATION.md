@@ -17,4 +17,3 @@ Claim format (one row, same fields everywhere):
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
 
-| A8 | agent/A8 | Agent-A | IN_PROGRESS | lila_engine/compiler/src/main.rs, lila_engine/compiler/src/lila_ssa.rs, lila_engine/compiler/src/lib.rs, lila_engine/compiler/src/front/**, lila_engine/scripts/test_A8_codegen_verifier.sh, lila_engine/scripts/gen_A8_probes.py, lila_engine/tests/a8/**, lila_engine/docs/AI_CODEGEN_GATE_A8.md, lila_engine/WORKLOG.md |
