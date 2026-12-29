@@ -2329,3 +2329,79 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
     FMA oracle; fromString is dd-arithmetic-rounded (fixed-point round-trip
     stable) not proven correctly rounded vs mpmath for all arbitrary decimals;
     cost numbers are noisy shared-VM medians; no F4 64-bit cell stack widening.
+
+## F4 64-bit cell stack widening (2026-12-28)
+
+- **ABI v3**: VM stack cells, frame locals and `ret_val` are now `u64`
+  (`Frame` 264 B: ret_pc 0, fn_idx 4, locals 8; `State` prefix offsets stack 0,
+  sp 4096, frames 4104, fp 12552, pc 12556, ret_val 12560; `LilaState` size
+  12568). `ret_hi` removed. Comptime size/offset asserts added in `vm.zig` and
+  mirrored in `lila_aot_bridge.zig`; `lila_aot_runtime.h` declares uint64_t
+  stack/locals/ret_val with the same offsets. Updated C + LLVM AOT emitters
+  (single wide-cell f64/i64, dd two wide cells hi then lo, `SEL_W` width 1 for
+  scalar wide / 4 for vec4fixed, memory images keep two 32-bit words) and the
+  Wasm AOT path. New extended opcode `PUSH64` (0xFE12, `pool_u16`, reads two
+  adjacent pool u32 words lo then hi) added through `spec/render_spec.toml`
+  and `cargo build`-generated files; any extended opcode emits wire v20, so
+  unit tests that pinned pre-v20 versions for wide carts now expect 20.
+  `wire_min_ver` table unchanged (no bump row needed).
+- **Deleted 32-bit split workarounds**: `__ret64` hidden array + `ret64` build
+  report/forge channel, `#hi_<name>` locals, `hi_arena`/hidden tables
+  hi arrays and `ret_arr`/`ret_slot`/`wide_baked` runtime-table fields,
+  old `mk64`/two-cell push/pop splits in VM f64/i64/dd helpers, C/LLVM pair
+  packing for wide stack values, and stale `ret64_slot` test context lines.
+  Grep on compiler/src + runtime/src: `__ret64` 0 code refs (2 historical
+  comments), `#hi_` 0, `hi_arena` 0. Memory/global/array/entity formats still
+  pack f64/i64 as two 32-bit words (not a stack split) and `__ret128` stays
+  only for 4-lane vec4fixed.
+- **dd simplification**: dd slot order documented once in `vm.zig` (hi cell
+  then lo cell on top; `DD{hi,lo}` size/offset asserts kept); `popDD/pushDD`
+  now pop/push two wide cells directly, replacing four 32-bit cell pack/unpack
+  (all 15 dd helpers one-line direct calls). `tables.zig` MINE trailer windows
+  are 4 x u64 (32 B), TBL1 keys/values are u64 cells, runtime probe returns
+  `u64` and hidden hi-arena allocation/sync code is gone. Core five files
+  (`vm.zig`, `tables.zig`, `codegen.rs`, `cbackend.rs`, `llvm_backend.rs`)
+  net -314 lines (700 insertions / 1,014 deletions).
+- **New proof gate** `scripts/test_abi_v3.sh`: comptime size/offset asserts,
+  old-workaround grep, `tests/abi_v3/probe.lila` passing i64/f64 through LILA
+  fn params/returns and dd through C-AOT helper ABI, VM == C AOT == LLVM AOT
+  identity and exact dd stdout (`dd 1.428571428571428571428571428571e-01`),
+  plus 3 corruption legs (i64 high32 dropped, f64 bit32 flipped, dd low cell
+  dropped), each asserted landed then failing run_diff rc=1. PASS 15 checks,
+  3/3 legs landed+killed. `scripts/f4_speed.py` added for before/after pairs.
+- **Speed before/after** (`scripts/f4_speed.py`, old F3 runner+compiler vs F4
+  runner+compiler, same source per side, 300,000 iters, 5 interleaved pairs
+  alternating order, noisy shared VM): i64 mix old 189.65 -> new 162.21 ns/op
+  (new/old 0.855x, -14.5%; pair deltas -14.5,-15.2,-14.0,-14.0,+13.0% — one
+  noisy pair); dd add 245.01 -> 224.44 (-8.4%; -8.7,-7.2,-12.2,-6.2,-8.8%);
+  dd mul 318.08 -> 302.03 (-5.0%; -7.8,-12.0,+5.1,-9.5,+2.9%);
+  dd div 748.52 -> 673.32 (-10.0%; -10.0,-12.7,-14.7,-1.9,-3.7%);
+  dd sqrt 582.55 -> 564.43 (-3.1%; -4.9,-3.9,+3.3,-2.8,-2.2%).
+- **Wasm size** (ReleaseSmall simd128): DD_KERNELS off/default **1,173,527 B**
+  (sha256 d7cf1a8b0fa042baf8a42d405a48729a2c07a0c7a76d240c93beb18c99f9ae5e,
+  same in web/ and runtime/), on **1,179,572 B** (+6,045 B; F3 was +10,701 B).
+  vs F3 baseline off 1,179,795 B -> -6,268 B; dd-on 1,190,496 -> -10,924 B
+  (former `__ret64`/`hi_arena` workaround paths deleted from source).
+  FP_NATIVE on 1,173,527 B / off 1,190,259 B (+16,732 B); F2_KERNELS on
+  1,173,527 / off 1,128,646 (+44,881 B). Fresh SIMD Wasm build matches tracked
+  blobs byte-for-byte; `node scripts/wasm_abi_test.mjs`: 241 passed / 0 failed.
+- **Gates green**: `cargo test --release` 461 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN (mosaic 26/26); `test_fp_native.sh`
+  PASS 4,000,000 comparisons 0 mismatches, sabotage ftz 133131 / nan 2426 /
+  swap 60125 mismatches; `test_fmathex.sh` PASS 34/34 <=0.5 ULP, 5/5 sabotage;
+  `test_fmathex_speed.sh` PASS 1,173,527/1,128,646 map, interleaved median
+  238.6 vs 79.7 ms = 3.00x, pair delta median +137.0 ms; `test_ddmath.sh`
+  PASS accuracy 5x20,000 0 mismatch, string 307 cases, backend identity
+  100,000 lines / 180,000 Wasm calls 0 mismatches, 3/3 sabotage; dd gate cost
+  run add 201.46 vs 102.58 ns/op (1.96x), mul 269.73 vs 100.33 (2.69x), div
+  640.28 vs 101.47 (6.31x), sqrt 542.52 vs 96.59 (5.62x); ABI v3 gate PASS.
+  Goldens 124 files zero drift; no golden/snapshot re-recorded; no shell gate
+  text assertion changed. Fixed one F4 C-AOT compile bug found by ddmath:
+  `DD_FROM_F64`/`DD_FROM_I64` snippet local shadowed the `const int32_t a`
+  opcode operand (renamed `av`); no golden moved.
+- **NOT VERIFIED**: ARM64 execution (FPCR cross-build only in fp_native);
+  full engine Wasm execution of a `.libyte` cart in node/browser (only shared
+  Wasm kernel surfaces in node and `wasm_abi_test.mjs` 241/0 ran); dd returns
+  and source-level dd params remain unsupported by the checker as before;
+  speed is noisy x86_64 shared-VM medians with one adverse pair each.

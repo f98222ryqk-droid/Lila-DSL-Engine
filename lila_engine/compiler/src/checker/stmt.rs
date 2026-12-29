@@ -1370,13 +1370,9 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
                 Some(VT::Int) if evt == VT::Int => Ok(()),
                 Some(VT::Bool) if evt == VT::Bool => Ok(()),
                 Some(VT::Ang) if matches!(evt, VT::Ang | VT::Int) => Ok(()),
-                // v23.6: f64 returns are SUPPORTED — the result rides the
-                // baked `__ret64` table (the ret register stays one 32-bit
-                // cell): the fn's return stores (lo, hi) into its slot and
-                // the call site loads the pair right after the call. The
-                // inferred type is the contract and f64 unifies only with
-                // f64 (it mixes with nothing) — so the expression must
-                // already be f64 here; cast with f64() if needed.
+                // F4 ABI v3: f64/i64/u64 returns ride the 64-bit ret
+                // register directly. The inferred type is the contract and
+                // f64 unifies only with f64; cast with f64() if needed.
                 // v93 F32 RETURNS: binary32 rides the same one-cell ret
                 // register as fixed/int (the front's `number` functions are
                 // f32). It mixes with nothing, so the expression must
@@ -1387,10 +1383,9 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
                 Some(VT::F64) if evt == VT::F64 => Ok(()),
                 Some(VT::F64) => Err(format!("line {}: fn '{}' returns f64 — every return expression in an f64 fn must be f64 (f64 mixes with nothing); got {:?}",
                     crate::diag::cur_pos(), f.name, evt)),
-                // v54: i64/u64 returns ride the SAME __ret64 channel (the
-                // slot is a raw two-cell plane; the bits are opaque). The
-                // inferred type is the contract and each mixes with itself
-                // only — the return expression must already carry it.
+                // v54/F4: i64/u64 returns ride the same 64-bit ret
+                // register. Each mixes with itself only — the return
+                // expression must already carry it.
                 Some(VT::I64) if evt == VT::I64 => Ok(()),
                 Some(VT::I64) => Err(format!("line {}: fn '{}' returns i64 — every return expression must be i64 (i64 mixes with nothing); got {:?}",
                     crate::diag::cur_pos(), f.name, evt)),

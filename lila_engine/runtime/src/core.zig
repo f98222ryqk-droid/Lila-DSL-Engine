@@ -1813,6 +1813,7 @@ pub const OP_F64_COS: u16 = 0xFE10;
 // id rides the instruction's `a` field; see the secondary switch in vm.zig,
 // cbackend.rs and llvm_backend.rs. Keep in sync with compiler/src/codegen.rs.
 pub const OP_MATH_EXT: u16 = 0xFE11;
+pub const OP_PUSH64: u16 = 0xFE12; // F4: pool_u16 -> one 64-bit cell (two pool u32 words: lo, hi)
 pub const MATH_F64_FMA: i32 = 0;
 pub const MATH_F32_MIN: i32 = 1;
 pub const MATH_F32_MAX: i32 = 2;
@@ -2148,6 +2149,7 @@ pub fn opName(op: u16) ?[]const u8 {
         OP_MESH_TILE => "MESH_TILE",
         OP_PUSH_S8 => "PUSH_S8",
         OP_PUSH_POOL => "PUSH_POOL",
+        OP_PUSH64 => "PUSH64",
         OP_LD_LOCAL => "LD_LOCAL",
         OP_ST_LOCAL => "ST_LOCAL",
         OP_LD_GLBL => "LD_GLBL",

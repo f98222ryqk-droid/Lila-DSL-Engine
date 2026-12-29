@@ -114,7 +114,7 @@ impl TierPurityReport {
 /// v23.6 TIER FLIP: `VT::F64` is now **Tier-0**. The full f64 runtime path
 /// landed across v23.1–v23.6 (softfloat binary64, the 0xA0–0xB0 opcodes,
 /// wide arrays/params/globals/entity fields, f64 pool fields on the v7 wire
-/// format, and baked-table f64 returns via `__ret64`), and both AOT
+/// format, and wide f64/i64/u64 returns via the 64-bit ret register), and both AOT
 /// backends lower the f64 family natively (as calls to the bridge's
 /// exported softfloat helpers — bit-identical to the interpreter by
 /// construction). f64-touching functions therefore compile natively:
@@ -597,7 +597,6 @@ mod tests {
             sprites: vec![], music: vec![], sfx: vec![], anims: vec![],
             entities: vec![], globals: vec![], globals_bits: 0, arrays: vec![], baked: vec![],
             pools: vec![], dicts: vec![], typed_fields: vec![], fns,
-            ret64_slot: vec![],
             ret128_slot: vec![],
             tables: vec![], fsms: vec![],
             ent_index: HashMap::new(), global_index: HashMap::new(),
@@ -842,7 +841,7 @@ mod tests {
 
     #[test]
     fn test_f64_return_stays_tier0() {
-        // v23.6: a fn that returns f64 rides the baked __ret64 table and
+        // F4 ABI v3: a fn that returns f64 rides the 64-bit ret register and
         // compiles NATIVELY (Tier-0) in both AOT backends.
         let ctx = minimal_ctx(vec![
             FnInfo {

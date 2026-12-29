@@ -180,7 +180,7 @@ fn pure_value(e: &Expr) -> bool {
 }
 
 /// Value class via the checker's schema: 0=bool, 1=int, 2=fixed/angle,
-/// 3=f64 (TWO cells, v23.7). Returns None when the class can't be proven
+/// 3=scalar wide f64/i64/u64 (ONE 64-bit cell, F4). Returns None when the class can't be proven
 /// (rewrite skipped).
 fn value_class(ctx: &Ctx, e: &Expr, fi: usize) -> Option<u8> {
     let class_of_vt = |vt: &VT| -> Option<u8> {
@@ -189,13 +189,12 @@ fn value_class(ctx: &Ctx, e: &Expr, fi: usize) -> Option<u8> {
             VT::Int => Some(1),
             // Ang is fixed-format at VM level — bit-compatible with Fixed
             VT::Fixed | VT::Ang => Some(2),
-            // v23.7: f64 selects ride OP_SEL_W (a=2) — the 2-cell branchless
-            // path. f64 arithmetic in the arms is trap-free IEEE (and Div/
-            // Mod stay excluded by purity anyway), so the diamond rewrite is
-            // sound exactly as for the 1-cell classes.
+            // F4: scalar wide selects ride OP_SEL_W (a=1) — one 64-bit cell.
+            // f64 arithmetic in the arms is trap-free IEEE (and Div/Mod stay
+            // excluded by purity anyway), so the rewrite is sound.
             VT::F64 => Some(3),
-            // v54: i64/u64 selects ride the SAME OP_SEL_W (a=2) 2-cell
-            // branchless path as f64 — trap-free wrap-defined arithmetic.
+            // v54/F4: i64/u64 selects ride the SAME OP_SEL_W (a=1) wide
+            // path as f64 — trap-free wrap-defined arithmetic.
             VT::I64 | VT::U64 => Some(3),
             // v23.7 Task 13 M2: whole-vector entity/global field stores are
             // live, so a vec4fixed diamond target CAN be assigned — the arms
@@ -209,7 +208,7 @@ fn value_class(ctx: &Ctx, e: &Expr, fi: usize) -> Option<u8> {
         Expr::IntLit(_) => Some(1),
         Expr::FixLit(_) => Some(2),
         Expr::F64Lit(_) => Some(3),
-        Expr::I64Lit(_) | Expr::U64Lit(_) => Some(3), // v54: the 2-cell SEL_W class
+        Expr::I64Lit(_) | Expr::U64Lit(_) => Some(3), // v54/F4: the wide SEL_W class
         Expr::BoolLit(_) => Some(0),
         // v23.7 Task 13: the vec4fixed value builtins are pure stack-
         // immediate arithmetic (the same set the table purity gate

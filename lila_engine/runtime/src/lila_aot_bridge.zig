@@ -88,26 +88,38 @@ comptime {
 pub const LilaFrame = extern struct {
     ret_pc: u32,
     fn_idx: u32,
-    locals: [vm.MAX_LOCALS]i32,
+    locals: [vm.MAX_LOCALS]u64,
 };
 
 /// C view of the interpreter state. v23.5 ABI v2: this is a PREFIX of
 /// vm.State (same fields, same order, extern layout both sides) — not a
 /// copy. Comptime asserts below fail the build if the layouts drift.
 pub const LilaState = extern struct {
-    stack: [vm.STACK_SIZE]i32,
+    stack: [vm.STACK_SIZE]u64,
     sp: u32,
     frames: [vm.MAX_FRAMES]LilaFrame,
     fp: u32,
     pc: u32,
-    ret_val: i32,
+    ret_val: u64,
 };
 
 comptime {
-    // ---- ABI v2 layout contract: LilaState is a prefix of vm.State ----
+    // ---- F4 ABI v3 layout contract: LilaState is a prefix of vm.State ----
+    if (@sizeOf(LilaFrame) != 264) @compileError("LilaFrame ABI v3 size != 264");
     if (@sizeOf(LilaFrame) != @sizeOf(vm.Frame))
         @compileError("LilaFrame != vm.Frame — the C frame ABI drifted");
-    if (@offsetOf(LilaState, "sp") != @offsetOf(vm.State, "sp") or
+    if (@offsetOf(LilaFrame, "ret_pc") != 0) @compileError("LilaFrame.ret_pc offset");
+    if (@offsetOf(LilaFrame, "fn_idx") != 4) @compileError("LilaFrame.fn_idx offset");
+    if (@offsetOf(LilaFrame, "locals") != 8) @compileError("LilaFrame.locals offset");
+    if (@offsetOf(LilaState, "stack") != 0) @compileError("LilaState.stack offset");
+    if (@offsetOf(LilaState, "sp") != 4096) @compileError("LilaState.sp offset");
+    if (@offsetOf(LilaState, "frames") != 4104) @compileError("LilaState.frames offset");
+    if (@offsetOf(LilaState, "fp") != 12552) @compileError("LilaState.fp offset");
+    if (@offsetOf(LilaState, "pc") != 12556) @compileError("LilaState.pc offset");
+    if (@offsetOf(LilaState, "ret_val") != 12560) @compileError("LilaState.ret_val offset");
+    if (@sizeOf(LilaState) != 12568) @compileError("LilaState ABI v3 size != 12568");
+    if (@offsetOf(LilaState, "stack") != @offsetOf(vm.State, "stack") or
+        @offsetOf(LilaState, "sp") != @offsetOf(vm.State, "sp") or
         @offsetOf(LilaState, "frames") != @offsetOf(vm.State, "frames") or
         @offsetOf(LilaState, "fp") != @offsetOf(vm.State, "fp") or
         @offsetOf(LilaState, "pc") != @offsetOf(vm.State, "pc") or
@@ -420,7 +432,7 @@ export fn lila_for_mask_bgn(st: *LilaState, slot: i32, type_base: i32, mask: u32
     const s = vm.statePtr();
     const pre = s.itr;
     if (s.sp < vm.STACK_SIZE) {
-        s.stack[s.sp] = @bitCast(mask);
+        s.stack[s.sp] = @as(u64, mask);
         s.sp += 1;
     }
     vm.dispatch(c.OP_FOR_MASK_BGN, slot, type_base, 0, pc + 1);
@@ -2185,7 +2197,7 @@ export fn lila_f64_fmod(a: u64, b: u64) u64 { return c.canonF64(fm2.f64_fmod(a, 
 test "bridge ABI mirrors are structurally sound" {
     // The decoded-stream view must alias the image exactly.
     try std.testing.expectEqual(@sizeOf(LilaInstr), c.INSTR_SIZE);
-    try std.testing.expectEqual(@sizeOf(LilaState), 512 * 4 + 4 + 32 * (8 + 128) + 4 + 4 + 4);
+    try std.testing.expectEqual(@sizeOf(LilaState), 512 * 8 + 4 + 4 + 32 * (8 + 256) + 4 + 4 + 8);
     // The engine services this bridge re-implements must exist at the exact
     // names the opcode handlers call (compile-time linkage check).
     _ = c.sinA;

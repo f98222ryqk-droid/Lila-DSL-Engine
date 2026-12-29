@@ -1,0 +1,51 @@
+// F4 ABI v3 probe: i64, f64 and double-double values cross the ABI as 64-bit
+// cells. i64/f64 cross the LILA function ABI (params/returns); dd crosses the
+// C-AOT bridge helper ABI as two wide cells per pair (hi, lo). The probe runs
+// once in update() so the AOT pass really executes the compiled fns (init runs
+// before lila_aot_install in the differential host). i64/f64 results are saved
+// in globals and compared with plain VM references; the dd result is printed
+// (VM stdout vs C/LLVM AOT stdout must be byte-identical).
+game { title: "ABIV3"  width: 64  height: 64 }
+
+global {
+  done: fixed = 0.0
+  gi: i64
+  gf: f64
+  ri: i64
+  rf: f64
+  ok: fixed = 0.0
+}
+
+// one wide u64 cell in, one wide u64 cell out (i64 add with both halves hot)
+fn mix_i64(x: i64) {
+  return (x * 3i64 + 0x1111111111111111i64) ^ 0x0123456789ABCDEFi64;
+}
+
+// one wide f64 cell in, one wide f64 cell out (IEEE binary64 result)
+fn mix_f64(x: f64) {
+  return x * 1.25d + 0.5d;
+}
+
+fn init() { }
+
+fn update() {
+  if (done == 0.0) {
+    done = 1.0;
+    let a = 1234605616436508552i64; // 0x1122334455667788
+    let f = 3.141592653589793d;
+    let x = 1.0dd / 3.0dd;
+    let y = 2.0dd / 7.0dd;
+    // references: plain VM expressions, no ABI crossing
+    ri = (a * 3i64 + 0x1111111111111111i64) ^ 0x0123456789ABCDEFi64;
+    rf = f * 1.25d + 0.5d;
+    // ABI crossings: function params/returns (i64/f64) and dd helper calls
+    gi = mix_i64(a);
+    gf = mix_f64(f);
+    if (gi == ri) { ok = ok + 1.0; }
+    if (gf == rf) { ok = ok + 1.0; }
+    let z = x * y + x - y;
+    print(z);
+  }
+}
+
+fn draw() { }

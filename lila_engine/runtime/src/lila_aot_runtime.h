@@ -4,7 +4,7 @@
  *
  * This header is the C-side contract for `lilac aot` output. It declares:
  *   - LilaState: the C view of the live interpreter state (vm.zig::State
- *     prefix — ABI v2 shared state, no mirror copying)
+ *     prefix — ABI v3 shared state, 64-bit stack cells, no mirror copying)
  *   - The runtime symbols the AOT code reads (lila_globals, lila_pool, etc.)
  *   - The runtime helper functions the AOT code calls (lila_sin, lila_dist,
  *     lila_draw, etc. — the full C ABI surface)
@@ -27,23 +27,26 @@ extern "C" {
 #endif
 
 /* ---- LilaState: the C VIEW of the live interpreter state (vm.zig::State)
- * v23.5 ABI v2: LilaState is a layout PREFIX of vm.State (extern struct,
- * comptime-asserted on the Zig side). AOT functions take a `LilaState*`
+ * F4 ABI v3: stack cells, locals and ret_val are uint64_t (one VM cell holds
+ * an i64/f64; a double-double uses two wide cells, hi then lo on top).
+ * LilaState is a layout PREFIX of vm.State (extern struct, comptime-asserted
+ * on the Zig side; offsets: stack 0, sp 4096, frames 4104, fp 12552, pc 12556,
+ * ret_val 12560; Frame: ret_pc 0, fn_idx 4, locals 8, size 264; total 12568). AOT functions take a `LilaState*`
  * that IS the live interpreter state pointer (see lila_state_ptr) — reads
  * and writes land directly on the interpreter with NO mirror copying.
  * The pointer a compiled fn receives is exactly lila_state_ptr().
  */
 typedef struct {
-    int32_t  stack[512];
+    uint64_t stack[512];
     uint32_t sp;
     struct {
         uint32_t ret_pc;
         uint32_t fn_idx;
-        int32_t  locals[32];
+        uint64_t locals[32];
     } frames[32];
     uint32_t fp;
     uint32_t pc;
-    int32_t  ret_val; /* v17 threadlocal return register */
+    uint64_t ret_val; /* v17 return register, F4 ABI v3 wide cell */
 } LilaState;
 
 /* ---- Decoded instruction stream (mirrors core.zig::iOp/iA/iB/iC) ----

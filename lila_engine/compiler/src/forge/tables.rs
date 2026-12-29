@@ -63,7 +63,7 @@ pub struct MinedFn {
     /// v23.7 Gate C: DISTINCT observed arg-cell windows (up to 64) — the
     /// value-list domain an f64-param promotion enumerates. Empty when the
     /// MINE file predates the trailer.
-    pub vals: Vec<[i32; 4]>,
+    pub vals: Vec<[u64; 4]>,
     /// cells per recorded window (0 = none)
     pub val_cells: u8,
 }
@@ -100,21 +100,21 @@ pub fn parse_mine(bytes: &[u8]) -> Result<MineFile, String> {
             hi[a] = i32::from_le_bytes(bytes[p + 4..p + 8].try_into().unwrap());
             p += 16;
         }
-        // v23.7 Gate C trailer: u8 n_vals, then n_vals x 4xi32 windows.
-        // Absent in pre-v23.7 MINE files — tolerated (empty list).
-        let mut vals: Vec<[i32; 4]> = Vec::new();
+        // F4 ABI v3 trailer: u8 n_vals, then n_vals x 4 x u64 windows
+        // (32 bytes each; one 64-bit cell per scalar wide arg).
+        let mut vals: Vec<[u64; 4]> = Vec::new();
         if p < bytes.len() {
             let nv = bytes[p] as usize;
             p += 1;
             for _ in 0..nv {
-                if p + 16 > bytes.len() {
+                if p + 32 > bytes.len() {
                     return Err(bad("truncated value-list window"));
                 }
-                let mut w = [0i32; 4];
+                let mut w = [0u64; 4];
                 for k in 0..4 {
-                    w[k] = i32::from_le_bytes(bytes[p + k * 4..p + k * 4 + 4].try_into().unwrap());
+                    w[k] = u64::from_le_bytes(bytes[p + k * 8..p + k * 8 + 8].try_into().unwrap());
                 }
-                p += 16;
+                p += 32;
                 vals.push(w);
             }
         }
@@ -420,12 +420,10 @@ pub const MAX_ENTRIES_TOTAL: u64 = 65536;
 ///
 /// `fn_table` is the CARTRIDGE fn table (name, nparams) in wire order — the
 /// same order codegen emitted records in, so index i here IS fn_idx i there.
-/// `ret64` is the baked-table f64 return channel (array id + per-fn slots);
-/// an f64-returning fn is tableable since v23.6 — its (lo, hi) result pair
-/// rides `__ret64[slot]` on BOTH the real-call path and the probe-hit path,
-/// so the hashed image stays bit-identical (see tables.zig).
+/// F4: wide scalar returns ride the 64-bit ret register, so every valued
+/// pure fn is tableable via the single ret_val cell (no hidden return array).
 /// `mine` is the optional empirical-domain file.
-pub fn plan(prog: &Program, fn_table: &[(String, u8)], ret64: Option<&(u16, Vec<Option<u16>>)>, ret128: Option<&(u16, Vec<Option<u16>>)>, mine: Option<&MineFile>) -> Vec<TablePlan> {
+pub fn plan(prog: &Program, fn_table: &[(String, u8)], ret128: Option<&(u16, Vec<Option<u16>>)>, mine: Option<&MineFile>) -> Vec<TablePlan> {
     let purity = purity_fixpoint(prog);
     // name -> cartridge index (post-synth prog.fns order == ctx.fns order ==
     // cartridge records order; the same order BuildReport captured)
@@ -469,7 +467,8 @@ pub fn plan(prog: &Program, fn_table: &[(String, u8)], ret64: Option<&(u16, Vec<
         for (_, pt) in params {
             match pt {
                 crate::ast::Ty::F64 => {
-                    param_cells += 2;
+                    // F4 ABI v3: one f64 param = ONE 64-bit cell.
+                    param_cells += 1;
                     has_wide_param = true;
                 }
                 _ => param_cells += 1,
@@ -477,7 +476,7 @@ pub fn plan(prog: &Program, fn_table: &[(String, u8)], ret64: Option<&(u16, Vec<
         }
         if has_wide_param {
             let mine_fn = mine_of.get(&fi);
-            let vals: Vec<[i32; 4]> = mine_fn.map(|m| m.vals.clone()).unwrap_or_default();
+            let vals: Vec<[u64; 4]> = mine_fn.map(|m| m.vals.clone()).unwrap_or_default();
             if vals.is_empty() {
                 out.push(TablePlan {
                     fn_idx: fi,
@@ -507,46 +506,27 @@ pub fn plan(prog: &Program, fn_table: &[(String, u8)], ret64: Option<&(u16, Vec<
             }
             total += entries;
             let spot_verify = entries <= 512;
-            // the ret trailer: same __ret64 channel as the range path — an
-            // f64-param fn may ALSO return f64 (the fully general shape).
-            let ret_slot: Option<u16> = ret64.as_ref().and_then(|(_, slots)| slots.get(fi as usize).copied().flatten());
-            let ret_wide = ret_slot.is_some();
-            let (ret_arr, ret_slot) = if ret_wide {
-                match ret64.as_ref() {
-                    Some((arr, _)) => (*arr, ret_slot.unwrap_or(0)),
-                    None => {
-                        out.push(TablePlan {
-                            fn_idx: fi,
-                            name: f.name.clone(),
-                            n_args: n_args as u8,
-                            lo: [0; 2],
-                            hi: [0; 2],
-                            entries,
-                            status: TableStatus::Skipped("f64 return without a __ret64 slot (a lilac bug — please report)"),
-                            payload: Vec::new(),
-                        });
-                        continue;
-                    }
-                }
-            } else { (0u16, 0u16) };
+            // F4: returns are 64-bit cells in the normal ret register, so the
+            // old ret64 trailer is retired (zeros kept for wire compatibility).
+            let (ret_wide, ret_arr, ret_slot) = (false, 0u16, 0u16);
             // keys: the distinct windows truncated to the declared param
             // cell count, sorted CELL-WISE LEXICOGRAPHIC as whole windows
             // (the probe's binary search MUST see exactly this order — a
             // flat sort would scatter the cells of each window).
             let kc = param_cells.min(4);
-            let mut ws: Vec<[i32; 4]> = vals.iter().map(|w| {
-                let mut t = [0i32; 4];
+            let mut ws: Vec<[u64; 4]> = vals.iter().map(|w| {
+                let mut t = [0u64; 4];
                 t[..kc].copy_from_slice(&w[..kc]);
                 t
             }).collect();
-            ws.sort(); // [i32; 4] orders lexicographically; padded tail is consistent
-            let mut keys: Vec<i32> = Vec::with_capacity(ws.len() * kc);
+            ws.sort(); // [u64; 4] orders lexicographically; padded tail is consistent
+            let mut keys: Vec<u64> = Vec::with_capacity(ws.len() * kc);
             for w in &ws {
                 for k in 0..kc {
                     keys.push(w[k]);
                 }
             }
-            let mut p = Vec::with_capacity(8 + f.name.len() + keys.len() * 4);
+            let mut p = Vec::with_capacity(8 + f.name.len() + keys.len() * 8);
             p.push(f.name.len() as u8);
             p.extend_from_slice(f.name.as_bytes());
             p.extend_from_slice(&fi.to_le_bytes());
@@ -674,31 +654,6 @@ pub fn plan(prog: &Program, fn_table: &[(String, u8)], ret64: Option<&(u16, Vec<
         // spot-verify small tables on first hits (defense in depth on top of
         // the compile-time purity proof — see FORGE.md)
         let spot_verify = entries <= 512;
-        // v23.6: f64-return fns ride the baked __ret64 table — the payload
-        // carries (ret_wide, ret_arr, ret_slot) so the runtime's bake reads
-        // the pair and every probe hit rewrites it (hash-neutral: the real
-        // call writes the same cells). A fn returns f64 IFF the checker gave
-        // it a __ret64 slot (the AST has no ret annotations — inference is
-        // checker-side; the slots ARE the fact).
-        let ret_slot: Option<u16> = ret64.as_ref().and_then(|(_, slots)| slots.get(fi as usize).copied().flatten());
-        let ret_wide = ret_slot.is_some();
-        let (ret_arr, ret_slot) = if ret_wide {
-            match ret64.as_ref() {
-                Some((arr, _)) => (*arr, ret_slot.unwrap_or(0)),
-                None => {
-                    out.push(TablePlan {
-                        fn_idx: fi,
-                        name: f.name.clone(),
-                        n_args: n_args as u8,
-                        lo, hi,
-                        entries,
-                        status: TableStatus::Skipped("f64 return without a __ret64 slot (a lilac bug — please report)"),
-                        payload: Vec::new(),
-                    });
-                    continue;
-                }
-            }
-        } else { (0u16, 0u16) };
         let mut p = Vec::with_capacity(8 + f.name.len());
         p.push(f.name.len() as u8);
         p.extend_from_slice(f.name.as_bytes());
@@ -709,12 +664,12 @@ pub fn plan(prog: &Program, fn_table: &[(String, u8)], ret64: Option<&(u16, Vec<
             p.extend_from_slice(&hi[a].to_le_bytes());
         }
         p.push(spot_verify as u8);
-        // v23.6 appended trailer: ret_wide u8, ret_arr u16, ret_slot u16.
-        // Older runtimes stop reading at spot_verify and ignore these bytes;
-        // the new runtime reads them when present (always, for one shape).
-        p.push(ret_wide as u8);
-        p.extend_from_slice(&ret_arr.to_le_bytes());
-        p.extend_from_slice(&ret_slot.to_le_bytes());
+        // F4: the old ret64 trailer (ret_wide u8, ret_arr u16, ret_slot u16)
+        // stays as 5 zero bytes for wire compatibility; wide returns ride the
+        // 64-bit ret register directly.
+        p.push(0u8);
+        p.extend_from_slice(&0u16.to_le_bytes());
+        p.extend_from_slice(&0u16.to_le_bytes());
         out.push(TablePlan {
             fn_idx: fi,
             name: f.name.clone(),
@@ -731,8 +686,8 @@ pub fn plan(prog: &Program, fn_table: &[(String, u8)], ret64: Option<&(u16, Vec<
 
 /// The minelist the runner consumes: fn indices worth mining (pure, valued,
 /// arity 1-2, no default domain). One index per line.
-pub fn minelist(prog: &Program, fn_table: &[(String, u8)], ret64: Option<&(u16, Vec<Option<u16>>)>, ret128: Option<&(u16, Vec<Option<u16>>)>) -> Vec<u16> {
-    plan(prog, fn_table, ret64, ret128, None)
+pub fn minelist(prog: &Program, fn_table: &[(String, u8)], ret128: Option<&(u16, Vec<Option<u16>>)>) -> Vec<u16> {
+    plan(prog, fn_table, ret128, None)
         .into_iter()
         .filter(|t| matches!(t.status, TableStatus::NeedsMine | TableStatus::Promoted { .. }))
         .filter(|t| t.n_args >= 1 && t.n_args <= 2)
@@ -842,7 +797,7 @@ mod tests {
     fn plan_promotes_u8_default_domain() {
         let p = prog_of("fn hp_color(hp: u8) { if (hp < 26) { return 0xF04040FF; } return 0x40F060FF; }");
         let ft = vec![("hp_color".to_string(), 1u8)];
-        let plan = plan(&p, &ft, None, None, None);
+        let plan = plan(&p, &ft, None, None);
         assert_eq!(plan.len(), 1);
         match &plan[0].status {
             TableStatus::Promoted { .. } => {}
@@ -864,7 +819,7 @@ mod tests {
         let mine = MineFile {
             fns: vec![MinedFn { fn_idx: 0, lo: [10, 0, 0, 0], hi: [133, 0, 0, 0], calls: 9, vals: vec![], val_cells: 0 }],
         };
-        let plan = plan(&p, &ft, None, None, Some(&mine));
+        let plan = plan(&p, &ft, None, Some(&mine));
         match &plan[0].status {
             TableStatus::Promoted { .. } => {}
             other => panic!("expected promoted, got {:?}", other),
@@ -876,7 +831,7 @@ mod tests {
     fn plan_wide_domain_without_mine_needs_mining() {
         let p = prog_of("fn f(x: u16) { return x + 1; }");
         let ft = vec![("f".to_string(), 1u8)];
-        let plan = plan(&p, &ft, None, None, None);
+        let plan = plan(&p, &ft, None, None);
         assert!(matches!(plan[0].status, TableStatus::NeedsMine));
     }
 
@@ -887,7 +842,7 @@ mod tests {
         let mine = MineFile {
             fns: vec![MinedFn { fn_idx: 0, lo: [0, 0, 0, 0], hi: [15, 15, 0, 0], calls: 5, vals: vec![], val_cells: 0 }],
         };
-        let plan = plan(&p, &ft, None, None, Some(&mine));
+        let plan = plan(&p, &ft, None, Some(&mine));
         assert!(matches!(plan[0].status, TableStatus::Promoted { .. }));
         assert_eq!(plan[0].entries, 256);
     }
@@ -899,7 +854,7 @@ mod tests {
         let mine = MineFile {
             fns: vec![MinedFn { fn_idx: 0, lo: [0, 0, 0, 0], hi: [3000, 3000, 0, 0], calls: 5, vals: vec![], val_cells: 0 }],
         };
-        let plan = plan(&p, &ft, None, None, Some(&mine));
+        let plan = plan(&p, &ft, None, Some(&mine));
         assert!(matches!(plan[0].status, TableStatus::Skipped(_)));
     }
 
@@ -915,38 +870,38 @@ mod tests {
         let mine = MineFile {
             fns: vec![MinedFn {
                 fn_idx: 0,
-                lo: [0, 0x3FE00000u32 as i32, 0, 0],
-                hi: [0, 0x40000000u32 as i32, 0, 0],
+                lo: [0, 0, 0, 0],
+                hi: [0, 0, 0, 0],
                 calls: 7,
-                vals: vec![[0, 0x3FE00000u32 as i32, 0, 0], [0, 0x40000000u32 as i32, 0, 0]],
+                vals: vec![[0x3FE0000000000000u64, 0, 0, 0], [0x4000000000000000u64, 0, 0, 0]],
                 val_cells: 0,
             }],
         };
-        let plan = plan(&p, &ft, None, None, Some(&mine));
+        let plan = plan(&p, &ft, None, Some(&mine));
         match &plan[0].status {
             TableStatus::Promoted { .. } => {}
             other => panic!("expected promoted (list), got {:?}", other),
         }
         assert_eq!(plan[0].entries, 2);
-        // payload tail: [list u8][key_cells u8][n u16][keys n*kc*4]
+        // F4 payload tail: [list u8][key_cells u8][n u16][keys n*kc*8]
         let pl = &plan[0].payload;
-        let list_mark = pl.len() - 4 - 2 * 2 * 4; // marker byte position (2 entries x 2 cells x 4B)
+        let list_mark = pl.len() - 4 - 2 * 1 * 8; // (2 entries x 1 cell x 8B)
         assert_eq!(pl[list_mark], 1, "list-domain marker");
-        assert_eq!(pl[list_mark + 1], 2, "key_cells = 2 (one f64 param)");
+        assert_eq!(pl[list_mark + 1], 1, "key_cells = 1 (one 64-bit f64 param)");
         assert_eq!(pl[list_mark + 2], 2, "two observed windows");
         // keys are sorted cell-wise lexicographic across whole windows
-        let k0_lo = i32::from_le_bytes(pl[list_mark + 4..list_mark + 8].try_into().unwrap());
-        assert_eq!(k0_lo, 0, "first key's lo cell (0.5d low word)");
+        let k0 = u64::from_le_bytes(pl[list_mark + 4..list_mark + 12].try_into().unwrap());
+        assert_eq!(k0, 0x3FE0000000000000, "first key = 0.5d as one wide cell");
     }
 
     #[test]
     fn plan_f64_params_without_mine_need_mining() {
         let p = prog_of("fn wobble(k: f64) { return k * 0.5d; }");
         let ft = vec![("wobble".to_string(), 1u8)];
-        let plan = plan(&p, &ft, None, None, None);
+        let plan = plan(&p, &ft, None, None);
         assert!(matches!(plan[0].status, TableStatus::NeedsMine));
         // and the minelist must INCLUDE the fn (it is promotable once mined)
-        let ml = minelist(&p, &ft, None, None);
+        let ml = minelist(&p, &ft, None);
         assert_eq!(ml, vec![0u16]);
     }
 
@@ -956,27 +911,26 @@ mod tests {
         // (ret_wide trailer) — both channels compose on one table.
         let p = prog_of("fn scale2(k: f64) { return k * 2.0d; }");
         let ft = vec![("scale2".to_string(), 1u8)];
-        let ret64 = (9u16, vec![Some(0u16)]);
         let mine = MineFile {
             fns: vec![MinedFn {
                 fn_idx: 0,
-                lo: [0, 0x3FE00000u32 as i32, 0, 0],
-                hi: [0, 0x3FE00000u32 as i32, 0, 0],
+                lo: [0, 0, 0, 0],
+                hi: [0, 0, 0, 0],
                 calls: 2,
-                vals: vec![[0, 0x3FE00000u32 as i32, 0, 0]],
+                vals: vec![[0x3FE0000000000000u64, 0, 0, 0]],
                 val_cells: 0,
             }],
         };
-        let plan = plan(&p, &ft, Some(&ret64), None, Some(&mine));
+        let plan = plan(&p, &ft, None, Some(&mine));
         match &plan[0].status {
             TableStatus::Promoted { .. } => {}
             other => panic!("expected promoted (list), got {:?}", other),
         }
         let pl = &plan[0].payload;
-        let list_mark = pl.len() - 4 - 1 * 2 * 4; // tail: marker+kc+n(2B) + 1 entry x 2 cells x 4B
+        let list_mark = pl.len() - 4 - 1 * 1 * 8; // tail: marker+kc+n(2B) + 1 entry x 1 cell x 8B
         assert_eq!(pl[list_mark], 1, "list-domain marker");
-        // ret trailer sits just before the list marker: ret_wide=1
-        assert_eq!(pl[list_mark - 5], 1, "ret_wide (f64 return on a list table)");
+        // F4: the retired ret trailer sits just before the list marker and is all zeros
+        assert_eq!(pl[list_mark - 5], 0, "ret_wide retired (wide return rides ret_val)");
     }
 
     #[test]
@@ -984,14 +938,14 @@ mod tests {
         // a pure fn with no valued return has nothing to cache
         let p = prog_of("fn v(x: u8) { let y = x; }");
         let ft = vec![("v".to_string(), 1u8)];
-        assert!(plan(&p, &ft, None, None, None).is_empty());
+        assert!(plan(&p, &ft, None, None).is_empty());
     }
 
     #[test]
     fn minelist_lists_needs_mine() {
         let p = prog_of("fn f(x: u16) { return x + 1; }");
         let ft = vec![("f".to_string(), 1u8)];
-        let list = minelist(&p, &ft, None, None);
+        let list = minelist(&p, &ft, None);
         assert_eq!(list, vec![0u16]);
     }
 
@@ -1004,7 +958,7 @@ mod tests {
         let p = prog_of("fn f(x: u16) { return v4f(0.0, 0.0, 0.0, 0.0); }");
         let ft = vec![("f".to_string(), 1u8)];
         let slots: Vec<Option<u16>> = vec![Some(0)];
-        let plan = plan(&p, &ft, None, Some(&(0u16, slots)), None);
+        let plan = plan(&p, &ft, Some(&(0u16, slots)), None);
         assert_eq!(plan.len(), 1);
         assert!(
             matches!(&plan[0].status, TableStatus::Skipped(m) if m.contains("__ret128")),

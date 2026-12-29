@@ -20,6 +20,7 @@ load_profile() {
   P_domjs_glreal=0
   P_fp_native=1
   P_f2_kernels=1
+  P_dd_kernels=0
   P_audio=0
   P_audio_fx=0
   P_ogg=0
@@ -196,5 +197,8 @@ pub const FP_NATIVE: bool = $([ "$P_fp_native" = "1" ] && echo true || echo fals
 /// F2: bit-exact transcendental kernels (fmath64.zig). 1 = shipped kernels
 /// (default); 0 = std.math fallback for WAsm on/off size + speed baseline.
 pub const F2_KERNELS: bool = $([ "$P_f2_kernels" = "1" ] && echo true || echo false);
+/// F3/F4: double-double kernels (ddmath.zig). 0 = no dd code linked by default;
+/// 1 = dd-enabled build (F3 gate flips it in a temp copy; Wasm size on/off).
+pub const DD_KERNELS: bool = $([ "$P_dd_kernels" = "1" ] && echo true || echo false);
 EOF
 }

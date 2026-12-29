@@ -271,16 +271,14 @@ test "fp native: locked hardware equals softfloat.zig over 100,000 patterns per 
     try std.testing.expectEqual(@as(usize, 0), cnt.mismatches);
 }
 
-fn vmMathExt(sub: i32, stack_cells: []const i32) [2]i32 {
+fn vmMathExt(sub: i32, stack_cells: []const u64) u64 {
     vm.resetVm();
     const st = vm.statePtr();
     for (stack_cells, 0..) |cell, k| st.stack[k] = cell;
     st.sp = @intCast(stack_cells.len);
     vm.dispatch(c.OP_MATH_EXT, sub, 0, 0, 0);
-    if (st.sp == 0) return .{ 0, 0 };
-    const top = st.stack[st.sp - 1];
-    const below = if (st.sp >= 2) st.stack[st.sp - 2] else 0;
-    return .{ top, below };
+    if (st.sp == 0) return 0;
+    return st.stack[st.sp - 1];
 }
 
 test "fp native: OP_MATH_EXT is 0xFE11 and all 15 sub-opcodes match the oracle" {
@@ -297,9 +295,9 @@ test "fp native: OP_MATH_EXT is 0xFE11 and all 15 sub-opcodes match the oracle" 
         const b32 = pat32(i * 7 + 3);
         // f32 binary: min(1), max(2)
         inline for (.{ .{ c.MATH_F32_MIN, sf.fmin(a32, b32) }, .{ c.MATH_F32_MAX, sf.fmax(a32, b32) } }) |row| {
-            const got = vmMathExt(row[0], &.{ @bitCast(a32), @bitCast(b32) });
+            const got = vmMathExt(row[0], &.{ @as(u64, a32), @as(u64, b32) });
             checks += 1;
-            if (@as(u32, @bitCast(got[0])) != c.canonF32(row[1])) mismatches += 1;
+            if (@as(u32, @truncate(got)) != c.canonF32(row[1])) mismatches += 1;
         }
         // f32 unary: abs(3), floor(4), ceil(5), trunc(6), round(7)
         inline for (.{
@@ -309,33 +307,24 @@ test "fp native: OP_MATH_EXT is 0xFE11 and all 15 sub-opcodes match the oracle" 
             .{ c.MATH_F32_TRUNC, sf.trunc(a32) },
             .{ c.MATH_F32_ROUND, sf.round(a32) },
         }) |row| {
-            const got = vmMathExt(row[0], &.{@bitCast(a32)});
+            const got = vmMathExt(row[0], &.{@as(u64, a32)});
             checks += 1;
-            if (@as(u32, @bitCast(got[0])) != c.canonF32(row[1])) mismatches += 1;
+            if (@as(u32, @truncate(got)) != c.canonF32(row[1])) mismatches += 1;
         }
         const a64 = pat64(i);
         const b64 = pat64(i * 7 + 3);
         const d64 = pat64(i * 13 + 5);
-        // f64 fma(0)
+        // f64 fma(0) — one wide cell per operand/result (F4 ABI v3)
         {
-            const got = vmMathExt(c.MATH_F64_FMA, &.{
-                @bitCast(@as(u32, @truncate(a64))), @bitCast(@as(u32, @truncate(a64 >> 32))),
-                @bitCast(@as(u32, @truncate(b64))), @bitCast(@as(u32, @truncate(b64 >> 32))),
-                @bitCast(@as(u32, @truncate(d64))), @bitCast(@as(u32, @truncate(d64 >> 32))),
-            });
-            const got64: u64 = (@as(u64, @as(u32, @bitCast(got[0]))) << 32) | @as(u32, @bitCast(got[1]));
+            const got = vmMathExt(c.MATH_F64_FMA, &.{ a64, b64, d64 });
             checks += 1;
-            if (got64 != c.canonF64(sf.f64_fma(a64, b64, d64))) mismatches += 1;
+            if (got != c.canonF64(sf.f64_fma(a64, b64, d64))) mismatches += 1;
         }
         // f64 binary min(8), max(9)
         inline for (.{ .{ c.MATH_F64_MIN, sf.f64_fmin(a64, b64) }, .{ c.MATH_F64_MAX, sf.f64_fmax(a64, b64) } }) |row| {
-            const got = vmMathExt(row[0], &.{
-                @bitCast(@as(u32, @truncate(a64))), @bitCast(@as(u32, @truncate(a64 >> 32))),
-                @bitCast(@as(u32, @truncate(b64))), @bitCast(@as(u32, @truncate(b64 >> 32))),
-            });
-            const got64: u64 = (@as(u64, @as(u32, @bitCast(got[0]))) << 32) | @as(u32, @bitCast(got[1]));
+            const got = vmMathExt(row[0], &.{ a64, b64 });
             checks += 1;
-            if (got64 != c.canonF64(row[1])) mismatches += 1;
+            if (got != c.canonF64(row[1])) mismatches += 1;
         }
         // f64 unary abs(10), floor(11), ceil(12), trunc(13), round(14)
         inline for (.{
@@ -345,12 +334,9 @@ test "fp native: OP_MATH_EXT is 0xFE11 and all 15 sub-opcodes match the oracle" 
             .{ c.MATH_F64_TRUNC, sf.f64_trunc(a64) },
             .{ c.MATH_F64_ROUND, sf.f64_round(a64) },
         }) |row| {
-            const got = vmMathExt(row[0], &.{
-                @bitCast(@as(u32, @truncate(a64))), @bitCast(@as(u32, @truncate(a64 >> 32))),
-            });
-            const got64: u64 = (@as(u64, @as(u32, @bitCast(got[0]))) << 32) | @as(u32, @bitCast(got[1]));
+            const got = vmMathExt(row[0], &.{a64});
             checks += 1;
-            if (got64 != c.canonF64(row[1])) mismatches += 1;
+            if (got != c.canonF64(row[1])) mismatches += 1;
         }
     }
     std.debug.print("FP_NATIVE MATH_EXT subops=15 checks={d} mismatches={d}\n", .{ checks, mismatches });

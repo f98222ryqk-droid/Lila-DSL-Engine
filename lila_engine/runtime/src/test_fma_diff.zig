@@ -44,12 +44,12 @@ fn twoStep(xb: u32, yb: u32, zb: u32) u32 {
 fn interp(xb: u32, yb: u32, zb: u32) u32 {
     vm.resetVm();
     const st = vm.statePtr();
-    st.stack[0] = @bitCast(xb);
-    st.stack[1] = @bitCast(yb);
-    st.stack[2] = @bitCast(zb);
+    st.stack[0] = @as(u64, xb);
+    st.stack[1] = @as(u64, yb);
+    st.stack[2] = @as(u64, zb);
     st.sp = 3;
     vm.dispatch(c.OP_FMA_F32, 0, 0, 0, 0);
-    return @bitCast(st.stack[st.sp - 1]);
+    return @truncate(st.stack[st.sp - 1]);
 }
 
 fn threadedOne(xb: u32, yb: u32, zb: u32) u32 {

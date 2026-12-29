@@ -346,15 +346,6 @@ pub struct Ctx {
     pub dicts: Vec<DictInfo>,
     pub typed_fields: Vec<TypedField>,
     pub fns: Vec<FnInfo>,
-    /// v23.6 BAKED-TABLE f64 RETURNS: per-fn slot in the hidden `__ret64`
-    /// f64 array (None = the fn does not return f64). The return register
-    /// is one 32-bit cell, so an f64 result rides the baked table instead:
-    /// the fn's return stores (lo, hi) into `__ret64[slot]` and the call
-    /// site loads the pair immediately after OP_CALL_FN. Snapshot-safe
-    /// (the table lives in the GARR plane, inside the hashed 2MB) and
-    /// reentrancy-safe (each activation writes its own slot exactly once,
-    /// at its return; the reader loads immediately after the call).
-    pub ret64_slot: Vec<Option<u16>>,
     /// v23.7 VEC4FIXED RETURNS: per-fn slot in the hidden `__ret128` fixed
     /// array (None = the fn does not return vec4fixed). A vec4fixed result
     /// is FOUR 32-bit cells, so it rides a 4-cell slot: the fn's return
@@ -363,7 +354,7 @@ pub struct Ctx {
     /// 1-cell Fixed array, so it rides EVERY existing GARR machine: v3+
     /// wire, snapshots/rollback, both AOT backends' native LD/ST_GARR.
     /// Snapshot-safe and reentrancy-safe under the same discipline as
-    /// ret64_slot.
+    /// ret128_slot.
     pub ret128_slot: Vec<Option<u16>>,
     pub tables: Vec<TableInfo>,
     pub fsms: Vec<FsmInfo>,
@@ -1150,9 +1141,6 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
     // as the line number (`a.cap` was passed where a line belonged).
     let mut arr_line: std::collections::HashMap<(usize, String), u32> = std::collections::HashMap::new();
     for ad in &prog.garrs {
-        if ad.name == "__ret64" {
-            return Err(format!("line {}: array name '__ret64' is reserved (the compiler's f64 return table)", ad.line));
-        }
         if ad.name == "__ret128" {
             return Err(format!("line {}: array name '__ret128' is reserved (the compiler's vec4fixed return table)", ad.line));
         }
@@ -1599,10 +1587,8 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
         if fd.params.len() > 7 {
             return Err(format!("line {}: fn '{}' has too many params (max 7)", fd.line, fd.name));
         }
-        // v23.5: f64 params carry TWO cells each — the CALL-SITE arg window
-        // (and the callee's param slots) is 16 cells. Enforced here so the
-        // failure is a line-accurate compile error, not a runtime surprise.
-        let arg_cells: usize = params.iter().map(|(_, vt)| if matches!(vt, VT::F64 | VT::I64 | VT::U64) { 2 } else { 1 }).sum();
+        // F4 ABI v3: an f64/i64/u64 param is ONE 64-bit cell (dd = 2).
+        let arg_cells: usize = params.iter().map(|(_, vt)| if *vt == VT::DD { 2 } else { 1 }).sum();
         if arg_cells > 16 {
             return Err(format!("line {}: fn '{}' args move {} cells (max 16 — f64 params carry two); drop a param or narrow a type",
                 fd.line, fd.name, arg_cells));
@@ -1863,36 +1849,9 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
         }
     }
 
-    // ---- v23.6: baked-table f64 returns ----
-    // Fns returning f64 are now SUPPORTED. The return register is one
-    // 32-bit cell, so the f64 result rides a hidden global f64 array
-    // `__ret64` — one slot per f64-returning fn, in fn declaration order.
-    // Codegen lowers `return e` (f64) to: push slot; eval e (lo, hi);
-    // ST_GARR __ret64; push 0; RET_V — and every expression-context call
-    // of such a fn to: CALL_FN; push slot; LD_GARR __ret64 (pushes lo, hi).
-    // The array rides ALL the existing wide-array machinery: v6+ schema
-    // elem-width byte, GARR plane layout, snapshots/rollback, LD/ST_GARR
-    // 64-bit helpers in both AOT backends, forge/tables bake-probe.
-    // v54: i64/u64-returning fns ride the SAME channel (the array is a
-    // raw two-cell slot plane — the bits are opaque; the elem tag stays
-    // F64 as the width marker, so zero wire/loader/backend movement).
-    let f64_ret_fns: Vec<usize> = fns.iter().enumerate()
-        .filter(|(_, f)| matches!(f.ret, Some(VT::F64) | Some(VT::I64) | Some(VT::U64)))
-        .map(|(i, _)| i).collect();
-    let mut ret64_slot: Vec<Option<u16>> = vec![None; fns.len()];
-    if !f64_ret_fns.is_empty() {
-        for (slot, &fi) in f64_ret_fns.iter().enumerate() {
-            ret64_slot[fi] = Some(slot as u16);
-        }
-        arrays.push(ArrInfo {
-            name: "__ret64".to_string(),
-            elem: VT::F64,
-            elem_ty: Ty::F64,
-            cap: f64_ret_fns.len() as u32,
-            dims: vec![],
-            ent: GLOBAL_ENT,
-        });
-    }
+    // F4 ABI v3: f64/i64/u64 values fit in the 64-bit ret register, so
+    // scalar wide returns need NO hidden return array. Only vec4fixed
+    // (four cells) keeps the hidden __ret128 slot channel below.
 
     // ---- v23.7: vec4fixed returns ----
     // Fns returning vec4fixed are now SUPPORTED. The ret register is one
@@ -2097,7 +2056,7 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
     let anim_atoms: Vec<u16> = anims.iter().map(|a| a.atom).collect();
     Ok(Ctx {
         atom_names, game, sound, keys, texts, text_variants, scenes, sprites, music, sfx, anims,
-        entities, globals, globals_bits, arrays, baked, pools, dicts, typed_fields, fns, ret64_slot, ret128_slot, tables, fsms,
+        entities, globals, globals_bits, arrays, baked, pools, dicts, typed_fields, fns, ret128_slot, tables, fsms,
         ent_index, global_index, tf_index, arr_index, pool_index, dict_index, fn_index,
                 scene_atom_ids,
         sprite_atoms,

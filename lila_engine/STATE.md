@@ -7725,3 +7725,27 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   assertions and goldens/snapshots untouched. NOT VERIFIED: ARM64 execution;
   full engine Wasm execution of a .libyte cart in node; fmaDD single-rounded
   oracle; arbitrary-decimal fromString correct rounding vs mpmath; F4 not done.
+
+## F4 64-bit cells / ABI v3 (2026-12-28)
+
+- VM stack, locals and `ret_val` are u64 (`LilaState` 12568 B, ABI v3 with
+  comptime offset asserts in `vm.zig` + `lila_aot_bridge.zig`, header mirror).
+  `PUSH64` 0xFE12 added through spec; C/LLVM/Wasm AOT updated; f64/i64 one
+  wide cell, dd two wide cells (hi then lo); memory images keep 32-bit word
+  packing. `__ret64`, `#hi_*`, `hi_arena` and old two-cell split helpers
+  deleted (0 code refs).
+- New `scripts/test_abi_v3.sh` PASS 15 checks, 3/3 corruption legs landed+killed
+  (i64/f64/dd cross VM == C AOT == LLVM AOT); probe at tests/abi_v3/probe.lila.
+- Wasm sizes: DD off 1,173,527 B / on 1,179,572 B (+6,045 B; F3 +10,701 B);
+  vs F3 baseline -6,268 B off / -10,924 B on; FP_NATIVE on/off 1,173,527 /
+  1,190,259; F2 on/off 1,173,527 / 1,128,646. Fresh Wasm sha
+  d7cf1a8b...c99f9ae5e matches web/ + runtime/; node wasm ABI 241/0.
+- Speed old->new (interleaved pairs): i64 mix 189.65->162.21 ns/op (-14.5%),
+  dd add 245.01->224.44 (-8.4%), mul 318.08->302.03 (-5.0%), div
+  748.52->673.32 (-10.0%), sqrt 582.55->564.43 (-3.1%).
+- Gates green: cargo 461+195; state 90/90 + 9/9; fp_rules; render --strict ALL
+  GREEN; fp_native (4M comparisons 0 mismatch, 3/3 sabotage); fmathex (34/34
+  <=0.5 ULP, 5/5 sabotage); fmathex_speed 3.00x; ddmath (accuracy/string/
+  backend/3 sabotage); ABI v3; goldens 124 zero drift; no gate text assertion
+  or golden/snapshot changed. NOT VERIFIED: ARM64 execution; full engine Wasm
+  cart run in node/browser; dd source-level params/returns still unsupported.

@@ -624,10 +624,6 @@ pub fn run(
     base_dir: &Path,
     card: &PlatformCard,
     fn_table: &[(String, u8)],
-    // v23.6 BAKED-TABLE f64 RETURNS: (array id of `__ret64`, per-fn slots).
-    // Present iff any fn returns f64 — plan() bakes/probes the (lo, hi)
-    // result pair through this channel.
-    ret64: Option<(u16, Vec<Option<u16>>)>,
     // v23.7 VEC4FIXED RETURNS: (array id of `__ret128`, per-fn slots).
     // Present iff any fn returns vec4fixed — plan() uses this to SKIP those
     // fns loudly (a probe cache stores one cell; a vec4 result is four).
@@ -1096,8 +1092,8 @@ pub fn run(
         Some(bytes) => Some(tables::parse_mine(bytes)?),
         None => None,
     };
-    let table_plan = tables::plan(prog, fn_table, ret64.as_ref(), ret128.as_ref(), mine.as_ref());
-    let minelist = tables::minelist(prog, fn_table, ret64.as_ref(), ret128.as_ref());
+    let table_plan = tables::plan(prog, fn_table, ret128.as_ref(), mine.as_ref());
+    let minelist = tables::minelist(prog, fn_table, ret128.as_ref());
     let mut tbl_i = 0u32;
     manifest.arr("tables");
     for t in &table_plan {

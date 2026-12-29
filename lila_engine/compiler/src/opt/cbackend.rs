@@ -37,12 +37,12 @@
 //! void lila_fn_<name>(LilaState* st);
 //! ```
 //!
-//! `LilaState` is a layout PREFIX of `vm.zig::State` (ABI v2 — the pointer
+//! `LilaState` is a layout PREFIX of `vm.zig::State` (F4 ABI v3 — the pointer
 //! a compiled fn receives IS the live interpreter state; no mirror copies):
-//!   - `i32 stack[512]` + `u32 sp`
-//!   - `Frame frames[32]` + `u32 fp`
+//!   - `uint64_t stack[512]` + `u32 sp` (one cell holds i64/f64; dd = two)
+//!   - `Frame frames[32]` + `u32 fp` (locals are uint64_t[32])
 //!   - `u32 pc`
-//!   - `i32 ret_val` (return register; the vm-internal tail sits below)
+//!   - `uint64_t ret_val` (return register; the vm-internal tail sits below)
 //!
 //! The host links the AOT-compiled fns via a function-pointer table:
 //!
@@ -348,16 +348,16 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
         // element type picks the form; the runtime's schema decides
         // the cells — the two views cannot disagree.
         op if op == crate::codegen::OP_LD_GARR && self_arr_is_f64(ctx, instr.a) => {
-            format!("{{ {} int32_t i=st->stack[--st->sp]; uint64_t v=lila_ld_garr64(a, i); st->stack[st->sp++] = (int32_t)(uint32_t)v; st->stack[st->sp++] = (int32_t)(uint32_t)(v>>32); }}", decl)
+            format!("{{ {} int32_t i=(int32_t)st->stack[--st->sp]; uint64_t v=lila_ld_garr64(a, i); st->stack[st->sp++] = v; }}", decl)
         }
         op if op == crate::codegen::OP_ST_GARR && self_arr_is_f64(ctx, instr.a) => {
-            format!("{{ {} int32_t hi=st->stack[--st->sp], lo=st->stack[--st->sp], i=st->stack[--st->sp]; lila_st_garr64(a, i, ((uint64_t)(uint32_t)hi << 32) | (uint32_t)lo); }}", decl)
+            format!("{{ {} uint64_t v=st->stack[--st->sp]; int32_t i=(int32_t)st->stack[--st->sp]; lila_st_garr64(a, i, v); }}", decl)
         }
         op if op == crate::codegen::OP_LD_EARR && earr_is_f64(ctx, instr.b) => {
-            format!("{{ {} uint64_t v=lila_ld_earr64(st->frames[st->fp-1].locals[a], b, st->stack[--st->sp]); st->stack[st->sp++] = (int32_t)(uint32_t)v; st->stack[st->sp++] = (int32_t)(uint32_t)(v>>32); }}", decl)
+            format!("{{ {} uint64_t v=lila_ld_earr64((int32_t)st->frames[st->fp-1].locals[a], b, (int32_t)st->stack[--st->sp]); st->stack[st->sp++] = v; }}", decl)
         }
         op if op == crate::codegen::OP_ST_EARR && earr_is_f64(ctx, instr.b) => {
-            format!("{{ {} int32_t hi=st->stack[--st->sp], lo=st->stack[--st->sp], i=st->stack[--st->sp]; lila_st_earr64(st->frames[st->fp-1].locals[a], b, i, ((uint64_t)(uint32_t)hi << 32) | (uint32_t)lo); }}", decl)
+            format!("{{ {} uint64_t v=st->stack[--st->sp]; int32_t i=(int32_t)st->stack[--st->sp]; lila_st_earr64((int32_t)st->frames[st->fp-1].locals[a], b, i, v); }}", decl)
         }
         // v23.7 M2: WHOLE-VECTOR entity/global access (vec4fixed) — one
         // 16-byte SIMD window. NOTE the ordering: a tag-7 test comes FIRST.
@@ -365,13 +365,13 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
             format!("{{ {} void* p=lila_global_row_ptr(a); int32_t v[4]; LILA_LD128(p,v); st->stack[st->sp++]=v[0]; st->stack[st->sp++]=v[1]; st->stack[st->sp++]=v[2]; st->stack[st->sp++]=v[3]; }}", decl)
         }
         op if op == crate::codegen::OP_ST_GLBL && tf_is_vec4(ctx, instr.a) => {
-            format!("{{ {} void* p=lila_global_row_ptr_wr(a); int32_t v[4]; v[3]=st->stack[--st->sp]; v[2]=st->stack[--st->sp]; v[1]=st->stack[--st->sp]; v[0]=st->stack[--st->sp]; LILA_ST128(p,v); }}", decl)
+            format!("{{ {} void* p=lila_global_row_ptr_wr(a); int32_t v[4]; v[3]=(int32_t)st->stack[--st->sp]; v[2]=(int32_t)st->stack[--st->sp]; v[1]=(int32_t)st->stack[--st->sp]; v[0]=(int32_t)st->stack[--st->sp]; LILA_ST128(p,v); }}", decl)
         }
         op if op == crate::codegen::OP_LD_ENT && tf_is_vec4(ctx, instr.b) => {
-            format!("{{ {} void* p=lila_ent_row_ptr(st->frames[st->fp-1].locals[a], b); int32_t v[4]; LILA_LD128(p,v); st->stack[st->sp++]=v[0]; st->stack[st->sp++]=v[1]; st->stack[st->sp++]=v[2]; st->stack[st->sp++]=v[3]; }}", decl)
+            format!("{{ {} void* p=lila_ent_row_ptr((int32_t)st->frames[st->fp-1].locals[a], b); int32_t v[4]; LILA_LD128(p,v); st->stack[st->sp++]=v[0]; st->stack[st->sp++]=v[1]; st->stack[st->sp++]=v[2]; st->stack[st->sp++]=v[3]; }}", decl)
         }
         op if op == crate::codegen::OP_ST_ENT && tf_is_vec4(ctx, instr.b) => {
-            format!("{{ {} void* p=lila_ent_row_ptr_wr(st->frames[st->fp-1].locals[a], b); int32_t v[4]; v[3]=st->stack[--st->sp]; v[2]=st->stack[--st->sp]; v[1]=st->stack[--st->sp]; v[0]=st->stack[--st->sp]; LILA_ST128(p,v); }}", decl)
+            format!("{{ {} void* p=lila_ent_row_ptr_wr((int32_t)st->frames[st->fp-1].locals[a], b); int32_t v[4]; v[3]=(int32_t)st->stack[--st->sp]; v[2]=(int32_t)st->stack[--st->sp]; v[1]=(int32_t)st->stack[--st->sp]; v[0]=(int32_t)st->stack[--st->sp]; LILA_ST128(p,v); }}", decl)
         }
         // v23.7 M4: the FUSED push+init (pc-relative listed fields).
         op if op == crate::codegen::OP_PL_PUSH => {
@@ -379,17 +379,17 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
         }
         // v23.6 TIER FLIP: schema-width-aware ENTITY field access.
         op if op == crate::codegen::OP_LD_ENT && tf_is_wide(ctx, instr.b) => {
-            format!("{{ {} uint64_t v=lila_ent_field64(st->frames[st->fp-1].locals[a], b); st->stack[st->sp++] = (int32_t)(uint32_t)v; st->stack[st->sp++] = (int32_t)(uint32_t)(v>>32); }}", decl)
+            format!("{{ {} uint64_t v=lila_ent_field64((int32_t)st->frames[st->fp-1].locals[a], b); st->stack[st->sp++] = v; }}", decl)
         }
         op if op == crate::codegen::OP_ST_ENT && tf_is_wide(ctx, instr.b) => {
-            format!("{{ {} int32_t hi=st->stack[--st->sp], lo=st->stack[--st->sp]; lila_ent_set_field64(st->frames[st->fp-1].locals[a], b, ((uint64_t)(uint32_t)hi << 32) | (uint32_t)lo); }}", decl)
+            format!("{{ {} uint64_t v=st->stack[--st->sp]; lila_ent_set_field64((int32_t)st->frames[st->fp-1].locals[a], b, v); }}", decl)
         }
         // v23.6 TIER FLIP: schema-width-aware global access.
         op if op == crate::codegen::OP_LD_GLBL && tf_is_wide(ctx, instr.a) => {
-            format!("{{ {} uint64_t v=lila_global_read64(a); st->stack[st->sp++] = (int32_t)(uint32_t)v; st->stack[st->sp++] = (int32_t)(uint32_t)(v>>32); }}", decl)
+            format!("{{ {} uint64_t v=lila_global_read64(a); st->stack[st->sp++] = v; }}", decl)
         }
         op if op == crate::codegen::OP_ST_GLBL && tf_is_wide(ctx, instr.a) => {
-            format!("{{ {} int32_t hi=st->stack[--st->sp], lo=st->stack[--st->sp]; lila_global_write64(a, ((uint64_t)(uint32_t)hi << 32) | (uint32_t)lo); }}", decl)
+            format!("{{ {} uint64_t v=st->stack[--st->sp]; lila_global_write64(a, v); }}", decl)
         }
         // v23.6 TIER FLIP: the f64 family lowers to the bridge's softfloat.
         op if (crate::codegen::OP_F64_ADD..=crate::codegen::OP_F642F32).contains(&op)
@@ -512,20 +512,20 @@ fn vreg_flow(op: u16, a: i32, c: i32) -> VFlow {
 fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
     use crate::codegen::*;
     let pair = match op {
-        OP_PUSH_S8 | OP_PUSH_POOL => (0, 1),
+        OP_PUSH_S8 | OP_PUSH_POOL | OP_PUSH64 => (0, 1),
         OP_LD_LOCAL => (0, 1),
         OP_ST_LOCAL => (1, 0),
         OP_LD_GLBL => {
-            if tf_is_vec4(ctx, a) { (0, 4) } else if tf_is_wide(ctx, a) { (0, 2) } else { (0, 1) }
+            if tf_is_vec4(ctx, a) { (0, 4) } else { (0, 1) }
         }
         OP_ST_GLBL => {
-            if tf_is_vec4(ctx, a) { (4, 0) } else if tf_is_wide(ctx, a) { (2, 0) } else { (1, 0) }
+            if tf_is_vec4(ctx, a) { (4, 0) } else { (1, 0) }
         }
         OP_LD_ENT => {
-            if tf_is_vec4(ctx, b) { (0, 4) } else if tf_is_wide(ctx, b) { (0, 2) } else { (0, 1) }
+            if tf_is_vec4(ctx, b) { (0, 4) } else { (0, 1) }
         }
         OP_ST_ENT => {
-            if tf_is_vec4(ctx, b) { (4, 0) } else if tf_is_wide(ctx, b) { (2, 0) } else { (1, 0) }
+            if tf_is_vec4(ctx, b) { (4, 0) } else { (1, 0) }
         }
         OP_ADD_F | OP_SUB_F | OP_MUL_F | OP_DIV_F
         | OP_ADD_I | OP_SUB_I | OP_MUL_I | OP_DIV_I | OP_MOD_I
@@ -566,18 +566,17 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
         // (the plane lives outside c.mem, native code would need the plane
         // pointer — the fallback keeps it bit-identical with the VM).
         OP_AREAD => (1, 1),
-        OP_LD_GARR => { if self_arr_is_f64(ctx, a) { (1, 2) } else { (1, 1) } }
-        OP_ST_GARR => { if self_arr_is_f64(ctx, a) { (3, 0) } else { (2, 0) } }
-        OP_LD_EARR => { if earr_is_f64(ctx, b) { (1, 2) } else { (1, 1) } }
-        OP_ST_EARR => { if earr_is_f64(ctx, b) { (3, 0) } else { (2, 0) } }
+        OP_LD_GARR => (1, 1), // F4: wide elements are one cell
+        OP_ST_GARR => (2, 0),
+        OP_LD_EARR => (1, 1),
+        OP_ST_EARR => (2, 0),
         OP_PL_PUSH => (0, 0),
         op if (OP_F64_ADD..=OP_F642F32).contains(&op) || op == OP_F64_SIN || op == OP_F64_COS => {
             use crate::codegen::*;
-            if matches!(op, OP_F64_ADD | OP_F64_SUB | OP_F64_MUL | OP_F64_DIV) { (4, 2) }
-            else if matches!(op, OP_F64_SQRT | OP_F64_SIN | OP_F64_COS) { (2, 2) }
-            else if (OP_F64_EQ..=OP_F64_GE).contains(&op) { (4, 1) }
-            else if matches!(op, OP_I2F64 | OP_FIX2F64 | OP_F322F64) { (1, 2) }
-            else { (2, 1) } // F642I | F642FIX | F642F32
+            if matches!(op, OP_F64_ADD | OP_F64_SUB | OP_F64_MUL | OP_F64_DIV) { (2, 1) }
+            else if matches!(op, OP_F64_SQRT | OP_F64_SIN | OP_F64_COS) { (1, 1) }
+            else if (OP_F64_EQ..=OP_F64_GE).contains(&op) { (2, 1) }
+            else { (1, 1) } // widen/narrow: one cell in, one out (F4)
         }
         // v54: the i64/u64 family — pair,pair -> pair (binary + shifts);
         // pair,pair -> bool (compares); pair -> pair (NEG + the f64
@@ -587,11 +586,9 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
             if matches!(op, OP_I64_ADD | OP_I64_SUB | OP_I64_MUL
                 | OP_I64_DIV_S | OP_I64_DIV_U | OP_I64_MOD_S | OP_I64_MOD_U
                 | OP_I64_SHL | OP_I64_SHR_S | OP_I64_SHR_U
-                | OP_I64_AND | OP_I64_OR | OP_I64_XOR) { (4, 2) }
-            else if (OP_I64_EQ..=OP_I64_GE_U).contains(&op) { (4, 1) }
-            else if matches!(op, OP_I2I64 | OP_U2I64) { (1, 2) }
-            else if op == OP_I642I { (2, 1) }
-            else { (2, 2) } // NEG | F642I64 | I642F64 | U642F64 | F642U64
+                | OP_I64_AND | OP_I64_OR | OP_I64_XOR) { (2, 1) }
+            else if (OP_I64_EQ..=OP_I64_GE_U).contains(&op) { (2, 1) }
+            else { (1, 1) } // NEG | I2I64/U2I64 | I642I | f64/i64 conversions
         }
         // ---- v23.11: f32 family pinned (the arms are explicit now; the
         // table — not the snippet text — is the depth authority for ops
@@ -603,21 +600,20 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
         // in `a`: 0 f64 fma; 1-2 f32 binary; 3-7 f32 unary; 8-9 f64 binary;
         // 10-14 f64 unary. Unknown ids are not modelable (fall back).
         OP_MATH_EXT => match a {
-            MATH_F64_FMA => (6, 2),
+            MATH_F64_FMA => (3, 1),
             MATH_F32_MIN | MATH_F32_MAX => (2, 1),
             MATH_F32_ABS | MATH_F32_FLOOR | MATH_F32_CEIL | MATH_F32_TRUNC | MATH_F32_ROUND => (1, 1),
-            MATH_F64_MIN | MATH_F64_MAX => (4, 2),
-            MATH_F64_ABS | MATH_F64_FLOOR | MATH_F64_CEIL | MATH_F64_TRUNC | MATH_F64_ROUND => (2, 2),
+            MATH_F64_MIN | MATH_F64_MAX => (2, 1),
+            MATH_F64_ABS | MATH_F64_FLOOR | MATH_F64_CEIL | MATH_F64_TRUNC | MATH_F64_ROUND => (1, 1),
             // F2: f32 15..=31, f64 32..=48; binary ops have 2 inputs.
             F2_32_ATAN2 | F2_32_POW | F2_32_HYPOT | F2_32_FMOD => (2, 1),
-            F2_64_ATAN2 | F2_64_POW | F2_64_HYPOT | F2_64_FMOD => (4, 2),
+            F2_64_ATAN2 | F2_64_POW | F2_64_HYPOT | F2_64_FMOD => (2, 1),
             x if x >= F2_32_SIN && x <= F2_32_FMOD => (1, 1),
-            x if x >= F2_64_SIN && x <= F2_64_FMOD => (2, 2),
+            x if x >= F2_64_SIN && x <= F2_64_FMOD => (1, 1),
             // F3 dd: not modeled in the vreg emitter; fall back to the
             // memory-stack snippet path (math_ext_snip below) for functions
-            // that contain dd ops.
-            DD_ADD | DD_SUB | DD_MUL | DD_DIV | DD_CMP => return None,
-            DD_SQRT | DD_NEG | DD_ABS | DD_TO_F64 | DD_FROM_I64 | DD_TO_I64 | DD_TO_F32 | DD_PRINT => return None,
+            // that contain dd ops. Every F3 sub-id >= DD_ADD is unmodelable.
+            x if x >= DD_ADD && x <= DD_MAX_SUB => return None,
             DD_FROM_F64 | DD_FROM_F32 => return None,
             _ => return None,
         },
@@ -708,14 +704,14 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
             _ => return None,
         },
         OP_CAMERA => (2, 0),
-        // ---- v23.11: SEL_W with a baked 2/4-cell width is modelable
+        // ---- v23.11/F4: SEL_W with a baked 1/4-cell width is modelable
         // (exactly the widths codegen emits; any other width — even a
         // hand-crafted 3 — falls back to the fixed straight-line snippet,
         // which soft-lands like the VM). Pops cond + then + else
         // (1 + 2a cells), pushes a cells — the VM's exact contract.
         // SEL_W was THE blocker keeping vec4/f64-heavy fns (every vec4
         // ternary) off the vreg path. ----
-        OP_SEL_W if a == 2 || a == 4 => {
+        OP_SEL_W if a == 1 || a == 4 => {
             let n = a as u32;
             (1 + 2 * n, n)
         }
@@ -874,11 +870,18 @@ impl VEm {
         self.vstack.truncate(d - p);
     }
 
-    /// Pop the second-then-first operand pair (top = b).
+    /// Pop the second-then-first operand pair (top = b). F4: each entry is a
+    /// uint64 cell; 32-bit ops see the low 32 bits as int32 (sign-extended).
     fn pop2(&mut self) -> (String, String) {
         let bv = self.vstack.pop().expect("vreg scan guarantees depth");
         let av = self.vstack.pop().expect("vreg scan guarantees depth");
-        (av, bv)
+        (format!("(int32_t)({})", av), format!("(int32_t)({})", bv))
+    }
+
+    /// F4 ABI v3: pop ONE wide (u64) cell expression.
+    fn pop_u64(&mut self) -> String {
+        let e = self.vstack.pop().expect("vreg scan guarantees depth");
+        format!("(uint64_t)({})", e)
     }
 
     /// Emit `int32_t tN = <tmpl with {a}/{b} substituted>;` and push it.
@@ -896,13 +899,6 @@ impl VEm {
         self.vstack.push(t);
     }
 
-    /// v23.11: pop an (lo, hi) f64 pair — hi sits on top of lo.
-    fn pop_pair(&mut self) -> (String, String) {
-        let hi = self.vstack.pop().expect("scan guarantees depth");
-        let lo = self.vstack.pop().expect("scan guarantees depth");
-        (lo, hi)
-    }
-
     /// v23.11: pop `n` entries top-first (index 0 = former stack top).
     fn pop_n(&mut self, n: usize) -> Vec<String> {
         (0..n).map(|_| self.vstack.pop().expect("scan guarantees depth")).collect()
@@ -917,21 +913,10 @@ impl VEm {
         t
     }
 
-    /// v23.11: push the (lo, hi) halves of u64 temp `r` as two i32 temps
-    /// (lo first — the two-cell f64 stack convention).
-    fn push_pair_from_u64(&mut self, r: &str) {
-        let lo = self.fresh();
-        self.out.push_str(&format!("    int32_t {} = (int32_t)(uint32_t){};\n", lo, r));
-        let hi = self.fresh();
-        self.out.push_str(&format!("    int32_t {} = (int32_t)(uint32_t)({} >> 32);\n", hi, r));
-        self.vstack.push(lo);
-        self.vstack.push(hi);
+    /// F4 ABI v3: a 64-bit result is ONE stack cell (the u64 temp itself).
+    fn push_u64_result(&mut self, r: &str) {
+        self.vstack.push(r.to_string());
     }
-}
-
-/// v23.11: pack two i32 cell exprs into the bridge's u64 (hi<<32)|lo form.
-fn pack64(lo: &str, hi: &str) -> String {
-    format!("(((uint64_t)(uint32_t)({}) << 32) | (uint64_t)(uint32_t)({}))", hi, lo)
 }
 
 /// Emit one qualifying fn's body in vreg form. The scan has already proven
@@ -989,15 +974,19 @@ fn emit_fn_vreg(
         match ins.op {
             OP_PUSH_S8 => { m.vstack.push(format!("{}", a)); }
             OP_PUSH_POOL => { m.vstack.push(format!("lila_pool_[{}]", a)); }
+            OP_PUSH64 => {
+                let r = m.push_u64_temp(format!("(((uint64_t)(uint32_t)lila_pool_[({})+1] << 32) | (uint32_t)lila_pool_[{}])", a, a));
+                m.push_u64_result(&r);
+            }
             OP_DUP => {
                 let e = m.vstack.pop().expect("scan guarantees depth");
                 let t = m.fresh();
-                m.out.push_str(&format!("    int32_t {} = {};\n", t, e));
+                m.out.push_str(&format!("    uint64_t {} = {};\n", t, e));
                 m.vstack.push(t.clone());
                 m.vstack.push(t);
             }
             OP_LD_LOCAL => {
-                m.push_temp(format!("st->frames[st->fp-1].locals[{}]", a));
+                m.vstack.push(format!("st->frames[st->fp-1].locals[{}]", a));
             }
             OP_ST_LOCAL => {
                 let e = m.vstack.pop().expect("scan guarantees depth");
@@ -1045,7 +1034,7 @@ fn emit_fn_vreg(
             OP_FRAME => { m.push_temp("lila_frame_".to_string()); }
             OP_CAM_X => { m.push_temp("lila_cam_x_".to_string()); }
             OP_CAM_Y => { m.push_temp("lila_cam_y_".to_string()); }
-            OP_RET_GET => { m.push_temp("st->ret_val".to_string()); }
+            OP_RET_GET => { m.vstack.push("st->ret_val".to_string()); }
             OP_JMP => {
                 m.spill_all();
                 m.out.push_str(&format!("    goto L{};\n", a as u32));
@@ -1065,7 +1054,7 @@ fn emit_fn_vreg(
             }
             OP_RET_V => {
                 let e = m.vstack.pop().expect("scan guarantees depth");
-                m.out.push_str(&format!("    st->ret_val = {};\n    st->sp = sp0 + {};\n    return;\n", e, d - 1));
+                m.out.push_str(&format!("    st->ret_val = (uint64_t)({});\n    st->sp = sp0 + {};\n    return;\n", e, d - 1));
             }
             OP_CALL_FN => {
                 // materialize the arg window; the callee's stack traffic
@@ -1088,62 +1077,60 @@ fn emit_fn_vreg(
             // snippets read BELOW the published window).
             // ============================================================
 
-            // ---- f64: binary / sqrt / compares / widen / narrow ----
+            // ---- f64: binary / sqrt / compares / widen / narrow (F4: one u64 cell) ----
             OP_F64_ADD | OP_F64_SUB | OP_F64_MUL | OP_F64_DIV => {
-                let (blo, bhi) = m.pop_pair();
-                let (alo, ahi) = m.pop_pair();
+                let bv = m.pop_u64();
+                let av = m.pop_u64();
                 let fname = match ins.op {
                     OP_F64_ADD => "lila_f64_add", OP_F64_SUB => "lila_f64_sub",
                     OP_F64_MUL => "lila_f64_mul", _ => "lila_f64_div",
                 };
-                let r = m.push_u64_temp(format!("{}({}, {})", fname, pack64(&alo, &ahi), pack64(&blo, &bhi)));
-                m.push_pair_from_u64(&r);
+                let r = m.push_u64_temp(format!("{}({}, {})", fname, av, bv));
+                m.push_u64_result(&r);
             }
             OP_F64_SQRT | OP_F64_SIN | OP_F64_COS => {
-                let (lo, hi) = m.pop_pair();
+                let a = m.pop_u64();
                 let fname = match ins.op { OP_F64_SIN => "lila_f64_sin", OP_F64_COS => "lila_f64_cos", _ => "lila_f64_sqrt" };
-                let r = m.push_u64_temp(format!("{}({})", fname, pack64(&lo, &hi)));
-                m.push_pair_from_u64(&r);
+                let r = m.push_u64_temp(format!("{}({})", fname, a));
+                m.push_u64_result(&r);
             }
             OP_F64_EQ | OP_F64_NE | OP_F64_LT | OP_F64_GT | OP_F64_LE | OP_F64_GE => {
-                let (blo, bhi) = m.pop_pair();
-                let (alo, ahi) = m.pop_pair();
+                let bv = m.pop_u64();
+                let av = m.pop_u64();
                 let fname = match ins.op {
                     OP_F64_EQ => "lila_f64_eq", OP_F64_NE => "lila_f64_ne",
                     OP_F64_LT => "lila_f64_lt", OP_F64_GT => "lila_f64_gt",
                     OP_F64_LE => "lila_f64_le", _ => "lila_f64_ge",
                 };
-                m.push_temp(format!("{}({}, {})", fname, pack64(&alo, &ahi), pack64(&blo, &bhi)));
+                m.push_temp(format!("{}({}, {})", fname, av, bv));
             }
             OP_I2F64 | OP_FIX2F64 | OP_F322F64 => {
                 let e = m.vstack.pop().expect("scan guarantees depth");
                 let call = match ins.op {
-                    OP_I2F64 => format!("lila_i2f64({})", e),
-                    OP_FIX2F64 => format!("lila_fix2f64({})", e),
+                    OP_I2F64 => format!("lila_i2f64((int32_t)({}))", e),
+                    OP_FIX2F64 => format!("lila_fix2f64((int32_t)({}))", e),
                     _ => format!("lila_f322f64((uint32_t)({}))", e),
                 };
                 let r = m.push_u64_temp(call);
-                m.push_pair_from_u64(&r);
+                m.push_u64_result(&r);
             }
             OP_F642I | OP_F642FIX | OP_F642F32 => {
-                let (lo, hi) = m.pop_pair();
-                let p = pack64(&lo, &hi);
+                let a = m.pop_u64();
                 let call = match ins.op {
-                    OP_F642I => format!("lila_f642i({})", p),
-                    OP_F642FIX => format!("lila_f642fix({})", p),
-                    _ => format!("(int32_t)lila_f642f32({})", p),
+                    OP_F642I => format!("lila_f642i({})", a),
+                    OP_F642FIX => format!("lila_f642fix({})", a),
+                    _ => format!("(int32_t)lila_f642f32({})", a),
                 };
                 m.push_temp(call);
             }
 
-            // ---- v54: i64/u64 — binary / neg / shifts / compares / the
-            // conversion lattice (bridge helpers; pairs lo-first) ----
+            // ---- v54: i64/u64 — binary / neg / shifts / compares ----
             OP_I64_ADD | OP_I64_SUB | OP_I64_MUL
             | OP_I64_DIV_S | OP_I64_DIV_U | OP_I64_MOD_S | OP_I64_MOD_U
             | OP_I64_SHL | OP_I64_SHR_S | OP_I64_SHR_U
             | OP_I64_AND | OP_I64_OR | OP_I64_XOR => {
-                let (blo, bhi) = m.pop_pair();
-                let (alo, ahi) = m.pop_pair();
+                let bv = m.pop_u64();
+                let av = m.pop_u64();
                 let fname = match ins.op {
                     OP_I64_ADD => "lila_i64_add", OP_I64_SUB => "lila_i64_sub",
                     OP_I64_MUL => "lila_i64_mul",
@@ -1154,19 +1141,19 @@ fn emit_fn_vreg(
                     OP_I64_AND => "lila_i64_and", OP_I64_OR => "lila_i64_or",
                     _ => "lila_i64_xor",
                 };
-                let r = m.push_u64_temp(format!("{}({}, {})", fname, pack64(&alo, &ahi), pack64(&blo, &bhi)));
-                m.push_pair_from_u64(&r);
+                let r = m.push_u64_temp(format!("{}({}, {})", fname, av, bv));
+                m.push_u64_result(&r);
             }
             OP_I64_NEG => {
-                let (lo, hi) = m.pop_pair();
-                let r = m.push_u64_temp(format!("lila_i64_neg({})", pack64(&lo, &hi)));
-                m.push_pair_from_u64(&r);
+                let a = m.pop_u64();
+                let r = m.push_u64_temp(format!("lila_i64_neg({})", a));
+                m.push_u64_result(&r);
             }
             OP_I64_EQ | OP_I64_NE
             | OP_I64_LT_S | OP_I64_LT_U | OP_I64_GT_S | OP_I64_GT_U
             | OP_I64_LE_S | OP_I64_LE_U | OP_I64_GE_S | OP_I64_GE_U => {
-                let (blo, bhi) = m.pop_pair();
-                let (alo, ahi) = m.pop_pair();
+                let bv = m.pop_u64();
+                let av = m.pop_u64();
                 let fname = match ins.op {
                     OP_I64_EQ => "lila_i64_eq", OP_I64_NE => "lila_i64_ne",
                     OP_I64_LT_S => "lila_i64_lt_s", OP_I64_LT_U => "lila_i64_lt_u",
@@ -1174,32 +1161,31 @@ fn emit_fn_vreg(
                     OP_I64_LE_S => "lila_i64_le_s", OP_I64_LE_U => "lila_i64_le_u",
                     OP_I64_GE_S => "lila_i64_ge_s", _ => "lila_i64_ge_u",
                 };
-                m.push_temp(format!("{}({}, {})", fname, pack64(&alo, &ahi), pack64(&blo, &bhi)));
+                m.push_temp(format!("{}({}, {})", fname, av, bv));
             }
             OP_I2I64 | OP_U2I64 => {
                 let e = m.vstack.pop().expect("scan guarantees depth");
                 let call = match ins.op {
-                    OP_I2I64 => format!("lila_i2i64({})", e),
-                    _ => format!("lila_u2i64({})", e),
+                    OP_I2I64 => format!("lila_i2i64((int32_t)({}))", e),
+                    _ => format!("lila_u2i64((uint32_t)({}))", e),
                 };
                 let r = m.push_u64_temp(call);
-                m.push_pair_from_u64(&r);
+                m.push_u64_result(&r);
             }
             OP_I642I => {
-                let (lo, hi) = m.pop_pair();
-                m.push_temp(format!("lila_i642i({})", pack64(&lo, &hi)));
+                let a = m.pop_u64();
+                m.push_temp(format!("lila_i642i({})", a));
             }
             OP_F642I64 | OP_I642F64 | OP_U642F64 | OP_F642U64 => {
-                let (lo, hi) = m.pop_pair();
-                let p = pack64(&lo, &hi);
+                let a = m.pop_u64();
                 let call = match ins.op {
-                    OP_F642I64 => format!("(uint64_t)lila_f642i64({})", p),
-                    OP_I642F64 => format!("lila_i642f64((int64_t)({}))", p),
-                    OP_U642F64 => format!("lila_u642f64({})", p),
-                    _ => format!("lila_f642u64({})", p),
+                    OP_F642I64 => format!("(uint64_t)lila_f642i64({})", a),
+                    OP_I642F64 => format!("lila_i642f64((int64_t)({}))", a),
+                    OP_U642F64 => format!("lila_u642f64({})", a),
+                    _ => format!("lila_f642u64({})", a),
                 };
                 let r = m.push_u64_temp(call);
-                m.push_pair_from_u64(&r);
+                m.push_u64_result(&r);
             }
 
             // ---- f32: binary / sqrt / compares / conversions ----
@@ -1230,13 +1216,11 @@ fn emit_fn_vreg(
             // the bridge leaf so the bits match the interpreter by construction.
             OP_MATH_EXT => match a {
                 MATH_F64_FMA => {
-                    let (zlo, zhi) = m.pop_pair();
-                    let (ylo, yhi) = m.pop_pair();
-                    let (xlo, xhi) = m.pop_pair();
-                    let r = m.push_u64_temp(format!(
-                        "lila_f64_fma({}, {}, {})",
-                        pack64(&xlo, &xhi), pack64(&ylo, &yhi), pack64(&zlo, &zhi)));
-                    m.push_pair_from_u64(&r);
+                    let zv = m.pop_u64();
+                    let yv = m.pop_u64();
+                    let xv = m.pop_u64();
+                    let r = m.push_u64_temp(format!("lila_f64_fma({}, {}, {})", xv, yv, zv));
+                    m.push_u64_result(&r);
                 }
                 MATH_F32_MIN | MATH_F32_MAX => {
                     let (av, bv) = m.pop2();
@@ -1253,21 +1237,21 @@ fn emit_fn_vreg(
                     m.push_temp(format!("(int32_t){}((uint32_t)({}))", fname, e));
                 }
                 MATH_F64_MIN | MATH_F64_MAX => {
-                    let (blo, bhi) = m.pop_pair();
-                    let (alo, ahi) = m.pop_pair();
+                    let bv = m.pop_u64();
+                    let av = m.pop_u64();
                     let fname = if a == MATH_F64_MIN { "lila_f64_min" } else { "lila_f64_max" };
-                    let r = m.push_u64_temp(format!("{}({}, {})", fname, pack64(&alo, &ahi), pack64(&blo, &bhi)));
-                    m.push_pair_from_u64(&r);
+                    let r = m.push_u64_temp(format!("{}({}, {})", fname, av, bv));
+                    m.push_u64_result(&r);
                 }
                 MATH_F64_ABS | MATH_F64_FLOOR | MATH_F64_CEIL | MATH_F64_TRUNC | MATH_F64_ROUND => {
-                    let (lo, hi) = m.pop_pair();
+                    let av = m.pop_u64();
                     let fname = match a {
                         MATH_F64_ABS => "lila_f64_abs", MATH_F64_FLOOR => "lila_f64_floor",
                         MATH_F64_CEIL => "lila_f64_ceil", MATH_F64_TRUNC => "lila_f64_trunc",
                         _ => "lila_f64_round",
                     };
-                    let r = m.push_u64_temp(format!("{}({})", fname, pack64(&lo, &hi)));
-                    m.push_pair_from_u64(&r);
+                    let r = m.push_u64_temp(format!("{}({})", fname, av));
+                    m.push_u64_result(&r);
                 }
                 // F2 transcendental arms: same bridge-leaf rule.
                 F2_32_ATAN2 | F2_32_POW | F2_32_HYPOT | F2_32_FMOD => {
@@ -1302,8 +1286,8 @@ fn emit_fn_vreg(
                     m.push_temp(format!("(int32_t){}((uint32_t)({}))", fname, e));
                 }
                 F2_64_ATAN2 | F2_64_POW | F2_64_HYPOT | F2_64_FMOD => {
-                    let (blo, bhi) = m.pop_pair();
-                    let (alo, ahi) = m.pop_pair();
+                    let bv = m.pop_u64();
+                    let av = m.pop_u64();
                     let fname = match a {
                         F2_64_ATAN2 => "lila_f64_atan2",
                         F2_64_POW => "lila_f64_pow",
@@ -1311,11 +1295,11 @@ fn emit_fn_vreg(
                         F2_64_FMOD => "lila_f64_fmod",
                         _ => unreachable!(),
                     };
-                    let r = m.push_u64_temp(format!("{}({}, {})", fname, pack64(&alo, &ahi), pack64(&blo, &bhi)));
-                    m.push_pair_from_u64(&r);
+                    let r = m.push_u64_temp(format!("{}({}, {})", fname, av, bv));
+                    m.push_u64_result(&r);
                 }
                 F2_64_SIN | F2_64_COS | F2_64_TAN | F2_64_ASIN | F2_64_ACOS | F2_64_EXP | F2_64_EXP2 | F2_64_LOG | F2_64_LOG2 | F2_64_SINH | F2_64_COSH | F2_64_TANH | F2_64_CBRT => {
-                    let (lo, hi) = m.pop_pair();
+                    let av = m.pop_u64();
                     let fname = match a {
                         F2_64_SIN => "lila_f64_sin",
                         F2_64_COS => "lila_f64_cos",
@@ -1332,8 +1316,8 @@ fn emit_fn_vreg(
                         F2_64_CBRT => "lila_f64_cbrt",
                         _ => unreachable!(),
                     };
-                    let r = m.push_u64_temp(format!("{}({})", fname, pack64(&lo, &hi)));
-                    m.push_pair_from_u64(&r);
+                    let r = m.push_u64_temp(format!("{}({})", fname, av));
+                    m.push_u64_result(&r);
                 }
                 _ => unreachable!("MATH_EXT: codegen emitted an unknown sub-opcode"),
             },
@@ -1393,41 +1377,41 @@ fn emit_fn_vreg(
             }
             OP_LD_GLBL if tf_is_wide(ctx, a) => {
                 let r = m.push_u64_temp(format!("lila_global_read64({})", a));
-                m.push_pair_from_u64(&r);
+                m.push_u64_result(&r);
             }
             OP_ST_GLBL if tf_is_wide(ctx, a) => {
-                let (lo, hi) = m.pop_pair();
-                m.out.push_str(&format!("    lila_global_write64({}, {});\n", a, pack64(&lo, &hi)));
+                let v = m.pop_u64();
+                m.out.push_str(&format!("    lila_global_write64({}, {});\n", a, v));
             }
             OP_LD_ENT if tf_is_wide(ctx, b) => {
-                let r = m.push_u64_temp(format!("lila_ent_field64(st->frames[st->fp-1].locals[{}], {})", a, b));
-                m.push_pair_from_u64(&r);
+                let r = m.push_u64_temp(format!("lila_ent_field64((int32_t)st->frames[st->fp-1].locals[{}], {})", a, b));
+                m.push_u64_result(&r);
             }
             OP_ST_ENT if tf_is_wide(ctx, b) => {
-                let (lo, hi) = m.pop_pair();
-                m.out.push_str(&format!("    lila_ent_set_field64(st->frames[st->fp-1].locals[{}], {}, {});\n", a, b, pack64(&lo, &hi)));
+                let v = m.pop_u64();
+                m.out.push_str(&format!("    lila_ent_set_field64((int32_t)st->frames[st->fp-1].locals[{}], {}, {});\n", a, b, v));
             }
 
             // ---- f64 arrays: (lo, hi) element pairs ----
             OP_LD_GARR if self_arr_is_f64(ctx, a) => {
                 let i = m.vstack.pop().expect("scan guarantees depth");
-                let r = m.push_u64_temp(format!("lila_ld_garr64({}, {})", a, i));
-                m.push_pair_from_u64(&r);
+                let r = m.push_u64_temp(format!("lila_ld_garr64({}, (int32_t)({}))", a, i));
+                m.push_u64_result(&r);
             }
             OP_ST_GARR if self_arr_is_f64(ctx, a) => {
-                let (lo, hi) = m.pop_pair();
+                let v = m.pop_u64();
                 let i = m.vstack.pop().expect("scan guarantees depth");
-                m.out.push_str(&format!("    lila_st_garr64({}, {}, {});\n", a, i, pack64(&lo, &hi)));
+                m.out.push_str(&format!("    lila_st_garr64({}, (int32_t)({}), {});\n", a, i, v));
             }
             OP_LD_EARR if earr_is_f64(ctx, b) => {
                 let i = m.vstack.pop().expect("scan guarantees depth");
-                let r = m.push_u64_temp(format!("lila_ld_earr64(st->frames[st->fp-1].locals[{}], {}, {})", a, b, i));
-                m.push_pair_from_u64(&r);
+                let r = m.push_u64_temp(format!("lila_ld_earr64((int32_t)st->frames[st->fp-1].locals[{}], {}, (int32_t)({}))", a, b, i));
+                m.push_u64_result(&r);
             }
             OP_ST_EARR if earr_is_f64(ctx, b) => {
-                let (lo, hi) = m.pop_pair();
+                let v = m.pop_u64();
                 let i = m.vstack.pop().expect("scan guarantees depth");
-                m.out.push_str(&format!("    lila_st_earr64(st->frames[st->fp-1].locals[{}], {}, {}, {});\n", a, b, i, pack64(&lo, &hi)));
+                m.out.push_str(&format!("    lila_st_earr64((int32_t)st->frames[st->fp-1].locals[{}], {}, (int32_t)({}), {});\n", a, b, i, v));
             }
 
             // ---- plain (i32) array element access ----
@@ -1520,12 +1504,12 @@ fn emit_fn_vreg(
                 m.out.push_str(&format!("    lila_pl_st4({}, st->frames[st->fp-1].locals[{}], {}, {}, {}, {});\n", b, a, x, y, z, w));
             }
             OP_PL_LD64 => {
-                let r = m.push_u64_temp(format!("lila_pl_ld64({}, st->frames[st->fp-1].locals[{}])", b, a));
-                m.push_pair_from_u64(&r);
+                let r = m.push_u64_temp(format!("lila_pl_ld64({}, (int32_t)st->frames[st->fp-1].locals[{}])", b, a));
+                m.push_u64_result(&r);
             }
             OP_PL_ST64 => {
-                let (lo, hi) = m.pop_pair();
-                m.out.push_str(&format!("    lila_pl_st64({}, st->frames[st->fp-1].locals[{}], {});\n", b, a, pack64(&lo, &hi)));
+                let v = m.pop_u64();
+                m.out.push_str(&format!("    lila_pl_st64({}, (int32_t)st->frames[st->fp-1].locals[{}], {});\n", b, a, v));
             }
 
             // ---- draw family: pure bridge calls, operands from locals ----
@@ -1570,13 +1554,13 @@ fn emit_fn_vreg(
                 let c = m.vstack.pop().expect("scan guarantees depth");
                 m.push_temp(format!("({}) ? ({}) : ({})", c, t, e));
             }
-            OP_SEL_W if a == 2 || a == 4 => {
+            OP_SEL_W if a == 1 || a == 4 => {
                 let n = a as usize;
                 let cells = m.pop_n(2 * n); // [else rev..., then rev...] top-first
                 let cond = m.vstack.pop().expect("scan guarantees depth");
                 for i in 0..n {
                     let t = m.fresh();
-                    m.out.push_str(&format!("    int32_t {} = ({}) ? ({}) : ({});\n", t, cond, cells[2 * n - 1 - i], cells[n - 1 - i]));
+                    m.out.push_str(&format!("    uint64_t {} = ({}) ? ({}) : ({});\n", t, cond, cells[2 * n - 1 - i], cells[n - 1 - i]));
                     m.vstack.push(t);
                 }
             }
@@ -1679,81 +1663,36 @@ fn tf_is_vec4(ctx: &Ctx, tf: i32) -> bool {
 ///   narrow (F642I/F642FIX/F642F32): pop a pair, push one cell
 fn f64_snip(op: u16, decl: &str) -> String {
     use crate::codegen::*;
-    // read a (lo, hi) pair into `al/ah` (first operand) — call sites order
-    // the pops so the second operand lands in `bl/bh`.
-    let pop_pair = |al: &str, ah: &str| -> String {
-        format!("{ah}=(uint32_t)st->stack[--st->sp], {al}=(uint32_t)st->stack[--st->sp]")
-    };
-    let push_pair = |r: &str| -> String {
-        format!("st->stack[st->sp++]=(int32_t)(uint32_t){r}; st->stack[st->sp++]=(int32_t)(uint32_t)({r}>>32);")
-    };
-    let pack = |l: &str, h: &str| format!("(({h}<<32)|{l})");
-    let body: String = match op {
-        OP_F64_ADD | OP_F64_SUB | OP_F64_MUL | OP_F64_DIV => {
-            let fname = match op {
-                OP_F64_ADD => "lila_f64_add", OP_F64_SUB => "lila_f64_sub",
-                OP_F64_MUL => "lila_f64_mul", _ => "lila_f64_div",
-            };
-            format!(
-                "{{ {d} uint64_t bh,bl,ah,al,r; {pb} ; {pa} ; r={f}({pa2},{pb2}); {pp} }}",
-                d = decl,
-                // pop the SECOND (top) pair first: bh, bl — then the first
-                pb = pop_pair("bl", "bh"),
-                pa = pop_pair("al", "ah"),
-                f = fname,
-                pa2 = pack("al", "ah"),
-                pb2 = pack("bl", "bh"),
-                pp = push_pair("r"),
-            )
-        }
-        OP_F64_SQRT | OP_F64_SIN | OP_F64_COS => format!(
-            "{{ {d} uint64_t ah,al,r; {pa} ; r={f}({p2}); {pp} }}",
-            d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), pp = push_pair("r"),
-            f = match op { OP_F64_SIN => "lila_f64_sin", OP_F64_COS => "lila_f64_cos", _ => "lila_f64_sqrt" },
-        ),
-        OP_F64_EQ | OP_F64_NE | OP_F64_LT | OP_F64_GT | OP_F64_LE | OP_F64_GE => {
-            let fname = match op {
-                OP_F64_EQ => "lila_f64_eq", OP_F64_NE => "lila_f64_ne",
-                OP_F64_LT => "lila_f64_lt", OP_F64_GT => "lila_f64_gt",
-                OP_F64_LE => "lila_f64_le", _ => "lila_f64_ge",
-            };
-            format!(
-                "{{ {d} uint64_t bh,bl,ah,al; {pb} ; {pa} ; st->stack[st->sp++]={f}({pa2},{pb2}); }}",
-                d = decl,
-                pb = pop_pair("bl", "bh"),
-                pa = pop_pair("al", "ah"),
-                f = fname, pa2 = pack("al", "ah"), pb2 = pack("bl", "bh"),
-            )
-        }
-        // widen: one cell -> a pair
-        OP_I2F64 => format!(
-            "{{ {d} uint64_t r=lila_i2f64(st->stack[--st->sp]); {pp} }}",
-            d = decl, pp = push_pair("r"),
-        ),
-        OP_FIX2F64 => format!(
-            "{{ {d} uint64_t r=lila_fix2f64(st->stack[--st->sp]); {pp} }}",
-            d = decl, pp = push_pair("r"),
-        ),
-        OP_F322F64 => format!(
-            "{{ {d} uint64_t r=lila_f322f64((uint32_t)st->stack[--st->sp]); {pp} }}",
-            d = decl, pp = push_pair("r"),
-        ),
-        // narrow: a pair -> one cell
-        OP_F642I => format!(
-            "{{ {d} uint64_t ah,al; {pa} ; st->stack[st->sp++]=lila_f642i({p2}); }}",
-            d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"),
-        ),
-        OP_F642FIX => format!(
-            "{{ {d} uint64_t ah,al; {pa} ; st->stack[st->sp++]=lila_f642fix({p2}); }}",
-            d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"),
-        ),
-        OP_F642F32 => format!(
-            "{{ {d} uint64_t ah,al; {pa} ; st->stack[st->sp++]=(int32_t)lila_f642f32({p2}); }}",
-            d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"),
-        ),
+    let binary = |f: &str| format!(
+        "{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]={f}(a, b); }}",
+        d = decl, f = f
+    );
+    let unary = |f: &str| format!(
+        "{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]={f}(a); }}",
+        d = decl, f = f
+    );
+    match op {
+        OP_F64_ADD => binary("lila_f64_add"),
+        OP_F64_SUB => binary("lila_f64_sub"),
+        OP_F64_MUL => binary("lila_f64_mul"),
+        OP_F64_DIV => binary("lila_f64_div"),
+        OP_F64_SQRT => unary("lila_f64_sqrt"),
+        OP_F64_SIN => unary("lila_f64_sin"),
+        OP_F64_COS => unary("lila_f64_cos"),
+        OP_F64_EQ => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_eq(a, b); }}", d = decl),
+        OP_F64_NE => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_ne(a, b); }}", d = decl),
+        OP_F64_LT => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_lt(a, b); }}", d = decl),
+        OP_F64_GT => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_gt(a, b); }}", d = decl),
+        OP_F64_LE => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_le(a, b); }}", d = decl),
+        OP_F64_GE => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_ge(a, b); }}", d = decl),
+        OP_I2F64 => format!("{{ {d} uint64_t r=lila_i2f64((int32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
+        OP_FIX2F64 => format!("{{ {d} uint64_t r=lila_fix2f64((int32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
+        OP_F322F64 => format!("{{ {d} uint64_t r=lila_f322f64((uint32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
+        OP_F642I => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_f642i(a); }}", d = decl),
+        OP_F642FIX => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_f642fix(a); }}", d = decl),
+        OP_F642F32 => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_f642f32(a); }}", d = decl),
         _ => unreachable!("f64_snip called with a non-f64 opcode"),
-    };
-    body
+    }
 }
 
 /// v54: the i64/u64 family's statement-form snippets — the same shape as
@@ -1762,96 +1701,48 @@ fn f64_snip(op: u16, decl: &str) -> String {
 /// the interpreter runs.
 fn i64_snip(op: u16, decl: &str) -> String {
     use crate::codegen::*;
-    let pop_pair = |al: &str, ah: &str| -> String {
-        format!("{ah}=(uint32_t)st->stack[--st->sp], {al}=(uint32_t)st->stack[--st->sp]")
-    };
-    let push_pair = |r: &str| -> String {
-        format!("st->stack[st->sp++]=(int32_t)(uint32_t){r}; st->stack[st->sp++]=(int32_t)(uint32_t)({r}>>32);")
-    };
-    let pack = |l: &str, h: &str| format!("(({h}<<32)|{l})");
-    let body: String = match op {
-        // binary pair,pair -> pair (sign-agnostic + the _S/_U variants)
-        OP_I64_ADD | OP_I64_SUB | OP_I64_MUL
-        | OP_I64_DIV_S | OP_I64_DIV_U | OP_I64_MOD_S | OP_I64_MOD_U
-        | OP_I64_SHL | OP_I64_SHR_S | OP_I64_SHR_U
-        | OP_I64_AND | OP_I64_OR | OP_I64_XOR => {
-            let fname = match op {
-                OP_I64_ADD => "lila_i64_add", OP_I64_SUB => "lila_i64_sub",
-                OP_I64_MUL => "lila_i64_mul",
-                OP_I64_DIV_S => "lila_i64_div_s", OP_I64_DIV_U => "lila_i64_div_u",
-                OP_I64_MOD_S => "lila_i64_mod_s", OP_I64_MOD_U => "lila_i64_mod_u",
-                OP_I64_SHL => "lila_i64_shl",
-                OP_I64_SHR_S => "lila_i64_shr_s", OP_I64_SHR_U => "lila_i64_shr_u",
-                OP_I64_AND => "lila_i64_and", OP_I64_OR => "lila_i64_or",
-                _ => "lila_i64_xor",
-            };
-            format!(
-                "{{ {d} uint64_t bh,bl,ah,al,r; {pb} ; {pa} ; r={f}({pa2},{pb2}); {pp} }}",
-                d = decl,
-                pb = pop_pair("bl", "bh"),
-                pa = pop_pair("al", "ah"),
-                f = fname,
-                pa2 = pack("al", "ah"),
-                pb2 = pack("bl", "bh"),
-                pp = push_pair("r"),
-            )
-        }
-        OP_I64_NEG => format!(
-            "{{ {d} uint64_t ah,al,r; {pa} ; r=lila_i64_neg({p2}); {pp} }}",
-            d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), pp = push_pair("r"),
-        ),
-        OP_I64_EQ | OP_I64_NE
-        | OP_I64_LT_S | OP_I64_LT_U | OP_I64_GT_S | OP_I64_GT_U
-        | OP_I64_LE_S | OP_I64_LE_U | OP_I64_GE_S | OP_I64_GE_U => {
-            let fname = match op {
-                OP_I64_EQ => "lila_i64_eq", OP_I64_NE => "lila_i64_ne",
-                OP_I64_LT_S => "lila_i64_lt_s", OP_I64_LT_U => "lila_i64_lt_u",
-                OP_I64_GT_S => "lila_i64_gt_s", OP_I64_GT_U => "lila_i64_gt_u",
-                OP_I64_LE_S => "lila_i64_le_s", OP_I64_LE_U => "lila_i64_le_u",
-                OP_I64_GE_S => "lila_i64_ge_s", _ => "lila_i64_ge_u",
-            };
-            format!(
-                "{{ {d} uint64_t bh,bl,ah,al; {pb} ; {pa} ; st->stack[st->sp++]={f}({pa2},{pb2}); }}",
-                d = decl,
-                pb = pop_pair("bl", "bh"),
-                pa = pop_pair("al", "ah"),
-                f = fname, pa2 = pack("al", "ah"), pb2 = pack("bl", "bh"),
-            )
-        }
-        // widen: one cell -> a pair (sign- or zero-extend)
-        OP_I2I64 => format!(
-            "{{ {d} uint64_t r=lila_i2i64(st->stack[--st->sp]); {pp} }}",
-            d = decl, pp = push_pair("r"),
-        ),
-        OP_U2I64 => format!(
-            "{{ {d} uint64_t r=lila_u2i64(st->stack[--st->sp]); {pp} }}",
-            d = decl, pp = push_pair("r"),
-        ),
-        // narrow: a pair -> one cell (the low 32 bits)
-        OP_I642I => format!(
-            "{{ {d} uint64_t ah,al; {pa} ; st->stack[st->sp++]=lila_i642i({p2}); }}",
-            d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"),
-        ),
-        // the f64 <-> 64-bit integer conversions: pair -> pair
-        OP_F642I64 => format!(
-            "{{ {d} uint64_t ah,al,r; {pa} ; r=(uint64_t)lila_f642i64({p2}); {pp} }}",
-            d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), pp = push_pair("r"),
-        ),
-        OP_I642F64 => format!(
-            "{{ {d} uint64_t ah,al,r; {pa} ; r=lila_i642f64((int64_t)({p2})); {pp} }}",
-            d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), pp = push_pair("r"),
-        ),
-        OP_U642F64 => format!(
-            "{{ {d} uint64_t ah,al,r; {pa} ; r=lila_u642f64({p2}); {pp} }}",
-            d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), pp = push_pair("r"),
-        ),
-        OP_F642U64 => format!(
-            "{{ {d} uint64_t ah,al,r; {pa} ; r=lila_f642u64({p2}); {pp} }}",
-            d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), pp = push_pair("r"),
-        ),
+    let bin = |f: &str| format!(
+        "{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]={f}(a, b); }}",
+        d = decl, f = f
+    );
+    let cmp = |f: &str| format!(
+        "{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t){f}(a, b); }}",
+        d = decl, f = f
+    );
+    match op {
+        OP_I64_ADD => bin("lila_i64_add"),
+        OP_I64_SUB => bin("lila_i64_sub"),
+        OP_I64_MUL => bin("lila_i64_mul"),
+        OP_I64_DIV_S => bin("lila_i64_div_s"),
+        OP_I64_DIV_U => bin("lila_i64_div_u"),
+        OP_I64_MOD_S => bin("lila_i64_mod_s"),
+        OP_I64_MOD_U => bin("lila_i64_mod_u"),
+        OP_I64_SHL => bin("lila_i64_shl"),
+        OP_I64_SHR_S => bin("lila_i64_shr_s"),
+        OP_I64_SHR_U => bin("lila_i64_shr_u"),
+        OP_I64_AND => bin("lila_i64_and"),
+        OP_I64_OR => bin("lila_i64_or"),
+        OP_I64_XOR => bin("lila_i64_xor"),
+        OP_I64_NEG => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=lila_i64_neg(a); }}", d = decl),
+        OP_I64_EQ => cmp("lila_i64_eq"),
+        OP_I64_NE => cmp("lila_i64_ne"),
+        OP_I64_LT_S => cmp("lila_i64_lt_s"),
+        OP_I64_LT_U => cmp("lila_i64_lt_u"),
+        OP_I64_GT_S => cmp("lila_i64_gt_s"),
+        OP_I64_GT_U => cmp("lila_i64_gt_u"),
+        OP_I64_LE_S => cmp("lila_i64_le_s"),
+        OP_I64_LE_U => cmp("lila_i64_le_u"),
+        OP_I64_GE_S => cmp("lila_i64_ge_s"),
+        OP_I64_GE_U => cmp("lila_i64_ge_u"),
+        OP_I2I64 => format!("{{ {d} uint64_t r=lila_i2i64((int32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
+        OP_U2I64 => format!("{{ {d} uint64_t r=lila_u2i64((uint32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
+        OP_I642I => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_i642i(a); }}", d = decl),
+        OP_F642I64 => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_f642i64(a); }}", d = decl),
+        OP_I642F64 => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=lila_i642f64((int64_t)a); }}", d = decl),
+        OP_U642F64 => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=lila_u642f64(a); }}", d = decl),
+        OP_F642U64 => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f642u64(a); }}", d = decl),
         _ => unreachable!("i64_snip called with a non-i64 opcode"),
-    };
-    body
+    }
 }
 
 /// F1: the 0xFE11 MATH_EXT statement-form snippets — secondary switch on the
@@ -1860,24 +1751,22 @@ fn i64_snip(op: u16, decl: &str) -> String {
 /// emitter (functions that do not qualify for the vreg path).
 fn math_ext_snip(sub: i32, decl: &str) -> String {
     use crate::codegen::*;
-    let pop_pair = |al: &str, ah: &str| -> String {
-        format!("{ah}=(uint32_t)st->stack[--st->sp], {al}=(uint32_t)st->stack[--st->sp]")
-    };
-    let push_pair = |r: &str| -> String {
-        format!("st->stack[st->sp++]=(int32_t)(uint32_t){r}; st->stack[st->sp++]=(int32_t)(uint32_t)({r}>>32);")
-    };
-    let pack = |l: &str, h: &str| format!("(({h}<<32)|{l})");
+    let binary64 = |f: &str| format!(
+        "{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]={f}(a, b); }}",
+        d = decl, f = f
+    );
+    let unary64 = |f: &str| format!(
+        "{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]={f}(a); }}",
+        d = decl, f = f
+    );
     match sub {
         MATH_F64_FMA => format!(
-            "{{ {d} uint64_t zh,zl,yh,yl,xh,xl,r; {pz} ; {py} ; {px} ; r=lila_f64_fma({x},{y},{z}); {pp} }}",
+            "{{ {d} uint64_t z=st->stack[--st->sp], y=st->stack[--st->sp], x=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_fma(x, y, z); }}",
             d = decl,
-            pz = pop_pair("zl", "zh"), py = pop_pair("yl", "yh"), px = pop_pair("xl", "xh"),
-            x = pack("xl", "xh"), y = pack("yl", "yh"), z = pack("zl", "zh"),
-            pp = push_pair("r"),
         ),
         MATH_F32_MIN | MATH_F32_MAX => {
             let f = if sub == MATH_F32_MIN { "lila_f32_min" } else { "lila_f32_max" };
-            format!("{{ {d} uint32_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t){f}(a, b); }}", d = decl, f = f)
+            format!("{{ {d} uint32_t b=(uint32_t)st->stack[--st->sp], a=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(a, b); }}", d = decl, f = f)
         }
         MATH_F32_ABS | MATH_F32_FLOOR | MATH_F32_CEIL | MATH_F32_TRUNC | MATH_F32_ROUND => {
             let f = match sub {
@@ -1885,163 +1774,123 @@ fn math_ext_snip(sub: i32, decl: &str) -> String {
                 MATH_F32_CEIL => "lila_f32_ceil", MATH_F32_TRUNC => "lila_f32_trunc",
                 _ => "lila_f32_round",
             };
-            format!("{{ {d} uint32_t a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t){f}(a); }}", d = decl, f = f)
+            format!("{{ {d} uint32_t a=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(a); }}", d = decl, f = f)
         }
-        MATH_F64_MIN | MATH_F64_MAX => {
-            let f = if sub == MATH_F64_MIN { "lila_f64_min" } else { "lila_f64_max" };
-            format!(
-                "{{ {d} uint64_t bh,bl,ah,al,r; {pb} ; {pa} ; r={f}({pa2},{pb2}); {pp} }}",
-                d = decl, pb = pop_pair("bl", "bh"), pa = pop_pair("al", "ah"),
-                f = f, pa2 = pack("al", "ah"), pb2 = pack("bl", "bh"), pp = push_pair("r"),
-            )
-        }
-        MATH_F64_ABS | MATH_F64_FLOOR | MATH_F64_CEIL | MATH_F64_TRUNC | MATH_F64_ROUND => {
-            let f = match sub {
-                MATH_F64_ABS => "lila_f64_abs", MATH_F64_FLOOR => "lila_f64_floor",
-                MATH_F64_CEIL => "lila_f64_ceil", MATH_F64_TRUNC => "lila_f64_trunc",
-                _ => "lila_f64_round",
-            };
-            format!(
-                "{{ {d} uint64_t ah,al,r; {pa} ; r={f}({p2}); {pp} }}",
-                d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), f = f, pp = push_pair("r"),
-            )
-        }
+        MATH_F64_MIN => binary64("lila_f64_min"),
+        MATH_F64_MAX => binary64("lila_f64_max"),
+        MATH_F64_ABS => unary64("lila_f64_abs"),
+        MATH_F64_FLOOR => unary64("lila_f64_floor"),
+        MATH_F64_CEIL => unary64("lila_f64_ceil"),
+        MATH_F64_TRUNC => unary64("lila_f64_trunc"),
+        MATH_F64_ROUND => unary64("lila_f64_round"),
         F2_32_ATAN2 | F2_32_POW | F2_32_HYPOT | F2_32_FMOD => {
             let f = match sub {
-                        F2_32_ATAN2 => "lila_f32_atan2",
-                        F2_32_POW => "lila_f32_pow",
-                        F2_32_HYPOT => "lila_f32_hypot",
-                        F2_32_FMOD => "lila_f32_fmod",
+                F2_32_ATAN2 => "lila_f32_atan2",
+                F2_32_POW => "lila_f32_pow",
+                F2_32_HYPOT => "lila_f32_hypot",
+                F2_32_FMOD => "lila_f32_fmod",
                 _ => unreachable!(),
             };
-            format!("{{ {d} uint32_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t){f}(a, b); }}", d = decl, f = f)
+            format!("{{ {d} uint32_t b=(uint32_t)st->stack[--st->sp], a=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(a, b); }}", d = decl, f = f)
         }
         F2_32_SIN | F2_32_COS | F2_32_TAN | F2_32_ASIN | F2_32_ACOS | F2_32_EXP | F2_32_EXP2 | F2_32_LOG | F2_32_LOG2 | F2_32_SINH | F2_32_COSH | F2_32_TANH | F2_32_CBRT => {
             let f = match sub {
-                        F2_32_SIN => "lila_f32_sin",
-                        F2_32_COS => "lila_f32_cos",
-                        F2_32_TAN => "lila_f32_tan",
-                        F2_32_ASIN => "lila_f32_asin",
-                        F2_32_ACOS => "lila_f32_acos",
-                        F2_32_EXP => "lila_f32_exp",
-                        F2_32_EXP2 => "lila_f32_exp2",
-                        F2_32_LOG => "lila_f32_log",
-                        F2_32_LOG2 => "lila_f32_log2",
-                        F2_32_SINH => "lila_f32_sinh",
-                        F2_32_COSH => "lila_f32_cosh",
-                        F2_32_TANH => "lila_f32_tanh",
-                        F2_32_CBRT => "lila_f32_cbrt",
+                F2_32_SIN => "lila_f32_sin",
+                F2_32_COS => "lila_f32_cos",
+                F2_32_TAN => "lila_f32_tan",
+                F2_32_ASIN => "lila_f32_asin",
+                F2_32_ACOS => "lila_f32_acos",
+                F2_32_EXP => "lila_f32_exp",
+                F2_32_EXP2 => "lila_f32_exp2",
+                F2_32_LOG => "lila_f32_log",
+                F2_32_LOG2 => "lila_f32_log2",
+                F2_32_SINH => "lila_f32_sinh",
+                F2_32_COSH => "lila_f32_cosh",
+                F2_32_TANH => "lila_f32_tanh",
+                F2_32_CBRT => "lila_f32_cbrt",
                 _ => unreachable!(),
             };
-            format!("{{ {d} uint32_t a=st->stack[--st->sp]; st->stack[st->sp++] = (int32_t){f}(a); }}", d = decl, f = f)
+            format!("{{ {d} uint32_t a=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(a); }}", d = decl, f = f)
         }
         F2_64_ATAN2 | F2_64_POW | F2_64_HYPOT | F2_64_FMOD => {
             let f = match sub {
-                        F2_64_ATAN2 => "lila_f64_atan2",
-                        F2_64_POW => "lila_f64_pow",
-                        F2_64_HYPOT => "lila_f64_hypot",
-                        F2_64_FMOD => "lila_f64_fmod",
+                F2_64_ATAN2 => "lila_f64_atan2",
+                F2_64_POW => "lila_f64_pow",
+                F2_64_HYPOT => "lila_f64_hypot",
+                F2_64_FMOD => "lila_f64_fmod",
                 _ => unreachable!(),
             };
-            format!(
-                "{{ {d} uint64_t bh,bl,ah,al,r; {pb} ; {pa} ; r={f}({pa2},{pb2}); {pp} }}",
-                d = decl, pb = pop_pair("bl", "bh"), pa = pop_pair("al", "ah"),
-                f = f, pa2 = pack("al", "ah"), pb2 = pack("bl", "bh"), pp = push_pair("r"),
-            )
+            binary64(f)
         }
         F2_64_SIN | F2_64_COS | F2_64_TAN | F2_64_ASIN | F2_64_ACOS | F2_64_EXP | F2_64_EXP2 | F2_64_LOG | F2_64_LOG2 | F2_64_SINH | F2_64_COSH | F2_64_TANH | F2_64_CBRT => {
             let f = match sub {
-                        F2_64_SIN => "lila_f64_sin",
-                        F2_64_COS => "lila_f64_cos",
-                        F2_64_TAN => "lila_f64_tan",
-                        F2_64_ASIN => "lila_f64_asin",
-                        F2_64_ACOS => "lila_f64_acos",
-                        F2_64_EXP => "lila_f64_exp",
-                        F2_64_EXP2 => "lila_f64_exp2",
-                        F2_64_LOG => "lila_f64_log",
-                        F2_64_LOG2 => "lila_f64_log2",
-                        F2_64_SINH => "lila_f64_sinh",
-                        F2_64_COSH => "lila_f64_cosh",
-                        F2_64_TANH => "lila_f64_tanh",
-                        F2_64_CBRT => "lila_f64_cbrt",
+                F2_64_SIN => "lila_f64_sin",
+                F2_64_COS => "lila_f64_cos",
+                F2_64_TAN => "lila_f64_tan",
+                F2_64_ASIN => "lila_f64_asin",
+                F2_64_ACOS => "lila_f64_acos",
+                F2_64_EXP => "lila_f64_exp",
+                F2_64_EXP2 => "lila_f64_exp2",
+                F2_64_LOG => "lila_f64_log",
+                F2_64_LOG2 => "lila_f64_log2",
+                F2_64_SINH => "lila_f64_sinh",
+                F2_64_COSH => "lila_f64_cosh",
+                F2_64_TANH => "lila_f64_tanh",
+                F2_64_CBRT => "lila_f64_cbrt",
                 _ => unreachable!(),
             };
-            format!(
-                "{{ {d} uint64_t ah,al,r; {pa} ; r={f}({p2}); {pp} }}",
-                d = decl, pa = pop_pair("al", "ah"), p2 = pack("al", "ah"), f = f, pp = push_pair("r"),
-            )
+            unary64(f)
         }
-        // F3: double-double. Stack slot order (bottom..top) is hi.lo32,
-        // hi.hi32, lo.lo32, lo.hi32 — i.e. pop lo f64 pair first, then hi
-        // f64 pair; push hi pair then lo pair. Centralized in these closures
-        // so F4 (one 64-bit cell per f64) is a local change.
+        // F3 dd (F4 ABI v3): each dd is TWO u64 cells, hi then lo on top.
+        // DD_ADD | DD_SUB | DD_MUL | DD_DIV | DD_CMP ride the bridge leaves.
         DD_ADD | DD_SUB | DD_MUL | DD_DIV | DD_CMP => {
-            let f = match sub {
-                DD_ADD => "lila_dd_add", DD_SUB => "lila_dd_sub",
-                DD_MUL => "lila_dd_mul", DD_DIV => "lila_dd_div",
-                _ => "lila_dd_cmp",
-            };
-            let pb = format!("{} ; {}", pop_pair("bll", "blh"), pop_pair("bhl", "bhh"));
-            let pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh"));
             if sub == DD_CMP {
                 format!(
-                    "{{ {d} uint64_t bhh,bhl,bll,blh,ahh,ahl,all,alh; {pb} ; {pa} ; st->stack[st->sp++]={f}({ah},{al},{bh},{bl}); }}",
-                    d = decl, pb = pb, pa = pa, f = f,
-                    ah = pack("ahl", "ahh"), al = pack("all", "alh"),
-                    bh = pack("bhl", "bhh"), bl = pack("bll", "blh"),
+                    "{{ {d} uint64_t bl=st->stack[--st->sp], bh=st->stack[--st->sp]; uint64_t al=st->stack[--st->sp], ah=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_dd_cmp(ah, al, bh, bl); }}",
+                    d = decl,
                 )
             } else {
                 format!(
-                    "{{ {d} uint64_t bhh,bhl,bll,blh,ahh,ahl,all,alh; {pb} ; {pa} ; LilaDD r={f}({ah},{al},{bh},{bl}); {pp} }}",
-                    d = decl, pb = pb, pa = pa, f = f,
-                    ah = pack("ahl", "ahh"), al = pack("all", "alh"),
-                    bh = pack("bhl", "bhh"), bl = pack("bll", "blh"),
-                    pp = format!("{} {}", push_pair("r.hi"), push_pair("r.lo")),
+                    "{{ {d} uint64_t bl=st->stack[--st->sp], bh=st->stack[--st->sp]; uint64_t al=st->stack[--st->sp], ah=st->stack[--st->sp]; LilaDD r=lila_dd_{op}(ah, al, bh, bl); st->stack[st->sp++]=r.hi; st->stack[st->sp++]=r.lo; }}",
+                    d = decl,
+                    op = match sub { DD_ADD => "add", DD_SUB => "sub", DD_MUL => "mul", _ => "div" },
                 )
             }
         }
         DD_SQRT | DD_NEG | DD_ABS => {
             let f = match sub { DD_SQRT => "lila_dd_sqrt", DD_NEG => "lila_dd_neg", _ => "lila_dd_abs" };
             format!(
-                "{{ {d} uint64_t ahh,ahl,all,alh; {pa} ; LilaDD r={f}({ah},{al}); {pp} }}",
-                d = decl, pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh")),
-                f = f, ah = pack("ahl", "ahh"), al = pack("all", "alh"),
-                pp = format!("{} {}", push_pair("r.hi"), push_pair("r.lo")),
+                "{{ {d} uint64_t al=st->stack[--st->sp], ah=st->stack[--st->sp]; LilaDD r={f}(ah, al); st->stack[st->sp++]=r.hi; st->stack[st->sp++]=r.lo; }}",
+                d = decl, f = f,
             )
         }
         DD_FROM_F64 => format!(
-            "{{ {d} uint64_t ah,al; {pa} ; LilaDD r=lila_dd_from_f64({a}); {pp} }}",
-            d = decl, pa = pop_pair("al", "ah"), a = pack("al", "ah"),
-            pp = format!("{} {}", push_pair("r.hi"), push_pair("r.lo")),
+            "{{ {d} uint64_t av=st->stack[--st->sp]; LilaDD r=lila_dd_from_f64(av); st->stack[st->sp++]=r.hi; st->stack[st->sp++]=r.lo; }}",
+            d = decl,
         ),
         DD_TO_F64 => format!(
-            "{{ {d} uint64_t ahh,ahl,all,alh,r; {pa} ; r=lila_dd_to_f64({ah},{al}); {pp} }}",
-            d = decl, pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh")),
-            ah = pack("ahl", "ahh"), al = pack("all", "alh"), pp = push_pair("r"),
+            "{{ {d} uint64_t al=st->stack[--st->sp], ah=st->stack[--st->sp]; st->stack[st->sp++]=lila_dd_to_f64(ah, al); }}",
+            d = decl,
         ),
         DD_FROM_I64 => format!(
-            "{{ {d} uint64_t ah,al; {pa} ; LilaDD r=lila_dd_from_i64((int64_t)({a})); {pp} }}",
-            d = decl, pa = pop_pair("al", "ah"), a = pack("al", "ah"),
-            pp = format!("{} {}", push_pair("r.hi"), push_pair("r.lo")),
+            "{{ {d} uint64_t av=st->stack[--st->sp]; LilaDD r=lila_dd_from_i64((int64_t)av); st->stack[st->sp++]=r.hi; st->stack[st->sp++]=r.lo; }}",
+            d = decl,
         ),
         DD_TO_I64 => format!(
-            "{{ {d} uint64_t ahh,ahl,all,alh; {pa} ; uint64_t r=(uint64_t)lila_dd_to_i64({ah},{al}); {pp} }}",
-            d = decl, pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh")),
-            ah = pack("ahl", "ahh"), al = pack("all", "alh"), pp = push_pair("r"),
+            "{{ {d} uint64_t al=st->stack[--st->sp], ah=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_dd_to_i64(ah, al); }}",
+            d = decl,
         ),
         DD_FROM_F32 => format!(
-            "{{ {d} uint32_t x=st->stack[--st->sp]; LilaDD r=lila_dd_from_f32(x); {pp} }}",
-            d = decl, pp = format!("{} {}", push_pair("r.hi"), push_pair("r.lo")),
+            "{{ {d} uint32_t x=(uint32_t)st->stack[--st->sp]; LilaDD r=lila_dd_from_f32(x); st->stack[st->sp++]=r.hi; st->stack[st->sp++]=r.lo; }}",
+            d = decl,
         ),
         DD_TO_F32 => format!(
-            "{{ {d} uint64_t ahh,ahl,all,alh; {pa} ; st->stack[st->sp++]=(int32_t)lila_dd_to_f32({ah},{al}); }}",
-            d = decl, pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh")),
-            ah = pack("ahl", "ahh"), al = pack("all", "alh"),
+            "{{ {d} uint64_t al=st->stack[--st->sp], ah=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)(int32_t)lila_dd_to_f32(ah, al); }}",
+            d = decl,
         ),
         DD_PRINT => format!(
-            "{{ {d} uint64_t ahh,ahl,all,alh; {pa} ; lila_dd_print({ah},{al}); }}",
-            d = decl, pa = format!("{} ; {}", pop_pair("all", "alh"), pop_pair("ahl", "ahh")),
-            ah = pack("ahl", "ahh"), al = pack("all", "alh"),
+            "{{ {d} uint64_t al=st->stack[--st->sp], ah=st->stack[--st->sp]; lila_dd_print(ah, al); }}",
+            d = decl,
         ),
         _ => unreachable!("math_ext_snip: unknown MATH_EXT sub-opcode"),
     }
@@ -2053,9 +1902,10 @@ fn lower_op(op: u16, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
     use crate::codegen::*;
     match op {
         // ---- Stack + constants ----
-        OP_PUSH_S8 => Some("st->stack[st->sp++] = a;"),
-        OP_PUSH_POOL => Some("st->stack[st->sp++] = lila_pool_[a];"),
-        OP_DUP => Some("{ int32_t v = st->stack[st->sp-1]; st->stack[st->sp++] = v; }"),
+        OP_PUSH_S8 => Some("st->stack[st->sp++] = (uint64_t)(int64_t)a;"),
+        OP_PUSH_POOL => Some("st->stack[st->sp++] = (uint64_t)(int64_t)lila_pool_[a];"),
+        OP_PUSH64 => Some("{ uint32_t lo=(uint32_t)lila_pool_[a], hi=(uint32_t)lila_pool_[a+1]; st->stack[st->sp++] = ((uint64_t)hi << 32) | lo; }"),
+        OP_DUP => Some("{ uint64_t v = st->stack[st->sp-1]; st->stack[st->sp++] = v; }"),
 
         // ---- Locals + globals ----
         OP_LD_LOCAL => Some("st->stack[st->sp++] = st->frames[st->fp-1].locals[a];"),
@@ -2164,7 +2014,7 @@ fn lower_op(op: u16, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         // reads a clobbered cell. Lane order is bit-exact and the winner
         // is one whole arm — never a mix. The 1..8 guard mirrors the VM's
         // soft-landing (codegen emits only 2/4).
-        OP_SEL_W => Some("{ int32_t N=a&0xFF; if(N>=1&&N<=8){ int32_t cnd=st->stack[st->sp-1-2*N]; for(int32_t i=0;i<N;i++){ st->stack[st->sp-1-2*N+i]=cnd?st->stack[st->sp-2*N+i]:st->stack[st->sp-N+i]; } st->sp-=N+1; } }"),
+        OP_SEL_W => Some("{ int32_t N=a&0xFF; if(N>=1&&N<=8){ uint64_t cnd=st->stack[st->sp-1-2*N]; for(int32_t i=0;i<N;i++){ st->stack[st->sp-1-2*N+i]=cnd?st->stack[st->sp-2*N+i]:st->stack[st->sp-N+i]; } st->sp-=N+1; } }"),
 
         // ---- Trig + math builtins (LUT-driven, integer-exact) ----
         OP_SIN => Some("{ int32_t a=st->stack[--st->sp]; st->stack[st->sp++] = lila_sin(a); }"),
@@ -2381,8 +2231,8 @@ fn lower_op(op: u16, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         // sp-4..sp-1 = b0..b3, push order = lane order). Wrapping i32 lane
         // math matches the VM's +%/-% bit-exactly. The preamble macros fall
         // back to scalar wraps on non-SSE2 targets (bit-identical).
-        OP_VEC4F_ADD => Some("{ __m128i va=_mm_loadu_si128((__m128i*)(st->stack+st->sp-8)); __m128i vb=_mm_loadu_si128((__m128i*)(st->stack+st->sp-4)); _mm_storeu_si128((__m128i*)(st->stack+st->sp-8), _mm_add_epi32(va, vb)); st->sp-=4; }"),
-        OP_VEC4F_SUB => Some("{ __m128i va=_mm_loadu_si128((__m128i*)(st->stack+st->sp-8)); __m128i vb=_mm_loadu_si128((__m128i*)(st->stack+st->sp-4)); _mm_storeu_si128((__m128i*)(st->stack+st->sp-8), _mm_sub_epi32(va, vb)); st->sp-=4; }"),
+        OP_VEC4F_ADD => Some("{ int32_t b3=(int32_t)st->stack[--st->sp], b2=(int32_t)st->stack[--st->sp], b1=(int32_t)st->stack[--st->sp], b0=(int32_t)st->stack[--st->sp]; int32_t a3=(int32_t)st->stack[--st->sp], a2=(int32_t)st->stack[--st->sp], a1=(int32_t)st->stack[--st->sp], a0=(int32_t)st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)(int32_t)((uint32_t)a0+(uint32_t)b0); st->stack[st->sp++]=(uint64_t)(int64_t)(int32_t)((uint32_t)a1+(uint32_t)b1); st->stack[st->sp++]=(uint64_t)(int64_t)(int32_t)((uint32_t)a2+(uint32_t)b2); st->stack[st->sp++]=(uint64_t)(int64_t)(int32_t)((uint32_t)a3+(uint32_t)b3); }"),
+        OP_VEC4F_SUB => Some("{ int32_t b3=(int32_t)st->stack[--st->sp], b2=(int32_t)st->stack[--st->sp], b1=(int32_t)st->stack[--st->sp], b0=(int32_t)st->stack[--st->sp]; int32_t a3=(int32_t)st->stack[--st->sp], a2=(int32_t)st->stack[--st->sp], a1=(int32_t)st->stack[--st->sp], a0=(int32_t)st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)(int32_t)((uint32_t)a0-(uint32_t)b0); st->stack[st->sp++]=(uint64_t)(int64_t)(int32_t)((uint32_t)a1-(uint32_t)b1); st->stack[st->sp++]=(uint64_t)(int64_t)(int32_t)((uint32_t)a2-(uint32_t)b2); st->stack[st->sp++]=(uint64_t)(int64_t)(int32_t)((uint32_t)a3-(uint32_t)b3); }"),
         // v23.7 M5 EXACTNESS FIX: the VM computes each lane product (and the
         // DOT accumulator) in i64 BEFORE the >>8 — the old i32 forms hit
         // signed-overflow UB under gcc -O2 and diverged on large Q24.8
@@ -2405,8 +2255,8 @@ fn lower_op(op: u16, _a: i32, _b: i32, _c: i32) -> Option<&'static str> {
         // PL_ST pops the value in EVERY path (live, stale, bad pool) — the
         // generated code pops, the helper writes only when live.
         OP_PL_ST => Some("{ int32_t v=st->stack[--st->sp]; lila_pl_st(b, st->frames[st->fp-1].locals[a], v); }"),
-        OP_PL_LD64 => Some("{ uint64_t v=lila_pl_ld64(b, st->frames[st->fp-1].locals[a]); st->stack[st->sp++]=(int32_t)(uint32_t)v; st->stack[st->sp++]=(int32_t)(uint32_t)(v>>32); }"),
-        OP_PL_ST64 => Some("{ int32_t hi=st->stack[--st->sp], lo=st->stack[--st->sp]; lila_pl_st64(b, st->frames[st->fp-1].locals[a], ((uint64_t)(uint32_t)hi << 32) | (uint32_t)lo); }"),
+        OP_PL_LD64 => Some("{ uint64_t v=lila_pl_ld64(b, (int32_t)st->frames[st->fp-1].locals[a]); st->stack[st->sp++]=v; }"),
+        OP_PL_ST64 => Some("{ uint64_t v=st->stack[--st->sp]; lila_pl_st64(b, (int32_t)st->frames[st->fp-1].locals[a], v); }"),
         // v23.7 part 3: the whole-vector pool surface lowered natively — the
         // last interpreter fallback in the pool family is gone. The helper
         // never touches the interpreter state (the caller moves the stack),
@@ -2447,7 +2297,6 @@ mod tests {
             sprites: vec![], music: vec![], sfx: vec![], anims: vec![],
             entities: vec![], globals: vec![], globals_bits: 0, arrays: vec![], baked: vec![],
             pools: vec![], dicts: vec![], typed_fields: vec![], fns,
-            ret64_slot: vec![],
             ret128_slot: vec![],
             tables: vec![], fsms: vec![],
             ent_index: HashMap::new(), global_index: HashMap::new(),
@@ -2573,7 +2422,7 @@ mod tests {
         // (st->stack+st->sp-8) and the in-place f32 conversions poke the
         // top — text-derived effects would lie, so they are unmodelable
         // and MUST live in the explicit vreg_effect table instead.
-        assert!(snippet_effect(OP_VEC4F_ADD, 0, 0).is_none(), "VEC4F_ADD reads below the window — unmodelable");
+        assert_eq!(snippet_effect(OP_VEC4F_ADD, 0, 0), Some((8, 4)), "F4 VEC4F_ADD snippet pops 8 explicit cells");
         assert!(snippet_effect(OP_F322I, 0, 0).is_none(), "in-place f32 conversion — unmodelable");
         assert_eq!(snippet_effect(OP_VEC4F_MUL, 0, 0), Some((8, 4)), "VEC4F_MUL (8,4) derived from its snippet");
         assert_eq!(snippet_effect(OP_SIN, 0, 0), Some((1, 1)));
@@ -2583,9 +2432,10 @@ mod tests {
         assert_eq!(vreg_effect(&ctx0, OP_VEC4F_SUB, 0, 0), Some((8, 4)));
         assert_eq!(vreg_effect(&ctx0, OP_F322I, 0, 0), Some((1, 1)));
         assert_eq!(vreg_effect(&ctx0, OP_I2F32, 0, 0), Some((1, 1)));
-        assert_eq!(vreg_effect(&ctx0, OP_SEL_W, 2, 0), Some((5, 2)), "SEL_W(2): pops cond+then+else, pushes 2");
+        assert_eq!(vreg_effect(&ctx0, OP_SEL_W, 1, 0), Some((3, 1)), "SEL_W(1): one wide cell, pops cond+then+else");
         assert_eq!(vreg_effect(&ctx0, OP_SEL_W, 4, 0), Some((9, 4)));
-        assert_eq!(vreg_effect(&ctx0, OP_SEL_W, 3, 0), None, "width 3 never ships (codegen emits 2/4) — stays unmodelable");
+        assert_eq!(vreg_effect(&ctx0, OP_SEL_W, 2, 0), None, "width 2 retired in F4 (codegen emits 1/4) — unmodelable");
+        assert_eq!(vreg_effect(&ctx0, OP_SEL_W, 3, 0), None, "width 3 never ships — stays unmodelable");
         assert_eq!(vreg_effect(&ctx0, OP_DRAW, 0, 0), Some((5, 0)));
         assert_eq!(vreg_effect(&ctx0, OP_F32_ADD, 0, 0), Some((2, 1)));
     }
@@ -2642,8 +2492,8 @@ mod tests {
         assert!(!s.contains("st->stack"), "vec4 add: zero memory-stack traffic");
         // the ONLY sp write in the body is the mandatory RET publish
         assert_eq!(s.matches("st->sp =").count(), 1, "vec4 add: no mid-body sp republish (RET only)");
-        assert!(s.contains("(uint32_t)t1 + (uint32_t)t5"), "lane 0 pairs a0 with b0");
-        assert!(s.contains("(uint32_t)t4 + (uint32_t)t8"), "lane 3 pairs a3 with b3");
+        assert!(s.contains("(uint32_t)st->frames[st->fp-1].locals[0] + (uint32_t)st->frames[st->fp-1].locals[4]"), "lane 0 pairs a0 with b0");
+        assert!(s.contains("(uint32_t)st->frames[st->fp-1].locals[3] + (uint32_t)st->frames[st->fp-1].locals[7]"), "lane 3 pairs a3 with b3");
 
         // f32 in-place conversion — the second stale-read repro
         let s = probe("f32conv", vec![
@@ -2651,7 +2501,7 @@ mod tests {
             mk(OP_ST_LOCAL, 1, 0, 0), mk(OP_RET, 0, 0, 0),
         ]);
         assert!(!s.contains("st->stack"), "f32 conversion: zero memory-stack traffic");
-        assert!(s.contains("lila_f322i((uint32_t)(t"), "conversion reads the C local");
+        assert!(s.contains("lila_f322i((uint32_t)(st->frames[st->fp-1].locals[0])"), "conversion reads the C local");
 
         // f64 binary over locals
         let s = probe("f64bin", vec![
@@ -2662,8 +2512,8 @@ mod tests {
             mk(OP_RET, 0, 0, 0),
         ]);
         assert!(!s.contains("st->stack"), "f64 add: zero memory-stack traffic");
-        assert!(s.contains("lila_f64_add((((uint64_t)(uint32_t)(t2) << 32)"),
-            "a-pair packed from C locals (hi = t2)");
+        assert!(s.contains("lila_f64_add((uint64_t)(st->frames[st->fp-1].locals[2]),"),
+            "F4 f64 add reads one wide cell from each C local");
 
         // draw with const operands
         let s = probe("drawfam", vec![
@@ -2689,7 +2539,7 @@ mod tests {
             mk(OP_RET, 0, 0, 0),
         ]);
         assert!(!s.contains("st->stack"), "sel_w: zero memory-stack traffic");
-        assert!(s.contains("? (t"), "sel_w lowers to C ternaries");
+        assert!(s.contains(") ? (") && s.contains("uint64_t t"), "sel_w lowers to C ternaries");
     }
 
     #[test]
@@ -2710,7 +2560,7 @@ mod tests {
         assert!(lower_op(OP_PUSH_S8, 0, 0, 0).is_some());
         assert!(lower_op(OP_ADD_F, 0, 0, 0).is_some());
         assert!(lower_op(OP_SEL, 0, 0, 0).is_some());
-        assert!(lower_op(OP_SEL_W, 2, 0, 0).is_some());
+        assert!(lower_op(OP_SEL_W, 1, 0, 0).is_some());
         assert!(lower_op(OP_SEL_W, 4, 0, 0).is_some());
     }
 

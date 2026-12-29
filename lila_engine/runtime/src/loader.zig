@@ -1040,6 +1040,7 @@ fn loadInner(blob: []const u8) i32 {
         switch (sig_op) {
             OP_PUSH_S8 => a = rdS(code_bytes, &bitpos, 8),
             OP_PUSH_POOL => a = @bitCast(rdU(code_bytes, &bitpos, 16)),
+            c.OP_PUSH64 => a = @bitCast(rdU(code_bytes, &bitpos, 16)),
             OP_LD_LOCAL, OP_ST_LOCAL, OP_COUNT => a = @bitCast(rdU(code_bytes, &bitpos, 8)),
             OP_KILL => {
                 a = @bitCast(rdU(code_bytes, &bitpos, 8));

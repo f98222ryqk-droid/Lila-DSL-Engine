@@ -42,15 +42,9 @@ pub const Table = struct {
     lo: [2]i32,
     hi: [2]i32,
     w0: i32, // hi[0] - lo[0] + 1
-    values: []const i32,
-    /// v23.6: the fn returns f64 — `values` holds the LOW cells and
-    /// `hivalues` the HIGH cells of each entry's (lo, hi) result pair; a
-    /// probe hit writes BOTH into the fn's `__ret64[ret_slot]` (the real
-    /// call's return lowering writes the same cells — hash-neutral).
-    hivalues: []const i32 = &.{},
-    wide: bool,
-    ret_arr: u32,
-    ret_slot: u32,
+    /// F4 ABI v3: one cached 64-bit cell per entry (f64/i64/u64 returns
+    /// ride the normal ret register — no __ret64 channel).
+    values: []const u64,
     spot_verify: bool,
     spot_checked: u32,
     // u32 telemetry counters: wasm32 has no 64-bit atomics, and these are
@@ -69,14 +63,12 @@ pub const Table = struct {
     // takes the real call. Range tables leave these defaults.
     list: bool = false,
     key_cells: u8 = 0,
-    keys: []const i32 = &.{},
+    keys: []const u64 = &.{},
 };
 
 // static storage — no allocator anywhere (the -lc freestanding discipline)
-var arena: [MAX_ENTRIES_TOTAL]i32 = undefined;
+var arena: [MAX_ENTRIES_TOTAL]u64 = undefined;
 var arena_used: usize = 0;
-/// v23.6: parallel HIGH-cell storage for wide (f64-return) tables.
-var hi_arena: [MAX_ENTRIES_TOTAL]i32 = undefined;
 var tables: [MAX_TABLES]Table = undefined;
 var n_tables: u32 = 0;
 var bake_ns: u64 = 0;
@@ -91,7 +83,7 @@ pub inline fn count() u32 {
 /// v23.7 Gate C: receives the FULL arg-cell window (f64 params are two
 /// cells) plus the fn's PARAM count — range tables match on the param
 /// count and key args[0]/args[1]; list tables match the whole window.
-pub inline fn probe(fi: u32, args: []const i32, n_cells: u32, n_params: u32) ?i32 {
+pub inline fn probe(fi: u32, args: []const u64, n_cells: u32, n_params: u32) ?u64 {
     const nt = count();
     if (nt == 0) return null; // legacy path: one predictable branch
     var i: u32 = 0;
@@ -128,9 +120,9 @@ pub inline fn probe(fi: u32, args: []const i32, n_cells: u32, n_params: u32) ?i3
             _ = t.misses.fetchAdd(1, .monotonic);
             return null; // not an observed value -> the real call
         }
-        // ---- range domain (v19 shape, unchanged) ----
-        const a0 = if (args.len > 0) args[0] else 0;
-        const a1 = if (args.len > 1) args[1] else 0;
+        // ---- range domain (v19 shape; args are wide cells) ----
+        const a0: i64 = if (args.len > 0) @bitCast(args[0]) else 0;
+        const a1: i64 = if (args.len > 1) @bitCast(args[1]) else 0;
         if (a0 < t.lo[0] or a0 > t.hi[0]) {
             _ = t.misses.fetchAdd(1, .monotonic);
             return null; // out of domain -> the real call
@@ -139,7 +131,7 @@ pub inline fn probe(fi: u32, args: []const i32, n_cells: u32, n_params: u32) ?i3
             _ = t.misses.fetchAdd(1, .monotonic);
             return null;
         }
-        const idx0 = a0 - t.lo[0];
+        const idx0: i64 = a0 - t.lo[0];
         const idx: usize = @intCast(if (t.n_args == 2) idx0 + (a1 - t.lo[1]) * t.w0 else idx0);
         if (hit(t, idx, args)) |v| return v;
         return null; // spot-verify retired the table: real call
@@ -151,55 +143,21 @@ pub inline fn probe(fi: u32, args: []const i32, n_cells: u32, n_params: u32) ?i3
 /// every cached cell), then reproduce the real call's image writes and
 /// return the value the real call's ret register would carry. Null = the
 /// spot-verify retired the table (the caller takes the real call).
-inline fn hit(t: *Table, idx: usize, args: []const i32) ?i32 {
+inline fn hit(t: *Table, idx: usize, args: []const u64) ?u64 {
     const v = t.values[idx];
     if (t.spot_verify and t.spot_checked < 64) {
         t.spot_checked += 1;
         const kc: usize = if (t.list) t.key_cells else @min(t.n_args, 2);
         const real = vm.runValueCells(t.fn_idx, args[0..@min(kc, args.len)]);
-        var ok: bool = undefined;
-        if (t.wide) {
-            const rhi = ret64Hi(t.ret_arr, t.ret_slot);
-            ok = (real == v) and (rhi == t.hivalues[idx]);
-        } else {
-            ok = real == v;
-        }
-        if (!ok) {
+        if (real != v) {
             _ = t.spot_mismatch.fetchAdd(1, .monotonic);
             t.dead = true; // the table lied once — retire it forever
             _ = t.misses.fetchAdd(1, .monotonic);
             return null; // and take the real call for THIS one
         }
     }
-    if (t.wide) {
-        // v23.6: a wide hit must reproduce the real call's IMAGE — the fn's
-        // return lowering writes (lo, hi) into __ret64[ret_slot], so the hit
-        // writes the cached pair to the same cells (bit-identical). The
-        // returned ret_val is the real path's dummy 0.
-        writeRet64(t.ret_arr, t.ret_slot, v, t.hivalues[idx]);
-        _ = t.hits.fetchAdd(1, .monotonic);
-        return 0;
-    }
     _ = t.hits.fetchAdd(1, .monotonic);
     return v;
-}
-
-// ---------------- v23.6: the __ret64 baked-return channel ----------------
-
-/// GARR plane address of __ret64[slot]'s LOW cell (the array is width 2,
-/// so slot s lives at cells 2s and 2s+1 — the same addressing LD_GARR uses).
-inline fn ret64Cell(ret_arr: u32, slot: u32, off: u32) u32 {
-    const i = c.arrIndex(ret_arr, @bitCast(slot)) * 2;
-    return c.garrElem(ret_arr, i + off);
-}
-
-inline fn ret64Hi(ret_arr: u32, slot: u32) i32 {
-    return @bitCast(c.rd32(ret64Cell(ret_arr, slot, 1)));
-}
-
-inline fn writeRet64(ret_arr: u32, slot: u32, lo: i32, hi: i32) void {
-    c.wr32(ret64Cell(ret_arr, slot, 0), @bitCast(lo));
-    c.wr32(ret64Cell(ret_arr, slot, 1), @bitCast(hi));
 }
 
 // ---------------- mining (the empirical-domain recorder) ----------------
@@ -223,7 +181,7 @@ var mine_n: u32 = 0;
 var mine_lo: [MAX_MINE_FNS][4]i32 = undefined;
 var mine_hi: [MAX_MINE_FNS][4]i32 = undefined;
 var mine_calls: [MAX_MINE_FNS]u64 = undefined;
-var mine_vals: [MAX_MINE_FNS][MAX_MINE_VALS][4]i32 = undefined;
+var mine_vals: [MAX_MINE_FNS][MAX_MINE_VALS][4]u64 = undefined;
 var mine_vals_n: [MAX_MINE_FNS]u8 = undefined;
 
 /// Arm the mining hooks with a list of cartridge fn indices (the forge's
@@ -250,10 +208,7 @@ pub fn mineCount() u32 {
 /// plus (v23.7 Gate C) the first MAX_MINE_VALS DISTINCT arg-cell windows —
 /// the value-list domain an f64-param promotion enumerates. Distinctness is
 /// over the whole window (a tuple is one observation, no cross product).
-pub inline fn mineCall(fi: u32, args: []const i32, n: u32) void {
-    // v23.5: slice (was *const [8]i32) — the arg window widened to 16 cells
-    // for f64 params; mining still records at most 4 arg slots (diagnostics
-    // only, nothing hashed sees it).
+pub inline fn mineCall(fi: u32, args: []const u64, n: u32) void {
     if (mine_n == 0) return;
     var i: u32 = 0;
     while (i < mine_n) : (i += 1) {
@@ -262,8 +217,11 @@ pub inline fn mineCall(fi: u32, args: []const i32, n: u32) void {
         const na = @min(n, 4);
         var a: u32 = 0;
         while (a < na and a < args.len) : (a += 1) {
-            if (args[a] < mine_lo[k][a]) mine_lo[k][a] = args[a];
-            if (args[a] > mine_hi[k][a]) mine_hi[k][a] = args[a];
+            // dense ranges are diagnostic i32 observations; wide f64 args
+            // truncate for the range fields and keep full bits in windows.
+            const av: i32 = @truncate(@as(i64, @bitCast(args[a])));
+            if (av < mine_lo[k][a]) mine_lo[k][a] = av;
+            if (av > mine_hi[k][a]) mine_hi[k][a] = av;
         }
         // distinct-window recording (diagnostics arena, nothing hashed)
         const vn: usize = mine_vals_n[k];
@@ -271,17 +229,13 @@ pub inline fn mineCall(fi: u32, args: []const i32, n: u32) void {
             var found = false;
             var v: usize = 0;
             while (v < vn) : (v += 1) {
-                // compare only the live cells (the stored window is
-                // zero-padded past na — comparing the full 4 cells against
-                // the na-cell slice would NEVER match and every call would
-                // append a "new" window until the cap)
-                if (std.mem.eql(i32, mine_vals[k][v][0..na], args[0..na])) {
+                if (std.mem.eql(u64, mine_vals[k][v][0..na], args[0..na])) {
                     found = true;
                     break;
                 }
             }
             if (!found) {
-                var w: [4]i32 = .{ 0, 0, 0, 0 };
+                var w: [4]u64 = .{ 0, 0, 0, 0 };
                 @memcpy(w[0..na], args[0..na]);
                 mine_vals[k][vn] = w;
                 mine_vals_n[k] += 1;
@@ -323,11 +277,11 @@ pub fn writeMine(buf: []u8) usize {
         p += 1;
         var v: u32 = 0;
         while (v < mine_vals_n[k]) : (v += 1) {
-            if (p + 16 > buf.len) break;
+            if (p + 32 > buf.len) break;
             var w: u32 = 0;
             while (w < 4) : (w += 1) {
-                std.mem.writeInt(i32, buf[p..][0..4], mine_vals[k][v][w], .little);
-                p += 4;
+                std.mem.writeInt(u64, buf[p..][0..8], mine_vals[k][v][w], .little);
+                p += 8;
             }
         }
     }
@@ -354,7 +308,6 @@ pub fn installPack(pack: []const u8) i32 {
     var p: usize = 8 + n_sections * 12;
     var s: u32 = 0;
     var used: usize = arena_used;
-    var wide_baked: bool = false;
     while (s < n_sections) : (s += 1) {
         const off = 8 + s * 12;
         const tag = pack[off..][0..4];
@@ -385,9 +338,6 @@ pub fn installPack(pack: []const u8) i32 {
             .hi = .{ 0, 0 },
             .w0 = 1,
             .values = &.{},
-            .wide = false,
-            .ret_arr = 0,
-            .ret_slot = 0,
             .spot_verify = false,
             .spot_checked = 0,
             .dead = false,
@@ -405,13 +355,9 @@ pub fn installPack(pack: []const u8) i32 {
         if (q >= payload.len) return -4;
         t.spot_verify = payload[q] != 0;
         q += 1;
-        // v23.6: the ret trailer is always appended by lilac >= v23.6
-        if (payload.len >= q + 5) {
-            t.wide = payload[q] != 0;
-            t.ret_arr = std.mem.readInt(u16, payload[q + 1 ..][0..2], .little);
-            t.ret_slot = std.mem.readInt(u16, payload[q + 3 ..][0..2], .little);
-            q += 5;
-        }
+        // F4: the 5-byte former ret trailer stays on the wire (zeros) and
+        // is ignored — scalar wide returns ride the normal ret register.
+        if (payload.len >= q + 5) q += 5;
         // v23.7 Gate C: the list-domain trailer. `list u8` = 1 marks a
         // value-list table: u8 key_cells, u16 n_entries, then
         // n_entries*key_cells i32 keys (the mined observed windows, sorted
@@ -426,36 +372,29 @@ pub fn installPack(pack: []const u8) i32 {
             const ne: usize = std.mem.readInt(u16, payload[q + 1 ..][0..2], .little);
             q += 3;
             if (kc == 0 or kc > 8 or ne == 0) return -4;
-            if (payload.len < q + ne * kc * 4) return -4;
-            if (used + ne * kc + ne * (if (t.wide) @as(usize, 2) else @as(usize, 1)) > MAX_ENTRIES_TOTAL) return -7;
+            if (payload.len < q + ne * kc * 8) return -4;
+            if (used + ne * kc + ne > MAX_ENTRIES_TOTAL) return -7;
             const keys = arena[used .. used + ne * kc];
-            // byte-safe key read: the payload sits at an arbitrary byte
-            // offset in the pack (a 4-aligned pointer cast would be UB)
+            // F4 ABI v3: list keys are 64-bit cells (one per scalar wide arg).
             var kr: usize = 0;
             while (kr < ne * kc) : (kr += 1) {
-                keys[kr] = std.mem.readInt(i32, payload[q + kr * 4 ..][0..4], .little);
+                keys[kr] = std.mem.readInt(u64, payload[q + kr * 8 ..][0..8], .little);
             }
-            q += ne * kc * 4;
+            q += ne * kc * 8;
             used += ne * kc;
             const vals = arena[used .. used + ne];
-            const hivals = if (t.wide) hi_arena[used .. used + ne] else vals[0..0];
             used += ne;
             // ---- BAKE: run the REAL fn over each observed window ----
             var k: usize = 0;
             while (k < ne) : (k += 1) {
                 vals[k] = vm.runValueCells(fn_idx, keys[k * kc .. k * kc + kc]);
-                if (t.wide) {
-                    hivals[k] = ret64Hi(t.ret_arr, t.ret_slot);
-                }
             }
             t.list = true;
             t.key_cells = @intCast(kc);
             t.keys = keys;
             t.values = vals;
-            t.hivalues = hivals;
             baked[nb] = t;
             nb += 1;
-            wide_baked = wide_baked or t.wide;
             continue;
         }
         if (t.hi[0] < t.lo[0]) continue; // empty domain: skip section
@@ -464,28 +403,20 @@ pub fn installPack(pack: []const u8) i32 {
         const w1: i64 = if (n_args == 2) @as(i64, t.hi[1]) - t.lo[1] + 1 else 1;
         const entries: i64 = w0 * w1;
         if (entries <= 0 or used + @as(usize, @intCast(entries)) > MAX_ENTRIES_TOTAL) return -7;
-        // ---- BAKE: run the REAL fn over the whole domain ----
-        // v23.6: a wide (f64-return) fn parks a dummy in the ret register
-        // and writes its (lo, hi) result into __ret64[ret_slot] — so the
-        // bake captures the pair from the GARR plane after each run.
+        // ---- BAKE: run the REAL fn over the whole domain (64-bit cells) ----
         const vals = arena[used .. used + @as(usize, @intCast(entries))];
-        const hivals = if (t.wide) hi_arena[used .. used + @as(usize, @intCast(entries))] else vals[0..0];
         var k: i64 = 0;
         while (k < entries) : (k += 1) {
             const a0: i32 = t.lo[0] + @as(i32, @intCast(@mod(k, w0)));
             const a1: i32 = if (n_args == 2) t.lo[1] + @as(i32, @intCast(@divTrunc(k, w0))) else 0;
-            vals[@intCast(k)] = vm.runValue(fn_idx, a0, a1, n_args);
-            if (t.wide) {
-                hivals[@intCast(k)] = ret64Hi(t.ret_arr, t.ret_slot);
-            }
+            var acells: [2]u64 = .{ @bitCast(@as(i64, a0)), @bitCast(@as(i64, a1)) };
+            vals[@intCast(k)] = vm.runValueCells(fn_idx, acells[0..@min(n_args, 2)]);
         }
         used += @intCast(entries);
         t.values = vals;
-        t.hivalues = hivals;
         t.w0 = @intCast(w0);
         baked[nb] = t;
         nb += 1;
-        wide_baked = wide_baked or t.wide;
     }
     // activate (all baked first: no table serves during another's bake)
     var i: u32 = 0;
@@ -494,19 +425,9 @@ pub fn installPack(pack: []const u8) i32 {
     }
     arena_used = used;
     @atomicStore(u32, &n_tables, nb, .monotonic);
-    // v23.6 HASH-NEUTRALITY: the bake ran real fns whose return lowering
-    // WROTE __ret64 slots (inside the hashed 2MB — unlike this module's own
-    // side arena). A no-tables run would show +0.0 there, so zero every
-    // wide table's slot back after baking; a probe hit then writes exactly
-    // what the real call would have (see probe), and the image after
-    // install is byte-identical to the no-tables image.
-    if (wide_baked) {
-        i = 0;
-        while (i < nb) : (i += 1) {
-            // each bake run wrote ONLY its own fn's slot — zero it back
-            if (tables[i].wide) writeRet64(tables[i].ret_arr, tables[i].ret_slot, 0, 0);
-        }
-    }
+    // F4: scalar wide returns ride ret_val (threadlocal, outside the hashed
+    // image), so a bake writes nothing into the flat image — hash-neutral
+    // by construction with no post-bake cleanup.
     return @intCast(nb);
 }
 
@@ -589,7 +510,7 @@ const testing = std.testing;
 
 test "no tables -> probe misses (legacy path)" {
     reset();
-    try testing.expectEqual(@as(?i32, null), probe(0, &.{1}, 1, 1));
+    try testing.expectEqual(@as(?u64, null), probe(0, &.{1}, 1, 1));
 }
 
 test "pack rejects garbage" {
@@ -605,7 +526,7 @@ test "well-formed but empty pack installs nothing" {
     @memcpy(buf[0..4], "FGP1");
     std.mem.writeInt(u32, buf[4..8], 0, .little);
     try testing.expectEqual(@as(i32, 0), installPack(&buf));
-    try testing.expectEqual(@as(?i32, null), probe(0, &.{1}, 1, 1));
+    try testing.expectEqual(@as(?u64, null), probe(0, &.{1}, 1, 1));
 }
 
 test "mine recording" {

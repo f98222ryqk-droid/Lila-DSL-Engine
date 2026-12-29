@@ -98,11 +98,6 @@ pub struct BuildReport {
     /// order; libyte writes the records in that same order). FORGE's table
     /// promotion relies on this identity.
     pub fn_table: Vec<(String, u8)>,
-    /// v23.6 BAKED-TABLE f64 RETURNS: (array id of the hidden `__ret64`
-    /// global f64 array, per-fn slot). Present iff at least one fn returns
-    /// f64; a slot of None = that fn does not return f64. The forge's table
-    /// promotion uses this to bake/probe the (lo, hi) result pair.
-    pub ret64: Option<(u16, Vec<Option<u16>>)>,
     /// v23.7 VEC4FIXED RETURNS: (array id of the hidden `__ret128` global
     /// fixed array, per-fn slot). Present iff at least one fn returns
     /// vec4fixed. The forge's table promotion uses this to SKIP vec4 fns
@@ -803,15 +798,6 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     let out_bytes = res.bytes.clone();
     let fn_table: Vec<(String, u8)> =
         ctx.fns.iter().map(|f| (f.name.clone(), f.params.len() as u8)).collect();
-    // v23.6: the __ret64 baked-table return channel (id + per-fn slots)
-    let ret64: Option<(u16, Vec<Option<u16>>)> = {
-        let arr = ctx.arrays.iter().position(|a| a.name == "__ret64")
-            .map(|i| i as u16);
-        match arr {
-            Some(arr) => Some((arr, ctx.ret64_slot.clone())),
-            None => None,
-        }
-    };
     // v23.7: the __ret128 vec4fixed return channel (id + per-fn slots)
     let ret128: Option<(u16, Vec<Option<u16>>)> = {
         let arr = ctx.arrays.iter().position(|a| a.name == "__ret128")
@@ -836,7 +822,6 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
         },
         version: libyte::emitted_version(&ctx, &fsm_tables, !par_plan.is_empty(), Some(&code)),
         fn_table,
-        ret64,
         ret128,
         interop,
         aot: aot_out,

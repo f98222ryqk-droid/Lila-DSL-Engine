@@ -1140,6 +1140,16 @@ code  = 0xFE11
 form  = ["u8", "none", "none"]
 tier  = "all"
 
+# F4 — one 64-bit VM stack cell (ABI v3). PUSH64 reads two adjacent pool
+# u32 words (lo first, hi second) as ONE u64 cell. It replaces the old
+# two-cell (lo32, hi32) literal split; f64/i64/u64 locals and returns are
+# now one cell, and a double-double is two wide cells (hi first, lo top).
+[[opcode]]
+name  = "PUSH64"
+code  = 0xFE12
+form  = ["pool_u16", "none", "none"]
+tier  = "all"
+
 [[opcode]]
 name  = "I2F64"
 code  = 0xAB

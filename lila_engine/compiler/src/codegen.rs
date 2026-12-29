@@ -99,8 +99,7 @@ struct Gen<'a> {
     gidx: HashMap<String, usize>,
     eidx: HashMap<String, usize>,
     fidx: HashMap<String, usize>,
-    /// v23.6: index of the fn currently being emitted (for the baked-table
-    /// f64 return lowering — the fn's `__ret64` slot lookup).
+    /// index of the fn currently being emitted (vec4fixed return slot lookup).
     cur_fi: usize,
     arrs: HashMap<(u8, String), usize>,
     /// v20 POOLS: pool name -> pool id (the registry order).
@@ -176,18 +175,15 @@ pub fn gen(ctx: &Ctx) -> Result<Code, String> {
     for (fi, f) in ctx.fns.iter().enumerate() {
         g.cur_fi = fi;
         let start = g.instrs.len() as u32;
-        // v23.5: f64 params reserve TWO slots (value + hidden high) — the
-        // callee's frame receives the caller's cells IN ORDER via callFn's
-        // locals[0..n] copy, so the slot layout must match the caller's
-        // push order: param k lands at the running cell offset, and an f64
-        // param's high cell sits at offset+1 under the SAME hidden-name
-        // convention the f64-local machinery uses (#hi_<name>).
+        // F4 ABI v3: an f64/i64/u64 param is ONE 64-bit slot; a dd param is
+        // TWO wide slots (hi then lo). callFn copies the caller's cells in
+        // order, so the slot layout matches the push order.
         let mut param_slots: Vec<(String, VT)> = Vec::with_capacity(f.params.len() * 2);
         let mut cell_off: usize = 0;
         for (pn, pvt) in &f.params {
             param_slots.push((pn.clone(), *pvt));
-            if matches!(pvt, VT::F64 | VT::I64 | VT::U64) {
-                param_slots.push((format!("#hi_{}", pn), VT::Int));
+            if *pvt == VT::DD {
+                param_slots.push((format!("#dd1_{}", pn), VT::Int));
                 cell_off += 2;
             } else {
                 cell_off += 1;
@@ -200,12 +196,11 @@ pub fn gen(ctx: &Ctx) -> Result<Code, String> {
         // (the language's forgiving-arithmetic style; `return;` does too).
         // Void fns keep the plain implicit RET — byte-identical to v16.
         if f.ret.is_some() {
-            if matches!(f.ret, Some(VT::F64) | Some(VT::I64) | Some(VT::U64)) {
-                // v23.6: `return;` / fall-off in an f64 fn yields +0.0 —
-                // store the (0, 0) pair into the fn's __ret64 slot first.
-                // v54: the same zero-fill for i64/u64 fns (their implicit
-                // fall-off value is 0).
-                g.emit_f64_ret_zero();
+            // F4 ABI v3: the wide ret register holds one 64-bit cell, so +0.0
+            // (f64) / 0 (i64/u64) is just the 0 literal. vec4fixed still uses
+            // its hidden __ret128 slot.
+            if f.ret == Some(VT::Vec4Fixed) {
+                g.emit_vec4_ret_zero();
             }
             g.instrs.push(Instr::a(OP_PUSH_S8, 0));
             g.instrs.push(Instr::new(OP_RET_V));
@@ -282,6 +277,29 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// F4: push ONE 64-bit cell. PUSH64 reads two adjacent pool u32 words
+    /// (lo first, hi second). Existing identical pairs are reused.
+    fn push_const64(&mut self, bits: u64) {
+        let lo = (bits & 0xFFFF_FFFF) as u32 as i32;
+        let hi = ((bits >> 32) & 0xFFFF_FFFF) as u32 as i32;
+        let mut i = 0usize;
+        let pi = loop {
+            if i + 1 >= self.pool.len() { break None; }
+            if self.pool[i] == lo && self.pool[i + 1] == hi { break Some(i as u16); }
+            i += 1;
+        };
+        let pi = match pi {
+            Some(p) => p,
+            None => {
+                let p = self.pool.len() as u16;
+                self.pool.push(lo);
+                self.pool.push(hi);
+                p
+            }
+        };
+        self.instrs.push(Instr::a(OP_PUSH64, pi as i32));
+    }
+
     fn tf_of(&self, ent: u8, name: &str) -> Result<usize, String> {
         self.tf.get(&(ent, name.to_string())).copied()
             .ok_or_else(|| crate::diag::internal(&format!("no typed field {}.{}", ent, name)))
@@ -326,12 +344,11 @@ impl<'a> Gen<'a> {
             // smoothstep alone consumed six slots before this; a fn mixing
             // a few Mathf builtins blew the 32-local frame with a confusing
             // error. Slots are only ever popped from the END, so
-            // already-emitted slot indices stay valid. f64 value slots and
-            // their #hi_ placeholders are kept (the pair must stay adjacent
-            // and live across statements).
+            // already-emitted slot indices stay valid. Wide scalar locals and
+            // dd's #dd slot stay live across statements.
             while env.locals.len() > temp_floor {
                 let (name, vt) = env.locals.last().unwrap();
-                if name.starts_with("#hi_") || name.starts_with("#dd") || name.starts_with("#lp")
+                if name.starts_with("#dd") || name.starts_with("#lp")
                     || matches!(vt, VT::F64 | VT::I64 | VT::U64) || !name.starts_with('#') {
                     break;
                 }
@@ -360,7 +377,7 @@ impl<'a> Gen<'a> {
                 if matches!(vt, VT::F64 | VT::I64 | VT::U64 | VT::DD) {
                     if let Some(s) = existing {
                         if !matches!(env.locals[s].1, VT::F64 | VT::I64 | VT::U64 | VT::DD) || (vt == VT::DD) != (env.locals[s].1 == VT::DD) {
-                            return Err(format!("cannot rebind local '{}' from {} to {:?} in place (a wide local needs adjacent slots; dd needs four) — use a fresh name", name,
+                            return Err(format!("cannot rebind local '{}' from {} to {:?} in place (a wide scalar needs one slot; dd needs two) — use a fresh name", name,
                                 if env.locals[s].1 == VT::Fixed { "fixed" } else { "int/other" }, vt));
                         }
                     }
@@ -373,14 +390,10 @@ impl<'a> Gen<'a> {
                                 let s = env.locals.len();
                                 env.locals.push((name.clone(), VT::DD));
                                 env.locals.push((format!("#dd1_{}", name), VT::Int));
-                                env.locals.push((format!("#dd2_{}", name), VT::Int));
-                                env.locals.push((format!("#dd3_{}", name), VT::Int));
                                 s
                             }
                         };
-                        // stack: hi.lo, hi.hi, lo.lo, lo.hi (top) -> store top-down
-                        self.instrs.push(Instr::a(OP_ST_LOCAL, (slot + 3) as i32));
-                        self.instrs.push(Instr::a(OP_ST_LOCAL, (slot + 2) as i32));
+                        // stack: hi then lo (top) -> store lo first, then hi
                         self.instrs.push(Instr::a(OP_ST_LOCAL, (slot + 1) as i32));
                         self.instrs.push(Instr::a(OP_ST_LOCAL, slot as i32));
                     }
@@ -388,16 +401,12 @@ impl<'a> Gen<'a> {
                         let slot = match existing {
                             Some(s) => s,
                             None => {
-                                // reserve the pair: value slot + hidden high
-                                // cell (the '#' name can never collide)
                                 let s = env.locals.len();
                                 env.locals.push((name.clone(), vt));
-                                env.locals.push((format!("#hi_{}", name), VT::Int));
                                 s
                             }
                         };
-                        // value is on the stack as (lo, hi): store hi first
-                        self.instrs.push(Instr::a(OP_ST_LOCAL, (slot + 1) as i32));
+                        // F4: one wide cell -> one ST_LOCAL
                         self.instrs.push(Instr::a(OP_ST_LOCAL, slot as i32));
                     }
                     _ => {
@@ -737,7 +746,7 @@ impl<'a> Gen<'a> {
                     // per field by schema width. v23.7 (wire v9): a vec4fixed
                     // field consumes FOUR (x, y, z, w) — the VM's walk
                     // dispatches on schema vt tag 7 before the width test.
-                    cells += if matches!(fvt, VT::F64 | VT::I64 | VT::U64) { 2 } else if fvt == VT::Vec4Fixed { 4 } else { 1 };
+                    cells += if fvt == VT::Vec4Fixed { 4 } else if fvt == VT::DD { 2 } else { 1 };
                     tfs.push(self.tf_of(ei as u8, fname)? as u16);
                 }
                 // v23.1: b = total STACK CELLS (f64 fields carry two).
@@ -875,7 +884,7 @@ impl<'a> Gen<'a> {
                     // and LLVM all agreed on the same scrambled bytes, which
                     // is why the cross-tier diff gate never saw it.
                     cells += match fvt {
-                        VT::F64 | VT::I64 | VT::U64 => 2,
+                        VT::DD => 2,
                         VT::Vec4Fixed => 4,
                         _ => 1,
                     };
@@ -1570,7 +1579,7 @@ impl<'a> Gen<'a> {
                     let vt = self.gen_expr(&args[i], env, f, refs)?;
                     self.convert(vt, *pvt);
                     // v23.5: the arg window counts CELLS — f64 args carry two
-                    arg_cells += if matches!(pvt, VT::F64 | VT::I64 | VT::U64) { 2 } else { 1 };
+                    arg_cells += if *pvt == VT::DD { 2 } else { 1 };
                 }
                 self.instrs.push(Instr::ab(OP_CALL_FN, fi as i32, arg_cells));
                 Ok(())
@@ -1586,11 +1595,6 @@ impl<'a> Gen<'a> {
             Stmt::Return(None) => {
                 // v17: void return in a VALUED fn means `return 0;`
                 if f.ret.is_some() {
-                    if matches!(f.ret, Some(VT::F64) | Some(VT::I64) | Some(VT::U64)) {
-                        // v23.6: `return;` in an f64 fn yields +0.0.
-                        // v54: the same zero-fill for i64/u64 fns.
-                        self.emit_f64_ret_zero();
-                    }
                     if f.ret == Some(VT::Vec4Fixed) {
                         // v23.7: `return;` in a vec4fixed fn yields (0,0,0,0).
                         self.emit_vec4_ret_zero();
@@ -1607,24 +1611,9 @@ impl<'a> Gen<'a> {
                 // type, park it in the threadlocal ret register, pop frame.
                 let want = f.ret.expect("checker inferred a type for every valued fn");
                 if matches!(want, VT::F64 | VT::I64 | VT::U64) {
-                    // v23.6 BAKED-TABLE RETURN: the ret register is one
-                    // 32-bit cell, so the f64 result rides the hidden
-                    // `__ret64` table instead. Push order for ST_GARR wide
-                    // is (idx, lo, hi); the checker guarantees evt == want.
-                    // The ret register gets a dummy 0 — callers of an f64
-                    // fn NEVER read it; they load the table right after
-                    // the call (see the expression call site below).
-                    // v54: i64/u64 returns ride the SAME two-cell channel
-                    // (the slot plane is type-opaque).
-                    let slot = self.ctx.ret64_slot.get(self.cur_fi).copied().flatten()
-                        .ok_or_else(|| "internal: wide-returning fn has no __ret64 slot".to_string())?;
-                    let arr = self.ret64_arr()
-                        .ok_or_else(|| "internal: __ret64 array missing".to_string())?;
-                    self.push_const(slot as i32); // idx
-                    let evt = self.gen_expr(e, env, f, refs)?; // lo, hi
+                    // F4 ABI v3: the return register is one 64-bit cell.
+                    let evt = self.gen_expr(e, env, f, refs)?;
                     debug_assert_eq!(evt, want, "checker guarantees wide returns carry the fn's type");
-                    self.instrs.push(Instr::a(OP_ST_GARR, arr as i32));
-                    self.instrs.push(Instr::a(OP_PUSH_S8, 0));
                     self.instrs.push(Instr::new(OP_RET_V));
                     return Ok(());
                 }
@@ -2088,13 +2077,11 @@ impl<'a> Gen<'a> {
         // load current value for compound ops
         if op != AssignOp::Set {
             if is_local {
-                // v23.1: f64 local compound load pushes TWO cells.
-                // v54: the same two-cell pair for i64/u64 locals.
+                // F4 ABI v3: wide scalar = one slot, dd = two wide slots.
                 if matches!(tvt, VT::F64 | VT::I64 | VT::U64) {
                     self.instrs.push(Instr::a(OP_LD_LOCAL, tf_or_slot as i32));
-                    self.instrs.push(Instr::a(OP_LD_LOCAL, (tf_or_slot + 1) as i32));
                 } else if tvt == VT::DD {
-                    for k in 0..4 { self.instrs.push(Instr::a(OP_LD_LOCAL, (tf_or_slot + k) as i32)); }
+                    for k in 0..2 { self.instrs.push(Instr::a(OP_LD_LOCAL, (tf_or_slot + k) as i32)); }
                 } else {
                     self.instrs.push(Instr::a(OP_LD_LOCAL, tf_or_slot as i32));
                 }
@@ -2220,14 +2207,12 @@ impl<'a> Gen<'a> {
         }
         // store
         if is_local {
-            // v23.1: f64 local store pops TWO cells (hi first) into the
-            // value slot + hidden high slot allocated at declaration.
-            // v54: the same pair-store for i64/u64 locals.
+            // F4 ABI v3: wide scalar store = one cell, dd = two cells.
             if matches!(tvt, VT::F64 | VT::I64 | VT::U64) {
-                self.instrs.push(Instr::a(OP_ST_LOCAL, (tf_or_slot + 1) as i32));
                 self.instrs.push(Instr::a(OP_ST_LOCAL, tf_or_slot as i32));
             } else if tvt == VT::DD {
-                for k in (0..4).rev() { self.instrs.push(Instr::a(OP_ST_LOCAL, (tf_or_slot + k) as i32)); }
+                self.instrs.push(Instr::a(OP_ST_LOCAL, (tf_or_slot + 1) as i32));
+                self.instrs.push(Instr::a(OP_ST_LOCAL, tf_or_slot as i32));
             } else {
                 self.instrs.push(Instr::a(OP_ST_LOCAL, tf_or_slot as i32));
             }
@@ -2282,12 +2267,6 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// v23.6: the `__ret64` array id (the hidden baked-table f64 return
-    /// channel). Present iff at least one fn returns f64.
-    fn ret64_arr(&self) -> Option<usize> {
-        self.arrs.get(&(GLOBAL_ENT, "__ret64".to_string())).copied()
-    }
-
     /// v23.7: the `__ret128` array id (the hidden vec4fixed return channel).
     /// Present iff at least one fn returns vec4fixed.
     fn ret128_arr(&self) -> Option<usize> {
@@ -2312,18 +2291,6 @@ impl<'a> Gen<'a> {
             self.push_const(k + lane);
             self.instrs.push(Instr::a(OP_ST_GARR, arr as i32));
         }
-    }
-
-    /// v23.6: store +0.0 into the current fn's __ret64 slot (for `return;`
-    /// and fall-off-the-end in an f64 fn). Stack-neutral.
-    fn emit_f64_ret_zero(&mut self) {
-        let slot = self.ctx.ret64_slot.get(self.cur_fi).copied().flatten()
-            .expect("internal: f64 fn has no __ret64 slot");
-        let arr = self.ret64_arr().expect("internal: __ret64 array missing");
-        self.push_const(slot as i32); // idx
-        self.instrs.push(Instr::a(OP_PUSH_S8, 0)); // lo
-        self.instrs.push(Instr::a(OP_PUSH_S8, 0)); // hi
-        self.instrs.push(Instr::a(OP_ST_GARR, arr as i32));
     }
 
     fn slot_of(&self, env: &Env, name: &str) -> usize {
@@ -2820,7 +2787,7 @@ impl<'a> Gen<'a> {
                 let fvt = ent_info.fields[fi].vt;
                 let vt = self.gen_expr(ex, env, f, refs)?;
                 self.convert(vt, fvt);
-                cells += if matches!(fvt, VT::F64 | VT::I64 | VT::U64) { 2 } else if fvt == VT::Vec4Fixed { 4 } else { 1 };
+                cells += if fvt == VT::Vec4Fixed { 4 } else if fvt == VT::DD { 2 } else { 1 };
                 tfs.push(self.tf_of(ei as u8, fname)? as u16);
             }
             self.instrs.push(Instr { op: OP_SPAWN, a: ei as i32, b: cells, c: 0, extra: tfs });
@@ -2874,7 +2841,7 @@ impl<'a> Gen<'a> {
                     self.gen_expr(&args[2], env, f, refs)?;
                     let then_vt = refs.expr_type(&args[1], &env.locals, f).unwrap_or(VT::Int);
                     match then_vt {
-                        VT::F64 | VT::I64 | VT::U64 => self.instrs.push(Instr::a(OP_SEL_W, 2)),
+                        VT::F64 | VT::I64 | VT::U64 => self.instrs.push(Instr::a(OP_SEL_W, 1)),
                         VT::Vec4Fixed => self.instrs.push(Instr::a(OP_SEL_W, 4)),
                         _ => self.instrs.push(Instr::new(OP_SEL)),
                     }
@@ -2903,37 +2870,21 @@ impl<'a> Gen<'a> {
             // per operand. This is the "two-cell" convention — simpler than
             // adding a separate 64-bit stack, and the tier purity fixpoint
             // has already demoted this fn + the optimizer gates skipped it.
-            Expr::F64Lit(bits) => {
-                self.push_const((bits & 0xFFFFFFFF) as i32);          // low 32 bits
-                self.push_const(((bits >> 32) & 0xFFFFFFFF) as i32);  // high 32 bits
-                Ok(VT::F64)
-            }
-            // v54: the 64-bit integer literals — the same two-cell push
-            // (low bits, then high bits); the i64/u64 family pops pairs.
-            Expr::I64Lit(bits) => {
-                self.push_const((bits & 0xFFFFFFFF) as i32);
-                self.push_const(((bits >> 32) & 0xFFFFFFFF) as i32);
-                Ok(VT::I64)
-            }
-            Expr::U64Lit(bits) => {
-                self.push_const((bits & 0xFFFFFFFF) as i32);
-                self.push_const(((bits >> 32) & 0xFFFFFFFF) as i32);
-                Ok(VT::U64)
-            }
+            // F4 ABI v3: one 64-bit literal = ONE wide cell via PUSH64.
+            Expr::F64Lit(bits) => { self.push_const64(*bits); Ok(VT::F64) }
+            Expr::I64Lit(bits) => { self.push_const64(*bits as u64); Ok(VT::I64) }
+            Expr::U64Lit(bits) => { self.push_const64(*bits); Ok(VT::U64) }
             Expr::BoolLit(b) => { self.push_const(if *b { 1 } else { 0 }); Ok(VT::Bool) }
             Expr::Atom(_) => Err("internal: atom in expression".into()),
             Expr::Ident(name) => {
                 if let Some(slot) = env.locals.iter().rposition(|(n, _)| n == name) {
                     let vt = env.locals[slot].1;
-                    // v23.1: an f64 local occupies TWO slots (value + hidden
-                    // high cell, allocated adjacently at declaration) and
-                    // loads as TWO cells (low, high).
-                    // v54: the same pair for i64/u64 locals.
+                    // F4 ABI v3: wide scalar = one slot; dd = two slots
+                    // (hi at slot, lo at slot+1).
                     if matches!(vt, VT::F64 | VT::I64 | VT::U64) {
                         self.instrs.push(Instr::a(OP_LD_LOCAL, slot as i32));
-                        self.instrs.push(Instr::a(OP_LD_LOCAL, (slot + 1) as i32));
                     } else if vt == VT::DD {
-                        for k in 0..4 {
+                        for k in 0..2 {
                             self.instrs.push(Instr::a(OP_LD_LOCAL, (slot + k) as i32));
                         }
                     } else {
@@ -3230,10 +3181,9 @@ impl<'a> Gen<'a> {
                     // then raw lo f64 pair (the documented 4-cell slot order).
                     "dd_lit" => {
                         if let (Expr::F64Lit(hi), Expr::F64Lit(lo)) = (&args[0], &args[1]) {
-                            self.push_const((*hi & 0xFFFFFFFF) as i32);
-                            self.push_const(((*hi >> 32) & 0xFFFFFFFF) as i32);
-                            self.push_const((*lo & 0xFFFFFFFF) as i32);
-                            self.push_const(((*lo >> 32) & 0xFFFFFFFF) as i32);
+                            // F4: two wide cells, hi first then lo (top = lo).
+                            self.push_const64(*hi);
+                            self.push_const64(*lo);
                             return Ok(VT::DD);
                         }
                         return Err("internal: malformed dd_lit".into());
@@ -4696,24 +4646,9 @@ impl<'a> Gen<'a> {
                         for (i, (_, pvt)) in target.params.iter().enumerate() {
                             let vt = self.gen_expr(&args[i], env, f, refs)?;
                             self.convert(vt, *pvt);
-                            arg_cells += if matches!(pvt, VT::F64 | VT::I64 | VT::U64) { 2 } else { 1 }; // v23.5 cells
+                            arg_cells += if *pvt == VT::DD { 2 } else { 1 }; // F4: one cell per scalar
                         }
                         self.instrs.push(Instr::ab(OP_CALL_FN, fi as i32, arg_cells));
-                        if matches!(target.ret, Some(VT::F64) | Some(VT::I64) | Some(VT::U64)) {
-                            // v23.6 BAKED-TABLE RETURN: the callee parked a
-                            // dummy in the ret register and wrote the real
-                            // (lo, hi) pair into its __ret64 slot — load it
-                            // NOW, before any other call can overwrite it
-                            // (per-fn slots make this reentrancy-safe).
-                            // v54: i64/u64 callees ride the SAME channel.
-                            let slot = self.ctx.ret64_slot.get(fi).copied().flatten()
-                                .ok_or_else(|| format!("internal: wide-returning fn '{}' has no __ret64 slot", other))?;
-                            let arr = self.ret64_arr()
-                                .ok_or_else(|| "internal: __ret64 array missing".to_string())?;
-                            self.push_const(slot as i32);
-                            self.instrs.push(Instr::a(OP_LD_GARR, arr as i32));
-                            return Ok(target.ret.unwrap());
-                        }
                         if target.ret == Some(VT::Vec4Fixed) {
                             // v23.7 VEC4FIXED RETURN: the callee parked a
                             // dummy in the ret register and wrote x,y,z,w

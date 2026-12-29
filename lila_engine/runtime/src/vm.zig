@@ -44,7 +44,7 @@ const NO_IDX: u32 = 0xFFFFFFFF;
 pub const Frame = extern struct {
     ret_pc: u32,
     fn_idx: u32,
-    locals: [MAX_LOCALS]i32,
+    locals: [MAX_LOCALS]u64,
 };
 
 pub const Iter = extern struct {
@@ -72,7 +72,7 @@ pub const Iter = extern struct {
 /// try/catch, ret_hi) sits BELOW the prefix and is never touched by C code.
 pub const State = extern struct {
     // ---- C ABI prefix (lila_aot_runtime.h LilaState) — DO NOT REORDER ----
-    stack: [STACK_SIZE]i32 = undefined,
+    stack: [STACK_SIZE]u64 = undefined,
     sp: u32 = 0,
     frames: [MAX_FRAMES]Frame = undefined,
     fp: u32 = 0, // number of live frames
@@ -82,14 +82,11 @@ pub const State = extern struct {
     /// the snapshot hash chain, and every v10 parallel worker owns one.
     /// Codegen always pairs CALL_FN with an immediate RET_GET in expression
     /// contexts, so the register is consumed before any nested call writes it.
-    ret_val: i32 = 0,
+    ret_val: u64 = 0,
     // ---- vm-internal tail (invisible to the C ABI) ----
     iters: [MAX_ITERS]Iter = undefined,
     itr: u32 = 0, // number of live iterators
     halted: bool = false,
-    /// v23.1: high cell of a two-cell (f64) return. THREADLOCAL like
-    /// ret_val — never touches the snapshot hash chain.
-    ret_hi: i32 = 0,
     /// v92 6.7: the entity context inherited by nested calls from a
     /// per-entity draw fn (type + handle). THREADLOCAL state, never hashed.
     draw_t: u32 = 0,
@@ -125,35 +122,39 @@ pub fn statePtr() *State {
 }
 
 comptime {
-    // The C ABI prefix must be exactly LilaState's shape: ret_val directly
-    // after pc (the bridge asserts every prefix offset against its own
-    // extern LilaState — this catches a prefix reorder inside vm.zig alone).
-    const pc_end = @offsetOf(State, "pc") + 4;
-    if (@offsetOf(State, "ret_val") != pc_end)
-        @compileError("vm.State: ret_val must sit directly after pc (C ABI prefix order)");
-    if (@offsetOf(State, "iters") != pc_end + 4)
-        @compileError("vm.State: the vm-internal tail must start right after ret_val");
+    // F4 ABI v3: every widened field's exact C-visible offset (the bridge
+    // asserts the same numbers against its extern LilaState).
+    if (@sizeOf(Frame) != 264) @compileError("vm.Frame ABI v3 size != 264");
+    if (@offsetOf(Frame, "ret_pc") != 0) @compileError("Frame.ret_pc offset");
+    if (@offsetOf(Frame, "fn_idx") != 4) @compileError("Frame.fn_idx offset");
+    if (@offsetOf(Frame, "locals") != 8) @compileError("Frame.locals offset");
+    if (@sizeOf(State) < 12568) @compileError("vm.State ABI v3 prefix too small");
+    if (@offsetOf(State, "stack") != 0) @compileError("State.stack offset");
+    if (@offsetOf(State, "sp") != 4096) @compileError("State.sp offset");
+    if (@offsetOf(State, "frames") != 4104) @compileError("State.frames offset");
+    if (@offsetOf(State, "fp") != 12552) @compileError("State.fp offset");
+    if (@offsetOf(State, "pc") != 12556) @compileError("State.pc offset");
+    if (@offsetOf(State, "ret_val") != 12560) @compileError("State.ret_val offset");
+    if (@offsetOf(State, "iters") != 12568) @compileError("State.iters offset");
 }
 
-// ---------------- v23.1 f64/vec4 helpers ----------------
-inline fn mk64(lo: u32, hi: u32) ff.F64 {
-    return (@as(u64, hi) << 32) | lo;
+// ---------------- F4 ABI v3: 64-bit cells ----------------
+inline fn i32ToCell(v: i32) u64 {
+    return @bitCast(@as(i64, v));
 }
-inline fn push64(v: ff.F64) void {
-    push(@bitCast(@as(u32, @truncate(v))));
-    push(@bitCast(@as(u32, @truncate(v >> 32))));
+inline fn cellI32(v: u64) i32 {
+    return @bitCast(@as(u32, @truncate(v)));
+}
+inline fn push64(v: u64) void {
+    pushWide(v);
 }
 inline fn f64cmp(comptime f: fn (ff.F64, ff.F64) bool) bool {
-    const h2: u32 = @bitCast(pop()); const l2: u32 = @bitCast(pop());
-    const h1: u32 = @bitCast(pop()); const l1: u32 = @bitCast(pop());
-    return f(mk64(l1, h1), mk64(l2, h2));
+    const b: ff.F64 = popWide();
+    const a: ff.F64 = popWide();
+    return f(a, b);
 }
-// ---------------- v54: the i64/u64 two-cell helpers ----------------
-// Same pop/push convention as the f64 family (lo pushed first, hi on top).
 inline fn popU64() u64 {
-    const hi: u32 = @bitCast(pop());
-    const lo: u32 = @bitCast(pop());
-    return (@as(u64, hi) << 32) | lo;
+    return popWide();
 }
 inline fn i64bin(comptime f: fn (u64, u64) u64) void {
     const b = popU64();
@@ -216,7 +217,7 @@ pub var peak_sp: u32 = 0;
 /// prefix, never hashed, never snapshotted.
 var sp_base: [MAX_FRAMES]u32 = .{0} ** MAX_FRAMES;
 
-inline fn push(v: i32) void {
+inline fn pushWide(v: u64) void {
     // v97 Q8c: 512 cells (or the runner's `--stack-cap` lever, always clamped
     // to STACK_SIZE so a lever can only shrink the stack).
     const cap: u32 = if (c.stack_cap < STACK_SIZE) c.stack_cap else STACK_SIZE;
@@ -232,26 +233,35 @@ inline fn push(v: i32) void {
         c.stack_overflow = st().sp;
     }
 }
-inline fn pop() i32 {
+inline fn push(v: i32) void {
+    pushWide(i32ToCell(v));
+}
+inline fn popWide() u64 {
     if (st().sp > 0) {
         st().sp -= 1;
         return st().stack[st().sp];
     }
     return 0;
 }
+inline fn pop() i32 {
+    return cellI32(popWide());
+}
 
 /// Call a function: args land in locals[0..n]. NOTE: this only PUSHES the
 /// frame — running the body goes through `aot_invoke` (installed by the AOT
 /// bridge) at the five dispatch sites, or the plain step() loop.
-fn callFn(fi: u32, args: []const i32) bool {
+fn callFn(fi: u32, args: anytype) bool {
     if (st().fp >= MAX_FRAMES) return false;
     if (st().sp + 4 > STACK_SIZE) return false;
     const f = &st().frames[st().fp];
     f.ret_pc = st().pc;
     f.fn_idx = fi;
-    f.locals = [_]i32{0} ** MAX_LOCALS;
+    f.locals = [_]u64{0} ** MAX_LOCALS;
     for (args, 0..) |a, i| {
-        if (i < MAX_LOCALS) f.locals[i] = a;
+        if (i < MAX_LOCALS) {
+            const T = @TypeOf(a);
+            f.locals[i] = if (T == u64) a else i32ToCell(@as(i32, @intCast(a)));
+        }
     }
     // Remember the caller's stack depth for popFrame's restore.
     sp_base[st().fp] = st().sp;
@@ -277,6 +287,10 @@ pub fn pop_frame() void {
 pub fn call_fn(fi: u32, args: []const i32) bool {
     return callFn(fi, args);
 }
+/// F4 ABI v3: wide-cell call entry (i64/f64/dd params cross intact).
+pub fn call_fn_cells(fi: u32, args: []const u64) bool {
+    return callFn(fi, args);
+}
 
 /// v93 slice 8: one dispatch step, for tests that drive the VM by hand.
 pub fn stepOnce() void {
@@ -295,11 +309,11 @@ pub fn decodeForTest() void {
 /// returns it goes straight back to the caller's caller — exactly what a
 /// call in last position means. Depth does not grow.
 /// Returns false when there is no current frame to reuse.
-pub fn callTail(fi: u32, args: []const i32) bool {
+pub fn callTail(fi: u32, args: []const u64) bool {
     if (st().fp == 0) return false;
     const f = &st().frames[st().fp - 1];
     f.fn_idx = fi;
-    f.locals = [_]i32{0} ** MAX_LOCALS;
+    f.locals = [_]u64{0} ** MAX_LOCALS;
     for (args, 0..) |a, i| {
         if (i < MAX_LOCALS) f.locals[i] = a;
     }
@@ -338,7 +352,7 @@ fn luaProtectedExec(fi: u32, args: []const i32) LuaExecResult {
             st().halted = true;
             return .{ .ok = false, .rv = 0 };
         }
-        const rv = st().ret_val;
+        const rv: i32 = cellI32(st().ret_val);
         st().fp = saved_fp;
         st().sp = saved_sp;
         st().pc = saved_pc;
@@ -659,8 +673,9 @@ fn luaCoroResumeOp(tag: u32, pay: u32, cells: []const i32, nargs: u32, line: u32
             const fr = &st().frames[st().fp];
             fr.ret_pc = 0xFFFFFFFE;
             fr.fn_idx = fi;
-            fr.locals = lr.coro_locals[slot];
-            fr.locals[31] = @intCast(new_base);
+            var ci: usize = 0;
+            while (ci < MAX_LOCALS) : (ci += 1) fr.locals[ci] = i32ToCell(lr.coro_locals[slot][ci]);
+            fr.locals[31] = @as(u64, new_base);
             sp_base[st().fp] = st().sp;
             st().fp += 1;
             st().pc = lr.coro_pc[slot];
@@ -674,7 +689,8 @@ fn luaCoroResumeOp(tag: u32, pay: u32, cells: []const i32, nargs: u32, line: u32
             lr.coroSetYieldPending(false);
             const fr = &st().frames[st().fp - 1];
             const base: u32 = @intCast(fr.locals[31]);
-            lr.coro_locals[slot] = fr.locals;
+            var ci: usize = 0;
+            while (ci < MAX_LOCALS) : (ci += 1) lr.coro_locals[slot][ci] = cellI32(fr.locals[ci]);
             lr.coro_base[slot] = base;
             lr.coro_pc[slot] = st().pc;
             lr.coroSpillOut(slot, base, fs);
@@ -719,7 +735,7 @@ fn luaCoroResumeOp(tag: u32, pay: u32, cells: []const i32, nargs: u32, line: u32
             }
             return;
         }
-        const rv = st().ret_val;
+        const rv: i32 = cellI32(st().ret_val);
         const rcount = lr.coro_ret_count[slot];
         const rmode = lr.coro_ret_mode[slot];
         if (rcount >= 2 or rmode == 5) {
@@ -832,7 +848,7 @@ pub fn run(fi: u32) void {
     st().draw_t = 0;
     st().draw_h = 0xFFFFFFFF;
     const saved_pc = st().pc;
-    if (!callFn(fi, &.{})) { st().pc = saved_pc; return; }
+    if (!callFn(fi, &[_]u64{})) { st().pc = saved_pc; return; }
     // sentinel: mark this base frame by ret_pc = 0xFFFFFFFE
     st().frames[st().fp - 1].ret_pc = 0xFFFFFFFE;
     // v23.2 AOT: the installed hook runs the fn to completion (C body or
@@ -857,28 +873,29 @@ pub fn run(fi: u32) void {
 /// balances the threadlocal stack exactly like every scheduled call does.
 pub fn runValue(fi: u32, a0: i32, a1: i32, n: u32) i32 {
     var args: [4]i32 = .{ a0, a1, 0, 0 };
-    return runValueCells(fi, args[0..@min(n, 4)]);
+    return @truncate(runValueCells(fi, args[0..@min(n, 4)]));
 }
 
 /// v23.7 Gate C: the CELL-WINDOW form of the baker's engine — an f64 param
 /// is TWO stack cells, so a mined value-list bake re-runs the real fn with
 /// the full observed arg-cell window (the same cells OP_CALL_FN popped).
 /// Same frame discipline as runValue (which delegates here).
-pub fn runValueCells(fi: u32, cells: []const i32) i32 {
+pub fn runValueCells(fi: u32, cells: anytype) u64 {
     if (st().halted) return st().ret_val;
     const saved_pc = st().pc;
-    // REENTRANT: this is called mid-frame from the spot-verifier (inside
-    // OP_CALL_FN, with the caller's frames live). The loop must stop at the
-    // ENTRY frame pointer — `fp > 0` (run()'s condition) would run straight
-    // through the caller's remaining instructions with a foreign stack. The
-    // spot-verify canary caught exactly this on its first run.
+    var argc: [16]u64 = [_]u64{0} ** 16;
+    const nc = @min(cells.len, 16);
+    var ci: usize = 0;
+    while (ci < nc) : (ci += 1) {
+        const T = @TypeOf(cells[0]);
+        argc[ci] = if (T == u64) cells[ci] else i32ToCell(cells[ci]);
+    }
     const entry_fp = st().fp;
-    if (!callFn(fi, cells)) {
+    if (!callFn(fi, argc[0..nc])) {
         st().pc = saved_pc;
         return st().ret_val;
     }
     st().frames[st().fp - 1].ret_pc = 0xFFFFFFFE;
-    // v23.2 AOT hook (see run())
     if (aot_invoke) |inv| {
         inv(fi);
         st().pc = saved_pc;
@@ -916,13 +933,13 @@ pub fn runEntity(fi: u32, handle: i32) void {
 pub fn dbgReadLocal(slot: u8) i32 {
     if (st().fp == 0) return 0;
     if (slot >= MAX_LOCALS) return 0;
-    return st().frames[st().fp - 1].locals[slot];
+    return cellI32(st().frames[st().fp - 1].locals[slot]);
 }
 
 pub fn dbgWriteLocal(slot: u8, value: i32) void {
     if (st().fp == 0) return;
     if (slot >= MAX_LOCALS) return;
-    st().frames[st().fp - 1].locals[slot] = value;
+    st().frames[st().fp - 1].locals[slot] = i32ToCell(value);
 }
 
 /// Single-step for host debuggers: run ONE instruction, return the new pc
@@ -950,6 +967,7 @@ inline fn stepFast() void {
     switch (di.op) {
         c.OP_PUSH_S8 => hPushS8(di.a),
         c.OP_PUSH_POOL => hPushPool(di.a),
+        c.OP_PUSH64 => hPush64(di.a),
         c.OP_LD_LOCAL => hLdLocal(di.a),
         c.OP_ST_LOCAL => hStLocal(di.a),
         c.OP_LD_GLBL => hLdGlbl(di.a),
@@ -1066,15 +1084,23 @@ inline fn hPushPool(a: i32) void {
     const pi = @as(u32, @bitCast(a)) & 0xFFFF;
     push(@bitCast(c.rd32(c.ADDR_POOL + pi * 4)));
 }
+inline fn hPush64(a: i32) void {
+    const pi = @as(u32, @bitCast(a)) & 0xFFFF;
+    if (pi + 1 < c.pool_len) {
+        const lo: u64 = c.rd32(c.ADDR_POOL + pi * 4);
+        const hi: u64 = c.rd32(c.ADDR_POOL + (pi + 1) * 4);
+        pushWide((hi << 32) | lo);
+    } else pushWide(0);
+}
 inline fn hLdLocal(a: i32) void {
     const fr = &st().frames[st().fp - 1];
     const slot: u32 = @intCast(@as(u32, @bitCast(a)) & 0xFF);
-    push(if (slot < MAX_LOCALS) fr.locals[slot] else 0);
+    pushWide(if (slot < MAX_LOCALS) fr.locals[slot] else 0);
 }
 inline fn hStLocal(a: i32) void {
     const fr = &st().frames[st().fp - 1];
     const slot: u32 = @as(u32, @bitCast(a)) & 0xFF;
-    const v = pop();
+    const v = popWide();
     if (slot < MAX_LOCALS) fr.locals[slot] = v;
 }
 inline fn hLdGlbl(a: i32) void {
@@ -1088,9 +1114,7 @@ inline fn hLdGlbl(a: i32) void {
         ent.globalLoad128(tf, &lanes);
         push(lanes[0]); push(lanes[1]); push(lanes[2]); push(lanes[3]);
     } else if (tf < c.n_tfs and (c.tfBits(tf) & 0x7F) > 32) {
-        const raw = ent.globalLoad64(tf);
-        push(@bitCast(@as(u32, @truncate(raw))));
-        push(@bitCast(@as(u32, @truncate(raw >> 32))));
+        pushWide(ent.globalLoad64(tf));
     } else {
         push(ent.globalLoad(tf));
     }
@@ -1104,9 +1128,7 @@ inline fn hStGlbl(a: i32) void {
         lanes[3] = pop(); lanes[2] = pop(); lanes[1] = pop(); lanes[0] = pop();
         ent.globalStore128(tf, &lanes);
     } else if (tf < c.n_tfs and (c.tfBits(tf) & 0x7F) > 32) {
-        const hi: u32 = @bitCast(pop());
-        const lo: u32 = @bitCast(pop());
-        ent.globalStore64(tf, (@as(u64, hi) << 32) | lo);
+        ent.globalStore64(tf, popWide());
     } else {
         const v = pop();
         ent.globalStore(tf, v);
@@ -1116,7 +1138,7 @@ inline fn hLdEnt(a: i32, b: i32) void {
     const fr = &st().frames[st().fp - 1];
     const slot: u32 = @as(u32, @bitCast(a)) & 0xFF;
     const tf: u32 = @as(u32, @bitCast(b)) & 0xFFFF;
-    const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+    const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
     // v23.1: 64-bit fields (f64) push TWO cells (low first).
     // v23.7 (wire v9): a vec4fixed field (vt tag 7) pushes FOUR
     // cells x,y,z,w — x deepest, the v4f constructor order.
@@ -1125,9 +1147,7 @@ inline fn hLdEnt(a: i32, b: i32) void {
         ent.fieldLoad128(tf, @bitCast(handle), &lanes);
         push(lanes[0]); push(lanes[1]); push(lanes[2]); push(lanes[3]);
     } else if (tf < c.n_tfs and (c.tfBits(tf) & 0x7F) > 32) {
-        const raw = ent.fieldLoad64(tf, @bitCast(handle));
-        push(@bitCast(@as(u32, @truncate(raw))));
-        push(@bitCast(@as(u32, @truncate(raw >> 32))));
+        pushWide(ent.fieldLoad64(tf, @bitCast(handle)));
     } else {
         push(ent.fieldLoad(tf, @bitCast(handle)));
     }
@@ -1141,16 +1161,14 @@ inline fn hStEnt(a: i32, b: i32) void {
     if (tf < c.n_tfs and c.tfVt(tf) == 7) {
         var lanes: [4]i32 = undefined;
         lanes[3] = pop(); lanes[2] = pop(); lanes[1] = pop(); lanes[0] = pop();
-        const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+        const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
         ent.fieldStore128(tf, @bitCast(handle), &lanes);
     } else if (tf < c.n_tfs and (c.tfBits(tf) & 0x7F) > 32) {
-        const hi: u32 = @bitCast(pop());
-        const lo: u32 = @bitCast(pop());
-        const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
-        ent.fieldStore64(tf, @bitCast(handle), (@as(u64, hi) << 32) | lo);
+        const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
+        ent.fieldStore64(tf, @bitCast(handle), popWide());
     } else {
         const v = pop();
-        const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+        const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
         ent.fieldStore(tf, @bitCast(handle), v);
     }
 }
@@ -1165,9 +1183,9 @@ inline fn hLdGarr(a: i32) void {
         const w: u32 = c.arr_wide[id];
         const i = c.arrIndex(id, idx) * w;
         if (w == 2) {
-            const lo: u32 = @bitCast(c.rd32(c.garrElem(id, i)));
-            const hi: u32 = @bitCast(c.rd32(c.garrElem(id, i + 1)));
-            push(@bitCast(lo)); push(@bitCast(hi));
+            const lo: u64 = c.rd32(c.garrElem(id, i));
+            const hi: u64 = c.rd32(c.garrElem(id, i + 1));
+            pushWide((hi << 32) | lo);
         } else {
             push(@bitCast(c.rd32(c.garrElem(id, i))));
         }
@@ -1180,10 +1198,10 @@ inline fn hStGarr(a: i32) void {
     // so every path drains exactly what was pushed.
     const wide = id < c.n_arrs and c.arr_ent[id] == 0xFF and c.arr_wide[id] == 2;
     if (wide) {
-        const hi = pop(); const lo = pop(); const idx = pop();
+        const val = popWide(); const idx = pop();
         const i = c.arrIndex(id, idx) * 2;
-        c.wr32(c.garrElem(id, i), @bitCast(lo));
-        c.wr32(c.garrElem(id, i + 1), @bitCast(hi));
+        c.wr32(c.garrElem(id, i), @bitCast(@as(u32, @truncate(val))));
+        c.wr32(c.garrElem(id, i + 1), @bitCast(@as(u32, @truncate(val >> 32))));
     } else {
         const v = pop();
         const idx = pop();
@@ -1234,50 +1252,45 @@ inline fn hF32Add() void { const yv = pop(); const xv = pop(); push(@bitCast(c.c
 inline fn hF32Sub() void { const yv = pop(); const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.sub(@bitCast(xv), @bitCast(yv)))))); }
 inline fn hF32Mul() void { const yv = pop(); const xv = pop(); push(@bitCast(c.canonF32(@bitCast(ff.mul(@bitCast(xv), @bitCast(yv)))))); }
 inline fn hF64Add() void {
-    const h2: u32 = @bitCast(pop()); const l2: u32 = @bitCast(pop());
-    const h1: u32 = @bitCast(pop()); const l1: u32 = @bitCast(pop());
-    push64(ff.f64_add(mk64(l1, h1), mk64(l2, h2)));
+    const vb: ff.F64 = popWide(); const va: ff.F64 = popWide();
+    push64(ff.f64_add(va, vb));
 }
 inline fn hF64Sub() void {
-    const h2: u32 = @bitCast(pop()); const l2: u32 = @bitCast(pop());
-    const h1: u32 = @bitCast(pop()); const l1: u32 = @bitCast(pop());
-    push64(ff.f64_sub(mk64(l1, h1), mk64(l2, h2)));
+    const vb: ff.F64 = popWide(); const va: ff.F64 = popWide();
+    push64(ff.f64_sub(va, vb));
 }
 inline fn hF64Mul() void {
-    const h2: u32 = @bitCast(pop()); const l2: u32 = @bitCast(pop());
-    const h1: u32 = @bitCast(pop()); const l1: u32 = @bitCast(pop());
-    push64(ff.f64_mul(mk64(l1, h1), mk64(l2, h2)));
+    const vb: ff.F64 = popWide(); const va: ff.F64 = popWide();
+    push64(ff.f64_mul(va, vb));
 }
 inline fn popF64() ff.F64 {
-    const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop());
-    return mk64(l, h);
+    return popWide();
 }
 inline fn pushF64(v: ff.F64) void {
     push64(c.canonF64(v));
 }
-// F3: dd slot helpers. A dd value is (hi, lo), two f64 components. On the
-// current 32-bit-cell stack it is FOUR cells, pushed bottom-to-top as:
+// F3/F4: dd slot helpers. A dd value is (hi, lo), two f64 components. The
+// F3 32-bit-cell stack used FOUR cells, pushed bottom-to-top as:
 //   hi.lo32, hi.hi32, lo.lo32, lo.hi32
-// i.e. pushF64(hi) then pushF64(lo); pop is the exact reverse. The
-// components live in DD{hi,lo} (comptime offsets checked below). F4 moves
-// each f64 to one 64-bit cell: only these two helpers and the matching
-// backend pop-pair snippets change.
+// (hi first, lo second, each f64 low-cell-first). F4 ABI v3 keeps that
+// hi-first / lo-top order but each f64 is now ONE 64-bit cell:
+//   hi (cell n), lo (cell n+1, top) -- pushF64(hi) then pushF64(lo).
+// pop is the exact reverse. The components live in DD{hi,lo} (comptime
+// offsets checked below).
 comptime {
     if (@sizeOf(dd.DD) != 16) @compileError("dd.DD must be two f64 = 16 bytes");
     if (@offsetOf(dd.DD, "hi") != 0) @compileError("dd hi must be first");
     if (@offsetOf(dd.DD, "lo") != 8) @compileError("dd lo must be second");
 }
 inline fn popDD() dd.DD {
-    const lh: u32 = @bitCast(pop());
-    const ll: u32 = @bitCast(pop());
-    const hh: u32 = @bitCast(pop());
-    const hl: u32 = @bitCast(pop());
-    return dd.DD{ .hi = @bitCast(mk64(hl, hh)), .lo = @bitCast(mk64(ll, lh)) };
+    const lo: ff.F64 = popWide();
+    const hi: ff.F64 = popWide();
+    return dd.DD{ .hi = @bitCast(hi), .lo = @bitCast(lo) };
 }
 inline fn pushDD(v: dd.DD) void {
     const x = dd.canon(v);
-    pushF64(@bitCast(x.hi));
-    pushF64(@bitCast(x.lo));
+    pushWide(@bitCast(x.hi));
+    pushWide(@bitCast(x.lo));
 }
 inline fn hDD(sub: i32) void {
     switch (sub) {
@@ -2099,6 +2112,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
         },
         c.OP_PUSH_S8 => hPushS8(a),
         c.OP_PUSH_POOL => hPushPool(a),
+        c.OP_PUSH64 => hPush64(a),
         c.OP_LD_LOCAL => hLdLocal(a),
         c.OP_ST_LOCAL => hStLocal(a),
         c.OP_LD_GLBL => hLdGlbl(a),
@@ -2198,7 +2212,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             st().iters[st().itr] = .{ .typ = t, .next_bit = idx + 1, .slot = slot };
             st().itr += 1;
             const fr = &st().frames[st().fp - 1];
-            if (slot < MAX_LOCALS) fr.locals[slot] = @bitCast((@as(u32, ent.genOf(t, idx)) << 20) | idx);
+            if (slot < MAX_LOCALS) fr.locals[slot] = i32ToCell(@bitCast((@as(u32, ent.genOf(t, idx)) << 20) | idx));
         },
         c.OP_FOR_ADV => {
             if (st().itr == 0) { cover.branch(st().pc, false); st().pc = jumpRel(next, a); return; }
@@ -2214,7 +2228,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 // slot record in the iterator.
                 const fr = &st().frames[st().fp - 1];
                 if (it.slot < MAX_LOCALS) {
-                    fr.locals[it.slot] = @bitCast((@as(u32, ent.genOf(it.typ, idx)) << 20) | idx);
+                    fr.locals[it.slot] = i32ToCell(@bitCast((@as(u32, ent.genOf(it.typ, idx)) << 20) | idx));
                 }
                 st().pc = jumpRel(next, a);
                 return;
@@ -2251,7 +2265,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 while (cells < n) : (k += 1) {
                     const tf = c.extraU16(ex + k * 2);
                     if (tf == PARENT_TF) {
-                        parent_handle = @bitCast(st().stack[base + cells]);
+                        parent_handle = @bitCast(cellI32(st().stack[base + cells]));
                         saw_parent = true;
                         cells += 1;
                         continue;
@@ -2261,7 +2275,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     if (tf >= 0x3FE3 and tf <= 0x3FFE) {
                         const slot: u32 = handle & 511;
                         const at = t * c.MAX_ENT + slot;
-                        const v = st().stack[base + cells];
+                        const v = cellI32(st().stack[base + cells]);
                         if (tf == 0x3FF8) { c.ui_kind[at] = 4; }
                         if (tf == 0x3FFE) { c.ui_kind[at] = 1; c.ui_gap[at] = v; }
                         if (tf == 0x3FFD) { c.ui_kind[at] = 2; c.ui_gap[at] = v; }
@@ -2295,23 +2309,19 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     // 64-bit width test (tag-7 records carry width 32).
                     if (tf < c.n_tfs and c.tfVt(tf) == 7) {
                         var lanes: [4]i32 = undefined;
-                        lanes[0] = if (cells + 0 < n) st().stack[base + cells] else 0;
-                        lanes[1] = if (cells + 1 < n) st().stack[base + cells + 1] else 0;
-                        lanes[2] = if (cells + 2 < n) st().stack[base + cells + 2] else 0;
-                        lanes[3] = if (cells + 3 < n) st().stack[base + cells + 3] else 0;
+                        lanes[0] = if (cells + 0 < n) cellI32(st().stack[base + cells]) else 0;
+                        lanes[1] = if (cells + 1 < n) cellI32(st().stack[base + cells + 1]) else 0;
+                        lanes[2] = if (cells + 2 < n) cellI32(st().stack[base + cells + 2]) else 0;
+                        lanes[3] = if (cells + 3 < n) cellI32(st().stack[base + cells + 3]) else 0;
                         ent.fieldStore128(tf, handle, &lanes);
                         cells += 4;
                     } else if (tf < c.n_tfs and (c.tfBits(tf) & 0x7F) > 32) {
-                        // v23.1 FIX: the hi guard demanded `sp >= n + 1` —
-                        // one cell MORE than the compiler ever pushes — so
-                        // every f64 spawn field silently wrote 0.0. hi is
-                        // cell `cells+1` of n, valid while cells+1 < n.
-                        const lo: i32 = st().stack[base + cells];
-                        const hi: i32 = if (cells + 1 < n) st().stack[base + cells + 1] else 0;
-                        ent.fieldStore64(tf, handle, (@as(u64, @as(u32, @bitCast(hi))) << 32) | @as(u64, @as(u32, @bitCast(lo))));
-                        cells += 2;
+                        // F4 ABI v3: a 64-bit field is ONE wide stack cell.
+                        const raw: u64 = if (cells < n) st().stack[base + cells] else 0;
+                        ent.fieldStore64(tf, handle, raw);
+                        cells += 1;
                     } else {
-                        const v: i32 = st().stack[base + cells];
+                        const v: i32 = cellI32(st().stack[base + cells]);
                         ent.fieldStore(tf, handle, v);
                         cells += 1;
                     }
@@ -2349,7 +2359,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const fr = &st().frames[st().fp - 1];
             const slot: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const t: u32 = @as(u32, @bitCast(b)) & 0xFF;
-            const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+            const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
             const h: u32 = @bitCast(handle);
             ent.kill(t, h & 0xFFFFF);
         },
@@ -2384,21 +2394,20 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
         c.OP_F64_SUB => hF64Sub(),
         c.OP_F64_MUL => hF64Mul(),
         c.OP_F64_DIV => {
-            const h2: u32 = @bitCast(pop()); const l2: u32 = @bitCast(pop());
-            const h1: u32 = @bitCast(pop()); const l1: u32 = @bitCast(pop());
-            push64(ff.f64_div(mk64(l1, h1), mk64(l2, h2)));
+            const vb: ff.F64 = popWide(); const va: ff.F64 = popWide();
+            push64(ff.f64_div(va, vb));
         },
         c.OP_F64_SQRT => {
-            const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop());
-            push64(ff.f64_sqrt(mk64(l, h)));
+            const va: ff.F64 = popWide();
+            push64(ff.f64_sqrt(va));
         },
         c.OP_F64_SIN => {
-            const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop());
-            push64(fm2.f64_sin(mk64(l, h)));
+            const va: ff.F64 = popWide();
+            push64(fm2.f64_sin(va));
         },
         c.OP_F64_COS => {
-            const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop());
-            push64(fm2.f64_cos(mk64(l, h)));
+            const va: ff.F64 = popWide();
+            push64(fm2.f64_cos(va));
         },
         // F1: extended math family (0xFE11) — secondary switch on `a`.
         c.OP_MATH_EXT => hMathExt(a),
@@ -2409,11 +2418,11 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
         c.OP_F64_LE => push(if (f64cmp(ff.f64_le)) 1 else 0),
         c.OP_F64_GE => push(if (f64cmp(ff.f64_ge)) 1 else 0),
         c.OP_I2F64 => { const xv = pop(); push64(ff.i2f64(xv)); },
-        c.OP_F642I => { const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop()); push(ff.f642i(mk64(l, h))); },
+        c.OP_F642I => { push(ff.f642i(popWide())); },
         c.OP_FIX2F64 => { const xv = pop(); push64(ff.fix2f64(xv)); },
-        c.OP_F642FIX => { const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop()); push(ff.f642fix(mk64(l, h))); },
+        c.OP_F642FIX => { push(ff.f642fix(popWide())); },
         c.OP_F322F64 => { const xv: u32 = @bitCast(pop()); push64(ff.f322f64(xv)); },
-        c.OP_F642F32 => { const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop()); push(@bitCast(ff.f642f32(mk64(l, h)))); },
+        c.OP_F642F32 => { push(@bitCast(ff.f642f32(popWide()))); },
 
         // ---------------- v54: the i64/u64 family (0xC6..0xE4) --------
         // Pure no-operand stack ops; semantics live in core.zig (the
@@ -2446,10 +2455,10 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
         c.OP_I2I64 => { const xv = pop(); push64(c.i2i64(xv)); },
         c.OP_I642I => { const v = popU64(); push(c.i642i(v)); },
         c.OP_U2I64 => { const xv = pop(); push64(c.u2i64(xv)); },
-        c.OP_F642I64 => { const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop()); const r: i64 = ff.f642i64(mk64(l, h)); push64(@bitCast(r)); },
+        c.OP_F642I64 => { const r: i64 = ff.f642i64(popWide()); push64(@bitCast(r)); },
         c.OP_I642F64 => { const v = popU64(); push64(ff.i642f64(@bitCast(v))); },
         c.OP_U642F64 => { const v = popU64(); push64(ff.u642f64(v)); },
-        c.OP_F642U64 => { const h: u32 = @bitCast(pop()); const l: u32 = @bitCast(pop()); push64(ff.f642u64(mk64(l, h))); },
+        c.OP_F642U64 => { push64(ff.f642u64(popWide())); },
 
         // ---------------- v23.1: vec4 (v23 STEP 5 opcodes, now wired) --------
         // vec4u8 lanes pack into ONE cell: x | y<<8 | z<<16 | w<<24.
@@ -2826,17 +2835,23 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                         // stack cells so the pop count stays consistent).
                         const pf_ok = pf < c.pool_nfields[t];
                         const w: u32 = if (pf_ok) c.pool_fw[t][pf] else 1;
-                        // v23.7 part 3 FIX: lane l stores into the field's
-                        // lane-l COLUMN (poolLaneBase) — the old fb+lane*4
-                        // wrote row count+lane of lane 0's column, so a
-                        // vec4 push scrambled rows and left 3 stale stack
-                        // cells behind (the compiler's cells operand counted
-                        // the vec4 as one cell).
-                        var lane: u32 = 0;
-                        while (lane < w) : (lane += 1) {
-                            const cell: i32 = if (st().sp >= n) st().stack[st().sp - n + off] else 0;
-                            if (pf_ok) c.wr32(c.poolLaneBase(t, pf, lane) + count * 4, @bitCast(cell));
+                        // F4 ABI v3: an f64 field (pool width 2 = two memory
+                        // lanes lo/hi) is ONE wide stack cell; vec4fixed
+                        // (width 4) is still FOUR lane cells.
+                        if (w == 2) {
+                            const cell: u64 = if (st().sp >= n and off < n) st().stack[st().sp - n + off] else 0;
+                            if (pf_ok) {
+                                c.wr32(c.poolLaneBase(t, pf, 0) + count * 4, @bitCast(@as(u32, @truncate(cell))));
+                                c.wr32(c.poolLaneBase(t, pf, 1) + count * 4, @bitCast(@as(u32, @truncate(cell >> 32))));
+                            }
                             off += 1;
+                        } else {
+                            var lane: u32 = 0;
+                            while (lane < w) : (lane += 1) {
+                                const cell: i32 = if (st().sp >= n and off < n) cellI32(st().stack[st().sp - n + off]) else 0;
+                                if (pf_ok) c.wr32(c.poolLaneBase(t, pf, lane) + count * 4, @bitCast(cell));
+                                off += 1;
+                            }
                         }
                     }
                     st().sp -|= n;
@@ -2848,7 +2863,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const fr = &st().frames[st().fp - 1];
             const slot: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const t: u32 = @as(u32, @bitCast(b)) & 0xFF;
-            const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+            const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
             const h: u32 = @bitCast(handle);
             if (t < c.n_pools) {
                 const base = c.pool_base[t];
@@ -2902,7 +2917,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const fr = &st().frames[st().fp - 1];
             const slot: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const pf: u32 = @as(u32, @bitCast(b)) & 0xFFFF;
-            const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+            const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
             const h: u32 = @bitCast(handle);
             const t = pf >> 4;
             const f = pf & 15;
@@ -2921,7 +2936,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const fr = &st().frames[st().fp - 1];
             const slot: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const pf: u32 = @as(u32, @bitCast(b)) & 0xFFFF;
-            const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+            const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
             const h: u32 = @bitCast(handle);
             const t = pf >> 4;
             const f = pf & 15;
@@ -2949,7 +2964,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const fr = &st().frames[st().fp - 1];
             const slot: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const pf: u32 = @as(u32, @bitCast(b)) & 0xFFFF;
-            const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+            const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
             const h: u32 = @bitCast(handle);
             const t = pf >> 4;
             const f = pf & 15;
@@ -2962,28 +2977,27 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     // v23.7 part 3 FIX: the hi cell rides lane 1's OWN
                     // column — the old fb+4 read row idx+1 of lane 0's
                     // column (the next row's lo cell).
-                    const lo: u32 = @bitCast(c.rd32(c.poolLaneBase(t, f, 0) + idx * 4));
-                    const hi: u32 = @bitCast(c.rd32(c.poolLaneBase(t, f, 1) + idx * 4));
-                    push(@bitCast(lo)); push(@bitCast(hi));
+                    const lo: u64 = c.rd32(c.poolLaneBase(t, f, 0) + idx * 4);
+                    const hi: u64 = c.rd32(c.poolLaneBase(t, f, 1) + idx * 4);
+                    pushWide((hi << 32) | lo);
                 } else {
-                    push(0); push(0); // stale handle reads +0.0
+                    pushWide(0); // stale handle reads +0.0
                 }
             } else {
-                push(0); push(0); // wrong-width/absent pool: soft-land +0.0
+                pushWide(0); // wrong-width/absent pool: soft-land +0.0
             }
         },
         c.OP_PL_ST64 => {
             const fr = &st().frames[st().fp - 1];
             const slot: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const pf: u32 = @as(u32, @bitCast(b)) & 0xFFFF;
-            const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+            const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
             const h: u32 = @bitCast(handle);
             const t = pf >> 4;
             const f = pf & 15;
-            // stack: (lo, hi) pushed — top is hi. Width test first: every
-            // path (live, stale, wrong width) drains exactly two cells.
-            const hi = pop();
-            const lo = pop();
+            // F4 ABI v3: the f64 is ONE wide cell. Width test first: every
+            // path (live, stale, wrong width) drains exactly one cell.
+            const val = popWide();
             if (t < c.n_pools and c.pool_fw[t][f] == 2) {
                 const base = c.pool_base[t];
                 const count = c.rd32(base);
@@ -2992,8 +3006,8 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 if (idx < count and (c.rd16(c.poolGens(t) + idx * 2) & 0xFFF) == gen) {
                     // v23.7 part 3 FIX: hi into lane 1's column (the old
                     // fb+4 wrote the next row's lo cell).
-                    c.wr32(c.poolLaneBase(t, f, 0) + idx * 4, @bitCast(lo));
-                    c.wr32(c.poolLaneBase(t, f, 1) + idx * 4, @bitCast(hi));
+                    c.wr32(c.poolLaneBase(t, f, 0) + idx * 4, @bitCast(@as(u32, @truncate(val))));
+                    c.wr32(c.poolLaneBase(t, f, 1) + idx * 4, @bitCast(@as(u32, @truncate(val >> 32))));
                 }
             }
         },
@@ -3006,7 +3020,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const fr = &st().frames[st().fp - 1];
             const slot: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const pf: u32 = @as(u32, @bitCast(b)) & 0xFFFF;
-            const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+            const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
             const h: u32 = @bitCast(handle);
             const t = pf >> 4;
             const f = pf & 15;
@@ -3032,7 +3046,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const fr = &st().frames[st().fp - 1];
             const slot: u32 = @as(u32, @bitCast(a)) & 0xFF;
             const pf: u32 = @as(u32, @bitCast(b)) & 0xFFFF;
-            const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+            const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
             const h: u32 = @bitCast(handle);
             const t = pf >> 4;
             const f = pf & 15;
@@ -3068,7 +3082,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             st().itr += 1;
             const fr = &st().frames[st().fp - 1];
             const g = c.rd16(c.poolGens(t)) & 0xFFF;
-            if (slot < MAX_LOCALS) fr.locals[slot] = @bitCast((@as(u32, g) << 20) | 0);
+            if (slot < MAX_LOCALS) fr.locals[slot] = i32ToCell(@bitCast((@as(u32, g) << 20) | 0));
         },
         c.OP_PL_FOR_ADV => {
             if (st().itr == 0) { st().pc = jumpRel(next, a); return; }
@@ -3085,7 +3099,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const fr = &st().frames[st().fp - 1];
                     if (it.slot < MAX_LOCALS) {
                         const g = c.rd16(c.poolGens(it.typ) + idx * 2) & 0xFFF;
-                        fr.locals[it.slot] = @bitCast((@as(u32, g) << 20) | idx);
+                        fr.locals[it.slot] = i32ToCell(@bitCast((@as(u32, g) << 20) | idx));
                     }
                     st().pc = jumpRel(next, a);
                     return;
@@ -3286,7 +3300,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             st().iters[st().itr] = .{ .typ = t, .next_bit = 0, .slot = slot, .mask = mask & (mask - 1), .base = base };
             st().itr += 1;
             const fr = &st().frames[st().fp - 1];
-            if (slot < MAX_LOCALS) fr.locals[slot] = @bitCast((@as(u32, ent.genOf(t, idx)) << 20) | idx);
+            if (slot < MAX_LOCALS) fr.locals[slot] = i32ToCell(@bitCast((@as(u32, ent.genOf(t, idx)) << 20) | idx));
         },
         c.OP_FOR_MASK_ADV => {
             // next candidate: lowest remaining set bit; jump back to the body
@@ -3301,7 +3315,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 it.mask &= it.mask - 1;
                 const fr = &st().frames[st().fp - 1];
                 if (it.slot < MAX_LOCALS) {
-                    fr.locals[it.slot] = @bitCast((@as(u32, ent.genOf(it.typ, idx)) << 20) | idx);
+                    fr.locals[it.slot] = i32ToCell(@bitCast((@as(u32, ent.genOf(it.typ, idx)) << 20) | idx));
                 }
                 st().pc = jumpRel(next, a);
                 return;
@@ -3356,17 +3370,17 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             // touching the stack.
             const n: u32 = @as(u32, @bitCast(a)) & 0xFF;
             if (n >= 1 and n <= 8) {
-                var elsev: [8]i32 = undefined;
-                var thenv: [8]i32 = undefined;
+                var elsev: [8]u64 = undefined;
+                var thenv: [8]u64 = undefined;
                 var i: u32 = 0;
-                while (i < n) : (i += 1) { elsev[i] = pop(); } // top-first: last-pushed cell of else
+                while (i < n) : (i += 1) { elsev[i] = popWide(); } // top-first: last-pushed cell of else
                 i = 0;
-                while (i < n) : (i += 1) { thenv[i] = pop(); }
+                while (i < n) : (i += 1) { thenv[i] = popWide(); }
                 const cond = pop();
                 i = n;
                 while (i > 0) {
                     i -= 1; // bottom-first restore: first-pushed cell of the winner
-                    push(if (cond != 0) thenv[i] else elsev[i]);
+                    pushWide(if (cond != 0) thenv[i] else elsev[i]);
                 }
             }
         },
@@ -3381,7 +3395,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             const id: u32 = @as(u32, @bitCast(b)) & 0xFF;
             const idx = pop();
             const fr = &st().frames[st().fp - 1];
-            const handle: u32 = @bitCast(if (slot < MAX_LOCALS) fr.locals[slot] else 0);
+            const handle: u32 = @bitCast(if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0);
             if (id >= c.n_arrs or c.arr_ent[id] == 0xFF) { push(0); }
             else {
                 const t: u32 = c.arr_ent[id];
@@ -3393,9 +3407,9 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const w: u32 = c.arr_wide[id];
                     const i = c.arrIndex(id, idx) * w;
                     if (w == 2) {
-                        const lo: u32 = @bitCast(c.rd32(c.earrRow(id, sidx) + i * 4));
-                        const hi: u32 = @bitCast(c.rd32(c.earrRow(id, sidx) + (i + 1) * 4));
-                        push(@bitCast(lo)); push(@bitCast(hi));
+                        const lo: u64 = c.rd32(c.earrRow(id, sidx) + i * 4);
+                        const hi: u64 = c.rd32(c.earrRow(id, sidx) + (i + 1) * 4);
+                        pushWide((hi << 32) | lo);
                     } else {
                         push(@bitCast(c.rd32(c.earrRow(id, sidx) + i * 4)));
                     }
@@ -3410,17 +3424,17 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             // kind) drains exactly what was pushed.
             const wide = id < c.n_arrs and c.arr_ent[id] != 0xFF and c.arr_wide[id] == 2;
             if (wide) {
-                const hi = pop(); const lo = pop(); const idx = pop();
+                const val = popWide(); const idx = pop();
                 if (id < c.n_arrs and c.arr_ent[id] != 0xFF) {
                     const t: u32 = c.arr_ent[id];
                     const fr = &st().frames[st().fp - 1];
-                    const handle: u32 = @bitCast(if (slot < MAX_LOCALS) fr.locals[slot] else 0);
+                    const handle: u32 = @bitCast(if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0);
                     const sidx = handle & 0xFFFFF;
                     const gen = (handle >> 20) & 0xFFF;
                     if (sidx < c.maxLive(t) and ent.genOf(t, sidx) == gen and ent.isAlive(t, sidx)) {
                         const i = c.arrIndex(id, idx) * 2;
-                        c.wr32(c.earrRow(id, sidx) + i * 4, @bitCast(lo));
-                        c.wr32(c.earrRow(id, sidx) + (i + 1) * 4, @bitCast(hi));
+                        c.wr32(c.earrRow(id, sidx) + i * 4, @bitCast(@as(u32, @truncate(val))));
+                        c.wr32(c.earrRow(id, sidx) + (i + 1) * 4, @bitCast(@as(u32, @truncate(val >> 32))));
                     }
                 }
             } else {
@@ -3429,7 +3443,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 if (id < c.n_arrs and c.arr_ent[id] != 0xFF) {
                     const t: u32 = c.arr_ent[id];
                     const fr = &st().frames[st().fp - 1];
-                    const handle: u32 = @bitCast(if (slot < MAX_LOCALS) fr.locals[slot] else 0);
+                    const handle: u32 = @bitCast(if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0);
                     const sidx = handle & 0xFFFFF;
                     const gen = (handle >> 20) & 0xFFF;
                     if (sidx < c.maxLive(t) and ent.genOf(t, sidx) == gen and ent.isAlive(t, sidx)) {
@@ -4057,7 +4071,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             if (scene < c.n_scenes) {
                 const fi = c.rd16(c.ADDR_SCENES + scene * 2);
                 st().pc = next;
-                _ = callFn(fi, &.{});
+                _ = callFn(fi, &[_]u64{});
                 // v23.2 AOT hook (see OP_CALL_FN)
                 if (aot_invoke) |inv| { inv(fi); }
                 return;
@@ -4129,7 +4143,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 const base = c.ADDR_TABLES + table * c.TABLE_STRIDE;
                 fi = c.rd16(base + ku * 2); // narrow miss -> fn 0 (frozen)
             }
-            const handle: i32 = if (slot < MAX_LOCALS) fr.locals[slot] else 0;
+            const handle: i32 = if (slot < MAX_LOCALS) cellI32(fr.locals[slot]) else 0;
             cover.edge(st().pc, @as(u32, fi) + 1);
             st().pc = next;
             _ = callFn(fi, &[1]i32{handle});
@@ -4155,7 +4169,7 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             // v23.5: the arg window widened from 8 to 16 cells so f64
             // params (2 cells each) fit; the checker caps total arg cells
             // at 16. Legacy carts (<=8 cells) encode identical bytes.
-            var args: [16]i32 = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+            var args: [16]u64 = [_]u64{0} ** 16;
             var j: u32 = 0;
             while (j < n and j < 16) : (j += 1) {
                 args[j] = if (st().sp >= n) st().stack[st().sp - n + j] else 0;
@@ -4207,14 +4221,14 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             // form callers never read the register, so both call shapes share
             // one convention.
             cover.edge(st().pc, 0);
-            st().ret_val = pop();
+            st().ret_val = popWide();
             popFrame();
             return; // st().pc set by popFrame
         },
         c.OP_RET_GET => {
             // fetch the ret register onto the stack (always emitted right
             // after an OP_CALL_FN in expression context)
-            push(st().ret_val);
+            pushWide(st().ret_val);
         },
         c.OP_ITER_POP => {
             // break out of an entity for-loop: drop the innermost iterator.

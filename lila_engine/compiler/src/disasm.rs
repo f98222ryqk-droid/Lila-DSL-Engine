@@ -541,6 +541,10 @@ pub fn disasm(bytes: &[u8]) -> Result<String, String> {
         // resolve pool consts
         let aval = if op == codegen::OP_PUSH_POOL && (av as usize) < pool.len() {
             format!("{} (pool)", pool[av as usize])
+        } else if op == codegen::OP_PUSH64 && (av as usize) + 1 < pool.len() {
+            let lo = pool[av as usize] as u32 as u64;
+            let hi = pool[av as usize + 1] as u32 as u64;
+            format!("0x{:016x} (pool64)", (hi << 32) | lo)
         } else { format!("{}", av) };
         let fi = fn_of(i);
         if fi != prev_fn {

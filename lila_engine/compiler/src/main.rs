@@ -2188,7 +2188,7 @@ fn main() {
                 eprintln!("fn_table ({}): {:?}", build.fn_table.len(), build.fn_table.iter().take(8).collect::<Vec<_>>());
                 eprintln!("prog.fns: {:?}", prog.fns.iter().map(|f| f.name.as_str()).take(8).collect::<Vec<_>>());
             }
-            let out = match forge::run(&prog, &atom_names, &libyte, &mapping_text, &corpus_movies, base, &card, &build.fn_table, build.ret64.clone(), build.ret128.clone(), mine_bytes.as_deref()) {
+            let out = match forge::run(&prog, &atom_names, &libyte, &mapping_text, &corpus_movies, base, &card, &build.fn_table, build.ret128.clone(), mine_bytes.as_deref()) {
                 Ok(o) => o,
                 Err(e) => { eprintln!("forge error: {}", e); std::process::exit(1); }
             };
@@ -4201,7 +4201,7 @@ fn update() {
   if fsqrt(16.0d) == 4.0d { ic = ic + 1; }
 }
 "#).expect("f64 arithmetic compiles end to end");
-        assert_eq!(report.version, 5, "F64 opcodes (>0x9A) force the v5 format");
+        assert_eq!(report.version, 20, "F4 PUSH64 (extended opcode) forces the v20 format");
         let text = crate::disasm::disasm(&bytes).expect("disasm");
         for op in ["F64_ADD", "F64_MUL", "F64_DIV", "F64_GT", "I2F64", "F642FIX", "F642I", "F64_SQRT", "F64_EQ"] {
             assert!(text.contains(op), "disasm must contain {}", op);
@@ -4333,7 +4333,7 @@ fn update() { if (flag) { c = a; } else { c = b; } }
 "#).expect("f64 ternary + f64 diamond compile");
         let text = crate::disasm::disasm(&bytes).expect("disasm");
         assert!(text.contains("SEL_W"), "2-cell select opcode in the diamond rewrite:\n{}", text);
-        assert_eq!(report.version, 8, "SEL_W forces wire v8");
+        assert_eq!(report.version, 20, "F4 PUSH64 in the f64 select forces wire v20");
     }
 
     #[test]
@@ -4389,9 +4389,8 @@ fn init() {
 
     #[test]
     fn f64_returns_supported() {
-        // v23.6 BAKED-TABLE RETURNS: an f64-returning fn compiles end-to-end;
-        // the result rides the hidden __ret64 wide array (one slot per f64
-        // fn), the ret register keeps a dummy 0. Also covers the explicit
+        // F4 ABI v3: an f64-returning fn compiles end-to-end; the result
+        // rides the 64-bit ret register directly (no __ret64 array). Also covers the explicit
         // widening path (int -> f64 via the checker's f64() cast) and a
         // chained call through a fixed field.
         let (bytes, _report) = compile(r#"
@@ -4424,7 +4423,7 @@ fn init() {
 "#).expect("f64 arrays + params compile");
         // v6 wire: the arrays schema carries the width byte (2 for f64)
         let ver = u16::from_le_bytes([bytes[4], bytes[5]]);
-        assert_eq!(ver, 6, "f64 arrays force the v6 wire (elem-width byte)");
+        assert_eq!(ver, 20, "F4 wide literals use PUSH64 and force the v20 wire");
     }
 
     // ---------------- vec4: u8 lanes (first-class) + fixed immediates ------
@@ -5199,7 +5198,7 @@ game { title: "t"  width: 64  height: 64 }
 global { a: i64 }
 fn init() { a = 1234567890123i64; }
 "#).expect("compiles");
-        assert_eq!(r.version, 14, "any i64 opcode/field forces wire v14");
+        assert_eq!(r.version, 20, "F4 PUSH64 forces wire v20");
         assert!(!bytes.is_empty());
     }
 
@@ -5210,7 +5209,7 @@ game { title: "t"  width: 64  height: 64 }
 global { b: u64 }
 fn init() { b = 18446744073709551615u64; }
 "#).expect("u64::MAX literal compiles");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
     }
 
     #[test]
@@ -5240,7 +5239,7 @@ game { title: "t"  width: 64  height: 64 }
 global { a: i64 }
 fn init() { a = 0x8000000000000000i64; }
 "#).expect("hex i64::MIN");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
     }
 
     #[test]
@@ -5302,7 +5301,7 @@ fn init() {
   b += 3u64; b /= 6u64; b %= 7u64; b >>= 1u64;
 }
 "#).expect("the full compound family compiles");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
     }
 
     #[test]
@@ -5314,7 +5313,7 @@ game { title: "t"  width: 64  height: 64 }
 global { a: i64  b: u64 }
 fn init() { a = -256i64 >> 4i64; b = 18446744073709551615u64 >> 4u64; }
 "#).expect("both shift families compile");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
     }
 
     #[test]
@@ -5334,7 +5333,7 @@ game { title: "t"  width: 64  height: 64 }
 global { a: i64  c: bool }
 fn init() { a = c ? 1i64 : 2i64; }
 "#).expect("the wide-pair ternary compiles");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
     }
 
     // ---------------- the cast lattice ----------------
@@ -5351,7 +5350,7 @@ fn init() {
   a = i64(int(a) * 1); n = int(b) & 1;
 }
 "#).expect("the full lattice compiles");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
     }
 
     #[test]
@@ -5377,13 +5376,13 @@ fn init() { f = f64(a) + f64(b); }
     // ---------------- storage: params, returns, fields, pools, arrays ----------------
 
     #[test]
-    fn i64_params_and_returns_ride_the_ret64_channel() {
+    fn i64_params_and_returns_ride_the_wide_ret_register() {
         let (_, r) = compile(r#"
 game { title: "t"  width: 64  height: 64 }
 fn big(a: i64, k: u16, m: u64) { return a * i64(k) + i64(m); }
 fn init() { let x = big(1000000i64, 2, 3u64); }
 "#).expect("params + returns compile");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
     }
 
     #[test]
@@ -5405,7 +5404,7 @@ entity T { c: i64  m: u64 }
 global { g: i64  h: u64 }
 fn init() { g = 1i64; h = 2u64; spawn T { c: 3i64, m: 4u64 }; }
 "#).expect("fields compile");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
     }
 
     #[test]
@@ -5415,7 +5414,7 @@ game { title: "t"  width: 64  height: 64 }
 pool S (8) { k: i64  n: u64  t: u8 = 1 }
 fn init() { push S { k: -5i64, n: 7u64 }; }
 "#).expect("pool fields compile");
-        assert_eq!(r.version, 14, "a tag-8/9 pool field forces v14");
+        assert_eq!(r.version, 20, "F4 PUSH64 forces wire v20");
     }
 
     #[test]
@@ -5425,7 +5424,7 @@ game { title: "t"  width: 64  height: 64 }
 global { arr i64[8] xs  arr u64[4] ys }
 fn init() { xs[0] = 1i64; ys[1] = 2u64; xs[2] = xs[0] + i64(ys[1] * 0u64); }
 "#).expect("arrays compile");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
     }
 
     // ---------------- the loud default gate ----------------
@@ -5487,7 +5486,7 @@ fn init() {
   let c = b + a;
 }
 "#).expect("locals compile");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
         let e = compile(r#"
 game { title: "t"  width: 64  height: 64 }
 fn init() {
@@ -5515,7 +5514,7 @@ fn init() {
   if (a != -6i64) { n += 1; }
 }
 "#).expect("neg + compares compile");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
     }
 
     #[test]
@@ -5526,7 +5525,7 @@ game { title: "t"  width: 64  height: 64 }
 global { b: u64 }
 fn init() { b = -1u64; }
 "#).expect("unary neg on u64 compiles (wrapping)");
-        assert_eq!(r.version, 14);
+        assert_eq!(r.version, 20);
     }
 }
 
