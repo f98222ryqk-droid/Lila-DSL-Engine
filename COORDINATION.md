@@ -16,4 +16,3 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
-| D1a | agent/D1a | Agent-A | IN_PROGRESS | lila_engine/compiler/src/lsp.rs, lila_engine/scripts/test_lsp.sh, lila_engine/docs/LSP_D1A.md, lila_engine/WORKLOG.md |
