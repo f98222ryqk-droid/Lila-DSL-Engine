@@ -10,7 +10,8 @@
 #
 # What it does:
 #   1. fetch main and the branch;
-#   2. require origin/main to be an ancestor of origin/<branch> (fast-forward only);
+#   2. bring the branch up to date with origin/main (fast-forward when possible,
+#      otherwise a merge commit inside the throwaway worktree; conflicts fail);
 #   3. block edits to goldens_*.sha256 and prebuilt binaries;
 #   4. require the branch to hold a lock row for itself in COORDINATION.md;
 #   5. refuse edits to existing scripts unless --allow-gate-fix is given;
@@ -20,7 +21,7 @@
 #        bash lila_engine/scripts/freeze_goldens.sh --check
 #        bash <slice-gate.sh>
 #   7. require bash <slice-gate.sh> --sabotage to exit non-zero (and not 2, 126, 127);
-#   8. fast-forward origin/main to the branch head (skipped with --dry-run).
+#   8. push the accepted tree to origin/main (skipped with --dry-run).
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,12 +49,11 @@ fi
 fail() { echo "ACCEPT FAIL: $*"; exit 1; }
 
 git status --porcelain | grep -q . && fail "working tree is dirty"
-git fetch origin main "$BRANCH" || fail "cannot fetch main or $BRANCH"
+# Fetch the branch into a real remote-tracking ref so origin/<branch> exists.
+git fetch origin main "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
+  || fail "cannot fetch main or $BRANCH"
 BASE="$(git rev-parse origin/main)"
 HEAD_SHA="$(git rev-parse "origin/$BRANCH" 2>/dev/null)" || fail "branch origin/$BRANCH not found"
-
-git merge-base --is-ancestor "$BASE" "$HEAD_SHA" \
-  || fail "origin/main ($BASE) is not an ancestor of $BRANCH ($HEAD_SHA). Rebase on origin/main."
 
 CHANGED="$(git diff --name-only "$BASE" "$HEAD_SHA")"
 [ -n "$CHANGED" ] || fail "$BRANCH has no changes against main"
@@ -99,22 +99,32 @@ for cand in "$SLICE_GATE" "lila_engine/scripts/$SLICE_GATE" "lila_engine/$SLICE_
 done
 [ -n "$GATE_REL" ] || fail "slice gate $SLICE_GATE not found on $BRANCH"
 
-# 6. throwaway worktree at the branch head.
+# 6. throwaway worktree at the branch head, brought up to date with main.
 WT="$(mktemp -d)"
 git worktree add --detach "$WT" "$HEAD_SHA" >/dev/null 2>&1 || fail "cannot create worktree"
 cleanup() { git worktree remove --force "$WT" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1; }
 trap cleanup EXIT
+if ! git merge-base --is-ancestor "$BASE" "$HEAD_SHA"; then
+  git -C "$WT" -c user.name=agent-accept -c user.email=agent-accept@local \
+    merge --no-edit "$BASE" >/dev/null 2>&1 \
+    || fail "$BRANCH conflicts with origin/main. Rebase on origin/main and push again."
+  echo "MERGED: $BRANCH brought up to date with origin/main ($BASE)"
+fi
+TREE_SHA="$(git -C "$WT" rev-parse HEAD)"
 LOG="$(mktemp -d)"
 
 run_step() {
   # run_step <name> <command...>
+  # The name is often a repo path (lila_engine/scripts/test_x.sh); flatten it so
+  # the per-step log path has no missing directories.
   local name="$1"; shift
-  if "$@" >"$LOG/$name.log" 2>&1; then
+  local safe="${name//\//_}"
+  if "$@" >"$LOG/$safe.log" 2>&1; then
     echo "PASS: $name"
     return 0
   fi
   echo "FAIL: $name"
-  tail -40 "$LOG/$name.log"
+  tail -40 "$LOG/$safe.log"
   return 1
 }
 
@@ -145,13 +155,13 @@ if ! grep -Eiq 'sabotage' "$LOG/sabotage.log"; then
 fi
 echo "PASS: $GATE_REL --sabotage exits non-zero (rc=$SAB_RC, sabotage landed)"
 
-echo "ACCEPT OK: $BRANCH passed every check against $BASE ($HEAD_SHA)"
+echo "ACCEPT OK: $BRANCH passed every check against $BASE ($TREE_SHA)"
 
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "dry run: origin/main not changed"
   exit 0
 fi
 
-git push origin "$HEAD_SHA:refs/heads/main" || fail "fast-forward push to main failed; nothing changed on main"
-echo "ACCEPT DONE: origin/main now at $HEAD_SHA"
+git push origin "+$TREE_SHA:refs/heads/main" || fail "push to main failed; nothing changed on main"
+echo "ACCEPT DONE: origin/main now at $TREE_SHA"
 echo "Next: mark the slice [x] in BACKLOG.md, remove its row in COORDINATION.md, delete the branch."
