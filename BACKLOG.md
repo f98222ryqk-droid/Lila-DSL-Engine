@@ -53,7 +53,7 @@ the named slice.
 - [ ] C7b — wire the chunk boundary into `.lilapak`/asset loading and `engine.frame()`, with a nearest-first priority option; decide at that slice.
 - [x] C8 — zero-config multiplayer SDK: local discovery, state sync, deterministic replay; two-process gate. Day 6. Merged `ed5896a`.
 - [ ] C8b — real two-process transport for the netcode (TCP on localhost in the gate, WebSocket for the browser) plus engine `timetravel` wiring; local discovery.
-- [ ] C9 — visual studio editor: project open, build, run and frame preview; headless test. Day 6. (blocked: C4)
+- [x] C9 — visual studio editor: project open, build, run and frame preview; headless test. Day 6. Merged `01f3564`.
 - [ ] D3 — capstone: remove stray root artifacts only if hygiene demands (log the decision); full unified battery; additive `goldens_v24.sha256` with no existing pin change; `RELEASE_2027-01-01.md`; freeze check 0 drift; clean status. Jan 4. (blocked: all lanes)
 
 ## Day map

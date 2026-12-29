@@ -16,5 +16,4 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
-| C9 | agent/C9 | Agent-C | IN_PROGRESS | lila_engine/web/editor.html, lila_engine/scripts/test_C9_editor_ui.sh, lila_engine/scripts/c9_editor_ui.mjs, lila_engine/docs/EDITOR_UI_C9.md, lila_engine/WORKLOG.md, lila_engine/BACKLOG.md |
 
