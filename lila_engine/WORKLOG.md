@@ -1,3 +1,59 @@
+# Slice C7 — deterministic world chunk streaming (2026-12-29, Agent-C)
+
+- **What exists today**: scenes are compile-time data (`.lilascene` parsed by
+  `compiler/src/scene_format.rs`, baked into `.libyte` entities/spawns; runtime
+  spawns all nodes at `init`); the world is a fixed `game_world_w/h` playfield
+  and entity slots have fixed profile caps. `.libyte` is loaded whole into a 1 MB
+  static blob. `asset.zig` is a whole static plane outside `c.mem` (16/64/128 MB)
+  filled at boot, never hashed/snapshotted, read by `asset(i)`; `pak.zig`
+  borrows the host `.lilapak` buffer, verifies every digest at `lila_pak_load`
+  and serves zero-copy MESH/RIG1/region views; the browser export fetches the
+  whole `game.lilapak` at boot. Ogg/Vorbis/Opus "streaming" is audio decoding
+  only. `phys3d` is a cart-built collision world outside `c.mem`. No chunk
+  residency or unload exists today. A streaming boundary belongs between the
+  content source (pak regions / host asset blob / future IO) and world
+  tables/draw submission, outside `c.mem`; C7 implements that boundary policy
+  as a runtime law module, not an IO adapter or engine-frame wiring.
+- **What**: `runtime/src/world_stream.zig` (fixed row-major chunk grid; f32
+  centre distance with load/unload radius hysteresis; one active build; lowest
+  needed chunk id first; `frame_budget` work units per tick; fixed
+  `[MAX_RESIDENT]Slot` table outside `c.mem`; `visible()` returns declared
+  placeholder until `.loaded`; staged partial buffer never visible; FNV-1a 64
+  `frameHash`; 8 named error codes; no heap allocation). Fixture
+  `runtime/src/world_stream_fixture.zig`: 128 x 128 world, 8 x 8 = 64 chunks,
+  chunk size 16, radii 28/36, budget 8, build cost 16, max resident 24;
+  circular camera radius 44 in f64 accumulator rounded to f32; 5-station dwell
+  path. Probe `runtime/src/probe_world_stream.zig`; gate
+  `scripts/test_C7_streaming.sh`; docs `docs/WORLD_STREAMING_C7.md`.
+- **Options**: `world_w=128`, `world_h=128`, `chunk_size=16`, `load_radius=28`,
+  `unload_radius=36`, `frame_budget=8`, `max_resident=24` (1..=32).
+  **Error codes**: 0 OK, -1 NOT_INIT, -2 BAD_OPTIONS, -3 WORLD_TOO_LARGE,
+  -4 SPEC_MISMATCH, -5 RESIDENT_CAP, -6 BAD_CAMERA, -7 EVENT_CAP; all
+  exercised (`ERRORS ok=10/10`).
+- **Numbers**: `C7 RESULT: 49 passed, 0 failed`; 720-tick circular path (3
+  loops) = 177 loads / 166 unloads / 343 events in pinned order; peak resident
+  chunks 13 (cap 24), peak resident bytes 1,196, loop-end resident bytes
+  1012/1012/1012, manager fixed 3,024 B, no heap alloc; pending frames 177
+  (circle), 675 (dwell budget 1), 45 (dwell budget 8), half_built=0 in all;
+  11 pinned frame hashes (e.g. frame 0 `0x3BF05AFAA689D648`, frame 719
+  `0x88F7016D57202C48`); dwell budget 1 vs 8: same 45 loads / 36 unloads, order
+  hash `0xBFD66E65A267EE2A`, state hash `0x65C02FED3DC3470E`; clean probe binary
+  run ~5-7 ms wall on shared VM (simulated build work, not IO). Two clean runs
+  byte-identical.
+- **Sabotage (gate exits 1, both caught)**: (a) `unloadIndex` reversed
+  (`return nu - 1 - order;`) -> dwell unload order changes (starts
+  `18,17,16,10,...`); the circular path unloads at most one chunk per tick so
+  its unload string does not move; (b) `frame_budget` replaced by
+  `0xFFFFFFFF` -> pending_frames 0 and frame-0 hash `0xBF5E9F2131E90EB6`.
+- **Wasm size**: unchanged/delta 0 — `world_stream.zig` is not imported by
+  `wasm.zig`; no shipped ABI or feature knob in this slice, so no feature-on
+  Wasm build exists. No golden/gate assertion changed.
+- **NOT VERIFIED**: real filesystem/network FS/async IO/threads; real large
+  assets (80-byte visible record, simulated cost units); `.lilapak`/`.libyte`/
+  asset-plane/engine.frame integration; entity spawn/despawn, collision, LOD,
+  texture/mesh residency; failed-read recovery; nearest-first priority or
+  prefetch; production streaming speed/memory.
+
 # Slice C5 — native browser WebGPU backend leg + WebGL2 parity (2026-12-29, Agent-C)
 
 - **Native rendering backend today**: WGSL shaders live in
