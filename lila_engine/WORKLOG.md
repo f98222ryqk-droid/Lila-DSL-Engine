@@ -2754,3 +2754,21 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
 - **NOT VERIFIED**: not wired into `present.frame` or any cart; no textures, no
   prefiltered env, no ARM64/discrete-GPU leg, no timing claim.
 
+## 2026-12-29 — B5 post-FX bloom veil + ACES tonemap WGSL twin (Agent B)
+
+- **What**: `runtime/src/postfx.zig` (reference: veil add, saturation,
+  contrast, vignette, ACES via the shipped `present.tonemap`, Bayer via the
+  shipped `present.bayer4`, 8-bit byte) and `runtime/src/postfx.wgsl` (twin).
+  `runtime/src/probe_postfx_twin.zig` shades a 96 x 64 frame (6,144 pixels);
+  `tools/postfx_twin_wgsl.mjs` runs the twin on Dawn/SwiftShader.
+- **Numbers**: Zig `pixels=6144 words=6144 lit=6144
+  hash=0x9420DDE60E05DDF4`; WGSL `diff=0 pixels=6144
+  hash=0x9420DDE60E05DDF4`. Pixel-identical (frame-hash parity).
+- **Fix found on the way**: the first WGSL Bayer row-3 tail had two entries
+  swapped (index 13/15); 264 pixels sat 1 code apart. After the fix diff = 0.
+- **Sabotage (gate exits 1)**: (a) WGSL ACES 2.51 -> 2.61: diff = 6144;
+  (b) shipped Zig contrast pivot 0.18 -> 0.1801: diff = 6 (hash unchanged,
+  the pixel compare catches it).
+- **NOT VERIFIED**: the bloom halo itself is an input, not twinned here; one
+  Style preset; no texture/FB path, no ARM64/discrete-GPU leg, no timing.
+
