@@ -1,3 +1,59 @@
+# F6b — direct i64(Q24.8 fixed) conversion
+
+- **Source surface**: `i64(x)` now accepts a Q24.8 fixed **value** (variable,
+  field, `fixed(...)`, expression) and converts it directly. A fixed
+  **literal** still rejects: `i64(1.5)` fails with `i64() needs
+  int/u64/f64/dd, got Fixed` (v54 rule and negative tests kept). `i64(i64)`
+  stays identity; `i64(int(...))` still works for old carts and equals the
+  new path. No Q32.32 source type exists; Q32.32 stays on the existing direct
+  builtin `q32_to_i64` (F5c id 76).
+- **Semantics / range**: Q24.8 raw i32 cell sign-extends to i64 and shifts
+  arithmetically `raw >> 8` (floor for negative non-integers), exact; same
+  value as `i64(int(x))`. Q32.32 `q32_to_i64` uses the pinned F5c
+  `@divTrunc(raw, 2^32)` (truncation toward zero = plain magnitude shift
+  `|raw| >> 32` with sign restored). Result is always a full i64, so
+  out-of-range cannot happen.
+- **Opcode**: Lane A window `I64_FROM_FIXED` = 0xFE23 declared in
+  `spec/render_spec.toml`; `cargo build --release` regenerated Rust/Zig ids,
+  gates, registry and host ABI (no generated file hand-edited). F6
+  0xFE20..0xFE22 and F5b/F5c ids 64..80 untouched (asserted in the gate).
+- **Single kernel**: `runtime/src/core.zig` `i64FromFixed(v: i32) u64 =
+  @bitCast(@as(i64, v) >> 8)`; VM dispatch, C AOT old_stmt/vreg/snippet
+  (`lila_i64_from_fixed`), LLVM AOT call, bridge export and header prototype
+  all use it. Stack shape: one 32-bit cell in, one wide i64 cell out.
+- **Fixtures/gate**: `tests/fixed/f6b_probe.lila` (14 Q24.8/Q32.32 corners),
+  `tests/fixed/f6b_oracle.lila` (14 corners + 100,000 deterministic raw cases;
+  each printed dd line is one exact integer encoding both direct and Q32.32
+  results; `acc`/`accq` globals fold all 100,000 results into the ABI state
+  hash), `tests/fixed/f6b_reject.lila`, `tests/fixed/f6b_oracle.py`,
+  `scripts/test_f6b_i64fixed.sh`. Gate normal run rc=0: static pins pass;
+  `i64(1.5)` rejected rc=1 with the v54 message, no cart; VM probe 14/14
+  corners, 0 mismatches, old-path count 0; oracle 100,000 raw Q24.8 checked
+  against plain `raw >> 8` and 100,000 raw Q32.32 checked against the
+  magnitude-shift/trunc reference (+14 corners), 0 mismatches on VM, C
+  interp, C AOT, LLVM interp, LLVM AOT (100,014 lines each, old-path count
+  0); run_diff `C:OK LLVM:OK PASS 1 FAIL 0`; fresh Wasm build runs the oracle
+  cart via Node with ABI hash `0x0955DE10843CDB84` equal to native VM; Wasm
+  size with vs without the F6b dispatch arm 1,187,781 B vs 1,187,605 B,
+  delta +176 B. `--sabotage` breaks `>> 8` to `>> 7`, proves the marker
+  landed, probe reports 12 mismatches (11 values + old-path counter), gate
+  exits rc=1.
+- **Gates**: `cargo test --release` 461 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN (8/8 tests, 26/26 mosaic); 
+  `freeze_goldens.sh --check` 124 files zero drift.
+- **NOT VERIFIED**: ARM64 execution; Wasm stdout (dd.print is a no-op in
+  Wasm, so the Wasm proof is execution of the 100k-conversion cart plus ABI
+  state-hash parity with the VM, not printed lines); no Q32.32 source type
+  added (out of scope; new opcode only for Q24.8 `i64(fixed)`).
+- **Sanad notes**: brief says Q32.32 "`raw >> 32`" (plain shift). The pinned
+  F5c `q32_to_i64` contract is truncation toward zero (`@divTrunc`), which
+  differs from an arithmetic shift on negative non-integer raws (raw=-1:
+  trunc 0 vs shift -1). The existing contract and fixture were kept; the gate
+  checks the Q32.32 path against the magnitude-shift/trunc reference. Also
+  the brief said "new opcodes" (plural), but only Q24.8 needed a new opcode:
+  Q32.32 already has direct `q32_to_i64` (id 76) and no source type.
+
 # F6 — dd source params/returns + single-rounded fmaDD
 
 - **Sanad rulings carried forward from F5c** (logged here per instruction): keep

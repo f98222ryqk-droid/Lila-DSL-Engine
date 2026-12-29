@@ -411,6 +411,8 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
         op if (crate::codegen::OP_I64_ADD..=crate::codegen::OP_F642U64).contains(&op) => {
             i64_snip(op, &decl)
         }
+        // F6b: direct i64(Q24.8 fixed) lowers to the same core.zig kernel.
+        op if op == crate::codegen::OP_I64_FROM_FIXED => i64_snip(op, &decl),
         // F1: 0xFE11 MATH_EXT — secondary switch on the sub-opcode `a`.
         crate::codegen::OP_MATH_EXT => math_ext_snip(instr.a, &decl),
         _ => {
@@ -447,6 +449,7 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
         || instr.op == crate::codegen::OP_DD_FMA
         || instr.op == crate::codegen::OP_RET_DD
         || instr.op == crate::codegen::OP_RET_GET_DD
+        || instr.op == crate::codegen::OP_I64_FROM_FIXED
         // v54: the i64/u64 family lowers through the bridge helpers
         || (crate::codegen::OP_I64_ADD..=crate::codegen::OP_F642U64).contains(&instr.op);
     if special {
@@ -545,6 +548,8 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
         | OP_AND_B | OP_OR_B => (2, 1),
         op if (OP_EQ_F..=OP_GE_I).contains(&op) => (2, 1),
         OP_NOT_B | OP_NEG | OP_I2F | OP_F2I => (1, 1),
+        // F6b: Q24.8 raw cell -> wide i64 pair (one cell in, one wide cell out).
+        OP_I64_FROM_FIXED => (1, 1),
         OP_DUP => (1, 2), // read top, push copy (net +1)
         OP_RET_GET => (0, 1),
         OP_JMP | OP_RET => (0, 0),
@@ -1188,6 +1193,11 @@ fn emit_fn_vreg(
                 let r = m.push_u64_temp(call);
                 m.push_u64_result(&r);
             }
+            OP_I64_FROM_FIXED => {
+                let e = m.vstack.pop().expect("scan guarantees depth");
+                let r = m.push_u64_temp(format!("lila_i64_from_fixed((int32_t)({}))", e));
+                m.push_u64_result(&r);
+            }
             OP_I642I => {
                 let a = m.pop_u64();
                 m.push_temp(format!("lila_i642i({})", a));
@@ -1751,6 +1761,7 @@ fn i64_snip(op: u16, decl: &str) -> String {
         OP_I64_GE_S => cmp("lila_i64_ge_s"),
         OP_I64_GE_U => cmp("lila_i64_ge_u"),
         OP_I2I64 => format!("{{ {d} uint64_t r=lila_i2i64((int32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
+        OP_I64_FROM_FIXED => format!("{{ {d} uint64_t r=lila_i64_from_fixed((int32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
         OP_U2I64 => format!("{{ {d} uint64_t r=lila_u2i64((uint32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
         OP_I642I => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_i642i(a); }}", d = decl),
         OP_F642I64 => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_f642i64(a); }}", d = decl),

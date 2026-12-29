@@ -460,6 +460,14 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push64(&rl);
             next
         }
+        OP_I64_FROM_FIXED => {
+            // F6b: Q24.8 raw cell -> full i64 via the shared core.zig kernel.
+            let v = e.pop();
+            let r = e.v();
+            e.w(&format!("{} = call i64 @lila_i64_from_fixed(i32 {})", r, v));
+            e.push64(&r);
+            next
+        }
         OP_CALL_FN => {
             // a = callee idx, b = arg cells; the bridge's OP_CALL_FN handler
             // pops args into the callee frame and runs it to completion.
@@ -3540,6 +3548,7 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_i64_ge_s(i64, i64)",
     "declare i32 @lila_i64_ge_u(i64, i64)",
     "declare i64 @lila_i2i64(i32)",
+    "declare i64 @lila_i64_from_fixed(i32)",
     "declare i32 @lila_i642i(i64)",
     "declare i64 @lila_u2i64(i32)",
     "declare i64 @lila_f642i64(i64)",

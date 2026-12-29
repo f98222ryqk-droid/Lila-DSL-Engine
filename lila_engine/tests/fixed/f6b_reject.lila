@@ -1,0 +1,9 @@
+// F6b negative fixture: i64(1.5) is a Q24.8 literal and MUST still reject.
+game { title: "F6BREJ"  width: 64  height: 64  wrap: false }
+global {
+  a: i64
+}
+fn init() {
+  a = i64(1.5);
+}
+fn update() { }

@@ -2315,6 +2315,7 @@ export fn lila_i64_le_u(a: u64, b: u64) i32 { return c.i64LeU(a, b); }
 export fn lila_i64_ge_s(a: u64, b: u64) i32 { return c.i64GeS(a, b); }
 export fn lila_i64_ge_u(a: u64, b: u64) i32 { return c.i64GeU(a, b); }
 export fn lila_i2i64(v: i32) u64 { return c.i2i64(v); }
+export fn lila_i64_from_fixed(v: i32) u64 { return c.i64FromFixed(v); }
 export fn lila_i642i(a: u64) i32 { return c.i642i(a); }
 export fn lila_u2i64(v: i32) u64 { return c.u2i64(v); }
 export fn lila_f642i64(f: u64) i64 { return ff.f642i64(f); }

@@ -507,6 +507,7 @@ int32_t  lila_i64_le_u(uint64_t a, uint64_t b);
 int32_t  lila_i64_ge_s(uint64_t a, uint64_t b);
 int32_t  lila_i64_ge_u(uint64_t a, uint64_t b);
 uint64_t lila_i2i64(int32_t v);
+uint64_t lila_i64_from_fixed(int32_t v);
 int32_t  lila_i642i(uint64_t a);
 uint64_t lila_u2i64(int32_t v);
 uint64_t lila_f642i64(uint64_t f);

@@ -1833,6 +1833,15 @@ code  = 0xFE22
 form  = ["none", "none", "none"]
 tier  = "all"
 
+# F6b — Lane A window 0xFE23: direct i64(fixed) Q24.8 conversion. Pops one
+# Q24.8 raw i32 cell and pushes a full i64 (sign-extended raw >> 8, arithmetic
+# shift, exact; same value as i64(int(x))).
+[[opcode]]
+name  = "I64_FROM_FIXED"
+code  = 0xFE23
+form  = ["none", "none", "none"]
+tier  = "all"
+
 # Slice 2 — liblila_sim deterministic simulation bridge. All extended
 # opcodes live above SHADOW_CASTERS in the 0xFE00 escape space, tier
 # "bridge" so AOT routes them through the interpreter's real VM dispatch.

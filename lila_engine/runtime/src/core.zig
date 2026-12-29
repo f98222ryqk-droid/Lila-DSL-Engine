@@ -1863,6 +1863,8 @@ pub const OP_MATH_EXT: u16 = 0xFE11;
 pub const OP_DD_FMA: u16 = 0xFE20;
 pub const OP_RET_DD: u16 = 0xFE21;
 pub const OP_RET_GET_DD: u16 = 0xFE22;
+// F6b — Lane A window 0xFE23: direct i64(Q24.8 fixed) conversion.
+pub const OP_I64_FROM_FIXED: u16 = 0xFE23;
 pub const OP_PUSH64: u16 = 0xFE12; // F4: pool_u16 -> one 64-bit cell (two pool u32 words: lo, hi)
 pub const MATH_F64_FMA: i32 = 0;
 pub const MATH_F32_MIN: i32 = 1;
@@ -2201,6 +2203,12 @@ pub fn i64GeU(a: u64, b: u64) i32 {
 pub fn i2i64(v: i32) u64 {
     return @bitCast(@as(i64, v));
 }
+/// F6b: Q24.8 raw cell -> full i64 value. Sign-extend, arithmetic shift by 8
+/// (exact; identical to i64(int(x))). The result is i64, so it cannot be out
+/// of range.
+pub fn i64FromFixed(v: i32) u64 {
+    return @bitCast(@as(i64, v) >> 8);
+}
 pub fn i642i(a: u64) i32 {
     return @truncate(@as(i64, @bitCast(a)));
 }
@@ -2430,6 +2438,7 @@ pub fn opName(op: u16) ?[]const u8 {
         OP_DD_FMA => "DD_FMA",
         OP_RET_DD => "RET_DD",
         OP_RET_GET_DD => "RET_GET_DD",
+        OP_I64_FROM_FIXED => "I64_FROM_FIXED",
         OP_F64_EQ => "F64_EQ",
         OP_F64_NE => "F64_NE",
         OP_F64_LT => "F64_LT",

@@ -1,0 +1,52 @@
+// F6b direct i64(Q24.8 fixed) corner probe + existing Q32.32 q32_to_i64.
+// Each line encodes BOTH results in one exact dd integer:
+//   enc = (direct + 2^31) * 2^32 + (qv + 2^31)
+// where direct = i64(fixed) (new OP I64_FROM_FIXED) and qv = q32_to_i64(qraw).
+// The final line prints the count of corners where i64(int(fx)) != i64(fx).
+// Used by tests/fixed/f6b_oracle.py and by the gate's --sabotage leg.
+game { title: "F6BPROBE"  width: 64  height: 64  wrap: false }
+global {
+  done: fixed = 0.0
+  bad: i64
+}
+
+// Build a Q24.8 cell whose raw i32 bits equal r.
+fn mkfix(r: i64) {
+    // unit = 1 raw Q24.8 LSB; unit * fixed(k) has raw k.
+    let unit = fixed(1) / fixed(256);
+    return fixed(r >> 8i64) + unit * fixed(r & 255i64);
+}
+
+fn corner(r: i64, qraw: i64) {
+    let fx = mkfix(r);
+    let direct = i64(fx);
+    let old = i64(int(fx));
+    let qv = q32_to_i64(qraw);
+    let base = dd(4294967296i64);
+    print(dd(direct + 2147483648i64) * base + dd(qv + 2147483648i64));
+    if (old != direct) { return 1i64; }
+    return 0i64;
+}
+
+fn init() { }
+
+fn update() {
+    if (done == 0.0) {
+        done = 1.0;
+        bad = bad + corner(0i64, 0i64);
+        bad = bad + corner(1i64, 1i64);
+        bad = bad + corner(255i64, -1i64);
+        bad = bad + corner(256i64, 4294967296i64);
+        bad = bad + corner(257i64, -4294967296i64);
+        bad = bad + corner(-1i64, 6442450944i64);
+        bad = bad + corner(-129i64, -6442450944i64);
+        bad = bad + corner(-255i64, 4294967297i64);
+        bad = bad + corner(-256i64, -4294967297i64);
+        bad = bad + corner(-257i64, 9223372036854775807i64);
+        bad = bad + corner(8388608i64, -9223372036854775807i64 - 1i64);
+        bad = bad + corner(-8388608i64, 2147483648i64);
+        bad = bad + corner(2147483647i64, -2147483648i64);
+        bad = bad + corner(-2147483647i64 - 1i64, 1099511627776i64);
+        print(dd(bad));
+    }
+}

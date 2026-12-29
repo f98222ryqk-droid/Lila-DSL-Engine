@@ -3606,6 +3606,8 @@ impl<'a> Gen<'a> {
                             VT::F64 => self.instrs.push(Instr::new(OP_F642I64)),
                             // F5c: dd -> i64 (DD_TO_I64, truncate + saturate).
                             VT::DD => self.instrs.push(Instr::a(OP_MATH_EXT, DD_TO_I64)),
+                            // F6b: direct Q24.8 fixed -> i64 (raw >> 8).
+                            VT::Fixed => self.instrs.push(Instr::new(OP_I64_FROM_FIXED)),
                             _ => {}
                         }
                         Ok(VT::I64)

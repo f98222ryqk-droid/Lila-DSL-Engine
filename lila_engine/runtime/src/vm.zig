@@ -2493,6 +2493,8 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
         c.OP_I64_GE_S => i64cmp(c.i64GeS),
         c.OP_I64_GE_U => i64cmp(c.i64GeU),
         c.OP_I2I64 => { const xv = pop(); push64(c.i2i64(xv)); },
+        // F6b: direct i64(Q24.8 fixed): sign-extend raw cell, arithmetic >> 8.
+        c.OP_I64_FROM_FIXED => { const xv = pop(); push64(c.i64FromFixed(xv)); },
         c.OP_I642I => { const v = popU64(); push(c.i642i(v)); },
         c.OP_U2I64 => { const xv = pop(); push64(c.u2i64(xv)); },
         c.OP_F642I64 => { const r: i64 = ff.f642i64(popWide()); push64(@bitCast(r)); },

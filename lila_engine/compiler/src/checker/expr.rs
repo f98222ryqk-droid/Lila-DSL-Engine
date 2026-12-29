@@ -758,9 +758,12 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
                 VT::U64 => Ok(VT::I64), // bit-exact retag
                 VT::F64 => Ok(VT::I64),
                 // F5c: dd -> i64 (DD_TO_I64, truncate, saturate, NaN->0).
-                // legacy fixed -> i64 stays via i64(int(fixed)) so the v54
-                // i64(1.5) rejection contract is unchanged.
                 VT::DD => Ok(VT::I64),
+                // F6b: fixed -> i64 direct (I64_FROM_FIXED, raw >> 8). The
+                // v54 rule stays: a fixed LITERAL i64(1.5) still rejects so
+                // the old negative test keeps firing; a fixed value/expr
+                // (variable, field, fixed(...)) converts directly.
+                VT::Fixed if !matches!(args[0], Expr::FixLit(_)) => Ok(VT::I64),
                 _ => Err(format!("line {}: i64() needs int/u64/f64/dd, got {:?}", crate::diag::cur_pos(), vt)),
             }
         }
