@@ -48,7 +48,7 @@ the named slice.
 - [x] C4 — headless VS Code extension tests for the LSP features from D1a. Day 4. (blocked: D1a) Merged `7f6a076`.
 - [x] C5 — native WebGPU backend leg with a real browser run; parity hash against the WebGL path. Day 4. Merged `faa164c`.
 - [x] C6 — cross-platform worker pool for the gate battery; one command, per-gate timings, machine-readable summary. Day 5.
-- [ ] C7 — world streaming: chunk load/unload with bounded memory; gate with load-order independence. Day 5.
+- [x] C7 — world streaming: chunk load/unload with bounded memory; gate with load-order independence. Day 5. Merged `722a419`.
 - [ ] C8 — zero-config multiplayer SDK: local discovery, state sync, deterministic replay; two-process gate. Day 6.
 - [ ] C9 — visual studio editor: project open, build, run and frame preview; headless test. Day 6. (blocked: C4)
 - [ ] D3 — capstone: remove stray root artifacts only if hygiene demands (log the decision); full unified battery; additive `goldens_v24.sha256` with no existing pin change; `RELEASE_2027-01-01.md`; freeze check 0 drift; clean status. Jan 4. (blocked: all lanes)

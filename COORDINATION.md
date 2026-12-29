@@ -16,5 +16,4 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
-| C7 | agent/C7 | Agent-C | IN_PROGRESS | lila_engine/runtime/src/world_stream*.zig, lila_engine/runtime/src/probe_world_stream.zig, lila_engine/scripts/test_C7_streaming.sh, lila_engine/docs/WORLD_STREAMING_C7.md, lila_engine/demo/world_stream*, lila_engine/WORKLOG.md, lila_engine/BACKLOG.md |
 
