@@ -2786,3 +2786,17 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   blend (parity rests on additive order-independence); no GPU leg or timing;
   no real API draw submission.
 
+## 2026-12-29 — B7 skeletal blend + skinning parity (Agent B)
+
+- **What**: `runtime/src/skinning.zig` (4-joint linear blend matrix with weight
+  normalization, point transform, `rigid`, exact `translation`) and
+  `runtime/src/probe_skinning.zig` (256 vertices x 24 bones, f64 reference,
+  normalization, one-bone, degenerate and exact-integer legs).
+- **Numbers**: `max_abs=1.277e-6`, `max_rel=2.324e-5`, `max_ulp=229`;
+  `norm_exact=true`; one-bone 16/16 bit-identical; `int_exact=256/256`.
+- **Sabotage (gate exits 1)**: (a) normalization dropped: `norm_exact=false`,
+  `max_rel=6.32e-5`; (b) wrong joint index: `max_abs=5.89`, `max_rel=272`.
+- **NOT VERIFIED**: no byte comparison with `render3d.skin3` (fixed point Q24.8),
+  only the exact integer translation leg; no bone hierarchy, inverse bind
+  matrices, pose blending or slerp; no GPU twin, no timing.
+
