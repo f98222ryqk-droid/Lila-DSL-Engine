@@ -25,7 +25,13 @@
 
 ## WGSL parity
 
-WGSL parity: not applicable, CPU raycast only. The new mesh and terrain path has no WGSL twin and no `@Vector(8,f32)` SIMD kernel. Do not claim SIMD/WGSL parity for it. The older analytic modern renderer keeps its own WGSL parity gate.
+The mesh path (slice B1) now has a WGSL twin: `runtime/src/modal_mesh_twin.wgsl`. It runs the same law as the DRAWQ_TMESH branch of `modal_mesh.zig`: `xformRot` for the vertices and the normals, the front-face Moller-Trumbore of `hitTri`, the nearest `t`, the summed and normalised vertex normals, and `shadeMesh`. Every step is mul/add/div/sqrt in the same order, so the words must agree bit for bit.
+
+The host keeps sin/cos: `rotFromAngles` builds the six basis numbers once per row, the Zig path and the WGSL twin both take those numbers. This is the one boundary of the parity law, and it is stated here rather than hidden.
+
+`scripts/test_B1.sh` is the gate. The Zig reference is `runtime/src/probe_mesh_twin.zig`, which calls the shipped functions (not copies). It writes 512 rays and the Zig words; `tools/modal_mesh_wgsl.mjs` runs the twin on Dawn/SwiftShader and compares every word. Measured: diff 0 of 3,584 words (512 rays x 7 words), 150 of the 512 rays hit the octahedron. Two `--sabotage` legs are caught: the WGSL shading constant (0.65 -> 0.66) and the shipped Zig shading constant (0.35 -> 0.36), each giving diff 150.
+
+Still open: the terrain path (slice B2) has no WGSL twin yet. The mesh path has no `@Vector(8,f32)` SIMD kernel, so no SIMD parity is claimed. The older analytic modern renderer keeps its own WGSL parity gate (RG10).
 
 ## Caps and numbers
 

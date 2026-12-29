@@ -1,3 +1,24 @@
+# B1 — WGSL twin for the Mosaic mesh draw path
+
+- **Built**: `runtime/src/modal_mesh_twin.wgsl` runs the DRAWQ_TMESH law of
+  `modal_mesh.zig` (transform, front-face Moller-Trumbore, nearest t, summed
+  normal, `shadeMesh`) as a WGSL compute entry `mm_main`. Every step is
+  mul/add/div/sqrt in the same order. `modal_mesh.zig` gains `pub` on the
+  shipped helpers plus `Rot` / `rotFromAngles` / `xformRot`, so sin/cos are
+  computed once per row and both sides take the same six numbers; `xform` now
+  calls `xformRot`, so there is one copy of the law.
+- **Reference**: `runtime/src/probe_mesh_twin.zig` calls those shipped functions
+  on a fixed octahedron row, 512 rays, and writes cases/verts/nrms/idx/row and
+  the Zig words (hit, t bits, normal bits x3, shade bits, colour).
+- **Gate**: `scripts/test_B1.sh`; runner `tools/modal_mesh_wgsl.mjs` on Dawn /
+  SwiftShader from the playwright Chromium, both buffers compared word for word.
+- **Measured**: `MESH TWIN diff=0 words=3584 hits=150`. 512 rays x 7 words, 150
+  hits, zero mismatching words. `--sabotage` catches both faults: WGSL shade
+  constant 0.65 -> 0.66 gives diff 150; the shipped Zig shade constant 0.35 ->
+  0.36 also gives diff 150 (so the reference is `modal_mesh.zig` itself).
+- **Not verified**: no `@Vector(8,f32)` SIMD kernel exists for this path, so no
+  SIMD parity is claimed. The device is SwiftShader, not a real GPU.
+
 # F5c — two-word memory formats and ABI v3 conversion matrix
 
 - **Built**: new spec section `[[conv_math]]` ids 75..80 (`CONV_Q32_FROM_I64`,
