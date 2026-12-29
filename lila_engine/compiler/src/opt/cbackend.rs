@@ -617,6 +617,8 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
             DD_FROM_F64 | DD_FROM_F32 => return None,
             // F5b q32: same memory-stack snippet fallback as dd.
             x if x >= Q32_ADD && x <= Q32_MAX_SUB => return None,
+            // F5c conv_math: same memory-stack snippet fallback.
+            x if x >= CONV_Q32_FROM_I64 && x <= CONV_MAX_SUB => return None,
             _ => return None,
         },
         op if (OP_F32_EQ..=OP_F32_GE).contains(&op) => (2, 1),
@@ -1920,6 +1922,31 @@ fn math_ext_snip(sub: i32, decl: &str) -> String {
                 d = decl, f = f,
             )
         }
+        // F5c: conversion-matrix leaves (local names avoid the snippet's const a).
+        CONV_Q32_FROM_I64 => format!(
+            "{{ {d} uint64_t v=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_conv_q32_from_i64((int64_t)v); }}",
+            d = decl,
+        ),
+        CONV_Q32_TO_I64 => format!(
+            "{{ {d} uint64_t v=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_conv_q32_to_i64((int64_t)v); }}",
+            d = decl,
+        ),
+        CONV_Q32_FROM_F64 => format!(
+            "{{ {d} uint64_t v=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_conv_q32_from_f64(v); }}",
+            d = decl,
+        ),
+        CONV_Q32_TO_F64 => format!(
+            "{{ {d} uint64_t v=st->stack[--st->sp]; st->stack[st->sp++]=lila_conv_q32_to_f64((int64_t)v); }}",
+            d = decl,
+        ),
+        CONV_Q32_FROM_FIXED => format!(
+            "{{ {d} uint64_t v=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_conv_q32_from_fixed((int32_t)(uint32_t)v); }}",
+            d = decl,
+        ),
+        CONV_Q32_TO_FIXED => format!(
+            "{{ {d} uint64_t v=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_conv_q32_to_fixed((int64_t)v); }}",
+            d = decl,
+        ),
         _ => unreachable!("math_ext_snip: unknown MATH_EXT sub-opcode"),
     }
 }

@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0x7185227ecdcdc3b7 — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0xe226dc38e659dea4 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 const std = @import("std");
@@ -28,8 +28,8 @@ const core = @import("core.zig"); // the interpreter-side OP_* constants (the cr
 /// FNV-1a over the spec's canonical form — the SAME constant as
 /// compiler/src/gen_spec_registry.rs (gen_spec_gates.rs reads this file
 /// off disk and compares; render_gate.sh step 0 greps both).
-pub const SPEC_HASH: u64 = 0x7185227ecdcdc3b7;
-pub const SPEC_HASH_HEX: []const u8 = "7185227ecdcdc3b7";
+pub const SPEC_HASH: u64 = 0xe226dc38e659dea4;
+pub const SPEC_HASH_HEX: []const u8 = "e226dc38e659dea4";
 
 pub const MATH_F64_FMA: i32 = 0; // [spec/render_spec.toml:3628]
 pub const MATH_F32_MIN: i32 = 1; // [spec/render_spec.toml:3633]
@@ -197,6 +197,24 @@ pub const Q32_MATH_SUBS = [_]Q32MathSpec{
     .{ .name = "q32_gt", .sub = 72, .arity = 2, .spec_line = 4005 }, // [spec/render_spec.toml:4005]
     .{ .name = "q32_le", .sub = 73, .arity = 2, .spec_line = 4010 }, // [spec/render_spec.toml:4010]
     .{ .name = "q32_ge", .sub = 74, .arity = 2, .spec_line = 4015 }, // [spec/render_spec.toml:4015]
+};
+
+pub const CONV_Q32_FROM_I64: i32 = 75; // [spec/render_spec.toml:4025]
+pub const CONV_Q32_TO_I64: i32 = 76; // [spec/render_spec.toml:4030]
+pub const CONV_Q32_FROM_F64: i32 = 77; // [spec/render_spec.toml:4035]
+pub const CONV_Q32_TO_F64: i32 = 78; // [spec/render_spec.toml:4040]
+pub const CONV_Q32_FROM_FIXED: i32 = 79; // [spec/render_spec.toml:4045]
+pub const CONV_Q32_TO_FIXED: i32 = 80; // [spec/render_spec.toml:4050]
+pub const CONV_MAX_SUB: i32 = 80;
+
+pub const ConvMathSpec = struct { name: []const u8, sub: i32, arity: i32, spec_line: u32 };
+pub const CONV_MATH_SUBS = [_]ConvMathSpec{
+    .{ .name = "conv_q32_from_i64", .sub = 75, .arity = 1, .spec_line = 4025 }, // [spec/render_spec.toml:4025]
+    .{ .name = "conv_q32_to_i64", .sub = 76, .arity = 1, .spec_line = 4030 }, // [spec/render_spec.toml:4030]
+    .{ .name = "conv_q32_from_f64", .sub = 77, .arity = 1, .spec_line = 4035 }, // [spec/render_spec.toml:4035]
+    .{ .name = "conv_q32_to_f64", .sub = 78, .arity = 1, .spec_line = 4040 }, // [spec/render_spec.toml:4040]
+    .{ .name = "conv_q32_from_fixed", .sub = 79, .arity = 1, .spec_line = 4045 }, // [spec/render_spec.toml:4045]
+    .{ .name = "conv_q32_to_fixed", .sub = 80, .arity = 1, .spec_line = 4050 }, // [spec/render_spec.toml:4050]
 };
 
 pub const TokenSemantics = enum {

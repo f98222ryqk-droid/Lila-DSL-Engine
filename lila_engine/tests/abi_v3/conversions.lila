@@ -1,0 +1,91 @@
+// F5c ABI v3 conversion + unified two-word memory probe. Prints one dd
+// failure count (expected 0) so VM, C AOT and LLVM AOT must all match.
+game { title: "ABIV3CONV"  width: 64  height: 64  wrap: false }
+global {
+  done: fixed = 0.0
+  gg: f64
+  arr f64[4] vv;
+  bad: fixed = 0.0
+}
+pool P (4) {
+  v: f64
+  k: fixed
+}
+
+fn init() { }
+
+fn update() {
+  if (done == 0.0) {
+    done = 1.0;
+    let b = 0.0dd;
+
+    // i64 <-> f64: exact in [-2^53, 2^53].
+    let i1 = 9007199254740992i64;
+    let i2 = -9007199254740992i64;
+    if (i64(f64(i1)) != i1) { b = b + 1.0dd; }
+    if (i64(f64(i2)) != i2) { b = b + 1.0dd; }
+    // Outside the exact range: RNE rounds 2^53+1 to the even 2^53.
+    let i3 = 9007199254740993i64;
+    if (i64(f64(i3)) != 9007199254740992i64) { b = b + 1.0dd; }
+
+    // f64 <-> legacy Q24.8 and i64 <-> Q24.8.
+    let f1 = fixed(1.5);
+    if (fixed(f64(f1)) != f1) { b = b + 1.0dd; }
+    let fx = fixed(12345i64);
+    if (i64(int(fx)) != 12345i64) { b = b + 1.0dd; }
+    if (i64(int(fixed(9007199254740992i64))) != 8388607i64) { b = b + 1.0dd; }
+    if (i64(int(fixed(-9007199254740992i64))) != -8388608i64) { b = b + 1.0dd; }
+
+    // Q32.32 <-> i64/f64/Q24.8 boundary conversions.
+    let q7 = q32_from_i64(7i64);
+    if (q7 != 30064771072i64) { b = b + 1.0dd; }
+    if (q32_to_i64(q7) != 7i64) { b = b + 1.0dd; }
+    let qn7 = q32_from_i64(-7i64);
+    if (q32_to_i64(qn7) != -7i64) { b = b + 1.0dd; }
+    let q15 = q32_from_f64(1.5d);
+    if (q15 != 6442450944i64) { b = b + 1.0dd; }
+    if (q32_to_f64(q15) != 1.5d) { b = b + 1.0dd; }
+    if (q32_to_i64(q15) != 1i64) { b = b + 1.0dd; }
+    let qm15 = q32_from_f64(0.0d - 1.5d);
+    if (q32_to_i64(qm15) != -1i64) { b = b + 1.0dd; }
+    if (q32_from_f64(1.0d) != 4294967296i64) { b = b + 1.0dd; }
+    let qfx = q32_from_fixed(1.5);
+    if (qfx != 6442450944i64) { b = b + 1.0dd; }
+    if (q32_to_fixed(qfx) != 1.5) { b = b + 1.0dd; }
+    // RNE ties-to-even from 2^24-raw fractions: half LSB -> 0, 1.5 LSB -> 2.
+    if (q32_to_fixed(8388608i64) != 0.0) { b = b + 1.0dd; }
+    if ((q32_to_fixed(25165824i64) * 128.0) != 1.0) { b = b + 1.0dd; }
+    // Saturation corners on the Q32 -> Q24.8 path.
+    let qmax = 9223372036854775807i64;
+    let qmin = -9223372036854775807i64 - 1i64;
+    if (i64(int(q32_to_fixed(qmax))) != 8388607i64) { b = b + 1.0dd; }
+    if (i64(int(q32_to_fixed(qmin))) != -8388608i64) { b = b + 1.0dd; }
+
+    // dd <-> i64/f64 that already exist on the ABI v3 matrix.
+    let di = -1234567890123i64;
+    if (i64(dd(di)) != di) { b = b + 1.0dd; }
+    if (f64(dd(f64(f1))) != f64(f1)) { b = b + 1.0dd; }
+
+    // Unified two-word memory paths: global, array, entity field, pool field.
+    let w = 1.25d;
+    gg = w;
+    if (gg != w) { b = b + 1.0dd; }
+    vv[0] = w;
+    vv[1] = 0.0d - 2.5d;
+    if (vv[0] != w) { b = b + 1.0dd; }
+    if (vv[1] != (0.0d - 2.5d)) { b = b + 1.0dd; }
+    // Pool f64 + fixed fields: read, update, read back.
+    push P { v: w  k: 2.5 };
+    for (p: P) { gg = p.v; }
+    if (gg != w) { b = b + 1.0dd; }
+    for (p: P) { p.v = p.v * 2.0d; }
+    for (p: P) { gg = p.v; }
+    if (gg != 2.5d) { b = b + 1.0dd; }
+    for (p: P) { gg = f64(p.k); }
+    if (gg != 2.5d) { b = b + 1.0dd; }
+
+    print(b);
+  }
+}
+
+fn draw() { }

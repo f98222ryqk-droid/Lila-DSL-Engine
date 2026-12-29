@@ -2108,6 +2108,39 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
                     e.w(&format!("{} = call i32 @{}(i64 {}, i64 {})", r, f, ac, bc));
                     e.push(&r);
                 }
+                // F5c: conversion-matrix leaves (one wide cell each side,
+                // except fixed/q32_to_fixed which are one i32 cell).
+                CONV_Q32_FROM_I64 | CONV_Q32_TO_I64 => {
+                    let x = e.pop64();
+                    let f = if a == CONV_Q32_FROM_I64 { "lila_conv_q32_from_i64" } else { "lila_conv_q32_to_i64" };
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @{}(i64 {})", r, f, x));
+                    e.push64(&r);
+                }
+                CONV_Q32_FROM_F64 => {
+                    let x = e.pop64();
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @lila_conv_q32_from_f64(i64 {})", r, x));
+                    e.push64(&r);
+                }
+                CONV_Q32_TO_F64 => {
+                    let x = e.pop64();
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @lila_conv_q32_to_f64(i64 {})", r, x));
+                    e.push64(&r);
+                }
+                CONV_Q32_FROM_FIXED => {
+                    let x = e.pop();
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @lila_conv_q32_from_fixed(i32 {})", r, x));
+                    e.push64(&r);
+                }
+                CONV_Q32_TO_FIXED => {
+                    let x = e.pop64();
+                    let r = e.v();
+                    e.w(&format!("{} = call i32 @lila_conv_q32_to_fixed(i64 {})", r, x));
+                    e.push(&r);
+                }
                 _ => unreachable!("MATH_EXT: codegen emitted an unknown sub-opcode"),
             }
             next
@@ -3435,6 +3468,13 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i32 @lila_q32_gt(i64, i64)",
     "declare i32 @lila_q32_le(i64, i64)",
     "declare i32 @lila_q32_ge(i64, i64)",
+    // F5c: conversion-matrix leaves.
+    "declare i64 @lila_conv_q32_from_i64(i64)",
+    "declare i64 @lila_conv_q32_to_i64(i64)",
+    "declare i64 @lila_conv_q32_from_f64(i64)",
+    "declare i64 @lila_conv_q32_to_f64(i64)",
+    "declare i64 @lila_conv_q32_from_fixed(i32)",
+    "declare i32 @lila_conv_q32_to_fixed(i64)",
     // v54: the i64/u64 family rides the bridge's integer helpers (the
     // semantics live in core.zig — single source with the interpreter).
     "declare i64 @lila_i64_add(i64, i64)",

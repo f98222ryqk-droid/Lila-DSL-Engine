@@ -1,0 +1,26 @@
+// F5c unified two-word path — entity f64 + fixed field read/update/read.
+// Prints one dd failure count (expected 0) for VM == C AOT == LLVM AOT.
+game { title: "ABIV3ENT"  width: 64  height: 64  wrap: false }
+global {
+  done: fixed = 0.0
+  got: f64
+}
+entity Probe {
+  v: f64
+}
+fn init() { }
+fn update() {
+  if (done == 0.0) {
+    done = 1.0;
+    let b = 0.0dd;
+    let w = 1.25d;
+    spawn Probe { v: w };
+    for (p: Probe) { got = p.v; }
+    if (got != w) { b = b + 1.0dd; }
+    for (p: Probe) { p.v = p.v + 0.5d; }
+    for (p: Probe) { got = p.v; }
+    if (got != 1.75d) { b = b + 1.0dd; }
+    print(b);
+  }
+}
+fn draw() { }

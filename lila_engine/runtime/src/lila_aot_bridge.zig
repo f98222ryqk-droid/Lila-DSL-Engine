@@ -1424,17 +1424,14 @@ export fn lila_ld_garr64(arr: i32, idx: i32) u64 {
     const id: u32 = @as(u32, @bitCast(arr)) & 0xFF;
     if (id >= c.n_arrs or c.arr_ent[id] != 0xFF) return 0;
     const i = c.arrIndex(id, @bitCast(idx)) * c.arr_wide[id];
-    const lo: u64 = @as(u32, @bitCast(c.rd32(c.garrElem(id, i))));
-    const hi: u64 = @as(u32, @bitCast(c.rd32(c.garrElem(id, i + 1))));
-    return (hi << 32) | lo;
+    return c.loadWide(.{ .words = .{ .lo = c.garrElem(id, i), .hi = c.garrElem(id, i + 1) } });
 }
 
 export fn lila_st_garr64(arr: i32, idx: i32, v: u64) void {
     const id: u32 = @as(u32, @bitCast(arr)) & 0xFF;
     if (id >= c.n_arrs or c.arr_ent[id] != 0xFF) return;
     const i = c.arrIndex(id, @bitCast(idx)) * c.arr_wide[id];
-    c.wr32(c.garrElem(id, i), @truncate(v));
-    c.wr32(c.garrElem(id, i + 1), @truncate(v >> 32));
+    c.storeWide(.{ .words = .{ .lo = c.garrElem(id, i), .hi = c.garrElem(id, i + 1) } }, v);
 }
 
 /// Entity-array access takes the packed HANDLE directly (the C body loads
@@ -1473,9 +1470,7 @@ export fn lila_ld_earr64(handle: i32, arr: i32, idx: i32) u64 {
     const gen = (h >> 20) & 0xFFF;
     if (sidx >= c.maxLive(t) or ent.genOf(t, sidx) != gen or !ent.isAlive(t, sidx)) return 0;
     const i = c.arrIndex(id, @bitCast(idx)) * c.arr_wide[id];
-    const lo: u64 = @as(u32, @bitCast(c.rd32(c.earrRow(id, sidx) + i * 4)));
-    const hi: u64 = @as(u32, @bitCast(c.rd32(c.earrRow(id, sidx) + (i + 1) * 4)));
-    return (hi << 32) | lo;
+    return c.loadWide(.{ .words = .{ .lo = c.earrRow(id, sidx) + i * 4, .hi = c.earrRow(id, sidx) + (i + 1) * 4 } });
 }
 
 export fn lila_st_earr64(handle: i32, arr: i32, idx: i32, v: u64) void {
@@ -1487,8 +1482,7 @@ export fn lila_st_earr64(handle: i32, arr: i32, idx: i32, v: u64) void {
     const gen = (h >> 20) & 0xFFF;
     if (sidx >= c.maxLive(t) or ent.genOf(t, sidx) != gen or !ent.isAlive(t, sidx)) return;
     const i = c.arrIndex(id, @bitCast(idx)) * c.arr_wide[id];
-    c.wr32(c.earrRow(id, sidx) + i * 4, @truncate(v));
-    c.wr32(c.earrRow(id, sidx) + (i + 1) * 4, @truncate(v >> 32));
+    c.storeWide(.{ .words = .{ .lo = c.earrRow(id, sidx) + i * 4, .hi = c.earrRow(id, sidx) + (i + 1) * 4 } }, v);
 }
 
 // ---- v21 sort + dicts + ray + astar ------------------------------------------
@@ -1879,11 +1873,11 @@ export fn lila_pl_ld64(pf: i32, handle: i32) u64 {
         const idx = h & 0xFFFFF;
         const gen = (h >> 20) & 0xFFF;
         if (idx < count and (c.rd16(c.poolGens(t) + idx * 2) & 0xFFF) == gen) {
-            // v23.7 part 3 FIX: the hi cell rides lane 1's OWN column (the
-            // old fb+4 read the NEXT ROW's lo cell) — same fix as the VM.
-            const lo: u32 = @bitCast(c.rd32(c.poolLaneBase(t, f, 0) + idx * 4));
-            const hi: u32 = @bitCast(c.rd32(c.poolLaneBase(t, f, 1) + idx * 4));
-            return (@as(u64, hi) << 32) | lo;
+            // F5c: one shared wide path (lane 0 = lo, lane 1 = hi).
+            return c.loadWide(.{ .words = .{
+                .lo = c.poolLaneBase(t, f, 0) + idx * 4,
+                .hi = c.poolLaneBase(t, f, 1) + idx * 4,
+            } });
         }
     }
     return 0; // stale / wrong width: soft-land +0.0
@@ -1899,9 +1893,11 @@ export fn lila_pl_st64(pf: i32, handle: i32, v: u64) void {
         const idx = h & 0xFFFFF;
         const gen = (h >> 20) & 0xFFF;
         if (idx < count and (c.rd16(c.poolGens(t) + idx * 2) & 0xFFF) == gen) {
-            // v23.7 part 3 FIX: hi into lane 1's column (was fb+4).
-            c.wr32(c.poolLaneBase(t, f, 0) + idx * 4, @truncate(v));
-            c.wr32(c.poolLaneBase(t, f, 1) + idx * 4, @truncate(v >> 32));
+            // F5c: one shared wide path (lane 0 = lo, lane 1 = hi).
+            c.storeWide(.{ .words = .{
+                .lo = c.poolLaneBase(t, f, 0) + idx * 4,
+                .hi = c.poolLaneBase(t, f, 1) + idx * 4,
+            } }, v);
         }
     }
 }
@@ -2271,6 +2267,14 @@ export fn lila_q32_lt(a: i64, b: i64) i32 { return q32.rawLt(a, b); }
 export fn lila_q32_gt(a: i64, b: i64) i32 { return q32.rawGt(a, b); }
 export fn lila_q32_le(a: i64, b: i64) i32 { return q32.rawLe(a, b); }
 export fn lila_q32_ge(a: i64, b: i64) i32 { return q32.rawGe(a, b); }
+
+// F5c: conversion-matrix bridge leaves (same kernels for VM/C/LLVM/Wasm).
+export fn lila_conv_q32_from_i64(v: i64) i64 { return q32.rawFromI64(v); }
+export fn lila_conv_q32_to_i64(raw: i64) i64 { return q32.rawToI64(raw); }
+export fn lila_conv_q32_from_f64(bits: u64) i64 { return q32.rawFromF64(bits); }
+export fn lila_conv_q32_to_f64(raw: i64) u64 { return q32.rawToF64(raw); }
+export fn lila_conv_q32_from_fixed(v: i32) i64 { return q32.rawFromFixed(v); }
+export fn lila_conv_q32_to_fixed(raw: i64) i32 { return q32.rawToFixed(raw); }
 
 /// v54 (P26.4 rung 2): the i64/u64 family's bridge exports -----------------
 // Both AOT backends lower the 0xC6..0xE4 family to these helpers, so the

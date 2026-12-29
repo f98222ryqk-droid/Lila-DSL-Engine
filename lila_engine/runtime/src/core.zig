@@ -823,6 +823,51 @@ pub inline fn wr8(addr: u32, v: u8) void {
     markRange(addr, 1);
 }
 
+// ---------------- F5c unified wide (64-bit) memory access ----------------
+// One code path for globals, entity fields, arrays, and pools. Bit-packed
+// fields use the 8-byte window at an arbitrary bit offset; word-addressed
+// two-cell formats (f64/i64 array elements and pool lanes) use the lo/hi
+// address pair. Both forms pack/unpack through the same u64 value here.
+pub const WideLoc = union(enum) {
+    bits: struct { base: u32, off: u32 },
+    words: struct { lo: u32, hi: u32 },
+};
+
+pub inline fn loadWide(loc: WideLoc) u64 {
+    switch (loc) {
+        .bits => |b| {
+            const byte = b.base + (b.off >> 3);
+            const window = std.mem.readInt(u64, mem[byte..][0..8], .little);
+            const sh: u6 = @intCast(b.off & 7);
+            return window >> sh;
+        },
+        .words => |w| {
+            const lo: u64 = rd32(w.lo);
+            const hi: u64 = rd32(w.hi);
+            return (hi << 32) | lo;
+        },
+    }
+}
+
+pub inline fn storeWide(loc: WideLoc, val: u64) void {
+    switch (loc) {
+        .bits => |b| {
+            const byte = b.base + (b.off >> 3);
+            var window = std.mem.readInt(u64, mem[byte..][0..8], .little);
+            const sh: u6 = @intCast(b.off & 7);
+            const mask: u64 = if (sh == 0) 0xFFFFFFFFFFFFFFFF else (~@as(u64, 0)) << sh;
+            window &= ~mask;
+            window |= val << sh;
+            std.mem.writeInt(u64, mem[byte..][0..8], window, .little);
+            markRange(byte, 8);
+        },
+        .words => |w| {
+            wr32(w.lo, @truncate(val));
+            wr32(w.hi, @truncate(val >> 32));
+        },
+    }
+}
+
 // ---------------- typed-field registry access ----------------
 // tf records (at TF_BASE, derived from the profile): ent u8, pad u8,
 // off_bits u16, bits u8, vt u8, cold u8, pad[2], default i32 — MAX_TF x TF_SIZE
@@ -1895,6 +1940,14 @@ pub const Q32_GT: i32 = 72;
 pub const Q32_LE: i32 = 73;
 pub const Q32_GE: i32 = 74;
 pub const Q32_MAX_SUB: i32 = 74;
+// F5c: conversion-matrix sub-opcodes on the SAME 0xFE11 opcode (spec [[conv_math]]).
+pub const CONV_Q32_FROM_I64: i32 = 75;
+pub const CONV_Q32_TO_I64: i32 = 76;
+pub const CONV_Q32_FROM_F64: i32 = 77;
+pub const CONV_Q32_TO_F64: i32 = 78;
+pub const CONV_Q32_FROM_FIXED: i32 = 79;
+pub const CONV_Q32_TO_FIXED: i32 = 80;
+pub const CONV_MAX_SUB: i32 = 80;
 pub const OP_F64_EQ: u16 = 0xA5;
 pub const OP_F64_NE: u16 = 0xA6;
 pub const OP_F64_LT: u16 = 0xA7;

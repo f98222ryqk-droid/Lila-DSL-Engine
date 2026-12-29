@@ -2,6 +2,36 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-29 — F5c: two-word memory formats and ABI v3 conversions
+
+- **Built**: `[[conv_math]]` ids 75..80 on existing `0xFE11` MATH_EXT `a`
+  field (`CONV_Q32_FROM_I64/TO_I64/FROM_F64/TO_F64/FROM_FIXED/TO_FIXED`);
+  F5b pin at 74 untouched. Six Q32.32 kernel paths in `q32.zig`, VM `hConv`,
+  C snippets, LLVM arms, six bridge exports/prototypes, six source builtins.
+  Source casts `fixed(i64)`, `f64(dd)`, `i64(dd)`; v54 `i64(1.5)` rejection
+  preserved. Unified two-word memory via `core.WideLoc/loadWide/storeWide`
+  used by entity/VM globals+entities+arrays+pools and AOT bridge arrays/
+  entity arrays/pools.
+- **Conversion matrix**: i64<->f64 exact only in `[-2^53,2^53]` (RNE outside,
+  example 2^53+1 -> 2^53); f64<->dd (dd->f64 RNE); i64<->dd exact both ways
+  except i64 saturating trunc; fixed<->f64 exact/RNE-saturate; Q24.8->i64 via
+  `i64(int(x))` floor (`raw >> 8`) exact iff fraction 0; i64->Q24.8 exact
+  `[-8388608,8388607]` then saturates; Q32.32<->i64 exact `[-2^31,2^31-1]` /
+  trunc toward zero; f64->Q32.32 ties-away saturate NaN->0; Q32.32->f64 RNE;
+  Q24.8<->Q32.32 exact / RNE ties-even saturate; deliberately unsupported:
+  `dd -> Q24.8` and `dd <-> Q32.32` (no direct opcode; f64 bridge double-rounds
+  or loses low bits). Details + ids in `WORKLOG.md`.
+- **Fixtures/gate**: `conversions.lila` + `two_word_entity.lila` log
+  `dd 0.000000000000000000000000000000e+000` and match VM == C AOT == LLVM
+  AOT. New sabotage legs landed then failed: conv low-32 mask; loadWide high
+  word dropped. `test_abi_v3.sh` PASS rc=0 (27 checks, 2/2 new legs killed).
+- **Wasm size on/off**: off 1,177,529 B, on 1,179,195 B, delta +1,666 B;
+  tracked `runtime/wasm.wasm` and `web/lila.wasm` both sha256
+  `dc634d66db3c60b236fefc604105822cef64f2a7f7ec460cf2d7c29ddcaf427e`,
+  1,179,195 B.
+- **Gates**: cargo 461 lib + 195 bin (2 ignored); state 90/90 + 9/9; fp PASS;
+  render ALL GREEN 26/26; freeze 124 zero drift; abi_v3 PASS rc=0.
+
 ## Run 2026-12-29 — F5b: native Q32.32 fixed point, legacy Q24.8 proof, i64 mul/div/rem
 
 - **Built**: `[[q32_math]]` 11 rows (ids 64..74 on `0xFE11 MATH_EXT`; 49

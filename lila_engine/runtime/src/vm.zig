@@ -1184,9 +1184,7 @@ inline fn hLdGarr(a: i32) void {
         const w: u32 = c.arr_wide[id];
         const i = c.arrIndex(id, idx) * w;
         if (w == 2) {
-            const lo: u64 = c.rd32(c.garrElem(id, i));
-            const hi: u64 = c.rd32(c.garrElem(id, i + 1));
-            pushWide((hi << 32) | lo);
+            pushWide(c.loadWide(.{ .words = .{ .lo = c.garrElem(id, i), .hi = c.garrElem(id, i + 1) } }));
         } else {
             push(@bitCast(c.rd32(c.garrElem(id, i))));
         }
@@ -1201,8 +1199,7 @@ inline fn hStGarr(a: i32) void {
     if (wide) {
         const val = popWide(); const idx = pop();
         const i = c.arrIndex(id, idx) * 2;
-        c.wr32(c.garrElem(id, i), @bitCast(@as(u32, @truncate(val))));
-        c.wr32(c.garrElem(id, i + 1), @bitCast(@as(u32, @truncate(val >> 32))));
+        c.storeWide(.{ .words = .{ .lo = c.garrElem(id, i), .hi = c.garrElem(id, i + 1) } }, val);
     } else {
         const v = pop();
         const idx = pop();
@@ -1331,6 +1328,18 @@ inline fn hQ32(sub: i32) void {
         else => @panic("MATH_EXT: unknown q32 sub-opcode"),
     }
 }
+/// F5c: conversion-matrix sub-ops 75..80 (raw i64 Q32.32 boundary calls).
+inline fn hConv(sub: i32) void {
+    switch (sub) {
+        c.CONV_Q32_FROM_I64 => { const x = popU64(); push64(@bitCast(q32.rawFromI64(@bitCast(x)))); },
+        c.CONV_Q32_TO_I64 => { const x = popU64(); push64(@bitCast(q32.rawToI64(@bitCast(x)))); },
+        c.CONV_Q32_FROM_F64 => { const bits = popWide(); push64(@bitCast(q32.rawFromF64(bits))); },
+        c.CONV_Q32_TO_F64 => { const x = popU64(); pushF64(@bitCast(q32.rawToF64(@bitCast(x)))); },
+        c.CONV_Q32_FROM_FIXED => { const fx = pop(); push64(@bitCast(q32.rawFromFixed(fx))); },
+        c.CONV_Q32_TO_FIXED => { const x = popU64(); push(q32.rawToFixed(@bitCast(x))); },
+        else => @panic("MATH_EXT: unknown conv sub-opcode"),
+    }
+}
 /// F1: the 0xFE11 MATH_EXT family. The sub-opcode id rides `a`; every result
 /// goes through the boundary canonicalizer (canonF32 / canonF64) before it
 /// can reach memory or a hash. Hardware paths live in ffast.zig; with the
@@ -1393,6 +1402,8 @@ inline fn hMathExt(sub: i32) void {
                 } else @panic("MATH_EXT: dd kernels disabled (DD_KERNELS=false)");
             } else if (sub >= c.Q32_ADD and sub <= c.Q32_MAX_SUB) {
                 hQ32(sub);
+            } else if (sub >= c.CONV_Q32_FROM_I64 and sub <= c.CONV_MAX_SUB) {
+                hConv(sub);
             } else @panic("MATH_EXT: unknown sub-opcode");
         },
     }
@@ -2998,9 +3009,10 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     // v23.7 part 3 FIX: the hi cell rides lane 1's OWN
                     // column — the old fb+4 read row idx+1 of lane 0's
                     // column (the next row's lo cell).
-                    const lo: u64 = c.rd32(c.poolLaneBase(t, f, 0) + idx * 4);
-                    const hi: u64 = c.rd32(c.poolLaneBase(t, f, 1) + idx * 4);
-                    pushWide((hi << 32) | lo);
+                    pushWide(c.loadWide(.{ .words = .{
+                        .lo = c.poolLaneBase(t, f, 0) + idx * 4,
+                        .hi = c.poolLaneBase(t, f, 1) + idx * 4,
+                    } }));
                 } else {
                     pushWide(0); // stale handle reads +0.0
                 }
@@ -3027,8 +3039,10 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                 if (idx < count and (c.rd16(c.poolGens(t) + idx * 2) & 0xFFF) == gen) {
                     // v23.7 part 3 FIX: hi into lane 1's column (the old
                     // fb+4 wrote the next row's lo cell).
-                    c.wr32(c.poolLaneBase(t, f, 0) + idx * 4, @bitCast(@as(u32, @truncate(val))));
-                    c.wr32(c.poolLaneBase(t, f, 1) + idx * 4, @bitCast(@as(u32, @truncate(val >> 32))));
+                    c.storeWide(.{ .words = .{
+                        .lo = c.poolLaneBase(t, f, 0) + idx * 4,
+                        .hi = c.poolLaneBase(t, f, 1) + idx * 4,
+                    } }, val);
                 }
             }
         },
@@ -3428,9 +3442,10 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const w: u32 = c.arr_wide[id];
                     const i = c.arrIndex(id, idx) * w;
                     if (w == 2) {
-                        const lo: u64 = c.rd32(c.earrRow(id, sidx) + i * 4);
-                        const hi: u64 = c.rd32(c.earrRow(id, sidx) + (i + 1) * 4);
-                        pushWide((hi << 32) | lo);
+                        pushWide(c.loadWide(.{ .words = .{
+                            .lo = c.earrRow(id, sidx) + i * 4,
+                            .hi = c.earrRow(id, sidx) + (i + 1) * 4,
+                        } }));
                     } else {
                         push(@bitCast(c.rd32(c.earrRow(id, sidx) + i * 4)));
                     }
@@ -3454,8 +3469,10 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                     const gen = (handle >> 20) & 0xFFF;
                     if (sidx < c.maxLive(t) and ent.genOf(t, sidx) == gen and ent.isAlive(t, sidx)) {
                         const i = c.arrIndex(id, idx) * 2;
-                        c.wr32(c.earrRow(id, sidx) + i * 4, @bitCast(@as(u32, @truncate(val))));
-                        c.wr32(c.earrRow(id, sidx) + (i + 1) * 4, @bitCast(@as(u32, @truncate(val >> 32))));
+                        c.storeWide(.{ .words = .{
+                            .lo = c.earrRow(id, sidx) + i * 4,
+                            .hi = c.earrRow(id, sidx) + (i + 1) * 4,
+                        } }, val);
                     }
                 }
             } else {

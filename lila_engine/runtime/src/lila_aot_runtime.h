@@ -464,6 +464,13 @@ int32_t  lila_q32_lt(int64_t a, int64_t b);
 int32_t  lila_q32_gt(int64_t a, int64_t b);
 int32_t  lila_q32_le(int64_t a, int64_t b);
 int32_t  lila_q32_ge(int64_t a, int64_t b);
+// F5c: conversion-matrix leaves on 0xFE11 sub-ops 75..80.
+int64_t  lila_conv_q32_from_i64(int64_t v);
+int64_t  lila_conv_q32_to_i64(int64_t raw);
+int64_t  lila_conv_q32_from_f64(uint64_t bits);
+uint64_t lila_conv_q32_to_f64(int64_t raw);
+int64_t  lila_conv_q32_from_fixed(int32_t v);
+int32_t  lila_conv_q32_to_fixed(int64_t raw);
 
 /* v54 (P26.4 rung 2): the i64/u64 family — the 64-bit integer scalars.
  * Semantics live in the engine's core.zig (single source): the interpreter

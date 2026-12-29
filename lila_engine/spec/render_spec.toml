@@ -4017,3 +4017,38 @@ name  = "q32_ge"
 sub   = 74
 arity = 2
 doc   = "Q32.32 signed compare >="
+
+# F5c — conversion matrix ids on the SAME 0xFE11 MATH_EXT opcode (`a` field),
+# starting at 75 after q32_math 64..74. Kept in their own section so the F5b
+# Q32_MAX_SUB=74 pin stays untouched. The kernels live in runtime/src/q32.zig
+# and every tier calls the same bridge leaf.
+[[conv_math]]
+name  = "conv_q32_from_i64"
+sub   = 75
+arity = 1
+doc   = "i64 -> Q32.32 raw (exact in [-2^31, 2^31-1], saturating)"
+[[conv_math]]
+name  = "conv_q32_to_i64"
+sub   = 76
+arity = 1
+doc   = "Q32.32 raw -> i64 (truncate toward zero)"
+[[conv_math]]
+name  = "conv_q32_from_f64"
+sub   = 77
+arity = 1
+doc   = "f64 -> Q32.32 raw (nearest, ties away from zero, saturating, NaN->0)"
+[[conv_math]]
+name  = "conv_q32_to_f64"
+sub   = 78
+arity = 1
+doc   = "Q32.32 raw -> f64 (IEEE RNE division by 2^32)"
+[[conv_math]]
+name  = "conv_q32_from_fixed"
+sub   = 79
+arity = 1
+doc   = "legacy Q24.8 -> Q32.32 raw (exact raw << 24)"
+[[conv_math]]
+name  = "conv_q32_to_fixed"
+sub   = 80
+arity = 1
+doc   = "Q32.32 raw -> legacy Q24.8 (RNE, saturating to i32)"

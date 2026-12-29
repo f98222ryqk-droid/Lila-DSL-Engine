@@ -304,18 +304,20 @@ pub fn nextLiveLegacy(t: u32, from: u32) u32 {
 // SAME primitive the VM uses, so lane values are identical by construction.
 
 pub inline fn extractBits(base: u32, off_bits: u32, bits: u8) u64 {
+    if (bits >= 64) return c.loadWide(.{ .bits = .{ .base = base, .off = off_bits } });
     const byte = base + (off_bits >> 3);
     const window = std.mem.readInt(u64, c.mem[byte..][0..8], .little);
     const sh: u6 = @intCast(off_bits & 7);
-    const mask: u64 = if (bits >= 64) 0xFFFFFFFFFFFFFFFF else (@as(u64, 1) << @intCast(bits)) - 1;
+    const mask: u64 = (@as(u64, 1) << @intCast(bits)) - 1;
     return (window >> sh) & mask;
 }
 
 inline fn depositBits(base: u32, off_bits: u32, bits: u8, val: u64) void {
+    if (bits >= 64) { c.storeWide(.{ .bits = .{ .base = base, .off = off_bits } }, val); return; }
     const byte = base + (off_bits >> 3);
     var window = std.mem.readInt(u64, c.mem[byte..][0..8], .little);
     const sh: u6 = @intCast(off_bits & 7);
-    const mask: u64 = if (bits >= 64) 0xFFFFFFFFFFFFFFFF else (@as(u64, 1) << @intCast(bits)) - 1;
+    const mask: u64 = (@as(u64, 1) << @intCast(bits)) - 1;
     window &= ~(mask << sh);
     window |= (val & mask) << sh;
     std.mem.writeInt(u64, c.mem[byte..][0..8], window, .little);

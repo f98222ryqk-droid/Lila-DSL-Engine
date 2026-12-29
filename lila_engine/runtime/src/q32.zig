@@ -214,3 +214,54 @@ pub fn rawLe(a: i64, b: i64) i32 {
 pub fn rawGe(a: i64, b: i64) i32 {
     return @intFromBool(a >= b);
 }
+
+// ---------------- F5c boundary conversions ----------------
+// Exact where stated, saturating/truncating/rounding exactly as documented
+// in STATE/WORKLOG. The VM and every AOT tier call these same functions.
+
+/// i64 integer value -> Q32.32 raw: exact for [-2^31, 2^31-1], else saturates.
+pub fn rawFromI64(v: i64) i64 {
+    return Q32.fromInt(v).raw;
+}
+
+/// Q32.32 raw -> i64 integer value: truncates toward zero (range fits i64).
+pub fn rawToI64(raw: i64) i64 {
+    return @divTrunc(raw, ONE);
+}
+
+/// Binary64 bits -> Q32.32 raw: nearest integer (`@round`, ties away from
+/// zero), saturating; NaN -> 0. Input 1.0 maps to raw 2^32.
+pub fn rawFromF64(bits: u64) i64 {
+    const v: f64 = @bitCast(bits);
+    if (v != v) return 0;
+    const scaled = v * 4294967296.0;
+    if (scaled >= 9223372036854775807.0) return MAX;
+    if (scaled <= -9223372036854775808.0) return MIN;
+    return @intFromFloat(@round(scaled));
+}
+
+/// Q32.32 raw -> binary64 bits (raw / 2^32, IEEE RNE).
+pub fn rawToF64(raw: i64) u64 {
+    const q = Q32{ .raw = raw };
+    return @bitCast(q.toF64());
+}
+
+/// Legacy Q24.8 raw -> Q32.32 raw: exact (`raw << 24`, fits i64).
+pub fn rawFromFixed(fx: i32) i64 {
+    return @as(i64, fx) << 24;
+}
+
+/// Q32.32 raw -> legacy Q24.8 raw: round-to-nearest-even from the 24
+/// dropped fractional bits, saturating to i32 MIN/MAX.
+pub fn rawToFixed(raw: i64) i32 {
+    const neg = raw < 0;
+    const mag: u64 = if (neg) @as(u64, @intCast(-(raw + 1))) + 1 else @as(u64, @intCast(raw));
+    const q: u64 = mag >> 24;
+    const rem: u64 = mag & ((@as(u64, 1) << 24) - 1);
+    const half: u64 = @as(u64, 1) << 23;
+    var r: u64 = q;
+    if (rem > half or (rem == half and (q & 1) != 0)) r += 1;
+    if (r > 0x7FFFFFFF) return if (neg) std.math.minInt(i32) else std.math.maxInt(i32);
+    const iv: i32 = @intCast(r);
+    return if (neg) -iv else iv;
+}

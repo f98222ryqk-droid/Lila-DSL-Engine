@@ -740,7 +740,9 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
                 // v54: i64/u64 -> f64 (I642F64 exact to 2^53 then RNE;
                 // U642F64 rounds)
                 VT::I64 | VT::U64 => Ok(VT::F64),
-                _ => Err(format!("line {}: f64() needs int/fixed/f32/f64/i64/u64, got {:?}", crate::diag::cur_pos(), vt)),
+                // F5c: dd -> f64 (DD_TO_F64, nearest).
+                VT::DD => Ok(VT::F64),
+                _ => Err(format!("line {}: f64() needs int/fixed/f32/f64/i64/u64/dd, got {:?}", crate::diag::cur_pos(), vt)),
             }
         }
         // v54 (P26.4 rung 2): the i64 cast — int (sign-extend) or f64
@@ -755,7 +757,11 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
                 VT::Int | VT::I64 => Ok(VT::I64),
                 VT::U64 => Ok(VT::I64), // bit-exact retag
                 VT::F64 => Ok(VT::I64),
-                _ => Err(format!("line {}: i64() needs int/u64/f64, got {:?}", crate::diag::cur_pos(), vt)),
+                // F5c: dd -> i64 (DD_TO_I64, truncate, saturate, NaN->0).
+                // legacy fixed -> i64 stays via i64(int(fixed)) so the v54
+                // i64(1.5) rejection contract is unchanged.
+                VT::DD => Ok(VT::I64),
+                _ => Err(format!("line {}: i64() needs int/u64/f64/dd, got {:?}", crate::diag::cur_pos(), vt)),
             }
         }
         // v54: the u64 cast — int (zero-extend) or f64 (truncate toward
@@ -774,6 +780,25 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
         }
         // F5b: Q32.32 fixed-point builtins. Raw signed i64 values; add/sub/mul/
         // div/sqrt return i64 raw, comparisons return bool.
+        // F5c: Q32.32 <-> i64/f64/Q24.8 conversion builtins (0xFE11 75..80).
+        "q32_from_i64" | "q32_to_i64" | "q32_from_f64" | "q32_to_f64"
+        | "q32_from_fixed" | "q32_to_fixed" => {
+            if args.len() != 1 {
+                return Err(format!("line {}: {}() takes one argument", crate::diag::cur_pos(), name));
+            }
+            let vt = expr_type(&args[0], env, f, r)?;
+            let (want, ret) = match name {
+                "q32_from_i64" | "q32_to_i64" => (VT::I64, VT::I64),
+                "q32_from_f64" => (VT::F64, VT::I64),
+                "q32_to_f64" => (VT::I64, VT::F64),
+                "q32_from_fixed" => (VT::Fixed, VT::I64),
+                _ => (VT::I64, VT::Fixed),
+            };
+            if vt != want {
+                return Err(format!("line {}: {}() needs {:?}, got {:?}", crate::diag::cur_pos(), name, want, vt));
+            }
+            Ok(ret)
+        }
         "q32_add" | "q32_sub" | "q32_mul" | "q32_div" | "q32_sqrt"
         | "q32_eq" | "q32_ne" | "q32_lt" | "q32_gt" | "q32_le" | "q32_ge" => {
             let want = if name == "q32_sqrt" { 1 } else { 2 };
@@ -985,7 +1010,11 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
             match vt {
                 // v23.1: f64 -> fixed (F642FIX, RNE + saturate)
                 VT::Int | VT::Fixed | VT::F32 | VT::F64 => Ok(VT::Fixed),
-                _ => Err(format!("line {}: fixed() needs int/fixed/f32/f64, got {:?}", crate::diag::cur_pos(), vt)),
+                // F5c: i64 -> fixed via I642F64 (exact in range) + F642FIX
+                // (RNE, saturate). No double rounding: all i64 values near
+                // the Q24.8 limits are exact in f64.
+                VT::I64 => Ok(VT::Fixed),
+                _ => Err(format!("line {}: fixed() needs int/fixed/f32/f64/i64, got {:?}", crate::diag::cur_pos(), vt)),
             }
         }
         "int" => {

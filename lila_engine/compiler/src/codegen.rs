@@ -2263,6 +2263,8 @@ impl<'a> Gen<'a> {
             (VT::U64, VT::F64) => self.instrs.push(Instr::new(OP_U642F64)),
             (VT::F64, VT::I64) => self.instrs.push(Instr::new(OP_F642I64)),
             (VT::F64, VT::U64) => self.instrs.push(Instr::new(OP_F642U64)),
+            // F5c: i64 -> legacy Q24.8 via the exact f64 bridge.
+            (VT::I64, VT::Fixed) => { self.instrs.push(Instr::new(OP_I642F64)); self.instrs.push(Instr::new(OP_F642FIX)); }
             _ => {}
         }
     }
@@ -3177,6 +3179,22 @@ impl<'a> Gen<'a> {
                     return self.gen_dom_call(name, args, env, f, refs, true);
                 }
                 match name.as_str() {
+                    // F5c: Q32.32 <-> i64/f64/Q24.8 conversions (0xFE11 75..80).
+                    "q32_from_i64" | "q32_to_i64" | "q32_from_f64" | "q32_to_f64"
+                    | "q32_from_fixed" | "q32_to_fixed" => {
+                        let t = self.gen_expr(&args[0], env, f, refs)?;
+                        let (want, sub, ret) = match name.as_str() {
+                            "q32_from_i64" => (VT::I64, CONV_Q32_FROM_I64, VT::I64),
+                            "q32_to_i64" => (VT::I64, CONV_Q32_TO_I64, VT::I64),
+                            "q32_from_f64" => (VT::F64, CONV_Q32_FROM_F64, VT::I64),
+                            "q32_to_f64" => (VT::I64, CONV_Q32_TO_F64, VT::F64),
+                            "q32_from_fixed" => (VT::Fixed, CONV_Q32_FROM_FIXED, VT::I64),
+                            _ => (VT::I64, CONV_Q32_TO_FIXED, VT::Fixed),
+                        };
+                        if t != want { return Err(format!("internal: {} arg type mismatch", name)); }
+                        self.instrs.push(Instr::a(OP_MATH_EXT, sub));
+                        return Ok(ret);
+                    }
                     // F5b: Q32.32 builtins — raw i64 cells through 0xFE11 sub-ops.
                     "q32_add" | "q32_sub" | "q32_mul" | "q32_div" | "q32_sqrt"
                     | "q32_eq" | "q32_ne" | "q32_lt" | "q32_gt" | "q32_le" | "q32_ge" => {
@@ -3251,6 +3269,7 @@ impl<'a> Gen<'a> {
                         if t == VT::Int { self.instrs.push(Instr::new(OP_I2F)); }
                         else if t == VT::F32 { self.instrs.push(Instr::new(OP_F322FIX)); }
                         else if t == VT::F64 { self.instrs.push(Instr::new(OP_F642FIX)); }
+                        else if t == VT::I64 { self.instrs.push(Instr::new(OP_I642F64)); self.instrs.push(Instr::new(OP_F642FIX)); }
                         Ok(VT::Fixed)
                     }
                     "int" => {
@@ -3543,6 +3562,8 @@ impl<'a> Gen<'a> {
                             // v54: exact to 2^53 then RNE / RNE
                             VT::I64 => self.instrs.push(Instr::new(OP_I642F64)),
                             VT::U64 => self.instrs.push(Instr::new(OP_U642F64)),
+                            // F5c: dd -> f64 (DD_TO_F64, nearest).
+                            VT::DD => self.instrs.push(Instr::a(OP_MATH_EXT, DD_TO_F64)),
                             _ => {}
                         }
                         Ok(VT::F64)
@@ -3557,6 +3578,8 @@ impl<'a> Gen<'a> {
                             VT::Int => self.instrs.push(Instr::new(OP_I2I64)),
                             VT::U64 => {}
                             VT::F64 => self.instrs.push(Instr::new(OP_F642I64)),
+                            // F5c: dd -> i64 (DD_TO_I64, truncate + saturate).
+                            VT::DD => self.instrs.push(Instr::a(OP_MATH_EXT, DD_TO_I64)),
                             _ => {}
                         }
                         Ok(VT::I64)

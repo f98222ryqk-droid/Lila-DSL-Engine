@@ -1,3 +1,76 @@
+# F5c — two-word memory formats and ABI v3 conversion matrix
+
+- **Built**: new spec section `[[conv_math]]` ids 75..80 (`CONV_Q32_FROM_I64`,
+  `CONV_Q32_TO_I64`, `CONV_Q32_FROM_F64`, `CONV_Q32_TO_F64`,
+  `CONV_Q32_FROM_FIXED`, `CONV_Q32_TO_FIXED`) on the existing `0xFE11
+  MATH_EXT` `a` field; F5b's `Q32_MAX_SUB=74` pin and gate stay untouched.
+  `cargo build` regenerated Rust/Zig ids, registry, gates and host ABI; no
+  generated file was hand-edited. `runtime/src/q32.zig` adds six boundary
+  kernels (`rawFromI64/rawToI64/rawFromF64/rawToF64/rawFromFixed/rawToFixed`)
+  wired through VM `hConv`, C snippets, LLVM lowering and six bridge exports +
+  C prototypes. Source builtins `q32_from_i64/q32_to_i64/q32_from_f64/
+  q32_to_f64/q32_from_fixed/q32_to_fixed` added; source casts `fixed(i64)`,
+  `f64(dd)`, `i64(dd)` added. Existing v54 contract `i64(1.5)` rejection stays
+  unchanged (not edited); legacy Q24.8 -> i64 is `i64(int(x))`.
+- **Conversion matrix** (opcode/ABI id lives on `0xFE11` MATH_EXT `a` unless
+  noted; spec `render_spec.toml` lines 4025..4053, generated
+  `compiler/src/gen_opcodes.rs:415..420`):
+  - i64 -> f64: `OP_I642F64` 0xE2, exact in `[-2^53, 2^53]`, RNE outside.
+  - f64 -> i64: `OP_F642I64` 0xE1, trunc toward zero, NaN->0, saturates i64
+    MIN/MAX; exact only for integer-valued f64 in `[-2^53, 2^53]`.
+  - f64 -> dd: `DD_FROM_F64` id 57, exact. dd -> f64: `DD_TO_F64` id 58,
+    rounded IEEE RNE.
+  - i64 -> dd: `DD_FROM_I64` id 59, exact for all i64. dd -> i64:
+    `DD_TO_I64` id 60, trunc toward zero, NaN->0, saturates i64 MIN/MAX.
+  - i64 -> Q24.8: `fixed(i64)` = `OP_I642F64` + `OP_F642FIX` 0xAE, RNE,
+    exact `[-8388608, 8388607]`, saturates outside.
+  - Q24.8 -> i64: `i64(int(x))` = `OP_F2I` 0x3F (`raw >> 8`, floor toward
+    -infinity) + `OP_I2I64` 0xDE; exact iff fraction is 0 (negative fractions
+    floor, not truncate).
+  - Q24.8 -> f64: `OP_FIX2F64` 0xAD, exact; f64 -> Q24.8: `OP_F642FIX` 0xAE,
+    RNE, saturates i32. Q24.8 -> dd: `dd(f64(x))` exact.
+  - i64 -> Q32.32: id 75, exact `[-2^31, 2^31-1]`, saturating outside.
+  - Q32.32 -> i64: id 76, trunc toward zero, exact iff low 32 raw bits 0.
+  - f64 -> Q32.32: id 77, nearest `@round` ties-away-from-zero, saturating,
+    NaN->0. Q32.32 -> f64: id 78, rounded IEEE RNE `raw / 2^32`.
+  - Q24.8 -> Q32.32: id 79, exact `raw << 24`. Q32.32 -> Q24.8: id 80, RNE
+    ties-to-even from low 24 bits, saturates i32 MIN/MAX.
+  - Deliberately unsupported: `dd -> Q24.8` (no direct opcode; f64 bridge can
+    double-round, so `fixed(dd)` is rejected); `dd <-> Q32.32` both ways (no
+    direct opcode; exact split not implemented and f64 bridge loses low bits/
+    double-rounds).
+- **Unified two-word memory**: `runtime/src/core.zig` adds `WideLoc`,
+  `loadWide`, `storeWide` (bit-window and lo/hi word-pair variants). Entity
+  64-bit `extractBits/depositBits` delegate to them; VM globals/entities use
+  the entity helpers; VM arrays/pools and bridge array/entity-array/pool
+  helpers call `core.loadWide/storeWide` directly. One code path for globals,
+  entity fields, arrays and pools instead of four copies.
+- **Fixtures/gate**: `tests/abi_v3/conversions.lila` (i64/f64/dd/Q32.32/
+  Q24.8 round trips + global/array/pool two-word paths) and
+  `tests/abi_v3/two_word_entity.lila` (entity f64 read/update/read). Both log
+  `dd 0.000000000000000000000000000000e+000` and pass VM, C AOT and LLVM AOT
+  in `scripts/test_abi_v3.sh` section 3b. New section 5 sabotage legs:
+  (a) `F5C_SABOTAGE_CONV_LOW32_ONLY` (conv leaf masks low 32 bits) marker
+  landed then killed by conversion fixture stdout mismatch (run_diff rc != 0);
+  (b) `F5C_SABOTAGE_WIDE_HI_DROPPED` (loadWide drops high word) marker landed
+  then killed by two-word fixture stdout mismatch (run_diff rc != 0).
+- **Wasm**: gate section 6 measured conversion off **1,177,529 B**, on
+  **1,179,195 B**, delta **+1,666 B**; fresh on binary sha256
+  `dc634d66db3c60b236fefc604105822cef64f2a7f7ec460cf2d7c29ddcaf427e`,
+  1,179,195 B, copied identically to `runtime/wasm.wasm` and `web/lila.wasm`.
+- **Gates**: `cargo test --release` 461 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN (26/26; naga-validated);
+  `freeze_goldens.sh --check` 124 files zero drift; `test_abi_v3.sh` PASS
+  rc=0 (3/3 old + 2/2 new sabotage legs landed+killed, 27 checks). No existing
+  gate text assertion was edited or loosened; no golden re-recorded; no
+  3-strike reset needed.
+- **NOT VERIFIED**: entity fixture combinations with `if` inside entity loops
+  or combined entity + pool in one cart hit an existing apparent lowering/
+  loader mismatch (`BADHDR` or missing print) and were kept out of this
+  slice's fixtures; full Wasm engine cart execution (only Wasm build size and
+  VM/AOT fixtures checked); ARM64 runtime execution.
+
 # F5b — native Q32.32 fixed point, legacy Q24.8 proof, i64 mul/div/rem
 
 - **Built**: new spec section `[[q32_math]]` (11 rows, ids 64..74 on the
