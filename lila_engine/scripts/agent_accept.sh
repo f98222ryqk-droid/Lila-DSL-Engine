@@ -16,6 +16,7 @@
 #   4. require the branch to hold a lock row for itself in COORDINATION.md;
 #   5. refuse edits to existing scripts unless --allow-gate-fix is given;
 #   6. from the repo root of the worktree run:
+#        (cd lila_engine/compiler && cargo build --release)
 #        (cd lila_engine/compiler && cargo test --release)
 #        bash lila_engine/scripts/test_state_gate.sh
 #        bash lila_engine/scripts/freeze_goldens.sh --check
@@ -23,6 +24,9 @@
 #   7. require bash <slice-gate.sh> --sabotage to exit non-zero (and not 2, 126, 127);
 #   8. push the accepted tree to origin/main, never forced: if main moved while the
 #      battery ran, the push is rejected and nothing is lost; run it again.
+#
+# The worktree is fresh, so it builds its own compiler binary: cargo test does not
+# produce compiler/target/release/lilac, and several gates call that binary.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -133,6 +137,8 @@ run_step() {
 
 cd "$WT" || fail "cannot enter worktree"
 
+# The binary the gates call must exist in this fresh worktree before they run.
+run_step "cargo build --release" bash -c 'cd lila_engine/compiler && cargo build --release' || fail "cargo build --release failed"
 run_step "cargo test --release" bash -c 'cd lila_engine/compiler && cargo test --release' || fail "cargo test --release failed"
 run_step "test_state_gate.sh" bash lila_engine/scripts/test_state_gate.sh || fail "test_state_gate.sh failed"
 run_step "freeze_goldens.sh --check" bash lila_engine/scripts/freeze_goldens.sh --check || fail "freeze_goldens.sh --check failed"
@@ -169,7 +175,7 @@ fi
 # nothing is lost: fetch and run the whole check again.
 cd "$ROOT" || fail "cannot leave worktree"
 if ! git push origin "$TREE_SHA:refs/heads/main"; then
-  fail "push to main was rejected (main likely moved while the gate ran). Nothing changed on main; fetch and run again."
+  fail "push to main was rejected (no credentials, or main moved while the gate ran). Nothing changed on main; push the accepted tree with your GitHub tool, then run again if needed."
 fi
 echo "ACCEPT DONE: origin/main now at $TREE_SHA"
 echo "Next: mark the slice [x] in BACKLOG.md, remove its row in COORDINATION.md, delete the branch."
