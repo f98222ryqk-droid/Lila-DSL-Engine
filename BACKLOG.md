@@ -30,7 +30,7 @@ the named slice.
 ## Lane B — Agent B
 
 - [x] B1 — WGSL twin for the CSS/SDF mesh path; zero code mismatches vs the reference; gate. Day 2.
-- [ ] B2 — WGSL twin for terrain; zero code mismatches vs the reference; gate. Day 2.
+- [x] B2 — WGSL twin for terrain; zero code mismatches vs the reference; gate. Day 2.
 - [ ] B3 — particle tilemap/collider bounce-kill in OutArena; gate. Day 2. (blocked: D2a lock only on Lua files; no file overlap)
 - [ ] B4 — PBR material: full GGX specular and IBL twin parity; frame-hash gate. Day 3.
 - [ ] B5 — lighting: post-FX bloom and ACES tonemap WGSL twin; frame-hash parity. Day 3. (blocked: B4)
@@ -41,8 +41,8 @@ the named slice.
 ## Lane C — Agent C
 
 - [x] V2 — fix `test_casters.sh`, `v62_negtest.sh`, `test_lsp.sh` timeout/race and the `wgsl_tools` preflight; unified parallel gate runner with summary and timings; all 161 gates pass. Day 2.
-- [ ] V1 — full `.libyte` execution end to end in Node and Playwright Chromium via `wasm.zig`; wyhash parity against the native runner; `test_wasm_libyte_e2e.sh` with 10 or more carts, 0 mismatches, 1-bit flip sabotage leg. Day 2.
-- [ ] V3 — ARM64 FPCR audit in `fpenv.zig` vs MXCSR `0x1F80`; QEMU/CI ARM64 leg; canonical NaN on ARM64; gate script or cross-build ready if QEMU cannot be installed (name the hardware run as not verified). Day 2.
+- [x] V1 — full `.libyte` execution end to end in Node and Playwright Chromium via `wasm.zig`; wyhash parity against the native runner; `test_wasm_libyte_e2e.sh` with 10 or more carts, 0 mismatches, 1-bit flip sabotage leg. Day 2.
+- [x] V3 — ARM64 FPCR audit in `fpenv.zig` vs MXCSR `0x1F80`; QEMU/CI ARM64 leg; canonical NaN on ARM64; gate script or cross-build ready if QEMU cannot be installed (name the hardware run as not verified). Day 2.
 - [ ] O3 — `.lilacache/` content-hash cache for wav fit, glTF, NavMesh and WGSL validate; benchmark on a multi-asset scene; bit-identical vs clean build. Day 3.
 - [ ] C4 — headless VS Code extension tests for the LSP features from D1a. Day 4. (blocked: D1a)
 - [ ] C5 — native WebGPU backend leg with a real browser run; parity hash against the WebGL path. Day 4.

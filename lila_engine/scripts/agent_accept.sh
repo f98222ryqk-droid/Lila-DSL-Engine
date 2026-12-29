@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent_accept.sh — accept another agent's slice branch onto main, or say why not.
+# agent_accept.sh — accept a slice branch onto main, or say why not.
 #
 # Usage (from anywhere in a clone with push access to origin):
 #   bash lila_engine/scripts/agent_accept.sh <branch> <slice-gate.sh> [--allow-gate-fix] [--dry-run]
@@ -21,7 +21,8 @@
 #        bash lila_engine/scripts/freeze_goldens.sh --check
 #        bash <slice-gate.sh>
 #   7. require bash <slice-gate.sh> --sabotage to exit non-zero (and not 2, 126, 127);
-#   8. push the accepted tree to origin/main (skipped with --dry-run).
+#   8. push the accepted tree to origin/main, never forced: if main moved while the
+#      battery ran, the push is rejected and nothing is lost; run it again.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -164,6 +165,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
-git push origin "+$TREE_SHA:refs/heads/main" || fail "push to main failed; nothing changed on main"
+# 8. Never force. If main moved while the battery ran, this is rejected and
+# nothing is lost: fetch and run the whole check again.
+cd "$ROOT" || fail "cannot leave worktree"
+if ! git push origin "$TREE_SHA:refs/heads/main"; then
+  fail "push to main was rejected (main likely moved while the gate ran). Nothing changed on main; fetch and run again."
+fi
 echo "ACCEPT DONE: origin/main now at $TREE_SHA"
 echo "Next: mark the slice [x] in BACKLOG.md, remove its row in COORDINATION.md, delete the branch."
