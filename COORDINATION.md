@@ -16,4 +16,5 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
+| B5 | agent/B5 | Agent-B | IN_PROGRESS | lila_engine/runtime/src/postfx.zig, lila_engine/runtime/src/postfx.wgsl, lila_engine/runtime/src/probe_postfx_twin.zig, lila_engine/tools/postfx_twin_wgsl.mjs, lila_engine/scripts/test_B5.sh, lila_engine/docs/POSTFX_MATERIAL.md, lila_engine/WORKLOG.md |
 | F6b | agent/F6b | Agent-A | IN_PROGRESS | lila_engine/compiler/src/*, lila_engine/spec/render_spec.toml, lila_engine/tests/fixed/*, lila_engine/scripts/test_f6b_i64fixed.sh, lila_engine/WORKLOG.md |
