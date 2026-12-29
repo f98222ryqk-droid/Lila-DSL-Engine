@@ -30,3 +30,4 @@ lila_engine/web/lila_domjs_glreal.wasm
 # B1 gate outputs and the on-demand WGSL runner deps (rebuilt by test_B1.sh)
 lila_engine/build/mesh_twin/
 lila_engine/build/wgsl_tools/node_modules/
+lila_engine/build/terrain_twin/
