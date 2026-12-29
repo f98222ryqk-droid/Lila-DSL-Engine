@@ -30,7 +30,7 @@ the named slice.
 ## Lane B — Agent B
 
 - [x] B1 — WGSL twin for the CSS/SDF mesh path; zero code mismatches vs the reference; gate. Day 2.
-- [ ] B2 — WGSL twin for terrain; zero code mismatches vs the reference; gate. Day 2.
+- [x] B2 — WGSL twin for terrain; zero code mismatches vs the reference; gate. Day 2.
 - [ ] B3 — particle tilemap/collider bounce-kill in OutArena; gate. Day 2. (blocked: D2a lock only on Lua files; no file overlap)
 - [ ] B4 — PBR material: full GGX specular and IBL twin parity; frame-hash gate. Day 3.
 - [ ] B5 — lighting: post-FX bloom and ACES tonemap WGSL twin; frame-hash parity. Day 3. (blocked: B4)

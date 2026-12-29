@@ -17,4 +17,3 @@ Claim format (one row, same fields everywhere):
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
 | F6 | agent/F6 | Agent-A | REVIEW | lila_engine/compiler/src/*, lila_engine/runtime/src/*, lila_engine/spec/render_spec.toml, lila_engine/tests/dd/*, lila_engine/scripts/test_f6_dd.sh, lila_engine/WORKLOG.md |
-| B2 | agent/B2 | Agent-B | IN_PROGRESS | lila_engine/runtime/src/modal_mesh.zig, lila_engine/runtime/src/modal_mesh_terrain.wgsl, lila_engine/runtime/src/probe_terrain_twin.zig, lila_engine/tools/terrain_twin_wgsl.mjs, lila_engine/scripts/test_B2.sh, lila_engine/docs/MOSAIC_MESH.md, lila_engine/WORKLOG.md |
