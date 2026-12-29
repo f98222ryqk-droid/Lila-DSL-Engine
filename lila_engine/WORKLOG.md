@@ -1,10 +1,95 @@
-## C8 claim decisions (2026-12-29, Agent-C)
+# Slice C8 — transport-agnostic multiplayer core + in-process reference transport (2026-12-29, Agent-C)
 
-- From Sanad: keep canonical chunk-id load order for C7 for now; it stays
-  deterministic.
-- Carry-forward row C7b added to `BACKLOG.md` for wiring the chunk boundary
-  into `.lilapak`/asset loading and `engine.frame()`, with a nearest-first
-  priority option; decide at that slice. C7b is not started.
+## What exists today for networking (survey)
+
+- Zig runtime: no socket layer, no network module, no Wasm socket imports. The
+  simulation is deterministic flat memory; the shipped Wasm module exports
+  snapshot/history ABI in `wasm.zig`/`lila_c.zig`, and can compute state and
+  hashes with no network at all. It cannot open sockets or WebSockets; a host
+  must bridge any network bytes.
+- Deterministic primitives already present: `runtime/src/timetravel.zig`
+  (`Snapshot.capture/restore`, `stateHash`, LSA1 serialize/parse/restore),
+  `runtime/src/hostopt.zig` (LDL1 `deltaSave`/`deltaLoad`, delta history ring),
+  and `runtime/src/runner.zig` `--record`/`--replay` with LIR2 movies and hash
+  chains. None of those had a transport or multi-client authority.
+- Host-side C references: `hosting/net/lilanet.c` (393 lines, 8 players, fake
+  deterministic arrival schedule, input-delay and zero-delay modes, 64-slot
+  LDL1 delta ring, rollback, referee hash chain; docs report ~1.02 ms mean
+  rollback, 240 B/s/player, 12 B/s gossip). `hosting/net/lilanet_udp.c` (624
+  lines, POSIX UDP loopback, 3 peers, hello/input/hash gossip, no full resync,
+  slot pinned at first contact). `scripts/net_rig.sh` runs 3 UDP peers on
+  `demo/demo17.libyte` with manual bootstrap endpoints; `hosting/net` has no
+  discovery layer and there is no built-in TCP transport.
+- So before C8: no Zig transport-agnostic core, no versioned snapshot/delta
+  format owned by a Zig core, and no in-process two-client deterministic gate.
+
+## What was built
+
+- `runtime/src/netcode.zig` — socket-free core (imports only `std` memory/integer
+  helpers, no posix/net/@cImport): 8-byte deterministic input commands, `LC8S`
+  snapshot format v1, `LC8D` delta format v1 with base tick/base hash and entry
+  limits, `LC8N` packet format v1, authority, client prediction and rollback,
+  22 named error codes. Limits: MAX_PLAYERS 4, MAX_STATE_BYTES 400,
+  MAX_SNAPSHOT_BYTES 512, MAX_DELTA_BYTES 256, MAX_DELTA_ENTRIES 32,
+  MAX_PACKET_BYTES 528, HISTORY_TICKS 64, MAX_ROLLBACK_DEPTH 16, MAX_JOIN_LEAD 8.
+- Rollback restores authoritative state through `Sim.restoreFn` and replays
+  pending local commands through `stepTick`, the same deterministic tick path
+  used by prediction and authority stepping; it does not add a second replay
+  implementation and does not call the engine LIR2/LDL1 code.
+- `runtime/src/netcode_fixture.zig` — deterministic f32 fixture (84-byte state,
+  two scripted players) behind the `Sim` callbacks.
+- `runtime/src/netcode_transport.zig` — in-process reference transport with
+  tick latency, deterministic packet loss, FIFO delivery, duplicate INPUT
+  packets, counters, MAX_INFLIGHT 512. No sockets.
+- `runtime/src/probe_netcode.zig` — 23 error checks and two 120-tick scenarios:
+  two clients vs one authority, client B joins at tick 24, barriers at ticks
+  60 and 120 under 0% and 10% loss.
+- `scripts/test_C8_multiplayer.sh` — gate; `docs/MULTIPLAYER_C8.md` — full
+  format/type/error/limit/security/not-covered reference.
+
+## Decisions (Sanad)
+
+- Keep canonical chunk-id load order for C7 for now; it stays deterministic.
+- Carry-forward C7b row added to `BACKLOG.md` for wiring the chunk boundary into
+  `.lilapak`/asset loading and `engine.frame()`, with a nearest-first priority
+  option; decide at that slice. C7b not started.
+- C8 reference transport is in-process (allowed by the slice requirements), not
+  TCP/WebSocket; the client has an explicit `join_lead` option (2*latency = 4
+  in the gate) so its first command tick lines up with the authority step.
+  Stale authoritative state is re-ACKed so a lost ACK cannot stall the stream.
+
+## Measured (gate clean run: 100 passed, 0 failed; sabotage exits 1, both caught)
+
+- Probe (ReleaseFast, shared VM, 23 error checks + two scenarios): 3 ms wall;
+  per-tick CPU not isolated. Core Wasm object (wasm32-freestanding,
+  ReleaseSmall): 193 bytes; shipped engine Wasm unchanged (delta 0).
+- 0% loss: authority hash frame 60 `0xb104d6e1101a9faa`, frame 120
+  `0x50115096b533034b`; clients A and B match exactly at both frames; B joins
+  from snapshot tick 24; max rollback depth 3 both; rollbacks 72/75; rollback
+  frames 215/223; snapshots sent 16, deltas sent 224; authority inputs 212,
+  duplicate inputs ignored 212, conflicts 0, late 0; packets 910 sent / 0
+  dropped / 904 delivered; wire bytes 38,408 attempted (320.1 B/tick), 38,140
+  delivered (317.8 B/tick).
+- 10% loss: authority hash frame 60 `0xb104d6e1101a9faa`, frame 120
+  `0x36d49672e946b2de`; clients A and B match exactly at both frames; max
+  rollback depth 3 both; rollbacks 61/69; rollback frames 182/205; snapshots
+  sent 14, deltas sent 224; authority inputs 209, duplicate ignored 174,
+  conflicts 0, late 0; 96/876 packets dropped, 774 delivered; wire bytes 37,730
+  attempted (314.4 B/tick), 33,072 delivered (275.6 B/tick). The loss-10
+  frame-120 authority hash differs from loss-0 because 3 accepted inputs had
+  both duplicate copies dropped; convergence to authority is still exact.
+- Sabotage (a) duplicate input applied twice: landed (stepTick applies twice);
+  caught, pinned hashes changed. Sabotage (b) silent last-delta-field drop:
+  landed (applyDelta skips last entry memcpy); caught, client/authority hashes
+  diverge. Both legs restored the core via EXIT trap; core matches clean.
+
+## Honest gaps / not covered
+
+Real internet transport, NAT traversal, encryption/TLS, authentication,
+anti-cheat, WebSocket in the browser, LAN discovery, engine VM/LIR2/LDL1 wiring,
+and a real two-process socket gate are not covered. The gate runs two clean
+probe processes only to prove byte-identical determinism; the reference
+transport is in-process. See `docs/MULTIPLAYER_C8.md` for the full list.
 
 # Slice C7 — deterministic world chunk streaming (2026-12-29, Agent-C)
 
