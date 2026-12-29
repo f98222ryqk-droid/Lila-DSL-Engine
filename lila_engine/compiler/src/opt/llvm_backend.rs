@@ -425,6 +425,41 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
             e.push64(&v);
             next
         }
+        OP_RET_DD => {
+            let lo = e.pop64();
+            let hi = e.pop64();
+            let p = e.ret_val_ptr();
+            e.w(&format!("store i64 {}, ptr {}", hi, p));
+            e.w(&format!("call void @lila_ret_dd_lo_set(i64 {})", lo));
+            e.sync_sp_out();
+            "ret void".to_string()
+        }
+        OP_RET_GET_DD => {
+            let p = e.ret_val_ptr();
+            let hi = {
+                let x = e.v();
+                e.w(&format!("{} = load i64, ptr {}", x, p));
+                x
+            };
+            let lo = e.v();
+            e.w(&format!("{} = call i64 @lila_ret_dd_lo_get()", lo));
+            e.push64(&hi);
+            e.push64(&lo);
+            next
+        }
+        OP_DD_FMA => {
+            let cl = e.pop64(); let ch = e.pop64();
+            let bl = e.pop64(); let bh = e.pop64();
+            let al = e.pop64(); let ah = e.pop64();
+            let r = e.v();
+            e.w(&format!("{} = call %LilaDD @lila_dd_fma(i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})", r, ah, al, bh, bl, ch, cl));
+            let rh = e.v(); let rl = e.v();
+            e.w(&format!("{} = extractvalue %LilaDD {}, 0", rh, r));
+            e.w(&format!("{} = extractvalue %LilaDD {}, 1", rl, r));
+            e.push64(&rh);
+            e.push64(&rl);
+            next
+        }
         OP_CALL_FN => {
             // a = callee idx, b = arg cells; the bridge's OP_CALL_FN handler
             // pops args into the callee frame and runs it to completion.
@@ -3442,6 +3477,9 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare i64 @lila_f64_fmod(i64, i64)",
     // F3: double-double leaves (LilaDD = {i64 hi, i64 lo}).
     "declare %LilaDD @lila_dd_add(i64, i64, i64, i64)",
+    "declare %LilaDD @lila_dd_fma(i64, i64, i64, i64, i64, i64)",
+    "declare void @lila_ret_dd_lo_set(i64)",
+    "declare i64 @lila_ret_dd_lo_get()",
     "declare %LilaDD @lila_dd_sub(i64, i64, i64, i64)",
     "declare %LilaDD @lila_dd_mul(i64, i64, i64, i64)",
     "declare %LilaDD @lila_dd_div(i64, i64, i64, i64)",

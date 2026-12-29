@@ -17,7 +17,7 @@ the named slice.
 
 - [x] F5c — ABI v3 conversion matrix (i64/f64/dd/fixed) and two-word memory load/store for globals, entity fields, arrays and pools; extend `test_abi_v3.sh`; Wasm size delta. Day 1. Merged `0ce13e9` (merge `74c3a49`).
 - [x] A0 — control plane bootstrap: `AGENTS.md`, `COORDINATION.md`, `BACKLOG.md`, `lila_engine/scripts/agent_accept.sh`. Day 1. Merged `e5b96fb`.
-- [ ] F6 — dd as source-level function parameters and returns; single-rounded `fmaDD` (Dekker/Veltkamp or TwoProd+TwoSum); 20,000-case mpmath 110-digit oracle; 3-backend differential; `--sabotage` leg. Day 1. (in flight, engine chat on branch `agent/F6`)
+- [x] F6 — dd as source-level function parameters and returns; single-rounded `fmaDD` (Dekker/Veltkamp or TwoProd+TwoSum); 20,000-case mpmath 110-digit oracle; 3-backend differential; `--sabotage` leg. Day 1. Merged `d2f87fd`.
 - [ ] F6b — direct `i64(fixed)` conversion (truncating Q24.8 to i64, Q32.32 to i64); keep the v54 rule that `i64(1.5)` rejects; gate with `--sabotage`. Day 1. (blocked: F6; Sanad approved the decision on Dec 28)
 - [ ] F6c — direct dd ↔ Q32.32 conversions; decided: later slice, logged as unsupported until then. Day 3 (optional).
 - [ ] O1 — profile the 14.2 MB AOT Wasm; dead-strip unused subsystems (ddmath, Vorbis, Opus, phys3d, NavMesh, unused MATH_EXT); dedupe bridge glue; lock a lower ceiling with 100% parity. Day 3. (blocked: F6)
@@ -42,11 +42,11 @@ the named slice.
 
 - [x] V2 — fix `test_casters.sh`, `v62_negtest.sh`, `test_lsp.sh` timeout/race and the `wgsl_tools` preflight; unified parallel gate runner with summary and timings; all 161 gates pass. Day 2.
 - [x] V1 — full `.libyte` execution end to end in Node and Playwright Chromium via `wasm.zig`; wyhash parity against the native runner; `test_wasm_libyte_e2e.sh` with 10 or more carts, 0 mismatches, 1-bit flip sabotage leg. Day 2.
-- [ ] V3 — ARM64 FPCR audit in `fpenv.zig` vs MXCSR `0x1F80`; QEMU/CI ARM64 leg; canonical NaN on ARM64; gate script or cross-build ready if QEMU cannot be installed (name the hardware run as not verified). Day 2.
+- [x] V3 — ARM64 FPCR audit in `fpenv.zig` vs MXCSR `0x1F80`; QEMU/CI ARM64 leg; canonical NaN on ARM64; gate script or cross-build ready if QEMU cannot be installed (name the hardware run as not verified). Day 2.
 - [ ] O3 — `.lilacache/` content-hash cache for wav fit, glTF, NavMesh and WGSL validate; benchmark on a multi-asset scene; bit-identical vs clean build. Day 3.
 - [ ] C4 — headless VS Code extension tests for the LSP features from D1a. Day 4. (blocked: D1a)
 - [ ] C5 — native WebGPU backend leg with a real browser run; parity hash against the WebGL path. Day 4.
-- [ ] C6 — cross-platform worker pool for the gate battery; one command, per-gate timings, machine-readable summary. Day 5.
+- [x] C6 — cross-platform worker pool for the gate battery; one command, per-gate timings, machine-readable summary. Day 5.
 - [ ] C7 — world streaming: chunk load/unload with bounded memory; gate with load-order independence. Day 5.
 - [ ] C8 — zero-config multiplayer SDK: local discovery, state sync, deterministic replay; two-process gate. Day 6.
 - [ ] C9 — visual studio editor: project open, build, run and frame preview; headless test. Day 6. (blocked: C4)

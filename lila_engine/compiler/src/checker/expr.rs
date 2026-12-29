@@ -831,6 +831,19 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
                 _ => Err(format!("line {}: dd() needs a dd or numeric scalar, got {:?}", crate::diag::cur_pos(), vt)),
             }
         }
+        // F6: single-rounded dd FMA builtin: fmaDD(a, b, c) -> dd.
+        "fmaDD" => {
+            if args.len() != 3 {
+                return Err(format!("line {}: fmaDD(a, b, c) takes three dd args", crate::diag::cur_pos()));
+            }
+            for a in args {
+                let vt = expr_type(a, env, f, r)?;
+                if !matches!(vt, VT::DD | VT::F64 | VT::F32 | VT::Int | VT::Fixed | VT::I64 | VT::U64) {
+                    return Err(format!("line {}: fmaDD() needs dd or numeric scalar args, got {:?}", crate::diag::cur_pos(), vt));
+                }
+            }
+            Ok(VT::DD)
+        }
         // F3: sqrt(dd) -> dd (fsqrt remains the f32/f64 spelling).
         "sqrt" => {
             if args.len() != 1 {

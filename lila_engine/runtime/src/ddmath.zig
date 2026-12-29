@@ -440,11 +440,33 @@ pub fn ge(a: DD, b: DD) bool {
     return k == 1 or k == 0;
 }
 
-/// dd_fma: exact product a*b plus c, rounded once to double-double by the
-/// same exact-product expansion as mul. (Not a single-rounded binary64 FMA;
-/// the double-double rounding is the returned value.)
+/// dd_fma: exact product a*b plus c, rounded ONCE to canonical double-double.
+/// All four exact product terms (a.hi*b.hi, a.hi*b.lo, a.lo*b.hi, a.lo*b.lo)
+/// and the exact addend terms enter one Shewchuk expansion, then expRound
+/// rounds that exact sum once. No double rounding through mul then add.
 pub fn fmaDD(a: DD, b: DD, c: DD) DD {
-    return add(mul(a, b), c);
+    const x = canon(a);
+    const y = canon(b);
+    const z = canon(c);
+    if (isNanDD(x) or isNanDD(y) or isNanDD(z)) return nanDD();
+    if (isInf(x.hi) or isInf(y.hi) or isInf(z.hi)) {
+        return canon(DD{ .hi = x.hi * y.hi + z.hi, .lo = 0.0 });
+    }
+    if ((isZero(x.hi) and isZero(x.lo)) or (isZero(y.hi) and isZero(y.lo))) {
+        return add(DD{ .hi = x.hi * y.hi, .lo = 0.0 }, z);
+    }
+    if (!finiteDD(x) or !finiteDD(y) or !finiteDD(z)) return nanDD();
+    const p00 = twoProd(x.hi, y.hi);
+    if (isInf(p00.hi) or isNan(p00.hi) or isNan(p00.lo)) {
+        return canon(DD{ .hi = x.hi * y.hi + z.hi, .lo = 0.0 });
+    }
+    var e = Exp{};
+    expAddPair(&e, z);
+    expAddPair(&e, p00);
+    expAddPair(&e, twoProd(x.hi, y.lo));
+    expAddPair(&e, twoProd(x.lo, y.hi));
+    expAddPair(&e, twoProd(x.lo, y.lo));
+    return expRound(&e);
 }
 
 // ---------------------------------------------------------------------------

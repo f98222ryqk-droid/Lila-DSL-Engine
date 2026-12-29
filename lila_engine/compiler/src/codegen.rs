@@ -202,8 +202,14 @@ pub fn gen(ctx: &Ctx) -> Result<Code, String> {
             if f.ret == Some(VT::Vec4Fixed) {
                 g.emit_vec4_ret_zero();
             }
-            g.instrs.push(Instr::a(OP_PUSH_S8, 0));
-            g.instrs.push(Instr::new(OP_RET_V));
+            if f.ret == Some(VT::DD) {
+                g.instrs.push(Instr::a(OP_PUSH_S8, 0));
+                g.instrs.push(Instr::a(OP_PUSH_S8, 0));
+                g.instrs.push(Instr::new(OP_RET_DD));
+            } else {
+                g.instrs.push(Instr::a(OP_PUSH_S8, 0));
+                g.instrs.push(Instr::new(OP_RET_V));
+            }
         } else {
             g.instrs.push(Instr::new(OP_RET));
         }
@@ -1599,8 +1605,14 @@ impl<'a> Gen<'a> {
                         // v23.7: `return;` in a vec4fixed fn yields (0,0,0,0).
                         self.emit_vec4_ret_zero();
                     }
-                    self.instrs.push(Instr::a(OP_PUSH_S8, 0));
-                    self.instrs.push(Instr::new(OP_RET_V));
+                    if f.ret == Some(VT::DD) {
+                        self.instrs.push(Instr::a(OP_PUSH_S8, 0));
+                        self.instrs.push(Instr::a(OP_PUSH_S8, 0));
+                        self.instrs.push(Instr::new(OP_RET_DD));
+                    } else {
+                        self.instrs.push(Instr::a(OP_PUSH_S8, 0));
+                        self.instrs.push(Instr::new(OP_RET_V));
+                    }
                 } else {
                     self.instrs.push(Instr::new(OP_RET));
                 }
@@ -1610,6 +1622,12 @@ impl<'a> Gen<'a> {
                 // v17 RETURN VALUES: evaluate, convert to the fn's inferred
                 // type, park it in the threadlocal ret register, pop frame.
                 let want = f.ret.expect("checker inferred a type for every valued fn");
+                if want == VT::DD {
+                    let evt = self.gen_expr(e, env, f, refs)?;
+                    debug_assert_eq!(evt, VT::DD, "checker guarantees dd returns carry dd");
+                    self.instrs.push(Instr::new(OP_RET_DD));
+                    return Ok(());
+                }
                 if matches!(want, VT::F64 | VT::I64 | VT::U64) {
                     // F4 ABI v3: the return register is one 64-bit cell.
                     let evt = self.gen_expr(e, env, f, refs)?;
@@ -3235,6 +3253,14 @@ impl<'a> Gen<'a> {
                         self.convert_to_dd(t);
                         return Ok(VT::DD);
                     }
+                    "fmaDD" => {
+                        for a in args.iter().take(3) {
+                            let t = self.gen_expr(a, env, f, refs)?;
+                            self.convert_to_dd(t);
+                        }
+                        self.instrs.push(Instr::new(OP_DD_FMA));
+                        return Ok(VT::DD);
+                    }
                     "sqrt" => {
                         let t = self.gen_expr(&args[0], env, f, refs)?;
                         if t == VT::DD {
@@ -4712,7 +4738,11 @@ impl<'a> Gen<'a> {
                             }
                             return Ok(VT::Vec4Fixed);
                         }
-                        self.instrs.push(Instr::new(OP_RET_GET));
+                        if target.ret == Some(VT::DD) {
+                            self.instrs.push(Instr::new(OP_RET_GET_DD));
+                        } else {
+                            self.instrs.push(Instr::new(OP_RET_GET));
+                        }
                         Ok(target.ret.ok_or_else(|| format!("internal: fn '{}' lost its return type", other))?)
                     }
                 }
@@ -4850,7 +4880,7 @@ fn instr_succs(code: &Code, pc: usize, lo: usize, hi: usize, out: &mut Vec<usize
     let ins = &code.instrs[pc];
     let (ka, kb, kc) = sig(ins.op);
     // unconditional ends: no fallthrough successor
-    let terminal = ins.op == OP_JMP || ins.op == OP_RET || ins.op == OP_RET_V || ins.op == OP_THROW;
+    let terminal = ins.op == OP_JMP || ins.op == OP_RET || ins.op == OP_RET_V || ins.op == OP_RET_DD || ins.op == OP_THROW;
     if !terminal {
         out.push(pc + 1);
     }

@@ -1811,6 +1811,28 @@ code  = 0xFE00
 form  = ["none", "none", "none"]
 tier  = "all"
 
+# F6 — Lane A extended window 0xFE20..0xFE3F. DD_FMA pops a, b, c (three dd
+# pairs, hi then lo each) and pushes one single-rounded fmaDD pair. RET_DD
+# returns a two-cell dd pair from a function (hi in ret_val, lo in the
+# vm-state tail ret_dd_lo); RET_GET_DD pushes that pair back in hi, lo order.
+[[opcode]]
+name  = "DD_FMA"
+code  = 0xFE20
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "RET_DD"
+code  = 0xFE21
+form  = ["none", "none", "none"]
+tier  = "all"
+
+[[opcode]]
+name  = "RET_GET_DD"
+code  = 0xFE22
+form  = ["none", "none", "none"]
+tier  = "all"
+
 # Slice 2 — liblila_sim deterministic simulation bridge. All extended
 # opcodes live above SHADOW_CASTERS in the 0xFE00 escape space, tier
 # "bridge" so AOT routes them through the interpreter's real VM dispatch.

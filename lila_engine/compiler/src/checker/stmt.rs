@@ -1392,6 +1392,9 @@ pub(crate) fn check_stmt(s: &Stmt, env: &mut FnEnv, f: &FnInfo, r: &CtxRefs) -> 
                 Some(VT::U64) if evt == VT::U64 => Ok(()),
                 Some(VT::U64) => Err(format!("line {}: fn '{}' returns u64 — every return expression must be u64 (u64 mixes with nothing); got {:?}",
                     crate::diag::cur_pos(), f.name, evt)),
+                Some(VT::DD) if evt == VT::DD => Ok(()),
+                Some(VT::DD) => Err(format!("line {}: fn '{}' returns dd — every return expression must be dd; got {:?}",
+                    crate::diag::cur_pos(), f.name, evt)),
                 // v23.7: vec4fixed returns are SUPPORTED the same way — the
                 // four Q24.8 lanes ride the hidden `__ret128` table (one
                 // 4-cell slot per vec4-returning fn): the return stores

@@ -437,6 +437,10 @@ uint64_t lila_f64_fmod(uint64_t a, uint64_t b);
  * builds link none of this. */
 typedef struct { uint64_t hi; uint64_t lo; } LilaDD;
 LilaDD   lila_dd_add(uint64_t ah, uint64_t al, uint64_t bh, uint64_t bl);
+/* F6: single-rounded dd FMA + two-cell dd return low register. */
+LilaDD   lila_dd_fma(uint64_t ah, uint64_t al, uint64_t bh, uint64_t bl, uint64_t ch, uint64_t cl);
+void     lila_ret_dd_lo_set(uint64_t v);
+uint64_t lila_ret_dd_lo_get(void);
 LilaDD   lila_dd_sub(uint64_t ah, uint64_t al, uint64_t bh, uint64_t bl);
 LilaDD   lila_dd_mul(uint64_t ah, uint64_t al, uint64_t bh, uint64_t bl);
 LilaDD   lila_dd_div(uint64_t ah, uint64_t al, uint64_t bh, uint64_t bl);

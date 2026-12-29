@@ -11,9 +11,14 @@
 //! `restore()` puts the host value back. `guard()` is the RAII form used at
 //! the engine entry points (`engine.frame`, `lila_init`, `lila_call_fn`).
 //!
-//! ARM64: the same lock on FPCR — FZ (bit 24) and FZ16 (bit 19) cleared,
-//! RMode (bits 22..23) set to 00 (RNE). Bits are packed into the same u32
-//! shape the x86 MXCSR functions return (the low 32 bits cover all of them).
+//! ARM64: the same policy on FPCR, which is a different register layout (the
+//! low 32 bits are NOT bit-compatible with MXCSR). The locked policy is:
+//!   * FZ (bit 24) = 0, FZ16 (bit 19) = 0  (subnormals preserved)
+//!   * RMode (bits 22..23) = 00            (RNE)
+//!   * DN (bit 25) = 1                     (default NaN = 0x7FC00000, canonical)
+//!   * AHP (bit 26) = 0, trap enables bits 8..12 and 15 = 0
+//! That matches the x86 X86_MXCSR_LOCKED = 0x1F80 policy (masks on, RNE, no
+//! FTZ/DAZ, no traps). See docs/ARM64_FP_AUDIT.md and scripts/test_v3.sh.
 //!
 //! WASM: not needed and not done. wasm32 has no FTZ/DAZ state — its float
 //! operations are IEEE-754 with subnormals preserved, so there is nothing to
@@ -37,11 +42,21 @@ pub const DAZ_BIT: u32 = 1 << 6;
 pub const MASK_BOTH: u32 = FTZ_BIT | DAZ_BIT;
 /// x86 MXCSR rounding-control bits (RC). RNE is 00.
 pub const ROUND_MASK: u32 = 0x6000;
-/// ARM64 FPCR: FZ16 (bit 19), RMode (bits 22..23), FZ (bit 24). RNE is 00.
+/// The audited x86-64 MXCSR value after lock(): exception masks on, RC=00,
+/// FTZ=0, DAZ=0. 0x1F80 is the power-on default and the lock's target.
+pub const X86_MXCSR_LOCKED: u32 = 0x1F80;
+/// ARM64 FPCR fields. RNE is RMode=00.
 pub const ARM_FZ16_BIT: u32 = 1 << 19;
 pub const ARM_RMODE_MASK: u32 = 0x00C0_0000;
 pub const ARM_FZ_BIT: u32 = 1 << 24;
-pub const ARM_MASK: u32 = ARM_FZ16_BIT | ARM_RMODE_MASK | ARM_FZ_BIT;
+pub const ARM_DN_BIT: u32 = 1 << 25; // default NaN (canonical 0x7FC00000)
+pub const ARM_AHP_BIT: u32 = 1 << 26; // alternative half-precision
+/// Trap enables: IOE(8) DZE(9) OFE(10) UFE(11) IXE(12) IDE(15).
+pub const ARM_TRAP_MASK: u32 = 0x0000_9F00;
+/// Bits lock() clears on ARM64: FZ, FZ16, RMode, AHP, trap enables.
+pub const ARM_CLEAR_MASK: u32 = ARM_FZ16_BIT | ARM_RMODE_MASK | ARM_FZ_BIT | ARM_AHP_BIT | ARM_TRAP_MASK;
+/// Bits isLocked() requires to be clear on ARM64.
+pub const ARM_MASK: u32 = ARM_CLEAR_MASK;
 
 var mx_in: u32 align(16) = 0;
 var mx_out: u32 align(16) = 0;
@@ -116,13 +131,25 @@ fn writeArm(v: u32) void {
     );
 }
 
+/// ARM64 locked FPCR value from a host value: clear FZ/FZ16/RMode/AHP/traps,
+/// set DN so every NaN result is the canonical default NaN 0x7FC00000.
+pub fn armLockedValue(old: u32) u32 {
+    return (old & ~ARM_CLEAR_MASK) | ARM_DN_BIT;
+}
+
+/// True when an ARM64 FPCR value satisfies the locked policy.
+pub fn armValueLocked(v: u32) bool {
+    return (v & ARM_CLEAR_MASK) == 0 and (v & ARM_DN_BIT) != 0;
+}
+
 /// Clear FTZ/DAZ and force RNE. Idempotent; returns the previous value for
-/// restore(). On ARM64 clears FZ/FZ16 and forces RMode=00.
+/// restore(). On ARM64 applies armLockedValue (FZ/FZ16/RMode/AHP/traps clear,
+/// DN set).
 pub fn lock() Saved {
     if (!applicable()) return .{ .applicable = false, .old = 0 };
     const old = bits();
     const cleared = old & ~MASK_BOTH; // fp_rules pins this exact clear (FTZ|DAZ)
-    const locked = if (comptime isArm()) old & ~ARM_MASK else cleared & ~ROUND_MASK;
+    const locked = if (comptime isArm()) armLockedValue(old) else cleared & ~ROUND_MASK;
     write(locked);
     return .{ .applicable = true, .old = old };
 }
@@ -143,7 +170,7 @@ pub fn restore(s: Saved) void {
 pub fn isLocked() bool {
     if (!applicable()) return true; // nothing to lock
     const v = bits();
-    if (comptime isArm()) return (v & ARM_MASK) == 0;
+    if (comptime isArm()) return armValueLocked(v);
     return (v & (MASK_BOTH | ROUND_MASK)) == 0;
 }
 
@@ -152,7 +179,8 @@ pub fn isLocked() bool {
 /// and assert that the differential test catches the resulting mismatches.
 pub fn testOnlySetFtz(on: bool) void {
     if (!applicable()) return;
-    const v = if (on) bits() | MASK_BOTH else bits() & ~MASK_BOTH;
+    const mask: u32 = if (comptime isArm()) ARM_FZ_BIT else MASK_BOTH;
+    const v = if (on) bits() | mask else bits() & ~mask;
     write(v);
 }
 

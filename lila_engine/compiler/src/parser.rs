@@ -801,6 +801,7 @@ impl Parser {
             // stored as the same native binary32 lane
             "sector_f32" => Ok(Ty::F32),
             "f64" => Ok(Ty::F64), // v23 TIER-1: marks the fn/type as Tier-1
+            "dd" => Ok(Ty::DD),   // F6: double-double params/returns
             // v54 (P26.4 rung 2): the 64-bit integer scalars. WIDE types —
             // two stack cells, 64-bit field windows, strict arithmetic.
             // The explicit literal arms sit BEFORE the u<N>/s<N> width

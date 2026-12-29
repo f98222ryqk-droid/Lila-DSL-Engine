@@ -1,0 +1,30 @@
+// F6 dd source boundary probe: one dd param, two dd params, dd return,
+// wrapper pass-through, and a dd return feeding an fmaDD chain.
+game { title: "F6PROBE"  width: 64  height: 64  wrap: false }
+global { done: fixed = 0.0 }
+
+fn one(x: dd) { return x; }
+fn two(x: dd, y: dd) { return x + y; }
+fn wrap(x: dd, y: dd) { return two(one(x), one(y)); }
+fn fma_dd(x: dd, y: dd, z: dd) { return fmaDD(x, y, z); }
+fn chain(x: dd, y: dd, z: dd) {
+    return fmaDD(fma_dd(x, y, z), x, y);
+}
+
+fn init() { }
+fn update() {
+    if (done == 0.0) {
+        done = 1.0;
+        let eps = 1.0d / 9007199254740992.0d;
+        let zero = 0.0d;
+        let a = dd(1.25d) + dd(eps);
+        let b = dd(zero - 0.75d) + dd(zero - eps * 0.3d);
+        let c = dd(2.5d) + dd(eps * 0.5d);
+        print(one(a));
+        print(two(a, b));
+        print(wrap(a, b));
+        print(fma_dd(a, b, c));
+        print(chain(a, b, c));
+    }
+}
+fn draw() { }
