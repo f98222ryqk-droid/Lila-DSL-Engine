@@ -2197,10 +2197,12 @@ function unlockAudio() {
 
 // ---------------------------------------------------------------- sim loop
 let last = 0, acc = 0, frames = 0, fpsT = 0, fpsN = 0;
+let gateFreeze = false;   // C5 offline gate: stop the rAF render loop while reading frames
 const sparkData = new Float32Array(120);
 let sparkN = 0;
 function loop(t) {
   requestAnimationFrame(loop);
+  if (gateFreeze) return;
   if (last === 0) last = t;
   acc += Math.min((t - last) / 1000, 5 * TICK);
   last = t;
@@ -4890,6 +4892,610 @@ function pakDeriveCellsMulti(mesh, atlas, grid) {
   return { step: grid.step, ncells: grid.ncells, uvStep: grid.uvStep, cellColor };
 }
 
+// ---------------------------------------------------------------- C5 WebGPU backend
+// The browser's second real GPU arm: the same 14-byte stream and the same
+// render-knob contract as renderStreamGL(), implemented with navigator.gpu
+// and WGSL. It is offscreen (no canvas swap needed for parity readback) and
+// is selected in gate mode with &c5=1; the normal editor keeps WebGL2 today.
+const GPU_W = 512, GPU_H = 512;
+const GPU_BAYER = `
+fn bayer(i: i32) -> i32 {
+  var t = array<i32, 16>(0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+  return t[i & 15];
+}
+`;
+const GPU_WGSL_SKY = `
+struct SkyU { mode: i32, dither: i32 };
+@group(0) @binding(0) var u_sky: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> SU: SkyU;
+${GPU_BAYER}
+@vertex
+fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+  var p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+  return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment
+fn fs_sky(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+  let px = i32(floor(fc.x));
+  let py = i32(floor(fc.y));
+  var c = vec3<f32>(0.0);
+  if (SU.mode == 1) {
+    let row = textureLoad(u_sky, vec2<i32>(py, 0), 0);
+    var bo = 0;
+    if (SU.dither != 0) { bo = bayer((px & 3) | ((py & 3) << 2)) * 16 - 120; }
+    c = vec3<f32>(
+      floor((row.r * 256.0 + f32(bo) + 128.0) / 256.0),
+      floor((row.g * 256.0 + f32(bo) + 128.0) / 256.0),
+      floor((row.b * 256.0 + f32(bo) + 128.0) / 256.0)) / 255.0;
+  } else {
+    var v = 8;
+    if ((px & 64) == (py & 64)) { v = 12; }
+    c = vec3<f32>(f32(v), f32(v + 2), f32(v + 10)) / 255.0;
+  }
+  return vec4<f32>(c, 1.0);
+}`;
+const GPU_WGSL_TRI_L = `
+struct TriU { zmap: f32, dither: i32, add: i32, pad: i32 };
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) col: vec4<f32>,
+  @location(1) @interpolate(flat) pat: f32,
+  @location(2) @interpolate(flat) grad: f32,
+};
+@group(0) @binding(0) var u_src: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> TU: TriU;
+${GPU_BAYER}
+fn shr8(v: vec3<u32>) -> vec3<u32> {
+  return vec3<u32>(v.x >> 8u, v.y >> 8u, v.z >> 8u);
+}
+@vertex
+fn vs_tri(@location(0) a_pos: vec2<f32>, @location(1) a_col: vec4<f32>,
+          @location(2) a_zpg: vec3<f32>) -> VOut {
+  var o: VOut;
+  let zw = mix(0.0, a_zpg.x / 4096.0, TU.zmap);
+  o.pos = vec4<f32>(a_pos.x * (2.0 / 512.0) - 1.0,
+                   1.0 - a_pos.y * (2.0 / 512.0), zw, 1.0);
+  o.col = a_col;
+  o.pat = a_zpg.y;
+  o.grad = a_zpg.z;
+  return o;
+}
+@fragment
+fn fs_tri_l(in: VOut) -> @location(0) vec4<f32> {
+  let px = i32(floor(in.pos.x));
+  let py = i32(floor(in.pos.y));
+  var srcf = in.col.rgb;
+  if (in.grad != 0.0) {
+    var bo = 0;
+    if (TU.dither != 0) { bo = bayer((px & 3) | ((py & 3) << 2)) * 4096 - 30720; }
+    srcf = floor(srcf + vec3<f32>(f32(bo) / 65536.0) + vec3<f32>(0.5));
+  } else {
+    srcf = floor(srcf + vec3<f32>(0.5));
+  }
+  if (in.pat == 2.0) {
+    let h = (px * 7 + py * 13) & 7;
+    if (h < 4) { srcf = floor(srcf * 0.4375); }
+  }
+  let scf = clamp(srcf, vec3<f32>(0.0), vec3<f32>(255.0));
+  let sc = vec3<u32>(u32(scf.r), u32(scf.g), u32(scf.b));
+  let a = u32(clamp(i32(floor(in.col.a + 0.5)), 0, 255));
+  let dst = textureLoad(u_src, vec2<i32>(px, py), 0);
+  let dbf = floor(dst.rgb * 255.0 + 0.5);
+  let db = vec3<u32>(u32(dbf.r), u32(dbf.g), u32(dbf.b));
+  var dth = 0;
+  if (TU.dither != 0) { dth = bayer((px & 3) | ((py & 3) << 2)) * 16 - 120; }
+  let rd = vec3<u32>(u32(128 + dth));
+  var oc = db;
+  if (TU.add != 0) {
+    if (TU.dither != 0) {
+      oc = min(db + shr8(sc * a + rd), vec3<u32>(255u));
+    } else {
+      oc = min(db + shr8(sc * a), vec3<u32>(255u));
+    }
+  } else if (a == 255u) {
+    oc = sc;
+  } else if (a > 0u) {
+    let na = 256u - a;
+    oc = shr8(sc * a + db * vec3<u32>(na) + rd);
+  } else {
+    oc = db;
+  }
+  return vec4<f32>(vec3<f32>(oc) / 255.0, dst.a);
+}`;
+const GPU_WGSL_TRI_G = `
+struct TriU { zmap: f32, dither: i32, add: i32, pad: i32 };
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) col: vec4<f32>,
+  @location(1) @interpolate(flat) pat: f32,
+  @location(2) @interpolate(flat) grad: f32,
+};
+@group(0) @binding(0) var u_src: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> TU: TriU;
+@group(0) @binding(2) var u_s2l: texture_2d<u32>;
+@group(0) @binding(3) var u_l2s: texture_2d<u32>;
+${GPU_BAYER}
+fn shr8(v: vec3<u32>) -> vec3<u32> {
+  return vec3<u32>(v.x >> 8u, v.y >> 8u, v.z >> 8u);
+}
+fn s2l(c: u32) -> u32 { return textureLoad(u_s2l, vec2<i32>(i32(c), 0), 0).r; }
+fn l2s(i_in: i32) -> u32 {
+  let i = clamp(i_in, 0, 65535);
+  return textureLoad(u_l2s, vec2<i32>(i & 255, i >> 8), 0).r;
+}
+@vertex
+fn vs_tri(@location(0) a_pos: vec2<f32>, @location(1) a_col: vec4<f32>,
+          @location(2) a_zpg: vec3<f32>) -> VOut {
+  var o: VOut;
+  let zw = mix(0.0, a_zpg.x / 4096.0, TU.zmap);
+  o.pos = vec4<f32>(a_pos.x * (2.0 / 512.0) - 1.0,
+                   1.0 - a_pos.y * (2.0 / 512.0), zw, 1.0);
+  o.col = a_col;
+  o.pat = a_zpg.y;
+  o.grad = a_zpg.z;
+  return o;
+}
+@fragment
+fn fs_tri_g(in: VOut) -> @location(0) vec4<f32> {
+  let px = i32(floor(in.pos.x));
+  let py = i32(floor(in.pos.y));
+  var bo = 0;
+  if (TU.dither != 0 && in.grad != 0.0) {
+    bo = bayer((px & 3) | ((py & 3) << 2)) * 4096 - 30720;
+  }
+  let enc = floor(in.col.rgb + vec3<f32>(f32(bo) / 65536.0) + vec3<f32>(0.5));
+  var code = vec3<u32>(l2s(i32(enc.r)), l2s(i32(enc.g)), l2s(i32(enc.b)));
+  let a = i32(clamp(i32(floor(in.col.a + 0.5)), 0, 255));
+  if (in.pat == 2.0) {
+    let h = (px * 7 + py * 13) & 7;
+    if (h < 4) {
+      code = vec3<u32>(l2s(i32((s2l(code.r) * 112u) >> 8u)),
+                       l2s(i32((s2l(code.g) * 112u) >> 8u)),
+                       l2s(i32((s2l(code.b) * 112u) >> 8u)));
+    }
+  }
+  let dst = textureLoad(u_src, vec2<i32>(px, py), 0);
+  let dbf = floor(dst.rgb * 255.0 + 0.5);
+  let db = vec3<u32>(u32(dbf.r), u32(dbf.g), u32(dbf.b));
+  let sl = vec3<u32>(s2l(code.r), s2l(code.g), s2l(code.b));
+  let dl = vec3<u32>(s2l(db.r), s2l(db.g), s2l(db.b));
+  var dth = 0;
+  if (TU.dither != 0) { dth = bayer((px & 3) | ((py & 3) << 2)) * 16 - 120; }
+  var oc = db;
+  if (TU.add != 0) {
+    oc = vec3<u32>(l2s(i32(dl.r + ((sl.r * u32(a)) >> 8u)) + dth),
+                   l2s(i32(dl.g + ((sl.g * u32(a)) >> 8u)) + dth),
+                   l2s(i32(dl.b + ((sl.b * u32(a)) >> 8u)) + dth));
+  } else if (a == 255) {
+    oc = code;
+  } else if (a > 0) {
+    let na = 256u - u32(a);
+    let acc = shr8(sl * u32(a) + dl * vec3<u32>(na) + vec3<u32>(128u));
+    oc = vec3<u32>(l2s(i32(acc.r) + dth), l2s(i32(acc.g) + dth), l2s(i32(acc.b) + dth));
+  } else {
+    oc = db;
+  }
+  return vec4<f32>(vec3<f32>(oc) / 255.0, dst.a);
+}`;
+const GPU_WGSL_POST = `
+struct PostU { vig: i32 };
+@group(0) @binding(0) var u_fb: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> PU: PostU;
+@vertex
+fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+  var p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+  return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment
+fn fs_post(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+  let px = i32(floor(fc.x));
+  let py = i32(floor(fc.y));
+  var c = textureLoad(u_fb, vec2<i32>(px, py), 0);
+  if (PU.vig != 0) {
+    let dx = px - 256;
+    let dy = py - 256;
+    let r2 = dx * dx + dy * dy;
+    let f = 256 - ((r2 * 90) / 131072);
+    c = vec4<f32>(floor(floor(c.rgb * 255.0 + 0.5) * f32(f) / 256.0) / 255.0, c.a);
+  }
+  return c;
+}`;
+let gpuDevice = null, gpuRes = null, gpuVerts = null;
+const gpuTris = [];
+const gpuErrors = [];
+
+function gpuMakeTexture(dev, w, h, format, usage) {
+  return dev.createTexture({ size: [w, h, 1], format, usage });
+}
+
+async function gpuInit() {
+  if (gpuRes) return gpuRes.adapter;
+  if (!navigator.gpu) throw new Error("navigator.gpu is unavailable");
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error("navigator.gpu.requestAdapter() returned null");
+  const dev = await adapter.requestDevice();
+  gpuDevice = dev;
+  dev.addEventListener("uncapturederror", (ev) => {
+    gpuErrors.push(ev.error && ev.error.message ? ev.error.message : String(ev.error));
+  });
+  dev.pushErrorScope("validation");
+  const mod = async (name, code) => {
+    const m = dev.createShaderModule({ label: name, code });
+    const info = await m.getCompilationInfo();
+    const errs = info.messages.filter((x) => x.type === "error");
+    if (errs.length) throw new Error(name + " WGSL: " + errs.map((e) => `${e.lineNum}:${e.linePos} ${e.message}`).join("; "));
+    return m;
+  };
+  const mSky = await mod("sky", GPU_WGSL_SKY);
+  const mTriL = await mod("tri_l", GPU_WGSL_TRI_L);
+  const mTriG = await mod("tri_g", GPU_WGSL_TRI_G);
+  const mPost = await mod("post", GPU_WGSL_POST);
+  const F = "rgba8unorm";
+  const colorUsage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING |
+                     GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
+  const mk = () => {
+    const t = gpuMakeTexture(dev, GPU_W, GPU_H, F, colorUsage);
+    return { tex: t, view: t.createView() };
+  };
+  const A = mk(), B = mk();
+  const skyt = gpuMakeTexture(dev, GPU_H, 1, "rgba32float", GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST);
+  dev.queue.writeTexture({ texture: skyt }, glSkyRows(),
+    { offset: 0, bytesPerRow: GPU_H * 16, rowsPerImage: 1 }, { width: GPU_H, height: 1, depthOrArrayLayers: 1 });
+  const s2l = new Uint16Array(256), l2s = new Uint8Array(65536);
+  for (let i = 0; i < 256; i++) {
+    const s = i / 255;
+    const lin = s <= 0.04045 ? s / 12.92 : Math.exp(2.4 * Math.log((s + 0.055) / 1.055));
+    s2l[i] = Math.max(0, Math.min(65535, Math.round(lin * 65535)));
+  }
+  for (let i = 0; i < 65536; i++) {
+    const lin = i / 65535;
+    const s = lin <= 0.0031308 ? lin * 12.92 : 1.055 * Math.exp(Math.log(lin) / 2.4) - 0.055;
+    l2s[i] = Math.max(0, Math.min(255, Math.round(s * 255)));
+  }
+  for (let c = 0; c < 256; c++) if (l2s[s2l[c]] !== c) throw new Error("GPU gamma LUT round-trip broke at " + c);
+  const s2lTex = gpuMakeTexture(dev, 256, 1, "r16uint", GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST);
+  const l2sTex = gpuMakeTexture(dev, 256, 256, "r8uint", GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST);
+  dev.queue.writeTexture({ texture: s2lTex }, s2l,
+    { offset: 0, bytesPerRow: 512, rowsPerImage: 1 }, { width: 256, height: 1, depthOrArrayLayers: 1 });
+  dev.queue.writeTexture({ texture: l2sTex }, l2s,
+    { offset: 0, bytesPerRow: 256, rowsPerImage: 256 }, { width: 256, height: 256, depthOrArrayLayers: 1 });
+  const depth = gpuMakeTexture(dev, GPU_W, GPU_H, "depth24plus", GPUTextureUsage.RENDER_ATTACHMENT);
+  const postTex = gpuMakeTexture(dev, GPU_W, GPU_H, F, GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC);
+  const target = [{ format: F }];
+  const skyPipe = await dev.createRenderPipelineAsync({
+    layout: "auto",
+    vertex: { module: mSky, entryPoint: "vs_full" },
+    fragment: { module: mSky, entryPoint: "fs_sky", targets: target },
+    primitive: { topology: "triangle-list" },
+    depthStencil: { format: "depth24plus", depthWriteEnabled: false, depthCompare: "always" },
+  });
+  const postPipe = await dev.createRenderPipelineAsync({
+    layout: "auto",
+    vertex: { module: mPost, entryPoint: "vs_full" },
+    fragment: { module: mPost, entryPoint: "fs_post", targets: target },
+    primitive: { topology: "triangle-list" },
+  });
+  const vb = { arrayStride: 36, attributes: [
+    { shaderLocation: 0, offset: 0, format: "float32x2" },
+    { shaderLocation: 1, offset: 8, format: "float32x4" },
+    { shaderLocation: 2, offset: 24, format: "float32x3" },
+  ] };
+  const pipes = {};
+  for (const arm of ["L", "G"]) {
+    const module = arm === "L" ? mTriL : mTriG;
+    for (const key of ["n", "zw", "za"]) {
+      const depthStencil = key === "n"
+        ? { format: "depth24plus", depthWriteEnabled: false, depthCompare: "always" }
+        : key === "zw"
+          ? { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" }
+          : { format: "depth24plus", depthWriteEnabled: false, depthCompare: "less" };
+      pipes[arm + key] = await dev.createRenderPipelineAsync({
+        layout: "auto",
+        vertex: { module, entryPoint: "vs_tri", buffers: [vb] },
+        fragment: { module, entryPoint: arm === "L" ? "fs_tri_l" : "fs_tri_g", targets: target },
+        primitive: { topology: "triangle-list" },
+        depthStencil,
+      });
+    }
+  }
+  const err = await dev.popErrorScope();
+  if (err) throw new Error("WebGPU init validation: " + err.message);
+  gpuRes = {
+    adapter: { vendor: adapter.info ? adapter.info.vendor : "", architecture: adapter.info ? adapter.info.architecture : "",
+               device: adapter.info ? adapter.info.device : "", description: adapter.info ? adapter.info.description : "",
+               fallback: !!adapter.isFallbackAdapter },
+    A, B, depth, depthView: depth.createView(), postTex, postView: postTex.createView(),
+    skyView: skyt.createView(), s2lView: s2lTex.createView(), l2sView: l2sTex.createView(),
+    skyPipe, postPipe, pipes,
+  };
+  return gpuRes.adapter;
+}
+
+function gpuUniform(vals) {
+  const dev = gpuDevice;
+  const buf = dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const ab = new ArrayBuffer(16);
+  const dv = new DataView(ab);
+  for (let i = 0; i < vals.length; i++) {
+    if (vals[i].t === "f") dv.setFloat32(i * 4, vals[i].v, true);
+    else dv.setInt32(i * 4, vals[i].v, true);
+  }
+  dev.queue.writeBuffer(buf, 0, ab);
+  return buf;
+}
+
+function gpuBind(pipe, entries) {
+  return gpuDevice.createBindGroup({
+    layout: pipe.getBindGroupLayout(0),
+    entries: entries.map((e) => e.tex
+      ? { binding: e.binding, resource: e.tex }
+      : { binding: e.binding, resource: { buffer: e.buf, size: 16 } }),
+  });
+}
+
+async function renderStreamGPU() {
+  const R = gpuRes, dev = gpuDevice;
+  const knobs = ex.lila_render_knobs ? ex.lila_render_knobs() : 0;
+  const zmode = (knobs & 1) !== 0, dusk = (knobs & 2) !== 0, dith = (knobs & 4) !== 0,
+        vig = (knobs & 8) !== 0, gamma = (knobs & 16) !== 0;
+  let n = ex.lila_stream_count();
+  n -= n % 3;
+  if (n > capVerts) n = capVerts - (capVerts % 3);
+  if (!gpuVerts || gpuVerts.length < capVerts * 9) gpuVerts = new Float32Array(capVerts * 9);
+  const V = gpuVerts;
+  gpuTris.length = 0;
+  for (let i = 0; i < n; i += 3) {
+    const t0 = dvGetU16(ex.lila_stream_ptr() + i * 14 + 12);
+    const tPat = (t0 >> 1) & 3;
+    const rAdd = t0 & 1, rZf = zmode ? ((t0 >> 3) & 1) : 0;
+    const dv = new DataView(mem.buffer, ex.lila_stream_ptr(), n * 14);
+    let c0 = dv.getUint32(i * 14 + 8, true), c1 = dv.getUint32((i + 1) * 14 + 8, true),
+        c2 = dv.getUint32((i + 2) * 14 + 8, true);
+    const grad = (c0 !== c1 || c1 !== c2) ? 1 : 0;
+    const tri = { first: i, add: rAdd, zf: rZf, blend: rAdd, box: null };
+    let tminx = 1e9, tminy = 1e9, tmaxx = -1e9, tmaxy = -1e9;
+    for (let k = 0; k < 3; k++) {
+      const o = (i + k) * 14, v = (i + k) * 9;
+      V[v] = dv.getInt16(o, true);
+      V[v + 1] = dv.getInt16(o + 2, true);
+      const rgba = dv.getUint32(o + 8, true);
+      if (gamma) {
+        V[v + 2] = S2L_LUT[(rgba >>> 24) & 255];
+        V[v + 3] = S2L_LUT[(rgba >>> 16) & 255];
+        V[v + 4] = S2L_LUT[(rgba >>> 8) & 255];
+      } else {
+        V[v + 2] = (rgba >>> 24) & 255; V[v + 3] = (rgba >>> 16) & 255;
+        V[v + 4] = (rgba >>> 8) & 255;
+      }
+      const va = rgba & 255;
+      V[v + 5] = va;
+      if (!rAdd && va !== 255) tri.blend = true;
+      if (V[v] < tminx) tminx = V[v]; if (V[v] > tmaxx) tmaxx = V[v];
+      if (V[v + 1] < tminy) tminy = V[v + 1]; if (V[v + 1] > tmaxy) tmaxy = V[v + 1];
+      V[v + 6] = (dv.getUint16(o + 12, true) >> 4) & 4095;
+      V[v + 7] = tPat;
+      V[v + 8] = grad;
+    }
+    tri.box = [tminx, tminy, tmaxx, tmaxy];
+    gpuTris.push(tri);
+  }
+  const vbuf = dev.createBuffer({ size: Math.max(1, n * 9 * 4), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  if (n > 0) dev.queue.writeBuffer(vbuf, 0, V.buffer, V.byteOffset, n * 9 * 4);
+  const enc = dev.createCommandEncoder();
+  // pass 1: sky / checker; clears depth when zmode (the shared depth surface)
+  {
+    const su = gpuUniform([{ t: "i", v: dusk ? 1 : 0 }, { t: "i", v: dith ? 1 : 0 }]);
+    const bg = gpuBind(R.skyPipe, [{ binding: 0, tex: R.skyView }, { binding: 1, buf: su }]);
+    const p = enc.beginRenderPass({
+      colorAttachments: [{ view: R.A.view, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: "clear", storeOp: "store" }],
+      depthStencilAttachment: { view: R.depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
+    });
+    p.setPipeline(R.skyPipe); p.setBindGroup(0, bg); p.draw(3, 1, 0, 0); p.end();
+  }
+  let ppCur = 0;
+  const drawTri = (batch, arm) => {
+    const cur = ppCur ? R.B : R.A, other = ppCur ? R.A : R.B;
+    const key = batch.zf ? (batch.add ? "za" : "zw") : "n";
+    const pipe = R.pipes[arm + key];
+    const src = batch.blend ? cur : other;
+    if (batch.blend) enc.copyTextureToTexture({ texture: cur.tex }, { texture: other.tex }, [GPU_W, GPU_H, 1]);
+    const dst = batch.blend ? other : cur;
+    const tu = gpuUniform([{ t: "f", v: batch.zf ? 1 : 0 }, { t: "i", v: dith ? 1 : 0 },
+                           { t: "i", v: batch.add ? 1 : 0 }, { t: "i", v: 0 }]);
+    const entries = [{ binding: 0, tex: src.view }, { binding: 1, buf: tu }];
+    if (arm === "G") entries.push({ binding: 2, tex: R.s2lView }, { binding: 3, tex: R.l2sView });
+    const bg = gpuBind(pipe, entries);
+    const p = enc.beginRenderPass({
+      colorAttachments: [{ view: dst.view, loadOp: "load", storeOp: "store" }],
+      depthStencilAttachment: { view: R.depthView, depthLoadOp: "load", depthStoreOp: "store" },
+    });
+    p.setPipeline(pipe); p.setBindGroup(0, bg); p.setVertexBuffer(0, vbuf);
+    p.draw(batch.count, 1, batch.first, 0); p.end();
+    if (batch.blend) ppCur ^= 1;
+  };
+  if (n > 0) {
+    const arm = gamma ? "G" : "L";
+    let batch = null;
+    const flush = () => { if (batch) { drawTri(batch, arm); batch = null; } };
+    for (const t of gpuTris) {
+      if (!t.blend) {
+        flush();
+        drawTri({ first: t.first, count: 3, add: t.add, zf: t.zf, blend: false }, arm);
+        continue;
+      }
+      if (batch && batch.add === t.add && batch.zf === t.zf &&
+          batch.boxes.every(b => t.box[0] > b[2] || t.box[2] < b[0] ||
+                               t.box[1] > b[3] || t.box[3] < b[1])) {
+        batch.count += 3; batch.boxes.push(t.box);
+      } else {
+        flush();
+        batch = { first: t.first, count: 3, add: t.add, zf: t.zf, blend: true, boxes: [t.box] };
+      }
+    }
+    flush();
+  }
+  // pass 3: post (copy or vignette) into the readback target
+  {
+    const pu = gpuUniform([{ t: "i", v: vig ? 1 : 0 }]);
+    const fb = ppCur ? R.B.view : R.A.view;
+    const bg = gpuBind(R.postPipe, [{ binding: 0, tex: fb }, { binding: 1, buf: pu }]);
+    const p = enc.beginRenderPass({
+      colorAttachments: [{ view: R.postView, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: "clear", storeOp: "store" }],
+    });
+    p.setPipeline(R.postPipe); p.setBindGroup(0, bg); p.draw(3, 1, 0, 0); p.end();
+  }
+  const readBuf = dev.createBuffer({ size: GPU_W * GPU_H * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  enc.copyTextureToBuffer({ texture: R.postTex },
+    { buffer: readBuf, bytesPerRow: GPU_W * 4, rowsPerImage: GPU_H },
+    { width: GPU_W, height: GPU_H, depthOrArrayLayers: 1 });
+  dev.queue.submit([enc.finish()]);
+  await dev.queue.onSubmittedWorkDone();
+  if (gpuErrors.length) throw new Error("WebGPU validation: " + gpuErrors.join("; "));
+  await readBuf.mapAsync(GPUMapMode.READ);
+  const out = new Uint8Array(readBuf.getMappedRange()).slice();
+  readBuf.unmap();
+  readBuf.destroy(); vbuf.destroy();
+  return out;
+}
+
+function dvGetU16(addr) {
+  return new DataView(mem.buffer, addr, 2).getUint16(0, true);
+}
+
+async function runC5Gate(q, J, out) {
+  const frameN = +q.get("frame") || 1;
+  const knobs = +(q.get("knobs") || 0);
+  const cfg = q.get("cfg") || "";
+  const tol = +(q.get("tol") || 0);
+  try {
+    gateFreeze = true;
+    if (!glInit()) throw new Error("webgl2 unavailable — C5 parity requires the WebGL path");
+    const cart = new Uint8Array(await (await fetch("gate/" + q.get("gate") + ".libyte?t=" + Date.now())).arrayBuffer());
+    await bootEngine(cart);
+    if (!ex) throw new Error("engine boot failed");
+    running = false; paused = true;   // freeze the rAF loop for offline frames
+    for (let b = 0; b < 5; b++) ex.lila_set_render_knob(b, (knobs >> b) & 1);
+    J.knobs = ex.lila_render_knobs();
+    if (J.knobs !== (knobs & 31)) throw new Error("knob readback " + J.knobs + " != " + (knobs & 31));
+    for (let f = 0; f < frameN; f++) { ex.lila_input_set(0); ex.lila_frame(); }
+    J.frame = new DataView(ex.memory.buffer).getUint32(memBase + 4, true);
+    if (J.frame !== frameN) throw new Error("frame race: " + J.frame + " != " + frameN);
+    J.stream = ex.lila_stream_count();
+    if (J.stream < +(q.get("minstream") || 1)) throw new Error("stream vacuous: " + J.stream + " verts");
+    J.hash = (ex.lila_state_hash() & 0xffffffffffffffffn).toString(16);
+    // WebGL2 path (unchanged editor renderer)
+    renderStreamGL();
+    const glpx = new Uint8Array(512 * 512 * 4);
+    gl.readPixels(0, 0, 512, 512, gl.RGBA, gl.UNSIGNED_BYTE, glpx);
+    gl.finish();
+    // WebGPU path (native navigator.gpu + WGSL)
+    J.adapter = await gpuInit();
+    J.renderer = "webgpu";
+    const gpupx = await renderStreamGPU();
+    let glUniform = true, gpuUniform = true;
+    for (let i = 4; i < glpx.length; i += 4) {
+      if (glpx[i] !== glpx[0] || glpx[i + 1] !== glpx[1] || glpx[i + 2] !== glpx[2]) glUniform = false;
+      if (gpupx[i] !== gpupx[0] || gpupx[i + 1] !== gpupx[1] || gpupx[i + 2] !== gpupx[2]) gpuUniform = false;
+      if (!glUniform && !gpuUniform) break;
+    }
+    if (glUniform) throw new Error("WebGL readback uniform — nothing drew");
+    if (gpuUniform) throw new Error("WebGPU readback uniform — nothing drew");
+    let hGL = 0xcbf29ce484222325n, hGPU = 0xcbf29ce484222325n;
+    let maxDiff = 0, diffCount = 0, worstAt = null, withinTol = 0;
+    for (let y = 0; y < 512; y++) for (let x = 0; x < 512; x++) {
+      const gi = ((511 - y) * 512 + x) * 4, ui = (y * 512 + x) * 4;
+      const dr = Math.abs(glpx[gi] - gpupx[ui]),
+            dg = Math.abs(glpx[gi + 1] - gpupx[ui + 1]),
+            db = Math.abs(glpx[gi + 2] - gpupx[ui + 2]);
+      const d = Math.max(dr, dg, db);
+      if (d > tol) { diffCount++; if (d > maxDiff) { maxDiff = d; worstAt = [x, y]; } }
+      else { withinTol++; if (d > maxDiff) { maxDiff = d; worstAt = [x, y]; } }
+      hGL ^= BigInt(glpx[gi] | (glpx[gi + 1] << 8) | (glpx[gi + 2] << 16));
+      hGL = (hGL * 0x100000001b3n) & 0xffffffffffffffffn;
+      hGPU ^= BigInt(gpupx[ui] | (gpupx[ui + 1] << 8) | (gpupx[ui + 2] << 16));
+      hGPU = (hGPU * 0x100000001b3n) & 0xffffffffffffffffn;
+    }
+    J.glPixelHash = hGL.toString(16);
+    J.gpuPixelHash = hGPU.toString(16);
+    J.pixelHash = J.gpuPixelHash;
+    J.maxDiff = maxDiff; J.worstAt = worstAt; J.tol = tol; J.diffCount = diffCount;
+    J.parityPixels = diffCount === 0;
+    if (diffCount > 0) { J.fail++; J.parityError = diffCount + " pixels above tolerance " + tol + " (max " + maxDiff + " at " + JSON.stringify(worstAt) + ")"; }
+  } catch (e) { J.fail++; J.error = String(e); }
+  out(J);
+}
+
+async function runC5Suite(q, J, out) {
+  const tol = +(q.get("tol") || 1);
+  const suite = [["A_f1", 0, 1], ["B_f1", 1, 1], ["C_f1", 14, 1], ["E_f1", 16, 1],
+                 ["F_f1", 30, 1], ["A_f4", 0, 4], ["E_f4", 16, 4]];
+  try {
+    gateFreeze = true;
+    if (!glInit()) throw new Error("webgl2 unavailable — C5 parity requires the WebGL path");
+    const cart = new Uint8Array(await (await fetch("gate/" + q.get("gate") + ".libyte?t=" + Date.now())).arrayBuffer());
+    await bootEngine(cart);
+    if (!ex) throw new Error("engine boot failed");
+    running = false; paused = true;
+    J.adapter = await gpuInit();
+    J.renderer = "webgpu";
+    J.tol = tol;
+    J.results = [];
+    for (const [cfg, knobs, frame] of suite) {
+      // a fresh engine per config: zbuf3d (knob bit 0) is stream-content,
+      // so the knob must be set before the frame loop, exactly like the
+      // existing single-config gate.
+      await bootEngine(cart);
+      if (!ex) throw new Error(cfg + ": engine boot failed");
+      running = false; paused = true;
+      for (let b = 0; b < 5; b++) ex.lila_set_render_knob(b, (knobs >> b) & 1);
+      const k = ex.lila_render_knobs();
+      if (k !== (knobs & 31)) throw new Error(cfg + ": knob readback " + k + " != " + (knobs & 31));
+      for (let f = 0; f < frame; f++) { ex.lila_input_set(0); ex.lila_frame(); }
+      const gotFrame = new DataView(ex.memory.buffer).getUint32(memBase + 4, true);
+      if (gotFrame !== frame) throw new Error(cfg + ": frame race " + gotFrame + " != " + frame);
+      const stream = ex.lila_stream_count();
+      if (stream < 300) throw new Error(cfg + ": stream vacuous: " + stream + " verts");
+      const hash = (ex.lila_state_hash() & 0xffffffffffffffffn).toString(16);
+      renderStreamGL();
+      const glpx = new Uint8Array(512 * 512 * 4);
+      gl.readPixels(0, 0, 512, 512, gl.RGBA, gl.UNSIGNED_BYTE, glpx);
+      gl.finish();
+      const gpupx = await renderStreamGPU();
+      let glUniform = true, gpuUniform = true;
+      for (let i = 4; i < glpx.length; i += 4) {
+        if (glpx[i] !== glpx[0] || glpx[i + 1] !== glpx[1] || glpx[i + 2] !== glpx[2]) glUniform = false;
+        if (gpupx[i] !== gpupx[0] || gpupx[i + 1] !== gpupx[1] || gpupx[i + 2] !== gpupx[2]) gpuUniform = false;
+        if (!glUniform && !gpuUniform) break;
+      }
+      if (glUniform) throw new Error(cfg + ": WebGL readback uniform — nothing drew");
+      if (gpuUniform) throw new Error(cfg + ": WebGPU readback uniform — nothing drew");
+      let hGL = 0xcbf29ce484222325n, hGPU = 0xcbf29ce484222325n;
+      let maxDiff = 0, diffCount = 0, worstAt = null;
+      for (let y = 0; y < 512; y++) for (let x = 0; x < 512; x++) {
+        const gi = ((511 - y) * 512 + x) * 4, ui = (y * 512 + x) * 4;
+        const d = Math.max(Math.abs(glpx[gi] - gpupx[ui]),
+                           Math.abs(glpx[gi + 1] - gpupx[ui + 1]),
+                           Math.abs(glpx[gi + 2] - gpupx[ui + 2]));
+        if (d > tol) { diffCount++; }
+        if (d > maxDiff) { maxDiff = d; worstAt = [x, y]; }
+        hGL ^= BigInt(glpx[gi] | (glpx[gi + 1] << 8) | (glpx[gi + 2] << 16));
+        hGL = (hGL * 0x100000001b3n) & 0xffffffffffffffffn;
+        hGPU ^= BigInt(gpupx[ui] | (gpupx[ui + 1] << 8) | (gpupx[ui + 2] << 16));
+        hGPU = (hGPU * 0x100000001b3n) & 0xffffffffffffffffn;
+      }
+      const r = { config: cfg, knobs, frame, stream, hash,
+                  glPixelHash: hGL.toString(16), gpuPixelHash: hGPU.toString(16),
+                  maxDiff, worstAt, diffCount, tol, parityPixels: diffCount === 0, fail: 0 };
+      if (diffCount > 0) {
+        r.fail = 1; J.fail++;
+        r.parityError = diffCount + " pixels above tolerance " + tol + " (max " + maxDiff + " at " + JSON.stringify(worstAt) + ")";
+      }
+      J.results.push(r);
+    }
+  } catch (e) { J.fail++; J.error = String(e); }
+  out(J);
+}
+
 async function runGateMode() {
   const q = new URLSearchParams(location.search);
   const frameN = +q.get("frame"), knobs = +q.get("knobs"), cfg = q.get("cfg");
@@ -4901,6 +5507,7 @@ async function runGateMode() {
   };
   const J = { config: cfg, fail: 0 };
   try {
+    if (q.get("c5")) { await (q.get("suite") ? runC5Suite(q, J, out) : runC5Gate(q, J, out)); return; }
     if (q.get("pak")) {
       // v59: the multi-mesh expectations route to the per-mesh leg (the
       // quilt legs keep their own path — byte-identical behavior)

@@ -1,3 +1,73 @@
+# Slice C5 — native browser WebGPU backend leg + WebGL2 parity (2026-12-29, Agent-C)
+
+- **Native rendering backend today**: WGSL shaders live in
+  `lila_engine/runtime/src/display_epilogue.wgsl`, `modal_mesh_twin.wgsl`,
+  `modal_mesh_terrain.wgsl`, `pbr_material.wgsl`, `postfx.wgsl`, generated
+  `build/render_gate/**/generated_renderer.wgsl`, and embedded strings in
+  `lila_engine/hosting/examples/wgpu_host/src/main.rs`. The native WebGPU
+  renderer is the Rust crate `hosting/examples/wgpu_host` (`lila_wgpu_host`,
+  wgpu 30, `vulkan`+`wgsl`, 9,122-line `main.rs`, 12-leg `verify_gpu.sh`); it
+  needs a Vulkan ICD and did not run here (`~/tools/lavapipe`, system
+  `/usr/share/vulkan/icd.d`, and a built host binary are absent, so
+  `verify_gpu.sh` exits 3 SKIP). The browser renderer is `web/editor.html`
+  WebGL2 (`glInit`/`renderStreamGL`) plus its separate WebGL2 pak viewport;
+  before C5 there was no browser `navigator.gpu` path. Carts do not select
+  WebGL vs WebGPU: the host selects the backend, and the five
+  `lila_render_knobs` bits are the cart-visible renderer contract (bit 0
+  zbuf3d is stream-content and must be set before frames; bits 1..4 are
+  framebuffer-only). C5 adds a gate-only WebGPU arm in `editor.html`
+  (`?gate=...&c5=1&suite=1`); normal editor boot still picks WebGL2, and
+  `lila_wgpu_host` is a separate program.
+- **Playwright Chromium here**: Chromium 161.0.8219.4 headless shell is cached
+  under `~/.cache/ms-playwright`. The base image lacks Chromium shared libs
+  and fonts; C5's gate installs Debian bookworm debs unprivileged for
+  libglib/libX11/libxcb/libXrender/libXau/libXdmcp and uses the existing
+  `~/sysroot` DejaVu/fontconfig tree (with a generated `fonts.conf`).
+- **Adapter probe (exact)**: on a localhost page, default headless shell gave
+  `{"secure":true,"hasGpu":true,"adapter":null}`. With
+  `--enable-unsafe-webgpu --use-angle=swiftshader --enable-features=Vulkan
+  --enable-unsafe-swiftshader` it gave
+  `{"secure":true,"hasGpu":true,"adapter":{"hasInfo":true,"vendor":"google","architecture":"swiftshader","device":"","description":"","features":["depth32float-stencil8","rg11b10ufloat-renderable","bgra8unorm-storage","texture-compression-bc","core-features-and-limits"]},"device":true}`.
+  With `--use-vulkan=swiftshader --disable-vulkan-surface
+  --enable-webgpu-developer-features` device was `0xc0de`, description
+  `SwiftShader Device (Subzero)`. This is a real `navigator.gpu` device on the
+  SwiftShader software Vulkan adapter, not hardware GPU. The full Chromium
+  binary did not launch in the probe; headless shell is the working target.
+- **C5 changes**: `web/editor.html` adds WGSL modules `GPU_WGSL_SKY`,
+  `GPU_WGSL_TRI_L`, `GPU_WGSL_TRI_G`, `GPU_WGSL_POST`, `gpuInit()`,
+  `renderStreamGPU()` (same 14B stream, ping-pong + depth24plus + gamma LUT
+  textures + readback), and `runC5Gate()`/`runC5Suite()`; a `gateFreeze` flag
+  stops the rAF loop while the gate holds offline frames. New
+  `scripts/c5_webgpu_parity.mjs` serves `web/`, fresh `lila.wasm`, and the
+  cart over localhost and collects `GATEJSON`. New
+  `scripts/test_C5_webgpu.sh` builds `runtime/src/wasm.zig` and
+  `demo/web_probe.lila` fresh, bootstraps Playwright/Chromium + libs/fonts,
+  runs the suite with timeout, and checks exact pins. `docs/WEBGPU_C5.md` has
+  the full record.
+- **Parity (7 configs, 512x512, 414 stream verts, fresh engine each)**:
+  A_f1 knobs0 frame1 GL `b23ded943cf165d7` GPU `61fd14c23545d256` maxDiff 1;
+  B_f1 knobs1 frame1 GL `cd54e60f5f93e2ee` GPU `b0fbe21e1252dc7b` maxDiff 1;
+  C_f1 knobs14 frame1 both `2c65970ab6a8a63e` maxDiff 0;
+  E_f1 knobs16 frame1 both `8006df079bb3d641` maxDiff 0;
+  F_f1 knobs30 frame1 both `d1e1f614b57a0097` maxDiff 0;
+  A_f4 knobs0 frame4 GL `c7170c8802cdb717` GPU `a4daab818ed14b16` maxDiff 1;
+  E_f4 knobs16 frame4 both `3be4063c65657195` maxDiff 0.
+  State hashes: frame1 `698aedff78f4af0a`, frame4 `ca29596d57d13757`.
+  Tolerance is 1 LSB per RGB channel: the A/B frames differ on 11 gradient
+  pixels (`[406,125]` first/worst) from f32 interpolation rounding between
+  GLSL and WGSL on SwiftShader; zero pixels exceed tolerance 1, all integer
+  legs are bit-identical. Gate result **10 passed, 0 failed**. Sabotage moves
+  one WebGPU stream vertex 64 px (patch proven in `web/editor.html`), fails
+  the parity gate, restores the file, exit **1** (caught).
+- **Honest coverage / not covered**: browser WebGPU covers the flat stream
+  pass (checker/dusk sky, z depth, gradient/pattern, legacy/gamma LUT
+  blending, additive, dither, vignette, all five knobs, frames 1 and 4,
+  state hash); it does not cover textured atlas/PGX pass 2.5, the 3D pak
+  viewport, Canvas2D fallback, or in-editor backend selection. Native wgpu
+  host (`verify_gpu.sh`) did not run (no Vulkan ICD). Real hardware GPU is
+  still needed: the adapter that ran is SwiftShader CPU Vulkan; hardware
+  driver interpolation/timing and hardware-specific pins are unverified.
+
 # Slice C4 — headless VS Code extension tests for D1a LSP features (2026-12-29, Agent-C)
 
 - **VS Code extension today (before C4)**: `lila_engine/editors/vscode-lila/`
