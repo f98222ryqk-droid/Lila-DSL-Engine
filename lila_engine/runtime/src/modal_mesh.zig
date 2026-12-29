@@ -112,7 +112,7 @@ pub fn shadeMesh(n: V3) f32 {
 }
 
 const MAX_H: usize = 65 * 65;
-const Grid = struct {
+pub const Grid = struct {
     loaded: bool = false,
     cols: u32 = 0,
     rows: u32 = 0,
@@ -148,7 +148,7 @@ fn loadGrid(aid: i32) *Grid {
     grid.loaded = true;
     return &grid;
 }
-fn hitTerrain(g: *const Grid, tx: f32, ty: f32, tz: f32, o: V3, d: V3) f32 {
+pub fn hitTerrain(g: *const Grid, tx: f32, ty: f32, tz: f32, o: V3, d: V3) f32 {
     if (g.cols == 0 or g.rows == 0) return -1;
     const x0 = g.ox + tx; const z0 = g.oz + tz; const yb = g.oy + ty;
     const x1 = x0 + @as(f32, @floatFromInt(g.cols)) * g.cell;
