@@ -18,3 +18,4 @@ Claim format (one row, same fields everywhere):
 |---|---|---|---|---|
 | B3 | agent/B3 | Agent-B | IN_PROGRESS | lila_engine/runtime/src/particles.zig, lila_engine/scripts/test_B3.sh, lila_engine/tests/particles/bounce.toml, lila_engine/tests/particles/bounce.lilatile, lila_engine/tests/particles/bounce.lila, lila_engine/docs/PARTICLES.md, lila_engine/WORKLOG.md |
 | F6 | agent/F6 | Agent-A | REVIEW | lila_engine/compiler/src/*, lila_engine/runtime/src/*, lila_engine/spec/render_spec.toml, lila_engine/tests/dd/*, lila_engine/scripts/test_f6_dd.sh, lila_engine/WORKLOG.md |
+| V3 | agent/V3 | Agent-C | IN_PROGRESS | lila_engine/runtime/src/fpenv.zig, lila_engine/runtime/src/test_fp_arm64.zig, lila_engine/scripts/test_v3.sh, lila_engine/scripts/preflight_qemu.sh, lila_engine/docs/ARM64_FP_AUDIT.md, .github/workflows/arm64-fp.yml |
