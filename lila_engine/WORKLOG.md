@@ -1,3 +1,94 @@
+# O1 — AOT glreal Wasm profile and dead-strip
+
+- **What was profiled**: unstripped `linked.wasm` name/code sections + final
+  stripped sections measured with a Python Wasm parser; no estimates. Two
+  before numbers exist: the old committed/untracked prebuilt
+  `web/lila_domjs_glreal.wasm` is **14,212,595 B** (old cart
+  `0c6058ae…`, 543,941 B; pre-F4/F6b compiler; code 13,801,019 B of which
+  cart `lila_fn_*` 12,684,144 B + engine 1,108,816 B; data 398,658 B; export
+  10,331 B). Current main cannot rebuild that artifact: current `lilac`
+  produces a fresh cart 540,906 B (`bd35491a…`) and the fresh pre-O1 AOT
+  glreal build is **6,740,292 B** (code 6,316,625 B: cart 5,099,753 B +
+  engine 1,214,461 B; data 409,114 B; export 11,782 B; no custom sections).
+  The O1 ceiling is locked against the reproducible fresh baseline.
+- **Post-O1**: **6,487,023 B**, sha256 `fa381c484ef0820c…` — **-253,269 B**
+  (3.76% of fresh baseline; 1.78% of the old 14.2 MB file). Final code
+  6,079,358 B (bodies 6,077,429 B / 1,022 funcs), data 399,478 B, export
+  5,995 B (265 total exports incl. `memory`; was 590), element 404 B, 0
+  custom bytes. Locked ceiling = 6,487,023 B.
+- **Per-subsystem findings (measured module code deltas, unstripped)**:
+  `lila_aot_bridge` 64,696 -> 19,640 B (324 -> 23 funcs, **-45,056 B**);
+  `phys3d` 61,558 -> 1,073 B (18 -> 1, **-60,485 B**); `turbo_boot` 58,905
+  -> 0 B (5 -> 0, **-58,905 B**, only reachable through render3d);
+  `render3d` 27,981 -> 0 B (15 -> 0, **-27,981 B**); `ddmath` 7,319 -> 0 B
+  (6 -> 0, **-7,319 B**); `vm` 124,839 -> 110,486 B (-14,353); `wasm` 51,992
+  -> 37,708 B (-14,284); `texatlas` 8,225 -> 3,551 B (-4,674); `engine`
+  34,323 -> 31,119 B (-3,204); `texraster` 525 -> 0; `turbo_rush_render` 474
+  -> 0; `render` -139; `out_arena` -57; `timetravel` -4; `entity` -3;
+  `spatial` +676 and `wasm_domjs` +2 (layout growth). Code total -236,785 B,
+  data -9,636 B, export -5,787 B, element -2 B. Vorbis/Opus/celt, NavMesh,
+  particles, Lua, skeleton and glTF are **0 B** in the fresh pre-O1 build
+  too (no saving from them); no unused F2/MATH_EXT kernel was found to strip
+  (`fmath64_*` still needed by the cart/runtime; `F2_KERNELS`/`DD_KERNELS`
+  switches kept).
+- **Changes**: (1) `compiler/src/opt/cbackend.rs`: fixed pre-existing AOT C
+  snippet `redefinition of 'a'` in MATH_EXT/f64/i64 snippets (local vars
+  renamed to `x`/`y`) — required to build fresh AOT glreal at all; added to
+  O1 lock row (`6776db1`) before editing. (2) `scripts/wasm_aot_build.py`:
+  embeds fresh generated cart identity instead of requiring the stale
+  committed cart (prints a note when they differ); cache key now hashes all
+  `runtime/src/*.zig|*.c|*.h`; `--cart-out` + cached `game.libyte`; appends
+  `AOT_WASM_MIN_BRIDGE=true`, `PHYS3D=false`, `RENDER3D=false` to the
+  temporary generated profile and restores it; `engine_profiles.sh` and the
+  tracked default `engine_config.zig` are untouched. (3)
+  `runtime/src/lila_aot_bridge.zig`: 336 `export fn` -> `pub fn ... callconv(.c)`
+  + explicit export table; normal builds export all 336 names unchanged, AOT
+  min mode exports only the 14 cart-C imports (11 in this file + 3 live
+  elsewhere), stripping 325 bridge export roots and their exclusive helpers
+  (glue saving 45,056 B; no duplicate bridge bodies found, so dedupe is one
+  table + minimal export set). `PHYS3D`/`AOT_WASM_MIN_BRIDGE` read with
+  `@hasDecl` fallback. (4) `engine.zig` + physics bridge helpers comptime-gated
+  on `PHYS3D` (default true); (5) all 17 `render3d.zig` public entries
+  comptime-gated on `RENDER3D` (default true). Strips are only active in the
+  one-cart AOT glreal profile; every normal build keeps all subsystems/exports.
+- **Gate `scripts/test_O1_wasm_size.sh`** (new; normal run rc=0):
+  `O1_WASM_SIZE_GATE aot_bytes=6487023 ceiling=6487023 pre_o1=6740292
+  old_committed=14212595 PASS=11 FAIL=0`, `O1_WASM_SIZE_GATE_OK`. Build
+  fresh AOT (6,487,023 B, sha256 `fa381c484ef0820c…`), structure (0 custom,
+  `env.lila_gl_bridge` import + `lila_js_glreal_set` kept, 265 exports,
+  stripped `lila_phys_step`/`lila_phys_reset`/`lila_mesh_tile` absent).
+  Parity: (a) AOT vs fresh standard web_js Wasm on the fresh Turbo cart —
+  idle 60 frames both `0x0F7B4384B35A5CC7` (frame 30
+  `0x225A0A63666D5A8C`) and 60-frame input movie both
+  `0x78DF36593C433925`, every-frame hash files identical; (b) F6b oracle
+  100,014 cases on fresh `DD_KERNELS=true` `wasm.zig` build =
+  `0x0955DE10843CDB84` (native VM pin); DD off standard 1,182,641 B vs DD on
+  wasm.zig 1,187,781 B, both build/run; (c) V1 `.libyte` e2e unchanged:
+  12 demo carts x native/Node/Chromium, 30 frames, `V1_GATE carts=12
+  mismatches=0 PASS=4 FAIL=0`; (d) `test_state_gate.sh`: 90/90 hashes +
+  9/9 snapshots. `--sabotage` proves the size check rejects 6,487,024 B
+  against the locked ceiling and 6,487,023 B against a wrong 6,487,022 B
+  ceiling; prints sabotage marker and exits rc=1.
+- **Full battery before accept**: `cargo test --release` (461 lib + 195 bin,
+  2 ignored), `test_state_gate.sh` 90/90+9/9, `test_fp_rules.sh` PASS,
+  `render_gate.sh --strict` ALL GREEN (8/8, 26/26), `freeze_goldens.sh
+  --check` 124 files zero drift, O1 gate + `--sabotage` above.
+- **NOT VERIFIED**: ARM64 execution; real GPU/WebGL pixel parity (AOT was
+  checked in Node against standard Wasm, not in a browser WebGL context);
+  any timing/speed claim (no benchmark run); snapshots from the AOT glreal
+  module itself (state gate snapshots are native; V1 Chromium uses standard
+  Wasm). The AOT profile's `PHYS3D=false`/`RENDER3D=false` depend on the
+  linked cart not executing physics/3D opcodes; normal profiles keep both
+  true.
+- **Sanad notes**: stale committed `turbo_rush/turbo_rush_html.libyte`
+  (`0c6058ae…`, 543,941 B, pre-F4) mismatches current lilac rebuild
+  (`bd35491a…`, 540,906 B) and crashes current runtime (`old_rc=134`); fresh
+  cart runs. Old pins in `test_turbo_diff_fuzz.sh` and `browser_pages.mjs`
+  were not edited per zero-drift rule; refresh the committed cart/pins (or
+  retire them). The `cbackend.rs` snippet fix is needed for fresh AOT on
+  current main and was added to the O1 lock row. No tracked `.wasm`/golden
+  was changed.
+
 # F6b — direct i64(Q24.8 fixed) conversion
 
 - **Source surface**: `i64(x)` now accepts a Q24.8 fixed **value** (variable,

@@ -1690,11 +1690,11 @@ fn tf_is_vec4(ctx: &Ctx, tf: i32) -> bool {
 fn f64_snip(op: u16, decl: &str) -> String {
     use crate::codegen::*;
     let binary = |f: &str| format!(
-        "{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]={f}(a, b); }}",
+        "{{ {d} uint64_t y=st->stack[--st->sp], x=st->stack[--st->sp]; st->stack[st->sp++]={f}(x, y); }}",
         d = decl, f = f
     );
     let unary = |f: &str| format!(
-        "{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]={f}(a); }}",
+        "{{ {d} uint64_t x=st->stack[--st->sp]; st->stack[st->sp++]={f}(x); }}",
         d = decl, f = f
     );
     match op {
@@ -1705,18 +1705,18 @@ fn f64_snip(op: u16, decl: &str) -> String {
         OP_F64_SQRT => unary("lila_f64_sqrt"),
         OP_F64_SIN => unary("lila_f64_sin"),
         OP_F64_COS => unary("lila_f64_cos"),
-        OP_F64_EQ => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_eq(a, b); }}", d = decl),
-        OP_F64_NE => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_ne(a, b); }}", d = decl),
-        OP_F64_LT => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_lt(a, b); }}", d = decl),
-        OP_F64_GT => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_gt(a, b); }}", d = decl),
-        OP_F64_LE => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_le(a, b); }}", d = decl),
-        OP_F64_GE => format!("{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_ge(a, b); }}", d = decl),
+        OP_F64_EQ => format!("{{ {d} uint64_t y=st->stack[--st->sp], x=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_eq(x, y); }}", d = decl),
+        OP_F64_NE => format!("{{ {d} uint64_t y=st->stack[--st->sp], x=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_ne(x, y); }}", d = decl),
+        OP_F64_LT => format!("{{ {d} uint64_t y=st->stack[--st->sp], x=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_lt(x, y); }}", d = decl),
+        OP_F64_GT => format!("{{ {d} uint64_t y=st->stack[--st->sp], x=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_gt(x, y); }}", d = decl),
+        OP_F64_LE => format!("{{ {d} uint64_t y=st->stack[--st->sp], x=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_le(x, y); }}", d = decl),
+        OP_F64_GE => format!("{{ {d} uint64_t y=st->stack[--st->sp], x=st->stack[--st->sp]; st->stack[st->sp++]=lila_f64_ge(x, y); }}", d = decl),
         OP_I2F64 => format!("{{ {d} uint64_t r=lila_i2f64((int32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
         OP_FIX2F64 => format!("{{ {d} uint64_t r=lila_fix2f64((int32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
         OP_F322F64 => format!("{{ {d} uint64_t r=lila_f322f64((uint32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
-        OP_F642I => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_f642i(a); }}", d = decl),
-        OP_F642FIX => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_f642fix(a); }}", d = decl),
-        OP_F642F32 => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_f642f32(a); }}", d = decl),
+        OP_F642I => format!("{{ {d} uint64_t x=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_f642i(x); }}", d = decl),
+        OP_F642FIX => format!("{{ {d} uint64_t x=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_f642fix(x); }}", d = decl),
+        OP_F642F32 => format!("{{ {d} uint64_t x=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_f642f32(x); }}", d = decl),
         _ => unreachable!("f64_snip called with a non-f64 opcode"),
     }
 }
@@ -1728,11 +1728,11 @@ fn f64_snip(op: u16, decl: &str) -> String {
 fn i64_snip(op: u16, decl: &str) -> String {
     use crate::codegen::*;
     let bin = |f: &str| format!(
-        "{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]={f}(a, b); }}",
+        "{{ {d} uint64_t y=st->stack[--st->sp], x=st->stack[--st->sp]; st->stack[st->sp++]={f}(x, y); }}",
         d = decl, f = f
     );
     let cmp = |f: &str| format!(
-        "{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t){f}(a, b); }}",
+        "{{ {d} uint64_t y=st->stack[--st->sp], x=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t){f}(x, y); }}",
         d = decl, f = f
     );
     match op {
@@ -1749,7 +1749,7 @@ fn i64_snip(op: u16, decl: &str) -> String {
         OP_I64_AND => bin("lila_i64_and"),
         OP_I64_OR => bin("lila_i64_or"),
         OP_I64_XOR => bin("lila_i64_xor"),
-        OP_I64_NEG => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=lila_i64_neg(a); }}", d = decl),
+        OP_I64_NEG => format!("{{ {d} uint64_t x=st->stack[--st->sp]; st->stack[st->sp++]=lila_i64_neg(x); }}", d = decl),
         OP_I64_EQ => cmp("lila_i64_eq"),
         OP_I64_NE => cmp("lila_i64_ne"),
         OP_I64_LT_S => cmp("lila_i64_lt_s"),
@@ -1763,11 +1763,11 @@ fn i64_snip(op: u16, decl: &str) -> String {
         OP_I2I64 => format!("{{ {d} uint64_t r=lila_i2i64((int32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
         OP_I64_FROM_FIXED => format!("{{ {d} uint64_t r=lila_i64_from_fixed((int32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
         OP_U2I64 => format!("{{ {d} uint64_t r=lila_u2i64((uint32_t)st->stack[--st->sp]); st->stack[st->sp++]=r; }}", d = decl),
-        OP_I642I => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_i642i(a); }}", d = decl),
-        OP_F642I64 => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_f642i64(a); }}", d = decl),
-        OP_I642F64 => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=lila_i642f64((int64_t)a); }}", d = decl),
-        OP_U642F64 => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=lila_u642f64(a); }}", d = decl),
-        OP_F642U64 => format!("{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]=lila_f642u64(a); }}", d = decl),
+        OP_I642I => format!("{{ {d} uint64_t x=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t)lila_i642i(x); }}", d = decl),
+        OP_F642I64 => format!("{{ {d} uint64_t x=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_f642i64(x); }}", d = decl),
+        OP_I642F64 => format!("{{ {d} uint64_t x=st->stack[--st->sp]; st->stack[st->sp++]=lila_i642f64((int64_t)x); }}", d = decl),
+        OP_U642F64 => format!("{{ {d} uint64_t x=st->stack[--st->sp]; st->stack[st->sp++]=lila_u642f64(x); }}", d = decl),
+        OP_F642U64 => format!("{{ {d} uint64_t x=st->stack[--st->sp]; st->stack[st->sp++]=lila_f642u64(x); }}", d = decl),
         _ => unreachable!("i64_snip called with a non-i64 opcode"),
     }
 }
@@ -1779,11 +1779,11 @@ fn i64_snip(op: u16, decl: &str) -> String {
 fn math_ext_snip(sub: i32, decl: &str) -> String {
     use crate::codegen::*;
     let binary64 = |f: &str| format!(
-        "{{ {d} uint64_t b=st->stack[--st->sp], a=st->stack[--st->sp]; st->stack[st->sp++]={f}(a, b); }}",
+        "{{ {d} uint64_t y=st->stack[--st->sp], x=st->stack[--st->sp]; st->stack[st->sp++]={f}(x, y); }}",
         d = decl, f = f
     );
     let unary64 = |f: &str| format!(
-        "{{ {d} uint64_t a=st->stack[--st->sp]; st->stack[st->sp++]={f}(a); }}",
+        "{{ {d} uint64_t x=st->stack[--st->sp]; st->stack[st->sp++]={f}(x); }}",
         d = decl, f = f
     );
     match sub {
@@ -1793,7 +1793,7 @@ fn math_ext_snip(sub: i32, decl: &str) -> String {
         ),
         MATH_F32_MIN | MATH_F32_MAX => {
             let f = if sub == MATH_F32_MIN { "lila_f32_min" } else { "lila_f32_max" };
-            format!("{{ {d} uint32_t b=(uint32_t)st->stack[--st->sp], a=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(a, b); }}", d = decl, f = f)
+            format!("{{ {d} uint32_t y=(uint32_t)st->stack[--st->sp], x=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(x, y); }}", d = decl, f = f)
         }
         MATH_F32_ABS | MATH_F32_FLOOR | MATH_F32_CEIL | MATH_F32_TRUNC | MATH_F32_ROUND => {
             let f = match sub {
@@ -1801,7 +1801,7 @@ fn math_ext_snip(sub: i32, decl: &str) -> String {
                 MATH_F32_CEIL => "lila_f32_ceil", MATH_F32_TRUNC => "lila_f32_trunc",
                 _ => "lila_f32_round",
             };
-            format!("{{ {d} uint32_t a=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(a); }}", d = decl, f = f)
+            format!("{{ {d} uint32_t x=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(x); }}", d = decl, f = f)
         }
         MATH_F64_MIN => binary64("lila_f64_min"),
         MATH_F64_MAX => binary64("lila_f64_max"),
@@ -1818,7 +1818,7 @@ fn math_ext_snip(sub: i32, decl: &str) -> String {
                 F2_32_FMOD => "lila_f32_fmod",
                 _ => unreachable!(),
             };
-            format!("{{ {d} uint32_t b=(uint32_t)st->stack[--st->sp], a=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(a, b); }}", d = decl, f = f)
+            format!("{{ {d} uint32_t y=(uint32_t)st->stack[--st->sp], x=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(x, y); }}", d = decl, f = f)
         }
         F2_32_SIN | F2_32_COS | F2_32_TAN | F2_32_ASIN | F2_32_ACOS | F2_32_EXP | F2_32_EXP2 | F2_32_LOG | F2_32_LOG2 | F2_32_SINH | F2_32_COSH | F2_32_TANH | F2_32_CBRT => {
             let f = match sub {
@@ -1837,7 +1837,7 @@ fn math_ext_snip(sub: i32, decl: &str) -> String {
                 F2_32_CBRT => "lila_f32_cbrt",
                 _ => unreachable!(),
             };
-            format!("{{ {d} uint32_t a=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(a); }}", d = decl, f = f)
+            format!("{{ {d} uint32_t x=(uint32_t)st->stack[--st->sp]; st->stack[st->sp++] = (uint64_t)(int64_t)(int32_t){f}(x); }}", d = decl, f = f)
         }
         F2_64_ATAN2 | F2_64_POW | F2_64_HYPOT | F2_64_FMOD => {
             let f = match sub {

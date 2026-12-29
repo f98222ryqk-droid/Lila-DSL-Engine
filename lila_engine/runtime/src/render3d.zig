@@ -78,6 +78,7 @@ inline fn wrCell(id: u32, idx: i32, v: i32) void {
 /// units. Zero axis -> identity. Odd angles round the half-angle by <= 1
 /// ang unit (0.088 degrees) — deterministic everywhere.
 pub fn quatAA(q_aid: u32, off: i32, ax: i32, ay: i32, az: i32, ang: i32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     if (q_aid >= c.n_arrs or c.arr_ent[q_aid] != 0xFF) return;
     // squared axis length in i64 (Q24.8 values are up to 2^31 — i32 squares
     // would overflow); i64 squares of i32 sign-extended can't
@@ -105,6 +106,7 @@ pub fn quatAA(q_aid: u32, off: i32, ax: i32, ay: i32, az: i32, ang: i32) void {
 
 /// d = a * b (Hamilton). Reads all 8 source cells first: d may alias a or b.
 pub fn qMul(d_aid: u32, doff: i32, a_aid: u32, aoff: i32, b_aid: u32, boff: i32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     if (d_aid >= c.n_arrs or a_aid >= c.n_arrs or b_aid >= c.n_arrs) return;
     if (c.arr_ent[d_aid] != 0xFF or c.arr_ent[a_aid] != 0xFF or c.arr_ent[b_aid] != 0xFF) return;
     const ax = rdCell(a_aid, aoff);
@@ -156,6 +158,7 @@ fn writeRotor(did: u32, off: i32, r: rotor.Rotor3) void {
 /// d = normalize(a * b) — ONE op. The renormalisation is inside the op, so a
 /// chain of thousands of compositions stays a rotation (the gate measures it).
 pub fn rotorMul(d_aid: u32, doff: i32, a_aid: u32, aoff: i32, b_aid: u32, boff: i32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     if (d_aid >= c.n_arrs or a_aid >= c.n_arrs or b_aid >= c.n_arrs) return;
     if (c.arr_ent[d_aid] != 0xFF or c.arr_ent[a_aid] != 0xFF or c.arr_ent[b_aid] != 0xFF) return;
     const a = cellRotor(a_aid, aoff);
@@ -175,18 +178,21 @@ fn rotorApply(d_aid: u32, doff: i32, q_aid: u32, qoff: i32, x: i32, y: i32, z: i
 
 /// d = R v R~ for a POINT (Q24.8 in, Q24.8 out).
 pub fn rotorPt(d_aid: u32, doff: i32, q_aid: u32, qoff: i32, x: i32, y: i32, z: i32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     rotorApply(d_aid, doff, q_aid, qoff, x, y, z);
 }
 
 /// d = R n R~ for a NORMAL — the same algebra (a rotor has no translation),
 /// a separate op so the intent is on the wire, not in a comment.
 pub fn rotorNrm(d_aid: u32, doff: i32, q_aid: u32, qoff: i32, x: i32, y: i32, z: i32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     rotorApply(d_aid, doff, q_aid, qoff, x, y, z);
 }
 
 /// M = T(t) * R(q) — the per-bone LOCAL transform in ONE opcode (a full
 /// compose would cost two temps + a 4x4 product per bone per frame).
 pub fn m4QT(m_aid: u32, moff: i32, q_aid: u32, qoff: i32, tx: i32, ty: i32, tz: i32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     if (m_aid >= c.n_arrs or q_aid >= c.n_arrs) return;
     if (c.arr_ent[m_aid] != 0xFF or c.arr_ent[q_aid] != 0xFF) return;
     const x = rdCell(q_aid, qoff);
@@ -236,6 +242,7 @@ pub fn m4QT(m_aid: u32, moff: i32, q_aid: u32, qoff: i32, tx: i32, ty: i32, tz: 
 /// rotation; looking straight up/down -> r = +X (the horizontal ambiguity
 /// resolved the same way everywhere).
 pub fn m4Look(m_aid: u32, moff: i32, ex: i32, ey: i32, ez: i32, tx: i32, ty: i32, tz: i32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     if (m_aid >= c.n_arrs) return;
     if (c.arr_ent[m_aid] != 0xFF) return;
     const dx: i32 = tx -% ex;
@@ -281,6 +288,7 @@ pub fn m4Look(m_aid: u32, moff: i32, ex: i32, ey: i32, ez: i32, tx: i32, ty: i32
 /// D = A * B (column-major), alias-safe: reads all 32 source cells, then
 /// writes. D[c*4+r] = sum_k A[k*4+r] * B[c*4+k], i64 accumulate >> 8 once.
 pub fn m4Mul(d_aid: u32, doff: i32, a_aid: u32, aoff: i32, b_aid: u32, boff: i32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     if (d_aid >= c.n_arrs or a_aid >= c.n_arrs or b_aid >= c.n_arrs) return;
     if (c.arr_ent[d_aid] != 0xFF or c.arr_ent[a_aid] != 0xFF or c.arr_ent[b_aid] != 0xFF) return;
     var a: [16]i64 = undefined;
@@ -307,6 +315,7 @@ pub fn m4Mul(d_aid: u32, doff: i32, a_aid: u32, aoff: i32, b_aid: u32, boff: i32
 /// Rigid skin: verts[voff..+2] = M * (x, y, z, 1). Row i: sum_k M[i][k]*p_k
 /// with the i64 accumulate >> 8 once, translation added in Q24.8.
 pub fn skin3(v_aid: u32, voff: i32, m_aid: u32, moff: i32, x: i32, y: i32, z: i32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     if (v_aid >= c.n_arrs or m_aid >= c.n_arrs) return;
     if (c.arr_ent[v_aid] != 0xFF or c.arr_ent[m_aid] != 0xFF) return;
     var m: [16]i64 = undefined;
@@ -458,12 +467,15 @@ inline fn uvFixedTo16(uf: i32) u16 {
 
 // ---- bench_mosaic A/B hooks (not on any game path) ----
 pub fn benchSort(n: u32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     sortTris(n);
 }
 pub fn benchDepth() *[MAX3D_TRIS]i32 {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     return &tri_depth;
 }
 pub fn benchOrder() *[MAX3D_TRIS]u16 {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     return &tri_order;
 }
 
@@ -588,6 +600,7 @@ const DS_SPAN: i64 = 256 - @as(i64, DEPTH_SHADE_FLOOR); // floor-to-full span
 /// inverse-square falloff onto a 37.5% fog floor — see the curve table
 /// above. Pure integer, one division; used per tri by draw3d/draw3di.
 pub fn depthShade(rgba: u32, depth: i32) u32 {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     var e: i64 = @as(i64, depth) - DEPTH_SHADE_NEAR;
     if (e < 0) e = 0;
     const e2 = e * e;
@@ -673,6 +686,7 @@ pub const FOG_MAX: u32 = 220;
 /// integer, one division, deterministic. `drawlist.zig`'s `xFogW` is the
 /// independent re-implementation of this exact curve.
 pub fn fogW(depth: i32) u32 {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     const e: i64 = @as(i64, depth) - FOG_NEAR;
     if (e <= 0) return 0;
     const e2: i64 = e * e;
@@ -866,6 +880,7 @@ fn edgeBand(sb: *render.StreamBatch, x0: i32, y0: i32, x1: i32, y1: i32, rgba: u
 /// The whole draw3d pipeline for one call. Stack args arrived through the VM
 /// (popped rgba, yaw, z, y, x, n); `arr_id` rides the opcode operand.
 pub fn draw3d(arr_id: u32, n_in: i32, mx: i32, my: i32, mz: i32, yaw: i32, rgba: u32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     if (arr_id >= c.n_arrs or c.arr_ent[arr_id] != 0xFF) return;
     const cap_cells: u32 = c.arr_cap[arr_id];
     // n counts VERTICES; the row stride is 5 cells when a material tile is
@@ -1181,6 +1196,7 @@ fn emitClipTriI(
 /// the index buffer. Out-of-range indices DROP the triangle (the same
 /// no-trap contract as every array access).
 pub fn draw3di(v_aid: u32, i_aid: u32, nv_in: i32, ni_in: i32, mx: i32, my: i32, mz: i32, yaw: i32, rgba: u32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     const pre_drop = c.stream_drop_total;
     draw3diImpl(v_aid, NO_UV_ARR, i_aid, nv_in, ni_in, mx, my, mz, yaw, rgba);
     // E2: an opt-in cart's untextured indexed meshes join the mesh list too,
@@ -1224,6 +1240,7 @@ const NO_UV_ARR: u32 = 0xFFFF;
 /// 0..MAX_SPRITES drops the whole draw (the no-trap contract, same as an
 /// out-of-range index).
 pub fn draw3dit(v_aid: u32, u_aid: u32, i_aid: u32, nv_in: i32, ni_in: i32, mx: i32, my: i32, mz: i32, yaw: i32, tex: i32, rgba: u32) void {
+    if (comptime !(if (@hasDecl(@import("engine_config.zig"), "RENDER3D")) @import("engine_config.zig").RENDER3D else true)) unreachable;
     // strict sprite-domain bound: the atlas-rect plane is indexed by the
     // cart's sprite ids (the v29 texmap install domain) — a tex beyond
     // n_sprites has no rect any host will install, so the draw drops

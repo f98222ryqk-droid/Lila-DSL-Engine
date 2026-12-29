@@ -95,7 +95,7 @@ pub fn init(blob: []const u8) i32 {
     // image auto-uninstalls it (see bridge.imageChanged).
     c.cart_hash = c.fnv1a64(blob);
     bridge.imageChanged(c.cart_hash);
-    @import("phys3d.zig").reset();
+    if (comptime (if (@hasDecl(@import("engine_config.zig"), "PHYS3D")) @import("engine_config.zig").PHYS3D else true)) @import("phys3d.zig").reset();
     @import("softshadow.zig").resetCart();
     if (comptime @import("engine_config.zig").PARTICLES) @import("particles.zig").reset();
     if (comptime @import("engine_config.zig").NAVMESH) @import("navmesh.zig").reset();
@@ -915,7 +915,7 @@ pub fn hotSwap(blob: []const u8) bool {
     }
     // schema changed: full re-init — a cart start begins with an empty
     // 3D collision world (same contract as engine.init)
-    @import("phys3d.zig").reset();
+    if (comptime (if (@hasDecl(@import("engine_config.zig"), "PHYS3D")) @import("engine_config.zig").PHYS3D else true)) @import("phys3d.zig").reset();
     @import("softshadow.zig").resetCart();
     if (comptime @import("engine_config.zig").PARTICLES) @import("particles.zig").reset();
     if (comptime @import("engine_config.zig").NAVMESH) @import("navmesh.zig").reset();
