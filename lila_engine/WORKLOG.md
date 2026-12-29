@@ -1,38 +1,41 @@
-# F5a — native f32 kernels (F2b) + F4 gate re-runs
+# F5a Job 2 negative result — native f32 DF kernels built, measured, reverted
 
-- Job 1 (HEAD ecde168, before Job 2 edits): all five F4 gates re-run PASS:
-  test_fp_rules.sh, render_gate.sh --strict (mosaic 26/26), test_fp_native.sh
-  (4,000,000 comparisons 0 mismatches, 3/3 sabotage, 90/90+9/9 goldens, AOT
-  C:OK LLVM:OK, FP_NATIVE on 1,173,527 / off 1,190,259 delta 16,732),
-  test_fmathex.sh (34/34, 5/5 sabotage, 0 non-fixed bit changes, VM==C==LLVM,
-  Wasm 680,000 0 mismatches), test_fmathex_speed.sh (on 434.2 / off 209.1 ms,
-  ratio 2.08x). No fixes needed.
-- Job 2: native f32 DF kernels in runtime/src/fmath32_{df,trig,invtrig,explog,misc}.zig;
-  ffast.fmaRaw32 added; fmath64.zig f32 entry points route to them behind
-  F2_KERNELS (fallback fb.*F32 off). f32 arithmetic/sqrt/comparisons stay
-  direct locked ffast hardware ops; no binary64 value/op in f32 kernels.
-- Accuracy: all 17 f32 rows <=0.5 ULP at 20,000 inputs/op (sin 0.499989, cos
-  0.499979, tan 0.499999, asin 0.499991, acos 0.499952, atan2 0.499976,
-  exp 0.499983, exp2 0.499999, log 0.499961, log2 0.499971, pow 0.500000
-  displayed over_0.5=0, sinh 0.499988, cosh 0.499995, tanh 0.499979,
-  hypot 0.499901, cbrt 0.499992, fmod 0); 34/34 rows <=0.5 ULP. Bit fixture:
-  all 17 f32 rows 0 bits changed vs f64 route; f64 fixed rows unchanged from
-  F4 (526+4747+3027+1091=9391 total_changed), rows=34 BITS_CHECK_OK.
-- Speed: on/off ratio 3.48x (on 327.6 ms, off 94.2 ms, delta +241.6 ms; above
-  3.0x target, below 4.0x fail bar, noisy VM). Per-op f32-vs-f64 medians and
-  ratios: sin 78.88/89.90 ms 1.14x; cos 68.60/86.61 1.26x; exp 80.53/81.83
-  1.02x; log 65.33/68.96 1.06x; pow 76.00/104.89 1.38x (all 5 pair deltas
-  printed by gate). Sabotage loop in f32 expF32 landed -> rc=1
-  F32F64_SPEED_FAIL op=exp ratio=8.97x.
-- Wasm: F2 on 1,224,329 B / off 1,128,646 B delta +95,683 B; fresh SIMD build
-  refreshed web/lila.wasm + runtime/wasm.wasm (sha256 a905ad6d...); node
-  wasm_abi_test.mjs 241/0.
-- Gates current: cargo test --release 461 lib + 195 bin (2 ignored); state
-  90/90+9/9; fp_rules PASS; render ALL GREEN; fp_native PASS; fmathex PASS
-  (6/6 sabotage incl. new f32 PIO2_CHUNKS +1 bit MISMATCH f32); fmathex_speed
-  PASS (on/off + per-op pairs + sabotage); ddmath PASS 3/3; abi_v3 PASS 3/3
-  (15 checks). No golden drift. Unverified: ARM64 execution; full engine Wasm
-  .libyte cart execution in node/browser; shared-VM speed noise.
+- **What was built**: `runtime/src/fmath32_{df,trig,invtrig,explog,misc}.zig`
+  (48-bit f32 double-float kernels for all 17 f32 transcendentals, with no
+  binary64 value/op; explicit `ffast.fmaRaw32`; f32 add/sub/mul/div/sqrt/
+  comparisons already direct locked ffast f32 hardware ops). `fmath64.zig` f32
+  entry points routed to these kernels behind `F2_KERNELS`; fallback
+  `fb.*F32` when off. Reverted in full because it bought nothing and cost size
+  and speed: the 48-bit DF pair does more work than one hardware f64 evaluate
+  plus exact RNE narrowing, while f32 accuracy was already 34/34 <=0.5 ULP.
+- **Accuracy (mpmath, 20,000 inputs/op, edges included)**: 34/34 rows <=0.5
+  ULP. f32 worst ULP: sin 0.499989, cos 0.499979, tan 0.499999, asin 0.499991,
+  acos 0.499952, atan2 0.499976, exp 0.499983, exp2 0.499999, log 0.499961,
+  log2 0.499971, pow 0.500000 displayed (`over_0.5=0`), sinh 0.499988,
+  cosh 0.499995, tanh 0.499979, hypot 0.499901, cbrt 0.499992, fmod 0.000000.
+  All 17 f32 rows changed 0 bits vs the f64 route (bit fixture `rows=34
+  total_changed=9391`; only F4's fixed f64 rows asin 526, acos 4747, atan2
+  3027, hypot 1091). Accuracy was already perfect before Job 2.
+- **Per-op f32 vs f64 speed (ReleaseSafe, 200 frames, 5 interleaved pairs,
+  shared noisy VM; medians and all five f32-f64 pair deltas in ms)**:
+  sin f64 78.88 / f32 89.90 ms = 1.14x [-4.70 +30.12 -3.40 +64.75 +12.23];
+  cos 68.60 / 86.61 = 1.26x [+1.14 +7.81 +21.00 +25.97 +15.92];
+  exp 80.53 / 81.83 = 1.02x [+9.72 +13.83 -20.00 +10.20 +5.30];
+  log 65.33 / 68.96 = 1.06x [+3.63 -19.01 -0.32 +5.91 +6.62];
+  pow 76.00 / 104.89 = 1.38x [+14.50 +19.16 +10.14 +34.96 +37.59].
+  No f32 op got a speed gain; every median was equal or slower than f64.
+- **Gate ratio before/after**: `test_fmathex_speed.sh` on the F4/Job 1 tree
+  was 2.08x (on 434.2 ms / off 209.1 ms, noisy); with Job 2 it was 3.48x
+  (on 327.6 ms / off 94.2 ms, pair-delta +241.6 ms), above the 3.0x target
+  F2a bought, under the 4.0x fail bar. The new f32-vs-f64 sabotage leg also
+  landed and failed at 8.97x (`F32F64_SPEED_FAIL op=exp`), but the shipped
+  ratios themselves show no gain.
+- **Wasm cost**: F2_KERNELS on grew 1,173,527 B -> 1,224,329 B (+50,802 B);
+  on/off delta 44,881 B -> 95,683 B; FP_NATIVE on 1,224,329 B / off 1,244,789 B
+  (delta 20,460 B). Fresh Wasm twins grew to 1,224,329 B.
+- **Decision**: revert Job 2 only, keep Job 1 gate re-runs and everything from
+  `ecde168`. The revert commit restores the tree to `ecde168` except this
+  record. No gate assertion was loosened, no golden hash moved.
 
 # Slice 12a reset under the 3-strike rule
 

@@ -79,9 +79,7 @@ ok "bridge exports and C prototypes present for all 17 ops x 2 widths"
 # no-libm kernel rule
 if grep -nE 'std\.math|@sin\(|@cos\(|@tan\(|@asin\(|@acos\(|@atan2\(|@exp\(|@exp2\(|@log\(|@log2\(|@sinh\(|@cosh\(|@tanh\(|@sqrt\(|@cbrt\(|@hypot\(|@mulAdd' \
     runtime/src/fmath64.zig runtime/src/fmath64_trig.zig runtime/src/fmath64_invtrig.zig \
-    runtime/src/fmath64_explog.zig runtime/src/fmath64_misc.zig \
-    runtime/src/fmath32_df.zig runtime/src/fmath32_trig.zig runtime/src/fmath32_invtrig.zig \
-    runtime/src/fmath32_explog.zig runtime/src/fmath32_misc.zig 2>&1 \
+    runtime/src/fmath64_explog.zig runtime/src/fmath64_misc.zig 2>&1 \
     | grep -vE ':[0-9]+:[[:space:]]*//' >"$OUT/kernel_grep.log"; then
     bad "kernel source calls std.math/host intrinsic/@mulAdd"
     head -5 "$OUT/kernel_grep.log"
@@ -89,7 +87,6 @@ else
     ok "kernel files: no std.math, no host intrinsic, no @mulAdd (FMA via ffast.fmaRaw64)"
 fi
 grep -q 'fmaRaw64' runtime/src/ffast.zig && ok "ffast.fmaRaw64 present" || bad "ffast.fmaRaw64 missing"
-grep -q 'fmaRaw32' runtime/src/ffast.zig && ok "ffast.fmaRaw32 present" || bad "ffast.fmaRaw32 missing"
 
 echo "== 2. kernel golden bits, canonical NaN, edge specials (Zig suite)"
 ( cd runtime && "$ZIG" test src/test_fmathex.zig -O ReleaseFast --cache-dir "$OUT/zc_test" ) \
@@ -331,30 +328,11 @@ else
     bad "(e) table reduction sabotage leg: landed=$e_landed rc=$e_rc (want 1) mismatch=$(grep -c MISMATCH "$OUT/leg_e.log")"
 fi
 
-# (f) native f32 trig reduction chunk altered by one bit -> f32 golden MISMATCH (rc=1)
-mkdir -p "$OUT/rt_f"; cp -r runtime/src "$OUT/rt_f/src"
-python3 - "$OUT/rt_f/src/fmath32_trig.zig" <<'PY'
-import sys
-p=sys.argv[1]; s=open(p).read()
-old='const PIO2_CHUNKS = [4]f32{\n    @bitCast(@as(u32, 0x3FC90FDB)),'
-new='const PIO2_CHUNKS = [4]f32{\n    @bitCast(@as(u32, 0x3FC90FDC)),'
-assert old in s; open(p,'w').write(s.replace(old,new,1))
-PY
-f_landed=0
-grep -q '0x3FC90FDC' "$OUT/rt_f/src/fmath32_trig.zig" && f_landed=1
-( cd "$OUT/rt_f" && "$ZIG" test src/test_fmathex.zig -O ReleaseFast --cache-dir "$OUT/zc_f" ) >"$OUT/leg_f.log" 2>&1
-f_rc=$?
-if [ "$f_landed" -eq 1 ] && [ "$f_rc" -eq 1 ] && grep -q 'MISMATCH f32' "$OUT/leg_f.log"; then
-    ok "(f) native f32 PIO2_CHUNKS top chunk +1 bit landed (0x3FC90FDB -> 0x3FC90FDC) -> rc=1 MISMATCH f32"
-else
-    bad "(f) f32 trig sabotage leg: landed=$f_landed rc=$f_rc (want 1) mismatch=$(grep -c 'MISMATCH f32' "$OUT/leg_f.log")"
-fi
-
 echo ""
 if [ "$fail" -ne 0 ]; then
-echo "FAIL: fmathex gate"
-exit 1
+    echo "FAIL: fmathex gate"
+    exit 1
 fi
-echo "PASS: fmathex — 6/6 sabotage legs landed+killed (rc=1), 34/34 op/width ULP rows <=0.5 ULP (>=20,000 inputs/op),"
+echo "PASS: fmathex — 5/5 sabotage legs landed+killed (rc=1), 34/34 op/width ULP rows <=0.5 ULP (>=20,000 inputs/op),"
 echo "      F2a bit identity vs F2 fixture (30/30 non-fixed rows 0 changes), VM == C AOT == LLVM AOT on all 49 MATH_EXT sub-ops, Wasm kernel bits identical in node,"
 echo "      Wasm F2 on/off sizes printed, goldens 124 verified. Full Wasm engine execution NOT VERIFIED."

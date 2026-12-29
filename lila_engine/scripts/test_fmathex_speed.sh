@@ -63,57 +63,9 @@ if [ "$fail" -eq 0 ]; then
     fi
 fi
 
-if [ "$fail" -eq 0 ]; then
-    python3 scripts/fmathex_f32vsf64_speed.py \
-        --runner "$OUT/runner_on" --lilac "$LILAC" --root "$ROOT" \
-        --frames "${PAIR_FRAMES:-200}" --pairs "${PAIR_PAIRS:-5}" >"$OUT/speed_f32f64.log" 2>&1
-    prc=$?
-    sed 's/^/   /' "$OUT/speed_f32f64.log"
-    if [ "$prc" -eq 0 ] && grep -q 'F32F64_SPEED_OK' "$OUT/speed_f32f64.log"; then
-        ok "f32-vs-f64 per-op pairs passed (all 5 pairs listed above; fail bar 4.0x)"
-    else
-        bad "f32-vs-f64 per-op speed failed (rc=$prc)"
-    fi
-fi
-
-echo "== anti-vacuous leg: slow f32 exp kernel must make f32-vs-f64 speed fail"
-mkdir -p "$OUT/rt_sp_sab"
-cp -r runtime/src "$OUT/rt_sp_sab/src"
-python3 - "$OUT/rt_sp_sab/src/fmath32_explog.zig" <<'PY'
-import sys
-p=sys.argv[1]; s=open(p).read()
-old='pub fn expF32(a: u32) u32 {\n    const ab = a & ABS_MASK;'
-new='''pub fn expF32(a: u32) u32 {
-    var sink: u32 = 0;
-    const vp: *volatile u32 = &sink;
-    var kk: u32 = 0;
-    while (kk < 2000) : (kk += 1) { vp.* = vp.* *% 1664525 +% 1013904223; }
-    if (sink == 0xDEADBEEF) return 0x7FC00000;
-    const ab = a & ABS_MASK;'''
-assert old in s; open(p,'w').write(s.replace(old,new,1))
-PY
-sp_landed=0; grep -q 'while (kk < 2000)' "$OUT/rt_sp_sab/src/fmath32_explog.zig" && sp_landed=1
-( cd "$OUT/rt_sp_sab" && "$ZIG" build-exe src/runner.zig -O ReleaseSafe -lc \
-    --cache-dir "$OUT/zc_sp_sab" -femit-bin="$OUT/runner_sp_sab" ) >"$OUT/runner_sp_sab_build.log" 2>&1
-sp_build=$?
-sp_rc=99
-if [ "$sp_build" -eq 0 ]; then
-    python3 scripts/fmathex_f32vsf64_speed.py \
-        --runner "$OUT/runner_sp_sab" --lilac "$LILAC" --root "$ROOT" \
-        --frames "${PAIR_FRAMES:-200}" --pairs "${PAIR_PAIRS:-5}" >"$OUT/speed_sp_sab.log" 2>&1
-    sp_rc=$?
-fi
-if [ "$sp_landed" -eq 1 ] && [ "$sp_build" -eq 0 ] && [ "$sp_rc" -eq 1 ] \
-    && grep -q 'F32F64_SPEED_FAIL op=exp' "$OUT/speed_sp_sab.log"; then
-    ok "speed sabotage landed (2k volatile loop in f32 expF32) -> rc=1 F32F64_SPEED_FAIL op=exp"
-    grep -E 'op=exp |F32F64_SPEED_FAIL' "$OUT/speed_sp_sab.log" | sed 's/^/       /'
-else
-    bad "speed sabotage leg: landed=$sp_landed build=$sp_build rc=$sp_rc (want 1) fail=$(grep -c F32F64_SPEED_FAIL "$OUT/speed_sp_sab.log")"
-fi
-
 echo ""
 if [ "$fail" -ne 0 ]; then
     echo "FAIL: fmathex speed gate"
     exit 1
 fi
-echo "PASS: fmathex speed gate — interleaved ReleaseSafe pairs (on/off + f32-vs-f64 per op, all pairs listed), speed sabotage leg landed+killed (rc=1), fail bar 4.0x"
+echo "PASS: fmathex speed gate — interleaved ReleaseSafe pairs, measured ratio printed, fail bar 4.0x"

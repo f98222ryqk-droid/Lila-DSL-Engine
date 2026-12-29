@@ -312,14 +312,6 @@ pub inline fn fmaRaw64(x: f64, y: f64, z: f64) f64 {
     return @mulAdd(f64, x, y, z);
 }
 
-/// F2b: raw f32 FMA value helper for the native f32 double-float kernels.
-/// The only other @mulAdd site besides ffast.fma/rsqrt/fmaRaw64; it honours
-/// the FP_NATIVE knob (softfloat f32 FMA when off).
-pub inline fn fmaRaw32(x: f32, y: f32, z: f32) f32 {
-    if (comptime !cfg.FP_NATIVE) return @bitCast(soft.fma(@bitCast(x), @bitCast(y), @bitCast(z)));
-    return @mulAdd(f32, x, y, z);
-}
-
 pub fn f64_sqrt(a: F64) F64 {
     if (comptime !cfg.FP_NATIVE) return soft.f64_sqrt(a);
     return canon64(@sqrt(toF64(a)));
