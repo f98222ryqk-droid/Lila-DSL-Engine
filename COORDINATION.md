@@ -16,4 +16,3 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
-| D3 | agent/D3 | Agent-A | IN_PROGRESS | COORDINATION.md, BACKLOG.md, lila_engine/goldens_v24.sha256, lila_engine/docs/RELEASE_2027-01-01.md |
