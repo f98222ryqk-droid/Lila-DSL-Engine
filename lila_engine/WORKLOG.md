@@ -1,3 +1,94 @@
+# Slice D2a — Lua dynamic strings in a bounded OutArena pool (2026-12-29)
+
+- **Where Lua strings live today (before D2a)**: every Lua string was a
+  compile-time literal in the cart's baked `__lua_strpool` (array id 0), and
+  `local s = "abc"` stayed a compile-time `Val::Str` with no runtime payload.
+  `..` worked only by constant-folding two known strings; a runtime operand
+  failed lowering with `E_LUA_UNSUPPORTED_DYNAMIC_STRING:<line>:<col>` (pinned
+  at `3:8` by `tests/lua/dynamic_string.lua` and `dynerr.lua`). `string.len`,
+  `byte`, `upper`, `lower`, `rep`, `reverse`, `sub` ran only through
+  `eval_const_str` on literal arguments; `string.format`/`string.char` were not
+  in the subset and `tostring` was not string-producing. Long bracket strings
+  `[[...]]` were just literals in that baked pool. Dynamic table keys did not
+  exist. **After D2a** literals stay in `__lua_strpool`, while runtime strings
+  are F32-held handles (tag `TAG_STR`) backed by the OutArena `.strings`
+  section: offset **3136** after C1's 3136-byte text rows, fixed **960-byte**
+  bump-only pool (3136 + 960 = 4096, the page `strings.reset` already reserves
+  on native and inside the first 64 KiB Wasm slab). Slot is
+  `[len u32][bytes...]` padded to 4; handle is `0x80000000 | offset`; no free
+  list, `resetVm()` resets the cursor. Largest single dynamic string is 956
+  bytes (4-byte header inside the 960-byte cap). Content comparisons
+  (`strEqual`/`strCmp`/`strIndexCmp`/`valEq`/`keyMatch`) use bytes, not
+  handles. Loop-mutated compile-time strings are promoted to runtime registers
+  before loop headers so accumulators work through phis. `out_arena.zig` and
+  `strings.zig` were not changed.
+- **Cap behaviour**: overflow is a clean Lua error, never a crash or silent
+  truncation, and writes nothing. Uncaught `d2a_pool_full.lua` prints `okppp`
+  then exits **1** with exactly `E_LUA_RUNTIME_ERROR:4:24: nil` and
+  `E_LUA_STRING_POOL_FULL:4:24: dynamic string pool is full (960 bytes)`.
+  Error codes added: 14 pool full, 15 string type expected, 16 `string.char`
+  value out of range, 17 unsupported `string.format` specifier. `pcall`
+  catches overflow as `false`; failed calls consume 0 bytes and earlier
+  strings remain valid (`d2a_cap_boundary.lua` fills exactly 960 bytes with
+  `string.rep("a", 956)`, next 1-byte rep fails inside `pcall`, old string
+  still hashes to `#956` and byte `97`).
+- **Lowering/runtime coverage**: new `LUA_OP` selectors 79..88 (concat,
+  upper, lower, reverse, rep, sub, byte, char, format, tostring) in
+  `compiler/src/codegen.rs` / `lila_ssa.rs`, helpers in
+  `runtime/src/lua_rt.zig`, dispatch in `runtime/src/vm.zig`, type updates in
+  `front/lua.rs` and lowering in `front/lua_lower.rs`. `..`, `#`, equality/
+  order, table set/get/rawget, `print`, and dynamic string keys now accept
+  `Val::Reg(_, LTy::Str)`. Tables, `pcall` and phis carry dynamic strings.
+  Old `Val::Dyn` (table-loaded value) concat still raises the old
+  `E_LUA_UNSUPPORTED_DYNAMIC_STRING` at `3:8` on purpose to preserve the old
+  gate assertions; such values still print/length/compare/store and work as
+  keys. `string.format` subset: `%s`, `%d`, `%i`, `%f`, `%%`, up to 3 value
+  args (missing args padded with `nil`; `%s` also prints bool/nil).
+  `string.char` accepts up to 4 dynamic args (literal-only calls still fold)
+  and range 0..255. `string.byte` out-of-range still returns `0.0`.
+- **Fixtures and exact expectations** (`tests/lua/`): `d2a_strings.lua` (45
+  output lines, VM/C AOT state hash `0x50047B5EE3898D29`) covers empty concat
+  `0/0/[]!`, number/tostring/format `n=42`, `42`, `3.5`, `v:7:%`, `flag=true`,
+  literal and dynamic `string.rep("ab", 0)` (empty line + `0` each), rep
+  `xyxyxyxyxy`, `zzz`, length `40` + 40-char line, `string.sub` negative and
+  out-of-range `bcd/def/ab/ef` + two empty lines, `string.byte`/`char`
+  roundtrip `65/A/Y`, `char(65,0,66)` length `3` bytes `65/0/66`, embedded-zero
+  `#` (`3`, `3`), dynamic table keys `10/10/15`, `t[nk]`=`dynval`,
+  `t.key`=`pre9` `#4`, and upper/lower/reverse/for-loop accumulator/format
+  `4/ABC1/abc1/1cbA/123/[Abc1]`. `d2a_cap_boundary.lua` outputs
+  `956/false/956/97`, hash `0x6702CB332B8D03D6`. `d2a_pool_pcall.lua` outputs
+  `true/aaaaaaaaaa/ccccc`, hash `0x3D5CEBCEF4A878AA` (failed 5000-byte rep
+  consumes 0 bytes, later allocations still work). `d2a_pool_full.lua` output/
+  exit/error lines as above.
+- **Gate `scripts/test_D2a_lua_strings.sh`**: new script. Normal run
+  **PASS=43 FAIL=0**: builds LUA=true runner, four VM carts and four C AOT
+  executables (`lilac aot` + `cc -O2` + `zig build-exe` link), pins exact
+  outputs, checks VM == C AOT output and state hash, checks repeat VM bytes+
+  hash determinism, pins uncaught pool-full exit 1 and exact error lines on
+  both paths, and keeps old `dynamic_string.lua`/`dynerr.lua`
+  `E_LUA_UNSUPPORTED_DYNAMIC_STRING:3:8` plus `math_string.lua` pinned output.
+  `--sabotage` patches a temp `lua_rt.zig` copy so overflow resets the cursor
+  to slot 0 (reuses an existing slot), confirms marker
+  `SABOTAGE_D2A_POOL_REUSE_LANDED` landed before build, shows pinned boundary
+  output change from `956/false/956/97` to `956/true/0/0`, and exits **107**
+  with `SABOTAGE PROVEN`.
+- **Battery on final tree**: `cargo test --release` 461 lib passed (0 failed,
+  0 ignored) + 195 bin passed (0 failed, 2 ignored); `test_state_gate.sh`
+  90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS; `render_gate.sh
+  --strict` ALL GREEN 26/26; `freeze_goldens.sh --check` 124 files zero drift;
+  D2a gate PASS=43 FAIL=0; D2a `--sabotage` rc=107 with proof. No golden hash,
+  old gate assertion, existing script, Wasm or runtime file outside the claim
+  changed.
+- **Honest benefit / not verified**: runtime Lua strings now work inside a
+  fixed 960-byte OutArena pool with deterministic bump allocation, content
+  table-key hashing, a clean documented cap error, and byte+state-hash
+  parity across VM and C AOT, while static literals and old pins stay
+  untouched. Not verified: ARM64, Wasm printed output, GC or interaction with
+  any future collector (pool is bump-only with per-init reset); not verified:
+  `string.format` width/flags, non-scalar `tostring`, and dynamic strings in
+  coroutines across yields beyond the exercised fixtures. No Sanad decision
+  needed for this slice; D2a unblocks A7.
+
 # Slice D1a — LSP nested symbols, cross-file definition, hover types, completion (2026-12-29)
 
 - **How the LSP server is built today**: `lilac lsp --stdio` is the `lsp` arm

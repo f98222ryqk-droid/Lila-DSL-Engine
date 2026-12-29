@@ -642,6 +642,11 @@ impl<'a> FnLower<'a> {
                 let pay = self.canon_reg(*r, SsaTy::F32)?;
                 Ok((tag, pay))
             }
+            Val::Reg(r, LTy::Str) => {
+                let tag = self.const_i32(TAG_STR)?;
+                let pay = self.canon_reg(*r, SsaTy::F32)?;
+                Ok((tag, pay))
+            }
             Val::Reg(r, LTy::Bool) => {
                 let tag = self.const_i32(TAG_BOOL)?;
                 let pay = self.raw_to_f32(*r)?;
@@ -1226,8 +1231,15 @@ impl<'a> FnLower<'a> {
     }
 
     fn lower_while(&mut self, cond: &Expr, body: &[LStmt]) -> Result<(), String> {
-        let pre = self.scopes.clone();
         let mods = self.modified_vars(body);
+        for n in &mods {
+            if let Some(Val::Str(st)) = self.lookup(n) {
+                let idx = self.l.intern_str(&st, Pos { line: 1, col: 1 })?;
+                let r = self.const_bits(idx)?;
+                self.set_existing(n, Val::Reg(r, LTy::Str));
+            }
+        }
+        let pre = self.scopes.clone();
         let pre_bb = self.b.cur_block().ok_or("E_LUA_LOWER: unreachable while")?;
         let header = self.b.new_block();
         self.b.term(Term::Br(header))?;
@@ -1235,8 +1247,15 @@ impl<'a> FnLower<'a> {
         self.scopes = pre.clone();
         let mut phis: Vec<(String, Reg, LTy)> = Vec::new();
         for n in &mods {
-            let Some(Val::Reg(r, ty)) = self.lookup(n) else {
-                return Err(format!("E_LUA_TYPE: loop mutates compile-time value '{}'", n));
+            let (r, ty) = match self.lookup(n) {
+                Some(Val::Reg(r, ty)) => (r, ty),
+                Some(Val::Str(st)) => {
+                    let idx = self.l.intern_str(&st, Pos { line: 1, col: 1 })?;
+                    let r = self.const_bits(idx)?;
+                    self.set_existing(n, Val::Reg(r, LTy::Str));
+                    (r, LTy::Str)
+                }
+                _ => return Err(format!("E_LUA_TYPE: loop mutates compile-time value '{}'", n)),
             };
             let sty = ssaty(&ty, Pos { line: 1, col: 1 })?;
             let dst = self.emit(sty, InstKind::Phi { incoming: vec![(pre_bb, r)] })?;
@@ -1276,8 +1295,15 @@ impl<'a> FnLower<'a> {
     }
 
     fn lower_repeat(&mut self, body: &[LStmt], cond: &Expr) -> Result<(), String> {
-        let pre = self.scopes.clone();
         let mods = self.modified_vars(body);
+        for n in &mods {
+            if let Some(Val::Str(st)) = self.lookup(n) {
+                let idx = self.l.intern_str(&st, Pos { line: 1, col: 1 })?;
+                let r = self.const_bits(idx)?;
+                self.set_existing(n, Val::Reg(r, LTy::Str));
+            }
+        }
+        let pre = self.scopes.clone();
         let pre_bb = self.b.cur_block().ok_or("E_LUA_LOWER: unreachable repeat")?;
         let header = self.b.new_block();
         self.b.term(Term::Br(header))?;
@@ -1285,8 +1311,15 @@ impl<'a> FnLower<'a> {
         self.scopes = pre.clone();
         let mut phis: Vec<(String, Reg, LTy)> = Vec::new();
         for n in &mods {
-            let Some(Val::Reg(r, ty)) = self.lookup(n) else {
-                return Err(format!("E_LUA_TYPE: repeat mutates compile-time value '{}'", n));
+            let (r, ty) = match self.lookup(n) {
+                Some(Val::Reg(r, ty)) => (r, ty),
+                Some(Val::Str(st)) => {
+                    let idx = self.l.intern_str(&st, Pos { line: 1, col: 1 })?;
+                    let r = self.const_bits(idx)?;
+                    self.set_existing(n, Val::Reg(r, LTy::Str));
+                    (r, LTy::Str)
+                }
+                _ => return Err(format!("E_LUA_TYPE: repeat mutates compile-time value '{}'", n)),
             };
             let sty = ssaty(&ty, Pos { line: 1, col: 1 })?;
             let dst = self.emit(sty, InstKind::Phi { incoming: vec![(pre_bb, r)] })?;
@@ -1321,6 +1354,14 @@ impl<'a> FnLower<'a> {
     }
 
     fn lower_for_num(&mut self, var: &str, a: &Expr, b_expr: &Expr, step: Option<&Expr>, body: &[LStmt]) -> Result<(), String> {
+        let mods = self.modified_vars(body);
+        for n in &mods {
+            if let Some(Val::Str(st)) = self.lookup(n) {
+                let idx = self.l.intern_str(&st, Pos { line: 1, col: 1 })?;
+                let r = self.const_bits(idx)?;
+                self.set_existing(n, Val::Reg(r, LTy::Str));
+            }
+        }
         let pre = self.scopes.clone();
         let av = self.lower_expr(a)?;
         let bv = self.lower_expr(b_expr)?;
@@ -1331,7 +1372,6 @@ impl<'a> FnLower<'a> {
         let ar = self.canon_reg(ar, SsaTy::F32)?;
         let br = self.canon_reg(br, SsaTy::F32)?;
         let sr = self.canon_reg(sr, SsaTy::F32)?;
-        let mods = self.modified_vars(body);
         let pre_bb = self.b.cur_block().ok_or("E_LUA_LOWER: unreachable for")?;
         let header = self.b.new_block();
         self.b.term(Term::Br(header))?;
@@ -1341,8 +1381,15 @@ impl<'a> FnLower<'a> {
         let i_phi = self.emit(SsaTy::F32, InstKind::Phi { incoming: vec![(pre_bb, ar)] })?;
         let mut phis: Vec<(String, Reg, LTy)> = Vec::new();
         for n in &mods {
-            let Some(Val::Reg(r, ty)) = self.lookup(n) else {
-                return Err(format!("E_LUA_TYPE: for loop mutates compile-time value '{}'", n));
+            let (r, ty) = match self.lookup(n) {
+                Some(Val::Reg(r, ty)) => (r, ty),
+                Some(Val::Str(st)) => {
+                    let idx = self.l.intern_str(&st, Pos { line: 1, col: 1 })?;
+                    let r = self.const_bits(idx)?;
+                    self.set_existing(n, Val::Reg(r, LTy::Str));
+                    (r, LTy::Str)
+                }
+                _ => return Err(format!("E_LUA_TYPE: for loop mutates compile-time value '{}'", n)),
             };
             let sty = ssaty(&ty, Pos { line: 1, col: 1 })?;
             let dst = self.emit(sty, InstKind::Phi { incoming: vec![(pre_bb, r)] })?;
@@ -1485,6 +1532,10 @@ impl<'a> FnLower<'a> {
                     let kr = self.canon_reg(*kr, SsaTy::F32)?;
                     self.emit_builtin("lua_mt_set_num", vec![h, kr, tag, pay, l, c], SsaTy::Void)?;
                 }
+                Val::Reg(kr, LTy::Str) => {
+                    let kr = self.canon_reg(*kr, SsaTy::F32)?;
+                    self.emit_builtin("lua_mt_set_str", vec![h, kr, tag, pay, l, c], SsaTy::Void)?;
+                }
                 Val::Dyn { .. } => {
                     let kr = self.num_reg(key, pos)?;
                     let kr = self.canon_reg(kr, SsaTy::F32)?;
@@ -1503,6 +1554,10 @@ impl<'a> FnLower<'a> {
             Val::Reg(kr, LTy::Num) => {
                 let kr = self.canon_reg(*kr, SsaTy::F32)?;
                 self.emit_builtin("lua_table_set_num_tag", vec![h, kr, pay, tag], SsaTy::Void)?;
+            }
+            Val::Reg(kr, LTy::Str) => {
+                let kr = self.canon_reg(*kr, SsaTy::F32)?;
+                self.emit_builtin("lua_table_set_str_tag", vec![h, kr, pay, tag], SsaTy::Void)?;
             }
             Val::Dyn { .. } => {
                 let kr = self.num_reg(key, pos)?;
@@ -1530,6 +1585,10 @@ impl<'a> FnLower<'a> {
                 Val::Reg(kr, LTy::Num) => {
                     let kr = self.canon_reg(kr, SsaTy::F32)?;
                     ("num", kr, false)
+                }
+                Val::Reg(kr, LTy::Str) => {
+                    let kr = self.canon_reg(kr, SsaTy::F32)?;
+                    ("str", kr, true)
                 }
                 Val::Dyn { .. } => {
                     let kr = self.num_reg(&kv, key.pos)?;
@@ -1655,6 +1714,11 @@ impl<'a> FnLower<'a> {
                                 let (r, _) = self.emit_builtin("lua_table_len", vec![h], SsaTy::F32)?;
                                 Ok(Val::Reg(r, LTy::Num))
                             }
+                            Val::Reg(p, LTy::Str) => {
+                                let p = self.canon_reg(p, SsaTy::F32)?;
+                                let (r, _) = self.emit_builtin("lua_str_len", vec![p], SsaTy::F32)?;
+                                Ok(Val::Reg(r, LTy::Num))
+                            }
                             Val::Dyn { tag, pay } => {
                                 let (r, _) = self.emit_builtin("lua_len", vec![tag, pay], SsaTy::F32)?;
                                 Ok(Val::Reg(r, LTy::Num))
@@ -1677,14 +1741,24 @@ impl<'a> FnLower<'a> {
                         Ok(Val::Reg(r, LTy::Bool))
                     }
                     ".." => {
-                        match (self.eval_const_str(a), self.eval_const_str(b)) {
-                            (Ok(sa), Ok(sb)) => {
-                                let together = format!("{}{}", sa, sb);
-                                let _ = self.l.intern_str(&together, e.pos)?;
-                                Ok(Val::Str(together))
-                            }
-                            _ => Err(lerr("UNSUPPORTED_DYNAMIC_STRING", e.pos.line, e.pos.col, "concatenation of runtime strings is not supported (dynamic strings are a named gap)")),
+                        let av = self.lower_expr(a)?;
+                        let bv = self.lower_expr(b)?;
+                        // Keep the existing named gap for an unknown table-loaded
+                        // value (the old dynamic_string/dynerr compile fixtures).
+                        if matches!(av, Val::Dyn { .. }) || matches!(bv, Val::Dyn { .. }) {
+                            return Err(lerr("UNSUPPORTED_DYNAMIC_STRING", e.pos.line, e.pos.col, "concatenation of runtime strings is not supported (dynamic strings are a named gap)"));
                         }
+                        if let (Val::Str(sa), Val::Str(sb)) = (&av, &bv) {
+                            let together = format!("{}{}", sa, sb);
+                            let _ = self.l.intern_str(&together, e.pos)?;
+                            return Ok(Val::Str(together));
+                        }
+                        let (at, ap) = self.materialize(&av, a.pos)?;
+                        let (bt, bp) = self.materialize(&bv, b.pos)?;
+                        let l = self.const_i32(e.pos.line as i32)?;
+                        let c = self.const_i32(e.pos.col as i32)?;
+                        let (r, _) = self.emit_builtin("lua_str_concat", vec![at, ap, bt, bp, l, c], SsaTy::F32)?;
+                        Ok(Val::Reg(r, LTy::Str))
                     }
                     "+" | "-" | "*" | "/" => {
                         let av = self.lower_expr(a)?;
@@ -2255,6 +2329,7 @@ impl<'a> FnLower<'a> {
             let (is_str, kid): (bool, Reg) = match &kv {
                 Val::Str(st) => { let ki = self.l.intern_str(st, args[1].pos)? as i32; (true, self.const_i32(ki)?) }
                 Val::Reg(kr, LTy::Num) => { let kr = self.canon_reg(*kr, SsaTy::F32)?; (false, kr) }
+                Val::Reg(kr, LTy::Str) => { let kr = self.canon_reg(*kr, SsaTy::F32)?; (true, kr) }
                 Val::Dyn { .. } => { let kr = self.num_reg(&kv, args[1].pos)?; let kr = self.canon_reg(kr, SsaTy::F32)?; (false, kr) }
                 _ => return Err(lerr("TYPE", args[1].pos.line, args[1].pos.col, "table key must be a number or string")),
             };
@@ -2324,24 +2399,157 @@ impl<'a> FnLower<'a> {
             return Err(lerr("TYPE", pos.line, pos.col, "type argument has no value"));
         }
         if name.starts_with("string.") {
+            if !matches!(name.as_str(), "string.len" | "string.byte" | "string.upper" | "string.lower" | "string.reverse" | "string.rep" | "string.sub" | "string.format" | "string.char") {
+                return Err(lerr("UNSUPPORTED_FEATURE", pos.line, pos.col, format!("'{}' is not a supported string function", name)));
+            }
             if name == "string.len" {
                 if args.len() != 1 { return Err(lerr("ARITY", pos.line, pos.col, "string.len takes 1 arg")); }
-                let s = self.eval_const_str(&args[0])?;
-                return self.const_f32(s.len() as f32);
+                if let Ok(s) = self.eval_const_str(&args[0]) { return self.const_f32(s.len() as f32); }
+                let v = self.lower_expr(&args[0])?;
+                let (t, p) = self.materialize(&v, args[0].pos)?;
+                let (r, _) = self.emit_builtin("lua_len", vec![t, p], SsaTy::F32)?;
+                return Ok(Val::Reg(r, LTy::Num));
             }
             if name == "string.byte" {
                 if args.is_empty() || args.len() > 2 { return Err(lerr("ARITY", pos.line, pos.col, "string.byte takes 1 or 2 args")); }
-                let s = self.eval_const_str(&args[0])?;
-                let idx = if let Some(a) = args.get(1) { self.const_num_lit(a)? as i64 } else { 1 };
-                let len = s.len() as i64;
-                let mut ii = if idx < 0 { len + idx + 1 } else { idx };
-                if ii < 1 { ii = 1; }
-                if ii > len { return self.const_f32(0.0); }
-                let b = s.as_bytes()[(ii - 1) as usize] as f32;
-                return self.const_f32(b);
+                let const_s = self.eval_const_str(&args[0]).ok();
+                let const_idx = if let Some(a) = args.get(1) { self.const_num_lit(a).ok() } else { Some(1.0) };
+                if let (Some(s), Some(idxv)) = (const_s, const_idx) {
+                    let idx = idxv as i64;
+                    let len = s.len() as i64;
+                    let mut ii = if idx < 0 { len + idx + 1 } else { idx };
+                    if ii < 1 { ii = 1; }
+                    if ii > len { return self.const_f32(0.0); }
+                    let b = s.as_bytes()[(ii - 1) as usize] as f32;
+                    return self.const_f32(b);
+                }
+                let l = self.const_i32(pos.line as i32)?;
+                let c = self.const_i32(pos.col as i32)?;
+                let sv = self.lower_expr(&args[0])?;
+                let (_st, sp) = self.materialize(&sv, args[0].pos)?;
+                let (ir, hr) = if let Some(a) = args.get(1) {
+                    let iv = self.lower_expr(a)?;
+                    let ir = self.num_reg(&iv, a.pos)?;
+                    let ir = self.canon_reg(ir, SsaTy::F32)?;
+                    let one = self.const_f32(1.0)?;
+                    let hr = self.num_reg(&one, pos)?;
+                    (ir, hr)
+                } else {
+                    let z = self.const_bits(0)?;
+                    let zero = self.const_f32(0.0)?;
+                    let hr = self.num_reg(&zero, pos)?;
+                    (z, hr)
+                };
+                let (r, _) = self.emit_builtin("lua_str_byte", vec![sp, ir, hr, l, c], SsaTy::F32)?;
+                return Ok(Val::Reg(r, LTy::Num));
             }
-            let s = self.eval_const_str(&Expr { k: LExpr::Call(Box::new(callee.clone()), args.to_vec()), pos })?;
-            return Ok(Val::Str(s));
+            if name != "string.format" && name != "string.char" {
+                let folded = self.eval_const_str(&Expr { k: LExpr::Call(Box::new(callee.clone()), args.to_vec()), pos });
+                if let Ok(s) = folded {
+                    let _ = self.l.intern_str(&s, pos)?;
+                    return Ok(Val::Str(s));
+                }
+            }
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            if name == "string.format" {
+                if args.is_empty() || args.len() > 4 { return Err(lerr("ARITY", pos.line, pos.col, "string.format takes 1 to 4 args")); }
+                let fv = self.lower_expr(&args[0])?;
+                let (_ft, fp) = self.materialize(&fv, args[0].pos)?;
+                let mut extra: Vec<(Reg, Reg)> = Vec::new();
+                for i in 0..3 {
+                    if let Some(a) = args.get(i + 1) {
+                        let v = self.lower_expr(a)?;
+                        extra.push(self.materialize(&v, a.pos)?);
+                    } else {
+                        let t = self.const_i32(TAG_NIL)?;
+                        let p = self.const_bits(0)?;
+                        extra.push((t, p));
+                    }
+                }
+                let (r, _) = self.emit_builtin("lua_str_format", vec![fp, extra[0].0, extra[0].1, extra[1].0, extra[1].1, extra[2].0, extra[2].1, l, c], SsaTy::F32)?;
+                return Ok(Val::Reg(r, LTy::Str));
+            }
+            if name == "string.char" {
+                if args.len() > 4 { return Err(lerr("UNSUPPORTED_FEATURE", pos.line, pos.col, "string.char supports up to 4 arguments")); }
+                let mut all_const = true;
+                let mut bs: Vec<u8> = Vec::new();
+                for a in args {
+                    match self.const_num_lit(a) {
+                        Ok(v) => {
+                            let t = v.trunc();
+                            if t < 0.0 || t > 255.0 { return Err(lerr("TYPE", a.pos.line, a.pos.col, "string.char value out of range")); }
+                            bs.push(t as u8);
+                        }
+                        Err(_) => { all_const = false; break; }
+                    }
+                }
+                if all_const {
+                    let s = String::from_utf8(bs).unwrap_or_default();
+                    let _ = self.l.intern_str(&s, pos)?;
+                    return Ok(Val::Str(s));
+                }
+                let mut regs: Vec<Reg> = Vec::new();
+                for i in 0..4 {
+                    if let Some(a) = args.get(i) {
+                        let v = self.lower_expr(a)?;
+                        regs.push(self.num_reg(&v, a.pos)?);
+                    } else {
+                        let z = self.const_f32(0.0)?;
+                        regs.push(self.num_reg(&z, pos)?);
+                    }
+                }
+                let cnt = self.const_f32(args.len() as f32)?;
+                let cr = self.num_reg(&cnt, pos)?;
+                let (r, _) = self.emit_builtin("lua_str_char", vec![regs[0], regs[1], regs[2], regs[3], cr, l, c], SsaTy::F32)?;
+                return Ok(Val::Reg(r, LTy::Str));
+            }
+            if (name == "string.upper" || name == "string.lower" || name == "string.reverse") && args.len() != 1 {
+                return Err(lerr("ARITY", pos.line, pos.col, format!("{} takes 1 arg", name)));
+            }
+            if name == "string.rep" && args.len() != 2 {
+                return Err(lerr("ARITY", pos.line, pos.col, "string.rep takes 2 args"));
+            }
+            if name == "string.sub" && (args.len() < 2 || args.len() > 3) {
+                return Err(lerr("ARITY", pos.line, pos.col, "string.sub takes 2 or 3 args"));
+            }
+            let sv = self.lower_expr(&args[0])?;
+            let (_st, sp) = self.materialize(&sv, args[0].pos)?;
+            let r = match name.as_str() {
+                "string.upper" | "string.lower" | "string.reverse" => {
+                    let bname = match name.as_str() { "string.upper" => "lua_str_upper", "string.lower" => "lua_str_lower", _ => "lua_str_reverse" };
+                    let (r, _) = self.emit_builtin(bname, vec![sp, l, c], SsaTy::F32)?;
+                    r
+                }
+                "string.rep" => {
+                    let cv = self.lower_expr(&args[1])?;
+                    let cr = self.num_reg(&cv, args[1].pos)?;
+                    let cr = self.canon_reg(cr, SsaTy::F32)?;
+                    let (r, _) = self.emit_builtin("lua_str_rep", vec![sp, cr, l, c], SsaTy::F32)?;
+                    r
+                }
+                "string.sub" => {
+                    let iv = self.lower_expr(&args[1])?;
+                    let ir = self.num_reg(&iv, args[1].pos)?;
+                    let ir = self.canon_reg(ir, SsaTy::F32)?;
+                    let (jr, hr) = if let Some(a) = args.get(2) {
+                        let jv = self.lower_expr(a)?;
+                        let jr = self.num_reg(&jv, a.pos)?;
+                        let jr = self.canon_reg(jr, SsaTy::F32)?;
+                        let one = self.const_f32(1.0)?;
+                        let hr = self.num_reg(&one, pos)?;
+                        (jr, hr)
+                    } else {
+                        let z = self.const_f32(0.0)?;
+                        let zr = self.num_reg(&z, pos)?;
+                        (zr, zr)
+                    };
+                    let (r, _) = self.emit_builtin("lua_str_sub", vec![sp, ir, jr, hr, l, c], SsaTy::F32)?;
+                    r
+                }
+                _ => unreachable!(),
+            };
+            return Ok(Val::Reg(r, LTy::Str));
         }
         if name.starts_with("math.") {
             let fun = &name[5..];
@@ -2362,8 +2570,17 @@ impl<'a> FnLower<'a> {
             let (r, _) = self.emit_builtin(bname, regs, SsaTy::F32)?;
             return Ok(Val::Reg(r, LTy::Num));
         }
-        if name == "tostring" || name == "tonumber" {
-            return Err(lerr("UNSUPPORTED_DYNAMIC_STRING", pos.line, pos.col, "tostring/tonumber are not in the Lua subset"));
+        if name == "tostring" {
+            if args.len() != 1 { return Err(lerr("ARITY", pos.line, pos.col, "tostring takes 1 arg")); }
+            let v = self.lower_expr(&args[0])?;
+            let (t, p) = self.materialize(&v, args[0].pos)?;
+            let l = self.const_i32(pos.line as i32)?;
+            let c = self.const_i32(pos.col as i32)?;
+            let (r, _) = self.emit_builtin("lua_tostring", vec![t, p, l, c], SsaTy::F32)?;
+            return Ok(Val::Reg(r, LTy::Str));
+        }
+        if name == "tonumber" {
+            return Err(lerr("UNSUPPORTED_DYNAMIC_STRING", pos.line, pos.col, "tonumber is not in the Lua subset"));
         }
         if name == "pairs" || name == "ipairs" {
             return Err(lerr("UNSUPPORTED_GENERIC_ITER", pos.line, pos.col, "pairs/ipairs are only valid as a generic for iterator"));

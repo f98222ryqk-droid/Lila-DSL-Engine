@@ -860,7 +860,7 @@ impl Types {
     }
 
     fn builtin_ret(&self, name: &str) -> Option<LTy> {
-        if matches!(name, "string.upper" | "string.lower" | "string.sub" | "string.rep" | "string.reverse") {
+        if matches!(name, "string.upper" | "string.lower" | "string.sub" | "string.rep" | "string.reverse" | "string.format" | "string.char") {
             return Some(LTy::Str);
         }
         if matches!(name, "string.len" | "string.byte") { return Some(LTy::Num); }
@@ -936,7 +936,7 @@ impl Types {
                     }
                     ".." => {
                         let _ = (ta, tb, strict);
-                        Ok(LTy::Dyn)
+                        Ok(LTy::Str)
                     }
                     _ => Err(lerr("UNSUPPORTED_OP", e.pos.line, e.pos.col, format!("operator '{}' is not supported", op))),
                 }
@@ -1046,6 +1046,11 @@ impl Types {
                     return Ok(if t0 == LTy::Table { LTy::Table } else { LTy::Dyn });
                 }
                 if name == "print" { return Ok(LTy::Void); }
+                if name == "tostring" {
+                    if args.len() != 1 { return Err(lerr("ARITY", e.pos.line, e.pos.col, "tostring takes 1 arg")); }
+                    let _ = self.expr_ty(&args[0], env, strict)?;
+                    return Ok(LTy::Str);
+                }
                 if let Some(t) = self.builtin_ret(&name) {
                     if name.starts_with("string.") || name == "type" {
                         for a in args { self.expr_ty(a, env, false)?; }

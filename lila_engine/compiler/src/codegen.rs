@@ -5148,6 +5148,11 @@ fn lua_builtin_sel(name: &str) -> Option<(i32, i32)> {
         "lua_coro_status_pay" => (73, 0), "lua_coro_status_tag" => (74, 0),
         "lua_coro_isyieldable" => (75, 0), "lua_coro_close" => (76, 0),
         "lua_coro_wrap_call" => (77, 0), "lua_coro_pcall_wrap" => (78, 0),
+        "lua_str_concat" => (79, 0), "lua_str_upper" => (80, 0),
+        "lua_str_lower" => (81, 0), "lua_str_reverse" => (82, 0),
+        "lua_str_rep" => (83, 0), "lua_str_sub" => (84, 0),
+        "lua_str_byte" => (85, 0), "lua_str_char" => (86, 0),
+        "lua_str_format" => (87, 0), "lua_tostring" => (88, 0),
         _ => return None,
     })
 }

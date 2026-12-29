@@ -190,6 +190,7 @@ pub fn resetVm() void {
     st().fp = 0;
     st().itr = 0;
     st().halted = false;
+    if (comptime c.LUA) @import("lua_rt.zig").resetStrPool();
 }
 
 // ---------------- v10: VM state snapshots ----------------
@@ -1041,7 +1042,7 @@ inline fn stepFast() void {
 /// well-predicted, ~free. Hand-built code (tests writing code bytes
 /// directly into mem) never arms the cache and keeps exact old behavior.
 fn step() void {
-    comptime @setEvalBranchQuota(10000); // v11: the opcode switch grew past the 1000 default
+    comptime @setEvalBranchQuota(30000); // v11: the opcode switch grew past the 1000 default
     if (st().pc >= c.instr_count) {
         // ran off the end: implicit RET
         popFrame();
@@ -1449,7 +1450,7 @@ inline fn hJnz(next: u32, a: i32) u32 {
 /// jump set st().pc themselves and return early; all others fall through to
 /// `st().pc = next` at the end.
 pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
-    comptime @setEvalBranchQuota(10000); // the opcode switch grew past the 1000 default
+    comptime @setEvalBranchQuota(30000); // the opcode switch grew past the 1000 default
     // v69: fused ops live ONLY in code_dec (stepFast owns them). One
     // cheap compare turns a would-be silent no-op (the legacy `else => {}`
     // arm) into a loud trap — the safe-mode panics the doctrine demands.
@@ -2132,6 +2133,106 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
                             st().halted = true;
                             push(0);
                         }
+                    },
+                    79 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const bp: u32 = @bitCast(pop());
+                        const bt: u32 = @bitCast(pop());
+                        const ap: u32 = @bitCast(pop());
+                        const at: u32 = @bitCast(pop());
+                        const r = lua_rt.strConcat(at, ap, bt, bp, line, col);
+                        if (lua_rt.errorActive()) st().halted = true;
+                        push(@bitCast(r));
+                    },
+                    80 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const src: u32 = @bitCast(pop());
+                        const r = lua_rt.strUpper(src, line, col);
+                        if (lua_rt.errorActive()) st().halted = true;
+                        push(@bitCast(r));
+                    },
+                    81 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const src: u32 = @bitCast(pop());
+                        const r = lua_rt.strLower(src, line, col);
+                        if (lua_rt.errorActive()) st().halted = true;
+                        push(@bitCast(r));
+                    },
+                    82 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const src: u32 = @bitCast(pop());
+                        const r = lua_rt.strReverse(src, line, col);
+                        if (lua_rt.errorActive()) st().halted = true;
+                        push(@bitCast(r));
+                    },
+                    83 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const cnt: u32 = @bitCast(pop());
+                        const src: u32 = @bitCast(pop());
+                        const r = lua_rt.strRep(src, cnt, line, col);
+                        if (lua_rt.errorActive()) st().halted = true;
+                        push(@bitCast(r));
+                    },
+                    84 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const has_j: u32 = @bitCast(pop());
+                        const j: u32 = @bitCast(pop());
+                        const i: u32 = @bitCast(pop());
+                        const src: u32 = @bitCast(pop());
+                        const r = lua_rt.strSub(src, i, j, has_j, line, col);
+                        if (lua_rt.errorActive()) st().halted = true;
+                        push(@bitCast(r));
+                    },
+                    85 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const has_i: u32 = @bitCast(pop());
+                        const idx: u32 = @bitCast(pop());
+                        const src: u32 = @bitCast(pop());
+                        const r = lua_rt.strByteAt(src, idx, has_i, line, col);
+                        if (lua_rt.errorActive()) st().halted = true;
+                        push(@bitCast(r));
+                    },
+                    86 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const cnt: u32 = @bitCast(pop());
+                        const v3: u32 = @bitCast(pop());
+                        const v2: u32 = @bitCast(pop());
+                        const v1: u32 = @bitCast(pop());
+                        const v0: u32 = @bitCast(pop());
+                        const r = lua_rt.strChar4(v0, v1, v2, v3, cnt, line, col);
+                        if (lua_rt.errorActive()) st().halted = true;
+                        push(@bitCast(r));
+                    },
+                    87 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const p2: u32 = @bitCast(pop());
+                        const t2: u32 = @bitCast(pop());
+                        const p1: u32 = @bitCast(pop());
+                        const t1: u32 = @bitCast(pop());
+                        const p0: u32 = @bitCast(pop());
+                        const t0: u32 = @bitCast(pop());
+                        const fmt: u32 = @bitCast(pop());
+                        const r = lua_rt.strFormat3(fmt, t0, p0, t1, p1, t2, p2, line, col);
+                        if (lua_rt.errorActive()) st().halted = true;
+                        push(@bitCast(r));
+                    },
+                    88 => {
+                        const col: u32 = @bitCast(pop());
+                        const line: u32 = @bitCast(pop());
+                        const pay: u32 = @bitCast(pop());
+                        const tag: u32 = @bitCast(pop());
+                        const r = lua_rt.strTostring(tag, pay, line, col);
+                        if (lua_rt.errorActive()) st().halted = true;
+                        push(@bitCast(r));
                     },
                     else => {},
                 }

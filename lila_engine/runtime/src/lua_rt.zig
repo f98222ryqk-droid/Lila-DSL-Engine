@@ -12,6 +12,7 @@ const c = @import("core.zig");
 const sa = @import("sim_arena.zig");
 const ff = @import("ffast.zig");
 const ent = @import("entity.zig");
+const out_arena = @import("out_arena.zig");
 
 const HEADER: u32 = 16;
 const ENTRY: u32 = 16;
@@ -177,6 +178,10 @@ pub fn printUncaughtError() void {
     if (err_code == 11) emit("E_LUA_CORO_NESTED_YIELD:{d}:{d}: yield across a pcall boundary\n", .{ err_line, err_col });
     if (err_code == 12) emit("E_LUA_CORO_SELF_RESUME:{d}:{d}: cannot resume the running coroutine\n", .{ err_line, err_col });
     if (err_code == 13) emit("E_LUA_UNSUPPORTED_YIELD_SITE:{d}:{d}: yield is only allowed as a statement in a coroutine body\n", .{ err_line, err_col });
+    if (err_code == 14) emit("E_LUA_STRING_POOL_FULL:{d}:{d}: dynamic string pool is full (960 bytes)\n", .{ err_line, err_col });
+    if (err_code == 15) emit("E_LUA_STRING_TYPE:{d}:{d}: string value expected\n", .{ err_line, err_col });
+    if (err_code == 16) emit("E_LUA_STRING_CHAR_RANGE:{d}:{d}: string.char value out of range\n", .{ err_line, err_col });
+    if (err_code == 17) emit("E_LUA_STRING_FORMAT:{d}:{d}: unsupported string.format specifier\n", .{ err_line, err_col });
 }
 
 fn rd(h: u32, off: u32) u32 {
@@ -201,7 +206,7 @@ fn keyMatch(h: u32, i: u32, str_key: bool, key: u32) bool {
     const off = HEADER + i * ENTRY;
     const kk = rd(h, off);
     const kv = rd(h, off + 4);
-    if (str_key) return kk == 1 and kv == key;
+    if (str_key) return kk == 1 and strEqual(kv, key);
     return kk == 0 and kv == @as(u32, @bitCast(key));
 }
 
@@ -322,22 +327,72 @@ pub fn tableValAt(h_in: u32, idx: u32) u32 {
 }
 
 // ---------------- interned string pool (baked global array id 0) ----------------
+// Static literals stay in `__lua_strpool` (array id 0). Dynamic strings use a
+// fixed 960-byte pool in the OutArena `.strings` section, starting at byte
+// offset 3136 (after Slice C1's 3136-byte text rows; 3136 + 960 = 4096, the
+// page already reserved by `strings.reset` on native and inside the first
+// 64 KiB slab on wasm). A dynamic handle has bit 31 set and offset bits 0..30;
+// the slot is [len u32][bytes...] padded to 4. The pool is bump-only (no free
+// list): a string never reuses an earlier slot.
+pub const STR_DYN_FLAG: u32 = 0x80000000;
+pub const STR_POOL_OFF: usize = 3136;
+pub const STR_POOL_CAP: u32 = 960;
+pub const STR_POOL_HDR: u32 = 4;
+var str_pool_used: u32 = 0;
+
+pub fn resetStrPool() void { str_pool_used = 0; }
+
 fn poolCell(i: u32) u32 {
     const base = c.arr_base[0];
     return c.rd32(base + i * 4);
 }
 fn strCount() u32 { return poolCell(0); }
+fn isDynStr(h: u32) bool { return (h & STR_DYN_FLAG) != 0; }
+fn dynOff(h: u32) u32 { return h & ~STR_DYN_FLAG; }
+fn dynLenOff(off: u32) u32 {
+    if (off > STR_POOL_CAP or off + STR_POOL_HDR > STR_POOL_CAP) return 0;
+    return out_arena.readU32(.strings, STR_POOL_OFF + off);
+}
 pub fn strLen(idx: u32) u32 {
+    if (isDynStr(idx)) {
+        const len = dynLenOff(dynOff(idx));
+        return if (len > STR_POOL_CAP) 0 else len;
+    }
     if (idx >= strCount()) return 0;
     const a = poolCell(1 + idx);
     const b = poolCell(2 + idx);
     return if (b >= a) b - a else 0;
 }
+fn strByte(idx: u32, pos: u32) u8 {
+    const len = strLen(idx);
+    if (pos >= len) return 0;
+    if (isDynStr(idx)) {
+        return out_arena.readByte(.strings, STR_POOL_OFF + dynOff(idx) + STR_POOL_HDR + pos);
+    }
+    const n = strCount();
+    if (idx >= n) return 0;
+    const off = poolCell(1 + idx);
+    const data_cell = 1 + n + 1;
+    const base = c.arr_base[0] + data_cell * 4 + off;
+    return c.mem[base + pos];
+}
 pub fn strCmp(a: u32, b: u32) i32 {
-    if (a < b) return -1;
-    if (a > b) return 1;
+    const la = strLen(a);
+    const lb = strLen(b);
+    if (a == b) return 0;
+    const n = if (la < lb) la else lb;
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const ba = strByte(a, i);
+        const bb = strByte(b, i);
+        if (ba < bb) return -1;
+        if (ba > bb) return 1;
+    }
+    if (la < lb) return -1;
+    if (la > lb) return 1;
     return 0;
 }
+pub fn strEqual(a: u32, b: u32) bool { return strCmp(a, b) == 0; }
 pub fn strIndexCmp(tag_a: u32, pay_a: u32, tag_b: u32, pay_b: u32) i32 {
     if (tag_a == 4 and tag_b == 4) return strCmp(pay_a, pay_b);
     if (tag_a == 1 and tag_b == 1) {
@@ -352,6 +407,19 @@ pub fn strIndexCmp(tag_a: u32, pay_a: u32, tag_b: u32, pay_b: u32) i32 {
     return 0;
 }
 fn printStrIndex(idx: u32) void {
+    if (isDynStr(idx)) {
+        const len = strLen(idx);
+        if (len == 0) return;
+        var chunk: [64]u8 = undefined;
+        var at: u32 = 0;
+        while (at < len) {
+            const take = @min(len - at, 64);
+            out_arena.get(.strings, STR_POOL_OFF + dynOff(idx) + STR_POOL_HDR + at, chunk[0..take]) catch return;
+            emit("{s}", .{chunk[0..take]});
+            at += take;
+        }
+        return;
+    }
     const n = strCount();
     if (idx >= n) return;
     const off = poolCell(1 + idx);
@@ -375,7 +443,233 @@ pub fn typeIndex(tag: u32) u32 {
 pub fn valEq(tag_a: u32, pay_a: u32, tag_b: u32, pay_b: u32) u32 {
     if (tag_a != tag_b) return 0;
     if (tag_a == 0) return 1;
+    if (tag_a == 4) return if (strEqual(pay_a, pay_b)) 1 else 0;
     return if (pay_a == pay_b) 1 else 0;
+}
+
+// ---------------- D2a dynamic string pool (OutArena .strings) ----------------
+fn poolFull(line: u32, col: u32) void { setError(14, 0, 0, line, col, 1); }
+fn stringTypeErr(line: u32, col: u32) void { setError(15, 0, 0, line, col, 1); }
+
+fn ensureStrPool() bool {
+    if (out_arena.reservedBytes(.strings) >= STR_POOL_OFF + STR_POOL_CAP) return true;
+    out_arena.reserve(.strings, STR_POOL_OFF + STR_POOL_CAP) catch return false;
+    return true;
+}
+
+fn dynAllocFrom(bytes: []const u8, line: u32, col: u32) u32 {
+    if (!ensureStrPool()) { poolFull(line, col); return 0; }
+    const len: u32 = @intCast(bytes.len);
+    if (bytes.len > STR_POOL_CAP or len > STR_POOL_CAP - STR_POOL_HDR) { poolFull(line, col); return 0; }
+    const need = STR_POOL_HDR + len;
+    const aligned = (need + 3) & ~@as(u32, 3);
+    if (str_pool_used + aligned > STR_POOL_CAP) { poolFull(line, col); return 0; }
+    const off = str_pool_used;
+    out_arena.writeU32(.strings, STR_POOL_OFF + off, len) catch { poolFull(line, col); return 0; };
+    if (bytes.len > 0) out_arena.put(.strings, STR_POOL_OFF + off + STR_POOL_HDR, bytes) catch { poolFull(line, col); return 0; };
+    str_pool_used += aligned;
+    return STR_DYN_FLAG | off;
+}
+
+fn fmtNumBuf(bits: u32, buf: []u8) []const u8 {
+    const x: f32 = @bitCast(bits);
+    if (std.math.isNan(x)) return "nan";
+    if (std.math.isInf(x)) return if (x < 0) "-inf" else "inf";
+    return std.fmt.bufPrint(buf, "{d}", .{x}) catch "?";
+}
+
+fn appendBytes(tmp: []u8, n: *u32, src: []const u8, line: u32, col: u32) bool {
+    if (src.len > tmp.len or n.* + src.len > tmp.len) { poolFull(line, col); return false; }
+    @memcpy(tmp[n.* .. n.* + src.len], src);
+    n.* += @intCast(src.len);
+    return true;
+}
+fn appendStrHandle(tmp: []u8, n: *u32, handle: u32, line: u32, col: u32) bool {
+    const len = strLen(handle);
+    if (len > tmp.len or n.* + len > tmp.len) { poolFull(line, col); return false; }
+    var i: u32 = 0;
+    while (i < len) : (i += 1) tmp[n.* + i] = strByte(handle, i);
+    n.* += len;
+    return true;
+}
+fn appendNum(tmp: []u8, n: *u32, bits: u32, line: u32, col: u32) bool {
+    var nb: [64]u8 = undefined;
+    const s = fmtNumBuf(bits, &nb);
+    return appendBytes(tmp, n, s, line, col);
+}
+
+pub fn strConcat(tag_a: u32, pay_a: u32, tag_b: u32, pay_b: u32, line: u32, col: u32) u32 {
+    var tmp: [STR_POOL_CAP]u8 = undefined;
+    var n: u32 = 0;
+    if (tag_a == 4) {
+        if (!appendStrHandle(&tmp, &n, pay_a, line, col)) return 0;
+    } else if (tag_a == 1) {
+        if (!appendNum(&tmp, &n, pay_a, line, col)) return 0;
+    } else { stringTypeErr(line, col); return 0; }
+    if (tag_b == 4) {
+        if (!appendStrHandle(&tmp, &n, pay_b, line, col)) return 0;
+    } else if (tag_b == 1) {
+        if (!appendNum(&tmp, &n, pay_b, line, col)) return 0;
+    } else { stringTypeErr(line, col); return 0; }
+    return dynAllocFrom(tmp[0..n], line, col);
+}
+
+pub fn strTostring(tag: u32, pay: u32, line: u32, col: u32) u32 {
+    if (tag == 4) return pay;
+    var tmp: [64]u8 = undefined;
+    if (tag == 1) return dynAllocFrom(fmtNumBuf(pay, &tmp), line, col);
+    if (tag == 0) return dynAllocFrom("nil", line, col);
+    if (tag == 2) return dynAllocFrom(if (pay != 0) "true" else "false", line, col);
+    stringTypeErr(line, col);
+    return 0;
+}
+
+fn strMap(src: u32, up: bool, rev: bool, line: u32, col: u32) u32 {
+    const len = strLen(src);
+    if (len > STR_POOL_CAP - STR_POOL_HDR) { poolFull(line, col); return 0; }
+    var tmp: [STR_POOL_CAP]u8 = undefined;
+    var i: u32 = 0;
+    while (i < len) : (i += 1) {
+        var b = if (rev) strByte(src, len - 1 - i) else strByte(src, i);
+        if (up and b >= 'a' and b <= 'z') b -= 32;
+        if (!up and !rev and b >= 'A' and b <= 'Z') b += 32;
+        tmp[i] = b;
+    }
+    return dynAllocFrom(tmp[0..len], line, col);
+}
+pub fn strUpper(src: u32, line: u32, col: u32) u32 { return strMap(src, true, false, line, col); }
+pub fn strLower(src: u32, line: u32, col: u32) u32 { return strMap(src, false, false, line, col); }
+pub fn strReverse(src: u32, line: u32, col: u32) u32 { return strMap(src, false, true, line, col); }
+
+fn f32Count(bits: u32) i64 {
+    const x: f32 = @bitCast(bits);
+    if (std.math.isNan(x)) return 0;
+    if (x <= 0) return 0;
+    if (x > 1000000000.0) return 1000000000;
+    return @intFromFloat(@trunc(x));
+}
+
+pub fn strRep(src: u32, count_bits: u32, line: u32, col: u32) u32 {
+    const slen = strLen(src);
+    const cnt = f32Count(count_bits);
+    if (slen == 0 or cnt == 0) return dynAllocFrom("", line, col);
+    const total: u64 = @as(u64, slen) * @as(u64, @intCast(cnt));
+    if (total > STR_POOL_CAP - STR_POOL_HDR) { poolFull(line, col); return 0; }
+    var tmp: [STR_POOL_CAP]u8 = undefined;
+    var n: u32 = 0;
+    var k: i64 = 0;
+    while (k < cnt) : (k += 1) {
+        var i: u32 = 0;
+        while (i < slen) : (i += 1) tmp[n + i] = strByte(src, i);
+        n += slen;
+    }
+    return dynAllocFrom(tmp[0..n], line, col);
+}
+
+pub fn strSub(src: u32, i_bits: u32, j_bits: u32, has_j: u32, line: u32, col: u32) u32 {
+    const len: i64 = @intCast(strLen(src));
+    const fi: f32 = @bitCast(i_bits);
+    const ii: i64 = if (std.math.isNan(fi)) 1 else @intFromFloat(@trunc(@max(@min(fi, 1000000000.0), -1000000000.0)));
+    var si: i64 = if (ii < 0) len + ii + 1 else ii;
+    if (si < 1) si = 1;
+    var sj: i64 = len;
+    if (has_j != 0) {
+        const fj: f32 = @bitCast(j_bits);
+        const jj: i64 = if (std.math.isNan(fj)) len else @intFromFloat(@trunc(@max(@min(fj, 1000000000.0), -1000000000.0)));
+        sj = if (jj < 0) len + jj + 1 else jj;
+    }
+    if (sj > len) sj = len;
+    if (si > sj or si > len) return dynAllocFrom("", line, col);
+    const start: u32 = @intCast(si - 1);
+    const count: u32 = @intCast(sj - si + 1);
+    var tmp: [STR_POOL_CAP]u8 = undefined;
+    var i: u32 = 0;
+    while (i < count) : (i += 1) tmp[i] = strByte(src, start + i);
+    return dynAllocFrom(tmp[0..count], line, col);
+}
+
+pub fn strByteAt(src: u32, idx_bits: u32, has_idx: u32, line: u32, col: u32) f32 {
+    _ = line;
+    _ = col;
+    const len: i64 = @intCast(strLen(src));
+    var idx: i64 = 1;
+    if (has_idx != 0) {
+        const fx: f32 = @bitCast(idx_bits);
+        idx = if (std.math.isNan(fx)) 1 else @intFromFloat(@trunc(@max(@min(fx, 1000000000.0), -1000000000.0)));
+    }
+    if (idx < 0) idx = len + idx + 1;
+    if (idx < 1 or idx > len) return 0.0;
+    return @floatFromInt(strByte(src, @intCast(idx - 1)));
+}
+
+pub fn strChar4(v0: u32, v1: u32, v2: u32, v3: u32, count_bits: u32, line: u32, col: u32) u32 {
+    const vals = [4]u32{ v0, v1, v2, v3 };
+    const cnt: u32 = @intCast(@min(f32Count(count_bits), 4));
+    var tmp: [4]u8 = undefined;
+    var i: u32 = 0;
+    while (i < cnt) : (i += 1) {
+        const x: f32 = @bitCast(vals[i]);
+        const t = @trunc(x);
+        if (std.math.isNan(x) or x != t or t < 0.0 or t > 255.0) { setError(16, 0, 0, line, col, 1); return 0; }
+        tmp[i] = @intFromFloat(t);
+    }
+    return dynAllocFrom(tmp[0..cnt], line, col);
+}
+
+fn appendValForFmt(tmp: []u8, n: *u32, tag: u32, pay: u32, line: u32, col: u32) bool {
+    if (tag == 4) return appendStrHandle(tmp, n, pay, line, col);
+    if (tag == 1) return appendNum(tmp, n, pay, line, col);
+    if (tag == 0) return appendBytes(tmp, n, "nil", line, col);
+    if (tag == 2) return appendBytes(tmp, n, if (pay != 0) "true" else "false", line, col);
+    stringTypeErr(line, col);
+    return false;
+}
+
+pub fn strFormat3(fmt_pay: u32, t0: u32, p0: u32, t1: u32, p1: u32, t2: u32, p2: u32, line: u32, col: u32) u32 {
+    const tags = [3]u32{ t0, t1, t2 };
+    const pays = [3]u32{ p0, p1, p2 };
+    const flen = strLen(fmt_pay);
+    var tmp: [STR_POOL_CAP]u8 = undefined;
+    var n: u32 = 0;
+    var ai: u32 = 0;
+    var i: u32 = 0;
+    while (i < flen) {
+        const c0 = strByte(fmt_pay, i);
+        if (c0 != '%') {
+            if (!appendBytes(&tmp, &n, &[_]u8{c0}, line, col)) return 0;
+            i += 1;
+            continue;
+        }
+        if (i + 1 >= flen) { setError(17, 0, 0, line, col, 1); return 0; }
+        const spec = strByte(fmt_pay, i + 1);
+        i += 2;
+        if (spec == '%') {
+            if (!appendBytes(&tmp, &n, "%", line, col)) return 0;
+            continue;
+        }
+        if (ai >= 3) { setError(17, 0, 0, line, col, 1); return 0; }
+        const tag = tags[ai]; const pay = pays[ai]; ai += 1;
+        if (spec == 's') {
+            if (!appendValForFmt(&tmp, &n, tag, pay, line, col)) return 0;
+        } else if (spec == 'd' or spec == 'i') {
+            if (tag != 1) { stringTypeErr(line, col); return 0; }
+            const x: f32 = @bitCast(pay);
+            const iv: i64 = if (std.math.isNan(x)) 0 else @intFromFloat(@trunc(@max(@min(x, 1e15), -1e15)));
+            var nb: [64]u8 = undefined;
+            const s = std.fmt.bufPrint(&nb, "{d}", .{iv}) catch "?";
+            if (!appendBytes(&tmp, &n, s, line, col)) return 0;
+        } else if (spec == 'f') {
+            if (tag != 1) { stringTypeErr(line, col); return 0; }
+            const x: f32 = @bitCast(pay);
+            var nb: [64]u8 = undefined;
+            const s = std.fmt.bufPrint(&nb, "{d:.6}", .{x}) catch "?";
+            if (!appendBytes(&tmp, &n, s, line, col)) return 0;
+        } else {
+            setError(17, 0, 0, line, col, 1);
+            return 0;
+        }
+    }
+    return dynAllocFrom(tmp[0..n], line, col);
 }
 pub fn truthy(tag: u32, pay: u32) u32 {
     if (tag == 0) return 0;

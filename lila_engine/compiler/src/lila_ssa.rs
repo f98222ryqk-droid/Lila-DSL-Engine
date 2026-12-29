@@ -489,6 +489,10 @@ const BUILTINS: &[&str] = &[
     "lua_coro_yield", "lua_coro_arg_pay", "lua_coro_arg_tag",
     "lua_coro_status_pay", "lua_coro_status_tag", "lua_coro_isyieldable",
     "lua_coro_close", "lua_coro_wrap_call", "lua_coro_pcall_wrap",
+    // Slice D2a dynamic strings (LUA_OP selectors 79..88).
+    "lua_str_concat", "lua_str_upper", "lua_str_lower", "lua_str_reverse",
+    "lua_str_rep", "lua_str_sub", "lua_str_byte", "lua_str_char",
+    "lua_str_format", "lua_tostring",
 ];
 
 fn is_lua_dynamic_builtin(name: &str) -> bool {
