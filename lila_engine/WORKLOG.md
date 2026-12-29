@@ -1,3 +1,79 @@
+# Slice D1a — LSP nested symbols, cross-file definition, hover types, completion (2026-12-29)
+
+- **How the LSP server is built today**: `lilac lsp --stdio` is the `lsp` arm
+  in `compiler/src/main.rs` (:558) calling `lilac::lsp::run_stdio()` in
+  `compiler/src/lsp.rs`; one subcommand of the existing `lilac` binary,
+  JSON-RPC 2.0 with `Content-Length` framing. Diagnostics reuse the real
+  front ends (`.lua`: `front::lua::compile_lua`; `.lila`: real `Lexer` +
+  `Parser`). **Before D1a**, symbol lookup lived in `lsp.rs` (`symbols_for`,
+  `lua_symbols`, `lila_symbols`/`lila_syms_from_tokens`), definition was
+  same-file only (`definition_for`), and hover/completion did not exist.
+  Now `lsp.rs` holds symbol lookup (`lua_symbols`, `scan_lila_scope`,
+  `lila_field_children`, `lila_global_decls`, `lila_symbols`), hover
+  (`hover_for`, `lila_hover_value`, `lua_hover_value`), completion
+  (`completion_for`), and deterministic project discovery (`project_uris`).
+- **Nested documentSymbol**: `Symbol` gained `children` (emitted only when
+  non-empty, so old flat output is unchanged). LILA structs list Field
+  children (`w`, `h`), namespaces/modules list nested functions/globals/
+  structs, and the conventional `enum Name { A, B }` form lists EnumMember
+  children; entity/pool/mixin fields also nest. Lua nested functions attach
+  under their enclosing function. Gate exact ranges: `Panel`
+  `4:0..4:29`/sel `4:7..4:12`, children `w` `4:15..4:20` and `h`
+  `4:22..4:27`; `mathx` `5:0..9:1`/sel `5:10..5:15`, child `twice`
+  `6:2..8:3`/sel `6:5..6:10`; enum `Mode` `0:0..0:21` with `OFF`
+  `0:12..0:15` and `ON` `0:17..0:19`. Honest note: LILA has no `enum`
+  keyword in the parser, so that fixture still gets the real
+  `E_LILA_PARSE` diagnostic; the outline lists it and does not hide the
+  error.
+- **Cross-file definition**: `definition_for` checks the current document,
+  then same-extension documents/files in the same directory sorted by URI
+  (`project_uris`, non-recursive, no scoring). Returns `{uri, range}`;
+  same-file results keep old shape/range. Gate: `remote_fn` call in
+  `proj_a.lila` at line 16 col 12 -> `file:///workspace/proj_b.lila`
+  range `0:0..2:1`.
+- **Hover**: initialized advertises `hoverProvider: true`; plaintext value +
+  identifier range. LILA infers local/param/global types from the real AST
+  (literals, identifiers, calls, binary/unary/ternary, fields) and function
+  signatures with return type (`void` if none); works on declarations, calls,
+  struct fields and cross-file functions. Lua uses the real
+  `front::lua::parse` + `infer` for function signatures and globals, and
+  simple literal/scope scanning for locals. Gate exact values: `fn helper(x:
+  fixed) -> fixed`; `local_delta: fixed` (from `2.5`); `w: u8`; `fn
+  remote_fn(v: fixed) -> fixed`; Lua `function triple(v: number(f32)) ->
+  number(f32)` and `result: number(f32)`.
+- **Completion**: initialized advertises `completionProvider`
+  (`resolveProvider:false`, triggers `.` and `:`). Returns sorted
+  `{label,kind,detail?}` from current function parameters/locals declared
+  before the cursor (kind 6, detail inferred type) plus outline symbols in
+  the current file and other project files (first URI wins duplicates). Gate
+  exact list on `proj_a.lila` line 16 col 4: `Panel`(23), `h`(8),
+  `helper`(12), `init`(12), `local_delta`(6,`fixed`), `mathx`(2),
+  `remote_fn`(12), `score`(13), `twice`(12), `w`(8); Lua: `result`(6,
+  `number(f32)`), `triple`(12), `v`(6, `number(f32)`).
+- **Gate `scripts/test_lsp.sh`**: extended, every old assertion/timeout/lock
+  (V2 `flock` race fix) and cleanup trap kept. Normal run `LSP_GATE PASS=46
+  FAIL=0`, real client transcript 30 `ok:` assertions (old 20 + 10 new). Old
+  three sabotaged-binary legs still land and go red (`col_off_by_one`,
+  `definition_wrong_range`, `document_symbol_empty`); added fourth normal leg
+  `hover_wrong_type` (marker `SABOTAGE_LSP_HOVER_TYPE_LANDED`, fails with
+  `local_delta: u8` vs `fixed`). Added `--sabotage` mode: patches the hover
+  type line, asserts the marker/landed diff, builds the sabotaged binary,
+  asserts the real client gate goes red, restores source + real binary, and
+  exits 107 with `SABOTAGE PROVEN` in output.
+- **Battery on final tree**: `cargo test --release` 461 lib + 195 bin passed
+  (2 ignored); `test_state_gate.sh` 90/90 hashes + 9/9 snapshots;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN (26/26);
+  `freeze_goldens.sh --check` 124 files zero drift; `test_lsp.sh` PASS=46
+  FAIL=0; `test_lsp.sh --sabotage` rc=107 with proof. No golden, Wasm,
+  runtime, opcode, existing gate assertion, or pinned hash changed.
+- **Honest benefit / not verified**: the LSP now exposes nested outline
+  structure, cross-file definitions, type/signature hover and deterministic
+  scope+project completion over the existing stdio protocol. Not verified:
+  real editors (C4 headless VS Code tests are Lane C's), editor UI behavior,
+  ranking/fuzzy completion, rename/references/formatting/workspace symbols,
+  full checker diagnostics in the LSP, or performance. LILA enum outline is
+  ahead of the parser. No Sanad decision needed for this slice.
+
 # Slice O2 — packed, soul-optimized `lilac export` (2026-12-29)
 
 - **Where the existing pieces live today (found before coding)**:

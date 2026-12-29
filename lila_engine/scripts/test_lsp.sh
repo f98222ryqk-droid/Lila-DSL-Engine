@@ -10,6 +10,10 @@ LILAC="$ROOT/compiler/target/release/lilac"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/lsp_gate.XXXXXX")"
 PASS=0
 FAIL=0
+SABOTAGE=0
+for arg in "$@"; do
+  [ "$arg" = "--sabotage" ] && SABOTAGE=1
+done
 
 # The sabotage legs patch compiler/src/lsp.rs in place. Serialize this gate
 # and always restore the source, even on a signal, so a timeout or a second
@@ -197,7 +201,9 @@ caps = m["result"]["capabilities"]
 assert caps.get("textDocumentSync") == 1, repr(m)
 assert caps.get("documentSymbolProvider") is True, repr(m)
 assert caps.get("definitionProvider") is True, repr(m)
-ok("initialize: textDocumentSync Full, documentSymbolProvider, definitionProvider")
+assert caps.get("hoverProvider") is True, repr(m)
+assert caps.get("completionProvider") == {"resolveProvider": False, "triggerCharacters": [".", ":"]}, repr(m)
+ok("initialize: textDocumentSync Full, documentSymbolProvider, definitionProvider, hoverProvider, completionProvider")
 
 c.send_raw(b"Content-Length: 4\r\n\r\n{bad")
 m = c.recv()
@@ -304,6 +310,158 @@ assert res and res.get("uri") == URI_LILA, repr(m)
 assert res["range"] == {"start": {"line": 4, "character": 0}, "end": {"line": 6, "character": 1}}, repr(res)
 ok("definition .lila on call -> function declaration range")
 
+# --- D1a: nested symbols, cross-file definition, hover, completion ---------
+def rng(sl, sc, el, ec):
+    return {"start": {"line": sl, "character": sc}, "end": {"line": el, "character": ec}}
+
+
+PROJA = (
+    'game { title: "a" width: 64 height: 64 }\n'
+    "global {\n"
+    "  score: fixed\n"
+    "}\n"
+    "struct Panel { w: u8  h: u8 }\n"
+    "namespace mathx {\n"
+    "  fn twice(v: fixed) {\n"
+    "    return v * 2;\n"
+    "  }\n"
+    "}\n"
+    "fn helper(x: fixed) {\n"
+    "  return x + 1;\n"
+    "}\n"
+    "fn init() {\n"
+    "  let local_delta = 2.5;\n"
+    "  score = helper(2.0);\n"
+    "  score = remote_fn(local_delta);\n"
+    "}\n"
+)
+PROJB = (
+    "fn remote_fn(v: fixed) {\n"
+    "  return v * 3;\n"
+    "}\n"
+)
+URI_A = "file:///workspace/proj_a.lila"
+URI_B = "file:///workspace/proj_b.lila"
+c.send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": URI_A, "languageId": "lila", "version": 1, "text": PROJA}}})
+m = c.recv()
+expect_diag(m, URI_A, empty=True)
+c.send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": URI_B, "languageId": "lila", "version": 1, "text": PROJB}}})
+m = c.recv()
+expect_diag(m, URI_B, empty=True)
+ok("didOpen two project .lila files -> empty diagnostics")
+
+# Nested documentSymbol: struct fields + namespace members with exact ranges.
+c.send({"jsonrpc": "2.0", "id": 30, "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": URI_A}}})
+m = c.recv()
+assert m.get("id") == 30 and isinstance(m.get("result"), list), repr(m)
+syms = m["result"]
+assert [s["name"] for s in syms] == ["score", "Panel", "mathx", "helper", "init"], repr(syms)
+by = {s["name"]: s for s in syms}
+panel = by["Panel"]
+assert panel["kind"] == 23 and panel["range"] == rng(4, 0, 4, 29) and panel["selectionRange"] == rng(4, 7, 4, 12), repr(panel)
+assert [(k["name"], k["kind"], k["range"], k["selectionRange"]) for k in panel["children"]] == [
+    ("w", 8, rng(4, 15, 4, 20), rng(4, 15, 4, 16)),
+    ("h", 8, rng(4, 22, 4, 27), rng(4, 22, 4, 23)),
+], repr(panel["children"])
+mathx = by["mathx"]
+assert mathx["kind"] == 2 and mathx["range"] == rng(5, 0, 9, 1) and mathx["selectionRange"] == rng(5, 10, 5, 15), repr(mathx)
+assert [(k["name"], k["kind"], k["range"], k["selectionRange"]) for k in mathx["children"]] == [
+    ("twice", 12, rng(6, 2, 8, 3), rng(6, 5, 6, 10)),
+], repr(mathx["children"])
+assert "children" not in by["helper"] and "children" not in by["init"], repr(syms)
+ok("documentSymbol nested: struct Panel fields w/h and namespace mathx member twice with exact children/ranges")
+
+# Nested enum outline (LILA has no enum keyword in the parser; the outline
+# still lists the conventional enum form with exact member ranges).
+URI_ENUM = "file:///workspace/enum_proj/mode.lila"
+ENUM = "enum Mode { OFF, ON }\n"
+c.send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": URI_ENUM, "languageId": "lila", "version": 1, "text": ENUM}}})
+m = c.recv()
+expect_diag(m, URI_ENUM, code="E_LILA_PARSE", line=0, ch=0, empty=False)
+c.send({"jsonrpc": "2.0", "id": 31, "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": URI_ENUM}}})
+m = c.recv()
+assert m.get("id") == 31 and isinstance(m.get("result"), list), repr(m)
+assert m["result"] == [{
+    "name": "Mode", "kind": 10,
+    "range": rng(0, 0, 0, 21), "selectionRange": rng(0, 5, 0, 9),
+    "children": [
+        {"name": "OFF", "kind": 22, "range": rng(0, 12, 0, 15), "selectionRange": rng(0, 12, 0, 15)},
+        {"name": "ON", "kind": 22, "range": rng(0, 17, 0, 19), "selectionRange": rng(0, 17, 0, 19)},
+    ],
+}], repr(m["result"])
+ok("documentSymbol nested: enum Mode members OFF/ON with exact ranges")
+
+# Cross-file go-to-definition: remote_fn is defined in proj_b.lila.
+c.send({"jsonrpc": "2.0", "id": 32, "method": "textDocument/definition", "params": {"textDocument": {"uri": URI_A}, "position": {"line": 16, "character": 12}}})
+m = c.recv()
+assert m.get("id") == 32, repr(m)
+assert m.get("result") == {"uri": URI_B, "range": rng(0, 0, 2, 1)}, repr(m)
+ok("definition cross-file: remote_fn call in proj_a -> function in proj_b with exact range")
+
+# Hover: function signature, inferred local type, struct field type, cross-file fn.
+def expect_hover(m, req_id, value, range_):
+    assert m.get("id") == req_id, repr(m)
+    r = m.get("result")
+    assert r is not None, repr(m)
+    assert r["contents"] == {"kind": "plaintext", "value": value}, repr(r)
+    assert r["range"] == range_, repr(r)
+
+
+c.send({"jsonrpc": "2.0", "id": 33, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_A}, "position": {"line": 15, "character": 12}}})
+expect_hover(c.recv(), 33, "fn helper(x: fixed) -> fixed", rng(15, 10, 15, 16))
+ok("hover: helper call -> fn helper(x: fixed) -> fixed")
+
+c.send({"jsonrpc": "2.0", "id": 34, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_A}, "position": {"line": 16, "character": 24}}})
+expect_hover(c.recv(), 34, "local_delta: fixed", rng(16, 20, 16, 31))
+ok("hover: local_delta use -> inferred fixed from 2.5 initializer")
+
+c.send({"jsonrpc": "2.0", "id": 35, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_A}, "position": {"line": 4, "character": 15}}})
+expect_hover(c.recv(), 35, "w: u8", rng(4, 15, 4, 16))
+ok("hover: struct field w -> w: u8")
+
+c.send({"jsonrpc": "2.0", "id": 36, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_A}, "position": {"line": 16, "character": 12}}})
+expect_hover(c.recv(), 36, "fn remote_fn(v: fixed) -> fixed", rng(16, 10, 16, 19))
+ok("hover cross-file: remote_fn call -> fn remote_fn(v: fixed) -> fixed")
+
+# Completion: current scope (local_delta) plus current/other project symbols.
+c.send({"jsonrpc": "2.0", "id": 37, "method": "textDocument/completion", "params": {"textDocument": {"uri": URI_A}, "position": {"line": 16, "character": 4}}})
+m = c.recv()
+assert m.get("id") == 37 and isinstance(m.get("result"), list), repr(m)
+items = [(i["label"], i["kind"], i.get("detail")) for i in m["result"]]
+assert items == [
+    ("Panel", 23, None),
+    ("h", 8, None),
+    ("helper", 12, None),
+    ("init", 12, None),
+    ("local_delta", 6, "fixed"),
+    ("mathx", 2, None),
+    ("remote_fn", 12, None),
+    ("score", 13, None),
+    ("twice", 12, None),
+    ("w", 8, None),
+], repr(items)
+ok("completion: exact deterministic list from current scope + current and other project files")
+
+# Lua hover + completion coverage.
+URI_LH = "file:///workspace/lua_hover/hover.lua"
+LUA_H = "function triple(v)\n  local result = 3\n  return result\nend\n"
+c.send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": URI_LH, "languageId": "lua", "version": 1, "text": LUA_H}}})
+m = c.recv()
+expect_diag(m, URI_LH, empty=True)
+c.send({"jsonrpc": "2.0", "id": 38, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_LH}, "position": {"line": 0, "character": 10}}})
+expect_hover(c.recv(), 38, "function triple(v: number(f32)) -> number(f32)", rng(0, 9, 0, 15))
+c.send({"jsonrpc": "2.0", "id": 39, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_LH}, "position": {"line": 2, "character": 10}}})
+expect_hover(c.recv(), 39, "result: number(f32)", rng(2, 9, 2, 15))
+c.send({"jsonrpc": "2.0", "id": 40, "method": "textDocument/completion", "params": {"textDocument": {"uri": URI_LH}, "position": {"line": 2, "character": 2}}})
+m = c.recv()
+assert m.get("id") == 40 and isinstance(m.get("result"), list), repr(m)
+assert [(i["label"], i["kind"], i.get("detail")) for i in m["result"]] == [
+    ("result", 6, "number(f32)"),
+    ("triple", 12, None),
+    ("v", 6, "number(f32)"),
+], repr(m["result"])
+ok("Lua hover: function signature + local type; completion: scope locals + function")
+
 # --- unknown extension: no diagnostics, no crash ---------------------------
 c.send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": URI_TXT, "languageId": "plaintext", "version": 1, "text": "function ( broken @"}}})
 m = c.recv()
@@ -330,6 +488,53 @@ rc2 = c2.p.wait(timeout=10)
 assert rc2 == 1, "exit without shutdown must be 1, got %r" % rc2
 ok("exit without shutdown -> status 1")
 PY
+
+# ---------------------------------------------------------------------------
+# D1a --sabotage mode: corrupt the hover type, prove the patch landed, and
+# require the real client transcript to go red. Exit 107 (a gate failure, not
+# a setup/usage error). Normal mode below keeps the old three legs and adds a
+# fourth.
+# ---------------------------------------------------------------------------
+if [ "$SABOTAGE" -eq 1 ]; then
+  echo "== LSP SABOTAGE: corrupt hover type and require the client gate to go red =="
+  cp "$LILAC" "$TMP/lilac_real"
+  cp "$ROOT/compiler/src/lsp.rs" "$TMP/lsp.rs.orig"
+  python3 - "$ROOT/compiler/src/lsp.rs" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+anchor = '        let value = format!("{}: {}", ident, ty);'
+assert anchor in s, "sabotage anchor missing"
+s = s.replace(anchor, '        let value = format!("{}: u8", ident); // SABOTAGE_LSP_HOVER_TYPE_LANDED', 1)
+open(p, "w", encoding="utf-8").write(s)
+assert "SABOTAGE_LSP_HOVER_TYPE_LANDED" in open(p, encoding="utf-8").read()
+PYEOF
+  if grep -qF "SABOTAGE_LSP_HOVER_TYPE_LANDED" "$ROOT/compiler/src/lsp.rs" && ! cmp -s "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"; then
+    echo "SABOTAGE landed: hover type line patched in compiler/src/lsp.rs (SABOTAGE_LSP_HOVER_TYPE_LANDED)"
+  else
+    echo "SABOTAGE NOT LANDED: hover patch missing"
+    cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"
+    exit 3
+  fi
+  if timeout 420 cargo build --release --manifest-path "$ROOT/compiler/Cargo.toml" >"$TMP/build_hover_sab.log" 2>&1; then
+    cp "$LILAC" "$TMP/lilac_hover_sab"
+    echo "SABOTAGE landed: sabotaged binary built"
+  else
+    echo "SABOTAGE build failed: $(tail -5 "$TMP/build_hover_sab.log")"
+    cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"
+    cp "$TMP/lilac_real" "$LILAC"
+    exit 2
+  fi
+  cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"
+  cp "$TMP/lilac_real" "$LILAC"
+  if timeout 90 python3 "$TMP/lsp_client.py" "$TMP/lilac_hover_sab" >"$TMP/sab_hover.log" 2>&1; then
+    echo "SABOTAGE NOT CAUGHT: gate stayed GREEN with a corrupted hover type"
+    exit 3
+  fi
+  echo "SABOTAGE PROVEN: corrupted hover type failed the client gate ($(tail -1 "$TMP/sab_hover.log"))"
+  echo "SABOTAGE PROVEN: hover type sabotage landed and the gate exits non-zero (rc=107)"
+  exit 107
+fi
 
 # ---------------------------------------------------------------------------
 # 3. Static checks for editors/vscode-lila/.
@@ -435,6 +640,10 @@ run_sabotage "document_symbol_empty" "SABOTAGE_LSP_SYMS_EMPTY_LANDED" \
   "                        let items: Vec<String> = syms.iter().map(symbol_json).collect();" \
   "                        let syms: Vec<Symbol> = Vec::new(); // SABOTAGE_LSP_SYMS_EMPTY_LANDED
                         let items: Vec<String> = syms.iter().map(symbol_json).collect();"
+
+run_sabotage "hover_wrong_type" "SABOTAGE_LSP_HOVER_TYPE_LANDED" \
+  '        let value = format!("{}: {}", ident, ty);' \
+  '        let value = format!("{}: u8", ident); // SABOTAGE_LSP_HOVER_TYPE_LANDED'
 
 # Restore the real source and rebuild the real binary (not left sabotaged).
 cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"
