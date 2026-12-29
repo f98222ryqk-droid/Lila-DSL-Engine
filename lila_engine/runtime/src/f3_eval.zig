@@ -38,6 +38,15 @@ export fn f3_eval(op: u32, ah: u64, al: u64, bh: u64, bl: u64, out_hi: *u64, out
     eval(op, ah, al, bh, bl, out_hi, out_lo);
 }
 
+/// F6 native oracle surface for single-rounded fmaDD: exact a*b + c, rounded
+/// once to canonical dd (same kernel the VM/C/LLVM DD_FMA leaf calls).
+export fn f3_fma(ah: u64, al: u64, bh: u64, bl: u64, ch: u64, cl: u64, out_hi: *u64, out_lo: *u64) void {
+    const a = dd.DD{ .hi = @bitCast(ah), .lo = @bitCast(al) };
+    const b = dd.DD{ .hi = @bitCast(bh), .lo = @bitCast(bl) };
+    const c = dd.DD{ .hi = @bitCast(ch), .lo = @bitCast(cl) };
+    store(out_hi, out_lo, dd.fmaDD(a, b, c));
+}
+
 export fn f3_from_string(s: [*]const u8, len: u32, out_hi: *u64, out_lo: *u64) void {
     const r = dd.fromString(s[0..len]);
     out_hi.* = @bitCast(r.hi);

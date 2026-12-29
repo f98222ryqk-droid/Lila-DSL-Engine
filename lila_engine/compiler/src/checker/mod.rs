@@ -1118,6 +1118,7 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
             // schema; LD/ST_GARR / LD/ST_EARR move the (lo, hi) pair).
             Ty::I64 => Ok(VT::I64),
             Ty::U64 => Ok(VT::U64),
+            Ty::DD => Err(format!("line {}: array '{}': dd array elements are not supported (pass dd as function params/returns or use locals)", line, name)),
             // v23 STEP 5: SIMD vector types — Tier-0 (pure data, no aliasing).
             // The SoA repacker detects 4 consecutive same-type fields and
             // emits vec4 layout for SSE/NEON AOT compilation.
@@ -1353,6 +1354,7 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
                     }
                     (if matches!(f.ty, Ty::I64) { VT::I64 } else { VT::U64 }, 0)
                 }
+                Ty::DD => return Err(format!("line {}: pool '{}': field '{}': dd fields are not supported (pass dd as function params/returns or use locals)", pd.line, pd.name, f.name)),
                 // v23.7 Gate 1 (wire v10): vec4 pool fields LIFTED — a
                 // vec4fixed field is FOUR cell planes (schema fw 4), accessed
                 // whole-vector via PL_LD4/PL_ST4. The old gate ("host overlay
@@ -1561,6 +1563,7 @@ pub fn check(prog: &Program, atom_names: Vec<String>, fitted_audio: &std::collec
                 // slot pair; the arg-window budget counts them double).
                 Ty::I64 => VT::I64,
                 Ty::U64 => VT::U64,
+                Ty::DD => VT::DD,
                 Ty::Vec4Fixed => {
                     return Err(format!("line {}: fn '{}': param '{}' is vec4fixed — 4-cell params are not supported (args move 16 cells max total); use a global or entity field",
                         fd.line, fd.name, pn));

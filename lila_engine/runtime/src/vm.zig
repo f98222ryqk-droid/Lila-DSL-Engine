@@ -101,6 +101,10 @@ pub const State = extern struct {
     try_stack_sp: [8]u32 = .{0} ** 8,
     try_frame_fp: [8]u32 = .{0} ** 8,
     try_slot: [8]u32 = .{0} ** 8,
+    /// F6: low cell of a two-cell dd return. Sits in the vm-internal tail
+    /// (invisible to the C ABI prefix, never hashed); the high cell rides
+    /// the existing ret_val register. Threadlocal with the rest of State.
+    ret_dd_lo: u64 = 0,
 };
 
 const IS_WASM = @import("builtin").cpu.arch.isWasm();
@@ -292,6 +296,10 @@ pub fn call_fn(fi: u32, args: []const i32) bool {
 pub fn call_fn_cells(fi: u32, args: []const u64) bool {
     return callFn(fi, args);
 }
+
+/// F6: two-cell dd return register accessors (low cell in the state tail).
+pub fn getRetDdLo() u64 { return st().ret_dd_lo; }
+pub fn setRetDdLo(v: u64) void { st().ret_dd_lo = v; }
 
 /// v93 slice 8: one dispatch step, for tests that drive the VM by hand.
 pub fn stepOnce() void {
@@ -4267,6 +4275,30 @@ pub fn dispatch(op: u16, a: i32, b: i32, cc: i32, next: u32) void {
             // fetch the ret register onto the stack (always emitted right
             // after an OP_CALL_FN in expression context)
             pushWide(st().ret_val);
+        },
+        c.OP_RET_DD => {
+            // F6 two-cell dd return: stack has hi then lo (lo on top).
+            // High cell rides ret_val; low cell rides the state-tail register.
+            cover.edge(st().pc, 0);
+            const lo = popWide();
+            const hi = popWide();
+            st().ret_val = hi;
+            st().ret_dd_lo = lo;
+            popFrame();
+            return;
+        },
+        c.OP_RET_GET_DD => {
+            // F6: push the dd return pair in canonical stack order (hi, lo).
+            pushWide(st().ret_val);
+            pushWide(st().ret_dd_lo);
+        },
+        c.OP_DD_FMA => {
+            if (comptime cfg.DD_KERNELS) {
+                const cv = popDD();
+                const bv = popDD();
+                const av = popDD();
+                pushDD(dd.fmaDD(av, bv, cv));
+            } else @panic("DD_FMA: dd kernels disabled (DD_KERNELS=false)");
         },
         c.OP_ITER_POP => {
             // break out of an entity for-loop: drop the innermost iterator.

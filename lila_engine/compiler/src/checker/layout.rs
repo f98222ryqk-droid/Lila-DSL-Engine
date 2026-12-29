@@ -169,6 +169,7 @@ pub(crate) fn build_fields(fields: &[FieldDecl], _ent: Option<&str>, what: &str,
                 }
                 (if matches!(fd.ty, Ty::I64) { VT::I64 } else { VT::U64 }, 64u8, 0)
             }
+            Ty::DD => return Err(format!("{} field '{}': dd fields are not supported (pass dd as function params/returns or use locals)", what, fd.name)),
             Ty::Vec4Fixed => {
                 // v23 STEP 5: SIMD vector — 4 × Q24.8 = 128 bits (one SSE reg).
                 // Tier-0 type — the SoA repacker can pack 4 consecutive fixed

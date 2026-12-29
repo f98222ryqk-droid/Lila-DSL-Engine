@@ -2240,6 +2240,12 @@ inline fn ddOut(x: dd.DD) LilaDD {
     return LilaDD{ .hi = @bitCast(y.hi), .lo = @bitCast(y.lo) };
 }
 export fn lila_dd_add(ah: u64, al: u64, bh: u64, bl: u64) LilaDD { return ddOut(dd.add(ddIn(ah, al), ddIn(bh, bl))); }
+// F6: single-rounded fmaDD leaf and two-cell dd return low register.
+export fn lila_dd_fma(ah: u64, al: u64, bh: u64, bl: u64, ch: u64, cl: u64) LilaDD {
+    return ddOut(dd.fmaDD(ddIn(ah, al), ddIn(bh, bl), ddIn(ch, cl)));
+}
+export fn lila_ret_dd_lo_set(v: u64) void { vm.setRetDdLo(v); }
+export fn lila_ret_dd_lo_get() u64 { return vm.getRetDdLo(); }
 export fn lila_dd_sub(ah: u64, al: u64, bh: u64, bl: u64) LilaDD { return ddOut(dd.sub(ddIn(ah, al), ddIn(bh, bl))); }
 export fn lila_dd_mul(ah: u64, al: u64, bh: u64, bl: u64) LilaDD { return ddOut(dd.mul(ddIn(ah, al), ddIn(bh, bl))); }
 export fn lila_dd_div(ah: u64, al: u64, bh: u64, bl: u64) LilaDD { return ddOut(dd.div(ddIn(ah, al), ddIn(bh, bl))); }

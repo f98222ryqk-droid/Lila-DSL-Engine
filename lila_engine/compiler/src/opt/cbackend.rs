@@ -319,6 +319,15 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
         op if op == crate::codegen::OP_RET_GET => {
             "st->stack[st->sp++] = st->ret_val;".to_string()
         }
+        op if op == crate::codegen::OP_DD_FMA => {
+            "{ uint64_t cl=st->stack[--st->sp]; uint64_t ch=st->stack[--st->sp]; uint64_t bl=st->stack[--st->sp]; uint64_t bh=st->stack[--st->sp]; uint64_t al=st->stack[--st->sp]; uint64_t ah=st->stack[--st->sp]; LilaDD r=lila_dd_fma(ah,al,bh,bl,ch,cl); st->stack[st->sp++]=r.hi; st->stack[st->sp++]=r.lo; }".to_string()
+        }
+        op if op == crate::codegen::OP_RET_DD => {
+            "{ uint64_t lo=st->stack[--st->sp]; uint64_t hi=st->stack[--st->sp]; st->ret_val=hi; lila_ret_dd_lo_set(lo); return; }".to_string()
+        }
+        op if op == crate::codegen::OP_RET_GET_DD => {
+            "{ st->stack[st->sp++]=st->ret_val; st->stack[st->sp++]=lila_ret_dd_lo_get(); }".to_string()
+        }
         op if op == crate::codegen::OP_CALL_FN => {
             // a = callee idx, b = arg cells (already on the stack)
             format!("lila_call_fn({}, {}, st);", instr.a, instr.b)
@@ -435,6 +444,9 @@ fn old_stmt(ctx: &Ctx, code: &Code, pc: u32) -> (String, usize, usize) {
         || (crate::codegen::OP_F64_ADD..=crate::codegen::OP_F642F32).contains(&instr.op)
         || instr.op == crate::codegen::OP_F64_SIN || instr.op == crate::codegen::OP_F64_COS
         || instr.op == crate::codegen::OP_MATH_EXT
+        || instr.op == crate::codegen::OP_DD_FMA
+        || instr.op == crate::codegen::OP_RET_DD
+        || instr.op == crate::codegen::OP_RET_GET_DD
         // v54: the i64/u64 family lowers through the bridge helpers
         || (crate::codegen::OP_I64_ADD..=crate::codegen::OP_F642U64).contains(&instr.op);
     if special {
@@ -498,7 +510,7 @@ fn vreg_flow(op: u16, a: i32, c: i32) -> VFlow {
     match op {
         OP_JMP => VFlow::Jump(a as u32),
         OP_JZ | OP_JNZ => VFlow::Branch(a as u32),
-        OP_RET | OP_RET_V => VFlow::Return,
+        OP_RET | OP_RET_V | OP_RET_DD => VFlow::Return,
         OP_FOR_BGN | OP_FOR_MASK_BGN | OP_PL_FOR_BGN => VFlow::Branch(c as u32),
         OP_FOR_ADV | OP_FOR_MASK_ADV | OP_PL_FOR_ADV => VFlow::Branch(a as u32),
         _ => VFlow::Next,
@@ -1614,7 +1626,7 @@ fn emit_fn_vreg(
 /// returns, bridge loop/call helpers) — counted as lowered.
 fn is_cf(op: u16) -> bool {
     use crate::codegen::*;
-    matches!(op, OP_JMP | OP_JZ | OP_JNZ | OP_RET | OP_RET_V | OP_RET_GET
+    matches!(op, OP_JMP | OP_JZ | OP_JNZ | OP_RET | OP_RET_V | OP_RET_GET | OP_RET_DD | OP_RET_GET_DD
         | OP_CALL_FN | OP_FOR_BGN | OP_FOR_ADV | OP_FOR_MASK_BGN | OP_FOR_MASK_ADV
         | OP_PL_FOR_BGN | OP_PL_FOR_ADV | OP_ITER_POP)
 }

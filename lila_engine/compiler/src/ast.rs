@@ -28,6 +28,8 @@ pub enum Ty {
     /// extended to binary64, new opcodes, libyte v6), the codegen error
     /// is removed and f64 becomes a fully usable Tier-1 type.
     F64,
+    /// F6: double-double source type (function params/returns).
+    DD,
     /// v23 STEP 5: SIMD vector types — 4-wide packed values that map to
     /// SSE/NEON when AOT-compiled. These are TIER-0 types (pure data, no
     /// aliasing) — the SoA repacker detects 4 consecutive same-type fields

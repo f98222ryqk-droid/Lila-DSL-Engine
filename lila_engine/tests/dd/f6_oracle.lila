@@ -1,0 +1,44 @@
+// F6 dd source boundary + fmaDD oracle fixture. 20,000 deterministic cases.
+// Each case builds three dd values with nonzero low cells, then prints five
+// dd-precision results:
+//   1. one(a)        one dd param + dd return identity
+//   2. two(a,b)      two dd params + dd return sum
+//   3. wrap(a,b)     wrapper pass-through (two params, nested dd returns)
+//   4. fma_dd(a,b,c) single-rounded fmaDD result
+//   5. chain(a,b,c)  dd return of fma_dd used as an fmaDD operand
+game { title: "F6ORACLE"  width: 64  height: 64  wrap: false }
+global { done: fixed = 0.0 }
+
+fn one(x: dd) { return x; }
+fn two(x: dd, y: dd) { return x + y; }
+fn wrap(x: dd, y: dd) { return two(one(x), one(y)); }
+fn fma_dd(x: dd, y: dd, z: dd) { return fmaDD(x, y, z); }
+fn chain(x: dd, y: dd, z: dd) {
+    return fmaDD(fma_dd(x, y, z), x, y);
+}
+
+fn init() { }
+fn update() {
+    if (done == 0.0) {
+        done = 1.0;
+        for (i: 0..20000) {
+            let t = f64(i);
+            let ah = t * 0.000317d - 3.17d;
+            let bh = t * 0.000193d + 0.7d;
+            let ch = t * 0.000071d - 0.4d;
+            let eps = 1.0d / 9007199254740992.0d;
+            let al = ah * eps;
+            let bl = bh * eps;
+            let cl = ch * eps;
+            let a = dd(ah) + dd(al);
+            let b = dd(bh) + dd(bl);
+            let c = dd(ch) + dd(cl);
+            print(one(a));
+            print(two(a, b));
+            print(wrap(a, b));
+            print(fma_dd(a, b, c));
+            print(chain(a, b, c));
+        }
+    }
+}
+fn draw() { }

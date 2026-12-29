@@ -1858,6 +1858,11 @@ pub const OP_F64_COS: u16 = 0xFE10;
 // id rides the instruction's `a` field; see the secondary switch in vm.zig,
 // cbackend.rs and llvm_backend.rs. Keep in sync with compiler/src/codegen.rs.
 pub const OP_MATH_EXT: u16 = 0xFE11;
+// F6 — Lane A extended window 0xFE20..0xFE3F: single-rounded dd FMA and
+// two-cell dd function return channel.
+pub const OP_DD_FMA: u16 = 0xFE20;
+pub const OP_RET_DD: u16 = 0xFE21;
+pub const OP_RET_GET_DD: u16 = 0xFE22;
 pub const OP_PUSH64: u16 = 0xFE12; // F4: pool_u16 -> one 64-bit cell (two pool u32 words: lo, hi)
 pub const MATH_F64_FMA: i32 = 0;
 pub const MATH_F32_MIN: i32 = 1;
@@ -2422,6 +2427,9 @@ pub fn opName(op: u16) ?[]const u8 {
         OP_F64_SIN => "F64_SIN",
         OP_F64_COS => "F64_COS",
         OP_MATH_EXT => "MATH_EXT",
+        OP_DD_FMA => "DD_FMA",
+        OP_RET_DD => "RET_DD",
+        OP_RET_GET_DD => "RET_GET_DD",
         OP_F64_EQ => "F64_EQ",
         OP_F64_NE => "F64_NE",
         OP_F64_LT => "F64_LT",

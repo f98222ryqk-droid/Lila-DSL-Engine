@@ -1,3 +1,68 @@
+# F6 — dd source params/returns + single-rounded fmaDD
+
+- **Sanad rulings carried forward from F5c** (logged here per instruction): keep
+  the existing `i64(int(x))` source surface for Q24.8 -> i64; leave `dd` ->
+  Q32.32 and `dd` -> Q24.8 deliberately unsupported (no direct opcode;
+  f64 bridges would lose the low cell / double-round).
+- **Source boundary**: `Ty::DD` added to `ast.rs`; parser accepts `dd` in
+  param/field type position; checker maps `Ty::DD => VT::DD` and accepts dd
+  returns; dd arrays/pool fields/entity fields are rejected loudly (pass dd as
+  function params/returns or use locals). `fmaDD(a,b,c)` source builtin maps
+  to `VT::DD` and codegen converts operands then emits `OP_DD_FMA`. dd params
+  occupy two local cells (hi at slot, lo at slot+1) and call args pass both
+  cells (`arg_cells += 2`); wrappers, two params, and return values keep both
+  cells without a hidden global or widening step.
+- **dd return channel**: existing State ABI prefix stays exactly 12568 B
+  (`LilaState` size/ret_val offset asserts unchanged). A vm-internal tail field
+  `State.ret_dd_lo` (after `try_slot`, never hashed/snapshotted) holds the low
+  cell; `RET_DD` pops lo then hi, stores hi in `ret_val` and lo in
+  `ret_dd_lo`, then pops the frame; `RET_GET_DD` pushes hi then lo. Bridge
+  accessors `lila_ret_dd_lo_set/get` expose the tail register to AOT.
+- **Spec/opcodes**: Lane A window 0xFE20..0xFE22 declared in
+  `spec/render_spec.toml`: `DD_FMA` 0xFE20, `RET_DD` 0xFE21, `RET_GET_DD`
+  0xFE22 (`form = [none,none,none]`, tier all). `cargo build --release`
+  regenerated Rust/Zig ids, registry, gates and host ABI; no generated file
+  hand-edited. F5b `Q32_MAX_SUB=74` and F5c ids 75..80 (`CONV_MAX_SUB=80`)
+  pins unchanged (asserted in the new gate).
+- **fmaDD correctness**: `runtime/src/ddmath.zig` `fmaDD` canonicalizes inputs,
+  handles NaN/Inf/zero/overflow explicitly (NaN canonical `0x7ff8...`, inf
+  passed through, zero-product exact add), then adds the addend z and all four
+  exact product terms (`twoProd(x.hi,y.hi)`, `x.hi*y.lo`, `x.lo*y.hi`,
+  `x.lo*y.lo`) into one `Exp` and calls `expRound` once. No mul-then-add
+  double rounding; no std.math/@mulAdd/128-bit integer. `f3_eval.zig` adds
+  native `f3_fma` export for the oracle; VM `OP_DD_FMA`/C snippet/LLVM call
+  all use `lila_dd_fma` -> the same kernel.
+- **Backends**: C old_stmt lowers DD_FMA (pop cl,ch,bl,bh,al,ah -> call
+  lila_dd_fma -> push hi,lo), RET_DD (pop lo/hi -> ret_val + lila_ret_dd_lo_set
+  -> return) and RET_GET_DD (push ret_val + lila_ret_dd_lo_get). LLVM lowers
+  the same three ops with `%LilaDD` extractvalue and i64 declarations. DCE
+  treats RET_DD as terminal; vreg model leaves the new ops on the straight
+  line/fallback path. `lila_aot_runtime.h` declares the three new leaves.
+- **Fixtures/oracle/gate**: `tests/dd/f6_probe.lila` (5 paths),
+  `tests/dd/f6_oracle.lila` (20,000 cases x 5 paths: one(a), two(a,b),
+  wrap(a,b), fma_dd(a,b,c), chain(a,b,c) using fma_dd return as fmaDD arg),
+  `tests/dd/f6_oracle.py` (mpmath 110 digits; native f3_fma bit oracle every
+  10th case crafted cancellation c = -round_dd(a*b); source path oracle),
+  `scripts/test_f6_dd.sh`. Gate normal run: native oracle 20,000 cases
+  0 mismatches / 0 noncanonical / worst 0.249799 dd ulp; source paths
+  100,000 dd lines each on VM, C interp+AOT, LLVM interp+AOT, 0 mismatches on
+  all five paths; run_diff C:OK LLVM:OK PASS 1 FAIL 0. Sabotage leg replaces
+  fmaDD with double-rounded `add(mul(a,b),c)` in a temp runtime copy, proves
+  the marker landed, native oracle reports 3,586 mismatches (oracle rc=1),
+  gate exits rc=1. Wasm temp build: DD_KERNELS off default 1,180,607 B, on
+  1,187,572 B, delta +6,965 B; tracked wasm blobs untouched.
+- **Gates**: `cargo test --release` 461 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN (26/26); `freeze_goldens.sh --check`
+  124 files zero drift; `test_abi_v3.sh` PASS rc=0 (27 checks, 3/3 F4 +
+  2/2 F5c sabotage legs landed+killed, Wasm F5c off=1,178,941 on=1,180,607
+  delta=1,666); `test_f6_dd.sh` PASS rc=0 and `--sabotage` rc=1.
+- **NOT VERIFIED**: ARM64 execution; full engine Wasm execution of a .libyte
+  cart in node/browser (only Wasm builds / kernel surfaces checked); no
+  additional dd memory formats (dd arrays/pools/entity fields deliberately
+  still rejected); no unary-minus f64-literal fix (source fixtures use
+  subtraction; pre-existing F4 surface left untouched).
+
 # F5c — two-word memory formats and ABI v3 conversion matrix
 
 - **Built**: new spec section `[[conv_math]]` ids 75..80 (`CONV_Q32_FROM_I64`,
