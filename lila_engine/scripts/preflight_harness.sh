@@ -107,6 +107,7 @@ for f in runtime/src/test_render_gen.zig runtime/src/test_present.zig runtime/sr
     require_file "$f"
 done
 require_file scripts/render_gate.sh
+require_file scripts/preflight_wgsl_tools.sh
 
 # 4. run_diff fixture sources (two-path lookup mirror: runtime/src/ or demo/)
 for f in runtime/src/test_v23_fixture.lila demo/test_f32_fixture.lila demo/test_states_fixture.lila demo/test_v20_fixture.lila; do

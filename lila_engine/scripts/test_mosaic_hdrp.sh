@@ -184,14 +184,10 @@ echo "$tb" | grep -q "tie=1" || bad "the quantize tie rule is not the stated one
 echo "== 2. the same pass in WGSL (Dawn + SwiftShader)"
 # the toolchain: the npm Dawn build, then the Chromium that carries
 # SwiftShader. Both are loud failures, never silent skips.
-if [ ! -d "$ROOT/build/wgsl_tools/node_modules/webgpu" ]; then
-    mkdir -p "$ROOT/build/wgsl_tools"
-    if [ -d /tmp/wgputest/node_modules/webgpu ]; then
-        cp -r /tmp/wgputest/node_modules "$ROOT/build/wgsl_tools/" || bad "cannot install the webgpu package"
-    else
-        ( cd "$ROOT/build/wgsl_tools" && npm init -y >/dev/null 2>&1 && npm i webgpu >/dev/null 2>&1 ) \
-            || bad "npm i webgpu failed — the WGSL leg has no runtime"
-    fi
+if ! bash "$ROOT/scripts/preflight_wgsl_tools.sh" > "$OUT/wgsl_tools.log" 2>&1; then
+    bad "$(tail -1 "$OUT/wgsl_tools.log" 2>/dev/null || echo 'wgsl_tools preflight failed')"
+    echo "FAILED: Slice 5 mosaic HDRP gate (wgsl_tools preflight)"
+    exit 1
 fi
 ( cd runtime && "$ZIG" run -OReleaseFast src/probe_epi_vectors.zig ) > "$OUT/vectors.log" 2>&1
 vrc=$?

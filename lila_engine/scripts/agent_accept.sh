@@ -10,12 +10,12 @@
 #
 # What it does:
 #   1. fetch main and the branch;
-#   2. bring the branch up to date with origin/main (fast-forward when possible,
-#      otherwise a merge commit inside the throwaway worktree; conflicts fail);
+#   2. in a throwaway worktree, bring the branch up to date with origin/main
+#      (fast-forward when possible, otherwise a merge commit; conflicts fail);
 #   3. block edits to goldens_*.sha256 and prebuilt binaries;
 #   4. require the branch to hold a lock row for itself in COORDINATION.md;
 #   5. refuse edits to existing scripts unless --allow-gate-fix is given;
-#   6. in a throwaway git worktree run, from the repo root:
+#   6. from the repo root of the worktree run:
 #        (cd lila_engine/compiler && cargo test --release)
 #        bash lila_engine/scripts/test_state_gate.sh
 #        bash lila_engine/scripts/freeze_goldens.sh --check
@@ -55,7 +55,20 @@ git fetch origin main "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
 BASE="$(git rev-parse origin/main)"
 HEAD_SHA="$(git rev-parse "origin/$BRANCH" 2>/dev/null)" || fail "branch origin/$BRANCH not found"
 
-CHANGED="$(git diff --name-only "$BASE" "$HEAD_SHA")"
+# 2. throwaway worktree at the branch head, brought up to date with main.
+WT="$(mktemp -d)"
+git worktree add --detach "$WT" "$HEAD_SHA" >/dev/null 2>&1 || fail "cannot create worktree"
+cleanup() { git worktree remove --force "$WT" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1; }
+trap cleanup EXIT
+if ! git merge-base --is-ancestor "$BASE" "$HEAD_SHA"; then
+  git -C "$WT" -c user.name=agent-accept -c user.email=agent-accept@local \
+    merge --no-edit "$BASE" >/dev/null 2>&1 \
+    || fail "$BRANCH conflicts with origin/main. Rebase on origin/main and push again."
+  echo "MERGED: $BRANCH brought up to date with origin/main ($BASE)"
+fi
+TREE_SHA="$(git -C "$WT" rev-parse HEAD)"
+
+CHANGED="$(git diff --name-only "$BASE" "$TREE_SHA")"
 [ -n "$CHANGED" ] || fail "$BRANCH has no changes against main"
 
 # 3. protected paths: golden manifests and prebuilt binaries.
@@ -68,9 +81,9 @@ if echo "$CHANGED" | grep -Eq '\.wasm$|^lila_engine/runtime/runner$|^lila_engine
   fail "branch edits a prebuilt binary"
 fi
 
-# 4. claim row in COORDINATION.md.
-if ! git show "$HEAD_SHA:COORDINATION.md" 2>/dev/null | grep -Fq "| $BRANCH |"; then
-  fail "COORDINATION.md on $BRANCH has no lock row for $BRANCH"
+# 4. claim row in COORDINATION.md (on the branch, or on main if Agent A holds it).
+if ! { git show "$TREE_SHA:COORDINATION.md" 2>/dev/null || git show "$HEAD_SHA:COORDINATION.md" 2>/dev/null; } | grep -Fq "| $BRANCH |"; then
+  fail "COORDINATION.md has no lock row for $BRANCH"
 fi
 
 # 5. edits to existing scripts need --allow-gate-fix.
@@ -95,22 +108,11 @@ fi
 # Resolve the slice gate relative to the repo root.
 GATE_REL=""
 for cand in "$SLICE_GATE" "lila_engine/scripts/$SLICE_GATE" "lila_engine/$SLICE_GATE"; do
-  if git cat-file -e "$HEAD_SHA:$cand" 2>/dev/null; then GATE_REL="$cand"; break; fi
+  if git cat-file -e "$TREE_SHA:$cand" 2>/dev/null; then GATE_REL="$cand"; break; fi
 done
 [ -n "$GATE_REL" ] || fail "slice gate $SLICE_GATE not found on $BRANCH"
 
-# 6. throwaway worktree at the branch head, brought up to date with main.
-WT="$(mktemp -d)"
-git worktree add --detach "$WT" "$HEAD_SHA" >/dev/null 2>&1 || fail "cannot create worktree"
-cleanup() { git worktree remove --force "$WT" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1; }
-trap cleanup EXIT
-if ! git merge-base --is-ancestor "$BASE" "$HEAD_SHA"; then
-  git -C "$WT" -c user.name=agent-accept -c user.email=agent-accept@local \
-    merge --no-edit "$BASE" >/dev/null 2>&1 \
-    || fail "$BRANCH conflicts with origin/main. Rebase on origin/main and push again."
-  echo "MERGED: $BRANCH brought up to date with origin/main ($BASE)"
-fi
-TREE_SHA="$(git -C "$WT" rev-parse HEAD)"
+# 6. run the battery on the tree that would land.
 LOG="$(mktemp -d)"
 
 run_step() {
