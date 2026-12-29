@@ -17,4 +17,3 @@ Claim format (one row, same fields everywhere):
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
 
-| O3 | agent/O3 | Agent-C | IN_PROGRESS | lila_engine/compiler/src/main.rs, lila_engine/compiler/src/lib.rs, lila_engine/compiler/src/cache.rs, lila_engine/compiler/src/opt/audio.rs, lila_engine/compiler/src/forge/gltf.rs, lila_engine/compiler/src/gltf_format.rs, lila_engine/compiler/src/forge/mod.rs, lila_engine/compiler/src/nav_format.rs, lila_engine/compiler/src/export.rs, lila_engine/scripts/test_O3_build_cache.sh, lila_engine/scripts/gen_O3_fixtures.py, lila_engine/tests/o3/**, lila_engine/docs/BUILD_CACHE_O3.md, lila_engine/WORKLOG.md |
