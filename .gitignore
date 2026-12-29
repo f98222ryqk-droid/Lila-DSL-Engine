@@ -31,3 +31,7 @@ lila_engine/web/lila_domjs_glreal.wasm
 lila_engine/build/mesh_twin/
 lila_engine/build/wgsl_tools/
 lila_engine/build/terrain_twin/
+lila_engine/build/pbr_twin/
+lila_engine/build/postfx_twin/
+lila_engine/build/batch_probe/
+lila_engine/build/skin_probe/

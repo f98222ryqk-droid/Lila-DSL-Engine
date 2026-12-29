@@ -2761,3 +2761,98 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   Wasm kernel surfaces in node and `wasm_abi_test.mjs` 241/0 ran); dd returns
   and source-level dd params remain unsupported by the checker as before;
   speed is noisy x86_64 shared-VM medians with one adverse pair each.
+
+## 2026-12-29 — B3 particle tilemap/collider bounce-kill (Agent B, OutArena)
+
+- **What**: `runtime/src/particles.zig` particles now collide with the
+  tilemap solid grid when both `PARTICLES` and `TILEMAP` are on. Bounce:
+  blocked axis velocity negated and halved (integer). Kill: after
+  `MAX_BOUNCES = 3` hits or when stuck in a corner. Collision state: one new
+  `bounces: u8` in the OutArena `Particle` record; nothing in `c.mem`.
+- **Decision**: the engine has no 2D body collider runtime (2D `body` physics
+  is underlined game bytecode in the compiler; the 3D colliders are `phys3d`
+  only), so the tilemap solid grid is the collider surface for B3. Logged as
+  NOT done: 2D dynamic bodies, 3D colliders, swept moves.
+- **Gate**: new `scripts/test_B3.sh` (10 checks, exit 0) and `--sabotage`
+  (rewrites `COLLIDE_ENABLE` to false in a throwaway copy, proves the marker,
+  fails the bounce probe, exit 1). Cart `tests/particles/bounce.lila` +
+  `bounce.toml`/`bounce.lilatile` (8x6, tile 16 px, solid rows px 32..47 and
+  80..95, free band 48..79).
+- **Numbers**: collision on, frame 6 rows 75..78, frame 20 rows 62..65, frame
+  90 rows 72..75, frame 110 none (killed). Collision off: frame 6 rows 83..86
+  (inside solid), frame 20 none. State hash (ABI) frame 110 on =
+  `0x33973CA9281B132A` = `PARTICLES` off; frame 20 bounce on = off
+  (`0x3BD6E05517CC78B2`).
+- **Wasm size** (ReleaseSmall simd128): off 1,179,195 B, on 1,183,058 B,
+  delta +3,863 B.
+- **NOT VERIFIED for B3**: C AOT / LLVM AOT / Wasm pixel legs of the bounce
+  cart (the bounce path is pure Zig integer logic shared by all backends; the
+  existing `test_particles.sh` four-runtime legs stay green).
+
+## 2026-12-29 — B4 full GGX + IBL material law and its WGSL twin (Agent B)
+
+- **What**: new `runtime/src/pbr_material.zig` (the reference) and
+  `runtime/src/pbr_material.wgsl` (the twin): full GGX/Trowbridge-Reitz D,
+  Smith height-correlated G, Schlick quintic F, energy split with kD, and a
+  split-sum hemisphere IBL (irradiance along N, environment along R, both
+  `mix(ground, sky, y*0.5+0.5)`). 24 f32 in, 4 words out per sample.
+- **Harness**: `runtime/src/probe_pbr_twin.zig` (1,024 deterministic samples,
+  writes cases.bin + zig.bin + FNV-1a pass hash), `tools/pbr_twin_wgsl.mjs`
+  (Dawn on SwiftShader, ordered-int ULP distance), `scripts/test_B4.sh`.
+- **Numbers**: Zig `cases=1024 words=4096 lit=1024 hash=0x2C04BFC1AA4D1558`;
+  WGSL `ulp_max=2 ulp_words=110 words=4096 samples=1024
+  hash=0x2A9C41CEBA676163` (93 words 1 ULP, 17 words 2 ULP). The GPU fuses
+  a*b+c; the Zig reference does not, so a 2 ULP bound replaces bit equality
+  (one 8-bit code is about 65,000 ULP at 1.0).
+- **Sabotage (gate exits 1)**: (a) twin GGX alpha `a2*1.001` -> ulp_max=14129,
+  2,925 words; (b) shipped Zig IBL irradiance `*0.999` -> ulp_max=14541, 3,070
+  words. Both proven landed before acceptance; shipped file restored in a trap.
+- **NOT VERIFIED**: not wired into `present.frame` or any cart; no textures, no
+  prefiltered env, no ARM64/discrete-GPU leg, no timing claim.
+
+## 2026-12-29 — B5 post-FX bloom veil + ACES tonemap WGSL twin (Agent B)
+
+- **What**: `runtime/src/postfx.zig` (reference: veil add, saturation,
+  contrast, vignette, ACES via the shipped `present.tonemap`, Bayer via the
+  shipped `present.bayer4`, 8-bit byte) and `runtime/src/postfx.wgsl` (twin).
+  `runtime/src/probe_postfx_twin.zig` shades a 96 x 64 frame (6,144 pixels);
+  `tools/postfx_twin_wgsl.mjs` runs the twin on Dawn/SwiftShader.
+- **Numbers**: Zig `pixels=6144 words=6144 lit=6144
+  hash=0x9420DDE60E05DDF4`; WGSL `diff=0 pixels=6144
+  hash=0x9420DDE60E05DDF4`. Pixel-identical (frame-hash parity).
+- **Fix found on the way**: the first WGSL Bayer row-3 tail had two entries
+  swapped (index 13/15); 264 pixels sat 1 code apart. After the fix diff = 0.
+- **Sabotage (gate exits 1)**: (a) WGSL ACES 2.51 -> 2.61: diff = 6144;
+  (b) shipped Zig contrast pivot 0.18 -> 0.1801: diff = 6 (hash unchanged,
+  the pixel compare catches it).
+- **NOT VERIFIED**: the bloom halo itself is an input, not twinned here; one
+  Style preset; no texture/FB path, no ARM64/discrete-GPU leg, no timing.
+
+## 2026-12-29 — B6 frustum culling + instancing batching (Agent B)
+
+- **What**: `runtime/src/batch.zig` (6-plane frustum, sphere cull with radius
+  margin, stable counting sort into one batch per kind) and
+  `runtime/src/probe_batch.zig` (1,088-instance scene, additive 96 x 64 splat
+  rasterizer, FNV frame hash, brute vs batched frames).
+- **Numbers**: 1,056 one-instance draws -> 3 batch draws; 204 culled, 884
+  kept; frame diff 0 bytes, both hashes `0x85AF02AABA454441`.
+- **Sabotage (gate exits 1)**: (a) margin `-r -> -r*0.1`: 533 frame bytes move;
+  (b) batch `counts[kind] / 2`: 4,192 frame bytes move.
+- **NOT VERIFIED**: one camera/fov/aspect/distribution; no depth or alpha
+  blend (parity rests on additive order-independence); no GPU leg or timing;
+  no real API draw submission.
+
+## 2026-12-29 — B7 skeletal blend + skinning parity (Agent B)
+
+- **What**: `runtime/src/skinning.zig` (4-joint linear blend matrix with weight
+  normalization, point transform, `rigid`, exact `translation`) and
+  `runtime/src/probe_skinning.zig` (256 vertices x 24 bones, f64 reference,
+  normalization, one-bone, degenerate and exact-integer legs).
+- **Numbers**: `max_abs=1.277e-6`, `max_rel=2.324e-5`, `max_ulp=229`;
+  `norm_exact=true`; one-bone 16/16 bit-identical; `int_exact=256/256`.
+- **Sabotage (gate exits 1)**: (a) normalization dropped: `norm_exact=false`,
+  `max_rel=6.32e-5`; (b) wrong joint index: `max_abs=5.89`, `max_rel=272`.
+- **NOT VERIFIED**: no byte comparison with `render3d.skin3` (fixed point Q24.8),
+  only the exact integer translation leg; no bone hierarchy, inverse bind
+  matrices, pose blending or slerp; no GPU twin, no timing.
+
