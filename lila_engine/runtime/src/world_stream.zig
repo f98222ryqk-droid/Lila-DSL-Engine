@@ -12,9 +12,13 @@
 //!   * it leaves only when its centre is farther than `unload_radius`
 //!     (hysteresis: `unload_radius >= load_radius`);
 //!   * unloads happen first, in ascending chunk id order;
-//!   * at most ONE chunk is under construction at a time. The next chunk is
-//!     always the lowest non-resident id that is inside `load_radius`, so the
-//!     load order is independent of slot order, hash-map order and frame rate;
+//!   * at most ONE chunk is under construction at a time. By default the next
+//!     chunk is the lowest non-resident id that is inside `load_radius`, so
+//!     the load order is independent of slot order, hash-map order and frame
+//!     rate. With `Manager.priority = .nearest` the next chunk is the nearest
+//!     non-resident chunk inside `load_radius` (ties: lowest id); C7b added
+//!     this option and kept `.lowest_id` as the default so the C7 hashes do
+//!     not move;
 //!   * `frame_budget` work units are spent per tick. Work is staged into the
 //!     slot, but `visible()` returns the declared placeholder until the chunk
 //!     is fully built; a half-built chunk is never visible.
@@ -60,6 +64,15 @@ pub fn errorName(code: i32) []const u8 {
 }
 
 // ---------------- options ----------------
+
+/// C7b: how the manager picks the next chunk to build. `.lowest_id` is the
+/// C7 law (default, keeps every C7 hash pinned). `.nearest` builds the chunk
+/// closest to the camera first; equal squared distances break by lowest id,
+/// so the order stays deterministic.
+pub const Priority = enum(u8) {
+    lowest_id = 0,
+    nearest = 1,
+};
 
 /// Every option has a fixed default so the fixture and hosts agree. All sizes
 /// are world units; all streaming math is f32.
@@ -140,6 +153,7 @@ pub const Manager = struct {
     grid_w: u32 = 0,
     grid_h: u32 = 0,
     initialized: bool = false,
+    priority: Priority = .lowest_id,
     slots: [MAX_RESIDENT]Slot = [_]Slot{.{}} ** MAX_RESIDENT,
     n_slots: u32 = 0,
     active_id: u32 = NO_CHUNK,
@@ -369,12 +383,21 @@ pub fn tick(self: *Manager, cam_x: f32, cam_y: f32, events: []Event) TickResult 
     while (budget > 0) {
         if (self.active_id == NO_CHUNK) {
             var next: u32 = NO_CHUNK;
+            var best_d2: f32 = 0;
             var id: u32 = 0;
             while (id < count) : (id += 1) {
                 if (isResident(self, id)) continue;
-                if (dist2(self, id, cam_x, cam_y) <= load_r2) {
-                    next = id;
-                    break;
+                const d2 = dist2(self, id, cam_x, cam_y);
+                if (d2 <= load_r2) {
+                    if (self.priority == .nearest) {
+                        if (next == NO_CHUNK or d2 < best_d2) {
+                            next = id;
+                            best_d2 = d2;
+                        }
+                    } else {
+                        next = id;
+                        break;
+                    }
                 }
             }
             if (next == NO_CHUNK) break;

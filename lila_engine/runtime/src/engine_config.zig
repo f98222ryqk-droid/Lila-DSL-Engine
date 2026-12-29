@@ -132,3 +132,9 @@ pub const F2_KERNELS: bool = true;
 /// F3 gate compares Wasm size with this on vs off and runs dd carts against
 /// a temp copy with it flipped to true.
 pub const DD_KERNELS: bool = false;
+
+/// C7b: deterministic world chunk streaming wire (world_stream_runtime.zig).
+/// 0 = no chunk-stream code linked (default); 1 = engine.frame() ticks the
+/// chunk manager when a host configures a .lilapak CHNK region or an
+/// asset-plane LWCH blob. Outside c.mem; never hashed or snapshotted.
+pub const WORLD_STREAM: bool = false;

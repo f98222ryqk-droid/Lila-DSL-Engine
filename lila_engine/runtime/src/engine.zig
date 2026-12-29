@@ -82,6 +82,9 @@ pub fn init(blob: []const u8) i32 {
     texraster.reset();
     strings.reset();
     ui_controls.reset();
+    // C7b: a new cart starts with the chunk stream unconfigured. The stream
+    // wire is compiled in only for WORLD_STREAM=1 builds.
+    if (comptime @import("engine_config.zig").WORLD_STREAM) @import("world_stream_runtime.zig").reset();
     // Slice 6: the browser-JS WebGL helper's module-side GPU objects (shaders,
     // programs, buffers, caps) live OUTSIDE c.mem. A fresh cartridge starts
     // with an empty GL context, exactly like a fresh page load.
@@ -122,6 +125,9 @@ pub fn frame() void {
     // restore the host value before returning to the caller.
     const fp_guard = fpenv.guard();
     defer fp_guard.restore();
+    // C7b: advance the chunk stream once per frame. One branch when the
+    // wire is unconfigured; no c.mem write, so the state hash never moves.
+    if (comptime @import("engine_config.zig").WORLD_STREAM) @import("world_stream_runtime.zig").frameTick();
     // v17 INPUT EDGES: maintain the press/release registers for games that
     // use key_pressed()/key_released() (loader-detected). Legacy games skip
     // this entirely — their page-0 bytes 0x10..0x1C stay zero, hash chains

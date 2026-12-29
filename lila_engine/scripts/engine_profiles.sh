@@ -12,7 +12,7 @@
 # --profile (the P24 stress carts need big/huge; the pair/4096 yardsticks
 # would not even LOAD on default, so whole-game AOT had no profile story).
 
-KNOBS="lua audio audio_fx ogg opus audio_sink mem_mb max_types max_ent max_verts max_instances max_instr max_sprites max_texts max_anims max_fns max_pool max_tracks max_sfx max_wide_tbl max_locales zbuffer3d gamma_blend light3d fog3d sky_dusk dither vignette starfield asset_mb physics_joints navmesh skel_anim gltf_mesh mesh_draw domjs_trace domjs_glreal fp_native f2_kernels"
+KNOBS="lua audio audio_fx ogg opus audio_sink mem_mb max_types max_ent max_verts max_instances max_instr max_sprites max_texts max_anims max_fns max_pool max_tracks max_sfx max_wide_tbl max_locales zbuffer3d gamma_blend light3d fog3d sky_dusk dither vignette starfield asset_mb physics_joints navmesh skel_anim gltf_mesh mesh_draw domjs_trace domjs_glreal fp_native f2_kernels world_stream"
 
 load_profile() {
   P_lua=0
@@ -21,6 +21,7 @@ load_profile() {
   P_fp_native=1
   P_f2_kernels=1
   P_dd_kernels=0
+  P_world_stream=0
   P_audio=0
   P_audio_fx=0
   P_ogg=0
@@ -200,5 +201,10 @@ pub const F2_KERNELS: bool = $([ "$P_f2_kernels" = "1" ] && echo true || echo fa
 /// F3/F4: double-double kernels (ddmath.zig). 0 = no dd code linked by default;
 /// 1 = dd-enabled build (F3 gate flips it in a temp copy; Wasm size on/off).
 pub const DD_KERNELS: bool = $([ "$P_dd_kernels" = "1" ] && echo true || echo false);
+/// C7b: deterministic world chunk streaming wire (world_stream_runtime.zig).
+/// 0 = no chunk-stream code linked (default); 1 = engine.frame() ticks the
+/// chunk manager when a host configures a .lilapak CHNK region or an
+/// asset-plane LWCH blob. Outside c.mem; never hashed or snapshotted.
+pub const WORLD_STREAM: bool = $([ "$P_world_stream" = "1" ] && echo true || echo false);
 EOF
 }

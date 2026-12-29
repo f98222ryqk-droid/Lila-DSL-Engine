@@ -3964,33 +3964,34 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
 - **NOT VERIFIED**: macOS/Windows, LAN broadcast/multicast, TLS/auth, IPv6,
   Firefox/Safari, browser Wasm core wired into a page, real game carts.
 
-## 2026-12-29 — B10 second-driver gate on Mesa lavapipe 25 (Agent B)
+## 2026-12-29 — C7b chunk-stream wire: .lilapak/asset source, engine.frame(), nearest-first (Agent-C)
 
-- **What**: `scripts/test_B10.sh` + `scripts/b_twins_lavapipe.mjs` +
-  `scripts/install_lavapipe.sh`; `docs/B10_SECOND_DRIVER.md`; fixed the two
-  PBR headers that claimed bit-exact agreement.
-- **Why**: the B1/B4 pins (diff=0 / <= 2 ULP) were measured on SwiftShader.
-  A second Vulkan driver (Mesa lavapipe 25, llvmpipe on LLVM 15) shows which
-  numbers are properties of the twin law. Old gates, pins and tolerances are
-  unchanged.
-- **Numbers on lavapipe 25.0.7**: B1 `diff=70`, strict words (hit, t, colour)
-  exact, `ulp_max=2`, 150 hits, hash `0x88BB11A8571A3334`; B2 `diff=0`,
-  106 hits, hash `0x53BAC6B07E3311BD`; B4 `diff=411`, `ulp_max=84`,
-  `rel_max=5.139e-6`, `abs_max=1.240e-5`, hash `0xC9BEEA3BBFF54A14`;
-  B5 `diff=0`, 6,144 pixels, hash `0x9420DDE60E05DDF4`. Two runs identical.
-- **Gate bounds (B10 only)**: B1 strict words exact + f32 <= 8 ULP (measured
-  2); B2 and B5 exact; B4 <= 512 ULP and relative error <= 1e-4 (measured 84
-  ULP, 5.139e-6).
-- **Sabotage (gate exits 1)**: GGX `a2 -> a2 * 1.001` in a temp copy -> B4
-  `diff=2920 ulp_max=14131 rel_max=1.147e-3 ok=false`, other three twins pass,
-  runner exit 1, sabotage leg exit 1.
-- **Comments fixed**: `pbr_material.wgsl` and `pbr_material.zig` now state the
-  measured SwiftShader bound (<= 2 ULP) and lavapipe bound (84 ULP / 5.1e-6);
-  exact bit agreement depends on the driver compiler.
-- **Decision**: `WORKLOG.md` and `BACKLOG.md` were locked by C7b (Agent-C)
-  when B10 was claimed, so the B10 BACKLOG row and this entry ride in the PR
-  branch and are applied on merge, per the issue and AGENTS.md lock rule.
-- **NOT VERIFIED**: no real hardware GPU (no Apple/NVIDIA/AMD/Intel run);
-  one lavapipe build; B3/B6/B7 have no WGSL twin; Chromium cannot run WebGPU
-  on lavapipe (ANGLE compositing failure), so the second-driver leg runs
-  through node webgpu (Dawn) only; no timing.
+- **What**: `runtime/src/world_stream_runtime.zig` (LWCH reader, `.lilapak`
+  CHNK and asset-plane adapters, static manager plus spec table, per-frame
+  tick, named runtime errors -20..-25), `runtime/src/probe_world_stream_wire.zig`,
+  `scripts/test_C7b_stream_wire.sh`, `docs/WORLD_STREAM_C7B.md`. Shipped
+  `world_stream.zig` gains `Priority` and `Manager.priority` (default
+  `.lowest_id`); `engine.zig` calls reset/frameTick under the new
+  `WORLD_STREAM` knob (default 0, `scripts/engine_profiles.sh` knob
+  `world_stream=1`).
+- **Decisions**: priority lives in `Manager` (in existing padding, so
+  `Manager` stays 3024 bytes and the C7 `manager_bytes` pin does not move); one
+  `LWCH` format for both sources; failed configure installs nothing; stream
+  state is outside `c.mem` and is not rolled back; host feeds camera and
+  configures after `engine.init` (loader clears the planes).
+- **Numbers**: clean gate 63 passed / 0 failed, two probe runs byte-identical,
+  ~57 ms. Real LPAK1 (21808 B, 3 regions) passes `pak.load`. 240-frame engine
+  probe: pak lowest 65 loads / 54 unloads / order `0x602a245ed91c6f44`;
+  nearest 62 loads / 51 unloads / order `0x9c50d5f79175ebcc`, 62/62 independent
+  nearest picks, 9 picks differ from lowest-id; `half_built=0`; 0 mismatches
+  against shadow manager. State hash `0xf55a04e7aff5807d` unchanged vs
+  unconfigured baseline in all 4 runs. Asset offset 0 matches pak lowest, offset
+  32 matches pak nearest. Errors 12/12. Wasm off/on 1,180,816 / 1,180,816 B
+  (delta 0, configure entries not exported); runner off/on 15,582,216 /
+  15,584,952 B (delta 2,736). C7 gate 49/0 unchanged.
+- **Sabotage (gate exits 1)**: (a) nearest branch disabled -> nearest run gets
+  lowest-id order `0x602a245ed91c6f44` with 65 loads; (b) `frameTick()` removed
+  from `engine.frame()` -> ticks=0, loads=0.
+- **NOT VERIFIED**: no Wasm ABI export for configuring the stream, no renderer
+  draw of chunk content, no rollback/rewind of stream state, no compiler/forge
+  `CHNK`/`LWCH` producer, only the 8 x 8 fixture world.
