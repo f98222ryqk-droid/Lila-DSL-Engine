@@ -1,3 +1,18 @@
+## C8b claim — transport state before coding (2026-12-29, Agent-C)
+
+- `runtime/src/netcode.zig` is the socket-free C8 core (max state 400 bytes,
+  max packet 528 bytes, 22 named error codes); it must stay socket-free.
+- `netcode_transport.zig` is the in-process reference simulator; `probe_netcode.zig`
+  runs two clients + authority in one process; C8 docs list real TCP/WebSocket,
+  local discovery and engine/timetravel wiring as not covered.
+- `runner.zig` has only the older `--net2` in-process rollback harness; there is
+  no socket transport and no `--net` engine option yet. The existing state gate
+  uses the default single-process runner path and must not move.
+- `timetravel.zig` provides `Snapshot.capture/restore/serialize` and
+  `stateHash(frame)`; engine ticks go through `engine.frame()` with input at
+  `core.ADDR_INPUT` and the frame counter at `core.ADDR_FRAME`.
+- C8b claim commits only this row and survey; C8b code starts on `agent/C8b`.
+
 # Slice C9 — editor UI: project open, build, run, preview, backend selector (2026-12-29, Agent-C)
 
 Status: implemented, gated, accepted. Claim commit on `main`: `3947c51`
