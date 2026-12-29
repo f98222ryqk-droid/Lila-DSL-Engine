@@ -16,4 +16,3 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
-| F6b | agent/F6b | Agent-A | IN_PROGRESS | lila_engine/compiler/src/*, lila_engine/spec/render_spec.toml, lila_engine/tests/fixed/*, lila_engine/scripts/test_f6b_i64fixed.sh, lila_engine/WORKLOG.md |
