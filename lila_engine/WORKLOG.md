@@ -1,3 +1,97 @@
+# Slice C4 — headless VS Code extension tests for D1a LSP features (2026-12-29, Agent-C)
+
+- **VS Code extension today (before C4)**: `lila_engine/editors/vscode-lila/`
+  (`extension.js`, `package.json`, `language-configuration.json`,
+  `syntaxes/lila.tmLanguage.json`, `README.md`); plain CommonJS, no npm deps,
+  no build. `activate()` makes a DiagnosticCollection + OutputChannel;
+  `startServer()` reads config `lila.lilacPath` (default `lilac`), uses the
+  first workspace folder as cwd, and runs
+  `child_process.spawn(lilacPath, ['lsp','--stdio'], {cwd, stdio:['pipe','pipe','pipe']})`.
+  It frames JSON-RPC with Content-Length itself, sends `initialize`
+  (processId, rootUri, capabilities) + `initialized`, forwards
+  didOpen/didChange/didClose, decodes publishDiagnostics, and reopens open docs
+  on restart. Declared client features before C4: initialize capabilities only
+  synchronization/documentSymbol/definition; providers only documentSymbol and
+  definition for lila+lua; command `lila.restartServer`; package contributes
+  `.lila`/`.lua` languages, grammar, `lila.lilacPath`, restart command. The
+  symbol provider kept only top-level entries (no children; kind 12 -> Function
+  else Variable); no hover or completion provider. Tests before C4:
+  `scripts/test_lsp.sh` only statically checked the extension JSON and ran
+  `node --check extension.js`; its Python transcript talks directly to the
+  server; no test loaded/ran `extension.js`. README said it was not run in a
+  real VS Code session.
+- **C4 changes**: `extension.js` now maps nested `children` recursively with
+  LSP SymbolKind 1..26 -> VS Code 0..25, registers HoverProvider (plaintext
+  server value in MarkdownString + range) and CompletionItemProvider (labels
+  preserved sorted; kinds mapped to VS Code 0-based CompletionItemKind;
+  `detail` kept) for lila+lua with `.`/`:` triggers, and adds hover/completion
+  client capabilities to initialize. README updated with features/test limit.
+- **Real VS Code: NOT RUN.** Downloaded official Linux x64 stable tarball
+  (348 MB) from update.code.visualstudio.com, extracted under `/tmp`, ran
+  `bin/code --version`: failed `error while loading shared libraries:
+  libglib-2.0.so.0: cannot open shared object file`. `ldd code` showed many
+  missing libs (libglib-2.0/libgobject-2.0/libgio-2.0, libnss3/nspr4/smime3,
+  libatk/atk-bridge, libcups, libdbus, libcairo, libgtk-3, libpango,
+  libX11). `DISPLAY` unset; no `xvfb-run`/`Xvfb`/`code`/`chromium`; no apt/root
+  install path. Download/extract removed after the attempt. No real VS Code
+  extension host or @vscode/test-electron run happened.
+- **What ran**: new `scripts/c4_vscode_lsp_harness.mjs` + `scripts/test_C4_vscode_lsp.sh`.
+  Harness loads the real `extension.js` in Node with a minimal mocked `vscode`
+  API, lets it spawn the real `lilac lsp --stdio`, drives its registered
+  providers, and inspects child stdin/stdout. Gate: **28 pass, 0 fail**
+  (2 static + 25 harness assertions + 1 summary check).
+- **Each assertion** (exact values/ranges in `docs/VSCODE_LSP_C4.md`):
+  1. activate/spawn; 2. spawn command exactly `<lilac> lsp --stdio` with
+  workspace cwd; 3. documentSymbol/definition/hover/completion providers
+  registered for lila+lua; 4. didOpen proj_a+proj_b consumes empty
+  diagnostics; 5. initialize declares hover and completion capabilities;
+  6. nested documentSymbol: Panel Struct(22) with children w/h Field(7) exact
+  ranges, mathx Module(1) with child twice Function(11) exact ranges, helper/
+  init no children; 7. cross-file definition remote_fn in proj_a -> proj_b
+  `0:0..2:1`; 8. hover helper `fn helper(x: fixed) -> fixed` `15:10..15:16`;
+  9. hover local_delta inferred `local_delta: fixed` `16:20..16:31`; 10. hover
+  field w `w: u8` `4:15..4:16`; 11. cross-file hover remote_fn
+  `fn remote_fn(v: fixed) -> fixed` `16:10..16:19`; 12. completion exact
+  sorted labels Panel,h,helper,init,local_delta,mathx,remote_fn,score,twice,w
+  with mapped kinds + local detail fixed; 13. Lua documentSymbol triple exact;
+  14. Lua hover signature; 15. Lua hover local result; 16. Lua completion
+  result/triple/v sorted with details; 17. Lua cross-file definition lua_add
+  from lua_def/use.lua -> lib.lua `0:0..2:3` (use.lua has real E_LUA_UNDEFINED
+  current-file diagnostic; project scan is used for definition, not
+  diagnostics); 18. negative symbols empty/blank.lila -> []; 19. negative
+  completion blank -> []; 20. negative hover unknown missing_name -> null;
+  21. negative definition unknown -> null; 22. bad requests (malformed JSON +
+  unknown method) on same server -> E_LSP_BAD_JSON + E_LSP_UNKNOWN_METHOD,
+  server alive/no panic/still answers valid hover; 23. all stdout bytes are
+  valid Content-Length JSON-RPC 2.0 frames, no extra output; 24. deactivate
+  stops server; 25. final stdout audit still valid. Static: node --check and
+  sabotage anchor present.
+- **Sabotage**: `--sabotage` patches `extension.js` to drop nested children
+  (marker `SABOTAGE_C4_NESTED_CHILDREN_LANDED`), verifies the patch landed,
+  runs the same harness, requires `FAIL: documentSymbol nested: ...`, restores
+  `extension.js`, and exits **107**; normal gate 28/0 stays green.
+- **Honest coverage / not covered**: real extension client code + real
+  server protocol, spawn/cwd, initialize capabilities, provider registration,
+  diagnostics intake, symbol/hover/completion/definition conversion and Lua
+  cases, negatives, bad-request survival, stdout framing, shutdown. NOT a
+  real VS Code extension host: mocked vscode API; no UI/hover/completion
+  popup, TextMate rendering, real editor positions/selections, cancellation
+  tokens, PATH lookup (we pass absolute lilac), didChange/didClose/restart
+  command re-drive, activation events, packaging/install. A real VS Code run
+  would add real extension-host API compatibility, real URI/fspath and
+  document/selection objects, UI display/filtering/sorting, lifecycle, and
+  packaging. Lua nested child symbols: D1a doc mentions them, but a probe of
+  the current server emitted only top-level `outer` for nested Lua functions;
+  C4 did not change `lsp.rs` and does not claim nested Lua children (reported
+  for Sanad).
+- **Battery (this branch)**: cargo test --release 195 passed, 0 failed,
+  2 ignored; test_state_gate 90/90 hashes + 9/9 snapshots; test_fp_rules PASS;
+  render_gate --strict ALL GREEN (26/26 mosaic); freeze_goldens --check 124
+  files zero drift; C4 gate 28 pass 0 fail; C4 --sabotage exit 107.
+- **Not verified**: real VS Code headless/UI session, extension packaging,
+  and any feature outside the D1a LSP surface. No compiler/runtime/golden
+  changes; no existing gate assertion changed.
+
 # Slice O3 — `.lilacache/` content-hash build cache (2026-12-29, Agent-C)
 
 - **Expensive steps today (before O3), inputs and cost**:

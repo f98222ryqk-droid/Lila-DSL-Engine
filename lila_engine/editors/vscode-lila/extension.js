@@ -66,6 +66,44 @@ function toRange(r) {
   );
 }
 
+// LSP SymbolKind values are 1..26; VS Code SymbolKind values are 0..25.
+function toSymbolKind(kind) {
+  if (typeof kind === 'number' && kind >= 1 && kind <= 26) return kind - 1;
+  return vscode.SymbolKind.Variable;
+}
+
+function toDocumentSymbol(s) {
+  const sym = new vscode.DocumentSymbol(
+    s.name,
+    s.detail || '',
+    toSymbolKind(s.kind),
+    toRange(s.range),
+    toRange(s.selectionRange)
+  );
+  if (Array.isArray(s.children) && s.children.length) {
+    sym.children = s.children.map(toDocumentSymbol);
+  }
+  return sym;
+}
+
+// D1a completion items use LSP symbol kinds for outline entries and kind 6
+// for scope locals. Map both to VS Code's 0-based CompletionItemKind.
+function toCompletionKind(kind) {
+  switch (kind) {
+    case 2:
+    case 3: return vscode.CompletionItemKind.Module;
+    case 6: return vscode.CompletionItemKind.Variable;
+    case 8: return vscode.CompletionItemKind.Field;
+    case 10: return vscode.CompletionItemKind.Enum;
+    case 12: return vscode.CompletionItemKind.Function;
+    case 13: return vscode.CompletionItemKind.Variable;
+    case 14: return vscode.CompletionItemKind.Constant;
+    case 22: return vscode.CompletionItemKind.EnumMember;
+    case 23: return vscode.CompletionItemKind.Struct;
+    default: return vscode.CompletionItemKind.Text;
+  }
+}
+
 function handleMessage(msg) {
   if (!msg || typeof msg !== 'object') return;
   if (Object.prototype.hasOwnProperty.call(msg, 'id') && (Object.prototype.hasOwnProperty.call(msg, 'result') || msg.error)) {
@@ -168,7 +206,9 @@ function startServer(context) {
       textDocument: {
         synchronization: { dynamicRegistration: false },
         documentSymbol: { dynamicRegistration: false },
-        definition: { dynamicRegistration: false }
+        definition: { dynamicRegistration: false },
+        hover: { dynamicRegistration: false, contentFormat: ['markdown', 'plaintext'] },
+        completion: { dynamicRegistration: false, completionItem: { snippetSupport: false } }
       }
     }
   }).then(() => {
@@ -232,13 +272,7 @@ function activate(context) {
           textDocument: { uri: doc.uri.toString() }
         });
         if (!Array.isArray(res)) return [];
-        return res.map((s) => new vscode.DocumentSymbol(
-          s.name,
-          '',
-          s.kind === 12 ? vscode.SymbolKind.Function : vscode.SymbolKind.Variable,
-          toRange(s.range),
-          toRange(s.selectionRange)
-        ));
+        return res.map(toDocumentSymbol);
       }
     }),
     vscode.languages.registerDefinitionProvider(SELECTOR, {
@@ -252,6 +286,34 @@ function activate(context) {
         return new vscode.Location(vscode.Uri.parse(res.uri), toRange(res.range));
       }
     }),
+    vscode.languages.registerHoverProvider(SELECTOR, {
+      async provideHover(doc, position) {
+        await ready;
+        const res = await request('textDocument/hover', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: position.line, character: position.character }
+        });
+        if (!res || !res.contents) return null;
+        const value = typeof res.contents === 'string' ? res.contents : (res.contents.value || '');
+        const range = res.range ? toRange(res.range) : undefined;
+        return new vscode.Hover(new vscode.MarkdownString(value), range);
+      }
+    }),
+    vscode.languages.registerCompletionItemProvider(SELECTOR, {
+      async provideCompletionItems(doc, position) {
+        await ready;
+        const res = await request('textDocument/completion', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: position.line, character: position.character }
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((item) => {
+          const ci = new vscode.CompletionItem(item.label || '', toCompletionKind(item.kind));
+          if (item.detail !== undefined && item.detail !== null) ci.detail = String(item.detail);
+          return ci;
+        });
+      }
+    }, '.', ':'),
     vscode.commands.registerCommand('lila.restartServer', () => {
       stopServer();
       startServer(context);

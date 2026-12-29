@@ -21,17 +21,27 @@ using only Node built-ins and the `vscode` module.
 - Diagnostics on open and change: Lua front-end lexer/parser/lowering/verifier
   errors (`E_LUA_*`, `E_SSA_*`) and LILA lexer/parser errors
   (`E_LILA_LEX`, `E_LILA_PARSE`), shown with the `lila` source.
-- Document symbols: top-level functions and top-level globals.
-- Go to definition: same-file function and global declarations.
+- Document symbols: top-level symbols and nested children (struct fields,
+  namespace members, nested Lua functions) with VS Code symbol kinds.
+- Go to definition: same-file declarations and cross-file declarations in
+  the same project directory.
+- Hover: function signatures and inferred local/field types for Lila and Lua.
+- Completion: sorted scope locals and project symbols, with details.
 - Command **Lila: Restart Language Server** and the `lila.lilacPath` setting.
 
 ## What does not work (yet)
 
-- No completion, hover, formatting, rename, references or workspace symbols.
-- Definition is same-file only; cross-file returns nothing.
-- Nested Lua functions are not listed as document symbols.
+- No formatting, rename, references or workspace symbols.
 - `.lila` diagnostics come from the LILA lexer/parser only; the full LILA
   checker/optimizer is not run by the LSP.
-- The server is tested with a transcript gate; this extension itself has only
-  been statically checked (`node --check`) on the headless build machine, not
-  run inside a real VS Code session.
+- The `enum` outline is ready in the server, but the LILA parser has no
+  `enum` keyword yet and still reports `E_LILA_PARSE`.
+
+## Tests
+
+`lila_engine/scripts/test_C4_vscode_lsp.sh` runs the real `extension.js`
+client code with a minimal mocked `vscode` API in Node against the real
+`lilac lsp --stdio` server. It covers nested symbols, cross-file definition,
+hover, completion, Lua cases, negative cases and server survival after bad
+requests. It does **not** run real VS Code: this machine has no display/Xvfb
+and the VS Code Electron binary cannot load its GUI shared libraries.
