@@ -1,0 +1,47 @@
+name: ARM64 FP audit (V3)
+
+on:
+  push:
+    paths:
+      - "lila_engine/runtime/src/fpenv.zig"
+      - "lila_engine/runtime/src/fp_arm64_audit.zig"
+      - "lila_engine/scripts/test_v3.sh"
+      - "lila_engine/scripts/preflight_qemu.sh"
+      - "lila_engine/docs/ARM64_FP_AUDIT.md"
+      - ".github/workflows/arm64-fp.yml"
+  pull_request:
+    paths:
+      - "lila_engine/runtime/src/fpenv.zig"
+      - "lila_engine/runtime/src/fp_arm64_audit.zig"
+      - "lila_engine/scripts/test_v3.sh"
+      - "lila_engine/scripts/preflight_qemu.sh"
+      - "lila_engine/docs/ARM64_FP_AUDIT.md"
+      - ".github/workflows/arm64-fp.yml"
+  workflow_dispatch:
+
+jobs:
+  arm64-native:
+    name: ARM64 hardware (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v1
+        with:
+          version: 0.16.0
+      - name: Run V3 gate natively on ARM64
+        working-directory: lila_engine
+        run: bash scripts/test_v3.sh
+
+  x86-qemu:
+    name: x86-64 + QEMU aarch64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v1
+        with:
+          version: 0.16.0
+      - name: Install qemu-aarch64-static
+        run: sudo apt-get update && sudo apt-get install -y qemu-user-static
+      - name: Run V3 gate under QEMU
+        working-directory: lila_engine
+        run: bash scripts/test_v3.sh
