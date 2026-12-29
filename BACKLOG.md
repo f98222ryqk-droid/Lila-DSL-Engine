@@ -17,7 +17,7 @@ the named slice.
 
 - [x] F5c — ABI v3 conversion matrix (i64/f64/dd/fixed) and two-word memory load/store for globals, entity fields, arrays and pools; extend `test_abi_v3.sh`; Wasm size delta. Day 1. Merged `0ce13e9` (merge `74c3a49`).
 - [x] A0 — control plane bootstrap: `AGENTS.md`, `COORDINATION.md`, `BACKLOG.md`, `lila_engine/scripts/agent_accept.sh`. Day 1. Merged `e5b96fb`.
-- [ ] F6 — dd as source-level function parameters and returns; single-rounded `fmaDD` (Dekker/Veltkamp or TwoProd+TwoSum); 20,000-case mpmath 110-digit oracle; 3-backend differential; `--sabotage` leg. Day 1. (in flight, engine chat on branch `agent/F6`)
+- [x] F6 — dd as source-level function parameters and returns; single-rounded `fmaDD` (Dekker/Veltkamp or TwoProd+TwoSum); 20,000-case mpmath 110-digit oracle; 3-backend differential; `--sabotage` leg. Day 1. Merged `d2f87fd`.
 - [ ] F6b — direct `i64(fixed)` conversion (truncating Q24.8 to i64, Q32.32 to i64); keep the v54 rule that `i64(1.5)` rejects; gate with `--sabotage`. Day 1. (blocked: F6; Sanad approved the decision on Dec 28)
 - [ ] F6c — direct dd ↔ Q32.32 conversions; decided: later slice, logged as unsupported until then. Day 3 (optional).
 - [ ] O1 — profile the 14.2 MB AOT Wasm; dead-strip unused subsystems (ddmath, Vorbis, Opus, phys3d, NavMesh, unused MATH_EXT); dedupe bridge glue; lock a lower ceiling with 100% parity. Day 3. (blocked: F6)
