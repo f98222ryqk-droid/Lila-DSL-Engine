@@ -36,7 +36,7 @@ the named slice.
 - [x] B5 — lighting: post-FX bloom and ACES tonemap WGSL twin; frame-hash parity. Day 3. (blocked: B4)
 - [x] B6 — frustum culling and instancing batching; pixel-hash parity and draw count. Day 4.
 - [x] B7 — animation: skeletal blend and skinning parity gate. Day 4.
-- [ ] B8 — Lane B final battery: all B gates green, no golden drift, Wasm size on/off. Jan 4.
+- [x] B8 — Lane B final battery: all B gates green, no golden drift, Wasm size on/off. Jan 4. Merged `b4eda40`.
 
 ## Lane C — Agent C
 
