@@ -16,5 +16,4 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
-| C8b | agent/C8b | Agent-C | IN_PROGRESS | lila_engine/runtime/src/netcode_frame.zig, lila_engine/runtime/src/netcode_transport_tcp.zig, lila_engine/runtime/src/probe_netcode_tcp.zig, lila_engine/runtime/src/probe_net_engine.zig, lila_engine/web/netcode_ws.js, lila_engine/scripts/netcode_ws_test.mjs, lila_engine/scripts/test_C8b_transport.sh, lila_engine/docs/TRANSPORT_C8B.md, lila_engine/WORKLOG.md, lila_engine/BACKLOG.md, .gitignore |
 
