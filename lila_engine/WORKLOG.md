@@ -3963,3 +3963,34 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   produces no valid result under corrupted frames.
 - **NOT VERIFIED**: macOS/Windows, LAN broadcast/multicast, TLS/auth, IPv6,
   Firefox/Safari, browser Wasm core wired into a page, real game carts.
+
+## 2026-12-29 — B10 second-driver gate on Mesa lavapipe 25 (Agent B)
+
+- **What**: `scripts/test_B10.sh` + `scripts/b_twins_lavapipe.mjs` +
+  `scripts/install_lavapipe.sh`; `docs/B10_SECOND_DRIVER.md`; fixed the two
+  PBR headers that claimed bit-exact agreement.
+- **Why**: the B1/B4 pins (diff=0 / <= 2 ULP) were measured on SwiftShader.
+  A second Vulkan driver (Mesa lavapipe 25, llvmpipe on LLVM 15) shows which
+  numbers are properties of the twin law. Old gates, pins and tolerances are
+  unchanged.
+- **Numbers on lavapipe 25.0.7**: B1 `diff=70`, strict words (hit, t, colour)
+  exact, `ulp_max=2`, 150 hits, hash `0x88BB11A8571A3334`; B2 `diff=0`,
+  106 hits, hash `0x53BAC6B07E3311BD`; B4 `diff=411`, `ulp_max=84`,
+  `rel_max=5.139e-6`, `abs_max=1.240e-5`, hash `0xC9BEEA3BBFF54A14`;
+  B5 `diff=0`, 6,144 pixels, hash `0x9420DDE60E05DDF4`. Two runs identical.
+- **Gate bounds (B10 only)**: B1 strict words exact + f32 <= 8 ULP (measured
+  2); B2 and B5 exact; B4 <= 512 ULP and relative error <= 1e-4 (measured 84
+  ULP, 5.139e-6).
+- **Sabotage (gate exits 1)**: GGX `a2 -> a2 * 1.001` in a temp copy -> B4
+  `diff=2920 ulp_max=14131 rel_max=1.147e-3 ok=false`, other three twins pass,
+  runner exit 1, sabotage leg exit 1.
+- **Comments fixed**: `pbr_material.wgsl` and `pbr_material.zig` now state the
+  measured SwiftShader bound (<= 2 ULP) and lavapipe bound (84 ULP / 5.1e-6);
+  exact bit agreement depends on the driver compiler.
+- **Decision**: `WORKLOG.md` and `BACKLOG.md` were locked by C7b (Agent-C)
+  when B10 was claimed, so the B10 BACKLOG row and this entry ride in the PR
+  branch and are applied on merge, per the issue and AGENTS.md lock rule.
+- **NOT VERIFIED**: no real hardware GPU (no Apple/NVIDIA/AMD/Intel run);
+  one lavapipe build; B3/B6/B7 have no WGSL twin; Chromium cannot run WebGPU
+  on lavapipe (ANGLE compositing failure), so the second-driver leg runs
+  through node webgpu (Dawn) only; no timing.

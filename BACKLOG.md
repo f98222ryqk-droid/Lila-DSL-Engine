@@ -39,6 +39,7 @@ the named slice.
 - [x] B7 — animation: skeletal blend and skinning parity gate. Day 4.
 - [x] B8 — Lane B final battery: all B gates green, no golden drift, Wasm size on/off. Jan 4. Merged `b4eda40`.
 - [x] B9 — Lane B verification hardening: Chromium WebGPU leg for the four WGSL twins, B1 sabotage exit convention (AGENTS.md 3.2), exact B4 lit check, comment fixes. Day 1. Merged `ad6d8a9`.
+- [ ] B10 — second-driver gate on Mesa lavapipe 25 for the four WGSL twins and fix the PBR bit-for-bit comments (issue #12). Day 1.
 
 ## Lane C — Agent C
 
