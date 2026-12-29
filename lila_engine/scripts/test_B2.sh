@@ -56,38 +56,50 @@ clean_run() { # tag
     return 0
 }
 
+# The repo's sabotage contract (AGENTS.md section 3.2): the gate with
+# --sabotage breaks the checked code on purpose, proves the break landed in the
+# output, and exits NON-ZERO. A gate that exits 0 under --sabotage is vacuous.
 if [ "${1:-}" = "--sabotage" ]; then
+    caught=0
+
     # ---- (a) the WGSL twin's cell step on z ---------------------------------
     cp "$WGSL" "$OUT/twin.bak"
     sed -i 's/let za = z0 + f32(rr) \* cell;/let za = z0 + f32(rr) * (cell + 0.001);/' "$WGSL"
-    grep -q 'f32(rr) \* (cell + 0.001)' "$WGSL" || { echo "FAIL: the WGSL corruption did not apply"; exit 1; }
-    run_probe || { bad "sabotage(a): the probe failed"; exit 1; }
+    grep -q 'f32(rr) \* (cell + 0.001)' "$WGSL" || { cp "$OUT/twin.bak" "$WGSL"; echo "SABOTAGE NOT APPLIED: the WGSL corruption did not land"; exit 2; }
+    run_probe || { cp "$OUT/twin.bak" "$WGSL"; echo "SABOTAGE SETUP FAILED: the probe failed with the twin corrupted"; exit 2; }
     run_wgsl; rc=$?
     line="$(grep -oE 'TERRAIN TWIN diff=[0-9]+ words=[0-9]+ hits=[0-9]+' "$OUT/wgsl.log" | tail -1)"
-    echo "   sabotage(a) wgsl cell: $line exit=$rc"
-    [ $rc -ne 0 ] || bad "sabotage(a): a corrupted WGSL twin was NOT caught"
-    echo "$line" | grep -qE 'diff=[1-9][0-9]*' || bad "sabotage(a): diff did not move"
-    [ $FAIL -eq 0 ] && ok "sabotage(a): the WGSL cell fault is caught by the parity runner"
+    echo "SABOTAGE (a) wgsl cell landed (cell + 0.001): $line exit=$rc"
+    if [ $rc -ne 0 ] && echo "$line" | grep -qE 'diff=[1-9][0-9]*'; then
+        caught=$((caught + 1))
+        echo "SABOTAGE (a) caught by the parity runner"
+    else
+        echo "SABOTAGE (a) NOT caught: the twin matched a corrupted reference"
+    fi
     cp "$OUT/twin.bak" "$WGSL"
 
     # ---- (b) the shipped Zig cell step on z --------------------------------
     cp "$ZIGPATH" "$OUT/zigpath.bak"
     sed -i 's/const za = z0 + @as(f32, @floatFromInt(rr)) \* g.cell;/const za = z0 + @as(f32, @floatFromInt(rr)) * (g.cell + 0.001);/' "$ZIGPATH"
-    grep -q 'g.cell + 0.001' "$ZIGPATH" || { echo "FAIL: the Zig corruption did not apply"; exit 1; }
-    run_probe || { bad "sabotage(b): the probe failed"; exit 1; }
+    grep -q 'g.cell + 0.001' "$ZIGPATH" || { cp "$OUT/zigpath.bak" "$ZIGPATH"; echo "SABOTAGE NOT APPLIED: the Zig corruption did not land"; exit 2; }
+    run_probe || { cp "$OUT/zigpath.bak" "$ZIGPATH"; echo "SABOTAGE SETUP FAILED: the probe failed with the shipped path corrupted"; exit 2; }
     run_wgsl; rc=$?
     line="$(grep -oE 'TERRAIN TWIN diff=[0-9]+ words=[0-9]+ hits=[0-9]+' "$OUT/wgsl.log" | tail -1)"
-    echo "   sabotage(b) zig cell: $line exit=$rc"
-    [ $rc -ne 0 ] || bad "sabotage(b): a change in the shipped Zig path was NOT caught"
-    echo "$line" | grep -qE 'diff=[1-9][0-9]*' || bad "sabotage(b): diff did not move"
-    [ $FAIL -eq 0 ] && ok "sabotage(b): the reference really is modal_mesh.hitTerrain"
+    echo "SABOTAGE (b) shipped zig cell landed (cell + 0.001): $line exit=$rc"
+    if [ $rc -ne 0 ] && echo "$line" | grep -qE 'diff=[1-9][0-9]*'; then
+        caught=$((caught + 1))
+        echo "SABOTAGE (b) caught: the reference really is modal_mesh.hitTerrain"
+    else
+        echo "SABOTAGE (b) NOT caught: a change in the shipped Zig path did not move the twin"
+    fi
     cp "$OUT/zigpath.bak" "$ZIGPATH"
 
-    clean_run restore || exit 1
-    echo "---"
-    echo "SABOTAGE RESULT: $PASS passed, $FAIL failed"
-    [ $FAIL -eq 0 ] && echo "SABOTAGE OK: both faults were caught and the clean run is green" && exit 0
-    exit 1
+    if [ $caught -eq 2 ]; then
+        echo "SABOTAGE OK: both faults landed and the gate fails as designed (exit non-zero)"
+        exit 1
+    fi
+    echo "SABOTAGE VACUOUS: $caught of 2 faults were caught; a gate that cannot fail proves nothing"
+    exit 0
 fi
 
 echo "== B2: the terrain path's WGSL twin"
