@@ -4,8 +4,10 @@
 //!   1. f32 law vs an f64 evaluation of the same definition: 256 vertices, 24
 //!      bones, 4 weighted joints each; reports the worst absolute and relative
 //!      deviation and the worst ulp distance;
-//!   2. normalization: the same weights scaled to sum 3.0 blend bit-identically
-//!      to the weights that sum to 1.0;
+//!   2. normalization: the same weights scaled to sum 3.0 blend to the same
+//!      matrix to within 1e-5 per entry (norm_exact=true means every entry is
+//!      inside that bound; scaling by 3 changes the last-bit rounding of
+//!      w/wsum, so the entries are close but not bit-identical);
 //!   3. one bone: a weight-1 single joint blends bit-identically to that joint
 //!      (16/16 matrix entries), so rigid skinning is the one-bone case;
 //!   4. degenerate and exact legs: all-zero weights give the zero matrix and the

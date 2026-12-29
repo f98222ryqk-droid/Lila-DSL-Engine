@@ -86,7 +86,7 @@ run_probe "$ROOT" "$OUT" || { bad "Zig probe failed: $(tail -3 "$OUT/probe.log")
 PLINE="$(grep -oE 'PBR TWIN cases=[0-9]+ words=[0-9]+ lit=[0-9]+ hash=0x[0-9A-F]+' "$OUT/probe.log" | tail -1)"
 echo "   zig : $PLINE"
 echo "$PLINE" | grep -q 'cases=1024 words=4096' && ok "Zig reference: 1,024 samples, 4,096 output words" || bad "unexpected Zig probe counts: $PLINE"
-echo "$PLINE" | grep -qE 'lit=(9[0-9][0-9]|10[0-2][0-9]|102[0-4])' && ok "all 1,024 samples are lit (the case set is not vacuous)" || bad "too few lit samples: $PLINE"
+echo "$PLINE" | grep -qE 'lit=1024 ' && ok "all 1,024 samples are lit (the case set is not vacuous)" || bad "not all 1,024 samples are lit: $PLINE"
 
 run_wgsl "$OUT"; rc=$?
 WLINE="$(grep -oE 'PBR TWIN ulp_max=[0-9]+ ulp_words=[0-9]+ words=[0-9]+ samples=[0-9]+ hash=0x[0-9A-F]+' "$OUT/wgsl.log" | tail -1)"

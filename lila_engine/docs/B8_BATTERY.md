@@ -87,8 +87,11 @@ both far under the ceiling).
 ## What is not verified
 
 - The battery is a re-run of the seven slice gates. It does not add a GPU leg,
-  a browser leg, an ARM64 leg or a timing claim; each slice's own "NOT VERIFIED"
-  list still stands.
+  an ARM64 leg or a timing claim; each slice's own "NOT VERIFIED" list still
+  stands. The browser WebGPU leg for the four WGSL twins is B9
+  (`scripts/test_B9.sh`, `docs/B9_VERIFY.md`), a separate gate. B9 also fixed
+  B1's `--sabotage` exit convention (caught faults now exit non-zero per
+  AGENTS.md 3.2) and made the B4 `lit=1024` check exact.
 - `PARTICLES` is the only Lane B flag wired into the engine. The other four laws
   are probe-only modules, so "features off" for them means "not linked", which
   is proven by the import check rather than by a second build.
