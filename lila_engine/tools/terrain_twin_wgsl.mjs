@@ -55,7 +55,21 @@ if (!process.env.TERRAIN_TWIN_WGSL_ENV) {
 }
 
 const require = createRequire(import.meta.url);
-const wgpu = require(path.join(root, "build", "wgsl_tools", "node_modules", "webgpu"));
+function findWgpu() {
+  const cands = [
+    process.env.WGSL_TOOLS_DIR ? path.join(process.env.WGSL_TOOLS_DIR, "webgpu") : null,
+    path.join(root, "build", "wgsl_tools", "node_modules", "webgpu"),
+    path.join(os.homedir(), ".cache", "lila", "wgsl_tools", "node_modules", "webgpu"),
+  ].filter(Boolean);
+  for (const c of cands) {
+    try {
+      return require(c);
+    } catch {}
+  }
+  console.error("error: the webgpu node module was not found. Install it with: npm i webgpu (in a dir) and set WGSL_TOOLS_DIR, or place it at lila_engine/build/wgsl_tools/node_modules/webgpu");
+  process.exit(2);
+}
+const wgpu = findWgpu();
 Object.assign(globalThis, wgpu.globals);
 const gpu = wgpu.create([]);
 const adapter = await gpu.requestAdapter();
