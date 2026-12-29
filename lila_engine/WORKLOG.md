@@ -3938,3 +3938,28 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   only the exact integer translation leg; no bone hierarchy, inverse bind
   matrices, pose blending or slerp; no GPU twin, no timing.
 
+
+## 2026-12-29 — C8b netcode TCP/WebSocket transport + timetravel wiring (Agent-C)
+
+- **What**: `runtime/src/netcode_frame.zig` (length+FNV-16 framed `LC8N`
+  stream, wasm32-freestanding build 193 B), `runtime/src/netcode_transport_tcp.zig`
+  (libc TCP listener/connection on 127.0.0.1 + loopback UDP `LC8Q`/`LC8B`
+  discovery), `runtime/src/probe_netcode_tcp.zig`, `web/netcode_ws.js`,
+  `scripts/netcode_ws_test.mjs`, `runtime/src/probe_net_engine.zig`.
+- **Decisions**: kept `netcode.zig` untouched (lock and C8 contract); engine
+  state is 2 MB so the engine probe carries inputs as framed `PKT_INPUT` and
+  keeps rollback state in `timetravel.Snapshot` (ring D+1), like `runner.zig`
+  net2; authority learns each connection's endpoint from the first valid JOIN
+  (accept order must not matter); gate does not pin timing-dependent counts.
+- **Numbers**: clean gate 29 passed / 0 failed. Two-process TCP: pinned hashes
+  tick 60 `0xe11aff40878f7de0`, tick 120 `0xd7ec0284743863d` for authority and
+  both clients across two runs; 2 joins, 216 inputs, 0 errors, joinb 24;
+  rollbacks A 72, B 70, maxdepth 15 (range 70..73 / 70..71 observed).
+  WebSocket test 10/10, browser=passed (Chromium). Engine probe: 120 frames,
+  D=4, rollbacks 3, resim 12, maxdepth 4, mismatches 0, golden final
+  `0xd17fa4ed7b0882f9`, tcp 120/120, errors 0.
+- **Sabotage (gate exits 1)**: (a) checksum check disabled -> self-test
+  `FRAME ok=16 total=17`; (b) TCP send flips one payload byte -> authority
+  produces no valid result under corrupted frames.
+- **NOT VERIFIED**: macOS/Windows, LAN broadcast/multicast, TLS/auth, IPv6,
+  Firefox/Safari, browser Wasm core wired into a page, real game carts.
