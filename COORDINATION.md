@@ -17,3 +17,4 @@ Claim format (one row, same fields everywhere):
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
 | F6 | agent/F6 | Agent-A | IN_PROGRESS | lila_engine/compiler/src/*, lila_engine/spec/render_spec.toml, lila_engine/runtime/src/*, lila_engine/tests/dd/*, lila_engine/scripts/test_f6_dd.sh, lila_engine/WORKLOG.md |
+| V2 | agent/V2 | Agent-C | IN_PROGRESS | lila_engine/scripts/test_casters.sh, lila_engine/scripts/check_casters.py, lila_engine/scripts/test_lsp.sh, lila_engine/scripts/v62_negtest.sh, lila_engine/scripts/preflight_harness.sh, lila_engine/scripts/test_mosaic_hdrp.sh, lila_engine/scripts/gen_v*.py, lila_engine/scripts/*_probe.c, lila_engine/scripts/run_gates.sh, lila_engine/scripts/test_gate_runner.sh |
