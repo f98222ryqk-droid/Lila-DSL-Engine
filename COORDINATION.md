@@ -17,4 +17,3 @@ Claim format (one row, same fields everywhere):
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
 | F6 | agent/F6 | Agent-A | REVIEW | lila_engine/compiler/src/*, lila_engine/runtime/src/*, lila_engine/spec/render_spec.toml, lila_engine/tests/dd/*, lila_engine/scripts/test_f6_dd.sh, lila_engine/WORKLOG.md |
-| V1 | agent/V1 | Agent-C | IN_PROGRESS | lila_engine/scripts/test_wasm_libyte_e2e.sh, lila_engine/scripts/wasm_libyte_browser.mjs, lila_engine/scripts/preflight_playwright.sh |
