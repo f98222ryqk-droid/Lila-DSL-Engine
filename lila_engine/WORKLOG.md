@@ -1,3 +1,99 @@
+# Slice C9 — editor UI: project open, build, run, preview, backend selector (2026-12-29, Agent-C)
+
+Status: implemented, gated, accepted. Claim commit on `main`: `3947c51`
+(added C8b carry-forward row to `BACKLOG.md`, C9 lock row, and the survey
+below). Slice commit is on `agent/C9` (see final bookkeeping commit for the
+merged SHA).
+
+## What changed
+
+- `web/editor.html`
+  - topbar `#c9build` build-only button (compile, no hot-swap, no state change);
+  - topbar `#backend` selector (WebGL2/WebGPU) + `#backendreason` status line;
+  - `project` tab: open project (one `.lila` via `#file`), build-only, run;
+    real project/source/cart/build/run/state/backend fields;
+  - `preview` tab: step +1 / reset, 160x120 preview canvas copied from the
+    active stage canvas, frame, `0x` state hash, actual backend, stream verts,
+    backend reason;
+  - backend probe/switch logic: persistent requested preference in
+    `localStorage["lila_backend_c9"]`; actual backend is WebGL2 unless a real
+    adapter exists and WebGPU init succeeds; no-adapter, saved-fallback and
+    init-failure reasons are visible; normal boot stays WebGL2 by default;
+  - paused rAF loop no longer re-renders the stream every tick (on-demand
+    render only); cold/hot build paths now clear `paused` and reset the pause
+    button when setting `running = true`; preview panel redraws the WebGL2
+    stream immediately before copying to its 2D canvas so a cleared drawing
+    buffer never leaves a black preview;
+  - C5 gate path `?gate=...&c5=1&suite=1` / single `&c5=1` untouched and
+    re-verified byte-for-byte via its pins in the C9 gate harness.
+- New gate files: `lila_engine/scripts/test_C9_editor_ui.sh` and
+  `lila_engine/scripts/c9_editor_ui.mjs`. The shell builds the current engine
+  Wasm, `demo/web_probe.lila` cart and `c9_project.lila` fixture, installs
+  Playwright/libs if needed, runs the harness, verifies pinned hash lines and
+  screenshots, and implements `--sabotage`.
+- Docs: `lila_engine/docs/EDITOR_UI_C9.md` (panels/controls, selector semantics,
+  click sequence + hashes, screenshot text descriptions, benefit, limits).
+
+## Deterministic hashes (measured, pinned in shell and harness)
+
+Click sequence on a fresh paused context: project tab -> open `c9_project.lila`
+-> pause -> build-only -> run/pause -> preview tab -> reset -> 5 preview steps
+-> 3 topbar steps -> select WebGPU (no state change) -> 2 preview steps.
+
+- frame 0: `0x8c4b939a4bf93871`
+- frame 5: `0x8ab5c1f084f7f5d7`
+- frame 8: `0x9efc8d1312ff3970`
+- frame 10 (after WebGPU switch): `0xafec6041838e4f4`
+
+Two fresh contexts in the same harness run produce identical hashes; switching
+the renderer leaves frame 8 unchanged.
+
+## Gate results
+
+- `bash lila_engine/scripts/test_C9_editor_ui.sh`: **155 harness checks passed,
+  0 failed; 12/12 shell pin checks passed**. No-adapter leg (default Chromium)
+  and adapter leg (SwiftShader Vulkan) both clean: panels exist, selector
+  reports no-adapter fallback and real adapter switch correctly, persistence
+  across reload works, preview canvas is drawn, C5 suite (7/7 configs) and C5
+  single gate (`A_f1`) pass inside the same run, zero page/console errors.
+- `--sabotage`: patches (a) silent WebGL2 fallback with a real adapter and
+  (b) dropping the entities panel tab; both patches land, harness exits 1 with
+  both failures reported, gate exits 1 (`SABOTAGE caught`), file restored.
+- Full battery before accept (run on this slice): `cargo test --release`
+  464 lib + 195 bin pass, 2 ignored; `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh` pass; `render_gate.sh --strict` 26/26 ALL GREEN;
+  `freeze_goldens.sh --check` 124 zero drift; `test_C5_webgpu.sh` 10/0;
+  C9 gate clean 155/0 + 12/12 and sabotage caught (rc=1).
+
+## Screenshots (text descriptions; stored ignored under `build/c9_editor_ui/`)
+
+- `shot_no_adapter.png`: WebGPU selected in topbar, orange fallback reason
+  `WebGL2 active (fallback); WebGPU requested but unavailable:
+  requestAdapter() returned null; backend unchanged (remains WebGL2).`;
+  preview tab with step/reset and the checkerboard preview canvas; live HUD
+  frame counter.
+- `shot_project_panel.png`: WebGL2 default, green reason WebGPU available
+  (google/swiftshader); stage shows blue `C9 PROJECT` box; project tab table:
+  `c9_project.lila`, source 594, cart 360, builds 3, runs 0, last build ok,
+  backend webgl2.
+- `shot_preview_panel.png`: WebGL2, paused, preview tab with the mini frame in
+  the 160x120 canvas, table starts `frame 8`.
+- `shot_webgpu_selected.png`: WebGPU selected, green reason `WebGPU active
+  (selected); changed from WebGL2 to WebGPU; state hashes stay identical to
+  WebGL2.`; preview tab table shows `frame 10`, state hash
+  `0xafec6041838e4f4`, backend `webgpu`; mini preview frame visible.
+
+## Not covered / limits
+
+- Real user input timing, interactive smoothness/FPS, keyboard navigation,
+  accessibility, color contrast, touch/responsive layout.
+- Real hardware GPU: SwiftShader Vulkan only; no GPU benchmark.
+- Multi-file project/folder management; project is still one `.lila` source.
+- VS Code host UI unchanged (C4 headless LSP only); `web/editor_app.html`
+  Mosaic shell unchanged.
+- C5 gate path remains gate-only for C5 parity; C9 adds normal-mode WebGPU
+  presentation but does not alter C5 pins or tolerance.
+
 ## C9 claim — editor UI state after C4 and C5 (2026-12-29, Agent-C)
 
 ### `web/editor.html` today

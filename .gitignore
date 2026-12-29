@@ -38,6 +38,7 @@ lila_engine/build/skin_probe/
 lila_engine/build/wgsl_tools
 lila_engine/build/b8_battery/
 lila_engine/build/c5_webgpu/
+lila_engine/build/c9_editor_ui/
 lila_engine/build/c5_pwlibs/
 lila_engine/build/c5_fontcache/
 lila_engine/build/playwright/

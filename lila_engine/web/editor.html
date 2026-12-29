@@ -175,6 +175,11 @@
   #ref .e .d { color: #678; }
   #ref .e .x { color: #5a7a5a; display: block; white-space: pre-wrap; }
   #hint { color: #456; text-align: center; padding: 0 8px 6px; font-size: 12px; }
+  #backendreason { font-size: 11px; color: #789; max-width: 46ch; line-height: 1.25; }
+  #backendreason[data-actual="webgpu"] { color: #8d8; }
+  #backendreason[data-available="0"] { color: #e0a060; }
+  #c9pvcanvas { display: block; width: 100%; max-width: 208px; background: #060a0e;
+                border: 1px solid #22303f; border-radius: 4px; margin: 4px 0; image-rendering: pixelated; }
   kbd {
     background: #16202b; border: 1px solid #27394d; border-bottom-width: 2px;
     border-radius: 3px; padding: 0 5px; font: inherit; color: #9cf;
@@ -185,6 +190,7 @@
 <div id="topbar">
   <span class="logo">LILA<small> editor</small></span>
   <select id="samples" title="sample carts"></select>
+  <button id="c9build" title="compile the project only (no hot-swap, no state change)">build</button>
   <button id="run" class="primary" title="compile + hot-swap (Ctrl+Enter)">run</button>
   <label title="recompile 0.6s after you stop typing"><input type="checkbox" id="auto" checked> auto</label>
   <button id="pause" title="freeze the 60Hz sim (P)">pause</button>
@@ -200,6 +206,11 @@
     <option value="4">4×</option>
     <option value="max">max</option>
   </select>
+  <select id="backend" title="render backend (WebGPU only when a real adapter exists)">
+    <option value="webgl2">WebGL2</option>
+    <option value="webgpu">WebGPU</option>
+  </select>
+  <span id="backendreason" title="render backend status and reason" data-actual="webgl2" data-requested="webgl2" data-available="0">backend: checking…</span>
   <button id="shot" title="download the canvas as PNG">⤓ png</button>
   <button id="openbtn" title="open a .lila file (Ctrl+O)">open</button>
   <button id="savebtn" title="download the source as .lila (Ctrl+S)">save</button>
@@ -248,6 +259,8 @@
     </div>
     <div id="inspector">
       <div id="tabs">
+        <button data-tab="project">project</button>
+        <button data-tab="preview">preview</button>
         <button data-tab="watch" class="active">watch</button>
         <button data-tab="ents">entities</button>
         <button data-tab="pools">pools</button>
@@ -1622,6 +1635,16 @@ let ex = null, mem = null, memBase = 0;   // engine wasm
 let blobPtr = 0, sramPtr = 0, capVerts = 6000;
 let scratchOff = 0, pcmView = null;
 let booted = false, running = false, paused = false;
+const C9_BACKEND_KEY = "lila_backend_c9";
+const c9 = {
+  ready: false, booted: false,
+  requested: "webgl2", backend: "webgl2",
+  adapter: "checking", adapterReason: "checking WebGPU…", adapterInfo: null,
+  gpuPresent: 0, gpuPending: false, gpuError: "",
+  projectName: "sample: hello pulse", projectBytes: 0, cartBytes: 0,
+  buildCount: 0, runCount: 0, projectOpenCount: 0, lastBuildOk: false,
+};
+let c9LastReason = "backend: checking…";
 let lastGoodCart = null;
 let snapBuf = null;                       // Uint8Array | null (F5/F9)
 let buildTimer = 0, renderQueued = false;
@@ -2022,6 +2045,8 @@ async function build(fromButton, forceCold) {
     if (r.trap) await reinstantiateCompiler();
     badLine = firstBadLine(r.err);
     renderGutter(badLine);
+    c9.lastBuildOk = false;
+    c9UpdateProjectPanel();
     log("err", r.err, badLine || undefined);
     status(`<span class="err">build failed</span> — see console`);
     return;
@@ -2029,6 +2054,12 @@ async function build(fromButton, forceCold) {
   badLine = 0;
   renderGutter(0);
   rebuildKeyMap();          // the declared key set may have changed
+  c9.lastBuildOk = true;
+  c9.projectBytes = src.value.length;
+  c9.cartBytes = r.cart.length;
+  c9.buildCount++;
+  c9UpdateProjectPanel();
+  c9UpdatePreviewPanel();
   const j = r.json;
   log("ok", `built in ${ms} ms — ${j.libyte_bytes} B libyte (v${j.version}), ${j.fns} fns (tier0 ${j.tier0} / tier1 ${j.tier1}), code ${j.code_raw} -> ${j.code_huffman} B huffman`);
   lastGoodCart = r.cart;
@@ -2040,7 +2071,7 @@ async function build(fromButton, forceCold) {
     new Uint8Array(mem.buffer, blobPtr, r.cart.length).set(r.cart);
     const rc = ex.lila_init(blobPtr, r.cart.length);
     log("dim", rc === 0 ? "cold boot (new game)" : `init refused: rc=${rc}`);
-    running = true;
+    running = true; paused = false; $("pause").textContent = "pause";
     if (fromButton) unlockAudio();
     return;
   }
@@ -2055,7 +2086,7 @@ async function build(fromButton, forceCold) {
     status(`hot-swapped (cold reset) — <b>${j.fns}</b> fns, ${ms} ms`);
     log("dim", "hot-swap: schema changed — state reset");
   }
-  running = true;
+  running = true; paused = false; $("pause").textContent = "pause";
   if (fromButton) unlockAudio();
 }
 
@@ -2107,6 +2138,8 @@ async function bootEngine(cart) {
   if (sw > 0 && sh > 0) { cv.width = sw; cv.height = sh; }
 
   booted = true; running = true;
+  c9.booted = true;
+  c9UpdateProjectPanel(); c9UpdatePreviewPanel();
   // debug/power-user handle (the IIFE keeps everything else private)
   window.__lila = { ex, mem, memBase, get debug() { return lastDebug; } };
   status(`running — <b>${cart.length}</b> B cart`);
@@ -2206,7 +2239,7 @@ function loop(t) {
   if (last === 0) last = t;
   acc += Math.min((t - last) / 1000, 5 * TICK);
   last = t;
-  if (!running) { renderStream(); refreshPanels(); return; }
+  if (!running) { refreshPanels(); return; }
 
   const speedSel = $("speed").value;
   const speed = speedSel === "max" ? 1 : +speedSel;
@@ -2246,7 +2279,7 @@ function togglePause() {
   status(paused ? "paused" : (booted ? "running" : "booting…"));
 }
 $("pause").onclick = togglePause;
-$("step").onclick = () => {
+function c9StepOnce() {
   if (!ex) return;
   if (!paused) togglePause();
   ex.lila_input_set(inputMask >>> 0);
@@ -2255,15 +2288,245 @@ $("step").onclick = () => {
   frames++;
   renderStream();
   refreshPanels(true);
-};
-$("run").onclick = () => build(true);
-$("reset").onclick = () => {
+}
+$("step").onclick = c9StepOnce;
+$("run").onclick = () => { c9.runCount++; build(true); };
+
+// ---------------------------------------------------------------- C9 editor UI
+// Project/build/run/frame-preview panels and the persistent render-backend
+// selector. C5 gate mode returns before any of this runs; normal boot stays
+// WebGL2 unless the user picks WebGPU and a real adapter exists.
+function c9Hash() {
+  if (!ex || typeof ex.lila_state_hash !== "function") return "";
+  return "0x" + (ex.lila_state_hash() & 0xffffffffffffffffn).toString(16);
+}
+function c9Frame() {
+  if (!mem || !memBase) return -1;
+  return new DataView(mem.buffer).getUint32(memBase + 0x4, true);
+}
+function c9UpdateProjectPanel() {
+  const set = (id, v) => { const el = $(id); if (el) el.textContent = String(v); };
+  set("c9pname", c9.projectName);
+  set("c9psrc", c9.projectBytes);
+  set("c9pcart", c9.cartBytes);
+  set("c9pbuilds", c9.buildCount);
+  set("c9pruns", c9.runCount);
+  set("c9pstate", c9.lastBuildOk ? "ok" : (c9.buildCount ? "failed" : "not built"));
+  set("c9pbackend", c9.backend + " (requested " + c9.requested + ")");
+  set("c9pbackendreason", c9LastReason);
+}
+function c9UpdatePreviewPanel() {
+  const set = (id, v) => { const el = $(id); if (el) el.textContent = String(v); };
+  set("c9pvframe", booted && mem ? c9Frame() : "-");
+  set("c9pvhash", booted && ex ? c9Hash() : "-");
+  set("c9pvbackend", c9.backend);
+  set("c9pvstream", booted && ex ? ex.lila_stream_count() : "-");
+  set("c9pvreason", c9LastReason);
+  const pv = $("c9pvcanvas");
+  if (pv && booted && ex) {
+    try {
+      const g = pv.getContext("2d");
+      // The WebGL2 drawing buffer is not preserved across tasks; redraw the
+      // stream immediately before copying so the paused preview is never black.
+      if (c9.backend === "webgl2" && glLive) renderStreamGL();
+      const srcCanvas = c9.backend === "webgpu" ? cv : (glLive ? document.getElementById("screenGL") : cv);
+      if (srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0) {
+        g.imageSmoothingEnabled = false;
+        g.drawImage(srcCanvas, 0, 0, srcCanvas.width, srcCanvas.height, 0, 0, pv.width, pv.height);
+      }
+    } catch (_e) { /* preview copy is best effort */ }
+  }
+}
+function c9WriteBackendUi(reason) {
+  c9LastReason = reason;
+  const sel = $("backend");
+  if (sel) {
+    sel.value = c9.requested;
+    sel.dataset.actual = c9.backend;
+    sel.dataset.available = c9.adapter === "present" ? "1" : "0";
+  }
+  const rs = $("backendreason");
+  if (rs) {
+    rs.textContent = reason;
+    rs.dataset.actual = c9.backend;
+    rs.dataset.requested = c9.requested;
+    rs.dataset.available = c9.adapter === "present" ? "1" : "0";
+  }
+  document.body.dataset.c9Backend = c9.backend;
+  document.body.dataset.c9Requested = c9.requested;
+  const glc = document.getElementById("screenGL"), s2 = document.getElementById("screen");
+  if (c9.backend === "webgpu") {
+    if (s2) s2.classList.remove("hidden");
+    if (glc) glc.classList.add("hidden");
+  } else if (glLive) {
+    if (s2) s2.classList.add("hidden");
+    if (glc) glc.classList.remove("hidden");
+  } else {
+    if (s2) s2.classList.remove("hidden");
+    if (glc) glc.classList.add("hidden");
+  }
+  c9UpdateProjectPanel();
+  c9UpdatePreviewPanel();
+}
+function c9SetBackend(actual, reason) {
+  c9.backend = actual;
+  c9WriteBackendUi(reason);
+  if (booted && ex) { renderStream(); refreshPanels(true); }
+}
+async function c9ProbeAdapter() {
+  if (typeof navigator === "undefined" || !navigator.gpu) {
+    c9.adapter = "absent"; c9.adapterReason = "navigator.gpu is not available"; return false;
+  }
+  try {
+    const a = await navigator.gpu.requestAdapter();
+    if (!a) { c9.adapter = "absent"; c9.adapterReason = "requestAdapter() returned null"; return false; }
+    const info = a.info || {};
+    c9.adapter = "present";
+    c9.adapterInfo = { vendor: info.vendor || "", architecture: info.architecture || "", device: info.device || "", description: info.description || "" };
+    c9.adapterReason = "adapter present" + (info.vendor ? ` (${info.vendor}/${info.architecture || "unknown"})` : "");
+    return true;
+  } catch (e) {
+    c9.adapter = "absent"; c9.adapterReason = `requestAdapter failed: ${e && e.message ? e.message : e}`; return false;
+  }
+}
+async function c9SelectBackend(value) {
+  const before = c9.backend, beforeRequested = c9.requested;
+  if (value === "webgl2") {
+    c9.requested = "webgl2";
+    try { localStorage.setItem(C9_BACKEND_KEY, "webgl2"); } catch (_) {}
+    let changed;
+    if (before !== "webgl2") changed = "changed from WebGPU to WebGL2";
+    else if (beforeRequested === "webgpu") changed = "changed from WebGPU to WebGL2 (requested preference), actual backend was already WebGL2";
+    else changed = "unchanged: WebGL2 was already active";
+    c9SetBackend("webgl2", `WebGL2 active (selected); ${changed}; state is unchanged.`);
+    return "webgl2";
+  }
+  c9.requested = "webgpu";
+  try { localStorage.setItem(C9_BACKEND_KEY, "webgpu"); } catch (_) {}
+  if (c9.adapter !== "present") {
+    c9SetBackend("webgl2", `WebGL2 active (fallback); WebGPU requested but unavailable: ${c9.adapterReason}; backend unchanged (remains WebGL2).`);
+    return "webgl2";
+  }
+  try {
+    await gpuInit();
+    const changed = before === "webgpu" ? "unchanged: WebGPU was already active" : "changed from WebGL2 to WebGPU";
+    c9SetBackend("webgpu", `WebGPU active (selected); ${changed}; state hashes stay identical to WebGL2.`);
+    return "webgpu";
+  } catch (e) {
+    c9.gpuError = String(e && e.message ? e.message : e);
+    c9SetBackend("webgl2", `WebGL2 active (fallback); WebGPU init failed: ${c9.gpuError}; backend unchanged (remains WebGL2).`);
+    return "webgl2";
+  }
+}
+async function c9Init() {
+  if (window.__lilaC9) return;
+  window.__lilaC9 = {
+    get state() {
+      return {
+        ready: c9.ready, booted: c9.booted,
+        requested: c9.requested, backend: c9.backend,
+        adapter: c9.adapter, adapterReason: c9.adapterReason, adapterInfo: c9.adapterInfo,
+        reason: c9LastReason, hash: c9Hash(), frame: c9Frame(),
+        paused: paused, running: running, frames: frames,
+        gpuPresent: c9.gpuPresent, gpuError: c9.gpuError,
+        projectName: c9.projectName, projectBytes: c9.projectBytes, cartBytes: c9.cartBytes,
+        buildCount: c9.buildCount, runCount: c9.runCount, projectOpenCount: c9.projectOpenCount,
+        lastBuildOk: c9.lastBuildOk,
+      };
+    },
+  };
+  const sel = $("backend");
+  if (sel) sel.onchange = () => { c9SelectBackend(sel.value); };
+  let saved = null;
+  try { saved = localStorage.getItem(C9_BACKEND_KEY); } catch (_) {}
+  c9.requested = saved === "webgpu" ? "webgpu" : "webgl2";
+  await c9ProbeAdapter();
+  const avail = c9.adapterInfo && c9.adapterInfo.vendor
+    ? ` (${c9.adapterInfo.vendor}/${c9.adapterInfo.architecture || "unknown"})` : "";
+  if (c9.requested === "webgpu") {
+    if (c9.adapter === "present") {
+      try {
+        await gpuInit();
+        c9.backend = "webgpu";
+        c9WriteBackendUi(`WebGPU active (restored saved selection); previous default was WebGL2; adapter present${avail}.`);
+      } catch (e) {
+        c9.gpuError = String(e && e.message ? e.message : e);
+        c9.backend = "webgl2";
+        c9WriteBackendUi(`WebGL2 active (fallback); saved WebGPU init failed: ${c9.gpuError}; backend unchanged (remains WebGL2).`);
+      }
+    } else {
+      c9.backend = "webgl2";
+      c9WriteBackendUi(`WebGL2 active (fallback); saved WebGPU unavailable: ${c9.adapterReason}; backend unchanged (remains WebGL2).`);
+    }
+  } else {
+    c9.backend = "webgl2";
+    c9WriteBackendUi(c9.adapter === "present"
+      ? `WebGL2 active (default); WebGPU available${avail}; choose WebGPU to switch.`
+      : `WebGL2 active (default); WebGPU unavailable: ${c9.adapterReason}; choose WebGPU to see the reason again.`);
+  }
+  c9.ready = true;
+  c9UpdateProjectPanel();
+  c9UpdatePreviewPanel();
+}
+function c9BuildOnly() {
+  if (!cex) { log("dim", "compiler not ready"); return false; }
+  const r = compileInBrowser(src.value);
+  c9.projectBytes = src.value.length;
+  if (!r.ok) {
+    if (r.trap) reinstantiateCompiler();
+    c9.lastBuildOk = false; c9UpdateProjectPanel();
+    log("err", r.err); status(`<span class="err">build failed</span> — see console`);
+    return false;
+  }
+  c9.lastBuildOk = true; c9.cartBytes = r.cart.length; c9.buildCount++;
+  lastGoodCart = r.cart; lastReport = r.json;
+  if (r.json && r.json.debug) lastDebug = r.json.debug;
+  log("ok", `build ok — ${r.cart.length} B libyte (no hot-swap)`);
+  status(`built — <b>${r.cart.length}</b> B cart (not run)`);
+  panelsDirty = true; c9UpdateProjectPanel(); c9UpdatePreviewPanel(); refreshPanels(true);
+  return true;
+}
+function c9ResetGame() {
   if (!booted || !lastGoodCart) return;
   new Uint8Array(mem.buffer, blobPtr, lastGoodCart.length).set(lastGoodCart);
   const rc = ex.lila_init(blobPtr, lastGoodCart.length);
   log("dim", rc === 0 ? "cold reset" : `reset refused: rc=${rc}`);
   panelsDirty = true;
-};
+  renderStream();
+  refreshPanels(true);
+}
+let c9GpuCanvas = null, c9GpuCtx = null;
+function c9PresentGPU() {
+  if (c9.gpuPending || !booted || !ex || !gpuRes) return;
+  c9.gpuPending = true;
+  renderStreamGPU().then((px) => {
+    c9.gpuPending = false;
+    try {
+      if (!c9GpuCanvas) {
+        c9GpuCanvas = document.createElement("canvas");
+        c9GpuCanvas.width = 512; c9GpuCanvas.height = 512;
+        c9GpuCtx = c9GpuCanvas.getContext("2d");
+      }
+      const clamped = new Uint8ClampedArray(px.length);
+      clamped.set(px);
+      c9GpuCtx.putImageData(new ImageData(clamped, 512, 512), 0, 0);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(c9GpuCanvas, 0, 0, 512, 512, 0, 0, cv.width, cv.height);
+      c9.gpuPresent++;
+      c9UpdatePreviewPanel();
+    } catch (e) {
+      c9.gpuError = String(e && e.message ? e.message : e);
+      c9SetBackend("webgl2", `WebGL2 active (fallback); WebGPU present failed: ${c9.gpuError}; backend changed from WebGPU to WebGL2.`);
+    }
+  }).catch((e) => {
+    c9.gpuPending = false;
+    c9.gpuError = String(e && e.message ? e.message : e);
+    c9SetBackend("webgl2", `WebGL2 active (fallback); WebGPU frame failed: ${c9.gpuError}; backend changed from WebGPU to WebGL2.`);
+  });
+}
+$("c9build").onclick = () => c9BuildOnly();
+$("reset").onclick = c9ResetGame;
 
 // ---------------------------------------------------------------- snapshots
 function snapshotBytes() {
@@ -3552,6 +3815,7 @@ function renderStreamGL() {
 
 function renderStream() {
   if (!ex) return;
+  if (c9.backend === "webgpu") { c9PresentGPU(); return; }
   if (glLive) { renderStreamGL(); return; }
   const W = cv.width, H = cv.height;
   const n = ex.lila_stream_count();
@@ -4120,7 +4384,9 @@ function refreshPanels(force) {
   if (!force && !panelsDirty && (panelTick % 10) !== 0) return; // ~6 Hz
   if (panelsDirty) { buildPanelChrome(); panelsDirty = false; }
   const dv = new DataView(mem.buffer);
-  if (activeTab === "watch") updateWatch(dv);
+  if (activeTab === "project") c9UpdateProjectPanel();
+  else if (activeTab === "preview") c9UpdatePreviewPanel();
+  else if (activeTab === "watch") updateWatch(dv);
   else if (activeTab === "ents") updateEnts(dv);
   else if (activeTab === "pools") updatePools();
   else if (activeTab === "pak") updatePakPanel();
@@ -4137,7 +4403,41 @@ function buildPanelChrome() {
       cvp.classList.add("hidden");
     }
   }
-  if (activeTab === "watch") {
+  if (activeTab === "project") {
+    panel.innerHTML = `<div class="pakrow">` +
+      `<button id="c9popen" title="open a .lila project source">open project</button>` +
+      `<button id="c9pbuild" title="compile only (no hot-swap, no state change)">build</button>` +
+      `<button id="c9prun" title="compile + hot-swap and run">run</button></div>` +
+      `<table class="ins" id="c9ptable">` +
+      `<tr><th>field</th><th>value</th></tr>` +
+      `<tr><td>project</td><td class="v" id="c9pname"></td></tr>` +
+      `<tr><td>source bytes</td><td class="num" id="c9psrc"></td></tr>` +
+      `<tr><td>cart bytes</td><td class="num" id="c9pcart"></td></tr>` +
+      `<tr><td>builds</td><td class="num" id="c9pbuilds"></td></tr>` +
+      `<tr><td>runs</td><td class="num" id="c9pruns"></td></tr>` +
+      `<tr><td>last build</td><td class="v" id="c9pstate"></td></tr>` +
+      `<tr><td>backend</td><td class="v" id="c9pbackend"></td></tr></table>` +
+      `<div class="note" id="c9pbackendreason"></div>`;
+    $("c9popen").onclick = () => $("file").click();
+    $("c9pbuild").onclick = () => c9BuildOnly();
+    $("c9prun").onclick = () => { c9.runCount++; build(true); };
+    c9UpdateProjectPanel();
+  } else if (activeTab === "preview") {
+    panel.innerHTML = `<div class="pakrow">` +
+      `<button id="c9pvstep" title="advance one frame while paused">step +1</button>` +
+      `<button id="c9pvreset" title="cold reset the current project">reset</button></div>` +
+      `<canvas id="c9pvcanvas" width="160" height="120"></canvas>` +
+      `<table class="ins" id="c9pvtable">` +
+      `<tr><th>field</th><th>value</th></tr>` +
+      `<tr><td>frame</td><td class="num" id="c9pvframe"></td></tr>` +
+      `<tr><td>state hash</td><td class="num" id="c9pvhash"></td></tr>` +
+      `<tr><td>backend</td><td class="v" id="c9pvbackend"></td></tr>` +
+      `<tr><td>stream verts</td><td class="num" id="c9pvstream"></td></tr></table>` +
+      `<div class="note" id="c9pvreason"></div>`;
+    $("c9pvstep").onclick = () => c9StepOnce();
+    $("c9pvreset").onclick = () => c9ResetGame();
+    c9UpdatePreviewPanel();
+  } else if (activeTab === "watch") {
     panel.innerHTML = `<table class="ins" id="watchtable"><tr><th>register</th><th>value</th></tr>` +
       `<tr><td>frame</td><td class="num" data-reg="frame"></td></tr>` +
       `<tr><td>input</td><td class="num" data-reg="input"></td></tr>` +
@@ -4419,6 +4719,8 @@ $("file").addEventListener("change", () => {
   const rd = new FileReader();
   rd.onload = () => {
     src.value = String(rd.result);
+    c9.projectName = f.name; c9.projectOpenCount++; c9.projectBytes = src.value.length;
+    c9UpdateProjectPanel();
     localStorage.setItem("lila_editor_src", src.value);
     queueRender();
     build(true, true);
@@ -4465,6 +4767,8 @@ for (const name of Object.keys(SAMPLES)) {
 }
 sampleSel.onchange = () => {
   src.value = SAMPLES[sampleSel.value];
+  c9.projectName = "sample: " + sampleSel.value; c9.projectBytes = src.value.length;
+  c9UpdateProjectPanel();
   localStorage.setItem("lila_editor_src", src.value);
   badLine = 0;
   queueRender();
@@ -5673,6 +5977,7 @@ async function runGateMode() {
     // has it; the Canvas2D flat-color path stays as the documented fallback
     if (glInit()) log("dim", "render: WebGL2 stream renderer (full token vocabulary)");
     else log("dim", "render: WebGL2 unavailable — Canvas2D fallback (flat colors, no sky/z/vignette)");
+    await c9Init();
     await reinstantiateCompiler();
     status("compiler ready — engine boots on first build");
     const shared = fromShareHash();
