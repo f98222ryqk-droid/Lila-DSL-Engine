@@ -1,0 +1,5 @@
+game { title: "P" width: 64 height: 64 }
+global { x: fixed = 0.0 }
+fn Pick(a: fixed, b: bool) { if b { return a; } return 0.0; }
+fn update() { x = Pick(2.0, true); }
+fn draw() {}

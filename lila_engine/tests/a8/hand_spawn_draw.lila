@@ -1,0 +1,5 @@
+// hand twin: spawn in draw
+game { title: "P" width: 64 height: 64 }
+entity E { x: fixed = 0.0 }
+fn update() { }
+fn draw() { spawn E { x: 1.0 }; }

@@ -1,0 +1,5 @@
+// model probe: good arithmetic, model variable name
+game { title: "P" width: 64 height: 64 }
+global { total: fixed = 0.0 }
+fn update() { total = total + 1.0; }
+fn draw() {}

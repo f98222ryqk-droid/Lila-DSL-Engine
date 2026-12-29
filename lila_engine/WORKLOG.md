@@ -1,3 +1,57 @@
+# Slice A8 — AI-directed codegen verifier and gate check (2026-12-29)
+
+- **AI codegen path today (facts before A8)**: No model/prompt/LLM code lives
+  in this repo. Model-facing source doors: `lilac build <source>` calls
+  `front::load_source` then `compile_source` (parse all errors, scope, synth,
+  states, gameplay, LILA-SSA lower + `lila_ssa::verify` + opt, checker, opt,
+  equivalence/verify, codegen); `lilac front <ts|cs> --emit-lila` calls
+  `compile_source` on the emitted LILA before a clean exit; `lilac ssa
+  <source>` ran only `load_source` + `parse_lowered` + `lower_program` +
+  `lila_ssa::verify`; `lilac vdg <source>` ran the same without the checker;
+  `lilac ssa --verify <file.ssa|.json>` runs decode + `lila_ssa::verify`;
+  `export`/`aot`/`aot-llvm`/`watch` route through `compile_source`;
+  `scripts/js_front.mjs` emits `.lila` text that its gates check with
+  `lilac ssa --verify` + `lilac build`; `lilac render` parses AST only.
+  `Math.random()` in TS/C# intentionally maps to deterministic `sim_random()`.
+- **Gaps found and closed**: `lilac ssa <source>` and `lilac vdg <source>`
+  accepted duplicate `update`, explicit `global { d: f64 = 0.0 }` and
+  `spawn` in `draw` (exit 0), and `ssa` reported `LILA-SSA lower: cannot coerce
+  bool to q32_32` instead of the build checker error. Small fix in
+  `compiler/src/main.rs`: both source paths now run `compile_source` preflight
+  and render the exact build diagnostic (`diag::render_with_files` +
+  `print_error` for `ssa`; `Err(render_with_files)` for `vdg`); valid SSA
+  output unchanged; prebuilt `.ssa/.json` stays verifier-only. No larger gap
+  remained; no new BACKLOG slice added.
+- **Probes/gate**: `tests/a8/**` + `scripts/test_A8_codegen_verifier.sh`.
+  Bad source probes (`bad_wrong_type`, `bad_unbalanced`, `bad_host` with
+  `pick.cs`, `bad_dup_update`, `bad_f64_default`, `bad_spawn_draw`) exit 1
+  with byte-identical stderr through `lilac build` model vs hand twin and
+  through `lilac ssa`/`lilac vdg` (`global 'x': cannot assign Bool to Fixed`;
+  `parse error at line 6:1: expected identifier, found Eof`; `arg 'a' of Pick:
+  expected Fixed, got Bool`; `duplicate fn 'update' ...`; `global field 'd':
+  f64 fields default to +0.0 ...`; `spawn is not allowed in draw fns`).
+  Direct SSA probes rejected with pinned codes: `E_SSA_TYPE`,
+  `E_SSA_CANON_F32` (NaN bits 0x7FC00001), `E_SSA_TYPE` (swapped host-call
+  args), `E_SSA_UNINIT` (incomplete phi), `E_SSA_FORMAT` (opcode tag 250).
+  Good probes: `good_model`/`good_hand` hash `0x43B48BB106E4D88E`;
+  `good_host`/`hand_good_host` `0xB8E0051CD64B288C`; `demo/ssa/cart.ts` vs
+  `.lila` byte-identical `.libyte` + hash `0x3493138DA22FA49C`; identical SSA
+  JSON. Golden probe: `demo/micro.lila` frame 0 `cb74b139259a31d6` matches
+  `runtime/state_golden.txt`; `bad_golden_model.lila` (`score + 2`) drifts to
+  `9bb2f5639167d3e3` and is caught.
+- **Gate counts**: `test_A8_codegen_verifier.sh` 42/0; `--sabotage` wraps
+  `lilac ssa` to skip the checker for `bad_wrong_type.lila`, marker
+  `SABOTAGE_A8_AI_SKIP_CHECKER_LANDED` lands, gate fails and exits 107.
+  Battery: `cargo test --release` 461 lib + 195 bin (2 ignored); state gate
+  90/90 + 9/9; `test_fp_rules.sh` PASS; `render_gate.sh --strict` 26/26
+  ALL GREEN; `freeze_goldens.sh --check` 124 files zero drift; focused
+  `test_lila_ssa_abi.sh` 30/0 and `test_vdg_gate.sh` 22/0.
+- **Honest benefit / NOT VERIFIED**: source `ssa`/`vdg` doors now return the
+  exact build rejection for checker-invalid model-style carts. Not verified:
+  real model outputs, Chat-side generator outside this repo, source-level
+  rules on direct SSA interchange (verifier-only by design), and any timing
+  claim for the preflight. Full probe table: `docs/AI_CODEGEN_GATE_A8.md`.
+
 # Slice A7 — mixed C# / Lua / LILA host interop and glTF/OBJ importer parity (2026-12-29)
 
 - **How host interop works today (facts before A7)**:

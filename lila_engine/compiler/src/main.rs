@@ -415,6 +415,18 @@ fn load_vdg_module(path: &str, fe_override: Option<&str>) -> Result<(lila_ssa::M
         }
     } else {
         let source = front::load_source(std::path::Path::new(path))?;
+        // A8: VDG source inputs are model-facing too; run the same full build
+        // preflight so duplicate fns, f64 defaults and draw-purity violations
+        // cannot be reported as valid VDG modules. Prebuilt .ssa/.json above
+        // stay interchange inputs covered by lila_ssa::verify.
+        {
+            let base_dir = std::path::Path::new(path)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned());
+            if let Err(e) = compile_source(&source, None, base_dir.as_deref(), None, None) {
+                return Err(diag::render_with_files(&source, &e));
+            }
+        }
         if let Some(m) = source.prebuilt_ssa.clone() {
             m
         } else {
@@ -1069,6 +1081,23 @@ fn main() {
                 Ok(s) => s,
                 Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
             };
+            // A8: `lilac ssa <source>` is a model-facing door; a clean SSA
+            // result must mean the source also passes the SAME full pipeline
+            // `lilac build` uses (scope/synth/checker/SSA verify). Without
+            // this, duplicate fns, f64 defaults and draw-purity violations
+            // lowered and verified here although `lilac build` rejects them.
+            // Run the real build preflight for its diagnostics only; the
+            // emitted SSA below stays the unoptimized lowering.
+            {
+                let base_dir = std::path::Path::new(in_path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned());
+                if let Err(e) = compile_source(&source, None, base_dir.as_deref(), None, None) {
+                    let raw = diag::render_with_files(&source, &e);
+                    print_error(wants_json(&args), in_path, &raw);
+                    std::process::exit(1);
+                }
+            }
             let prebuilt = source.prebuilt_ssa.clone();
             let (prog, atoms, mut module) = if let Some(m) = prebuilt {
                 (None, None, m)

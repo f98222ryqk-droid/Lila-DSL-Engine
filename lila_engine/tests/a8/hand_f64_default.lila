@@ -1,0 +1,4 @@
+// hand twin: explicit f64 global default
+game { title: "P" width: 64 height: 64 }
+global { d: f64 = 0.0 }
+fn update() { d = d + 1.0; }

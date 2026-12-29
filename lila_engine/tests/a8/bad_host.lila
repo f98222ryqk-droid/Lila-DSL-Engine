@@ -1,0 +1,4 @@
+game { title: "P" width: 64 height: 64 }
+global { x: fixed = 0.0 }
+include "pick.cs"
+fn update() { x = Pick(true, 2.0); }
