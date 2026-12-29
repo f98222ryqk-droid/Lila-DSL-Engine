@@ -2732,3 +2732,25 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
 - **NOT VERIFIED for B3**: C AOT / LLVM AOT / Wasm pixel legs of the bounce
   cart (the bounce path is pure Zig integer logic shared by all backends; the
   existing `test_particles.sh` four-runtime legs stay green).
+
+## 2026-12-29 — B4 full GGX + IBL material law and its WGSL twin (Agent B)
+
+- **What**: new `runtime/src/pbr_material.zig` (the reference) and
+  `runtime/src/pbr_material.wgsl` (the twin): full GGX/Trowbridge-Reitz D,
+  Smith height-correlated G, Schlick quintic F, energy split with kD, and a
+  split-sum hemisphere IBL (irradiance along N, environment along R, both
+  `mix(ground, sky, y*0.5+0.5)`). 24 f32 in, 4 words out per sample.
+- **Harness**: `runtime/src/probe_pbr_twin.zig` (1,024 deterministic samples,
+  writes cases.bin + zig.bin + FNV-1a pass hash), `tools/pbr_twin_wgsl.mjs`
+  (Dawn on SwiftShader, ordered-int ULP distance), `scripts/test_B4.sh`.
+- **Numbers**: Zig `cases=1024 words=4096 lit=1024 hash=0x2C04BFC1AA4D1558`;
+  WGSL `ulp_max=2 ulp_words=110 words=4096 samples=1024
+  hash=0x2A9C41CEBA676163` (93 words 1 ULP, 17 words 2 ULP). The GPU fuses
+  a*b+c; the Zig reference does not, so a 2 ULP bound replaces bit equality
+  (one 8-bit code is about 65,000 ULP at 1.0).
+- **Sabotage (gate exits 1)**: (a) twin GGX alpha `a2*1.001` -> ulp_max=14129,
+  2,925 words; (b) shipped Zig IBL irradiance `*0.999` -> ulp_max=14541, 3,070
+  words. Both proven landed before acceptance; shipped file restored in a trap.
+- **NOT VERIFIED**: not wired into `present.frame` or any cart; no textures, no
+  prefiltered env, no ARM64/discrete-GPU leg, no timing claim.
+
