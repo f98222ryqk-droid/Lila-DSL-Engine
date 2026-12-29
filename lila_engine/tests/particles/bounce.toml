@@ -1,0 +1,21 @@
+width = 8
+height = 6
+tile_size = 16.0
+layer = [
+  "........",
+  "........",
+  "SSSSSSSS",
+  "........",
+  "........",
+  "SSSSSSSS",
+]
+
+[[tile]]
+ch = "."
+solid = false
+sprites = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+[[tile]]
+ch = "S"
+solid = true
+sprites = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]

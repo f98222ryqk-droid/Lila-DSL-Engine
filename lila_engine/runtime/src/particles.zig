@@ -10,10 +10,18 @@
 const c = @import("core.zig");
 const render = @import("render.zig");
 const out_arena = @import("out_arena.zig");
+const tilemap = @import("tilemap.zig");
+const cfg = @import("engine_config.zig");
 
 pub const MAX_PARTICLES: usize = 512;
 pub const MAX_EMITTERS: usize = 8;
 const MAX_SPRITE_ID: i32 = 0;
+
+/// B3: particles bounce off the tilemap solid grid and are killed after
+/// MAX_BOUNCES hits or when a bounce cannot free them. The line below is the
+/// gate's sabotage marker: it is rewritten to false in a throwaway copy.
+const COLLIDE_ENABLE: bool = true; // PARTICLE_COLLIDE_ENABLE
+pub const MAX_BOUNCES: u8 = 3;
 
 const Header = extern struct {
     magic: u32 = 0x50542331, // "PT#1"
@@ -34,8 +42,9 @@ const Particle = extern struct {
     col1: u32 = 0xFFFFFFFF,
     grav: i32 = 0,
     emitter: u32 = 0,
+    bounces: u8 = 0,
     active: u8 = 0,
-    _pad: [3]u8 = .{ 0, 0, 0 },
+    _pad: [2]u8 = .{ 0, 0 },
 };
 const Emitter = extern struct {
     x: i32 = 0,
@@ -175,6 +184,35 @@ fn wrapB(x: i32) i32 {
     return @bitCast(@as(u32, @bitCast(x)) & 0x00FFFFFF);
 }
 
+fn retire(s: *Storage, p: *Particle) void {
+    p.active = 0;
+    if (s.header.live > 0) s.header.live -= 1;
+    const pe: usize = p.emitter;
+    if (pe < MAX_EMITTERS and s.emitters[pe].live > 0) s.emitters[pe].live -= 1;
+}
+
+/// B3 collision: test the candidate point against the tilemap solid grid.
+/// Returns true when the particle must die (corner stuck or bounce cap).
+/// On a hit the blocked axis velocity is negated and halved (integer only).
+fn collide(p: *Particle, nx: *i32, ny: *i32) bool {
+    if (!COLLIDE_ENABLE or !cfg.TILEMAP) return false;
+    if (tilemap.solidAt(nx.*, ny.*) == 0) return false;
+    var hit = false;
+    if (tilemap.solidAt(nx.*, p.y) == 1) {
+        p.vx = -@divTrunc(p.vx, 2);
+        nx.* = p.x;
+        hit = true;
+    }
+    if (tilemap.solidAt(p.x, ny.*) == 1) {
+        p.vy = -@divTrunc(p.vy, 2);
+        ny.* = p.y;
+        hit = true;
+    }
+    if (!hit or tilemap.solidAt(nx.*, ny.*) == 1) return true;
+    p.bounces +|= 1;
+    return p.bounces >= MAX_BOUNCES;
+}
+
 /// One fixed tick: advance live particles, spawn from registered emitters,
 /// then draw every live particle through the existing sprite path.
 pub fn stepAndDraw() void {
@@ -185,15 +223,16 @@ pub fn stepAndDraw() void {
         const p = &s.particles[i];
         if (p.active == 0) continue;
         p.vy +%= p.grav;
-        p.x = wrapB(p.x +% p.vx);
-        p.y = wrapB(p.y +% p.vy);
-        p.age +%= 256;
-        if (p.age >= p.life) {
-            p.active = 0;
-            if (s.header.live > 0) s.header.live -= 1;
-            const pe: usize = p.emitter;
-            if (pe < MAX_EMITTERS and s.emitters[pe].live > 0) s.emitters[pe].live -= 1;
+        var nx = wrapB(p.x +% p.vx);
+        var ny = wrapB(p.y +% p.vy);
+        if (collide(p, &nx, &ny)) {
+            retire(s, p);
+            continue;
         }
+        p.x = nx;
+        p.y = ny;
+        p.age +%= 256;
+        if (p.age >= p.life) retire(s, p);
     }
     // 2. Spawn from emitters registered this frame.
     var ei: usize = 0;

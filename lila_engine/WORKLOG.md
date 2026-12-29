@@ -2640,3 +2640,30 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   Wasm kernel surfaces in node and `wasm_abi_test.mjs` 241/0 ran); dd returns
   and source-level dd params remain unsupported by the checker as before;
   speed is noisy x86_64 shared-VM medians with one adverse pair each.
+
+## 2026-12-29 — B3 particle tilemap/collider bounce-kill (Agent B, OutArena)
+
+- **What**: `runtime/src/particles.zig` particles now collide with the
+  tilemap solid grid when both `PARTICLES` and `TILEMAP` are on. Bounce:
+  blocked axis velocity negated and halved (integer). Kill: after
+  `MAX_BOUNCES = 3` hits or when stuck in a corner. Collision state: one new
+  `bounces: u8` in the OutArena `Particle` record; nothing in `c.mem`.
+- **Decision**: the engine has no 2D body collider runtime (2D `body` physics
+  is underlined game bytecode in the compiler; the 3D colliders are `phys3d`
+  only), so the tilemap solid grid is the collider surface for B3. Logged as
+  NOT done: 2D dynamic bodies, 3D colliders, swept moves.
+- **Gate**: new `scripts/test_B3.sh` (10 checks, exit 0) and `--sabotage`
+  (rewrites `COLLIDE_ENABLE` to false in a throwaway copy, proves the marker,
+  fails the bounce probe, exit 1). Cart `tests/particles/bounce.lila` +
+  `bounce.toml`/`bounce.lilatile` (8x6, tile 16 px, solid rows px 32..47 and
+  80..95, free band 48..79).
+- **Numbers**: collision on, frame 6 rows 75..78, frame 20 rows 62..65, frame
+  90 rows 72..75, frame 110 none (killed). Collision off: frame 6 rows 83..86
+  (inside solid), frame 20 none. State hash (ABI) frame 110 on =
+  `0x33973CA9281B132A` = `PARTICLES` off; frame 20 bounce on = off
+  (`0x3BD6E05517CC78B2`).
+- **Wasm size** (ReleaseSmall simd128): off 1,179,195 B, on 1,183,058 B,
+  delta +3,863 B.
+- **NOT VERIFIED for B3**: C AOT / LLVM AOT / Wasm pixel legs of the bounce
+  cart (the bounce path is pure Zig integer logic shared by all backends; the
+  existing `test_particles.sh` four-runtime legs stay green).
