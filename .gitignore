@@ -26,3 +26,7 @@ lila_engine/tools/omniopt/rust/crates/omniopt-vdp/target/
 # on-demand browser-JS wasm variants (Slice D; rebuilt by the gate)
 lila_engine/web/lila_domjs_trace.wasm
 lila_engine/web/lila_domjs_glreal.wasm
+
+# B1 gate outputs and the on-demand WGSL runner deps (rebuilt by test_B1.sh)
+lila_engine/build/mesh_twin/
+lila_engine/build/wgsl_tools/node_modules/

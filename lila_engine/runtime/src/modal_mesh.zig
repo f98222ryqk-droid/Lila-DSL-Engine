@@ -30,22 +30,30 @@ pub fn active() bool {
     return false;
 }
 
-const V3 = struct { x: f32, y: f32, z: f32 };
-inline fn sub(a: V3, b: V3) V3 { return .{ .x = a.x - b.x, .y = a.y - b.y, .z = a.z - b.z }; }
-inline fn cross(a: V3, b: V3) V3 { return .{ .x = a.y * b.z - a.z * b.y, .y = a.z * b.x - a.x * b.z, .z = a.x * b.y - a.y * b.x }; }
-inline fn dot(a: V3, b: V3) f32 { return a.x * b.x + a.y * b.y + a.z * b.z; }
-inline fn norm(a: V3) V3 { const l = @sqrt(dot(a, a)); return if (l > 0) .{ .x = a.x / l, .y = a.y / l, .z = a.z / l } else .{ .x = 0, .y = 0, .z = 1 }; }
+pub const V3 = struct { x: f32, y: f32, z: f32 };
+pub inline fn sub(a: V3, b: V3) V3 { return .{ .x = a.x - b.x, .y = a.y - b.y, .z = a.z - b.z }; }
+pub inline fn cross(a: V3, b: V3) V3 { return .{ .x = a.y * b.z - a.z * b.y, .y = a.z * b.x - a.x * b.z, .z = a.x * b.y - a.y * b.x }; }
+pub inline fn dot(a: V3, b: V3) f32 { return a.x * b.x + a.y * b.y + a.z * b.z; }
+pub inline fn norm(a: V3) V3 { const l = @sqrt(dot(a, a)); return if (l > 0) .{ .x = a.x / l, .y = a.y / l, .z = a.z / l } else .{ .x = 0, .y = 0, .z = 1 }; }
+
+/// B1: the Euler basis, precomputed once per row. The WGSL twin takes the
+/// same six numbers, so sin/cos stay on the host side of the parity law.
+pub const Rot = struct { c0: f32, s0: f32, c1: f32, s1: f32, c2: f32, s2: f32 };
+pub fn rotFromAngles(ax: f32, ay: f32, az: f32) Rot {
+    return .{ .c0 = @cos(ax), .s0 = @sin(ax), .c1 = @cos(ay), .s1 = @sin(ay), .c2 = @cos(az), .s2 = @sin(az) };
+}
+/// R = Rz * Ry * Rx (fixed-axis XYZ), then translate. The only operations are
+/// mul/add, so the WGSL twin reproduces these bits exactly.
+pub fn xformRot(p: [3]f32, t: [3]f32, r: Rot) V3 {
+    var x = p[0]; var y = p[1]; var z = p[2];
+    const y1 = y * r.c0 - z * r.s0; const z1 = y * r.s0 + z * r.c0; y = y1; z = z1;
+    const x2 = x * r.c1 + z * r.s1; const z2 = -x * r.s1 + z * r.c1; x = x2; z = z2;
+    const x3 = x * r.c2 - y * r.s2; const y3 = x * r.s2 + y * r.c2;
+    return .{ .x = x3 + t[0], .y = y3 + t[1], .z = z + t[2] };
+}
 
 fn xform(p: [3]f32, t: [3]f32, ax: f32, ay: f32, az: f32) V3 {
-    // R = Rz * Ry * Rx (fixed-axis XYZ), then translate.
-    var x = p[0]; var y = p[1]; var z = p[2];
-    var c0 = @cos(ax); var s0 = @sin(ax);
-    const y1 = y * c0 - z * s0; const z1 = y * s0 + z * c0; y = y1; z = z1;
-    c0 = @cos(ay); s0 = @sin(ay);
-    const x2 = x * c0 + z * s0; const z2 = -x * s0 + z * c0; x = x2; z = z2;
-    c0 = @cos(az); s0 = @sin(az);
-    const x3 = x * c0 - y * s0; const y3 = x * s0 + y * c0;
-    return .{ .x = x3 + t[0], .y = y3 + t[1], .z = z + t[2] };
+    return xformRot(p, t, rotFromAngles(ax, ay, az));
 }
 
 fn hitSphere(o: V3, d: V3, cen: V3, r: f32) f32 {
@@ -78,7 +86,7 @@ fn hitBox(o: V3, d: V3, cen: V3, h: V3) f32 {
     return if (tmax > 1e-4) tmin else -1;
 }
 
-fn hitTri(o: V3, d: V3, a: V3, b: V3, cc: V3) f32 {
+pub fn hitTri(o: V3, d: V3, a: V3, b: V3, cc: V3) f32 {
     const e1 = sub(b, a); const e2 = sub(cc, a);
     const p = cross(d, e2);
     const det = dot(e1, p);
@@ -98,7 +106,7 @@ fn hitTri(o: V3, d: V3, a: V3, b: V3, cc: V3) f32 {
 const Mode = enum { none, mesh, sphere, box };
 const Best = struct { t: f32 = 1e30, mode: Mode = .none, color: u32 = 0, shade: f32 = 1, n: V3 = .{ .x = 0, .y = 0, .z = 0 }, lit_ok: bool = false };
 
-fn shadeMesh(n: V3) f32 {
+pub fn shadeMesh(n: V3) f32 {
     const l = norm(.{ .x = 0.35, .y = 0.55, .z = 0.75 });
     return 0.35 + 0.65 * @max(0.0, @abs(dot(norm(n), l)));
 }
