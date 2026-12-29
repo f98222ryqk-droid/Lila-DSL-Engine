@@ -462,6 +462,235 @@ assert [(i["label"], i["kind"], i.get("detail")) for i in m["result"]] == [
 ], repr(m["result"])
 ok("Lua hover: function signature + local type; completion: scope locals + function")
 
+# --- D1b: nested Lua function child symbols, cross-file module table -------
+LUA_NEST = (
+    "local base = 10\n"
+    "function make_counter(start)\n"
+    "  local count = start\n"
+    "  local function inc()\n"
+    "    count = count + 1\n"
+    "    return count\n"
+    "  end\n"
+    "  local handler = function()\n"
+    "    return count\n"
+    "  end\n"
+    "  local ops = {\n"
+    "    bump = function()\n"
+    "      return inc()\n"
+    "    end,\n"
+    "    nested = {\n"
+    "      reset = function()\n"
+    "        count = 0\n"
+    "        return count\n"
+    "      end\n"
+    "    }\n"
+    "  }\n"
+    "  ops.handler = handler\n"
+    "  return ops\n"
+    "end\n"
+    "function outer()\n"
+    "  function middle()\n"
+    "    local function deep()\n"
+    "      return 1\n"
+    "    end\n"
+    "    return deep()\n"
+    "  end\n"
+    "  return middle()\n"
+    "end\n"
+    "function make_adder(n)\n"
+    "  local function add(x)\n"
+    "    return x + n\n"
+    "  end\n"
+    "  return add\n"
+    "end\n"
+    "function factory_return(n)\n"
+    "  return function(x)\n"
+    "    return x + n\n"
+    "  end\n"
+    "end\n"
+    "-- nested fixtures done\n"
+)
+LUA_MOD = (
+    "local function helper_one(x)\n"
+    "  return x + 1\n"
+    "end\n"
+    "local module = {\n"
+    "  mod_inc = function(x)\n"
+    "    return x + 1\n"
+    "  end,\n"
+    "  nested = {\n"
+    "    mod_double = function(x)\n"
+    "      return x * 2\n"
+    "    end\n"
+    "  }\n"
+    "}\n"
+    "return module\n"
+)
+LUA_CALL = (
+    "local function use_module(x)\n"
+    "  local a = mod_inc(x)\n"
+    "  local b = mod_double(a)\n"
+    "  return b\n"
+    "end\n"
+    "-- caller done\n"
+)
+URI_LN = "file:///workspace/lua_nested/nested.lua"
+URI_LM = "file:///workspace/lua_mod/module.lua"
+URI_LC = "file:///workspace/lua_mod/caller.lua"
+c.send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": URI_LN, "languageId": "lua", "version": 1, "text": LUA_NEST}}})
+m = c.recv()
+# The Lua subset lowering rejects returning a function (factory_return), but
+# parsing/inference succeed so the LSP outline, hover, definition and
+# completion still see every nested function.
+expect_diag(m, URI_LN, code="E_LUA_UNSUPPORTED_RETURN", line=37, ch=9, empty=False)
+ok("didOpen nested Lua fixture -> expected E_LUA_UNSUPPORTED_RETURN and server stays up")
+
+c.send({"jsonrpc": "2.0", "id": 41, "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": URI_LN}}})
+m = c.recv()
+assert m.get("id") == 41 and isinstance(m.get("result"), list), repr(m)
+syms = m["result"]
+assert [s["name"] for s in syms] == ["make_counter", "outer", "make_adder", "factory_return"], repr(syms)
+by = {s["name"]: s for s in syms}
+
+def kids(s):
+    return [(k["name"], k["kind"], k["range"], k["selectionRange"]) for k in s.get("children", [])]
+
+
+def flat(xs):
+    for s in xs:
+        yield s
+        yield from flat(s.get("children", []))
+
+
+assert by["make_counter"]["kind"] == 12 and by["make_counter"]["range"] == rng(1, 0, 23, 3), repr(by["make_counter"])
+assert by["make_counter"]["selectionRange"] == rng(1, 9, 1, 21), repr(by["make_counter"])
+assert kids(by["make_counter"]) == [
+    ("inc", 12, rng(3, 2, 6, 5), rng(3, 17, 3, 20)),
+    ("handler", 12, rng(7, 8, 9, 5), rng(7, 8, 7, 15)),
+    ("bump", 12, rng(11, 4, 13, 7), rng(11, 4, 11, 8)),
+    ("reset", 12, rng(15, 6, 18, 9), rng(15, 6, 15, 11)),
+], repr(by["make_counter"])
+assert by["outer"]["kind"] == 12 and by["outer"]["range"] == rng(24, 0, 32, 3), repr(by["outer"])
+assert by["outer"]["selectionRange"] == rng(24, 9, 24, 14), repr(by["outer"])
+assert kids(by["outer"]) == [
+    ("middle", 12, rng(25, 2, 30, 5), rng(25, 11, 25, 17)),
+], repr(by["outer"])
+middle = by["outer"]["children"][0]
+assert kids(middle) == [
+    ("deep", 12, rng(26, 4, 28, 7), rng(26, 19, 26, 23)),
+], repr(middle)
+assert by["make_adder"]["kind"] == 12 and by["make_adder"]["range"] == rng(33, 0, 38, 3), repr(by["make_adder"])
+assert by["make_adder"]["selectionRange"] == rng(33, 9, 33, 19), repr(by["make_adder"])
+assert kids(by["make_adder"]) == [
+    ("add", 12, rng(34, 2, 36, 5), rng(34, 17, 34, 20)),
+], repr(by["make_adder"])
+assert by["factory_return"]["kind"] == 12 and by["factory_return"]["range"] == rng(39, 0, 43, 3), repr(by["factory_return"])
+assert by["factory_return"]["selectionRange"] == rng(39, 9, 39, 23), repr(by["factory_return"])
+assert kids(by["factory_return"]) == [
+    ("<anonymous>@41:10", 12, rng(40, 9, 42, 5), rng(40, 9, 40, 17)),
+], repr(by["factory_return"])
+all_names = [s["name"] for s in flat(syms)]
+assert sorted(all_names) == sorted([
+    "make_counter", "outer", "make_adder", "factory_return",
+    "inc", "handler", "bump", "reset", "middle", "deep", "add",
+    "<anonymous>@41:10",
+]), repr(all_names)
+assert all(all_names.count(n) == 1 for n in all_names), repr(all_names)
+ok("documentSymbol nested Lua: closure/local, table + nested-table functions, local-to-field alias, two-level nesting, factory children with exact ranges/kinds and no duplicates")
+
+def expect_def(m, req_id, uri, range_):
+    assert m.get("id") == req_id, repr(m)
+    assert m.get("result") == {"uri": uri, "range": range_}, repr(m)
+
+
+c.send({"jsonrpc": "2.0", "id": 42, "method": "textDocument/definition", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 12, "character": 14}}})
+expect_def(c.recv(), 42, URI_LN, rng(3, 2, 6, 5))
+c.send({"jsonrpc": "2.0", "id": 43, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 12, "character": 14}}})
+expect_hover(c.recv(), 43, "function inc() -> number(f32)", rng(12, 13, 12, 16))
+c.send({"jsonrpc": "2.0", "id": 44, "method": "textDocument/definition", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 21, "character": 17}}})
+expect_def(c.recv(), 44, URI_LN, rng(7, 8, 9, 5))
+c.send({"jsonrpc": "2.0", "id": 45, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 21, "character": 17}}})
+expect_hover(c.recv(), 45, "function handler() -> number(f32)", rng(21, 16, 21, 23))
+c.send({"jsonrpc": "2.0", "id": 46, "method": "textDocument/definition", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 11, "character": 5}}})
+expect_def(c.recv(), 46, URI_LN, rng(11, 4, 13, 7))
+c.send({"jsonrpc": "2.0", "id": 47, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 11, "character": 5}}})
+expect_hover(c.recv(), 47, "function bump() -> number(f32)", rng(11, 4, 11, 8))
+c.send({"jsonrpc": "2.0", "id": 48, "method": "textDocument/definition", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 15, "character": 7}}})
+expect_def(c.recv(), 48, URI_LN, rng(15, 6, 18, 9))
+c.send({"jsonrpc": "2.0", "id": 49, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 15, "character": 7}}})
+expect_hover(c.recv(), 49, "function reset() -> number(f32)", rng(15, 6, 15, 11))
+c.send({"jsonrpc": "2.0", "id": 50, "method": "textDocument/definition", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 29, "character": 12}}})
+expect_def(c.recv(), 50, URI_LN, rng(26, 4, 28, 7))
+c.send({"jsonrpc": "2.0", "id": 51, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 29, "character": 12}}})
+expect_hover(c.recv(), 51, "function deep() -> number(f32)", rng(29, 11, 29, 15))
+c.send({"jsonrpc": "2.0", "id": 52, "method": "textDocument/definition", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 37, "character": 10}}})
+expect_def(c.recv(), 52, URI_LN, rng(34, 2, 36, 5))
+c.send({"jsonrpc": "2.0", "id": 53, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 37, "character": 10}}})
+expect_hover(c.recv(), 53, "function add(x: number(f32)) -> number(f32)", rng(37, 9, 37, 12))
+ok("Lua nested definition + hover: inc, handler, table bump/reset, two-level deep, factory add work from anywhere in the file")
+
+c.send({"jsonrpc": "2.0", "id": 54, "method": "textDocument/completion", "params": {"textDocument": {"uri": URI_LN}, "position": {"line": 44, "character": 0}}})
+m = c.recv()
+assert m.get("id") == 54 and isinstance(m.get("result"), list), repr(m)
+assert [(i["label"], i["kind"], i.get("detail")) for i in m["result"]] == [
+    ("add", 12, None),
+    ("bump", 12, None),
+    ("deep", 12, None),
+    ("factory_return", 12, None),
+    ("handler", 12, None),
+    ("inc", 12, None),
+    ("make_adder", 12, None),
+    ("make_counter", 12, None),
+    ("middle", 12, None),
+    ("outer", 12, None),
+    ("reset", 12, None),
+], repr(m["result"])
+ok("Lua nested completion: every named child is offered once and anonymous placeholders are hidden")
+
+c.send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": URI_LM, "languageId": "lua", "version": 1, "text": LUA_MOD}}})
+m = c.recv()
+expect_diag(m, URI_LM, code="E_LUA_UNSUPPORTED_RETURN", line=13, ch=7, empty=False)
+c.send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": URI_LC, "languageId": "lua", "version": 1, "text": LUA_CALL}}})
+m = c.recv()
+expect_diag(m, URI_LC, code="E_LUA_UNDEFINED", line=1, ch=19, empty=False)
+ok("didOpen Lua module + caller -> expected per-file front-end diagnostics (module return / caller import) and server stays up")
+
+c.send({"jsonrpc": "2.0", "id": 55, "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": URI_LM}}})
+m = c.recv()
+assert m.get("id") == 55 and isinstance(m.get("result"), list), repr(m)
+syms = m["result"]
+assert [s["name"] for s in syms] == ["helper_one", "mod_inc", "mod_double"], repr(syms)
+by = {s["name"]: s for s in syms}
+assert by["helper_one"]["kind"] == 12 and by["helper_one"]["range"] == rng(0, 0, 2, 3), repr(by["helper_one"])
+assert by["helper_one"]["selectionRange"] == rng(0, 15, 0, 25), repr(by["helper_one"])
+assert by["mod_inc"]["kind"] == 12 and by["mod_inc"]["range"] == rng(4, 2, 6, 5), repr(by["mod_inc"])
+assert by["mod_inc"]["selectionRange"] == rng(4, 2, 4, 9), repr(by["mod_inc"])
+assert by["mod_double"]["kind"] == 12 and by["mod_double"]["range"] == rng(8, 4, 10, 7), repr(by["mod_double"])
+assert by["mod_double"]["selectionRange"] == rng(8, 4, 8, 14), repr(by["mod_double"])
+assert all("children" not in s for s in syms), repr(syms)
+ok("Lua module returning a table of functions: documentSymbol lists top-level helper and nested table functions with exact ranges")
+
+c.send({"jsonrpc": "2.0", "id": 56, "method": "textDocument/definition", "params": {"textDocument": {"uri": URI_LC}, "position": {"line": 1, "character": 13}}})
+expect_def(c.recv(), 56, URI_LM, rng(4, 2, 6, 5))
+c.send({"jsonrpc": "2.0", "id": 57, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_LC}, "position": {"line": 1, "character": 13}}})
+expect_hover(c.recv(), 57, "function mod_inc(x: number(f32)) -> number(f32)", rng(1, 12, 1, 19))
+c.send({"jsonrpc": "2.0", "id": 58, "method": "textDocument/definition", "params": {"textDocument": {"uri": URI_LC}, "position": {"line": 2, "character": 14}}})
+expect_def(c.recv(), 58, URI_LM, rng(8, 4, 10, 7))
+c.send({"jsonrpc": "2.0", "id": 59, "method": "textDocument/hover", "params": {"textDocument": {"uri": URI_LC}, "position": {"line": 2, "character": 14}}})
+expect_hover(c.recv(), 59, "function mod_double(x: number(f32)) -> number(f32)", rng(2, 12, 2, 22))
+ok("Lua cross-file definition + hover: module table functions mod_inc and mod_double resolve from caller")
+
+c.send({"jsonrpc": "2.0", "id": 60, "method": "textDocument/completion", "params": {"textDocument": {"uri": URI_LC}, "position": {"line": 5, "character": 0}}})
+m = c.recv()
+assert m.get("id") == 60 and isinstance(m.get("result"), list), repr(m)
+assert [(i["label"], i["kind"], i.get("detail")) for i in m["result"]] == [
+    ("helper_one", 12, None),
+    ("mod_double", 12, None),
+    ("mod_inc", 12, None),
+    ("use_module", 12, None),
+], repr(m["result"])
+ok("Lua cross-file completion: caller sees the module's helper and table functions")
+
 # --- unknown extension: no diagnostics, no crash ---------------------------
 c.send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": URI_TXT, "languageId": "plaintext", "version": 1, "text": "function ( broken @"}}})
 m = c.recv()
@@ -532,7 +761,43 @@ PYEOF
     exit 3
   fi
   echo "SABOTAGE PROVEN: corrupted hover type failed the client gate ($(tail -1 "$TMP/sab_hover.log"))"
-  echo "SABOTAGE PROVEN: hover type sabotage landed and the gate exits non-zero (rc=107)"
+  echo "SABOTAGE PROVEN: hover type sabotage landed and the gate exits non-zero"
+  echo "== LSP SABOTAGE: drop nested Lua function parent link and require the client gate to go red =="
+  cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"
+  python3 - "$ROOT/compiler/src/lsp.rs" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+anchor = "                kids.entry(pid).or_default().push(m.id);"
+assert anchor in s, "nested sabotage anchor missing"
+s = s.replace(anchor, "                let _ = pid; // SABOTAGE_LSP_NESTED_PARENT_LANDED\n                roots.push(m.id);", 1)
+open(p, "w", encoding="utf-8").write(s)
+assert "SABOTAGE_LSP_NESTED_PARENT_LANDED" in open(p, encoding="utf-8").read()
+PYEOF
+  if grep -qF "SABOTAGE_LSP_NESTED_PARENT_LANDED" "$ROOT/compiler/src/lsp.rs" && ! cmp -s "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"; then
+    echo "SABOTAGE landed: nested Lua function parent link patched in compiler/src/lsp.rs (SABOTAGE_LSP_NESTED_PARENT_LANDED)"
+  else
+    echo "SABOTAGE NOT LANDED: nested parent patch missing"
+    cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"
+    exit 3
+  fi
+  if timeout 420 cargo build --release --manifest-path "$ROOT/compiler/Cargo.toml" >"$TMP/build_nested_sab.log" 2>&1; then
+    cp "$LILAC" "$TMP/lilac_nested_sab"
+    echo "SABOTAGE landed: sabotaged binary built"
+  else
+    echo "SABOTAGE build failed: $(tail -5 "$TMP/build_nested_sab.log")"
+    cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"
+    cp "$TMP/lilac_real" "$LILAC"
+    exit 2
+  fi
+  cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"
+  cp "$TMP/lilac_real" "$LILAC"
+  if timeout 90 python3 "$TMP/lsp_client.py" "$TMP/lilac_nested_sab" >"$TMP/sab_nested.log" 2>&1; then
+    echo "SABOTAGE NOT CAUGHT: gate stayed GREEN with dropped nested parent links"
+    exit 3
+  fi
+  echo "SABOTAGE PROVEN: dropped nested Lua function parent link failed the client gate ($(tail -1 "$TMP/sab_nested.log"))"
+  echo "SABOTAGE PROVEN: nested parent sabotage landed and the gate exits non-zero (rc=107)"
   exit 107
 fi
 
@@ -644,6 +909,11 @@ run_sabotage "document_symbol_empty" "SABOTAGE_LSP_SYMS_EMPTY_LANDED" \
 run_sabotage "hover_wrong_type" "SABOTAGE_LSP_HOVER_TYPE_LANDED" \
   '        let value = format!("{}: {}", ident, ty);' \
   '        let value = format!("{}: u8", ident); // SABOTAGE_LSP_HOVER_TYPE_LANDED'
+
+run_sabotage "nested_function_parent_link" "SABOTAGE_LSP_NESTED_PARENT_LANDED" \
+  "                kids.entry(pid).or_default().push(m.id);" \
+  "                let _ = pid; // SABOTAGE_LSP_NESTED_PARENT_LANDED
+                roots.push(m.id);"
 
 # Restore the real source and rebuild the real binary (not left sabotaged).
 cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"

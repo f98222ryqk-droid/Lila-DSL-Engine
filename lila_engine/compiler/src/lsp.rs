@@ -462,6 +462,425 @@ fn lua_block_end(tokens: &[front::lua_lex::Token], start_idx: usize) -> Option<(
     None
 }
 
+#[derive(Clone)]
+enum LuaHint {
+    Binding(String),
+    Target {
+        name: String,
+        start_idx: usize,
+        name_idx: usize,
+        sel_len: u32,
+    },
+}
+
+struct LuaFuncMeta {
+    id: usize,
+    fidx: usize,
+    end: (u32, u32),
+    name: Option<String>,
+    start_idx: usize,
+    name_idx: usize,
+    sel_len: u32,
+    parent: Option<usize>,
+    visited: bool,
+}
+
+fn lua_tok_at(tokens: &[front::lua_lex::Token], pos: front::lua::Pos) -> Option<usize> {
+    tokens.iter().position(|t| t.line == pos.line && t.col == pos.col)
+}
+
+fn lua_find_ident_after(tokens: &[front::lua_lex::Token], from: usize, name: &str) -> Option<usize> {
+    tokens
+        .iter()
+        .enumerate()
+        .skip(from + 1)
+        .find(|(_, t)| matches!(&t.tok, LTok::Ident(s) if s == name))
+        .map(|(i, _)| i)
+}
+
+fn lua_find_ident_before(tokens: &[front::lua_lex::Token], before: usize, name: &str) -> Option<usize> {
+    (0..before.min(tokens.len()))
+        .rev()
+        .find(|&i| matches!(&tokens[i].tok, LTok::Ident(s) if s == name))
+}
+
+fn lua_find_key_before(tokens: &[front::lua_lex::Token], before: usize, name: &str) -> Option<usize> {
+    (0..before.min(tokens.len())).rev().find(|&i| match &tokens[i].tok {
+        LTok::Ident(s) | LTok::Str(s) => s == name,
+        _ => false,
+    })
+}
+
+fn lua_expr_start_pos(e: &front::lua::Expr) -> front::lua::Pos {
+    match &e.k {
+        front::lua::LExpr::Field(inner, _)
+        | front::lua::LExpr::Index(inner, _)
+        | front::lua::LExpr::Call(inner, _) => lua_expr_start_pos(inner),
+        _ => e.pos,
+    }
+}
+
+fn lua_set_func(
+    metas: &mut HashMap<usize, LuaFuncMeta>,
+    id: usize,
+    name: String,
+    start_idx: usize,
+    name_idx: usize,
+    sel_len: u32,
+    parent: Option<usize>,
+) {
+    if let Some(m) = metas.get_mut(&id) {
+        if m.name.is_none() {
+            m.name = Some(name);
+            m.start_idx = start_idx;
+            m.name_idx = name_idx;
+            m.sel_len = sel_len;
+        }
+        if m.parent.is_none() && parent.is_some() {
+            m.parent = parent;
+        }
+    }
+}
+
+fn lua_visit_func(
+    id: usize,
+    parent: Option<usize>,
+    prog: &front::lua::LuaProgram,
+    tokens: &[front::lua_lex::Token],
+    metas: &mut HashMap<usize, LuaFuncMeta>,
+) {
+    if metas.get(&id).map(|m| m.visited).unwrap_or(true) {
+        return;
+    }
+    if let Some(m) = metas.get_mut(&id) {
+        m.visited = true;
+        if m.parent.is_none() && parent.is_some() {
+            m.parent = parent;
+        }
+    }
+    if let Some(f) = prog.funcs.iter().find(|f| f.id == id) {
+        lua_visit_stmts(&f.body, Some(id), prog, tokens, metas);
+    }
+}
+
+fn lua_assign_hint(
+    t: &front::lua::Expr,
+    tokens: &[front::lua_lex::Token],
+    val: &front::lua::Expr,
+    metas: &HashMap<usize, LuaFuncMeta>,
+) -> Option<LuaHint> {
+    let val_fidx = match &val.k {
+        front::lua::LExpr::Func(id) => metas.get(id).map(|m| m.fidx),
+        _ => None,
+    };
+    match &t.k {
+        front::lua::LExpr::Ident(name) => {
+            let ti = lua_tok_at(tokens, t.pos)?;
+            Some(LuaHint::Target {
+                name: name.clone(),
+                start_idx: ti,
+                name_idx: ti,
+                sel_len: tok_len(name),
+            })
+        }
+        front::lua::LExpr::Field(_, name) => {
+            let fidx = val_fidx?;
+            let ni = lua_find_ident_before(tokens, fidx, name)?;
+            let si = lua_tok_at(tokens, lua_expr_start_pos(t)).unwrap_or(ni);
+            Some(LuaHint::Target {
+                name: name.clone(),
+                start_idx: si,
+                name_idx: ni,
+                sel_len: tok_len(name),
+            })
+        }
+        front::lua::LExpr::Index(_, key) => {
+            let front::lua::LExpr::Str(name) = &key.k else {
+                return None;
+            };
+            let fidx = val_fidx?;
+            let ki = lua_find_key_before(tokens, fidx, name)?;
+            let si = lua_tok_at(tokens, lua_expr_start_pos(t)).unwrap_or(ki);
+            let sl = if matches!(tokens.get(ki).map(|t| &t.tok), Some(LTok::Str(_))) {
+                tok_len(name) + 2
+            } else {
+                tok_len(name)
+            };
+            Some(LuaHint::Target {
+                name: name.clone(),
+                start_idx: si,
+                name_idx: ki,
+                sel_len: sl,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn lua_visit_expr(
+    e: &front::lua::Expr,
+    parent: Option<usize>,
+    hint: Option<LuaHint>,
+    prog: &front::lua::LuaProgram,
+    tokens: &[front::lua_lex::Token],
+    metas: &mut HashMap<usize, LuaFuncMeta>,
+) {
+    match &e.k {
+        front::lua::LExpr::Func(id) => {
+            let fidx = metas.get(id).map(|m| m.fidx).unwrap_or(0);
+            let (name, start_idx, name_idx, sel_len) = match hint {
+                Some(LuaHint::Binding(n)) => {
+                    let ni = lua_find_ident_before(tokens, fidx, &n).unwrap_or(fidx);
+                    (n.clone(), ni, ni, tok_len(&n))
+                }
+                Some(LuaHint::Target { name, start_idx, name_idx, sel_len }) => {
+                    (name, start_idx, name_idx, sel_len)
+                }
+                None => {
+                    let t = &tokens[fidx];
+                    let ni = format!("<anonymous>@{}:{}", t.line, t.col);
+                    (ni, fidx, fidx, tok_len("function"))
+                }
+            };
+            lua_set_func(metas, *id, name, start_idx, name_idx, sel_len, parent);
+            lua_visit_func(*id, parent, prog, tokens, metas);
+        }
+        front::lua::LExpr::Bin(_, a, b) => {
+            lua_visit_expr(a, parent, None, prog, tokens, metas);
+            lua_visit_expr(b, parent, None, prog, tokens, metas);
+        }
+        front::lua::LExpr::Un(_, a) => {
+            lua_visit_expr(a, parent, None, prog, tokens, metas);
+        }
+        front::lua::LExpr::Call(callee, args) => {
+            lua_visit_expr(callee, parent, None, prog, tokens, metas);
+            for a in args {
+                lua_visit_expr(a, parent, None, prog, tokens, metas);
+            }
+        }
+        front::lua::LExpr::Index(base, idx) => {
+            lua_visit_expr(base, parent, None, prog, tokens, metas);
+            lua_visit_expr(idx, parent, None, prog, tokens, metas);
+        }
+        front::lua::LExpr::Field(base, _) => {
+            lua_visit_expr(base, parent, None, prog, tokens, metas);
+        }
+        front::lua::LExpr::Table(fields) => {
+            for (kopt, val) in fields {
+                let mut vhint = None;
+                if let Some(k) = kopt {
+                    if let front::lua::LExpr::Str(n) = &k.k {
+                        if let front::lua::LExpr::Func(id) = &val.k {
+                            let fidx = metas.get(id).map(|m| m.fidx).unwrap_or(0);
+                            if let Some(ki) = lua_find_key_before(tokens, fidx, n) {
+                                let sl = if matches!(tokens.get(ki).map(|t| &t.tok), Some(LTok::Str(_))) {
+                                    tok_len(n) + 2
+                                } else {
+                                    tok_len(n)
+                                };
+                                vhint = Some(LuaHint::Target {
+                                    name: n.clone(),
+                                    start_idx: ki,
+                                    name_idx: ki,
+                                    sel_len: sl,
+                                });
+                            } else {
+                                vhint = Some(LuaHint::Binding(n.clone()));
+                            }
+                        }
+                    } else {
+                        lua_visit_expr(k, parent, None, prog, tokens, metas);
+                    }
+                }
+                lua_visit_expr(val, parent, vhint, prog, tokens, metas);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn lua_visit_stmts(
+    stmts: &[front::lua::LStmt],
+    parent: Option<usize>,
+    prog: &front::lua::LuaProgram,
+    tokens: &[front::lua_lex::Token],
+    metas: &mut HashMap<usize, LuaFuncMeta>,
+) {
+    for st in stmts {
+        match st {
+            front::lua::LStmt::Local(names, vals) => {
+                for (i, v) in vals.iter().enumerate() {
+                    let hint = names.get(i).map(|n| LuaHint::Binding(n.clone()));
+                    lua_visit_expr(v, parent, hint, prog, tokens, metas);
+                }
+            }
+            front::lua::LStmt::LocalFunc(name, id) => {
+                if let Some(m) = metas.get(id) {
+                    let fidx = m.fidx;
+                    let start_idx = if fidx > 0 && matches!(tokens.get(fidx - 1).map(|t| &t.tok), Some(LTok::Kw("local"))) {
+                        fidx - 1
+                    } else {
+                        fidx
+                    };
+                    let ni = lua_find_ident_after(tokens, fidx, name).unwrap_or(fidx);
+                    lua_set_func(metas, *id, name.clone(), start_idx, ni, tok_len(name), parent);
+                }
+                lua_visit_func(*id, parent, prog, tokens, metas);
+            }
+            front::lua::LStmt::Assign(targets, vals) => {
+                for (i, v) in vals.iter().enumerate() {
+                    let hint = targets.get(i).and_then(|t| lua_assign_hint(t, tokens, v, metas));
+                    lua_visit_expr(v, parent, hint, prog, tokens, metas);
+                }
+                for t in targets {
+                    lua_visit_expr(t, parent, None, prog, tokens, metas);
+                }
+            }
+            front::lua::LStmt::Call(e) => {
+                lua_visit_expr(e, parent, None, prog, tokens, metas);
+            }
+            front::lua::LStmt::If(arms, else_b) => {
+                for (cond, body) in arms {
+                    lua_visit_expr(cond, parent, None, prog, tokens, metas);
+                    lua_visit_stmts(body, parent, prog, tokens, metas);
+                }
+                lua_visit_stmts(else_b, parent, prog, tokens, metas);
+            }
+            front::lua::LStmt::While(cond, body) => {
+                lua_visit_expr(cond, parent, None, prog, tokens, metas);
+                lua_visit_stmts(body, parent, prog, tokens, metas);
+            }
+            front::lua::LStmt::Repeat(body, cond) => {
+                lua_visit_stmts(body, parent, prog, tokens, metas);
+                lua_visit_expr(cond, parent, None, prog, tokens, metas);
+            }
+            front::lua::LStmt::ForNum(_, a, b, c, body) => {
+                lua_visit_expr(a, parent, None, prog, tokens, metas);
+                lua_visit_expr(b, parent, None, prog, tokens, metas);
+                if let Some(c) = c {
+                    lua_visit_expr(c, parent, None, prog, tokens, metas);
+                }
+                lua_visit_stmts(body, parent, prog, tokens, metas);
+            }
+            front::lua::LStmt::ForGen(_, e, body) => {
+                lua_visit_expr(e, parent, None, prog, tokens, metas);
+                lua_visit_stmts(body, parent, prog, tokens, metas);
+            }
+            front::lua::LStmt::Return(exprs) => {
+                for e in exprs {
+                    lua_visit_expr(e, parent, None, prog, tokens, metas);
+                }
+            }
+            front::lua::LStmt::Do(body) => {
+                lua_visit_stmts(body, parent, prog, tokens, metas);
+            }
+            front::lua::LStmt::Break => {}
+        }
+    }
+}
+
+/// Collect one metadata entry per `FuncDef`: its declaration name, binding
+/// token, range end and lexical parent function id. Traversal is AST-driven so
+/// aliases such as `local f = function ... end; t.f = f` never name the same
+/// function twice.
+fn lua_collect_metas(
+    text: &str,
+    prog: &front::lua::LuaProgram,
+    tokens: &[front::lua_lex::Token],
+) -> HashMap<usize, LuaFuncMeta> {
+    let mut metas: HashMap<usize, LuaFuncMeta> = HashMap::new();
+    for f in &prog.funcs {
+        let Some(pos_idx) = lua_tok_at(tokens, f.pos) else {
+            continue;
+        };
+        let fidx = if matches!(tokens[pos_idx].tok, LTok::Kw("function")) {
+            pos_idx
+        } else if pos_idx > 0 && matches!(tokens[pos_idx - 1].tok, LTok::Kw("function")) {
+            pos_idx - 1
+        } else {
+            pos_idx
+        };
+        let end = lua_block_end(tokens, fidx).unwrap_or_else(|| {
+            let line = lua_lex_end_line(text, tokens[fidx].line.saturating_sub(1));
+            (line, line_end_char(text, line))
+        });
+        metas.insert(
+            f.id,
+            LuaFuncMeta {
+                id: f.id,
+                fidx,
+                end,
+                name: None,
+                start_idx: fidx,
+                name_idx: fidx,
+                sel_len: tok_len("function"),
+                parent: None,
+                visited: false,
+            },
+        );
+    }
+    for f in &prog.funcs {
+        if let Some(name) = &f.name {
+            if let Some(m) = metas.get(&f.id) {
+                let fidx = m.fidx;
+                let ni = lua_find_ident_after(tokens, fidx, name).unwrap_or(fidx);
+                lua_set_func(&mut metas, f.id, name.clone(), fidx, ni, tok_len(name), None);
+            }
+        }
+    }
+    for f in &prog.funcs {
+        if f.name.is_some() {
+            lua_visit_func(f.id, None, prog, tokens, &mut metas);
+        }
+    }
+    lua_visit_stmts(&prog.main, None, prog, tokens, &mut metas);
+    let mut rest: Vec<usize> = metas.values().filter(|m| !m.visited).map(|m| m.id).collect();
+    rest.sort_by_key(|id| {
+        let m = &metas[id];
+        let t = &tokens[m.fidx];
+        (t.line, t.col, *id)
+    });
+    for id in rest {
+        if let Some(m) = metas.get(&id) {
+            let fidx = m.fidx;
+            let t = &tokens[fidx];
+            let fallback = format!("<anonymous>@{}:{}", t.line, t.col);
+            lua_set_func(&mut metas, id, fallback, fidx, fidx, tok_len("function"), None);
+        }
+        lua_visit_func(id, None, prog, tokens, &mut metas);
+    }
+    metas
+}
+
+fn lua_build_symbol(
+    id: usize,
+    metas: &HashMap<usize, LuaFuncMeta>,
+    tokens: &[front::lua_lex::Token],
+    kids: &HashMap<usize, Vec<usize>>,
+) -> Symbol {
+    let m = &metas[&id];
+    let st = &tokens[m.start_idx];
+    let nt = &tokens[m.name_idx];
+    let sl = st.line.saturating_sub(1);
+    let sc = st.col.saturating_sub(1);
+    let (el, ec) = m.end;
+    let nsl = nt.line.saturating_sub(1);
+    let nsc = nt.col.saturating_sub(1);
+    let mut children = Vec::new();
+    if let Some(ids) = kids.get(&id) {
+        for k in ids {
+            children.push(lua_build_symbol(*k, metas, tokens, kids));
+        }
+    }
+    Symbol {
+        name: m.name.clone().unwrap_or_default(),
+        kind: 12,
+        range: Range { sl, sc, el, ec },
+        sel: Range { sl: nsl, sc: nsc, el: nsl, ec: nsc + m.sel_len },
+        children,
+    }
+}
+
 fn lua_symbols(text: &str) -> Vec<Symbol> {
     let Ok(tokens) = lua_lex(text) else {
         return Vec::new();
@@ -469,53 +888,43 @@ fn lua_symbols(text: &str) -> Vec<Symbol> {
     let Ok(prog) = front::lua::parse(text) else {
         return Vec::new();
     };
-    let mut out: Vec<Symbol> = Vec::new();
-    for f in &prog.funcs {
-        let Some(name) = &f.name else { continue };
-        let Some(start_idx) = tokens
-            .iter()
-            .position(|t| t.line == f.pos.line && t.col == f.pos.col)
-        else {
-            continue;
-        };
-        let name_idx = tokens
-            .iter()
-            .enumerate()
-            .skip(start_idx)
-            .find(|(_, t)| matches!(&t.tok, LTok::Ident(s) if s == name))
-            .map(|(i, _)| i)
-            .unwrap_or(start_idx);
-        let nt = &tokens[name_idx];
-        let sl = f.pos.line.saturating_sub(1);
-        let sc = f.pos.col.saturating_sub(1);
-        let (el, ec) = lua_block_end(&tokens, start_idx).unwrap_or_else(|| {
-            let line = lua_lex_end_line(text, sl);
-            (line, line_end_char(text, line))
-        });
-        let nsc = nt.col.saturating_sub(1);
-        let sel = Range {
-            sl: nt.line.saturating_sub(1),
-            sc: nsc,
-            el: nt.line.saturating_sub(1),
-            ec: nsc + tok_len(name),
-        };
-        out.push(Symbol {
-            name: name.clone(),
-            kind: 12,
-            range: Range { sl, sc, el, ec },
-            sel,
-            children: Vec::new(),
-        });
+    let metas = lua_collect_metas(text, &prog, &tokens);
+    let mut kids: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut roots: Vec<usize> = Vec::new();
+    for m in metas.values() {
+        match m.parent {
+            Some(pid) if metas.contains_key(&pid) => {
+                kids.entry(pid).or_default().push(m.id);
+            }
+            _ => roots.push(m.id),
+        }
     }
-    // Top-level global assignments in main (`x = ...`, `x, y = ...`).
+    roots.sort_by_key(|id| {
+        let m = &metas[id];
+        let t = &tokens[m.start_idx];
+        (t.line, t.col, m.name.clone())
+    });
+    let mut out: Vec<Symbol> = roots
+        .iter()
+        .map(|id| lua_build_symbol(*id, &metas, &tokens, &kids))
+        .collect();
+    // Top-level global assignments in main (`x = ...`, `x, y = ...`). A
+    // function expression assignment is already covered by its function symbol.
     for st in &prog.main {
-        let front::lua::LStmt::Assign(targets, _) = st else {
+        let front::lua::LStmt::Assign(targets, vals) = st else {
             continue;
         };
-        for t in targets {
+        for (i, t) in targets.iter().enumerate() {
             let front::lua::LExpr::Ident(name) = &t.k else {
                 continue;
             };
+            if vals
+                .get(i)
+                .map(|v| matches!(v.k, front::lua::LExpr::Func(_)))
+                .unwrap_or(false)
+            {
+                continue;
+            }
             let sl = t.pos.line.saturating_sub(1);
             let sc = t.pos.col.saturating_sub(1);
             let ec = line_end_char(text, sl).max(sc + tok_len(name));
@@ -528,35 +937,8 @@ fn lua_symbols(text: &str) -> Vec<Symbol> {
             });
         }
     }
-    out.sort_by_key(|s| (s.range.sl, s.range.sc, s.name.clone()));
-    nest_lua_symbols(out)
-}
-
-fn range_contains(outer: &Range, inner: &Range) -> bool {
-    let starts_ok = (inner.sl, inner.sc) >= (outer.sl, outer.sc);
-    let ends_ok = (inner.el, inner.ec) <= (outer.el, outer.ec);
-    starts_ok && ends_ok && !(inner.sl == outer.sl && inner.sc == outer.sc && inner.el == outer.el && inner.ec == outer.ec)
-}
-
-fn nest_lua_symbols(flat: Vec<Symbol>) -> Vec<Symbol> {
-    fn rec(slice: &[Symbol]) -> Vec<Symbol> {
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < slice.len() {
-            let mut sym = slice[i].clone();
-            i += 1;
-            let start = i;
-            while i < slice.len() && range_contains(&sym.range, &slice[i].range) {
-                i += 1;
-            }
-            if i > start {
-                sym.children = rec(&slice[start..i]);
-            }
-            out.push(sym);
-        }
-        out
-    }
-    rec(&flat)
+    sort_symbols(&mut out);
+    out
 }
 
 fn lua_lex_end_line(text: &str, sl: u32) -> u32 {
@@ -1756,6 +2138,14 @@ fn lua_scope_locals(
                     };
                 }
             }
+            if tokens
+                .get(k + 1)
+                .map(|t| matches!(t.tok, LTok::Kw("function")))
+                .unwrap_or(false)
+            {
+                j = k;
+                continue;
+            }
             for n in names {
                 locals.insert(n, ty.clone());
             }
@@ -1769,27 +2159,43 @@ fn lua_scope_locals(
 fn lua_hover_value(text: &str, ident: &str, line: u32, ch: u32) -> Option<String> {
     let prog = front::lua::parse(text).ok()?;
     let types = front::lua::infer(&prog).ok();
-    if let Some(f) = prog.funcs.iter().find(|f| f.name.as_deref() == Some(ident)) {
-        let params: Vec<String> = f
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let ty = types
-                    .as_ref()
-                    .and_then(|t| t.params.get(&f.id))
-                    .and_then(|v| v.get(i))
-                    .map(|t| t.name())
-                    .unwrap_or_else(|| "number(f32)".to_string());
-                format!("{}: {}", p, ty)
-            })
+    if let Ok(tokens) = lua_lex(text) {
+        let metas = lua_collect_metas(text, &prog, &tokens);
+        let mut ids: Vec<usize> = metas
+            .values()
+            .filter(|m| m.name.as_deref() == Some(ident))
+            .map(|m| m.id)
             .collect();
-        let ret = types
-            .as_ref()
-            .and_then(|t| t.rets.get(&f.id))
-            .map(|t| t.name())
-            .unwrap_or_else(|| "number(f32)".to_string());
-        return Some(format!("function {}({}) -> {}", ident, params.join(", "), ret));
+        ids.sort_by_key(|id| {
+            let m = &metas[id];
+            let t = &tokens[m.fidx];
+            (t.line, t.col, *id)
+        });
+        if let Some(f) = ids
+            .first()
+            .and_then(|id| prog.funcs.iter().find(|f| f.id == *id))
+        {
+            let params: Vec<String> = f
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let ty = types
+                        .as_ref()
+                        .and_then(|t| t.params.get(&f.id))
+                        .and_then(|v| v.get(i))
+                        .map(|t| t.name())
+                        .unwrap_or_else(|| "number(f32)".to_string());
+                    format!("{}: {}", p, ty)
+                })
+                .collect();
+            let ret = types
+                .as_ref()
+                .and_then(|t| t.rets.get(&f.id))
+                .map(|t| t.name())
+                .unwrap_or_else(|| "number(f32)".to_string());
+            return Some(format!("function {}({}) -> {}", ident, params.join(", "), ret));
+        }
     }
     let locals = lua_scope_locals(text, line, ch);
     if let Some(ty) = locals.get(ident) {
@@ -1887,6 +2293,9 @@ fn completion_for(
                 let mut flat = Vec::new();
                 flatten_symbols(&syms, &mut flat);
                 for s in flat {
+                    if s.name.starts_with('<') {
+                        continue;
+                    }
                     map.entry(s.name).or_insert((s.kind, None));
                 }
             }
