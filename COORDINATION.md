@@ -16,5 +16,4 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
-| C4 | agent/C4 | Agent-C | IN_PROGRESS | lila_engine/editors/vscode-lila/**, lila_engine/scripts/test_C4_vscode_lsp.sh, lila_engine/scripts/c4_vscode_lsp_harness.mjs, lila_engine/docs/VSCODE_LSP_C4.md, lila_engine/WORKLOG.md |
 

@@ -44,7 +44,7 @@ the named slice.
 - [x] V1 — full `.libyte` execution end to end in Node and Playwright Chromium via `wasm.zig`; wyhash parity against the native runner; `test_wasm_libyte_e2e.sh` with 10 or more carts, 0 mismatches, 1-bit flip sabotage leg. Day 2.
 - [x] V3 — ARM64 FPCR audit in `fpenv.zig` vs MXCSR `0x1F80`; QEMU/CI ARM64 leg; canonical NaN on ARM64; gate script or cross-build ready if QEMU cannot be installed (name the hardware run as not verified). Day 2.
 - [x] O3 — `.lilacache/` content-hash cache for wav fit, glTF, NavMesh and WGSL validate; benchmark on a multi-asset scene; bit-identical vs clean build. Day 3. Merged `131619c`.
-- [ ] C4 — headless VS Code extension tests for the LSP features from D1a. Day 4. (blocked: D1a)
+- [x] C4 — headless VS Code extension tests for the LSP features from D1a. Day 4. (blocked: D1a) Merged `7f6a076`.
 - [ ] C5 — native WebGPU backend leg with a real browser run; parity hash against the WebGL path. Day 4.
 - [x] C6 — cross-platform worker pool for the gate battery; one command, per-gate timings, machine-readable summary. Day 5.
 - [ ] C7 — world streaming: chunk load/unload with bounded memory; gate with load-order independence. Day 5.
