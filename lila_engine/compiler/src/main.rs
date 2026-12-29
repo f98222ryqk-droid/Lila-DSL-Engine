@@ -443,7 +443,32 @@ fn load_vdg_module(path: &str, fe_override: Option<&str>) -> Result<(lila_ssa::M
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    // O3 global cache flags: accepted anywhere on the command line and
+    // removed before verb argument parsing, so `lilac wavfit x.wav --no-cache`
+    // and `lilac --no-cache wavfit x.wav` both work.
+    let raw_args: Vec<String> = std::env::args().collect();
+    let mut no_cache = false;
+    let mut clean_cache = false;
+    let mut cache_dir: Option<String> = None;
+    let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
+    let mut ri = 0usize;
+    while ri < raw_args.len() {
+        match raw_args[ri].as_str() {
+            "--no-cache" => { no_cache = true; ri += 1; }
+            "--clean-cache" => { clean_cache = true; ri += 1; }
+            "--cache-dir" => {
+                if ri + 1 >= raw_args.len() { eprintln!("error: --cache-dir needs a path"); std::process::exit(2); }
+                cache_dir = Some(raw_args[ri + 1].clone());
+                ri += 2;
+            }
+            s if s.starts_with("--cache-dir=") => {
+                cache_dir = Some(s["--cache-dir=".len()..].to_string());
+                ri += 1;
+            }
+            _ => { args.push(raw_args[ri].clone()); ri += 1; }
+        }
+    }
+    cache::init(no_cache, clean_cache, cache_dir);
     if args.len() < 2 {
         eprintln!("usage: lilac <front|build|disasm|watch|shader|render|wavfit|forge|mesh|aot|aot-llvm|lsp|export> [args]");
         std::process::exit(2);
@@ -725,11 +750,28 @@ fn main() {
                 Ok(b) => b,
                 Err(e) => { eprintln!("error[{}]: cannot read '{}': {}", gltf_format::E_BAD_URI, in_path, e); std::process::exit(1); }
             };
-            let doc = match gltf_format::parse_gltf(in_path, &bytes) {
+            // O3 cache: key covers main bytes, external buffers/images content
+            // and the `.glb` suffix flag (which changes parse_gltf error rules);
+            // path and mtime are not key fields.
+            let suffix_is_glb = in_path.to_ascii_lowercase().ends_with(".glb");
+            let (ext_bufs, ext_imgs) = gltf_format::cache_external_inputs(in_path, &bytes);
+            let key = cache::gltf_key(&bytes, suffix_is_glb, &ext_bufs, &ext_imgs);
+            let baked = match cache::get_or_compute_validated(
+                "gltf",
+                &key,
+                |p| gltf_format::read_lilamesh(p).is_ok(),
+                || {
+                    let doc = gltf_format::parse_gltf(in_path, &bytes).map_err(|e| e.render())?;
+                    Ok(gltf_format::write_lilamesh(&doc))
+                },
+            ) {
+                Ok(p) => p,
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            };
+            let doc = match gltf_format::read_lilamesh(&baked) {
                 Ok(d) => d,
                 Err(e) => { eprintln!("error: {}", e.render()); std::process::exit(1); }
             };
-            let baked = gltf_format::write_lilamesh(&doc);
             if let Err(e) = std::fs::write(&out_path, &baked) {
                 eprintln!("error[{}]: cannot write '{}': {}", gltf_format::E_BAD_URI, out_path, e);
                 std::process::exit(1);
@@ -1711,24 +1753,34 @@ fn main() {
                         .unwrap_or_else(|| in_path.to_string())
                 });
             let t0 = Instant::now();
-            match opt::wgsl::validate_wgsl_named(&src, &name) {
-                Ok(()) => {
-                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                    if let Ok(Some(out)) = flag_value(&args, "-o") {
-                        if let Err(e) = std::fs::write(&out, src.as_bytes()) {
-                            eprintln!("error: cannot write '{}': {}", out, e);
-                            std::process::exit(1);
-                        }
+            // O3 cache: successful validation is cached under
+            // (source bytes, --name, naga version/flags, tool version).
+            let key = cache::wgsl_key(&src, &name);
+            let marker: &[u8] = b"ok-v1";
+            let validated = match cache::lookup("wgsl", &key) {
+                Some(p) if p.as_slice() == marker => true,
+                Some(_) => { cache::remove("wgsl", &key); false }
+                None => false,
+            };
+            if !validated {
+                match opt::wgsl::validate_wgsl_named(&src, &name) {
+                    Ok(()) => { cache::store("wgsl", &key, marker); }
+                    Err(e) => {
+                        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        eprintln!("error: {}", e);
+                        eprintln!("wgsl: {} rejected (ms={:.3}, name={})", in_path, ms, name);
+                        std::process::exit(1);
                     }
-                    println!("wgsl: {} naga-validated ({} bytes, {:.3} ms, name={})", in_path, src.len(), ms, name);
                 }
-                Err(e) => {
-                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                    eprintln!("error: {}", e);
-                    eprintln!("wgsl: {} rejected (ms={:.3}, name={})", in_path, ms, name);
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if let Ok(Some(out)) = flag_value(&args, "-o") {
+                if let Err(e) = std::fs::write(&out, src.as_bytes()) {
+                    eprintln!("error: cannot write '{}': {}", out, e);
                     std::process::exit(1);
                 }
             }
+            println!("wgsl: {} naga-validated ({} bytes, {:.3} ms, name={})", in_path, src.len(), ms, name);
         }
         // ---- Slice 4 CLI: GLSL subset -> Mosaic nodes + naga-validated WGSL --
         "glsl" => {
@@ -1908,15 +1960,36 @@ fn main() {
                 Ok(b) => b,
                 Err(e) => { eprintln!("error: cannot read '{}': {}", args[2], e); std::process::exit(1); }
             };
-            match opt::audio::parse_wav(&bytes).and_then(|pcm| opt::audio::fit_any(&args[2], &pcm)) {
+            // O3 cache: payload is the serialized FitOutcome (not the report
+            // text), so a copy at another path prints the new path correctly.
+            // The same key/payload is shared with build-time sfx wav fits.
+            let key = cache::wavfit_key(&bytes);
+            let payload = match cache::get_or_compute_validated(
+                "wavfit",
+                &key,
+                |p| opt::audio::decode_fit_outcome(p).is_some(),
+                || {
+                    let pcm = opt::audio::parse_wav(&bytes)?;
+                    let outcome = opt::audio::fit_any(&args[2], &pcm)?;
+                    Ok(opt::audio::encode_fit_outcome(&outcome))
+                },
+            ) {
+                Ok(p) => p,
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            };
+            let outcome = match opt::audio::decode_fit_outcome(&payload) {
+                Some(o) => o,
+                None => { eprintln!("error: bad cached wavfit payload"); std::process::exit(1); }
+            };
+            match outcome {
                 // SILENCE IS AUDIO. A silent WAV has a peak of 0 and an RMS of
                 // 0 — those are measurements, so this verb reports them and
                 // exits 0 instead of refusing the file.
-                Ok(opt::audio::FitOutcome::Silent(l)) => {
+                opt::audio::FitOutcome::Silent(l) => {
                     println!("{}: silent — peak 0 rms 0 (measured {:.6} / {:.6})", args[2], l.peak, l.rms);
                     println!("  no synthesis program: a silent file has nothing to fit");
                 }
-                Ok(opt::audio::FitOutcome::Fitted(fit)) => {
+                opt::audio::FitOutcome::Fitted(fit) => {
                     let (kind, desc) = match &fit.model {
                         opt::audio::FittedModel::Fm(p) => ("FM", format!(
                             "f0={}Hz sweep={:+}Hz/s ratio={:.3} index={:.2} decay={} vol={} noise={}",
@@ -1932,7 +2005,6 @@ fn main() {
                     println!("  equation: {}", fit.equation);
                     println!("  params:   {}", desc);
                 }
-                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
             }
         }
         // Slice 8a: compile-time NavMesh bake from a .lilascene.
@@ -1946,6 +2018,7 @@ fn main() {
                 std::process::exit(1);
             }
             let scene_path = &args[2];
+            let corrupt_flag = args.iter().any(|a| a == "--corrupt-cell-height");
             let mut mesh = if scene_path.ends_with(".linav") {
                 let bytes = match std::fs::read(scene_path) {
                     Ok(b) => b,
@@ -1956,10 +2029,6 @@ fn main() {
                     Err(e) => { eprintln!("{}", e.render()); std::process::exit(1); }
                 }
             } else {
-            let scene = match scene_format::load_scene_file(scene_path) {
-                Ok(s) => s,
-                Err(e) => { eprintln!("error: {}", e.render(scene_path)); std::process::exit(1); }
-            };
             let mut params = nav_format::NavParams::default();
             let parse_flag = |flag: &str, dest: &mut scene_format::Fix32| -> Result<(), String> {
                 if let Some(v) = flag_value(&args, flag)? {
@@ -1976,12 +2045,44 @@ fn main() {
                 eprintln!("error[{}]: {}", nav_format::E_NAV_BAD_INPUT, e);
                 std::process::exit(1);
             }
-            match nav_format::bake_scene(&scene, &params) {
-                Ok(m) => m,
-                Err(e) => { eprintln!("{}", e.render()); std::process::exit(1); }
+            // O3 cache: bake output (.linav bytes) keyed by scene bytes + Q32.32
+            // options + tool/algo version; path, mtime, --out and --dump are
+            // not key fields. --corrupt-cell-height is a sabotage-only flag and
+            // bypasses the cache so the old nav gate stays anti-vacuous.
+            let cache_key = if corrupt_flag {
+                None
+            } else {
+                std::fs::read(scene_path).ok().map(|b| {
+                    cache::nav_key(&b, params.cell.0, params.radius.0, params.height.0, params.slope.0)
+                })
+            };
+            let mut loaded: Option<nav_format::NavMesh> = None;
+            if let Some(k) = &cache_key {
+                if let Some(p) = cache::lookup("nav", k) {
+                    match nav_format::read_linav(&p) {
+                        Ok(m) => loaded = Some(m),
+                        Err(_) => cache::remove("nav", k),
+                    }
+                }
+            }
+            if let Some(m) = loaded {
+                m
+            } else {
+                let scene = match scene_format::load_scene_file(scene_path) {
+                    Ok(s) => s,
+                    Err(e) => { eprintln!("error: {}", e.render(scene_path)); std::process::exit(1); }
+                };
+                let m = match nav_format::bake_scene(&scene, &params) {
+                    Ok(m) => m,
+                    Err(e) => { eprintln!("{}", e.render()); std::process::exit(1); }
+                };
+                if let Some(k) = &cache_key {
+                    cache::store("nav", k, &nav_format::write_linav(&m));
+                }
+                m
             }
             };
-            if args.iter().any(|a| a == "--corrupt-cell-height") {
+            if corrupt_flag {
                 if let Some(line) = nav_format::corrupt_cell_height(&mut mesh) {
                     println!("{}", line);
                 }

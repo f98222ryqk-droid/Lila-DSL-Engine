@@ -333,6 +333,49 @@ fn node_local(n: &JVal) -> Result<[f32; 16], GltfError> {
     Ok(m)
 }
 
+/// O3 cache key helper: the external buffer and image file bytes that
+/// `parse_gltf` reads (data: URIs and the GLB BIN chunk are already inside
+/// `file_bytes`). Missing files are skipped; the real parse will error and
+/// nothing is stored. Returned in deterministic buffers-then-images order.
+pub fn cache_external_inputs(path: &str, file_bytes: &[u8]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let base_dir = std::path::Path::new(path).parent().unwrap_or_else(|| std::path::Path::new("."));
+    let json_bytes: &[u8] = if file_bytes.len() >= 4 && &file_bytes[0..4] == b"glTF" {
+        if file_bytes.len() < 12 { return (Vec::new(), Vec::new()); }
+        let total = u32::from_le_bytes([file_bytes[8], file_bytes[9], file_bytes[10], file_bytes[11]]) as usize;
+        let total = total.min(file_bytes.len());
+        let mut p = 12usize;
+        let mut json: Option<&[u8]> = None;
+        while p + 8 <= total {
+            let clen = u32::from_le_bytes([file_bytes[p], file_bytes[p + 1], file_bytes[p + 2], file_bytes[p + 3]]) as usize;
+            let ctype = u32::from_le_bytes([file_bytes[p + 4], file_bytes[p + 5], file_bytes[p + 6], file_bytes[p + 7]]);
+            p += 8;
+            if p.checked_add(clen).is_none_or(|e| e > total) { break; }
+            if ctype == 0x4E4F534A { json = Some(&file_bytes[p..p + clen]); }
+            p += clen;
+        }
+        match json { Some(j) => j, None => return (Vec::new(), Vec::new()) }
+    } else {
+        file_bytes
+    };
+    let root = match parse_json(json_bytes) { Ok(r) => r, Err(_) => return (Vec::new(), Vec::new()) };
+    let read_list = |key: &str| -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        if let Some(arr) = root.get(key).and_then(|v| v.as_arr()) {
+            for item in arr {
+                if let Some(uri) = item.get("uri").and_then(|v| v.as_str()) {
+                    if !uri.starts_with("data:") {
+                        if let Ok(bytes) = std::fs::read(base_dir.join(uri)) {
+                            out.push(bytes);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    };
+    (read_list("buffers"), read_list("images"))
+}
+
 pub fn parse_gltf(path: &str, file_bytes: &[u8]) -> Result<GltfDoc, GltfError> {
     let base_dir = std::path::Path::new(path).parent().unwrap_or_else(|| std::path::Path::new("."));
     let is_glb = path.to_ascii_lowercase().ends_with(".glb");

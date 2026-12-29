@@ -49,6 +49,8 @@ pub mod libyte;
 pub mod disasm;
 pub mod diag;
 pub mod opt;
+/// O3: `.lilacache/` content-addressed build cache.
+pub mod cache;
 pub mod states;
 pub mod synth;
 pub mod gameplay;
@@ -594,10 +596,27 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
             };
             let bytes = std::fs::read(&resolved)
                 .map_err(|e| format!("sfx #{}: cannot read '{}': {}", name, resolved, e))?;
-            let pcm = opt::audio::parse_wav(&bytes)
-                .map_err(|e| format!("sfx #{} ({}): {}", name, resolved, e))?;
-            let fit = opt::audio::fit(&name, &pcm)
-                .map_err(|e| format!("sfx #{} ({}): {}", name, resolved, e))?;
+            let wav_key = cache::wavfit_key(&bytes);
+            let payload = cache::get_or_compute_validated(
+                "wavfit",
+                &wav_key,
+                |p| opt::audio::decode_fit_outcome(p).is_some(),
+                || {
+                    let pcm = opt::audio::parse_wav(&bytes)?;
+                    match opt::audio::fit_any(&name, &pcm)? {
+                        opt::audio::FitOutcome::Silent(_) => Err(format!("{}: wav is (near) silent", name)),
+                        opt::audio::FitOutcome::Fitted(f) => Ok(opt::audio::encode_fit_outcome(&opt::audio::FitOutcome::Fitted(f))),
+                    }
+                },
+            ).map_err(|e| format!("sfx #{} ({}): {}", name, resolved, e))?;
+            let fit = match opt::audio::decode_fit_outcome(&payload)
+                .ok_or_else(|| format!("sfx #{} ({}): bad cached wavfit payload", name, resolved))?
+            {
+                opt::audio::FitOutcome::Fitted(f) => f,
+                opt::audio::FitOutcome::Silent(_) => {
+                    return Err(format!("sfx #{} ({}): {}: wav is (near) silent", name, resolved, name));
+                }
+            };
             if fit.residual > 0.6 {
                 eprintln!("warning: sfx #{}: fit residual {:.1}% is high — the baked f(t) will be a loose approximation of '{}'",
                     name, fit.residual * 100.0, resolved);

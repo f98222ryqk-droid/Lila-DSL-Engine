@@ -1,3 +1,85 @@
+# Slice O3 — `.lilacache/` content-hash build cache (2026-12-29, Agent-C)
+
+- **Expensive steps today (before O3), inputs and cost**:
+  - **WAV fit**: `compiler/src/opt/audio.rs` `parse_wav` + `fit_any`/`fit`;
+    CLI `lilac wavfit` in `main.rs`; build-time `sfx #x { from: "y.wav" }`
+    fit loop in `lib.rs` `compile_source`. Input: WAV bytes (no options).
+    Measured cold CLI median 22.766 ms, warm 2.730 ms on the 0.50 s mono
+    16-bit 440 Hz decay fixture (wall clock includes ~2 ms process start).
+  - **glTF import**: `compiler/src/gltf_format.rs` `parse_gltf` +
+    `write_lilamesh`; CLI `lilac gltf` in `main.rs`; build reads baked
+    `.lilamesh` via `gltf_file` (not glTF). Inputs: main JSON/GLB bytes,
+    readable external buffer and image bytes, `.glb` suffix flag. Measured
+    cold 2.502 ms, warm 2.056 ms on the 4x4 grid (25 verts/32 tris, external
+    `.bin`) fixture; process start dominates.
+  - **NavMesh bake**: `compiler/src/nav_format.rs` `bake_scene`,
+    `write_linav`/`read_linav`; CLI `lilac nav` in `main.rs`; build reads
+    baked `.linav` via `nav_file`. Inputs: `.lilascene` bytes + Q32.32
+    `cell`/`radius`/`height`/`slope`. Measured cold 2.497 ms, warm 2.129 ms
+    on the 8x8 floor+wall fixture.
+  - **WGSL validate**: `compiler/src/opt/wgsl.rs` `validate_wgsl_named`
+    (naga 0.14); CLI `lilac wgsl` in `main.rs`. Inputs: WGSL source bytes +
+    `--name`. Measured cold 7.677 ms, warm 2.624 ms on the 37 KB 300-helper
+    fixture (naga reports 4.35 ms cold vs 0.287 ms warm).
+- **Cache key**: SHA-256 over a length-prefixed field list (`u32 name_len`,
+  name, `u64 value_len`, value): schema `o3-key-v1`, tool version
+  `lilac-1.0.0+naga-0.14` (env `LILA_CACHE_TOOL_VERSION` override for tests),
+  step, per-step algo version (`audio-fit-v1`, `gltf-lilamesh-v1`,
+  `nav-bake-v1`, `wgsl-naga-0.14-allcaps-v1`), options and actual input
+  bytes. wavfit: `input:wav` only. gltf: `option:suffix_is_glb`,
+  `input:container`, `input:external_buffer:count/i` and
+  `input:external_image:count/i` (readable non-`data:` files in JSON order;
+  GLB BIN and data URIs stay in container bytes). nav:
+  `option:cell_raw/radius_raw/height_raw/slope_raw` (i64 LE) +
+  `input:scene`. wgsl: `option:name` + `input:wgsl`. Path and mtime are in
+  no key, so a copy with new mtime hits. Entries:
+  `.lilacache/<step>/<key>.entry` = `LILCACHE` magic, u32 format version 1,
+  tool version, key, u64 payload len, payload, trailing SHA-256; written by
+  temp file + atomic rename. Truncated, checksum/magic/key/format/tool-
+  version-mismatched or payload-invalid entries are removed and treated as
+  a miss (no error, no partial output), then recomputed and stored.
+- **Cache location/clean/disable**: nearest ancestor of cwd with `.git` or
+  `lila_engine/` + `/.lilacache` (fallback cwd); `LILA_CACHE_DIR` or
+  `--cache-dir DIR` override; `--clean-cache <verb>` or deleting the dir
+  cleans; `--no-cache` (before/after verb) or `LILA_NO_CACHE=1` disables;
+  library callers stay uncached unless `LILA_CACHE_LIBRARY=1`; trace with
+  `LILA_CACHE_TRACE=1`.
+- **Cached / not cached**: cached = CLI wavfit `FitOutcome` (Fitted/Silent,
+  shared with build-time `sfx from:` fit via same key, serialized `WAVFIT1`),
+  CLI gltf `.lilamesh` bytes, CLI nav `.lilascene` -> `.linav` bytes, CLI
+  wgsl success marker (`ok-v1`). Not cached = whole `lilac build`, codegen/
+  pack, `gltf_file`/`nav_file` reads and snippets, `.linav` inputs, failed
+  parses/invalid WGSL, output paths (`--out`/`-o`), `--dump`, `--corrupt-
+  cell-height` (bypass), forge .obj imports, other directives.
+- **Gate/fixtures**: new `compiler/src/cache.rs`, `scripts/gen_O3_fixtures.py`,
+  `scripts/test_O3_build_cache.sh`, `docs/BUILD_CACHE_O3.md`; wiring in
+  `compiler/src/main.rs`, `lib.rs`, `opt/audio.rs`, `gltf_format.rs`.
+  Gate: 57 pass, 0 fail. Cold/clean/warm produced identical sha256 for
+  `wavfit.txt` (`dfbf2346...`), `mesh.lilamesh` (`22cd8275...`), `nav.linav`
+  (`4e9a8c06...`), `shader.wgsl` (`7c0137cd...`), `game.libyte`
+  (`10852c64...`); 30-frame state hash `0x82C138D696DFA04B` for all three.
+  Gate also checks copy hit, truncated/bit-flipped/wrong-format-version
+  entries as misses, wrong tool version miss, nav `--cell 0.5` option miss
+  with different output and hit on repeat, wgsl `--name` miss, external
+  glTF buffer change miss, `--no-cache` bypass both placements,
+  `--clean-cache`. `--sabotage` simulates a stale baseline `.linav` after a
+  nav option change, lands `SABOTAGE o3-stale-after-option landed`, inner
+  gate fails on `option-change nav`, outer exits 107.
+- **Measured benchmark** (x86_64 VM, 7-run wall-clock medians including
+  process start; **noisy**; cold/clean wipe `.lilacache`, warm hits):
+  wavfit cold 22.766 / clean 23.087 / warm 2.730 ms (delta -20.036); gltf
+  2.502 / 2.895 / 2.056 ms (-0.446); nav 2.497 / 2.415 / 2.129 ms (-0.368);
+  wgsl 7.677 / 8.505 / 2.624 ms (-5.053). **Honest benefit**: unchanged
+  repeats save ~20 ms wavfit and ~5 ms wgsl on this fixture; gltf/nav
+  deltas are below process-start noise. No speedup claim beyond measured
+  numbers; cart build/pack and `gltf_file`/`nav_file` reads still run on a
+  warm build (only the `sfx from:` fit hits).
+- **Not verified**: parallel builds writing the same entry at once (atomic
+  rename intended, no lock/stress test), network filesystems, ARM64 (only
+  x86_64 run), disk-full/permission/read-only cache errors, multi-user
+  shared cache, cache size/eviction, SHA-256 collisions (assumed infeasible).
+  Full battery results recorded in the final handoff.
+
 # Slice A8 — AI-directed codegen verifier and gate check (2026-12-29)
 
 - **AI codegen path today (facts before A8)**: No model/prompt/LLM code lives

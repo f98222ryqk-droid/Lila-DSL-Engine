@@ -292,6 +292,104 @@ pub enum FitOutcome {
     Silent(Levels),
 }
 
+/// O3 cache payload for `FitOutcome` (deterministic binary; f32 bits kept).
+/// Used by both `lilac wavfit` and the build-time `sfx ... from:` fit so the
+/// same WAV bytes share one cache entry. Decode rejects malformed payloads.
+pub fn encode_fit_outcome(o: &FitOutcome) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(b"WAVFIT1");
+    let mut put_eq = |b: &mut Vec<u8>, s: &str| {
+        b.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+    };
+    match o {
+        FitOutcome::Silent(l) => {
+            b.push(0);
+            b.extend_from_slice(&l.peak.to_bits().to_le_bytes());
+            b.extend_from_slice(&l.rms.to_bits().to_le_bytes());
+        }
+        FitOutcome::Fitted(f) => {
+            match &f.model {
+                FittedModel::Fm(p) => {
+                    b.push(1);
+                    b.extend_from_slice(&p.f0.to_le_bytes());
+                    b.extend_from_slice(&p.sweep.to_le_bytes());
+                    b.extend_from_slice(&[p.ratio_q4, p.index_q4, p.decay, p.vol, p.noise]);
+                }
+                FittedModel::Add(p) => {
+                    b.push(2);
+                    b.extend_from_slice(&p.f0.to_le_bytes());
+                    b.extend_from_slice(&[p.decay, p.vol, p.partials.len() as u8]);
+                    for (r, a, ph) in &p.partials {
+                        b.extend_from_slice(&[*r, *a, *ph]);
+                    }
+                }
+            }
+            b.extend_from_slice(&f.residual.to_bits().to_le_bytes());
+            put_eq(&mut b, &f.equation);
+        }
+    }
+    b
+}
+
+pub fn decode_fit_outcome(b: &[u8]) -> Option<FitOutcome> {
+    if b.len() < 8 || &b[..7] != b"WAVFIT1" {
+        return None;
+    }
+    let mut p = 7usize;
+    let kind = *b.get(p)?;
+    p += 1;
+    let rd_f32 = |p: &mut usize| -> Option<f32> {
+        let s = b.get(*p..*p + 4)?;
+        *p += 4;
+        Some(f32::from_bits(u32::from_le_bytes([s[0], s[1], s[2], s[3]])))
+    };
+    match kind {
+        0 => {
+            let peak = rd_f32(&mut p)?;
+            let rms = rd_f32(&mut p)?;
+            if p != b.len() { return None; }
+            Some(FitOutcome::Silent(Levels { peak, rms }))
+        }
+        1 | 2 => {
+            let model = if kind == 1 {
+                let f0 = u16::from_le_bytes(b.get(p..p + 2)?.try_into().ok()?);
+                p += 2;
+                let sweep = i16::from_le_bytes(b.get(p..p + 2)?.try_into().ok()?);
+                p += 2;
+                let tail = b.get(p..p + 5)?;
+                p += 5;
+                FittedModel::Fm(FmParams { f0, sweep, ratio_q4: tail[0], index_q4: tail[1], decay: tail[2], vol: tail[3], noise: tail[4] })
+            } else {
+                let f0 = u16::from_le_bytes(b.get(p..p + 2)?.try_into().ok()?);
+                p += 2;
+                let tail = b.get(p..p + 2)?;
+                let (decay, vol) = (tail[0], tail[1]);
+                p += 2;
+                let n = *b.get(p)? as usize;
+                p += 1;
+                if n == 0 || n > 4 { return None; }
+                let mut partials = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let t = b.get(p..p + 3)?;
+                    p += 3;
+                    partials.push((t[0], t[1], t[2]));
+                }
+                FittedModel::Add(AddParams { f0, decay, vol, partials })
+            };
+            let residual = rd_f32(&mut p)?;
+            let elen = u32::from_le_bytes(b.get(p..p + 4)?.try_into().ok()?) as usize;
+            p += 4;
+            let eq = b.get(p..p + elen)?;
+            p += elen;
+            if p != b.len() { return None; }
+            let equation = std::str::from_utf8(eq).ok()?.to_string();
+            Some(FitOutcome::Fitted(FittedSfx { model, residual, equation }))
+        }
+        _ => None,
+    }
+}
+
 /// `fit` for callers that must answer for every valid WAV (`lilac wavfit`).
 pub fn fit_any(name: &str, pcm: &Pcm) -> Result<FitOutcome, String> {
     let l = levels(pcm);
