@@ -16,3 +16,4 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
+| A10 | agent/A10 | Agent-A | IN_PROGRESS | COORDINATION.md, BACKLOG.md, lila_engine/WORKLOG.md, lila_engine/web/hardware.html, lila_engine/web/hardware.js, lila_engine/scripts/test_hardware_page.sh, lila_engine/scripts/hardware_page_test.mjs |
