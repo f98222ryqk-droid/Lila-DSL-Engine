@@ -108,13 +108,16 @@ LOG="$(mktemp -d)"
 
 run_step() {
   # run_step <name> <command...>
+  # The name is often a repo path (lila_engine/scripts/test_x.sh); flatten it so
+  # the per-step log path has no missing directories.
   local name="$1"; shift
-  if "$@" >"$LOG/$name.log" 2>&1; then
+  local safe="${name//\//_}"
+  if "$@" >"$LOG/$safe.log" 2>&1; then
     echo "PASS: $name"
     return 0
   fi
   echo "FAIL: $name"
-  tail -40 "$LOG/$name.log"
+  tail -40 "$LOG/$safe.log"
   return 1
 }
 
