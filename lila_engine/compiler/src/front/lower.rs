@@ -38,6 +38,7 @@ pub fn to_source(ir: &crate::front::ir::LilaFrontIr) -> Source {
         input_actions: None,
         baked: Vec::new(),
             prebuilt_ssa: None,
+            lua_imports: Vec::new(),
     }
 }
 

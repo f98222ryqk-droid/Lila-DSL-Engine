@@ -46,6 +46,7 @@ pub mod emit_lila;
 pub mod host_lex;
 pub mod lua;
 pub mod lua_lex;
+pub mod lua_link;
 pub mod host_parse;
 pub mod ir;
 pub mod laws;
@@ -96,6 +97,7 @@ pub fn load_source(path: &std::path::Path) -> Result<crate::include::Source, Str
             input_actions: None,
             baked,
             prebuilt_ssa: Some(out.module),
+            lua_imports: Vec::new(),
         });
     }
     if let Some(lang) = HostLang::from_path(&pstr) {
@@ -159,6 +161,7 @@ pub fn general_source(path: &str, ts_text: &str, lila: &str) -> crate::include::
         input_actions: None,
         baked: Vec::new(),
             prebuilt_ssa: None,
+            lua_imports: Vec::new(),
     }
 }
 

@@ -363,6 +363,7 @@ pub fn compile_to_libyte(src: &str, zig_opt_path: Option<&str>, base_dir: Option
         input_actions: None,
         baked: Vec::new(),
             prebuilt_ssa: None,
+            lua_imports: Vec::new(),
     };
     compile_source(&source, zig_opt_path, base_dir, None, None)
 }
@@ -649,6 +650,9 @@ pub fn compile_source(source: &include::Source, zig_opt_path: Option<&str>, base
     } else {
     match lila_ssa::lower_program(&prog, &atom_names) {
         Ok(mut module) => {
+            if !source.lua_imports.is_empty() {
+                crate::front::lua_link::apply_lua_imports(&mut module, &source.lua_imports)?;
+            }
             lila_ssa::verify(&module).map_err(|ds| {
                 ds.iter().map(|d| d.render()).collect::<Vec<_>>().join("\n")
             })?;

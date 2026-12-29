@@ -5387,11 +5387,22 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                     InstKind::IntBin { op, lhs, rhs } => {
                         g.reg_store_begin(inst.dst);
                         g.reg_load(*lhs); g.reg_load(*rhs);
-                        let opin = match op {
-                            IntOp::Add => OP_ADD_I, IntOp::Sub => OP_SUB_I, IntOp::Mul => OP_MUL_I,
-                            IntOp::Div => OP_DIV_I, IntOp::Mod => OP_MOD_I, IntOp::And => OP_AND_I,
-                            IntOp::Or => OP_OR_I, IntOp::Xor => OP_XOR_I, IntOp::Shl => OP_SHL,
-                            IntOp::Shr => OP_SHR,
+                        // Slice A7: Q32.32 SSA values land in the VM's Q24.8
+                        // fixed cell (see ConstVal::Q32_32 above). Arithmetic
+                        // must use the fixed opcodes, not raw integer ops.
+                        let opin = if inst.ty == SsaTy::Q32_32 {
+                            match op {
+                                IntOp::Add => OP_ADD_F, IntOp::Sub => OP_SUB_F,
+                                IntOp::Mul => OP_MUL_F, IntOp::Div => OP_DIV_F,
+                                other => return Err(format!("ssa codegen: fixed Q32_32 does not support int op {:?}", other)),
+                            }
+                        } else {
+                            match op {
+                                IntOp::Add => OP_ADD_I, IntOp::Sub => OP_SUB_I, IntOp::Mul => OP_MUL_I,
+                                IntOp::Div => OP_DIV_I, IntOp::Mod => OP_MOD_I, IntOp::And => OP_AND_I,
+                                IntOp::Or => OP_OR_I, IntOp::Xor => OP_XOR_I, IntOp::Shl => OP_SHL,
+                                IntOp::Shr => OP_SHR,
+                            }
                         };
                         g.instrs.push(Instr::new(opin));
                         g.reg_store_end(inst.dst);
@@ -5400,14 +5411,23 @@ pub fn gen_ssa(ctx: &Ctx, module: &crate::lila_ssa::Module) -> Result<Code, Stri
                         g.reg_store_begin(inst.dst);
                         g.reg_load(*lhs); g.reg_load(*rhs);
                         let lt = reg_ty.get(*lhs as usize).copied().unwrap_or(SsaTy::F32);
-                        let is_f = matches!(lt, SsaTy::F32 | SsaTy::Q32_32);
-                        let opin = match (is_f, op) {
-                            (true, CmpOp::Eq) => OP_F32_EQ, (true, CmpOp::Ne) => OP_F32_NE,
-                            (true, CmpOp::Lt) => OP_F32_LT, (true, CmpOp::Gt) => OP_F32_GT,
-                            (true, CmpOp::Le) => OP_F32_LE, (true, CmpOp::Ge) => OP_F32_GE,
-                            (false, CmpOp::Eq) => OP_EQ_I, (false, CmpOp::Ne) => OP_NE_I,
-                            (false, CmpOp::Lt) => OP_LT_I, (false, CmpOp::Gt) => OP_GT_I,
-                            (false, CmpOp::Le) => OP_LE_I, (false, CmpOp::Ge) => OP_GE_I,
+                        let is_f32 = lt == SsaTy::F32;
+                        let is_fix = lt == SsaTy::Q32_32;
+                        let opin = if is_fix {
+                            match op {
+                                CmpOp::Eq => OP_EQ_F, CmpOp::Ne => OP_NE_F,
+                                CmpOp::Lt => OP_LT_F, CmpOp::Gt => OP_GT_F,
+                                CmpOp::Le => OP_LE_F, CmpOp::Ge => OP_GE_F,
+                            }
+                        } else {
+                            match (is_f32, op) {
+                                (true, CmpOp::Eq) => OP_F32_EQ, (true, CmpOp::Ne) => OP_F32_NE,
+                                (true, CmpOp::Lt) => OP_F32_LT, (true, CmpOp::Gt) => OP_F32_GT,
+                                (true, CmpOp::Le) => OP_F32_LE, (true, CmpOp::Ge) => OP_F32_GE,
+                                (false, CmpOp::Eq) => OP_EQ_I, (false, CmpOp::Ne) => OP_NE_I,
+                                (false, CmpOp::Lt) => OP_LT_I, (false, CmpOp::Gt) => OP_GT_I,
+                                (false, CmpOp::Le) => OP_LE_I, (false, CmpOp::Ge) => OP_GE_I,
+                            }
                         };
                         g.instrs.push(Instr::new(opin));
                         g.reg_store_end(inst.dst);

@@ -272,9 +272,10 @@ global-uniqueness law mangled colliding fields.
 * Not yet in the subset: structs nested in globals, sprites/music/sfx
   authoring from host languages (declare those in a small companion `.lila`
   or via forge), `dict` from host languages, class inheritance/reference
-  types, non-literal `switch` labels or fallthrough, and C#/Lua mixing in one
-  cart (named `E_CS_LUA_MIX`; write the Lua behaviour in its own `.lua`
-  cart).
+  types, non-literal `switch` labels or fallthrough, and a C#-root cart
+  including Lua (named `E_CS_LUA_MIX`; write the Lua behaviour in its own
+  `.lua` cart, or use a LILA root with `include` for the A7 mixed path — see
+  `docs/HOST_INTEROP_A7.md`).
 
 
 ## C# front end (Slice 15g)
@@ -433,8 +434,10 @@ partner and 6 rejection fixtures:
 
 ### Remaining C# gaps (true list)
 
-- Host C# and Lua cannot be mixed in one cart (`E_CS_LUA_MIX`); Lua-only
-  features are available in `.lua` carts, not from `.cs`.
+- A C#-root cart still rejects Lua (`E_CS_LUA_MIX`); Lua-only features are
+  available in `.lua` carts. A LILA root can include C# and pure scalar Lua
+  helpers through the A7 link (`docs/HOST_INTEROP_A7.md`); C#+Lua inside a
+  `.cs` root, Lua calling C#/LILA, and live .NET callbacks are not supported.
 - C# plain classes are flat instances or spawned entities, not reference
   objects: inheritance, `string`/`object`/closures/null and heap collections
   stay loud LAW rejections.

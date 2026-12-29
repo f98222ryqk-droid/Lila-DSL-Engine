@@ -254,6 +254,7 @@ mod multi_tests {
             input_actions: None,
             baked: Vec::new(),
             prebuilt_ssa: None,
+            lua_imports: Vec::new(),
         };
         let out = render_with_files(&src, "parse error at line 4:9: expected expression (found Semi)");
         assert!(out.contains("lib.lila:2:9"), "{}", out);
@@ -277,6 +278,7 @@ mod multi_tests {
             input_actions: None,
             baked: Vec::new(),
             prebuilt_ssa: None,
+            lua_imports: Vec::new(),
         };
         let out = render_with_files(&src, "line 3:12: unknown field");
         assert!(out.contains("game.ts:3:12"), "{}", out);
@@ -294,6 +296,7 @@ mod multi_tests {
             input_actions: None,
             baked: Vec::new(),
             prebuilt_ssa: None,
+            lua_imports: Vec::new(),
         };
         let out = render_with_files(&src, "line 2:9: expected expression");
         assert!(out.contains("    px = ;"), "{}", out);

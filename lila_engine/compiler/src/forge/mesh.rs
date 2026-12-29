@@ -1053,6 +1053,35 @@ pub fn load_mesh_file(
     }
 }
 
+/// Slice A7: deterministic decoded-geometry dump used by the importer parity
+/// gate. Positions and normals are printed as f32 bit patterns so a one-bit
+/// difference between the glTF and OBJ doors is visible, not rounded away.
+pub fn dump_mesh(m: &MeshIn) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("verts: {}\n", m.positions.len()));
+    s.push_str(&format!("tris: {}\n", m.indices.len() / 3));
+    s.push_str("positions:");
+    for p in &m.positions {
+        s.push_str(&format!(" {:08x},{:08x},{:08x}", p[0].to_bits(), p[1].to_bits(), p[2].to_bits()));
+    }
+    s.push('\n');
+    s.push_str("normals:");
+    for n in &m.normals {
+        s.push_str(&format!(" {:08x},{:08x},{:08x}", n[0].to_bits(), n[1].to_bits(), n[2].to_bits()));
+    }
+    s.push('\n');
+    s.push_str("indices:");
+    for i in &m.indices { s.push_str(&format!(" {}", i)); }
+    s.push('\n');
+    s.push_str("n_idx:");
+    for i in &m.n_idx { s.push_str(&format!(" {}", i)); }
+    s.push('\n');
+    s.push_str("uv_idx:");
+    for i in &m.uv_idx { s.push_str(&format!(" {}", i)); }
+    s.push('\n');
+    s
+}
+
 // ---------------- tests ----------------
 
 #[cfg(test)]

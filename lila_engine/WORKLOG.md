@@ -1,3 +1,115 @@
+# Slice A7 — mixed C# / Lua / LILA host interop and glTF/OBJ importer parity (2026-12-29)
+
+- **How host interop works today (facts before A7)**:
+  - `compiler/src/forge/interop.rs` is the pointer-overlay emitter
+    (`--emit-bridges`): it reads the final post-SoA `Ctx` and emits
+    `LilaInterop.h` + `LilaInterop.cs` with dense entity row layouts (a
+    `lila_meta` lane then dense fields in SoA order), lane sizes, and an FNV-1a
+    `layout_hash` (`layout_hash`, `layouts`, `emit`). It is host memory
+    overlay for entity rows, **not** a function-call bridge; a stale layout is
+    rejected by `lila_overlay_install` hash.
+  - `front/host_lex.rs` + `front/host_parse.rs` are the deterministic C#/TS
+    front end: static methods lower to LILA `fn`s through `front/laws.rs` +
+    `front/lower.rs`. Before A7, `Lila.Lua(...)`, a `Lua` identifier, or a
+    top-level `.lua` include in C# failed with `E_CS_LUA_MIX`
+    (`host C# and Lua cannot be mixed in one cart`), pinned by
+    `scripts/test_front_cs.sh`; that rejection is unchanged. `front::load_source`
+    routed `.cs/.ts` roots to that adapter and `.lua` roots to
+    `front::lua::compile_lua` (a prebuilt verified LILA-SSA module plus a
+    synthetic carrier source). A C# helper method could emit a call to an
+    unknown `LilaCallback(x)` in IR/emitted LILA, but standalone validation
+    failed until a root defined it; `.lila` `include` only spliced LILA text
+    (no `.cs`/`.lua` include).
+  - `compiler/build.rs` generates the spec registries and the host ABI
+    registry from `spec/render_spec.toml` `[[host_intrinsic]]` rows: `public`
+    rows must match `LILA_API` decls in `hosting/include/lila.h` (SPEC-10/12),
+    `cs` rows must match `DllImport` decls in `hosting/unity/LilaBridge.cs`
+    (SPEC-11); `HOST_ABI_HASH` is pinned by generated gates. `lila.h` exposes
+    the C ABI (`lila_init`, `lila_frame`, `lila_state_hash`, field read/write,
+    trace callback); `LilaBridge.cs` mirrors it.
+  - **C# today**: compile-time subset front end + `LilaBridge.cs` P/Invoke
+    wrappers + C host harnesses. No .NET runtime, Roslyn, or C# AOT exists
+    here (`dotnet`/`mono`/`csc` absent). **Lua today**: `.lua` root compiles
+    to verified LILA-SSA prebuilt module (`front/lua.rs` + `lua_lower.rs`),
+    D2a dynamic strings in LUA_OP selectors 79..88; Lua ops require runner
+    `LUA = true`; no Lua VM, and no Lua-to-LILA/C# calls.
+- **Gaps A7 closed**: `.lila` `include` now accepts `.cs` and `.lua`.
+  - `include.rs` `.cs` include lowers through `compile_host_text` +
+    `lower::to_source`, drops the emitted `game { ... }` header, and splices
+    the LILA functions; root LILA callbacks called by C#-lowered code resolve
+    after the splice. `.lua` include compiles through `lua::compile_lua`,
+    records the module in `Source.lua_imports`, and emits hidden SSA globals
+    (`arr u32[16384] __ssa_regs; __ssa_fp: u16 = 0`) plus one stub per
+    non-lifecycle Lua function. Non-empty Lua top-level `init`/`update` is
+    rejected (`E_A7_LUA_LINK`) instead of silently dropped.
+  - `front/lua_link.rs` replaces each LILA stub body with the verified Lua
+    SSA body before verification, preserving the root function index. It
+    checks stub/Lua signature equality and permits only pure scalar
+    `f32`/`bool` helpers (const, f32/int/cmp/bool/cast/phi, calls between
+    imported Lua helpers, Lua `print` builtins); globals/tables/strings/
+    closures/entity/native/other builtins fail loudly with `E_A7_LUA_LINK`.
+    Unsupported Lua param/return types fail with `E_A7_LUA_TYPE`. Hidden SSA
+    globals force the SSA codegen path for the mixed cart.
+  - `codegen.rs` `gen_ssa`: fixed-point `Q32_32` `IntBin` used raw integer
+    opcodes and `Q32_32` `Cmp` used f32 compares although SSA Q32.32 constants
+    land in the VM's Q24.8 fixed cell. The mixed program exposed this
+    (expected `123`, got `24603`). Fixed to the fixed opcodes
+    (`OP_ADD_F`/`SUB_F`/`MUL_F`/`DIV_F`, `OP_EQ_F`/`NE_F`/`LT_F`/`GT_F`/`LE_F`/
+    `GE_F`); non-fixed types keep old opcodes, all 90+9 state hashes and 124
+    frozen goldens unchanged.
+  - CLI `lilac mesh <file> [--fgm1 out]` (`main.rs` + `forge/mesh.rs::dump_mesh`)
+    prints decoded vertex/triangle counts, f32 hex-bit positions/normals,
+    indices/n_idx/uv_idx; `--fgm1` forges through the shared `forge_mesh` +
+    `emit` pipeline.
+- **Exact calling conventions / programs used**: `tests/a7/interop.lila`
+  includes `lua_part.lua` (before root helper definitions) and
+  `host_part.cs` (after `fn LilaCallback`). `host_part.cs` exposes
+  `CsMix(x,y)=x*2.0+y` and `CsViaLila(x)=LilaCallback(x)+1.0`; the root calls
+  `CsMix(2.0,3.0)` (fixed positional left-to-right, result fixed), and C#
+  lowered `CsViaLila` calls root `LilaCallback(4.0)` (compile-time LILA call;
+  callbacks must be defined before the C# include for the SSA lowerer).
+  `lua_part.lua` has `lua_mix(a,b)` with f32 params/return, `print(r)`, return
+  `r`; root calls `lua_mix(f32(...), 6.0f)`. Frame-1 arithmetic: `CsMix=7`,
+  `CsViaLila=13`, sum `20`, `lua_mix(20,6)=123`, print `123`, `acc=124`.
+  VM and C AOT both print `123`, share state hash `0x8D55B667949FA8ED`, and C
+  AOT reports `6/6 fns run as native code`. **Not supported yet**: Lua calling
+  LILA/C#, Lua globals/tables/strings linked into roots, C#-root mixing
+  (`E_CS_LUA_MIX` unchanged), live .NET reverse P/Invoke callbacks, real Lua
+  VM. Host→LILA is the runner calling `init`/`update`/`draw` (and the C ABI
+  in `lila.h` / `LilaBridge.cs`). Full details: `docs/HOST_INTEROP_A7.md`.
+- **Importer parity**: `scripts/gen_A7_fixtures.py` exports one scene set as
+  glTF and OBJ; `scripts/test_A7_interop.sh` checks raw decoded bit identity,
+  FGM1 byte identity, byte-identical downstream `.libyte`, VM == C AOT output
+  and state hash. Cases: `explicit` (4v/2t, copied normals, FGM1 148 B,
+  hash `0x3527DB29DF7F0E9A`); `missing_normals` (4v/2t, shared flat-normal
+  rule non-zero, FGM1 148 B, hash `0xC320FCC013E932EC`); `quad` (OBJ 4-corner
+  face fan-triangulated to 0 1 2 / 0 2 3, 4v/2t, FGM1 148 B, hash
+  `0x3527DB29DF7F0E9A`); `dups` (6 raw duplicated verts, 2 tris, FGM1 136 B,
+  weld packs 3 verts, hash `0x97A6559A950499B1`). `oob.obj` exits 1 with
+  `obj line 5: position index 99 OOB`; `oob.gltf` exits 1 with `index 8 out
+  of range (3 vertices in this primitive)`; both also reject cleanly via a
+  cart `mesh m from` declaration; no panics.
+- **Gate / sabotage**: `scripts/test_A7_interop.sh` normal **PASS=67 FAIL=0**
+  (builds LUA=true runner, mixed cart VM+C AOT, 4 fixture pairs with 8
+  downstream VM/AOT cases, OOB rejections). `--sabotage` swaps temp
+  `interop.lila` `CsMix(2.0, 3.0)` to `CsMix(3.0, 2.0)`, asserts marker
+  `SABOTAGE_A7_HOST_CALL_ARG_ORDER_LANDED` landed before build, shows output
+  `123` -> `129` and state hash change `0xBF7DB0B69F27C014`, exits **107**.
+- **Battery on final tree**: `cargo test --release` 461 lib passed + 195 bin
+  passed (2 ignored, 0 failed); `test_state_gate.sh` 90/90 hashes + 9/9
+  snapshots; `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN
+  26/26; `freeze_goldens.sh --check` 124 files zero drift; A7 gate PASS=67
+  FAIL=0; A7 sabotage rc=107. No existing golden hash, old gate assertion,
+  or existing script changed; claim files: `include.rs`, `lib.rs`,
+  `codegen.rs`, `front/mod.rs`, `front/lower.rs`, `front/lua_link.rs`,
+  `forge/mesh.rs`, `main.rs`, `diag.rs`, `scripts/gen_A7_fixtures.py`,
+  `scripts/test_A7_interop.sh`, `tests/a7/**`, `docs/HOST_INTEROP_A7.md`,
+  `docs/FRONTENDS.md`, `WORKLOG.md`.
+- **Not verified**: real .NET runtime versions (no dotnet/mono/csc),
+  `LilaBridge.cs` execution, C# AOT, ARM64, Wasm host calls, native Lua
+  library/VM (only project Lua-to-SSA + `LUA=true` runner), general mixed
+  C#/Lua state sharing.
+
 # Slice D2a — Lua dynamic strings in a bounded OutArena pool (2026-12-29)
 
 - **Where Lua strings live today (before D2a)**: every Lua string was a

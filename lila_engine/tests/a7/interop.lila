@@ -1,0 +1,13 @@
+game { title: "A7 INTEROP" width: 96 height: 64 wrap: false }
+global { acc: f32 = 0.0 }
+include "lua_part.lua"
+fn LilaCallback(x: fixed) {
+  return x * 3.0;
+}
+include "host_part.cs"
+fn init() {
+}
+fn update() {
+  acc = lua_mix(f32(CsMix(2.0, 3.0) + CsViaLila(4.0)), 6.0f);
+  acc = acc + 1.0f;
+}

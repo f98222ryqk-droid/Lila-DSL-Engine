@@ -237,6 +237,7 @@ fn dev_build(
             input_actions: None,
             baked: Vec::new(),
             prebuilt_ssa: None,
+            lua_imports: Vec::new(),
         };
         if let Some(b) = embed_asset {
             set_embed_asset(b.clone());
@@ -432,7 +433,7 @@ fn load_vdg_module(path: &str, fe_override: Option<&str>) -> Result<(lila_ssa::M
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("usage: lilac <front|build|disasm|watch|shader|render|wavfit|forge|aot|aot-llvm|lsp|export> [args]");
+        eprintln!("usage: lilac <front|build|disasm|watch|shader|render|wavfit|forge|mesh|aot|aot-llvm|lsp|export> [args]");
         std::process::exit(2);
     }
     match args[1].as_str() {
@@ -723,6 +724,34 @@ fn main() {
             }
             if want_dump { print!("{}", gltf_format::dump_lilamesh(&doc)); }
             else { println!("gltf: {} -> {} ({} B, {} node(s), {} triangle(s), {} material(s), {} bone(s), {} clip(s))", in_path, out_path, baked.len(), doc.nodes.len(), doc.triangle_count(), doc.materials.len(), doc.bones.len(), doc.clips.len()); }
+        }
+        // Slice A7: raw geometry dump for the glTF/OBJ importer parity gate.
+        "mesh" => {
+            if args.len() < 3 {
+                eprintln!("usage: lilac mesh <in.gltf|in.glb|in.obj> [--fgm1 out.fgm1]");
+                std::process::exit(2);
+            }
+            let in_path = &args[2];
+            let fgm1 = flag_value(&args, "--fgm1").unwrap_or_else(|e| {
+                eprintln!("error: {}", e);
+                std::process::exit(2);
+            });
+            match forge::mesh::load_mesh_file(std::path::Path::new(in_path), None) {
+                Ok((m, _skin, _notes)) => {
+                    print!("{}", forge::mesh::dump_mesh(&m));
+                    if let Some(out_path) = fgm1 {
+                        let f = forge::mesh::forge_mesh("mesh", &m, None, &forge::mesh::MeshPolicy::default())
+                            .unwrap_or_else(|e| { eprintln!("error: {}", e); std::process::exit(1); });
+                        let bytes = forge::mesh::emit(&f);
+                        if let Err(e) = std::fs::write(&out_path, &bytes) {
+                            eprintln!("error: cannot write '{}': {}", out_path, e);
+                            std::process::exit(1);
+                        }
+                        println!("fgm1: bytes={} packed_verts={} tris={} src_verts={}", bytes.len(), f.packed.len() / forge::mesh::VERT_BYTES, f.indices.len() / 3, f.src_verts);
+                    }
+                }
+                Err(e) => { eprintln!("error: {}", e); std::process::exit(1); }
+            }
         }
         // Slice 9: `.lilaskel` check (compiler-side only).
         "skel" => {
@@ -1420,6 +1449,7 @@ fn main() {
                     input_actions: None,
                     baked: Vec::new(),
             prebuilt_ssa: None,
+            lua_imports: Vec::new(),
                 };
                 if let Some(bytes) = embed_asset { set_embed_asset(bytes); }
                 let base_dir = std::path::Path::new(sp).parent().map(|p| p.to_string_lossy().into_owned());
@@ -3646,6 +3676,7 @@ fn update() { }
             input_actions: None,
             baked: Vec::new(),
             prebuilt_ssa: None,
+            lua_imports: Vec::new(),
         }
     }
 

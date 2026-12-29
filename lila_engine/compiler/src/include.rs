@@ -41,6 +41,16 @@ pub struct Source {
     pub baked: Vec<(String, Vec<i32>)>,
     /// Slice 15a: verified prebuilt LILA-SSA module (Lua front end).
     pub prebuilt_ssa: Option<crate::lila_ssa::Module>,
+    /// Slice A7: Lua source files included by a LILA root. Their pure scalar
+    /// functions are linked over generated LILA stubs before SSA verification.
+    pub lua_imports: Vec<LuaImport>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LuaImport {
+    pub path: String,
+    pub file_idx: u16,
+    pub module: crate::lila_ssa::Module,
 }
 
 const MAX_DEPTH: usize = 16;
@@ -347,6 +357,8 @@ struct Loader {
     ogg: Vec<(Vec<u8>, String, String, u16, u32)>,
     /// Slice 14d-1: baked .opus streams (max 4, raw packet bytes in GARR cells).
     opus: Vec<(Vec<u8>, String, String, u16, u32)>,
+    /// Slice A7: .lua files included by this build.
+    lua_imports: Vec<LuaImport>,
 }
 
 impl Loader {
@@ -720,6 +732,50 @@ impl Loader {
                         PathBuf::from(&rel)
                     };
                     let display2 = resolved.display().to_string();
+                    let lower_path = rel.to_ascii_lowercase();
+                    if lower_path.ends_with(".cs") {
+                        // Slice A7: a C# include is lowered through the host
+                        // adapter and spliced as LILA functions. The emitted
+                        // `game { ... }` header is dropped: the LILA root owns
+                        // the cart header. Calls back into root LILA functions
+                        // resolve after the splice (e.g. LilaCallback).
+                        let text = load_file(&resolved)?;
+                        let cs_idx = self.files.len() as u16;
+                        self.files.push(FileSrc { path: display2.clone(), text: text.clone() });
+                        let ir = crate::front::compile_host_text(
+                            crate::front::HostLang::CSharp, &display2, &text,
+                        ).map_err(|e| format!("{}:{}: {}", display, li + 1, e))?;
+                        let lowered = crate::front::lower::to_source(&ir);
+                        for (lno, l) in lowered.text.lines().enumerate() {
+                            if l.starts_with("game ") || l.starts_with("game{") {
+                                self.out.push('\n');
+                                self.line_map.push((cs_idx, 1));
+                                continue;
+                            }
+                            self.out.push_str(l);
+                            self.out.push('\n');
+                            let ln = lowered.line_map.get(lno).map(|(_, n)| *n).unwrap_or(1);
+                            self.line_map.push((cs_idx, ln));
+                        }
+                        continue;
+                    }
+                    if lower_path.ends_with(".lua") {
+                        // Slice A7: a Lua include compiles to a verified SSA
+                        // module. Its non-lifecycle functions get LILA stubs
+                        // appended after all files load; lua_link replaces the
+                        // stubs with the Lua bodies before verification.
+                        let text = load_file(&resolved)?;
+                        let out = crate::front::lua::compile_lua(&text)
+                            .map_err(|e| format!("{}: {}", display2, e))?;
+                        let lua_idx = self.files.len() as u16;
+                        self.files.push(FileSrc { path: display2.clone(), text });
+                        self.lua_imports.push(LuaImport {
+                            path: display2,
+                            file_idx: lua_idx,
+                            module: out.module,
+                        });
+                        continue;
+                    }
                     self.append_file(&resolved, display2, depth + 1)?;
                 }
                 Some(Err(e)) => {
@@ -742,7 +798,7 @@ impl Loader {
 /// trivial one (still built — diag handles it uniformly).
 pub fn load(root: &Path) -> Result<Source, String> {
     let display = root.display().to_string();
-    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None, gltf: None, terrain: None, tile: None, wav: Vec::new(), ogg: Vec::new(), opus: Vec::new() };
+    let mut l = Loader { files: Vec::new(), line_map: Vec::new(), out: String::new(), stack: Vec::new(), input_actions: None, fsm: None, anim: None, nav: None, skel: None, gltf: None, terrain: None, tile: None, wav: Vec::new(), ogg: Vec::new(), opus: Vec::new(), lua_imports: Vec::new() };
     l.append_file(root, display, 0)?;
     if let Some((fsm, fsm_display, dir_display, dir_file, dir_line)) = l.fsm.take() {
         let map = match l.input_actions.as_ref() {
@@ -853,7 +909,71 @@ pub fn load(root: &Path) -> Result<Source, String> {
         let opuses: Vec<Vec<u8>> = l.opus.iter().map(|(b, _, _, _, _)| b.clone()).collect();
         baked.extend(crate::opus_format::opus_baked_cells(&opuses));
     }
-    Ok(Source { text: l.out, files: l.files, line_map: l.line_map, input_actions: l.input_actions, baked, prebuilt_ssa: None })
+    if !l.lua_imports.is_empty() {
+        // Slice A7: mixed LILA+C#+Lua carts run on the SSA codegen path. Add
+        // the hidden SSA state pair and one LILA stub per imported Lua helper.
+        let first_lua = l.lua_imports[0].file_idx;
+        let hidden = [
+            "global {",
+            "  arr u32[16384] __ssa_regs;",
+            "  __ssa_fp: u16 = 0",
+            "}",
+        ];
+        for sl in hidden {
+            l.out.push_str(sl);
+            l.out.push('\n');
+            l.line_map.push((first_lua, 1));
+        }
+        for imp in &l.lua_imports {
+            for f in &imp.module.functions {
+                if f.name == "init" || f.name == "update" {
+                    let nonempty = f.blocks.iter().any(|b| {
+                        !b.insts.is_empty() || !matches!(b.term, crate::lila_ssa::Term::Ret(None))
+                    });
+                    if nonempty {
+                        return Err(format!(
+                            "error[E_A7_LUA_LINK]: {}: top-level Lua code in '{}' is not imported into a LILA root yet; put helpers in functions only",
+                            imp.path, f.name
+                        ));
+                    }
+                    continue;
+                }
+                if f.name.starts_with("__") {
+                    continue;
+                }
+                let mut sig = String::new();
+                for (i, p) in f.params.iter().enumerate() {
+                    if i > 0 { sig.push_str(", "); }
+                    let ty = match p.ty {
+                        crate::lila_ssa::SsaTy::F32 => "f32",
+                        crate::lila_ssa::SsaTy::Bool => "bool",
+                        crate::lila_ssa::SsaTy::Void => "void",
+                        other => return Err(format!(
+                            "error[E_A7_LUA_TYPE]: {}: Lua function '{}' parameter '{}' has type {:?}; the A7 link supports f32/bool scalar helpers only",
+                            imp.path, f.name, p.name, other
+                        )),
+                    };
+                    sig.push_str(&format!("{}: {}", p.name, ty));
+                }
+                let ret = match f.ret {
+                    crate::lila_ssa::SsaTy::F32 => "  return 0.0f;",
+                    crate::lila_ssa::SsaTy::Bool => "  return false;",
+                    crate::lila_ssa::SsaTy::Void => "",
+                    ref other => return Err(format!(
+                        "error[E_A7_LUA_TYPE]: {}: Lua function '{}' returns {:?}; the A7 link supports f32/bool/void scalar helpers only",
+                        imp.path, f.name, other
+                    )),
+                };
+                let decl = format!("fn {}({}) {{\n{}\n}}", f.name, sig, ret);
+                for sl in decl.lines() {
+                    l.out.push_str(sl);
+                    l.out.push('\n');
+                    l.line_map.push((imp.file_idx, 1));
+                }
+            }
+        }
+    }
+    Ok(Source { text: l.out, files: l.files, line_map: l.line_map, input_actions: l.input_actions, baked, prebuilt_ssa: None, lua_imports: l.lua_imports })
 }
 
 #[cfg(test)]
