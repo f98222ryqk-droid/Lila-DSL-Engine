@@ -16,5 +16,4 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
-| F5c | agent/F5c | Agent-A | IN_PROGRESS | lila_engine/runtime/src/*, lila_engine/compiler/src/*, lila_engine/scripts/test_abi_v3.sh, lila_engine/tests/abi_v3/*, lila_engine/WORKLOG.md |
-| A0 | agent/a0-control-plane | Agent-A | REVIEW | AGENTS.md, COORDINATION.md, BACKLOG.md, lila_engine/scripts/agent_accept.sh |
+| F6 | agent/F6 | Agent-A | IN_PROGRESS | lila_engine/compiler/src/*, lila_engine/spec/render_spec.toml, lila_engine/runtime/src/*, lila_engine/tests/dd/*, lila_engine/scripts/test_f6_dd.sh, lila_engine/WORKLOG.md |
