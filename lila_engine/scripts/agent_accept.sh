@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# agent_accept.sh — accept another agent's slice branch onto main, or say why not.
+#
+# Usage (from anywhere in a clone with push access to origin):
+#   bash lila_engine/scripts/agent_accept.sh <branch> <slice-gate.sh> [--allow-gate-fix] [--dry-run]
+#
+# <branch> is the agent branch, e.g. agent/v2-fix-gates.
+# <slice-gate.sh> is the slice gate: a repo-root path, or a name under
+# lila_engine/scripts/.
+#
+# What it does:
+#   1. fetch main and the branch;
+#   2. require origin/main to be an ancestor of origin/<branch> (fast-forward only);
+#   3. block edits to goldens_*.sha256 and prebuilt binaries;
+#   4. require the branch to hold a lock row for itself in COORDINATION.md;
+#   5. refuse edits to existing scripts unless --allow-gate-fix is given;
+#   6. in a throwaway git worktree run, from the repo root:
+#        (cd lila_engine/compiler && cargo test --release)
+#        bash lila_engine/scripts/test_state_gate.sh
+#        bash lila_engine/scripts/freeze_goldens.sh --check
+#        bash <slice-gate.sh>
+#   7. require bash <slice-gate.sh> --sabotage to exit non-zero (and not 2, 126, 127);
+#   8. fast-forward origin/main to the branch head (skipped with --dry-run).
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$ROOT" || exit 2
+
+BRANCH="${1:-}"
+SLICE_GATE="${2:-}"
+ALLOW_GATE_FIX=0
+DRY_RUN=0
+shift 2 2>/dev/null || true
+for arg in "$@"; do
+  case "$arg" in
+    --allow-gate-fix) ALLOW_GATE_FIX=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    *) echo "ACCEPT FAIL: unknown flag $arg"; exit 2 ;;
+  esac
+done
+
+if [ -z "$BRANCH" ] || [ -z "$SLICE_GATE" ]; then
+  echo "usage: bash lila_engine/scripts/agent_accept.sh <branch> <slice-gate.sh> [--allow-gate-fix] [--dry-run]"
+  exit 2
+fi
+
+fail() { echo "ACCEPT FAIL: $*"; exit 1; }
+
+git status --porcelain | grep -q . && fail "working tree is dirty"
+git fetch origin main "$BRANCH" || fail "cannot fetch main or $BRANCH"
+BASE="$(git rev-parse origin/main)"
+HEAD_SHA="$(git rev-parse "origin/$BRANCH" 2>/dev/null)" || fail "branch origin/$BRANCH not found"
+
+git merge-base --is-ancestor "$BASE" "$HEAD_SHA" \
+  || fail "origin/main ($BASE) is not an ancestor of $BRANCH ($HEAD_SHA). Rebase on origin/main."
+
+CHANGED="$(git diff --name-only "$BASE" "$HEAD_SHA")"
+[ -n "$CHANGED" ] || fail "$BRANCH has no changes against main"
+
+# 3. protected paths: golden manifests and prebuilt binaries.
+if echo "$CHANGED" | grep -Eq '(^|/)goldens_[^/]*\.sha256$|(^|/)goldens_.*sha256$'; then
+  echo "$CHANGED" | grep -E 'goldens_.*sha256$'
+  fail "branch edits goldens_*.sha256"
+fi
+if echo "$CHANGED" | grep -Eq '\.wasm$|^lila_engine/runtime/runner$|^lila_engine/compiler/target/|\.(so|dylib|dll|exe|o|a)$'; then
+  echo "$CHANGED" | grep -E '\.wasm$|^lila_engine/runtime/runner$|^lila_engine/compiler/target/|\.(so|dylib|dll|exe|o|a)$'
+  fail "branch edits a prebuilt binary"
+fi
+
+# 4. claim row in COORDINATION.md.
+if ! git show "$HEAD_SHA:COORDINATION.md" 2>/dev/null | grep -Fq "| $BRANCH |"; then
+  fail "COORDINATION.md on $BRANCH has no lock row for $BRANCH"
+fi
+
+# 5. edits to existing scripts need --allow-gate-fix.
+EXISTING_EDITS=""
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  case "$f" in
+    lila_engine/scripts/*.sh)
+      if git cat-file -e "$BASE:$f" 2>/dev/null; then
+        EXISTING_EDITS="$EXISTING_EDITS$f"$'\n'
+      fi
+      ;;
+  esac
+done <<EOF
+$CHANGED
+EOF
+if [ -n "$EXISTING_EDITS" ] && [ "$ALLOW_GATE_FIX" -ne 1 ]; then
+  printf '%s' "$EXISTING_EDITS"
+  fail "branch edits existing scripts. Pass --allow-gate-fix only for a gate fix"
+fi
+
+# Resolve the slice gate relative to the repo root.
+GATE_REL=""
+for cand in "$SLICE_GATE" "lila_engine/scripts/$SLICE_GATE" "lila_engine/$SLICE_GATE"; do
+  if git cat-file -e "$HEAD_SHA:$cand" 2>/dev/null; then GATE_REL="$cand"; break; fi
+done
+[ -n "$GATE_REL" ] || fail "slice gate $SLICE_GATE not found on $BRANCH"
+
+# 6. throwaway worktree at the branch head.
+WT="$(mktemp -d)"
+git worktree add --detach "$WT" "$HEAD_SHA" >/dev/null 2>&1 || fail "cannot create worktree"
+cleanup() { git worktree remove --force "$WT" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1; }
+trap cleanup EXIT
+LOG="$(mktemp -d)"
+
+run_step() {
+  # run_step <name> <command...>
+  local name="$1"; shift
+  if "$@" >"$LOG/$name.log" 2>&1; then
+    echo "PASS: $name"
+    return 0
+  fi
+  echo "FAIL: $name"
+  tail -40 "$LOG/$name.log"
+  return 1
+}
+
+cd "$WT" || fail "cannot enter worktree"
+
+run_step "cargo test --release" bash -c 'cd lila_engine/compiler && cargo test --release' || fail "cargo test --release failed"
+run_step "test_state_gate.sh" bash lila_engine/scripts/test_state_gate.sh || fail "test_state_gate.sh failed"
+run_step "freeze_goldens.sh --check" bash lila_engine/scripts/freeze_goldens.sh --check || fail "freeze_goldens.sh --check failed"
+run_step "$GATE_REL" bash "$GATE_REL" || fail "$GATE_REL failed"
+
+# 7. sabotage leg must make the gate fail.
+bash "$GATE_REL" --sabotage >"$LOG/sabotage.log" 2>&1
+SAB_RC=$?
+if [ "$SAB_RC" -eq 0 ]; then
+  echo "FAIL: $GATE_REL --sabotage exited 0 (the sabotage leg did not fail the gate)"
+  tail -20 "$LOG/sabotage.log"
+  fail "sabotage leg is vacuous"
+fi
+if [ "$SAB_RC" -eq 2 ] || [ "$SAB_RC" -eq 126 ] || [ "$SAB_RC" -eq 127 ]; then
+  echo "FAIL: $GATE_REL --sabotage exited $SAB_RC (setup or usage error, not a gate failure)"
+  tail -20 "$LOG/sabotage.log"
+  fail "sabotage leg did not run"
+fi
+if ! grep -Eiq 'sabotage' "$LOG/sabotage.log"; then
+  echo "FAIL: $GATE_REL --sabotage output does not show the sabotage landed"
+  tail -20 "$LOG/sabotage.log"
+  fail "sabotage output has no proof marker"
+fi
+echo "PASS: $GATE_REL --sabotage exits non-zero (rc=$SAB_RC, sabotage landed)"
+
+echo "ACCEPT OK: $BRANCH passed every check against $BASE ($HEAD_SHA)"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "dry run: origin/main not changed"
+  exit 0
+fi
+
+git push origin "$HEAD_SHA:refs/heads/main" || fail "fast-forward push to main failed; nothing changed on main"
+echo "ACCEPT DONE: origin/main now at $HEAD_SHA"
+echo "Next: mark the slice [x] in BACKLOG.md, remove its row in COORDINATION.md, delete the branch."
