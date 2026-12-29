@@ -46,7 +46,7 @@ the named slice.
 - [x] V3 — ARM64 FPCR audit in `fpenv.zig` vs MXCSR `0x1F80`; QEMU/CI ARM64 leg; canonical NaN on ARM64; gate script or cross-build ready if QEMU cannot be installed (name the hardware run as not verified). Day 2.
 - [x] O3 — `.lilacache/` content-hash cache for wav fit, glTF, NavMesh and WGSL validate; benchmark on a multi-asset scene; bit-identical vs clean build. Day 3. Merged `131619c`.
 - [x] C4 — headless VS Code extension tests for the LSP features from D1a. Day 4. (blocked: D1a) Merged `7f6a076`.
-- [ ] C5 — native WebGPU backend leg with a real browser run; parity hash against the WebGL path. Day 4.
+- [x] C5 — native WebGPU backend leg with a real browser run; parity hash against the WebGL path. Day 4. Merged `faa164c`.
 - [x] C6 — cross-platform worker pool for the gate battery; one command, per-gate timings, machine-readable summary. Day 5.
 - [ ] C7 — world streaming: chunk load/unload with bounded memory; gate with load-order independence. Day 5.
 - [ ] C8 — zero-config multiplayer SDK: local discovery, state sync, deterministic replay; two-process gate. Day 6.
