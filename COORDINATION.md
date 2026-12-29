@@ -16,4 +16,5 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
+| C5 | agent/C5 | Agent-C | IN_PROGRESS | lila_engine/web/, lila_engine/scripts/test_C5_webgpu.sh, lila_engine/scripts/c5_*, lila_engine/docs/WEBGPU_C5.md, lila_engine/WORKLOG.md, BACKLOG.md |
 
