@@ -16,4 +16,3 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
-| A9 | agent/A9 | Agent-A | IN_PROGRESS | COORDINATION.md, BACKLOG.md, .gitignore, lila_engine/scripts/test_export.sh, lila_engine/WORKLOG.md |
