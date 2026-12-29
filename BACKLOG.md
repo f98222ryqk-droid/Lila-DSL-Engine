@@ -19,14 +19,14 @@ the named slice.
 - [x] A0 — control plane bootstrap: `AGENTS.md`, `COORDINATION.md`, `BACKLOG.md`, `lila_engine/scripts/agent_accept.sh`. Day 1. Merged `e5b96fb`.
 - [x] F6 — dd as source-level function parameters and returns; single-rounded `fmaDD` (Dekker/Veltkamp or TwoProd+TwoSum); 20,000-case mpmath 110-digit oracle; 3-backend differential; `--sabotage` leg. Day 1. Merged `d2f87fd`.
 - [x] F6b — direct `i64(fixed)` conversion (truncating Q24.8 to i64, Q32.32 to i64); keep the v54 rule that `i64(1.5)` rejects; gate with `--sabotage`. Day 1. Merged `9116da8`.
-- [ ] F6c — direct dd ↔ Q32.32 conversions; decided: later slice, logged as unsupported until then. Day 3 (optional).
+- [x] F6c — direct dd ↔ Q32.32 conversions; decided: later slice, logged as unsupported until then. Day 3 (optional). Merged `a477c27`.
 - [x] O1 — profile the 14.2 MB AOT Wasm; dead-strip unused subsystems (ddmath, Vorbis, Opus, phys3d, NavMesh, unused MATH_EXT); dedupe bridge glue; lock a lower ceiling with 100% parity. Day 3. Merged `dd1c125`.
 - [x] O2 — wire forge packing and `--soul-opt` into `lilac export`; browser test with assets, audio and frame hashes. Day 3. (blocked: O1) Merged `e856a1b`
 - [x] D1a — LSP: nested symbols, cross-file definition, hover types, completion; expand `test_lsp.sh`. Day 4. (editor tests: Lane C C4) Merged `22bdb5a`
 - [x] D2a — Lua dynamic strings in a bounded OutArena pool plus stdlib edge cases; dedicated gate. Day 4. Merged `178b28a`
 - [x] A7 — C# and Lua interop in one program; importer parity check for glTF/OBJ; gate. Day 4. Merged `3701827`.
 - [x] A8 — frontend check: AI-directed code generation path uses the same verifier and gates; record any gap as a new slice. Day 4. Merged `7a794ee`.
-- [ ] D1b — nested Lua function child symbols in `lilac lsp` document symbols (D1a gap found by C4); gate update; docs.
+- [x] D1b — nested Lua function child symbols in `lilac lsp` document symbols (D1a gap found by C4); gate update; docs. Merged `dd27f4b`.
 
 ## Lane B — Agent B
 
@@ -39,7 +39,7 @@ the named slice.
 - [x] B7 — animation: skeletal blend and skinning parity gate. Day 4.
 - [x] B8 — Lane B final battery: all B gates green, no golden drift, Wasm size on/off. Jan 4. Merged `b4eda40`.
 - [x] B9 — Lane B verification hardening: Chromium WebGPU leg for the four WGSL twins, B1 sabotage exit convention (AGENTS.md 3.2), exact B4 lit check, comment fixes. Day 1. Merged `ad6d8a9`.
-- [ ] B10 — second-driver gate on Mesa lavapipe 25 for the four WGSL twins and fix the PBR bit-for-bit comments (issue #12). Day 1.
+- [x] B10 — second-driver gate on Mesa lavapipe 25 for the four WGSL twins and fix the PBR bit-for-bit comments (issue #12). Day 1. Merged `66f4171` (PR #13).
 
 ## Lane C — Agent C
 

@@ -3995,3 +3995,117 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
 - **NOT VERIFIED**: no Wasm ABI export for configuring the stream, no renderer
   draw of chunk content, no rollback/rewind of stream state, no compiler/forge
   `CHNK`/`LWCH` producer, only the 8 x 8 fixture world.
+
+## 2026-12-29 — B10 second-driver gate on Mesa lavapipe 25 (Agent-B)
+
+- **What**: second software Vulkan driver leg for the four WGSL twins plus
+  four fixes to PBR comments that wrongly claimed bit-for-bit parity. Mesa
+  lavapipe 25.0.7-2~bpo12+1 installed into `build/lavapipe` by
+  `scripts/install_lavapipe.sh` with no apt; ICD file `lvp25_icd.json`. Docs
+  `docs/B10_SECOND_DRIVER.md`.
+- **Gate**: `scripts/test_B10.sh` clean 10 checks / 0 fail (b1 diff=70 ulp_max=2
+  hash 0x88BB11A8571A3334; b2 diff=0 0x53BAC6B07E3311BD; b4 diff=411
+  ulp_max=84 rel_max=5.139e-6 0xC9BEEA3BBFF54A14; b5 diff=0
+  0x9420DDE60E05DDF4). Bounds: b1 <=8 ULP, b2/b5 exact, b4 <=512 ULP and rel
+  <=1e-4. `--sabotage` exit 1 (b4 diff=2920 ulp_max=14131 rel_max=1.147e-3).
+  `test_B1.sh` 1/0, `test_B4.sh` 6/0.
+- **Battery re-verified by Agent A on the merge**: `cargo test --release` 464
+  lib + 195 bin pass, 2 ignored; `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN;
+  `freeze_goldens.sh --check` 124 files zero drift.
+- **NOT VERIFIED**: real GPU hardware. Only SwiftShader Vulkan and Mesa
+  lavapipe 25 were run, and the B1/B4 numbers stay driver-specific.
+
+## 2026-12-29 — D1b nested Lua function child symbols in lilac lsp (Agent-A)
+
+- **What**: `compiler/src/lsp.rs` — AST-driven Lua function metadata
+  (`lua_collect_metas`) gives every `FuncDef` one symbol with lexical parent:
+  top-level/local/nested declarations, local closures, table and nested-table
+  field functions, local-to-table-field aliases (one symbol, no duplicate),
+  factories (named local child + `<anonymous>@line:col` inline return), kind
+  12, declaration/keyword-to-matching-`end` ranges, token selection ranges.
+  `lua_hover_value` resolves nested/local/table/module functions by symbol
+  name; `lua_scope_locals` no longer overrides `local f = function` with an
+  `unknown` local; completion skips anonymous placeholders. Old top-level
+  symbols/ranges and all old gate assertions are unchanged.
+- **Gate**: `LSP_GATE PASS=57 FAIL=0` (38 client assertions = old 30 + D1b 8);
+  normal mode adds sabotage leg `nested_function_parent_link`
+  (`SABOTAGE_LSP_NESTED_PARENT_LANDED` drops Lua parent links, builds, gate
+  goes red); `--sabotage` proves old hover-type fault then the new nested
+  parent fault, restores real source/binary, exits 107. Fixtures assert real
+  front-end diagnostics for unsupported Lua subset shapes (`return add` /
+  module `return module` -> `E_LUA_UNSUPPORTED_RETURN`; per-file caller ->
+  `E_LUA_UNDEFINED`) without hiding them.
+- **Battery**: `cargo test --release`; `test_state_gate.sh` 90/90 + 9/9;
+  `test_fp_rules.sh`; `render_gate.sh --strict`; `freeze_goldens.sh --check`;
+  `test_lsp.sh` clean + `--sabotage`; `test_D2a_lua_strings.sh`;
+  `test_A7_interop.sh` — all green (see slice report for exact counts).
+- **NOT VERIFIED**: markdown hovers, semantic tokens, real VS Code keyboard
+  use; no editor UI session; Lua cross-file diagnostics remain per-file.
+
+# F6c — direct dd ↔ Q32.32 conversions
+
+- **Source surface**: two new builtins keep the existing raw-i64 Q32.32
+  convention (no Q32.32 source type exists; F6b already logged that):
+  `q32_to_dd(raw: i64) -> dd` (exact Q32.32 -> dd) and
+  `q32_from_dd(x: dd) -> i64` (dd -> Q32.32, single-step truncation toward
+  zero). Existing casts (`dd(i64)`, `i64(dd)`, `q32_*`) are unchanged; no old
+  cart changes bits. `i64(1.5)` v54 rejection still passes.
+- **Opcodes**: Lane A window next free values after F6b `0xFE23`:
+  `DD_FROM_Q32 = 0xFE24` (65060) and `Q32_FROM_DD = 0xFE25` (65061), both
+  `form = [none,none,none]`, `tier = all` in `spec/render_spec.toml`.
+  `cargo build --release` regenerated Rust/Zig ids, registries, gates and host
+  ABI; no generated file hand-edited. F5b id-74, F5c ids 75..80, F6
+  0xFE20..0xFE23 pins unchanged (asserted).
+- **Semantics / rounding**: Q32.32 -> dd splits raw magnitude into exact
+  32-bit halves, scales lo by exact 2^-32, combines with exact twoSum; bit
+  exact canonical for all raw i64 inputs (`i64::MIN` -> (-2^31,+0)), no f32 or
+  i64 value intermediate. dd -> Q32.32 uses truncation toward zero (chosen
+  to match F6b/F5c Q32.32 `q32_to_i64` and dd.toI64 truncation convention,
+  not RNE): canon input, exact range check [-2^31, 2^31) (`-2^31` accepted ->
+  i64 min, `+2^31` rejected), scale hi/lo by exact 2^32, split integer/fraction
+  pieces, exact twoSum of fractional remainders, one floor/ceil adjustment
+  from full hi+lo; never rounds hi alone or via f32.
+- **Out-of-range policy**: conservative reject, no wrap/saturation.
+  Compile-time out-of-range dd literals (and unary minus) fail with
+  `q32_from_dd() out of range: dd must be in [-2147483648, 2147483648)
+  (Q32.32 truncation range)`. Runtime non-literal/NaN/Inf/out-of-range dd
+  returns null from `dd.toQ32`; VM and AOT bridge panic with
+  `q32_from_dd: dd value out of Q32.32 range [-2147483648, 2147483648)`
+  (VM runner rc=134), same shared leaf for C/LLVM.
+- **Integration**: `ddmath.fromQ32/toQ32`, `f3_eval` oracle exports
+  `f3_q32_to_dd/f3_dd_to_q32`, `core.zig` constants/opName, VM dispatch
+  guarded by `DD_KERNELS`, bridge leaves `lila_dd_from_q32/lila_q32_from_dd`
+  + header + export table, checker/codegen builtins, C old_stmt fallback
+  snippets (no vreg, like DD_FMA), LLVM arms + declarations. LILA-SSA stays
+  f32 by default; dd/Q32.32 remain explicit; shader boundary rounds to f32 as
+  before.
+- **Fixtures/gate**: `tests/dd/f6c_probe.lila` (12 corners),
+  `tests/dd/f6c_oracle.lila` (20,000 cases x 3 dd lines + counter, state
+  `acc`), `tests/dd/f6c_reject_{pos,neg,runtime}.lila`,
+  `tests/dd/f6c_oracle.py`, `scripts/test_F6c_dd_fixed.sh`.
+  Native oracle over 231,771 full-sign/range raw inputs (dense low range,
+  power-of-two ±3, 32-bit-half patterns, 100k LCG) has raw_mismatches=0,
+  noncanonical=0; 75,009 dd->Q32.32 fractional/boundary/reject cases have
+  d2q_mismatches=0, reject_mismatches=0, lo_matters_cases=30,973 (>0).
+  Compile-out-of-range literals rc=1 with clear message; runtime reject VM
+  rc=134 with clear message; probe 12/12 corners 0 mismatches. Source oracle
+  60,001 lines/run on VM, C interp+AOT, LLVM interp+AOT: 0 mismatches;
+  run_diff `C:OK LLVM:OK PASS 1 FAIL 0`; Wasm fresh build runs the 20k cart
+  with ABI hash `0x27BD8DBEC217ED0B` equal to VM. Wasm size with vs without
+  F6c dispatch arms: 1,189,514 vs 1,188,627 B, delta +887 B; default
+  DD_KERNELS=false engine Wasm before/after 1,180,816 -> 1,181,666 B (+850 B).
+  `--sabotage` drops the lo term (`ls=0`), marker lands, native oracle reports
+  mismatches=21,871 (raw_mismatches=20,034, d2q_mismatches=1,837), oracle rc=1,
+  gate exits rc=1.
+- **Gates**: `cargo test --release` 464 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN (8/8 tests, 26/26 mosaic);
+  `freeze_goldens.sh --check` 124 files zero drift; `test_F6c_dd_fixed.sh`
+  rc=0 and `--sabotage` rc=1.
+- **NOT VERIFIED**: ARM64 execution; exhaustive 2^64 raw sweep (impossible;
+  exact construction + 231,771 sweep instead); arbitrary non-canonical dd
+  inputs for dd->Q32.32 (canon handled, not exhaustively fuzzed); separate
+  AOT abort subprocess for out-of-range (VM leg executed; AOT uses same panic
+  leaf); Wasm stdout (dd.print no-op, hash parity + execution only); no
+  Q32.32 source type, no dd arrays/entity fields, no RNE mode added.
