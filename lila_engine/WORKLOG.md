@@ -1,3 +1,62 @@
+## C9 claim — editor UI state after C4 and C5 (2026-12-29, Agent-C)
+
+### `web/editor.html` today
+
+- Topbar: sample selector (`hello pulse`, `bouncer`, `starfield (vec4 pools)`,
+  `voidrunner (the game)`), `run` (compile + hot-swap/cold boot), `auto`, `pause`,
+  `step`, `reset`, `save state`, `load state`, speed selector, `png`, `open`
+  (one `.lila`/`.txt` source via hidden `#file`), `save` (source download),
+  `.libyte` download, `share`, `ref`, status. The source editor has syntax
+  highlighting, autocomplete, find bar, clickable error lines, and a console.
+- Left: `#left` source editor + console. Right stage: `canvas#screen`
+  (Canvas2D fallback), `canvas#screenGL` (WebGL2 stream renderer), `canvas#pakcv`
+  (pak tab WebGL2 viewport), hidden `#gateout`, HUD (frame/fps/ents/verts/dropped/
+  denied/underrun), key chips, sparkline.
+- Inspector tabs: `watch`, `entities`, `pools`, `sprites`, `pak` — all real
+  panels reading live memory/exports; `pak` loads a `.lilapak` and draws the 3D
+  viewport; `watch/entities/pools` decode the engine memory map; `sprites` draws
+  sprite thumbnails. `#tabs` is driven by one click loop and `refreshPanels`.
+- Normal boot: `glInit()` WebGL2 stream renderer if available, otherwise the
+  Canvas2D flat-color fallback. Normal editor has no project concept beyond one
+  `.lila` source; open/save work on one file; no explicit build-only button, no
+  frame-preview panel with state hash, and no backend selector. The stage canvas
+  is the only frame preview.
+- WebGPU path today (C5): `gpuInit()` + `renderStreamGPU()` + WGSL shaders exist
+  in `editor.html`, but are **gate-only** and offscreen: `?gate=...&c5=1&suite=1`
+  (or single `&c5=1`) runs the C5 parity suite/gate through `runC5Suite()` /
+  `runC5Gate()`, which boots the real engine, renders the same stream on WebGL2
+  and WebGPU, and reads both frames. Normal editor boot never calls
+  `gpuInit()`/`renderStreamGPU()` and keeps WebGL2. C5 pins 7 configs with 1 LSB
+  pixel tolerance; docs/WEBGPU_C5.md says editor UI backend selection is not
+  covered by C5.
+- `web/editor_app.html` (Slice 3c/3d): separate static Mosaic editor shell —
+  `canvas#viewport` (Mosaic obox viewport through `editor_host.js` /
+  `lila_present_frame`), `canvas#panel` (64x48 LILA UI frame), time-travel bar
+  (`lila_timetravel_*`), material preview controls, scene TOML textarea + copy;
+  real in Node synthetic-DOM tests (`editor_app_test.mjs` 20/20,
+  `editor_gizmo_test.mjs` 14/14).
+
+### VS Code extension after C4
+
+- `editors/vscode-lila/` is plain CommonJS `extension.js` (no npm deps/build):
+  spawns `lilac lsp --stdio`, forwards JSON-RPC, registers documentSymbol
+  (nested children mapped), definition, hover, completion providers for
+  `.lila`/`.lua`, and command `lila.restartServer`; `package.json` contributes
+  languages, TextMate grammar, `lila.lilacPath` setting, restart command.
+- C4 (`7f6a076`) added hover/completion/nested-symbol mapping and the headless
+  test `scripts/test_C4_vscode_lsp.sh` (28/0) with a mocked `vscode` module and
+  the real `lilac lsp` process. No webview, no editor UI panels; real VS Code
+  extension host was NOT run (missing Electron GUI libraries/Xvfb).
+- C5 (`faa164c`) added the browser WebGPU parity leg and its docs; it did not
+  change the editor's normal renderer selection.
+
+## C9 claim decisions (2026-12-29, Agent-C)
+
+- C9 stays in `web/editor.html` and must not alter the gate path
+  `?gate=...&c5=1&suite=1`; normal boot stays WebGL2 unless the user picks
+  WebGPU.
+- Carry-forward C8b row added to `BACKLOG.md`; C8b is not started.
+
 # Slice C8 — transport-agnostic multiplayer core + in-process reference transport (2026-12-29, Agent-C)
 
 ## What exists today for networking (survey)
