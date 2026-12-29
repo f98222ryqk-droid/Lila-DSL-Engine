@@ -17,3 +17,4 @@ Claim format (one row, same fields everywhere):
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
 | C7b | agent/C7b | Agent-C | IN_PROGRESS | lila_engine/runtime/src/world_stream.zig, lila_engine/runtime/src/world_stream_fixture.zig, lila_engine/runtime/src/probe_world_stream.zig, lila_engine/runtime/src/asset.zig, lila_engine/runtime/src/engine.zig, lila_engine/scripts/test_C7b_stream_wire.sh, lila_engine/docs/WORLD_STREAM_C7B.md, lila_engine/WORKLOG.md, lila_engine/BACKLOG.md |
+| D1b | agent/D1b | Agent-A | IN_PROGRESS | lila_engine/compiler/src/lsp.rs, lila_engine/scripts/test_lsp.sh, lila_engine/docs/LSP_D1B.md |
