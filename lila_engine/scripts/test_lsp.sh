@@ -11,17 +11,32 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/lsp_gate.XXXXXX")"
 PASS=0
 FAIL=0
 
+# The sabotage legs patch compiler/src/lsp.rs in place. Serialize this gate
+# and always restore the source, even on a signal, so a timeout or a second
+# parallel run can never leave the tree patched or compile a half-patched
+# source.
+mkdir -p "$ROOT/compiler/target"
+LOCK="$ROOT/compiler/target/.lila_lsp_gate.lock"
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOCK" || true
+  if ! flock -w 900 9; then
+    echo "LSP_GATE FAIL=1 (another test_lsp.sh holds $LOCK)"
+    exit 1
+  fi
+fi
+
 ok() { PASS=$((PASS + 1)); echo "PASS: $*"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL: $*"; }
 
 cleanup() {
   if [ -f "$TMP/lsp.rs.orig" ]; then
-    cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"
+    cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs" 2>/dev/null || true
     rm -f "$TMP/lsp.rs.orig"
   fi
   rm -rf "$TMP"
 }
 trap cleanup EXIT
+trap 'cleanup; exit 130' INT TERM HUP
 
 export PATH="$HOME/.cargo/bin:$PATH"
 export TMPDIR="${TMPDIR:-/tmp}"
@@ -29,7 +44,7 @@ export TMPDIR="${TMPDIR:-/tmp}"
 # ---------------------------------------------------------------------------
 # 1. Build the real compiler binary.
 # ---------------------------------------------------------------------------
-if cargo build --release --manifest-path "$ROOT/compiler/Cargo.toml" >"$TMP/build_real.log" 2>&1; then
+if timeout 420 cargo build --release --manifest-path "$ROOT/compiler/Cargo.toml" >"$TMP/build_real.log" 2>&1; then
   ok "cargo build --release (real lilac)"
 else
   bad "cargo build --release failed: $(tail -5 "$TMP/build_real.log")"
@@ -47,8 +62,17 @@ fi
 # ---------------------------------------------------------------------------
 cat >"$TMP/lsp_client.py" <<'PY'
 import json
+import select
 import subprocess
 import sys
+
+IO_TIMEOUT = 20.0
+
+
+def wait_readable(stream):
+    r, _, _ = select.select([stream], [], [], IO_TIMEOUT)
+    if not r:
+        raise TimeoutError("LSP server sent no data within %.0fs" % IO_TIMEOUT)
 
 LILAC = sys.argv[1]
 
@@ -64,6 +88,7 @@ class Client:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            bufsize=0,
         )
 
     def send_raw(self, data):
@@ -79,6 +104,7 @@ class Client:
     def recv(self):
         hdr = b""
         while not hdr.endswith(b"\r\n\r\n"):
+            wait_readable(self.p.stdout)
             c = self.p.stdout.read(1)
             if not c:
                 raise RuntimeError("EOF before response header")
@@ -93,6 +119,7 @@ class Client:
             raise RuntimeError("response header has no Content-Length")
         data = b""
         while len(data) < n:
+            wait_readable(self.p.stdout)
             chunk = self.p.stdout.read(n - len(data))
             if not chunk:
                 raise RuntimeError("EOF inside response body")
@@ -345,7 +372,7 @@ fi
 # ---------------------------------------------------------------------------
 # 4. Real binary transcript gate.
 # ---------------------------------------------------------------------------
-if python3 "$TMP/lsp_client.py" "$LILAC" >"$TMP/green.log" 2>&1; then
+if timeout 90 python3 "$TMP/lsp_client.py" "$LILAC" >"$TMP/green.log" 2>&1; then
   n=$(grep -c '^ok: ' "$TMP/green.log" || true)
   PASS=$((PASS + n))
   echo "PASS: real lilac lsp transcript ($n client assertions)"
@@ -377,7 +404,7 @@ PY
   else
     bad "sabotage $name: patch did NOT land in compiler/src/lsp.rs"
   fi
-  if cargo build --release --manifest-path "$ROOT/compiler/Cargo.toml" >"$TMP/build_$name.log" 2>&1; then
+  if timeout 420 cargo build --release --manifest-path "$ROOT/compiler/Cargo.toml" >"$TMP/build_$name.log" 2>&1; then
     cp "$LILAC" "$TMP/lilac_$name"
     ok "sabotage $name: sabotaged binary built"
   else
@@ -385,7 +412,7 @@ PY
   fi
   cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"
   if [ -x "$TMP/lilac_$name" ]; then
-    if python3 "$TMP/lsp_client.py" "$TMP/lilac_$name" >"$TMP/sab_$name.log" 2>&1; then
+    if timeout 90 python3 "$TMP/lsp_client.py" "$TMP/lilac_$name" >"$TMP/sab_$name.log" 2>&1; then
       bad "sabotage $name: gate stayed GREEN (required red)"
     else
       ok "sabotage $name: gate went RED as required ($(tail -1 "$TMP/sab_$name.log"))"
@@ -412,7 +439,7 @@ run_sabotage "document_symbol_empty" "SABOTAGE_LSP_SYMS_EMPTY_LANDED" \
 # Restore the real source and rebuild the real binary (not left sabotaged).
 cp "$TMP/lsp.rs.orig" "$ROOT/compiler/src/lsp.rs"
 rm -f "$TMP/lsp.rs.orig"
-if cargo build --release --manifest-path "$ROOT/compiler/Cargo.toml" >"$TMP/build_real2.log" 2>&1; then
+if timeout 420 cargo build --release --manifest-path "$ROOT/compiler/Cargo.toml" >"$TMP/build_real2.log" 2>&1; then
   ok "real source restored and real binary rebuilt"
 else
   bad "final real binary rebuild failed: $(tail -5 "$TMP/build_real2.log")"
