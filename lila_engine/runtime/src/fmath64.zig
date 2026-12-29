@@ -20,6 +20,10 @@ const trig = @import("fmath64_trig.zig");
 const invtrig = @import("fmath64_invtrig.zig");
 const explog = @import("fmath64_explog.zig");
 const misc = @import("fmath64_misc.zig");
+const k32trig = @import("fmath32_trig.zig");
+const k32inv = @import("fmath32_invtrig.zig");
+const k32exp = @import("fmath32_explog.zig");
+const k32misc = @import("fmath32_misc.zig");
 const fb = @import("fmath_fallback.zig");
 
 pub const NAN64: u64 = 0x7FF8_0000_0000_0000;
@@ -101,6 +105,18 @@ fn f2_32(comptime kernel: fn (u64, u64) u64, comptime fallback: fn (u32, u32) u3
     if (comptime !cfg.F2_KERNELS) return fallback(a, b);
     return f64ToF32Bits(canon64(kernel(f32ToF64Bits(a), f32ToF64Bits(b))));
 }
+inline fn canon32(b: u32) u32 {
+    if ((b & 0x7F80_0000) == 0x7F80_0000 and (b & 0x007F_FFFF) != 0) return NAN32;
+    return b;
+}
+fn k1_32(comptime kernel: fn (u32) u32, comptime fallback: fn (u32) u32, a: u32) u32 {
+    if (comptime !cfg.F2_KERNELS) return fallback(a);
+    return canon32(kernel(a));
+}
+fn k2_32(comptime kernel: fn (u32, u32) u32, comptime fallback: fn (u32, u32) u32, a: u32, b: u32) u32 {
+    if (comptime !cfg.F2_KERNELS) return fallback(a, b);
+    return canon32(kernel(a, b));
+}
 
 // ---- f64 raw-bit kernels ------------------------------------------------
 
@@ -124,23 +140,23 @@ pub fn f64_fmod(x: u64, y: u64) u64 { return f2b(misc.fmodF64, fb.fmodF64, x, y)
 
 // ---- f32 raw-bit kernels (shared f64 body + exact RNE narrowing) --------
 
-pub fn f32_sin(a: u32) u32 { return f1_32(trig.sinF64, fb.sinF32, a); }
-pub fn f32_cos(a: u32) u32 { return f1_32(trig.cosF64, fb.cosF32, a); }
-pub fn f32_tan(a: u32) u32 { return f1_32(trig.tanF64, fb.tanF32, a); }
-pub fn f32_asin(a: u32) u32 { return f1_32(invtrig.asinF64, fb.asinF32, a); }
-pub fn f32_acos(a: u32) u32 { return f1_32(invtrig.acosF64, fb.acosF32, a); }
-pub fn f32_atan2(y: u32, x: u32) u32 { return f2_32(invtrig.atan2F64, fb.atan2F32, y, x); }
-pub fn f32_exp(a: u32) u32 { return f1_32(explog.expF64, fb.expF32, a); }
-pub fn f32_exp2(a: u32) u32 { return f1_32(explog.exp2F64, fb.exp2F32, a); }
-pub fn f32_log(a: u32) u32 { return f1_32(explog.logF64, fb.logF32, a); }
-pub fn f32_log2(a: u32) u32 { return f1_32(explog.log2F64, fb.log2F32, a); }
-pub fn f32_pow(x: u32, y: u32) u32 { return f2_32(explog.powF64, fb.powF32, x, y); }
-pub fn f32_sinh(a: u32) u32 { return f1_32(explog.sinhF64, fb.sinhF32, a); }
-pub fn f32_cosh(a: u32) u32 { return f1_32(explog.coshF64, fb.coshF32, a); }
-pub fn f32_tanh(a: u32) u32 { return f1_32(explog.tanhF64, fb.tanhF32, a); }
-pub fn f32_hypot(x: u32, y: u32) u32 { return f2_32(misc.hypotF64, fb.hypotF32, x, y); }
-pub fn f32_cbrt(a: u32) u32 { return f1_32(misc.cbrtF64, fb.cbrtF32, a); }
-pub fn f32_fmod(x: u32, y: u32) u32 { return f2_32(misc.fmodF64, fb.fmodF32, x, y); }
+pub fn f32_sin(a: u32) u32 { return k1_32(k32trig.sinF32, fb.sinF32, a); }
+pub fn f32_cos(a: u32) u32 { return k1_32(k32trig.cosF32, fb.cosF32, a); }
+pub fn f32_tan(a: u32) u32 { return k1_32(k32trig.tanF32, fb.tanF32, a); }
+pub fn f32_asin(a: u32) u32 { return k1_32(k32inv.asinF32, fb.asinF32, a); }
+pub fn f32_acos(a: u32) u32 { return k1_32(k32inv.acosF32, fb.acosF32, a); }
+pub fn f32_atan2(y: u32, x: u32) u32 { return k2_32(k32inv.atan2F32, fb.atan2F32, y, x); }
+pub fn f32_exp(a: u32) u32 { return k1_32(k32exp.expF32, fb.expF32, a); }
+pub fn f32_exp2(a: u32) u32 { return k1_32(k32exp.exp2F32, fb.exp2F32, a); }
+pub fn f32_log(a: u32) u32 { return k1_32(k32exp.logF32, fb.logF32, a); }
+pub fn f32_log2(a: u32) u32 { return k1_32(k32exp.log2F32, fb.log2F32, a); }
+pub fn f32_pow(x: u32, y: u32) u32 { return k2_32(k32exp.powF32, fb.powF32, x, y); }
+pub fn f32_sinh(a: u32) u32 { return k1_32(k32exp.sinhF32, fb.sinhF32, a); }
+pub fn f32_cosh(a: u32) u32 { return k1_32(k32exp.coshF32, fb.coshF32, a); }
+pub fn f32_tanh(a: u32) u32 { return k1_32(k32exp.tanhF32, fb.tanhF32, a); }
+pub fn f32_hypot(x: u32, y: u32) u32 { return k2_32(k32misc.hypotF32, fb.hypotF32, x, y); }
+pub fn f32_cbrt(a: u32) u32 { return k1_32(k32misc.cbrtF32, fb.cbrtF32, a); }
+pub fn f32_fmod(x: u32, y: u32) u32 { return k2_32(k32misc.fmodF32, fb.fmodF32, x, y); }
 
 test "fmath64: f32/f64 bit conversion and canonical NaN boundary" {
     try @import("std").testing.expectEqual(@as(u64, 0x3FF0_0000_0000_0000), f32ToF64Bits(0x3F80_0000));

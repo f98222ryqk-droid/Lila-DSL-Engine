@@ -1,3 +1,39 @@
+# F5a — native f32 kernels (F2b) + F4 gate re-runs
+
+- Job 1 (HEAD ecde168, before Job 2 edits): all five F4 gates re-run PASS:
+  test_fp_rules.sh, render_gate.sh --strict (mosaic 26/26), test_fp_native.sh
+  (4,000,000 comparisons 0 mismatches, 3/3 sabotage, 90/90+9/9 goldens, AOT
+  C:OK LLVM:OK, FP_NATIVE on 1,173,527 / off 1,190,259 delta 16,732),
+  test_fmathex.sh (34/34, 5/5 sabotage, 0 non-fixed bit changes, VM==C==LLVM,
+  Wasm 680,000 0 mismatches), test_fmathex_speed.sh (on 434.2 / off 209.1 ms,
+  ratio 2.08x). No fixes needed.
+- Job 2: native f32 DF kernels in runtime/src/fmath32_{df,trig,invtrig,explog,misc}.zig;
+  ffast.fmaRaw32 added; fmath64.zig f32 entry points route to them behind
+  F2_KERNELS (fallback fb.*F32 off). f32 arithmetic/sqrt/comparisons stay
+  direct locked ffast hardware ops; no binary64 value/op in f32 kernels.
+- Accuracy: all 17 f32 rows <=0.5 ULP at 20,000 inputs/op (sin 0.499989, cos
+  0.499979, tan 0.499999, asin 0.499991, acos 0.499952, atan2 0.499976,
+  exp 0.499983, exp2 0.499999, log 0.499961, log2 0.499971, pow 0.500000
+  displayed over_0.5=0, sinh 0.499988, cosh 0.499995, tanh 0.499979,
+  hypot 0.499901, cbrt 0.499992, fmod 0); 34/34 rows <=0.5 ULP. Bit fixture:
+  all 17 f32 rows 0 bits changed vs f64 route; f64 fixed rows unchanged from
+  F4 (526+4747+3027+1091=9391 total_changed), rows=34 BITS_CHECK_OK.
+- Speed: on/off ratio 3.48x (on 327.6 ms, off 94.2 ms, delta +241.6 ms; above
+  3.0x target, below 4.0x fail bar, noisy VM). Per-op f32-vs-f64 medians and
+  ratios: sin 78.88/89.90 ms 1.14x; cos 68.60/86.61 1.26x; exp 80.53/81.83
+  1.02x; log 65.33/68.96 1.06x; pow 76.00/104.89 1.38x (all 5 pair deltas
+  printed by gate). Sabotage loop in f32 expF32 landed -> rc=1
+  F32F64_SPEED_FAIL op=exp ratio=8.97x.
+- Wasm: F2 on 1,224,329 B / off 1,128,646 B delta +95,683 B; fresh SIMD build
+  refreshed web/lila.wasm + runtime/wasm.wasm (sha256 a905ad6d...); node
+  wasm_abi_test.mjs 241/0.
+- Gates current: cargo test --release 461 lib + 195 bin (2 ignored); state
+  90/90+9/9; fp_rules PASS; render ALL GREEN; fp_native PASS; fmathex PASS
+  (6/6 sabotage incl. new f32 PIO2_CHUNKS +1 bit MISMATCH f32); fmathex_speed
+  PASS (on/off + per-op pairs + sabotage); ddmath PASS 3/3; abi_v3 PASS 3/3
+  (15 checks). No golden drift. Unverified: ARM64 execution; full engine Wasm
+  .libyte cart execution in node/browser; shared-VM speed noise.
+
 # Slice 12a reset under the 3-strike rule
 
 Gate: `scripts/test_lights_shadow.sh` (lights half).

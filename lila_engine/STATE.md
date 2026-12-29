@@ -2,6 +2,76 @@
 
 **Project version: 1.0.0** — released 2026-12-15.
 
+## Run 2026-12-29 — F5a: native f32 arithmetic/transcendental kernels (F2b) + F4 gate re-runs
+
+- **Job 1 (re-run five F4 gates on HEAD `ecde168`, before Job 2 edits)**:
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN (mosaic 26/26);
+  `test_fp_native.sh` PASS (4,000,000 comparisons 0 mismatches, 3/3 sabotage
+  ftz/nan/swap, goldens 90/90 + 9/9, AOT C:OK LLVM:OK; FP_NATIVE on 1,173,527 B
+  / off 1,190,259 B delta 16,732); `test_fmathex.sh` PASS (34/34 <=0.5 ULP,
+  5/5 sabotage legs, 30/30 non-fixed rows 0 bit changes, VM==C AOT==LLVM AOT,
+  Wasm kernel 680,000 checks 0 mismatches, F2 on 1,173,527 B / off 1,128,646 B);
+  `test_fmathex_speed.sh` PASS (on 434.2 ms / off 209.1 ms, ratio 2.08x, noisy).
+  No Job 1 failure; no fix needed.
+- **Job 2 (native f32 kernels)**: added `runtime/src/fmath32_df.zig`
+  (double-float f32 base, ~48 bits; twoSum/quickTwoSum/twoProd via explicit
+  `ff.fmaRaw32`, add/sub/mul/div/divF/sqr/sqrt/roundI32/scalePow2/
+  dfScalePow2/scaleRound; all arithmetic locked f32 ops), `fmath32_trig.zig`
+  (sin/cos/tan: 4-chunk pi/2 reduction + 2048-bit Payne-Hanek for huge args),
+  `fmath32_invtrig.zig` (asin/acos/atan2: DF minimax polys, normalized-ratio
+  atan2 with exact tiny-ratio handling), `fmath32_explog.zig`
+  (exp/exp2/log/log2/pow/sinh/cosh/tanh: 16-entry exp and 32-entry log DF
+  tables + degree-7/atanh polys), `fmath32_misc.zig` (hypot scaled DF sqrt,
+  cbrt DF Newton, fmod exact integer remainder). `ffast.zig` added
+  `fmaRaw32` (FP_NATIVE-honouring; the only new `@mulAdd` site, in ffast).
+  `fmath64.zig` f32 entry points now call the native f32 kernels behind
+  `F2_KERNELS` (fallback `fb.*F32` when off); no binary64 value/op in any f32
+  kernel. f32 add/sub/mul/div/sqrt/eq/lt/le remain direct `ffast` locked f32
+  hardware ops (VM `OP_F32_*` and AOT bridge `lila_f32_*`); FP lock unchanged
+  (FTZ=0, DAZ=0, RNE; no x87, no `-ffast-math`, no implicit FMA).
+- **Accuracy (mpmath 20,000 inputs/op, edges included; f32 rows, real worst
+  ULP from `test_fmathex.sh`)**: sin 0.499989, cos 0.499979, tan 0.499999,
+  asin 0.499991, acos 0.499952, atan2 0.499976, exp 0.499983, exp2 0.499999,
+  log 0.499961, log2 0.499971, pow 0.500000 (displayed; over_0.5=0),
+  sinh 0.499988, cosh 0.499995, tanh 0.499979, hypot 0.499901, cbrt 0.499992,
+  fmod 0.000000. **34/34 rows <=0.5 ULP**; all f64 rows unchanged from F4
+  (0.499849..0.499995, fmod 0).
+- **Bit changes vs f64 route** (`fmathex_bits.py --enforce`, fixture 34 rows x
+  20,000): **all 17 f32 rows 0 changed bits**; only the four fixed f64 rows from
+  F4 changed (asin 526, acos 4747, atan2 3027, hypot 1091; total 9391), exactly
+  as before. No golden hash moved; no gate text assertion loosened.
+- **Speed** (`test_fmathex_speed.sh`, ReleaseSafe, shared noisy VM): existing
+  on/off bench on median 327.6 ms (298.0-409.0), off 94.2 ms (75.9-117.8),
+  pair-delta +241.6 ms, **ratio 3.48x** (target <=3.0x noted, fail bar 4.0x
+  passes). New per-op f32-vs-f64, 5 interleaved pairs each, all deltas printed:
+  sin f64 78.88 / f32 89.90 ms ratio 1.14x deltas [-4.70 +30.12 -3.40 +64.75
+  +12.23]; cos 68.60 / 86.61 ratio 1.26x [+1.14 +7.81 +21.00 +25.97 +15.92];
+  exp 80.53 / 81.83 ratio 1.02x [+9.72 +13.83 -20.00 +10.20 +5.30];
+  log 65.33 / 68.96 ratio 1.06x [+3.63 -19.01 -0.32 +5.91 +6.62];
+  pow 76.00 / 104.89 ratio 1.38x [+14.50 +19.16 +10.14 +34.96 +37.59].
+  Speed sabotage leg: 2k volatile loop in f32 `expF32` landed -> rc=1
+  `F32F64_SPEED_FAIL op=exp ratio=8.97x` (all 5 deltas +471.94..+668.60).
+- **Wasm size** (`wasm.zig` ReleaseSmall simd128): F2_KERNELS on 1,224,329 B,
+  off/std.math 1,128,646 B, delta +95,683 B; FP_NATIVE on 1,224,329 B / off
+  softfloat 1,244,789 B, delta 20,460 B. Fresh Wasm SIMD build refreshed
+  tracked twins `web/lila.wasm` and `runtime/wasm.wasm` = 1,224,329 B sha256
+  `a905ad6dfcf7701f84393e25c28d70a87fa7cc5837d5ee8d32f809f81cd3033b`;
+  `node scripts/wasm_abi_test.mjs` 241 passed / 0 failed.
+- **Gates (current tree)**: `cargo test --release` 461 lib + 195 bin pass
+  (2 ignored); `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh`
+  PASS; `render_gate.sh --strict` ALL GREEN (mosaic 26/26); `test_fp_native.sh`
+  PASS; `test_fmathex.sh` PASS (6/6 sabotage legs landed+rc=1: existing a-e plus
+  new f32 `PIO2_CHUNKS` top chunk +1 bit -> `MISMATCH f32`; 34/34 ULP; bit
+  fixture; VM==C AOT==LLVM AOT; Wasm kernel 680,000 checks 0 mismatches;
+  goldens 124 verified); `test_fmathex_speed.sh` PASS (on/off + f32-vs-f64
+  per-op pairs + speed sabotage landed+killed rc=1); `test_ddmath.sh` PASS
+  (3/3 sabotage); `test_abi_v3.sh` PASS 3/3 corruption legs (15 checks).
+  Golden hashes/snapshots unchanged (zero drift).
+- **NOT VERIFIED**: ARM64 runtime execution; full engine Wasm execution of a
+  `.libyte` cart in node/browser (kernel Wasm surface and `wasm_abi_test.mjs`
+  run; fresh engine wasm built and sized); speed numbers are noisy shared-VM
+  medians (interleaved pairs shown); no browser end-to-end run in this slice.
+
 ## Run 2026-12-28 — F2a: fast bit-exact transcendentals + 0.5 ULP f64 inverse/hypot
 
 - **Built**: kept the F2 IEEE-only kernel surface (no std.math/libm/@mulAdd outside
