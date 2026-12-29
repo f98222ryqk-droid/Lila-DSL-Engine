@@ -2772,3 +2772,17 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
 - **NOT VERIFIED**: the bloom halo itself is an input, not twinned here; one
   Style preset; no texture/FB path, no ARM64/discrete-GPU leg, no timing.
 
+## 2026-12-29 — B6 frustum culling + instancing batching (Agent B)
+
+- **What**: `runtime/src/batch.zig` (6-plane frustum, sphere cull with radius
+  margin, stable counting sort into one batch per kind) and
+  `runtime/src/probe_batch.zig` (1,088-instance scene, additive 96 x 64 splat
+  rasterizer, FNV frame hash, brute vs batched frames).
+- **Numbers**: 1,056 one-instance draws -> 3 batch draws; 204 culled, 884
+  kept; frame diff 0 bytes, both hashes `0x85AF02AABA454441`.
+- **Sabotage (gate exits 1)**: (a) margin `-r -> -r*0.1`: 533 frame bytes move;
+  (b) batch `counts[kind] / 2`: 4,192 frame bytes move.
+- **NOT VERIFIED**: one camera/fov/aspect/distribution; no depth or alpha
+  blend (parity rests on additive order-independence); no GPU leg or timing;
+  no real API draw submission.
+
