@@ -1,3 +1,24 @@
+# B2 — WGSL twin for the Mosaic terrain draw path
+
+- **Built**: `runtime/src/modal_mesh_terrain.wgsl` (compute entry `mt_main`)
+  runs the `hitTerrain` law of `modal_mesh.zig`: the conservative AABB reject,
+  two front-face Moller-Trumbore solves per cell, nearest t, miss -1. Every
+  step is mul/add/div/sqrt in the same order; this path has no sin/cos.
+  `modal_mesh.zig` gains `pub` on `Grid` and `hitTerrain` so the reference
+  calls the shipped code.
+- **Reference**: `runtime/src/probe_terrain_twin.zig` builds a deterministic
+  32 x 32 heightmap (cell 0.25, origin (0.5,-0.5,1.0), translation
+  (0.25,0.1,0.5)), 512 rays, and writes heights/grid/cases and the Zig words
+  (hit, t bits).
+- **Gate**: `scripts/test_B2.sh`; runner `tools/terrain_twin_wgsl.mjs` on Dawn /
+  SwiftShader, both buffers compared word for word.
+- **Measured**: `TERRAIN TWIN diff=0 words=1024 hits=106`. `--sabotage` catches
+  both faults: the WGSL cell step on z gives diff 68; the shipped Zig cell step
+  gives diff 68 (so the reference is `modal_mesh.hitTerrain` itself).
+- **Not verified**: no `@Vector(8,f32)` SIMD kernel exists for this path; the
+  device is SwiftShader, not a real GPU. The twin covers `hitTerrain` only, not
+  the per-cell shading normal that render() recomputes from the hit cell.
+
 # B1 — WGSL twin for the Mosaic mesh draw path
 
 - **Built**: `runtime/src/modal_mesh_twin.wgsl` runs the DRAWQ_TMESH law of
