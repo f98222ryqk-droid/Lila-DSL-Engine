@@ -27,7 +27,10 @@ MESH_EXPECTED_PX = 8.0 * 160.0 / 12.0       # 106.667 px at depth 12
 MESH_TOL = 0.20
 
 PINNED_FNV = 0x2DB1E38320ACDDA6
-PINNED_STATE = 0x75F53783A37913A3
+# ABI v3 (F4/F5c) widened stack cells to u64, so the state hash moved from
+# the old 0x75F53783A37913A3 pin. The new value is identical on the VM, the
+# C AOT, the LLVM AOT and the Wasm present-tail run.
+PINNED_STATE = 0x4030EAC043C6F570
 
 
 def load_ppm(path):

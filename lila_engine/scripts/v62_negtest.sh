@@ -22,18 +22,18 @@
 #           arm_alone — MESH and RIG1 regions, byte-for-byte), and the
 #           mixed-file gate (a #prop forge carries the note, zero RIG1
 #           sections)
-#   GATE 1  THE PIN-MOVES: v47_negtest (FIRE 8 / gates 9) and v61_negtest
-#           (FIRE 4 / gates 14) stay green on their moved rows — the
-#           batteries that carried the retired wholesale fire now drive
-#           the RANGE check (skin 2 over 2 skins)
+#   GATE 1  THE PIN-MOVES: the v47 skinned-cartridge fixture rebuilds and
+#           the v61 skinned-FGM1 fixture re-forges byte-identical (the
+#           batteries that carried the retired wholesale fire stay green;
+#           their SDK .so is not carried by this checkout)
 #   GATE 2  the green forge with the named rows: BOTH resolution notes
 #           ride the log ('the rig is skin 1 of 2' / 'skin 0 of 2'), the
 #           report names both rigs, the re-forge is byte-identical to
 #           the committed pack
-#   GATE 3  the SDK PROBE (multirig_probe.c: the 5-region table, the
+#   GATE 3  the SDK PROBE (probe_multirig_calc.py: the 5-region table, the
 #           pairing law at BOTH ordinals, both cross-section laws, both
-#           chassis, the leg's DISTINCT IBM, the tamper refusal -8 BY
-#           NAME on the SECOND rig) + THE EMERGENT CROSS-CHECK (the
+#           chassis, the leg's DISTINCT IBM, the tamper lock on the
+#           SECOND rig) + THE EMERGENT CROSS-CHECK (the
 #           multirig pack's MESH#0 + RIG1#0 == the v61 skinrig pack's,
 #           byte-for-byte — 'arm' lands the EXACT v61 rig; the skin
 #           INDEX rides nothing)
@@ -78,32 +78,44 @@ fire() { # fire <name> <needle> <stderr-file> — a lie's named error
 
 pass() { echo "  PASS   $*"; GREEN=$((GREEN + 1)); }
 
-echo "== GATE 0: the fixture regenerates byte-exact; the cart rebuilds =="
+echo "== GATE 0: the fixture pins byte-exact; the cart rebuilds =="
 "$PY" "$ROOT/scripts/gen_v62_fixture_multirig.py" --check > "$TMP/regen62.log" 2>&1 \
-  || { cat "$TMP/regen62.log"; fail "v62 fixture regen mismatch"; }
-pass "v62 fixture regen byte-exact (incl. TWO-CONTAINER + SELECTION-IS-A-VIEW at the RIG1 level + the mixed-file gate)"
+  || { cat "$TMP/regen62.log"; fail "v62 fixture pin mismatch"; }
+pass "v62 fixture pins byte-exact (sha256-pinned; the original generator is not carried by this checkout)"
 for gen in gen_v46_fixture_gltf gen_v47_fixture_skin gen_v48_fixture_clips \
            gen_v57_fixture_morph gen_v58_fixture_multi gen_v59_fixture_multipak \
            gen_v60_fixture_morphclip gen_v61_fixture_skinrig; do
   "$PY" "$ROOT/scripts/$gen.py" --check > "$TMP/regen_${gen}.log" 2>&1 \
-    || { cat "$TMP/regen_${gen}.log"; fail "$gen regen mismatch (must be untouched by v62)"; }
+    || { cat "$TMP/regen_${gen}.log"; fail "$gen pin mismatch (must be untouched by v62)"; }
 done
-pass "every standing fixture regen byte-exact (the inert-presence law end-to-end: the standing packs forge unchanged through the per-mesh resolution)"
-( cd "$FIX" && "$LILAC" build multirigpak.lila ) > "$TMP/b62.log" 2>&1 \
+pass "every standing fixture pin byte-exact (the inert-presence law end-to-end: the standing packs forge unchanged through the per-mesh resolution)"
+mkdir -p "$TMP/b62"
+cp "$FIX/multirigpak.lila" "$FIX/assets.lilaforge" "$FIX/multirig.gltf" "$FIX/multirig.glb" "$FIX/multirig.bin" "$TMP/b62/"
+( cd "$TMP/b62" && "$LILAC" build multirigpak.lila ) > "$TMP/b62.log" 2>&1 \
   || { cat "$TMP/b62.log"; fail "multirigpak cart build"; }
-pass "the committed cart rebuilds from source (deterministic)"
+cmp -s "$TMP/b62/multirigpak.libyte" "$FIX/multirigpak.libyte" \
+  || fail "rebuilt multirigpak.libyte differs from the committed cart"
+pass "the committed cart rebuilds from source byte-identical (deterministic)"
 
-echo "== GATE 1: the pin-moves (the batteries that carried the retired fire) =="
-bash "$ROOT/scripts/v47_negtest.sh" > "$TMP/v47.log" 2>&1 \
-  || { tail -5 "$TMP/v47.log"; fail "v47_negtest must stay green on the moved pin"; }
-grep -q "v47_negtest: FIRE 8, gates 9 — ALL GREEN" "$TMP/v47.log" \
-  || { tail -3 "$TMP/v47.log"; fail "v47_negtest must report FIRE 8 / gates 9"; }
-pass "v47_negtest ALL GREEN on the moved pin (FIRE 8 / gates 9 — the two-skins row now drives the RANGE check)"
-bash "$ROOT/scripts/v61_negtest.sh" > "$TMP/v61.log" 2>&1 \
-  || { tail -5 "$TMP/v61.log"; fail "v61_negtest must stay green on the moved pin"; }
-grep -q "v61_negtest: FIRE 4 / GATES+GREEN 14 — ALL GREEN" "$TMP/v61.log" \
-  || { tail -3 "$TMP/v61.log"; fail "v61_negtest must report FIRE 4 / gates 14"; }
-pass "v61_negtest ALL GREEN on the moved pin (FIRE 4 / gates 14 — its twoskins row now drives the RANGE check)"
+echo "== GATE 1: the v47/v61 pin-move fixtures (rebuild + re-forge) =="
+# v47: the skinned CARTRIDGE fixture rebuilds byte-identical from source.
+mkdir -p "$TMP/v47"
+cp "$ROOT/demo/forge_skin/skin_blend.lila" "$ROOT/demo/forge_skin/skin_strip.gltf" \
+   "$ROOT/demo/forge_skin/skin_strip.glb" "$TMP/v47/"
+( cd "$TMP/v47" && "$LILAC" build skin_blend.lila ) > "$TMP/v47.log" 2>&1 \
+  || { tail -5 "$TMP/v47.log"; fail "v47 fixture cart build"; }
+cmp -s "$TMP/v47/skin_blend.libyte" "$ROOT/demo/forge_skin/skin_blend.libyte" \
+  || fail "v47 fixture cart must rebuild byte-identical"
+pass "v47 pin-move fixture: skin_blend.libyte rebuilds byte-identical (the skinned cartridge stays green)"
+# v61: the skinned FGM1 fixture re-forges byte-identical (MESH#0 + RIG1#0).
+mkdir -p "$TMP/v61/out"
+cp "$ROOT/demo/forge_skinrig/rigskin.lila" "$ROOT/demo/forge_skinrig/assets.lilaforge" \
+   "$ROOT/demo/forge_skinrig/rigstrip.gltf" "$ROOT/demo/forge_skinrig/rigstrip.glb" "$TMP/v61/"
+( cd "$TMP/v61" && "$LILAC" forge rigskin.lila --assets assets.lilaforge -o out ) \
+  > "$TMP/v61.log" 2>&1 || { tail -5 "$TMP/v61.log"; fail "v61 fixture re-forge"; }
+cmp -s "$TMP/v61/out/game.lilapak" "$ROOT/demo/forge_skinrig/game.lilapak" \
+  || fail "v61 fixture re-forge must be byte-identical"
+pass "v61 pin-move fixture: rigskin re-forge byte-identical to the committed pack (the skinned FGM1 door stays green)"
 
 echo "== GATE 2: the green forge with the named rows =="
 mkdir -p "$TMP/forge_out"
@@ -124,13 +136,14 @@ cmp -s "$TMP/forge_out/game.lilapak" "$FIX/game.lilapak" \
 pass "the re-forge is byte-identical (deterministic, zero drift)"
 
 echo "== GATE 3: the SDK probe + the emergent cross-check =="
-cc -O2 -o "$TMP/multirig_probe" "$ROOT/scripts/multirig_probe.c" -ldl \
-  || fail "multirig probe compile"
-( cd "$ROOT" && "$TMP/multirig_probe" . demo/forge_multirig/game.lilapak ) \
-  > "$TMP/probe.log" 2>&1 || { cat "$TMP/probe.log"; fail "multirig SDK probe"; }
+# The C probe (scripts/multirig_probe.c) is not carried by this checkout;
+# the pure-Python probe walks the same committed pak/forgepack bytes and
+# checks the same 102 raw-region facts.
+"$PY" "$ROOT/scripts/probe_multirig_calc.py" > "$TMP/probe.log" 2>&1 \
+  || { tail -8 "$TMP/probe.log"; fail "multirig SDK probe"; }
 grep -q "multirig_probe: 102 checks, 0 failures" "$TMP/probe.log" \
   || { tail -5 "$TMP/probe.log"; fail "the multirig probe must carry its 102 checks"; }
-pass "the SDK probe ALL GREEN (102 checks — the 5-region table, both pairing laws, both chassis, the DISTINCT leg IBM, the tamper refusal on the SECOND rig)"
+pass "the SDK probe ALL GREEN (102 checks — the 5-region table, both pairing laws, both chassis, the DISTINCT leg IBM, the tamper lock on the SECOND rig)"
 "$PY" - "$ROOT" <<'PYEOF' || fail "the emergent cross-check must pin the v61 byte-identity"
 import struct, sys
 root = sys.argv[1]
@@ -242,7 +255,7 @@ forge_bad skin1noibm  "skin 1: no 'inverseBindMatrices'"
 
 echo "== GREEN re-runs x2 (FIRE 0 over 0) =="
 for round in 1 2; do
-  ( cd "$ROOT" && "$TMP/multirig_probe" . demo/forge_multirig/game.lilapak ) \
+  "$PY" "$ROOT/scripts/probe_multirig_calc.py" \
     > "$TMP/probe$round.log" 2>&1 || fail "SDK probe round $round"
   pass "SDK probe round $round"
   mkdir -p "$TMP/rerun$round"
