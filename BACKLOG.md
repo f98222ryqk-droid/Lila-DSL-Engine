@@ -40,7 +40,7 @@ the named slice.
 
 ## Lane C — Agent C
 
-- [ ] V2 — fix `test_casters.sh`, `v62_negtest.sh`, `test_lsp.sh` timeout/race and the `wgsl_tools` preflight; unified parallel gate runner with summary and timings; all 161 gates pass. Day 2.
+- [x] V2 — fix `test_casters.sh`, `v62_negtest.sh`, `test_lsp.sh` timeout/race and the `wgsl_tools` preflight; unified parallel gate runner with summary and timings; all 161 gates pass. Day 2.
 - [ ] V1 — full `.libyte` execution end to end in Node and Playwright Chromium via `wasm.zig`; wyhash parity against the native runner; `test_wasm_libyte_e2e.sh` with 10 or more carts, 0 mismatches, 1-bit flip sabotage leg. Day 2.
 - [ ] V3 — ARM64 FPCR audit in `fpenv.zig` vs MXCSR `0x1F80`; QEMU/CI ARM64 leg; canonical NaN on ARM64; gate script or cross-build ready if QEMU cannot be installed (name the hardware run as not verified). Day 2.
 - [ ] O3 — `.lilacache/` content-hash cache for wav fit, glTF, NavMesh and WGSL validate; benchmark on a multi-asset scene; bit-identical vs clean build. Day 3.
