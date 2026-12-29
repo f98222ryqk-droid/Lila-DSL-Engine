@@ -16,5 +16,5 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
-| A7 | agent/A7 | Agent-A | IN_PROGRESS | lila_engine/compiler/src/include.rs, lila_engine/compiler/src/lib.rs, lila_engine/compiler/src/codegen.rs, lila_engine/compiler/src/front/**, lila_engine/compiler/src/forge/mesh.rs, lila_engine/compiler/src/main.rs, lila_engine/scripts/gen_A7_fixtures.py, lila_engine/scripts/test_A7_interop.sh, lila_engine/tests/a7/**, lila_engine/docs/HOST_INTEROP_A7.md, lila_engine/docs/FRONTENDS.md, lila_engine/WORKLOG.md |
+| A7 | agent/A7 | Agent-A | IN_PROGRESS | lila_engine/compiler/src/include.rs, lila_engine/compiler/src/lib.rs, lila_engine/compiler/src/codegen.rs, lila_engine/compiler/src/diag.rs, lila_engine/compiler/src/front/**, lila_engine/compiler/src/forge/mesh.rs, lila_engine/compiler/src/main.rs, lila_engine/scripts/gen_A7_fixtures.py, lila_engine/scripts/test_A7_interop.sh, lila_engine/tests/a7/**, lila_engine/docs/HOST_INTEROP_A7.md, lila_engine/docs/FRONTENDS.md, lila_engine/WORKLOG.md |
 
