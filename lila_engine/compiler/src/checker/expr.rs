@@ -772,6 +772,23 @@ pub(crate) fn check_builtin(name: &str, args: &[Expr], env: &[(String, VT)], f: 
                 _ => Err(format!("line {}: u64() needs int/i64/f64, got {:?}", crate::diag::cur_pos(), vt)),
             }
         }
+        // F5b: Q32.32 fixed-point builtins. Raw signed i64 values; add/sub/mul/
+        // div/sqrt return i64 raw, comparisons return bool.
+        "q32_add" | "q32_sub" | "q32_mul" | "q32_div" | "q32_sqrt"
+        | "q32_eq" | "q32_ne" | "q32_lt" | "q32_gt" | "q32_le" | "q32_ge" => {
+            let want = if name == "q32_sqrt" { 1 } else { 2 };
+            if args.len() != want {
+                return Err(format!("line {}: {}() takes {} i64 arg(s)", crate::diag::cur_pos(), name, want));
+            }
+            for a in args {
+                let vt = expr_type(a, env, f, r)?;
+                if vt != VT::I64 {
+                    return Err(format!("line {}: {}() needs i64 raw Q32.32 args, got {:?}", crate::diag::cur_pos(), name, vt));
+                }
+            }
+            let cmp = matches!(name, "q32_eq" | "q32_ne" | "q32_lt" | "q32_gt" | "q32_le" | "q32_ge");
+            Ok(if cmp { VT::Bool } else { VT::I64 })
+        }
         // F3: dd literal (parser-synthesized: two F64Lit raw-bit args).
         "dd_lit" => {
             if args.len() == 2 && matches!(args[0], Expr::F64Lit(_)) && matches!(args[1], Expr::F64Lit(_)) {

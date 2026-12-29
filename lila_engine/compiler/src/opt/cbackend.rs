@@ -615,6 +615,8 @@ fn vreg_effect(ctx: &Ctx, op: u16, a: i32, b: i32) -> Option<(u32, u32)> {
             // that contain dd ops. Every F3 sub-id >= DD_ADD is unmodelable.
             x if x >= DD_ADD && x <= DD_MAX_SUB => return None,
             DD_FROM_F64 | DD_FROM_F32 => return None,
+            // F5b q32: same memory-stack snippet fallback as dd.
+            x if x >= Q32_ADD && x <= Q32_MAX_SUB => return None,
             _ => return None,
         },
         op if (OP_F32_EQ..=OP_F32_GE).contains(&op) => (2, 1),
@@ -1892,6 +1894,32 @@ fn math_ext_snip(sub: i32, decl: &str) -> String {
             "{{ {d} uint64_t al=st->stack[--st->sp], ah=st->stack[--st->sp]; lila_dd_print(ah, al); }}",
             d = decl,
         ),
+        // F5b: Q32.32 fixed-point — one 64-bit cell in/out, bridge leaves.
+        Q32_ADD | Q32_SUB | Q32_MUL | Q32_DIV => {
+            let f = match sub {
+                Q32_ADD => "lila_q32_add", Q32_SUB => "lila_q32_sub",
+                Q32_MUL => "lila_q32_mul", _ => "lila_q32_div",
+            };
+            format!(
+                "{{ {d} uint64_t qb=st->stack[--st->sp], qa=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t){f}((int64_t)qa, (int64_t)qb); }}",
+                d = decl, f = f,
+            )
+        }
+        Q32_SQRT => format!(
+            "{{ {d} uint64_t qa=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)lila_q32_sqrt((int64_t)qa); }}",
+            d = decl,
+        ),
+        Q32_EQ | Q32_NE | Q32_LT | Q32_GT | Q32_LE | Q32_GE => {
+            let f = match sub {
+                Q32_EQ => "lila_q32_eq", Q32_NE => "lila_q32_ne",
+                Q32_LT => "lila_q32_lt", Q32_GT => "lila_q32_gt",
+                Q32_LE => "lila_q32_le", _ => "lila_q32_ge",
+            };
+            format!(
+                "{{ {d} uint64_t qb=st->stack[--st->sp], qa=st->stack[--st->sp]; st->stack[st->sp++]=(uint64_t)(int64_t){f}((int64_t)qa, (int64_t)qb); }}",
+                d = decl, f = f,
+            )
+        }
         _ => unreachable!("math_ext_snip: unknown MATH_EXT sub-opcode"),
     }
 }

@@ -55,3 +55,16 @@ pub const DD_TO_I64: i32 = crate::codegen::DD_TO_I64;
 pub const DD_FROM_F32: i32 = crate::codegen::DD_FROM_F32;
 pub const DD_TO_F32: i32 = crate::codegen::DD_TO_F32;
 pub const DD_PRINT: i32 = crate::codegen::DD_PRINT;
+
+// F5b Q32.32 sub-opcode aliases (same 0xFE11 `a` field, ids 64..74).
+pub const Q32_ADD: i32 = crate::codegen::Q32_ADD;
+pub const Q32_SUB: i32 = crate::codegen::Q32_SUB;
+pub const Q32_MUL: i32 = crate::codegen::Q32_MUL;
+pub const Q32_DIV: i32 = crate::codegen::Q32_DIV;
+pub const Q32_SQRT: i32 = crate::codegen::Q32_SQRT;
+pub const Q32_EQ: i32 = crate::codegen::Q32_EQ;
+pub const Q32_NE: i32 = crate::codegen::Q32_NE;
+pub const Q32_LT: i32 = crate::codegen::Q32_LT;
+pub const Q32_GT: i32 = crate::codegen::Q32_GT;
+pub const Q32_LE: i32 = crate::codegen::Q32_LE;
+pub const Q32_GE: i32 = crate::codegen::Q32_GE;

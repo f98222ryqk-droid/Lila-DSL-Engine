@@ -1,3 +1,84 @@
+# F5b — native Q32.32 fixed point, legacy Q24.8 proof, i64 mul/div/rem
+
+- **Built**: new spec section `[[q32_math]]` (11 rows, ids 64..74 on the
+  existing `0xFE11 MATH_EXT` `a` field; 49 `math_ext` + 15 `dd_math` rows
+  unchanged). `cargo build` regenerated the Rust/Zig ids, registry, gates and
+  ABI files; no generated file was hand-edited. `runtime/src/q32.zig` now has
+  integer-only kernels used by every tier: `rawAdd`/`rawSub` saturating signed
+  64-bit, `rawMul` exact i128 product then `>> 32` (floor, round toward
+  -infinity) and saturate, `rawDiv` trunc((a<<32)/b) with b==0 -> 0 and
+  saturate, `rawSqrt` 64-bit digit-by-digit floor(sqrt(raw<<32)) with
+  negative -> 0, and signed raw comparisons; no f64/@sqrt/fromF64/toF64 in
+  any operation body (`fromF64`/`toF64` stay boundary conversions). Source
+  builtins `q32_add/sub/mul/div/sqrt` take raw i64 cells and return i64;
+  `q32_eq/ne/lt/gt/le/ge` return bool. VM `hQ32`, C `math_ext_snip` (bridge
+  leaves), LLVM declarations/calls, and the Wasm VM dispatch call the same
+  kernels; `lila_aot_bridge.zig` exports and `lila_aot_runtime.h` prototypes
+  add the 11 leaves.
+- **Legacy Q24.8 and i64**: legacy `core.zig` `mulF`/`divF`, VM handlers and
+  the C/LLVM Q24.8 snippets are unchanged (source formulas pinned in the
+  gate). The existing i64 family in `core.zig` was already native and guarded:
+  `i64Mul` wraps; `i64DivS` has /0 -> 0 and INT_MIN/-1 -> MIN wrap;
+  `i64ModS` has /0 -> 0 and INT_MIN%-1 -> 0; VM and both AOT backends already
+  call those same functions/bridge leaves. F5b pins that behaviour across
+  VM, C AOT, LLVM AOT and Wasm and adds explicit edge coverage.
+- **Exactness** (`scripts/f5b_accuracy.py`, 20,000 inputs per op, bit-exact
+  vs a Python integer reference): Q32.32 11 ops x 20,000 = **220,000,
+  0 mismatches**; legacy Q24.8 4 ops x 20,000 = **80,000, 0 mismatches**;
+  i64 5 ops x 20,000 = **100,000, 0 mismatches**. Rules: add/sub/mul/div
+  saturate to i64 MIN/MAX; mul is floor(product/2^32); div is
+  trunc((a<<32)/b), b==0 -> 0; sqrt is floor(sqrt(raw<<32)), negative -> 0.
+- **Bit identity**: legacy Q24.8 formulas are untouched and matched the
+  reference on all 80,000 inputs, so **no legacy Q24.8 value changed bits**.
+  An extra comparison of the existing Q32 API (`add/sub/mul/divOr/neg`)
+  against `q32.zig@94d5c2d` over 10x10 edge corners plus 20,000 PRNG raw
+  pairs = **100,400 checks, 0 mismatches**. The new Q32 opcodes had no old
+  carts or values; all 124 goldens reported zero drift.
+- **Backend / Wasm**: `tests/f5b/probe.lila` (Q32 saturation/div0/sqrt0 and
+  all 11 leaves) and `tests/f5b/backend.lila` (20,000-iteration loop over all
+  Q32 leaves, i64 wrapping mul and explicit INT_MIN/-1, /0, %0 corners, and
+  legacy Q24.8 including runtime div-by-zero and extreme cells) both give
+  `C:OK LLVM:OK`, `PASS 1  FAIL 0`; golden preflight 124 files zero drift.
+  Wasm kernel surface (`runtime/src/q32_eval.zig` compiled to wasm32, same
+  `q32.zig`/`core.zig` source): **20 ops x 20,000 = 400,000 inputs,
+  wasm_mismatches=0**, `f5b_eval.wasm` 2,181 B. Fresh `wasm.zig` build sha256
+  `17b8a09328fcdd409ad10056d29862affa83ef7e15e40be0c880afaeffb21cc7`,
+  1,176,836 B, is byte-identical to both tracked `runtime/wasm.wasm` and
+  `web/lila.wasm`.
+- **Wasm size on/off**: F5b off (temp tree with Q32 dispatch + bridge leaves
+  removed) **1,173,527 B**, on (default) **1,176,836 B**, delta **+3,309 B**;
+  F4/Job1 baseline 1,173,527 B, after-before **+3,309 B**.
+- **Speed** (`scripts/f5b_speed.py`, 60,000 iterations, 5 interleaved pairs,
+  ReleaseFast, shared noisy VM; before = `q32.zig@94d5c2d`, after = current
+  raw kernels; sqrt before is an explicitly labeled f64 boundary-round-trip
+  proxy because old Q32 had no sqrt): medians before -> after, pair-delta
+  median, ratio: add 0.120 -> 0.110 ms, -0.014 ms, 0.92x; sub 0.113 ->
+  0.110 ms, -0.006 ms, 0.97x; mul 0.110 -> 0.107 ms, -0.004 ms, 0.98x;
+  div 0.271 -> 0.260 ms, -0.011 ms, 0.96x; sqrt 0.279 -> 2.018 ms,
+  +1.740 ms, 7.22x (integer digit-by-digit vs f64 proxy). Raw five pair
+  deltas in pair order 0..4: add [+0.012 -0.014 -0.007 -0.035 -0.034] ms;
+  sub [+0.000 -0.006 -0.011 -0.000 -0.007] ms; mul [-0.013 +0.002 -0.004
+  -0.003 -0.004] ms; div [+0.031 +0.011 -0.019 -0.023 -0.011] ms; sqrt
+  [+1.713 +1.741 +1.773 +1.740 +1.722] ms. No speedup claim for
+  add/sub/mul/div; sqrt is slower than the f64 proxy.
+- **Sabotage legs** (`scripts/test_fixed_native.sh`, each marker asserted
+  landed before the failing run): (a) `i64DivS` INT_MIN/-1 guard made a
+  panic -> accuracy process died rc=134 with `F5B SABOTAGE: trap on
+  INT_MIN / -1`; (b) legacy `mulF` shift changed `>> 8` to `>> 7` -> legacy
+  accuracy rc=1, `LEGACY_Q24_8_ACCURACY_FAIL ... total=4000
+  mismatches=971`; (c) bridge `lila_q32_add` changed to call `rawSub` ->
+  run_diff rc=1 (VM != C/LLVM AOT).
+- **Gates**: `cargo test --release` 461 lib + 195 bin pass (2 ignored);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `test_fp_rules.sh` PASS;
+  `render_gate.sh --strict` ALL GREEN (26/26; generated WGSL naga-validated);
+  `freeze_goldens.sh --check` 124 files zero drift; `test_fixed_native.sh`
+  PASS rc=0. No gate text assertion was loosened; no golden was re-recorded;
+  no 3-strike reset was needed.
+- **NOT VERIFIED**: full engine Wasm execution of a `.libyte` cart in node /
+  Wasm AOT cart harness (the shared Wasm kernel surface was executed and
+  compared); ARM64 runtime execution; speed numbers are from a noisy shared
+  VM; legacy Q24.8 has no new opcodes (existing operators only).
+
 # F5a Job 2 negative result — native f32 DF kernels built, measured, reverted
 
 - **What was built**: `runtime/src/fmath32_{df,trig,invtrig,explog,misc}.zig`

@@ -233,6 +233,12 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
             ("arity", "integer", true),
             ("doc", "string", false),
         ],
+        "q32_math" => &[
+            ("name", "string", true),
+            ("sub", "integer", true),
+            ("arity", "integer", true),
+            ("doc", "string", false),
+        ],
         "host_intrinsic" => &[
             ("name", "string", true),
             // the EXACT @typeName pin of lila_c.zig's export (param names
@@ -252,7 +258,7 @@ fn schema_for(section: &str) -> &'static [(&'static str, &'static str, bool)] {
     }
 }
 
-const SECTIONS: &[&str] = &["opcode", "math_ext", "dd_math", "primitive", "drawq_row", "drawq_kind", "sat_table", "epilogue", "fast_math", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
+const SECTIONS: &[&str] = &["opcode", "math_ext", "dd_math", "q32_math", "primitive", "drawq_row", "drawq_kind", "sat_table", "epilogue", "fast_math", "meshlet_row", "octahedral", "ir_type", "style_node", "host_intrinsic"];
 
 // ---------------------------------------------------------------------------
 // the strict, line-aware TOML-subset parser
@@ -532,6 +538,16 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
                 let arity = e.int_field("arity").unwrap();
                 if !(1..=3).contains(&arity) {
                     return Err(format!("spec/render_spec.toml:{}: dd_math '{}' arity {} outside 1..=3", e.line, e.name(), arity));
+                }
+            }
+            "q32_math" => {
+                let sub = e.int_field("sub").unwrap();
+                if !(64..=255).contains(&sub) {
+                    return Err(format!("spec/render_spec.toml:{}: q32_math '{}' sub {} outside 64..=255", e.line, e.name(), sub));
+                }
+                let arity = e.int_field("arity").unwrap();
+                if !(1..=3).contains(&arity) {
+                    return Err(format!("spec/render_spec.toml:{}: q32_math '{}' arity {} outside 1..=3", e.line, e.name(), arity));
                 }
             }
             "primitive" => {
@@ -824,6 +840,26 @@ fn validate(entries: &[Entry]) -> Result<(), String> {
             ));
         }
     }
+    // F5b: q32_math ids are unique and disjoint from math_ext + dd_math.
+    let q32_subs: Vec<(i64, u32, &str)> = entries
+        .iter()
+        .filter(|e| e.section == "q32_math")
+        .map(|e| (e.int_field("sub").unwrap(), e.line, e.name()))
+        .collect();
+    for (i, (sub, line, n)) in q32_subs.iter().enumerate() {
+        if let Some((_, prev_line, prev_name)) = q32_subs[..i].iter().find(|(p, _, _)| p == sub) {
+            return Err(format!(
+                "spec/render_spec.toml:{}: q32_math '{}' sub {} already claimed by '{}' (line {})",
+                line, n, sub, prev_name, prev_line
+            ));
+        }
+        if let Some((_, prev_line, prev_name)) = subs.iter().chain(dd_subs.iter()).find(|(p, _, _)| p == sub) {
+            return Err(format!(
+                "spec/render_spec.toml:{}: q32_math '{}' sub {} collides with '{}' (line {})",
+                line, n, sub, prev_name, prev_line
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1065,6 +1101,19 @@ fn emit_opcodes_rs(entries: &[Entry], hash: u64) -> String {
         let _ = writeln!(o, "pub const {}: i32 = {}; // [spec/render_spec.toml:{}]", dm.name().to_ascii_uppercase(), sub, dm.line);
     }
     let _ = writeln!(o, "pub const DD_MAX_SUB: i32 = {};\n", dd_max_sub);
+
+    // F5b: q32_math sub-opcode ids (the SAME 0xFE11 `a` field, ids 64..).
+    let q32_maths: Vec<&Entry> = entries.iter().filter(|e| e.section == "q32_math").collect();
+    o.push_str("// ---------------------------------------------------------------------------\n");
+    o.push_str("// Q32_MATH sub-opcode ids (the `a` field of 0xFE11) — from [[q32_math]]\n");
+    o.push_str("// ---------------------------------------------------------------------------\n\n");
+    let mut q32_max_sub: i64 = 63;
+    for qm in &q32_maths {
+        let sub = qm.int_field("sub").unwrap();
+        if sub > q32_max_sub { q32_max_sub = sub; }
+        let _ = writeln!(o, "pub const {}: i32 = {}; // [spec/render_spec.toml:{}]", qm.name().to_ascii_uppercase(), sub, qm.line);
+    }
+    let _ = writeln!(o, "pub const Q32_MAX_SUB: i32 = {};\n", q32_max_sub);
 
     // ---- OpK ----
     o.push_str("// ---------------------------------------------------------------------------\n");
@@ -1576,6 +1625,23 @@ fn emit_zig_registry(entries: &[Entry], hash: u64) -> String {
         o.push_str("pub const DDMathSpec = struct { name: []const u8, sub: i32, arity: i32, spec_line: u32 };\n");
         o.push_str("pub const DD_MATH_SUBS = [_]DDMathSpec{\n");
         for m in &dm {
+            let _ = writeln!(o, "    .{{ .name = \"{}\", .sub = {}, .arity = {}, .spec_line = {} }}, // [spec/render_spec.toml:{}]", m.name(), m.int_field("sub").unwrap(), m.int_field("arity").unwrap(), m.line, m.line);
+        }
+        o.push_str("};\n\n");
+    }
+    // F5b: q32_math sub-opcode vocabulary (same 0xFE11 `a` field, ids 64..).
+    {
+        let qm: Vec<&Entry> = entries.iter().filter(|e| e.section == "q32_math").collect();
+        let mut max_sub: i64 = 63;
+        for m in &qm {
+            let sub = m.int_field("sub").unwrap();
+            if sub > max_sub { max_sub = sub; }
+            let _ = writeln!(o, "pub const {}: i32 = {}; // [spec/render_spec.toml:{}]", m.name().to_ascii_uppercase(), sub, m.line);
+        }
+        let _ = writeln!(o, "pub const Q32_MAX_SUB: i32 = {};\n", max_sub);
+        o.push_str("pub const Q32MathSpec = struct { name: []const u8, sub: i32, arity: i32, spec_line: u32 };\n");
+        o.push_str("pub const Q32_MATH_SUBS = [_]Q32MathSpec{\n");
+        for m in &qm {
             let _ = writeln!(o, "    .{{ .name = \"{}\", .sub = {}, .arity = {}, .spec_line = {} }}, // [spec/render_spec.toml:{}]", m.name(), m.int_field("sub").unwrap(), m.int_field("arity").unwrap(), m.line, m.line);
         }
         o.push_str("};\n\n");

@@ -1,0 +1,39 @@
+// F5b Q32.32 probe: exercises all 11 q32_math ops + saturation/div0/sqrt0
+// edges through the source surface, VM, C AOT and LLVM AOT. Runs once in
+// update() so the AOT table executes the calls.
+game { title: "F5BPROBE"  width: 128  height: 128  wrap: false }
+global {
+  done: fixed = 0.0
+  h: i64
+  cmp: i64
+}
+
+fn init() { }
+
+fn update() {
+  if (done == 0.0) {
+    done = 1.0;
+    let one = 4294967296i64;          // 1.0 Q32.32
+    let a = 3i64 * one + 2147483648i64; // 3.5
+    let b = 2i64 * one;                 // 2.0
+    h = q32_add(a, b);
+    h = h * 3i64 + q32_sub(a, b);
+    h = h * 3i64 + q32_mul(a, b);
+    h = h * 3i64 + q32_div(a, b);
+    h = h * 3i64 + q32_sqrt(a);
+    // signed saturation edges and defined special inputs
+    h = h + q32_add(9223372036854775807i64, 1i64);
+    h = h + q32_sub(-9223372036854775807i64 - 1i64, 1i64);
+    h = h + q32_mul(9223372036854775807i64, one);
+    h = h + q32_div(one, 0i64);
+    h = h + q32_sqrt(-1i64);
+    if (q32_eq(a, a)) { cmp = cmp + 1i64; }
+    if (q32_ne(a, b)) { cmp = cmp + 1i64; }
+    if (q32_lt(b, a)) { cmp = cmp + 1i64; }
+    if (q32_gt(a, b)) { cmp = cmp + 1i64; }
+    if (q32_le(b, a)) { cmp = cmp + 1i64; }
+    if (q32_ge(a, b)) { cmp = cmp + 1i64; }
+  }
+}
+
+fn draw() { }

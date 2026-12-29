@@ -51,6 +51,7 @@
 
 const std = @import("std");
 const dd = @import("ddmath.zig"); // F3: double-double leaves
+const q32 = @import("q32.zig"); // F5b: Q32.32 fixed-point leaves
 const c = @import("core.zig");
 const vm = @import("vm.zig");
 const ent = @import("entity.zig");
@@ -2257,6 +2258,19 @@ export fn lila_dd_to_i64(ah: u64, al: u64) i64 { return dd.toI64(ddIn(ah, al)); 
 export fn lila_dd_from_f32(x: u32) LilaDD { return ddOut(dd.fromF32(x)); }
 export fn lila_dd_to_f32(ah: u64, al: u64) u32 { return dd.toF32(ddIn(ah, al)); }
 export fn lila_dd_print(ah: u64, al: u64) void { dd.print(ddIn(ah, al)); }
+
+// F5b: Q32.32 bridge exports (raw signed i64 bits; all tiers call these).
+export fn lila_q32_add(a: i64, b: i64) i64 { return q32.rawAdd(a, b); }
+export fn lila_q32_sub(a: i64, b: i64) i64 { return q32.rawSub(a, b); }
+export fn lila_q32_mul(a: i64, b: i64) i64 { return q32.rawMul(a, b); }
+export fn lila_q32_div(a: i64, b: i64) i64 { return q32.rawDiv(a, b); }
+export fn lila_q32_sqrt(a: i64) i64 { return q32.rawSqrt(a); }
+export fn lila_q32_eq(a: i64, b: i64) i32 { return q32.rawEq(a, b); }
+export fn lila_q32_ne(a: i64, b: i64) i32 { return q32.rawNe(a, b); }
+export fn lila_q32_lt(a: i64, b: i64) i32 { return q32.rawLt(a, b); }
+export fn lila_q32_gt(a: i64, b: i64) i32 { return q32.rawGt(a, b); }
+export fn lila_q32_le(a: i64, b: i64) i32 { return q32.rawLe(a, b); }
+export fn lila_q32_ge(a: i64, b: i64) i32 { return q32.rawGe(a, b); }
 
 /// v54 (P26.4 rung 2): the i64/u64 family's bridge exports -----------------
 // Both AOT backends lower the 0xC6..0xE4 family to these helpers, so the

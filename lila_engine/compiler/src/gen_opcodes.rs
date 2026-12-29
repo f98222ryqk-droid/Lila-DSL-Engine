@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xd2ef61325530e71b — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x7185227ecdcdc3b7 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 // THE WIRE VOCABULARY: the OP_* constants, the operand forms (sig)
@@ -390,6 +390,23 @@ pub const DD_FROM_F32: i32 = 61; // [spec/render_spec.toml:3942]
 pub const DD_TO_F32: i32 = 62; // [spec/render_spec.toml:3947]
 pub const DD_PRINT: i32 = 63; // [spec/render_spec.toml:3952]
 pub const DD_MAX_SUB: i32 = 63;
+
+// ---------------------------------------------------------------------------
+// Q32_MATH sub-opcode ids (the `a` field of 0xFE11) — from [[q32_math]]
+// ---------------------------------------------------------------------------
+
+pub const Q32_ADD: i32 = 64; // [spec/render_spec.toml:3965]
+pub const Q32_SUB: i32 = 65; // [spec/render_spec.toml:3970]
+pub const Q32_MUL: i32 = 66; // [spec/render_spec.toml:3975]
+pub const Q32_DIV: i32 = 67; // [spec/render_spec.toml:3980]
+pub const Q32_SQRT: i32 = 68; // [spec/render_spec.toml:3985]
+pub const Q32_EQ: i32 = 69; // [spec/render_spec.toml:3990]
+pub const Q32_NE: i32 = 70; // [spec/render_spec.toml:3995]
+pub const Q32_LT: i32 = 71; // [spec/render_spec.toml:4000]
+pub const Q32_GT: i32 = 72; // [spec/render_spec.toml:4005]
+pub const Q32_LE: i32 = 73; // [spec/render_spec.toml:4010]
+pub const Q32_GE: i32 = 74; // [spec/render_spec.toml:4015]
+pub const Q32_MAX_SUB: i32 = 74;
 
 // ---------------------------------------------------------------------------
 // The operand kinds (was: codegen.rs's OpK) — the wire's immediate shapes

@@ -3177,6 +3177,30 @@ impl<'a> Gen<'a> {
                     return self.gen_dom_call(name, args, env, f, refs, true);
                 }
                 match name.as_str() {
+                    // F5b: Q32.32 builtins — raw i64 cells through 0xFE11 sub-ops.
+                    "q32_add" | "q32_sub" | "q32_mul" | "q32_div" | "q32_sqrt"
+                    | "q32_eq" | "q32_ne" | "q32_lt" | "q32_gt" | "q32_le" | "q32_ge" => {
+                        for a in args {
+                            let t = self.gen_expr(a, env, f, refs)?;
+                            if t != VT::I64 { return Err(format!("internal: {} arg not i64", name)); }
+                        }
+                        let sub = match name.as_str() {
+                            "q32_add" => Q32_ADD,
+                            "q32_sub" => Q32_SUB,
+                            "q32_mul" => Q32_MUL,
+                            "q32_div" => Q32_DIV,
+                            "q32_sqrt" => Q32_SQRT,
+                            "q32_eq" => Q32_EQ,
+                            "q32_ne" => Q32_NE,
+                            "q32_lt" => Q32_LT,
+                            "q32_gt" => Q32_GT,
+                            "q32_le" => Q32_LE,
+                            _ => Q32_GE,
+                        };
+                        self.instrs.push(Instr::a(OP_MATH_EXT, sub));
+                        let cmp = matches!(name.as_str(), "q32_eq" | "q32_ne" | "q32_lt" | "q32_gt" | "q32_le" | "q32_ge");
+                        return Ok(if cmp { VT::Bool } else { VT::I64 });
+                    }
                     // F3: parser-synthesized dd literal: push raw hi f64 pair,
                     // then raw lo f64 pair (the documented 4-cell slot order).
                     "dd_lit" => {

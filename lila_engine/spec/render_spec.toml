@@ -3954,3 +3954,66 @@ name  = "dd_print"
 sub   = 63
 arity = 1
 doc   = "print a double-double (31 significant digits; diagnostic only)"
+
+# F5b — Q32.32 fixed-point and integer-ish native ops. They ride the SAME
+# 0xFE11 MATH_EXT opcode and its `a` field, starting at sub 64 (math_ext 0..48
+# and dd_math 49..63 stay pinned). Raw values are signed i64 (32.32); the
+# kernels in runtime/src/q32.zig are the single source of truth for the VM and
+# every AOT tier (C, LLVM, Wasm). add/sub/mul/div saturate to i64 MIN/MAX;
+# div by zero returns 0; sqrt is floor(sqrt(raw << 32)); comparisons return
+# 0/1 on the signed raw order.
+[[q32_math]]
+name  = "q32_add"
+sub   = 64
+arity = 2
+doc   = "Q32.32 saturating add"
+[[q32_math]]
+name  = "q32_sub"
+sub   = 65
+arity = 2
+doc   = "Q32.32 saturating subtract"
+[[q32_math]]
+name  = "q32_mul"
+sub   = 66
+arity = 2
+doc   = "Q32.32 multiply: floor(product/2^32), saturating"
+[[q32_math]]
+name  = "q32_div"
+sub   = 67
+arity = 2
+doc   = "Q32.32 divide: trunc((a<<32)/b), saturating, b==0 -> 0"
+[[q32_math]]
+name  = "q32_sqrt"
+sub   = 68
+arity = 1
+doc   = "Q32.32 sqrt: floor(sqrt(raw<<32)), negative -> 0"
+[[q32_math]]
+name  = "q32_eq"
+sub   = 69
+arity = 2
+doc   = "Q32.32 signed compare =="
+[[q32_math]]
+name  = "q32_ne"
+sub   = 70
+arity = 2
+doc   = "Q32.32 signed compare !="
+[[q32_math]]
+name  = "q32_lt"
+sub   = 71
+arity = 2
+doc   = "Q32.32 signed compare <"
+[[q32_math]]
+name  = "q32_gt"
+sub   = 72
+arity = 2
+doc   = "Q32.32 signed compare >"
+[[q32_math]]
+name  = "q32_le"
+sub   = 73
+arity = 2
+doc   = "Q32.32 signed compare <="
+[[q32_math]]
+name  = "q32_ge"
+sub   = 74
+arity = 2
+doc   = "Q32.32 signed compare >="

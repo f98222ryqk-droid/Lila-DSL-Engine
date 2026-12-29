@@ -452,6 +452,19 @@ LilaDD   lila_dd_from_f32(uint32_t x);
 uint32_t lila_dd_to_f32(uint64_t ah, uint64_t al);
 void     lila_dd_print(uint64_t ah, uint64_t al);
 
+/* F5b: Q32.32 fixed-point leaves (same functions the VM calls). */
+int64_t  lila_q32_add(int64_t a, int64_t b);
+int64_t  lila_q32_sub(int64_t a, int64_t b);
+int64_t  lila_q32_mul(int64_t a, int64_t b);
+int64_t  lila_q32_div(int64_t a, int64_t b);
+int64_t  lila_q32_sqrt(int64_t a);
+int32_t  lila_q32_eq(int64_t a, int64_t b);
+int32_t  lila_q32_ne(int64_t a, int64_t b);
+int32_t  lila_q32_lt(int64_t a, int64_t b);
+int32_t  lila_q32_gt(int64_t a, int64_t b);
+int32_t  lila_q32_le(int64_t a, int64_t b);
+int32_t  lila_q32_ge(int64_t a, int64_t b);
+
 /* v54 (P26.4 rung 2): the i64/u64 family — the 64-bit integer scalars.
  * Semantics live in the engine's core.zig (single source): the interpreter
  * calls them, the AOT backends call these mirrors — bit-identical by

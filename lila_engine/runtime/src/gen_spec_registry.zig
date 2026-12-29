@@ -17,7 +17,7 @@
 //   runtime/src/gen_gates.zig                    the Zig gate harness
 //   runtime/src/gen_host_abi.zig                 the host ABI registry + export pins
 //
-// SPEC_HASH 0xd2ef61325530e71b — FNV-1a over the spec's canonical form; the SAME
+// SPEC_HASH 0x7185227ecdcdc3b7 — FNV-1a over the spec's canonical form; the SAME
 // constant is stamped into every artifact and cross-pinned by the gates.
 
 const std = @import("std");
@@ -28,8 +28,8 @@ const core = @import("core.zig"); // the interpreter-side OP_* constants (the cr
 /// FNV-1a over the spec's canonical form — the SAME constant as
 /// compiler/src/gen_spec_registry.rs (gen_spec_gates.rs reads this file
 /// off disk and compares; render_gate.sh step 0 greps both).
-pub const SPEC_HASH: u64 = 0xd2ef61325530e71b;
-pub const SPEC_HASH_HEX: []const u8 = "d2ef61325530e71b";
+pub const SPEC_HASH: u64 = 0x7185227ecdcdc3b7;
+pub const SPEC_HASH_HEX: []const u8 = "7185227ecdcdc3b7";
 
 pub const MATH_F64_FMA: i32 = 0; // [spec/render_spec.toml:3628]
 pub const MATH_F32_MIN: i32 = 1; // [spec/render_spec.toml:3633]
@@ -169,6 +169,34 @@ pub const DD_MATH_SUBS = [_]DDMathSpec{
     .{ .name = "dd_from_f32", .sub = 61, .arity = 1, .spec_line = 3942 }, // [spec/render_spec.toml:3942]
     .{ .name = "dd_to_f32", .sub = 62, .arity = 1, .spec_line = 3947 }, // [spec/render_spec.toml:3947]
     .{ .name = "dd_print", .sub = 63, .arity = 1, .spec_line = 3952 }, // [spec/render_spec.toml:3952]
+};
+
+pub const Q32_ADD: i32 = 64; // [spec/render_spec.toml:3965]
+pub const Q32_SUB: i32 = 65; // [spec/render_spec.toml:3970]
+pub const Q32_MUL: i32 = 66; // [spec/render_spec.toml:3975]
+pub const Q32_DIV: i32 = 67; // [spec/render_spec.toml:3980]
+pub const Q32_SQRT: i32 = 68; // [spec/render_spec.toml:3985]
+pub const Q32_EQ: i32 = 69; // [spec/render_spec.toml:3990]
+pub const Q32_NE: i32 = 70; // [spec/render_spec.toml:3995]
+pub const Q32_LT: i32 = 71; // [spec/render_spec.toml:4000]
+pub const Q32_GT: i32 = 72; // [spec/render_spec.toml:4005]
+pub const Q32_LE: i32 = 73; // [spec/render_spec.toml:4010]
+pub const Q32_GE: i32 = 74; // [spec/render_spec.toml:4015]
+pub const Q32_MAX_SUB: i32 = 74;
+
+pub const Q32MathSpec = struct { name: []const u8, sub: i32, arity: i32, spec_line: u32 };
+pub const Q32_MATH_SUBS = [_]Q32MathSpec{
+    .{ .name = "q32_add", .sub = 64, .arity = 2, .spec_line = 3965 }, // [spec/render_spec.toml:3965]
+    .{ .name = "q32_sub", .sub = 65, .arity = 2, .spec_line = 3970 }, // [spec/render_spec.toml:3970]
+    .{ .name = "q32_mul", .sub = 66, .arity = 2, .spec_line = 3975 }, // [spec/render_spec.toml:3975]
+    .{ .name = "q32_div", .sub = 67, .arity = 2, .spec_line = 3980 }, // [spec/render_spec.toml:3980]
+    .{ .name = "q32_sqrt", .sub = 68, .arity = 1, .spec_line = 3985 }, // [spec/render_spec.toml:3985]
+    .{ .name = "q32_eq", .sub = 69, .arity = 2, .spec_line = 3990 }, // [spec/render_spec.toml:3990]
+    .{ .name = "q32_ne", .sub = 70, .arity = 2, .spec_line = 3995 }, // [spec/render_spec.toml:3995]
+    .{ .name = "q32_lt", .sub = 71, .arity = 2, .spec_line = 4000 }, // [spec/render_spec.toml:4000]
+    .{ .name = "q32_gt", .sub = 72, .arity = 2, .spec_line = 4005 }, // [spec/render_spec.toml:4005]
+    .{ .name = "q32_le", .sub = 73, .arity = 2, .spec_line = 4010 }, // [spec/render_spec.toml:4010]
+    .{ .name = "q32_ge", .sub = 74, .arity = 2, .spec_line = 4015 }, // [spec/render_spec.toml:4015]
 };
 
 pub const TokenSemantics = enum {

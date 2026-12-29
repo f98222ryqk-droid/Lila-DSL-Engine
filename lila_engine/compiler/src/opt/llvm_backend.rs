@@ -2078,6 +2078,36 @@ fn lower_instr(e: &mut E, instr: &Instr, pc: u32, next_pc: u32, _end_pc: u32) ->
                     let ahc; let alc; pop_pair!(alc); pop_pair!(ahc);
                     e.w(&format!("call void @lila_dd_print(i64 {}, i64 {})", ahc, alc));
                 }
+                // F5b: Q32.32 fixed-point (one i64 cell each side).
+                Q32_ADD | Q32_SUB | Q32_MUL | Q32_DIV => {
+                    let bc; let ac;
+                    pop_pair!(bc); pop_pair!(ac);
+                    let f = match a {
+                        Q32_ADD => "lila_q32_add", Q32_SUB => "lila_q32_sub",
+                        Q32_MUL => "lila_q32_mul", _ => "lila_q32_div",
+                    };
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @{}(i64 {}, i64 {})", r, f, ac, bc));
+                    push_pair!(r);
+                }
+                Q32_SQRT => {
+                    let ac; pop_pair!(ac);
+                    let r = e.v();
+                    e.w(&format!("{} = call i64 @lila_q32_sqrt(i64 {})", r, ac));
+                    push_pair!(r);
+                }
+                Q32_EQ | Q32_NE | Q32_LT | Q32_GT | Q32_LE | Q32_GE => {
+                    let bc; let ac;
+                    pop_pair!(bc); pop_pair!(ac);
+                    let f = match a {
+                        Q32_EQ => "lila_q32_eq", Q32_NE => "lila_q32_ne",
+                        Q32_LT => "lila_q32_lt", Q32_GT => "lila_q32_gt",
+                        Q32_LE => "lila_q32_le", _ => "lila_q32_ge",
+                    };
+                    let r = e.v();
+                    e.w(&format!("{} = call i32 @{}(i64 {}, i64 {})", r, f, ac, bc));
+                    e.push(&r);
+                }
                 _ => unreachable!("MATH_EXT: codegen emitted an unknown sub-opcode"),
             }
             next
@@ -3393,6 +3423,18 @@ const RUNTIME_DECLS: &[&str] = &[
     "declare %LilaDD @lila_dd_from_f32(i32)",
     "declare i32 @lila_dd_to_f32(i64, i64)",
     "declare void @lila_dd_print(i64, i64)",
+    // F5b: Q32.32 fixed-point leaves.
+    "declare i64 @lila_q32_add(i64, i64)",
+    "declare i64 @lila_q32_sub(i64, i64)",
+    "declare i64 @lila_q32_mul(i64, i64)",
+    "declare i64 @lila_q32_div(i64, i64)",
+    "declare i64 @lila_q32_sqrt(i64)",
+    "declare i32 @lila_q32_eq(i64, i64)",
+    "declare i32 @lila_q32_ne(i64, i64)",
+    "declare i32 @lila_q32_lt(i64, i64)",
+    "declare i32 @lila_q32_gt(i64, i64)",
+    "declare i32 @lila_q32_le(i64, i64)",
+    "declare i32 @lila_q32_ge(i64, i64)",
     // v54: the i64/u64 family rides the bridge's integer helpers (the
     // semantics live in core.zig — single source with the interpreter).
     "declare i64 @lila_i64_add(i64, i64)",

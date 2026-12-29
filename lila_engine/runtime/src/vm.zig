@@ -22,6 +22,7 @@ const vm21 = @import("vm21.zig");
 const vm22 = @import("vm22.zig");
 const cover = @import("cover.zig");
 const aot_bridge = @import("lila_aot_bridge.zig");
+const q32 = @import("q32.zig");
 const sim_shim = @import("sim_shim.zig"); // v78 Staged-B: the one lila_drawq leaf (tier-identical plane)
 const dom_webgl = @import("dom_webgl.zig"); // Slice 4: liblila_dom WebGL->Mosaic bridge
 
@@ -1312,6 +1313,24 @@ inline fn hDD(sub: i32) void {
         else => @panic("MATH_EXT: unknown dd sub-opcode"),
     }
 }
+/// F5b: Q32.32 fixed-point ops on 0xFE11 sub-ops 64..74. Raw values ride
+/// one 64-bit cell; the arithmetic never touches f64.
+inline fn hQ32(sub: i32) void {
+    switch (sub) {
+        c.Q32_ADD => { const b = popU64(); const a = popU64(); push64(@bitCast(q32.rawAdd(@bitCast(a), @bitCast(b)))); },
+        c.Q32_SUB => { const b = popU64(); const a = popU64(); push64(@bitCast(q32.rawSub(@bitCast(a), @bitCast(b)))); },
+        c.Q32_MUL => { const b = popU64(); const a = popU64(); push64(@bitCast(q32.rawMul(@bitCast(a), @bitCast(b)))); },
+        c.Q32_DIV => { const b = popU64(); const a = popU64(); push64(@bitCast(q32.rawDiv(@bitCast(a), @bitCast(b)))); },
+        c.Q32_SQRT => { const a = popU64(); push64(@bitCast(q32.rawSqrt(@bitCast(a)))); },
+        c.Q32_EQ => { const b = popU64(); const a = popU64(); push(q32.rawEq(@bitCast(a), @bitCast(b))); },
+        c.Q32_NE => { const b = popU64(); const a = popU64(); push(q32.rawNe(@bitCast(a), @bitCast(b))); },
+        c.Q32_LT => { const b = popU64(); const a = popU64(); push(q32.rawLt(@bitCast(a), @bitCast(b))); },
+        c.Q32_GT => { const b = popU64(); const a = popU64(); push(q32.rawGt(@bitCast(a), @bitCast(b))); },
+        c.Q32_LE => { const b = popU64(); const a = popU64(); push(q32.rawLe(@bitCast(a), @bitCast(b))); },
+        c.Q32_GE => { const b = popU64(); const a = popU64(); push(q32.rawGe(@bitCast(a), @bitCast(b))); },
+        else => @panic("MATH_EXT: unknown q32 sub-opcode"),
+    }
+}
 /// F1: the 0xFE11 MATH_EXT family. The sub-opcode id rides `a`; every result
 /// goes through the boundary canonicalizer (canonF32 / canonF64) before it
 /// can reach memory or a hash. Hardware paths live in ffast.zig; with the
@@ -1372,6 +1391,8 @@ inline fn hMathExt(sub: i32) void {
                 if (comptime cfg.DD_KERNELS) {
                     hDD(sub);
                 } else @panic("MATH_EXT: dd kernels disabled (DD_KERNELS=false)");
+            } else if (sub >= c.Q32_ADD and sub <= c.Q32_MAX_SUB) {
+                hQ32(sub);
             } else @panic("MATH_EXT: unknown sub-opcode");
         },
     }

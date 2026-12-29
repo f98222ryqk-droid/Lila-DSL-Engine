@@ -1,0 +1,59 @@
+// F5b backend-identity fixture: 20,000 loop iterations exercise every
+// q32_math leaf, i64 mul/div/rem, and legacy Q24.8 add/sub/mul/div. VM, C AOT
+// and LLVM AOT must produce the same state hash.
+game { title: "F5BBACK"  width: 128  height: 128  wrap: false }
+global {
+  done: fixed = 0.0
+  gsum: i64
+  gcmp: i64
+  gfix: fixed = 0.0
+}
+
+fn init() { }
+
+fn update() {
+  if (done == 0.0) {
+    done = 1.0;
+    gfix = 3.25;
+    for (i: 0..20000) {
+      let t = i64(i);
+      let a = (t * 613566757i64 - 123456789123456789i64) * 1000000007i64;
+      let b = (t * 2454267026i64 + 98765432109876543i64) ^ 0x55AA55AA55AA55AAi64;
+      gsum = gsum * 33i64 + q32_add(a, b);
+      gsum = gsum * 33i64 + q32_sub(a, b);
+      gsum = gsum * 33i64 + q32_mul(a, b);
+      gsum = gsum * 33i64 + q32_div(a, b);
+      gsum = gsum * 33i64 + q32_sqrt(a);
+      if (q32_eq(a, b)) { gcmp = gcmp + 1i64; }
+      if (q32_ne(a, b)) { gcmp = gcmp + 1i64; }
+      if (q32_lt(a, b)) { gcmp = gcmp + 1i64; }
+      if (q32_gt(a, b)) { gcmp = gcmp + 1i64; }
+      if (q32_le(a, b)) { gcmp = gcmp + 1i64; }
+      if (q32_ge(a, b)) { gcmp = gcmp + 1i64; }
+      // 64-bit integer family: wrapping mul, guarded signed div/rem
+      gsum = gsum * 31i64 + (a * b);
+      gsum = gsum * 31i64 + (a / b);
+      gsum = gsum * 31i64 + (a % b);
+      // explicit i64 boundary/overflow corners (runtime values):
+      // MIN / -1 -> MIN wrap, MIN % -1 -> 0, /0 -> 0, %0 -> 0, MIN*MIN wrap.
+      let iz = gsum ^ gsum;
+      let ineg = iz - 1i64;
+      let imin = (iz - 9223372036854775807i64) - 1i64;
+      gsum = gsum * 37i64 + (imin * imin);
+      gsum = gsum * 37i64 + (imin / ineg);
+      gsum = gsum * 37i64 + (imin % ineg);
+      gsum = gsum * 37i64 + (imin / iz);
+      gsum = gsum * 37i64 + (imin % iz);
+      // legacy Q24.8 fixed path + runtime div-by-zero and extreme fixed cells
+      gfix = (gfix * 1.01 + 0.13) / 1.02;
+      gfix = gfix - 0.02;
+      let fz = gfix - gfix;
+      gfix = gfix / fz;
+      let fmin = -8388607.99 - (1.0 / 256.0);
+      gfix = (gfix - fmin) * fmin;
+      gfix = gfix + 8388607.99;
+    }
+  }
+}
+
+fn draw() { }
