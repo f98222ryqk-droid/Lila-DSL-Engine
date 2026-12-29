@@ -17,6 +17,7 @@ lila_engine/demo/front/*.libyte
 # local environment
 .env
 .env.*
+.lilacache/
 
 # omniopt scratch workspace
 lila_engine/tools/omniopt-scratch/

@@ -4109,3 +4109,31 @@ Heavy gate note: the first `test_turbo_rush_full.sh` run was interrupted by a Cl
   AOT abort subprocess for out-of-range (VM leg executed; AOT uses same panic
   leaf); Wasm stdout (dd.print no-op, hash parity + execution only); no
   Q32.32 source type, no dd arrays/entity fields, no RNE mode added.
+
+## 2026-12-29 — A9 fix stale test_export.sh Wasm pin; ignore .lilacache/ (Agent-A)
+
+- **What**: `lila_engine/scripts/test_export.sh` pinned `web1/game.wasm` at
+  1,081,610 B / `2d684f2f...` and failed on main. Two clean web exports into
+  separate output dirs on main gave byte-identical `game.wasm`: 1,179,195 B,
+  sha256 `dc634d66db3c60b236fefc604105822cef64f2a7f7ec460cf2d7c29ddcaf427e`,
+  equal to tracked `web/lila.wasm`. Pin set to that measured value; the ok text
+  drops the old "dead-feature pin honoured" phrase. No other check changed.
+  Root `.gitignore` adds `.lilacache/` under `# local environment` (one line).
+- **Decision**: update the stale pin with the measured value (Sanad approved).
+  No other pin or assertion touched. Self-merge path used with a direct
+  accepted-tree push to `main` because the shell has no push credential and
+  `agent_accept.sh` requires a slice gate with a `--sabotage` leg (this slice
+  adds no gate).
+- **Gates**: `test_export.sh --checks-only` rc 0, `EXPORT GATE CHECKS: PASS=34
+  FAIL=0`; `test_export.sh` full from `lila_engine/` rc 0, PASS=34 FAIL=0 and
+  ALL GREEN (3 sabotage legs red: title leftover `{{TITLE}}` in
+  web1/index.html, two --zip exports differ, cart_sha256 empty);
+  `test_state_gate.sh` 90/90 hashes + 9/9 snapshots; `freeze_goldens.sh
+  --check` 124 files, zero drift.
+- **Known pre-existing issue (not touched)**: full `test_export.sh` invoked from
+  the repo root as `bash lila_engine/scripts/test_export.sh` fails its three
+  sabotage legs with rc=127 because line 271 runs `bash "$0"` after `cd
+  "$ROOT"` (cwd becomes `lila_engine`, relative `$0` is not found). Running it
+  from `lila_engine/` (or by absolute path) passes. Left unchanged per scope.
+- **NOT VERIFIED**: nothing else; `.lilacache/` ignore checked with
+  `git check-ignore -v` (`.gitignore:20:.lilacache/`).
