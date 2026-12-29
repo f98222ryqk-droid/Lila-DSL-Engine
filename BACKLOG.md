@@ -51,7 +51,7 @@ the named slice.
 - [x] C5 — native WebGPU backend leg with a real browser run; parity hash against the WebGL path. Day 4. Merged `faa164c`.
 - [x] C6 — cross-platform worker pool for the gate battery; one command, per-gate timings, machine-readable summary. Day 5.
 - [x] C7 — world streaming: chunk load/unload with bounded memory; gate with load-order independence. Day 5. Merged `722a419`.
-- [ ] C7b — wire the chunk boundary into `.lilapak`/asset loading and `engine.frame()`, with a nearest-first priority option; decide at that slice.
+- [x] C7b — wire the chunk boundary into `.lilapak`/asset loading and `engine.frame()`, with a nearest-first priority option; decide at that slice.
 - [x] C8 — zero-config multiplayer SDK: local discovery, state sync, deterministic replay; two-process gate. Day 6. Merged `ed5896a`.
 - [x] C8b — real two-process transport for the netcode (TCP on localhost in the gate, WebSocket for the browser) plus engine `timetravel` wiring; local discovery. Merged `2875139`.
 - [x] C9 — visual studio editor: project open, build, run and frame preview; headless test. Day 6. Merged `01f3564`.
