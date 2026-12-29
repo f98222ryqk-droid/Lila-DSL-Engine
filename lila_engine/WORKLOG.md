@@ -1,3 +1,11 @@
+## C8 claim decisions (2026-12-29, Agent-C)
+
+- From Sanad: keep canonical chunk-id load order for C7 for now; it stays
+  deterministic.
+- Carry-forward row C7b added to `BACKLOG.md` for wiring the chunk boundary
+  into `.lilapak`/asset loading and `engine.frame()`, with a nearest-first
+  priority option; decide at that slice. C7b is not started.
+
 # Slice C7 — deterministic world chunk streaming (2026-12-29, Agent-C)
 
 - **What exists today**: scenes are compile-time data (`.lilascene` parsed by

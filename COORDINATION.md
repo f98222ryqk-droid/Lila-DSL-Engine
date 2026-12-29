@@ -16,4 +16,5 @@ Claim format (one row, same fields everywhere):
 
 | Slice | Branch | Agent | Status | Locked Files |
 |---|---|---|---|---|
+| C8 | agent/C8 | Agent-C | IN_PROGRESS | lila_engine/runtime/src/*netcode*.zig, lila_engine/scripts/test_C8_multiplayer.sh, lila_engine/docs/MULTIPLAYER_C8.md, lila_engine/WORKLOG.md, lila_engine/BACKLOG.md |
 
