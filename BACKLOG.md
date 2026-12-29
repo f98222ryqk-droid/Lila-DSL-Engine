@@ -38,6 +38,7 @@ the named slice.
 - [x] B6 — frustum culling and instancing batching; pixel-hash parity and draw count. Day 4.
 - [x] B7 — animation: skeletal blend and skinning parity gate. Day 4.
 - [x] B8 — Lane B final battery: all B gates green, no golden drift, Wasm size on/off. Jan 4. Merged `b4eda40`.
+- [x] B9 — Lane B verification hardening: Chromium WebGPU leg for the four WGSL twins, B1 sabotage exit convention (AGENTS.md 3.2), exact B4 lit check, comment fixes. Day 1. Merged `ad6d8a9`.
 
 ## Lane C — Agent C
 

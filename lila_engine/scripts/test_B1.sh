@@ -9,14 +9,16 @@
 #      hit flag, t bits, normal bits x3, shade bits, colour. diff must be 0;
 #   3. the case set is not vacuous: 150 of 512 rays hit the octahedron.
 #
-#   --sabotage runs two one-line faults and requires both to be CAUGHT:
+#   --sabotage runs two one-line faults and requires both to be CAUGHT. Per
+#   AGENTS.md 3.2 the sabotage leg itself exits NON-ZERO when both are caught
+#   and 0 when a fault was missed (a vacuously passing leg proves nothing):
 #     (a) the WGSL twin's shading constant (0.65 -> 0.66): the parity runner
 #         must exit non-zero with diff > 0;
-#     (b) the shipped Zig path's back-face threshold (1e-8 -> -1e-8): the Zig
+#     (b) the shipped Zig path's shading constant (0.35 -> 0.36): the Zig
 #         reference must move, so the unchanged twin must disagree. This proves
 #         the reference really is `modal_mesh.zig` and not a copy.
 #   Each fault is proven to have landed (a grep of the patched line) before its
-#   result is accepted, and the file is restored afterwards either way.
+#   result is accepted, and the files are restored in an EXIT trap either way.
 #
 # Usage: bash lila_engine/scripts/test_B1.sh [--sabotage]
 set -u
@@ -57,6 +59,12 @@ clean_run() { # tag
 
 
 if [ "${1:-}" = "--sabotage" ]; then
+    restore_files() {
+        [ -f "$OUT/twin.bak" ] && cp "$OUT/twin.bak" "$WGSL"
+        [ -f "$OUT/zigpath.bak" ] && cp "$OUT/zigpath.bak" "$ZIGPATH"
+    }
+    trap restore_files EXIT
+
     # ---- (a) the WGSL twin's shading constant -----------------------------
     cp "$WGSL" "$OUT/twin.bak"
     sed -i 's/return 0.35 + 0.65 \* max/return 0.35 + 0.66 * max/' "$WGSL"
@@ -87,8 +95,12 @@ if [ "${1:-}" = "--sabotage" ]; then
     clean_run restore || exit 1
     echo "---"
     echo "SABOTAGE RESULT: $PASS passed, $FAIL failed"
-    [ $FAIL -eq 0 ] && echo "SABOTAGE OK: both faults were caught and the clean run is green" && exit 0
-    exit 1
+    if [ $FAIL -eq 0 ]; then
+        echo "SABOTAGE OK: both faults were caught and the clean run is green"
+        exit 1   # AGENTS.md 3.2: the sabotage leg itself must exit non-zero
+    fi
+    echo "SABOTAGE VACUOUS: a fault was not caught; a gate that cannot fail proves nothing"
+    exit 0
 fi
 
 # ---- normal behaviour ----------------------------------------------------

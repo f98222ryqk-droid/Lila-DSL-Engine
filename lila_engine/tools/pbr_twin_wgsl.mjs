@@ -8,7 +8,8 @@
 //
 // writes build/pbr_twin/wgsl.bin and prints
 //   PBR TWIN diff=<n> words=<m> samples=<n> hash=0x<fnv> adapter=<name>
-// Exits 0 only when diff == 0.
+// Exits 0 only when every f32 output word is within ULP_MAX = 2 ULPs of the
+// reference (the GPU fuses a*b+c, so 0..2 ULP apart is the expected result).
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
