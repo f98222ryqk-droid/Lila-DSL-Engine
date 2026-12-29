@@ -1,3 +1,96 @@
+# Slice O2 — packed, soul-optimized `lilac export` (2026-12-29)
+
+- **Where the existing pieces live today (found before coding)**:
+  - FORGE packing: `compiler/src/forge/mod.rs` — `parse_mapping` (:271)
+    parses `assets.lilaforge` (`sprite`, `texture`, `mesh`, `sfx`, `fx`),
+    `run` (:618) decides and emits `game.forgepack` + manifest; the sealed
+    container writer is `compiler/src/forge/pak.rs::build` (:155). CLI:
+    `lilac forge` in `compiler/src/main.rs` (:1942). Before O2 `lilac export`
+    did not call FORGE.
+  - `--soul-opt`: flag parsed in the `lilac render` arm
+    (`compiler/src/main.rs` :1776); bridge is
+    `compiler/src/opt/render_soul.rs` (`soul_opt_enabled` :28,
+    `splice_soul_ledger` :63), called from
+    `compiler/src/opt/render.rs::render_verb_opts` (:1367, splice :1443)
+    before naga validation. It runs `tools/omniopt/soul/target/release/soul
+    gfx-synth` on `tools/omniopt/kernels/*.ll` and appends the SOUL-OPT
+    LEDGER to `generated_renderer.zig/.wgsl`; it does not modify the
+    engine's emitted code (existing wiring law). Before O2 `lilac export`
+    did not call it.
+- **Decision — opt-in switch**: `lilac export --soul-opt` enables both the
+  packed path and the soul bridge; without the flag the Slice 16 bundle is
+  untouched (same 5 web files, same manifest key order, no pack/renderer
+  files). `--assets <mapping>` overrides the default
+  `<cart dir>/assets.lilaforge`; `--assets` without `--soul-opt` is
+  `E_EXPORT_OPTION`. Export uses the desktop FORGE card and no corpus.
+- **Wiring (`compiler/src/export.rs`)**: added `export_with_options` (keeps
+  `export` as default wrapper) and `forge_and_soul` (:21): parse the exported
+  cart -> existing `forge::run` with `build.fn_table` / `build.ret128` ->
+  sealed `game.lilapak`; run existing `render_verb_opts(..., soul_opt=true)`
+  in a temp dir -> read/verify `SOUL-OPT LEDGER` in both renderer files ->
+  ship `game.lilapak`, `game.renderer.zig`, `game.renderer.wgsl` in web and
+  linux bundles. Named failures: `E_EXPORT_ASSETS` (mapping missing),
+  `E_EXPORT_FORGE`, `E_EXPORT_SOUL` (no render/declaration or missing
+  ledger; loud, never silent). Harbor note: soul binary path is relative to
+  the repo root, so the gate runs export from the root.
+- **Web loader (`templates/export/web/loader.js`)**: added placeholders
+  `{{PACK_ENABLED}}` and `{{PACK_FILE}}` (always substituted; default
+  `false`). Packed boot fetches `game.lilapak`, grows Wasm memory, calls
+  `lila_pak_load`, prints the engine's named refusal on failure, and walks
+  region tags/indices/lengths/payload FNV digests through `lila_pak_*`.
+  Added deterministic test API `?det=1` / `window.__LILA_EXPORT__.step(n)`
+  returning per-frame `lila_state_hash`, audio energy/digest and canvas
+  hash; normal rAF playback is unchanged.
+- **Browser-found audio fix in the loader**: the Slice 16 scratch formula
+  used `lila_stream_ptr() - lila_mem_ptr()`, but the vertex stream moved to
+  the OutArena, so the offset was out of the engine's 2 MB `c.mem` and
+  `lila_audio_fill` returned 0. The loader now uses the free tail padding
+  before SRAM (`lila_sram_ptr() - mem_base - 4096`), so Chromium pulls real
+  PCM and packed/unpacked audio digests match. No runtime change.
+- **Measured sizes (gate fixture: committed `demo/forge_pak/tex8.ppm` 203 B
+  + gate-generated 0.35 s chirp WAV 30,914 B; source assets 31,117 B)**:
+  - unpacked default web bundle: **1,191,776 B** (`game.wasm` 1,179,195 B,
+    `loader.js` 11,096 B, `index.html` 602 B, `manifest.json` 284 B,
+    `README.txt` 599 B);
+  - packed `--soul-opt` web bundle: **1,336,801 B** = +145,025 B (+12.17%):
+    `game.lilapak` 50,601 B, `game.renderer.zig` 73,121 B,
+    `game.renderer.wgsl` 21,304 B, `loader.js` 11,095 B, rest unchanged;
+  - sealed pack: 9 regions `LMAN,PALT,BANK,TSDF,TNRM,ATL1,ATLS,PGXS,ADPC`;
+    ATL1 page 40,968 B dominates the 50,601 B pack; ADPC audio 7,737 B vs
+    30,914 B source WAV; engine Wasm unchanged (1,179,195 B both).
+- **Browser parity (Playwright Chromium, `scripts/o2_browser.mjs`)**:
+  60 deterministic frames packed vs unpacked -> **0 mismatches**, both
+  `0x5636CD8811C432C1`; audio energy 103,425,212 and digest `0x0F670110`
+  both; canvas hash `0x7F242F60` (359 non-black pixels) both; packed pack
+  loaded=true with 9 regions, unpacked loaded=false.
+- **Gate `scripts/test_O2_export.sh`**: normal `PASS=26 FAIL=0`
+  (`O2_EXPORT_GATE_OK`); `--sabotage` rc=107 with both mutations proven to
+  land: flipping one byte inside ATL1 -> Chromium gets
+  `pak refused (rc -8: pak: region digest mismatch (tampered payload))`;
+  stripping `SOUL-OPT LEDGER` from `game.renderer.wgsl` -> soul artifact
+  check fails. Also checks packed reproducibility (two clean exports
+  byte-identical), default export file set/manifest key order, and named
+  errors (`E_EXPORT_ASSETS`, `E_EXPORT_OPTION`).
+- **Battery on the final tree**: `cargo test --release` 461 lib + 195 bin
+  passed, 2 ignored; `test_state_gate.sh` 90/90 hashes + 9/9 snapshots;
+  `test_fp_rules.sh` PASS; `render_gate.sh --strict` ALL GREEN (8/8, 26/26);
+  `freeze_goldens.sh --check` 124 files zero drift; O2 gate + sabotage green.
+  No golden, prebuilt binary, existing gate script or self-merge assertion
+  was edited.
+- **Honest benefit / limits**: the export now ships a digest-locked
+  asset/audio pack and the soul proof ledger, the browser loader verifies
+  and loads them, and simulation/audio/canvas parity held exactly on the
+  60-frame gate. Soul's ledger is documentation/proof (per the existing
+  wiring law) and does not change engine bytes or cart, so no runtime speedup
+  is claimed; on this tiny fixture the packed bundle is +145,025 B larger.
+  Not verified: ARM64, GPU pixels (2D canvas stream only), timing, audio
+  quality beyond non-zero PCM/digest, real OS installs, Android/iOS.
+- **Observed on main before/after O2 — needs Sanad**: `scripts/test_export.sh
+  --checks-only` is `PASS=33 FAIL=1` on main: it pins `web/lila.wasm` at
+  1,081,610 B / `2d684f2f...` while current main's checked-in Wasm is
+  1,179,195 B / `dc634d66...`. O2 did not touch the Wasm or that pin. Stale
+  Turbo cart and old pins were left untouched per instruction.
+
 # O1 — AOT glreal Wasm profile and dead-strip
 
 - **What was profiled**: unstripped `linked.wasm` name/code sections + final

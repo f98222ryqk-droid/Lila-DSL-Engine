@@ -5,9 +5,103 @@
 //! and dead-function elimination).  Web uses the checked-in `web/lila.wasm`;
 //! Linux uses the checked-in `runtime/runner`.  Templates live under
 //! `templates/export/<target>/` and use a tiny `{{NAME}}` substitution.
+//!
+//! O2: `--soul-opt` opts into the packed path.  The export runs the existing
+//! FORGE (asset/audio mapping -> `game.lilapak`) and the existing soul-opt
+//! render bridge on the same compiled cart, then ships the sealed pack and
+//! the soul ledger renderer artifacts with the bundle.  With the flag off the
+//! bundle keeps its Slice 16 file set and bytes.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+/// Run the existing FORGE packer and the existing soul-opt render bridge on
+/// the cart being exported.  Returns (sealed .lilapak, renderer.zig, renderer.wgsl).
+#[allow(clippy::too_many_arguments)]
+fn forge_and_soul(
+    cart_path: &Path,
+    cart_display: &str,
+    source: &crate::include::Source,
+    libyte: &[u8],
+    build: &crate::BuildReport,
+    mapping_text: &str,
+    out: &Path,
+) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
+    let (toks, atom_names0) = crate::lexer::Lexer::new(&source.text)
+        .tokenize()
+        .map_err(|e| format!("error[E_EXPORT_FORGE]: {}", e))?;
+    let mut p = crate::parser::Parser::new(toks, atom_names0);
+    let mut prog = p
+        .parse_program()
+        .map_err(|e| format!("error[E_EXPORT_FORGE]: {}", e))?;
+    crate::drain_parse_errors(&p).map_err(|e| format!("error[E_EXPORT_FORGE]: {}", e))?;
+    let atom_names = std::mem::take(&mut p.atom_names);
+    let base_dir = cart_path.parent().unwrap_or_else(|| Path::new("."));
+    let base_str = base_dir.to_string_lossy().into_owned();
+    let prog_render = prog.clone();
+    if !prog.entities.iter().any(|e| e.from.is_some()) || !prog.particles.is_empty() {
+        crate::synth::expand(&mut prog, &atom_names, &base_str)
+            .map_err(|e| format!("error[E_EXPORT_FORGE]: {}", e))?;
+    }
+    let card = crate::forge::PlatformCard::desktop();
+    let forged = crate::forge::run(
+        &prog,
+        &atom_names,
+        libyte,
+        mapping_text,
+        &[],
+        base_dir,
+        &card,
+        &build.fn_table,
+        build.ret128.clone(),
+        None,
+    )
+    .map_err(|e| format!("error[E_EXPORT_FORGE]: {}", e))?;
+
+    let tmp = out.join(".o2_soul_tmp");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp_str = tmp.to_string_lossy().into_owned();
+    let rendered = crate::opt::render::render_verb_opts(
+        &prog_render,
+        cart_display,
+        &tmp_str,
+        &atom_names,
+        false,
+        true,
+    );
+    let zig_path = tmp.join("generated_renderer.zig");
+    let wgsl_path = tmp.join("generated_renderer.wgsl");
+    let result = match rendered {
+        Ok(true) => {
+            let zig = std::fs::read(&zig_path).map_err(|e| {
+                format!("error[E_EXPORT_SOUL]: cannot read generated renderer: {}", e)
+            });
+            let wgsl = std::fs::read(&wgsl_path).map_err(|e| {
+                format!("error[E_EXPORT_SOUL]: cannot read generated renderer: {}", e)
+            });
+            match (zig, wgsl) {
+                (Ok(z), Ok(w))
+                    if String::from_utf8_lossy(&z).contains("SOUL-OPT LEDGER")
+                        && String::from_utf8_lossy(&w).contains("SOUL-OPT LEDGER") =>
+                {
+                    Ok((forged.lilapak, z, w))
+                }
+                (Ok(_), Ok(_)) => Err(
+                    "error[E_EXPORT_SOUL]: soul-opt ledger missing (is tools/omniopt/soul built?)"
+                        .to_string(),
+                ),
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        }
+        Ok(false) => Err(
+            "error[E_EXPORT_SOUL]: cart has no render block or drawq declaration for soul-opt"
+                .to_string(),
+        ),
+        Err(e) => Err(format!("error[E_EXPORT_SOUL]: {}", e)),
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+    result
+}
 
 pub struct ExportSummary {
     pub target: String,
@@ -22,6 +116,18 @@ pub fn export(
     out_dir: &str,
     zip: bool,
     title: Option<&str>,
+) -> Result<ExportSummary, String> {
+    export_with_options(cart, target, out_dir, zip, title, false, None)
+}
+
+pub fn export_with_options(
+    cart: &str,
+    target: &str,
+    out_dir: &str,
+    zip: bool,
+    title: Option<&str>,
+    soul_opt: bool,
+    assets: Option<&str>,
 ) -> Result<ExportSummary, String> {
     if target != "web" && target != "linux" {
         return Err(format!(
@@ -57,8 +163,47 @@ pub fn export(
     let base_dir = cart_path
         .parent()
         .map(|p| p.to_string_lossy().into_owned());
-    let (libyte, _report) = crate::compile_source(&source, None, base_dir.as_deref(), None, None)
+    let (libyte, report) = crate::compile_source(&source, None, base_dir.as_deref(), None, None)
         .map_err(|e| format!("error: {}", e))?;
+
+    let out = Path::new(out_dir);
+    let mut packed: Vec<(String, Vec<u8>)> = Vec::new();
+    if soul_opt {
+        let mapping_path = match assets {
+            Some(p) => PathBuf::from(p),
+            None => cart_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("assets.lilaforge"),
+        };
+        let mapping_text = std::fs::read_to_string(&mapping_path).map_err(|e| {
+            format!(
+                "error[E_EXPORT_ASSETS]: cannot read asset mapping '{}': {}",
+                mapping_path.display(),
+                e
+            )
+        })?;
+        std::fs::create_dir_all(out).map_err(|e| {
+            format!("error[E_EXPORT_IO]: cannot create '{}': {}", out_dir, e)
+        })?;
+        let (pak, zig, wgsl) = forge_and_soul(
+            cart_path,
+            cart,
+            &source,
+            &libyte,
+            &report,
+            &mapping_text,
+            out,
+        )?;
+        packed.push(("game.lilapak".to_string(), pak));
+        packed.push(("game.renderer.zig".to_string(), zig));
+        packed.push(("game.renderer.wgsl".to_string(), wgsl));
+    } else if assets.is_some() {
+        return Err(
+            "error[E_EXPORT_OPTION]: --assets needs --soul-opt (the packed path is opt-in)"
+                .to_string(),
+        );
+    }
 
     let engine_version = env!("CARGO_PKG_VERSION").to_string();
     let git_commit = git_commit(&root);
@@ -87,6 +232,8 @@ pub fn export(
     map.insert("BINARY_FILE", "lila-runner".to_string());
     map.insert("CART_FILE", "game.libyte".to_string());
     map.insert("CART_B64", base64(&libyte));
+    map.insert("PACK_ENABLED", if soul_opt { "true" } else { "false" }.to_string());
+    map.insert("PACK_FILE", "game.lilapak".to_string());
 
     let templates = root.join("templates/export").join(target);
     let display_dir = format!("templates/export/{}", target);
@@ -133,6 +280,9 @@ pub fn export(
             ));
             files.push(("lila-runner".into(), read_checked("runtime/runner", "native runner")?, true));
             files.push(("game.libyte".into(), libyte.clone(), false));
+            for (name, bytes) in &packed {
+                files.push((name.clone(), bytes.clone(), false));
+            }
             files.push((
                 "manifest.json".into(),
                 render_template(&templates, &display_dir, "manifest.json", &map)?.into_bytes(),
@@ -146,8 +296,12 @@ pub fn export(
         }
         _ => unreachable!(),
     }
+    if target == "web" {
+        for (name, bytes) in &packed {
+            files.push((name.clone(), bytes.clone(), false));
+        }
+    }
 
-    let out = Path::new(out_dir);
     std::fs::create_dir_all(out)
         .map_err(|e| format!("error[E_EXPORT_IO]: cannot create '{}': {}", out_dir, e))?;
     let mut sizes = Vec::new();

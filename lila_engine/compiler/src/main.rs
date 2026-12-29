@@ -443,6 +443,8 @@ fn main() {
             let mut out_dir: Option<String> = None;
             let mut zip = false;
             let mut title: Option<String> = None;
+            let mut soul_opt = false;
+            let mut assets: Option<String> = None;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -474,14 +476,27 @@ fn main() {
                         title = Some(args[i + 1].clone());
                         i += 2;
                     }
+                    "--soul-opt" => {
+                        soul_opt = true;
+                        i += 1;
+                    }
+                    "--assets" => {
+                        if i + 1 >= args.len() {
+                            eprintln!("error: --assets needs a mapping path");
+                            std::process::exit(2);
+                        }
+                        assets = Some(args[i + 1].clone());
+                        i += 2;
+                    }
                     "-h" | "--help" => {
-                        eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"]");
+                        eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"] [--soul-opt] [--assets map]");
                         eprintln!("       builds a runnable bundle; --zip also writes <dir>.zip");
+                        eprintln!("       --soul-opt: pack assets/audio (assets.lilaforge or --assets) + soul-opt renderer ledger");
                         std::process::exit(0);
                     }
                     a if a.starts_with('-') => {
                         eprintln!("error: unknown export option '{}'", a);
-                        eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"]");
+                        eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"] [--soul-opt] [--assets map]");
                         std::process::exit(2);
                     }
                     a => {
@@ -497,14 +512,22 @@ fn main() {
             }
             let Some(cart) = cart else {
                 eprintln!("error[E_EXPORT_NO_CART]: no cart path given");
-                eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"]");
+                eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"] [--soul-opt] [--assets map]");
                 std::process::exit(1);
             };
             let Some(out_dir) = out_dir else {
-                eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"]");
+                eprintln!("usage: lilac export <cart> [--target web|linux] -o <dir> [--zip] [--title \"...\"] [--soul-opt] [--assets map]");
                 std::process::exit(2);
             };
-            match lilac::export::export(&cart, &target, &out_dir, zip, title.as_deref()) {
+            match lilac::export::export_with_options(
+                &cart,
+                &target,
+                &out_dir,
+                zip,
+                title.as_deref(),
+                soul_opt,
+                assets.as_deref(),
+            ) {
                 Ok(s) => {
                     let total: u64 = s.files.iter().map(|(_, n)| *n).sum();
                     let list: Vec<String> = s
