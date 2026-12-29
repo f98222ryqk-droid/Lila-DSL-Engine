@@ -1,0 +1,61 @@
+# BACKLOG.md — work queue, December 29, 2026 to January 4, 2027
+
+Rules are in `AGENTS.md`. Locks are in `COORDINATION.md`.
+Mark a slice `[x]` only after it is merged on `main`. `(blocked: ...)` means wait for
+the named slice.
+
+## Lanes
+
+- **Lane A — Agent A** (Lead Architect, PR Gatekeeper): compiler, numerics, frontends,
+  AI, importers, release audit of Lane A work.
+- **Lane B — Agent B**: Mosaic 3D PBR, lighting, post-FX, culling, instancing,
+  animation.
+- **Lane C — Agent C**: Wasm E2E, parallel CI, native WebGPU, cross-platform workers,
+  world streaming, zero-config multiplayer SDK, visual studio editor, Jan 4 capstone.
+
+## Lane A — Agent A
+
+- [ ] F5c — ABI v3 conversion matrix (i64/f64/dd/fixed) and two-word memory load/store for globals, entity fields, arrays and pools; extend `test_abi_v3.sh`; Wasm size delta. Day 1. (in flight, engine chat, lands on main)
+- [ ] A0 — control plane bootstrap: `AGENTS.md`, `COORDINATION.md`, `BACKLOG.md`, `lila_engine/scripts/agent_accept.sh`. Day 1.
+- [ ] F6 — dd as source-level function parameters and returns; single-rounded `fmaDD` (Dekker/Veltkamp or TwoProd+TwoSum); 20,000-case mpmath 110-digit oracle; 3-backend differential; `--sabotage` leg. Day 1.
+- [ ] O1 — profile the 14.2 MB AOT Wasm; dead-strip unused subsystems (ddmath, Vorbis, Opus, phys3d, NavMesh, unused MATH_EXT); dedupe bridge glue; lock a lower ceiling with 100% parity. Day 3. (blocked: F6)
+- [ ] O2 — wire forge packing and `--soul-opt` into `lilac export`; browser test with assets, audio and frame hashes. Day 3. (blocked: O1)
+- [ ] D1a — LSP: nested symbols, cross-file definition, hover types, completion; expand `test_lsp.sh`. Day 4. (editor tests: Lane C C4)
+- [ ] D2a — Lua dynamic strings in a bounded OutArena pool plus stdlib edge cases; dedicated gate. Day 4.
+- [ ] A7 — C# and Lua interop in one program; importer parity check for glTF/OBJ; gate. Day 4. (blocked: D2a)
+- [ ] A8 — frontend check: AI-directed code generation path uses the same verifier and gates; record any gap as a new slice. Day 4.
+
+## Lane B — Agent B
+
+- [ ] B1 — WGSL twin for the CSS/SDF mesh path; zero code mismatches vs the reference; gate. Day 2.
+- [ ] B2 — WGSL twin for terrain; zero code mismatches vs the reference; gate. Day 2.
+- [ ] B3 — particle tilemap/collider bounce-kill in OutArena; gate. Day 2. (blocked: D2a lock only on Lua files; no file overlap)
+- [ ] B4 — PBR material: full GGX specular and IBL twin parity; frame-hash gate. Day 3.
+- [ ] B5 — lighting: post-FX bloom and ACES tonemap WGSL twin; frame-hash parity. Day 3. (blocked: B4)
+- [ ] B6 — frustum culling and instancing batching; pixel-hash parity and draw count. Day 4.
+- [ ] B7 — animation: skeletal blend and skinning parity gate. Day 4.
+- [ ] B8 — Lane B final battery: all B gates green, no golden drift, Wasm size on/off. Jan 4.
+
+## Lane C — Agent C
+
+- [ ] V2 — fix `test_casters.sh`, `v62_negtest.sh`, `test_lsp.sh` timeout/race and the `wgsl_tools` preflight; unified parallel gate runner with summary and timings; all 161 gates pass. Day 2.
+- [ ] V1 — full `.libyte` execution end to end in Node and Playwright Chromium via `wasm.zig`; wyhash parity against the native runner; `test_wasm_libyte_e2e.sh` with 10 or more carts, 0 mismatches, 1-bit flip sabotage leg. Day 2.
+- [ ] V3 — ARM64 FPCR audit in `fpenv.zig` vs MXCSR `0x1F80`; QEMU/CI ARM64 leg; canonical NaN on ARM64; gate script or cross-build ready if QEMU cannot be installed (name the hardware run as not verified). Day 2.
+- [ ] O3 — `.lilacache/` content-hash cache for wav fit, glTF, NavMesh and WGSL validate; benchmark on a multi-asset scene; bit-identical vs clean build. Day 3.
+- [ ] C4 — headless VS Code extension tests for the LSP features from D1a. Day 4. (blocked: D1a)
+- [ ] C5 — native WebGPU backend leg with a real browser run; parity hash against the WebGL path. Day 4.
+- [ ] C6 — cross-platform worker pool for the gate battery; one command, per-gate timings, machine-readable summary. Day 5.
+- [ ] C7 — world streaming: chunk load/unload with bounded memory; gate with load-order independence. Day 5.
+- [ ] C8 — zero-config multiplayer SDK: local discovery, state sync, deterministic replay; two-process gate. Day 6.
+- [ ] C9 — visual studio editor: project open, build, run and frame preview; headless test. Day 6. (blocked: C4)
+- [ ] D3 — capstone: remove stray root artifacts only if hygiene demands (log the decision); full unified battery; additive `goldens_v24.sha256` with no existing pin change; `RELEASE_2027-01-01.md`; freeze check 0 drift; clean status. Jan 4. (blocked: all lanes)
+
+## Day map
+
+- Day 1 (Dec 29): A0, F5c, F6 | B: reads docs, starts B1 | C: V2, then V1.
+- Day 2 (Dec 30): V3 | B1, B2, B3.
+- Day 3 (Dec 31): O1, O2, O3 | B4, B5.
+- Day 4 (Jan 1): D1a, D2a, A7, A8 | B6, B7 | C4, C5.
+- Day 5 (Jan 2): C6, C7 | B8.
+- Day 6 (Jan 3): C8, C9.
+- Day 7 (Jan 4): D3 capstone, final battery, release note.
